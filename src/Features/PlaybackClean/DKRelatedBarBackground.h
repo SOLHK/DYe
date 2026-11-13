@@ -1,4 +1,4 @@
-// 底部相关栏目背景透明：由元素栈统一布局入口调用，设置变化经 DKPlaybackCleanRefresh 重排后生效。
+// 底部相关栏目背景透明及相关搜索玻璃，由原生元素栈布局同步。
 #ifndef DKRelatedBarBackground_h
 #define DKRelatedBarBackground_h
 #import <UIKit/UIKit.h>

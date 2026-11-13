@@ -16,6 +16,7 @@
 
 #import "DKGlassTabBar.h"
 #import "DKGlassPadElements.h"
+#import "DKPlaybackClean.h"
 #import "DKPlaybackOverlay.h"
 #import "DKAudioVisualizer.h"
 #import "DKPlusIcon.h"
@@ -337,7 +338,10 @@ static void DKGlassObserveStyle(UIView *host) API_AVAILABLE(ios(26.0)) {
     gObservedScene = scene;
     [scene registerForTraitChanges:@[ UITraitUserInterfaceStyle.class ]
                        withHandler:^(UIWindowScene *changed, __unused UITraitCollection *previous) {
-        if (gBar) DKGlassApplyStyle(changed.traitCollection.userInterfaceStyle);
+        if (gBar) {
+            DKGlassApplyStyle(changed.traitCollection.userInterfaceStyle);
+            DKPlaybackCleanRefresh();
+        }
     }];
 }
 
@@ -1468,6 +1472,7 @@ UIView *DKGlassTabBarCollapsedHitView(void) {
             DKTabBarBackdropSetNeedsUpdate();
             DKTabBarPageImmersionSetNeedsUpdate();
             DKPlaybackOverlayRefresh();
+            DKPlaybackCleanRefresh();
             AWENormalModeTabBar *bar = gDouyinBar;
             if (@available(iOS 26.0, *)) {
                 if (!bar) return;
@@ -1478,7 +1483,7 @@ UIView *DKGlassTabBarCollapsedHitView(void) {
             }
         });
         return DKSettingsWithInfo(item,
-            @"悬浮底栏、清屏按钮与长按倍速提示共用此材质；清屏按钮按原生分组悬浮，长视频的后退、暂停与前进共用胶囊。"
+            @"悬浮底栏、相关搜索、清屏按钮与长按倍速提示共用此材质；清屏按钮按原生分组悬浮，长视频的后退、暂停与前进共用胶囊。"
             @"首页与朋友页内容自动延伸至底栏后方，文案和进度条保持原位，无需开启视频全屏。"
             @"模糊玻璃使用系统 Regular；清透玻璃显示更多背后视频细节。");
     });

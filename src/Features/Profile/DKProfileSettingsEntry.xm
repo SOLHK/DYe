@@ -2,7 +2,7 @@
 //  DKProfileSettingsEntry.xm
 //  DYKiller
 //
-//  个人主页功能区（观看历史、稍后再看 … 全部功能）末尾的 DYKiller 设置入口，只作用于自己的主页。
+//  个人主页功能区（观看历史、稍后再看 … 全部功能）末尾的 DYe 设置入口，只作用于自己的主页。
 //
 //  实现：
 //   - 功能区数据源 AWEProfileEAVajraDataSource 按服务端顺序生成卡片列表，「全部功能」（cardType 120）追加在末尾，
@@ -10,7 +10,7 @@
 //     cell 里的卡片视图按下标向数据源取。
 //   - 入口只追加在视图持有者的列表末尾，排布由抖音按五张卡片重算。数据源的列表、卡片控制器与视图都不含入口，
 //     抖音的曝光、点击上报与长按编辑不经过它：入口的 cell 用原生复用标识与原生卡片视图（cardViewWithCardModel:）自建，
-//     willDisplay 不交给抖音，点击直接打开 DYKiller 设置；可见下标、曝光、加载与点击回调都跳过入口的下标。
+//     willDisplay 不交给抖音，点击直接打开 DYe 设置；可见下标、曝光、加载与点击回调都跳过入口的下标。
 //   - 功能区最多五张：数据源生成列表时，若加上入口会超过五张，从「全部功能」之前的最后一个入口开始去掉，
 //     被去掉的卡片不再生成控制器与视图，其余卡片在两份列表里的下标保持一致。
 //   - 图标取个人主页 SVG 图标集里的齿轮（ic_gearsimplify_outlined_20），模板渲染，按标题文字色着色；
@@ -48,7 +48,7 @@ static BOOL DKEntryWanted(id owner) {
 }
 
 static NSString *DKEntryTitle(void) {
-    return DKPrefInteger(DKKeyProfileSettingsEntryName) == 1 ? @"插件设置" : @"DYKiller";
+    return DKPrefInteger(DKKeyProfileSettingsEntryName) == 1 ? @"插件设置" : @"DYe";
 }
 
 static BOOL DKEntryIsModel(id card) {
@@ -297,15 +297,15 @@ NSString *DKProfileSettingsEntryStatus(void) {
 
 %ctor {
     DKSettingsRegister(DKKeyProfileSettingsEntry, ^AWESettingItemModel *{
-        AWESettingItemModel *item = DKMakeSwitch(DKKeyProfileSettingsEntry, @"个人主页添加DYKiller入口",
-            @"在个人主页功能区（观看历史、全部功能那一行）的最后加一个 DYKiller 设置入口，点击直接打开插件设置。"
-            @"功能区最多五个入口：已有四个入口加「全部功能」时，第四个入口让位给 DYKiller，关闭后恢复。只作用于自己的主页。");
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyProfileSettingsEntry, @"个人主页添加 DYe 入口",
+            @"在个人主页功能区（观看历史、全部功能那一行）的最后加一个 DYe 设置入口，点击直接打开插件设置。"
+            @"功能区最多五个入口：已有四个入口加「全部功能」时，第四个入口让位给 DYe，关闭后恢复。只作用于自己的主页。");
         DKSettingsOnChange(item, ^{ DKProfileSettingsEntryRefresh(); });
         return item;
     });
     DKSettingsRegister(DKKeyProfileSettingsEntryName, ^AWESettingItemModel *{
-        AWESettingItemModel *item = DKMakeChoice(DKKeyProfileSettingsEntryName, @"主页设置入口名称", @[ @"DYKiller", @"插件设置" ]);
+        AWESettingItemModel *item = DKMakeChoice(DKKeyProfileSettingsEntryName, @"主页设置入口名称", @[ @"DYe", @"插件设置" ]);
         DKSettingsOnChange(item, ^{ DKProfileSettingsEntryRefresh(); });
-        return DKSettingsWithInfo(item, @"个人主页 DYKiller 入口图标下方的文字。需先开启「个人主页添加DYKiller入口」。");
+        return DKSettingsWithInfo(item, @"个人主页 DYe 入口图标下方的文字。需先开启「个人主页添加 DYe 入口」。");
     });
 }

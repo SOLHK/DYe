@@ -40,7 +40,7 @@ static NSArray<NSDictionary *> *DKCatalogEntriesInGroup(DKPlaybackCatalogKind ki
 static NSArray<AWESettingItemModel *> *DKCatalogExtraMasterItems(DKPlaybackCatalogKind kind) {
     if (kind != DKPlaybackCatalogBottomBars) return @[];
     AWESettingItemModel *transparent = DKMakeSwitch(DKKeyPlaybackBottomBarTransparent, @"底部相关背景透明",
-        @"去掉相关搜索、合集、热点等全部底部相关栏目的背景和内部底色，只保留文字与图标；点击区域不变。");
+        @"去掉相关搜索、合集、热点等底部相关栏目的原生底色。悬浮玻璃底栏开启时，相关搜索使用玻璃胶囊。");
     DKCatalogSetIcon(transparent, @"ic_rectangleonrectangleup_outlined_20");
     DKSettingsOnChange(transparent, ^{ DKPlaybackCleanRefresh(); });
     return @[ transparent ];

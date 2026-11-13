@@ -91,12 +91,13 @@ static NSDictionary *DKAudioPlayerState(AVAudioPlayer *player) {
 
 #pragma mark - 覆盖自检
 
-// IMP 落在 DYKiller 自己的镜像里，就说明这个方法确实被我们接管了。
+// 用镜像地址识别插件自身的 IMP，兼容注入工具对 dylib 的重命名。
 static BOOL DKHookImplementationIsOurs(IMP implementation) {
     if (!implementation) return NO;
-    Dl_info info = {};
-    if (dladdr((const void *)implementation, &info) == 0 || !info.dli_fname) return NO;
-    return strstr(info.dli_fname, "DYKiller") != NULL;
+    Dl_info hookImage = {}, pluginImage = {};
+    return dladdr((const void *)implementation, &hookImage)
+        && dladdr((const void *)DKHookImplementationIsOurs, &pluginImage)
+        && hookImage.dli_fbase == pluginImage.dli_fbase;
 }
 
 NSArray<NSDictionary *> *DKAudioHooksCoverageJSON(void) {

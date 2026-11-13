@@ -3,16 +3,17 @@
 set -euo pipefail
 
 version=$(awk -F': *' '$1 == "Version" { print $2; exit }' control)
-if [[ -z "${version}" ]]; then
-    echo "Unable to read Version from control." >&2
+name=$(awk -F': *' '$1 == "Name" { print $2; exit }' control)
+if [[ -z "${version}" || -z "${name}" ]]; then
+    echo "Unable to read Name or Version from control." >&2
     exit 1
 fi
 
 expected_assets=(
-    "packages/DYKiller_${version}_arm-rootful.deb"
-    "packages/DYKiller_${version}_arm64-rootless.deb"
-    "packages/DYKiller_${version}_arm64e-roothide.deb"
-    "packages/DYKiller.dylib"
+    "packages/${name}_${version}_arm-rootful.deb"
+    "packages/${name}_${version}_arm64-rootless.deb"
+    "packages/${name}_${version}_arm64e-roothide.deb"
+    "packages/${name}.dylib"
 )
 
 for asset in "${expected_assets[@]}"; do

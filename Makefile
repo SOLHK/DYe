@@ -1,5 +1,5 @@
 #
-#  DYKiller —— 抖音 UI 增强插件（模块化 hook 框架）
+#  DYe —— 抖音 UI 增强插件（模块化 hook 框架）
 #
 
 TARGET = iphone:clang:latest:14.0
@@ -29,13 +29,13 @@ endif
 
 include $(THEOS)/makefiles/common.mk
 
-TWEAK_NAME = DYKiller
-DYKiller_FILES = $(shell find src -type f \( -name '*.m' -o -name '*.mm' -o -name '*.x' -o -name '*.xm' -o -name '*.c' -o -name '*.cc' -o -name '*.cpp' \) | sort)
-DYKiller_INCLUDE_DIRS = $(shell find src -type d | sort)
-DYKiller_CFLAGS = -fobjc-arc -w -fmodules-cache-path=$(CURDIR)/debug/details/cache/module-cache $(addprefix -I,$(DYKiller_INCLUDE_DIRS)) -DDK_VERSION=@\"$(DK_VERSION)\"
-DYKiller_FRAMEWORKS = UIKit Foundation QuartzCore CoreGraphics Photos PhotosUI ImageIO UniformTypeIdentifiers AudioToolbox AVFAudio AVFoundation CoreMedia MediaToolbox Accelerate
-DYKiller_LDFLAGS += -lz
-DYKiller_LOGOS_DEFAULT_GENERATOR = internal
+TWEAK_NAME = DYe
+DYe_FILES = $(shell find src -type f \( -name '*.m' -o -name '*.mm' -o -name '*.x' -o -name '*.xm' -o -name '*.c' -o -name '*.cc' -o -name '*.cpp' \) | sort)
+DYe_INCLUDE_DIRS = $(shell find src -type d | sort)
+DYe_CFLAGS = -fobjc-arc -w -fmodules-cache-path=$(CURDIR)/debug/details/cache/module-cache $(addprefix -I,$(DYe_INCLUDE_DIRS)) -DDK_VERSION=@\"$(DK_VERSION)\"
+DYe_FRAMEWORKS = UIKit Foundation QuartzCore CoreGraphics Photos PhotosUI ImageIO UniformTypeIdentifiers AudioToolbox AVFAudio AVFoundation CoreMedia MediaToolbox Accelerate
+DYe_LDFLAGS += -lz
+DYe_LOGOS_DEFAULT_GENERATOR = internal
 
 export THEOS_STRICT_LOGOS = 0
 export ERROR_ON_WARNINGS = 0
@@ -80,10 +80,10 @@ endif
 after-package::
 	@mkdir -p packages
 	@DEB=$$(cat "$(_THEOS_LOCAL_DATA_DIR)/last_package" 2>/dev/null || true); \
-	 OUT="packages/DYKiller_$(DK_VERSION)_$(DYKILLER_PACKAGE_SUFFIX).deb"; \
+	 OUT="packages/$(TWEAK_NAME)_$(DK_VERSION)_$(DYKILLER_PACKAGE_SUFFIX).deb"; \
 	 if [ -n "$$DEB" ] && [ -f "$$DEB" ]; then mv -f "$$DEB" "$$OUT"; fi
 	@if [ "$(DYKILLER_PACKAGE_SCHEME)" = "rootful" ]; then \
-		DYLIB="$(THEOS_OBJ_DIR)/DYKiller.dylib"; \
-		if [ -n "$$DYLIB" ]; then cp -f "$$DYLIB" packages/DYKiller.dylib; fi; \
+		DYLIB="$(THEOS_OBJ_DIR)/$(TWEAK_NAME).dylib"; \
+		if [ -n "$$DYLIB" ]; then cp -f "$$DYLIB" packages/$(TWEAK_NAME).dylib; fi; \
 	fi
-	@echo "==> 成品: packages/DYKiller_$(DK_VERSION)_$(DYKILLER_PACKAGE_SUFFIX).deb"
+	@echo "==> 成品: packages/$(TWEAK_NAME)_$(DK_VERSION)_$(DYKILLER_PACKAGE_SUFFIX).deb"

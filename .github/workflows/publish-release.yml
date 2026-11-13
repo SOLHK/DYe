@@ -1,4 +1,4 @@
-name: publish DYKiller release
+name: publish DYe release
 
 on:
   workflow_run:
@@ -89,7 +89,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Download DYKiller artifacts
+      - name: Download DYe artifacts
         uses: actions/download-artifact@v4
         with:
           name: ${{ needs.source.outputs.artifact_name }}
@@ -126,12 +126,13 @@ jobs:
           git checkout --detach "${SOURCE_HEAD_SHA}"
 
           version=$(awk -F': *' '$1 == "Version" { print $2; exit }' control)
-          if [ -z "$version" ]; then
-            echo "Unable to read Version from control" >&2
+          name=$(awk -F': *' '$1 == "Name" { print $2; exit }' control)
+          if [ -z "$version" ] || [ -z "$name" ]; then
+            echo "Unable to read Name or Version from control" >&2
             exit 1
           fi
 
-          release_name="DYKiller_${version}"
+          release_name="${name}_${version}"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=$release_name" >> "$GITHUB_OUTPUT"
           echo "title=$release_name" >> "$GITHUB_OUTPUT"
@@ -158,7 +159,7 @@ jobs:
           fi
 
           if [[ "$SOURCE_HEAD_SHA" != "$branch_head" ]] &&
-             git diff --name-only "$SOURCE_HEAD_SHA" "$branch_head" -- src Makefile control DYKiller.plist .github | grep -q .; then
+             git diff --name-only "$SOURCE_HEAD_SHA" "$branch_head" -- src Makefile control DYKiller.plist DYe.plist .github | grep -q .; then
             echo "fresh=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -166,17 +167,17 @@ jobs:
           echo "fresh=true" >> "$GITHUB_OUTPUT"
           echo "target_sha=$branch_head" >> "$GITHUB_OUTPUT"
 
-      - name: Verify DYKiller release assets
+      - name: Verify DYe release assets
         if: steps.freshness.outputs.fresh == 'true'
         run: bash .github/scripts/verify-assets.sh
 
-      - name: Generate DYKiller release notes
+      - name: Generate DYe release notes
         if: steps.freshness.outputs.fresh == 'true'
         env:
           RELEASE_SHA: ${{ steps.freshness.outputs.target_sha }}
         run: bash .github/scripts/release-notes.sh
 
-      - name: Publish DYKiller release
+      - name: Publish DYe release
         if: steps.freshness.outputs.fresh == 'true'
         env:
           GH_TOKEN: ${{ github.token }}

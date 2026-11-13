@@ -551,7 +551,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
 
     return @[
         DKSection(@"功能", @[ interface, appearance, glass, enhance, media, filter ]),
-        [[DKSettingsSection alloc] initWithHeader:@"DYKiller" footer:kDKDisclaimer
+        [[DKSettingsSection alloc] initWithHeader:@"DYe" footer:kDKDisclaimer
                                              rows:@[ tools, backup, author ]],
     ];
 }
@@ -595,7 +595,7 @@ static NSArray<DKSettingsLayoutEntry *> *DKLayoutEntries(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         NSMutableArray<DKSettingsLayoutEntry *> *list = [NSMutableArray array];
-        DKCollectEntries(DKSettingsLayoutMain(), @"DYKiller", list);
+        DKCollectEntries(DKSettingsLayoutMain(), @"DYe", list);
         entries = [list copy];
     });
     return entries;

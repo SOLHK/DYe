@@ -5,7 +5,8 @@
 
 ## 抖音 41.1 悬浮底栏适配
 
-版本：`0.7.1+dy41.1.1`。目标为抖音 `41.1.0`（build `411016`）。
+版本为 `1.01`，适配抖音 `41.1.0`（build `411016`）。
+开启「悬浮玻璃底栏」后，播放页「相关搜索」使用同档的液态玻璃胶囊，沿用抖音原生点击区域和进度条布局。
 根据该版本调试导出的布局修复；上游原先记录的测试版本为 40.8.0，41.1 的真机回归仍需安装后确认。
 
 问题出现在开启「悬浮玻璃底栏」、关闭「视频全屏」时：玻璃已经创建，首页视频表却仍为底栏预留空间，
@@ -20,7 +21,7 @@
 
 ### 构建与验证
 
-GitHub Actions 使用项目原有的 `macos-26` / iOS 26+ SDK 构建流程，产出 rootful、rootless、roothide 三个 `.deb` 和 `DYKiller.dylib`。
+GitHub Actions 使用项目原有的 `macos-26` / iOS 26+ SDK 构建流程，产出 rootful、rootless、roothide 三个 `.deb` 和 `DYe.dylib`。
 推送 `main` 后在仓库 **Actions → build DYKiller packages** 查看构建结果和下载产物。
 
 不依赖 UIKit 的几何回归可在本地运行：

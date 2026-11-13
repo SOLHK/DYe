@@ -8,7 +8,7 @@ on:
       - 'src/**'
       - 'Makefile'
       - 'control'
-      - 'DYKiller.plist'
+      - 'DYe.plist'
       - '.github/**'
       - 'tests/**'
   workflow_dispatch:
@@ -30,7 +30,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Resolve DYKiller version
+      - name: Resolve DYe version
         id: package
         run: |
           version=$(awk -F': *' '$1 == "Version" { print $2; exit }' control)
@@ -51,25 +51,25 @@ jobs:
           sdks_head=$(git ls-remote https://github.com/theos/sdks HEAD | cut -f 1)
           echo "THEOS_CACHE_KEY=${{ runner.os }}-${theos_head}-${sdks_head}-logos-${THEOS_LOGOS_REV}" >> "$GITHUB_ENV"
 
-      - name: Cache DYKiller Theos toolchain
+      - name: Cache DYe Theos toolchain
         uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}/theos
           key: ${{ env.THEOS_CACHE_KEY }}
 
-      - name: Setup DYKiller Theos toolchain
+      - name: Setup DYe Theos toolchain
         run: bash .github/scripts/setup-theos.sh
 
-      - name: Build DYKiller release assets
+      - name: Build DYe release assets
         run: bash .github/scripts/build-packages.sh
 
-      - name: Verify DYKiller release assets
+      - name: Verify DYe release assets
         run: bash .github/scripts/verify-assets.sh
 
-      - name: Upload DYKiller artifacts
+      - name: Upload DYe artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: DYKiller-${{ steps.package.outputs.version }}-${{ github.run_number }}
+          name: DYe-${{ steps.package.outputs.version }}-${{ github.run_number }}
           path: |
             packages/*.deb
             packages/*.dylib

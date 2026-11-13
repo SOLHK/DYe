@@ -1,6 +1,6 @@
 //
 //  DKSettingsMenu.xm
-//  在「抖音设置」主页插入 DYKiller 入口，并按 DKSettingsLayout 建出各级设置页。
+//  在「抖音设置」主页插入 DYe 入口，并按 DKSettingsLayout 建出各级设置页。
 //  页面统一走 DKMakeSettingsPage：卡片样式、viewModel 挂在关联对象上、出现时接管弹窗宿主并重算联动锁。
 //
 
@@ -310,7 +310,7 @@ static AWESettingBaseViewController *DKMakeMainPage(void) {
     AWESettingSectionModel *unplaced = DKBuildUnplacedSection();
     if (unplaced) [sections addObject:unplaced];
 
-    AWESettingBaseViewController *page = DKMakeSettingsPage(@"DYKiller", sections);
+    AWESettingBaseViewController *page = DKMakeSettingsPage(@"DYe", sections);
     DKSearchSetPagePath(page, @[]);
     gSettingsPresenter = page;
     return page;
@@ -416,7 +416,7 @@ static AWESettingItemModel *DKOwnItemAtIndexPath(AWESettingBaseViewController *p
 
 %end
 
-// 在抖音设置主页插入 DYKiller 分区
+// 在抖音设置主页插入 DYe 分区
 %hook AWESettingsViewModel
 
 - (NSArray *)sectionDataArray {
@@ -427,13 +427,13 @@ static AWESettingItemModel *DKOwnItemAtIndexPath(AWESettingBaseViewController *p
     for (AWESettingSectionModel *s in sections) {
         if (![s respondsToSelector:@selector(sectionHeaderTitle)]) continue;
         if ([s.sectionHeaderTitle isEqualToString:@"账号"])    isMainPage = YES;
-        if ([s.sectionHeaderTitle isEqualToString:@"DYKiller"]) exists = YES;
+        if ([s.sectionHeaderTitle isEqualToString:@"DYe"]) exists = YES;
     }
     if (!isMainPage || exists) return sections;
 
     AWESettingItemModel *entry = [[%c(AWESettingItemModel) alloc] init];
     entry.identifier = @"DYKiller";
-    entry.title = @"DYKiller";
+    entry.title = @"DYe";
     entry.detail = DK_VERSION;
     entry.type = 0;
     entry.svgIconImageName = @"ic_gearsimplify_outlined_20";
@@ -451,7 +451,7 @@ static AWESettingItemModel *DKOwnItemAtIndexPath(AWESettingBaseViewController *p
     newSection.itemArray = @[ entry ];
     newSection.type = 0;
     newSection.sectionHeaderHeight = 40;
-    newSection.sectionHeaderTitle = @"DYKiller";
+    newSection.sectionHeaderTitle = @"DYe";
 
     NSMutableArray *result = [NSMutableArray arrayWithArray:sections];
     [result insertObject:newSection atIndex:0];
