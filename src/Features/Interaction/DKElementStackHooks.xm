@@ -11,6 +11,7 @@
 #import "DKInfoAppearance.h"
 #import "DKInfoLongPressCopy.h"
 #import "DKInteractionAppearance.h"
+#import "DKMusicEntryGlass.h"
 #import "DKPlaybackClean.h"
 #import "DKPublishInfo.h"
 #import "DKRelatedBarBackground.h"
@@ -39,6 +40,12 @@
     %orig;
     UIView *stack = self.superview;
     if ([stack isKindOfClass:%c(AWEElementStackView)]) [stack setNeedsLayout];
+}
+
+- (void)willRemoveSubview:(UIView *)subview {
+    DKRelatedBarRestoreContent(subview);
+    DKMusicEntryGlassRestoreContent(subview);
+    %orig;
 }
 
 %end

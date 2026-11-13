@@ -1,4 +1,4 @@
-// 底部相关栏目背景透明及相关搜索玻璃，由原生元素栈布局同步。
+// 播放页相关栏目的玻璃材质和原生底色，由元素栈布局同步。
 #ifndef DKRelatedBarBackground_h
 #define DKRelatedBarBackground_h
 #import <UIKit/UIKit.h>
@@ -6,6 +6,10 @@
 extern "C" {
 #endif
 void DKRelatedBarBackgroundApplyStack(UIView *stack);
+/// 把非交互层的玻璃放在宿主内容下方，传 CGRectNull 时移除。
+void DKRelatedBarSyncGlass(UIView *host, CGRect frame);
+/// 原生内容移出栏目时撤回横向映射，避免跟随复用视图。
+void DKRelatedBarRestoreContent(UIView *content);
 /// 单行的接管结果与残留底色，供调试探针使用。
 NSString *DKRelatedBarBackgroundRowStatus(UIView *row);
 #ifdef __cplusplus

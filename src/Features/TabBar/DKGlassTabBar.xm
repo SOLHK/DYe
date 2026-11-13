@@ -105,6 +105,8 @@ static NSArray *gItemTabIDs = nil;
 static NSString *gSignature = nil;
 // 最近一次见到的抖音底栏，供开关变化时立即生效。
 static __weak AWENormalModeTabBar *gDouyinBar = nil;
+static __weak UIView *gGroupBar = nil;
+static CGRect gGroupFrame;
 // 已挂上深浅色监听的场景，避免重复注册。
 static __weak UIWindowScene *gObservedScene = nil;
 
@@ -135,6 +137,12 @@ UIView *DKGlassBarHostCurrent(void) {
 
 UIVisualEffectView *DKGlassPlusKeyCurrent(void) {
     return gPlusKey;
+}
+
+CGRect DKGlassTabBarGroupFrame(UIView *referenceView) {
+    UIView *bar = gGroupBar;
+    if (!referenceView.window || referenceView.window != bar.window || CGRectIsEmpty(gGroupFrame)) return CGRectNull;
+    return [referenceView convertRect:gGroupFrame fromView:bar];
 }
 
 // 每次布局由 DKGlassLayoutGlass 刷新。弱引用：UIKit 换掉 platter 时这里自动变 nil。
@@ -1151,6 +1159,13 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
     CGRect groupFrame = CGRectMake((size.width - group) / 2.0, gMetrics.top, group, gMetrics.height);
     // iPad 可把玻璃组靠到左端 / 右端，两侧元素按钮随之重排（见 DKGlassPadElements.xm）。
     groupFrame.origin.x = DKGlassPadGroupLeft(douyinBar, groupFrame);
+    if (gGroupBar != douyinBar || CGRectGetMinX(gGroupFrame) != CGRectGetMinX(groupFrame)
+        || CGRectGetWidth(gGroupFrame) != CGRectGetWidth(groupFrame)) {
+        gGroupBar = douyinBar;
+        gGroupFrame = groupFrame;
+        // 底栏可能比作品行晚布局。完成本轮底栏布局后，用新边缘刷新栏目。
+        dispatch_async(dispatch_get_main_queue(), ^{ DKPlaybackCleanRefresh(); });
+    }
     CGFloat left = CGRectGetMinX(groupFrame);
     // 以胶囊左下角为锚，缩放后落在 (left, bottom)。
     CGRect barBounds = host.bounds;
@@ -1238,6 +1253,8 @@ static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, NSArray *buttons) {
     gCollapsePlatter = nil;
     gCollapseDot = nil;
     gBar = nil;
+    gGroupBar = nil;
+    gGroupFrame = CGRectZero;
     gPlatter = nil;
     gPlusKey = nil;
     gPlusIcon = nil;
@@ -1483,7 +1500,8 @@ UIView *DKGlassTabBarCollapsedHitView(void) {
             }
         });
         return DKSettingsWithInfo(item,
-            @"悬浮底栏、相关搜索、清屏按钮与长按倍速提示共用此材质；清屏按钮按原生分组悬浮，长视频的后退、暂停与前进共用胶囊。"
+            @"悬浮底栏、相关搜索、合集、去汽水听、清屏按钮与长按倍速提示共用此材质。"
+            @"清屏按钮按原生分组悬浮，长视频的后退、暂停与前进共用胶囊。"
             @"首页与朋友页内容自动延伸至底栏后方，文案和进度条保持原位，无需开启视频全屏。"
             @"模糊玻璃使用系统 Regular；清透玻璃显示更多背后视频细节。");
     });

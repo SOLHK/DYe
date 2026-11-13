@@ -43,6 +43,9 @@ CGFloat DKGlassPlusIconInset(void);
 /// 当前挂载中的拍摄圆键；功能关闭时为 nil。
 UIVisualEffectView *DKGlassPlusKeyCurrent(void);
 
+/// 展开时胶囊与拍摄圆键的整体范围，换算到同一窗口内的视图。尚未布局时返回 CGRectNull。
+CGRect DKGlassTabBarGroupFrame(UIView *referenceView);
+
 /// 底栏玻璃的材质：模糊 / 清透档与深色染色跟胶囊、拍摄圆键一致。供底栏上的其他玻璃共用。
 UIGlassEffect *DKGlassTabBarMakeEffect(UIUserInterfaceStyle style, BOOL interactive) API_AVAILABLE(ios(26.0));
 
