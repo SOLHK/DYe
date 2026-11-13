@@ -53,7 +53,8 @@ static const CGFloat DKPlaybackButtonHeight = 32.0;
 static const CGFloat DKPlaybackButtonGap = 8.0;
 static const CGFloat DKPlaybackProgressGap = 14.0;
 static const CGFloat DKPlaybackContentGap = 8.0;
-static const CGFloat DKPlaybackPillWidth = 280.0;
+static const CGFloat DKPlaybackDetailWidth = 280.0;
+static const CGFloat DKPlaybackMinimumPairedPillWidth = 92.0;
 
 
 static BOOL DKRelatedBarColorVisible(UIColor *color) {
@@ -339,26 +340,45 @@ void DKRelatedBarLayoutController(UIViewController *controller) {
     NSMutableArray<NSValue *> *frames = [NSMutableArray array];
     CGRect musicFrame = CGRectNull;
     if (active.count) {
-        // 读取窗口内的边距，避免把屏外预加载页面的平移带进栏目坐标。
-        CGRect bar = DKGlassTabBarGroupFrame(root.window);
-        CGFloat leading = CGRectIsNull(bar) ? 20.0 : CGRectGetMinX(bar) - CGRectGetMinX(root.window.bounds);
-        CGFloat trailing = CGRectGetMaxX(root.bounds) - 20.0;
-        if (right.superview && CGRectGetWidth(right.bounds) > 0.0) {
-            trailing = MIN(trailing, CGRectGetMinX([root convertRect:right.bounds fromView:right]) - 12.0);
+        // 按窗口边距定位，避免屏外预加载页面的横向位移影响按钮。
+        CGRect capsule = DKGlassTabBarMainCapsuleFrame(page);
+        CGFloat capsuleLeading = CGRectGetMinX(root.bounds) + CGRectGetMinX(capsule) - CGRectGetMinX(root.window.bounds);
+        CGFloat leading, width;
+        if (!CGRectIsNull(capsule) && CGRectGetWidth(capsule) >= 60.0
+            && capsuleLeading >= CGRectGetMinX(root.bounds)
+            && capsuleLeading + CGRectGetWidth(capsule) <= CGRectGetMaxX(root.bounds)) {
+            leading = capsuleLeading;
+            width = CGRectGetWidth(capsule);
+        } else {
+            leading = CGRectGetMinX(root.bounds) + 20.0;
+            CGFloat trailing = CGRectGetMaxX(root.bounds) - 20.0;
+            if (right.superview && CGRectGetWidth(right.bounds) > 0.0) {
+                trailing = MIN(trailing, CGRectGetMinX([root convertRect:right.bounds fromView:right]) - 12.0);
+            }
+            width = MIN(DKPlaybackDetailWidth, MAX(60.0, trailing - leading));
         }
-        CGFloat width = MIN(DKPlaybackPillWidth, trailing - leading - DKPlaybackButtonHeight - DKPlaybackButtonGap);
         CGFloat nativeBottom = bottom ? CGRectGetMaxY([root convertRect:bottom.bounds fromView:bottom])
                                       : CGRectGetMaxY(root.bounds);
         CGFloat cursor = DKRelatedBarProgressTop(root, nativeBottom) - DKPlaybackProgressGap;
         UIView *paired = nil;
-        for (UIView *row in rows) {
-            if ([DKCleanKeyForRow(row) isEqualToString:DKKeyPlaybackRelatedSearchMode]) paired = row;
+        CGFloat circleSpace = DKPlaybackButtonHeight + DKPlaybackButtonGap;
+        if (musicRow && width - circleSpace >= DKPlaybackMinimumPairedPillWidth) {
+            paired = rows.lastObject;
+            for (UIView *row in rows.reverseObjectEnumerator) {
+                NSString *key = DKCleanKeyForRow(row);
+                if ([key isEqualToString:DKKeyPlaybackVideoCollectionMode]) {
+                    paired = row;
+                    break;
+                }
+                if ([key isEqualToString:DKKeyPlaybackRelatedSearchMode]) paired = row;
+            }
         }
         for (UIView *row in rows.reverseObjectEnumerator) {
             CGRect frame = CGRectMake(leading, cursor - DKPlaybackButtonHeight, width, DKPlaybackButtonHeight);
-            if (row == paired && musicRow) {
-                musicFrame = CGRectMake(leading, frame.origin.y, DKPlaybackButtonHeight, DKPlaybackButtonHeight);
-                frame.origin.x += DKPlaybackButtonHeight + DKPlaybackButtonGap;
+            if (row == paired) {
+                musicFrame = CGRectMake(CGRectGetMaxX(frame) - DKPlaybackButtonHeight, frame.origin.y,
+                                        DKPlaybackButtonHeight, DKPlaybackButtonHeight);
+                frame.size.width -= circleSpace;
             }
             [frames insertObject:[NSValue valueWithCGRect:frame] atIndex:0];
             top = frame.origin.y;

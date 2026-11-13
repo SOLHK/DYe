@@ -16,7 +16,7 @@ perl "$THEOS/vendor/logos/bin/logos.pl" -c generator=internal \
 perl "$THEOS/vendor/logos/bin/logos.pl" -c generator=internal \
     src/Features/Interaction/DKElementStackHooks.xm > "$build_dir/DKElementStackHooks.mm"
 xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" \
-    -isysroot "$sdk" -fobjc-arc -Wno-incomplete-implementation '-DDK_VERSION=@"1.04"' \
+    -isysroot "$sdk" -fobjc-arc -Wno-incomplete-implementation '-DDK_VERSION=@"1.05"' \
     "${includes[@]}" tests/playback_glass_test.m "$build_dir/DKProgressUnderline.mm" \
     "$build_dir/DKInfoAppearance.m" "$build_dir/DKInteractionAppearance.mm" \
     "$build_dir/DKElementStackHooks.mm" \

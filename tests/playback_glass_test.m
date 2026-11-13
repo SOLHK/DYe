@@ -3,6 +3,7 @@
 #import "DKRelatedBarBackground.h"
 #import "DKMusicEntryGlass.h"
 #import "DKGlassFlexView.h"
+#import "DKGlassTabBar.h"
 #import "DKKeys.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
@@ -21,6 +22,7 @@ static BOOL transparentOn;
 static BOOL musicOn = YES;
 static BOOL hasBar = YES;
 static BOOL fullscreenOn;
+static CGRect fixtureMainCapsule = {{21, 873}, {324, 62}};
 static UIView *fixtureUnderline;
 static UIView *fixtureRoot;
 static NSUInteger checks;
@@ -48,8 +50,8 @@ DKDisplayMode DKPrefDisplayMode(NSString *key) {
 }
 BOOL DKPlaybackOverlayIsPureControl(UIView *view) { return NO; }
 BOOL DKPlaybackOverlayActive(void) { return glassOn || fullscreenOn; }
-CGRect DKGlassTabBarGroupFrame(UIView *view) {
-    return hasBar ? [view convertRect:CGRectMake(21, 873, 398, 62) fromView:view.window] : CGRectNull;
+CGRect DKGlassTabBarMainCapsuleFrame(UIViewController *page) {
+    return hasBar && page.viewIfLoaded.window ? fixtureMainCapsule : CGRectNull;
 }
 UIGlassEffect *DKGlassTabBarMakeEffect(UIUserInterfaceStyle style, BOOL interactive) {
     UIGlassEffect *effect = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
@@ -124,6 +126,14 @@ static UIView *material(UIView *row) {
     return nil;
 }
 static CGRect glassFrame(UIView *row) { return [fixtureRoot convertRect:material(row).bounds fromView:material(row)]; }
+static void expectPairedFrames(CGRect pill, CGRect circle, CGFloat leading, CGFloat trailing) {
+    expect(near(CGRectGetMinX(pill), leading) && near(CGRectGetMaxX(circle), trailing),
+           @"paired row spans the same horizontal bounds as a standalone pill");
+    expect(near(CGRectGetWidth(circle), 32) && near(CGRectGetHeight(circle), 32), @"paired music is circular");
+    expect(near(CGRectGetHeight(pill), 32) && near(CGRectGetMidY(pill), CGRectGetMidY(circle)),
+           @"pill and circle have the same height and vertical center");
+    expect(near(CGRectGetMinX(circle) - CGRectGetMaxX(pill), 8), @"circle follows the pill with an eight-point gap");
+}
 static AWEElementStackView *stack(CGRect frame, UIView *parent) {
     AWEElementStackView *view = [[AWEElementStackView alloc] initWithFrame:frame];
     view.axis = UILayoutConstraintAxisVertical;
@@ -203,7 +213,8 @@ static void runTests(UIViewController *host) {
     musicOn = NO;
     DKRelatedBarLayoutController(page);
     CGRect searchFrame = glassFrame(search);
-    expect(near(searchFrame.origin.x, 21) && near(searchFrame.size.width, 280), @"search uses a compact consistent width and leading inset");
+    expect(near(CGRectGetMinX(searchFrame), 21) && near(CGRectGetMaxX(searchFrame), 345),
+           @"standalone search aligns with both edges of the main navigation capsule");
     expect(near(searchFrame.size.height, 32), @"shared button height");
     expect(near(869.1 - CGRectGetMaxY(searchFrame), 14), @"progress gap follows real slider position");
     expect(DKRelatedBarStackLift(page.left) > 0, @"caption clears raised buttons");
@@ -226,7 +237,7 @@ static void runTests(UIViewController *host) {
     expect(DKRelatedBarStackLift(page.left) < 30, @"native frame rewrites do not accumulate lift");
     DKPlaybackButtonContent *searchDisplay = (id)search.subviews.lastObject;
     expect([searchDisplay isKindOfClass:DKPlaybackButtonContent.class] && near(searchDisplay.titleLabel.font.pointSize, 14),
-           @"narrow pills retain readable unscaled type");
+           @"pills retain readable unscaled type");
     expect([searchDisplay.titleLabel.text containsString:@"Search topic"], @"native search wording appears in the pill");
     CGPoint center = CGPointMake(CGRectGetMidX(searchFrame), CGRectGetMidY(searchFrame));
     UIView *hit = [fixtureRoot hitTest:center withEvent:nil];
@@ -239,16 +250,21 @@ static void runTests(UIViewController *host) {
         search.tag = tag;
         DKRelatedBarLayoutController(page);
         expect(material(search) != nil, @"collection and social ranking use glass");
+        CGRect frame = glassFrame(search);
+        expect(near(CGRectGetMinX(frame), 21) && near(CGRectGetMaxX(frame), 345) && near(CGRectGetHeight(frame), 32),
+               @"all standalone bottom pills use the main navigation capsule width and shared height");
     }
     search.tag = 300;
     musicOn = YES;
     DKRelatedBarLayoutController(page);
     CGRect circle = glassFrame(music);
     searchFrame = glassFrame(search);
-    expect(near(circle.size.width, 32) && near(circle.size.height, 32), @"music is circular");
-    expect(near(circle.origin.y, searchFrame.origin.y), @"music and search share a horizontal row");
-    expect(near(searchFrame.origin.x - CGRectGetMaxX(circle), 8), @"music and search have an eight-point gap");
-    expect(near(CGRectGetMaxX(searchFrame), 341), @"paired search clears the right action rail");
+    expectPairedFrames(searchFrame, circle, 21, 345);
+    expect([fixtureRoot hitTest:CGPointMake(CGRectGetMidX(searchFrame), CGRectGetMidY(searchFrame)) withEvent:nil] == searchContent,
+           @"search keeps its tap target when sharing the row with music");
+    CGPoint pairGap = CGPointMake(CGRectGetMaxX(searchFrame) + 4, CGRectGetMidY(searchFrame));
+    expect(!DKRelatedBarClaimsProgressPoint(progress, [progress convertPoint:pairGap fromView:fixtureRoot], nil),
+           @"touches between the paired buttons are outside both targets");
     expect(DKAdjustFadeFactor(badge) == 0 && DKAdjustFadeFactor(song) == 0 && badge.alpha == 1, @"native music text is replaced by a centered icon");
     UIView *icon = music.subviews.lastObject;
     expect([icon isKindOfClass:DKPlaybackButtonContent.class], @"music content sits above material");
@@ -259,26 +275,47 @@ static void runTests(UIViewController *host) {
     [badge sendActionsForControlEvents:UIControlEventTouchUpInside];
     expect(actions == 2, @"music keeps native action");
     expect([music.accessibilityElements isEqual:@[badge]], @"music accessibility exposes the visible button");
-    expect(near(searchFrame.size.width, 280), @"paired and standalone pills share width");
     search.hidden = YES;
     DKRelatedBarLayoutController(page);
     CGRect standaloneMusic = glassFrame(music);
-    expect(near(standaloneMusic.size.width, 280) && near(standaloneMusic.size.height, 32), @"standalone music uses a full pill");
+    expect(near(CGRectGetMinX(standaloneMusic), 21) && near(CGRectGetMaxX(standaloneMusic), 345)
+           && near(CGRectGetHeight(standaloneMusic), 32), @"standalone music uses a full navigation-aligned pill");
     DKPlaybackButtonContent *musicDisplay = (id)music.subviews.lastObject;
     expect(!musicDisplay.titleLabel.hidden && [musicDisplay.titleLabel.text containsString:@"Song title"], @"standalone music keeps its song title");
     search.hidden = NO;
     DKRelatedBarLayoutController(page);
-    expect(near(glassFrame(music).size.width, 32), @"circle is restored only beside search");
-    search.tag = 301;
-    DKRelatedBarLayoutController(page);
-    expect(near(glassFrame(music).size.width, 280), @"music beside a collection remains a pill");
-    expect(CGRectGetMaxY(glassFrame(music)) + 8 <= glassFrame(search).origin.y, @"unpaired pills occupy separate rows");
+    expectPairedFrames(glassFrame(search), glassFrame(music), 21, 345);
+    for (NSInteger tag = 301; tag <= 302; tag++) {
+        search.tag = tag;
+        DKRelatedBarLayoutController(page);
+        CGRect pill = glassFrame(search);
+        CGRect pairedMusic = glassFrame(music);
+        expectPairedFrames(pill, pairedMusic, 21, 345);
+        expect([fixtureRoot hitTest:CGPointMake(CGRectGetMidX(pill), CGRectGetMidY(pill)) withEvent:nil] == searchContent,
+               @"paired collection and ranking keep their native tap target");
+        hit = [fixtureRoot hitTest:CGPointMake(CGRectGetMidX(pairedMusic), CGRectGetMidY(pairedMusic)) withEvent:nil];
+        expect(hit == badge || [hit isDescendantOfView:badge],
+               @"music retains its separate native tap target beside collection and ranking");
+    }
     search.tag = 300;
     DKRelatedBarLayoutController(page);
     circle = glassFrame(music);
+    CGRect originalCapsule = fixtureMainCapsule;
+    fixtureMainCapsule = CGRectMake(25, 873, 313, 62);
+    DKRelatedBarLayoutController(page);
+    expectPairedFrames(glassFrame(search), glassFrame(music), 25, 338);
+    fixtureMainCapsule = CGRectMake(130, 873, 100, 62);
+    DKRelatedBarLayoutController(page);
+    CGRect narrowSearch = glassFrame(search), narrowMusic = glassFrame(music);
+    expect(near(CGRectGetMinX(narrowSearch), 130) && near(CGRectGetMinX(narrowMusic), 130)
+           && near(CGRectGetWidth(narrowSearch), 100) && near(CGRectGetWidth(narrowMusic), 100),
+           @"a narrow customized dock keeps both pills aligned at the full width");
+    expect(near(CGRectGetMinY(narrowSearch) - CGRectGetMaxY(narrowMusic), 8),
+           @"narrow aligned pills stay separately tappable on two rows");
+    fixtureMainCapsule = originalCapsule;
     fixtureRoot.frame = CGRectOffset(fixtureRoot.frame, -440, 0);
     DKRelatedBarLayoutController(page);
-    expect(near(glassFrame(music).origin.x, 21) && near(glassFrame(search).origin.x, 61), @"preloaded pages use local margins");
+    expectPairedFrames(glassFrame(search), glassFrame(music), 21, 345);
     fixtureRoot.frame = CGRectOffset(fixtureRoot.frame, 440, 0);
     DKRelatedBarLayoutController(page);
     for (int i = 0; i < 50; i++) {
@@ -302,7 +339,14 @@ static void runTests(UIViewController *host) {
     expect(near(849.1 - CGRectGetMaxY(glassFrame(search)), 14), @"configured progress offset keeps the safety gap");
     hasBar = NO;
     DKRelatedBarLayoutController(page);
-    expect(near(glassFrame(music).origin.x, 20) && near(CGRectGetMaxX(glassFrame(search)), 340), @"detail pages use their own viewport margins");
+    expectPairedFrames(glassFrame(search), glassFrame(music), 20, 300);
+    search.hidden = YES;
+    DKRelatedBarLayoutController(page);
+    standaloneMusic = glassFrame(music);
+    expect(near(CGRectGetMinX(standaloneMusic), 20) && near(CGRectGetMaxX(standaloneMusic), 300),
+           @"standalone detail pill uses the same compact horizontal span");
+    search.hidden = NO;
+    DKRelatedBarLayoutController(page);
     glassOn = NO;
     DKRelatedBarLayoutController(page);
     expect(!material(search) && !material(music), @"disabling removes both materials");
