@@ -1005,8 +1005,8 @@ static void DKProbeAppendFeed(NSMutableString *out) {
         }
         [pending addObjectsFromArray:node.subviews];
     }
-    [out appendFormat:@"视频表（AWEFeedDataSafeTableView 及子类）× %lu   视频全屏开关=%@\n",
-     (unsigned long)tables.count, DKVideoFullscreenOn() ? @"开" : @"关"];
+    [out appendFormat:@"视频表（AWEFeedDataSafeTableView 及子类）× %lu   视频全屏开关=%@  玻璃底栏=%@\n",
+     (unsigned long)tables.count, DKVideoFullscreenOn() ? @"开" : @"关", DKGlassTabBarActive() ? @"开" : @"关"];
 
     Class hudCls = NSClassFromString(@"AWEPlayInteractionViewController");
     for (UITableView *table in tables) {
@@ -1014,8 +1014,8 @@ static void DKProbeAppendFeed(NSMutableString *out) {
         CGFloat height = CGRectGetHeight(table.frame);
         NSNumber *original = DKVideoFeedTableOriginalHeight(table);
         NSString *stretchStatus;
-        if (!DKVideoFullscreenOn()) {
-            stretchStatus = original ? @"否（功能关闭，原高标记待清除）" : @"否（功能关闭）";
+        if (!DKVideoFeedTableImmersionActive(table)) {
+            stretchStatus = original ? @"否（不在沉浸作用域，原高标记待清除）" : @"否（不在沉浸作用域）";
         } else if (container <= 0.0) {
             stretchStatus = @"待判定（父容器尺寸未就绪）";
         } else if (original) {

@@ -162,7 +162,7 @@ static void DKSyncBackdrop(id owner, UIView *anchor, UIColor *color) {
     // 绝大多数内容没有原生背景，这里直接退出，不做任何链式遍历。
     if (!anchor || (!color && !applied)) return;
 
-    UIView *canvas = (color && DKVideoFullscreenOn()) ? DKBackdropCanvas(anchor) : nil;
+    UIView *canvas = (color && DKVideoFeedBackdropActive(anchor)) ? DKBackdropCanvas(anchor) : nil;
 
     DKRestoreBackdrop(anchor, canvas);
     if (!canvas) {
@@ -216,7 +216,7 @@ static BOOL DKIsUnderRichContent(UIViewController *controller) {
 static void DKSyncPlayerBackdrop(AWEPlayVideoViewController *controller) {
     if (DKIsUnderRichContent(controller)) return;
     DKSyncBackdrop(controller, controller.viewIfLoaded,
-                   DKVideoFullscreenOn() ? DKPlayerBackdropColor(controller) : nil);
+                   DKVideoFeedBackdropActive(controller.viewIfLoaded) ? DKPlayerBackdropColor(controller) : nil);
 }
 
 %hook AWEPlayVideoViewController
@@ -381,7 +381,7 @@ UIColor *DKRichBackdropColor(UIViewController *container) {
 static void DKSyncRichClips(UIView *view) {
     if (!view) return;
 
-    CGFloat full = DKVideoFullscreenOn() ? DKFullCellHeight(view) : 0.0;
+    CGFloat full = DKVideoFeedBackdropActive(view) ? DKFullCellHeight(view) : 0.0;
     if (full > CGRectGetHeight(view.bounds) + kDKSignatureTolerance) {
         DKAllowRichOverflow(view);
         return;
@@ -394,7 +394,7 @@ static void DKSyncKnowledgeGradientStretch(UIView *gradient) {
     if (!gradient) return;
 
     CGFloat height = CGRectGetHeight(gradient.bounds);
-    CGFloat full = DKVideoFullscreenOn() ? DKFullCellHeight(gradient) : 0.0;
+    CGFloat full = DKVideoFeedBackdropActive(gradient) ? DKFullCellHeight(gradient) : 0.0;
 
     if (height > 0.0 && full > height + kDKSignatureTolerance
         && DKApplyVerticalStretch(
@@ -873,7 +873,7 @@ static void DKApplyLiveLift(UIView *target, CGFloat lift, BOOL wanted) {
 static void DKSyncLiveChrome(AWELivePreStream4LayerContainerView *container) {
     gLiftRuns++;
 
-    CGFloat lift = DKVideoFullscreenOn() ? DKLiveChromeLift(container) : 0.0;
+    CGFloat lift = DKVideoFeedBackdropActive(container) ? DKLiveChromeLift(container) : 0.0;
     UIImageView *watermark = container.bottomDarkWatermark;
 
     DKApplyLiveLift(container.controlContainer, lift, lift > kDKSignatureTolerance);
@@ -934,20 +934,26 @@ NSString *DKLiveChromeStats(UIView *view) {
 
 %end
 
-static void DKPageChromeVisualRestore(void) {
+void DKVideoPageChromeRefresh(void) {
     for (UIView *view in gDKManagedVisualViews.allObjects) {
-        DKRestoreTransformBaseline(view, &kDKKnowledgeTransformKey);
-        DKRestoreTransformBaseline(view, &kDKRichGradientTransformKey);
-        DKRestoreTransformBaseline(view, &kDKVideoGradientTransformKey);
-        DKRestoreTransformBaseline(view, &kDKLiveChromeTransformKey);
-        DKRestoreRichOverflow(view);
+        if (!DKVideoFullscreenOn()) {
+            DKRestoreTransformBaseline(view, &kDKRichGradientTransformKey);
+            DKRestoreTransformBaseline(view, &kDKVideoGradientTransformKey);
+            if (!DKVideoFeedBackdropActive(view)) {
+                DKRestoreTransformBaseline(view, &kDKKnowledgeTransformKey);
+                DKRestoreTransformBaseline(view, &kDKLiveChromeTransformKey);
+                DKRestoreRichOverflow(view);
+                [gDKManagedVisualViews removeObject:view];
+            }
+        }
+        [view setNeedsLayout];
+        [view.superview setNeedsLayout];
     }
-    [gDKManagedVisualViews removeAllObjects];
 }
 
 %ctor {
     gDKManagedVisualViews = [NSHashTable weakObjectsHashTable];
-    DKVideoFullscreenRegisterRestore(DKPageChromeVisualRestore);
+    DKVideoFullscreenRegisterRestore(DKVideoPageChromeRefresh);
 }
 
 // 设置项统一注册在 DKVideoGeometry.xm，本文件只提供页面修饰这一套逻辑。

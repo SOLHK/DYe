@@ -92,6 +92,9 @@ CGFloat DKHUDStatusBarCoverHeight(UIView *hudView);
 /// 视频全屏开关变化时，立即更新已见进度条背景；关闭时由原生状态机恢复显隐。
 void DKProgressUnderlineRefresh(void);
 
+/// 开关变化时还原不再需要的背景/控件变换；玻璃仍开着时保留根 feed 所需的背景延伸。
+void DKVideoPageChromeRefresh(void);
+
 /// 注册一个「开关关闭时立刻还原」的回调。各分支在 %ctor 里登记，由统一的开关项触发。
 void DKVideoFullscreenRegisterRestore(void (*restore)(void));
 

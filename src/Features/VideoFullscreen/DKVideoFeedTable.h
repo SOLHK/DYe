@@ -24,6 +24,15 @@ UIView *DKFeedTableForView(UIView *view);
 /// 该表撑高前的高度；没被撑高过返回 nil。
 NSNumber *DKVideoFeedTableOriginalHeight(UIView *table);
 
+/// 视频全屏沿用原作用域；仅开玻璃时只接管主底栏根页面的首页 / 朋友表。
+BOOL DKVideoFeedTableImmersionActive(UIView *table);
+
+/// 背景是否需要铺到 Cell 底部；仅开玻璃时必须是已经撑高的根 feed 表。
+BOOL DKVideoFeedBackdropActive(UIView *view);
+
+/// 两个开关变化时重排已见的表，保留当前行位置；不再需要沉浸的表恢复原高。
+void DKVideoFeedTableRefresh(void);
+
 /// 在详情页的原生行高或分页计算之前准备子表尺寸；未入树时取已加载控制器的高度。
 BOOL DKVideoFeedTablePrepareForController(UIViewController *controller, UITableView *table);
 
@@ -32,6 +41,9 @@ NSString *DKVideoDetailTableStats(void);
 
 /// iPad 首页建行前的表准备与整页行高修正统计。
 NSString *DKVideoPadFeedTableStats(void);
+
+/// 41.1 玻璃底栏独立开启时的首页行高与分页吸附修正统计。
+NSString *DKGlassFeedRowHeightStats(void);
 
 /// HUD 钉位与视频表修正的会话累计统计；首页和详情控制器布局分别报告调用与补正次数。
 NSString *DKVideoFeedTableStats(void);

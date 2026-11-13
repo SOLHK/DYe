@@ -18,6 +18,7 @@
 #import "DKTabBarPageImmersion.h"
 #import "DKGlassTabBar.h"
 #import "DKVideoFullscreen.h"
+#import "DKVideoFeedTable.h"
 #import "DouyinHeaders.h"
 
 #import <objc/runtime.h>
@@ -174,6 +175,8 @@ static void DKProfileSyncContainer(AWEProfileBaseContainerViewController *vc) {
 }
 
 void DKTabBarPageImmersionSetNeedsUpdate(void) {
+    DKVideoFeedTableRefresh();
+    DKVideoPageChromeRefresh();
     if (gImmersionScheduled) return;
     gImmersionScheduled = YES;
     dispatch_async(dispatch_get_main_queue(), ^{

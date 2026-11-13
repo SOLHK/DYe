@@ -10,6 +10,7 @@ on:
       - 'control'
       - 'DYKiller.plist'
       - '.github/**'
+      - 'tests/**'
   workflow_dispatch:
 
 permissions:
@@ -38,6 +39,11 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Check feed immersion geometry
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -pedantic tests/feed_immersion_geometry_test.c -lm -o "$RUNNER_TEMP/feed-immersion-test"
+          "$RUNNER_TEMP/feed-immersion-test"
 
       - name: Resolve Theos cache key
         run: |

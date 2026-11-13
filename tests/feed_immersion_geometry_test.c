@@ -1,0 +1,113 @@
+#include "../src/Features/VideoFullscreen/DKFeedImmersionGeometry.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+
+static unsigned int checks;
+
+static void expect(int condition, const char *name) {
+    checks++;
+    if (!condition) {
+        fprintf(stderr, "FAIL: %s\n", name);
+        exit(EXIT_FAILURE);
+    }
+}
+
+static int close_to(double actual, double expected) {
+    return isfinite(actual) && fabs(actual - expected) < 1e-7;
+}
+
+int main(void) {
+    // 41.1 diagnostic capture: a 873pt viewport inside a 956pt root leaves
+    // exactly 83pt of the root background beneath the floating glass bar.
+    expect(DKFeedHasBottomBarGap(873.0, 956.0, 83.0),
+           "captured 83pt reservation is owned by the floating bottom bar");
+    expect(!DKFeedHasBottomBarGap(600.0, 956.0, 83.0),
+           "native comment-panel shrink is not a bottom-bar reservation");
+    expect(!DKFeedHasBottomBarGap(0.0, 956.0, 83.0),
+           "an unready feed cannot establish a native-height baseline");
+    expect(!DKFeedHasBottomBarGap(873.0, 0.0, 83.0),
+           "an unready container does not stretch a valid feed");
+    expect(!DKFeedHasBottomBarGap(873.0, 956.0, 0.0),
+           "a missing bottom bar does not own the gap");
+    expect(!DKFeedHasBottomBarGap(956.0, 956.0, 83.0),
+           "an already full-height feed needs no repeated expansion");
+    expect(!DKFeedHasBottomBarGap(955.6, 956.0, 83.0),
+           "subpixel empty space does not activate immersion");
+    expect(DKFeedHasBottomBarGap(872.6, 956.0, 83.0),
+           "bottom-bar pixel alignment accepts a subpixel gap excess");
+    expect(!DKFeedHasBottomBarGap(872.4, 956.0, 83.0),
+           "a gap exceeding the bar reservation is rejected");
+    expect(!DKFeedHasBottomBarGap(400.0, 956.0, 600.0),
+           "an incomplete layout below half the container is rejected");
+    expect(!DKFeedHasBottomBarGap(NAN, 956.0, 83.0),
+           "nonfinite feed geometry is rejected");
+    expect(!DKFeedHasBottomBarGap(873.0, INFINITY, 83.0),
+           "nonfinite container geometry is rejected");
+    expect(!DKFeedHasBottomBarGap(873.0, 956.0, NAN),
+           "nonfinite bar geometry is rejected");
+    expect(close_to(DKFeedImmersiveRowHeight(873.0, 873.0, 956.0), 956.0),
+           "captured full-page row covers the 83pt bottom gap");
+    expect(close_to(DKFeedImmersiveRowHeight(956.0, 873.0, 956.0), 956.0),
+           "already expanded rows do not accumulate another bottom inset");
+    expect(close_to(DKFeedImmersiveRowHeight(320.0, 873.0, 956.0), 320.0),
+           "special-height card keeps its native height");
+    expect(close_to(DKFeedImmersiveRowHeight(-1.0, 873.0, 956.0), -1.0),
+           "automatic row height remains automatic");
+    expect(close_to(DKFeedImmersiveRowHeight(0.0, 873.0, 956.0), 0.0),
+           "unready row height remains unready");
+    expect(close_to(DKFeedImmersiveRowHeight(873.0, 0.0, 956.0), 873.0),
+           "missing native baseline does not opt a row into immersion");
+    expect(close_to(DKFeedImmersiveRowHeight(873.0, 873.0, 873.0), 873.0),
+           "a restored viewport has no extra height to apply");
+    expect(close_to(DKFeedImmersiveRowHeight(873.0, 873.0, 873.4), 873.0),
+           "subpixel viewport noise does not cause expansion");
+    expect(close_to(DKFeedImmersiveRowHeight(872.51, 873.0, 956.0), 956.0),
+           "3x pixel-alignment drift still matches a full-page row");
+    expect(close_to(DKFeedImmersiveRowHeight(872.49, 873.0, 956.0), 872.49),
+           "a row outside the baseline tolerance remains native");
+    expect(close_to(DKFeedImmersiveRowHeight(955.51, 873.0, 956.0), 956.0),
+           "already expanded subpixel rows normalize only once");
+    expect(isnan(DKFeedImmersiveRowHeight(NAN, 873.0, 956.0)),
+           "nonfinite native height is returned unchanged");
+    expect(close_to(DKFeedImmersiveRowHeight(873.0, NAN, 956.0), 873.0),
+           "nonfinite baseline prevents row correction");
+    expect(close_to(DKFeedImmersiveRowHeight(873.0, 873.0, INFINITY), 873.0),
+           "nonfinite viewport prevents row correction");
+
+    // The anchor is the actual row rect, not offset / one assumed row height.
+    double old_origin = 5.0 * 873.0;
+    double new_origin = 5.0 * 956.0;
+    expect(close_to(DKFeedOffsetAfterResize(old_origin, old_origin, 873.0,
+                                          new_origin, 956.0), new_origin),
+           "page index five remains at its top after expansion");
+    double old_offset = old_origin + 0.25 * 873.0;
+    double new_offset = DKFeedOffsetAfterResize(old_offset, old_origin, 873.0,
+                                               new_origin, 956.0);
+    expect(close_to(new_offset, new_origin + 0.25 * 956.0),
+           "a partially scrolled page keeps its within-row position");
+    expect(close_to(DKFeedOffsetAfterResize(new_offset, new_origin, 956.0,
+                                          old_origin, 873.0), old_offset),
+           "disabling immersion restores the same row and scroll position");
+
+    // A 300pt card before two full-page rows breaks the uniform-row assumption.
+    old_origin = 300.0 + 2.0 * 873.0;
+    new_origin = 300.0 + 2.0 * 956.0;
+    expect(close_to(DKFeedOffsetAfterResize(old_origin + 436.5, old_origin, 873.0,
+                                          new_origin, 956.0), new_origin + 478.0),
+           "preceding special cards do not change the selected content row");
+    expect(close_to(DKFeedOffsetAfterResize(1000.0, 873.0, 300.0,
+                                          956.0, 300.0), 1083.0),
+           "a special-card anchor moves by its actual row-origin change");
+    expect(close_to(DKFeedOffsetAfterResize(100.0, 0.0, 0.0, 0.0, 956.0), 100.0),
+           "unready old geometry does not produce a divide-by-zero offset");
+    expect(close_to(DKFeedOffsetAfterResize(100.0, 0.0, 873.0, 0.0, 0.0), 100.0),
+           "unready destination geometry leaves the current offset alone");
+    expect(close_to(DKFeedOffsetAfterResize(100.0, NAN, 873.0, 0.0, 956.0), 100.0),
+           "nonfinite row geometry leaves the current offset alone");
+    expect(isnan(DKFeedOffsetAfterResize(NAN, 0.0, 873.0, 0.0, 956.0)),
+           "nonfinite source offset is not converted into a plausible new row");
+
+    printf("PASS: %u feed immersion geometry checks\n", checks);
+    return EXIT_SUCCESS;
+}

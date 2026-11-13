@@ -1479,6 +1479,7 @@ UIView *DKGlassTabBarCollapsedHitView(void) {
         });
         return DKSettingsWithInfo(item,
             @"悬浮底栏、清屏按钮与长按倍速提示共用此材质；清屏按钮按原生分组悬浮，长视频的后退、暂停与前进共用胶囊。"
+            @"首页与朋友页内容自动延伸至底栏后方，文案和进度条保持原位，无需开启视频全屏。"
             @"模糊玻璃使用系统 Regular；清透玻璃显示更多背后视频细节。");
     });
 
