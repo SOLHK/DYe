@@ -1,139 +1,134 @@
 #import "DKMusicEntryGlass.h"
-#import "DKPlaybackCleanRules.h"
-#import "DKPlaybackOverlay.h"
-#import "DKRelatedBarBackground.h"
-#import "DKGlassTabBar.h"
 #import "DKGlassFlexView.h"
-#import "DKKeys.h"
-#import "DKUtils.h"
 #import "DKViewAdjust.h"
-#import "DouyinHeaders.h"
 #import <objc/runtime.h>
 
-@interface DKMusicEntryGlassState : NSObject
-@property (nonatomic, strong) NSMutableArray<UIView *> *content;
-@property (nonatomic, weak) UIView *badge;
+@interface DKMusicEntryState : NSObject
+@property (nonatomic, weak) UIView *target;
+@property (nonatomic, strong) UIImageView *icon;
+@property (nonatomic, strong) NSHashTable<UIView *> *hiddenContent;
+@end
+@implementation DKMusicEntryState
 @end
 
-@implementation DKMusicEntryGlassState
-@end
+static char kDKMusicEntryStateKey;
+static char kDKMusicEntryOpacityKey;
 
-static char kDKMusicEntryGlassStateKey;
-static BOOL gDKMusicEntryGlassUsed;
-
-void DKMusicEntryGlassRestoreContent(UIView *content) {
-    DKMusicEntryGlassState *state = objc_getAssociatedObject(content.superview, &kDKMusicEntryGlassStateKey);
-    if (![state.content containsObject:content]) return;
-    DKAdjustTransform(content, CGAffineTransformIdentity);
-    UIView *badge = state.badge;
-    if (badge == content || [badge isDescendantOfView:content]) {
-        DKAdjustClearBackground(badge, NO);
-        state.badge = nil;
+static BOOL DKMusicEntryCanTap(UIView *view) {
+    if (!view.userInteractionEnabled || view.hidden || view.alpha <= 0.01 || CGRectIsEmpty(view.bounds)) return NO;
+    if ([view isKindOfClass:UIControl.class]) {
+        UIControl *control = (UIControl *)view;
+        if (control.enabled && control.allControlEvents) return YES;
     }
-    [state.content removeObjectIdenticalTo:content];
+    for (UIGestureRecognizer *gesture in view.gestureRecognizers) {
+        if ([gesture isKindOfClass:UITapGestureRecognizer.class] && gesture.enabled
+            && ((UITapGestureRecognizer *)gesture).numberOfTapsRequired == 1) return YES;
+    }
+    return NO;
 }
 
-// 只清除已识别的汽水入口底色，歌曲文案和其他图层继续由抖音绘制。
-static UIView *DKMusicEntryBadge(UIView *view) {
-    if (view.hidden) return nil;
-    if ([view isKindOfClass:UIButton.class]) {
-        UIButton *button = (UIButton *)view;
-        if ([button.currentTitle hasPrefix:@"去汽水听"]
-            || [button.accessibilityLabel hasPrefix:@"去汽水听"]) return button;
-    }
-    if ([view isKindOfClass:UILabel.class]) {
-        UILabel *label = (UILabel *)view;
-        if ([label.text hasPrefix:@"去汽水听"] || [label.accessibilityLabel hasPrefix:@"去汽水听"]) {
-            return [label.superview isKindOfClass:UIButton.class] ? label.superview : label;
-        }
-    }
+static UIView *DKMusicEntryLabel(UIView *view) {
+    if (view.hidden || view.alpha <= 0.01 || [view isKindOfClass:DKGlassFlexView.class]) return nil;
+    NSString *text = view.accessibilityLabel;
+    if ([view respondsToSelector:@selector(text)]) text = [(id)view text];
+    if ([text isKindOfClass:NSString.class] && [text containsString:@"去汽水听"]) return view;
     for (UIView *child in view.subviews) {
-        UIView *badge = DKMusicEntryBadge(child);
-        if (badge) return badge;
+        UIView *label = DKMusicEntryLabel(child);
+        if (label) return label;
     }
     return nil;
 }
 
-static void DKMusicEntrySyncRow(UIView *row, CGRect frame) {
-    DKMusicEntryGlassState *state = objc_getAssociatedObject(row, &kDKMusicEntryGlassStateKey);
-    if (CGRectIsEmpty(frame)) {
-        if (!state) return;
-        for (UIView *content in state.content) DKAdjustTransform(content, CGAffineTransformIdentity);
-        DKAdjustClearBackground(state.badge, NO);
-        DKAdjustClearBackground(row, NO);
-        DKRelatedBarSyncGlass(row, CGRectNull);
-        objc_setAssociatedObject(row, &kDKMusicEntryGlassStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        return;
+static UIView *DKMusicEntryFirstTarget(UIView *view) {
+    if (view.hidden || view.alpha <= 0.01 || [view isKindOfClass:DKGlassFlexView.class]) return nil;
+    if (DKMusicEntryCanTap(view)) return view;
+    for (UIView *child in view.subviews) {
+        UIView *target = DKMusicEntryFirstTarget(child);
+        if (target) return target;
     }
-
-    NSMutableArray<UIView *> *content = [NSMutableArray array];
-    CGRect original = CGRectNull;
-    UIView *badge = nil;
-    for (UIView *child in row.subviews) {
-        if ([child isKindOfClass:DKGlassFlexView.class] || child.hidden
-            || child.alpha <= 0.01 || CGRectIsEmpty(child.bounds)) continue;
-        [content addObject:child];
-        // 用 center 和 bounds 还原原生位置，避免读到上一次收窄后的 frame。
-        CGSize size = child.bounds.size;
-        CGRect rect = CGRectMake(child.center.x - size.width / 2.0, child.center.y - size.height / 2.0,
-                                 size.width, size.height);
-        original = CGRectUnion(original, rect);
-        if (!badge) badge = DKMusicEntryBadge(child);
-    }
-    if (CGRectIsEmpty(original)) {
-        if (state) DKMusicEntrySyncRow(row, CGRectNull);
-        return;
-    }
-
-    for (UIView *previous in state.content) {
-        if (![content containsObject:previous]) DKAdjustTransform(previous, CGAffineTransformIdentity);
-    }
-    if (state.badge != badge) DKAdjustClearBackground(state.badge, NO);
-    if (!state) {
-        state = [DKMusicEntryGlassState new];
-        objc_setAssociatedObject(row, &kDKMusicEntryGlassStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        gDKMusicEntryGlassUsed = YES;
-    }
-    state.content = content;
-    state.badge = badge;
-    DKAdjustClearBackground(row, YES);
-    DKAdjustClearBackground(badge, YES);
-
-    // 两端给文字留出余量。原生内容够短时只平移，长歌名按可用空间收窄。
-    CGRect interior = CGRectInset(frame, 10.0, 0.0);
-    CGFloat scale = MIN(1.0, CGRectGetWidth(interior) / CGRectGetWidth(original));
-    for (UIView *child in content) {
-        CGFloat relative = child.center.x - CGRectGetMinX(original);
-        CGFloat x = CGRectGetMinX(interior) + relative * scale - child.center.x;
-        DKAdjustTransform(child, CGAffineTransformMake(scale, 0, 0, 1, x, 0));
-    }
-    DKRelatedBarSyncGlass(row, frame);
+    return nil;
 }
 
-void DKMusicEntryGlassApplyStack(UIView *stack) {
-    BOOL enabled = DKGlassTabBarActive();
-    if (!enabled && !gDKMusicEntryGlassUsed) return;
-    if (![stack isKindOfClass:UIStackView.class]) return;
-    AWEPlayInteractionViewController *controller = (id)DKPlayInteractionControllerForView(stack);
-    if (![controller respondsToSelector:@selector(leftContainerView)] || controller.leftContainerView != stack) return;
-    enabled = enabled && !DKPlaybackOverlayIsPureControl(stack)
-        && DKPrefDisplayMode(DKKeyPlaybackMusicInfoMode) == DKDisplayModeShow;
-
-    for (UIView *row in ((UIStackView *)stack).arrangedSubviews) {
-        CGRect frame = CGRectNull;
-        if (enabled && !row.hidden && row.alpha > 0.01
-            && [DKCleanKeyForRow(row) isEqualToString:DKKeyPlaybackMusicInfoMode]) {
-            CGRect bounds = CGRectInset(row.bounds, 0, 2.0);
-            CGRect group = DKGlassTabBarGroupFrame(row);
-            if (CGRectIsEmpty(group)) {
-                frame = CGRectInset(bounds, 5.0, 0);
-            } else {
-                group.origin.y = CGRectGetMinY(bounds);
-                group.size.height = CGRectGetHeight(bounds);
-                frame = CGRectIntersection(bounds, group);
-            }
-            if (CGRectGetWidth(frame) <= 20.0) frame = CGRectNull;
-        }
-        DKMusicEntrySyncRow(row, frame);
+UIView *DKMusicEntryTarget(UIView *row) {
+    UIView *label = DKMusicEntryLabel(row);
+    for (UIView *view = label; view && view != row; view = view.superview) {
+        if (DKMusicEntryCanTap(view)) return view;
     }
+    for (UIView *child in row.subviews) {
+        UIView *target = DKMusicEntryFirstTarget(child);
+        if (target) return target;
+    }
+    return nil;
+}
+
+static void DKMusicEntryRestoreOpacity(UIView *view) {
+    NSNumber *original = objc_getAssociatedObject(view, &kDKMusicEntryOpacityKey);
+    if (!original) return;
+    if (view.layer.opacity == 0.0) view.layer.opacity = original.floatValue;
+    objc_setAssociatedObject(view, &kDKMusicEntryOpacityKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+void DKMusicEntryGlassPrepareRow(UIView *row) {
+    DKMusicEntryState *state = objc_getAssociatedObject(row, &kDKMusicEntryStateKey);
+    if (state.target) DKAdjustTransform(state.target, CGAffineTransformIdentity);
+}
+
+void DKMusicEntryGlassRestoreContent(UIView *content) {
+    UIView *row = content.superview;
+    DKMusicEntryState *state = objc_getAssociatedObject(row, &kDKMusicEntryStateKey);
+    if (state.target == content || [state.target isDescendantOfView:content]) {
+        DKMusicEntryGlassPrepareRow(row);
+        state.target = nil;
+    }
+    DKMusicEntryRestoreOpacity(content);
+    [state.hiddenContent removeObject:content];
+}
+
+void DKMusicEntryGlassSync(UIView *row, UIView *target, CGRect frame) {
+    DKMusicEntryState *state = objc_getAssociatedObject(row, &kDKMusicEntryStateKey);
+    if (!target || CGRectIsEmpty(frame)) {
+        if (!state) return;
+        DKMusicEntryGlassPrepareRow(row);
+        for (UIView *content in state.hiddenContent.allObjects) DKMusicEntryRestoreOpacity(content);
+        [state.icon removeFromSuperview];
+        objc_setAssociatedObject(row, &kDKMusicEntryStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    if (!state) {
+        state = [DKMusicEntryState new];
+        state.hiddenContent = [NSHashTable weakObjectsHashTable];
+        state.icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"music.note"
+            withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:21 weight:UIImageSymbolWeightSemibold]]];
+        state.icon.contentMode = UIViewContentModeCenter;
+        state.icon.tintColor = UIColor.whiteColor;
+        state.icon.userInteractionEnabled = NO;
+        state.icon.accessibilityElementsHidden = YES;
+        objc_setAssociatedObject(row, &kDKMusicEntryStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (state.target != target) DKMusicEntryGlassPrepareRow(row);
+    state.target = target;
+    for (UIView *content in row.subviews) {
+        if (content == state.icon || [content isKindOfClass:DKGlassFlexView.class]) continue;
+        if (!objc_getAssociatedObject(content, &kDKMusicEntryOpacityKey) || content.layer.opacity != 0.0) {
+            objc_setAssociatedObject(content, &kDKMusicEntryOpacityKey, @(content.layer.opacity),
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        content.layer.opacity = 0.0;
+        [state.hiddenContent addObject:content];
+    }
+    // 真实点击视图映射到圆钮，UIKit 按当前位置接收触摸并执行原生 target / 手势。
+    CGRect destination = [target.superview convertRect:frame fromView:row];
+    CGSize size = target.bounds.size;
+    DKAdjustTransform(target, CGAffineTransformMake(
+        destination.size.width / size.width, 0, 0, destination.size.height / size.height,
+        CGRectGetMidX(destination) - target.center.x, CGRectGetMidY(destination) - target.center.y));
+    state.icon.frame = frame;
+    if (state.icon.superview != row) [row addSubview:state.icon];
+    [row bringSubviewToFront:state.icon];
+}
+
+UIView *DKMusicEntryGlassHitTest(UIView *row, CGPoint point, UIEvent *event) {
+    DKMusicEntryState *state = objc_getAssociatedObject(row, &kDKMusicEntryStateKey);
+    UIView *target = state.target;
+    return [target hitTest:[target convertPoint:point fromView:row] withEvent:event];
 }

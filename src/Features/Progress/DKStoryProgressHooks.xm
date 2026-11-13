@@ -9,6 +9,7 @@
 #import "DouyinHeaders.h"
 #import "DKPlaybackOverlay.h"
 #import "DKProgressOffset.h"
+#import "DKRelatedBarBackground.h"
 
 %hook AWEStoryProgressContainerView
 
@@ -16,6 +17,7 @@
     %orig;
     DKPlaybackOverlayLayoutProgress(self);
     DKStoryIndicatorLayout(self);
+    DKRelatedBarBackgroundApplyStack(self);
 }
 
 // 容器随 cell 平移时不重新布局，挂入窗口时也同步一次。
@@ -23,6 +25,13 @@
     %orig;
     DKPlaybackOverlayLayoutProgress(self);
     DKStoryIndicatorLayout(self);
+    DKRelatedBarBackgroundApplyStack(self);
+}
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = %orig(point, event);
+    if (hit && DKRelatedBarClaimsProgressPoint(self, point, event)) return nil;
+    return hit;
 }
 
 %end

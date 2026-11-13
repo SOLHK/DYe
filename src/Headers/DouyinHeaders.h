@@ -153,6 +153,7 @@
 @property (nonatomic, assign) BOOL isDisplaying;
 @property (nonatomic, assign) BOOL isPreload;
 @property (nonatomic, readonly, strong) UIView *leftContainerView;
+@property (nonatomic, readonly, strong) UIView *rightContainerView;
 @property (nonatomic, readonly, strong) UIView *bottomContainerView;
 - (void)performCommentAction;
 - (BOOL)isCommentVCShowing;

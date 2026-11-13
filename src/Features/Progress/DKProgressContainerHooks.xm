@@ -10,6 +10,7 @@
 #import "DKProgressOffset.h"
 #import "DKProgressTime.h"
 #import "DKPlaybackOverlay.h"
+#import "DKRelatedBarBackground.h"
 
 %hook AWEDPlayerProgressContainerView
 
@@ -18,6 +19,7 @@
     DKPlaybackOverlayLayoutProgress(self);
     DKProgressTimeLayoutContainer(self);
     DKProgressOffsetLayoutContainer(self);
+    DKRelatedBarBackgroundApplyStack(self);
 }
 
 %end

@@ -22,6 +22,7 @@
 #import "DKProgressTime.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
+#import "DKRelatedBarBackground.h"
 
 typedef NS_ENUM(NSInteger, DKInfoRowKind) {
     DKInfoRowOther = 0,        // 非左侧元素行
@@ -98,7 +99,7 @@ static CGFloat DKInfoScale(DKInfoRowKind kind) {
 
 // 设置的上移量；视频时长显示在进度条上方时至少为它要的让位高度。
 static CGFloat DKInfoOffset(AWEElementStackView *stack) {
-    return MAX(DKAdjustValue(DKKeyInfoOffset), DKProgressTimeLift(stack));
+    return MAX(MAX(DKAdjustValue(DKKeyInfoOffset), DKProgressTimeLift(stack)), DKRelatedBarStackLift(stack));
 }
 
 #pragma mark - 内容底边
@@ -125,6 +126,7 @@ static void DKInfoCollectContentBottom(UIView *view, UIView *row, CGFloat *botto
 
 // 行内可见内容的最大底边（行坐标）：非空文本的标签与有图的图片视图；找不到时取行底。
 static CGFloat DKInfoRowContentBottom(UIView *row) {
+    if (DKRelatedBarOwnsRow(row)) return CGRectGetMaxY(row.bounds);
     CGFloat bottom = CGRectGetMinY(row.bounds);
     BOOL found = NO;
     DKInfoCollectContentBottom(row, row, &bottom, &found);

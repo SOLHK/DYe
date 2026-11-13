@@ -12,6 +12,7 @@
 #import "DKProgressTime.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
+#import "DKRelatedBarBackground.h"
 
 static NSHashTable<AWEElementStackView *> *gDKInteractionStacks;
 
@@ -41,7 +42,7 @@ static CGFloat DKInteractionScale(NSString *key) {
 
 // 设置的上移量；视频时长显示在进度条上方时至少为它要的让位高度。view 为右侧栈或进度条容器。
 static CGFloat DKInteractionOffset(UIView *view) {
-    return MAX(DKAdjustValue(DKKeyInteractionOffset), DKProgressTimeLift(view));
+    return MAX(MAX(DKAdjustValue(DKKeyInteractionOffset), DKProgressTimeLift(view)), DKRelatedBarStackLift(view));
 }
 
 // 缩放或位移生效时，右侧栈的几何偏离抖音原位。
@@ -322,7 +323,8 @@ NSString *DKInteractionAppearanceStatus(void) {
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *hit = %orig(point, event);
-    if (hit && DKInteractionStackClaimsPoint(self, point, event)) return nil;
+    if (hit && (DKRelatedBarClaimsProgressPoint(self, point, event)
+        || DKInteractionStackClaimsPoint(self, point, event))) return nil;
     return hit;
 }
 

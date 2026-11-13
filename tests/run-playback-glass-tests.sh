@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+build_dir="${RUNNER_TEMP}/dye-ui-test"
+results="${RUNNER_TEMP}/dye-ui-results"
+app="${build_dir}/DYeLayoutTests.app"
+mkdir -p "$app" "$results"
+sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
+includes=()
+while IFS= read -r directory; do includes+=("-I${directory}"); done < <(find src -type d)
+xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" \
+    -isysroot "$sdk" -fobjc-arc -Wno-incomplete-implementation '-DDK_VERSION=@"1.03"' \
+    "${includes[@]}" tests/playback_glass_test.m \
+    src/Features/PlaybackClean/DKRelatedBarBackground.m \
+    src/Features/PlaybackClean/DKMusicEntryGlass.m \
+    src/Shared/DKViewAdjust.m src/Shared/DKGlassFlexView.m \
+    -framework UIKit -framework Foundation -framework QuartzCore -o "$app/DYeLayoutTests"
+cat > "$app/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>dev.dye.layout-tests</string>
+<key>CFBundleExecutable</key><string>DYeLayoutTests</string>
+<key>CFBundleName</key><string>DYeLayoutTests</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>LSRequiresIPhoneOS</key><true/>
+<key>UILaunchScreen</key><dict/>
+<key>UIDeviceFamily</key><array><integer>1</integer></array>
+<key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string></array>
+</dict></plist>
+PLIST
+codesign --force --sign - "$app"
+xcrun simctl list devices available -j > "$build_dir/devices.json"
+device=$(python3 - "$build_dir/devices.json" <<'PY'
+import json, sys
+for runtime, devices in json.load(open(sys.argv[1]))['devices'].items():
+    if 'iOS-' not in runtime or int(runtime.split('iOS-')[-1].split('-')[0]) < 26:
+        continue
+    for device in devices:
+        if device['isAvailable'] and device['name'].startswith('iPhone'):
+            print(device['udid'])
+            sys.exit(0)
+raise SystemExit('No available iOS 26+ simulator')
+PY
+)
+state=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; ident=sys.argv[1]; print(next(d["state"] for v in json.load(sys.stdin)["devices"].values() for d in v if d["udid"]==ident))' "$device")
+if [[ "$state" != "Booted" ]]; then xcrun simctl boot "$device"; fi
+xcrun simctl bootstatus "$device" -b
+xcrun simctl install "$device" "$app"
+xcrun simctl launch "$device" dev.dye.layout-tests
+container=$(xcrun simctl get_app_container "$device" dev.dye.layout-tests data)
+for attempt in {1..60}; do
+    if [[ -f "$container/Documents/result.txt" ]]; then break; fi
+    sleep 1
+done
+if [[ -f "$container/Documents/playback-glass.png" ]]; then
+    cp "$container/Documents/playback-glass.png" "$results/"
+fi
+if [[ ! -f "$container/Documents/result.txt" ]]; then
+    echo 'UIKit test app produced no result' >&2
+    exit 1
+fi
+cp "$container/Documents/result.txt" "$results/"
+cat "$results/result.txt"
+grep -q '^PASS ' "$results/result.txt"

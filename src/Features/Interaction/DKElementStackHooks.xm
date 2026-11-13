@@ -19,6 +19,13 @@
 
 %hook AWEElementStackView
 
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = DKRelatedBarHitTestStack(self, point, event);
+    if (hit) return hit;
+    hit = %orig(point, event);
+    return hit == self && DKRelatedBarStackOwnsRows(self) ? nil : hit;
+}
+
 - (void)layoutSubviews {
     // 行的显隐在布局前落定，栈按最终的可见行排布一次。
     DKPlaybackCleanApplyStack(self);
@@ -34,6 +41,22 @@
 %end
 
 %hook AWEBaseElementView
+
+- (void)layoutSubviews {
+    DKRelatedBarPrepareRow(self);
+    %orig;
+    DKRelatedBarBackgroundApplyStack(self.superview);
+}
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    if (DKRelatedBarOwnsRow(self)) return DKRelatedBarHitTestRow(self, point, event);
+    return %orig(point, event);
+}
+
+- (void)willMoveToSuperview:(UIView *)superview {
+    if (superview != self.superview) DKRelatedBarRemoveRow(self);
+    %orig;
+}
 
 // 元素在已有行内换内容时（如解除静音后「取消静音」换成音乐组件）行尺寸不变，抖音不重排栈。
 - (void)didAddSubview:(UIView *)subview {
