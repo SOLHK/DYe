@@ -38,7 +38,7 @@ import json, sys
 for runtime, devices in json.load(open(sys.argv[1]))['devices'].items():
     if 'iOS-' not in runtime or int(runtime.split('iOS-')[-1].split('-')[0]) < 26:
         continue
-    for device in devices:
+    for device in sorted(devices, key=lambda d: 'Pro Max' not in d['name']):
         if device['isAvailable'] and device['name'].startswith('iPhone'):
             print(device['udid'])
             sys.exit(0)

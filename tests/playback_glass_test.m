@@ -189,6 +189,7 @@ static void runTests(UIViewController *host) {
     expect(hit == badge || [hit isDescendantOfView:badge], [NSString stringWithFormat:@"music hit reaches native button, actual=%@ badge=%@ alpha=%.2f frame=%@", hit, badge, badge.alpha, NSStringFromCGRect([fixtureRoot convertRect:badge.bounds fromView:badge])]);
     [badge sendActionsForControlEvents:UIControlEventTouchUpInside];
     expect(actions == 2, @"music keeps native action");
+    expect([music.accessibilityElements isEqual:@[badge]], @"music accessibility exposes the visible button");
     for (int i = 0; i < 50; i++) {
         DKRelatedBarPrepareRow(search);
         DKRelatedBarPrepareRow(music);
@@ -211,12 +212,6 @@ static void runTests(UIViewController *host) {
     hasBar = NO;
     DKRelatedBarLayoutController(page);
     expect(near(glassFrame(music).origin.x, 20) && near(CGRectGetMaxX(glassFrame(search)), 420), @"detail pages use their own viewport margins");
-    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithBounds:host.view.bounds];
-    UIImage *shot = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
-        [host.view drawViewHierarchyInRect:host.view.bounds afterScreenUpdates:NO];
-    }];
-    NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-    [UIImagePNGRepresentation(shot) writeToFile:[documents stringByAppendingPathComponent:@"playback-glass.png"] atomically:YES];
     glassOn = NO;
     DKRelatedBarLayoutController(page);
     expect(!material(search) && !material(music), @"disabling removes both materials");
@@ -226,6 +221,42 @@ static void runTests(UIViewController *host) {
     expect(page.bottom.clipsToBounds, @"original stack clipping restored");
     expect(DKRelatedBarStackLift(page.left) == 0, @"caption reservation cleared");
     expect(searchContent.backgroundColor != UIColor.clearColor, @"native backdrop restored");
+    expect(music.accessibilityElements == nil, @"native music accessibility restored");
+    [badge removeFromSuperview];
+    UIView *gestureTarget = [[UIView alloc] initWithFrame:CGRectMake(170, -4, 66, 22)];
+    UILabel *gestureLabel = [[UILabel alloc] initWithFrame:gestureTarget.bounds];
+    gestureLabel.text = @"去汽水听";
+    [gestureTarget addSubview:gestureLabel];
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:page action:@selector(tap:)];
+    [gestureTarget addGestureRecognizer:tap];
+    [music addSubview:gestureTarget];
+    glassOn = YES;
+    DKRelatedBarLayoutController(page);
+    expect(DKMusicEntryTarget(music) == gestureTarget, @"gesture-backed music entry resolved");
+    circle = glassFrame(music);
+    hit = [fixtureRoot hitTest:CGPointMake(CGRectGetMidX(circle), CGRectGetMidY(circle)) withEvent:nil];
+    expect(hit == gestureTarget && tap.view == gestureTarget, @"music retains its original tap recognizer and view");
+    musicOn = NO;
+    DKRelatedBarLayoutController(page);
+    expect(!material(music) && DKAdjustFadeFactor(gestureTarget) == 0, @"hiding music keeps native content hidden");
+    musicOn = YES;
+    DKAdjustFade(gestureTarget, 1, CGSizeZero);
+    DKAdjustFade(song, 1, CGSizeZero);
+    DKRelatedBarLayoutController(page);
+    [gestureTarget removeFromSuperview];
+    expect(CGAffineTransformEqualToTransform(gestureTarget.transform, CGAffineTransformIdentity), @"detached native target geometry restored");
+    expect(DKAdjustFadeFactor(gestureTarget) == 1, @"detached native target visibility restored");
+    DKRelatedBarLayoutController(page);
+    expect(!material(music), @"missing native action leaves no inert circle");
+    badge.frame = CGRectMake(0, -4, 66, 22);
+    [music addSubview:badge];
+    hasBar = YES;
+    slider.frame = CGRectMake(12, 196.1, 416, 2);
+    DKRelatedBarLayoutController(page);
+    DKAdjustTransform(page.left, CGAffineTransformMakeTranslation(0, -DKRelatedBarStackLift(page.left)));
+    DKAdjustTransform(page.right, CGAffineTransformMakeTranslation(0, -DKRelatedBarStackLift(page.right)));
+    DKRelatedBarLayoutController(page);
+
 }
 
 @interface TestDelegate : UIResponder <UIApplicationDelegate>
@@ -242,8 +273,17 @@ static void runTests(UIViewController *host) {
         @try { runTests(host); result = [NSString stringWithFormat:@"PASS %lu UIKit playback layout and hit checks", (unsigned long)checks]; }
         @catch (NSException *error) { result = [@"FAIL " stringByAppendingString:error.description]; }
         NSLog(@"%@", result);
-        NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-        [result writeToFile:[documents stringByAppendingPathComponent:@"result.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+            if ([result hasPrefix:@"PASS"] && fixtureRoot) {
+                UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithBounds:fixtureRoot.bounds];
+                UIImage *shot = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+                    [fixtureRoot drawViewHierarchyInRect:fixtureRoot.bounds afterScreenUpdates:YES];
+                }];
+                [UIImagePNGRepresentation(shot) writeToFile:[documents stringByAppendingPathComponent:@"playback-glass.png"] atomically:YES];
+            }
+            [result writeToFile:[documents stringByAppendingPathComponent:@"result.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        });
     });
     return YES;
 }

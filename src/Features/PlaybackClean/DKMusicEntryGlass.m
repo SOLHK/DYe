@@ -9,6 +9,8 @@
 @property (nonatomic, weak) UIView *target;
 @property (nonatomic, strong) UIImageView *icon;
 @property (nonatomic, strong) NSHashTable<UIView *> *hiddenContent;
+@property (nonatomic, copy) NSArray *originalAccessibilityElements;
+@property (nonatomic, copy) NSArray *buttonAccessibilityElements;
 @end
 @implementation DKMusicEntryState
 @end
@@ -93,6 +95,9 @@ void DKMusicEntryGlassSync(UIView *row, UIView *target, CGRect frame) {
         if (!state) return;
         DKMusicEntryGlassPrepareRow(row);
         for (UIView *content in state.hiddenContent.allObjects) DKMusicEntryRestoreFade(content);
+        if (row.accessibilityElements == state.buttonAccessibilityElements) {
+            row.accessibilityElements = state.originalAccessibilityElements;
+        }
         [state.icon removeFromSuperview];
         objc_setAssociatedObject(row, &kDKMusicEntryStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
@@ -100,6 +105,7 @@ void DKMusicEntryGlassSync(UIView *row, UIView *target, CGRect frame) {
     if (!state) {
         state = [DKMusicEntryState new];
         state.hiddenContent = [NSHashTable weakObjectsHashTable];
+        state.originalAccessibilityElements = row.accessibilityElements;
         state.icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"music.note"
             withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:21 weight:UIImageSymbolWeightSemibold]]];
         state.icon.contentMode = UIViewContentModeCenter;
@@ -108,7 +114,11 @@ void DKMusicEntryGlassSync(UIView *row, UIView *target, CGRect frame) {
         state.icon.accessibilityElementsHidden = YES;
         objc_setAssociatedObject(row, &kDKMusicEntryStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    if (state.target != target) DKMusicEntryGlassPrepareRow(row);
+    if (state.target != target) {
+        DKMusicEntryGlassPrepareRow(row);
+        state.buttonAccessibilityElements = @[target];
+        row.accessibilityElements = state.buttonAccessibilityElements;
+    }
     state.target = target;
     for (UIView *content in row.subviews) {
         if (content == state.icon || [content isKindOfClass:DKGlassFlexView.class]) continue;
