@@ -81,10 +81,17 @@ void DKRelatedBarSyncGlass(UIView *host, CGRect frame) {
     }
 }
 
-void DKRelatedBarRestoreContent(UIView *content) {
-    if (!objc_getAssociatedObject(content, &kDKRelatedBarContentKey)) return;
+static BOOL DKRelatedBarRestoreTransform(UIView *content) {
+    if (!objc_getAssociatedObject(content, &kDKRelatedBarContentKey)) return NO;
     DKAdjustTransform(content, CGAffineTransformIdentity);
     objc_setAssociatedObject(content, &kDKRelatedBarContentKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return YES;
+}
+
+void DKRelatedBarRestoreContent(UIView *content) {
+    if (!DKRelatedBarRestoreTransform(content)) return;
+    DKAdjustClearBackground(content, NO);
+    DKRelatedBarSyncBackdrops(content, NO);
 }
 
 static CGRect DKRelatedBarFrame(UIView *row) {
@@ -105,7 +112,7 @@ static void DKRelatedBarFitContent(UIView *row, CGRect frame) {
     for (UIView *content in row.subviews) {
         if ([content isKindOfClass:DKRelatedBarGlass.class]) continue;
         if (!enabled) {
-            DKRelatedBarRestoreContent(content);
+            DKRelatedBarRestoreTransform(content);
             continue;
         }
         // 宿主内部按原生宽度排布。只映射横轴，图标、文字、尾箭头和原生手势一起收进胶囊。

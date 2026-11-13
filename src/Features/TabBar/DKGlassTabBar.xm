@@ -1159,8 +1159,7 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
     CGRect groupFrame = CGRectMake((size.width - group) / 2.0, gMetrics.top, group, gMetrics.height);
     // iPad 可把玻璃组靠到左端 / 右端，两侧元素按钮随之重排（见 DKGlassPadElements.xm）。
     groupFrame.origin.x = DKGlassPadGroupLeft(douyinBar, groupFrame);
-    if (gGroupBar != douyinBar || CGRectGetMinX(gGroupFrame) != CGRectGetMinX(groupFrame)
-        || CGRectGetWidth(gGroupFrame) != CGRectGetWidth(groupFrame)) {
+    if (gGroupBar != douyinBar || !CGRectEqualToRect(gGroupFrame, groupFrame)) {
         gGroupBar = douyinBar;
         gGroupFrame = groupFrame;
         // 底栏可能比作品行晚布局。完成本轮底栏布局后，用新边缘刷新栏目。
