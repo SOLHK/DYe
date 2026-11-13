@@ -135,7 +135,8 @@ void DKRelatedBarBackgroundApplyStack(UIView *stack) {
         DKDisplayMode mode;
         if (glassEnabled && !row.hidden && row.alpha > 0.01) {
             NSString *key = DKCleanKeyForRow(row);
-            if ((key == DKKeyPlaybackRelatedSearchMode || key == DKKeyPlaybackVideoCollectionMode)
+            if (([key isEqualToString:DKKeyPlaybackRelatedSearchMode]
+                || [key isEqualToString:DKKeyPlaybackVideoCollectionMode])
                 && DKPlaybackCatalogRowMode(row, &mode) && mode == DKDisplayModeShow) {
                 frame = DKRelatedBarFrame(row);
             }
