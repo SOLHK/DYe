@@ -13,7 +13,7 @@ static BOOL transparentOn;
 static BOOL musicOn = YES;
 static BOOL hasBar = YES;
 static BOOL fullscreenOn;
-static UIView *underline;
+static UIView *fixtureUnderline;
 static UIView *fixtureRoot;
 static NSUInteger checks;
 static NSUInteger actions;
@@ -74,11 +74,11 @@ UIViewController *DKPlayInteractionControllerForView(UIView *view) {
 @implementation AWEFeedProgressSlider
 @end
 @implementation AWEDProgressFeedContainer
-- (UIView *)progressSliderUnderView { return underline; }
+- (UIView *)progressSliderUnderView { return fixtureUnderline; }
 @end
 @implementation AWEDProgressStateChangeContainer
-- (UIView *)progressSliderUnderView { return underline; }
-- (void)updateProgressSliderUnderView { underline.hidden = NO; }
+- (UIView *)progressSliderUnderView { return fixtureUnderline; }
+- (void)updateProgressSliderUnderView { fixtureUnderline.hidden = NO; }
 @end
 @implementation AWEDPlayerProgressContainerView
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
@@ -159,9 +159,9 @@ static void runTests(UIViewController *host) {
     AWEFeedProgressSlider *slider = [[AWEFeedProgressSlider alloc] initWithFrame:CGRectMake(12, 196.1, 416, 2)];
     slider.backgroundColor = UIColor.whiteColor;
     [progress addSubview:slider];
-    underline = [[UIView alloc] initWithFrame:CGRectMake(0, 198.1, 440, 2)];
-    underline.backgroundColor = UIColor.blackColor;
-    [progress insertSubview:underline belowSubview:slider];
+    fixtureUnderline = [[UIView alloc] initWithFrame:CGRectMake(0, 198.1, 440, 2)];
+    fixtureUnderline.backgroundColor = UIColor.blackColor;
+    [progress insertSubview:fixtureUnderline belowSubview:slider];
     AWEDProgressFeedContainer *feed = [AWEDProgressFeedContainer new];
     AWEDProgressStateChangeContainer *progressState = [AWEDProgressStateChangeContainer new];
     [feed progressSliderUnderView];
@@ -170,8 +170,8 @@ static void runTests(UIViewController *host) {
         glassOn = (settings & 1) != 0;
         fullscreenOn = (settings & 2) != 0;
         DKProgressUnderlineRefresh();
-        expect(underline.hidden == (glassOn || fullscreenOn), @"native underline hook follows both switches");
-        expect(near(DKAdjustFadeFactor(underline), settings ? 0 : 1), @"native underline material clears and restores");
+        expect(fixtureUnderline.hidden == (glassOn || fullscreenOn), @"native fixtureUnderline hook follows both switches");
+        expect(near(DKAdjustFadeFactor(fixtureUnderline), settings ? 0 : 1), @"native fixtureUnderline material clears and restores");
         expect(!slider.hidden && slider.alpha == 1 && DKAdjustFadeFactor(slider) == 1, @"progress track remains visible");
     }
     fullscreenOn = NO;
