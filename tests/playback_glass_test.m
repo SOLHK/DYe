@@ -180,13 +180,13 @@ static void runTests(UIViewController *host) {
     expect(near(circle.origin.y, searchFrame.origin.y), @"music and search share a horizontal row");
     expect(near(searchFrame.origin.x - CGRectGetMaxX(circle), 10), @"music and search have a ten-point gap");
     expect(near(CGRectGetMaxX(searchFrame), 419), @"paired search retains the right bar edge");
-    expect(badge.layer.opacity == 0 && song.layer.opacity == 0, @"native music text is replaced by a centered icon");
+    expect(DKAdjustFadeFactor(badge) == 0 && DKAdjustFadeFactor(song) == 0 && badge.alpha == 1, @"native music text is replaced by a centered icon");
     UIView *icon = music.subviews.lastObject;
     expect([icon isKindOfClass:UIImageView.class], @"music icon sits above material");
     CGRect iconFrame = [fixtureRoot convertRect:icon.bounds fromView:icon];
     expect(near(CGRectGetMidY(iconFrame), CGRectGetMidY(circle)), @"music icon is vertically centered");
     hit = [fixtureRoot hitTest:CGPointMake(CGRectGetMidX(circle), CGRectGetMidY(circle)) withEvent:nil];
-    expect(hit == badge || [hit isDescendantOfView:badge], @"music hit reaches its native button outside original stack bounds");
+    expect(hit == badge || [hit isDescendantOfView:badge], [NSString stringWithFormat:@"music hit reaches native button, actual=%@ badge=%@ alpha=%.2f frame=%@", hit, badge, badge.alpha, NSStringFromCGRect([fixtureRoot convertRect:badge.bounds fromView:badge])]);
     [badge sendActionsForControlEvents:UIControlEventTouchUpInside];
     expect(actions == 2, @"music keeps native action");
     for (int i = 0; i < 50; i++) {
@@ -222,7 +222,7 @@ static void runTests(UIViewController *host) {
     expect(!material(search) && !material(music), @"disabling removes both materials");
     expect(CGAffineTransformEqualToTransform(badge.transform, CGAffineTransformIdentity), @"music transform restored");
     expect(CGAffineTransformEqualToTransform(searchContent.transform, CGAffineTransformIdentity), @"search transform restored");
-    expect(badge.layer.opacity == 1 && song.layer.opacity == 1, @"native music visuals restored");
+    expect(DKAdjustFadeFactor(badge) == 1 && DKAdjustFadeFactor(song) == 1, @"native music visuals restored");
     expect(page.bottom.clipsToBounds, @"original stack clipping restored");
     expect(DKRelatedBarStackLift(page.left) == 0, @"caption reservation cleared");
     expect(searchContent.backgroundColor != UIColor.clearColor, @"native backdrop restored");

@@ -1,6 +1,8 @@
 #import "DKMusicEntryGlass.h"
 #import "DKGlassFlexView.h"
 #import "DKViewAdjust.h"
+#import "DKKeys.h"
+#import "DKUtils.h"
 #import <objc/runtime.h>
 
 @interface DKMusicEntryState : NSObject
@@ -12,7 +14,7 @@
 @end
 
 static char kDKMusicEntryStateKey;
-static char kDKMusicEntryOpacityKey;
+static char kDKMusicEntryFadeKey;
 
 static BOOL DKMusicEntryCanTap(UIView *view) {
     if (!view.userInteractionEnabled || view.hidden || view.alpha <= 0.01 || CGRectIsEmpty(view.bounds)) return NO;
@@ -61,11 +63,12 @@ UIView *DKMusicEntryTarget(UIView *row) {
     return nil;
 }
 
-static void DKMusicEntryRestoreOpacity(UIView *view) {
-    NSNumber *original = objc_getAssociatedObject(view, &kDKMusicEntryOpacityKey);
+static void DKMusicEntryRestoreFade(UIView *view) {
+    NSNumber *original = objc_getAssociatedObject(view, &kDKMusicEntryFadeKey);
     if (!original) return;
-    if (view.layer.opacity == 0.0) view.layer.opacity = original.floatValue;
-    objc_setAssociatedObject(view, &kDKMusicEntryOpacityKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    CGFloat restored = DKPrefDisplayMode(DKKeyPlaybackMusicInfoMode) == DKDisplayModeHide ? 0.0 : original.doubleValue;
+    DKAdjustFade(view, restored, CGSizeZero);
+    objc_setAssociatedObject(view, &kDKMusicEntryFadeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 void DKMusicEntryGlassPrepareRow(UIView *row) {
@@ -80,7 +83,7 @@ void DKMusicEntryGlassRestoreContent(UIView *content) {
         DKMusicEntryGlassPrepareRow(row);
         state.target = nil;
     }
-    DKMusicEntryRestoreOpacity(content);
+    DKMusicEntryRestoreFade(content);
     [state.hiddenContent removeObject:content];
 }
 
@@ -89,7 +92,7 @@ void DKMusicEntryGlassSync(UIView *row, UIView *target, CGRect frame) {
     if (!target || CGRectIsEmpty(frame)) {
         if (!state) return;
         DKMusicEntryGlassPrepareRow(row);
-        for (UIView *content in state.hiddenContent.allObjects) DKMusicEntryRestoreOpacity(content);
+        for (UIView *content in state.hiddenContent.allObjects) DKMusicEntryRestoreFade(content);
         [state.icon removeFromSuperview];
         objc_setAssociatedObject(row, &kDKMusicEntryStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
@@ -109,11 +112,11 @@ void DKMusicEntryGlassSync(UIView *row, UIView *target, CGRect frame) {
     state.target = target;
     for (UIView *content in row.subviews) {
         if (content == state.icon || [content isKindOfClass:DKGlassFlexView.class]) continue;
-        if (!objc_getAssociatedObject(content, &kDKMusicEntryOpacityKey) || content.layer.opacity != 0.0) {
-            objc_setAssociatedObject(content, &kDKMusicEntryOpacityKey, @(content.layer.opacity),
+        if (!objc_getAssociatedObject(content, &kDKMusicEntryFadeKey)) {
+            objc_setAssociatedObject(content, &kDKMusicEntryFadeKey, @(DKAdjustFadeFactor(content)),
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        content.layer.opacity = 0.0;
+        DKAdjustFade(content, 0.0, CGSizeZero);
         [state.hiddenContent addObject:content];
     }
     // 真实点击视图映射到圆钮，UIKit 按当前位置接收触摸并执行原生 target / 手势。
