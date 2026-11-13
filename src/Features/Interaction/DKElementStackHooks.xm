@@ -16,8 +16,16 @@
 #import "DKPublishInfo.h"
 #import "DKRelatedBarBackground.h"
 #import "DKRelatedBarOffset.h"
+#import "DKViewAdjust.h"
 
 %hook AWEElementStackView
+
+- (void)setFrame:(CGRect)frame {
+    BOOL reserved = DKRelatedBarStackLift(self) > 0.0;
+    if (reserved) DKAdjustTransform(self, CGAffineTransformIdentity);
+    %orig(frame);
+    if (reserved) DKRelatedBarBackgroundApplyStack(self);
+}
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *hit = DKRelatedBarHitTestStack(self, point, event);

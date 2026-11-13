@@ -3,11 +3,12 @@
 #import "DKViewAdjust.h"
 #import "DKKeys.h"
 #import "DKUtils.h"
+#import "DKPlaybackButtonContent.h"
 #import <objc/runtime.h>
 
 @interface DKMusicEntryState : NSObject
 @property (nonatomic, weak) UIView *target;
-@property (nonatomic, strong) UIImageView *icon;
+@property (nonatomic, strong) DKPlaybackButtonContent *contentView;
 @property (nonatomic, strong) NSHashTable<UIView *> *hiddenContent;
 @property (nonatomic, copy) NSArray *originalAccessibilityElements;
 @property (nonatomic, copy) NSArray *buttonAccessibilityElements;
@@ -98,7 +99,7 @@ void DKMusicEntryGlassSync(UIView *row, UIView *target, CGRect frame) {
         if (row.accessibilityElements == state.buttonAccessibilityElements) {
             row.accessibilityElements = state.originalAccessibilityElements;
         }
-        [state.icon removeFromSuperview];
+        [state.contentView removeFromSuperview];
         objc_setAssociatedObject(row, &kDKMusicEntryStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
     }
@@ -106,12 +107,7 @@ void DKMusicEntryGlassSync(UIView *row, UIView *target, CGRect frame) {
         state = [DKMusicEntryState new];
         state.hiddenContent = [NSHashTable weakObjectsHashTable];
         state.originalAccessibilityElements = row.accessibilityElements;
-        state.icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"music.note"
-            withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:21 weight:UIImageSymbolWeightSemibold]]];
-        state.icon.contentMode = UIViewContentModeCenter;
-        state.icon.tintColor = UIColor.whiteColor;
-        state.icon.userInteractionEnabled = NO;
-        state.icon.accessibilityElementsHidden = YES;
+        state.contentView = [[DKPlaybackButtonContent alloc] initWithSymbol:@"music.note"];
         objc_setAssociatedObject(row, &kDKMusicEntryStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (state.target != target) {
@@ -120,8 +116,9 @@ void DKMusicEntryGlassSync(UIView *row, UIView *target, CGRect frame) {
         row.accessibilityElements = state.buttonAccessibilityElements;
     }
     state.target = target;
+    [state.contentView setTitle:DKPlaybackButtonTitle(row)];
     for (UIView *content in row.subviews) {
-        if (content == state.icon || [content isKindOfClass:DKGlassFlexView.class]) continue;
+        if (content == state.contentView || [content isKindOfClass:DKGlassFlexView.class]) continue;
         if (!objc_getAssociatedObject(content, &kDKMusicEntryFadeKey)) {
             objc_setAssociatedObject(content, &kDKMusicEntryFadeKey, @(DKAdjustFadeFactor(content)),
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -135,9 +132,11 @@ void DKMusicEntryGlassSync(UIView *row, UIView *target, CGRect frame) {
     DKAdjustTransform(target, CGAffineTransformMake(
         destination.size.width / size.width, 0, 0, destination.size.height / size.height,
         CGRectGetMidX(destination) - target.center.x, CGRectGetMidY(destination) - target.center.y));
-    state.icon.frame = frame;
-    if (state.icon.superview != row) [row addSubview:state.icon];
-    [row bringSubviewToFront:state.icon];
+    state.contentView.frame = frame;
+    [state.contentView setNeedsLayout];
+    [state.contentView layoutIfNeeded];
+    if (state.contentView.superview != row) [row addSubview:state.contentView];
+    [row bringSubviewToFront:state.contentView];
 }
 
 UIView *DKMusicEntryGlassHitTest(UIView *row, CGPoint point, UIEvent *event) {

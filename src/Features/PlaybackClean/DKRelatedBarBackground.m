@@ -6,6 +6,9 @@
 #import "DKGlassFlexView.h"
 #import "DKGlassTabBar.h"
 #import "DKMusicEntryGlass.h"
+#import "DKPlaybackButtonContent.h"
+#import "DKInfoAppearance.h"
+#import "DKInteractionAppearance.h"
 #import "DKViewAdjust.h"
 #import "DKKeys.h"
 #import "DKUtils.h"
@@ -21,6 +24,7 @@
 
 static char kDKRelatedBarGlassKey;
 static char kDKRelatedBarContentKey;
+static char kDKRelatedBarContentFadeKey;
 static BOOL gDKRelatedBarBackgroundUsed;
 static BOOL gDKRelatedBarGlassUsed;
 static char kDKRelatedRowKey;
@@ -32,6 +36,8 @@ static char kDKRelatedStackLiftKey;
 @property (nonatomic) CGRect frame;
 @property (nonatomic) BOOL music;
 @property (nonatomic) BOOL originalClips;
+@property (nonatomic, strong) DKPlaybackButtonContent *contentView;
+@property (nonatomic, copy) NSString *contentKey;
 @end
 @implementation DKRelatedRowState
 @end
@@ -43,10 +49,11 @@ static char kDKRelatedStackLiftKey;
 @implementation DKRelatedControllerState
 @end
 
-static const CGFloat DKPlaybackButtonHeight = 44.0;
-static const CGFloat DKPlaybackButtonGap = 10.0;
+static const CGFloat DKPlaybackButtonHeight = 32.0;
+static const CGFloat DKPlaybackButtonGap = 8.0;
 static const CGFloat DKPlaybackProgressGap = 14.0;
 static const CGFloat DKPlaybackContentGap = 8.0;
+static const CGFloat DKPlaybackPillWidth = 280.0;
 
 
 static BOOL DKRelatedBarColorVisible(UIColor *color) {
@@ -60,6 +67,7 @@ static BOOL DKRelatedBarViewIsBackdrop(UIView *view) {
     if (view.subviews.count || [view respondsToSelector:@selector(attributedText)]) return YES;
     for (UIView *sibling in view.superview.subviews) {
         if (sibling == view || [sibling isKindOfClass:DKRelatedBarGlass.class]
+            || [sibling isKindOfClass:DKPlaybackButtonContent.class]
             || sibling.hidden || CGRectIsEmpty(sibling.bounds)) continue;
         if (CGRectContainsPoint(view.frame, sibling.center)) return YES;
     }
@@ -68,7 +76,7 @@ static BOOL DKRelatedBarViewIsBackdrop(UIView *view) {
 
 static void DKRelatedBarSyncBackdrops(UIView *view, BOOL transparent) {
     for (UIView *subview in view.subviews) {
-        if ([subview isKindOfClass:DKRelatedBarGlass.class]) continue;
+        if ([subview isKindOfClass:DKRelatedBarGlass.class] || [subview isKindOfClass:DKPlaybackButtonContent.class]) continue;
         if (!transparent || DKAdjustBackgroundCleared(subview) || DKRelatedBarViewIsBackdrop(subview)) {
             DKAdjustClearBackground(subview, transparent);
         }
@@ -115,7 +123,17 @@ static BOOL DKRelatedBarRestoreTransform(UIView *content) {
     return YES;
 }
 
+static void DKRelatedBarRestoreFade(UIView *content) {
+    NSNumber *original = objc_getAssociatedObject(content, &kDKRelatedBarContentFadeKey);
+    if (!original) return;
+    DKDisplayMode mode = DKDisplayModeShow;
+    DKPlaybackCatalogRowMode(content.superview, &mode);
+    DKAdjustFade(content, mode == DKDisplayModeHide ? 0.0 : original.doubleValue, CGSizeZero);
+    objc_setAssociatedObject(content, &kDKRelatedBarContentFadeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
 void DKRelatedBarRestoreContent(UIView *content) {
+    DKRelatedBarRestoreFade(content);
     if (!DKRelatedBarRestoreTransform(content)) return;
     DKAdjustClearBackground(content, NO);
     DKRelatedBarSyncBackdrops(content, NO);
@@ -135,11 +153,16 @@ static void DKRelatedBarFitContent(UIView *row, CGRect frame) {
     CGFloat scale = CGRectGetWidth(frame) / CGRectGetWidth(row.bounds);
     CGFloat shiftY = CGRectGetMidY(frame) - CGRectGetMidY(row.bounds);
     for (UIView *content in row.subviews) {
-        if ([content isKindOfClass:DKRelatedBarGlass.class]) continue;
+        if ([content isKindOfClass:DKRelatedBarGlass.class] || [content isKindOfClass:DKPlaybackButtonContent.class]) continue;
         CGFloat center = content.center.x;
         CGFloat target = CGRectGetMinX(frame) + (center - CGRectGetMinX(row.bounds)) * scale;
         DKAdjustTransform(content, CGAffineTransformMake(scale, 0, 0, 1, target - center, shiftY));
         objc_setAssociatedObject(content, &kDKRelatedBarContentKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!objc_getAssociatedObject(content, &kDKRelatedBarContentFadeKey)) {
+            objc_setAssociatedObject(content, &kDKRelatedBarContentFadeKey, @(DKAdjustFadeFactor(content)),
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        DKAdjustFade(content, 0.0, CGSizeZero);
     }
 }
 
@@ -147,6 +170,8 @@ void DKRelatedBarRemoveRow(UIView *row) {
     DKRelatedRowState *state = objc_getAssociatedObject(row, &kDKRelatedRowKey);
     if (!state) return;
     DKRelatedBarPrepareRow(row);
+    for (UIView *content in row.subviews) DKRelatedBarRestoreFade(content);
+    [state.contentView removeFromSuperview];
     DKMusicEntryGlassSync(row, nil, CGRectNull);
     DKRelatedBarSyncGlass(row, CGRectNull);
     DKAdjustClearBackground(row, NO);
@@ -173,8 +198,21 @@ static void DKRelatedBarPlaceRow(UIView *row, CGRect frame, UIView *musicTarget)
     if (musicTarget) {
         DKMusicEntryGlassSync(row, musicTarget, frame);
     } else {
+        NSString *key = DKCleanKeyForRow(row);
+        NSString *symbol = [key isEqualToString:DKKeyPlaybackRelatedSearchMode] ? @"magnifyingglass"
+            : [key isEqualToString:DKKeyPlaybackHotspotMode] ? @"flame.fill" : @"square.stack";
+        if (![state.contentKey isEqualToString:key]) {
+            [state.contentView removeFromSuperview];
+            state.contentView = [[DKPlaybackButtonContent alloc] initWithSymbol:symbol];
+            state.contentKey = key;
+        }
+        [state.contentView setTitle:DKPlaybackButtonTitle(row)];
         DKRelatedBarSyncBackdrops(row, YES);
         DKRelatedBarFitContent(row, frame);
+        state.contentView.frame = frame;
+        [state.contentView setNeedsLayout];
+        [state.contentView layoutIfNeeded];
+        if (state.contentView.superview != row) [row addSubview:state.contentView];
     }
     DKRelatedBarSyncGlass(row, frame);
     gDKRelatedBarGlassUsed = YES;
@@ -212,9 +250,14 @@ static void DKRelatedBarSetLift(UIStackView *stack, UIView *root, UIView *musicR
                                   fromView:stack.superview];
         lift = MAX(0.0, bottom.y - top + DKPlaybackContentGap);
     }
-    if (fabs(DKRelatedBarStackLift(stack) - lift) > 0.1) {
+    CGFloat previousLift = DKRelatedBarStackLift(stack);
+    if (fabs(previousLift - lift) > 0.1) {
         objc_setAssociatedObject(stack, &kDKRelatedStackLiftKey, @(lift), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [stack setNeedsLayout];
+    }
+    // 在摆放按钮前完成本轮避让，宿主重新写布局后也立即补回。
+    if (lift > 0.0 || previousLift > 0.0) {
+        DKInfoAppearanceApplyStack((AWEElementStackView *)stack);
+        DKInteractionAppearanceApplyStack((AWEElementStackView *)stack);
     }
 }
 
@@ -293,38 +336,46 @@ void DKRelatedBarLayoutController(UIViewController *controller) {
     DKRelatedBarOverflow(left, musicRow != nil);
 
     CGFloat top = INFINITY;
+    NSMutableArray<NSValue *> *frames = [NSMutableArray array];
+    CGRect musicFrame = CGRectNull;
     if (active.count) {
-        CGRect span = DKGlassTabBarGroupFrame(root);
-        if (CGRectIsNull(span)) span = CGRectInset(root.bounds, 20.0, 0.0);
+        // 读取窗口内的边距，避免把屏外预加载页面的平移带进栏目坐标。
+        CGRect bar = DKGlassTabBarGroupFrame(root.window);
+        CGFloat leading = CGRectIsNull(bar) ? 20.0 : CGRectGetMinX(bar) - CGRectGetMinX(root.window.bounds);
+        CGFloat trailing = CGRectGetMaxX(root.bounds) - 20.0;
+        if (right.superview && CGRectGetWidth(right.bounds) > 0.0) {
+            trailing = MIN(trailing, CGRectGetMinX([root convertRect:right.bounds fromView:right]) - 12.0);
+        }
+        CGFloat width = MIN(DKPlaybackPillWidth, trailing - leading - DKPlaybackButtonHeight - DKPlaybackButtonGap);
         CGFloat nativeBottom = bottom ? CGRectGetMaxY([root convertRect:bottom.bounds fromView:bottom])
                                       : CGRectGetMaxY(root.bounds);
         CGFloat cursor = DKRelatedBarProgressTop(root, nativeBottom) - DKPlaybackProgressGap;
-        UIView *paired = rows.lastObject;
+        UIView *paired = nil;
         for (UIView *row in rows) {
             if ([DKCleanKeyForRow(row) isEqualToString:DKKeyPlaybackRelatedSearchMode]) paired = row;
         }
         for (UIView *row in rows.reverseObjectEnumerator) {
-            CGRect frame = CGRectMake(CGRectGetMinX(span), cursor - DKPlaybackButtonHeight,
-                                      CGRectGetWidth(span), DKPlaybackButtonHeight);
+            CGRect frame = CGRectMake(leading, cursor - DKPlaybackButtonHeight, width, DKPlaybackButtonHeight);
             if (row == paired && musicRow) {
-                CGRect circle = CGRectMake(frame.origin.x, frame.origin.y, frame.size.height, frame.size.height);
-                DKRelatedBarPlaceRow(musicRow, [musicRow convertRect:circle fromView:root], musicTarget);
+                musicFrame = CGRectMake(leading, frame.origin.y, DKPlaybackButtonHeight, DKPlaybackButtonHeight);
                 frame.origin.x += DKPlaybackButtonHeight + DKPlaybackButtonGap;
-                frame.size.width -= DKPlaybackButtonHeight + DKPlaybackButtonGap;
             }
-            DKRelatedBarPlaceRow(row, [row convertRect:frame fromView:root], nil);
+            [frames insertObject:[NSValue valueWithCGRect:frame] atIndex:0];
             top = frame.origin.y;
             cursor = top - DKPlaybackContentGap;
         }
-        if (musicRow && !rows.count) {
-            CGRect frame = CGRectMake(CGRectGetMinX(span), cursor - DKPlaybackButtonHeight,
-                                      DKPlaybackButtonHeight, DKPlaybackButtonHeight);
-            DKRelatedBarPlaceRow(musicRow, [musicRow convertRect:frame fromView:root], musicTarget);
-            top = frame.origin.y;
+        if (musicRow && !paired) {
+            musicFrame = CGRectMake(leading, cursor - DKPlaybackButtonHeight, width, DKPlaybackButtonHeight);
+            top = musicFrame.origin.y;
         }
     }
     DKRelatedBarSetLift(left, root, musicRow, top);
     DKRelatedBarSetLift(right, root, nil, top);
+    for (NSUInteger i = 0; i < rows.count; i++) {
+        UIView *row = rows[i];
+        DKRelatedBarPlaceRow(row, [row convertRect:frames[i].CGRectValue fromView:root], nil);
+    }
+    if (musicRow) DKRelatedBarPlaceRow(musicRow, [musicRow convertRect:musicFrame fromView:root], musicTarget);
     if (transparent) gDKRelatedBarBackgroundUsed = YES;
     for (UIView *row in bottom.arrangedSubviews) {
         if (!DKRelatedBarOwnsRow(row) && DKCleanRowElement(row)
@@ -345,7 +396,7 @@ UIView *DKRelatedBarHitTestRow(UIView *row, CGPoint point, UIEvent *event) {
     if (![shape containsPoint:point]) return nil;
     if (state.music) return DKMusicEntryGlassHitTest(row, point, event);
     for (UIView *content in row.subviews.reverseObjectEnumerator) {
-        if ([content isKindOfClass:DKRelatedBarGlass.class]) continue;
+        if ([content isKindOfClass:DKRelatedBarGlass.class] || [content isKindOfClass:DKPlaybackButtonContent.class]) continue;
         UIView *hit = [content hitTest:[content convertPoint:point fromView:row] withEvent:event];
         if (hit) return hit;
     }
@@ -387,7 +438,7 @@ BOOL DKRelatedBarClaimsProgressPoint(UIView *container, CGPoint point, UIEvent *
 
 static void DKRelatedBarCollectColors(UIView *view, NSMutableArray<NSString *> *cleared, NSMutableArray<NSString *> *remaining) {
     for (UIView *subview in view.subviews) {
-        if ([subview isKindOfClass:DKRelatedBarGlass.class]) continue;
+        if ([subview isKindOfClass:DKRelatedBarGlass.class] || [subview isKindOfClass:DKPlaybackButtonContent.class]) continue;
         NSString *name = [NSString stringWithFormat:@"%@(%.0fx%.0f)", NSStringFromClass(subview.class),
             CGRectGetWidth(subview.bounds), CGRectGetHeight(subview.bounds)];
         if (DKAdjustBackgroundCleared(subview)) [cleared addObject:name];

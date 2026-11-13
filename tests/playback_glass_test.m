@@ -7,6 +7,14 @@
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
 #import "DKVideoFullscreen.h"
+#import "DKAdjustRange.h"
+#import "DKProgressTime.h"
+#import "DKPlaybackButtonContent.h"
+#import "DKPlaybackClean.h"
+#import "DKInfoLongPressCopy.h"
+#import "DKPublishInfo.h"
+#import "DKRelatedBarOffset.h"
+
 
 static BOOL glassOn = YES;
 static BOOL transparentOn;
@@ -18,6 +26,21 @@ static UIView *fixtureRoot;
 static NSUInteger checks;
 static NSUInteger actions;
 
+NSInteger DKAdjustValue(NSString *key) { return [key hasSuffix:@"Scale"] ? 100 : 0; }
+CGFloat DKPrefFraction(NSString *key, NSInteger defaultPercent) { return 1.0; }
+CGFloat DKProgressTimeLift(UIView *view) { return 0.0; }
+BOOL DKPublishInfoOwnsTimestampElement(id element) { return NO; }
+
+@interface AWEPlayInteractionLeftElement : NSObject
+@end
+@implementation AWEPlayInteractionLeftElement
+@end
+
+void DKPlaybackCleanApplyStack(AWEElementStackView *stack) {}
+void DKInfoLongPressCopyApplyStack(AWEElementStackView *stack) {}
+void DKPublishInfoApplyStack(UIView *stack) {}
+void DKRelatedBarOffsetApplyStack(UIView *stack) {}
+
 BOOL DKGlassTabBarActive(void) { return glassOn; }
 BOOL DKPrefBool(NSString *key) { return [key isEqual:DKKeyPlaybackBottomBarTransparent] ? transparentOn : YES; }
 DKDisplayMode DKPrefDisplayMode(NSString *key) {
@@ -26,7 +49,7 @@ DKDisplayMode DKPrefDisplayMode(NSString *key) {
 BOOL DKPlaybackOverlayIsPureControl(UIView *view) { return NO; }
 BOOL DKPlaybackOverlayActive(void) { return glassOn || fullscreenOn; }
 CGRect DKGlassTabBarGroupFrame(UIView *view) {
-    return hasBar ? [view convertRect:CGRectMake(21, 873, 398, 62) fromView:fixtureRoot] : CGRectNull;
+    return hasBar ? [view convertRect:CGRectMake(21, 873, 398, 62) fromView:view.window] : CGRectNull;
 }
 UIGlassEffect *DKGlassTabBarMakeEffect(UIUserInterfaceStyle style, BOOL interactive) {
     UIGlassEffect *effect = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
@@ -54,21 +77,13 @@ UIViewController *DKPlayInteractionControllerForView(UIView *view) {
 @implementation AWEPlayInteractionViewController
 @end
 @implementation AWEElementStackView
-- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    UIView *hit = DKRelatedBarHitTestStack(self, point, event);
-    if (hit) return hit;
-    hit = [super hitTest:point withEvent:event];
-    return hit == self && DKRelatedBarStackOwnsRows(self) ? nil : hit;
-}
 @end
 @implementation AWEBaseElementView
-- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    return DKRelatedBarOwnsRow(self) ? DKRelatedBarHitTestRow(self, point, event) : [super hitTest:point withEvent:event];
-}
-- (void)willRemoveSubview:(UIView *)subview {
-    DKRelatedBarRestoreContent(subview);
-    DKMusicEntryGlassRestoreContent(subview);
-    [super willRemoveSubview:subview];
+- (id)element {
+    static id leftElement, otherElement;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ leftElement = [AWEPlayInteractionLeftElement new]; otherElement = [NSObject new]; });
+    return self.tag == 0 || self.tag == 400 ? leftElement : otherElement;
 }
 @end
 @implementation AWEFeedProgressSlider
@@ -135,6 +150,11 @@ static void runTests(UIViewController *host) {
     page.right = stack(CGRectMake(360, 400, 80, 432), fixtureRoot);
     page.bottom = stack(CGRectMake(0, 833.6666667, 440, 40), fixtureRoot);
     page.bottom.clipsToBounds = YES;
+    page.right.accessibilityLabel = @"right";
+    AWEBaseElementView *rightRow = row(432, 500, page.right);
+    UIButton *rightButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    rightButton.frame = CGRectMake(29, 380, 44, 44);
+    [rightRow addSubview:rightButton];
     AWEBaseElementView *caption = row(146, 0, page.left);
     UILabel *captionLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 80, 325, 60)];
     captionLabel.text = @"Native caption and timestamp";
@@ -151,7 +171,7 @@ static void runTests(UIViewController *host) {
     AWEBaseElementView *search = row(40, 300, page.bottom);
     UIButton *searchContent = [UIButton buttonWithType:UIButtonTypeSystem];
     searchContent.backgroundColor = [UIColor colorWithWhite:0.2 alpha:1];
-    [searchContent setTitle:@"相关搜索 · Search topic   ›" forState:UIControlStateNormal];
+    [searchContent setTitle:@"相关搜索 · Search topic" forState:UIControlStateNormal];
     [searchContent addTarget:page action:@selector(tap:) forControlEvents:UIControlEventTouchUpInside];
     [search addSubview:searchContent];
     AWEDPlayerProgressContainerView *progress = [[AWEDPlayerProgressContainerView alloc] initWithFrame:CGRectMake(0, 673, 440, 200)];
@@ -183,11 +203,31 @@ static void runTests(UIViewController *host) {
     musicOn = NO;
     DKRelatedBarLayoutController(page);
     CGRect searchFrame = glassFrame(search);
-    expect(near(searchFrame.origin.x, 21) && near(searchFrame.size.width, 398), @"search aligns to the actual bottom-bar union");
-    expect(near(searchFrame.size.height, 44), @"shared button height");
+    expect(near(searchFrame.origin.x, 21) && near(searchFrame.size.width, 280), @"search uses a compact consistent width and leading inset");
+    expect(near(searchFrame.size.height, 32), @"shared button height");
     expect(near(869.1 - CGRectGetMaxY(searchFrame), 14), @"progress gap follows real slider position");
-    expect(DKRelatedBarStackLift(page.left) > 20, @"caption clears raised buttons");
+    expect(DKRelatedBarStackLift(page.left) > 0, @"caption clears raised buttons");
     expect(!page.bottom.clipsToBounds, @"raised glass is visible beyond native stack bounds");
+    CGRect captionRect = [fixtureRoot convertRect:caption.bounds fromView:caption];
+    expect(CGRectGetMaxY(captionRect) <= searchFrame.origin.y - 8, @"first layout reserves caption space immediately");
+    page.left.transform = CGAffineTransformIdentity;
+    page.right.transform = CGAffineTransformIdentity;
+    DKRelatedBarLayoutController(page);
+    captionRect = [fixtureRoot convertRect:caption.bounds fromView:caption];
+    expect(CGRectGetMaxY(captionRect) <= searchFrame.origin.y - 8, @"late native reset is corrected in the same layout");
+    expect(CGRectGetMaxY([fixtureRoot convertRect:rightRow.bounds fromView:rightRow]) <= searchFrame.origin.y - 8,
+           @"right controls reserve space immediately");
+    for (int i = 0; i < 40; i++) {
+        page.left.frame = CGRectMake(12, 660, 325, 172);
+        page.right.frame = CGRectMake(360, 400, 80, 432);
+    }
+    captionRect = [fixtureRoot convertRect:caption.bounds fromView:caption];
+    expect(CGRectGetMaxY(captionRect) <= searchFrame.origin.y - 8, @"repeated native frame writes keep the caption clear");
+    expect(DKRelatedBarStackLift(page.left) < 30, @"native frame rewrites do not accumulate lift");
+    DKPlaybackButtonContent *searchDisplay = (id)search.subviews.lastObject;
+    expect([searchDisplay isKindOfClass:DKPlaybackButtonContent.class] && near(searchDisplay.titleLabel.font.pointSize, 14),
+           @"narrow pills retain readable unscaled type");
+    expect([searchDisplay.titleLabel.text containsString:@"Search topic"], @"native search wording appears in the pill");
     CGPoint center = CGPointMake(CGRectGetMidX(searchFrame), CGRectGetMidY(searchFrame));
     UIView *hit = [fixtureRoot hitTest:center withEvent:nil];
     expect(hit == searchContent, @"expanded scrubber defers to native search control");
@@ -205,13 +245,13 @@ static void runTests(UIViewController *host) {
     DKRelatedBarLayoutController(page);
     CGRect circle = glassFrame(music);
     searchFrame = glassFrame(search);
-    expect(near(circle.size.width, 44) && near(circle.size.height, 44), @"music is circular");
+    expect(near(circle.size.width, 32) && near(circle.size.height, 32), @"music is circular");
     expect(near(circle.origin.y, searchFrame.origin.y), @"music and search share a horizontal row");
-    expect(near(searchFrame.origin.x - CGRectGetMaxX(circle), 10), @"music and search have a ten-point gap");
-    expect(near(CGRectGetMaxX(searchFrame), 419), @"paired search retains the right bar edge");
+    expect(near(searchFrame.origin.x - CGRectGetMaxX(circle), 8), @"music and search have an eight-point gap");
+    expect(near(CGRectGetMaxX(searchFrame), 341), @"paired search clears the right action rail");
     expect(DKAdjustFadeFactor(badge) == 0 && DKAdjustFadeFactor(song) == 0 && badge.alpha == 1, @"native music text is replaced by a centered icon");
     UIView *icon = music.subviews.lastObject;
-    expect([icon isKindOfClass:UIImageView.class], @"music icon sits above material");
+    expect([icon isKindOfClass:DKPlaybackButtonContent.class], @"music content sits above material");
     CGRect iconFrame = [fixtureRoot convertRect:icon.bounds fromView:icon];
     expect(near(CGRectGetMidY(iconFrame), CGRectGetMidY(circle)), @"music icon is vertically centered");
     hit = [fixtureRoot hitTest:CGPointMake(CGRectGetMidX(circle), CGRectGetMidY(circle)) withEvent:nil];
@@ -219,6 +259,28 @@ static void runTests(UIViewController *host) {
     [badge sendActionsForControlEvents:UIControlEventTouchUpInside];
     expect(actions == 2, @"music keeps native action");
     expect([music.accessibilityElements isEqual:@[badge]], @"music accessibility exposes the visible button");
+    expect(near(searchFrame.size.width, 280), @"paired and standalone pills share width");
+    search.hidden = YES;
+    DKRelatedBarLayoutController(page);
+    CGRect standaloneMusic = glassFrame(music);
+    expect(near(standaloneMusic.size.width, 280) && near(standaloneMusic.size.height, 32), @"standalone music uses a full pill");
+    DKPlaybackButtonContent *musicDisplay = (id)music.subviews.lastObject;
+    expect(!musicDisplay.titleLabel.hidden && [musicDisplay.titleLabel.text containsString:@"Song title"], @"standalone music keeps its song title");
+    search.hidden = NO;
+    DKRelatedBarLayoutController(page);
+    expect(near(glassFrame(music).size.width, 32), @"circle is restored only beside search");
+    search.tag = 301;
+    DKRelatedBarLayoutController(page);
+    expect(near(glassFrame(music).size.width, 280), @"music beside a collection remains a pill");
+    expect(CGRectGetMaxY(glassFrame(music)) + 8 <= glassFrame(search).origin.y, @"unpaired pills occupy separate rows");
+    search.tag = 300;
+    DKRelatedBarLayoutController(page);
+    circle = glassFrame(music);
+    fixtureRoot.frame = CGRectOffset(fixtureRoot.frame, -440, 0);
+    DKRelatedBarLayoutController(page);
+    expect(near(glassFrame(music).origin.x, 21) && near(glassFrame(search).origin.x, 61), @"preloaded pages use local margins");
+    fixtureRoot.frame = CGRectOffset(fixtureRoot.frame, 440, 0);
+    DKRelatedBarLayoutController(page);
     for (int i = 0; i < 50; i++) {
         DKRelatedBarPrepareRow(search);
         DKRelatedBarPrepareRow(music);
@@ -228,7 +290,7 @@ static void runTests(UIViewController *host) {
     }
     CGRect badgeFrame = [fixtureRoot convertRect:badge.bounds fromView:badge];
     expect(near(badgeFrame.origin.x, circle.origin.x) && near(badgeFrame.origin.y, circle.origin.y), @"native layout rewrites do not accumulate offsets");
-    expect(near(badgeFrame.size.width, 44) && near(badgeFrame.size.height, 44), @"music native target still fills the circle after reuse");
+    expect(near(badgeFrame.size.width, 32) && near(badgeFrame.size.height, 32), @"music native target still fills the circle after reuse");
     CGFloat lift = DKRelatedBarStackLift(page.left);
     DKAdjustTransform(page.left, CGAffineTransformMakeTranslation(0, -lift));
     DKRelatedBarLayoutController(page);
@@ -240,7 +302,7 @@ static void runTests(UIViewController *host) {
     expect(near(849.1 - CGRectGetMaxY(glassFrame(search)), 14), @"configured progress offset keeps the safety gap");
     hasBar = NO;
     DKRelatedBarLayoutController(page);
-    expect(near(glassFrame(music).origin.x, 20) && near(CGRectGetMaxX(glassFrame(search)), 420), @"detail pages use their own viewport margins");
+    expect(near(glassFrame(music).origin.x, 20) && near(CGRectGetMaxX(glassFrame(search)), 340), @"detail pages use their own viewport margins");
     glassOn = NO;
     DKRelatedBarLayoutController(page);
     expect(!material(search) && !material(music), @"disabling removes both materials");

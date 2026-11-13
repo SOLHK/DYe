@@ -10,11 +10,19 @@ includes=()
 while IFS= read -r directory; do includes+=("-I${directory}"); done < <(find src -type d)
 perl "$THEOS/vendor/logos/bin/logos.pl" -c generator=internal \
     src/Features/VideoFullscreen/DKProgressUnderline.xm > "$build_dir/DKProgressUnderline.mm"
+cp src/Features/Interaction/DKInfoAppearance.xm "$build_dir/DKInfoAppearance.m"
+perl "$THEOS/vendor/logos/bin/logos.pl" -c generator=internal \
+    src/Features/Interaction/DKInteractionAppearance.xm > "$build_dir/DKInteractionAppearance.mm"
+perl "$THEOS/vendor/logos/bin/logos.pl" -c generator=internal \
+    src/Features/Interaction/DKElementStackHooks.xm > "$build_dir/DKElementStackHooks.mm"
 xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" \
-    -isysroot "$sdk" -fobjc-arc -Wno-incomplete-implementation '-DDK_VERSION=@"1.03"' \
+    -isysroot "$sdk" -fobjc-arc -Wno-incomplete-implementation '-DDK_VERSION=@"1.04"' \
     "${includes[@]}" tests/playback_glass_test.m "$build_dir/DKProgressUnderline.mm" \
+    "$build_dir/DKInfoAppearance.m" "$build_dir/DKInteractionAppearance.mm" \
+    "$build_dir/DKElementStackHooks.mm" \
     src/Features/PlaybackClean/DKRelatedBarBackground.m \
     src/Features/PlaybackClean/DKMusicEntryGlass.m \
+    src/Features/PlaybackClean/DKPlaybackButtonContent.m \
     src/Shared/DKViewAdjust.m src/Shared/DKGlassFlexView.m \
     -framework UIKit -framework Foundation -framework QuartzCore -framework CoreGraphics -lc++ -o "$app/DYeLayoutTests"
 cat > "$app/Info.plist" <<'PLIST'
