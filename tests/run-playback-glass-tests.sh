@@ -14,7 +14,7 @@ xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" 
     src/Features/PlaybackClean/DKRelatedBarBackground.m \
     src/Features/PlaybackClean/DKMusicEntryGlass.m \
     src/Shared/DKViewAdjust.m src/Shared/DKGlassFlexView.m \
-    -framework UIKit -framework Foundation -framework QuartzCore -o "$app/DYeLayoutTests"
+    -framework UIKit -framework Foundation -framework QuartzCore -framework CoreGraphics -o "$app/DYeLayoutTests"
 cat > "$app/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
