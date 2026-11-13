@@ -89,7 +89,7 @@ void DKHUDStatusBarCoverSync(UIViewController *interaction);
 /// 该遮罩应有的高度（窗口安全区高）。实现与调试探针共用同一把尺子。
 CGFloat DKHUDStatusBarCoverHeight(UIView *hudView);
 
-/// 视频全屏开关变化时，立即更新已见进度条背景；关闭时由原生状态机恢复显隐。
+/// 视频全屏或玻璃底栏开关变化时同步进度线底色，由原生状态机处理还原。
 void DKProgressUnderlineRefresh(void);
 
 /// 开关变化时还原不再需要的背景/控件变换；玻璃仍开着时保留根 feed 所需的背景延伸。

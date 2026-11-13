@@ -45,17 +45,6 @@ jobs:
           cc -std=c11 -Wall -Wextra -Werror -pedantic tests/feed_immersion_geometry_test.c -lm -o "$RUNNER_TEMP/feed-immersion-test"
           "$RUNNER_TEMP/feed-immersion-test"
 
-      - name: Check playback glass layout and hit testing
-        run: bash tests/run-playback-glass-tests.sh
-
-      - name: Upload UIKit test results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: DYe-UIKit-${{ github.run_number }}
-          path: ${{ runner.temp }}/dye-ui-results/
-          if-no-files-found: ignore
-
       - name: Resolve Theos cache key
         run: |
           theos_head=$(git ls-remote https://github.com/roothide/theos HEAD | cut -f 1)
@@ -70,6 +59,17 @@ jobs:
 
       - name: Setup DYe Theos toolchain
         run: bash .github/scripts/setup-theos.sh
+
+      - name: Check playback glass layout and hit testing
+        run: bash tests/run-playback-glass-tests.sh
+
+      - name: Upload UIKit test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: DYe-UIKit-${{ github.run_number }}
+          path: ${{ runner.temp }}/dye-ui-results/
+          if-no-files-found: ignore
 
       - name: Build DYe release assets
         run: bash .github/scripts/build-packages.sh

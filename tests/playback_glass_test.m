@@ -6,11 +6,14 @@
 #import "DKKeys.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
+#import "DKVideoFullscreen.h"
 
 static BOOL glassOn = YES;
 static BOOL transparentOn;
 static BOOL musicOn = YES;
 static BOOL hasBar = YES;
+static BOOL fullscreenOn;
+static UIView *underline;
 static UIView *fixtureRoot;
 static NSUInteger checks;
 static NSUInteger actions;
@@ -21,6 +24,7 @@ DKDisplayMode DKPrefDisplayMode(NSString *key) {
     return [key isEqual:DKKeyPlaybackMusicInfoMode] && !musicOn ? DKDisplayModeHide : DKDisplayModeShow;
 }
 BOOL DKPlaybackOverlayIsPureControl(UIView *view) { return NO; }
+BOOL DKPlaybackOverlayActive(void) { return glassOn || fullscreenOn; }
 CGRect DKGlassTabBarGroupFrame(UIView *view) {
     return hasBar ? [view convertRect:CGRectMake(21, 873, 398, 62) fromView:fixtureRoot] : CGRectNull;
 }
@@ -68,6 +72,13 @@ UIViewController *DKPlayInteractionControllerForView(UIView *view) {
 }
 @end
 @implementation AWEFeedProgressSlider
+@end
+@implementation AWEDProgressFeedContainer
+- (UIView *)progressSliderUnderView { return underline; }
+@end
+@implementation AWEDProgressStateChangeContainer
+- (UIView *)progressSliderUnderView { return underline; }
+- (void)updateProgressSliderUnderView { underline.hidden = NO; }
 @end
 @implementation AWEDPlayerProgressContainerView
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
@@ -148,6 +159,24 @@ static void runTests(UIViewController *host) {
     AWEFeedProgressSlider *slider = [[AWEFeedProgressSlider alloc] initWithFrame:CGRectMake(12, 196.1, 416, 2)];
     slider.backgroundColor = UIColor.whiteColor;
     [progress addSubview:slider];
+    underline = [[UIView alloc] initWithFrame:CGRectMake(0, 198.1, 440, 2)];
+    underline.backgroundColor = UIColor.blackColor;
+    [progress insertSubview:underline belowSubview:slider];
+    AWEDProgressFeedContainer *feed = [AWEDProgressFeedContainer new];
+    AWEDProgressStateChangeContainer *progressState = [AWEDProgressStateChangeContainer new];
+    [feed progressSliderUnderView];
+    [progressState updateProgressSliderUnderView];
+    for (int settings = 0; settings < 4; settings++) {
+        glassOn = (settings & 1) != 0;
+        fullscreenOn = (settings & 2) != 0;
+        DKProgressUnderlineRefresh();
+        expect(underline.hidden == (glassOn || fullscreenOn), @"native underline hook follows both switches");
+        expect(near(DKAdjustFadeFactor(underline), settings ? 0 : 1), @"native underline material clears and restores");
+        expect(!slider.hidden && slider.alpha == 1 && DKAdjustFadeFactor(slider) == 1, @"progress track remains visible");
+    }
+    fullscreenOn = NO;
+    glassOn = YES;
+    DKProgressUnderlineRefresh();
     [fixtureRoot layoutIfNeeded];
     badge.frame = CGRectMake(0, -4, 66, 22);
     searchContent.frame = search.bounds;

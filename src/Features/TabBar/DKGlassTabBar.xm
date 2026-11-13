@@ -18,6 +18,7 @@
 #import "DKGlassPadElements.h"
 #import "DKPlaybackClean.h"
 #import "DKPlaybackOverlay.h"
+#import "DKVideoFullscreen.h"
 #import "DKAudioVisualizer.h"
 #import "DKPlusIcon.h"
 #import "DKTabBarAppearance.h"
@@ -1488,6 +1489,7 @@ UIView *DKGlassTabBarCollapsedHitView(void) {
             DKTabBarBackdropSetNeedsUpdate();
             DKTabBarPageImmersionSetNeedsUpdate();
             DKPlaybackOverlayRefresh();
+            DKProgressUnderlineRefresh();
             DKPlaybackCleanRefresh();
             AWENormalModeTabBar *bar = gDouyinBar;
             if (@available(iOS 26.0, *)) {

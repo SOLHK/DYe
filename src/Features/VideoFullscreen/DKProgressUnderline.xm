@@ -1,9 +1,10 @@
 //
 //  DKProgressUnderline.xm
-//  视频全屏开启时遮掉原生进度条底边背景；关闭时恢复原生绘制与显隐。
+//  视频全屏或玻璃底栏开启时，清除进度线下方的原生深色垫层。
 //
 
 #import "DKVideoFullscreen.h"
+#import "DKPlaybackOverlay.h"
 #import "DouyinHeaders.h"
 #import "DKViewAdjust.h"
 
@@ -16,7 +17,7 @@ void DKProgressUnderlineRefresh(void) {
         [feed progressSliderUnderView];
     }
     for (UIView *view in gDKUnderlineViews.allObjects) {
-        DKAdjustFade(view, DKVideoFullscreenOn() ? 0 : 1, CGSizeZero);
+        DKAdjustFade(view, DKPlaybackOverlayActive() ? 0 : 1, CGSizeZero);
     }
     for (AWEDProgressStateChangeContainer *state in gDKUnderlineStates.allObjects) {
         [state updateProgressSliderUnderView];
@@ -29,7 +30,7 @@ void DKProgressUnderlineRefresh(void) {
 - (void)updateProgressSliderUnderView {
     [gDKUnderlineStates addObject:self];
     %orig;
-    if (DKVideoFullscreenOn()) [self progressSliderUnderView].hidden = YES;
+    if (DKPlaybackOverlayActive()) [self progressSliderUnderView].hidden = YES;
 }
 
 %end
@@ -44,7 +45,7 @@ void DKProgressUnderlineRefresh(void) {
     if (view) {
         [gDKUnderlineViews addObject:view];
         // 背景创建后即遮掉绘制，原生后续改色和显隐仍可照常执行。
-        DKAdjustFade(view, DKVideoFullscreenOn() ? 0 : 1, CGSizeZero);
+        DKAdjustFade(view, DKPlaybackOverlayActive() ? 0 : 1, CGSizeZero);
     }
     return view;
 }

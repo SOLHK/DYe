@@ -8,13 +8,15 @@ mkdir -p "$app" "$results"
 sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
 includes=()
 while IFS= read -r directory; do includes+=("-I${directory}"); done < <(find src -type d)
+perl "$THEOS/vendor/logos/bin/logos.pl" -c generator=internal \
+    src/Features/VideoFullscreen/DKProgressUnderline.xm > "$build_dir/DKProgressUnderline.mm"
 xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" \
     -isysroot "$sdk" -fobjc-arc -Wno-incomplete-implementation '-DDK_VERSION=@"1.03"' \
-    "${includes[@]}" tests/playback_glass_test.m \
+    "${includes[@]}" tests/playback_glass_test.m "$build_dir/DKProgressUnderline.mm" \
     src/Features/PlaybackClean/DKRelatedBarBackground.m \
     src/Features/PlaybackClean/DKMusicEntryGlass.m \
     src/Shared/DKViewAdjust.m src/Shared/DKGlassFlexView.m \
-    -framework UIKit -framework Foundation -framework QuartzCore -framework CoreGraphics -o "$app/DYeLayoutTests"
+    -framework UIKit -framework Foundation -framework QuartzCore -framework CoreGraphics -lc++ -o "$app/DYeLayoutTests"
 cat > "$app/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
