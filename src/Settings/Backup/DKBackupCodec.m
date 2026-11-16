@@ -28,9 +28,9 @@ NSError *DKBackupMakeError(DKBackupErrorCode code, NSString *detail) {
         switch (code) {
             case DKBackupErrorUnreadable: message = @"无法读取文件"; break;
             case DKBackupErrorTooLarge: message = @"文件超过 16 MB"; break;
-            case DKBackupErrorNotBackup: message = @"不是 DYKiller 备份文件"; break;
+            case DKBackupErrorNotBackup: message = @"不是 Dye 备份文件"; break;
             case DKBackupErrorCorrupted: message = @"备份文件已损坏"; break;
-            case DKBackupErrorNewerVersion: message = @"备份来自更新版本的 DYKiller，请先升级插件"; break;
+            case DKBackupErrorNewerVersion: message = @"备份来自更新版本的 Dye，请先升级插件"; break;
             case DKBackupErrorWriteFailed: message = @"写入失败"; break;
         }
     }
@@ -61,7 +61,7 @@ NSString *DKBackupFileName(NSDate *date) {
     NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
     formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
     formatter.dateFormat = @"yyyyMMdd_HHmmss";
-    return [NSString stringWithFormat:@"DYKiller_Backup_%@.dykbackup", [formatter stringFromDate:date]];
+    return [NSString stringWithFormat:@"Dye_Backup_%@.dykbackup", [formatter stringFromDate:date]];
 }
 
 #pragma mark - 编码
@@ -237,7 +237,7 @@ DKBackupDocument *DKBackupDecode(NSData *data, NSError **error) {
     NSMutableDictionary<NSString *, NSString *> *source = [NSMutableDictionary dictionary];
     id sourceRoot = root[@"source"];
     if ([sourceRoot isKindOfClass:NSDictionary.class]) {
-        for (NSString *field in @[ @"plugin", @"app", @"system" ]) {
+        for (NSString *field in @[ @"pluginName", @"plugin", @"app", @"system" ]) {
             id text = sourceRoot[field];
             if ([text isKindOfClass:NSString.class] && [text length] <= kDKMaxSourceLength) source[field] = text;
         }

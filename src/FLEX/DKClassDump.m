@@ -211,7 +211,7 @@ static NSString *DKHeaderForClass(Class cls, NSString *imageName) {
 
         NSMutableString *h = [NSMutableString string];
         [h appendString:@"//\n"];
-        [h appendString:@"// Dumped by DYKiller DKClassDump\n"];
+        [h appendString:@"// Dumped by Dye DKClassDump\n"];
         [h appendFormat:@"// Bundle: %@\n", NSBundle.mainBundle.bundleIdentifier ?: @"Unknown"];
         [h appendFormat:@"// Image: %@\n", imageName ?: @"Unknown"];
         [h appendString:@"//\n\n"];

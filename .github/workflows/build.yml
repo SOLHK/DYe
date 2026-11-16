@@ -1,14 +1,15 @@
-name: build DYKiller packages
+name: build Dye packages
 
 on:
   push:
     branches:
       - main
+      - test
     paths:
       - 'src/**'
       - 'Makefile'
       - 'control'
-      - 'DYe.plist'
+      - 'Dye.plist'
       - '.github/**'
       - 'tests/**'
   workflow_dispatch:
@@ -22,6 +23,8 @@ jobs:
     # Pinned on purpose: the glass tab bar needs an iOS 26 SDK, and the macos-latest label
     # migrates gradually — falling back to macOS 15 breaks the build on undeclared symbols.
     runs-on: macos-26
+    outputs:
+      version: ${{ steps.package.outputs.version }}
     env:
       THEOS_LOGOS_REV: a62370066a97e36d59b200a9fa10c5091f5e8972
 
@@ -30,7 +33,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Resolve DYe version
+      - name: Resolve Dye version
         id: package
         run: |
           version=$(awk -F': *' '$1 == "Version" { print $2; exit }' control)
@@ -51,36 +54,90 @@ jobs:
           sdks_head=$(git ls-remote https://github.com/theos/sdks HEAD | cut -f 1)
           echo "THEOS_CACHE_KEY=${{ runner.os }}-${theos_head}-${sdks_head}-logos-${THEOS_LOGOS_REV}" >> "$GITHUB_ENV"
 
-      - name: Cache DYe Theos toolchain
+      - name: Cache Dye Theos toolchain
         uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}/theos
           key: ${{ env.THEOS_CACHE_KEY }}
 
-      - name: Setup DYe Theos toolchain
+      - name: Setup Dye Theos toolchain
         run: bash .github/scripts/setup-theos.sh
 
       - name: Check playback glass layout and hit testing
         run: bash tests/run-playback-glass-tests.sh
 
+      - name: Check native tab bar cover handoff
+        run: bash tests/run-tabbar-native-cover-tests.sh
+
       - name: Upload UIKit test results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: DYe-UIKit-${{ github.run_number }}
+          name: Dye-UIKit-${{ github.run_number }}
           path: ${{ runner.temp }}/dye-ui-results/
           if-no-files-found: ignore
 
-      - name: Build DYe release assets
+      - name: Build Dye release assets
         run: bash .github/scripts/build-packages.sh
 
-      - name: Verify DYe release assets
+      - name: Verify Dye release assets
         run: bash .github/scripts/verify-assets.sh
 
-      - name: Upload DYe artifacts
+      - name: Upload Dye artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: DYe-${{ steps.package.outputs.version }}-${{ github.run_number }}
+          name: Dye-${{ steps.package.outputs.version }}-${{ github.run_number }}
           path: |
             packages/*.deb
             packages/*.dylib
+
+  publish-test:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/test'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    concurrency:
+      group: dye-test-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Download Dye test assets
+        uses: actions/download-artifact@v4
+        with:
+          name: Dye-${{ needs.build.outputs.version }}-${{ github.run_number }}
+          path: packages
+
+      - name: Verify Dye test assets
+        run: bash .github/scripts/verify-assets.sh
+
+      - name: Skip a superseded test build
+        id: freshness
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin refs/heads/test:refs/remotes/origin/test
+          head=$(git rev-parse refs/remotes/origin/test)
+          if [[ "$head" == "$GITHUB_SHA" ]]; then
+            echo "fresh=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "fresh=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Generate Dye test release notes
+        if: steps.freshness.outputs.fresh == 'true'
+        env:
+          RELEASE_SHA: ${{ github.sha }}
+        run: bash .github/scripts/release-notes.sh
+
+      - name: Publish Dye test prerelease
+        if: steps.freshness.outputs.fresh == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_HEAD_BRANCH: test
+          RELEASE_TARGET_SHA: ${{ github.sha }}
+        run: bash .github/scripts/publish-release.sh

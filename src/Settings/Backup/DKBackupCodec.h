@@ -14,7 +14,7 @@ NS_ASSUME_NONNULL_BEGIN
 typedef NS_ENUM(NSInteger, DKBackupErrorCode) {
     DKBackupErrorUnreadable = 1,   // 无法读取文件
     DKBackupErrorTooLarge,         // 文件超过上限
-    DKBackupErrorNotBackup,        // 不是 DYKiller 备份文件
+    DKBackupErrorNotBackup,        // 不是 Dye 备份文件
     DKBackupErrorCorrupted,        // 备份文件已损坏
     DKBackupErrorNewerVersion,     // 来自更新版本的格式
     DKBackupErrorWriteFailed,      // 写入失败
@@ -31,7 +31,7 @@ extern const unsigned long long DKBackupMaxFileBytes;
 
 NSError *DKBackupMakeError(DKBackupErrorCode code, NSString *_Nullable detail);
 
-/// 导出文件名：DYKiller_Backup_yyyyMMdd_HHmmss.dykbackup。
+/// 导出文件名：Dye_Backup_yyyyMMdd_HHmmss.dykbackup。
 NSString *DKBackupFileName(NSDate *date);
 
 /// 把各项的当前存值编码成备份。source 为 plugin / app / system；glassAvailable 为 NO 时不写受玻璃守卫的项。

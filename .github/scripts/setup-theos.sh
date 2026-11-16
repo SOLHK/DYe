@@ -8,7 +8,7 @@ theos_sdks=${THEOS_SDKS:-"https://github.com/theos/sdks"}
 theos_sdks_branch=${THEOS_SDKS_BRANCH:-"master"}
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
-    echo "DYKiller CI builds require a macOS runner." >&2
+    echo "Dye CI builds require a macOS runner." >&2
     exit 1
 fi
 
@@ -18,7 +18,7 @@ fi
 min_ios_sdk=${DYKILLER_MIN_IOS_SDK:-26}
 sdk_version=$(xcrun --sdk iphoneos --show-sdk-version)
 if [[ "${sdk_version%%.*}" -lt "${min_ios_sdk}" ]]; then
-    echo "DYKiller requires an iOS ${min_ios_sdk}+ SDK (UIGlassEffect / UICornerConfiguration); Xcode provides ${sdk_version}." >&2
+    echo "Dye requires an iOS ${min_ios_sdk}+ SDK (UIGlassEffect / UICornerConfiguration); Xcode provides ${sdk_version}." >&2
     echo "  runner: $(sw_vers -productVersion), xcode: $(xcodebuild -version | head -1)" >&2
     exit 1
 fi
@@ -45,7 +45,7 @@ fi
 # Use the Logos revision selected by the build workflow.
 git -C "${theos_dir}/vendor/logos" fetch origin "${THEOS_LOGOS_REV:?THEOS_LOGOS_REV must be set}"
 git -C "${theos_dir}/vendor/logos" checkout --detach "${THEOS_LOGOS_REV}"
-echo "DYKiller Logos revision: $(git -C "${theos_dir}/vendor/logos" rev-parse HEAD)"
+echo "Dye Logos revision: $(git -C "${theos_dir}/vendor/logos" rev-parse HEAD)"
 
 mkdir -p "${theos_dir}/sdks"
 if ! find "${theos_dir}/sdks" -maxdepth 1 -type d -name '*.sdk' | grep -q .; then
@@ -59,4 +59,4 @@ if ! find "${theos_dir}/sdks" -maxdepth 1 -type d -name '*.sdk' | grep -q .; the
     find "${work_dir}/sdks" -maxdepth 2 -type d -name '*.sdk' -exec cp -R {} "${theos_dir}/sdks/" \;
 fi
 
-echo "DYKiller Theos environment is ready at ${theos_dir}."
+echo "Dye Theos environment is ready at ${theos_dir}."

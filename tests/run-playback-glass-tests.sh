@@ -3,7 +3,7 @@ set -euo pipefail
 
 build_dir="${RUNNER_TEMP}/dye-ui-test"
 results="${RUNNER_TEMP}/dye-ui-results"
-app="${build_dir}/DYeLayoutTests.app"
+app="${build_dir}/DyeLayoutTests.app"
 mkdir -p "$app" "$results"
 sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
 includes=()
@@ -15,23 +15,28 @@ perl "$THEOS/vendor/logos/bin/logos.pl" -c generator=internal \
     src/Features/Interaction/DKInteractionAppearance.xm > "$build_dir/DKInteractionAppearance.mm"
 perl "$THEOS/vendor/logos/bin/logos.pl" -c generator=internal \
     src/Features/Interaction/DKElementStackHooks.xm > "$build_dir/DKElementStackHooks.mm"
+perl "$THEOS/vendor/logos/bin/logos.pl" -c generator=internal \
+    src/Features/Progress/DKProgressOffset.xm > "$build_dir/DKProgressOffset.mm"
+perl "$THEOS/vendor/logos/bin/logos.pl" -c generator=internal \
+    src/Features/Progress/DKProgressContainerHooks.xm > "$build_dir/DKProgressContainerHooks.mm"
 xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" \
-    -isysroot "$sdk" -fobjc-arc -Wno-incomplete-implementation '-DDK_VERSION=@"1.05"' \
+    -isysroot "$sdk" -fobjc-arc -Wno-incomplete-implementation '-DDK_VERSION=@"1.06R1"' \
     "${includes[@]}" tests/playback_glass_test.m "$build_dir/DKProgressUnderline.mm" \
     "$build_dir/DKInfoAppearance.m" "$build_dir/DKInteractionAppearance.mm" \
     "$build_dir/DKElementStackHooks.mm" \
+    "$build_dir/DKProgressOffset.mm" "$build_dir/DKProgressContainerHooks.mm" \
     src/Features/PlaybackClean/DKRelatedBarBackground.m \
     src/Features/PlaybackClean/DKMusicEntryGlass.m \
     src/Features/PlaybackClean/DKPlaybackButtonContent.m \
     src/Shared/DKViewAdjust.m src/Shared/DKGlassFlexView.m \
-    -framework UIKit -framework Foundation -framework QuartzCore -framework CoreGraphics -lc++ -o "$app/DYeLayoutTests"
+    -framework UIKit -framework Foundation -framework QuartzCore -framework CoreGraphics -lc++ -o "$app/DyeLayoutTests"
 cat > "$app/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>dev.dye.layout-tests</string>
-<key>CFBundleExecutable</key><string>DYeLayoutTests</string>
-<key>CFBundleName</key><string>DYeLayoutTests</string>
+<key>CFBundleExecutable</key><string>DyeLayoutTests</string>
+<key>CFBundleName</key><string>DyeLayoutTests</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>CFBundleShortVersionString</key><string>1.0</string>

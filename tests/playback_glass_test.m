@@ -15,6 +15,8 @@
 #import "DKInfoLongPressCopy.h"
 #import "DKPublishInfo.h"
 #import "DKRelatedBarOffset.h"
+#import "DKProgressOffset.h"
+#import "DKSettings.h"
 
 
 static BOOL glassOn = YES;
@@ -27,8 +29,22 @@ static UIView *fixtureUnderline;
 static UIView *fixtureRoot;
 static NSUInteger checks;
 static NSUInteger actions;
+static NSInteger manualProgressOffset;
+static BOOL pureMode;
+static UIVisualEffectView *fixtureCamera;
+static AWEFeedProgressSlider *nativeSlider;
+static AWEArchEventDataController *nativeEDC;
+static AWEDProgressCoreContainer *nativeCore;
+static AWEDProgressStateChangeContainer *nativeState;
+static AWEDProgressLayoutFeedStrategy *nativeStrategy;
+static long long nativePhase = 1;
+static NSUInteger reapplyCount;
+static NSUInteger progressInvalidations;
 
-NSInteger DKAdjustValue(NSString *key) { return [key hasSuffix:@"Scale"] ? 100 : 0; }
+NSInteger DKAdjustValue(NSString *key) {
+    if ([key isEqual:DKKeyProgressOffset]) return manualProgressOffset;
+    return [key hasSuffix:@"Scale"] ? 100 : 0;
+}
 CGFloat DKPrefFraction(NSString *key, NSInteger defaultPercent) { return 1.0; }
 CGFloat DKProgressTimeLift(UIView *view) { return 0.0; }
 BOOL DKPublishInfoOwnsTimestampElement(id element) { return NO; }
@@ -42,13 +58,23 @@ void DKPlaybackCleanApplyStack(AWEElementStackView *stack) {}
 void DKInfoLongPressCopyApplyStack(AWEElementStackView *stack) {}
 void DKPublishInfoApplyStack(UIView *stack) {}
 void DKRelatedBarOffsetApplyStack(UIView *stack) {}
+NSString *DKRelatedBarOffsetStatus(void) { return @""; }
+void DKSettingsRegister(NSString *key, DKSettingItemBuilder builder) {}
+AWESettingItemModel *DKSettingsWithInfo(AWESettingItemModel *item, NSString *info) { return item; }
+AWESettingItemModel *DKMakeAdjustSlider(NSString *key, NSString *title, NSString *message,
+                                      void (^change)(NSInteger)) { return nil; }
+AWESettingItemModel *DKMakeAdjustSliderWithNote(NSString *key, NSString *title, NSString *message,
+                                              NSString *(^note)(NSInteger), void (^change)(NSInteger)) { return nil; }
+void DKPlaybackOverlayLayoutProgress(UIView *container) {}
+void DKProgressTimeLayoutContainer(UIView *container) {}
 
 BOOL DKGlassTabBarActive(void) { return glassOn; }
 BOOL DKPrefBool(NSString *key) { return [key isEqual:DKKeyPlaybackBottomBarTransparent] ? transparentOn : YES; }
 DKDisplayMode DKPrefDisplayMode(NSString *key) {
     return [key isEqual:DKKeyPlaybackMusicInfoMode] && !musicOn ? DKDisplayModeHide : DKDisplayModeShow;
 }
-BOOL DKPlaybackOverlayIsPureControl(UIView *view) { return NO; }
+BOOL DKPlaybackOverlayIsPureControl(UIView *view) { return pureMode; }
+UIVisualEffectView *DKGlassPlusKeyCurrent(void) { return fixtureCamera; }
 BOOL DKPlaybackOverlayActive(void) { return glassOn || fullscreenOn; }
 CGRect DKGlassTabBarMainCapsuleFrame(UIViewController *page) {
     return hasBar && page.viewIfLoaded.window ? fixtureMainCapsule : CGRectNull;
@@ -89,6 +115,20 @@ UIViewController *DKPlayInteractionControllerForView(UIView *view) {
 }
 @end
 @implementation AWEFeedProgressSlider
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    return CGRectContainsPoint(CGRectInset(self.bounds, 0, -8), point);
+}
+@end
+@implementation AWEArchEventDataController
+@end
+@implementation AWEDProgressLayoutFeedStrategy
+- (AWEArchEventDataController *)edc { return nativeEDC; }
+- (double)posAdjustY { return 1.9; }
+@end
+@implementation AWEDProgressCoreContainer
+- (AWEFeedProgressSlider *)progressSlider { return nativeSlider; }
+- (AWEArchEventDataController *)edc { return nativeEDC; }
+- (AWEDProgressStateChangeContainer *)stateChangeContainer { return nativeState; }
 @end
 @implementation AWEDProgressFeedContainer
 - (UIView *)progressSliderUnderView { return fixtureUnderline; }
@@ -96,12 +136,28 @@ UIViewController *DKPlayInteractionControllerForView(UIView *view) {
 @implementation AWEDProgressStateChangeContainer
 - (UIView *)progressSliderUnderView { return fixtureUnderline; }
 - (void)updateProgressSliderUnderView { fixtureUnderline.hidden = NO; }
+- (long long)currentState { return nativePhase; }
+- (void)reapplyCurrentStateAppearance {
+    if (!nativeSlider) return;
+    reapplyCount++;
+    CGFloat height = nativePhase == 2 ? 4 : 2;
+    CGFloat bottom = CGRectGetHeight(nativeSlider.superview.bounds) - [nativeStrategy posAdjustY];
+    nativeSlider.frame = CGRectMake(12, bottom - height, 416, height);
+}
 @end
 @implementation AWEDPlayerProgressContainerView
+- (void)setNeedsLayout { progressInvalidations++; [super setNeedsLayout]; }
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *hit = [super hitTest:point withEvent:event];
     return hit && DKRelatedBarClaimsProgressPoint(self, point, event) ? nil : hit;
 }
+@end
+
+@interface FixtureProgressGesture : UILongPressGestureRecognizer
+@property (nonatomic) UIGestureRecognizerState fixtureState;
+@end
+@implementation FixtureProgressGesture
+- (UIGestureRecognizerState)state { return self.fixtureState; }
 @end
 
 @interface FixtureController : AWEPlayInteractionViewController
@@ -392,6 +448,133 @@ static void runTests(UIViewController *host) {
     DKAdjustTransform(page.right, CGAffineTransformMakeTranslation(0, -DKRelatedBarStackLift(page.right)));
     DKRelatedBarLayoutController(page);
 
+    // Exercise the production posAdjustY hook with a native-style state machine.
+    // The earlier fixture checks did not supply an edc, matching unsupported native layouts.
+    nativeSlider = slider;
+    nativeEDC = [AWEArchEventDataController new];
+    nativeCore = [AWEDProgressCoreContainer new];
+    nativeState = [AWEDProgressStateChangeContainer new];
+    nativeStrategy = [AWEDProgressLayoutFeedStrategy new];
+    slider.progressSliderDelegate = nativeCore;
+    [nativeState reapplyCurrentStateAppearance];
+    DKRelatedBarLayoutController(page);
+    CGFloat automatic = DKProgressOffsetAutomaticLift(progress);
+    CGRect line = [fixtureRoot convertRect:slider.bounds fromView:slider];
+    expect(automatic >= 16.09 && automatic < 17.1, @"the observed 1.9-point gap gets a small pixel-aligned lift");
+    expect(CGRectGetMinY(fixtureMainCapsule) - CGRectGetMaxY(line) >= 17.99, @"progress clears the actual dock by eighteen points");
+    expect(near(CGRectGetMinY(line) - CGRectGetMaxY(glassFrame(search)), 14), @"related search follows the raised real progress line");
+    CGPoint linePoint = CGPointMake(200, CGRectGetMidY(line));
+    expect([fixtureRoot hitTest:linePoint withEvent:nil] == slider, @"the raised progress line retains its native touch target");
+    CGPoint lowerHotZone = CGPointMake(200, CGRectGetMaxY(line) + 7);
+    expect([fixtureRoot hitTest:lowerHotZone withEvent:nil] == slider
+           && lowerHotZone.y < CGRectGetMinY(fixtureMainCapsule), @"drag hot zone is above the dock and still reaches the slider");
+    for (NSInteger tag = 300; tag <= 302; tag++) {
+        search.tag = tag;
+        DKRelatedBarLayoutController(page);
+        CGRect pill = glassFrame(search), musicCircle = glassFrame(music);
+        expect(near(CGRectGetMinY(line) - CGRectGetMaxY(pill), 14), @"search, collection and ranking preserve the progress gap");
+        expect([fixtureRoot hitTest:CGPointMake(CGRectGetMidX(pill), CGRectGetMidY(pill)) withEvent:nil] == searchContent,
+               @"raised related entries keep their native action");
+        hit = [fixtureRoot hitTest:CGPointMake(CGRectGetMidX(musicCircle), CGRectGetMidY(musicCircle)) withEvent:nil];
+        expect(hit == badge || [hit isDescendantOfView:badge], @"raised music circle keeps its own native action");
+    }
+    search.tag = 300;
+    search.hidden = YES;
+    musicOn = NO;
+    DKRelatedBarLayoutController(page);
+    expect(near(DKRelatedBarStackLift(page.left), automatic) && near(DKRelatedBarStackLift(page.right), automatic),
+           @"without related rows, caption and timestamp follow only the small new automatic lift");
+    search.hidden = NO;
+    musicOn = YES;
+    DKRelatedBarLayoutController(page);
+    CGFloat stableBottom = CGRectGetMaxY(line);
+    progressInvalidations = 0;
+    for (int iteration = 0; iteration < 50; iteration++) {
+        [nativeState reapplyCurrentStateAppearance];
+        DKProgressOffsetLayoutContainer(progress);
+    }
+    expect(near(DKProgressOffsetAutomaticLift(progress), automatic), @"repeated native layouts do not accumulate the automatic lift");
+    expect(progressInvalidations == 0, @"same-frame native writes do not keep the progress container dirty");
+    nativePhase = 2;
+    [nativeState reapplyCurrentStateAppearance];
+    DKProgressOffsetLayoutContainer(progress);
+    expect(near(CGRectGetMaxY([fixtureRoot convertRect:slider.bounds fromView:slider]), stableBottom),
+           @"pause thickens the line without moving its bottom edge");
+    nativePhase = 1;
+    [nativeState reapplyCurrentStateAppearance];
+
+    // Query the new setting before the old frame changes, reproducing stale-getter metadata.
+    manualProgressOffset = 20;
+    [nativeStrategy posAdjustY];
+    DKProgressOffsetLayoutContainer(progress);
+    expect(near(DKProgressOffsetAutomaticLift(progress), 0)
+           && near(CGRectGetMaxY([fixtureRoot convertRect:slider.bounds fromView:slider]), 851.1),
+           @"manual twenty-point lift is retained without double-applying old automatic spacing");
+    manualProgressOffset = 0;
+    [nativeStrategy posAdjustY];
+    DKProgressOffsetLayoutContainer(progress);
+    expect(near(DKProgressOffsetAutomaticLift(progress), automatic), @"manual reset restores automatic dock spacing");
+
+    CGRect restingPage = fixtureRoot.frame;
+    NSUInteger beforeMoving = reapplyCount;
+    for (NSNumber *offset in @[@956, @478, @(-956), @(-478)]) {
+        fixtureRoot.frame = CGRectOffset(restingPage, 0, offset.doubleValue);
+        DKProgressOffsetLayoutContainer(progress);
+        expect(near(DKProgressOffsetAutomaticLift(progress), automatic), @"prefetched and moving pages retain a bounded cached lift");
+    }
+    expect(reapplyCount == beforeMoving, @"scrolling does not chase the page with new native progress frames");
+    fixtureRoot.frame = restingPage;
+
+    fixtureCamera = [[UIVisualEffectView alloc] initWithEffect:nil];
+    fixtureCamera.frame = CGRectMake(357, 855, 62, 80);
+    [host.view addSubview:fixtureCamera];
+    DKProgressOffsetLayoutContainer(progress);
+    expect(855 - CGRectGetMaxY([fixtureRoot convertRect:slider.bounds fromView:slider]) >= 17.99,
+           @"a taller customized camera key also receives eighteen points of clearance");
+    fixtureCamera.hidden = YES;
+    DKProgressOffsetLayoutContainer(progress);
+    expect(near(DKProgressOffsetAutomaticLift(progress), automatic), @"hidden camera key no longer reserves space");
+    [fixtureCamera removeFromSuperview];
+    fixtureCamera = nil;
+
+    FixtureProgressGesture *drag = [[FixtureProgressGesture alloc] initWithTarget:nil action:nil];
+    [slider addGestureRecognizer:drag];
+    drag.fixtureState = UIGestureRecognizerStateChanged;
+    fixtureMainCapsule = CGRectOffset(fixtureMainCapsule, 0, -20);
+    DKProgressOffsetLayoutContainer(progress);
+    expect(near(DKProgressOffsetAutomaticLift(progress), automatic), @"active scrubbing does not move the track under the finger");
+    drag.fixtureState = UIGestureRecognizerStateEnded;
+    DKProgressOffsetLayoutContainer(progress);
+    expect(DKProgressOffsetAutomaticLift(progress) >= automatic + 19.9, @"pending dock geometry applies after scrubbing ends");
+    [slider removeGestureRecognizer:drag];
+    fixtureMainCapsule = CGRectOffset(fixtureMainCapsule, 0, 20);
+    DKProgressOffsetLayoutContainer(progress);
+
+    slider.alpha = 0;
+    DKRelatedBarLayoutController(page);
+    expect(CGRectGetMaxY(glassFrame(search)) <= DKProgressOffsetDockBottom(page) - 15.99,
+           @"short videos without a visible line retain the same safe related-entry baseline");
+    slider.alpha = 1;
+    hasBar = NO;
+    DKProgressOffsetLayoutContainer(progress);
+    expect(DKProgressOffsetAutomaticLift(progress) == 0, @"detail pages and native cover takeover release the automatic lift");
+    hasBar = YES;
+    DKProgressOffsetLayoutContainer(progress);
+    pureMode = YES;
+    DKProgressOffsetLayoutContainer(progress);
+    expect(DKProgressOffsetAutomaticLift(progress) == 0, @"pure mode leaves positioning to its own layout");
+    pureMode = NO;
+    DKProgressOffsetLayoutContainer(progress);
+    glassOn = NO;
+    manualProgressOffset = 7;
+    DKProgressOffsetRefresh();
+    expect(DKProgressOffsetAutomaticLift(progress) == 0
+           && near(CGRectGetMaxY([fixtureRoot convertRect:slider.bounds fromView:slider]), 864.1),
+           @"turning glass off restores native positioning plus the user's saved offset");
+    manualProgressOffset = 0;
+    glassOn = YES;
+    DKProgressOffsetRefresh();
+    DKRelatedBarLayoutController(page);
 }
 
 @interface TestDelegate : UIResponder <UIApplicationDelegate>

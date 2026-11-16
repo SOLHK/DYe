@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+
+# Publish one immutable build. Test releases must never become the stable Latest.
+set -euo pipefail
+
+version=$(awk -F': *' '$1 == "Version" { print $2; exit }' control)
+name=$(awk -F': *' '$1 == "Name" { print $2; exit }' control)
+branch=${SOURCE_HEAD_BRANCH:?SOURCE_HEAD_BRANCH must name the built branch}
+source_sha=${RELEASE_TARGET_SHA:?RELEASE_TARGET_SHA must identify the built commit}
+
+if [[ "$name" != "Dye" || ! "$version" =~ ^[0-9]+(\.[0-9]+)*(R[1-9][0-9]*)?$ ]]; then
+    echo "Invalid Dye release name/version: ${name} ${version}" >&2
+    exit 1
+fi
+if [[ ! "$source_sha" =~ ^[a-f0-9]{40}$ || "$(git rev-parse HEAD)" != "$source_sha" ]]; then
+    echo "Release must be published from the exact built commit." >&2
+    exit 1
+fi
+
+release_flags=()
+case "$branch" in
+    test)
+        if [[ ! "$version" =~ R[1-9][0-9]*$ ]]; then
+            echo "The test branch requires an R-numbered prerelease version." >&2
+            exit 1
+        fi
+        release_flags+=(--prerelease --latest=false)
+        ;;
+    main)
+        if [[ "$version" =~ R[1-9][0-9]*$ ]]; then
+            echo "R-numbered test versions cannot be published from main." >&2
+            exit 1
+        fi
+        release_flags+=(--latest)
+        ;;
+    *)
+        echo "Release publishing is limited to main and test." >&2
+        exit 1
+        ;;
+esac
+
+bash .github/scripts/verify-assets.sh
+tag="${name}_${version}"
+if gh release view "$tag" >/dev/null 2>&1; then
+    echo "Release ${tag} already exists; refusing to replace it or its assets." >&2
+    exit 1
+fi
+
+remote_tag=$(git ls-remote --tags origin "refs/tags/${tag}")
+if [[ -n "$remote_tag" ]]; then
+    git fetch --no-tags origin "refs/tags/${tag}"
+    if [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" != "$source_sha" ]]; then
+        echo "Tag ${tag} already points to a different commit; refusing to move it." >&2
+        exit 1
+    fi
+else
+    # Push the commit directly as a lightweight tag; no local or remote force update.
+    git push origin "${source_sha}:refs/tags/${tag}"
+fi
+
+gh release create "$tag" packages/*.deb packages/*.dylib \
+    --verify-tag \
+    --target "$source_sha" \
+    --title "${name} ${version}" \
+    --notes-file release-notes.md \
+    "${release_flags[@]}"

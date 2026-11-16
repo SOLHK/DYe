@@ -9,14 +9,15 @@
 //    layer 属性完全一致，却只有自建的渲染出玻璃——它自创建起即隐藏，UIKit 从未为它建过
 //    玻璃背景层，事后改可见性不会补建。
 //
-//  · 两块玻璃都做成抖音底栏的【子视图】。显隐、透明度、位置、生命周期由 UIKit 沿视图树
-//    继承，无需任何同步代码，也就不会出现「抖音不布局就不更新」。驱动点放在抖音底栏自己的
-//    layoutSubviews，冷启动首帧即可挂上。唯一继承不到的是深浅色，见 DKGlassApplyStyle。
+//  · 两块玻璃都做成抖音底栏的【子视图】。父底栏的显隐、透明度、位置、生命周期沿视图树
+//    继承。驱动点放在抖音底栏自己的 layoutSubviews，冷启动首帧即可挂上。
+//    内容级的 customCoverView 接管另行让位；深浅色跟随见 DKGlassApplyStyle。
 //
 
 #import "DKGlassTabBar.h"
 #import "DKGlassPadElements.h"
 #import "DKPlaybackClean.h"
+#import "DKProgressOffset.h"
 #import "DKPlaybackOverlay.h"
 #import "DKVideoFullscreen.h"
 #import "DKAudioVisualizer.h"
@@ -27,6 +28,7 @@
 #import "DKTabBarPageImmersion.h"
 #import "DKTabBarIcons.h"
 #import "DKTabBarRemoval.h"
+#import "DKTabBarNativeCover.h"
 #import "DouyinHeaders.h"
 #import "DKAdjustRange.h"
 #import "DKGlassGuard.h"
@@ -106,6 +108,8 @@ static NSArray *gItemTabIDs = nil;
 static NSString *gSignature = nil;
 // 最近一次见到的抖音底栏，供开关变化时立即生效。
 static __weak AWENormalModeTabBar *gDouyinBar = nil;
+// 原生业务覆盖层接管底栏时，两块自建玻璃一起让位，不改原生按钮或覆盖层的状态。
+static BOOL gNativeCoverActive = NO;
 static __weak UIView *gCapsuleBar = nil;
 static CGRect gCapsuleFrame;
 // 已挂上深浅色监听的场景，避免重复注册。
@@ -144,7 +148,7 @@ UIVisualEffectView *DKGlassPlusKeyCurrent(void) {
 static __weak UIView *gPlatter = nil;
 
 UIView *DKGlassPlatterCurrent(void) {
-    return gCollapsed ? nil : gPlatter;
+    return (gCollapsed || gNativeCoverActive) ? nil : gPlatter;
 }
 
 #pragma mark - 小工具
@@ -156,6 +160,28 @@ static id DKGlassValue(id object, NSString *key) {
     } @catch (__unused NSException *exception) {
         return nil;
     }
+}
+
+// 原生 cover 的独立 UIKit helper 只处理自建视图的显隐与层级，不接管原生行为。
+static void DKGlassSyncNativeCover(AWENormalModeTabBar *bar) {
+    if (!gBar || bar != gDouyinBar) return;
+    BOOL active = DKTabBarNativeCoverApply(bar, DKGlassHostView(), gPlusKey, gPlusButton != nil);
+    BOOL changed = gNativeCoverActive != active;
+    gNativeCoverActive = active;
+    if (changed) {
+        DKAudioVisualizerLayout(bar);
+        // 栏目和进度条按可见主胶囊对齐，原生接管期间不再使用玻璃几何。
+        dispatch_async(dispatch_get_main_queue(), ^{ DKProgressOffsetRefresh(); DKPlaybackCleanRefresh(); });
+    }
+}
+
+static void DKGlassNativeCoverDidChange(AWENormalModeTabBar *bar) {
+    if (!gBar || bar != gDouyinBar) return;
+    DKGlassSyncNativeCover(bar);
+    DKTabBarNativeCoverOrder(bar, DKGlassHostView(), gPlusKey);
+    DKTabBarNativeCoverObserveTransitions(bar, ^(UIView *current) {
+        DKGlassSyncNativeCover((AWENormalModeTabBar *)current);
+    });
 }
 
 static NSString *DKGlassButtonTitle(id button) {
@@ -180,7 +206,7 @@ static UITabBarController *DKGlassControllerForView(UIView *view) {
 CGRect DKGlassTabBarMainCapsuleFrame(UIViewController *page) {
     UIView *bar = gCapsuleBar;
     UIWindow *window = page.viewIfLoaded.window;
-    if (!window || window != bar.window || CGRectIsEmpty(gCapsuleFrame)) return CGRectNull;
+    if (gNativeCoverActive || !window || window != bar.window || CGRectIsEmpty(gCapsuleFrame)) return CGRectNull;
     for (UIView *view = bar; view && view != window; view = view.superview) {
         if (view.hidden || view.alpha <= 0.01) return CGRectNull;
     }
@@ -1070,7 +1096,7 @@ NSString *DKGlassGeometryStatus(void) {
     if (!gBar) return @"未建立（功能关闭或尚未布局）";
     return [NSString stringWithFormat:
             @"项目 %lu / 参考 %lu · 胶囊目标 %.1f 实测 %.1f · 按钮宽 %.1f 首距 %.1f 高 %.1f · 内缩 %.1f（%@）"
-            @" · 尺寸 高 %ld%% 长 %ld%% 拍摄 %ld%% · 胶囊显示 %@ 圆键 %@ · 动态收缩 档位 %ld 状态 %@",
+            @" · 尺寸 高 %ld%% 长 %ld%% 拍摄 %ld%% · 胶囊显示 %@ 圆键 %@ · 动态收缩 档位 %ld 状态 %@ · 原生覆盖 %@",
             (unsigned long)gGeometryCount, (unsigned long)gGeometryReference, gGeometryTarget, gGeometryMeasured,
             gMetrics.buttonWidth, gMetrics.buttonPad, gMetrics.height, gMetrics.inset,
             gInsetMeasured ? @"实测" : @"兜底",
@@ -1078,7 +1104,7 @@ NSString *DKGlassGeometryStatus(void) {
             (long)DKAdjustValue(DKKeyGlassTabBarPlusSize),
             gPlatter ? NSStringFromCGRect([gPlatter convertRect:gPlatter.bounds toView:gBar.superview]) : @"-",
             gPlusKey.isHidden ? @"隐藏" : NSStringFromCGRect(gPlusKey.frame),
-            (long)gHostSide, gCollapsed ? @"收缩" : @"展开"];
+            (long)gHostSide, gCollapsed ? @"收缩" : @"展开", gNativeCoverActive ? @"让位" : @"无"];
 }
 
 // 圆键内容与角标是底板的嵌套类，按类名后缀区分。系统角标隐藏，未读由内容层里的红点表示：
@@ -1132,7 +1158,8 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
 
     // 拍摄按钮被移除时圆键一并隐藏。
     BOOL available = gPlusButton != nil;
-    if (gPlusKey.isHidden == available) gPlusKey.hidden = !available;
+    BOOL hidePlus = !available || gNativeCoverActive;
+    if (gPlusKey.isHidden != hidePlus) gPlusKey.hidden = hidePlus;
 
     CGFloat capsuleScale = DKGlassSizeFactor(DKKeyGlassTabBarCapsuleHeight);
     CGFloat length = DKGlassSizeFactor(DKKeyGlassTabBarCapsuleLength);
@@ -1182,7 +1209,7 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
         gCapsuleBar = douyinBar;
         gCapsuleFrame = capsuleFrame;
         // 底栏可能比作品行晚布局。完成本轮底栏布局后，用新边缘刷新栏目。
-        dispatch_async(dispatch_get_main_queue(), ^{ DKPlaybackCleanRefresh(); });
+        dispatch_async(dispatch_get_main_queue(), ^{ DKProgressOffsetRefresh(); DKPlaybackCleanRefresh(); });
     }
     // 以胶囊左下角为锚，缩放后落在 (left, bottom)。
     CGRect barBounds = host.bounds;
@@ -1270,6 +1297,7 @@ static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, NSArray *buttons) {
     gCollapsePlatter = nil;
     gCollapseDot = nil;
     gBar = nil;
+    gNativeCoverActive = NO;
     gCapsuleBar = nil;
     gCapsuleFrame = CGRectZero;
     gPlatter = nil;
@@ -1357,11 +1385,8 @@ static void DKGlassUpdate(AWENormalModeTabBar *douyinBar) API_AVAILABLE(ios(26.0
     UIView *host = DKGlassHostView();
     if (host.superview != douyinBar) [douyinBar addSubview:host];
     if (gPlusKey.superview != douyinBar) [douyinBar addSubview:gPlusKey];
-    // 置顶兜底——其他插件遍历底栏子视图后可能改动层级。圆键在胶囊之上。
-    if (douyinBar.subviews.lastObject != gPlusKey) {
-        [douyinBar bringSubviewToFront:host];
-        [douyinBar bringSubviewToFront:gPlusKey];
-    }
+    // 只在没有原生业务覆盖层时置顶；原生接管底栏时两块玻璃一起让位。
+    DKTabBarNativeCoverOrder(douyinBar, host, gPlusKey);
 
     DKGlassObserveStyle(douyinBar);
     // 监听之外再逐帧比对一次：冷启动首帧与刚挂上时都没有 trait 变化事件可等。
@@ -1369,6 +1394,7 @@ static void DKGlassUpdate(AWENormalModeTabBar *douyinBar) API_AVAILABLE(ios(26.0
     // 取色排在最前：标题图按极性渲染，拍摄图标着色也要用这一步定下的极性。
     DKGlassApplyInk(DKGlassInkStyleFor(buttons, (NSInteger)controller.selectedIndex, gGlassStyle));
     DKGlassSyncItems(controller, buttons);
+    DKGlassSyncNativeCover(douyinBar);
     DKGlassLayoutGlass(douyinBar, DKGlassReferenceCount(buttons));
     DKGlassSetDouyinContentVisible(douyinBar, buttons, NO);
     // 放在最后：可视化的环绕轮廓要用 DKGlassLayoutGlass 刚算完的胶囊与圆键几何。
@@ -1425,7 +1451,7 @@ CGRect DKGlassTabBarCollapseFrame(void) {
 }
 
 UIView *DKGlassTabBarCollapsedHitView(void) {
-    return gCollapsed ? gCollapsePlatter : nil;
+    return (gCollapsed && !gNativeCoverActive) ? gCollapsePlatter : nil;
 }
 
 #pragma mark - Hook
@@ -1496,6 +1522,34 @@ UIView *DKGlassTabBarCollapsedHitView(void) {
 
 %end
 
+// 方法名与参数来自 41.1 的本机类转储；整组仅在这些入口实际存在时安装。
+// 覆盖层自身显隐不要求底栏布局，因此同步在业务入口与原生动画完成时执行。
+%group DKGlassNativeCoverHooks
+%hook AWENormalModeTabBar
+
+- (void)updateCustomCoverViewWithModel:(id)model {
+    %orig;
+    DKGlassNativeCoverDidChange(self);
+}
+
+- (void)p_showCustomCoverView:(id)model {
+    %orig;
+    DKGlassNativeCoverDidChange(self);
+}
+
+- (void)p_hideCustomCoverView {
+    %orig;
+    DKGlassNativeCoverDidChange(self);
+}
+
+- (void)setCustomCoverView:(UIView *)cover {
+    %orig;
+    DKGlassNativeCoverDidChange(self);
+}
+
+%end
+%end
+
 #pragma mark - 设置项注册
 
 %ctor {
@@ -1507,6 +1561,7 @@ UIView *DKGlassTabBarCollapsedHitView(void) {
             DKTabBarPageImmersionSetNeedsUpdate();
             DKPlaybackOverlayRefresh();
             DKProgressUnderlineRefresh();
+            DKProgressOffsetRefresh();
             DKPlaybackCleanRefresh();
             AWENormalModeTabBar *bar = gDouyinBar;
             if (@available(iOS 26.0, *)) {
@@ -1521,11 +1576,19 @@ UIView *DKGlassTabBarCollapsedHitView(void) {
             @"悬浮底栏、相关搜索、合集、社会榜、去汽水听、清屏按钮与长按倍速提示共用此材质。"
             @"底部长条对齐底栏主胶囊。汽水与合集等入口同时出现时，长条在左，汽水圆钮在右。"
             @"清屏按钮按原生分组悬浮，长视频的后退、暂停与前进共用胶囊。"
-            @"首页与朋友页内容自动延伸至底栏后方，文案和进度条保持原位，无需开启视频全屏。"
+            @"首页与朋友页内容延伸至底栏后方，进度条与相关入口自动避让底栏，无需开启视频全屏。"
             @"模糊玻璃使用系统 Regular；清透玻璃显示更多背后视频细节。");
     });
 
     if (DKGlassOSAvailable()) {
         %init(DKGlassTabBarHooks);
+        Class barClass = NSClassFromString(@"AWENormalModeTabBar");
+        if (class_getInstanceMethod(barClass, NSSelectorFromString(@"isDisplayingCustomCoverView"))
+            && class_getInstanceMethod(barClass, NSSelectorFromString(@"updateCustomCoverViewWithModel:"))
+            && class_getInstanceMethod(barClass, NSSelectorFromString(@"p_showCustomCoverView:"))
+            && class_getInstanceMethod(barClass, NSSelectorFromString(@"p_hideCustomCoverView"))
+            && class_getInstanceMethod(barClass, NSSelectorFromString(@"setCustomCoverView:"))) {
+            %init(DKGlassNativeCoverHooks);
+        }
     }
 }

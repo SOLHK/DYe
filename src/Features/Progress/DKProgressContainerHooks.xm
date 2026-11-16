@@ -17,8 +17,16 @@
 - (void)layoutSubviews {
     %orig;
     DKPlaybackOverlayLayoutProgress(self);
-    DKProgressTimeLayoutContainer(self);
     DKProgressOffsetLayoutContainer(self);
+    DKProgressTimeLayoutContainer(self);
+    DKRelatedBarBackgroundApplyStack(self);
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    DKPlaybackOverlayLayoutProgress(self);
+    DKProgressOffsetLayoutContainer(self);
+    DKProgressTimeLayoutContainer(self);
     DKRelatedBarBackgroundApplyStack(self);
 }
 

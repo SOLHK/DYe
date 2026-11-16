@@ -17,6 +17,15 @@ extern "C" {
 /// 进度条容器每轮布局后调用：登记容器并记下进度条的原生底边位置。由进度条容器的统一布局入口调用。
 void DKProgressOffsetLayoutContainer(UIView *container);
 
+/// 底栏几何或设置变化后重取原生布局，同时刷新相关栏目。手动上移设置继续保留。
+void DKProgressOffsetRefresh(void);
+
+/// 当前进度条实际使用的自动避让量，不含用户设置的上移量。
+CGFloat DKProgressOffsetAutomaticLift(UIView *container);
+
+/// 稳定可见的首页中，进度线底边允许到达的最下位置（页面坐标）；无主底栏或翻页中返回 NAN。
+CGFloat DKProgressOffsetDockBottom(UIViewController *page);
+
 /// 图片指示器布局后、挂入窗口时调用：播放交互层里的实例按设置上移并记下原生底边位置，其余实例不处理。
 /// 由图片指示器的统一布局入口调用。
 void DKStoryIndicatorLayout(UIView *view);

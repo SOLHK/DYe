@@ -74,7 +74,7 @@ NSArray<DKBackupEntry *> *DKBackupCollectEntries(void) {
     NSMutableArray<NSString *> *duplicates = [NSMutableArray array];
     NSArray<DKBackupEntry *> *entries = DKCollect([NSMutableArray array], undeclared, duplicates);
     if (undeclared.count || duplicates.count) {
-        NSLog(@"[DYKiller] 备份：未声明落盘值的设置项 %@，值键重复的设置项 %@", undeclared, duplicates);
+        NSLog(@"[Dye] 备份：未声明落盘值的设置项 %@，值键重复的设置项 %@", undeclared, duplicates);
     }
     return entries;
 }

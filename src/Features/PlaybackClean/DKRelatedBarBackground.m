@@ -9,6 +9,7 @@
 #import "DKPlaybackButtonContent.h"
 #import "DKInfoAppearance.h"
 #import "DKInteractionAppearance.h"
+#import "DKProgressOffset.h"
 #import "DKViewAdjust.h"
 #import "DKKeys.h"
 #import "DKUtils.h"
@@ -236,9 +237,9 @@ CGFloat DKRelatedBarStackLift(UIView *stack) {
     return [objc_getAssociatedObject(stack, &kDKRelatedStackLiftKey) doubleValue];
 }
 
-static void DKRelatedBarSetLift(UIStackView *stack, UIView *root, UIView *musicRow, CGFloat top) {
+static void DKRelatedBarSetLift(UIStackView *stack, UIView *root, UIView *musicRow, CGFloat top, CGFloat minimumLift) {
     if (!stack) return;
-    CGFloat lift = 0.0;
+    CGFloat lift = minimumLift;
     if (isfinite(top)) {
         CGFloat contentBottom = CGRectGetMinY(stack.bounds);
         for (UIView *row in stack.arrangedSubviews) {
@@ -249,7 +250,7 @@ static void DKRelatedBarSetLift(UIStackView *stack, UIView *root, UIView *musicR
         CGFloat baseY = stack.center.y - stack.bounds.size.height / 2.0;
         CGPoint bottom = [root convertPoint:CGPointMake(stack.center.x, baseY + contentBottom)
                                   fromView:stack.superview];
-        lift = MAX(0.0, bottom.y - top + DKPlaybackContentGap);
+        lift = MAX(lift, bottom.y - top + DKPlaybackContentGap);
     }
     CGFloat previousLift = DKRelatedBarStackLift(stack);
     if (fabs(previousLift - lift) > 0.1) {
@@ -264,6 +265,7 @@ static void DKRelatedBarSetLift(UIStackView *stack, UIView *root, UIView *musicR
 
 static CGFloat DKRelatedBarProgressTop(UIView *root, CGFloat nativeBottom) {
     CGFloat bottom = nativeBottom;
+    BOOL found = NO;
     Class progressClass = NSClassFromString(@"AWEDPlayerProgressContainerView");
     Class sliderClass = NSClassFromString(@"AWEFeedProgressSlider");
     Class storyClass = NSClassFromString(@"AWEStoryProgressContainerView");
@@ -274,12 +276,21 @@ static CGFloat DKRelatedBarProgressTop(UIView *root, CGFloat nativeBottom) {
                 if (![slider isKindOfClass:sliderClass] || slider.hidden || slider.alpha <= 0.01
                     || CGRectIsEmpty(slider.bounds)) continue;
                 bottom = MIN(bottom, CGRectGetMinY([root convertRect:slider.bounds fromView:slider]));
+                found = YES;
             }
         } else if ([view isKindOfClass:storyClass]
                    && [view respondsToSelector:@selector(currentProgressViewFrame)]) {
             CGRect line = [(AWEStoryProgressContainerView *)view currentProgressViewFrame];
-            if (!CGRectIsEmpty(line)) bottom = MIN(bottom, CGRectGetMinY([root convertRect:line fromView:view]));
+            if (!CGRectIsEmpty(line)) {
+                bottom = MIN(bottom, CGRectGetMinY([root convertRect:line fromView:view]));
+                found = YES;
+            }
         }
+    }
+    // 短视频可以不画进度线；这些入口仍按同一条安全参考线摆放。
+    if (!found) {
+        CGFloat dockBottom = DKProgressOffsetDockBottom(DKPlayInteractionControllerForView(root));
+        if (isfinite(dockBottom)) bottom = MIN(bottom, dockBottom - 2.0);
     }
     return bottom;
 }
@@ -310,6 +321,12 @@ void DKRelatedBarLayoutController(UIViewController *controller) {
         objc_setAssociatedObject(page, &kDKRelatedControllerKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     state.layingOut = YES;
+    CGFloat progressLift = 0.0;
+    for (UIView *view in root.subviews) {
+        if (![view isKindOfClass:NSClassFromString(@"AWEDPlayerProgressContainerView")]) continue;
+        DKProgressOffsetLayoutContainer(view);
+        if (enabled) progressLift = MAX(progressLift, DKProgressOffsetAutomaticLift(view));
+    }
     UIStackView *bottom = [page.bottomContainerView isKindOfClass:UIStackView.class] ? (id)page.bottomContainerView : nil;
     UIStackView *left = [page.leftContainerView isKindOfClass:UIStackView.class] ? (id)page.leftContainerView : nil;
     UIStackView *right = [page.rightContainerView isKindOfClass:UIStackView.class] ? (id)page.rightContainerView : nil;
@@ -389,8 +406,9 @@ void DKRelatedBarLayoutController(UIViewController *controller) {
             top = musicFrame.origin.y;
         }
     }
-    DKRelatedBarSetLift(left, root, musicRow, top);
-    DKRelatedBarSetLift(right, root, nil, top);
+    // 无栏目的视频也有昵称 / 时间戳，按自动新增量跟随，保留原有间距而不过度抬高。
+    DKRelatedBarSetLift(left, root, musicRow, top, progressLift);
+    DKRelatedBarSetLift(right, root, nil, top, progressLift);
     for (NSUInteger i = 0; i < rows.count; i++) {
         UIView *row = rows[i];
         DKRelatedBarPlaceRow(row, [row convertRect:frames[i].CGRectValue fromView:root], nil);

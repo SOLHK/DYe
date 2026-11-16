@@ -7,11 +7,11 @@
 #import "DKSettingsInternal.h"
 
 static NSString *const kDKAuthorName   = @"Hierarch";
-static NSString *const kDKAuthorRole   = @"DYKiller 作者";
+static NSString *const kDKAuthorRole   = @"Dye 上游 DYKiller 作者";
 static NSString *const kDKAuthorHandle = @"@Hierarch";
-static NSString *const kDKRepoTitle    = @"GitHub · DYKiller";
+static NSString *const kDKRepoTitle    = @"上游 GitHub · DYKiller";
 static NSString *const kDKRepoURL      = @"https://github.com/HierarchThurs/DYKiller";
-static NSString *const kDKTelegramName  = @"Telegram";
+static NSString *const kDKTelegramName  = @"上游 Telegram";
 static NSString *const kDKTelegramTitle = @"t.me/DYKiller";
 static NSString *const kDKTelegramURL   = @"https://t.me/DYKiller";
 

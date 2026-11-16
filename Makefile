@@ -1,5 +1,5 @@
 #
-#  DYe —— 抖音 UI 增强插件（模块化 hook 框架）
+#  Dye —— 抖音 UI 增强插件（模块化 hook 框架）
 #
 
 TARGET = iphone:clang:latest:14.0
@@ -29,13 +29,13 @@ endif
 
 include $(THEOS)/makefiles/common.mk
 
-TWEAK_NAME = DYe
-DYe_FILES = $(shell find src -type f \( -name '*.m' -o -name '*.mm' -o -name '*.x' -o -name '*.xm' -o -name '*.c' -o -name '*.cc' -o -name '*.cpp' \) | sort)
-DYe_INCLUDE_DIRS = $(shell find src -type d | sort)
-DYe_CFLAGS = -fobjc-arc -w -fmodules-cache-path=$(CURDIR)/debug/details/cache/module-cache $(addprefix -I,$(DYe_INCLUDE_DIRS)) -DDK_VERSION=@\"$(DK_VERSION)\"
-DYe_FRAMEWORKS = UIKit Foundation QuartzCore CoreGraphics Photos PhotosUI ImageIO UniformTypeIdentifiers AudioToolbox AVFAudio AVFoundation CoreMedia MediaToolbox Accelerate
-DYe_LDFLAGS += -lz
-DYe_LOGOS_DEFAULT_GENERATOR = internal
+TWEAK_NAME = Dye
+Dye_FILES = $(shell find src -type f \( -name '*.m' -o -name '*.mm' -o -name '*.x' -o -name '*.xm' -o -name '*.c' -o -name '*.cc' -o -name '*.cpp' \) | sort)
+Dye_INCLUDE_DIRS = $(shell find src -type d | sort)
+Dye_CFLAGS = -fobjc-arc -w -fmodules-cache-path=$(CURDIR)/debug/details/cache/module-cache $(addprefix -I,$(Dye_INCLUDE_DIRS)) -DDK_VERSION=@\"$(DK_VERSION)\"
+Dye_FRAMEWORKS = UIKit Foundation QuartzCore CoreGraphics Photos PhotosUI ImageIO UniformTypeIdentifiers AudioToolbox AVFAudio AVFoundation CoreMedia MediaToolbox Accelerate
+Dye_LDFLAGS += -lz
+Dye_LOGOS_DEFAULT_GENERATOR = internal
 
 export THEOS_STRICT_LOGOS = 0
 export ERROR_ON_WARNINGS = 0

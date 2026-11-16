@@ -1,11 +1,17 @@
-# DYe
+# Dye
 
 基于 [HierarchThurs/DYKiller](https://github.com/HierarchThurs/DYKiller) 的抖音 UI 增强插件。
 本次适配以其 `174d3aaf8b42b56092749178104541bec1c46b76`（0.7.1）为基础，保留上游代码与 MIT 许可。
 
 ## 抖音 41.1 悬浮底栏适配
 
-版本为 `1.05`，适配抖音 `41.1.0`（build `411016`）。
+测试版本为 `1.06R1`，适配抖音 `41.1.0`（build `411016`）。
+进度条与实际悬浮底栏（包括单独放大的拍摄圆键）至少保留 18 pt 间距，通过原生布局策略同步调整拖动区域。
+相关搜索、合集、汽水音乐和热榜继续位于实际进度线上方 14 pt；没有相关入口时，文案和时间戳只跟随新增的自动上移量。
+翻页和拖动进度条期间保持位置稳定，结束后重新计算；原有手动上移设置保留，已经足够高时不再重复叠加。
+原生业务覆盖层接管底部时，玻璃底栏与拍摄圆键让位，退出后恢复，避免遮挡商品卡片等原生操作区。
+设置入口、调试导出和安装包名称统一为 Dye，保留原有设置键与备份格式。
+
 相关搜索、合集、社会榜和独立汽水入口统一使用 32 pt 高的液态玻璃长条。首页长条对齐主底栏胶囊的左右边缘，详情页最长 280 pt。
 汽水与其他入口同时出现时，左侧长条让出 8 pt 间距和右侧 32 pt 圆钮的位置，整组仍按同一宽度对齐。底栏缩得过窄时保留两条可读的独立入口。
 文字单行显示并在超宽时省略。
@@ -17,7 +23,7 @@ UIKit 模拟器回归覆盖按钮对齐、原生点击目标、进度线间距�
 
 问题出现在开启「悬浮玻璃底栏」、关闭「视频全屏」时：玻璃已经创建，首页视频表却仍为底栏预留空间，
 导致玻璃后方只剩页面的纯色背景。本次修复让主底栏根页面中的首页 / 朋友 feed 延伸至底部，
-同时统一整页行高与智能翻页吸附高度，保持文案和进度条的原始安全区域。
+同时统一整页行高与智能翻页吸附高度，并在原生交互层内计算进度条与底栏的间距。
 
 - 玻璃沉浸与视频全屏分别控制，不自动修改视频全屏设置，不强制启用视频裁切或评论缩放冻结。
 - 仅接管有主底栏的根 feed；搜索、聊天作品详情、导航推入页面和浮窗继续按原有逻辑运行。
@@ -27,8 +33,10 @@ UIKit 模拟器回归覆盖按钮对齐、原生点击目标、进度线间距�
 
 ### 构建与验证
 
-GitHub Actions 使用项目原有的 `macos-26` / iOS 26+ SDK 构建流程，产出 rootful、rootless、roothide 三个 `.deb` 和 `DYe.dylib`。
-推送 `main` 后在仓库 **Actions → build DYKiller packages** 查看构建结果和下载产物。
+GitHub Actions 使用项目原有的 `macos-26` / iOS 26+ SDK 构建流程，产出 rootful、rootless、roothide 三个 `.deb` 和 `Dye.dylib`。
+推送 `main` 或 `test` 后，在仓库 **Actions → build Dye packages** 查看构建结果和下载产物。
+`test` 构建通过后发布带 R 编号的预发布版本，不设为 Latest；正式版仍通过 `main` 发布。
+发布标签固定指向实际构建提交，若版本标签或 Release 已存在则拒绝覆盖。
 
 不依赖 UIKit 的几何回归可在本地运行：
 
@@ -76,7 +84,7 @@ cc -std=c11 -Wall -Wextra -Werror -pedantic tests/feed_immersion_geometry_test.c
 Copyright (c) 2026 Hierarch
 
 
-> 发布频道 https://t.me/DYKiller
+> 上游发布频道 https://t.me/DYKiller
 
 
-感谢赞助：[赞助入口](https://github.com/HierarchThurs/DYKiller/wiki/donate)
+上游赞助：[赞助入口](https://github.com/HierarchThurs/DYKiller/wiki/donate)

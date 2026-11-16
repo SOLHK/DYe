@@ -405,7 +405,7 @@ DKAudioProbeCapture *DKAudioProbeBuildCapture(NSArray *mediaSnapshots, NSDiction
     capture.diagnosticsJSON = diagnostics;
     capture.pcmFiles = pcmFiles;
     capture.summaryText = [NSString stringWithFormat:
-        @"DYKiller 音频专项探针\n"
+        @"Dye 音频专项探针\n"
         @"声明状态: %@\n推断状态: %@\nPCM 结论: %@\n"
         @"后端源: %@，挂上只读旁路: %@\n"
         @"录到 PCM: %lu 路，导出 WAV: %lu 个\n"

@@ -95,7 +95,7 @@ static AWESettingItemModel *DKProfileCleanTabItem(NSString *key, NSString *title
     DKSettingsRegister(DKKeyProfileRemoveServiceArea, ^AWESettingItemModel *{
         AWESettingItemModel *item = DKMakeSwitch(DKKeyProfileRemoveServiceArea, @"移除主页功能区",
             @"移除个人主页的功能区（观看历史、稍后再看、全部功能等入口所在的一整行），下方内容随之上移，不占位。"
-            @"开启后「插件工具」里的 DYe 主页入口也不再显示。");
+            @"开启后「插件工具」里的 Dye 主页入口也不再显示。");
         DKSettingsOnChange(item, DKProfileCleanOnMain(DKProfileCleanServiceAreaRefresh));
         return item;
     });
