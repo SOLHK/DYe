@@ -186,7 +186,10 @@ static void runTests(UIView *root) {
     UIViewController *host = [UIViewController new];
     self.window.rootViewController = host;
     [self.window makeKeyAndVisible];
-    dispatch_async(dispatch_get_main_queue(), ^{
+    // Run from a run-loop callback, not a main dispatch-queue block: waitFor pumps the
+    // main run loop so the production helper's asynchronous main-queue reads can drain.
+    // A main-queue block cannot reenter its own serial queue while it is still running.
+    [NSTimer scheduledTimerWithTimeInterval:0.01 repeats:NO block:^(__unused NSTimer *timer) {
         NSString *result;
         @try {
             runTests(host.view);
@@ -197,7 +200,7 @@ static void runTests(UIView *root) {
         NSURL *documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
         [result writeToURL:[documents URLByAppendingPathComponent:@"native-cover-result.txt"]
                atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    });
+    }];
     return YES;
 }
 @end
