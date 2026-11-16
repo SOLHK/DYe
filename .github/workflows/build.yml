@@ -94,8 +94,7 @@ jobs:
   publish-test:
     if: github.event_name == 'push' && github.ref == 'refs/heads/test'
     needs: build
-    # Match the successful build environment while investigating Linux private-repo checkout failures.
-    runs-on: macos-26
+    runs-on: ubuntu-latest
     permissions:
       actions: read
       contents: write
