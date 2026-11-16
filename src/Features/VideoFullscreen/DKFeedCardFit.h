@@ -15,6 +15,7 @@ typedef NS_ENUM(NSUInteger, DKFeedCardType) {
     DKFeedCardTypeSpecial,
     DKFeedCardTypeMusic,
     DKFeedCardTypeArticle,
+    DKFeedCardTypeLynxSpecial,
     DKFeedCardTypeCount
 };
 
@@ -25,7 +26,10 @@ extern "C" {
 /// 宿主实际越过当前行原生安全底边的高度；全屏关闭或不在已撑高的视频表中时为 0。
 CGFloat DKFeedCardInset(UIView *view);
 
-/// 把 container 与上层视图（父视图至所在 cell）之间的底边约束收短 inset，返回是否已接管；inset 为 0 时还原。缺失时返回 NO。
+/// 当前条目超出原生安全底边的高度，包括只开启悬浮玻璃底栏而撑高的首页。
+CGFloat DKFeedCardImmersionInset(UIView *view);
+
+/// 收短容器的底边约束；Lynx 特殊卡也支持由 autoresizing 布局的根视图。inset 为 0 时还原。
 BOOL DKFeedCardFitContainer(UIView *container, CGFloat inset, DKFeedCardType type);
 
 /// 原生特殊卡面板的底边至少让出 inset；保留原生已有的底部预留，inset 为 0 时还原。
@@ -40,7 +44,7 @@ void DKFeedCardSyncBackdrop(UIView *host, CGFloat inset, DKFeedCardType type);
 /// 条目内容可能变化后安排背景条取样：合并连续请求，并在稍后补一次，覆盖晚到的图片与 Lynx 渲染。
 void DKFeedCardRequestBackdropSample(UIView *host);
 
-/// 视频全屏关闭时立即还原全部接管过的约束并移除背景条。
+/// 模式切换后还原失去沉浸条件的视口及背景。
 void DKFeedCardRestore(void);
 
 /// 各类条目的收短与背景条统计，供调试探针使用。

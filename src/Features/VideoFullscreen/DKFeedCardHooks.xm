@@ -1,4 +1,4 @@
-// 视频全屏下特殊卡、音乐卡与文章的内容视口及背景接入。
+// 沉浸式视频表中，特殊卡、音乐卡与文章的内容视口及背景接入。
 #import "DKFeedCardFit.h"
 #import "DKVideoFullscreen.h"
 #import <dlfcn.h>
@@ -7,6 +7,7 @@
 #import <string.h>
 
 @interface AWESpecialCardTemplateLynxViewController : UIViewController
+- (void)notifyWindowResizeIfNeeded;
 @end
 @interface AWESearchFeedArticleViewController : UIViewController
 @end
@@ -24,35 +25,36 @@ static UIView *DKCardMusicLynxContainer(UIView *root) {
 }
 
 static void DKSpecialCardBackdrop(UIViewController *controller, BOOL refreshImage) {
-    if (!DKVideoFullscreenOn()) return;
     UIView *root = controller.viewIfLoaded;
     UIView *host = root.superview;
     if (!host) return;
     // 约束已生效后才按实际内容底边铺背景，加载回调早于布局时保持空白。
     CGRect content = [root convertRect:root.bounds toView:host];
-    CGFloat inset = DKFeedCardContainerIsFitted(root)
+    CGFloat inset = DKFeedCardImmersionInset(host) > 0.0 && DKFeedCardContainerIsFitted(root)
         ? MAX(CGRectGetMaxY(host.bounds) - CGRectGetMaxY(content), 0.0) : 0.0;
-    DKFeedCardSyncBackdrop(host, inset, DKFeedCardTypeSpecial);
+    DKFeedCardSyncBackdrop(host, inset, DKFeedCardTypeLynxSpecial);
     if (refreshImage) DKFeedCardRequestBackdropSample(host);
 }
 
 %group DKSpecialCardFit
 %hook AWESpecialCardTemplateLynxViewController
 - (void)viewWillLayoutSubviews {
-    if (DKVideoFullscreenOn()) {
-        UIView *root = self.viewIfLoaded;
-        DKFeedCardFitContainer(root, DKFeedCardInset(root.superview), DKFeedCardTypeSpecial);
-    }
+    UIView *root = self.viewIfLoaded;
+    DKFeedCardFitContainer(root, DKFeedCardImmersionInset(root.superview), DKFeedCardTypeLynxSpecial);
     %orig;
 }
 - (void)viewDidLayoutSubviews {
     %orig;
+    if (DKFeedCardContainerIsFitted(self.viewIfLoaded)
+        && [self respondsToSelector:@selector(notifyWindowResizeIfNeeded)]) {
+        [self notifyWindowResizeIfNeeded];
+    }
     DKSpecialCardBackdrop(self, NO);
 }
 - (void)viewDidAppear:(BOOL)animated { %orig; DKSpecialCardBackdrop(self, YES); }
 - (void)viewDidDisappear:(BOOL)animated {
     %orig;
-    if (DKVideoFullscreenOn()) DKFeedCardSyncBackdrop(self.viewIfLoaded.superview, 0.0, DKFeedCardTypeSpecial);
+    DKFeedCardSyncBackdrop(self.viewIfLoaded.superview, 0.0, DKFeedCardTypeLynxSpecial);
 }
 %end
 %end

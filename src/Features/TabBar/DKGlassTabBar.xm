@@ -29,6 +29,7 @@
 #import "DKTabBarIcons.h"
 #import "DKTabBarRemoval.h"
 #import "DKTabBarNativeCover.h"
+#import "DKFeedCardFit.h"
 #import "DouyinHeaders.h"
 #import "DKAdjustRange.h"
 #import "DKGlassGuard.h"
@@ -1559,6 +1560,7 @@ UIView *DKGlassTabBarCollapsedHitView(void) {
             // 玻璃接管与否决定抖音底栏背景归谁管，背景让位与底栏页面沉浸跟着重判。
             DKTabBarBackdropSetNeedsUpdate();
             DKTabBarPageImmersionSetNeedsUpdate();
+            if (!DKGlassTabBarActive() && !DKVideoFullscreenOn()) DKFeedCardRestore();
             DKPlaybackOverlayRefresh();
             DKProgressUnderlineRefresh();
             DKProgressOffsetRefresh();

@@ -20,7 +20,7 @@ perl "$THEOS/vendor/logos/bin/logos.pl" -c generator=internal \
 perl "$THEOS/vendor/logos/bin/logos.pl" -c generator=internal \
     src/Features/Progress/DKProgressContainerHooks.xm > "$build_dir/DKProgressContainerHooks.mm"
 xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" \
-    -isysroot "$sdk" -fobjc-arc -Wno-incomplete-implementation '-DDK_VERSION=@"1.06R1"' \
+    -isysroot "$sdk" -fobjc-arc -Wno-incomplete-implementation '-DDK_VERSION=@"1.06R2"' \
     "${includes[@]}" tests/playback_glass_test.m "$build_dir/DKProgressUnderline.mm" \
     "$build_dir/DKInfoAppearance.m" "$build_dir/DKInteractionAppearance.mm" \
     "$build_dir/DKElementStackHooks.mm" \
@@ -28,6 +28,7 @@ xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" 
     src/Features/PlaybackClean/DKRelatedBarBackground.m \
     src/Features/PlaybackClean/DKMusicEntryGlass.m \
     src/Features/PlaybackClean/DKPlaybackButtonContent.m \
+    src/Features/VideoFullscreen/DKFeedCardFit.m \
     src/Shared/DKViewAdjust.m src/Shared/DKGlassFlexView.m \
     -framework UIKit -framework Foundation -framework QuartzCore -framework CoreGraphics -lc++ -o "$app/DyeLayoutTests"
 cat > "$app/Info.plist" <<'PLIST'

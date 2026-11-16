@@ -8,6 +8,8 @@
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
 #import "DKVideoFullscreen.h"
+#import "DKVideoFeedTable.h"
+#import "DKFeedCardFit.h"
 #import "DKAdjustRange.h"
 #import "DKProgressTime.h"
 #import "DKPlaybackButtonContent.h"
@@ -24,6 +26,7 @@ static BOOL transparentOn;
 static BOOL musicOn = YES;
 static BOOL hasBar = YES;
 static BOOL fullscreenOn;
+static __weak UITableView *fixtureImmersiveTable;
 static CGRect fixtureMainCapsule = {{21, 873}, {324, 62}};
 static UIView *fixtureUnderline;
 static UIView *fixtureRoot;
@@ -68,7 +71,25 @@ AWESettingItemModel *DKMakeAdjustSliderWithNote(NSString *key, NSString *title, 
 void DKPlaybackOverlayLayoutProgress(UIView *container) {}
 void DKProgressTimeLayoutContainer(UIView *container) {}
 
+@interface FixtureFeedTable : UITableView <UITableViewDataSource>
+@property (nonatomic, strong) UITableViewCell *fixtureCell;
+@end
+@implementation FixtureFeedTable
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return 1; }
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    return self.fixtureCell;
+}
+@end
+
 BOOL DKGlassTabBarActive(void) { return glassOn; }
+BOOL DKVideoFullscreenOn(void) { return fullscreenOn; }
+Class DKVideoFeedTableClass(void) { return FixtureFeedTable.class; }
+NSNumber *DKVideoFeedTableOriginalHeight(UIView *table) {
+    return [table isKindOfClass:FixtureFeedTable.class] ? @873 : nil;
+}
+BOOL DKVideoFeedTableImmersionActive(UIView *table) {
+    return fullscreenOn || (glassOn && table && table == fixtureImmersiveTable);
+}
 BOOL DKPrefBool(NSString *key) { return [key isEqual:DKKeyPlaybackBottomBarTransparent] ? transparentOn : YES; }
 DKDisplayMode DKPrefDisplayMode(NSString *key) {
     return [key isEqual:DKKeyPlaybackMusicInfoMode] && !musicOn ? DKDisplayModeHide : DKDisplayModeShow;
@@ -202,6 +223,85 @@ static AWEBaseElementView *row(CGFloat height, NSInteger tag, UIStackView *stack
     [stack addArrangedSubview:view];
     [view.heightAnchor constraintEqualToConstant:height].active = YES;
     return view;
+}
+
+static void runFeedCardLayoutTests(UIViewController *host, BOOL constrained) {
+    UIView *surface = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 440, 956)];
+    FixtureFeedTable *table = [[FixtureFeedTable alloc] initWithFrame:surface.bounds style:UITableViewStylePlain];
+    table.fixtureCell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    table.fixtureCell.selectionStyle = UITableViewCellSelectionStyleNone;
+    table.dataSource = table;
+    table.rowHeight = 956;
+    table.estimatedRowHeight = 0;
+    table.separatorStyle = UITableViewCellSeparatorStyleNone;
+    table.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    [surface addSubview:table];
+    UIView *dock = [[UIView alloc] initWithFrame:CGRectMake(21, 873, 398, 62)];
+    [surface addSubview:dock];
+    [host.view addSubview:surface];
+    [table reloadData];
+    [table layoutIfNeeded];
+
+    UIView *content = table.fixtureCell.contentView;
+    UIView *card = [[UIView alloc] initWithFrame:content.bounds];
+    card.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [content addSubview:card];
+    if (constrained) {
+        card.translatesAutoresizingMaskIntoConstraints = NO;
+        [NSLayoutConstraint activateConstraints:@[
+            [card.topAnchor constraintEqualToAnchor:content.topAnchor],
+            [card.leadingAnchor constraintEqualToAnchor:content.leadingAnchor],
+            [card.trailingAnchor constraintEqualToAnchor:content.trailingAnchor],
+            [card.bottomAnchor constraintEqualToAnchor:content.bottomAnchor],
+        ]];
+    }
+    UIButton *purchase = [UIButton buttonWithType:UIButtonTypeCustom];
+    purchase.frame = CGRectMake(226, 862, 198, 44);
+    purchase.autoresizingMask = UIViewAutoresizingFlexibleTopMargin;
+    [card addSubview:purchase];
+    [content layoutIfNeeded];
+
+    expect(near(CGRectGetHeight(card.bounds), 956)
+           && [surface hitTest:CGPointMake(325, 884) withEvent:nil] == dock,
+           @"full-height special card reproduces the dock covering the native purchase button");
+    expect(DKFeedCardImmersionInset(content) == 0,
+           @"glass leaves feed cards outside the root immersion scope at native size");
+
+    fixtureImmersiveTable = table;
+    CGFloat inset = DKFeedCardImmersionInset(content);
+    expect(near(inset, 83), @"glass-only immersion reserves the original 873-point viewport");
+    expect(DKFeedCardFitContainer(card, inset, DKFeedCardTypeLynxSpecial),
+           @"Lynx special card fits with glass enabled and fullscreen disabled");
+    [content layoutIfNeeded];
+    CGRect action = [surface convertRect:purchase.bounds fromView:purchase];
+    UIView *hit = [surface hitTest:CGPointMake(CGRectGetMidX(action), CGRectGetMidY(action)) withEvent:nil];
+    expect(near(CGRectGetHeight(card.bounds), 873) && near(CGRectGetMaxY(action), 823)
+           && (hit == purchase || [hit isDescendantOfView:purchase]),
+           @"the native purchase button remains hittable above the dock after fitting");
+
+    for (NSInteger layout = 0; layout < 4; layout++) {
+        DKFeedCardFitContainer(card, DKFeedCardImmersionInset(content), DKFeedCardTypeLynxSpecial);
+        [content layoutIfNeeded];
+    }
+    expect(near(CGRectGetHeight(card.bounds), 873), @"repeated layouts preserve the fitted viewport");
+
+    fullscreenOn = YES;
+    DKFeedCardFitContainer(card, DKFeedCardImmersionInset(content), DKFeedCardTypeLynxSpecial);
+    fullscreenOn = NO;
+    DKFeedCardRestore();
+    [content layoutIfNeeded];
+    expect(DKFeedCardContainerIsFitted(card) && near(CGRectGetHeight(card.bounds), 873),
+           @"disabling fullscreen keeps the fit while glass immersion is active");
+
+    glassOn = NO;
+    DKFeedCardRestore();
+    [content layoutIfNeeded];
+    expect(!DKFeedCardContainerIsFitted(card) && DKFeedCardImmersionInset(content) == 0
+           && near(CGRectGetHeight(card.bounds), 956) && near(CGRectGetMinY(purchase.frame), 862),
+           @"disabling glass restores the native viewport and action position");
+    glassOn = YES;
+    fixtureImmersiveTable = nil;
+    [surface removeFromSuperview];
 }
 
 static void runTests(UIViewController *host) {
@@ -575,6 +675,9 @@ static void runTests(UIViewController *host) {
     glassOn = YES;
     DKProgressOffsetRefresh();
     DKRelatedBarLayoutController(page);
+
+    runFeedCardLayoutTests(host, NO);
+    runFeedCardLayoutTests(host, YES);
 }
 
 @interface TestDelegate : UIResponder <UIApplicationDelegate>
