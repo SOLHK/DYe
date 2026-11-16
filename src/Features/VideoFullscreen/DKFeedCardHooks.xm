@@ -16,6 +16,8 @@
 @interface DKMusicCardController : UIViewController
 @end
 
+static char kDKLynxViewportWasFittedKey;
+
 static UIView *DKCardMusicLynxContainer(UIView *root) {
     Class containerClass = NSClassFromString(@"HunterBulletContainerView");
     for (UIView *subview in root.subviews) {
@@ -45,8 +47,13 @@ static void DKSpecialCardBackdrop(UIViewController *controller, BOOL refreshImag
 }
 - (void)viewDidLayoutSubviews {
     %orig;
-    if (DKFeedCardContainerIsFitted(self.viewIfLoaded)
-        && [self respondsToSelector:@selector(notifyWindowResizeIfNeeded)]) {
+    BOOL fitted = DKFeedCardContainerIsFitted(self.viewIfLoaded);
+    BOOL wasFitted = objc_getAssociatedObject(self, &kDKLynxViewportWasFittedKey) != nil;
+    if (fitted != wasFitted) {
+        objc_setAssociatedObject(self, &kDKLynxViewportWasFittedKey, fitted ? @YES : nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if ((fitted || wasFitted) && [self respondsToSelector:@selector(notifyWindowResizeIfNeeded)]) {
         [self notifyWindowResizeIfNeeded];
     }
     DKSpecialCardBackdrop(self, NO);

@@ -246,13 +246,15 @@ static void runFeedCardLayoutTests(UIViewController *host, BOOL constrained) {
     UIView *card = [[UIView alloc] initWithFrame:content.bounds];
     card.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [content addSubview:card];
+    NSLayoutConstraint *bottom = nil;
     if (constrained) {
         card.translatesAutoresizingMaskIntoConstraints = NO;
+        bottom = [card.bottomAnchor constraintEqualToAnchor:content.bottomAnchor];
         [NSLayoutConstraint activateConstraints:@[
             [card.topAnchor constraintEqualToAnchor:content.topAnchor],
             [card.leadingAnchor constraintEqualToAnchor:content.leadingAnchor],
             [card.trailingAnchor constraintEqualToAnchor:content.trailingAnchor],
-            [card.bottomAnchor constraintEqualToAnchor:content.bottomAnchor],
+            bottom,
         ]];
     }
     UIButton *purchase = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -299,6 +301,18 @@ static void runFeedCardLayoutTests(UIViewController *host, BOOL constrained) {
     expect(!DKFeedCardContainerIsFitted(card) && DKFeedCardImmersionInset(content) == 0
            && near(CGRectGetHeight(card.bounds), 956) && near(CGRectGetMinY(purchase.frame), 862),
            @"disabling glass restores the native viewport and action position");
+    if (bottom) {
+        bottom.constant = -20;
+        [content layoutIfNeeded];
+        glassOn = YES;
+        DKFeedCardFitContainer(card, DKFeedCardImmersionInset(content), DKFeedCardTypeLynxSpecial);
+        [content layoutIfNeeded];
+        expect(near(CGRectGetHeight(card.bounds), 873),
+               @"an existing native bottom gap counts toward glass clearance");
+        glassOn = NO;
+        DKFeedCardRestore();
+        expect(near(bottom.constant, -20), @"disabling glass restores the original native bottom gap");
+    }
     glassOn = YES;
     fixtureImmersiveTable = nil;
     [surface removeFromSuperview];

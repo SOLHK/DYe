@@ -148,12 +148,16 @@ BOOL DKFeedCardFitContainer(UIView *container, CGFloat inset, DKFeedCardType typ
         if (inset > 0.0) gDKMissingConstraints++;
         return NO;
     }
+    NSNumber *original = objc_getAssociatedObject(bottom, &kDKConstraintOriginalKey);
+    if (type == DKFeedCardTypeLynxSpecial && inset > 0.0) {
+        CGFloat nativeGap = (reversed ? 1.0 : -1.0) * (original ? original.doubleValue : bottom.constant);
+        inset -= nativeGap;
+    }
     if (inset <= 0.0) {
         DKCardRestoreConstraint(bottom);
         return NO;
     }
 
-    NSNumber *original = objc_getAssociatedObject(bottom, &kDKConstraintOriginalKey);
     if (!original) {
         original = @(bottom.constant);
         objc_setAssociatedObject(bottom, &kDKConstraintOriginalKey, original, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
