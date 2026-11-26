@@ -71,10 +71,13 @@ static NSArray<UIImageView *> *DKProfileTopEntryMenuIcons(UIView *entrance) {
 
 static void DKProfileTopEntryMirrorIcon(UIImageView *gear, UIImageView *source, UIView *menu) {
     CGRect frame = [source convertRect:source.bounds toView:menu];
-    gear.image = DKProfileEntryGearImage(source.bounds.size);
-    gear.frame = frame;
-    gear.hidden = source.hidden || source.superview.hidden;
-    gear.alpha = source.alpha * source.superview.alpha;
+    UIImage *image = DKProfileEntryGearImage(source.bounds.size);
+    BOOL hidden = source.hidden || source.superview.hidden;
+    CGFloat alpha = source.alpha * source.superview.alpha;
+    if (gear.image != image) gear.image = image;
+    if (!CGRectEqualToRect(gear.frame, frame)) gear.frame = frame;
+    if (gear.hidden != hidden) gear.hidden = hidden;
+    if (gear.alpha != alpha) gear.alpha = alpha;
 }
 
 static BOOL DKProfileTopEntryPlace(UIView *container, AWEProfileNavigationBaseComponent *component) {
@@ -119,14 +122,17 @@ static BOOL DKProfileTopEntryPlace(UIView *container, AWEProfileNavigationBaseCo
         objc_setAssociatedObject(container, &kDKProfileTopEntryButtonKey, button, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [container addSubview:button];
     }
-    button.frame = frame;
-    button.alpha = menu.alpha;
-    button.accessibilityLabel = DKProfileEntryTitle();
-    button.disc.frame = [disc convertRect:disc.bounds toView:menu];
-    button.disc.layer.cornerRadius = disc.layer.cornerRadius;
-    button.disc.backgroundColor = disc.backgroundColor;
-    button.disc.hidden = disc.hidden;
-    button.disc.alpha = disc.alpha;
+    NSString *title = DKProfileEntryTitle();
+    CGRect discFrame = [disc convertRect:disc.bounds toView:menu];
+    UIColor *discColor = disc.backgroundColor;
+    if (!CGRectEqualToRect(button.frame, frame)) button.frame = frame;
+    if (button.alpha != menu.alpha) button.alpha = menu.alpha;
+    if (![button.accessibilityLabel isEqualToString:title]) button.accessibilityLabel = title;
+    if (!CGRectEqualToRect(button.disc.frame, discFrame)) button.disc.frame = discFrame;
+    if (button.disc.layer.cornerRadius != disc.layer.cornerRadius) button.disc.layer.cornerRadius = disc.layer.cornerRadius;
+    if (button.disc.backgroundColor != discColor && ![button.disc.backgroundColor isEqual:discColor]) button.disc.backgroundColor = discColor;
+    if (button.disc.hidden != disc.hidden) button.disc.hidden = disc.hidden;
+    if (button.disc.alpha != disc.alpha) button.disc.alpha = disc.alpha;
     DKProfileTopEntryMirrorIcon(button.lightGear, icons[0], menu);
     DKProfileTopEntryMirrorIcon(button.darkGear, icons[1], menu);
     return YES;

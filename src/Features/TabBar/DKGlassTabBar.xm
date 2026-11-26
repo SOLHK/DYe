@@ -88,7 +88,7 @@ static const CGFloat kDKTabButtonFallbackWidth = 94.0;
 static const CGFloat kDKTabButtonFallbackPad = 4.0;
 static const CGFloat kDKFeedCompactWidth = 0.80;
 static const CGFloat kDKFeedCompactHeight = 0.85;
-static const NSTimeInterval kDKFeedDockDuration = 0.27;
+static const NSTimeInterval kDKFeedDockDuration = 0.28;
 
 #pragma mark - 状态
 
@@ -101,6 +101,17 @@ static DKTabBarCollapseSide gHostSide = DKTabBarCollapseSideOff;
 static BOOL gCollapsed = NO;
 static BOOL gFeedCompact = NO;
 static __weak UIViewController *gFeedSelectedTab = nil;
+static CGFloat gFeedProgress = 0.0;
+static BOOL gFeedFollowing = NO;
+static CGFloat gFeedFollowTarget = 0.0;
+static CGFloat gFeedSpringStart = 0.0;
+static CFTimeInterval gFeedSpringBegan = 0.0;
+static CADisplayLink *gFeedDisplayLink = nil;
+static CGRect gFeedCapsuleAtRest;
+static CGRect gFeedCameraAtRest;
+static CGPoint gFeedHostAtRest;
+static CGFloat gFeedBaseScale;
+static CGFloat gFeedCompactCapsuleWidth;
 // 收缩底板及其在 UITabBar 内的位置，由 DKGlassPlaceCollapsePlatter 算出。
 static __weak UIView *gCollapsePlatter = nil;
 static CGRect gCollapseFrame = {{0.0, 0.0}, {0.0, 0.0}};
@@ -630,17 +641,8 @@ static UIImage *DKGlassItemImage(NSString *tabID, NSString *title, BOOL selected
         CGFloat side = style == DKTabBarStyleIcon ? kDKItemIconSide : kDKItemIconTextSide;
         UIImage *icon = [DKTabBarIconTemplate(tabID, selected, side)
             imageWithTintColor:color renderingMode:UIImageRenderingModeAlwaysOriginal];
-        if (gFeedCompact) {
-            // 胶囊高度缩小，图标保留原本的可见高度，标签退出后由 UIKit 居中。
-            CGSize size = CGSizeMake(icon.size.width, icon.size.height / kDKFeedCompactHeight);
-            if (size.width > 0.0 && size.height > 0.0) {
-                return [[[[UIGraphicsImageRenderer alloc] initWithSize:size]
-                    imageWithActions:^(__unused UIGraphicsImageRendererContext *context) {
-                        [icon drawInRect:(CGRect){ CGPointZero, size }];
-                    }] imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
-            }
-        }
-        return style == DKTabBarStyleIcon ? icon : DKGlassIconCaptionImage(icon, title, color);
+        return style == DKTabBarStyleIcon || gHostSide == DKTabBarCollapseSideFeed
+            ? icon : DKGlassIconCaptionImage(icon, title, color);
     }
     return DKGlassTitleImage(title, color);
 }
@@ -984,6 +986,17 @@ static UIView *DKGlassFindKind(UIView *root, Class cls) {
     return nil;
 }
 
+@interface DKFeedDockItemView : NSObject
+@property (nonatomic, weak) UIImageView *icon;
+@property (nonatomic, strong) UILabel *caption;
+@end
+
+@implementation DKFeedDockItemView
+@end
+
+static NSArray<DKFeedDockItemView *> *gFeedDockItems = nil;
+static char kDKFeedDockItemKey;
+
 static Class DKGlassPlatterClass(void) {
     static Class platterClass;
     static dispatch_once_t once;
@@ -1067,12 +1080,6 @@ static BOOL DKGlassMeasure(UIView *platter, NSUInteger count) {
     DKGlassMetrics metrics = gMetrics;
     metrics.height = CGRectGetHeight(frame);
     metrics.top = CGRectGetMinY(frame);
-
-    if (gFeedCompact) {
-        BOOL changed = DKGlassMetricChanged(metrics.height, gMetrics.height);
-        gMetrics = metrics;
-        return changed;
-    }
 
     NSMutableArray<UIView *> *buttons = [NSMutableArray array];
     DKGlassCollectTabButtons(platter, buttons);
@@ -1202,6 +1209,120 @@ static void DKGlassPlaceCollapsePlatter(UIView *collapse, CGFloat barWidth, CGFl
     DKGlassPrepareCollapseContent(collapse);
 }
 
+// UIKit 在选中透镜内外各画一套按钮。按物理位置合并重复项，让两套标题对应同一个 tab。
+static void DKGlassPrepareFeedItems(UIView *platter) {
+    NSMutableArray<UIView *> *buttons = [NSMutableArray array];
+    DKGlassCollectTabButtons(platter, buttons);
+    [buttons sortUsingComparator:^NSComparisonResult(UIView *left, UIView *right) {
+        CGFloat ax = [platter convertPoint:left.center fromView:left.superview].x;
+        CGFloat bx = [platter convertPoint:right.center fromView:right.superview].x;
+        return ax < bx ? NSOrderedAscending : (ax > bx ? NSOrderedDescending : NSOrderedSame);
+    }];
+
+    NSArray<UITabBarItem *> *items = gBar.items;
+    BOOL rtl = gBar.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
+    BOOL showCaption = DKTabBarCurrentStyle() != DKTabBarStyleIcon;
+    NSMutableArray<DKFeedDockItemView *> *views = [NSMutableArray array];
+    NSInteger column = -1;
+    CGFloat lastX = -CGFLOAT_MAX;
+    for (UIView *button in buttons) {
+        CGFloat x = [platter convertPoint:button.center fromView:button.superview].x;
+        if (fabs(x - lastX) > 0.5) column++;
+        lastX = x;
+        if ((NSUInteger)column >= items.count) continue;
+
+        UIImageView *icon = (UIImageView *)DKGlassFindKind(button, UIImageView.class);
+        if (!icon) continue;
+        NSUInteger index = rtl ? items.count - 1 - (NSUInteger)column : (NSUInteger)column;
+        UITabBarItem *item = items[index];
+        id tabID = index < gItemTabIDs.count ? gItemTabIDs[index] : NSNull.null;
+        BOOL captionWanted = showCaption && [tabID isKindOfClass:NSString.class] && DKTabBarHasIcon(tabID);
+
+        DKFeedDockItemView *part = objc_getAssociatedObject(button, &kDKFeedDockItemKey);
+        if (!part) {
+            part = [DKFeedDockItemView new];
+            objc_setAssociatedObject(button, &kDKFeedDockItemKey, part, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (part.icon != icon) {
+            part.icon.transform = CGAffineTransformIdentity;
+            part.icon = icon;
+        }
+        if (captionWanted && !part.caption) {
+            UILabel *caption = [[UILabel alloc] initWithFrame:CGRectZero];
+            caption.font = [UIFont systemFontOfSize:kDKItemCaptionFontSize weight:UIFontWeightSemibold];
+            caption.textAlignment = NSTextAlignmentCenter;
+            caption.adjustsFontSizeToFitWidth = YES;
+            caption.minimumScaleFactor = 0.78;
+            caption.userInteractionEnabled = NO;
+            caption.isAccessibilityElement = NO;
+            [button addSubview:caption];
+            part.caption = caption;
+        }
+        UILabel *caption = part.caption;
+        if (caption) {
+            if (caption.hidden == captionWanted) caption.hidden = !captionWanted;
+            if (![caption.text isEqualToString:item.accessibilityLabel]) caption.text = item.accessibilityLabel;
+            UIColor *ink = DKGlassInkColor(item == gBar.selectedItem);
+            if (![caption.textColor isEqual:ink]) caption.textColor = ink;
+            CGPoint iconCenter = [button convertPoint:icon.center fromView:icon.superview];
+            CGRect bounds = CGRectMake(0, 0, MAX(0.0, MIN(kDKTitleMaxWidth, CGRectGetWidth(button.bounds) - 4.0)),
+                                       ceil(caption.font.lineHeight));
+            CGPoint center = CGPointMake(iconCenter.x, iconCenter.y + 13.0);
+            if (!CGRectEqualToRect(caption.bounds, bounds)) caption.bounds = bounds;
+            if (!CGPointEqualToPoint(caption.center, center)) caption.center = center;
+        }
+        [views addObject:part];
+    }
+    gFeedDockItems = views;
+}
+
+static void DKGlassSetViewGeometry(UIView *view, CGAffineTransform transform, CGPoint center) {
+    if (!CGAffineTransformEqualToTransform(view.transform, transform)) view.transform = transform;
+    if (!CGPointEqualToPoint(view.center, center)) view.center = center;
+}
+
+// 拖动和回弹只更新现有视图的变换与透明度。UITabBar 的布局、图标和选中透镜都留在稳定的坐标系里。
+static void DKGlassApplyFeedMotion(CGFloat progress) {
+    CGFloat width = CGRectGetWidth(gFeedCapsuleAtRest);
+    if (width <= 0.0) return;
+    gFeedProgress = progress;
+    CGFloat sx = 1.0 + (gFeedCompactCapsuleWidth / width - 1.0) * progress;
+    CGFloat sy = 1.0 - (1.0 - kDKFeedCompactHeight) * progress;
+    CGFloat height = CGRectGetHeight(gFeedCapsuleAtRest);
+    BOOL hasCamera = !CGRectIsEmpty(gFeedCameraAtRest);
+    CGFloat camera = hasCamera ? CGRectGetWidth(gFeedCameraAtRest) : 0.0;
+    CGFloat gap = hasCamera ? kDKPlusKeyGap : 0.0;
+    CGFloat groupCenterX = CGRectGetMinX(gFeedCapsuleAtRest) + (width + gap + camera) / 2.0;
+    CGFloat left = groupCenterX - (width * sx + gap + camera * sy) / 2.0;
+    CGPoint baseCenter = CGPointMake(CGRectGetMidX(gFeedCapsuleAtRest), CGRectGetMidY(gFeedCapsuleAtRest));
+    CGPoint capsuleCenter = CGPointMake(left + width * sx / 2.0, baseCenter.y + height * (1.0 - sy) * 0.15);
+    CGPoint center = CGPointMake(capsuleCenter.x + (gFeedHostAtRest.x - baseCenter.x) * sx,
+                                 capsuleCenter.y + (gFeedHostAtRest.y - baseCenter.y) * sy);
+    DKGlassSetViewGeometry(gBar, CGAffineTransformMakeScale(gFeedBaseScale * sx, gFeedBaseScale * sy), center);
+    gCapsuleFrame = CGRectMake(left, capsuleCenter.y - height * sy / 2.0, width * sx, height * sy);
+
+    CGFloat open = 1.0 - MIN(1.0, MAX(0.0, progress));
+    CGAffineTransform glyph = CGAffineTransformMake(1.0 / sx, 0, 0, 1.0 / sy, 0, -7.0 * open / sy);
+    CGAffineTransform caption = CGAffineTransformMakeScale(1.0 / sx, 1.0 / sy);
+    CGFloat alpha = open * open;
+    for (DKFeedDockItemView *part in gFeedDockItems) {
+        CGAffineTransform iconTransform = part.caption && !part.caption.hidden ? glyph : caption;
+        if (!CGAffineTransformEqualToTransform(part.icon.transform, iconTransform)) part.icon.transform = iconTransform;
+        if (part.caption && !part.caption.hidden) {
+            if (!CGAffineTransformEqualToTransform(part.caption.transform, caption)) part.caption.transform = caption;
+            if (part.caption.alpha != alpha) part.caption.alpha = alpha;
+        }
+    }
+    if (hasCamera) {
+        CGPoint cameraCenter = CGPointMake(left + width * sx + gap + camera * sy / 2.0,
+                                           CGRectGetMidY(gFeedCameraAtRest) + camera * (1.0 - sy) * 0.15);
+        DKGlassSetViewGeometry(gPlusKey, CGAffineTransformMakeScale(sy, sy), cameraCenter);
+        CGAffineTransform cameraGlyph = CGAffineTransformMakeScale(1.0 / sy, 1.0 / sy);
+        if (!CGAffineTransformEqualToTransform(gPlusIcon.transform, cameraGlyph)) gPlusIcon.transform = cameraGlyph;
+        if (!CGAffineTransformEqualToTransform(gPlusAccent.transform, cameraGlyph)) gPlusAccent.transform = cameraGlyph;
+    }
+}
+
 // 胶囊与拍摄圆键作为一组在抖音底栏内水平居中，项目少了只缩短胶囊、不拉长。
 // UITabBar 宽度按目标胶囊宽 + 两侧内缩写入后立即布局再量；量到的值变了就按新值再来一轮，首帧也一次到位。
 //
@@ -1225,7 +1346,6 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
     if (gPlusKey.isHidden != hidePlus) gPlusKey.hidden = hidePlus;
 
     CGFloat capsuleScale = DKGlassSizeFactor(DKKeyGlassTabBarCapsuleHeight);
-    CGFloat heightScale = gFeedCompact ? kDKFeedCompactHeight : 1.0;
     CGFloat plusScale = DKGlassSizeFactor(DKKeyGlassTabBarPlusSize);
     CGFloat length = DKGlassSizeFactor(DKKeyGlassTabBarCapsuleLength);
     NSUInteger count = gBar.items.count;
@@ -1233,14 +1353,6 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
     UIView *platterView = nil;
     for (NSUInteger pass = 0; pass < 2; pass++) {
         gGeometryTarget = DKGlassCapsuleWidth(count, reference, size.width, length);
-        if (gFeedCompact) {
-            CGFloat accessory = available ? kDKPlusKeyGap + gMetrics.height * plusScale : 0.0;
-            CGFloat compactAccessory = available ? kDKPlusKeyGap + gMetrics.height * plusScale * heightScale : 0.0;
-            CGFloat target = ((gGeometryTarget * capsuleScale + accessory) * kDKFeedCompactWidth
-                              - compactAccessory) / capsuleScale;
-            CGFloat tapWidth = MIN(gGeometryTarget, count * 44.0 / capsuleScale);
-            gGeometryTarget = MAX(tapWidth, target);
-        }
         CGFloat barWidth = gGeometryTarget + 2.0 * gMetrics.inset;
         CGRect barBounds = host.bounds;
         if (fabs(CGRectGetWidth(barBounds) - barWidth) > 0.01 || CGRectGetHeight(barBounds) != size.height) {
@@ -1267,8 +1379,7 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
     // 默认几何下胶囊的底边；UITabBar 不缩放时 y 为 0，两套坐标同值。
     CGFloat bottom = gMetrics.top + gMetrics.height;
     CGFloat capsuleWidth = capsule * capsuleScale;
-    CGFloat fullDiameter = gMetrics.height * plusScale;
-    CGFloat diameter = fullDiameter * heightScale;
+    CGFloat diameter = gMetrics.height * plusScale;
     gGeometryMeasured = capsule;
 
     // 纵向取默认胶囊带：iPad 两侧元素按钮按它排高度，不随尺寸设置变化。
@@ -1277,38 +1388,53 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
     // iPad 可把玻璃组靠到左端 / 右端，两侧元素按钮随之重排（见 DKGlassPadElements.xm）。
     groupFrame.origin.x = DKGlassPadGroupLeft(douyinBar, groupFrame);
     CGFloat left = CGRectGetMinX(groupFrame);
-    CGFloat capsuleHeight = gMetrics.height * capsuleScale * heightScale;
-    CGFloat capsuleBottom = bottom - gMetrics.height * capsuleScale * (1.0 - heightScale) * 0.35;
-    CGRect capsuleFrame = CGRectMake(left, capsuleBottom - capsuleHeight, capsuleWidth, capsuleHeight);
-    if (gCapsuleBar != douyinBar || !CGRectEqualToRect(gCapsuleFrame, capsuleFrame)) {
+    CGFloat capsuleHeight = gMetrics.height * capsuleScale;
+    CGRect capsuleFrame = CGRectMake(left, bottom - capsuleHeight, capsuleWidth, capsuleHeight);
+    BOOL followsFeed = gHostSide == DKTabBarCollapseSideFeed;
+    CGRect previousCapsule = followsFeed ? gFeedCapsuleAtRest : gCapsuleFrame;
+    if (gCapsuleBar != douyinBar || !CGRectEqualToRect(previousCapsule, capsuleFrame)) {
         gCapsuleBar = douyinBar;
-        gCapsuleFrame = capsuleFrame;
         // 底栏可能比作品行晚布局。完成本轮底栏布局后，用新边缘刷新栏目。
         dispatch_async(dispatch_get_main_queue(), ^{ DKProgressOffsetRefresh(); DKPlaybackCleanRefresh(); });
     }
-    // 紧凑态略向下收，胶囊的视觉中心只移动少量。
     CGRect barBounds = host.bounds;
     CGPoint center = CGPointMake(left - capsuleScale * (capsuleX - CGRectGetMidX(barBounds)),
-                                 capsuleBottom - capsuleScale * heightScale * (bottom - CGRectGetMidY(barBounds)));
-    if (!CGPointEqualToPoint(host.center, center)) host.center = center;
-    CGAffineTransform transform = CGAffineTransformMakeScale(capsuleScale, capsuleScale * heightScale);
-    if (!CGAffineTransformEqualToTransform(host.transform, transform)) host.transform = transform;
-    DKGlassPlaceCollapsePlatter(collapsePlatter, size.width, left, capsuleX, capsuleScale);
-    DKGlassPadElementsLayout(douyinBar, groupFrame);
+                                bottom - capsuleScale * (bottom - CGRectGetMidY(barBounds)));
+    CGRect keyFrame = CGRectMake(left + capsuleWidth + kDKPlusKeyGap, bottom - diameter, diameter, diameter);
+    if (followsFeed) {
+        gFeedBaseScale = capsuleScale;
+        gFeedCapsuleAtRest = capsuleFrame;
+        gFeedHostAtRest = center;
+        gFeedCameraAtRest = available ? keyFrame : CGRectZero;
+        CGFloat accessory = available ? kDKPlusKeyGap + diameter * kDKFeedCompactHeight : 0.0;
+        gFeedCompactCapsuleWidth = MAX(MIN(capsuleWidth, count * 44.0), group * kDKFeedCompactWidth - accessory);
+        DKGlassPrepareFeedItems(platterView);
+        if (available) {
+            CGRect bounds = CGRectMake(0.0, 0.0, diameter, diameter);
+            if (!CGRectEqualToRect(gPlusKey.bounds, bounds)) gPlusKey.bounds = bounds;
+        }
+        DKGlassApplyFeedMotion(gFeedProgress);
+    } else {
+        gCapsuleFrame = capsuleFrame;
+        DKGlassSetViewGeometry(host, CGAffineTransformMakeScale(capsuleScale, capsuleScale), center);
+        DKGlassPlaceCollapsePlatter(collapsePlatter, size.width, left, capsuleX, capsuleScale);
+        DKGlassPadElementsLayout(douyinBar, groupFrame);
+        if (available && !CGRectEqualToRect(gPlusKey.frame, keyFrame)) gPlusKey.frame = keyFrame;
+    }
     if (!available) return;
 
     CGFloat plusAlpha = gCollapsed ? 0.0 : 1.0;
     if (gPlusKey.alpha != plusAlpha) gPlusKey.alpha = plusAlpha;
 
-    CGFloat keyBottom = bottom - (fullDiameter - diameter) * 0.35;
-    CGRect keyFrame = CGRectMake(left + capsuleWidth + kDKPlusKeyGap, keyBottom - diameter, diameter, diameter);
-    if (!CGRectEqualToRect(gPlusKey.frame, keyFrame)) gPlusKey.frame = keyFrame;
-
     CGRect bounds = gPlusKey.bounds;
-    CGFloat iconInset = MAX(0.0, DKGlassPlusIconInset() - (fullDiameter - diameter) / 2.0);
+    CGFloat iconInset = DKGlassPlusIconInset();
     CGRect iconFrame = CGRectInset(bounds, iconInset, iconInset);
-    if (!CGRectEqualToRect(gPlusIcon.frame, iconFrame)) gPlusIcon.frame = iconFrame;
-    if (!CGRectEqualToRect(gPlusAccent.frame, iconFrame)) gPlusAccent.frame = iconFrame;
+    CGRect iconBounds = (CGRect){ CGPointZero, iconFrame.size };
+    CGPoint iconCenter = CGPointMake(CGRectGetMidX(iconFrame), CGRectGetMidY(iconFrame));
+    if (!CGRectEqualToRect(gPlusIcon.bounds, iconBounds)) gPlusIcon.bounds = iconBounds;
+    if (!CGRectEqualToRect(gPlusAccent.bounds, iconBounds)) gPlusAccent.bounds = iconBounds;
+    if (!CGPointEqualToPoint(gPlusIcon.center, iconCenter)) gPlusIcon.center = iconCenter;
+    if (!CGPointEqualToPoint(gPlusAccent.center, iconCenter)) gPlusAccent.center = iconCenter;
     if (!CGRectEqualToRect(gPlusHit.frame, bounds)) gPlusHit.frame = bounds;
 
     DKGlassSyncPlusIcon(gPlusButton);
@@ -1364,6 +1490,13 @@ static NSUInteger DKGlassReferenceCount(NSArray *buttons) {
 static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, NSArray *buttons) {
     DKGlassSetDouyinContentVisible(douyinBar, buttons, YES);
     DKTabBarCollapseDetach();
+    [gFeedDisplayLink invalidate];
+    gFeedDisplayLink = nil;
+    gFeedProgress = 0.0;
+    gFeedFollowing = NO;
+    gFeedCapsuleAtRest = CGRectZero;
+    gFeedCameraAtRest = CGRectZero;
+    gFeedDockItems = nil;
     [DKGlassHostView() removeFromSuperview];
     [gPlusKey removeFromSuperview];
     gBarHost.delegate = nil;
@@ -1496,46 +1629,89 @@ BOOL DKGlassTabBarFeedCompact(void) {
     return gFeedCompact;
 }
 
-void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated) {
-    AWENormalModeTabBar *bar = gDouyinBar;
-    if (gHostSide != DKTabBarCollapseSideFeed || compact == gFeedCompact || !bar || !gBar) return;
-    if (compact && gNativeCoverActive) return;
-    if (@available(iOS 26.0, *)) {
-        gFeedCompact = compact;
-        BOOL animate = animated && bar.window && !UIAccessibilityIsReduceMotionEnabled();
-        if (animate) {
-            NSMutableArray<UIView *> *buttons = [NSMutableArray array];
-            DKGlassCollectTabButtons(gPlatter, buttons);
-            for (UIView *button in buttons) {
-                UIView *icon = DKGlassFindKind(button, UIImageView.class);
-                if (!icon) continue;
-                CATransition *fade = [CATransition animation];
-                fade.type = kCATransitionFade;
-                fade.duration = 0.16;
-                fade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
-                [icon.layer addAnimation:fade forKey:@"DyeFeedDockIcon"];
-            }
-        }
-        void (^layout)(void) = ^{
-            DKGlassApplyItemImages();
-            DKGlassSyncBadges();
-            DKGlassLayoutGlass(bar, gGeometryReference);
-            DKAudioVisualizerLayout(bar);
-        };
-        if (animate) {
-            [UIView animateWithDuration:kDKFeedDockDuration delay:0.0 usingSpringWithDamping:0.80 initialSpringVelocity:0.0
-                                options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
-                             animations:layout completion:nil];
+CGFloat DKGlassTabBarFeedProgress(void) {
+    return MIN(1.0, MAX(0.0, gFeedProgress));
+}
+
+static void DKGlassFinishFeedMotion(void) {
+    DKGlassApplyFeedMotion(gFeedCompact ? 1.0 : 0.0);
+    DKGlassSyncBadges();
+    DKAudioVisualizerLayout(gDouyinBar);
+    dispatch_async(dispatch_get_main_queue(), ^{ DKProgressOffsetRefresh(); DKPlaybackCleanRefresh(); });
+}
+
+@interface DKFeedDockSpring : NSObject
+- (void)advance:(CADisplayLink *)link;
+@end
+
+@implementation DKFeedDockSpring
+- (void)advance:(CADisplayLink *)link {
+    if (gFeedFollowing) {
+        // 在刷新帧上追随新采样，快速翻页的单次大位移也有连续过渡。
+        CGFloat remaining = gFeedFollowTarget - gFeedProgress;
+        if (fabs(remaining) < 0.003) {
+            DKGlassApplyFeedMotion(gFeedFollowTarget);
+            [link invalidate];
+            gFeedDisplayLink = nil;
         } else {
-            [UIView performWithoutAnimation:layout];
+            CFTimeInterval frame = link.targetTimestamp - link.timestamp;
+            DKGlassApplyFeedMotion(gFeedProgress + remaining * (1.0 - exp(-32.0 * frame)));
         }
+        return;
     }
+    CFTimeInterval elapsed = MAX(0.0, link.targetTimestamp - gFeedSpringBegan);
+    if (elapsed >= kDKFeedDockDuration) {
+        [link invalidate];
+        gFeedDisplayLink = nil;
+        DKGlassFinishFeedMotion();
+        return;
+    }
+    // 阻尼弹簧从手指松开那一帧的位置出发，两端使用同一条曲线。
+    CGFloat target = gFeedCompact ? 1.0 : 0.0;
+    CGFloat response = exp(-20.0 * elapsed) * (cos(15.0 * elapsed) + (20.0 / 15.0) * sin(15.0 * elapsed));
+    DKGlassApplyFeedMotion(target + (gFeedSpringStart - target) * response);
+}
+@end
+
+static void DKGlassStartFeedDisplayLink(void) {
+    if (gFeedDisplayLink) return;
+    gFeedDisplayLink = [CADisplayLink displayLinkWithTarget:[DKFeedDockSpring new] selector:@selector(advance:)];
+    if (@available(iOS 15.0, *)) {
+        gFeedDisplayLink.preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120);
+    }
+    [gFeedDisplayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+}
+
+void DKGlassTabBarSetFeedProgress(CGFloat progress) {
+    if (gHostSide != DKTabBarCollapseSideFeed || !gBar.window || gNativeCoverActive) return;
+    gFeedFollowTarget = MIN(1.0, MAX(0.0, progress));
+    gFeedFollowing = YES;
+    DKGlassStartFeedDisplayLink();
+}
+
+void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated) {
+    if (gHostSide != DKTabBarCollapseSideFeed || !gBar || (compact && gNativeCoverActive)) return;
+    CGFloat target = compact ? 1.0 : 0.0;
+    if (gFeedCompact == compact && !gFeedFollowing
+        && (gFeedDisplayLink ? animated : fabs(target - gFeedProgress) < 0.005)) return;
+    gFeedCompact = compact;
+    gFeedFollowing = NO;
+
+    if (!animated || !gBar.window || UIAccessibilityIsReduceMotionEnabled() || fabs(target - gFeedProgress) < 0.005) {
+        [gFeedDisplayLink invalidate];
+        gFeedDisplayLink = nil;
+        DKGlassFinishFeedMotion();
+        return;
+    }
+    gFeedSpringStart = gFeedProgress;
+    gFeedSpringBegan = CACurrentMediaTime();
+    DKGlassStartFeedDisplayLink();
 }
 
 BOOL DKGlassTabBarFeedAllowsHit(UIView *bar, CGPoint point) {
-    if (!gFeedCompact || gNativeCoverActive || bar != gCapsuleBar) return YES;
+    if (gFeedProgress <= 0.005 || gNativeCoverActive || bar != gCapsuleBar) return YES;
     return CGRectContainsPoint(gCapsuleFrame, point)
-        || (!gPlusKey.isHidden && CGRectContainsPoint(gPlusKey.frame, point));
+        || (gPlusKey && !gPlusKey.isHidden && CGRectContainsPoint([gPlusKey convertRect:gPlusKey.bounds toView:bar], point));
 }
 
 // 拍摄键与系统形变同时淡入淡出；形变本身由 UIKit 完成。

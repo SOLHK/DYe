@@ -14,6 +14,7 @@
 static char kDKViewModelKey;   // 手动创建的设置页把 viewModel 挂在这，有值即 DYKiller 页面
 static char kDKPageNoteKey;    // 页面顶部说明文字
 static char kDKPageNoteViewKey; // 承载顶部说明的表头视图
+static char kDKOpenMainPendingKey;
 
 // 顶部说明的排版：左右缩进与抖音分区页脚文字一致（卡片外边距 16 + 文字缩进 16）。
 static const CGFloat kDKNoteInset = 32.0;
@@ -322,10 +323,35 @@ static void DKShowSettings(UIViewController *rootVC) {
 }
 
 void DKSettingsOpenMain(UIViewController *presenter) {
-    if (!presenter.navigationController) return;
-    AWESettingBaseViewController *page = DKMakeMainPage();
-    page.hidesBottomBarWhenPushed = YES;
-    DKPushPage(presenter, page);
+    UINavigationController *nav = presenter.navigationController;
+    if (!nav || objc_getAssociatedObject(nav, &kDKOpenMainPendingKey)) return;
+    objc_setAssociatedObject(nav, &kDKOpenMainPendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    __weak UINavigationController *weakNav = nav;
+    __weak UIViewController *weakPresenter = presenter;
+    dispatch_block_t open = ^{
+        UINavigationController *navigation = weakNav;
+        UIViewController *top = navigation.topViewController;
+        UIViewController *owner = weakPresenter;
+        while (owner && owner != top) owner = owner.parentViewController;
+        if (owner && top.viewIfLoaded.window && navigation.visibleViewController == top
+            && !navigation.transitionCoordinator && !navigation.presentedViewController
+            && !top.presentedViewController && !DKPageViewModel(top)) {
+            AWESettingBaseViewController *page = DKMakeMainPage();
+            page.hidesBottomBarWhenPushed = YES;
+            [navigation pushViewController:page animated:YES];
+        }
+        if (navigation) objc_setAssociatedObject(navigation, &kDKOpenMainPendingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    };
+
+    // 结束触摸分发后再打开。若宿主正在推入或返回，等转场完成后重新确认发起页仍可见。
+    dispatch_async(dispatch_get_main_queue(), ^{
+        id<UIViewControllerTransitionCoordinator> transition = weakNav.transitionCoordinator;
+        if (transition && [transition animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
+            dispatch_async(dispatch_get_main_queue(), open);
+        }]) return;
+        open();
+    });
 }
 
 void DKSettingsPushSections(UIViewController *presenter, NSString *title, NSArray<AWESettingSectionModel *> *sections) {

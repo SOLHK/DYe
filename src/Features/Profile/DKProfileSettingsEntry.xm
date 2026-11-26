@@ -192,8 +192,10 @@ static UIViewController *DKEntryPresenter(UIView *view) {
 }
 
 void DKProfileEntryConfigureButton(UIButton *button) {
-    [button addAction:[UIAction actionWithHandler:^(UIAction *action) {
-        DKSettingsOpenMain(DKEntryPresenter(action.sender));
+    __weak UIButton *weakButton = button;
+    [button addAction:[UIAction actionWithHandler:^(__unused UIAction *action) {
+        UIButton *source = weakButton;
+        if (source.window) DKSettingsOpenMain(DKEntryPresenter(source));
     }] forControlEvents:UIControlEventTouchUpInside];
 }
 

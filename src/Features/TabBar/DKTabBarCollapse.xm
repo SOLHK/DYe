@@ -12,7 +12,6 @@
 #import "DKUtils.h"
 #import "DKVideoFeedTable.h"
 #import "DouyinHeaders.h"
-#import <QuartzCore/QuartzCore.h>
 
 @interface _TtC5UIKit20_UITabBarPlatterView : UIView
 @end
@@ -21,12 +20,14 @@
 static const CGFloat kDKCollapseDistance = 48.0;
 static const CGFloat kDKExpandDistance = 12.0;
 static const CGFloat kDKFlickProjection = 0.1;
-static const CGFloat kDKFeedPullDistance = 14.0;
+static const CGFloat kDKFeedJitter = 4.0;
+static const CGFloat kDKFeedPullDistance = 10.0;
+static const CGFloat kDKFeedShortUpDistance = 14.0;
 static const CGFloat kDKFeedCompactDistance = 32.0;
+static const CGFloat kDKFeedCompactTravel = 42.0;
+static const CGFloat kDKFeedExpandTravel = 28.0;
+static const CGFloat kDKFeedFlickProjection = 0.08;
 static const CGFloat kDKFeedVerticalRatio = 1.2;
-static const CGFloat kDKFeedOffsetTolerance = 0.5;
-static const CFTimeInterval kDKFeedSettleGrace = 0.12;
-static const CFTimeInterval kDKFeedSettleTimeout = 1.0;
 
 static BOOL DKCollapseSupported(void) {
     return DKGlassOSAvailable() && UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone;
@@ -47,7 +48,7 @@ static BOOL DKFeedCanTrackTable(UITableView *table) {
     UIView *host = DKGlassBarHostCurrent();
     if (DKTabBarCollapseCurrentSide() != DKTabBarCollapseSideFeed
         || !table.window || table.window != host.window || !table.isScrollEnabled
-        || !CGAffineTransformIsIdentity(table.transform) || !DKVideoFeedTableIsSelectedRoot(table)) return NO;
+        || !DKVideoFeedTableIsSelectedRoot(table)) return NO;
     for (UIView *view = host; view; view = view.superview) {
         if (view.isHidden || view.alpha <= 0.01) return NO;
     }
@@ -58,163 +59,112 @@ static NSIndexPath *DKFeedPageAtCenter(UITableView *table) {
     return [table indexPathForRowAtPoint:CGPointMake(CGRectGetMidX(table.bounds), CGRectGetMidY(table.bounds))];
 }
 
-// 与原生滚动同时识别，不取消或延迟触摸。
+// 圆键档位沿用旁听手势。跟随刷视频直接读取当前视频表的原生拖动。
 @interface DKTabBarCollapsePanTarget : NSObject <UIGestureRecognizerDelegate>
 - (void)resetFeedGesture;
+- (void)handleFeedPan:(UIPanGestureRecognizer *)pan;
+- (void)cancelFeedPan:(UIPanGestureRecognizer *)pan;
 @end
 
 @implementation DKTabBarCollapsePanTarget {
     BOOL _fired;
-    __weak UITableView *_candidateTable;
-    NSIndexPath *_candidatePage;
-    CGFloat _candidateOffset;
-    __weak UITableView *_feedTable;
+    __weak UIPanGestureRecognizer *_feedPan;
     NSIndexPath *_feedStartPage;
-    CGFloat _feedStartOffset;
+    NSInteger _feedDirection;
+    CGFloat _feedExtremeY;
+    CGFloat _feedTravel;
+    CGFloat _feedProgress;
     BOOL _feedStartedCompact;
-    BOOL _feedNativePanSeen;
-    CGFloat _feedPeakForward;
-    CGFloat _feedForwardY;
-    CGFloat _feedBackwardY;
-    BOOL _feedRevealedOnReverse;
-    BOOL _feedSmallPull;
-    CADisplayLink *_feedSettleLink;
-    CFTimeInterval _feedReleasedAt;
-    CGFloat _feedLastOffset;
-    NSUInteger _feedStableFrames;
-}
-
-- (void)stopTrackingFeed {
-    [_feedSettleLink invalidate];
-    _feedSettleLink = nil;
-    _feedTable = nil;
-    _feedStartPage = nil;
+    BOOL _feedTargetCompact;
+    BOOL _feedRevealed;
 }
 
 - (void)resetFeedGesture {
-    [self stopTrackingFeed];
-    _candidateTable = nil;
-    _candidatePage = nil;
+    _feedPan = nil;
+    _feedStartPage = nil;
 }
 
-- (void)feedDidSettle:(CADisplayLink *)link {
-    UITableView *table = _feedTable;
-    if (!DKFeedCanTrackTable(table)) {
-        [self stopTrackingFeed];
-        return;
-    }
-
-    CFTimeInterval elapsed = link.timestamp - _feedReleasedAt;
-    // 下一次触摸可能先进入原生跟踪，再被旁听手势识别。前一次结算不能在这段间隔改变底栏。
-    if (_candidateTable.isTracking) {
-        if (elapsed >= kDKFeedSettleTimeout) [self stopTrackingFeed];
-        return;
-    }
-
-    CGFloat offset = table.contentOffset.y;
-    if (table.isTracking || table.isDragging || table.isDecelerating
-        || fabs(offset - _feedLastOffset) > kDKFeedOffsetTolerance) {
-        _feedStableFrames = 0;
-        _feedLastOffset = offset;
-    } else {
-        _feedStableFrames++;
-    }
-    BOOL settled = elapsed >= kDKFeedSettleGrace && _feedStableFrames >= 3;
-    if (!settled && elapsed < kDKFeedSettleTimeout) return;
-
-    BOOL compact = _feedStartedCompact;
-    NSIndexPath *page = settled ? DKFeedPageAtCenter(table) : nil;
-    NSComparisonResult advance = page ? [page compare:_feedStartPage] : NSOrderedSame;
-    CGFloat delta = offset - _feedStartOffset;
-    if (advance == NSOrderedDescending && delta > kDKFeedOffsetTolerance) {
-        compact = YES;
-    } else if (advance == NSOrderedAscending && delta < -kDKFeedOffsetTolerance) {
-        compact = NO;
-    } else if (_feedRevealedOnReverse || (page && advance == NSOrderedSame && _feedSmallPull)) {
-        compact = NO;
-    }
-    [self stopTrackingFeed];
-    DKGlassTabBarSetFeedCompact(compact, YES);
+- (void)cancelFeedPan:(UIPanGestureRecognizer *)pan {
+    if (_feedPan != pan) return;
+    [self resetFeedGesture];
+    DKGlassTabBarSetFeedCompact(_feedStartedCompact, YES);
 }
 
 - (void)handleFeedPan:(UIPanGestureRecognizer *)pan {
+    UITableView *table = (UITableView *)pan.view;
     if (pan.state == UIGestureRecognizerStateBegan) {
-        [self stopTrackingFeed];
-        _feedTable = _candidateTable;
-        _feedStartPage = _candidatePage;
-        _feedStartOffset = _candidateOffset;
-        _candidateTable = nil;
-        _candidatePage = nil;
+        if (!DKFeedCanTrackTable(table)) return;
+        [self resetFeedGesture];
+        _feedPan = pan;
+        _feedStartPage = DKFeedPageAtCenter(table);
+        _feedDirection = 0;
         _feedStartedCompact = DKGlassTabBarFeedCompact();
-        _feedNativePanSeen = NO;
-        _feedPeakForward = 0.0;
-        _feedForwardY = 0.0;
-        _feedBackwardY = 0.0;
-        _feedRevealedOnReverse = NO;
+        _feedTargetCompact = _feedStartedCompact;
+        _feedRevealed = NO;
     }
 
-    UITableView *table = _feedTable;
-    if (!_feedStartPage || !DKFeedCanTrackTable(table)) {
-        [self stopTrackingFeed];
-        return;
-    }
-    if (pan.state == UIGestureRecognizerStateCancelled || pan.state == UIGestureRecognizerStateFailed) {
-        [self stopTrackingFeed];
-        DKGlassTabBarSetFeedCompact(_feedStartedCompact, YES);
+    if (_feedPan != pan) return;
+    if (pan.state == UIGestureRecognizerStateCancelled || pan.state == UIGestureRecognizerStateFailed
+        || !DKFeedCanTrackTable(table)) {
+        [self cancelFeedPan:pan];
         return;
     }
 
-    UIGestureRecognizerState nativeState = table.panGestureRecognizer.state;
-    _feedNativePanSeen |= nativeState == UIGestureRecognizerStateBegan
-        || nativeState == UIGestureRecognizerStateChanged || nativeState == UIGestureRecognizerStateEnded;
-    if (!_feedNativePanSeen) {
-        if (pan.state == UIGestureRecognizerStateEnded) [self stopTrackingFeed];
-        return;
+    BOOL ended = pan.state == UIGestureRecognizerStateEnded;
+    CGPoint translation = [pan translationInView:table.window];
+    CGFloat y = translation.y;
+    if (_feedDirection == 0) {
+        if (fabs(y) < kDKFeedJitter || fabs(y) <= kDKFeedVerticalRatio * fabs(translation.x)) {
+            if (ended) [self resetFeedGesture];
+            return;
+        }
+        _feedDirection = y < 0.0 ? -1 : 1;
+        _feedExtremeY = _feedDirection * kDKFeedJitter;
+        _feedTravel = kDKFeedJitter;
+        _feedProgress = DKGlassTabBarFeedProgress();
     }
 
-    CGPoint translation = [pan translationInView:pan.view];
-    BOOL vertical = fabs(translation.y) > kDKFeedVerticalRatio * fabs(translation.x);
-    if (vertical) {
-        CGFloat y = translation.y;
-        _feedPeakForward = MAX(_feedPeakForward, -y);
-        _feedForwardY = MIN(_feedForwardY, y);
-        _feedBackwardY = MAX(_feedBackwardY, y);
-        if (y - _feedForwardY >= kDKFeedPullDistance) {
-            _feedRevealedOnReverse = YES;
-            _feedForwardY = y;
-            _feedBackwardY = y;
-            DKGlassTabBarSetFeedCompact(NO, YES);
-        } else if (_feedBackwardY - y >= kDKFeedCompactDistance) {
-            _feedRevealedOnReverse = NO;
-            _feedBackwardY = y;
-            DKGlassTabBarSetFeedCompact(YES, YES);
+    // 锁定纵向后，从本段极值判断反手。越过整次拖动的零点时也继续跟手。
+    CGFloat movement = (y - _feedExtremeY) * _feedDirection;
+    if (movement <= -kDKFeedJitter) {
+        _feedDirection = -_feedDirection;
+        _feedTravel = kDKFeedJitter;
+        movement = -movement - kDKFeedJitter;
+        _feedExtremeY = y;
+    }
+    if (movement > 0.0) {
+        _feedExtremeY = y;
+        _feedTravel += movement;
+        CGFloat travel = _feedDirection < 0 ? kDKFeedCompactTravel : kDKFeedExpandTravel;
+        CGFloat progress = MIN(1.0, MAX(0.0, _feedProgress - _feedDirection * movement / travel));
+        if (progress != _feedProgress) {
+            _feedProgress = progress;
+            DKGlassTabBarSetFeedProgress(progress);
         }
     }
-    if (pan.state != UIGestureRecognizerStateEnded) return;
-    if (!vertical) {
-        [self stopTrackingFeed];
-        DKGlassTabBarSetFeedCompact(_feedStartedCompact, YES);
-        return;
-    }
 
-    _feedSmallPull = translation.y <= -kDKFeedPullDistance && _feedPeakForward < kDKFeedCompactDistance;
-    CGFloat projectedY = translation.y + [pan velocityInView:pan.view].y * kDKFlickProjection;
-    if (_feedStartedCompact && _feedSmallPull && fabs(projectedY) < kDKFeedCompactDistance
-        && [DKFeedPageAtCenter(table) isEqual:_feedStartPage]) {
-        DKGlassTabBarSetFeedCompact(NO, YES);
+    CGFloat distance = _feedDirection < 0 ? kDKFeedCompactDistance : kDKFeedPullDistance;
+    CGFloat velocity = ended ? [pan velocityInView:table.window].y : 0.0;
+    CGFloat projected = _feedTravel + MAX(0.0, _feedDirection * velocity * kDKFeedFlickProjection);
+    if (projected >= distance) {
+        _feedTargetCompact = _feedDirection < 0;
+        if (!_feedTargetCompact) _feedRevealed = YES;
     }
-    _feedReleasedAt = CACurrentMediaTime();
-    _feedLastOffset = table.contentOffset.y;
-    _feedStableFrames = 0;
-    _feedSettleLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(feedDidSettle:)];
-    [_feedSettleLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    if (!ended) return;
+
+    // 短上提停在原页时展开。页索引暂不可用时也接受方向，避免拦掉连续手势。
+    if (_feedDirection < 0 && projected < distance && _feedTravel >= kDKFeedShortUpDistance) {
+        NSIndexPath *page = DKFeedPageAtCenter(table);
+        BOOL advanced = _feedStartPage && page && [page compare:_feedStartPage] == NSOrderedDescending;
+        if (advanced && !_feedRevealed) _feedTargetCompact = YES;
+        if (!advanced && _feedStartedCompact) _feedTargetCompact = NO;
+    }
+    [self resetFeedGesture];
+    DKGlassTabBarSetFeedCompact(_feedTargetCompact, YES);
 }
 
 - (void)handlePan:(UIPanGestureRecognizer *)pan {
-    if (DKTabBarCollapseCurrentSide() == DKTabBarCollapseSideFeed) {
-        [self handleFeedPan:pan];
-        return;
-    }
+    if (DKTabBarCollapseCurrentSide() == DKTabBarCollapseSideFeed) return;
     if (pan.state == UIGestureRecognizerStateBegan) _fired = NO;
     BOOL ended = pan.state == UIGestureRecognizerStateEnded;
     if ((pan.state != UIGestureRecognizerStateChanged && !ended) || _fired) return;
@@ -236,22 +186,14 @@ static NSIndexPath *DKFeedPageAtCenter(UITableView *table) {
     UIView *bar = DKGlassBarHostCurrent().superview;
     if (!bar.window || bar.isHidden || bar.alpha < 0.01 || [touch.view isDescendantOfView:bar]) return NO;
 
-    BOOL feed = DKTabBarCollapseCurrentSide() == DKTabBarCollapseSideFeed;
+    if (DKTabBarCollapseCurrentSide() == DKTabBarCollapseSideFeed) return NO;
     for (UIView *view = touch.view; view; view = view.superview) {
-        if (feed && [view isKindOfClass:UIControl.class]) return NO;
         if (![view isKindOfClass:UIScrollView.class]) continue;
         UIScrollView *scrollView = (UIScrollView *)view;
         if (scrollView.isScrollEnabled
             && (scrollView.alwaysBounceVertical
                 || scrollView.contentSize.height > CGRectGetHeight(scrollView.bounds))) {
-            if (!feed) return YES;
-            if (![scrollView isKindOfClass:UITableView.class]) return NO;
-            UITableView *table = (UITableView *)scrollView;
-            if (!DKFeedCanTrackTable(table)) return NO;
-            _candidatePage = DKFeedPageAtCenter(table);
-            _candidateTable = table;
-            _candidateOffset = table.contentOffset.y;
-            return _candidatePage != nil;
+            return YES;
         }
     }
     return NO;
@@ -268,9 +210,9 @@ static DKTabBarCollapsePanTarget *gPanTarget = nil;
 static UIPanGestureRecognizer *gPan = nil;
 
 void DKTabBarCollapseAttach(UIView *view) {
-    if (gPan.view == view) return;
+    if (DKTabBarCollapseCurrentSide() == DKTabBarCollapseSideFeed || gPan.view == view) return;
     if (!gPan) {
-        gPanTarget = [[DKTabBarCollapsePanTarget alloc] init];
+        if (!gPanTarget) gPanTarget = [[DKTabBarCollapsePanTarget alloc] init];
         gPan = [[UIPanGestureRecognizer alloc] initWithTarget:gPanTarget action:@selector(handlePan:)];
         gPan.delegate = gPanTarget;
         gPan.maximumNumberOfTouches = 1;
@@ -293,6 +235,23 @@ void DKTabBarCollapseResetFeedGesture(void) {
 #pragma mark - Hook
 
 %group DKTabBarCollapseHooks
+
+%hook AWEFeedTableView
+
+- (void)didMoveToWindow {
+    %orig;
+    if (!gPanTarget && self.window) gPanTarget = [[DKTabBarCollapsePanTarget alloc] init];
+    if (!gPanTarget) return;
+    UIPanGestureRecognizer *pan = self.panGestureRecognizer;
+    [pan removeTarget:gPanTarget action:@selector(handleFeedPan:)];
+    if (self.window) {
+        [pan addTarget:gPanTarget action:@selector(handleFeedPan:)];
+    } else {
+        [gPanTarget cancelFeedPan:pan];
+    }
+}
+
+%end
 
 // 收缩后只有圆键接收触摸，其余位置交给底栏下方的内容。圆键可能在 UITabBar 之外，直接问它。
 %hook AWENormalModeTabBar

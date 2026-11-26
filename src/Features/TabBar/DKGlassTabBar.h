@@ -36,6 +36,8 @@ UIView *DKGlassTabBarCollapsedHitView(void);
 
 /// 跟随刷视频档位保留所有按钮，按翻页和轻拉在两种尺寸间切换。
 BOOL DKGlassTabBarFeedCompact(void);
+CGFloat DKGlassTabBarFeedProgress(void);
+void DKGlassTabBarSetFeedProgress(CGFloat progress);
 void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated);
 BOOL DKGlassTabBarFeedAllowsHit(UIView *bar, CGPoint point);
 
