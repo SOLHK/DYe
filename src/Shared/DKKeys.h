@@ -17,6 +17,7 @@
 
 // 首页、朋友页、好友聊天页、搜索页、其他用户作品页统一由这一个开关控制。
 static NSString *const DKKeyVideoFullscreen = @"DYKillerVideoFullscreen";
+static NSString *const DKKeyBlockFeedNowPlaying = @"DYKillerBlockFeedNowPlaying";
 
 #pragma mark - 功能组：评论区
 
@@ -80,6 +81,7 @@ static NSString *const DKKeyGlassTabBarClear = @"DYKillerGlassTabBarClear";
 static NSString *const DKKeyGlassTabBarPadPosition = @"DYKillerGlassTabBarPadPosition";
 // 底栏动态收缩（单选）：0 关闭 / 1 左侧 / 2 右侧；仅 iPhone 生效（见 DKTabBarCollapse.xm）
 static NSString *const DKKeyGlassTabBarCollapse = @"DYKillerGlassTabBarCollapse";
+static NSString *const DKKeyGlassTabBarCollapseHideDot = @"DYKillerGlassTabBarCollapseHideDot";
 // 悬浮玻璃底栏尺寸（百分比，100 为抖音默认效果）：胶囊等比缩放、胶囊长度、拍摄圆键直径，三者都以底边为锚。
 // 常规范围见 DKAdjustRange.m，开启「扩展所有缩放与位移」后放宽。
 static NSString *const DKKeyGlassTabBarCapsuleHeight = @"DYKillerGlassTabBarCapsuleHeight";
@@ -226,6 +228,8 @@ static NSString *const DKKeyProgressTimeStyle = @"DYKillerProgressTimeStyle";
 // 每项单选，存整数：0 显示 / 1 隐藏（不显示、仍可点击，位置保留）/ 2 移除（不显示、不可点击，按抖音原生排布收拢）。
 static NSString *const DKKeyPlaybackFullscreenMode         = @"DYKillerPlaybackFullscreenMode";
 static NSString *const DKKeyPlaybackDanmakuMode            = @"DYKillerPlaybackDanmakuMode";
+// 开关：移除首页双列作品流右下角的 AI 按钮。
+static NSString *const DKKeyDoubleColumnRemoveCopilot      = @"DYKillerDoubleColumnRemoveCopilot";
 // 锚点标签：同一种锚点元素，按锚点业务号区分。
 // 旧 BOOL 键迁移为统一三档；目录只记录实际遇到的类型，独立档位沿用既有键或动态前缀。
 static NSString *const DKKeyPlaybackRemoveAllAnchors       = @"DYKillerPlaybackRemoveAllAnchors";
@@ -365,6 +369,9 @@ static NSString *const DKKeyChatInputGlassClear         = @"DYKillerChatInputGla
 // 图文详情页液态玻璃的材质单选（DKMakeGlassChoice）：总开关 + 清透档两个 BOOL，清透档关即系统 Regular。
 static NSString *const DKKeyNoteDetailGlass      = @"DYKillerNoteDetailGlass";
 static NSString *const DKKeyNoteDetailGlassClear = @"DYKillerNoteDetailGlassClear";
+// 听抖音页液态玻璃
+static NSString *const DKKeyListenFeedGlass      = @"DYKillerListenFeedGlass";
+static NSString *const DKKeyListenFeedGlassClear = @"DYKillerListenFeedGlassClear";
 static NSString *const DKKeyChatRemoveBack              = @"DYKillerChatRemoveBack";
 static NSString *const DKKeyChatRemoveUnread            = @"DYKillerChatRemoveUnread";
 static NSString *const DKKeyChatRemoveOnline            = @"DYKillerChatRemoveOnline";
@@ -474,8 +481,10 @@ static NSString *const DKKeyAdjustRangeExtended = @"DYKillerAdjustRangeExtended"
 
 #pragma mark - 功能组：快捷入口
 
-// 个人主页功能区末尾的 DYKiller 设置入口（开关，只作用于自己的主页）。
+// 个人主页 DYKiller 设置入口总开关（只作用于自己的主页）。
 static NSString *const DKKeyProfileSettingsEntry     = @"DYKillerProfileSettingsEntry";
+// 入口位置（单选，整数）：0「功能区」/ 1「顶部」/ 2「顶部+功能区」。
+static NSString *const DKKeyProfileSettingsEntryPosition = @"DYKillerProfileSettingsEntryPosition";
 // 入口文字（单选，整数）：0「DYKiller」/ 1「插件设置」。
 static NSString *const DKKeyProfileSettingsEntryName = @"DYKillerProfileSettingsEntryName";
 
