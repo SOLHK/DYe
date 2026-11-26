@@ -34,6 +34,11 @@ CGRect DKGlassTabBarCollapseFrame(void);
 /// 收缩状态下接收触摸的圆键；未收缩时为 nil。
 UIView *DKGlassTabBarCollapsedHitView(void);
 
+/// 跟随刷视频档位保留所有按钮，按翻页和轻拉在两种尺寸间切换。
+BOOL DKGlassTabBarFeedCompact(void);
+void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated);
+BOOL DKGlassTabBarFeedAllowsHit(UIView *bar, CGPoint point);
+
 /// 按当前设置重跑一次挂载与几何。给设置页用：改完立刻生效，不必等抖音下一次布局。
 void DKGlassTabBarRefresh(void);
 

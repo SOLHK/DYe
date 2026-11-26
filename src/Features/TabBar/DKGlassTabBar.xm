@@ -86,6 +86,9 @@ static const CGFloat kDKPlatterFallbackInset = 21.0;
 // 胶囊里每颗 _UITabButton 的宽与首颗距胶囊左缘的距离（0.6.1-beta1 实测值），用法同上。
 static const CGFloat kDKTabButtonFallbackWidth = 94.0;
 static const CGFloat kDKTabButtonFallbackPad = 4.0;
+static const CGFloat kDKFeedCompactWidth = 0.80;
+static const CGFloat kDKFeedCompactHeight = 0.85;
+static const NSTimeInterval kDKFeedDockDuration = 0.27;
 
 #pragma mark - 状态
 
@@ -96,6 +99,8 @@ static id gProxy = nil;
 static UITabBarController *gBarHost = nil;
 static DKTabBarCollapseSide gHostSide = DKTabBarCollapseSideOff;
 static BOOL gCollapsed = NO;
+static BOOL gFeedCompact = NO;
+static __weak UIViewController *gFeedSelectedTab = nil;
 // 收缩底板及其在 UITabBar 内的位置，由 DKGlassPlaceCollapsePlatter 算出。
 static __weak UIView *gCollapsePlatter = nil;
 static CGRect gCollapseFrame = {{0.0, 0.0}, {0.0, 0.0}};
@@ -171,6 +176,10 @@ static void DKGlassSyncNativeCover(AWENormalModeTabBar *bar) {
     BOOL changed = gNativeCoverActive != active;
     gNativeCoverActive = active;
     if (changed) {
+        if (active && gHostSide == DKTabBarCollapseSideFeed) {
+            DKTabBarCollapseResetFeedGesture();
+            DKGlassTabBarSetFeedCompact(NO, NO);
+        }
         DKAudioVisualizerLayout(bar);
         // 栏目和进度条按可见主胶囊对齐，原生接管期间不再使用玻璃几何。
         dispatch_async(dispatch_get_main_queue(), ^{ DKProgressOffsetRefresh(); DKPlaybackCleanRefresh(); });
@@ -616,10 +625,21 @@ static UIImage *DKGlassCircleImage(NSString *tabID) {
 
 static UIImage *DKGlassItemImage(NSString *tabID, NSString *title, BOOL selected, UIColor *color) {
     DKTabBarStyle style = DKTabBarCurrentStyle();
+    if (gHostSide == DKTabBarCollapseSideFeed && style == DKTabBarStyleDefault) style = DKTabBarStyleIconText;
     if (style != DKTabBarStyleDefault && DKTabBarHasIcon(tabID)) {
         CGFloat side = style == DKTabBarStyleIcon ? kDKItemIconSide : kDKItemIconTextSide;
         UIImage *icon = [DKTabBarIconTemplate(tabID, selected, side)
             imageWithTintColor:color renderingMode:UIImageRenderingModeAlwaysOriginal];
+        if (gFeedCompact) {
+            // 胶囊高度缩小，图标保留原本的可见高度，标签退出后由 UIKit 居中。
+            CGSize size = CGSizeMake(icon.size.width, icon.size.height / kDKFeedCompactHeight);
+            if (size.width > 0.0 && size.height > 0.0) {
+                return [[[[UIGraphicsImageRenderer alloc] initWithSize:size]
+                    imageWithActions:^(__unused UIGraphicsImageRendererContext *context) {
+                        [icon drawInRect:(CGRect){ CGPointZero, size }];
+                    }] imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+            }
+        }
         return style == DKTabBarStyleIcon ? icon : DKGlassIconCaptionImage(icon, title, color);
     }
     return DKGlassTitleImage(title, color);
@@ -791,15 +811,17 @@ static NSString *DKGlassBadgeValue(id button) {
 static void DKGlassSyncBadges(void) {
     NSUInteger count = MIN(gItemButtons.count, gBar.items.count);
     BOOL unread = NO;
+    BOOL hideCompactBadge = (gFeedCompact || gCollapseDot) && DKPrefBool(DKKeyGlassTabBarCollapseHideDot);
     for (NSUInteger i = 0; i < count; i++) {
         UITabBarItem *item = gBar.items[i];
         NSString *value = DKGlassBadgeValue(gItemButtons[i]);
         unread = unread || value != nil;
+        if (gFeedCompact && hideCompactBadge) value = nil;
         NSString *current = item.badgeValue;
         if (current != value && ![current isEqualToString:value]) item.badgeValue = value;
     }
     gCollapseDot.backgroundColor = [UIColor.systemRedColor resolvedColorWithTraitCollection:gBar.traitCollection];
-    gCollapseDot.hidden = !unread || DKPrefBool(DKKeyGlassTabBarCollapseHideDot);
+    gCollapseDot.hidden = !unread || hideCompactBadge;
 }
 
 #pragma mark - 内容镜像
@@ -1046,6 +1068,12 @@ static BOOL DKGlassMeasure(UIView *platter, NSUInteger count) {
     metrics.height = CGRectGetHeight(frame);
     metrics.top = CGRectGetMinY(frame);
 
+    if (gFeedCompact) {
+        BOOL changed = DKGlassMetricChanged(metrics.height, gMetrics.height);
+        gMetrics = metrics;
+        return changed;
+    }
+
     NSMutableArray<UIView *> *buttons = [NSMutableArray array];
     DKGlassCollectTabButtons(platter, buttons);
     CGFloat first = CGFLOAT_MAX, second = CGFLOAT_MAX, width = 0.0;
@@ -1107,7 +1135,7 @@ NSString *DKGlassGeometryStatus(void) {
             (long)DKAdjustValue(DKKeyGlassTabBarPlusSize),
             gPlatter ? NSStringFromCGRect([gPlatter convertRect:gPlatter.bounds toView:gBar.superview]) : @"-",
             gPlusKey.isHidden ? @"隐藏" : NSStringFromCGRect(gPlusKey.frame),
-            (long)gHostSide, gCollapsed ? @"收缩" : @"展开", gNativeCoverActive ? @"让位" : @"无"];
+            (long)gHostSide, (gCollapsed || gFeedCompact) ? @"收缩" : @"展开", gNativeCoverActive ? @"让位" : @"无"];
 }
 
 // 圆键内容与角标是底板的嵌套类，按类名后缀区分。系统角标隐藏，未读由内容层里的红点表示：
@@ -1165,6 +1193,7 @@ static void DKGlassPlaceCollapsePlatter(UIView *collapse, CGFloat barWidth, CGFl
             break;
         case DKTabBarCollapseSideOff:
         case DKTabBarCollapseSideLeft:
+        case DKTabBarCollapseSideFeed:
             break;
     }
     gCollapseFrame = CGRectMake(capsuleX + (targetX - capsuleLeft) / scale, gMetrics.top, side, side);
@@ -1196,12 +1225,22 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
     if (gPlusKey.isHidden != hidePlus) gPlusKey.hidden = hidePlus;
 
     CGFloat capsuleScale = DKGlassSizeFactor(DKKeyGlassTabBarCapsuleHeight);
+    CGFloat heightScale = gFeedCompact ? kDKFeedCompactHeight : 1.0;
+    CGFloat plusScale = DKGlassSizeFactor(DKKeyGlassTabBarPlusSize);
     CGFloat length = DKGlassSizeFactor(DKKeyGlassTabBarCapsuleLength);
     NSUInteger count = gBar.items.count;
     UIView *host = DKGlassHostView();
     UIView *platterView = nil;
     for (NSUInteger pass = 0; pass < 2; pass++) {
         gGeometryTarget = DKGlassCapsuleWidth(count, reference, size.width, length);
+        if (gFeedCompact) {
+            CGFloat accessory = available ? kDKPlusKeyGap + gMetrics.height * plusScale : 0.0;
+            CGFloat compactAccessory = available ? kDKPlusKeyGap + gMetrics.height * plusScale * heightScale : 0.0;
+            CGFloat target = ((gGeometryTarget * capsuleScale + accessory) * kDKFeedCompactWidth
+                              - compactAccessory) / capsuleScale;
+            CGFloat tapWidth = MIN(gGeometryTarget, count * 44.0 / capsuleScale);
+            gGeometryTarget = MAX(tapWidth, target);
+        }
         CGFloat barWidth = gGeometryTarget + 2.0 * gMetrics.inset;
         CGRect barBounds = host.bounds;
         if (fabs(CGRectGetWidth(barBounds) - barWidth) > 0.01 || CGRectGetHeight(barBounds) != size.height) {
@@ -1228,7 +1267,8 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
     // 默认几何下胶囊的底边；UITabBar 不缩放时 y 为 0，两套坐标同值。
     CGFloat bottom = gMetrics.top + gMetrics.height;
     CGFloat capsuleWidth = capsule * capsuleScale;
-    CGFloat diameter = gMetrics.height * DKGlassSizeFactor(DKKeyGlassTabBarPlusSize);
+    CGFloat fullDiameter = gMetrics.height * plusScale;
+    CGFloat diameter = fullDiameter * heightScale;
     gGeometryMeasured = capsule;
 
     // 纵向取默认胶囊带：iPad 两侧元素按钮按它排高度，不随尺寸设置变化。
@@ -1237,20 +1277,21 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
     // iPad 可把玻璃组靠到左端 / 右端，两侧元素按钮随之重排（见 DKGlassPadElements.xm）。
     groupFrame.origin.x = DKGlassPadGroupLeft(douyinBar, groupFrame);
     CGFloat left = CGRectGetMinX(groupFrame);
-    CGFloat capsuleHeight = gMetrics.height * capsuleScale;
-    CGRect capsuleFrame = CGRectMake(left, bottom - capsuleHeight, capsuleWidth, capsuleHeight);
+    CGFloat capsuleHeight = gMetrics.height * capsuleScale * heightScale;
+    CGFloat capsuleBottom = bottom - gMetrics.height * capsuleScale * (1.0 - heightScale) * 0.35;
+    CGRect capsuleFrame = CGRectMake(left, capsuleBottom - capsuleHeight, capsuleWidth, capsuleHeight);
     if (gCapsuleBar != douyinBar || !CGRectEqualToRect(gCapsuleFrame, capsuleFrame)) {
         gCapsuleBar = douyinBar;
         gCapsuleFrame = capsuleFrame;
         // 底栏可能比作品行晚布局。完成本轮底栏布局后，用新边缘刷新栏目。
         dispatch_async(dispatch_get_main_queue(), ^{ DKProgressOffsetRefresh(); DKPlaybackCleanRefresh(); });
     }
-    // 以胶囊左下角为锚，缩放后落在 (left, bottom)。
+    // 紧凑态略向下收，胶囊的视觉中心只移动少量。
     CGRect barBounds = host.bounds;
     CGPoint center = CGPointMake(left - capsuleScale * (capsuleX - CGRectGetMidX(barBounds)),
-                                 bottom - capsuleScale * (bottom - CGRectGetMidY(barBounds)));
+                                 capsuleBottom - capsuleScale * heightScale * (bottom - CGRectGetMidY(barBounds)));
     if (!CGPointEqualToPoint(host.center, center)) host.center = center;
-    CGAffineTransform transform = CGAffineTransformMakeScale(capsuleScale, capsuleScale);
+    CGAffineTransform transform = CGAffineTransformMakeScale(capsuleScale, capsuleScale * heightScale);
     if (!CGAffineTransformEqualToTransform(host.transform, transform)) host.transform = transform;
     DKGlassPlaceCollapsePlatter(collapsePlatter, size.width, left, capsuleX, capsuleScale);
     DKGlassPadElementsLayout(douyinBar, groupFrame);
@@ -1259,11 +1300,12 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
     CGFloat plusAlpha = gCollapsed ? 0.0 : 1.0;
     if (gPlusKey.alpha != plusAlpha) gPlusKey.alpha = plusAlpha;
 
-    CGRect keyFrame = CGRectMake(left + capsuleWidth + kDKPlusKeyGap, bottom - diameter, diameter, diameter);
+    CGFloat keyBottom = bottom - (fullDiameter - diameter) * 0.35;
+    CGRect keyFrame = CGRectMake(left + capsuleWidth + kDKPlusKeyGap, keyBottom - diameter, diameter, diameter);
     if (!CGRectEqualToRect(gPlusKey.frame, keyFrame)) gPlusKey.frame = keyFrame;
 
     CGRect bounds = gPlusKey.bounds;
-    CGFloat iconInset = DKGlassPlusIconInset();
+    CGFloat iconInset = MAX(0.0, DKGlassPlusIconInset() - (fullDiameter - diameter) / 2.0);
     CGRect iconFrame = CGRectInset(bounds, iconInset, iconInset);
     if (!CGRectEqualToRect(gPlusIcon.frame, iconFrame)) gPlusIcon.frame = iconFrame;
     if (!CGRectEqualToRect(gPlusAccent.frame, iconFrame)) gPlusAccent.frame = iconFrame;
@@ -1328,6 +1370,8 @@ static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, NSArray *buttons) {
     gBarHost = nil;
     gHostSide = DKTabBarCollapseSideOff;
     gCollapsed = NO;
+    gFeedCompact = NO;
+    gFeedSelectedTab = nil;
     gCollapsePlatter = nil;
     gCollapseDot = nil;
     gBar = nil;
@@ -1361,7 +1405,7 @@ static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, NSArray *buttons) {
 // 不写 UITabBar 的 delegate / items：控制器管理的底栏写入会抛异常。
 static void DKGlassMakeBar(DKTabBarCollapseSide side, CGRect frame) API_AVAILABLE(ios(26.0)) {
     gHostSide = side;
-    if (side == DKTabBarCollapseSideOff) {
+    if (side == DKTabBarCollapseSideOff || side == DKTabBarCollapseSideFeed) {
         gBar = [[UITabBar alloc] initWithFrame:frame];
         gBar.delegate = gProxy;
         return;
@@ -1412,7 +1456,13 @@ static void DKGlassUpdate(AWENormalModeTabBar *douyinBar) API_AVAILABLE(ios(26.0
         DKGlassMakeBar(side, douyinBar.bounds);
         gPlusKey = DKGlassMakePlusKey(gProxy);
     }
-    if (gBarHost) DKTabBarCollapseAttach(controller.view);
+    if (gBarHost || side == DKTabBarCollapseSideFeed) DKTabBarCollapseAttach(controller.view);
+    if (side == DKTabBarCollapseSideFeed
+        && (previousBar != douyinBar || gFeedSelectedTab != controller.selectedViewController)) {
+        gFeedSelectedTab = controller.selectedViewController;
+        DKTabBarCollapseResetFeedGesture();
+        DKGlassTabBarSetFeedCompact(NO, NO);
+    }
 
     // 作为子视图挂在抖音底栏内：显隐/透明度/位置全部随父视图继承。
     UIView *host = DKGlassHostView();
@@ -1441,6 +1491,52 @@ void DKGlassTabBarRefresh(void) {
 }
 
 #pragma mark - 动态收缩
+
+BOOL DKGlassTabBarFeedCompact(void) {
+    return gFeedCompact;
+}
+
+void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated) {
+    AWENormalModeTabBar *bar = gDouyinBar;
+    if (gHostSide != DKTabBarCollapseSideFeed || compact == gFeedCompact || !bar || !gBar) return;
+    if (compact && gNativeCoverActive) return;
+    if (@available(iOS 26.0, *)) {
+        gFeedCompact = compact;
+        BOOL animate = animated && bar.window && !UIAccessibilityIsReduceMotionEnabled();
+        if (animate) {
+            NSMutableArray<UIView *> *buttons = [NSMutableArray array];
+            DKGlassCollectTabButtons(gPlatter, buttons);
+            for (UIView *button in buttons) {
+                UIView *icon = DKGlassFindKind(button, UIImageView.class);
+                if (!icon) continue;
+                CATransition *fade = [CATransition animation];
+                fade.type = kCATransitionFade;
+                fade.duration = 0.16;
+                fade.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+                [icon.layer addAnimation:fade forKey:@"DyeFeedDockIcon"];
+            }
+        }
+        void (^layout)(void) = ^{
+            DKGlassApplyItemImages();
+            DKGlassSyncBadges();
+            DKGlassLayoutGlass(bar, gGeometryReference);
+            DKAudioVisualizerLayout(bar);
+        };
+        if (animate) {
+            [UIView animateWithDuration:kDKFeedDockDuration delay:0.0 usingSpringWithDamping:0.80 initialSpringVelocity:0.0
+                                options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                             animations:layout completion:nil];
+        } else {
+            [UIView performWithoutAnimation:layout];
+        }
+    }
+}
+
+BOOL DKGlassTabBarFeedAllowsHit(UIView *bar, CGPoint point) {
+    if (!gFeedCompact || gNativeCoverActive || bar != gCapsuleBar) return YES;
+    return CGRectContainsPoint(gCapsuleFrame, point)
+        || (!gPlusKey.isHidden && CGRectContainsPoint(gPlusKey.frame, point));
+}
 
 // 拍摄键与系统形变同时淡入淡出；形变本身由 UIKit 完成。
 static void DKGlassAnimatePlusKey(void) {
@@ -1617,7 +1713,7 @@ UIView *DKGlassTabBarCollapsedHitView(void) {
 
     DKSettingsRegister(DKKeyGlassTabBarCollapseHideDot, ^AWESettingItemModel *{
         AWESettingItemModel *item = DKMakeSwitch(DKKeyGlassTabBarCollapseHideDot, @"收缩后不显示未读红点",
-            @"开启后，底栏收缩成圆形按钮时不显示未读红点。底栏展开后，角标照常显示。");
+            @"开启后，底栏缩小时隐藏未读角标。底栏展开后恢复显示。");
         return DKSettingsOnChange(item, ^{ DKGlassSyncBadges(); });
     });
 

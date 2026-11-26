@@ -112,6 +112,21 @@ static AWEFeedTableViewController *DKRootFeedController(UIView *table) {
     return nil;
 }
 
+BOOL DKVideoFeedTableIsSelectedRoot(UITableView *table) {
+    AWEFeedTableViewController *owner = DKRootFeedController(table);
+    if (!table.window || owner.tableView != table) return NO;
+
+    for (UIViewController *child = owner; child.parentViewController; child = child.parentViewController) {
+        UIViewController *parent = child.parentViewController;
+        if ([parent isKindOfClass:UINavigationController.class]
+            && ((UINavigationController *)parent).visibleViewController != child) return NO;
+        if ([parent isKindOfClass:UITabBarController.class]) {
+            return ((UITabBarController *)parent).selectedViewController == child;
+        }
+    }
+    return NO;
+}
+
 BOOL DKVideoFeedTableImmersionActive(UIView *table) {
     if (DKVideoFullscreenOn()) return YES;
     return DKGlassTabBarActive() && DKRootFeedController(table) != nil;

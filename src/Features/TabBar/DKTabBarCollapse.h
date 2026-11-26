@@ -2,7 +2,7 @@
 //  DKTabBarCollapse.h
 //  DYKiller
 //
-//  底栏动态收缩：上滑收成系统圆键，下滑或点圆键展开。胶囊、圆键与形变都由 UIKit 完成。
+//  底栏动态收缩：系统圆键和跟随刷视频两种行为共用设置入口。
 //
 
 #ifndef DKTabBarCollapse_h
@@ -15,6 +15,7 @@ typedef NS_ENUM(NSInteger, DKTabBarCollapseSide) {
     DKTabBarCollapseSideLeft = 1,
     DKTabBarCollapseSideRight = 2,
     DKTabBarCollapseSideCenter = 3,
+    DKTabBarCollapseSideFeed = 4,
 };
 
 #ifdef __cplusplus
@@ -27,6 +28,7 @@ DKTabBarCollapseSide DKTabBarCollapseCurrentSide(void);
 /// 在抖音 Tab 控制器的 view 上接收上下滑；重复调用无副作用。
 void DKTabBarCollapseAttach(UIView *view);
 void DKTabBarCollapseDetach(void);
+void DKTabBarCollapseResetFeedGesture(void);
 
 #ifdef __cplusplus
 }

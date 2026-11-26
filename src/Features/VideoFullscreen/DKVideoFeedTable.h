@@ -21,6 +21,9 @@ Class DKVideoFeedTableClass(void);
 /// 该视图所在的视频表；不在表内返回 nil。
 UIView *DKFeedTableForView(UIView *view);
 
+/// 首页或朋友页当前选中的根视频表。
+BOOL DKVideoFeedTableIsSelectedRoot(UITableView *table);
+
 /// 该表撑高前的高度；没被撑高过返回 nil。
 NSNumber *DKVideoFeedTableOriginalHeight(UIView *table);
 
