@@ -38,6 +38,10 @@ static void check_centered_dock(double screen, double capsule, double capsuleHei
     assert(line.centerX == tint.centerX && line.centerY == tint.centerY && line.width == tint.width && line.height == tint.height);
     assert(line.centerX == hidden.centerX && line.centerY == hidden.centerY && line.width == hidden.width);
 
+    double firstOpening = 1.0 - DKSiriaiGeometryProgress(0.99);
+    assert(firstOpening > 0.0 && firstOpening < 0.005);
+    assert(DKSiriaiGeometryProgress(0.83) == 0.83);
+
     // Pick up a full or partial tint without changing the first frame. The first
     // downward sample must grow the capsule while the carried tint retreats.
     for (int i = 0; i < 3; i++) {
@@ -62,7 +66,10 @@ static void check_centered_dock(double screen, double capsule, double capsuleHei
         // Reversing before the blend completes cannot add more white material.
         double reversing = DKSiriaiMaterialAfterTravel(material, 0.99, 1.0);
         assert(reversing <= material);
-        assert(DKSiriaiMaterialAfterTravel(reversing, 1.0, 0.91) == 1.0);
+        DKSiriaiDockGeometry shrunkAgain = DKSiriaiDockShape(capsule, capsuleHeight, camera, gap, bottomLimit, 1.0);
+        DKSiriaiSetDockMaterial(&shrunkAgain, reversing);
+        assert(shrunkAgain.width == line.width && shrunkAgain.whiteAmount <= reopening.whiteAmount);
+        assert(DKSiriaiMaterialAfterTravel(reversing, 1.0, 0.90) == 1.0);
     }
 }
 
@@ -79,6 +86,6 @@ int main(void) {
         }
         assert(last == 1.0);
     }
-    puts("PASS: opening grows while tint fades, whitening waits for minimum geometry");
+    puts("PASS: eased reversible geometry, gradual opening tint and minimum-only whitening");
     return 0;
 }

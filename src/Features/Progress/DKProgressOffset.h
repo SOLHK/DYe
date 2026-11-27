@@ -26,7 +26,7 @@ CGFloat DKProgressOffsetAutomaticLift(UIView *container);
 /// 稳定可见的首页中，进度线底边允许到达的最下位置（页面坐标）；无主底栏或翻页中返回 NAN。
 CGFloat DKProgressOffsetDockBottom(UIViewController *page);
 
-/// 热点栏目的固定参考线，按视频流底栏展开时的尺寸计算。
+/// 靠左栏目的固定参考线，按视频流底栏展开时的尺寸计算。
 CGFloat DKProgressOffsetRestingDockBottom(UIViewController *page);
 
 /// 图片指示器布局后、挂入窗口时调用：播放交互层里的实例按设置上移并记下原生底边位置，其余实例不处理。

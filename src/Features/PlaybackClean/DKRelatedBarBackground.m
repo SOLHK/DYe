@@ -277,7 +277,7 @@ static CGFloat DKRelatedBarProgressTop(UIView *root, CGFloat nativeBottom, CGFlo
                     || CGRectIsEmpty(slider.bounds)) continue;
                 CGFloat lineTop = CGRectGetMinY([root convertRect:slider.bounds fromView:slider]);
                 if (isfinite(restingDockBottom)) {
-                    // 热点使用完整底栏的预留空间，先扣掉实时底栏已经加给进度条的上移。
+                    // 靠左栏目使用完整底栏的预留空间，先扣掉实时底栏已经加给进度条的上移。
                     CGFloat lift = DKProgressOffsetAutomaticLift(view);
                     if (lift > 0.0) {
                         CGPoint native = [root convertPoint:CGPointMake(0.0, lift) fromView:view];
@@ -305,12 +305,14 @@ static CGFloat DKRelatedBarProgressTop(UIView *root, CGFloat nativeBottom, CGFlo
     return bottom;
 }
 
+static BOOL DKRelatedBarPinsLeft(NSString *key) {
+    return [key isEqualToString:DKKeyPlaybackRelatedSearchMode] || [key isEqualToString:DKKeyPlaybackHotspotMode];
+}
+
 static BOOL DKRelatedBarSupported(UIView *row) {
     if (row.hidden || row.alpha <= 0.01 || CGRectIsEmpty(row.bounds)) return NO;
     NSString *key = DKCleanKeyForRow(row);
-    if (![key isEqualToString:DKKeyPlaybackRelatedSearchMode]
-        && ![key isEqualToString:DKKeyPlaybackVideoCollectionMode]
-        && ![key isEqualToString:DKKeyPlaybackHotspotMode]) return NO;
+    if (!DKRelatedBarPinsLeft(key) && ![key isEqualToString:DKKeyPlaybackVideoCollectionMode]) return NO;
     DKDisplayMode mode;
     return DKPlaybackCatalogRowMode(row, &mode) && mode == DKDisplayModeShow;
 }
@@ -341,12 +343,12 @@ void DKRelatedBarLayoutController(UIViewController *controller) {
     UIStackView *left = [page.leftContainerView isKindOfClass:UIStackView.class] ? (id)page.leftContainerView : nil;
     UIStackView *right = [page.rightContainerView isKindOfClass:UIStackView.class] ? (id)page.rightContainerView : nil;
     NSMutableArray<UIView *> *rows = [NSMutableArray array];
-    BOOL hasHotspot = NO;
+    BOOL hasPinnedRow = NO;
     if (enabled) {
         for (UIView *row in bottom.arrangedSubviews) {
             if (!DKRelatedBarSupported(row)) continue;
             [rows addObject:row];
-            hasHotspot |= [DKCleanKeyForRow(row) isEqualToString:DKKeyPlaybackHotspotMode];
+            hasPinnedRow |= DKRelatedBarPinsLeft(DKCleanKeyForRow(row));
         }
     }
     UIView *musicRow = nil, *musicTarget = nil;
@@ -388,7 +390,7 @@ void DKRelatedBarLayoutController(UIViewController *controller) {
             leading = capsuleLeading;
             width = CGRectGetWidth(capsule);
         }
-        CGFloat restingDockBottom = hasHotspot ? DKProgressOffsetRestingDockBottom(page) : NAN;
+        CGFloat restingDockBottom = hasPinnedRow ? DKProgressOffsetRestingDockBottom(page) : NAN;
         CGFloat nativeBottom = bottom ? CGRectGetMaxY([root convertRect:bottom.bounds fromView:bottom])
                                       : CGRectGetMaxY(root.bounds);
         CGFloat cursor = DKRelatedBarProgressTop(root, nativeBottom, restingDockBottom) - DKPlaybackProgressGap;
@@ -404,11 +406,11 @@ void DKRelatedBarLayoutController(UIViewController *controller) {
                 }
                 if ([key isEqualToString:DKKeyPlaybackRelatedSearchMode]) paired = row;
             }
-            BOOL pairedHotspot = [DKCleanKeyForRow(paired) isEqualToString:DKKeyPlaybackHotspotMode];
-            if ((pairedHotspot ? leftWidth : width) - circleSpace < DKPlaybackMinimumPairedPillWidth) paired = nil;
+            BOOL pairedPinsLeft = DKRelatedBarPinsLeft(DKCleanKeyForRow(paired));
+            if ((pairedPinsLeft ? leftWidth : width) - circleSpace < DKPlaybackMinimumPairedPillWidth) paired = nil;
         }
         for (UIView *row in rows.reverseObjectEnumerator) {
-            BOOL pinned = [DKCleanKeyForRow(row) isEqualToString:DKKeyPlaybackHotspotMode];
+            BOOL pinned = DKRelatedBarPinsLeft(DKCleanKeyForRow(row));
             CGRect frame = CGRectMake(pinned ? leftLeading : leading, cursor - DKPlaybackButtonHeight,
                                       pinned ? leftWidth : width, DKPlaybackButtonHeight);
             if (row == paired) {

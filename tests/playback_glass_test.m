@@ -387,8 +387,8 @@ static void runTests(UIViewController *host) {
     musicOn = NO;
     DKRelatedBarLayoutController(page);
     CGRect searchFrame = glassFrame(search);
-    expect(near(CGRectGetMinX(searchFrame), 21) && near(CGRectGetMaxX(searchFrame), 345),
-           @"standalone search aligns with both edges of the main navigation capsule");
+    expect(near(CGRectGetMinX(searchFrame), 20) && near(CGRectGetMaxX(searchFrame), 300),
+           @"standalone search uses the left-anchored pill span");
     expect(near(searchFrame.size.height, 32), @"shared button height");
     expect(near(869.1 - CGRectGetMaxY(searchFrame), 14), @"progress gap follows real slider position");
     expect(DKRelatedBarStackLift(page.left) > 0, @"caption clears raised buttons");
@@ -425,15 +425,16 @@ static void runTests(UIViewController *host) {
         DKRelatedBarLayoutController(page);
         expect(material(search) != nil, @"collection and social ranking use glass");
         CGRect frame = glassFrame(search);
-        expect(near(CGRectGetMinX(frame), 21) && near(CGRectGetMaxX(frame), 345) && near(CGRectGetHeight(frame), 32),
-               @"all standalone bottom pills use the main navigation capsule width and shared height");
+        expect(near(CGRectGetMinX(frame), tag == 301 ? 21 : 20)
+               && near(CGRectGetMaxX(frame), tag == 301 ? 345 : 300) && near(CGRectGetHeight(frame), 32),
+               @"collection stays Dock-aligned while ranking uses the left-anchored span");
     }
     search.tag = 300;
     musicOn = YES;
     DKRelatedBarLayoutController(page);
     CGRect circle = glassFrame(music);
     searchFrame = glassFrame(search);
-    expectPairedFrames(searchFrame, circle, 21, 345);
+    expectPairedFrames(searchFrame, circle, 20, 300);
     expect([fixtureRoot hitTest:CGPointMake(CGRectGetMidX(searchFrame), CGRectGetMidY(searchFrame)) withEvent:nil] == searchContent,
            @"search keeps its tap target when sharing the row with music");
     CGPoint pairGap = CGPointMake(CGRectGetMaxX(searchFrame) + 4, CGRectGetMidY(searchFrame));
@@ -458,13 +459,13 @@ static void runTests(UIViewController *host) {
     expect(!musicDisplay.titleLabel.hidden && [musicDisplay.titleLabel.text containsString:@"Song title"], @"standalone music keeps its song title");
     search.hidden = NO;
     DKRelatedBarLayoutController(page);
-    expectPairedFrames(glassFrame(search), glassFrame(music), 21, 345);
+    expectPairedFrames(glassFrame(search), glassFrame(music), 20, 300);
     for (NSInteger tag = 301; tag <= 302; tag++) {
         search.tag = tag;
         DKRelatedBarLayoutController(page);
         CGRect pill = glassFrame(search);
         CGRect pairedMusic = glassFrame(music);
-        expectPairedFrames(pill, pairedMusic, 21, 345);
+        expectPairedFrames(pill, pairedMusic, tag == 301 ? 21 : 20, tag == 301 ? 345 : 300);
         expect([fixtureRoot hitTest:CGPointMake(CGRectGetMidX(pill), CGRectGetMidY(pill)) withEvent:nil] == searchContent,
                @"paired collection and ranking keep their native tap target");
         hit = [fixtureRoot hitTest:CGPointMake(CGRectGetMidX(pairedMusic), CGRectGetMidY(pairedMusic)) withEvent:nil];
@@ -475,6 +476,7 @@ static void runTests(UIViewController *host) {
     DKRelatedBarLayoutController(page);
     circle = glassFrame(music);
     CGRect originalCapsule = fixtureMainCapsule;
+    search.tag = 301;
     fixtureMainCapsule = CGRectMake(25, 873, 313, 62);
     DKRelatedBarLayoutController(page);
     expectPairedFrames(glassFrame(search), glassFrame(music), 25, 338);
@@ -486,10 +488,13 @@ static void runTests(UIViewController *host) {
            @"a narrow customized dock keeps both pills aligned at the full width");
     expect(near(CGRectGetMinY(narrowSearch) - CGRectGetMaxY(narrowMusic), 8),
            @"narrow aligned pills stay separately tappable on two rows");
+    search.tag = 300;
+    DKRelatedBarLayoutController(page);
+    expectPairedFrames(glassFrame(search), glassFrame(music), 20, 300);
     fixtureMainCapsule = originalCapsule;
     fixtureRoot.frame = CGRectOffset(fixtureRoot.frame, -440, 0);
     DKRelatedBarLayoutController(page);
-    expectPairedFrames(glassFrame(search), glassFrame(music), 21, 345);
+    expectPairedFrames(glassFrame(search), glassFrame(music), 20, 300);
     fixtureRoot.frame = CGRectOffset(fixtureRoot.frame, 440, 0);
     DKRelatedBarLayoutController(page);
     for (int i = 0; i < 50; i++) {
@@ -633,28 +638,32 @@ static void runTests(UIViewController *host) {
     DKProgressOffsetLayoutContainer(progress);
     expect(near(DKProgressOffsetAutomaticLift(progress), automatic), @"manual reset restores automatic dock spacing");
 
-    search.tag = 302;
-    musicOn = NO;
     fixtureRestingDock = fixtureMainCapsule;
-    DKRelatedBarLayoutController(page);
-    CGRect hotspot = glassFrame(search);
-    expect(near(CGRectGetMinX(hotspot), 20) && near(CGRectGetWidth(hotspot), 280),
-           @"Hotspot starts at the left margin in feed-follow modes");
-    fixtureMainCapsule = CGRectMake(151, 906, 138, 28);
-    DKRelatedBarLayoutController(page);
-    expect(CGRectEqualToRect(glassFrame(search), hotspot), @"Hotspot stays anchored during a live Dock shrink");
-    hasBar = NO;
-    slider.alpha = 0;
-    DKRelatedBarLayoutController(page);
-    expect(CGRectEqualToRect(glassFrame(search), hotspot), @"Hotspot keeps its width and vertical clearance when the Dock and line are hidden");
-    expect([fixtureRoot hitTest:CGPointMake(CGRectGetMidX(hotspot), CGRectGetMidY(hotspot)) withEvent:nil] == searchContent,
-           @"left-anchored Hotspot keeps its native touch target");
-    slider.alpha = 1;
-    hasBar = YES;
-    fixtureMainCapsule = fixtureRestingDock;
+    for (NSInteger tag = 300; tag <= 302; tag += 2) {
+        search.tag = tag;
+        musicOn = NO;
+        DKRelatedBarLayoutController(page);
+        CGRect anchored = glassFrame(search);
+        expect(near(CGRectGetMinX(anchored), 20) && near(CGRectGetWidth(anchored), 280),
+               @"search and ranking start at the left margin in feed-follow modes");
+        fixtureMainCapsule = CGRectMake(151, 906, 138, 28);
+        DKRelatedBarLayoutController(page);
+        expect(CGRectEqualToRect(glassFrame(search), anchored), @"search and ranking stay anchored during a live Dock shrink");
+        hasBar = NO;
+        slider.alpha = 0;
+        DKRelatedBarLayoutController(page);
+        expect(CGRectEqualToRect(glassFrame(search), anchored), @"search and ranking keep their width and vertical clearance when the Dock and line are hidden");
+        expect([fixtureRoot hitTest:CGPointMake(CGRectGetMidX(anchored), CGRectGetMidY(anchored)) withEvent:nil] == searchContent,
+               @"left-anchored entries keep their native touch targets");
+        musicOn = YES;
+        DKRelatedBarLayoutController(page);
+        expectPairedFrames(glassFrame(search), glassFrame(music), 20, 300);
+        slider.alpha = 1;
+        hasBar = YES;
+        fixtureMainCapsule = fixtureRestingDock;
+    }
     fixtureRestingDock = CGRectZero;
     search.tag = 300;
-    musicOn = YES;
     DKRelatedBarLayoutController(page);
 
     CGRect restingPage = fixtureRoot.frame;

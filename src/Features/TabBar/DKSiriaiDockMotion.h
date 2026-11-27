@@ -24,9 +24,20 @@ static inline double DKSiriaiSettleFraction(double time, double slope) {
     return u * (s + u * (3.0 - 2.0 * s + u * (s - 2.0)));
 }
 
-// 白色随展开行程退去。手指反向时继续退白，避免缩回途中重新变亮。
+// 小尺寸附近降低每一段手指位移对尺寸的影响。两端分别以较低斜率和原斜率接入。
+static inline double DKSiriaiGeometryProgress(double progress) {
+    double p = fmax(0.0, fmin(1.0, progress));
+    const double easeRange = 0.16;
+    double opening = 1.0 - p;
+    if (opening >= easeRange) return p;
+    double remaining = 1.0 - opening / easeRange;
+    return 1.0 - opening * (1.0 - 0.78 * remaining * remaining);
+}
+
+// 白色随实际的尺寸变化退去。反向拖动继续退白，松手收到底后再变白。
 static inline double DKSiriaiMaterialAfterTravel(double material, double from, double to) {
-    return fmax(1.0, material - 4.0 * fabs(to - from));
+    double travel = fabs(DKSiriaiGeometryProgress(to) - DKSiriaiGeometryProgress(from));
+    return fmax(1.0, material - 4.0 * travel);
 }
 
 static inline void DKSiriaiSetDockMaterial(DKSiriaiDockGeometry *shape, double progress) {
@@ -37,7 +48,7 @@ static inline void DKSiriaiSetDockMaterial(DKSiriaiDockGeometry *shape, double p
 // 局部原点在展开时玻璃组的左上角，长条和整个 Dock 共用水平中线。
 static inline DKSiriaiDockGeometry DKSiriaiDockShape(double capsuleWidth, double capsuleHeight, double camera,
                                                     double gap, double bottomLimit, double progress) {
-    double p = fmax(0.0, fmin(1.0, progress));
+    double p = DKSiriaiGeometryProgress(progress);
     double q = p * (1.20 - 0.20 * p);
     double width = capsuleWidth + gap + camera;
     double height = fmax(capsuleHeight, camera);
