@@ -24,13 +24,14 @@ static inline double DKSiriaiSettleFraction(double time, double slope) {
     return u * (s + u * (3.0 - 2.0 * s + u * (s - 2.0)));
 }
 
-// 从短条开始展开时，用一小段手指行程把材质退回玻璃，再改变尺寸。
-static inline double DKSiriaiGestureProgress(double progress) {
-    return progress > 1.0 ? 1.0 + (progress - 1.0) * 0.25 : progress;
+// 白色随展开行程退去。手指反向时继续退白，避免缩回途中重新变亮。
+static inline double DKSiriaiMaterialAfterTravel(double material, double from, double to) {
+    return fmax(1.0, material - 4.0 * fabs(to - from));
 }
 
-static inline double DKSiriaiRenderProgress(double progress) {
-    return progress > 1.0 ? 1.0 + (progress - 1.0) * 4.0 : progress;
+static inline void DKSiriaiSetDockMaterial(DKSiriaiDockGeometry *shape, double progress) {
+    shape->whiteAmount = DKSiriaiSmoothstep(1.0, DKSiriaiWhiteProgress, progress);
+    shape->surfaceAlpha = 1.0 - DKSiriaiSmoothstep(DKSiriaiWhiteProgress, DKSiriaiHiddenProgress, progress);
 }
 
 // 局部原点在展开时玻璃组的左上角，长条和整个 Dock 共用水平中线。
@@ -53,8 +54,7 @@ static inline DKSiriaiDockGeometry DKSiriaiDockShape(double capsuleWidth, double
     shape.cameraX = shape.centerX + shape.width * 0.5 + (gap + camera * 0.5) * shape.cameraScale;
     shape.cameraY = bottom - camera * shape.cameraScale * 0.5;
     shape.contentAlpha = 1.0 - DKSiriaiSmoothstep(0.48, 0.93, p);
-    shape.whiteAmount = DKSiriaiSmoothstep(1.0, DKSiriaiWhiteProgress, progress);
-    shape.surfaceAlpha = 1.0 - DKSiriaiSmoothstep(DKSiriaiWhiteProgress, DKSiriaiHiddenProgress, progress);
+    DKSiriaiSetDockMaterial(&shape, progress);
     return shape;
 }
 

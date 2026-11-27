@@ -38,14 +38,32 @@ static void check_centered_dock(double screen, double capsule, double capsuleHei
     assert(line.centerX == tint.centerX && line.centerY == tint.centerY && line.width == tint.width && line.height == tint.height);
     assert(line.centerX == hidden.centerX && line.centerY == hidden.centerY && line.width == hidden.width);
 
-    // Picking up a partly whitened short bar never jumps to a different color or size.
-    double touch = DKSiriaiGestureProgress(1.08);
-    assert(fabs(DKSiriaiRenderProgress(touch) - 1.08) < 1e-9);
-    DKSiriaiDockGeometry reopening = DKSiriaiDockShape(capsule, capsuleHeight, camera, gap, bottomLimit,
-        DKSiriaiRenderProgress(touch - 0.01));
-    assert(reopening.whiteAmount > 0.0 && reopening.whiteAmount < tint.whiteAmount && reopening.width == line.width);
-    reopening = DKSiriaiDockShape(capsule, capsuleHeight, camera, gap, bottomLimit, DKSiriaiRenderProgress(touch - 0.03));
-    assert(reopening.whiteAmount == 0.0 && reopening.width > line.width);
+    // Pick up a full or partial tint without changing the first frame. The first
+    // downward sample must grow the capsule while the carried tint retreats.
+    for (int i = 0; i < 3; i++) {
+        const double start = (double[]){1.08, DKSiriaiWhiteProgress, DKSiriaiHiddenProgress}[i];
+        DKSiriaiDockGeometry initial = DKSiriaiDockShape(capsule, capsuleHeight, camera, gap, bottomLimit, start);
+        double material = DKSiriaiMaterialAfterTravel(start, 1.0, 1.0);
+        DKSiriaiDockGeometry pickedUp = line;
+        DKSiriaiSetDockMaterial(&pickedUp, material);
+        assert(pickedUp.width == initial.width && pickedUp.whiteAmount == initial.whiteAmount);
+        assert(pickedUp.surfaceAlpha == initial.surfaceAlpha);
+
+        material = DKSiriaiMaterialAfterTravel(material, 1.0, 0.99);
+        DKSiriaiDockGeometry reopening = DKSiriaiDockShape(capsule, capsuleHeight, camera, gap, bottomLimit, 0.99);
+        DKSiriaiSetDockMaterial(&reopening, material);
+        assert(reopening.width > line.width);
+        if (start <= DKSiriaiWhiteProgress) {
+            assert(reopening.whiteAmount > 0.0 && reopening.whiteAmount < initial.whiteAmount);
+        } else {
+            assert(reopening.surfaceAlpha > 0.0);
+        }
+
+        // Reversing before the blend completes cannot add more white material.
+        double reversing = DKSiriaiMaterialAfterTravel(material, 0.99, 1.0);
+        assert(reversing <= material);
+        assert(DKSiriaiMaterialAfterTravel(reversing, 1.0, 0.91) == 1.0);
+    }
 }
 
 int main(void) {
@@ -61,6 +79,6 @@ int main(void) {
         }
         assert(last == 1.0);
     }
-    puts("PASS: centered capsule, whitening after geometry, reversible opening and idle fade");
+    puts("PASS: opening grows while tint fades, whitening waits for minimum geometry");
     return 0;
 }

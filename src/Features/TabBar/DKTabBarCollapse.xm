@@ -150,9 +150,7 @@ static CGFloat DKFeedMotionTravel(CGFloat height, BOOL siriai) {
     if (!ended) {
         CGFloat delta = y - _feedLastY;
         _feedLastY = y;
-        // 允许退回尚在显示的白色，拖动本身最多收至最小的玻璃胶囊。
-        CGFloat limit = MAX(1.0, _feedProgress);
-        CGFloat progress = MIN(limit, MAX(0.0, _feedProgress - delta / _feedMotionTravel));
+        CGFloat progress = MIN(1.0, MAX(0.0, _feedProgress - delta / _feedMotionTravel));
         if (progress != _feedProgress) {
             _feedProgress = progress;
             DKGlassTabBarSetFeedProgress(progress);
