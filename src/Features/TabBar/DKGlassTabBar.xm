@@ -109,6 +109,8 @@ static NSUInteger gSiriaiFadeGeneration = 0;
 static CALayer *gSiriaiMinimumFill = nil;
 static CGFloat gSiriaiOpeningMaterial = 1.0;
 static CGFloat gFeedDragTarget = 0.0;
+static BOOL gFeedDirectTracking = NO;
+static CGFloat gFeedPickupProgress = 0.0;
 static CFTimeInterval gFeedLastFrame = 0.0;
 static CGFloat gFeedDragVelocity = 0.0;
 static CGFloat gFeedOvertravel = 0.0;
@@ -1786,7 +1788,7 @@ BOOL DKGlassTabBarFeedCompact(void) {
     return gFeedCompact;
 }
 
-CGFloat DKGlassTabBarFeedProgress(void) {
+static CGFloat DKGlassTabBarFeedProgress(void) {
     return MIN(1.0, MAX(0.0, gFeedProgress)) + gFeedOvertravel;
 }
 
@@ -1847,20 +1849,26 @@ static void DKGlassFinishFeedMotion(void) {
             if (elapsed >= DKFeedLandingDuration) {
                 gFeedLandingBegan = 0.0;
                 gFeedDragVelocity = 0.0;
+                gFeedDirectTracking = gFeedFollowing;
             }
+        } else if (gFeedFollowing && gFeedDirectTracking && dt > 0.0 && fabs(goal - shown) <= 6.0 * dt) {
+            // 接手后的小幅位移在下一帧原量显示。保留显示速度，以便松手时衔接收尾。
+            gFeedDragVelocity = (goal - shown) / dt;
+            shown = goal;
         } else {
+            if (dt > 0.0) gFeedDirectTracking = NO;
             shown = DKFeedFollowStep(shown, goal, &gFeedDragVelocity, dt);
         }
         // 越过端点的量只用于视图几何；Siriai 的 1 以上进度单独留给材质。
         double geometry = MIN(1.0, MAX(0.0, shown));
         gFeedOvertravel = shown - geometry;
+        if (gFeedFollowing && gFeedOvertravel == 0.0) gFeedPickupProgress = geometry;
         DKGlassApplyFeedMotion(geometry);
         if (gFeedLandingBegan > 0.0 || shown != goal) return;
     }
 
     if (gFeedFollowing) {
         link.paused = YES;
-        gFeedLastFrame = 0.0;
         return;
     }
     CGFloat materialTarget = DKGlassFeedRestTarget(gFeedCompact);
@@ -1893,26 +1901,47 @@ static void DKGlassStartFeedDisplayLink(void) {
     [gFeedDisplayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
 
-void DKGlassTabBarSetFeedProgress(CGFloat progress) {
-    if (!DKTabBarCollapseUsesFeedMotion(gHostSide) || !gBar.window || gNativeCoverActive) return;
-    BOOL pickup = !gFeedFollowing;
-    if (pickup) {
-        DKGlassPickUpSiriaiMaterial();
-        gFeedDisplayLink.paused = YES;
-        gFeedLastFrame = 0.0;
-        gFeedDragVelocity = 0.0;
-        gFeedLandingBegan = 0.0;
-        gSiriaiMaterialBegan = 0.0;
-        gSiriaiFadingLine = NO;
-        gSiriaiFadeGeneration++;
-    } else if (gFeedLandingBegan > 0.0 && progress != gFeedLastEndpoint) {
-        // 不清除已经显示的越位量，下一刷新从手指接过的实际宽度反向。
-        gFeedLandingBegan = 0.0;
-        gFeedDragVelocity = 0.0;
-    }
+BOOL DKGlassTabBarBeginFeedDrag(void) {
+    if (!DKTabBarCollapseUsesFeedMotion(gHostSide) || !gBar.window || gNativeCoverActive) return NO;
+    gFeedDirectTracking = gFeedDisplayLink && !gFeedDisplayLink.paused;
+    DKGlassPickUpSiriaiMaterial();
+    gFeedDisplayLink.paused = YES;
+    gFeedLastFrame = 0.0;
+    gFeedDragVelocity = 0.0;
+    gFeedLandingBegan = 0.0;
+    gSiriaiMaterialBegan = 0.0;
+    gSiriaiFadingLine = NO;
+    gSiriaiFadeGeneration++;
     gFeedFollowing = YES;
-    gFeedDragTarget = pickup ? progress : MIN(1.0, MAX(0.0, progress));
-    if (gFeedDragTarget != DKGlassTabBarFeedProgress()) DKGlassStartFeedDisplayLink();
+    gFeedPickupProgress = DKGlassTabBarFeedProgress();
+    gFeedDragTarget = gFeedPickupProgress;
+    return gFeedDirectTracking;
+}
+
+void DKGlassTabBarMoveFeedDrag(CGFloat delta) {
+    if (!gFeedFollowing || delta == 0.0) return;
+    CGFloat shown = DKGlassTabBarFeedProgress();
+    if (gFeedLandingBegan > 0.0) {
+        // 手指继续向端点推时保留回弹；第一笔反向位移直接以当前轮廓为原点。
+        if ((gFeedLastEndpoint == 1 ? delta : -delta) > 0.0) return;
+        gFeedLandingBegan = 0.0;
+        gFeedDragVelocity = 0.0;
+        gFeedDirectTracking = YES;
+        gFeedPickupProgress = shown;
+        gFeedDragTarget = shown;
+    } else if (!gFeedDirectTracking && (gFeedDragTarget - shown) * delta < 0.0) {
+        gFeedDragTarget = shown;
+    }
+    // 越位只能来自已经画出的回弹。回拉时逐点消耗它，保留两次刷新间的全部手指位移。
+    CGFloat lower = MIN(0.0, gFeedPickupProgress), upper = MAX(1.0, gFeedPickupProgress);
+    gFeedDragTarget = MIN(upper, MAX(lower, gFeedDragTarget + delta));
+    if (gFeedDragTarget != shown) {
+        if (gFeedDisplayLink.paused && CACurrentMediaTime() - gFeedLastFrame >= 0.08) {
+            gFeedLastFrame = 0.0;
+            gFeedDragVelocity = 0.0;
+        }
+        DKGlassStartFeedDisplayLink();
+    }
 }
 
 void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated) {

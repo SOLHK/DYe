@@ -5,6 +5,9 @@
 // 先完成胶囊几何，再过渡到白色，最后才按设置淡出。
 static const double DKSiriaiWhiteProgress = 1.16;
 static const double DKSiriaiHiddenProgress = 1.34;
+static const double DKSiriaiLineWidthRatio = 0.141;
+static const double DKSiriaiOpenElasticScale = 0.19;
+static const double DKSiriaiCompactElasticScale = 0.30;
 
 typedef struct {
     double width, height, centerX, centerY;
@@ -17,43 +20,52 @@ static inline double DKSiriaiSmoothstep(double from, double to, double value) {
     return t * t * (3.0 - 2.0 * t);
 }
 
-// 单调三次曲线：承接松手时沿目标方向的速度，抵达端点时速度为零。
-static inline double DKSiriaiSettleFraction(double time, double slope) {
-    double u = fmax(0.0, fmin(1.0, time));
-    double s = fmax(0.0, fmin(3.0, slope));
-    return u * (s + u * (3.0 - 2.0 * s + u * (s - 2.0)));
-}
-
-static const double DKFeedLandingDuration = 1.0 / 12.0 + 0.18;
+static const double DKFeedLandingDuration = 1.0 / 12.0 + 0.20;
 
 // 端点前接住当前速度，只越过一次。到顶与落稳时速度都为零。
 static inline double DKFeedLandingSample(double from, double end, double velocity, double elapsed) {
     if (elapsed <= 0.0) return from;
     if (elapsed >= DKFeedLandingDuration) return end;
     const double peakTime = 1.0 / 12.0;
-    double peak = end + (end == 1.0 ? 0.04 : -0.04);
+    const double returnTime = DKFeedLandingDuration - peakTime;
+    double amplitude = end == 1.0 ? 0.04 : -0.04;
+    double peak = end + amplitude;
     if (elapsed < peakTime) {
-        double distance = peak - from;
-        if (distance == 0.0) return peak;
-        double slope = velocity * peakTime / distance;
-        return from + distance * DKSiriaiSettleFraction(elapsed / peakTime, slope);
+        // 四次 Bézier 的末两个控制点都在峰值。倒数第三点匹配回程的起始加速度。
+        double ratio = peakTime / returnTime;
+        double p2 = peak - amplitude * ratio * ratio;
+        double p1 = from + velocity * peakTime / 4.0;
+        p1 = end == 1.0 ? fmax(from, fmin(p1, p2)) : fmin(from, fmax(p1, p2));
+        double u = elapsed / peakTime;
+        double r = 1.0 - u;
+        return peak + r * r * (r * r * (from - peak) + 4.0 * r * u * (p1 - peak)
+                               + 6.0 * u * u * (p2 - peak));
     }
-    double u = (elapsed - peakTime) / (DKFeedLandingDuration - peakTime);
+    double u = (elapsed - peakTime) / returnTime;
     double remaining = 1.0 - u;
-    double squared = remaining * remaining;
-    return end + (peak - end) * squared * squared * (1.0 + 4.0 * u);
+    return end + amplitude * remaining * remaining * remaining * (1.0 + 3.0 * u);
 }
 
 // 浅拖留给胶囊和图标收拢，深拖继续压成白条。两段在接点的位置和斜率相同。
 static inline double DKSiriaiGeometryProgress(double progress) {
     double p = fmax(0.0, fmin(1.0, progress));
     const double knee = 0.46;
-    if (p <= knee) return p * (0.34 + 0.16 * p);
+    // 只在最后 4% 的行程匹配整组宽度两侧的斜率。远离端点时修正量及其前两阶导数均为零。
+    double edge = fmin(p, 1.0 - p);
+    double weight = fmax(0.0, 1.0 - edge / 0.04);
+    double correction = edge * weight * weight * weight;
+    if (p <= knee) {
+        double openSlope = DKSiriaiOpenElasticScale / ((1.0 - DKSiriaiLineWidthRatio) * 1.20);
+        return p * (0.34 + 0.16 * p) + (openSlope - 0.34) * correction;
+    }
     double atKnee = knee * (0.34 + 0.16 * knee);
     double slope = 0.34 + 0.32 * knee;
     double u = (p - knee) / (1.0 - knee);
+    double compactSlope = DKSiriaiLineWidthRatio * DKSiriaiCompactElasticScale
+        / ((1.0 - DKSiriaiLineWidthRatio) * 0.80);
     return atKnee + (1.0 - atKnee) * u * u * (3.0 - 2.0 * u)
-        + (1.0 - knee) * u * (1.0 - u) * ((1.0 - u) * slope - u * 0.25);
+        + (1.0 - knee) * u * (1.0 - u) * ((1.0 - u) * slope - u * 0.25)
+        + (0.25 - compactSlope) * correction;
 }
 
 // 每次刷新只提交一次几何。小位移使用临界阻尼，大步输入限制速度；反向从当前显示位置起步。
@@ -100,7 +112,7 @@ static inline DKSiriaiDockGeometry DKSiriaiDockShape(double capsuleWidth, double
     double center = height * 0.5 + (endBottom - thin * 0.5 - height * 0.5) * heightTravel * q;
     double bottom = center + groupHeight * 0.5;
     DKSiriaiDockGeometry shape;
-    shape.width = capsuleWidth + (width * 0.141 - capsuleWidth) * q;
+    shape.width = capsuleWidth + (width * DKSiriaiLineWidthRatio - capsuleWidth) * q;
     shape.height = capsuleHeight + (thin - capsuleHeight) * heightTravel;
     shape.cameraScale = 1.0 - q;
     shape.centerX = (width - (camera + gap) * shape.cameraScale) * 0.5;
@@ -119,7 +131,7 @@ static inline DKSiriaiDockGeometry DKSiriaiDockShape(double capsuleWidth, double
 static inline void DKSiriaiApplyRebound(DKSiriaiDockGeometry *shape, double overtravel, double groupWidth,
                                         double camera, double bottomLimit) {
     if (overtravel == 0.0) return;
-    double sx = 1.0 - (overtravel < 0.0 ? 0.19 : 0.30) * overtravel;
+    double sx = 1.0 - (overtravel < 0.0 ? DKSiriaiOpenElasticScale : DKSiriaiCompactElasticScale) * overtravel;
     double cameraRadius = camera * shape->cameraScale * 0.5;
     double top = shape->centerY - shape->height * 0.5;
     double bottom = shape->centerY + shape->height * 0.5;

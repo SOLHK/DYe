@@ -122,6 +122,21 @@ static void check_landing(double end, double hz) {
             assert(DKFeedLandingSample(from, end, velocity, 0.0) == from);
             assert(DKFeedLandingSample(from, end, velocity, peakTime) == peak);
             assert(DKFeedLandingSample(from, end, velocity, DKFeedLandingDuration) == end);
+            // Both sides of the turning point must share a zero slope and the same curvature.
+            const double h = 1e-5;
+            double before = DKFeedLandingSample(from, end, velocity, peakTime - h);
+            double after = DKFeedLandingSample(from, end, velocity, peakTime + h);
+            double curvatureBefore = (peak - 2.0 * before
+                + DKFeedLandingSample(from, end, velocity, peakTime - 2.0 * h)) / (h * h);
+            double curvatureAfter = (peak - 2.0 * after
+                + DKFeedLandingSample(from, end, velocity, peakTime + 2.0 * h)) / (h * h);
+            assert(fabs(before - peak) / h < 0.0002 && fabs(after - peak) / h < 0.0002);
+            assert(fabs(curvatureBefore + direction * 12.0) < 0.1);
+            assert(fabs(curvatureAfter - curvatureBefore) < 0.1);
+            if (direction * velocity < 1.0) {
+                double entrySpeed = (DKFeedLandingSample(from, end, velocity, h) - from) / h;
+                assert(fabs(entrySpeed - direction * fmax(0.0, direction * velocity)) < 0.002);
+            }
             // Before / after the single peak, including asymmetric 30 Hz sampling.
             double last = from, sampledPeak = 0.0;
             int returning = 0;
@@ -135,7 +150,11 @@ static void check_landing(double end, double hz) {
                 last = sample;
             }
             assert(returning && sampledPeak > 0.035 && last == end);
-            assert(fabs(DKFeedLandingSample(from, end, velocity, peakTime + 0.13) - end) < 0.002);
+            // 19.mp4 at +4 / +6 frames from the apex, allowing for subpixel sampling.
+            double backAt4 = (peak - DKFeedLandingSample(from, end, velocity, peakTime + 4.0 / 60.0)) / (peak - end);
+            double backAt6 = (peak - DKFeedLandingSample(from, end, velocity, peakTime + 6.0 / 60.0)) / (peak - end);
+            assert(backAt4 >= 0.39 && backAt4 <= 0.50);
+            assert(backAt6 >= 0.63 && backAt6 <= 0.75);
             // Interrupt at the actual displayed apex, then pull into the interval.
             double nextVelocity = 0.0;
             double next = DKFeedFollowStep(peak, end - direction * 0.01, &nextVelocity, dt);
@@ -155,6 +174,20 @@ static void check_rebound_shape(double capsule, double camera, double bottomLimi
         double left = shape.centerX - shape.width * 0.5;
         double right = camera > 0.0 ? shape.cameraX + camera * shape.cameraScale * 0.5 : left + shape.width;
         double restGroup = rest.width + (camera + gap) * rest.cameraScale;
+        // The rendered span must cross the rest width at the same speed on either side.
+        double outward = end == 1 ? 1e-6 : -1e-6;
+        DKSiriaiDockGeometry inside = DKSiriaiDockShape(capsule, 62.0, camera, gap, bottomLimit, end - outward);
+        DKSiriaiDockGeometry outside = rest;
+        DKSiriaiApplyRebound(&outside, outward, width, camera, bottomLimit);
+        double insideSpan = inside.width;
+        double outsideSpan = outside.width;
+        if (camera > 0.0) {
+            insideSpan = inside.cameraX + camera * inside.cameraScale * 0.5 - (inside.centerX - inside.width * 0.5);
+            outsideSpan = outside.cameraX + camera * outside.cameraScale * 0.5 - (outside.centerX - outside.width * 0.5);
+        }
+        double approachSlope = (restGroup - insideSpan) / outward;
+        double reboundSlope = (outsideSpan - restGroup) / outward;
+        assert(approachSlope < 0.0 && fabs(approachSlope - reboundSlope) < 0.01);
         assert(fabs((left + right) * 0.5 - width * 0.5) < 1e-9);
         assert(fabs((right - left) / restGroup - (end == 1 ? 0.988 : 1.0076)) < 1e-9);
         assert(shape.glyphScale == rest.glyphScale && shape.captionAmount == rest.captionAmount);
@@ -184,15 +217,6 @@ int main(void) {
     check_rebound_shape(324.0, 0.0, 83.0);
     check_rebound_shape(254.0, 52.0, 80.0);
     check_rebound_shape(300.0, 76.0, 76.0);
-    for (int slope = -3; slope <= 6; slope++) {
-        double last = 0.0;
-        for (int i = 0; i <= 120; i++) {
-            double f = DKSiriaiSettleFraction(i / 120.0, slope);
-            assert(f >= last - 1e-12 && f <= 1.0 + 1e-12);
-            last = f;
-        }
-        assert(last == 1.0);
-    }
     puts("PASS: 30/60/120 Hz following, one reversible rebound at both ends, centered glass and minimum-only whitening");
     return 0;
 }

@@ -81,7 +81,8 @@ static CGFloat DKFeedMotionTravel(CGFloat height, BOOL siriai) {
     CGFloat _feedExtremeY;
     CGFloat _feedTravel;
     CGFloat _feedMotionTravel;
-    CGFloat _feedProgress;
+    BOOL _feedCaughtMotion;
+    CGPoint _feedPanOrigin;
     BOOL _feedStartedCompact;
     BOOL _feedTargetCompact;
     BOOL _feedRevealed;
@@ -119,8 +120,8 @@ static CGFloat DKFeedMotionTravel(CGFloat height, BOOL siriai) {
         _feedTargetCompact = _feedStartedCompact;
         _feedRevealed = NO;
         // 新拖动从屏幕上正在显示的宽度起步，停下上一段收尾弹簧。
-        _feedProgress = DKGlassTabBarFeedProgress();
-        DKGlassTabBarSetFeedProgress(_feedProgress);
+        _feedCaughtMotion = DKGlassTabBarBeginFeedDrag();
+        _feedPanOrigin = _feedCaughtMotion ? [pan translationInView:table.window] : CGPointZero;
     }
 
     if (_feedPan != pan) return;
@@ -134,30 +135,29 @@ static CGFloat DKFeedMotionTravel(CGFloat height, BOOL siriai) {
 
     BOOL ended = state == UIGestureRecognizerStateEnded;
     // 松手时保持最后一次屏幕位置。末帧的速度只决定收尾目标，不另写一个跟手帧。
-    CGPoint translation = ended && _feedDirection ? CGPointMake(0.0, _feedLastY) : [pan translationInView:window];
+    CGPoint translation = CGPointMake(0.0, _feedLastY);
+    if (!ended || !_feedDirection) {
+        translation = [pan translationInView:window];
+        translation.x -= _feedPanOrigin.x;
+        translation.y -= _feedPanOrigin.y;
+    }
     CGFloat y = translation.y;
     if (_feedDirection == 0) {
-        if (fabs(y) < kDKFeedJitter || fabs(y) <= kDKFeedVerticalRatio * fabs(translation.x)) {
+        CGFloat deadZone = _feedCaughtMotion ? 0.0 : kDKFeedJitter;
+        if (fabs(y) < deadZone || fabs(y) <= kDKFeedVerticalRatio * fabs(translation.x)) {
             if (ended) [self finishFeedPanCompact:_feedStartedCompact];
             return;
         }
         _feedDirection = y < 0.0 ? -1 : 1;
-        _feedLastY = _feedExtremeY = _feedDirection * kDKFeedJitter;
-        _feedTravel = kDKFeedJitter;
+        _feedLastY = _feedExtremeY = _feedDirection * deadZone;
+        _feedTravel = deadZone;
     }
 
     // 用屏幕坐标的有符号增量驱动宽度。锁定纵向后，小幅反向也立即反映在画面上。
     if (!ended) {
         CGFloat delta = y - _feedLastY;
         _feedLastY = y;
-        // 上一次手势目标可能还在屏幕前方。回拉直接从眼前的尺寸反向。
-        CGFloat shown = DKGlassTabBarFeedProgress();
-        if ((_feedProgress - shown) * delta > 0.0) _feedProgress = shown;
-        CGFloat progress = MIN(1.0, MAX(0.0, _feedProgress - delta / _feedMotionTravel));
-        if (progress != _feedProgress) {
-            _feedProgress = progress;
-            DKGlassTabBarSetFeedProgress(progress);
-        }
+        if (delta != 0.0) DKGlassTabBarMoveFeedDrag(-delta / _feedMotionTravel);
     }
 
     // 方向滞后只用于松手端点，避免细小抖动改变收尾；不参与上面的跟手宽度。
