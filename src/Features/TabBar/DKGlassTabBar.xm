@@ -110,11 +110,6 @@ static NSUInteger gSiriaiFadeGeneration = 0;
 static CGFloat gSiriaiPickupTail = 0.0;
 static CFTimeInterval gSiriaiLastSample = 0.0;
 static CGFloat gSiriaiDragVelocity = 0.0;
-static __weak UIView *gSiriaiStyledPlatter = nil;
-static UIColor *gSiriaiOriginalBorder = nil;
-static UIColor *gSiriaiInk = nil;
-static CGFloat gSiriaiOriginalRadius = 0.0;
-static CGFloat gSiriaiOriginalBorderWidth = 0.0;
 static CGFloat gFeedSpringStart = 0.0;
 static CFTimeInterval gFeedSpringBegan = 0.0;
 static CADisplayLink *gFeedDisplayLink = nil;
@@ -1346,20 +1341,6 @@ static void DKGlassApplySiriaiMotion(CGFloat progress) {
         if (gPlusKey.alpha != shape.contentAlpha) gPlusKey.alpha = shape.contentAlpha;
         if (gPlusKey.accessibilityElementsHidden != controlsHidden) gPlusKey.accessibilityElementsHidden = controlsHidden;
     }
-    // 只给原胶囊本身的边缘加深，细条与展开的玻璃共用一个外轮廓。
-    CALayer *surface = gPlatter.layer;
-    CGFloat halfHeight = CGRectGetHeight(gPlatter.bounds) * 0.5;
-    CGFloat border = gSiriaiOriginalBorderWidth + (halfHeight - gSiriaiOriginalBorderWidth) * shape.fill;
-    CGFloat radius = shape.fill > 0.0 ? halfHeight : gSiriaiOriginalRadius;
-    CGColorRef color = (shape.fill > 0.0 ? gSiriaiInk : gSiriaiOriginalBorder).CGColor;
-    if (surface && (surface.borderWidth != border || surface.cornerRadius != radius || surface.borderColor != color)) {
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        surface.borderWidth = border;
-        surface.cornerRadius = radius;
-        surface.borderColor = color;
-        [CATransaction commit];
-    }
 }
 
 // 拖动和回弹只更新现有视图的变换与透明度。UITabBar 的布局、图标和选中透镜都留在稳定的坐标系里。
@@ -1494,14 +1475,6 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
         CGFloat accessory = available ? kDKPlusKeyGap + diameter * kDKFeedCompactHeight : 0.0;
         gFeedCompactCapsuleWidth = MAX(MIN(capsuleWidth, count * 44.0), group * kDKFeedCompactWidth - accessory);
         if (gHostSide == DKTabBarCollapseSideSiriai) {
-            if (gSiriaiStyledPlatter != platterView) {
-                gSiriaiStyledPlatter = platterView;
-                CGColorRef original = platterView.layer.borderColor;
-                gSiriaiOriginalBorder = original ? [UIColor colorWithCGColor:original] : nil;
-                gSiriaiOriginalBorderWidth = platterView.layer.borderWidth;
-                gSiriaiOriginalRadius = platterView.layer.cornerRadius;
-            }
-            gSiriaiInk = DKGlassInkColor(YES);
             BOOL hideLine = DKPrefBool(DKKeySiriaiHideLine);
             if (hideLine != gSiriaiHidesLine) {
                 gSiriaiHidesLine = hideLine;
@@ -1597,9 +1570,6 @@ static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, NSArray *buttons) {
     gFeedDisplayLink = nil;
     gFeedProgress = 0.0;
     gFeedFollowing = NO;
-    gSiriaiStyledPlatter = nil;
-    gSiriaiInk = nil;
-    gSiriaiOriginalBorder = nil;
     gSiriaiPickupTail = 0.0;
     gSiriaiHidesLine = NO;
     gSiriaiFadingLine = NO;

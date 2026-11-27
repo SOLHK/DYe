@@ -24,7 +24,7 @@ static void check_centered_dock(double screen, double capsule, double capsuleHei
     DKSiriaiDockGeometry line = DKSiriaiDockShape(capsule, capsuleHeight, camera, gap, bottomLimit, 1.0);
     DKSiriaiDockGeometry fade = DKSiriaiDockShape(capsule, capsuleHeight, camera, gap, bottomLimit, 1.09);
     DKSiriaiDockGeometry hidden = DKSiriaiDockShape(capsule, capsuleHeight, camera, gap, bottomLimit, DKSiriaiHiddenProgress);
-    assert(line.contentAlpha == 0.0 && line.fill == 1.0 && line.surfaceAlpha == 1.0);
+    assert(line.contentAlpha == 0.0 && line.surfaceAlpha == 1.0);
     assert(fabs(left + line.centerX - screen / 2.0) < 1e-9 && fabs(line.width - width * 0.141) < 1e-9);
     assert(fade.surfaceAlpha > 0.0 && fade.surfaceAlpha < 1.0 && hidden.surfaceAlpha == 0.0);
     assert(line.centerX == hidden.centerX && line.centerY == hidden.centerY && line.width == hidden.width);

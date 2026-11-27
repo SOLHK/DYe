@@ -9,7 +9,7 @@ static const double DKSiriaiHiddenProgress = 1.18;
 typedef struct {
     double width, height, centerX, centerY;
     double cameraScale, cameraX, cameraY;
-    double contentAlpha, surfaceAlpha, fill;
+    double contentAlpha, surfaceAlpha;
 } DKSiriaiDockGeometry;
 
 static inline double DKSiriaiSmoothstep(double from, double to, double value) {
@@ -44,7 +44,6 @@ static inline DKSiriaiDockGeometry DKSiriaiDockShape(double capsuleWidth, double
     shape.cameraX = shape.centerX + shape.width * 0.5 + (gap + camera * 0.5) * shape.cameraScale;
     shape.cameraY = bottom - camera * shape.cameraScale * 0.5;
     shape.contentAlpha = 1.0 - DKSiriaiSmoothstep(0.48, 0.93, p);
-    shape.fill = DKSiriaiSmoothstep(0.80, 1.0, p);
     shape.surfaceAlpha = 1.0 - DKSiriaiSmoothstep(1.0, DKSiriaiHiddenProgress, progress);
     return shape;
 }
