@@ -87,9 +87,9 @@ static const CGFloat kDKPlatterFallbackInset = 21.0;
 // 胶囊里每颗 _UITabButton 的宽与首颗距胶囊左缘的距离（0.6.1-beta1 实测值），用法同上。
 static const CGFloat kDKTabButtonFallbackWidth = 94.0;
 static const CGFloat kDKTabButtonFallbackPad = 4.0;
-static const CGFloat kDKFeedCompactWidth = 0.80;
-static const CGFloat kDKFeedCompactHeight = 0.85;
-static const NSTimeInterval kDKFeedDockDuration = 0.28;
+static const CGFloat kDKFeedCompactWidth = 0.81;
+static const CGFloat kDKFeedCompactHeight = 0.80;
+static const NSTimeInterval kDKFeedDockDuration = 0.24;
 
 #pragma mark - 状态
 
@@ -109,8 +109,8 @@ static BOOL gSiriaiFadingLine = NO;
 static NSUInteger gSiriaiFadeGeneration = 0;
 static CALayer *gSiriaiMinimumFill = nil;
 static CGFloat gSiriaiOpeningMaterial = 1.0;
-static CFTimeInterval gSiriaiLastSample = 0.0;
-static CGFloat gSiriaiDragVelocity = 0.0;
+static CFTimeInterval gFeedLastSample = 0.0;
+static CGFloat gFeedDragVelocity = 0.0;
 static CGFloat gFeedSpringStart = 0.0;
 static CFTimeInterval gFeedSpringBegan = 0.0;
 static CADisplayLink *gFeedDisplayLink = nil;
@@ -1368,18 +1368,28 @@ static void DKGlassApplySiriaiMotion(CGFloat progress) {
     DKGlassApplySiriaiSurface(shape);
     BOOL controlsHidden = shape.contentAlpha < 0.10;
     if (gBar.accessibilityElementsHidden != controlsHidden) gBar.accessibilityElementsHidden = controlsHidden;
+    CGFloat glyphScale = MAX(0.001, shape.glyphScale);
     for (DKFeedDockItemView *part in gFeedDockItems) {
         if (part.icon.alpha != shape.contentAlpha) part.icon.alpha = shape.contentAlpha;
-        if (part.caption && !part.caption.hidden) {
-            if (part.caption.alpha != shape.contentAlpha) part.caption.alpha = shape.contentAlpha;
-            CGAffineTransform shift = CGAffineTransformMakeTranslation(0.0, -7.0);
-            if (!CGAffineTransformEqualToTransform(part.icon.transform, shift)) part.icon.transform = shift;
+        BOOL hasCaption = part.caption && !part.caption.hidden;
+        CGFloat iconY = hasCaption ? -7.0 * shape.captionAmount / sy : 0.0;
+        CGAffineTransform glyph = CGAffineTransformMake(glyphScale / sx, 0.0, 0.0, glyphScale / sy, 0.0, iconY);
+        if (!CGAffineTransformEqualToTransform(part.icon.transform, glyph)) part.icon.transform = glyph;
+        if (hasCaption) {
+            if (part.caption.alpha != shape.captionAmount) part.caption.alpha = shape.captionAmount;
+            if (shape.captionAmount > 0.0) {
+                CGAffineTransform text = CGAffineTransformMakeScale(1.0 / sx, 1.0 / sy);
+                if (!CGAffineTransformEqualToTransform(part.caption.transform, text)) part.caption.transform = text;
+            }
         }
     }
     if (hasCamera) {
         CGFloat cameraScale = MAX(0.001, shape.cameraScale);
         center = CGPointMake(x + shape.cameraX, y + shape.cameraY);
         DKGlassSetViewGeometry(gPlusKey, CGAffineTransformMakeScale(cameraScale, cameraScale), center);
+        CGAffineTransform cameraGlyph = CGAffineTransformMakeScale(glyphScale / cameraScale, glyphScale / cameraScale);
+        if (!CGAffineTransformEqualToTransform(gPlusIcon.transform, cameraGlyph)) gPlusIcon.transform = cameraGlyph;
+        if (!CGAffineTransformEqualToTransform(gPlusAccent.transform, cameraGlyph)) gPlusAccent.transform = cameraGlyph;
         if (gPlusKey.alpha != shape.contentAlpha) gPlusKey.alpha = shape.contentAlpha;
         if (gPlusKey.accessibilityElementsHidden != controlsHidden) gPlusKey.accessibilityElementsHidden = controlsHidden;
     }
@@ -1406,18 +1416,20 @@ static void DKGlassApplyFeedMotion(CGFloat progress) {
     CGFloat groupCenterX = CGRectGetMinX(gFeedCapsuleAtRest) + (width + gap + camera) / 2.0;
     CGFloat left = groupCenterX - (width * sx + gap + camera * sy) / 2.0;
     CGPoint baseCenter = CGPointMake(CGRectGetMidX(gFeedCapsuleAtRest), CGRectGetMidY(gFeedCapsuleAtRest));
-    CGPoint capsuleCenter = CGPointMake(left + width * sx / 2.0, baseCenter.y + height * (1.0 - sy) * 0.15);
+    CGPoint capsuleCenter = CGPointMake(left + width * sx / 2.0, baseCenter.y);
     CGPoint center = CGPointMake(capsuleCenter.x + (gFeedHostAtRest.x - baseCenter.x) * sx,
                                  capsuleCenter.y + (gFeedHostAtRest.y - baseCenter.y) * sy);
     DKGlassSetViewGeometry(gBar, CGAffineTransformMakeScale(gFeedBaseScale * sx, gFeedBaseScale * sy), center);
     gCapsuleFrame = CGRectMake(left, capsuleCenter.y - height * sy / 2.0, width * sx, height * sy);
 
-    CGFloat open = 1.0 - MIN(1.0, MAX(0.0, progress));
-    CGAffineTransform glyph = CGAffineTransformMake(1.0 / sx, 0, 0, 1.0 / sy, 0, -7.0 * open / sy);
+    CGFloat compact = MIN(1.0, MAX(0.0, progress));
+    CGFloat alpha = 1.0 - DKSiriaiSmoothstep(0.0, 0.80, compact);
+    CGFloat glyphScale = 1.0 - 0.09 * compact;
+    CGAffineTransform glyph = CGAffineTransformMake(glyphScale / sx, 0, 0, glyphScale / sy, 0, -7.0 * alpha / sy);
     CGAffineTransform caption = CGAffineTransformMakeScale(1.0 / sx, 1.0 / sy);
-    CGFloat alpha = open * open;
+    CGAffineTransform iconOnly = CGAffineTransformMakeScale(glyphScale / sx, glyphScale / sy);
     for (DKFeedDockItemView *part in gFeedDockItems) {
-        CGAffineTransform iconTransform = part.caption && !part.caption.hidden ? glyph : caption;
+        CGAffineTransform iconTransform = part.caption && !part.caption.hidden ? glyph : iconOnly;
         if (!CGAffineTransformEqualToTransform(part.icon.transform, iconTransform)) part.icon.transform = iconTransform;
         if (part.caption && !part.caption.hidden) {
             if (!CGAffineTransformEqualToTransform(part.caption.transform, caption)) part.caption.transform = caption;
@@ -1426,9 +1438,9 @@ static void DKGlassApplyFeedMotion(CGFloat progress) {
     }
     if (hasCamera) {
         CGPoint cameraCenter = CGPointMake(left + width * sx + gap + camera * sy / 2.0,
-                                           CGRectGetMidY(gFeedCameraAtRest) + camera * (1.0 - sy) * 0.15);
+                                           CGRectGetMidY(gFeedCameraAtRest));
         DKGlassSetViewGeometry(gPlusKey, CGAffineTransformMakeScale(sy, sy), cameraCenter);
-        CGAffineTransform cameraGlyph = CGAffineTransformMakeScale(1.0 / sy, 1.0 / sy);
+        CGAffineTransform cameraGlyph = CGAffineTransformMakeScale(glyphScale / sy, glyphScale / sy);
         if (!CGAffineTransformEqualToTransform(gPlusIcon.transform, cameraGlyph)) gPlusIcon.transform = cameraGlyph;
         if (!CGAffineTransformEqualToTransform(gPlusAccent.transform, cameraGlyph)) gPlusAccent.transform = cameraGlyph;
     }
@@ -1792,13 +1804,13 @@ static void DKGlassFinishFeedMotion(void) {
     BOOL siriai = gHostSide == DKTabBarCollapseSideSiriai;
     CGFloat target = DKGlassFeedRestTarget(gFeedCompact);
     CGFloat distance = target - gFeedSpringStart;
-    CFTimeInterval duration = siriai ? (gSiriaiFadingLine ? 0.18 : 0.14 + 0.18 * fabs(distance)) : kDKFeedDockDuration;
+    CFTimeInterval duration = siriai ? (gSiriaiFadingLine ? 0.18 : 0.11 + 0.15 * fabs(distance)) : kDKFeedDockDuration;
     if (siriai && target == DKSiriaiWhiteProgress && !gSiriaiFadingLine) {
         if (gFeedSpringStart < 1.0) {
             double geometryDistance = 1.0 - gFeedSpringStart;
-            double geometryDuration = 0.32 * sqrt(geometryDistance);
+            double geometryDuration = 0.25 * sqrt(geometryDistance);
             if (elapsed < geometryDuration) {
-                double slope = gSiriaiDragVelocity * geometryDuration / geometryDistance;
+                double slope = gFeedDragVelocity * geometryDuration / geometryDistance;
                 DKGlassApplyFeedMotion(gFeedSpringStart + geometryDistance * DKSiriaiSettleFraction(elapsed / geometryDuration, slope));
                 return;
             }
@@ -1825,12 +1837,15 @@ static void DKGlassFinishFeedMotion(void) {
     }
     // 从手指松开时的显示位置接续动画。
     if (siriai) {
-        CGFloat slope = distance != 0.0 && !gSiriaiFadingLine ? gSiriaiDragVelocity * duration / distance : 0.0;
+        CGFloat slope = distance != 0.0 && !gSiriaiFadingLine ? gFeedDragVelocity * duration / distance : 0.0;
         DKGlassApplyFeedMotion(gFeedSpringStart + distance * DKSiriaiSettleFraction(elapsed / duration, slope));
         return;
     }
-    CGFloat response = exp(-20.0 * elapsed) * (cos(15.0 * elapsed) + (20.0 / 15.0) * sin(15.0 * elapsed));
-    DKGlassApplyFeedMotion(target + (gFeedSpringStart - target) * response);
+    CGFloat velocity = distance * gFeedDragVelocity > 0.0
+        ? copysign(MIN(fabs(gFeedDragVelocity), 12.0 * fabs(distance)), distance) : 0.0;
+    CGFloat offset = exp(-26.0 * elapsed) * (-distance * cos(18.0 * elapsed)
+        + (velocity - 26.0 * distance) / 18.0 * sin(18.0 * elapsed));
+    DKGlassApplyFeedMotion(target + offset);
 }
 @end
 
@@ -1849,20 +1864,24 @@ void DKGlassTabBarSetFeedProgress(CGFloat progress) {
     gFeedDisplayLink = nil;
     if (!gFeedFollowing) {
         DKGlassPickUpSiriaiMaterial();
-        gSiriaiLastSample = 0.0;
-        gSiriaiDragVelocity = 0.0;
+        gFeedLastSample = 0.0;
+        gFeedDragVelocity = 0.0;
         gSiriaiFadingLine = NO;
         gSiriaiFadeGeneration++;
     }
     gFeedFollowing = YES;
     CGFloat p = MIN(1.0, MAX(0.0, progress));
-    if (gHostSide == DKTabBarCollapseSideSiriai) {
-        CFTimeInterval now = CACurrentMediaTime();
-        CFTimeInterval dt = now - gSiriaiLastSample;
-        if (dt > 0.001 && dt < 0.08) gSiriaiDragVelocity = (p - gFeedProgress) / dt;
-        else if (dt >= 0.08) gSiriaiDragVelocity = 0.0;
-        gSiriaiLastSample = now;
+    CFTimeInterval now = CACurrentMediaTime();
+    CFTimeInterval dt = now - gFeedLastSample;
+    if (dt >= 0.08) {
+        gFeedDragVelocity = 0.0;
+    } else if (dt > 0.001) {
+        // 用最近约 20ms 的采样承接松手速度，反向时先丢弃旧方向的速度。
+        CGFloat sample = (p - gFeedProgress) / dt;
+        if (sample * gFeedDragVelocity < 0.0) gFeedDragVelocity = 0.0;
+        gFeedDragVelocity += (sample - gFeedDragVelocity) * (1.0 - exp(-dt / 0.020));
     }
+    gFeedLastSample = now;
     DKGlassApplyFeedMotion(p);
 }
 
@@ -1893,7 +1912,7 @@ void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated) {
     }
     gFeedSpringStart = gFeedProgress;
     gFeedSpringBegan = CACurrentMediaTime();
-    if (gFeedSpringBegan - gSiriaiLastSample >= 0.08) gSiriaiDragVelocity = 0.0;
+    if (gFeedSpringBegan - gFeedLastSample >= 0.08) gFeedDragVelocity = 0.0;
     DKGlassStartFeedDisplayLink();
 }
 

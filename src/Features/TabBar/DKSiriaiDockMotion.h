@@ -9,7 +9,7 @@ static const double DKSiriaiHiddenProgress = 1.34;
 typedef struct {
     double width, height, centerX, centerY;
     double cameraScale, cameraX, cameraY;
-    double contentAlpha, surfaceAlpha, whiteAmount;
+    double glyphScale, captionAmount, contentAlpha, surfaceAlpha, whiteAmount;
 } DKSiriaiDockGeometry;
 
 static inline double DKSiriaiSmoothstep(double from, double to, double value) {
@@ -27,6 +27,10 @@ static inline double DKSiriaiSettleFraction(double time, double slope) {
 // 小尺寸附近降低每一段手指位移对尺寸的影响。两端分别以较低斜率和原斜率接入。
 static inline double DKSiriaiGeometryProgress(double progress) {
     double p = fmax(0.0, fmin(1.0, progress));
+    if (p < 0.12) {
+        double start = 1.0 - p / 0.12;
+        return p * (1.0 - 0.55 * start * start);
+    }
     const double easeRange = 0.16;
     double opening = 1.0 - p;
     if (opening >= easeRange) return p;
@@ -54,16 +58,22 @@ static inline DKSiriaiDockGeometry DKSiriaiDockShape(double capsuleWidth, double
     double height = fmax(capsuleHeight, camera);
     double thin = fmin(capsuleHeight, fmax(2.0, fmin(4.0, capsuleHeight * 0.037)));
     double endBottom = fmin(height * 1.14 + thin * 0.5, bottomLimit);
-    // 高度和底边共用同一进度。胶囊在抵达下沿前已经完成相应压缩。
-    double bottom = height + (endBottom - height) * q;
+    // 先收紧相邻按钮的间距，初段围绕胶囊中心缩放，后段才移向白条。
+    double heightTravel = q * (0.92 + 0.08 * q);
+    double groupHeight = height + (thin - height) * heightTravel;
+    double center = height * 0.5 + (endBottom - thin * 0.5 - height * 0.5) * heightTravel * q;
+    double bottom = center + groupHeight * 0.5;
     DKSiriaiDockGeometry shape;
     shape.width = capsuleWidth + (width * 0.141 - capsuleWidth) * q;
-    shape.height = capsuleHeight + (thin - capsuleHeight) * q;
+    shape.height = capsuleHeight + (thin - capsuleHeight) * heightTravel;
     shape.cameraScale = 1.0 - q;
     shape.centerX = (width - (camera + gap) * shape.cameraScale) * 0.5;
     shape.centerY = bottom - shape.height * 0.5;
     shape.cameraX = shape.centerX + shape.width * 0.5 + (gap + camera * 0.5) * shape.cameraScale;
     shape.cameraY = bottom - camera * shape.cameraScale * 0.5;
+    // 图标保持等比，先靠拢，再随短条收小；标题在图标仍清晰时退出。
+    shape.glyphScale = (1.0 - q) * (1.0 + 0.78 * q);
+    shape.captionAmount = 1.0 - DKSiriaiSmoothstep(0.0, 0.20, q);
     shape.contentAlpha = 1.0 - DKSiriaiSmoothstep(0.48, 0.93, p);
     DKSiriaiSetDockMaterial(&shape, progress);
     return shape;

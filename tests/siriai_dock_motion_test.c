@@ -8,6 +8,7 @@ static void check_centered_dock(double screen, double capsule, double capsuleHei
     double width = capsule + gap + camera;
     double left = (screen - width) / 2.0;
     double previous = width;
+    double previousGlyph = 1.0;
     for (int sample = 0; sample <= 1000; sample++) {
         double p = sample / 1000.0;
         DKSiriaiDockGeometry shape = DKSiriaiDockShape(capsule, capsuleHeight, camera, gap, bottomLimit, p);
@@ -20,6 +21,9 @@ static void check_centered_dock(double screen, double capsule, double capsuleHei
         assert(groupRight - groupLeft <= previous + 1e-9);
         assert(shape.centerY + shape.height / 2.0 <= bottomLimit + 1e-9);
         assert(shape.cameraY + camera * shape.cameraScale / 2.0 <= bottomLimit + 1e-9);
+        assert(shape.glyphScale >= 0.0 && shape.glyphScale <= previousGlyph + 1e-9);
+        if (p >= 0.2) assert(shape.captionAmount == 0.0);
+        previousGlyph = shape.glyphScale;
         previous = groupRight - groupLeft;
     }
     DKSiriaiDockGeometry line = DKSiriaiDockShape(capsule, capsuleHeight, camera, gap, bottomLimit, 1.0);
@@ -41,6 +45,15 @@ static void check_centered_dock(double screen, double capsule, double capsuleHei
     double firstOpening = 1.0 - DKSiriaiGeometryProgress(0.99);
     assert(firstOpening > 0.0 && firstOpening < 0.005);
     assert(DKSiriaiGeometryProgress(0.83) == 0.83);
+    assert(DKSiriaiGeometryProgress(0.01) > 0.0 && DKSiriaiGeometryProgress(0.01) < 0.007);
+    // At the reference video's compact size the icons are still readable and round.
+    DKSiriaiDockGeometry compact = DKSiriaiDockShape(capsule, capsuleHeight, camera, gap, bottomLimit, 0.2);
+    double rowRatio = (compact.width + (camera + gap) * compact.cameraScale) / width;
+    assert(rowRatio > 0.79 && rowRatio < 0.82);
+    assert(compact.height / capsuleHeight > 0.78 && compact.height / capsuleHeight < 0.82);
+    assert(compact.glyphScale > 0.89 && compact.glyphScale < 0.93);
+    assert(compact.captionAmount == 0.0 && compact.contentAlpha == 1.0);
+    if (!camera) assert(fabs(compact.centerY - capsuleHeight * 0.5) < 2.5);
 
     // Pick up a full or partial tint without changing the first frame. The first
     // downward sample must grow the capsule while the carried tint retreats.
