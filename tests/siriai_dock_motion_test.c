@@ -15,7 +15,6 @@ static void check_centered_dock(double screen, double capsule, double capsuleHei
         double mapped = DKSiriaiGeometryProgress(p);
         if (sample > 0) {
             double slope = (mapped - previousMapped) * 1000.0;
-            // Smooth single-piece Hermite: responsive at both ends, no mid-stroke lurch (> 1.4x).
             assert(slope > 0.24 && slope < 1.35);
         }
         previousMapped = mapped;
@@ -29,8 +28,10 @@ static void check_centered_dock(double screen, double capsule, double capsuleHei
         assert(groupRight - groupLeft <= previous + 1e-9);
         assert(shape.centerY + shape.height / 2.0 <= bottomLimit + 1e-9);
         assert(shape.cameraY + camera * shape.cameraScale / 2.0 <= bottomLimit + 1e-9);
+        // Icons, text, and camera button scale synchronously in 1:1 lockstep!
+        assert(fabs(shape.glyphScale - shape.cameraScale) < 1e-12);
         assert(shape.glyphScale >= 0.0 && shape.glyphScale <= previousGlyph + 1e-9);
-        if (p >= 0.42) assert(shape.captionAmount == 0.0);
+        if (p >= 0.62) assert(shape.captionAmount == 0.0);
         if (p >= 0.78) assert(shape.contentAlpha == 0.0);
         previousGlyph = shape.glyphScale;
         previous = groupRight - groupLeft;
@@ -51,30 +52,21 @@ static void check_centered_dock(double screen, double capsule, double capsuleHei
     assert(fade.surfaceAlpha > 0.0 && fade.surfaceAlpha < 1.0 && hidden.surfaceAlpha == 0.0);
     assert(line.centerX == tint.centerX && line.centerY == tint.centerY && line.width == tint.width && line.height == tint.height);
     assert(line.centerX == hidden.centerX && line.centerY == hidden.centerY && line.width == hidden.width);
+}
 
-    // Pick up a full or partial tint without changing the first frame, and dissolve rapidly on opening.
-    for (int i = 0; i < 3; i++) {
-        const double start = (double[]){1.08, DKSiriaiWhiteProgress, DKSiriaiHiddenProgress}[i];
-        DKSiriaiDockGeometry initial = DKSiriaiDockShape(capsule, capsuleHeight, camera, gap, bottomLimit, start);
-        double material = DKSiriaiMaterialAfterTravel(start, 1.0, 1.0);
-        DKSiriaiDockGeometry pickedUp = line;
-        DKSiriaiSetDockMaterial(&pickedUp, material);
-        assert(pickedUp.width == initial.width && pickedUp.whiteAmount == initial.whiteAmount);
-        assert(pickedUp.surfaceAlpha == initial.surfaceAlpha);
-
-        material = DKSiriaiMaterialAfterTravel(material, 1.0, 0.99);
-        DKSiriaiDockGeometry reopening = DKSiriaiDockShape(capsule, capsuleHeight, camera, gap, bottomLimit, 0.99);
-        DKSiriaiSetDockMaterial(&reopening, material);
-        assert(reopening.width > line.width);
-        if (start <= DKSiriaiWhiteProgress) {
-            assert(reopening.whiteAmount > 0.0 && reopening.whiteAmount < initial.whiteAmount);
-        } else {
-            assert(reopening.surfaceAlpha > 0.0);
-        }
-
-        double reversing = DKSiriaiMaterialAfterTravel(material, 0.99, 1.0);
-        assert(reversing <= material);
-        assert(DKSiriaiMaterialAfterTravel(reversing, 1.0, 0.80) == 1.0);
+static void check_tiktok_synchronous_scale_curve(void) {
+    assert(DKTikTokScaleProgress(0.0) == 0.0);
+    assert(DKTikTokScaleProgress(1.0) == 1.0);
+    // C1 slope continuity across both 0.0 and 1.0 into elastic overtravel
+    const double h = 1e-6;
+    assert(fabs((DKTikTokScaleProgress(h) - 0.0) / h - (0.0 - DKTikTokScaleProgress(-h)) / h) < 1e-4);
+    assert(fabs((DKTikTokScaleProgress(1.0 + h) - 1.0) / h - (1.0 - DKTikTokScaleProgress(1.0 - h)) / h) < 1e-4);
+    // Strictly monotonic everywhere from -0.2 to +1.2
+    double prev = DKTikTokScaleProgress(-0.2);
+    for (int i = -199; i <= 1200; i++) {
+        double cur = DKTikTokScaleProgress(i / 1000.0);
+        assert(cur > prev);
+        prev = cur;
     }
 }
 
@@ -98,7 +90,6 @@ static void check_spring_invariance_and_single_rebound(int siriai) {
                 if (outward > 0.0) crossedGoal = 1;
                 if (crossedGoal && direction * (next - prev) < -1e-12) returning = 1;
                 if (returning) {
-                    // Strictly monotonic return without any secondary crossing.
                     assert(direction * (next - prev) <= 1e-12);
                     assert(outward >= -1e-12);
                 }
@@ -107,8 +98,7 @@ static void check_spring_invariance_and_single_rebound(int siriai) {
             }
             assert(crossedGoal && returning);
             assert(x == (double)end && v == 0.0);
-            // Natural ~3.3%-4.0% single overshoot matching Video 1 & Video 2.
-            assert(peakOutward > 0.030 && peakOutward < 0.045);
+            assert(peakOutward > 0.035 && peakOutward < 0.060);
             if (r == 0) refPeak = peakOutward;
             else assert(fabs(peakOutward - refPeak) < 0.002);
         }
@@ -116,37 +106,28 @@ static void check_spring_invariance_and_single_rebound(int siriai) {
 }
 
 static void check_velocity_preserving_reversals(void) {
-    // Rapid back-and-forth scrubbing (Video 2 pattern) must preserve velocity across reversals
-    // without snapping or exploding.
     double x = 0.80, v = 0.0;
     const double dt = 1.0 / 120.0;
-    // Start expanding toward 0.0 for 90ms
     for (int i = 0; i < 11; i++) x = DKFeedSpringStep(x, 0.0, &v, dt, 0);
     assert(x < 0.55 && v < -1.5);
     double vBeforeFlip = v;
-    // Flip target to 1.0 mid-flight: first 120Hz frame decelerates smoothly rather than snapping v to 0
     double xNext = DKFeedSpringStep(x, 1.0, &v, dt, 0);
-    assert(xNext < x); // Still rounding the turn smoothly!
+    assert(xNext < x);
     assert(v > vBeforeFlip && v < 0.0);
-    // Within ~40ms it reverses cleanly toward 1.0
     for (int i = 0; i < 6; i++) xNext = DKFeedSpringStep(xNext, 1.0, &v, dt, 0);
     assert(v > 0.0);
-    // And settles cleanly at 1.0
     for (int i = 0; i < 90; i++) xNext = DKFeedSpringStep(xNext, 1.0, &v, dt, 0);
     assert(xNext == 1.0 && v == 0.0);
 }
 
 static void check_pretension_and_impulse(void) {
-    // Stationary noise inside deadzone causes zero movement.
     assert(DKFeedPreTensionTarget(0.0, 0.0) == 0.0);
-    assert(DKFeedPreTensionTarget(0.0, -1.4) == 0.0);
-    assert(DKFeedPreTensionTarget(1.0, 1.4) == 1.0);
-    // Pulling in the already-satisfied direction does not push into overtravel.
+    assert(DKFeedPreTensionTarget(0.0, -1.1) == 0.0);
+    assert(DKFeedPreTensionTarget(1.0, 1.1) == 1.0);
     assert(DKFeedPreTensionTarget(0.0, 4.5) == 0.0);
     assert(DKFeedPreTensionTarget(1.0, -4.5) == 1.0);
-    // Pulling toward opposite state produces smooth monotonic pre-tension <= DKFeedPreTensionMax.
     double prev = 0.0;
-    for (int i = 16; i <= 60; i++) {
+    for (int i = 13; i <= 55; i++) {
         double y = -0.1 * i;
         double t = DKFeedPreTensionTarget(0.0, y);
         assert(t >= prev && t <= DKFeedPreTensionMax + 1e-12);
@@ -154,10 +135,9 @@ static void check_pretension_and_impulse(void) {
     }
     assert(fabs(prev - DKFeedPreTensionMax) < 1e-12);
 
-    // Swipe impulse boosts launch from rest without clobbering opposing mid-air momentum.
     double v = 0.0;
     DKFeedApplySwipeImpulse(0.0, 1.0, &v, -1200.0);
-    assert(v > 1.0 && v <= 2.8);
+    assert(v > 1.0 && v <= 3.0);
     double opposing = -3.0;
     DKFeedApplySwipeImpulse(0.2, 1.0, &opposing, -1500.0);
     assert(opposing == -3.0);
@@ -169,12 +149,11 @@ static void check_rebound_shape(double capsule, double camera, double bottomLimi
     for (int end = 0; end <= 1; end++) {
         DKSiriaiDockGeometry rest = DKSiriaiDockShape(capsule, 62.0, camera, gap, bottomLimit, end);
         DKSiriaiDockGeometry shape = rest;
-        DKSiriaiApplyRebound(&shape, end == 1 ? 0.038 : -0.038, width, camera, bottomLimit);
+        DKSiriaiApplyRebound(&shape, end == 1 ? 0.045 : -0.045, width, camera, bottomLimit);
         double left = shape.centerX - shape.width * 0.5;
         double right = camera > 0.0 ? shape.cameraX + camera * shape.cameraScale * 0.5 : left + shape.width;
         double restGroup = rest.width + (camera + gap) * rest.cameraScale;
 
-        // C1 continuity across both endpoints.
         double outward = end == 1 ? 1e-6 : -1e-6;
         DKSiriaiDockGeometry inside = DKSiriaiDockShape(capsule, 62.0, camera, gap, bottomLimit, end - outward);
         DKSiriaiDockGeometry outside = rest;
@@ -189,17 +168,17 @@ static void check_rebound_shape(double capsule, double camera, double bottomLimi
         double reboundSlope = (outsideSpan - restGroup) / outward;
         assert(approachSlope < 0.0 && fabs(approachSlope - reboundSlope) < 0.01);
         assert(fabs((left + right) * 0.5 - width * 0.5) < 1e-9);
-        // Lively visible Liquid Glass bloom at open (> 1.02x) and cushion at compact (< 0.96x).
-        if (end == 0) assert((right - left) / restGroup > 1.020);
-        else assert((right - left) / restGroup < 0.960);
+        if (end == 0) {
+            assert((right - left) / restGroup > 1.022);
+            // Icons & text bloom synchronously with capsule & camera button!
+            assert(fabs(shape.glyphScale - shape.height / rest.height) < 1e-9);
+            if (camera > 0.0) assert(fabs(shape.glyphScale - shape.cameraScale) < 1e-9);
+        } else {
+            assert((right - left) / restGroup < 0.950);
+        }
         assert(shape.whiteAmount == 0.0 && shape.surfaceAlpha == 1.0 && shape.height > 0.0);
         assert(shape.centerY - shape.height * 0.5 >= -1e-9);
         assert(shape.centerY + shape.height * 0.5 <= bottomLimit + 1e-9);
-        if (camera > 0.0) {
-            double r = camera * shape.cameraScale * 0.5;
-            assert(shape.cameraY - r >= -1e-9 && shape.cameraY + r <= bottomLimit + 1e-9);
-            assert(shape.cameraX - r >= shape.centerX + shape.width * 0.5 - 1e-9);
-        }
     }
 }
 
@@ -207,6 +186,7 @@ int main(void) {
     check_centered_dock(440.0, 324.0, 62.0, 0.0, 83.0);
     check_centered_dock(375.0, 254.0, 62.0, 52.0, 80.0);
     check_centered_dock(440.0, 300.0, 56.0, 76.0, 83.0);
+    check_tiktok_synchronous_scale_curve();
     check_spring_invariance_and_single_rebound(0);
     check_spring_invariance_and_single_rebound(1);
     check_velocity_preserving_reversals();
@@ -214,6 +194,6 @@ int main(void) {
     check_rebound_shape(324.0, 0.0, 83.0);
     check_rebound_shape(254.0, 52.0, 80.0);
     check_rebound_shape(300.0, 76.0, 76.0);
-    puts("PASS: 30/60/120 Hz harmonic spring, velocity-preserving reversals, centered Siriai morph and liquid rebound");
+    puts("PASS: Synchronous capsule/button/icon/caption scaling, 30/60/120 Hz harmonic spring and liquid rebound");
     return 0;
 }

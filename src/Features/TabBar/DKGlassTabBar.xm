@@ -1291,20 +1291,18 @@ static void DKGlassPrepareFeedItems(UIView *platter, NSMutableArray<UIView *> *b
 }
 
 static void DKGlassApplyFeedItems(CGFloat sx, CGFloat sy, CGFloat glyphScale, CGFloat captionAmount, CGFloat contentAlpha) {
-    // UIKit 会在布局时重新写图标的 frame。只变换按钮子层，两个副本的原生图标都能保留自己的布局。
+    // UIKit 会在布局时重新写图标的 frame。只把横向非等比修正留在按钮子层，
+    // 使图标与标题文字跟胶囊、内部选中按钮按完全一致的 safeGlyph 比例同步放大与缩小。
     CGFloat safeGlyph = MAX(0.001, glyphScale);
     CATransform3D iconOnly = CATransform3DMakeScale(safeGlyph / sx, safeGlyph / sy, 1.0);
     CATransform3D withCaption = iconOnly;
-    // 展开初段图标先行轻抬让位，标题随后沿纵轴舒展落位并微幅缩放呼吸。
-    CGFloat easedLift = captionAmount * (2.0 - captionAmount);
-    withCaption.m42 = -7.0 * easedLift / sy;
+    CGFloat easedLift = captionAmount * (1.65 - 0.65 * captionAmount);
+    withCaption.m42 = (-6.8 * easedLift * safeGlyph) / sy;
     CGAffineTransform text = CGAffineTransformIdentity;
     if (captionAmount > 0.0) {
-        CGFloat captionWorldScale = (0.86 + 0.14 * captionAmount) * (safeGlyph > 1.0 ? safeGlyph : 1.0);
-        CGFloat relScale = captionWorldScale / safeGlyph;
-        CGFloat captionY = 9.6 + 3.4 * captionAmount;
-        text = CGAffineTransformMake(relScale, 0, 0, relScale,
-                                     0, (captionY / sy - withCaption.m42) / withCaption.m22);
+        // 不再做 1 / safeGlyph 反向抵消，文字保持与图标、按钮严格同频等比缩放，同时随收拢自然上收。
+        CGFloat captionLocalY = 16.0 + 3.8 * easedLift;
+        text = CGAffineTransformMakeTranslation(0.0, captionLocalY);
     }
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -1401,9 +1399,8 @@ static void DKGlassApplySiriaiMotion(CGFloat progress) {
         CGFloat cameraScale = MAX(0.001, shape.cameraScale);
         center = CGPointMake(x + shape.cameraX, y + shape.cameraY);
         DKGlassSetViewGeometry(gPlusKey, CGAffineTransformMakeScale(cameraScale, cameraScale), center);
-        CGAffineTransform cameraGlyph = CGAffineTransformMakeScale(glyphScale / cameraScale, glyphScale / cameraScale);
-        if (!CGAffineTransformEqualToTransform(gPlusIcon.transform, cameraGlyph)) gPlusIcon.transform = cameraGlyph;
-        if (!CGAffineTransformEqualToTransform(gPlusAccent.transform, cameraGlyph)) gPlusAccent.transform = cameraGlyph;
+        if (!CGAffineTransformIsIdentity(gPlusIcon.transform)) gPlusIcon.transform = CGAffineTransformIdentity;
+        if (!CGAffineTransformIsIdentity(gPlusAccent.transform)) gPlusAccent.transform = CGAffineTransformIdentity;
         if (gPlusKey.alpha != shape.contentAlpha) gPlusKey.alpha = shape.contentAlpha;
         if (gPlusKey.accessibilityElementsHidden != controlsHidden) gPlusKey.accessibilityElementsHidden = controlsHidden;
     }
@@ -1419,9 +1416,9 @@ static void DKGlassApplyFeedMotion(CGFloat progress) {
         DKGlassApplySiriaiMotion(geometry);
         return;
     }
-    CGFloat total = geometry + gFeedOvertravel;
-    CGFloat sx = 1.0 + (gFeedCompactCapsuleWidth / width - 1.0) * total;
-    CGFloat sy = 1.0 - (1.0 - kDKFeedCompactHeight) * total;
+    CGFloat scaleProgress = DKTikTokScaleProgress(geometry + gFeedOvertravel);
+    CGFloat sx = 1.0 + (gFeedCompactCapsuleWidth / width - 1.0) * scaleProgress;
+    CGFloat sy = 1.0 - (1.0 - kDKFeedCompactHeight) * scaleProgress;
     CGFloat height = CGRectGetHeight(gFeedCapsuleAtRest);
     BOOL hasCamera = !CGRectIsEmpty(gFeedCameraAtRest);
     CGFloat camera = hasCamera ? CGRectGetWidth(gFeedCameraAtRest) : 0.0;
@@ -1436,16 +1433,16 @@ static void DKGlassApplyFeedMotion(CGFloat progress) {
     DKGlassSetViewGeometry(gBar, CGAffineTransformMakeScale(gFeedBaseScale * sx, gFeedBaseScale * sy), center);
     gCapsuleFrame = CGRectMake(left, capsuleCenter.y - height * sy / 2.0, width * sx, height * sy);
 
-    CGFloat alpha = 1.0 - DKSiriaiSmoothstep(0.03, 0.55, geometry);
-    CGFloat glyphScale = MAX(0.75, MIN(1.06, 1.0 - 0.09 * total));
+    // 胶囊、选中按钮、右侧圆键、全部图标与标题文字全部按同一 sy 比例同步放大/缩小（含越界回弹）。
+    CGFloat alpha = 1.0 - DKSiriaiSmoothstep(0.08, 0.82, geometry);
+    CGFloat glyphScale = MAX(0.65, MIN(1.12, sy));
     DKGlassApplyFeedItems(sx, sy, glyphScale, alpha, 1.0);
     if (hasCamera) {
         CGPoint cameraCenter = CGPointMake(left + width * sx + dynamicGap + camera * sy / 2.0,
                                            CGRectGetMidY(gFeedCameraAtRest));
         DKGlassSetViewGeometry(gPlusKey, CGAffineTransformMakeScale(sy, sy), cameraCenter);
-        CGAffineTransform cameraGlyph = CGAffineTransformMakeScale(glyphScale / sy, glyphScale / sy);
-        if (!CGAffineTransformEqualToTransform(gPlusIcon.transform, cameraGlyph)) gPlusIcon.transform = cameraGlyph;
-        if (!CGAffineTransformEqualToTransform(gPlusAccent.transform, cameraGlyph)) gPlusAccent.transform = cameraGlyph;
+        if (!CGAffineTransformIsIdentity(gPlusIcon.transform)) gPlusIcon.transform = CGAffineTransformIdentity;
+        if (!CGAffineTransformIsIdentity(gPlusAccent.transform)) gPlusAccent.transform = CGAffineTransformIdentity;
     }
 }
 

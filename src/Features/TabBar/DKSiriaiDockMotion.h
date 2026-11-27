@@ -10,11 +10,11 @@ static const double DKSiriaiLineWidthRatio = 0.141;
 static const double DKSiriaiOpenElasticScale = 0.56;
 static const double DKSiriaiCompactElasticScale = 1.25;
 
-// 手势判据：1.5pt 内滤除静止微抖，1.5~6pt 提供微张力预响应，6pt 触发或实时换向。
-static const double DKFeedDeadZone = 1.5;
-static const double DKFeedTriggerDistance = 6.0;
-static const double DKFeedReversalDistance = 6.0;
-static const double DKFeedPreTensionMax = 0.032;
+// 手势判据：1.2pt 内滤除静止微抖，1.2~5.5pt 提供跟手弹性预缩放，5.5pt 触发或实时保速换向。
+static const double DKFeedDeadZone = 1.2;
+static const double DKFeedTriggerDistance = 5.5;
+static const double DKFeedReversalDistance = 5.5;
+static const double DKFeedPreTensionMax = 0.065;
 
 typedef struct {
     double width, height, centerX, centerY;
@@ -27,16 +27,15 @@ static inline double DKSiriaiSmoothstep(double from, double to, double value) {
     return t * t * (3.0 - 2.0 * t);
 }
 
-// 越过阈值前的微张力：只在远离当前稳态的方向产生柔和弹性预拉，衔接触发后的弹簧。
+// 越过阈值前的跟手预张力：胶囊、按钮、图标与文字从起手即同步产生微幅弹性响应，平滑衔接触发后的弹簧。
 static inline double DKFeedPreTensionTarget(double restTarget, double translationY) {
     double distance = fabs(translationY);
     if (distance <= DKFeedDeadZone) return restTarget;
-    // 下拉 (y > 0) 朝展开 0.0 预拉；上推 (y < 0) 朝紧凑 1.0 预拉。
     double pullTowardCompact = translationY < 0.0 ? 1.0 : 0.0;
     if (pullTowardCompact == restTarget) return restTarget;
     double span = DKFeedTriggerDistance - DKFeedDeadZone;
     double u = span > 0.0 ? fmin(1.0, (distance - DKFeedDeadZone) / span) : 1.0;
-    double delta = DKFeedPreTensionMax * u * u;
+    double delta = DKFeedPreTensionMax * u * (0.35 + 0.65 * u);
     return restTarget + (pullTowardCompact - restTarget) * delta;
 }
 
@@ -45,23 +44,22 @@ static inline void DKFeedApplySwipeImpulse(double shown, double goal, double *ve
     double gap = goal - shown;
     if (fabs(gap) <= 0.40) return;
     double toward = gap > 0.0 ? 1.0 : -1.0;
-    double strokeSpeed = -panVelocityY / 260.0;
+    double strokeSpeed = -panVelocityY / 250.0;
     double aligned = strokeSpeed * toward;
     if (aligned <= 0.0) return;
     double currentAligned = (*velocity) * toward;
     if (currentAligned < -0.5) return;
-    double boost = fmin(2.8, aligned * 0.38);
+    double boost = fmin(3.0, aligned * 0.40);
     if (boost > currentAligned) *velocity = toward * boost;
 }
 
-// 二阶连续弹簧：去程采用欠阻尼谐振子获得自然单次越界回弹，越顶回程无缝切换同频临界阻尼（C2 连续、零二次振荡）。
-// 解析解对 30 / 60 / 120Hz 及可变刷新率完全一致，中途换向保留实时速度。
+// 二阶连续弹簧：去程采用欠阻尼谐振子获得灵动单次越界呼吸，越顶回程无缝切换同频临界阻尼（C2 连续、零二次抖动）。
 static inline double DKFeedSpringStep(double shown, double target, double *velocity, double dt, int siriai) {
     if (dt <= 0.0) return shown;
     double err = shown - target;
     double v = *velocity;
-    const double omega0 = siriai ? 18.8 : 19.2;
-    const double zeta = siriai ? 0.73 : 0.72;
+    const double omega0 = siriai ? 18.6 : 18.8;
+    const double zeta = siriai ? 0.71 : 0.69;
 
     int endpointReturn = (target == 0.0 && err < 0.0 && v >= 0.0)
                       || (target == 1.0 && err > 0.0 && v <= 0.0);
@@ -91,6 +89,17 @@ static inline double DKFeedSpringStep(double shown, double target, double *veloc
     }
     *velocity = newVel;
     return target + newErr;
+}
+
+// TikTok 同步缩放曲线：全程 C1 连续且严格单调，两端自然延展越界弹性，让胶囊、按钮、图标与文字同步呼吸。
+static inline double DKTikTokScaleProgress(double shown) {
+    const double s0 = 1.45;
+    const double s1 = 1.35;
+    if (shown <= 0.0) return s0 * shown;
+    if (shown >= 1.0) return 1.0 + s1 * (shown - 1.0);
+    const double b = 3.0 - 2.0 * s0 - s1;
+    const double c = s0 + s1 - 2.0;
+    return shown * (s0 + shown * (b + shown * c));
 }
 
 // 单段三次 Hermite 几何映射：全程严格单调平滑，两端斜率精确衔接越界弹性缩放（C1 连续）。
@@ -124,7 +133,7 @@ static inline DKSiriaiDockGeometry DKSiriaiDockShape(double capsuleWidth, double
     double height = fmax(capsuleHeight, camera);
     double thin = fmin(capsuleHeight, fmax(2.0, fmin(4.0, capsuleHeight * 0.037)));
     double endBottom = fmin(height * 1.14 + thin * 0.5, bottomLimit);
-    // 先收紧相邻按钮间距并柔化高度，顺滑下沉收束为底部居中的短条。
+    // 胶囊、右侧圆键、图标与文字保持同频同步缩放，顺滑下沉收束为底部居中的短条。
     double heightTravel = q * (0.90 + 0.10 * q);
     double groupHeight = height + (thin - height) * heightTravel;
     double center = height * 0.5 + (endBottom - thin * 0.5 - height * 0.5) * heightTravel * q;
@@ -137,15 +146,15 @@ static inline DKSiriaiDockGeometry DKSiriaiDockShape(double capsuleWidth, double
     shape.centerY = bottom - shape.height * 0.5;
     shape.cameraX = shape.centerX + shape.width * 0.5 + (gap + camera * 0.5) * shape.cameraScale;
     shape.cameraY = bottom - camera * shape.cameraScale * 0.5;
-    // 图标保持等比聚拢，在胶囊尚有充足高度时自然淡出，避免压扁裁切。
-    shape.glyphScale = (1.0 - q) * (1.0 + 0.78 * q);
-    shape.captionAmount = 1.0 - DKSiriaiSmoothstep(0.0, 0.26, q);
-    shape.contentAlpha = 1.0 - DKSiriaiSmoothstep(0.28, 0.78, p);
+    // 图标、文字与按钮按同一比例 (1 - q) 同步放大/缩小，不再反向抵消缩放。
+    shape.glyphScale = 1.0 - q;
+    shape.captionAmount = 1.0 - DKSiriaiSmoothstep(0.0, 0.42, q);
+    shape.contentAlpha = 1.0 - DKSiriaiSmoothstep(0.34, 0.78, p);
     DKSiriaiSetDockMaterial(&shape, progress);
     return shape;
 }
 
-// 回弹沿整组水平中心做液态呼吸缩放，材质从独立进度读取。
+// 回弹沿整组水平中心做液态呼吸缩放，胶囊、按钮、图标与文字全部同步放大/缩小。
 static inline void DKSiriaiApplyRebound(DKSiriaiDockGeometry *shape, double overtravel, double groupWidth,
                                         double camera, double bottomLimit) {
     if (overtravel == 0.0) return;
@@ -168,6 +177,7 @@ static inline void DKSiriaiApplyRebound(DKSiriaiDockGeometry *shape, double over
     shape->width *= sx;
     shape->height *= sy;
     shape->cameraScale *= sy;
+    shape->glyphScale *= sy;
 }
 
 #endif
