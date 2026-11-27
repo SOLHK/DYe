@@ -69,6 +69,9 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
     NSInteger _feedDirection;
     CGFloat _feedLastY;
     CGFloat _feedExtremeY;
+    CGFloat _feedAnchorY;
+    double _feedAnchorProgress;
+    BOOL _feedReversed;
     BOOL _feedCaughtMotion;
     CGPoint _feedPanOrigin;
     BOOL _feedStartedCompact;
@@ -120,9 +123,12 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
         _feedDirection = 0;
         _feedLastY = 0.0;
         _feedExtremeY = 0.0;
+        _feedAnchorY = 0.0;
+        _feedReversed = NO;
         _feedStartedCompact = DKGlassTabBarFeedCompact();
         _feedTargetCompact = _feedStartedCompact;
         _feedCaughtMotion = DKGlassTabBarBeginFeedDrag();
+        _feedAnchorProgress = _feedCaughtMotion ? DKGlassTabBarCurrentFeedShown() : (_feedStartedCompact ? 1.0 : 0.0);
         _feedPanOrigin = _feedCaughtMotion && state == UIGestureRecognizerStateBegan
             ? [pan translationInView:table.window] : CGPointZero;
     }
@@ -149,53 +155,58 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
             if (ended) [self finishFeedPanCompact:_feedStartedCompact];
             return;
         }
-        CGFloat projectedY = ended ? (y + velocityY * kDKFeedFlickProjection) : y;
-        BOOL committed = fabs(y) >= DKFeedTriggerDistance
-            || (ended && fabs(y) >= DKFeedDeadZone && fabs(projectedY) >= DKFeedTriggerDistance);
-        if (!committed) {
-            if (ended) {
-                [self finishFeedPanCompact:_feedStartedCompact];
-                return;
-            }
-            // 阈值内提供细腻弹性预张力，静止不抖、轻触即有呼吸反馈。
-            double base = _feedStartedCompact ? 1.0 : 0.0;
-            DKGlassTabBarUpdateFeedDragTarget(DKFeedPreTensionTarget(base, y), 0.0);
+        if (fabs(y) <= DKFeedDeadZone) {
+            if (ended) [self finishFeedPanCompact:_feedStartedCompact];
             return;
         }
-        CGFloat triggerSignal = fabs(y) >= DKFeedTriggerDistance ? y : projectedY;
-        _feedDirection = triggerSignal < 0.0 ? -1 : 1;
+        _feedDirection = y < 0.0 ? -1 : 1;
+        _feedAnchorY = _feedDirection * DKFeedDeadZone;
+        _feedAnchorProgress = _feedCaughtMotion ? DKGlassTabBarCurrentFeedShown() : (_feedStartedCompact ? 1.0 : 0.0);
         _feedLastY = y;
         _feedExtremeY = y;
         _feedTargetCompact = (_feedDirection < 0);
         if (!ended) {
-            DKGlassTabBarUpdateFeedDragTarget(_feedTargetCompact ? 1.0 : 0.0, velocityY);
+            double stroke = (y - _feedAnchorY) * _feedDirection;
+            DKGlassTabBarUpdateFeedDragTarget(DKFeedContinuousDragTarget(_feedAnchorProgress, (int)_feedDirection, stroke));
+            return;
         }
     } else {
         _feedLastY = y;
-        // 锁定纵向后按 6pt 方向滞后实时切换目标：不松手即可完成弹性展开/收缩，连续反向保留实时速度。
         CGFloat movement = (y - _feedExtremeY) * _feedDirection;
         if (movement <= -DKFeedReversalDistance) {
+            // 灵敏跟手换向：以当前实时画面姿态为新锚点连续平滑过渡，零档位跳变、零速度清零。
             _feedDirection = -_feedDirection;
+            _feedReversed = YES;
+            _feedAnchorY = _feedExtremeY;
+            _feedAnchorProgress = DKGlassTabBarCurrentFeedShown();
             _feedExtremeY = y;
             _feedTargetCompact = (_feedDirection < 0);
-            if (!ended) {
-                DKGlassTabBarUpdateFeedDragTarget(_feedTargetCompact ? 1.0 : 0.0, velocityY);
-            }
         } else if (movement > 0.0) {
             _feedExtremeY = y;
-            if (!ended) {
-                DKGlassTabBarUpdateFeedDragTarget(_feedTargetCompact ? 1.0 : 0.0, velocityY);
-            }
+        }
+        if (!ended) {
+            double stroke = (y - _feedAnchorY) * _feedDirection;
+            DKGlassTabBarUpdateFeedDragTarget(DKFeedContinuousDragTarget(_feedAnchorProgress, (int)_feedDirection, stroke));
+            return;
         }
     }
 
-    if (!ended) return;
-
-    // 松手瞬间若有明确反向快拨，按末帧手势速度顺势承接。
-    if (velocityY * _feedDirection < -220.0) {
+    // 松手收尾：兼顾轻点防误触与快拨/连续往返顺势承接。
+    if (velocityY * _feedDirection < -180.0) {
         CGFloat reverseProjected = (y + velocityY * kDKFeedReverseFlickProjection - _feedExtremeY) * _feedDirection;
         if (reverseProjected <= -DKFeedReversalDistance) {
             _feedTargetCompact = (velocityY < 0.0);
+            [self resetFeedGesture];
+            DKGlassTabBarEndFeedDrag(_feedTargetCompact, velocityY);
+            return;
+        }
+    }
+    if (!_feedReversed && !_feedCaughtMotion) {
+        double stroke = (y - _feedAnchorY) * _feedDirection;
+        double projected = stroke + MAX(0.0, velocityY * _feedDirection * kDKFeedFlickProjection);
+        if (projected < (DKFeedCommitDistance - DKFeedDeadZone)) {
+            [self finishFeedPanCompact:_feedStartedCompact];
+            return;
         }
     }
     [self resetFeedGesture];

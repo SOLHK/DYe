@@ -10,11 +10,11 @@ static const double DKSiriaiLineWidthRatio = 0.141;
 static const double DKSiriaiOpenElasticScale = 0.56;
 static const double DKSiriaiCompactElasticScale = 1.25;
 
-// 手势判据：1.2pt 内滤除静止微抖，1.2~5.5pt 提供跟手弹性预缩放，5.5pt 触发或实时保速换向。
-static const double DKFeedDeadZone = 1.2;
-static const double DKFeedTriggerDistance = 5.5;
-static const double DKFeedReversalDistance = 5.5;
-static const double DKFeedPreTensionMax = 0.065;
+// 手势耦合参数：1pt 滤除触控静止微噪，20pt 双端 C1 平滑跟手映射，2.5pt 灵敏保速换向，4.5pt 松手提交。
+static const double DKFeedDeadZone = 1.0;
+static const double DKFeedCommitDistance = 4.5;
+static const double DKFeedReversalDistance = 2.5;
+static const double DKFeedDragStroke = 20.0;
 
 typedef struct {
     double width, height, centerX, centerY;
@@ -27,29 +27,26 @@ static inline double DKSiriaiSmoothstep(double from, double to, double value) {
     return t * t * (3.0 - 2.0 * t);
 }
 
-// 越过阈值前的跟手预张力：胶囊、按钮、图标与文字从起手即同步产生微幅弹性响应，平滑衔接触发后的弹簧。
-static inline double DKFeedPreTensionTarget(double restTarget, double translationY) {
-    double distance = fabs(translationY);
-    if (distance <= DKFeedDeadZone) return restTarget;
-    double pullTowardCompact = translationY < 0.0 ? 1.0 : 0.0;
-    if (pullTowardCompact == restTarget) return restTarget;
-    double span = DKFeedTriggerDistance - DKFeedDeadZone;
-    double u = span > 0.0 ? fmin(1.0, (distance - DKFeedDeadZone) / span) : 1.0;
-    double delta = DKFeedPreTensionMax * u * (0.35 + 0.65 * u);
-    return restTarget + (pullTowardCompact - restTarget) * delta;
+// 锚定当前实时姿态的双端 C1 连续跟手目标：起手/换向 (stroke=0) 与落点 (stroke=DKFeedDragStroke) 斜率均为 0，彻底消除固定档位与换向折角。
+static inline double DKFeedContinuousDragTarget(double anchorProgress, int direction, double stroke) {
+    double base = fmax(0.0, fmin(1.0, anchorProgress));
+    if (direction == 0 || stroke <= 0.0) return base;
+    double endpoint = direction < 0 ? 1.0 : 0.0;
+    double blend = DKSiriaiSmoothstep(0.0, DKFeedDragStroke, stroke);
+    return base + (endpoint - base) * blend;
 }
 
-// 将手指快滑速度耦合为顺向初速增益；中途反向仍在拐弯时不覆盖已有惯性，保持圆润弧线。
+// 松手快拨顺向初速耦合：仅在离手瞬间补充同向快滑能量，反向拐弯中绝不覆盖已有弹簧速度。
 static inline void DKFeedApplySwipeImpulse(double shown, double goal, double *velocity, double panVelocityY) {
     double gap = goal - shown;
-    if (fabs(gap) <= 0.40) return;
+    if (fabs(gap) <= 0.25) return;
     double toward = gap > 0.0 ? 1.0 : -1.0;
-    double strokeSpeed = -panVelocityY / 250.0;
+    double strokeSpeed = -panVelocityY / 260.0;
     double aligned = strokeSpeed * toward;
     if (aligned <= 0.0) return;
     double currentAligned = (*velocity) * toward;
-    if (currentAligned < -0.5) return;
-    double boost = fmin(3.0, aligned * 0.40);
+    if (currentAligned < -0.15) return;
+    double boost = fmin(2.8, aligned * 0.36);
     if (boost > currentAligned) *velocity = toward * boost;
 }
 
@@ -91,15 +88,34 @@ static inline double DKFeedSpringStep(double shown, double target, double *veloc
     return target + newErr;
 }
 
-// TikTok 同步缩放曲线：全程 C1 连续且严格单调，两端自然延展越界弹性，让胶囊、按钮、图标与文字同步呼吸。
+// TikTok 统一缩放进度：全程严格单调且斜率均匀（[0.96, 1.38]），两端 C1 连续延展越界呼吸。
 static inline double DKTikTokScaleProgress(double shown) {
-    const double s0 = 1.45;
-    const double s1 = 1.35;
+    const double s0 = 1.38;
+    const double s1 = 1.32;
     if (shown <= 0.0) return s0 * shown;
     if (shown >= 1.0) return 1.0 + s1 * (shown - 1.0);
     const double b = 3.0 - 2.0 * s0 - s1;
     const double c = s0 + s1 - 2.0;
     return shown * (s0 + shown * (b + shown * c));
+}
+
+// 统一的图标与标题层叠展开系数：全程无固定截断平台，u=0 处 C1 连续衔接展开越界舒展，u->1 全程连续收拢至中心。
+static inline double DKFeedItemLift(double collapseProgress) {
+    if (collapseProgress <= 0.0) return 1.0 - 0.65 * collapseProgress;
+    if (collapseProgress >= 1.0) return 0.0;
+    double open = 1.0 - collapseProgress;
+    return open * (1.35 - 0.35 * open);
+}
+
+// 标题相对图标的连续附加缩放因子：与图标 glyphScale 相乘后，文字从展开 (>1.0 呼吸 / 1.0 稳态) 连续无级缩入紧凑态 (~0.64)。
+static inline double DKFeedCaptionScaleFactor(double collapseProgress) {
+    return 0.80 + 0.20 * DKFeedItemLift(collapseProgress);
+}
+
+// 标题连续透明度：覆盖 2%~94% 全行程平滑过渡，消除快速上下滑动时的固定档位闪断。
+static inline double DKFeedCaptionAlpha(double collapseProgress) {
+    double clamped = fmax(0.0, fmin(1.0, collapseProgress));
+    return 1.0 - DKSiriaiSmoothstep(0.02, 0.94, clamped);
 }
 
 // 单段三次 Hermite 几何映射：全程严格单调平滑，两端斜率精确衔接越界弹性缩放（C1 连续）。
@@ -113,10 +129,18 @@ static inline double DKSiriaiGeometryProgress(double progress) {
     return p * (s0 + p * (b + p * c));
 }
 
+static inline double DKSiriaiItemCollapseProgress(double progress, double overtravel) {
+    double p = DKSiriaiGeometryProgress(progress);
+    double q = p * (1.18 - 0.18 * p);
+    double u = q / 0.72;
+    if (overtravel < 0.0) u += DKSiriaiOpenElasticScale * overtravel;
+    return u;
+}
+
 // 白色随实际的尺寸变化迅速退回清透玻璃；反向重压时不会凭空增加白色。
 static inline double DKSiriaiMaterialAfterTravel(double material, double from, double to) {
     double travel = fabs(DKSiriaiGeometryProgress(to) - DKSiriaiGeometryProgress(from));
-    return fmax(1.0, material - 5.0 * travel);
+    return fmax(1.0, material - 6.5 * travel);
 }
 
 static inline void DKSiriaiSetDockMaterial(DKSiriaiDockGeometry *shape, double progress) {
@@ -146,9 +170,8 @@ static inline DKSiriaiDockGeometry DKSiriaiDockShape(double capsuleWidth, double
     shape.centerY = bottom - shape.height * 0.5;
     shape.cameraX = shape.centerX + shape.width * 0.5 + (gap + camera * 0.5) * shape.cameraScale;
     shape.cameraY = bottom - camera * shape.cameraScale * 0.5;
-    // 图标、文字与按钮按同一比例 (1 - q) 同步放大/缩小，不再反向抵消缩放。
     shape.glyphScale = 1.0 - q;
-    shape.captionAmount = 1.0 - DKSiriaiSmoothstep(0.0, 0.42, q);
+    shape.captionAmount = DKFeedCaptionAlpha(q / 0.72);
     shape.contentAlpha = 1.0 - DKSiriaiSmoothstep(0.34, 0.78, p);
     DKSiriaiSetDockMaterial(&shape, progress);
     return shape;

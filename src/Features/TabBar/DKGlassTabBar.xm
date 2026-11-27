@@ -490,6 +490,7 @@ static void DKGlassSyncPlusInk(void) {
 
 static UIImage *DKGlassItemImage(NSString *tabID, NSString *title, BOOL selected, UIColor *color);
 static UIImage *DKGlassCircleImage(NSString *tabID);
+static void DKGlassSyncFeedCaptionColors(void);
 
 // 按当前极性与底栏样式重渲染每个 item 的两张图。就地改 image / selectedImage，不重建 items——
 // 极性变化和切页是同一时刻，重建 items 会打断系统正在跑的透镜位移动画。
@@ -511,6 +512,7 @@ static void DKGlassApplyItemImages(void) {
         item.image = DKGlassItemImage(tabID, title, NO, normal);
         item.selectedImage = DKGlassItemImage(tabID, title, YES, selected);
     }];
+    DKGlassSyncFeedCaptionColors();
 }
 
 // 底色明暗只有抖音自己知道：它每页都重算自绘按钮的文字色（首页白、浅色消息 #161823、
@@ -934,7 +936,10 @@ static BOOL DKGlassSyncItems(UITabBarController *controller, NSArray *buttons) {
             }
         } else {
             UITabBarItem *item = gBar.items[current];
-            if (gBar.selectedItem != item) gBar.selectedItem = item;
+            if (gBar.selectedItem != item) {
+                gBar.selectedItem = item;
+                DKGlassSyncFeedCaptionColors();
+            }
         }
     }
 
@@ -1009,6 +1014,7 @@ static UIView *DKGlassFindKind(UIView *root, Class cls) {
 @property (nonatomic, weak) CALayer *buttonLayer;
 @property (nonatomic, weak) UIImageView *icon;
 @property (nonatomic, strong) UILabel *caption;
+@property (nonatomic, assign) NSUInteger itemIndex;
 @end
 
 @implementation DKFeedDockItemView
@@ -1016,6 +1022,18 @@ static UIView *DKGlassFindKind(UIView *root, Class cls) {
 
 static NSArray<DKFeedDockItemView *> *gFeedDockItems = nil;
 static char kDKFeedDockItemKey;
+
+static void DKGlassSyncFeedCaptionColors(void) {
+    if (!gBar || gFeedDockItems.count == 0) return;
+    NSArray<UITabBarItem *> *items = gBar.items;
+    UITabBarItem *selectedItem = gBar.selectedItem;
+    for (DKFeedDockItemView *part in gFeedDockItems) {
+        UILabel *caption = part.caption;
+        if (!caption || caption.hidden || part.itemIndex >= items.count) continue;
+        UIColor *ink = DKGlassInkColor(items[part.itemIndex] == selectedItem);
+        if (![caption.textColor isEqual:ink]) caption.textColor = ink;
+    }
+}
 
 static Class DKGlassPlatterClass(void) {
     static Class platterClass;
@@ -1262,6 +1280,7 @@ static void DKGlassPrepareFeedItems(UIView *platter, NSMutableArray<UIView *> *b
             objc_setAssociatedObject(button, &kDKFeedDockItemKey, part, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         if (part.icon != icon) part.icon = icon;
+        part.itemIndex = index;
         if (captionWanted && !part.caption) {
             UILabel *caption = [[UILabel alloc] initWithFrame:CGRectZero];
             caption.font = [UIFont systemFontOfSize:kDKItemCaptionFontSize weight:UIFontWeightSemibold];
@@ -1290,20 +1309,17 @@ static void DKGlassPrepareFeedItems(UIView *platter, NSMutableArray<UIView *> *b
     gFeedDockItems = views;
 }
 
-static void DKGlassApplyFeedItems(CGFloat sx, CGFloat sy, CGFloat glyphScale, CGFloat captionAmount, CGFloat contentAlpha) {
-    // UIKit 会在布局时重新写图标的 frame。只把横向非等比修正留在按钮子层，
-    // 使图标与标题文字跟胶囊、内部选中按钮按完全一致的 safeGlyph 比例同步放大与缩小。
+static void DKGlassApplyFeedItems(CGFloat sx, CGFloat sy, CGFloat glyphScale, CGFloat itemCollapseProgress,
+                                  CGFloat captionAlpha, CGFloat contentAlpha) {
+    // 统一单进度驱动：图标、标题文字、选中底板与胶囊按同一连续曲线同步缩放和收拢，消除固定文字档位与快速往返断层。
     CGFloat safeGlyph = MAX(0.001, glyphScale);
     CATransform3D iconOnly = CATransform3DMakeScale(safeGlyph / sx, safeGlyph / sy, 1.0);
     CATransform3D withCaption = iconOnly;
-    CGFloat easedLift = captionAmount * (1.65 - 0.65 * captionAmount);
-    withCaption.m42 = (-6.8 * easedLift * safeGlyph) / sy;
-    CGAffineTransform text = CGAffineTransformIdentity;
-    if (captionAmount > 0.0) {
-        // 不再做 1 / safeGlyph 反向抵消，文字保持与图标、按钮严格同频等比缩放，同时随收拢自然上收。
-        CGFloat captionLocalY = 16.0 + 3.8 * easedLift;
-        text = CGAffineTransformMakeTranslation(0.0, captionLocalY);
-    }
+    CGFloat lift = DKFeedItemLift(itemCollapseProgress);
+    withCaption.m42 = (-7.0 * lift * safeGlyph) / sy;
+    CGFloat relScale = DKFeedCaptionScaleFactor(itemCollapseProgress);
+    CGFloat captionLocalY = 6.4 + 13.6 * lift;
+    CGAffineTransform text = CGAffineTransformMake(relScale, 0.0, 0.0, relScale, 0.0, captionLocalY);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     for (DKFeedDockItemView *part in gFeedDockItems) {
@@ -1314,8 +1330,8 @@ static void DKGlassApplyFeedItems(CGFloat sx, CGFloat sy, CGFloat glyphScale, CG
         if (layer && !CATransform3DEqualToTransform(layer.sublayerTransform, contents)) layer.sublayerTransform = contents;
         if (part.icon.alpha != contentAlpha) part.icon.alpha = contentAlpha;
         if (hasCaption) {
-            if (caption.alpha != captionAmount) caption.alpha = captionAmount;
-            if (captionAmount > 0.0 && !CGAffineTransformEqualToTransform(caption.transform, text)) caption.transform = text;
+            if (caption.alpha != captionAlpha) caption.alpha = captionAlpha;
+            if (!CGAffineTransformEqualToTransform(caption.transform, text)) caption.transform = text;
         }
     }
     [CATransaction commit];
@@ -1394,7 +1410,8 @@ static void DKGlassApplySiriaiMotion(CGFloat progress) {
     BOOL controlsHidden = shape.contentAlpha < 0.10;
     if (gBar.accessibilityElementsHidden != controlsHidden) gBar.accessibilityElementsHidden = controlsHidden;
     CGFloat glyphScale = MAX(0.001, shape.glyphScale);
-    DKGlassApplyFeedItems(sx, sy, glyphScale, shape.captionAmount, shape.contentAlpha);
+    CGFloat itemProgress = DKSiriaiItemCollapseProgress(progress, gFeedOvertravel);
+    DKGlassApplyFeedItems(sx, sy, glyphScale, itemProgress, shape.captionAmount * shape.contentAlpha, shape.contentAlpha);
     if (hasCamera) {
         CGFloat cameraScale = MAX(0.001, shape.cameraScale);
         center = CGPointMake(x + shape.cameraX, y + shape.cameraY);
@@ -1433,10 +1450,10 @@ static void DKGlassApplyFeedMotion(CGFloat progress) {
     DKGlassSetViewGeometry(gBar, CGAffineTransformMakeScale(gFeedBaseScale * sx, gFeedBaseScale * sy), center);
     gCapsuleFrame = CGRectMake(left, capsuleCenter.y - height * sy / 2.0, width * sx, height * sy);
 
-    // 胶囊、选中按钮、右侧圆键、全部图标与标题文字全部按同一 sy 比例同步放大/缩小（含越界回弹）。
-    CGFloat alpha = 1.0 - DKSiriaiSmoothstep(0.08, 0.82, geometry);
-    CGFloat glyphScale = MAX(0.65, MIN(1.12, sy));
-    DKGlassApplyFeedItems(sx, sy, glyphScale, alpha, 1.0);
+    // 胶囊、选中按钮、右侧圆键、全部图标与标题文字统一由同一连续 scaleProgress 同步驱动（含越界回弹）。
+    CGFloat alpha = DKFeedCaptionAlpha(scaleProgress);
+    CGFloat glyphScale = MAX(0.65, MIN(1.15, sy));
+    DKGlassApplyFeedItems(sx, sy, glyphScale, scaleProgress, alpha, 1.0);
     if (hasCamera) {
         CGPoint cameraCenter = CGPointMake(left + width * sx + dynamicGap + camera * sy / 2.0,
                                            CGRectGetMidY(gFeedCameraAtRest));
@@ -1855,7 +1872,7 @@ static void DKGlassFinishFeedMotion(void) {
         } else {
             expectedMaterial = 1.0;
             if (gSiriaiMaterialProgress > 1.0) {
-                gSiriaiMaterialProgress = geometry < 0.82 ? 1.0
+                gSiriaiMaterialProgress = geometry < 0.86 ? 1.0
                     : DKSiriaiMaterialAfterTravel(gSiriaiMaterialProgress, prevGeometry, geometry);
             }
         }
@@ -1894,6 +1911,10 @@ static void DKGlassStartFeedDisplayLink(void) {
     [gFeedDisplayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
 
+CGFloat DKGlassTabBarCurrentFeedShown(void) {
+    return MIN(1.0, MAX(0.0, DKGlassTabBarFeedProgress()));
+}
+
 BOOL DKGlassTabBarBeginFeedDrag(void) {
     if (!DKTabBarCollapseUsesFeedMotion(gHostSide) || !gBar.window || gNativeCoverActive) return NO;
     BOOL active = gFeedDisplayLink && !gFeedDisplayLink.paused;
@@ -1905,15 +1926,12 @@ BOOL DKGlassTabBarBeginFeedDrag(void) {
     return active;
 }
 
-void DKGlassTabBarUpdateFeedDragTarget(CGFloat target, CGFloat velocityY) {
+void DKGlassTabBarUpdateFeedDragTarget(CGFloat target) {
     if (!gFeedFollowing) return;
     CGFloat clamped = MIN(1.0, MAX(0.0, target));
     double shown = DKGlassTabBarFeedProgress();
-    if (velocityY != 0.0 && !UIAccessibilityIsReduceMotionEnabled()) {
-        DKFeedApplySwipeImpulse(shown, clamped, &gFeedDragVelocity, velocityY);
-    }
     gFeedDragTarget = clamped;
-    if (clamped == 0.0 && gHostSide == DKTabBarCollapseSideSiriai) {
+    if (clamped < 1.0 && gHostSide == DKTabBarCollapseSideSiriai) {
         gSiriaiFadingLine = NO;
         gSiriaiFadeGeneration++;
     }

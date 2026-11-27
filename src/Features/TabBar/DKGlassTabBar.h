@@ -36,9 +36,11 @@ UIView *DKGlassTabBarCollapsedHitView(void);
 
 /// 跟随刷视频档位保留所有按钮，按轻拉与滑动方向在展开与紧凑间弹性切换。
 BOOL DKGlassTabBarFeedCompact(void);
+/// 当前正在呈现的连续收缩进度（0.0~1.0），供跟手锚定与快速反向无缝衔接。
+CGFloat DKGlassTabBarCurrentFeedShown(void);
 /// 接手正在播放的动效时返回 YES，不冻结当前帧速度与刷新时钟。
 BOOL DKGlassTabBarBeginFeedDrag(void);
-void DKGlassTabBarUpdateFeedDragTarget(CGFloat target, CGFloat velocityY);
+void DKGlassTabBarUpdateFeedDragTarget(CGFloat target);
 void DKGlassTabBarEndFeedDrag(BOOL compact, CGFloat velocityY);
 void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated);
 BOOL DKGlassTabBarFeedAllowsHit(UIView *bar, CGPoint point);

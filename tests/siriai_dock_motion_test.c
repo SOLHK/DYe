@@ -57,16 +57,37 @@ static void check_centered_dock(double screen, double capsule, double capsuleHei
 static void check_tiktok_synchronous_scale_curve(void) {
     assert(DKTikTokScaleProgress(0.0) == 0.0);
     assert(DKTikTokScaleProgress(1.0) == 1.0);
+    assert(DKFeedItemLift(0.0) == 1.0);
+    assert(DKFeedItemLift(1.0) == 0.0);
+    assert(fabs(DKFeedCaptionScaleFactor(0.0) - 1.0) < 1e-12);
+    assert(fabs(DKFeedCaptionScaleFactor(1.0) - 0.80) < 1e-12);
+    assert(DKFeedCaptionAlpha(0.0) == 1.0);
+    assert(DKFeedCaptionAlpha(1.0) == 0.0);
     // C1 slope continuity across both 0.0 and 1.0 into elastic overtravel
     const double h = 1e-6;
     assert(fabs((DKTikTokScaleProgress(h) - 0.0) / h - (0.0 - DKTikTokScaleProgress(-h)) / h) < 1e-4);
     assert(fabs((DKTikTokScaleProgress(1.0 + h) - 1.0) / h - (1.0 - DKTikTokScaleProgress(1.0 - h)) / h) < 1e-4);
-    // Strictly monotonic everywhere from -0.2 to +1.2
+    assert(fabs((DKFeedItemLift(h) - 1.0) / h - (1.0 - DKFeedItemLift(-h)) / h) < 1e-4);
+    // Strictly monotonic everywhere from -0.2 to +1.2 with synchronous world caption scale
     double prev = DKTikTokScaleProgress(-0.2);
+    double prevCaptionWorld = (1.0 - 0.20 * prev) * DKFeedCaptionScaleFactor(prev);
     for (int i = -199; i <= 1200; i++) {
-        double cur = DKTikTokScaleProgress(i / 1000.0);
+        double shown = i / 1000.0;
+        double cur = DKTikTokScaleProgress(shown);
         assert(cur > prev);
+        double sy = 1.0 - 0.20 * cur;
+        double captionWorld = sy * DKFeedCaptionScaleFactor(cur);
+        // Caption world scale shrinks and expands strictly monotonically across the entire stroke (no fixed step!)
+        assert(captionWorld < prevCaptionWorld);
+        if (cur < 0.0) assert(captionWorld > 1.0 && sy > 1.0);
+        if (cur > 0.0 && cur < 1.0) {
+            // Lift and caption scale change smoothly across the entire (0, 1) without hitting a fixed wall early
+            double prevLift = DKFeedItemLift(prev);
+            double curLift = DKFeedItemLift(cur);
+            assert(curLift < prevLift);
+        }
         prev = cur;
+        prevCaptionWorld = captionWorld;
     }
 }
 
@@ -120,24 +141,54 @@ static void check_velocity_preserving_reversals(void) {
     assert(xNext == 1.0 && v == 0.0);
 }
 
-static void check_pretension_and_impulse(void) {
-    assert(DKFeedPreTensionTarget(0.0, 0.0) == 0.0);
-    assert(DKFeedPreTensionTarget(0.0, -1.1) == 0.0);
-    assert(DKFeedPreTensionTarget(1.0, 1.1) == 1.0);
-    assert(DKFeedPreTensionTarget(0.0, 4.5) == 0.0);
-    assert(DKFeedPreTensionTarget(1.0, -4.5) == 1.0);
+static void check_continuous_drag_and_rapid_reversals(void) {
+    // C0 continuity at stroke=0 from any live mid-flight pose
+    assert(fabs(DKFeedContinuousDragTarget(0.0, -1, 0.0) - 0.0) < 1e-12);
+    assert(fabs(DKFeedContinuousDragTarget(1.0, 1, 0.0) - 1.0) < 1e-12);
+    assert(fabs(DKFeedContinuousDragTarget(0.43, -1, 0.0) - 0.43) < 1e-12);
+    assert(fabs(DKFeedContinuousDragTarget(0.43, 1, 0.0) - 0.43) < 1e-12);
+
+    // Smooth monotonic ramp from 0.0 to 1.0 over DKFeedDragStroke with C1 flat landing at stroke=DKFeedDragStroke
     double prev = 0.0;
-    for (int i = 13; i <= 55; i++) {
-        double y = -0.1 * i;
-        double t = DKFeedPreTensionTarget(0.0, y);
-        assert(t >= prev && t <= DKFeedPreTensionMax + 1e-12);
-        prev = t;
+    for (int i = 1; i <= 300; i++) {
+        double s = i * 0.1;
+        double cur = DKFeedContinuousDragTarget(0.0, -1, s);
+        if (s <= DKFeedDragStroke) assert(cur > prev);
+        else assert(fabs(cur - 1.0) < 1e-12);
+        prev = cur;
     }
-    assert(fabs(prev - DKFeedPreTensionMax) < 1e-12);
+    const double eps = 1e-4;
+    double slopeAtStart = (DKFeedContinuousDragTarget(0.0, -1, eps) - 0.0) / eps;
+    double slopeAtEnd = (1.0 - DKFeedContinuousDragTarget(0.0, -1, DKFeedDragStroke - eps)) / eps;
+    assert(slopeAtStart < 1e-3 && slopeAtEnd < 1e-3);
+
+    // Simulate rapid up-and-down continuous swiping at 120 Hz: no discontinuous position or velocity jumps!
+    double shown = 0.0, vel = 0.0;
+    double anchor = 0.0;
+    const double dt = 1.0 / 120.0;
+    for (int step = 1; step <= 18; step++) {
+        double target = DKFeedContinuousDragTarget(anchor, -1, step * 1.4);
+        double next = DKFeedSpringStep(shown, target, &vel, dt, 0);
+        assert(fabs(next - shown) < 0.08);
+        shown = next;
+    }
+    assert(shown > 0.20 && shown < 0.85 && vel > 1.0);
+    // Reverse immediately downward anchored at live shown pose
+    anchor = shown;
+    double velAtTurn = vel;
+    for (int step = 1; step <= 26; step++) {
+        double target = DKFeedContinuousDragTarget(anchor, 1, step * 1.5);
+        double prevVel = vel;
+        double next = DKFeedSpringStep(shown, target, &vel, dt, 0);
+        assert(fabs(next - shown) < 0.08);
+        assert(fabs(vel - prevVel) < 3.2);
+        shown = next;
+    }
+    assert(vel < 0.0 && velAtTurn > 0.0);
 
     double v = 0.0;
     DKFeedApplySwipeImpulse(0.0, 1.0, &v, -1200.0);
-    assert(v > 1.0 && v <= 3.0);
+    assert(v > 1.0 && v <= 2.8);
     double opposing = -3.0;
     DKFeedApplySwipeImpulse(0.2, 1.0, &opposing, -1500.0);
     assert(opposing == -3.0);
@@ -190,7 +241,7 @@ int main(void) {
     check_spring_invariance_and_single_rebound(0);
     check_spring_invariance_and_single_rebound(1);
     check_velocity_preserving_reversals();
-    check_pretension_and_impulse();
+    check_continuous_drag_and_rapid_reversals();
     check_rebound_shape(324.0, 0.0, 83.0);
     check_rebound_shape(254.0, 52.0, 80.0);
     check_rebound_shape(300.0, 76.0, 76.0);
