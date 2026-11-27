@@ -1,6 +1,6 @@
 //
 //  DKGlassTabBarSizeSettings.xm
-//  功能：悬浮玻璃底栏尺寸 —— 胶囊高度（等比缩放）、胶囊长度、拍摄键大小的设置项。
+//  功能：悬浮玻璃底栏的尺寸与收缩细节设置。
 //  几何见 DKGlassTabBar.xm 的 DKGlassLayoutGlass；范围登记在 DKAdjustRange.m。
 //
 
@@ -32,5 +32,10 @@ static AWESettingItemModel *DKGlassTabBarSizeItem(NSString *key, NSString *title
         return DKGlassTabBarSizeItem(DKKeyGlassTabBarPlusSize, @"拍摄键大小",
             @"100% 为默认直径。",
             @"调整右侧拍摄圆键的直径，图标随之缩放；圆键底边离屏幕底边的距离不变。需开启「悬浮玻璃底栏」。");
+    });
+    DKSettingsRegister(DKKeySiriaiHideLine, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeySiriaiHideLine, @"收缩后隐藏短线",
+            @"Siriai 底栏收缩到短线后，将短线隐藏。原有展开手势仍可使用。");
+        return DKSettingsOnChange(item, ^{ DKGlassTabBarRefresh(); });
     });
 }
