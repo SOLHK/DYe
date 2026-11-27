@@ -112,6 +112,9 @@ static CGFloat gSiriaiOpeningMaterial = 1.0;
 static CGFloat gFeedDragTarget = 0.0;
 static BOOL gFeedDirectTracking = NO;
 static CGFloat gFeedLastDragDelta = 0.0;
+static CFTimeInterval gFeedLastDragTime = 0.0;
+static DKFeedReleaseMotion gFeedReleaseMotion;
+static CFTimeInterval gFeedReleaseElapsed = 0.0;
 static CGFloat gFeedElasticExtent = 0.0;
 static CFTimeInterval gFeedLastFrame = 0.0;
 static CGFloat gFeedDragVelocity = 0.0;
@@ -1645,6 +1648,7 @@ static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, NSArray *buttons) {
     gFeedDisplayLink = nil;
     gFeedProgress = 0.0;
     gFeedFollowing = NO;
+    gFeedReleaseMotion.duration = 0.0;
     gFeedOvertravel = 0.0;
     gFeedElasticExtent = 0.0;
     gFeedLastEndpoint = 0;
@@ -1807,6 +1811,7 @@ static void DKGlassFinishFeedMotion(void) {
     gFeedDisplayLink = nil;
     gFeedLastFrame = 0.0;
     gFeedDragVelocity = 0.0;
+    gFeedReleaseMotion.duration = 0.0;
     gFeedLandingBegan = 0.0;
     gFeedLastEndpoint = gFeedCompact ? 1 : 0;
     gFeedOvertravel = 0.0;
@@ -1838,16 +1843,19 @@ static void DKGlassFinishFeedMotion(void) {
         // 离开一小段后才允许同一端再回弹。到位后不动或直接松手均不会重播。
         if (fabs(shown - gFeedLastEndpoint) > kDKFeedLandingRange) gFeedLastEndpoint = -1;
         BOOL endpoint = goal == 0.0 || goal == 1.0;
-        if (endpoint && goal != gFeedLastEndpoint && shown >= 0.0 && shown <= 1.0
+        BOOL approaching = gFeedReleaseMotion.duration == 0.0 ||
+            (gFeedReleaseElapsed >= 1.0 / 30.0 && (goal - shown) * gFeedDragVelocity > 0.0);
+        if (approaching && endpoint && goal != gFeedLastEndpoint && shown >= 0.0 && shown <= 1.0
             && fabs(goal - shown) <= kDKFeedLandingRange && !UIAccessibilityIsReduceMotionEnabled()) {
             gFeedLastEndpoint = (NSInteger)goal;
             gFeedLandingFrom = shown;
             gFeedLandingBegan = now - dt;
             gFeedElasticExtent = 0.0;
+            gFeedReleaseMotion.duration = 0.0;
         }
     }
 
-    if (gFeedLandingBegan > 0.0 || shown != goal) {
+    if (gFeedLandingBegan > 0.0 || gFeedReleaseMotion.duration > 0.0 || shown != goal) {
         if (gFeedLandingBegan > 0.0) {
             double elapsed = now - gFeedLandingBegan;
             shown = DKFeedLandingSample(gFeedLandingFrom, goal, gFeedDragVelocity, elapsed);
@@ -1856,6 +1864,15 @@ static void DKGlassFinishFeedMotion(void) {
                 gFeedDragVelocity = 0.0;
                 gFeedDirectTracking = gFeedFollowing;
                 gFeedElasticExtent = 0.0;
+            }
+        } else if (gFeedReleaseMotion.duration > 0.0) {
+            gFeedReleaseElapsed += dt;
+            double next = DKFeedReleaseSample(gFeedReleaseMotion, goal, gFeedReleaseElapsed);
+            if (dt > 0.0) gFeedDragVelocity = (next - shown) / dt;
+            shown = next;
+            if (gFeedReleaseElapsed >= gFeedReleaseMotion.duration) {
+                gFeedReleaseMotion.duration = 0.0;
+                gFeedDragVelocity = 0.0;
             }
         } else if (gFeedFollowing && gFeedDirectTracking && dt > 0.0 && fabs(goal - shown) <= 6.0 * dt) {
             // 接手后的小幅位移在下一帧原量显示。保留显示速度，以便松手时衔接收尾。
@@ -1874,7 +1891,7 @@ static void DKGlassFinishFeedMotion(void) {
         else if ((gFeedElasticExtent > 0.0 && geometry < 1.0 - kDKFeedLandingRange)
                  || (gFeedElasticExtent < 0.0 && geometry > kDKFeedLandingRange)) gFeedElasticExtent = 0.0;
         DKGlassApplyFeedMotion(geometry);
-        if (gFeedLandingBegan > 0.0 || shown != goal) return;
+        if (gFeedLandingBegan > 0.0 || gFeedReleaseMotion.duration > 0.0 || shown != goal) return;
     }
 
     if (gFeedFollowing) {
@@ -1924,6 +1941,7 @@ BOOL DKGlassTabBarBeginFeedDrag(void) {
     gSiriaiFadingLine = NO;
     gSiriaiFadeGeneration++;
     gFeedFollowing = YES;
+    gFeedReleaseMotion.duration = 0.0;
     gFeedLastDragDelta = 0.0;
     gFeedDragTarget = DKGlassTabBarFeedProgress();
     return gFeedDirectTracking;
@@ -1947,6 +1965,7 @@ void DKGlassTabBarMoveFeedDrag(CGFloat delta) {
         gFeedDragTarget = shown;
     }
     CGFloat lower = MIN(0.0, gFeedElasticExtent), upper = 1.0 + MAX(0.0, gFeedElasticExtent);
+    gFeedLastDragTime = CACurrentMediaTime();
     gFeedDragTarget = MIN(upper, MAX(lower, gFeedDragTarget + delta));
     if (gFeedDragTarget != shown) {
         if (gFeedDisplayLink.paused && CACurrentMediaTime() - gFeedLastFrame >= 0.08) {
@@ -1955,6 +1974,26 @@ void DKGlassTabBarMoveFeedDrag(CGFloat delta) {
         }
         DKGlassStartFeedDisplayLink();
     }
+}
+
+void DKGlassTabBarEndFeedDrag(BOOL compact, CGFloat velocity) {
+    if (!gFeedFollowing) return;
+    if (gFeedDirectTracking && gFeedLandingBegan == 0.0 && gFeedLastDragDelta != 0.0
+        && CACurrentMediaTime() - gFeedLastDragTime < 0.08) {
+        double shown = DKGlassTabBarFeedProgress();
+        double pending = gFeedDragTarget - shown;
+        double speed = gFeedDragVelocity;
+        if (pending * gFeedLastDragDelta > 0.0) {
+            // 刚换向就松手，最后一笔位移可能还没有显示。用它估算速度，保持起点不动。
+            double frame = gFeedDisplayLink.targetTimestamp - gFeedDisplayLink.timestamp;
+            speed = pending / (frame > 0.0 ? frame : 1.0 / 60.0);
+        }
+        if (speed * gFeedLastDragDelta <= 0.0) speed = 0.0;
+        if (velocity * gFeedLastDragDelta > 0.0 && (speed == 0.0 || fabs(velocity) < fabs(speed))) speed = velocity;
+        gFeedReleaseMotion = DKFeedMakeReleaseMotion(shown, compact ? 1.0 : 0.0, speed, gFeedElasticExtent);
+        gFeedReleaseElapsed = 0.0;
+    }
+    DKGlassTabBarSetFeedCompact(compact, YES);
 }
 
 void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated) {
@@ -1978,7 +2017,7 @@ void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated) {
         gFeedDragVelocity = 0.0;
     }
     if (!animated || !gBar.window || UIAccessibilityIsReduceMotionEnabled()
-        || (gFeedLandingBegan == 0.0 && gFeedOvertravel == 0.0 && target == gFeedProgress)) {
+        || (gFeedReleaseMotion.duration == 0.0 && gFeedLandingBegan == 0.0 && gFeedOvertravel == 0.0 && target == gFeedProgress)) {
         DKGlassFinishFeedMotion();
         return;
     }

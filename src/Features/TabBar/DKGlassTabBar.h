@@ -39,6 +39,8 @@ BOOL DKGlassTabBarFeedCompact(void);
 /// 接手正在播放的动效时返回 YES，后续只传手指相对接手位置的增量。
 BOOL DKGlassTabBarBeginFeedDrag(void);
 void DKGlassTabBarMoveFeedDrag(CGFloat delta);
+/// 正常松手时同时传入与拖动增量同向、按行程归一化的速度。
+void DKGlassTabBarEndFeedDrag(BOOL compact, CGFloat velocity);
 void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated);
 BOOL DKGlassTabBarFeedAllowsHit(UIView *bar, CGPoint point);
 

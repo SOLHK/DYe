@@ -20,7 +20,7 @@ static inline double DKSiriaiSmoothstep(double from, double to, double value) {
     return t * t * (3.0 - 2.0 * t);
 }
 
-static const double DKFeedLandingDuration = 1.0 / 12.0 + 0.22;
+static const double DKFeedLandingDuration = 1.0 / 12.0 + 0.23;
 
 // 端点前接住当前速度，只越过一次。到顶与落稳时速度都为零。
 static inline double DKFeedLandingSample(double from, double end, double velocity, double elapsed) {
@@ -41,10 +41,17 @@ static inline double DKFeedLandingSample(double from, double end, double velocit
         return peak + r * r * (r * r * (from - peak) + 4.0 * r * u * (p1 - peak)
                                + 6.0 * u * u * (p2 - peak));
     }
-    // 保留转向后的前 60ms，只在余下的回程中平滑摊开最后 20ms。
-    const double tailStart = 0.06;
-    double returnTime = DKFeedLandingDuration - peakTime;
+    // 最后 50ms 将取样时钟的速度由 1 平滑降为 0。积分后走完原曲线最后 40ms。
+    const double finishWindow = 0.05;
+    double finishTime = DKFeedLandingDuration - peakTime;
     double sincePeak = elapsed - peakTime;
+    double finishPhase = fmax(0.0, (sincePeak - (finishTime - finishWindow)) / finishWindow);
+    double squared = finishPhase * finishPhase;
+    sincePeak -= finishWindow / 5.0 * squared * squared * finishPhase;
+
+    // 原回程曲线在转向后的前 60ms 保留起步速度。
+    const double tailStart = 0.06;
+    double returnTime = finishTime - finishWindow / 5.0;
     double x = fmax(0.0, (sincePeak - tailStart) / (returnTime - tailStart));
     double delay = (returnTime - baseReturnTime) * x * x * x * (10.0 + x * (-15.0 + 6.0 * x));
     double u = (sincePeak - delay) / baseReturnTime;
@@ -90,6 +97,34 @@ static inline double DKFeedFollowStep(double shown, double target, double *veloc
     double speed = (*velocity - frequency * lag * dt) * decay;
     *velocity = fmax(-maxSpeed, fmin(maxSpeed, speed));
     return shown + copysign(fmin(fabs(movement), maxSpeed * dt), gap);
+}
+
+typedef struct {
+    double from, velocity, coastTime, duration;
+} DKFeedReleaseMotion;
+
+// 刚换向就松手，延续最后的速度，滑行的最远位置限制在已有的回弹范围内。
+static inline DKFeedReleaseMotion DKFeedMakeReleaseMotion(double from, double goal, double velocity, double extent) {
+    DKFeedReleaseMotion motion = {from, fmax(-6.0, fmin(6.0, velocity)), 0.0, 0.0};
+    if (motion.velocity == 0.0) return motion;
+    double distance = goal - from;
+    double room = motion.velocity > 0.0 ? 1.0 + fmax(0.0, extent) - from : from - fmin(0.0, extent);
+    if (motion.velocity * distance > 0.0) room = fabs(distance);
+    if (room <= 0.0) return motion;
+    motion.coastTime = fmin(0.045, room / fabs(motion.velocity));
+    motion.duration = 0.12 + 0.15 * sqrt(fmin(1.0, fabs(distance)));
+    return motion;
+}
+
+static inline double DKFeedReleaseSample(DKFeedReleaseMotion motion, double goal, double elapsed) {
+    if (elapsed <= 0.0) return motion.from;
+    if (elapsed >= motion.duration) return goal;
+    double coast = motion.from - motion.velocity * motion.coastTime * expm1(-elapsed / motion.coastTime);
+    const double coastLead = 1.0 / 30.0;
+    if (elapsed <= coastLead) return coast;
+    double u = (elapsed - coastLead) / (motion.duration - coastLead);
+    double blend = u * u * u * (10.0 + u * (-15.0 + 6.0 * u));
+    return coast + (goal - coast) * blend;
 }
 
 // 白色随实际的尺寸变化退去。反向拖动继续退白，松手收到底后再变白。

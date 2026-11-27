@@ -110,6 +110,45 @@ static void check_follow(double hz) {
     }
 }
 
+static void check_release(double hz) {
+    const double dt = 1.0 / hz;
+    const double splice = 1.0 / 30.0;
+    const double h = 1e-6;
+    for (int end = 0; end <= 1; end++) {
+        double sign = end == 1 ? 1.0 : -1.0;
+        double extent = sign * 0.02;
+        double lower = fmin(0.0, extent), upper = 1.0 + fmax(0.0, extent);
+        double from = end + sign * 0.008;
+        assert(DKFeedMakeReleaseMotion(from, end, 0.0, extent).duration == 0.0);
+        DKFeedReleaseMotion blocked = DKFeedMakeReleaseMotion(end + extent, end, sign, extent);
+        assert(blocked.duration == 0.0 && DKFeedReleaseSample(blocked, end, dt) == end);
+        for (int i = 0; i < 4; i++) {
+            double velocity = sign * (double[]){0.005, -0.005, 12.0, -12.0}[i];
+            DKFeedReleaseMotion motion = DKFeedMakeReleaseMotion(from, end, velocity, extent);
+            assert(motion.duration > splice && motion.coastTime > 0.0);
+            assert(fabs(motion.velocity) == fmin(6.0, fabs(velocity)));
+            assert(DKFeedReleaseSample(motion, end, 0.0) == from);
+            // A release just before a refresh starts at the last pose and travels
+            // in the finger's direction, even if the configured endpoint lies behind it.
+            double first = DKFeedReleaseSample(motion, end, dt);
+            assert((first - from) * velocity > 0.0);
+            double expected = from - motion.velocity * motion.coastTime * expm1(-dt / motion.coastTime);
+            assert(fabs(first - expected) <= 1e-12);
+            for (int frame = 1; frame <= (int)ceil(motion.duration * hz); frame++) {
+                double shown = DKFeedReleaseSample(motion, end, frame * dt);
+                assert(shown >= lower - 1e-12 && shown <= upper + 1e-12);
+                if (sign * velocity < 0.0) assert(sign * (shown - end) >= -1e-12);
+            }
+            double at = DKFeedReleaseSample(motion, end, splice);
+            double before = DKFeedReleaseSample(motion, end, splice - h);
+            double after = DKFeedReleaseSample(motion, end, splice + h);
+            assert(fabs((after - at) / h - (at - before) / h) < 0.001);
+            assert(fabs(DKFeedReleaseSample(motion, end, motion.duration - h) - end) / h < 1e-6);
+            assert(DKFeedReleaseSample(motion, end, motion.duration) == end);
+        }
+    }
+}
+
 static void check_landing(double end, double hz) {
     const double direction = end == 1.0 ? 1.0 : -1.0;
     const double peakTime = 1.0 / 12.0;
@@ -184,9 +223,14 @@ static void check_landing_tail(double end) {
         double fraction = (pose - end) / amplitude;
         assert(fraction >= low[i] && fraction <= high[i]);
     }
-    double late = DKFeedLandingSample(from, end, 0.0, peakTime + 0.21);
-    assert((late - end) / amplitude > 0.0);
-    assert(DKFeedLandingSample(from, end, 0.0, peakTime + 0.22) == end);
+    // Frame 11 is still on the measured return. At the former 220ms cutoff a
+    // subpixel remainder is still moving. The final clock eases down to rest.
+    double atOldEnd = (DKFeedLandingSample(from, end, 0.0, peakTime + 0.22) - end) / amplitude;
+    assert(atOldEnd > 0.0 && atOldEnd < 0.00002);
+    double fourMs = (DKFeedLandingSample(from, end, 0.0, DKFeedLandingDuration - 0.004) - end) / amplitude;
+    double twoMs = (DKFeedLandingSample(from, end, 0.0, DKFeedLandingDuration - 0.002) - end) / amplitude;
+    assert(twoMs > 0.0 && twoMs < fourMs / 32.0);
+    assert(DKFeedLandingSample(from, end, 0.0, peakTime + 0.23) == end);
 }
 
 static void check_rebound_shape(double capsule, double camera, double bottomLimit) {
@@ -234,6 +278,9 @@ int main(void) {
     check_follow(30.0);
     check_follow(60.0);
     check_follow(120.0);
+    check_release(30.0);
+    check_release(60.0);
+    check_release(120.0);
     for (int end = 0; end <= 1; end++) {
         check_landing(end, 30.0);
         check_landing(end, 60.0);
