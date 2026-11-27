@@ -7,10 +7,9 @@
 static const double DKSiriaiHiddenProgress = 1.18;
 
 typedef struct {
-    double sx, sy;
-    double centerX, centerY;
-    double lineX, lineY, lineWidth, lineHeight;
-    double bodyAlpha, lineAlpha;
+    double width, height, centerX, centerY;
+    double cameraScale, cameraX, cameraY;
+    double contentAlpha, surfaceAlpha, fill;
 } DKSiriaiDockGeometry;
 
 static inline double DKSiriaiSmoothstep(double from, double to, double value) {
@@ -18,25 +17,35 @@ static inline double DKSiriaiSmoothstep(double from, double to, double value) {
     return t * t * (3.0 - 2.0 * t);
 }
 
+// 单调三次曲线：承接松手时沿目标方向的速度，抵达端点时速度为零。
+static inline double DKSiriaiSettleFraction(double time, double slope) {
+    double u = fmax(0.0, fmin(1.0, time));
+    double s = fmax(0.0, fmin(3.0, slope));
+    return u * (s + u * (3.0 - 2.0 * s + u * (s - 2.0)));
+}
+
 // 局部原点在展开时玻璃组的左上角，长条和整个 Dock 共用水平中线。
-static inline DKSiriaiDockGeometry DKSiriaiDockShape(double width, double height, double bottomLimit, double progress) {
+static inline DKSiriaiDockGeometry DKSiriaiDockShape(double capsuleWidth, double capsuleHeight, double camera,
+                                                    double gap, double bottomLimit, double progress) {
     double p = fmax(0.0, fmin(1.0, progress));
+    double q = p * (1.20 - 0.20 * p);
+    double width = capsuleWidth + gap + camera;
+    double height = fmax(capsuleHeight, camera);
+    double thin = fmin(capsuleHeight, fmax(2.0, fmin(4.0, capsuleHeight * 0.037)));
+    double endBottom = fmin(height * 1.14 + thin * 0.5, bottomLimit);
+    // 高度和底边共用同一进度。胶囊在抵达下沿前已经完成相应压缩。
+    double bottom = height + (endBottom - height) * q;
     DKSiriaiDockGeometry shape;
-    double pulse = DKSiriaiSmoothstep(0.76, 0.93, p) * (1.0 - DKSiriaiSmoothstep(0.93, 1.0, p));
-    double thin = fmin(height, fmax(2.0, fmin(4.0, height * 0.037)));
-    shape.lineWidth = width * 0.141 * (1.0 + 0.46 * pulse);
-    shape.lineHeight = thin * (1.0 + 1.65 * pulse);
-    shape.lineX = width * 0.5;
-    shape.lineY = fmin(height * 1.14, bottomLimit - thin * 1.325);
-    double shrink = p * (0.30 + 0.70 * p);
-    shape.sx = 1.0 - 0.859 * shrink;
-    shape.sy = shape.sx + (thin / height - 0.141) * DKSiriaiSmoothstep(0.65, 1.0, p);
-    shape.centerX = shape.lineX;
-    shape.centerY = height * 0.5 + (shape.lineY - height * 0.5) * (1.0 - pow(1.0 - p, 6.0))
-        + height * 2.0 * fmax(-0.05, fmin(0.0, progress));
-    shape.bodyAlpha = 1.0 - DKSiriaiSmoothstep(0.64, 1.0, p);
-    shape.lineAlpha = DKSiriaiSmoothstep(0.42, 0.94, p)
-        * (1.0 - DKSiriaiSmoothstep(1.0, DKSiriaiHiddenProgress, progress));
+    shape.width = capsuleWidth + (width * 0.141 - capsuleWidth) * q;
+    shape.height = capsuleHeight + (thin - capsuleHeight) * q;
+    shape.cameraScale = 1.0 - q;
+    shape.centerX = (width - (camera + gap) * shape.cameraScale) * 0.5;
+    shape.centerY = bottom - shape.height * 0.5;
+    shape.cameraX = shape.centerX + shape.width * 0.5 + (gap + camera * 0.5) * shape.cameraScale;
+    shape.cameraY = bottom - camera * shape.cameraScale * 0.5;
+    shape.contentAlpha = 1.0 - DKSiriaiSmoothstep(0.48, 0.93, p);
+    shape.fill = DKSiriaiSmoothstep(0.80, 1.0, p);
+    shape.surfaceAlpha = 1.0 - DKSiriaiSmoothstep(1.0, DKSiriaiHiddenProgress, progress);
     return shape;
 }
 

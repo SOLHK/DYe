@@ -108,7 +108,13 @@ static BOOL gSiriaiHidesLine = NO;
 static BOOL gSiriaiFadingLine = NO;
 static NSUInteger gSiriaiFadeGeneration = 0;
 static CGFloat gSiriaiPickupTail = 0.0;
-static CALayer *gSiriaiLine = nil;
+static CFTimeInterval gSiriaiLastSample = 0.0;
+static CGFloat gSiriaiDragVelocity = 0.0;
+static __weak UIView *gSiriaiStyledPlatter = nil;
+static UIColor *gSiriaiOriginalBorder = nil;
+static UIColor *gSiriaiInk = nil;
+static CGFloat gSiriaiOriginalRadius = 0.0;
+static CGFloat gSiriaiOriginalBorderWidth = 0.0;
 static CGFloat gFeedSpringStart = 0.0;
 static CFTimeInterval gFeedSpringBegan = 0.0;
 static CADisplayLink *gFeedDisplayLink = nil;
@@ -171,7 +177,7 @@ UIVisualEffectView *DKGlassPlusKeyCurrent(void) {
 static __weak UIView *gPlatter = nil;
 
 UIView *DKGlassPlatterCurrent(void) {
-    return (gCollapsed || gNativeCoverActive || (gHostSide == DKTabBarCollapseSideSiriai && gPlatter.alpha < 0.10)) ? nil : gPlatter;
+    return (gCollapsed || gNativeCoverActive || (gHostSide == DKTabBarCollapseSideSiriai && gBar.accessibilityElementsHidden)) ? nil : gPlatter;
 }
 
 #pragma mark - 小工具
@@ -234,7 +240,7 @@ CGRect DKGlassTabBarMainCapsuleFrame(UIViewController *page) {
     UIView *bar = gCapsuleBar;
     UIWindow *window = page.viewIfLoaded.window;
     if (gNativeCoverActive || !window || window != bar.window || CGRectIsEmpty(gCapsuleFrame)) return CGRectNull;
-    if (gHostSide == DKTabBarCollapseSideSiriai && gPlatter.alpha < 0.10) return CGRectNull;
+    if (gHostSide == DKTabBarCollapseSideSiriai && gBar.accessibilityElementsHidden) return CGRectNull;
     for (UIView *view = bar; view && view != window; view = view.superview) {
         if (view.hidden || view.alpha <= 0.01) return CGRectNull;
     }
@@ -1310,43 +1316,50 @@ static void DKGlassApplySiriaiMotion(CGFloat progress) {
     CGRect group = gFeedCapsuleAtRest;
     BOOL hasCamera = !CGRectIsEmpty(gFeedCameraAtRest);
     if (hasCamera) group = CGRectUnion(group, gFeedCameraAtRest);
-    CGFloat height = CGRectGetHeight(group);
-    if (height <= 0.0) return;
+    CGFloat width = CGRectGetWidth(gFeedCapsuleAtRest), height = CGRectGetHeight(gFeedCapsuleAtRest);
+    if (width <= 0.0 || height <= 0.0) return;
     CGFloat x = CGRectGetMinX(group), y = CGRectGetMinY(group);
-    BOOL restoringHiddenLine = !gFeedFollowing && gFeedDisplayLink && !gFeedCompact && gFeedSpringStart > 1.0;
-    DKSiriaiDockGeometry shape = DKSiriaiDockShape(CGRectGetWidth(group), height, CGRectGetMaxY(gDouyinBar.bounds) - y,
-        (gSiriaiFadingLine || gSiriaiPickupTail > 0.0 || restoringHiddenLine) ? progress : MIN(1.0, progress));
-    CGPoint pivot = CGPointMake(CGRectGetMidX(group), CGRectGetMidY(group));
+    DKSiriaiDockGeometry shape = DKSiriaiDockShape(width, height, hasCamera ? CGRectGetWidth(gFeedCameraAtRest) : 0.0,
+        hasCamera ? kDKPlusKeyGap : 0.0, CGRectGetMaxY(gDouyinBar.bounds) - y, progress);
+    CGPoint pivot = CGPointMake(CGRectGetMidX(gFeedCapsuleAtRest), CGRectGetMidY(gFeedCapsuleAtRest));
     CGPoint target = CGPointMake(x + shape.centerX, y + shape.centerY);
-    CGPoint center = CGPointMake(target.x + (gFeedHostAtRest.x - pivot.x) * shape.sx,
-                                 target.y + (gFeedHostAtRest.y - pivot.y) * shape.sy);
-    DKGlassSetViewGeometry(gBar, CGAffineTransformMakeScale(gFeedBaseScale * shape.sx, gFeedBaseScale * shape.sy), center);
-    gCapsuleFrame = CGRectMake(target.x + (CGRectGetMinX(gFeedCapsuleAtRest) - pivot.x) * shape.sx,
-                               target.y + (CGRectGetMinY(gFeedCapsuleAtRest) - pivot.y) * shape.sy,
-                               CGRectGetWidth(gFeedCapsuleAtRest) * shape.sx, CGRectGetHeight(gFeedCapsuleAtRest) * shape.sy);
-    if (gPlatter.alpha != shape.bodyAlpha) gPlatter.alpha = shape.bodyAlpha;
-    BOOL controlsHidden = shape.bodyAlpha < 0.10;
+    CGFloat sx = shape.width / width, sy = shape.height / height;
+    CGPoint center = CGPointMake(target.x + (gFeedHostAtRest.x - pivot.x) * sx,
+                                 target.y + (gFeedHostAtRest.y - pivot.y) * sy);
+    DKGlassSetViewGeometry(gBar, CGAffineTransformMakeScale(gFeedBaseScale * sx, gFeedBaseScale * sy), center);
+    gCapsuleFrame = CGRectMake(target.x - shape.width * 0.5, target.y - shape.height * 0.5, shape.width, shape.height);
+    if (gPlatter.alpha != shape.surfaceAlpha) gPlatter.alpha = shape.surfaceAlpha;
+    BOOL controlsHidden = shape.contentAlpha < 0.10;
     if (gBar.accessibilityElementsHidden != controlsHidden) gBar.accessibilityElementsHidden = controlsHidden;
     for (DKFeedDockItemView *part in gFeedDockItems) {
+        if (part.icon.alpha != shape.contentAlpha) part.icon.alpha = shape.contentAlpha;
         if (part.caption && !part.caption.hidden) {
+            if (part.caption.alpha != shape.contentAlpha) part.caption.alpha = shape.contentAlpha;
             CGAffineTransform shift = CGAffineTransformMakeTranslation(0.0, -7.0);
             if (!CGAffineTransformEqualToTransform(part.icon.transform, shift)) part.icon.transform = shift;
         }
     }
     if (hasCamera) {
-        center = CGPointMake(target.x + (CGRectGetMidX(gFeedCameraAtRest) - pivot.x) * shape.sx,
-                             target.y + (CGRectGetMidY(gFeedCameraAtRest) - pivot.y) * shape.sy);
-        DKGlassSetViewGeometry(gPlusKey, CGAffineTransformMakeScale(shape.sx, shape.sy), center);
-        if (gPlusKey.alpha != shape.bodyAlpha) gPlusKey.alpha = shape.bodyAlpha;
+        CGFloat cameraScale = MAX(0.001, shape.cameraScale);
+        center = CGPointMake(x + shape.cameraX, y + shape.cameraY);
+        DKGlassSetViewGeometry(gPlusKey, CGAffineTransformMakeScale(cameraScale, cameraScale), center);
+        if (gPlusKey.alpha != shape.contentAlpha) gPlusKey.alpha = shape.contentAlpha;
         if (gPlusKey.accessibilityElementsHidden != controlsHidden) gPlusKey.accessibilityElementsHidden = controlsHidden;
     }
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    gSiriaiLine.bounds = CGRectMake(0, 0, shape.lineWidth, shape.lineHeight);
-    gSiriaiLine.position = CGPointMake(x + shape.lineX, y + shape.lineY);
-    gSiriaiLine.cornerRadius = shape.lineHeight / 2.0;
-    gSiriaiLine.opacity = gNativeCoverActive ? 0.0f : (float)shape.lineAlpha;
-    [CATransaction commit];
+    // 只给原胶囊本身的边缘加深，细条与展开的玻璃共用一个外轮廓。
+    CALayer *surface = gPlatter.layer;
+    CGFloat halfHeight = CGRectGetHeight(gPlatter.bounds) * 0.5;
+    CGFloat border = gSiriaiOriginalBorderWidth + (halfHeight - gSiriaiOriginalBorderWidth) * shape.fill;
+    CGFloat radius = shape.fill > 0.0 ? halfHeight : gSiriaiOriginalRadius;
+    CGColorRef color = (shape.fill > 0.0 ? gSiriaiInk : gSiriaiOriginalBorder).CGColor;
+    if (surface && (surface.borderWidth != border || surface.cornerRadius != radius || surface.borderColor != color)) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        surface.borderWidth = border;
+        surface.cornerRadius = radius;
+        surface.borderColor = color;
+        [CATransaction commit];
+    }
 }
 
 // 拖动和回弹只更新现有视图的变换与透明度。UITabBar 的布局、图标和选中透镜都留在稳定的坐标系里。
@@ -1481,13 +1494,14 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
         CGFloat accessory = available ? kDKPlusKeyGap + diameter * kDKFeedCompactHeight : 0.0;
         gFeedCompactCapsuleWidth = MAX(MIN(capsuleWidth, count * 44.0), group * kDKFeedCompactWidth - accessory);
         if (gHostSide == DKTabBarCollapseSideSiriai) {
-            if (!gSiriaiLine) {
-                gSiriaiLine = [CALayer layer];
-                gSiriaiLine.opacity = 0.0f;
-                gSiriaiLine.cornerCurve = kCACornerCurveContinuous;
+            if (gSiriaiStyledPlatter != platterView) {
+                gSiriaiStyledPlatter = platterView;
+                CGColorRef original = platterView.layer.borderColor;
+                gSiriaiOriginalBorder = original ? [UIColor colorWithCGColor:original] : nil;
+                gSiriaiOriginalBorderWidth = platterView.layer.borderWidth;
+                gSiriaiOriginalRadius = platterView.layer.cornerRadius;
             }
-            if (gSiriaiLine.superlayer != douyinBar.layer) [douyinBar.layer insertSublayer:gSiriaiLine below:host.layer];
-            gSiriaiLine.backgroundColor = DKGlassInkColor(YES).CGColor;
+            gSiriaiInk = DKGlassInkColor(YES);
             BOOL hideLine = DKPrefBool(DKKeySiriaiHideLine);
             if (hideLine != gSiriaiHidesLine) {
                 gSiriaiHidesLine = hideLine;
@@ -1583,8 +1597,9 @@ static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, NSArray *buttons) {
     gFeedDisplayLink = nil;
     gFeedProgress = 0.0;
     gFeedFollowing = NO;
-    [gSiriaiLine removeFromSuperlayer];
-    gSiriaiLine = nil;
+    gSiriaiStyledPlatter = nil;
+    gSiriaiInk = nil;
+    gSiriaiOriginalBorder = nil;
     gSiriaiPickupTail = 0.0;
     gSiriaiHidesLine = NO;
     gSiriaiFadingLine = NO;
@@ -1744,7 +1759,9 @@ static void DKGlassFinishFeedMotion(void) {
 - (void)advance:(CADisplayLink *)link {
     CFTimeInterval elapsed = MAX(0.0, link.targetTimestamp - gFeedSpringBegan);
     BOOL siriai = gHostSide == DKTabBarCollapseSideSiriai;
-    CFTimeInterval duration = siriai ? (gSiriaiFadingLine ? 0.18 : 0.55) : kDKFeedDockDuration;
+    CGFloat target = DKGlassFeedRestTarget(gFeedCompact);
+    CGFloat distance = target - gFeedSpringStart;
+    CFTimeInterval duration = siriai ? (gSiriaiFadingLine ? 0.18 : 0.14 + 0.18 * fabs(distance)) : kDKFeedDockDuration;
     if (elapsed >= duration) {
         [link invalidate];
         gFeedDisplayLink = nil;
@@ -1752,10 +1769,12 @@ static void DKGlassFinishFeedMotion(void) {
         return;
     }
     // 阻尼弹簧从手指松开那一帧的位置出发，两端使用同一条曲线。
-    CGFloat target = DKGlassFeedRestTarget(gFeedCompact);
-    CGFloat decay = siriai ? 13.5 : 20.0, frequency = siriai ? 12.5 : 15.0;
-    CGFloat response = gSiriaiFadingLine ? 1.0 - DKSiriaiSmoothstep(0.0, duration, elapsed)
-        : exp(-decay * elapsed) * (cos(frequency * elapsed) + (decay / frequency) * sin(frequency * elapsed));
+    if (siriai) {
+        CGFloat slope = distance != 0.0 && !gSiriaiFadingLine ? gSiriaiDragVelocity * duration / distance : 0.0;
+        DKGlassApplyFeedMotion(gFeedSpringStart + distance * DKSiriaiSettleFraction(elapsed / duration, slope));
+        return;
+    }
+    CGFloat response = exp(-20.0 * elapsed) * (cos(15.0 * elapsed) + (20.0 / 15.0) * sin(15.0 * elapsed));
     DKGlassApplyFeedMotion(target + (gFeedSpringStart - target) * response);
 }
 @end
@@ -1774,7 +1793,9 @@ void DKGlassTabBarSetFeedProgress(CGFloat progress) {
     [gFeedDisplayLink invalidate];
     gFeedDisplayLink = nil;
     if (!gFeedFollowing) {
-        gSiriaiPickupTail = gSiriaiFadingLine ? MAX(0.0, gFeedProgress - 1.0) : 0.0;
+        gSiriaiPickupTail = MAX(0.0, gFeedProgress - 1.0);
+        gSiriaiLastSample = 0.0;
+        gSiriaiDragVelocity = 0.0;
         gSiriaiFadingLine = NO;
         gSiriaiFadeGeneration++;
     }
@@ -1784,6 +1805,11 @@ void DKGlassTabBarSetFeedProgress(CGFloat progress) {
     if (gHostSide == DKTabBarCollapseSideSiriai) {
         gSiriaiPickupTail = MIN(gSiriaiPickupTail, MAX(0.0, p - (2.0 - DKSiriaiHiddenProgress)));
         p += gSiriaiPickupTail;
+        CFTimeInterval now = CACurrentMediaTime();
+        CFTimeInterval dt = now - gSiriaiLastSample;
+        if (dt > 0.001 && dt < 0.08) gSiriaiDragVelocity = (p - gFeedProgress) / dt;
+        else if (dt >= 0.08) gSiriaiDragVelocity = 0.0;
+        gSiriaiLastSample = now;
     }
     DKGlassApplyFeedMotion(p);
 }
@@ -1809,12 +1835,13 @@ void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated) {
     }
     gFeedSpringStart = gFeedProgress;
     gFeedSpringBegan = CACurrentMediaTime();
+    if (gFeedSpringBegan - gSiriaiLastSample >= 0.08) gSiriaiDragVelocity = 0.0;
     DKGlassStartFeedDisplayLink();
 }
 
 BOOL DKGlassTabBarFeedAllowsHit(UIView *bar, CGPoint point) {
     if (gFeedProgress <= 0.005 || gNativeCoverActive || bar != gCapsuleBar) return YES;
-    if (gHostSide == DKTabBarCollapseSideSiriai && gPlatter.alpha < 0.10) return NO;
+    if (gHostSide == DKTabBarCollapseSideSiriai && gBar.accessibilityElementsHidden) return NO;
     return CGRectContainsPoint(gCapsuleFrame, point)
         || (gPlusKey && !gPlusKey.isHidden && CGRectContainsPoint([gPlusKey convertRect:gPlusKey.bounds toView:bar], point));
 }

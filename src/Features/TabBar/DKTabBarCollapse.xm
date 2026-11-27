@@ -12,7 +12,6 @@
 #import "DKUtils.h"
 #import "DKVideoFeedTable.h"
 #import "DouyinHeaders.h"
-#import <objc/runtime.h>
 
 @interface _TtC5UIKit20_UITabBarPlatterView : UIView
 @end
@@ -27,7 +26,7 @@ static const CGFloat kDKFeedShortUpDistance = 14.0;
 static const CGFloat kDKFeedCompactDistance = 32.0;
 static const CGFloat kDKFeedFlickProjection = 0.08;
 static const CGFloat kDKFeedVerticalRatio = 1.2;
-static const NSTimeInterval kDKSiriaiPageFallbackDelay = 0.50;
+static const CGFloat kDKSiriaiSettleDistance = 8.0;
 
 static BOOL DKCollapseSupported(void) {
     return DKGlassOSAvailable() && UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone;
@@ -61,7 +60,7 @@ static NSIndexPath *DKFeedPageAtOffset(UITableView *table, CGPoint offset) {
 }
 
 static CGFloat DKFeedMotionTravel(CGFloat height, BOOL siriai) {
-    return siriai ? MIN(300.0, MAX(120.0, height * 0.32))
+    return siriai ? MIN(104.0, MAX(52.0, height * 0.12))
                   : MIN(200.0, MAX(84.0, height * 0.22));
 }
 
@@ -70,8 +69,6 @@ static CGFloat DKFeedMotionTravel(CGFloat height, BOOL siriai) {
 - (void)resetFeedGesture;
 - (void)handleFeedPan:(UIPanGestureRecognizer *)pan;
 - (void)cancelFeedPan:(UIPanGestureRecognizer *)pan;
-- (void)recordSiriaiPageAtOffset:(CGPoint)offset table:(UITableView *)table;
-- (void)recordSiriaiSettledPage:(UITableView *)table;
 @end
 
 @implementation DKTabBarCollapsePanTarget {
@@ -79,8 +76,6 @@ static CGFloat DKFeedMotionTravel(CGFloat height, BOOL siriai) {
     __weak UIPanGestureRecognizer *_feedPan;
     DKTabBarCollapseSide _feedSide;
     NSIndexPath *_feedStartPage;
-    NSIndexPath *_feedTargetPage;
-    NSUInteger _feedGeneration;
     NSInteger _feedDirection;
     CGFloat _feedLastY;
     CGFloat _feedExtremeY;
@@ -90,15 +85,11 @@ static CGFloat DKFeedMotionTravel(CGFloat height, BOOL siriai) {
     BOOL _feedStartedCompact;
     BOOL _feedTargetCompact;
     BOOL _feedRevealed;
-    BOOL _feedWaitingForPage;
 }
 
 - (void)resetFeedGesture {
-    _feedGeneration++;
     _feedPan = nil;
     _feedStartPage = nil;
-    _feedTargetPage = nil;
-    _feedWaitingForPage = NO;
 }
 
 - (void)finishFeedPanCompact:(BOOL)compact {
@@ -108,44 +99,22 @@ static CGFloat DKFeedMotionTravel(CGFloat height, BOOL siriai) {
 
 - (void)cancelFeedPan:(UIPanGestureRecognizer *)pan {
     if (_feedPan != pan) return;
-    if (_feedWaitingForPage) {
-        [self resetFeedGesture];
-        return;
-    }
     [self finishFeedPanCompact:_feedStartedCompact];
-}
-
-- (void)recordSiriaiPageAtOffset:(CGPoint)offset table:(UITableView *)table {
-    if (_feedSide != DKTabBarCollapseSideSiriai || _feedPan.view != table || !_feedStartPage) return;
-    NSIndexPath *page = DKFeedPageAtOffset(table, offset);
-    if (!page) return;
-    _feedTargetPage = page;
-    if (_feedWaitingForPage) {
-        BOOL next = [page compare:_feedStartPage] == NSOrderedDescending;
-        DKTabBarCollapseSide side = DKTabBarCollapseCurrentSide();
-        if (next && side == DKTabBarCollapseSideSiriai && DKFeedCanTrackTable(table, side)) {
-            [self finishFeedPanCompact:YES];
-        } else {
-            [self resetFeedGesture];
-        }
-    }
-}
-
-- (void)recordSiriaiSettledPage:(UITableView *)table {
-    if (_feedWaitingForPage) [self recordSiriaiPageAtOffset:table.contentOffset table:table];
 }
 
 - (void)handleFeedPan:(UIPanGestureRecognizer *)pan {
     UITableView *table = (UITableView *)pan.view;
+    UIGestureRecognizerState state = pan.state;
     DKTabBarCollapseSide side = DKTabBarCollapseCurrentSide();
-    if (pan.state == UIGestureRecognizerStateBegan) {
+    BOOL siriai = side == DKTabBarCollapseSideSiriai;
+    if (state == UIGestureRecognizerStateBegan) {
         if (!DKFeedCanTrackTable(table, side)) return;
         [self resetFeedGesture];
         _feedPan = pan;
         _feedSide = side;
-        _feedStartPage = DKFeedPageAtOffset(table, table.contentOffset);
+        if (!siriai) _feedStartPage = DKFeedPageAtOffset(table, table.contentOffset);
         _feedDirection = 0;
-        _feedMotionTravel = DKFeedMotionTravel(CGRectGetHeight(table.bounds), side == DKTabBarCollapseSideSiriai);
+        _feedMotionTravel = DKFeedMotionTravel(CGRectGetHeight(table.bounds), siriai);
         _feedStartedCompact = DKGlassTabBarFeedCompact();
         _feedTargetCompact = _feedStartedCompact;
         _feedRevealed = NO;
@@ -155,14 +124,17 @@ static CGFloat DKFeedMotionTravel(CGFloat height, BOOL siriai) {
     }
 
     if (_feedPan != pan) return;
-    if (pan.state == UIGestureRecognizerStateCancelled || pan.state == UIGestureRecognizerStateFailed
-        || side != _feedSide || !DKFeedCanTrackTable(table, side)) {
+    // 起手已检查当前根表。切页、原生覆盖和视图离窗会走重置入口，不在每帧遍历控制器。
+    UIWindow *window = table.window;
+    if (state == UIGestureRecognizerStateCancelled || state == UIGestureRecognizerStateFailed
+        || side != _feedSide || !window || window != DKGlassBarHostCurrent().window || !table.isScrollEnabled) {
         [self cancelFeedPan:pan];
         return;
     }
 
-    BOOL ended = pan.state == UIGestureRecognizerStateEnded;
-    CGPoint translation = [pan translationInView:table.window];
+    BOOL ended = state == UIGestureRecognizerStateEnded;
+    // 松手时保持最后一次屏幕位置。末帧的速度只决定收尾目标，不另写一个跟手帧。
+    CGPoint translation = ended && _feedDirection ? CGPointMake(0.0, _feedLastY) : [pan translationInView:window];
     CGFloat y = translation.y;
     if (_feedDirection == 0) {
         if (fabs(y) < kDKFeedJitter || fabs(y) <= kDKFeedVerticalRatio * fabs(translation.x)) {
@@ -175,13 +147,14 @@ static CGFloat DKFeedMotionTravel(CGFloat height, BOOL siriai) {
     }
 
     // 用屏幕坐标的有符号增量驱动宽度。锁定纵向后，小幅反向也立即反映在画面上。
-    BOOL siriai = side == DKTabBarCollapseSideSiriai;
-    CGFloat delta = y - _feedLastY;
-    _feedLastY = y;
-    CGFloat progress = MIN(1.0, MAX(0.0, _feedProgress + (siriai ? delta : -delta) / _feedMotionTravel));
-    if (progress != _feedProgress) {
-        _feedProgress = progress;
-        DKGlassTabBarSetFeedProgress(progress);
+    if (!ended) {
+        CGFloat delta = y - _feedLastY;
+        _feedLastY = y;
+        CGFloat progress = MIN(1.0, MAX(0.0, _feedProgress - delta / _feedMotionTravel));
+        if (progress != _feedProgress) {
+            _feedProgress = progress;
+            DKGlassTabBarSetFeedProgress(progress);
+        }
     }
 
     // 方向滞后只用于松手端点，避免细小抖动改变收尾；不参与上面的跟手宽度。
@@ -197,39 +170,15 @@ static CGFloat DKFeedMotionTravel(CGFloat height, BOOL siriai) {
         _feedTravel += movement;
     }
 
-    BOOL towardCompact = siriai ? _feedDirection > 0 : _feedDirection < 0;
-    CGFloat distance = !siriai && towardCompact ? kDKFeedCompactDistance : kDKFeedPullDistance;
-    CGFloat velocity = ended ? [pan velocityInView:table.window].y : 0.0;
+    BOOL towardCompact = _feedDirection < 0;
+    CGFloat distance = siriai ? kDKSiriaiSettleDistance : (towardCompact ? kDKFeedCompactDistance : kDKFeedPullDistance);
+    CGFloat velocity = ended ? [pan velocityInView:window].y : 0.0;
     CGFloat projected = _feedTravel + MAX(0.0, _feedDirection * velocity * kDKFeedFlickProjection);
     if (projected >= distance) {
         _feedTargetCompact = towardCompact;
         if (!_feedTargetCompact) _feedRevealed = YES;
     }
     if (!ended) return;
-
-    if (siriai && !towardCompact && _feedStartPage) {
-        // 上拉仍停在原视频时展开。原生确认翻到下一个视频时，松手后收起成线。
-        if (_feedTargetPage) {
-            BOOL next = [_feedTargetPage compare:_feedStartPage] == NSOrderedDescending;
-            [self finishFeedPanCompact:_feedTargetCompact || next];
-            return;
-        }
-        // 未拿到原生锚点时按手势立即收尾。只有实际翻到后续页才反向修正。
-        _feedWaitingForPage = YES;
-        NSUInteger generation = _feedGeneration;
-        DKGlassTabBarSetFeedCompact(_feedTargetCompact, YES);
-        __weak UITableView *weakTable = table;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kDKSiriaiPageFallbackDelay * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            if (generation != self->_feedGeneration) return;
-            UITableView *current = weakTable;
-            if (current && !current.isTracking && !current.isDragging && !current.isDecelerating) {
-                [self recordSiriaiPageAtOffset:current.contentOffset table:current];
-            }
-            if (generation == self->_feedGeneration) [self resetFeedGesture];
-        });
-        return;
-    }
 
     // TikTok 档位保留原页短上提展开。
     if (!siriai && _feedDirection < 0 && projected < distance && _feedTravel >= kDKFeedShortUpDistance) {
@@ -373,34 +322,6 @@ void DKTabBarCollapseResetFeedGesture(void) {
 
 %end
 
-%group DKSiriaiTargetPageHook
-
-%hook AWEFeedTableViewController
-
-- (void)scrollViewWillEndDragging:(UIScrollView *)scrollView
-                    withVelocity:(CGPoint)velocity
-             targetContentOffset:(CGPoint *)targetContentOffset {
-    %orig;
-    if (targetContentOffset && self.tableView == scrollView) {
-        [gPanTarget recordSiriaiPageAtOffset:*targetContentOffset table:self.tableView];
-    }
-}
-
-%end
-%end
-
-%group DKSiriaiSettledPageHook
-
-%hook AWEFeedTableViewController
-
-- (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
-    %orig;
-    if (self.tableView == scrollView) [gPanTarget recordSiriaiSettledPage:self.tableView];
-}
-
-%end
-%end
-
 #pragma mark - 设置项注册
 
 %ctor {
@@ -411,18 +332,11 @@ void DKTabBarCollapseResetFeedGesture(void) {
         return DKSettingsWithInfo(item,
             @"左侧、右侧和中间使用系统圆键，略微下滑或点击圆键展开。"
             @"tiktok交互跟随手指缩放底栏，向上翻页收缩，下拉或短促上提当前页展开。"
-            @"Siriai交互上提当前页展开，下拉或翻到下一个视频后收起。"
+            @"Siriai交互上滑收起，下拉展开，拖动时可随时反向。"
             @"需开启「悬浮玻璃底栏」，仅 iPhone 可用。");
     });
 
     if (DKCollapseSupported()) {
         %init(DKTabBarCollapseHooks);
-        Class feedController = NSClassFromString(@"AWEFeedTableViewController");
-        if (class_getInstanceMethod(feedController, @selector(scrollViewWillEndDragging:withVelocity:targetContentOffset:))) {
-            %init(DKSiriaiTargetPageHook);
-        }
-        if (class_getInstanceMethod(feedController, @selector(scrollViewDidEndDecelerating:))) {
-            %init(DKSiriaiSettledPageHook);
-        }
     }
 }
