@@ -16,6 +16,7 @@ static void check_centered_dock(double screen, double capsule, double capsuleHei
                                          : groupLeft + shape.width;
         assert(fabs((groupLeft + groupRight) / 2.0 - screen / 2.0) < 1e-9);
         assert(shape.width > 0.0 && shape.height > 0.0 && shape.surfaceAlpha == 1.0);
+        assert(shape.minimized == (sample == 1000));
         assert(groupRight - groupLeft <= previous + 1e-9);
         assert(shape.centerY + shape.height / 2.0 <= bottomLimit + 1e-9);
         assert(shape.cameraY + camera * shape.cameraScale / 2.0 <= bottomLimit + 1e-9);
@@ -24,6 +25,9 @@ static void check_centered_dock(double screen, double capsule, double capsuleHei
     DKSiriaiDockGeometry line = DKSiriaiDockShape(capsule, capsuleHeight, camera, gap, bottomLimit, 1.0);
     DKSiriaiDockGeometry fade = DKSiriaiDockShape(capsule, capsuleHeight, camera, gap, bottomLimit, 1.09);
     DKSiriaiDockGeometry hidden = DKSiriaiDockShape(capsule, capsuleHeight, camera, gap, bottomLimit, DKSiriaiHiddenProgress);
+    DKSiriaiDockGeometry almost = DKSiriaiDockShape(capsule, capsuleHeight, camera, gap, bottomLimit, nextafter(1.0, 0.0));
+    assert(!almost.minimized && almost.surfaceAlpha == 1.0);
+    assert(line.minimized && fade.minimized && hidden.minimized);
     assert(line.contentAlpha == 0.0 && line.surfaceAlpha == 1.0);
     assert(fabs(left + line.centerX - screen / 2.0) < 1e-9 && fabs(line.width - width * 0.141) < 1e-9);
     assert(fade.surfaceAlpha > 0.0 && fade.surfaceAlpha < 1.0 && hidden.surfaceAlpha == 0.0);
@@ -43,6 +47,6 @@ int main(void) {
         }
         assert(last == 1.0);
     }
-    puts("PASS: single centered capsule, no bottom clipping, endpoint fade and continuous release");
+    puts("PASS: centered capsule, minimum-only appearance, endpoint fade and continuous release");
     return 0;
 }

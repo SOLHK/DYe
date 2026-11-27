@@ -107,6 +107,7 @@ static BOOL gFeedFollowing = NO;
 static BOOL gSiriaiHidesLine = NO;
 static BOOL gSiriaiFadingLine = NO;
 static NSUInteger gSiriaiFadeGeneration = 0;
+static CALayer *gSiriaiMinimumFill = nil;
 static CGFloat gSiriaiPickupTail = 0.0;
 static CFTimeInterval gSiriaiLastSample = 0.0;
 static CGFloat gSiriaiDragVelocity = 0.0;
@@ -1307,6 +1308,34 @@ static void DKGlassScheduleSiriaiFade(void) {
     });
 }
 
+static void DKGlassApplySiriaiSurface(DKSiriaiDockGeometry shape) {
+    // 只有到最小尺寸才填白。整层玻璃一起让位，避免透镜和角标留在短条里。
+    CGFloat glassAlpha = shape.minimized ? 0.0 : shape.surfaceAlpha;
+    if (gPlatter.alpha != glassAlpha) gPlatter.alpha = glassAlpha;
+
+    float fillAlpha = shape.minimized ? (float)shape.surfaceAlpha : 0.0f;
+    if (!gSiriaiMinimumFill && fillAlpha <= 0.0f) return;
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (fillAlpha > 0.0f) {
+        if (!gSiriaiMinimumFill) {
+            gSiriaiMinimumFill = [CALayer layer];
+            gSiriaiMinimumFill.backgroundColor = UIColor.whiteColor.CGColor;
+            gSiriaiMinimumFill.zPosition = 1.0;
+            [gBar.layer addSublayer:gSiriaiMinimumFill];
+        }
+        // 用压缩后的尺寸绘制原胶囊的轮廓，抵消宿主缩放以保留圆形端帽。
+        CGPoint center = CGPointMake(CGRectGetMidX(gCapsuleFrame), CGRectGetMidY(gCapsuleFrame));
+        gSiriaiMinimumFill.position = [gBar convertPoint:center fromView:gDouyinBar];
+        gSiriaiMinimumFill.bounds = CGRectMake(0.0, 0.0, shape.width, shape.height);
+        gSiriaiMinimumFill.cornerRadius = shape.height * 0.5;
+        [gSiriaiMinimumFill setAffineTransform:CGAffineTransformInvert(gBar.transform)];
+    }
+    gSiriaiMinimumFill.opacity = fillAlpha;
+    [CATransaction commit];
+}
+
 static void DKGlassApplySiriaiMotion(CGFloat progress) {
     CGRect group = gFeedCapsuleAtRest;
     BOOL hasCamera = !CGRectIsEmpty(gFeedCameraAtRest);
@@ -1323,7 +1352,7 @@ static void DKGlassApplySiriaiMotion(CGFloat progress) {
                                  target.y + (gFeedHostAtRest.y - pivot.y) * sy);
     DKGlassSetViewGeometry(gBar, CGAffineTransformMakeScale(gFeedBaseScale * sx, gFeedBaseScale * sy), center);
     gCapsuleFrame = CGRectMake(target.x - shape.width * 0.5, target.y - shape.height * 0.5, shape.width, shape.height);
-    if (gPlatter.alpha != shape.surfaceAlpha) gPlatter.alpha = shape.surfaceAlpha;
+    DKGlassApplySiriaiSurface(shape);
     BOOL controlsHidden = shape.contentAlpha < 0.10;
     if (gBar.accessibilityElementsHidden != controlsHidden) gBar.accessibilityElementsHidden = controlsHidden;
     for (DKFeedDockItemView *part in gFeedDockItems) {
@@ -1570,6 +1599,8 @@ static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, NSArray *buttons) {
     gFeedDisplayLink = nil;
     gFeedProgress = 0.0;
     gFeedFollowing = NO;
+    [gSiriaiMinimumFill removeFromSuperlayer];
+    gSiriaiMinimumFill = nil;
     gSiriaiPickupTail = 0.0;
     gSiriaiHidesLine = NO;
     gSiriaiFadingLine = NO;

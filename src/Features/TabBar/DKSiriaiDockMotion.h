@@ -2,6 +2,7 @@
 #define DKSiriaiDockMotion_h
 
 #include <math.h>
+#include <stdbool.h>
 
 // 0…1 对应手指行程；松手后才使用最后一段行程淡出长条。
 static const double DKSiriaiHiddenProgress = 1.18;
@@ -10,6 +11,7 @@ typedef struct {
     double width, height, centerX, centerY;
     double cameraScale, cameraX, cameraY;
     double contentAlpha, surfaceAlpha;
+    bool minimized;
 } DKSiriaiDockGeometry;
 
 static inline double DKSiriaiSmoothstep(double from, double to, double value) {
@@ -45,6 +47,7 @@ static inline DKSiriaiDockGeometry DKSiriaiDockShape(double capsuleWidth, double
     shape.cameraY = bottom - camera * shape.cameraScale * 0.5;
     shape.contentAlpha = 1.0 - DKSiriaiSmoothstep(0.48, 0.93, p);
     shape.surfaceAlpha = 1.0 - DKSiriaiSmoothstep(1.0, DKSiriaiHiddenProgress, progress);
+    shape.minimized = p == 1.0;
     return shape;
 }
 
