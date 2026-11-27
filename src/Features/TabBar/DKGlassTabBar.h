@@ -52,6 +52,7 @@ UIVisualEffectView *DKGlassPlusKeyCurrent(void);
 
 /// 当前页面所属主底栏的展开胶囊范围（窗口坐标）。无可见主底栏时返回 CGRectNull。
 CGRect DKGlassTabBarMainCapsuleFrame(UIViewController *page);
+CGRect DKGlassTabBarMainRestFrame(UIViewController *page);
 
 /// 底栏玻璃的材质：模糊 / 清透档与深色染色跟胶囊、拍摄圆键一致。供底栏上的其他玻璃共用。
 UIGlassEffect *DKGlassTabBarMakeEffect(UIUserInterfaceStyle style, BOOL interactive) API_AVAILABLE(ios(26.0));

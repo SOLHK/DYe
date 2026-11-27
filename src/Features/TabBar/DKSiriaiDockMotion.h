@@ -2,16 +2,14 @@
 #define DKSiriaiDockMotion_h
 
 #include <math.h>
-#include <stdbool.h>
-
-// 0…1 对应手指行程；松手后才使用最后一段行程淡出长条。
-static const double DKSiriaiHiddenProgress = 1.18;
+// 先完成胶囊几何，再过渡到白色，最后才按设置淡出。
+static const double DKSiriaiWhiteProgress = 1.16;
+static const double DKSiriaiHiddenProgress = 1.34;
 
 typedef struct {
     double width, height, centerX, centerY;
     double cameraScale, cameraX, cameraY;
-    double contentAlpha, surfaceAlpha;
-    bool minimized;
+    double contentAlpha, surfaceAlpha, whiteAmount;
 } DKSiriaiDockGeometry;
 
 static inline double DKSiriaiSmoothstep(double from, double to, double value) {
@@ -24,6 +22,15 @@ static inline double DKSiriaiSettleFraction(double time, double slope) {
     double u = fmax(0.0, fmin(1.0, time));
     double s = fmax(0.0, fmin(3.0, slope));
     return u * (s + u * (3.0 - 2.0 * s + u * (s - 2.0)));
+}
+
+// 从短条开始展开时，用一小段手指行程把材质退回玻璃，再改变尺寸。
+static inline double DKSiriaiGestureProgress(double progress) {
+    return progress > 1.0 ? 1.0 + (progress - 1.0) * 0.25 : progress;
+}
+
+static inline double DKSiriaiRenderProgress(double progress) {
+    return progress > 1.0 ? 1.0 + (progress - 1.0) * 4.0 : progress;
 }
 
 // 局部原点在展开时玻璃组的左上角，长条和整个 Dock 共用水平中线。
@@ -46,8 +53,8 @@ static inline DKSiriaiDockGeometry DKSiriaiDockShape(double capsuleWidth, double
     shape.cameraX = shape.centerX + shape.width * 0.5 + (gap + camera * 0.5) * shape.cameraScale;
     shape.cameraY = bottom - camera * shape.cameraScale * 0.5;
     shape.contentAlpha = 1.0 - DKSiriaiSmoothstep(0.48, 0.93, p);
-    shape.surfaceAlpha = 1.0 - DKSiriaiSmoothstep(1.0, DKSiriaiHiddenProgress, progress);
-    shape.minimized = p == 1.0;
+    shape.whiteAmount = DKSiriaiSmoothstep(1.0, DKSiriaiWhiteProgress, progress);
+    shape.surfaceAlpha = 1.0 - DKSiriaiSmoothstep(DKSiriaiWhiteProgress, DKSiriaiHiddenProgress, progress);
     return shape;
 }
 

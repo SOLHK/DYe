@@ -108,7 +108,6 @@ static BOOL gSiriaiHidesLine = NO;
 static BOOL gSiriaiFadingLine = NO;
 static NSUInteger gSiriaiFadeGeneration = 0;
 static CALayer *gSiriaiMinimumFill = nil;
-static CGFloat gSiriaiPickupTail = 0.0;
 static CFTimeInterval gSiriaiLastSample = 0.0;
 static CGFloat gSiriaiDragVelocity = 0.0;
 static CGFloat gFeedSpringStart = 0.0;
@@ -232,11 +231,10 @@ static UITabBarController *DKGlassControllerForView(UIView *view) {
     return nil;
 }
 
-CGRect DKGlassTabBarMainCapsuleFrame(UIViewController *page) {
+static CGRect DKGlassWindowFrame(UIViewController *page, CGRect localFrame) {
     UIView *bar = gCapsuleBar;
     UIWindow *window = page.viewIfLoaded.window;
-    if (gNativeCoverActive || !window || window != bar.window || CGRectIsEmpty(gCapsuleFrame)) return CGRectNull;
-    if (gHostSide == DKTabBarCollapseSideSiriai && gBar.accessibilityElementsHidden) return CGRectNull;
+    if (gNativeCoverActive || !window || window != bar.window || CGRectIsEmpty(localFrame)) return CGRectNull;
     for (UIView *view = bar; view && view != window; view = view.superview) {
         if (view.hidden || view.alpha <= 0.01) return CGRectNull;
     }
@@ -247,11 +245,23 @@ CGRect DKGlassTabBarMainCapsuleFrame(UIViewController *page) {
             && ((UINavigationController *)parent).viewControllers.firstObject != child) break;
         if (parent == owner) {
             if (child != owner.selectedViewController) break;
-            CGRect frame = [window convertRect:gCapsuleFrame fromView:bar];
+            CGRect frame = [window convertRect:localFrame fromView:bar];
             return CGRectIntersectsRect(frame, window.bounds) ? frame : CGRectNull;
         }
     }
     return CGRectNull;
+}
+
+CGRect DKGlassTabBarMainCapsuleFrame(UIViewController *page) {
+    if (gHostSide == DKTabBarCollapseSideSiriai && gBar.accessibilityElementsHidden) return CGRectNull;
+    return DKGlassWindowFrame(page, gCapsuleFrame);
+}
+
+CGRect DKGlassTabBarMainRestFrame(UIViewController *page) {
+    if (!DKTabBarCollapseUsesFeedMotion(gHostSide) || CGRectIsEmpty(gFeedCapsuleAtRest)) return CGRectNull;
+    CGRect rest = gFeedCapsuleAtRest;
+    if (!CGRectIsEmpty(gFeedCameraAtRest)) rest = CGRectUnion(rest, gFeedCameraAtRest);
+    return DKGlassWindowFrame(page, rest);
 }
 
 #pragma mark - 开关
@@ -1292,7 +1302,8 @@ static void DKGlassSetViewGeometry(UIView *view, CGAffineTransform transform, CG
 
 static CGFloat DKGlassFeedRestTarget(BOOL compact) {
     if (!compact) return 0.0;
-    return gSiriaiFadingLine ? DKSiriaiHiddenProgress : 1.0;
+    if (gHostSide != DKTabBarCollapseSideSiriai) return 1.0;
+    return gSiriaiFadingLine ? DKSiriaiHiddenProgress : DKSiriaiWhiteProgress;
 }
 
 static void DKGlassStartFeedDisplayLink(void);
@@ -1309,11 +1320,11 @@ static void DKGlassScheduleSiriaiFade(void) {
 }
 
 static void DKGlassApplySiriaiSurface(DKSiriaiDockGeometry shape) {
-    // 只有到最小尺寸才填白。整层玻璃一起让位，避免透镜和角标留在短条里。
-    CGFloat glassAlpha = shape.minimized ? 0.0 : shape.surfaceAlpha;
+    // 白色从原玻璃上连续淡入，到纯白时隐藏下方透镜和角标。
+    CGFloat glassAlpha = shape.whiteAmount == 1.0 ? 0.0 : shape.surfaceAlpha;
     if (gPlatter.alpha != glassAlpha) gPlatter.alpha = glassAlpha;
 
-    float fillAlpha = shape.minimized ? (float)shape.surfaceAlpha : 0.0f;
+    float fillAlpha = (float)(shape.whiteAmount * shape.surfaceAlpha);
     if (!gSiriaiMinimumFill && fillAlpha <= 0.0f) return;
 
     [CATransaction begin];
@@ -1506,9 +1517,15 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
         if (gHostSide == DKTabBarCollapseSideSiriai) {
             BOOL hideLine = DKPrefBool(DKKeySiriaiHideLine);
             if (hideLine != gSiriaiHidesLine) {
+                BOOL wasFading = gSiriaiFadingLine;
                 gSiriaiHidesLine = hideLine;
                 gSiriaiFadingLine = NO;
                 gSiriaiFadeGeneration++;
+                if (wasFading && !hideLine && !gFeedFollowing && gFeedCompact) {
+                    gFeedSpringStart = gFeedProgress;
+                    gFeedSpringBegan = CACurrentMediaTime();
+                    DKGlassStartFeedDisplayLink();
+                }
                 if (!gFeedFollowing && !gFeedDisplayLink && gFeedCompact && hideLine) DKGlassScheduleSiriaiFade();
             }
             if (!gFeedFollowing && !gFeedDisplayLink) gFeedProgress = DKGlassFeedRestTarget(gFeedCompact);
@@ -1601,7 +1618,6 @@ static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, NSArray *buttons) {
     gFeedFollowing = NO;
     [gSiriaiMinimumFill removeFromSuperlayer];
     gSiriaiMinimumFill = nil;
-    gSiriaiPickupTail = 0.0;
     gSiriaiHidesLine = NO;
     gSiriaiFadingLine = NO;
     gSiriaiFadeGeneration++;
@@ -1741,6 +1757,7 @@ BOOL DKGlassTabBarFeedCompact(void) {
 }
 
 CGFloat DKGlassTabBarFeedProgress(void) {
+    if (gHostSide == DKTabBarCollapseSideSiriai) return DKSiriaiGestureProgress(gFeedProgress);
     return MIN(1.0, MAX(0.0, gFeedProgress));
 }
 
@@ -1763,13 +1780,30 @@ static void DKGlassFinishFeedMotion(void) {
     CGFloat target = DKGlassFeedRestTarget(gFeedCompact);
     CGFloat distance = target - gFeedSpringStart;
     CFTimeInterval duration = siriai ? (gSiriaiFadingLine ? 0.18 : 0.14 + 0.18 * fabs(distance)) : kDKFeedDockDuration;
+    if (siriai && target == DKSiriaiWhiteProgress && !gSiriaiFadingLine) {
+        double geometryDistance = MAX(0.0, 1.0 - gFeedSpringStart);
+        double geometryDuration = 0.32 * sqrt(geometryDistance);
+        if (elapsed < geometryDuration) {
+            double slope = gSiriaiDragVelocity * geometryDuration / geometryDistance;
+            DKGlassApplyFeedMotion(gFeedSpringStart + geometryDistance * DKSiriaiSettleFraction(elapsed / geometryDuration, slope));
+            return;
+        }
+        // 几何到位之后保持同一个短条轮廓，只改变材质。
+        double materialStart = MAX(1.0, gFeedSpringStart);
+        duration = geometryDuration + 0.14;
+        if (elapsed < duration) {
+            double blend = (elapsed - geometryDuration) / 0.14;
+            DKGlassApplyFeedMotion(materialStart + (target - materialStart) * blend);
+            return;
+        }
+    }
     if (elapsed >= duration) {
         [link invalidate];
         gFeedDisplayLink = nil;
         DKGlassFinishFeedMotion();
         return;
     }
-    // 阻尼弹簧从手指松开那一帧的位置出发，两端使用同一条曲线。
+    // 从手指松开时的显示位置接续动画。
     if (siriai) {
         CGFloat slope = distance != 0.0 && !gSiriaiFadingLine ? gSiriaiDragVelocity * duration / distance : 0.0;
         DKGlassApplyFeedMotion(gFeedSpringStart + distance * DKSiriaiSettleFraction(elapsed / duration, slope));
@@ -1794,7 +1828,6 @@ void DKGlassTabBarSetFeedProgress(CGFloat progress) {
     [gFeedDisplayLink invalidate];
     gFeedDisplayLink = nil;
     if (!gFeedFollowing) {
-        gSiriaiPickupTail = MAX(0.0, gFeedProgress - 1.0);
         gSiriaiLastSample = 0.0;
         gSiriaiDragVelocity = 0.0;
         gSiriaiFadingLine = NO;
@@ -1802,10 +1835,8 @@ void DKGlassTabBarSetFeedProgress(CGFloat progress) {
     }
     gFeedFollowing = YES;
     CGFloat p = MIN(1.0, MAX(0.0, progress));
-    // 从消失态重新拖起时先显现细条；同一次触摸往回拉只回到可见细条。
     if (gHostSide == DKTabBarCollapseSideSiriai) {
-        gSiriaiPickupTail = MIN(gSiriaiPickupTail, MAX(0.0, p - (2.0 - DKSiriaiHiddenProgress)));
-        p += gSiriaiPickupTail;
+        p = DKSiriaiRenderProgress(MIN(DKSiriaiGestureProgress(DKSiriaiHiddenProgress), MAX(0.0, progress)));
         CFTimeInterval now = CACurrentMediaTime();
         CFTimeInterval dt = now - gSiriaiLastSample;
         if (dt > 0.001 && dt < 0.08) gSiriaiDragVelocity = (p - gFeedProgress) / dt;
@@ -1818,8 +1849,7 @@ void DKGlassTabBarSetFeedProgress(CGFloat progress) {
 void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated) {
     if (!DKTabBarCollapseUsesFeedMotion(gHostSide) || !gBar || (compact && gNativeCoverActive)) return;
     if (gFeedFollowing || !compact) {
-        gSiriaiFadingLine = compact && gSiriaiHidesLine && gSiriaiPickupTail > 0.0;
-        gSiriaiPickupTail = 0.0;
+        gSiriaiFadingLine = compact && gSiriaiHidesLine && gFeedProgress > DKSiriaiWhiteProgress;
         gSiriaiFadeGeneration++;
     }
     CGFloat target = DKGlassFeedRestTarget(compact);

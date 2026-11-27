@@ -117,23 +117,25 @@ static BOOL DKProgressOffsetGestureActive(UIView *view, UIView *root) {
     return NO;
 }
 
-static DKProgressDockReference DKProgressOffsetDockReference(UIViewController *page, CGFloat *bottom) {
+static DKProgressDockReference DKProgressOffsetDockReference(UIViewController *page, CGFloat *bottom, BOOL resting) {
     UIView *root = page.viewIfLoaded;
     UIWindow *window = root.window;
     if (!DKGlassTabBarActive() || !window || DKPlaybackOverlayIsPureControl(root)
         || CGRectGetWidth(window.bounds) >= CGRectGetHeight(window.bounds)) return DKProgressDockAbsent;
-    CGRect dock = DKGlassTabBarMainCapsuleFrame(page);
+    CGRect dock = resting ? DKGlassTabBarMainRestFrame(page) : DKGlassTabBarMainCapsuleFrame(page);
     if (CGRectIsNull(dock) || CGRectIsEmpty(dock)) return DKProgressDockAbsent;
 
     // 拍摄圆键可以单独加高；进度线要同时避开两块玻璃。
-    UIView *camera = DKGlassPlusKeyCurrent();
-    BOOL cameraVisible = camera.window == window && !CGRectIsEmpty(camera.bounds);
-    for (UIView *node = camera; cameraVisible && node && node != window; node = node.superview) {
-        if (node.hidden || node.alpha <= 0.01) cameraVisible = NO;
-    }
-    if (cameraVisible) {
-        CGRect frame = [window convertRect:camera.bounds fromView:camera];
-        if (CGRectIntersectsRect(frame, window.bounds)) dock = CGRectUnion(dock, frame);
+    if (!resting) {
+        UIView *camera = DKGlassPlusKeyCurrent();
+        BOOL cameraVisible = camera.window == window && !CGRectIsEmpty(camera.bounds);
+        for (UIView *node = camera; cameraVisible && node && node != window; node = node.superview) {
+            if (node.hidden || node.alpha <= 0.01) cameraVisible = NO;
+        }
+        if (cameraVisible) {
+            CGRect frame = [window convertRect:camera.bounds fromView:camera];
+            if (CGRectIntersectsRect(frame, window.bounds)) dock = CGRectUnion(dock, frame);
+        }
     }
 
     // 相邻 cell 也属于同一个 tab controller。翻页中保留缓存，不能用屏外一整页的位移算额外上移。
@@ -143,23 +145,32 @@ static DKProgressDockReference DKProgressOffsetDockReference(UIViewController *p
         if (!cell && ([node isKindOfClass:UITableViewCell.class] || [node isKindOfClass:UICollectionViewCell.class])) cell = node;
         if ([node isKindOfClass:UIScrollView.class]) {
             UIScrollView *scroll = (id)node;
-            if (scroll.tracking || scroll.dragging || scroll.decelerating) return DKProgressDockMoving;
+            if (!resting && (scroll.tracking || scroll.dragging || scroll.decelerating)) return DKProgressDockMoving;
             if (!viewport) viewport = scroll;
         }
     }
-    CGRect pageFrame = [window convertRect:root.bounds fromView:root];
     CGRect viewportFrame = viewport ? [window convertRect:viewport.bounds fromView:viewport] : window.bounds;
     CGFloat normalTop = CGRectGetMinY(viewportFrame);
     if (cell) normalTop += CGRectGetMinY([cell convertRect:root.bounds fromView:root]) - CGRectGetMinY(cell.bounds);
-    if (fabs(CGRectGetMinY(pageFrame) - normalTop) > 2.0
-        || fabs(CGRectGetMinX(pageFrame) - CGRectGetMinX(viewportFrame)) > 2.0) return DKProgressDockMoving;
-    if (bottom) *bottom = CGRectGetMinY(root.bounds) + CGRectGetMinY(dock) - CGRectGetMinY(pageFrame) - DKProgressDockGap;
+    CGFloat pageTop = normalTop;
+    if (!resting) {
+        CGRect pageFrame = [window convertRect:root.bounds fromView:root];
+        pageTop = CGRectGetMinY(pageFrame);
+        if (fabs(pageTop - normalTop) > 2.0
+            || fabs(CGRectGetMinX(pageFrame) - CGRectGetMinX(viewportFrame)) > 2.0) return DKProgressDockMoving;
+    }
+    if (bottom) *bottom = CGRectGetMinY(root.bounds) + CGRectGetMinY(dock) - pageTop - DKProgressDockGap;
     return DKProgressDockReady;
 }
 
 CGFloat DKProgressOffsetDockBottom(UIViewController *page) {
     CGFloat bottom = NAN;
-    return DKProgressOffsetDockReference(page, &bottom) == DKProgressDockReady ? bottom : NAN;
+    return DKProgressOffsetDockReference(page, &bottom, NO) == DKProgressDockReady ? bottom : NAN;
+}
+
+CGFloat DKProgressOffsetRestingDockBottom(UIViewController *page) {
+    CGFloat bottom = NAN;
+    return DKProgressOffsetDockReference(page, &bottom, YES) == DKProgressDockReady ? bottom : NAN;
 }
 
 static void DKProgressOffsetSyncDock(UIView *container) {
@@ -177,7 +188,7 @@ static void DKProgressOffsetSyncDock(UIView *container) {
     UIViewController *page = DKPlayInteractionControllerForView(container);
     UIView *root = page.viewIfLoaded;
     CGFloat bottom = NAN;
-    DKProgressDockReference reference = DKProgressOffsetDockReference(page, &bottom);
+    DKProgressDockReference reference = DKProgressOffsetDockReference(page, &bottom, NO);
     if (reference == DKProgressDockMoving || DKProgressOffsetGestureActive(slider, root)) return;
     CGFloat lift = 0.0;
     if (reference == DKProgressDockReady) {

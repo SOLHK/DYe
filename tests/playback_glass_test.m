@@ -28,6 +28,7 @@ static BOOL hasBar = YES;
 static BOOL fullscreenOn;
 static __weak UITableView *fixtureImmersiveTable;
 static CGRect fixtureMainCapsule = {{21, 873}, {324, 62}};
+static CGRect fixtureRestingDock;
 static UIView *fixtureUnderline;
 static UIView *fixtureRoot;
 static NSUInteger checks;
@@ -99,6 +100,9 @@ UIVisualEffectView *DKGlassPlusKeyCurrent(void) { return fixtureCamera; }
 BOOL DKPlaybackOverlayActive(void) { return glassOn || fullscreenOn; }
 CGRect DKGlassTabBarMainCapsuleFrame(UIViewController *page) {
     return hasBar && page.viewIfLoaded.window ? fixtureMainCapsule : CGRectNull;
+}
+CGRect DKGlassTabBarMainRestFrame(UIViewController *page) {
+    return !CGRectIsEmpty(fixtureRestingDock) && page.viewIfLoaded.window ? fixtureRestingDock : CGRectNull;
 }
 UIGlassEffect *DKGlassTabBarMakeEffect(UIUserInterfaceStyle style, BOOL interactive) {
     UIGlassEffect *effect = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
@@ -628,6 +632,30 @@ static void runTests(UIViewController *host) {
     [nativeStrategy posAdjustY];
     DKProgressOffsetLayoutContainer(progress);
     expect(near(DKProgressOffsetAutomaticLift(progress), automatic), @"manual reset restores automatic dock spacing");
+
+    search.tag = 302;
+    musicOn = NO;
+    fixtureRestingDock = fixtureMainCapsule;
+    DKRelatedBarLayoutController(page);
+    CGRect hotspot = glassFrame(search);
+    expect(near(CGRectGetMinX(hotspot), 20) && near(CGRectGetWidth(hotspot), 280),
+           @"Hotspot starts at the left margin in feed-follow modes");
+    fixtureMainCapsule = CGRectMake(151, 906, 138, 28);
+    DKRelatedBarLayoutController(page);
+    expect(CGRectEqualToRect(glassFrame(search), hotspot), @"Hotspot stays anchored during a live Dock shrink");
+    hasBar = NO;
+    slider.alpha = 0;
+    DKRelatedBarLayoutController(page);
+    expect(CGRectEqualToRect(glassFrame(search), hotspot), @"Hotspot keeps its width and vertical clearance when the Dock and line are hidden");
+    expect([fixtureRoot hitTest:CGPointMake(CGRectGetMidX(hotspot), CGRectGetMidY(hotspot)) withEvent:nil] == searchContent,
+           @"left-anchored Hotspot keeps its native touch target");
+    slider.alpha = 1;
+    hasBar = YES;
+    fixtureMainCapsule = fixtureRestingDock;
+    fixtureRestingDock = CGRectZero;
+    search.tag = 300;
+    musicOn = YES;
+    DKRelatedBarLayoutController(page);
 
     CGRect restingPage = fixtureRoot.frame;
     NSUInteger beforeMoving = reapplyCount;

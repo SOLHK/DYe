@@ -16,22 +16,36 @@ static void check_centered_dock(double screen, double capsule, double capsuleHei
                                          : groupLeft + shape.width;
         assert(fabs((groupLeft + groupRight) / 2.0 - screen / 2.0) < 1e-9);
         assert(shape.width > 0.0 && shape.height > 0.0 && shape.surfaceAlpha == 1.0);
-        assert(shape.minimized == (sample == 1000));
+        assert(shape.whiteAmount == 0.0);
         assert(groupRight - groupLeft <= previous + 1e-9);
         assert(shape.centerY + shape.height / 2.0 <= bottomLimit + 1e-9);
         assert(shape.cameraY + camera * shape.cameraScale / 2.0 <= bottomLimit + 1e-9);
         previous = groupRight - groupLeft;
     }
     DKSiriaiDockGeometry line = DKSiriaiDockShape(capsule, capsuleHeight, camera, gap, bottomLimit, 1.0);
-    DKSiriaiDockGeometry fade = DKSiriaiDockShape(capsule, capsuleHeight, camera, gap, bottomLimit, 1.09);
+    DKSiriaiDockGeometry tint = DKSiriaiDockShape(capsule, capsuleHeight, camera, gap, bottomLimit, 1.08);
+    DKSiriaiDockGeometry white = DKSiriaiDockShape(capsule, capsuleHeight, camera, gap, bottomLimit, DKSiriaiWhiteProgress);
+    DKSiriaiDockGeometry fade = DKSiriaiDockShape(capsule, capsuleHeight, camera, gap, bottomLimit, 1.25);
     DKSiriaiDockGeometry hidden = DKSiriaiDockShape(capsule, capsuleHeight, camera, gap, bottomLimit, DKSiriaiHiddenProgress);
     DKSiriaiDockGeometry almost = DKSiriaiDockShape(capsule, capsuleHeight, camera, gap, bottomLimit, nextafter(1.0, 0.0));
-    assert(!almost.minimized && almost.surfaceAlpha == 1.0);
-    assert(line.minimized && fade.minimized && hidden.minimized);
-    assert(line.contentAlpha == 0.0 && line.surfaceAlpha == 1.0);
+    assert(almost.whiteAmount == 0.0 && almost.surfaceAlpha == 1.0);
+    assert(line.contentAlpha == 0.0 && line.whiteAmount == 0.0 && line.surfaceAlpha == 1.0);
+    assert(fabs(tint.whiteAmount - 0.5) < 1e-9 && tint.surfaceAlpha == 1.0);
+    assert(white.whiteAmount == 1.0 && white.surfaceAlpha == 1.0);
+    assert(fade.whiteAmount == 1.0 && hidden.whiteAmount == 1.0);
     assert(fabs(left + line.centerX - screen / 2.0) < 1e-9 && fabs(line.width - width * 0.141) < 1e-9);
     assert(fade.surfaceAlpha > 0.0 && fade.surfaceAlpha < 1.0 && hidden.surfaceAlpha == 0.0);
+    assert(line.centerX == tint.centerX && line.centerY == tint.centerY && line.width == tint.width && line.height == tint.height);
     assert(line.centerX == hidden.centerX && line.centerY == hidden.centerY && line.width == hidden.width);
+
+    // Picking up a partly whitened short bar never jumps to a different color or size.
+    double touch = DKSiriaiGestureProgress(1.08);
+    assert(fabs(DKSiriaiRenderProgress(touch) - 1.08) < 1e-9);
+    DKSiriaiDockGeometry reopening = DKSiriaiDockShape(capsule, capsuleHeight, camera, gap, bottomLimit,
+        DKSiriaiRenderProgress(touch - 0.01));
+    assert(reopening.whiteAmount > 0.0 && reopening.whiteAmount < tint.whiteAmount && reopening.width == line.width);
+    reopening = DKSiriaiDockShape(capsule, capsuleHeight, camera, gap, bottomLimit, DKSiriaiRenderProgress(touch - 0.03));
+    assert(reopening.whiteAmount == 0.0 && reopening.width > line.width);
 }
 
 int main(void) {
@@ -47,6 +61,6 @@ int main(void) {
         }
         assert(last == 1.0);
     }
-    puts("PASS: centered capsule, minimum-only appearance, endpoint fade and continuous release");
+    puts("PASS: centered capsule, whitening after geometry, reversible opening and idle fade");
     return 0;
 }

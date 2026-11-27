@@ -263,7 +263,7 @@ static void DKRelatedBarSetLift(UIStackView *stack, UIView *root, UIView *musicR
     }
 }
 
-static CGFloat DKRelatedBarProgressTop(UIView *root, CGFloat nativeBottom) {
+static CGFloat DKRelatedBarProgressTop(UIView *root, CGFloat nativeBottom, CGFloat restingDockBottom) {
     CGFloat bottom = nativeBottom;
     BOOL found = NO;
     Class progressClass = NSClassFromString(@"AWEDPlayerProgressContainerView");
@@ -275,7 +275,16 @@ static CGFloat DKRelatedBarProgressTop(UIView *root, CGFloat nativeBottom) {
             for (UIView *slider in view.subviews) {
                 if (![slider isKindOfClass:sliderClass] || slider.hidden || slider.alpha <= 0.01
                     || CGRectIsEmpty(slider.bounds)) continue;
-                bottom = MIN(bottom, CGRectGetMinY([root convertRect:slider.bounds fromView:slider]));
+                CGFloat lineTop = CGRectGetMinY([root convertRect:slider.bounds fromView:slider]);
+                if (isfinite(restingDockBottom)) {
+                    // 热点使用完整底栏的预留空间，先扣掉实时底栏已经加给进度条的上移。
+                    CGFloat lift = DKProgressOffsetAutomaticLift(view);
+                    if (lift > 0.0) {
+                        CGPoint native = [root convertPoint:CGPointMake(0.0, lift) fromView:view];
+                        lineTop += native.y - [root convertPoint:CGPointZero fromView:view].y;
+                    }
+                }
+                bottom = MIN(bottom, lineTop);
                 found = YES;
             }
         } else if ([view isKindOfClass:storyClass]
@@ -288,6 +297,7 @@ static CGFloat DKRelatedBarProgressTop(UIView *root, CGFloat nativeBottom) {
         }
     }
     // 短视频可以不画进度线；这些入口仍按同一条安全参考线摆放。
+    if (isfinite(restingDockBottom)) return MIN(bottom, restingDockBottom - 2.0);
     if (!found) {
         CGFloat dockBottom = DKProgressOffsetDockBottom(DKPlayInteractionControllerForView(root));
         if (isfinite(dockBottom)) bottom = MIN(bottom, dockBottom - 2.0);
@@ -331,8 +341,13 @@ void DKRelatedBarLayoutController(UIViewController *controller) {
     UIStackView *left = [page.leftContainerView isKindOfClass:UIStackView.class] ? (id)page.leftContainerView : nil;
     UIStackView *right = [page.rightContainerView isKindOfClass:UIStackView.class] ? (id)page.rightContainerView : nil;
     NSMutableArray<UIView *> *rows = [NSMutableArray array];
+    BOOL hasHotspot = NO;
     if (enabled) {
-        for (UIView *row in bottom.arrangedSubviews) if (DKRelatedBarSupported(row)) [rows addObject:row];
+        for (UIView *row in bottom.arrangedSubviews) {
+            if (!DKRelatedBarSupported(row)) continue;
+            [rows addObject:row];
+            hasHotspot |= [DKCleanKeyForRow(row) isEqualToString:DKKeyPlaybackHotspotMode];
+        }
     }
     UIView *musicRow = nil, *musicTarget = nil;
     if (enabled && DKPrefDisplayMode(DKKeyPlaybackMusicInfoMode) == DKDisplayModeShow) {
@@ -357,29 +372,29 @@ void DKRelatedBarLayoutController(UIViewController *controller) {
     NSMutableArray<NSValue *> *frames = [NSMutableArray array];
     CGRect musicFrame = CGRectNull;
     if (active.count) {
+        CGFloat leftLeading = CGRectGetMinX(root.bounds) + 20.0;
+        CGFloat trailing = CGRectGetMaxX(root.bounds) - 20.0;
+        if (right.superview && CGRectGetWidth(right.bounds) > 0.0) {
+            trailing = MIN(trailing, CGRectGetMinX([root convertRect:right.bounds fromView:right]) - 12.0);
+        }
+        CGFloat leftWidth = MIN(DKPlaybackDetailWidth, MAX(60.0, trailing - leftLeading));
         // 按窗口边距定位，避免屏外预加载页面的横向位移影响按钮。
         CGRect capsule = DKGlassTabBarMainCapsuleFrame(page);
         CGFloat capsuleLeading = CGRectGetMinX(root.bounds) + CGRectGetMinX(capsule) - CGRectGetMinX(root.window.bounds);
-        CGFloat leading, width;
+        CGFloat leading = leftLeading, width = leftWidth;
         if (!CGRectIsNull(capsule) && CGRectGetWidth(capsule) >= 60.0
             && capsuleLeading >= CGRectGetMinX(root.bounds)
             && capsuleLeading + CGRectGetWidth(capsule) <= CGRectGetMaxX(root.bounds)) {
             leading = capsuleLeading;
             width = CGRectGetWidth(capsule);
-        } else {
-            leading = CGRectGetMinX(root.bounds) + 20.0;
-            CGFloat trailing = CGRectGetMaxX(root.bounds) - 20.0;
-            if (right.superview && CGRectGetWidth(right.bounds) > 0.0) {
-                trailing = MIN(trailing, CGRectGetMinX([root convertRect:right.bounds fromView:right]) - 12.0);
-            }
-            width = MIN(DKPlaybackDetailWidth, MAX(60.0, trailing - leading));
         }
+        CGFloat restingDockBottom = hasHotspot ? DKProgressOffsetRestingDockBottom(page) : NAN;
         CGFloat nativeBottom = bottom ? CGRectGetMaxY([root convertRect:bottom.bounds fromView:bottom])
                                       : CGRectGetMaxY(root.bounds);
-        CGFloat cursor = DKRelatedBarProgressTop(root, nativeBottom) - DKPlaybackProgressGap;
+        CGFloat cursor = DKRelatedBarProgressTop(root, nativeBottom, restingDockBottom) - DKPlaybackProgressGap;
         UIView *paired = nil;
         CGFloat circleSpace = DKPlaybackButtonHeight + DKPlaybackButtonGap;
-        if (musicRow && width - circleSpace >= DKPlaybackMinimumPairedPillWidth) {
+        if (musicRow) {
             paired = rows.lastObject;
             for (UIView *row in rows.reverseObjectEnumerator) {
                 NSString *key = DKCleanKeyForRow(row);
@@ -389,9 +404,13 @@ void DKRelatedBarLayoutController(UIViewController *controller) {
                 }
                 if ([key isEqualToString:DKKeyPlaybackRelatedSearchMode]) paired = row;
             }
+            BOOL pairedHotspot = [DKCleanKeyForRow(paired) isEqualToString:DKKeyPlaybackHotspotMode];
+            if ((pairedHotspot ? leftWidth : width) - circleSpace < DKPlaybackMinimumPairedPillWidth) paired = nil;
         }
         for (UIView *row in rows.reverseObjectEnumerator) {
-            CGRect frame = CGRectMake(leading, cursor - DKPlaybackButtonHeight, width, DKPlaybackButtonHeight);
+            BOOL pinned = [DKCleanKeyForRow(row) isEqualToString:DKKeyPlaybackHotspotMode];
+            CGRect frame = CGRectMake(pinned ? leftLeading : leading, cursor - DKPlaybackButtonHeight,
+                                      pinned ? leftWidth : width, DKPlaybackButtonHeight);
             if (row == paired) {
                 musicFrame = CGRectMake(CGRectGetMaxX(frame) - DKPlaybackButtonHeight, frame.origin.y,
                                         DKPlaybackButtonHeight, DKPlaybackButtonHeight);
