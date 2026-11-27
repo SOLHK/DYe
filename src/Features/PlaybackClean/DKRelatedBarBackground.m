@@ -324,8 +324,11 @@ static CGFloat DKRelatedBarProgressTop(UIView *root, CGFloat restingDockBottom, 
             }
         }
     }
-    // 短视频可以不画进度线；这些入口仍按同一条安全参考线摆放。
-    if (isfinite(restingDockBottom)) return MIN(bottom, restingDockBottom - (trackHeight > 0.0 ? trackHeight : 2.0));
+    if (isfinite(restingDockBottom)) {
+        // 没有可见轨道时只避开 Dock 本体；18pt 拖动热区仅由真实进度线占用。
+        if (trackHeight == 0.0) return restingDockBottom + DKProgressDockGap;
+        return MIN(bottom, restingDockBottom - trackHeight);
+    }
     if (trackHeight == 0.0 && !compactFeed) {
         CGFloat dockBottom = DKProgressOffsetDockBottom(DKPlayInteractionControllerForView(root));
         if (isfinite(dockBottom)) bottom = MIN(bottom, dockBottom - 2.0);

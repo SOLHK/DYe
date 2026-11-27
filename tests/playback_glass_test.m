@@ -710,8 +710,11 @@ static void runTests(UIViewController *host) {
         hasBar = NO;
         slider.alpha = 0;
         DKRelatedBarLayoutController(page);
-        expect(CGRectEqualToRect(glassFrame(search), anchored), @"before release the current dock target still sets the row clearance");
-        expect([fixtureRoot hitTest:CGPointMake(CGRectGetMidX(anchored), CGRectGetMidY(anchored)) withEvent:nil] == searchContent,
+        CGRect noTrack = glassFrame(search);
+        expect(near(CGRectGetMinX(noTrack), CGRectGetMinX(anchored)) && near(noTrack.size.width, anchored.size.width)
+               && near(CGRectGetMinY(fixtureRestingDock) - CGRectGetMaxY(noTrack), 8),
+               @"without a visible track the anchored pill only clears the open dock itself");
+        expect([fixtureRoot hitTest:CGPointMake(CGRectGetMidX(noTrack), CGRectGetMidY(noTrack)) withEvent:nil] == searchContent,
                @"left-anchored entries keep their native touch targets");
         musicOn = YES;
         fixtureFeedCompact = YES;

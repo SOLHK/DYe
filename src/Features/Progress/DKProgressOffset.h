@@ -14,6 +14,9 @@
 extern "C" {
 #endif
 
+/// 可见进度线与悬浮底栏之间给拖动热区保留的距离。
+extern const CGFloat DKProgressDockGap;
+
 /// 进度条容器每轮布局后调用：登记容器并记下进度条的原生底边位置。由进度条容器的统一布局入口调用。
 void DKProgressOffsetLayoutContainer(UIView *container);
 

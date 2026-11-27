@@ -42,7 +42,7 @@ static char kDKProgressFrameDockLiftKey;
 static char kDKProgressDockLiftKey;
 static char kDKProgressApplyingDockKey;
 static char kDKStoryManagedHeightKey;
-static const CGFloat DKProgressDockGap = 18.0;
+const CGFloat DKProgressDockGap = 18.0;
 static NSHashTable<UIView *> *gDKProgressOffsetContainers;
 static NSHashTable<UIView *> *gDKStoryIndicators;
 
