@@ -20,19 +20,19 @@ static inline double DKSiriaiSmoothstep(double from, double to, double value) {
     return t * t * (3.0 - 2.0 * t);
 }
 
-static const double DKFeedLandingDuration = 1.0 / 12.0 + 0.20;
+static const double DKFeedLandingDuration = 1.0 / 12.0 + 0.22;
 
 // 端点前接住当前速度，只越过一次。到顶与落稳时速度都为零。
 static inline double DKFeedLandingSample(double from, double end, double velocity, double elapsed) {
     if (elapsed <= 0.0) return from;
     if (elapsed >= DKFeedLandingDuration) return end;
     const double peakTime = 1.0 / 12.0;
-    const double returnTime = DKFeedLandingDuration - peakTime;
+    const double baseReturnTime = 0.20;
     double amplitude = end == 1.0 ? 0.04 : -0.04;
     double peak = end + amplitude;
     if (elapsed < peakTime) {
         // 四次 Bézier 的末两个控制点都在峰值。倒数第三点匹配回程的起始加速度。
-        double ratio = peakTime / returnTime;
+        double ratio = peakTime / baseReturnTime;
         double p2 = peak - amplitude * ratio * ratio;
         double p1 = from + velocity * peakTime / 4.0;
         p1 = end == 1.0 ? fmax(from, fmin(p1, p2)) : fmin(from, fmax(p1, p2));
@@ -41,7 +41,13 @@ static inline double DKFeedLandingSample(double from, double end, double velocit
         return peak + r * r * (r * r * (from - peak) + 4.0 * r * u * (p1 - peak)
                                + 6.0 * u * u * (p2 - peak));
     }
-    double u = (elapsed - peakTime) / returnTime;
+    // 保留转向后的前 60ms，只在余下的回程中平滑摊开最后 20ms。
+    const double tailStart = 0.06;
+    double returnTime = DKFeedLandingDuration - peakTime;
+    double sincePeak = elapsed - peakTime;
+    double x = fmax(0.0, (sincePeak - tailStart) / (returnTime - tailStart));
+    double delay = (returnTime - baseReturnTime) * x * x * x * (10.0 + x * (-15.0 + 6.0 * x));
+    double u = (sincePeak - delay) / baseReturnTime;
     double remaining = 1.0 - u;
     return end + amplitude * remaining * remaining * remaining * (1.0 + 3.0 * u);
 }

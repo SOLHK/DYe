@@ -164,6 +164,31 @@ static void check_landing(double end, double hz) {
     }
 }
 
+static void check_landing_tail(double end) {
+    const double peakTime = 1.0 / 12.0;
+    double amplitude = end == 1.0 ? 0.04 : -0.04;
+    double from = end - 2.0 * amplitude;
+    // The initial turn and first 60ms use the same clock as the original return.
+    for (int i = 0; i <= 6; i++) {
+        double t = i * 0.01;
+        double u = t / 0.20;
+        double remaining = 1.0 - u;
+        double expected = end + amplitude * remaining * remaining * remaining * (1.0 + 3.0 * u);
+        assert(fabs(DKFeedLandingSample(from, end, 0.0, peakTime + t) - expected) < 1e-12);
+    }
+    // Remaining Home-icon displacement at 8–11 frames past the peak in 19.mp4.
+    const double low[] = {0.118, 0.050, 0.024, 0.014};
+    const double high[] = {0.180, 0.130, 0.085, 0.043};
+    for (int i = 0; i < 4; i++) {
+        double pose = DKFeedLandingSample(from, end, 0.0, peakTime + (8 + i) / 60.0);
+        double fraction = (pose - end) / amplitude;
+        assert(fraction >= low[i] && fraction <= high[i]);
+    }
+    double late = DKFeedLandingSample(from, end, 0.0, peakTime + 0.21);
+    assert((late - end) / amplitude > 0.0);
+    assert(DKFeedLandingSample(from, end, 0.0, peakTime + 0.22) == end);
+}
+
 static void check_rebound_shape(double capsule, double camera, double bottomLimit) {
     double gap = camera > 0.0 ? 8.0 : 0.0;
     double width = capsule + gap + camera;
@@ -213,6 +238,7 @@ int main(void) {
         check_landing(end, 30.0);
         check_landing(end, 60.0);
         check_landing(end, 120.0);
+        check_landing_tail(end);
     }
     check_rebound_shape(324.0, 0.0, 83.0);
     check_rebound_shape(254.0, 52.0, 80.0);
