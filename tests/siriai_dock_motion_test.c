@@ -110,12 +110,45 @@ static void check_follow(double hz) {
     }
 }
 
+static void check_fast_tracking(double hz) {
+    double dt = 1.0 / hz;
+    double speed = 0.0;
+    for (int sign = -1; sign <= 1; sign += 2) {
+        double previous = 0.0;
+        for (int i = 1; i <= 240; i++) {
+            double input = i * 0.05 * dt;
+            double target = 0.5 + sign * input;
+            double shown = DKFeedDirectStep(0.5, target, &speed, dt);
+            double movement = sign * (shown - 0.5);
+            if (i <= 108) assert(fabs(movement - input) < 1e-12);
+            assert(movement >= previous && movement <= 6.0 * dt + 1e-12);
+            assert(fabs(speed * dt - sign * movement) < 1e-12);
+            previous = movement;
+        }
+    }
+    // Slightly faster input after a reversal still draws a comparable first step.
+    double shown = 0.5;
+    for (int i = 0; i < 8; i++) {
+        double direction = i % 2 ? -1.0 : 1.0;
+        double input = (i % 3 == 0 ? 6.1 : 5.9) * dt;
+        double next = DKFeedDirectStep(shown, shown + direction * input, &speed, dt);
+        assert(direction * (next - shown) > 0.90 * input);
+        shown = next;
+    }
+}
+
 static void check_release(double hz) {
     const double dt = 1.0 / hz;
     const double splice = 1.0 / 30.0;
     const double h = 1e-6;
     for (int end = 0; end <= 1; end++) {
         double sign = end == 1 ? 1.0 : -1.0;
+        // Several light turns followed by a release towards a distant endpoint
+        // should retain the last motion through the coast-to-settle splice.
+        DKFeedReleaseMotion aligned = DKFeedMakeReleaseMotion(0.5, end, sign * 0.12, 0.0);
+        double lastCoastStep = DKFeedReleaseSample(aligned, end, splice)
+            - DKFeedReleaseSample(aligned, end, splice - dt);
+        assert(lastCoastStep * sign > 0.85 * 0.12 * dt);
         double extent = sign * 0.02;
         double lower = fmin(0.0, extent), upper = 1.0 + fmax(0.0, extent);
         double from = end + sign * 0.008;
@@ -223,14 +256,15 @@ static void check_landing_tail(double end) {
         double fraction = (pose - end) / amplitude;
         assert(fraction >= low[i] && fraction <= high[i]);
     }
-    // Frame 11 is still on the measured return. At the former 220ms cutoff a
-    // subpixel remainder is still moving. The final clock eases down to rest.
-    double atOldEnd = (DKFeedLandingSample(from, end, 0.0, peakTime + 0.22) - end) / amplitude;
-    assert(atOldEnd > 0.0 && atOldEnd < 0.00002);
+    // At +12 source frames the remaining displacement is only a few hundredths
+    // of a pixel. The next frame still moves, then the material gate can open.
+    double at12 = (DKFeedLandingSample(from, end, 0.0, peakTime + 12.0 / 60.0) - end) / amplitude;
+    double at13 = (DKFeedLandingSample(from, end, 0.0, peakTime + 13.0 / 60.0) - end) / amplitude;
+    assert(at12 > 0.0 && at12 < 0.007 && at13 > 0.0 && at13 < at12 * 0.01);
     double fourMs = (DKFeedLandingSample(from, end, 0.0, DKFeedLandingDuration - 0.004) - end) / amplitude;
     double twoMs = (DKFeedLandingSample(from, end, 0.0, DKFeedLandingDuration - 0.002) - end) / amplitude;
     assert(twoMs > 0.0 && twoMs < fourMs / 32.0);
-    assert(DKFeedLandingSample(from, end, 0.0, peakTime + 0.23) == end);
+    assert(DKFeedLandingSample(from, end, 0.0, peakTime + 0.22) == end);
 }
 
 static void check_rebound_shape(double capsule, double camera, double bottomLimit) {
@@ -278,6 +312,9 @@ int main(void) {
     check_follow(30.0);
     check_follow(60.0);
     check_follow(120.0);
+    check_fast_tracking(30.0);
+    check_fast_tracking(60.0);
+    check_fast_tracking(120.0);
     check_release(30.0);
     check_release(60.0);
     check_release(120.0);

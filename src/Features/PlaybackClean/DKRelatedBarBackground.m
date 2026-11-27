@@ -57,6 +57,21 @@ static const CGFloat DKPlaybackContentGap = 8.0;
 static const CGFloat DKPlaybackDetailWidth = 280.0;
 static const CGFloat DKPlaybackMinimumPairedPillWidth = 92.0;
 
+static NSString *DKRelatedBarLayoutKey(UIView *row) {
+    NSString *key = DKCleanKeyForRow(row);
+    if (key) return key;
+    // mix_bar 的合集视图挂在行的原生内容容器中。只共用合集外观，目录保留独立的显隐设置。
+    Class compilation = NSClassFromString(@"AWETemplateCompilationView");
+    for (UIView *container in row.subviews) {
+        if (container.hidden || container.alpha <= 0.01) continue;
+        for (UIView *content in container.subviews) {
+            if ([content isKindOfClass:compilation] && !content.hidden && content.alpha > 0.01) {
+                return DKKeyPlaybackVideoCollectionMode;
+            }
+        }
+    }
+    return nil;
+}
 
 static BOOL DKRelatedBarColorVisible(UIColor *color) {
     return color && CGColorGetAlpha(color.CGColor) > 0;
@@ -200,7 +215,7 @@ static void DKRelatedBarPlaceRow(UIView *row, CGRect frame, UIView *musicTarget)
     if (musicTarget) {
         DKMusicEntryGlassSync(row, musicTarget, frame);
     } else {
-        NSString *key = DKCleanKeyForRow(row);
+        NSString *key = DKRelatedBarLayoutKey(row);
         NSString *symbol = [key isEqualToString:DKKeyPlaybackRelatedSearchMode] ? @"magnifyingglass"
             : [key isEqualToString:DKKeyPlaybackHotspotMode] ? @"flame.fill" : @"square.stack";
         if (![state.contentKey isEqualToString:key]) {
@@ -311,7 +326,7 @@ static BOOL DKRelatedBarPinsLeft(NSString *key) {
 
 static BOOL DKRelatedBarSupported(UIView *row) {
     if (row.hidden || row.alpha <= 0.01 || CGRectIsEmpty(row.bounds)) return NO;
-    NSString *key = DKCleanKeyForRow(row);
+    NSString *key = DKRelatedBarLayoutKey(row);
     if (!DKRelatedBarPinsLeft(key) && ![key isEqualToString:DKKeyPlaybackVideoCollectionMode]) return NO;
     DKDisplayMode mode;
     return DKPlaybackCatalogRowMode(row, &mode) && mode == DKDisplayModeShow;
@@ -348,7 +363,7 @@ void DKRelatedBarLayoutController(UIViewController *controller) {
         for (UIView *row in bottom.arrangedSubviews) {
             if (!DKRelatedBarSupported(row)) continue;
             [rows addObject:row];
-            hasPinnedRow |= DKRelatedBarPinsLeft(DKCleanKeyForRow(row));
+            hasPinnedRow |= DKRelatedBarPinsLeft(DKRelatedBarLayoutKey(row));
         }
     }
     UIView *musicRow = nil, *musicTarget = nil;
@@ -399,18 +414,18 @@ void DKRelatedBarLayoutController(UIViewController *controller) {
         if (musicRow) {
             paired = rows.lastObject;
             for (UIView *row in rows.reverseObjectEnumerator) {
-                NSString *key = DKCleanKeyForRow(row);
+                NSString *key = DKRelatedBarLayoutKey(row);
                 if ([key isEqualToString:DKKeyPlaybackVideoCollectionMode]) {
                     paired = row;
                     break;
                 }
                 if ([key isEqualToString:DKKeyPlaybackRelatedSearchMode]) paired = row;
             }
-            BOOL pairedPinsLeft = DKRelatedBarPinsLeft(DKCleanKeyForRow(paired));
+            BOOL pairedPinsLeft = DKRelatedBarPinsLeft(DKRelatedBarLayoutKey(paired));
             if ((pairedPinsLeft ? leftWidth : width) - circleSpace < DKPlaybackMinimumPairedPillWidth) paired = nil;
         }
         for (UIView *row in rows.reverseObjectEnumerator) {
-            BOOL pinned = DKRelatedBarPinsLeft(DKCleanKeyForRow(row));
+            BOOL pinned = DKRelatedBarPinsLeft(DKRelatedBarLayoutKey(row));
             CGRect frame = CGRectMake(pinned ? leftLeading : leading, cursor - DKPlaybackButtonHeight,
                                       pinned ? leftWidth : width, DKPlaybackButtonHeight);
             if (row == paired) {

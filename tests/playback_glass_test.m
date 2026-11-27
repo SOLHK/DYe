@@ -24,6 +24,7 @@
 static BOOL glassOn = YES;
 static BOOL transparentOn;
 static BOOL musicOn = YES;
+static DKDisplayMode fixtureMixMode = DKDisplayModeShow;
 static BOOL hasBar = YES;
 static BOOL fullscreenOn;
 static __weak UITableView *fixtureImmersiveTable;
@@ -119,7 +120,10 @@ NSString *DKCleanKeyForRow(UIView *row) {
         default: return nil;
     }
 }
-BOOL DKPlaybackCatalogRowMode(UIView *row, DKDisplayMode *mode) { *mode = DKDisplayModeShow; return YES; }
+BOOL DKPlaybackCatalogRowMode(UIView *row, DKDisplayMode *mode) {
+    *mode = row.tag == 303 ? fixtureMixMode : DKDisplayModeShow;
+    return YES;
+}
 UIViewController *DKPlayInteractionControllerForView(UIView *view) {
     for (UIResponder *p = view.nextResponder; p; p = p.nextResponder) {
         if ([p isKindOfClass:AWEPlayInteractionViewController.class]) return (id)p;
@@ -130,6 +134,10 @@ UIViewController *DKPlayInteractionControllerForView(UIView *view) {
 @implementation AWEPlayInteractionViewController
 @end
 @implementation AWEElementStackView
+@end
+@interface AWETemplateCompilationView : UIControl
+@end
+@implementation AWETemplateCompilationView
 @end
 @implementation AWEBaseElementView
 - (id)element {
@@ -476,6 +484,45 @@ static void runTests(UIViewController *host) {
     DKRelatedBarLayoutController(page);
     circle = glassFrame(music);
     CGRect originalCapsule = fixtureMainCapsule;
+    // The mix_bar template has its own catalog preference and no legacy collection key.
+    search.tag = 303;
+    [searchContent removeFromSuperview];
+    UIView *wrapper = [[UIView alloc] initWithFrame:search.bounds];
+    AWETemplateCompilationView *compilation = [[AWETemplateCompilationView alloc] initWithFrame:wrapper.bounds];
+    UILabel *mixTitle = [[UILabel alloc] initWithFrame:CGRectMake(12, 8, 150, 24)];
+    mixTitle.text = @"合集 · 测试标题";
+    [compilation addSubview:mixTitle];
+    UIButton *works = [UIButton buttonWithType:UIButtonTypeCustom];
+    works.frame = CGRectMake(352, 4, 72, 32);
+    [works setTitle:@"11个作品" forState:UIControlStateNormal];
+    [compilation addSubview:works];
+    [wrapper addSubview:compilation];
+    [search addSubview:wrapper];
+    fixtureMainCapsule = CGRectMake(197.158, 942.533, 45.684, 2.294);
+    DKRelatedBarLayoutController(page);
+    CGRect mixPill = glassFrame(search);
+    CGRect mixMusic = glassFrame(music);
+    expectPairedFrames(mixPill, mixMusic, 20, 300);
+    DKPlaybackButtonContent *mixDisplay = (id)search.subviews.lastObject;
+    expect([mixDisplay.titleLabel.text containsString:mixTitle.text] && [mixDisplay.titleLabel.text containsString:works.currentTitle],
+           @"template collection displays the native title and item count");
+    expect([fixtureRoot hitTest:CGPointMake(CGRectGetMidX(mixPill), CGRectGetMidY(mixPill)) withEvent:nil] == compilation,
+           @"template collection uses the original compilation control");
+    hit = [fixtureRoot hitTest:CGPointMake(CGRectGetMidX(mixMusic), CGRectGetMidY(mixMusic)) withEvent:nil];
+    expect(hit == badge || [hit isDescendantOfView:badge], @"paired music retains its own tap target");
+    CGPoint countCenter = [fixtureRoot convertPoint:CGPointMake(CGRectGetMidX(works.bounds), CGRectGetMidY(works.bounds)) fromView:works];
+    hit = [fixtureRoot hitTest:countCenter withEvent:nil];
+    expect(hit == works || [hit isDescendantOfView:works], @"collection count retains its own native tap");
+    fixtureMixMode = DKDisplayModeHide;
+    DKRelatedBarLayoutController(page);
+    expect(!DKRelatedBarOwnsRow(search), @"the mix-specific visibility setting still controls the template");
+    fixtureMixMode = DKDisplayModeShow;
+    fixtureMainCapsule = CGRectMake(130, 873, 100, 62);
+    DKRelatedBarLayoutController(page);
+    expect(near(CGRectGetMinY(glassFrame(search)) - CGRectGetMaxY(glassFrame(music)), 8),
+           @"narrow mix and music entries use two separated rows");
+    [wrapper removeFromSuperview];
+    [search addSubview:searchContent];
     search.tag = 301;
     fixtureMainCapsule = CGRectMake(25, 873, 313, 62);
     DKRelatedBarLayoutController(page);

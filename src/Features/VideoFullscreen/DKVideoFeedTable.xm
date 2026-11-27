@@ -77,7 +77,7 @@ Class DKVideoFeedTableClass(void) {
 
 // 只沿所属控制器的 parent 链判定，不能凭「玻璃开关开着」接管搜索、作品详情或画中画。
 // 冷启动时玻璃控件可能尚未挂上，故不依赖 DKGlassTabBarCurrent() 的可见性。
-static AWEFeedTableViewController *DKRootFeedController(UIView *table) {
+static AWEFeedTableViewController *DKRootFeedController(UIView *table, BOOL *waitingForMount = NULL) {
     static Class feedClass, controllerClass, tabClass;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -99,29 +99,50 @@ static AWEFeedTableViewController *DKRootFeedController(UIView *table) {
         if ([delegate isKindOfClass:controllerClass]
             && ((AWEFeedTableViewController *)delegate).tableView == table) responder = delegate;
     }
-    if (![responder isKindOfClass:controllerClass]) return nil;
+    if (![responder isKindOfClass:controllerClass]) {
+        if (waitingForMount) *waitingForMount = ![responder isKindOfClass:UIViewController.class];
+        return nil;
+    }
     AWEFeedTableViewController *owner = (AWEFeedTableViewController *)responder;
     UIViewController *child = owner;
     for (NSUInteger i = 0; child && i < 20; i++) {
         UIViewController *parent = child.parentViewController;
-        if ([parent isKindOfClass:UINavigationController.class]
-            && ((UINavigationController *)parent).viewControllers.firstObject != child) return nil;
+        if ([parent isKindOfClass:UINavigationController.class]) {
+            UIViewController *root = ((UINavigationController *)parent).viewControllers.firstObject;
+            if (root != child) {
+                if (waitingForMount) *waitingForMount = root == nil;
+                return nil;
+            }
+        }
         if ([parent isKindOfClass:tabClass]) return owner;
+        if (!parent && waitingForMount) *waitingForMount = !child.presentingViewController;
         child = parent;
     }
     return nil;
 }
 
-BOOL DKVideoFeedTableIsSelectedRoot(UITableView *table) {
-    AWEFeedTableViewController *owner = DKRootFeedController(table);
-    if (!table.window || owner.tableView != table) return NO;
+BOOL DKVideoFeedTableIsSelectedRoot(UITableView *table, BOOL *waitingForMount) {
+    *waitingForMount = NO;
+    AWEFeedTableViewController *owner = DKRootFeedController(table, waitingForMount);
+    if (!table.window || !owner) return NO;
+    if (owner.tableView != table) {
+        *waitingForMount = owner.tableView == nil;
+        return NO;
+    }
 
     for (UIViewController *child = owner; child.parentViewController; child = child.parentViewController) {
         UIViewController *parent = child.parentViewController;
-        if ([parent isKindOfClass:UINavigationController.class]
-            && ((UINavigationController *)parent).visibleViewController != child) return NO;
+        if ([parent isKindOfClass:UINavigationController.class]) {
+            UIViewController *visible = ((UINavigationController *)parent).visibleViewController;
+            if (visible != child) {
+                *waitingForMount = visible == nil;
+                return NO;
+            }
+        }
         if ([parent isKindOfClass:UITabBarController.class]) {
-            return ((UITabBarController *)parent).selectedViewController == child;
+            UIViewController *selected = ((UITabBarController *)parent).selectedViewController;
+            *waitingForMount = selected == nil;
+            return selected == child;
         }
     }
     return NO;

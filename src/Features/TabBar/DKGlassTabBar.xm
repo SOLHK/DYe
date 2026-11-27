@@ -112,6 +112,7 @@ static CGFloat gSiriaiOpeningMaterial = 1.0;
 static CGFloat gFeedDragTarget = 0.0;
 static BOOL gFeedDirectTracking = NO;
 static CGFloat gFeedLastDragDelta = 0.0;
+static NSInteger gFeedDragReversals = 0;
 static CFTimeInterval gFeedLastDragTime = 0.0;
 static DKFeedReleaseMotion gFeedReleaseMotion;
 static CFTimeInterval gFeedReleaseElapsed = 0.0;
@@ -336,13 +337,13 @@ static char kDKPlatterAppliedStyleKey;      // 已装上的深浅档位；存在
 static BOOL gPlatterGlassProbed = NO;
 static BOOL gPlatterGlassSupported = NO;
 
-static void DKGlassApplyPlatterGlass(UIView *platter, UIUserInterfaceStyle style)
+static BOOL DKGlassApplyPlatterGlass(UIView *platter, UIUserInterfaceStyle style)
     API_AVAILABLE(ios(26.0)) {
-    if (!platter) return;
+    if (!platter) return NO;
     NSNumber *applied = objc_getAssociatedObject(platter, &kDKPlatterAppliedStyleKey);
 
     if (!DKGlassTabBarUsesClear()) {
-        if (!applied) return;                       // 没接管过，无需还原
+        if (!applied) return NO;                    // 没接管过，无需还原
         id original = objc_getAssociatedObject(platter, &kDKPlatterOriginalGlassKey);
         @try {
             [platter setValue:(original == NSNull.null ? nil : original)
@@ -351,12 +352,12 @@ static void DKGlassApplyPlatterGlass(UIView *platter, UIUserInterfaceStyle style
         objc_setAssociatedObject(platter, &kDKPlatterAppliedStyleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(platter, &kDKPlatterOriginalGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [platter setNeedsLayout];
-        return;
+        return YES;
     }
 
     // 同一只 platter 上已装同档就不再写：每写一次系统都要重建一次材质。
-    if (applied && applied.integerValue == (NSInteger)style) return;
-    if (gPlatterGlassProbed && !gPlatterGlassSupported) return;
+    if (applied && applied.integerValue == (NSInteger)style) return NO;
+    if (gPlatterGlassProbed && !gPlatterGlassSupported) return NO;
 
     id current = nil;
     @try {
@@ -364,7 +365,7 @@ static void DKGlassApplyPlatterGlass(UIView *platter, UIUserInterfaceStyle style
     } @catch (__unused NSException *exception) {
         gPlatterGlassProbed = YES;      // 属性不在，永久放弃
         gPlatterGlassSupported = NO;
-        return;
+        return NO;
     }
     gPlatterGlassProbed = YES;
     gPlatterGlassSupported = YES;
@@ -382,10 +383,11 @@ static void DKGlassApplyPlatterGlass(UIView *platter, UIUserInterfaceStyle style
         [platter setValue:DKGlassMakeGlassEffect(style, interactive) forKey:kDKPlatterGlassKey];
     } @catch (__unused NSException *exception) {
         gPlatterGlassSupported = NO;
-        return;
+        return NO;
     }
     objc_setAssociatedObject(platter, &kDKPlatterAppliedStyleKey, @(style), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [platter setNeedsLayout];
+    return YES;
 }
 
 NSString *DKGlassPlatterGlassStatus(void) {
@@ -1091,10 +1093,10 @@ static CGFloat gGeometryTarget = 0.0;
 static CGFloat gGeometryMeasured = 0.0;
 static BOOL gInsetMeasured = NO;
 
-static void DKGlassCollectTabButtons(UIView *root, NSMutableArray<UIView *> *result) {
+static void DKGlassCollectTabButtons(UIView *root, Class buttonClass, NSMutableArray<UIView *> *result) {
     for (UIView *subview in root.subviews) {
-        if ([NSStringFromClass(subview.class) isEqualToString:kDKTabButtonClass]) [result addObject:subview];
-        else DKGlassCollectTabButtons(subview, result);
+        if (subview.class == buttonClass) [result addObject:subview];
+        else DKGlassCollectTabButtons(subview, buttonClass, result);
     }
 }
 
@@ -1105,15 +1107,13 @@ static BOOL DKGlassMetricChanged(CGFloat a, CGFloat b) {
 // 从 platter 实物量出各项；返回 YES 表示有量变了，需要按新值重算一轮。
 // 胶囊里每颗按钮画两份（选中 / 未选中），frame 相同，取 minX 最小与次小的两个不同值即可。
 // 内缩只在压缩态量：此时胶囊两侧各让出一个内缩；自然态胶囊比可用宽度窄，读数偏大不可信。
-static BOOL DKGlassMeasure(UIView *platter, NSUInteger count) {
+static BOOL DKGlassMeasure(UIView *platter, NSArray<UIView *> *buttons, NSUInteger count, CGFloat length) {
     if (!platter || CGRectGetHeight(platter.bounds) <= 0.0) return NO;
     CGRect frame = [platter convertRect:platter.bounds toView:gBar];
     DKGlassMetrics metrics = gMetrics;
     metrics.height = CGRectGetHeight(frame);
     metrics.top = CGRectGetMinY(frame);
 
-    NSMutableArray<UIView *> *buttons = [NSMutableArray array];
-    DKGlassCollectTabButtons(platter, buttons);
     CGFloat first = CGFLOAT_MAX, second = CGFLOAT_MAX, width = 0.0;
     for (UIView *button in buttons) {
         CGRect rect = [button convertRect:button.bounds toView:platter];
@@ -1127,7 +1127,7 @@ static BOOL DKGlassMeasure(UIView *platter, NSUInteger count) {
         }
     }
     // 胶囊长度低于 100% 时 UIKit 会压缩按钮，读数不是自然宽度，沿用已有值。
-    if (first < CGFLOAT_MAX && width > 0.0 && DKGlassSizeFactor(DKKeyGlassTabBarCapsuleLength) >= 1.0) {
+    if (first < CGFLOAT_MAX && width > 0.0 && length >= 1.0) {
         metrics.buttonPad = first;
         metrics.buttonWidth = width;
     }
@@ -1242,9 +1242,7 @@ static void DKGlassPlaceCollapsePlatter(UIView *collapse, CGFloat barWidth, CGFl
 }
 
 // UIKit 在选中透镜内外各画一套按钮。按物理位置合并重复项，让两套标题对应同一个 tab。
-static void DKGlassPrepareFeedItems(UIView *platter) {
-    NSMutableArray<UIView *> *buttons = [NSMutableArray array];
-    DKGlassCollectTabButtons(platter, buttons);
+static void DKGlassPrepareFeedItems(UIView *platter, NSMutableArray<UIView *> *buttons) {
     [buttons sortUsingComparator:^NSComparisonResult(UIView *left, UIView *right) {
         CGFloat ax = [platter convertPoint:left.center fromView:left.superview].x;
         CGFloat bx = [platter convertPoint:right.center fromView:right.superview].x;
@@ -1362,7 +1360,7 @@ static void DKGlassApplySiriaiSurface(DKSiriaiDockGeometry shape) {
     if (gPlatter.alpha != glassAlpha) gPlatter.alpha = glassAlpha;
 
     float fillAlpha = (float)(shape.whiteAmount * shape.surfaceAlpha);
-    if (!gSiriaiMinimumFill && fillAlpha <= 0.0f) return;
+    if (fillAlpha == 0.0f && gSiriaiMinimumFill.opacity == 0.0f) return;
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -1490,6 +1488,8 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
     NSUInteger count = gBar.items.count;
     UIView *host = DKGlassHostView();
     UIView *platterView = nil;
+    Class buttonClass = NSClassFromString(kDKTabButtonClass);
+    NSMutableArray<UIView *> *buttons = [NSMutableArray array];
     for (NSUInteger pass = 0; pass < 2; pass++) {
         gGeometryTarget = DKGlassCapsuleWidth(count, reference, size.width, length);
         CGFloat barWidth = gGeometryTarget + 2.0 * gMetrics.inset;
@@ -1499,14 +1499,16 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
         }
         [host layoutIfNeeded];
         platterView = DKGlassFindPlatter(gBar);
-        if (!DKGlassMeasure(platterView, count)) break;
+        [buttons removeAllObjects];
+        DKGlassCollectTabButtons(platterView, buttonClass, buttons);
+        if (!DKGlassMeasure(platterView, buttons, count, length)) break;
     }
     gGeometryCount = count;
     gGeometryReference = reference;
     gPlatter = platterView;
     // 找到 platter 就顺手把它的玻璃换成 Clear。放在所有提前 return 之前：
     // 拍摄按钮被移除时下面会早退，但胶囊材质照样要生效。
-    DKGlassApplyPlatterGlass(platterView, gGlassStyle);
+    BOOL changedGlass = DKGlassApplyPlatterGlass(platterView, gGlassStyle);
     UIView *collapsePlatter = DKGlassFindCollapsePlatter();
     DKGlassApplyPlatterGlass(collapsePlatter, gGlassStyle);
 
@@ -1562,7 +1564,12 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
             }
             if (!gFeedFollowing && !gFeedDisplayLink) gFeedProgress = DKGlassFeedRestTarget(gFeedCompact);
         }
-        DKGlassPrepareFeedItems(platterView);
+        // 只复用本轮最终量过的按钮；材质切换可能替换内容，需重新读取。
+        if (changedGlass) {
+            [buttons removeAllObjects];
+            DKGlassCollectTabButtons(platterView, buttonClass, buttons);
+        }
+        DKGlassPrepareFeedItems(platterView, buttons);
         if (available) {
             CGRect bounds = CGRectMake(0.0, 0.0, diameter, diameter);
             if (!CGRectEqualToRect(gPlusKey.bounds, bounds)) gPlusKey.bounds = bounds;
@@ -1758,8 +1765,9 @@ static void DKGlassUpdate(AWENormalModeTabBar *douyinBar) API_AVAILABLE(ios(26.0
     if (gBarHost || DKTabBarCollapseUsesFeedMotion(side)) DKTabBarCollapseAttach(controller.view);
     if (DKTabBarCollapseUsesFeedMotion(side)
         && (previousBar != douyinBar || gFeedSelectedTab != controller.selectedViewController)) {
+        // 首次挂载可能晚于原生视频表的手势开始。换表或切 tab 才丢弃已有手势。
+        if (gFeedSelectedTab || (previousBar && previousBar != douyinBar)) DKTabBarCollapseResetFeedGesture();
         gFeedSelectedTab = controller.selectedViewController;
-        DKTabBarCollapseResetFeedGesture();
         DKGlassTabBarSetFeedCompact(NO, NO);
     }
 
@@ -1793,6 +1801,11 @@ void DKGlassTabBarRefresh(void) {
 
 BOOL DKGlassTabBarFeedCompact(void) {
     return gFeedCompact;
+}
+
+BOOL DKGlassTabBarFeedHidden(void) {
+    return gHostSide == DKTabBarCollapseSideSiriai && gSiriaiHidesLine
+        && MAX(gFeedProgress, gSiriaiOpeningMaterial) >= DKSiriaiHiddenProgress;
 }
 
 static CGFloat DKGlassTabBarFeedProgress(void) {
@@ -1874,12 +1887,9 @@ static void DKGlassFinishFeedMotion(void) {
                 gFeedReleaseMotion.duration = 0.0;
                 gFeedDragVelocity = 0.0;
             }
-        } else if (gFeedFollowing && gFeedDirectTracking && dt > 0.0 && fabs(goal - shown) <= 6.0 * dt) {
-            // 接手后的小幅位移在下一帧原量显示。保留显示速度，以便松手时衔接收尾。
-            gFeedDragVelocity = (goal - shown) / dt;
-            shown = goal;
+        } else if (gFeedFollowing && gFeedDirectTracking) {
+            shown = DKFeedDirectStep(shown, goal, &gFeedDragVelocity, dt);
         } else {
-            if (dt > 0.0) gFeedDirectTracking = NO;
             shown = DKFeedFollowStep(shown, goal, &gFeedDragVelocity, dt);
         }
         // 越过端点的量只用于视图几何；Siriai 的 1 以上进度单独留给材质。
@@ -1895,7 +1905,8 @@ static void DKGlassFinishFeedMotion(void) {
     }
 
     if (gFeedFollowing) {
-        link.paused = YES;
+        // 连续手势事件之间保持刷新时钟。没有新位置时上面不会更新图层，手指停住后暂停。
+        if (!gFeedDirectTracking || link.timestamp - gFeedLastDragTime >= 0.05) link.paused = YES;
         return;
     }
     CGFloat materialTarget = DKGlassFeedRestTarget(gFeedCompact);
@@ -1919,7 +1930,7 @@ static void DKGlassFinishFeedMotion(void) {
 
 static void DKGlassStartFeedDisplayLink(void) {
     if (gFeedDisplayLink) {
-        gFeedDisplayLink.paused = NO;
+        if (gFeedDisplayLink.paused) gFeedDisplayLink.paused = NO;
         return;
     }
     gFeedDisplayLink = [CADisplayLink displayLinkWithTarget:[DKFeedDockSpring new] selector:@selector(advance:)];
@@ -1943,6 +1954,7 @@ BOOL DKGlassTabBarBeginFeedDrag(void) {
     gFeedFollowing = YES;
     gFeedReleaseMotion.duration = 0.0;
     gFeedLastDragDelta = 0.0;
+    gFeedDragReversals = 0;
     gFeedDragTarget = DKGlassTabBarFeedProgress();
     return gFeedDirectTracking;
 }
@@ -1950,7 +1962,8 @@ BOOL DKGlassTabBarBeginFeedDrag(void) {
 void DKGlassTabBarMoveFeedDrag(CGFloat delta) {
     if (!gFeedFollowing || delta == 0.0) return;
     CGFloat shown = DKGlassTabBarFeedProgress();
-    BOOL reversed = delta * gFeedLastDragDelta < 0.0 || delta * (gFeedDragTarget - shown) < 0.0;
+    BOOL turned = delta * gFeedLastDragDelta < 0.0;
+    BOOL reversed = turned || delta * (gFeedDragTarget - shown) < 0.0;
     gFeedLastDragDelta = delta;
     if (gFeedLandingBegan > 0.0) {
         // 手指继续向端点推时保留回弹；第一笔反向位移直接以当前轮廓为原点。
@@ -1965,10 +1978,16 @@ void DKGlassTabBarMoveFeedDrag(CGFloat delta) {
         gFeedDragTarget = shown;
     }
     CGFloat lower = MIN(0.0, gFeedElasticExtent), upper = 1.0 + MAX(0.0, gFeedElasticExtent);
-    gFeedLastDragTime = CACurrentMediaTime();
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now - gFeedLastDragTime >= 0.08) {
+        gFeedDragReversals = 0;
+        turned = NO;
+    }
+    gFeedLastDragTime = now;
     gFeedDragTarget = MIN(upper, MAX(lower, gFeedDragTarget + delta));
     if (gFeedDragTarget != shown) {
-        if (gFeedDisplayLink.paused && CACurrentMediaTime() - gFeedLastFrame >= 0.08) {
+        if (turned && gFeedDragReversals < 2) gFeedDragReversals++;
+        if (gFeedDisplayLink.paused && now - gFeedLastFrame >= 0.08) {
             gFeedLastFrame = 0.0;
             gFeedDragVelocity = 0.0;
         }
@@ -1989,7 +2008,9 @@ void DKGlassTabBarEndFeedDrag(BOOL compact, CGFloat velocity) {
             speed = pending / (frame > 0.0 ? frame : 1.0 / 60.0);
         }
         if (speed * gFeedLastDragDelta <= 0.0) speed = 0.0;
-        if (velocity * gFeedLastDragDelta > 0.0 && (speed == 0.0 || fabs(velocity) < fabs(speed))) speed = velocity;
+        if (speed == 0.0 && velocity * gFeedLastDragDelta > 0.0) speed = velocity;
+        // 连续换向时用最后一次被接受的运动选择收尾端点。停留、取消及普通刷页沿用原来的端点判定。
+        if (gFeedDragReversals >= 2 && speed != 0.0) compact = speed > 0.0;
         gFeedReleaseMotion = DKFeedMakeReleaseMotion(shown, compact ? 1.0 : 0.0, speed, gFeedElasticExtent);
         gFeedReleaseElapsed = 0.0;
     }
