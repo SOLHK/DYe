@@ -6,6 +6,7 @@
 
 #import "DKTabBarCollapse.h"
 #import "DKGlassTabBar.h"
+#import "DKSiriaiDockMotion.h"
 #import "DKGlassGuard.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
@@ -16,15 +17,13 @@
 @interface _TtC5UIKit20_UITabBarPlatterView : UIView
 @end
 
-// 上滑累计到这个距离收缩，下滑累计到这个距离展开。
+// 系统圆键档位阈值：上滑累计到这个距离收缩，下滑累计到这个距离展开。
 static const CGFloat kDKCollapseDistance = 48.0;
 static const CGFloat kDKExpandDistance = 12.0;
 static const CGFloat kDKFlickProjection = 0.1;
-static const CGFloat kDKFeedJitter = 4.0;
-static const CGFloat kDKFeedPullDistance = 10.0;
 static const CGFloat kDKFeedFlickProjection = 0.08;
+static const CGFloat kDKFeedReverseFlickProjection = 0.045;
 static const CGFloat kDKFeedVerticalRatio = 1.2;
-static const CGFloat kDKSiriaiSettleDistance = 8.0;
 
 static BOOL DKCollapseSupported(void) {
     return DKGlassOSAvailable() && UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone;
@@ -54,11 +53,6 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
     return !*waitingForMount;
 }
 
-static CGFloat DKFeedMotionTravel(CGFloat height, BOOL siriai) {
-    return siriai ? MIN(104.0, MAX(52.0, height * 0.12))
-                  : MIN(200.0, MAX(84.0, height * 0.22));
-}
-
 // 圆键档位沿用旁听手势。视频流档位直接读取当前视频表的原生拖动。
 @interface DKTabBarCollapsePanTarget : NSObject <UIGestureRecognizerDelegate>
 - (void)resetFeedGesture;
@@ -75,8 +69,6 @@ static CGFloat DKFeedMotionTravel(CGFloat height, BOOL siriai) {
     NSInteger _feedDirection;
     CGFloat _feedLastY;
     CGFloat _feedExtremeY;
-    CGFloat _feedTravel;
-    CGFloat _feedMotionTravel;
     BOOL _feedCaughtMotion;
     CGPoint _feedPanOrigin;
     BOOL _feedStartedCompact;
@@ -104,7 +96,6 @@ static CGFloat DKFeedMotionTravel(CGFloat height, BOOL siriai) {
     UITableView *table = (UITableView *)pan.view;
     UIGestureRecognizerState state = pan.state;
     DKTabBarCollapseSide side = DKTabBarCollapseCurrentSide();
-    BOOL siriai = side == DKTabBarCollapseSideSiriai;
     if (state == UIGestureRecognizerStateBegan) {
         if (!DKTabBarCollapseUsesFeedMotion(side) || (_feedPan && _feedPan != pan)) return;
         _feedPendingPan = pan;
@@ -122,15 +113,15 @@ static CGFloat DKFeedMotionTravel(CGFloat height, BOOL siriai) {
             if (!waitingForMount || state == UIGestureRecognizerStateEnded) [self resetFeedGesture];
             return;
         }
-        // 起手时页面或玻璃尚未挂好，可由同一原生拖动的 Changed 接续。
+        // 起手时页面或玻璃尚未挂好，可由同一原生拖动的 Changed 接续；接手正在运行的弹簧时不断帧。
         _feedPendingPan = nil;
         _feedPendingWindow = nil;
         _feedPan = pan;
         _feedDirection = 0;
-        _feedMotionTravel = DKFeedMotionTravel(CGRectGetHeight(table.bounds), siriai);
+        _feedLastY = 0.0;
+        _feedExtremeY = 0.0;
         _feedStartedCompact = DKGlassTabBarFeedCompact();
         _feedTargetCompact = _feedStartedCompact;
-        // 新拖动从屏幕上正在显示的宽度起步，停下上一段收尾弹簧。
         _feedCaughtMotion = DKGlassTabBarBeginFeedDrag();
         _feedPanOrigin = _feedCaughtMotion && state == UIGestureRecognizerStateBegan
             ? [pan translationInView:table.window] : CGPointZero;
@@ -149,48 +140,66 @@ static CGFloat DKFeedMotionTravel(CGFloat height, BOOL siriai) {
     CGPoint translation = [pan translationInView:window];
     translation.x -= _feedPanOrigin.x;
     translation.y -= _feedPanOrigin.y;
-    // 末次位移供收尾承接方向，翻页端点仍按拖动阶段的累计距离判定。
-    CGFloat y = ended && _feedDirection ? _feedLastY : translation.y;
+    CGFloat y = (ended && _feedDirection != 0) ? _feedLastY : translation.y;
+    CGFloat velocityY = [pan velocityInView:window].y;
+
     if (_feedDirection == 0) {
-        CGFloat deadZone = _feedCaughtMotion ? 0.0 : kDKFeedJitter;
-        if (fabs(y) < deadZone || fabs(y) <= kDKFeedVerticalRatio * fabs(translation.x)) {
+        // 横滑进主页或侧栏时不误触底栏形变。
+        if (fabs(translation.x) > 1.0 && fabs(y) <= kDKFeedVerticalRatio * fabs(translation.x)) {
             if (ended) [self finishFeedPanCompact:_feedStartedCompact];
             return;
         }
-        _feedDirection = y < 0.0 ? -1 : 1;
-        _feedLastY = _feedExtremeY = _feedDirection * deadZone;
-        _feedTravel = deadZone;
-    }
-
-    // 用屏幕坐标的有符号增量驱动宽度。锁定纵向后，小幅反向也立即反映在画面上。
-    CGFloat delta = translation.y - _feedLastY;
-    _feedLastY = translation.y;
-    CGFloat progressPerPoint = -1.0 / _feedMotionTravel;
-    if (delta != 0.0) DKGlassTabBarMoveFeedDrag(delta * progressPerPoint);
-
-    // 方向滞后只用于松手端点，避免细小抖动改变收尾；不参与上面的跟手宽度。
-    CGFloat movement = (y - _feedExtremeY) * _feedDirection;
-    if (movement <= -kDKFeedJitter) {
-        _feedDirection = -_feedDirection;
-        _feedTravel = kDKFeedJitter;
-        movement = -movement - kDKFeedJitter;
+        CGFloat projectedY = ended ? (y + velocityY * kDKFeedFlickProjection) : y;
+        BOOL committed = fabs(y) >= DKFeedTriggerDistance
+            || (ended && fabs(y) >= DKFeedDeadZone && fabs(projectedY) >= DKFeedTriggerDistance);
+        if (!committed) {
+            if (ended) {
+                [self finishFeedPanCompact:_feedStartedCompact];
+                return;
+            }
+            // 阈值内提供细腻弹性预张力，静止不抖、轻触即有呼吸反馈。
+            double base = _feedStartedCompact ? 1.0 : 0.0;
+            DKGlassTabBarUpdateFeedDragTarget(DKFeedPreTensionTarget(base, y), 0.0);
+            return;
+        }
+        CGFloat triggerSignal = fabs(y) >= DKFeedTriggerDistance ? y : projectedY;
+        _feedDirection = triggerSignal < 0.0 ? -1 : 1;
+        _feedLastY = y;
         _feedExtremeY = y;
-    }
-    if (movement > 0.0) {
-        _feedExtremeY = y;
-        _feedTravel += movement;
+        _feedTargetCompact = (_feedDirection < 0);
+        if (!ended) {
+            DKGlassTabBarUpdateFeedDragTarget(_feedTargetCompact ? 1.0 : 0.0, velocityY);
+        }
+    } else {
+        _feedLastY = y;
+        // 锁定纵向后按 6pt 方向滞后实时切换目标：不松手即可完成弹性展开/收缩，连续反向保留实时速度。
+        CGFloat movement = (y - _feedExtremeY) * _feedDirection;
+        if (movement <= -DKFeedReversalDistance) {
+            _feedDirection = -_feedDirection;
+            _feedExtremeY = y;
+            _feedTargetCompact = (_feedDirection < 0);
+            if (!ended) {
+                DKGlassTabBarUpdateFeedDragTarget(_feedTargetCompact ? 1.0 : 0.0, velocityY);
+            }
+        } else if (movement > 0.0) {
+            _feedExtremeY = y;
+            if (!ended) {
+                DKGlassTabBarUpdateFeedDragTarget(_feedTargetCompact ? 1.0 : 0.0, velocityY);
+            }
+        }
     }
 
-    BOOL towardCompact = _feedDirection < 0;
-    CGFloat pullDistance = siriai ? kDKSiriaiSettleDistance : kDKFeedPullDistance;
-    CGFloat velocity = ended ? [pan velocityInView:window].y : 0.0;
-    CGFloat projected = _feedTravel + MAX(0.0, _feedDirection * velocity * kDKFeedFlickProjection);
-    // 已识别的上滑始终收起。只有实际下拉才可以请求展开。
-    if (towardCompact || projected >= pullDistance) _feedTargetCompact = towardCompact;
     if (!ended) return;
 
+    // 松手瞬间若有明确反向快拨，按末帧手势速度顺势承接。
+    if (velocityY * _feedDirection < -220.0) {
+        CGFloat reverseProjected = (y + velocityY * kDKFeedReverseFlickProjection - _feedExtremeY) * _feedDirection;
+        if (reverseProjected <= -DKFeedReversalDistance) {
+            _feedTargetCompact = (velocityY < 0.0);
+        }
+    }
     [self resetFeedGesture];
-    DKGlassTabBarEndFeedDrag(_feedTargetCompact, velocity * progressPerPoint);
+    DKGlassTabBarEndFeedDrag(_feedTargetCompact, velocityY);
 }
 
 - (void)handlePan:(UIPanGestureRecognizer *)pan {

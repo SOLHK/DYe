@@ -34,13 +34,12 @@ CGRect DKGlassTabBarCollapseFrame(void);
 /// 收缩状态下接收触摸的圆键；未收缩时为 nil。
 UIView *DKGlassTabBarCollapsedHitView(void);
 
-/// 跟随刷视频档位保留所有按钮，按翻页和轻拉在两种尺寸间切换。
+/// 跟随刷视频档位保留所有按钮，按轻拉与滑动方向在展开与紧凑间弹性切换。
 BOOL DKGlassTabBarFeedCompact(void);
-/// 接手正在播放的动效时返回 YES，后续只传手指相对接手位置的增量。
+/// 接手正在播放的动效时返回 YES，不冻结当前帧速度与刷新时钟。
 BOOL DKGlassTabBarBeginFeedDrag(void);
-void DKGlassTabBarMoveFeedDrag(CGFloat delta);
-/// 正常松手时同时传入与拖动增量同向、按行程归一化的速度。
-void DKGlassTabBarEndFeedDrag(BOOL compact, CGFloat velocity);
+void DKGlassTabBarUpdateFeedDragTarget(CGFloat target, CGFloat velocityY);
+void DKGlassTabBarEndFeedDrag(BOOL compact, CGFloat velocityY);
 void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated);
 BOOL DKGlassTabBarFeedAllowsHit(UIView *bar, CGPoint point);
 
