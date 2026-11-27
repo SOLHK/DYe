@@ -110,6 +110,65 @@ static void check_follow(double hz) {
     }
 }
 
+static void check_landing(double end, double hz) {
+    const double direction = end == 1.0 ? 1.0 : -1.0;
+    const double peakTime = 1.0 / 12.0;
+    const double peak = end + direction * 0.04;
+    const double dt = 1.0 / hz;
+    for (int start = 0; start < 3; start++) {
+        double from = end - direction * (double[]){0.12, 0.035, 0.0}[start];
+        for (int v = 0; v < 4; v++) {
+            double velocity = direction * (double[]){-1.0, 0.0, 0.6, 6.0}[v];
+            assert(DKFeedLandingSample(from, end, velocity, 0.0) == from);
+            assert(DKFeedLandingSample(from, end, velocity, peakTime) == peak);
+            assert(DKFeedLandingSample(from, end, velocity, DKFeedLandingDuration) == end);
+            // Before / after the single peak, including asymmetric 30 Hz sampling.
+            double last = from, sampledPeak = 0.0;
+            int returning = 0;
+            for (int i = 1; i <= (int)ceil(DKFeedLandingDuration * hz); i++) {
+                double sample = DKFeedLandingSample(from, end, velocity, i * dt);
+                double outward = direction * (sample - end);
+                assert(outward <= 0.04 + 1e-10 && direction * (sample - from) >= -1e-10);
+                if (direction * (sample - last) < 0.0) returning = 1;
+                if (returning) assert(direction * (sample - last) <= 1e-10);
+                sampledPeak = fmax(sampledPeak, outward);
+                last = sample;
+            }
+            assert(returning && sampledPeak > 0.035 && last == end);
+            assert(fabs(DKFeedLandingSample(from, end, velocity, peakTime + 0.13) - end) < 0.002);
+            // Interrupt at the actual displayed apex, then pull into the interval.
+            double nextVelocity = 0.0;
+            double next = DKFeedFollowStep(peak, end - direction * 0.01, &nextVelocity, dt);
+            assert(direction * (next - peak) < 0.0 && direction * (nextVelocity) < 0.0);
+            assert(direction * (next - end) > -0.01);
+        }
+    }
+}
+
+static void check_rebound_shape(double capsule, double camera, double bottomLimit) {
+    double gap = camera > 0.0 ? 8.0 : 0.0;
+    double width = capsule + gap + camera;
+    for (int end = 0; end <= 1; end++) {
+        DKSiriaiDockGeometry rest = DKSiriaiDockShape(capsule, 62.0, camera, gap, bottomLimit, end);
+        DKSiriaiDockGeometry shape = rest;
+        DKSiriaiApplyRebound(&shape, end == 1 ? 0.04 : -0.04, width, camera, bottomLimit);
+        double left = shape.centerX - shape.width * 0.5;
+        double right = camera > 0.0 ? shape.cameraX + camera * shape.cameraScale * 0.5 : left + shape.width;
+        double restGroup = rest.width + (camera + gap) * rest.cameraScale;
+        assert(fabs((left + right) * 0.5 - width * 0.5) < 1e-9);
+        assert(fabs((right - left) / restGroup - (end == 1 ? 0.988 : 1.0076)) < 1e-9);
+        assert(shape.glyphScale == rest.glyphScale && shape.captionAmount == rest.captionAmount);
+        assert(shape.whiteAmount == 0.0 && shape.surfaceAlpha == 1.0 && shape.height > 0.0);
+        assert(shape.centerY - shape.height * 0.5 >= -1e-9);
+        assert(shape.centerY + shape.height * 0.5 <= bottomLimit + 1e-9);
+        if (camera > 0.0) {
+            double r = camera * shape.cameraScale * 0.5;
+            assert(shape.cameraY - r >= -1e-9 && shape.cameraY + r <= bottomLimit + 1e-9);
+            assert(shape.cameraX - r >= shape.centerX + shape.width * 0.5 - 1e-9);
+        }
+    }
+}
+
 int main(void) {
     check_centered_dock(440.0, 324.0, 62.0, 0.0, 83.0); // recorded R6 device
     check_centered_dock(375.0, 254.0, 62.0, 52.0, 80.0);
@@ -117,6 +176,14 @@ int main(void) {
     check_follow(30.0);
     check_follow(60.0);
     check_follow(120.0);
+    for (int end = 0; end <= 1; end++) {
+        check_landing(end, 30.0);
+        check_landing(end, 60.0);
+        check_landing(end, 120.0);
+    }
+    check_rebound_shape(324.0, 0.0, 83.0);
+    check_rebound_shape(254.0, 52.0, 80.0);
+    check_rebound_shape(300.0, 76.0, 76.0);
     for (int slope = -3; slope <= 6; slope++) {
         double last = 0.0;
         for (int i = 0; i <= 120; i++) {
@@ -126,6 +193,6 @@ int main(void) {
         }
         assert(last == 1.0);
     }
-    puts("PASS: shallow-drag geometry, 30/60/120 Hz following and reversals, minimum-only whitening");
+    puts("PASS: 30/60/120 Hz following, one reversible rebound at both ends, centered glass and minimum-only whitening");
     return 0;
 }

@@ -24,6 +24,26 @@ static inline double DKSiriaiSettleFraction(double time, double slope) {
     return u * (s + u * (3.0 - 2.0 * s + u * (s - 2.0)));
 }
 
+static const double DKFeedLandingDuration = 1.0 / 12.0 + 0.18;
+
+// 端点前接住当前速度，只越过一次。到顶与落稳时速度都为零。
+static inline double DKFeedLandingSample(double from, double end, double velocity, double elapsed) {
+    if (elapsed <= 0.0) return from;
+    if (elapsed >= DKFeedLandingDuration) return end;
+    const double peakTime = 1.0 / 12.0;
+    double peak = end + (end == 1.0 ? 0.04 : -0.04);
+    if (elapsed < peakTime) {
+        double distance = peak - from;
+        if (distance == 0.0) return peak;
+        double slope = velocity * peakTime / distance;
+        return from + distance * DKSiriaiSettleFraction(elapsed / peakTime, slope);
+    }
+    double u = (elapsed - peakTime) / (DKFeedLandingDuration - peakTime);
+    double remaining = 1.0 - u;
+    double squared = remaining * remaining;
+    return end + (peak - end) * squared * squared * (1.0 + 4.0 * u);
+}
+
 // 浅拖留给胶囊和图标收拢，深拖继续压成白条。两段在接点的位置和斜率相同。
 static inline double DKSiriaiGeometryProgress(double progress) {
     double p = fmax(0.0, fmin(1.0, progress));
@@ -93,6 +113,31 @@ static inline DKSiriaiDockGeometry DKSiriaiDockShape(double capsuleWidth, double
     shape.contentAlpha = 1.0 - DKSiriaiSmoothstep(0.48, 0.93, p);
     DKSiriaiSetDockMaterial(&shape, progress);
     return shape;
+}
+
+// 回弹只变原玻璃组的轮廓，材质从独立的进度读取。拍摄键及其间距算在整组水平中心内。
+static inline void DKSiriaiApplyRebound(DKSiriaiDockGeometry *shape, double overtravel, double groupWidth,
+                                        double camera, double bottomLimit) {
+    if (overtravel == 0.0) return;
+    double sx = 1.0 - (overtravel < 0.0 ? 0.19 : 0.30) * overtravel;
+    double cameraRadius = camera * shape->cameraScale * 0.5;
+    double top = shape->centerY - shape->height * 0.5;
+    double bottom = shape->centerY + shape->height * 0.5;
+    if (cameraRadius > 0.0) {
+        top = fmin(top, shape->cameraY - cameraRadius);
+        bottom = fmax(bottom, shape->cameraY + cameraRadius);
+    }
+    double height = bottom - top;
+    double sy = fmin(sx, bottomLimit / height);
+    double newTop = fmax(0.0, fmin(bottomLimit - height * sy, top + height * (1.0 - sy) * 0.5));
+    double midX = groupWidth * 0.5;
+    shape->centerX = midX + (shape->centerX - midX) * sx;
+    shape->cameraX = midX + (shape->cameraX - midX) * sx + cameraRadius * (sx - sy);
+    shape->centerY = newTop + (shape->centerY - top) * sy;
+    shape->cameraY = newTop + (shape->cameraY - top) * sy;
+    shape->width *= sx;
+    shape->height *= sy;
+    shape->cameraScale *= sy;
 }
 
 #endif

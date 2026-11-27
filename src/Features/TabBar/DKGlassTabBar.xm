@@ -89,7 +89,6 @@ static const CGFloat kDKTabButtonFallbackWidth = 94.0;
 static const CGFloat kDKTabButtonFallbackPad = 4.0;
 static const CGFloat kDKFeedCompactWidth = 0.81;
 static const CGFloat kDKFeedCompactHeight = 0.80;
-static const NSTimeInterval kDKFeedDockDuration = 0.24;
 
 #pragma mark - 状态
 
@@ -112,8 +111,12 @@ static CGFloat gSiriaiOpeningMaterial = 1.0;
 static CGFloat gFeedDragTarget = 0.0;
 static CFTimeInterval gFeedLastFrame = 0.0;
 static CGFloat gFeedDragVelocity = 0.0;
-static CGFloat gFeedSpringStart = 0.0;
-static CFTimeInterval gFeedSpringBegan = 0.0;
+static CGFloat gFeedOvertravel = 0.0;
+static NSInteger gFeedLastEndpoint = 0;
+static CGFloat gFeedLandingFrom = 0.0;
+static CFTimeInterval gFeedLandingBegan = 0.0;
+static CGFloat gSiriaiMaterialStart = 1.0;
+static CFTimeInterval gSiriaiMaterialBegan = 0.0;
 static CADisplayLink *gFeedDisplayLink = nil;
 static CGRect gFeedCapsuleAtRest;
 static CGRect gFeedCameraAtRest;
@@ -1341,8 +1344,7 @@ static void DKGlassScheduleSiriaiFade(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (ticket != gSiriaiFadeGeneration || gFeedFollowing || !gSiriaiHidesLine || !gFeedCompact) return;
         gSiriaiFadingLine = YES;
-        gFeedSpringStart = gFeedProgress;
-        gFeedSpringBegan = CACurrentMediaTime();
+        gSiriaiMaterialBegan = 0.0;
         DKGlassStartFeedDisplayLink();
     });
 }
@@ -1384,6 +1386,8 @@ static void DKGlassApplySiriaiMotion(CGFloat progress) {
     CGFloat x = CGRectGetMinX(group), y = CGRectGetMinY(group);
     DKSiriaiDockGeometry shape = DKSiriaiDockShape(width, height, hasCamera ? CGRectGetWidth(gFeedCameraAtRest) : 0.0,
         hasCamera ? kDKPlusKeyGap : 0.0, CGRectGetMaxY(gDouyinBar.bounds) - y, progress);
+    DKSiriaiApplyRebound(&shape, gFeedOvertravel, CGRectGetWidth(group),
+        CGRectGetWidth(gFeedCameraAtRest), CGRectGetMaxY(gDouyinBar.bounds) - y);
     if (gSiriaiOpeningMaterial > 1.0) DKSiriaiSetDockMaterial(&shape, gSiriaiOpeningMaterial);
     CGPoint pivot = CGPointMake(CGRectGetMidX(gFeedCapsuleAtRest), CGRectGetMidY(gFeedCapsuleAtRest));
     CGPoint target = CGPointMake(x + shape.centerX, y + shape.centerY);
@@ -1421,6 +1425,7 @@ static void DKGlassApplyFeedMotion(CGFloat progress) {
         DKGlassApplySiriaiMotion(progress);
         return;
     }
+    progress += gFeedOvertravel;
     CGFloat sx = 1.0 + (gFeedCompactCapsuleWidth / width - 1.0) * progress;
     CGFloat sy = 1.0 - (1.0 - kDKFeedCompactHeight) * progress;
     CGFloat height = CGRectGetHeight(gFeedCapsuleAtRest);
@@ -1543,8 +1548,7 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
                 gSiriaiFadingLine = NO;
                 gSiriaiFadeGeneration++;
                 if (wasFading && !hideLine && !gFeedFollowing && gFeedCompact) {
-                    gFeedSpringStart = gFeedProgress;
-                    gFeedSpringBegan = CACurrentMediaTime();
+                    gSiriaiMaterialBegan = 0.0;
                     DKGlassStartFeedDisplayLink();
                 }
                 if (!gFeedFollowing && !gFeedDisplayLink && gFeedCompact && hideLine) DKGlassScheduleSiriaiFade();
@@ -1637,6 +1641,10 @@ static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, NSArray *buttons) {
     gFeedDisplayLink = nil;
     gFeedProgress = 0.0;
     gFeedFollowing = NO;
+    gFeedOvertravel = 0.0;
+    gFeedLastEndpoint = 0;
+    gFeedLandingBegan = 0.0;
+    gSiriaiMaterialBegan = 0.0;
     [gSiriaiMinimumFill removeFromSuperlayer];
     gSiriaiMinimumFill = nil;
     gSiriaiOpeningMaterial = 1.0;
@@ -1779,7 +1787,7 @@ BOOL DKGlassTabBarFeedCompact(void) {
 }
 
 CGFloat DKGlassTabBarFeedProgress(void) {
-    return MIN(1.0, MAX(0.0, gFeedProgress));
+    return MIN(1.0, MAX(0.0, gFeedProgress)) + gFeedOvertravel;
 }
 
 static void DKGlassPickUpSiriaiMaterial(void) {
@@ -1790,6 +1798,14 @@ static void DKGlassPickUpSiriaiMaterial(void) {
 }
 
 static void DKGlassFinishFeedMotion(void) {
+    [gFeedDisplayLink invalidate];
+    gFeedDisplayLink = nil;
+    gFeedLastFrame = 0.0;
+    gFeedDragVelocity = 0.0;
+    gFeedLandingBegan = 0.0;
+    gFeedLastEndpoint = gFeedCompact ? 1 : 0;
+    gFeedOvertravel = 0.0;
+    gSiriaiMaterialBegan = 0.0;
     gSiriaiOpeningMaterial = 1.0;
     DKGlassApplyFeedMotion(DKGlassFeedRestTarget(gFeedCompact));
     if (gSiriaiHidesLine && gFeedCompact && !gSiriaiFadingLine) DKGlassScheduleSiriaiFade();
@@ -1805,64 +1821,63 @@ static void DKGlassFinishFeedMotion(void) {
 
 @implementation DKFeedDockSpring
 - (void)advance:(CADisplayLink *)link {
-    if (gFeedFollowing) {
-        CFTimeInterval last = gFeedLastFrame > 0.0 ? gFeedLastFrame : link.timestamp;
-        CFTimeInterval dt = MIN(1.0 / 30.0, MAX(0.0, link.targetTimestamp - last));
-        gFeedLastFrame = link.targetTimestamp;
-        CGFloat progress = DKFeedFollowStep(gFeedProgress, gFeedDragTarget, &gFeedDragVelocity, dt);
-        DKGlassApplyFeedMotion(progress);
-        if (progress == gFeedDragTarget) {
-            link.paused = YES;
-            gFeedLastFrame = 0.0;
+    CFTimeInterval now = link.targetTimestamp;
+    CFTimeInterval last = gFeedLastFrame > 0.0 ? gFeedLastFrame : link.timestamp;
+    double dt = MIN(1.0 / 30.0, MAX(0.0, now - last));
+    gFeedLastFrame = now;
+    double goal = gFeedFollowing ? gFeedDragTarget : (gFeedCompact ? 1.0 : 0.0);
+    double shown = DKGlassTabBarFeedProgress();
+
+    if (gFeedLandingBegan == 0.0 && shown != goal) {
+        // 离开一小段后才允许同一端再回弹。到位后不动或直接松手均不会重播。
+        if (fabs(shown - gFeedLastEndpoint) > 0.12) gFeedLastEndpoint = -1;
+        BOOL endpoint = goal == 0.0 || goal == 1.0;
+        if (endpoint && goal != gFeedLastEndpoint && shown >= 0.0 && shown <= 1.0
+            && fabs(goal - shown) <= 0.12 && !UIAccessibilityIsReduceMotionEnabled()) {
+            gFeedLastEndpoint = (NSInteger)goal;
+            gFeedLandingFrom = shown;
+            gFeedLandingBegan = now - dt;
         }
+    }
+
+    if (gFeedLandingBegan > 0.0 || shown != goal) {
+        if (gFeedLandingBegan > 0.0) {
+            double elapsed = now - gFeedLandingBegan;
+            shown = DKFeedLandingSample(gFeedLandingFrom, goal, gFeedDragVelocity, elapsed);
+            if (elapsed >= DKFeedLandingDuration) {
+                gFeedLandingBegan = 0.0;
+                gFeedDragVelocity = 0.0;
+            }
+        } else {
+            shown = DKFeedFollowStep(shown, goal, &gFeedDragVelocity, dt);
+        }
+        // 越过端点的量只用于视图几何；Siriai 的 1 以上进度单独留给材质。
+        double geometry = MIN(1.0, MAX(0.0, shown));
+        gFeedOvertravel = shown - geometry;
+        DKGlassApplyFeedMotion(geometry);
+        if (gFeedLandingBegan > 0.0 || shown != goal) return;
+    }
+
+    if (gFeedFollowing) {
+        link.paused = YES;
+        gFeedLastFrame = 0.0;
         return;
     }
-    CFTimeInterval elapsed = MAX(0.0, link.targetTimestamp - gFeedSpringBegan);
-    BOOL siriai = gHostSide == DKTabBarCollapseSideSiriai;
-    CGFloat target = DKGlassFeedRestTarget(gFeedCompact);
-    CGFloat distance = target - gFeedSpringStart;
-    CFTimeInterval duration = siriai ? (gSiriaiFadingLine ? 0.18 : 0.11 + 0.15 * fabs(distance)) : kDKFeedDockDuration;
-    if (siriai && target == DKSiriaiWhiteProgress && !gSiriaiFadingLine) {
-        if (gFeedSpringStart < 1.0) {
-            double geometryDistance = 1.0 - gFeedSpringStart;
-            double geometryDuration = 0.25 * sqrt(geometryDistance);
-            if (elapsed < geometryDuration) {
-                double slope = gFeedDragVelocity * geometryDuration / geometryDistance;
-                DKGlassApplyFeedMotion(gFeedSpringStart + geometryDistance * DKSiriaiSettleFraction(elapsed / geometryDuration, slope));
-                return;
-            }
-            // 尺寸已到最小，从本次反向拖动留下的材质接续淡入。
-            gFeedSpringStart = DKSiriaiMaterialAfterTravel(gSiriaiOpeningMaterial, gFeedProgress, 1.0);
+    CGFloat materialTarget = DKGlassFeedRestTarget(gFeedCompact);
+    if (materialTarget > 1.0) {
+        // 最小尺寸回稳的这一帧保持玻璃，从此帧起计时。中途重新拖动可接过当前颜色。
+        if (gSiriaiMaterialBegan == 0.0) {
+            gSiriaiMaterialStart = MAX(1.0, MAX(gFeedProgress, gSiriaiOpeningMaterial));
             gSiriaiOpeningMaterial = 1.0;
-            gFeedSpringBegan += geometryDuration;
-            elapsed -= geometryDuration;
+            gSiriaiMaterialBegan = now;
         }
-        // 几何到位之后保持同一个短条轮廓，只改变材质。
-        double materialStart = MAX(1.0, gFeedSpringStart);
-        duration = 0.14;
-        if (elapsed < duration) {
-            double blend = elapsed / duration;
-            DKGlassApplyFeedMotion(materialStart + (target - materialStart) * blend);
+        double t = (now - gSiriaiMaterialBegan) / (gSiriaiFadingLine ? 0.18 : 0.14);
+        if (t < 1.0 && gSiriaiMaterialStart != materialTarget) {
+            DKGlassApplyFeedMotion(gSiriaiMaterialStart + (materialTarget - gSiriaiMaterialStart) * t);
             return;
         }
     }
-    if (elapsed >= duration) {
-        [link invalidate];
-        gFeedDisplayLink = nil;
-        DKGlassFinishFeedMotion();
-        return;
-    }
-    // 从手指松开时的显示位置接续动画。
-    if (siriai) {
-        CGFloat slope = distance != 0.0 && !gSiriaiFadingLine ? gFeedDragVelocity * duration / distance : 0.0;
-        DKGlassApplyFeedMotion(gFeedSpringStart + distance * DKSiriaiSettleFraction(elapsed / duration, slope));
-        return;
-    }
-    CGFloat velocity = distance * gFeedDragVelocity > 0.0
-        ? copysign(MIN(fabs(gFeedDragVelocity), 12.0 * fabs(distance)), distance) : 0.0;
-    CGFloat offset = exp(-26.0 * elapsed) * (-distance * cos(18.0 * elapsed)
-        + (velocity - 26.0 * distance) / 18.0 * sin(18.0 * elapsed));
-    DKGlassApplyFeedMotion(target + offset);
+    DKGlassFinishFeedMotion();
 }
 @end
 
@@ -1880,47 +1895,56 @@ static void DKGlassStartFeedDisplayLink(void) {
 
 void DKGlassTabBarSetFeedProgress(CGFloat progress) {
     if (!DKTabBarCollapseUsesFeedMotion(gHostSide) || !gBar.window || gNativeCoverActive) return;
-    if (!gFeedFollowing) {
+    BOOL pickup = !gFeedFollowing;
+    if (pickup) {
         DKGlassPickUpSiriaiMaterial();
         gFeedDisplayLink.paused = YES;
         gFeedLastFrame = 0.0;
         gFeedDragVelocity = 0.0;
+        gFeedLandingBegan = 0.0;
+        gSiriaiMaterialBegan = 0.0;
         gSiriaiFadingLine = NO;
         gSiriaiFadeGeneration++;
+    } else if (gFeedLandingBegan > 0.0 && progress != gFeedLastEndpoint) {
+        // 不清除已经显示的越位量，下一刷新从手指接过的实际宽度反向。
+        gFeedLandingBegan = 0.0;
+        gFeedDragVelocity = 0.0;
     }
     gFeedFollowing = YES;
-    gFeedDragTarget = MIN(1.0, MAX(0.0, progress));
-    if (gFeedDragTarget != gFeedProgress) DKGlassStartFeedDisplayLink();
+    gFeedDragTarget = pickup ? progress : MIN(1.0, MAX(0.0, progress));
+    if (gFeedDragTarget != DKGlassTabBarFeedProgress()) DKGlassStartFeedDisplayLink();
 }
 
 void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated) {
     if (!DKTabBarCollapseUsesFeedMotion(gHostSide) || !gBar || (compact && gNativeCoverActive)) return;
     if (!compact) {
         DKGlassPickUpSiriaiMaterial();
-    } else if (gHostSide == DKTabBarCollapseSideSiriai && gFeedProgress == 1.0 && gSiriaiOpeningMaterial > 1.0) {
-        // 已到最小，松手时从当前材质接续，避免重置到全玻璃。
-        gFeedProgress = gSiriaiOpeningMaterial;
-        gSiriaiOpeningMaterial = 1.0;
     }
     if (gFeedFollowing || !compact) {
-        gSiriaiFadingLine = compact && gSiriaiHidesLine && gFeedProgress > DKSiriaiWhiteProgress;
+        gSiriaiFadingLine = compact && gSiriaiHidesLine && gFeedProgress >= 1.0
+            && MAX(gFeedProgress, gSiriaiOpeningMaterial) > DKSiriaiWhiteProgress;
         gSiriaiFadeGeneration++;
     }
     CGFloat target = DKGlassFeedRestTarget(compact);
-    if (gFeedCompact == compact && !gFeedFollowing
-        && (gFeedDisplayLink ? animated : fabs(target - gFeedProgress) < 0.005)) return;
+    if (gFeedCompact == compact && !gFeedFollowing && animated
+        && (gFeedDisplayLink || target == gFeedProgress)) return;
     gFeedCompact = compact;
     gFeedFollowing = NO;
 
-    if (!animated || !gBar.window || UIAccessibilityIsReduceMotionEnabled() || fabs(target - gFeedProgress) < 0.005) {
-        [gFeedDisplayLink invalidate];
-        gFeedDisplayLink = nil;
+    if (gFeedLandingBegan > 0.0 && gFeedLastEndpoint != (compact ? 1 : 0)) {
+        gFeedLandingBegan = 0.0;
+        gFeedDragVelocity = 0.0;
+    }
+    if (!animated || !gBar.window || UIAccessibilityIsReduceMotionEnabled()
+        || (gFeedLandingBegan == 0.0 && gFeedOvertravel == 0.0 && target == gFeedProgress)) {
         DKGlassFinishFeedMotion();
         return;
     }
-    gFeedSpringStart = gFeedProgress;
-    gFeedSpringBegan = CACurrentMediaTime();
-    if (gFeedSpringBegan - gFeedLastFrame >= 0.08) gFeedDragVelocity = 0.0;
+    gSiriaiMaterialBegan = 0.0;
+    if (gFeedLandingBegan == 0.0 && CACurrentMediaTime() - gFeedLastFrame >= 0.08) {
+        gFeedDragVelocity = 0.0;
+        gFeedLastFrame = 0.0;
+    }
     DKGlassStartFeedDisplayLink();
 }
 
