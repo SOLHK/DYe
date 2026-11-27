@@ -22,7 +22,7 @@ static void check_centered_dock(double screen, double capsule, double capsuleHei
         assert(shape.centerY + shape.height / 2.0 <= bottomLimit + 1e-9);
         assert(shape.cameraY + camera * shape.cameraScale / 2.0 <= bottomLimit + 1e-9);
         assert(shape.glyphScale >= 0.0 && shape.glyphScale <= previousGlyph + 1e-9);
-        if (p >= 0.2) assert(shape.captionAmount == 0.0);
+        if (p >= 0.48) assert(shape.captionAmount == 0.0);
         previousGlyph = shape.glyphScale;
         previous = groupRight - groupLeft;
     }
@@ -44,10 +44,9 @@ static void check_centered_dock(double screen, double capsule, double capsuleHei
 
     double firstOpening = 1.0 - DKSiriaiGeometryProgress(0.99);
     assert(firstOpening > 0.0 && firstOpening < 0.005);
-    assert(DKSiriaiGeometryProgress(0.83) == 0.83);
     assert(DKSiriaiGeometryProgress(0.01) > 0.0 && DKSiriaiGeometryProgress(0.01) < 0.007);
-    // At the reference video's compact size the icons are still readable and round.
-    DKSiriaiDockGeometry compact = DKSiriaiDockShape(capsule, capsuleHeight, camera, gap, bottomLimit, 0.2);
+    // A shallow scrub spends nearly half the finger travel near the compact reference pose.
+    DKSiriaiDockGeometry compact = DKSiriaiDockShape(capsule, capsuleHeight, camera, gap, bottomLimit, 0.48);
     double rowRatio = (compact.width + (camera + gap) * compact.cameraScale) / width;
     assert(rowRatio > 0.79 && rowRatio < 0.82);
     assert(compact.height / capsuleHeight > 0.78 && compact.height / capsuleHeight < 0.82);
@@ -86,10 +85,38 @@ static void check_centered_dock(double screen, double capsule, double capsuleHei
     }
 }
 
+static void check_follow(double hz) {
+    double dt = 1.0 / hz;
+    double shown = 0.0, velocity = 0.0;
+    // A coalesced pan event can skip half the travel. Draw intermediate sizes until caught up.
+    for (int i = 0; i < hz / 2; i++) {
+        double next = DKFeedFollowStep(shown, 0.55, &velocity, dt);
+        assert(next >= shown && next <= 0.55 && next - shown <= 6.0 * dt + 1e-9);
+        if (!i) assert(next > 0.0 && next < 0.55);
+        shown = next;
+    }
+    assert(shown == 0.55 && velocity == 0.0);
+    shown = DKFeedFollowStep(shown, 1.0, &velocity, dt);
+    assert(velocity > 0.0);
+    // Reverse before reaching the old target. The very next refresh must already move back.
+    double back = DKFeedFollowStep(shown, shown - 0.01, &velocity, dt);
+    assert(back < shown && back > shown - 0.01 && velocity < 0.0);
+    // A slow finger moving about half a stroke per second stays within two percent of travel.
+    shown = velocity = 0.0;
+    for (int i = 1; i <= hz; i++) {
+        double target = 0.5 * i * dt;
+        shown = DKFeedFollowStep(shown, target, &velocity, dt);
+        assert(shown <= target && target - shown < 0.02);
+    }
+}
+
 int main(void) {
     check_centered_dock(440.0, 324.0, 62.0, 0.0, 83.0); // recorded R6 device
     check_centered_dock(375.0, 254.0, 62.0, 52.0, 80.0);
     check_centered_dock(440.0, 300.0, 56.0, 76.0, 83.0);
+    check_follow(30.0);
+    check_follow(60.0);
+    check_follow(120.0);
     for (int slope = -3; slope <= 6; slope++) {
         double last = 0.0;
         for (int i = 0; i <= 120; i++) {
@@ -99,6 +126,6 @@ int main(void) {
         }
         assert(last == 1.0);
     }
-    puts("PASS: eased reversible geometry, gradual opening tint and minimum-only whitening");
+    puts("PASS: shallow-drag geometry, 30/60/120 Hz following and reversals, minimum-only whitening");
     return 0;
 }

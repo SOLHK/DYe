@@ -150,6 +150,9 @@ static CGFloat DKFeedMotionTravel(CGFloat height, BOOL siriai) {
     if (!ended) {
         CGFloat delta = y - _feedLastY;
         _feedLastY = y;
+        // 上一次手势目标可能还在屏幕前方。回拉直接从眼前的尺寸反向。
+        CGFloat shown = DKGlassTabBarFeedProgress();
+        if ((_feedProgress - shown) * delta > 0.0) _feedProgress = shown;
         CGFloat progress = MIN(1.0, MAX(0.0, _feedProgress - delta / _feedMotionTravel));
         if (progress != _feedProgress) {
             _feedProgress = progress;

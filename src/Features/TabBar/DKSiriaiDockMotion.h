@@ -24,18 +24,34 @@ static inline double DKSiriaiSettleFraction(double time, double slope) {
     return u * (s + u * (3.0 - 2.0 * s + u * (s - 2.0)));
 }
 
-// 小尺寸附近降低每一段手指位移对尺寸的影响。两端分别以较低斜率和原斜率接入。
+// 浅拖留给胶囊和图标收拢，深拖继续压成白条。两段在接点的位置和斜率相同。
 static inline double DKSiriaiGeometryProgress(double progress) {
     double p = fmax(0.0, fmin(1.0, progress));
-    if (p < 0.12) {
-        double start = 1.0 - p / 0.12;
-        return p * (1.0 - 0.55 * start * start);
+    const double knee = 0.46;
+    if (p <= knee) return p * (0.34 + 0.16 * p);
+    double atKnee = knee * (0.34 + 0.16 * knee);
+    double slope = 0.34 + 0.32 * knee;
+    double u = (p - knee) / (1.0 - knee);
+    return atKnee + (1.0 - atKnee) * u * u * (3.0 - 2.0 * u)
+        + (1.0 - knee) * u * (1.0 - u) * ((1.0 - u) * slope - u * 0.25);
+}
+
+// 每次刷新只提交一次几何。小位移使用临界阻尼，大步输入限制速度；反向从当前显示位置起步。
+static inline double DKFeedFollowStep(double shown, double target, double *velocity, double dt) {
+    double gap = target - shown;
+    if (gap * *velocity < 0.0) *velocity = 0.0;
+    const double frequency = 65.0;
+    const double maxSpeed = 6.0;
+    double lag = *velocity - frequency * gap;
+    double decay = exp(-frequency * dt);
+    double movement = gap + (lag * dt - gap) * decay;
+    if (fabs(gap) <= 0.00025 || movement * gap >= gap * gap) {
+        *velocity = 0.0;
+        return target;
     }
-    const double easeRange = 0.16;
-    double opening = 1.0 - p;
-    if (opening >= easeRange) return p;
-    double remaining = 1.0 - opening / easeRange;
-    return 1.0 - opening * (1.0 - 0.78 * remaining * remaining);
+    double speed = (*velocity - frequency * lag * dt) * decay;
+    *velocity = fmax(-maxSpeed, fmin(maxSpeed, speed));
+    return shown + copysign(fmin(fabs(movement), maxSpeed * dt), gap);
 }
 
 // 白色随实际的尺寸变化退去。反向拖动继续退白，松手收到底后再变白。
