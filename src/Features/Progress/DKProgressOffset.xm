@@ -41,6 +41,7 @@ static char kDKProgressFrameOffsetKey;
 static char kDKProgressFrameDockLiftKey;
 static char kDKProgressDockLiftKey;
 static char kDKProgressApplyingDockKey;
+static char kDKStoryManagedHeightKey;
 static const CGFloat DKProgressDockGap = 18.0;
 static NSHashTable<UIView *> *gDKProgressOffsetContainers;
 static NSHashTable<UIView *> *gDKStoryIndicators;
@@ -117,16 +118,22 @@ static BOOL DKProgressOffsetGestureActive(UIView *view, UIView *root) {
     return NO;
 }
 
-static DKProgressDockReference DKProgressOffsetDockReference(UIViewController *page, CGFloat *bottom, BOOL resting) {
+static DKProgressDockReference DKProgressOffsetDockReference(UIViewController *page, CGFloat *bottom, BOOL resting,
+                                                             BOOL feedStory = NO) {
     UIView *root = page.viewIfLoaded;
     UIWindow *window = root.window;
     if (!DKGlassTabBarActive() || !window || DKPlaybackOverlayIsPureControl(root)
         || CGRectGetWidth(window.bounds) >= CGRectGetHeight(window.bounds)) return DKProgressDockAbsent;
+    if (feedStory) {
+        CGRect rest = DKGlassTabBarMainRestFrame(page);
+        if (CGRectIsNull(rest) || CGRectIsEmpty(rest)) return DKProgressDockAbsent;
+    }
     CGRect dock = resting ? DKGlassTabBarMainRestFrame(page) : DKGlassTabBarMainCapsuleFrame(page);
-    if (CGRectIsNull(dock) || CGRectIsEmpty(dock)) return DKProgressDockAbsent;
+    BOOL hasDock = !CGRectIsNull(dock) && !CGRectIsEmpty(dock);
+    if (!hasDock && !feedStory) return DKProgressDockAbsent;
 
     // 拍摄圆键可以单独加高；进度线要同时避开两块玻璃。
-    if (!resting) {
+    if (!resting && hasDock) {
         UIView *camera = DKGlassPlusKeyCurrent();
         BOOL cameraVisible = camera.window == window && !CGRectIsEmpty(camera.bounds);
         for (UIView *node = camera; cameraVisible && node && node != window; node = node.superview) {
@@ -159,7 +166,8 @@ static DKProgressDockReference DKProgressOffsetDockReference(UIViewController *p
         if (fabs(pageTop - normalTop) > 2.0
             || fabs(CGRectGetMinX(pageFrame) - CGRectGetMinX(viewportFrame)) > 2.0) return DKProgressDockMoving;
     }
-    if (bottom) *bottom = CGRectGetMinY(root.bounds) + CGRectGetMinY(dock) - pageTop - DKProgressDockGap;
+    if (bottom) *bottom = hasDock ? CGRectGetMinY(root.bounds) + CGRectGetMinY(dock) - pageTop - DKProgressDockGap
+                                 : CGRectGetMaxY(root.bounds);
     return DKProgressDockReady;
 }
 
@@ -247,6 +255,11 @@ void DKProgressOffsetRefresh(void) {
         [container setNeedsLayout];
         DKRelatedBarBackgroundApplyStack(container);
     }
+    // 图文作品可以只有分段指示器。Dock 停靠后也要按新位置校准栏目及其点击区。
+    for (UIView *view in gDKStoryIndicators.allObjects) {
+        if (view.window && !view.hidden && view.alpha > 0.01 && !CGRectIsEmpty(view.bounds))
+            DKRelatedBarBackgroundApplyStack(view);
+    }
 }
 
 #pragma mark - 图片指示器
@@ -272,15 +285,41 @@ static BOOL DKStoryIndicatorMeasure(AWEStoryProgressContainerView *view, CGFloat
     return YES;
 }
 
-static void DKStoryIndicatorApply(UIView *view) {
-    DKAdjustTransform(view, CGAffineTransformMakeTranslation(0, -DKAdjustValue(DKKeyStoryIndicatorOffset)));
+static void DKStoryIndicatorApply(UIView *view, UIViewController *page, CGFloat managedHeight) {
+    CGFloat shift = -DKAdjustValue(DKKeyStoryIndicatorOffset);
+    UIView *root = page.viewIfLoaded;
+    if (root && view.superview == root && !view.hidden && view.alpha > 0.01 &&
+        [view respondsToSelector:@selector(currentProgressViewFrame)]) {
+        CGRect line = [(AWEStoryProgressContainerView *)view currentProgressViewFrame];
+        if (!CGRectIsEmpty(line)) {
+            CGFloat limit;
+            DKProgressDockReference reference = DKProgressOffsetDockReference(page, &limit, NO, YES);
+            if (reference == DKProgressDockMoving || DKProgressOffsetGestureActive(view, root)) return;
+            if (reference == DKProgressDockReady) {
+                // 用原生布局位置计算，避免重复布局累加偏移。仅收回原本确实预留的一整行。
+                CGFloat nativeBottom = CGRectGetMinY(DKAdjustLayoutFrame(view)) + CGRectGetMaxY(line) - CGRectGetMinY(view.bounds);
+                if (nativeBottom + managedHeight <= CGRectGetMaxY(root.bounds) + 0.5) shift += managedHeight;
+                shift = MIN(shift, limit - nativeBottom);
+            }
+        }
+    }
+    DKAdjustTransform(view, CGAffineTransformMakeTranslation(0, shift));
+}
+
+void DKStoryIndicatorAlignRows(UIView *view, UIViewController *page, CGFloat managedHeight) {
+    if (DKPlaybackOverlayIsPureControl(view)) return;
+    NSNumber *old = objc_getAssociatedObject(view, &kDKStoryManagedHeightKey);
+    if (old.doubleValue != managedHeight)
+        objc_setAssociatedObject(view, &kDKStoryManagedHeightKey, managedHeight > 0.0 ? @(managedHeight) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    DKStoryIndicatorApply(view, page, managedHeight);
 }
 
 void DKStoryIndicatorLayout(UIView *view) {
-    if (!DKPlayInteractionControllerForView(view) || DKPlaybackOverlayIsPureControl(view)) return;
+    UIViewController *page = DKPlayInteractionControllerForView(view);
+    if (!page || DKPlaybackOverlayIsPureControl(view)) return;
     if (!gDKStoryIndicators) gDKStoryIndicators = [NSHashTable weakObjectsHashTable];
     [gDKStoryIndicators addObject:view];
-    DKStoryIndicatorApply(view);
+    DKStoryIndicatorApply(view, page, [objc_getAssociatedObject(view, &kDKStoryManagedHeightKey) doubleValue]);
     CGFloat base = 0;
     if (view.window && DKStoryIndicatorMeasure((AWEStoryProgressContainerView *)view, &base)) {
         DKProgressOffsetStoreBase(DKKeyStoryIndicatorBaseBottom, base);
@@ -288,7 +327,10 @@ void DKStoryIndicatorLayout(UIView *view) {
 }
 
 static void DKStoryIndicatorRefresh(void) {
-    for (UIView *view in gDKStoryIndicators.allObjects) DKStoryIndicatorApply(view);
+    for (UIView *view in gDKStoryIndicators.allObjects) {
+        DKStoryIndicatorLayout(view);
+        DKRelatedBarBackgroundApplyStack(view);
+    }
 }
 
 #pragma mark - 位置同图片指示器

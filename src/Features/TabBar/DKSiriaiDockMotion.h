@@ -81,10 +81,10 @@ static inline double DKSiriaiGeometryProgress(double progress) {
 }
 
 // 每次刷新只提交一次几何。小位移使用临界阻尼，大步输入限制速度；反向从当前显示位置起步。
-static inline double DKFeedFollowStep(double shown, double target, double *velocity, double dt) {
+static inline double DKFeedFollowStep(double shown, double target, double *velocity, double dt, int fingerDown) {
     double gap = target - shown;
     if (gap * *velocity < 0.0) *velocity = 0.0;
-    const double frequency = 65.0;
+    const double frequency = fingerDown ? 58.0 : 65.0;
     const double maxSpeed = 6.0;
     double lag = *velocity - frequency * gap;
     double decay = exp(-frequency * dt);
@@ -98,15 +98,26 @@ static inline double DKFeedFollowStep(double shown, double target, double *veloc
     return shown + copysign(fmin(fabs(movement), maxSpeed * dt), gap);
 }
 
-// 换向接手后，小位移完全跟手；大位移渐近每秒六个行程，不会在阈值处突然变慢。
+// 在已收到的两个位置之间取样，速度延迟和限速单独作用在实际显示的尺寸上。
+static inline double DKFeedSampleInput(double current, double target, double dt, double *inputTimeLeft) {
+    if (dt <= 0.0) return current;
+    if (*inputTimeLeft > dt) target = current + (target - current) * (dt / *inputTimeLeft);
+    *inputTimeLeft = fmax(0.0, *inputTimeLeft - dt);
+    return target;
+}
+
+// 给轻拉保留少量阻尼。换向首帧即移动，大步仍渐近每秒六个行程。
 static inline double DKFeedDirectStep(double shown, double target, double *velocity, double dt) {
     if (dt <= 0.0) return shown;
     double gap = target - shown;
+    double retained = fmin(0.30, exp(-dt / 0.010)) * gap / (1.0 + fabs(gap) / 0.0075);
+    if (fabs(retained) > 0.000001) gap -= retained;
+    else retained = 0.0;
     double direct = 5.4 * dt;
     double excess = fabs(gap) - direct;
     if (excess <= 0.0) {
         *velocity = gap / dt;
-        return target;
+        return retained == 0.0 ? target : shown + gap;
     }
     double headroom = 0.6 * dt;
     double step = copysign(direct + headroom * excess / (headroom + excess), gap);

@@ -226,9 +226,10 @@ static void DKRelatedBarPlaceRow(UIView *row, CGRect frame, UIView *musicTarget)
         [state.contentView setTitle:DKPlaybackButtonTitle(row)];
         DKRelatedBarSyncBackdrops(row, YES);
         DKRelatedBarFitContent(row, frame);
-        state.contentView.frame = frame;
-        [state.contentView setNeedsLayout];
-        [state.contentView layoutIfNeeded];
+        if (!CGRectEqualToRect(state.contentView.frame, frame)) {
+            state.contentView.frame = frame;
+            [state.contentView layoutIfNeeded];
+        }
         if (state.contentView.superview != row) [row addSubview:state.contentView];
     }
     DKRelatedBarSyncGlass(row, frame);
@@ -252,20 +253,30 @@ CGFloat DKRelatedBarStackLift(UIView *stack) {
     return [objc_getAssociatedObject(stack, &kDKRelatedStackLiftKey) doubleValue];
 }
 
-static void DKRelatedBarSetLift(UIStackView *stack, UIView *root, UIView *musicRow, CGFloat top, CGFloat minimumLift) {
+static void DKRelatedBarSetLift(UIStackView *stack, UIView *root, UIView *musicRow, CGFloat top, CGFloat minimumLift, BOOL useRowPadding) {
     if (!stack) return;
     CGFloat lift = minimumLift;
     if (isfinite(top)) {
         CGFloat contentBottom = CGRectGetMinY(stack.bounds);
         for (UIView *row in stack.arrangedSubviews) {
-            if (row == musicRow || row.hidden || row.alpha <= 0.01) continue;
-            contentBottom = MAX(contentBottom, CGRectGetMaxY(row.frame));
+            if (row == musicRow || row.hidden || row.alpha <= 0.01 || CGRectIsEmpty(row.bounds)) continue;
+            CGFloat rowBottom = CGRectGetMaxY(row.frame);
+            CGFloat clearance = rowBottom + (useRowPadding ? DKPlaybackContentGap : 0.0);
+            // 发布时间等单标签行自身留有底部空白。仍保留整行命中区域，只补实际缺少的文字间距。
+            if (useRowPadding && row.subviews.count == 1) {
+                UIView *label = row.subviews.firstObject;
+                if ([label isKindOfClass:UILabel.class] && !label.userInteractionEnabled && !label.hidden) {
+                    CGFloat inkBottom = CGRectGetMaxY([stack convertRect:label.bounds fromView:label]);
+                    clearance = MAX(rowBottom, inkBottom + DKPlaybackContentGap);
+                }
+            }
+            contentBottom = MAX(contentBottom, clearance);
         }
         // 排除本模块此前给整栈加的平移，避免每次布局继续累加。
         CGFloat baseY = stack.center.y - stack.bounds.size.height / 2.0;
         CGPoint bottom = [root convertPoint:CGPointMake(stack.center.x, baseY + contentBottom)
                                   fromView:stack.superview];
-        lift = MAX(lift, bottom.y - top + DKPlaybackContentGap);
+        lift = MAX(lift, bottom.y - top + (useRowPadding ? 0.0 : DKPlaybackContentGap));
     }
     CGFloat previousLift = DKRelatedBarStackLift(stack);
     if (fabs(previousLift - lift) > 0.1) {
@@ -278,9 +289,9 @@ static void DKRelatedBarSetLift(UIStackView *stack, UIView *root, UIView *musicR
     }
 }
 
-static CGFloat DKRelatedBarProgressTop(UIView *root, CGFloat nativeBottom, CGFloat restingDockBottom) {
-    CGFloat bottom = nativeBottom;
-    BOOL found = NO;
+static CGFloat DKRelatedBarProgressTop(UIView *root, CGFloat restingDockBottom, BOOL compactFeed) {
+    CGFloat bottom = INFINITY;
+    CGFloat trackHeight = 0.0;
     Class progressClass = NSClassFromString(@"AWEDPlayerProgressContainerView");
     Class sliderClass = NSClassFromString(@"AWEFeedProgressSlider");
     Class storyClass = NSClassFromString(@"AWEStoryProgressContainerView");
@@ -290,7 +301,8 @@ static CGFloat DKRelatedBarProgressTop(UIView *root, CGFloat nativeBottom, CGFlo
             for (UIView *slider in view.subviews) {
                 if (![slider isKindOfClass:sliderClass] || slider.hidden || slider.alpha <= 0.01
                     || CGRectIsEmpty(slider.bounds)) continue;
-                CGFloat lineTop = CGRectGetMinY([root convertRect:slider.bounds fromView:slider]);
+                CGRect line = [root convertRect:slider.bounds fromView:slider];
+                CGFloat lineTop = CGRectGetMinY(line);
                 if (isfinite(restingDockBottom)) {
                     // 靠左栏目使用完整底栏的预留空间，先扣掉实时底栏已经加给进度条的上移。
                     CGFloat lift = DKProgressOffsetAutomaticLift(view);
@@ -300,24 +312,32 @@ static CGFloat DKRelatedBarProgressTop(UIView *root, CGFloat nativeBottom, CGFlo
                     }
                 }
                 bottom = MIN(bottom, lineTop);
-                found = YES;
+                trackHeight = MAX(trackHeight, CGRectGetHeight(line));
             }
         } else if ([view isKindOfClass:storyClass]
                    && [view respondsToSelector:@selector(currentProgressViewFrame)]) {
             CGRect line = [(AWEStoryProgressContainerView *)view currentProgressViewFrame];
             if (!CGRectIsEmpty(line)) {
-                bottom = MIN(bottom, CGRectGetMinY([root convertRect:line fromView:view]));
-                found = YES;
+                CGRect track = [root convertRect:line fromView:view];
+                bottom = MIN(bottom, CGRectGetMinY(track));
+                trackHeight = MAX(trackHeight, CGRectGetHeight(track));
             }
         }
     }
     // 短视频可以不画进度线；这些入口仍按同一条安全参考线摆放。
-    if (isfinite(restingDockBottom)) return MIN(bottom, restingDockBottom - 2.0);
-    if (!found) {
+    if (isfinite(restingDockBottom)) return MIN(bottom, restingDockBottom - (trackHeight > 0.0 ? trackHeight : 2.0));
+    if (trackHeight == 0.0 && !compactFeed) {
         CGFloat dockBottom = DKProgressOffsetDockBottom(DKPlayInteractionControllerForView(root));
         if (isfinite(dockBottom)) bottom = MIN(bottom, dockBottom - 2.0);
     }
     return bottom;
+}
+
+static CGFloat DKRelatedBarClearanceTop(UIView *stack, UIView *root, CGRect buttons, CGFloat lineTop) {
+    if (!stack || CGRectIsNull(buttons)) return lineTop;
+    CGRect column = [root convertRect:stack.bounds fromView:stack];
+    if (CGRectGetMinX(column) >= CGRectGetMaxX(buttons) || CGRectGetMaxX(column) <= CGRectGetMinX(buttons)) return lineTop;
+    return MIN(lineTop, CGRectGetMinY(buttons));
 }
 
 static BOOL DKRelatedBarPinsLeft(NSString *key) {
@@ -348,22 +368,27 @@ void DKRelatedBarLayoutController(UIViewController *controller) {
         objc_setAssociatedObject(page, &kDKRelatedControllerKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     state.layingOut = YES;
-    CGFloat progressLift = 0.0;
-    for (UIView *view in root.subviews) {
-        if (![view isKindOfClass:NSClassFromString(@"AWEDPlayerProgressContainerView")]) continue;
-        DKProgressOffsetLayoutContainer(view);
-        if (enabled) progressLift = MAX(progressLift, DKProgressOffsetAutomaticLift(view));
-    }
     UIStackView *bottom = [page.bottomContainerView isKindOfClass:UIStackView.class] ? (id)page.bottomContainerView : nil;
     UIStackView *left = [page.leftContainerView isKindOfClass:UIStackView.class] ? (id)page.leftContainerView : nil;
     UIStackView *right = [page.rightContainerView isKindOfClass:UIStackView.class] ? (id)page.rightContainerView : nil;
     NSMutableArray<UIView *> *rows = [NSMutableArray array];
-    BOOL hasPinnedRow = NO;
+    BOOL hasNativeRow = NO;
     if (enabled) {
         for (UIView *row in bottom.arrangedSubviews) {
-            if (!DKRelatedBarSupported(row)) continue;
-            [rows addObject:row];
-            hasPinnedRow |= DKRelatedBarPinsLeft(DKRelatedBarLayoutKey(row));
+            if (DKRelatedBarSupported(row)) [rows addObject:row];
+            else if (!row.hidden && row.alpha > 0.01 && !CGRectIsEmpty(row.bounds)) hasNativeRow = YES;
+        }
+    }
+    CGFloat managedHeight = rows.count && !hasNativeRow ? CGRectGetHeight(bottom.bounds) : 0.0;
+    CGFloat progressLift = 0.0;
+    Class progressClass = NSClassFromString(@"AWEDPlayerProgressContainerView");
+    Class storyClass = NSClassFromString(@"AWEStoryProgressContainerView");
+    for (UIView *view in root.subviews) {
+        if ([view isKindOfClass:progressClass]) {
+            DKProgressOffsetLayoutContainer(view);
+            if (enabled) progressLift = MAX(progressLift, DKProgressOffsetAutomaticLift(view));
+        } else if ([view isKindOfClass:storyClass]) {
+            DKStoryIndicatorAlignRows(view, page, managedHeight);
         }
     }
     UIView *musicRow = nil, *musicTarget = nil;
@@ -386,6 +411,12 @@ void DKRelatedBarLayoutController(UIViewController *controller) {
     DKRelatedBarOverflow(left, musicRow != nil);
 
     CGFloat top = INFINITY;
+    CGFloat restingDockBottom = enabled ? DKProgressOffsetRestingDockBottom(page) : NAN;
+    BOOL followsFeed = isfinite(restingDockBottom);
+    BOOL compactFeed = followsFeed && DKGlassTabBarFeedCompact();
+    CGFloat lineTop = (active.count || followsFeed)
+        ? DKRelatedBarProgressTop(root, compactFeed ? NAN : restingDockBottom, compactFeed) : INFINITY;
+    CGRect buttonBand = CGRectNull;
     NSMutableArray<NSValue *> *frames = [NSMutableArray array];
     CGRect musicFrame = CGRectNull;
     if (active.count) {
@@ -396,19 +427,19 @@ void DKRelatedBarLayoutController(UIViewController *controller) {
         }
         CGFloat leftWidth = MIN(DKPlaybackDetailWidth, MAX(60.0, trailing - leftLeading));
         // 按窗口边距定位，避免屏外预加载页面的横向位移影响按钮。
-        CGRect capsule = DKGlassTabBarMainCapsuleFrame(page);
-        CGFloat capsuleLeading = CGRectGetMinX(root.bounds) + CGRectGetMinX(capsule) - CGRectGetMinX(root.window.bounds);
         CGFloat leading = leftLeading, width = leftWidth;
-        if (!CGRectIsNull(capsule) && CGRectGetWidth(capsule) >= 60.0
-            && capsuleLeading >= CGRectGetMinX(root.bounds)
-            && capsuleLeading + CGRectGetWidth(capsule) <= CGRectGetMaxX(root.bounds)) {
-            leading = capsuleLeading;
-            width = CGRectGetWidth(capsule);
+        if (!followsFeed) {
+            CGRect capsule = DKGlassTabBarMainCapsuleFrame(page);
+            CGFloat capsuleLeading = CGRectGetMinX(root.bounds) + CGRectGetMinX(capsule) - CGRectGetMinX(root.window.bounds);
+            if (!CGRectIsNull(capsule) && CGRectGetWidth(capsule) >= 60.0 && capsuleLeading >= CGRectGetMinX(root.bounds)
+                && capsuleLeading + CGRectGetWidth(capsule) <= CGRectGetMaxX(root.bounds)) {
+                leading = capsuleLeading;
+                width = CGRectGetWidth(capsule);
+            }
         }
-        CGFloat restingDockBottom = hasPinnedRow ? DKProgressOffsetRestingDockBottom(page) : NAN;
         CGFloat nativeBottom = bottom ? CGRectGetMaxY([root convertRect:bottom.bounds fromView:bottom])
                                       : CGRectGetMaxY(root.bounds);
-        CGFloat cursor = DKRelatedBarProgressTop(root, nativeBottom, restingDockBottom) - DKPlaybackProgressGap;
+        CGFloat cursor = MIN(nativeBottom, lineTop) - (followsFeed ? DKPlaybackContentGap : DKPlaybackProgressGap);
         UIView *paired = nil;
         CGFloat circleSpace = DKPlaybackButtonHeight + DKPlaybackButtonGap;
         if (musicRow) {
@@ -441,10 +472,13 @@ void DKRelatedBarLayoutController(UIViewController *controller) {
             musicFrame = CGRectMake(leading, cursor - DKPlaybackButtonHeight, width, DKPlaybackButtonHeight);
             top = musicFrame.origin.y;
         }
+        if (followsFeed) buttonBand = CGRectMake(leftLeading, top, leftWidth, DKPlaybackButtonHeight);
     }
-    // 无栏目的视频也有昵称 / 时间戳，按自动新增量跟随，保留原有间距而不过度抬高。
-    DKRelatedBarSetLift(left, root, musicRow, top, progressLift);
-    DKRelatedBarSetLift(right, root, nil, top, progressLift);
+    // 左边的入口只占用自己的列；右侧按钮只为实际相交的栏目或进度线让位。
+    CGFloat leftTop = followsFeed ? DKRelatedBarClearanceTop(left, root, buttonBand, lineTop) : top;
+    CGFloat rightTop = followsFeed ? DKRelatedBarClearanceTop(right, root, buttonBand, lineTop) : top;
+    DKRelatedBarSetLift(left, root, musicRow, leftTop, followsFeed ? 0.0 : progressLift, followsFeed);
+    DKRelatedBarSetLift(right, root, nil, rightTop, followsFeed ? 0.0 : progressLift, followsFeed);
     for (NSUInteger i = 0; i < rows.count; i++) {
         UIView *row = rows[i];
         DKRelatedBarPlaceRow(row, [row convertRect:frames[i].CGRectValue fromView:root], nil);

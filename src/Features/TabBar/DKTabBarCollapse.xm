@@ -22,8 +22,6 @@ static const CGFloat kDKExpandDistance = 12.0;
 static const CGFloat kDKFlickProjection = 0.1;
 static const CGFloat kDKFeedJitter = 4.0;
 static const CGFloat kDKFeedPullDistance = 10.0;
-static const CGFloat kDKFeedShortUpDistance = 14.0;
-static const CGFloat kDKFeedCompactDistance = 32.0;
 static const CGFloat kDKFeedFlickProjection = 0.08;
 static const CGFloat kDKFeedVerticalRatio = 1.2;
 static const CGFloat kDKSiriaiSettleDistance = 8.0;
@@ -56,11 +54,6 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
     return !*waitingForMount;
 }
 
-static NSIndexPath *DKFeedPageAtOffset(UITableView *table, CGPoint offset) {
-    CGSize size = table.bounds.size;
-    return [table indexPathForRowAtPoint:CGPointMake(offset.x + size.width * 0.5, offset.y + size.height * 0.5)];
-}
-
 static CGFloat DKFeedMotionTravel(CGFloat height, BOOL siriai) {
     return siriai ? MIN(104.0, MAX(52.0, height * 0.12))
                   : MIN(200.0, MAX(84.0, height * 0.22));
@@ -79,26 +72,21 @@ static CGFloat DKFeedMotionTravel(CGFloat height, BOOL siriai) {
     __weak UIPanGestureRecognizer *_feedPendingPan;
     __weak UIWindow *_feedPendingWindow;
     DKTabBarCollapseSide _feedSide;
-    NSIndexPath *_feedStartPage;
     NSInteger _feedDirection;
     CGFloat _feedLastY;
     CGFloat _feedExtremeY;
     CGFloat _feedTravel;
     CGFloat _feedMotionTravel;
     BOOL _feedCaughtMotion;
-    BOOL _feedStartedHidden;
-    BOOL _feedLiftReveals;
     CGPoint _feedPanOrigin;
     BOOL _feedStartedCompact;
     BOOL _feedTargetCompact;
-    BOOL _feedRevealed;
 }
 
 - (void)resetFeedGesture {
     _feedPan = nil;
     _feedPendingPan = nil;
     _feedPendingWindow = nil;
-    _feedStartPage = nil;
 }
 
 - (void)finishFeedPanCompact:(BOOL)compact {
@@ -138,14 +126,10 @@ static CGFloat DKFeedMotionTravel(CGFloat height, BOOL siriai) {
         _feedPendingPan = nil;
         _feedPendingWindow = nil;
         _feedPan = pan;
-        if (!siriai) _feedStartPage = DKFeedPageAtOffset(table, table.contentOffset);
         _feedDirection = 0;
         _feedMotionTravel = DKFeedMotionTravel(CGRectGetHeight(table.bounds), siriai);
         _feedStartedCompact = DKGlassTabBarFeedCompact();
         _feedTargetCompact = _feedStartedCompact;
-        _feedRevealed = NO;
-        _feedStartedHidden = siriai && DKGlassTabBarFeedHidden();
-        _feedLiftReveals = NO;
         // 新拖动从屏幕上正在显示的宽度起步，停下上一段收尾弹簧。
         _feedCaughtMotion = DKGlassTabBarBeginFeedDrag();
         _feedPanOrigin = _feedCaughtMotion && state == UIGestureRecognizerStateBegan
@@ -174,8 +158,6 @@ static CGFloat DKFeedMotionTravel(CGFloat height, BOOL siriai) {
             return;
         }
         _feedDirection = y < 0.0 ? -1 : 1;
-        // 短线已经完全消失时，首个上提先唤回 Dock；本次拖动沿同一方向映射，可随时回拉。
-        _feedLiftReveals = _feedStartedHidden && _feedDirection < 0;
         _feedLastY = _feedExtremeY = _feedDirection * deadZone;
         _feedTravel = deadZone;
     }
@@ -183,7 +165,7 @@ static CGFloat DKFeedMotionTravel(CGFloat height, BOOL siriai) {
     // 用屏幕坐标的有符号增量驱动宽度。锁定纵向后，小幅反向也立即反映在画面上。
     CGFloat delta = translation.y - _feedLastY;
     _feedLastY = translation.y;
-    CGFloat progressPerPoint = (_feedLiftReveals ? 1.0 : -1.0) / _feedMotionTravel;
+    CGFloat progressPerPoint = -1.0 / _feedMotionTravel;
     if (delta != 0.0) DKGlassTabBarMoveFeedDrag(delta * progressPerPoint);
 
     // 方向滞后只用于松手端点，避免细小抖动改变收尾；不参与上面的跟手宽度。
@@ -199,23 +181,14 @@ static CGFloat DKFeedMotionTravel(CGFloat height, BOOL siriai) {
         _feedTravel += movement;
     }
 
-    BOOL towardCompact = _feedLiftReveals ? _feedDirection > 0 : _feedDirection < 0;
-    CGFloat distance = siriai ? kDKSiriaiSettleDistance : (towardCompact ? kDKFeedCompactDistance : kDKFeedPullDistance);
+    BOOL towardCompact = _feedDirection < 0;
+    CGFloat pullDistance = siriai ? kDKSiriaiSettleDistance : kDKFeedPullDistance;
     CGFloat velocity = ended ? [pan velocityInView:window].y : 0.0;
     CGFloat projected = _feedTravel + MAX(0.0, _feedDirection * velocity * kDKFeedFlickProjection);
-    if (projected >= distance) {
-        _feedTargetCompact = towardCompact;
-        if (!_feedTargetCompact) _feedRevealed = YES;
-    }
+    // 已识别的上滑始终收起。只有实际下拉才可以请求展开。
+    if (towardCompact || projected >= pullDistance) _feedTargetCompact = towardCompact;
     if (!ended) return;
 
-    // TikTok 档位保留原页短上提展开。
-    if (!siriai && _feedDirection < 0 && projected < distance && _feedTravel >= kDKFeedShortUpDistance) {
-        NSIndexPath *page = DKFeedPageAtOffset(table, table.contentOffset);
-        BOOL advanced = _feedStartPage && page && [page compare:_feedStartPage] == NSOrderedDescending;
-        if (advanced && !_feedRevealed) _feedTargetCompact = YES;
-        if (!advanced && _feedStartedCompact) _feedTargetCompact = NO;
-    }
     [self resetFeedGesture];
     DKGlassTabBarEndFeedDrag(_feedTargetCompact, velocity * progressPerPoint);
 }
@@ -361,8 +334,7 @@ void DKTabBarCollapseResetFeedGesture(void) {
         DKSettingsOnChange(item, ^{ DKGlassTabBarRefresh(); });
         return DKSettingsWithInfo(item,
             @"左侧、右侧和中间使用系统圆键，略微下滑或点击圆键展开。"
-            @"tiktok交互跟随手指缩放底栏，向上翻页收缩，下拉或短促上提当前页展开。"
-            @"Siriai交互上滑收起，下拉展开；短线完全隐藏后，首次上滑也能唤回底栏。拖动时可随时反向。"
+            @"tiktok交互与 Siriai 交互均为上滑收起、下拉展开，拖动时可随时反向。"
             @"需开启「悬浮玻璃底栏」，仅 iPhone 可用。");
     });
 

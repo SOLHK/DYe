@@ -90,22 +90,22 @@ static void check_follow(double hz) {
     double shown = 0.0, velocity = 0.0;
     // A coalesced pan event can skip half the travel. Draw intermediate sizes until caught up.
     for (int i = 0; i < hz / 2; i++) {
-        double next = DKFeedFollowStep(shown, 0.55, &velocity, dt);
+        double next = DKFeedFollowStep(shown, 0.55, &velocity, dt, 1);
         assert(next >= shown && next <= 0.55 && next - shown <= 6.0 * dt + 1e-9);
         if (!i) assert(next > 0.0 && next < 0.55);
         shown = next;
     }
     assert(shown == 0.55 && velocity == 0.0);
-    shown = DKFeedFollowStep(shown, 1.0, &velocity, dt);
+    shown = DKFeedFollowStep(shown, 1.0, &velocity, dt, 1);
     assert(velocity > 0.0);
     // Reverse before reaching the old target. The very next refresh must already move back.
-    double back = DKFeedFollowStep(shown, shown - 0.01, &velocity, dt);
+    double back = DKFeedFollowStep(shown, shown - 0.01, &velocity, dt, 1);
     assert(back < shown && back > shown - 0.01 && velocity < 0.0);
     // A slow finger moving about half a stroke per second stays within two percent of travel.
     shown = velocity = 0.0;
     for (int i = 1; i <= hz; i++) {
         double target = 0.5 * i * dt;
-        shown = DKFeedFollowStep(shown, target, &velocity, dt);
+        shown = DKFeedFollowStep(shown, target, &velocity, dt, 1);
         assert(shown <= target && target - shown < 0.02);
     }
 }
@@ -113,6 +113,18 @@ static void check_follow(double hz) {
 static void check_fast_tracking(double hz) {
     double dt = 1.0 / hz;
     double speed = 0.0;
+    double inputTimeLeft = 0.0;
+    // A sustained slower pan sample is spent over its display ticks, with no extrapolation.
+    if (hz >= 60.0) {
+        int ticks = (int)(hz / 30.0);
+        double seen = 0.4;
+        inputTimeLeft = ticks * dt;
+        for (int i = 1; i <= ticks; i++) {
+            seen = DKFeedSampleInput(seen, 0.42, dt, &inputTimeLeft);
+            assert(fabs(seen - (0.4 + 0.02 * i / ticks)) < 1e-12);
+        }
+        assert(fabs(DKFeedSampleInput(seen, 0.42, dt, &inputTimeLeft) - 0.42) < 1e-12);
+    }
     for (int sign = -1; sign <= 1; sign += 2) {
         double previous = 0.0;
         for (int i = 1; i <= 240; i++) {
@@ -120,7 +132,7 @@ static void check_fast_tracking(double hz) {
             double target = 0.5 + sign * input;
             double shown = DKFeedDirectStep(0.5, target, &speed, dt);
             double movement = sign * (shown - 0.5);
-            if (i <= 108) assert(fabs(movement - input) < 1e-12);
+            if (i <= 108) assert(movement >= 0.70 * input && movement < input);
             assert(movement >= previous && movement <= 6.0 * dt + 1e-12);
             assert(fabs(speed * dt - sign * movement) < 1e-12);
             previous = movement;
@@ -135,6 +147,9 @@ static void check_fast_tracking(double hz) {
         assert(direction * (next - shown) > 0.90 * input);
         shown = next;
     }
+    double target = shown + 0.003;
+    for (int i = 0; i < 16; i++) shown = DKFeedDirectStep(shown, target, &speed, dt);
+    assert(shown == target);
 }
 
 static void check_release(double hz) {
@@ -229,7 +244,7 @@ static void check_landing(double end, double hz) {
             assert(backAt6 >= 0.63 && backAt6 <= 0.75);
             // Interrupt at the actual displayed apex, then pull into the interval.
             double nextVelocity = 0.0;
-            double next = DKFeedFollowStep(peak, end - direction * 0.01, &nextVelocity, dt);
+            double next = DKFeedFollowStep(peak, end - direction * 0.01, &nextVelocity, dt, 1);
             assert(direction * (next - peak) < 0.0 && direction * (nextVelocity) < 0.0);
             assert(direction * (next - end) > -0.01);
         }

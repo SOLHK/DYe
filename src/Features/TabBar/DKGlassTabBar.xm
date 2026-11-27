@@ -114,6 +114,9 @@ static BOOL gFeedDirectTracking = NO;
 static CGFloat gFeedLastDragDelta = 0.0;
 static NSInteger gFeedDragReversals = 0;
 static CFTimeInterval gFeedLastDragTime = 0.0;
+static CFTimeInterval gFeedPreviousInputInterval = 0.0;
+static CFTimeInterval gFeedInputTimeLeft = 0.0;
+static CGFloat gFeedSampleProgress = 0.0;
 static DKFeedReleaseMotion gFeedReleaseMotion;
 static CFTimeInterval gFeedReleaseElapsed = 0.0;
 static CGFloat gFeedElasticExtent = 0.0;
@@ -1803,11 +1806,6 @@ BOOL DKGlassTabBarFeedCompact(void) {
     return gFeedCompact;
 }
 
-BOOL DKGlassTabBarFeedHidden(void) {
-    return gHostSide == DKTabBarCollapseSideSiriai && gSiriaiHidesLine
-        && MAX(gFeedProgress, gSiriaiOpeningMaterial) >= DKSiriaiHiddenProgress;
-}
-
 static CGFloat DKGlassTabBarFeedProgress(void) {
     return MIN(1.0, MAX(0.0, gFeedProgress)) + gFeedOvertravel;
 }
@@ -1876,6 +1874,8 @@ static void DKGlassFinishFeedMotion(void) {
                 gFeedLandingBegan = 0.0;
                 gFeedDragVelocity = 0.0;
                 gFeedDirectTracking = gFeedFollowing;
+                gFeedSampleProgress = goal;
+                gFeedInputTimeLeft = 0.0;
                 gFeedElasticExtent = 0.0;
             }
         } else if (gFeedReleaseMotion.duration > 0.0) {
@@ -1888,9 +1888,10 @@ static void DKGlassFinishFeedMotion(void) {
                 gFeedDragVelocity = 0.0;
             }
         } else if (gFeedFollowing && gFeedDirectTracking) {
-            shown = DKFeedDirectStep(shown, goal, &gFeedDragVelocity, dt);
+            gFeedSampleProgress = DKFeedSampleInput(gFeedSampleProgress, goal, dt, &gFeedInputTimeLeft);
+            shown = DKFeedDirectStep(shown, gFeedSampleProgress, &gFeedDragVelocity, dt);
         } else {
-            shown = DKFeedFollowStep(shown, goal, &gFeedDragVelocity, dt);
+            shown = DKFeedFollowStep(shown, goal, &gFeedDragVelocity, dt, gFeedFollowing);
         }
         // 越过端点的量只用于视图几何；Siriai 的 1 以上进度单独留给材质。
         double geometry = MIN(1.0, MAX(0.0, shown));
@@ -1955,7 +1956,10 @@ BOOL DKGlassTabBarBeginFeedDrag(void) {
     gFeedReleaseMotion.duration = 0.0;
     gFeedLastDragDelta = 0.0;
     gFeedDragReversals = 0;
+    gFeedPreviousInputInterval = 0.0;
+    gFeedInputTimeLeft = 0.0;
     gFeedDragTarget = DKGlassTabBarFeedProgress();
+    gFeedSampleProgress = gFeedDragTarget;
     return gFeedDirectTracking;
 }
 
@@ -1976,10 +1980,23 @@ void DKGlassTabBarMoveFeedDrag(CGFloat delta) {
         gFeedDragVelocity = 0.0;
         gFeedDirectTracking = YES;
         gFeedDragTarget = shown;
+        gFeedSampleProgress = shown;
     }
     CGFloat lower = MIN(0.0, gFeedElasticExtent), upper = 1.0 + MAX(0.0, gFeedElasticExtent);
     CFTimeInterval now = CACurrentMediaTime();
-    if (now - gFeedLastDragTime >= 0.08) {
+    double interval = now - gFeedLastDragTime;
+    if (!gFeedDirectTracking || reversed) {
+        gFeedPreviousInputInterval = 0.0;
+        gFeedInputTimeLeft = 0.0;
+    } else if (interval > 0.001) {
+        // 连续两次同向采样慢于刷新时钟，才将这笔已收到的位移分帧显示。
+        double frame = gFeedDisplayLink.targetTimestamp - gFeedDisplayLink.timestamp;
+        BOOL sparse = frame > 0.0 && interval >= 1.5 * frame && interval <= 0.04
+            && fabs(interval - gFeedPreviousInputInterval) <= 0.5 * frame;
+        gFeedInputTimeLeft = sparse ? interval : 0.0;
+        gFeedPreviousInputInterval = interval;
+    }
+    if (interval >= 0.08) {
         gFeedDragReversals = 0;
         turned = NO;
     }
@@ -2000,12 +2017,12 @@ void DKGlassTabBarEndFeedDrag(BOOL compact, CGFloat velocity) {
     if (gFeedDirectTracking && gFeedLandingBegan == 0.0 && gFeedLastDragDelta != 0.0
         && CACurrentMediaTime() - gFeedLastDragTime < 0.08) {
         double shown = DKGlassTabBarFeedProgress();
-        double pending = gFeedDragTarget - shown;
+        double pending = gFeedDragTarget - gFeedSampleProgress;
         double speed = gFeedDragVelocity;
         if (pending * gFeedLastDragDelta > 0.0) {
             // 刚换向就松手，最后一笔位移可能还没有显示。用它估算速度，保持起点不动。
             double frame = gFeedDisplayLink.targetTimestamp - gFeedDisplayLink.timestamp;
-            speed = pending / (frame > 0.0 ? frame : 1.0 / 60.0);
+            speed = pending / MAX(gFeedInputTimeLeft, frame > 0.0 ? frame : 1.0 / 60.0);
         }
         if (speed * gFeedLastDragDelta <= 0.0) speed = 0.0;
         if (speed == 0.0 && velocity * gFeedLastDragDelta > 0.0) speed = velocity;

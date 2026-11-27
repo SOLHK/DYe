@@ -30,11 +30,13 @@ static BOOL fullscreenOn;
 static __weak UITableView *fixtureImmersiveTable;
 static CGRect fixtureMainCapsule = {{21, 873}, {324, 62}};
 static CGRect fixtureRestingDock;
+static BOOL fixtureFeedCompact;
 static UIView *fixtureUnderline;
 static UIView *fixtureRoot;
 static NSUInteger checks;
 static NSUInteger actions;
 static NSInteger manualProgressOffset;
+static NSInteger manualStoryOffset;
 static BOOL pureMode;
 static UIVisualEffectView *fixtureCamera;
 static AWEFeedProgressSlider *nativeSlider;
@@ -48,6 +50,7 @@ static NSUInteger progressInvalidations;
 
 NSInteger DKAdjustValue(NSString *key) {
     if ([key isEqual:DKKeyProgressOffset]) return manualProgressOffset;
+    if ([key isEqual:DKKeyStoryIndicatorOffset]) return manualStoryOffset;
     return [key hasSuffix:@"Scale"] ? 100 : 0;
 }
 CGFloat DKPrefFraction(NSString *key, NSInteger defaultPercent) { return 1.0; }
@@ -84,6 +87,7 @@ void DKProgressTimeLayoutContainer(UIView *container) {}
 @end
 
 BOOL DKGlassTabBarActive(void) { return glassOn; }
+BOOL DKGlassTabBarFeedCompact(void) { return fixtureFeedCompact; }
 BOOL DKVideoFullscreenOn(void) { return fullscreenOn; }
 Class DKVideoFeedTableClass(void) { return FixtureFeedTable.class; }
 NSNumber *DKVideoFeedTableOriginalHeight(UIView *table) {
@@ -134,6 +138,9 @@ UIViewController *DKPlayInteractionControllerForView(UIView *view) {
 @implementation AWEPlayInteractionViewController
 @end
 @implementation AWEElementStackView
+@end
+@implementation AWEStoryProgressContainerView
+- (CGRect)currentProgressViewFrame { return self.subviews.firstObject.frame; }
 @end
 @interface AWETemplateCompilationView : UIControl
 @end
@@ -686,25 +693,41 @@ static void runTests(UIViewController *host) {
     expect(near(DKProgressOffsetAutomaticLift(progress), automatic), @"manual reset restores automatic dock spacing");
 
     fixtureRestingDock = fixtureMainCapsule;
-    for (NSInteger tag = 300; tag <= 302; tag += 2) {
+    for (NSInteger tag = 300; tag <= 302; tag++) {
         search.tag = tag;
         musicOn = NO;
         DKRelatedBarLayoutController(page);
         CGRect anchored = glassFrame(search);
         expect(near(CGRectGetMinX(anchored), 20) && near(CGRectGetWidth(anchored), 280),
-               @"search and ranking start at the left margin in feed-follow modes");
+               @"search, collection and ranking share the stable reading margin on the feed");
+        expect(near(DKRelatedBarStackLift(page.right), 0), @"the right rail beside a left pill keeps its native height");
+        CGRect actualLine = [fixtureRoot convertRect:slider.bounds fromView:slider];
+        expect(fabs(CGRectGetMinY(actualLine) - CGRectGetMaxY(anchored) - 8) <= 1.0 / fixtureRoot.window.screen.scale,
+               @"feed pill keeps a compact gap to the actual progress line");
         fixtureMainCapsule = CGRectMake(151, 906, 138, 28);
         DKRelatedBarLayoutController(page);
-        expect(CGRectEqualToRect(glassFrame(search), anchored), @"search and ranking stay anchored during a live Dock shrink");
+        expect(CGRectEqualToRect(glassFrame(search), anchored), @"feed accessories stay put while the finger moves the dock");
         hasBar = NO;
         slider.alpha = 0;
         DKRelatedBarLayoutController(page);
-        expect(CGRectEqualToRect(glassFrame(search), anchored), @"search and ranking keep their width and vertical clearance when the Dock and line are hidden");
+        expect(CGRectEqualToRect(glassFrame(search), anchored), @"before release the current dock target still sets the row clearance");
         expect([fixtureRoot hitTest:CGPointMake(CGRectGetMidX(anchored), CGRectGetMidY(anchored)) withEvent:nil] == searchContent,
                @"left-anchored entries keep their native touch targets");
         musicOn = YES;
+        fixtureFeedCompact = YES;
         DKRelatedBarLayoutController(page);
         expectPairedFrames(glassFrame(search), glassFrame(music), 20, 300);
+        expect(CGRectGetMinY(glassFrame(search)) > CGRectGetMinY(anchored) + 10.0
+               && CGRectGetMaxY(glassFrame(search)) <= CGRectGetMinY(fixtureRestingDock) - 7.0,
+               @"hidden dock frees space below the expanded position while keeping the buttons clear");
+        expect(near(DKRelatedBarStackLift(page.right), 0), @"compact page does not raise the unobstructed rail");
+        search.hidden = YES;
+        DKRelatedBarLayoutController(page);
+        CGRect musicOnly = glassFrame(music);
+        expect(near(CGRectGetMinX(musicOnly), 20) && near(CGRectGetMaxX(musicOnly), 300),
+               @"a standalone music pill shares the reading column");
+        search.hidden = NO;
+        fixtureFeedCompact = NO;
         slider.alpha = 1;
         hasBar = YES;
         fixtureMainCapsule = fixtureRestingDock;
@@ -773,6 +796,36 @@ static void runTests(UIViewController *host) {
     glassOn = YES;
     DKProgressOffsetRefresh();
     DKRelatedBarLayoutController(page);
+
+    // A 23pt native story handle is constrained above a 40pt managed bottom row.
+    // Only the real 3pt track determines the target, and the whole tap area follows.
+    fixtureRestingDock = fixtureMainCapsule = CGRectMake(58, 873, 324, 62);
+    AWEStoryProgressContainerView *story = [[AWEStoryProgressContainerView alloc] initWithFrame:CGRectMake(0, 810, 440, 23)];
+    UIButton *segment = [[UIButton alloc] initWithFrame:CGRectMake(10, 10, 420, 3)];
+    [story addSubview:segment];
+    [fixtureRoot addSubview:story];
+    DKStoryIndicatorAlignRows(story, page, 40);
+    CGRect actualTrack = [fixtureRoot convertRect:segment.bounds fromView:segment];
+    expect(near(CGRectGetMaxY(actualTrack), 855), @"reclaimed story line ends eighteen points above the open dock");
+    expect([fixtureRoot hitTest:CGPointMake(220, CGRectGetMidY(actualTrack)) withEvent:nil] == segment,
+           @"the original segment receives touches at its relocated position");
+    DKStoryIndicatorAlignRows(story, page, 40);
+    expect(near(story.transform.ty, 32), @"repeated layout does not add the reserved row twice");
+    manualStoryOffset = 28;
+    DKStoryIndicatorAlignRows(story, page, 40);
+    expect(near(story.transform.ty, 12), @"a manual story offset still lowers the available bottom limit");
+    manualStoryOffset = 0;
+    hasBar = NO;
+    DKStoryIndicatorAlignRows(story, page, 40);
+    expect(near(story.transform.ty, 40), @"the hidden dock leaves the native no-row baseline available");
+    DKStoryIndicatorAlignRows(story, page, 0);
+    expect(near(story.transform.ty, 0), @"unmanaged native rows keep their original story reservation");
+    hasBar = YES;
+    [segment removeFromSuperview];
+    DKStoryIndicatorAlignRows(story, page, 40);
+    expect(near(story.transform.ty, 0), @"a story placeholder with no drawn segments is not moved");
+    [story removeFromSuperview];
+    fixtureRestingDock = CGRectZero;
 
     runFeedCardLayoutTests(host, NO);
     runFeedCardLayoutTests(host, YES);

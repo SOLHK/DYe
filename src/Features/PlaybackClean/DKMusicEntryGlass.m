@@ -132,11 +132,12 @@ void DKMusicEntryGlassSync(UIView *row, UIView *target, CGRect frame) {
     DKAdjustTransform(target, CGAffineTransformMake(
         destination.size.width / size.width, 0, 0, destination.size.height / size.height,
         CGRectGetMidX(destination) - target.center.x, CGRectGetMidY(destination) - target.center.y));
-    state.contentView.frame = frame;
-    [state.contentView setNeedsLayout];
-    [state.contentView layoutIfNeeded];
+    if (!CGRectEqualToRect(state.contentView.frame, frame)) {
+        state.contentView.frame = frame;
+        [state.contentView layoutIfNeeded];
+    }
     if (state.contentView.superview != row) [row addSubview:state.contentView];
-    [row bringSubviewToFront:state.contentView];
+    if (row.subviews.lastObject != state.contentView) [row bringSubviewToFront:state.contentView];
 }
 
 UIView *DKMusicEntryGlassHitTest(UIView *row, CGPoint point, UIEvent *event) {

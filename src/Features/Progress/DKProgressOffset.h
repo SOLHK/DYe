@@ -32,6 +32,8 @@ CGFloat DKProgressOffsetRestingDockBottom(UIViewController *page);
 /// 图片指示器布局后、挂入窗口时调用：播放交互层里的实例按设置上移并记下原生底边位置，其余实例不处理。
 /// 由图片指示器的统一布局入口调用。
 void DKStoryIndicatorLayout(UIView *view);
+/// 相关栏目已经自绘并移出原生栈时，按可见分段线和实际 Dock 校准整块原生指示器。
+void DKStoryIndicatorAlignRows(UIView *view, UIViewController *page, CGFloat managedHeight);
 
 /// 底部栏目以进度条原位为对齐零点；两条参考线重合时优先提示进度条。
 NSString *DKRelatedBarOffsetNote(NSInteger value);
