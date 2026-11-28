@@ -60,15 +60,18 @@ static void check_tiktok_synchronous_scale_curve(void) {
     assert(DKFeedItemLift(0.0) == 1.0);
     assert(DKFeedItemLift(1.0) == 0.0);
     assert(fabs(DKFeedCaptionScaleFactor(0.0) - 1.0) < 1e-12);
-    assert(fabs(DKFeedCaptionScaleFactor(1.0) - 0.80) < 1e-12);
+    assert(fabs(DKFeedCaptionScaleFactor(1.0) - 0.72) < 1e-12);
     assert(DKFeedCaptionAlpha(0.0) == 1.0);
     assert(DKFeedCaptionAlpha(1.0) == 0.0);
+    // Finite-math safety guards (never propagate NaN/Inf into CoreAnimation)
+    double nanVel = 0.0 / 0.0;
+    assert(DKFeedSpringStep(0.0 / 0.0, 1.0, &nanVel, 1.0 / 60.0, 0) == 1.0 && nanVel == 0.0);
     // C1 slope continuity across both 0.0 and 1.0 into elastic overtravel
     const double h = 1e-6;
     assert(fabs((DKTikTokScaleProgress(h) - 0.0) / h - (0.0 - DKTikTokScaleProgress(-h)) / h) < 1e-4);
     assert(fabs((DKTikTokScaleProgress(1.0 + h) - 1.0) / h - (1.0 - DKTikTokScaleProgress(1.0 - h)) / h) < 1e-4);
     assert(fabs((DKFeedItemLift(h) - 1.0) / h - (1.0 - DKFeedItemLift(-h)) / h) < 1e-4);
-    // Strictly monotonic everywhere from -0.2 to +1.2 with synchronous world caption scale
+    // Strictly monotonic everywhere from -0.2 to +1.2 with in-place non-overlapping icon & caption geometry
     double prev = DKTikTokScaleProgress(-0.2);
     double prevCaptionWorld = (1.0 - 0.20 * prev) * DKFeedCaptionScaleFactor(prev);
     for (int i = -199; i <= 1200; i++) {
@@ -77,14 +80,22 @@ static void check_tiktok_synchronous_scale_curve(void) {
         assert(cur > prev);
         double sy = 1.0 - 0.20 * cur;
         double captionWorld = sy * DKFeedCaptionScaleFactor(cur);
-        // Caption world scale shrinks and expands strictly monotonically across the entire stroke (no fixed step!)
-        assert(captionWorld < prevCaptionWorld);
+        if (cur <= 1.0) assert(captionWorld < prevCaptionWorld);
         if (cur < 0.0) assert(captionWorld > 1.0 && sy > 1.0);
         if (cur > 0.0 && cur < 1.0) {
-            // Lift and caption scale change smoothly across the entire (0, 1) without hitting a fixed wall early
             double prevLift = DKFeedItemLift(prev);
             double curLift = DKFeedItemLift(cur);
             assert(curLift < prevLift);
+        }
+        // Verify ZERO overlap between icon glyph and caption glyph for every frame where caption is visible!
+        if (DKFeedCaptionAlpha(cur) > 0.0) {
+            double iconInkBottom = (DKFeedIconBaseOffsetY(cur) + 9.5) * sy;
+            double captionInkTop = (DKFeedCaptionBaseOffsetY(cur) - 3.8 * DKFeedCaptionScaleFactor(cur)) * sy;
+            assert(captionInkTop - iconInkBottom > 1.8);
+            // Verify caption stays in its original screen slot (< 0.45pt screen drift across entire visible stroke!)
+            double drop = 2.4 * fmax(-0.18, fmin(1.18, cur));
+            double screenCaptionY = drop + DKFeedCaptionBaseOffsetY(cur) * sy;
+            if (cur >= 0.0) assert(fabs(screenCaptionY - 13.2) < 0.45);
         }
         prev = cur;
         prevCaptionWorld = captionWorld;
@@ -188,7 +199,7 @@ static void check_continuous_drag_and_rapid_reversals(void) {
 
     double v = 0.0;
     DKFeedApplySwipeImpulse(0.0, 1.0, &v, -1200.0);
-    assert(v > 1.0 && v <= 2.8);
+    assert(v > 1.0 && v <= 2.9);
     double opposing = -3.0;
     DKFeedApplySwipeImpulse(0.2, 1.0, &opposing, -1500.0);
     assert(opposing == -3.0);

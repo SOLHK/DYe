@@ -144,10 +144,12 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
 
     BOOL ended = state == UIGestureRecognizerStateEnded;
     CGPoint translation = [pan translationInView:window];
+    if (!isfinite(translation.x) || !isfinite(translation.y)) return;
     translation.x -= _feedPanOrigin.x;
     translation.y -= _feedPanOrigin.y;
     CGFloat y = (ended && _feedDirection != 0) ? _feedLastY : translation.y;
-    CGFloat velocityY = [pan velocityInView:window].y;
+    CGFloat rawVelY = [pan velocityInView:window].y;
+    CGFloat velocityY = isfinite(rawVelY) ? rawVelY : 0.0;
 
     if (_feedDirection == 0) {
         // 横滑进主页或侧栏时不误触底栏形变。

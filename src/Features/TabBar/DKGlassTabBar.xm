@@ -1311,14 +1311,17 @@ static void DKGlassPrepareFeedItems(UIView *platter, NSMutableArray<UIView *> *b
 
 static void DKGlassApplyFeedItems(CGFloat sx, CGFloat sy, CGFloat glyphScale, CGFloat itemCollapseProgress,
                                   CGFloat captionAlpha, CGFloat contentAlpha) {
-    // 统一单进度驱动：图标、标题文字、选中底板与胶囊按同一连续曲线同步缩放和收拢，消除固定文字档位与快速往返断层。
-    CGFloat safeGlyph = MAX(0.001, glyphScale);
-    CATransform3D iconOnly = CATransform3DMakeScale(safeGlyph / sx, safeGlyph / sy, 1.0);
+    // 原位同步缩放：标题文字固定在下方自身槽位就地等比缩放淡出，绝不上移与图标叠压；图标待下方净空释放后顺滑居中。
+    CGFloat safeSx = MAX(0.001, isfinite(sx) ? sx : 1.0);
+    CGFloat safeSy = MAX(0.001, isfinite(sy) ? sy : 1.0);
+    CGFloat safeGlyph = MAX(0.001, isfinite(glyphScale) ? glyphScale : safeSy);
+    CATransform3D iconOnly = CATransform3DMakeScale(safeGlyph / safeSx, safeGlyph / safeSy, 1.0);
     CATransform3D withCaption = iconOnly;
-    CGFloat lift = DKFeedItemLift(itemCollapseProgress);
-    withCaption.m42 = (-7.0 * lift * safeGlyph) / sy;
+    CGFloat iconBaseY = DKFeedIconBaseOffsetY(itemCollapseProgress);
+    CGFloat captionBaseY = DKFeedCaptionBaseOffsetY(itemCollapseProgress);
+    withCaption.m42 = (iconBaseY * safeGlyph) / safeSy;
     CGFloat relScale = DKFeedCaptionScaleFactor(itemCollapseProgress);
-    CGFloat captionLocalY = 6.4 + 13.6 * lift;
+    CGFloat captionLocalY = captionBaseY - iconBaseY;
     CGAffineTransform text = CGAffineTransformMake(relScale, 0.0, 0.0, relScale, 0.0, captionLocalY);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -1338,6 +1341,8 @@ static void DKGlassApplyFeedItems(CGFloat sx, CGFloat sy, CGFloat glyphScale, CG
 }
 
 static void DKGlassSetViewGeometry(UIView *view, CGAffineTransform transform, CGPoint center) {
+    if (!isfinite(transform.a) || !isfinite(transform.d) || !isfinite(transform.tx) || !isfinite(transform.ty)
+        || !isfinite(center.x) || !isfinite(center.y)) return;
     if (!CGAffineTransformEqualToTransform(view.transform, transform)) view.transform = transform;
     if (!CGPointEqualToPoint(view.center, center)) view.center = center;
 }
@@ -1381,7 +1386,9 @@ static void DKGlassApplySiriaiSurface(DKSiriaiDockGeometry shape) {
         gSiriaiMinimumFill.position = [gBar convertPoint:center fromView:gDouyinBar];
         gSiriaiMinimumFill.bounds = CGRectMake(0.0, 0.0, shape.width, shape.height);
         gSiriaiMinimumFill.cornerRadius = shape.height * 0.5;
-        [gSiriaiMinimumFill setAffineTransform:CGAffineTransformInvert(gBar.transform)];
+        CGFloat invX = fabs(gBar.transform.a) > 1e-4 ? (1.0 / gBar.transform.a) : 1.0;
+        CGFloat invY = fabs(gBar.transform.d) > 1e-4 ? (1.0 / gBar.transform.d) : 1.0;
+        [gSiriaiMinimumFill setAffineTransform:CGAffineTransformMakeScale(invX, invY)];
     }
     gSiriaiMinimumFill.opacity = fillAlpha;
     [CATransaction commit];
@@ -1443,8 +1450,9 @@ static void DKGlassApplyFeedMotion(CGFloat progress) {
     CGFloat dynamicGap = hasCamera ? gap * sy : 0.0;
     CGFloat groupCenterX = CGRectGetMinX(gFeedCapsuleAtRest) + (width + gap + camera) / 2.0;
     CGFloat left = groupCenterX - (width * sx + dynamicGap + camera * sy) / 2.0;
+    CGFloat verticalDrop = 2.4 * MAX(-0.18, MIN(1.18, scaleProgress)) * gFeedBaseScale;
     CGPoint baseCenter = CGPointMake(CGRectGetMidX(gFeedCapsuleAtRest), CGRectGetMidY(gFeedCapsuleAtRest));
-    CGPoint capsuleCenter = CGPointMake(left + width * sx / 2.0, baseCenter.y);
+    CGPoint capsuleCenter = CGPointMake(left + width * sx / 2.0, baseCenter.y + verticalDrop);
     CGPoint center = CGPointMake(capsuleCenter.x + (gFeedHostAtRest.x - baseCenter.x) * sx,
                                  capsuleCenter.y + (gFeedHostAtRest.y - baseCenter.y) * sy);
     DKGlassSetViewGeometry(gBar, CGAffineTransformMakeScale(gFeedBaseScale * sx, gFeedBaseScale * sy), center);
@@ -1456,7 +1464,7 @@ static void DKGlassApplyFeedMotion(CGFloat progress) {
     DKGlassApplyFeedItems(sx, sy, glyphScale, scaleProgress, alpha, 1.0);
     if (hasCamera) {
         CGPoint cameraCenter = CGPointMake(left + width * sx + dynamicGap + camera * sy / 2.0,
-                                           CGRectGetMidY(gFeedCameraAtRest));
+                                           CGRectGetMidY(gFeedCameraAtRest) + verticalDrop);
         DKGlassSetViewGeometry(gPlusKey, CGAffineTransformMakeScale(sy, sy), cameraCenter);
         if (!CGAffineTransformIsIdentity(gPlusIcon.transform)) gPlusIcon.transform = CGAffineTransformIdentity;
         if (!CGAffineTransformIsIdentity(gPlusAccent.transform)) gPlusAccent.transform = CGAffineTransformIdentity;
