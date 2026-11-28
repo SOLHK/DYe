@@ -30,6 +30,13 @@
 @property (nonatomic, assign) BOOL lastActive;
 @property (nonatomic, assign) BOOL hasSyncedState;
 @property (nonatomic, assign) BOOL tapTargetAttached;
+@property (nonatomic, strong) UITapGestureRecognizer *passiveTapGesture;
+@property (nonatomic, assign) BOOL optimisticPending;
+@property (nonatomic, assign) BOOL optimisticTarget;
+@property (nonatomic, assign) CFTimeInterval optimisticStartTime;
+@property (nonatomic, assign) CFTimeInterval optimisticDeadline;
+@property (nonatomic, assign) CFTimeInterval lastTapTriggerTime;
+@property (nonatomic, assign) CFTimeInterval lastAutoChangeTime;
 @property (nonatomic, assign) CFTimeInterval lastMountTime;
 @property (nonatomic, assign) NSUInteger depth;
 @end
@@ -37,8 +44,11 @@
 @implementation DKInteractionIconState
 @end
 
-@interface DKInteractionNaloiaTapHandler : NSObject
+@interface DKInteractionNaloiaTapHandler : NSObject <UIGestureRecognizerDelegate>
+- (void)handleButtonTouchDown:(AWEFeedVideoButton *)button;
+- (void)handleButtonTouchUpCancel:(AWEFeedVideoButton *)button;
 - (void)handleButtonTouchUpInside:(AWEFeedVideoButton *)button;
+- (void)handlePassiveTap:(UITapGestureRecognizer *)gesture;
 @end
 
 static char kDKInteractionIconState;
@@ -99,13 +109,39 @@ static id DKIconSafeValue(id object, NSString *key) {
     }
 }
 
+static id DKIconModelForButton(AWEFeedVideoButton *button) {
+    UIViewController *vc = DKPlayInteractionControllerForView(button);
+    if (!vc) return nil;
+    return DKIconSafeValue(vc, @"model")
+        ?: DKIconSafeValue(vc, @"awemeModel")
+        ?: DKIconSafeValue(vc, @"currentModel");
+}
+
+// 读取抖音当前视频模型的真实点赞/收藏布尔态（-1 表示未知，0 未激活，1 已激活）。
+// 抖音点赞会先播放约 0.9s 原生 Lottie 动画，结束后才改 button.imageNameString；
+// 读取 model.userDigged 配合即时触控捕获，可在单击或双击屏幕的 0ms 首帧立即驱动 Naloia 动画。
+static NSInteger DKIconModelActiveForKind(AWEFeedVideoButton *button, DKNaloiaIconKind kind) {
+    if (kind != DKNaloiaIconKindLike && kind != DKNaloiaIconKindFavorite) return -1;
+    id model = DKIconModelForButton(button);
+    if (!model) return -1;
+    NSArray<NSString *> *keys = (kind == DKNaloiaIconKindLike)
+        ? @[ @"userDigged" ]
+        : @[ @"userFavorited", @"isCollected" ];
+    for (NSString *key in keys) {
+        if (![model respondsToSelector:NSSelectorFromString(key)]) continue;
+        id val = DKIconSafeValue(model, key);
+        if ([val respondsToSelector:@selector(integerValue)]) {
+            return [val integerValue] != 0 ? 1 : 0;
+        }
+    }
+    return -1;
+}
+
 // 提取当前视频模型标识：切视频 / Cell 复用时瞬时切换静态造型，不误播交互动画；同视频状态变化才播动画（含网络失败回滚）。
 static NSString *DKIconModelKeyForButton(AWEFeedVideoButton *button) {
     UIViewController *vc = DKPlayInteractionControllerForView(button);
     if (!vc) return nil;
-    id model = DKIconSafeValue(vc, @"model")
-        ?: DKIconSafeValue(vc, @"awemeModel")
-        ?: DKIconSafeValue(vc, @"currentModel");
+    id model = DKIconModelForButton(button);
     if (!model) return [NSString stringWithFormat:@"vc:%p", vc];
     id itemID = DKIconSafeValue(model, @"itemID");
     if ([itemID isKindOfClass:NSString.class] && [itemID length] > 0) return itemID;
@@ -150,19 +186,28 @@ static void DKIconSuppressNativeLotties(UIView *root, DKInteractionIconState *st
     }
 }
 
-static void DKIconDetachNaloia(DKInteractionIconState *state) {
+static void DKIconDetachNaloia(AWEFeedVideoButton *button, DKInteractionIconState *state) {
     if (state.naloiaView) {
         [state.naloiaView stopAnimationsAndRestoreStatic];
         [state.naloiaView removeFromSuperview];
         state.naloiaView = nil;
     }
+    if (state.passiveTapGesture) {
+        [state.passiveTapGesture.view removeGestureRecognizer:state.passiveTapGesture];
+        state.passiveTapGesture = nil;
+    }
+    if (state.tapTargetAttached && button && gDKTapHandler) {
+        [button removeTarget:gDKTapHandler action:NULL forControlEvents:UIControlEventAllEvents];
+        state.tapTargetAttached = NO;
+    }
     DKIconRestoreSuppressedLotties(state);
+    state.optimisticPending = NO;
     state.hasSyncedState = NO;
     state.lastKind = DKNaloiaIconKindNone;
 }
 
-static void DKIconRestore(DKInteractionIconState *state) {
-    DKIconDetachNaloia(state);
+static void DKIconRestore(AWEFeedVideoButton *button, DKInteractionIconState *state) {
+    DKIconDetachNaloia(button, state);
     if (state.replacement && state.view.image == state.replacement) state.view.image = state.nativeImage;
     state.replacement = nil;
 }
@@ -177,7 +222,7 @@ static void DKIconApplyNaloia(AWEFeedVideoButton *button, DKInteractionIconState
     DKNaloiaIconKind kind = DKNaloiaKindForSlot(slot);
     BOOL isActive = DKInteractionIconIsActive(slot);
     if (kind == DKNaloiaIconKindNone || !view.superview) {
-        DKIconRestore(state);
+        DKIconRestore(button, state);
         return;
     }
 
@@ -230,12 +275,29 @@ static void DKIconApplyNaloia(AWEFeedVideoButton *button, DKInteractionIconState
         DKIconRestoreSuppressedLotties(state);
     }
 
-    if (!state.tapTargetAttached && (kind == DKNaloiaIconKindComment || kind == DKNaloiaIconKindShare)) {
+    if (!state.tapTargetAttached) {
         if (!gDKTapHandler) gDKTapHandler = [DKInteractionNaloiaTapHandler new];
+        [button addTarget:gDKTapHandler
+                   action:@selector(handleButtonTouchDown:)
+         forControlEvents:UIControlEventTouchDown | UIControlEventTouchDragEnter];
+        [button addTarget:gDKTapHandler
+                   action:@selector(handleButtonTouchUpCancel:)
+         forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchCancel | UIControlEventTouchDragExit];
         [button addTarget:gDKTapHandler
                    action:@selector(handleButtonTouchUpInside:)
          forControlEvents:UIControlEventTouchUpInside];
         state.tapTargetAttached = YES;
+    }
+    if (!state.passiveTapGesture && (kind == DKNaloiaIconKindLike || kind == DKNaloiaIconKindFavorite)) {
+        if (!gDKTapHandler) gDKTapHandler = [DKInteractionNaloiaTapHandler new];
+        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:gDKTapHandler
+                                                                              action:@selector(handlePassiveTap:)];
+        tap.cancelsTouchesInView = NO;
+        tap.delaysTouchesBegan = NO;
+        tap.delaysTouchesEnded = NO;
+        tap.delegate = gDKTapHandler;
+        [button addGestureRecognizer:tap];
+        state.passiveTapGesture = tap;
     }
 
     NSString *modelKey = DKIconModelKeyForButton(button);
@@ -243,18 +305,52 @@ static void DKIconApplyNaloia(AWEFeedVideoButton *button, DKInteractionIconState
     BOOL sameKind = state.hasSyncedState && state.lastKind == kind;
     BOOL sameModel = modelKey && state.lastModelKey && [modelKey isEqualToString:state.lastModelKey];
     BOOL canAnimate = sameKind && sameModel && button.window != nil && (now - state.lastMountTime) > 0.08;
+    NSInteger modelActive = DKIconModelActiveForKind(button, kind);
+
+    BOOL effectiveActive = isActive;
+    if (!sameModel || !sameKind) {
+        // 切视频 / Cell 复用：清除任何乐观挂起，优先使用真实模型态并瞬时复位。
+        state.optimisticPending = NO;
+        effectiveActive = (modelActive >= 0) ? (modelActive != 0) : isActive;
+    } else if (state.optimisticPending) {
+        if (isActive == state.optimisticTarget) {
+            // 原生 imageNameString 已追上，自然结束乐观保护窗口，避免重复播第二遍动画。
+            state.optimisticPending = NO;
+            effectiveActive = isActive;
+        } else if (now >= state.optimisticDeadline) {
+            // 超过保护窗仍未更新（如被登录拦截或网络失败静默回滚），平滑对齐真实态。
+            state.optimisticPending = NO;
+            effectiveActive = (modelActive >= 0) ? (modelActive != 0) : isActive;
+        } else if (modelActive >= 0 && ((modelActive != 0) != state.optimisticTarget)
+                   && (now - state.optimisticStartTime) > 0.30) {
+            // 模型明确回滚（网络失败 / 未登录取消），即时跟手回退。
+            state.optimisticPending = NO;
+            effectiveActive = (modelActive != 0);
+        } else {
+            // 原生隐藏的 ~0.9s Lottie 尚未播完，保持已即时启动的乐观动画态，不被旧 imageNameString 打断。
+            effectiveActive = state.optimisticTarget;
+        }
+    } else if (modelActive >= 0 && ((modelActive != 0) != state.lastActive)) {
+        // 双击屏幕点赞等非按钮点击路径：model.userDigged 已在 0ms 变更为新态，无需等原生 Lottie 播完！
+        effectiveActive = (modelActive != 0);
+        state.optimisticPending = YES;
+        state.optimisticTarget = effectiveActive;
+        state.optimisticStartTime = now;
+        state.optimisticDeadline = now + 1.8;
+    }
 
     if (iconView.kind != kind) {
-        [iconView configureKind:kind active:isActive];
+        [iconView configureKind:kind active:effectiveActive];
     } else if (!sameModel || !sameKind) {
-        [iconView setActive:isActive animated:NO];
-    } else if (state.lastActive != isActive) {
-        [iconView setActive:isActive animated:canAnimate];
+        [iconView setActive:effectiveActive animated:NO];
+    } else if (state.lastActive != effectiveActive) {
+        if (canAnimate) state.lastAutoChangeTime = now;
+        [iconView setActive:effectiveActive animated:canAnimate];
     }
 
     state.lastModelKey = modelKey;
     state.lastKind = kind;
-    state.lastActive = isActive;
+    state.lastActive = effectiveActive;
     state.hasSyncedState = YES;
 }
 
@@ -264,12 +360,12 @@ static void DKIconApply(AWEFeedVideoButton *button) {
     BOOL inScope = slot != DKInteractionIconUnknown && DKIconButtonInScope(button);
     DKInteractionIconState *state = DKIconState(button, inScope);
     if (!state || state.depth) return;
-    if (!inScope) { DKIconRestore(state); return; }
+    if (!inScope) { DKIconRestore(button, state); return; }
 
     UIImageView *view = button.buttonImageView;
-    if (!view) { DKIconRestore(state); return; }
+    if (!view) { DKIconRestore(button, state); return; }
     if (state.view != view) {
-        DKIconRestore(state);
+        DKIconRestore(button, state);
         state.view = view;
         state.nativeImage = view.image;
     } else if (!state.replacement || view.image != state.replacement) {
@@ -282,14 +378,14 @@ static void DKIconApply(AWEFeedVideoButton *button) {
         return;
     }
 
-    DKIconDetachNaloia(state);
+    DKIconDetachNaloia(button, state);
     if (style == DKInteractionIconStyleNative) {
-        DKIconRestore(state);
+        DKIconRestore(button, state);
         return;
     }
     CGFloat scale = button.window.screen.scale ?: UIScreen.mainScreen.scale;
     UIImage *image = DKInteractionIconImage(slot, style, view.bounds.size, scale, [button.imageNameString containsString:@"_4_light"]);
-    if (!image) { DKIconRestore(state); return; }
+    if (!image) { DKIconRestore(button, state); return; }
     state.replacement = image;
     if (view.image != image) view.image = image;
 }
@@ -333,14 +429,78 @@ static DKNaloiaIconView *DKFindVisibleNaloiaIcon(DKNaloiaIconKind kind, UIWindow
     return nil;
 }
 
+static void DKIconTriggerInstantToggle(AWEFeedVideoButton *button) {
+    if (!button || !button.window) return;
+    DKInteractionIconState *state = DKIconState(button, NO);
+    DKNaloiaIconView *iconView = state.naloiaView;
+    if (!iconView) return;
+    DKNaloiaIconKind kind = iconView.kind;
+    if (kind != DKNaloiaIconKindLike && kind != DKNaloiaIconKindFavorite) return;
+
+    CFTimeInterval now = CACurrentMediaTime();
+    // 同一点击内 TouchUpInside、被动 Tap 手势与原生同步回调（addSubview/setSelected/setImageNameString）可能先后到达，防重反转。
+    if ((now - state.lastTapTriggerTime) < 0.08 || (now - state.lastAutoChangeTime) < 0.14) return;
+    state.lastTapTriggerTime = now;
+
+    NSInteger modelActive = DKIconModelActiveForKind(button, kind);
+    BOOL nextActive = (modelActive >= 0 && ((modelActive != 0) != state.lastActive))
+        ? (modelActive != 0)
+        : !state.lastActive;
+
+    state.optimisticPending = YES;
+    state.optimisticTarget = nextActive;
+    state.optimisticStartTime = now;
+    state.optimisticDeadline = now + 1.8;
+    state.lastActive = nextActive;
+    state.hasSyncedState = YES;
+    if (!state.lastModelKey) state.lastModelKey = DKIconModelKeyForButton(button);
+
+    [iconView setPressed:NO];
+    [iconView setActive:nextActive animated:YES];
+    DKIconSuppressNativeLotties(button, state);
+
+    // 抖音原生 Lottie 可能在同一轮点击回调尾段或下一帧显示，短延迟补抑并核验模型是否回滚。
+    __weak AWEFeedVideoButton *weakButton = button;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.03 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        AWEFeedVideoButton *b = weakButton;
+        if (!b) return;
+        DKInteractionIconState *st = DKIconState(b, NO);
+        if (st.naloiaView) DKIconSuppressNativeLotties(b, st);
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        AWEFeedVideoButton *b = weakButton;
+        if (!b || !b.window) return;
+        DKInteractionIconState *st = DKIconState(b, NO);
+        if (st && st.optimisticPending) DKIconApply(b);
+    });
+}
+
 @implementation DKInteractionNaloiaTapHandler
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+    shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
+    return YES;
+}
+
+- (void)handleButtonTouchDown:(AWEFeedVideoButton *)button {
+    DKInteractionIconState *state = DKIconState(button, NO);
+    if (state.naloiaView) [state.naloiaView setPressed:YES];
+}
+
+- (void)handleButtonTouchUpCancel:(AWEFeedVideoButton *)button {
+    DKInteractionIconState *state = DKIconState(button, NO);
+    if (state.naloiaView) [state.naloiaView setPressed:NO];
+}
 
 - (void)handleButtonTouchUpInside:(AWEFeedVideoButton *)button {
     DKInteractionIconState *state = DKIconState(button, NO);
     DKNaloiaIconView *iconView = state.naloiaView;
     if (!iconView) return;
+    [iconView setPressed:NO];
     CFTimeInterval now = CACurrentMediaTime();
-    if (iconView.kind == DKNaloiaIconKindComment) {
+    if (iconView.kind == DKNaloiaIconKindLike || iconView.kind == DKNaloiaIconKindFavorite) {
+        DKIconTriggerInstantToggle(button);
+    } else if (iconView.kind == DKNaloiaIconKindComment) {
         gDKLastCommentButton = button;
         gDKLastCommentOpenTime = now;
         [iconView playPanelOpenAnimation];
@@ -348,6 +508,14 @@ static DKNaloiaIconView *DKFindVisibleNaloiaIcon(DKNaloiaIconKind kind, UIWindow
         gDKLastShareButton = button;
         gDKLastShareOpenTime = now;
         [iconView playPanelOpenAnimation];
+    }
+}
+
+- (void)handlePassiveTap:(UITapGestureRecognizer *)gesture {
+    if (gesture.state != UIGestureRecognizerStateEnded) return;
+    UIView *view = gesture.view;
+    if ([view isKindOfClass:NSClassFromString(@"AWEFeedVideoButton")]) {
+        DKIconTriggerInstantToggle((AWEFeedVideoButton *)view);
     }
 }
 
@@ -449,6 +617,21 @@ NSDictionary *DKInteractionIconsStatus(void) {
     if (state.naloiaView) [state.naloiaView setPressed:highlighted];
 }
 
+- (void)setSelected:(BOOL)selected {
+    %orig;
+    DKIconApply(self);
+}
+
+- (void)addSubview:(UIView *)view {
+    %orig;
+    if (!view || [view isKindOfClass:DKNaloiaIconView.class] || [view isKindOfClass:UIVisualEffectView.class]) return;
+    NSString *name = NSStringFromClass(view.class);
+    if ([name rangeOfString:@"Lottie" options:NSCaseInsensitiveSearch].location != NSNotFound
+        || [name rangeOfString:@"LOTAnimation" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+        DKIconApply(self);
+    }
+}
+
 - (void)setImage:(UIImage *)image {
     DKInteractionIconState *state = DKIconBeginWrite(self);
     %orig;
@@ -470,6 +653,17 @@ NSDictionary *DKInteractionIconsStatus(void) {
     %orig;
     UIView *button = self.superview;
     if ([button isKindOfClass:%c(AWEFeedVideoButton)]) DKIconApply((AWEFeedVideoButton *)button);
+}
+
+- (void)addSubview:(UIView *)view {
+    %orig;
+    if (!view || [view isKindOfClass:DKNaloiaIconView.class] || [view isKindOfClass:UIVisualEffectView.class]) return;
+    NSString *name = NSStringFromClass(view.class);
+    if ([name rangeOfString:@"Lottie" options:NSCaseInsensitiveSearch].location != NSNotFound
+        || [name rangeOfString:@"LOTAnimation" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+        UIView *button = self.superview;
+        if ([button isKindOfClass:%c(AWEFeedVideoButton)]) DKIconApply((AWEFeedVideoButton *)button);
+    }
 }
 
 %end

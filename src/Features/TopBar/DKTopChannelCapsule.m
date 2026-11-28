@@ -370,10 +370,11 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
             objc_setAssociatedObject(_pill, &kDKGlassMaterialKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             DKTopBarSyncSakuraPill(_pill, YES, YES, NO);
         } else {
-            // 液态玻璃（模糊 / 清透 / 粉雾玻璃）下：保留真实液态玻璃折射与按压形变，叠加透明樱粉微光
+            // 液态玻璃（模糊 / 清透 / 粉雾玻璃）下：与底栏 _UITabSelectionView 保持 1:1 一致——
+            // 底层仅用无染色清透玻璃（UIColor.clearColor）避免整块糊粉，再叠加完全相同的 DKVideoSelectedPillView。
             DKTopBarGlassMaterial pillMat = material;
             pillMat.clear = YES;
-            DKTopBarGlassApplyMaterial(_pill, pillMat, DKVideoPinkMistSelectedTintColor(material.lightContent), YES);
+            DKTopBarGlassApplyMaterial(_pill, pillMat, UIColor.clearColor, YES);
             DKTopBarSyncSakuraPill(_pill, YES, material.lightContent, YES);
         }
     } else if (material.matte) {

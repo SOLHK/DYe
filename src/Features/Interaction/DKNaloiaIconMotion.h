@@ -24,12 +24,12 @@ static const double DKNaloiaShareOpticalDX = 0.0;
 static const double DKNaloiaShareOpticalDY = 2.4;
 
 // 交互动画时长（秒）。
-static const double DKNaloiaFavoriteOnDuration  = 0.52;
-static const double DKNaloiaFavoriteOffDuration = 0.36;
+static const double DKNaloiaFavoriteOnDuration  = 0.48;
+static const double DKNaloiaFavoriteOffDuration = 0.34;
 static const double DKNaloiaCommentOpenDuration = 0.40;
 static const double DKNaloiaCommentCloseDuration = 0.30;
-static const double DKNaloiaLikeOnDuration      = 1.15;
-static const double DKNaloiaLikeOffDuration     = 0.65;
+static const double DKNaloiaLikeOnDuration      = 0.88;
+static const double DKNaloiaLikeOffDuration     = 0.46;
 static const double DKNaloiaShareOpenDuration   = 0.45;
 static const double DKNaloiaShareCloseDuration  = 0.35;
 
@@ -165,23 +165,26 @@ static inline DKNaloiaLikeFrame DKNaloiaEvalLikeFrame(double progress, int liked
     double targetG = liked ? DKNaloiaLikeRedG : 1.0;
     double targetB = liked ? DKNaloiaLikeRedB : 1.0;
 
-    double colorT = liked ? DKNaloiaSmoothstep(0.0, 0.25, t) : DKNaloiaSmoothstep(0.0, 0.34, t);
+    // 零延迟跟手显色：使用 ease-out 二次曲线，松手瞬间即刻起色而非慢启动 S 曲线。
+    double colorWindow = liked ? 0.14 : 0.22;
+    double cu = DKNaloiaClamp01(t / colorWindow);
+    double colorT = 1.0 - (1.0 - cu) * (1.0 - cu);
     f.r = fromR + (targetR - fromR) * colorT;
     f.g = fromG + (targetG - fromG) * colorT;
     f.b = fromB + (targetB - fromB) * colorT;
 
     if (liked) {
-        // 点赞（1150ms）：两次完整的从左向右心电监护扫描 + 两次同步心跳（第一次稍强、第二次减弱）。
-        double staticOut = 1.0 - DKNaloiaSmoothstep(0.0, 0.085, t);
+        // 点赞（880ms）：零起手等待，两次完整的从左向右心电监护扫描 + 两次同步心跳（第一次即时有力、第二次柔和跟进）。
+        double staticOut = 1.0 - DKNaloiaSmoothstep(0.0, 0.045, t);
         double staticIn  = DKNaloiaSmoothstep(0.87, 1.0, t);
         f.staticBlend = DKNaloiaClamp01(staticOut + staticIn);
 
         double scan1Wave = 0.0;
         double scan2Wave = 0.0;
         double c1 = 2.0, c2 = 2.0;
-        if (t >= 0.05 && t <= 0.49) {
-            double u1 = (t - 0.05) / 0.44;
-            c1 = 3.0 + 58.0 * u1; // 3.0 -> 61.0：严格从左侧进入、过中心 32.0、从右侧离开
+        if (t >= 0.005 && t <= 0.48) {
+            double u1 = (t - 0.005) / 0.475;
+            c1 = 3.0 + 58.0 * u1; // 3.0 -> 61.0：即刻从左侧进入、过中心 32.0、从右侧离开
             scan1Wave = 1.0;
             f.waveCenter = c1;
             f.waveAmplitude = 1.0;
@@ -193,9 +196,9 @@ static inline DKNaloiaLikeFrame DKNaloiaEvalLikeFrame(double progress, int liked
             f.waveAmplitude = 0.86;
         }
 
-        // 第一次波峰过中心（t≈0.270）：稍强心跳；第二次波峰过中心（t≈0.710）：柔和减弱心跳。
-        DKNaloiaHeartBeatPulse(t, 0.270, 0.135, 1.135, 1.105, &f.heartScaleX, &f.heartScaleY);
-        DKNaloiaHeartBeatPulse(t, 0.710, 0.130, 1.080, 1.062, &f.heartScaleX, &f.heartScaleY);
+        // 第一次心跳即时起搏（t=0.02 起势、t=0.21 达峰 ~185ms）；第二次心跳随第二波（t=0.69）柔和跟进。
+        DKNaloiaHeartBeatPulse(t, 0.210, 0.190, 1.155, 1.120, &f.heartScaleX, &f.heartScaleY);
+        DKNaloiaHeartBeatPulse(t, 0.690, 0.130, 1.080, 1.062, &f.heartScaleX, &f.heartScaleY);
 
         for (int i = 0; i < DKNaloiaECGSampleCount; i++) {
             double u = (double)i / (double)(DKNaloiaECGSampleCount - 1);
@@ -225,23 +228,23 @@ static inline DKNaloiaLikeFrame DKNaloiaEvalLikeFrame(double progress, int liked
             f.bottomY[i] = cy + hh;
         }
     } else {
-        // 取消点赞（650ms）：最后一次从左向右低幅度扫描 + 外部爱心轻微收缩并回弹 + 红回白。
-        double staticOut = 1.0 - DKNaloiaSmoothstep(0.0, 0.13, t);
-        double staticIn  = DKNaloiaSmoothstep(0.79, 1.0, t);
+        // 取消点赞（460ms）：即时起手从左向右低幅度扫描 + 外部爱心轻微收缩并回弹 + 红回白。
+        double staticOut = 1.0 - DKNaloiaSmoothstep(0.0, 0.07, t);
+        double staticIn  = DKNaloiaSmoothstep(0.80, 1.0, t);
         f.staticBlend = DKNaloiaClamp01(staticOut + staticIn);
 
         double scanWave = 0.0;
         double c = 2.0;
-        if (t >= 0.10 && t <= 0.84) {
-            double u = (t - 0.10) / 0.74;
+        if (t >= 0.04 && t <= 0.84) {
+            double u = (t - 0.04) / 0.80;
             c = 3.0 + 58.0 * u;
             scanWave = 0.56; // 低幅度单次从左向右扫描
             f.waveCenter = c;
             f.waveAmplitude = scanWave;
         }
 
-        // 波峰经过中心（t≈0.47）时同步轻微收缩并回弹至 1.0。
-        DKNaloiaHeartBeatPulse(t, 0.45, 0.24, 0.888, 0.902, &f.heartScaleX, &f.heartScaleY);
+        // 即时收缩（t=0.10 起势、t=0.36 达峰 ~165ms）并弹性回弹至 1.0。
+        DKNaloiaHeartBeatPulse(t, 0.36, 0.26, 0.885, 0.900, &f.heartScaleX, &f.heartScaleY);
 
         for (int i = 0; i < DKNaloiaECGSampleCount; i++) {
             double u = (double)i / (double)(DKNaloiaECGSampleCount - 1);

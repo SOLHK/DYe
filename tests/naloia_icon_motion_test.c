@@ -18,8 +18,8 @@ static void check_like_dual_scan_and_heartbeat(void) {
         assert(isfinite(f.heartScaleX) && isfinite(f.heartScaleY));
         assert(f.r >= 0.0 && f.r <= 1.0 && f.g >= 0.0 && f.g <= 1.0 && f.b >= 0.0 && f.b <= 1.0);
 
-        // Scan #1 window [0.06, 0.49]
-        if (t >= 0.06 && t <= 0.49) {
+        // Scan #1 window [0.02, 0.48] (immediate responsive onset)
+        if (t >= 0.02 && t <= 0.48) {
             assert(f.waveAmplitude > 0.9);
             assert(f.waveCenter >= prevCenter1);
             prevCenter1 = f.waveCenter;
@@ -54,6 +54,10 @@ static void check_like_dual_scan_and_heartbeat(void) {
     assert(seenScan1Left && seenScan1Center && seenScan1Right);
     assert(seenScan2Left && seenScan2Center && seenScan2Right);
     assert(peakBeat1 > 1.11 && peakBeat2 > 1.06 && peakBeat1 > peakBeat2 + 0.03);
+
+    // Immediate onset check: by t=0.06 (~53ms), color is already predominantly red and Beat #1 is visibly expanding
+    DKNaloiaLikeFrame early = DKNaloiaEvalLikeFrame(0.06, 1, 1.0, 1.0, 1.0);
+    assert(early.g < 0.55 && early.heartScaleX > 1.015);
 
     // At t=1.0: exact active red (#FF375F), rest scale 1.0, static blend 1.0
     DKNaloiaLikeFrame end = DKNaloiaEvalLikeFrame(1.0, 1, 1.0, 1.0, 1.0);

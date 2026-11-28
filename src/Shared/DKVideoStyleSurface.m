@@ -39,17 +39,17 @@ UIColor *DKVideoPinkMistGlassTintColor(BOOL lightBackdrop) {
 }
 
 UIColor *DKVideoPinkMistSelectedTintColor(BOOL lightBackdrop) {
-    // 与视频选中胶囊 #EEB1C2 同色系的透明樱粉液态玻璃染色。
+    // 与视频选中胶囊 #EEB1C2 同色系的轻盈透明樱粉液态玻璃染色（用于粉雾玻璃默认选中块）。
     if (lightBackdrop) {
         return [UIColor colorWithRed:240.0 / 255.0
-                               green:162.0 / 255.0
-                                blue:184.0 / 255.0
-                               alpha:0.34];
+                               green:168.0 / 255.0
+                                blue:190.0 / 255.0
+                               alpha:0.24];
     }
     return [UIColor colorWithRed:244.0 / 255.0
-                           green:154.0 / 255.0
-                            blue:180.0 / 255.0
-                           alpha:0.36];
+                           green:162.0 / 255.0
+                            blue:188.0 / 255.0
+                           alpha:0.24];
 }
 
 #pragma mark - DKVideoMatteBackdropLayer（纯 CALayer 非液态/非模糊玻璃哑光柔雾底色 #F5F2F6）
@@ -177,29 +177,30 @@ UIColor *DKVideoPinkMistSelectedTintColor(BOOL lightBackdrop) {
     _baseMistLayer = [CALayer layer];
     [_clipLayer addSublayer:_baseMistLayer];
 
-    // 2. 视频同款左上角樱粉径向微光（(0.14, 0.08) → (0.82, 0.92)，与视频 #EEB1C2 → #E7E6E9 同源色系）
+    // 2. 视频同款左上角樱粉径向微光（5 段丝滑渐隐，贴合左上圆弧向右下珍珠雾自然消散）
     _pinkGlowLayer = [CAGradientLayer layer];
     _pinkGlowLayer.type = kCAGradientLayerRadial;
-    _pinkGlowLayer.startPoint = CGPointMake(0.14, 0.08);
-    _pinkGlowLayer.endPoint = CGPointMake(0.82, 0.92);
-    _pinkGlowLayer.locations = @[ @0.0, @0.36, @0.72, @1.0 ];
+    _pinkGlowLayer.startPoint = CGPointMake(0.10, 0.12);
+    _pinkGlowLayer.endPoint = CGPointMake(0.84, 0.96);
+    _pinkGlowLayer.locations = @[ @0.0, @0.26, @0.58, @0.84, @1.0 ];
     [_clipLayer addSublayer:_pinkGlowLayer];
 
-    // 3. 顶部柔润液态玻璃高光带
+    // 3. 3D 液态玻璃立体对角反光带（左上极轻柔樱光 → 右下微弱珍珠折光回弹）
     _topBevelLayer = [CAGradientLayer layer];
-    _topBevelLayer.startPoint = CGPointMake(0.5, 0.0);
-    _topBevelLayer.endPoint = CGPointMake(0.5, 0.30);
+    _topBevelLayer.startPoint = CGPointMake(0.0, 0.0);
+    _topBevelLayer.endPoint = CGPointMake(1.0, 1.0);
+    _topBevelLayer.locations = @[ @0.0, @0.45, @1.0 ];
     [_clipLayer addSublayer:_topBevelLayer];
 
-    // 4. 外缘粉银玻璃折光细边（左上樱粉 → 右下珍珠银）
+    // 4. 外缘粉银玻璃折光细边（左上樱粉微光弧 → 中段收敛 → 右下珍珠银高光点）
     _rimGradientLayer = [CAGradientLayer layer];
     _rimGradientLayer.startPoint = CGPointMake(0.0, 0.0);
     _rimGradientLayer.endPoint = CGPointMake(1.0, 1.0);
-    _rimGradientLayer.locations = @[ @0.0, @0.50, @1.0 ];
+    _rimGradientLayer.locations = @[ @0.0, @0.32, @0.68, @1.0 ];
     _rimMaskLayer = [CAShapeLayer layer];
     _rimMaskLayer.fillColor = NULL;
     _rimMaskLayer.strokeColor = UIColor.blackColor.CGColor;
-    _rimMaskLayer.lineWidth = 0.85;
+    _rimMaskLayer.lineWidth = 0.75;
     _rimMaskLayer.contentsScale = UIScreen.mainScreen.scale;
     _rimGradientLayer.mask = _rimMaskLayer;
     [self addSublayer:_rimGradientLayer];
@@ -222,40 +223,46 @@ UIColor *DKVideoPinkMistSelectedTintColor(BOOL lightBackdrop) {
                                                           blue:246.0 / 255.0
                                                          alpha:0.16].CGColor;
         _pinkGlowLayer.colors = @[
-            (__bridge id)[UIColor colorWithRed:242.0 / 255.0 green:138.0 / 255.0 blue:164.0 / 255.0 alpha:0.46].CGColor,
-            (__bridge id)[UIColor colorWithRed:241.0 / 255.0 green:162.0 / 255.0 blue:182.0 / 255.0 alpha:0.26].CGColor,
-            (__bridge id)[UIColor colorWithRed:237.0 / 255.0 green:194.0 / 255.0 blue:205.0 / 255.0 alpha:0.09].CGColor,
+            (__bridge id)[UIColor colorWithRed:242.0 / 255.0 green:142.0 / 255.0 blue:168.0 / 255.0 alpha:0.44].CGColor,
+            (__bridge id)[UIColor colorWithRed:241.0 / 255.0 green:166.0 / 255.0 blue:186.0 / 255.0 alpha:0.26].CGColor,
+            (__bridge id)[UIColor colorWithRed:237.0 / 255.0 green:196.0 / 255.0 blue:207.0 / 255.0 alpha:0.10].CGColor,
+            (__bridge id)[UIColor colorWithRed:240.0 / 255.0 green:228.0 / 255.0 blue:234.0 / 255.0 alpha:0.03].CGColor,
             (__bridge id)[UIColor colorWithRed:245.0 / 255.0 green:242.0 / 255.0 blue:246.0 / 255.0 alpha:0.00].CGColor,
         ];
         _topBevelLayer.colors = @[
-            (__bridge id)[UIColor colorWithRed:255.0 / 255.0 green:232.0 / 255.0 blue:240.0 / 255.0 alpha:0.20].CGColor,
+            (__bridge id)[UIColor colorWithRed:255.0 / 255.0 green:232.0 / 255.0 blue:240.0 / 255.0 alpha:0.12].CGColor,
             (__bridge id)[UIColor colorWithRed:245.0 / 255.0 green:242.0 / 255.0 blue:246.0 / 255.0 alpha:0.00].CGColor,
+            (__bridge id)[UIColor colorWithRed:248.0 / 255.0 green:246.0 / 255.0 blue:252.0 / 255.0 alpha:0.10].CGColor,
         ];
         _rimGradientLayer.colors = @[
-            (__bridge id)[UIColor colorWithRed:224.0 / 255.0 green:156.0 / 255.0 blue:174.0 / 255.0 alpha:0.78].CGColor,
-            (__bridge id)[UIColor colorWithRed:218.0 / 255.0 green:196.0 / 255.0 blue:206.0 / 255.0 alpha:0.54].CGColor,
-            (__bridge id)[UIColor colorWithRed:204.0 / 255.0 green:202.0 / 255.0 blue:208.0 / 255.0 alpha:0.50].CGColor,
+            (__bridge id)[UIColor colorWithRed:228.0 / 255.0 green:158.0 / 255.0 blue:178.0 / 255.0 alpha:0.78].CGColor,
+            (__bridge id)[UIColor colorWithRed:222.0 / 255.0 green:188.0 / 255.0 blue:200.0 / 255.0 alpha:0.46].CGColor,
+            (__bridge id)[UIColor colorWithRed:210.0 / 255.0 green:208.0 / 255.0 blue:216.0 / 255.0 alpha:0.42].CGColor,
+            (__bridge id)[UIColor colorWithRed:224.0 / 255.0 green:222.0 / 255.0 blue:230.0 / 255.0 alpha:0.58].CGColor,
         ];
     } else {
         // 深色视频画面上的透明粉雾玻璃：高通透液态玻璃折射叠加视频同款左上角樱粉柔光与淡淡珍珠粉雾
-        _baseMistLayer.backgroundColor = [UIColor colorWithRed:245.0 / 255.0
-                                                         green:242.0 / 255.0
+        _baseMistLayer.backgroundColor = [UIColor colorWithRed:242.0 / 255.0
+                                                         green:238.0 / 255.0
                                                           blue:246.0 / 255.0
                                                          alpha:0.09].CGColor;
         _pinkGlowLayer.colors = @[
-            (__bridge id)[UIColor colorWithRed:244.0 / 255.0 green:146.0 / 255.0 blue:174.0 / 255.0 alpha:0.42].CGColor,
-            (__bridge id)[UIColor colorWithRed:241.0 / 255.0 green:168.0 / 255.0 blue:188.0 / 255.0 alpha:0.23].CGColor,
-            (__bridge id)[UIColor colorWithRed:238.0 / 255.0 green:198.0 / 255.0 blue:210.0 / 255.0 alpha:0.08].CGColor,
-            (__bridge id)[UIColor colorWithRed:245.0 / 255.0 green:242.0 / 255.0 blue:246.0 / 255.0 alpha:0.00].CGColor,
+            (__bridge id)[UIColor colorWithRed:246.0 / 255.0 green:150.0 / 255.0 blue:178.0 / 255.0 alpha:0.40].CGColor,
+            (__bridge id)[UIColor colorWithRed:242.0 / 255.0 green:170.0 / 255.0 blue:192.0 / 255.0 alpha:0.24].CGColor,
+            (__bridge id)[UIColor colorWithRed:238.0 / 255.0 green:198.0 / 255.0 blue:212.0 / 255.0 alpha:0.10].CGColor,
+            (__bridge id)[UIColor colorWithRed:238.0 / 255.0 green:226.0 / 255.0 blue:234.0 / 255.0 alpha:0.03].CGColor,
+            (__bridge id)[UIColor colorWithRed:242.0 / 255.0 green:238.0 / 255.0 blue:246.0 / 255.0 alpha:0.00].CGColor,
         ];
         _topBevelLayer.colors = @[
-            (__bridge id)[UIColor colorWithRed:255.0 / 255.0 green:230.0 / 255.0 blue:238.0 / 255.0 alpha:0.15].CGColor,
-            (__bridge id)[UIColor colorWithRed:245.0 / 255.0 green:242.0 / 255.0 blue:246.0 / 255.0 alpha:0.00].CGColor,
+            (__bridge id)[UIColor colorWithRed:255.0 / 255.0 green:226.0 / 255.0 blue:238.0 / 255.0 alpha:0.08].CGColor,
+            (__bridge id)[UIColor colorWithRed:242.0 / 255.0 green:238.0 / 255.0 blue:246.0 / 255.0 alpha:0.00].CGColor,
+            (__bridge id)[UIColor colorWithRed:240.0 / 255.0 green:238.0 / 255.0 blue:248.0 / 255.0 alpha:0.09].CGColor,
         ];
         _rimGradientLayer.colors = @[
-            (__bridge id)[UIColor colorWithRed:246.0 / 255.0 green:174.0 / 255.0 blue:194.0 / 255.0 alpha:0.78].CGColor,
-            (__bridge id)[UIColor colorWithRed:238.0 / 255.0 green:212.0 / 255.0 blue:222.0 / 255.0 alpha:0.48].CGColor,
-            (__bridge id)[UIColor colorWithRed:236.0 / 255.0 green:234.0 / 255.0 blue:240.0 / 255.0 alpha:0.34].CGColor,
+            (__bridge id)[UIColor colorWithRed:252.0 / 255.0 green:184.0 / 255.0 blue:204.0 / 255.0 alpha:0.82].CGColor,
+            (__bridge id)[UIColor colorWithRed:244.0 / 255.0 green:198.0 / 255.0 blue:214.0 / 255.0 alpha:0.40].CGColor,
+            (__bridge id)[UIColor colorWithRed:236.0 / 255.0 green:234.0 / 255.0 blue:244.0 / 255.0 alpha:0.26].CGColor,
+            (__bridge id)[UIColor colorWithRed:248.0 / 255.0 green:246.0 / 255.0 blue:252.0 / 255.0 alpha:0.48].CGColor,
         ];
     }
     [CATransaction commit];
@@ -274,7 +281,7 @@ UIColor *DKVideoPinkMistSelectedTintColor(BOOL lightBackdrop) {
     _pinkGlowLayer.frame = b;
     _topBevelLayer.frame = b;
     _rimGradientLayer.frame = b;
-    CGRect inset = CGRectInset(b, 0.425, 0.425);
+    CGRect inset = CGRectInset(b, 0.375, 0.375);
     CGFloat ir = MAX(0.0, MIN(inset.size.width, inset.size.height) * 0.5);
     _rimMaskLayer.frame = b;
     _rimMaskLayer.path = [UIBezierPath bezierPathWithRoundedRect:inset cornerRadius:ir].CGPath;
@@ -343,28 +350,27 @@ UIColor *DKVideoPinkMistSelectedTintColor(BOOL lightBackdrop) {
     _baseFillLayer = [CALayer layer];
     [_clipLayer addSublayer:_baseFillLayer];
 
-    // 2. 标志性左上角樱粉/珊瑚粉径向微光（对齐视频实测高光中心 (0.14, 0.08) → 渐隐至雾灰）
+    // 2. 标志性左上角樱粉径向微光（5 段丝滑渐隐，贴合左上圆弧向右下雾灰自然消散，无过曝白斑）
     _pinkGlowLayer = [CAGradientLayer layer];
     _pinkGlowLayer.type = kCAGradientLayerRadial;
-    _pinkGlowLayer.startPoint = CGPointMake(0.14, 0.08);
-    _pinkGlowLayer.endPoint = CGPointMake(0.78, 0.92);
-    _pinkGlowLayer.locations = @[ @0.0, @0.36, @0.72, @1.0 ];
+    _pinkGlowLayer.startPoint = CGPointMake(0.10, 0.12);
+    _pinkGlowLayer.endPoint = CGPointMake(0.84, 0.96);
+    _pinkGlowLayer.locations = @[ @0.0, @0.26, @0.58, @0.84, @1.0 ];
     [_clipLayer addSublayer:_pinkGlowLayer];
 
-    // 3. 顶部极柔润立体内收光影，使胶囊显得温润饱满
+    // 3. 立体光影层：深色玻璃为对角珍珠折光回弹，浅色/柔性粉雾为极柔顶部内收光影
     _topBevelLayer = [CAGradientLayer layer];
-    _topBevelLayer.startPoint = CGPointMake(0.5, 0.0);
-    _topBevelLayer.endPoint = CGPointMake(0.5, 0.28);
     [_clipLayer addSublayer:_topBevelLayer];
 
-    // 4. 外缘细微粉银渐变描边（左上角泛樱粉，右下角过渡至柔和珍珠银）
+    // 4. 外缘细微粉银液态折光描边（左上樱粉微光弧 → 中段收敛 → 右下珍珠银高光点）
     _rimGradientLayer = [CAGradientLayer layer];
     _rimGradientLayer.startPoint = CGPointMake(0.0, 0.0);
     _rimGradientLayer.endPoint = CGPointMake(1.0, 1.0);
+    _rimGradientLayer.locations = @[ @0.0, @0.32, @0.68, @1.0 ];
     _rimMaskLayer = [CAShapeLayer layer];
     _rimMaskLayer.fillColor = NULL;
     _rimMaskLayer.strokeColor = UIColor.blackColor.CGColor;
-    _rimMaskLayer.lineWidth = 0.85;
+    _rimMaskLayer.lineWidth = 0.75;
     _rimMaskLayer.contentsScale = UIScreen.mainScreen.scale;
     _rimGradientLayer.mask = _rimMaskLayer;
     [self addSublayer:_rimGradientLayer];
@@ -389,44 +395,61 @@ UIColor *DKVideoPinkMistSelectedTintColor(BOOL lightBackdrop) {
     if (_lightBackdrop) {
         // 1:1 匹配视频浅底胶囊：#E8E7EB 基底 + 左上角叠加出精确 #EEB1C2 → #E7C5CE → #E7E6E9；
         // 叠在液态玻璃（粉雾玻璃/清透/模糊）上时适当放透基底，保留底层液态玻璃折射。
-        CGFloat baseAlpha = _translucentGlass ? 0.56 : 0.94;
-        _baseFillLayer.backgroundColor = [UIColor colorWithRed:232.0 / 255.0
-                                                         green:231.0 / 255.0
-                                                          blue:235.0 / 255.0
+        CGFloat baseAlpha = _translucentGlass ? 0.44 : 0.94;
+        CGFloat peakAlpha = _translucentGlass ? 0.56 : 0.62;
+        CGFloat midAlpha  = _translucentGlass ? 0.34 : 0.38;
+        CGFloat softAlpha = _translucentGlass ? 0.13 : 0.14;
+        _baseFillLayer.backgroundColor = [UIColor colorWithRed:234.0 / 255.0
+                                                         green:233.0 / 255.0
+                                                          blue:238.0 / 255.0
                                                          alpha:baseAlpha].CGColor;
         _pinkGlowLayer.colors = @[
-            (__bridge id)[UIColor colorWithRed:242.0 / 255.0 green:138.0 / 255.0 blue:164.0 / 255.0 alpha:0.64].CGColor,
-            (__bridge id)[UIColor colorWithRed:241.0 / 255.0 green:162.0 / 255.0 blue:182.0 / 255.0 alpha:0.36].CGColor,
-            (__bridge id)[UIColor colorWithRed:237.0 / 255.0 green:194.0 / 255.0 blue:205.0 / 255.0 alpha:0.10].CGColor,
-            (__bridge id)[UIColor colorWithRed:232.0 / 255.0 green:231.0 / 255.0 blue:235.0 / 255.0 alpha:0.00].CGColor,
+            (__bridge id)[UIColor colorWithRed:242.0 / 255.0 green:142.0 / 255.0 blue:168.0 / 255.0 alpha:peakAlpha].CGColor,
+            (__bridge id)[UIColor colorWithRed:241.0 / 255.0 green:165.0 / 255.0 blue:185.0 / 255.0 alpha:midAlpha].CGColor,
+            (__bridge id)[UIColor colorWithRed:237.0 / 255.0 green:196.0 / 255.0 blue:207.0 / 255.0 alpha:softAlpha].CGColor,
+            (__bridge id)[UIColor colorWithRed:234.0 / 255.0 green:224.0 / 255.0 blue:230.0 / 255.0 alpha:0.04].CGColor,
+            (__bridge id)[UIColor colorWithRed:234.0 / 255.0 green:233.0 / 255.0 blue:238.0 / 255.0 alpha:0.00].CGColor,
         ];
+        _topBevelLayer.startPoint = CGPointMake(0.5, 0.0);
+        _topBevelLayer.endPoint = CGPointMake(0.5, 0.24);
+        _topBevelLayer.locations = @[ @0.0, @1.0 ];
         _topBevelLayer.colors = @[
-            (__bridge id)[UIColor colorWithRed:178.0 / 255.0 green:138.0 / 255.0 blue:150.0 / 255.0 alpha:0.13].CGColor,
-            (__bridge id)[UIColor colorWithRed:232.0 / 255.0 green:231.0 / 255.0 blue:235.0 / 255.0 alpha:0.00].CGColor,
+            (__bridge id)[UIColor colorWithRed:178.0 / 255.0 green:138.0 / 255.0 blue:150.0 / 255.0 alpha:0.09].CGColor,
+            (__bridge id)[UIColor colorWithRed:234.0 / 255.0 green:233.0 / 255.0 blue:238.0 / 255.0 alpha:0.00].CGColor,
         ];
         _rimGradientLayer.colors = @[
-            (__bridge id)[UIColor colorWithRed:224.0 / 255.0 green:156.0 / 255.0 blue:174.0 / 255.0 alpha:0.80].CGColor,
-            (__bridge id)[UIColor colorWithRed:204.0 / 255.0 green:202.0 / 255.0 blue:208.0 / 255.0 alpha:0.64].CGColor,
+            (__bridge id)[UIColor colorWithRed:228.0 / 255.0 green:158.0 / 255.0 blue:178.0 / 255.0 alpha:0.82].CGColor,
+            (__bridge id)[UIColor colorWithRed:222.0 / 255.0 green:186.0 / 255.0 blue:198.0 / 255.0 alpha:0.48].CGColor,
+            (__bridge id)[UIColor colorWithRed:210.0 / 255.0 green:208.0 / 255.0 blue:216.0 / 255.0 alpha:0.44].CGColor,
+            (__bridge id)[UIColor colorWithRed:224.0 / 255.0 green:222.0 / 255.0 blue:230.0 / 255.0 alpha:0.62].CGColor,
         ];
     } else {
-        // 深色玻璃底上的同款樱粉微光胶囊：保持完全一致的左上角樱粉渐变与柔润雾感，白字清晰可读
-        _baseFillLayer.backgroundColor = [UIColor colorWithRed:238.0 / 255.0
-                                                         green:235.0 / 255.0
-                                                          blue:240.0 / 255.0
-                                                         alpha:0.24].CGColor;
+        // 深色玻璃底上的同款樱粉微光胶囊（顶栏与底栏 1:1 共用）：
+        // 去掉左上角白斑过曝，呈现清透樱粉晕染 → 右侧通透珍珠玻璃 + 3D 液态折光细边。
+        _baseFillLayer.backgroundColor = [UIColor colorWithRed:240.0 / 255.0
+                                                         green:236.0 / 255.0
+                                                          blue:244.0 / 255.0
+                                                         alpha:0.16].CGColor;
         _pinkGlowLayer.colors = @[
-            (__bridge id)[UIColor colorWithRed:246.0 / 255.0 green:146.0 / 255.0 blue:174.0 / 255.0 alpha:0.72].CGColor,
-            (__bridge id)[UIColor colorWithRed:242.0 / 255.0 green:168.0 / 255.0 blue:190.0 / 255.0 alpha:0.42].CGColor,
-            (__bridge id)[UIColor colorWithRed:238.0 / 255.0 green:198.0 / 255.0 blue:210.0 / 255.0 alpha:0.14].CGColor,
-            (__bridge id)[UIColor colorWithRed:238.0 / 255.0 green:235.0 / 255.0 blue:240.0 / 255.0 alpha:0.00].CGColor,
+            (__bridge id)[UIColor colorWithRed:246.0 / 255.0 green:150.0 / 255.0 blue:178.0 / 255.0 alpha:0.56].CGColor,
+            (__bridge id)[UIColor colorWithRed:242.0 / 255.0 green:168.0 / 255.0 blue:190.0 / 255.0 alpha:0.36].CGColor,
+            (__bridge id)[UIColor colorWithRed:238.0 / 255.0 green:196.0 / 255.0 blue:210.0 / 255.0 alpha:0.15].CGColor,
+            (__bridge id)[UIColor colorWithRed:236.0 / 255.0 green:224.0 / 255.0 blue:232.0 / 255.0 alpha:0.04].CGColor,
+            (__bridge id)[UIColor colorWithRed:240.0 / 255.0 green:236.0 / 255.0 blue:244.0 / 255.0 alpha:0.00].CGColor,
         ];
+        _topBevelLayer.startPoint = CGPointMake(0.0, 0.0);
+        _topBevelLayer.endPoint = CGPointMake(1.0, 1.0);
+        _topBevelLayer.locations = @[ @0.0, @0.45, @1.0 ];
         _topBevelLayer.colors = @[
-            (__bridge id)[UIColor colorWithRed:255.0 / 255.0 green:220.0 / 255.0 blue:230.0 / 255.0 alpha:0.16].CGColor,
-            (__bridge id)[UIColor colorWithRed:255.0 / 255.0 green:255.0 / 255.0 blue:255.0 / 255.0 alpha:0.00].CGColor,
+            (__bridge id)[UIColor colorWithRed:255.0 / 255.0 green:224.0 / 255.0 blue:236.0 / 255.0 alpha:0.08].CGColor,
+            (__bridge id)[UIColor colorWithRed:245.0 / 255.0 green:242.0 / 255.0 blue:248.0 / 255.0 alpha:0.00].CGColor,
+            (__bridge id)[UIColor colorWithRed:238.0 / 255.0 green:236.0 / 255.0 blue:246.0 / 255.0 alpha:0.10].CGColor,
         ];
         _rimGradientLayer.colors = @[
-            (__bridge id)[UIColor colorWithRed:246.0 / 255.0 green:174.0 / 255.0 blue:194.0 / 255.0 alpha:0.84].CGColor,
-            (__bridge id)[UIColor colorWithRed:255.0 / 255.0 green:255.0 / 255.0 blue:255.0 / 255.0 alpha:0.34].CGColor,
+            (__bridge id)[UIColor colorWithRed:252.0 / 255.0 green:184.0 / 255.0 blue:204.0 / 255.0 alpha:0.88].CGColor,
+            (__bridge id)[UIColor colorWithRed:244.0 / 255.0 green:198.0 / 255.0 blue:214.0 / 255.0 alpha:0.42].CGColor,
+            (__bridge id)[UIColor colorWithRed:236.0 / 255.0 green:234.0 / 255.0 blue:244.0 / 255.0 alpha:0.28].CGColor,
+            (__bridge id)[UIColor colorWithRed:248.0 / 255.0 green:246.0 / 255.0 blue:252.0 / 255.0 alpha:0.52].CGColor,
         ];
     }
     [CATransaction commit];
@@ -445,7 +468,7 @@ UIColor *DKVideoPinkMistSelectedTintColor(BOOL lightBackdrop) {
     _pinkGlowLayer.frame = b;
     _topBevelLayer.frame = b;
     _rimGradientLayer.frame = b;
-    CGRect inset = CGRectInset(b, 0.425, 0.425);
+    CGRect inset = CGRectInset(b, 0.375, 0.375);
     CGFloat ir = MAX(0.0, MIN(inset.size.width, inset.size.height) * 0.5);
     _rimMaskLayer.frame = b;
     _rimMaskLayer.path = [UIBezierPath bezierPathWithRoundedRect:inset cornerRadius:ir].CGPath;
