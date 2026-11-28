@@ -291,12 +291,16 @@ static NSValue *DKNaloiaTransformValue(CGFloat tx, CGFloat ty, CGFloat sx, CGFlo
     }
 }
 
+// Feed 右侧图标有效画布基数：原 88×88 viewBox 四周自带约 27% 动画留白，在 36pt 槽位中按 60.0 映射
+// （等比放大 1.467×，严格保留四款 SVG 造型与繁星 1.15× 相对比例），使视觉体量与上方 48pt 头像、下方 44pt 音乐圆盘统一协调。
+static const CGFloat kDKNaloiaFeedEffectiveViewBox = 60.0;
+
 - (void)dk_layoutCanvasLayers {
     CGSize size = self.bounds.size;
     if (!isfinite(size.width) || !isfinite(size.height) || size.width <= 0.0 || size.height <= 0.0) return;
 
     CGFloat side = MIN(size.width, size.height);
-    CGFloat scale = side / DKNaloiaViewBoxSize;
+    CGFloat scale = side / kDKNaloiaFeedEffectiveViewBox;
     CGPoint center = CGPointMake(size.width * 0.5, size.height * 0.5);
 
     [CATransaction begin];
@@ -801,10 +805,13 @@ static NSValue *DKNaloiaTransformValue(CGFloat tx, CGFloat ty, CGFloat sx, CGFlo
     const DKNaloiaStaticPaths *paths = DKNaloiaGetStaticPaths();
     CGFloat side = MIN(CGRectGetWidth(rect), CGRectGetHeight(rect));
     if (side <= 0.0) return;
-    CGFloat scale = side / DKNaloiaViewBoxSize;
+    // 设置页预览略微收敛留白（76.0），保证繁星 1.15× 完整不裁切同时图标清晰饱满。
+    CGFloat scale = side / 76.0;
+    CGFloat offset = (DKNaloiaViewBoxSize - 76.0) * 0.5 * scale;
 
     CGContextSaveGState(context);
-    CGContextTranslateCTM(context, CGRectGetMidX(rect) - side * 0.5, CGRectGetMidY(rect) - side * 0.5);
+    CGContextTranslateCTM(context, CGRectGetMidX(rect) - side * 0.5 - offset,
+                          CGRectGetMidY(rect) - side * 0.5 - offset);
     CGContextScaleCTM(context, scale, scale);
 
     UIColor *fill = DKNaloiaWhiteColor();

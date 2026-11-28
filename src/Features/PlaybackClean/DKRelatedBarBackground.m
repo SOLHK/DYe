@@ -13,12 +13,15 @@
 #import "DKViewAdjust.h"
 #import "DKKeys.h"
 #import "DKUtils.h"
+#import "DKVideoStyleSurface.h"
 #import "DouyinHeaders.h"
 #import <math.h>
 #import <objc/runtime.h>
 
 @interface DKRelatedBarGlass : DKGlassFlexView
 @property (nonatomic) BOOL usesClearGlass;
+@property (nonatomic) BOOL usesMatteBackdrop;
+@property (nonatomic, strong) DKVideoMatteBackdropView *matteBackdrop;
 @end
 @implementation DKRelatedBarGlass
 @end
@@ -112,7 +115,7 @@ void DKRelatedBarSyncGlass(UIView *host, CGRect frame) {
     }
 
     if (@available(iOS 26.0, *)) {
-        BOOL needsEffect = glass.effect == nil;
+        BOOL fresh = glass == nil;
         if (!glass) {
             glass = [[DKRelatedBarGlass alloc] initWithFrame:frame];
             glass.cornerConfiguration = [UICornerConfiguration capsuleConfiguration];
@@ -121,12 +124,33 @@ void DKRelatedBarSyncGlass(UIView *host, CGRect frame) {
             glass.flexSourceView = host;
             objc_setAssociatedObject(host, &kDKRelatedBarGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        BOOL clear = DKPrefBool(DKKeyGlassTabBarClear);
+        BOOL matte = DKGlassTabBarUsesMatte();
+        BOOL clear = DKPrefBool(DKKeyGlassTabBarClear) && !matte;
         UIUserInterfaceStyle style = host.window.windowScene.traitCollection.userInterfaceStyle;
-        if (needsEffect || glass.usesClearGlass != clear || glass.overrideUserInterfaceStyle != style) {
-            glass.usesClearGlass = clear;
-            glass.overrideUserInterfaceStyle = style;
-            glass.effect = DKGlassTabBarMakeEffect(style, YES);
+        if (matte) {
+            if (fresh || !glass.usesMatteBackdrop || glass.effect != nil) {
+                glass.usesMatteBackdrop = YES;
+                glass.usesClearGlass = NO;
+                glass.effect = nil;
+                if (!glass.matteBackdrop) {
+                    glass.matteBackdrop = [[DKVideoMatteBackdropView alloc] initWithFrame:glass.bounds];
+                    glass.matteBackdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+                }
+                if (glass.matteBackdrop.superview != glass) [glass insertSubview:glass.matteBackdrop atIndex:0];
+            }
+            if (!CGRectEqualToRect(glass.matteBackdrop.frame, glass.bounds)) glass.matteBackdrop.frame = glass.bounds;
+        } else {
+            if (glass.matteBackdrop) {
+                [glass.matteBackdrop removeFromSuperview];
+                glass.matteBackdrop = nil;
+            }
+            if (fresh || glass.usesMatteBackdrop || glass.effect == nil
+                || glass.usesClearGlass != clear || glass.overrideUserInterfaceStyle != style) {
+                glass.usesMatteBackdrop = NO;
+                glass.usesClearGlass = clear;
+                glass.overrideUserInterfaceStyle = style;
+                glass.effect = DKGlassTabBarMakeEffect(style, YES);
+            }
         }
         if (!CGRectEqualToRect(glass.frame, frame)) glass.frame = frame;
         if (host.subviews.firstObject != glass) [host insertSubview:glass atIndex:0];
@@ -223,6 +247,7 @@ static void DKRelatedBarPlaceRow(UIView *row, CGRect frame, UIView *musicTarget)
             state.contentView = [[DKPlaybackButtonContent alloc] initWithSymbol:symbol];
             state.contentKey = key;
         }
+        state.contentView.darkInk = DKGlassTabBarUsesMatte();
         [state.contentView setTitle:DKPlaybackButtonTitle(row)];
         DKRelatedBarSyncBackdrops(row, YES);
         DKRelatedBarFitContent(row, frame);

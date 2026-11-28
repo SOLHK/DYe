@@ -20,6 +20,7 @@
 #import "DKTopBarGlassMetrics.h"
 #import "DKTopChannelCapsule.h"
 #import "DKUtils.h"
+#import "DKVideoStyleSurface.h"
 #import "DKViewAdjust.h"
 #import "DouyinHeaders.h"
 #import <objc/runtime.h>
@@ -91,6 +92,7 @@ static void DKTopBarGlassPlaceCircle(AWEHPTopBarCTAItemView *item, CGFloat cente
     CGRect frame = CGRectMake(centerX - diameter / 2.0, CGRectGetMidY(item.bounds) - diameter / 2.0, diameter, diameter);
     if (!CGRectEqualToRect(circle.frame, frame)) circle.frame = frame;
     DKTopBarGlassApplyMaterial(circle, material, nil, YES);
+    DKVideoStyleApplyDarkInk(item.customView, material.matte);
     DKAdjustTransform(item.customView, CGAffineTransformMakeScale(diameter / kDKTopBarGlassBaseHeight,
                                                                   diameter / kDKTopBarGlassBaseHeight));
 }
@@ -98,6 +100,7 @@ static void DKTopBarGlassPlaceCircle(AWEHPTopBarCTAItemView *item, CGFloat cente
 static void DKTopBarGlassRemoveCircle(AWEHPTopBarCTAItemView *item) {
     UIView *circle = objc_getAssociatedObject(item, &kDKTopBarGlassCircleKey);
     if (!circle) return;
+    DKVideoStyleApplyDarkInk(item.customView, NO);
     [circle removeFromSuperview];
     objc_setAssociatedObject(item, &kDKTopBarGlassCircleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     DKAdjustTransform(item.customView, CGAffineTransformIdentity);
@@ -178,7 +181,12 @@ static void DKTopBarGlassSync(AWEFeedTopBarContainer *container) API_AVAILABLE(i
     AWEHPTopBarCTAItemView *left = DKTopBarGlassSideBarItem(container);
     AWEHPTopBarCTAItemView *right = DKTopBarGlassSearchItem(container);
     DKTopBarGlassMetrics metrics = DKTopBarGlassCurrentMetrics(container);
-    DKTopBarGlassMaterial material = { DKPrefBool(DKKeyTopBarGlassClear), control.isLightTheme };
+    DKTopBarGlassMaterial material = {
+        DKPrefBool(DKKeyTopBarGlassClear),
+        control.isLightTheme,
+        DKPrefBool(DKKeyTopBarGlassMatte),
+        DKPrefInteger(DKKeyTopBarSelectedStyle) == DKVideoSelectedStyleSakuraMist
+    };
 
     // 入口图标靠内边距定位到圆钮中心，其余宽度补给槽位，两侧槽位等宽保持频道条居中。
     if (left) {
@@ -230,6 +238,7 @@ void DKTopBarGlassApplySearchCopy(UIView *copy, BOOL visible) {
             .heightScale = DKTopBarGlassScale(DKKeyTopBarGlassHeight) }).height;
         CGFloat scale = diameter / kDKTopBarGlassBaseHeight;
         if (!visible || !DKTopBarGlassEnabled()) {
+            DKVideoStyleApplyDarkInk(copy, NO);
             [circle removeFromSuperview];
             objc_setAssociatedObject(copy, &kDKTopBarGlassCopyKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             for (UIView *sub in copy.subviews) DKAdjustTransform(sub, CGAffineTransformIdentity);
@@ -242,10 +251,18 @@ void DKTopBarGlassApplySearchCopy(UIView *copy, BOOL visible) {
         }
         CGRect bounds = copy.bounds;
         circle.frame = CGRectMake(CGRectGetMidX(bounds) - diameter / 2.0, CGRectGetMidY(bounds) - diameter / 2.0, diameter, diameter);
-        DKTopBarGlassMaterial material = { DKPrefBool(DKKeyTopBarGlassClear), NO };
+        DKTopBarGlassMaterial material = {
+            DKPrefBool(DKKeyTopBarGlassClear),
+            NO,
+            DKPrefBool(DKKeyTopBarGlassMatte),
+            DKPrefInteger(DKKeyTopBarSelectedStyle) == DKVideoSelectedStyleSakuraMist
+        };
         DKTopBarGlassApplyMaterial(circle, material, nil, YES);
         for (UIView *sub in copy.subviews) {
-            if (sub != circle) DKAdjustTransform(sub, CGAffineTransformMakeScale(scale, scale));
+            if (sub != circle) {
+                DKVideoStyleApplyDarkInk(sub, material.matte);
+                DKAdjustTransform(sub, CGAffineTransformMakeScale(scale, scale));
+            }
         }
     }
 }

@@ -5,24 +5,77 @@
 #import "DKGlassFlexView.h"
 #import "DKKeys.h"
 #import "DKUtils.h"
+#import "DKVideoStyleSurface.h"
+#import "DKViewAdjust.h"
+#import "DouyinHeaders.h"
 #import <objc/runtime.h>
 #import <math.h>
 
+@interface AWEPlayDanmakuInputContainView : UIView
+@end
+
 @interface DKPlaybackGlassState : NSObject
 @property (nonatomic, strong) DKGlassFlexView *glass;
+@property (nonatomic, strong) DKVideoMatteBackdropView *matteBackdrop;
 @property (nonatomic) BOOL originalClips;
 @property (nonatomic) BOOL clear;
+@property (nonatomic) BOOL matte;
 @property (nonatomic) UIUserInterfaceStyle style;
 @end
 @implementation DKPlaybackGlassState
 @end
 
 static char kDKPlaybackGlassKey;
+static char kDKFeedMatteBackdropKey;
+static char kDKFeedMatteOrigClipsKey;
 static NSHashTable<UIView *> *gDKPlaybackGlassHosts;
+static NSHashTable<UIView *> *gDKFeedMatteButtons;
 static NSHashTable<UIWindowScene *> *gDKPlaybackGlassScenes;
 
 static BOOL DKPlaybackGlassEnabled(void) {
     return DKGlassOSAvailable() && DKGlassTabBarActive();
+}
+
+// 短视频 / 短剧界面的原生独立按钮（如「全屏观看」「弹幕」）：在柔雾底色下统一为视频同款 #F5F2F6 哑光雾白。
+static void DKFeedButtonMatteSync(UIView *host) {
+    if (!host) return;
+    [gDKFeedMatteButtons addObject:host];
+    BOOL enabled = DKPlaybackGlassEnabled() && DKGlassTabBarUsesMatte()
+        && !host.hidden && host.alpha > 0.01 && !CGRectIsEmpty(host.bounds);
+    DKVideoMatteBackdropView *matte = objc_getAssociatedObject(host, &kDKFeedMatteBackdropKey);
+    if (!enabled) {
+        if (matte) {
+            [matte removeFromSuperview];
+            objc_setAssociatedObject(host, &kDKFeedMatteBackdropKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            DKAdjustClearBackground(host, NO);
+            for (UIView *sub in host.subviews) {
+                if (sub.class == UIView.class && sub.subviews.count == 0) DKAdjustClearBackground(sub, NO);
+            }
+            DKVideoStyleApplyDarkInk(host, NO);
+            NSNumber *origClips = objc_getAssociatedObject(host, &kDKFeedMatteOrigClipsKey);
+            if (origClips) {
+                host.clipsToBounds = origClips.boolValue;
+                objc_setAssociatedObject(host, &kDKFeedMatteOrigClipsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+        }
+        return;
+    }
+    if (!matte) {
+        objc_setAssociatedObject(host, &kDKFeedMatteOrigClipsKey, @(host.clipsToBounds), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        matte = [[DKVideoMatteBackdropView alloc] initWithFrame:host.bounds];
+        matte.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        objc_setAssociatedObject(host, &kDKFeedMatteBackdropKey, matte, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    host.clipsToBounds = NO;
+    DKAdjustClearBackground(host, YES);
+    for (UIView *sub in host.subviews) {
+        if (sub != matte && sub.class == UIView.class && sub.subviews.count == 0) {
+            DKAdjustClearBackground(sub, YES);
+        }
+    }
+    if (matte.superview != host) [host insertSubview:matte atIndex:0];
+    if (!CGRectEqualToRect(matte.frame, host.bounds)) matte.frame = host.bounds;
+    DKVideoStyleApplyDarkInk(host, YES);
 }
 
 static void DKPlaybackGlassSync(UIView *host, CGRect frame, BOOL enabled, BOOL interactive)
@@ -33,6 +86,8 @@ static void DKPlaybackGlassSync(UIView *host, CGRect frame, BOOL enabled, BOOL i
         || !isfinite(frame.origin.x) || !isfinite(frame.origin.y)
         || !isfinite(frame.size.width) || !isfinite(frame.size.height)) {
         if (state) {
+            if (state.matte) DKVideoStyleApplyDarkInk(host, NO);
+            [state.matteBackdrop removeFromSuperview];
             [state.glass removeFromSuperview];
             if (!host.clipsToBounds) host.clipsToBounds = state.originalClips;
             objc_setAssociatedObject(host, &kDKPlaybackGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -48,7 +103,8 @@ static void DKPlaybackGlassSync(UIView *host, CGRect frame, BOOL enabled, BOOL i
         }];
     }
     UIUserInterfaceStyle style = scene.traitCollection.userInterfaceStyle;
-    BOOL clear = DKPrefBool(DKKeyGlassTabBarClear);
+    BOOL matte = DKGlassTabBarUsesMatte();
+    BOOL clear = DKPrefBool(DKKeyGlassTabBarClear) && !matte;
     BOOL fresh = state == nil;
     if (fresh) {
         state = [DKPlaybackGlassState new];
@@ -59,19 +115,41 @@ static void DKPlaybackGlassSync(UIView *host, CGRect frame, BOOL enabled, BOOL i
         state.glass.cornerConfiguration = [UICornerConfiguration capsuleConfiguration];
         objc_setAssociatedObject(host, &kDKPlaybackGlassKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    // 宿主重建子视图时可能连同玻璃一起移除，玻璃始终挂回原生内容下方。
+    // 宿主重建子视图时可能连同玻璃一起移除，始终挂回原生内容下方。
     if (state.glass.superview != host) [host insertSubview:state.glass atIndex:0];
     host.clipsToBounds = NO;
     if (!CGRectEqualToRect(state.glass.frame, frame)) state.glass.frame = frame;
-    if (fresh || state.clear != clear || state.style != style) {
-        state.clear = clear;
-        state.style = style;
-        state.glass.overrideUserInterfaceStyle = style;
-        UIGlassEffect *effect = [UIGlassEffect effectWithStyle:
-            clear ? UIGlassEffectStyleClear : UIGlassEffectStyleRegular];
-        if (clear) effect.tintColor = DKGlassTintForStyle(style);
-        effect.interactive = interactive;
-        state.glass.effect = effect;
+    if (matte) {
+        if (fresh || !state.matte || state.glass.effect != nil) {
+            state.matte = YES;
+            state.clear = NO;
+            state.style = style;
+            state.glass.effect = nil;
+            if (!state.matteBackdrop) {
+                state.matteBackdrop = [[DKVideoMatteBackdropView alloc] initWithFrame:state.glass.bounds];
+                state.matteBackdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            }
+            if (state.matteBackdrop.superview != state.glass) [state.glass insertSubview:state.matteBackdrop atIndex:0];
+        }
+        if (!CGRectEqualToRect(state.matteBackdrop.frame, state.glass.bounds)) state.matteBackdrop.frame = state.glass.bounds;
+        DKVideoStyleApplyDarkInk(host, YES);
+    } else {
+        if (state.matte) {
+            DKVideoStyleApplyDarkInk(host, NO);
+            [state.matteBackdrop removeFromSuperview];
+            state.matteBackdrop = nil;
+        }
+        if (fresh || state.matte || state.clear != clear || state.style != style || state.glass.effect == nil) {
+            state.matte = NO;
+            state.clear = clear;
+            state.style = style;
+            state.glass.overrideUserInterfaceStyle = style;
+            UIGlassEffect *effect = [UIGlassEffect effectWithStyle:
+                clear ? UIGlassEffectStyleClear : UIGlassEffectStyleRegular];
+            if (clear) effect.tintColor = DKGlassTintForStyle(style);
+            effect.interactive = interactive;
+            state.glass.effect = effect;
+        }
     }
 }
 
@@ -159,6 +237,9 @@ void DKPlaybackOverlayGlassRefresh(void) {
             else if ([host isKindOfClass:boxClass]) DKPureGlassSync((AFDRoundRectangleBoxView *)host);
             else DKPureTransportGlassSync(host);
         }
+        for (UIView *button in gDKFeedMatteButtons.allObjects) {
+            DKFeedButtonMatteSync(button);
+        }
     }
 }
 
@@ -202,10 +283,33 @@ void DKPlaybackOverlayGlassRefresh(void) {
     if (@available(iOS 26.0, *)) DKSpeedGlassSync(self);
 }
 %end
+
+%hook AWELandscapeFeedEntryView
+- (void)layoutSubviews {
+    %orig;
+    if (@available(iOS 26.0, *)) DKFeedButtonMatteSync(self);
+}
+- (void)didMoveToWindow {
+    %orig;
+    if (@available(iOS 26.0, *)) DKFeedButtonMatteSync(self);
+}
+%end
+
+%hook AWEPlayDanmakuInputContainView
+- (void)layoutSubviews {
+    %orig;
+    if (@available(iOS 26.0, *)) DKFeedButtonMatteSync(self);
+}
+- (void)didMoveToWindow {
+    %orig;
+    if (@available(iOS 26.0, *)) DKFeedButtonMatteSync(self);
+}
+%end
 %end
 
 %ctor {
     gDKPlaybackGlassHosts = [NSHashTable weakObjectsHashTable];
+    gDKFeedMatteButtons = [NSHashTable weakObjectsHashTable];
     gDKPlaybackGlassScenes = [NSHashTable weakObjectsHashTable];
     if (DKGlassOSAvailable()) { %init(DKPlaybackGlass); }
 }

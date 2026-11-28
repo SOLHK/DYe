@@ -39,6 +39,7 @@
 #import "DKKeys.h"
 #import "DKSettings.h"
 #import "DKUtils.h"
+#import "DKVideoStyleSurface.h"
 #import "DKViewAdjust.h"
 
 #import <QuartzCore/QuartzCore.h>
@@ -282,7 +283,16 @@ BOOL DKGlassTabBarActive(void) {
 }
 
 static BOOL DKGlassTabBarUsesClear(void) {
-    return DKGlassOSAvailable() && DKPrefBool(DKKeyGlassTabBarClear);
+    return DKGlassOSAvailable() && DKPrefBool(DKKeyGlassTabBarClear) && !DKPrefBool(DKKeyGlassTabBarMatte);
+}
+
+BOOL DKGlassTabBarUsesMatte(void) {
+    return DKGlassOSAvailable() && DKPrefBool(DKKeyGlassTabBar) && DKPrefBool(DKKeyGlassTabBarMatte);
+}
+
+BOOL DKGlassTabBarUsesSakuraSelected(void) {
+    return DKGlassOSAvailable() && DKPrefBool(DKKeyGlassTabBar)
+        && DKPrefInteger(DKKeyGlassTabBarSelectedStyle) == DKVideoSelectedStyleSakuraMist;
 }
 
 // 尺寸设置的生效比例。扩展范围下限为 0，而缩放为 0 的变换不可逆，按 1% 计。
@@ -327,16 +337,78 @@ UIGlassEffect *DKGlassTabBarMakeEffect(UIUserInterfaceStyle style, BOOL interact
 // 读回值只用来取 interactive 和留作还原快照，「装过没有」由已装档位这条记录回答。
 static NSString *const kDKPlatterGlassKey = @"glassEffect";
 static char kDKPlatterOriginalGlassKey;     // 首次接管前的原厂材质（可能 NSNull）
-static char kDKPlatterAppliedStyleKey;      // 已装上的深浅档位；存在即本进程接管过这只 platter
+static char kDKPlatterAppliedStyleKey;      // 已装上的材质签名；存在即本进程接管过这只 platter
+static char kDKPlatterMatteBackdropKey;     // 非液态玻璃的柔雾底色视图
+static char kDKPlatterSakuraPillKey;        // 视频同款樱粉微光选中胶囊
+static char kDKPlusMatteBackdropKey;        // 拍摄圆键柔雾底色视图
 static BOOL gPlatterGlassProbed = NO;
 static BOOL gPlatterGlassSupported = NO;
+
+static UIView *DKGlassFindSelectionView(UIView *root, NSUInteger depth) {
+    if (!root || depth > 4) return nil;
+    NSString *cls = NSStringFromClass(root.class);
+    if ([cls containsString:@"_UITabSelectionView"]) return root;
+    for (UIView *sub in root.subviews) {
+        UIView *hit = DKGlassFindSelectionView(sub, depth + 1);
+        if (hit) return hit;
+    }
+    return nil;
+}
+
+static void DKGlassSyncMatteBackdrop(UIView *host, void *assocKey, BOOL enabled) {
+    if (!host) return;
+    DKVideoMatteBackdropView *matte = objc_getAssociatedObject(host, assocKey);
+    if (enabled) {
+        if (!matte) {
+            matte = [[DKVideoMatteBackdropView alloc] initWithFrame:host.bounds];
+            matte.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            objc_setAssociatedObject(host, assocKey, matte, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (matte.superview != host) [host insertSubview:matte atIndex:0];
+        if (!CGRectEqualToRect(matte.frame, host.bounds)) matte.frame = host.bounds;
+    } else if (matte) {
+        [matte removeFromSuperview];
+        objc_setAssociatedObject(host, assocKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
+static void DKGlassSyncPlatterSelection(UIView *platter, BOOL matte, BOOL sakura, UIUserInterfaceStyle inkStyle) {
+    if (!platter) return;
+    UIView *selView = DKGlassFindSelectionView(platter, 0);
+    DKVideoSelectedPillView *pill = objc_getAssociatedObject(platter, &kDKPlatterSakuraPillKey);
+    if (!sakura || !selView || !selView.superview) {
+        if (pill) {
+            [pill removeFromSuperview];
+            objc_setAssociatedObject(platter, &kDKPlatterSakuraPillKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (selView && selView.alpha != 1.0) selView.alpha = 1.0;
+        return;
+    }
+    if (!pill) {
+        pill = [[DKVideoSelectedPillView alloc] initWithFrame:selView.frame];
+        pill.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        objc_setAssociatedObject(platter, &kDKPlatterSakuraPillKey, pill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    pill.lightBackdrop = matte || (inkStyle == UIUserInterfaceStyleLight);
+    UIView *container = selView.superview;
+    if (pill.superview != container) {
+        [container insertSubview:pill aboveSubview:selView];
+    }
+    if (!CGRectEqualToRect(pill.frame, selView.frame)) pill.frame = selView.frame;
+    if (selView.alpha != 0.0) selView.alpha = 0.0;
+}
 
 static BOOL DKGlassApplyPlatterGlass(UIView *platter, UIUserInterfaceStyle style)
     API_AVAILABLE(ios(26.0)) {
     if (!platter) return NO;
+    BOOL matte = DKGlassTabBarUsesMatte();
+    BOOL clear = DKGlassTabBarUsesClear();
+    NSInteger signature = ((NSInteger)style) | (clear ? 16 : 0) | (matte ? 32 : 0);
     NSNumber *applied = objc_getAssociatedObject(platter, &kDKPlatterAppliedStyleKey);
 
-    if (!DKGlassTabBarUsesClear()) {
+    DKGlassSyncMatteBackdrop(platter, &kDKPlatterMatteBackdropKey, matte);
+
+    if (!clear && !matte) {
         if (!applied) return NO;                    // 没接管过，无需还原
         id original = objc_getAssociatedObject(platter, &kDKPlatterOriginalGlassKey);
         @try {
@@ -350,8 +422,11 @@ static BOOL DKGlassApplyPlatterGlass(UIView *platter, UIUserInterfaceStyle style
     }
 
     // 同一只 platter 上已装同档就不再写：每写一次系统都要重建一次材质。
-    if (applied && applied.integerValue == (NSInteger)style) return NO;
-    if (gPlatterGlassProbed && !gPlatterGlassSupported) return NO;
+    if (applied && applied.integerValue == signature) return NO;
+    if (gPlatterGlassProbed && !gPlatterGlassSupported) {
+        objc_setAssociatedObject(platter, &kDKPlatterAppliedStyleKey, @(signature), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return NO;
+    }
 
     id current = nil;
     @try {
@@ -359,6 +434,7 @@ static BOOL DKGlassApplyPlatterGlass(UIView *platter, UIUserInterfaceStyle style
     } @catch (__unused NSException *exception) {
         gPlatterGlassProbed = YES;      // 属性不在，永久放弃
         gPlatterGlassSupported = NO;
+        objc_setAssociatedObject(platter, &kDKPlatterAppliedStyleKey, @(signature), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return NO;
     }
     gPlatterGlassProbed = YES;
@@ -369,17 +445,17 @@ static BOOL DKGlassApplyPlatterGlass(UIView *platter, UIUserInterfaceStyle style
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
-    // interactive 照抄现有那只。UIKit 给 platter 的原厂配置就是 interactive=YES，整块胶囊的
-    // 按压/触摸/高亮动效全从它来；写死 NO 会把这些动效一并抹掉（beta23 踩过）。
+    // interactive 照抄现有那只；柔雾底色下移除系统玻璃效果，仅保留非玻璃哑光底色视图。
     BOOL interactive = [current isKindOfClass:UIGlassEffect.class]
         ? ((UIGlassEffect *)current).interactive : YES;
+    id nextEffect = matte ? nil : DKGlassMakeGlassEffect(style, interactive);
     @try {
-        [platter setValue:DKGlassMakeGlassEffect(style, interactive) forKey:kDKPlatterGlassKey];
+        [platter setValue:nextEffect forKey:kDKPlatterGlassKey];
     } @catch (__unused NSException *exception) {
         gPlatterGlassSupported = NO;
         return NO;
     }
-    objc_setAssociatedObject(platter, &kDKPlatterAppliedStyleKey, @(style), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(platter, &kDKPlatterAppliedStyleKey, @(signature), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [platter setNeedsLayout];
     return YES;
 }
@@ -422,8 +498,10 @@ static void DKGlassApplyStyle(UIUserInterfaceStyle style) API_AVAILABLE(ios(26.0
 
     if (gBar) gBar.overrideUserInterfaceStyle = style;
     if (gPlusKey) {
-        gPlusKey.overrideUserInterfaceStyle = style;
-        gPlusKey.effect = DKGlassMakeGlassEffect(style, YES);
+        BOOL matte = DKGlassTabBarUsesMatte();
+        gPlusKey.overrideUserInterfaceStyle = matte ? UIUserInterfaceStyleLight : style;
+        gPlusKey.effect = matte ? nil : DKGlassMakeGlassEffect(style, YES);
+        DKGlassSyncMatteBackdrop(gPlusKey.contentView, &kDKPlusMatteBackdropKey, matte);
     }
     // platter 的玻璃在下一次布局里跟着重写；trait 变化未必伴随布局，主动踢一次。
     [gDouyinBar setNeedsLayout];
@@ -1641,6 +1719,7 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
     // 找到 platter 就顺手把它的玻璃换成 Clear。放在所有提前 return 之前：
     // 拍摄按钮被移除时下面会早退，但胶囊材质照样要生效。
     BOOL changedGlass = DKGlassApplyPlatterGlass(platterView, gGlassStyle);
+    DKGlassSyncPlatterSelection(platterView, DKGlassTabBarUsesMatte(), DKGlassTabBarUsesSakuraSelected(), gInkStyle);
     UIView *collapsePlatter = DKGlassFindCollapsePlatter();
     DKGlassApplyPlatterGlass(collapsePlatter, gGlassStyle);
 
@@ -1926,8 +2005,10 @@ static void DKGlassUpdate(AWENormalModeTabBar *douyinBar) API_AVAILABLE(ios(26.0
     DKGlassObserveStyle(douyinBar);
     // 监听之外再逐帧比对一次：冷启动首帧与刚挂上时都没有 trait 变化事件可等。
     DKGlassApplyStyle(douyinBar.window.windowScene.traitCollection.userInterfaceStyle);
-    // 取色排在最前：标题图按极性渲染，拍摄图标着色也要用这一步定下的极性。
-    DKGlassApplyInk(DKGlassInkStyleFor(buttons, (NSInteger)controller.selectedIndex, gGlassStyle));
+    // 取色排在最前：柔雾底色为 #F5F2F6 浅底，内容一律采用清晰深色；玻璃档跟宿主底色明暗走。
+    DKGlassApplyInk(DKGlassTabBarUsesMatte()
+                    ? UIUserInterfaceStyleLight
+                    : DKGlassInkStyleFor(buttons, (NSInteger)controller.selectedIndex, gGlassStyle));
     DKGlassSyncItems(controller, buttons);
     DKGlassSyncNativeCover(douyinBar);
     DKGlassLayoutGlass(douyinBar, DKGlassReferenceCount(buttons));
@@ -2288,31 +2369,41 @@ UIView *DKGlassTabBarCollapsedHitView(void) {
 %ctor {
     DKSettingsRegister(DKKeyGlassTabBar, ^AWESettingItemModel *{
         // 选定后立刻生效，不必等抖音下一次布局。
-        AWESettingItemModel *item = DKMakeGlassChoice(DKKeyGlassTabBar, DKKeyGlassTabBarClear, @"悬浮玻璃底栏", ^{
-            // 玻璃接管与否决定抖音底栏背景归谁管，背景让位与底栏页面沉浸跟着重判。
-            DKTabBarBackdropSetNeedsUpdate();
-            DKTabBarPageImmersionSetNeedsUpdate();
-            DKDoubleColumnImmersionSetNeedsUpdate();
-            if (!DKGlassTabBarActive() && !DKVideoFullscreenOn()) DKFeedCardRestore();
-            DKPlaybackOverlayRefresh();
-            DKProgressUnderlineRefresh();
-            DKProgressOffsetRefresh();
-            DKPlaybackCleanRefresh();
-            AWENormalModeTabBar *bar = gDouyinBar;
-            if (@available(iOS 26.0, *)) {
-                if (!bar) return;
-                // 材质变了但深浅色没变，DKGlassApplyStyle 会因档位相同而空转；
-                // 复位它，让拍摄圆键的 effect 也跟着重建。
-                gGlassStyle = UIUserInterfaceStyleUnspecified;
-                DKGlassUpdate(bar);
-            }
+        AWESettingItemModel *item = DKMakeGlassChoiceWithMatte(
+            DKKeyGlassTabBar, DKKeyGlassTabBarClear, DKKeyGlassTabBarMatte, @"悬浮底栏外观", ^{
+                // 玻璃接管与否决定抖音底栏背景归谁管，背景让位与底栏页面沉浸跟着重判。
+                DKTabBarBackdropSetNeedsUpdate();
+                DKTabBarPageImmersionSetNeedsUpdate();
+                DKDoubleColumnImmersionSetNeedsUpdate();
+                if (!DKGlassTabBarActive() && !DKVideoFullscreenOn()) DKFeedCardRestore();
+                DKPlaybackOverlayRefresh();
+                DKProgressUnderlineRefresh();
+                DKProgressOffsetRefresh();
+                DKPlaybackCleanRefresh();
+                AWENormalModeTabBar *bar = gDouyinBar;
+                if (@available(iOS 26.0, *)) {
+                    if (!bar) return;
+                    // 材质变了但深浅色没变，DKGlassApplyStyle 会因档位相同而空转；
+                    // 复位它，让拍摄圆键与底板效果都跟着重建。
+                    gGlassStyle = UIUserInterfaceStyleUnspecified;
+                    DKGlassUpdate(bar);
+                }
+            });
+        return DKSettingsWithInfo(item,
+            @"悬浮底栏以及短视频/短剧界面的相关搜索、合集、短剧条、社会榜、去汽水听、全屏观看、弹幕、清屏与倍速提示共用此材质。"
+            @"模糊玻璃使用系统 Regular；清透玻璃显示更多背后细节；"
+            @"「柔雾底色」为视频同款纯净哑光雾白底色（#F5F2F6，非液态玻璃/非模糊玻璃，自动切换深色图标文字）。");
+    });
+
+    DKSettingsRegister(DKKeyGlassTabBarSelectedStyle, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeChoice(DKKeyGlassTabBarSelectedStyle, @"底栏选中色",
+                                                 @[ @"默认", @"柔粉微光" ]);
+        DKSettingsOnChange(item, ^{
+            DKGlassTabBarRefresh();
         });
         return DKSettingsWithInfo(item,
-            @"悬浮底栏、相关搜索、合集、社会榜、去汽水听、清屏按钮与长按倍速提示共用此材质。"
-            @"底部长条对齐底栏主胶囊。汽水与合集等入口同时出现时，长条在左，汽水圆钮在右。"
-            @"清屏按钮按原生分组悬浮，长视频的后退、暂停与前进共用胶囊。"
-            @"首页与朋友页内容延伸至底栏后方，进度条与相关入口自动避让底栏，无需开启视频全屏。"
-            @"模糊玻璃使用系统 Regular；清透玻璃显示更多背后视频细节。");
+            @"切换 Dock 栏选中项高亮颜色：「柔粉微光」完全还原视频同款左上角樱粉微光渐隐至珍珠雾灰胶囊及淡光边；"
+            @"模糊玻璃、清透玻璃与柔雾底色下均生效，并完整保留滑动切换与弹性交互。需开启悬浮底栏外观。");
     });
 
     DKSettingsRegister(DKKeyGlassTabBarCollapseHideDot, ^AWESettingItemModel *{

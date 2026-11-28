@@ -10,6 +10,7 @@
 
 #import "DKGlassFlexView.h"
 #import "DKUtils.h"
+#import "DKVideoStyleSurface.h"
 #import "DKViewAdjust.h"
 #import "DouyinHeaders.h"
 
@@ -35,7 +36,11 @@ typedef NS_ENUM(NSInteger, DKTopChannelTouchMode) {
 
 static BOOL gDKTopChannelDragging = NO;
 static char kDKGlassMaterialKey;
+static char kDKGlassMatteBackdropKey;
+static char kDKGlassSakuraPillKey;
 static char kDKArrowCircleKey;
+static char kDKTabOrigColorKey;
+static char kDKTabDarkAppliedKey;
 
 BOOL DKTopChannelArrowContainsPoint(UIView *arrow, CGPoint point, BOOL *handled) {
     UIView *circle = objc_getAssociatedObject(arrow, &kDKArrowCircleKey);
@@ -52,12 +57,55 @@ static UIGlassEffect *DKTopBarGlassMakeEffect(DKTopBarGlassMaterial material, UI
     return effect;
 }
 
+static void DKTopBarSyncMatteBackdrop(UIVisualEffectView *glass, BOOL enabled) {
+    DKVideoMatteBackdropView *matte = objc_getAssociatedObject(glass, &kDKGlassMatteBackdropKey);
+    if (enabled) {
+        if (!matte) {
+            matte = [[DKVideoMatteBackdropView alloc] initWithFrame:glass.bounds];
+            matte.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            objc_setAssociatedObject(glass, &kDKGlassMatteBackdropKey, matte, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (matte.superview != glass) [glass insertSubview:matte atIndex:0];
+        if (!CGRectEqualToRect(matte.frame, glass.bounds)) matte.frame = glass.bounds;
+    } else if (matte) {
+        [matte removeFromSuperview];
+        objc_setAssociatedObject(glass, &kDKGlassMatteBackdropKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
+static void DKTopBarSyncSakuraPill(UIVisualEffectView *pill, BOOL enabled, BOOL lightBackdrop) {
+    DKVideoSelectedPillView *sakura = objc_getAssociatedObject(pill, &kDKGlassSakuraPillKey);
+    if (enabled) {
+        if (!sakura) {
+            sakura = [[DKVideoSelectedPillView alloc] initWithFrame:pill.bounds];
+            sakura.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            objc_setAssociatedObject(pill, &kDKGlassSakuraPillKey, sakura, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        sakura.lightBackdrop = lightBackdrop;
+        if (sakura.superview != pill) [pill insertSubview:sakura atIndex:0];
+        if (!CGRectEqualToRect(sakura.frame, pill.bounds)) sakura.frame = pill.bounds;
+    } else if (sakura) {
+        [sakura removeFromSuperview];
+        objc_setAssociatedObject(pill, &kDKGlassSakuraPillKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
 void DKTopBarGlassApplyMaterial(UIVisualEffectView *glass, DKTopBarGlassMaterial material, UIColor *tint,
                                 BOOL interactive) {
-    NSInteger signature = (material.clear ? 1 : 0) | (material.lightContent ? 2 : 0);
+    NSInteger signature = (material.clear ? 1 : 0) | (material.lightContent ? 2 : 0) | (material.matte ? 4 : 0);
     NSNumber *installed = objc_getAssociatedObject(glass, &kDKGlassMaterialKey);
-    if (installed && installed.integerValue == signature) return;
+    if (installed && installed.integerValue == signature) {
+        if (material.matte) DKTopBarSyncMatteBackdrop(glass, YES);
+        return;
+    }
     objc_setAssociatedObject(glass, &kDKGlassMaterialKey, @(signature), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    if (material.matte) {
+        glass.effect = nil;
+        DKTopBarSyncMatteBackdrop(glass, YES);
+        return;
+    }
+    DKTopBarSyncMatteBackdrop(glass, NO);
 
     // Clear 对 overrideUserInterfaceStyle 不敏感，深色靠染色；Regular 靠外观。
     UIColor *resolved = tint ?: (material.clear && !material.lightContent
@@ -138,8 +186,44 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
     return _refreshTipProgress;
 }
 
+- (void)syncChannelLabelInk {
+    NSArray<UIView *> *items = [self items];
+    BOOL dark = _material.matte;
+    NSInteger activeIdx = _mode == DKTopChannelTouchIdle ? (NSInteger)_control.selectedIndex : _hoverIndex;
+    [items enumerateObjectsUsingBlock:^(UIView *item, NSUInteger idx, __unused BOOL *stop) {
+        BOOL selected = ((NSInteger)idx == activeIdx);
+        NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:item];
+        while (stack.count > 0) {
+            UIView *v = stack.lastObject;
+            [stack removeLastObject];
+            if ([v isKindOfClass:UILabel.class]) {
+                UILabel *label = (UILabel *)v;
+                BOOL applied = [objc_getAssociatedObject(label, &kDKTabDarkAppliedKey) boolValue];
+                if (dark) {
+                    if (!applied) {
+                        objc_setAssociatedObject(label, &kDKTabOrigColorKey, label.textColor ?: NSNull.null,
+                                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        objc_setAssociatedObject(label, &kDKTabDarkAppliedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    }
+                    UIColor *ink = DKVideoMatteInkColor(selected);
+                    if (![label.textColor isEqual:ink]) label.textColor = ink;
+                } else if (applied) {
+                    id orig = objc_getAssociatedObject(label, &kDKTabOrigColorKey);
+                    if ([orig isKindOfClass:UIColor.class]) label.textColor = orig;
+                    objc_setAssociatedObject(label, &kDKTabOrigColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    objc_setAssociatedObject(label, &kDKTabDarkAppliedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+            } else {
+                for (UIView *sub in v.subviews) [stack addObject:sub];
+            }
+        }
+    }];
+}
+
 - (void)invalidate {
     AWEFeedMultiTabSegmentedControl *control = _control;
+    _material.matte = NO;
+    [self syncChannelLabelInk];
     [_pressGesture.view removeGestureRecognizer:_pressGesture];
     [_dragGesture.view removeGestureRecognizer:_dragGesture];
     [_capsule removeFromSuperview];
@@ -171,6 +255,7 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
     if (_mode == DKTopChannelTouchIdle) [self updateAnchorFromLine];
     [self placePillAnimated:NO];
     [self layoutArrow];
+    [self syncChannelLabelInk];
 }
 
 // 下拉提示期间胶囊以频道内容的中心向两端加宽。
@@ -226,17 +311,37 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
 
 - (void)applyArrowMaterial {
     if (!_arrowCircle) return;
-    // 不加深色染色：圆钮比胶囊略亮，与选中块区分。
+    // 不加深色染色：圆钮比胶囊略亮，与选中块区分；柔雾底色下使用深色箭头。
     DKTopBarGlassApplyMaterial(_arrowCircle, _material, UIColor.clearColor, YES);
-    _arrowIcon.tintColor = _material.lightContent ? [UIColor colorWithWhite:kDKArrowIconInkWhite alpha:1.0] : UIColor.whiteColor;
+    _arrowIcon.tintColor = (_material.lightContent || _material.matte)
+        ? [UIColor colorWithWhite:kDKArrowIconInkWhite alpha:1.0] : UIColor.whiteColor;
 }
 
 - (void)applyMaterial:(DKTopBarGlassMaterial)material {
-    UIColor *pillTint = [UIColor colorWithWhite:0.0 alpha:material.lightContent ? kDKPillTintOnLight : kDKPillTintOnDark];
     _material = material;
     DKTopBarGlassApplyMaterial(_capsule, material, nil, NO);
-    DKTopBarGlassApplyMaterial(_pill, material, pillTint, YES);
+    if (material.sakuraPill) {
+        // 视频同款樱粉微光选中胶囊（无论胶囊底板为玻璃还是柔雾底色，均 1:1 渲染）
+        _pill.backgroundColor = UIColor.clearColor;
+        _pill.effect = nil;
+        DKTopBarSyncMatteBackdrop(_pill, NO);
+        objc_setAssociatedObject(_pill, &kDKGlassMaterialKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKTopBarSyncSakuraPill(_pill, YES, material.matte || material.lightContent);
+    } else if (material.matte) {
+        // 柔雾底色 + 默认选中：使用柔和珍珠雾灰选中块，避免深黑斑块
+        _pill.effect = nil;
+        DKTopBarSyncSakuraPill(_pill, NO, YES);
+        objc_setAssociatedObject(_pill, &kDKGlassMaterialKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKTopBarSyncMatteBackdrop(_pill, NO);
+        _pill.backgroundColor = [UIColor colorWithRed:228.0 / 255.0 green:226.0 / 255.0 blue:232.0 / 255.0 alpha:0.92];
+    } else {
+        _pill.backgroundColor = UIColor.clearColor;
+        DKTopBarSyncSakuraPill(_pill, NO, NO);
+        UIColor *pillTint = [UIColor colorWithWhite:0.0 alpha:material.lightContent ? kDKPillTintOnLight : kDKPillTintOnDark];
+        DKTopBarGlassApplyMaterial(_pill, material, pillTint, YES);
+    }
     [self applyArrowMaterial];
+    [self syncChannelLabelInk];
 }
 
 #pragma mark - 选中块
@@ -308,12 +413,14 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
     if (_mode != DKTopChannelTouchIdle) return;
     [self updateAnchorFromLine];
     [self placePillAnimated:YES];
+    [self syncChannelLabelInk];
 }
 
 - (void)selectionLineDidMove {
     if (_mode != DKTopChannelTouchIdle) return;
     [self updateAnchorFromLine];
     [self placePillAnimated:NO];
+    [self syncChannelLabelInk];
 }
 
 - (void)channelsDidScroll {

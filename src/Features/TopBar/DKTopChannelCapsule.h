@@ -13,10 +13,12 @@
 
 @class AWEFeedMultiTabSegmentedControl;
 
-/// 顶栏玻璃的材质：Clear / Regular 两档，亮度按频道文字的明暗走（文字由抖音按页面底色决定）。
+/// 顶栏材质：支持模糊玻璃 / 清透玻璃 / 柔雾底色（非玻璃哑光雾白）以及视频同款樱粉微光选中块。
 typedef struct {
     BOOL clear;
     BOOL lightContent;  // 文字为深色的浅色页面
+    BOOL matte;         // 视频同款柔雾底色（非液态/非模糊玻璃）
+    BOOL sakuraPill;    // 视频同款柔粉微光选中色
 } DKTopBarGlassMaterial;
 
 #ifdef __cplusplus

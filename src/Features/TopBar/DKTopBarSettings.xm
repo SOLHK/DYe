@@ -19,14 +19,23 @@ static AWESettingItemModel *DKTopBarGlassSizeItem(NSString *key, NSString *title
 
 %ctor {
     DKSettingsRegister(DKKeyTopBarGlass, ^AWESettingItemModel *{
-        AWESettingItemModel *item = DKMakeGlassChoice(DKKeyTopBarGlass, DKKeyTopBarGlassClear, @"顶栏液态玻璃", ^{
-            DKTopBarGlassRefresh();
-            DKDoubleColumnImmersionSetNeedsUpdate();
-        });
+        AWESettingItemModel *item = DKMakeGlassChoiceWithMatte(
+            DKKeyTopBarGlass, DKKeyTopBarGlassClear, DKKeyTopBarGlassMatte, @"顶栏外观", ^{
+                DKTopBarGlassRefresh();
+                DKDoubleColumnImmersionSetNeedsUpdate();
+            });
         return DKSettingsWithInfo(item,
             @"首页顶栏的左侧栏与搜索入口改为圆形按钮，频道放进一条长胶囊：左右滑动浏览频道，点按切换；"
             @"按住选中的频道可拖动选择，松手切换；按住其它频道仍打开抖音的频道排序。"
-            @"胶囊始终在屏幕居中：移除频道后随之变短，移除左侧栏或搜索入口只让对应按钮不再显示，胶囊位置不变。");
+            @"可选模糊玻璃、清透玻璃或视频同款「柔雾底色」（非液态/非模糊玻璃，#F5F2F6 哑光雾白并自动适配深色文字图标）。");
+    });
+    DKSettingsRegister(DKKeyTopBarSelectedStyle, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeChoice(DKKeyTopBarSelectedStyle, @"顶栏选中色",
+                                                 @[ @"默认", @"柔粉微光" ]);
+        DKSettingsOnChange(item, ^{ DKTopBarGlassRefresh(); });
+        return DKSettingsWithInfo(item,
+            @"切换顶栏频道选中块颜色：「柔粉微光」完全还原视频同款左上角樱粉柔光渐隐至珍珠雾灰胶囊及细微光边；"
+            @"模糊玻璃、清透玻璃与柔雾底色下均生效。需开启顶栏外观。");
     });
     DKSettingsRegister(DKKeyTopBarGlassHeight, ^AWESettingItemModel *{
         return DKTopBarGlassSizeItem(DKKeyTopBarGlassHeight, @"按钮高度", @"100% 为默认高度。",

@@ -368,11 +368,13 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                                                          sections:@[
         DKSection(@"顶栏", @[
             DKRow(DKKeyTopBarGlass, @"ic_module_outlined_20"),
+            DKRow(DKKeyTopBarSelectedStyle, @"ic_magic_outlined_20"),
             DKRow(DKKeyTopBarGlassHeight, @"ic_zoomout_outlined_20"),
             DKRow(DKKeyTopBarGlassLength, @"ic_zoomoutrectangle_outlined"),
         ]),
         DKSection(@"底栏", @[
             DKRow(DKKeyGlassTabBar, @"ic_module_outlined_20"),
+            DKRow(DKKeyGlassTabBarSelectedStyle, @"ic_magic_outlined_20"),
             DKRow(DKKeyGlassTabBarCapsuleHeight, @"ic_zoomout_outlined_20"),
             DKRow(DKKeyGlassTabBarCapsuleLength, @"ic_zoomoutrectangle_outlined"),
             DKRow(DKKeyGlassTabBarPlusSize, @"ic_camera_outlined"),
@@ -647,8 +649,10 @@ NSArray<NSString *> *DKSettingsLayoutRequires(NSString *key) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         requires = @{
+            DKKeyTopBarSelectedStyle:    @[ DKKeyTopBarGlass ],
             DKKeyTopBarGlassHeight:      @[ DKKeyTopBarGlass ],
             DKKeyTopBarGlassLength:      @[ DKKeyTopBarGlass ],
+            DKKeyGlassTabBarSelectedStyle: @[ DKKeyGlassTabBar ],
             DKKeyAudioVizPosition:       @[ DKKeyGlassTabBar ],
             DKKeyGlassTabBarPadPosition: @[ DKKeyGlassTabBar ],
             DKKeyGlassTabBarCapsuleHeight: @[ DKKeyGlassTabBar ],

@@ -17,6 +17,12 @@ extern "C" {
 /// 悬浮玻璃底栏是否开启（系统支持且开关打开）。开启时抖音自绘底栏的背景与按钮由玻璃底栏接管。
 BOOL DKGlassTabBarActive(void);
 
+/// 底栏与短视频界面按钮是否采用视频同款「柔雾底色」（非液态玻璃 / 非模糊玻璃，#F5F2F6 哑光雾白）。
+BOOL DKGlassTabBarUsesMatte(void);
+
+/// 底栏选中块是否采用视频同款「柔粉微光」（#EEB1C2 → #E7E5E8）。
+BOOL DKGlassTabBarUsesSakuraSelected(void);
+
 /// 当前挂载中的玻璃底栏；功能关闭时为 nil。
 UITabBar *DKGlassTabBarCurrent(void);
 

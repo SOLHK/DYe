@@ -1,0 +1,321 @@
+//
+//  DKVideoStyleSurface.m
+//  DYKiller / Dye
+//
+//  纯 CoreAnimation 实现视频同款非玻璃柔雾底色（#F5F2F6）与左上角樱粉微光选中胶囊（#EEB1C2 → #E7E5E8）。
+//
+
+#import "DKVideoStyleSurface.h"
+#import "DKUtils.h"
+
+#import <QuartzCore/QuartzCore.h>
+#import <math.h>
+#import <objc/runtime.h>
+
+static char kDKVideoInkOrigTextColorKey;
+static char kDKVideoInkOrigImageKey;
+static char kDKVideoInkOrigTintKey;
+static char kDKVideoInkAppliedKey;
+
+UIColor *DKVideoMatteInkColor(BOOL emphasized) {
+    return [UIColor colorWithRed:20.0 / 255.0
+                           green:20.0 / 255.0
+                            blue:22.0 / 255.0
+                           alpha:(emphasized ? 1.0 : 0.60)];
+}
+
+#pragma mark - DKVideoMatteBackdropView（非液态/非模糊玻璃哑光柔雾底色 #F5F2F6）
+
+@implementation DKVideoMatteBackdropView {
+    CALayer *_fillLayer;
+    CAShapeLayer *_borderLayer;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+    self.userInteractionEnabled = NO;
+    self.accessibilityElementsHidden = YES;
+    self.backgroundColor = UIColor.clearColor;
+    self.opaque = NO;
+    self.clipsToBounds = NO;
+    self.layer.masksToBounds = NO;
+
+    // 极轻柔悬浮投影，保证在明亮或深色视频画面上均具独立层级感，无玻璃模糊/折射。
+    self.layer.shadowColor = UIColor.blackColor.CGColor;
+    self.layer.shadowOpacity = 0.08f;
+    self.layer.shadowRadius = 7.0;
+    self.layer.shadowOffset = CGSizeMake(0.0, 2.0);
+
+    _fillLayer = [CALayer layer];
+    // 严格采样自视频顶栏底色 #F5F2F6 (RGB 245, 242, 246)
+    _fillLayer.backgroundColor = [UIColor colorWithRed:245.0 / 255.0
+                                                 green:242.0 / 255.0
+                                                  blue:246.0 / 255.0
+                                                 alpha:0.93].CGColor;
+    _fillLayer.masksToBounds = YES;
+    _fillLayer.cornerCurve = kCACornerCurveCircular;
+    [self.layer addSublayer:_fillLayer];
+
+    _borderLayer = [CAShapeLayer layer];
+    _borderLayer.fillColor = NULL;
+    _borderLayer.strokeColor = [UIColor colorWithRed:216.0 / 255.0
+                                               green:212.0 / 255.0
+                                                blue:220.0 / 255.0
+                                               alpha:0.85].CGColor;
+    _borderLayer.lineWidth = 0.65;
+    _borderLayer.contentsScale = UIScreen.mainScreen.scale;
+    [self.layer addSublayer:_borderLayer];
+
+    [self dk_syncGeometry];
+    return self;
+}
+
+- (void)dk_syncGeometry {
+    CGRect b = self.bounds;
+    if (!isfinite(b.size.width) || !isfinite(b.size.height) || b.size.width <= 0.0 || b.size.height <= 0.0) return;
+    CGFloat radius = MIN(b.size.width, b.size.height) * 0.5;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _fillLayer.frame = b;
+    _fillLayer.cornerRadius = radius;
+    CGRect inset = CGRectInset(b, 0.325, 0.325);
+    CGFloat ir = MAX(0.0, MIN(inset.size.width, inset.size.height) * 0.5);
+    UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:inset cornerRadius:ir];
+    _borderLayer.frame = b;
+    _borderLayer.path = path.CGPath;
+    self.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:b cornerRadius:radius].CGPath;
+    [CATransaction commit];
+}
+
+- (void)setBounds:(CGRect)bounds {
+    BOOL changed = !CGSizeEqualToSize(self.bounds.size, bounds.size);
+    [super setBounds:bounds];
+    if (changed) [self dk_syncGeometry];
+}
+
+- (void)setFrame:(CGRect)frame {
+    BOOL changed = !CGSizeEqualToSize(self.frame.size, frame.size);
+    [super setFrame:frame];
+    if (changed) [self dk_syncGeometry];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    [self dk_syncGeometry];
+}
+
+@end
+
+#pragma mark - DKVideoSelectedPillView（视频同款樱粉微光选中胶囊 #EEB1C2 → #E7E5E8）
+
+@implementation DKVideoSelectedPillView {
+    CALayer *_clipLayer;
+    CALayer *_baseFillLayer;
+    CAGradientLayer *_pinkGlowLayer;
+    CAGradientLayer *_topBevelLayer;
+    CAGradientLayer *_rimGradientLayer;
+    CAShapeLayer *_rimMaskLayer;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+    self.userInteractionEnabled = NO;
+    self.accessibilityElementsHidden = YES;
+    self.backgroundColor = UIColor.clearColor;
+    self.opaque = NO;
+    self.clipsToBounds = NO;
+    self.layer.masksToBounds = NO;
+
+    _lightBackdrop = YES;
+
+    _clipLayer = [CALayer layer];
+    _clipLayer.masksToBounds = YES;
+    _clipLayer.cornerCurve = kCACornerCurveCircular;
+    [self.layer addSublayer:_clipLayer];
+
+    // 1. 柔和珍珠雾灰基础层
+    _baseFillLayer = [CALayer layer];
+    [_clipLayer addSublayer:_baseFillLayer];
+
+    // 2. 标志性左上角樱粉/珊瑚粉径向微光（对齐视频实测高光中心 (0.14, 0.08) → 渐隐至雾灰）
+    _pinkGlowLayer = [CAGradientLayer layer];
+    _pinkGlowLayer.type = kCAGradientLayerRadial;
+    _pinkGlowLayer.startPoint = CGPointMake(0.14, 0.08);
+    _pinkGlowLayer.endPoint = CGPointMake(0.78, 0.92);
+    _pinkGlowLayer.locations = @[ @0.0, @0.36, @0.72, @1.0 ];
+    [_clipLayer addSublayer:_pinkGlowLayer];
+
+    // 3. 顶部极柔润立体内收光影，使胶囊显得温润饱满
+    _topBevelLayer = [CAGradientLayer layer];
+    _topBevelLayer.startPoint = CGPointMake(0.5, 0.0);
+    _topBevelLayer.endPoint = CGPointMake(0.5, 0.28);
+    [_clipLayer addSublayer:_topBevelLayer];
+
+    // 4. 外缘细微粉银渐变描边（左上角泛樱粉，右下角过渡至柔和珍珠银）
+    _rimGradientLayer = [CAGradientLayer layer];
+    _rimGradientLayer.startPoint = CGPointMake(0.0, 0.0);
+    _rimGradientLayer.endPoint = CGPointMake(1.0, 1.0);
+    _rimMaskLayer = [CAShapeLayer layer];
+    _rimMaskLayer.fillColor = NULL;
+    _rimMaskLayer.strokeColor = UIColor.blackColor.CGColor;
+    _rimMaskLayer.lineWidth = 0.85;
+    _rimMaskLayer.contentsScale = UIScreen.mainScreen.scale;
+    _rimGradientLayer.mask = _rimMaskLayer;
+    [self.layer addSublayer:_rimGradientLayer];
+
+    [self dk_applyPalette];
+    [self dk_syncGeometry];
+    return self;
+}
+
+- (void)setLightBackdrop:(BOOL)lightBackdrop {
+    if (_lightBackdrop == lightBackdrop) return;
+    _lightBackdrop = lightBackdrop;
+    [self dk_applyPalette];
+}
+
+- (void)dk_applyPalette {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (_lightBackdrop) {
+        // 1:1 匹配视频浅底胶囊：#E8E7EB 基底 + 左上角叠加出精确 #EEB1C2 → #E7C5CE → #E7E6E9
+        _baseFillLayer.backgroundColor = [UIColor colorWithRed:232.0 / 255.0
+                                                         green:231.0 / 255.0
+                                                          blue:235.0 / 255.0
+                                                         alpha:0.92].CGColor;
+        _pinkGlowLayer.colors = @[
+            (__bridge id)[UIColor colorWithRed:242.0 / 255.0 green:138.0 / 255.0 blue:164.0 / 255.0 alpha:0.64].CGColor,
+            (__bridge id)[UIColor colorWithRed:241.0 / 255.0 green:162.0 / 255.0 blue:182.0 / 255.0 alpha:0.36].CGColor,
+            (__bridge id)[UIColor colorWithRed:237.0 / 255.0 green:194.0 / 255.0 blue:205.0 / 255.0 alpha:0.10].CGColor,
+            (__bridge id)[UIColor colorWithRed:232.0 / 255.0 green:231.0 / 255.0 blue:235.0 / 255.0 alpha:0.00].CGColor,
+        ];
+        _topBevelLayer.colors = @[
+            (__bridge id)[UIColor colorWithRed:178.0 / 255.0 green:138.0 / 255.0 blue:150.0 / 255.0 alpha:0.13].CGColor,
+            (__bridge id)[UIColor colorWithRed:232.0 / 255.0 green:231.0 / 255.0 blue:235.0 / 255.0 alpha:0.00].CGColor,
+        ];
+        _rimGradientLayer.colors = @[
+            (__bridge id)[UIColor colorWithRed:224.0 / 255.0 green:156.0 / 255.0 blue:174.0 / 255.0 alpha:0.80].CGColor,
+            (__bridge id)[UIColor colorWithRed:204.0 / 255.0 green:202.0 / 255.0 blue:208.0 / 255.0 alpha:0.64].CGColor,
+        ];
+    } else {
+        // 深色玻璃底上的同款樱粉微光胶囊：保持完全一致的左上角樱粉渐变与柔润雾感，白字清晰可读
+        _baseFillLayer.backgroundColor = [UIColor colorWithRed:238.0 / 255.0
+                                                         green:235.0 / 255.0
+                                                          blue:240.0 / 255.0
+                                                         alpha:0.22].CGColor;
+        _pinkGlowLayer.colors = @[
+            (__bridge id)[UIColor colorWithRed:246.0 / 255.0 green:146.0 / 255.0 blue:174.0 / 255.0 alpha:0.72].CGColor,
+            (__bridge id)[UIColor colorWithRed:242.0 / 255.0 green:168.0 / 255.0 blue:190.0 / 255.0 alpha:0.42].CGColor,
+            (__bridge id)[UIColor colorWithRed:238.0 / 255.0 green:198.0 / 255.0 blue:210.0 / 255.0 alpha:0.14].CGColor,
+            (__bridge id)[UIColor colorWithRed:238.0 / 255.0 green:235.0 / 255.0 blue:240.0 / 255.0 alpha:0.00].CGColor,
+        ];
+        _topBevelLayer.colors = @[
+            (__bridge id)[UIColor colorWithRed:255.0 / 255.0 green:220.0 / 255.0 blue:230.0 / 255.0 alpha:0.16].CGColor,
+            (__bridge id)[UIColor colorWithRed:255.0 / 255.0 green:255.0 / 255.0 blue:255.0 / 255.0 alpha:0.00].CGColor,
+        ];
+        _rimGradientLayer.colors = @[
+            (__bridge id)[UIColor colorWithRed:246.0 / 255.0 green:174.0 / 255.0 blue:194.0 / 255.0 alpha:0.84].CGColor,
+            (__bridge id)[UIColor colorWithRed:255.0 / 255.0 green:255.0 / 255.0 blue:255.0 / 255.0 alpha:0.34].CGColor,
+        ];
+    }
+    [CATransaction commit];
+}
+
+- (void)dk_syncGeometry {
+    CGRect b = self.bounds;
+    if (!isfinite(b.size.width) || !isfinite(b.size.height) || b.size.width <= 0.0 || b.size.height <= 0.0) return;
+    CGFloat radius = MIN(b.size.width, b.size.height) * 0.5;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _clipLayer.frame = b;
+    _clipLayer.cornerRadius = radius;
+    _baseFillLayer.frame = b;
+    _pinkGlowLayer.frame = b;
+    _topBevelLayer.frame = b;
+    _rimGradientLayer.frame = b;
+    CGRect inset = CGRectInset(b, 0.425, 0.425);
+    CGFloat ir = MAX(0.0, MIN(inset.size.width, inset.size.height) * 0.5);
+    _rimMaskLayer.frame = b;
+    _rimMaskLayer.path = [UIBezierPath bezierPathWithRoundedRect:inset cornerRadius:ir].CGPath;
+    [CATransaction commit];
+}
+
+- (void)setBounds:(CGRect)bounds {
+    BOOL changed = !CGSizeEqualToSize(self.bounds.size, bounds.size);
+    [super setBounds:bounds];
+    if (changed) [self dk_syncGeometry];
+}
+
+- (void)setFrame:(CGRect)frame {
+    BOOL changed = !CGSizeEqualToSize(self.frame.size, frame.size);
+    [super setFrame:frame];
+    if (changed) [self dk_syncGeometry];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    [self dk_syncGeometry];
+}
+
+@end
+
+#pragma mark - 柔雾白底深色前景无损适配
+
+static void DKVideoApplyInkToView(UIView *view, BOOL enabled, NSUInteger depth) {
+    if (!view || depth > 8) return;
+    if ([view isKindOfClass:DKVideoMatteBackdropView.class]
+        || [view isKindOfClass:DKVideoSelectedPillView.class]) return;
+
+    if ([view isKindOfClass:UILabel.class]) {
+        UILabel *label = (UILabel *)view;
+        BOOL applied = [objc_getAssociatedObject(label, &kDKVideoInkAppliedKey) boolValue];
+        if (enabled) {
+            if (!applied) {
+                objc_setAssociatedObject(label, &kDKVideoInkOrigTextColorKey, label.textColor ?: NSNull.null,
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(label, &kDKVideoInkAppliedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            UIColor *ink = DKVideoMatteInkColor(YES);
+            if (![label.textColor isEqual:ink]) label.textColor = ink;
+        } else if (applied) {
+            id orig = objc_getAssociatedObject(label, &kDKVideoInkOrigTextColorKey);
+            if ([orig isKindOfClass:UIColor.class]) label.textColor = orig;
+            objc_setAssociatedObject(label, &kDKVideoInkOrigTextColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(label, &kDKVideoInkAppliedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    } else if ([view isKindOfClass:UIImageView.class]) {
+        UIImageView *iv = (UIImageView *)view;
+        BOOL applied = [objc_getAssociatedObject(iv, &kDKVideoInkAppliedKey) boolValue];
+        if (enabled) {
+            if (!applied && iv.image) {
+                objc_setAssociatedObject(iv, &kDKVideoInkOrigImageKey, iv.image, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(iv, &kDKVideoInkOrigTintKey, iv.tintColor ?: NSNull.null,
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(iv, &kDKVideoInkAppliedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            if (iv.image && iv.image.renderingMode != UIImageRenderingModeAlwaysTemplate) {
+                iv.image = [iv.image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+            }
+            UIColor *ink = DKVideoMatteInkColor(YES);
+            if (![iv.tintColor isEqual:ink]) iv.tintColor = ink;
+        } else if (applied) {
+            UIImage *origImg = objc_getAssociatedObject(iv, &kDKVideoInkOrigImageKey);
+            id origTint = objc_getAssociatedObject(iv, &kDKVideoInkOrigTintKey);
+            if (origImg) iv.image = origImg;
+            iv.tintColor = [origTint isKindOfClass:UIColor.class] ? origTint : nil;
+            objc_setAssociatedObject(iv, &kDKVideoInkOrigImageKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(iv, &kDKVideoInkOrigTintKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(iv, &kDKVideoInkAppliedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+
+    for (UIView *sub in view.subviews) {
+        DKVideoApplyInkToView(sub, enabled, depth + 1);
+    }
+}
+
+void DKVideoStyleApplyDarkInk(UIView *root, BOOL enabled) {
+    DKVideoApplyInkToView(root, enabled, 0);
+}

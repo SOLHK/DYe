@@ -1,5 +1,6 @@
 #import "DKMusicEntryGlass.h"
 #import "DKGlassFlexView.h"
+#import "DKGlassTabBar.h"
 #import "DKViewAdjust.h"
 #import "DKKeys.h"
 #import "DKUtils.h"
@@ -116,6 +117,7 @@ void DKMusicEntryGlassSync(UIView *row, UIView *target, CGRect frame) {
         row.accessibilityElements = state.buttonAccessibilityElements;
     }
     state.target = target;
+    state.contentView.darkInk = DKGlassTabBarUsesMatte();
     [state.contentView setTitle:DKPlaybackButtonTitle(row)];
     for (UIView *content in row.subviews) {
         if (content == state.contentView || [content isKindOfClass:DKGlassFlexView.class]) continue;
