@@ -61,6 +61,11 @@
     if (!url) { next(@"地址无效"); return; }
 
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
+    NSString *host = url.host.lowercaseString;
+    if ([host hasSuffix:@"snssdk.com"] || [host hasSuffix:@"douyin.com"] || [host hasSuffix:@"amemv.com"]) {
+        [request setValue:@"Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+       forHTTPHeaderField:@"User-Agent"];
+    }
     if (accept.length) [request setValue:accept forHTTPHeaderField:@"Accept"];
     NSURL *destination = [self.directory URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
     __weak typeof(self) weakSelf = self;

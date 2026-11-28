@@ -1,4 +1,5 @@
 #import "DKMediaResolver.h"
+#import "DKVideoQualityRuntime.h"
 
 id DKMediaValue(id object, NSString *key) {
     if (!object || !key.length) return nil;
@@ -24,6 +25,8 @@ static NSDictionary *DKURLModel(id model) {
     NSMutableDictionary *dict = [@{@"urls": urls} mutableCopy];
     id key = DKMediaValue(model, @"URLKey");
     if ([key isKindOfClass:NSString.class]) dict[@"key"] = key;
+    id uri = DKMediaValue(model, @"URI");
+    if ([uri isKindOfClass:NSString.class] && [uri length]) dict[@"uri"] = uri;
     id width = DKMediaValue(model, @"imageWidth"), height = DKMediaValue(model, @"imageHeight");
     if ([width isKindOfClass:NSNumber.class]) dict[@"w"] = width;
     if ([height isKindOfClass:NSNumber.class]) dict[@"h"] = height;
@@ -32,6 +35,8 @@ static NSDictionary *DKURLModel(id model) {
 
 static NSDictionary *DKVideo(id video) {
     if (!video) return nil;
+    // 读取媒体保存候选时绕过默认播放画质 Hook，确保拿到全部原始档位供编码筛选与回退。
+    DKVideoQualityBypassBegin();
     NSMutableDictionary *dict = [NSMutableDictionary dictionary];
     NSMutableArray *gears = [NSMutableArray array];
     id models = DKMediaValue(video, @"bitrateModels");
@@ -52,6 +57,16 @@ static NSDictionary *DKVideo(id video) {
     if (h264) dict[@"h264"] = h264;
     if (play) dict[@"play"] = play;
     if (cover) dict[@"cover"] = cover;
+    NSString *vid = DKVideoQualityExtractVideoIDFromAddrDict(play)
+        ?: DKVideoQualityExtractVideoIDFromAddrDict(h264);
+    if (!vid.length) {
+        for (NSDictionary *gear in gears) {
+            vid = DKVideoQualityExtractVideoIDFromAddrDict(gear[@"addr"]);
+            if (vid.length) break;
+        }
+    }
+    if (vid.length) dict[@"vid"] = vid;
+    DKVideoQualityBypassEnd();
     return dict;
 }
 

@@ -11,6 +11,7 @@
 #define DKMediaSelect_h
 
 #import "DKMediaSaveItem.h"
+#import "DKVideoQualityLogic.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -22,6 +23,7 @@ NSArray<NSString *> *DKSelectCleanURLs(NSArray *urls);
 NSString *DKSelectCodecOfKey(NSString *key);
 
 NSArray<DKMediaCandidate *> *DKSelectVideoCandidates(NSDictionary *video);
+NSArray<DKMediaCandidate *> *DKSelectVideoCandidatesWithMode(NSDictionary *video, DKDownloadVideoCodecMode mode);
 NSArray<DKMediaCandidate *> *DKSelectImageCandidates(NSArray *urls, NSArray *free);
 NSArray<DKMediaCandidate *> *DKSelectPlainCandidates(NSArray *urls, NSString *tag);
 

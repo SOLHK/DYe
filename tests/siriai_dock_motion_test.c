@@ -223,6 +223,25 @@ static void check_continuous_drag_and_rapid_reversals(void) {
         if (gx < minX) minX = gx;
     }
     assert(gx == 0.0 && gv == 0.0 && minX > -0.002);
+
+    // Slow continuous drag tracking with critically-damped following spring: zero lag oscillation and tight tracking
+    DKFeedSpringConfig followCfg = DKFeedResolveSpringConfig(1, 0, 0.0, 0);
+    assert(followCfg.omega0 >= 32.0 && followCfg.zeta >= 0.94);
+    double slowX = 0.0, slowV = 0.0;
+    double prevSlowX = 0.0;
+    for (int frame = 1; frame <= 240; frame++) {
+        double target = DKFeedContinuousDragTarget(0.0, -1, frame * 0.08);
+        slowX = DKFeedSpringStepConfigured(slowX, target, &slowV, 1.0 / 120.0, followCfg);
+        assert(slowX >= prevSlowX - 1e-6);
+        assert(fabs(slowX - target) < 0.04);
+        prevSlowX = slowX;
+    }
+    double medX = 0.0, medV = 0.0;
+    for (int frame = 1; frame <= 180; frame++) {
+        double target = DKFeedContinuousDragTarget(0.0, -1, frame * 0.15);
+        medX = DKFeedSpringStepConfigured(medX, target, &medV, 1.0 / 120.0, followCfg);
+        assert(fabs(medX - target) < 0.07);
+    }
 }
 
 static void check_rebound_shape(double capsule, double camera, double bottomLimit) {

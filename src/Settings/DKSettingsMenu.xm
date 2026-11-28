@@ -247,11 +247,15 @@ static AWESettingItemModel *DKMakePageEntry(DKSettingsPage *spec) {
 
 static AWESettingItemModel *DKMakeLinkEntry(DKSettingsLink *spec) {
     AWESettingItemModel *item = DKMakeEntry(spec.title, spec.title);
+    if (spec.action == DKSettingsLinkVersion) {
+        item.detail = [NSString stringWithFormat:@"%@ 正式版", DK_VERSION];
+    }
     item.cellTappedBlock = ^{
         UIViewController *presenter = DKSettingsCurrentPage();
         if (!presenter) return;
         switch (spec.action) {
             case DKSettingsLinkAuthor: DKSettingsShowAuthorCard(presenter.view); break;
+            case DKSettingsLinkVersion: DKSettingsShowVersionCard(presenter.view); break;
         }
     };
     return item;
@@ -460,7 +464,7 @@ static AWESettingItemModel *DKOwnItemAtIndexPath(AWESettingBaseViewController *p
     AWESettingItemModel *entry = [[%c(AWESettingItemModel) alloc] init];
     entry.identifier = @"DYKiller";
     entry.title = @"Dye";
-    entry.detail = DK_VERSION;
+    entry.detail = [NSString stringWithFormat:@"%@ 正式版", DK_VERSION];
     entry.type = 0;
     entry.svgIconImageName = @"ic_gearsimplify_outlined_20";
     entry.cellType = 26;               // 可点击跳转型 cell

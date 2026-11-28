@@ -9,6 +9,7 @@
 #import "DKKeys.h"
 #import "DKPlaybackCatalog.h"
 #import "DKTabBarCollapse.h"
+#import "DKVideoQualityLogic.h"
 
 @implementation DKSettingsRow
 - (instancetype)initWithKey:(NSString *)key icon:(NSString *)icon {
@@ -427,6 +428,8 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
     DKSettingsPage *enhance = DKPage(@"功能增强", @"ic_squaresplit_outlined_20", @[
         DKSection(@"视频", @[
             DKRow(DKKeyVideoFullscreen, @"ic_fullscreen_outlined_16"),
+            DKRow(DKKeyVideoDefaultQuality, @"ic_video_outlined_20"),
+            DKRow(DKKeyVideoOriginalWifiOnly, @"ic_switch_outlined"),
             DKRow(DKKeyProgressAlwaysVisible, @"ic_playertime_outlined_20"),
             DKRow(DKKeyProgressPlayedOnly, @"ic_playerarrow_outlined"),
             DKRow(DKKeyProgressTimeStyle, @"ic_clock_outlined_20"),
@@ -487,6 +490,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
     DKSettingsPage *media = DKPage(@"媒体保存", @"ic_boxarrowdown_outlined", @[
         DKSection(@"作品长按面板", @[
             DKRow(DKKeyMediaSaveVideo, @"ic_video_outlined_20"),
+            DKRow(DKKeyMediaSaveVideoCodec, @"ic_gearsimplify_outlined_20"),
             DKRow(DKKeyMediaSaveCurrentImage, @"ic_image_outlined_20"),
             DKRow(DKKeyMediaSaveAllImages, @"ic_playsquarestack_outlined_20"),
             DKRow(DKKeyMediaSaveCover, @"ic_image_outlined"),
@@ -556,6 +560,9 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
         ]),
     ]);
 
+    DKSettingsLink *version = [[DKSettingsLink alloc] initWithTitle:@"版本信息"
+                                                               icon:@"ic_magic_outlined_20"
+                                                             action:DKSettingsLinkVersion];
     DKSettingsLink *author = [[DKSettingsLink alloc] initWithTitle:@"作者信息"
                                                                icon:@"ic_personcircleclean_outlined_20"
                                                              action:DKSettingsLinkAuthor];
@@ -563,7 +570,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
     return @[
         DKSection(@"功能", @[ interface, appearance, glass, enhance, media, filter ]),
         [[DKSettingsSection alloc] initWithHeader:@"Dye" footer:kDKDisclaimer
-                                             rows:@[ tools, backup, author ]],
+                                             rows:@[ tools, backup, version, author ]],
     ];
 }
 
@@ -763,6 +770,7 @@ NSArray<DKSettingsBlocker *> *DKSettingsLayoutBlockers(NSString *key) {
                               DKBlockOn(DKKeyHidePlusButton, removedPlus) ],
             DKKeyGlassTabBarPlusSize: @[ DKBlockOn(DKKeyHidePlusButton, removedPlus) ],
             DKKeySiriaiHideLine: @[ DKBlockNotEqual(DKKeyGlassTabBarCollapse, DKTabBarCollapseSideSiriai, @"需先选择「Siriai交互」") ],
+            DKKeyVideoOriginalWifiOnly: @[ DKBlockNotEqual(DKKeyVideoDefaultQuality, DKVideoQualityOriginalDirect, @"需先在「默认播放画质」中选择「原画直链」") ],
             DKKeyTabTitleHome: DKTitleBlockers(nil),
             DKKeyTabTitleFriends: DKTitleBlockers([DKKeyBottomBarHidePrefix stringByAppendingString:@"homepage_familiar"]),
             DKKeyTabTitleMall: DKTitleBlockers([DKKeyBottomBarHidePrefix stringByAppendingString:@"homepage_mall"]),

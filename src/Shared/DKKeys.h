@@ -19,6 +19,15 @@
 static NSString *const DKKeyVideoFullscreen = @"DYKillerVideoFullscreen";
 static NSString *const DKKeyBlockFeedNowPlaying = @"DYKillerBlockFeedNowPlaying";
 
+#pragma mark - 功能组：画质与编码
+
+// 默认播放画质（单选，整数）：0 跟随抖音 / 1 抖音最高档 / 2 原画直链。
+static NSString *const DKKeyVideoDefaultQuality   = @"DYKillerVideoDefaultQuality";
+// 原画仅 Wi-Fi（开关）：原画直链仅在非计费 Wi-Fi 下使用，移动/计费网络自动回退抖音最高档。
+static NSString *const DKKeyVideoOriginalWifiOnly = @"DYKillerVideoOriginalWifiOnly";
+// 下载视频编码格式（单选，整数）：0 默认 / 1 H264 / 2 H265 / 3 原画直链。
+static NSString *const DKKeyMediaSaveVideoCodec   = @"DYKillerMediaSaveVideoCodec";
+
 #pragma mark - 功能组：评论区
 
 // 评论区回复底栏（单选，整数）：0 显示 / 1 隐藏（原位置可点击回复）/ 2 移除（点击交给列表）；后两档列表均铺满。

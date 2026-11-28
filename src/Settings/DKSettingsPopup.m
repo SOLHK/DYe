@@ -5,6 +5,7 @@
 //
 
 #import "DKSettingsInternal.h"
+#import "DKKeys.h"
 
 static NSString *const kDKAuthorName   = @"Hierarch";
 static NSString *const kDKAuthorRole   = @"Dye 上游 DYKiller 作者";
@@ -347,6 +348,160 @@ void DKSettingsShowAuthorCard(UIView *host) {
     DKSettingsPopupHost *popup = DKMakeHost(host, YES);
     if (!popup) return;
     DKSettingsAuthorCard *card = [[DKSettingsAuthorCard alloc] init];
+    [popup addSubview:card];
+    [NSLayoutConstraint activateConstraints:@[
+        [card.centerXAnchor constraintEqualToAnchor:popup.centerXAnchor],
+        [card.centerYAnchor constraintEqualToAnchor:popup.centerYAnchor],
+    ]];
+    [popup layoutIfNeeded];
+    popup.content = card;
+    [popup presentFromScale:1.06];
+}
+
+#pragma mark - 版本与更新日志卡片
+
+@interface DKSettingsVersionCard : UIView
+@end
+
+@implementation DKSettingsVersionCard
+
+- (instancetype)initWithMaxHeight:(CGFloat)maxHeight {
+    if (!(self = [super initWithFrame:CGRectZero])) return nil;
+    UIColor *panel = DKDynamicColor(UIColor.whiteColor, DKRGB(0x232430, 1.0));
+    UIColor *text = DKDynamicColor(DKRGB(0x161823, 1.0), [UIColor colorWithWhite:1.0 alpha:0.92]);
+    UIColor *sub = DKDynamicColor(DKRGB(0x8A8B91, 1.0), [UIColor colorWithWhite:1.0 alpha:0.54]);
+    UIColor *well = DKDynamicColor(DKRGB(0xF4F5F7, 1.0), DKRGB(0x2D2E3B, 1.0));
+    UIColor *line = DKDynamicColor(DKRGB(0x161823, 0.06), [UIColor colorWithWhite:1.0 alpha:0.06]);
+
+    self.backgroundColor = panel;
+    self.layer.cornerRadius = 16.0;
+    self.layer.masksToBounds = YES;
+    self.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UILabel *title = DKLabel([NSString stringWithFormat:@"Dye %@ 正式版", DK_VERSION],
+                             [UIFont systemFontOfSize:19.0 weight:UIFontWeightSemibold], text);
+    UILabel *subtitle = DKLabel(@"完整功能汇总 · 正式发布", [UIFont systemFontOfSize:12.5], sub);
+
+    UIScrollView *scroll = [[UIScrollView alloc] init];
+    scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    scroll.showsVerticalScrollIndicator = YES;
+    scroll.alwaysBounceVertical = YES;
+
+    UIStackView *stack = [[UIStackView alloc] init];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 10.0;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [scroll addSubview:stack];
+
+    NSArray<NSArray<NSString *> *> *sections = @[
+        @[ @"画质与无水印下载增强",
+           @"· 默认播放画质：支持「跟随抖音 / 抖音最高档 / 原画直链」\n"
+           @"· 原画仅 Wi-Fi：仅非计费 Wi-Fi 启用原画直链，移动/计费网络自动回退抖音最高档\n"
+           @"· 下载视频编码格式：支持「默认 / H264 / H265 / 原画直链」，自动相册兼容校验并兜底回退" ],
+        @[ @"iOS 26+ 液态玻璃与外观材质",
+           @"· 顶栏与底栏提供 5 档外观：关闭 / 模糊玻璃 / 清透玻璃 / 柔性粉雾 / 粉雾玻璃\n"
+           @"· 顶栏与底栏新增「柔粉微光」选中色，完整保留原生透镜滑动与弹性交互\n"
+           @"· 播放页胶囊（相关搜索 / 热点 / 合集 / 短剧 / 音乐 / 去汽水听）统一材质并左对齐作者文案列\n"
+           @"· 评论区、分享面板、聊天页、图文详情页、听抖音、长按菜单、应用内通知与音频可视化全场景适配" ],
+        @[ @"Dock 动态交互与 120Hz 流畅度优化",
+           @"· 支持系统圆键（左 / 右 / 中）、「tiktok交互」与「Siriai交互」（居中短线形变与自动淡出）\n"
+           @"· 修复冷启动与久未滑动首滑失灵，消除快滑/慢滑掉帧卡顿，全程锁帧 120Hz 跟手回弹\n"
+           @"· 零延迟点击响应；胶囊、拍摄键、图标与文字原位同步等比缩放零重叠" ],
+        @[ @"互动图标与播放体验",
+           @"· 内置 Naloia 专属四键动态图标（点赞 / 评论 / 收藏 / 分享），统一视觉大小并优化点赞 0ms 跟手动画\n"
+           @"· 支持视频全屏、进度条与底部栏目自动避让、Lynx 特殊卡片与原生覆盖层避让、双列沉浸\n"
+           @"· 支持发布时间与地区显色/渐变、GeoNames 国外地区解析、弹幕改色及全方位界面精简与备份" ],
+    ];
+
+    for (NSArray<NSString *> *entry in sections) {
+        UIView *card = [[UIView alloc] init];
+        card.backgroundColor = well;
+        card.layer.cornerRadius = 12.0;
+        card.translatesAutoresizingMaskIntoConstraints = NO;
+
+        UILabel *secTitle = DKLabel(entry[0], [UIFont systemFontOfSize:14.0 weight:UIFontWeightSemibold], text);
+        secTitle.numberOfLines = 0;
+        UILabel *secBody = DKLabel(entry[1], [UIFont systemFontOfSize:12.5], sub);
+        secBody.numberOfLines = 0;
+
+        NSMutableParagraphStyle *para = [[NSMutableParagraphStyle alloc] init];
+        para.lineSpacing = 3.0;
+        secBody.attributedText = [[NSAttributedString alloc] initWithString:entry[1] attributes:@{
+            NSFontAttributeName: [UIFont systemFontOfSize:12.5],
+            NSForegroundColorAttributeName: sub,
+            NSParagraphStyleAttributeName: para,
+        }];
+
+        [card addSubview:secTitle];
+        [card addSubview:secBody];
+        [NSLayoutConstraint activateConstraints:@[
+            [secTitle.topAnchor constraintEqualToAnchor:card.topAnchor constant:10.0],
+            [secTitle.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:12.0],
+            [secTitle.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-12.0],
+            [secBody.topAnchor constraintEqualToAnchor:secTitle.bottomAnchor constant:5.0],
+            [secBody.leadingAnchor constraintEqualToAnchor:secTitle.leadingAnchor],
+            [secBody.trailingAnchor constraintEqualToAnchor:secTitle.trailingAnchor],
+            [secBody.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-10.0],
+        ]];
+        [stack addArrangedSubview:card];
+    }
+
+    UIView *separator = [[UIView alloc] init];
+    separator.backgroundColor = line;
+    separator.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
+    [close setTitle:@"关闭" forState:UIControlStateNormal];
+    [close setTitleColor:text forState:UIControlStateNormal];
+    close.titleLabel.font = [UIFont systemFontOfSize:16.0 weight:UIFontWeightMedium];
+    close.translatesAutoresizingMaskIntoConstraints = NO;
+    [close addTarget:self action:@selector(dk_close) forControlEvents:UIControlEventTouchUpInside];
+
+    for (UIView *view in @[ title, subtitle, scroll, separator, close ]) [self addSubview:view];
+
+    CGFloat scrollHeight = MAX(220.0, MIN(380.0, maxHeight - 130.0));
+    [NSLayoutConstraint activateConstraints:@[
+        [self.widthAnchor constraintEqualToConstant:320.0],
+        [title.topAnchor constraintEqualToAnchor:self.topAnchor constant:22.0],
+        [title.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
+        [subtitle.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:3.0],
+        [subtitle.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
+
+        [scroll.topAnchor constraintEqualToAnchor:subtitle.bottomAnchor constant:14.0],
+        [scroll.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14.0],
+        [scroll.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-14.0],
+        [scroll.heightAnchor constraintEqualToConstant:scrollHeight],
+
+        [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor],
+        [stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor],
+        [stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor],
+        [stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor],
+        [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor],
+
+        [separator.topAnchor constraintEqualToAnchor:scroll.bottomAnchor constant:14.0],
+        [separator.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+        [separator.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+        [separator.heightAnchor constraintEqualToConstant:1.0 / UIScreen.mainScreen.scale],
+        [close.topAnchor constraintEqualToAnchor:separator.bottomAnchor],
+        [close.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+        [close.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+        [close.heightAnchor constraintEqualToConstant:50.0],
+        [close.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
+    ]];
+    return self;
+}
+
+- (void)dk_close {
+    [gPopup dismiss];
+}
+
+@end
+
+void DKSettingsShowVersionCard(UIView *host) {
+    DKSettingsPopupHost *popup = DKMakeHost(host, YES);
+    if (!popup) return;
+    CGFloat maxHeight = CGRectGetHeight(popup.bounds) * 0.72;
+    DKSettingsVersionCard *card = [[DKSettingsVersionCard alloc] initWithMaxHeight:maxHeight];
     [popup addSubview:card];
     [NSLayoutConstraint activateConstraints:@[
         [card.centerXAnchor constraintEqualToAnchor:popup.centerXAnchor],

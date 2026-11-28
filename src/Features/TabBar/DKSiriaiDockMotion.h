@@ -212,8 +212,9 @@ static inline DKFeedSpringConfig DKFeedResolveSpringConfig(int following, int ca
                                                            double releaseSpeed, int siriai) {
     DKFeedSpringConfig cfg;
     if (following) {
-        cfg.omega0 = siriai ? 19.0 : 19.6;
-        cfg.zeta = 0.86;
+        // 跟手阶段提高响应频率并采用近临界阻尼，消除慢滑滞后抖动、保证快慢滑动 1:1 丝滑贴手。
+        cfg.omega0 = siriai ? 34.0 : 36.0;
+        cfg.zeta = 0.96;
         return cfg;
     }
     if (cancelReturn) {

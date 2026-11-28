@@ -27,6 +27,7 @@
 /// 一级页上的自定义动作入口。
 typedef NS_ENUM(NSInteger, DKSettingsLinkAction) {
     DKSettingsLinkAuthor,     // 作者信息卡片
+    DKSettingsLinkVersion,    // 版本与更新日志卡片
 };
 
 @interface DKSettingsLink : NSObject
