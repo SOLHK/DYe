@@ -50,17 +50,24 @@ static __weak AWEFeedVideoButton *gDKLastShareButton = nil;
 static CFTimeInterval gDKLastCommentOpenTime = 0.0;
 static CFTimeInterval gDKLastShareOpenTime = 0.0;
 
-static UIImage *DKTransparentPlaceholderImage(void) {
-    static UIImage *placeholder;
+// 按原生图标原始点尺寸生成透明占位图并按尺寸缓存，保持 buttonImageView 的 intrinsicContentSize 与 AutoLayout 布局不变。
+static UIImage *DKTransparentPlaceholderImageForSize(CGSize size) {
+    CGFloat w = isfinite(size.width) && size.width >= 8.0 ? round(size.width * 2.0) * 0.5 : 36.0;
+    CGFloat h = isfinite(size.height) && size.height >= 8.0 ? round(size.height * 2.0) * 0.5 : 36.0;
+    static NSMutableDictionary<NSString *, UIImage *> *cache;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{
+    dispatch_once(&once, ^{ cache = [NSMutableDictionary dictionary]; });
+    NSString *key = [NSString stringWithFormat:@"%.1fx%.1f", w, h];
+    UIImage *placeholder = cache[key];
+    if (!placeholder) {
         UIGraphicsImageRendererFormat *format = UIGraphicsImageRendererFormat.preferredFormat;
         format.opaque = NO;
         format.scale = 1.0;
-        placeholder = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(1.0, 1.0) format:format]
+        placeholder = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(w, h) format:format]
             imageWithActions:^(__unused UIGraphicsImageRendererContext *ctx) {}];
         placeholder = [placeholder imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
-    });
+        if (placeholder) cache[key] = placeholder;
+    }
     return placeholder;
 }
 
@@ -174,7 +181,24 @@ static void DKIconApplyNaloia(AWEFeedVideoButton *button, DKInteractionIconState
         return;
     }
 
-    UIImage *placeholder = DKTransparentPlaceholderImage();
+    UIView *host = view.superview;
+    CGSize hostSize = host.bounds.size;
+    CGSize nativeSize = state.nativeImage ? state.nativeImage.size : CGSizeZero;
+    CGSize placeholderSize = nativeSize;
+    if (!isfinite(placeholderSize.width) || !isfinite(placeholderSize.height)
+        || placeholderSize.width < 8.0 || placeholderSize.height < 8.0) {
+        if (isfinite(hostSize.width) && isfinite(hostSize.height) && hostSize.width >= 8.0 && hostSize.height >= 8.0) {
+            CGFloat side = MIN(hostSize.width, hostSize.height);
+            placeholderSize = CGSizeMake(side, side);
+        } else if (isfinite(view.bounds.size.width) && isfinite(view.bounds.size.height)
+                   && view.bounds.size.width >= 8.0 && view.bounds.size.height >= 8.0) {
+            placeholderSize = view.bounds.size;
+        } else {
+            placeholderSize = CGSizeMake(36.0, 36.0);
+        }
+    }
+
+    UIImage *placeholder = DKTransparentPlaceholderImageForSize(placeholderSize);
     state.replacement = placeholder;
     if (view.image != placeholder) view.image = placeholder;
 
@@ -182,11 +206,18 @@ static void DKIconApplyNaloia(AWEFeedVideoButton *button, DKInteractionIconState
         state.naloiaView = [[DKNaloiaIconView alloc] initWithKind:kind];
     }
     DKNaloiaIconView *iconView = state.naloiaView;
-    UIView *host = view.superview;
     if (iconView.superview != host) {
         [host insertSubview:iconView aboveSubview:view];
     }
     CGRect targetFrame = view.frame;
+    if (!isfinite(targetFrame.size.width) || !isfinite(targetFrame.size.height)
+        || targetFrame.size.width < 12.0 || targetFrame.size.height < 12.0) {
+        if (isfinite(hostSize.width) && isfinite(hostSize.height) && hostSize.width >= 12.0 && hostSize.height >= 12.0) {
+            targetFrame = host.bounds;
+        } else {
+            targetFrame = CGRectMake(0.0, 0.0, placeholderSize.width, placeholderSize.height);
+        }
+    }
     if (!CGRectIsEmpty(targetFrame) && !CGRectEqualToRect(iconView.frame, targetFrame)) {
         iconView.frame = targetFrame;
     }
@@ -384,7 +415,9 @@ NSDictionary *DKInteractionIconsStatus(void) {
             : style == DKInteractionIconStyleCustom ? @"custom_asset_missing_or_unrenderable" : @"render_unavailable";
         [buttons addObject:@{ @"name": button.imageNameString ?: @"", @"replaced": @(applied),
             @"naloia": @(state.naloiaView != nil), @"in_scope": @(inScope),
-            @"fallback": fallback, @"view_size": NSStringFromCGSize(size) }];
+            @"fallback": fallback, @"view_size": NSStringFromCGSize(size),
+            @"naloia_size": NSStringFromCGSize(state.naloiaView ? state.naloiaView.bounds.size : CGSizeZero),
+            @"host_size": NSStringFromCGSize(view.superview ? view.superview.bounds.size : CGSizeZero) }];
     }
     return @{ @"assets": assets, @"buttons": buttons, @"svg_renderer_available": @(DKSVGImageAvailable()) };
 }

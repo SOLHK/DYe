@@ -291,8 +291,7 @@ static NSValue *DKNaloiaTransformValue(CGFloat tx, CGFloat ty, CGFloat sx, CGFlo
     }
 }
 
-- (void)layoutSubviews {
-    [super layoutSubviews];
+- (void)dk_layoutCanvasLayers {
     CGSize size = self.bounds.size;
     if (!isfinite(size.width) || !isfinite(size.height) || size.width <= 0.0 || size.height <= 0.0) return;
 
@@ -307,6 +306,23 @@ static NSValue *DKNaloiaTransformValue(CGFloat tx, CGFloat ty, CGFloat sx, CGFlo
     _canvasLayer.position = center;
     _canvasLayer.transform = CATransform3DMakeScale(scale, scale, 1.0);
     [CATransaction commit];
+}
+
+- (void)setBounds:(CGRect)bounds {
+    BOOL changed = !CGSizeEqualToSize(self.bounds.size, bounds.size);
+    [super setBounds:bounds];
+    if (changed) [self dk_layoutCanvasLayers];
+}
+
+- (void)setFrame:(CGRect)frame {
+    BOOL changed = !CGSizeEqualToSize(self.frame.size, frame.size);
+    [super setFrame:frame];
+    if (changed) [self dk_layoutCanvasLayers];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    [self dk_layoutCanvasLayers];
 }
 
 #pragma mark - 图层构建
