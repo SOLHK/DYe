@@ -137,12 +137,6 @@ NSArray<DKMediaCandidate *> *DKSelectVideoCandidatesWithMode(NSDictionary *video
         addURLs(DKSelectCleanURLs(addr[@"urls"]), tag);
     };
 
-    // 「原画直链」模式：先尝试服务端 vid 播放直链，失败或相册不兼容时由下载校验链自动回退下方最高清档位。
-    if (mode == DKDownloadVideoCodecOriginalDirect) {
-        NSString *directURL = DKSelectOriginalDirectURL(video);
-        if (directURL.length) addURLs(@[directURL], @"original_direct");
-    }
-
     // is_h265：0 为 H.264，1 为 bytevc1（标准 HEVC），2 为 bytevc2（相册不可解码）。
     NSMutableArray<NSDictionary *> *gears = [NSMutableArray array];
     for (id value in DKArray(video[@"bitrates"])) {
@@ -154,11 +148,22 @@ NSArray<DKMediaCandidate *> *DKSelectVideoCandidatesWithMode(NSDictionary *video
         [gears addObject:gear];
     }
     [gears sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
-        DKVideoGearMetric ma = { DKAddrArea(a[@"addr"], a[@"gear"]), DKInteger(a[@"bitrate"]), (int)DKInteger(a[@"codec"]), 1 };
-        DKVideoGearMetric mb = { DKAddrArea(b[@"addr"], b[@"gear"]), DKInteger(b[@"bitrate"]), (int)DKInteger(b[@"codec"]), 1 };
+        NSString *ga = DKString(a[@"gear"]), *gb = DKString(b[@"gear"]);
+        DKVideoGearMetric ma = {
+            DKAddrArea(a[@"addr"], ga), DKInteger(a[@"bitrate"]), (int)DKInteger(a[@"codec"]), 1,
+            (int)DKInteger(a[@"fps"]), 0, DKVideoGearIsOriginal(ga.UTF8String, DKInteger(a[@"qtype"])), 0, 0
+        };
+        DKVideoGearMetric mb = {
+            DKAddrArea(b[@"addr"], gb), DKInteger(b[@"bitrate"]), (int)DKInteger(b[@"codec"]), 1,
+            (int)DKInteger(b[@"fps"]), 0, DKVideoGearIsOriginal(gb.UTF8String, DKInteger(b[@"qtype"])), 0, 0
+        };
         int cmp = DKVideoGearCompareForDownload(ma, mb, mode);
         return cmp < 0 ? NSOrderedAscending : (cmp > 0 ? NSOrderedDescending : NSOrderedSame);
     }];
+
+    // 「原画直链」下载：若下发档位已存在免转码 original_* 或高于 1080p30 的 4K/2K/60fps 热节点档位，先排此类更高清热档，
+    // 再排服务端 vid 直链（ratio=default 常为 1080p30，直接置顶会反向把 4K/2K/60fps 降成 1080p30），随后接完整回退链。
+    NSString *directURL = (mode == DKDownloadVideoCodecOriginalDirect) ? DKSelectOriginalDirectURL(video) : nil;
 
     NSDictionary *h264 = DKDict(video[@"h264"]);
     NSDictionary *play = DKDict(video[@"play"]);
@@ -192,6 +197,16 @@ NSArray<DKMediaCandidate *> *DKSelectVideoCandidatesWithMode(NSDictionary *video
         if (h264) add(h264, h264Tag);
         if (playUsable) add(play, playTag);
         return out;
+    }
+
+    if (mode == DKDownloadVideoCodecOriginalDirect && directURL.length) {
+        for (NSDictionary *gear in gears) {
+            NSString *gName = DKString(gear[@"gear"]);
+            BOOL isOrig = DKVideoGearIsOriginal(gName.UTF8String, DKInteger(gear[@"qtype"])) != 0;
+            BOOL higherThanDefault = (DKAddrArea(gear[@"addr"], gName) > 1920LL * 1080LL) || (DKInteger(gear[@"fps"]) >= 48);
+            if (isOrig || higherThanDefault) addGear(gear);
+        }
+        addURLs(@[directURL], @"original_direct");
     }
 
     for (NSDictionary *gear in gears) addGear(gear);

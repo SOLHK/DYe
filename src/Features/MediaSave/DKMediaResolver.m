@@ -41,13 +41,19 @@ static NSDictionary *DKVideo(id video) {
     NSMutableArray *gears = [NSMutableArray array];
     id models = DKMediaValue(video, @"bitrateModels");
     for (id model in [models isKindOfClass:NSArray.class] ? models : @[]) {
+        NSString *fmt = DKMediaValue(model, @"format");
+        if ([fmt isKindOfClass:NSString.class] && [fmt caseInsensitiveCompare:@"dash"] == NSOrderedSame) continue;
         NSDictionary *addr = DKURLModel(DKMediaValue(model, @"playAddr"));
         if (!addr) continue;
         NSMutableDictionary *gear = [@{@"addr": addr} mutableCopy];
         id codec = DKMediaValue(model, @"isH265"), bitrate = DKMediaValue(model, @"bitrate"), name = DKMediaValue(model, @"gearName");
+        id fps = DKMediaValue(model, @"FPS") ?: DKMediaValue(model, @"fps");
+        id qtype = DKMediaValue(model, @"qualityType");
         if (codec) gear[@"codec"] = codec;
         if (bitrate) gear[@"bitrate"] = bitrate;
         if ([name isKindOfClass:NSString.class]) gear[@"gear"] = name;
+        if (fps) gear[@"fps"] = fps;
+        if (qtype) gear[@"qtype"] = qtype;
         [gears addObject:gear];
     }
     dict[@"bitrates"] = gears;

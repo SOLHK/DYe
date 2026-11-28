@@ -2,11 +2,14 @@
 //  DKVideoQualityHooks.xm
 //  默认播放画质（跟随抖音 / 抖音最高档 / 原画直链）、原画仅 Wi-Fi 与下载视频编码格式设置注册。
 //
-//  防卡顿核心设计：
-//  1. 绝不在同一 AWEURLModel 内混拼「原画直链」与「原转码 CDN 地址」，避免 MDL 多源分片拼接导致 1~2s 处流损坏死锁；
-//  2. 原画直链先经后台 4KB Range 异步 302 预解析 + MP4 头/大小校验，未就绪或慢节点/失效时 0ms 回退抖音最高档热节点 CDN；
-//  3. 命中已验证原画直链时同步隔离 URLKey、清空旧 fileCs、修正 sizeByte 与 H.264 编码标识，并统一覆写 originURLList / URLList / playURLList / prefetchURL；
-//  4. 监听 AWEPlayVideoViewController 报错与持续卡顿（>2.2s），自动熔断该 vid 并无缝重启回退至抖音最高档热节点继续播放。
+//  零加载秒播核心设计（适配抖音 41.x C++ StrategyPreload + StrategyPrerender）：
+//  1. 彻底摒弃未签名的 aweme/v1/play 冷存储跳转与异步延迟换链——在 AWEVideoModel 生成瞬间（t = 0）即 100% 同步锁定下发列表中的最优热边缘 CDN 流，
+//     保留原生 URLKey、fileCs 校验、sizeByte 与多 CDN 容灾列表，零竞争、零冷源 TTFB；
+//  2. 全链路同步对齐 AWEVideoModel（bitrateModels / manualBitrateModels / bitrateRawData / dashVideoModel / playURL / playLowBitURL）
+//     与 AWEPlayVideoViewController（_bitrateRawDataWithVideoModel: / selectPlayVideoBSModel...），
+//     确保 C++ 预加载（MDL）、预解码首帧（StrategyPrerender）与滑入起播 100% 命中同一档位，消除缓冲转圈；
+//  3. 识别 4K（adapt_lowest_4_1 / 2160p）、2K（1440p）、60/120fps 高帧率、HDR 与透传原画档（original_* / q=10000），剔除无音轨单轨 dash；
+//     「抖音最高档」同规格优先主力热缓存 ByteVC1 硬件解码，「原画直链」优先透传原画与最高码率母流，并在偶发冷节点卡顿时秒级无缝切回 ByteVC1。
 //
 
 #import "DouyinHeaders.h"
@@ -16,39 +19,43 @@
 #import "DKVideoQualityRuntime.h"
 #import <objc/message.h>
 #import <objc/runtime.h>
+#import <string.h>
 
-static char kDKOriginalVidKey;
+static char kDKResolvedSelectionKey;
+static char kDKVideoForceHighestKey;
 static char kDKVCStallTokenKey;
-static char kDKVCRecoveredVidKey;
 
-@interface AWEURLModel : NSObject
-- (NSArray *)originURLList;
-- (NSArray *)URLList;
-- (NSArray *)urlList;
-- (NSString *)URLKey;
-- (NSString *)fileCs;
-- (double)sizeByte;
+@interface DKResolvedVideoQuality : NSObject
+@property (nonatomic, assign) DKVideoQualityMode mode;
+@property (nonatomic, assign) BOOL forcedHighest;
+@property (nonatomic, assign) NSUInteger sourceCount;
+@property (nonatomic, strong) id selectedGear;
+@property (nonatomic, copy) NSArray *singleGearArray;
+@property (nonatomic, copy) NSArray *singleRawArray;
+@property (nonatomic, strong) id selectedPlayAddr;
 @end
 
-@interface AWEVideoBSModel : NSObject
-- (NSArray *)playURLList;
-- (NSString *)prefetchURL;
-- (id)isH265;
-- (BOOL)isBytevc1;
+@implementation DKResolvedVideoQuality
 @end
 
 @interface AWEVideoModel (DKVideoQuality)
 - (NSArray *)bitrateModels;
 - (NSArray *)manualBitrateModels;
+- (NSArray *)bitrateRawData;
+- (id)dashVideoModel;
 - (id)playURL;
 - (id)playLowBitURL;
-- (id)h264URL;
 - (void)setBitrateModels:(NSArray *)models;
+- (void)setBitrateRawData:(NSArray *)rawData;
 - (void)setPlayURL:(id)playURL;
 @end
 
-@interface AWEPlayVideoViewController (DKVideoQualityStallRecovery)
+@interface AWEPlayVideoViewController (DKVideoQualitySync)
 - (void)setModel:(id)model;
+- (id)_bitrateRawDataWithVideoModel:(id)videoModel;
+- (id)selectPlayVideoBSModelWithCurrentBSModel:(id)currentBSModel
+                               currentGearType:(unsigned long long)currentGearType
+                                      enableSR:(BOOL)enableSR;
 - (void)player:(id)player playbackFailedForURL:(id)url error:(id)error;
 - (void)player:(id)player playbackFailedWithError:(id)error;
 - (void)player:(id)player didChangeStallState:(long long)state actionType:(long long)actionType reason:(unsigned long long)reason;
@@ -66,174 +73,348 @@ static id DKQValue(id object, NSString *key) {
     }
 }
 
+static NSString *DKQString(id value) {
+    return [value isKindOfClass:NSString.class] ? (NSString *)value : nil;
+}
+
+static NSDictionary *DKQDict(id value) {
+    return [value isKindOfClass:NSDictionary.class] ? (NSDictionary *)value : nil;
+}
+
 static long long DKQInteger(id value) {
     return [value respondsToSelector:@selector(longLongValue)] ? [value longLongValue] : 0;
 }
 
-static BOOL DKQHasCleanURL(id urlModel) {
-    id urls = DKQValue(urlModel, @"originURLList");
-    if (![urls isKindOfClass:NSArray.class]) return NO;
-    for (id entry in urls) {
-        if ([entry isKindOfClass:NSString.class]
-            && ((NSString *)entry).length > 0
-            && ![(NSString *)entry containsString:@"watermark=1"]) {
-            return YES;
+static void DKQInspectURLList(NSArray *urls, int *outHasValid, int *outIsColdOnly) {
+    int hasValid = 0;
+    int hasHot = 0;
+    if ([urls isKindOfClass:NSArray.class]) {
+        for (id entry in urls) {
+            NSString *u = DKQString(entry);
+            if (!u.length || [u containsString:@"watermark=1"]) continue;
+            hasValid = 1;
+            NSString *host = [NSURL URLWithString:u].host.lowercaseString ?: u.lowercaseString;
+            BOOL isCold = [host containsString:@"-cold"]
+                || [host containsString:@"cold-src"]
+                || [u containsString:@"/aweme/v1/play/"];
+            if (!isCold) {
+                hasHot = 1;
+            }
         }
     }
-    return NO;
+    if (outHasValid) *outHasValid = hasValid;
+    if (outIsColdOnly) *outIsColdOnly = (hasValid && !hasHot) ? 1 : 0;
 }
 
-static DKVideoGearMetric DKQMetricForGear(id model) {
-    DKVideoGearMetric metric = {0, 0, -1, 0};
-    if (!model) return metric;
-    id playAddr = DKQValue(model, @"playAddr");
-    if (!playAddr) return metric;
-    metric.hasValidURL = DKQHasCleanURL(playAddr) ? 1 : 0;
-    long long w = DKQInteger(DKQValue(playAddr, @"imageWidth"));
-    long long h = DKQInteger(DKQValue(playAddr, @"imageHeight"));
+static int DKQInferCodec(id codecObj, id bytevc1Obj, NSString *urlKey, NSString *gearName) {
+    NSString *keyLower = urlKey.lowercaseString;
+    if ([keyLower containsString:@"_bytevc2_"]) return 2;
+    if (codecObj != nil) {
+        int c = (int)DKQInteger(codecObj);
+        if (c >= 0 && c <= 2) return c;
+    }
+    if (bytevc1Obj != nil && DKQInteger(bytevc1Obj) == 1) return 1;
+    if ([keyLower containsString:@"_bytevc1_"] || [keyLower containsString:@"_h265_"]) return 1;
+    if ([keyLower containsString:@"_h264_"]) return 0;
+    if ([gearName hasSuffix:@"_1"]) return 1;
+    if ([gearName hasSuffix:@"_2"]) return 2;
+    if ([gearName hasSuffix:@"_0"]) return 0;
+    return -1;
+}
+
+static int DKQInferHDR(id hdrTypeObj, id hdrBitObj) {
+    NSString *hdrType = DKQString(hdrTypeObj);
+    if (hdrType.length > 0 && ![hdrType isEqualToString:@"0"]) return 1;
+    if ([hdrTypeObj isKindOfClass:NSNumber.class] && DKQInteger(hdrTypeObj) > 0) return 1;
+    if (DKQInteger(hdrBitObj) > 8) return 1;
+    return 0;
+}
+
+static NSString *DKQRawURLKey(id rawItem) {
+    NSDictionary *dict = DKQDict(rawItem);
+    if (dict) {
+        NSDictionary *playAddr = DKQDict(dict[@"play_addr"]) ?: DKQDict(dict[@"playAddr"]);
+        return DKQString(playAddr[@"url_key"]) ?: DKQString(playAddr[@"URLKey"]);
+    }
+    id playAddr = DKQValue(rawItem, @"playAddr");
+    return DKQString(DKQValue(playAddr, @"URLKey"));
+}
+
+static NSString *DKQRawGearName(id rawItem) {
+    NSDictionary *dict = DKQDict(rawItem);
+    if (dict) {
+        return DKQString(dict[@"gear_name"]) ?: DKQString(dict[@"gearName"]);
+    }
+    return DKQString(DKQValue(rawItem, @"gearName"));
+}
+
+static long long DKQRawBitrate(id rawItem) {
+    NSDictionary *dict = DKQDict(rawItem);
+    if (dict) {
+        return DKQInteger(dict[@"bit_rate"] ?: dict[@"bitrate"]);
+    }
+    return DKQInteger(DKQValue(rawItem, @"bitrate"));
+}
+
+static id DKQMatchRawItemForGear(id gearModel, NSUInteger gearIndex, NSUInteger totalGears, NSArray *origRaw) {
+    if (!gearModel || ![origRaw isKindOfClass:NSArray.class] || origRaw.count == 0) return nil;
+    id playAddr = DKQValue(gearModel, @"playAddr");
+    NSString *targetKey = DKQString(DKQValue(playAddr, @"URLKey"));
+    NSString *targetGear = DKQString(DKQValue(gearModel, @"gearName"));
+    long long targetBitrate = DKQInteger(DKQValue(gearModel, @"bitrate"));
+
+    // 1. 优先精确匹配唯一流标识 url_key（区分同名不同码率的 adapt_lowest_1080_1 等多档）。
+    if (targetKey.length > 0) {
+        for (id raw in origRaw) {
+            NSString *rk = DKQRawURLKey(raw);
+            if (rk.length > 0 && [rk isEqualToString:targetKey]) return raw;
+        }
+    }
+    // 2. 匹配 gear_name + bit_rate。
+    if (targetGear.length > 0 && targetBitrate > 0) {
+        for (id raw in origRaw) {
+            NSString *rg = DKQRawGearName(raw);
+            if (rg && [rg isEqualToString:targetGear] && DKQRawBitrate(raw) == targetBitrate) return raw;
+        }
+    }
+    // 3. 等长一一对应下标且 gear_name 一致。
+    if (origRaw.count == totalGears && gearIndex < origRaw.count) {
+        id candidate = origRaw[gearIndex];
+        NSString *rg = DKQRawGearName(candidate);
+        if (!targetGear.length || !rg.length || [rg isEqualToString:targetGear]) return candidate;
+    }
+    // 4. 兜底按 gear_name 匹配。
+    if (targetGear.length > 0) {
+        for (id raw in origRaw) {
+            NSString *rg = DKQRawGearName(raw);
+            if (rg && [rg isEqualToString:targetGear]) return raw;
+        }
+    }
+    return nil;
+}
+
+static DKVideoGearMetric DKQMetricForRawItem(id rawItem) {
+    DKVideoGearMetric metric = {0, 0, -1, 0, 0, 0, 0, 0, 0};
+    NSDictionary *dict = DKQDict(rawItem);
+    if (!dict) return metric;
+    NSDictionary *playAddr = DKQDict(dict[@"play_addr"]) ?: DKQDict(dict[@"playAddr"]);
+    NSArray *urls = [playAddr[@"url_list"] isKindOfClass:NSArray.class] ? playAddr[@"url_list"]
+                  : ([playAddr[@"originURLList"] isKindOfClass:NSArray.class] ? playAddr[@"originURLList"] : nil);
+    DKQInspectURLList(urls, &metric.hasValidURL, &metric.isColdCDN);
+
+    NSString *gearName = DKQString(dict[@"gear_name"]) ?: DKQString(dict[@"gearName"]);
+    long long w = DKQInteger(playAddr[@"width"] ?: playAddr[@"imageWidth"]);
+    long long h = DKQInteger(playAddr[@"height"] ?: playAddr[@"imageHeight"]);
     if (w > 0 && h > 0) {
         metric.area = w * h;
     } else {
-        NSString *gearName = DKQValue(model, @"gearName");
-        long long res = [gearName isKindOfClass:NSString.class]
-            ? DKVideoParseGearResolution(gearName.UTF8String) : 0;
+        long long res = gearName.length ? DKVideoParseGearResolution(gearName.UTF8String) : 0;
         metric.area = res * res;
     }
-    metric.bitrate = DKQInteger(DKQValue(model, @"bitrate"));
-    id codecVal = DKQValue(model, @"isH265");
-    metric.codec = codecVal ? (int)DKQInteger(codecVal) : -1;
+    metric.bitrate = DKQInteger(dict[@"bit_rate"] ?: dict[@"bitrate"]);
+    NSString *urlKey = DKQString(playAddr[@"url_key"]) ?: DKQString(playAddr[@"URLKey"]);
+    metric.codec = DKQInferCodec(dict[@"is_h265"], dict[@"is_bytevc1"], urlKey, gearName);
+    metric.fps = (int)DKQInteger(dict[@"FPS"] ?: dict[@"fps"]);
+    metric.isHDR = DKQInferHDR(dict[@"HDR_type"] ?: dict[@"hdrType"], dict[@"HDR_bit"] ?: dict[@"hdrBit"]);
+    long long qType = DKQInteger(dict[@"quality_type"] ?: dict[@"qualityType"]);
+    metric.isOriginal = DKVideoGearIsOriginal(gearName.UTF8String, qType);
+    NSString *fmt = DKQString(dict[@"format"]);
+    metric.isDashOnly = (fmt.length > 0 && [fmt caseInsensitiveCompare:@"dash"] == NSOrderedSame) ? 1 : 0;
     return metric;
 }
 
-// 必须在调用方已进入 DKVideoQualityBypassBegin() 的上下文里执行。
-static id DKQPickBestGear(NSArray *models, BOOL preferH264Only) {
-    if (![models isKindOfClass:NSArray.class] || models.count == 0) return nil;
+static DKVideoGearMetric DKQMetricForGearAndRaw(id model, id rawItem) {
+    DKVideoGearMetric metric = {0, 0, -1, 0, 0, 0, 0, 0, 0};
+    if (!model) return metric;
+    id playAddr = DKQValue(model, @"playAddr");
+    if (!playAddr) return metric;
+
+    NSArray *urls = DKQValue(playAddr, @"originURLList");
+    DKQInspectURLList(urls, &metric.hasValidURL, &metric.isColdCDN);
+
+    NSDictionary *rawDict = DKQDict(rawItem);
+    NSDictionary *rawPlayAddr = rawDict ? (DKQDict(rawDict[@"play_addr"]) ?: DKQDict(rawDict[@"playAddr"])) : nil;
+
+    NSString *gearName = DKQString(DKQValue(model, @"gearName"))
+        ?: (rawDict ? DKQString(rawDict[@"gear_name"]) : nil);
+    long long w = DKQInteger(DKQValue(playAddr, @"imageWidth"));
+    long long h = DKQInteger(DKQValue(playAddr, @"imageHeight"));
+    if ((w <= 0 || h <= 0) && rawPlayAddr) {
+        w = DKQInteger(rawPlayAddr[@"width"]);
+        h = DKQInteger(rawPlayAddr[@"height"]);
+    }
+    if (w > 0 && h > 0) {
+        metric.area = w * h;
+    } else {
+        long long res = gearName.length ? DKVideoParseGearResolution(gearName.UTF8String) : 0;
+        metric.area = res * res;
+    }
+
+    metric.bitrate = DKQInteger(DKQValue(model, @"bitrate"));
+    if (metric.bitrate <= 0 && rawDict) {
+        metric.bitrate = DKQInteger(rawDict[@"bit_rate"]);
+    }
+
+    NSString *urlKey = DKQString(DKQValue(playAddr, @"URLKey"))
+        ?: (rawPlayAddr ? DKQString(rawPlayAddr[@"url_key"]) : nil);
+    id codecObj = DKQValue(model, @"isH265") ?: (rawDict ? rawDict[@"is_h265"] : nil);
+    id bvc1Obj = DKQValue(model, @"isBytevc1") ?: (rawDict ? rawDict[@"is_bytevc1"] : nil);
+    metric.codec = DKQInferCodec(codecObj, bvc1Obj, urlKey, gearName);
+
+    long long fps = DKQInteger(DKQValue(model, @"FPS") ?: DKQValue(model, @"fps"));
+    if (fps <= 0 && rawDict) fps = DKQInteger(rawDict[@"FPS"] ?: rawDict[@"fps"]);
+    metric.fps = fps > 0 ? (int)fps : 0;
+
+    id hdrType = DKQValue(model, @"HDRType") ?: DKQValue(model, @"hdrType") ?: (rawDict ? rawDict[@"HDR_type"] : nil);
+    id hdrBit = DKQValue(model, @"HDRBit") ?: DKQValue(model, @"hdrBit") ?: (rawDict ? rawDict[@"HDR_bit"] : nil);
+    metric.isHDR = DKQInferHDR(hdrType, hdrBit);
+
+    long long qType = DKQInteger(DKQValue(model, @"qualityType"));
+    if (qType <= 0 && rawDict) qType = DKQInteger(rawDict[@"quality_type"]);
+    metric.isOriginal = DKVideoGearIsOriginal(gearName.UTF8String, qType);
+
+    NSString *fmt = DKQString(DKQValue(model, @"format")) ?: (rawDict ? DKQString(rawDict[@"format"]) : nil);
+    metric.isDashOnly = (fmt.length > 0 && [fmt caseInsensitiveCompare:@"dash"] == NSOrderedSame) ? 1 : 0;
+    return metric;
+}
+
+static NSArray *DKQFilterRawBitrateArray(NSArray *rawArray, DKVideoQualityMode mode) {
+    if (![rawArray isKindOfClass:NSArray.class] || rawArray.count <= 1) return rawArray;
     id best = nil;
-    DKVideoGearMetric bestMetric = {0, 0, -1, 0};
-    for (id model in models) {
-        DKVideoGearMetric current = DKQMetricForGear(model);
-        if (!current.hasValidURL) continue;
-        if (preferH264Only && current.codec != 0) continue;
-        if (!best || DKVideoGearCompareForPlayback(current, bestMetric) < 0) {
-            best = model;
-            bestMetric = current;
+    DKVideoGearMetric bestMetric = {0, 0, -1, 0, 0, 0, 0, 0, 0};
+    for (id item in rawArray) {
+        DKVideoGearMetric cur = DKQMetricForRawItem(item);
+        if (!cur.hasValidURL) continue;
+        if (!best || DKVideoGearCompareForPlaybackMode(cur, bestMetric, mode) < 0) {
+            best = item;
+            bestMetric = cur;
         }
     }
-    return best;
+    return best ? @[ best ] : rawArray;
 }
 
-static long long DKQSizeBytesForURLModel(id urlModel) {
-    if (!urlModel) return 0;
-    long long bytes = DKQInteger(DKQValue(urlModel, @"sizeByte"));
-    if (bytes <= 0) bytes = DKQInteger(DKQValue(urlModel, @"dataSize"));
-    return bytes > 0 ? bytes : 0;
-}
+// 必须在非重入路径或受控状态下调用；内部统一开启 Bypass 读取原始字段并缓存到 AWEVideoModel（原子关联保证跨预加载线程安全）。
+static DKResolvedVideoQuality *DKQResolveSelection(AWEVideoModel *video, NSArray *knownOrigModels, DKVideoQualityMode mode) {
+    if (!video || mode == DKVideoQualityFollowDouyin) return nil;
 
-static NSString *DKQResolveVideoID(AWEVideoModel *video, id bestGear, id fallbackPlayURL) {
-    id bestAddr = bestGear ? DKQValue(bestGear, @"playAddr") : nil;
-    NSString *vid = DKVideoQualityExtractVideoIDFromURLModel(bestAddr);
-    if (!vid.length && fallbackPlayURL) vid = DKVideoQualityExtractVideoIDFromURLModel(fallbackPlayURL);
-    if (!vid.length && video) vid = DKVideoQualityExtractVideoIDFromURLModel(DKQValue(video, @"h264URL"));
-    return vid;
-}
+    BOOL forcedHighest = [objc_getAssociatedObject(video, &kDKVideoForceHighestKey) boolValue];
+    DKVideoQualityMode targetMode = (mode == DKVideoQualityOriginalDirect && forcedHighest)
+        ? DKVideoQualityDouyinHighest : mode;
 
-static void DKQTagObjectVid(id object, NSString *vid) {
-    if (!object || !vid.length) return;
-    NSString *existing = objc_getAssociatedObject(object, &kDKOriginalVidKey);
-    if (![existing isEqualToString:vid]) {
-        objc_setAssociatedObject(object, &kDKOriginalVidKey, vid, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    DKResolvedVideoQuality *cached = objc_getAssociatedObject(video, &kDKResolvedSelectionKey);
+    if (cached && cached.mode == targetMode && cached.forcedHighest == forcedHighest
+        && (!knownOrigModels || cached.sourceCount == knownOrigModels.count)) {
+        return cached;
     }
-}
 
-static NSString *DKQActiveOriginalURLForObject(id object, NSString **outVid, long long *outTotalBytes) {
-    if (outVid) *outVid = nil;
-    if (outTotalBytes) *outTotalBytes = 0;
-    if (!object || DKVideoQualityIsBypassed() || DKVideoQualityEffectiveMode() != DKVideoQualityOriginalDirect) {
-        return nil;
+    DKVideoQualityBypassBegin();
+    NSArray *origModels = [knownOrigModels isKindOfClass:NSArray.class] ? knownOrigModels : DKQValue(video, @"bitrateModels");
+    NSArray *origRaw = DKQValue(video, @"bitrateRawData");
+    if (![origRaw isKindOfClass:NSArray.class]) origRaw = nil;
+
+    id bestModel = nil;
+    NSUInteger bestIndex = 0;
+    DKVideoGearMetric bestMetric = {0, 0, -1, 0, 0, 0, 0, 0, 0};
+
+    if ([origModels isKindOfClass:NSArray.class] && origModels.count > 0) {
+        NSUInteger count = origModels.count;
+        for (NSUInteger i = 0; i < count; i++) {
+            id model = origModels[i];
+            id matchedRaw = DKQMatchRawItemForGear(model, i, count, origRaw);
+            DKVideoGearMetric cur = DKQMetricForGearAndRaw(model, matchedRaw);
+            if (!cur.hasValidURL) continue;
+            if (!bestModel || DKVideoGearCompareForPlaybackMode(cur, bestMetric, targetMode) < 0) {
+                bestModel = model;
+                bestIndex = i;
+                bestMetric = cur;
+            }
+        }
     }
-    NSString *vid = objc_getAssociatedObject(object, &kDKOriginalVidKey);
-    if (!vid.length) return nil;
-    NSString *resolved = DKVideoQualityCachedOriginalURL(vid, outTotalBytes);
-    if (!resolved.length) return nil;
-    if (outVid) *outVid = vid;
+
+    DKResolvedVideoQuality *resolved = nil;
+    if (bestModel) {
+        resolved = [[DKResolvedVideoQuality alloc] init];
+        resolved.mode = targetMode;
+        resolved.forcedHighest = forcedHighest;
+        resolved.sourceCount = origModels.count;
+        resolved.selectedGear = bestModel;
+        resolved.singleGearArray = @[ bestModel ];
+        resolved.selectedPlayAddr = DKQValue(bestModel, @"playAddr");
+        // 若选中的是最优完整 MP4 档，同步匹配其在 bitrateRawData 中的唯一字典，保证 C++ StrategyPreload/Prerender 1:1 对齐。
+        id matchedRaw = DKQMatchRawItemForGear(bestModel, bestIndex, origModels.count, origRaw);
+        if (matchedRaw) {
+            resolved.singleRawArray = @[ matchedRaw ];
+        } else if (origRaw.count > 0) {
+            resolved.singleRawArray = DKQFilterRawBitrateArray(origRaw, targetMode);
+        }
+        objc_setAssociatedObject(video, &kDKResolvedSelectionKey, resolved, OBJC_ASSOCIATION_RETAIN);
+    }
+    DKVideoQualityBypassEnd();
     return resolved;
 }
 
-// 在模型反序列化完成或首次读取时后台异步预解析，确保滑到下一个视频前 302 与 4KB MP4 校验已完成。
-static void DKQPrewarmVideoModel(AWEVideoModel *video) {
-    if (!video || DKVideoQualityIsBypassed() || DKVideoQualityEffectiveMode() != DKVideoQualityOriginalDirect) return;
-    DKVideoQualityBypassBegin();
-    NSArray *models = DKQValue(video, @"bitrateModels");
-    id best = DKQPickBestGear(models, NO);
-    id fallbackPlay = DKQValue(video, @"playURL");
-    NSString *vid = DKQResolveVideoID(video, best, fallbackPlay);
-    long long bestBytes = DKQSizeBytesForURLModel(best ? DKQValue(best, @"playAddr") : fallbackPlay);
-    DKVideoQualityBypassEnd();
-    if (vid.length) {
-        (void)DKVideoQualityLookupOrProbeOriginalURL(vid, bestBytes, NULL);
-    }
+static void DKQInvalidateVideoSelection(id video) {
+    if (!video) return;
+    objc_setAssociatedObject(video, &kDKResolvedSelectionKey, nil, OBJC_ASSOCIATION_RETAIN);
 }
 
-// 选择当前播放用 BSModel：
-// - 抖音最高档：返回分辨率与码率最高且优先硬件解码的档位；
-// - 原画直链：若后台 302 预解析已就绪，优先挂在 H.264 载体上（原生 isH265=0，杜绝编解码错配）；
-//   若仍在探测中或已熔断，立刻返回抖音最高档热节点，零卡顿。
-static id DKQSelectPlaybackGear(AWEVideoModel *video, NSArray *origModels, DKVideoQualityMode mode) {
+#pragma mark - 原画直链冷节点卡顿秒级切回热缓存 ByteVC1
+
+static AWEVideoModel *DKQVideoModelForPlayerVC(id vc) {
+    if (!vc) return nil;
     DKVideoQualityBypassBegin();
-    id best = DKQPickBestGear(origModels, NO);
-    id selected = best;
-    if (best && mode == DKVideoQualityOriginalDirect) {
-        id bestAddr = DKQValue(best, @"playAddr");
-        id fallbackPlay = DKQValue(video, @"playURL");
-        NSString *vid = DKQResolveVideoID(video, best, fallbackPlay);
-        long long bestBytes = DKQSizeBytesForURLModel(bestAddr ?: fallbackPlay);
-        NSString *readyURL = vid.length ? DKVideoQualityLookupOrProbeOriginalURL(vid, bestBytes, NULL) : nil;
-        if (readyURL.length) {
-            id carrier = DKQPickBestGear(origModels, YES) ?: best;
-            id carrierAddr = DKQValue(carrier, @"playAddr");
-            DKQTagObjectVid(carrier, vid);
-            DKQTagObjectVid(carrierAddr, vid);
-            selected = carrier;
+    id aweme = DKQValue(vc, @"model");
+    AWEVideoModel *video = DKQValue(aweme, @"video");
+    DKVideoQualityBypassEnd();
+    return [video isKindOfClass:NSClassFromString(@"AWEVideoModel")] ? video : nil;
+}
+
+static BOOL DKQCanFallbackOriginalToFasterGear(AWEVideoModel *video) {
+    if (!video || DKVideoQualityEffectiveMode() != DKVideoQualityOriginalDirect) return NO;
+    if ([objc_getAssociatedObject(video, &kDKVideoForceHighestKey) boolValue]) return NO;
+    DKResolvedVideoQuality *origSel = DKQResolveSelection(video, nil, DKVideoQualityOriginalDirect);
+    if (!origSel.selectedGear) return NO;
+
+    // 检查切到「抖音最高档（主力热缓存 ByteVC1）」是否会命中另一条更快的热流；若本来就是同一条流则无需无意义重播。
+    DKVideoQualityBypassBegin();
+    NSArray *origModels = DKQValue(video, @"bitrateModels");
+    NSArray *origRaw = DKQValue(video, @"bitrateRawData");
+    id highestGear = nil;
+    DKVideoGearMetric highestMetric = {0, 0, -1, 0, 0, 0, 0, 0, 0};
+    if ([origModels isKindOfClass:NSArray.class]) {
+        NSUInteger count = origModels.count;
+        for (NSUInteger i = 0; i < count; i++) {
+            id model = origModels[i];
+            id matchedRaw = DKQMatchRawItemForGear(model, i, count, origRaw);
+            DKVideoGearMetric cur = DKQMetricForGearAndRaw(model, matchedRaw);
+            if (!cur.hasValidURL) continue;
+            if (!highestGear || DKVideoGearCompareForPlaybackMode(cur, highestMetric, DKVideoQualityDouyinHighest) < 0) {
+                highestGear = model;
+                highestMetric = cur;
+            }
         }
     }
     DKVideoQualityBypassEnd();
-    return selected;
+    return (highestGear != nil && highestGear != origSel.selectedGear);
 }
 
-#pragma mark - 播放器卡顿/报错自动熔断回退
-
-static NSString *DKQActiveOriginalVidForPlayerVC(id vc) {
-    if (!vc || DKVideoQualityEffectiveMode() != DKVideoQualityOriginalDirect) return nil;
-    DKVideoQualityBypassBegin();
-    id aweme = DKQValue(vc, @"model");
-    id video = DKQValue(aweme, @"video");
-    NSArray *models = video ? DKQValue(video, @"bitrateModels") : nil;
-    id best = DKQPickBestGear(models, NO);
-    NSString *vid = video ? DKQResolveVideoID(video, best, DKQValue(video, @"playURL")) : nil;
-    DKVideoQualityBypassEnd();
-    if (!vid.length) return nil;
-    return DKVideoQualityCachedOriginalURL(vid, NULL).length > 0 ? vid : nil;
-}
-
-static void DKQTriggerOriginalFallbackOnVC(id vc, NSString *vid) {
-    if (!vc || !vid.length) return;
+static void DKQFallbackVideoToHighestOnVC(id vc, AWEVideoModel *expectedVideo) {
+    if (!vc || !expectedVideo) return;
     if (!NSThread.isMainThread) {
         __weak id weakVC = vc;
-        NSString *vidCopy = [vid copy];
+        __weak AWEVideoModel *weakVideo = expectedVideo;
         dispatch_async(dispatch_get_main_queue(), ^{
-            DKQTriggerOriginalFallbackOnVC(weakVC, vidCopy);
+            DKQFallbackVideoToHighestOnVC(weakVC, weakVideo);
         });
         return;
     }
-    NSString *already = objc_getAssociatedObject(vc, &kDKVCRecoveredVidKey);
-    if ([already isEqualToString:vid]) return;
     if ([DKQValue(vc, @"isPausedVideoByHand") boolValue]) return;
-    NSString *currentVid = DKQActiveOriginalVidForPlayerVC(vc);
-    if (![currentVid isEqualToString:vid]) return;
+    AWEVideoModel *currentVideo = DKQVideoModelForPlayerVC(vc);
+    if (currentVideo != expectedVideo || !DKQCanFallbackOriginalToFasterGear(currentVideo)) return;
 
-    objc_setAssociatedObject(vc, &kDKVCRecoveredVidKey, vid, OBJC_ASSOCIATION_COPY_NONATOMIC);
-    // 立刻熔断该 vid，使后续读取全部无缝回到抖音最高档热节点 CDN，并重建播放一次。
-    DKVideoQualityMarkOriginalFailed(vid);
+    objc_setAssociatedObject(currentVideo, &kDKVideoForceHighestKey, @YES, OBJC_ASSOCIATION_RETAIN);
+    DKQInvalidateVideoSelection(currentVideo);
+
     SEL restartSel = @selector(restartPlayVideoWithPrepare:);
     if ([vc respondsToSelector:restartSel]) {
         ((void (*)(id, SEL, BOOL))objc_msgSend)(vc, restartSel, YES);
@@ -241,29 +422,32 @@ static void DKQTriggerOriginalFallbackOnVC(id vc, NSString *vid) {
 }
 
 static void DKQHandlePlayerStallChange(id vc, long long state) {
-    if (!vc) return;
+    if (!vc || DKVideoQualityEffectiveMode() != DKVideoQualityOriginalDirect) return;
     NSUInteger nextToken = [objc_getAssociatedObject(vc, &kDKVCStallTokenKey) unsignedIntegerValue] + 1;
     objc_setAssociatedObject(vc, &kDKVCStallTokenKey, @(nextToken), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     BOOL inStall = [DKQValue(vc, @"isPlayerInStall") boolValue] || (state == 1);
     if (!inStall) return;
-    NSString *vid = DKQActiveOriginalVidForPlayerVC(vc);
-    if (!vid.length) return;
+    AWEVideoModel *video = DKQVideoModelForPlayerVC(vc);
+    if (!DKQCanFallbackOriginalToFasterGear(video)) return;
 
-    // 仅在原画直链持续卡顿满 2.2 秒且未手动暂停时自动切回抖音最高档，不影响正常短缓冲。
+    double playbackTime = [DKQValue(vc, @"currentPlaybackTime") doubleValue];
+    double waitSec = (playbackTime < 0.08) ? 0.9 : 1.8;
+
     __weak id weakVC = vc;
-    NSString *vidCopy = [vid copy];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    __weak AWEVideoModel *weakVideo = video;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(waitSec * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         id strongVC = weakVC;
-        if (!strongVC) return;
+        AWEVideoModel *strongVideo = weakVideo;
+        if (!strongVC || !strongVideo) return;
         NSUInteger token = [objc_getAssociatedObject(strongVC, &kDKVCStallTokenKey) unsignedIntegerValue];
         if (token != nextToken) return;
         if (![DKQValue(strongVC, @"isPlayerInStall") boolValue]) return;
-        DKQTriggerOriginalFallbackOnVC(strongVC, vidCopy);
+        DKQFallbackVideoToHighestOnVC(strongVC, strongVideo);
     });
 }
 
-#pragma mark - Model Hooks
+#pragma mark - AWEVideoModel Hooks（同步锁定预加载、预渲染与播放档位）
 
 %group DKVideoQualityModelHooks
 
@@ -271,198 +455,155 @@ static void DKQHandlePlayerStallChange(id vc, long long state) {
 
 - (void)setBitrateModels:(NSArray *)models {
     %orig;
-    DKQPrewarmVideoModel(self);
+    DKQInvalidateVideoSelection(self);
 }
 
 - (void)setPlayURL:(id)playURL {
     %orig;
-    DKQPrewarmVideoModel(self);
+    DKQInvalidateVideoSelection(self);
 }
 
 - (NSArray *)bitrateModels {
-    NSArray *orig = %orig;
-    if (DKVideoQualityIsBypassed() || ![orig isKindOfClass:NSArray.class] || orig.count == 0) return orig;
+    if (DKVideoQualityIsBypassed()) return %orig;
     DKVideoQualityMode mode = DKVideoQualityEffectiveMode();
-    if (mode == DKVideoQualityFollowDouyin) return orig;
+    if (mode == DKVideoQualityFollowDouyin) return %orig;
 
-    id selected = DKQSelectPlaybackGear(self, orig, mode);
-    return selected ? @[ selected ] : orig;
+    DKVideoQualityBypassBegin();
+    NSArray *orig = %orig;
+    DKVideoQualityBypassEnd();
+    if (![orig isKindOfClass:NSArray.class] || orig.count == 0) return orig;
+
+    DKResolvedVideoQuality *resolved = DKQResolveSelection(self, orig, mode);
+    return resolved.singleGearArray ?: orig;
 }
 
 - (NSArray *)manualBitrateModels {
-    NSArray *orig = %orig;
-    if (DKVideoQualityIsBypassed() || ![orig isKindOfClass:NSArray.class] || orig.count == 0) return orig;
+    if (DKVideoQualityIsBypassed()) return %orig;
     DKVideoQualityMode mode = DKVideoQualityEffectiveMode();
-    if (mode == DKVideoQualityFollowDouyin) return orig;
+    if (mode == DKVideoQualityFollowDouyin) return %orig;
 
-    id selected = DKQSelectPlaybackGear(self, orig, mode);
-    return selected ? @[ selected ] : orig;
+    DKVideoQualityBypassBegin();
+    NSArray *orig = %orig;
+    DKVideoQualityBypassEnd();
+    if (![orig isKindOfClass:NSArray.class] || orig.count == 0) return orig;
+
+    DKResolvedVideoQuality *resolved = DKQResolveSelection(self, orig, mode);
+    return resolved.singleGearArray ?: orig;
 }
 
 - (id)playURL {
+    if (DKVideoQualityIsBypassed()) return %orig;
+    DKVideoQualityMode mode = DKVideoQualityEffectiveMode();
+    if (mode == DKVideoQualityFollowDouyin) return %orig;
+
+    DKVideoQualityBypassBegin();
+    id orig = %orig;
+    DKVideoQualityBypassEnd();
+
+    DKResolvedVideoQuality *resolved = DKQResolveSelection(self, nil, mode);
+    return resolved.selectedPlayAddr ?: orig;
+}
+
+- (id)playLowBitURL {
+    if (DKVideoQualityIsBypassed()) return %orig;
+    DKVideoQualityMode mode = DKVideoQualityEffectiveMode();
+    if (mode == DKVideoQualityFollowDouyin) return %orig;
+
+    DKVideoQualityBypassBegin();
+    id orig = %orig;
+    DKVideoQualityBypassEnd();
+
+    DKResolvedVideoQuality *resolved = DKQResolveSelection(self, nil, mode);
+    return resolved.selectedPlayAddr ?: orig;
+}
+
+%end
+
+%end
+
+%group DKVideoModelRawDataHooks
+%hook AWEVideoModel
+- (void)setBitrateRawData:(NSArray *)rawData {
+    %orig;
+    DKQInvalidateVideoSelection(self);
+}
+
+- (NSArray *)bitrateRawData {
+    if (DKVideoQualityIsBypassed()) return %orig;
+    DKVideoQualityMode mode = DKVideoQualityEffectiveMode();
+    if (mode == DKVideoQualityFollowDouyin) return %orig;
+
+    DKVideoQualityBypassBegin();
+    NSArray *origRaw = %orig;
+    NSArray *origModels = DKQValue(self, @"bitrateModels");
+    DKVideoQualityBypassEnd();
+    if (![origRaw isKindOfClass:NSArray.class] || origRaw.count <= 1) return origRaw;
+
+    if ([origModels isKindOfClass:NSArray.class] && origModels.count > 0) {
+        DKResolvedVideoQuality *resolved = DKQResolveSelection(self, origModels, mode);
+        if (resolved.singleRawArray.count > 0) return resolved.singleRawArray;
+    }
+    return DKQFilterRawBitrateArray(origRaw, mode) ?: origRaw;
+}
+%end
+%end
+
+%group DKVideoModelDashHooks
+%hook AWEVideoModel
+- (id)dashVideoModel {
+    if (DKVideoQualityIsBypassed()) return %orig;
+    DKVideoQualityMode mode = DKVideoQualityEffectiveMode();
+    if (mode == DKVideoQualityFollowDouyin) return %orig;
+
+    DKResolvedVideoQuality *resolved = DKQResolveSelection(self, nil, mode);
+    // 当存在有效完整封装 MP4 最高画质档位时屏蔽 DASH 自适应分片表，避免 C++ 预加载 DASH 而播放器选 MP4（或 ABR 动态降回 540P）。
+    if (resolved.selectedGear != nil) {
+        DKVideoGearMetric metric = DKQMetricForGearAndRaw(resolved.selectedGear, resolved.singleRawArray.firstObject);
+        if (!metric.isDashOnly) return nil;
+    }
+    return %orig;
+}
+%end
+%end
+
+#pragma mark - AWEPlayVideoViewController 预渲染与选档对齐 Hooks
+
+%group DKPlayerVCBitrateRawHooks
+%hook AWEPlayVideoViewController
+- (id)_bitrateRawDataWithVideoModel:(id)videoModel {
+    id orig = %orig;
+    if (DKVideoQualityIsBypassed() || ![orig isKindOfClass:NSArray.class] || ((NSArray *)orig).count <= 1) return orig;
+    DKVideoQualityMode mode = DKVideoQualityEffectiveMode();
+    if (mode == DKVideoQualityFollowDouyin) return orig;
+
+    if ([videoModel isKindOfClass:NSClassFromString(@"AWEVideoModel")]) {
+        DKResolvedVideoQuality *resolved = DKQResolveSelection((AWEVideoModel *)videoModel, nil, mode);
+        if (resolved.singleRawArray.count > 0) return resolved.singleRawArray;
+    }
+    return DKQFilterRawBitrateArray((NSArray *)orig, mode) ?: orig;
+}
+%end
+%end
+
+%group DKPlayerVCSelectBSModelHooks
+%hook AWEPlayVideoViewController
+- (id)selectPlayVideoBSModelWithCurrentBSModel:(id)currentBSModel
+                               currentGearType:(unsigned long long)currentGearType
+                                      enableSR:(BOOL)enableSR {
     id orig = %orig;
     if (DKVideoQualityIsBypassed()) return orig;
     DKVideoQualityMode mode = DKVideoQualityEffectiveMode();
     if (mode == DKVideoQualityFollowDouyin) return orig;
+    // 若用户在横屏/长视频面板内主动手动切换了特定清晰度，尊重当次手动选择。
+    if (DKQValue(self, @"manualBSModel") != nil) return orig;
 
-    DKVideoQualityBypassBegin();
-    NSArray *models = DKQValue(self, @"bitrateModels");
-    id best = DKQPickBestGear(models, NO);
-    id target = (best ? DKQValue(best, @"playAddr") : nil) ?: orig;
-    if (target && mode == DKVideoQualityOriginalDirect) {
-        NSString *vid = DKQResolveVideoID(self, best, orig);
-        long long bestBytes = DKQSizeBytesForURLModel(target);
-        NSString *readyURL = vid.length ? DKVideoQualityLookupOrProbeOriginalURL(vid, bestBytes, NULL) : nil;
-        if (readyURL.length) {
-            id h264Gear = DKQPickBestGear(models, YES);
-            id carrierAddr = (h264Gear ? DKQValue(h264Gear, @"playAddr") : nil) ?: target;
-            DKQTagObjectVid(carrierAddr, vid);
-            target = carrierAddr;
-        }
-    }
-    DKVideoQualityBypassEnd();
-    return target ?: orig;
-}
-
-- (id)playLowBitURL {
-    id orig = %orig;
-    if (DKVideoQualityIsBypassed() || DKVideoQualityEffectiveMode() == DKVideoQualityFollowDouyin) return orig;
-    return [self playURL] ?: orig;
-}
-
-%end
-
-%end
-
-#pragma mark - AWEURLModel Hooks（彻底隔离 URLList / originURLList / URLKey / fileCs / sizeByte）
-
-%group DKVideoURLOriginHooks
-%hook AWEURLModel
-- (NSArray *)originURLList {
-    NSString *activeURL = DKQActiveOriginalURLForObject(self, NULL, NULL);
-    return activeURL.length ? @[ activeURL ] : %orig;
+    AWEVideoModel *video = DKQVideoModelForPlayerVC(self);
+    if (!video) return orig;
+    DKResolvedVideoQuality *resolved = DKQResolveSelection(video, nil, mode);
+    return resolved.selectedGear ?: orig;
 }
 %end
 %end
-
-%group DKVideoURLUpperListHooks
-%hook AWEURLModel
-- (NSArray *)URLList {
-    NSString *activeURL = DKQActiveOriginalURLForObject(self, NULL, NULL);
-    return activeURL.length ? @[ activeURL ] : %orig;
-}
-%end
-%end
-
-%group DKVideoURLLowerListHooks
-%hook AWEURLModel
-- (NSArray *)urlList {
-    NSString *activeURL = DKQActiveOriginalURLForObject(self, NULL, NULL);
-    return activeURL.length ? @[ activeURL ] : %orig;
-}
-%end
-%end
-
-%group DKVideoURLKeyHooks
-%hook AWEURLModel
-- (NSString *)URLKey {
-    NSString *vid = nil;
-    NSString *activeURL = DKQActiveOriginalURLForObject(self, &vid, NULL);
-    if (activeURL.length && vid.length) {
-        return [NSString stringWithFormat:@"%@_dye_orig", vid];
-    }
-    return %orig;
-}
-%end
-%end
-
-%group DKVideoURLFileCsHooks
-%hook AWEURLModel
-- (NSString *)fileCs {
-    if (DKQActiveOriginalURLForObject(self, NULL, NULL).length) return nil;
-    return %orig;
-}
-%end
-%end
-
-%group DKVideoURLSizeDoubleHooks
-%hook AWEURLModel
-- (double)sizeByte {
-    long long bytes = 0;
-    if (DKQActiveOriginalURLForObject(self, NULL, &bytes).length) {
-        return bytes > 0 ? (double)bytes : 0.0;
-    }
-    return %orig;
-}
-%end
-%end
-
-#pragma mark - AWEVideoBSModel Hooks（同步 playURLList / prefetchURL / 编码标记）
-
-%group DKVideoBSPlayURLListHooks
-%hook AWEVideoBSModel
-- (NSArray *)playURLList {
-    NSString *activeURL = DKQActiveOriginalURLForObject(self, NULL, NULL);
-    return activeURL.length ? @[ activeURL ] : %orig;
-}
-%end
-%end
-
-%group DKVideoBSPrefetchURLHooks
-%hook AWEVideoBSModel
-- (NSString *)prefetchURL {
-    NSString *activeURL = DKQActiveOriginalURLForObject(self, NULL, NULL);
-    return activeURL.length ? activeURL : %orig;
-}
-%end
-%end
-
-%group DKVideoBSIsH265ObjHooks
-%hook AWEVideoBSModel
-- (id)isH265 {
-    if (DKQActiveOriginalURLForObject(self, NULL, NULL).length) return @0;
-    return %orig;
-}
-%end
-%end
-
-%group DKVideoBSIsH265Int64Hooks
-%hook AWEVideoBSModel
-- (long long)isH265 {
-    if (DKQActiveOriginalURLForObject(self, NULL, NULL).length) return 0;
-    return %orig;
-}
-%end
-%end
-
-%group DKVideoBSIsH265Int32Hooks
-%hook AWEVideoBSModel
-- (int)isH265 {
-    if (DKQActiveOriginalURLForObject(self, NULL, NULL).length) return 0;
-    return %orig;
-}
-%end
-%end
-
-%group DKVideoBSIsH265BoolHooks
-%hook AWEVideoBSModel
-- (BOOL)isH265 {
-    if (DKQActiveOriginalURLForObject(self, NULL, NULL).length) return NO;
-    return %orig;
-}
-%end
-%end
-
-%group DKVideoBSIsBytevc1Hooks
-%hook AWEVideoBSModel
-- (BOOL)isBytevc1 {
-    if (DKQActiveOriginalURLForObject(self, NULL, NULL).length) return NO;
-    return %orig;
-}
-%end
-%end
-
-#pragma mark - AWEPlayVideoViewController 卡顿熔断 Hook
 
 %group DKVideoPlayerRecoveryHooks
 %hook AWEPlayVideoViewController
@@ -470,20 +611,23 @@ static void DKQHandlePlayerStallChange(id vc, long long state) {
 - (void)setModel:(id)model {
     NSUInteger nextToken = [objc_getAssociatedObject(self, &kDKVCStallTokenKey) unsignedIntegerValue] + 1;
     objc_setAssociatedObject(self, &kDKVCStallTokenKey, @(nextToken), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(self, &kDKVCRecoveredVidKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
     %orig;
 }
 
 - (void)player:(id)player playbackFailedForURL:(id)url error:(id)error {
     %orig;
-    NSString *vid = DKQActiveOriginalVidForPlayerVC(self);
-    if (vid.length) DKQTriggerOriginalFallbackOnVC(self, vid);
+    AWEVideoModel *video = DKQVideoModelForPlayerVC(self);
+    if (DKQCanFallbackOriginalToFasterGear(video)) {
+        DKQFallbackVideoToHighestOnVC(self, video);
+    }
 }
 
 - (void)player:(id)player playbackFailedWithError:(id)error {
     %orig;
-    NSString *vid = DKQActiveOriginalVidForPlayerVC(self);
-    if (vid.length) DKQTriggerOriginalFallbackOnVC(self, vid);
+    AWEVideoModel *video = DKQVideoModelForPlayerVC(self);
+    if (DKQCanFallbackOriginalToFasterGear(video)) {
+        DKQFallbackVideoToHighestOnVC(self, video);
+    }
 }
 
 %end
@@ -521,9 +665,9 @@ static char DKMethodReturnTypeChar(Class cls, SEL sel) {
         AWESettingItemModel *item = DKMakeChoice(DKKeyVideoDefaultQuality, @"默认播放画质",
                                                  @[ @"跟随抖音", @"抖音最高档", @"原画直链" ]);
         return DKSettingsNeedsRestart(DKSettingsWithInfo(item,
-            @"重启抖音或滑动到尚未预加载的新视频后生效。原画直链流量与功耗消耗较大。\n"
-            @"· 抖音最高档：自动锁定当前视频最高分辨率与码率档位（同分辨率优先硬件解码），屏蔽自适应降档。\n"
-            @"· 原画直链：后台预解析并校验服务端 vid 直链，隔离缓存键防流损坏；若冷节点慢/403/持续卡顿则自动熔断回退抖音最高档。"));
+            @"重启抖音或刷新尚未预加载的新视频后生效。\n"
+            @"· 抖音最高档：全链路同步锁定 4K/2K/1080P 最高分辨率与 60fps 高帧率，同规格优先主力热缓存 ByteVC1 硬件解码，100% 命中预加载秒开。\n"
+            @"· 原画直链：优先锁定作者免转码透传原画（original 档）与热节点最高码率母流（qs=0），同步预加载与首帧预解码；冷节点卡顿时自动切回热缓存。"));
     });
 
     DKSettingsRegister(DKKeyVideoOriginalWifiOnly, ^AWESettingItemModel *{
@@ -536,41 +680,30 @@ static char DKMethodReturnTypeChar(Class cls, SEL sel) {
                                                  @[ @"默认", @"H264", @"H265", @"原画直链" ]);
         return DKSettingsWithInfo(item,
             @"设置长按无水印保存视频时的首选地址与编码档：\n"
-            @"· 默认：自动选取最高分辨率与最高码率的相册可播档位（跳过 iOS 相册不可解码的 ByteVC2）。\n"
+            @"· 默认：自动选取透传原画或最高分辨率/高帧率/最高码率的相册可播档位（跳过 iOS 相册不可解码的 ByteVC2）。\n"
             @"· H264 / H265：按所选编码优先下载最高清档位，缺失时自动回退其他可播编码。\n"
-            @"· 原画直链：优先走服务端 vid 直链下载，若 403/失效或相册不兼容则自动回退最高清可播档位。");
+            @"· 原画直链：优先走透传原画、4K/2K 高清档与服务端 vid 直链下载，失败或相册不兼容时自动回退。");
     });
 
     Class videoClass = NSClassFromString(@"AWEVideoModel");
     if (videoClass) {
         %init(DKVideoQualityModelHooks);
-    }
-
-    Class urlClass = NSClassFromString(@"AWEURLModel");
-    if (urlClass) {
-        if (DKMethodReturnTypeChar(urlClass, @selector(originURLList)) == '@') %init(DKVideoURLOriginHooks);
-        if (DKMethodReturnTypeChar(urlClass, @selector(URLList)) == '@') %init(DKVideoURLUpperListHooks);
-        if (DKMethodReturnTypeChar(urlClass, @selector(urlList)) == '@') %init(DKVideoURLLowerListHooks);
-        if (DKMethodReturnTypeChar(urlClass, @selector(URLKey)) == '@') %init(DKVideoURLKeyHooks);
-        if (DKMethodReturnTypeChar(urlClass, @selector(fileCs)) == '@') %init(DKVideoURLFileCsHooks);
-        if (DKMethodReturnTypeChar(urlClass, @selector(sizeByte)) == 'd') %init(DKVideoURLSizeDoubleHooks);
-    }
-
-    Class bsClass = NSClassFromString(@"AWEVideoBSModel");
-    if (bsClass) {
-        if (DKMethodReturnTypeChar(bsClass, @selector(playURLList)) == '@') %init(DKVideoBSPlayURLListHooks);
-        if (DKMethodReturnTypeChar(bsClass, @selector(prefetchURL)) == '@') %init(DKVideoBSPrefetchURLHooks);
-        char h265Type = DKMethodReturnTypeChar(bsClass, @selector(isH265));
-        if (h265Type == '@') %init(DKVideoBSIsH265ObjHooks);
-        else if (h265Type == 'q' || h265Type == 'Q' || h265Type == 'l' || h265Type == 'L') %init(DKVideoBSIsH265Int64Hooks);
-        else if (h265Type == 'i' || h265Type == 'I') %init(DKVideoBSIsH265Int32Hooks);
-        else if (h265Type == 'B' || h265Type == 'c') %init(DKVideoBSIsH265BoolHooks);
-        char bvc1Type = DKMethodReturnTypeChar(bsClass, @selector(isBytevc1));
-        if (bvc1Type == 'B' || bvc1Type == 'c') %init(DKVideoBSIsBytevc1Hooks);
+        if (DKMethodReturnTypeChar(videoClass, @selector(bitrateRawData)) == '@') {
+            %init(DKVideoModelRawDataHooks);
+        }
+        if (DKMethodReturnTypeChar(videoClass, @selector(dashVideoModel)) == '@') {
+            %init(DKVideoModelDashHooks);
+        }
     }
 
     Class playerVC = NSClassFromString(@"AWEPlayVideoViewController");
     if (playerVC) {
+        if (DKMethodReturnTypeChar(playerVC, @selector(_bitrateRawDataWithVideoModel:)) == '@') {
+            %init(DKPlayerVCBitrateRawHooks);
+        }
+        if (DKMethodReturnTypeChar(playerVC, @selector(selectPlayVideoBSModelWithCurrentBSModel:currentGearType:enableSR:)) == '@') {
+            %init(DKPlayerVCSelectBSModelHooks);
+        }
         if (class_getInstanceMethod(playerVC, @selector(restartPlayVideoWithPrepare:))) {
             %init(DKVideoPlayerRecoveryHooks);
             if (class_getInstanceMethod(playerVC, @selector(player:didChangeStallState:actionType:reason:))) {

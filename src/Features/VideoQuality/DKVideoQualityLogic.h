@@ -28,6 +28,11 @@ typedef struct {
     long long bitrate;   // 码率（bps）
     int codec;           // 0 = H.264, 1 = ByteVC1 (HEVC), 2 = ByteVC2, -1 = 未知
     int hasValidURL;     // 1 = 至少存在 1 条有效无水印播放地址
+    int fps;             // 帧率（如 30 / 60 / 120，未知为 0）
+    int isHDR;           // 1 = HDR 档位，0 = SDR
+    int isOriginal;      // 1 = 抖音透传原画档（original_* / origin_* 或 quality_type == 10000）
+    int isDashOnly;      // 1 = format 为 "dash"（单轨无音频分片流），0 = 完整封装 mp4 流
+    int isColdCDN;       // 1 = 仅含 cold 归档慢节点地址，0 = 正常热边缘 CDN
 } DKVideoGearMetric;
 
 static inline DKVideoQualityMode DKVideoQualityNormalizeMode(long long raw) {
@@ -96,7 +101,33 @@ static inline int DKVideoOriginalSizeAcceptable(long long directBytes, long long
     return 1;
 }
 
-// 从 gearName（如 "normal_1080_0"、"adapt_lowest_720_1"、"lower_540_0"、"4k_2160_0"）提取分辨率档位数值。
+// 判定是否为抖音服务端未重编码透传原画档（如 "original_1080_0"、"original_2160_1" 或 quality_type == 10000）。
+static inline int DKVideoGearIsOriginal(const char *gearName, long long qualityType) {
+    if (qualityType == 10000) return 1;
+    if (!gearName) return 0;
+    const char *prefix1 = "original";
+    int match1 = 1;
+    for (int i = 0; prefix1[i]; i++) {
+        if (tolower((unsigned char)gearName[i]) != prefix1[i]) {
+            match1 = 0;
+            break;
+        }
+    }
+    if (match1 && (gearName[8] == '_' || gearName[8] == '\0')) return 1;
+
+    const char *prefix2 = "origin";
+    int match2 = 1;
+    for (int i = 0; prefix2[i]; i++) {
+        if (tolower((unsigned char)gearName[i]) != prefix2[i]) {
+            match2 = 0;
+            break;
+        }
+    }
+    if (match2 && (gearName[6] == '_' || gearName[6] == '\0')) return 1;
+    return 0;
+}
+
+// 从 gearName（如 "adapt_lowest_4_1"、"adapt_lowest_1440_1"、"normal_1080_0"、"origin_4k_0"）提取短边分辨率数值。
 static inline long long DKVideoParseGearResolution(const char *gearName) {
     if (!gearName) return 0;
     long long best = 0;
@@ -123,7 +154,23 @@ static inline long long DKVideoParseGearResolution(const char *gearName) {
         }
         p++;
     }
+    // 抖音 4K 档命名缩写为 "*_4_1" / "*_4_0"（如 "adapt_lowest_4_1"、"ame_bvc1_adapt_lower_4_1"）。
+    if (best == 0) {
+        for (const char *q = gearName; *q; q++) {
+            if (q[0] == '_' && q[1] == '4' &&
+                (q[2] == '\0' || (q[2] == '_' && (q[3] == '0' || q[3] == '1' || q[3] == '2') && q[4] == '\0'))) {
+                return 2160;
+            }
+        }
+    }
     return best;
+}
+
+// 帧率分档：规避 29/30 整数取整抖动，严格区分 90/120fps 高刷、50/60fps 高帧率与常规 24~30fps。
+static inline int DKVideoFpsTier(int fps) {
+    if (fps >= 90) return 3;
+    if (fps >= 48) return 2;
+    return 1;
 }
 
 // 播放侧编码优先级：优先 iOS 硬件解码（ByteVC1 HEVC / H.264），同分辨率下避免强制选软解 ByteVC2 导致卡顿发热。
@@ -134,31 +181,55 @@ static inline int DKVideoPlaybackIsHardwareCodec(int codec) {
 static inline int DKVideoPlaybackCodecRank(int codec) {
     if (codec == 1) return 3;
     if (codec == 0) return 2;
-    if (codec == 2) return 1;
+    if (codec == -1) return 1;
     return 0;
 }
 
-// 返回 <0 表示 a 优于 b（排在前面），>0 表示 b 优于 a，0 表示等价。
-static inline int DKVideoGearCompareForPlayback(DKVideoGearMetric a, DKVideoGearMetric b) {
+// 按指定播放画质模式比较两个档位：返回 <0 表示 a 优于 b，>0 表示 b 优于 a，0 表示等价。
+// - 共同高优先级：有效地址 -> 完整封装 MP4（非单轨 dash）-> 热边缘 CDN -> 透传原画档（original_* / q=10000）
+//   -> 分辨率面积（4K > 2K > 1080P > 720P）-> 硬件解码（ByteVC1/H264 > ByteVC2）-> 高帧率（120 > 60 > 30）-> HDR；
+// - 同分辨率+同帧率档下：
+//   * 抖音最高档：优先主力热缓存 ByteVC1(HEVC)，同编码取最高码率（体积小 60%、全网边缘命中率最高、零缓冲）；
+//   * 原画直链：优先最高码率母流（qs=0 / 高码率档），同码率优先 ByteVC1。
+static inline int DKVideoGearCompareForPlaybackMode(DKVideoGearMetric a, DKVideoGearMetric b,
+                                                    DKVideoQualityMode mode) {
     if (a.hasValidURL != b.hasValidURL) return a.hasValidURL ? -1 : 1;
+    if (a.isDashOnly != b.isDashOnly) return a.isDashOnly ? 1 : -1;
+    if (a.isColdCDN != b.isColdCDN) return a.isColdCDN ? 1 : -1;
+    if (a.isOriginal != b.isOriginal) return a.isOriginal ? -1 : 1;
     if (a.area != b.area) return a.area > b.area ? -1 : 1;
     int hwA = DKVideoPlaybackIsHardwareCodec(a.codec);
     int hwB = DKVideoPlaybackIsHardwareCodec(b.codec);
     if (hwA != hwB) return hwA ? -1 : 1;
-    if (a.bitrate != b.bitrate) return a.bitrate > b.bitrate ? -1 : 1;
+    int fpsA = DKVideoFpsTier(a.fps);
+    int fpsB = DKVideoFpsTier(b.fps);
+    if (fpsA != fpsB) return fpsA > fpsB ? -1 : 1;
+    if (a.isHDR != b.isHDR) return a.isHDR ? -1 : 1;
+
     int rankA = DKVideoPlaybackCodecRank(a.codec);
     int rankB = DKVideoPlaybackCodecRank(b.codec);
+    if (mode == DKVideoQualityOriginalDirect) {
+        if (a.bitrate != b.bitrate) return a.bitrate > b.bitrate ? -1 : 1;
+        if (rankA != rankB) return rankA > rankB ? -1 : 1;
+        return 0;
+    }
     if (rankA != rankB) return rankA > rankB ? -1 : 1;
+    if (a.bitrate != b.bitrate) return a.bitrate > b.bitrate ? -1 : 1;
     return 0;
 }
 
-// 下载侧相册兼容档位排序（ByteVC2 已在上游剔除）：
-// - 默认 / 原画直链回退链：按分辨率面积降序 → 码率降序；
-// - H264：优先 codec==0，再按分辨率面积降序 → 码率降序（无 H264 时自然回退 H265）；
-// - H265：优先 codec==1，再按分辨率面积降序 → 码率降序（无 H265 时自然回退 H264）。
+static inline int DKVideoGearCompareForPlayback(DKVideoGearMetric a, DKVideoGearMetric b) {
+    return DKVideoGearCompareForPlaybackMode(a, b, DKVideoQualityDouyinHighest);
+}
+
+// 下载侧相册兼容档位排序（ByteVC2 与单轨 dash 已在上游剔除）：
+// - 默认 / 原画直链回退链：优先透传原画档 -> 分辨率面积降序 -> 高帧率降序 -> 码率降序；
+// - H264：优先 codec==0，再按分辨率面积降序 -> 高帧率降序 -> 码率降序（无 H264 时自然回退 H265）；
+// - H265：优先 codec==1，再按分辨率面积降序 -> 高帧率降序 -> 码率降序（无 H265 时自然回退 H264）。
 static inline int DKVideoGearCompareForDownload(DKVideoGearMetric a, DKVideoGearMetric b,
                                                 DKDownloadVideoCodecMode mode) {
     if (a.hasValidURL != b.hasValidURL) return a.hasValidURL ? -1 : 1;
+    if (a.isDashOnly != b.isDashOnly) return a.isDashOnly ? 1 : -1;
     if (mode == DKDownloadVideoCodecH264) {
         int matchA = (a.codec == 0) ? 1 : 0;
         int matchB = (b.codec == 0) ? 1 : 0;
@@ -167,8 +238,13 @@ static inline int DKVideoGearCompareForDownload(DKVideoGearMetric a, DKVideoGear
         int matchA = (a.codec == 1) ? 1 : 0;
         int matchB = (b.codec == 1) ? 1 : 0;
         if (matchA != matchB) return matchA > matchB ? -1 : 1;
+    } else {
+        if (a.isOriginal != b.isOriginal) return a.isOriginal ? -1 : 1;
     }
     if (a.area != b.area) return a.area > b.area ? -1 : 1;
+    int fpsA = DKVideoFpsTier(a.fps);
+    int fpsB = DKVideoFpsTier(b.fps);
+    if (fpsA != fpsB) return fpsA > fpsB ? -1 : 1;
     if (a.bitrate != b.bitrate) return a.bitrate > b.bitrate ? -1 : 1;
     return 0;
 }

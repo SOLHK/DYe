@@ -1,13 +1,11 @@
 //
 //  DKVideoQualityRuntime.m
-//  Network.framework 非计费 Wi-Fi 监测、线程安全 Hook 绕过、video_id 提取与异步 302 原画预解析/熔断缓存。
+//  Network.framework 非计费 Wi-Fi 监测、线程安全 Hook 绕过与 video_id 安全提取。
 //
 
 #import "DKVideoQualityRuntime.h"
 #import "DKKeys.h"
 #import <Network/Network.h>
-#import <QuartzCore/QuartzCore.h>
-#import <float.h>
 #import <stdatomic.h>
 #import <string.h>
 
@@ -16,52 +14,9 @@ static nw_path_monitor_t gDKPathMonitor = nil;
 static dispatch_queue_t gDKPathQueue = nil;
 static _Thread_local int gDKQualityBypassDepth = 0;
 
-typedef NS_ENUM(NSInteger, DKVideoProbeState) {
-    DKVideoProbePending = 1,
-    DKVideoProbeReady = 2,
-    DKVideoProbeFailed = 3,
-};
-
-@interface DKVideoOriginalProbeEntry : NSObject
-@property (nonatomic, assign) DKVideoProbeState state;
-@property (nonatomic, copy) NSString *resolvedURL;
-@property (nonatomic, assign) long long totalBytes;
-@property (nonatomic, assign) CFTimeInterval expiresAt;
-@property (nonatomic, assign) CFTimeInterval touchedAt;
-@end
-
-@implementation DKVideoOriginalProbeEntry
-@end
-
-static NSLock *gDKProbeLock = nil;
-static NSMutableDictionary<NSString *, DKVideoOriginalProbeEntry *> *gDKProbeCache = nil;
-static NSURLSession *gDKProbeSession = nil;
-static NSInteger gDKActiveProbeCount = 0;
-
-static const NSUInteger kDKProbeMaxEntries = 256;
-static const NSInteger kDKProbeMaxConcurrent = 4;
-static const CFTimeInterval kDKProbeReadyTTL = 1200.0;   // 已解析 CDN 直链缓存 20 分钟
-static const CFTimeInterval kDKProbeFailedTTL = 600.0;   // 失败或卡顿熔断 10 分钟
-static const CFTimeInterval kDKProbePendingTTL = 5.0;    // 异常未回调兜底超时
-
-static void DKVideoQualityInitProbeStore(void) {
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        gDKProbeLock = [[NSLock alloc] init];
-        gDKProbeCache = [NSMutableDictionary dictionaryWithCapacity:64];
-        NSURLSessionConfiguration *config = [NSURLSessionConfiguration ephemeralSessionConfiguration];
-        config.timeoutIntervalForRequest = 1.8;
-        config.timeoutIntervalForResource = 2.4;
-        config.HTTPMaximumConnectionsPerHost = 4;
-        config.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
-        gDKProbeSession = [NSURLSession sessionWithConfiguration:config];
-    });
-}
-
 void DKVideoQualityStartNetworkMonitor(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        DKVideoQualityInitProbeStore();
         gDKPathQueue = dispatch_queue_create("com.dykiller.videoquality.netmonitor", DISPATCH_QUEUE_SERIAL);
         gDKPathMonitor = nw_path_monitor_create();
         if (!gDKPathMonitor) return;
@@ -194,162 +149,4 @@ NSString *DKVideoQualityExtractVideoIDFromAddrDict(NSDictionary *addr) {
         }
     }
     return DKVideoIDFromURLKey(addr[@"key"]);
-}
-
-#pragma mark - 异步 302 预解析与熔断缓存
-
-static void DKVideoQualityTrimCacheLocked(void) {
-    if (gDKProbeCache.count < kDKProbeMaxEntries) return;
-    NSString *oldestKey = nil;
-    CFTimeInterval oldestTime = DBL_MAX;
-    for (NSString *key in gDKProbeCache) {
-        DKVideoOriginalProbeEntry *entry = gDKProbeCache[key];
-        if (entry.touchedAt < oldestTime) {
-            oldestTime = entry.touchedAt;
-            oldestKey = key;
-        }
-    }
-    if (oldestKey) [gDKProbeCache removeObjectForKey:oldestKey];
-}
-
-static long long DKParseTotalBytesFromResponse(NSHTTPURLResponse *http) {
-    if (![http isKindOfClass:NSHTTPURLResponse.class]) return 0;
-    NSString *contentRange = [http valueForHTTPHeaderField:@"Content-Range"];
-    if ([contentRange isKindOfClass:NSString.class]) {
-        NSRange slash = [contentRange rangeOfString:@"/" options:NSBackwardsSearch];
-        if (slash.location != NSNotFound && slash.location + 1 < contentRange.length) {
-            long long total = [[contentRange substringFromIndex:slash.location + 1] longLongValue];
-            if (total > 0) return total;
-        }
-    }
-    if (http.statusCode == 200) {
-        NSString *cl = [http valueForHTTPHeaderField:@"Content-Length"];
-        long long total = [cl longLongValue];
-        if (total > 0) return total;
-    }
-    return 0;
-}
-
-static void DKVideoQualityFinishProbe(NSString *vid, NSString *resolvedURL, long long totalBytes, BOOL ok) {
-    CFTimeInterval now = CACurrentMediaTime();
-    [gDKProbeLock lock];
-    if (gDKActiveProbeCount > 0) gDKActiveProbeCount--;
-    DKVideoOriginalProbeEntry *existing = gDKProbeCache[vid];
-    // 若在探测期间已被播放器标记为失败熔断，不覆盖熔断状态。
-    if (!(existing && existing.state == DKVideoProbeFailed && existing.expiresAt > now)) {
-        DKVideoOriginalProbeEntry *entry = [[DKVideoOriginalProbeEntry alloc] init];
-        entry.touchedAt = now;
-        if (ok && resolvedURL.length > 0) {
-            entry.state = DKVideoProbeReady;
-            entry.resolvedURL = resolvedURL;
-            entry.totalBytes = totalBytes;
-            entry.expiresAt = now + kDKProbeReadyTTL;
-        } else {
-            entry.state = DKVideoProbeFailed;
-            entry.expiresAt = now + kDKProbeFailedTTL;
-        }
-        DKVideoQualityTrimCacheLocked();
-        gDKProbeCache[vid] = entry;
-    }
-    [gDKProbeLock unlock];
-}
-
-NSString *DKVideoQualityCachedOriginalURL(NSString *videoID, long long *outTotalBytes) {
-    if (outTotalBytes) *outTotalBytes = 0;
-    if (!DKVideoIDStringValid(videoID)) return nil;
-    DKVideoQualityInitProbeStore();
-    CFTimeInterval now = CACurrentMediaTime();
-    NSString *result = nil;
-    long long bytes = 0;
-    [gDKProbeLock lock];
-    DKVideoOriginalProbeEntry *entry = gDKProbeCache[videoID];
-    if (entry && entry.state == DKVideoProbeReady && entry.expiresAt > now && entry.resolvedURL.length > 0) {
-        entry.touchedAt = now;
-        result = entry.resolvedURL;
-        bytes = entry.totalBytes;
-    }
-    [gDKProbeLock unlock];
-    if (outTotalBytes) *outTotalBytes = bytes;
-    return result;
-}
-
-NSString *DKVideoQualityLookupOrProbeOriginalURL(NSString *videoID, long long bestGearBytes, long long *outTotalBytes) {
-    if (outTotalBytes) *outTotalBytes = 0;
-    if (!DKVideoIDStringValid(videoID)) return nil;
-    DKVideoQualityInitProbeStore();
-    CFTimeInterval now = CACurrentMediaTime();
-    BOOL shouldStartProbe = NO;
-    NSString *readyURL = nil;
-    long long readyBytes = 0;
-
-    [gDKProbeLock lock];
-    DKVideoOriginalProbeEntry *entry = gDKProbeCache[videoID];
-    if (entry && entry.expiresAt > now) {
-        entry.touchedAt = now;
-        if (entry.state == DKVideoProbeReady && entry.resolvedURL.length > 0) {
-            readyURL = entry.resolvedURL;
-            readyBytes = entry.totalBytes;
-        }
-    } else if (gDKActiveProbeCount < kDKProbeMaxConcurrent) {
-        DKVideoOriginalProbeEntry *pending = [[DKVideoOriginalProbeEntry alloc] init];
-        pending.state = DKVideoProbePending;
-        pending.touchedAt = now;
-        pending.expiresAt = now + kDKProbePendingTTL;
-        DKVideoQualityTrimCacheLocked();
-        gDKProbeCache[videoID] = pending;
-        gDKActiveProbeCount++;
-        shouldStartProbe = YES;
-    }
-    [gDKProbeLock unlock];
-
-    if (readyURL) {
-        if (outTotalBytes) *outTotalBytes = readyBytes;
-        return readyURL;
-    }
-    if (!shouldStartProbe) return nil;
-
-    NSString *playAPI = DKVideoQualityOriginalPlayURLForVideoID(videoID);
-    NSURL *url = playAPI.length ? [NSURL URLWithString:playAPI] : nil;
-    if (!url) {
-        DKVideoQualityFinishProbe(videoID, nil, 0, NO);
-        return nil;
-    }
-
-    // 仅拉取 4KB Range 验证 302 跳转速度、最终直链、MP4 ftyp 头与文件总大小，超时 1.8s 即放弃。
-    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
-    [request setValue:@"Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
-   forHTTPHeaderField:@"User-Agent"];
-    [request setValue:@"bytes=0-4095" forHTTPHeaderField:@"Range"];
-
-    NSString *vidCopy = [videoID copy];
-    NSURLSessionDataTask *task = [gDKProbeSession dataTaskWithRequest:request
-                                                    completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        NSHTTPURLResponse *http = [response isKindOfClass:NSHTTPURLResponse.class] ? (NSHTTPURLResponse *)response : nil;
-        NSString *finalURL = http.URL.absoluteString;
-        BOOL statusOK = (!error && http && (http.statusCode == 200 || http.statusCode == 206));
-        BOOL urlOK = ([finalURL hasPrefix:@"http://"] || [finalURL hasPrefix:@"https://"])
-            && ![finalURL containsString:@"watermark=1"];
-        BOOL mp4OK = (data.length >= 12)
-            && (DKVideoIsValidMP4Header((const unsigned char *)data.bytes, data.length) != 0);
-        long long totalBytes = statusOK ? DKParseTotalBytesFromResponse(http) : 0;
-        BOOL sizeOK = DKVideoOriginalSizeAcceptable(totalBytes, bestGearBytes) != 0;
-        BOOL ok = statusOK && urlOK && mp4OK && sizeOK;
-        DKVideoQualityFinishProbe(vidCopy, ok ? finalURL : nil, totalBytes, ok);
-    }];
-    [task resume];
-    return nil;
-}
-
-void DKVideoQualityMarkOriginalFailed(NSString *videoID) {
-    if (!DKVideoIDStringValid(videoID)) return;
-    DKVideoQualityInitProbeStore();
-    CFTimeInterval now = CACurrentMediaTime();
-    [gDKProbeLock lock];
-    DKVideoOriginalProbeEntry *entry = [[DKVideoOriginalProbeEntry alloc] init];
-    entry.state = DKVideoProbeFailed;
-    entry.touchedAt = now;
-    entry.expiresAt = now + kDKProbeFailedTTL;
-    DKVideoQualityTrimCacheLocked();
-    gDKProbeCache[videoID] = entry;
-    [gDKProbeLock unlock];
 }
