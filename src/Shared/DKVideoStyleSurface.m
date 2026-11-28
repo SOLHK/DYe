@@ -8,7 +8,6 @@
 #import "DKVideoStyleSurface.h"
 #import "DKUtils.h"
 
-#import <QuartzCore/QuartzCore.h>
 #import <math.h>
 #import <objc/runtime.h>
 
@@ -24,38 +23,42 @@ UIColor *DKVideoMatteInkColor(BOOL emphasized) {
                            alpha:(emphasized ? 1.0 : 0.60)];
 }
 
-#pragma mark - DKVideoMatteBackdropView（非液态/非模糊玻璃哑光柔雾底色 #F5F2F6）
+#pragma mark - DKVideoMatteBackdropLayer（纯 CALayer 非液态/非模糊玻璃哑光柔雾底色 #F5F2F6）
 
-@implementation DKVideoMatteBackdropView {
+@implementation DKVideoMatteBackdropLayer {
     CALayer *_fillLayer;
     CAShapeLayer *_borderLayer;
 }
 
-- (instancetype)initWithFrame:(CGRect)frame {
-    self = [super initWithFrame:frame];
+- (instancetype)init {
+    self = [super init];
     if (!self) return nil;
-    self.userInteractionEnabled = NO;
-    self.accessibilityElementsHidden = YES;
-    self.backgroundColor = UIColor.clearColor;
-    self.opaque = NO;
-    self.clipsToBounds = NO;
-    self.layer.masksToBounds = NO;
+    [self dk_setupLayers];
+    return self;
+}
 
-    // 极轻柔悬浮投影，保证在明亮或深色视频画面上均具独立层级感，无玻璃模糊/折射。
-    self.layer.shadowColor = UIColor.blackColor.CGColor;
-    self.layer.shadowOpacity = 0.08f;
-    self.layer.shadowRadius = 7.0;
-    self.layer.shadowOffset = CGSizeMake(0.0, 2.0);
+- (instancetype)initWithLayer:(id)layer {
+    self = [super initWithLayer:layer];
+    if (!self) return nil;
+    return self;
+}
+
+- (void)dk_setupLayers {
+    self.masksToBounds = NO;
+    self.shadowColor = UIColor.blackColor.CGColor;
+    self.shadowOpacity = 0.08f;
+    self.shadowRadius = 7.0;
+    self.shadowOffset = CGSizeMake(0.0, 2.0);
 
     _fillLayer = [CALayer layer];
     // 严格采样自视频顶栏底色 #F5F2F6 (RGB 245, 242, 246)
     _fillLayer.backgroundColor = [UIColor colorWithRed:245.0 / 255.0
                                                  green:242.0 / 255.0
                                                   blue:246.0 / 255.0
-                                                 alpha:0.93].CGColor;
+                                                 alpha:0.95].CGColor;
     _fillLayer.masksToBounds = YES;
     _fillLayer.cornerCurve = kCACornerCurveCircular;
-    [self.layer addSublayer:_fillLayer];
+    [self addSublayer:_fillLayer];
 
     _borderLayer = [CAShapeLayer layer];
     _borderLayer.fillColor = NULL;
@@ -65,15 +68,13 @@ UIColor *DKVideoMatteInkColor(BOOL emphasized) {
                                                alpha:0.85].CGColor;
     _borderLayer.lineWidth = 0.65;
     _borderLayer.contentsScale = UIScreen.mainScreen.scale;
-    [self.layer addSublayer:_borderLayer];
-
-    [self dk_syncGeometry];
-    return self;
+    [self addSublayer:_borderLayer];
 }
 
 - (void)dk_syncGeometry {
+    if (!_fillLayer || !_borderLayer) return;
     CGRect b = self.bounds;
-    if (!isfinite(b.size.width) || !isfinite(b.size.height) || b.size.width <= 0.0 || b.size.height <= 0.0) return;
+    if (!isfinite(b.size.width) || !isfinite(b.size.height) || b.size.width <= 0.5 || b.size.height <= 0.5) return;
     CGFloat radius = MIN(b.size.width, b.size.height) * 0.5;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -81,10 +82,9 @@ UIColor *DKVideoMatteInkColor(BOOL emphasized) {
     _fillLayer.cornerRadius = radius;
     CGRect inset = CGRectInset(b, 0.325, 0.325);
     CGFloat ir = MAX(0.0, MIN(inset.size.width, inset.size.height) * 0.5);
-    UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:inset cornerRadius:ir];
     _borderLayer.frame = b;
-    _borderLayer.path = path.CGPath;
-    self.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:b cornerRadius:radius].CGPath;
+    _borderLayer.path = [UIBezierPath bezierPathWithRoundedRect:inset cornerRadius:ir].CGPath;
+    self.shadowPath = [UIBezierPath bezierPathWithRoundedRect:b cornerRadius:radius].CGPath;
     [CATransaction commit];
 }
 
@@ -100,16 +100,16 @@ UIColor *DKVideoMatteInkColor(BOOL emphasized) {
     if (changed) [self dk_syncGeometry];
 }
 
-- (void)layoutSubviews {
-    [super layoutSubviews];
+- (void)layoutSublayers {
+    [super layoutSublayers];
     [self dk_syncGeometry];
 }
 
 @end
 
-#pragma mark - DKVideoSelectedPillView（视频同款樱粉微光选中胶囊 #EEB1C2 → #E7E5E8）
+#pragma mark - DKVideoSelectedPillLayer（纯 CALayer 视频同款樱粉微光选中胶囊 #EEB1C2 → #E7E5E8）
 
-@implementation DKVideoSelectedPillView {
+@implementation DKVideoSelectedPillLayer {
     CALayer *_clipLayer;
     CALayer *_baseFillLayer;
     CAGradientLayer *_pinkGlowLayer;
@@ -118,22 +118,31 @@ UIColor *DKVideoMatteInkColor(BOOL emphasized) {
     CAShapeLayer *_rimMaskLayer;
 }
 
-- (instancetype)initWithFrame:(CGRect)frame {
-    self = [super initWithFrame:frame];
+- (instancetype)init {
+    self = [super init];
     if (!self) return nil;
-    self.userInteractionEnabled = NO;
-    self.accessibilityElementsHidden = YES;
-    self.backgroundColor = UIColor.clearColor;
-    self.opaque = NO;
-    self.clipsToBounds = NO;
-    self.layer.masksToBounds = NO;
-
     _lightBackdrop = YES;
+    [self dk_setupLayers];
+    [self dk_applyPalette];
+    return self;
+}
+
+- (instancetype)initWithLayer:(id)layer {
+    self = [super initWithLayer:layer];
+    if (!self) return nil;
+    if ([layer isKindOfClass:DKVideoSelectedPillLayer.class]) {
+        _lightBackdrop = ((DKVideoSelectedPillLayer *)layer).lightBackdrop;
+    }
+    return self;
+}
+
+- (void)dk_setupLayers {
+    self.masksToBounds = NO;
 
     _clipLayer = [CALayer layer];
     _clipLayer.masksToBounds = YES;
     _clipLayer.cornerCurve = kCACornerCurveCircular;
-    [self.layer addSublayer:_clipLayer];
+    [self addSublayer:_clipLayer];
 
     // 1. 柔和珍珠雾灰基础层
     _baseFillLayer = [CALayer layer];
@@ -163,11 +172,7 @@ UIColor *DKVideoMatteInkColor(BOOL emphasized) {
     _rimMaskLayer.lineWidth = 0.85;
     _rimMaskLayer.contentsScale = UIScreen.mainScreen.scale;
     _rimGradientLayer.mask = _rimMaskLayer;
-    [self.layer addSublayer:_rimGradientLayer];
-
-    [self dk_applyPalette];
-    [self dk_syncGeometry];
-    return self;
+    [self addSublayer:_rimGradientLayer];
 }
 
 - (void)setLightBackdrop:(BOOL)lightBackdrop {
@@ -177,6 +182,7 @@ UIColor *DKVideoMatteInkColor(BOOL emphasized) {
 }
 
 - (void)dk_applyPalette {
+    if (!_baseFillLayer || !_pinkGlowLayer) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     if (_lightBackdrop) {
@@ -184,7 +190,7 @@ UIColor *DKVideoMatteInkColor(BOOL emphasized) {
         _baseFillLayer.backgroundColor = [UIColor colorWithRed:232.0 / 255.0
                                                          green:231.0 / 255.0
                                                           blue:235.0 / 255.0
-                                                         alpha:0.92].CGColor;
+                                                         alpha:0.94].CGColor;
         _pinkGlowLayer.colors = @[
             (__bridge id)[UIColor colorWithRed:242.0 / 255.0 green:138.0 / 255.0 blue:164.0 / 255.0 alpha:0.64].CGColor,
             (__bridge id)[UIColor colorWithRed:241.0 / 255.0 green:162.0 / 255.0 blue:182.0 / 255.0 alpha:0.36].CGColor,
@@ -204,7 +210,7 @@ UIColor *DKVideoMatteInkColor(BOOL emphasized) {
         _baseFillLayer.backgroundColor = [UIColor colorWithRed:238.0 / 255.0
                                                          green:235.0 / 255.0
                                                           blue:240.0 / 255.0
-                                                         alpha:0.22].CGColor;
+                                                         alpha:0.24].CGColor;
         _pinkGlowLayer.colors = @[
             (__bridge id)[UIColor colorWithRed:246.0 / 255.0 green:146.0 / 255.0 blue:174.0 / 255.0 alpha:0.72].CGColor,
             (__bridge id)[UIColor colorWithRed:242.0 / 255.0 green:168.0 / 255.0 blue:190.0 / 255.0 alpha:0.42].CGColor,
@@ -224,8 +230,9 @@ UIColor *DKVideoMatteInkColor(BOOL emphasized) {
 }
 
 - (void)dk_syncGeometry {
+    if (!_clipLayer || !_rimMaskLayer) return;
     CGRect b = self.bounds;
-    if (!isfinite(b.size.width) || !isfinite(b.size.height) || b.size.width <= 0.0 || b.size.height <= 0.0) return;
+    if (!isfinite(b.size.width) || !isfinite(b.size.height) || b.size.width <= 0.5 || b.size.height <= 0.5) return;
     CGFloat radius = MIN(b.size.width, b.size.height) * 0.5;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -254,9 +261,57 @@ UIColor *DKVideoMatteInkColor(BOOL emphasized) {
     if (changed) [self dk_syncGeometry];
 }
 
-- (void)layoutSubviews {
-    [super layoutSubviews];
+- (void)layoutSublayers {
+    [super layoutSublayers];
     [self dk_syncGeometry];
+}
+
+@end
+
+#pragma mark - UIView 封装（供普通视图与 UIVisualEffectView.contentView 使用）
+
+@implementation DKVideoMatteBackdropView
+
++ (Class)layerClass {
+    return DKVideoMatteBackdropLayer.class;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+    self.userInteractionEnabled = NO;
+    self.accessibilityElementsHidden = YES;
+    self.backgroundColor = UIColor.clearColor;
+    self.opaque = NO;
+    self.clipsToBounds = NO;
+    return self;
+}
+
+@end
+
+@implementation DKVideoSelectedPillView
+
++ (Class)layerClass {
+    return DKVideoSelectedPillLayer.class;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+    self.userInteractionEnabled = NO;
+    self.accessibilityElementsHidden = YES;
+    self.backgroundColor = UIColor.clearColor;
+    self.opaque = NO;
+    self.clipsToBounds = NO;
+    return self;
+}
+
+- (BOOL)lightBackdrop {
+    return ((DKVideoSelectedPillLayer *)self.layer).lightBackdrop;
+}
+
+- (void)setLightBackdrop:(BOOL)lightBackdrop {
+    ((DKVideoSelectedPillLayer *)self.layer).lightBackdrop = lightBackdrop;
 }
 
 @end
@@ -266,7 +321,8 @@ UIColor *DKVideoMatteInkColor(BOOL emphasized) {
 static void DKVideoApplyInkToView(UIView *view, BOOL enabled, NSUInteger depth) {
     if (!view || depth > 8) return;
     if ([view isKindOfClass:DKVideoMatteBackdropView.class]
-        || [view isKindOfClass:DKVideoSelectedPillView.class]) return;
+        || [view isKindOfClass:DKVideoSelectedPillView.class]
+        || [view isKindOfClass:UIVisualEffectView.class]) return;
 
     if ([view isKindOfClass:UILabel.class]) {
         UILabel *label = (UILabel *)view;

@@ -338,9 +338,9 @@ UIGlassEffect *DKGlassTabBarMakeEffect(UIUserInterfaceStyle style, BOOL interact
 static NSString *const kDKPlatterGlassKey = @"glassEffect";
 static char kDKPlatterOriginalGlassKey;     // 首次接管前的原厂材质（可能 NSNull）
 static char kDKPlatterAppliedStyleKey;      // 已装上的材质签名；存在即本进程接管过这只 platter
-static char kDKPlatterMatteBackdropKey;     // 非液态玻璃的柔雾底色视图
-static char kDKPlatterSakuraPillKey;        // 视频同款樱粉微光选中胶囊
-static char kDKPlusMatteBackdropKey;        // 拍摄圆键柔雾底色视图
+static char kDKPlatterMatteLayerKey;        // 挂在 platter.layer 上的纯 CALayer 柔雾底色（不碰私有 subviews）
+static char kDKSelectionSakuraLayerKey;     // 挂在 _UITabSelectionView.layer 上的纯 CALayer 樱粉微光选中胶囊
+static char kDKPlusMatteBackdropKey;        // 拍摄圆键柔雾底色视图（挂在 gPlusKey.contentView 内）
 static BOOL gPlatterGlassProbed = NO;
 static BOOL gPlatterGlassSupported = NO;
 
@@ -355,47 +355,86 @@ static UIView *DKGlassFindSelectionView(UIView *root, NSUInteger depth) {
     return nil;
 }
 
-static void DKGlassSyncMatteBackdrop(UIView *host, void *assocKey, BOOL enabled) {
-    if (!host) return;
-    DKVideoMatteBackdropView *matte = objc_getAssociatedObject(host, assocKey);
+static void DKGlassSyncPlusMatteBackdrop(UIView *contentView, BOOL enabled) {
+    if (!contentView) return;
+    DKVideoMatteBackdropView *matte = objc_getAssociatedObject(contentView, &kDKPlusMatteBackdropKey);
     if (enabled) {
         if (!matte) {
-            matte = [[DKVideoMatteBackdropView alloc] initWithFrame:host.bounds];
+            matte = [[DKVideoMatteBackdropView alloc] initWithFrame:contentView.bounds];
             matte.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-            objc_setAssociatedObject(host, assocKey, matte, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(contentView, &kDKPlusMatteBackdropKey, matte, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        if (matte.superview != host) [host insertSubview:matte atIndex:0];
-        if (!CGRectEqualToRect(matte.frame, host.bounds)) matte.frame = host.bounds;
+        if (matte.superview != contentView) [contentView insertSubview:matte atIndex:0];
+        if (!CGRectEqualToRect(matte.frame, contentView.bounds)) matte.frame = contentView.bounds;
     } else if (matte) {
         [matte removeFromSuperview];
-        objc_setAssociatedObject(host, assocKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(contentView, &kDKPlusMatteBackdropKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 }
 
+// 纯 CALayer 挂入 platter.layer 最底层：绝不修改 Swift 私有 _UITabBarItemPlatterView.subviews，也不向 glassEffect 写 nil。
+static void DKGlassSyncPlatterMatteLayer(UIView *platter, BOOL enabled) {
+    if (!platter) return;
+    DKVideoMatteBackdropLayer *matteLayer = objc_getAssociatedObject(platter, &kDKPlatterMatteLayerKey);
+    if (enabled) {
+        if (!matteLayer) {
+            matteLayer = [[DKVideoMatteBackdropLayer alloc] init];
+            objc_setAssociatedObject(platter, &kDKPlatterMatteLayerKey, matteLayer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        if (matteLayer.superlayer != platter.layer) {
+            [platter.layer insertSublayer:matteLayer atIndex:0];
+        }
+        if (!CGRectEqualToRect(matteLayer.frame, platter.bounds)) {
+            matteLayer.frame = platter.bounds;
+        }
+        [CATransaction commit];
+    } else if (matteLayer) {
+        [matteLayer removeFromSuperlayer];
+        objc_setAssociatedObject(platter, &kDKPlatterMatteLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
+// 纯 CALayer 挂入 _UITabSelectionView.layer：零 UIView 层级侵入，完整保留 iOS 26 透镜拖选与弹性动画。
 static void DKGlassSyncPlatterSelection(UIView *platter, BOOL matte, BOOL sakura, UIUserInterfaceStyle inkStyle) {
     if (!platter) return;
     UIView *selView = DKGlassFindSelectionView(platter, 0);
-    DKVideoSelectedPillView *pill = objc_getAssociatedObject(platter, &kDKPlatterSakuraPillKey);
-    if (!sakura || !selView || !selView.superview) {
-        if (pill) {
-            [pill removeFromSuperview];
-            objc_setAssociatedObject(platter, &kDKPlatterSakuraPillKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!selView) return;
+    DKVideoSelectedPillLayer *pillLayer = objc_getAssociatedObject(selView, &kDKSelectionSakuraLayerKey);
+    if (!sakura) {
+        if (pillLayer) {
+            [pillLayer removeFromSuperlayer];
+            objc_setAssociatedObject(selView, &kDKSelectionSakuraLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        if (selView && selView.alpha != 1.0) selView.alpha = 1.0;
         return;
     }
-    if (!pill) {
-        pill = [[DKVideoSelectedPillView alloc] initWithFrame:selView.frame];
-        pill.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        objc_setAssociatedObject(platter, &kDKPlatterSakuraPillKey, pill, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!pillLayer) {
+        pillLayer = [[DKVideoSelectedPillLayer alloc] init];
+        objc_setAssociatedObject(selView, &kDKSelectionSakuraLayerKey, pillLayer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    pill.lightBackdrop = matte || (inkStyle == UIUserInterfaceStyleLight);
-    UIView *container = selView.superview;
-    if (pill.superview != container) {
-        [container insertSubview:pill aboveSubview:selView];
+    pillLayer.lightBackdrop = matte || (inkStyle == UIUserInterfaceStyleLight);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (pillLayer.superlayer != selView.layer) {
+        [selView.layer addSublayer:pillLayer];
     }
-    if (!CGRectEqualToRect(pill.frame, selView.frame)) pill.frame = selView.frame;
-    if (selView.alpha != 0.0) selView.alpha = 0.0;
+    if (!CGRectEqualToRect(pillLayer.frame, selView.bounds)) {
+        pillLayer.frame = selView.bounds;
+    }
+    [CATransaction commit];
+}
+
+static void DKGlassSyncSelectionLayerBounds(UIView *selView) {
+    if (!selView) return;
+    DKVideoSelectedPillLayer *pillLayer = objc_getAssociatedObject(selView, &kDKSelectionSakuraLayerKey);
+    if (!pillLayer) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (!CGRectEqualToRect(pillLayer.frame, selView.bounds)) {
+        pillLayer.frame = selView.bounds;
+    }
+    [CATransaction commit];
 }
 
 static BOOL DKGlassApplyPlatterGlass(UIView *platter, UIUserInterfaceStyle style)
@@ -403,18 +442,19 @@ static BOOL DKGlassApplyPlatterGlass(UIView *platter, UIUserInterfaceStyle style
     if (!platter) return NO;
     BOOL matte = DKGlassTabBarUsesMatte();
     BOOL clear = DKGlassTabBarUsesClear();
-    NSInteger signature = ((NSInteger)style) | (clear ? 16 : 0) | (matte ? 32 : 0);
     NSNumber *applied = objc_getAssociatedObject(platter, &kDKPlatterAppliedStyleKey);
 
-    DKGlassSyncMatteBackdrop(platter, &kDKPlatterMatteBackdropKey, matte);
+    DKGlassSyncPlatterMatteLayer(platter, matte);
 
-    if (!clear && !matte) {
+    // 仅在清透玻璃档改写私有 glassEffect；柔雾底色直接由不透明纯 CALayer 覆盖，绝不向私有 Swift 属性写 nil。
+    if (!clear) {
         if (!applied) return NO;                    // 没接管过，无需还原
         id original = objc_getAssociatedObject(platter, &kDKPlatterOriginalGlassKey);
-        @try {
-            [platter setValue:(original == NSNull.null ? nil : original)
-                       forKey:kDKPlatterGlassKey];
-        } @catch (__unused NSException *exception) {}
+        if (original && original != NSNull.null) {
+            @try {
+                [platter setValue:original forKey:kDKPlatterGlassKey];
+            } @catch (__unused NSException *exception) {}
+        }
         objc_setAssociatedObject(platter, &kDKPlatterAppliedStyleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(platter, &kDKPlatterOriginalGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [platter setNeedsLayout];
@@ -422,11 +462,8 @@ static BOOL DKGlassApplyPlatterGlass(UIView *platter, UIUserInterfaceStyle style
     }
 
     // 同一只 platter 上已装同档就不再写：每写一次系统都要重建一次材质。
-    if (applied && applied.integerValue == signature) return NO;
-    if (gPlatterGlassProbed && !gPlatterGlassSupported) {
-        objc_setAssociatedObject(platter, &kDKPlatterAppliedStyleKey, @(signature), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        return NO;
-    }
+    if (applied && applied.integerValue == (NSInteger)style) return NO;
+    if (gPlatterGlassProbed && !gPlatterGlassSupported) return NO;
 
     id current = nil;
     @try {
@@ -434,7 +471,6 @@ static BOOL DKGlassApplyPlatterGlass(UIView *platter, UIUserInterfaceStyle style
     } @catch (__unused NSException *exception) {
         gPlatterGlassProbed = YES;      // 属性不在，永久放弃
         gPlatterGlassSupported = NO;
-        objc_setAssociatedObject(platter, &kDKPlatterAppliedStyleKey, @(signature), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return NO;
     }
     gPlatterGlassProbed = YES;
@@ -445,17 +481,15 @@ static BOOL DKGlassApplyPlatterGlass(UIView *platter, UIUserInterfaceStyle style
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
-    // interactive 照抄现有那只；柔雾底色下移除系统玻璃效果，仅保留非玻璃哑光底色视图。
     BOOL interactive = [current isKindOfClass:UIGlassEffect.class]
         ? ((UIGlassEffect *)current).interactive : YES;
-    id nextEffect = matte ? nil : DKGlassMakeGlassEffect(style, interactive);
     @try {
-        [platter setValue:nextEffect forKey:kDKPlatterGlassKey];
+        [platter setValue:DKGlassMakeGlassEffect(style, interactive) forKey:kDKPlatterGlassKey];
     } @catch (__unused NSException *exception) {
         gPlatterGlassSupported = NO;
         return NO;
     }
-    objc_setAssociatedObject(platter, &kDKPlatterAppliedStyleKey, @(signature), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(platter, &kDKPlatterAppliedStyleKey, @(style), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [platter setNeedsLayout];
     return YES;
 }
@@ -501,7 +535,7 @@ static void DKGlassApplyStyle(UIUserInterfaceStyle style) API_AVAILABLE(ios(26.0
         BOOL matte = DKGlassTabBarUsesMatte();
         gPlusKey.overrideUserInterfaceStyle = matte ? UIUserInterfaceStyleLight : style;
         gPlusKey.effect = matte ? nil : DKGlassMakeGlassEffect(style, YES);
-        DKGlassSyncMatteBackdrop(gPlusKey.contentView, &kDKPlusMatteBackdropKey, matte);
+        DKGlassSyncPlusMatteBackdrop(gPlusKey.contentView, matte);
     }
     // platter 的玻璃在下一次布局里跟着重写；trait 变化未必伴随布局，主动踢一次。
     [gDouyinBar setNeedsLayout];
@@ -2336,6 +2370,20 @@ UIView *DKGlassTabBarCollapsedHitView(void) {
 
 %end
 
+@interface _UITabSelectionView : UIView
+@end
+
+%group DKGlassSelectionLayerHooks
+%hook _UITabSelectionView
+
+- (void)layoutSubviews {
+    %orig;
+    DKGlassSyncSelectionLayerBounds(self);
+}
+
+%end
+%end
+
 // 方法名与参数来自 41.1 的本机类转储；整组仅在这些入口实际存在时安装。
 // 覆盖层自身显隐不要求底栏布局，因此同步在业务入口与原生动画完成时执行。
 %group DKGlassNativeCoverHooks
@@ -2414,6 +2462,9 @@ UIView *DKGlassTabBarCollapsedHitView(void) {
 
     if (DKGlassOSAvailable()) {
         %init(DKGlassTabBarHooks);
+        if (NSClassFromString(@"_UITabSelectionView")) {
+            %init(DKGlassSelectionLayerHooks);
+        }
         Class barClass = NSClassFromString(@"AWENormalModeTabBar");
         if (class_getInstanceMethod(barClass, NSSelectorFromString(@"isDisplayingCustomCoverView"))
             && class_getInstanceMethod(barClass, NSSelectorFromString(@"updateCustomCoverViewWithModel:"))

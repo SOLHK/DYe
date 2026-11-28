@@ -128,17 +128,18 @@ void DKRelatedBarSyncGlass(UIView *host, CGRect frame) {
         BOOL clear = DKPrefBool(DKKeyGlassTabBarClear) && !matte;
         UIUserInterfaceStyle style = host.window.windowScene.traitCollection.userInterfaceStyle;
         if (matte) {
+            UIView *content = glass.contentView;
             if (fresh || !glass.usesMatteBackdrop || glass.effect != nil) {
                 glass.usesMatteBackdrop = YES;
                 glass.usesClearGlass = NO;
                 glass.effect = nil;
                 if (!glass.matteBackdrop) {
-                    glass.matteBackdrop = [[DKVideoMatteBackdropView alloc] initWithFrame:glass.bounds];
+                    glass.matteBackdrop = [[DKVideoMatteBackdropView alloc] initWithFrame:content.bounds];
                     glass.matteBackdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
                 }
-                if (glass.matteBackdrop.superview != glass) [glass insertSubview:glass.matteBackdrop atIndex:0];
+                if (glass.matteBackdrop.superview != content) [content insertSubview:glass.matteBackdrop atIndex:0];
             }
-            if (!CGRectEqualToRect(glass.matteBackdrop.frame, glass.bounds)) glass.matteBackdrop.frame = glass.bounds;
+            if (!CGRectEqualToRect(glass.matteBackdrop.frame, content.bounds)) glass.matteBackdrop.frame = content.bounds;
         } else {
             if (glass.matteBackdrop) {
                 [glass.matteBackdrop removeFromSuperview];

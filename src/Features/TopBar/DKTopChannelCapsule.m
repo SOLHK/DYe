@@ -58,15 +58,17 @@ static UIGlassEffect *DKTopBarGlassMakeEffect(DKTopBarGlassMaterial material, UI
 }
 
 static void DKTopBarSyncMatteBackdrop(UIVisualEffectView *glass, BOOL enabled) {
+    if (!glass) return;
+    UIView *content = glass.contentView;
     DKVideoMatteBackdropView *matte = objc_getAssociatedObject(glass, &kDKGlassMatteBackdropKey);
     if (enabled) {
         if (!matte) {
-            matte = [[DKVideoMatteBackdropView alloc] initWithFrame:glass.bounds];
+            matte = [[DKVideoMatteBackdropView alloc] initWithFrame:content.bounds];
             matte.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
             objc_setAssociatedObject(glass, &kDKGlassMatteBackdropKey, matte, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        if (matte.superview != glass) [glass insertSubview:matte atIndex:0];
-        if (!CGRectEqualToRect(matte.frame, glass.bounds)) matte.frame = glass.bounds;
+        if (matte.superview != content) [content insertSubview:matte atIndex:0];
+        if (!CGRectEqualToRect(matte.frame, content.bounds)) matte.frame = content.bounds;
     } else if (matte) {
         [matte removeFromSuperview];
         objc_setAssociatedObject(glass, &kDKGlassMatteBackdropKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -74,16 +76,18 @@ static void DKTopBarSyncMatteBackdrop(UIVisualEffectView *glass, BOOL enabled) {
 }
 
 static void DKTopBarSyncSakuraPill(UIVisualEffectView *pill, BOOL enabled, BOOL lightBackdrop) {
+    if (!pill) return;
+    UIView *content = pill.contentView;
     DKVideoSelectedPillView *sakura = objc_getAssociatedObject(pill, &kDKGlassSakuraPillKey);
     if (enabled) {
         if (!sakura) {
-            sakura = [[DKVideoSelectedPillView alloc] initWithFrame:pill.bounds];
+            sakura = [[DKVideoSelectedPillView alloc] initWithFrame:content.bounds];
             sakura.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
             objc_setAssociatedObject(pill, &kDKGlassSakuraPillKey, sakura, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         sakura.lightBackdrop = lightBackdrop;
-        if (sakura.superview != pill) [pill insertSubview:sakura atIndex:0];
-        if (!CGRectEqualToRect(sakura.frame, pill.bounds)) sakura.frame = pill.bounds;
+        if (sakura.superview != content) [content insertSubview:sakura atIndex:0];
+        if (!CGRectEqualToRect(sakura.frame, content.bounds)) sakura.frame = content.bounds;
     } else if (sakura) {
         [sakura removeFromSuperview];
         objc_setAssociatedObject(pill, &kDKGlassSakuraPillKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -322,7 +326,7 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
     DKTopBarGlassApplyMaterial(_capsule, material, nil, NO);
     if (material.sakuraPill) {
         // 视频同款樱粉微光选中胶囊（无论胶囊底板为玻璃还是柔雾底色，均 1:1 渲染）
-        _pill.backgroundColor = UIColor.clearColor;
+        _pill.contentView.backgroundColor = UIColor.clearColor;
         _pill.effect = nil;
         DKTopBarSyncMatteBackdrop(_pill, NO);
         objc_setAssociatedObject(_pill, &kDKGlassMaterialKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -333,9 +337,9 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
         DKTopBarSyncSakuraPill(_pill, NO, YES);
         objc_setAssociatedObject(_pill, &kDKGlassMaterialKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         DKTopBarSyncMatteBackdrop(_pill, NO);
-        _pill.backgroundColor = [UIColor colorWithRed:228.0 / 255.0 green:226.0 / 255.0 blue:232.0 / 255.0 alpha:0.92];
+        _pill.contentView.backgroundColor = [UIColor colorWithRed:228.0 / 255.0 green:226.0 / 255.0 blue:232.0 / 255.0 alpha:0.92];
     } else {
-        _pill.backgroundColor = UIColor.clearColor;
+        _pill.contentView.backgroundColor = UIColor.clearColor;
         DKTopBarSyncSakuraPill(_pill, NO, NO);
         UIColor *pillTint = [UIColor colorWithWhite:0.0 alpha:material.lightContent ? kDKPillTintOnLight : kDKPillTintOnDark];
         DKTopBarGlassApplyMaterial(_pill, material, pillTint, YES);

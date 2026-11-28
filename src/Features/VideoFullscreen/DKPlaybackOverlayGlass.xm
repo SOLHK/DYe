@@ -120,18 +120,19 @@ static void DKPlaybackGlassSync(UIView *host, CGRect frame, BOOL enabled, BOOL i
     host.clipsToBounds = NO;
     if (!CGRectEqualToRect(state.glass.frame, frame)) state.glass.frame = frame;
     if (matte) {
+        UIView *content = state.glass.contentView;
         if (fresh || !state.matte || state.glass.effect != nil) {
             state.matte = YES;
             state.clear = NO;
             state.style = style;
             state.glass.effect = nil;
             if (!state.matteBackdrop) {
-                state.matteBackdrop = [[DKVideoMatteBackdropView alloc] initWithFrame:state.glass.bounds];
+                state.matteBackdrop = [[DKVideoMatteBackdropView alloc] initWithFrame:content.bounds];
                 state.matteBackdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
             }
-            if (state.matteBackdrop.superview != state.glass) [state.glass insertSubview:state.matteBackdrop atIndex:0];
+            if (state.matteBackdrop.superview != content) [content insertSubview:state.matteBackdrop atIndex:0];
         }
-        if (!CGRectEqualToRect(state.matteBackdrop.frame, state.glass.bounds)) state.matteBackdrop.frame = state.glass.bounds;
+        if (!CGRectEqualToRect(state.matteBackdrop.frame, content.bounds)) state.matteBackdrop.frame = content.bounds;
         DKVideoStyleApplyDarkInk(host, YES);
     } else {
         if (state.matte) {
