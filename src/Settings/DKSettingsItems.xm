@@ -420,22 +420,27 @@ AWESettingItemModel *DKMakeGlassChoice(NSString *key, NSString *clearKey, NSStri
 }
 
 AWESettingItemModel *DKMakeGlassChoiceWithMatte(NSString *key, NSString *clearKey, NSString *matteKey,
-                                                NSString *title, void (^onChange)(void)) {
-    NSArray<NSString *> *options = @[ @"关闭", @"模糊玻璃", @"清透玻璃", @"柔雾底色" ];
+                                                NSString *pinkMistKey, NSString *title, void (^onChange)(void)) {
+    NSArray<NSString *> *options = @[ @"关闭", @"模糊玻璃", @"清透玻璃", @"柔性粉雾", @"粉雾玻璃" ];
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     NSInteger current = ![defaults boolForKey:key] ? 0
-        : ([defaults boolForKey:matteKey] ? 3 : ([defaults boolForKey:clearKey] ? 2 : 1));
+        : ([defaults boolForKey:pinkMistKey] ? 4
+           : ([defaults boolForKey:matteKey] ? 3
+              : ([defaults boolForKey:clearKey] ? 2 : 1)));
     AWESettingItemModel *item = DKMakeChoiceItem(key, title, options, current, ^(NSInteger index) {
         [NSUserDefaults.standardUserDefaults setBool:index > 0 forKey:key];
         [NSUserDefaults.standardUserDefaults setBool:index == 2 forKey:clearKey];
         [NSUserDefaults.standardUserDefaults setBool:index == 3 forKey:matteKey];
+        [NSUserDefaults.standardUserDefaults setBool:index == 4 forKey:pinkMistKey];
     }, nil);
     DKSettingsWithValues(item, @[ [DKSettingsValue boolWithKey:key],
                                   [DKSettingsValue boolWithKey:clearKey],
-                                  [DKSettingsValue boolWithKey:matteKey] ],
+                                  [DKSettingsValue boolWithKey:matteKey],
+                                  [DKSettingsValue boolWithKey:pinkMistKey] ],
         ^NSString *(NSArray *values, __unused BOOL brief) {
-            BOOL on = [values[0] isEqual:@YES], clear = [values[1] isEqual:@YES], matte = [values[2] isEqual:@YES];
-            return options[!on ? 0 : (matte ? 3 : (clear ? 2 : 1))];
+            BOOL on = [values[0] isEqual:@YES], clear = [values[1] isEqual:@YES],
+                 matte = [values[2] isEqual:@YES], pinkMist = [values[3] isEqual:@YES];
+            return options[!on ? 0 : (pinkMist ? 4 : (matte ? 3 : (clear ? 2 : 1)))];
         });
     return DKSettingsOnChange(item, onChange);
 }

@@ -20,6 +20,7 @@
 #import "DKKeys.h"
 #import "DKSettings.h"
 #import "DKUtils.h"
+#import "DKVideoStyleSurface.h"
 
 #import <math.h>
 #import <objc/runtime.h>
@@ -43,6 +44,8 @@ static char kDKPadButtonSlotKey;       // 按钮命中区（按钮自身坐标�
 static char kDKPadHostBackgroundKey;   // 接管前的宿主底色（NSNull 表示 nil）
 static char kDKPadGlassViewsKey;       // 底栏上的元素玻璃
 static char kDKPadGlassSignatureKey;   // 玻璃当前材质的签名
+static char kDKPadMatteBackdropKey;    // 柔性粉雾底色视图（挂在 glass.contentView 内）
+static char kDKPadPinkMistOverlayKey;  // 粉雾玻璃透明叠层视图（挂在 glass.contentView 内）
 
 static __weak UIView *gPadLastBar = nil;
 static CGRect gPadLastGroupFrame;
@@ -311,7 +314,9 @@ static void DKPadSyncGlass(UIView *bar, NSArray<DKPadSegment *> *segments, DKPad
     }
 
     UIUserInterfaceStyle style = bar.window.windowScene.traitCollection.userInterfaceStyle;
-    BOOL clear = DKPrefBool(DKKeyGlassTabBarClear);
+    BOOL matte = DKGlassTabBarUsesMatte();
+    BOOL pinkMist = DKGlassTabBarUsesPinkMistGlass();
+    BOOL clear = DKPrefBool(DKKeyGlassTabBarClear) && !matte && !pinkMist;
     for (NSUInteger i = 0; i < segments.count; i++) {
         DKPadSegment *segment = segments[i];
         if (i == glasses.count) {
@@ -334,12 +339,49 @@ static void DKPadSyncGlass(UIView *bar, NSArray<DKPadSegment *> *segments, DKPad
         BOOL interactive = segment.buttons.count == 1;
         UIView *source = interactive ? segment.buttons.firstObject : nil;
         if (glass.flexSourceView != source) glass.flexSourceView = source;
-        NSString *signature = [NSString stringWithFormat:@"%ld|%d|%d", (long)style, clear, interactive];
+        NSString *signature = [NSString stringWithFormat:@"%ld|%d|%d|%d|%d",
+                               (long)style, clear, matte, pinkMist, interactive];
+        UIView *content = glass.contentView;
+        DKVideoMatteBackdropView *matteView = objc_getAssociatedObject(glass, &kDKPadMatteBackdropKey);
+        DKVideoPinkMistGlassView *pinkView = objc_getAssociatedObject(glass, &kDKPadPinkMistOverlayKey);
         if (![objc_getAssociatedObject(glass, &kDKPadGlassSignatureKey) isEqualToString:signature]) {
             objc_setAssociatedObject(glass, &kDKPadGlassSignatureKey, signature, OBJC_ASSOCIATION_COPY_NONATOMIC);
-            glass.overrideUserInterfaceStyle = style;
-            glass.effect = DKGlassTabBarMakeEffect(style, interactive);
+            if (matte) {
+                glass.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
+                glass.effect = nil;
+                if (pinkView) {
+                    [pinkView removeFromSuperview];
+                    objc_setAssociatedObject(glass, &kDKPadPinkMistOverlayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                if (!matteView) {
+                    matteView = [[DKVideoMatteBackdropView alloc] initWithFrame:content.bounds];
+                    matteView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+                    objc_setAssociatedObject(glass, &kDKPadMatteBackdropKey, matteView, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                if (matteView.superview != content) [content insertSubview:matteView atIndex:0];
+            } else {
+                if (matteView) {
+                    [matteView removeFromSuperview];
+                    objc_setAssociatedObject(glass, &kDKPadMatteBackdropKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                glass.overrideUserInterfaceStyle = style;
+                glass.effect = DKGlassTabBarMakeEffect(style, interactive);
+                if (pinkMist) {
+                    if (!pinkView) {
+                        pinkView = [[DKVideoPinkMistGlassView alloc] initWithFrame:content.bounds];
+                        pinkView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+                        objc_setAssociatedObject(glass, &kDKPadPinkMistOverlayKey, pinkView, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    }
+                    pinkView.lightBackdrop = (style == UIUserInterfaceStyleLight);
+                    if (pinkView.superview != content) [content insertSubview:pinkView atIndex:0];
+                } else if (pinkView) {
+                    [pinkView removeFromSuperview];
+                    objc_setAssociatedObject(glass, &kDKPadPinkMistOverlayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+            }
         }
+        if (matte && matteView && !CGRectEqualToRect(matteView.frame, content.bounds)) matteView.frame = content.bounds;
+        if (pinkMist && pinkView && !CGRectEqualToRect(pinkView.frame, content.bounds)) pinkView.frame = content.bounds;
     }
 }
 

@@ -89,6 +89,7 @@ void DKInteractionIconsRefresh(void) {}
 
 BOOL DKGlassTabBarActive(void) { return glassOn; }
 BOOL DKGlassTabBarUsesMatte(void) { return NO; }
+BOOL DKGlassTabBarUsesPinkMistGlass(void) { return NO; }
 BOOL DKGlassTabBarFeedCompact(void) { return fixtureFeedCompact; }
 BOOL DKVideoFullscreenOn(void) { return fullscreenOn; }
 Class DKVideoFeedTableClass(void) { return FixtureFeedTable.class; }

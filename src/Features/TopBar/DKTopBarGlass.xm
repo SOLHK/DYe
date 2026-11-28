@@ -181,11 +181,14 @@ static void DKTopBarGlassSync(AWEFeedTopBarContainer *container) API_AVAILABLE(i
     AWEHPTopBarCTAItemView *left = DKTopBarGlassSideBarItem(container);
     AWEHPTopBarCTAItemView *right = DKTopBarGlassSearchItem(container);
     DKTopBarGlassMetrics metrics = DKTopBarGlassCurrentMetrics(container);
+    BOOL pinkMist = DKPrefBool(DKKeyTopBarGlassPinkMist);
+    BOOL matte = DKPrefBool(DKKeyTopBarGlassMatte) && !pinkMist;
     DKTopBarGlassMaterial material = {
-        DKPrefBool(DKKeyTopBarGlassClear),
-        control.isLightTheme,
-        DKPrefBool(DKKeyTopBarGlassMatte),
-        DKPrefInteger(DKKeyTopBarSelectedStyle) == DKVideoSelectedStyleSakuraMist
+        .clear = DKPrefBool(DKKeyTopBarGlassClear) && !matte && !pinkMist,
+        .lightContent = control.isLightTheme,
+        .matte = matte,
+        .pinkMist = pinkMist,
+        .sakuraPill = DKPrefInteger(DKKeyTopBarSelectedStyle) == DKVideoSelectedStyleSakuraMist
     };
 
     // 入口图标靠内边距定位到圆钮中心，其余宽度补给槽位，两侧槽位等宽保持频道条居中。
@@ -251,11 +254,14 @@ void DKTopBarGlassApplySearchCopy(UIView *copy, BOOL visible) {
         }
         CGRect bounds = copy.bounds;
         circle.frame = CGRectMake(CGRectGetMidX(bounds) - diameter / 2.0, CGRectGetMidY(bounds) - diameter / 2.0, diameter, diameter);
+        BOOL pinkMist = DKPrefBool(DKKeyTopBarGlassPinkMist);
+        BOOL matte = DKPrefBool(DKKeyTopBarGlassMatte) && !pinkMist;
         DKTopBarGlassMaterial material = {
-            DKPrefBool(DKKeyTopBarGlassClear),
-            NO,
-            DKPrefBool(DKKeyTopBarGlassMatte),
-            DKPrefInteger(DKKeyTopBarSelectedStyle) == DKVideoSelectedStyleSakuraMist
+            .clear = DKPrefBool(DKKeyTopBarGlassClear) && !matte && !pinkMist,
+            .lightContent = NO,
+            .matte = matte,
+            .pinkMist = pinkMist,
+            .sakuraPill = DKPrefInteger(DKKeyTopBarSelectedStyle) == DKVideoSelectedStyleSakuraMist
         };
         DKTopBarGlassApplyMaterial(circle, material, nil, YES);
         for (UIView *sub in copy.subviews) {
@@ -271,8 +277,9 @@ void DKTopBarGlassApplySearchCopy(UIView *copy, BOOL visible) {
 
 NSString *DKTopBarGlassStatus(void) {
     NSMutableString *out = [NSMutableString string];
-    [out appendFormat:@"开关=%d 清透=%d 高度=%ld%% 长度=%ld%% 系统可用=%d\n",
+    [out appendFormat:@"开关=%d 清透=%d 柔性粉雾=%d 粉雾玻璃=%d 高度=%ld%% 长度=%ld%% 系统可用=%d\n",
         DKPrefBool(DKKeyTopBarGlass), DKPrefBool(DKKeyTopBarGlassClear),
+        DKPrefBool(DKKeyTopBarGlassMatte), DKPrefBool(DKKeyTopBarGlassPinkMist),
         (long)DKAdjustValue(DKKeyTopBarGlassHeight), (long)DKAdjustValue(DKKeyTopBarGlassLength),
         DKGlassOSAvailable()];
     if (@available(iOS 26.0, *)) {

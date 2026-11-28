@@ -13,11 +13,12 @@
 
 @class AWEFeedMultiTabSegmentedControl;
 
-/// 顶栏材质：支持模糊玻璃 / 清透玻璃 / 柔雾底色（非玻璃哑光雾白）以及视频同款樱粉微光选中块。
+/// 顶栏材质：支持模糊玻璃 / 清透玻璃 / 柔性粉雾（非玻璃哑光雾白）/ 粉雾玻璃（透明粉雾液态玻璃）以及视频同款樱粉微光选中块。
 typedef struct {
     BOOL clear;
     BOOL lightContent;  // 文字为深色的浅色页面
-    BOOL matte;         // 视频同款柔雾底色（非液态/非模糊玻璃）
+    BOOL matte;         // 视频同款柔性粉雾（非液态/非模糊玻璃）
+    BOOL pinkMist;      // 视频同款色系粉雾玻璃（透明液态玻璃 + 樱粉微光与珍珠粉雾底色）
     BOOL sakuraPill;    // 视频同款柔粉微光选中色
 } DKTopBarGlassMaterial;
 

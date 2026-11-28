@@ -74,10 +74,11 @@ static NSString *const DKKeyTipsGlassClear     = @"DYKillerTipsGlassClear";
 
 #pragma mark - 功能组：底栏
 
-// 材质单选（DKMakeGlassChoiceWithMatte）：总开关 + 清透档 + 柔雾底色三个 BOOL，均为 NO 时关，仅总开关开为模糊玻璃。
+// 材质单选（DKMakeGlassChoiceWithMatte）：总开关 + 清透档 + 柔性粉雾 + 粉雾玻璃四个 BOOL，均为 NO 时关，仅总开关开为模糊玻璃。
 static NSString *const DKKeyGlassTabBar              = @"DYKillerGlassTabBar";
 static NSString *const DKKeyGlassTabBarClear         = @"DYKillerGlassTabBarClear";
 static NSString *const DKKeyGlassTabBarMatte         = @"DYKillerGlassTabBarMatte";
+static NSString *const DKKeyGlassTabBarPinkMist      = @"DYKillerGlassTabBarPinkMist";
 // 底栏选中色：0 默认 / 1 柔粉微光（视频同款选中色）。
 static NSString *const DKKeyGlassTabBarSelectedStyle = @"DYKillerGlassTabBarSelectedStyle";
 // iPad 玻璃底栏位置（单选）：0 默认居中 / 1 左端 / 2 右端；仅 iPad 生效（见 DKGlassPadElements.xm）。
@@ -319,10 +320,11 @@ static NSString *const DKKeyTopBarSearchMode  = @"DYKillerTopBarSearchMode";
 static NSString *const DKKeyBlockSideBarSwipe = @"DYKillerBlockSideBarSwipe";
 // 顶栏透明度：0–100，默认 100；作用于左侧栏入口、全部频道与搜索图标。
 static NSString *const DKKeyTopBarAlpha       = @"DYKillerTopBarAlpha";
-// 顶栏液态玻璃的材质单选（DKMakeGlassChoiceWithMatte）：总开关 + 清透档 + 柔雾底色三个 BOOL。
+// 顶栏液态玻璃的材质单选（DKMakeGlassChoiceWithMatte）：总开关 + 清透档 + 柔性粉雾 + 粉雾玻璃四个 BOOL。
 static NSString *const DKKeyTopBarGlass         = @"DYKillerTopBarGlass";
 static NSString *const DKKeyTopBarGlassClear    = @"DYKillerTopBarGlassClear";
 static NSString *const DKKeyTopBarGlassMatte    = @"DYKillerTopBarGlassMatte";
+static NSString *const DKKeyTopBarGlassPinkMist = @"DYKillerTopBarGlassPinkMist";
 // 顶栏选中色：0 默认 / 1 柔粉微光（视频同款选中色）。
 static NSString *const DKKeyTopBarSelectedStyle = @"DYKillerTopBarSelectedStyle";
 // 顶栏液态玻璃尺寸：圆钮与胶囊的统一高度（百分比）、胶囊长度（百分比）。

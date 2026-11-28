@@ -283,11 +283,17 @@ BOOL DKGlassTabBarActive(void) {
 }
 
 static BOOL DKGlassTabBarUsesClear(void) {
-    return DKGlassOSAvailable() && DKPrefBool(DKKeyGlassTabBarClear) && !DKPrefBool(DKKeyGlassTabBarMatte);
+    return DKGlassOSAvailable() && DKPrefBool(DKKeyGlassTabBarClear)
+        && !DKPrefBool(DKKeyGlassTabBarMatte) && !DKPrefBool(DKKeyGlassTabBarPinkMist);
 }
 
 BOOL DKGlassTabBarUsesMatte(void) {
-    return DKGlassOSAvailable() && DKPrefBool(DKKeyGlassTabBar) && DKPrefBool(DKKeyGlassTabBarMatte);
+    return DKGlassOSAvailable() && DKPrefBool(DKKeyGlassTabBar)
+        && DKPrefBool(DKKeyGlassTabBarMatte) && !DKPrefBool(DKKeyGlassTabBarPinkMist);
+}
+
+BOOL DKGlassTabBarUsesPinkMistGlass(void) {
+    return DKGlassOSAvailable() && DKPrefBool(DKKeyGlassTabBar) && DKPrefBool(DKKeyGlassTabBarPinkMist);
 }
 
 BOOL DKGlassTabBarUsesSakuraSelected(void) {
@@ -309,10 +315,15 @@ static CGFloat DKGlassSizeFactor(NSString *key) {
 // 再叠一层染色会压暗两次。所以染色只给 Clear。
 static UIGlassEffect *DKGlassMakeGlassEffect(UIUserInterfaceStyle style, BOOL interactive)
     API_AVAILABLE(ios(26.0)) {
+    BOOL pinkMist = DKGlassTabBarUsesPinkMistGlass();
     BOOL clear = DKGlassTabBarUsesClear();
     UIGlassEffect *effect = [UIGlassEffect effectWithStyle:
-        clear ? UIGlassEffectStyleClear : UIGlassEffectStyleRegular];
-    if (clear) effect.tintColor = DKGlassTintForStyle(style);
+        (clear || pinkMist) ? UIGlassEffectStyleClear : UIGlassEffectStyleRegular];
+    if (pinkMist) {
+        effect.tintColor = DKVideoPinkMistGlassTintColor(style == UIUserInterfaceStyleLight);
+    } else if (clear) {
+        effect.tintColor = DKGlassTintForStyle(style);
+    }
     effect.interactive = interactive;
     return effect;
 }
@@ -338,9 +349,11 @@ UIGlassEffect *DKGlassTabBarMakeEffect(UIUserInterfaceStyle style, BOOL interact
 static NSString *const kDKPlatterGlassKey = @"glassEffect";
 static char kDKPlatterOriginalGlassKey;     // 首次接管前的原厂材质（可能 NSNull）
 static char kDKPlatterAppliedStyleKey;      // 已装上的材质签名；存在即本进程接管过这只 platter
-static char kDKPlatterMatteLayerKey;        // 挂在 platter.layer 上的纯 CALayer 柔雾底色（不碰私有 subviews）
+static char kDKPlatterMatteLayerKey;        // 挂在 platter.layer 上的纯 CALayer 柔性粉雾底色（不碰私有 subviews）
+static char kDKPlatterPinkMistLayerKey;     // 挂在 platter.layer 上的纯 CALayer 粉雾玻璃透明叠层（不碰私有 subviews）
 static char kDKSelectionSakuraLayerKey;     // 挂在 _UITabSelectionView.layer 上的纯 CALayer 樱粉微光选中胶囊
-static char kDKPlusMatteBackdropKey;        // 拍摄圆键柔雾底色视图（挂在 gPlusKey.contentView 内）
+static char kDKPlusMatteBackdropKey;        // 拍摄圆键柔性粉雾底色视图（挂在 gPlusKey.contentView 内）
+static char kDKPlusPinkMistBackdropKey;     // 拍摄圆键粉雾玻璃透明叠层视图（挂在 gPlusKey.contentView 内）
 static BOOL gPlatterGlassProbed = NO;
 static BOOL gPlatterGlassSupported = NO;
 
@@ -372,6 +385,24 @@ static void DKGlassSyncPlusMatteBackdrop(UIView *contentView, BOOL enabled) {
     }
 }
 
+static void DKGlassSyncPlusPinkMistBackdrop(UIView *contentView, BOOL enabled, BOOL lightBackdrop) {
+    if (!contentView) return;
+    DKVideoPinkMistGlassView *overlay = objc_getAssociatedObject(contentView, &kDKPlusPinkMistBackdropKey);
+    if (enabled) {
+        if (!overlay) {
+            overlay = [[DKVideoPinkMistGlassView alloc] initWithFrame:contentView.bounds];
+            overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            objc_setAssociatedObject(contentView, &kDKPlusPinkMistBackdropKey, overlay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        overlay.lightBackdrop = lightBackdrop;
+        if (overlay.superview != contentView) [contentView insertSubview:overlay atIndex:0];
+        if (!CGRectEqualToRect(overlay.frame, contentView.bounds)) overlay.frame = contentView.bounds;
+    } else if (overlay) {
+        [overlay removeFromSuperview];
+        objc_setAssociatedObject(contentView, &kDKPlusPinkMistBackdropKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
 // 纯 CALayer 挂入 platter.layer 最底层：绝不修改 Swift 私有 _UITabBarItemPlatterView.subviews，也不向 glassEffect 写 nil。
 static void DKGlassSyncPlatterMatteLayer(UIView *platter, BOOL enabled) {
     if (!platter) return;
@@ -396,6 +427,31 @@ static void DKGlassSyncPlatterMatteLayer(UIView *platter, BOOL enabled) {
     }
 }
 
+// 纯 CALayer 粉雾玻璃透明叠层挂入 platter.layer 最底层：保留系统液态玻璃折射，绝不修改私有 subviews。
+static void DKGlassSyncPlatterPinkMistLayer(UIView *platter, BOOL enabled, BOOL lightBackdrop) {
+    if (!platter) return;
+    DKVideoPinkMistGlassLayer *pinkLayer = objc_getAssociatedObject(platter, &kDKPlatterPinkMistLayerKey);
+    if (enabled) {
+        if (!pinkLayer) {
+            pinkLayer = [[DKVideoPinkMistGlassLayer alloc] init];
+            objc_setAssociatedObject(platter, &kDKPlatterPinkMistLayerKey, pinkLayer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        pinkLayer.lightBackdrop = lightBackdrop;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        if (pinkLayer.superlayer != platter.layer) {
+            [platter.layer insertSublayer:pinkLayer atIndex:0];
+        }
+        if (!CGRectEqualToRect(pinkLayer.frame, platter.bounds)) {
+            pinkLayer.frame = platter.bounds;
+        }
+        [CATransaction commit];
+    } else if (pinkLayer) {
+        [pinkLayer removeFromSuperlayer];
+        objc_setAssociatedObject(platter, &kDKPlatterPinkMistLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
 // 纯 CALayer 挂入 _UITabSelectionView.layer：零 UIView 层级侵入，完整保留 iOS 26 透镜拖选与弹性动画。
 static void DKGlassSyncPlatterSelection(UIView *platter, BOOL matte, BOOL sakura, UIUserInterfaceStyle inkStyle) {
     if (!platter) return;
@@ -414,6 +470,7 @@ static void DKGlassSyncPlatterSelection(UIView *platter, BOOL matte, BOOL sakura
         objc_setAssociatedObject(selView, &kDKSelectionSakuraLayerKey, pillLayer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     pillLayer.lightBackdrop = matte || (inkStyle == UIUserInterfaceStyleLight);
+    pillLayer.translucentGlass = !matte;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     if (pillLayer.superlayer != selView.layer) {
@@ -437,17 +494,25 @@ static void DKGlassSyncSelectionLayerBounds(UIView *selView) {
     [CATransaction commit];
 }
 
+static UIUserInterfaceStyle gInkStyle = UIUserInterfaceStyleUnspecified;
+
 static BOOL DKGlassApplyPlatterGlass(UIView *platter, UIUserInterfaceStyle style)
     API_AVAILABLE(ios(26.0)) {
     if (!platter) return NO;
     BOOL matte = DKGlassTabBarUsesMatte();
+    BOOL pinkMist = DKGlassTabBarUsesPinkMistGlass();
     BOOL clear = DKGlassTabBarUsesClear();
+    BOOL lightBackdrop = (gInkStyle != UIUserInterfaceStyleUnspecified)
+        ? (gInkStyle == UIUserInterfaceStyleLight)
+        : (style == UIUserInterfaceStyleLight);
     NSNumber *applied = objc_getAssociatedObject(platter, &kDKPlatterAppliedStyleKey);
 
     DKGlassSyncPlatterMatteLayer(platter, matte);
+    DKGlassSyncPlatterPinkMistLayer(platter, pinkMist, lightBackdrop);
 
-    // 仅在清透玻璃档改写私有 glassEffect；柔雾底色直接由不透明纯 CALayer 覆盖，绝不向私有 Swift 属性写 nil。
-    if (!clear) {
+    // 清透玻璃与粉雾玻璃均改写私有 glassEffect（Clear + 对应染色）；
+    // 柔性粉雾直接由不透明纯 CALayer 覆盖，绝不向私有 Swift 属性写 nil。
+    if (!clear && !pinkMist) {
         if (!applied) return NO;                    // 没接管过，无需还原
         id original = objc_getAssociatedObject(platter, &kDKPlatterOriginalGlassKey);
         if (original && original != NSNull.null) {
@@ -462,7 +527,8 @@ static BOOL DKGlassApplyPlatterGlass(UIView *platter, UIUserInterfaceStyle style
     }
 
     // 同一只 platter 上已装同档就不再写：每写一次系统都要重建一次材质。
-    if (applied && applied.integerValue == (NSInteger)style) return NO;
+    NSInteger targetSig = (pinkMist ? 100 : 0) + (NSInteger)style;
+    if (applied && applied.integerValue == targetSig) return NO;
     if (gPlatterGlassProbed && !gPlatterGlassSupported) return NO;
 
     id current = nil;
@@ -489,7 +555,7 @@ static BOOL DKGlassApplyPlatterGlass(UIView *platter, UIUserInterfaceStyle style
         gPlatterGlassSupported = NO;
         return NO;
     }
-    objc_setAssociatedObject(platter, &kDKPlatterAppliedStyleKey, @(style), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(platter, &kDKPlatterAppliedStyleKey, @(targetSig), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [platter setNeedsLayout];
     return YES;
 }
@@ -497,15 +563,22 @@ static BOOL DKGlassApplyPlatterGlass(UIView *platter, UIUserInterfaceStyle style
 NSString *DKGlassPlatterGlassStatus(void) {
     UIView *platter = gPlatter;
     if (!platter) return @"未尝试（platter 尚未建立）";
+    if (DKGlassTabBarUsesMatte()) return @"柔性粉雾（非玻璃纯 CALayer 雾白底色）";
     if (gPlatterGlassProbed && !gPlatterGlassSupported) return @"属性不存在，已放弃——保持系统默认磨砂";
     NSNumber *applied = objc_getAssociatedObject(platter, &kDKPlatterAppliedStyleKey);
     if (!applied) {
+        if (DKGlassTabBarUsesPinkMistGlass()) return @"粉雾玻璃开启但尚未装上，下一次布局补";
         return DKGlassTabBarUsesClear() ? @"清透开关开启但尚未装上，下一次布局补"
                                         : @"清透开关关闭 · 系统默认磨砂";
     }
-    UIUserInterfaceStyle style = (UIUserInterfaceStyle)applied.integerValue;
-    UIColor *tint = DKGlassTintForStyle(style);
-    return [NSString stringWithFormat:@"已改写 · Clear · %@档 · 染色 %@",
+    NSInteger raw = applied.integerValue;
+    BOOL pinkMist = raw >= 100;
+    UIUserInterfaceStyle style = (UIUserInterfaceStyle)(pinkMist ? raw - 100 : raw);
+    UIColor *tint = pinkMist
+        ? DKVideoPinkMistGlassTintColor(style == UIUserInterfaceStyleLight)
+        : DKGlassTintForStyle(style);
+    return [NSString stringWithFormat:@"已改写 · %@ · %@档 · 染色 %@",
+            pinkMist ? @"粉雾玻璃（Clear）" : @"Clear",
             style == UIUserInterfaceStyleDark ? @"深色" : @"浅色",
             tint ? tint.description : @"(nil，浅色档)"];
 }
@@ -533,9 +606,14 @@ static void DKGlassApplyStyle(UIUserInterfaceStyle style) API_AVAILABLE(ios(26.0
     if (gBar) gBar.overrideUserInterfaceStyle = style;
     if (gPlusKey) {
         BOOL matte = DKGlassTabBarUsesMatte();
+        BOOL pinkMist = DKGlassTabBarUsesPinkMistGlass();
+        BOOL lightBackdrop = (gInkStyle != UIUserInterfaceStyleUnspecified)
+            ? (gInkStyle == UIUserInterfaceStyleLight)
+            : (style == UIUserInterfaceStyleLight);
         gPlusKey.overrideUserInterfaceStyle = matte ? UIUserInterfaceStyleLight : style;
         gPlusKey.effect = matte ? nil : DKGlassMakeGlassEffect(style, YES);
         DKGlassSyncPlusMatteBackdrop(gPlusKey.contentView, matte);
+        DKGlassSyncPlusPinkMistBackdrop(gPlusKey.contentView, pinkMist, lightBackdrop);
     }
     // platter 的玻璃在下一次布局里跟着重写；trait 变化未必伴随布局，主动踢一次。
     [gDouyinBar setNeedsLayout];
@@ -574,7 +652,6 @@ static void DKGlassObserveStyle(UIView *host) API_AVAILABLE(ios(26.0)) {
 // 只管内容色。材质档（override 与 Clear 染色）仍归 DKGlassApplyStyle 按场景 trait 管。
 static UIImage *DKGlassTitleImage(NSString *title, UIColor *color);
 
-static UIUserInterfaceStyle gInkStyle = UIUserInterfaceStyleUnspecified;
 // 上一次分类过的宿主文字色，按指针比对做缓存——这是逐帧路径，指针没变就不必再解析一次。
 static UIColor *gInkHostColor = nil;
 static BOOL gInkHostIsLight = NO;
@@ -692,6 +769,12 @@ static void DKGlassApplyInk(UIUserInterfaceStyle style) {
     gInkApplyCount++;
     DKGlassApplyItemImages();
     DKGlassSyncPlusInk();
+    if (gPlusKey && DKGlassTabBarUsesPinkMistGlass()) {
+        DKGlassSyncPlusPinkMistBackdrop(gPlusKey.contentView, YES, style == UIUserInterfaceStyleLight);
+    }
+    if (gPlatter && (DKGlassTabBarUsesPinkMistGlass() || DKGlassTabBarUsesSakuraSelected())) {
+        [gDouyinBar setNeedsLayout];
+    }
 }
 
 NSString *DKGlassInkStatus(void) {
@@ -2052,7 +2135,7 @@ static void DKGlassUpdate(AWENormalModeTabBar *douyinBar) API_AVAILABLE(ios(26.0
     DKGlassObserveStyle(douyinBar);
     // 监听之外再逐帧比对一次：冷启动首帧与刚挂上时都没有 trait 变化事件可等。
     DKGlassApplyStyle(douyinBar.window.windowScene.traitCollection.userInterfaceStyle);
-    // 取色排在最前：柔雾底色为 #F5F2F6 浅底，内容一律采用清晰深色；玻璃档跟宿主底色明暗走。
+    // 取色排在最前：柔性粉雾为 #F5F2F6 浅底，内容一律采用清晰深色；液态玻璃档（含粉雾玻璃）跟宿主底色明暗走。
     DKGlassApplyInk(DKGlassTabBarUsesMatte()
                     ? UIUserInterfaceStyleLight
                     : DKGlassInkStyleFor(buttons, (NSInteger)controller.selectedIndex, gGlassStyle));
@@ -2452,7 +2535,7 @@ UIView *DKGlassTabBarCollapsedHitView(void) {
     DKSettingsRegister(DKKeyGlassTabBar, ^AWESettingItemModel *{
         // 选定后立刻生效，不必等抖音下一次布局。
         AWESettingItemModel *item = DKMakeGlassChoiceWithMatte(
-            DKKeyGlassTabBar, DKKeyGlassTabBarClear, DKKeyGlassTabBarMatte, @"悬浮底栏外观", ^{
+            DKKeyGlassTabBar, DKKeyGlassTabBarClear, DKKeyGlassTabBarMatte, DKKeyGlassTabBarPinkMist, @"悬浮底栏外观", ^{
                 // 玻璃接管与否决定抖音底栏背景归谁管，背景让位与底栏页面沉浸跟着重判。
                 DKTabBarBackdropSetNeedsUpdate();
                 DKTabBarPageImmersionSetNeedsUpdate();
@@ -2474,7 +2557,8 @@ UIView *DKGlassTabBarCollapsedHitView(void) {
         return DKSettingsWithInfo(item,
             @"悬浮底栏以及短视频/短剧界面的相关搜索、合集、短剧条、社会榜、去汽水听、全屏观看、弹幕、清屏与倍速提示共用此材质。"
             @"模糊玻璃使用系统 Regular；清透玻璃显示更多背后细节；"
-            @"「柔雾底色」为视频同款纯净哑光雾白底色（#F5F2F6，非液态玻璃/非模糊玻璃，自动切换深色图标文字）。");
+            @"「柔性粉雾」为视频同款纯净哑光雾白底色（#F5F2F6，非液态玻璃/非模糊玻璃，自动切换深色图标文字）；"
+            @"「粉雾玻璃」为带视频同款樱粉微光与珍珠粉雾色系的透明液态玻璃，保留真实折射通透感。");
     });
 
     DKSettingsRegister(DKKeyGlassTabBarSelectedStyle, ^AWESettingItemModel *{
@@ -2485,7 +2569,7 @@ UIView *DKGlassTabBarCollapsedHitView(void) {
         });
         return DKSettingsWithInfo(item,
             @"切换 Dock 栏选中项高亮颜色：「柔粉微光」完全还原视频同款左上角樱粉微光渐隐至珍珠雾灰胶囊及淡光边；"
-            @"模糊玻璃、清透玻璃与柔雾底色下均生效，并完整保留滑动切换与弹性交互。需开启悬浮底栏外观。");
+            @"模糊玻璃、清透玻璃、柔性粉雾与粉雾玻璃下均生效，并完整保留滑动切换与弹性交互。需开启悬浮底栏外观。");
     });
 
     DKSettingsRegister(DKKeyGlassTabBarCollapseHideDot, ^AWESettingItemModel *{

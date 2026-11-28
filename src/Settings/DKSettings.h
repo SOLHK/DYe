@@ -85,9 +85,9 @@ AWESettingItemModel *DKMakeTextInputWithPrompt(NSString *key, NSString *title, N
 /// 前置联动按 key 判定。onChange 在选定并写入后、以及恢复写入后调用，可空。
 AWESettingItemModel *DKMakeGlassChoice(NSString *key, NSString *clearKey, NSString *title, void (^onChange)(void));
 
-/// 扩展材质单选：关闭 / 模糊玻璃 / 清透玻璃 / 柔雾底色（非液态/非模糊玻璃，视频同款 #F5F2F6 哑光雾白）。
+/// 扩展材质单选：关闭 / 模糊玻璃 / 清透玻璃 / 柔性粉雾（非液态哑光粉雾）/ 粉雾玻璃（透明液态玻璃 + 视频同款粉雾色系）。
 AWESettingItemModel *DKMakeGlassChoiceWithMatte(NSString *key, NSString *clearKey, NSString *matteKey,
-                                                NSString *title, void (^onChange)(void));
+                                                NSString *pinkMistKey, NSString *title, void (^onChange)(void));
 
 /// 点击后弹出 0–100 滑条。未写入过时显示 defaultPercent。onChange 在拖动写入时与恢复写入后调用，可空。
 AWESettingItemModel *DKMakePercentSlider(NSString *key, NSString *title, NSString *message,

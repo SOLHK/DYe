@@ -21,7 +21,9 @@
 @interface DKRelatedBarGlass : DKGlassFlexView
 @property (nonatomic) BOOL usesClearGlass;
 @property (nonatomic) BOOL usesMatteBackdrop;
+@property (nonatomic) BOOL usesPinkMistGlass;
 @property (nonatomic, strong) DKVideoMatteBackdropView *matteBackdrop;
+@property (nonatomic, strong) DKVideoPinkMistGlassView *pinkMistOverlay;
 @end
 @implementation DKRelatedBarGlass
 @end
@@ -125,12 +127,18 @@ void DKRelatedBarSyncGlass(UIView *host, CGRect frame) {
             objc_setAssociatedObject(host, &kDKRelatedBarGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         BOOL matte = DKGlassTabBarUsesMatte();
-        BOOL clear = DKPrefBool(DKKeyGlassTabBarClear) && !matte;
+        BOOL pinkMist = DKGlassTabBarUsesPinkMistGlass();
+        BOOL clear = DKPrefBool(DKKeyGlassTabBarClear) && !matte && !pinkMist;
         UIUserInterfaceStyle style = host.window.windowScene.traitCollection.userInterfaceStyle;
         if (matte) {
             UIView *content = glass.contentView;
-            if (fresh || !glass.usesMatteBackdrop || glass.effect != nil) {
+            if (glass.pinkMistOverlay) {
+                [glass.pinkMistOverlay removeFromSuperview];
+                glass.pinkMistOverlay = nil;
+            }
+            if (fresh || !glass.usesMatteBackdrop || glass.usesPinkMistGlass || glass.effect != nil) {
                 glass.usesMatteBackdrop = YES;
+                glass.usesPinkMistGlass = NO;
                 glass.usesClearGlass = NO;
                 glass.effect = nil;
                 if (!glass.matteBackdrop) {
@@ -145,12 +153,26 @@ void DKRelatedBarSyncGlass(UIView *host, CGRect frame) {
                 [glass.matteBackdrop removeFromSuperview];
                 glass.matteBackdrop = nil;
             }
-            if (fresh || glass.usesMatteBackdrop || glass.effect == nil
+            if (fresh || glass.usesMatteBackdrop || glass.usesPinkMistGlass != pinkMist || glass.effect == nil
                 || glass.usesClearGlass != clear || glass.overrideUserInterfaceStyle != style) {
                 glass.usesMatteBackdrop = NO;
+                glass.usesPinkMistGlass = pinkMist;
                 glass.usesClearGlass = clear;
                 glass.overrideUserInterfaceStyle = style;
                 glass.effect = DKGlassTabBarMakeEffect(style, YES);
+            }
+            UIView *content = glass.contentView;
+            if (pinkMist) {
+                if (!glass.pinkMistOverlay) {
+                    glass.pinkMistOverlay = [[DKVideoPinkMistGlassView alloc] initWithFrame:content.bounds];
+                    glass.pinkMistOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+                }
+                glass.pinkMistOverlay.lightBackdrop = NO;
+                if (glass.pinkMistOverlay.superview != content) [content insertSubview:glass.pinkMistOverlay atIndex:0];
+                if (!CGRectEqualToRect(glass.pinkMistOverlay.frame, content.bounds)) glass.pinkMistOverlay.frame = content.bounds;
+            } else if (glass.pinkMistOverlay) {
+                [glass.pinkMistOverlay removeFromSuperview];
+                glass.pinkMistOverlay = nil;
             }
         }
         if (!CGRectEqualToRect(glass.frame, frame)) glass.frame = frame;

@@ -37,6 +37,7 @@ typedef NS_ENUM(NSInteger, DKTopChannelTouchMode) {
 static BOOL gDKTopChannelDragging = NO;
 static char kDKGlassMaterialKey;
 static char kDKGlassMatteBackdropKey;
+static char kDKGlassPinkMistOverlayKey;
 static char kDKGlassSakuraPillKey;
 static char kDKArrowCircleKey;
 static char kDKTabOrigColorKey;
@@ -51,7 +52,7 @@ BOOL DKTopChannelArrowContainsPoint(UIView *arrow, CGPoint point, BOOL *handled)
 API_AVAILABLE(ios(26.0))
 static UIGlassEffect *DKTopBarGlassMakeEffect(DKTopBarGlassMaterial material, UIColor *tint, BOOL interactive) {
     UIGlassEffect *effect = [UIGlassEffect effectWithStyle:
-        material.clear ? UIGlassEffectStyleClear : UIGlassEffectStyleRegular];
+        (material.clear || material.pinkMist) ? UIGlassEffectStyleClear : UIGlassEffectStyleRegular];
     effect.tintColor = tint;
     effect.interactive = interactive;
     return effect;
@@ -75,7 +76,26 @@ static void DKTopBarSyncMatteBackdrop(UIVisualEffectView *glass, BOOL enabled) {
     }
 }
 
-static void DKTopBarSyncSakuraPill(UIVisualEffectView *pill, BOOL enabled, BOOL lightBackdrop) {
+static void DKTopBarSyncPinkMistOverlay(UIVisualEffectView *glass, BOOL enabled, BOOL lightBackdrop) {
+    if (!glass) return;
+    UIView *content = glass.contentView;
+    DKVideoPinkMistGlassView *overlay = objc_getAssociatedObject(glass, &kDKGlassPinkMistOverlayKey);
+    if (enabled) {
+        if (!overlay) {
+            overlay = [[DKVideoPinkMistGlassView alloc] initWithFrame:content.bounds];
+            overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            objc_setAssociatedObject(glass, &kDKGlassPinkMistOverlayKey, overlay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        overlay.lightBackdrop = lightBackdrop;
+        if (overlay.superview != content) [content insertSubview:overlay atIndex:0];
+        if (!CGRectEqualToRect(overlay.frame, content.bounds)) overlay.frame = content.bounds;
+    } else if (overlay) {
+        [overlay removeFromSuperview];
+        objc_setAssociatedObject(glass, &kDKGlassPinkMistOverlayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
+static void DKTopBarSyncSakuraPill(UIVisualEffectView *pill, BOOL enabled, BOOL lightBackdrop, BOOL translucentGlass) {
     if (!pill) return;
     UIView *content = pill.contentView;
     DKVideoSelectedPillView *sakura = objc_getAssociatedObject(pill, &kDKGlassSakuraPillKey);
@@ -86,6 +106,7 @@ static void DKTopBarSyncSakuraPill(UIVisualEffectView *pill, BOOL enabled, BOOL 
             objc_setAssociatedObject(pill, &kDKGlassSakuraPillKey, sakura, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         sakura.lightBackdrop = lightBackdrop;
+        sakura.translucentGlass = translucentGlass;
         if (sakura.superview != content) [content insertSubview:sakura atIndex:0];
         if (!CGRectEqualToRect(sakura.frame, content.bounds)) sakura.frame = content.bounds;
     } else if (sakura) {
@@ -96,24 +117,39 @@ static void DKTopBarSyncSakuraPill(UIVisualEffectView *pill, BOOL enabled, BOOL 
 
 void DKTopBarGlassApplyMaterial(UIVisualEffectView *glass, DKTopBarGlassMaterial material, UIColor *tint,
                                 BOOL interactive) {
-    NSInteger signature = (material.clear ? 1 : 0) | (material.lightContent ? 2 : 0) | (material.matte ? 4 : 0);
+    BOOL wantPinkOverlay = material.pinkMist && (tint == nil);
+    NSInteger signature = (material.clear ? 1 : 0)
+        | (material.lightContent ? 2 : 0)
+        | (material.matte ? 4 : 0)
+        | (material.pinkMist ? 8 : 0)
+        | (tint != nil ? 16 : 0)
+        | (material.sakuraPill ? 32 : 0);
     NSNumber *installed = objc_getAssociatedObject(glass, &kDKGlassMaterialKey);
     if (installed && installed.integerValue == signature) {
         if (material.matte) DKTopBarSyncMatteBackdrop(glass, YES);
+        else if (wantPinkOverlay) DKTopBarSyncPinkMistOverlay(glass, YES, material.lightContent);
         return;
     }
     objc_setAssociatedObject(glass, &kDKGlassMaterialKey, @(signature), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     if (material.matte) {
         glass.effect = nil;
+        DKTopBarSyncPinkMistOverlay(glass, NO, NO);
         DKTopBarSyncMatteBackdrop(glass, YES);
         return;
     }
     DKTopBarSyncMatteBackdrop(glass, NO);
+    DKTopBarSyncPinkMistOverlay(glass, wantPinkOverlay, material.lightContent);
 
-    // Clear 对 overrideUserInterfaceStyle 不敏感，深色靠染色；Regular 靠外观。
-    UIColor *resolved = tint ?: (material.clear && !material.lightContent
-        ? DKGlassTintForStyle(UIUserInterfaceStyleDark) : nil);
+    // Clear 与粉雾玻璃对 overrideUserInterfaceStyle 不敏感，靠染色；Regular 靠外观。
+    UIColor *resolved = tint;
+    if (!resolved) {
+        if (material.pinkMist) {
+            resolved = DKVideoPinkMistGlassTintColor(material.lightContent);
+        } else if (material.clear && !material.lightContent) {
+            resolved = DKGlassTintForStyle(UIUserInterfaceStyleDark);
+        }
+    }
     void (^changes)(void) = ^{
         glass.overrideUserInterfaceStyle = material.lightContent ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
         glass.effect = DKTopBarGlassMakeEffect(material, resolved, interactive);
@@ -315,8 +351,8 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
 
 - (void)applyArrowMaterial {
     if (!_arrowCircle) return;
-    // 不加深色染色：圆钮比胶囊略亮，与选中块区分；柔雾底色下使用深色箭头。
-    DKTopBarGlassApplyMaterial(_arrowCircle, _material, UIColor.clearColor, YES);
+    // 粉雾玻璃沿用视频同款粉雾液态玻璃叠层；普通玻璃不加深色染色以区别于选中块；柔性粉雾下使用深色箭头。
+    DKTopBarGlassApplyMaterial(_arrowCircle, _material, _material.pinkMist ? nil : UIColor.clearColor, YES);
     _arrowIcon.tintColor = (_material.lightContent || _material.matte)
         ? [UIColor colorWithWhite:kDKArrowIconInkWhite alpha:1.0] : UIColor.whiteColor;
 }
@@ -325,22 +361,37 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
     _material = material;
     DKTopBarGlassApplyMaterial(_capsule, material, nil, NO);
     if (material.sakuraPill) {
-        // 视频同款樱粉微光选中胶囊（无论胶囊底板为玻璃还是柔雾底色，均 1:1 渲染）
         _pill.contentView.backgroundColor = UIColor.clearColor;
-        _pill.effect = nil;
-        DKTopBarSyncMatteBackdrop(_pill, NO);
-        objc_setAssociatedObject(_pill, &kDKGlassMaterialKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        DKTopBarSyncSakuraPill(_pill, YES, material.matte || material.lightContent);
+        if (material.matte) {
+            // 柔性粉雾下：视频同款 1:1 实感樱粉微光选中胶囊
+            _pill.effect = nil;
+            DKTopBarSyncMatteBackdrop(_pill, NO);
+            DKTopBarSyncPinkMistOverlay(_pill, NO, NO);
+            objc_setAssociatedObject(_pill, &kDKGlassMaterialKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            DKTopBarSyncSakuraPill(_pill, YES, YES, NO);
+        } else {
+            // 液态玻璃（模糊 / 清透 / 粉雾玻璃）下：保留真实液态玻璃折射与按压形变，叠加透明樱粉微光
+            DKTopBarGlassMaterial pillMat = material;
+            pillMat.clear = YES;
+            DKTopBarGlassApplyMaterial(_pill, pillMat, DKVideoPinkMistSelectedTintColor(material.lightContent), YES);
+            DKTopBarSyncSakuraPill(_pill, YES, material.lightContent, YES);
+        }
     } else if (material.matte) {
-        // 柔雾底色 + 默认选中：使用柔和珍珠雾灰选中块，避免深黑斑块
+        // 柔性粉雾 + 默认选中：使用柔和珍珠雾灰选中块，避免深黑斑块
         _pill.effect = nil;
-        DKTopBarSyncSakuraPill(_pill, NO, YES);
+        DKTopBarSyncSakuraPill(_pill, NO, YES, NO);
+        DKTopBarSyncPinkMistOverlay(_pill, NO, NO);
         objc_setAssociatedObject(_pill, &kDKGlassMaterialKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         DKTopBarSyncMatteBackdrop(_pill, NO);
         _pill.contentView.backgroundColor = [UIColor colorWithRed:228.0 / 255.0 green:226.0 / 255.0 blue:232.0 / 255.0 alpha:0.92];
+    } else if (material.pinkMist) {
+        // 粉雾玻璃 + 默认选中：使用同色系透明樱粉液态玻璃选中块，与粉雾玻璃无缝呼应
+        _pill.contentView.backgroundColor = UIColor.clearColor;
+        DKTopBarSyncSakuraPill(_pill, NO, NO, NO);
+        DKTopBarGlassApplyMaterial(_pill, material, DKVideoPinkMistSelectedTintColor(material.lightContent), YES);
     } else {
         _pill.contentView.backgroundColor = UIColor.clearColor;
-        DKTopBarSyncSakuraPill(_pill, NO, NO);
+        DKTopBarSyncSakuraPill(_pill, NO, NO, NO);
         UIColor *pillTint = [UIColor colorWithWhite:0.0 alpha:material.lightContent ? kDKPillTintOnLight : kDKPillTintOnDark];
         DKTopBarGlassApplyMaterial(_pill, material, pillTint, YES);
     }

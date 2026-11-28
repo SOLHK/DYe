@@ -17,9 +17,11 @@
 @interface DKPlaybackGlassState : NSObject
 @property (nonatomic, strong) DKGlassFlexView *glass;
 @property (nonatomic, strong) DKVideoMatteBackdropView *matteBackdrop;
+@property (nonatomic, strong) DKVideoPinkMistGlassView *pinkMistOverlay;
 @property (nonatomic) BOOL originalClips;
 @property (nonatomic) BOOL clear;
 @property (nonatomic) BOOL matte;
+@property (nonatomic) BOOL pinkMist;
 @property (nonatomic) UIUserInterfaceStyle style;
 @end
 @implementation DKPlaybackGlassState
@@ -36,7 +38,7 @@ static BOOL DKPlaybackGlassEnabled(void) {
     return DKGlassOSAvailable() && DKGlassTabBarActive();
 }
 
-// 短视频 / 短剧界面的原生独立按钮（如「全屏观看」「弹幕」）：在柔雾底色下统一为视频同款 #F5F2F6 哑光雾白。
+// 短视频 / 短剧界面的原生独立按钮（如「全屏观看」「弹幕」）：在柔性粉雾下统一为视频同款 #F5F2F6 哑光雾白。
 static void DKFeedButtonMatteSync(UIView *host) {
     if (!host) return;
     [gDKFeedMatteButtons addObject:host];
@@ -88,6 +90,7 @@ static void DKPlaybackGlassSync(UIView *host, CGRect frame, BOOL enabled, BOOL i
         if (state) {
             if (state.matte) DKVideoStyleApplyDarkInk(host, NO);
             [state.matteBackdrop removeFromSuperview];
+            [state.pinkMistOverlay removeFromSuperview];
             [state.glass removeFromSuperview];
             if (!host.clipsToBounds) host.clipsToBounds = state.originalClips;
             objc_setAssociatedObject(host, &kDKPlaybackGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -104,7 +107,8 @@ static void DKPlaybackGlassSync(UIView *host, CGRect frame, BOOL enabled, BOOL i
     }
     UIUserInterfaceStyle style = scene.traitCollection.userInterfaceStyle;
     BOOL matte = DKGlassTabBarUsesMatte();
-    BOOL clear = DKPrefBool(DKKeyGlassTabBarClear) && !matte;
+    BOOL pinkMist = DKGlassTabBarUsesPinkMistGlass();
+    BOOL clear = DKPrefBool(DKKeyGlassTabBarClear) && !matte && !pinkMist;
     BOOL fresh = state == nil;
     if (fresh) {
         state = [DKPlaybackGlassState new];
@@ -121,8 +125,13 @@ static void DKPlaybackGlassSync(UIView *host, CGRect frame, BOOL enabled, BOOL i
     if (!CGRectEqualToRect(state.glass.frame, frame)) state.glass.frame = frame;
     if (matte) {
         UIView *content = state.glass.contentView;
-        if (fresh || !state.matte || state.glass.effect != nil) {
+        if (state.pinkMistOverlay) {
+            [state.pinkMistOverlay removeFromSuperview];
+            state.pinkMistOverlay = nil;
+        }
+        if (fresh || !state.matte || state.pinkMist || state.glass.effect != nil) {
             state.matte = YES;
+            state.pinkMist = NO;
             state.clear = NO;
             state.style = style;
             state.glass.effect = nil;
@@ -140,16 +149,27 @@ static void DKPlaybackGlassSync(UIView *host, CGRect frame, BOOL enabled, BOOL i
             [state.matteBackdrop removeFromSuperview];
             state.matteBackdrop = nil;
         }
-        if (fresh || state.matte || state.clear != clear || state.style != style || state.glass.effect == nil) {
+        if (fresh || state.matte || state.pinkMist != pinkMist || state.clear != clear
+            || state.style != style || state.glass.effect == nil) {
             state.matte = NO;
+            state.pinkMist = pinkMist;
             state.clear = clear;
             state.style = style;
             state.glass.overrideUserInterfaceStyle = style;
-            UIGlassEffect *effect = [UIGlassEffect effectWithStyle:
-                clear ? UIGlassEffectStyleClear : UIGlassEffectStyleRegular];
-            if (clear) effect.tintColor = DKGlassTintForStyle(style);
-            effect.interactive = interactive;
-            state.glass.effect = effect;
+            state.glass.effect = DKGlassTabBarMakeEffect(style, interactive);
+        }
+        UIView *content = state.glass.contentView;
+        if (pinkMist) {
+            if (!state.pinkMistOverlay) {
+                state.pinkMistOverlay = [[DKVideoPinkMistGlassView alloc] initWithFrame:content.bounds];
+                state.pinkMistOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            }
+            state.pinkMistOverlay.lightBackdrop = NO;
+            if (state.pinkMistOverlay.superview != content) [content insertSubview:state.pinkMistOverlay atIndex:0];
+            if (!CGRectEqualToRect(state.pinkMistOverlay.frame, content.bounds)) state.pinkMistOverlay.frame = content.bounds;
+        } else if (state.pinkMistOverlay) {
+            [state.pinkMistOverlay removeFromSuperview];
+            state.pinkMistOverlay = nil;
         }
     }
 }
