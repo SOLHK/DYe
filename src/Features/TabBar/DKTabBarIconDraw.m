@@ -217,6 +217,14 @@ static void DKDrawCircle(CGContextRef context, CGFloat cx, CGFloat cy, CGFloat r
     CGContextDrawPath(context, mode);
 }
 
+static void DKDrawRoundedRect(CGContextRef context, CGRect rect, CGFloat radius, CGPathDrawingMode mode, CGFloat lineWidth) {
+    CGPathRef path = CGPathCreateWithRoundedRect(rect, radius, radius, NULL);
+    CGContextAddPath(context, path);
+    CGContextSetLineWidth(context, lineWidth);
+    CGContextDrawPath(context, mode);
+    CGPathRelease(path);
+}
+
 // 设计稿里 mask 的「黑」：Clear 混合把已画内容挖掉。
 static void DKBeginCut(CGContextRef context) {
     CGContextSetBlendMode(context, kCGBlendModeClear);
@@ -256,6 +264,72 @@ static const char *const kDKBubble = "M12 4.4c4.5 0 8.15 3.1 8.15 6.95S16.5 18.3
 static const char *const kDKMeBody = "M4.9 19.75c.6-3.6 3.55-5.75 7.1-5.75s6.5 2.15 7.1 5.75";
 static const char *const kDKMeBodyFill = "M4.9 19.75c.6-3.6 3.55-5.75 7.1-5.75s6.5 2.15 7.1 5.75a.8.8 0 0 1-.79.93H5.69a.8.8 0 0 1-.79-.93Z";
 static const char *const kDKCamera = "M5.6 6.8h2.4l1.15-1.8a1.6 1.6 0 0 1 1.35-.75h3a1.6 1.6 0 0 1 1.35.75L16 6.8h2.4a2.85 2.85 0 0 1 2.85 2.85v7.25a2.85 2.85 0 0 1-2.85 2.85H5.6a2.85 2.85 0 0 1-2.85-2.85V9.65A2.85 2.85 0 0 1 5.6 6.8Z";
+
+// 首页可选图标路径
+// 图一左1：IG 开放底拱房屋（连续单轮廓，底部中段向上拱起镂空）
+static const char *const kDKIGHouse =
+    "M11.15 4.25 L4.85 9.65 A1.75 1.75 0 0 0 4.25 10.98 V18.5 A1.35 1.35 0 0 0 5.6 19.85 "
+    "H8.55 A0.8 0.8 0 0 0 9.35 19.05 V15.3 A2.65 2.65 0 0 1 14.65 15.3 V19.05 A0.8 0.8 0 0 0 15.45 19.85 "
+    "H18.4 A1.35 1.35 0 0 0 19.75 18.5 V10.98 A1.75 1.75 0 0 0 19.15 9.65 L12.85 4.25 A1.3 1.3 0 0 0 11.15 4.25 Z";
+static const char *const kDKIGHouseSolid =
+    "M11.15 4.25 L4.85 9.65 A1.75 1.75 0 0 0 4.25 10.98 V18.5 A1.35 1.35 0 0 0 5.6 19.85 "
+    "H18.4 A1.35 1.35 0 0 0 19.75 18.5 V10.98 A1.75 1.75 0 0 0 19.15 9.65 L12.85 4.25 A1.3 1.3 0 0 0 11.15 4.25 Z";
+static const char *const kDKIGHouseArchCut = "M9.35 21.4 V15.2 A2.65 2.65 0 0 1 14.65 15.2 V21.4 Z";
+// 图一左2：竖屏播放居中三角
+static const char *const kDKPortraitPlayTri =
+    "M10.15 9.85 C10.15 9.15 10.9 8.75 11.48 9.12 L14.85 11.27 C15.38 11.61 15.38 12.39 14.85 12.73 "
+    "L11.48 14.88 C10.9 15.25 10.15 14.85 10.15 14.15 Z";
+// 图二左1：横屏播放居中三角
+static const char *const kDKLandscapePlayTri =
+    "M10.05 9.65 C10.05 8.95 10.82 8.53 11.42 8.9 L15.2 11.25 C15.76 11.6 15.76 12.4 15.2 12.75 "
+    "L11.42 15.1 C10.82 15.47 10.05 15.05 10.05 14.35 Z";
+// 图三左1：TikTok 圆角房屋 + 悬浮竖槽
+static const char *const kDKTikTokHouse =
+    "M11.0 4.55 L4.95 9.65 A2.1 2.1 0 0 0 4.2 11.25 V17.65 A2.1 2.1 0 0 0 6.3 19.75 H17.7 "
+    "A2.1 2.1 0 0 0 19.8 17.65 V11.25 A2.1 2.1 0 0 0 19.05 9.65 L13.0 4.55 A1.55 1.55 0 0 0 11.0 4.55 Z";
+static const char *const kDKTikTokHouseSlot = "M12 13.1 V16.45";
+
+// 朋友可选图标路径
+// 图二左2：左小右大动态双人剪影
+static const char *const kDKDuoRightBody =
+    "M9.05 18.25 C9.35 14.75 11.65 12.75 14.6 12.75 C17.55 12.75 19.85 14.75 20.15 18.25 "
+    "A1.05 1.05 0 0 1 19.1 19.45 H10.1 A1.05 1.05 0 0 1 9.05 18.25 Z";
+static const char *const kDKDuoLeftBodyFill =
+    "M3.75 18.45 C3.95 15.65 5.6 13.95 7.85 13.95 C9.2 13.95 10.3 14.45 11.1 15.35 V19.45 H4.75 "
+    "A1.0 1.0 0 0 1 3.75 18.45 Z";
+static const char *const kDKDuoLeftBodyStroke =
+    "M8.1 19.45 H4.75 A1.0 1.0 0 0 1 3.75 18.45 C3.95 15.65 5.6 13.95 7.85 13.95 C8.6 13.95 9.25 14.12 9.85 14.42";
+// 图三左2：TikTok 左大右小平底双人
+static const char *const kDKTikTokFriendsLeftBody =
+    "M3.75 18.35 C4.05 14.95 6.2 13.0 9.0 13.0 C11.8 13.0 13.95 14.95 14.25 18.35 "
+    "A1.05 1.05 0 0 1 13.2 19.5 H4.8 A1.05 1.05 0 0 1 3.75 18.35 Z";
+static const char *const kDKTikTokFriendsRightFill =
+    "M12.9 15.1 C13.75 14.2 14.95 13.85 16.25 13.85 C18.5 13.85 20.05 15.55 20.25 18.45 "
+    "A0.98 0.98 0 0 1 19.27 19.5 H12.9 Z";
+static const char *const kDKTikTokFriendsRightStroke =
+    "M14.2 14.35 C14.8 14.0 15.5 13.85 16.25 13.85 C18.5 13.85 20.05 15.55 20.25 18.45 "
+    "A0.98 0.98 0 0 1 19.27 19.5 H15.8";
+
+// 消息可选图标路径
+// 图一左3：IG 纸飞机（平顶翼缘 + 右上机头 + 中轴折痕）
+static const char *const kDKPaperPlane =
+    "M19.85 6.85 L13.15 19.15 C12.68 20.02 11.4 19.9 11.1 18.96 L9.35 12.65 L4.18 7.55 "
+    "C3.48 6.86 3.97 5.68 4.96 5.68 H18.92 C19.74 5.68 20.25 6.12 19.85 6.85 Z";
+static const char *const kDKPaperPlaneCreaseStroke = "M9.45 12.55 L19.1 6.35";
+static const char *const kDKPaperPlaneCreaseCut = "M9.35 12.65 L16.5 8.05";
+// 图三左3：TikTok 方圆气泡 + 左下小尾 + 居中横线
+static const char *const kDKTikTokInboxBubble =
+    "M7.4 4.4 H16.6 A3.2 3.2 0 0 1 19.8 7.6 V13.6 A3.2 3.2 0 0 1 16.6 16.8 H11.8 "
+    "L8.55 19.75 A0.65 0.65 0 0 1 7.45 19.27 V16.8 H7.4 A3.2 3.2 0 0 1 4.2 13.6 V7.6 A3.2 3.2 0 0 1 7.4 4.4 Z";
+static const char *const kDKTikTokInboxDash = "M9.5 10.6 H14.5";
+
+// 我的可选图标路径
+// 图二左3：圆框人像未选肩弧
+static const char *const kDKCircleMeShoulderArc = "M6.2 18.6 C7.15 15.65 9.35 14.2 12.0 14.2 C14.65 14.2 16.85 15.65 17.8 18.6";
+// 图三左4：TikTok 平底圆肩人像
+static const char *const kDKTikTokMeBody =
+    "M4.75 18.4 C5.15 15.0 7.95 13.3 12.0 13.3 C16.05 13.3 18.85 15.0 19.25 18.4 "
+    "A1.15 1.15 0 0 1 18.1 19.7 H5.9 A1.15 1.15 0 0 1 4.75 18.4 Z";
 
 // 照相机镜头与闪光点：镜头半径 3.45，镜头环挖空到描边外沿，环内补回镜片。
 static const CGFloat kDKLensX = 12.0, kDKLensY = 13.2, kDKLensRadius = 3.45;
@@ -332,17 +406,184 @@ static void DKDrawMe(CGContextRef context, BOOL filled) {
     }
 }
 
-void DKTabBarDrawGlyph(CGContextRef context, DKTabBarGlyph glyph, BOOL filled, CGRect rect, CGColorRef color) {
+static void DKDrawHomeVariant(CGContextRef context, NSInteger variant, BOOL filled) {
+    switch ((DKTabBarHomeVariant)variant) {
+        case DKTabBarHomeVariantIGHouse:
+            if (filled) {
+                DKDrawPath(context, kDKIGHouseSolid, kCGPathFillStroke, kDKLineWidth);
+                DKBeginCut(context);
+                DKDrawPath(context, kDKIGHouseArchCut, kCGPathFill, 0);
+                DKEndCut(context);
+            } else {
+                DKDrawPath(context, kDKIGHouse, kCGPathStroke, kDKLineWidth);
+            }
+            break;
+        case DKTabBarHomeVariantPortraitPlay:
+            if (filled) {
+                DKDrawRoundedRect(context, CGRectMake(5.7, 3.8, 12.6, 16.4), 4.1, kCGPathFillStroke, kDKLineWidth);
+                DKBeginCut(context);
+                DKDrawPath(context, kDKPortraitPlayTri, kCGPathFill, 0);
+                DKEndCut(context);
+            } else {
+                DKDrawRoundedRect(context, CGRectMake(5.7, 3.8, 12.6, 16.4), 4.1, kCGPathStroke, kDKLineWidth);
+                DKDrawPath(context, kDKPortraitPlayTri, kCGPathFill, 0);
+            }
+            break;
+        case DKTabBarHomeVariantLandscapePlay:
+            if (filled) {
+                DKDrawRoundedRect(context, CGRectMake(3.8, 5.7, 16.4, 12.6), 3.4, kCGPathFillStroke, kDKLineWidth);
+                DKBeginCut(context);
+                DKDrawPath(context, kDKLandscapePlayTri, kCGPathFill, 0);
+                DKEndCut(context);
+            } else {
+                DKDrawRoundedRect(context, CGRectMake(3.8, 5.7, 16.4, 12.6), 3.4, kCGPathStroke, kDKLineWidth);
+                DKDrawPath(context, kDKLandscapePlayTri, kCGPathFill, 0);
+            }
+            break;
+        case DKTabBarHomeVariantTikTokHouse:
+            if (filled) {
+                DKDrawPath(context, kDKTikTokHouse, kCGPathFillStroke, kDKLineWidth);
+                DKBeginCut(context);
+                DKDrawPath(context, kDKTikTokHouseSlot, kCGPathStroke, 2.05);
+                DKEndCut(context);
+            } else {
+                DKDrawPath(context, kDKTikTokHouse, kCGPathStroke, kDKLineWidth);
+                DKDrawPath(context, kDKTikTokHouseSlot, kCGPathStroke, kDKLineWidth);
+            }
+            break;
+        default:
+            DKDrawHome(context, filled);
+            break;
+    }
+}
+
+static void DKDrawFriendsVariant(CGContextRef context, NSInteger variant, BOOL filled) {
+    switch ((DKTabBarFriendsVariant)variant) {
+        case DKTabBarFriendsVariantSilhouette:
+            if (filled) {
+                DKDrawCircle(context, 7.2, 9.1, 2.15, kCGPathFillStroke, kDKLineWidth);
+                DKDrawPath(context, kDKDuoLeftBodyFill, kCGPathFillStroke, kDKLineWidth);
+                DKBeginCut(context);
+                DKDrawCircle(context, 14.6, 7.6, 2.85, kCGPathFillStroke, kDKLineWidth + 2.0);
+                DKDrawPath(context, kDKDuoRightBody, kCGPathFillStroke, kDKLineWidth + 2.0);
+                DKEndCut(context);
+                DKDrawCircle(context, 14.6, 7.6, 2.85, kCGPathFillStroke, kDKLineWidth);
+                DKDrawPath(context, kDKDuoRightBody, kCGPathFillStroke, kDKLineWidth);
+            } else {
+                DKDrawCircle(context, 14.6, 7.6, 2.85, kCGPathStroke, kDKLineWidth);
+                DKDrawPath(context, kDKDuoRightBody, kCGPathStroke, kDKLineWidth);
+                DKDrawCircle(context, 7.2, 9.1, 2.15, kCGPathStroke, kDKLineWidth);
+                DKDrawPath(context, kDKDuoLeftBodyStroke, kCGPathStroke, kDKLineWidth);
+            }
+            break;
+        case DKTabBarFriendsVariantTikTok:
+            if (filled) {
+                DKDrawCircle(context, 16.5, 8.9, 2.15, kCGPathFillStroke, kDKLineWidth);
+                DKDrawPath(context, kDKTikTokFriendsRightFill, kCGPathFillStroke, kDKLineWidth);
+                DKBeginCut(context);
+                DKDrawCircle(context, 9.0, 7.6, 2.8, kCGPathFillStroke, kDKLineWidth + 2.0);
+                DKDrawPath(context, kDKTikTokFriendsLeftBody, kCGPathFillStroke, kDKLineWidth + 2.0);
+                DKEndCut(context);
+                DKDrawCircle(context, 9.0, 7.6, 2.8, kCGPathFillStroke, kDKLineWidth);
+                DKDrawPath(context, kDKTikTokFriendsLeftBody, kCGPathFillStroke, kDKLineWidth);
+            } else {
+                DKDrawCircle(context, 9.0, 7.6, 2.8, kCGPathStroke, kDKLineWidth);
+                DKDrawPath(context, kDKTikTokFriendsLeftBody, kCGPathStroke, kDKLineWidth);
+                DKDrawCircle(context, 16.5, 8.9, 2.15, kCGPathStroke, kDKLineWidth);
+                DKDrawPath(context, kDKTikTokFriendsRightStroke, kCGPathStroke, kDKLineWidth);
+            }
+            break;
+        default:
+            DKDrawFriends(context, filled);
+            break;
+    }
+}
+
+static void DKDrawMessageVariant(CGContextRef context, NSInteger variant, BOOL filled) {
+    switch ((DKTabBarMessageVariant)variant) {
+        case DKTabBarMessageVariantPaperPlane:
+            if (filled) {
+                DKDrawPath(context, kDKPaperPlane, kCGPathFillStroke, kDKLineWidth);
+                DKBeginCut(context);
+                DKDrawPath(context, kDKPaperPlaneCreaseCut, kCGPathStroke, 1.75);
+                DKEndCut(context);
+            } else {
+                DKDrawPath(context, kDKPaperPlane, kCGPathStroke, kDKLineWidth);
+                DKDrawPath(context, kDKPaperPlaneCreaseStroke, kCGPathStroke, kDKLineWidth);
+            }
+            break;
+        case DKTabBarMessageVariantTikTokInbox:
+            if (filled) {
+                DKDrawPath(context, kDKTikTokInboxBubble, kCGPathFillStroke, kDKLineWidth);
+                DKBeginCut(context);
+                DKDrawPath(context, kDKTikTokInboxDash, kCGPathStroke, 2.1);
+                DKEndCut(context);
+            } else {
+                DKDrawPath(context, kDKTikTokInboxBubble, kCGPathStroke, kDKLineWidth);
+                DKDrawPath(context, kDKTikTokInboxDash, kCGPathStroke, 2.0);
+            }
+            break;
+        default:
+            DKDrawMessage(context, filled);
+            break;
+    }
+}
+
+static void DKDrawMeVariant(CGContextRef context, NSInteger variant, BOOL filled) {
+    switch ((DKTabBarMeVariant)variant) {
+        case DKTabBarMeVariantCircleAvatar:
+            if (filled) {
+                DKDrawCircle(context, 12.0, 12.0, 8.35, kCGPathFillStroke, kDKLineWidth);
+                CGContextSaveGState(context);
+                CGContextAddEllipseInRect(context, CGRectMake(12.0 - 7.8, 12.0 - 7.8, 15.6, 15.6));
+                CGContextClip(context);
+                DKBeginCut(context);
+                DKDrawCircle(context, 12.0, 9.3, 2.85, kCGPathFill, 0);
+                CGContextAddEllipseInRect(context, CGRectMake(12.0 - 5.6, 19.6 - 5.6, 11.2, 11.2));
+                CGContextDrawPath(context, kCGPathFill);
+                DKEndCut(context);
+                CGContextRestoreGState(context);
+            } else {
+                DKDrawCircle(context, 12.0, 12.0, 8.35, kCGPathStroke, kDKLineWidth);
+                DKDrawCircle(context, 12.0, 9.4, 2.55, kCGPathStroke, 1.65);
+                CGContextSaveGState(context);
+                CGContextAddEllipseInRect(context, CGRectMake(12.0 - 8.15, 12.0 - 8.15, 16.3, 16.3));
+                CGContextClip(context);
+                DKDrawPath(context, kDKCircleMeShoulderArc, kCGPathStroke, 1.65);
+                CGContextRestoreGState(context);
+            }
+            break;
+        case DKTabBarMeVariantTikTokProfile:
+            if (filled) {
+                DKDrawCircle(context, 12.0, 7.6, 3.25, kCGPathFillStroke, kDKLineWidth);
+                DKDrawPath(context, kDKTikTokMeBody, kCGPathFillStroke, kDKLineWidth);
+            } else {
+                DKDrawCircle(context, 12.0, 7.6, 3.25, kCGPathStroke, kDKLineWidth);
+                DKDrawPath(context, kDKTikTokMeBody, kCGPathStroke, kDKLineWidth);
+            }
+            break;
+        default:
+            DKDrawMe(context, filled);
+            break;
+    }
+}
+
+void DKTabBarDrawGlyphVariant(CGContextRef context, DKTabBarGlyph glyph, NSInteger variant,
+                              BOOL filled, CGRect rect, CGColorRef color) {
     if (!context) return;
     DKBeginGlyph(context, rect, color);
     switch (glyph) {
-        case DKTabBarGlyphHome: DKDrawHome(context, filled); break;
+        case DKTabBarGlyphHome: DKDrawHomeVariant(context, variant, filled); break;
         case DKTabBarGlyphMall: DKDrawMall(context, filled); break;
-        case DKTabBarGlyphFriends: DKDrawFriends(context, filled); break;
-        case DKTabBarGlyphMessage: DKDrawMessage(context, filled); break;
-        case DKTabBarGlyphMe: DKDrawMe(context, filled); break;
+        case DKTabBarGlyphFriends: DKDrawFriendsVariant(context, variant, filled); break;
+        case DKTabBarGlyphMessage: DKDrawMessageVariant(context, variant, filled); break;
+        case DKTabBarGlyphMe: DKDrawMeVariant(context, variant, filled); break;
     }
     CGContextRestoreGState(context);
+}
+
+void DKTabBarDrawGlyph(CGContextRef context, DKTabBarGlyph glyph, BOOL filled, CGRect rect, CGColorRef color) {
+    DKTabBarDrawGlyphVariant(context, glyph, 0, filled, rect, color);
 }
 
 #pragma mark - 照相机

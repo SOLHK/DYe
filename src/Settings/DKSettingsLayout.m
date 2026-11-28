@@ -277,6 +277,14 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
         DKSection(@"底栏图标", @[
             DKRow(DKKeyBottomBar, @"ic_module_outlined_20"),
             DKRow(DKKeyTabBarStyle, @"ic_module_outlined_20"),
+            DKPage(@"底栏图标样式", @"ic_squaresplit_outlined_20", @[
+                DKSectionWithFooter(@"各分页图标", @"切换底栏各分页显示的图标（单图标、图标+文字及动态收缩模式均生效），左侧实时预览当前选中样式。", @[
+                    DKRow(DKKeyTabIconHome, @"ic_module_outlined_20"),
+                    DKRow(DKKeyTabIconFriends, @"ic_user_outlined_20"),
+                    DKRow(DKKeyTabIconNotification, @"ic_msg_outlined_20"),
+                    DKRow(DKKeyTabIconProfile, @"ic_personcircleclean_outlined_20"),
+                ]),
+            ]),
             DKRow(DKKeyPlusStyle, @"ic_cameralogo_outlined_20"),
             DKRow(DKKeyPlusIcon, @"ic_pensketch_outlined_20"),
             DKPage(@"修改底栏文字", @"ic_text_outlined_20", @[
@@ -776,6 +784,9 @@ NSArray<DKSettingsBlocker *> *DKSettingsLayoutBlockers(NSString *key) {
             DKKeyTabTitleMall: DKTitleBlockers([DKKeyBottomBarHidePrefix stringByAppendingString:@"homepage_mall"]),
             DKKeyTabTitleNotification: DKTitleBlockers([DKKeyBottomBarHidePrefix stringByAppendingString:@"homepage_notification"]),
             DKKeyTabTitleProfile: DKTitleBlockers([DKKeyBottomBarHidePrefix stringByAppendingString:@"homepage_profile"]),
+            DKKeyTabIconFriends: @[ DKBlockOn([DKKeyBottomBarHidePrefix stringByAppendingString:@"homepage_familiar"], @"该项已在「移除底栏项目」中移除") ],
+            DKKeyTabIconNotification: @[ DKBlockOn([DKKeyBottomBarHidePrefix stringByAppendingString:@"homepage_notification"], @"该项已在「移除底栏项目」中移除") ],
+            DKKeyTabIconProfile: @[ DKBlockOn([DKKeyBottomBarHidePrefix stringByAppendingString:@"homepage_profile"], @"该项已在「移除底栏项目」中移除") ],
             DKKeyChatTopOnlinePosition: @[ DKBlockOn(DKKeyChatRemoveOnline, @"在线状态已在「消息页精简」中移除") ],
             DKKeyChatGroupZoneNoAutoExpand: @[ DKBlockOn(DKKeyChatRemoveMenu, @"群功能栏已在「移除菜单按钮」中移除") ],
             DKKeyDanmakuFixedColor: @[ DKBlockNotEqual(DKKeyDanmakuColorMode, 0, @"当前颜色模式不是「固定颜色」") ],

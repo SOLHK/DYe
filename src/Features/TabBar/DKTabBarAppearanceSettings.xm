@@ -1,9 +1,10 @@
 //
 //  DKTabBarAppearanceSettings.xm
-//  功能：外观定制 —— 底栏样式、拍摄按钮与五项底栏文字的设置项。
+//  功能：外观定制 —— 底栏样式、各分页图标样式（含行图标实时预览）、拍摄按钮与五项底栏文字的设置项。
 //
 
 #import "DKTabBarAppearance.h"
+#import "DKTabBarIcons.h"
 #import "DKPlusIcon.h"
 #import "DouyinHeaders.h"
 #import "DKKeys.h"
@@ -21,6 +22,56 @@ static void DKRegisterTitle(NSString *key, NSString *name) {
     });
 }
 
+static void DKRegisterTabIconStyle(NSString *key, NSString *tabID, NSString *name, NSString *info) {
+    DKSettingsRegister(key, ^AWESettingItemModel *{
+        NSArray<NSString *> *options = DKTabBarIconStyleOptions(tabID) ?: @[ @"默认" ];
+        AWESettingItemModel *item = DKMakeChoice(key, name, options);
+        DKSettingsOnChange(item, ^{
+            DKTabBarAppearanceRefresh();
+            DKSettingsReloadCurrentPage();
+        });
+        return DKSettingsWithInfo(item, info);
+    });
+}
+
+static NSString *DKTabIconSettingsTabID(AWESettingItemModel *item) {
+    NSString *key = item.identifier;
+    if (![key isKindOfClass:NSString.class] || ![key hasPrefix:DKKeyTabIconPrefix]) return nil;
+    NSString *tabID = [key substringFromIndex:DKKeyTabIconPrefix.length];
+    return DKTabBarIconStyleOptions(tabID).count > 0 ? tabID : nil;
+}
+
+static void DKTabIconSettingsCellApply(AWESettingsTableViewCell *cell) {
+    NSString *tabID = DKTabIconSettingsTabID(cell.itemModel);
+    if (!tabID.length) return;
+    UIImageView *view = cell.iconImageView;
+    CGSize size = view.bounds.size;
+    if (size.width <= 0 || size.height <= 0) return;
+    CGFloat side = MIN(size.width, size.height);
+    view.tintColor = cell.titleLabel.textColor;
+    UIImage *image = DKTabBarIconTemplate(tabID, YES, side);
+    if (image && view.image != image) view.image = image;
+}
+
+%hook AWESettingsTableViewCell
+
+- (void)setItemModel:(id)model {
+    %orig;
+    DKTabIconSettingsCellApply(self);
+}
+
+- (void)updateSubviewsColor {
+    %orig;
+    DKTabIconSettingsCellApply(self);
+}
+
+- (void)updateSubviewsAfterLayout {
+    %orig;
+    DKTabIconSettingsCellApply(self);
+}
+
+%end
+
 %ctor {
     // 老版本只要有自定义图片就显示它；首次升级时按「自定义图片」接上，外观不变。
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
@@ -35,6 +86,15 @@ static void DKRegisterTitle(NSString *key, NSString *name) {
             @"首页、朋友或商城、消息、我四项的显示方式：默认为抖音原样文字；单图标只显示图标；图标 + 文字在图标下方显示一行小字。"
             @"悬浮玻璃底栏与抖音原生底栏都生效。");
     });
+
+    DKRegisterTabIconStyle(DKKeyTabIconHome, @"homepage_home", @"首页图标",
+        @"选择底栏「首页」图标样式：默认（圆角拱门）、IG 房屋（开放底拱）、竖屏播放（竖向圆角播放卡）、横屏播放（横向圆角屏幕）、TikTok 房屋（竖槽小屋）。");
+    DKRegisterTabIconStyle(DKKeyTabIconFriends, @"homepage_familiar", @"朋友图标",
+        @"选择底栏「朋友」图标样式：默认、双人剪影（左小右大动态双人）、TikTok 双人（左大右小平底双人）。");
+    DKRegisterTabIconStyle(DKKeyTabIconNotification, @"homepage_notification", @"消息图标",
+        @"选择底栏「消息」图标样式：默认（三点气泡）、纸飞机（IG 折纸飞机）、TikTok 气泡（圆角方气泡横线）。");
+    DKRegisterTabIconStyle(DKKeyTabIconProfile, @"homepage_profile", @"我的图标",
+        @"选择底栏「我」图标样式：默认、圆框人像（圆形人像剪影）、TikTok 人像（平底圆肩人像）。");
 
     DKSettingsRegister(DKKeyPlusStyle, ^AWESettingItemModel *{
         AWESettingItemModel *item = DKMakeChoiceConfirm(DKKeyPlusStyle, @"拍摄按钮",
@@ -60,4 +120,6 @@ static void DKRegisterTitle(NSString *key, NSString *name) {
     DKRegisterTitle(DKKeyTabTitleMall, @"商城");
     DKRegisterTitle(DKKeyTabTitleNotification, @"消息");
     DKRegisterTitle(DKKeyTabTitleProfile, @"我");
+
+    %init;
 }

@@ -1217,8 +1217,8 @@ static BOOL DKGlassSyncItems(UITabBarController *controller, NSArray *buttons) {
         [kinds addObject:@(kind)];
         [mirrored addObject:button];
         [tabIDs addObject:tabID ?: (id)NSNull.null];
-        // tabID 取没取到也进签名：映射表晚于首轮布局就绪时，取到后要补出图标。
-        [signature appendFormat:@"%@:%ld:%@|", title, (long)kind, tabID ?: @"-"];
+        // tabID 与图标变体一并进签名：映射表就绪或用户切换单页图标样式时立即重建并出图。
+        [signature appendFormat:@"%@:%ld:%@:%ld|", title, (long)kind, tabID ?: @"-", (long)DKTabBarIconStyleForTabID(tabID)];
     }
 
     gPlusButton = plus;

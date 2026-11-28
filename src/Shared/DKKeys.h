@@ -114,6 +114,12 @@ static NSString *const DKKeyBottomBar           = @"DYKillerBottomBar";
 
 // 底栏样式（单选，整数）：0 默认 / 1 单图标 / 2 图标+文字，作用于首页、朋友或商城、消息、我。
 static NSString *const DKKeyTabBarStyle = @"DYKillerTabBarStyle";
+// 底栏分页图标样式：每项一个整数键，前缀 + 抖音 tabID；0 为 Dye 默认图标，其余为可选图标样式。
+static NSString *const DKKeyTabIconPrefix       = @"DYKillerTabBarIconStyle.";
+static NSString *const DKKeyTabIconHome         = @"DYKillerTabBarIconStyle.homepage_home";
+static NSString *const DKKeyTabIconFriends      = @"DYKillerTabBarIconStyle.homepage_familiar";
+static NSString *const DKKeyTabIconNotification = @"DYKillerTabBarIconStyle.homepage_notification";
+static NSString *const DKKeyTabIconProfile      = @"DYKillerTabBarIconStyle.homepage_profile";
 // 拍摄按钮（单选，整数）：0 默认 / 1 新图标 / 2 新双色图标 / 3 自定义图片（图片本体见 DKKeyPlusIcon）。
 static NSString *const DKKeyPlusStyle   = @"DYKillerPlusStyle";
 // 底栏文字：每项一个字符串键，前缀 + 抖音 tabID；未设置即抖音默认文字。
