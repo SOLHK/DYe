@@ -75,6 +75,7 @@ AWESettingItemModel *DKMakeAdjustSliderWithNote(NSString *key, NSString *title, 
                                               NSString *(^note)(NSInteger), void (^change)(NSInteger)) { return nil; }
 void DKPlaybackOverlayLayoutProgress(UIView *container) {}
 void DKProgressTimeLayoutContainer(UIView *container) {}
+void DKInteractionIconsRefresh(void) {}
 
 @interface FixtureFeedTable : UITableView <UITableViewDataSource>
 @property (nonatomic, strong) UITableViewCell *fixtureCell;
@@ -87,6 +88,7 @@ void DKProgressTimeLayoutContainer(UIView *container) {}
 @end
 
 BOOL DKGlassTabBarActive(void) { return glassOn; }
+BOOL DKGlassTabBarUsesMatte(void) { return NO; }
 BOOL DKGlassTabBarFeedCompact(void) { return fixtureFeedCompact; }
 BOOL DKVideoFullscreenOn(void) { return fullscreenOn; }
 Class DKVideoFeedTableClass(void) { return FixtureFeedTable.class; }

@@ -29,7 +29,7 @@ xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" 
     src/Features/PlaybackClean/DKMusicEntryGlass.m \
     src/Features/PlaybackClean/DKPlaybackButtonContent.m \
     src/Features/VideoFullscreen/DKFeedCardFit.m \
-    src/Shared/DKViewAdjust.m src/Shared/DKGlassFlexView.m \
+    src/Shared/DKViewAdjust.m src/Shared/DKGlassFlexView.m src/Shared/DKVideoStyleSurface.m \
     -framework UIKit -framework Foundation -framework QuartzCore -framework CoreGraphics -lc++ -o "$app/DyeLayoutTests"
 cat > "$app/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
