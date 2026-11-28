@@ -6,6 +6,7 @@
 //
 
 #import "DKInteractionAppearance.h"
+#import "DKInteractionIcons.h"
 #import "DouyinHeaders.h"
 #import "DKAdjustRange.h"
 #import "DKKeys.h"
@@ -275,6 +276,7 @@ void DKInteractionAppearanceRefresh(void) {
         dispatch_async(dispatch_get_main_queue(), ^{ DKInteractionAppearanceRefresh(); });
         return;
     }
+    DKInteractionIconsRefresh();
     for (AWEElementStackView *stack in gDKInteractionStacks.allObjects) {
         [stack setNeedsLayout];
         [stack layoutIfNeeded];

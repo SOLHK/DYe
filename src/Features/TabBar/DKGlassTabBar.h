@@ -41,7 +41,7 @@ CGFloat DKGlassTabBarCurrentFeedShown(void);
 /// 接手正在播放的动效时返回 YES，不冻结当前帧速度与刷新时钟。
 BOOL DKGlassTabBarBeginFeedDrag(void);
 void DKGlassTabBarUpdateFeedDragTarget(CGFloat target);
-void DKGlassTabBarEndFeedDrag(BOOL compact, CGFloat velocityY);
+void DKGlassTabBarEndFeedDrag(BOOL compact, CGFloat velocityY, BOOL cancelReturn);
 void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated);
 BOOL DKGlassTabBarFeedAllowsHit(UIView *bar, CGPoint point);
 

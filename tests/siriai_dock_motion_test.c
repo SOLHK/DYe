@@ -199,10 +199,30 @@ static void check_continuous_drag_and_rapid_reversals(void) {
 
     double v = 0.0;
     DKFeedApplySwipeImpulse(0.0, 1.0, &v, -1200.0);
-    assert(v > 1.0 && v <= 2.9);
+    assert(v > 1.0 && v <= 2.8);
+    // Gentle slow release (< 240 pt/s) does NOT inject harsh velocity boost
+    double gentleV = 0.4;
+    DKFeedApplySwipeImpulse(0.15, 1.0, &gentleV, -120.0);
+    assert(fabs(gentleV - 0.4) < 1e-12);
     double opposing = -3.0;
     DKFeedApplySwipeImpulse(0.2, 1.0, &opposing, -1500.0);
     assert(opposing == -3.0);
+
+    // Verify adaptive spring config: cancelReturn is softer & higher-damping than fast flick; gentle commit is softer than fast flick
+    DKFeedSpringConfig cancelCfg = DKFeedResolveSpringConfig(0, 1, 0.0, 0);
+    DKFeedSpringConfig gentleCfg = DKFeedResolveSpringConfig(0, 0, 100.0, 0);
+    DKFeedSpringConfig fastCfg   = DKFeedResolveSpringConfig(0, 0, 1000.0, 0);
+    assert(cancelCfg.omega0 < fastCfg.omega0 && cancelCfg.zeta > fastCfg.zeta);
+    assert(gentleCfg.omega0 < fastCfg.omega0 && gentleCfg.zeta > fastCfg.zeta);
+
+    // Gentle cancel return from tiny 0.06 pull settles cleanly back to 0.0 without jarring overshoot (< 0.002)
+    double gx = 0.06, gv = 0.2;
+    double minX = gx;
+    for (int i = 0; i < 120; i++) {
+        gx = DKFeedSpringStepConfigured(gx, 0.0, &gv, 1.0 / 120.0, cancelCfg);
+        if (gx < minX) minX = gx;
+    }
+    assert(gx == 0.0 && gv == 0.0 && minX > -0.002);
 }
 
 static void check_rebound_shape(double capsule, double camera, double bottomLimit) {

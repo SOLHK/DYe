@@ -10,11 +10,16 @@ static const double DKSiriaiLineWidthRatio = 0.141;
 static const double DKSiriaiOpenElasticScale = 0.56;
 static const double DKSiriaiCompactElasticScale = 1.25;
 
-// 手势耦合参数：1pt 滤除触控静止微噪，18pt 双端 C1 平滑跟手映射，2.2pt 灵敏保速换向，4.5pt 松手提交。
-static const double DKFeedDeadZone = 1.0;
-static const double DKFeedCommitDistance = 4.5;
+// 手势耦合参数：1.2pt 滤除触控静止微噪，24pt 双端 C1 柔顺跟手映射，2.2pt 灵敏保速换向，6.5pt 优雅提交。
+static const double DKFeedDeadZone = 1.2;
+static const double DKFeedCommitDistance = 6.5;
 static const double DKFeedReversalDistance = 2.2;
-static const double DKFeedDragStroke = 18.0;
+static const double DKFeedDragStroke = 24.0;
+
+typedef struct {
+    double omega0;
+    double zeta;
+} DKFeedSpringConfig;
 
 typedef struct {
     double width, height, centerX, centerY;
@@ -37,24 +42,49 @@ static inline double DKFeedContinuousDragTarget(double anchorProgress, int direc
     return base + (endpoint - base) * blend;
 }
 
-// 松手快拨顺向初速耦合：仅在离手瞬间补充同向快滑能量，反向拐弯中绝不覆盖已有弹簧速度。
+// 按跟手态 / 轻拉取消回浮 / 低速优雅滑落 / 高速灵动快拨自适应匹配弹簧参数。
+static inline DKFeedSpringConfig DKFeedResolveSpringConfig(int following, int cancelReturn,
+                                                           double releaseSpeed, int siriai) {
+    DKFeedSpringConfig cfg;
+    if (following) {
+        cfg.omega0 = siriai ? 19.0 : 19.6;
+        cfg.zeta = 0.86;
+        return cfg;
+    }
+    if (cancelReturn) {
+        cfg.omega0 = 13.0;
+        cfg.zeta = 0.90;
+        return cfg;
+    }
+    double speed = isfinite(releaseSpeed) ? fabs(releaseSpeed) : 0.0;
+    double energy = DKSiriaiSmoothstep(120.0, 950.0, speed);
+    double slowOmega = siriai ? 13.0 : 13.4;
+    double fastOmega = siriai ? 18.4 : 18.8;
+    double slowZeta  = siriai ? 0.79 : 0.77;
+    double fastZeta  = siriai ? 0.71 : 0.70;
+    cfg.omega0 = slowOmega + (fastOmega - slowOmega) * energy;
+    cfg.zeta = slowZeta + (fastZeta - slowZeta) * energy;
+    return cfg;
+}
+
+// 松手快拨顺向初速耦合：仅在离手瞬间对中高速度补充顺向能量，轻柔放手绝不强行推高初速以免生硬窜动。
 static inline void DKFeedApplySwipeImpulse(double shown, double goal, double *velocity, double panVelocityY) {
     if (!isfinite(shown) || !isfinite(goal) || !isfinite(panVelocityY) || !velocity) return;
     if (!isfinite(*velocity)) *velocity = 0.0;
     double gap = goal - shown;
     if (fabs(gap) <= 0.22) return;
     double toward = gap > 0.0 ? 1.0 : -1.0;
-    double strokeSpeed = -panVelocityY / 250.0;
-    double aligned = strokeSpeed * toward;
-    if (aligned <= 0.0) return;
+    double alignedPtsPerSec = (-panVelocityY) * toward;
+    if (alignedPtsPerSec <= 240.0) return;
     double currentAligned = (*velocity) * toward;
     if (currentAligned < -0.15) return;
-    double boost = fmin(2.9, aligned * 0.38);
+    double boost = fmin(2.8, ((alignedPtsPerSec - 240.0) / 260.0) * 0.42);
     if (boost > currentAligned) *velocity = toward * boost;
 }
 
-// 二阶连续弹簧：去程采用欠阻尼谐振子获得灵动单次越界呼吸，越顶回程无缝切换同频临界阻尼（C2 连续、零二次抖动）。
-static inline double DKFeedSpringStep(double shown, double target, double *velocity, double dt, int siriai) {
+// 二阶连续弹簧（支持自适应刚度与阻尼）：去程欠阻尼单次呼吸，越顶回程无缝切换同频临界阻尼（C2 连续、零二次抖动）。
+static inline double DKFeedSpringStepConfigured(double shown, double target, double *velocity,
+                                                double dt, DKFeedSpringConfig cfg) {
     if (!isfinite(target)) target = 0.0;
     if (!isfinite(shown) || !velocity || !isfinite(*velocity)) {
         if (velocity) *velocity = 0.0;
@@ -63,8 +93,8 @@ static inline double DKFeedSpringStep(double shown, double target, double *veloc
     if (!isfinite(dt) || dt <= 0.0) return shown;
     double err = shown - target;
     double v = *velocity;
-    const double omega0 = siriai ? 18.8 : 19.2;
-    const double zeta = siriai ? 0.71 : 0.70;
+    double omega0 = (isfinite(cfg.omega0) && cfg.omega0 > 1.0) ? cfg.omega0 : 16.0;
+    double zeta = isfinite(cfg.zeta) ? fmax(0.55, fmin(0.98, cfg.zeta)) : 0.74;
 
     int endpointReturn = (target == 0.0 && err < 0.0 && v >= 0.0)
                       || (target == 1.0 && err > 0.0 && v <= 0.0);
@@ -94,6 +124,11 @@ static inline double DKFeedSpringStep(double shown, double target, double *veloc
     }
     *velocity = newVel;
     return target + newErr;
+}
+
+static inline double DKFeedSpringStep(double shown, double target, double *velocity, double dt, int siriai) {
+    return DKFeedSpringStepConfigured(shown, target, velocity, dt,
+                                      DKFeedResolveSpringConfig(0, 0, 1000.0, siriai));
 }
 
 // TikTok 统一缩放进度：全程严格单调且斜率均匀（[0.96, 1.38]），两端 C1 连续延展越界呼吸。

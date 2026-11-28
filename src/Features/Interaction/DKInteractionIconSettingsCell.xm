@@ -23,7 +23,8 @@ static UIImage *DKIconSettingsImage(DKInteractionIconSlot slot, CGSize size, CGF
     format.scale = scale;
     image = [[[UIGraphicsImageRenderer alloc] initWithSize:size format:format] imageWithActions:^(UIGraphicsImageRendererContext *context) {
         CGFloat side = MIN(size.width, size.height);
-        DKInteractionIconDraw(context.CGContext, slot, 1, CGRectMake((size.width - side) / 2, (size.height - side) / 2, side, side));
+        DKInteractionIconDraw(context.CGContext, slot, DKInteractionIconStyleNaloia,
+                              CGRectMake((size.width - side) / 2, (size.height - side) / 2, side, side));
     }];
     image = [image imageWithRenderingMode:DKInteractionIconIsActive(slot) ? UIImageRenderingModeAlwaysOriginal : UIImageRenderingModeAlwaysTemplate];
     if (image) [cache setObject:image forKey:key];

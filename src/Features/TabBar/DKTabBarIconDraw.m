@@ -166,6 +166,21 @@ CGPathRef DKSVGPathCreate(const char *data) {
                 current = CGPointMake(ox + v[2], oy + v[3]);
                 break;
             }
+            case 'Q':
+                for (int i = 0; i < 4; i++) if (!DKReadNumber(&scanner, &v[i])) goto fail;
+                CGPathAddQuadCurveToPoint(path, NULL, ox + v[0], oy + v[1], ox + v[2], oy + v[3]);
+                lastControl = CGPointMake(ox + v[0], oy + v[1]);
+                current = CGPointMake(ox + v[2], oy + v[3]);
+                break;
+            case 'T': {
+                for (int i = 0; i < 2; i++) if (!DKReadNumber(&scanner, &v[i])) goto fail;
+                BOOL smooth = previous == 'Q' || previous == 'T';
+                CGPoint ctrl = smooth ? CGPointMake(2 * current.x - lastControl.x, 2 * current.y - lastControl.y) : current;
+                CGPathAddQuadCurveToPoint(path, NULL, ctrl.x, ctrl.y, ox + v[0], oy + v[1]);
+                lastControl = ctrl;
+                current = CGPointMake(ox + v[0], oy + v[1]);
+                break;
+            }
             case 'A': {
                 for (int i = 0; i < 7; i++) if (!DKReadNumber(&scanner, &v[i])) goto fail;
                 CGPoint to = CGPointMake(ox + v[5], oy + v[6]);

@@ -328,7 +328,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                 ]),
             ]),
             DKPage(@"互动按钮更换图标", @"ic_module_outlined_20", @[
-                DKSectionWithFooter(@"图标", @"每个按钮可选：默认（抖音原样）/ 内置图标 / 自定义。首次选「自定义」时先选图。", @[
+                DKSectionWithFooter(@"图标", @"每个按钮可选：Naloia 专属动态图标（默认）/ 抖音原生 / 内置样式 / 自定义。首次选「自定义」时先选图。", @[
                     DKRow(DKKeyInteractionLikeStyle, @"ic_module_outlined_20"),
                     DKRow(DKKeyInteractionCommentStyle, @"ic_comment_outlined_20"),
                     DKRow(DKKeyInteractionFavoriteStyle, @"ic_module_outlined_20"),

@@ -84,15 +84,15 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
     _feedPendingWindow = nil;
 }
 
-- (void)finishFeedPanCompact:(BOOL)compact {
+- (void)finishFeedPanCompact:(BOOL)compact cancelReturn:(BOOL)cancelReturn velocity:(CGFloat)velocityY {
     [self resetFeedGesture];
-    DKGlassTabBarSetFeedCompact(compact, YES);
+    DKGlassTabBarEndFeedDrag(compact, velocityY, cancelReturn);
 }
 
 - (void)cancelFeedPan:(UIPanGestureRecognizer *)pan {
     if (_feedPendingPan == pan) [self resetFeedGesture];
     if (_feedPan != pan) return;
-    [self finishFeedPanCompact:_feedStartedCompact];
+    [self finishFeedPanCompact:_feedStartedCompact cancelReturn:YES velocity:0.0];
 }
 
 - (void)handleFeedPan:(UIPanGestureRecognizer *)pan {
@@ -154,11 +154,11 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
     if (_feedDirection == 0) {
         // 横滑进主页或侧栏时不误触底栏形变。
         if (fabs(translation.x) > 1.0 && fabs(y) <= kDKFeedVerticalRatio * fabs(translation.x)) {
-            if (ended) [self finishFeedPanCompact:_feedStartedCompact];
+            if (ended) [self finishFeedPanCompact:_feedStartedCompact cancelReturn:YES velocity:0.0];
             return;
         }
         if (fabs(y) <= DKFeedDeadZone) {
-            if (ended) [self finishFeedPanCompact:_feedStartedCompact];
+            if (ended) [self finishFeedPanCompact:_feedStartedCompact cancelReturn:YES velocity:0.0];
             return;
         }
         _feedDirection = y < 0.0 ? -1 : 1;
@@ -193,13 +193,12 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
         }
     }
 
-    // 松手收尾：兼顾轻点防误触与快拨/连续往返顺势承接。
+    // 松手收尾：轻拉取消走柔顺漂浮回落，轻柔提交走优雅缓动，快速快拨走灵动弹性。
     if (velocityY * _feedDirection < -180.0) {
         CGFloat reverseProjected = (y + velocityY * kDKFeedReverseFlickProjection - _feedExtremeY) * _feedDirection;
         if (reverseProjected <= -DKFeedReversalDistance) {
             _feedTargetCompact = (velocityY < 0.0);
-            [self resetFeedGesture];
-            DKGlassTabBarEndFeedDrag(_feedTargetCompact, velocityY);
+            [self finishFeedPanCompact:_feedTargetCompact cancelReturn:NO velocity:velocityY];
             return;
         }
     }
@@ -207,12 +206,11 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
         double stroke = (y - _feedAnchorY) * _feedDirection;
         double projected = stroke + MAX(0.0, velocityY * _feedDirection * kDKFeedFlickProjection);
         if (projected < (DKFeedCommitDistance - DKFeedDeadZone)) {
-            [self finishFeedPanCompact:_feedStartedCompact];
+            [self finishFeedPanCompact:_feedStartedCompact cancelReturn:YES velocity:0.0];
             return;
         }
     }
-    [self resetFeedGesture];
-    DKGlassTabBarEndFeedDrag(_feedTargetCompact, velocityY);
+    [self finishFeedPanCompact:_feedTargetCompact cancelReturn:NO velocity:velocityY];
 }
 
 - (void)handlePan:(UIPanGestureRecognizer *)pan {

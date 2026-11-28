@@ -1,6 +1,17 @@
 // 内置互动图标：24×24 网格、圆角线条及激活态渐变。
 #import "DKInteractionIconDraw.h"
+#import "DKNaloiaIconView.h"
 #import "DKTabBarIconDraw.h"
+
+static DKNaloiaIconKind DKNaloiaKindForSlot(DKInteractionIconSlot slot) {
+    switch (slot) {
+        case DKInteractionIconLikeBefore: case DKInteractionIconLikeAfter: return DKNaloiaIconKindLike;
+        case DKInteractionIconComment: return DKNaloiaIconKindComment;
+        case DKInteractionIconFavoriteBefore: case DKInteractionIconFavoriteAfter: return DKNaloiaIconKindFavorite;
+        case DKInteractionIconShare: return DKNaloiaIconKindShare;
+        default: return DKNaloiaIconKindNone;
+    }
+}
 
 static void DKIconPath(CGContextRef context, const char *data, CGPathDrawingMode mode) {
     CGPathRef path = DKSVGPathCreate(data);
@@ -28,7 +39,16 @@ static const char *const kDKPlane = "M17.85 3.68A2 2 0 0 1 20.32 6.15L16.63 19.1
 static const char *const kDKPlaneFold = "M10.79 13.21 16.57 7.43";
 
 void DKInteractionIconDraw(CGContextRef context, DKInteractionIconSlot slot, NSInteger style, CGRect rect) {
-    if (!context || slot < 0 || slot >= DKInteractionIconSlotCount || (style != 1 && style != 2)) return;
+    if (!context || slot < 0 || slot >= DKInteractionIconSlotCount) return;
+    if (style == DKInteractionIconStyleNaloia) {
+        [DKNaloiaIconView drawStaticKind:DKNaloiaKindForSlot(slot)
+                                  active:DKInteractionIconIsActive(slot)
+                               inContext:context
+                                    rect:rect];
+        return;
+    }
+    if (style != DKInteractionIconStyleClassic1 && style != DKInteractionIconStyleClassic2) return;
+    NSInteger classicVariant = style == DKInteractionIconStyleClassic1 ? 1 : 2;
     CGContextSaveGState(context);
     CGContextTranslateCTM(context, rect.origin.x, rect.origin.y);
     CGContextScaleCTM(context, rect.size.width / 24, rect.size.height / 24);
@@ -40,17 +60,17 @@ void DKInteractionIconDraw(CGContextRef context, DKInteractionIconSlot slot, NSI
     const char *body = NULL, *extra = NULL, *detail = NULL, *gloss = NULL;
     switch (slot) {
         case DKInteractionIconLikeBefore: case DKInteractionIconLikeAfter:
-            body = style == 1 ? kDKHeart : kDKThumbHand;
-            extra = style == 2 ? kDKThumbCuff : NULL;
-            detail = style == 2 ? kDKThumbFinger : NULL;
-            gloss = style == 1 ? kDKHeartGloss : kDKThumbGloss;
+            body = classicVariant == 1 ? kDKHeart : kDKThumbHand;
+            extra = classicVariant == 2 ? kDKThumbCuff : NULL;
+            detail = classicVariant == 2 ? kDKThumbFinger : NULL;
+            gloss = classicVariant == 1 ? kDKHeartGloss : kDKThumbGloss;
             break;
         case DKInteractionIconFavoriteBefore: case DKInteractionIconFavoriteAfter:
-            body = style == 1 ? kDKStar : kDKBookmark;
-            gloss = style == 1 ? kDKStarGloss : kDKBookmarkGloss;
+            body = classicVariant == 1 ? kDKStar : kDKBookmark;
+            gloss = classicVariant == 1 ? kDKStarGloss : kDKBookmarkGloss;
             break;
-        case DKInteractionIconComment: body = style == 1 ? kDKBubbleRect : kDKBubbleOval; break;
-        case DKInteractionIconShare: body = style == 1 ? kDKShareArrow : kDKPlane; break;
+        case DKInteractionIconComment: body = classicVariant == 1 ? kDKBubbleRect : kDKBubbleOval; break;
+        case DKInteractionIconShare: body = classicVariant == 1 ? kDKShareArrow : kDKPlane; break;
         default: break;
     }
     if (DKInteractionIconIsActive(slot)) {
@@ -77,12 +97,12 @@ void DKInteractionIconDraw(CGContextRef context, DKInteractionIconSlot slot, NSI
         if (extra) DKIconPath(context, extra, kCGPathStroke);
         if (detail) DKIconPath(context, detail, kCGPathStroke);
         if (slot == DKInteractionIconComment) {
-            if (style == 1) DKIconPath(context, kDKBubbleLines, kCGPathStroke);
+            if (classicVariant == 1) DKIconPath(context, kDKBubbleLines, kCGPathStroke);
             else for (NSInteger i = 0; i < 3; i++) {
                 CGContextFillEllipseInRect(context, CGRectMake(8.45 + i * 3.55 - 1.1, 10.25, 2.2, 2.2));
             }
         }
-        if (slot == DKInteractionIconShare && style == 2) DKIconPath(context, kDKPlaneFold, kCGPathStroke);
+        if (slot == DKInteractionIconShare && classicVariant == 2) DKIconPath(context, kDKPlaneFold, kCGPathStroke);
     }
     CGContextRestoreGState(context);
 }
