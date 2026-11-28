@@ -74,6 +74,10 @@ static void check_gear_ranking_playback_and_download(void) {
     assert(DKVideoGearCompareForPlayback(h264_1080, h265_1080) < 0);
     // Equal resolution & bitrate: ByteVC1(HEVC) beats H.264
     assert(DKVideoGearCompareForPlayback(h265_1080_hi, h264_1080) < 0);
+    // Hardware-decoded ByteVC1/H264 beats software-only ByteVC2 at the same resolution even if ByteVC2 has higher bitrate
+    DKVideoGearMetric bvc2_1080 = { 1080LL * 1920LL, 5500000LL, 2, 1 };
+    assert(DKVideoGearCompareForPlayback(h265_1080, bvc2_1080) < 0);
+    assert(DKVideoGearCompareForPlayback(h264_1080, bvc2_1080) < 0);
 
     // Download mode Default: highest area -> highest bitrate
     assert(DKVideoGearCompareForDownload(h264_1080, h265_1080, DKDownloadVideoCodecDefault) < 0);
@@ -85,11 +89,34 @@ static void check_gear_ranking_playback_and_download(void) {
     assert(DKVideoGearCompareForDownload(h265_1080, h264_1080, DKDownloadVideoCodecH265) < 0);
 }
 
+static void check_mp4_header_and_size_validation(void) {
+    const unsigned char validMP4[16] = {
+        0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'm', 'p', '4', '2', 0x00, 0x00, 0x00, 0x00
+    };
+    const unsigned char htmlErr[] = "<html>403</html>";
+    const unsigned char zeroBox[16] = {
+        0x00, 0x00, 0x00, 0x00, 'f', 't', 'y', 'p', 'm', 'p', '4', '2', 0, 0, 0, 0
+    };
+    assert(DKVideoIsValidMP4Header(validMP4, sizeof(validMP4)) == 1);
+    assert(DKVideoIsValidMP4Header(htmlErr, sizeof(htmlErr)) == 0);
+    assert(DKVideoIsValidMP4Header(zeroBox, sizeof(zeroBox)) == 0);
+    assert(DKVideoIsValidMP4Header(validMP4, 8) == 0);
+    assert(DKVideoIsValidMP4Header(NULL, 16) == 0);
+
+    // Reject broken tiny responses (< 32KB) and downgraded streams (< 65% of highest Douyin gear)
+    assert(DKVideoOriginalSizeAcceptable(4096, 5000000) == 0);
+    assert(DKVideoOriginalSizeAcceptable(2000000, 5000000) == 0);
+    assert(DKVideoOriginalSizeAcceptable(4000000, 5000000) == 1);
+    assert(DKVideoOriginalSizeAcceptable(11434363, 4200000) == 1);
+    assert(DKVideoOriginalSizeAcceptable(0, 4200000) == 1);
+}
+
 int main(void) {
     check_effective_quality_resolution();
     check_video_id_validation();
     check_gear_resolution_parsing();
     check_gear_ranking_playback_and_download();
-    puts("PASS: Video quality policy, unmetered Wi-Fi fallback, video_id validation, and codec ranking");
+    check_mp4_header_and_size_validation();
+    puts("PASS: Video quality policy, unmetered Wi-Fi fallback, MP4 probe guards, and codec ranking");
     return 0;
 }

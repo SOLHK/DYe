@@ -1,12 +1,13 @@
 //
 //  DKVideoQualityLogic.h
-//  视频默认播放画质与下载视频编码格式的纯 C 核心决策与排序规则（无 UIKit/Foundation 依赖，便于跨平台单测）。
+//  视频默认播放画质与下载视频编码格式的纯 C 核心决策、校验与排序规则（无 UIKit/Foundation 依赖，便于跨平台单测）。
 //
 
 #ifndef DKVideoQualityLogic_h
 #define DKVideoQualityLogic_h
 
 #include <stddef.h>
+#include <stdint.h>
 #include <ctype.h>
 
 typedef enum {
@@ -75,6 +76,26 @@ static inline int DKVideoIDIsValid(const char *vid, size_t len) {
     return hasAlpha && hasDigit;
 }
 
+// 校验探测到的前 12+ 字节是否为合法 ISO-BMFF MP4 头（剔除 HTML/JSON/403 错页）。
+static inline int DKVideoIsValidMP4Header(const unsigned char *bytes, size_t len) {
+    if (!bytes || len < 12) return 0;
+    if (bytes[4] != 'f' || bytes[5] != 't' || bytes[6] != 'y' || bytes[7] != 'p') return 0;
+    uint32_t boxSize = ((uint32_t)bytes[0] << 24) | ((uint32_t)bytes[1] << 16)
+                     | ((uint32_t)bytes[2] << 8)  | (uint32_t)bytes[3];
+    return boxSize >= 12 && boxSize <= 4096;
+}
+
+// 校验原画直链返回的文件总大小是否合理：
+// 1. 低于 32KB 视为异常/空壳响应直接拒绝；
+// 2. 若已知抖音最高档字节数且直链反而不到最高档的 65%，说明服务端降档了，回退抖音最高档避免反向降画质。
+static inline int DKVideoOriginalSizeAcceptable(long long directBytes, long long bestGearBytes) {
+    if (directBytes > 0 && directBytes < 32768LL) return 0;
+    if (directBytes > 0 && bestGearBytes > 0) {
+        if (directBytes < (bestGearBytes * 65LL) / 100LL) return 0;
+    }
+    return 1;
+}
+
 // 从 gearName（如 "normal_1080_0"、"adapt_lowest_720_1"、"lower_540_0"、"4k_2160_0"）提取分辨率档位数值。
 static inline long long DKVideoParseGearResolution(const char *gearName) {
     if (!gearName) return 0;
@@ -105,7 +126,11 @@ static inline long long DKVideoParseGearResolution(const char *gearName) {
     return best;
 }
 
-// 播放侧同分辨率同码率时的编码偏好：ByteVC1(HEVC) 硬解效率优于 H.264，且均优于私有 ByteVC2。
+// 播放侧编码优先级：优先 iOS 硬件解码（ByteVC1 HEVC / H.264），同分辨率下避免强制选软解 ByteVC2 导致卡顿发热。
+static inline int DKVideoPlaybackIsHardwareCodec(int codec) {
+    return (codec == 0 || codec == 1) ? 1 : 0;
+}
+
 static inline int DKVideoPlaybackCodecRank(int codec) {
     if (codec == 1) return 3;
     if (codec == 0) return 2;
@@ -117,6 +142,9 @@ static inline int DKVideoPlaybackCodecRank(int codec) {
 static inline int DKVideoGearCompareForPlayback(DKVideoGearMetric a, DKVideoGearMetric b) {
     if (a.hasValidURL != b.hasValidURL) return a.hasValidURL ? -1 : 1;
     if (a.area != b.area) return a.area > b.area ? -1 : 1;
+    int hwA = DKVideoPlaybackIsHardwareCodec(a.codec);
+    int hwB = DKVideoPlaybackIsHardwareCodec(b.codec);
+    if (hwA != hwB) return hwA ? -1 : 1;
     if (a.bitrate != b.bitrate) return a.bitrate > b.bitrate ? -1 : 1;
     int rankA = DKVideoPlaybackCodecRank(a.codec);
     int rankB = DKVideoPlaybackCodecRank(b.codec);
