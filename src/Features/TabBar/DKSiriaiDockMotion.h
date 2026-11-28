@@ -15,6 +15,49 @@ static const double DKFeedDeadZone = 1.2;
 static const double DKFeedCommitDistance = 6.5;
 static const double DKFeedReversalDistance = 2.2;
 static const double DKFeedDragStroke = 24.0;
+static const double DKFeedVerticalRatio = 1.2;
+static const double DKFeedFlickProjection = 0.08;
+static const double DKFeedReverseFlickProjection = 0.045;
+static const double DKFeedScrollLockThreshold = 2.0;
+
+typedef struct {
+    int direction;          // -1 = 上滑收起, +1 = 下拉展开, 0 = 未定方向
+    int reversed;           // 拖动中途是否发生换向
+    int caughtMotion;       // 是否在起手时接手了正在运行的弹簧
+    int startedCompact;     // 起手时底栏是否处于收起态
+    int targetCompact;      // 当前意图终点（1 = 收起, 0 = 展开）
+    double anchorY;
+    double anchorProgress;
+    double lastY;
+    double extremeY;
+} DKFeedPanState;
+
+typedef enum {
+    DKFeedPanActionNone = 0,
+    DKFeedPanActionUpdate = 1,
+    DKFeedPanActionCommit = 2,
+    DKFeedPanActionCancel = 3,
+} DKFeedPanAction;
+
+typedef struct {
+    DKFeedPanAction action;
+    int targetCompact;
+    double dragTarget;
+    double releaseVelocityY;
+} DKFeedPanDecision;
+
+typedef enum {
+    DKFeedTabSyncKeep = 0,
+    DKFeedTabSyncResetSnap = 1,
+    DKFeedTabSyncResetAnimate = 2,
+} DKFeedTabSyncAction;
+
+static inline DKFeedTabSyncAction DKFeedResolveTabSyncAction(int barReplaced, int tabChanged, int following) {
+    if (barReplaced) return DKFeedTabSyncResetSnap;
+    if (tabChanged) return DKFeedTabSyncResetAnimate;
+    (void)following;
+    return DKFeedTabSyncKeep;
+}
 
 typedef struct {
     double omega0;
@@ -40,6 +83,128 @@ static inline double DKFeedContinuousDragTarget(double anchorProgress, int direc
     double endpoint = direction < 0 ? 1.0 : 0.0;
     double blend = DKSiriaiSmoothstep(0.0, DKFeedDragStroke, stroke);
     return base + (endpoint - base) * blend;
+}
+
+static inline void DKFeedPanReset(DKFeedPanState *state, int startedCompact, int caughtMotion, double currentShown) {
+    state->direction = 0;
+    state->reversed = 0;
+    state->caughtMotion = caughtMotion ? 1 : 0;
+    state->startedCompact = startedCompact ? 1 : 0;
+    state->targetCompact = state->startedCompact;
+    state->anchorY = 0.0;
+    state->anchorProgress = state->caughtMotion
+        ? (isfinite(currentShown) ? fmax(0.0, fmin(1.0, currentShown)) : 0.0)
+        : (state->startedCompact ? 1.0 : 0.0);
+    state->lastY = 0.0;
+    state->extremeY = 0.0;
+}
+
+// 统一视频流原生拖动手势状态机：
+// 1. 末帧松手完整采纳最终位移，避免冷启动或久未滑动（低帧率唤醒）稀疏帧丢弃真实滑动距离；
+// 2. 当 AWEFeedTableView 本身已产生纵向滚动位移时不再被横向比误拒，兼顾单手微斜刷视频与真横滑防误触；
+// 3. 过滤手指离屏瞬间的小幅电容反向速度毛刺，避免完整上滑后被误翻回展开态。
+static inline DKFeedPanDecision DKFeedPanStep(DKFeedPanState *state, double dx, double y,
+                                              double velocityY, double scrollDeltaY,
+                                              double currentShown, int ended) {
+    DKFeedPanDecision out = { DKFeedPanActionNone, state->startedCompact, state->anchorProgress, 0.0 };
+    if (!isfinite(dx) || !isfinite(y)) {
+        if (ended) {
+            out.action = DKFeedPanActionCancel;
+            out.targetCompact = state->startedCompact;
+        }
+        return out;
+    }
+    double velY = isfinite(velocityY) ? velocityY : 0.0;
+    double scrollY = isfinite(scrollDeltaY) ? scrollDeltaY : 0.0;
+    // table.contentOffset.y 增加表示手指上滑（y < 0），故 -scrollY 与手指位移 y 同号。
+    int tableScrolled = fabs(scrollY) >= DKFeedScrollLockThreshold;
+
+    if (state->direction == 0) {
+        if (!tableScrolled && fabs(dx) > 1.0 && fabs(y) <= DKFeedVerticalRatio * fabs(dx)) {
+            if (ended) {
+                out.action = DKFeedPanActionCancel;
+                out.targetCompact = state->startedCompact;
+            }
+            return out;
+        }
+        double effectiveY = y;
+        if (fabs(effectiveY) <= DKFeedDeadZone && tableScrolled && fabs(scrollY) > DKFeedDeadZone) {
+            effectiveY = -scrollY;
+        }
+        if (fabs(effectiveY) <= DKFeedDeadZone) {
+            if (ended) {
+                out.action = DKFeedPanActionCancel;
+                out.targetCompact = state->startedCompact;
+            }
+            return out;
+        }
+        state->direction = effectiveY < 0.0 ? -1 : 1;
+        state->anchorY = state->direction * DKFeedDeadZone;
+        state->anchorProgress = state->caughtMotion
+            ? (isfinite(currentShown) ? fmax(0.0, fmin(1.0, currentShown)) : 0.0)
+            : (state->startedCompact ? 1.0 : 0.0);
+        state->lastY = effectiveY;
+        state->extremeY = effectiveY;
+        state->targetCompact = (state->direction < 0) ? 1 : 0;
+        if (!ended) {
+            double stroke = (effectiveY - state->anchorY) * state->direction;
+            out.action = DKFeedPanActionUpdate;
+            out.targetCompact = state->targetCompact;
+            out.dragTarget = DKFeedContinuousDragTarget(state->anchorProgress, state->direction, stroke);
+            return out;
+        }
+        y = effectiveY;
+    } else {
+        state->lastY = y;
+        double movement = (y - state->extremeY) * state->direction;
+        if (movement <= -DKFeedReversalDistance) {
+            state->direction = -state->direction;
+            state->reversed = 1;
+            state->anchorY = state->extremeY;
+            state->anchorProgress = isfinite(currentShown) ? fmax(0.0, fmin(1.0, currentShown)) : 0.0;
+            state->extremeY = y;
+            state->targetCompact = (state->direction < 0) ? 1 : 0;
+        } else if (movement > 0.0) {
+            state->extremeY = y;
+        }
+        if (!ended) {
+            double stroke = (y - state->anchorY) * state->direction;
+            out.action = DKFeedPanActionUpdate;
+            out.targetCompact = state->targetCompact;
+            out.dragTarget = DKFeedContinuousDragTarget(state->anchorProgress, state->direction, stroke);
+            return out;
+        }
+    }
+
+    double reversePull = (state->extremeY - y) * state->direction;
+    double reverseVel = -velY * state->direction;
+    if (reverseVel > 480.0
+        || (reverseVel > 240.0 && reversePull >= 0.8
+            && (reversePull + reverseVel * DKFeedReverseFlickProjection) >= DKFeedReversalDistance)) {
+        state->targetCompact = (velY < 0.0) ? 1 : 0;
+        out.action = DKFeedPanActionCommit;
+        out.targetCompact = state->targetCompact;
+        out.releaseVelocityY = velY;
+        return out;
+    }
+
+    if (!state->reversed && !state->caughtMotion) {
+        double stroke = (y - state->anchorY) * state->direction;
+        double peakStroke = (state->extremeY - state->anchorY) * state->direction;
+        double scrollStroke = (-scrollY) * state->direction - DKFeedDeadZone;
+        double bestStroke = fmax(stroke, fmax(peakStroke, scrollStroke));
+        double projected = bestStroke + fmax(0.0, velY * state->direction * DKFeedFlickProjection);
+        if (projected < (DKFeedCommitDistance - DKFeedDeadZone)) {
+            out.action = DKFeedPanActionCancel;
+            out.targetCompact = state->startedCompact;
+            return out;
+        }
+    }
+
+    out.action = DKFeedPanActionCommit;
+    out.targetCompact = state->targetCompact;
+    out.releaseVelocityY = velY;
+    return out;
 }
 
 // 按跟手态 / 轻拉取消回浮 / 低速优雅滑落 / 高速灵动快拨自适应匹配弹簧参数。

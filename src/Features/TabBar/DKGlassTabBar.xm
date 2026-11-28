@@ -955,6 +955,7 @@ static void DKGlassSyncPlusIcon(UIView *button) {
     gFastTapForwardedIndex = index;
     gFastTapForwardedTime = now;
     if (DKTabBarCollapseUsesFeedMotion(gHostSide) && (gFeedCompact || gFeedProgress > 0.01)) {
+        if (gFeedFollowing) DKTabBarCollapseResetFeedGesture();
         DKGlassTabBarSetFeedCompact(NO, YES);
     }
     [(DKGlassTabBarProxy *)gProxy forwardSelectionAtIndex:index];
@@ -977,6 +978,7 @@ static void DKGlassSyncPlusIcon(UIView *button) {
 // 拍摄不是页面，走抖音自己的拍摄回调，传它自己的按钮。
 - (void)plusKeyDidTap {
     if (DKTabBarCollapseUsesFeedMotion(gHostSide) && (gFeedCompact || gFeedProgress > 0.01)) {
+        if (gFeedFollowing) DKTabBarCollapseResetFeedGesture();
         DKGlassTabBarSetFeedCompact(NO, YES);
     }
     UITabBarController *controller = DKGlassControllerForView(gPlusKey);
@@ -998,6 +1000,7 @@ static void DKGlassSyncPlusIcon(UIView *button) {
     gPendingTabIndex = index;
     gPendingTabDeadline = now + 0.42;
     if (DKTabBarCollapseUsesFeedMotion(gHostSide) && (gFeedCompact || gFeedProgress > 0.01)) {
+        if (gFeedFollowing) DKTabBarCollapseResetFeedGesture();
         DKGlassTabBarSetFeedCompact(NO, YES);
     }
     [self forwardSelectionAtIndex:index];
@@ -1806,8 +1809,10 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
                 }
                 if (!gFeedFollowing && !gFeedDisplayLink && gFeedCompact && hideLine) DKGlassScheduleSiriaiFade();
             }
-            if (!gFeedFollowing && !gFeedDisplayLink) {
-                gFeedProgress = gFeedCompact ? 1.0 : 0.0;
+        }
+        if (!gFeedFollowing && !gFeedDisplayLink) {
+            gFeedProgress = gFeedCompact ? 1.0 : 0.0;
+            if (gHostSide == DKTabBarCollapseSideSiriai) {
                 gSiriaiMaterialProgress = DKGlassFeedRestTarget(gFeedCompact);
             }
         }
@@ -2019,14 +2024,22 @@ static void DKGlassUpdate(AWENormalModeTabBar *douyinBar) API_AVAILABLE(ios(26.0
         gPlusKey = DKGlassMakePlusKey(gProxy);
     }
     if (gBarHost || DKTabBarCollapseUsesFeedMotion(side)) DKTabBarCollapseAttach(controller.view);
-    if (DKTabBarCollapseUsesFeedMotion(side)
-        && (previousBar != douyinBar || gFeedSelectedTab != controller.selectedViewController)) {
-        // 首次挂载可能晚于原生视频表的手势开始。换表或切 tab 才丢弃已有手势。
-        BOOL tabChanged = gFeedSelectedTab != nil && gFeedSelectedTab != controller.selectedViewController;
-        if (gFeedSelectedTab || (previousBar && previousBar != douyinBar)) DKTabBarCollapseResetFeedGesture();
-        gFeedSelectedTab = controller.selectedViewController;
-        // 切页时保持丝滑弹性展开，不再硬切断帧；冷启动或换底栏实例才瞬时复位。
-        DKGlassTabBarSetFeedCompact(NO, tabChanged && previousBar == douyinBar);
+    if (DKTabBarCollapseUsesFeedMotion(side)) {
+        UIViewController *selectedTab = controller.selectedViewController;
+        BOOL barReplaced = (previousBar != nil && previousBar != douyinBar);
+        BOOL tabChanged = (gFeedSelectedTab != nil && selectedTab != nil && gFeedSelectedTab != selectedTab);
+        DKFeedTabSyncAction syncAction = DKFeedResolveTabSyncAction(
+            barReplaced ? 1 : 0, tabChanged ? 1 : 0, gFeedFollowing ? 1 : 0);
+        if (syncAction != DKFeedTabSyncKeep) {
+            DKTabBarCollapseResetFeedGesture();
+            gFeedSelectedTab = selectedTab;
+            // 切页时保持丝滑弹性展开，不再硬切断帧；换底栏实例才瞬时复位。
+            DKGlassTabBarSetFeedCompact(NO, syncAction == DKFeedTabSyncResetAnimate);
+        } else {
+            // 冷启动首次挂载或 selectedViewController 晚就绪时，绝不打断已开始的视频流首滑。
+            if (selectedTab && !gFeedSelectedTab) gFeedSelectedTab = selectedTab;
+            if (!previousBar && !gFeedFollowing) DKGlassTabBarSetFeedCompact(NO, NO);
+        }
     }
 
     // 作为子视图挂在抖音底栏内：显隐/透明度/位置全部随父视图继承。
@@ -2171,20 +2184,41 @@ static void DKGlassStartFeedDisplayLink(void) {
     [gFeedDisplayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
 
+BOOL DKGlassTabBarFeedReady(void) {
+    return DKTabBarCollapseUsesFeedMotion(gHostSide)
+        && gBar.window != nil
+        && !gNativeCoverActive
+        && CGRectGetWidth(gFeedCapsuleAtRest) > 0.0;
+}
+
 CGFloat DKGlassTabBarCurrentFeedShown(void) {
     return MIN(1.0, MAX(0.0, DKGlassTabBarFeedProgress()));
 }
 
-BOOL DKGlassTabBarBeginFeedDrag(void) {
-    if (!DKTabBarCollapseUsesFeedMotion(gHostSide) || !gBar.window || gNativeCoverActive) return NO;
-    BOOL active = gFeedDisplayLink && !gFeedDisplayLink.paused;
+BOOL DKGlassTabBarBeginFeedDrag(BOOL *caughtMotion) {
+    if (caughtMotion) *caughtMotion = NO;
+    if (!DKGlassTabBarFeedReady()) return NO;
+    CGFloat restGoal = gFeedCompact ? 1.0 : 0.0;
+    BOOL active = gFeedDisplayLink && !gFeedDisplayLink.paused
+        && (fabs(gFeedProgress - restGoal) > 1e-4
+            || fabs(gFeedOvertravel) > 1e-4
+            || fabs(gFeedDragVelocity) > 1e-4);
     gSiriaiFadingLine = NO;
     gSiriaiFadeGeneration++;
     gFeedFollowing = YES;
     gFeedCancelReturn = NO;
     // 接手正在运行的弹簧时保留当前目标与实时速度，避免触屏瞬间卡顿冻结。
-    gFeedDragTarget = gFeedCompact ? 1.0 : 0.0;
-    return active;
+    gFeedDragTarget = restGoal;
+    if (caughtMotion) *caughtMotion = active;
+    return YES;
+}
+
+void DKGlassTabBarReconcileFeedIdle(BOOL hasActivePan) {
+    gFeedLastFrame = 0.0;
+    if (hasActivePan || !DKTabBarCollapseUsesFeedMotion(gHostSide) || !gBar) return;
+    if (gFeedFollowing) {
+        DKGlassTabBarSetFeedCompact(gFeedCompact, NO);
+    }
 }
 
 void DKGlassTabBarUpdateFeedDragTarget(CGFloat target) {

@@ -133,10 +133,16 @@ BOOL DKVideoFeedTableIsSelectedRoot(UITableView *table, BOOL *waitingForMount) {
     for (UIViewController *child = owner; child.parentViewController; child = child.parentViewController) {
         UIViewController *parent = child.parentViewController;
         if ([parent isKindOfClass:UINavigationController.class]) {
-            UIViewController *visible = ((UINavigationController *)parent).visibleViewController;
+            UINavigationController *nav = (UINavigationController *)parent;
+            UIViewController *visible = nav.visibleViewController;
             if (visible != child) {
-                *waitingForMount = visible == nil;
-                return NO;
+                BOOL dismissingModal = (visible != nil
+                    && visible == nav.presentedViewController
+                    && visible.isBeingDismissed);
+                if (!dismissingModal || nav.topViewController != child) {
+                    *waitingForMount = (visible == nil || dismissingModal);
+                    return NO;
+                }
             }
         }
         if ([parent isKindOfClass:UITabBarController.class]) {

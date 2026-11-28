@@ -42,13 +42,17 @@ UIView *DKGlassTabBarCollapsedHitView(void);
 
 /// 跟随刷视频档位保留所有按钮，按轻拉与滑动方向在展开与紧凑间弹性切换。
 BOOL DKGlassTabBarFeedCompact(void);
+/// 视频流动效底栏是否已挂入窗口且静息几何就绪，可立即承接跟手拖动。
+BOOL DKGlassTabBarFeedReady(void);
 /// 当前正在呈现的连续收缩进度（0.0~1.0），供跟手锚定与快速反向无缝衔接。
 CGFloat DKGlassTabBarCurrentFeedShown(void);
-/// 接手正在播放的动效时返回 YES，不冻结当前帧速度与刷新时钟。
-BOOL DKGlassTabBarBeginFeedDrag(void);
+/// 尝试开始视频流跟手拖动；底栏尚未就绪时返回 NO。若接手正在播放的动效，*caughtMotion 置 YES。
+BOOL DKGlassTabBarBeginFeedDrag(BOOL *caughtMotion);
 void DKGlassTabBarUpdateFeedDragTarget(CGFloat target);
 void DKGlassTabBarEndFeedDrag(BOOL compact, CGFloat velocityY, BOOL cancelReturn);
 void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated);
+/// 应用回到前台后校准空闲态，清理后台挂起残留的陈旧跟手标志或帧时间戳。
+void DKGlassTabBarReconcileFeedIdle(BOOL hasActivePan);
 BOOL DKGlassTabBarFeedAllowsHit(UIView *bar, CGPoint point);
 
 /// 按当前设置重跑一次挂载与几何。给设置页用：改完立刻生效，不必等抖音下一次布局。

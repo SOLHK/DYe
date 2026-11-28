@@ -264,6 +264,92 @@ static void check_rebound_shape(double capsule, double camera, double bottomLimi
     }
 }
 
+static void check_feed_pan_first_swipe_and_edge_cases(void) {
+    DKFeedPanState state;
+    DKFeedPanDecision d;
+
+    // 1. Cold-start / ProMotion-idle sparse-frame flick: Began barely clears deadzone, Ended carries real displacement.
+    DKFeedPanReset(&state, 0, 0, 0.0);
+    d = DKFeedPanStep(&state, 0.0, -1.6, -20.0, 1.6, 0.0, 0);
+    assert(d.action == DKFeedPanActionUpdate && d.targetCompact == 1);
+    d = DKFeedPanStep(&state, 0.0, -42.0, 0.0, 42.0, 0.01, 1);
+    assert(d.action == DKFeedPanActionCommit && d.targetCompact == 1);
+
+    // 2. Idle compact Dock swipe-down sparse-frame flick (both TikTok compact and Siriai hidden line).
+    DKFeedPanReset(&state, 1, 0, 1.0);
+    d = DKFeedPanStep(&state, 0.0, 1.5, 10.0, -1.5, 1.0, 0);
+    assert(d.action == DKFeedPanActionUpdate && d.targetCompact == 0);
+    d = DKFeedPanStep(&state, 0.0, 38.0, 40.0, -38.0, 0.99, 1);
+    assert(d.action == DKFeedPanActionCommit && d.targetCompact == 0);
+
+    // 3. Single-frame deferred mount recovery: first eligible sample arrives on Ended.
+    DKFeedPanReset(&state, 0, 0, 0.0);
+    d = DKFeedPanStep(&state, -12.0, -35.0, -120.0, 35.0, 0.0, 1);
+    assert(d.action == DKFeedPanActionCommit && d.targetCompact == 1);
+
+    // 4. Natural one-handed diagonal thumb arc (|dy|/|dx| = 1.12 <= 1.2) where the vertical feed table actually scrolled.
+    DKFeedPanReset(&state, 0, 0, 0.0);
+    d = DKFeedPanStep(&state, -20.0, -22.0, -250.0, 22.0, 0.0, 0);
+    assert(d.action == DKFeedPanActionUpdate && d.targetCompact == 1 && d.dragTarget > 0.5);
+    d = DKFeedPanStep(&state, -50.0, -56.0, -400.0, 56.0, 0.7, 1);
+    assert(d.action == DKFeedPanActionCommit && d.targetCompact == 1);
+
+    // 5. Genuine horizontal swipe (profile / sidebar): table did NOT scroll vertically -> must be ignored & cancelled.
+    DKFeedPanReset(&state, 0, 0, 0.0);
+    d = DKFeedPanStep(&state, -25.0, -6.0, -30.0, 0.0, 0.0, 0);
+    assert(d.action == DKFeedPanActionNone);
+    d = DKFeedPanStep(&state, -85.0, -14.0, -40.0, 0.0, 0.0, 1);
+    assert(d.action == DKFeedPanActionCancel && d.targetCompact == 0);
+
+    // 6. Capacitive lift-off velocity spike after full upward swipe must NOT falsely reverse back to expanded.
+    DKFeedPanReset(&state, 0, 0, 0.0);
+    d = DKFeedPanStep(&state, 0.0, -120.0, -900.0, 120.0, 0.0, 0);
+    assert(d.action == DKFeedPanActionUpdate && d.targetCompact == 1);
+    d = DKFeedPanStep(&state, 0.0, -119.5, 220.0, 119.5, 0.95, 1);
+    assert(d.action == DKFeedPanActionCommit && d.targetCompact == 1);
+    DKFeedPanReset(&state, 0, 0, 0.0);
+    DKFeedPanStep(&state, 0.0, -90.0, -600.0, 90.0, 0.0, 0);
+    d = DKFeedPanStep(&state, 0.0, -90.0, 340.0, 90.0, 0.9, 1);
+    assert(d.action == DKFeedPanActionCommit && d.targetCompact == 1);
+
+    // 7. Genuine mid-drag reversal and intentional reverse flick at release still reverse smoothly.
+    DKFeedPanReset(&state, 0, 0, 0.0);
+    DKFeedPanStep(&state, 0.0, -40.0, -400.0, 40.0, 0.0, 0);
+    d = DKFeedPanStep(&state, 0.0, -36.0, 260.0, 36.0, 0.85, 0);
+    assert(d.action == DKFeedPanActionUpdate && d.targetCompact == 0);
+    d = DKFeedPanStep(&state, 0.0, -32.0, 300.0, 32.0, 0.65, 1);
+    assert(d.action == DKFeedPanActionCommit && d.targetCompact == 0);
+
+    DKFeedPanReset(&state, 0, 0, 0.0);
+    DKFeedPanStep(&state, 0.0, -40.0, -300.0, 40.0, 0.0, 0);
+    d = DKFeedPanStep(&state, 0.0, -38.8, 300.0, 38.8, 0.85, 1);
+    assert(d.action == DKFeedPanActionCommit && d.targetCompact == 0);
+
+    DKFeedPanReset(&state, 0, 0, 0.0);
+    DKFeedPanStep(&state, 0.0, -40.0, -300.0, 40.0, 0.0, 0);
+    d = DKFeedPanStep(&state, 0.0, -40.0, 560.0, 40.0, 0.85, 1);
+    assert(d.action == DKFeedPanActionCommit && d.targetCompact == 0);
+
+    // 8. Tiny stationary touch jitter without scrolling cancels cleanly.
+    DKFeedPanReset(&state, 0, 0, 0.0);
+    DKFeedPanStep(&state, 0.0, -2.0, 0.0, 0.5, 0.0, 0);
+    d = DKFeedPanStep(&state, 0.0, -2.0, 0.0, 0.5, 0.01, 1);
+    assert(d.action == DKFeedPanActionCancel && d.targetCompact == 0);
+
+    // 9. Non-finite translation on Ended terminates safely instead of leaving state stuck.
+    DKFeedPanReset(&state, 0, 0, 0.0);
+    DKFeedPanStep(&state, 0.0, -20.0, -300.0, 20.0, 0.0, 0);
+    d = DKFeedPanStep(&state, 0.0, 0.0 / 0.0, 0.0, 20.0, 0.5, 1);
+    assert(d.action == DKFeedPanActionCancel && d.targetCompact == 0);
+
+    // 10. Cold-start tab-sync policy: late selectedViewController settlement must NEVER cancel an active drag!
+    assert(DKFeedResolveTabSyncAction(0, 0, 1) == DKFeedTabSyncKeep);
+    assert(DKFeedResolveTabSyncAction(0, 0, 0) == DKFeedTabSyncKeep);
+    assert(DKFeedResolveTabSyncAction(1, 0, 1) == DKFeedTabSyncResetSnap);
+    assert(DKFeedResolveTabSyncAction(0, 1, 1) == DKFeedTabSyncResetAnimate);
+    assert(DKFeedResolveTabSyncAction(1, 1, 1) == DKFeedTabSyncResetSnap);
+}
+
 int main(void) {
     check_centered_dock(440.0, 324.0, 62.0, 0.0, 83.0);
     check_centered_dock(375.0, 254.0, 62.0, 52.0, 80.0);
@@ -273,6 +359,7 @@ int main(void) {
     check_spring_invariance_and_single_rebound(1);
     check_velocity_preserving_reversals();
     check_continuous_drag_and_rapid_reversals();
+    check_feed_pan_first_swipe_and_edge_cases();
     check_rebound_shape(324.0, 0.0, 83.0);
     check_rebound_shape(254.0, 52.0, 80.0);
     check_rebound_shape(300.0, 76.0, 76.0);
