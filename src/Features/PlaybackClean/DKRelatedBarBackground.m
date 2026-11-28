@@ -391,14 +391,52 @@ static CGFloat DKRelatedBarClearanceTop(UIView *stack, UIView *root, CGRect butt
     return MIN(lineTop, CGRectGetMinY(buttons));
 }
 
-static BOOL DKRelatedBarPinsLeft(NSString *key) {
-    return [key isEqualToString:DKKeyPlaybackRelatedSearchMode] || [key isEqualToString:DKKeyPlaybackHotspotMode];
+static void DKRelatedBarCollectTextMinX(UIView *view, UIView *root, NSUInteger depth, CGFloat *minX) {
+    if (!view || depth > 5 || view.hidden || view.alpha <= 0.01 || CGRectIsEmpty(view.bounds)) return;
+    if ([view isKindOfClass:DKRelatedBarGlass.class] || [view isKindOfClass:DKPlaybackButtonContent.class]) return;
+    BOOL isTextLeaf = [view isKindOfClass:UILabel.class]
+        || ([view respondsToSelector:@selector(attributedText)] && view.subviews.count == 0);
+    if (isTextLeaf) {
+        NSString *text = [view respondsToSelector:@selector(text)] ? [(id)view text] : nil;
+        NSAttributedString *attr = [view respondsToSelector:@selector(attributedText)] ? [(id)view attributedText] : nil;
+        if (text.length > 0 || attr.length > 0) {
+            CGFloat x = CGRectGetMinX([root convertRect:view.bounds fromView:view]);
+            if (isfinite(x)) *minX = MIN(*minX, x);
+        }
+        return;
+    }
+    for (UIView *sub in view.subviews) {
+        DKRelatedBarCollectTextMinX(sub, root, depth + 1, minX);
+    }
+}
+
+// 底部相关搜索 / 热点 / 合集 / 音乐统一与左侧作者名与文案列左缘对齐。
+static CGFloat DKRelatedBarAuthorLeading(UIStackView *left, UIView *root, UIView *musicRow) {
+    CGFloat minRoot = CGRectGetMinX(root.bounds);
+    CGFloat fallback = minRoot + 12.0;
+    if (!left || !left.superview || CGRectGetWidth(left.bounds) <= 0.0) return fallback;
+
+    CGFloat textMinX = INFINITY;
+    for (UIView *row in left.arrangedSubviews) {
+        if (row == musicRow || row.hidden || row.alpha <= 0.01 || CGRectIsEmpty(row.bounds)) continue;
+        DKRelatedBarCollectTextMinX(row, root, 0, &textMinX);
+    }
+    if (isfinite(textMinX) && textMinX >= minRoot + 6.0 && textMinX <= minRoot + 48.0) {
+        return textMinX;
+    }
+    CGFloat stackMinX = CGRectGetMinX([root convertRect:left.bounds fromView:left]);
+    if (isfinite(stackMinX) && stackMinX >= minRoot + 6.0 && stackMinX <= minRoot + 48.0) {
+        return stackMinX;
+    }
+    return fallback;
 }
 
 static BOOL DKRelatedBarSupported(UIView *row) {
     if (row.hidden || row.alpha <= 0.01 || CGRectIsEmpty(row.bounds)) return NO;
     NSString *key = DKRelatedBarLayoutKey(row);
-    if (!DKRelatedBarPinsLeft(key) && ![key isEqualToString:DKKeyPlaybackVideoCollectionMode]) return NO;
+    if (![key isEqualToString:DKKeyPlaybackRelatedSearchMode]
+        && ![key isEqualToString:DKKeyPlaybackHotspotMode]
+        && ![key isEqualToString:DKKeyPlaybackVideoCollectionMode]) return NO;
     DKDisplayMode mode;
     return DKPlaybackCatalogRowMode(row, &mode) && mode == DKDisplayModeShow;
 }
@@ -471,23 +509,14 @@ void DKRelatedBarLayoutController(UIViewController *controller) {
     NSMutableArray<NSValue *> *frames = [NSMutableArray array];
     CGRect musicFrame = CGRectNull;
     if (active.count) {
-        CGFloat leftLeading = CGRectGetMinX(root.bounds) + 20.0;
+        CGFloat leftLeading = DKRelatedBarAuthorLeading(left, root, musicRow);
         CGFloat trailing = CGRectGetMaxX(root.bounds) - 20.0;
         if (right.superview && CGRectGetWidth(right.bounds) > 0.0) {
             trailing = MIN(trailing, CGRectGetMinX([root convertRect:right.bounds fromView:right]) - 12.0);
         }
         CGFloat leftWidth = MIN(DKPlaybackDetailWidth, MAX(60.0, trailing - leftLeading));
-        // 按窗口边距定位，避免屏外预加载页面的横向位移影响按钮。
+        // 相关搜索、热点、合集与音乐统一左缘对齐左侧作者名与文案列，不随 Dock 居中偏移。
         CGFloat leading = leftLeading, width = leftWidth;
-        if (!followsFeed) {
-            CGRect capsule = DKGlassTabBarMainCapsuleFrame(page);
-            CGFloat capsuleLeading = CGRectGetMinX(root.bounds) + CGRectGetMinX(capsule) - CGRectGetMinX(root.window.bounds);
-            if (!CGRectIsNull(capsule) && CGRectGetWidth(capsule) >= 60.0 && capsuleLeading >= CGRectGetMinX(root.bounds)
-                && capsuleLeading + CGRectGetWidth(capsule) <= CGRectGetMaxX(root.bounds)) {
-                leading = capsuleLeading;
-                width = CGRectGetWidth(capsule);
-            }
-        }
         CGFloat nativeBottom = bottom ? CGRectGetMaxY([root convertRect:bottom.bounds fromView:bottom])
                                       : CGRectGetMaxY(root.bounds);
         CGFloat cursor = MIN(nativeBottom, lineTop) - (followsFeed ? DKPlaybackContentGap : DKPlaybackProgressGap);
@@ -503,13 +532,10 @@ void DKRelatedBarLayoutController(UIViewController *controller) {
                 }
                 if ([key isEqualToString:DKKeyPlaybackRelatedSearchMode]) paired = row;
             }
-            BOOL pairedPinsLeft = DKRelatedBarPinsLeft(DKRelatedBarLayoutKey(paired));
-            if ((pairedPinsLeft ? leftWidth : width) - circleSpace < DKPlaybackMinimumPairedPillWidth) paired = nil;
+            if (width - circleSpace < DKPlaybackMinimumPairedPillWidth) paired = nil;
         }
         for (UIView *row in rows.reverseObjectEnumerator) {
-            BOOL pinned = DKRelatedBarPinsLeft(DKRelatedBarLayoutKey(row));
-            CGRect frame = CGRectMake(pinned ? leftLeading : leading, cursor - DKPlaybackButtonHeight,
-                                      pinned ? leftWidth : width, DKPlaybackButtonHeight);
+            CGRect frame = CGRectMake(leading, cursor - DKPlaybackButtonHeight, width, DKPlaybackButtonHeight);
             if (row == paired) {
                 musicFrame = CGRectMake(CGRectGetMaxX(frame) - DKPlaybackButtonHeight, frame.origin.y,
                                         DKPlaybackButtonHeight, DKPlaybackButtonHeight);
@@ -523,7 +549,7 @@ void DKRelatedBarLayoutController(UIViewController *controller) {
             musicFrame = CGRectMake(leading, cursor - DKPlaybackButtonHeight, width, DKPlaybackButtonHeight);
             top = musicFrame.origin.y;
         }
-        if (followsFeed) buttonBand = CGRectMake(leftLeading, top, leftWidth, DKPlaybackButtonHeight);
+        if (followsFeed) buttonBand = CGRectMake(leading, top, width, DKPlaybackButtonHeight);
     }
     // 左边的入口只占用自己的列；右侧按钮只为实际相交的栏目或进度线让位。
     CGFloat leftTop = followsFeed ? DKRelatedBarClearanceTop(left, root, buttonBand, lineTop) : top;

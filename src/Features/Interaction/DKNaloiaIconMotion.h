@@ -12,16 +12,16 @@
 #include <math.h>
 #include <stddef.h>
 
-// 统一 88×88 viewBox（映射到 108×108 矢量画布）及四款图标的精确光学居中微调。
+// 统一 88×88 viewBox（映射到 108×108 矢量画布）及四款图标的精确光学居中微调，保证右侧四键视觉体量高度统一。
 static const double DKNaloiaViewBoxSize = 88.0;
-static const double DKNaloiaFavoriteOpticalDX = 2.2;
-static const double DKNaloiaFavoriteOpticalDY = -2.2;
+static const double DKNaloiaFavoriteOpticalDX = 1.6;
+static const double DKNaloiaFavoriteOpticalDY = -2.4;
 static const double DKNaloiaCommentOpticalDX = 0.0;
 static const double DKNaloiaCommentOpticalDY = -1.2;
 static const double DKNaloiaLikeOpticalDX = 0.0;
 static const double DKNaloiaLikeOpticalDY = -2.2;
 static const double DKNaloiaShareOpticalDX = 0.0;
-static const double DKNaloiaShareOpticalDY = 2.4;
+static const double DKNaloiaShareOpticalDY = 1.0;
 
 // 交互动画时长（秒）。
 static const double DKNaloiaFavoriteOnDuration  = 0.48;

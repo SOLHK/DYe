@@ -32,12 +32,22 @@ static const char *const kDKNaloiaShareOuterPath =
 static const char *const kDKNaloiaShareCutoutPath =
     "M25 28Q22 30 25 32Q26 33 28 32L48 20Q51 18 49 16Q48 15 46 16Z";
 
-// 各元素在 88×88 viewBox 下的几何锚点，使路径围绕自身视觉中心缩放与旋转。
-static const CGPoint kDKNaloiaFavMainCenter      = { 48.6 + DKNaloiaFavoriteOpticalDX, 50.325 + DKNaloiaFavoriteOpticalDY };
-static const CGPoint kDKNaloiaFavCompanionCenter = { 21.0 + DKNaloiaFavoriteOpticalDX, 22.15 + DKNaloiaFavoriteOpticalDY };
-static const CGPoint kDKNaloiaFavDotCenter       = { 67.0 + DKNaloiaFavoriteOpticalDX, 17.55 + DKNaloiaFavoriteOpticalDY };
-static const CGPoint kDKNaloiaCommentLeftCenter  = { 31.5 + DKNaloiaCommentOpticalDX, 45.25 + DKNaloiaCommentOpticalDY };
-static const CGPoint kDKNaloiaCommentRightCenter = { 56.5 + DKNaloiaCommentOpticalDX, 45.25 + DKNaloiaCommentOpticalDY };
+// 四款右侧交互图标的视觉体量统一缩放比：
+// 点赞(50.8×42.8) / 评论(49.9×41.8 @1.04×) / 收藏繁星(主星高43.9、总宽50.7 @0.86×) / 分享(50.5×42.8)，四键列宽与视觉重心完全一致。
+static const CGFloat kDKNaloiaFavoriteScale = 0.86;
+static const CGFloat kDKNaloiaCommentScale  = 1.04;
+
+// 各元素在 88×88 viewBox 下的几何锚点（44 + (rawCenter - 32) * scale + optical），使路径围绕自身视觉中心缩放与旋转。
+static const CGPoint kDKNaloiaFavMainCenter      = { 44.0 + (36.0 - 32.0) * 0.86 + DKNaloiaFavoriteOpticalDX,
+                                                     44.0 + (37.5 - 32.0) * 0.86 + DKNaloiaFavoriteOpticalDY };
+static const CGPoint kDKNaloiaFavCompanionCenter = { 44.0 + (12.0 - 32.0) * 0.86 + DKNaloiaFavoriteOpticalDX,
+                                                     44.0 + (13.0 - 32.0) * 0.86 + DKNaloiaFavoriteOpticalDY };
+static const CGPoint kDKNaloiaFavDotCenter       = { 44.0 + (52.0 - 32.0) * 0.86 + DKNaloiaFavoriteOpticalDX,
+                                                     44.0 + (9.0 - 32.0)  * 0.86 + DKNaloiaFavoriteOpticalDY };
+static const CGPoint kDKNaloiaCommentLeftCenter  = { 44.0 + (19.5 - 32.0) * 1.04 + DKNaloiaCommentOpticalDX,
+                                                     44.0 + (33.25 - 32.0) * 1.04 + DKNaloiaCommentOpticalDY };
+static const CGPoint kDKNaloiaCommentRightCenter = { 44.0 + (44.5 - 32.0) * 1.04 + DKNaloiaCommentOpticalDX,
+                                                     44.0 + (33.25 - 32.0) * 1.04 + DKNaloiaCommentOpticalDY };
 static const CGPoint kDKNaloiaLikeHeartCenter    = { 44.0 + DKNaloiaLikeOpticalDX, 45.0 + DKNaloiaLikeOpticalDY };
 static const CGPoint kDKNaloiaSharePlaneCenter   = { 44.2 + DKNaloiaShareOpticalDX, 41.0 + DKNaloiaShareOpticalDY };
 
@@ -74,19 +84,19 @@ static const DKNaloiaStaticPaths *DKNaloiaGetStaticPaths(void) {
     static DKNaloiaStaticPaths paths;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        // 收藏·繁星：SVG 已内置 scale(1.15)，绝不重复放大。
+        // 收藏·繁星：按 0.86× 与点赞心弦、评论双语、分享飞梭统一视觉尺寸（避免原先 1.15× 偏大压字）。
         paths.favMain = DKNaloiaTransformedSVGPath(kDKNaloiaFavoriteMainPath,
-            DKNaloiaSVGTransform(1.15, DKNaloiaFavoriteOpticalDX, DKNaloiaFavoriteOpticalDY, kDKNaloiaFavMainCenter));
+            DKNaloiaSVGTransform(kDKNaloiaFavoriteScale, DKNaloiaFavoriteOpticalDX, DKNaloiaFavoriteOpticalDY, kDKNaloiaFavMainCenter));
         paths.favCompanion = DKNaloiaTransformedSVGPath(kDKNaloiaFavoriteCompanionPath,
-            DKNaloiaSVGTransform(1.15, DKNaloiaFavoriteOpticalDX, DKNaloiaFavoriteOpticalDY, kDKNaloiaFavCompanionCenter));
-        CGFloat dotR = 3.5 * 1.15;
+            DKNaloiaSVGTransform(kDKNaloiaFavoriteScale, DKNaloiaFavoriteOpticalDX, DKNaloiaFavoriteOpticalDY, kDKNaloiaFavCompanionCenter));
+        CGFloat dotR = 3.5 * kDKNaloiaFavoriteScale;
         paths.favDot = CGPathCreateWithEllipseInRect(CGRectMake(-dotR, -dotR, dotR * 2.0, dotR * 2.0), NULL);
 
-        // 评论·双语引号
+        // 评论·双语引号：1.04× 光学微调补齐与心弦、飞梭的视觉宽度。
         paths.commentLeft = DKNaloiaTransformedSVGPath(kDKNaloiaCommentLeftPath,
-            DKNaloiaSVGTransform(1.0, DKNaloiaCommentOpticalDX, DKNaloiaCommentOpticalDY, kDKNaloiaCommentLeftCenter));
+            DKNaloiaSVGTransform(kDKNaloiaCommentScale, DKNaloiaCommentOpticalDX, DKNaloiaCommentOpticalDY, kDKNaloiaCommentLeftCenter));
         paths.commentRight = DKNaloiaTransformedSVGPath(kDKNaloiaCommentRightPath,
-            DKNaloiaSVGTransform(1.0, DKNaloiaCommentOpticalDX, DKNaloiaCommentOpticalDY, kDKNaloiaCommentRightCenter));
+            DKNaloiaSVGTransform(kDKNaloiaCommentScale, DKNaloiaCommentOpticalDX, DKNaloiaCommentOpticalDY, kDKNaloiaCommentRightCenter));
 
         // 点赞·心弦
         CGAffineTransform likeXform = DKNaloiaSVGTransform(1.0, DKNaloiaLikeOpticalDX, DKNaloiaLikeOpticalDY, kDKNaloiaLikeHeartCenter);
@@ -805,9 +815,9 @@ static const CGFloat kDKNaloiaFeedEffectiveViewBox = 60.0;
     const DKNaloiaStaticPaths *paths = DKNaloiaGetStaticPaths();
     CGFloat side = MIN(CGRectGetWidth(rect), CGRectGetHeight(rect));
     if (side <= 0.0) return;
-    // 设置页预览略微收敛留白（76.0），保证繁星 1.15× 完整不裁切同时图标清晰饱满。
-    CGFloat scale = side / 76.0;
-    CGFloat offset = (DKNaloiaViewBoxSize - 76.0) * 0.5 * scale;
+    // 设置页预览略微收敛留白（66.0），四款统一尺度图标清晰饱满且完整不裁切。
+    CGFloat scale = side / 66.0;
+    CGFloat offset = (DKNaloiaViewBoxSize - 66.0) * 0.5 * scale;
 
     CGContextSaveGState(context);
     CGContextTranslateCTM(context, CGRectGetMidX(rect) - side * 0.5 - offset,
