@@ -68,9 +68,18 @@ static void check_tiktok_synchronous_scale_curve(void) {
     assert(DKFeedSpringStep(0.0 / 0.0, 1.0, &nanVel, 1.0 / 60.0, 0) == 1.0 && nanVel == 0.0);
     // C1 slope continuity across both 0.0 and 1.0 into elastic overtravel
     const double h = 1e-6;
-    assert(fabs((DKTikTokScaleProgress(h) - 0.0) / h - (0.0 - DKTikTokScaleProgress(-h)) / h) < 1e-4);
-    assert(fabs((DKTikTokScaleProgress(1.0 + h) - 1.0) / h - (1.0 - DKTikTokScaleProgress(1.0 - h)) / h) < 1e-4);
+    double slopeAtZero = (DKTikTokScaleProgress(h) - 0.0) / h;
+    double slopeAtOne = (1.0 - DKTikTokScaleProgress(1.0 - h)) / h;
+    double slopeAtMid = (DKTikTokScaleProgress(0.5 + h) - DKTikTokScaleProgress(0.5 - h)) / (2.0 * h);
+    assert(fabs(slopeAtZero - (0.0 - DKTikTokScaleProgress(-h)) / h) < 1e-4);
+    assert(fabs((DKTikTokScaleProgress(1.0 + h) - 1.0) / h - slopeAtOne) < 1e-4);
+    // Soft ease-in-out curve: gentle pickup & landing (< 1.0), smooth flow through the middle (> 1.0)
+    assert(slopeAtZero > 0.75 && slopeAtZero < 0.95);
+    assert(slopeAtOne > 0.75 && slopeAtOne < 0.95);
+    assert(slopeAtMid > 1.02 && slopeAtMid < 1.15);
     assert(fabs((DKFeedItemLift(h) - 1.0) / h - (1.0 - DKFeedItemLift(-h)) / h) < 1e-4);
+    // Zero-slope C1 landing at u=1.0 eliminates mechanical stop kink as icons center
+    assert(fabs((DKFeedItemLift(1.0) - DKFeedItemLift(1.0 - h)) / h) < 1e-3);
     // Strictly monotonic everywhere from -0.2 to +1.2 with in-place non-overlapping icon & caption geometry
     double prev = DKTikTokScaleProgress(-0.2);
     double prevCaptionWorld = (1.0 - 0.20 * prev) * DKFeedCaptionScaleFactor(prev);
@@ -130,7 +139,7 @@ static void check_spring_invariance_and_single_rebound(int siriai) {
             }
             assert(crossedGoal && returning);
             assert(x == (double)end && v == 0.0);
-            assert(peakOutward > 0.035 && peakOutward < 0.060);
+            assert(peakOutward > 0.008 && peakOutward < 0.025);
             if (r == 0) refPeak = peakOutward;
             else assert(fabs(peakOutward - refPeak) < 0.002);
         }
@@ -161,7 +170,7 @@ static void check_continuous_drag_and_rapid_reversals(void) {
 
     // Smooth monotonic ramp from 0.0 to 1.0 over DKFeedDragStroke with C1 flat landing at stroke=DKFeedDragStroke
     double prev = 0.0;
-    for (int i = 1; i <= 300; i++) {
+    for (int i = 1; i <= 500; i++) {
         double s = i * 0.1;
         double cur = DKFeedContinuousDragTarget(0.0, -1, s);
         if (s <= DKFeedDragStroke) assert(cur > prev);
@@ -173,74 +182,73 @@ static void check_continuous_drag_and_rapid_reversals(void) {
     double slopeAtEnd = (1.0 - DKFeedContinuousDragTarget(0.0, -1, DKFeedDragStroke - eps)) / eps;
     assert(slopeAtStart < 1e-3 && slopeAtEnd < 1e-3);
 
-    // Simulate rapid up-and-down continuous swiping at 120 Hz: no discontinuous position or velocity jumps!
+    // Simulate rapid up-and-down continuous swiping at 120 Hz: viscous damping prevents sharp snaps!
     double shown = 0.0, vel = 0.0;
     double anchor = 0.0;
     const double dt = 1.0 / 120.0;
-    for (int step = 1; step <= 18; step++) {
-        double target = DKFeedContinuousDragTarget(anchor, -1, step * 1.4);
-        double next = DKFeedSpringStep(shown, target, &vel, dt, 0);
-        assert(fabs(next - shown) < 0.08);
+    DKFeedSpringConfig fastFollow = DKFeedResolveSpringConfig(1, 0, 1000.0, 0);
+    for (int step = 1; step <= 24; step++) {
+        double target = DKFeedContinuousDragTarget(anchor, -1, step * 2.2);
+        double next = DKFeedSpringStepConfigured(shown, target, &vel, dt, fastFollow);
+        assert(fabs(next - shown) < 0.06);
         shown = next;
     }
-    assert(shown > 0.20 && shown < 0.85 && vel > 1.0);
+    assert(shown > 0.25 && shown < 0.85 && vel > 1.0);
     // Reverse immediately downward anchored at live shown pose
     anchor = shown;
     double velAtTurn = vel;
-    for (int step = 1; step <= 26; step++) {
-        double target = DKFeedContinuousDragTarget(anchor, 1, step * 1.5);
+    for (int step = 1; step <= 32; step++) {
+        double target = DKFeedContinuousDragTarget(anchor, 1, step * 2.2);
         double prevVel = vel;
-        double next = DKFeedSpringStep(shown, target, &vel, dt, 0);
-        assert(fabs(next - shown) < 0.08);
-        assert(fabs(vel - prevVel) < 3.2);
+        double next = DKFeedSpringStepConfigured(shown, target, &vel, dt, fastFollow);
+        assert(fabs(next - shown) < 0.06);
+        assert(fabs(vel - prevVel) < 2.2);
         shown = next;
     }
     assert(vel < 0.0 && velAtTurn > 0.0);
 
     double v = 0.0;
     DKFeedApplySwipeImpulse(0.0, 1.0, &v, -1200.0);
-    assert(v > 1.0 && v <= 2.8);
-    // Gentle slow release (< 240 pt/s) does NOT inject harsh velocity boost
+    assert(v > 0.6 && v <= 1.50);
+    // Gentle slow release (< 320 pt/s) does NOT inject harsh velocity boost
     double gentleV = 0.4;
-    DKFeedApplySwipeImpulse(0.15, 1.0, &gentleV, -120.0);
+    DKFeedApplySwipeImpulse(0.15, 1.0, &gentleV, -220.0);
     assert(fabs(gentleV - 0.4) < 1e-12);
     double opposing = -3.0;
     DKFeedApplySwipeImpulse(0.2, 1.0, &opposing, -1500.0);
     assert(opposing == -3.0);
 
-    // Verify adaptive spring config: cancelReturn is softer & higher-damping than fast flick; gentle commit is softer than fast flick
+    // Verify adaptive spring config: gentle commit & cancelReturn are soft/high-damping; fast flick has TikTok damping
     DKFeedSpringConfig cancelCfg = DKFeedResolveSpringConfig(0, 1, 0.0, 0);
     DKFeedSpringConfig gentleCfg = DKFeedResolveSpringConfig(0, 0, 100.0, 0);
     DKFeedSpringConfig fastCfg   = DKFeedResolveSpringConfig(0, 0, 1000.0, 0);
     assert(cancelCfg.omega0 < fastCfg.omega0 && cancelCfg.zeta > fastCfg.zeta);
     assert(gentleCfg.omega0 < fastCfg.omega0 && gentleCfg.zeta > fastCfg.zeta);
+    assert(gentleCfg.omega0 <= 10.5 && gentleCfg.zeta >= 0.89);
+    assert(fastCfg.zeta >= 0.80 && fastCfg.omega0 <= 15.0);
 
-    // Gentle cancel return from tiny 0.06 pull settles cleanly back to 0.0 without jarring overshoot (< 0.002)
+    // Gentle cancel return from tiny 0.06 pull settles cleanly back to 0.0 without jarring overshoot (< 0.001)
     double gx = 0.06, gv = 0.2;
     double minX = gx;
-    for (int i = 0; i < 120; i++) {
+    for (int i = 0; i < 180; i++) {
         gx = DKFeedSpringStepConfigured(gx, 0.0, &gv, 1.0 / 120.0, cancelCfg);
         if (gx < minX) minX = gx;
     }
-    assert(gx == 0.0 && gv == 0.0 && minX > -0.002);
+    assert(gx == 0.0 && gv == 0.0 && minX > -0.001);
 
-    // Slow continuous drag tracking with critically-damped following spring: zero lag oscillation and tight tracking
-    DKFeedSpringConfig followCfg = DKFeedResolveSpringConfig(1, 0, 0.0, 0);
-    assert(followCfg.omega0 >= 32.0 && followCfg.zeta >= 0.94);
+    // Slow vs fast drag tracking: fast pulling explicitly increases viscous damping (lower omega0)
+    DKFeedSpringConfig slowFollowCfg = DKFeedResolveSpringConfig(1, 0, 80.0, 0);
+    DKFeedSpringConfig fastFollowCfg = DKFeedResolveSpringConfig(1, 0, 1000.0, 0);
+    assert(slowFollowCfg.zeta >= 0.96 && fastFollowCfg.zeta >= 0.96);
+    assert(fastFollowCfg.omega0 < slowFollowCfg.omega0 - 4.0);
     double slowX = 0.0, slowV = 0.0;
     double prevSlowX = 0.0;
-    for (int frame = 1; frame <= 240; frame++) {
-        double target = DKFeedContinuousDragTarget(0.0, -1, frame * 0.08);
-        slowX = DKFeedSpringStepConfigured(slowX, target, &slowV, 1.0 / 120.0, followCfg);
+    for (int frame = 1; frame <= 320; frame++) {
+        double target = DKFeedContinuousDragTarget(0.0, -1, frame * 0.14);
+        slowX = DKFeedSpringStepConfigured(slowX, target, &slowV, 1.0 / 120.0, slowFollowCfg);
         assert(slowX >= prevSlowX - 1e-6);
-        assert(fabs(slowX - target) < 0.04);
+        assert(fabs(slowX - target) < 0.06);
         prevSlowX = slowX;
-    }
-    double medX = 0.0, medV = 0.0;
-    for (int frame = 1; frame <= 180; frame++) {
-        double target = DKFeedContinuousDragTarget(0.0, -1, frame * 0.15);
-        medX = DKFeedSpringStepConfigured(medX, target, &medV, 1.0 / 120.0, followCfg);
-        assert(fabs(medX - target) < 0.07);
     }
 }
 
@@ -309,8 +317,8 @@ static void check_feed_pan_first_swipe_and_edge_cases(void) {
     // 4. Natural one-handed diagonal thumb arc (|dy|/|dx| = 1.12 <= 1.2) where the vertical feed table actually scrolled.
     DKFeedPanReset(&state, 0, 0, 0.0);
     d = DKFeedPanStep(&state, -20.0, -22.0, -250.0, 22.0, 0.0, 0);
-    assert(d.action == DKFeedPanActionUpdate && d.targetCompact == 1 && d.dragTarget > 0.5);
-    d = DKFeedPanStep(&state, -50.0, -56.0, -400.0, 56.0, 0.7, 1);
+    assert(d.action == DKFeedPanActionUpdate && d.targetCompact == 1 && d.dragTarget > 0.45 && d.dragTarget < 0.55);
+    d = DKFeedPanStep(&state, 0.0, -56.0, -400.0, 56.0, 0.7, 1);
     assert(d.action == DKFeedPanActionCommit && d.targetCompact == 1);
 
     // 5. Genuine horizontal swipe (profile / sidebar): table did NOT scroll vertically -> must be ignored & cancelled.
@@ -367,6 +375,13 @@ static void check_feed_pan_first_swipe_and_edge_cases(void) {
     assert(DKFeedResolveTabSyncAction(1, 0, 1) == DKFeedTabSyncResetSnap);
     assert(DKFeedResolveTabSyncAction(0, 1, 1) == DKFeedTabSyncResetAnimate);
     assert(DKFeedResolveTabSyncAction(1, 1, 1) == DKFeedTabSyncResetSnap);
+
+    // 11. Light stationary nudge (< DKFeedCommitDistance) glides softly back to rest instead of abruptly committing.
+    DKFeedPanReset(&state, 0, 0, 0.0);
+    d = DKFeedPanStep(&state, 0.0, -6.0, 0.0, 4.0, 0.0, 0);
+    assert(d.action == DKFeedPanActionUpdate && d.dragTarget > 0.0 && d.dragTarget < 0.08);
+    d = DKFeedPanStep(&state, 0.0, -6.0, 0.0, 4.0, 0.03, 1);
+    assert(d.action == DKFeedPanActionCancel && d.targetCompact == 0);
 }
 
 int main(void) {

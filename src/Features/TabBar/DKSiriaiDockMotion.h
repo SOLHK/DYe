@@ -10,11 +10,11 @@ static const double DKSiriaiLineWidthRatio = 0.141;
 static const double DKSiriaiOpenElasticScale = 0.56;
 static const double DKSiriaiCompactElasticScale = 1.25;
 
-// 手势耦合参数：1.2pt 滤除触控静止微噪，24pt 双端 C1 柔顺跟手映射，2.2pt 灵敏保速换向，6.5pt 优雅提交。
+// 手势耦合参数：1.2pt 滤除触控静止微噪，42pt 双端 C1 柔顺跟手映射，2.6pt 稳健保速换向，7.5pt 优雅提交。
 static const double DKFeedDeadZone = 1.2;
-static const double DKFeedCommitDistance = 6.5;
-static const double DKFeedReversalDistance = 2.2;
-static const double DKFeedDragStroke = 24.0;
+static const double DKFeedCommitDistance = 7.5;
+static const double DKFeedReversalDistance = 2.6;
+static const double DKFeedDragStroke = 42.0;
 static const double DKFeedVerticalRatio = 1.2;
 static const double DKFeedFlickProjection = 0.08;
 static const double DKFeedReverseFlickProjection = 0.045;
@@ -207,44 +207,49 @@ static inline DKFeedPanDecision DKFeedPanStep(DKFeedPanState *state, double dx, 
     return out;
 }
 
-// 按跟手态 / 轻拉取消回浮 / 低速优雅滑落 / 高速灵动快拨自适应匹配弹簧参数。
+// 按跟手态（快拉增阻尼）/ 轻拉取消回浮 / 低速柔顺过渡 / 高速高阻尼收束自适应匹配弹簧参数。
 static inline DKFeedSpringConfig DKFeedResolveSpringConfig(int following, int cancelReturn,
                                                            double releaseSpeed, int siriai) {
     DKFeedSpringConfig cfg;
+    double speed = isfinite(releaseSpeed) ? fabs(releaseSpeed) : 0.0;
     if (following) {
-        // 跟手阶段提高响应频率并采用近临界阻尼，消除慢滑滞后抖动、保证快慢滑动 1:1 丝滑贴手。
-        cfg.omega0 = siriai ? 34.0 : 36.0;
-        cfg.zeta = 0.96;
+        // 跟手阶段采用近临界黏滞阻尼：轻提柔和去抖，快速上下拉时主动增加黏滞阻尼权重（类 TikTok 手感）。
+        double dragEnergy = DKSiriaiSmoothstep(150.0, 950.0, speed);
+        double slowFollow = siriai ? 21.0 : 22.0;
+        double fastFollow = siriai ? 15.0 : 15.5;
+        cfg.omega0 = slowFollow + (fastFollow - slowFollow) * dragEnergy;
+        cfg.zeta = 0.98;
         return cfg;
     }
     if (cancelReturn) {
-        cfg.omega0 = 13.0;
-        cfg.zeta = 0.90;
+        cfg.omega0 = 10.0;
+        cfg.zeta = 0.94;
         return cfg;
     }
-    double speed = isfinite(releaseSpeed) ? fabs(releaseSpeed) : 0.0;
-    double energy = DKSiriaiSmoothstep(120.0, 950.0, speed);
-    double slowOmega = siriai ? 13.0 : 13.4;
-    double fastOmega = siriai ? 18.4 : 18.8;
-    double slowZeta  = siriai ? 0.79 : 0.77;
-    double fastZeta  = siriai ? 0.71 : 0.70;
+    double energy = DKSiriaiSmoothstep(160.0, 950.0, speed);
+    double slowOmega = siriai ? 9.8 : 10.2;
+    double fastOmega = siriai ? 14.0 : 14.4;
+    double slowZeta  = siriai ? 0.91 : 0.90;
+    double fastZeta  = siriai ? 0.82 : 0.81;
     cfg.omega0 = slowOmega + (fastOmega - slowOmega) * energy;
     cfg.zeta = slowZeta + (fastZeta - slowZeta) * energy;
     return cfg;
 }
 
-// 松手快拨顺向初速耦合：仅在离手瞬间对中高速度补充顺向能量，轻柔放手绝不强行推高初速以免生硬窜动。
+// 松手快拨顺向初速耦合：仅对中高速度温和补充顺向动量并按剩余行程平滑羽化，轻提放手绝不强推，快滑保留厚重阻尼感。
 static inline void DKFeedApplySwipeImpulse(double shown, double goal, double *velocity, double panVelocityY) {
     if (!isfinite(shown) || !isfinite(goal) || !isfinite(panVelocityY) || !velocity) return;
     if (!isfinite(*velocity)) *velocity = 0.0;
     double gap = goal - shown;
-    if (fabs(gap) <= 0.22) return;
+    double absGap = fabs(gap);
+    if (absGap <= 0.10) return;
     double toward = gap > 0.0 ? 1.0 : -1.0;
     double alignedPtsPerSec = (-panVelocityY) * toward;
-    if (alignedPtsPerSec <= 240.0) return;
+    if (alignedPtsPerSec <= 320.0) return;
     double currentAligned = (*velocity) * toward;
     if (currentAligned < -0.15) return;
-    double boost = fmin(2.8, ((alignedPtsPerSec - 240.0) / 260.0) * 0.42);
+    double gapScale = DKSiriaiSmoothstep(0.10, 0.45, absGap);
+    double boost = fmin(1.50, ((alignedPtsPerSec - 320.0) / 420.0) * 0.34) * gapScale;
     if (boost > currentAligned) *velocity = toward * boost;
 }
 
@@ -297,11 +302,11 @@ static inline double DKFeedSpringStep(double shown, double target, double *veloc
                                       DKFeedResolveSpringConfig(0, 0, 1000.0, siriai));
 }
 
-// TikTok 统一缩放进度：全程严格单调且斜率均匀（[0.96, 1.38]），两端 C1 连续延展越界呼吸。
+// TikTok 统一缩放进度：柔和缓入缓出曲线（斜率 [0.82, 1.09]），两端 C1 连续延展越界呼吸，轻提过渡柔顺不生硬。
 static inline double DKTikTokScaleProgress(double shown) {
     if (!isfinite(shown)) return 0.0;
-    const double s0 = 1.38;
-    const double s1 = 1.32;
+    const double s0 = 0.84;
+    const double s1 = 0.82;
     if (shown <= 0.0) return s0 * shown;
     if (shown >= 1.0) return 1.0 + s1 * (shown - 1.0);
     const double b = 3.0 - 2.0 * s0 - s1;
@@ -309,12 +314,12 @@ static inline double DKTikTokScaleProgress(double shown) {
     return shown * (s0 + shown * (b + shown * c));
 }
 
-// 图标纵向让位系数：前中段柔和托举为下方文字保留充足间距，待文字就地淡出后顺滑落入胶囊正中（u=0 处 C1 连续）。
+// 图标纵向让位系数：两端均 C1 连续平滑收束（u=0 柔和呼吸，u=1 零斜率落位正中），前中段保持充足文字间距。
 static inline double DKFeedItemLift(double collapseProgress) {
     if (!isfinite(collapseProgress)) return 1.0;
-    if (collapseProgress <= 0.0) return 1.0 - 0.55 * collapseProgress;
+    if (collapseProgress <= 0.0) return 1.0 - 0.30 * collapseProgress;
     if (collapseProgress >= 1.0) return 0.0;
-    return 1.0 - collapseProgress * (0.55 + 0.45 * collapseProgress);
+    return 1.0 - collapseProgress * (0.30 + collapseProgress * (0.20 + collapseProgress * (2.70 - 2.20 * collapseProgress)));
 }
 
 // 标题相对图标的连续就地缩放因子：与 glyphScale 相乘后在原槽位从 >1.0 弹性舒展连续无级缩至 ~0.58。

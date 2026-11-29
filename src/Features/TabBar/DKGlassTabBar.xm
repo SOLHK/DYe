@@ -18,7 +18,6 @@
 #import "DKGlassPadElements.h"
 #import "DKDoubleColumnFeed.h"
 #import "DKPlaybackClean.h"
-#import "DKProgressOffset.h"
 #import "DKPlaybackOverlay.h"
 #import "DKVideoFullscreen.h"
 #import "DKAudioVisualizer.h"
@@ -115,7 +114,8 @@ static CFTimeInterval gFeedLastFrame = 0.0;
 static double gFeedDragVelocity = 0.0;
 static CGFloat gFeedOvertravel = 0.0;
 static BOOL gFeedCancelReturn = NO;
-static double gFeedReleaseSpeed = 420.0;
+static double gFeedDragSpeed = 0.0;
+static double gFeedReleaseSpeed = 380.0;
 static NSUInteger gPendingTabIndex = NSNotFound;
 static CFTimeInterval gPendingTabDeadline = 0.0;
 static NSUInteger gFastTapForwardedIndex = NSNotFound;
@@ -209,8 +209,6 @@ static void DKGlassSyncNativeCover(AWENormalModeTabBar *bar) {
             DKGlassTabBarSetFeedCompact(NO, NO);
         }
         DKAudioVisualizerLayout(bar);
-        // 栏目和进度条按可见主胶囊对齐，原生接管期间不再使用玻璃几何。
-        dispatch_async(dispatch_get_main_queue(), ^{ DKProgressOffsetRefresh(); DKPlaybackCleanRefresh(); });
     }
 }
 
@@ -240,39 +238,6 @@ static UITabBarController *DKGlassControllerForView(UIView *view) {
         if ([responder isKindOfClass:UITabBarController.class]) return (UITabBarController *)responder;
     }
     return nil;
-}
-
-static CGRect DKGlassWindowFrame(UIViewController *page, CGRect localFrame) {
-    UIView *bar = gCapsuleBar;
-    UIWindow *window = page.viewIfLoaded.window;
-    if (gNativeCoverActive || !window || window != bar.window || CGRectIsEmpty(localFrame)) return CGRectNull;
-    for (UIView *view = bar; view && view != window; view = view.superview) {
-        if (view.hidden || view.alpha <= 0.01) return CGRectNull;
-    }
-    UITabBarController *owner = DKGlassControllerForView(bar);
-    for (UIViewController *child = page; child.parentViewController; child = child.parentViewController) {
-        UIViewController *parent = child.parentViewController;
-        if ([parent isKindOfClass:UINavigationController.class]
-            && ((UINavigationController *)parent).viewControllers.firstObject != child) break;
-        if (parent == owner) {
-            if (child != owner.selectedViewController) break;
-            CGRect frame = [window convertRect:localFrame fromView:bar];
-            return CGRectIntersectsRect(frame, window.bounds) ? frame : CGRectNull;
-        }
-    }
-    return CGRectNull;
-}
-
-CGRect DKGlassTabBarMainCapsuleFrame(UIViewController *page) {
-    if (gHostSide == DKTabBarCollapseSideSiriai && gBar.accessibilityElementsHidden) return CGRectNull;
-    return DKGlassWindowFrame(page, gCapsuleFrame);
-}
-
-CGRect DKGlassTabBarMainRestFrame(UIViewController *page) {
-    if (!DKTabBarCollapseUsesFeedMotion(gHostSide) || CGRectIsEmpty(gFeedCapsuleAtRest)) return CGRectNull;
-    CGRect rest = gFeedCapsuleAtRest;
-    if (!CGRectIsEmpty(gFeedCameraAtRest)) rest = CGRectUnion(rest, gFeedCameraAtRest);
-    return DKGlassWindowFrame(page, rest);
 }
 
 #pragma mark - 开关
@@ -1902,12 +1867,7 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
     CGFloat capsuleHeight = gMetrics.height * capsuleScale;
     CGRect capsuleFrame = CGRectMake(left, bottom - capsuleHeight, capsuleWidth, capsuleHeight);
     BOOL followsFeed = DKTabBarCollapseUsesFeedMotion(gHostSide);
-    CGRect previousCapsule = followsFeed ? gFeedCapsuleAtRest : gCapsuleFrame;
-    if (gCapsuleBar != douyinBar || !CGRectEqualToRect(previousCapsule, capsuleFrame)) {
-        gCapsuleBar = douyinBar;
-        // 底栏可能比作品行晚布局。完成本轮底栏布局后，用新边缘刷新栏目。
-        dispatch_async(dispatch_get_main_queue(), ^{ DKProgressOffsetRefresh(); DKPlaybackCleanRefresh(); });
-    }
+    gCapsuleBar = douyinBar;
     CGRect barBounds = host.bounds;
     CGPoint center = CGPointMake(left - capsuleScale * (capsuleX - CGRectGetMidX(barBounds)),
                                 bottom - capsuleScale * (bottom - CGRectGetMidY(barBounds)));
@@ -2035,7 +1995,8 @@ static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, NSArray *buttons) {
     gFeedOvertravel = 0.0;
     gFeedDragVelocity = 0.0;
     gFeedCancelReturn = NO;
-    gFeedReleaseSpeed = 420.0;
+    gFeedDragSpeed = 0.0;
+    gFeedReleaseSpeed = 380.0;
     gPendingTabIndex = NSNotFound;
     gPendingTabDeadline = 0.0;
     gFastTapForwardedIndex = NSNotFound;
@@ -2222,6 +2183,7 @@ static void DKGlassFinishFeedMotion(void) {
     if (gFeedDisplayLink) gFeedDisplayLink.paused = YES;
     gFeedLastFrame = 0.0;
     gFeedDragVelocity = 0.0;
+    gFeedDragSpeed = 0.0;
     gFeedOvertravel = 0.0;
     gSiriaiMaterialProgress = (gHostSide == DKTabBarCollapseSideSiriai && gFeedCompact)
         ? DKGlassFeedRestTarget(YES) : 1.0;
@@ -2231,7 +2193,7 @@ static void DKGlassFinishFeedMotion(void) {
     }
     BOOL needsDeferredUpdate = gFeedMotionDeferredUpdate;
     gFeedMotionDeferredUpdate = NO;
-    // 落定后的角标、可视化、进度条避让与延后布局统一合并到空闲主队列帧；若用户立刻连滑则跳过，零抢帧。
+    // 落定后的角标、可视化与延后布局统一合并到空闲主队列帧；若用户立刻连滑则跳过，零抢帧。
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!gBar || DKGlassFeedMotionBusy()) return;
         if (needsDeferredUpdate && gDouyinBar) {
@@ -2240,7 +2202,6 @@ static void DKGlassFinishFeedMotion(void) {
             DKGlassSyncBadges();
             DKAudioVisualizerLayout(gDouyinBar);
         }
-        DKProgressOffsetRefresh();
     });
 }
 
@@ -2268,7 +2229,7 @@ static void DKGlassFinishFeedMotion(void) {
         gFeedDragVelocity = 0.0;
     } else if (shown != goal || fabs(gFeedDragVelocity) > 0.0) {
         DKFeedSpringConfig cfg = DKFeedResolveSpringConfig(gFeedFollowing ? 1 : 0,
-            gFeedCancelReturn ? 1 : 0, gFeedReleaseSpeed, siriai ? 1 : 0);
+            gFeedCancelReturn ? 1 : 0, gFeedFollowing ? gFeedDragSpeed : gFeedReleaseSpeed, siriai ? 1 : 0);
         shown = DKFeedSpringStepConfigured(shown, goal, &gFeedDragVelocity, dt, cfg);
     }
 
@@ -2361,8 +2322,9 @@ BOOL DKGlassTabBarBeginFeedDrag(BOOL *caughtMotion) {
     gSiriaiFadeGeneration++;
     gFeedFollowing = YES;
     gFeedCancelReturn = NO;
-    // 接手正在运行的弹簧时保留当前目标与实时速度；同时立即预热 120Hz DisplayLink，起手首帧即满帧。
-    gFeedDragTarget = restGoal;
+    gFeedDragSpeed = 0.0;
+    // 接手正在运行的弹簧时以当前姿态为跟手锚点，避免起手瞬间生硬猛冲；同时立即预热 120Hz DisplayLink。
+    gFeedDragTarget = active ? DKGlassTabBarCurrentFeedShown() : restGoal;
     DKGlassStartFeedDisplayLink();
     if (caughtMotion) *caughtMotion = active;
     return YES;
@@ -2376,10 +2338,12 @@ void DKGlassTabBarReconcileFeedIdle(BOOL hasActivePan) {
     }
 }
 
-void DKGlassTabBarUpdateFeedDragTarget(CGFloat target) {
+void DKGlassTabBarUpdateFeedDragTarget(CGFloat target, CGFloat velocityY) {
     if (!gFeedFollowing) return;
     CGFloat clamped = MIN(1.0, MAX(0.0, target));
     double shown = DKGlassTabBarFeedProgress();
+    double speed = isfinite(velocityY) ? fabs(velocityY) : 0.0;
+    gFeedDragSpeed = (gFeedDragSpeed <= 0.01) ? speed : (gFeedDragSpeed + (speed - gFeedDragSpeed) * 0.35);
     gFeedDragTarget = clamped;
     if (clamped < 1.0 && gHostSide == DKTabBarCollapseSideSiriai) {
         gSiriaiFadingLine = NO;
@@ -2418,9 +2382,9 @@ void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated) {
         return;
     }
     if (!wasFollowing) {
-        // 非拖拽结束触发（例如点击紧凑底栏立即展开）使用柔顺灵动参数。
+        // 非拖拽结束触发（例如点击紧凑底栏立即展开）使用柔和带阻尼参数。
         gFeedCancelReturn = NO;
-        gFeedReleaseSpeed = 520.0;
+        gFeedReleaseSpeed = 380.0;
     }
     gFeedCompact = compact;
     gFeedFollowing = NO;
@@ -2621,7 +2585,6 @@ UIView *DKGlassTabBarCollapsedHitView(void) {
                 if (!DKGlassTabBarActive() && !DKVideoFullscreenOn()) DKFeedCardRestore();
                 DKPlaybackOverlayRefresh();
                 DKProgressUnderlineRefresh();
-                DKProgressOffsetRefresh();
                 DKPlaybackCleanRefresh();
                 AWENormalModeTabBar *bar = gDouyinBar;
                 if (@available(iOS 26.0, *)) {
@@ -2633,7 +2596,7 @@ UIView *DKGlassTabBarCollapsedHitView(void) {
                 }
             });
         return DKSettingsWithInfo(item,
-            @"悬浮底栏以及短视频/短剧界面的相关搜索、合集、短剧条、社会榜、去汽水听、全屏观看、弹幕、清屏与倍速提示共用此材质。"
+            @"悬浮底栏以及短视频/短剧界面的全屏观看、弹幕、清屏与倍速提示共用此材质。"
             @"模糊玻璃使用系统 Regular；清透玻璃显示更多背后细节；"
             @"「柔性粉雾」为视频同款纯净哑光雾白底色（#F5F2F6，非液态玻璃/非模糊玻璃，自动切换深色图标文字）；"
             @"「粉雾玻璃」为带视频同款樱粉微光与珍珠粉雾色系的透明液态玻璃，保留真实折射通透感。");

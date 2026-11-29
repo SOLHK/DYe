@@ -51,7 +51,7 @@ BOOL DKGlassTabBarFeedReady(void);
 CGFloat DKGlassTabBarCurrentFeedShown(void);
 /// 尝试开始视频流跟手拖动；底栏尚未就绪时返回 NO。若接手正在播放的动效，*caughtMotion 置 YES。
 BOOL DKGlassTabBarBeginFeedDrag(BOOL *caughtMotion);
-void DKGlassTabBarUpdateFeedDragTarget(CGFloat target);
+void DKGlassTabBarUpdateFeedDragTarget(CGFloat target, CGFloat velocityY);
 void DKGlassTabBarEndFeedDrag(BOOL compact, CGFloat velocityY, BOOL cancelReturn);
 void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated);
 /// 应用回到前台后校准空闲态，清理后台挂起残留的陈旧跟手标志或帧时间戳。
@@ -66,10 +66,6 @@ CGFloat DKGlassPlusIconInset(void);
 
 /// 当前挂载中的拍摄圆键；功能关闭时为 nil。
 UIVisualEffectView *DKGlassPlusKeyCurrent(void);
-
-/// 当前页面所属主底栏的展开胶囊范围（窗口坐标）。无可见主底栏时返回 CGRectNull。
-CGRect DKGlassTabBarMainCapsuleFrame(UIViewController *page);
-CGRect DKGlassTabBarMainRestFrame(UIViewController *page);
 
 /// 底栏玻璃的材质：模糊 / 清透档与深色染色跟胶囊、拍摄圆键一致。供底栏上的其他玻璃共用。
 UIGlassEffect *DKGlassTabBarMakeEffect(UIUserInterfaceStyle style, BOOL interactive) API_AVAILABLE(ios(26.0));

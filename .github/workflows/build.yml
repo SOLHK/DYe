@@ -48,6 +48,11 @@ jobs:
           cc -std=c11 -Wall -Wextra -Werror -pedantic tests/feed_immersion_geometry_test.c -lm -o "$RUNNER_TEMP/feed-immersion-test"
           "$RUNNER_TEMP/feed-immersion-test"
 
+      - name: Check Dock motion physics
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -pedantic tests/siriai_dock_motion_test.c -lm -o "$RUNNER_TEMP/siriai-dock-motion-test"
+          "$RUNNER_TEMP/siriai-dock-motion-test"
+
       - name: Resolve Theos cache key
         run: |
           theos_head=$(git ls-remote https://github.com/roothide/theos HEAD | cut -f 1)

@@ -191,7 +191,7 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
         case DKFeedPanActionNone:
             break;
         case DKFeedPanActionUpdate:
-            DKGlassTabBarUpdateFeedDragTarget((CGFloat)decision.dragTarget);
+            DKGlassTabBarUpdateFeedDragTarget((CGFloat)decision.dragTarget, rawVelY);
             break;
         case DKFeedPanActionCancel:
             [self finishFeedPanCompact:(decision.targetCompact != 0) cancelReturn:YES velocity:0.0];

@@ -236,9 +236,7 @@ NSString *DKPlaybackCleanStatus(void) {
                 element ? NSStringFromClass([element class]) : NSStringFromClass(row.class),
                 owner ? [NSString stringWithFormat:@"%@(%@)", owner, DKCleanModeText(DKCleanRowMode(row))] : @"-",
                 row.isHidden, DKElementRowShouldRemove(row), CGRectGetHeight(row.bounds)];
-            if (DKCleanIsBottomRow(row) || [key isEqualToString:DKKeyPlaybackMusicInfoMode]) {
-                [out appendString:DKRelatedBarBackgroundRowStatus(row)];
-            }
+            if (DKCleanIsBottomRow(row)) [out appendString:DKRelatedBarBackgroundRowStatus(row)];
             DKCleanEnumerateTagsElementViews(element, ^(UIView *view, NSString *subKey) {
                 [out appendFormat:@"      子视图 %@ → %@(%@) hidden=%d 淡出=%.2f\n", NSStringFromClass(view.class),
                     DKCleanShortName(subKey), DKCleanModeText(DKPrefDisplayMode(subKey)), view.isHidden, DKAdjustFadeFactor(view)];
