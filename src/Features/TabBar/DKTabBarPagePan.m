@@ -1,0 +1,190 @@
+//
+//  DKTabBarPagePan.m
+//  底栏多页面手势分流：支持消息、个人主页、商城、双列流等所有底栏根页触发 TikTok / Siriai 交互，
+//  同时与原生 AWEFeedTableView 手势严格互斥，并拦截推页、弹窗、评论覆盖层与横向条误触。
+//
+
+#import "DKTabBarPagePan.h"
+
+static const CGFloat kDKMinVerticalScrollHeight = 160.0;
+static const CGFloat kDKMinShortListHeight = 260.0;
+static const CGFloat kDKTopBarGuardHeight = 48.0;
+
+UITabBarController *DKTabBarControllerForView(UIView *view) {
+    for (UIResponder *responder = view; responder; responder = responder.nextResponder) {
+        if ([responder isKindOfClass:UITabBarController.class]) {
+            return (UITabBarController *)responder;
+        }
+    }
+    return nil;
+}
+
+BOOL DKTabBarHostIsVisibleOnScreen(UIView *host, UIView *bar) {
+    if (!host || !bar || !bar.window || bar.window.windowLevel != UIWindowLevelNormal) return NO;
+    for (UIView *view = host; view; view = view.superview) {
+        if (view.isHidden || view.alpha <= 0.01) return NO;
+    }
+    if (bar.isHidden || bar.alpha <= 0.01) return NO;
+    CGRect barFrame = [bar convertRect:bar.bounds toView:bar.window];
+    CGFloat barW = CGRectGetWidth(barFrame);
+    CGFloat barH = CGRectGetHeight(barFrame);
+    if (barW <= 1.0 || barH <= 1.0) return NO;
+    CGRect visible = CGRectIntersection(barFrame, bar.window.bounds);
+    return !CGRectIsEmpty(visible)
+        && CGRectGetWidth(visible) >= barW * 0.5
+        && CGRectGetHeight(visible) >= barH * 0.5;
+}
+
+BOOL DKTabBarScrollViewIsVerticalCandidate(UIScrollView *scrollView) {
+    if (!scrollView || !scrollView.isScrollEnabled || scrollView.isHidden || scrollView.alpha <= 0.01) {
+        return NO;
+    }
+    CGFloat boundsW = CGRectGetWidth(scrollView.bounds);
+    CGFloat boundsH = CGRectGetHeight(scrollView.bounds);
+    if (boundsW <= 1.0 || boundsH < kDKMinVerticalScrollHeight) return NO;
+
+    if ([scrollView isKindOfClass:UICollectionView.class]) {
+        UICollectionViewLayout *layout = ((UICollectionView *)scrollView).collectionViewLayout;
+        if ([layout isKindOfClass:UICollectionViewFlowLayout.class]
+            && ((UICollectionViewFlowLayout *)layout).scrollDirection == UICollectionViewScrollDirectionHorizontal) {
+            return NO;
+        }
+    }
+
+    UIEdgeInsets inset = scrollView.adjustedContentInset;
+    CGFloat totalW = scrollView.contentSize.width + inset.left + inset.right;
+    CGFloat totalH = scrollView.contentSize.height + inset.top + inset.bottom;
+    BOOL canScrollH = scrollView.alwaysBounceHorizontal || (totalW > boundsW + 1.0);
+    BOOL canScrollV = scrollView.alwaysBounceVertical || (totalH > boundsH + 1.0);
+
+    // 排除全屏横向分页容器（如个人主页 AWERLPageScrollView、首页频道 AWEFeedSlidingScrollView）。
+    if (scrollView.isPagingEnabled && canScrollH && !scrollView.alwaysBounceVertical && totalH <= boundsH + 4.0) {
+        return NO;
+    }
+    if (canScrollV) return YES;
+
+    // 主列表条目较少时（例如个人主页只有 1 条作品、消息页只有几条会话），总内容高可能暂未超过屏幕高，
+    // 仍应作为纵向页面列表承接上滑收起与下拉展开。
+    if (boundsH >= kDKMinShortListHeight && !scrollView.isPagingEnabled && !canScrollH
+        && ([scrollView isKindOfClass:UITableView.class]
+            || [scrollView isKindOfClass:UICollectionView.class]
+            || scrollView.bounces)
+        && (totalH > 1.0 || scrollView.bounces)) {
+        return YES;
+    }
+    return NO;
+}
+
+static BOOL DKTabBarViewIsInteractiveControl(UIView *view) {
+    return [view isKindOfClass:UISlider.class]
+        || [view isKindOfClass:UISwitch.class]
+        || [view isKindOfClass:UITextField.class]
+        || [view isKindOfClass:UITextView.class]
+        || [view isKindOfClass:UIPickerView.class];
+}
+
+static BOOL DKTabBarResponderIsBlockedOverlay(UIView *touchView, UIViewController *stopController) {
+    static Class commentContainerClass;
+    static Class commentInnerClass;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        commentContainerClass = NSClassFromString(@"AWECommentContainerViewController");
+        commentInnerClass = NSClassFromString(@"AWECommentPanelContainerSwiftImpl.CommentContainerInnerViewController");
+    });
+    if (!commentContainerClass && !commentInnerClass) return NO;
+    for (UIResponder *responder = touchView; responder && responder != stopController; responder = responder.nextResponder) {
+        if ((commentContainerClass && [responder isKindOfClass:commentContainerClass])
+            || (commentInnerClass && [responder isKindOfClass:commentInnerClass])) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+DKTabBarPageTouchRoute DKTabBarClassifyPageTouch(
+    UITabBarController *tabController,
+    UIView *host,
+    UIView *bar,
+    UIView *plusKey,
+    UIView *touchView,
+    CGPoint locationInWindow,
+    BOOL (^isNativeFeedTable)(UITableView *table),
+    UIScrollView * __autoreleasing *outPrimary,
+    UIScrollView * __autoreleasing *outOuter) {
+    if (outPrimary) *outPrimary = nil;
+    if (outOuter) *outOuter = nil;
+
+    if (!tabController || !touchView || !DKTabBarHostIsVisibleOnScreen(host, bar)) {
+        return DKTabBarPageTouchRouteIgnore;
+    }
+    if ([touchView isDescendantOfView:bar]) return DKTabBarPageTouchRouteIgnore;
+    if (plusKey && [touchView isDescendantOfView:plusKey]) return DKTabBarPageTouchRouteIgnore;
+
+    UIViewController *presented = tabController.presentedViewController;
+    if (presented && !presented.isBeingDismissed) return DKTabBarPageTouchRouteIgnore;
+
+    UIViewController *selected = tabController.selectedViewController;
+    if (!selected || !selected.isViewLoaded) return DKTabBarPageTouchRouteIgnore;
+
+    UIViewController *rootContent = selected;
+    if ([selected isKindOfClass:UINavigationController.class]) {
+        UINavigationController *nav = (UINavigationController *)selected;
+        UIViewController *navPresented = nav.presentedViewController;
+        if (navPresented && !navPresented.isBeingDismissed) return DKTabBarPageTouchRouteIgnore;
+        UIViewController *root = nav.viewControllers.firstObject;
+        if (!root || nav.topViewController != root) return DKTabBarPageTouchRouteIgnore;
+        UIViewController *visible = nav.visibleViewController;
+        if (visible && visible != root && !(visible == navPresented && visible.isBeingDismissed)) {
+            return DKTabBarPageTouchRouteIgnore;
+        }
+        rootContent = root;
+    }
+    UIViewController *contentPresented = rootContent.presentedViewController;
+    if (contentPresented && !contentPresented.isBeingDismissed) return DKTabBarPageTouchRouteIgnore;
+    if (!rootContent.isViewLoaded || ![touchView isDescendantOfView:rootContent.view]) {
+        return DKTabBarPageTouchRouteIgnore;
+    }
+    if (DKTabBarResponderIsBlockedOverlay(touchView, rootContent)) {
+        return DKTabBarPageTouchRouteIgnore;
+    }
+
+    UIScrollView *primary = nil;
+    UIScrollView *outer = nil;
+    BOOL hitSmallScrollControl = NO;
+    UIView *rootView = rootContent.view;
+    for (UIView *view = touchView; view; view = view.superview) {
+        if (DKTabBarViewIsInteractiveControl(view)) {
+            return DKTabBarPageTouchRouteIgnore;
+        }
+        if ([view isKindOfClass:UITableView.class] && isNativeFeedTable
+            && isNativeFeedTable((UITableView *)view)) {
+            return DKTabBarPageTouchRouteNativeFeedTable;
+        }
+        if ([view isKindOfClass:UIScrollView.class]) {
+            UIScrollView *scrollView = (UIScrollView *)view;
+            if (DKTabBarScrollViewIsVerticalCandidate(scrollView)) {
+                if (!primary) primary = scrollView;
+                else if (!outer) outer = scrollView;
+            } else if (scrollView.isScrollEnabled && CGRectGetHeight(scrollView.bounds) < kDKMinVerticalScrollHeight) {
+                hitSmallScrollControl = YES;
+            }
+        }
+        if (view == rootView) break;
+    }
+
+    if (primary) {
+        if (outPrimary) *outPrimary = primary;
+        if (outOuter) *outOuter = outer;
+        return DKTabBarPageTouchRoutePageScroll;
+    }
+
+    // 兜底：商城 Lynx 自定义滚动容器或消息/主页空态正文区，无纵向 UIScrollView 祖先但位于正文区。
+    if (hitSmallScrollControl) return DKTabBarPageTouchRouteIgnore;
+    UIWindow *window = bar.window;
+    CGFloat topGuard = window.safeAreaInsets.top + kDKTopBarGuardHeight;
+    CGRect barFrame = [bar convertRect:bar.bounds toView:window];
+    if (locationInWindow.y < topGuard || locationInWindow.y >= CGRectGetMinY(barFrame)) {
+        return DKTabBarPageTouchRouteIgnore;
+    }
+    return DKTabBarPageTouchRoutePageBody;
+}

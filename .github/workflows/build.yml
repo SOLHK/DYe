@@ -74,6 +74,9 @@ jobs:
       - name: Check native tab bar cover handoff
         run: bash tests/run-tabbar-native-cover-tests.sh
 
+      - name: Check multi-page TabBar gesture routing
+        run: bash tests/run-tabbar-page-pan-tests.sh
+
       - name: Upload UIKit test results
         if: always()
         uses: actions/upload-artifact@v4

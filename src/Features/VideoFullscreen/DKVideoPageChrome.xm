@@ -305,7 +305,9 @@ static BOOL DKApplyVerticalLift(UIView *view, const void *baselineKey, CGFloat l
 
     CGAffineTransform transform = CGAffineTransformMakeTranslation(0.0, -lift);
     if (!CGAffineTransformEqualToTransform(view.transform, transform)) {
-        view.transform = transform;
+        [UIView performWithoutAnimation:^{
+            view.transform = transform;
+        }];
     }
     return YES;
 }
@@ -314,7 +316,12 @@ static void DKRestoreTransformBaseline(UIView *view, const void *baselineKey) {
     NSValue *baseline = objc_getAssociatedObject(view, baselineKey);
     if (!baseline) return;
 
-    view.transform = baseline.CGAffineTransformValue;
+    CGAffineTransform target = baseline.CGAffineTransformValue;
+    if (!CGAffineTransformEqualToTransform(view.transform, target)) {
+        [UIView performWithoutAnimation:^{
+            view.transform = target;
+        }];
+    }
     objc_setAssociatedObject(view, baselineKey, nil,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
@@ -868,9 +875,13 @@ static void DKApplyLiveLift(UIView *target, CGFloat lift, BOOL wanted) {
     DKRestoreTransformBaseline(target, &kDKLiveChromeTransformKey);
 }
 
+static BOOL gLiveChromeSyncing = NO;
+
 // 位移为 0（表本就满高，或容器还没跟着 cell 长高）时两个槽位都走还原分支，没接管过就是空转。
 // 目标是两个具名属性、没有遍历可省，所以不再挂「接管过没有」的标记来提前退出。
 static void DKSyncLiveChrome(AWELivePreStream4LayerContainerView *container) {
+    if (!container || gLiveChromeSyncing) return;
+    gLiveChromeSyncing = YES;
     gLiftRuns++;
 
     CGFloat lift = DKVideoFeedBackdropActive(container) ? DKLiveChromeLift(container) : 0.0;
@@ -878,6 +889,7 @@ static void DKSyncLiveChrome(AWELivePreStream4LayerContainerView *container) {
 
     DKApplyLiveLift(container.controlContainer, lift, lift > kDKSignatureTolerance);
     DKApplyLiveLift(watermark, lift, DKLiveWatermarkNeedsLift(watermark, container, lift));
+    gLiveChromeSyncing = NO;
 }
 
 static NSString *DKLiveSlotDesc(UIView *slot) {
@@ -927,7 +939,27 @@ NSString *DKLiveChromeStats(UIView *view) {
 
 %hook AWELivePreStream4LayerContainerView
 
+- (void)didMoveToSuperview {
+    %orig;
+    if (self.superview && CGRectGetHeight(self.bounds) > 0.0) DKSyncLiveChrome(self);
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window) DKSyncLiveChrome(self);
+}
+
+- (void)didAddSubview:(UIView *)subview {
+    %orig;
+    if (self.window && CGRectGetHeight(self.bounds) > 0.0 && !gLiveChromeSyncing) {
+        if (subview == self.controlContainer || subview == self.bottomDarkWatermark) {
+            DKSyncLiveChrome(self);
+        }
+    }
+}
+
 - (void)layoutSubviews {
+    if (self.superview) DKSyncLiveChrome(self);
     %orig;
     DKSyncLiveChrome(self);
 }

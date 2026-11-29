@@ -5,6 +5,7 @@
 //
 
 #import "DKTabBarCollapse.h"
+#import "DKTabBarPagePan.h"
 #import "DKGlassTabBar.h"
 #import "DKSiriaiDockMotion.h"
 #import "DKGlassGuard.h"
@@ -51,7 +52,8 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
     return !*waitingForMount;
 }
 
-// 圆键档位沿用旁听手势。视频流档位直接读取当前视频表的原生拖动。
+// 圆键档位与非视频流根页（消息、个人主页、商城、双列流等）使用旁听手势；
+// 首页/朋友原生视频流直接读取 AWEFeedTableView 原生拖动，两者严格互斥避免双触发。
 @interface DKTabBarCollapsePanTarget : NSObject <UIGestureRecognizerDelegate>
 - (void)resetFeedGesture;
 - (void)reconcileStaleFeedPan;
@@ -65,16 +67,23 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
     __weak UIPanGestureRecognizer *_feedPan;
     __weak UIPanGestureRecognizer *_feedPendingPan;
     __weak UIWindow *_feedPendingWindow;
+    __weak UIScrollView *_pageScrollView;
+    __weak UIScrollView *_pageOuterScrollView;
     DKTabBarCollapseSide _feedSide;
     DKFeedPanState _feedState;
     CGPoint _feedPanOrigin;
     CGFloat _feedStartOffsetY;
+    CGFloat _pageOuterStartOffsetY;
+    BOOL _pageTouchAllowed;
 }
 
 - (void)resetFeedGesture {
     _feedPan = nil;
     _feedPendingPan = nil;
     _feedPendingWindow = nil;
+    _pageScrollView = nil;
+    _pageOuterScrollView = nil;
+    _pageTouchAllowed = NO;
 }
 
 - (BOOL)hasActiveFeedPan {
@@ -202,8 +211,121 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
     }
 }
 
+- (void)handlePageFeedPan:(UIPanGestureRecognizer *)pan side:(DKTabBarCollapseSide)side {
+    UIGestureRecognizerState state = pan.state;
+    UIView *hostView = pan.view;
+    UIWindow *window = hostView.window;
+    if (_feedPan && _feedPan != pan) {
+        UIGestureRecognizerState activeState = _feedPan.state;
+        if (activeState != UIGestureRecognizerStateBegan && activeState != UIGestureRecognizerStateChanged) {
+            [self cancelFeedPan:_feedPan];
+        } else {
+            return;
+        }
+    }
+    if (state == UIGestureRecognizerStateBegan) {
+        if (!_pageTouchAllowed || !window || (_feedPan && _feedPan != pan)) return;
+        if (_feedPan == pan) {
+            [self finishFeedPanCompact:(_feedState.startedCompact != 0) cancelReturn:YES velocity:0.0];
+        }
+        _feedPendingPan = pan;
+        _feedPendingWindow = window;
+        _feedSide = side;
+        _feedStartOffsetY = _pageScrollView ? _pageScrollView.contentOffset.y : 0.0;
+        _pageOuterStartOffsetY = _pageOuterScrollView ? _pageOuterScrollView.contentOffset.y : 0.0;
+    } else if (state == UIGestureRecognizerStateChanged
+               && !_feedPan && !_feedPendingPan
+               && _pageTouchAllowed && window) {
+        _feedPendingPan = pan;
+        _feedPendingWindow = window;
+        _feedSide = side;
+        _feedStartOffsetY = _pageScrollView ? _pageScrollView.contentOffset.y : 0.0;
+        _pageOuterStartOffsetY = _pageOuterScrollView ? _pageOuterScrollView.contentOffset.y : 0.0;
+    }
+
+    if (_feedPendingPan == pan) {
+        UIView *host = DKGlassBarHostCurrent();
+        UIView *bar = host.superview;
+        if ((state != UIGestureRecognizerStateBegan && state != UIGestureRecognizerStateChanged && state != UIGestureRecognizerStateEnded)
+            || side != _feedSide || !window || window != _feedPendingWindow
+            || !DKTabBarHostIsVisibleOnScreen(host, bar) || bar.window != window) {
+            [self resetFeedGesture];
+            return;
+        }
+        BOOL caughtMotion = NO;
+        if (!DKGlassTabBarBeginFeedDrag(&caughtMotion)) {
+            if (state == UIGestureRecognizerStateEnded) [self resetFeedGesture];
+            return;
+        }
+        _feedPendingPan = nil;
+        _feedPendingWindow = nil;
+        _feedPan = pan;
+        BOOL startedCompact = DKGlassTabBarFeedCompact();
+        DKFeedPanReset(&_feedState, startedCompact ? 1 : 0, caughtMotion ? 1 : 0,
+                       DKGlassTabBarCurrentFeedShown());
+        _feedPanOrigin = caughtMotion && state == UIGestureRecognizerStateBegan
+            ? [pan translationInView:window] : CGPointZero;
+    }
+
+    if (_feedPan != pan) {
+        if (state == UIGestureRecognizerStateEnded
+            || state == UIGestureRecognizerStateCancelled
+            || state == UIGestureRecognizerStateFailed) {
+            _pageTouchAllowed = NO;
+            _pageScrollView = nil;
+            _pageOuterScrollView = nil;
+        }
+        return;
+    }
+
+    UIView *host = DKGlassBarHostCurrent();
+    if (state == UIGestureRecognizerStateCancelled || state == UIGestureRecognizerStateFailed
+        || side != _feedSide || !window || window != host.window) {
+        [self cancelFeedPan:pan];
+        return;
+    }
+
+    BOOL ended = state == UIGestureRecognizerStateEnded;
+    CGPoint translation = [pan translationInView:window];
+    translation.x -= _feedPanOrigin.x;
+    translation.y -= _feedPanOrigin.y;
+    CGFloat rawVelY = [pan velocityInView:window].y;
+    CGFloat scrollDeltaY = 0.0;
+    UIScrollView *primary = _pageScrollView;
+    if (primary && primary.window == window) {
+        scrollDeltaY = primary.contentOffset.y - _feedStartOffsetY;
+    }
+    UIScrollView *outer = _pageOuterScrollView;
+    if (outer && outer.window == window) {
+        CGFloat outerDelta = outer.contentOffset.y - _pageOuterStartOffsetY;
+        if (fabs(outerDelta) > fabs(scrollDeltaY)) scrollDeltaY = outerDelta;
+    }
+
+    DKFeedPanDecision decision = DKFeedPanStep(&_feedState,
+        translation.x, translation.y, rawVelY, scrollDeltaY,
+        DKGlassTabBarCurrentFeedShown(), ended ? 1 : 0);
+    switch (decision.action) {
+        case DKFeedPanActionNone:
+            break;
+        case DKFeedPanActionUpdate:
+            DKGlassTabBarUpdateFeedDragTarget((CGFloat)decision.dragTarget, rawVelY);
+            break;
+        case DKFeedPanActionCancel:
+            [self finishFeedPanCompact:(decision.targetCompact != 0) cancelReturn:YES velocity:0.0];
+            break;
+        case DKFeedPanActionCommit:
+            [self finishFeedPanCompact:(decision.targetCompact != 0) cancelReturn:NO velocity:(CGFloat)decision.releaseVelocityY];
+            break;
+    }
+}
+
 - (void)handlePan:(UIPanGestureRecognizer *)pan {
-    if (DKTabBarCollapseUsesFeedMotion(DKTabBarCollapseCurrentSide())) return;
+    DKTabBarCollapseSide side = DKTabBarCollapseCurrentSide();
+    if (side == DKTabBarCollapseSideOff) return;
+    if (DKTabBarCollapseUsesFeedMotion(side)) {
+        [self handlePageFeedPan:pan side:side];
+        return;
+    }
     if (pan.state == UIGestureRecognizerStateBegan) _fired = NO;
     BOOL ended = pan.state == UIGestureRecognizerStateEnded;
     if ((pan.state != UIGestureRecognizerStateChanged && !ended) || _fired) return;
@@ -222,20 +344,50 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
-    UIView *bar = DKGlassBarHostCurrent().superview;
+    DKTabBarCollapseSide side = DKTabBarCollapseCurrentSide();
+    if (side == DKTabBarCollapseSideOff) return NO;
+    UIView *host = DKGlassBarHostCurrent();
+    UIView *bar = host.superview;
     if (!bar.window || bar.isHidden || bar.alpha < 0.01 || [touch.view isDescendantOfView:bar]) return NO;
+    UIView *plusKey = DKGlassPlusKeyCurrent();
+    if (plusKey && [touch.view isDescendantOfView:plusKey]) return NO;
 
-    if (DKTabBarCollapseUsesFeedMotion(DKTabBarCollapseCurrentSide())) return NO;
-    for (UIView *view = touch.view; view; view = view.superview) {
-        if (![view isKindOfClass:UIScrollView.class]) continue;
-        UIScrollView *scrollView = (UIScrollView *)view;
-        if (scrollView.isScrollEnabled
-            && (scrollView.alwaysBounceVertical
-                || scrollView.contentSize.height > CGRectGetHeight(scrollView.bounds))) {
-            return YES;
+    if (!DKTabBarCollapseUsesFeedMotion(side)) {
+        for (UIView *view = touch.view; view; view = view.superview) {
+            if (![view isKindOfClass:UIScrollView.class]) continue;
+            if (DKTabBarScrollViewIsVerticalCandidate((UIScrollView *)view)) return YES;
         }
+        return NO;
     }
-    return NO;
+
+    [self reconcileStaleFeedPan];
+    if (_feedPan || _feedPendingPan) return NO;
+
+    UITabBarController *tabController = DKTabBarControllerForView(gestureRecognizer.view ?: bar);
+    UIScrollView *primary = nil;
+    UIScrollView *outer = nil;
+    CGPoint locationInWindow = [touch locationInView:bar.window];
+    DKTabBarPageTouchRoute route = DKTabBarClassifyPageTouch(
+        tabController, host, bar, plusKey, touch.view, locationInWindow,
+        ^BOOL(UITableView *table) {
+            static Class feedTableClass;
+            static dispatch_once_t once;
+            dispatch_once(&once, ^{ feedTableClass = NSClassFromString(@"AWEFeedTableView"); });
+            if (!feedTableClass || ![table isKindOfClass:feedTableClass]) return NO;
+            BOOL waiting = NO;
+            return DKVideoFeedTableIsSelectedRoot(table, &waiting) || waiting;
+        },
+        &primary, &outer);
+    if (route != DKTabBarPageTouchRoutePageScroll && route != DKTabBarPageTouchRoutePageBody) {
+        _pageTouchAllowed = NO;
+        _pageScrollView = nil;
+        _pageOuterScrollView = nil;
+        return NO;
+    }
+    _pageTouchAllowed = YES;
+    _pageScrollView = primary;
+    _pageOuterScrollView = outer;
+    return YES;
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
@@ -249,7 +401,7 @@ static DKTabBarCollapsePanTarget *gPanTarget = nil;
 static UIPanGestureRecognizer *gPan = nil;
 
 void DKTabBarCollapseAttach(UIView *view) {
-    if (DKTabBarCollapseUsesFeedMotion(DKTabBarCollapseCurrentSide()) || gPan.view == view) return;
+    if (!view || DKTabBarCollapseCurrentSide() == DKTabBarCollapseSideOff || gPan.view == view) return;
     if (!gPan) {
         if (!gPanTarget) gPanTarget = [[DKTabBarCollapsePanTarget alloc] init];
         gPan = [[UIPanGestureRecognizer alloc] initWithTarget:gPanTarget action:@selector(handlePan:)];

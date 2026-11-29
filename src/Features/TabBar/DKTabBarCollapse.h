@@ -30,7 +30,7 @@ extern "C" {
 /// 当前档位。iPad 与低于 iOS 26 的系统恒为关闭。
 DKTabBarCollapseSide DKTabBarCollapseCurrentSide(void);
 
-/// 圆键档位在抖音 Tab 控制器的 view 上旁听上下滑。
+/// 在抖音 Tab 控制器的 view 上旁听上下滑（圆键档位与非视频流根页的 TikTok / Siriai 交互共用）。
 void DKTabBarCollapseAttach(UIView *view);
 void DKTabBarCollapseDetach(void);
 void DKTabBarCollapseResetFeedGesture(void);

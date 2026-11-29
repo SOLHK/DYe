@@ -382,6 +382,32 @@ static void check_feed_pan_first_swipe_and_edge_cases(void) {
     assert(d.action == DKFeedPanActionUpdate && d.dragTarget > 0.0 && d.dragTarget < 0.08);
     d = DKFeedPanStep(&state, 0.0, -6.0, 0.0, 4.0, 0.03, 1);
     assert(d.action == DKFeedPanActionCancel && d.targetCompact == 0);
+
+    // 12. Multi-page Profile (negative contentInset.top = -541 -> -501, relative scrollDeltaY = +40) collapses & expands cleanly.
+    DKFeedPanReset(&state, 0, 0, 0.0);
+    d = DKFeedPanStep(&state, -6.0, -24.0, -320.0, (-517.0) - (-541.0), 0.0, 0);
+    assert(d.action == DKFeedPanActionUpdate && d.targetCompact == 1 && d.dragTarget > 0.5);
+    d = DKFeedPanStep(&state, -8.0, -40.0, -420.0, (-501.0) - (-541.0), 0.72, 1);
+    assert(d.action == DKFeedPanActionCommit && d.targetCompact == 1);
+
+    DKFeedPanReset(&state, 1, 0, 1.0);
+    d = DKFeedPanStep(&state, 5.0, 26.0, 340.0, (-527.0) - (-501.0), 1.0, 0);
+    assert(d.action == DKFeedPanActionUpdate && d.targetCompact == 0 && d.dragTarget < 0.5);
+    d = DKFeedPanStep(&state, 6.0, 42.0, 400.0, (-541.0) - (-501.0), 0.28, 1);
+    assert(d.action == DKFeedPanActionCommit && d.targetCompact == 0);
+
+    // 13. Short list / Lynx non-scroll page body (scrollDeltaY == 0.0): vertical drag commits, horizontal pager swipe cancels.
+    DKFeedPanReset(&state, 0, 0, 0.0);
+    d = DKFeedPanStep(&state, 4.0, -22.0, -260.0, 0.0, 0.0, 0);
+    assert(d.action == DKFeedPanActionUpdate && d.targetCompact == 1);
+    d = DKFeedPanStep(&state, 5.0, -36.0, -300.0, 0.0, 0.68, 1);
+    assert(d.action == DKFeedPanActionCommit && d.targetCompact == 1);
+
+    DKFeedPanReset(&state, 0, 0, 0.0);
+    d = DKFeedPanStep(&state, -48.0, -14.0, -80.0, 0.0, 0.0, 0);
+    assert(d.action == DKFeedPanActionNone);
+    d = DKFeedPanStep(&state, -96.0, -22.0, -60.0, 0.0, 0.0, 1);
+    assert(d.action == DKFeedPanActionCancel && d.targetCompact == 0);
 }
 
 int main(void) {

@@ -14,8 +14,8 @@
 static const CGFloat kDKFeedTolerance = 0.5;
 // 表高至少要到容器的这个比例才认作「已排好、只差一个底栏」，排除布局早期的半成品尺寸。
 static const CGFloat kDKFeedMinHeightRatio = 0.5;
-// 从 HUD 往上找视频表的最大层数（图文内容多两层容器，取 8 有余量）。
-static const NSUInteger kDKFeedAncestorLimit = 8;
+// 从 HUD 或直播预览容器往上找视频表的最大层数（图文、直播预览与复用包装层较深，取 16 与非视频卡一致）。
+static const NSUInteger kDKFeedAncestorLimit = 16;
 
 // 撑高前的表高。挂在表上，既是还原依据，也是 HUD 的钉位目标。
 static char kDKFeedOriginalHeightKey;
@@ -324,7 +324,9 @@ static void DKSyncFeedTableLayout(UITableView *table, DKFeedTableLayoutStats *st
     CGRect adjusted = DKVideoFeedTableAdjustFrame(table, table.frame);
     if (CGRectIsNull(adjusted)) return;
 
-    table.frame = adjusted;
+    [UIView performWithoutAnimation:^{
+        table.frame = adjusted;
+    }];
     gHitTableLayout++;
     stats->adjustments++;
 }
@@ -372,7 +374,6 @@ CGRect DKFeedHUDAdjustFrame(UIView *view, CGRect frame) {
     if (!table || !DKVideoFeedTableImmersionActive(table)) return CGRectNull;
     if (!DKVideoFullscreenOn() && !DKCommentFreezeOn()
         && (!CGAffineTransformIsIdentity(view.transform)
-            || fabs(CGRectGetMinX(frame)) > kDKFeedTolerance
             || fabs(CGRectGetMinY(frame)) > kDKFeedTolerance)) return CGRectNull;
 
     NSNumber *original = DKVideoFeedTableOriginalHeight(table);
@@ -391,37 +392,72 @@ CGRect DKFeedHUDAdjustFrame(UIView *view, CGRect frame) {
     return frame;
 }
 
-// HUD 已进入层级后按表的原高同步尺寸；顶部黑遮罩由页面修饰模块维护。
-%hook AWEPlayInteractionViewController
-
-- (void)viewDidLayoutSubviews {
-    %orig;
-
-    // 已经在 HUD 控制器内部，不必再判类型。
-    UIView *view = self.viewIfLoaded;
-    if (!view) return;
+// 在布局前、入屏前与布局后统一钉位 HUD，并关闭隐式/外层动画：
+// Auto Layout 会经 setBounds:/setCenter: 绕过 setFrame: 把预加载或复用 Cell 的 HUD 撑到满屏 956，
+// 若等到 viewDidLayoutSubviews 的 %orig 之后才改回 873，文案与进度条会在首帧出现 83pt 明显跳动。
+static BOOL DKPinFeedHUDView(UIView *view, BOOL countFallback) {
+    if (!view) return NO;
 
     CGFloat original = DKFeedOriginalHeight(view);
-    if (original <= 0.0) return;
+    if (original <= 0.0) return NO;
 
     CGRect frame = view.frame;
     if (!DKVideoFullscreenOn() && !DKCommentFreezeOn()
         && (!CGAffineTransformIsIdentity(view.transform)
-            || fabs(CGRectGetMinX(frame)) > kDKFeedTolerance
             || fabs(CGRectGetMinY(frame)) > kDKFeedTolerance
-            || CGRectGetHeight(frame) <= original + kDKFeedTolerance)) return;
+            || CGRectGetHeight(frame) <= original + kDKFeedTolerance)) return NO;
     BOOL heightFits = DKFeedHUDPinsBothDirections(view)
         ? fabs(CGRectGetHeight(frame) - original) <= kDKFeedTolerance
         : CGRectGetHeight(frame) <= original + kDKFeedTolerance;
-    if (fabs(CGRectGetMinY(frame)) <= kDKFeedTolerance
-        && heightFits) {
-        return;
-    }
+    if (fabs(CGRectGetMinY(frame)) <= kDKFeedTolerance && heightFits) return NO;
 
-    view.frame = CGRectMake(CGRectGetMinX(frame), 0.0, CGRectGetWidth(frame), original);
-    gHitFallback++;
+    CGRect target = CGRectMake(CGRectGetMinX(frame), 0.0, CGRectGetWidth(frame), original);
+    [UIView performWithoutAnimation:^{
+        view.frame = target;
+    }];
+    if (countFallback) gHitFallback++;
+    return YES;
 }
 
+static void DKPinFeedHUDAndLayoutBeforeDisplay(UIView *view) {
+    if (!DKPinFeedHUDView(view, NO)) return;
+    [UIView performWithoutAnimation:^{
+        [view layoutIfNeeded];
+    }];
+}
+
+// HUD 入屏与布局前即按表的原高同步尺寸，确保文案与进度条首帧落位在原生高度，零跳动。
+%hook AWEPlayInteractionViewController
+
+- (void)viewWillAppear:(BOOL)animated {
+    DKPinFeedHUDAndLayoutBeforeDisplay(self.viewIfLoaded);
+    %orig;
+    DKPinFeedHUDAndLayoutBeforeDisplay(self.viewIfLoaded);
+}
+
+- (void)viewWillLayoutSubviews {
+    DKPinFeedHUDView(self.viewIfLoaded, NO);
+    %orig;
+}
+
+- (void)viewDidLayoutSubviews {
+    DKPinFeedHUDView(self.viewIfLoaded, NO);
+    %orig;
+    DKPinFeedHUDView(self.viewIfLoaded, YES);
+}
+
+%end
+
+%group DKFeedInteractionWillDisplayHooks
+%hook AWEPlayInteractionViewController
+
+- (void)willDisplay {
+    DKPinFeedHUDAndLayoutBeforeDisplay(self.viewIfLoaded);
+    %orig;
+    DKPinFeedHUDAndLayoutBeforeDisplay(self.viewIfLoaded);
+}
+
+%end
 %end
 
 #pragma mark - 还原
@@ -501,4 +537,9 @@ void DKVideoFeedTableRefresh(void) {
     gStretchedTables = [NSHashTable weakObjectsHashTable];
     gSeenFeedTables = [NSHashTable weakObjectsHashTable];
     DKVideoFullscreenRegisterRestore(DKVideoFeedTableRefresh);
+    %init;
+    Class interactionClass = NSClassFromString(@"AWEPlayInteractionViewController");
+    if (class_getInstanceMethod(interactionClass, NSSelectorFromString(@"willDisplay"))) {
+        %init(DKFeedInteractionWillDisplayHooks);
+    }
 }

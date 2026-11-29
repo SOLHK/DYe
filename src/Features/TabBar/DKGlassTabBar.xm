@@ -730,9 +730,29 @@ static UIUserInterfaceStyle DKGlassInkStyleFor(NSArray *buttons, NSInteger selec
 // 不写 tintColor / unselectedItemTintColor：0.5.7-beta4 导出实证前者对 AlwaysOriginal 的
 // 标题图无效（浅色模式首页那份里未选中副本的 tintColor 是 trait 推出的黑，字却按我们烤进
 // 图里的白 60% 渲染，实测 RGB 166 = 0.6×255 + 0.4×32），后者根本不被悬浮 provider 采纳。
+static void DKGlassSyncSiriaiMinimumFillColor(void) {
+    if (!gSiriaiMinimumFill) return;
+    // 跟随页面真实底色明暗：深色视频/深色模式用纯白短线，消息/我/商城等浅色白底页用深色短线，避免白底隐身。
+    BOOL pageIsLight = gInkHostColor
+        ? gInkHostIsLight
+        : (!DKGlassTabBarUsesMatte() && gInkStyle != UIUserInterfaceStyleUnspecified
+            ? (gInkStyle == UIUserInterfaceStyleLight)
+            : (gGlassStyle == UIUserInterfaceStyleLight));
+    UIColor *barColor = pageIsLight ? [UIColor colorWithWhite:0.0 alpha:0.86] : UIColor.whiteColor;
+    CGColorRef targetColor = barColor.CGColor;
+    if (!gSiriaiMinimumFill.backgroundColor || !CGColorEqualToColor(gSiriaiMinimumFill.backgroundColor, targetColor)) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        gSiriaiMinimumFill.backgroundColor = targetColor;
+        [CATransaction commit];
+    }
+}
+
 static void DKGlassApplyInk(UIUserInterfaceStyle style) {
     // gBar 的判定放在记录档位之前：没底栏可写就不能把档位记下来，否则下次同档会被跳过。
-    if (style == UIUserInterfaceStyleUnspecified || !gBar || style == gInkStyle) return;
+    if (style == UIUserInterfaceStyleUnspecified || !gBar) return;
+    DKGlassSyncSiriaiMinimumFillColor();
+    if (style == gInkStyle) return;
     gInkStyle = style;
     gInkApplyCount++;
     DKGlassApplyItemImages();
@@ -1268,8 +1288,8 @@ static void DKGlassScheduleMirror(void) {
         // 圆键位置得跟着它走。签名收敛后不再标脏，不会形成布局环。
         // 取色排在同步之前：标题图要按极性渲染，极性得先定下来。
         NSArray *buttons = DKGlassValue(bar, @"tabBarButtons");
-        DKGlassApplyInk(DKGlassInkStyleFor(buttons, (NSInteger)controller.selectedIndex,
-                                           gGlassStyle));
+        UIUserInterfaceStyle pageInk = DKGlassInkStyleFor(buttons, (NSInteger)controller.selectedIndex, gGlassStyle);
+        DKGlassApplyInk(DKGlassTabBarUsesMatte() ? UIUserInterfaceStyleLight : pageInk);
         if (DKGlassSyncItems(controller, buttons)) [bar setNeedsLayout];
     });
 }
@@ -1689,10 +1709,10 @@ static void DKGlassApplySiriaiSurface(DKSiriaiDockGeometry shape) {
     if (fillAlpha > 0.0f) {
         if (!gSiriaiMinimumFill) {
             gSiriaiMinimumFill = [CALayer layer];
-            gSiriaiMinimumFill.backgroundColor = UIColor.whiteColor.CGColor;
             gSiriaiMinimumFill.zPosition = 1.0;
             [gBar.layer addSublayer:gSiriaiMinimumFill];
         }
+        DKGlassSyncSiriaiMinimumFillColor();
         // 用压缩后的尺寸绘制原胶囊的轮廓，抵消宿主缩放以保留圆形端帽。
         CGPoint center = CGPointMake(CGRectGetMidX(gCapsuleFrame), CGRectGetMidY(gCapsuleFrame));
         CGPoint pos = [gBar convertPoint:center fromView:gDouyinBar];
@@ -2149,10 +2169,9 @@ static void DKGlassUpdate(AWENormalModeTabBar *douyinBar) API_AVAILABLE(ios(26.0
     DKGlassObserveStyle(douyinBar);
     // 监听之外再逐帧比对一次：冷启动首帧与刚挂上时都没有 trait 变化事件可等。
     DKGlassApplyStyle(douyinBar.window.windowScene.traitCollection.userInterfaceStyle);
-    // 取色排在最前：柔性粉雾为 #F5F2F6 浅底，内容一律采用清晰深色；液态玻璃档（含粉雾玻璃）跟宿主底色明暗走。
-    DKGlassApplyInk(DKGlassTabBarUsesMatte()
-                    ? UIUserInterfaceStyleLight
-                    : DKGlassInkStyleFor(buttons, (NSInteger)controller.selectedIndex, gGlassStyle));
+    // 取色排在最前：始终同步页面真实明暗（供 Siriai 浅色页短线配色），柔性粉雾正文则固定采用深色。
+    UIUserInterfaceStyle pageInk = DKGlassInkStyleFor(buttons, (NSInteger)controller.selectedIndex, gGlassStyle);
+    DKGlassApplyInk(DKGlassTabBarUsesMatte() ? UIUserInterfaceStyleLight : pageInk);
     DKGlassSyncItems(controller, buttons);
     DKGlassSyncNativeCover(douyinBar);
     DKGlassLayoutGlass(douyinBar, DKGlassReferenceCount(buttons));
