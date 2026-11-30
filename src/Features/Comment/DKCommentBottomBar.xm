@@ -38,6 +38,9 @@ static char kListStretchedKey;
 static id gTextViewBeginEditingObserver;
 static id gTextViewEndEditingObserver;
 static NSHashTable *gDetailInputBackgroundViews;
+static BOOL gDetailBarFillAvailable;
+// 底栏视图 → 输入控制器 → 详情根视图 → 详情控制器。
+static const NSUInteger kDKDetailControllerResponderLimit = 4;
 
 // 正在编辑的那一对。抖音的回复输入是独立输入页（评论容器下挂着 CommentInputPageLifeCycleDetector），
 // textView 被搬进那一页之后就不再是评论面板的后代，结束编辑时按层级回查必然落空、编辑标记
@@ -374,13 +377,34 @@ static BOOL DKShouldSuppressDetailInputBackground(AWECommentInputBackgroundView 
     return DKCommentControllerShouldFill(controller);
 }
 
+// 协调器垫在底栏下方的整块底色只在配置底色与滚动时跟随底栏 alpha；
+// 改写底栏 alpha 后按同一规则同步，首帧即与底栏一致。
+static void DKSyncDetailBarFillAlpha(AWECommentInputBackgroundView *backgroundView) {
+    if (!gDetailBarFillAvailable) return;
+    UIResponder *responder = backgroundView.nextResponder;
+    for (NSUInteger i = 0; responder && i < kDKDetailControllerResponderLimit; i++) {
+        if ([responder isKindOfClass:%c(AWEAwemeDetailTableViewController)]) {
+            AWEAwemeDetailBottomBarCoordinator *coordinator =
+                [(AWEAwemeDetailTableViewController *)responder bottomBarCoordinator];
+            if ([coordinator.activeBottomBarController bottomBarView] != backgroundView) return;
+            UIView *fill = [coordinator awe_basicFrameFillBackgroundView];
+            if (fill && fill.alpha != backgroundView.alpha) fill.alpha = backgroundView.alpha;
+            return;
+        }
+        responder = responder.nextResponder;
+    }
+}
+
 static void DKApplyDetailInputBackgroundState(AWECommentInputBackgroundView *backgroundView) {
     if (!backgroundView) return;
     if (DKShouldSuppressDetailInputBackground(backgroundView)) {
         DKSuppressView(backgroundView, NO);
-    } else {
+    } else if ([objc_getAssociatedObject(backgroundView, &kViewManagedKey) boolValue]) {
         DKRestoreView(backgroundView);
+    } else {
+        return;
     }
+    DKSyncDetailBarFillAlpha(backgroundView);
 }
 
 // 不按窗口过滤：每条底栏本来就各自按自己的 window 判定，而收摊时评论面板的 view 已经离开层级、
@@ -563,6 +587,10 @@ static void DKSetCommentEditing(AWECommentContainerViewController *controller, B
 
 %ctor {
     gDetailInputBackgroundViews = [NSHashTable weakObjectsHashTable];
+    gDetailBarFillAvailable =
+        class_getInstanceMethod(NSClassFromString(@"AWEAwemeDetailTableViewController"), @selector(bottomBarCoordinator))
+        && class_getInstanceMethod(NSClassFromString(@"AWEAwemeDetailBottomBarCoordinator"),
+                                   @selector(awe_basicFrameFillBackgroundView));
 
     DKSettingsRegister(DKKeyCommentReplyBottomBarMode, ^AWESettingItemModel *{
         AWESettingItemModel *item = DKMakeChoice(DKKeyCommentReplyBottomBarMode, @"评论区回复底栏", @[ @"显示", @"隐藏", @"移除" ]);
