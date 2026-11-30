@@ -77,10 +77,11 @@ static NSDictionary *DKVideo(id video) {
     }
     for (id model in models) {
         NSString *fmt = DKMediaValue(model, @"format");
-        if ([fmt isKindOfClass:NSString.class] && [fmt caseInsensitiveCompare:@"dash"] == NSOrderedSame) continue;
         NSDictionary *addr = DKURLModel(DKMediaValue(model, @"playAddr"));
         if (!addr) continue;
         NSMutableDictionary *gear = [@{@"addr": addr} mutableCopy];
+        // DASH 可能是唯一的 4K/高帧率声明。保留作质量下限，由下载选址排除单轨流。
+        if ([fmt isKindOfClass:NSString.class]) gear[@"format"] = fmt.lowercaseString;
         id codec = DKMediaValue(model, @"isH265"), bitrate = DKMediaValue(model, @"bitrate"), name = DKMediaValue(model, @"gearName");
         id fps = DKMediaValue(model, @"FPS") ?: DKMediaValue(model, @"fps");
         id qtype = DKMediaValue(model, @"qualityType");
@@ -99,10 +100,10 @@ static NSDictionary *DKVideo(id video) {
     for (id value in [rawGears isKindOfClass:NSArray.class] ? rawGears : @[]) {
         if (![value isKindOfClass:NSDictionary.class]) continue;
         NSDictionary *raw = value;
-        if ([raw[@"format"] isKindOfClass:NSString.class] && [raw[@"format"] caseInsensitiveCompare:@"dash"] == NSOrderedSame) continue;
         NSDictionary *addr = DKRawVideoAddress(raw[@"play_addr"] ?: raw[@"playAddr"]);
         if (!addr) continue;
         NSMutableDictionary *gear = [@{@"addr": addr} mutableCopy];
+        if ([raw[@"format"] isKindOfClass:NSString.class]) gear[@"format"] = [raw[@"format"] lowercaseString];
         NSDictionary *mapping = @{@"codec": @[@"is_h265", @"isH265"], @"bitrate": @[@"bit_rate", @"bitrate"],
                                   @"gear": @[@"gear_name", @"gearName"], @"fps": @[@"FPS", @"fps"],
                                   @"qtype": @[@"quality_type", @"qualityType"]};

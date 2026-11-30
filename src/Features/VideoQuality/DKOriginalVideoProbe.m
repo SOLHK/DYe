@@ -142,7 +142,14 @@ static DKOriginalVideoRequest *DKRemoteMediaSize(NSURL *URL, void (^completion)(
         config.allowsCellularAccess = NO; config.allowsExpensiveNetworkAccess = NO; config.allowsConstrainedNetworkAccess = NO;
     }
     client.session = [NSURLSession sessionWithConfiguration:config delegate:client delegateQueue:delegateQueue];
-    [client.token setCancellationHandler:^{ dispatch_async(client.queue, ^{ [client finishBytes:0 reason:@"cancelled"]; }); }];
+    // The session delegate and bounded deadline own the client while active.
+    // A token must not own its client back through the cancellation handler.
+    __weak DKOriginalMediaSizeRequest *weakClient = client;
+    [client.token setCancellationHandler:^{
+        DKOriginalMediaSizeRequest *strongClient = weakClient;
+        if (!strongClient) return;
+        dispatch_async(strongClient.queue, ^{ [strongClient finishBytes:0 reason:@"cancelled"]; });
+    }];
     dispatch_async(client.queue, ^{ [client startURL:URL range:NO]; });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), client.queue, ^{ [client finishBytes:0 reason:@"media_size_timeout"]; });
     return client.token;

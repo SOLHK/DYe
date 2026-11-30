@@ -26,6 +26,8 @@ NSArray<DKMediaCandidate *> *DKSelectVideoCandidates(NSDictionary *video);
 NSArray<DKMediaCandidate *> *DKSelectVideoCandidatesWithMode(NSDictionary *video, DKDownloadVideoCodecMode mode);
 // 完整原生质量基线（含相册不兼容档）；播放与下载共同使用，不能因兼容筛选而丢失更高规格。
 NSArray<DKOriginalVideoCandidate *> *DKSelectNativeQualityCandidates(NSDictionary *video);
+// 原画下载后验证：分离流关键声明缺失时拒绝，不能借低档完整文件补成高档证据。
+NSString *DKSelectOriginalNativeFloorRejection(DKVideoQualityProfile *actual, NSArray<DKOriginalVideoCandidate *> *native);
 NSArray<DKMediaCandidate *> *DKSelectImageCandidates(NSArray *urls, NSArray *free);
 NSArray<DKMediaCandidate *> *DKSelectPlainCandidates(NSArray *urls, NSString *tag);
 

@@ -20,6 +20,7 @@ static char kDKEngineObservationKey;
 
 @interface DKResolvedVideoQuality : NSObject
 @property (nonatomic, assign) DKVideoQualityMode mode;
+@property (nonatomic, assign) BOOL preserveNativeDASH;
 @property (nonatomic, strong) DKOriginalVideoCandidate *candidate;
 @property (nonatomic, copy) NSString *awemeID;
 @property (nonatomic, strong) id selectedGear;
@@ -40,6 +41,8 @@ static char kDKEngineObservationKey;
 - (id)playLowBitURL;
 - (void)setBitrateModels:(NSArray *)models;
 - (void)setBitrateRawData:(NSArray *)rawData;
+- (void)setManualBitrateModels:(NSArray *)models;
+- (void)setDashVideoModel:(id)dashVideoModel;
 - (void)setPlayURL:(id)playURL;
 @end
 
@@ -194,8 +197,7 @@ static DKVideoGearMetric DKQMetricForGearAndRaw(id model, id rawItem) {
     DKVideoGearMetric metric = {0, 0, -1, 0, 0, 0, 0, 0, 0};
     if (!model) return metric;
     id playAddr = DKQValue(model, @"playAddr");
-    if (!playAddr) return metric;
-
+    // DASH gear metadata is meaningful even when its manifest/audio lives elsewhere.
     NSArray *urls = DKQValue(playAddr, @"originURLList");
     DKQInspectURLList(urls, &metric.hasValidURL, &metric.isColdCDN);
 
@@ -240,9 +242,40 @@ static DKVideoGearMetric DKQMetricForGearAndRaw(id model, id rawItem) {
     if (qType <= 0 && rawDict) qType = DKQInteger(rawDict[@"quality_type"]);
     metric.isOriginal = DKVideoGearIsOriginal(gearName.UTF8String, qType);
 
-    NSString *fmt = DKQString(DKQValue(model, @"format")) ?: (rawDict ? DKQString(rawDict[@"format"]) : nil);
-    metric.isDashOnly = (fmt.length > 0 && [fmt caseInsensitiveCompare:@"dash"] == NSOrderedSame) ? 1 : 0;
+    NSString *modelFormat = DKQString(DKQValue(model, @"format")).lowercaseString;
+    NSString *rawFormat = DKQString(rawDict[@"format"]).lowercaseString;
+    // An empty/default model field must not conceal the matched raw stream's DASH format.
+    metric.isDashOnly = [modelFormat isEqualToString:@"dash"] || [rawFormat isEqualToString:@"dash"];
     return metric;
+}
+
+// Reads only fields already used by the native model/raw pipeline. A gear-name short
+// side is a lower bound, not a fabricated width/height pair.
+static DKPlaybackDASHFloor DKQFloorForNativeGear(id gear, id rawItem) {
+    DKPlaybackDASHFloor floor = {0};
+    NSDictionary *raw = DKQDict(rawItem);
+    NSDictionary *rawAddr = DKQDict(raw[@"play_addr"]) ?: DKQDict(raw[@"playAddr"]);
+    id addr = DKQValue(gear, @"playAddr");
+    NSString *name = DKQString(DKQValue(gear, @"gearName")) ?: DKQString(raw[@"gear_name"]) ?: DKQString(raw[@"gearName"]);
+    long long width = DKQInteger(DKQValue(addr, @"imageWidth"));
+    long long height = DKQInteger(DKQValue(addr, @"imageHeight"));
+    if (width <= 0 || height <= 0) {
+        width = DKQInteger(rawAddr[@"width"] ?: rawAddr[@"imageWidth"]);
+        height = DKQInteger(rawAddr[@"height"] ?: rawAddr[@"imageHeight"]);
+    }
+    floor.shortSideFloor = width > 0 && height > 0 ? MIN(width, height) : DKVideoParseGearResolution(name.UTF8String);
+    if (gear) floor.metric = DKQMetricForGearAndRaw(gear, rawItem);
+    else {
+        DKQInspectURLList(rawAddr[@"url_list"] ?: rawAddr[@"originURLList"], &floor.metric.hasValidURL, &floor.metric.isColdCDN);
+        floor.metric.area = width > 0 && height > 0 ? width * height : floor.shortSideFloor * floor.shortSideFloor;
+        floor.metric.bitrate = DKQInteger(raw[@"bit_rate"] ?: raw[@"bitrate"]);
+        floor.metric.fps = (int)DKQInteger(raw[@"FPS"] ?: raw[@"fps"]);
+        floor.metric.isHDR = DKQInferHDR(raw[@"HDR_type"] ?: raw[@"hdrType"], raw[@"HDR_bit"]);
+        floor.metric.codec = DKQInferCodec(raw[@"is_h265"], raw[@"is_bytevc1"], rawAddr[@"url_key"] ?: rawAddr[@"URLKey"], name);
+        NSString *format = DKQString(raw[@"format"]);
+        floor.metric.isDashOnly = [format caseInsensitiveCompare:@"dash"] == NSOrderedSame && format.length > 0;
+    }
+    return floor;
 }
 
 @interface DKOriginalPlaybackContext : NSObject
@@ -387,7 +420,7 @@ static DKResolvedVideoQuality *DKQResolveSelection(AWEVideoModel *video, NSArray
     if (!video || mode == DKVideoQualityFollowDouyin) return nil;
     @synchronized (video) {
         DKResolvedVideoQuality *cached = objc_getAssociatedObject(video, &kDKResolvedSelectionKey);
-        if (cached && !(cached.candidate && mode != DKVideoQualityOriginalDirect)) return cached;
+        if (cached && !(cached.candidate && mode != DKVideoQualityOriginalDirect)) return cached.preserveNativeDASH ? nil : cached;
         if (cached) objc_setAssociatedObject(video, &kDKResolvedSelectionKey, nil, OBJC_ASSOCIATION_RETAIN);
         DKVideoQualityBypassBegin();
         @try {
@@ -397,14 +430,18 @@ static DKResolvedVideoQuality *DKQResolveSelection(AWEVideoModel *video, NSArray
             NSArray *manual = DKQValue(video, @"manualBitrateModels");
             if ([manual isKindOfClass:NSArray.class]) for (id model in manual) if (![origModels containsObject:model]) [origModels addObject:model];
             NSArray *origRaw = DKQValue(video, @"bitrateRawData");
-            if (!origModels.count) return nil;
             if (![origRaw isKindOfClass:NSArray.class]) origRaw = nil;
-            id bestModel = nil, bestRaw = nil;
+            BOOL nativeDASHModel = DKQValue(video, @"dashVideoModel") != nil;
+            NSMutableArray<NSValue *> *dashFloors = [NSMutableArray array];
+            id bestModel = nil, bestRaw = nil, templateModel = nil;
             DKVideoGearMetric bestMetric = {0, 0, -1, 0, 0, 0, 0, 0, 0};
             for (NSUInteger i = 0; i < origModels.count; i++) {
                 id model = origModels[i];
                 id raw = DKQMatchRawItemForGear(model, i, origModels.count, origRaw);
-                DKVideoGearMetric metric = DKQMetricForGearAndRaw(model, raw);
+                DKPlaybackDASHFloor floor = DKQFloorForNativeGear(model, raw);
+                DKVideoGearMetric metric = floor.metric;
+                if (metric.isDashOnly) [dashFloors addObject:[NSValue valueWithBytes:&floor objCType:@encode(DKPlaybackDASHFloor)]];
+                if (!templateModel && DKQValue(model, @"playAddr")) templateModel = model;
                 if (!metric.hasValidURL || metric.isDashOnly) continue;
                 // Do not publish mismatched model/raw streams to MDL and the player.
                 if (origRaw.count && !raw) continue;
@@ -412,19 +449,46 @@ static DKResolvedVideoQuality *DKQResolveSelection(AWEVideoModel *video, NSArray
                     bestModel = model; bestRaw = raw; bestMetric = metric;
                 }
             }
-            if (!bestModel) return nil;
+            // Raw-only DASH declarations may contain a higher gear missing from bitrateModels.
+            for (id item in origRaw) {
+                DKPlaybackDASHFloor floor = DKQFloorForNativeGear(DKQDict(item) ? nil : item, item);
+                if (floor.metric.isDashOnly) [dashFloors addObject:[NSValue valueWithBytes:&floor objCType:@encode(DKPlaybackDASHFloor)]];
+            }
+            DKPlaybackDASHFloor nativeComplete = DKQFloorForNativeGear(bestModel, bestRaw);
+            BOOL preserveDASH = nativeDASHModel && !dashFloors.count;
+            for (NSValue *value in dashFloors) {
+                DKPlaybackDASHFloor floor; [value getValue:&floor];
+                if (DKPlaybackDASHNeedsNative(floor, nativeComplete)) preserveDASH = YES;
+            }
+            DKOriginalPlaybackContext *context = objc_getAssociatedObject(video, &kDKOriginalPlaybackContextKey);
             DKResolvedVideoQuality *resolved = [DKResolvedVideoQuality new];
             resolved.mode = mode;
-            resolved.selectedGear = bestModel;
-            resolved.selectedPlayAddr = DKQValue(bestModel, @"playAddr");
-            resolved.singleGearArray = @[bestModel];
-            resolved.singleRawArray = bestRaw ? @[bestRaw] : nil;
-            DKOriginalPlaybackContext *context = objc_getAssociatedObject(video, &kDKOriginalPlaybackContextKey);
             resolved.awemeID = context.awemeID;
+            if (bestModel) {
+                resolved.selectedGear = bestModel;
+                resolved.selectedPlayAddr = DKQValue(bestModel, @"playAddr");
+                resolved.singleGearArray = @[bestModel];
+                resolved.singleRawArray = bestRaw ? @[bestRaw] : nil;
+            }
             NSString *reason = @"native_first_frame_without_wait";
             BOOL freshApproval = context.awemeID.length && [[DKOriginalVideoService shared] cachedCandidateForAwemeID:context.awemeID] != nil;
             if (mode == DKVideoQualityOriginalDirect && context.approvedCandidate && !context.rejected && freshApproval) {
-                NSDictionary *bundle = DKVideoQualityCreatePlaybackBundle(context.approvedCandidate, bestModel, context.awemeID, &reason);
+                DKVideoQualityProfile *actual = context.approvedCandidate.profile;
+                DKPlaybackDASHFloor proposed = {{(long long)actual.width * actual.height, actual.bitrate,
+                    (int)actual.codec, context.approvedCandidate.urls.count > 0, (int)llround(actual.fps), actual.hdr == 1, 0, 0, 0}, MIN(actual.width, actual.height)};
+                BOOL preservesDASHFloor = !(nativeDASHModel && !dashFloors.count);
+                for (NSValue *value in dashFloors) {
+                    DKPlaybackDASHFloor floor; [value getValue:&floor];
+                    if (DKPlaybackDASHNeedsNative(floor, proposed)) { preservesDASHFloor = NO; break; }
+                }
+                // Recheck local declarations, including gear-name-only lower bounds that cannot
+                // be represented as exact AVAsset dimensions in the shared service profile.
+                NSDictionary *bundle = preservesDASHFloor
+                    ? DKVideoQualityCreatePlaybackBundle(context.approvedCandidate, bestModel ?: templateModel, context.awemeID, &reason) : nil;
+                if (!preservesDASHFloor) reason = @"native_dash_floor_unpreserved";
+                if (bundle && !bestModel && ![DKQString(DKQValue(bundle[@"gear"], @"format")) isEqualToString:@"mp4"]) {
+                    bundle = nil; reason = @"playback_complete_format_unverified";
+                }
                 if (bundle) {
                     resolved.candidate = context.approvedCandidate;
                     resolved.selectedGear = bundle[@"gear"];
@@ -434,6 +498,20 @@ static DKResolvedVideoQuality *DKQResolveSelection(AWEVideoModel *video, NSArray
                     reason = @"verified_candidate_ready_before_prepare";
                 }
             }
+            if (!resolved.candidate && preserveDASH) {
+                // Publish a passthrough sentinel so every getter retains the SAME original
+                // DASH pipeline. A late async approval cannot replace it mid-play; only the
+                // existing explicit new-player prepare boundary may start a new bundle epoch.
+                resolved.preserveNativeDASH = YES;
+                resolved.selectedGear = nil; resolved.selectedPlayAddr = nil;
+                resolved.singleGearArray = nil; resolved.singleRawArray = nil;
+                objc_setAssociatedObject(video, &kDKResolvedSelectionKey, resolved, OBJC_ASSOCIATION_RETAIN);
+                DKVideoQualityLog(@"playback_preserve_native_dash", context.awemeID,
+                    @{@"reason": [reason isEqualToString:@"native_first_frame_without_wait"] ? @"higher_or_unverified_native_dash_floor" : reason,
+                      @"source": @"native_dash", @"raw_model_passthrough": @YES, @"player_actual": @"unknown"});
+                return nil;
+            }
+            if (!resolved.selectedGear) return nil;
             objc_setAssociatedObject(video, &kDKResolvedSelectionKey, resolved, OBJC_ASSOCIATION_RETAIN);
             DKVideoQualityLog(@"playback_prepare_selection", context.awemeID,
                 @{@"source": resolved.candidate ? @"third_party" : @"native",
@@ -531,7 +609,7 @@ static void DKQBindAtPrepareBoundary(id vc, id aweme) {
             prepared = DKQResolveSelection(video, nil, DKVideoQualityEffectiveMode());
             DKVideoQualityLog(@"playback_prepare_boundary", context.awemeID,
                              @{@"source": prepared.candidate ? @"third_party" : @"native",
-                               @"reason": prepared.candidate ? @"verified_before_first_player_bind" : @"expired_or_network_policy",
+                               @"reason": prepared.candidate ? @"verified_before_first_player_bind" : @"native_retained_after_prepare_validation",
                                @"player_actual": @"unknown"});
         }
         [context.owners addObject:vc];
@@ -674,6 +752,18 @@ static void DKQHandlePlaybackFailure(id vc, id player, id failedURL) {
     DKVideoQualityBypassBegin(); NSArray *orig = %orig; DKVideoQualityBypassEnd();
     return DKQResolveSelection(self, nil, mode).singleRawArray ?: orig;
 }
+%end
+%end
+
+%group DKVideoModelManualSetterHooks
+%hook AWEVideoModel
+- (void)setManualBitrateModels:(NSArray *)models { %orig; DKQInvalidateVideoSelection(self); }
+%end
+%end
+
+%group DKVideoModelDashSetterHooks
+%hook AWEVideoModel
+- (void)setDashVideoModel:(id)dashVideoModel { %orig; DKQInvalidateVideoSelection(self); }
 %end
 %end
 
@@ -823,6 +913,8 @@ static char DKMethodReturnTypeChar(Class cls, SEL sel) {
         %init(DKVideoQualityModelHooks);
         if (DKMethodReturnTypeChar(videoClass, @selector(bitrateRawData)) == '@') { %init(DKVideoModelRawDataHooks); }
         if (DKMethodReturnTypeChar(videoClass, @selector(dashVideoModel)) == '@') { %init(DKVideoModelDashHooks); }
+        if (DKMethodReturnTypeChar(videoClass, @selector(setDashVideoModel:)) == 'v') { %init(DKVideoModelDashSetterHooks); }
+        if (DKMethodReturnTypeChar(videoClass, @selector(setManualBitrateModels:)) == 'v') { %init(DKVideoModelManualSetterHooks); }
     }
     Class playerVC = NSClassFromString(@"AWEPlayVideoViewController");
     if (!playerVC) return;

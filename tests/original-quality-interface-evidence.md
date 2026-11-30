@@ -53,7 +53,7 @@
 - `data.video_id` 是 `v0d...` 媒体 URI，**不是**数字作品 ID。解析器保留该 URI，供服务与原生视频模型交叉核对；不能直接与数字 `awemeID` 比较。该响应没有回显数字作品 ID。
 - `fps` 是字符串；`size` 是字节数；`video_size` 是供显示使用的文件体积与编码标签。响应没有可靠的实际视频轨码率、音频轨码率、时长、HDR 或完整轨道证明。
 - “原画”来自接口标签，不能证明作者未转码。解析器将候选标记为 `third_party`、`measured = NO`、`complete = NO`，随后必须测量真实媒体。
-- 第一个成功响应包含 7 个视频候选和 1 个广告行；第二个包含 5 个视频候选和 1 个广告行。
+- 第一个成功响应包含 7 个视频候选和 1 个广告行；第二个包含 6 个视频候选和 1 个广告行。后者的 720p 和 576p 各有不同编码的两条独立媒体地址，不应误算成重复项。
 - 已观察的视频入口是 `*.douyinvod.com` 的 HTTPS `/video/tos/` 地址，以及 `www.douyin.com/aweme/v1/play/` 的带签名跳转地址。后者的 `video_id` 与响应媒体 URI 一致。解析器只认可这些形态，拒绝私网/IP、非视频域、封面、缩略图、水印、播放列表和单轨分片入口。
 - `video_url` / `video` / `url` / `videos` 等别名不用于绕过 `video_list` 校验；字段结构不认识时回退原生。
 
@@ -109,3 +109,7 @@ Apple 同时说明，Network / CFNetwork 等底层接口不由 URL Loading Syste
 ## 协议回归测试
 
 `tests/run-original-video-protocol-tests.sh` 在 macOS Foundation 上直接链接生产协议和生产模型实现，测试真实脱敏成功/失败 fixture、媒体 URI 与作品 ID 区别、分享身份与参数去除、广告/图片/水印/外部域/私网入口拒绝、未知结构、HTTP/application 错误、重复 URL、数值类型和边界。该脚本在缺少 Xcode/Foundation 时失败，不能把缺少执行环境当作测试通过。最终实际执行状态以本次构建日志为准。
+
+`tests/run-original-video-transport-tests.sh` 直接测试生产 HTTP framing、响应体限制、chunked、重定向拒绝和并发取消。`tests/run-original-video-probe-tests.sh` 在 macOS 上使用真实 AVFoundation 读取 2 秒的 H.264/AAC 小样本，验证完整包扫描、元数据与完整验证的区别、实际文件字节数、截断文件、缺失音频、媒体来源拒绝、HEAD/Range 总长度与 HEVC `hvc1`/`hev1` subtype 识别。
+
+这两个小媒体 fixture 是本次用 FFmpeg `testsrc2` 与 `sine` 合成的测试数据，128×72、30fps、2秒，分别有音轨和无音轨；以 Base64 文本保存，CI 不需要另行安装 FFmpeg。独立 `ffprobe` 元数据和 SHA-256 保存在相邻 `.metadata.json` 文件。它们用于验证真实的文件/轨道读取，不代表抖音真机已验收。

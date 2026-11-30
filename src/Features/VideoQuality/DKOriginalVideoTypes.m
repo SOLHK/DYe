@@ -35,7 +35,7 @@
 }
 - (id)copyWithZone:(NSZone *)zone {
     DKOriginalVideoCandidate *c = [[[self class] allocWithZone:zone] init];
-    c.urls = self.urls; c.source = self.source; c.gearName = self.gearName; c.videoID = self.videoID; c.profile = [self.profile copy];
+    c.urls = self.urls; c.source = self.source; c.gearName = self.gearName; c.videoID = self.videoID; c.profile = [self.profile copy]; c.separateTracks = self.separateTracks;
     return c;
 }
 @end

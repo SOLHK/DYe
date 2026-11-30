@@ -30,6 +30,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy) NSString *gearName;
 @property (nonatomic, copy) NSString *videoID; // media URI, never the numeric aweme ID
 @property (nonatomic, strong) DKVideoQualityProfile *profile;
+@property (nonatomic) BOOL separateTracks; // native DASH declarations protect quality but are not muxed downloads
 @end
 
 @interface DKOriginalVideoResult : NSObject

@@ -65,6 +65,36 @@ int main(void) {
     state.retryDelay = 0;
     assert(!DKPlaybackResolutionCanReuse(state, 1, 0, 300));
 
-    puts("PASS playback lifecycle: Wi-Fi warmup, policy transition, in-flight deduplication, cache expiry, finite failure/lease backoff");
+    DKPlaybackDASHFloor dash = {{3840LL * 2160, 20000000, 1, 1, 60, 0, 0, 1, 0}, 2160};
+    DKPlaybackDASHFloor mp4 = {{1920LL * 1080, 24000000, 0, 1, 30, 0, 0, 0, 0}, 1080};
+    assert(DKPlaybackDASHNeedsNative(dash, mp4)); // 4K/60 DASH cannot become 1080/30 MP4.
+    mp4.metric.area = 3840LL * 2160; mp4.shortSideFloor = 2160;
+    assert(DKPlaybackDASHNeedsNative(dash, mp4)); // Resolution alone cannot replace 60 fps with 30.
+    mp4.metric.fps = 60;
+    assert(!DKPlaybackDASHNeedsNative(dash, mp4)); // A verified complete 4K/60 stream can replace it.
+    mp4.metric.isDashOnly = 1;
+    assert(DKPlaybackDASHNeedsNative(dash, mp4)); // A DASH gear cannot masquerade as the complete replacement.
+    mp4.metric.isDashOnly = 0;
+    mp4.metric.bitrate = 12000000;
+    assert(DKPlaybackDASHNeedsNative(dash, mp4)); // Equal-resolution bitrate regression.
+    mp4.metric.bitrate = 24000000;
+    dash.metric.isHDR = 1;
+    assert(DKPlaybackDASHNeedsNative(dash, mp4));
+    mp4.metric.isHDR = 1;
+    assert(!DKPlaybackDASHNeedsNative(dash, mp4));
+
+    // Raw-only DASH declares only a 4K gear-name lower bound: do not fabricate full
+    // dimensions, but that lower bound still conclusively rejects a measured 1080 stream.
+    dash.metric.area = 2160LL * 2160; dash.metric.hasValidURL = 0; dash.metric.isHDR = 0;
+    mp4.metric.area = 1920LL * 1080; mp4.shortSideFloor = 1080; mp4.metric.isHDR = 0;
+    assert(DKPlaybackDASHNeedsNative(dash, mp4));
+    dash.metric.area = 1440LL * 1440; dash.shortSideFloor = 1440;
+    assert(DKPlaybackDASHNeedsNative(dash, mp4)); // Same area as 1080 portrait is still a 1440 short-side floor.
+    dash.metric.fps = 0;
+    assert(DKPlaybackDASHNeedsNative(dash, mp4)); // Missing evidence cannot authorize suppressing native DASH.
+    dash.metric.isDashOnly = 0;
+    assert(!DKPlaybackDASHNeedsNative(dash, mp4)); // This guard affects DASH floors only.
+
+    puts("PASS playback lifecycle and DASH floor: policy/cache/backoff, 4K/60/HDR/bitrate, raw gear-name bounds");
     return 0;
 }

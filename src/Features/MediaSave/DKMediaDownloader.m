@@ -132,7 +132,8 @@
                         DKVideoQualityLog(@"download_candidate_rejected", candidate.awemeID,
                             @{@"source": candidate.source ?: @"native", @"http_status": @(status),
                               @"reason": validationError, @"fallback": @YES});
-                        if ([candidate.source isEqualToString:@"third_party"] && candidate.awemeID.length)
+                        if ([candidate.source isEqualToString:@"third_party"] && candidate.awemeID.length &&
+                            ![validationError isEqualToString:@"native_separate_track_metadata_incomplete"])
                             [[DKOriginalVideoService shared] invalidateAwemeID:candidate.awemeID];
                         next(validationError);
                     } else {

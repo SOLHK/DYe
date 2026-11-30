@@ -61,6 +61,45 @@ static void SelectionTests(void) {
     Check(item.primary.firstObject.qualityProfile.width == 1920, @"album compatibility filtering remains in place");
     Check(item.nativeQualityFloor.width == 3840, @"unsupported native 4K still guards against reverse downgrade");
     Check([item.nativeCandidates.firstObject.videoID isEqualToString:@"v1234567890123456"], @"native media identity retained for response binding");
+    NSMutableDictionary *dash = [Gear(@"dash_2160_1", 3840, 2160, 60, 18000000, 1) mutableCopy];
+    dash[@"format"] = @"dash";
+    NSDictionary *dashVideo = @{@"bitrates": @[label, dash], @"vid": @"v1234567890123456"};
+    NSArray<DKMediaCandidate *> *completeOnly = DKSelectVideoCandidatesWithMode(dashVideo, DKDownloadVideoCodecOriginalDirect);
+    Check(completeOnly.count == 1 && completeOnly.firstObject.qualityProfile.width == 1920, @"separate DASH stream never enters complete-file downloads");
+    NSArray<DKOriginalVideoCandidate *> *allQuality = DKSelectNativeQualityCandidates(dashVideo);
+    Check(allQuality.count == 2 && allQuality.firstObject.profile.width == 3840 && allQuality.firstObject.profile.fps == 60,
+          @"native 4K60 DASH declaration survives compatibility filtering");
+    Check(allQuality.firstObject.separateTracks && allQuality.firstObject.profile.hasAudio == -1,
+          @"DASH is explicitly separate tracks without fabricating an actual audio measurement");
+    DKMediaSaveItem *dashItem = DKSelectAwemeMain(@{@"video": dashVideo, @"awemeID": @"7533111941145840931",
+        @"shareURL": @"https://www.douyin.com/video/7533111941145840931"});
+    Check(dashItem.nativeQualityFloor.width == 3840 && dashItem.nativeQualityFloor.fps == 60,
+          @"original download floor still protects DASH-only 4K60 native quality");
+
+    DKVideoQualityProfile *actual = [DKVideoQualityProfile new];
+    actual.width = 1920; actual.height = 1080; actual.fps = 30; actual.bitrate = 4000000;
+    actual.hdr = 0; actual.codec = 0; actual.duration = 10; actual.bytes = 6000000;
+    actual.hasVideo = 1; actual.hasAudio = 1; actual.measured = YES; actual.complete = YES;
+    DKOriginalVideoCandidate *unknownDash = [allQuality.firstObject copy];
+    unknownDash.profile.width = 0;
+    Check([DKSelectOriginalNativeFloorRejection(actual, @[unknownDash]) isEqualToString:@"native_separate_track_metadata_incomplete"],
+          @"unknown native DASH raster is never filled by a downloaded 1080p file");
+    for (NSString *key in @[@"height", @"fps", @"bitrate", @"hdr"]) {
+        DKOriginalVideoCandidate *incomplete = [allQuality.firstObject copy];
+        [incomplete.profile setValue:[key isEqualToString:@"hdr"] ? @(-1) : @0 forKey:key];
+        Check([DKSelectOriginalNativeFloorRejection(actual, @[incomplete]) isEqualToString:@"native_separate_track_metadata_incomplete"],
+              [@"incomplete native DASH quality rejected: " stringByAppendingString:key]);
+    }
+    Check([DKSelectOriginalNativeFloorRejection(actual, allQuality) isEqualToString:@"resolution_regression"],
+          @"complete 4K60 DASH declarations reject lower actual downloads");
+    actual.width = 3840; actual.height = 2160; actual.fps = 60; actual.bitrate = 18000000;
+    actual.bytes = 25000000; actual.codec = 1;
+    Check(DKSelectOriginalNativeFloorRejection(actual, allQuality) == nil,
+          @"complete muxed 4K60 file may satisfy all known native DASH and MP4 quality floors");
+    DKOriginalVideoCandidate *higherFPS = [allQuality.firstObject copy];
+    higherFPS.profile.fps = 120;
+    Check([DKSelectOriginalNativeFloorRejection(actual, @[allQuality.lastObject, higherFPS]) isEqualToString:@"fps_regression"],
+          @"post-download validation compares every native quality floor, not only the first");
     [NSUserDefaults.standardUserDefaults removeObjectForKey:@"DYKillerMediaSaveVideoCodec"];
 }
 static NSURL *Directory(void) {

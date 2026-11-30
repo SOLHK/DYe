@@ -83,7 +83,9 @@ static void testObservedSuccess(void) {
         expect(![URL containsString:@"t.me"] && ![URL containsString:@"douyinpic.com"], @"ads and covers never enter candidates");
     }
     NSArray *second = DKOriginalParseResponse(fixture(@"original-interface-second-success.sanitized.json"), 200, @"7712752008243072291", &reason);
-    expect(second.count == 5, @"second live response exercises independently observed geometry");
+    // The captured response has seven rows: one ad and SIX distinct media URLs.
+    // Two 720p and two 576p entries are different codecs, not duplicate URLs.
+    expect(second.count == 6, @"second live response contains six media candidates after removing one ad");
     DKOriginalVideoCandidate *secondBest = second.firstObject;
     expect(secondBest.profile.width == 1920 && secondBest.profile.height == 1380, @"nonstandard aspect ratio remains exact");
 }

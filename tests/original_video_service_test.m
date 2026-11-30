@@ -132,9 +132,15 @@ static void testFailuresAndFloors(void) {
     resolve(service, awemeID, @[wrong], ^(DKOriginalVideoResult *r) { identity = !r.candidate && [r.reason isEqualToString:@"media_identity_mismatch"]; });
     until(^BOOL{ return identity; }, @"response for another media URI cannot contaminate this work");
     service = [DKOriginalVideoService new]; __block BOOL declared = NO;
-    DKOriginalVideoCandidate *higher = nativeCandidate(); higher.profile.width = 7680; higher.profile.height = 4320; higher.profile.codec = 2;
-    resolve(service, awemeID, @[nativeCandidate(), higher], ^(DKOriginalVideoResult *r) { declared = !r.candidate && [r.reason isEqualToString:@"resolution_regression"]; });
-    until(^BOOL{ return declared; }, @"higher native declaration cannot disappear behind compatibility filtering");
+    DKOriginalVideoCandidate *higher = nativeCandidate(); higher.profile.width = 7680; higher.profile.height = 4320; higher.profile.codec = 2; higher.separateTracks = YES;
+    resolve(service, awemeID, @[higher, nativeCandidate()], ^(DKOriginalVideoResult *r) { declared = !r.candidate && [r.reason isEqualToString:@"resolution_regression"]; });
+    until(^BOOL{ return declared; }, @"higher separate-track native declaration remains a floor while a complete baseline is probed");
+    service = [DKOriginalVideoService new]; __block BOOL unknownSeparate = NO;
+    higher.profile.width = 0; higher.profile.height = 0;
+    resolve(service, awemeID, @[higher, nativeCandidate()], ^(DKOriginalVideoResult *r) {
+        unknownSeparate = !r.candidate && [r.reason isEqualToString:@"native_separate_track_metadata_incomplete"];
+    });
+    until(^BOOL{ return unknownSeparate; }, @"unknown separate-track quality cannot be filled from a lower complete baseline");
 }
 static void testCancellationAndPolicy(void) {
     DKOriginalVideoService *service = [DKOriginalVideoService new]; __block NSInteger callbacks = 0;

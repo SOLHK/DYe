@@ -232,7 +232,8 @@ static DKVideoQualityProfile *DKKnownNativeFloor(DKVideoQualityProfile *actual, 
 
 - (void)selectFor:(DKOriginalSubscriber *)sub candidates:(NSArray<DKOriginalVideoCandidate *> *)candidates reason:(NSString *)reason {
     if (sub.token.isCancelled || sub.delivered) return;
-    DKOriginalVideoCandidate *native = sub.native.firstObject;
+    DKOriginalVideoCandidate *native = nil;
+    for (DKOriginalVideoCandidate *entry in sub.native) if (!entry.separateTracks && entry.urls.count) { native = entry; break; }
     if (![self allowed]) { [self deliver:sub candidate:nil baseline:native reason:@"wifi_only_policy"]; return; }
     if (!candidates.count || !native.urls.count) { [self deliver:sub candidate:nil baseline:native reason:reason ?: @"native_baseline_missing"]; return; }
     NSString *expectedID = nil;
@@ -254,7 +255,11 @@ static DKVideoQualityProfile *DKKnownNativeFloor(DKVideoQualityProfile *actual, 
             // Protect known higher native declarations even when their CDN redirects
             // to a lower stream, or when a higher native gear uses ByteVC2.
             if (!rejection) for (DKOriginalVideoCandidate *known in sub.native) {
-                rejection = DKOriginalQualityRejection(candidate.profile, DKKnownNativeFloor(profile, known.profile), NO);
+                DKVideoQualityProfile *declared = known.profile;
+                if (known.separateTracks && (declared.width <= 0 || declared.height <= 0 || !isfinite(declared.fps) || declared.fps <= 0 || declared.bitrate <= 0 || (declared.hdr != 0 && declared.hdr != 1))) {
+                    rejection = @"native_separate_track_metadata_incomplete"; break;
+                }
+                rejection = DKOriginalQualityRejection(candidate.profile, DKKnownNativeFloor(profile, declared), NO);
                 if (rejection) break;
             }
             DKVideoQualityLog(@"candidate_comparison", sub.awemeID, @{@"native": profile.diagnosticFields,
@@ -381,17 +386,24 @@ static DKVideoQualityProfile *DKKnownNativeFloor(DKVideoQualityProfile *actual, 
             if ([sub.purpose containsString:@"download"]) [self.pending insertObject:work atIndex:0]; else [self.pending addObject:work];
         } else DKVideoQualityLog(@"request_coalesced", sub.awemeID, @{@"purpose": sub.purpose});
         [work.subscribers addObject:sub];
+        __weak DKOriginalSubscriber *weakSubscriber = sub;
+        __weak DKOriginalWork *weakWork = work;
+        __weak DKOriginalVideoService *weakService = self;
         [sub.token setCancellationHandler:^{
-            dispatch_async(self.queue, ^{
-                if (self.works[sub.awemeID] != work) return;
-                [work.subscribers removeObject:sub];
-                if (!work.subscribers.count) {
-                    work.completed = YES;
-                    for (DKOriginalVideoRequest *request in work.requests) [request cancel];
-                    [self.works removeObjectForKey:work.awemeID]; [self.pending removeObject:work];
-                    if (work.running && self.active) self.active--;
-                    DKVideoQualityLog(@"request_cancelled", work.awemeID, @{@"reason": @"no_active_consumers"});
-                    [self drain];
+            DKOriginalVideoService *service = weakService;
+            if (!service) return;
+            dispatch_async(service.queue, ^{
+                DKOriginalSubscriber *subscriber = weakSubscriber;
+                DKOriginalWork *currentWork = weakWork;
+                if (!subscriber || !currentWork || service.works[subscriber.awemeID] != currentWork) return;
+                [currentWork.subscribers removeObject:subscriber];
+                if (!currentWork.subscribers.count) {
+                    currentWork.completed = YES;
+                    for (DKOriginalVideoRequest *request in currentWork.requests) [request cancel];
+                    [service.works removeObjectForKey:currentWork.awemeID]; [service.pending removeObject:currentWork];
+                    if (currentWork.running && service.active) service.active--;
+                    DKVideoQualityLog(@"request_cancelled", currentWork.awemeID, @{@"reason": @"no_active_consumers"});
+                    [service drain];
                 }
             });
         }];

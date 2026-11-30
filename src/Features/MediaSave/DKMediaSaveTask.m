@@ -1,5 +1,6 @@
 #import "DKMediaSaveTask.h"
 #import "DKMediaDownloader.h"
+#import "DKMediaSelect.h"
 #import "DKMediaFormat.h"
 #import "DKMediaLibrary.h"
 #import "DKMediaLivePhoto.h"
@@ -296,6 +297,7 @@ static NSString *DKFileSize(NSURL *file) {
             NSString *rejection = probeError;
             BOOL thirdParty = [candidate.source isEqualToString:@"third_party"];
             if (!actual && !rejection) rejection = @"file_probe_failed";
+            if (!rejection) rejection = DKSelectOriginalNativeFloorRejection(actual, item.nativeCandidates);
             if (!rejection) {
                 DKVideoQualityProfile *floor = baseline.profile;
                 if (!thirdParty && !floor.measured) floor = [self nativeFloor:floor measured:actual];
@@ -306,16 +308,14 @@ static NSString *DKFileSize(NSURL *file) {
                 DKVideoQualityProfile *expectedFloor = thirdParty || expected.measured ? expected : [self nativeFloor:expected measured:actual];
                 rejection = DKOriginalQualityRejection(actual, expectedFloor, YES);
             }
-            if (!rejection && item.nativeQualityFloor) {
-                rejection = DKOriginalQualityRejection(actual, [self nativeFloor:item.nativeQualityFloor measured:actual], YES);
-            }
             if (!rejection && expected && expected.codec >= 0 && actual.codec != expected.codec) rejection = @"download_codec_changed";
             DKVideoQualityLog(@"download_file_validation", item.awemeID, @{
                 @"source": candidate.source ?: @"native", @"actual": [actual diagnosticFields] ?: @{},
                 @"requested": [expected diagnosticFields] ?: @{}, @"native": [baseline.profile diagnosticFields] ?: @{},
                 @"accepted": @(!rejection), @"fallback": @(rejection != nil), @"reason": rejection ?: @"verified_complete_file"
             });
-            if (rejection && thirdParty) [[DKOriginalVideoService shared] invalidateAwemeID:item.awemeID];
+            if (rejection && thirdParty && ![rejection isEqualToString:@"native_separate_track_metadata_incomplete"])
+                [[DKOriginalVideoService shared] invalidateAwemeID:item.awemeID];
             if (!rejection) candidate.qualityProfile = actual;
             validated(rejection);
         });

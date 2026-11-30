@@ -99,6 +99,7 @@ static DKVideoQualityProfile *DKSelectNativeProfile(NSDictionary *addr, NSDictio
     profile.hdr = gear[@"hdr"] ? DKInteger(gear[@"hdr"]) : -1;
     profile.hasVideo = 1;
     // 完整音轨、时长及编码细节由共享远端探测及下载后验证确认。
+    // format 是声明信息，不能当作已实测音轨存在/缺失。
     profile.hasAudio = -1;
     profile.measured = NO;
     return profile;
@@ -121,6 +122,7 @@ NSArray<DKMediaCandidate *> *DKSelectVideoCandidatesWithMode(NSDictionary *video
     NSMutableArray<NSDictionary *> *gears = [NSMutableArray array];
     for (id value in DKArray(video[@"bitrates"])) {
         NSDictionary *gear = DKDict(value);
+        if ([DKString(gear[@"format"]).lowercaseString isEqualToString:@"dash"]) continue;
         NSDictionary *addr = DKDict(gear[@"addr"]);
         long long codec = DKInteger(gear[@"codec"]);
         if (!addr || codec < 0 || codec > 1) continue;
@@ -194,7 +196,8 @@ NSArray<DKMediaCandidate *> *DKSelectVideoCandidatesWithMode(NSDictionary *video
 
 NSArray<DKOriginalVideoCandidate *> *DKSelectNativeQualityCandidates(NSDictionary *video) {
     NSMutableArray<DKOriginalVideoCandidate *> *out = [NSMutableArray array];
-    NSMutableDictionary<NSString *, NSNumber *> *areas = [NSMutableDictionary dictionary];
+    NSMapTable<DKOriginalVideoCandidate *, NSNumber *> *areas = [NSMapTable strongToStrongObjectsMapTable];
+    NSMutableSet<NSString *> *seenURLs = [NSMutableSet set];
     NSString *videoID = DKString(video[@"vid"]) ?: @"";
     for (DKMediaCandidate *selected in DKSelectVideoCandidatesWithMode(video, DKDownloadVideoCodecOriginalDirect)) {
         DKOriginalVideoCandidate *candidate = [DKOriginalVideoCandidate new];
@@ -203,34 +206,59 @@ NSArray<DKOriginalVideoCandidate *> *DKSelectNativeQualityCandidates(NSDictionar
         candidate.videoID = videoID;
         candidate.gearName = selected.tag;
         candidate.profile = [selected.qualityProfile copy];
-        areas[candidate.urls.firstObject] = @(selected.declaredArea);
+        [areas setObject:@(selected.declaredArea) forKey:candidate];
+        [seenURLs addObject:candidate.urls.firstObject];
         [out addObject:candidate];
     }
-    // Compatibility is a download concern. ByteVC2/raw-only higher native streams
+    // Compatibility is a download concern. ByteVC2/raw-only/DASH higher native streams
     // still constrain whether a third-party replacement can be called an upgrade.
     for (id value in DKArray(video[@"bitrates"])) {
         NSDictionary *gear = DKDict(value);
         if (!gear) continue;
         NSDictionary *addr = DKDict(gear[@"addr"]);
         NSArray<NSString *> *urls = DKSelectCleanURLs(addr[@"urls"]);
-        if (!urls.count || areas[urls.firstObject]) continue;
+        BOOL dashDeclaration = [DKString(gear[@"format"]).lowercaseString isEqualToString:@"dash"];
+        if (!urls.count || ([seenURLs containsObject:urls.firstObject] && !dashDeclaration)) continue;
         DKOriginalVideoCandidate *candidate = [DKOriginalVideoCandidate new];
         candidate.urls = urls;
         candidate.source = @"native";
         candidate.videoID = videoID;
         candidate.gearName = DKString(gear[@"gear"]) ?: @"native_unclassified";
         candidate.profile = DKSelectNativeProfile(addr, gear);
-        areas[urls.firstObject] = @(DKAddrArea(addr, DKString(gear[@"gear"])));
+        candidate.separateTracks = dashDeclaration;
+        [areas setObject:@(DKAddrArea(addr, DKString(gear[@"gear"]))) forKey:candidate];
+        [seenURLs addObject:urls.firstObject];
         [out addObject:candidate];
     }
     [out sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(DKOriginalVideoCandidate *a, DKOriginalVideoCandidate *b) {
         DKVideoQualityProfile *pa = a.profile, *pb = b.profile;
-        DKVideoGearMetric ma = {[areas[a.urls.firstObject] longLongValue], pa.bitrate, (int)pa.codec, 1, (int)pa.fps, pa.hdr == 1, 0, 0, 0};
-        DKVideoGearMetric mb = {[areas[b.urls.firstObject] longLongValue], pb.bitrate, (int)pb.codec, 1, (int)pb.fps, pb.hdr == 1, 0, 0, 0};
+        DKVideoGearMetric ma = {[[areas objectForKey:a] longLongValue], pa.bitrate, (int)pa.codec, 1, (int)pa.fps, pa.hdr == 1, 0, 0, 0};
+        DKVideoGearMetric mb = {[[areas objectForKey:b] longLongValue], pb.bitrate, (int)pb.codec, 1, (int)pb.fps, pb.hdr == 1, 0, 0, 0};
         int result = DKVideoGearCompareForDownload(ma, mb, DKDownloadVideoCodecOriginalDirect);
         return result < 0 ? NSOrderedAscending : (result > 0 ? NSOrderedDescending : NSOrderedSame);
     }];
     return out;
+}
+
+NSString *DKSelectOriginalNativeFloorRejection(DKVideoQualityProfile *actual, NSArray<DKOriginalVideoCandidate *> *native) {
+    for (DKOriginalVideoCandidate *candidate in native) {
+        DKVideoQualityProfile *declared = candidate.profile;
+        if (candidate.separateTracks && (declared.width <= 0 || declared.height <= 0 ||
+            !isfinite(declared.fps) || declared.fps <= 0 || declared.bitrate <= 0 ||
+            (declared.hdr != 0 && declared.hdr != 1))) return @"native_separate_track_metadata_incomplete";
+    }
+    for (DKOriginalVideoCandidate *candidate in native) {
+        DKVideoQualityProfile *declared = candidate.profile;
+        DKVideoQualityProfile *floor = [actual copy];
+        if (declared.width > 0 && declared.height > 0) { floor.width = declared.width; floor.height = declared.height; }
+        if (declared.fps > 0) floor.fps = declared.fps;
+        if (declared.bitrate > 0) floor.bitrate = declared.bitrate;
+        if (declared.hdr >= 0) floor.hdr = declared.hdr;
+        if (declared.duration > 0) floor.duration = declared.duration;
+        NSString *reason = DKOriginalQualityRejection(actual, floor, YES);
+        if (reason) return reason;
+    }
+    return nil;
 }
 
 NSArray<DKMediaCandidate *> *DKSelectVideoCandidates(NSDictionary *video) {
