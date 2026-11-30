@@ -168,6 +168,22 @@ static DKOriginalVideoRequest *DKRemoteMediaSize(NSURL *URL, void (^completion)(
 @implementation DKOriginalTrackScan
 @end
 
+// Core Media also emits valid, ready control buffers with no media samples.
+// https://developer.apple.com/documentation/coremedia/cmsamplebufferdataisready(_:)
+// Return 0 only for a zero-duration marker, 1 for payload, and -1 for invalid data.
+// Markers must never contribute to frame counts, bitrates, or track coverage.
+NSInteger DKOriginalPacketDisposition(CMSampleBufferRef sample) {
+    if (!sample || !CMSampleBufferIsValid(sample) || !CMSampleBufferDataIsReady(sample) ||
+        !isfinite(CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample)))) return -1;
+    CMItemCount count = CMSampleBufferGetNumSamples(sample);
+    size_t bytes = CMSampleBufferGetTotalSampleSize(sample);
+    if (count > 0 && bytes > 0) return 1;
+    if (count != 0 || bytes != 0 || CMSampleBufferGetDataBuffer(sample) != NULL ||
+        CMSampleBufferGetImageBuffer(sample) != NULL) return -1;
+    double duration = CMTimeGetSeconds(CMSampleBufferGetDuration(sample));
+    return isfinite(duration) && duration == 0 ? 0 : -1;
+}
+
 // Alternate compressed packet outputs to avoid buffering an entire second track.
 // Packet validation does not decode/re-encode and never changes the saved file.
 static NSString *DKScanFile(AVAsset *asset, DKVideoQualityProfile *profile, DKOriginalVideoRequest *token, double probeDeadline) {
@@ -215,7 +231,9 @@ static NSString *DKScanFile(AVAsset *asset, DKVideoQualityProfile *profile, DKOr
                     double span = CMTimeGetSeconds(CMSampleBufferGetDuration(sample));
                     CMItemCount samples = CMSampleBufferGetNumSamples(sample);
                     size_t bytes = CMSampleBufferGetTotalSampleSize(sample);
-                    if (!CMSampleBufferDataIsReady(sample) || samples <= 0 || bytes == 0 || !isfinite(pts)) {
+                    NSInteger disposition = DKOriginalPacketDisposition(sample);
+                    if (disposition == 0) { CFRelease(sample); continue; }
+                    if (disposition < 0) {
                         CFTypeRef emptyMedia = CMGetAttachment(sample, kCMSampleBufferAttachmentKey_EmptyMedia, NULL);
                         DKVideoQualityLog(@"file_packet_invalid", nil, @{@"media_type": scan.output.track.mediaType,
                             @"data_ready": @(CMSampleBufferDataIsReady(sample)), @"samples": @(samples), @"bytes": @(bytes),

@@ -6,6 +6,7 @@
 
 extern long long DKOriginalResponseSize(NSHTTPURLResponse *, BOOL);
 extern NSInteger DKOriginalCodecForMediaSubtype(FourCharCode);
+extern NSInteger DKOriginalPacketDisposition(CMSampleBufferRef);
 BOOL DKVideoQualityWifiOnlyEnabled(void) { return NO; }
 static NSUInteger checks;
 static void expect(BOOL condition, NSString *message) {
@@ -36,6 +37,25 @@ static void testEntitySize(void) {
         expect(DKOriginalResponseSize(headers(206, @{@"Content-Type": @"video/mp4", @"Content-Length": @"1", @"Content-Range": range}), YES) == 0, @"malformed or mismatched Range rejected");
     }
     expect(DKOriginalResponseSize(headers(403, @{@"Content-Type": @"video/mp4", @"Content-Length": @"89225940"}), NO) == 0, @"error status cannot claim valid media size");
+}
+static void testControlMarkers(void) {
+    expect(DKOriginalPacketDisposition(NULL) < 0, @"missing sample buffer is invalid");
+    CMSampleTimingInfo timing = {kCMTimeZero, CMTimeMake(2, 30), kCMTimeInvalid};
+    CMSampleBufferRef marker = NULL;
+    OSStatus status = CMSampleBufferCreate(kCFAllocatorDefault, NULL, true, NULL, NULL, NULL, 0, 1, &timing, 0, NULL, &marker);
+    expect(status == noErr && marker != NULL, @"Core Media creates a valid zero-sample control marker");
+    expect(DKOriginalPacketDisposition(marker) == 0, @"ready control marker without EmptyMedia attachment is ignored");
+    CMSampleBufferInvalidate(marker);
+    expect(DKOriginalPacketDisposition(marker) < 0, @"invalidated control marker is rejected");
+    CFRelease(marker);
+
+    // A positive sample count cannot turn an empty media packet into a marker.
+    size_t emptySize = 0;
+    CMSampleBufferRef emptyPacket = NULL;
+    status = CMSampleBufferCreate(kCFAllocatorDefault, NULL, true, NULL, NULL, NULL, 1, 1, &timing, 1, &emptySize, &emptyPacket);
+    expect(status == noErr && emptyPacket != NULL, @"Core Media constructs the empty payload boundary case");
+    expect(DKOriginalPacketDisposition(emptyPacket) < 0, @"positive sample count with zero payload remains invalid");
+    CFRelease(emptyPacket);
 }
 static NSData *fixtureBytes(NSString *name) {
     NSString *text = [NSString stringWithContentsOfFile:[@"tests/fixtures/" stringByAppendingString:name] encoding:NSUTF8StringEncoding error:NULL];
@@ -82,7 +102,7 @@ static void testActualTracks(void) {
 }
 int main(void) {
     @autoreleasepool {
-        @try { testEntitySize(); testActualTracks(); printf("PASS original-video probe: %lu assertions\n", (unsigned long)checks); return 0; }
+        @try { testEntitySize(); testControlMarkers(); testActualTracks(); printf("PASS original-video probe: %lu assertions\n", (unsigned long)checks); return 0; }
         @catch (NSException *exception) { fprintf(stderr, "FAIL original-video probe: %s\n", exception.reason.UTF8String); return 1; }
     }
 }
