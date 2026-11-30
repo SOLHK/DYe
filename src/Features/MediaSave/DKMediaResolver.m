@@ -19,10 +19,10 @@ static NSArray<NSString *> *DKStrings(id value) {
     return out;
 }
 
-static NSDictionary *DKURLModel(id model) {
+static NSDictionary *DKURLModelAllowEmpty(id model, BOOL allowEmptyURLs) {
     if (!model) return nil;
     NSArray<NSString *> *urls = DKStrings(DKMediaValue(model, @"originURLList"));
-    if (!urls.count) return nil;
+    if (!urls.count && !allowEmptyURLs) return nil;
     NSMutableDictionary *dict = [@{@"urls": urls} mutableCopy];
     id key = DKMediaValue(model, @"URLKey");
     if ([key isKindOfClass:NSString.class]) dict[@"key"] = key;
@@ -36,6 +36,8 @@ static NSDictionary *DKURLModel(id model) {
     return dict;
 }
 
+static NSDictionary *DKURLModel(id model) { return DKURLModelAllowEmpty(model, NO); }
+
 static NSNumber *DKMediaHDRValue(id value) {
     if ([value isKindOfClass:NSNumber.class]) return @([value integerValue] > 0);
     if (![value isKindOfClass:NSString.class]) return nil;
@@ -46,11 +48,11 @@ static NSNumber *DKMediaHDRValue(id value) {
     return nil;
 }
 
-static NSDictionary *DKRawVideoAddress(id value) {
+static NSDictionary *DKRawVideoAddress(id value, BOOL allowEmptyURLs) {
     if (![value isKindOfClass:NSDictionary.class]) return nil;
     NSDictionary *raw = value;
     NSArray *urls = DKStrings(raw[@"url_list"] ?: raw[@"originURLList"]);
-    if (!urls.count) return nil;
+    if (!urls.count && !allowEmptyURLs) return nil;
     NSMutableDictionary *address = [@{@"urls": urls} mutableCopy];
     NSDictionary *mapping = @{@"key": @[@"url_key", @"URLKey"], @"uri": @[@"uri", @"URI"],
                               @"w": @[@"width", @"imageWidth"], @"h": @[@"height", @"imageHeight"],
@@ -77,9 +79,10 @@ static NSDictionary *DKVideo(id video) {
     }
     for (id model in models) {
         NSString *fmt = DKMediaValue(model, @"format");
-        NSDictionary *addr = DKURLModel(DKMediaValue(model, @"playAddr"));
-        if (!addr) continue;
-        NSMutableDictionary *gear = [@{@"addr": addr} mutableCopy];
+        BOOL separate = [fmt isKindOfClass:NSString.class] && [fmt caseInsensitiveCompare:@"dash"] == NSOrderedSame;
+        NSDictionary *addr = DKURLModelAllowEmpty(DKMediaValue(model, @"playAddr"), separate);
+        if (!addr && !separate) continue;
+        NSMutableDictionary *gear = [@{@"addr": addr ?: @{@"urls": @[]}} mutableCopy];
         // DASH 可能是唯一的 4K/高帧率声明。保留作质量下限，由下载选址排除单轨流。
         if ([fmt isKindOfClass:NSString.class]) gear[@"format"] = fmt.lowercaseString;
         id codec = DKMediaValue(model, @"isH265"), bitrate = DKMediaValue(model, @"bitrate"), name = DKMediaValue(model, @"gearName");
@@ -100,9 +103,10 @@ static NSDictionary *DKVideo(id video) {
     for (id value in [rawGears isKindOfClass:NSArray.class] ? rawGears : @[]) {
         if (![value isKindOfClass:NSDictionary.class]) continue;
         NSDictionary *raw = value;
-        NSDictionary *addr = DKRawVideoAddress(raw[@"play_addr"] ?: raw[@"playAddr"]);
-        if (!addr) continue;
-        NSMutableDictionary *gear = [@{@"addr": addr} mutableCopy];
+        BOOL separate = [raw[@"format"] isKindOfClass:NSString.class] && [raw[@"format"] caseInsensitiveCompare:@"dash"] == NSOrderedSame;
+        NSDictionary *addr = DKRawVideoAddress(raw[@"play_addr"] ?: raw[@"playAddr"], separate);
+        if (!addr && !separate) continue;
+        NSMutableDictionary *gear = [@{@"addr": addr ?: @{@"urls": @[]}} mutableCopy];
         if ([raw[@"format"] isKindOfClass:NSString.class]) gear[@"format"] = [raw[@"format"] lowercaseString];
         NSDictionary *mapping = @{@"codec": @[@"is_h265", @"isH265"], @"bitrate": @[@"bit_rate", @"bitrate"],
                                   @"gear": @[@"gear_name", @"gearName"], @"fps": @[@"FPS", @"fps"],
@@ -119,6 +123,8 @@ static NSDictionary *DKVideo(id video) {
         [gears addObject:gear];
     }
     dict[@"bitrates"] = gears;
+    // 只记录宿主独立 DASH 模型是否存在；不猜测其 manifest/音视频私有字段。
+    dict[@"dashModelPresent"] = @(DKMediaValue(video, @"dashVideoModel") != nil);
     NSDictionary *h264 = DKURLModel(DKMediaValue(video, @"h264URL"));
     NSDictionary *play = DKURLModel(DKMediaValue(video, @"playURL"));
     NSDictionary *cover = DKURLModel(DKMediaValue(video, @"coverURL"));

@@ -55,7 +55,6 @@ jobs:
 
       - name: Check original-video protocol, quality, concurrency and downloads
         id: original_quality
-        continue-on-error: true
         run: bash tests/run-original-video-tests.sh
 
       - name: Resolve Theos cache key

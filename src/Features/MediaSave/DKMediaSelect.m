@@ -198,6 +198,7 @@ NSArray<DKOriginalVideoCandidate *> *DKSelectNativeQualityCandidates(NSDictionar
     NSMutableArray<DKOriginalVideoCandidate *> *out = [NSMutableArray array];
     NSMapTable<DKOriginalVideoCandidate *, NSNumber *> *areas = [NSMapTable strongToStrongObjectsMapTable];
     NSMutableSet<NSString *> *seenURLs = [NSMutableSet set];
+    BOOL hasSeparateDeclaration = NO;
     NSString *videoID = DKString(video[@"vid"]) ?: @"";
     for (DKMediaCandidate *selected in DKSelectVideoCandidatesWithMode(video, DKDownloadVideoCodecOriginalDirect)) {
         DKOriginalVideoCandidate *candidate = [DKOriginalVideoCandidate new];
@@ -218,7 +219,8 @@ NSArray<DKOriginalVideoCandidate *> *DKSelectNativeQualityCandidates(NSDictionar
         NSDictionary *addr = DKDict(gear[@"addr"]);
         NSArray<NSString *> *urls = DKSelectCleanURLs(addr[@"urls"]);
         BOOL dashDeclaration = [DKString(gear[@"format"]).lowercaseString isEqualToString:@"dash"];
-        if (!urls.count || ([seenURLs containsObject:urls.firstObject] && !dashDeclaration)) continue;
+        if (!dashDeclaration && (!urls.count || [seenURLs containsObject:urls.firstObject])) continue;
+        hasSeparateDeclaration |= dashDeclaration;
         DKOriginalVideoCandidate *candidate = [DKOriginalVideoCandidate new];
         candidate.urls = urls;
         candidate.source = @"native";
@@ -227,8 +229,19 @@ NSArray<DKOriginalVideoCandidate *> *DKSelectNativeQualityCandidates(NSDictionar
         candidate.profile = DKSelectNativeProfile(addr, gear);
         candidate.separateTracks = dashDeclaration;
         [areas setObject:@(DKAddrArea(addr, DKString(gear[@"gear"]))) forKey:candidate];
-        [seenURLs addObject:urls.firstObject];
+        if (urls.count) [seenURLs addObject:urls.firstObject];
         [out addObject:candidate];
+    }
+    if ([video[@"dashModelPresent"] boolValue] && !hasSeparateDeclaration) {
+        DKOriginalVideoCandidate *unknown = [DKOriginalVideoCandidate new];
+        unknown.source = @"native";
+        unknown.videoID = videoID;
+        unknown.gearName = @"native_dash_metadata_unknown";
+        unknown.urls = @[];
+        unknown.separateTracks = YES;
+        // 保留未知 profile，禁止借完整 MP4 的低档指标填充该独立 DASH 模型。
+        [areas setObject:@0 forKey:unknown];
+        [out addObject:unknown];
     }
     [out sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(DKOriginalVideoCandidate *a, DKOriginalVideoCandidate *b) {
         DKVideoQualityProfile *pa = a.profile, *pb = b.profile;

@@ -100,6 +100,35 @@ static void SelectionTests(void) {
     higherFPS.profile.fps = 120;
     Check([DKSelectOriginalNativeFloorRejection(actual, @[allQuality.lastObject, higherFPS]) isEqualToString:@"fps_regression"],
           @"post-download validation compares every native quality floor, not only the first");
+
+    NSMutableDictionary *withoutURL = [dash mutableCopy];
+    withoutURL[@"addr"] = @{@"urls": @[], @"w": @3840, @"h": @2160};
+    NSDictionary *withoutURLVideo = @{@"bitrates": @[label, withoutURL], @"vid": @"v1234567890123456"};
+    NSArray<DKOriginalVideoCandidate *> *URLLessQuality = DKSelectNativeQualityCandidates(withoutURLVideo);
+    Check(URLLessQuality.count == 2 && URLLessQuality.firstObject.separateTracks && URLLessQuality.firstObject.urls.count == 0,
+          @"DASH declaration with a separate manifest survives without a play URL");
+    Check(URLLessQuality.firstObject.profile.width == 3840 && URLLessQuality.firstObject.profile.fps == 60,
+          @"known 4K60 metadata remains a floor even when its URL is held in the DASH model");
+    Check(DKSelectOriginalNativeFloorRejection(actual, URLLessQuality) == nil,
+          @"complete downloaded 4K60 may satisfy a fully declared URL-less DASH floor");
+    Check(DKSelectVideoCandidatesWithMode(withoutURLVideo, DKDownloadVideoCodecOriginalDirect).count == 1,
+          @"URL-less DASH declarations never become direct downloads");
+
+    NSMutableDictionary *withoutAddress = [dash mutableCopy];
+    [withoutAddress removeObjectForKey:@"addr"];
+    NSArray<DKOriginalVideoCandidate *> *addressless = DKSelectNativeQualityCandidates(@{@"bitrates": @[label, withoutAddress]});
+    Check(addressless.count == 2 && [DKSelectOriginalNativeFloorRejection(actual, addressless) isEqualToString:@"native_separate_track_metadata_incomplete"],
+          @"explicit DASH with no playAddr remains unknown quality instead of disappearing");
+
+    NSDictionary *opaqueDashVideo = @{@"bitrates": @[label], @"dashModelPresent": @YES, @"vid": @"v1234567890123456"};
+    NSArray<DKOriginalVideoCandidate *> *opaque = DKSelectNativeQualityCandidates(opaqueDashVideo);
+    Check(opaque.count == 2 && opaque.lastObject.separateTracks && opaque.lastObject.urls.count == 0,
+          @"opaque native DASH model adds a declaration-only sentinel without guessing its schema");
+    Check([DKSelectOriginalNativeFloorRejection(actual, opaque) isEqualToString:@"native_separate_track_metadata_incomplete"],
+          @"opaque DASH sentinel prevents unproven original-quality success");
+    Check(DKSelectVideoCandidatesWithMode(opaqueDashVideo, DKDownloadVideoCodecH264).count == 1 &&
+          DKSelectVideoCandidatesWithMode(opaqueDashVideo, DKDownloadVideoCodecH265).count == 1,
+          @"explicit codec download choices remain available when DASH metadata is opaque");
     [NSUserDefaults.standardUserDefaults removeObjectForKey:@"DYKillerMediaSaveVideoCodec"];
 }
 static NSURL *Directory(void) {
