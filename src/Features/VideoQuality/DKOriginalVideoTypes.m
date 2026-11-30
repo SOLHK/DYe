@@ -82,7 +82,7 @@ static id DKQualityRedact(id value, NSUInteger depth) {
             [lower containsString:@"token="] || [lower containsString:@"signature="] || [lower containsString:@"cookie"]) return @"[redacted]";
         return s.length > 180 ? [s substringToIndex:180] : s;
     }
-    if ([value isKindOfClass:NSNumber.class]) return value;
+    if ([value isKindOfClass:NSNumber.class]) return isfinite([value doubleValue]) ? value : @"unknown_nonfinite";
     if ([value isKindOfClass:NSArray.class]) {
         NSMutableArray *out = [NSMutableArray array];
         for (id child in value) { if (out.count >= 16) break; [out addObject:DKQualityRedact(child, depth + 1)]; }

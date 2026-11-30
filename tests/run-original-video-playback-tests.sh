@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ "$(uname -s)" != "Darwin" ]]; then
-    echo 'Original-video playback runtime tests require macOS Foundation and Network.framework.' >&2
-    exit 1
-fi
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 work="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/dye-original-playback-tests"
 mkdir -p "$work"
+cc -std=c11 -Wall -Wextra -Werror -pedantic tests/original_video_playback_state_test.c -lm -o "$work/playback-state-test"
+"$work/playback-state-test"
+
+if [[ "$(uname -s)" != "Darwin" ]]; then
+    echo 'Original-video playback runtime tests require macOS Foundation and Network.framework.' >&2
+    exit 1
+fi
 xcrun --sdk macosx clang -fobjc-arc -fblocks -Wall -Wextra -Werror \
     -Wno-deprecated-declarations -Wno-unused-variable -Wno-unused-parameter \
     -I src/Features/VideoQuality -I src/Shared \

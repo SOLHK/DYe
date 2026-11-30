@@ -54,6 +54,8 @@ jobs:
           "$RUNNER_TEMP/siriai-dock-motion-test"
 
       - name: Check original-video protocol, quality, concurrency and downloads
+        id: original_quality
+        continue-on-error: true
         run: bash tests/run-original-video-tests.sh
 
       - name: Resolve Theos cache key
@@ -93,6 +95,14 @@ jobs:
 
       - name: Verify Dye release assets
         run: bash .github/scripts/verify-assets.sh
+
+      - name: Require all original-video regressions to pass
+        if: always()
+        run: |
+          if [[ "${{ steps.original_quality.outcome }}" != "success" ]]; then
+            echo "Original-video regression failure blocks artifact publication." >&2
+            exit 1
+          fi
 
       - name: Upload Dye artifacts
         uses: actions/upload-artifact@v4

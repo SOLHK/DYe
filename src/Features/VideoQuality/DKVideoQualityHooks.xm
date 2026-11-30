@@ -7,6 +7,7 @@
 #import "DKSettings.h"
 #import "DKVideoQualityLogic.h"
 #import "DKVideoQualityRuntime.h"
+#import "DKVideoQualityPlaybackState.h"
 #import "DKOriginalVideoService.h"
 #import "DKMediaResolver.h"
 #import "DKMediaSelect.h"
@@ -254,6 +255,9 @@ static DKVideoGearMetric DKQMetricForGearAndRaw(id model, id rawItem) {
 @property (nonatomic, assign) NSUInteger generation;
 @property (nonatomic, assign) BOOL rejected;
 @property (nonatomic, assign) BOOL finished;
+@property (nonatomic, assign) BOOL policyAllowed;
+@property (nonatomic, assign) NSTimeInterval finishedAt;
+@property (nonatomic, assign) NSTimeInterval retryDelay;
 @property (nonatomic, strong) NSHashTable *owners;
 @property (nonatomic, strong) NSHashTable *consumers;
 @end
@@ -290,8 +294,14 @@ static void DKQStartAwemeResolution(id aweme) {
     DKOriginalPlaybackContext *context;
     @synchronized (video) {
         context = objc_getAssociatedObject(video, &kDKOriginalPlaybackContextKey);
-        if (context && [context.awemeID isEqualToString:awemeID] && [context.shareURL isEqualToString:shareURL ?: @""]
-            && (context.request || context.finished || context.rejected)) return;
+        BOOL sameIdentity = context && [context.awemeID isEqualToString:awemeID]
+            && [context.shareURL isEqualToString:shareURL ?: @""];
+        DKOriginalVideoCandidate *liveCache = allowed && context.approvedCandidate
+            ? [[DKOriginalVideoService shared] cachedCandidateForAwemeID:awemeID] : nil;
+        BOOL validApprovalCache = liveCache.videoID.length && [liveCache.videoID isEqualToString:context.approvedCandidate.videoID];
+        DKPlaybackResolutionState state = {sameIdentity, context.policyAllowed, context.request != nil,
+            context.finished, context.approvedCandidate != nil, context.finishedAt, context.retryDelay};
+        if (DKPlaybackResolutionCanReuse(state, allowed, validApprovalCache, NSDate.date.timeIntervalSince1970)) return;
         [context.request cancel];
         NSArray *owners = context.owners.allObjects;
         NSArray *consumers = context.consumers.allObjects;
@@ -300,11 +310,14 @@ static void DKQStartAwemeResolution(id aweme) {
         for (id owner in consumers) [context.consumers addObject:owner];
         context.awemeID = awemeID;
         context.shareURL = shareURL ?: @"";
+        context.policyAllowed = allowed;
+        context.retryDelay = 10;
         context.nativeCandidates = DKQNativeCandidates(aweme);
         context.generation = 1;
         objc_setAssociatedObject(video, &kDKOriginalPlaybackContextKey, context, OBJC_ASSOCIATION_RETAIN);
         if (!allowed) {
             context.finished = YES;
+            context.finishedAt = NSDate.date.timeIntervalSince1970;
             DKVideoQualityLog(@"playback_native_policy", awemeID,
                              @{@"reason": shareURL.length ? @"wifi_only_policy" : @"public_share_link_missing",
                                @"fallback": @YES, @"player_actual": @"unknown"});
@@ -332,6 +345,8 @@ static void DKQStartAwemeResolution(id aweme) {
                 if (!current || current != weakContext || current.generation != generation || ![current.awemeID isEqualToString:awemeID]) return;
                 current.request = nil;
                 current.finished = YES;
+                current.finishedAt = NSDate.date.timeIntervalSince1970;
+                current.retryDelay = 10;
                 current.approvedCandidate = result.candidate;
                 current.measuredBaseline = result.nativeBaseline;
                 // A published selection belongs to native preloading. Never replace it after async completion.
@@ -359,6 +374,8 @@ static void DKQStartAwemeResolution(id aweme) {
             [leasedContext.request cancel];
             leasedContext.request = nil;
             leasedContext.finished = YES;
+            leasedContext.finishedAt = NSDate.date.timeIntervalSince1970;
+            leasedContext.retryDelay = 3;
             DKVideoQualityLog(@"playback_prefetch_expired", awemeID, @{@"reason": @"consumer_lease_elapsed", @"player_actual": @"unknown"});
         }
     });
@@ -442,6 +459,8 @@ static void DKQInvalidateVideoSelection(id video) {
         context.request = nil;
         context.approvedCandidate = nil;
         context.finished = NO;
+        context.finishedAt = 0;
+        context.retryDelay = 0;
         objc_setAssociatedObject(video, &kDKResolvedSelectionKey, nil, OBJC_ASSOCIATION_RETAIN);
         DKVideoQualityLog(@"playback_native_model_updated", context.awemeID ?: resolved.awemeID,
                          @{@"reason": @"native_model_new_epoch", @"player_actual": @"unknown"});
@@ -469,6 +488,9 @@ static void DKQCancelVideoRequest(AWEVideoModel *video) {
         context.generation++;
         [context.request cancel];
         context.request = nil;
+        context.finished = YES;
+        context.finishedAt = NSDate.date.timeIntervalSince1970;
+        context.retryDelay = 1;
         DKVideoQualityLog(@"playback_consumer_cancelled", context.awemeID,
                          @{@"reason": @"controller_left_or_reused", @"player_actual": @"unknown"});
     }
@@ -565,8 +587,14 @@ static void DKQHandlePlaybackFailure(id vc, id player, id failedURL) {
             return;
         }
         DKOriginalPlaybackContext *context = objc_getAssociatedObject(video, &kDKOriginalPlaybackContextKey);
+        context.generation++;
+        [context.request cancel];
+        context.request = nil;
         context.rejected = YES;
         context.approvedCandidate = nil;
+        context.finished = YES;
+        context.finishedAt = NSDate.date.timeIntervalSince1970;
+        context.retryDelay = 10;
         [[DKOriginalVideoService shared] invalidateAwemeID:context.awemeID];
         objc_setAssociatedObject(video, &kDKResolvedSelectionKey, nil, OBJC_ASSOCIATION_RETAIN);
         (void)DKQResolveSelection(video, nil, DKVideoQualityDouyinHighest);

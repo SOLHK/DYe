@@ -150,9 +150,10 @@ static void testCancellationAndPolicy(void) {
     check(atomic_load(&apiCount) == start, @"Wi-Fi-only does not send a public link on cellular");
     wifiOnly = NO; unmetered = YES;
     DKVideoQualityLog(@"privacy_test", awemeID, @{@"url": @"https://cdn.example/private?signature=DO_NOT_LOG", @"token": @"DO_NOT_LOG",
-        @"error": @"failed https://cdn.example/private?signature=DO_NOT_LOG", @"actual": profile(YES).diagnosticFields});
+        @"error": @"failed https://cdn.example/private?signature=DO_NOT_LOG", @"actual": profile(YES).diagnosticFields, @"invalid_metric": @(NAN)});
     NSString *log = DKVideoQualityDiagnostics();
     check(![log containsString:@"DO_NOT_LOG"] && ![log containsString:@"device_id=PRIVATE"], @"logs redact credentials and signed URLs recursively");
+    check([log containsString:@"unknown_nonfinite"] && ![log isEqualToString:@"[]"], @"nonfinite metadata cannot corrupt the diagnostic export");
 }
 int main(void) {
     @autoreleasepool {
