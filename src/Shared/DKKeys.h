@@ -13,6 +13,17 @@
 #error DK_VERSION must be injected by Makefile from control Version.
 #endif
 
+// 设置入口、页面与作者卡片共用构建版本标签，beta/test 构建显示为测试版。
+static inline BOOL DKVersionIsTestingBuild(void) {
+    NSString *normalized = [DK_VERSION lowercaseString];
+    return [normalized containsString:@"beta"] || [normalized containsString:@"test"];
+}
+
+static inline NSString *DKVersionDisplayText(void) {
+    return [NSString stringWithFormat:@"%@ %@", DK_VERSION,
+            DKVersionIsTestingBuild() ? @"测试版" : @"正式版"];
+}
+
 #pragma mark - 功能组：视频全屏
 
 // 首页、朋友页、好友聊天页、搜索页、其他用户作品页统一由这一个开关控制。

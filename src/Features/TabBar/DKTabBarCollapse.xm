@@ -13,6 +13,7 @@
 #import "DKSettings.h"
 #import "DKUtils.h"
 #import "DKVideoFeedTable.h"
+#import "DKProgressOffset.h"
 #import "DouyinHeaders.h"
 #import <objc/runtime.h>
 
@@ -467,7 +468,7 @@ static void DKTabBarCollapseEnsureFeedPan(AWEFeedTableView *table, BOOL forceRea
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *circle = DKGlassTabBarCollapsedHitView();
     if (circle) return [circle hitTest:[self convertPoint:point toView:circle] withEvent:event];
-    if (!DKGlassTabBarFeedAllowsHit(self, point)) return nil;
+    if (!DKGlassTabBarFeedAllowsHit(self, point)) return DKProgressOffsetDockHitTest(self, point, event);
     return %orig;
 }
 

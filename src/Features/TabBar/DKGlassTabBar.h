@@ -49,6 +49,9 @@ BOOL DKGlassTabBarFeedCompact(void);
 BOOL DKGlassTabBarFeedReady(void);
 /// 当前正在呈现的连续收缩进度（0.0~1.0），供跟手锚定与快速反向无缝衔接。
 CGFloat DKGlassTabBarCurrentFeedShown(void);
+/// TikTok / SiriAI 当前可见轮廓（含拍摄键）的窗口坐标；不属于当前页面时为 CGRectNull。
+/// SiriAI 白线/淡出期间仍保留连续几何，不依赖已隐藏的玻璃材质视图。
+CGRect DKGlassTabBarFeedDockFrame(UIViewController *page);
 /// 尝试开始视频流跟手拖动；底栏尚未就绪时返回 NO。若接手正在播放的动效，*caughtMotion 置 YES。
 BOOL DKGlassTabBarBeginFeedDrag(BOOL *caughtMotion);
 void DKGlassTabBarUpdateFeedDragTarget(CGFloat target, CGFloat velocityY);

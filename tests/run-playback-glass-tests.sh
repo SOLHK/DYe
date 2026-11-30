@@ -18,13 +18,17 @@ perl "$THEOS/vendor/logos/bin/logos.pl" -c generator=internal \
 perl "$THEOS/vendor/logos/bin/logos.pl" -c generator=internal \
     src/Features/Progress/DKProgressOffset.xm > "$build_dir/DKProgressOffset.mm"
 perl "$THEOS/vendor/logos/bin/logos.pl" -c generator=internal \
+    src/Features/Progress/DKRelatedBarOffset.xm > "$build_dir/DKRelatedBarOffset.mm"
+perl "$THEOS/vendor/logos/bin/logos.pl" -c generator=internal \
     src/Features/Progress/DKProgressContainerHooks.xm > "$build_dir/DKProgressContainerHooks.mm"
+version=$(awk -F': *' '$1 == "Version" { print $2; exit }' control)
 xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" \
-    -isysroot "$sdk" -fobjc-arc -Wno-incomplete-implementation '-DDK_VERSION=@"2.0.1"' \
+    -isysroot "$sdk" -fobjc-arc -Wno-incomplete-implementation "-DDK_VERSION=@\"${version}\"" \
     "${includes[@]}" tests/playback_glass_test.m "$build_dir/DKProgressUnderline.mm" \
     "$build_dir/DKInfoAppearance.m" "$build_dir/DKInteractionAppearance.mm" \
     "$build_dir/DKElementStackHooks.mm" \
-    "$build_dir/DKProgressOffset.mm" "$build_dir/DKProgressContainerHooks.mm" \
+    "$build_dir/DKProgressOffset.mm" "$build_dir/DKRelatedBarOffset.mm" \
+    "$build_dir/DKProgressContainerHooks.mm" \
     src/Features/PlaybackClean/DKRelatedBarBackground.m \
     src/Features/VideoFullscreen/DKFeedCardFit.m \
     src/Shared/DKViewAdjust.m \

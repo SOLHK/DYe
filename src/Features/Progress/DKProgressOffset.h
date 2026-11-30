@@ -16,6 +16,10 @@ extern "C" {
 
 /// 进度条容器每轮布局后调用：登记容器并记下进度条的原生底边位置。由进度条容器的统一布局入口调用。
 void DKProgressOffsetLayoutContainer(UIView *container);
+/// TikTok / SiriAI 每帧最终几何提交时同步，失活时恢复自动位移。
+void DKProgressOffsetRefreshDock(void);
+/// 紧凑 Dock 下方原生 HUD 范围外的触摸，转给同一页的真实控件。
+UIView *DKProgressOffsetDockHitTest(UIView *bar, CGPoint point, UIEvent *event);
 
 /// 图片指示器布局后、挂入窗口时调用：播放交互层里的实例按设置上移并记下原生底边位置，其余实例不处理。
 /// 由图片指示器的统一布局入口调用。

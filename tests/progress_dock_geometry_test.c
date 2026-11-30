@@ -1,0 +1,188 @@
+#include "../src/Features/Progress/DKProgressDockGeometry.h"
+#include "../src/Features/TabBar/DKSiriaiDockMotion.h"
+
+#include <float.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+static unsigned int checks;
+
+static void expect(int condition, const char *name) {
+    checks++;
+    if (!condition) {
+        fprintf(stderr, "FAIL: %s\n", name);
+        exit(EXIT_FAILURE);
+    }
+}
+
+static int close_to(double actual, double expected) {
+    return isfinite(actual) && fabs(actual - expected) < 1e-7;
+}
+
+static void expect_balanced(DKProgressDockGeometry geometry, double dockTop,
+                            double trackHeight) {
+    expect(geometry.valid && geometry.hasUpper, "visible content produces valid geometry");
+    expect(close_to(dockTop - geometry.progressBottom, 12.0),
+           "track bottom stays 12pt above the visible Dock");
+    expect(close_to(geometry.progressTop - geometry.upperBottom, 12.0),
+           "related content stays 12pt above the track");
+    expect(close_to(geometry.progressBottom - geometry.progressTop, trackHeight),
+           "automatic spacing preserves native track thickness");
+}
+
+static void expect_invalid(DKProgressDockGeometry geometry, const char *name) {
+    expect(!geometry.valid, name);
+    expect(!geometry.hasUpper && geometry.automaticProgressLift == 0.0
+           && geometry.automaticRelatedLift == 0.0 && geometry.progressLift == 0.0
+           && geometry.relatedLift == 0.0 && geometry.progressTop == 0.0
+           && geometry.progressBottom == 0.0 && geometry.upperBottom == 0.0,
+           "invalid geometry cannot leak nonfinite coordinates into UIKit");
+}
+
+static void check_recorded_endpoints(void) {
+    // User's 2.0.2R1 capture: HUD bottom 873, paused track bottom 871.1,
+    // thickness 4 and visible related-search content bottom about 863pt.
+    DKProgressDockGeometry expanded = DKProgressDockSolve(871.1, 4.0, 873.0, 863.0, 0.0, 0.0);
+    expect_balanced(expanded, 873.0, 4.0);
+    expect(close_to(expanded.automaticProgressLift, 10.1), "expanded Dock clears the captured 1.9pt squeeze");
+    expect(close_to(expanded.progressBottom, 861.0), "expanded track bottom matches the reviewed geometry");
+    expect(close_to(expanded.upperBottom, 845.0), "expanded related content reserves the same gap");
+
+    DKProgressDockGeometry compact = DKProgressDockSolve(871.1, 4.0, 881.6, 863.0, 0.0, 0.0);
+    expect_balanced(compact, 881.6, 4.0);
+    expect(close_to(compact.automaticProgressLift, 1.5), "TikTok compact geometry removes only the needed lift");
+    expect(close_to(compact.progressBottom - expanded.progressBottom, 8.6),
+           "TikTok track follows the real change in the capsule top");
+
+    DKProgressDockGeometry siriai = DKProgressDockSolve(871.1, 4.0, 942.5, 863.0, 0.0, 0.0);
+    expect_balanced(siriai, 942.5, 4.0);
+    expect(close_to(siriai.automaticProgressLift, -59.4),
+           "SiriAI permits downward motion beyond the native HUD boundary");
+    expect(close_to(siriai.progressBottom, 930.5), "SiriAI track follows the actual white line");
+    expect(close_to(siriai.upperBottom, 914.5), "SiriAI related content follows without a reserved-band shortcut");
+}
+
+static void check_motion_samples(void) {
+    for (int mode = 0; mode < 2; mode++) {
+        double previousBottom = 0.0;
+        for (int sample = 0; sample <= 1000; sample++) {
+            double progress = sample / 1000.0;
+            double dockTop;
+            if (mode == 0) {
+                double scaleProgress = DKTikTokScaleProgress(progress);
+                double height = 62.0 * (1.0 - 0.2 * scaleProgress);
+                dockTop = 873.0 + 31.0 + 2.4 * scaleProgress - height * 0.5;
+            } else {
+                DKSiriaiDockGeometry shape = DKSiriaiDockShape(324.0, 62.0, 0.0, 0.0, 83.0, progress);
+                dockTop = 873.0 + shape.centerY - shape.height * 0.5;
+            }
+            for (int height = 2; height <= 4; height += 2) {
+                DKProgressDockGeometry geometry = DKProgressDockSolve(871.1, height, dockTop, 863.0, 0.0, 0.0);
+                expect_balanced(geometry, dockTop, height);
+                // Reconstruct untouched baselines just as the runtime's recorded
+                // frame offsets do. Repeated layout must never add another lift.
+                DKProgressDockGeometry repeated = DKProgressDockSolve(
+                    geometry.progressBottom + geometry.progressLift, height, dockTop,
+                    geometry.upperBottom + geometry.relatedLift, 0.0, 0.0);
+                expect(close_to(repeated.progressLift, geometry.progressLift)
+                       && close_to(repeated.relatedLift, geometry.relatedLift),
+                       "repeated layout from native baselines is idempotent");
+            }
+            DKProgressDockGeometry current = DKProgressDockSolve(871.1, 4.0, dockTop, 863.0, 0.0, 0.0);
+            if (sample > 0) {
+                expect(current.progressBottom >= previousBottom - 1e-7,
+                       "collapse follows the monotonically lowering Dock");
+                expect(current.progressBottom - previousBottom < 0.25,
+                       "motion samples contain no discontinuous geometry jump");
+            }
+            previousBottom = current.progressBottom;
+        }
+    }
+
+    // The same gap also survives the real SiriAI shape's endpoint rebound.
+    for (int endpoint = 0; endpoint <= 1; endpoint++) {
+        for (int sample = 0; sample <= 100; sample++) {
+            double overtravel = (endpoint ? 1.0 : -1.0) * sample / 1000.0;
+            DKSiriaiDockGeometry shape = DKSiriaiDockShape(300.0, 62.0, 70.0, 12.0, 83.0, endpoint);
+            DKSiriaiApplyRebound(&shape, overtravel, 382.0, 70.0, 83.0);
+            double top = fmin(shape.centerY - shape.height * 0.5,
+                              shape.cameraY - 35.0 * shape.cameraScale);
+            expect_balanced(DKProgressDockSolve(871.1, 4.0, 873.0 + top, 863.0, 0.0, 0.0),
+                            873.0 + top, 4.0);
+        }
+    }
+}
+
+static void check_manual_adjustments(void) {
+    DKProgressDockGeometry base = DKProgressDockSolve(871.1, 4.0, 942.5, 863.0, 0.0, 0.0);
+    DKProgressDockGeometry manual = DKProgressDockSolve(871.1, 4.0, 942.5, 863.0, 20.0, 7.0);
+    expect(manual.valid, "manual settings retain valid geometry");
+    expect(close_to(manual.automaticProgressLift, base.automaticProgressLift)
+           && close_to(manual.automaticRelatedLift, base.automaticRelatedLift),
+           "automatic geometry never cancels either manual adjustment");
+    expect(close_to(manual.progressBottom, base.progressBottom - 20.0),
+           "progress setting remains an independent final 20pt lift");
+    expect(close_to(manual.upperBottom, base.upperBottom - 7.0),
+           "related-content setting remains an independent final 7pt lift");
+    expect(close_to(manual.progressLift, base.progressLift + 20.0)
+           && close_to(manual.relatedLift, base.relatedLift + 7.0),
+           "total lifts include the exact settings for baseline restoration");
+    DKProgressDockGeometry repeated = DKProgressDockSolve(
+        manual.progressBottom + manual.progressLift, 4.0, 942.5,
+        manual.upperBottom + manual.relatedLift, 20.0, 7.0);
+    expect(close_to(repeated.progressBottom, manual.progressBottom)
+           && close_to(repeated.upperBottom, manual.upperBottom),
+           "manual adjustments do not accumulate across layout callbacks");
+
+    DKProgressDockGeometry translated = DKProgressDockSolve(971.1, 4.0, 1042.5, 963.0, 20.0, 7.0);
+    expect(close_to(translated.progressLift, manual.progressLift)
+           && close_to(translated.relatedLift, manual.relatedLift)
+           && close_to(translated.progressBottom, manual.progressBottom + 100.0),
+           "coordinate-system translation does not alter the applied lifts");
+
+    DKProgressDockGeometry downward = DKProgressDockSolve(871.1, 4.0, 942.5, 863.0, -20.0, -7.0);
+    expect(downward.valid, "extended slider ranges allow finite downward manual adjustments");
+    expect(close_to(downward.automaticProgressLift, base.automaticProgressLift)
+           && close_to(downward.automaticRelatedLift, base.automaticRelatedLift),
+           "negative manual settings leave automatic spacing enabled");
+    expect(close_to(downward.progressBottom, base.progressBottom + 20.0)
+           && close_to(downward.upperBottom, base.upperBottom + 7.0),
+           "negative manual settings remain independent final downward moves");
+    expect(close_to(downward.progressLift, base.progressLift - 20.0)
+           && close_to(downward.relatedLift, base.relatedLift - 7.0),
+           "signed manual values are preserved in baseline-restoring total lifts");
+    DKProgressDockGeometry downRepeated = DKProgressDockSolve(
+        downward.progressBottom + downward.progressLift, 4.0, 942.5,
+        downward.upperBottom + downward.relatedLift, -20.0, -7.0);
+    expect(close_to(downRepeated.progressBottom, downward.progressBottom)
+           && close_to(downRepeated.upperBottom, downward.upperBottom),
+           "negative manual adjustments remain idempotent after baseline restoration");
+}
+
+static void check_invalid_and_absent_content(void) {
+    DKProgressDockGeometry absent = DKProgressDockSolve(871.1, 4.0, 873.0, NAN, 5.0, 8.0);
+    expect(absent.valid && !absent.hasUpper, "missing related content does not disable progress spacing");
+    expect(close_to(absent.progressBottom, 856.0), "progress still respects its manual setting without related content");
+    expect(absent.automaticRelatedLift == 0.0 && absent.relatedLift == 0.0 && absent.upperBottom == 0.0,
+           "absent related content cannot create a synthetic target");
+
+    expect_invalid(DKProgressDockSolve(NAN, 4.0, 873.0, 863.0, 0.0, 0.0), "unknown native frame is rejected");
+    expect_invalid(DKProgressDockSolve(871.1, 0.0, 873.0, 863.0, 0.0, 0.0), "unready track height is rejected");
+    expect_invalid(DKProgressDockSolve(871.1, -4.0, 873.0, 863.0, 0.0, 0.0), "negative track height is rejected");
+    expect_invalid(DKProgressDockSolve(871.1, INFINITY, 873.0, 863.0, 0.0, 0.0), "infinite track height is rejected");
+    expect_invalid(DKProgressDockSolve(871.1, 4.0, NAN, 863.0, 0.0, 0.0), "unknown Dock geometry is rejected");
+    expect_invalid(DKProgressDockSolve(871.1, 4.0, INFINITY, 863.0, 0.0, 0.0), "infinite Dock geometry is rejected");
+    expect_invalid(DKProgressDockSolve(871.1, 4.0, 873.0, INFINITY, 0.0, 0.0), "infinite content is not treated as absent");
+    expect_invalid(DKProgressDockSolve(871.1, 4.0, 873.0, 863.0, NAN, 0.0), "nonfinite progress setting is rejected");
+    expect_invalid(DKProgressDockSolve(871.1, 4.0, 873.0, 863.0, 0.0, INFINITY), "nonfinite related setting is rejected");
+    expect_invalid(DKProgressDockSolve(DBL_MAX, 4.0, -DBL_MAX, 863.0, 0.0, 0.0), "overflowing lift is rejected");
+}
+
+int main(void) {
+    check_recorded_endpoints();
+    check_motion_samples();
+    check_manual_adjustments();
+    check_invalid_and_absent_content();
+    printf("PASS: %u progress/Dock spacing checks\n", checks);
+    return EXIT_SUCCESS;
+}

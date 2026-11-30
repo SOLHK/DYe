@@ -378,9 +378,10 @@ void DKSettingsShowAuthorCard(UIView *host) {
     self.layer.masksToBounds = YES;
     self.translatesAutoresizingMaskIntoConstraints = NO;
 
-    UILabel *title = DKLabel([NSString stringWithFormat:@"Dye %@ 正式版", DK_VERSION],
+    UILabel *title = DKLabel([NSString stringWithFormat:@"Dye %@", DKVersionDisplayText()],
                              [UIFont systemFontOfSize:19.0 weight:UIFontWeightSemibold], text);
-    UILabel *subtitle = DKLabel(@"完整功能汇总 · 正式发布", [UIFont systemFontOfSize:12.5], sub);
+    UILabel *subtitle = DKLabel(DKVersionIsTestingBuild() ? @"完整功能汇总 · 测试版本" : @"完整功能汇总 · 正式发布",
+                               [UIFont systemFontOfSize:12.5], sub);
 
     UIScrollView *scroll = [[UIScrollView alloc] init];
     scroll.translatesAutoresizingMaskIntoConstraints = NO;

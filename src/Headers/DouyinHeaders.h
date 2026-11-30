@@ -166,6 +166,8 @@
 @property (nonatomic, readonly, strong) UIView *bottomContainerView;
 - (void)performCommentAction;
 - (BOOL)isCommentVCShowing;
+// 原生 getter 的拼写如此；用于区分进度拖动与页面上下滑动。
+- (BOOL)isSlidingPorgressSlider;
 - (void)onPlayer:(id)player didDoubleClick:(id)event;
 - (void)onVideoPlayerViewDoubleClicked:(id)event;
 @end

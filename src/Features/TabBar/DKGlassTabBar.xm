@@ -25,6 +25,8 @@
 #import "DKTabBarAppearance.h"
 #import "DKTabBarBackdrop.h"
 #import "DKTabBarCollapse.h"
+#import "DKTabBarPagePan.h"
+#import "DKProgressOffset.h"
 #import "DKSiriaiDockMotion.h"
 #import "DKTabBarPageImmersion.h"
 #import "DKTabBarIcons.h"
@@ -186,6 +188,25 @@ UIView *DKGlassPlatterCurrent(void) {
     return (gCollapsed || gNativeCoverActive || (gHostSide == DKTabBarCollapseSideSiriai && gBar.accessibilityElementsHidden)) ? nil : gPlatter;
 }
 
+CGRect DKGlassTabBarFeedDockFrame(UIViewController *page) {
+    UIWindow *window = gDouyinBar.window;
+    UIView *root = page.viewIfLoaded;
+    if (!DKGlassTabBarActive() || !DKTabBarCollapseUsesFeedMotion(gHostSide)
+        || DKTabBarCollapseCurrentSide() != gHostSide || gNativeCoverActive
+        || !window || root.window != window || gBar.window != window
+        || gCapsuleBar != gDouyinBar || CGRectIsEmpty(gCapsuleFrame)
+        || !DKTabBarHostIsVisibleOnScreen(DKGlassHostView(), gDouyinBar)) return CGRectNull;
+    UITabBarController *controller = DKTabBarControllerForView(gDouyinBar);
+    if (!controller || DKTabBarControllerForView(root) != controller
+        || (controller.presentedViewController && !controller.presentedViewController.isBeingDismissed)) return CGRectNull;
+    // gCapsuleFrame 与动效同帧计算，包含回弹；白线淡出不改变其几何锚点。
+    CGRect result = [gDouyinBar convertRect:gCapsuleFrame toView:window];
+    if (gPlusKey.window == window && !gPlusKey.hidden && gPlusKey.alpha > 0.01) {
+        result = CGRectUnion(result, [gPlusKey convertRect:gPlusKey.bounds toView:window]);
+    }
+    return result;
+}
+
 #pragma mark - 小工具
 
 static id DKGlassValue(id object, NSString *key) {
@@ -209,6 +230,7 @@ static void DKGlassSyncNativeCover(AWENormalModeTabBar *bar) {
             DKGlassTabBarSetFeedCompact(NO, NO);
         }
         DKAudioVisualizerLayout(bar);
+        DKProgressOffsetRefreshDock();
     }
 }
 
@@ -1767,6 +1789,7 @@ static void DKGlassApplySiriaiMotion(CGFloat progress) {
         if (fabs(gPlusKey.alpha - shape.contentAlpha) > 1e-4) gPlusKey.alpha = shape.contentAlpha;
         if (gPlusKey.accessibilityElementsHidden != controlsHidden) gPlusKey.accessibilityElementsHidden = controlsHidden;
     }
+    DKProgressOffsetRefreshDock();
     [CATransaction commit];
 }
 
@@ -1811,6 +1834,7 @@ static void DKGlassApplyFeedMotion(CGFloat progress) {
         if (!CGAffineTransformIsIdentity(gPlusIcon.transform)) gPlusIcon.transform = CGAffineTransformIdentity;
         if (!CGAffineTransformIsIdentity(gPlusAccent.transform)) gPlusAccent.transform = CGAffineTransformIdentity;
     }
+    DKProgressOffsetRefreshDock();
     [CATransaction commit];
 }
 
@@ -2067,6 +2091,7 @@ static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, NSArray *buttons) {
     // 玻璃底栏是可视化的落位基准，它一撤可视化必须跟着撤，否则会留下一层孤儿视图。
     DKAudioVisualizerLayout(douyinBar);
     DKGlassPadElementsLayout(douyinBar, CGRectNull);
+    DKProgressOffsetRefreshDock();
 }
 
 // 不写 UITabBar 的 delegate / items：控制器管理的底栏写入会抛异常。
@@ -2418,7 +2443,8 @@ void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated) {
 }
 
 BOOL DKGlassTabBarFeedAllowsHit(UIView *bar, CGPoint point) {
-    if (gFeedProgress <= 0.005 || gNativeCoverActive || bar != gCapsuleBar) return YES;
+    // 展开态也可能因为用户缩小胶囊而留出空区；同样使用真实轮廓分配命中。
+    if (!DKTabBarCollapseUsesFeedMotion(gHostSide) || gNativeCoverActive || bar != gCapsuleBar) return YES;
     if (gHostSide == DKTabBarCollapseSideSiriai && gBar.accessibilityElementsHidden) return NO;
     CGRect capsuleHit = CGRectInset(gCapsuleFrame, -8.0, -10.0);
     if (CGRectContainsPoint(capsuleHit, point)) return YES;

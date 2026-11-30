@@ -26,6 +26,7 @@ static UIView *fixtureRoot;
 static NSUInteger checks;
 static NSUInteger actions;
 static NSInteger manualProgressOffset;
+static NSInteger manualRelatedOffset;
 static NSInteger manualStoryOffset;
 static NSInteger manualInfoOffset;
 static NSInteger manualInteractionOffset;
@@ -37,9 +38,13 @@ static AWEDProgressStateChangeContainer *nativeState;
 static AWEDProgressLayoutFeedStrategy *nativeStrategy;
 static long long nativePhase = 1;
 static NSUInteger reapplyCount;
+static BOOL fixtureDockEnabled;
+static __weak UIViewController *fixtureDockPage;
+static UIView *fixtureDockVisual;
 
 NSInteger DKAdjustValue(NSString *key) {
     if ([key isEqual:DKKeyProgressOffset]) return manualProgressOffset;
+    if ([key isEqual:DKKeyRelatedBarOffset]) return manualRelatedOffset;
     if ([key isEqual:DKKeyStoryIndicatorOffset]) return manualStoryOffset;
     if ([key isEqual:DKKeyInfoOffset]) return manualInfoOffset;
     if ([key isEqual:DKKeyInteractionOffset]) return manualInteractionOffset;
@@ -57,8 +62,6 @@ BOOL DKPublishInfoOwnsTimestampElement(id element) { return NO; }
 void DKPlaybackCleanApplyStack(AWEElementStackView *stack) {}
 void DKInfoLongPressCopyApplyStack(AWEElementStackView *stack) {}
 void DKPublishInfoApplyStack(UIView *stack) {}
-void DKRelatedBarOffsetApplyStack(UIView *stack) {}
-NSString *DKRelatedBarOffsetStatus(void) { return @""; }
 void DKSettingsRegister(NSString *key, DKSettingItemBuilder builder) {}
 AWESettingItemModel *DKSettingsWithInfo(AWESettingItemModel *item, NSString *info) { return item; }
 AWESettingItemModel *DKMakeAdjustSlider(NSString *key, NSString *title, NSString *message,
@@ -80,8 +83,24 @@ void DKInteractionIconsRefresh(void) {}
 @end
 
 BOOL DKGlassTabBarActive(void) { return glassOn; }
+CGRect DKGlassTabBarFeedDockFrame(UIViewController *page) {
+    UIWindow *window = page.viewIfLoaded.window;
+    if (!glassOn || !fixtureDockEnabled || page != fixtureDockPage
+        || !window || fixtureDockVisual.window != window) return CGRectNull;
+    return [fixtureDockVisual convertRect:fixtureDockVisual.bounds toView:window];
+}
 BOOL DKVideoFullscreenOn(void) { return fullscreenOn; }
 Class DKVideoFeedTableClass(void) { return FixtureFeedTable.class; }
+UIView *DKFeedTableForView(UIView *view) {
+    for (UIView *candidate = view; candidate; candidate = candidate.superview) {
+        if ([candidate isKindOfClass:FixtureFeedTable.class]) return candidate;
+    }
+    return nil;
+}
+BOOL DKVideoFeedTableIsSelectedRoot(UITableView *table, BOOL *waitingForMount) {
+    if (waitingForMount) *waitingForMount = NO;
+    return table && table == fixtureImmersiveTable;
+}
 NSNumber *DKVideoFeedTableOriginalHeight(UIView *table) {
     return [table isKindOfClass:FixtureFeedTable.class] ? @873 : nil;
 }
@@ -280,6 +299,186 @@ static void runFeedCardLayoutTests(UIViewController *host, BOOL constrained) {
     [surface removeFromSuperview];
 }
 
+static void expectDockSpacing(UIView *surface, UIView *slider, UIView *upper, CGFloat dockTop,
+                              NSString *state) {
+    CGRect track = [surface convertRect:slider.bounds fromView:slider];
+    CGRect content = [surface convertRect:upper.bounds fromView:upper];
+    expect(near(dockTop - CGRectGetMaxY(track), 12.0),
+           [state stringByAppendingString:@": track keeps 12pt below it to the visible Dock"]);
+    expect(near(CGRectGetMinY(track) - CGRectGetMaxY(content), 12.0),
+           [state stringByAppendingString:@": related content keeps the same 12pt above the track"]);
+}
+
+static void runDynamicDockSpacingTests(UIViewController *host) {
+    // Use the submitted 440x956 screen / 873pt native HUD rather than a full-height
+    // interaction view. SiriAI's lowered controls must work outside that HUD.
+    UIView *surface = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 440, 956)];
+    [host.view addSubview:surface];
+    FixtureFeedTable *table = [[FixtureFeedTable alloc] initWithFrame:surface.bounds style:UITableViewStylePlain];
+    table.fixtureCell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    table.fixtureCell.selectionStyle = UITableViewCellSelectionStyleNone;
+    table.dataSource = table;
+    table.rowHeight = 956;
+    table.estimatedRowHeight = 0;
+    table.separatorStyle = UITableViewCellSeparatorStyleNone;
+    table.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    [surface addSubview:table];
+    [table reloadData];
+    [table layoutIfNeeded];
+    fixtureImmersiveTable = table;
+    FixtureController *page = [FixtureController new];
+    [host addChildViewController:page];
+    page.view.frame = CGRectMake(0, 0, 440, 873);
+    page.isDisplaying = YES;
+    [table.fixtureCell.contentView addSubview:page.view];
+    [page didMoveToParentViewController:host];
+    fixtureRoot = surface;
+    fixtureDockPage = page;
+    fixtureDockEnabled = NO;
+    pureMode = NO;
+    glassOn = YES;
+    fullscreenOn = NO;
+    manualProgressOffset = manualRelatedOffset = 0;
+
+    page.bottom = stack(CGRectMake(0, 833.6666667, 440, 40), page.view);
+    page.bottom.accessibilityLabel = @"bottom";
+    AWEBaseElementView *search = row(40, 300, page.bottom);
+    UIButton *searchButton = [UIButton buttonWithType:UIButtonTypeCustom];
+    [searchButton addTarget:page action:@selector(tap:) forControlEvents:UIControlEventTouchUpInside];
+    [search addSubview:searchButton];
+    UILabel *searchLabel = [[UILabel alloc] initWithFrame:CGRectMake(36, 10.3333333, 372, 19)];
+    searchLabel.text = @"相关搜索 · Native search";
+    [searchButton addSubview:searchLabel];
+
+    AWEDPlayerProgressContainerView *progress = [[AWEDPlayerProgressContainerView alloc]
+        initWithFrame:CGRectMake(0, 673, 440, 200)];
+    [page.view addSubview:progress];
+    AWEFeedProgressSlider *slider = [[AWEFeedProgressSlider alloc]
+        initWithFrame:CGRectMake(12, 194.1, 416, 4)];
+    [progress addSubview:slider];
+    nativeSlider = slider;
+    nativeEDC = [AWEArchEventDataController new];
+    nativeCore = [AWEDProgressCoreContainer new];
+    nativeState = [AWEDProgressStateChangeContainer new];
+    nativeStrategy = [AWEDProgressLayoutFeedStrategy new];
+    nativePhase = 2;
+    slider.progressSliderDelegate = nativeCore;
+
+    UIView *dockHost = [[UIView alloc] initWithFrame:CGRectMake(0, 873, 440, 83)];
+    [surface addSubview:dockHost];
+    fixtureDockVisual = [[UIView alloc] initWithFrame:CGRectMake(58, 0, 324, 62)];
+    [dockHost addSubview:fixtureDockVisual];
+    [page.view layoutIfNeeded];
+    searchButton.frame = search.bounds;
+    [searchButton layoutIfNeeded];
+    DKRelatedBarOffsetApplyStack(page.bottom);
+    [nativeState reapplyCurrentStateAppearance];
+    DKProgressOffsetLayoutContainer(progress);
+    CGRect nativeTrack = [surface convertRect:slider.bounds fromView:slider];
+    expect(near(CGRectGetMaxY(nativeTrack), 871.1), @"fixture reproduces the uploaded native progress bottom");
+    expect(near(CGRectGetMaxY([surface convertRect:searchLabel.bounds fromView:searchLabel]), 863.0),
+           @"fixture measures visible search text rather than its 40pt touch container");
+
+    fixtureDockEnabled = YES;
+    const CGFloat tops[] = {873.0, 881.6, 942.5, 896.0, 880.0, 873.0};
+    NSArray<NSString *> *names = @[@"expanded", @"TikTok compact", @"SiriAI line",
+                                   @"SiriAI reverse drag", @"rebound", @"expanded again"];
+    for (NSUInteger index = 0; index < sizeof(tops) / sizeof(tops[0]); index++) {
+        CGFloat top = tops[index];
+        fixtureDockVisual.frame = CGRectMake(58, top - 873.0, 324, index == 2 ? 2.3 : 49.6);
+        DKProgressOffsetRefreshDock();
+        expectDockSpacing(surface, slider, searchLabel, top, names[index]);
+        CGRect firstTrack = slider.frame;
+        CGAffineTransform firstRelated = page.bottom.transform;
+        NSUInteger before = reapplyCount;
+        for (NSInteger pass = 0; pass < 6; pass++) {
+            [progress setNeedsLayout];
+            [progress layoutIfNeeded];
+            [page.bottom setNeedsLayout];
+            [page.bottom layoutIfNeeded];
+            DKProgressOffsetRefreshDock();
+        }
+        expect(CGRectEqualToRect(firstTrack, slider.frame)
+               && CGAffineTransformEqualToTransform(firstRelated, page.bottom.transform),
+               [names[index] stringByAppendingString:@": repeated native layout does not accumulate offsets"]);
+        expect(reapplyCount == before,
+               [names[index] stringByAppendingString:@": unchanged geometry does not reapply the native state"]);
+
+        if (index == 2) {
+            CGRect track = [surface convertRect:slider.bounds fromView:slider];
+            CGPoint trackPoint = CGPointMake(CGRectGetMidX(track), CGRectGetMidY(track));
+            expect(trackPoint.y > CGRectGetMaxY(page.view.frame), @"SiriAI track really lies below the native HUD");
+            expect([page.view hitTest:[page.view convertPoint:trackPoint fromView:surface] withEvent:nil] == nil,
+                   @"native HUD alone cannot hit the lowered progress track");
+            UIView *trackHit = DKProgressOffsetDockHitTest(dockHost,
+                [dockHost convertPoint:trackPoint fromView:surface], nil);
+            expect(trackHit == slider || [trackHit isDescendantOfView:slider],
+                   @"Dock forwards the lowered track to the original native slider");
+
+            CGRect searchFrame = [surface convertRect:searchLabel.bounds fromView:searchLabel];
+            CGPoint searchPoint = CGPointMake(CGRectGetMidX(searchFrame), CGRectGetMidY(searchFrame));
+            expect(searchPoint.y > CGRectGetMaxY(page.view.frame), @"SiriAI search also lies below the native HUD");
+            UIView *searchHit = DKProgressOffsetDockHitTest(dockHost,
+                [dockHost convertPoint:searchPoint fromView:surface], nil);
+            expect(searchHit == searchButton, @"Dock forwards lowered related content to its original native button");
+            NSUInteger beforeActions = actions;
+            [(UIControl *)searchHit sendActionsForControlEvents:UIControlEventTouchUpInside];
+            expect(actions == beforeActions + 1, @"forwarded search retains its native action target");
+            expect(DKProgressOffsetDockHitTest(dockHost, CGPointMake(220, 76), nil) == nil,
+                   @"the forwarding helper leaves the actual SiriAI Dock region to the Dock");
+        }
+    }
+
+    // Manual adjustments remain independent, final user choices on top of the
+    // balanced baseline. They must not be folded back into the next baseline.
+    CGRect autoTrack = slider.frame;
+    CGAffineTransform autoRelated = page.bottom.transform;
+    manualProgressOffset = 7;
+    (void)[nativeStrategy posAdjustY];
+    DKProgressOffsetRefreshDock();
+    expect(CGRectEqualToRect(slider.frame, autoTrack),
+           @"a strategy query without a native frame write cannot change the measured baseline");
+    manualRelatedOffset = 5;
+    [nativeState reapplyCurrentStateAppearance];
+    DKRelatedBarOffsetApplyStack(page.bottom);
+    DKProgressOffsetRefreshDock();
+    expect(near(CGRectGetMaxY(slider.frame), CGRectGetMaxY(autoTrack) - 7),
+           @"manual progress lift adds exactly once to the balanced baseline");
+    expect(near(page.bottom.transform.ty, autoRelated.ty - 5),
+           @"manual related-content lift remains independent of the progress lift");
+    for (NSInteger pass = 0; pass < 5; pass++) DKProgressOffsetRefreshDock();
+    expect(near(CGRectGetMaxY(slider.frame), CGRectGetMaxY(autoTrack) - 7)
+           && near(page.bottom.transform.ty, autoRelated.ty - 5),
+           @"repeated frame refresh does not absorb manual offsets into automatic baselines");
+
+    fixtureDockEnabled = NO;
+    DKProgressOffsetRefreshDock();
+    expect(near(CGRectGetMaxY(slider.frame), 198.1 - 7),
+           @"leaving TikTok/SiriAI removes only the automatic progress offset");
+    expect(near(page.bottom.transform.ty, -5),
+           @"leaving the dynamic mode preserves the user's related-content offset");
+    expect(DKProgressOffsetDockHitTest(dockHost, CGPointMake(220, 30), nil) == nil,
+           @"inactive dynamic mode stops forwarding native content through the Dock");
+    manualProgressOffset = manualRelatedOffset = 0;
+    [nativeState reapplyCurrentStateAppearance];
+    DKRelatedBarOffsetApplyStack(page.bottom);
+    expect(near(CGRectGetMaxY(slider.frame), 198.1) && CGAffineTransformIsIdentity(page.bottom.transform),
+           @"resetting manual offsets restores both original native positions");
+
+    fixtureDockEnabled = YES;
+    DKProgressOffsetRefreshDock();
+    expectDockSpacing(surface, slider, searchLabel, 873.0, @"mode enabled again");
+    glassOn = NO;
+    DKProgressOffsetRefreshDock();
+    expect(near(CGRectGetMaxY(slider.frame), 198.1) && CGAffineTransformIsIdentity(page.bottom.transform),
+           @"turning glass off restores automatic progress and related-content placement");
+    glassOn = YES;
+    fixtureDockEnabled = NO;
+    fixtureDockPage = nil;
+    fixtureDockVisual = nil;
+    fixtureImmersiveTable = nil;
+}
+
 static void runTests(UIViewController *host) {
     FixtureController *page = [FixtureController new];
     [host addChildViewController:page];
@@ -448,6 +647,13 @@ static void runTests(UIViewController *host) {
 
     runFeedCardLayoutTests(host, NO);
     runFeedCardLayoutTests(host, YES);
+    // The mock's native core has one active video, matching the host. Detach the
+    // previous page before installing the second fixture's core and EDC.
+    slider.progressSliderDelegate = nil;
+    [page willMoveToParentViewController:nil];
+    [page.view removeFromSuperview];
+    [page removeFromParentViewController];
+    runDynamicDockSpacingTests(host);
 }
 
 @interface TestDelegate : UIResponder <UIApplicationDelegate>

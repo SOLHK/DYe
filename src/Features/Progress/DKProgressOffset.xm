@@ -28,6 +28,10 @@
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
 #import "DKRelatedBarOffset.h"
+#import "DKGlassTabBar.h"
+#import "DKVideoFeedTable.h"
+#import "DKProgressDockGeometry.h"
+#import <math.h>
 
 static const long long DKProgressStateStable = 1;  // 状态机常态
 static const long long DKProgressStateWakeup = 2;  // 状态机唤醒态（暂停、拖动）
@@ -36,6 +40,18 @@ static const long long DKProgressStateWakeup = 2;  // 状态机唤醒态（暂�
 static const void *DKProgressOffsetAppliedKey = &DKProgressOffsetAppliedKey;
 static NSHashTable<UIView *> *gDKProgressOffsetContainers;
 static NSHashTable<UIView *> *gDKStoryIndicators;
+static char kDKProgressFrameOffsetKey;
+static char kDKProgressDockLiftKey;
+static char kDKProgressDockRecordKey;
+static BOOL gDKProgressDockRefreshing;
+
+@interface DKProgressDockRecord : NSObject
+@property (nonatomic, weak) UIView *relatedStack;
+@property (nonatomic) BOOL managed;
+@property (nonatomic) CGFloat dockTop;
+@end
+@implementation DKProgressDockRecord
+@end
 
 #pragma mark - 本机实测
 
@@ -82,12 +98,173 @@ static long long DKProgressOffsetState(AWEDProgressCoreContainer *core) {
     return [state respondsToSelector:@selector(currentState)] ? [state currentState] : 0;
 }
 
+// posAdjustY 可以先被手势查询；只在 slider 真正写 frame 时快照配套偏移。
+static NSNumber *DKProgressOffsetFrameApplied(AWEFeedProgressSlider *slider) {
+    return objc_getAssociatedObject(slider, &kDKProgressFrameOffsetKey)
+        ?: DKProgressOffsetApplied(DKProgressOffsetCore(slider));
+}
+
+static BOOL DKProgressDockGestureActive(UIView *slider, UIView *root) {
+    AWEPlayInteractionViewController *page = (id)DKPlayInteractionControllerForView(slider);
+    if ([page respondsToSelector:@selector(isSlidingPorgressSlider)] && [page isSlidingPorgressSlider]) return YES;
+    // HUD 自身还有视频 pan/pinch；只检查进度条及它的容器，不能冻结正常刷视频。
+    for (UIView *view = slider; view && view != root; view = view.superview) {
+        for (UIGestureRecognizer *gesture in view.gestureRecognizers) {
+            if (gesture.state == UIGestureRecognizerStateBegan
+                || gesture.state == UIGestureRecognizerStateChanged) return YES;
+        }
+    }
+    return NO;
+}
+
+// 使用 cell 在 viewport 的标准原点，不用正在翻页的 window y；相邻预加载页
+// 得到同一布局，而不会在手势中被错误拉到当前屏幕底部。
+static CGFloat DKProgressDockTop(AWEPlayInteractionViewController *page) {
+    UIView *root = page.viewIfLoaded;
+    UIWindow *window = root.window;
+    if (!window || DKPlaybackOverlayIsPureControl(root)
+        || !CGAffineTransformIsIdentity(root.transform)
+        || CGRectGetWidth(window.bounds) >= CGRectGetHeight(window.bounds)
+        || ([page respondsToSelector:@selector(isCommentVCShowing)] && [page isCommentVCShowing])) return NAN;
+    UITableView *table = (id)DKFeedTableForView(root);
+    BOOL waiting = NO;
+    if (!table || !DKVideoFeedTableIsSelectedRoot(table, &waiting)) return NAN;
+    CGRect dock = DKGlassTabBarFeedDockFrame(page);
+    if (CGRectIsNull(dock) || CGRectIsEmpty(dock)) return NAN;
+    UIView *cell = nil;
+    for (UIView *view = root.superview; view && view != table; view = view.superview) {
+        if ([view isKindOfClass:UITableViewCell.class]) { cell = view; break; }
+    }
+    if (!cell) return NAN;
+    CGRect viewport = [table convertRect:table.bounds toView:window];
+    CGRect inCell = [root convertRect:root.bounds toView:cell];
+    if (CGRectGetWidth(viewport) <= 0.0 || fabs(CGRectGetWidth(inCell) - CGRectGetWidth(root.bounds)) > 0.5) return NAN;
+    CGFloat pageTop = CGRectGetMinY(viewport) + CGRectGetMinY(inCell) - CGRectGetMinY(cell.bounds);
+    return CGRectGetMinY(root.bounds) + CGRectGetMinY(dock) - pageTop;
+}
+
+static void DKProgressOffsetSyncDock(UIView *container) {
+    AWEFeedProgressSlider *slider = DKProgressOffsetSliderIn(container);
+    AWEDProgressCoreContainer *core = DKProgressOffsetCore(slider);
+    AWEArchEventDataController *edc = [core respondsToSelector:@selector(edc)] ? [core edc] : nil;
+    AWEDProgressStateChangeContainer *state = DKProgressOffsetStateOf(core);
+    NSNumber *applied = DKProgressOffsetFrameApplied(slider);
+    if (!edc || !applied || !slider.superview
+        || ![state respondsToSelector:@selector(reapplyCurrentStateAppearance)]) return;
+    DKProgressDockRecord *record = objc_getAssociatedObject(container, &kDKProgressDockRecordKey);
+    AWEPlayInteractionViewController *page = (id)DKPlayInteractionControllerForView(container);
+    UIView *root = page.viewIfLoaded;
+    CGFloat dockTop = DKProgressDockTop(page);
+    long long phase = DKProgressOffsetState(core);
+    // 拖动进度期间锁定已有位置，松手后的原生 frame/layout 回调再同步。
+    if (isfinite(dockTop) && ((phase != DKProgressStateStable && phase != DKProgressStateWakeup)
+        || DKProgressDockGestureActive(slider, root))) return;
+
+    CGFloat lift = 0.0, relatedLift = 0.0;
+    UIView *stack = nil;
+    BOOL managed = NO;
+    if (isfinite(dockTop) && !CGRectIsEmpty(slider.bounds)) {
+        CGRect line = [slider convertRect:slider.bounds toView:root];
+        CGPoint origin = [container convertPoint:CGPointZero toView:root];
+        CGPoint unit = [container convertPoint:CGPointMake(0, 1) toView:root];
+        CGFloat scaleY = unit.y - origin.y;
+        if (!isfinite(scaleY) || fabs(scaleY - 1.0) > 0.001) return;
+        stack = [page respondsToSelector:@selector(bottomContainerView)] ? page.bottomContainerView : nil;
+        CGFloat upper = NAN;
+        CGFloat contentBottom = DKRelatedBarOffsetContentBottom(stack);
+        if (stack.superview == root && isfinite(contentBottom)
+            && fabs(stack.transform.a - 1.0) < 0.001 && fabs(stack.transform.d - 1.0) < 0.001) {
+            upper = CGRectGetMinY(DKAdjustLayoutFrame(stack)) + contentBottom - CGRectGetMinY(stack.bounds);
+        }
+        DKProgressDockGeometry geometry = DKProgressDockSolve(
+            CGRectGetMaxY(line) + applied.doubleValue, CGRectGetHeight(line), dockTop, upper,
+            DKAdjustValue(DKKeyProgressOffset), DKAdjustValue(DKKeyRelatedBarOffset));
+        if (geometry.valid) {
+            lift = geometry.automaticProgressLift;
+            relatedLift = geometry.automaticRelatedLift;
+            managed = YES;
+        }
+    }
+    if (!record && !managed) return;
+    if (!record) {
+        record = [DKProgressDockRecord new];
+        objc_setAssociatedObject(container, &kDKProgressDockRecordKey, record, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (record.relatedStack != stack) DKRelatedBarOffsetSetAutomaticLift(record.relatedStack, 0.0);
+    record.relatedStack = managed ? stack : nil;
+    record.managed = managed;
+    record.dockTop = dockTop;
+    DKRelatedBarOffsetSetAutomaticLift(stack, relatedLift);
+    CGFloat previous = [objc_getAssociatedObject(edc, &kDKProgressDockLiftKey) doubleValue];
+    if (fabs(previous - lift) < 0.001) return;
+    objc_setAssociatedObject(edc, &kDKProgressDockLiftKey, lift != 0 ? @(lift) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    // 原生策略一起更新轨道、章节点、拖动热区和读数。没有独立视觉位移。
+    [UIView performWithoutAnimation:^{ [state reapplyCurrentStateAppearance]; }];
+}
+
+void DKProgressOffsetRefreshDock(void) {
+    if (gDKProgressDockRefreshing || !NSThread.isMainThread) return;
+    gDKProgressDockRefreshing = YES;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    @try {
+        for (UIView *container in gDKProgressOffsetContainers.allObjects) DKProgressOffsetSyncDock(container);
+    } @finally {
+        [CATransaction commit];
+        gDKProgressDockRefreshing = NO;
+    }
+}
+
+static BOOL DKProgressDockCanHit(UIView *view, UIWindow *window) {
+    if (!view || view.window != window) return NO;
+    for (UIView *node = view; node; node = node.superview) {
+        if (node.hidden || node.alpha <= 0.01 || !node.userInteractionEnabled
+            || DKAdjustFadeFactor(node) <= 0.01) return NO;
+    }
+    return YES;
+}
+
+UIView *DKProgressOffsetDockHitTest(UIView *bar, CGPoint point, UIEvent *event) {
+    UIWindow *window = bar.window;
+    if (!window || !CGRectContainsPoint(bar.bounds, point)) return nil;
+    for (UIView *container in gDKProgressOffsetContainers.allObjects) {
+        DKProgressDockRecord *record = objc_getAssociatedObject(container, &kDKProgressDockRecordKey);
+        if (!record.managed) continue;
+        AWEPlayInteractionViewController *page = (id)DKPlayInteractionControllerForView(container);
+        if (!isfinite(DKProgressDockTop(page))) continue;
+        CGRect dock = DKGlassTabBarFeedDockFrame(page);
+        CGPoint inWindow = [bar convertPoint:point toView:window];
+        if (inWindow.y >= CGRectGetMinY(dock)) continue;
+        // 相邻 cell 可能也已注册；只转发当前屏内控件本身的命中。
+        AWEFeedProgressSlider *slider = DKProgressOffsetSliderIn(container);
+        if (DKProgressDockCanHit(slider, window)) {
+            CGPoint local = [bar convertPoint:point toView:slider];
+            // 在可见内容之间划分热区，先问原生 slider，避免搜索容器透明末尾抢走拖动。
+            CGRect track = [slider convertRect:slider.bounds toView:window];
+            CGRect lane = CGRectInset(track, 0.0, -DKProgressDockGap * 0.5);
+            if (CGRectContainsPoint(lane, inWindow)) {
+                UIView *hit = [slider hitTest:local withEvent:event];
+                if (hit) return hit;
+            }
+        }
+        UIView *stack = record.relatedStack;
+        if (DKProgressDockCanHit(stack, window)) {
+            CGPoint local = [bar convertPoint:point toView:stack];
+            if (CGRectContainsPoint(stack.bounds, local)) {
+                UIView *hit = [stack hitTest:local withEvent:event];
+                if (hit) return hit;
+            }
+        }
+    }
+    return nil;
+}
+
 // 进度条底边到交互层底边的原生距离。初始 frame 的底边与常态不同，只在常态 / 唤醒态取。
 static BOOL DKProgressOffsetMeasureBar(UIView *container, CGFloat *out) {
     AWEFeedProgressSlider *slider = DKProgressOffsetSliderIn(container);
     AWEDProgressCoreContainer *core = DKProgressOffsetCore(slider);
     UIView *parent = container.superview;
-    NSNumber *applied = DKProgressOffsetApplied(core);
+    NSNumber *applied = DKProgressOffsetFrameApplied(slider);
     long long state = DKProgressOffsetState(core);
     if (!parent || !applied || (state != DKProgressStateStable && state != DKProgressStateWakeup)) return NO;
     CGFloat containerTop = container.center.y - CGRectGetHeight(container.bounds) / 2;
@@ -99,6 +276,7 @@ void DKProgressOffsetLayoutContainer(UIView *container) {
     if (!DKProgressOffsetSliderIn(container)) return;
     if (!gDKProgressOffsetContainers) gDKProgressOffsetContainers = [NSHashTable weakObjectsHashTable];
     [gDKProgressOffsetContainers addObject:container];
+    DKProgressOffsetRefreshDock();
     CGFloat base = 0;
     if (DKProgressOffsetMeasureBar(container, &base)) DKProgressOffsetStoreBase(DKKeyProgressBaseBottom, base);
 }
@@ -109,6 +287,7 @@ static void DKProgressOffsetRefresh(void) {
             DKProgressOffsetStateOf(DKProgressOffsetCore(DKProgressOffsetSliderIn(container)));
         if ([state respondsToSelector:@selector(reapplyCurrentStateAppearance)]) [state reapplyCurrentStateAppearance];
     }
+    DKProgressOffsetRefreshDock();
 }
 
 #pragma mark - 图片指示器
@@ -216,6 +395,17 @@ NSString *DKProgressOffsetStatus(void) {
         [out appendFormat:@"  进度条 窗口frame=%@ 状态=%lld 已加上移=%@ 原生底边=%@\n",
             NSStringFromCGRect([slider convertRect:slider.bounds toView:nil]), DKProgressOffsetState(core),
             DKProgressOffsetApplied(core) ?: @"—", ok ? [NSString stringWithFormat:@"%.2fpt", base] : @"—"];
+        DKProgressDockRecord *record = objc_getAssociatedObject(container, &kDKProgressDockRecordKey);
+        if (record.managed) {
+            UIView *root = DKPlayInteractionControllerForView(container).viewIfLoaded;
+            CGRect line = [slider convertRect:slider.bounds toView:root];
+            CGFloat contentBottom = DKRelatedBarOffsetContentBottom(record.relatedStack);
+            CGFloat upper = isfinite(contentBottom) ? [record.relatedStack convertPoint:CGPointMake(0, contentBottom) toView:root].y : NAN;
+            AWEArchEventDataController *edc = [core respondsToSelector:@selector(edc)] ? [core edc] : nil;
+            [out appendFormat:@"    动态留白=%.0fpt 自动上移=%.2fpt 上间距=%.2fpt 下间距=%.2fpt\n",
+                DKProgressDockGap, [objc_getAssociatedObject(edc, &kDKProgressDockLiftKey) doubleValue],
+                CGRectGetMinY(line) - upper, record.dockTop - CGRectGetMaxY(line)];
+        }
     }
     for (UIView *view in gDKStoryIndicators.allObjects) {
         if (!view.window) continue;
@@ -236,6 +426,7 @@ NSString *DKProgressOffsetStatus(void) {
 - (double)posAdjustY {
     CGFloat offset = DKAdjustValue(DKKeyProgressOffset);
     AWEArchEventDataController *edc = [self respondsToSelector:@selector(edc)] ? [self edc] : nil;
+    offset += [objc_getAssociatedObject(edc, &kDKProgressDockLiftKey) doubleValue];
     if (edc) objc_setAssociatedObject(edc, DKProgressOffsetAppliedKey, @(offset), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return %orig + offset;
 }
@@ -243,7 +434,47 @@ NSString *DKProgressOffsetStatus(void) {
 %end
 %end
 
+%hook AWEFeedProgressSlider
+- (void)setFrame:(CGRect)frame {
+    CGRect previous = self.frame;
+    %orig;
+    NSNumber *applied = DKProgressOffsetApplied(DKProgressOffsetCore(self));
+    if (applied) objc_setAssociatedObject(self, &kDKProgressFrameOffsetKey, applied, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    // 原生 layout 可以反复写同一个 frame；同值不能把容器再次置脏造成重排循环。
+    if (!CGRectEqualToRect(previous, self.frame)) [self.superview setNeedsLayout];
+}
+%end
+
+%group DKProgressDockGestureHooks
+%hook AWEFeedProgressSlider
+- (void)handleProgressGesture:(UIGestureRecognizer *)gesture {
+    %orig;
+    if (gesture.state == UIGestureRecognizerStateEnded || gesture.state == UIGestureRecognizerStateCancelled
+        || gesture.state == UIGestureRecognizerStateFailed) {
+        // 等原生拖动状态和手势状态一起退出，即使 Dock 已停帧也完成最后一次对齐。
+        dispatch_async(dispatch_get_main_queue(), ^{ DKProgressOffsetRefreshDock(); });
+    }
+}
+%end
+%end
+
+%group DKProgressDockAnimationHooks
+%hook AWEFeedProgressSlider
+- (BOOL)shouldUseAnimation {
+    return gDKProgressDockRefreshing ? NO : %orig;
+}
+%end
+%end
+
 %ctor {
+    %init;
+    Class sliderClass = NSClassFromString(@"AWEFeedProgressSlider");
+    if ([sliderClass instancesRespondToSelector:@selector(handleProgressGesture:)]) {
+        %init(DKProgressDockGestureHooks);
+    }
+    if ([sliderClass instancesRespondToSelector:@selector(shouldUseAnimation)]) {
+        %init(DKProgressDockAnimationHooks);
+    }
     if ([NSClassFromString(@"AWEDProgressLayoutFeedStrategy") instancesRespondToSelector:@selector(posAdjustY)]) {
         %init(DKProgressOffsetFeedHooks);
     }

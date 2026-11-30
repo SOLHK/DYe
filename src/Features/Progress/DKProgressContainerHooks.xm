@@ -13,6 +13,11 @@
 
 %hook AWEDPlayerProgressContainerView
 
+- (void)didMoveToWindow {
+    %orig;
+    DKProgressOffsetLayoutContainer(self);
+}
+
 - (void)layoutSubviews {
     %orig;
     DKPlaybackOverlayLayoutProgress(self);

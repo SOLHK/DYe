@@ -8,7 +8,7 @@ name=$(awk -F': *' '$1 == "Name" { print $2; exit }' control)
 branch=${SOURCE_HEAD_BRANCH:?SOURCE_HEAD_BRANCH must name the built branch}
 source_sha=${RELEASE_TARGET_SHA:?RELEASE_TARGET_SHA must identify the built commit}
 
-if [[ "$name" != "Dye" || ! "$version" =~ ^[0-9]+(\.[0-9]+)*(R[1-9][0-9]*)?$ ]]; then
+if [[ "$name" != "Dye" || ! "$version" =~ ^[0-9]+(\.[0-9]+)*((R|beta)[1-9][0-9]*)?$ ]]; then
     echo "Invalid Dye release name/version: ${name} ${version}" >&2
     exit 1
 fi
@@ -20,15 +20,15 @@ fi
 release_flags=()
 case "$branch" in
     test)
-        if [[ ! "$version" =~ R[1-9][0-9]*$ ]]; then
-            echo "The test branch requires an R-numbered prerelease version." >&2
+        if [[ ! "$version" =~ (R|beta)[1-9][0-9]*$ ]]; then
+            echo "The test branch requires an R-numbered or beta-numbered prerelease version." >&2
             exit 1
         fi
         release_flags+=(--prerelease --latest=false)
         ;;
     main)
-        if [[ "$version" =~ R[1-9][0-9]*$ ]]; then
-            echo "R-numbered test versions cannot be published from main." >&2
+        if [[ "$version" =~ (R|beta)[1-9][0-9]*$ ]]; then
+            echo "R-numbered or beta-numbered test versions cannot be published from main." >&2
             exit 1
         fi
         release_flags+=(--latest)
