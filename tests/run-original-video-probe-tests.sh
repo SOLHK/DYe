@@ -8,6 +8,6 @@ xcrun --sdk macosx clang -fobjc-arc -fblocks -Wall -Wextra -Werror -Wno-deprecat
     -I src/Features/VideoQuality \
     tests/original_video_probe_test.m src/Features/VideoQuality/DKOriginalVideoProbe.m \
     src/Features/VideoQuality/DKOriginalVideoTypes.m \
-    -framework Foundation -framework CoreFoundation -framework AVFoundation -framework CoreMedia \
+    -framework Foundation -framework CoreFoundation -framework AVFoundation -framework CoreMedia -framework CoreVideo \
     -o "$build_dir/original-probe-test"
 "$build_dir/original-probe-test"

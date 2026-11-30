@@ -33,7 +33,7 @@ TWEAK_NAME = Dye
 Dye_FILES = $(shell find src -type f \( -name '*.m' -o -name '*.mm' -o -name '*.x' -o -name '*.xm' -o -name '*.c' -o -name '*.cc' -o -name '*.cpp' \) | sort)
 Dye_INCLUDE_DIRS = $(shell find src -type d | sort)
 Dye_CFLAGS = -fobjc-arc -w -fmodules-cache-path=$(CURDIR)/debug/details/cache/module-cache $(addprefix -I,$(Dye_INCLUDE_DIRS)) -DDK_VERSION=@\"$(DK_VERSION)\"
-Dye_FRAMEWORKS = UIKit Foundation QuartzCore CoreGraphics Photos PhotosUI ImageIO UniformTypeIdentifiers AudioToolbox AVFAudio AVFoundation CoreMedia MediaToolbox Accelerate Network
+Dye_FRAMEWORKS = UIKit Foundation QuartzCore CoreGraphics Photos PhotosUI ImageIO UniformTypeIdentifiers AudioToolbox AVFAudio AVFoundation CoreMedia CoreVideo MediaToolbox Accelerate Network
 Dye_LDFLAGS += -lz
 Dye_LOGOS_DEFAULT_GENERATOR = internal
 

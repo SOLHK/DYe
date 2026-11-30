@@ -142,6 +142,9 @@ static void Wait(dispatch_semaphore_t semaphore, NSString *label) {
 }
 static void DownloadTests(NSString *base) {
     NSURL *origin = [NSURL URLWithString:base];
+    Check([origin.scheme isEqualToString:@"http"] && [origin.host isEqualToString:@"127.0.0.1"] &&
+          origin.port.integerValue > 0 && origin.port.integerValue <= 65535,
+          @"real localhost HTTP fixture must supply its bound port");
     NSHTTPCookie *cookie = [NSHTTPCookie cookieWithProperties:@{NSHTTPCookieDomain: origin.host,
         NSHTTPCookiePath: @"/", NSHTTPCookieName: @"DYe-test-cookie", NSHTTPCookieValue: @"do-not-transmit"}];
     [NSHTTPCookieStorage.sharedHTTPCookieStorage setCookie:cookie];
@@ -153,6 +156,7 @@ static void DownloadTests(NSString *base) {
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     __block NSUInteger completions = 0;
     __block BOOL nativeUsed = NO;
+    __block NSString *fallbackError;
     [downloader fetch:@[expired, native] accept:nil validateCandidate:^(NSURL *file, DKMediaCandidate *candidate, void (^validated)(NSString *)) {
         (void)candidate;
         NSString *data = Body(file);
@@ -164,10 +168,15 @@ static void DownloadTests(NSString *base) {
     } completion:^(NSURL *file, DKMediaCandidate *candidate, NSString *url, NSString *error) {
         (void)url;
         completions++;
+        fallbackError = error;
         nativeUsed = file && !error && candidate == native && [Body(file) isEqualToString:@"GOOD"];
         dispatch_semaphore_signal(done);
     }];
     Wait(done, @"asynchronous quality fallback completes");
+    if (!nativeUsed || completions != 1) {
+        fprintf(stderr, "HTTP fallback details: completions=%lu error=%s notes=%s\n", (unsigned long)completions,
+                (fallbackError ?: @"none").UTF8String, notes.description.UTF8String);
+    }
     Check(nativeUsed && completions == 1, @"expired/low third party falls back to native exactly once");
     NSArray *files = [NSFileManager.defaultManager contentsOfDirectoryAtURL:directory includingPropertiesForKeys:nil options:0 error:nil];
     Check(files.count == 1, @"rejected files removed, only verified download retained");
