@@ -203,6 +203,13 @@ NSDictionary *DKVideoQualityCreatePlaybackBundle(DKOriginalVideoCandidate *candi
         if (reason) *reason = @"playback_candidate_not_verified";
         return nil;
     }
+    // AVAsset's HDR evidence does not establish Douyin's private HDRType enum,
+    // transfer-function mapping or bit depth. Preserve the native HDR bundle until
+    // that host contract is independently verified; downloads retain the original file.
+    if (p.hdr == 1) {
+        if (reason) *reason = @"playback_hdr_mapping_unverified";
+        return nil;
+    }
     id nativeAddr = DKQualitySafeValue(nativeGear, @"playAddr");
     if (!nativeAddr) { if (reason) *reason = @"playback_native_model_unavailable"; return nil; }
     NSData *identity = [[candidate.urls componentsJoinedByString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
@@ -235,8 +242,7 @@ NSDictionary *DKVideoQualityCreatePlaybackBundle(DKOriginalVideoCandidate *candi
         && DKQualitySetValue(gear, @"qualityType", @0, NO)
         && DKQualitySetValue(gear, @"FPS", DKQualityHostFPSValue(gear, @"FPS", p.fps), NO)
         && DKQualitySetValue(gear, @"fps", DKQualityHostFPSValue(gear, @"fps", p.fps), NO)
-        && DKQualitySetValue(gear, @"HDRType", [DKQualitySafeValue(nativeGear, @"HDRType") isKindOfClass:NSString.class] ? [@(p.hdr) stringValue] : @(p.hdr), NO)
-        && DKQualitySetValue(gear, @"HDRBit", @(p.hdr == 1 ? 10 : 8), NO)
+        && DKQualitySetValue(gear, @"HDRType", [DKQualitySafeValue(nativeGear, @"HDRType") isKindOfClass:NSString.class] ? @"0" : @0, NO)
         && DKQualitySetValue(gear, @"format", @"mp4", NO);
     valid = valid && [DKQualitySafeValue(addr, @"originURLList") isEqual:candidate.urls]
         && [DKQualitySafeValue(addr, @"URLKey") isEqual:key]
@@ -259,7 +265,7 @@ NSDictionary *DKVideoQualityCreatePlaybackBundle(DKOriginalVideoCandidate *candi
                               @"width": @(p.width), @"height": @(p.height), @"data_size": @(p.bytes)};
     NSDictionary *raw = @{@"play_addr": rawAddr, @"gear_name": gearName, @"bit_rate": @(p.bitrate),
                           @"is_h265": @(p.codec), @"is_bytevc1": @(p.codec == 1), @"quality_type": @0,
-                          @"FPS": @(p.fps), @"HDR_type": @(p.hdr), @"HDR_bit": @(p.hdr == 1 ? 10 : 8),
+                          @"FPS": @(p.fps), @"HDR_type": @0,
                           @"format": @"mp4"};
     return @{@"gear": gear, @"addr": addr, @"raw": raw, @"key": key};
 }

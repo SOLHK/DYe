@@ -113,6 +113,18 @@ int main(void) {
         assert([raw[@"play_addr"][@"uri"] isEqualToString:addr.URI]);
         assert([raw[@"bit_rate"] longLongValue] == gear.bitrate);
         assert([raw[@"FPS"] doubleValue] == gear.FPS);
+        assert([raw[@"HDR_type"] integerValue] == 0 && gear.HDRType == 0);
+        assert(raw[@"HDR_bit"] == nil && gear.HDRBit == 0); // SDR does not prove eight-bit storage.
+
+        DKOriginalVideoCandidate *HDRCandidate = [candidate copy];
+        HDRCandidate.profile.hdr = 1;
+        DKTestPlaybackGear *nativeHDR = NativeGear(DKTestPlaybackURL.class);
+        nativeHDR.HDRType = 7; // A private enum need not be a boolean.
+        nativeHDR.HDRBit = 12;
+        assert(!DKVideoQualityCreatePlaybackBundle(HDRCandidate, nativeHDR, @"7420000000000000001", &reason));
+        assert([reason isEqualToString:@"playback_hdr_mapping_unverified"]);
+        assert(nativeHDR.HDRType == 7 && nativeHDR.HDRBit == 12);
+        assert([nativeHDR.playAddr.fileCs isEqualToString:@"native-checksum"]);
 
         DKTestIntegralGear *integralNative = [DKTestIntegralGear new];
         integralNative.playAddr = native.playAddr;
