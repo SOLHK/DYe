@@ -239,7 +239,7 @@ typedef enum {
 
 // Refuse tradeoffs rather than guessing cross-codec visual quality. A higher
 // resolution does not license lower fps/HDR/bitrate. Only 1000/1001 fps jitter
-// and small metadata rounding (2% bitrate) are tolerated.
+// is tolerated; any known integer bitrate reduction is rejected.
 static inline DKVideoQualityDecision DKVideoQualityEvaluate(DKVideoQualityEvidence c,
                                                             DKVideoQualityEvidence n,
                                                             int requireComplete) {
@@ -259,7 +259,7 @@ static inline DKVideoQualityDecision DKVideoQualityEvaluate(DKVideoQualityEviden
     if (cs < ns || cl < nl) return DKQualityResolutionLoss;
     if (c.fps + fmax(0.06, n.fps * 0.002) < n.fps) return DKQualityFrameRateLoss;
     if (n.hdr == 1 && c.hdr != 1) return DKQualityHDRLoss;
-    if ((double)c.bitrate < (double)n.bitrate * 0.98) return DKQualityBitrateLoss;
+    if (c.bitrate < n.bitrate) return DKQualityBitrateLoss;
     if (fabs(c.duration - n.duration) > fmax(0.35, n.duration * 0.005)) return DKQualityDurationMismatch;
     if (c.bytes > 0 && ((double)c.bytes * 8.0 < c.duration * (double)c.bitrate * 0.90))
         return DKQualityInvalidFileSize;

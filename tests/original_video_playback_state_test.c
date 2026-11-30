@@ -75,6 +75,12 @@ int main(void) {
     mp4.metric.isDashOnly = 1;
     assert(DKPlaybackDASHNeedsNative(dash, mp4)); // A DASH gear cannot masquerade as the complete replacement.
     mp4.metric.isDashOnly = 0;
+    mp4.metric.bitrate = dash.metric.bitrate - 1;
+    assert(DKPlaybackDASHNeedsNative(dash, mp4));
+    mp4.metric.bitrate = dash.metric.bitrate * 99 / 100;
+    assert(DKPlaybackDASHNeedsNative(dash, mp4));
+    mp4.metric.bitrate = dash.metric.bitrate;
+    assert(!DKPlaybackDASHNeedsNative(dash, mp4));
     mp4.metric.bitrate = 12000000;
     assert(DKPlaybackDASHNeedsNative(dash, mp4)); // Equal-resolution bitrate regression.
     mp4.metric.bitrate = 24000000;

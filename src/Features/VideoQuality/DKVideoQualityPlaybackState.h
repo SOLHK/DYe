@@ -55,7 +55,7 @@ static inline int DKPlaybackDASHNeedsNative(DKPlaybackDASHFloor dash,
     if (dash.metric.isHDR && !complete.metric.isHDR) return 1;
     int sameResolution = dash.metric.area == complete.metric.area ||
         (dash.shortSideFloor > 0 && dash.shortSideFloor == complete.shortSideFloor);
-    if (sameResolution && (double)complete.metric.bitrate < (double)dash.metric.bitrate * 0.98) return 1;
+    if (sameResolution && complete.metric.bitrate < dash.metric.bitrate) return 1;
     return 0;
 }
 

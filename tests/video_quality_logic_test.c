@@ -138,6 +138,12 @@ static void check_actual_evidence(void) {
     assert(DKVideoQualityEvaluate(c, n, 0) == DKQualityFrameRateLoss);
     c = n; c.hdr = 0;
     assert(DKVideoQualityEvaluate(c, n, 0) == DKQualityHDRLoss);
+    c = n; c.bitrate = n.bitrate - 1;
+    assert(DKVideoQualityEvaluate(c, n, 0) == DKQualityBitrateLoss);
+    c = n; c.bitrate = n.bitrate * 99 / 100;
+    assert(DKVideoQualityEvaluate(c, n, 0) == DKQualityBitrateLoss);
+    c = n; c.bitrate = n.bitrate;
+    assert(DKVideoQualityEvaluate(c, n, 0) == DKQualityAccept);
     c = n; c.bitrate = 9000000;
     assert(DKVideoQualityEvaluate(c, n, 0) == DKQualityBitrateLoss);
     c = n; c.codec = 0; c.bitrate = 9000000;
