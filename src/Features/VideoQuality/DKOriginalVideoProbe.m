@@ -173,13 +173,15 @@ static DKOriginalVideoRequest *DKRemoteMediaSize(NSURL *URL, void (^completion)(
 // Return 0 only for a zero-duration marker, 1 for payload, and -1 for invalid data.
 // Markers must never contribute to frame counts, bitrates, or track coverage.
 NSInteger DKOriginalPacketDisposition(CMSampleBufferRef sample) {
-    if (!sample || !CMSampleBufferIsValid(sample) || !CMSampleBufferDataIsReady(sample) ||
-        !isfinite(CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample)))) return -1;
+    if (!sample || !CMSampleBufferIsValid(sample) || !CMSampleBufferDataIsReady(sample)) return -1;
     CMItemCount count = CMSampleBufferGetNumSamples(sample);
     size_t bytes = CMSampleBufferGetTotalSampleSize(sample);
-    if (count > 0 && bytes > 0) return 1;
+    if (count > 0 && bytes > 0)
+        return isfinite(CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample))) ? 1 : -1;
     if (count != 0 || bytes != 0 || CMSampleBufferGetDataBuffer(sample) != NULL ||
         CMSampleBufferGetImageBuffer(sample) != NULL) return -1;
+    // A stream event has no presentation requirement; AVAssetReader's audio end
+    // marker has invalid PTS. Only payload participates in timestamp validation.
     double duration = CMTimeGetSeconds(CMSampleBufferGetDuration(sample));
     return isfinite(duration) && duration == 0 ? 0 : -1;
 }

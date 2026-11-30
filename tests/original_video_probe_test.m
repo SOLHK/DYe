@@ -49,6 +49,13 @@ static void testControlMarkers(void) {
     expect(DKOriginalPacketDisposition(marker) < 0, @"invalidated control marker is rejected");
     CFRelease(marker);
 
+    CMSampleTimingInfo untimed = {kCMTimeZero, kCMTimeInvalid, kCMTimeInvalid};
+    marker = NULL;
+    status = CMSampleBufferCreate(kCFAllocatorDefault, NULL, true, NULL, NULL, NULL, 0, 1, &untimed, 0, NULL, &marker);
+    expect(status == noErr && marker != NULL, @"Core Media creates an untimed stream control marker");
+    expect(DKOriginalPacketDisposition(marker) == 0, @"untimed zero-payload control marker is ignored without contributing coverage");
+    CFRelease(marker);
+
     // A positive sample count cannot turn an empty media packet into a marker.
     size_t emptySize = 0;
     CMSampleBufferRef emptyPacket = NULL;
