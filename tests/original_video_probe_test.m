@@ -52,6 +52,7 @@ static DKVideoQualityProfile *probe(NSURL *URL, BOOL full, NSString **failure) {
     if (waited) [token cancel];
     expect(waited == 0, @"real AVFoundation probe completes within test deadline");
     expect(background, @"probe completion never blocks main thread");
+    if (!profile) fprintf(stderr, "PROBE failure reason=%s diagnostics=%s\n", (reason ?: @"none").UTF8String, DKVideoQualityDiagnostics().UTF8String);
     if (failure) *failure = reason; return profile;
 }
 static void testActualTracks(void) {
@@ -62,7 +63,8 @@ static void testActualTracks(void) {
     expect([bytes writeToURL:file atomically:YES], @"complete fixture saved");
     NSString *reason = nil;
     DKVideoQualityProfile *profile = probe(file, YES, &reason);
-    expect(profile != nil && reason == nil && profile.measured && profile.complete, @"actual audio/video packet scan completes");
+    expect(profile != nil && reason == nil && profile.measured && profile.complete,
+        [NSString stringWithFormat:@"actual audio/video packet scan completes; reason=%@ profile=%@", reason ?: @"none", [profile diagnosticFields] ?: @{}]);
     expect(profile.width == 128 && profile.height == 72 && profile.codec == 0, @"measured 128x72 H264 matches independently generated fixture");
     expect(fabs(profile.fps - 30) < 0.05 && fabs(profile.duration - 2.0) < 0.1, @"sample count and track timing produce 30fps/2s");
     expect(profile.hasVideo == 1 && profile.hasAudio == 1 && profile.bitrate > 0 && profile.audioBitrate > 0, @"both actual compressed tracks have measured payload rates");

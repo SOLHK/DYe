@@ -4,6 +4,8 @@
 #import <CoreMedia/CoreMedia.h>
 #include <math.h>
 
+static id DKProbeMetric(double value) { return isfinite(value) ? @(value) : @"non_finite"; }
+
 static NSString *DKFourCC(FourCharCode code) {
     char bytes[] = {(char)(code >> 24), (char)(code >> 16), (char)(code >> 8), (char)code, 0};
     for (int i = 0; i < 4; ++i) if (bytes[i] < 32 || bytes[i] > 126) return @"unknown";
@@ -169,8 +171,12 @@ static DKOriginalVideoRequest *DKRemoteMediaSize(NSURL *URL, void (^completion)(
 // Alternate compressed packet outputs to avoid buffering an entire second track.
 // Packet validation does not decode/re-encode and never changes the saved file.
 static NSString *DKScanFile(AVAsset *asset, DKVideoQualityProfile *profile, DKOriginalVideoRequest *token, double probeDeadline) {
-    AVAssetReader *reader = [[AVAssetReader alloc] initWithAsset:asset error:NULL];
-    if (!reader) return @"asset_reader_unavailable";
+    NSError *creationError = nil;
+    AVAssetReader *reader = [[AVAssetReader alloc] initWithAsset:asset error:&creationError];
+    if (!reader) {
+        DKVideoQualityLog(@"file_reader_creation_failed", nil, @{@"error_domain": creationError.domain ?: @"none", @"error_code": @(creationError.code)});
+        return @"asset_reader_unavailable";
+    }
     NSMutableArray<DKOriginalTrackScan *> *tracks = [NSMutableArray array];
     for (AVAssetTrack *track in asset.tracks) {
         if (![track.mediaType isEqualToString:AVMediaTypeVideo] && ![track.mediaType isEqualToString:AVMediaTypeAudio]) continue;
@@ -184,7 +190,10 @@ static NSString *DKScanFile(AVAsset *asset, DKVideoQualityProfile *profile, DKOr
     if (!tracks.count) return @"empty_media_track";
     [token setCancellationHandler:^{ [asset cancelLoading]; [reader cancelReading]; }];
     if (token.isCancelled) return @"cancelled";
-    if (![reader startReading]) return @"file_packet_scan_failed";
+    if (![reader startReading]) {
+        DKVideoQualityLog(@"file_reader_start_failed", nil, @{@"reader_status": @(reader.status), @"error_domain": reader.error.domain ?: @"none", @"error_code": @(reader.error.code)});
+        return @"file_packet_scan_failed";
+    }
     double deadline = fmin(probeDeadline, NSProcessInfo.processInfo.systemUptime + 60);
     double remainingSeconds = deadline - NSProcessInfo.processInfo.systemUptime;
     if (remainingSeconds <= 0) { [reader cancelReading]; return @"file_verification_timeout"; }
@@ -207,6 +216,14 @@ static NSString *DKScanFile(AVAsset *asset, DKVideoQualityProfile *profile, DKOr
                     CMItemCount samples = CMSampleBufferGetNumSamples(sample);
                     size_t bytes = CMSampleBufferGetTotalSampleSize(sample);
                     if (!CMSampleBufferDataIsReady(sample) || samples <= 0 || bytes == 0 || !isfinite(pts)) {
+                        CFTypeRef emptyMedia = CMGetAttachment(sample, kCMSampleBufferAttachmentKey_EmptyMedia, NULL);
+                        DKVideoQualityLog(@"file_packet_invalid", nil, @{@"media_type": scan.output.track.mediaType,
+                            @"data_ready": @(CMSampleBufferDataIsReady(sample)), @"samples": @(samples), @"bytes": @(bytes),
+                            @"empty_media_marker": @(emptyMedia && CFEqual(emptyMedia, kCFBooleanTrue)),
+                            @"sample_valid": @(CMSampleBufferIsValid(sample)), @"has_data_buffer": @(CMSampleBufferGetDataBuffer(sample) != NULL),
+                            @"pts": DKProbeMetric(pts), @"span": DKProbeMetric(span),
+                            @"pts_valid": @(isfinite(pts)), @"duration_valid": @(isfinite(span)),
+                            @"reader_status": @(reader.status)});
                         CFRelease(sample); failure = @"invalid_media_packet"; break;
                     }
                     scan.firstPTS = fmin(scan.firstPTS, pts);
@@ -216,18 +233,33 @@ static NSString *DKScanFile(AVAsset *asset, DKVideoQualityProfile *profile, DKOr
                 }
             }
         }
-    } @catch (__unused NSException *exception) { failure = @"file_packet_scan_exception"; }
+    } @catch (NSException *exception) {
+        DKVideoQualityLog(@"file_reader_exception", nil, @{@"exception_name": exception.name ?: @"unknown"});
+        failure = @"file_packet_scan_exception";
+    }
     dispatch_source_cancel(timer);
     if (!failure && token.isCancelled) failure = @"cancelled";
     if (!failure && NSProcessInfo.processInfo.systemUptime >= deadline) failure = @"file_verification_timeout";
     if (!failure && reader.status != AVAssetReaderStatusCompleted) failure = @"file_packet_scan_failed";
-    if (failure) { [reader cancelReading]; return failure; }
+    if (failure) {
+        NSMutableArray *statistics = [NSMutableArray array];
+        for (DKOriginalTrackScan *scan in tracks) [statistics addObject:@{@"media_type": scan.output.track.mediaType,
+            @"samples": @(scan.samples), @"payload_bytes": @(scan.bytes), @"exhausted": @(scan.exhausted),
+            @"first_pts": @(isfinite(scan.firstPTS) ? scan.firstPTS : 0), @"final_pts": @(isfinite(scan.finalPTS) ? scan.finalPTS : 0)}];
+        DKVideoQualityLog(@"file_packet_scan_failed", nil, @{@"reason": failure, @"reader_status": @(reader.status),
+            @"error_domain": reader.error.domain ?: @"none", @"error_code": @(reader.error.code), @"tracks": statistics});
+        [reader cancelReading]; return failure;
+    }
     for (DKOriginalTrackScan *scan in tracks) {
         if (scan.samples == 0 || scan.bytes <= 0) return @"empty_media_track";
         double duration = CMTimeGetSeconds(scan.output.track.timeRange.duration), start = CMTimeGetSeconds(scan.output.track.timeRange.start);
         if (!isfinite(duration) || duration <= 0 || !isfinite(start)) return @"invalid_track_duration";
         double tolerance = fmax(0.35, duration * 0.005);
-        if (scan.finalPTS + tolerance < start + duration || scan.firstPTS > start + tolerance) return @"truncated_media_track";
+        if (scan.finalPTS + tolerance < start + duration || scan.firstPTS > start + tolerance) {
+            DKVideoQualityLog(@"file_track_truncated", nil, @{@"media_type": scan.output.track.mediaType,
+                @"start": @(start), @"duration": @(duration), @"first_pts": @(scan.firstPTS), @"final_pts": @(scan.finalPTS), @"samples": @(scan.samples)});
+            return @"truncated_media_track";
+        }
         if ([scan.output.track.mediaType isEqualToString:AVMediaTypeVideo]) {
             profile.bitrate = (long long)llround((double)scan.bytes * 8.0 / duration); profile.fps = (double)scan.samples / duration;
         } else if (scan.output.track == [asset tracksWithMediaType:AVMediaTypeAudio].firstObject) {
@@ -266,8 +298,15 @@ static DKVideoQualityProfile *DKProfileFromAsset(AVAsset *asset, NSString **fail
     double videoDuration = CMTimeGetSeconds(video.timeRange.duration), audioDuration = CMTimeGetSeconds(audio.timeRange.duration);
     if (!isfinite(profile.duration) || profile.duration <= 0 || !isfinite(videoDuration) || !isfinite(audioDuration) ||
         fabs(videoDuration - profile.duration) > fmax(0.35, profile.duration * 0.005) ||
-        fabs(audioDuration - profile.duration) > fmax(0.35, profile.duration * 0.005)) { *failure = @"audio_video_duration_mismatch"; return nil; }
+        fabs(audioDuration - profile.duration) > fmax(0.35, profile.duration * 0.005)) {
+        DKVideoQualityLog(@"media_duration_mismatch", nil, @{@"asset_duration": DKProbeMetric(profile.duration),
+            @"video_duration": DKProbeMetric(videoDuration), @"audio_duration": DKProbeMetric(audioDuration),
+            @"video_start": DKProbeMetric(CMTimeGetSeconds(video.timeRange.start)), @"audio_start": DKProbeMetric(CMTimeGetSeconds(audio.timeRange.start))});
+        *failure = @"audio_video_duration_mismatch"; return nil;
+    }
     if (profile.width <= 0 || profile.height <= 0 || !isfinite(profile.fps) || profile.fps <= 0 || profile.bitrate <= 0 || profile.codec < 0) {
+        DKVideoQualityLog(@"media_metrics_unavailable", nil, @{@"width": @(profile.width), @"height": @(profile.height),
+            @"fps": DKProbeMetric(profile.fps), @"video_bps": @(profile.bitrate), @"codec": @(profile.codec), @"codec_name": profile.codecName});
         *failure = @"media_metrics_unavailable"; return nil;
     }
     return profile;
@@ -291,6 +330,8 @@ DKOriginalVideoRequest *DKOriginalProbeURL(NSURL *URL, BOOL fullFile, void (^com
     void (^finish)(DKVideoQualityProfile *, NSString *) = ^(DKVideoQualityProfile *profile, NSString *reason) {
         if (finished) return;
         finished = YES; [asset cancelLoading]; [sizeRequest cancel]; [token setCancellationHandler:^{}];
+        if (reason) DKVideoQualityLog(@"media_probe_failed", nil, @{@"reason": reason, @"full_file": @(fullFile),
+            @"local_file": @(URL.isFileURL), @"actual_bytes": @(actualBytes), @"profile": [pendingProfile diagnosticFields] ?: @{}});
         if (!token.isCancelled) completion(profile, reason);
     };
     void (^ready)(void) = ^{
@@ -316,8 +357,14 @@ DKOriginalVideoRequest *DKOriginalProbeURL(NSURL *URL, BOOL fullFile, void (^com
     [asset loadValuesAsynchronouslyForKeys:@[@"tracks", @"duration", @"playable", @"metadata"] completionHandler:^{
         dispatch_async(queue, ^{
             if (finished || token.isCancelled) return;
-            for (NSString *key in @[@"tracks", @"duration", @"playable"])
-                if ([asset statusOfValueForKey:key error:NULL] != AVKeyValueStatusLoaded) { finish(nil, @"asset_metadata_unavailable"); return; }
+            for (NSString *key in @[@"tracks", @"duration", @"playable"]) {
+                NSError *error = nil;
+                AVKeyValueStatus status = [asset statusOfValueForKey:key error:&error];
+                if (status != AVKeyValueStatusLoaded) {
+                    DKVideoQualityLog(@"asset_metadata_failed", nil, @{@"key": key, @"status": @(status), @"error_domain": error.domain ?: @"none", @"error_code": @(error.code)});
+                    finish(nil, @"asset_metadata_unavailable"); return;
+                }
+            }
             if (!asset.playable) { finish(nil, @"asset_not_playable"); return; }
             if ([asset tracksWithMediaType:AVMediaTypeVideo].count != 1 || [asset tracksWithMediaType:AVMediaTypeAudio].count == 0) { finish(nil, @"missing_or_ambiguous_tracks"); return; }
             dispatch_group_t group = dispatch_group_create();
@@ -334,7 +381,14 @@ DKOriginalVideoRequest *DKOriginalProbeURL(NSURL *URL, BOOL fullFile, void (^com
                 if (finished || token.isCancelled) return;
                 for (AVAssetTrack *track in tracks) {
                     NSArray *keys = [track.mediaType isEqualToString:AVMediaTypeVideo] ? videoKeys : audioKeys;
-                    for (NSString *key in keys) if ([track statusOfValueForKey:key error:NULL] != AVKeyValueStatusLoaded) { finish(nil, @"track_metadata_unavailable"); return; }
+                    for (NSString *key in keys) {
+                        NSError *error = nil;
+                        AVKeyValueStatus status = [track statusOfValueForKey:key error:&error];
+                        if (status != AVKeyValueStatusLoaded) {
+                            DKVideoQualityLog(@"track_metadata_failed", nil, @{@"media_type": track.mediaType, @"key": key, @"status": @(status), @"error_domain": error.domain ?: @"none", @"error_code": @(error.code)});
+                            finish(nil, @"track_metadata_unavailable"); return;
+                        }
+                    }
                 }
                 NSString *failure = nil; pendingProfile = DKProfileFromAsset(asset, &failure);
                 if (!pendingProfile) { finish(nil, failure ?: @"media_metrics_unavailable"); return; }
