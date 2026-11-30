@@ -20,9 +20,9 @@ permissions:
 
 jobs:
   build:
-    # Pinned on purpose: the glass tab bar needs an iOS 26 SDK, and the macos-latest label
-    # migrates gradually — falling back to macOS 15 breaks the build on undeclared symbols.
-    runs-on: macos-26
+    # Keep the iOS 26 SDK/simulator required by the glass tab bar. The standard Intel
+    # image has the same SDK generation and avoids confirmed arm64 runner capacity failures.
+    runs-on: macos-26-intel
     outputs:
       version: ${{ steps.package.outputs.version }}
     env:
@@ -61,7 +61,7 @@ jobs:
         run: |
           theos_head=$(git ls-remote https://github.com/roothide/theos HEAD | cut -f 1)
           sdks_head=$(git ls-remote https://github.com/theos/sdks HEAD | cut -f 1)
-          echo "THEOS_CACHE_KEY=${{ runner.os }}-${theos_head}-${sdks_head}-logos-${THEOS_LOGOS_REV}" >> "$GITHUB_ENV"
+          echo "THEOS_CACHE_KEY=${{ runner.os }}-${{ runner.arch }}-${theos_head}-${sdks_head}-logos-${THEOS_LOGOS_REV}" >> "$GITHUB_ENV"
 
       - name: Cache Dye Theos toolchain
         uses: actions/cache@v4
