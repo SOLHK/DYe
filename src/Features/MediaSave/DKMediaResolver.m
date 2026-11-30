@@ -1,5 +1,6 @@
 #import "DKMediaResolver.h"
 #import "DKVideoQualityRuntime.h"
+#import "DKOriginalVideoService.h"
 
 id DKMediaValue(id object, NSString *key) {
     if (!object || !key.length) return nil;
@@ -30,7 +31,37 @@ static NSDictionary *DKURLModel(id model) {
     id width = DKMediaValue(model, @"imageWidth"), height = DKMediaValue(model, @"imageHeight");
     if ([width isKindOfClass:NSNumber.class]) dict[@"w"] = width;
     if ([height isKindOfClass:NSNumber.class]) dict[@"h"] = height;
+    id bytes = DKMediaValue(model, @"sizeByte") ?: DKMediaValue(model, @"dataSize");
+    if ([bytes respondsToSelector:@selector(longLongValue)]) dict[@"bytes"] = @([bytes longLongValue]);
     return dict;
+}
+
+static NSNumber *DKMediaHDRValue(id value) {
+    if ([value isKindOfClass:NSNumber.class]) return @([value integerValue] > 0);
+    if (![value isKindOfClass:NSString.class]) return nil;
+    NSString *text = [value lowercaseString];
+    if ([text isEqualToString:@"0"] || [text isEqualToString:@"sdr"]) return @NO;
+    if ([text containsString:@"hdr"] || [text containsString:@"hlg"] || [text containsString:@"pq"] ||
+        [text containsString:@"dolby"] || text.integerValue > 0) return @YES;
+    return nil;
+}
+
+static NSDictionary *DKRawVideoAddress(id value) {
+    if (![value isKindOfClass:NSDictionary.class]) return nil;
+    NSDictionary *raw = value;
+    NSArray *urls = DKStrings(raw[@"url_list"] ?: raw[@"originURLList"]);
+    if (!urls.count) return nil;
+    NSMutableDictionary *address = [@{@"urls": urls} mutableCopy];
+    NSDictionary *mapping = @{@"key": @[@"url_key", @"URLKey"], @"uri": @[@"uri", @"URI"],
+                              @"w": @[@"width", @"imageWidth"], @"h": @[@"height", @"imageHeight"],
+                              @"bytes": @[@"data_size", @"sizeByte"]};
+    for (NSString *target in mapping) {
+        for (NSString *source in mapping[target]) {
+            id field = raw[source];
+            if ([field isKindOfClass:NSString.class] || [field isKindOfClass:NSNumber.class]) { address[target] = field; break; }
+        }
+    }
+    return address;
 }
 
 static NSDictionary *DKVideo(id video) {
@@ -39,8 +70,12 @@ static NSDictionary *DKVideo(id video) {
     DKVideoQualityBypassBegin();
     NSMutableDictionary *dict = [NSMutableDictionary dictionary];
     NSMutableArray *gears = [NSMutableArray array];
-    id models = DKMediaValue(video, @"bitrateModels");
-    for (id model in [models isKindOfClass:NSArray.class] ? models : @[]) {
+    NSMutableArray *models = [NSMutableArray array];
+    for (NSString *key in @[@"bitrateModels", @"manualBitrateModels"]) {
+        id list = DKMediaValue(video, key);
+        if ([list isKindOfClass:NSArray.class]) [models addObjectsFromArray:list];
+    }
+    for (id model in models) {
         NSString *fmt = DKMediaValue(model, @"format");
         if ([fmt isKindOfClass:NSString.class] && [fmt caseInsensitiveCompare:@"dash"] == NSOrderedSame) continue;
         NSDictionary *addr = DKURLModel(DKMediaValue(model, @"playAddr"));
@@ -49,11 +84,37 @@ static NSDictionary *DKVideo(id video) {
         id codec = DKMediaValue(model, @"isH265"), bitrate = DKMediaValue(model, @"bitrate"), name = DKMediaValue(model, @"gearName");
         id fps = DKMediaValue(model, @"FPS") ?: DKMediaValue(model, @"fps");
         id qtype = DKMediaValue(model, @"qualityType");
+        id hdr = DKMediaValue(model, @"HDRType") ?: DKMediaValue(model, @"hdrType");
         if (codec) gear[@"codec"] = codec;
         if (bitrate) gear[@"bitrate"] = bitrate;
         if ([name isKindOfClass:NSString.class]) gear[@"gear"] = name;
         if (fps) gear[@"fps"] = fps;
         if (qtype) gear[@"qtype"] = qtype;
+        NSNumber *hdrValue = DKMediaHDRValue(hdr);
+        if (hdrValue) gear[@"hdr"] = hdrValue;
+        [gears addObject:gear];
+    }
+    // 某些宿主版本仅在 raw data 中下发高档元数据，不能因 model getter 缺项而忽略。
+    id rawGears = DKMediaValue(video, @"bitrateRawData");
+    for (id value in [rawGears isKindOfClass:NSArray.class] ? rawGears : @[]) {
+        if (![value isKindOfClass:NSDictionary.class]) continue;
+        NSDictionary *raw = value;
+        if ([raw[@"format"] isKindOfClass:NSString.class] && [raw[@"format"] caseInsensitiveCompare:@"dash"] == NSOrderedSame) continue;
+        NSDictionary *addr = DKRawVideoAddress(raw[@"play_addr"] ?: raw[@"playAddr"]);
+        if (!addr) continue;
+        NSMutableDictionary *gear = [@{@"addr": addr} mutableCopy];
+        NSDictionary *mapping = @{@"codec": @[@"is_h265", @"isH265"], @"bitrate": @[@"bit_rate", @"bitrate"],
+                                  @"gear": @[@"gear_name", @"gearName"], @"fps": @[@"FPS", @"fps"],
+                                  @"qtype": @[@"quality_type", @"qualityType"]};
+        for (NSString *target in mapping) {
+            for (NSString *source in mapping[target]) {
+                id field = raw[source];
+                if ([field isKindOfClass:NSString.class] || [field isKindOfClass:NSNumber.class]) { gear[target] = field; break; }
+            }
+        }
+        if (!gear[@"codec"] && [raw[@"is_bytevc1"] boolValue]) gear[@"codec"] = @1;
+        NSNumber *hdr = DKMediaHDRValue(raw[@"HDR_type"] ?: raw[@"hdrType"]);
+        if (hdr) gear[@"hdr"] = hdr;
         [gears addObject:gear];
     }
     dict[@"bitrates"] = gears;
@@ -79,6 +140,10 @@ static NSDictionary *DKVideo(id video) {
 NSDictionary *DKResolveAweme(id aweme) {
     if (!aweme) return @{};
     NSMutableDictionary *dict = [NSMutableDictionary dictionary];
+    NSString *awemeID = DKVideoQualityAwemeID(aweme);
+    if (awemeID.length) dict[@"awemeID"] = awemeID;
+    NSString *share = DKVideoQualityPublicShareURL(aweme);
+    if (share.length) dict[@"shareURL"] = share;
     id type = DKMediaValue(aweme, @"awemeType"), index = DKMediaValue(aweme, @"currentImageIndex");
     if (type) dict[@"type"] = type;
     if (index) dict[@"currentIndex"] = index;

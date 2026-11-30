@@ -1,0 +1,69 @@
+{
+  "code": 0,
+  "msg": "成功",
+  "data": {
+    "video_id": "v0d00fg10000dc4j5ivog65i20jirh20",
+    "play_count": 933,
+    "play_count_available": true,
+    "video_list": [
+      {
+        "url": "https://t.me/DouYinHook",
+        "level": "播放量: 933"
+      },
+      {
+        "url": "https://v5-coldm.douyinvod.com/redacted/redacted/video/tos/redacted/media-1?mime_type=video_mp4",
+        "level": "原画 1920x1380",
+        "fps": "30",
+        "video_size": "289.87 MB · H.265",
+        "size": 289871859
+      },
+      {
+        "url": "https://www.douyin.com/aweme/v1/play/?video_id=v0d00fg10000dc4j5ivog65i20jirh20&is_play_url=1&file_id=redacted-2&sign=redacted&biz_sign=redacted&aid=6383&line=0&source=PackSourceEnum_PUBLISH",
+        "level": "1502x1080",
+        "fps": "30",
+        "video_size": "26.31 MB · H.265",
+        "size": 26313660
+      },
+      {
+        "url": "https://www.douyin.com/aweme/v1/play/?video_id=v0d00fg10000dc4j5ivog65i20jirh20&is_play_url=1&file_id=redacted-3&sign=redacted&biz_sign=redacted&aid=6383&line=0&source=PackSourceEnum_PUBLISH",
+        "level": "1002x720",
+        "fps": "30",
+        "video_size": "43.75 MB · H.264",
+        "size": 43752601
+      },
+      {
+        "url": "https://www.douyin.com/aweme/v1/play/?video_id=v0d00fg10000dc4j5ivog65i20jirh20&is_play_url=1&file_id=redacted-4&sign=redacted&biz_sign=redacted&aid=6383&line=0&source=PackSourceEnum_PUBLISH",
+        "level": "1002x720",
+        "fps": "30",
+        "video_size": "20.52 MB · H.265",
+        "size": 20516626
+      },
+      {
+        "url": "https://www.douyin.com/aweme/v1/play/?video_id=v0d00fg10000dc4j5ivog65i20jirh20&is_play_url=1&file_id=redacted-5&sign=redacted&biz_sign=redacted&aid=6383&line=0&source=PackSourceEnum_PUBLISH",
+        "level": "802x576",
+        "fps": "30",
+        "video_size": "37.06 MB · H.264",
+        "size": 37061945
+      },
+      {
+        "url": "https://www.douyin.com/aweme/v1/play/?video_id=v0d00fg10000dc4j5ivog65i20jirh20&is_play_url=1&file_id=redacted-6&sign=redacted&biz_sign=redacted&aid=6383&line=0&source=PackSourceEnum_PUBLISH",
+        "level": "802x576",
+        "fps": "30",
+        "video_size": "17.48 MB · H.265",
+        "size": 17477163
+      }
+    ],
+    "media_type": "video",
+    "video_url": "https://v5-coldm.douyinvod.com/redacted/redacted/video/tos/redacted/media-1?mime_type=video_mp4",
+    "video": "https://v5-coldm.douyinvod.com/redacted/redacted/video/tos/redacted/media-1?mime_type=video_mp4",
+    "url": "https://v5-coldm.douyinvod.com/redacted/redacted/video/tos/redacted/media-1?mime_type=video_mp4",
+    "videos": [
+      "https://v5-coldm.douyinvod.com/redacted/redacted/video/tos/redacted/media-1?mime_type=video_mp4"
+    ],
+    "cover": "https://p3-pc-sign.douyinpic.com/redacted/cover.jpeg",
+    "pics": "https://p3-pc-sign.douyinpic.com/redacted/cover.jpeg",
+    "images": [],
+    "img": [],
+    "image_list": []
+  }
+}

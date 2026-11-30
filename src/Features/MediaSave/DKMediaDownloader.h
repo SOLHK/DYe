@@ -6,6 +6,8 @@
 
 // 校验通过返回 nil，否则返回原因。
 typedef NSString *(^DKMediaValidator)(NSURL *file);
+// 视频校验可异步探测 AVAsset，并能与当前候选的真实指标作对照。
+typedef void (^DKMediaCandidateValidator)(NSURL *file, DKMediaCandidate *candidate, void (^done)(NSString *error));
 typedef void (^DKMediaFetchCompletion)(NSURL *file, DKMediaCandidate *candidate, NSString *url, NSString *error);
 
 @interface DKMediaDownloader : NSObject
@@ -15,6 +17,10 @@ typedef void (^DKMediaFetchCompletion)(NSURL *file, DKMediaCandidate *candidate,
 - (void)fetch:(NSArray<DKMediaCandidate *> *)candidates
        accept:(NSString *)accept
      validate:(DKMediaValidator)validate
+   completion:(DKMediaFetchCompletion)completion;
+- (void)fetch:(NSArray<DKMediaCandidate *> *)candidates
+       accept:(NSString *)accept
+ validateCandidate:(DKMediaCandidateValidator)validate
    completion:(DKMediaFetchCompletion)completion;
 - (void)cancel;
 @end

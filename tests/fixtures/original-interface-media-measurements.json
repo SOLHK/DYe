@@ -1,0 +1,102 @@
+{
+  "observed_at": "2026-11-30T13:02:08Z",
+  "aweme_id": "7533111941145840931",
+  "public_share_url": "https://www.douyin.com/video/7533111941145840931",
+  "media_uri": "v0d00fg10000d25f7v7og65itv0df6ng",
+  "old_ratio_default": {
+    "total_bytes": 55879539,
+    "download_complete": false,
+    "streams": [
+      {
+        "codec_type": "audio",
+        "codec_name": "aac",
+        "profile": "LC",
+        "r_frame_rate": "0/0",
+        "avg_frame_rate": "0/0",
+        "duration": "593.733991",
+        "bit_rate": "128012",
+        "nb_frames": "25572",
+        "sample_rate": "44100",
+        "channels": 2
+      },
+      {
+        "codec_type": "video",
+        "codec_name": "h264",
+        "profile": "High",
+        "width": 1280,
+        "height": 720,
+        "pix_fmt": "yuv420p",
+        "color_space": "bt709",
+        "color_transfer": "bt709",
+        "color_primaries": "bt709",
+        "r_frame_rate": "30/1",
+        "avg_frame_rate": "30/1",
+        "duration": "593.700000",
+        "bit_rate": "616247",
+        "nb_frames": "17811"
+      }
+    ],
+    "container_duration": "593.733991",
+    "container_tags": {
+      "major_brand": "isom",
+      "minor_version": "512",
+      "compatible_brands": "isomiso2avc1mp41",
+      "comment": "vid:v0d00fg10000d25f7v7og65itv0df6ng",
+      "encoder": "Lavf58.76.100"
+    }
+  },
+  "third_party_candidate": {
+    "total_bytes": 89225940,
+    "download_complete": true,
+    "streams": [
+      {
+        "codec_type": "video",
+        "codec_name": "hevc",
+        "profile": "Main",
+        "width": 3840,
+        "height": 2160,
+        "pix_fmt": "yuv420p",
+        "color_space": "bt709",
+        "color_transfer": "bt709",
+        "color_primaries": "bt709",
+        "r_frame_rate": "30/1",
+        "avg_frame_rate": "30/1",
+        "duration": "593.700000",
+        "bit_rate": "1145277",
+        "nb_frames": "17811",
+        "nb_read_packets": "17811"
+      },
+      {
+        "codec_type": "audio",
+        "codec_name": "aac",
+        "profile": "HE-AACv2",
+        "r_frame_rate": "0/0",
+        "avg_frame_rate": "0/0",
+        "duration": "593.733991",
+        "bit_rate": "50428",
+        "nb_frames": "12789",
+        "nb_read_packets": "12789",
+        "sample_rate": "44100",
+        "channels": 2
+      }
+    ],
+    "container_duration": "593.733991",
+    "container_tags": {
+      "minor_version": "512",
+      "major_brand": "isom",
+      "compatible_brands": "isomiso2mp41",
+      "comment": "vid:v0d00fg10000d25f7v7og65itv0df6ng",
+      "encoder": "Lavf58.76.100"
+    }
+  },
+  "verification": {
+    "full_file_packet_scan": "passed; video packet count 17811/17811, audio 12789/12789",
+    "decode_head": "passed; first 1 second of both streams",
+    "decode_tail": "passed; from 592 seconds through end of both streams",
+    "full_decode": "not performed",
+    "device_playback": "not performed",
+    "author_original_proven": false,
+    "old_range_bytes": 8388608,
+    "new_file_sha256": "6af1fc516f3173b4b94ca5442c4d419d155ea7e52b6911fad8d5fd76bbee4539"
+  }
+}

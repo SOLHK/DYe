@@ -5,6 +5,7 @@
     DKMediaCandidate *candidate = [self new];
     candidate.urls = urls ?: @[];
     candidate.tag = tag ?: @"";
+    candidate.source = @"native";
     return candidate;
 }
 @end
@@ -16,6 +17,7 @@
     item.primary = primary ?: @[];
     item.paired = @[];
     item.music = @[];
+    item.nativeCandidates = @[];
     return item;
 }
 @end

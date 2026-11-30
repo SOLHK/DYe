@@ -1,5 +1,6 @@
 #import "DKMediaSelect.h"
 #import "DKKeys.h"
+#import "DKOriginalVideoService.h"
 #import <string.h>
 
 static NSArray *DKArray(id value) { return [value isKindOfClass:NSArray.class] ? value : nil; }
@@ -84,57 +85,36 @@ static long long DKAddrArea(NSDictionary *addr, NSString *gear) {
     return side * side;
 }
 
-static BOOL DKSelectValidVideoID(NSString *vid) {
-    if (![vid isKindOfClass:NSString.class] || vid.length < 12 || vid.length > 64) return NO;
-    const char *utf8 = vid.UTF8String;
-    return utf8 != NULL && DKVideoIDIsValid(utf8, strlen(utf8)) != 0;
-}
-
-static NSString *DKSelectVideoIDFromAddr(NSDictionary *addr) {
-    if (!addr) return nil;
-    NSString *uri = DKString(addr[@"uri"]);
-    if (DKSelectValidVideoID(uri)) return uri;
-    for (id raw in DKArray(addr[@"urls"])) {
-        NSString *url = DKString(raw);
-        if (!url.length) continue;
-        NSURLComponents *components = [NSURLComponents componentsWithString:url];
-        for (NSURLQueryItem *item in components.queryItems) {
-            if ([item.name isEqualToString:@"video_id"] && DKSelectValidVideoID(item.value)) return item.value;
-        }
-    }
-    NSString *key = DKString(addr[@"key"]);
-    if (key.length >= 16) {
-        NSRange sep = [key rangeOfString:@"_"];
-        NSString *prefix = (sep.location != NSNotFound) ? [key substringToIndex:sep.location] : key;
-        if (prefix.length >= 16 && DKSelectValidVideoID(prefix)) return prefix;
-    }
-    return nil;
-}
-
-static NSString *DKSelectOriginalDirectURL(NSDictionary *video) {
-    NSString *vid = DKString(video[@"vid"]);
-    if (!DKSelectValidVideoID(vid)) vid = DKSelectVideoIDFromAddr(DKDict(video[@"play"]));
-    if (!DKSelectValidVideoID(vid)) vid = DKSelectVideoIDFromAddr(DKDict(video[@"h264"]));
-    if (!DKSelectValidVideoID(vid)) {
-        for (id value in DKArray(video[@"bitrates"])) {
-            vid = DKSelectVideoIDFromAddr(DKDict(DKDict(value)[@"addr"]));
-            if (DKSelectValidVideoID(vid)) break;
-        }
-    }
-    if (!DKSelectValidVideoID(vid)) return nil;
-    return [NSString stringWithFormat:@"https://aweme.snssdk.com/aweme/v1/play/?video_id=%@&ratio=default&line=0", vid];
+static DKVideoQualityProfile *DKSelectNativeProfile(NSDictionary *addr, NSDictionary *gear) {
+    DKVideoQualityProfile *profile = [DKVideoQualityProfile new];
+    profile.width = DKInteger(addr[@"w"]);
+    profile.height = DKInteger(addr[@"h"]);
+    profile.bytes = DKInteger(addr[@"bytes"]);
+    profile.fps = [gear[@"fps"] respondsToSelector:@selector(doubleValue)] ? [gear[@"fps"] doubleValue] : 0;
+    profile.bitrate = DKInteger(gear[@"bitrate"]);
+    NSString *codec = DKSelectCodecOfKey(DKString(addr[@"key"]));
+    profile.codec = gear[@"codec"] ? DKInteger(gear[@"codec"])
+        : ([codec isEqualToString:@"h264"] ? 0 : ([codec isEqualToString:@"bytevc1"] ? 1 : -1));
+    profile.codecName = profile.codec == 0 ? @"avc1" : (profile.codec == 1 ? @"hvc1" : @"unknown");
+    profile.hdr = gear[@"hdr"] ? DKInteger(gear[@"hdr"]) : -1;
+    profile.hasVideo = 1;
+    // 完整音轨、时长及编码细节由共享远端探测及下载后验证确认。
+    profile.hasAudio = -1;
+    profile.measured = NO;
+    return profile;
 }
 
 NSArray<DKMediaCandidate *> *DKSelectVideoCandidatesWithMode(NSDictionary *video, DKDownloadVideoCodecMode mode) {
     NSMutableArray<DKMediaCandidate *> *out = [NSMutableArray array];
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
-    void (^addURLs)(NSArray<NSString *> *, NSString *) = ^(NSArray<NSString *> *urls, NSString *tag) {
+    void (^add)(NSDictionary *, NSString *, NSDictionary *) = ^(NSDictionary *addr, NSString *tag, NSDictionary *gear) {
+        NSArray<NSString *> *urls = DKSelectCleanURLs(addr[@"urls"]);
         if (!urls.count || [seen containsObject:urls.firstObject]) return;
         [seen addObject:urls.firstObject];
-        [out addObject:[DKMediaCandidate candidateWithURLs:urls tag:tag]];
-    };
-    void (^add)(NSDictionary *, NSString *) = ^(NSDictionary *addr, NSString *tag) {
-        addURLs(DKSelectCleanURLs(addr[@"urls"]), tag);
+        DKMediaCandidate *candidate = [DKMediaCandidate candidateWithURLs:urls tag:tag];
+        candidate.qualityProfile = DKSelectNativeProfile(addr, gear);
+        candidate.declaredArea = DKAddrArea(addr, DKString(gear[@"gear"]));
+        [out addObject:candidate];
     };
 
     // is_h265：0 为 H.264，1 为 bytevc1（标准 HEVC），2 为 bytevc2（相册不可解码）。
@@ -145,26 +125,25 @@ NSArray<DKMediaCandidate *> *DKSelectVideoCandidatesWithMode(NSDictionary *video
         long long codec = DKInteger(gear[@"codec"]);
         if (!addr || codec < 0 || codec > 1) continue;
         if ([DKSelectCodecOfKey(DKString(addr[@"key"])) isEqualToString:@"bytevc2"]) continue;
+        if (!DKSelectCleanURLs(addr[@"urls"]).count) continue;
         [gears addObject:gear];
     }
     [gears sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
         NSString *ga = DKString(a[@"gear"]), *gb = DKString(b[@"gear"]);
         DKVideoGearMetric ma = {
             DKAddrArea(a[@"addr"], ga), DKInteger(a[@"bitrate"]), (int)DKInteger(a[@"codec"]), 1,
-            (int)DKInteger(a[@"fps"]), 0, DKVideoGearIsOriginal(ga.UTF8String, DKInteger(a[@"qtype"])), 0, 0
+            (int)DKInteger(a[@"fps"]), (int)DKInteger(a[@"hdr"]), DKVideoGearIsOriginal(ga.UTF8String, DKInteger(a[@"qtype"])), 0, 0
         };
         DKVideoGearMetric mb = {
             DKAddrArea(b[@"addr"], gb), DKInteger(b[@"bitrate"]), (int)DKInteger(b[@"codec"]), 1,
-            (int)DKInteger(b[@"fps"]), 0, DKVideoGearIsOriginal(gb.UTF8String, DKInteger(b[@"qtype"])), 0, 0
+            (int)DKInteger(b[@"fps"]), (int)DKInteger(b[@"hdr"]), DKVideoGearIsOriginal(gb.UTF8String, DKInteger(b[@"qtype"])), 0, 0
         };
         int cmp = DKVideoGearCompareForDownload(ma, mb, mode);
         return cmp < 0 ? NSOrderedAscending : (cmp > 0 ? NSOrderedDescending : NSOrderedSame);
     }];
 
-    // 「原画直链」下载：若下发档位已存在免转码 original_* 或高于 1080p30 的 4K/2K/60fps 热节点档位，先排此类更高清热档，
-    // 再排服务端 vid 直链（ratio=default 常为 1080p30，直接置顶会反向把 4K/2K/60fps 降成 1080p30），随后接完整回退链。
-    NSString *directURL = (mode == DKDownloadVideoCodecOriginalDirect) ? DKSelectOriginalDirectURL(video) : nil;
-
+    // 此处只构建原生候选。原画下载在任务开始时先调用共享解析器，
+    // 通过实际媒体探测比较后再插入第三方候选；不再构造 ratio=default 直链。
     NSDictionary *h264 = DKDict(video[@"h264"]);
     NSDictionary *play = DKDict(video[@"play"]);
     NSString *playCodec = DKSelectCodecOfKey(DKString(play[@"key"]));
@@ -176,42 +155,81 @@ NSArray<DKMediaCandidate *> *DKSelectVideoCandidatesWithMode(NSDictionary *video
         NSDictionary *addr = gear[@"addr"];
         NSString *tag = [NSString stringWithFormat:@"%@ %lldx%lld %@", DKInteger(gear[@"codec"]) == 1 ? @"bytevc1" : @"h264",
                          DKInteger(addr[@"w"]), DKInteger(addr[@"h"]), DKString(gear[@"gear"]) ?: @""];
-        add(addr, tag);
+        add(addr, tag, gear);
     };
 
     if (mode == DKDownloadVideoCodecH264) {
         // 先排全部 H.264 档位与 play_addr_h264，缺失时再回退 H.265/play_addr。
         for (NSDictionary *gear in gears) if (DKInteger(gear[@"codec"]) == 0) addGear(gear);
-        if (h264) add(h264, h264Tag);
-        if (playUsable && [playCodec isEqualToString:@"h264"]) add(play, playTag);
+        if (h264) add(h264, h264Tag, @{@"codec": @0});
+        if (playUsable && [playCodec isEqualToString:@"h264"]) add(play, playTag, nil);
         for (NSDictionary *gear in gears) if (DKInteger(gear[@"codec"]) == 1) addGear(gear);
-        if (playUsable) add(play, playTag);
+        if (playUsable) add(play, playTag, nil);
         return out;
     }
 
     if (mode == DKDownloadVideoCodecH265) {
         // 先排全部 H.265(ByteVC1) 档位，缺失时自动回退 H.264。
         for (NSDictionary *gear in gears) if (DKInteger(gear[@"codec"]) == 1) addGear(gear);
-        if (playUsable && [playCodec isEqualToString:@"bytevc1"]) add(play, playTag);
+        if (playUsable && [playCodec isEqualToString:@"bytevc1"]) add(play, playTag, nil);
         for (NSDictionary *gear in gears) if (DKInteger(gear[@"codec"]) == 0) addGear(gear);
-        if (h264) add(h264, h264Tag);
-        if (playUsable) add(play, playTag);
+        if (h264) add(h264, h264Tag, @{@"codec": @0});
+        if (playUsable) add(play, playTag, nil);
         return out;
     }
 
-    if (mode == DKDownloadVideoCodecOriginalDirect && directURL.length) {
-        for (NSDictionary *gear in gears) {
-            NSString *gName = DKString(gear[@"gear"]);
-            BOOL isOrig = DKVideoGearIsOriginal(gName.UTF8String, DKInteger(gear[@"qtype"])) != 0;
-            BOOL higherThanDefault = (DKAddrArea(gear[@"addr"], gName) > 1920LL * 1080LL) || (DKInteger(gear[@"fps"]) >= 48);
-            if (isOrig || higherThanDefault) addGear(gear);
-        }
-        addURLs(@[directURL], @"original_direct");
-    }
-
     for (NSDictionary *gear in gears) addGear(gear);
-    if (h264) add(h264, h264Tag);
-    if (playUsable) add(play, playTag);
+    if (h264) add(h264, h264Tag, @{@"codec": @0});
+    if (playUsable) add(play, playTag, nil);
+    // 通用 play/h264 字段也可能含有比 bitrateModels 更高的完整档位；参与同一排序。
+    [out sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(DKMediaCandidate *a, DKMediaCandidate *b) {
+        DKVideoQualityProfile *pa = a.qualityProfile, *pb = b.qualityProfile;
+        DKVideoGearMetric ma = {a.declaredArea, pa.bitrate, (int)pa.codec, 1, (int)pa.fps, pa.hdr == 1, 0, 0, 0};
+        DKVideoGearMetric mb = {b.declaredArea, pb.bitrate, (int)pb.codec, 1, (int)pb.fps, pb.hdr == 1, 0, 0, 0};
+        int result = DKVideoGearCompareForDownload(ma, mb, mode);
+        return result < 0 ? NSOrderedAscending : (result > 0 ? NSOrderedDescending : NSOrderedSame);
+    }];
+    return out;
+}
+
+NSArray<DKOriginalVideoCandidate *> *DKSelectNativeQualityCandidates(NSDictionary *video) {
+    NSMutableArray<DKOriginalVideoCandidate *> *out = [NSMutableArray array];
+    NSMutableDictionary<NSString *, NSNumber *> *areas = [NSMutableDictionary dictionary];
+    NSString *videoID = DKString(video[@"vid"]) ?: @"";
+    for (DKMediaCandidate *selected in DKSelectVideoCandidatesWithMode(video, DKDownloadVideoCodecOriginalDirect)) {
+        DKOriginalVideoCandidate *candidate = [DKOriginalVideoCandidate new];
+        candidate.urls = selected.urls;
+        candidate.source = @"native";
+        candidate.videoID = videoID;
+        candidate.gearName = selected.tag;
+        candidate.profile = [selected.qualityProfile copy];
+        areas[candidate.urls.firstObject] = @(selected.declaredArea);
+        [out addObject:candidate];
+    }
+    // Compatibility is a download concern. ByteVC2/raw-only higher native streams
+    // still constrain whether a third-party replacement can be called an upgrade.
+    for (id value in DKArray(video[@"bitrates"])) {
+        NSDictionary *gear = DKDict(value);
+        if (!gear) continue;
+        NSDictionary *addr = DKDict(gear[@"addr"]);
+        NSArray<NSString *> *urls = DKSelectCleanURLs(addr[@"urls"]);
+        if (!urls.count || areas[urls.firstObject]) continue;
+        DKOriginalVideoCandidate *candidate = [DKOriginalVideoCandidate new];
+        candidate.urls = urls;
+        candidate.source = @"native";
+        candidate.videoID = videoID;
+        candidate.gearName = DKString(gear[@"gear"]) ?: @"native_unclassified";
+        candidate.profile = DKSelectNativeProfile(addr, gear);
+        areas[urls.firstObject] = @(DKAddrArea(addr, DKString(gear[@"gear"])));
+        [out addObject:candidate];
+    }
+    [out sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(DKOriginalVideoCandidate *a, DKOriginalVideoCandidate *b) {
+        DKVideoQualityProfile *pa = a.profile, *pb = b.profile;
+        DKVideoGearMetric ma = {[areas[a.urls.firstObject] longLongValue], pa.bitrate, (int)pa.codec, 1, (int)pa.fps, pa.hdr == 1, 0, 0, 0};
+        DKVideoGearMetric mb = {[areas[b.urls.firstObject] longLongValue], pb.bitrate, (int)pb.codec, 1, (int)pb.fps, pb.hdr == 1, 0, 0, 0};
+        int result = DKVideoGearCompareForDownload(ma, mb, DKDownloadVideoCodecOriginalDirect);
+        return result < 0 ? NSOrderedAscending : (result > 0 ? NSOrderedDescending : NSOrderedSame);
+    }];
     return out;
 }
 
@@ -281,6 +299,12 @@ DKMediaSaveItem *DKSelectAwemeMain(NSDictionary *aweme) {
     }
     DKMediaSaveItem *item = [DKMediaSaveItem itemWithKind:DKMediaKindVideo primary:videos];
     item.music = DKSelectPlainCandidates(DKDict(aweme[@"music"])[@"urls"], @"music");
+    item.awemeID = DKString(aweme[@"awemeID"]);
+    item.shareURL = DKString(aweme[@"shareURL"]);
+    item.originalRequested = DKDownloadVideoCodecNormalizeMode([NSUserDefaults.standardUserDefaults integerForKey:DKKeyMediaSaveVideoCodec]) == DKDownloadVideoCodecOriginalDirect;
+    for (DKMediaCandidate *videoCandidate in videos) videoCandidate.awemeID = item.awemeID;
+    item.nativeCandidates = DKSelectNativeQualityCandidates(video);
+    item.nativeQualityFloor = item.nativeCandidates.firstObject.profile;
     return item;
 }
 

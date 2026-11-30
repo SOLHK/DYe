@@ -84,12 +84,12 @@ static void check_gear_ranking_playback_and_download(void) {
     DKVideoGearMetric bvc2_1080_30     = { 1080LL * 1920LL, 5500000LL, 2, 1, 30, 0, 0, 0, 0 };
     DKVideoGearMetric cold_1080_30     = { 1080LL * 1920LL, 6000000LL, 0, 1, 30, 0, 0, 0, 1 };
 
-    // 1. Valid URL & complete muxed MP4 & hot CDN always win first
+    // 1. Valid URL and complete muxed MP4 win; cold label never overrides real quality
     assert(DKVideoGearCompareForPlayback(h264_720_30, broken_4k) < 0);
     assert(DKVideoGearCompareForPlayback(h265_1080_30_hi, h265_4k_dash) < 0);
-    assert(DKVideoGearCompareForPlaybackMode(h265_1080_30_hi, cold_1080_30, DKVideoQualityOriginalDirect) < 0);
+    assert(DKVideoGearCompareForPlaybackMode(h265_1080_30_hi, cold_1080_30, DKVideoQualityOriginalDirect) > 0);
 
-    // 2. True passthrough original_* (q=10000) beats normal ABR gears
+    // 2. Higher bitrate wins here; original_* alone proves no original provenance
     assert(DKVideoGearCompareForPlaybackMode(orig_1080_60, h265_1080_60, DKVideoQualityOriginalDirect) < 0);
     assert(DKVideoGearCompareForPlaybackMode(orig_1080_60, h265_1080_60, DKVideoQualityDouyinHighest) < 0);
 
@@ -102,8 +102,8 @@ static void check_gear_ranking_playback_and_download(void) {
     assert(DKVideoGearCompareForPlaybackMode(h265_1080_60, h264_1080_30, DKVideoQualityOriginalDirect) < 0);
 
     // 5. At equal 1080p30:
-    //    - DouyinHighest prefers hot-CDN ByteVC1 (570k > 515k) over bloated legacy H.264 (1477k)
-    assert(DKVideoGearCompareForPlaybackMode(h265_1080_30_hi, h264_1080_30, DKVideoQualityDouyinHighest) < 0);
+    //    - Highest mode must not assume a lower-bitrate codec has equal visual quality
+    assert(DKVideoGearCompareForPlaybackMode(h265_1080_30_hi, h264_1080_30, DKVideoQualityDouyinHighest) > 0);
     assert(DKVideoGearCompareForPlaybackMode(h265_1080_30_hi, h265_1080_30_lo, DKVideoQualityDouyinHighest) < 0);
     //    - OriginalDirect prefers highest-bitrate qs=0 master stream (1477k) over lower-bps 570k
     assert(DKVideoGearCompareForPlaybackMode(h264_1080_30, h265_1080_30_hi, DKVideoQualityOriginalDirect) < 0);
@@ -124,25 +124,58 @@ static void check_gear_ranking_playback_and_download(void) {
     assert(DKVideoGearCompareForDownload(h265_1080_30_hi, h264_1080_30, DKDownloadVideoCodecH265) < 0);
 }
 
-static void check_mp4_header_and_size_validation(void) {
-    const unsigned char validMP4[16] = {
-        0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'm', 'p', '4', '2', 0x00, 0x00, 0x00, 0x00
-    };
-    const unsigned char htmlErr[] = "<html>403</html>";
-    const unsigned char zeroBox[16] = {
-        0x00, 0x00, 0x00, 0x00, 'f', 't', 'y', 'p', 'm', 'p', '4', '2', 0, 0, 0, 0
-    };
-    assert(DKVideoIsValidMP4Header(validMP4, sizeof(validMP4)) == 1);
-    assert(DKVideoIsValidMP4Header(htmlErr, sizeof(htmlErr)) == 0);
-    assert(DKVideoIsValidMP4Header(zeroBox, sizeof(zeroBox)) == 0);
-    assert(DKVideoIsValidMP4Header(validMP4, 8) == 0);
-    assert(DKVideoIsValidMP4Header(NULL, 16) == 0);
-
-    assert(DKVideoOriginalSizeAcceptable(4096, 5000000) == 0);
-    assert(DKVideoOriginalSizeAcceptable(2000000, 5000000) == 0);
-    assert(DKVideoOriginalSizeAcceptable(4000000, 5000000) == 1);
-    assert(DKVideoOriginalSizeAcceptable(11434363, 4200000) == 1);
-    assert(DKVideoOriginalSizeAcceptable(0, 4200000) == 1);
+static void check_actual_evidence(void) {
+    DKVideoQualityEvidence n = {3840, 2160, 60.0, 18000000, 1, 1, 10.0, 24000000, 1, 1, 1, 1};
+    DKVideoQualityEvidence c = n;
+    assert(DKVideoQualityEvaluate(c, n, 1) == DKQualityAccept);
+    c.width = 1920; c.height = 1080;
+    assert(DKVideoQualityEvaluate(c, n, 0) == DKQualityResolutionLoss);
+    c = n; c.fps = 30;
+    assert(DKVideoQualityEvaluate(c, n, 0) == DKQualityFrameRateLoss);
+    c = n; c.fps = 59.94;
+    assert(DKVideoQualityEvaluate(c, n, 0) == DKQualityAccept);
+    c = n; c.fps = 50;
+    assert(DKVideoQualityEvaluate(c, n, 0) == DKQualityFrameRateLoss);
+    c = n; c.hdr = 0;
+    assert(DKVideoQualityEvaluate(c, n, 0) == DKQualityHDRLoss);
+    c = n; c.bitrate = 9000000;
+    assert(DKVideoQualityEvaluate(c, n, 0) == DKQualityBitrateLoss);
+    c = n; c.codec = 0; c.bitrate = 9000000;
+    assert(DKVideoQualityEvaluate(c, n, 0) == DKQualityBitrateLoss);
+    c = n; c.width = 7680; c.height = 4320; c.fps = 30;
+    assert(DKVideoQualityEvaluate(c, n, 0) == DKQualityFrameRateLoss);
+    c = n; c.duration = 5;
+    assert(DKVideoQualityEvaluate(c, n, 0) == DKQualityDurationMismatch);
+    c = n; c.hasAudio = 0;
+    assert(DKVideoQualityEvaluate(c, n, 0) == DKQualityMissingTracks);
+    c = n; c.hasVideo = 0;
+    assert(DKVideoQualityEvaluate(c, n, 0) == DKQualityMissingTracks);
+    c = n; c.measured = 0;
+    assert(DKVideoQualityEvaluate(c, n, 0) == DKQualityUnverified);
+    c = n; c.complete = 0;
+    assert(DKVideoQualityEvaluate(c, n, 0) == DKQualityAccept);
+    assert(DKVideoQualityEvaluate(c, n, 1) == DKQualityIncomplete);
+    c = n; c.bytes = 1;
+    assert(DKVideoQualityEvaluate(c, n, 1) == DKQualityInvalidFileSize);
+    c = n; c.bytes = 0;
+    assert(DKVideoQualityEvaluate(c, n, 0) == DKQualityAccept);
+    assert(DKVideoQualityEvaluate(c, n, 1) == DKQualityInvalidFileSize);
+    c = n; c.codec = 2;
+    assert(DKVideoQualityEvaluate(c, n, 0) == DKQualityUnsupportedCodec);
+    c = n; c.fps = NAN;
+    assert(DKVideoQualityEvaluate(c, n, 0) == DKQualityUnverified);
+    c = n; c.duration = INFINITY;
+    assert(DKVideoQualityEvaluate(c, n, 0) == DKQualityUnverified);
+    c = n; n.hdr = -1;
+    assert(DKVideoQualityEvaluate(c, n, 0) == DKQualityUnknownBaseline);
+    // Portrait/landscape orientation alone does not change raster quality.
+    n = c; c.width = 2160; c.height = 3840;
+    assert(DKVideoQualityEvaluate(c, n, 1) == DKQualityAccept);
+    // Original/cold marketing labels cannot beat known 4K native resolution.
+    DKVideoGearMetric native = {3840LL * 2160, 5000000, 1, 1, 60, 1, 0, 0, 1};
+    DKVideoGearMetric label = {1920LL * 1080, 9000000, 0, 1, 30, 0, 1, 0, 0};
+    assert(DKVideoGearCompareForPlayback(native, label) < 0);
+    assert(DKVideoGearCompareForDownload(native, label, DKDownloadVideoCodecOriginalDirect) < 0);
 }
 
 int main(void) {
@@ -150,7 +183,7 @@ int main(void) {
     check_video_id_validation();
     check_gear_resolution_and_original_parsing();
     check_gear_ranking_playback_and_download();
-    check_mp4_header_and_size_validation();
-    puts("PASS: Video quality synchronous preload-aligned ranking, 4K/60fps/original detection, and codec selection");
+    check_actual_evidence();
+    puts("PASS: native ranking, measured quality rejection, 4K/60fps/HDR/bitrate protection, codec modes");
     return 0;
 }

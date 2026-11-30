@@ -3,6 +3,7 @@
 #define DKMediaSaveItem_h
 
 #import <Foundation/Foundation.h>
+@class DKVideoQualityProfile, DKOriginalVideoCandidate;
 
 typedef NS_ENUM(NSInteger, DKMediaKind) {
     DKMediaKindVideo,
@@ -16,6 +17,12 @@ typedef NS_ENUM(NSInteger, DKMediaKind) {
 @interface DKMediaCandidate : NSObject
 @property (nonatomic, copy) NSArray<NSString *> *urls;
 @property (nonatomic, copy) NSString *tag;
+@property (nonatomic, copy) NSString *source;
+@property (nonatomic, copy) NSString *awemeID;
+@property (nonatomic, copy) NSString *downloadFallbackReason;
+// 未测量的原生声明仅供排序；下载后必须读取实际轨道重新验证。
+@property (nonatomic, strong) DKVideoQualityProfile *qualityProfile;
+@property (nonatomic, assign) long long declaredArea; // 排序提示，绝不作为实际测量
 + (instancetype)candidateWithURLs:(NSArray<NSString *> *)urls tag:(NSString *)tag;
 @end
 
@@ -27,6 +34,12 @@ typedef NS_ENUM(NSInteger, DKMediaKind) {
 @property (nonatomic, copy) NSArray<DKMediaCandidate *> *paired;
 // 视频缺音轨时补用的背景音乐地址。
 @property (nonatomic, copy) NSArray<DKMediaCandidate *> *music;
+@property (nonatomic, copy) NSString *awemeID;
+@property (nonatomic, copy) NSString *shareURL;
+@property (nonatomic, assign) BOOL originalRequested;
+@property (nonatomic, copy) NSArray<DKOriginalVideoCandidate *> *nativeCandidates;
+@property (nonatomic, strong) DKVideoQualityProfile *nativeQualityFloor;
+@property (nonatomic, copy) NSString *originalFallbackReason;
 + (instancetype)itemWithKind:(DKMediaKind)kind primary:(NSArray<DKMediaCandidate *> *)primary;
 @end
 

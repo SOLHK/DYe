@@ -21,3 +21,7 @@ cat > "${notes_file}" <<NOTES
 - Roothide: \`${name}_${version}_arm64e-roothide.deb\`
 - Dylib: \`${name}.dylib\`
 NOTES
+
+if [[ -f CHANGELOG.md ]]; then
+    awk -v version="$version" '$0 == "## " version { active=1; next } active && /^## / { exit } active { print }' CHANGELOG.md >> "$notes_file"
+fi

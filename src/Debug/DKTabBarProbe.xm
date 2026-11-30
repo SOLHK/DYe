@@ -10,6 +10,7 @@
 #import "DKDoubleColumnFeed.h"
 #import "DKDoubleTapComment.h"
 #import "DKMediaSaveDiagnostics.h"
+#import "DKOriginalVideoService.h"
 #import "DKTabBarProbe.h"
 #import "DKPlusIcon.h"
 #import "DKTabBarAppearance.h"
@@ -1121,6 +1122,8 @@ NSString *DKTabBarProbeReport(void) {
 
     [out appendString:@"\n----- 媒体保存 -----\n"];
     [out appendString:DKMediaSaveDiagnostics()];
+    [out appendString:@"\n----- 原画解析与实际播放证据 -----\n"];
+    [out appendString:DKVideoQualityDiagnostics()];
 
     [out appendString:@"\n----- 评论面板玻璃 -----\n"];
     DKProbeAppendCommentGlass(out);

@@ -9,6 +9,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <ctype.h>
+#include <math.h>
 
 typedef enum {
     DKVideoQualityFollowDouyin = 0,
@@ -81,27 +82,7 @@ static inline int DKVideoIDIsValid(const char *vid, size_t len) {
     return hasAlpha && hasDigit;
 }
 
-// 校验探测到的前 12+ 字节是否为合法 ISO-BMFF MP4 头（剔除 HTML/JSON/403 错页）。
-static inline int DKVideoIsValidMP4Header(const unsigned char *bytes, size_t len) {
-    if (!bytes || len < 12) return 0;
-    if (bytes[4] != 'f' || bytes[5] != 't' || bytes[6] != 'y' || bytes[7] != 'p') return 0;
-    uint32_t boxSize = ((uint32_t)bytes[0] << 24) | ((uint32_t)bytes[1] << 16)
-                     | ((uint32_t)bytes[2] << 8)  | (uint32_t)bytes[3];
-    return boxSize >= 12 && boxSize <= 4096;
-}
-
-// 校验原画直链返回的文件总大小是否合理：
-// 1. 低于 32KB 视为异常/空壳响应直接拒绝；
-// 2. 若已知抖音最高档字节数且直链反而不到最高档的 65%，说明服务端降档了，回退抖音最高档避免反向降画质。
-static inline int DKVideoOriginalSizeAcceptable(long long directBytes, long long bestGearBytes) {
-    if (directBytes > 0 && directBytes < 32768LL) return 0;
-    if (directBytes > 0 && bestGearBytes > 0) {
-        if (directBytes < (bestGearBytes * 65LL) / 100LL) return 0;
-    }
-    return 1;
-}
-
-// 判定是否为抖音服务端未重编码透传原画档（如 "original_1080_0"、"original_2160_1" 或 quality_type == 10000）。
+// 仅识别抖音声明的 original 标签；不是作者未重编码的证据（如 "original_1080_0"、"original_2160_1" 或 quality_type == 10000）。
 static inline int DKVideoGearIsOriginal(const char *gearName, long long qualityType) {
     if (qualityType == 10000) return 1;
     if (!gearName) return 0;
@@ -185,36 +166,23 @@ static inline int DKVideoPlaybackCodecRank(int codec) {
     return 0;
 }
 
-// 按指定播放画质模式比较两个档位：返回 <0 表示 a 优于 b，>0 表示 b 优于 a，0 表示等价。
-// - 共同高优先级：有效地址 -> 完整封装 MP4（非单轨 dash）-> 热边缘 CDN -> 透传原画档（original_* / q=10000）
-//   -> 分辨率面积（4K > 2K > 1080P > 720P）-> 硬件解码（ByteVC1/H264 > ByteVC2）-> 高帧率（120 > 60 > 30）-> HDR；
-// - 同分辨率+同帧率档下：
-//   * 抖音最高档：优先主力热缓存 ByteVC1(HEVC)，同编码取最高码率（体积小 60%、全网边缘命中率最高、零缓冲）；
-//   * 原画直链：优先最高码率母流（qs=0 / 高码率档），同码率优先 ByteVC1。
+// Native ranking uses measurable dimensions first. Labels/CDN names never override
+// resolution, frame rate, HDR or bitrate. Codec preference is only a final tie-break.
 static inline int DKVideoGearCompareForPlaybackMode(DKVideoGearMetric a, DKVideoGearMetric b,
                                                     DKVideoQualityMode mode) {
+    (void)mode;
     if (a.hasValidURL != b.hasValidURL) return a.hasValidURL ? -1 : 1;
     if (a.isDashOnly != b.isDashOnly) return a.isDashOnly ? 1 : -1;
-    if (a.isColdCDN != b.isColdCDN) return a.isColdCDN ? 1 : -1;
-    if (a.isOriginal != b.isOriginal) return a.isOriginal ? -1 : 1;
     if (a.area != b.area) return a.area > b.area ? -1 : 1;
-    int hwA = DKVideoPlaybackIsHardwareCodec(a.codec);
-    int hwB = DKVideoPlaybackIsHardwareCodec(b.codec);
-    if (hwA != hwB) return hwA ? -1 : 1;
-    int fpsA = DKVideoFpsTier(a.fps);
-    int fpsB = DKVideoFpsTier(b.fps);
+    int fpsA = DKVideoFpsTier(a.fps), fpsB = DKVideoFpsTier(b.fps);
     if (fpsA != fpsB) return fpsA > fpsB ? -1 : 1;
     if (a.isHDR != b.isHDR) return a.isHDR ? -1 : 1;
-
-    int rankA = DKVideoPlaybackCodecRank(a.codec);
-    int rankB = DKVideoPlaybackCodecRank(b.codec);
-    if (mode == DKVideoQualityOriginalDirect) {
-        if (a.bitrate != b.bitrate) return a.bitrate > b.bitrate ? -1 : 1;
-        if (rankA != rankB) return rankA > rankB ? -1 : 1;
-        return 0;
-    }
-    if (rankA != rankB) return rankA > rankB ? -1 : 1;
+    int hwA = DKVideoPlaybackIsHardwareCodec(a.codec), hwB = DKVideoPlaybackIsHardwareCodec(b.codec);
+    if (hwA != hwB) return hwA ? -1 : 1;
     if (a.bitrate != b.bitrate) return a.bitrate > b.bitrate ? -1 : 1;
+    int rankA = DKVideoPlaybackCodecRank(a.codec), rankB = DKVideoPlaybackCodecRank(b.codec);
+    if (rankA != rankB) return rankA > rankB ? -1 : 1;
+    if (a.isColdCDN != b.isColdCDN) return a.isColdCDN ? 1 : -1;
     return 0;
 }
 
@@ -223,7 +191,7 @@ static inline int DKVideoGearCompareForPlayback(DKVideoGearMetric a, DKVideoGear
 }
 
 // 下载侧相册兼容档位排序（ByteVC2 与单轨 dash 已在上游剔除）：
-// - 默认 / 原画直链回退链：优先透传原画档 -> 分辨率面积降序 -> 高帧率降序 -> 码率降序；
+// - 默认 / 原画直链回退链：分辨率面积降序 -> 高帧率降序 -> HDR -> 码率降序；
 // - H264：优先 codec==0，再按分辨率面积降序 -> 高帧率降序 -> 码率降序（无 H264 时自然回退 H265）；
 // - H265：优先 codec==1，再按分辨率面积降序 -> 高帧率降序 -> 码率降序（无 H265 时自然回退 H264）。
 static inline int DKVideoGearCompareForDownload(DKVideoGearMetric a, DKVideoGearMetric b,
@@ -238,15 +206,83 @@ static inline int DKVideoGearCompareForDownload(DKVideoGearMetric a, DKVideoGear
         int matchA = (a.codec == 1) ? 1 : 0;
         int matchB = (b.codec == 1) ? 1 : 0;
         if (matchA != matchB) return matchA > matchB ? -1 : 1;
-    } else {
-        if (a.isOriginal != b.isOriginal) return a.isOriginal ? -1 : 1;
     }
     if (a.area != b.area) return a.area > b.area ? -1 : 1;
     int fpsA = DKVideoFpsTier(a.fps);
     int fpsB = DKVideoFpsTier(b.fps);
     if (fpsA != fpsB) return fpsA > fpsB ? -1 : 1;
+    if (a.isHDR != b.isHDR) return a.isHDR ? -1 : 1;
     if (a.bitrate != b.bitrate) return a.bitrate > b.bitrate ? -1 : 1;
     return 0;
+}
+
+// Actual track evidence. Unknown values never become proof of original quality.
+typedef struct {
+    int width, height;
+    double fps;
+    long long bitrate;
+    int codec; // 0 AVC, 1 HEVC, other unsupported
+    int hdr; // -1 unknown, 0 SDR, 1 HDR
+    double duration;
+    long long bytes;
+    int hasVideo, hasAudio; // -1 unknown
+    int measured, complete;
+} DKVideoQualityEvidence;
+
+typedef enum {
+    DKQualityAccept = 0,
+    DKQualityUnverified, DKQualityIncomplete, DKQualityMissingTracks,
+    DKQualityUnsupportedCodec, DKQualityUnknownBaseline, DKQualityResolutionLoss,
+    DKQualityFrameRateLoss, DKQualityHDRLoss, DKQualityBitrateLoss,
+    DKQualityDurationMismatch, DKQualityInvalidFileSize
+} DKVideoQualityDecision;
+
+// Refuse tradeoffs rather than guessing cross-codec visual quality. A higher
+// resolution does not license lower fps/HDR/bitrate. Only 1000/1001 fps jitter
+// and small metadata rounding (2% bitrate) are tolerated.
+static inline DKVideoQualityDecision DKVideoQualityEvaluate(DKVideoQualityEvidence c,
+                                                            DKVideoQualityEvidence n,
+                                                            int requireComplete) {
+    if (!c.measured || c.width <= 0 || c.height <= 0 || !isfinite(c.fps) || c.fps <= 0 ||
+        !isfinite(c.duration) || c.duration <= 0 || c.bitrate <= 0 || c.hdr < 0)
+        return DKQualityUnverified;
+    if (requireComplete && !c.complete) return DKQualityIncomplete;
+    if (c.hasVideo != 1 || c.hasAudio != 1) return DKQualityMissingTracks;
+    if (c.codec != 0 && c.codec != 1) return DKQualityUnsupportedCodec;
+    if (n.width <= 0 || n.height <= 0 || !isfinite(n.fps) || n.fps <= 0 ||
+        n.bitrate <= 0 || n.hdr < 0 || !isfinite(n.duration) || n.duration <= 0)
+        return DKQualityUnknownBaseline;
+    int cs = c.width < c.height ? c.width : c.height;
+    int cl = c.width > c.height ? c.width : c.height;
+    int ns = n.width < n.height ? n.width : n.height;
+    int nl = n.width > n.height ? n.width : n.height;
+    if (cs < ns || cl < nl) return DKQualityResolutionLoss;
+    if (c.fps + fmax(0.06, n.fps * 0.002) < n.fps) return DKQualityFrameRateLoss;
+    if (n.hdr == 1 && c.hdr != 1) return DKQualityHDRLoss;
+    if ((double)c.bitrate < (double)n.bitrate * 0.98) return DKQualityBitrateLoss;
+    if (fabs(c.duration - n.duration) > fmax(0.35, n.duration * 0.005)) return DKQualityDurationMismatch;
+    if (c.bytes > 0 && ((double)c.bytes * 8.0 < c.duration * (double)c.bitrate * 0.90))
+        return DKQualityInvalidFileSize;
+    if (requireComplete && c.bytes <= 0) return DKQualityInvalidFileSize;
+    return DKQualityAccept;
+}
+
+static inline const char *DKVideoQualityDecisionReason(DKVideoQualityDecision d) {
+    switch (d) {
+        case DKQualityAccept: return "verified_no_regression";
+        case DKQualityUnverified: return "unverified_track_metadata";
+        case DKQualityIncomplete: return "file_integrity_unverified";
+        case DKQualityMissingTracks: return "missing_audio_or_video";
+        case DKQualityUnsupportedCodec: return "unsupported_codec";
+        case DKQualityUnknownBaseline: return "native_baseline_incomplete";
+        case DKQualityResolutionLoss: return "resolution_regression";
+        case DKQualityFrameRateLoss: return "fps_regression";
+        case DKQualityHDRLoss: return "hdr_regression";
+        case DKQualityBitrateLoss: return "bitrate_regression";
+        case DKQualityDurationMismatch: return "duration_mismatch";
+        case DKQualityInvalidFileSize: return "invalid_file_size";
+    }
+    return "unknown_decision";
 }
 
 #endif /* DKVideoQualityLogic_h */

@@ -1,0 +1,166 @@
+#import <Foundation/Foundation.h>
+#import "DKMediaSelect.h"
+#import "DKMediaDownloader.h"
+#import "DKMediaFormat.h"
+#import "DKOriginalVideoService.h"
+
+// The download orchestrator is tested with real localhost HTTP, while the format
+// recognizer is isolated: these fixtures deliberately contain non-media text.
+NSString *DKMediaFileExtension(NSURL *file) { (void)file; return @"bin"; }
+static NSMutableArray<NSString *> *notes;
+BOOL DKVideoQualityWifiOnlyEnabled(void) { return NO; }
+// Invalidation is a boundary of this isolated downloader test; resolver generations
+// and cache removal are exercised by the separate production-service tests.
+@implementation DKOriginalVideoService
++ (instancetype)shared { static DKOriginalVideoService *service; static dispatch_once_t once; dispatch_once(&once, ^{ service = [self new]; }); return service; }
+- (void)invalidateAwemeID:(NSString *)awemeID { (void)awemeID; }
+- (DKOriginalVideoCandidate *)cachedCandidateForAwemeID:(NSString *)awemeID { (void)awemeID; return nil; }
+- (DKOriginalVideoRequest *)resolveAwemeID:(NSString *)awemeID shareURL:(NSString *)shareURL
+                        nativeCandidates:(NSArray<DKOriginalVideoCandidate *> *)nativeCandidates
+                                 purpose:(NSString *)purpose completion:(void (^)(DKOriginalVideoResult *))completion {
+    (void)awemeID; (void)shareURL; (void)nativeCandidates; (void)purpose; (void)completion;
+    @throw [NSException exceptionWithName:@"UnexpectedResolverCall" reason:@"The downloader must receive resolved candidates" userInfo:nil];
+}
+@end
+void DKMediaSaveNote(NSString *line) { @synchronized (notes) { [notes addObject:line ?: @""]; } }
+
+static void Check(BOOL value, NSString *message) {
+    if (!value) { fprintf(stderr, "FAIL: %s\n", message.UTF8String); exit(1); }
+}
+static NSDictionary *Addr(NSString *name, int w, int h, NSString *codec) {
+    return @{@"urls": @[[NSString stringWithFormat:@"https://v.example.com/%@.mp4", name]],
+             @"w": @(w), @"h": @(h), @"key": [NSString stringWithFormat:@"v1234567890123456_%@_%@", codec, name]};
+}
+static NSDictionary *Gear(NSString *name, int w, int h, int fps, long long bitrate, int codec) {
+    return @{@"addr": Addr(name, w, h, codec == 0 ? @"h264" : (codec == 1 ? @"bytevc1" : @"bytevc2")),
+             @"codec": @(codec), @"fps": @(fps), @"bitrate": @(bitrate), @"hdr": @0, @"gear": name};
+}
+static void SelectionTests(void) {
+    NSDictionary *high = Gear(@"normal_2160_1", 3840, 2160, 60, 20000000, 1);
+    NSDictionary *label = Gear(@"original_1080_0", 1920, 1080, 30, 4000000, 0);
+    NSDictionary *medium = Gear(@"normal_1080_1", 1920, 1080, 60, 6000000, 1);
+    NSDictionary *video = @{@"bitrates": @[label, medium, high], @"vid": @"v1234567890123456"};
+    NSArray<DKMediaCandidate *> *original = DKSelectVideoCandidatesWithMode(video, DKDownloadVideoCodecOriginalDirect);
+    Check(original.count == 3, @"original mode retains only issued native candidates until asynchronous resolution");
+    Check(original.firstObject.qualityProfile.width == 3840, @"original label must not outrank actual 4K dimensions");
+    Check(original[1].qualityProfile.fps == 60, @"60fps native outranks lower-fps same resolution");
+    for (DKMediaCandidate *c in original) for (NSString *url in c.urls)
+        Check(![url containsString:@"ratio=default"], @"must not synthesize old ratio=default original URL");
+    Check(DKSelectVideoCandidatesWithMode(video, DKDownloadVideoCodecH264).firstObject.qualityProfile.codec == 0, @"explicit H264 retained");
+    Check(DKSelectVideoCandidatesWithMode(video, DKDownloadVideoCodecH265).firstObject.qualityProfile.codec == 1, @"explicit H265 retained");
+
+    NSDictionary *h264High = @{@"bitrates": @[label], @"h264": Addr(@"main2160", 3840, 2160, @"h264")};
+    Check(DKSelectVideoCandidatesWithMode(h264High, DKDownloadVideoCodecOriginalDirect).firstObject.qualityProfile.width == 3840,
+          @"generic native h264 URL participates in highest-quality comparison");
+
+    [NSUserDefaults.standardUserDefaults setInteger:DKDownloadVideoCodecOriginalDirect forKey:@"DYKillerMediaSaveVideoCodec"];
+    NSDictionary *unsupportedHigh = @{@"bitrates": @[label, Gear(@"normal_2160_2", 3840, 2160, 60, 15000000, 2)], @"vid": @"v1234567890123456"};
+    DKMediaSaveItem *item = DKSelectAwemeMain(@{@"video": unsupportedHigh, @"awemeID": @"7533111941145840931",
+        @"shareURL": @"https://www.douyin.com/video/7533111941145840931"});
+    Check(item.originalRequested, @"original download selection is captured without firing network during menu rendering");
+    Check(item.primary.firstObject.qualityProfile.width == 1920, @"album compatibility filtering remains in place");
+    Check(item.nativeQualityFloor.width == 3840, @"unsupported native 4K still guards against reverse downgrade");
+    Check([item.nativeCandidates.firstObject.videoID isEqualToString:@"v1234567890123456"], @"native media identity retained for response binding");
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"DYKillerMediaSaveVideoCodec"];
+}
+static NSURL *Directory(void) {
+    NSURL *url = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];
+    [NSFileManager.defaultManager createDirectoryAtURL:url withIntermediateDirectories:YES attributes:nil error:nil];
+    return url;
+}
+static NSString *Body(NSURL *file) { return [NSString stringWithContentsOfURL:file encoding:NSUTF8StringEncoding error:nil]; }
+static void Wait(dispatch_semaphore_t semaphore, NSString *label) {
+    Check(dispatch_semaphore_wait(semaphore, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8 * NSEC_PER_SEC))) == 0, label);
+}
+static void DownloadTests(NSString *base) {
+    NSURL *origin = [NSURL URLWithString:base];
+    NSHTTPCookie *cookie = [NSHTTPCookie cookieWithProperties:@{NSHTTPCookieDomain: origin.host,
+        NSHTTPCookiePath: @"/", NSHTTPCookieName: @"DYe-test-cookie", NSHTTPCookieValue: @"do-not-transmit"}];
+    [NSHTTPCookieStorage.sharedHTTPCookieStorage setCookie:cookie];
+    NSURL *directory = Directory();
+    DKMediaDownloader *downloader = [[DKMediaDownloader alloc] initWithDirectory:directory];
+    DKMediaCandidate *expired = [DKMediaCandidate candidateWithURLs:@[[base stringByAppendingString:@"/expired?signature=secret"], [base stringByAppendingString:@"/low"]] tag:@"third_party_verified"];
+    expired.source = @"third_party";
+    DKMediaCandidate *native = [DKMediaCandidate candidateWithURLs:@[[base stringByAppendingString:@"/good"]] tag:@"native_highest"];
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    __block NSUInteger completions = 0;
+    __block BOOL nativeUsed = NO;
+    [downloader fetch:@[expired, native] accept:nil validateCandidate:^(NSURL *file, DKMediaCandidate *candidate, void (^validated)(NSString *)) {
+        (void)candidate;
+        NSString *data = Body(file);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.03 * NSEC_PER_SEC)), dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+            NSString *rejection = [data isEqualToString:@"GOOD"] ? nil : @"quality_regression";
+            validated(rejection);
+            validated(rejection); // a defensive duplicate must not spawn parallel retries
+        });
+    } completion:^(NSURL *file, DKMediaCandidate *candidate, NSString *url, NSString *error) {
+        (void)url;
+        completions++;
+        nativeUsed = file && !error && candidate == native && [Body(file) isEqualToString:@"GOOD"];
+        dispatch_semaphore_signal(done);
+    }];
+    Wait(done, @"asynchronous quality fallback completes");
+    Check(nativeUsed && completions == 1, @"expired/low third party falls back to native exactly once");
+    NSArray *files = [NSFileManager.defaultManager contentsOfDirectoryAtURL:directory includingPropertiesForKeys:nil options:0 error:nil];
+    Check(files.count == 1, @"rejected files removed, only verified download retained");
+    for (NSString *note in notes) Check(![note containsString:@"secret"] && ![note containsString:@"http://"], @"diagnostics omit signed URLs");
+    [downloader cancel];
+    [NSFileManager.defaultManager removeItemAtURL:directory error:nil];
+
+    // Cancellation while asynchronous validation is still outstanding must clean
+    // up the downloaded file and must not continue to another native candidate.
+    directory = Directory();
+    downloader = [[DKMediaDownloader alloc] initWithDirectory:directory];
+    dispatch_semaphore_t validationStarted = dispatch_semaphore_create(0);
+    done = dispatch_semaphore_create(0);
+    __block BOOL cancelled = NO;
+    __block NSUInteger cancelCompletions = 0;
+    __block void (^pendingValidation)(NSString *);
+    [downloader fetch:@[native] accept:nil validateCandidate:^(NSURL *file, DKMediaCandidate *candidate, void (^validated)(NSString *)) {
+        (void)file; (void)candidate;
+        pendingValidation = [validated copy];
+        dispatch_semaphore_signal(validationStarted);
+    } completion:^(NSURL *file, DKMediaCandidate *candidate, NSString *url, NSString *error) {
+        (void)candidate; (void)url;
+        cancelCompletions++;
+        cancelled = !file && [error isEqualToString:@"已取消"];
+        dispatch_semaphore_signal(done);
+    }];
+    Wait(validationStarted, @"download reached async validator");
+    [downloader cancel];
+    pendingValidation(nil);
+    pendingValidation(nil);
+    pendingValidation = nil;
+    Wait(done, @"cancelled validator finishes");
+    Check(cancelled && cancelCompletions == 1, @"cancel race never accepts a late validated file");
+    files = [NSFileManager.defaultManager contentsOfDirectoryAtURL:directory includingPropertiesForKeys:nil options:0 error:nil];
+    Check(files.count == 0, @"cancelled validation file removed");
+    [NSFileManager.defaultManager removeItemAtURL:directory error:nil];
+
+    // A URL containing credentials is rejected before NSURLSession can transmit it.
+    directory = Directory();
+    downloader = [[DKMediaDownloader alloc] initWithDirectory:directory];
+    DKMediaCandidate *invalid = [DKMediaCandidate candidateWithURLs:@[@"file:///etc/passwd", @"http://user:password@127.0.0.1/private"] tag:@"invalid"];
+    done = dispatch_semaphore_create(0);
+    __block BOOL cleanFallback = NO;
+    [downloader fetch:@[invalid, native] accept:nil validate:nil completion:^(NSURL *file, DKMediaCandidate *candidate, NSString *url, NSString *error) {
+        (void)url;
+        cleanFallback = file && !error && candidate == native && [Body(file) isEqualToString:@"GOOD"];
+        dispatch_semaphore_signal(done);
+    }];
+    Wait(done, @"invalid URL fails over");
+    Check(cleanFallback, @"unsafe URL schemes and embedded credentials are never requested");
+    [downloader cancel];
+    [NSFileManager.defaultManager removeItemAtURL:directory error:nil];
+    [NSHTTPCookieStorage.sharedHTTPCookieStorage deleteCookie:cookie];
+}
+int main(int argc, char **argv) {
+    @autoreleasepool {
+        Check(argc == 2, @"localhost test server URL required");
+        notes = [NSMutableArray array];
+        SelectionTests();
+        DownloadTests([NSString stringWithUTF8String:argv[1]]);
+        printf("media original download tests: passed (selection, codec preferences, fallback, async validation, cancellation, URL privacy)\n");
+    }
+    return 0;
+}

@@ -24,6 +24,8 @@ NSString *DKSelectCodecOfKey(NSString *key);
 
 NSArray<DKMediaCandidate *> *DKSelectVideoCandidates(NSDictionary *video);
 NSArray<DKMediaCandidate *> *DKSelectVideoCandidatesWithMode(NSDictionary *video, DKDownloadVideoCodecMode mode);
+// 完整原生质量基线（含相册不兼容档）；播放与下载共同使用，不能因兼容筛选而丢失更高规格。
+NSArray<DKOriginalVideoCandidate *> *DKSelectNativeQualityCandidates(NSDictionary *video);
 NSArray<DKMediaCandidate *> *DKSelectImageCandidates(NSArray *urls, NSArray *free);
 NSArray<DKMediaCandidate *> *DKSelectPlainCandidates(NSArray *urls, NSString *tag);
 

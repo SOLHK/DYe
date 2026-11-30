@@ -5,6 +5,9 @@
 
 #import "DKVideoQualityRuntime.h"
 #import "DKKeys.h"
+#import "DKOriginalVideoService.h"
+#import <CommonCrypto/CommonDigest.h>
+#import <objc/runtime.h>
 #import <Network/Network.h>
 #import <stdatomic.h>
 #import <string.h>
@@ -99,11 +102,6 @@ static NSString *DKVideoIDFromURLKey(NSString *urlKey) {
     return (prefix.length >= 16 && DKVideoIDStringValid(prefix)) ? prefix : nil;
 }
 
-NSString *DKVideoQualityOriginalPlayURLForVideoID(NSString *videoID) {
-    if (!DKVideoIDStringValid(videoID)) return nil;
-    return [NSString stringWithFormat:@"https://aweme.snssdk.com/aweme/v1/play/?video_id=%@&ratio=default&line=0", videoID];
-}
-
 static id DKQualitySafeValue(id object, NSString *key) {
     if (!object || !key.length) return nil;
     @try {
@@ -149,4 +147,119 @@ NSString *DKVideoQualityExtractVideoIDFromAddrDict(NSDictionary *addr) {
         }
     }
     return DKVideoIDFromURLKey(addr[@"key"]);
+}
+
+
+NSString *DKVideoQualityAwemeID(id aweme) {
+    id value = DKQualitySafeValue(aweme, @"itemID");
+    if (![value isKindOfClass:NSString.class] || [value length] == 0 || [value length] > 32) return nil;
+    NSCharacterSet *asciiDigits = [NSCharacterSet characterSetWithCharactersInString:@"0123456789"];
+    if ([value rangeOfCharacterFromSet:asciiDigits.invertedSet].location != NSNotFound) return nil;
+    return value;
+}
+
+NSString *DKVideoQualityPublicShareURL(id aweme) {
+    NSString *awemeID = DKVideoQualityAwemeID(aweme);
+    if (!awemeID.length) return nil;
+    id shareInfo = DKQualitySafeValue(aweme, @"shareInfo");
+    for (id owner in @[aweme ?: NSNull.null, shareInfo ?: NSNull.null]) {
+        for (NSString *key in @[@"shareURL", @"shareUrl", @"share_url"]) {
+            id value = DKQualitySafeValue(owner, key);
+            if ([value isKindOfClass:NSURL.class]) value = [value absoluteString];
+            if (![value isKindOfClass:NSString.class]) continue;
+            NSString *canonical = DKOriginalCanonicalShareURL(value, awemeID);
+            if (canonical.length) return canonical;
+        }
+    }
+    return nil;
+}
+
+static BOOL DKQualitySetValue(id object, NSString *key, id value, BOOL required) {
+    NSString *setter = [NSString stringWithFormat:@"set%@%@:", [[key substringToIndex:1] uppercaseString], [key substringFromIndex:1]];
+    if (![object respondsToSelector:NSSelectorFromString(setter)]) return !required;
+    @try { [object setValue:value forKey:key]; return YES; }
+    @catch (__unused NSException *exception) { return NO; }
+}
+
+static BOOL DKQualityHasIntegralGetter(id object, NSString *key) {
+    Method method = class_getInstanceMethod([object class], NSSelectorFromString(key));
+    if (!method) return NO;
+    char type[8] = {0};
+    method_getReturnType(method, type, sizeof(type));
+    return type[0] && strchr("cCsSiIlLqQB", type[0]) != NULL;
+}
+
+static NSNumber *DKQualityHostFPSValue(id object, NSString *key, double fps) {
+    return DKQualityHasIntegralGetter(object, key) ? @(llround(fps)) : @(fps);
+}
+
+NSDictionary *DKVideoQualityCreatePlaybackBundle(DKOriginalVideoCandidate *candidate, id nativeGear,
+                                                 NSString *awemeID, NSString **reason) {
+    if (reason) *reason = nil;
+    DKVideoQualityProfile *p = candidate.profile;
+    if (!p.measured || p.width <= 0 || p.height <= 0 || !isfinite(p.fps) || p.fps <= 0 || p.bitrate <= 0
+        || !isfinite(p.duration) || p.duration <= 0 || p.hasVideo != 1 || p.hasAudio != 1 || (p.hdr != 0 && p.hdr != 1)
+        || (p.codec != 0 && p.codec != 1) || !candidate.urls.count || !DKVideoIDStringValid(candidate.videoID)) {
+        if (reason) *reason = @"playback_candidate_not_verified";
+        return nil;
+    }
+    id nativeAddr = DKQualitySafeValue(nativeGear, @"playAddr");
+    if (!nativeAddr) { if (reason) *reason = @"playback_native_model_unavailable"; return nil; }
+    NSData *identity = [[candidate.urls componentsJoinedByString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(identity.bytes, (CC_LONG)identity.length, digest);
+    NSMutableString *key = [NSMutableString stringWithString:@"dye_verified_"];
+    for (NSUInteger i = 0; i < sizeof(digest); i++) [key appendFormat:@"%02x", digest[i]];
+    NSString *codec = p.codec == 1 ? @"bytevc1" : @"h264";
+    [key appendFormat:@"_%@_%ld_%ld", codec, (long)p.width, (long)p.height];
+    NSString *gearName = [NSString stringWithFormat:@"dye_verified_%ld_%ld", (long)MIN(p.width, p.height), (long)p.codec];
+    id addr = nil, gear = nil;
+    @try {
+        addr = [[[nativeAddr class] alloc] init];
+        gear = [[[nativeGear class] alloc] init];
+    } @catch (__unused NSException *exception) {}
+    if (!addr || !gear) { if (reason) *reason = @"playback_model_init_failed"; return nil; }
+    // Fresh models only. Reusing a native URLKey/fileCs can make MDL serve a different stream.
+    BOOL valid = DKQualitySetValue(addr, @"originURLList", candidate.urls, YES)
+        && DKQualitySetValue(addr, @"URLKey", key, YES)
+        && DKQualitySetValue(addr, @"URI", candidate.videoID, YES)
+        && DKQualitySetValue(addr, @"imageWidth", @(p.width), YES)
+        && DKQualitySetValue(addr, @"imageHeight", @(p.height), YES)
+        && DKQualitySetValue(addr, @"sizeByte", @(p.bytes), NO)
+        && DKQualitySetValue(addr, @"dataSize", @(p.bytes), NO)
+        && DKQualitySetValue(addr, @"fileCs", nil, NO)
+        && DKQualitySetValue(gear, @"playAddr", addr, YES)
+        && DKQualitySetValue(gear, @"gearName", gearName, YES)
+        && DKQualitySetValue(gear, @"bitrate", @(p.bitrate), YES)
+        && DKQualitySetValue(gear, @"isH265", @(p.codec), YES)
+        && DKQualitySetValue(gear, @"qualityType", @0, NO)
+        && DKQualitySetValue(gear, @"FPS", DKQualityHostFPSValue(gear, @"FPS", p.fps), NO)
+        && DKQualitySetValue(gear, @"fps", DKQualityHostFPSValue(gear, @"fps", p.fps), NO)
+        && DKQualitySetValue(gear, @"HDRType", [DKQualitySafeValue(nativeGear, @"HDRType") isKindOfClass:NSString.class] ? [@(p.hdr) stringValue] : @(p.hdr), NO)
+        && DKQualitySetValue(gear, @"HDRBit", @(p.hdr == 1 ? 10 : 8), NO)
+        && DKQualitySetValue(gear, @"format", @"mp4", NO);
+    valid = valid && [DKQualitySafeValue(addr, @"originURLList") isEqual:candidate.urls]
+        && [DKQualitySafeValue(addr, @"URLKey") isEqual:key]
+        && [DKQualitySafeValue(addr, @"URI") isEqual:candidate.videoID]
+        && [DKQualitySafeValue(addr, @"imageWidth") integerValue] == p.width
+        && [DKQualitySafeValue(addr, @"imageHeight") integerValue] == p.height
+        && DKQualitySafeValue(gear, @"playAddr") == addr
+        && [DKQualitySafeValue(gear, @"gearName") isEqual:gearName]
+        && [DKQualitySafeValue(gear, @"bitrate") longLongValue] == p.bitrate
+        && [DKQualitySafeValue(gear, @"isH265") integerValue] == p.codec;
+    for (NSString *fpsKey in @[@"FPS", @"fps"]) {
+        id value = DKQualitySafeValue(gear, fpsKey);
+        double tolerance = DKQualityHasIntegralGetter(gear, fpsKey) ? 0.501 : 0.06;
+        if (value && (![value respondsToSelector:@selector(doubleValue)] || fabs([value doubleValue] - p.fps) > tolerance)) valid = NO;
+    }
+    id checksum = DKQualitySafeValue(addr, @"fileCs");
+    if ([checksum respondsToSelector:@selector(length)] && [checksum length] > 0) valid = NO;
+    if (!valid) { if (reason) *reason = @"playback_model_roundtrip_failed"; return nil; }
+    NSDictionary *rawAddr = @{@"url_list": candidate.urls, @"url_key": key, @"uri": candidate.videoID,
+                              @"width": @(p.width), @"height": @(p.height), @"data_size": @(p.bytes)};
+    NSDictionary *raw = @{@"play_addr": rawAddr, @"gear_name": gearName, @"bit_rate": @(p.bitrate),
+                          @"is_h265": @(p.codec), @"is_bytevc1": @(p.codec == 1), @"quality_type": @0,
+                          @"FPS": @(p.fps), @"HDR_type": @(p.hdr), @"HDR_bit": @(p.hdr == 1 ? 10 : 8),
+                          @"format": @"mp4"};
+    return @{@"gear": gear, @"addr": addr, @"raw": raw, @"key": key};
 }

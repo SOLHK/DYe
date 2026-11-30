@@ -1,6 +1,7 @@
 #import "DKFlexKingProviderSDK.h"
 #import "DKBackupEntries.h"
 #import "DKMediaSaveDiagnostics.h"
+#import "DKOriginalVideoService.h"
 #import "DKInteractionIcons.h"
 #import "DKShareMenu.h"
 #import "DKSearchClean.h"
@@ -16,7 +17,7 @@ static id DKFKProviderObject(NSString *className) {
     Class cls=NSClassFromString(className);return cls?[[cls alloc]init]:nil;
 }
 static NSDictionary *DKFKProviderSnapshot(void) {
-    NSMutableDictionary *result=[@{@"product":@"Dye",@"version":DK_VERSION ?: @"unknown",@"build_identifier":@"control-version",@"probe_source":@"DKTabBarProbeReport",@"probe":DKTabBarProbeReport() ?: @"",@"video_table_stats":DKVideoFeedTableStats() ?: @"",@"video_container_pin_stats":DKVideoContainerPinStats() ?: @"",@"video_container_move_stats":DKVideoContainerMoveStats() ?: @"",@"fullscreen_enabled":@(DKVideoFullscreenOn()),@"media_save":DKMediaSaveDiagnostics() ?: @"",@"scope_limit":@"Current IMP plus existing counters/probe only. Historical IMP chain, original-vs-rewritten values, per-instance guard reasons, and hook calls not instrumented by Dye are explicitly unavailable in this Provider revision."} mutableCopy];
+    NSMutableDictionary *result=[@{@"product":@"Dye",@"version":DK_VERSION ?: @"unknown",@"build_identifier":@"control-version",@"probe_source":@"DKTabBarProbeReport",@"probe":DKTabBarProbeReport() ?: @"",@"video_table_stats":DKVideoFeedTableStats() ?: @"",@"video_container_pin_stats":DKVideoContainerPinStats() ?: @"",@"video_container_move_stats":DKVideoContainerMoveStats() ?: @"",@"fullscreen_enabled":@(DKVideoFullscreenOn()),@"media_save":DKMediaSaveDiagnostics() ?: @"",@"video_quality":DKVideoQualityDiagnostics() ?: @"",@"scope_limit":@"Current IMP plus existing counters/probe only. Historical IMP chain, original-vs-rewritten values, per-instance guard reasons, and hook calls not instrumented by Dye are explicitly unavailable in this Provider revision."} mutableCopy];
     Class detail=NSClassFromString(@"AWEAwemeDetailTableViewController");SEL selector=NSSelectorFromString(@"viewDidLayoutSubviews");Method method=detail?class_getInstanceMethod(detail,selector):NULL;
     if(method){IMP imp=method_getImplementation(method);Dl_info info={0};dladdr((void *)imp,&info);result[@"detail_layout_hook"]=@{@"class":NSStringFromClass(detail),@"selector":NSStringFromSelector(selector),@"current_imp":[NSString stringWithFormat:@"%p",imp],@"image_path":info.dli_fname?@(info.dli_fname):@"",@"symbol":info.dli_sname?@(info.dli_sname):@"",@"encoding":@(method_getTypeEncoding(method))};}
     else result[@"detail_layout_hook"]=@{@"state":@"method_unavailable"};

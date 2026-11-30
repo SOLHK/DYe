@@ -1,5 +1,8 @@
 #import "DKMediaDownloader.h"
 #import "DKMediaFormat.h"
+#import "DKMediaSaveDiagnostics.h"
+#import "DKOriginalVideoService.h"
+#import "DKVideoQualityRuntime.h"
 
 @interface DKMediaDownloader ()
 @property (nonatomic, strong) NSURL *directory;
@@ -18,6 +21,10 @@
         config.timeoutIntervalForRequest = 30;
         config.timeoutIntervalForResource = 300;
         config.HTTPMaximumConnectionsPerHost = 4;
+        config.HTTPShouldSetCookies = NO;
+        config.HTTPCookieStorage = nil;
+        config.URLCredentialStorage = nil;
+        config.URLCache = nil;
         _session = [NSURLSession sessionWithConfiguration:config];
         _queue = dispatch_queue_create("com.dykiller.mediasave.download", DISPATCH_QUEUE_SERIAL);
     }
@@ -38,13 +45,22 @@
 
 - (void)fetch:(NSArray<DKMediaCandidate *> *)candidates accept:(NSString *)accept
      validate:(DKMediaValidator)validate completion:(DKMediaFetchCompletion)completion {
-    // 新的下载开始前不再报告上一个任务的进度。
+    [self fetch:candidates accept:accept validateCandidate:^(NSURL *file, DKMediaCandidate *candidate, void (^done)(NSString *)) {
+        done(validate ? validate(file) : nil);
+    } completion:completion];
+}
+
+- (void)fetch:(NSArray<DKMediaCandidate *> *)candidates accept:(NSString *)accept
+ validateCandidate:(DKMediaCandidateValidator)validate completion:(DKMediaFetchCompletion)completion {
+    // 下载与文件验证在串行队列衔接；AVAsset 的异步回调不阻塞主线程。
     self.task = nil;
-    [self attempt:candidates candidate:0 url:0 accept:accept validate:validate lastError:nil completion:completion];
+    dispatch_async(self.queue, ^{
+        [self attempt:candidates candidate:0 url:0 accept:accept validate:validate lastError:nil completion:completion];
+    });
 }
 
 - (void)attempt:(NSArray<DKMediaCandidate *> *)candidates candidate:(NSUInteger)ci url:(NSUInteger)ui
-         accept:(NSString *)accept validate:(DKMediaValidator)validate lastError:(NSString *)lastError
+         accept:(NSString *)accept validate:(DKMediaCandidateValidator)validate lastError:(NSString *)lastError
      completion:(DKMediaFetchCompletion)completion {
     if (self.cancelled) { completion(nil, nil, nil, @"已取消"); return; }
     if (ci >= candidates.count) { completion(nil, nil, nil, lastError ?: @"没有可用地址"); return; }
@@ -58,11 +74,20 @@
     void (^next)(NSString *) = ^(NSString *error) {
         [self attempt:candidates candidate:ci url:ui + 1 accept:accept validate:validate lastError:error completion:completion];
     };
-    if (!url) { next(@"地址无效"); return; }
+    if (!url.host.length || url.user.length || url.password.length ||
+        ![@[@"https", @"http"] containsObject:url.scheme.lowercaseString]) { next(@"地址无效"); return; }
 
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
+    request.HTTPShouldHandleCookies = NO;
+    if ([candidate.source isEqualToString:@"third_party"] && DKVideoQualityWifiOnlyEnabled()) {
+        request.allowsCellularAccess = NO;
+        request.allowsExpensiveNetworkAccess = NO;
+        request.allowsConstrainedNetworkAccess = NO;
+    }
     NSString *host = url.host.lowercaseString;
-    if ([host hasSuffix:@"snssdk.com"] || [host hasSuffix:@"douyin.com"] || [host hasSuffix:@"amemv.com"]) {
+    if ([host isEqualToString:@"snssdk.com"] || [host hasSuffix:@".snssdk.com"] ||
+        [host isEqualToString:@"douyin.com"] || [host hasSuffix:@".douyin.com"] ||
+        [host isEqualToString:@"amemv.com"] || [host hasSuffix:@".amemv.com"]) {
         [request setValue:@"Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
        forHTTPHeaderField:@"User-Agent"];
     }
@@ -75,28 +100,50 @@
         NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
         NSString *failure = nil;
         if (self.cancelled) failure = @"已取消";
-        else if (error) failure = error.localizedDescription ?: @"下载失败";
+        // NSError 的 localizedDescription 可能包含带签名的完整 URL，不将其写入日志或 UI。
+        else if (error) failure = [NSString stringWithFormat:@"下载网络错误 %ld", (long)error.code];
         else if (status < 200 || status >= 300) failure = [NSString stringWithFormat:@"HTTP %ld", (long)status];
-        else if (![NSFileManager.defaultManager moveItemAtURL:location toURL:destination error:nil]) failure = @"无法写入临时文件";
+        else if (!location || ![NSFileManager.defaultManager moveItemAtURL:location toURL:destination error:nil]) failure = @"无法写入临时文件";
         dispatch_async(self.queue, ^{
-            if (self.cancelled) { completion(nil, nil, nil, @"已取消"); return; }
+            if (self.cancelled) { [NSFileManager.defaultManager removeItemAtURL:destination error:nil]; completion(nil, nil, nil, @"已取消"); return; }
             NSString *reason = failure;
             NSURL *file = destination;
             if (!reason) {
                 NSNumber *size = nil;
                 [file getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
-                // 文件名补上按文件头判定的扩展名，AVFoundation 与相册才能识别容器。
+                // 文件头决定扩展名，不能依赖服务端名字或 Content-Type。
                 NSString *extension = size.longLongValue > 0 ? DKMediaFileExtension(file) : nil;
                 NSURL *named = extension ? [file URLByAppendingPathExtension:extension] : nil;
                 if (named && [NSFileManager.defaultManager moveItemAtURL:file toURL:named error:nil]) file = named;
-                reason = size.longLongValue > 0 ? (validate ? validate(file) : nil) : @"文件为空";
+                if (size.longLongValue <= 0) reason = @"文件为空";
             }
-            if (reason) {
-                [NSFileManager.defaultManager removeItemAtURL:file error:nil];
-                next(reason);
-                return;
-            }
-            completion(file, candidate, urlString, nil);
+            NSURL *validatedFile = file;
+            __block BOOL consumed = NO;
+            void (^validated)(NSString *) = ^(NSString *validationError) {
+                dispatch_async(self.queue, ^{
+                    if (consumed) return;
+                    consumed = YES;
+                    if (self.cancelled) {
+                        [NSFileManager.defaultManager removeItemAtURL:validatedFile error:nil];
+                        completion(nil, nil, nil, @"已取消");
+                    } else if (validationError) {
+                        [NSFileManager.defaultManager removeItemAtURL:validatedFile error:nil];
+                        DKMediaSaveNote([NSString stringWithFormat:@"下载候选被拒绝 source=%@ fallback=true reason=%@", candidate.source, validationError]);
+                        DKVideoQualityLog(@"download_candidate_rejected", candidate.awemeID,
+                            @{@"source": candidate.source ?: @"native", @"http_status": @(status),
+                              @"reason": validationError, @"fallback": @YES});
+                        if ([candidate.source isEqualToString:@"third_party"] && candidate.awemeID.length)
+                            [[DKOriginalVideoService shared] invalidateAwemeID:candidate.awemeID];
+                        next(validationError);
+                    } else {
+                        candidate.downloadFallbackReason = lastError;
+                        completion(validatedFile, candidate, urlString, nil);
+                    }
+                });
+            };
+            if (reason) validated(reason);
+            else if (validate) validate(file, candidate, validated);
+            else validated(nil);
         });
     }];
     self.task = task;
