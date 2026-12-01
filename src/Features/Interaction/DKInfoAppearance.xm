@@ -19,9 +19,12 @@
 #import "DouyinHeaders.h"
 #import "DKAdjustRange.h"
 #import "DKKeys.h"
+#import "DKProgressOffset.h"
 #import "DKProgressTime.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
+#import <math.h>
+#import <objc/runtime.h>
 
 typedef NS_ENUM(NSInteger, DKInfoRowKind) {
     DKInfoRowOther = 0,        // 非左侧元素行
@@ -31,6 +34,8 @@ typedef NS_ENUM(NSInteger, DKInfoRowKind) {
 };
 
 static NSHashTable<AWEElementStackView *> *gDKInfoStacks;
+static char kDKInfoAutomaticLiftKey;
+static char kDKInfoContentBottomKey;
 
 // 发布信息行仅在插件写入当前作品内容后独立透明度；声明放在此处以保持改动局部化。
 extern BOOL DKPublishInfoOwnsTimestampElement(id element);
@@ -101,10 +106,22 @@ static CGFloat DKInfoOffset(AWEElementStackView *stack) {
     return MAX(DKAdjustValue(DKKeyInfoOffset), DKProgressTimeLift(stack));
 }
 
+CGFloat DKInfoAppearanceAutomaticLift(UIView *stack) {
+    return stack ? [objc_getAssociatedObject(stack, &kDKInfoAutomaticLiftKey) doubleValue] : 0.0;
+}
+
+static CGFloat DKInfoTotalOffset(UIView *stack) {
+    return DKInfoOffset((AWEElementStackView *)stack) + DKInfoAppearanceAutomaticLift(stack);
+}
+
 #pragma mark - 内容底边
 
 static BOOL DKInfoViewDrawsContent(UIView *view) {
     if ([view isKindOfClass:UIImageView.class]) return ((UIImageView *)view).image != nil;
+    if ([view isKindOfClass:UILabel.class]) {
+        UILabel *label = (UILabel *)view;
+        return label.text.length > 0 || label.attributedText.length > 0;
+    }
     if ([view respondsToSelector:@selector(attributedText)]) {
         id text = [(id)view attributedText];
         return [text isKindOfClass:NSAttributedString.class] && [(NSAttributedString *)text length] > 0;
@@ -114,7 +131,8 @@ static BOOL DKInfoViewDrawsContent(UIView *view) {
 
 static void DKInfoCollectContentBottom(UIView *view, UIView *row, CGFloat *bottom, BOOL *found) {
     for (UIView *subview in view.subviews) {
-        if (subview.hidden || subview.alpha < 0.01 || CGRectIsEmpty(subview.bounds)) continue;
+        if (subview.hidden || subview.alpha < 0.01 || CGRectIsEmpty(subview.bounds)
+            || DKAdjustFadeFactor(subview) <= 0.01) continue;
         if (DKInfoViewDrawsContent(subview)) {
             *bottom = MAX(*bottom, CGRectGetMaxY([subview convertRect:subview.bounds toView:row]));
             *found = YES;
@@ -129,6 +147,40 @@ static CGFloat DKInfoRowContentBottom(UIView *row) {
     BOOL found = NO;
     DKInfoCollectContentBottom(row, row, &bottom, &found);
     return found ? MIN(bottom, CGRectGetMaxY(row.bounds)) : CGRectGetMaxY(row.bounds);
+}
+
+// 左侧栈内可见文字/图片内容的最大底边（栈局部坐标）；跳过隐藏/全透明或无可见内容的占位行。
+static CGFloat DKInfoMeasureStackContentBottom(UIView *stack) {
+    if (!stack || stack.hidden || stack.alpha <= 0.01 || CGRectIsEmpty(stack.bounds)
+        || DKAdjustFadeFactor(stack) <= 0.01) return NAN;
+    NSArray<UIView *> *rows = [stack isKindOfClass:UIStackView.class]
+        ? ((UIStackView *)stack).arrangedSubviews : stack.subviews;
+    CGFloat bottom = NAN;
+    for (UIView *row in rows) {
+        if (row.hidden || row.alpha <= 0.01 || CGRectIsEmpty(row.bounds)
+            || DKAdjustFadeFactor(row) <= 0.01) continue;
+        CGFloat rowBottom = CGRectGetMinY(row.bounds);
+        BOOL found = NO;
+        DKInfoCollectContentBottom(row, row, &rowBottom, &found);
+        if (!found) continue;
+        CGFloat clamped = MIN(rowBottom, CGRectGetMaxY(row.bounds));
+        CGFloat inStack = [row convertPoint:CGPointMake(0.0, clamped) toView:stack].y;
+        if (isfinite(inStack)) bottom = isfinite(bottom) ? MAX(bottom, inStack) : inStack;
+    }
+    return bottom;
+}
+
+CGFloat DKInfoAppearanceContentBottom(UIView *stack) {
+    if (!stack || stack.hidden || stack.alpha <= 0.01 || CGRectIsEmpty(stack.bounds)) return NAN;
+    NSNumber *cached = objc_getAssociatedObject(stack, &kDKInfoContentBottomKey);
+    return cached ? cached.doubleValue : DKInfoMeasureStackContentBottom(stack);
+}
+
+void DKInfoAppearanceSetAutomaticLift(UIView *stack, CGFloat lift) {
+    if (!stack || !isfinite(lift) || fabs(DKInfoAppearanceAutomaticLift(stack) - lift) < 0.001) return;
+    objc_setAssociatedObject(stack, &kDKInfoAutomaticLiftKey, lift != 0.0 ? @(lift) : nil,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    DKAdjustTransform(stack, CGAffineTransformMakeTranslation(0, -DKInfoTotalOffset(stack)));
 }
 
 #pragma mark - 应用
@@ -146,7 +198,10 @@ void DKInfoAppearanceApplyStack(AWEElementStackView *stack) {
     DKAdjustStackRows(stack, DKStackEdgeLeft,
                       ^CGFloat(UIView *row) { return DKInfoScale(DKInfoKindOfRow(row)); },
                       ^CGFloat(UIView *row) { return DKInfoRowContentBottom(row); });
-    DKAdjustTransform(stack, CGAffineTransformMakeTranslation(0, -DKInfoOffset(stack)));
+    objc_setAssociatedObject(stack, &kDKInfoContentBottomKey,
+                             @(DKInfoMeasureStackContentBottom(stack)), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    DKAdjustTransform(stack, CGAffineTransformMakeTranslation(0, -DKInfoTotalOffset(stack)));
+    DKProgressOffsetRefreshDock();
 }
 
 void DKInfoAppearanceRefresh(void) {

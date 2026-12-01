@@ -97,6 +97,7 @@ static void DKCatalogOpenRename(DKPlaybackCatalogKind kind, UIViewController *pr
                                                                        message:@"先浏览带有这类入口的作品，再回来命名。"
                                                                 preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
+        DKSettingsApplyAppearance(alert, presenter);
         [presenter presentViewController:alert animated:YES completion:nil];
         return;
     }

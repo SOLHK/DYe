@@ -222,6 +222,19 @@
 @property (nonatomic, strong) UIView *leftContainer;
 @property (nonatomic, strong) UIView *centerContainer;
 @property (nonatomic, strong) UIView *bottomContainer;
+- (void)reset;
+- (void)prepareForPreReuse;
+- (void)streamPlayerPlay:(id)arg0;
+@end
+
+@interface IESLiveStackView : UIStackView
+@end
+
+@interface AWELiveNewPreStreamViewController : UIViewController
+- (void)setBottomContainerOffset:(double)offset;
+- (void)prepareForDisplay;
+- (void)didEndDisplaying;
+- (void)playerUpdateLayout;
 @end
 
 #pragma mark - 底栏功能组用到的类

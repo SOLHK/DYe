@@ -73,6 +73,7 @@ static void DKTopChannelOpen(AWESettingItemModel *entryItem, UIViewController *p
                                                                        message:@"打开首页后再进入。"
                                                                 preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
+        DKSettingsApplyAppearance(alert, presenter);
         [presenter presentViewController:alert animated:YES completion:nil];
         return;
     }

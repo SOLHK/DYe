@@ -120,8 +120,10 @@ static void DKPlusIconPresentCropper(UIViewController *presenter, UIImage *image
         }
         if (completion) completion(stored);
     }];
-    if (cropper) [presenter presentViewController:cropper animated:YES completion:nil];
-    else if (completion) completion(NO);
+    if (cropper) {
+        DKSettingsApplyAppearance(cropper, presenter);
+        [presenter presentViewController:cropper animated:YES completion:nil];
+    } else if (completion) completion(NO);
 }
 
 #pragma mark - 相册
@@ -180,6 +182,7 @@ void DKPlusIconPick(UIViewController *presenter, void (^completion)(BOOL picked)
     picker.delegate = relay;
     // delegate 是弱引用，relay 得跟着 picker 一起活着。
     objc_setAssociatedObject(picker, &kDKPickerRelayKey, relay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    DKSettingsApplyAppearance(picker, presenter);
     [presenter presentViewController:picker animated:YES completion:nil];
 }
 
@@ -251,6 +254,7 @@ static void DKPlusIconShowDialog(AWESettingItemModel *item, UIViewController *pr
     [alert addAction:[UIAlertAction actionWithTitle:@"取消"
                                               style:UIAlertActionStyleCancel
                                             handler:nil]];
+    DKSettingsApplyAppearance(alert, presenter);
     [presenter presentViewController:alert animated:YES completion:nil];
 }
 

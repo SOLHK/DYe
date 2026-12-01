@@ -12,6 +12,7 @@
 #import "DKVideoFullscreen.h"
 #import "DKVideoFeedTable.h"
 #import "DKUtils.h"
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <math.h>
 
@@ -247,6 +248,7 @@ static char kDKKnowledgeTransformKey;
 static char kDKRichGradientTransformKey;
 static char kDKVideoGradientTransformKey;
 static char kDKLiveChromeTransformKey;
+static char kDKLiveSettledBottomKey;
 
 // center/bounds/anchorPoint 不受 transform 影响，可据此还原应用 transform 前的几何。
 static CGRect DKIdentityFrameInSuperview(UIView *view) {
@@ -875,10 +877,98 @@ static void DKApplyLiveLift(UIView *target, CGFloat lift, BOOL wanted) {
     DKRestoreTransformBaseline(target, &kDKLiveChromeTransformKey);
 }
 
+// 直播控制层支持有符号纵向平移：既能在稳态下上抬 -lift，也能在切回预播短暂上偏时即时补偿，
+// 把可见文案稳定钉在稳态目标高度，消除上下滑回直播页时的文案闪跳。
+static void DKApplyLiveVerticalTranslation(UIView *target, CGFloat ty, BOOL wanted) {
+    if (!target) return;
+    if (!wanted || !isfinite(ty)) {
+        DKRestoreTransformBaseline(target, &kDKLiveChromeTransformKey);
+        return;
+    }
+
+    BOOL managed = objc_getAssociatedObject(target, &kDKLiveChromeTransformKey) != nil;
+    if (!managed) {
+        if (!CGAffineTransformIsIdentity(target.transform)) return;
+        objc_setAssociatedObject(target, &kDKLiveChromeTransformKey,
+                                 [NSValue valueWithCGAffineTransform:target.transform],
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    CGAffineTransform transform = CGAffineTransformMakeTranslation(0.0, ty);
+    if (!CGAffineTransformEqualToTransform(target.transform, transform)) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [UIView performWithoutAnimation:^{
+            target.transform = transform;
+        }];
+        [CATransaction commit];
+    }
+    [gDKManagedVisualViews addObject:target];
+    if (!managed) gLiftTakeovers++;
+}
+
+static BOOL DKLiveViewHasVisibleContent(UIView *view, NSUInteger depth) {
+    if (!view || depth > 8 || view.hidden || view.alpha <= 0.01 || CGRectIsEmpty(view.bounds)) return NO;
+    if ([view isKindOfClass:UILabel.class]) {
+        UILabel *label = (UILabel *)view;
+        return label.text.length > 0 || label.attributedText.length > 0;
+    }
+    if ([view isKindOfClass:UIImageView.class]) {
+        return ((UIImageView *)view).image != nil;
+    }
+    if ([view respondsToSelector:@selector(attributedText)]) {
+        id text = [(id)view attributedText];
+        if ([text isKindOfClass:NSAttributedString.class] && [(NSAttributedString *)text length] > 0) return YES;
+    }
+    for (UIView *sub in view.subviews) {
+        if (DKLiveViewHasVisibleContent(sub, depth + 1)) return YES;
+    }
+    return NO;
+}
+
+// 计算 controlContainer 内底部可见文案/卡片在 container identity 坐标下的最低底边。
+// 经由 controlContainer 本地坐标加上其 identity 原点，完全不受 controlContainer.transform 影响。
+static CGFloat DKLiveControlChromeIdentityBottom(AWELivePreStream4LayerContainerView *container) {
+    UIView *control = container.controlContainer;
+    if (!control || control.hidden || control.alpha <= 0.01) return NAN;
+
+    CGFloat controlOriginY = CGRectGetMinY(DKIdentityFrameInSuperview(control));
+    __block CGFloat maxBottom = NAN;
+    void (^measure)(UIView *) = ^(UIView *slot) {
+        if (!slot || slot.hidden || slot.alpha <= 0.01 || CGRectIsEmpty(slot.bounds)
+            || ![slot isDescendantOfView:control]) return;
+        if (!DKLiveViewHasVisibleContent(slot, 0)) return;
+        CGRect inControl = [slot convertRect:slot.bounds toView:control];
+        CGFloat bottom = controlOriginY + CGRectGetMaxY(inControl);
+        if (isfinite(bottom)) maxBottom = isfinite(maxBottom) ? MAX(maxBottom, bottom) : bottom;
+    };
+
+    UIView *left = [container respondsToSelector:@selector(leftContainer)] ? container.leftContainer : nil;
+    UIView *bottom = [container respondsToSelector:@selector(bottomContainer)] ? container.bottomContainer : nil;
+    measure(left);
+    measure(bottom);
+
+    if (left && [left isDescendantOfView:control]) {
+        Class layoutContainerCls = NSClassFromString(@"IESLiveLayoutContainerView");
+        for (UIView *node = left.superview; node && node != control; node = node.superview) {
+            if ([node isKindOfClass:UIStackView.class] && node.subviews.count > 1) {
+                for (UIView *sibling in node.subviews) {
+                    if (sibling == left || [left isDescendantOfView:sibling]) continue;
+                    if (bottom && (sibling == bottom || [bottom isDescendantOfView:sibling])) continue;
+                    measure(sibling);
+                }
+                if (layoutContainerCls && [node.superview isKindOfClass:layoutContainerCls]) break;
+            }
+        }
+    }
+    return maxBottom;
+}
+
 static BOOL gLiveChromeSyncing = NO;
 
 // 位移为 0（表本就满高，或容器还没跟着 cell 长高）时两个槽位都走还原分支，没接管过就是空转。
-// 目标是两个具名属性、没有遍历可省，所以不再挂「接管过没有」的标记来提前退出。
+// 当预播重置/重新滑入使 leftContainer 短暂上偏（约底栏+安全区高度）且下方无可见卡片时，
+// 按稳态目标底边同步补偿 controlContainer.transform，切回直播页与开播落定全程不闪跳。
 static void DKSyncLiveChrome(AWELivePreStream4LayerContainerView *container) {
     if (!container || gLiveChromeSyncing) return;
     gLiveChromeSyncing = YES;
@@ -887,9 +977,63 @@ static void DKSyncLiveChrome(AWELivePreStream4LayerContainerView *container) {
     CGFloat lift = DKVideoFeedBackdropActive(container) ? DKLiveChromeLift(container) : 0.0;
     UIImageView *watermark = container.bottomDarkWatermark;
 
-    DKApplyLiveLift(container.controlContainer, lift, lift > kDKSignatureTolerance);
+    if (lift > kDKSignatureTolerance) {
+        CGFloat full = CGRectGetHeight(container.bounds);
+        CGFloat original = full - lift;
+        CGFloat chromeBottom = DKLiveControlChromeIdentityBottom(container);
+        NSNumber *recorded = objc_getAssociatedObject(container, &kDKLiveSettledBottomKey);
+        CGFloat settledBottom = full - 14.0;
+        if (isfinite(chromeBottom) && chromeBottom > original + kDKSignatureTolerance
+            && chromeBottom <= full + 4.0) {
+            settledBottom = chromeBottom;
+            if (!recorded || fabs(recorded.doubleValue - chromeBottom) > 0.5) {
+                objc_setAssociatedObject(container, &kDKLiveSettledBottomKey, @(chromeBottom),
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+        } else if (recorded && recorded.doubleValue > original + kDKSignatureTolerance
+                   && recorded.doubleValue <= full + 4.0) {
+            settledBottom = recorded.doubleValue;
+        }
+
+        CGFloat controlTy = -lift;
+        if (isfinite(chromeBottom)) {
+            CGFloat targetDisplayedBottom = settledBottom - lift;
+            CGFloat minCompensable = settledBottom - (lift + 56.0);
+            if (chromeBottom >= minCompensable && chromeBottom <= settledBottom + 4.0) {
+                controlTy = targetDisplayedBottom - chromeBottom;
+            }
+        }
+        DKApplyLiveVerticalTranslation(container.controlContainer, controlTy, YES);
+    } else {
+        DKApplyLiveVerticalTranslation(container.controlContainer, 0.0, NO);
+    }
     DKApplyLiveLift(watermark, lift, DKLiveWatermarkNeedsLift(watermark, container, lift));
     gLiveChromeSyncing = NO;
+}
+
+static AWELivePreStream4LayerContainerView *DKLiveContainerForStack(UIView *view) {
+    Class containerCls = DKLivePreStreamContainerClass();
+    if (!containerCls || !view) return nil;
+    UIView *node = view.superview;
+    for (NSUInteger i = 0; node && i < 12; i++, node = node.superview) {
+        if ([node isKindOfClass:containerCls]) {
+            AWELivePreStream4LayerContainerView *container = (AWELivePreStream4LayerContainerView *)node;
+            return [view isDescendantOfView:container.controlContainer] ? container : nil;
+        }
+        if ([node isKindOfClass:UITableViewCell.class]) break;
+    }
+    return nil;
+}
+
+static AWELivePreStream4LayerContainerView *DKLiveContainerInController(UIViewController *controller) {
+    Class containerCls = DKLivePreStreamContainerClass();
+    UIView *root = controller.viewIfLoaded;
+    if (!containerCls || !root) return nil;
+    if ([root isKindOfClass:containerCls]) return (AWELivePreStream4LayerContainerView *)root;
+    for (UIView *sub in root.subviews) {
+        if ([sub isKindOfClass:containerCls]) return (AWELivePreStream4LayerContainerView *)sub;
+    }
+    return nil;
 }
 
 static NSString *DKLiveSlotDesc(UIView *slot) {
@@ -922,11 +1066,12 @@ NSString *DKLiveChromeStats(UIView *view) {
     NSNumber *original = DKVideoFeedTableOriginalHeight(DKFeedTableForView(container));
 
     NSMutableString *out = [NSMutableString string];
-    [out appendFormat:@"  容器高=%.1f  Cell 满高=%.1f  表原高=%@  位移=%.1f\n",
+    [out appendFormat:@"  容器高=%.1f  Cell 满高=%.1f  表原高=%@  位移=%.1f  文案底=%.1f\n",
      CGRectGetHeight(container.bounds),
      contentView ? CGRectGetHeight(contentView.bounds) : 0.0,
      original ? [NSString stringWithFormat:@"%.1f", original.doubleValue] : @"(未撑高)",
-     DKLiveChromeLift(container)];
+     DKLiveChromeLift(container),
+     DKLiveControlChromeIdentityBottom(container)];
     // 具名槽位只为采集：本页哪些 chrome 挂在哪一层，下次要补别的房型时照它认人。
     [out appendFormat:@"  left    = %@\n", DKLiveSlotDesc(container.leftContainer)];
     [out appendFormat:@"  center  = %@\n", DKLiveSlotDesc(container.centerContainer)];
@@ -966,6 +1111,79 @@ NSString *DKLiveChromeStats(UIView *view) {
 
 %end
 
+%group DKLiveContainerLifecycleHooks
+%hook AWELivePreStream4LayerContainerView
+
+- (void)reset {
+    %orig;
+    DKSyncLiveChrome(self);
+}
+
+- (void)prepareForPreReuse {
+    %orig;
+    DKSyncLiveChrome(self);
+}
+
+- (void)streamPlayerPlay:(id)arg0 {
+    %orig;
+    DKSyncLiveChrome(self);
+}
+
+%end
+%end
+
+%group DKLiveStackChromeHooks
+%hook IESLiveStackView
+
+- (void)layoutSubviews {
+    %orig;
+    if (!gLiveChromeSyncing) {
+        AWELivePreStream4LayerContainerView *container = DKLiveContainerForStack(self);
+        if (container) DKSyncLiveChrome(container);
+    }
+}
+
+- (void)setTransform:(CGAffineTransform)transform {
+    %orig;
+    if (!gLiveChromeSyncing) {
+        AWELivePreStream4LayerContainerView *container = DKLiveContainerForStack(self);
+        if (container) DKSyncLiveChrome(container);
+    }
+}
+
+%end
+%end
+
+%group DKLiveControllerChromeHooks
+%hook AWELiveNewPreStreamViewController
+
+- (void)setBottomContainerOffset:(double)offset {
+    %orig;
+    AWELivePreStream4LayerContainerView *container = DKLiveContainerInController(self);
+    if (container) DKSyncLiveChrome(container);
+}
+
+- (void)prepareForDisplay {
+    %orig;
+    AWELivePreStream4LayerContainerView *container = DKLiveContainerInController(self);
+    if (container) DKSyncLiveChrome(container);
+}
+
+- (void)didEndDisplaying {
+    %orig;
+    AWELivePreStream4LayerContainerView *container = DKLiveContainerInController(self);
+    if (container) DKSyncLiveChrome(container);
+}
+
+- (void)playerUpdateLayout {
+    %orig;
+    AWELivePreStream4LayerContainerView *container = DKLiveContainerInController(self);
+    if (container) DKSyncLiveChrome(container);
+}
+
+%end
+%end
+
 void DKVideoPageChromeRefresh(void) {
     for (UIView *view in gDKManagedVisualViews.allObjects) {
         if (!DKVideoFullscreenOn()) {
@@ -986,6 +1204,23 @@ void DKVideoPageChromeRefresh(void) {
 %ctor {
     gDKManagedVisualViews = [NSHashTable weakObjectsHashTable];
     DKVideoFullscreenRegisterRestore(DKVideoPageChromeRefresh);
+    %init;
+    Class containerCls = DKLivePreStreamContainerClass();
+    if ([containerCls instancesRespondToSelector:@selector(reset)]
+        && [containerCls instancesRespondToSelector:@selector(prepareForPreReuse)]
+        && [containerCls instancesRespondToSelector:@selector(streamPlayerPlay:)]) {
+        %init(DKLiveContainerLifecycleHooks);
+    }
+    if (NSClassFromString(@"IESLiveStackView")) {
+        %init(DKLiveStackChromeHooks);
+    }
+    Class liveVCCls = NSClassFromString(@"AWELiveNewPreStreamViewController");
+    if ([liveVCCls instancesRespondToSelector:@selector(setBottomContainerOffset:)]
+        && [liveVCCls instancesRespondToSelector:@selector(prepareForDisplay)]
+        && [liveVCCls instancesRespondToSelector:@selector(didEndDisplaying)]
+        && [liveVCCls instancesRespondToSelector:@selector(playerUpdateLayout)]) {
+        %init(DKLiveControllerChromeHooks);
+    }
 }
 
 // 设置项统一注册在 DKVideoGeometry.xm，本文件只提供页面修饰这一套逻辑。

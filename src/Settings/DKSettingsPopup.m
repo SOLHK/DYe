@@ -86,6 +86,7 @@ static DKSettingsPopupHost *DKMakeHost(UIView *anchor, BOOL dimmed) {
     if (!window) return nil;
     [gPopup dismiss];
     DKSettingsPopupHost *host = [[DKSettingsPopupHost alloc] initWithWindow:window dimmed:dimmed];
+    host.overrideUserInterfaceStyle = DKSettingsEffectiveInterfaceStyle(anchor);
     [window addSubview:host];
     gPopup = host;
     return host;
@@ -139,9 +140,9 @@ void DKSettingsShowTip(UIView *source, NSString *text) {
     DKSettingsPopupHost *host = DKMakeHost(source, NO);
     if (!host) return;
 
-    BOOL dark = source.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+    BOOL dark = host.overrideUserInterfaceStyle == UIUserInterfaceStyleDark;
     DKSettingsTipView *tip = [[DKSettingsTipView alloc] init];
-    ((CAShapeLayer *)tip.layer).fillColor = (dark ? DKRGB(0x3A3B46, 1.0) : DKRGB(0x1C1D24, 0.94)).CGColor;
+    ((CAShapeLayer *)tip.layer).fillColor = (dark ? DKRGB(0x2E2E32, 0.98) : DKRGB(0x1C1D24, 0.94)).CGColor;
     tip.layer.shadowColor = UIColor.blackColor.CGColor;
     tip.layer.shadowOpacity = 0.18;
     tip.layer.shadowRadius = 12.0;
@@ -269,13 +270,13 @@ static UIImageView *DKSymbol(NSString *name, NSString *fallback, CGFloat size, U
 
 - (instancetype)init {
     if (!(self = [super initWithFrame:CGRectZero])) return nil;
-    UIColor *panel = DKDynamicColor(UIColor.whiteColor, DKRGB(0x232430, 1.0));
+    UIColor *panel = DKDynamicColor(UIColor.whiteColor, DKRGB(0x1E1E22, 1.0));
     UIColor *text = DKDynamicColor(DKRGB(0x161823, 1.0), [UIColor colorWithWhite:1.0 alpha:0.9]);
     UIColor *sub = DKDynamicColor(DKRGB(0x8A8B91, 1.0), [UIColor colorWithWhite:1.0 alpha:0.5]);
-    UIColor *line = DKDynamicColor(DKRGB(0x161823, 0.06), [UIColor colorWithWhite:1.0 alpha:0.06]);
+    UIColor *line = DKDynamicColor(DKRGB(0x161823, 0.06), [UIColor colorWithWhite:1.0 alpha:0.08]);
     self.textColor = text;
     self.subColor = sub;
-    self.wellColor = DKDynamicColor(DKRGB(0xF4F5F7, 1.0), DKRGB(0x2D2E3B, 1.0));
+    self.wellColor = DKDynamicColor(DKRGB(0xF4F5F7, 1.0), DKRGB(0x2A2A2F, 1.0));
     self.badgeColor = panel;
 
     self.backgroundColor = panel;
@@ -367,11 +368,11 @@ void DKSettingsShowAuthorCard(UIView *host) {
 
 - (instancetype)initWithMaxHeight:(CGFloat)maxHeight {
     if (!(self = [super initWithFrame:CGRectZero])) return nil;
-    UIColor *panel = DKDynamicColor(UIColor.whiteColor, DKRGB(0x232430, 1.0));
+    UIColor *panel = DKDynamicColor(UIColor.whiteColor, DKRGB(0x1E1E22, 1.0));
     UIColor *text = DKDynamicColor(DKRGB(0x161823, 1.0), [UIColor colorWithWhite:1.0 alpha:0.92]);
     UIColor *sub = DKDynamicColor(DKRGB(0x8A8B91, 1.0), [UIColor colorWithWhite:1.0 alpha:0.54]);
-    UIColor *well = DKDynamicColor(DKRGB(0xF4F5F7, 1.0), DKRGB(0x2D2E3B, 1.0));
-    UIColor *line = DKDynamicColor(DKRGB(0x161823, 0.06), [UIColor colorWithWhite:1.0 alpha:0.06]);
+    UIColor *well = DKDynamicColor(DKRGB(0xF4F5F7, 1.0), DKRGB(0x2A2A2F, 1.0));
+    UIColor *line = DKDynamicColor(DKRGB(0x161823, 0.06), [UIColor colorWithWhite:1.0 alpha:0.08]);
 
     self.backgroundColor = panel;
     self.layer.cornerRadius = 16.0;

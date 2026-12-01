@@ -156,6 +156,7 @@ static void DKPresentFromSettings(UIViewController *presenter, UIViewController 
         popover.sourceView = presenter.view;
         popover.sourceRect = CGRectMake(CGRectGetMidX(presenter.view.bounds), CGRectGetMidY(presenter.view.bounds), 1, 1);
     }
+    DKSettingsApplyAppearance(controller, presenter);
     [presenter presentViewController:controller animated:YES completion:nil];
 }
 
@@ -365,6 +366,7 @@ static void DKPresentTextInput(AWESettingItemModel *item, DKSettingsValue *value
         }
         DKTextCommit(weakItem, value, prompt, normalized, onChange);
     }]];
+    DKSettingsApplyAppearance(alert, presenter);
     [presenter presentViewController:alert animated:YES completion:nil];
 }
 

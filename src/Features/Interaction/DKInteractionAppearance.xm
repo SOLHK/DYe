@@ -10,11 +10,16 @@
 #import "DouyinHeaders.h"
 #import "DKAdjustRange.h"
 #import "DKKeys.h"
+#import "DKProgressOffset.h"
 #import "DKProgressTime.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
+#import <math.h>
+#import <objc/runtime.h>
 
 static NSHashTable<AWEElementStackView *> *gDKInteractionStacks;
+static char kDKInteractionAutomaticLiftKey;
+static char kDKInteractionContentBottomKey;
 
 #pragma mark - 取值
 
@@ -45,9 +50,17 @@ static CGFloat DKInteractionOffset(UIView *view) {
     return MAX(DKAdjustValue(DKKeyInteractionOffset), DKProgressTimeLift(view));
 }
 
+CGFloat DKInteractionAppearanceAutomaticLift(UIView *stack) {
+    return stack ? [objc_getAssociatedObject(stack, &kDKInteractionAutomaticLiftKey) doubleValue] : 0.0;
+}
+
+static CGFloat DKInteractionTotalOffset(UIView *view) {
+    return DKInteractionOffset(view) + DKInteractionAppearanceAutomaticLift(view);
+}
+
 // 缩放或位移生效时，右侧栈的几何偏离抖音原位。
 static BOOL DKInteractionGeometryActive(UIView *view) {
-    return DKInteractionOffset(view) != 0
+    return DKInteractionTotalOffset(view) != 0
         || DKInteractionScale(DKKeyInteractionScale) != 1.0
         || DKInteractionScale(DKKeyAvatarScale) != 1.0
         || DKInteractionScale(DKKeyMusicScale) != 1.0;
@@ -191,6 +204,45 @@ static CGFloat DKInteractionRowContentBottom(UIView *row) {
     return found ? MIN(bottom, CGRectGetMaxY(row.bounds)) : CGRectGetMaxY(row.bounds);
 }
 
+// 右侧栈内可见内容的最大底边（栈局部坐标）；跳过隐藏/全透明或无可见子视图的占位行。
+static CGFloat DKInteractionMeasureStackContentBottom(UIView *stack) {
+    if (!stack || stack.hidden || stack.alpha <= 0.01 || CGRectIsEmpty(stack.bounds)
+        || DKAdjustFadeFactor(stack) <= 0.01) return NAN;
+    NSArray<UIView *> *rows = [stack isKindOfClass:UIStackView.class]
+        ? ((UIStackView *)stack).arrangedSubviews : stack.subviews;
+    CGFloat bottom = NAN;
+    for (UIView *row in rows) {
+        if (row.hidden || row.alpha <= 0.01 || CGRectIsEmpty(row.bounds)
+            || DKAdjustFadeFactor(row) <= 0.01) continue;
+        CGFloat rowBottom = CGRectGetMinY(row.bounds);
+        BOOL found = NO;
+        for (UIView *subview in row.subviews) {
+            if (subview.hidden || subview.alpha <= 0.01 || CGRectIsEmpty(subview.bounds)
+                || DKAdjustFadeFactor(subview) <= 0.01) continue;
+            rowBottom = MAX(rowBottom, CGRectGetMaxY(subview.frame));
+            found = YES;
+        }
+        if (!found) continue;
+        CGFloat clamped = MIN(rowBottom, CGRectGetMaxY(row.bounds));
+        CGFloat inStack = [row convertPoint:CGPointMake(0.0, clamped) toView:stack].y;
+        if (isfinite(inStack)) bottom = isfinite(bottom) ? MAX(bottom, inStack) : inStack;
+    }
+    return bottom;
+}
+
+CGFloat DKInteractionAppearanceContentBottom(UIView *stack) {
+    if (!stack || stack.hidden || stack.alpha <= 0.01 || CGRectIsEmpty(stack.bounds)) return NAN;
+    NSNumber *cached = objc_getAssociatedObject(stack, &kDKInteractionContentBottomKey);
+    return cached ? cached.doubleValue : DKInteractionMeasureStackContentBottom(stack);
+}
+
+void DKInteractionAppearanceSetAutomaticLift(UIView *stack, CGFloat lift) {
+    if (!stack || !isfinite(lift) || fabs(DKInteractionAppearanceAutomaticLift(stack) - lift) < 0.001) return;
+    objc_setAssociatedObject(stack, &kDKInteractionAutomaticLiftKey, lift != 0.0 ? @(lift) : nil,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    DKAdjustTransform(stack, CGAffineTransformMakeTranslation(0, -DKInteractionTotalOffset(stack)));
+}
+
 void DKInteractionAppearanceApplyStack(AWEElementStackView *stack) {
     if (!DKInteractionIsRightStack(stack)) return;
     if (!gDKInteractionStacks) gDKInteractionStacks = [NSHashTable weakObjectsHashTable];
@@ -218,8 +270,11 @@ void DKInteractionAppearanceApplyStack(AWEElementStackView *stack) {
     DKAdjustStackRows(stack, DKStackEdgeRight,
                       ^CGFloat(UIView *row) { return DKInteractionRowScale(row); },
                       ^CGFloat(UIView *row) { return DKInteractionRowContentBottom(row); });
+    objc_setAssociatedObject(stack, &kDKInteractionContentBottomKey,
+                             @(DKInteractionMeasureStackContentBottom(stack)), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     // 上移整栈：栈的 bounds 随之上移，命中范围与显示一致；父视图不裁剪且高度覆盖上移范围。
-    DKAdjustTransform(stack, CGAffineTransformMakeTranslation(0, -DKInteractionOffset(stack)));
+    DKAdjustTransform(stack, CGAffineTransformMakeTranslation(0, -DKInteractionTotalOffset(stack)));
+    DKProgressOffsetRefreshDock();
 }
 
 #pragma mark - 移除
@@ -245,7 +300,7 @@ BOOL DKInteractionRowRemoved(UIView *row) {
 // 缩放或上移生效时按 UIKit 的顺序问容器下方的兄弟：第一个接收该点的兄弟就是容器放手后的去处，
 // 只有它是右侧栈、命中可点目标且点位在该目标自身范围内时容器才放手；目标 bounds 外的扩展触控区仍归进度条。
 static BOOL DKInteractionStackClaimsPoint(UIView *container, CGPoint point, UIEvent *event) {
-    if (!DKInteractionGeometryActive(container)) return NO;
+    BOOL containerActive = DKInteractionGeometryActive(container);
     NSArray<UIView *> *siblings = container.superview.subviews;
     NSUInteger index = [siblings indexOfObjectIdenticalTo:container];
     if (!siblings || index == NSNotFound) return NO;
@@ -256,6 +311,7 @@ static BOOL DKInteractionStackClaimsPoint(UIView *container, CGPoint point, UIEv
         UIView *hit = [sibling hitTest:[sibling convertPoint:point fromView:container] withEvent:event];
         if (!hit) continue;
         if (![sibling isKindOfClass:stackClass] || !DKInteractionIsRightStack((AWEElementStackView *)sibling)) return NO;
+        if (!containerActive && DKInteractionAppearanceAutomaticLift(sibling) == 0.0) return NO;
         NSMutableArray<UIView *> *targets = [NSMutableArray array];
         DKInteractionCollectClickTargets(sibling, targets);
         DKInteractionCollectMute(sibling, targets);

@@ -5,6 +5,7 @@
 //
 
 #import "DKSettingsColorEditors.h"
+#import "DKSettings.h"
 #import "DKColorHex.h"
 #import <math.h>
 #import <objc/runtime.h>
@@ -62,12 +63,8 @@ static CGFloat DKSampleAlpha(DKColorSample *sample) {
 }
 
 static UIUserInterfaceStyle DKSettingsAppearanceStyle(UIViewController *presenter) {
-    UIWindow *window = presenter.viewIfLoaded.window ?: presenter.navigationController.viewIfLoaded.window;
-    UIWindowScene *scene = window.windowScene;
-    UIUserInterfaceStyle style = scene.traitCollection.userInterfaceStyle;
-    if (style == UIUserInterfaceStyleUnspecified) style = window.traitCollection.userInterfaceStyle;
-    if (style == UIUserInterfaceStyleUnspecified) style = presenter.traitCollection.userInterfaceStyle;
-    return style;
+    UIView *anchor = presenter.viewIfLoaded ?: presenter.navigationController.viewIfLoaded;
+    return DKSettingsEffectiveInterfaceStyle(anchor);
 }
 
 #pragma mark - 系统颜色选择器

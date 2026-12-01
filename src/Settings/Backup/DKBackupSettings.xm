@@ -91,6 +91,7 @@ static void DKShowAlert(UIViewController *presenter, NSString *title, NSString *
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
+    DKSettingsApplyAppearance(alert, presenter);
     [presenter presentViewController:alert animated:YES completion:nil];
 }
 
@@ -104,6 +105,7 @@ static void DKShowConfirm(UIViewController *presenter, NSString *title, NSString
     [alert addAction:[UIAlertAction actionWithTitle:confirm style:style handler:^(__unused UIAlertAction *action) {
         dispatch_async(dispatch_get_main_queue(), handler);
     }]];
+    DKSettingsApplyAppearance(alert, presenter);
     [presenter presentViewController:alert animated:YES completion:nil];
 }
 
@@ -145,6 +147,7 @@ static void DKPresentPicker(UIViewController *presenter, UIDocumentPickerViewCon
     picker.presentationController.delegate = relay;
     // delegate 是弱引用，relay 跟着 picker 一起活着。
     objc_setAssociatedObject(picker, &kDKPickerRelayKey, relay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    DKSettingsApplyAppearance(picker, presenter);
     [presenter presentViewController:picker animated:YES completion:nil];
 }
 
@@ -308,6 +311,7 @@ static void DKPresentSummary(UIViewController *presenter, DKBackupDocument *docu
         }]];
     }
     [alert addAction:[UIAlertAction actionWithTitle:hasChanges ? @"取消" : @"好" style:UIAlertActionStyleCancel handler:nil]];
+    DKSettingsApplyAppearance(alert, presenter);
     [presenter presentViewController:alert animated:YES completion:nil];
 }
 

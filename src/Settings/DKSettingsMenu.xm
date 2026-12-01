@@ -9,6 +9,7 @@
 #import "DKKeys.h"
 #import "DKSearchOverlay.h"
 #import "DKSearchReveal.h"
+#import "DKUtils.h"
 #import <objc/runtime.h>
 
 static char kDKViewModelKey;   // 手动创建的设置页把 viewModel 挂在这，有值即 DYKiller 页面
@@ -69,6 +70,68 @@ static __weak AWESettingBaseViewController *gSettingsPresenter = nil;
 
 UIViewController *DKSettingsCurrentPage(void) {
     return gSettingsPresenter;
+}
+
+static UIUserInterfaceStyle DKSettingsStyleFromColor(UIColor *color, UITraitCollection *traits) {
+    if (!color) return UIUserInterfaceStyleUnspecified;
+    UIColor *resolved = traits ? [color resolvedColorWithTraitCollection:traits] : color;
+    if (CGColorGetAlpha(resolved.CGColor) < 0.5) return UIUserInterfaceStyleUnspecified;
+    return DKGlassColorIsInk(resolved) ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
+}
+
+static UIUserInterfaceStyle DKSettingsStyleFromController(UIViewController *controller) {
+    if (!controller) return UIUserInterfaceStyleUnspecified;
+    UITableView *table = DKSettingsPageTableView(controller);
+    UIUserInterfaceStyle style = DKSettingsStyleFromColor(table.backgroundColor, table.traitCollection);
+    if (style != UIUserInterfaceStyleUnspecified) return style;
+    UIView *view = controller.viewIfLoaded;
+    style = DKSettingsStyleFromColor(view.backgroundColor, view.traitCollection);
+    if (style != UIUserInterfaceStyleUnspecified) return style;
+    for (UIView *sub in view.subviews) {
+        if (![sub isKindOfClass:%c(AWENavigationBar)]) continue;
+        AWENavigationBar *bar = (AWENavigationBar *)sub;
+        style = DKSettingsStyleFromColor(bar.backgroundColor, bar.traitCollection);
+        if (style != UIUserInterfaceStyleUnspecified) return style;
+        UILabel *title = [bar respondsToSelector:@selector(titleLabel)] ? bar.titleLabel : nil;
+        if (title.textColor) {
+            UIColor *resolved = [title.textColor resolvedColorWithTraitCollection:title.traitCollection];
+            if (CGColorGetAlpha(resolved.CGColor) >= 0.5) {
+                return DKGlassColorIsInk(resolved) ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+            }
+        }
+        break;
+    }
+    return UIUserInterfaceStyleUnspecified;
+}
+
+UIUserInterfaceStyle DKSettingsEffectiveInterfaceStyle(UIView *anchor) {
+    for (UIView *view = anchor; view; view = view.superview) {
+        if ([view isKindOfClass:UITableView.class]) {
+            UIUserInterfaceStyle style = DKSettingsStyleFromColor(view.backgroundColor, view.traitCollection);
+            if (style != UIUserInterfaceStyleUnspecified) return style;
+        }
+        UIResponder *next = view.nextResponder;
+        if ([next isKindOfClass:%c(AWESettingBaseViewController)]) {
+            UIUserInterfaceStyle style = DKSettingsStyleFromController((UIViewController *)next);
+            if (style != UIUserInterfaceStyleUnspecified) return style;
+        }
+    }
+    UIUserInterfaceStyle style = DKSettingsStyleFromController(gSettingsPresenter);
+    if (style != UIUserInterfaceStyleUnspecified) return style;
+    UIWindow *window = anchor.window ?: gSettingsPresenter.viewIfLoaded.window;
+    style = window.windowScene.traitCollection.userInterfaceStyle;
+    if (style == UIUserInterfaceStyleUnspecified) style = window.traitCollection.userInterfaceStyle;
+    if (style == UIUserInterfaceStyleUnspecified) style = anchor.traitCollection.userInterfaceStyle;
+    return style == UIUserInterfaceStyleUnspecified ? UIUserInterfaceStyleLight : style;
+}
+
+void DKSettingsApplyAppearance(UIViewController *controller, UIViewController *presenter) {
+    if (!controller) return;
+    UIView *anchor = presenter.viewIfLoaded ?: gSettingsPresenter.viewIfLoaded;
+    UIUserInterfaceStyle style = DKSettingsEffectiveInterfaceStyle(anchor);
+    if (style != UIUserInterfaceStyleUnspecified) {
+        controller.overrideUserInterfaceStyle = style;
+    }
 }
 
 static AWESettingsViewModel *DKPageViewModel(UIViewController *page) {
@@ -148,6 +211,7 @@ static void DKShowEmptyPlaceholder(UIViewController *page) {
     label.textAlignment = NSTextAlignmentCenter;
     label.font = [UIFont systemFontOfSize:13.0];
     label.textColor = UIColor.secondaryLabelColor;
+    label.overrideUserInterfaceStyle = DKSettingsEffectiveInterfaceStyle(table);
     table.backgroundView = label;
 }
 
@@ -202,6 +266,8 @@ static void DKLayoutPageNote(UIViewController *page) {
         [header addSubview:DKMakeNoteLabel(note)];
         objc_setAssociatedObject(page, &kDKPageNoteViewKey, header, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    UIUserInterfaceStyle style = DKSettingsEffectiveInterfaceStyle(table);
+    if (header.overrideUserInterfaceStyle != style) header.overrideUserInterfaceStyle = style;
     UILabel *label = header.subviews.firstObject;
     CGFloat textWidth = width - kDKNoteInset * 2.0;
     CGFloat textHeight = ceil([label sizeThatFits:CGSizeMake(textWidth, CGFLOAT_MAX)].height);
@@ -454,12 +520,23 @@ static AWESettingItemModel *DKOwnItemAtIndexPath(AWESettingBaseViewController *p
     if (![sections isKindOfClass:[NSArray class]]) return sections;
 
     BOOL isMainPage = NO, exists = NO;
+    NSInteger colorStyle = 0;
     for (AWESettingSectionModel *s in sections) {
         if (![s respondsToSelector:@selector(sectionHeaderTitle)]) continue;
-        if ([s.sectionHeaderTitle isEqualToString:@"账号"])    isMainPage = YES;
+        if ([s.sectionHeaderTitle isEqualToString:@"账号"]) {
+            isMainPage = YES;
+            AWESettingItemModel *sample = [s respondsToSelector:@selector(itemArray)] ? s.itemArray.firstObject : nil;
+            if ([sample respondsToSelector:@selector(colorStyle)] && sample.colorStyle != 0) {
+                colorStyle = sample.colorStyle;
+            }
+        }
         if ([s.sectionHeaderTitle isEqualToString:@"Dye"]) exists = YES;
     }
     if (!isMainPage || exists) return sections;
+    if (colorStyle == 0 && [self respondsToSelector:@selector(colorStyle)] && self.colorStyle != 0) {
+        colorStyle = self.colorStyle;
+    }
+    if (colorStyle == 0) colorStyle = 2;
 
     AWESettingItemModel *entry = [[%c(AWESettingItemModel) alloc] init];
     entry.identifier = @"DYKiller";
@@ -468,7 +545,7 @@ static AWESettingItemModel *DKOwnItemAtIndexPath(AWESettingBaseViewController *p
     entry.type = 0;
     entry.svgIconImageName = @"ic_gearsimplify_outlined_20";
     entry.cellType = 26;               // 可点击跳转型 cell
-    entry.colorStyle = 0;
+    entry.colorStyle = colorStyle;
     entry.isEnable = YES;
 
     __weak AWESettingsViewModel *weakSelf = self;

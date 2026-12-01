@@ -13,6 +13,8 @@
 #import "DKPlaybackClean.h"
 #import "DKInfoLongPressCopy.h"
 #import "DKPublishInfo.h"
+#import "DKInfoAppearance.h"
+#import "DKInteractionAppearance.h"
 #import "DKRelatedBarOffset.h"
 #import "DKProgressOffset.h"
 #import "DKSettings.h"
@@ -477,6 +479,185 @@ static void runDynamicDockSpacingTests(UIViewController *host) {
     fixtureDockPage = nil;
     fixtureDockVisual = nil;
     fixtureImmersiveTable = nil;
+    slider.progressSliderDelegate = nil;
+    [page willMoveToParentViewController:nil];
+    [page.view removeFromSuperview];
+    [page removeFromParentViewController];
+    [surface removeFromSuperview];
+}
+
+static void runDynamicDockNoRelatedBarSpacingTests(UIViewController *host) {
+    // Reproduce normal videos without a visible related search bar (empty bottom stack):
+    // both left timestamp/caption and right music/interaction stacks must maintain the
+    // exact same 12pt upper gap above the progress track as the 12pt lower gap to the Dock.
+    UIView *surface = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 440, 956)];
+    [host.view addSubview:surface];
+    FixtureFeedTable *table = [[FixtureFeedTable alloc] initWithFrame:surface.bounds style:UITableViewStylePlain];
+    table.fixtureCell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    table.fixtureCell.selectionStyle = UITableViewCellSelectionStyleNone;
+    table.dataSource = table;
+    table.rowHeight = 956;
+    table.estimatedRowHeight = 0;
+    table.separatorStyle = UITableViewCellSeparatorStyleNone;
+    table.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    [surface addSubview:table];
+    [table reloadData];
+    [table layoutIfNeeded];
+    fixtureImmersiveTable = table;
+
+    FixtureController *page = [FixtureController new];
+    [host addChildViewController:page];
+    page.view.frame = CGRectMake(0, 0, 440, 873.6666667);
+    page.isDisplaying = YES;
+    [table.fixtureCell.contentView addSubview:page.view];
+    [page didMoveToParentViewController:host];
+    fixtureRoot = surface;
+    fixtureDockPage = page;
+    fixtureDockEnabled = NO;
+    pureMode = NO;
+    glassOn = YES;
+    fullscreenOn = NO;
+    manualProgressOffset = manualRelatedOffset = manualInfoOffset = manualInteractionOffset = 0;
+
+    page.bottom = stack(CGRectMake(0, 873.6666667, 440, 0), page.view);
+    page.bottom.accessibilityLabel = @"bottom";
+
+    page.left = stack(CGRectMake(12, 742.6666667, 325, 130), page.view);
+    AWEBaseElementView *captionRow = row(101, 0, page.left);
+    UILabel *captionLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 68, 220, 24)];
+    captionLabel.text = @"@甜蜜老张 本来只是吃个瓜";
+    [captionRow addSubview:captionLabel];
+    AWEBaseElementView *timestampRow = row(29, 0, page.left);
+    UIButton *timestampButton = [UIButton buttonWithType:UIButtonTypeCustom];
+    timestampButton.frame = CGRectMake(0, 0, 260, 17);
+    [timestampButton addTarget:page action:@selector(tap:) forControlEvents:UIControlEventTouchUpInside];
+    [timestampRow addSubview:timestampButton];
+    UILabel *timestampLabel = [[UILabel alloc] initWithFrame:timestampButton.bounds];
+    timestampLabel.text = @"2026-11-04 10:56:26 广东 阳江";
+    [timestampButton addSubview:timestampLabel];
+
+    page.right = stack(CGRectMake(372, 468.6666667, 68, 404), page.view);
+    page.right.accessibilityLabel = @"right";
+    AWEBaseElementView *actionRow = row(348, 500, page.right);
+    UIView *actionPlaceholder = [[UIView alloc] initWithFrame:CGRectMake(12, 260, 44, 60)];
+    [actionRow addSubview:actionPlaceholder];
+    AWEBaseElementView *musicRow = row(56, 500, page.right);
+    UIButton *musicButton = [UIButton buttonWithType:UIButtonTypeCustom];
+    musicButton.frame = CGRectMake(12, 0, 44, 44);
+    [musicButton addTarget:page action:@selector(tap:) forControlEvents:UIControlEventTouchUpInside];
+    [musicRow addSubview:musicButton];
+
+    AWEDPlayerProgressContainerView *progress = [[AWEDPlayerProgressContainerView alloc]
+        initWithFrame:CGRectMake(0, 673, 440, 200)];
+    [page.view addSubview:progress];
+    AWEFeedProgressSlider *slider = [[AWEFeedProgressSlider alloc]
+        initWithFrame:CGRectMake(12, 196.1, 416, 2)];
+    [progress addSubview:slider];
+    nativeSlider = slider;
+    nativeEDC = [AWEArchEventDataController new];
+    nativeCore = [AWEDProgressCoreContainer new];
+    nativeState = [AWEDProgressStateChangeContainer new];
+    nativeStrategy = [AWEDProgressLayoutFeedStrategy new];
+    nativePhase = 1;
+    slider.progressSliderDelegate = nativeCore;
+
+    UIView *dockHost = [[UIView alloc] initWithFrame:CGRectMake(0, 873, 440, 83)];
+    [surface addSubview:dockHost];
+    fixtureDockVisual = [[UIView alloc] initWithFrame:CGRectMake(58, 0, 324, 62)];
+    [dockHost addSubview:fixtureDockVisual];
+
+    [page.view layoutIfNeeded];
+    DKInfoAppearanceApplyStack(page.left);
+    DKInteractionAppearanceApplyStack(page.right);
+    DKRelatedBarOffsetApplyStack(page.bottom);
+    [nativeState reapplyCurrentStateAppearance];
+    DKProgressOffsetLayoutContainer(progress);
+
+    expect(near(CGRectGetMaxY([surface convertRect:timestampLabel.bounds fromView:timestampLabel]), 860.6666667),
+           @"no-related-bar fixture reproduces native timestamp content bottom");
+    expect(near(CGRectGetMaxY([surface convertRect:musicButton.bounds fromView:musicButton]), 860.6666667),
+           @"no-related-bar fixture reproduces native music disc content bottom");
+
+    fixtureDockEnabled = YES;
+    const CGFloat tops[] = {873.0, 881.6, 942.5, 896.0, 873.0};
+    NSArray<NSString *> *names = @[@"no-bar expanded", @"no-bar TikTok compact", @"no-bar SiriAI line",
+                                   @"no-bar reverse drag", @"no-bar expanded again"];
+    for (NSUInteger index = 0; index < sizeof(tops) / sizeof(tops[0]); index++) {
+        CGFloat top = tops[index];
+        fixtureDockVisual.frame = CGRectMake(58, top - 873.0, 324, index == 2 ? 2.3 : 49.6);
+        DKProgressOffsetRefreshDock();
+        expectDockSpacing(surface, slider, timestampLabel, top, names[index]);
+        expectDockSpacing(surface, slider, musicButton, top, [names[index] stringByAppendingString:@" (right)"]);
+
+        CGRect firstTrack = slider.frame;
+        CGAffineTransform firstLeft = page.left.transform;
+        CGAffineTransform firstRight = page.right.transform;
+        NSUInteger before = reapplyCount;
+        for (NSInteger pass = 0; pass < 6; pass++) {
+            [progress setNeedsLayout];
+            [progress layoutIfNeeded];
+            [page.left setNeedsLayout];
+            [page.left layoutIfNeeded];
+            [page.right setNeedsLayout];
+            [page.right layoutIfNeeded];
+            DKProgressOffsetRefreshDock();
+        }
+        expect(CGRectEqualToRect(firstTrack, slider.frame)
+               && CGAffineTransformEqualToTransform(firstLeft, page.left.transform)
+               && CGAffineTransformEqualToTransform(firstRight, page.right.transform),
+               [names[index] stringByAppendingString:@": repeated layouts keep left/right/track stable"]);
+        expect(reapplyCount == before,
+               [names[index] stringByAppendingString:@": unchanged no-bar geometry does not reapply state"]);
+
+        if (index == 2) {
+            CGRect tsFrame = [surface convertRect:timestampButton.bounds fromView:timestampButton];
+            CGPoint tsPoint = CGPointMake(CGRectGetMidX(tsFrame), CGRectGetMidY(tsFrame));
+            expect(tsPoint.y > CGRectGetMaxY(page.view.frame), @"SiriAI left timestamp lies below native HUD");
+            UIView *tsHit = DKProgressOffsetDockHitTest(dockHost, [dockHost convertPoint:tsPoint fromView:surface], nil);
+            expect(tsHit == timestampButton || [tsHit isDescendantOfView:timestampButton],
+                   @"Dock forwards lowered left stack hit to its original native control");
+            NSUInteger beforeActions = actions;
+            [(UIControl *)timestampButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+            expect(actions == beforeActions + 1, @"forwarded left control retains its native action target");
+
+            CGRect musicFrame = [surface convertRect:musicButton.bounds fromView:musicButton];
+            CGPoint musicPoint = CGPointMake(CGRectGetMidX(musicFrame), CGRectGetMidY(musicFrame));
+            expect(musicPoint.y > CGRectGetMaxY(page.view.frame), @"SiriAI right music button lies below native HUD");
+            UIView *musicHit = DKProgressOffsetDockHitTest(dockHost, [dockHost convertPoint:musicPoint fromView:surface], nil);
+            expect(musicHit == musicButton || [musicHit isDescendantOfView:musicButton],
+                   @"Dock forwards lowered right stack hit to its original native control");
+        }
+    }
+
+    // Manual left/right offsets stay independent on top of balanced automatic placement.
+    CGAffineTransform autoLeft = page.left.transform;
+    CGAffineTransform autoRight = page.right.transform;
+    manualInfoOffset = 6;
+    manualInteractionOffset = 9;
+    DKInfoAppearanceApplyStack(page.left);
+    DKInteractionAppearanceApplyStack(page.right);
+    DKProgressOffsetRefreshDock();
+    expect(near(page.left.transform.ty, autoLeft.ty - 6),
+           @"manual info offset adds independently on top of dynamic Dock lift");
+    expect(near(page.right.transform.ty, autoRight.ty - 9),
+           @"manual interaction offset adds independently on top of dynamic Dock lift");
+    for (NSInteger pass = 0; pass < 5; pass++) DKProgressOffsetRefreshDock();
+    expect(near(page.left.transform.ty, autoLeft.ty - 6) && near(page.right.transform.ty, autoRight.ty - 9),
+           @"repeated refresh does not absorb manual left/right offsets into baseline");
+
+    fixtureDockEnabled = NO;
+    DKProgressOffsetRefreshDock();
+    expect(near(page.left.transform.ty, -6) && near(page.right.transform.ty, -9),
+           @"leaving dynamic mode removes only automatic lift and preserves manual left/right offsets");
+    manualInfoOffset = manualInteractionOffset = 0;
+    DKInfoAppearanceApplyStack(page.left);
+    DKInteractionAppearanceApplyStack(page.right);
+    expect(CGAffineTransformIsIdentity(page.left.transform) && CGAffineTransformIsIdentity(page.right.transform),
+           @"resetting manual left/right offsets restores native identity transforms");
+
+    fixtureDockPage = nil;
+    fixtureDockVisual = nil;
+    fixtureImmersiveTable = nil;
 }
 
 static void runTests(UIViewController *host) {
@@ -654,6 +835,7 @@ static void runTests(UIViewController *host) {
     [page.view removeFromSuperview];
     [page removeFromParentViewController];
     runDynamicDockSpacingTests(host);
+    runDynamicDockNoRelatedBarSpacingTests(host);
 }
 
 @interface TestDelegate : UIResponder <UIApplicationDelegate>

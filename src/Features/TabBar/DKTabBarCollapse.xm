@@ -76,6 +76,7 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
     CGFloat _feedStartOffsetY;
     CGFloat _pageOuterStartOffsetY;
     BOOL _pageTouchAllowed;
+    BOOL _feedPendingFromChanged;
 }
 
 - (void)resetFeedGesture {
@@ -85,6 +86,7 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
     _pageScrollView = nil;
     _pageOuterScrollView = nil;
     _pageTouchAllowed = NO;
+    _feedPendingFromChanged = NO;
 }
 
 - (BOOL)hasActiveFeedPan {
@@ -143,6 +145,7 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
         _feedPendingWindow = table.window;
         _feedSide = side;
         _feedStartOffsetY = table.contentOffset.y;
+        _feedPendingFromChanged = NO;
     } else if (state == UIGestureRecognizerStateChanged
                && !_feedPan && !_feedPendingPan
                && DKTabBarCollapseUsesFeedMotion(side) && table.window) {
@@ -151,6 +154,7 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
         _feedPendingWindow = table.window;
         _feedSide = side;
         _feedStartOffsetY = table.contentOffset.y;
+        _feedPendingFromChanged = YES;
     }
     if (_feedPendingPan == pan) {
         if ((state != UIGestureRecognizerStateBegan && state != UIGestureRecognizerStateChanged && state != UIGestureRecognizerStateEnded)
@@ -169,14 +173,15 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
             if (state == UIGestureRecognizerStateEnded) [self resetFeedGesture];
             return;
         }
+        BOOL anchorOrigin = (state != UIGestureRecognizerStateEnded) && (caughtMotion || _feedPendingFromChanged);
         _feedPendingPan = nil;
         _feedPendingWindow = nil;
+        _feedPendingFromChanged = NO;
         _feedPan = pan;
         BOOL startedCompact = DKGlassTabBarFeedCompact();
         DKFeedPanReset(&_feedState, startedCompact ? 1 : 0, caughtMotion ? 1 : 0,
                        DKGlassTabBarCurrentFeedShown());
-        _feedPanOrigin = caughtMotion && state == UIGestureRecognizerStateBegan
-            ? [pan translationInView:table.window] : CGPointZero;
+        _feedPanOrigin = anchorOrigin ? [pan translationInView:table.window] : CGPointZero;
     }
 
     if (_feedPan != pan) return;
@@ -234,6 +239,7 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
         _feedSide = side;
         _feedStartOffsetY = _pageScrollView ? _pageScrollView.contentOffset.y : 0.0;
         _pageOuterStartOffsetY = _pageOuterScrollView ? _pageOuterScrollView.contentOffset.y : 0.0;
+        _feedPendingFromChanged = NO;
     } else if (state == UIGestureRecognizerStateChanged
                && !_feedPan && !_feedPendingPan
                && _pageTouchAllowed && window) {
@@ -242,6 +248,7 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
         _feedSide = side;
         _feedStartOffsetY = _pageScrollView ? _pageScrollView.contentOffset.y : 0.0;
         _pageOuterStartOffsetY = _pageOuterScrollView ? _pageOuterScrollView.contentOffset.y : 0.0;
+        _feedPendingFromChanged = YES;
     }
 
     if (_feedPendingPan == pan) {
@@ -258,14 +265,15 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
             if (state == UIGestureRecognizerStateEnded) [self resetFeedGesture];
             return;
         }
+        BOOL anchorOrigin = (state != UIGestureRecognizerStateEnded) && (caughtMotion || _feedPendingFromChanged);
         _feedPendingPan = nil;
         _feedPendingWindow = nil;
+        _feedPendingFromChanged = NO;
         _feedPan = pan;
         BOOL startedCompact = DKGlassTabBarFeedCompact();
         DKFeedPanReset(&_feedState, startedCompact ? 1 : 0, caughtMotion ? 1 : 0,
                        DKGlassTabBarCurrentFeedShown());
-        _feedPanOrigin = caughtMotion && state == UIGestureRecognizerStateBegan
-            ? [pan translationInView:window] : CGPointZero;
+        _feedPanOrigin = anchorOrigin ? [pan translationInView:window] : CGPointZero;
     }
 
     if (_feedPan != pan) {

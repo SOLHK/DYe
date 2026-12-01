@@ -220,10 +220,7 @@ static void DKSearchFadeLater(NSTimeInterval delay, NSTimeInterval duration, voi
 }
 
 - (UIUserInterfaceStyle)dkSceneStyle {
-    UIWindow *window = self.window;
-    UIUserInterfaceStyle style = window.windowScene.traitCollection.userInterfaceStyle;
-    if (style == UIUserInterfaceStyleUnspecified) style = window.traitCollection.userInterfaceStyle;
-    return style == UIUserInterfaceStyleUnspecified ? UIUserInterfaceStyleLight : style;
+    return DKSettingsEffectiveInterfaceStyle(self.hostPage.viewIfLoaded ?: self.superview ?: self);
 }
 
 - (void)dkApplyAppearance {

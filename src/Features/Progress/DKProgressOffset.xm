@@ -27,6 +27,8 @@
 #import "DKSettings.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
+#import "DKInfoAppearance.h"
+#import "DKInteractionAppearance.h"
 #import "DKRelatedBarOffset.h"
 #import "DKGlassTabBar.h"
 #import "DKVideoFeedTable.h"
@@ -47,6 +49,8 @@ static BOOL gDKProgressDockRefreshing;
 
 @interface DKProgressDockRecord : NSObject
 @property (nonatomic, weak) UIView *relatedStack;
+@property (nonatomic, weak) UIView *leftStack;
+@property (nonatomic, weak) UIView *rightStack;
 @property (nonatomic) BOOL managed;
 @property (nonatomic) CGFloat dockTop;
 @end
@@ -143,6 +147,12 @@ static CGFloat DKProgressDockTop(AWEPlayInteractionViewController *page) {
     return CGRectGetMinY(root.bounds) + CGRectGetMinY(dock) - pageTop;
 }
 
+static CGFloat DKProgressDockStackBaselineBottom(UIView *stack, UIView *root, CGFloat contentBottom) {
+    if (!stack || !root || stack.superview != root || !isfinite(contentBottom)) return NAN;
+    if (fabs(stack.transform.a - 1.0) >= 0.001 || fabs(stack.transform.d - 1.0) >= 0.001) return NAN;
+    return CGRectGetMinY(DKAdjustLayoutFrame(stack)) + contentBottom - CGRectGetMinY(stack.bounds);
+}
+
 static void DKProgressOffsetSyncDock(UIView *container) {
     AWEFeedProgressSlider *slider = DKProgressOffsetSliderIn(container);
     AWEDProgressCoreContainer *core = DKProgressOffsetCore(slider);
@@ -160,8 +170,8 @@ static void DKProgressOffsetSyncDock(UIView *container) {
     if (isfinite(dockTop) && ((phase != DKProgressStateStable && phase != DKProgressStateWakeup)
         || DKProgressDockGestureActive(slider, root))) return;
 
-    CGFloat lift = 0.0, relatedLift = 0.0;
-    UIView *stack = nil;
+    CGFloat lift = 0.0, relatedLift = 0.0, contentLift = 0.0;
+    UIView *stack = nil, *leftStack = nil, *rightStack = nil;
     BOOL managed = NO;
     if (isfinite(dockTop) && !CGRectIsEmpty(slider.bounds)) {
         CGRect line = [slider convertRect:slider.bounds toView:root];
@@ -170,18 +180,25 @@ static void DKProgressOffsetSyncDock(UIView *container) {
         CGFloat scaleY = unit.y - origin.y;
         if (!isfinite(scaleY) || fabs(scaleY - 1.0) > 0.001) return;
         stack = [page respondsToSelector:@selector(bottomContainerView)] ? page.bottomContainerView : nil;
-        CGFloat upper = NAN;
-        CGFloat contentBottom = DKRelatedBarOffsetContentBottom(stack);
-        if (stack.superview == root && isfinite(contentBottom)
-            && fabs(stack.transform.a - 1.0) < 0.001 && fabs(stack.transform.d - 1.0) < 0.001) {
-            upper = CGRectGetMinY(DKAdjustLayoutFrame(stack)) + contentBottom - CGRectGetMinY(stack.bounds);
+        leftStack = [page respondsToSelector:@selector(leftContainerView)] ? page.leftContainerView : nil;
+        rightStack = [page respondsToSelector:@selector(rightContainerView)] ? page.rightContainerView : nil;
+
+        CGFloat relatedUpper = DKProgressDockStackBaselineBottom(stack, root, DKRelatedBarOffsetContentBottom(stack));
+        BOOL hasRelated = isfinite(relatedUpper);
+        CGFloat upper = relatedUpper;
+        if (!hasRelated) {
+            CGFloat leftUpper = DKProgressDockStackBaselineBottom(leftStack, root, DKInfoAppearanceContentBottom(leftStack));
+            CGFloat rightUpper = DKProgressDockStackBaselineBottom(rightStack, root, DKInteractionAppearanceContentBottom(rightStack));
+            if (isfinite(leftUpper)) upper = leftUpper;
+            if (isfinite(rightUpper)) upper = isfinite(upper) ? MAX(upper, rightUpper) : rightUpper;
         }
         DKProgressDockGeometry geometry = DKProgressDockSolve(
             CGRectGetMaxY(line) + applied.doubleValue, CGRectGetHeight(line), dockTop, upper,
             DKAdjustValue(DKKeyProgressOffset), DKAdjustValue(DKKeyRelatedBarOffset));
         if (geometry.valid) {
             lift = geometry.automaticProgressLift;
-            relatedLift = geometry.automaticRelatedLift;
+            relatedLift = hasRelated ? geometry.automaticRelatedLift : 0.0;
+            contentLift = geometry.hasUpper ? geometry.automaticRelatedLift : 0.0;
             managed = YES;
         }
     }
@@ -191,10 +208,16 @@ static void DKProgressOffsetSyncDock(UIView *container) {
         objc_setAssociatedObject(container, &kDKProgressDockRecordKey, record, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (record.relatedStack != stack) DKRelatedBarOffsetSetAutomaticLift(record.relatedStack, 0.0);
+    if (record.leftStack != leftStack) DKInfoAppearanceSetAutomaticLift(record.leftStack, 0.0);
+    if (record.rightStack != rightStack) DKInteractionAppearanceSetAutomaticLift(record.rightStack, 0.0);
     record.relatedStack = managed ? stack : nil;
+    record.leftStack = managed ? leftStack : nil;
+    record.rightStack = managed ? rightStack : nil;
     record.managed = managed;
     record.dockTop = dockTop;
     DKRelatedBarOffsetSetAutomaticLift(stack, relatedLift);
+    DKInfoAppearanceSetAutomaticLift(leftStack, contentLift);
+    DKInteractionAppearanceSetAutomaticLift(rightStack, contentLift);
     CGFloat previous = [objc_getAssociatedObject(edc, &kDKProgressDockLiftKey) doubleValue];
     if (fabs(previous - lift) < 0.001) return;
     objc_setAssociatedObject(edc, &kDKProgressDockLiftKey, lift != 0 ? @(lift) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -208,7 +231,9 @@ void DKProgressOffsetRefreshDock(void) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     @try {
-        for (UIView *container in gDKProgressOffsetContainers.allObjects) DKProgressOffsetSyncDock(container);
+        [UIView performWithoutAnimation:^{
+            for (UIView *container in gDKProgressOffsetContainers.allObjects) DKProgressOffsetSyncDock(container);
+        }];
     } @finally {
         [CATransaction commit];
         gDKProgressDockRefreshing = NO;
@@ -247,8 +272,10 @@ UIView *DKProgressOffsetDockHitTest(UIView *bar, CGPoint point, UIEvent *event) 
                 if (hit) return hit;
             }
         }
-        UIView *stack = record.relatedStack;
-        if (DKProgressDockCanHit(stack, window)) {
+        UIView *stacks[3] = { record.relatedStack, record.leftStack, record.rightStack };
+        for (NSUInteger i = 0; i < 3; i++) {
+            UIView *stack = stacks[i];
+            if (!DKProgressDockCanHit(stack, window)) continue;
             CGPoint local = [bar convertPoint:point toView:stack];
             if (CGRectContainsPoint(stack.bounds, local)) {
                 UIView *hit = [stack hitTest:local withEvent:event];
@@ -401,6 +428,15 @@ NSString *DKProgressOffsetStatus(void) {
             CGRect line = [slider convertRect:slider.bounds toView:root];
             CGFloat contentBottom = DKRelatedBarOffsetContentBottom(record.relatedStack);
             CGFloat upper = isfinite(contentBottom) ? [record.relatedStack convertPoint:CGPointMake(0, contentBottom) toView:root].y : NAN;
+            if (!isfinite(upper)) {
+                CGFloat leftBottom = DKInfoAppearanceContentBottom(record.leftStack);
+                CGFloat rightBottom = DKInteractionAppearanceContentBottom(record.rightStack);
+                if (isfinite(leftBottom)) upper = [record.leftStack convertPoint:CGPointMake(0, leftBottom) toView:root].y;
+                if (isfinite(rightBottom)) {
+                    CGFloat rightY = [record.rightStack convertPoint:CGPointMake(0, rightBottom) toView:root].y;
+                    upper = isfinite(upper) ? MAX(upper, rightY) : rightY;
+                }
+            }
             AWEArchEventDataController *edc = [core respondsToSelector:@selector(edc)] ? [core edc] : nil;
             [out appendFormat:@"    动态留白=%.0fpt 自动上移=%.2fpt 上间距=%.2fpt 下间距=%.2fpt\n",
                 DKProgressDockGap, [objc_getAssociatedObject(edc, &kDKProgressDockLiftKey) doubleValue],

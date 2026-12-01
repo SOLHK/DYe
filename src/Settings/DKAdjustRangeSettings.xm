@@ -74,6 +74,7 @@ static void DKAdjustConfirm(UIViewController *presenter, dispatch_block_t commit
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:@"我已了解，开启" style:UIAlertActionStyleDestructive
                                             handler:^(__unused UIAlertAction *action) { commit(); }]];
+    DKSettingsApplyAppearance(alert, presenter);
     [presenter presentViewController:alert animated:YES completion:nil];
 }
 

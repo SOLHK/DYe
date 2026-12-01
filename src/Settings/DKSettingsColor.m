@@ -46,11 +46,13 @@ static void DKColorCommit(NSString *colorKey, BOOL gradient, BOOL allowsAlpha, N
 static void DKColorPresent(UIViewController *presenter, UIViewController *editor) {
     UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:editor];
     navigation.modalPresentationStyle = UIModalPresentationPageSheet;
+    DKSettingsApplyAppearance(navigation, presenter);
     [presenter presentViewController:navigation animated:YES completion:nil];
 }
 
 static void DKPushGradient(UIViewController *presenter, DKGradientColorController *editor) {
     UINavigationController *navigation = presenter.navigationController;
+    DKSettingsApplyAppearance(editor, presenter);
     if (navigation && editor) [navigation pushViewController:editor animated:YES];
 }
 

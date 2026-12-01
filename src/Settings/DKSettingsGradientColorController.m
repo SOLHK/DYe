@@ -5,6 +5,7 @@
 //
 
 #import "DKSettingsColorEditors.h"
+#import "DKSettings.h"
 #import "DKColorHex.h"
 #import <math.h>
 
@@ -223,6 +224,11 @@ static void DKGradientSetNavigationTitle(UIViewController *page, NSString *title
     return self;
 }
 
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    self.chipButton.layer.borderColor = [UIColor.separatorColor resolvedColorWithTraitCollection:self.traitCollection].CGColor;
+}
+
 - (void)chipTapped {
     if (self.pickColor) self.pickColor();
 }
@@ -313,6 +319,14 @@ static void DKGradientSetNavigationTitle(UIViewController *page, NSString *title
         [self.tableView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [self.tableView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
     ]];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    UIUserInterfaceStyle style = DKSettingsEffectiveInterfaceStyle(nil);
+    if (style != UIUserInterfaceStyleUnspecified && self.overrideUserInterfaceStyle != style) {
+        self.overrideUserInterfaceStyle = style;
+    }
 }
 
 - (void)viewWillDisappear:(BOOL)animated {

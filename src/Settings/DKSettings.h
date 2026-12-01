@@ -152,6 +152,12 @@ void DKSettingsPushPage(UIViewController *presenter, NSString *title, NSString *
 /// 从 presenter 所在导航栈推入 DYKiller 设置一级页（推入时隐藏底栏）；presenter 不在导航栈里时不推入。
 void DKSettingsOpenMain(UIViewController *presenter);
 
+/// 当前设置页实际呈现的深浅外观（以页面实际底色为准，兼容抖音应用内独立深色模式）。
+UIUserInterfaceStyle DKSettingsEffectiveInterfaceStyle(UIView *anchor);
+
+/// 按宿主页实际深浅外观覆盖弹出控制器的界面风格。
+void DKSettingsApplyAppearance(UIViewController *controller, UIViewController *presenter);
+
 #ifdef __cplusplus
 }
 #endif

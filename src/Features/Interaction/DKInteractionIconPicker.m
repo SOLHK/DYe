@@ -1,6 +1,7 @@
 #import "DKInteractionIconPicker.h"
 #import "DKInteractionIconAssets.h"
 #import "DKInteractionIcons.h"
+#import "DKSettings.h"
 #import <PhotosUI/PhotosUI.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <objc/runtime.h>
@@ -12,6 +13,7 @@ static void DKIconShowError(UIViewController *presenter, NSString *message) {
     if (!presenter.view.window) return;
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"无法设置图标" message:message preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
+    DKSettingsApplyAppearance(alert, presenter);
     [presenter presentViewController:alert animated:YES completion:nil];
 }
 
@@ -88,6 +90,7 @@ static void DKIconPresentSource(DKInteractionIconSlot slot, UIViewController *pr
         picker = files;
     }
     objc_setAssociatedObject(picker, &kDKIconPickerRelay, relay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    DKSettingsApplyAppearance(picker, presenter);
     [presenter presentViewController:picker animated:YES completion:nil];
     picker.presentationController.delegate = relay;
 }
@@ -149,5 +152,6 @@ void DKInteractionIconShowPicker(DKInteractionIconSlot slot, UIViewController *p
     clear.enabled = DKInteractionIconData(slot) != nil;
     [alert addAction:clear];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    DKSettingsApplyAppearance(alert, presenter);
     [presenter presentViewController:alert animated:YES completion:nil];
 }
