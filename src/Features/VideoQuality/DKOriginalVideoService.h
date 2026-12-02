@@ -17,6 +17,16 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic) NSInteger hasAudio;
 @property (nonatomic) long long audioBitrate;
 @property (nonatomic, copy) NSString *audioCodecName;
+@property (nonatomic) double audioSampleRate;
+@property (nonatomic) NSInteger audioChannels;
+@property (nonatomic) double audioDuration;
+@property (nonatomic, copy, nullable) NSString *colorPrimaries;
+@property (nonatomic, copy, nullable) NSString *transferFunction;
+@property (nonatomic, copy, nullable) NSString *ycbcrMatrix;
+@property (nonatomic, copy, nullable) NSString *colorSpace;
+@property (nonatomic, copy, nullable) NSString *pixelFormat;
+@property (nonatomic, copy, nullable) NSString *containerFormat;
+@property (nonatomic) NSTimeInterval probedAt;
 @property (nonatomic) BOOL measured; // actual AVAsset track metadata loaded
 @property (nonatomic) BOOL complete; // local file packet scan reached AVAssetReaderStatusCompleted
 @property (nonatomic, copy) NSString *codecName;
@@ -55,6 +65,12 @@ NS_ASSUME_NONNULL_BEGIN
                               completion:(void (^)(DKOriginalVideoResult *result))completion;
 // Nonblocking memory lookup, already probed. Caller must compare against current native baseline.
 - (nullable DKOriginalVideoCandidate *)cachedCandidateForAwemeID:(NSString *)awemeID;
+// Nonblocking read-only cache for complete downloaded file probes (never stores file paths or signed URLs).
+- (void)recordCompleteFileProfile:(DKVideoQualityProfile *)profile
+                       forAwemeID:(NSString *)awemeID
+                           source:(nullable NSString *)source
+                         gearName:(nullable NSString *)gearName;
+- (nullable NSDictionary *)cachedCompleteFileProbeForAwemeID:(NSString *)awemeID;
 - (void)invalidateAwemeID:(NSString *)awemeID;
 @end
 
@@ -72,6 +88,9 @@ NSString * _Nullable DKOriginalQualityRejection(DKVideoQualityProfile *candidate
                                               BOOL requireComplete);
 void DKVideoQualityLog(NSString *event, NSString * _Nullable awemeID, NSDictionary *fields);
 NSString *DKVideoQualityDiagnostics(void);
+/// 只读记录/查询最近一次播放器引擎实测观测（按 aweme_id 索引，绝不存签名 URL 或强引用播放器）。
+void DKVideoQualityRecordPlayerObservation(NSString * _Nullable awemeID, NSDictionary *observation);
+NSDictionary * _Nullable DKVideoQualityLastPlayerObservation(NSString * _Nullable awemeID);
 // Validates ONLY the observed {code,msg,data.video_list} schema; does not trust labels as measurements.
 NSArray<DKOriginalVideoCandidate *> *DKOriginalParseResponse(NSData *data, NSInteger status,
     NSString *awemeID, NSString * _Nullable * _Nullable reason);

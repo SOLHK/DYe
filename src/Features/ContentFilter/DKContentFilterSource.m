@@ -61,3 +61,24 @@ DKFilterSource DKFilterControllerSource(id controller) {
     if (recommended) return DKFilterSourceRecommended;
     return DKFilterSourceUnknown;
 }
+
+NSString *DKFilterControllerReferString(id controller) {
+    if (!controller) return nil;
+    os_unfair_lock_lock(&gDKSourceLock);
+    NSArray<DKFilterOwnerBinding *> *records = objc_getAssociatedObject(controller, &kDKFilterBindingsKey);
+    NSString *matched = nil;
+    BOOL conflict = NO;
+    for (DKFilterOwnerBinding *record in records) {
+        if (!record.owner || record.controller != controller) continue;
+        if (!record.source.length) continue;
+        if (!matched) {
+            matched = record.source;
+        } else if (![matched isEqualToString:record.source]) {
+            conflict = YES;
+            break;
+        }
+    }
+    NSString *result = conflict ? nil : [matched copy];
+    os_unfair_lock_unlock(&gDKSourceLock);
+    return result;
+}

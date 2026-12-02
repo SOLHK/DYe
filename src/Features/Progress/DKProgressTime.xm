@@ -56,6 +56,20 @@ static const void *DKProgressTimeAppliedInsetKey = &DKProgressTimeAppliedInsetKe
 static const void *DKProgressTimeRequestedInsetKey = &DKProgressTimeRequestedInsetKey; // 已请求重新取边距的目标宽度
 static const void *DKProgressTimeKnownTotalKey = &DKProgressTimeKnownTotalKey;         // 读数视图已知的总长（作品无时长时用）
 static NSHashTable<UIView *> *gDKProgressTimeContainers;
+static NSMutableDictionary<NSString *, DKProgressTimeObserver> *gDKProgressTimeObservers;
+
+void DKProgressTimeRegisterObserver(NSString *identifier, DKProgressTimeObserver observer) {
+    if (!identifier.length || !observer) return;
+    if (!gDKProgressTimeObservers) gDKProgressTimeObservers = [NSMutableDictionary dictionary];
+    gDKProgressTimeObservers[identifier] = [observer copy];
+}
+
+static void DKProgressTimeNotifyObservers(UIView *slider, double elapsed, double total) {
+    if (!gDKProgressTimeObservers.count) return;
+    for (DKProgressTimeObserver observer in gDKProgressTimeObservers.allValues) {
+        observer(slider, elapsed, total);
+    }
+}
 
 static NSArray<NSString *> *DKProgressTimeOptions(void) {
     return @[ @"关闭", @"两端", @"右端 · 上方", @"右端 · 下方", @"两端 · 上方", @"两端 · 下方" ];
@@ -451,8 +465,10 @@ void DKProgressTimeLayoutContainer(UIView *container) {
 
 - (void)updateProgressSliderWithTime:(double)time totalDuration:(double)duration {
     %orig;
+    double totalSeconds = [self videoDuration] > 0 ? ([self videoDuration] / 1000.0) : duration;
     [DKProgressTimeViewOf(self.progressSlider.superview) setElapsed:(NSInteger)floor(time)
                                                               total:DKProgressTimeTotal(self, duration)];
+    DKProgressTimeNotifyObservers(self.progressSlider, time, totalSeconds);
 }
 
 - (void)setProgressState:(long long)state {

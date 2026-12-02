@@ -1,5 +1,7 @@
 // 内容类型判据、精确点赞解析与保持数组契约的稳定筛选。
 #import "DKContentFilter.h"
+#import "DKSmartFeedFilter.h"
+#import "DKSmartFeedFilterModel.h"
 #import <CoreFoundation/CoreFoundation.h>
 #import <limits.h>
 
@@ -112,6 +114,14 @@ id DKFilterApplyArray(id array, DKFilterConfig config, DKFilterSource source,
     NSUInteger index = 0;
     DKFilterCardKind kind = DKFilterCardOther;
     for (id model in original) {
+        if (DKFilterIsClass(model, @"AWEAwemeModel")) {
+            NSString *uid = nil, *secUID = nil;
+            DKSmartFeedExtractAuthorIdentity(model, &uid, &secUID, NULL);
+            if (DKSmartFeedIsWhitelistedAuthor(uid, secUID)) {
+                index++;
+                continue;
+            }
+        }
         DKFilterAdReason reason = DKFilterAdModel(model);
         if (reason && ads) {
             [removed addIndex:index]; counts.ads++; counts.adReasons |= reason;

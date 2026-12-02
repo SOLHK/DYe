@@ -110,6 +110,7 @@ void DKFilterPreferencesChanged(void);
 id DKFilterWithBatch(id (^work)(void));
 void DKFilterBindSource(id owner, id controller, NSString *source);
 DKFilterSource DKFilterControllerSource(id controller);
+NSString *DKFilterControllerReferString(id controller);
 id DKFilterArray(id array, id controller, DKFilterStage stage);
 void DKFilterRegisterHook(NSString *name, BOOL installed, BOOL optional);
 void DKFilterEntry(NSString *name, id object);

@@ -16,6 +16,10 @@
     p.hasVideo = self.hasVideo; p.hasAudio = self.hasAudio; p.measured = self.measured; p.complete = self.complete;
     p.codecName = self.codecName; p.transcodeEvidence = self.transcodeEvidence;
     p.audioBitrate = self.audioBitrate; p.audioCodecName = self.audioCodecName;
+    p.audioSampleRate = self.audioSampleRate; p.audioChannels = self.audioChannels; p.audioDuration = self.audioDuration;
+    p.colorPrimaries = self.colorPrimaries; p.transferFunction = self.transferFunction;
+    p.ycbcrMatrix = self.ycbcrMatrix; p.colorSpace = self.colorSpace;
+    p.pixelFormat = self.pixelFormat; p.containerFormat = self.containerFormat; p.probedAt = self.probedAt;
     return p;
 }
 - (NSDictionary *)diagnosticFields {
@@ -117,4 +121,37 @@ NSString *DKVideoQualityDiagnostics(void) {
     os_unfair_lock_unlock(&gQualityLogLock);
     NSData *data = [NSJSONSerialization dataWithJSONObject:events options:NSJSONWritingPrettyPrinted error:NULL];
     return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"[]";
+}
+
+static os_unfair_lock gPlayerObservationLock = OS_UNFAIR_LOCK_INIT;
+static NSMutableDictionary<NSString *, NSDictionary *> *gPlayerObservations;
+static NSMutableArray<NSString *> *gPlayerObservationOrder;
+
+void DKVideoQualityRecordPlayerObservation(NSString *awemeID, NSDictionary *observation) {
+    if (![awemeID isKindOfClass:NSString.class] || !awemeID.length || ![observation isKindOfClass:NSDictionary.class]) return;
+    NSDictionary *sanitized = DKQualityRedact(observation, 0);
+    if (![sanitized isKindOfClass:NSDictionary.class]) return;
+    os_unfair_lock_lock(&gPlayerObservationLock);
+    if (!gPlayerObservations) {
+        gPlayerObservations = [NSMutableDictionary dictionary];
+        gPlayerObservationOrder = [NSMutableArray array];
+    }
+    if (!gPlayerObservations[awemeID]) {
+        [gPlayerObservationOrder addObject:[awemeID copy]];
+        if (gPlayerObservationOrder.count > 64) {
+            NSString *oldest = gPlayerObservationOrder.firstObject;
+            [gPlayerObservationOrder removeObjectAtIndex:0];
+            if (oldest) [gPlayerObservations removeObjectForKey:oldest];
+        }
+    }
+    gPlayerObservations[awemeID] = [sanitized copy];
+    os_unfair_lock_unlock(&gPlayerObservationLock);
+}
+
+NSDictionary *DKVideoQualityLastPlayerObservation(NSString *awemeID) {
+    if (![awemeID isKindOfClass:NSString.class] || !awemeID.length) return nil;
+    os_unfair_lock_lock(&gPlayerObservationLock);
+    NSDictionary *copy = [gPlayerObservations[awemeID] copy];
+    os_unfair_lock_unlock(&gPlayerObservationLock);
+    return copy;
 }

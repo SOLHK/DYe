@@ -132,3 +132,54 @@ NSString *DKLongPressMenuStatus(void) {
      DKPrefBool(DKKeyCommentCopyWithoutName) ? @"开" : @"关"];
     return out;
 }
+
+#pragma mark - 插件扩展项提供者
+
+static NSMutableArray<NSString *> *DKProviderOrder(void) {
+    static NSMutableArray *order;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ order = [NSMutableArray array]; });
+    return order;
+}
+
+static NSMutableDictionary<NSString *, DKFeedLongPressItemsProvider> *DKProviderMap(void) {
+    static NSMutableDictionary *map;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ map = [NSMutableDictionary dictionary]; });
+    return map;
+}
+
+void DKLongPressMenuRegisterFeedProvider(NSString *identifier, DKFeedLongPressItemsProvider provider) {
+    if (!identifier.length || !provider) return;
+    @synchronized (DKProviderMap()) {
+        if (!DKProviderMap()[identifier]) [DKProviderOrder() addObject:[identifier copy]];
+        DKProviderMap()[identifier] = [provider copy];
+    }
+}
+
+NSArray *DKLongPressMenuCollectFeedProviderItems(id aweme, id panel, NSString **signatureOut) {
+    NSArray<NSString *> *order;
+    NSDictionary<NSString *, DKFeedLongPressItemsProvider> *map;
+    @synchronized (DKProviderMap()) {
+        order = [DKProviderOrder() copy];
+        map = [DKProviderMap() copy];
+    }
+    if (!order.count) {
+        if (signatureOut) *signatureOut = @"";
+        return @[];
+    }
+    NSMutableArray *items = [NSMutableArray array];
+    NSMutableArray<NSString *> *sigs = [NSMutableArray arrayWithCapacity:order.count];
+    for (NSString *identifier in order) {
+        DKFeedLongPressItemsProvider provider = map[identifier];
+        if (!provider) continue;
+        NSString *part = nil;
+        NSArray *provided = provider(aweme, panel, &part);
+        [sigs addObject:part ?: @""];
+        if ([provided isKindOfClass:NSArray.class] && provided.count) {
+            [items addObjectsFromArray:provided];
+        }
+    }
+    if (signatureOut) *signatureOut = [sigs componentsJoinedByString:@"|"];
+    return items;
+}

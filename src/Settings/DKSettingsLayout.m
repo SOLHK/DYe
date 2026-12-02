@@ -7,8 +7,11 @@
 
 #import "DKSettingsLayout.h"
 #import "DKKeys.h"
+#import "DKMediaWorkInfoExport.h"
 #import "DKPlaybackCatalog.h"
 #import "DKSmartCleanPolicy.h"
+#import "DKSmartFeedFilter.h"
+#import "DKSmartPlayback.h"
 #import "DKTabBarCollapse.h"
 #import "DKVideoQualityLogic.h"
 
@@ -436,6 +439,10 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
     ]];
 
     DKSettingsPage *enhance = DKPage(@"功能增强", @"ic_squaresplit_outlined_20", @[
+        DKSection(@"智能播放与信息", @[
+            DKRow(DKSmartPlaybackSettingsKey, @"ic_playertime_outlined_20"),
+            DKRow(DKMediaInfoExportSettingsKey, @"ic_text_outlined_20"),
+        ]),
         DKSection(@"视频", @[
             DKRow(DKKeyVideoFullscreen, @"ic_fullscreen_outlined_16"),
             DKRow(DKKeyVideoDefaultQuality, @"ic_video_outlined_20"),
@@ -521,6 +528,9 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
     ]);
 
     DKSettingsPage *filter = DKPage(@"内容过滤", @"ic_funnel_outlined_20", @[
+        DKSection(@"智能过滤", @[
+            DKRow(DKSmartFeedSettingsKey, @"ic_funnel_outlined_20"),
+        ]),
         DKSection(@"首页推荐", @[
             DKRow(DKKeyFilterLowLikes, @"ic_thumbsdown_outlined_20"),
             DKRow(DKKeyMinimumLikes, @"ic_thumbsup_outlined_20"),

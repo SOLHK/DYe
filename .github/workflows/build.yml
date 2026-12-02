@@ -69,6 +69,13 @@ jobs:
         id: original_quality
         run: bash tests/run-original-video-tests.sh
 
+      - name: Check smart feed filter, smart playback, media/work info export, and integration
+        run: |
+          bash tests/run-smart-feed-filter-tests.sh
+          bash tests/run-smart-playback-tests.sh
+          bash tests/run-media-work-info-export-tests.sh
+          bash tests/run-smart-integration-tests.sh
+
       - name: Resolve Theos cache key
         run: |
           theos_head=$(git ls-remote https://github.com/roothide/theos HEAD | cut -f 1)

@@ -24,6 +24,11 @@ CGFloat DKProgressTimeLift(UIView *view);
 /// 设置与各进度条时长读数的当前状态，一段多行文字，供探针输出。
 NSString *DKProgressTimeStatus(void);
 
+/// 注册播放进度监听者（由 AWEDProgressCoreContainer 约 0.5s 回调分发，避免多模块重复 Hook）。
+/// slider 为进度条视图（可用于沿响应链定位当前播放交互控制器），elapsed/total 单位为秒。
+typedef void (^DKProgressTimeObserver)(UIView * _Nullable slider, double elapsedSeconds, double totalSeconds);
+void DKProgressTimeRegisterObserver(NSString *identifier, DKProgressTimeObserver observer);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1,0 +1,276 @@
+//
+//  smart_playback_test.m
+//  智能播放控制与自动化（Smart Playback）+ 共享翻页仲裁（DKFeedPagingArbiter）自动化测试。
+//
+
+#import <Foundation/Foundation.h>
+#import <math.h>
+#import "DKSmartPlayback.h"
+#import "DKFeedPagingArbiter.h"
+#import "DKSettingsValue.h"
+
+@interface DKPBMemoryStore : NSObject <DKSettingsStore>
+@property (nonatomic, strong) NSMutableDictionary<NSString *, id> *storage;
+@end
+
+@implementation DKPBMemoryStore
+- (instancetype)init {
+    if ((self = [super init])) _storage = [NSMutableDictionary dictionary];
+    return self;
+}
+- (id)objectForKey:(NSString *)key { return _storage[key]; }
+- (void)setObject:(id)value forKey:(NSString *)key {
+    if (value) _storage[key] = value;
+    else [_storage removeObjectForKey:key];
+}
+- (void)removeObjectForKey:(NSString *)key { [_storage removeObjectForKey:key]; }
+- (NSArray<NSString *> *)dk_keysWithPrefix:(NSString *)prefix {
+    NSMutableArray<NSString *> *keys = [NSMutableArray array];
+    for (NSString *k in _storage) if ([k hasPrefix:prefix]) [keys addObject:k];
+    return keys;
+}
+@end
+
+static int gFailures = 0;
+
+static void DKAssert(BOOL condition, NSString *label) {
+    if (!condition) {
+        fprintf(stderr, "FAIL: %s\n", label.UTF8String);
+        gFailures++;
+    }
+}
+
+int main(void) {
+    @autoreleasepool {
+        DKPBMemoryStore *store = [DKPBMemoryStore new];
+        DKSmartPlaybackEngine *engine = [[DKSmartPlaybackEngine alloc] initWithStore:store];
+        DKFeedPagingArbiter *arbiter = [DKFeedPagingArbiter new];
+
+        // 1. 默认关闭，绝不自动开启新增自动化。
+        DKAssert(!engine.isEnabled, @"Smart Playback default OFF");
+        DKAssert(engine.endBehavior == DKSmartPlaybackEndFollowNative, @"Default endBehavior is FollowNative");
+        DKAssert(fabs([engine targetSpeedForAwemeID:@"v1"] - 1.0) < 0.001, @"Target speed is 1.0x when OFF");
+        for (NSNumber *s in DKSmartFeedSupportedScenes()) {
+            DKAssert(![engine isAutoScrollSceneEnabled:(DKSmartFeedScene)s.integerValue],
+                     @"Every auto-scroll scene defaults to OFF");
+        }
+        DKSmartPlaybackEndDecision *dec = [engine evaluatePlaybackEndedForAwemeID:@"v1"
+                                                                            scene:DKSmartFeedSceneRecommend
+                                                                           isLive:NO isPhoto:NO isSpecialCard:NO
+                                                                     activeGuards:DKSmartPlaybackGuardNone
+                                                                          arbiter:arbiter];
+        DKAssert(dec.action == DKSmartPlaybackEndActionFollowNative, @"OFF engine returns FollowNative");
+
+        // 2. 倍速预设、区间钳制与三种记忆模式（DefaultOnly / LastUsed / PerWork）。
+        NSArray<NSNumber *> *presets = [DKSmartPlaybackEngine standardSpeedPresets];
+        DKAssert(presets.count == 7 && fabs(presets.firstObject.doubleValue - 0.5) < 0.001 && fabs(presets.lastObject.doubleValue - 2.0) < 0.001,
+                 @"Standard presets cover 0.5x..2.0x");
+        engine.minSupportedSpeed = 0.5;
+        engine.maxSupportedSpeed = 2.0;
+        DKAssert(fabs([engine clampSpeed:3.5] - 2.0) < 0.001, @"Speed clamped to maxSupportedSpeed");
+        DKAssert(fabs([engine clampSpeed:0.1] - 0.5) < 0.001, @"Speed clamped to minSupportedSpeed");
+        DKAssert(fabs([engine clampSpeed:NAN] - 1.0) < 0.001, @"Invalid NaN speed safely falls back to 1.0x");
+
+        [store setObject:@YES forKey:DKSmartPlaybackEnabledKey];
+        [store setObject:@(125) forKey:DKSmartPlaybackDefaultSpeedX100Key];
+        [store setObject:@(DKSmartPlaybackSpeedMemoryDefaultOnly) forKey:DKSmartPlaybackSpeedMemoryModeKey];
+        DKAssert(fabs([engine targetSpeedForAwemeID:@"v1"] - 1.25) < 0.001, @"DefaultOnly uses defaultSpeed");
+
+        [store setObject:@(DKSmartPlaybackSpeedMemoryLastUsed) forKey:DKSmartPlaybackSpeedMemoryModeKey];
+        [engine applyUserSelectedSpeed:1.75 forAwemeID:@"v1"];
+        DKAssert(fabs([engine targetSpeedForAwemeID:@"v2"] - 1.75) < 0.001, @"LastUsed applies last speed across works");
+
+        [store setObject:@(DKSmartPlaybackSpeedMemoryPerWork) forKey:DKSmartPlaybackSpeedMemoryModeKey];
+        [engine applyUserSelectedSpeed:1.5 forAwemeID:@"v_a"];
+        [engine applyUserSelectedSpeed:0.75 forAwemeID:@"v_b"];
+        DKAssert(fabs([engine targetSpeedForAwemeID:@"v_a"] - 1.5) < 0.001, @"PerWork remembers speed for v_a");
+        DKAssert(fabs([engine targetSpeedForAwemeID:@"v_b"] - 0.75) < 0.001, @"PerWork remembers speed for v_b");
+        DKAssert(fabs([engine targetSpeedForAwemeID:@"v_c"] - 1.25) < 0.001, @"PerWork falls back to defaultSpeed for unseen work");
+
+        // 关闭总开关立即恢复 1.0x
+        [store setObject:@NO forKey:DKSmartPlaybackEnabledKey];
+        DKAssert(fabs([engine targetSpeedForAwemeID:@"v_a"] - 1.0) < 0.001, @"Turning OFF restores 1.0x native speed");
+        [store setObject:@YES forKey:DKSmartPlaybackEnabledKey];
+
+        // 3. 循环控制三态严格互斥（单条循环 / 播完停止 / 自动下一条）。
+        [arbiter beginWorkSessionWithAwemeID:@"v_loop" scene:DKSmartFeedSceneRecommend kept:YES];
+        [store setObject:@(DKSmartPlaybackEndSingleLoop) forKey:DKSmartPlaybackEndBehaviorKey];
+        dec = [engine evaluatePlaybackEndedForAwemeID:@"v_loop" scene:DKSmartFeedSceneRecommend
+                                               isLive:NO isPhoto:NO isSpecialCard:NO
+                                         activeGuards:DKSmartPlaybackGuardNone arbiter:arbiter];
+        DKAssert(dec.action == DKSmartPlaybackEndActionKeepLooping && dec.pagingTicket == nil,
+                 @"SingleLoop returns KeepLooping with no paging ticket");
+
+        [store setObject:@(DKSmartPlaybackEndStopAtEnd) forKey:DKSmartPlaybackEndBehaviorKey];
+        dec = [engine evaluatePlaybackEndedForAwemeID:@"v_loop" scene:DKSmartFeedSceneRecommend
+                                               isLive:NO isPhoto:NO isSpecialCard:NO
+                                         activeGuards:DKSmartPlaybackGuardNone arbiter:arbiter];
+        DKAssert(dec.action == DKSmartPlaybackEndActionPauseAtEnd && dec.pagingTicket == nil,
+                 @"StopAtEnd returns PauseAtEnd with no paging ticket");
+
+        [store setObject:@(DKSmartPlaybackEndAutoNext) forKey:DKSmartPlaybackEndBehaviorKey];
+        [store setObject:@(12) forKey:DKSmartPlaybackAutoScrollDelayTenthsKey]; // 1.2s
+        // 场景未开启时不触发自动下一条
+        dec = [engine evaluatePlaybackEndedForAwemeID:@"v_loop" scene:DKSmartFeedSceneRecommend
+                                               isLive:NO isPhoto:NO isSpecialCard:NO
+                                         activeGuards:DKSmartPlaybackGuardNone arbiter:arbiter];
+        DKAssert(dec.action == DKSmartPlaybackEndActionFollowNative && [dec.reason isEqualToString:@"scene_auto_scroll_disabled"],
+                 @"AutoNext stays inactive when scene is disabled");
+
+        [store setObject:@YES forKey:DKSmartPlaybackSceneKey(DKSmartFeedSceneRecommend)];
+        dec = [engine evaluatePlaybackEndedForAwemeID:@"v_loop" scene:DKSmartFeedSceneRecommend
+                                               isLive:NO isPhoto:NO isSpecialCard:NO
+                                         activeGuards:DKSmartPlaybackGuardNone arbiter:arbiter];
+        DKAssert(dec.action == DKSmartPlaybackEndActionScheduleAutoNext && dec.pagingTicket != nil
+                 && fabs(dec.delaySeconds - 1.2) < 0.001,
+                 @"AutoNext schedules single paging ticket with configured delay when scene enabled");
+
+        // 4. 直播、图文、特殊卡片豁免。
+        [arbiter beginWorkSessionWithAwemeID:@"v_live" scene:DKSmartFeedSceneRecommend kept:YES];
+        dec = [engine evaluatePlaybackEndedForAwemeID:@"v_live" scene:DKSmartFeedSceneRecommend
+                                               isLive:YES isPhoto:NO isSpecialCard:NO
+                                         activeGuards:DKSmartPlaybackGuardNone arbiter:arbiter];
+        DKAssert(dec.action == DKSmartPlaybackEndActionFollowNative, @"Live content exempt from playback automation");
+
+        dec = [engine evaluatePlaybackEndedForAwemeID:@"v_live" scene:DKSmartFeedSceneRecommend
+                                               isLive:NO isPhoto:YES isSpecialCard:NO
+                                         activeGuards:DKSmartPlaybackGuardNone arbiter:arbiter];
+        DKAssert(dec.action == DKSmartPlaybackEndActionFollowNative, @"Photo content exempt from playback automation");
+
+        dec = [engine evaluatePlaybackEndedForAwemeID:@"v_live" scene:DKSmartFeedSceneRecommend
+                                               isLive:NO isPhoto:NO isSpecialCard:YES
+                                         activeGuards:DKSmartPlaybackGuardNone arbiter:arbiter];
+        DKAssert(dec.action == DKSmartPlaybackEndActionFollowNative, @"Special card exempt from playback automation");
+
+        // 5. 全部 9 种守护状态均可靠阻断自动翻页。
+        DKSmartPlaybackGuardReason allGuards[] = {
+            DKSmartPlaybackGuardManualPause, DKSmartPlaybackGuardUserDragging,
+            DKSmartPlaybackGuardCommentOpen, DKSmartPlaybackGuardSheetOpen,
+            DKSmartPlaybackGuardProgressSliding, DKSmartPlaybackGuardAudioInterrupted,
+            DKSmartPlaybackGuardAppBackgrounded, DKSmartPlaybackGuardManualAutoPause,
+            DKSmartPlaybackGuardPageDisappeared,
+        };
+        for (size_t i = 0; i < sizeof(allGuards) / sizeof(allGuards[0]); i++) {
+            NSString *wid = [NSString stringWithFormat:@"v_guard_%zu", i];
+            [arbiter beginWorkSessionWithAwemeID:wid scene:DKSmartFeedSceneRecommend kept:YES];
+            dec = [engine evaluatePlaybackEndedForAwemeID:wid scene:DKSmartFeedSceneRecommend
+                                                   isLive:NO isPhoto:NO isSpecialCard:NO
+                                             activeGuards:allGuards[i] arbiter:arbiter];
+            DKAssert(dec.action == DKSmartPlaybackEndActionFollowNative && dec.pagingTicket == nil,
+                     [NSString stringWithFormat:@"Guard bit %lu suppresses auto-next", (unsigned long)allGuards[i]]);
+        }
+        DKAssert(![engine shouldAllowAutoStartWithGuards:DKSmartPlaybackGuardManualPause],
+                 @"ManualPause blocks auto-start");
+        DKAssert(![engine shouldAllowAutoStartWithGuards:DKSmartPlaybackGuardAppBackgrounded],
+                 @"Background blocks auto-start");
+
+        // 6. DKFeedPagingArbiter 完整并发/上限/末尾/过期/互斥校验。
+        [arbiter reset];
+        arbiter.maxConsecutiveSkips = 3;
+        [arbiter beginWorkSessionWithAwemeID:@"a1" scene:DKSmartFeedSceneRecommend kept:NO];
+        DKFeedPagingStopReason stopReason = DKFeedPagingStopReasonNone;
+        DKFeedPagingTicket *pbTicket = [arbiter requestPagingForAwemeID:@"a1" scene:DKSmartFeedSceneRecommend
+                                                                 source:DKFeedPagingSourcePlaybackAutoNext
+                                                                  delay:0.5 outReason:&stopReason];
+        DKAssert(pbTicket != nil, @"Playback ticket granted");
+        // Filter Auto-Skip 覆盖 Playback Auto-Next，旧票据失效
+        DKFeedPagingTicket *sfTicket = [arbiter requestPagingForAwemeID:@"a1" scene:DKSmartFeedSceneRecommend
+                                                                 source:DKFeedPagingSourceFilterAutoSkip
+                                                                  delay:0.08 outReason:&stopReason];
+        DKAssert(sfTicket != nil && sfTicket.generation > pbTicket.generation, @"Filter Auto-Skip supersedes Playback Auto-Next");
+        DKAssert(![arbiter beginExecutionForTicket:pbTicket currentRow:0 totalRows:10 outReason:&stopReason]
+                 && stopReason == DKFeedPagingStopReasonStaleGeneration,
+                 @"Superseded playback ticket rejected with StaleGeneration");
+        // 当 FilterAutoSkip 待执行时，PlaybackAutoNext 被拒
+        DKFeedPagingTicket *pbRejected = [arbiter requestPagingForAwemeID:@"a1" scene:DKSmartFeedSceneRecommend
+                                                                   source:DKFeedPagingSourcePlaybackAutoNext
+                                                                    delay:0.5 outReason:&stopReason];
+        DKAssert(pbRejected == nil && stopReason == DKFeedPagingStopReasonSupersededByFilter,
+                 @"PlaybackAutoNext rejected while FilterAutoSkip pending");
+        // 正常执行 + 防重入 + 防重复
+        DKAssert([arbiter beginExecutionForTicket:sfTicket currentRow:0 totalRows:10 outReason:&stopReason],
+                 @"Filter ticket begins execution");
+        DKAssert(arbiter.inFlight, @"Arbiter marks inFlight during execution");
+        DKFeedPagingTicket *duringFlight = [arbiter requestPagingForAwemeID:@"a1" scene:DKSmartFeedSceneRecommend
+                                                                     source:DKFeedPagingSourceFilterAutoSkip
+                                                                      delay:0.0 outReason:&stopReason];
+        DKAssert(duringFlight == nil && stopReason == DKFeedPagingStopReasonInFlight, @"Prevents recursive paging while inFlight");
+        [arbiter finishExecutionSuccess:YES];
+        DKFeedPagingTicket *dupSameSession = [arbiter requestPagingForAwemeID:@"a1" scene:DKSmartFeedSceneRecommend
+                                                                       source:DKFeedPagingSourceFilterAutoSkip
+                                                                        delay:0.0 outReason:&stopReason];
+        DKAssert(dupSameSession == nil && stopReason == DKFeedPagingStopReasonDuplicate, @"Prevents duplicate paging in same session");
+
+        // 连续跳过上限 3 次触发保护
+        [arbiter beginWorkSessionWithAwemeID:@"a2" scene:DKSmartFeedSceneRecommend kept:NO];
+        DKFeedPagingTicket *t2 = [arbiter requestPagingForAwemeID:@"a2" scene:DKSmartFeedSceneRecommend source:DKFeedPagingSourceFilterAutoSkip delay:0 outReason:NULL];
+        DKAssert([arbiter beginExecutionForTicket:t2 currentRow:1 totalRows:10 outReason:NULL], @"Skip 2 allowed");
+        [arbiter finishExecutionSuccess:YES];
+
+        [arbiter beginWorkSessionWithAwemeID:@"a3" scene:DKSmartFeedSceneRecommend kept:NO];
+        DKFeedPagingTicket *t3 = [arbiter requestPagingForAwemeID:@"a3" scene:DKSmartFeedSceneRecommend source:DKFeedPagingSourceFilterAutoSkip delay:0 outReason:NULL];
+        DKAssert([arbiter beginExecutionForTicket:t3 currentRow:2 totalRows:10 outReason:NULL], @"Skip 3 allowed");
+        [arbiter finishExecutionSuccess:YES];
+
+        [arbiter beginWorkSessionWithAwemeID:@"a4" scene:DKSmartFeedSceneRecommend kept:NO];
+        DKFeedPagingTicket *t4 = [arbiter requestPagingForAwemeID:@"a4" scene:DKSmartFeedSceneRecommend source:DKFeedPagingSourceFilterAutoSkip delay:0 outReason:&stopReason];
+        DKAssert(t4 == nil && stopReason == DKFeedPagingStopReasonMaxConsecutiveSkips,
+                 @"4th consecutive skip stopped by MaxConsecutiveSkips=3");
+
+        // 遇到保留作品重置连续跳过计数，并校验列表末尾安全停止
+        [arbiter beginWorkSessionWithAwemeID:@"a5_kept" scene:DKSmartFeedSceneRecommend kept:YES];
+        DKAssert(arbiter.consecutiveSkipCount == 0, @"Kept work resets consecutiveSkipCount");
+        [arbiter beginWorkSessionWithAwemeID:@"a6_last" scene:DKSmartFeedSceneRecommend kept:NO];
+        DKFeedPagingTicket *tLast = [arbiter requestPagingForAwemeID:@"a6_last" scene:DKSmartFeedSceneRecommend source:DKFeedPagingSourceFilterAutoSkip delay:0 outReason:NULL];
+        DKAssert(![arbiter beginExecutionForTicket:tLast currentRow:9 totalRows:10 outReason:&stopReason]
+                 && stopReason == DKFeedPagingStopReasonEndOfFeed,
+                 @"Last row safely stops with EndOfFeed");
+
+        // 页面消失作废旧票据
+        [arbiter beginWorkSessionWithAwemeID:@"a7" scene:DKSmartFeedSceneRecommend kept:YES];
+        DKFeedPagingTicket *t7 = [arbiter requestPagingForAwemeID:@"a7" scene:DKSmartFeedSceneRecommend source:DKFeedPagingSourcePlaybackAutoNext delay:0.5 outReason:NULL];
+        [arbiter notifyPageDisappeared];
+        DKAssert(![arbiter beginExecutionForTicket:t7 currentRow:1 totalRows:10 outReason:&stopReason]
+                 && stopReason == DKFeedPagingStopReasonStaleSession,
+                 @"Page disappear invalidates pending ticket");
+
+        // 7. 播放进度记忆 + seek 能力未验证时安全停用。
+        [store setObject:@YES forKey:DKSmartPlaybackProgressEnabledKey];
+        [store setObject:@(50) forKey:DKSmartPlaybackProgressCapacityKey];
+        [engine invalidateConfiguration];
+        engine.seekCapabilityVerified = NO;
+        [engine observeProgressForAwemeID:@"vid_prog" elapsedSeconds:25.0 totalSeconds:60.0 now:1000.0];
+        DKAssert(fabs([engine safeResumePositionForAwemeID:@"vid_prog" duration:60.0]) < 0.001,
+                 @"Progress resume returns 0 when seekCapabilityVerified == NO");
+        engine.seekCapabilityVerified = YES;
+        DKAssert(fabs([engine safeResumePositionForAwemeID:@"vid_prog" duration:60.0] - 25.0) < 0.001,
+                 @"Progress resume returns saved position when seekCapabilityVerified == YES");
+        // 完播自动清除
+        [engine markCompletedAwemeID:@"vid_prog"];
+        DKAssert(fabs([engine safeResumePositionForAwemeID:@"vid_prog" duration:60.0]) < 0.001,
+                 @"Completion clears saved progress");
+        // 接近尾声 (>=95%) 自动清除
+        [engine observeProgressForAwemeID:@"vid_tail" elapsedSeconds:20.0 totalSeconds:60.0 now:1000.0];
+        [engine observeProgressForAwemeID:@"vid_tail" elapsedSeconds:58.0 totalSeconds:60.0 now:1010.0];
+        DKAssert(fabs([engine safeResumePositionForAwemeID:@"vid_tail" duration:60.0]) < 0.001,
+                 @"Near-end progress auto-clears");
+
+        // 8. 备份值规范化 + 重置测试。
+        for (DKSettingsValue *val in DKSmartPlaybackBackupValues()) {
+            id current = [val currentValueInStore:store];
+            NSString *reason = nil;
+            DKAssert([val normalize:current reason:&reason] != nil,
+                     [NSString stringWithFormat:@"Playback backup value %@ normalizes cleanly", val.key]);
+        }
+        [engine resetAllSettings];
+        DKAssert(!engine.isEnabled && engine.endBehavior == DKSmartPlaybackEndFollowNative,
+                 @"resetAllSettings restores playback defaults");
+
+        if (gFailures > 0) {
+            fprintf(stderr, "FAILED smart_playback_test with %d error(s)\n", gFailures);
+            return 1;
+        }
+        printf("PASS smart_playback_test\n");
+        return 0;
+    }
+}

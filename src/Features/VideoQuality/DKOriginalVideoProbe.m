@@ -305,11 +305,52 @@ static DKVideoQualityProfile *DKProfileFromAsset(AVAsset *asset, NSString **fail
         CMVideoDimensions coded = CMVideoFormatDescriptionGetDimensions(description);
         if (coded.width > 0 && coded.height > 0) { profile.width = coded.width; profile.height = coded.height; }
         NSDictionary *extensions = (__bridge NSDictionary *)CMFormatDescriptionGetExtensions(description);
+        NSString *primaries = [extensions[(__bridge NSString *)kCMFormatDescriptionExtension_ColorPrimaries] description];
         NSString *transfer = [extensions[(__bridge NSString *)kCMFormatDescriptionExtension_TransferFunction] description];
+        NSString *matrix = [extensions[(__bridge NSString *)kCMFormatDescriptionExtension_YCbCrMatrix] description];
+        if (primaries.length) profile.colorPrimaries = primaries;
+        if (transfer.length) profile.transferFunction = transfer;
+        if (matrix.length) profile.ycbcrMatrix = matrix;
+        if (primaries.length || transfer.length || matrix.length) {
+            NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithCapacity:3];
+            if (primaries.length) [parts addObject:primaries];
+            if (transfer.length) [parts addObject:transfer];
+            if (matrix.length) [parts addObject:matrix];
+            profile.colorSpace = [parts componentsJoinedByString:@" / "];
+        }
+        id bitsObj = extensions[@"BitsPerComponent"];
+        NSInteger bits = [bitsObj respondsToSelector:@selector(integerValue)] ? [bitsObj integerValue] : 0;
+        if (bits <= 0) {
+            id depthObj = extensions[(__bridge NSString *)kCMFormatDescriptionExtension_Depth];
+            NSInteger depth = [depthObj respondsToSelector:@selector(integerValue)] ? [depthObj integerValue] : 0;
+            if (depth == 24) bits = 8;
+            else if (depth == 30) bits = 10;
+            else if (depth == 36) bits = 12;
+        }
+        if (bits > 0) {
+            profile.pixelFormat = [NSString stringWithFormat:@"%@ (%ld-bit)", profile.codecName ?: @"unknown", (long)bits];
+        } else if (profile.codecName.length && ![profile.codecName isEqualToString:@"unknown"]) {
+            profile.pixelFormat = profile.codecName;
+        }
         if ([transfer containsString:@"2084"] || [transfer containsString:@"HLG"]) profile.hdr = 1;
         break;
     }
-    if (audio.formatDescriptions.count) profile.audioCodecName = DKFourCC(CMFormatDescriptionGetMediaSubType((__bridge CMFormatDescriptionRef)audio.formatDescriptions.firstObject));
+    if (audio.formatDescriptions.count) {
+        CMFormatDescriptionRef audioDesc = (__bridge CMFormatDescriptionRef)audio.formatDescriptions.firstObject;
+        profile.audioCodecName = DKFourCC(CMFormatDescriptionGetMediaSubType(audioDesc));
+        const AudioStreamBasicDescription *asbd = CMAudioFormatDescriptionGetStreamBasicDescription(audioDesc);
+        if (asbd) {
+            if (isfinite(asbd->mSampleRate) && asbd->mSampleRate > 0) profile.audioSampleRate = asbd->mSampleRate;
+            if (asbd->mChannelsPerFrame > 0) profile.audioChannels = (NSInteger)asbd->mChannelsPerFrame;
+        }
+    }
+    double probedAudioDuration = CMTimeGetSeconds(audio.timeRange.duration);
+    if (isfinite(probedAudioDuration) && probedAudioDuration > 0) profile.audioDuration = probedAudioDuration;
+    if ([asset isKindOfClass:AVURLAsset.class]) {
+        NSString *ext = ((AVURLAsset *)asset).URL.pathExtension.lowercaseString;
+        if (ext.length) profile.containerFormat = ext;
+    }
+    profile.probedAt = NSDate.date.timeIntervalSince1970;
     profile.transcodeEvidence = @"unknown_not_author_original";
     for (AVMetadataItem *item in asset.metadata) {
         NSString *key = [[item.key description] lowercaseString], *value = (item.stringValue ?: @"").lowercaseString;

@@ -9,8 +9,10 @@
 #import "DKContentFilter.h"
 #import "DKDoubleColumnFeed.h"
 #import "DKDoubleTapComment.h"
+#import "DKFeedPagingBridge.h"
 #import "DKMediaSaveDiagnostics.h"
 #import "DKOriginalVideoService.h"
+#import "DKSmartPlayback.h"
 #import "DKTabBarProbe.h"
 #import "DKPlusIcon.h"
 #import "DKTabBarAppearance.h"
@@ -1116,6 +1118,10 @@ NSString *DKTabBarProbeReport(void) {
 
     [out appendString:@"\n----- 内容过滤 -----\n"];
     [out appendString:DKContentFilterDiagnostics()];
+
+    [out appendString:@"\n----- 智能播放与翻页仲裁 -----\n"];
+    [out appendString:DKSmartPlaybackDiagnostics()];
+    [out appendString:DKFeedPagingBridgeDiagnostics()];
 
     [out appendString:@"\n----- 双击打开评论区 -----\n"];
     [out appendString:DKDoubleTapCommentDiagnostics()];

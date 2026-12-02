@@ -52,6 +52,15 @@ NSString *DKLongPressMenuStatus(void);
 /// 作品长按菜单液态玻璃的当前状态（DKFeedMenuGlass.xm）。
 NSString *DKFeedMenuGlassStatus(void);
 
+/// 作品长按面板插件扩展项提供者：返回要追加的 AWELongPressPanelBaseViewModel 数组，signatureOut 返回缓存签名片段。
+typedef NSArray *(^DKFeedLongPressItemsProvider)(id aweme, id panel, NSString **signatureOut);
+
+/// 登记作品长按面板的插件扩展项提供者（避免多模块重复 Hook dataArray）。
+void DKLongPressMenuRegisterFeedProvider(NSString *identifier, DKFeedLongPressItemsProvider provider);
+
+/// 收集所有已登记提供者的插件扩展项及拼接签名。
+NSArray *DKLongPressMenuCollectFeedProviderItems(id aweme, id panel, NSString **signatureOut);
+
 #ifdef __cplusplus
 }
 #endif

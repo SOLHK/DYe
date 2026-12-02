@@ -643,6 +643,9 @@ static void DKQObservePlayer(id vc, id player, NSString *event) {
     }
     if ([fps respondsToSelector:@selector(doubleValue)] && [fps doubleValue] > 0) fields[@"engine_reported_fps"] = fps;
     if ([bitrate respondsToSelector:@selector(longLongValue)] && [bitrate longLongValue] > 0) fields[@"engine_reported_bitrate"] = bitrate;
+    NSMutableDictionary *snapshot = [fields mutableCopy];
+    snapshot[@"observed_at"] = @(NSDate.date.timeIntervalSince1970);
+    DKVideoQualityRecordPlayerObservation(selected.awemeID, snapshot);
     NSString *signature = fields.description;
     NSString *last = objc_getAssociatedObject(vc, &kDKEngineObservationKey);
     if ([last isEqualToString:signature]) return;

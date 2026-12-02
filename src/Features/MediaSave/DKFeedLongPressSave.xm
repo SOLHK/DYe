@@ -1,6 +1,7 @@
 // 作品长按面板：按开关加入无水印保存项；与原生「保存至相册」重叠时移除原生项，插件项放在原生项的位置。
 #import "DouyinHeaders.h"
 #import "DKKeys.h"
+#import "DKLongPressMenu.h"
 #import "DKSettings.h"
 #import "DKUtils.h"
 #import "DKMediaResolver.h"
@@ -129,33 +130,42 @@ static char kDKFeedPanelCacheKey;
 static NSArray *DKFeedPanelData(UIViewController *panel, NSArray *original, DKMediaSaveEntry entry) {
     BOOL video = DKPrefBool(DKKeyMediaSaveVideo), current = DKPrefBool(DKKeyMediaSaveCurrentImage);
     BOOL all = DKPrefBool(DKKeyMediaSaveAllImages), cover = DKPrefBool(DKKeyMediaSaveCover), music = DKPrefBool(DKKeyMediaSaveMusic);
-    if (!(video || current || all || cover || music) || ![original isKindOfClass:NSArray.class]) return original;
+    if (![original isKindOfClass:NSArray.class]) return original;
     id aweme = DKMediaValue(panel, @"awemeModel");
     if (![aweme isKindOfClass:NSClassFromString(@"AWEAwemeModel")]) return original;
 
-    // 同一面板、同一作品、同一组开关与当前项时复用已建的插件项。
+    NSString *providerSig = nil;
+    NSArray *providerItems = DKLongPressMenuCollectFeedProviderItems(aweme, panel, &providerSig);
+    BOOL hasSave = video || current || all || cover || music;
+    if (!hasSave && !providerItems.count) return original;
+
+    // 同一面板、同一作品、同一组开关、扩展签名与当前项时复用已建的插件项。
     NSUInteger mask = video | current << 1 | all << 2 | cover << 3 | music << 4;
-    NSString *signature = [NSString stringWithFormat:@"%p|%lu|%@", aweme, (unsigned long)mask, DKMediaValue(aweme, @"currentImageIndex")];
+    NSString *signature = [NSString stringWithFormat:@"%p|%lu|%@|%@", aweme, (unsigned long)mask,
+                           DKMediaValue(aweme, @"currentImageIndex"), providerSig ?: @""];
     NSDictionary *cache = objc_getAssociatedObject(panel, &kDKFeedPanelCacheKey);
     if ([cache[@"signature"] isEqualToString:signature]) {
         NSArray *cached = cache[@"added"];
         return cached.count ? DKFeedMerge(original, cached, [cache[@"remove"] boolValue]) : original;
     }
-    DKMediaSaveHit(entry);
+    if (hasSave) DKMediaSaveHit(entry);
 
-    NSDictionary *dict = DKResolveAweme(aweme);
-    BOOL album = DKSelectAwemeIsAlbum(dict);
     NSMutableArray *added = [NSMutableArray array];
     BOOL removeNative = NO;
-    void (^add)(NSString *, NSUInteger, DKFeedSaveKind) = ^(NSString *title, NSUInteger offset, DKFeedSaveKind kind) {
-        AWELongPressPanelBaseViewModel *model = DKFeedViewModel(aweme, title, DKFeedActionBase + offset, kind, panel);
-        if (model) [added addObject:model];
-    };
-    if (!album && video && DKSelectAwemeMain(dict)) { add(DKSelectMainTitle(dict), 0, DKFeedSaveMain); removeNative = YES; }
-    if (album && current && DKSelectAlbumItems(dict, NO).count) { add(DKSelectAlbumCurrentTitle(dict), 1, DKFeedSaveCurrent); removeNative = YES; }
-    if (album && all && [dict[@"images"] count] > 1) add(DKSelectAlbumAllTitle(dict), 2, DKFeedSaveAll);
-    if (!album && cover && DKSelectAwemeCover(dict)) add(@"保存封面", 3, DKFeedSaveCover);
-    if (music && DKSelectAwemeMusic(dict)) add(@"保存音乐", 4, DKFeedSaveMusic);
+    if (hasSave) {
+        NSDictionary *dict = DKResolveAweme(aweme);
+        BOOL album = DKSelectAwemeIsAlbum(dict);
+        void (^add)(NSString *, NSUInteger, DKFeedSaveKind) = ^(NSString *title, NSUInteger offset, DKFeedSaveKind kind) {
+            AWELongPressPanelBaseViewModel *model = DKFeedViewModel(aweme, title, DKFeedActionBase + offset, kind, panel);
+            if (model) [added addObject:model];
+        };
+        if (!album && video && DKSelectAwemeMain(dict)) { add(DKSelectMainTitle(dict), 0, DKFeedSaveMain); removeNative = YES; }
+        if (album && current && DKSelectAlbumItems(dict, NO).count) { add(DKSelectAlbumCurrentTitle(dict), 1, DKFeedSaveCurrent); removeNative = YES; }
+        if (album && all && [dict[@"images"] count] > 1) add(DKSelectAlbumAllTitle(dict), 2, DKFeedSaveAll);
+        if (!album && cover && DKSelectAwemeCover(dict)) add(@"保存封面", 3, DKFeedSaveCover);
+        if (music && DKSelectAwemeMusic(dict)) add(@"保存音乐", 4, DKFeedSaveMusic);
+    }
+    if (providerItems.count) [added addObjectsFromArray:providerItems];
     objc_setAssociatedObject(panel, &kDKFeedPanelCacheKey, @{@"signature": signature, @"added": [added copy], @"remove": @(removeNative)},
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return added.count ? DKFeedMerge(original, added, removeNative) : original;

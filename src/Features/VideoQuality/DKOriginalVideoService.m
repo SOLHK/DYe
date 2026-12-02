@@ -55,6 +55,8 @@
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *URLGenerations;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *awemeGenerations;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSArray<NSString *> *> *awemeURLs;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSDictionary *> *completeFileProbes;
+@property (nonatomic, strong) NSMutableArray<NSString *> *completeFileProbeOrder;
 @end
 
 @implementation DKOriginalVideoService
@@ -69,6 +71,7 @@
         _cache = [NSMutableDictionary dictionary]; _probeCache = [NSMutableDictionary dictionary];
         _probeFlights = [NSMutableDictionary dictionary];
         _pendingProbes = [NSMutableArray array]; _URLGenerations = [NSMutableDictionary dictionary]; _awemeGenerations = [NSMutableDictionary dictionary]; _awemeURLs = [NSMutableDictionary dictionary];
+        _completeFileProbes = [NSMutableDictionary dictionary]; _completeFileProbeOrder = [NSMutableArray array];
     }
     return self;
 }
@@ -77,6 +80,41 @@
         NSDictionary *entry = self.cache[awemeID ?: @""];
         if ([entry[@"expires"] doubleValue] <= NSDate.date.timeIntervalSince1970 || [entry[@"generation"] unsignedIntegerValue] != [self.awemeGenerations[awemeID ?: @""] unsignedIntegerValue]) return nil;
         return [entry[@"candidates"] firstObject] ? [[entry[@"candidates"] firstObject] copy] : nil;
+    }
+}
+- (void)recordCompleteFileProfile:(DKVideoQualityProfile *)profile
+                       forAwemeID:(NSString *)awemeID
+                           source:(NSString *)source
+                         gearName:(NSString *)gearName {
+    if (!awemeID.length || !profile || !profile.measured || !profile.complete) return;
+    @synchronized (self.completeFileProbes) {
+        if (!self.completeFileProbes[awemeID]) {
+            [self.completeFileProbeOrder addObject:[awemeID copy]];
+            if (self.completeFileProbeOrder.count > 64) {
+                NSString *oldest = self.completeFileProbeOrder.firstObject;
+                [self.completeFileProbeOrder removeObjectAtIndex:0];
+                if (oldest) [self.completeFileProbes removeObjectForKey:oldest];
+            }
+        }
+        self.completeFileProbes[awemeID] = @{
+            @"profile": [profile copy],
+            @"source": source.length ? [source copy] : @"unknown",
+            @"gear_name": gearName.length ? [gearName copy] : @"unknown",
+            @"recorded_at": @(NSDate.date.timeIntervalSince1970),
+        };
+    }
+}
+- (NSDictionary *)cachedCompleteFileProbeForAwemeID:(NSString *)awemeID {
+    if (!awemeID.length) return nil;
+    @synchronized (self.completeFileProbes) {
+        NSDictionary *entry = self.completeFileProbes[awemeID];
+        if (!entry) return nil;
+        return @{
+            @"profile": [entry[@"profile"] copy],
+            @"source": entry[@"source"] ?: @"unknown",
+            @"gear_name": entry[@"gear_name"] ?: @"unknown",
+            @"recorded_at": entry[@"recorded_at"] ?: @(0),
+        };
     }
 }
 - (void)invalidateAwemeID:(NSString *)awemeID {

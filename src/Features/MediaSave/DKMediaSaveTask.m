@@ -316,7 +316,13 @@ static NSString *DKFileSize(NSURL *file) {
             });
             if (rejection && thirdParty && ![rejection isEqualToString:@"native_separate_track_metadata_incomplete"])
                 [[DKOriginalVideoService shared] invalidateAwemeID:item.awemeID];
-            if (!rejection) candidate.qualityProfile = actual;
+            if (!rejection) {
+                candidate.qualityProfile = actual;
+                [[DKOriginalVideoService shared] recordCompleteFileProfile:actual
+                                                                forAwemeID:item.awemeID
+                                                                    source:candidate.source
+                                                                  gearName:candidate.tag];
+            }
             validated(rejection);
         });
     } completion:^(NSURL *file, DKMediaCandidate *candidate, NSString *url, NSString *error) {
