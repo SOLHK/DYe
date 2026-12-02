@@ -375,12 +375,169 @@ static void check_paths(DockFixture f) {
     printf("%s width=%.0f camera=%.0f compactLine=%.2fx%.2f\n", f.name, f.width, f.camera, line.width, line.height);
 }
 
+static void check_tiktok_liquid_micro_and_rebound(void) {
+    // 1. Exact C1 continuity across pull=0 and micro=0 (zero dead-flat start, zero kink)
+    const double eps = 1e-6;
+    double slopeUp = (DKTikTokMicroResponseFromPull(eps) - DKTikTokMicroResponseFromPull(0.0)) / eps;
+    double slopeDown = (DKTikTokMicroResponseFromPull(0.0) - DKTikTokMicroResponseFromPull(-eps)) / eps;
+    CHECK(slopeUp > 0.030 && slopeUp < 0.045);
+    CHECK(fabs(slopeUp - slopeDown) < 1e-5);
+
+    DKTikTokLiquidOptics op0 = DKTikTokEvaluateLiquidOptics(0.0, 0.0, 0.0, 1.0, 0, 0);
+    CHECK(equal(op0.liftY, 0.0) && equal(op0.scaleX, 1.0) && equal(op0.scaleY, 1.0));
+    CHECK(equal(op0.rimOpacity, 0.0) && equal(op0.shadowOpacity, 0.0));
+    CHECK(equal(op0.iconFollowY, 0.0) && equal(op0.iconScaleDelta, 1.0));
+
+    // Scenario A: Static subtle pull-up (2pt, 4pt, 8pt) -> immediate buoyant lift, vertical stretch, top sheen, lifted shadow, subtle icon follow
+    DKTikTokLiquidOptics up2 = DKTikTokEvaluateLiquidOptics(DKTikTokMicroResponseFromPull(2.0), 0.0, 0.0, 1.0, 0, 0);
+    DKTikTokLiquidOptics up4 = DKTikTokEvaluateLiquidOptics(DKTikTokMicroResponseFromPull(4.0), 0.0, 0.0, 1.0, 0, 0);
+    DKTikTokLiquidOptics up8 = DKTikTokEvaluateLiquidOptics(DKTikTokMicroResponseFromPull(8.0), 0.0, 0.0, 1.0, 0, 0);
+    DKTikTokLiquidOptics up40 = DKTikTokEvaluateLiquidOptics(DKTikTokMicroResponseFromPull(40.0), 0.0, 0.0, 1.0, 0, 0);
+    CHECK(up2.liftY < -0.25 && up4.liftY < up2.liftY && up8.liftY < up4.liftY && up40.liftY < up8.liftY);
+    CHECK(up40.liftY > -6.0); // bounded nonlinearly
+    CHECK(up2.scaleY > 1.002 && up8.scaleY > up2.scaleY && up40.scaleY < 1.05);
+    CHECK(up2.scaleX < 0.999 && up8.scaleX < up2.scaleX && up40.scaleX > 0.975);
+    CHECK(up4.topEdgeSheen > up4.bottomEdgeSheen && up8.topEdgeSheen > up4.topEdgeSheen);
+    CHECK(up2.rimOpacity > 0.05 && up8.rimOpacity > up2.rimOpacity && up40.rimOpacity <= 0.50);
+    CHECK(up2.shadowOpacity > 0.01 && up8.shadowRadius > up2.shadowRadius && up8.shadowOffsetY > up2.shadowOffsetY);
+    CHECK(up2.iconFollowY < -0.05 && up8.iconFollowY < up2.iconFollowY && up40.iconFollowY >= -1.15);
+
+    // Scenario B: Static subtle pull-down (-2pt, -4pt, -8pt, -40pt) -> asymmetric compression, horizontal spread, bottom sheen, tightened shadow
+    DKTikTokLiquidOptics dn2 = DKTikTokEvaluateLiquidOptics(DKTikTokMicroResponseFromPull(-2.0), 0.0, 0.0, 1.0, 0, 0);
+    DKTikTokLiquidOptics dn4 = DKTikTokEvaluateLiquidOptics(DKTikTokMicroResponseFromPull(-4.0), 0.0, 0.0, 1.0, 0, 0);
+    DKTikTokLiquidOptics dn8 = DKTikTokEvaluateLiquidOptics(DKTikTokMicroResponseFromPull(-8.0), 0.0, 0.0, 1.0, 0, 0);
+    DKTikTokLiquidOptics dn40 = DKTikTokEvaluateLiquidOptics(DKTikTokMicroResponseFromPull(-40.0), 0.0, 0.0, 1.0, 0, 0);
+    CHECK(dn2.liftY > 0.25 && dn4.liftY > dn2.liftY && dn8.liftY > dn4.liftY && dn40.liftY > dn8.liftY);
+    // Genuine physical asymmetry: downward cushion is firmer than upward buoyant hover
+    CHECK(fabs(dn40.liftY) < fabs(up40.liftY) - 1.5);
+    CHECK(dn2.scaleY < 0.998 && dn8.scaleY < dn2.scaleY && dn40.scaleY > 0.945);
+    CHECK(dn2.scaleX > 1.001 && dn8.scaleX > dn2.scaleX && dn40.scaleX < 1.035);
+    CHECK(dn4.bottomEdgeSheen > dn4.topEdgeSheen && dn8.bottomEdgeSheen > dn4.bottomEdgeSheen);
+    CHECK(dn8.shadowRadius < 7.0 && dn8.shadowOffsetY < 3.0);
+    CHECK(dn2.iconFollowY > 0.05 && dn8.iconFollowY > dn2.iconFollowY && dn40.iconFollowY <= 1.00);
+
+    // Scenario C: Continuous slow pull-up then slow pull-down across zero on all 5 fixtures
+    for (size_t fi = 0; fi < sizeof(fixtures) / sizeof(fixtures[0]); fi++) {
+        DockFixture f = fixtures[fi];
+        DKTikTokDockGeometry prevG = {0};
+        DKTikTokLiquidOptics prevO = {0};
+        for (int s = -40; s <= 40; s++) {
+            double pull = (double)s * 0.5;
+            double m = DKTikTokMicroResponseFromPull(pull);
+            DKTikTokLiquidOptics opt = {0};
+            DKTikTokDockGeometry g = DKTikTokDockShapeLiquid(
+                f.capsuleWidth, f.capsuleHeight, f.capsuleWidth * 0.81, f.camera, f.gap,
+                f.scale, f.bottomLimit, 0.0, 0.0, m, 0.0, 0, 0, &opt);
+            double left = g.capsuleCenterX - g.capsuleWidth * 0.5;
+            double right = f.camera > 0.0
+                ? (g.cameraX + g.cameraDiameter * 0.5)
+                : (g.capsuleCenterX + g.capsuleWidth * 0.5);
+            CHECK(equal(left + right, group_width(f)));
+            CHECK(g.capsuleCenterY + g.capsuleHeight * 0.5 <= f.bottomLimit + 1e-8);
+            if (f.camera > 0.0) {
+                CHECK(equal(g.cameraDiameter, f.camera * g.cameraScale));
+                CHECK(equal(g.cameraY + g.cameraDiameter * 0.5, g.capsuleCenterY + g.capsuleHeight * 0.5));
+                CHECK(g.cameraY + g.cameraDiameter * 0.5 <= f.bottomLimit + 1e-8);
+            }
+            if (g.captionAlpha > 0.01) {
+                double glyphY = g.iconScale * (g.iconOffsetY + 12.0);
+                double captionTop = g.iconScale * (g.captionOffsetY - 6.0 * g.captionScale);
+                CHECK(captionTop - glyphY > 0.35);
+            }
+            if (s > -40) {
+                CHECK(fabs(g.capsuleWidth - prevG.capsuleWidth) < 0.8);
+                CHECK(fabs(g.capsuleHeight - prevG.capsuleHeight) < 0.6);
+                CHECK(fabs(g.capsuleCenterY - prevG.capsuleCenterY) < 0.5);
+                CHECK(fabs(opt.rimOpacity - prevO.rimOpacity) < 0.08);
+                CHECK(fabs(opt.shadowOpacity - prevO.shadowOpacity) < 0.03);
+            }
+            prevG = g;
+            prevO = opt;
+        }
+
+        // Scenario G & H: Distinct expand vs collapse choreography with identical endpoints
+        DKTikTokDockGeometry col0 = DKTikTokDockShapeLiquid(f.capsuleWidth, f.capsuleHeight, f.capsuleWidth * 0.81,
+            f.camera, f.gap, f.scale, f.bottomLimit, 0.0, 0.0, 0.0, 0.0, 0, 0, NULL);
+        DKTikTokDockGeometry exp0 = DKTikTokDockShapeLiquid(f.capsuleWidth, f.capsuleHeight, f.capsuleWidth * 0.81,
+            f.camera, f.gap, f.scale, f.bottomLimit, 0.0, 0.0, 0.0, 1.0, 0, 0, NULL);
+        DKTikTokDockGeometry col1 = DKTikTokDockShapeLiquid(f.capsuleWidth, f.capsuleHeight, f.capsuleWidth * 0.81,
+            f.camera, f.gap, f.scale, f.bottomLimit, 1.0, 0.0, 0.0, 0.0, 0, 0, NULL);
+        DKTikTokDockGeometry exp1 = DKTikTokDockShapeLiquid(f.capsuleWidth, f.capsuleHeight, f.capsuleWidth * 0.81,
+            f.camera, f.gap, f.scale, f.bottomLimit, 1.0, 0.0, 0.0, 1.0, 0, 0, NULL);
+        CHECK(equal(col0.capsuleWidth, exp0.capsuleWidth) && equal(col0.capsuleHeight, exp0.capsuleHeight));
+        CHECK(equal(col1.capsuleWidth, exp1.capsuleWidth) && equal(col1.capsuleHeight, exp1.capsuleHeight));
+        DKTikTokDockGeometry colMid = DKTikTokDockShapeLiquid(f.capsuleWidth, f.capsuleHeight, f.capsuleWidth * 0.81,
+            f.camera, f.gap, f.scale, f.bottomLimit, 0.5, 0.0, 0.0, 0.0, 0, 0, NULL);
+        DKTikTokDockGeometry expMid = DKTikTokDockShapeLiquid(f.capsuleWidth, f.capsuleHeight, f.capsuleWidth * 0.81,
+            f.camera, f.gap, f.scale, f.bottomLimit, 0.5, 0.0, 0.0, 1.0, 0, 0, NULL);
+        CHECK(expMid.capsuleWidth > colMid.capsuleWidth + 1.5);
+    }
+
+    // Scenario D & E: 3-regime release inertia (low / medium / high speed) in both up & down directions at 60Hz & 120Hz
+    const double speeds[3] = {90.0, 420.0, 1200.0};
+    for (int dir = -1; dir <= 1; dir += 2) {
+        double peaks[3] = {0.0, 0.0, 0.0};
+        for (int si = 0; si < 3; si++) {
+            double startM = dir * 0.45;
+            double m60 = startM, v60 = 0.0;
+            double m120 = startM, v120 = 0.0;
+            int cross60 = 0, cross120 = 0;
+            double panVelY = (dir > 0) ? -speeds[si] : speeds[si];
+            DKTikTokApplyMicroReleaseImpulse(m60, &v60, panVelY, si < 2 ? 1 : 0);
+            DKTikTokApplyMicroReleaseImpulse(m120, &v120, panVelY, si < 2 ? 1 : 0);
+            int signChanges60 = 0;
+            for (int f = 0; f < 120; f++) {
+                double prev60 = m60;
+                m60 = DKTikTokMicroSpringStep(m60, 0.0, &v60, &cross60, 1.0 / 60.0, 0, speeds[si]);
+                for (int sub = 0; sub < 2; sub++) {
+                    m120 = DKTikTokMicroSpringStep(m120, 0.0, &v120, &cross120, 1.0 / 120.0, 0, speeds[si]);
+                }
+                if (prev60 * m60 < 0.0) signChanges60++;
+                double overshoot = -dir * m60;
+                if (overshoot > peaks[si]) peaks[si] = overshoot;
+                CHECK(fabs(m60 - m120) < 0.025);
+            }
+            CHECK(signChanges60 <= 1); // ZERO secondary bounce!
+            CHECK(equal(m60, 0.0) && equal(m120, 0.0));
+            CHECK(equal(v60, 0.0) && equal(v120, 0.0));
+        }
+        CHECK(peaks[0] < 0.015);       // Low speed: ultra-soft settle
+        CHECK(peaks[2] < 0.14);        // High speed: mass-weighted single overshoot, NOT rubber-band bounce
+    }
+
+    // Scenario F: Rapid reversal & zero-debt tracker response after large stroke
+    DKTikTokMicroTracker tracker;
+    DKTikTokMicroTrackerReset(&tracker);
+    double pLarge = DKTikTokMicroTrackerStep(&tracker, -120.0);
+    CHECK(equal(pLarge, 42.0));
+    // Reversing down by 16pt immediately releases from 42pt -> 26pt on frame 1 (no stale -120pt debt!)
+    double pRev1 = DKTikTokMicroTrackerStep(&tracker, -104.0);
+    CHECK(equal(pRev1, 26.0));
+    double pRev2 = DKTikTokMicroTrackerStep(&tracker, -68.0);
+    CHECK(equal(pRev2, -10.0));
+
+    // Direct Dock vertical pan discriminator: accepts vertical pulls, strictly ignores horizontal selection scrubbing
+    CHECK(DKTikTokDirectPanShouldEngage(0.4, -2.0) == 1);
+    CHECK(DKTikTokDirectPanShouldEngage(0.4, 2.0) == 1);
+    CHECK(DKTikTokDirectPanShouldEngage(12.0, -3.0) == 0);
+    CHECK(DKTikTokDirectPanShouldEngage(-24.0, 4.0) == 0);
+    CHECK(DKTikTokDirectPanShouldEngage(0.0, 0.8) == 0);
+
+    // ReduceMotion guarantee: exact zero micro deformation, zero rim, zero dynamic shadow
+    DKTikTokLiquidOptics rmOpt = {0};
+    DKTikTokDockGeometry rmG = DKTikTokDockShapeLiquid(254.0, 62.0, 206.7, 62.0, 12.0, 1.0, 83.0,
+        0.0, 0.5, 0.8, 0.5, 0, 1, &rmOpt);
+    CHECK(equal(rmG.capsuleWidth, 254.0) && equal(rmG.capsuleHeight, 62.0));
+    CHECK(equal(rmOpt.rimOpacity, 0.0) && equal(rmOpt.shadowOpacity, 0.0) && equal(rmOpt.liftY, 0.0));
+}
+
 int main(void) {
     for (size_t i = 0; i < sizeof(fixtures) / sizeof(fixtures[0]); i++) check_paths(fixtures[i]);
     check_rapid_reverse_at_both_cadences(0);
     check_rapid_reverse_at_both_cadences(1);
     check_line_and_touch();
     check_breath_takeover_soft_pause_and_hysteresis();
+    check_tiktok_liquid_micro_and_rebound();
     printf("PASS: %u Dock refinement sweep checks\n", checks);
     return EXIT_SUCCESS;
 }

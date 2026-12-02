@@ -1,5 +1,27 @@
 # 更新日志
 
+## 2.0.2beta11
+
+### TikTok 动态 Dock 液态交互高级质感专项升级
+
+- **微幅手势连续响应与非对称物理映射（`DKTikTokDockLiquid.h`）**：
+  - 新增纯 C11 帧率无关的真实手指位移追踪器（`DKTikTokMicroTracker`，`±42pt` 区间 1:1 跟随、大行程限幅杜绝换向历史债）与过零 C1 连续非对称映射（`DKTikTokMicroResponseFromPull`），彻底消除原平滑步进与二次越界曲线在 2–10pt 低幅拖动时的零斜率静滞感。
+  - **微幅上提**：起手即刻响应轻盈悬浮上移（`-0.32pt` 起、非线性饱和至 `-5.4pt`）、轻微纵向拉伸（`+3.6%`）与体积联动横向微敛（`-1.8%`）、顶部玻璃边缘高光优先亮起、单层悬浮阴影自然发散拉开。
+  - **微幅下拉**：独立非对称物理响应沉稳下沉缓冲（`+0.30pt` 起、非线性饱和至 `+2.72pt`，严守安全区 `bottomLimit`）、明显纵向柔性压缩（`-4.4%`）与横向柔展（`+2.5%`）、底部压缩边缘折光亮起、阴影收紧贴地。
+- **液态玻璃动态边缘高光与单层悬浮阴影（`DKGlassTabBar.xm`）**：
+  - 在 `gPlatter.layer` 与 `gPlusKey.layer` 局部坐标系中按需挂载轻量纯 `CAGradientLayer` + `CAShapeLayer` 描边高光层（无白色填充、静息透明度精确为 `0.0`），高光随 Dock 自身形变 1:1 GPU 同步移动且永不固定屏幕坐标、不发白、不反复创建 `UIVisualEffectView`。
+  - 液态玻璃档静息 `shadowOpacity = 0.0` 杜绝双重阴影，拖动期使用显式 `shadowPath` 单层柔和调制悬浮/贴地阴影；柔性粉雾档直接调制既有 `DKVideoMatteBackdropLayer` 自身阴影；`Reduce Motion` 自动归零静态。
+- **直接纵向微拖 Dock 与图标/胶囊/圆键联动**：
+  - 新增挂在 `gDouyinBar` 的轻量纵向直接拖动手势（`DKGlassDirectDockPanTarget` + `DKTikTokDirectPanShouldEngage`），直接上提/下拉 TikTok Dock 本体即可触发连续液态响应，同时严格门控横纵比以完整保留 iOS 26 原生横向选中胶囊拖选与快速轻点，并与视频流/根页手势互斥。
+  - `DKGlassApplyFeedItemsExplicit` 为单图标与图标+文字模式统一接入克制同步微跟随（`±1.15pt`）与 1:1 等比微呼吸，消除图标独立漂移、模糊或与标题重叠；选中胶囊随 `gPlatter` 零延迟同步形变；拍摄圆键严格 1:1 正圆底齐无偏位。
+- **三档速度松手惯性、方向编排与零二次弹跳回弹**：
+  - 新增 `DKTikTokMicroSpringStep`（双向单次微过冲临界阻尼拦截）、`DKTikTokApplyMicroReleaseImpulse`、`DKTikTokApplyReleaseImpulse` 与 `DKTikTokDirectionBlendStep`：低速松手柔和收束，中速松手携带自然惯性，高速快拨按速度合理提交并以单次克制微过冲稳健落位（30/60/120Hz 一致，零橡皮筋弹跳），展开与收起形成独立方向编排并在静息端点精确重合。
+- **回归与兼容**：
+  - 在 `tests/dock_refinement_test.c` 新增覆盖验收场景 A–J 的 C11 回归测试（静息微幅上提/下拉、连续过零反拖、三档速度 60/120Hz 回弹、直接拖动纵横门控、5 组尺寸基线居中/圆键底齐/图文防重叠、Reduce Motion 及 SiriAI 零回归验证）。
+  - 完整保留既有 SiriAI 交互、4 档玻璃/粉雾材质、选中态液态过渡、12 pt 进度条间距、智能纯净模式 v2 及全部独立 DYe 设置；更新版本号为 `2.0.2beta11`。
+
+验证边界：C11 物理/几何与场景 A–J 回归测试、macOS Foundation 测试、iOS 26 模拟器 UIKit 回归及三方案（rootful / rootless / roothide）打包均以本次提交的 GitHub Actions 为准；真机 120Hz ProMotion 实际手感、液态玻璃光学折射观感及直接轻拖与横向滑选协同仍需安装后真机实测确认。
+
 ## 2.0.2beta10
 
 ### 智能纯净模式重构与升级
