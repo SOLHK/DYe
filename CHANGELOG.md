@@ -1,5 +1,25 @@
 # 更新日志
 
+## 2.0.2beta6
+
+### 新增
+
+- 新增 SiriAI 液态形态进化几何解算器（`DKSiriaiLiquidShape` / `DKSiriaiLiquidApplyRebound`）与方向连续混合器（`DKSiriaiDirectionBlendStep`）：统一以单一连续进度驱动三阶段收缩（初始收束 → 液态内聚 → 精致通透短线）与独立六阶段反向展开（短线横向延展 → 胶囊轮廓恢复 → 玻璃材质叠回 → 拍摄圆键自然出现 → 图标恢复 → 文字最后恢复），正反向中途切换平滑无断层。
+- 新增 SiriAI 专属方向感知弹簧配置（`DKSiriaiResolveSpringConfig`）、克制初速耦合（`DKSiriaiApplySwipeImpulse`）、速度光感张力滤波（`DKSiriaiTensionStep`）、越界平滑阻尼（`DKSiriaiSoftOvertravel`）及统一材质/淡出连续步进（`DKSiriaiMaterialStep`），与 TikTok 物理参数完全独立。
+- 新增稳定短线态的极轻微材质呼吸反馈（`DKSiriaiBreathEligible` / `DKGlassSyncSiriaiBreath`）：采用 CoreAnimation Render Server 驱动的 4.4s 慢周期微幅透明度呼吸（向下仅 10%，无缩放、无闪烁、零高频 CPU 占用），用户开始拖动、切页、进入淡出或原生覆盖时立即取消。
+- 新增延迟任务 generation + session 双重校验（`DKSiriaiCanAcceptFadeTicket`），彻底阻断旧淡出任务与延迟队列更新覆盖新交互或切页后的状态。
+- 新增 SiriAI 专项自动化回归测试（覆盖 0%–100% 连续形变、三阶段收缩与六阶段反向展开编排、短线淡出与重新唤醒、呼吸与手势互斥、快速正反向连续拖动、中断恢复、多次切页、1000+ 采样、透明视图触摸穿透、60Hz/120Hz 一致性、12 pt 进度条动态间距与旧任务丢弃），并纳入 C11 单元测试与 iOS 26 模拟器 UIKit 回归套件。
+
+### 优化
+
+- 优化 SiriAI 胶囊与原生玻璃折射及光感过渡：在不新增假玻璃层、大范围模糊或额外遮罩的前提下，保留系统原生 `UIGlassEffect` 与全部 4 档现有材质（模糊 / 清透 / 柔性粉雾 / 粉雾玻璃），通过重叠交叉过渡与 0.5pt 柔光描边随形变连续呈现通透光感与折射收敛，不支持能力安全降级。
+- 优化 SiriAI 短线态及淡出态触摸穿透与交互响应：同步收紧 `gBar` 与淡出拍摄圆键的 `userInteractionEnabled` 及 `DKGlassTabBarFeedAllowsHit` 透明判定，确保短线与淡出态零透明遮挡、不影响原生视频操作与进度条/相关入口命中，同时保留整屏及短线区域下拉立即唤醒交互。
+- 修复 SiriAI 处于短线淡出首帧继续上滑时偶发闪回短线的边界状态，以及短线完成态延后会话编号递增顺序可能误拒 1.4s 自动淡出计时的问题。
+- 严格保留 beta4 的 12 pt 进度条动态上下间距（展开、收缩中、短线态、反向拖动及短线淡出全程连续无跳位，按真实屏幕与安全区计算无设备硬编码），并完整保留第一阶段 TikTok 动态交互与原生选中态液态过渡。
+- 更新版本号为 `2.0.2beta6`。
+
+验证边界：C11 物理/几何自动化测试与 iOS 26 模拟器 UIKit 回归及构建产物以当前提交的 GitHub Actions 为准；真机手势跟手观感、原生液态玻璃折射细节、短线呼吸观感及各机型真实页面表现仍需安装后实测确认，不以自动化或模拟器测试替代真机验证。
+
 ## 2.0.2beta5
 
 ### 新增

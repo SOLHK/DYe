@@ -793,6 +793,339 @@ static void check_tiktok_boundary_damping_and_velocity_rebound(void) {
     }
 }
 
+static void check_siriai_liquid_config(double screenW, double capW, double capH,
+                                       double cam, double gap, double bottomLimit) {
+    double totalW = capW + (cam > 0.0 ? gap + cam : 0.0);
+    double restLeft = (screenW - totalW) * 0.5;
+    double midX = screenW * 0.5;
+    double expectedLineW = totalW * DKSiriaiLineWidthRatio;
+    double expectedThin = fmin(capH, fmax(2.0, fmin(4.0, capH * 0.037)));
+
+    // Endpoints match identically across both collapse (expandBlend=0) and expand (expandBlend=1)
+    for (int bi = 0; bi <= 1; bi++) {
+        double b = (double)bi;
+        DKSiriaiLiquidGeometry r = DKSiriaiLiquidShape(capW, capH, cam, gap, bottomLimit, 0.0, 1.0, b, 0.0);
+        DKSiriaiLiquidGeometry l = DKSiriaiLiquidShape(capW, capH, cam, gap, bottomLimit, 1.0, DKSiriaiWhiteProgress, b, 0.0);
+        assert(fabs(r.width - capW) < 1e-9 && fabs(r.height - capH) < 1e-9);
+        assert(fabs(r.cornerRadius - 0.5 * fmin(capW, capH)) < 1e-9);
+        assert(fabs(r.iconScale - 1.0) < 1e-12 && fabs(r.iconAlpha - 1.0) < 1e-12);
+        assert(fabs(r.captionAlpha - 1.0) < 1e-12 && fabs(r.glassAlpha - 1.0) < 1e-12);
+        assert(fabs(r.whiteAmount) < 1e-12 && fabs(r.surfaceAlpha - 1.0) < 1e-12);
+        assert(fabs(r.luminousSheen) < 1e-12);
+        if (cam > 0.0) {
+            assert(fabs(r.cameraScale - 1.0) < 1e-12 && fabs(r.cameraAlpha - 1.0) < 1e-12);
+            assert(fabs(r.gap - gap) < 1e-9);
+        }
+        assert(fabs(l.width - expectedLineW) < 1e-9 && fabs(l.height - expectedThin) < 1e-9);
+        assert(fabs(l.cornerRadius - expectedThin * 0.5) < 1e-9);
+        assert(fabs(restLeft + l.centerX - midX) < 1e-9);
+        assert(l.centerY + l.height * 0.5 <= bottomLimit + 1e-9);
+        assert(fabs(l.whiteAmount - 1.0) < 1e-12 && fabs(l.surfaceAlpha - 1.0) < 1e-12);
+        assert(fabs(l.glassAlpha) < 1e-12 && fabs(l.iconAlpha) < 1e-12 && fabs(l.captionAlpha) < 1e-12);
+        assert(fabs(l.cameraAlpha) < 1e-12 && fabs(l.cameraScale) < 1e-12);
+        assert(l.luminousSheen > 0.20 && l.luminousSheen < 0.55);
+    }
+
+    // 2000+ continuous collapse samples (Stage 1 -> Stage 2 -> Stage 3)
+    const int steps = 2000;
+    double prevW = capW, prevH = capH, prevCapA = 1.0, prevIconA = 1.0;
+    double captionHalfP = -1.0, iconHalfP = -1.0, camHalfP = -1.0;
+    double peakSheen = 0.0;
+    for (int i = 0; i <= steps; i++) {
+        double prog = (double)i / (double)steps;
+        DKSiriaiLiquidGeometry s = DKSiriaiLiquidShape(capW, capH, cam, gap, bottomLimit, prog, 1.0, 0.0, 0.0);
+        assert(isfinite(s.width) && s.width > 0.0 && isfinite(s.height) && s.height > 0.0);
+        assert(fabs(s.cornerRadius - 0.5 * fmin(s.width, s.height)) < 1e-9);
+        assert(s.centerY + s.height * 0.5 <= bottomLimit + 1e-9);
+
+        double leftEdge = restLeft + s.centerX - s.width * 0.5;
+        double rightEdge = (cam > 0.0)
+            ? (restLeft + s.cameraX + cam * s.cameraScale * 0.5)
+            : (leftEdge + s.width);
+        assert(fabs((leftEdge + rightEdge) * 0.5 - midX) < 1e-9);
+        double visRight = (cam > 0.0 && s.cameraAlpha > 0.01) ? rightEdge : (leftEdge + s.width);
+        assert(fabs((leftEdge + visRight) * 0.5 - midX) < 0.12);
+        // Never blanks out during glass-to-line handoff
+        assert(fmax(s.whiteAmount, s.glassAlpha) > 0.85);
+        // Stage 1: content never vanishes instantaneously right after start
+        if (prog <= 0.04) assert(s.iconAlpha > 0.99 && s.captionAlpha > 0.95);
+        // Stage 2: avoid pure flat pancaking in mid-stroke (aspect ratio stays graceful)
+        if (prog >= 0.25 && prog <= 0.65) {
+            assert((s.width / s.height) < 10.5);
+        }
+        if (i > 0) {
+            assert(s.width <= prevW + 1e-9 && s.height <= prevH + 1e-9);
+            assert(fabs(s.width - prevW) < 0.45 && fabs(s.height - prevH) < 0.25);
+            assert(s.captionAlpha <= prevCapA + 1e-12 && s.iconAlpha <= prevIconA + 1e-12);
+        }
+        if (captionHalfP < 0.0 && s.captionAlpha <= 0.5) captionHalfP = prog;
+        if (iconHalfP < 0.0 && s.iconAlpha <= 0.5) iconHalfP = prog;
+        if (cam > 0.0 && camHalfP < 0.0 && s.cameraAlpha <= 0.5) camHalfP = prog;
+        if (s.luminousSheen > peakSheen) peakSheen = s.luminousSheen;
+        prevW = s.width;
+        prevH = s.height;
+        prevCapA = s.captionAlpha;
+        prevIconA = s.iconAlpha;
+    }
+    // Caption fades earlier than icons during Stage 1->2
+    assert(captionHalfP > 0.05 && iconHalfP > captionHalfP + 0.08);
+    if (cam > 0.0) assert(camHalfP > captionHalfP);
+    assert(peakSheen > 0.55);
+
+    // Reverse expand (expandBlend=1.0, p: 1.0 -> 0.0): distinct 6-stage choreography (NOT reverse playback!)
+    double eLineW30 = -1.0, eGlass50 = -1.0, eCam50 = -1.0, eIcon50 = -1.0, eCap50 = -1.0;
+    double prevEW = expectedLineW, prevEH = expectedThin;
+    for (int i = 0; i <= steps; i++) {
+        double expandFrac = (double)i / (double)steps;
+        double prog = 1.0 - expandFrac;
+        double matP = (expandFrac < 0.14) ? (DKSiriaiWhiteProgress - (DKSiriaiWhiteProgress - 1.0) * (expandFrac / 0.14)) : 1.0;
+        DKSiriaiLiquidGeometry s = DKSiriaiLiquidShape(capW, capH, cam, gap, bottomLimit, prog, matP, 1.0, 0.0);
+        assert(isfinite(s.width) && s.width > 0.0 && isfinite(s.height) && s.height > 0.0);
+        assert(s.centerY + s.height * 0.5 <= bottomLimit + 1e-9);
+        double leftEdge = restLeft + s.centerX - s.width * 0.5;
+        double rightEdge = (cam > 0.0)
+            ? (restLeft + s.cameraX + cam * s.cameraScale * 0.5)
+            : (leftEdge + s.width);
+        assert(fabs((leftEdge + rightEdge) * 0.5 - midX) < 1e-9);
+        double visRight = (cam > 0.0 && s.cameraAlpha > 0.01) ? rightEdge : (leftEdge + s.width);
+        assert(fabs((leftEdge + visRight) * 0.5 - midX) < 0.12);
+        // Zero blank gap during line -> glass reverse handoff
+        assert(fmax(s.whiteAmount, s.glassAlpha) > 0.65);
+
+        if (i > 0) {
+            assert(s.width >= prevEW - 1e-9 && s.height >= prevEH - 1e-9);
+        }
+        double wFrac = (s.width - expectedLineW) / (capW - expectedLineW);
+        double hFrac = (s.height - expectedThin) / (capH - expectedThin);
+        // Stage 1: line extends horizontally ahead of vertical inflation!
+        if (expandFrac >= 0.20 && expandFrac <= 0.40) {
+            assert(wFrac > hFrac + 0.12 && wFrac > hFrac * 2.0);
+        }
+        if (eLineW30 < 0.0 && wFrac >= 0.30) eLineW30 = expandFrac;
+        if (eGlass50 < 0.0 && s.glassAlpha >= 0.50) eGlass50 = expandFrac;
+        if (cam > 0.0 && eCam50 < 0.0 && s.cameraAlpha >= 0.50) eCam50 = expandFrac;
+        if (eIcon50 < 0.0 && s.iconAlpha >= 0.50) eIcon50 = expandFrac;
+        if (eCap50 < 0.0 && s.captionAlpha >= 0.50) eCap50 = expandFrac;
+        prevEW = s.width;
+        prevEH = s.height;
+    }
+    // Verify strict reverse-expand staging order:
+    // 1. Line extends & 3. Glass restores -> 4. Camera appears -> 5. Icons recover -> 6. Text recovers last!
+    assert(eGlass50 > 0.0 && eGlass50 < eIcon50);
+    assert(eLineW30 > 0.0 && eLineW30 < eIcon50);
+    if (cam > 0.0) {
+        assert(eGlass50 < eCam50 && eCam50 < eIcon50);
+    }
+    assert(eIcon50 < eCap50 - 0.12);
+
+    // Compare collapse vs expand at mid-progress (p=0.50): must be genuinely distinct!
+    DKSiriaiLiquidGeometry midCol = DKSiriaiLiquidShape(capW, capH, cam, gap, bottomLimit, 0.50, 1.0, 0.0, 0.0);
+    DKSiriaiLiquidGeometry midExp = DKSiriaiLiquidShape(capW, capH, cam, gap, bottomLimit, 0.50, 1.0, 1.0, 0.0);
+    assert(fabs(midExp.width - midCol.width) > 10.0);
+    assert(midExp.width > midCol.width); // Expand stretches horizontally earlier than collapse!
+
+    // Rebound symmetry & bottom-limit clamping at both open (0.0) and line (1.0)
+    for (int end = 0; end <= 1; end++) {
+        DKSiriaiLiquidGeometry reb = DKSiriaiLiquidShape(capW, capH, cam, gap, bottomLimit,
+            (double)end, end ? DKSiriaiWhiteProgress : 1.0, end ? 0.0 : 1.0, 0.0);
+        DKSiriaiLiquidApplyRebound(&reb, end ? 0.04 : -0.04, totalW, cam, bottomLimit);
+        double leftEdge = restLeft + reb.centerX - reb.width * 0.5;
+        double rightEdge = (cam > 0.0 && reb.cameraScale > 0.0)
+            ? (restLeft + reb.cameraX + cam * reb.cameraScale * 0.5)
+            : (leftEdge + reb.width);
+        assert(fabs((leftEdge + rightEdge) * 0.5 - midX) < 1e-9);
+        assert(reb.centerY + reb.height * 0.5 <= bottomLimit + 1e-9);
+        assert(reb.centerY - reb.height * 0.5 >= -1e-9);
+        assert(fabs(reb.cornerRadius - 0.5 * fmin(reb.width, reb.height)) < 1e-9);
+    }
+}
+
+static void check_siriai_liquid_morph_and_reverse_expand(void) {
+    check_siriai_liquid_config(375.0, 254.0, 62.0, 62.0, 12.0, 80.0);
+    check_siriai_liquid_config(440.0, 300.0, 62.0, 62.0, 12.0, 83.0);
+    check_siriai_liquid_config(440.0, 324.0, 62.0, 0.0, 0.0, 83.0);
+    // Oversized 130% camera button & smaller 75% capsule height
+    check_siriai_liquid_config(393.0, 200.0, 46.5, 80.6, 12.0, 83.0);
+    // Compact SE-sized screen
+    check_siriai_liquid_config(320.0, 210.0, 56.0, 50.0, 12.0, 72.0);
+}
+
+static void check_siriai_physics_breathing_fade_and_state_machine(void) {
+    // 1. SiriAI spring parameters are distinctly calmer & more damped than TikTok (never copied!)
+    DKFeedSpringConfig tkFollowSlow = DKFeedResolveSpringConfig(1, 0, 100.0, 0);
+    DKFeedSpringConfig siFollowSlow = DKSiriaiResolveSpringConfig(1, 0, 100.0, 0);
+    assert(siFollowSlow.omega0 < tkFollowSlow.omega0 - 3.0);
+
+    DKFeedSpringConfig tkCancel = DKFeedResolveSpringConfig(0, 1, 0.0, 0);
+    DKFeedSpringConfig siCancel = DKSiriaiResolveSpringConfig(0, 1, 0.0, 0);
+    assert(siCancel.omega0 < tkCancel.omega0 && siCancel.zeta > tkCancel.zeta);
+
+    DKFeedSpringConfig tkFast = DKFeedResolveSpringConfig(0, 0, 1000.0, 0);
+    DKFeedSpringConfig siFastCol = DKSiriaiResolveSpringConfig(0, 0, 1000.0, 0);
+    DKFeedSpringConfig siFastExp = DKSiriaiResolveSpringConfig(0, 0, 1000.0, 1);
+    assert(siFastCol.omega0 < tkFast.omega0 - 1.5 && siFastCol.zeta > tkFast.zeta);
+    assert(siFastExp.omega0 < tkFast.omega0 - 1.5 && siFastExp.zeta > tkFast.zeta);
+
+    // SiriAI swipe impulse is more restrained than TikTok, especially when expanding at high flick speed
+    double vTk = 0.0, vSiCol = 0.0, vSiExp = 0.0;
+    DKFeedApplySwipeImpulse(0.0, 1.0, &vTk, -1800.0);
+    DKSiriaiApplySwipeImpulse(0.0, 1.0, &vSiCol, -1800.0);
+    DKSiriaiApplySwipeImpulse(1.0, 0.0, &vSiExp, 1800.0);
+    assert(vSiCol > 0.5 && vSiCol < vTk && vSiCol <= 1.18);
+    assert(vSiExp < -0.5 && fabs(vSiExp) < fabs(vSiCol) && fabs(vSiExp) <= 1.05);
+
+    // 2. Short-line breathing: restrained amplitude (<=10% down, zero flicker), strictly mutually exclusive with gesture/fade/cover/reduceMotion
+    assert(DKSiriaiBreathEligible(1, 0, 0, 0, 0, 1.0, 0.0, 1.0, 1.0) == 1);
+    assert(DKSiriaiBreathEligible(1, 1, 0, 0, 0, 1.0, 0.0, 1.0, 1.0) == 0); // User gesture stops breath!
+    assert(DKSiriaiBreathEligible(1, 0, 1, 0, 0, 1.0, 0.0, 1.0, 1.0) == 0); // Fading stops breath!
+    assert(DKSiriaiBreathEligible(1, 0, 0, 1, 0, 1.0, 0.0, 1.0, 1.0) == 0); // Native cover stops breath!
+    assert(DKSiriaiBreathEligible(1, 0, 0, 0, 1, 1.0, 0.0, 1.0, 1.0) == 0); // ReduceMotion disables breath!
+    assert(DKSiriaiBreathEligible(0, 0, 0, 0, 0, 0.0, 0.0, 1.0, 0.0) == 0); // Expanded disables breath!
+    assert(DKSiriaiBreathEligible(1, 0, 0, 0, 0, 1.0, 0.0, 0.4, 1.0) == 0); // Partially faded disables breath!
+
+    double minBreath = 1.0, maxBreath = 0.0, prevBreath = 0.84;
+    for (int ms = 0; ms <= 4400; ms += 10) {
+        double op = DKSiriaiBreathOpacity(0.84, ms / 1000.0, 1, 0);
+        if (op < minBreath) minBreath = op;
+        if (op > maxBreath) maxBreath = op;
+        if (ms > 0) assert(fabs(op - prevBreath) < 0.002); // Silky smooth, zero flicker!
+        prevBreath = op;
+    }
+    assert(fabs(maxBreath - 0.84) < 1e-6 && fabs(minBreath - 0.84 * 0.90) < 1e-4);
+    assert(DKSiriaiBreathOpacity(0.84, 2.2, 0, 0) == 0.84); // Inactive restores exact base opacity
+    assert(DKSiriaiBreathOpacity(0.84, 2.2, 1, 1) == 0.84); // ReduceMotion keeps exact base opacity
+
+    // 3. Stale fade/animation ticket generation & session guards (old tasks NEVER overwrite new state!)
+    assert(DKSiriaiCanAcceptFadeTicket(5, 5, 2, 2, 0, 1, 1) == 1);
+    assert(DKSiriaiCanAcceptFadeTicket(4, 5, 2, 2, 0, 1, 1) == 0); // Stale fadeGeneration
+    assert(DKSiriaiCanAcceptFadeTicket(5, 5, 1, 2, 0, 1, 1) == 0); // Stale sessionGeneration (after teardown/drag)
+    assert(DKSiriaiCanAcceptFadeTicket(5, 5, 2, 2, 1, 1, 1) == 0); // User started dragging
+    assert(DKSiriaiCanAcceptFadeTicket(5, 5, 2, 2, 0, 0, 1) == 0); // Hide-line pref disabled
+    assert(DKSiriaiCanAcceptFadeTicket(5, 5, 2, 2, 0, 1, 0) == 0); // No longer compact
+
+    // 4. Short-line fade-out (1.0 -> 1.16 -> 1.34) & re-appearance on drag down, geometry strictly stationary during fade!
+    double mat = 1.0;
+    DKSiriaiLiquidGeometry lineAtWhite = DKSiriaiLiquidShape(254.0, 62.0, 62.0, 12.0, 80.0, 1.0, DKSiriaiWhiteProgress, 0.0, 0.0);
+    for (int f = 0; f < 60; f++) {
+        mat = DKSiriaiMaterialStep(mat, 1.0, 1.0, 1.0, 0, 0, 1.0 / 120.0);
+    }
+    assert(fabs(mat - DKSiriaiWhiteProgress) < 1e-9);
+    // Start fade-out to hidden
+    double prevSurf = 1.0;
+    for (int f = 0; f < 60; f++) {
+        mat = DKSiriaiMaterialStep(mat, 1.0, 1.0, 1.0, 1, 0, 1.0 / 120.0);
+        DKSiriaiLiquidGeometry s = DKSiriaiLiquidShape(254.0, 62.0, 62.0, 12.0, 80.0, 1.0, mat, 0.0, 0.0);
+        assert(s.surfaceAlpha <= prevSurf + 1e-12);
+        // Geometry remains 100% invariant while fading -> zero progress bar jump!
+        assert(fabs(s.width - lineAtWhite.width) < 1e-12 && fabs(s.height - lineAtWhite.height) < 1e-12);
+        assert(fabs(s.centerX - lineAtWhite.centerX) < 1e-12 && fabs(s.centerY - lineAtWhite.centerY) < 1e-12);
+        prevSurf = s.surfaceAlpha;
+    }
+    assert(fabs(mat - DKSiriaiHiddenProgress) < 1e-9 && prevSurf == 0.0);
+    // Re-show on dragging down (even tiny initial move immediately starts surfacing line!)
+    double matWake = DKSiriaiMaterialStep(mat, 1.0, 0.99, 0.0, 0, 0, 1.0 / 120.0);
+    assert(matWake < mat);
+    for (int f = 0; f < 60; f++) {
+        double g = fmax(0.0, 0.99 - f * 0.02);
+        double prevG = fmin(1.0, g + 0.02);
+        matWake = DKSiriaiMaterialStep(matWake, prevG, g, 0.0, 0, 0, 1.0 / 120.0);
+    }
+    assert(fabs(matWake - 1.0) < 1e-9);
+
+    // 5. 60Hz vs 120Hz compatibility across full SiriAI collapse AND reverse-expand trajectories
+    for (int dir = 0; dir < 2; dir++) {
+        int expanding = (dir == 1);
+        double start = expanding ? 1.0 : 0.0;
+        double goal = expanding ? 0.0 : 1.0;
+        double x60 = start, v60 = 0.0, b60 = expanding ? 0.0 : 1.0, t60 = 0.0, m60 = expanding ? DKSiriaiWhiteProgress : 1.0;
+        double x120 = start, v120 = 0.0, b120 = b60, t120 = 0.0, m120 = m60;
+        DKSiriaiApplySwipeImpulse(x60, goal, &v60, expanding ? 1000.0 : -1000.0);
+        DKSiriaiApplySwipeImpulse(x120, goal, &v120, expanding ? 1000.0 : -1000.0);
+        DKFeedSpringConfig cfg = DKSiriaiResolveSpringConfig(0, 0, 1000.0, expanding);
+        int returning60 = 0;
+        double prev60 = x60;
+        for (int f = 0; f < 180; f++) {
+            double pv60 = v60, pg60 = fmax(0.0, fmin(1.0, x60));
+            x60 = DKFeedSpringStepConfigured(x60, goal, &v60, 1.0 / 60.0, cfg);
+            double g60 = fmax(0.0, fmin(1.0, x60));
+            b60 = DKSiriaiDirectionBlendStep(b60, expanding, 1.0 / 60.0);
+            t60 = DKSiriaiTensionStep(t60, 0.5 * (pv60 + v60), 1.0 / 60.0);
+            m60 = DKSiriaiMaterialStep(m60, pg60, g60, goal, 0, 0, 1.0 / 60.0);
+            double outward60 = (expanding ? -1.0 : 1.0) * (x60 - goal);
+            if (outward60 > 0.0 && (expanding ? (x60 > prev60 + 1e-12) : (x60 < prev60 - 1e-12))) returning60 = 1;
+            if (returning60) assert(outward60 >= -1e-12); // Zero secondary bounce!
+            prev60 = x60;
+
+            for (int sub = 0; sub < 2; sub++) {
+                double pv120 = v120, pg120 = fmax(0.0, fmin(1.0, x120));
+                x120 = DKFeedSpringStepConfigured(x120, goal, &v120, 1.0 / 120.0, cfg);
+                double g120 = fmax(0.0, fmin(1.0, x120));
+                b120 = DKSiriaiDirectionBlendStep(b120, expanding, 1.0 / 120.0);
+                t120 = DKSiriaiTensionStep(t120, 0.5 * (pv120 + v120), 1.0 / 120.0);
+                m120 = DKSiriaiMaterialStep(m120, pg120, g120, goal, 0, 0, 1.0 / 120.0);
+            }
+            assert(fabs(x60 - x120) < 0.004);
+            assert(fabs(b60 - b120) < 0.002);
+            assert(fabs(t60 - t120) < 0.006);
+            assert(fabs(m60 - m120) < 0.012);
+        }
+        assert(x60 == goal && x120 == goal && v60 == 0.0 && v120 == 0.0);
+        assert(t60 == 0.0 && t120 == 0.0 && b60 == (double)expanding && b120 == (double)expanding);
+    }
+
+    // 6. Rapid forward/reverse dragging & repeated tab switching (10 cycles) -> zero jump, exact recovery!
+    double shown = 0.0, vel = 0.0, blend = 0.0, tension = 0.0, matS = 1.0;
+    const double dt = 1.0 / 120.0;
+    DKFeedSpringConfig dragCfg = DKSiriaiResolveSpringConfig(1, 0, 520.0, 0);
+    DKSiriaiLiquidGeometry prevShape = DKSiriaiLiquidShape(254.0, 62.0, 62.0, 12.0, 80.0, 0.0, 1.0, 0.0, 0.0);
+    for (int cycle = 0; cycle < 10; cycle++) {
+        // Drag UP mid-way
+        for (int f = 1; f <= 20; f++) {
+            double target = DKFeedContinuousDragTarget(0.0, -1, f * 1.8);
+            double pv = vel, pg = fmax(0.0, fmin(1.0, shown));
+            shown = DKFeedSpringStepConfigured(shown, target, &vel, dt, dragCfg);
+            double g = fmax(0.0, fmin(1.0, shown));
+            blend = DKSiriaiDirectionBlendStep(blend, 0, dt);
+            tension = DKSiriaiTensionStep(tension, 0.5 * (pv + vel), dt);
+            matS = DKSiriaiMaterialStep(matS, pg, g, target, 0, 0, dt);
+            DKSiriaiLiquidGeometry cur = DKSiriaiLiquidShape(254.0, 62.0, 62.0, 12.0, 80.0, g, matS, blend, tension);
+            assert(fabs(cur.width - prevShape.width) < 12.0 && fabs(cur.height - prevShape.height) < 4.0);
+            prevShape = cur;
+        }
+        // Sudden reversal DOWN mid-collapse
+        double revAnchor = fmax(0.0, fmin(1.0, shown));
+        for (int f = 1; f <= 15; f++) {
+            double target = DKFeedContinuousDragTarget(revAnchor, 1, f * 1.6);
+            double pv = vel, pg = fmax(0.0, fmin(1.0, shown));
+            shown = DKFeedSpringStepConfigured(shown, target, &vel, dt, dragCfg);
+            double g = fmax(0.0, fmin(1.0, shown));
+            blend = DKSiriaiDirectionBlendStep(blend, 1, dt);
+            tension = DKSiriaiTensionStep(tension, 0.5 * (pv + vel), dt);
+            matS = DKSiriaiMaterialStep(matS, pg, g, target, 0, 0, dt);
+            DKSiriaiLiquidGeometry cur = DKSiriaiLiquidShape(254.0, 62.0, 62.0, 12.0, 80.0, g, matS, blend, tension);
+            assert(fabs(cur.width - prevShape.width) < 12.0 && fabs(cur.height - prevShape.height) < 4.0);
+            prevShape = cur;
+        }
+        // Tab switch mid-animation -> cleanly animates back to exact rest
+        assert(DKFeedResolveTabSyncAction(0, 1, 1) == DKFeedTabSyncResetAnimate);
+        if (vel > 0.0) vel = 0.0;
+        tension = 0.0;
+        DKFeedSpringConfig resetCfg = DKSiriaiResolveSpringConfig(0, 0, 380.0, 1);
+        for (int f = 0; f < 240; f++) {
+            double pv = vel, pg = fmax(0.0, fmin(1.0, shown));
+            shown = DKFeedSpringStepConfigured(shown, 0.0, &vel, dt, resetCfg);
+            double g = fmax(0.0, fmin(1.0, shown));
+            blend = DKSiriaiDirectionBlendStep(blend, 1, dt);
+            tension = DKSiriaiTensionStep(tension, 0.5 * (pv + vel), dt);
+            matS = DKSiriaiMaterialStep(matS, pg, g, 0.0, 0, 0, dt);
+        }
+        assert(shown == 0.0 && vel == 0.0 && tension == 0.0 && fabs(matS - 1.0) < 1e-9);
+        prevShape = DKSiriaiLiquidShape(254.0, 62.0, 62.0, 12.0, 80.0, 0.0, matS, blend, tension);
+        assert(fabs(prevShape.width - 254.0) < 1e-9 && fabs(prevShape.height - 62.0) < 1e-9);
+        assert(fabs(prevShape.cameraAlpha - 1.0) < 1e-12 && fabs(prevShape.iconAlpha - 1.0) < 1e-12 && fabs(prevShape.captionAlpha - 1.0) < 1e-12);
+    }
+}
+
 int main(void) {
     check_centered_dock(440.0, 324.0, 62.0, 0.0, 83.0);
     check_centered_dock(375.0, 254.0, 62.0, 52.0, 80.0);
@@ -808,6 +1141,8 @@ int main(void) {
     check_rebound_shape(300.0, 76.0, 76.0);
     check_tiktok_liquid_deformation_and_sampling();
     check_tiktok_boundary_damping_and_velocity_rebound();
-    puts("PASS: Synchronous capsule/button/icon/caption scaling, TikTok liquid deformation, 30/60/120 Hz harmonic spring and liquid rebound");
+    check_siriai_liquid_morph_and_reverse_expand();
+    check_siriai_physics_breathing_fade_and_state_machine();
+    puts("PASS: Synchronous capsule/button/icon/caption scaling, TikTok & SiriAI liquid deformation, 30/60/120 Hz harmonic spring, breathing and state guards");
     return 0;
 }

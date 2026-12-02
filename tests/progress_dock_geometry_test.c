@@ -223,10 +223,90 @@ static void check_tiktok_liquid_progress_spacing(void) {
     expect(close_to(compTop, 881.6), "TikTok liquid compact top preserves beta4 881.6pt baseline");
 }
 
+static void check_siriai_liquid_progress_spacing(void) {
+    // Verify SiriAI liquid morph (collapse, reverse expand, short-line fade, rebound) maintains
+    // exact 12pt upper/lower spacing across multiple screen heights, safe areas, and camera sizes.
+    const struct {
+        double screenH;
+        double barTop;
+        double bottomLimit;
+        double capW;
+        double capH;
+        double cam;
+    } devices[] = {
+        { 812.0, 732.0, 80.0, 254.0, 62.0, 62.0 },  // iPhone mini / 375x812
+        { 852.0, 769.0, 83.0, 268.0, 62.0, 62.0 },  // iPhone 15 / 393x852
+        { 956.0, 873.0, 83.0, 300.0, 62.0, 62.0 },  // iPhone Pro Max / 440x956
+        { 956.0, 873.0, 83.0, 254.0, 62.0, 80.6 },  // Oversized 130% camera button
+        { 956.0, 873.0, 83.0, 324.0, 62.0, 0.0 },   // No camera button
+    };
+
+    for (size_t d = 0; d < sizeof(devices) / sizeof(devices[0]); d++) {
+        double barTop = devices[d].barTop;
+        double nativeBottom = barTop - 1.9;
+        double upperBase = barTop - 10.0;
+        double groupTopOffset = (devices[d].cam > devices[d].capH) ? (devices[d].capH - devices[d].cam) : 0.0;
+        double baseTop = barTop + groupTopOffset;
+        double gap = devices[d].cam > 0.0 ? 12.0 : 0.0;
+
+        for (int dir = 0; dir < 2; dir++) {
+            double expandBlend = (double)dir;
+            double prevBottom = 0.0;
+            for (int sample = 0; sample <= 1000; sample++) {
+                double progress = (dir == 0) ? (sample / 1000.0) : (1.0 - sample / 1000.0);
+                DKSiriaiLiquidGeometry s = DKSiriaiLiquidShape(
+                    devices[d].capW, devices[d].capH, devices[d].cam, gap,
+                    devices[d].bottomLimit, progress, 1.0, expandBlend, 0.0);
+                double capTop = s.centerY - s.height * 0.5;
+                double dockLocalTop = (devices[d].cam > 0.0 && s.cameraAlpha > 0.01)
+                    ? fmin(capTop, s.cameraY - devices[d].cam * s.cameraScale * 0.5)
+                    : capTop;
+                double dockTop = baseTop + dockLocalTop;
+                for (int height = 2; height <= 4; height += 2) {
+                    DKProgressDockGeometry g = DKProgressDockSolve(nativeBottom, height, dockTop, upperBase, 0.0, 0.0);
+                    expect_balanced(g, dockTop, height);
+                    DKProgressDockGeometry repeated = DKProgressDockSolve(
+                        g.progressBottom + g.progressLift, height, dockTop,
+                        g.upperBottom + g.relatedLift, 0.0, 0.0);
+                    expect(close_to(repeated.progressLift, g.progressLift)
+                           && close_to(repeated.relatedLift, g.relatedLift),
+                           "SiriAI liquid progress layout is idempotent");
+                }
+                DKProgressDockGeometry cur = DKProgressDockSolve(nativeBottom, 4.0, dockTop, upperBase, 0.0, 0.0);
+                if (sample > 0) {
+                    expect(fabs(cur.progressBottom - prevBottom) < 0.35,
+                           "SiriAI liquid collapse/expand keeps progress motion continuous without jumps");
+                }
+                prevBottom = cur.progressBottom;
+            }
+        }
+
+        // Short-line fade-out (1.0 -> 1.34) must NEVER cause the progress bar to jump!
+        DKSiriaiLiquidGeometry line0 = DKSiriaiLiquidShape(
+            devices[d].capW, devices[d].capH, devices[d].cam, gap,
+            devices[d].bottomLimit, 1.0, DKSiriaiWhiteProgress, 0.0, 0.0);
+        double refDockTop = baseTop + line0.centerY - line0.height * 0.5;
+        DKProgressDockGeometry refGeom = DKProgressDockSolve(nativeBottom, 4.0, refDockTop, upperBase, 0.0, 0.0);
+        for (int f = 0; f <= 100; f++) {
+            double matP = 1.0 + (DKSiriaiHiddenProgress - 1.0) * (f / 100.0);
+            DKSiriaiLiquidGeometry s = DKSiriaiLiquidShape(
+                devices[d].capW, devices[d].capH, devices[d].cam, gap,
+                devices[d].bottomLimit, 1.0, matP, 0.0, 0.0);
+            double dockTop = baseTop + s.centerY - s.height * 0.5;
+            DKProgressDockGeometry g = DKProgressDockSolve(nativeBottom, 4.0, dockTop, upperBase, 0.0, 0.0);
+            expect_balanced(g, dockTop, 4.0);
+            expect(close_to(g.progressBottom, refGeom.progressBottom)
+                   && close_to(g.upperBottom, refGeom.upperBottom),
+                   "SiriAI short-line fade never shifts progress bar or upper content");
+        }
+    }
+}
+
 int main(void) {
     check_recorded_endpoints();
     check_motion_samples();
     check_tiktok_liquid_progress_spacing();
+    check_siriai_liquid_progress_spacing();
     check_manual_adjustments();
     check_invalid_and_absent_content();
     printf("PASS: %u progress/Dock spacing checks\n", checks);

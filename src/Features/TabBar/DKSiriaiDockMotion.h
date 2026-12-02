@@ -72,6 +72,29 @@ typedef struct {
 } DKSiriaiDockGeometry;
 
 typedef struct {
+    double width;            // 实时胶囊宽度
+    double height;           // 实时胶囊高度
+    double cornerRadius;     // 实时胶囊等效圆角半径 = 0.5 * min(width, height)
+    double centerX;          // 胶囊中心 X（相对展开整组左缘，整组严格水平居中）
+    double centerY;          // 胶囊中心 Y（相对展开整组顶缘）
+    double gap;              // 胶囊右缘与拍摄圆键左缘实时间距
+    double cameraScale;      // 拍摄圆键等比缩放（0..1+）
+    double cameraX;          // 拍摄圆键中心 X（相对展开整组左缘）
+    double cameraY;          // 拍摄圆键中心 Y（相对展开整组顶缘）
+    double cameraAlpha;      // 拍摄圆键独立透明度（展开时晚于玻璃材质、早于图标出现）
+    double iconScale;        // 图标独立等比缩放
+    double iconOffsetY;      // 图标纵向偏移
+    double iconAlpha;        // 图标独立透明度（收缩阶段渐隐，展开阶段早于文字恢复）
+    double captionScale;     // 文字相对图标缩放因子
+    double captionOffsetY;   // 文字基线稳定偏移
+    double captionAlpha;     // 文字独立透明度（收缩最早渐隐，展开最后恢复）
+    double whiteAmount;      // 短线融合度（0 = 原生液态玻璃，1 = 通透短线）
+    double glassAlpha;       // 原生玻璃底板连续透明度（与短线平滑重叠过渡，零断层）
+    double surfaceAlpha;     // 短线整体显隐透明度（1 -> 0 对应“收缩后隐藏短线”淡出）
+    double luminousSheen;    // 形变/拖动期轻微光感与折射高光强度（0..1，克制连续）
+} DKSiriaiLiquidGeometry;
+
+typedef struct {
     double capsuleWidth;      // 实时胶囊宽度（视觉坐标系）
     double capsuleHeight;     // 实时胶囊高度（视觉坐标系）
     double cornerRadius;      // 实时胶囊等效圆角半径（与宽、高协调变化）
@@ -260,32 +283,66 @@ static inline DKFeedPanDecision DKFeedPanStep(DKFeedPanState *state, double dx, 
 }
 
 // 按跟手态（快拉增阻尼）/ 轻拉取消回浮 / 低速柔顺过渡 / 高速高阻尼收束自适应匹配弹簧参数。
+// SiriAI 与 TikTok 保持独立物理性格：SiriAI 频率更舒缓、阻尼更沉稳，呈现优雅克制的液态收束。
 static inline DKFeedSpringConfig DKFeedResolveSpringConfig(int following, int cancelReturn,
                                                            double releaseSpeed, int siriai) {
     DKFeedSpringConfig cfg;
     double speed = isfinite(releaseSpeed) ? fabs(releaseSpeed) : 0.0;
     if (following) {
-        // 跟手阶段采用近临界黏滞阻尼：轻提柔和去抖，快速上下拉时主动增加黏滞阻尼权重（类 TikTok 手感）。
+        // 跟手阶段采用近临界黏滞阻尼：SiriAI 更轻柔顺滑，TikTok 更紧致跟手。
         double dragEnergy = DKSiriaiSmoothstep(150.0, 950.0, speed);
-        double slowFollow = siriai ? 21.0 : 22.0;
-        double fastFollow = siriai ? 15.0 : 15.5;
+        double slowFollow = siriai ? 17.5 : 22.0;
+        double fastFollow = siriai ? 13.5 : 15.5;
         cfg.omega0 = slowFollow + (fastFollow - slowFollow) * dragEnergy;
         cfg.zeta = 0.98;
         return cfg;
     }
     if (cancelReturn) {
-        cfg.omega0 = 10.0;
-        cfg.zeta = 0.94;
+        cfg.omega0 = siriai ? 8.8 : 10.0;
+        cfg.zeta = siriai ? 0.96 : 0.94;
         return cfg;
     }
     double energy = DKSiriaiSmoothstep(160.0, 950.0, speed);
-    double slowOmega = siriai ? 9.8 : 10.2;
-    double fastOmega = siriai ? 14.0 : 14.4;
-    double slowZeta  = siriai ? 0.91 : 0.90;
-    double fastZeta  = siriai ? 0.82 : 0.81;
+    double slowOmega = siriai ? 8.6 : 10.2;
+    double fastOmega = siriai ? 12.2 : 14.4;
+    double slowZeta  = siriai ? 0.94 : 0.90;
+    double fastZeta  = siriai ? 0.825 : 0.81;
     cfg.omega0 = slowOmega + (fastOmega - slowOmega) * energy;
     cfg.zeta = slowZeta + (fastZeta - slowZeta) * energy;
     return cfg;
+}
+
+// SiriAI 方向感知弹簧参数：收束到短线时略增阻尼防止多次弹跳，反向展开时保持舒缓优雅不突兀。
+static inline DKFeedSpringConfig DKSiriaiResolveSpringConfig(int following, int cancelReturn,
+                                                             double releaseSpeed, int expanding) {
+    DKFeedSpringConfig cfg = DKFeedResolveSpringConfig(following, cancelReturn, releaseSpeed, 1);
+    if (!following && !cancelReturn) {
+        if (!expanding) {
+            cfg.zeta = fmin(0.96, cfg.zeta + 0.015);
+        } else {
+            cfg.omega0 = fmin(12.0, cfg.omega0);
+            cfg.zeta = fmax(0.835, cfg.zeta);
+        }
+    }
+    return cfg;
+}
+
+// SiriAI 专属克制初速耦合：中高速滑动温和保留动量，展开回胶囊时严控峰值速度避免突兀加速。
+static inline void DKSiriaiApplySwipeImpulse(double shown, double goal, double *velocity, double panVelocityY) {
+    if (!isfinite(shown) || !isfinite(goal) || !isfinite(panVelocityY) || !velocity) return;
+    if (!isfinite(*velocity)) *velocity = 0.0;
+    double gap = goal - shown;
+    double absGap = fabs(gap);
+    if (absGap <= 0.10) return;
+    double toward = gap > 0.0 ? 1.0 : -1.0;
+    double alignedPtsPerSec = (-panVelocityY) * toward;
+    if (alignedPtsPerSec <= 360.0) return;
+    double currentAligned = (*velocity) * toward;
+    if (currentAligned < -0.12) return;
+    double gapScale = DKSiriaiSmoothstep(0.10, 0.48, absGap);
+    double cap = (goal < shown) ? 1.05 : 1.18;
+    double boost = fmin(cap, ((alignedPtsPerSec - 360.0) / 420.0) * 0.36) * gapScale;
+    if (boost > currentAligned) *velocity = toward * boost;
 }
 
 // 松手快拨顺向初速耦合：仅对中高速度温和补充顺向动量并按剩余行程平滑羽化，轻提放手绝不强推，快滑保留厚重阻尼感。
@@ -653,6 +710,257 @@ static inline void DKSiriaiApplyRebound(DKSiriaiDockGeometry *shape, double over
     shape->height *= sy;
     shape->cameraScale *= sy;
     shape->glyphScale *= sy;
+}
+
+// SiriAI 方向编排连续混合器（帧率无关精确指数解，60Hz/120Hz 一致）：
+// 0.0 = 三阶段收缩编排（初收束 → 液态内聚 → 精致短线）；
+// 1.0 = 六阶段反向展开编排（短线延展 → 胶囊恢复 → 玻璃材质 → 拍摄圆键 → 图标 → 文字）；
+// 中途反向拖动时平滑连续过渡，彻底杜绝形态或元素跳变。
+static inline double DKSiriaiDirectionBlendStep(double currentBlend, int expanding, double dt) {
+    double cur = isfinite(currentBlend) ? fmax(0.0, fmin(1.0, currentBlend)) : 0.0;
+    double target = expanding ? 1.0 : 0.0;
+    if (!isfinite(dt) || dt <= 0.0) return cur;
+    const double tau = 0.085;
+    double alpha = 1.0 - exp(-dt / tau);
+    double next = cur + (target - cur) * alpha;
+    if (!isfinite(next) || fabs(target - next) <= 0.0005) return target;
+    return fmax(0.0, fmin(1.0, next));
+}
+
+// SiriAI 速度光感/折射张力滤波器（帧率无关精确指数解）：拖动与形变期产生柔和光感变化，静止时精确归零。
+static inline double DKSiriaiTensionStep(double currentTension, double velocity, double dt) {
+    if (!isfinite(currentTension)) currentTension = 0.0;
+    if (!isfinite(velocity)) velocity = 0.0;
+    if (!isfinite(dt) || dt <= 0.0) return currentTension;
+    double target = tanh(velocity / 4.2);
+    double tau = (fabs(target) > fabs(currentTension)) ? 0.075 : 0.130;
+    double alpha = 1.0 - exp(-dt / tau);
+    double next = currentTension + (target - currentTension) * alpha;
+    if (!isfinite(next) || (fabs(target) < 1e-5 && fabs(next) <= 0.0005)) {
+        return 0.0;
+    }
+    return fmax(-1.0, fmin(1.0, next));
+}
+
+// SiriAI 越界平滑阻尼饱和（C2 连续），防止高速触边时出现过度拉伸或压扁。
+static inline double DKSiriaiSoftOvertravel(double overtravel) {
+    if (!isfinite(overtravel) || overtravel == 0.0) return 0.0;
+    const double openLimit = 0.12;
+    const double lineLimit = 0.09;
+    if (overtravel < 0.0) {
+        return -openLimit * tanh((-overtravel) / openLimit);
+    }
+    return lineLimit * tanh(overtravel / lineLimit);
+}
+
+// SiriAI 统一材质与短线淡出连续步进（帧率无关）：
+// 1.0 = 纯净原生液态玻璃，1.16 = 通透短线稳定态，1.34 = 短线完全淡出。
+// 反向展开时按实际行程同步退回玻璃，短线已淡出时也按平滑时间速率迅速重新显现，消除断层。
+static inline double DKSiriaiMaterialStep(double currentMaterial, double prevGeometry,
+                                          double geometry, double goal,
+                                          int fadingLine, int reduceMotion, double dt) {
+    double mat = isfinite(currentMaterial) ? fmax(1.0, fmin(DKSiriaiHiddenProgress, currentMaterial)) : 1.0;
+    double expected = (goal >= 0.999 && geometry >= 0.985)
+        ? (fadingLine ? DKSiriaiHiddenProgress : DKSiriaiWhiteProgress)
+        : 1.0;
+    if (reduceMotion) return expected;
+    if (!isfinite(dt) || dt <= 0.0) return mat;
+
+    if (expected > 1.0) {
+        if (mat == expected) return mat;
+        int inFadeBand = (expected > DKSiriaiWhiteProgress) || (mat > DKSiriaiWhiteProgress);
+        double rate = inFadeBand
+            ? ((DKSiriaiHiddenProgress - DKSiriaiWhiteProgress) / 0.22)
+            : ((DKSiriaiWhiteProgress - 1.0) / 0.15);
+        double diff = expected - mat;
+        double step = rate * dt;
+        return fabs(diff) <= step ? expected : (mat + copysign(step, diff));
+    }
+
+    if (mat > 1.0) {
+        if (geometry < 0.84) return 1.0;
+        double byTravel = DKSiriaiMaterialAfterTravel(mat, prevGeometry, geometry);
+        // 若短线正处于淡出区间（> 1.16）被唤醒，叠加平滑时间回拉速率确保首帧立即浮现无空白断层。
+        double minRate = (mat > DKSiriaiWhiteProgress)
+            ? ((DKSiriaiHiddenProgress - 1.0) / 0.16)
+            : ((DKSiriaiWhiteProgress - 1.0) / 0.22);
+        double byTime = fmax(1.0, mat - minRate * dt);
+        return fmin(byTravel, byTime);
+    }
+    return 1.0;
+}
+
+// 短线稳定后的极轻微材质呼吸曲线（4.4s 慢周期，透明度仅向下柔缓呼吸 10%，无缩放、无闪烁、零高频 CPU 依赖）。
+static inline double DKSiriaiBreathOpacity(double baseOpacity, double elapsedSeconds,
+                                           int breathingActive, int reduceMotion) {
+    if (!isfinite(baseOpacity) || baseOpacity <= 0.0) return 0.0;
+    double base = fmax(0.0, fmin(1.0, baseOpacity));
+    if (!breathingActive || reduceMotion || !isfinite(elapsedSeconds) || elapsedSeconds <= 0.0) {
+        return base;
+    }
+    const double period = 4.4;
+    const double twoPi = 6.28318530717958647692;
+    double wave = 0.5 - 0.5 * cos((twoPi * elapsedSeconds) / period);
+    return base * (1.0 - 0.10 * wave);
+}
+
+// 短线呼吸允许判定：仅在短线完全稳定、未淡出、无用户拖动、无原生覆盖、未开减少动态效果时启用。
+static inline int DKSiriaiBreathEligible(int compact, int following, int fadingLine,
+                                         int nativeCover, int reduceMotion,
+                                         double geometry, double velocity,
+                                         double surfaceAlpha, double whiteAmount) {
+    if (!compact || following || fadingLine || nativeCover || reduceMotion) return 0;
+    if (!isfinite(geometry) || !isfinite(velocity) || !isfinite(surfaceAlpha) || !isfinite(whiteAmount)) return 0;
+    return (geometry >= 0.999 && fabs(velocity) <= 1e-4 && surfaceAlpha >= 0.95 && whiteAmount >= 0.95) ? 1 : 0;
+}
+
+// 延迟淡出任务 generation + session 双重校验：任何旧任务绝不可覆盖已切换/重新拖动的新状态。
+static inline int DKSiriaiCanAcceptFadeTicket(unsigned long ticket, unsigned long currentGeneration,
+                                              unsigned long ticketSession, unsigned long currentSession,
+                                              int following, int hidesLine, int compact) {
+    return (ticket == currentGeneration
+         && ticketSession == currentSession
+         && !following && hidesLine && compact) ? 1 : 0;
+}
+
+// SiriAI 进化版液态形态解算器：
+// · 收缩（expandBlend=0）：第一阶段初收束（高先轻降、字图柔和渐隐、圆键靠拢）→ 第二阶段液态内聚（左右边缘自然收束，保持优雅纵横比与圆角）→ 第三阶段精致通透短线；
+// · 反向展开（expandBlend=1）：1.短线横向自然延展 → 2.胶囊轮廓舒展恢复 → 3.玻璃材质平滑叠回 → 4.拍摄圆键自然出现 → 5.图标恢复 → 6.文字最后恢复；
+// · 两套编排共享同一连续 progress 与两端静息态，通过 expandBlend 连续混合，正反向随时切换零跳变。
+static inline DKSiriaiLiquidGeometry DKSiriaiLiquidShape(double capsuleWidth, double capsuleHeight,
+                                                         double camera, double gap, double bottomLimit,
+                                                         double progress, double materialProgress,
+                                                         double expandBlend, double motionTension) {
+    DKSiriaiLiquidGeometry shape = {0};
+    if (!isfinite(capsuleWidth) || capsuleWidth <= 0.0
+        || !isfinite(capsuleHeight) || capsuleHeight <= 0.0
+        || !isfinite(bottomLimit) || bottomLimit <= 0.0) {
+        return shape;
+    }
+    int hasCamera = isfinite(camera) && camera > 0.0;
+    double cam = hasCamera ? camera : 0.0;
+    double gap0 = (hasCamera && isfinite(gap) && gap > 0.0) ? gap : 0.0;
+    double b = isfinite(expandBlend) ? fmax(0.0, fmin(1.0, expandBlend)) : 0.0;
+    double tension = isfinite(motionTension) ? fmax(-1.0, fmin(1.0, motionTension)) : 0.0;
+    double matP = isfinite(materialProgress) ? fmax(1.0, fmin(DKSiriaiHiddenProgress, materialProgress)) : 1.0;
+
+    double p = DKSiriaiGeometryProgress(progress);
+    double e = 1.0 - p;
+
+    double totalWidth = capsuleWidth + gap0 + cam;
+    double groupHeight0 = fmax(capsuleHeight, cam);
+    double thin = fmin(capsuleHeight, fmax(2.0, fmin(4.0, capsuleHeight * 0.037)));
+    double lineWidth = totalWidth * DKSiriaiLineWidthRatio;
+    double endBottom = fmin(groupHeight0 * 1.14 + thin * 0.5, bottomLimit);
+
+    // 1. 胶囊宽/高连续形变曲线（严格单调，收缩与展开各自具备清晰节奏且两端完全重合）
+    // 收缩：高度初段优雅轻降（1.28），宽度中段液态内聚（峰值斜率 1.15 @ p=0.49），防止中段单纯压扁。
+    double collapseH = p * (1.28 + p * (-0.16 - 0.12 * p));
+    double collapseW = p * (0.72 + p * (0.86 - 0.58 * p));
+    // 反向展开：短线先横向自然延展（expandW 在 p=1 处斜率 1.56），随后胶囊高度再舒展恢复（expandH 在 p=1 处斜率 0.34）。
+    double expandW = p * (0.58 + p * (0.28 + 0.14 * p));
+    double expandH = p * (1.42 + p * (-0.18 - 0.24 * p));
+
+    double wTravel = collapseW + (expandW - collapseW) * b;
+    double hTravel = collapseH + (expandH - collapseH) * b;
+
+    double groupHeight = groupHeight0 + (thin - groupHeight0) * hTravel;
+    double dropTravel = hTravel * (0.45 + 0.55 * wTravel);
+    double center = groupHeight0 * 0.5 + (endBottom - thin * 0.5 - groupHeight0 * 0.5) * dropTravel;
+    double bottom = fmin(bottomLimit, center + groupHeight * 0.5);
+
+    shape.width = capsuleWidth + (lineWidth - capsuleWidth) * wTravel;
+    shape.height = capsuleHeight + (thin - capsuleHeight) * hTravel;
+    shape.cornerRadius = 0.5 * fmin(shape.width, shape.height);
+    shape.centerY = bottom - shape.height * 0.5;
+
+    // 2. 拍摄圆键：收缩阶段逐渐并入整体形态并柔隐；展开阶段待短线延展、轮廓与玻璃恢复后自然浮现。
+    //    收缩时圆键缩放与间距略早于淡出归零、展开时淡入略早于缩放起势，保证整组视觉中轴全程严格居中零漂移。
+    double collapseCamScale = 1.0 - DKSiriaiSmoothstep(0.0, 0.60, p);
+    double collapseCamAlpha = 1.0 - DKSiriaiSmoothstep(0.18, 0.62, p);
+    double collapseGapRatio = 1.0 - DKSiriaiSmoothstep(0.0, 0.60, p);
+
+    double expandCamScale = DKSiriaiSmoothstep(0.30, 0.86, e);
+    double expandCamAlpha = DKSiriaiSmoothstep(0.28, 0.74, e);
+    double expandGapRatio = DKSiriaiSmoothstep(0.30, 0.86, e);
+
+    shape.cameraScale = hasCamera ? (collapseCamScale + (expandCamScale - collapseCamScale) * b) : 0.0;
+    shape.cameraAlpha = hasCamera ? (collapseCamAlpha + (expandCamAlpha - collapseCamAlpha) * b) : 0.0;
+    shape.gap = hasCamera ? (gap0 * (collapseGapRatio + (expandGapRatio - collapseGapRatio) * b)) : 0.0;
+
+    double curCamW = hasCamera ? (cam * shape.cameraScale) : 0.0;
+    double curGroupW = shape.width + shape.gap + curCamW;
+    double left = (totalWidth - curGroupW) * 0.5;
+    shape.centerX = left + shape.width * 0.5;
+    shape.cameraX = hasCamera ? (left + shape.width + shape.gap + curCamW * 0.5) : 0.0;
+    shape.cameraY = hasCamera ? (bottom - curCamW * 0.5) : shape.centerY;
+
+    // 3. 图标与文字独立节奏：收缩时文字先渐隐、图标随行渐隐；展开时拍摄键→图标→文字依次自然恢复。
+    double collapseIconAlpha = 1.0 - DKSiriaiSmoothstep(0.14, 0.56, p);
+    double collapseIconScale = 1.0 - 0.36 * DKSiriaiSmoothstep(0.0, 0.65, p);
+    double expandIconAlpha = DKSiriaiSmoothstep(0.44, 0.80, e);
+    double expandIconScale = 0.64 + 0.36 * DKSiriaiSmoothstep(0.40, 0.88, e);
+
+    shape.iconAlpha = collapseIconAlpha + (expandIconAlpha - collapseIconAlpha) * b;
+    shape.iconScale = collapseIconScale + (expandIconScale - collapseIconScale) * b;
+
+    double collapseCaptionAlpha = 1.0 - DKSiriaiSmoothstep(0.04, 0.34, p);
+    double expandCaptionAlpha = DKSiriaiSmoothstep(0.66, 0.96, e);
+    shape.captionAlpha = collapseCaptionAlpha + (expandCaptionAlpha - collapseCaptionAlpha) * b;
+
+    double itemU = DKSiriaiSmoothstep(0.0, 0.68, p);
+    shape.iconOffsetY = -6.8 * DKFeedItemLift(itemU);
+    shape.captionScale = 1.0 - 0.22 * itemU;
+    shape.captionOffsetY = DKFeedCaptionBaseOffsetY(itemU);
+
+    // 4. 短线与原生液态玻璃连续交叉融合（拒绝短线突然闪现或展开空白断层）及轻微拖动光感。
+    double geoWhiteCollapse = 0.42 * DKSiriaiSmoothstep(0.76, 1.0, p);
+    double geoWhiteExpand = 0.42 * (1.0 - DKSiriaiSmoothstep(0.04, 0.36, e));
+    double geoWhite = geoWhiteCollapse + (geoWhiteExpand - geoWhiteCollapse) * b;
+    double matWhite = DKSiriaiSmoothstep(1.0, DKSiriaiWhiteProgress, matP);
+    shape.whiteAmount = geoWhite + (1.0 - geoWhite) * matWhite;
+    shape.surfaceAlpha = 1.0 - DKSiriaiSmoothstep(DKSiriaiWhiteProgress, DKSiriaiHiddenProgress, matP);
+    shape.glassAlpha = shape.surfaceAlpha * (1.0 - DKSiriaiSmoothstep(0.55, 0.98, shape.whiteAmount));
+
+    const double pi = 3.14159265358979323846;
+    double morphGlow = sin(pi * p) * 0.65 + 0.35 * DKSiriaiSmoothstep(0.65, 1.0, p);
+    double motionGlow = 0.30 * fabs(tension) * (1.0 - 0.5 * shape.whiteAmount);
+    shape.luminousSheen = fmax(0.0, fmin(1.0, (morphGlow + motionGlow) * shape.surfaceAlpha));
+
+    return shape;
+}
+
+// SiriAI 液态形态越界回弹：严格围绕整组水平中线缩放，不越过安全区底边，保持圆角与对称居中。
+static inline void DKSiriaiLiquidApplyRebound(DKSiriaiLiquidGeometry *shape, double overtravel,
+                                              double groupWidth, double camera, double bottomLimit) {
+    if (!shape || !isfinite(overtravel) || overtravel == 0.0 || shape->height <= 0.0) return;
+    double soft = DKSiriaiSoftOvertravel(overtravel);
+    double sx = 1.0 - (soft < 0.0 ? DKSiriaiOpenElasticScale : 1.05) * soft;
+    double cameraRadius = (camera > 0.0 && shape->cameraScale > 0.0 && shape->cameraAlpha > 0.01)
+        ? (camera * shape->cameraScale * 0.5) : 0.0;
+    double top = shape->centerY - shape->height * 0.5;
+    double bottom = shape->centerY + shape->height * 0.5;
+    if (cameraRadius > 0.0) {
+        top = fmin(top, shape->cameraY - cameraRadius);
+        bottom = fmax(bottom, shape->cameraY + cameraRadius);
+    }
+    double height = fmax(1e-6, bottom - top);
+    double sy = fmin(sx, bottomLimit / height);
+    double newTop = fmax(0.0, fmin(bottomLimit - height * sy, top + height * (1.0 - sy) * 0.5));
+    double midX = groupWidth * 0.5;
+    shape->centerX = midX + (shape->centerX - midX) * sx;
+    if (camera > 0.0 && shape->cameraScale > 0.0) {
+        double rawCamR = camera * shape->cameraScale * 0.5;
+        shape->cameraX = midX + (shape->cameraX - midX) * sx + rawCamR * (sx - sy);
+        shape->cameraY = newTop + (shape->cameraY - top) * sy;
+        shape->cameraScale *= sy;
+        shape->gap *= sx;
+    }
+    shape->centerY = newTop + (shape->centerY - top) * sy;
+    shape->width *= sx;
+    shape->height *= sy;
+    shape->cornerRadius = 0.5 * fmin(shape->width, shape->height);
+    shape->iconScale *= sy;
 }
 
 #endif

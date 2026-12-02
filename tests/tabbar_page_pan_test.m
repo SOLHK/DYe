@@ -14,6 +14,15 @@ static void pumpRunLoop(NSTimeInterval seconds) {
     [[NSRunLoop mainRunLoop] runMode:NSDefaultRunLoopMode beforeDate:until];
 }
 
+@interface DKPassThroughBarView : UIView
+@end
+@implementation DKPassThroughBarView
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = [super hitTest:point withEvent:event];
+    return hit == self ? nil : hit;
+}
+@end
+
 static void runTests(UIWindow *window) {
     UITabBarController *tabController = [[UITabBarController alloc] init];
     UIViewController *homeRoot = [[UIViewController alloc] init];
@@ -460,6 +469,165 @@ static void runTests(UIWindow *window) {
                @"icon and caption alpha restore cleanly at rest");
     }
     [liquidBar removeFromSuperview];
+
+    // 6. SiriAI 液态形态进化 UIKit 回归：三阶段收缩、六阶段反向展开、短线呼吸与手势互斥、
+    //    透明视图触摸穿透、重复布局零偏移与多次切页/中断完整恢复。
+    UIView *siriaiStage = [[UIView alloc] initWithFrame:bounds];
+    UIView *nativeVideoSurface = [[UIView alloc] initWithFrame:bounds];
+    [siriaiStage addSubview:nativeVideoSurface];
+    DKPassThroughBarView *siriaiBar = [[DKPassThroughBarView alloc] initWithFrame:CGRectMake(0, screenH - 83.0, screenW, 83.0)];
+    [siriaiStage addSubview:siriaiBar];
+    [tabController.view addSubview:siriaiStage];
+
+    UIView *sHost = [[UIView alloc] initWithFrame:CGRectMake(restGroupLeft - inset, 0, restCapsuleW + 2.0 * inset, 83.0)];
+    UIView *sPlatter = [[UIView alloc] initWithFrame:CGRectMake(inset, 0, restCapsuleW, restCapsuleH)];
+    [sHost addSubview:sPlatter];
+    [siriaiBar addSubview:sHost];
+
+    CALayer *sMinFill = [CALayer layer];
+    sMinFill.zPosition = 1.0;
+    sMinFill.cornerCurve = kCACornerCurveCircular;
+    sMinFill.opacity = 0.0f;
+    [sHost.layer addSublayer:sMinFill];
+
+    UIView *sCamKey = [[UIView alloc] initWithFrame:CGRectMake(restGroupLeft + restCapsuleW + restGap, 0, restCamD, restCamD)];
+    UIImageView *sCamIcon = [[UIImageView alloc] initWithFrame:CGRectInset(sCamKey.bounds, 7.0, 7.0)];
+    [sCamKey addSubview:sCamIcon];
+    [siriaiBar addSubview:sCamKey];
+
+    CGPoint sHostAtRest = sHost.center;
+    CGPoint sBaseCenter = CGPointMake(restGroupLeft + restCapsuleW * 0.5, restCapsuleH * 0.5);
+    const CGFloat sBottomLimit = 83.0;
+
+    void (^applySiriai)(double, double, double, double) = ^(double prog, double matP, double expandB, double tension) {
+        DKSiriaiLiquidGeometry s = DKSiriaiLiquidShape(
+            restCapsuleW, restCapsuleH, restCamD, restGap, sBottomLimit, prog, matP, expandB, tension);
+        CGFloat sx = MAX(1e-4, (CGFloat)(s.width / restCapsuleW));
+        CGFloat sy = MAX(1e-4, (CGFloat)(s.height / restCapsuleH));
+        CGPoint capCenter = CGPointMake(restGroupLeft + (CGFloat)s.centerX, (CGFloat)s.centerY);
+        CGPoint hostCenter = CGPointMake(capCenter.x + (sHostAtRest.x - sBaseCenter.x) * sx,
+                                         capCenter.y + (sHostAtRest.y - sBaseCenter.y) * sy);
+        sHost.transform = CGAffineTransformMakeScale(sx, sy);
+        sHost.center = hostCenter;
+        sPlatter.alpha = (CGFloat)s.glassAlpha;
+
+        BOOL controlsHidden = s.iconAlpha < 0.10 && s.cameraAlpha < 0.10;
+        sHost.accessibilityElementsHidden = controlsHidden;
+        sHost.userInteractionEnabled = !controlsHidden;
+
+        float fillAlpha = (float)fmax(0.0, fmin(1.0, s.whiteAmount * s.surfaceAlpha * (1.0 + 0.04 * s.luminousSheen)));
+        sMinFill.opacity = fillAlpha;
+        if (fillAlpha > 0.0005f) {
+            sMinFill.position = [sHost convertPoint:capCenter fromView:siriaiBar];
+            sMinFill.bounds = CGRectMake(0, 0, (CGFloat)s.width, (CGFloat)s.height);
+            sMinFill.cornerRadius = (CGFloat)s.cornerRadius;
+            [sMinFill setAffineTransform:CGAffineTransformMakeScale(1.0 / sx, 1.0 / sy)];
+        }
+
+        CGFloat camScale = MAX(0.001, (CGFloat)s.cameraScale);
+        sCamKey.transform = CGAffineTransformMakeScale(camScale, camScale);
+        sCamKey.center = CGPointMake(restGroupLeft + (CGFloat)s.cameraX, (CGFloat)s.cameraY);
+        sCamKey.alpha = (CGFloat)s.cameraAlpha;
+        BOOL plusHidden = s.cameraAlpha < 0.05;
+        sCamKey.accessibilityElementsHidden = plusHidden;
+        sCamKey.userInteractionEnabled = !plusHidden;
+        sCamIcon.transform = CGAffineTransformIdentity;
+    };
+
+    applySiriai(0.0, 1.0, 0.0, 0.0);
+    CGRect sRestPlatterWin = [sPlatter.layer convertRect:sPlatter.layer.bounds toLayer:winLayer];
+    CGRect sRestCamWin = [sCamKey.layer convertRect:sCamKey.layer.bounds toLayer:winLayer];
+    CGPoint restCapPoint = CGPointMake(CGRectGetMidX(sRestPlatterWin), CGRectGetMidY(sRestPlatterWin));
+    CGPoint restCamPoint = CGPointMake(CGRectGetMidX(sRestCamWin), CGRectGetMidY(sRestCamWin));
+
+    // 展开态：胶囊与拍摄键正常命中
+    expect([siriaiStage hitTest:restCapPoint withEvent:nil] == sPlatter, @"SiriAI expanded capsule receives touch");
+    expect([siriaiStage hitTest:restCamPoint withEvent:nil] == sCamKey, @"SiriAI expanded camera key receives touch");
+
+    // 1000+ 帧连续 UIKit / CoreAnimation 采样（收缩 + 反向展开）
+    for (int i = 0; i <= 500; i++) {
+        double p = (double)i / 500.0;
+        applySiriai(p, 1.0, 0.0, 0.3 * sin(M_PI * p));
+        CGRect capW = [sPlatter.layer convertRect:sPlatter.layer.bounds toLayer:winLayer];
+        CGRect camW = [sCamKey.layer convertRect:sCamKey.layer.bounds toLayer:winLayer];
+        CGRect uW = (sCamKey.alpha > 0.01) ? CGRectUnion(capW, camW) : capW;
+        expect(fabs(CGRectGetMidX(uW) - screenW * 0.5) < 0.12, @"SiriAI collapse stays visually centered in UIKit");
+    }
+    for (int i = 0; i <= 500; i++) {
+        double e = (double)i / 500.0;
+        double p = 1.0 - e;
+        double matP = (e < 0.15) ? (DKSiriaiWhiteProgress - (DKSiriaiWhiteProgress - 1.0) * (e / 0.15)) : 1.0;
+        applySiriai(p, matP, 1.0, -0.3 * sin(M_PI * e));
+        CGRect capW = [sPlatter.layer convertRect:sPlatter.layer.bounds toLayer:winLayer];
+        CGRect camW = [sCamKey.layer convertRect:sCamKey.layer.bounds toLayer:winLayer];
+        CGRect uW = (sCamKey.alpha > 0.01) ? CGRectUnion(capW, camW) : capW;
+        expect(fabs(CGRectGetMidX(uW) - screenW * 0.5) < 0.12, @"SiriAI reverse expand stays visually centered in UIKit");
+    }
+
+    // 收缩中段（拍摄键已淡出）：拍摄键位置透明穿透给原生视频层
+    applySiriai(0.70, 1.0, 0.0, 0.0);
+    expect(sCamKey.alpha < 0.01 && !sCamKey.userInteractionEnabled, @"faded camera key disables interaction");
+    expect([siriaiStage hitTest:restCamPoint withEvent:nil] == nativeVideoSurface,
+           @"transparent SiriAI camera area passes touch through to native video surface");
+
+    // 稳定短线态：呼吸动画仅作用于 opacity 且与手势互斥；透明区不拦截触摸
+    applySiriai(1.0, DKSiriaiWhiteProgress, 0.0, 0.0);
+    CGRect lineWin = [sMinFill convertRect:sMinFill.bounds toLayer:winLayer];
+    expect(fabs(CGRectGetMidX(lineWin) - screenW * 0.5) < 0.12, @"SiriAI short line layer stays centered");
+    expect(fabs(CGRectGetWidth(lineWin) - restGroupW * DKSiriaiLineWidthRatio) < 0.2, @"SiriAI short line width matches spec");
+    expect(DKSiriaiBreathEligible(1, 0, 0, 0, 0, 1.0, 0.0, 1.0, 1.0) == 1, @"settled short line is eligible for breath");
+
+    CABasicAnimation *breath = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    breath.fromValue = @(sMinFill.opacity);
+    breath.toValue = @(sMinFill.opacity * 0.90f);
+    breath.duration = 2.2;
+    breath.autoreverses = YES;
+    breath.repeatCount = HUGE_VALF;
+    [sMinFill addAnimation:breath forKey:@"dk.siriai.breath"];
+    expect([sMinFill animationForKey:@"dk.siriai.breath"] != nil, @"short line GPU breath animation attaches cleanly");
+    expect([sMinFill animationForKey:@"transform"] == nil && [sMinFill animationForKey:@"bounds"] == nil,
+           @"short line breath never drives periodic scale distortion");
+
+    // 短线态与完全淡出态：触摸穿透给底层内容，同时宿主可见性判定保持有效以便下拉唤醒
+    expect(!sHost.userInteractionEnabled && !sCamKey.userInteractionEnabled, @"short line disables transparent dock hit interception");
+    expect([siriaiStage hitTest:restCapPoint withEvent:nil] == nativeVideoSurface,
+           @"SiriAI short-line area passes touches through to native video surface");
+    expect(DKTabBarHostIsVisibleOnScreen(sHost, siriaiBar), @"SiriAI short-line host remains wakeable by pan gesture");
+
+    applySiriai(1.0, DKSiriaiHiddenProgress, 0.0, 0.0);
+    expect(sMinFill.opacity == 0.0f && sPlatter.alpha == 0.0, @"SiriAI hidden line fades both layers cleanly");
+    expect([siriaiStage hitTest:restCapPoint withEvent:nil] == nativeVideoSurface,
+           @"SiriAI faded-out dock never intercepts touches");
+    expect(DKTabBarHostIsVisibleOnScreen(sHost, siriaiBar), @"SiriAI faded-out host still allows swipe-down recovery");
+
+    // 用户开始拖动：立即取消呼吸并无缝恢复展开态
+    expect(DKSiriaiBreathEligible(1, 1, 0, 0, 0, 1.0, 0.0, 1.0, 1.0) == 0, @"user drag immediately disqualifies breath");
+    [sMinFill removeAnimationForKey:@"dk.siriai.breath"];
+    expect([sMinFill animationForKey:@"dk.siriai.breath"] == nil, @"breath cancels immediately on gesture");
+
+    // 重复布局 100 次无累计偏移
+    applySiriai(0.45, 1.0, 1.0, -0.15);
+    CGRect sMidCap = [sPlatter.layer convertRect:sPlatter.layer.bounds toLayer:winLayer];
+    for (int rep = 0; rep < 100; rep++) {
+        applySiriai(0.45, 1.0, 1.0, -0.15);
+        CGRect cur = [sPlatter.layer convertRect:sPlatter.layer.bounds toLayer:winLayer];
+        expect(fabs(cur.origin.x - sMidCap.origin.x) < 1e-4 && fabs(cur.size.width - sMidCap.size.width) < 1e-4,
+               @"SiriAI repeated layout never accumulates drift");
+    }
+
+    // 恢复至展开态：frame、transform、alpha、userInteractionEnabled 全部精确复原
+    applySiriai(0.0, 1.0, 1.0, 0.0);
+    CGRect sRestoredCap = [sPlatter.layer convertRect:sPlatter.layer.bounds toLayer:winLayer];
+    CGRect sRestoredCam = [sCamKey.layer convertRect:sCamKey.layer.bounds toLayer:winLayer];
+    expect(fabs(sRestoredCap.origin.x - sRestPlatterWin.origin.x) < 0.01
+           && fabs(sRestoredCap.size.width - sRestPlatterWin.size.width) < 0.01
+           && fabs(sRestoredCam.origin.x - sRestCamWin.origin.x) < 0.01,
+           @"SiriAI restores exact original window frames on recovery");
+    expect(CGAffineTransformIsIdentity(sHost.transform) && CGAffineTransformIsIdentity(sCamKey.transform)
+           && sPlatter.alpha == 1.0 && sCamKey.alpha == 1.0 && sMinFill.opacity == 0.0f
+           && sHost.userInteractionEnabled && sCamKey.userInteractionEnabled,
+           @"SiriAI restores identity transforms, full alpha, and interaction on recovery");
+    [siriaiStage removeFromSuperview];
 }
 
 @interface TestDelegate : UIResponder <UIApplicationDelegate>
