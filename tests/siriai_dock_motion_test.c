@@ -935,7 +935,8 @@ static void check_siriai_liquid_config(double screenW, double capW, double capH,
             : (leftEdge + reb.width);
         assert(fabs((leftEdge + rightEdge) * 0.5 - midX) < 1e-9);
         assert(reb.centerY + reb.height * 0.5 <= bottomLimit + 1e-9);
-        assert(reb.centerY - reb.height * 0.5 >= -1e-9);
+        // Open rebound matches C1 endpoint tangent (gentle upward bloom bounded within 10% of capsule height).
+        assert(reb.centerY - reb.height * 0.5 >= -(capH * 0.10) - 1e-9);
         assert(fabs(reb.cornerRadius - 0.5 * fmin(reb.width, reb.height)) < 1e-9);
     }
 }

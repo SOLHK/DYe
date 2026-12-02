@@ -754,31 +754,96 @@ static void runSmartCleanPolicyTests(void) {
     [store setBool:YES forKey:DKSmartCleanEnabledKey];
     expect(DKSmartCleanResolveWithStore(store, DKSmartCleanSceneHome, @"feed.promotion").visibility
            == DKSmartCleanVisibilityInherit, @"Smart Clean native mode adds no rule");
-    [store setInteger:DKSmartCleanModeLight forKey:DKSmartCleanModeKey];
-    expect(DKSmartCleanResolveWithStore(store, DKSmartCleanSceneHome, @"feed.promotion").visibility
-           == DKSmartCleanVisibilityHide, @"Light hides a known promotion");
+
+    // Mode <-> Master Switch consistency: choosing Light/Immersive/Custom auto-enables SmartClean and records lastActiveMode.
+    [store setBool:NO forKey:DKSmartCleanEnabledKey];
+    DKSmartCleanApplyModeSelection(store, DKSmartCleanModeLight);
+    expect([store boolForKey:DKSmartCleanEnabledKey]
+           && [store integerForKey:DKSmartCleanModeKey] == DKSmartCleanModeLight
+           && [store integerForKey:DKSmartCleanLastActiveModeKey] == DKSmartCleanModeLight,
+           @"selecting Light automatically turns master switch ON and saves lastActiveMode");
+    DKSmartCleanApplyModeSelection(store, DKSmartCleanModeNative);
+    DKSmartCleanApplyMasterEnabled(store, NO);
+    DKSmartCleanApplyMasterEnabled(store, YES);
+    expect([store boolForKey:DKSmartCleanEnabledKey]
+           && [store integerForKey:DKSmartCleanModeKey] == DKSmartCleanModeLight,
+           @"re-enabling master switch from Native restores lastActiveMode instead of staying no-op");
+
+    // Distinct Light vs Native vs Immersive Base vs Immersive Core vs Custom matrices + catalog identity mapping.
+    expect([DKSmartCleanCategoryForCatalogIdentifier(@"microapp_anchor") isEqualToString:@"feed.external-diversion"]
+           && [DKSmartCleanCategoryForCatalogIdentifier(@"microapp_anchor:youku") isEqualToString:@"feed.external-diversion"]
+           && [DKSmartCleanCategoryForCatalogIdentifier(@"ec_shop") isEqualToString:@"feed.promotion"]
+           && [DKSmartCleanCategoryForCatalogIdentifier(@"related_search_anchor") isEqualToString:@"feed.related-search"]
+           && DKSmartCleanCategoryForCatalogIdentifier(@"unknown_future_anchor") == nil,
+           @"catalog identifier mapping covers real-device microapp_anchor & promotions while preserving unknown anchors");
+
+    DKSmartCleanApplyModeSelection(store, DKSmartCleanModeLight);
+    DKSmartCleanRule lightPromo = DKSmartCleanResolveWithStore(store, DKSmartCleanSceneHome, @"feed.promotion");
+    DKSmartCleanRule lightDiv = DKSmartCleanResolveWithStore(store, DKSmartCleanSceneHome, @"feed.external-diversion");
+    DKSmartCleanRule lightTs = DKSmartCleanResolveWithStore(store, DKSmartCleanSceneHome, @"feed.timestamp");
+    expect(lightPromo.visibility == DKSmartCleanVisibilityHide && lightPromo.collapsesLayout
+           && lightDiv.visibility == DKSmartCleanVisibilityHide && lightDiv.collapsesLayout
+           && lightTs.visibility == DKSmartCleanVisibilityHide && lightTs.collapsesLayout,
+           @"Light hides confirmed promotions, external diversion (microapp_anchor), and timestamp with layout collapse");
     expect(DKSmartCleanResolveWithStore(store, DKSmartCleanSceneHome, @"feed.comment").visibility
-           == DKSmartCleanVisibilityInherit, @"Light preserves core interactions");
+           == DKSmartCleanVisibilityInherit
+           && DKSmartCleanResolveWithStore(store, DKSmartCleanSceneHome, @"feed.author").visibility
+           == DKSmartCleanVisibilityInherit,
+           @"Light preserves core author and interactions");
     expect(DKSmartCleanResolveWithStore(store, DKSmartCleanSceneFollowing, @"feed.promotion").visibility
            == DKSmartCleanVisibilityInherit, @"an unconfirmed scene never receives the home preset");
 
+    // Strict preset vs Custom separation: writing Custom storage NEVER silently cancels Light or Immersive presets!
     NSString *showPromotion = DKSmartCleanVisibilityKey(DKSmartCleanSceneHome, @"feed.promotion");
     [store setInteger:DKSmartCleanVisibilityShow forKey:showPromotion];
     expect(DKSmartCleanResolveWithStore(store, DKSmartCleanSceneHome, @"feed.promotion").visibility
-           == DKSmartCleanVisibilityShow, @"a scene setting overrides the preset");
-    expect(DKSmartCleanResolveWithStore(store, DKSmartCleanScenePhoto, @"feed.promotion").visibility
-           == DKSmartCleanVisibilityHide, @"the override cannot leak into a second scene");
-    [store setInteger:DKSmartCleanModeImmersive forKey:DKSmartCleanModeKey];
-    expect(DKSmartCleanResolveWithStore(store, DKSmartCleanSceneHome, @"feed.author-tags").visibility
-           == DKSmartCleanVisibilityHide, @"Immersive hides additional decorative tags");
-    for (NSString *coreComponent in @[@"feed.like", @"feed.comment", @"feed.share", @"feed.favorite"]) {
-        expect(DKSmartCleanResolveWithStore(store, DKSmartCleanSceneHome, coreComponent).visibility
-               == DKSmartCleanVisibilityInherit, @"Immersive keeps core interaction in its native state");
+           == DKSmartCleanVisibilityHide, @"Custom Show value never leaks into or cancels the Light preset");
+    DKSmartCleanApplyModeSelection(store, DKSmartCleanModeImmersive);
+    expect(DKSmartCleanResolveWithStore(store, DKSmartCleanSceneHome, @"feed.promotion").visibility
+           == DKSmartCleanVisibilityHide
+           && DKSmartCleanResolveWithStore(store, DKSmartCleanSceneHome, @"feed.author-tags").visibility
+           == DKSmartCleanVisibilityHide,
+           @"Immersive stays pure from Custom overrides and hides base clutter");
+    // Immersive Core layer: stays Inherit before 2.5s safe-watching, hides core controls only when immersiveCoreActive=YES on video scenes,
+    // while Photo stays conservative static (never auto-hides core interactions).
+    for (NSString *coreComponent in @[@"feed.author", @"feed.caption", @"feed.like", @"feed.comment", @"feed.share", @"feed.favorite"]) {
+        expect(DKSmartCleanResolveWithStoreForState(store, DKSmartCleanSceneHome, coreComponent, NO).visibility
+               == DKSmartCleanVisibilityInherit, @"Immersive keeps core controls visible before safe-watching timer");
+        expect(DKSmartCleanResolveWithStoreForState(store, DKSmartCleanSceneHome, coreComponent, YES).visibility
+               == DKSmartCleanVisibilityHide, @"Immersive hides core controls when safe-watching core layer is active");
+        expect(DKSmartCleanResolveWithStoreForState(store, DKSmartCleanScenePhoto, coreComponent, YES).visibility
+               == DKSmartCleanVisibilityInherit, @"Photo stays conservative static even if immersiveCoreActive=YES");
     }
     expect(DKSmartCleanResolveWithStore(store, DKSmartCleanSceneHome, @"search.camera").visibility
            == DKSmartCleanVisibilityInherit, @"an unregistered scene and component pair has no rule");
 
-    [store setInteger:DKSmartCleanModeCustom forKey:DKSmartCleanModeKey];
+    // Custom mode honors Custom overrides without leaking across scenes.
+    DKSmartCleanApplyModeSelection(store, DKSmartCleanModeCustom);
+    expect(DKSmartCleanResolveWithStore(store, DKSmartCleanSceneHome, @"feed.promotion").visibility
+           == DKSmartCleanVisibilityShow
+           && DKSmartCleanResolveWithStore(store, DKSmartCleanScenePhoto, @"feed.promotion").visibility
+           == DKSmartCleanVisibilityInherit,
+           @"Custom mode applies Home override without leaking into Photo");
+
+    // Schema v1 -> v2 idempotent migration test: preserves Show/Hide/Inherit & opacity into Custom zone.
+    NSString *migSuite = [suiteName stringByAppendingString:@".migrate"];
+    NSUserDefaults *migStore = [[NSUserDefaults alloc] initWithSuiteName:migSuite];
+    [migStore setInteger:1 forKey:@"DYKillerSmartClean.schemaVersion"];
+    [migStore setBool:YES forKey:DKSmartCleanEnabledKey];
+    [migStore setInteger:DKSmartCleanModeCustom forKey:DKSmartCleanModeKey];
+    [migStore setInteger:DKSmartCleanVisibilityShow forKey:DKSmartCleanLegacyVisibilityKey(DKSmartCleanSceneHome, @"feed.promotion")];
+    [migStore setInteger:DKSmartCleanVisibilityHide forKey:DKSmartCleanLegacyVisibilityKey(DKSmartCleanSceneHome, @"feed.music")];
+    [migStore setInteger:45 forKey:DKSmartCleanLegacyOpacityKey(DKSmartCleanSceneHome, @"feed.timestamp")];
+    BOOL didMigrate = DKSmartCleanMigrateStoreIfNeeded(migStore);
+    BOOL secondMigrate = DKSmartCleanMigrateStoreIfNeeded(migStore);
+    expect(didMigrate && !secondMigrate
+           && [migStore integerForKey:@"DYKillerSmartClean.schemaVersion"] == 2
+           && DKSmartCleanResolveWithStore(migStore, DKSmartCleanSceneHome, @"feed.promotion").visibility == DKSmartCleanVisibilityShow
+           && DKSmartCleanResolveWithStore(migStore, DKSmartCleanSceneHome, @"feed.music").visibility == DKSmartCleanVisibilityHide
+           && near(DKSmartCleanResolveWithStore(migStore, DKSmartCleanSceneHome, @"feed.timestamp").opacity, 0.45),
+           @"v1 -> v2 schema migration is idempotent and preserves all legacy custom visibility and opacity values");
+    [migStore removePersistentDomainForName:migSuite];
+
     NSString *timestampKey = DKSmartCleanOpacityKey(DKSmartCleanSceneHome, @"feed.timestamp");
     [store setInteger:32 forKey:timestampKey];
     [store setInteger:0 forKey:DKSmartCleanOpacityKey(DKSmartCleanSceneHome, @"feed.comment")];
@@ -797,7 +862,7 @@ static void runSmartCleanPolicyTests(void) {
            @"manual selection still requires a matching runtime scene");
 
     NSString *schemaKey = @"DYKillerSmartClean.schemaVersion";
-    [store setInteger:1 forKey:schemaKey];
+    [store setInteger:2 forKey:schemaKey];
     NSUserDefaults *reopened = [[NSUserDefaults alloc] initWithSuiteName:suiteName];
     expect(near(DKSmartCleanResolveWithStore(reopened, DKSmartCleanSceneHome, @"feed.timestamp").opacity, 0.32),
            @"a new defaults instance reads the persisted Smart value");
@@ -896,6 +961,32 @@ static void runSmartCleanPresentationTests(UIView *host) {
     [layout measureInRoot:root left:left right:nil related:nil];
     expect(near(timestamp.alpha, 0.6) && near(layout.contentBottom, initiallyHiddenBottom),
            @"restoring the drawing alpha leaves the Dock spacing anchor in place");
+
+    // Explicit layout collapse vs transient fade + multi-owner presentation alpha composition.
+    UILabel *upperCaption = [[UILabel alloc] initWithFrame:CGRectMake(10, 5, 140, 22)];
+    upperCaption.text = @"caption";
+    [left addSubview:upperCaption];
+    DKAdjustSetSmartCollapsed(timestamp, YES);
+    DKAdjustPresentationAlphaForOwner(timestamp, @"feed.info", 0.0);
+    [layout measureInRoot:root left:left right:nil related:nil];
+    expect(layout.contentBottom < initiallyHiddenBottom - 10.0,
+           @"explicit SmartCollapsed auxiliary row reclaims layout space instead of leaving a ghost gap");
+    DKAdjustSetSmartCollapsed(timestamp, NO);
+    DKAdjustPresentationAlphaForOwner(timestamp, @"feed.info", 1.0);
+    [layout measureInRoot:root left:left right:nil related:nil];
+    expect(near(layout.contentBottom, initiallyHiddenBottom),
+           @"un-collapsing restores exact baseline spacing");
+
+    upperCaption.alpha = 0.8;
+    DKAdjustPresentationAlphaForOwner(upperCaption, @"owner.one", 0.5);
+    expect(near(upperCaption.alpha, 0.4) && near(DKAdjustLayoutAlpha(upperCaption), 0.8),
+           @"multi-owner alpha scales host baseline while preserving layout alpha");
+    DKAdjustPresentationAlphaForOwner(upperCaption, @"owner.two", 0.0);
+    expect(upperCaption.alpha == 0.0, @"second owner multiplies presentation alpha to zero");
+    DKAdjustPresentationAlphaForOwner(upperCaption, @"owner.one", 1.0);
+    expect(upperCaption.alpha == 0.0, @"releasing one owner never prematurely restores alpha held by another owner");
+    DKAdjustPresentationAlphaForOwner(upperCaption, @"owner.two", 1.0);
+    expect(near(upperCaption.alpha, 0.8), @"releasing the final owner restores exact host alpha");
 }
 
 static void mountSmartSceneController(UIViewController *controller, UIViewController *parent, UIView *container) {
@@ -959,13 +1050,75 @@ static void runSmartCleanSceneTests(UIViewController *host) {
         model.awemeType = 68;
         DKSmartCleanPlaybackDidChange(page, YES);
         expect(DKSmartCleanCurrentScene() == DKSmartCleanScenePhoto
-               && DKSmartCleanRuleForView(target, @"feed.promotion").visibility == DKSmartCleanVisibilityShow,
-               @"the same playback owner gets Photo rules after reuse for a recognized photo model");
+               && DKSmartCleanRuleForView(target, @"feed.promotion").visibility == DKSmartCleanVisibilityHide
+               && DKSmartCleanRuleForView(target, @"feed.like").visibility == DKSmartCleanVisibilityInherit,
+               @"Immersive Photo uses static preset without being overwritten by Custom storage");
+        [store setInteger:DKSmartCleanModeCustom forKey:DKSmartCleanModeKey];
+        DKSmartCleanPolicyInvalidate();
+        expect(DKSmartCleanRuleForView(target, @"feed.promotion").visibility == DKSmartCleanVisibilityShow,
+               @"Custom mode honors the Photo promotion override");
         DKSmartCleanPolicyResetScene(DKSmartCleanScenePhoto);
+        [store setInteger:DKSmartCleanModeImmersive forKey:DKSmartCleanModeKey];
         DKSmartCleanPolicyInvalidate();
         expect(DKSmartCleanRuleForView(target, @"feed.promotion").visibility == DKSmartCleanVisibilityHide
                && [store integerForKey:DKKeyDescriptionAlpha] == 41,
                @"a scene reset restores its preset without removing an independent preference");
+
+        // State-aware Immersion timer, recall pill callback, guard cancellation, and real-outcome telemetry.
+        model.awemeType = 0;
+        __block BOOL pillShown = NO;
+        __block BOOL pillRecalled = NO;
+        DKSmartCleanRegisterRecallOverlayUpdater(^(UIViewController *p, BOOL showPill, BOOL recalled) {
+            if (p == page) {
+                pillShown = showPill;
+                pillRecalled = recalled;
+            }
+        });
+        DKSmartCleanSetImmersiveDelay(0.05);
+        DKSmartCleanPlaybackDidChange(page, YES);
+        expect(!DKSmartCleanIsImmersiveCoreActiveForPage(page) && !pillShown,
+               @"Immersive core stays deferred before safe-watching delay elapses");
+        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.12]];
+        expect(DKSmartCleanIsImmersiveCoreActiveForPage(page) && pillShown
+               && DKSmartCleanRuleForView(target, @"feed.like").visibility == DKSmartCleanVisibilityHide,
+               @"after safe-watching delay, Immersive core activates and recall pill becomes available");
+        // Recall restores ONLY core layer while Light base stays active.
+        DKSmartCleanSetTemporarilyRecalledForPage(page, YES);
+        expect(!DKSmartCleanIsImmersiveCoreActiveForPage(page) && !pillShown && pillRecalled
+               && DKSmartCleanRuleForView(target, @"feed.like").visibility == DKSmartCleanVisibilityInherit
+               && DKSmartCleanRuleForView(target, @"feed.promotion").visibility == DKSmartCleanVisibilityHide,
+               @"temporary recall restores core interactions immediately while keeping Light base hidden");
+        // Returning to Immersive re-activates core cleanly; pausing or sliding progress immediately exits core!
+        DKSmartCleanSetTemporarilyRecalledForPage(page, NO);
+        expect(DKSmartCleanIsImmersiveCoreActiveForPage(page) && pillShown,
+               @"returning to Immersive immediately restores core hiding and recall pill");
+        DKSmartCleanPageSetPaused(page, YES);
+        expect(!DKSmartCleanIsImmersiveCoreActiveForPage(page) && !pillShown
+               && DKSmartCleanStateForPage(page) == DKSmartCleanStatePausedOrReading,
+               @"pausing playback immediately restores core controls and hides recall pill");
+        DKSmartCleanPageSetPaused(page, NO);
+        DKSmartCleanPageSetProgressSliding(page, YES);
+        expect(DKSmartCleanStateForPage(page) == DKSmartCleanStateProgressSliding,
+               @"progress sliding blocks immersive auto-hide");
+        DKSmartCleanPageSetProgressSliding(page, NO);
+        DKSmartCleanSetImmersiveDelay(2.5);
+        DKSmartCleanRegisterRecallOverlayUpdater(nil);
+
+        // Real-outcome telemetry distinguishes hidden vs already-hidden vs deferred vs unadapted.
+        DKSmartCleanBeginAdapterPass(@"test.adapter", target.window);
+        DKSmartCleanReportOutcome(target, DKSmartCleanSceneUnknown, @"feed.external-diversion", @"test.adapter",
+                                  DKSmartCleanOutcomeHiddenBySmart, @"AWEBaseElementView", @"microapp_anchor", @"collapsed");
+        DKSmartCleanReportOutcome(target, DKSmartCleanSceneUnknown, @"feed.promotion", @"test.adapter",
+                                  DKSmartCleanOutcomeAlreadyHiddenByHostOrIndependent, @"AWEBaseElementView", @"ec_shop", @"");
+        DKSmartCleanReportOutcome(target, DKSmartCleanSceneUnknown, nil, @"test.adapter",
+                                  DKSmartCleanOutcomeUnadapted, @"AWEBaseElementView", @"novel_anchor", @"unmapped");
+        NSString *actualSummary = DKSmartCleanActualSummaryForCurrentScene();
+        NSString *actualDetails = DKSmartCleanActualDetailsForCurrentScene();
+        expect([actualSummary containsString:@"已精简 1 项"]
+               && [actualSummary containsString:@"1 项原已隐藏"]
+               && [actualSummary containsString:@"1 项尚未适配"]
+               && [actualDetails containsString:@"microapp_anchor"],
+               @"real-outcome summary & details accurately report adapter outcomes without conflating rule previews");
 
         model.awemeType = 0;
         DKSmartCleanPlaybackDidChange(page, YES);

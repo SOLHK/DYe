@@ -1,5 +1,34 @@
 # 更新日志
 
+## 2.0.2beta10
+
+### 智能纯净模式重构与升级
+
+- **Schema v2 预设与自定义彻底隔离**：迁移旧版 `DYKillerSmartClean.visibility.* / opacity.*` 键到独立自定义区（幂等保留全部 Show / Hide / Inherit 与透明度数值）；切换「原生 / 轻量 / 沉浸」预设不再读取或被自定义区静默抵消，四种模式形成明确可感知的递进层级。
+- **模式选择与总开关状态联动**：选择「轻量 / 沉浸 / 自定义」时自动开启总开关并记录上次有效模式；关闭总开关时明确显示「未启用（上次：…）」，再次开启若处于原生模式自动恢复上次模式；保留所有 DYe 独立设置。
+- **打通动态目录身份与外部平台导流精简**：根据抖音 `41.2.0` 真机调试导出（`probe/tabbar.txt` 与 `page/view-tree.json`）实证确认「优酷 | 点击观看完整版」结构化身份为 `AWEPlayInteractionAnchorElement` / `AWEFeedTemplateAnchorViewV2` / `templateAnchorInfo.name = "microapp_anchor"`；新增用户可控语义类 `feed.external-diversion`（外部平台与小程序导流，涵盖 `microapp_anchor`、`openplatform_anchor:*`、`music_star`、`game_microgame`、`game_pad`、`kesong_point` 等，不伪称为商业广告），并与 `feed.promotion`、`feed.related-search`、`feed.collection` 统一衔接动态目录；未知锚点默认保留，严禁按显示文本硬编码匹配。
+- **状态感知沉浸与双路径即时召回**：引入按 `(window, controller, workID, configVersion)` 隔离的播放页交互状态协调器（正常观看 / 用户交互 / 弹层覆盖 / 进度拖动 / 暂停与阅读文案 / 临时召回 / 离开页面 / 应用非活跃）。沉浸模式在轻量基础层之上，仅于已验证视频场景安全观看 2.5 秒后自动收起核心层（昵称、文案、四大互动、搜索入口），图文场景保持保守静态；任何交互、暂停、弹窗、拖动或切作品均立即取消延迟任务并恢复核心层，且严禁操控播放器或读写动态 Dock。提供不依赖 Dock 可见性的右上安全区低干扰「显示界面」小浮标与作品长按菜单「暂时显示界面 / 返回沉浸」双路径召回，召回仅恢复核心层、轻量基础层保持精简。
+- **真实布局占位收拢、多 Owner 透明合成与真实生效反馈**：独立辅助行（推广、外部导流、相关搜索、发布时间等）由 SmartClean 隐藏时经 `DKElementRowHiding` 与 `DKAdjustSetSmartCollapsed` 真实收拢占位，混合父行绝不误删，短暂淡出与召回保持基准布局不抖动；全部适配器升级为多 Owner `DKAdjustPresentationAlphaForOwner` 并补齐 `DKInteractionAppearance` 缺失的 SmartClean 刷新注册及冷启动「取消静音」保护；设置页与 `DKTabBarProbe` 明确拆分「当前页面实际结果（含本次新增隐藏 / 原已隐藏 / 交互暂缓 / 未适配）」与「规则策略预览」。
+
+### TikTok / SiriAI 动态 Dock 细节打磨
+
+- **SiriAI 短线呼吸中断连续接管**：打断短线呼吸时读取 `presentationLayer.opacity` 锁定当前亮度并在原 `advance:` 循环内平滑衰减归位（淡出路径保持中断比例单调淡出至 0），消除移除 `CABasicAnimation` 瞬间的亮跳或永久偏暗。
+- **跟手静止软暂停**：手指按住不动且跟手弹簧/材质已收敛时仅暂停 `CADisplayLink` 并清零帧时间戳，绝不调用 `DKGlassFinishFeedMotion` 破坏跟手会话与锚点，移动、反向或松手时瞬时唤醒且不产生超大 `dt`。
+- **SiriAI 端点切线一阶连续**：在 `DKSiriaiLiquidShape` 与 `DKSiriaiLiquidApplyRebound` 中对齐 `p = 0` 与 `p = 1` 处宽、高、纵向位置与圆键尺度的一阶导数（覆盖收缩、混合、展开状态），并将 `bottomLimit` 安全区限幅独立于端点切线计算。
+- **快滑跟手优化、迟滞触摸交接与离屏按需同步**：在保留慢滑柔顺与 TikTok / SiriAI 性格差异及单次柔和回弹的前提下，适度提升高速拖动跟手响应；引入带迟滞的控件可交互判定（`DKFeedDockControlAcceptsTouchWithHysteresis`），在缩成不可辨识小点前提前让出触摸并消除反向轻拖临界抖动；`DKProgressOffsetRefreshDock` 在 120Hz 动效帧中仅同步在屏/临近视口交互页，离屏页标记延迟刷新。
+
+### 翻页仲裁与进度持久化稳定性修复
+
+- **过期翻页票据隔离与跨源取消保护**：`DKFeedPagingArbiter` 新增 `cancelTicketIfMatching:reason:resetConsecutiveSkips:` 与 `cancelPendingForSource:awemeID:reason:resetConsecutiveSkips:`；旧页延迟回调仅能取消匹配自身 `(sessionID, generation, awemeID, source)` 的票据，绝不误取消已切到新页排队的任务；单条循环 / 播完停止仅取消 `PlaybackAutoNext`，绝不误取消 `FilterAutoSkip`。
+- **播放进度合并异步落盘**：`DKSmartPlaybackProgressStore` 立即更新内存并维护单调递增 `revision`，经专用串行后台队列合并写盘（防止旧快照覆盖新状态与队列无限堆积），并在切作品、完播、`clearAll` 及应用失活/退后台/终止时同步 `flush` 落盘。
+
+### 保留与兼容
+
+- 完整保留原画质解析/探测/下载仲裁链、选中态液态过渡、4 档现有玻璃/粉雾材质、进度条 12 pt 动态间距与全部独立 DYe 设置。
+- 更新版本号为 `2.0.2beta10`。
+
+验证边界：C11 物理/几何与端点切线连续性测试、macOS Foundation 单元与联调测试、iOS 26 模拟器 UIKit 回归（含 SmartClean v2 迁移、状态感知沉浸/召回、布局收拢、多 Owner 透明度与真实结果采集）及产物构建均以本次提交的 GitHub Actions 为准；抖音 `41.2` 真机上 120Hz 帧时、同帧同 Dock 对照截图观感、状态感知沉浸的实际长按/浮标手感以及 `microapp_anchor` 是否存在细分子字段区分公益与视频导流等事项，仍需安装后真机实测确认，不以模拟器或自动化测试替代真机验证。
+
 ## 2.0.2beta9
 
 ### 新增

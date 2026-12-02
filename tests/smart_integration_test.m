@@ -20,16 +20,20 @@
     if ((self = [super init])) _storage = [NSMutableDictionary dictionary];
     return self;
 }
-- (id)objectForKey:(NSString *)key { return _storage[key]; }
+- (id)objectForKey:(NSString *)key { @synchronized (self) { return _storage[key]; } }
 - (void)setObject:(id)value forKey:(NSString *)key {
-    if (value) _storage[key] = value;
-    else [_storage removeObjectForKey:key];
+    @synchronized (self) {
+        if (value) _storage[key] = value;
+        else [_storage removeObjectForKey:key];
+    }
 }
-- (void)removeObjectForKey:(NSString *)key { [_storage removeObjectForKey:key]; }
+- (void)removeObjectForKey:(NSString *)key { @synchronized (self) { [_storage removeObjectForKey:key]; } }
 - (NSArray<NSString *> *)dk_keysWithPrefix:(NSString *)prefix {
-    NSMutableArray<NSString *> *keys = [NSMutableArray array];
-    for (NSString *k in _storage) if ([k hasPrefix:prefix]) [keys addObject:k];
-    return keys;
+    @synchronized (self) {
+        NSMutableArray<NSString *> *keys = [NSMutableArray array];
+        for (NSString *k in _storage) if ([k hasPrefix:prefix]) [keys addObject:k];
+        return keys;
+    }
 }
 @end
 

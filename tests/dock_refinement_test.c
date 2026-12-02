@@ -223,8 +223,117 @@ static void check_tiktok_endpoint_velocity(DockFixture f) {
     }
 }
 
+static void check_siriai_endpoint_velocity(DockFixture f) {
+    // 8.3: Verify C1 first-derivative continuity across p=0 and p=1 for collapse (b=0), mid (b=0.5), expand (b=1),
+    // cleanly distinguishing matched endpoint tangents from bottomLimit safety clamping.
+    const double h = 1e-5;
+    const double blends[] = {0.0, 0.5, 1.0};
+    double groupHeight0 = fmax(f.capsuleHeight, f.camera);
+    double thin = fmin(f.capsuleHeight, fmax(2.0, fmin(4.0, f.capsuleHeight * 0.037)));
+    double endBottom = fmin(groupHeight0 * 1.14 + thin * 0.5, f.bottomLimit);
+    int clampedAtEnd1 = (endBottom >= f.bottomLimit - 1e-6);
+
+    for (size_t bi = 0; bi < sizeof(blends) / sizeof(blends[0]); bi++) {
+        double b = blends[bi];
+        for (int end = 0; end <= 1; end++) {
+            DKSiriaiLiquidGeometry before = siriai(f, (double)end - h, 1.0, b, 0.0);
+            DKSiriaiLiquidGeometry at = siriai(f, (double)end, 1.0, b, 0.0);
+            DKSiriaiLiquidGeometry after = siriai(f, (double)end + h, 1.0, b, 0.0);
+            CHECK(fabs(before.width + after.width - 2.0 * at.width) / h < 0.05);
+            CHECK(fabs(before.height + after.height - 2.0 * at.height) / h < 0.05);
+            CHECK(fabs(before.centerX + after.centerX - 2.0 * at.centerX) / h < 0.05);
+            if (f.camera > 0.0) {
+                CHECK(fabs(before.cameraScale + after.cameraScale - 2.0 * at.cameraScale) / h < 0.01);
+                CHECK(fabs(before.cameraX + after.cameraX - 2.0 * at.cameraX) / h < 0.05);
+            }
+            if (!(end == 1 && clampedAtEnd1)) {
+                CHECK(fabs(before.centerY + after.centerY - 2.0 * at.centerY) / h < 0.05);
+            }
+            CHECK(before.centerY + before.height * 0.5 <= f.bottomLimit + 1e-8);
+            CHECK(after.centerY + after.height * 0.5 <= f.bottomLimit + 1e-8);
+        }
+    }
+
+    // Real spring trajectory crossing both p=1 (collapse) and p=0 (expand): verify smooth step velocity across boundary.
+    for (int expanding = 0; expanding <= 1; expanding++) {
+        double x = expanding ? 1.0 : 0.0;
+        double goal = expanding ? 0.0 : 1.0;
+        double v = 0.0;
+        double blend = expanding ? 1.0 : 0.0;
+        DKSiriaiApplySwipeImpulse(x, goal, &v, expanding ? 1000.0 : -1000.0);
+        DKFeedSpringConfig cfg = DKSiriaiResolveSpringConfig(0, 0, 1000.0, expanding);
+        DKSiriaiLiquidGeometry prev = siriai(f, x, 1.0, blend, 0.0);
+        int crossedBoundary = 0;
+        for (int frame = 0; frame < 180; frame++) {
+            double prevX = x;
+            x = DKFeedSpringStepConfigured(x, goal, &v, 1.0 / 120.0, cfg);
+            DKSiriaiLiquidGeometry cur = siriai(f, x, 1.0, blend, 0.0);
+            if ((!expanding && prevX < 1.0 && x > 1.0) || (expanding && prevX > 0.0 && x < 0.0)) {
+                crossedBoundary = 1;
+                // Crossing the endpoint into overtravel must stay smooth without an abrupt width/height jump.
+                CHECK(fabs(cur.width - prev.width) < 4.5);
+                CHECK(fabs(cur.height - prev.height) < 2.5);
+            }
+            prev = cur;
+        }
+        CHECK(crossedBoundary == 1);
+    }
+}
+
+static void check_breath_takeover_soft_pause_and_hysteresis(void) {
+    // 8.1: SiriAI breath interruption continuous takeover (no upward jump, smooth return to 1.0, monotonic fade)
+    double scaleAtTrough = DKSiriaiBreathTakeoverScale(0.84, 0.84 * 0.90);
+    CHECK(fabs(scaleAtTrough - 0.90) < 1e-6);
+    CHECK(fabs(DKSiriaiBreathTakeoverScale(0.0, 0.5) - 1.0) < 1e-9);
+    CHECK(fabs(DKSiriaiBreathTakeoverScale(0.84, NAN) - 1.0) < 1e-9);
+    double s = scaleAtTrough;
+    for (int f = 0; f < 120; f++) {
+        double next = DKSiriaiBreathTakeoverStep(s, 1.0 / 120.0);
+        CHECK(next >= s - 1e-12 && next <= 1.0 + 1e-12);
+        CHECK(next - s < 0.02);
+        s = next;
+    }
+    CHECK(fabs(s - 1.0) < 1e-6);
+
+    // 8.2: Gesture-idle soft pause predicate
+    CHECK(DKFeedCanSoftPauseWhileFollowing(1, 1, 1, 1, 1, 0) == 1);
+    CHECK(DKFeedCanSoftPauseWhileFollowing(0, 1, 1, 1, 1, 0) == 0);
+    CHECK(DKFeedCanSoftPauseWhileFollowing(1, 0, 1, 1, 1, 0) == 0);
+    CHECK(DKFeedCanSoftPauseWhileFollowing(1, 1, 0, 1, 1, 0) == 0);
+    CHECK(DKFeedCanSoftPauseWhileFollowing(1, 1, 1, 0, 1, 0) == 0);
+    CHECK(DKFeedCanSoftPauseWhileFollowing(1, 1, 1, 1, 0, 0) == 0);
+    CHECK(DKFeedCanSoftPauseWhileFollowing(1, 1, 1, 1, 1, 1) == 0);
+
+    // 8.5: Touch handoff hysteresis (no tiny-dot taps, no reverse-drag chatter across deadband)
+    CHECK(!DKFeedDockControlAcceptsTouchWithHysteresis(0.08, 8.0, 1));   // exits well before unreadable dot
+    CHECK(!DKFeedDockControlAcceptsTouchWithHysteresis(0.15, 24.0, 1));  // alpha below exit threshold
+    CHECK(!DKFeedDockControlAcceptsTouchWithHysteresis(0.30, 17.5, 1));  // span below exit threshold
+    CHECK(DKFeedDockControlAcceptsTouchWithHysteresis(0.18, 20.0, 1));   // stays interactive inside deadband
+    CHECK(!DKFeedDockControlAcceptsTouchWithHysteresis(0.18, 20.0, 0));  // does NOT re-enter inside deadband
+    CHECK(!DKFeedDockControlAcceptsTouchWithHysteresis(0.23, 25.0, 0));  // alpha below enter threshold
+    CHECK(!DKFeedDockControlAcceptsTouchWithHysteresis(0.30, 21.0, 0));  // span below enter threshold
+    CHECK(DKFeedDockControlAcceptsTouchWithHysteresis(0.24, 22.0, 0));   // clean re-entry
+    CHECK(!DKFeedDockControlAcceptsTouchWithHysteresis(NAN, 30.0, 1));
+
+    // 8.4: Variable frame rate + long-frame dt (1/30s) consistency for fast-swipe follow
+    for (int siri = 0; siri <= 1; siri++) {
+        DKFeedSpringConfig cfg = siri ? DKSiriaiResolveSpringConfig(1, 0, 1000.0, 0)
+                                      : DKTikTokResolveSpringConfig(1, 0, 1000.0);
+        double x30 = 0.0, v30 = 0.0, x120 = 0.0, v120 = 0.0;
+        for (int step = 0; step < 15; step++) {
+            double target = DKFeedContinuousDragTarget(0.0, -1, (step + 1) * 3.0);
+            x30 = DKFeedSpringStepConfigured(x30, target, &v30, 1.0 / 30.0, cfg);
+            for (int sub = 0; sub < 4; sub++) {
+                x120 = DKFeedSpringStepConfigured(x120, target, &v120, 1.0 / 120.0, cfg);
+            }
+            CHECK(isfinite(x30) && isfinite(v30) && fabs(x30 - x120) < 0.06);
+        }
+    }
+}
+
 static void check_paths(DockFixture f) {
     check_tiktok_endpoint_velocity(f);
+    check_siriai_endpoint_velocity(f);
     static const int steps = 1024;
     for (int direction = 0; direction <= 1; direction++) {
         double priorTikTok = 0.0;
@@ -271,6 +380,7 @@ int main(void) {
     check_rapid_reverse_at_both_cadences(0);
     check_rapid_reverse_at_both_cadences(1);
     check_line_and_touch();
+    check_breath_takeover_soft_pause_and_hysteresis();
     printf("PASS: %u Dock refinement sweep checks\n", checks);
     return EXIT_SUCCESS;
 }
