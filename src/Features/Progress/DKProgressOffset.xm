@@ -55,6 +55,7 @@ static BOOL gDKProgressDockRefreshScheduled;
 @interface DKProgressDockRecord : NSObject
 @property (nonatomic, weak) AWEPlayInteractionViewController *page;
 @property (nonatomic, weak) UIView *progressContainer;
+@property (nonatomic, weak) UIView *anchoredTrackContainer;
 @property (nonatomic, strong) NSHashTable<UIView *> *tracks;
 @property (nonatomic, weak) UIView *relatedStack;
 @property (nonatomic, weak) UIView *leftStack;
@@ -63,8 +64,13 @@ static BOOL gDKProgressDockRefreshScheduled;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSDictionary *> *samples;
 @property (nonatomic, copy) NSString *itemID;
 @property (nonatomic) BOOL needsTextMeasurement;
+@property (nonatomic) BOOL deferredTextMeasurement;
 @property (nonatomic) BOOL deferredDockSync;
 @property (nonatomic) BOOL managed;
+@property (nonatomic) BOOL hasNativeTrackBottom;
+@property (nonatomic) CGFloat nativeTrackBottom;
+@property (nonatomic) CGFloat anchoredContainerBottom;
+@property (nonatomic) CGSize measuredRootSize;
 @property (nonatomic) CGFloat dockTop;
 @property (nonatomic) CGFloat progressHeight;
 @property (nonatomic) CGFloat upperBottom;
@@ -163,16 +169,25 @@ static CGFloat DKProgressDockTop(AWEPlayInteractionViewController *page) {
     return CGRectGetMinY(root.bounds) + CGRectGetMinY(dock) - pageTop;
 }
 
-static void DKProgressDockApplyTrack(UIView *container, CGFloat lift) {
+static void DKProgressDockApplyTrack(UIView *container, CGFloat lift, BOOL motionBusy) {
     AWEFeedProgressSlider *slider = DKProgressOffsetSliderIn(container);
     AWEDProgressCoreContainer *core = DKProgressOffsetCore(slider);
     AWEArchEventDataController *edc = [core respondsToSelector:@selector(edc)] ? [core edc] : nil;
     AWEDProgressStateChangeContainer *state = DKProgressOffsetStateOf(core);
     if (!edc || ![state respondsToSelector:@selector(reapplyCurrentStateAppearance)]) return;
-    CGFloat previous = [objc_getAssociatedObject(edc, &kDKProgressDockLiftKey) doubleValue];
-    if (fabs(previous - lift) < 0.001) return;
+    CGFloat committed = [objc_getAssociatedObject(edc, &kDKProgressDockLiftKey) doubleValue];
+    if (motionBusy) {
+        // 60/120Hz 跟手拖动与弹簧过渡期间通过纯 GPU 平移容器与 Dock 同帧原子提交，
+        // 彻底消除每帧调用 reapplyCurrentStateAppearance 引发的 1pt 整数阶梯跳动与 viewDidLayoutSubviews 布局风暴。
+        DKAdjustSetDockTranslation(container, -(lift - committed));
+        return;
+    }
+    if (fabs(DKAdjustDockTranslation(container)) > 1e-4) {
+        DKAdjustSetDockTranslation(container, 0.0);
+    }
+    if (fabs(committed - lift) < 0.001) return;
     objc_setAssociatedObject(edc, &kDKProgressDockLiftKey, lift != 0 ? @(lift) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    // 原生策略一起更新轨道、章节点、拖动热区和读数。
+    // 静止落定后由原生策略一次性对齐轨道、章节点、拖动热区和读数。
     [state reapplyCurrentStateAppearance];
 }
 
@@ -217,14 +232,20 @@ static UIView *DKProgressDockActiveTrack(UIView *root, NSArray<UIView *> *contai
 static void DKProgressOffsetClearDock(DKProgressDockRecord *record, UIView *root) {
     if (!record.managed) return;
     [record.text restore];
-    if (record.progressContainer.superview == root) DKProgressDockApplyTrack(record.progressContainer, 0);
+    if (record.progressContainer.superview == root) DKProgressDockApplyTrack(record.progressContainer, 0, NO);
     record.progressContainer = nil;
+    record.anchoredTrackContainer = nil;
+    record.hasNativeTrackBottom = NO;
+    record.nativeTrackBottom = 0;
+    record.anchoredContainerBottom = 0;
+    record.measuredRootSize = CGSizeZero;
     record.leftStack = nil;
     record.rightStack = nil;
     record.relatedStack = nil;
     record.progressHeight = 0;
     record.upperBottom = NAN;
     record.needsTextMeasurement = YES;
+    record.deferredTextMeasurement = NO;
     record.managed = NO;
 }
 
@@ -276,24 +297,47 @@ static void DKProgressOffsetSyncDock(UIView *root) {
     CGFloat mountedHeight = 0;
     UIView *container = DKProgressDockActiveTrack(root, record.tracks.allObjects, &track, &applied, &mountedHeight);
     // 原生拖动进度时锁定轨道和上方文字，结束回调按 Dock 的当前帧对齐。
-    if (DKProgressDockGestureActive(DKProgressOffsetSliderIn(container ?: record.progressContainer), root)) return;
+    UIView *activeContainer = container ?: record.progressContainer;
+    if (DKProgressDockGestureActive(DKProgressOffsetSliderIn(activeContainer), root)) {
+        if (activeContainer && fabs(DKAdjustDockTranslation(activeContainer)) > 1e-4) {
+            CGFloat pendingDelta = -DKAdjustDockTranslation(activeContainer);
+            AWEFeedProgressSlider *activeSlider = DKProgressOffsetSliderIn(activeContainer);
+            AWEDProgressCoreContainer *core = DKProgressOffsetCore(activeSlider);
+            AWEArchEventDataController *edc = [core respondsToSelector:@selector(edc)] ? [core edc] : nil;
+            CGFloat committed = [objc_getAssociatedObject(edc, &kDKProgressDockLiftKey) doubleValue];
+            DKProgressDockApplyTrack(activeContainer, committed + pendingDelta, NO);
+        }
+        return;
+    }
     UIView *related = [page respondsToSelector:@selector(bottomContainerView)] ? page.bottomContainerView : nil;
     UIView *left = [page respondsToSelector:@selector(leftContainerView)] ? page.leftContainerView : nil;
     UIView *right = [page respondsToSelector:@selector(rightContainerView)] ? page.rightContainerView : nil;
     if (!record.text) record.text = [DKFeedDockTextLayout new];
-    if (!record.managed || record.needsTextMeasurement || record.leftStack != left
-        || record.rightStack != right || record.relatedStack != related) {
-        NSString *itemID = DKProgressDockItemID(page);
-        if (itemID.length && record.itemID.length && ![itemID isEqualToString:record.itemID]) {
+    BOOL motionBusy = DKGlassTabBarFeedMotionBusy();
+    if (!motionBusy && record.deferredTextMeasurement) {
+        record.needsTextMeasurement = YES;
+        record.deferredTextMeasurement = NO;
+    }
+    NSString *itemID = DKProgressDockItemID(page);
+    BOOL itemChanged = itemID.length && record.itemID.length && ![itemID isEqualToString:record.itemID];
+    BOOL structureChanged = !record.managed || itemChanged || record.leftStack != left
+        || record.rightStack != right || record.relatedStack != related
+        || !CGSizeEqualToSize(record.measuredRootSize, root.bounds.size);
+    if (structureChanged || (record.needsTextMeasurement && !motionBusy)) {
+        if (itemChanged) {
             [record.text restore];
             [record.samples removeAllObjects];
             record.progressHeight = 0;
+            record.hasNativeTrackBottom = NO;
+            record.anchoredTrackContainer = nil;
         }
         if (itemID.length) record.itemID = itemID;
         [record.text measureInRoot:root left:left right:right related:related];
         record.nativeUpperBottom = [record.text contentBottomBeforeLeftLift:DKInfoAppearanceOffset(left)
             rightLift:DKInteractionAppearanceOffset(right) relatedLift:DKAdjustValue(DKKeyRelatedBarOffset)];
+        record.measuredRootSize = root.bounds.size;
         record.needsTextMeasurement = NO;
+        record.deferredTextMeasurement = NO;
     }
     record.relatedStack = related;
     record.leftStack = left;
@@ -306,18 +350,33 @@ static void DKProgressOffsetSyncDock(UIView *root) {
     CGFloat target = dockTop - DKProgressDockGap;
     if (record.progressHeight > 0) target -= record.progressHeight + DKProgressDockGap;
     if (container) {
+        // 锚定单个稳定进度容器的原生底边基准，严禁每帧回读被抖音像素取整后的 slider.frame，
+        // 彻底杜绝 0.5pt 坐标量化误差回流造成的进度条/文案高频微震荡。
+        CGFloat containerDockTy = DKAdjustDockTranslation(container);
+        CGFloat containerBottomInRoot = CGRectGetMaxY(DKAdjustLayoutFrame(container));
+        BOOL trackAnchorValid = record.hasNativeTrackBottom
+            && record.anchoredTrackContainer == container
+            && fabs(record.anchoredContainerBottom - containerBottomInRoot) < 0.5
+            && CGSizeEqualToSize(record.measuredRootSize, root.bounds.size);
+        if (!trackAnchorValid) {
+            CGFloat untranslatedMaxY = CGRectGetMaxY(track) - containerDockTy;
+            record.nativeTrackBottom = untranslatedMaxY + applied.doubleValue;
+            record.anchoredTrackContainer = container;
+            record.anchoredContainerBottom = containerBottomInRoot;
+            record.hasNativeTrackBottom = YES;
+        }
         CGFloat progressLift = DKAdjustValue(DKKeyProgressOffset);
         DKProgressDockGeometry geometry = DKProgressDockSolve(
-            CGRectGetMaxY(track) + applied.doubleValue, CGRectGetHeight(track), dockTop, upper,
+            record.nativeTrackBottom, CGRectGetHeight(track), dockTop, upper,
             progressLift, 0);
         if (geometry.valid) {
             if (record.progressContainer != container && record.progressContainer.superview == root) {
-                DKProgressDockApplyTrack(record.progressContainer, 0);
+                DKProgressDockApplyTrack(record.progressContainer, 0, NO);
             }
             record.progressContainer = container;
             record.progressHeight = CGRectGetHeight(track);
             target = geometry.progressTop + progressLift - DKProgressDockGap;
-            DKProgressDockApplyTrack(container, geometry.automaticProgressLift);
+            DKProgressDockApplyTrack(container, geometry.automaticProgressLift, motionBusy);
         }
     }
     CGFloat textLift = isfinite(upper) ? upper - target : 0;
@@ -379,13 +438,20 @@ static void DKProgressOffsetScheduleDockRefresh(void) {
 }
 
 void DKProgressOffsetStackDidLayout(UIView *stack) {
+    if (gDKProgressDockRefreshing) return;
     AWEPlayInteractionViewController *page = (id)DKPlayInteractionControllerForView(stack);
     if (!page || stack.superview != page.viewIfLoaded) return;
     BOOL info = [page respondsToSelector:@selector(leftContainerView)] && page.leftContainerView == stack;
     BOOL interaction = [page respondsToSelector:@selector(rightContainerView)] && page.rightContainerView == stack;
     BOOL related = [page respondsToSelector:@selector(bottomContainerView)] && page.bottomContainerView == stack;
     if (!info && !interaction && !related) return;
-    DKProgressDockRegister(page).needsTextMeasurement = YES;
+    DKProgressDockRecord *record = DKProgressDockRegister(page);
+    if (DKGlassTabBarFeedMotionBusy() && record.managed
+        && CGSizeEqualToSize(page.viewIfLoaded.bounds.size, record.measuredRootSize)) {
+        record.deferredTextMeasurement = YES;
+        return;
+    }
+    record.needsTextMeasurement = YES;
     DKProgressOffsetScheduleDockRefresh();
 }
 
@@ -455,8 +521,11 @@ void DKProgressOffsetLayoutContainer(UIView *container) {
     [gDKProgressOffsetContainers addObject:container];
     DKProgressDockRecord *record = DKProgressDockRegister((id)DKPlayInteractionControllerForView(container));
     if (!record.tracks) record.tracks = [NSHashTable weakObjectsHashTable];
-    [record.tracks addObject:container];
-    if (!gDKProgressDockRefreshing) DKProgressOffsetScheduleDockRefresh();
+    BOOL isNewTrack = ![record.tracks containsObject:container];
+    if (isNewTrack) [record.tracks addObject:container];
+    if (!gDKProgressDockRefreshing && (isNewTrack || !DKGlassTabBarFeedMotionBusy() || !record.managed)) {
+        DKProgressOffsetScheduleDockRefresh();
+    }
     CGFloat base = 0;
     if (DKProgressOffsetMeasureBar(container, &base)) DKProgressOffsetStoreBase(DKKeyProgressBaseBottom, base);
 }
@@ -635,8 +704,15 @@ NSString *DKProgressOffsetStatus(void) {
 - (void)viewDidLayoutSubviews {
     %orig;
     DKProgressDockRecord *record = objc_getAssociatedObject(self.viewIfLoaded, &kDKProgressDockRecordKey);
-    // 评论退场或离屏页重新入屏时，重取当前进度并重测原生行位。
+    // 评论退场或离屏页重新入屏时，重取当前进度并重测原生行位；
+    // 120Hz 动态 Dock 滑动期间延后文本重测至落定帧，杜绝每帧主线程 NSLayoutManager 卡顿风暴。
     if (record.managed || record.deferredDockSync) {
+        if (gDKProgressDockRefreshing
+            || (DKGlassTabBarFeedMotionBusy() && record.managed
+                && CGSizeEqualToSize(self.viewIfLoaded.bounds.size, record.measuredRootSize))) {
+            record.deferredTextMeasurement = YES;
+            return;
+        }
         record.needsTextMeasurement = YES;
         DKProgressOffsetScheduleDockRefresh();
     }

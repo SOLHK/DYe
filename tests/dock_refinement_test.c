@@ -531,6 +531,118 @@ static void check_tiktok_liquid_micro_and_rebound(void) {
     CHECK(equal(rmOpt.rimOpacity, 0.0) && equal(rmOpt.shadowOpacity, 0.0) && equal(rmOpt.liftY, 0.0));
 }
 
+static void check_anti_jitter_monotonicity_hysteresis_and_frame_timing(void) {
+    // 1. TikTok 0%->100% full collapse & 100%->0% full expand: ZERO macro/micro seesaw, ZERO release snap-down!
+    // Reproduces the exact beta11 real-device regression (dockTop reversed -1.5pt at 75%->100% and dropped +5.16pt on release).
+    const double restW = 324.0, restH = 62.0, compactW = 262.4, cam = 0.0, gap = 0.0, baseScale = 1.0, bottomLimit = 83.0;
+    for (int startedCompact = 0; startedCompact <= 1; startedCompact++) {
+        DKFeedPanState pan;
+        DKFeedPanReset(&pan, startedCompact, 0, startedCompact ? 1.0 : 0.0);
+        DKTikTokMicroTracker tracker;
+        DKTikTokMicroTrackerReset(&tracker);
+        double shown = startedCompact ? 1.0 : 0.0;
+        double vel = 0.0, stretch = 0.0, micro = 0.0, microVel = 0.0;
+        int microCross = 0;
+        double blend = startedCompact ? 1.0 : 0.0;
+        int intent = startedCompact ? 1 : 0;
+        const double dt = 1.0 / 120.0;
+        double prevTop = 0.0;
+        double peakCollapseTop = 0.0;
+        double topAtRelease = 0.0;
+        for (int frame = 1; frame <= 60; frame++) {
+            double y = startedCompact ? (frame * 1.4) : (-frame * 1.4);
+            double velY = startedCompact ? 168.0 : -168.0;
+            DKFeedPanDecision dec = DKFeedPanStep(&pan, 0.0, y, velY, -y, fmax(0.0, fmin(1.0, shown)), 0);
+            double target = (dec.action == DKFeedPanActionUpdate) ? dec.tiktokDragTarget : shown;
+            double pull = DKTikTokMicroTrackerStep(&tracker, y);
+            double microGoal = DKTikTokMicroTargetForDrag(pull, fmax(0.0, fmin(1.0, shown)), startedCompact);
+            intent = DKFeedResolveExpandingIntent(1, startedCompact, target, shown, intent);
+            double prevV = vel;
+            DKFeedSpringConfig cfg = DKTikTokResolveSpringConfig(1, 0, fabs(velY));
+            shown = DKFeedSpringStepConfigured(shown, target, &vel, dt, cfg);
+            stretch = DKTikTokStretchStep(stretch, 0.5 * (prevV + vel), dt);
+            micro = DKTikTokMicroSpringStep(micro, microGoal, &microVel, &microCross, dt, 1, fabs(velY));
+            blend = DKTikTokDirectionBlendStep(blend, intent, dt);
+            DKTikTokDockGeometry g = DKTikTokDockShapeLiquid(
+                restW, restH, compactW, cam, gap, baseScale, bottomLimit,
+                shown, stretch, micro, blend, 0, 0, NULL);
+            double dockTop = 873.0 + (g.capsuleCenterY - g.capsuleHeight * 0.5);
+            if (frame > 1) {
+                CHECK(fabs(dockTop - prevTop) < 0.75);
+                // Once past initial micro pickup (p >= 0.25 for collapse, p <= 0.75 for expand),
+                // dockTop must move cleanly toward destination without reversing against macro travel!
+                if (!startedCompact && shown >= 0.25) {
+                    CHECK(dockTop >= peakCollapseTop - 0.12);
+                }
+                if (startedCompact && shown <= 0.75) {
+                    CHECK(dockTop <= prevTop + 0.12);
+                }
+            }
+            if (dockTop > peakCollapseTop) peakCollapseTop = dockTop;
+            prevTop = dockTop;
+            topAtRelease = dockTop;
+        }
+        // At 100% collapse (or 0% expand) before release, micro has cleanly handed off to macro -> ZERO 5pt release snap!
+        double settledGoal = startedCompact ? 0.0 : 1.0;
+        DKTikTokDockGeometry settled = DKTikTokDockShapeLiquid(
+            restW, restH, compactW, cam, gap, baseScale, bottomLimit,
+            settledGoal, 0.0, 0.0, startedCompact ? 1.0 : 0.0, 0, 0, NULL);
+        double settledTop = 873.0 + (settled.capsuleCenterY - settled.capsuleHeight * 0.5);
+        CHECK(fabs(topAtRelease - settledTop) < 0.65);
+        CHECK(fabs(micro) < 0.02);
+    }
+
+    // 2. Exact C1 continuity across pullPts=0 at BOTH expanded (0) and compact (1)
+    const double eps = 1e-6;
+    for (int sc = 0; sc <= 1; sc++) {
+        double p = sc ? 0.82 : 0.18;
+        double sUp = (DKTikTokMicroTargetForDrag(eps, p, sc) - DKTikTokMicroTargetForDrag(0.0, p, sc)) / eps;
+        double sDn = (DKTikTokMicroTargetForDrag(0.0, p, sc) - DKTikTokMicroTargetForDrag(-eps, p, sc)) / eps;
+        CHECK(sUp > 0.0 && fabs(sUp - sDn) < 1e-5);
+    }
+
+    // 3. Direction-intent hysteresis: small thumb jiggle (+/-0.012 progress) at mid-stroke (p=0.50)
+    // NEVER flips expandBlend 0<->1 -> eliminates SiriAI +/-10pt width tremor and TikTok bloom chatter!
+    for (int initialIntent = 0; initialIntent <= 1; initialIntent++) {
+        int intent = initialIntent;
+        double blend = initialIntent ? 1.0 : 0.0;
+        double shown = 0.50;
+        DKSiriaiLiquidGeometry baseSiri = DKSiriaiLiquidShape(254.0, 62.0, 62.0, 12.0, 83.0, shown, 1.0, blend, 0.0);
+        for (int i = 0; i < 40; i++) {
+            double jiggleGoal = shown + ((i % 2 == 0) ? 0.012 : -0.012);
+            intent = DKFeedResolveExpandingIntent(1, 0, jiggleGoal, shown, intent);
+            CHECK(intent == initialIntent);
+            blend = DKSiriaiDirectionBlendStep(blend, intent, 1.0 / 120.0);
+            DKSiriaiLiquidGeometry curSiri = DKSiriaiLiquidShape(254.0, 62.0, 62.0, 12.0, 83.0, shown, 1.0, blend, 0.0);
+            CHECK(fabs(curSiri.width - baseSiri.width) < 1e-9);
+        }
+        // Genuine reversal exceeding hysteresis (> 0.018) immediately switches intent cleanly
+        double reverseGoal = initialIntent ? (shown + 0.03) : (shown - 0.03);
+        int switched = DKFeedResolveExpandingIntent(1, 0, reverseGoal, shown, intent);
+        CHECK(switched == !initialIntent);
+    }
+
+    // 4. ProMotion mixed-cadence dt sanitization (60Hz <-> 80Hz <-> 120Hz, targetTimestamp step-back, 50ms hitch, soft-pause wakeup)
+    double lastFrame = 0.0;
+    // Wakeup from soft-pause: uses (target - timestamp) = 1/120s
+    double dt0 = DKFeedSanitizeFrameDelta(10.008333, 10.000000, &lastFrame);
+    CHECK(fabs(dt0 - (1.0 / 120.0)) < 1e-5 && fabs(lastFrame - 10.008333) < 1e-6);
+    // ProMotion 60Hz -> 120Hz step-up where targetTimestamp temporarily steps back by 4ms:
+    // MUST stay positive, finite, bounded, and NEVER regress lastFrame backwards!
+    double dtBack = DKFeedSanitizeFrameDelta(10.004000, 9.995667, &lastFrame);
+    CHECK(dtBack >= (1.0 / 240.0) && dtBack <= (1.0 / 30.0));
+    CHECK(fabs(lastFrame - 10.008333) < 1e-6);
+    // Normal 60Hz frame (+16.67ms)
+    double dt60 = DKFeedSanitizeFrameDelta(10.025000, 10.008333, &lastFrame);
+    CHECK(fabs(dt60 - 0.016667) < 1e-4);
+    // Video decode hitch (+75ms): clamped to 1/30s (never explodes velocity)
+    double dtHitch = DKFeedSanitizeFrameDelta(10.100000, 10.083333, &lastFrame);
+    CHECK(fabs(dtHitch - (1.0 / 30.0)) < 1e-6);
+    // Non-finite input guard
+    double dtNan = DKFeedSanitizeFrameDelta(NAN, NAN, &lastFrame);
+    CHECK(isfinite(dtNan) && dtNan >= (1.0 / 240.0) && dtNan <= (1.0 / 30.0));
+}
+
 int main(void) {
     for (size_t i = 0; i < sizeof(fixtures) / sizeof(fixtures[0]); i++) check_paths(fixtures[i]);
     check_rapid_reverse_at_both_cadences(0);
@@ -538,6 +650,7 @@ int main(void) {
     check_line_and_touch();
     check_breath_takeover_soft_pause_and_hysteresis();
     check_tiktok_liquid_micro_and_rebound();
+    check_anti_jitter_monotonicity_hysteresis_and_frame_timing();
     printf("PASS: %u Dock refinement sweep checks\n", checks);
     return EXIT_SUCCESS;
 }

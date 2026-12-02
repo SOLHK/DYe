@@ -72,13 +72,22 @@ static inline double DKTikTokMicroResponseFromPull(double pullPts) {
     return -0.86 * tanh(kDown * d + 0.10 * d * tanh(d));
 }
 
-// 端点保持 100% 完整微幅反馈；中段宏形变期间平滑衰减至 65%，避免与展开/紧凑过渡叠加过度形变。
-static inline double DKTikTokMicroTargetForProgress(double pullPts, double macroProgress) {
+// 微交互到宏展开/收起的平滑交接（严格过零 C1 连续，消除 75%→100% 反向打架与松手 5pt 骤降）：
+// - 静息起手微幅区间（travel < 0.08）：保留 100% 细腻悬浮/压缩反馈（紧凑态按 78% 克制比例）；
+// - 进入宏展开/收缩行程（travel ∈ [0.08, 0.48]）：平滑将垂直位移控制权移交宏曲线，抵达另一端精确归零。
+static inline double DKTikTokMicroTargetForDrag(double pullPts, double macroProgress, int startedCompact) {
     double raw = DKTikTokMicroResponseFromPull(pullPts);
+    if (raw == 0.0) return 0.0;
     double p = isfinite(macroProgress) ? fmax(0.0, fmin(1.0, macroProgress)) : 0.0;
-    const double pi = 3.14159265358979323846;
-    double envelope = 1.0 - 0.35 * sin(pi * p);
-    return raw * envelope;
+    double travel = startedCompact ? (1.0 - p) : p;
+    double handoff = 1.0 - DKSiriaiSmoothstep(0.08, 0.48, travel);
+    double scale = startedCompact ? 0.78 : 1.0;
+    return raw * handoff * scale;
+}
+
+// 兼容无起手态参数的单端调用（默认展开起手）。
+static inline double DKTikTokMicroTargetForProgress(double pullPts, double macroProgress) {
+    return DKTikTokMicroTargetForDrag(pullPts, macroProgress, 0);
 }
 
 // 直接拖动 TikTok Dock 时的纵横手势门控：仅在明确纵向意图时介入，绝不抢占 iOS 26 横向拖动选中胶囊手势。
@@ -258,8 +267,8 @@ static inline DKTikTokLiquidOptics DKTikTokEvaluateLiquidOptics(double micro, do
 
     double m2 = m * m;
     out.micro = m;
-    // 纵向位移：上提轻盈悬浮至 -5.4pt，下拉沉稳缓冲至 +2.72pt，过零斜率严格 C1 一致（-4.2 pt/unit）。
-    out.liftY = (-4.2 * m - 1.2 * m2) * scaleBase;
+    // 纵向位移：上提轻盈悬浮至 -4.75pt，下拉沉稳缓冲至 +2.41pt，过零斜率严格 C1 一致（-3.7 pt/unit），克制不发飘。
+    out.liftY = (-3.7 * m - 1.05 * m2) * scaleBase;
     // 玻璃形变：上提轻微纵伸(+3.6%)/横敛(-1.8%)，下拉纵向压缩(-4.4%)/横向柔展(+2.5%)。
     out.scaleY = fmax(0.92, fmin(1.06, 1.0 + 0.044 * m - 0.008 * m2));
     out.scaleX = fmax(0.95, fmin(1.05, 1.0 - 0.024 * m + 0.006 * m2));

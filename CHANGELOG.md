@@ -1,5 +1,29 @@
 # 更新日志
 
+## 2.0.2beta12
+
+### TikTok & SiriAI 动态 Dock 画面抖动专项修复与交互性能重构
+
+- **根治清透液态玻璃拖动黑闪与离屏遮罩开销（`DKGlassTabBar.xm`）**：
+  - 实机录屏与 `view-tree.txt` 实证定位：在 iOS 26/27 `UIGlassEffect`（`CABackdropLayer` / `CASDFLayer`）祖先层 `gBar.layer` / `gPlusKey.layer` 上写入 `shadowOpacity` / `shadowPath` 会破坏清透液态玻璃背景采样，导致拖动/回弹期间整块胶囊闪黑；同时带 `.mask` 的 `CAGradientLayer` 会在 `platter.layer` 内触发逐帧离屏遮罩合成。
+  - 修复：液态玻璃档严禁在 `gBar.layer` / `gPlusKey.layer` 上设置任何阴影（仅在柔性粉雾档安全调制既有 `DKVideoMatteBackdropLayer` 阴影）；将带 `.mask` 的渐变描边替换为无遮罩纯双弧 `CAShapeLayer`（`fillColor = NULL`，零离屏合成、零 `CGColor` 数组重建，每帧仅更新 2 个 GPU 浮点 `opacity`，静息 `hidden = YES`）。
+- **彻底消除 TikTok 宏/微通道纵向反向打架与松手 5pt 骤降（`DKTikTokDockLiquid.h` / `DKGlassTabBar.xm`）**：
+  - 真机 `probe/tabbar.txt` 实证定位：`2.0.2beta11` 中微上提通道（`-5.4pt`）在宏收缩至 100% 时仍未退出，导致 `dockTop` 在 `75%→100%` 倒涨 `-1.50pt`（`877.93 → 876.44`），松手后又骤降 `+5.16pt` 至 `881.60pt` 并连带整套视频 HUD 剧烈上下抖动。
+  - 修复：引入过零严格 C1 连续的 `DKTikTokMicroTargetForDrag` 宏/微交接模型，起手微幅区保持完整细腻上提悬浮/下拉压缩反馈，进入宏展开/收缩行程（`travel ∈ [0.08, 0.48]`）平滑移交控制权至宏曲线，确保 `0%→100%` 与 `100%→0%` 全程单调推进、零折返、零松手骤降。
+- **彻底根治 120Hz 进度条布局风暴、1pt 阶梯跳动与 0.50pt 像素量化反馈环（`DKProgressOffset.xm` / `DKGlassTabBar.h`）**：
+  - 真机 `probe/tabbar.txt` 实证定位：TikTok 与 SiriAI 滑动期间，每帧调用 `[state reapplyCurrentStateAppearance]` 既导致抖音对 `slider.frame` 执行整数像素取整（引发 1pt 阶梯跳动与 `0.50pt` 原生底边回流震荡），又触发 `AWEPlayInteractionViewController viewDidLayoutSubviews` 级联将 `needsTextMeasurement` 置脏，在 120Hz 主线程反复执行全树 `NSLayoutManager` 文本测量。
+  - 修复：按稳定 `(container, itemID, rootBounds, containerBottom)` 单次锚定 `record.nativeTrackBottom`，阻断像素取整反馈循环；在 `DKGlassTabBarFeedMotionBusy()` 期间通过 `DKAdjustSetDockTranslation(container, ...)` 纯 GPU 浮点平移进度条容器（与 Dock、左右/底部文案在同一 `CATransaction` 原子提交，零 `reapplyCurrentStateAppearance`、零 `viewDidLayoutSubviews` 布局重算、零 1pt 阶梯跳动），落定或进度拖动接管时一次性回写原生 `slider.frame` 并执行延后文本测量。
+- **消除 SiriAI & TikTok 方向编排颤动、27 倍矩阵求逆震颤、ProMotion 帧时间毛刺与静息亚像素残留（`DKSiriaiDockMotion.h` / `DKGlassTabBar.xm`）**：
+  - 新增 `DKFeedResolveExpandingIntent` 方向编排迟滞带（`±0.018`），防止拇指停顿或微小颤动触发 `expandBlend` 0↔1 反复翻转（彻底消除 SiriAI 中段 `±10pt` 宽度震颤与 TikTok 宽度微抖）。
+  - 新增 `DKFeedSanitizeFrameDelta` 单调归一化 ProMotion（60/80/120Hz）与软暂停唤醒的帧时间间隔，并按 `UIScreen.mainScreen.maximumFramesPerSecond` 自适应配置 `preferredFrameRateRange`（不假设设备恒为 120Hz）。
+  - SiriAI `gSiriaiMinimumFill` 改为基于静止胶囊锚点解析计算本地圆心与逆缩放，彻底消除对 `0.037` 极小矩阵做 `[gBar convertPoint:fromView:]` 求逆产生的 27 倍子像素震颤；`DKGlassManagedTabBar.layoutSubviews` 在动效期间仅轻量复核按钮子层变换，不再越过 `CADisplayLink` 重复刷帧；`DKGlassFinishFeedMotion` 启用精确等值落位（`exact = YES`），彻底消除静息态 `1.0000388 / -0.00288pt` 非单位矩阵残留。
+- **回归测试与兼容**：
+  - 在 `tests/dock_refinement_test.c` 新增 TikTok 0%→100%/100%→0% 单调无折返、SiriAI/TikTok 微颤方向迟滞、过零 C1 连续性与 ProMotion 混频/掉帧/时间戳回退归一化 C11 回归测试。
+  - 在 `tests/playback_glass_test.m` 新增 `runDynamicDockAntiJitterTests`，在 iOS 26 模拟器中复现整数像素取整与 120Hz 滑动，验证 60 帧拖动期零 `reapplyCurrentStateAppearance`、连续亚像素 12pt 间距及落定后 20 轮重复布局零 `0.50pt` 反馈震荡。
+  - 完整保留既有 Dock 高度、12pt 间距、图标、选中胶囊、4 档玻璃/粉雾材质、SiriAI / TikTok 独立风格与全部 beta11 功能；更新版本号为 `2.0.2beta12`。
+
+验证边界：本版本所有修复均基于用户提交的 `2.0.2beta11` 真机录屏与真机调试导出（`probe/tabbar.txt`、`page/view-tree.txt`、`page/layers.json`）定位根因，并通过 GitHub Actions 执行 C11 物理/抗抖动回归、macOS Foundation 测试、iOS 26 模拟器 UIKit 抗抖动测试及三方案（rootful / rootless / roothide）打包；真机 120Hz ProMotion 实际帧时、视频播放同屏合成连续性与 Instruments Core Animation 指标仍需安装 `2.0.2beta12` 后在真机验证。
+
 ## 2.0.2beta11
 
 ### TikTok 动态 Dock 液态交互高级质感专项升级

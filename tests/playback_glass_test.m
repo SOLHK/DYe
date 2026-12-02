@@ -48,6 +48,8 @@ static long long nativePhase = 1;
 static NSUInteger reapplyCount;
 static BOOL fixtureDockEnabled;
 static BOOL fixtureDockCovered;
+static BOOL fixtureDockMotionBusy;
+static BOOL fixtureNativeSliderRoundsY;
 static __weak UIViewController *fixtureDockPage;
 static UIView *fixtureDockVisual;
 
@@ -104,6 +106,7 @@ BOOL DKFilterIsLive(id model) { return NO; }
 BOOL DKGlassTabBarActive(void) { return glassOn; }
 BOOL DKGlassTabBarFeedIsCovered(UIViewController *page) { return fixtureDockCovered && page == fixtureDockPage; }
 CGFloat DKGlassTabBarCurrentFeedShown(void) { return 0.0; }
+BOOL DKGlassTabBarFeedMotionBusy(void) { return fixtureDockMotionBusy; }
 BOOL DKGlassTabBarFeedLineIsHidden(void) { return NO; }
 DKTabBarCollapseSide DKTabBarCollapseCurrentSide(void) {
     return fixtureDockEnabled ? DKTabBarCollapseSideFeed : DKTabBarCollapseSideOff;
@@ -196,7 +199,9 @@ UIViewController *DKPlayInteractionControllerForView(UIView *view) {
     reapplyCount++;
     CGFloat height = nativePhase == 2 ? 4 : 2;
     CGFloat bottom = CGRectGetHeight(nativeSlider.superview.bounds) - [nativeStrategy posAdjustY];
-    nativeSlider.frame = CGRectMake(12, bottom - height, 416, height);
+    CGFloat y = bottom - height;
+    if (fixtureNativeSliderRoundsY) y = round(y);
+    nativeSlider.frame = CGRectMake(12, y, 416, height);
 }
 @end
 @implementation AWEDPlayerProgressContainerView
@@ -743,6 +748,143 @@ static void runDynamicDockNoRelatedBarSpacingTests(UIViewController *host) {
     fixtureDockPage = nil;
     fixtureDockVisual = nil;
     fixtureImmersiveTable = nil;
+}
+
+static void runDynamicDockAntiJitterTests(UIViewController *host) {
+    // Reproduces real-device 120Hz sliding with Douyin's integer-rounded slider.frame:
+    // 1. During active motion (DKGlassTabBarFeedMotionBusy == YES), progress container moves via pure GPU transform
+    //    with ZERO reapplyCurrentStateAppearance calls, ZERO 1pt staircase jumps, and ZERO mid-drag layout storms.
+    // 2. Even when Douyin rounds slider.frame.origin.y to integers on settle, anchored nativeTrackBottom prevents
+    //    the 0.50pt coordinate feedback oscillation observed in beta11 probe/tabbar.txt.
+    UIView *surface = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 440, 956)];
+    [host.view addSubview:surface];
+    FixtureFeedTable *table = [[FixtureFeedTable alloc] initWithFrame:surface.bounds style:UITableViewStylePlain];
+    table.fixtureCell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    table.fixtureCell.selectionStyle = UITableViewCellSelectionStyleNone;
+    table.dataSource = table;
+    table.rowHeight = 956;
+    table.estimatedRowHeight = 0;
+    table.separatorStyle = UITableViewCellSeparatorStyleNone;
+    table.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    [surface addSubview:table];
+    [table reloadData];
+    [table layoutIfNeeded];
+    fixtureImmersiveTable = table;
+
+    FixtureController *page = [FixtureController new];
+    [host addChildViewController:page];
+    page.view.frame = CGRectMake(0, 0, 440, 873);
+    page.isDisplaying = YES;
+    [table.fixtureCell.contentView addSubview:page.view];
+    [page didMoveToParentViewController:host];
+    fixtureRoot = surface;
+    fixtureDockPage = page;
+    fixtureDockEnabled = NO;
+    fixtureDockMotionBusy = NO;
+    fixtureNativeSliderRoundsY = NO;
+    pureMode = NO;
+    glassOn = YES;
+    fullscreenOn = NO;
+    manualProgressOffset = manualRelatedOffset = manualInfoOffset = manualInteractionOffset = 0;
+
+    page.left = stack(CGRectMake(12, 743, 325, 130), page.view);
+    AWEBaseElementView *captionRow = row(130, 0, page.left);
+    UILabel *captionLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, 96, 220, 22)];
+    captionLabel.text = @"@ anti-jitter caption";
+    [captionRow addSubview:captionLabel];
+
+    AWEDPlayerProgressContainerView *progress = [[AWEDPlayerProgressContainerView alloc]
+        initWithFrame:CGRectMake(0, 673, 440, 200)];
+    [page.view addSubview:progress];
+    AWEFeedProgressSlider *slider = [[AWEFeedProgressSlider alloc]
+        initWithFrame:CGRectMake(12, 196.1, 416, 2)];
+    [progress addSubview:slider];
+    nativeSlider = slider;
+    nativeEDC = [AWEArchEventDataController new];
+    nativeCore = [AWEDProgressCoreContainer new];
+    nativeState = [AWEDProgressStateChangeContainer new];
+    nativeStrategy = [AWEDProgressLayoutFeedStrategy new];
+    nativePhase = 1;
+    slider.progressSliderDelegate = nativeCore;
+
+    UIView *dockHost = [[UIView alloc] initWithFrame:CGRectMake(0, 873, 440, 83)];
+    [surface addSubview:dockHost];
+    fixtureDockVisual = [[UIView alloc] initWithFrame:CGRectMake(58, 0, 324, 62)];
+    [dockHost addSubview:fixtureDockVisual];
+
+    [page.view layoutIfNeeded];
+    DKProgressOffsetStackDidLayout(page.left);
+    [nativeState reapplyCurrentStateAppearance];
+    DKProgressOffsetLayoutContainer(progress);
+
+    // Enable dynamic Dock and settle expanded rest (873.0 -> slider bottom 861.0, exact integer y=859).
+    fixtureDockEnabled = YES;
+    fixtureNativeSliderRoundsY = YES;
+    DKProgressOffsetRefreshDock();
+    expectDockSpacing(surface, slider, captionLabel, 873.0, @"anti-jitter initial rest");
+
+    // Simulate 60 frames of 120Hz active sliding across both TikTok (873->881.6) and SiriAI (881.6->942.5)
+    // with continuous sub-pixel steps AND mid-drag stack layout notifications!
+    fixtureDockMotionBusy = YES;
+    NSUInteger reapplyBeforeDrag = reapplyCount;
+    CGFloat prevTrackY = CGRectGetMaxY([surface convertRect:slider.bounds fromView:slider]);
+    for (int f = 1; f <= 60; f++) {
+        CGFloat top = 873.0 + (69.5 * (CGFloat)f / 60.0);
+        fixtureDockVisual.frame = CGRectMake(58, top - 873.0, 324, 49.6);
+        DKProgressOffsetStackDidLayout(page.left);
+        DKProgressOffsetRefreshDock();
+        CGRect curTrack = [surface convertRect:slider.bounds fromView:slider];
+        expect(near(top - CGRectGetMaxY(curTrack), 12.0),
+               @"active 120Hz drag keeps exact sub-pixel 12pt track gap via GPU translation");
+        expect(near(CGRectGetMinY(curTrack) - dockContentBottom(surface, captionLabel), 12.0),
+               @"active 120Hz drag keeps exact 12pt upper text gap in lockstep");
+        expect(CGRectGetMaxY(curTrack) > prevTrackY,
+               @"active 120Hz drag advances progress track strictly monotonically without staircase stalls");
+        prevTrackY = CGRectGetMaxY(curTrack);
+    }
+    expect(reapplyCount == reapplyBeforeDrag,
+           @"60 frames of 120Hz dragging trigger ZERO native reapplyCurrentStateAppearance layout passes");
+    expect(!CGAffineTransformIsIdentity(progress.transform),
+           @"active 120Hz dragging drives progress container via pure GPU transform");
+
+    // Settle on a fractional top (881.6 -> ideal slider bottom 869.6, Douyin rounds y to 868 -> bottom 870.0 = +0.4pt rounding!)
+    fixtureDockVisual.frame = CGRectMake(58, 881.6 - 873.0, 324, 49.6);
+    fixtureDockMotionBusy = NO;
+    DKProgressOffsetRefreshDock();
+    expect(reapplyCount == reapplyBeforeDrag + 1,
+           @"settling commits native slider appearance exactly once");
+    expect(CGAffineTransformIsIdentity(progress.transform),
+           @"settling clears transient GPU container translation back to exact identity");
+
+    // Repeated layout & refresh passes after integer rounding MUST NOT accumulate or oscillate (0.50pt feedback bug!)
+    CGRect settledSliderFrame = slider.frame;
+    CGAffineTransform settledLeftTransform = page.left.transform;
+    NSUInteger reapplyAtSettle = reapplyCount;
+    for (int pass = 0; pass < 20; pass++) {
+        [progress setNeedsLayout];
+        [progress layoutIfNeeded];
+        DKProgressOffsetStackDidLayout(page.left);
+        DKProgressOffsetRefreshDock();
+        expect(CGRectEqualToRect(slider.frame, settledSliderFrame),
+               @"integer-rounded slider.frame never causes 0.5pt coordinate feedback oscillation");
+        expect(CGAffineTransformEqualToTransform(page.left.transform, settledLeftTransform),
+               @"anchored track baseline keeps caption transform motionless across repeated passes");
+    }
+    expect(reapplyCount == reapplyAtSettle,
+           @"anchored nativeTrackBottom prevents repeated reapply oscillation after pixel rounding");
+
+    fixtureNativeSliderRoundsY = NO;
+    fixtureDockMotionBusy = NO;
+    fixtureDockEnabled = NO;
+    DKProgressOffsetRefreshDock();
+    fixtureDockPage = nil;
+    fixtureDockVisual = nil;
+    fixtureImmersiveTable = nil;
+    slider.progressSliderDelegate = nil;
+    [page willMoveToParentViewController:nil];
+    [page.view removeFromSuperview];
+    [page removeFromParentViewController];
+    [surface removeFromSuperview];
 }
 
 static void runSmartCleanPolicyTests(void) {
@@ -1349,6 +1491,7 @@ static void runTests(UIViewController *host) {
     [page removeFromParentViewController];
     runDynamicDockSpacingTests(host);
     runDynamicDockNoRelatedBarSpacingTests(host);
+    runDynamicDockAntiJitterTests(host);
 }
 
 @interface TestDelegate : UIResponder <UIApplicationDelegate>

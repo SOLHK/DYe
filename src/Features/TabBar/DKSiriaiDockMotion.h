@@ -854,6 +854,51 @@ static inline int DKFeedCanSoftPauseWhileFollowing(int following, int springSett
             && breathTakeoverSettled && !visualChanged) ? 1 : 0;
 }
 
+// 方向编排迟滞判定：跟手阶段仅当目标相对当前进度超出明确迟滞带（±0.018）才翻转展开/收起编排，
+// 防止拇指停顿、微颤或弹簧微小过冲触发 expandBlend 0↔1 反复震荡（消除 SiriAI ±10pt 与 TikTok 宽度抖动）。
+static inline int DKFeedResolveExpandingIntent(int following, int compact,
+                                               double goal, double shown,
+                                               int currentExpanding) {
+    if (!following) return compact ? 0 : 1;
+    if (!isfinite(goal) || !isfinite(shown)) return currentExpanding ? 1 : 0;
+    const double hysteresis = 0.018;
+    if (currentExpanding) {
+        return (goal > shown + hysteresis) ? 0 : 1;
+    }
+    return (goal < shown - hysteresis) ? 1 : 0;
+}
+
+// ProMotion (60/80/120Hz) 与软暂停唤醒帧时间归一化：
+// 单调维护上一帧目标时间戳，防止刷新率切换（60Hz→120Hz）导致 targetTimestamp 回退或掉帧 dt 突刺引发速度毛刺。
+static inline double DKFeedSanitizeFrameDelta(double targetTimestamp, double linkTimestamp,
+                                              double *lastFrameTimestamp) {
+    double fallback = (isfinite(targetTimestamp) && isfinite(linkTimestamp)
+                       && targetTimestamp > linkTimestamp)
+        ? (targetTimestamp - linkTimestamp)
+        : (1.0 / 120.0);
+    if (!isfinite(fallback) || fallback < (1.0 / 240.0) || fallback > (1.0 / 30.0)) {
+        fallback = 1.0 / 120.0;
+    }
+    double dt = fallback;
+    if (lastFrameTimestamp && isfinite(*lastFrameTimestamp) && *lastFrameTimestamp > 0.0
+        && isfinite(targetTimestamp)) {
+        double raw = targetTimestamp - *lastFrameTimestamp;
+        if (raw >= (1.0 / 240.0) && raw <= (1.0 / 24.0)) {
+            dt = raw;
+        } else if (raw > (1.0 / 24.0)) {
+            dt = 1.0 / 30.0;
+        } else {
+            dt = fallback;
+        }
+    }
+    if (lastFrameTimestamp && isfinite(targetTimestamp) && targetTimestamp > 0.0) {
+        if (*lastFrameTimestamp <= 0.0 || targetTimestamp > *lastFrameTimestamp) {
+            *lastFrameTimestamp = targetTimestamp;
+        }
+    }
+    return fmax(1.0 / 240.0, fmin(1.0 / 30.0, dt));
+}
+
 // 延迟淡出任务 generation + session 双重校验：任何旧任务绝不可覆盖已切换/重新拖动的新状态。
 static inline int DKSiriaiCanAcceptFadeTicket(unsigned long ticket, unsigned long currentGeneration,
                                               unsigned long ticketSession, unsigned long currentSession,
