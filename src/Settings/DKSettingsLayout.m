@@ -8,6 +8,7 @@
 #import "DKSettingsLayout.h"
 #import "DKKeys.h"
 #import "DKPlaybackCatalog.h"
+#import "DKSmartCleanPolicy.h"
 #import "DKTabBarCollapse.h"
 #import "DKVideoQualityLogic.h"
 
@@ -96,6 +97,7 @@ static NSString *const kDKDisclaimer =
 
 static NSArray<DKSettingsSection *> *DKBuildMain(void) {
     DKSettingsPage *interface = DKPage(@"界面精简", @"ic_eyeslash_outlined_20", @[
+        DKSection(@"智能纯净", @[ DKRow(DKSmartCleanSettingsKey, @"ic_eyeslash_outlined_20") ]),
         DKSection(@"首页顶栏", @[
             DKRow(DKKeyTopBarSideBarMode, @"ic_hamburgernut_outlined_20"),
             DKRow(DKKeyBlockSideBarSwipe, @"ic_switch_outlined"),

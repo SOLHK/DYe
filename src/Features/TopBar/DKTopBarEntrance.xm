@@ -16,6 +16,7 @@
 
 #import "DouyinHeaders.h"
 #import "DKKeys.h"
+#import "DKSmartClean.h"
 #import "DKTopBarAlpha.h"
 #import "DKTopBarGlass.h"
 #import "DKUtils.h"
@@ -35,7 +36,9 @@ typedef NS_ENUM(NSInteger, DKTopBarEntranceMode) {
 };
 
 static char kDKEntranceKindKey;
-static char kDKEntranceInteractionKey;
+static char kDKEntranceSmartHiddenKey;
+static NSHashTable<UIView *> *gDKEntranceSlots;
+static NSMapTable<NSObject *, UIView *> *gDKEntranceSearchCopies;
 
 // 槽位子树只有两三层，按类名找入口视图。
 static DKTopBarEntranceKind DKEntranceKindInView(UIView *view, NSInteger depth) {
@@ -71,27 +74,51 @@ static DKTopBarEntranceKind DKEntranceCachedKind(UIView *item) {
     return (DKTopBarEntranceKind)[objc_getAssociatedObject(item, &kDKEntranceKindKey) integerValue];
 }
 
-static void DKEntranceApply(UIView *item) {
-    DKTopBarEntranceMode mode = DKEntranceMode(DKEntranceRefreshKind(item));
-    DKAdjustFade(item, mode == DKTopBarEntranceShown ? 1.0 : 0.0, item.bounds.size);
+static void DKEntranceApplySmartAlpha(UIView *item, BOOL hide) {
+    BOOL previous = objc_getAssociatedObject(item, &kDKEntranceSmartHiddenKey) != nil;
+    if (!hide && !previous) return;
+    DKAdjustAlpha(item, hide ? 0.0 : 1.0);
+    if (hide != previous) {
+        objc_setAssociatedObject(item, &kDKEntranceSmartHiddenKey, hide ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
 }
 
-// 移除时关掉副本交互；恢复时只还原自己关掉的。
-static void DKEntranceApplySearchCopy(UIView *copy) {
+static void DKEntranceApplyKind(UIView *item, DKTopBarEntranceKind kind) {
+    DKTopBarEntranceMode mode = DKEntranceMode(kind);
+    DKAdjustFade(item, mode == DKTopBarEntranceShown ? 1.0 : 0.0, item.bounds.size);
+    NSString *component = kind == DKTopBarEntranceSearch ? @"feed.search"
+        : (kind == DKTopBarEntranceSideBar ? @"feed.sidebar" : nil);
+    BOOL smartHide = item.window && component
+        && DKSmartCleanRuleForView(item, component).visibility == DKSmartCleanVisibilityHide;
+    DKEntranceApplySmartAlpha(item, smartHide);
+    DKSmartCleanSetPassthroughForOwner(item, @"feed.top-bar", smartHide);
+}
+
+static void DKEntranceApply(UIView *item) {
+    DKTopBarEntranceKind kind = DKEntranceRefreshKind(item);
+    if (kind != DKTopBarEntranceNone) {
+        if (!gDKEntranceSlots) gDKEntranceSlots = [NSHashTable weakObjectsHashTable];
+        [gDKEntranceSlots addObject:item];
+    }
+    DKEntranceApplyKind(item, kind);
+}
+
+static void DKEntranceApplySearchCopy(UIView *copy, BOOL configured) {
     if (![copy isKindOfClass:UIView.class]) return;
     DKTopBarEntranceMode mode = DKEntranceMode(DKTopBarEntranceSearch);
     DKAdjustFade(copy, mode == DKTopBarEntranceShown ? DKTopBarAlphaFactor() : 0.0, copy.bounds.size);
     DKTopBarGlassApplySearchCopy(copy, mode == DKTopBarEntranceShown);
+    // 副本挂在首页根视图，不能从窗口内的响应链把它误判为首页搜索。
+    BOOL smartHide = configured && DKSmartCleanCommentIsActiveInWindow(copy.window)
+        && DKSmartCleanRuleForOwnedView(copy, DKSmartCleanSceneComments, @"feed.search").visibility
+            == DKSmartCleanVisibilityHide;
+    DKEntranceApplySmartAlpha(copy, smartHide);
+    DKSmartCleanSetPassthroughForOwner(copy, @"feed.top-bar", smartHide || mode == DKTopBarEntranceRemoved);
+}
 
-    BOOL disabledByUs = [objc_getAssociatedObject(copy, &kDKEntranceInteractionKey) boolValue];
-    if (mode == DKTopBarEntranceRemoved) {
-        if (!copy.userInteractionEnabled) return;
-        copy.userInteractionEnabled = NO;
-        objc_setAssociatedObject(copy, &kDKEntranceInteractionKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    } else if (disabledByUs) {
-        copy.userInteractionEnabled = YES;
-        objc_setAssociatedObject(copy, &kDKEntranceInteractionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
+static void DKEntranceRefresh(void) {
+    for (UIView *slot in gDKEntranceSlots.allObjects) DKEntranceApplyKind(slot, DKEntranceCachedKind(slot));
+    for (UIView *copy in gDKEntranceSearchCopies.objectEnumerator.allObjects) DKEntranceApplySearchCopy(copy, YES);
 }
 
 %hook AWEHPTopBarCTAItemView
@@ -103,7 +130,12 @@ static void DKEntranceApplySearchCopy(UIView *copy) {
 
 - (void)didMoveToWindow {
     %orig;
-    if (self.window) DKEntranceApply(self);
+    if (self.window) {
+        DKEntranceApply(self);
+    } else {
+        DKEntranceApplySmartAlpha(self, NO);
+        DKSmartCleanSetPassthroughForOwner(self, @"feed.top-bar", NO);
+    }
 }
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
@@ -114,12 +146,33 @@ static void DKEntranceApplySearchCopy(UIView *copy) {
 
 %end
 
-// 评论区每次打开都会重新配置副本，设置改动在下次打开评论区时生效。
+// 评论区每次打开都会重新配置副本。Smart 设置变化会定向更新当前副本。
 %hook AWEHPTopBarSearchEntranceController
 
 - (void)setupCopyFeedDiscoverEntranceView:(UIView *)view {
     %orig;
-    DKEntranceApplySearchCopy(view);
+    if (!gDKEntranceSearchCopies) gDKEntranceSearchCopies = [NSMapTable weakToWeakObjectsMapTable];
+    UIView *previous = [gDKEntranceSearchCopies objectForKey:self];
+    if (previous && previous != view) DKEntranceApplySearchCopy(previous, NO);
+    if (view) [gDKEntranceSearchCopies setObject:view forKey:self];
+    else [gDKEntranceSearchCopies removeObjectForKey:self];
+    DKEntranceApplySearchCopy(view, YES);
+    if (view && !view.window && DKSmartCleanEnabled()) {
+        __weak NSObject *owner = self;
+        __weak UIView *pendingCopy = view;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSObject *currentOwner = owner;
+            UIView *copy = pendingCopy;
+            if (currentOwner && copy && [gDKEntranceSearchCopies objectForKey:currentOwner] == copy) {
+                DKEntranceApplySearchCopy(copy, YES);
+            }
+        });
+    }
 }
 
 %end
+
+%ctor {
+    %init;
+    DKSmartCleanRegisterRefresh(@"feed.top-bar", ^{ DKEntranceRefresh(); });
+}

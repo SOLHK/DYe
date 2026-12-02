@@ -1,7 +1,9 @@
 // 榜单末尾的完整榜单入口：限定搜索中间页卡片，同时阻断 Lynx 命中。
 #import "DKSearchClean.h"
 #import "DKKeys.h"
+#import "DKSmartClean.h"
 #import "DKUtils.h"
+#import "DKViewAdjust.h"
 #import <objc/runtime.h>
 
 @interface DKSearchLynxParams : NSObject
@@ -24,6 +26,8 @@
 
 static char kDKSearchFooterTarget;
 static char kDKSearchFooterOriginalHidden;
+static char kDKSearchFooterSmartHidden;
+static NSMapTable<LynxUI *, UIView *> *gDKSearchFooterViews;
 
 static BOOL DKSearchRemoveFooter(void) {
     return DKPrefBool(DKKeySearchRemoveAllRanks) || DKPrefBool(DKKeySearchRemoveRankFooter);
@@ -35,10 +39,8 @@ static BOOL DKSearchFooterScope(DKSearchLynxView *root) {
     return [root respondsToSelector:@selector(bdx_params)] && DKSearchIsMiddlePageProps(root.bdx_params.globalProps);
 }
 
-static void DKSearchApplyFooter(LynxUI *ui) {
-    UIView *view = ui.view;
-    BOOL remove = [objc_getAssociatedObject(ui, &kDKSearchFooterTarget) boolValue] &&
-                  DKSearchRemoveFooter();
+static void DKSearchFooterApplyVisibility(UIView *view, BOOL remove, BOOL smartHidden) {
+    if (!view) return;
     NSNumber *original = objc_getAssociatedObject(view, &kDKSearchFooterOriginalHidden);
     if (remove) {
         if (!original) objc_setAssociatedObject(view, &kDKSearchFooterOriginalHidden, @(view.hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -46,6 +48,38 @@ static void DKSearchApplyFooter(LynxUI *ui) {
     } else if (original) {
         if (view.hidden) view.hidden = original.boolValue;
         objc_setAssociatedObject(view, &kDKSearchFooterOriginalHidden, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    BOOL wasSmartHidden = objc_getAssociatedObject(view, &kDKSearchFooterSmartHidden) != nil;
+    if (smartHidden || wasSmartHidden) {
+        DKAdjustAlpha(view, smartHidden ? 0.0 : 1.0);
+        DKSmartCleanSetPassthroughForOwner(view, @"search.rank-footer", smartHidden);
+        objc_setAssociatedObject(view, &kDKSearchFooterSmartHidden, smartHidden ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
+static void DKSearchApplyFooter(LynxUI *ui) {
+    UIView *view = ui.view;
+    UIView *previous = [gDKSearchFooterViews objectForKey:ui];
+    BOOL target = [objc_getAssociatedObject(ui, &kDKSearchFooterTarget) boolValue] && DKSearchFooterScope(ui.context.rootView);
+    if (previous && (previous != view || !target)) DKSearchFooterApplyVisibility(previous, NO, NO);
+    if (!target || !view) {
+        [gDKSearchFooterViews removeObjectForKey:ui];
+        return;
+    }
+
+    if (!gDKSearchFooterViews) gDKSearchFooterViews = [NSMapTable weakToWeakObjectsMapTable];
+    if (previous != view) [gDKSearchFooterViews setObject:view forKey:ui];
+    DKSmartCleanRule rule = { DKSmartCleanVisibilityInherit, 1.0 };
+    if (DKSearchSmartScopeIsActive(view)) {
+        rule = DKSmartCleanRuleForOwnedView(view, DKSmartCleanSceneSearch, @"search.rank-footer");
+    }
+    BOOL remove = DKSearchRemoveFooter();
+    DKSearchFooterApplyVisibility(view, remove, !remove && rule.visibility == DKSmartCleanVisibilityHide);
+}
+
+void DKSearchRefreshSmartFooters(UIView *scope) {
+    for (LynxUI *ui in gDKSearchFooterViews.keyEnumerator.allObjects) {
+        if (!scope || [ui.view isDescendantOfView:scope]) DKSearchApplyFooter(ui);
     }
 }
 
@@ -55,14 +89,21 @@ static void DKSearchApplyFooter(LynxUI *ui) {
     BOOL target = [label isKindOfClass:NSString.class] && [label hasPrefix:@"查看完整"] &&
                   DKSearchFooterScope(self.context.rootView);
     objc_setAssociatedObject(self, &kDKSearchFooterTarget, target ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (target || objc_getAssociatedObject(self.view, &kDKSearchFooterOriginalHidden)) DKSearchApplyFooter(self);
+    if (target || [gDKSearchFooterViews objectForKey:self]) DKSearchApplyFooter(self);
 }
 - (void)propsDidUpdate {
     %orig;
     if (objc_getAssociatedObject(self, &kDKSearchFooterTarget)) DKSearchApplyFooter(self);
 }
 - (BOOL)shouldHitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    if (objc_getAssociatedObject(self, &kDKSearchFooterTarget) && DKSearchRemoveFooter()) return NO;
+    UIView *view = self.view;
+    if ((objc_getAssociatedObject(self, &kDKSearchFooterTarget) && DKSearchRemoveFooter())
+        || objc_getAssociatedObject(view, &kDKSearchFooterSmartHidden)) return NO;
     return %orig;
 }
 %end
+
+%ctor {
+    %init;
+    DKSmartCleanRegisterRefresh(@"search.rank-footer", ^{ DKSearchRefreshSmartFooters(nil); });
+}

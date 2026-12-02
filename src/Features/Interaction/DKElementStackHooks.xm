@@ -16,6 +16,8 @@
 #import "DKPublishInfo.h"
 #import "DKRelatedBarBackground.h"
 #import "DKRelatedBarOffset.h"
+#import "DKSmartClean.h"
+#import "DKUtils.h"
 
 %hook AWEElementStackView
 
@@ -34,7 +36,24 @@
 
 - (void)didMoveToWindow {
     %orig;
+    if (self.window) {
+        AWEPlayInteractionViewController *page = (id)DKPlayInteractionControllerForView(self);
+        if (page && page.isDisplaying && !page.isPreload
+            && (self == page.leftContainerView || self == page.rightContainerView || self == page.bottomContainerView)) {
+            DKSmartCleanPlaybackDidChange(page, YES);
+        }
+        if (DKSmartCleanEnabled()) [self setNeedsLayout];
+    } else {
+        DKPlaybackCleanRestoreSmartStack(self);
+        DKInfoAppearanceRestoreSmartStack(self);
+        DKInteractionAppearanceRestoreSmartStack(self);
+    }
     DKProgressOffsetStackDidLayout(self);
+}
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = %orig;
+    return DKSmartCleanSuppressesFallbackHit(self, hit, point) ? nil : hit;
 }
 
 %end

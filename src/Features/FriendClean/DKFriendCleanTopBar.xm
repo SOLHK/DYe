@@ -15,15 +15,19 @@
 #import "DouyinHeaders.h"
 #import "DKFriendClean.h"
 #import "DKKeys.h"
+#import "DKSmartClean.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
 #import <objc/runtime.h>
 
 static char kDKFriendBubbleRequestedHiddenKey;
+static char kDKFriendSmartHiddenKey;
 // 弱表（顶栏、胶囊、天窗控制器），只在主线程读写。
 static NSHashTable *gDKFriendNavViews;
 static NSHashTable *gDKFriendBubbles;
 static NSHashTable *gDKFriendSkylights;
+static NSMapTable<AWEFamiliarNavView *, UIView *> *gDKFriendAvatars;
+static NSMapTable<AWEFamiliarNavView *, UIView *> *gDKFriendButtons;
 
 static void DKFriendTopBarTrack(NSHashTable * __strong *table, id object) {
     if (!object) return;
@@ -39,8 +43,18 @@ static BOOL DKFriendRemoved(NSString *key) {
     return DKPrefDisplayMode(key) == DKDisplayModeRemove;
 }
 
-static CGFloat DKFriendFadeFactor(NSString *key) {
-    return DKPrefDisplayMode(key) == DKDisplayModeShow ? 1.0 : 0.0;
+static BOOL DKFriendSmartHidden(UIView *view) {
+    return objc_getAssociatedObject(view, &kDKFriendSmartHiddenKey) != nil;
+}
+
+static void DKFriendApplyEntrance(UIView *view, NSString *legacyKey, NSString *component) {
+    if (!view) return;
+    DKSmartCleanRule rule = DKSmartCleanRuleForOwnedView(view, DKSmartCleanSceneFriends, component);
+    BOOL hide = rule.visibility == DKSmartCleanVisibilityHide;
+    DKAdjustFade(view, DKPrefDisplayMode(legacyKey) == DKDisplayModeShow ? 1.0 : 0.0, view.bounds.size);
+    DKAdjustAlpha(view, hide ? 0.0 : 1.0);
+    DKSmartCleanSetPassthroughForOwner(view, @"friends.top-bar", hide);
+    objc_setAssociatedObject(view, &kDKFriendSmartHiddenKey, hide ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 static UIView *DKFriendNavAvatarEntrance(AWEFamiliarNavView *nav) {
@@ -53,23 +67,36 @@ static UIView *DKFriendNavButton(AWEFamiliarNavView *nav) {
     return [view isKindOfClass:UIView.class] ? view : nil;
 }
 
-static void DKFriendNavApply(AWEFamiliarNavView *nav) {
-    UIView *avatar = DKFriendNavAvatarEntrance(nav);
-    if (avatar) DKAdjustFade(avatar, DKFriendFadeFactor(DKKeyFriendAvatarEntryMode), avatar.bounds.size);
-    UIView *button = DKFriendNavButton(nav);
-    if (button) DKAdjustFade(button, DKFriendFadeFactor(DKKeyFriendButtonMode), button.bounds.size);
+static void DKFriendSyncNavEntrance(NSMapTable<AWEFamiliarNavView *, UIView *> * __strong *tracked,
+                                    AWEFamiliarNavView *nav, UIView *view, NSString *legacyKey, NSString *component) {
+    UIView *previous = [*tracked objectForKey:nav];
+    if (previous && previous != view) {
+        DKAdjustFade(previous, 1.0, CGSizeZero);
+        DKAdjustAlpha(previous, 1.0);
+        DKSmartCleanSetPassthroughForOwner(previous, @"friends.top-bar", NO);
+        objc_setAssociatedObject(previous, &kDKFriendSmartHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (!*tracked) *tracked = [NSMapTable weakToWeakObjectsMapTable];
+    if (view && previous != view) [*tracked setObject:view forKey:nav];
+    if (!view) [*tracked removeObjectForKey:nav];
+    DKFriendApplyEntrance(view, legacyKey, component);
 }
 
-static BOOL DKFriendNavHitRemoved(AWEFamiliarNavView *nav, UIView *hit) {
-    UIView *avatar = DKFriendNavAvatarEntrance(nav);
-    if (avatar && DKFriendRemoved(DKKeyFriendAvatarEntryMode) && [hit isDescendantOfView:avatar]) return YES;
-    UIView *button = DKFriendNavButton(nav);
-    if (button && DKFriendRemoved(DKKeyFriendButtonMode) && [hit isDescendantOfView:button]) return YES;
-    return NO;
+static void DKFriendNavApply(AWEFamiliarNavView *nav) {
+    DKSmartCleanObserveOwnedScene(nav, DKSmartCleanSceneFriends);
+    DKFriendSyncNavEntrance(&gDKFriendAvatars, nav, DKFriendNavAvatarEntrance(nav), DKKeyFriendAvatarEntryMode, @"friends.avatar");
+    DKFriendSyncNavEntrance(&gDKFriendButtons, nav, DKFriendNavButton(nav), DKKeyFriendButtonMode, @"friends.request");
+}
+
+static BOOL DKFriendEntranceRejectsHit(UIView *entrance, NSString *legacyKey, UIView *nav, UIView *hit, CGPoint point) {
+    if (!entrance) return NO;
+    BOOL smartHidden = DKFriendSmartHidden(entrance);
+    if ((smartHidden || DKFriendRemoved(legacyKey)) && [hit isDescendantOfView:entrance]) return YES;
+    return smartHidden && hit == nav && CGRectContainsPoint(entrance.bounds, [entrance convertPoint:point fromView:nav]);
 }
 
 static void DKFriendBubbleApply(UIView *bubble) {
-    DKAdjustFade(bubble, DKFriendFadeFactor(DKKeyFriendDailyMode), bubble.bounds.size);
+    DKFriendApplyEntrance(bubble, DKKeyFriendDailyMode, @"friends.daily");
 }
 
 void DKFriendCleanTopBarRefresh(void) {
@@ -110,7 +137,15 @@ NSString *DKFriendCleanTopBarStatus(void) {
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *hit = %orig;
-    return (hit && DKFriendNavHitRemoved(self, hit)) ? nil : hit;
+    if (hit && (DKFriendEntranceRejectsHit(DKFriendNavAvatarEntrance(self), DKKeyFriendAvatarEntryMode, self, hit, point)
+        || DKFriendEntranceRejectsHit(DKFriendNavButton(self), DKKeyFriendButtonMode, self, hit, point))) return nil;
+    return hit;
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    DKFriendTopBarTrack(&gDKFriendNavViews, self);
+    DKFriendNavApply(self);
 }
 
 %end
@@ -128,6 +163,12 @@ NSString *DKFriendCleanTopBarStatus(void) {
     DKFriendBubbleApply(self);
 }
 
+- (void)didMoveToWindow {
+    %orig;
+    DKFriendTopBarTrack(&gDKFriendBubbles, self);
+    DKFriendBubbleApply(self);
+}
+
 %end
 
 %hook AWEFamiliarSkylightViewController
@@ -139,3 +180,11 @@ NSString *DKFriendCleanTopBarStatus(void) {
 }
 
 %end
+
+%ctor {
+    %init;
+    DKSmartCleanRegisterRefresh(@"friends.top-bar", ^{
+        for (AWEFamiliarNavView *nav in gDKFriendNavViews.allObjects) DKFriendNavApply(nav);
+        for (UIView *bubble in gDKFriendBubbles.allObjects) DKFriendBubbleApply(bubble);
+    });
+}

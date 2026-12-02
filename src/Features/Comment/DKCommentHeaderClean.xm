@@ -2,6 +2,7 @@
 #import "DKCommentHeaderClean.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
+#import "DKSmartClean.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
 #import <objc/message.h>
@@ -104,6 +105,16 @@ static NSString *DKHeaderTemplateKey(id name) {
     return [name isKindOfClass:NSString.class] ? keys[name] : nil;
 }
 
+static NSString *DKHeaderSmartComponent(NSString *key) {
+    if ([key isEqualToString:DKKeyCommentSearchAnchorMode]) return @"comments.search-tag";
+    if ([key isEqualToString:DKKeyCommentLunaAnchorMode]) return @"comments.music-tag";
+    if ([key isEqualToString:DKKeyCommentLocationMode]) return @"comments.location-tag";
+    if ([key isEqualToString:DKKeyCommentGameAnchorMode]) return @"comments.game-tag";
+    if ([key isEqualToString:DKKeyCommentDramaAnchorMode]) return @"comments.drama-tag";
+    if ([key isEqualToString:DKKeyCommentSeriesAnchorMode]) return @"comments.series-tag";
+    return nil;
+}
+
 // 评论分页 tab 值 → 设置键；评论 tab 不在表内，始终保留。
 static NSString *DKHeaderTabKey(NSUInteger tab) {
     switch (tab) {
@@ -150,6 +161,8 @@ static BOOL DKHeaderIsKind(id object, NSString *name) {
 @property (nonatomic) BOOL collapsed;
 @property (nonatomic) BOOL scheduled;
 @property (nonatomic) BOOL syncScheduled;
+@property (nonatomic) BOOL smartHidden;
+@property (nonatomic) NSUInteger cellGeneration;
 @property (nonatomic, strong) NSHashTable<UIView *> *regions;
 @end
 @implementation DKCommentHeaderState
@@ -169,6 +182,7 @@ static NSUInteger gDKHeaderFramePinned;
 static NSUInteger gDKHeaderTabFilters;
 static NSString *gDKHeaderHooks;
 static __weak DKCommentHeaderState *gDKHeaderLastState;
+static NSHashTable<DKCommentHeaderState *> *gDKHeaderSmartStates;
 
 static DKCommentHeaderState *DKHeaderState(DKCommentHeaderSection *section) {
     DKCommentHeaderState *state = objc_getAssociatedObject(section, &kDKHeaderStateKey);
@@ -192,15 +206,22 @@ static DKCommentHeaderState *DKHeaderState(DKCommentHeaderSection *section) {
 
 static void DKHeaderSync(DKCommentHeaderState *state);
 
+static BOOL DKHeaderOwnsCell(DKCommentHeaderState *state) {
+    UICollectionViewCell *cell = state.cell;
+    return cell && objc_getAssociatedObject(cell, &kDKHeaderStateKey) == state;
+}
+
 // 合并到下一轮主队列同步，覆盖组件晚到挂载、其后没有 configCell 或 cell 布局回调的情况。
 static void DKHeaderScheduleSync(DKCommentHeaderState *state) {
-    if (state.syncScheduled) return;
+    if (state.syncScheduled || !DKHeaderOwnsCell(state)) return;
     state.syncScheduled = YES;
+    NSUInteger generation = state.cellGeneration;
     __weak DKCommentHeaderState *weakState = state;
     dispatch_async(dispatch_get_main_queue(), ^{
         DKCommentHeaderState *current = weakState;
+        if (current.cellGeneration != generation || !DKHeaderOwnsCell(current)) return;
         current.syncScheduled = NO;
-        if (current.cell) DKHeaderSync(current);
+        DKHeaderSync(current);
     });
 }
 
@@ -282,11 +303,14 @@ static UIView *DKHeaderLeaf(DKCommentHeaderState *state, NSString **key, UIView 
     return nil;
 }
 
-static void DKHeaderApplyLeaf(UIView *leaf, DKDisplayMode mode) {
+static void DKHeaderApplyLeaf(UIView *leaf, DKDisplayMode mode, BOOL smartHidden) {
     if (!leaf) return;
-    DKAdjustFade(leaf, mode == DKDisplayModeHide ? 0.0 : 1.0, CGSizeZero);
-    NSArray<NSNumber *> *original = objc_getAssociatedObject(leaf, &kDKHeaderRemovedKey);
     BOOL remove = mode == DKDisplayModeRemove;
+    BOOL smartPassthrough = smartHidden && !remove;
+    if (!smartPassthrough) DKSmartCleanSetPassthroughForOwner(leaf, @"comments.header-tags", NO);
+    DKAdjustFade(leaf, mode == DKDisplayModeHide ? 0.0 : 1.0, CGSizeZero);
+    DKAdjustAlpha(leaf, smartPassthrough ? 0.0 : 1.0);
+    NSArray<NSNumber *> *original = objc_getAssociatedObject(leaf, &kDKHeaderRemovedKey);
     BOOL host = DKHeaderHostHidden(leaf);
     if (remove && !original) {
         objc_setAssociatedObject(leaf, &kDKHeaderHostHiddenKey, @(host), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -300,6 +324,7 @@ static void DKHeaderApplyLeaf(UIView *leaf, DKDisplayMode mode) {
         leaf.accessibilityElementsHidden = original[1].boolValue;
     }
     if (remove || original) DKHeaderWriteHidden(leaf, host || remove);
+    if (smartPassthrough) DKSmartCleanSetPassthroughForOwner(leaf, @"comments.header-tags", YES);
 }
 
 static UIView *DKHeaderRegionCount(UIView *root) {
@@ -319,10 +344,10 @@ static void DKHeaderCollectRegions(UIView *root, UIView *count, NSHashTable<UIVi
 
 static void DKHeaderRemoveRegions(DKCommentHeaderState *state, NSHashTable<UIView *> *regions) {
     for (UIView *view in state.regions) {
-        if (![regions containsObject:view]) DKHeaderApplyLeaf(view, DKDisplayModeShow);
+        if (![regions containsObject:view]) DKHeaderApplyLeaf(view, DKDisplayModeShow, NO);
     }
     for (UIView *view in regions) {
-        DKHeaderApplyLeaf(view, DKDisplayModeRemove);
+        DKHeaderApplyLeaf(view, DKDisplayModeRemove, NO);
         // 组件重写 hidden 时仍由分支 mask 保持不可见，包含尚未登记的业务类。
         DKAdjustFade(view, 0.0, CGSizeZero);
     }
@@ -413,13 +438,37 @@ static double DKHeaderEffectiveHeight(DKCommentHeaderState *state, double native
     return state.collapsed ? state.retainedHeight : nativeHeight;
 }
 
+static void DKHeaderReleaseCell(DKCommentHeaderState *state) {
+    state.cellGeneration++;
+    state.scheduled = NO;
+    state.syncScheduled = NO;
+    if (DKHeaderOwnsCell(state)) {
+        objc_setAssociatedObject(state.cell, &kDKHeaderStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKHeaderRemoveRegions(state, nil);
+        DKHeaderApplyLeaf(state.leaf, DKDisplayModeShow, NO);
+        DKHeaderPinCount(state.countLabel, nil, 0.0);
+    }
+    state.cell = nil;
+    state.model = nil;
+    state.leaf = nil;
+    state.countLabel = nil;
+    state.key = nil;
+    state.mode = DKDisplayModeShow;
+    state.regions = nil;
+    state.smartHidden = NO;
+    state.collapsed = NO;
+    state.retainedHeight = 0.0;
+}
+
 // 在当前配置/布局结束后走宿主的更新回调，合并同一轮重复通知。
 static void DKHeaderScheduleLayout(DKCommentHeaderState *state) {
-    if (state.scheduled) return;
+    if (state.scheduled || !DKHeaderOwnsCell(state)) return;
     state.scheduled = YES;
+    NSUInteger generation = state.cellGeneration;
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (state.cellGeneration != generation || !DKHeaderOwnsCell(state)) return;
         state.scheduled = NO;
-        if (!state.section || !state.cell) return;
+        if (!state.section) return;
         if (state.hasTopState && state.nativeTop) {
             state.nativeTop(state.collapsed ? state.countLabel != nil : state.onlyCount, state.collapsed ? NO : state.hasBiz);
         }
@@ -434,6 +483,11 @@ static void DKHeaderScheduleLayout(DKCommentHeaderState *state) {
 }
 
 static void DKHeaderSync(DKCommentHeaderState *state) {
+    if (!DKHeaderOwnsCell(state)) return;
+    if (!state.section) {
+        DKHeaderReleaseCell(state);
+        return;
+    }
     BOOL removeAll = DKPrefBool(DKKeyCommentRemoveAllTopTags);
     if (!removeAll) DKHeaderRemoveRegions(state, nil);
     NSString *key = nil;
@@ -441,14 +495,20 @@ static void DKHeaderSync(DKCommentHeaderState *state) {
     UIView *leaf = DKHeaderLeaf(state, &key, &countLabel);
     if (removeAll) countLabel = DKHeaderRegionCount(state.cell.contentView);
     else if (!leaf) countLabel = nil;
-    if (state.leaf != leaf) DKHeaderApplyLeaf(state.leaf, DKDisplayModeShow);
+    if (state.leaf != leaf) DKHeaderApplyLeaf(state.leaf, DKDisplayModeShow, NO);
     if (state.countLabel != countLabel) DKHeaderPinCount(state.countLabel, nil, 0.0);
     state.leaf = leaf;
     state.countLabel = countLabel;
     state.key = key;
     DKDisplayMode mode = removeAll ? DKDisplayModeRemove : key ? DKPrefDisplayMode(key) : DKDisplayModeShow;
     state.mode = mode;
-    DKHeaderApplyLeaf(leaf, removeAll ? DKDisplayModeShow : mode);
+    NSString *component = DKHeaderSmartComponent(key);
+    DKSmartCleanRule rule = { DKSmartCleanVisibilityInherit, 1.0 };
+    if (leaf && component && !removeAll && mode != DKDisplayModeRemove) {
+        rule = DKSmartCleanRuleForOwnedView(leaf, DKSmartCleanSceneComments, component);
+    }
+    state.smartHidden = rule.visibility == DKSmartCleanVisibilityHide;
+    DKHeaderApplyLeaf(leaf, removeAll ? DKDisplayModeShow : mode, state.smartHidden);
     id models = DKHeaderObject(state.section, @"modelsArray");
     BOOL singleItem = [models isKindOfClass:NSArray.class] && [models count] == 1 && [models firstObject] == state.model;
     double retainedHeight = countLabel ? DKHeaderCountRowHeight(state) : 0.0;
@@ -631,22 +691,20 @@ NSString *DKCommentHeaderStatus(void) {
 
 - (void)configCell:(UICollectionViewCell *)cell index:(NSInteger)index model:(id)model {
     DKCommentHeaderState *state = DKHeaderState(self);
-    if (state.model != model || state.cell != cell) {
-        DKHeaderRemoveRegions(state, nil);
-        DKHeaderApplyLeaf(state.leaf, DKDisplayModeShow);
-        state.leaf = nil;
-        DKHeaderPinCount(state.countLabel, nil, 0.0);
-        state.countLabel = nil;
-        state.retainedHeight = 0.0;
-        if (state.collapsed) DKHeaderScheduleLayout(state);
-        state.collapsed = NO;
-    }
+    if (!gDKHeaderSmartStates) gDKHeaderSmartStates = [NSHashTable weakObjectsHashTable];
+    [gDKHeaderSmartStates addObject:state];
+    DKCommentHeaderState *previous = objc_getAssociatedObject(cell, &kDKHeaderStateKey);
+    if (previous != state && previous.cell == cell) DKHeaderReleaseCell(previous);
+    BOOL changed = state.model != model || state.cell != cell;
+    BOOL wasCollapsed = changed && state.collapsed;
+    if (changed) DKHeaderReleaseCell(state);
     state.cell = cell;
     state.model = model;
     objc_setAssociatedObject(cell, &kDKHeaderStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     %orig;
     [self currentHeight];
     DKHeaderSync(state);
+    if (wasCollapsed) DKHeaderScheduleLayout(state);
 }
 %end
 
@@ -655,6 +713,22 @@ NSString *DKCommentHeaderStatus(void) {
     %orig;
     DKCommentHeaderState *state = objc_getAssociatedObject(self, &kDKHeaderStateKey);
     if (state.cell == self) DKHeaderSync(state);
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    DKCommentHeaderState *state = objc_getAssociatedObject(self, &kDKHeaderStateKey);
+    if (state.cell == self) DKHeaderSync(state);
+}
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = %orig;
+    DKCommentHeaderState *state = objc_getAssociatedObject(self, &kDKHeaderStateKey);
+    UIView *leaf = state.leaf;
+    if (hit && leaf && state.cell == self && state.smartHidden
+        && ([hit isDescendantOfView:leaf] || [leaf isDescendantOfView:hit])
+        && CGRectContainsPoint(leaf.bounds, [leaf convertPoint:point fromView:self])) return nil;
+    return hit;
 }
 %end
 
@@ -748,6 +822,11 @@ NSString *DKCommentHeaderStatus(void) {
 %end
 
 %ctor {
+    DKSmartCleanRegisterRefresh(@"comments.header-tags", ^{
+        for (DKCommentHeaderState *state in gDKHeaderSmartStates.allObjects) {
+            if (state.cell) DKHeaderSync(state);
+        }
+    });
     DKSettingsRegister(DKKeyCommentRemoveAllTopTags, ^{
         return DKMakeSwitch(DKKeyCommentRemoveAllTopTags, @"移除全部评论区顶部标签",
             @"移除评论区顶部的整个业务标签区域，包含新增的同类标签；保留评论数量和关闭、放大按钮。下方标签项锁定为「移除」，关闭后恢复各项原设置。更改后重新打开评论区生效。");

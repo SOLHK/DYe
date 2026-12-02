@@ -1,6 +1,8 @@
 // 搜索页精简：中间页区块配置规则、Hook 安装与诊断。
 #import <Foundation/Foundation.h>
 
+@class UIView;
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -14,6 +16,8 @@ id DKSearchCleanPageConfig(id config);
 NSDictionary *DKSearchCleanGlobalProps(NSDictionary *props, NSString *url);
 void DKSearchInstallNativeHooks(void);
 void DKSearchInstallCameraHooks(void);
+BOOL DKSearchSmartScopeIsActive(UIView *view);
+void DKSearchRefreshSmartFooters(UIView *scope);
 NSDictionary *DKSearchCleanStatus(void);
 
 #ifdef __cplusplus

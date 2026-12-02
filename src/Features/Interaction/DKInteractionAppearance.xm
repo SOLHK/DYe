@@ -6,16 +6,19 @@
 //
 
 #import "DKInteractionAppearance.h"
+#import "DKInteractionIconRules.h"
 #import "DKInteractionIcons.h"
 #import "DouyinHeaders.h"
 #import "DKAdjustRange.h"
 #import "DKKeys.h"
 #import "DKProgressTime.h"
+#import "DKSmartClean.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
 #import <math.h>
 
 static NSHashTable<AWEElementStackView *> *gDKInteractionStacks;
+static NSHashTable<UIView *> *gDKInteractionSmartHiddenViews;
 
 #pragma mark - 取值
 
@@ -123,6 +126,46 @@ static void DKInteractionCollectClickTargets(UIView *stack, NSMutableArray<UIVie
 
 #pragma mark - 目标应用
 
+static void DKInteractionApplySmartHidden(UIView *view, BOOL hidden) {
+    BOOL previous = [gDKInteractionSmartHiddenViews containsObject:view];
+    if (!hidden && !previous) return;
+    DKAdjustPresentationAlpha(view, hidden ? 0.0 : 1.0);
+    DKSmartCleanSetPassthroughForOwner(view, @"feed.interaction", hidden);
+    if (hidden && !previous) {
+        if (!gDKInteractionSmartHiddenViews) gDKInteractionSmartHiddenViews = [NSHashTable weakObjectsHashTable];
+        [gDKInteractionSmartHiddenViews addObject:view];
+    } else if (!hidden) {
+        [gDKInteractionSmartHiddenViews removeObject:view];
+    }
+}
+
+static NSString *DKInteractionSmartComponent(AWEFeedVideoButton *button) {
+    switch (DKInteractionIconSlotForName(button.imageNameString)) {
+        case DKInteractionIconLikeBefore:
+        case DKInteractionIconLikeAfter: return @"feed.like";
+        case DKInteractionIconFavoriteBefore:
+        case DKInteractionIconFavoriteAfter: return @"feed.favorite";
+        case DKInteractionIconComment: return @"feed.comment";
+        case DKInteractionIconShare: return @"feed.share";
+        default: return nil;
+    }
+}
+
+void DKInteractionAppearanceApplySmartButton(AWEFeedVideoButton *button) {
+    if (!button) return;
+    NSString *component = nil;
+    if (button.window && DKSmartCleanEnabled()) {
+        AWEPlayInteractionViewController *page = (id)DKPlayInteractionControllerForView(button);
+        UIView *stack = [page respondsToSelector:@selector(rightContainerView)] ? page.rightContainerView : nil;
+        if (stack && [button isDescendantOfView:stack] && [button respondsToSelector:@selector(imageNameString)]) {
+            component = DKInteractionSmartComponent(button);
+        }
+    }
+    // 在整个按钮上应用。原有图标替换、Lottie、标签透明度均继续由各自所有者处理。
+    DKInteractionApplySmartHidden(button, component
+        && DKSmartCleanRuleForView(button, component).visibility == DKSmartCleanVisibilityHide);
+}
+
 static UIImageView *DKInteractionButtonImage(AWEFeedVideoButton *button) {
     id image = DKInteractionValue(button, @"buttonImageView");
     if ([image isKindOfClass:UIImageView.class]) return image;
@@ -151,6 +194,7 @@ static void DKInteractionApplyButton(AWEFeedVideoButton *button) {
     CGFloat labelFactor = display == DKDisplayModeShow ? DKInteractionAlpha(DKKeyInteractionLabelAlpha) : 0.0;
     DKAdjustAlpha(DKInteractionButtonImage(button), visibleFactor);
     DKAdjustAlpha(DKInteractionButtonLabel(button), labelFactor);
+    DKInteractionAppearanceApplySmartButton(button);
 }
 
 static void DKInteractionApplyAvatar(AWEPlayInteractionUserProfileContainerView *avatar, CGSize outset) {
@@ -165,6 +209,8 @@ static void DKInteractionApplyMusic(UIView *music, CGSize outset) {
     DKDisplayMode display = DKPrefDisplayMode(DKKeyMusicDisplay);
     CGFloat factor = display == DKDisplayModeShow ? DKInteractionAlpha(DKKeyMusicAlpha) : 0.0;
     DKAdjustFade(music, factor, outset);
+    DKInteractionApplySmartHidden(music,
+        DKSmartCleanRuleForView(music, @"feed.music").visibility == DKSmartCleanVisibilityHide);
 }
 
 static void DKInteractionApplyMute(UIView *mute, CGSize outset) {
@@ -191,8 +237,17 @@ static CGFloat DKInteractionRowContentBottom(UIView *row) {
     return found ? MIN(bottom, CGRectGetMaxY(row.bounds)) : CGRectGetMaxY(row.bounds);
 }
 
+void DKInteractionAppearanceRestoreSmartStack(AWEElementStackView *stack) {
+    for (UIView *target in gDKInteractionSmartHiddenViews.allObjects) {
+        if ([target isDescendantOfView:stack]) DKInteractionApplySmartHidden(target, NO);
+    }
+}
+
 void DKInteractionAppearanceApplyStack(AWEElementStackView *stack) {
-    if (!DKInteractionIsRightStack(stack)) return;
+    if (!DKInteractionIsRightStack(stack)) {
+        DKInteractionAppearanceRestoreSmartStack(stack);
+        return;
+    }
     if (!gDKInteractionStacks) gDKInteractionStacks = [NSHashTable weakObjectsHashTable];
     [gDKInteractionStacks addObject:stack];
 
@@ -209,6 +264,12 @@ void DKInteractionAppearanceApplyStack(AWEElementStackView *stack) {
     NSMutableArray<UIView *> *music = [NSMutableArray array];
     DKInteractionCollectMusic(stack, music);
     for (UIView *view in music) DKInteractionApplyMusic(view, stack.bounds.size);
+    // 冷启动取消静音组件和音乐卡片可共用容器；复用后恢复已失去目标身份的容器。
+    for (UIView *target in gDKInteractionSmartHiddenViews.allObjects) {
+        if ([target isDescendantOfView:stack] && ![buttons containsObject:target] && ![music containsObject:target]) {
+            DKInteractionApplySmartHidden(target, NO);
+        }
+    }
 
     NSMutableArray<UIView *> *mutes = [NSMutableArray array];
     DKInteractionCollectMute(stack, mutes);

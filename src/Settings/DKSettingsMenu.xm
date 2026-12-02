@@ -9,6 +9,7 @@
 #import "DKKeys.h"
 #import "DKSearchOverlay.h"
 #import "DKSearchReveal.h"
+#import "DKSmartClean.h"
 #import "DKUtils.h"
 #import <objc/runtime.h>
 
@@ -479,6 +480,11 @@ static AWESettingItemModel *DKOwnItemAtIndexPath(AWESettingBaseViewController *p
     %orig;
     if (!DKPageViewModel(self)) return;
     DKSearchDetach(self);
+}
+
+- (void)viewDidDisappear:(BOOL)animated {
+    %orig;
+    if (gSettingsPresenter == self && DKSmartCleanEnabled()) DKSmartCleanConfigurationDidChange();
 }
 
 // 跨页跳转后定位到目标行并闪现。

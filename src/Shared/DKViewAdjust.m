@@ -13,6 +13,8 @@
 static char kDKAdjustBackgroundKey;
 static char kDKAdjustBaseAlphaKey;
 static char kDKAdjustAppliedAlphaKey;
+static char kDKAdjustBasePresentationAlphaKey;
+static char kDKAdjustAppliedPresentationAlphaKey;
 static char kDKAdjustBaseTransformKey;
 static char kDKAdjustAppliedTransformKey;
 static char kDKAdjustDockTransformKey;
@@ -33,29 +35,44 @@ BOOL DKAdjustTransformEqual(CGAffineTransform lhs, CGAffineTransform rhs) {
         && fabs(lhs.tx - rhs.tx) < 0.05 && fabs(lhs.ty - rhs.ty) < 0.05;
 }
 
-void DKAdjustAlpha(UIView *view, CGFloat factor) {
+static CGFloat DKAdjustReadAlpha(CGFloat current, NSNumber *applied, NSNumber *base) {
+    return applied && base && fabs(current - applied.doubleValue) < 0.005 ? base.doubleValue : current;
+}
+
+static void DKAdjustAlphaWithKeys(UIView *view, CGFloat factor, const void *appliedKey, const void *baseKey) {
     if (!view) return;
     factor = MIN(1.0, MAX(0.0, factor));
 
-    NSNumber *applied = objc_getAssociatedObject(view, &kDKAdjustAppliedAlphaKey);
-    NSNumber *base = objc_getAssociatedObject(view, &kDKAdjustBaseAlphaKey);
+    NSNumber *applied = objc_getAssociatedObject(view, appliedKey);
+    NSNumber *base = objc_getAssociatedObject(view, baseKey);
     CGFloat current = view.alpha;
-    CGFloat original = current;
-    if (applied && base && fabs(current - applied.doubleValue) < 0.005) {
-        original = base.doubleValue;
-    }
+    CGFloat original = DKAdjustReadAlpha(current, applied, base);
 
     if (factor >= 0.9999) {
         if (applied && base) view.alpha = original;
-        objc_setAssociatedObject(view, &kDKAdjustBaseAlphaKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(view, &kDKAdjustAppliedAlphaKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (base) objc_setAssociatedObject(view, baseKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (applied) objc_setAssociatedObject(view, appliedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
     }
 
     CGFloat target = original * factor;
     if (fabs(current - target) >= 0.005) view.alpha = target;
-    objc_setAssociatedObject(view, &kDKAdjustBaseAlphaKey, @(original), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(view, &kDKAdjustAppliedAlphaKey, @(target), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(view, baseKey, @(original), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(view, appliedKey, @(target), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+void DKAdjustAlpha(UIView *view, CGFloat factor) {
+    DKAdjustAlphaWithKeys(view, factor, &kDKAdjustAppliedAlphaKey, &kDKAdjustBaseAlphaKey);
+}
+
+void DKAdjustPresentationAlpha(UIView *view, CGFloat factor) {
+    DKAdjustAlphaWithKeys(view, factor, &kDKAdjustAppliedPresentationAlphaKey, &kDKAdjustBasePresentationAlphaKey);
+}
+
+CGFloat DKAdjustLayoutAlpha(UIView *view) {
+    NSNumber *applied = objc_getAssociatedObject(view, &kDKAdjustAppliedPresentationAlphaKey);
+    if (!applied) return view.alpha;
+    return DKAdjustReadAlpha(view.alpha, applied, objc_getAssociatedObject(view, &kDKAdjustBasePresentationAlphaKey));
 }
 
 CGRect DKAdjustLayoutFrame(UIView *view) {

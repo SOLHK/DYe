@@ -480,8 +480,9 @@ static AWESettingItemModel *DKMakeBoundedSlider(NSString *key, NSString *title, 
                                                 DKSliderDetailBlock note, void (^onChange)(NSInteger value)) {
     defaultValue = DKClampSliderValue(defaultValue, declared);
     NSInteger (^currentValue)(void) = ^NSInteger {
-        NSNumber *stored = [NSUserDefaults.standardUserDefaults objectForKey:key];
-        return DKClampSliderValue(stored ? stored.integerValue : defaultValue, bounds());
+        id stored = [NSUserDefaults.standardUserDefaults objectForKey:key];
+        return DKClampSliderValue([stored respondsToSelector:@selector(integerValue)]
+                                  ? [stored integerValue] : defaultValue, bounds());
     };
 
     AWESettingItemModel *item = DKMakeItem(key, title, 26);

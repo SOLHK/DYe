@@ -16,6 +16,7 @@
 #import "DKKeys.h"
 #import "DKProfileClean.h"
 #import "DKProfileSettingsEntry.h"
+#import "DKSmartClean.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
 #import <objc/runtime.h>
@@ -29,6 +30,7 @@ typedef NS_ENUM(NSInteger, DKProfileNaviItem) {
 };
 
 static char kDKProfileNaviItemKey;
+static char kDKProfileNaviSmartHiddenKey;
 // 弱表（顶栏组件、条目视图），只在主线程读写。
 static NSHashTable *gDKProfileNaviComponents;
 static NSHashTable<UIView *> *gDKProfileNaviViews;
@@ -50,6 +52,16 @@ static NSString *DKProfileNaviName(DKProfileNaviItem item) {
         case DKProfileNaviItemSearch: return @"搜索图标";
         case DKProfileNaviItemSideBar: return @"侧栏图标";
         default: return @"-";
+    }
+}
+
+static NSString *DKProfileNaviSmartComponent(DKProfileNaviItem item) {
+    switch (item) {
+        case DKProfileNaviItemAddFriend: return @"profile.add-friend";
+        case DKProfileNaviItemVisitor: return @"profile.visitor";
+        case DKProfileNaviItemSearch: return @"profile.search";
+        case DKProfileNaviItemSideBar: return @"profile.sidebar";
+        default: return nil;
     }
 }
 
@@ -75,12 +87,21 @@ static DKProfileNaviItem DKProfileNaviItemOfView(UIView *view) {
 
 static void DKProfileNaviApplyView(UIView *view) {
     DKProfileNaviItem item = DKProfileNaviItemOfView(view);
+    DKSmartCleanRule rule = { DKSmartCleanVisibilityInherit, 1.0 };
+    if (item != DKProfileNaviItemNone) {
+        rule = DKSmartCleanRuleForOwnedView(view, DKSmartCleanSceneProfile, DKProfileNaviSmartComponent(item));
+    }
+    BOOL hide = rule.visibility == DKSmartCleanVisibilityHide;
     DKAdjustFade(view, DKProfileNaviMode(item) == DKDisplayModeShow ? 1.0 : 0.0, view.bounds.size);
+    DKAdjustAlpha(view, hide ? 0.0 : 1.0);
+    DKSmartCleanSetPassthroughForOwner(view, @"profile.top-bar", hide);
+    objc_setAssociatedObject(view, &kDKProfileNaviSmartHiddenKey, hide ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 static UIView *DKProfileNaviTrackView(id controller, DKProfileNaviItem item, UIView *view) {
     if (![view isKindOfClass:UIView.class] || !NSThread.isMainThread) return view;
     BOOL mine = DKProfileNaviIsMine(controller);
+    DKProfileNaviItem previous = DKProfileNaviItemOfView(view);
     objc_setAssociatedObject(view, &kDKProfileNaviItemKey, mine ? @(item) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (!gDKProfileNaviViews) gDKProfileNaviViews = [NSHashTable weakObjectsHashTable];
     [gDKProfileNaviViews addObject:view];
@@ -89,24 +110,32 @@ static UIView *DKProfileNaviTrackView(id controller, DKProfileNaviItem item, UIV
         if (!gDKProfileNaviComponents) gDKProfileNaviComponents = [NSHashTable weakObjectsHashTable];
         [gDKProfileNaviComponents addObject:component];
     }
+    if ((mine && view.window) || previous != DKProfileNaviItemNone) DKProfileNaviApplyView(view);
     return view;
 }
 
-static BOOL DKProfileNaviHitRemoved(UIView *container, UIView *hit) {
+static BOOL DKProfileNaviHitRemoved(UIView *container, UIView *hit, CGPoint point) {
     for (UIView *view in container.subviews) {
         DKProfileNaviItem item = DKProfileNaviItemOfView(view);
-        if (item != DKProfileNaviItemNone && DKProfileNaviMode(item) == DKDisplayModeRemove && [hit isDescendantOfView:view]) {
-            return YES;
-        }
+        if (item == DKProfileNaviItemNone) continue;
+        BOOL smartHidden = objc_getAssociatedObject(view, &kDKProfileNaviSmartHiddenKey) != nil;
+        if ((smartHidden || DKProfileNaviMode(item) == DKDisplayModeRemove) && [hit isDescendantOfView:view]) return YES;
+        if (smartHidden && hit == container && CGRectContainsPoint(view.bounds, [view convertPoint:point fromView:container])) return YES;
     }
     return NO;
+}
+
+static void DKProfileNaviRefreshAppearance(void) {
+    for (UIView *view in gDKProfileNaviViews.allObjects) {
+        if (DKProfileNaviItemOfView(view) != DKProfileNaviItemNone) DKProfileNaviApplyView(view);
+    }
 }
 
 void DKProfileCleanTopBarRefresh(void) {
     for (AWEProfileNavigationBaseComponent *component in gDKProfileNaviComponents.allObjects) {
         if ([component respondsToSelector:@selector(reloadData)]) [component reloadData];
     }
-    for (UIView *view in gDKProfileNaviViews.allObjects) DKProfileNaviApplyView(view);
+    DKProfileNaviRefreshAppearance();
 }
 
 NSString *DKProfileCleanTopBarStatus(void) {
@@ -175,7 +204,7 @@ NSString *DKProfileCleanTopBarStatus(void) {
 - (void)layoutSubviews {
     %orig;
     for (UIView *view in self.subviews) {
-        if (DKProfileNaviItemOfView(view) != DKProfileNaviItemNone || DKAdjustFadeFactor(view) < 1.0) DKProfileNaviApplyView(view);
+        if (DKProfileNaviItemOfView(view) != DKProfileNaviItemNone) DKProfileNaviApplyView(view);
     }
     DKProfileTopEntryLayout(self);
 }
@@ -184,7 +213,19 @@ NSString *DKProfileCleanTopBarStatus(void) {
     UIView *entryHit = DKProfileTopEntryHit(self, point, event);
     if (entryHit) return entryHit;
     UIView *hit = %orig;
-    return (hit && DKProfileNaviHitRemoved(self, hit)) ? nil : hit;
+    return (hit && DKProfileNaviHitRemoved(self, hit, point)) ? nil : hit;
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    for (UIView *view in self.subviews) {
+        if (DKProfileNaviItemOfView(view) != DKProfileNaviItemNone) DKProfileNaviApplyView(view);
+    }
 }
 
 %end
+
+%ctor {
+    %init;
+    DKSmartCleanRegisterRefresh(@"profile.top-bar", ^{ DKProfileNaviRefreshAppearance(); });
+}

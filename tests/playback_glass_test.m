@@ -20,6 +20,9 @@
 #import "DKRelatedBarOffset.h"
 #import "DKProgressOffset.h"
 #import "DKSettings.h"
+#import "DKSmartCleanPolicy.h"
+#import "DKContentFilter.h"
+#import <objc/message.h>
 
 static BOOL glassOn = YES;
 static BOOL transparentOn;
@@ -28,6 +31,7 @@ static __weak UITableView *fixtureImmersiveTable;
 static UIView *fixtureUnderline;
 static UIView *fixtureRoot;
 static NSUInteger checks;
+static NSUInteger smartCleanChecks;
 static NSUInteger actions;
 static NSInteger manualProgressOffset;
 static NSInteger manualRelatedOffset;
@@ -65,6 +69,7 @@ BOOL DKPublishInfoOwnsTimestampElement(id element) { return NO; }
 @end
 
 void DKPlaybackCleanApplyStack(AWEElementStackView *stack) {}
+void DKPlaybackCleanRestoreSmartStack(AWEElementStackView *stack) {}
 void DKInfoLongPressCopyApplyStack(AWEElementStackView *stack) {}
 void DKPublishInfoApplyStack(UIView *stack) {}
 void DKSettingsRegister(NSString *key, DKSettingItemBuilder builder) {}
@@ -76,6 +81,15 @@ AWESettingItemModel *DKMakeAdjustSliderWithNote(NSString *key, NSString *title, 
 void DKPlaybackOverlayLayoutProgress(UIView *container) {}
 void DKProgressTimeLayoutContainer(UIView *container) {}
 void DKInteractionIconsRefresh(void) {}
+UIViewController *DKSettingsCurrentPage(void) { return nil; }
+id DKFilterObject(id object, SEL selector) {
+    return [object respondsToSelector:selector] ? ((id (*)(id, SEL))objc_msgSend)(object, selector) : nil;
+}
+BOOL DKFilterBool(id object, SEL selector) {
+    return [object respondsToSelector:selector] && ((BOOL (*)(id, SEL))objc_msgSend)(object, selector);
+}
+DKFilterSource DKFilterControllerSource(id controller) { return DKFilterSourceUnknown; }
+BOOL DKFilterIsLive(id model) { return NO; }
 
 @interface FixtureFeedTable : UITableView <UITableViewDataSource>
 @property (nonatomic, strong) UITableViewCell *fixtureCell;
@@ -135,6 +149,12 @@ UIViewController *DKPlayInteractionControllerForView(UIView *view) {
 
 @implementation AWEPlayInteractionViewController
 @end
+@implementation AWEAwemeModel
+@end
+@implementation AWEFeedTableViewController
+@end
+@implementation AWECommentContainerViewController
+@end
 @implementation AWEElementStackView
 @end
 @implementation AWEStoryProgressContainerView
@@ -191,6 +211,7 @@ UIViewController *DKPlayInteractionControllerForView(UIView *view) {
 @property (nonatomic, strong) AWEElementStackView *right;
 @property (nonatomic, strong) AWEElementStackView *bottom;
 @property (nonatomic) BOOL commentShowing;
+@property (nonatomic, strong) AWEAwemeModel *model;
 @end
 @implementation FixtureController
 - (UIView *)leftContainerView { return self.left; }
@@ -198,6 +219,12 @@ UIViewController *DKPlayInteractionControllerForView(UIView *view) {
 - (UIView *)bottomContainerView { return self.bottom; }
 - (BOOL)isCommentVCShowing { return self.commentShowing; }
 - (void)tap:(id)sender { actions++; }
+@end
+
+@interface FixtureSmartModel : AWEAwemeModel
+@property (nonatomic, copy) NSString *referString;
+@end
+@implementation FixtureSmartModel
 @end
 
 static void expect(BOOL condition, NSString *message) {
@@ -718,7 +745,282 @@ static void runDynamicDockNoRelatedBarSpacingTests(UIViewController *host) {
     fixtureImmersiveTable = nil;
 }
 
+static void runSmartCleanPolicyTests(void) {
+    NSString *suiteName = [@"dev.dye.clean-fixture." stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSUserDefaults *store = [[NSUserDefaults alloc] initWithSuiteName:suiteName];
+    [store setInteger:35 forKey:DKKeyDescriptionAlpha];
+    expect(DKSmartCleanResolveWithStore(store, DKSmartCleanSceneHome, @"feed.promotion").visibility
+           == DKSmartCleanVisibilityInherit, @"legacy defaults without a Smart schema never opt in");
+    [store setBool:YES forKey:DKSmartCleanEnabledKey];
+    expect(DKSmartCleanResolveWithStore(store, DKSmartCleanSceneHome, @"feed.promotion").visibility
+           == DKSmartCleanVisibilityInherit, @"Smart Clean native mode adds no rule");
+    [store setInteger:DKSmartCleanModeLight forKey:DKSmartCleanModeKey];
+    expect(DKSmartCleanResolveWithStore(store, DKSmartCleanSceneHome, @"feed.promotion").visibility
+           == DKSmartCleanVisibilityHide, @"Light hides a known promotion");
+    expect(DKSmartCleanResolveWithStore(store, DKSmartCleanSceneHome, @"feed.comment").visibility
+           == DKSmartCleanVisibilityInherit, @"Light preserves core interactions");
+    expect(DKSmartCleanResolveWithStore(store, DKSmartCleanSceneFollowing, @"feed.promotion").visibility
+           == DKSmartCleanVisibilityInherit, @"an unconfirmed scene never receives the home preset");
+
+    NSString *showPromotion = DKSmartCleanVisibilityKey(DKSmartCleanSceneHome, @"feed.promotion");
+    [store setInteger:DKSmartCleanVisibilityShow forKey:showPromotion];
+    expect(DKSmartCleanResolveWithStore(store, DKSmartCleanSceneHome, @"feed.promotion").visibility
+           == DKSmartCleanVisibilityShow, @"a scene setting overrides the preset");
+    expect(DKSmartCleanResolveWithStore(store, DKSmartCleanScenePhoto, @"feed.promotion").visibility
+           == DKSmartCleanVisibilityHide, @"the override cannot leak into a second scene");
+    [store setInteger:DKSmartCleanModeImmersive forKey:DKSmartCleanModeKey];
+    expect(DKSmartCleanResolveWithStore(store, DKSmartCleanSceneHome, @"feed.author-tags").visibility
+           == DKSmartCleanVisibilityHide, @"Immersive hides additional decorative tags");
+    for (NSString *coreComponent in @[@"feed.like", @"feed.comment", @"feed.share", @"feed.favorite"]) {
+        expect(DKSmartCleanResolveWithStore(store, DKSmartCleanSceneHome, coreComponent).visibility
+               == DKSmartCleanVisibilityInherit, @"Immersive keeps core interaction in its native state");
+    }
+    expect(DKSmartCleanResolveWithStore(store, DKSmartCleanSceneHome, @"search.camera").visibility
+           == DKSmartCleanVisibilityInherit, @"an unregistered scene and component pair has no rule");
+
+    [store setInteger:DKSmartCleanModeCustom forKey:DKSmartCleanModeKey];
+    NSString *timestampKey = DKSmartCleanOpacityKey(DKSmartCleanSceneHome, @"feed.timestamp");
+    [store setInteger:32 forKey:timestampKey];
+    [store setInteger:0 forKey:DKSmartCleanOpacityKey(DKSmartCleanSceneHome, @"feed.comment")];
+    expect(near(DKSmartCleanResolveWithStore(store, DKSmartCleanSceneHome, @"feed.timestamp").opacity, 0.32)
+           && DKSmartCleanResolveWithStore(store, DKSmartCleanSceneHome, @"feed.comment").opacity == 1.0,
+           @"opacity only applies to registered decorations");
+    NSString *searchCameraKey = DKSmartCleanVisibilityKey(DKSmartCleanSceneSearch, @"search.camera");
+    [store setInteger:DKSmartCleanVisibilityHide forKey:searchCameraKey];
+    expect(DKSmartCleanResolveWithStore(store, DKSmartCleanSceneSearch, @"search.camera").visibility
+           == DKSmartCleanVisibilityHide, @"automatic selection applies the search override in search");
+    [store setInteger:1 forKey:DKSmartCleanSelectionKey];
+    [store setInteger:1 forKey:DKSmartCleanManualSceneKey];
+    expect(near(DKSmartCleanResolveWithStore(store, DKSmartCleanSceneHome, @"feed.timestamp").opacity, 0.32)
+           && DKSmartCleanResolveWithStore(store, DKSmartCleanSceneSearch, @"search.camera").visibility
+              == DKSmartCleanVisibilityInherit,
+           @"manual selection still requires a matching runtime scene");
+
+    NSString *schemaKey = @"DYKillerSmartClean.schemaVersion";
+    [store setInteger:1 forKey:schemaKey];
+    NSUserDefaults *reopened = [[NSUserDefaults alloc] initWithSuiteName:suiteName];
+    expect(near(DKSmartCleanResolveWithStore(reopened, DKSmartCleanSceneHome, @"feed.timestamp").opacity, 0.32),
+           @"a new defaults instance reads the persisted Smart value");
+    NSString *restoredName = [suiteName stringByAppendingString:@".restored"];
+    NSUserDefaults *restored = [[NSUserDefaults alloc] initWithSuiteName:restoredName];
+    [restored setInteger:55 forKey:DKKeyDescriptionAlpha];
+    for (DKSettingsValue *value in DKSmartCleanBackupValues()) {
+        [value writeValue:[value currentValueInStore:reopened] toStore:restored];
+    }
+    expect(near(DKSmartCleanResolveWithStore(restored, DKSmartCleanSceneHome, @"feed.timestamp").opacity, 0.32)
+           && [restored integerForKey:searchCameraKey] == DKSmartCleanVisibilityHide
+           && [restored integerForKey:DKKeyDescriptionAlpha] == 55,
+           @"backup values restore Smart rules without overwriting older independent settings");
+    [restored setBool:NO forKey:DKSmartCleanEnabledKey];
+    expect(DKSmartCleanResolveWithStore(restored, DKSmartCleanSceneHome, @"feed.timestamp").opacity == 1
+           && [restored integerForKey:timestampKey] == 32, @"turning off Smart restores native presentation and retains configuration");
+    [restored setBool:YES forKey:DKSmartCleanEnabledKey];
+    [restored setDouble:17.5 forKey:timestampKey];
+    [restored setInteger:90 forKey:showPromotion];
+    expect(DKSmartCleanResolveWithStore(restored, DKSmartCleanSceneHome, @"feed.timestamp").opacity == 1
+           && DKSmartCleanResolveWithStore(restored, DKSmartCleanSceneHome, @"feed.promotion").visibility
+              == DKSmartCleanVisibilityInherit,
+           @"fractional opacity and out-of-range visibility fall back to native defaults");
+    [restored setInteger:DKSmartCleanVisibilityHide forKey:showPromotion];
+    [restored setInteger:999 forKey:schemaKey];
+    expect(DKSmartCleanResolveWithStore(restored, DKSmartCleanSceneHome, @"feed.promotion").visibility
+           == DKSmartCleanVisibilityInherit, @"an unsupported schema leaves host rules alone");
+    [restored removePersistentDomainForName:restoredName];
+    [store removePersistentDomainForName:suiteName];
+}
+
+static void runSmartCleanPresentationTests(UIView *host) {
+    UIView *region = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 120, 60)];
+    UIButton *target = [[UIButton alloc] initWithFrame:CGRectMake(5, 5, 40, 40)];
+    UIButton *sibling = [[UIButton alloc] initWithFrame:CGRectMake(65, 5, 40, 40)];
+    [host addSubview:region];
+    [region addSubview:target];
+    [region addSubview:sibling];
+    target.alpha = 0.6;
+    DKSmartCleanSetPassthroughForOwner(target, @"fixture.one", YES);
+    DKSmartCleanSetPassthroughForOwner(target, @"fixture.one", YES);
+    DKSmartCleanSetPassthroughForOwner(target, @"fixture.two", YES);
+    expect(!target.userInteractionEnabled && target.accessibilityElementsHidden && near(target.alpha, 0.6),
+           @"passthrough leaves the original alpha and geometry under the appearance owner");
+    expect(DKSmartCleanSuppressesFallbackHit(region, region, CGPointMake(15, 15)),
+           @"an empty placeholder over the hidden action gives up the touch");
+    expect(!DKSmartCleanSuppressesFallbackHit(region, sibling, CGPointMake(80, 15))
+           && [region hitTest:CGPointMake(80, 15) withEvent:nil] == sibling,
+           @"the unaffected native control remains interactive");
+    DKSmartCleanSetPassthroughForOwner(target, @"fixture.one", NO);
+    expect(!target.userInteractionEnabled, @"releasing one owner retains the other owner's rule");
+    DKSmartCleanSetPassthroughForOwner(target, @"fixture.two", NO);
+    expect(target.userInteractionEnabled && !target.accessibilityElementsHidden && near(target.alpha, 0.6),
+           @"the last release restores original hit and accessibility state");
+    target.userInteractionEnabled = NO;
+    target.accessibilityElementsHidden = YES;
+    DKSmartCleanSetPassthrough(target, YES);
+    DKSmartCleanSetPassthrough(target, NO);
+    expect(!target.userInteractionEnabled && target.accessibilityElementsHidden,
+           @"restore respects an originally disabled native control");
+
+    UITableViewCell *nextCell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"smart"];
+    nextCell.frame = region.frame;
+    [host addSubview:nextCell];
+    target.userInteractionEnabled = YES;
+    target.accessibilityElementsHidden = NO;
+    DKAdjustPresentationAlpha(target, 0.0);
+    DKSmartCleanSetPassthrough(target, YES);
+    [nextCell.contentView addSubview:target];
+    expect(!DKSmartCleanSuppressesFallbackHit(region, region, CGPointMake(15, 15)),
+           @"a reparented target cannot suppress a hit in its old region");
+    target.alpha = 0.42;
+    DKAdjustPresentationAlpha(target, 0.0);
+    DKAdjustPresentationAlpha(target, 1.0);
+    DKSmartCleanSetPassthrough(target, NO);
+    expect(near(target.alpha, 0.42) && target.userInteractionEnabled && !target.accessibilityElementsHidden,
+           @"a reused control restores its latest host opacity and allows interaction again");
+    [nextCell removeFromSuperview];
+    [region removeFromSuperview];
+
+    UIView *root = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 230, 140)];
+    UIView *left = [[UIView alloc] initWithFrame:CGRectMake(0, 40, 160, 80)];
+    UILabel *timestamp = [[UILabel alloc] initWithFrame:CGRectMake(10, 45, 140, 25)];
+    timestamp.text = @"2026-12-02";
+    timestamp.alpha = 0.6;
+    [root addSubview:left];
+    [left addSubview:timestamp];
+    DKFeedDockTextLayout *layout = [DKFeedDockTextLayout new];
+    DKAdjustPresentationAlpha(timestamp, 0.0);
+    DKAdjustPresentationAlpha(timestamp, 0.0);
+    [layout measureInRoot:root left:left right:nil related:nil];
+    CGFloat initiallyHiddenBottom = layout.contentBottom;
+    expect(timestamp.alpha == 0.0 && near(DKAdjustLayoutAlpha(timestamp), 0.6) && isfinite(initiallyHiddenBottom),
+           @"a timestamp hidden before its first layout reserves its native text geometry");
+    DKAdjustPresentationAlpha(timestamp, 1.0);
+    [layout measureInRoot:root left:left right:nil related:nil];
+    expect(near(timestamp.alpha, 0.6) && near(layout.contentBottom, initiallyHiddenBottom),
+           @"restoring the drawing alpha leaves the Dock spacing anchor in place");
+}
+
+static void mountSmartSceneController(UIViewController *controller, UIViewController *parent, UIView *container) {
+    [parent addChildViewController:controller];
+    controller.view.frame = container.bounds;
+    [container addSubview:controller.view];
+    [controller didMoveToParentViewController:parent];
+}
+
+static void unmountSmartSceneController(UIViewController *controller) {
+    [controller willMoveToParentViewController:nil];
+    [controller.view removeFromSuperview];
+    [controller removeFromParentViewController];
+}
+
+static void runSmartCleanSceneTests(UIViewController *host) {
+    NSUserDefaults *store = NSUserDefaults.standardUserDefaults;
+    NSString *domain = NSBundle.mainBundle.bundleIdentifier;
+    NSDictionary *saved = [store persistentDomainForName:domain];
+    AWEFeedTableViewController *owner = [AWEFeedTableViewController new];
+    FixtureFeedTable *table = [[FixtureFeedTable alloc] initWithFrame:host.view.bounds style:UITableViewStylePlain];
+    owner.view = table;
+    mountSmartSceneController(owner, host, host.view);
+    FixtureController *page = [FixtureController new];
+    mountSmartSceneController(page, owner, table);
+    FixtureSmartModel *model = [FixtureSmartModel new];
+    AWECommentContainerViewController *comment = [AWECommentContainerViewController new];
+    UIView *target = [[UIView alloc] initWithFrame:CGRectMake(12, 12, 70, 30)];
+    [page.view addSubview:target];
+    page.isDisplaying = YES;
+    page.model = model;
+    fixtureImmersiveTable = table;
+
+    @try {
+        DKSmartCleanPolicyResetAll();
+        [store setBool:YES forKey:DKSmartCleanEnabledKey];
+        [store setInteger:DKSmartCleanModeImmersive forKey:DKSmartCleanModeKey];
+        [store setInteger:DKSmartCleanVisibilityShow
+                  forKey:DKSmartCleanVisibilityKey(DKSmartCleanScenePhoto, @"feed.promotion")];
+        [store setInteger:41 forKey:DKKeyDescriptionAlpha];
+        DKSmartCleanPolicyEnsureSchema();
+        DKSmartCleanPolicyInvalidate();
+
+        expect(DKSmartCleanRuleForView(target, @"feed.promotion").visibility == DKSmartCleanVisibilityInherit,
+               @"a selected table without a positive source does not inherit the Home preset");
+        owner.referString = @"homepage_hot";
+        [page.view layoutIfNeeded];
+        DKSmartCleanPlaybackDidChange(page, YES);
+        expect(DKSmartCleanCurrentScene() == DKSmartCleanSceneHome
+               && DKSmartCleanRuleForView(target, @"feed.promotion").visibility == DKSmartCleanVisibilityHide,
+               @"a displaying video in the selected recommended table resolves as Home");
+
+        page.isPreload = YES;
+        expect(DKSmartCleanRuleForView(target, @"feed.promotion").visibility == DKSmartCleanVisibilityInherit,
+               @"a preloaded cell never receives the active feed rules");
+        page.isPreload = NO;
+        model.referString = @"homepage_follow";
+        expect(DKSmartCleanRuleForView(target, @"feed.promotion").visibility == DKSmartCleanVisibilityInherit,
+               @"conflicting source evidence does not use the Home preset");
+        model.referString = nil;
+        model.awemeType = 68;
+        DKSmartCleanPlaybackDidChange(page, YES);
+        expect(DKSmartCleanCurrentScene() == DKSmartCleanScenePhoto
+               && DKSmartCleanRuleForView(target, @"feed.promotion").visibility == DKSmartCleanVisibilityShow,
+               @"the same playback owner gets Photo rules after reuse for a recognized photo model");
+        DKSmartCleanPolicyResetScene(DKSmartCleanScenePhoto);
+        DKSmartCleanPolicyInvalidate();
+        expect(DKSmartCleanRuleForView(target, @"feed.promotion").visibility == DKSmartCleanVisibilityHide
+               && [store integerForKey:DKKeyDescriptionAlpha] == 41,
+               @"a scene reset restores its preset without removing an independent preference");
+
+        model.awemeType = 0;
+        DKSmartCleanPlaybackDidChange(page, YES);
+        for (NSUInteger opening = 0; opening < 2; opening++) {
+            mountSmartSceneController(comment, host, host.view);
+            UIWindow *window = comment.view.window;
+            expect(!DKSmartCleanCommentIsActiveInWindow(window)
+                   && DKSmartCleanRuleForView(comment.view, @"comments.search-tag").visibility == DKSmartCleanVisibilityInherit,
+                   @"a mounted comment-shaped view is native until the active session opens");
+            DKSmartCleanCommentDidChange(comment, YES);
+            expect(DKSmartCleanCommentIsActiveInWindow(window) && DKSmartCleanCurrentScene() == DKSmartCleanSceneComments
+                   && DKSmartCleanRuleForView(comment.view, @"comments.search-tag").visibility == DKSmartCleanVisibilityHide,
+                   @"an opened comment owner has its own scene and tag preset");
+            comment.view.hidden = YES;
+            expect(!DKSmartCleanCommentIsActiveInWindow(window), @"a hidden comment view does not own the current scene");
+            comment.view.hidden = NO;
+            if (opening == 0) {
+                DKSmartCleanCommentDidChange(comment, NO);
+                expect(!DKSmartCleanCommentIsActiveInWindow(window)
+                       && DKSmartCleanRuleForView(comment.view, @"comments.search-tag").visibility == DKSmartCleanVisibilityInherit,
+                       @"closing comments releases presentation even before its view detaches");
+                unmountSmartSceneController(comment);
+            } else {
+                unmountSmartSceneController(comment);
+                expect(!DKSmartCleanCommentIsActiveInWindow(window), @"a detached comment view releases the window immediately");
+                DKSmartCleanCommentDidChange(comment, NO);
+            }
+            expect(DKSmartCleanCurrentScene() == DKSmartCleanSceneHome,
+                   @"closing comments restores the mounted feed as the current scene");
+        }
+        DKSmartCleanPolicyResetAll();
+        DKSmartCleanPolicyInvalidate();
+        expect(!DKSmartCleanEnabled() && [store integerForKey:DKKeyDescriptionAlpha] == 41
+               && DKSmartCleanRuleForView(target, @"feed.promotion").visibility == DKSmartCleanVisibilityInherit,
+               @"reset all restores the native feed without resetting a separate DYe setting");
+    } @finally {
+        if (saved) [store setPersistentDomain:saved forName:domain];
+        else [store removePersistentDomainForName:domain];
+        DKSmartCleanPolicyInvalidate();
+        DKSmartCleanCommentDidChange(comment, NO);
+        if (comment.parentViewController) unmountSmartSceneController(comment);
+        page.isDisplaying = NO;
+        DKSmartCleanPlaybackDidChange(page, NO);
+        fixtureImmersiveTable = nil;
+        unmountSmartSceneController(page);
+        unmountSmartSceneController(owner);
+    }
+}
+
 static void runTests(UIViewController *host) {
+    NSUInteger beforeSmartClean = checks;
+    runSmartCleanPolicyTests();
+    runSmartCleanPresentationTests(host.view);
+    runSmartCleanSceneTests(host);
+    smartCleanChecks = checks - beforeSmartClean;
     FixtureController *page = [FixtureController new];
     [host addChildViewController:page];
     page.view.frame = CGRectMake(0, 0, 440, 873.6666667);
@@ -907,7 +1209,11 @@ static void runTests(UIViewController *host) {
     [self.window makeKeyAndVisible];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         NSString *result;
-        @try { runTests(host); result = [NSString stringWithFormat:@"PASS %lu UIKit playback layout and hit checks", (unsigned long)checks]; }
+        @try {
+            runTests(host);
+            result = [NSString stringWithFormat:@"PASS %lu UIKit playback layout and hit checks (%lu Smart Clean)",
+                      (unsigned long)checks, (unsigned long)smartCleanChecks];
+        }
         @catch (NSException *error) { result = [@"FAIL " stringByAppendingString:error.description]; }
         NSLog(@"%@", result);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{

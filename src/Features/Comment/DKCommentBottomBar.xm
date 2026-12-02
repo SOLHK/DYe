@@ -11,6 +11,7 @@
 #import "DouyinHeaders.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
+#import "DKSmartClean.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
 #import "DKCommentGlass.h"
@@ -445,8 +446,14 @@ static void DKSetCommentEditing(AWECommentContainerViewController *controller, B
 
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
+    DKSmartCleanCommentDidChange(self, YES);
     objc_setAssociatedObject(self, &kCommentVisibleKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     DKApplyCommentControllerState(self);
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    DKSmartCleanCommentDidChange(self, YES);
 }
 
 - (void)viewDidLayoutSubviews {
@@ -460,7 +467,12 @@ static void DKSetCommentEditing(AWECommentContainerViewController *controller, B
 // 判据取「view 还在不在窗口里」：搬家时它立刻回到层级，真关闭时才为 nil。
 - (void)viewDidDisappear:(BOOL)animated {
     %orig;
-    if (self.viewIfLoaded.window) return;
+    UIWindow *window = self.viewIfLoaded.window;
+    if (window) {
+        if (!DKSmartCleanCommentIsActiveInWindow(window)) DKSmartCleanCommentDidChange(self, NO);
+        return;
+    }
+    DKSmartCleanCommentDidChange(self, NO);
 
     objc_setAssociatedObject(self, &kCommentVisibleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(self, &kCommentEditingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);

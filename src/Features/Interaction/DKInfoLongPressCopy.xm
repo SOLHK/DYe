@@ -88,7 +88,8 @@ static void DKInfoCopyShowPrompt(UIView *row, DKInfoCopyKind kind, NSString *tex
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
-    return DKInfoCopyText(gesture.view, DKInfoCopyKindOfRow(gesture.view)) != nil;
+    return gesture.view.userInteractionEnabled
+        && DKInfoCopyText(gesture.view, DKInfoCopyKindOfRow(gesture.view)) != nil;
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)other {
@@ -99,6 +100,7 @@ static void DKInfoCopyShowPrompt(UIView *row, DKInfoCopyKind kind, NSString *tex
 - (void)handleLongPress:(UILongPressGestureRecognizer *)gesture {
     if (gesture.state != UIGestureRecognizerStateBegan) return;
     UIView *row = gesture.view;
+    if (!row.userInteractionEnabled) return;
     DKInfoCopyKind kind = DKInfoCopyKindOfRow(row);
     NSString *text = DKInfoCopyText(row, kind);
     if (!text) return;

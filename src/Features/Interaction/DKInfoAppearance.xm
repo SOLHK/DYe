@@ -20,8 +20,10 @@
 #import "DKAdjustRange.h"
 #import "DKKeys.h"
 #import "DKProgressTime.h"
+#import "DKSmartClean.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
+#import <objc/runtime.h>
 
 typedef NS_ENUM(NSInteger, DKInfoRowKind) {
     DKInfoRowOther = 0,        // 非左侧元素行
@@ -31,6 +33,7 @@ typedef NS_ENUM(NSInteger, DKInfoRowKind) {
 };
 
 static NSHashTable<AWEElementStackView *> *gDKInfoStacks;
+static char kDKInfoSmartDimmingKey;
 
 // 发布信息行仅在插件写入当前作品内容后独立透明度；声明放在此处以保持改动局部化。
 extern BOOL DKPublishInfoOwnsTimestampElement(id element);
@@ -72,6 +75,19 @@ static BOOL DKInfoIsLeftStack(AWEElementStackView *stack) {
         if (DKInfoKindOfRow(row) != DKInfoRowOther) return YES;
     }
     return NO;
+}
+
+static NSString *DKInfoSmartComponent(UIView *row, DKInfoRowKind kind) {
+    if (kind == DKInfoRowNickname) return @"feed.author";
+    if (kind == DKInfoRowPublishInfo) return @"feed.timestamp";
+    if (kind != DKInfoRowDescription) return nil;
+    static Protocol *descriptionProtocol;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        descriptionProtocol = NSProtocolFromString(@"AWEPlayInteractionDescriptionElementProtocol");
+    });
+    // 旧文案组还包含其他左栏行；Smart 只隐藏真实文案行。
+    return descriptionProtocol && [DKInfoRowElement(row) conformsToProtocol:descriptionProtocol] ? @"feed.caption" : nil;
 }
 
 #pragma mark - 取值
@@ -118,7 +134,7 @@ static BOOL DKInfoViewDrawsContent(UIView *view) {
 
 static void DKInfoCollectContentBottom(UIView *view, UIView *row, CGFloat *bottom, BOOL *found) {
     for (UIView *subview in view.subviews) {
-        if (subview.hidden || subview.alpha < 0.01 || CGRectIsEmpty(subview.bounds)
+        if (subview.hidden || DKAdjustLayoutAlpha(subview) < 0.01 || CGRectIsEmpty(subview.bounds)
             || DKAdjustFadeFactor(subview) <= 0.01) continue;
         if (DKInfoViewDrawsContent(subview)) {
             *bottom = MAX(*bottom, CGRectGetMaxY([subview convertRect:subview.bounds toView:row]));
@@ -138,15 +154,56 @@ static CGFloat DKInfoRowContentBottom(UIView *row) {
 
 #pragma mark - 应用
 
+static void DKInfoApplySmartOpacity(UIView *row, CGFloat opacity) {
+    BOOL dimmed = opacity < 1.0;
+    BOOL previous = objc_getAssociatedObject(row, &kDKInfoSmartDimmingKey) != nil;
+    if (!dimmed && !previous) return;
+    // 宿主可能为文案自带 mask。Smart 系数乘在原生透明度上，与独立外观 mask 合成。
+    DKAdjustPresentationAlpha(row, opacity);
+    DKSmartCleanSetPassthroughForOwner(row, @"feed.info", opacity <= 0.005);
+    if (dimmed != previous) {
+        objc_setAssociatedObject(row, &kDKInfoSmartDimmingKey, dimmed ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
+static void DKInfoApplySmartRule(UIView *row, DKInfoRowKind kind, BOOL enabled) {
+    NSString *component = enabled ? DKInfoSmartComponent(row, kind) : nil;
+    DKSmartCleanRule rule = component ? DKSmartCleanRuleForView(row, component)
+        : (DKSmartCleanRule){DKSmartCleanVisibilityInherit, 1.0};
+    CGFloat opacity = rule.visibility == DKSmartCleanVisibilityHide ? 0.0
+        : (kind == DKInfoRowPublishInfo ? rule.opacity : 1.0);
+    DKInfoApplySmartOpacity(row, opacity);
+}
+
+__attribute__((constructor)) static void DKInfoRegisterSmartRefresh(void) {
+    DKSmartCleanRegisterRefresh(@"feed.info", ^{
+        BOOL enabled = DKSmartCleanEnabled();
+        for (AWEElementStackView *stack in gDKInfoStacks.allObjects) {
+            if (!stack.window || !DKInfoIsLeftStack(stack)) continue;
+            for (UIView *row in stack.arrangedSubviews) DKInfoApplySmartRule(row, DKInfoKindOfRow(row), enabled);
+        }
+    });
+}
+
+void DKInfoAppearanceRestoreSmartStack(AWEElementStackView *stack) {
+    for (UIView *row in stack.arrangedSubviews) DKInfoApplySmartOpacity(row, 1.0);
+}
+
 void DKInfoAppearanceApplyStack(AWEElementStackView *stack) {
-    if (!DKInfoIsLeftStack(stack)) return;
+    if (!DKInfoIsLeftStack(stack)) {
+        DKInfoAppearanceRestoreSmartStack(stack);
+        return;
+    }
     if (!gDKInfoStacks) gDKInfoStacks = [NSHashTable weakObjectsHashTable];
     [gDKInfoStacks addObject:stack];
 
     // mask 向四周外扩栈的尺寸，覆盖缩放与上移后越出行 bounds 的内容。
     CGSize outset = stack.bounds.size;
+    BOOL enabled = DKSmartCleanEnabled();
     for (UIView *row in stack.arrangedSubviews) {
-        DKAdjustFade(row, DKInfoAlpha(row, DKInfoKindOfRow(row)), outset);
+        DKInfoRowKind kind = DKInfoKindOfRow(row);
+        DKAdjustFade(row, DKInfoAlpha(row, kind), outset);
+        DKInfoApplySmartRule(row, kind, enabled);
     }
     DKAdjustStackRows(stack, DKStackEdgeLeft,
                       ^CGFloat(UIView *row) { return DKInfoScale(DKInfoKindOfRow(row)); },

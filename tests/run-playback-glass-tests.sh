@@ -32,8 +32,13 @@ xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" 
     src/Features/Progress/DKFeedDockTextLayout.m \
     src/Features/PlaybackClean/DKRelatedBarBackground.m \
     src/Features/VideoFullscreen/DKFeedCardFit.m \
+    src/Features/Interaction/DKInteractionIconRules.m \
+    src/Features/SmartClean/DKSmartCleanPolicy.m \
+    src/Features/SmartClean/DKSmartCleanRuntime.m \
+    src/Settings/DKSettingsValue.m src/Shared/DKColorHex.m src/Shared/DKSVGImage.m \
     src/Shared/DKViewAdjust.m \
-    -framework UIKit -framework Foundation -framework QuartzCore -framework CoreGraphics -lc++ -o "$app/DyeLayoutTests"
+    -framework UIKit -framework Foundation -framework QuartzCore -framework CoreGraphics -framework ImageIO \
+    -lc++ -o "$app/DyeLayoutTests"
 cat > "$app/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -68,8 +73,11 @@ state=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; id
 if [[ "$state" != "Booted" ]]; then xcrun simctl boot "$device"; fi
 xcrun simctl bootstatus "$device" -b
 xcrun simctl install "$device" "$app"
-xcrun simctl launch "$device" dev.dye.layout-tests
+xcrun simctl terminate "$device" dev.dye.layout-tests 2>/dev/null || true
 container=$(xcrun simctl get_app_container "$device" dev.dye.layout-tests data)
+rm -f "$container/Documents/result.txt" "$container/Documents/playback-glass.png" \
+    "$results/result.txt" "$results/playback-glass.png"
+xcrun simctl launch "$device" dev.dye.layout-tests
 for attempt in {1..60}; do
     if [[ -f "$container/Documents/result.txt" ]]; then break; fi
     sleep 1

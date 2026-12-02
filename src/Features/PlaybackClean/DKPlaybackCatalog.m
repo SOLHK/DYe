@@ -172,6 +172,10 @@ static NSDictionary *DKCatalogCardTypeForElement(id element) {
     return nil;
 }
 
+BOOL DKPlaybackCatalogRowIsPromotion(UIView *row) {
+    return DKCatalogCardTypeForElement(DKCleanRowElement(row)) != nil;
+}
+
 #pragma mark - 目录
 
 static NSString *DKCatalogStringField(id entry, NSString *field) {

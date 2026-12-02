@@ -11,7 +11,9 @@
 #import "DouyinHeaders.h"
 #import "DKVideoFullscreen.h"
 #import "DKVideoFeedTable.h"
+#import "DKSmartClean.h"
 #import "DKUtils.h"
+#import "DKViewAdjust.h"
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <math.h>
@@ -965,6 +967,34 @@ static CGFloat DKLiveControlChromeIdentityBottom(AWELivePreStream4LayerContainer
 }
 
 static BOOL gLiveChromeSyncing = NO;
+static char kDKLiveDecorationSuspendedKey;
+static NSMapTable<AWELivePreStream4LayerContainerView *, UIImageView *> *gDKLiveDecorations;
+
+// 原生暗水印为独立装饰槽，Smart 不参与预播容器及其控制层布局。
+static void DKLiveSyncDecoration(AWELivePreStream4LayerContainerView *container) {
+    if (!container) return;
+    UIImageView *previous = [gDKLiveDecorations objectForKey:container];
+    UIImageView *watermark = container.bottomDarkWatermark;
+    BOOL active = container.window && !objc_getAssociatedObject(container, &kDKLiveDecorationSuspendedKey)
+        && watermark && [watermark isDescendantOfView:container];
+    if (previous && (!active || previous != watermark)) DKAdjustAlpha(previous, 1.0);
+    if (!active) {
+        [gDKLiveDecorations removeObjectForKey:container];
+        return;
+    }
+
+    if (!gDKLiveDecorations) gDKLiveDecorations = [NSMapTable weakToWeakObjectsMapTable];
+    if (previous != watermark) [gDKLiveDecorations setObject:watermark forKey:container];
+    DKSmartCleanObserveOwnedScene(container, DKSmartCleanSceneLivePreview);
+    DKSmartCleanRule rule = DKSmartCleanRuleForOwnedView(watermark, DKSmartCleanSceneLivePreview, @"live.watermark");
+    DKAdjustAlpha(watermark, rule.visibility == DKSmartCleanVisibilityHide ? 0.0 : rule.opacity);
+}
+
+static void DKLiveSuspendDecoration(AWELivePreStream4LayerContainerView *container, BOOL suspended) {
+    if (!container) return;
+    objc_setAssociatedObject(container, &kDKLiveDecorationSuspendedKey, suspended ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    DKLiveSyncDecoration(container);
+}
 
 // 位移为 0（表本就满高，或容器还没跟着 cell 长高）时两个槽位都走还原分支，没接管过就是空转。
 // 当预播重置/重新滑入使 leftContainer 短暂上偏（约底栏+安全区高度）且下方无可见卡片时，
@@ -1092,6 +1122,7 @@ NSString *DKLiveChromeStats(UIView *view) {
 - (void)didMoveToWindow {
     %orig;
     if (self.window) DKSyncLiveChrome(self);
+    DKLiveSyncDecoration(self);
 }
 
 - (void)didAddSubview:(UIView *)subview {
@@ -1100,6 +1131,7 @@ NSString *DKLiveChromeStats(UIView *view) {
         if (subview == self.controlContainer || subview == self.bottomDarkWatermark) {
             DKSyncLiveChrome(self);
         }
+        if (subview == self.bottomDarkWatermark) DKLiveSyncDecoration(self);
     }
 }
 
@@ -1107,6 +1139,10 @@ NSString *DKLiveChromeStats(UIView *view) {
     if (self.superview) DKSyncLiveChrome(self);
     %orig;
     DKSyncLiveChrome(self);
+    if (self.window && !objc_getAssociatedObject(self, &kDKLiveDecorationSuspendedKey)
+        && [gDKLiveDecorations objectForKey:self] != self.bottomDarkWatermark) {
+        DKLiveSyncDecoration(self);
+    }
 }
 
 %end
@@ -1120,6 +1156,7 @@ NSString *DKLiveChromeStats(UIView *view) {
 }
 
 - (void)prepareForPreReuse {
+    DKLiveSuspendDecoration(self, YES);
     %orig;
     DKSyncLiveChrome(self);
 }
@@ -1167,12 +1204,14 @@ NSString *DKLiveChromeStats(UIView *view) {
     %orig;
     AWELivePreStream4LayerContainerView *container = DKLiveContainerInController(self);
     if (container) DKSyncLiveChrome(container);
+    DKLiveSuspendDecoration(container, NO);
 }
 
 - (void)didEndDisplaying {
     %orig;
     AWELivePreStream4LayerContainerView *container = DKLiveContainerInController(self);
     if (container) DKSyncLiveChrome(container);
+    DKLiveSuspendDecoration(container, YES);
 }
 
 - (void)playerUpdateLayout {
@@ -1204,6 +1243,11 @@ void DKVideoPageChromeRefresh(void) {
 %ctor {
     gDKManagedVisualViews = [NSHashTable weakObjectsHashTable];
     DKVideoFullscreenRegisterRestore(DKVideoPageChromeRefresh);
+    DKSmartCleanRegisterRefresh(@"live.watermark", ^{
+        for (AWELivePreStream4LayerContainerView *container in gDKLiveDecorations.keyEnumerator.allObjects) {
+            DKLiveSyncDecoration(container);
+        }
+    });
     %init;
     Class containerCls = DKLivePreStreamContainerClass();
     if ([containerCls instancesRespondToSelector:@selector(reset)]

@@ -30,6 +30,10 @@ CGRect DKAdjustLayoutFrame(UIView *view);
 /// 透明度乘系数（0–1），乘在宿主当前 alpha 上；系数为 1 时还原宿主值。
 void DKAdjustAlpha(UIView *view, CGFloat factor);
 
+/// 只改变绘制和命中所见的透明度。布局测量通过 DKAdjustLayoutAlpha 读取这次淡出之前的值。
+void DKAdjustPresentationAlpha(UIView *view, CGFloat factor);
+CGFloat DKAdjustLayoutAlpha(UIView *view);
+
 /// delta 叠加在宿主当前 transform 之后；delta 为单位矩阵时还原宿主值。
 void DKAdjustTransform(UIView *view, CGAffineTransform delta);
 

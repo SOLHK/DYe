@@ -155,7 +155,7 @@ static CGRect DKFeedDockClippedRestRect(UIView *view, CGRect localRect, UIView *
 
 static void DKFeedDockCollect(UIView *view, UIView *root, UIView *lane, BOOL ancestorHidden,
                               NSHashTable<UIView *> *seenViews, NSMutableArray<NSValue *> *fragments) {
-    BOOL hidden = ancestorHidden || view.hidden || view.alpha <= 0.01 || DKAdjustFadeFactor(view) <= 0.01;
+    BOOL hidden = ancestorHidden || view.hidden || DKAdjustLayoutAlpha(view) <= 0.01 || DKAdjustFadeFactor(view) <= 0.01;
     if (hidden && ![seenViews containsObject:view]) return;
     if (CGRectIsEmpty(view.bounds)) return;
     if (!hidden) [seenViews addObject:view];

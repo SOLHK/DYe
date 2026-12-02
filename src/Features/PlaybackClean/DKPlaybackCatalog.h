@@ -53,6 +53,9 @@ void DKPlaybackCatalogSetCustomName(DKPlaybackCatalogKind kind, NSString *identi
 /// 元素栈是否为所属播放交互控制器的底部容器（底部相关栏目所在的栈）。
 BOOL DKPlaybackCatalogStackIsBottom(UIView *stack);
 
+/// 是否为目录已识别的推广卡片。
+BOOL DKPlaybackCatalogRowIsPromotion(UIView *row);
+
 /// 对应区域统一档位优先；其他区域返回 NO，由原有精简规则处理。
 BOOL DKPlaybackCatalogRowMode(UIView *row, DKDisplayMode *mode);
 

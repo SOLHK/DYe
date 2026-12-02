@@ -9,6 +9,7 @@
 //
 
 #import "DKInteractionIcons.h"
+#import "DKInteractionAppearance.h"
 #import "DKInteractionIconAssets.h"
 #import "DKNaloiaIconView.h"
 #import "DKKeys.h"
@@ -356,6 +357,7 @@ static void DKIconApplyNaloia(AWEFeedVideoButton *button, DKInteractionIconState
 
 static void DKIconApply(AWEFeedVideoButton *button) {
     if (!NSThread.isMainThread) return;
+    DKInteractionAppearanceApplySmartButton(button);
     DKInteractionIconSlot slot = DKInteractionIconSlotForName(button.imageNameString);
     BOOL inScope = slot != DKInteractionIconUnknown && DKIconButtonInScope(button);
     DKInteractionIconState *state = DKIconState(button, inScope);

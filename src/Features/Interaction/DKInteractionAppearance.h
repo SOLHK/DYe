@@ -11,6 +11,7 @@
 #import <UIKit/UIKit.h>
 
 @class AWEElementStackView;
+@class AWEFeedVideoButton;
 
 #ifdef __cplusplus
 extern "C" {
@@ -18,6 +19,10 @@ extern "C" {
 
 /// 右侧互动栈布局后应用外观；不是右侧栈时直接返回。由元素栈的统一布局入口调用。
 void DKInteractionAppearanceApplyStack(AWEElementStackView *stack);
+void DKInteractionAppearanceRestoreSmartStack(AWEElementStackView *stack);
+
+/// 按钮资源或宿主变化时，同步 Smart 单项规则。
+void DKInteractionAppearanceApplySmartButton(AWEFeedVideoButton *button);
 
 /// 手动上移和进度条时长留位。
 CGFloat DKInteractionAppearanceOffset(UIView *stack);
