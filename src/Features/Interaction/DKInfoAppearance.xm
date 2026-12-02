@@ -21,6 +21,7 @@
 #import "DKKeys.h"
 #import "DKProgressTime.h"
 #import "DKSmartClean.h"
+#import "DKSmartCleanPolicy.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
 #import <objc/runtime.h>
@@ -34,6 +35,11 @@ typedef NS_ENUM(NSInteger, DKInfoRowKind) {
 
 static NSHashTable<AWEElementStackView *> *gDKInfoStacks;
 static char kDKInfoSmartDimmingKey;
+static char kDKInfoSmartCollapsedKey;
+
+BOOL DKInfoAppearanceRowCollapsed(UIView *row) {
+    return row && objc_getAssociatedObject(row, &kDKInfoSmartCollapsedKey) != nil;
+}
 
 // 发布信息行仅在插件写入当前作品内容后独立透明度；声明放在此处以保持改动局部化。
 extern BOOL DKPublishInfoOwnsTimestampElement(id element);
@@ -158,21 +164,54 @@ static void DKInfoApplySmartOpacity(UIView *row, CGFloat opacity) {
     BOOL dimmed = opacity < 1.0;
     BOOL previous = objc_getAssociatedObject(row, &kDKInfoSmartDimmingKey) != nil;
     if (!dimmed && !previous) return;
-    // 宿主可能为文案自带 mask。Smart 系数乘在原生透明度上，与独立外观 mask 合成。
-    DKAdjustPresentationAlpha(row, opacity);
+    // 宿主可能为文案自带 mask。多 owner 系数乘在原生透明度上，与独立外观 mask 合成且互不抢占。
+    DKAdjustPresentationAlphaForOwner(row, @"feed.info", opacity);
     DKSmartCleanSetPassthroughForOwner(row, @"feed.info", opacity <= 0.005);
     if (dimmed != previous) {
         objc_setAssociatedObject(row, &kDKInfoSmartDimmingKey, dimmed ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 }
 
-static void DKInfoApplySmartRule(UIView *row, DKInfoRowKind kind, BOOL enabled) {
+static BOOL DKInfoApplySmartRule(UIView *row, DKInfoRowKind kind, BOOL enabled) {
     NSString *component = enabled ? DKInfoSmartComponent(row, kind) : nil;
     DKSmartCleanRule rule = component ? DKSmartCleanRuleForView(row, component)
-        : (DKSmartCleanRule){DKSmartCleanVisibilityInherit, 1.0};
+        : (DKSmartCleanRule){DKSmartCleanVisibilityInherit, 1.0, DKSmartCleanRuleSourceNone, NO};
     CGFloat opacity = rule.visibility == DKSmartCleanVisibilityHide ? 0.0
         : (kind == DKInfoRowPublishInfo ? rule.opacity : 1.0);
+
+    BOOL prevCollapsed = DKInfoAppearanceRowCollapsed(row);
+    BOOL shouldCollapse = (kind == DKInfoRowPublishInfo)
+        && rule.visibility == DKSmartCleanVisibilityHide && rule.collapsesLayout;
+    BOOL collapseChanged = (prevCollapsed != shouldCollapse);
+    if (collapseChanged) {
+        objc_setAssociatedObject(row, &kDKInfoSmartCollapsedKey,
+                                 shouldCollapse ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKAdjustSetSmartCollapsed(row, shouldCollapse);
+    }
+
+    BOOL alreadyHidden = (!prevCollapsed && row.isHidden) || DKAdjustFadeFactor(row) <= 0.01;
     DKInfoApplySmartOpacity(row, opacity);
+
+    if (component && row.window) {
+        id element = DKInfoRowElement(row);
+        NSString *elClass = element ? NSStringFromClass([element class]) : NSStringFromClass(row.class);
+        DKSmartCleanOutcomeKind outcome = DKSmartCleanOutcomeRestored;
+        if (rule.visibility == DKSmartCleanVisibilityHide) {
+            outcome = alreadyHidden ? DKSmartCleanOutcomeAlreadyHiddenByHostOrIndependent
+                                    : DKSmartCleanOutcomeHiddenBySmart;
+        } else if (opacity < 0.999) {
+            outcome = alreadyHidden ? DKSmartCleanOutcomeAlreadyHiddenByHostOrIndependent
+                                    : DKSmartCleanOutcomeDimmedBySmart;
+        } else if (DKSmartCleanEnabled() && DKSmartCleanCurrentMode() == DKSmartCleanModeImmersive
+                   && DKSmartCleanComponentIsImmersiveCore(DKSmartCleanCurrentScene(), component)
+                   && !DKSmartCleanIsImmersiveCoreActiveForView(row)) {
+            outcome = DKSmartCleanOutcomeDeferredByGuard;
+        }
+        DKSmartCleanReportOutcome(row, DKSmartCleanSceneUnknown, component, @"feed.info",
+                                  outcome, elClass, component,
+                                  shouldCollapse ? @"collapse" : @"");
+    }
+    return collapseChanged;
 }
 
 __attribute__((constructor)) static void DKInfoRegisterSmartRefresh(void) {
@@ -180,13 +219,27 @@ __attribute__((constructor)) static void DKInfoRegisterSmartRefresh(void) {
         BOOL enabled = DKSmartCleanEnabled();
         for (AWEElementStackView *stack in gDKInfoStacks.allObjects) {
             if (!stack.window || !DKInfoIsLeftStack(stack)) continue;
-            for (UIView *row in stack.arrangedSubviews) DKInfoApplySmartRule(row, DKInfoKindOfRow(row), enabled);
+            DKSmartCleanBeginAdapterPass(@"feed.info", stack.window);
+            BOOL needsLayout = NO;
+            for (UIView *row in stack.arrangedSubviews) {
+                if (DKInfoApplySmartRule(row, DKInfoKindOfRow(row), enabled)) needsLayout = YES;
+            }
+            if (needsLayout) {
+                [stack setNeedsLayout];
+                [stack layoutIfNeeded];
+            }
         }
     });
 }
 
 void DKInfoAppearanceRestoreSmartStack(AWEElementStackView *stack) {
-    for (UIView *row in stack.arrangedSubviews) DKInfoApplySmartOpacity(row, 1.0);
+    for (UIView *row in stack.arrangedSubviews) {
+        if (DKInfoAppearanceRowCollapsed(row)) {
+            objc_setAssociatedObject(row, &kDKInfoSmartCollapsedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            DKAdjustSetSmartCollapsed(row, NO);
+        }
+        DKInfoApplySmartOpacity(row, 1.0);
+    }
 }
 
 void DKInfoAppearanceApplyStack(AWEElementStackView *stack) {
@@ -200,11 +253,13 @@ void DKInfoAppearanceApplyStack(AWEElementStackView *stack) {
     // mask 向四周外扩栈的尺寸，覆盖缩放与上移后越出行 bounds 的内容。
     CGSize outset = stack.bounds.size;
     BOOL enabled = DKSmartCleanEnabled();
+    BOOL collapseChanged = NO;
     for (UIView *row in stack.arrangedSubviews) {
         DKInfoRowKind kind = DKInfoKindOfRow(row);
         DKAdjustFade(row, DKInfoAlpha(row, kind), outset);
-        DKInfoApplySmartRule(row, kind, enabled);
+        if (DKInfoApplySmartRule(row, kind, enabled)) collapseChanged = YES;
     }
+    if (collapseChanged) [stack setNeedsLayout];
     DKAdjustStackRows(stack, DKStackEdgeLeft,
                       ^CGFloat(UIView *row) { return DKInfoScale(DKInfoKindOfRow(row)); },
                       ^CGFloat(UIView *row) { return DKInfoRowContentBottom(row); });

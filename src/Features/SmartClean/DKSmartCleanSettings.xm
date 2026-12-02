@@ -9,6 +9,23 @@ static NSArray<NSString *> *DKSmartCleanVisibilityNames(void) {
     return @[@"跟随", @"显示", @"隐藏"];
 }
 
+static NSString *DKSmartCleanModeLabel(DKSmartCleanMode mode) {
+    NSArray<NSString *> *modes = DKSmartCleanModes();
+    if (mode < 0 || (NSUInteger)mode >= modes.count) return modes.firstObject;
+    return modes[(NSUInteger)mode];
+}
+
+static NSString *DKSmartCleanEntryDetailText(void) {
+    if (DKSmartCleanEnabled()) {
+        return DKSmartCleanModeLabel(DKSmartCleanCurrentMode());
+    }
+    DKSmartCleanMode last = DKSmartCleanLastActiveMode();
+    if (last != DKSmartCleanModeNative) {
+        return [NSString stringWithFormat:@"未启用（上次：%@）", DKSmartCleanModeLabel(last)];
+    }
+    return @"关闭";
+}
+
 static void DKSmartCleanSettingsChanged(void) {
     DKSmartCleanPolicyEnsureSchema();
     DKSmartCleanConfigurationDidChange();
@@ -25,27 +42,60 @@ static void DKSmartCleanConfirm(UIViewController *presenter, NSString *title, NS
     [presenter presentViewController:alert animated:YES completion:nil];
 }
 
-static void DKSmartCleanShowEffective(UIViewController *presenter) {
-    DKSmartCleanScene scene = DKSmartCleanCurrentScene();
-    NSString *title = [NSString stringWithFormat:@"%@的生效配置", DKSmartCleanSceneTitle(scene)];
-    NSMutableArray<NSString *> *lines = [NSMutableArray array];
-    for (NSString *component in DKSmartCleanComponentsForScene(scene)) {
-        DKSmartCleanRule rule = DKSmartCleanResolve(scene, component);
-        if (rule.visibility == DKSmartCleanVisibilityInherit && rule.opacity == 1) continue;
-        NSString *status = DKSmartCleanVisibilityNames()[(NSUInteger)rule.visibility];
-        if (rule.opacity < 1 && rule.visibility != DKSmartCleanVisibilityHide) {
-            status = [NSString stringWithFormat:@"%@ · %.0f%%", status, rule.opacity * 100];
-        }
-        [lines addObject:[NSString stringWithFormat:@"%@ · %@", DKSmartCleanComponentTitle(component), status]];
-    }
-    NSString *message = lines.count
-        ? [lines componentsJoinedByString:@"\n"]
-        : @"此场景没有智能纯净覆盖。原有的独立设置照常生效。";
+static void DKSmartCleanShowAlert(UIViewController *presenter, NSString *title, NSString *message) {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:message
                                                               preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"完成" style:UIAlertActionStyleDefault handler:nil]];
     DKSettingsApplyAppearance(alert, presenter);
     [presenter presentViewController:alert animated:YES completion:nil];
+}
+
+static void DKSmartCleanShowActualOutcome(UIViewController *presenter) {
+    DKSmartCleanScene scene = DKSmartCleanCurrentScene();
+    NSString *title = [NSString stringWithFormat:@"%@ · 当前页面实际结果", DKSmartCleanSceneTitle(scene)];
+    DKSmartCleanShowAlert(presenter, title, DKSmartCleanActualDetailsForCurrentScene());
+}
+
+static void DKSmartCleanShowRulePreview(UIViewController *presenter) {
+    DKSmartCleanScene scene = DKSmartCleanCurrentScene();
+    DKSmartCleanMode mode = DKSmartCleanCurrentMode();
+    NSString *title = [NSString stringWithFormat:@"%@ · 规则策略预览", DKSmartCleanSceneTitle(scene)];
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    if (!DKSmartCleanEnabled()) {
+        [lines addObject:[NSString stringWithFormat:@"总开关当前关闭（上次：%@），不施加任何智能纯净覆盖。",
+                          DKSmartCleanModeLabel(DKSmartCleanLastActiveMode())]];
+    } else if (mode == DKSmartCleanModeNative) {
+        [lines addObject:@"原生模式：不施加任何智能纯净覆盖，保留 DYe 独立设置与抖音原生行为。"];
+    } else {
+        [lines addObject:@"以下仅展示策略规则，不等同于本页实际命中或本次新增隐藏数量："];
+        for (NSString *component in DKSmartCleanComponentsForScene(scene)) {
+            DKSmartCleanRule baseRule = DKSmartCleanResolveForState(scene, component, NO);
+            DKSmartCleanRule coreRule = DKSmartCleanResolveForState(scene, component, YES);
+            if (baseRule.visibility == DKSmartCleanVisibilityInherit && baseRule.opacity >= 0.999
+                && coreRule.visibility == DKSmartCleanVisibilityInherit && coreRule.opacity >= 0.999) {
+                continue;
+            }
+            if (mode == DKSmartCleanModeImmersive
+                && baseRule.visibility == DKSmartCleanVisibilityInherit
+                && coreRule.visibility == DKSmartCleanVisibilityHide) {
+                [lines addObject:[NSString stringWithFormat:@"· %@ → 安全观看 2.5 秒后自动收起（支持浮标/长按召回）",
+                                  DKSmartCleanComponentTitle(component)]];
+                continue;
+            }
+            DKSmartCleanRule shown = baseRule;
+            NSString *status = DKSmartCleanVisibilityNames()[(NSUInteger)shown.visibility];
+            if (shown.opacity < 1.0 && shown.visibility != DKSmartCleanVisibilityHide) {
+                status = [NSString stringWithFormat:@"%@ · %.0f%%", status, shown.opacity * 100.0];
+            }
+            NSString *collapseNote = shown.collapsesLayout ? @" · 收拢占位" : @"";
+            [lines addObject:[NSString stringWithFormat:@"· %@ → %@%@",
+                              DKSmartCleanComponentTitle(component), status, collapseNote]];
+        }
+        if (lines.count == 1) {
+            [lines addObject:@"此场景在当前模式下无额外覆盖，原有的独立设置照常生效。"];
+        }
+    }
+    DKSmartCleanShowAlert(presenter, title, [lines componentsJoinedByString:@"\n"]);
 }
 
 static void DKSmartCleanOpenScene(DKSmartCleanScene scene, UIViewController *presenter) {
@@ -84,15 +134,16 @@ static void DKSmartCleanOpenScene(DKSmartCleanScene scene, UIViewController *pre
                 });
         }));
     NSMutableArray<AWESettingSectionModel *> *sections = [NSMutableArray array];
-    [sections addObject:DKSettingsMakeSection(@"组件显示", nil, visibilityRows)];
+    [sections addObject:DKSettingsMakeSection(@"组件显示（仅「自定义」模式生效）", nil, visibilityRows)];
     if (opacityRows.count) [sections addObject:DKSettingsMakeSection(@"装饰透明度", nil, opacityRows)];
     [sections addObject:DKSettingsMakeSection(@"恢复", nil, @[reset])];
     DKSettingsPushNotedSections(presenter, title,
-        @"「跟随」由当前模式和独立设置决定。「显示」尊重宿主布局与显隐。「隐藏」让该组件的点击交给下面的视图。",
+        @"以下选择独立保存在「自定义」区，仅在当前模式设为「自定义」时生效；切换「轻量 / 沉浸」预设不会读取或覆盖这里的数值。「跟随」保留独立设置，「显示」尊重宿主，「隐藏」交由下层响应点击。",
         sections);
 }
 
 static void DKSmartCleanOpen(UIViewController *presenter, AWESettingItemModel *entry) {
+    DKSmartCleanPolicyEnsureSchema();
     NSArray<NSString *> *selection = @[@"自动识别", @"手动限定"];
     NSMutableArray<NSString *> *manualOptions = [NSMutableArray arrayWithObject:@"未选择"];
     for (NSNumber *scene in DKSmartCleanSupportedScenes()) {
@@ -100,9 +151,9 @@ static void DKSmartCleanOpen(UIViewController *presenter, AWESettingItemModel *e
     }
 
     AWESettingItemModel *enabled = DKMakeSwitch(DKSmartCleanEnabledKey, @"智能纯净模式",
-        @"开关关闭时撤销智能纯净模式的效果，保留各项独立设置。");
+        @"开启后若当前为原生模式，将自动恢复上次使用的模式（默认轻量）；关闭时立即撤销全部智能纯净效果，保留 DYe 独立设置。");
     AWESettingItemModel *mode = DKMakeChoice(DKSmartCleanModeKey, @"当前模式", DKSmartCleanModes());
-    DKSettingsWithInfo(mode, @"轻量精简相关搜索、已识别的推广和非必要入口。沉浸进一步收起部分辅助信息。自定义只应用各场景的选择。");
+    DKSettingsWithInfo(mode, @"原生：保留独立设置。轻量：静默精简推广、外部导流、相关搜索、发布时间、作者辅助标签、听音乐与弹幕入口并收拢占位。沉浸：在轻量基础上，安全观看 2.5 秒后自动收起昵称/文案/右侧互动与搜索入口，支持浮标与长按菜单即时召回。自定义：仅按下方逐页面选择生效。");
     AWESettingItemModel *automatic = DKMakeChoice(DKSmartCleanSelectionKey, @"场景识别", selection);
     AWESettingItemModel *manual = DKMakeChoice(DKSmartCleanManualSceneKey, @"手动限定场景", manualOptions);
     DKSettingsWithInfo(manual, @"仅在手动限定时生效。须确认当前实际页面属于所选场景，才会应用相应配置。");
@@ -112,18 +163,47 @@ static void DKSmartCleanOpen(UIViewController *presenter, AWESettingItemModel *e
         ^(AWESettingItemModel *item, UIViewController *current) {
             item.detail = DKSmartCleanSceneTitle(DKSmartCleanCurrentScene());
             DKSettingsReloadCurrentPage();
-            DKSmartCleanShowEffective(current);
+            DKSmartCleanShowActualOutcome(current);
         });
-    AWESettingItemModel *summary = DKMakeAction(@"DYKillerSmartCleanEffectiveRules", @"当前生效配置", nil,
-        ^(__unused AWESettingItemModel *item, UIViewController *current) { DKSmartCleanShowEffective(current); });
+    AWESettingItemModel *actual = DKMakeAction(@"DYKillerSmartCleanActualOutcome", @"当前页面实际结果",
+        DKSmartCleanActualSummaryForCurrentScene(),
+        ^(AWESettingItemModel *item, UIViewController *current) {
+            item.detail = DKSmartCleanActualSummaryForCurrentScene();
+            DKSettingsReloadCurrentPage();
+            DKSmartCleanShowActualOutcome(current);
+        });
+    AWESettingItemModel *summary = DKMakeAction(@"DYKillerSmartCleanEffectiveRules", @"规则策略预览",
+        DKSmartCleanEntryDetailText(),
+        ^(__unused AWESettingItemModel *item, UIViewController *current) { DKSmartCleanShowRulePreview(current); });
+
     __weak AWESettingItemModel *weakEntry = entry;
+    __weak AWESettingItemModel *weakEnabled = enabled;
+    __weak AWESettingItemModel *weakMode = mode;
     __weak AWESettingItemModel *weakPage = page;
+    __weak AWESettingItemModel *weakActual = actual;
+    __weak AWESettingItemModel *weakSummary = summary;
     dispatch_block_t syncSummary = ^{
-        weakEntry.detail = DKSmartCleanEnabled() ? DKSmartCleanModes()[(NSUInteger)DKSmartCleanCurrentMode()] : @"关闭";
+        weakEnabled.isSwitchOn = DKSmartCleanEnabled();
+        weakMode.detail = DKSmartCleanModeLabel(DKSmartCleanCurrentMode());
+        weakEntry.detail = DKSmartCleanEntryDetailText();
         weakPage.detail = DKSmartCleanSceneTitle(DKSmartCleanCurrentScene());
+        weakActual.detail = DKSmartCleanActualSummaryForCurrentScene();
+        weakSummary.detail = DKSmartCleanEntryDetailText();
         if (weakPage) DKSettingsReloadCurrentPage();
     };
-    for (AWESettingItemModel *item in @[enabled, mode, automatic, manual]) {
+
+    DKSettingsOnChange(enabled, ^{
+        DKSmartCleanApplyMasterEnabled((id<DKSettingsStore>)NSUserDefaults.standardUserDefaults, weakEnabled.isSwitchOn);
+        DKSmartCleanSettingsChanged();
+        syncSummary();
+    });
+    DKSettingsOnChange(mode, ^{
+        NSInteger chosen = [NSUserDefaults.standardUserDefaults integerForKey:DKSmartCleanModeKey];
+        DKSmartCleanApplyModeSelection((id<DKSettingsStore>)NSUserDefaults.standardUserDefaults, (DKSmartCleanMode)chosen);
+        DKSmartCleanSettingsChanged();
+        syncSummary();
+    });
+    for (AWESettingItemModel *item in @[automatic, manual]) {
         DKSettingsOnChange(item, ^{
             DKSmartCleanSettingsChanged();
             syncSummary();
@@ -140,8 +220,7 @@ static void DKSmartCleanOpen(UIViewController *presenter, AWESettingItemModel *e
 
     AWESettingItemModel *native = DKMakeAction(@"DYKillerSmartCleanRestoreNative", @"恢复原生模式", nil,
         ^(__unused AWESettingItemModel *item, __unused UIViewController *current) {
-            [NSUserDefaults.standardUserDefaults setInteger:DKSmartCleanModeNative forKey:DKSmartCleanModeKey];
-            mode.detail = DKSmartCleanModes().firstObject;
+            DKSmartCleanApplyModeSelection((id<DKSettingsStore>)NSUserDefaults.standardUserDefaults, DKSmartCleanModeNative);
             DKSmartCleanSettingsChanged();
             syncSummary();
         });
@@ -151,8 +230,6 @@ static void DKSmartCleanOpen(UIViewController *presenter, AWESettingItemModel *e
             DKSmartCleanConfirm(current, @"恢复全部纯净设置？", @"将关闭智能纯净模式，清除各场景的自定义。保留 DYe 的独立设置。", ^{
                 DKSmartCleanPolicyResetAll();
                 DKSmartCleanConfigurationDidChange();
-                enabled.isSwitchOn = NO;
-                mode.detail = DKSmartCleanModes().firstObject;
                 automatic.detail = selection.firstObject;
                 manual.detail = manualOptions.firstObject;
                 syncSummary();
@@ -161,22 +238,26 @@ static void DKSmartCleanOpen(UIViewController *presenter, AWESettingItemModel *e
 
     DKSettingsPushSections(presenter, @"智能纯净模式", @[
         DKSettingsMakeSection(@"模式", nil, @[enabled, mode, automatic, manual]),
-        DKSettingsMakeSection(@"当前配置", nil, @[page, summary]),
-        DKSettingsMakeSection(@"按页面自定义", @"关注流与未确认归属的页面沿用原有规则。", sceneRows),
+        DKSettingsMakeSection(@"状态与预览", @"「当前页面实际结果」反映本页真实执行统计；「规则策略预览」仅展示当前模式对应的规则表。", @[page, actual, summary]),
+        DKSettingsMakeSection(@"按页面自定义（仅自定义模式）", @"以下独立配置仅在「自定义」模式生效；关注流与未确认归属的页面始终保留原有设置。", sceneRows),
         DKSettingsMakeSection(@"恢复", nil, @[native, reset]),
     ]);
 }
 
 %ctor {
+    DKSmartCleanPolicyEnsureSchema();
     DKSettingsRegister(DKSmartCleanSettingsKey, ^{
         AWESettingItemModel *item = DKMakeAction(DKSmartCleanSettingsKey, @"智能纯净模式",
-            DKSmartCleanEnabled() ? DKSmartCleanModes()[(NSUInteger)DKSmartCleanCurrentMode()] : @"关闭",
+            DKSmartCleanEntryDetailText(),
             ^(AWESettingItemModel *row, UIViewController *presenter) { DKSmartCleanOpen(presenter, row); });
         DKSettingsWithValues(item, DKSmartCleanBackupValues(), ^NSString *(NSArray *values, __unused BOOL brief) {
-            BOOL on = [values.firstObject isKindOfClass:NSNumber.class] && [values.firstObject boolValue];
-            NSInteger mode = [values[1] isKindOfClass:NSNumber.class] ? [values[1] integerValue] : DKSmartCleanModeNative;
-            return on ? DKSmartCleanModes()[(NSUInteger)mode] : @"关闭";
+            BOOL on = values.count > 0 && [values[0] isKindOfClass:NSNumber.class] && [values[0] boolValue];
+            NSInteger mode = values.count > 1 && [values[1] isKindOfClass:NSNumber.class] ? [values[1] integerValue] : DKSmartCleanModeNative;
+            return on ? DKSmartCleanModeLabel((DKSmartCleanMode)mode) : @"关闭";
         });
-        return DKSettingsOnChange(item, ^{ DKSmartCleanConfigurationDidChange(); });
+        return DKSettingsOnChange(item, ^{
+            DKSmartCleanPolicyEnsureSchema();
+            DKSmartCleanConfigurationDidChange();
+        });
     });
 }

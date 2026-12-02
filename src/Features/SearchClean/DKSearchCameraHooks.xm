@@ -35,14 +35,25 @@ static void DKSearchApplyCamera(UIView *view) {
     if (!view) return;
     if (!gDKSearchSmartCameras) gDKSearchSmartCameras = [NSHashTable weakObjectsHashTable];
     [gDKSearchSmartCameras addObject:view];
-    DKSmartCleanRule rule = { DKSmartCleanVisibilityInherit, 1.0 };
-    if (DKSearchSmartScopeIsActive(view)) {
+    DKSmartCleanRule rule = { DKSmartCleanVisibilityInherit, 1.0, DKSmartCleanRuleSourceNone, NO };
+    BOOL scopeActive = DKSearchSmartScopeIsActive(view);
+    if (scopeActive) {
         rule = DKSmartCleanRuleForOwnedView(view, DKSmartCleanSceneSearch, @"search.camera");
     }
     BOOL hide = rule.visibility == DKSmartCleanVisibilityHide;
-    DKAdjustFade(view, DKPrefDisplayMode(DKKeySearchCameraMode) == DKDisplayModeHide ? 0.0 : 1.0, view.bounds.size);
-    DKAdjustAlpha(view, hide ? 0.0 : 1.0);
+    DKDisplayMode legacyMode = DKPrefDisplayMode(DKKeySearchCameraMode);
+    DKAdjustFade(view, legacyMode == DKDisplayModeHide ? 0.0 : 1.0, view.bounds.size);
+    DKAdjustPresentationAlphaForOwner(view, @"search.camera", hide ? 0.0 : 1.0);
     DKSmartCleanSetPassthroughForOwner(view, @"search.camera", hide);
+    if (view.window && scopeActive) {
+        BOOL alreadyHidden = view.isHidden || legacyMode != DKDisplayModeShow;
+        DKSmartCleanReportOutcome(view, DKSmartCleanSceneSearch, @"search.camera", @"search.camera",
+                                  hide
+                                      ? (alreadyHidden ? DKSmartCleanOutcomeAlreadyHiddenByHostOrIndependent
+                                                       : DKSmartCleanOutcomeHiddenBySmart)
+                                      : DKSmartCleanOutcomeRestored,
+                                  NSStringFromClass(view.class), @"search.camera", @"");
+    }
 }
 
 static void DKSearchSmartScopeDidChange(UIView *scope, BOOL displaying) {

@@ -87,15 +87,26 @@ static DKProfileNaviItem DKProfileNaviItemOfView(UIView *view) {
 
 static void DKProfileNaviApplyView(UIView *view) {
     DKProfileNaviItem item = DKProfileNaviItemOfView(view);
-    DKSmartCleanRule rule = { DKSmartCleanVisibilityInherit, 1.0 };
-    if (item != DKProfileNaviItemNone) {
-        rule = DKSmartCleanRuleForOwnedView(view, DKSmartCleanSceneProfile, DKProfileNaviSmartComponent(item));
+    NSString *component = item != DKProfileNaviItemNone ? DKProfileNaviSmartComponent(item) : nil;
+    DKSmartCleanRule rule = { DKSmartCleanVisibilityInherit, 1.0, DKSmartCleanRuleSourceNone, NO };
+    if (component) {
+        rule = DKSmartCleanRuleForOwnedView(view, DKSmartCleanSceneProfile, component);
     }
     BOOL hide = rule.visibility == DKSmartCleanVisibilityHide;
-    DKAdjustFade(view, DKProfileNaviMode(item) == DKDisplayModeShow ? 1.0 : 0.0, view.bounds.size);
-    DKAdjustAlpha(view, hide ? 0.0 : 1.0);
+    DKDisplayMode legacyMode = DKProfileNaviMode(item);
+    DKAdjustFade(view, legacyMode == DKDisplayModeShow ? 1.0 : 0.0, view.bounds.size);
+    DKAdjustPresentationAlphaForOwner(view, @"profile.top-bar", hide ? 0.0 : 1.0);
     DKSmartCleanSetPassthroughForOwner(view, @"profile.top-bar", hide);
     objc_setAssociatedObject(view, &kDKProfileNaviSmartHiddenKey, hide ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (view.window && component) {
+        BOOL alreadyHidden = view.isHidden || legacyMode != DKDisplayModeShow;
+        DKSmartCleanReportOutcome(view, DKSmartCleanSceneProfile, component, @"profile.top-bar",
+                                  hide
+                                      ? (alreadyHidden ? DKSmartCleanOutcomeAlreadyHiddenByHostOrIndependent
+                                                       : DKSmartCleanOutcomeHiddenBySmart)
+                                      : DKSmartCleanOutcomeRestored,
+                                  NSStringFromClass(view.class), component, @"");
+    }
 }
 
 static UIView *DKProfileNaviTrackView(id controller, DKProfileNaviItem item, UIView *view) {

@@ -31,8 +31,15 @@ CGRect DKAdjustLayoutFrame(UIView *view);
 void DKAdjustAlpha(UIView *view, CGFloat factor);
 
 /// 只改变绘制和命中所见的透明度。布局测量通过 DKAdjustLayoutAlpha 读取这次淡出之前的值。
+/// 多 owner 版本将所有活跃 owner 的透明度系数相乘，释放单个 owner 不会提前覆盖其他 owner。
 void DKAdjustPresentationAlpha(UIView *view, CGFloat factor);
+void DKAdjustPresentationAlphaForOwner(UIView *view, NSString *owner, CGFloat factor);
 CGFloat DKAdjustLayoutAlpha(UIView *view);
+
+/// 标记由 SmartClean 主动收拢占位的独立辅助行；FeedDockTextLayout 不为其保留幽灵占位，
+/// 但仍为宿主短暂隐藏或召回中的行保留基准排布。
+void DKAdjustSetSmartCollapsed(UIView *view, BOOL collapsed);
+BOOL DKAdjustIsSmartCollapsed(UIView *view);
 
 /// delta 叠加在宿主当前 transform 之后；delta 为单位矩阵时还原宿主值。
 void DKAdjustTransform(UIView *view, CGAffineTransform delta);

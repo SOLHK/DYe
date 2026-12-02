@@ -56,6 +56,14 @@ BOOL DKPlaybackCatalogStackIsBottom(UIView *stack);
 /// 是否为目录已识别的推广卡片。
 BOOL DKPlaybackCatalogRowIsPromotion(UIView *row);
 
+/// 目录解析出的结构化稳定身份（如 microapp_anchor、openplatform_anchor:xxx、ec_shop、related_search_anchor 等）。
+NSString *DKPlaybackCatalogRowIdentifier(UIView *row);
+
+/// 将结构化目录身份映射到 SmartClean 语义类别（@"feed.promotion" / @"feed.external-diversion" /
+/// @"feed.related-search" / @"feed.collection"）；未知或需保留类型返回 nil。
+NSString *DKPlaybackCatalogSmartCategoryForIdentifier(NSString *identifier);
+NSString *DKPlaybackCatalogRowSmartCategory(UIView *row);
+
 /// 对应区域统一档位优先；其他区域返回 NO，由原有精简规则处理。
 BOOL DKPlaybackCatalogRowMode(UIView *row, DKDisplayMode *mode);
 

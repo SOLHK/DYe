@@ -12,6 +12,7 @@
 #import "DKFeedPagingBridge.h"
 #import "DKMediaSaveDiagnostics.h"
 #import "DKOriginalVideoService.h"
+#import "DKSmartClean.h"
 #import "DKSmartPlayback.h"
 #import "DKTabBarProbe.h"
 #import "DKPlusIcon.h"
@@ -1118,6 +1119,9 @@ NSString *DKTabBarProbeReport(void) {
 
     [out appendString:@"\n----- 内容过滤 -----\n"];
     [out appendString:DKContentFilterDiagnostics()];
+
+    [out appendString:@"\n----- 智能纯净模式 -----\n"];
+    [out appendFormat:@"%@\n", DKSmartCleanDiagnostics()];
 
     [out appendString:@"\n----- 智能播放与翻页仲裁 -----\n"];
     [out appendString:DKSmartPlaybackDiagnostics()];

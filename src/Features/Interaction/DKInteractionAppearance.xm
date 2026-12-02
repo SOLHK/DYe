@@ -13,6 +13,7 @@
 #import "DKKeys.h"
 #import "DKProgressTime.h"
 #import "DKSmartClean.h"
+#import "DKSmartCleanPolicy.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
 #import <math.h>
@@ -96,13 +97,25 @@ static BOOL DKInteractionIsRightStack(AWEElementStackView *stack) {
     return buttons >= 2 && !hasLeftAnchor;
 }
 
+static BOOL DKInteractionContainsVisibleClass(UIView *view, NSString *className) {
+    if (!view || view.hidden || view.alpha <= 0.01) return NO;
+    if (DKInteractionIsClass(view, className)) return YES;
+    for (UIView *subview in view.subviews) {
+        if (DKInteractionContainsVisibleClass(subview, className)) return YES;
+    }
+    return NO;
+}
+
 // 听音乐组件：AWEMusicCoverButton 的父视图，覆盖听抖音、拍同款、音乐详情唱片、玩同款等样式。
+// 容器内若同时展示「取消静音」按钮，跳过该容器以免误伤取消静音入口。
 static void DKInteractionCollectMusic(UIView *stack, NSMutableArray<UIView *> *result) {
     NSMutableArray<UIView *> *covers = [NSMutableArray array];
     DKInteractionCollectViews(stack, @"AWEMusicCoverButton", covers);
     for (UIView *cover in covers) {
         UIView *music = cover.superview;
-        if (music && music != stack && ![result containsObject:music]) [result addObject:music];
+        if (!music || music == stack || [result containsObject:music]) continue;
+        if (DKInteractionContainsVisibleClass(music, @"AFDCancelMuteAwemeView")) continue;
+        [result addObject:music];
     }
 }
 
@@ -129,7 +142,7 @@ static void DKInteractionCollectClickTargets(UIView *stack, NSMutableArray<UIVie
 static void DKInteractionApplySmartHidden(UIView *view, BOOL hidden) {
     BOOL previous = [gDKInteractionSmartHiddenViews containsObject:view];
     if (!hidden && !previous) return;
-    DKAdjustPresentationAlpha(view, hidden ? 0.0 : 1.0);
+    DKAdjustPresentationAlphaForOwner(view, @"feed.interaction", hidden ? 0.0 : 1.0);
     DKSmartCleanSetPassthroughForOwner(view, @"feed.interaction", hidden);
     if (hidden && !previous) {
         if (!gDKInteractionSmartHiddenViews) gDKInteractionSmartHiddenViews = [NSHashTable weakObjectsHashTable];
@@ -161,9 +174,26 @@ void DKInteractionAppearanceApplySmartButton(AWEFeedVideoButton *button) {
             component = DKInteractionSmartComponent(button);
         }
     }
+    DKSmartCleanRule rule = component ? DKSmartCleanRuleForView(button, component)
+        : (DKSmartCleanRule){DKSmartCleanVisibilityInherit, 1.0, DKSmartCleanRuleSourceNone, NO};
+    BOOL smartHide = (rule.visibility == DKSmartCleanVisibilityHide);
     // 在整个按钮上应用。原有图标替换、Lottie、标签透明度均继续由各自所有者处理。
-    DKInteractionApplySmartHidden(button, component
-        && DKSmartCleanRuleForView(button, component).visibility == DKSmartCleanVisibilityHide);
+    DKInteractionApplySmartHidden(button, smartHide);
+
+    if (component && button.window) {
+        BOOL alreadyHidden = button.isHidden || DKPrefDisplayMode(DKKeyInteractionDisplay) != DKDisplayModeShow;
+        DKSmartCleanOutcomeKind outcome = DKSmartCleanOutcomeRestored;
+        if (smartHide) {
+            outcome = alreadyHidden ? DKSmartCleanOutcomeAlreadyHiddenByHostOrIndependent
+                                    : DKSmartCleanOutcomeHiddenBySmart;
+        } else if (DKSmartCleanCurrentMode() == DKSmartCleanModeImmersive
+                   && DKSmartCleanComponentIsImmersiveCore(DKSmartCleanCurrentScene(), component)
+                   && !DKSmartCleanIsImmersiveCoreActiveForView(button)) {
+            outcome = DKSmartCleanOutcomeDeferredByGuard;
+        }
+        DKSmartCleanReportOutcome(button, DKSmartCleanSceneUnknown, component, @"feed.interaction",
+                                  outcome, NSStringFromClass(button.class), component, @"");
+    }
 }
 
 static UIImageView *DKInteractionButtonImage(AWEFeedVideoButton *button) {
@@ -209,8 +239,17 @@ static void DKInteractionApplyMusic(UIView *music, CGSize outset) {
     DKDisplayMode display = DKPrefDisplayMode(DKKeyMusicDisplay);
     CGFloat factor = display == DKDisplayModeShow ? DKInteractionAlpha(DKKeyMusicAlpha) : 0.0;
     DKAdjustFade(music, factor, outset);
-    DKInteractionApplySmartHidden(music,
-        DKSmartCleanRuleForView(music, @"feed.music").visibility == DKSmartCleanVisibilityHide);
+    BOOL smartHide = DKSmartCleanRuleForView(music, @"feed.music").visibility == DKSmartCleanVisibilityHide;
+    DKInteractionApplySmartHidden(music, smartHide);
+    if (music.window && DKSmartCleanEnabled()) {
+        BOOL alreadyHidden = music.isHidden || display != DKDisplayModeShow;
+        DKSmartCleanOutcomeKind outcome = smartHide
+            ? (alreadyHidden ? DKSmartCleanOutcomeAlreadyHiddenByHostOrIndependent
+                             : DKSmartCleanOutcomeHiddenBySmart)
+            : DKSmartCleanOutcomeRestored;
+        DKSmartCleanReportOutcome(music, DKSmartCleanSceneUnknown, @"feed.music", @"feed.interaction",
+                                  outcome, NSStringFromClass(music.class), @"AWEMusicCoverButton", @"");
+    }
 }
 
 static void DKInteractionApplyMute(UIView *mute, CGSize outset) {
@@ -391,6 +430,19 @@ NSString *DKInteractionAppearanceStatus(void) {
 }
 
 %end
+
+__attribute__((constructor)) static void DKInteractionRegisterSmartRefresh(void) {
+    DKSmartCleanRegisterRefresh(@"feed.interaction", ^{
+        for (AWEElementStackView *stack in gDKInteractionStacks.allObjects) {
+            if (!stack.window) {
+                DKInteractionAppearanceRestoreSmartStack(stack);
+                continue;
+            }
+            DKSmartCleanBeginAdapterPass(@"feed.interaction", stack.window);
+            DKInteractionAppearanceApplyStack(stack);
+        }
+    });
+}
 
 %ctor {
     %init;

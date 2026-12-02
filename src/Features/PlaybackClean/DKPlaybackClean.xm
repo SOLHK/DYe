@@ -31,6 +31,7 @@ static char kDKCleanRemovedKey;         // 子视图：当前由本模块保持�
 static char kDKCleanTagOriginalKey;     // 昵称右侧标签：移除前的 hidden
 static char kDKCleanRowFadedKey;        // 行：直接子视图已挂淡出
 static char kDKCleanSmartHiddenKey;
+static char kDKCleanSmartCollapsedKey;
 static char kDKCleanSmartTagsKey;
 
 static NSHashTable<AWEElementStackView *> *gDKCleanStacks;
@@ -61,26 +62,52 @@ static void DKCleanFadeRowContent(UIView *row, DKDisplayMode mode) {
     objc_setAssociatedObject(row, &kDKCleanRowFadedKey, hide ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-static NSString *DKCleanSmartComponentForRow(UIView *row) {
+static NSString *DKCleanSmartComponentForRow(UIView *row, NSString **structuredIDOut) {
+    if (structuredIDOut) *structuredIDOut = nil;
     NSString *legacy = DKCleanKeyForRow(row);
-    if ([legacy isEqualToString:DKKeyPlaybackDanmakuMode]) return @"feed.danmaku";
-    if ([legacy isEqualToString:DKKeyPlaybackMusicInfoMode]) return @"feed.music-info";
-    if ([legacy isEqualToString:DKKeyPlaybackRelatedSearchMode]) return @"feed.related-search";
-    if ([legacy isEqualToString:DKKeyPlaybackVideoCollectionMode]) return @"feed.collection";
+    if ([legacy isEqualToString:DKKeyPlaybackDanmakuMode]) {
+        if (structuredIDOut) *structuredIDOut = @"danmaku_element";
+        return @"feed.danmaku";
+    }
+    if ([legacy isEqualToString:DKKeyPlaybackMusicInfoMode]) {
+        if (structuredIDOut) *structuredIDOut = @"music_info_element";
+        return @"feed.music-info";
+    }
+    if ([legacy isEqualToString:DKKeyPlaybackRelatedSearchMode]) {
+        if (structuredIDOut) *structuredIDOut = @"related_search_anchor";
+        return @"feed.related-search";
+    }
+    if ([legacy isEqualToString:DKKeyPlaybackVideoCollectionMode]) {
+        if (structuredIDOut) *structuredIDOut = DKPlaybackCatalogRowIdentifier(row) ?: @"collection_bar";
+        return @"feed.collection";
+    }
     if ([legacy isEqualToString:DKKeyPlaybackStoreMode]
         || [legacy isEqualToString:DKKeyPlaybackAppDownloadMode]
-        || DKPlaybackCatalogRowIsPromotion(row)) return @"feed.promotion";
+        || DKPlaybackCatalogRowIsPromotion(row)) {
+        if (structuredIDOut) *structuredIDOut = DKPlaybackCatalogRowIdentifier(row) ?: legacy;
+        return @"feed.promotion";
+    }
+    // 打通动态目录识别与 SmartClean 语义类别（含 microapp_anchor 如优酷完整版入口、openplatform_anchor:*、ec_shop 等）。
+    NSString *catalogID = DKPlaybackCatalogRowIdentifier(row) ?: (DKCleanIsAnchorRow(row) ? DKCleanAnchorName(row) : nil);
+    if (structuredIDOut) *structuredIDOut = catalogID;
+    NSString *catalogCategory = DKPlaybackCatalogRowSmartCategory(row);
+    if (catalogCategory.length) return catalogCategory;
     return nil;
 }
 
-static void DKCleanApplySmartHidden(UIView *view, BOOL hidden) {
+static void DKCleanApplySmartHidden(UIView *view, BOOL hidden, BOOL collapseLayout) {
     BOOL previouslyHidden = objc_getAssociatedObject(view, &kDKCleanSmartHiddenKey) != nil;
-    if (!hidden && !previouslyHidden) return;
-    // 整个语义组件保留栈位。既有「隐藏」的子视图遮罩和点击语义保留。
-    DKAdjustPresentationAlpha(view, hidden ? 0 : 1);
+    BOOL previouslyCollapsed = objc_getAssociatedObject(view, &kDKCleanSmartCollapsedKey) != nil;
+    BOOL shouldCollapse = hidden && collapseLayout;
+    if (!hidden && !previouslyHidden && !previouslyCollapsed) return;
+    DKAdjustPresentationAlphaForOwner(view, @"feed.playback-stacks", hidden ? 0.0 : 1.0);
     DKSmartCleanSetPassthroughForOwner(view, @"feed.playback-stacks", hidden);
+    DKAdjustSetSmartCollapsed(view, shouldCollapse);
     if (hidden != previouslyHidden) {
         objc_setAssociatedObject(view, &kDKCleanSmartHiddenKey, hidden ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (shouldCollapse != previouslyCollapsed) {
+        objc_setAssociatedObject(view, &kDKCleanSmartCollapsedKey, shouldCollapse ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 }
 
@@ -170,12 +197,23 @@ static void DKCleanApplyRowAuthorTags(UIView *row, id element) {
     __block NSHashTable<UIView *> *current;
     __block BOOL hasSmartRule = NO, hideTags = NO;
     DKCleanEnumerateAuthorTags(element, ^(UIView *tagView, NSString *key) {
+        BOOL hostAlreadyHidden = tagView.hidden || DKPrefDisplayMode(key) != DKDisplayModeShow;
         DKCleanApplyAuthorTag(tagView, key);
         if (!hasSmartRule) {
             hideTags = DKSmartCleanRuleForView(row, @"feed.author-tags").visibility == DKSmartCleanVisibilityHide;
             hasSmartRule = YES;
         }
-        DKCleanApplySmartHidden(tagView, hideTags);
+        // 混合行只隐藏确认的叶子标签视图，绝不收拢父作者行。
+        DKCleanApplySmartHidden(tagView, hideTags, NO);
+        if (row.window) {
+            DKSmartCleanReportOutcome(tagView, DKSmartCleanSceneUnknown, @"feed.author-tags",
+                                      @"feed.playback-stacks",
+                                      hideTags
+                                          ? (hostAlreadyHidden ? DKSmartCleanOutcomeAlreadyHiddenByHostOrIndependent
+                                                               : DKSmartCleanOutcomeHiddenBySmart)
+                                          : DKSmartCleanOutcomeRestored,
+                                      NSStringFromClass(tagView.class), key, @"author_right_tag");
+        }
         if (hideTags) {
             if (!current) current = [NSHashTable weakObjectsHashTable];
             [current addObject:tagView];
@@ -184,16 +222,17 @@ static void DKCleanApplyRowAuthorTags(UIView *row, id element) {
     for (UIView *tag in previous) {
         if ([current containsObject:tag]) continue;
         UIView *owner = DKCleanRowForView(tag);
-        if (!owner || owner == row) DKCleanApplySmartHidden(tag, NO);
+        if (!owner || owner == row) DKCleanApplySmartHidden(tag, NO, NO);
     }
     if (previous || current) objc_setAssociatedObject(row, &kDKCleanSmartTagsKey, current, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 void DKPlaybackCleanRestoreSmartStack(AWEElementStackView *stack) {
     for (UIView *row in stack.arrangedSubviews) {
-        DKCleanApplySmartHidden(row, NO);
+        DKCleanApplySmartHidden(row, NO, NO);
+        DKElementRowSync(row);
         NSHashTable<UIView *> *tags = objc_getAssociatedObject(row, &kDKCleanSmartTagsKey);
-        for (UIView *tag in tags) DKCleanApplySmartHidden(tag, NO);
+        for (UIView *tag in tags) DKCleanApplySmartHidden(tag, NO, NO);
         if (tags) objc_setAssociatedObject(row, &kDKCleanSmartTagsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 }
@@ -210,6 +249,7 @@ static void DKCleanApplyEntry(UIView *entry) {
 #pragma mark - 应用
 
 BOOL DKPlaybackCleanRowRemoved(UIView *row) {
+    if (objc_getAssociatedObject(row, &kDKCleanSmartCollapsedKey) != nil) return YES;
     id element = DKCleanRowElement(row);
     if (!element) return NO;
     if (DKCleanRowMode(row) == DKDisplayModeRemove) return YES;
@@ -229,11 +269,35 @@ void DKPlaybackCleanApplyStack(AWEElementStackView *stack) {
     BOOL enabled = DKSmartCleanEnabled();
     for (UIView *row in stack.arrangedSubviews) {
         id element = DKCleanRowElement(row);
-        NSString *component = element && enabled ? DKCleanSmartComponentForRow(row) : nil;
-        DKCleanApplySmartHidden(row, component
-            && DKSmartCleanRuleForView(row, component).visibility == DKSmartCleanVisibilityHide);
+        NSString *structuredID = nil;
+        NSString *component = element && enabled ? DKCleanSmartComponentForRow(row, &structuredID) : nil;
+        DKSmartCleanRule rule = component ? DKSmartCleanRuleForView(row, component)
+            : (DKSmartCleanRule){DKSmartCleanVisibilityInherit, 1.0, DKSmartCleanRuleSourceNone, NO};
+        BOOL hide = (component != nil && rule.visibility == DKSmartCleanVisibilityHide);
+        DKDisplayMode rowMode = element ? DKCleanRowMode(row) : DKDisplayModeShow;
+        BOOL alreadyHidden = DKElementRowHostHidden(row) || rowMode != DKDisplayModeShow;
+        DKCleanApplySmartHidden(row, hide, rule.collapsesLayout);
+        if (row.window) {
+            if (hide) {
+                DKSmartCleanReportOutcome(row, DKSmartCleanSceneUnknown, component, @"feed.playback-stacks",
+                                          alreadyHidden ? DKSmartCleanOutcomeAlreadyHiddenByHostOrIndependent
+                                                        : DKSmartCleanOutcomeHiddenBySmart,
+                                          element ? NSStringFromClass([element class]) : NSStringFromClass(row.class),
+                                          structuredID, rule.collapsesLayout ? @"collapsed" : @"faded");
+            } else if (component) {
+                DKSmartCleanReportOutcome(row, DKSmartCleanSceneUnknown, component, @"feed.playback-stacks",
+                                          DKSmartCleanOutcomeRestored,
+                                          element ? NSStringFromClass([element class]) : NSStringFromClass(row.class),
+                                          structuredID, @"");
+            } else if (enabled && structuredID.length && (DKCleanIsAnchorRow(row) || DKCleanIsBottomRow(row)) && !alreadyHidden) {
+                DKSmartCleanReportOutcome(row, DKSmartCleanSceneUnknown, nil, @"feed.playback-stacks",
+                                          DKSmartCleanOutcomeUnadapted,
+                                          element ? NSStringFromClass([element class]) : NSStringFromClass(row.class),
+                                          structuredID, @"unmapped_catalog_row");
+            }
+        }
         if (element) {
-            DKCleanFadeRowContent(row, DKCleanRowMode(row));
+            DKCleanFadeRowContent(row, rowMode);
             DKPlaybackCatalogRecordRow(row);
             DKCleanEnumerateTagsElementViews(element, ^(UIView *view, NSString *key) { DKCleanSyncSubview(view, key); });
         }

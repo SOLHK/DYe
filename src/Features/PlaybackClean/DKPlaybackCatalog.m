@@ -3,6 +3,7 @@
 #import "DKPlaybackCatalog.h"
 #import "DKPlaybackCleanRules.h"
 #import "DKElementRowHiding.h"
+#import "DKSmartCleanPolicy.h"
 #import "DouyinHeaders.h"
 #import "DKKeys.h"
 #import <objc/runtime.h>
@@ -10,6 +11,7 @@
 @interface DKPlaybackRowType : NSObject
 @property (nonatomic, weak) id element;
 @property (nonatomic, weak) id data;
+@property (nonatomic, weak) id anchorInfo;
 @property (nonatomic) DKPlaybackCatalogKind kind;
 @property (nonatomic, copy) NSString *identifier;
 @property (nonatomic, copy) NSString *legacy;
@@ -366,12 +368,15 @@ static NSString *DKCatalogBottomRawTitle(id element, NSString *identifier) {
     return DKCatalogComposeRaw(title, desc, identifier, DKPlaybackCatalogBottomBars);
 }
 
-// 行随作品复用；数据对象改变或内容更新 Hook 到达时重建一次身份信息。
+// 行随作品复用；数据对象、元素或模板锚点对象改变时立即重建身份缓存，绝不跨作品污染。
 static DKPlaybackRowType *DKCatalogTypeForRow(UIView *row, DKPlaybackCatalogKind kind) {
     id element = DKCleanRowElement(row);
     id data = DKCatalogValue(element, @"data");
+    id currentAnchorInfo = (kind == DKPlaybackCatalogAnchors)
+        ? DKCatalogValue(DKCatalogAnchorIn(row, 4), @"templateAnchorInfo") : nil;
     DKPlaybackRowType *cached = objc_getAssociatedObject(row, &kDKPlaybackRowTypeKey);
-    if (cached && cached.kind == kind && cached.element == element && cached.data == data) return cached;
+    if (cached && cached.kind == kind && cached.element == element
+        && cached.data == data && cached.anchorInfo == currentAnchorInfo) return cached;
 
     NSString *identifier = nil, *rawTitle = nil;
     NSUInteger group = DKPlaybackCatalogGroupLabel;
@@ -384,7 +389,7 @@ static DKPlaybackRowType *DKCatalogTypeForRow(UIView *row, DKPlaybackCatalogKind
         }
     }
     if (kind == DKPlaybackCatalogAnchors && !identifier.length) {
-        id info = DKCatalogValue(DKCatalogAnchorIn(row, 4), @"templateAnchorInfo");
+        id info = currentAnchorInfo;
         NSString *name = DKCatalogString(info, @"name");
         if (!name.length) return nil;
         identifier = name;
@@ -413,6 +418,7 @@ static DKPlaybackRowType *DKCatalogTypeForRow(UIView *row, DKPlaybackCatalogKind
     DKPlaybackRowType *type = [DKPlaybackRowType new];
     type.element = element;
     type.data = data;
+    type.anchorInfo = currentAnchorInfo;
     type.kind = kind;
     type.identifier = identifier;
     type.legacy = legacy;
@@ -421,6 +427,26 @@ static DKPlaybackRowType *DKCatalogTypeForRow(UIView *row, DKPlaybackCatalogKind
     type.group = DKCatalogValidGroup(kind, group);
     objc_setAssociatedObject(row, &kDKPlaybackRowTypeKey, type, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return type;
+}
+
+NSString *DKPlaybackCatalogRowIdentifier(UIView *row) {
+    DKPlaybackCatalogKind kind;
+    if (!DKCatalogKindForRow(row, &kind)) return nil;
+    DKPlaybackRowType *type = DKCatalogTypeForRow(row, kind);
+    return type.identifier;
+}
+
+NSString *DKPlaybackCatalogSmartCategoryForIdentifier(NSString *identifier) {
+    return DKSmartCleanCategoryForCatalogIdentifier(identifier);
+}
+
+NSString *DKPlaybackCatalogRowSmartCategory(UIView *row) {
+    NSString *identifier = DKPlaybackCatalogRowIdentifier(row);
+    if (!identifier.length && DKCleanIsAnchorRow(row)) {
+        // 开放平台锚点若无 client_key 虽未入动态目录，仍按其结构化 anchor name 归类外部导流。
+        identifier = DKCleanAnchorName(row);
+    }
+    return DKPlaybackCatalogSmartCategoryForIdentifier(identifier);
 }
 
 #pragma mark - 档位

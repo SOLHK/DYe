@@ -51,10 +51,20 @@ static void DKFriendApplyEntrance(UIView *view, NSString *legacyKey, NSString *c
     if (!view) return;
     DKSmartCleanRule rule = DKSmartCleanRuleForOwnedView(view, DKSmartCleanSceneFriends, component);
     BOOL hide = rule.visibility == DKSmartCleanVisibilityHide;
-    DKAdjustFade(view, DKPrefDisplayMode(legacyKey) == DKDisplayModeShow ? 1.0 : 0.0, view.bounds.size);
-    DKAdjustAlpha(view, hide ? 0.0 : 1.0);
+    DKDisplayMode legacyMode = DKPrefDisplayMode(legacyKey);
+    DKAdjustFade(view, legacyMode == DKDisplayModeShow ? 1.0 : 0.0, view.bounds.size);
+    DKAdjustPresentationAlphaForOwner(view, @"friends.top-bar", hide ? 0.0 : 1.0);
     DKSmartCleanSetPassthroughForOwner(view, @"friends.top-bar", hide);
     objc_setAssociatedObject(view, &kDKFriendSmartHiddenKey, hide ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (view.window && component.length) {
+        BOOL alreadyHidden = view.isHidden || legacyMode != DKDisplayModeShow;
+        DKSmartCleanReportOutcome(view, DKSmartCleanSceneFriends, component, @"friends.top-bar",
+                                  hide
+                                      ? (alreadyHidden ? DKSmartCleanOutcomeAlreadyHiddenByHostOrIndependent
+                                                       : DKSmartCleanOutcomeHiddenBySmart)
+                                      : DKSmartCleanOutcomeRestored,
+                                  NSStringFromClass(view.class), component, @"");
+    }
 }
 
 static UIView *DKFriendNavAvatarEntrance(AWEFamiliarNavView *nav) {
@@ -72,7 +82,7 @@ static void DKFriendSyncNavEntrance(NSMapTable<AWEFamiliarNavView *, UIView *> *
     UIView *previous = [*tracked objectForKey:nav];
     if (previous && previous != view) {
         DKAdjustFade(previous, 1.0, CGSizeZero);
-        DKAdjustAlpha(previous, 1.0);
+        DKAdjustPresentationAlphaForOwner(previous, @"friends.top-bar", 1.0);
         DKSmartCleanSetPassthroughForOwner(previous, @"friends.top-bar", NO);
         objc_setAssociatedObject(previous, &kDKFriendSmartHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }

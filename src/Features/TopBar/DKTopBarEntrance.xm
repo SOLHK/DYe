@@ -17,6 +17,7 @@
 #import "DouyinHeaders.h"
 #import "DKKeys.h"
 #import "DKSmartClean.h"
+#import "DKSmartCleanPolicy.h"
 #import "DKTopBarAlpha.h"
 #import "DKTopBarGlass.h"
 #import "DKUtils.h"
@@ -77,7 +78,7 @@ static DKTopBarEntranceKind DKEntranceCachedKind(UIView *item) {
 static void DKEntranceApplySmartAlpha(UIView *item, BOOL hide) {
     BOOL previous = objc_getAssociatedObject(item, &kDKEntranceSmartHiddenKey) != nil;
     if (!hide && !previous) return;
-    DKAdjustAlpha(item, hide ? 0.0 : 1.0);
+    DKAdjustPresentationAlphaForOwner(item, @"feed.top-bar", hide ? 0.0 : 1.0);
     if (hide != previous) {
         objc_setAssociatedObject(item, &kDKEntranceSmartHiddenKey, hide ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
@@ -92,6 +93,20 @@ static void DKEntranceApplyKind(UIView *item, DKTopBarEntranceKind kind) {
         && DKSmartCleanRuleForView(item, component).visibility == DKSmartCleanVisibilityHide;
     DKEntranceApplySmartAlpha(item, smartHide);
     DKSmartCleanSetPassthroughForOwner(item, @"feed.top-bar", smartHide);
+    if (component && item.window) {
+        BOOL alreadyHidden = item.isHidden || mode != DKTopBarEntranceShown;
+        DKSmartCleanOutcomeKind outcome = DKSmartCleanOutcomeRestored;
+        if (smartHide) {
+            outcome = alreadyHidden ? DKSmartCleanOutcomeAlreadyHiddenByHostOrIndependent
+                                    : DKSmartCleanOutcomeHiddenBySmart;
+        } else if (DKSmartCleanEnabled() && DKSmartCleanCurrentMode() == DKSmartCleanModeImmersive
+                   && DKSmartCleanComponentIsImmersiveCore(DKSmartCleanCurrentScene(), component)
+                   && !DKSmartCleanIsImmersiveCoreActiveForView(item)) {
+            outcome = DKSmartCleanOutcomeDeferredByGuard;
+        }
+        DKSmartCleanReportOutcome(item, DKSmartCleanSceneUnknown, component, @"feed.top-bar",
+                                  outcome, NSStringFromClass(item.class), component, @"");
+    }
 }
 
 static void DKEntranceApply(UIView *item) {
@@ -114,6 +129,15 @@ static void DKEntranceApplySearchCopy(UIView *copy, BOOL configured) {
             == DKSmartCleanVisibilityHide;
     DKEntranceApplySmartAlpha(copy, smartHide);
     DKSmartCleanSetPassthroughForOwner(copy, @"feed.top-bar", smartHide || mode == DKTopBarEntranceRemoved);
+    if (configured && copy.window && DKSmartCleanCommentIsActiveInWindow(copy.window)) {
+        BOOL alreadyHidden = copy.isHidden || mode != DKTopBarEntranceShown;
+        DKSmartCleanReportOutcome(copy, DKSmartCleanSceneComments, @"feed.search", @"feed.top-bar",
+                                  smartHide
+                                      ? (alreadyHidden ? DKSmartCleanOutcomeAlreadyHiddenByHostOrIndependent
+                                                       : DKSmartCleanOutcomeHiddenBySmart)
+                                      : DKSmartCleanOutcomeRestored,
+                                  NSStringFromClass(copy.class), @"comments_search_copy", @"");
+    }
 }
 
 static void DKEntranceRefresh(void) {

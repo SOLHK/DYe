@@ -8,6 +8,7 @@
 
 #import "DKElementRowHiding.h"
 #import "DouyinHeaders.h"
+#import "DKInfoAppearance.h"
 #import "DKInteractionAppearance.h"
 #import "DKPlaybackClean.h"
 #import <objc/runtime.h>
@@ -21,7 +22,7 @@ BOOL DKElementRowHostHidden(UIView *row) {
 }
 
 BOOL DKElementRowShouldRemove(UIView *row) {
-    return DKPlaybackCleanRowRemoved(row) || DKInteractionRowRemoved(row);
+    return DKPlaybackCleanRowRemoved(row) || DKInteractionRowRemoved(row) || DKInfoAppearanceRowCollapsed(row);
 }
 
 void DKElementRowSync(UIView *row) {

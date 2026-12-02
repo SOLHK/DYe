@@ -309,7 +309,7 @@ static void DKHeaderApplyLeaf(UIView *leaf, DKDisplayMode mode, BOOL smartHidden
     BOOL smartPassthrough = smartHidden && !remove;
     if (!smartPassthrough) DKSmartCleanSetPassthroughForOwner(leaf, @"comments.header-tags", NO);
     DKAdjustFade(leaf, mode == DKDisplayModeHide ? 0.0 : 1.0, CGSizeZero);
-    DKAdjustAlpha(leaf, smartPassthrough ? 0.0 : 1.0);
+    DKAdjustPresentationAlphaForOwner(leaf, @"comments.header-tags", smartPassthrough ? 0.0 : 1.0);
     NSArray<NSNumber *> *original = objc_getAssociatedObject(leaf, &kDKHeaderRemovedKey);
     BOOL host = DKHeaderHostHidden(leaf);
     if (remove && !original) {
@@ -503,12 +503,21 @@ static void DKHeaderSync(DKCommentHeaderState *state) {
     DKDisplayMode mode = removeAll ? DKDisplayModeRemove : key ? DKPrefDisplayMode(key) : DKDisplayModeShow;
     state.mode = mode;
     NSString *component = DKHeaderSmartComponent(key);
-    DKSmartCleanRule rule = { DKSmartCleanVisibilityInherit, 1.0 };
+    DKSmartCleanRule rule = { DKSmartCleanVisibilityInherit, 1.0, DKSmartCleanRuleSourceNone, NO };
     if (leaf && component && !removeAll && mode != DKDisplayModeRemove) {
         rule = DKSmartCleanRuleForOwnedView(leaf, DKSmartCleanSceneComments, component);
     }
     state.smartHidden = rule.visibility == DKSmartCleanVisibilityHide;
     DKHeaderApplyLeaf(leaf, removeAll ? DKDisplayModeShow : mode, state.smartHidden);
+    if (leaf && component && leaf.window) {
+        BOOL alreadyHidden = removeAll || mode != DKDisplayModeShow || DKHeaderHostHidden(leaf);
+        DKSmartCleanReportOutcome(leaf, DKSmartCleanSceneComments, component, @"comments.header-tags",
+                                  state.smartHidden
+                                      ? (alreadyHidden ? DKSmartCleanOutcomeAlreadyHiddenByHostOrIndependent
+                                                       : DKSmartCleanOutcomeHiddenBySmart)
+                                      : DKSmartCleanOutcomeRestored,
+                                  NSStringFromClass(leaf.class), key, @"");
+    }
     id models = DKHeaderObject(state.section, @"modelsArray");
     BOOL singleItem = [models isKindOfClass:NSArray.class] && [models count] == 1 && [models firstObject] == state.model;
     double retainedHeight = countLabel ? DKHeaderCountRowHeight(state) : 0.0;

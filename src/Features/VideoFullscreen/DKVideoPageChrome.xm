@@ -977,7 +977,7 @@ static void DKLiveSyncDecoration(AWELivePreStream4LayerContainerView *container)
     UIImageView *watermark = container.bottomDarkWatermark;
     BOOL active = container.window && !objc_getAssociatedObject(container, &kDKLiveDecorationSuspendedKey)
         && watermark && [watermark isDescendantOfView:container];
-    if (previous && (!active || previous != watermark)) DKAdjustAlpha(previous, 1.0);
+    if (previous && (!active || previous != watermark)) DKAdjustPresentationAlphaForOwner(previous, @"live.watermark", 1.0);
     if (!active) {
         [gDKLiveDecorations removeObjectForKey:container];
         return;
@@ -987,7 +987,16 @@ static void DKLiveSyncDecoration(AWELivePreStream4LayerContainerView *container)
     if (previous != watermark) [gDKLiveDecorations setObject:watermark forKey:container];
     DKSmartCleanObserveOwnedScene(container, DKSmartCleanSceneLivePreview);
     DKSmartCleanRule rule = DKSmartCleanRuleForOwnedView(watermark, DKSmartCleanSceneLivePreview, @"live.watermark");
-    DKAdjustAlpha(watermark, rule.visibility == DKSmartCleanVisibilityHide ? 0.0 : rule.opacity);
+    CGFloat alpha = rule.visibility == DKSmartCleanVisibilityHide ? 0.0 : rule.opacity;
+    DKAdjustPresentationAlphaForOwner(watermark, @"live.watermark", alpha);
+    DKSmartCleanOutcomeKind outcome = DKSmartCleanOutcomeRestored;
+    if (rule.visibility == DKSmartCleanVisibilityHide) {
+        outcome = watermark.isHidden ? DKSmartCleanOutcomeAlreadyHiddenByHostOrIndependent : DKSmartCleanOutcomeHiddenBySmart;
+    } else if (alpha < 0.999) {
+        outcome = watermark.isHidden ? DKSmartCleanOutcomeAlreadyHiddenByHostOrIndependent : DKSmartCleanOutcomeDimmedBySmart;
+    }
+    DKSmartCleanReportOutcome(watermark, DKSmartCleanSceneLivePreview, @"live.watermark", @"live.watermark",
+                              outcome, NSStringFromClass(watermark.class), @"bottomDarkWatermark", @"");
 }
 
 static void DKLiveSuspendDecoration(AWELivePreStream4LayerContainerView *container, BOOL suspended) {

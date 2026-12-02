@@ -230,6 +230,7 @@ static CGFloat DKFeedDockRowLift(DKFeedDockTextRow *row, DKFeedDockTextRow *lowe
         BOOL reserveSpacing = NO;
         if (fabs(rootWidth - _rootWidth) < 0.01) {
             for (UIView *view in views) {
+                if (DKAdjustIsSmartCollapsed(view)) continue;
                 DKFeedDockTextRow *prior = [previous objectForKey:view];
                 if (prior.lane == lane && prior.reservesWhenHidden && (view.hidden || lane.hidden)) {
                     reserveSpacing = YES;
@@ -238,6 +239,7 @@ static CGFloat DKFeedDockRowLift(DKFeedDockTextRow *row, DKFeedDockTextRow *lowe
             }
         }
         for (UIView *view in views) {
+            if (DKAdjustIsSmartCollapsed(view)) continue;
             NSMutableArray<NSValue *> *fragments = [NSMutableArray array];
             DKFeedDockTextRow *prior = [previous objectForKey:view];
             NSHashTable<UIView *> *seen = prior.lane == lane ? prior.seenViews : [NSHashTable weakObjectsHashTable];

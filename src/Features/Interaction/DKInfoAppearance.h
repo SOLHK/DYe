@@ -22,6 +22,7 @@ id DKInfoRowElement(UIView *row);
 /// 左侧信息栈布局后应用外观；不是左侧栈时直接返回。由元素栈的统一布局入口调用。
 void DKInfoAppearanceApplyStack(AWEElementStackView *stack);
 void DKInfoAppearanceRestoreSmartStack(AWEElementStackView *stack);
+BOOL DKInfoAppearanceRowCollapsed(UIView *row);
 
 /// 手动上移和进度条时长留位。
 CGFloat DKInfoAppearanceOffset(UIView *stack);

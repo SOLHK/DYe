@@ -4,6 +4,7 @@
 #import "DKKeys.h"
 #import "DKSettings.h"
 #import "DKSmartClean.h"
+#import "DKSmartCleanPolicy.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
 #import <objc/runtime.h>
@@ -60,19 +61,36 @@ static void DKDetailNavigationApply(UIView *view) {
                                  mode == DKDisplayModeShow ? nil : @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     BOOL smartHide = NO;
+    BOOL halfScreenComment = DKDetailIsKind(view, @"AWESearchEntryHalfScreenElement");
     if (view.window && [key isEqualToString:DKKeyDetailSearchMode]) {
-        DKSmartCleanRule rule = DKDetailIsKind(view, @"AWESearchEntryHalfScreenElement")
+        DKSmartCleanRule rule = halfScreenComment
             ? DKSmartCleanRuleForOwnedView(view, DKSmartCleanSceneComments, @"detail.search")
             : DKSmartCleanRuleForView(view, @"detail.search");
         smartHide = rule.visibility == DKSmartCleanVisibilityHide;
     }
     if (smartHide || wasSmartHidden) {
-        DKAdjustAlpha(view, smartHide ? 0.0 : 1.0);
+        DKAdjustPresentationAlphaForOwner(view, @"feed.detail-navigation", smartHide ? 0.0 : 1.0);
         if (smartHide != wasSmartHidden) {
             objc_setAssociatedObject(view, &kDKDetailNavigationSmartHiddenKey, smartHide ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
     }
     DKSmartCleanSetPassthroughForOwner(view, @"feed.detail-navigation", smartHide || mode == DKDisplayModeRemove);
+    if (view.window && [key isEqualToString:DKKeyDetailSearchMode]) {
+        BOOL alreadyHidden = view.isHidden || mode != DKDisplayModeShow;
+        DKSmartCleanScene reportScene = halfScreenComment ? DKSmartCleanSceneComments : DKSmartCleanSceneUnknown;
+        DKSmartCleanOutcomeKind outcome = DKSmartCleanOutcomeRestored;
+        if (smartHide) {
+            outcome = alreadyHidden ? DKSmartCleanOutcomeAlreadyHiddenByHostOrIndependent
+                                    : DKSmartCleanOutcomeHiddenBySmart;
+        } else if (!halfScreenComment && DKSmartCleanEnabled()
+                   && DKSmartCleanCurrentMode() == DKSmartCleanModeImmersive
+                   && DKSmartCleanComponentIsImmersiveCore(DKSmartCleanCurrentScene(), @"detail.search")
+                   && !DKSmartCleanIsImmersiveCoreActiveForView(view)) {
+            outcome = DKSmartCleanOutcomeDeferredByGuard;
+        }
+        DKSmartCleanReportOutcome(view, reportScene, @"detail.search", @"feed.detail-navigation",
+                                  outcome, NSStringFromClass(view.class), @"detail.search", @"");
+    }
 }
 
 static void DKDetailNavigationRefresh(void) {

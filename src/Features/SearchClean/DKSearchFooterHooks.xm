@@ -51,7 +51,7 @@ static void DKSearchFooterApplyVisibility(UIView *view, BOOL remove, BOOL smartH
     }
     BOOL wasSmartHidden = objc_getAssociatedObject(view, &kDKSearchFooterSmartHidden) != nil;
     if (smartHidden || wasSmartHidden) {
-        DKAdjustAlpha(view, smartHidden ? 0.0 : 1.0);
+        DKAdjustPresentationAlphaForOwner(view, @"search.rank-footer", smartHidden ? 0.0 : 1.0);
         DKSmartCleanSetPassthroughForOwner(view, @"search.rank-footer", smartHidden);
         objc_setAssociatedObject(view, &kDKSearchFooterSmartHidden, smartHidden ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
@@ -69,12 +69,23 @@ static void DKSearchApplyFooter(LynxUI *ui) {
 
     if (!gDKSearchFooterViews) gDKSearchFooterViews = [NSMapTable weakToWeakObjectsMapTable];
     if (previous != view) [gDKSearchFooterViews setObject:view forKey:ui];
-    DKSmartCleanRule rule = { DKSmartCleanVisibilityInherit, 1.0 };
-    if (DKSearchSmartScopeIsActive(view)) {
+    DKSmartCleanRule rule = { DKSmartCleanVisibilityInherit, 1.0, DKSmartCleanRuleSourceNone, NO };
+    BOOL scopeActive = DKSearchSmartScopeIsActive(view);
+    if (scopeActive) {
         rule = DKSmartCleanRuleForOwnedView(view, DKSmartCleanSceneSearch, @"search.rank-footer");
     }
     BOOL remove = DKSearchRemoveFooter();
-    DKSearchFooterApplyVisibility(view, remove, !remove && rule.visibility == DKSmartCleanVisibilityHide);
+    BOOL smartHide = !remove && rule.visibility == DKSmartCleanVisibilityHide;
+    DKSearchFooterApplyVisibility(view, remove, smartHide);
+    if (view.window && scopeActive) {
+        BOOL alreadyHidden = remove || view.isHidden;
+        DKSmartCleanReportOutcome(view, DKSmartCleanSceneSearch, @"search.rank-footer", @"search.rank-footer",
+                                  rule.visibility == DKSmartCleanVisibilityHide
+                                      ? (alreadyHidden ? DKSmartCleanOutcomeAlreadyHiddenByHostOrIndependent
+                                                       : DKSmartCleanOutcomeHiddenBySmart)
+                                      : DKSmartCleanOutcomeRestored,
+                                  NSStringFromClass(view.class), @"search_transfer_rank", @"");
+    }
 }
 
 void DKSearchRefreshSmartFooters(UIView *scope) {

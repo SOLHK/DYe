@@ -15,6 +15,8 @@ static char kDKAdjustBaseAlphaKey;
 static char kDKAdjustAppliedAlphaKey;
 static char kDKAdjustBasePresentationAlphaKey;
 static char kDKAdjustAppliedPresentationAlphaKey;
+static char kDKAdjustPresentationOwnersKey;
+static char kDKAdjustSmartCollapsedKey;
 static char kDKAdjustBaseTransformKey;
 static char kDKAdjustAppliedTransformKey;
 static char kDKAdjustDockTransformKey;
@@ -65,8 +67,47 @@ void DKAdjustAlpha(UIView *view, CGFloat factor) {
     DKAdjustAlphaWithKeys(view, factor, &kDKAdjustAppliedAlphaKey, &kDKAdjustBaseAlphaKey);
 }
 
+void DKAdjustPresentationAlphaForOwner(UIView *view, NSString *owner, CGFloat factor) {
+    if (!view) return;
+    NSString *ownerKey = owner.length ? owner : @"default";
+    factor = MIN(1.0, MAX(0.0, factor));
+
+    NSMutableDictionary<NSString *, NSNumber *> *owners = objc_getAssociatedObject(view, &kDKAdjustPresentationOwnersKey);
+    if (factor >= 0.9999) {
+        if (owners) {
+            [owners removeObjectForKey:ownerKey];
+            if (!owners.count) {
+                objc_setAssociatedObject(view, &kDKAdjustPresentationOwnersKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                owners = nil;
+            }
+        }
+    } else {
+        if (!owners) {
+            owners = [NSMutableDictionary dictionary];
+            objc_setAssociatedObject(view, &kDKAdjustPresentationOwnersKey, owners, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        owners[ownerKey] = @(factor);
+    }
+
+    CGFloat combined = 1.0;
+    for (NSNumber *value in owners.allValues) {
+        combined *= MIN(1.0, MAX(0.0, value.doubleValue));
+    }
+    DKAdjustAlphaWithKeys(view, combined, &kDKAdjustAppliedPresentationAlphaKey, &kDKAdjustBasePresentationAlphaKey);
+}
+
 void DKAdjustPresentationAlpha(UIView *view, CGFloat factor) {
-    DKAdjustAlphaWithKeys(view, factor, &kDKAdjustAppliedPresentationAlphaKey, &kDKAdjustBasePresentationAlphaKey);
+    DKAdjustPresentationAlphaForOwner(view, @"default", factor);
+}
+
+void DKAdjustSetSmartCollapsed(UIView *view, BOOL collapsed) {
+    if (!view) return;
+    objc_setAssociatedObject(view, &kDKAdjustSmartCollapsedKey,
+                             collapsed ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+BOOL DKAdjustIsSmartCollapsed(UIView *view) {
+    return view && objc_getAssociatedObject(view, &kDKAdjustSmartCollapsedKey) != nil;
 }
 
 CGFloat DKAdjustLayoutAlpha(UIView *view) {
