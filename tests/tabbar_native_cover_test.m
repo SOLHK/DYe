@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import "DKTabBarNativeCover.h"
+#import <math.h>
 
 // Only the native cover contract is modeled. The production UIKit helper is linked unchanged.
 @interface FixtureBar : UIView
@@ -37,6 +38,31 @@ static void waitFor(BOOL (^condition)(void), NSString *message) {
 static void runTests(UIView *root) {
     FixtureBar *bar = [[FixtureBar alloc] initWithFrame:CGRectMake(0, 400, 400, 100)];
     [root addSubview:bar];
+    UIButton *nativeItem = [[UIButton alloc] initWithFrame:CGRectMake(4, 5, 46, 50)];
+    nativeItem.transform = CGAffineTransformMakeTranslation(2, -1);
+    CGPoint originalCenter = nativeItem.center;
+    CGRect originalBounds = nativeItem.bounds;
+    nativeItem.alpha = 0.43;
+    nativeItem.userInteractionEnabled = NO;
+    DKTabBarNativeContentSetSuppressed(nativeItem, YES, YES);
+    DKTabBarNativeContentSetSuppressed(nativeItem, YES, YES);
+    expect(nativeItem.layer.opacity == 0 && !nativeItem.userInteractionEnabled,
+           @"native item stays suppressed during replacement");
+    DKTabBarNativeContentSetSuppressed(nativeItem, NO, YES);
+    expect(fabs(nativeItem.alpha - 0.43) < 0.001 && !nativeItem.userInteractionEnabled,
+           @"restoration recovers native opacity and pre-disabled hit state");
+    expect(CGPointEqualToPoint(nativeItem.center, originalCenter)
+           && CGRectEqualToRect(nativeItem.bounds, originalBounds)
+           && CGAffineTransformEqualToTransform(nativeItem.transform, CGAffineTransformMakeTranslation(2, -1)),
+           @"the native item keeps its exact geometry and transform");
+    nativeItem.userInteractionEnabled = YES;
+    DKTabBarNativeContentSetSuppressed(nativeItem, YES, YES);
+    nativeItem.alpha = 0.26;
+    DKTabBarNativeContentSetSuppressed(nativeItem, YES, YES);
+    DKTabBarNativeContentSetSuppressed(nativeItem, NO, YES);
+    expect(fabs(nativeItem.alpha - 0.26) < 0.001 && nativeItem.userInteractionEnabled,
+           @"a native alpha update during replacement becomes the restored value");
+
     UIView *glass = [[UIView alloc] initWithFrame:CGRectMake(12, 0, 300, 62)];
     UIButton *camera = [[UIButton alloc] initWithFrame:CGRectMake(326, 0, 62, 62)];
     [bar addSubview:glass];

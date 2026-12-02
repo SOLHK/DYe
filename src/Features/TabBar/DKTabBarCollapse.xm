@@ -67,6 +67,7 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
     BOOL _fired;
     __weak UIPanGestureRecognizer *_feedPan;
     __weak UIPanGestureRecognizer *_feedPendingPan;
+    __weak UIPanGestureRecognizer *_invalidatedFeedPan;
     __weak UIWindow *_feedPendingWindow;
     __weak UIScrollView *_pageScrollView;
     __weak UIScrollView *_pageOuterScrollView;
@@ -80,6 +81,10 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
 }
 
 - (void)resetFeedGesture {
+    UIPanGestureRecognizer *pan = _feedPan ?: _feedPendingPan;
+    if (pan.state == UIGestureRecognizerStateBegan || pan.state == UIGestureRecognizerStateChanged) {
+        _invalidatedFeedPan = pan;
+    }
     _feedPan = nil;
     _feedPendingPan = nil;
     _feedPendingWindow = nil;
@@ -87,6 +92,18 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
     _pageOuterScrollView = nil;
     _pageTouchAllowed = NO;
     _feedPendingFromChanged = NO;
+    _feedSide = DKTabBarCollapseSideOff;
+    _feedState = (DKFeedPanState){0};
+    _feedPanOrigin = CGPointZero;
+    _feedStartOffsetY = 0;
+    _pageOuterStartOffsetY = 0;
+}
+
+- (BOOL)ignoreInvalidatedFeedPan:(UIPanGestureRecognizer *)pan {
+    if (_invalidatedFeedPan != pan) return NO;
+    if (pan.state != UIGestureRecognizerStateBegan) return YES;
+    _invalidatedFeedPan = nil;
+    return NO;
 }
 
 - (BOOL)hasActiveFeedPan {
@@ -126,6 +143,7 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
 }
 
 - (void)handleFeedPan:(UIPanGestureRecognizer *)pan {
+    if ([self ignoreInvalidatedFeedPan:pan]) return;
     UITableView *table = (UITableView *)pan.view;
     UIGestureRecognizerState state = pan.state;
     DKTabBarCollapseSide side = DKTabBarCollapseCurrentSide();
@@ -224,6 +242,7 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
 }
 
 - (void)handlePageFeedPan:(UIPanGestureRecognizer *)pan side:(DKTabBarCollapseSide)side {
+    if ([self ignoreInvalidatedFeedPan:pan]) return;
     UIGestureRecognizerState state = pan.state;
     UIView *hostView = pan.view;
     UIWindow *window = hostView.window;

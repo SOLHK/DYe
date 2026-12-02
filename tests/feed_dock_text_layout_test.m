@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import "DKFeedDockTextLayout.h"
+#import "DKFeedDockPresentation.h"
 #import "DKProgressDockGeometry.h"
 #import "DKSiriaiDockMotion.h"
 #import "DKViewAdjust.h"
@@ -389,6 +390,182 @@ static void checkCadence(DKFeedDockTextLayout *layout, FeedTextFixture *fixture,
     }
 }
 
+
+static void checkNoRelatedSpacing(UIView *stage) {
+    for (CGFloat width = 320.0; width <= 440.0; width += 120.0) {
+        UIView *root = lane(stage, CGRectMake(0, 0, width, 780));
+        UIView *left = lane(root, CGRectMake(12, 575, width - 106, 90));
+        UIView *right = lane(root, CGRectMake(width - 78, 535, 68, 119));
+        UILabel *caption = labelRow(left, CGRectMake(0, 32, width - 112, 45),
+                                    @"长昵称与简介\n应保持两行高度", [UIFont systemFontOfSize:15], 2);
+        UILabel *count = labelRow(right, CGRectMake(0, 90, 68, 23), @"3477", [UIFont systemFontOfSize:15], 1);
+        DKFeedDockTextLayout *layout = [DKFeedDockTextLayout new];
+        [root layoutIfNeeded];
+        [layout measureInRoot:root left:left right:right related:nil];
+        CGRect captionNative = DKFeedDockTextDrawingRect(caption);
+        for (int mode = 0; mode < 2; mode++) {
+            for (int step = 0; step <= 160; step++) {
+                double p = step / 160.0;
+                double dockTop;
+                if (mode == 0) {
+                    DKTikTokDockGeometry s = DKTikTokDockShape(width * 0.64, 58, width * 0.52, 0, 0, 1, p, 0);
+                    dockTop = 690.0 + s.capsuleCenterY - s.capsuleHeight * 0.5;
+                } else {
+                    DKSiriaiLiquidGeometry s = DKSiriaiLiquidShape(width * 0.64, 58, 0, 0, 83, p, 1, 0, 0);
+                    dockTop = 690.0 + s.centerY - s.height * 0.5;
+                }
+                DKProgressDockGeometry spacing = DKProgressDockSolve(681, 4, dockTop, layout.contentBottom, 0, 0);
+                expect(spacing.valid && spacing.hasUpper, @"feeds without a collection use actual left and right drawing bounds");
+                [layout applyWithLift:spacing.automaticRelatedLift];
+                CGRect captionInk = [caption convertRect:captionNative toView:root];
+                CGRect countInk = [count convertRect:DKFeedDockTextDrawingRect(count) toView:root];
+                CGFloat inkBottom = fmax(CGRectGetMaxY(captionInk), CGRectGetMaxY(countInk));
+                expect(CGRectIsEmpty(CGRectIntersection(captionInk, countInk)), @"left and right content remain separate without a collection");
+                expect(near(spacing.progressTop - inkBottom, 12) && near(dockTop - spacing.progressBottom, 12),
+                       @"content and physical Dock keep a 12pt gap on each side of the actual track");
+                expect(near(CGRectGetHeight(captionInk), CGRectGetHeight(captionNative)), @"native UIKit text height remains mode-independent");
+            }
+        }
+        [layout restore];
+        [root removeFromSuperview];
+    }
+}
+
+typedef NS_ENUM(NSUInteger, RefinementAppearance) {
+    RefinementRegular,
+    RefinementClear,
+    RefinementMatte,
+    RefinementPinkGlass,
+};
+
+static UIView *refinementMaterial(UIView *host, CGRect frame, RefinementAppearance appearance, BOOL light) {
+    if (appearance == RefinementMatte) {
+        UIView *matte = lane(host, frame);
+        matte.backgroundColor = [UIColor colorWithRed:0.96 green:0.94 blue:0.96 alpha:1];
+        matte.layer.cornerRadius = CGRectGetHeight(frame) / 2;
+        return matte;
+    }
+    UIGlassEffect *effect = [UIGlassEffect effectWithStyle:appearance == RefinementRegular
+        ? UIGlassEffectStyleRegular : UIGlassEffectStyleClear];
+    if (appearance == RefinementPinkGlass) {
+        effect.tintColor = [UIColor colorWithRed:0.94 green:0.73 blue:0.82 alpha:light ? 0.22 : 0.34];
+    } else if (appearance == RefinementClear && !light) {
+        effect.tintColor = [UIColor colorWithWhite:0.12 alpha:0.26];
+    }
+    UIVisualEffectView *glass = [[UIVisualEffectView alloc] initWithEffect:effect];
+    glass.frame = frame;
+    glass.cornerConfiguration = [UICornerConfiguration capsuleConfiguration];
+    [host addSubview:glass];
+    expect([glass.effect isKindOfClass:UIGlassEffect.class], @"fixture uses the system glass effect");
+    return glass;
+}
+
+static void refinementRenderSample(UIView *page, CGRect frame, BOOL siriAI, RefinementAppearance appearance,
+                                   BOOL light, CGFloat p, NSMutableString *output) {
+    UIView *sample = lane(page, frame);
+    UIView *stripe = lane(sample, CGRectMake(10, 14, CGRectGetWidth(frame) - 20, 11));
+    stripe.backgroundColor = light ? [UIColor colorWithWhite:0.67 alpha:1] : [UIColor colorWithWhite:0.25 alpha:1];
+    stripe.layer.cornerRadius = 5.5;
+    const CGFloat restWidth = CGRectGetWidth(frame) * 0.63;
+    const CGFloat restHeight = 37;
+    const CGFloat cameraSize = 34;
+    const CGFloat gap = 10;
+    const CGFloat groupWidth = restWidth + gap + cameraSize;
+    const CGFloat left = (CGRectGetWidth(frame) - groupWidth) * 0.5;
+    CGRect capFrame;
+    CGRect cameraFrame;
+    CGFloat glassAlpha = 1, lineOpacity = 0, cameraAlpha = 1, sheen = 0;
+    if (siriAI) {
+        double material = p == 1 ? DKSiriaiWhiteProgress : 1;
+        DKSiriaiLiquidGeometry shape = DKSiriaiLiquidShape(restWidth, restHeight, cameraSize, gap, 50.0, p, material, 0, 0);
+        CGFloat diameter = cameraSize * shape.cameraScale;
+        capFrame = CGRectMake(left + shape.centerX - shape.width * 0.5, 28 + shape.centerY - shape.height * 0.5,
+                              shape.width, shape.height);
+        cameraFrame = CGRectMake(left + shape.cameraX - diameter * 0.5, 28 + shape.cameraY - diameter * 0.5,
+                                 diameter, diameter);
+        glassAlpha = shape.glassAlpha;
+        lineOpacity = shape.whiteAmount * shape.surfaceAlpha;
+        sheen = shape.luminousSheen;
+        cameraAlpha = shape.cameraAlpha;
+    } else {
+        DKTikTokDockGeometry shape = DKTikTokDockShape(restWidth, restHeight, restWidth * 0.81, cameraSize, gap, 1, p, 0);
+        CGFloat diameter = shape.cameraDiameter;
+        capFrame = CGRectMake(left + shape.capsuleCenterX - shape.capsuleWidth * 0.5,
+                              28 + shape.capsuleCenterY - shape.capsuleHeight * 0.5, shape.capsuleWidth, shape.capsuleHeight);
+        cameraFrame = CGRectMake(left + shape.cameraX - diameter * 0.5, 28 + shape.cameraY - diameter * 0.5, diameter, diameter);
+    }
+    UIView *glass = refinementMaterial(sample, capFrame, appearance, light);
+    glass.alpha = glassAlpha;
+    expect(near(CGRectGetWidth(glass.frame), CGRectGetWidth(capFrame)), @"appearance preserves capsule geometry");
+    if (lineOpacity > 0) {
+        UIView *line = lane(sample, capFrame);
+        line.layer.cornerRadius = CGRectGetHeight(capFrame) * 0.5;
+        DKFeedDockLinePalette palette = DKFeedDockLinePaletteForPage(light, sheen);
+        line.backgroundColor = [UIColor colorWithWhite:palette.fillWhite alpha:palette.fillAlpha];
+        line.layer.borderWidth = 0.5;
+        line.layer.borderColor = [UIColor colorWithWhite:1 alpha:palette.rimAlpha].CGColor;
+        line.alpha = lineOpacity;
+        line.userInteractionEnabled = NO;
+    }
+    BOOL canHitCamera = DKFeedDockControlAcceptsTouch(cameraAlpha, CGRectGetWidth(cameraFrame));
+    if (!CGRectIsEmpty(cameraFrame)) {
+        UIView *camera = refinementMaterial(sample, cameraFrame, appearance, light);
+        camera.alpha = cameraAlpha;
+        camera.userInteractionEnabled = canHitCamera;
+        expect(near(CGRectGetWidth(camera.frame), CGRectGetHeight(camera.frame)), @"each themed camera view stays circular");
+        CGPoint center = CGPointMake(CGRectGetMidX(cameraFrame), CGRectGetMidY(cameraFrame));
+        UIView *hit = [sample hitTest:center withEvent:nil];
+        BOOL hitCamera = hit == camera || [hit isDescendantOfView:camera];
+        expect(hitCamera == canHitCamera, @"camera hit testing follows its visible alpha and span");
+    }
+    UILabel *label = [[UILabel alloc] initWithFrame:CGRectMake(10, 0, CGRectGetWidth(frame) - 20, 15)];
+    label.font = [UIFont monospacedDigitSystemFontOfSize:10 weight:UIFontWeightMedium];
+    label.textColor = light ? UIColor.blackColor : UIColor.whiteColor;
+    label.text = [NSString stringWithFormat:@"%@ %d%%", siriAI ? @"SiriAI" : @"TikTok", (int)lrint(p * 100)];
+    [sample addSubview:label];
+    [output appendFormat:@"  %@ width=%.0f p=%.2f capsule=%@ camera=%@ alpha=%.3f line=%.3f hit=%d\n",
+        label.text, CGRectGetWidth(frame), p, NSStringFromCGRect(capFrame), NSStringFromCGRect(cameraFrame),
+        cameraAlpha, lineOpacity, canHitCamera];
+}
+
+static void checkAppearanceMatrix(UIView *stage, NSURL *directory, NSMutableString *output) {
+    NSArray<NSString *> *names = @[@"regular", @"clear", @"matte", @"pink-glass"];
+    [output appendString:@"\nStage 2 simulator material fixtures (system effect views and matte swatch; no host app rendering)\n"];
+    expect(!DKFeedDockControlAcceptsTouch(0.049, 60) && !DKFeedDockControlAcceptsTouch(0.5, 5.99)
+           && DKFeedDockControlAcceptsTouch(0.05, 6), @"touch cutoff checks rendered alpha and camera span independently");
+    for (NSUInteger i = 0; i < names.count; i++) {
+        for (NSUInteger style = 0; style < 2; style++) {
+            BOOL light = style != 0;
+            NSString *styleName = light ? @"light" : @"dark";
+            const CGFloat columns[] = {320, 440};
+            for (NSUInteger size = 0; size < 2; size++) {
+                CGFloat width = columns[size];
+                UIView *page = lane(stage, CGRectMake(0, 0, width, 510));
+                page.overrideUserInterfaceStyle = light ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+                page.backgroundColor = light ? [UIColor colorWithWhite:0.94 alpha:1] : [UIColor colorWithWhite:0.08 alpha:1];
+                [output appendFormat:@"%@ %@ %.0fpt\n", names[i], styleName, width];
+                for (NSUInteger mode = 0; mode < 2; mode++) {
+                    for (NSUInteger state = 0; state < 3; state++) {
+                        refinementRenderSample(page, CGRectMake(0, (mode * 3 + state) * 85, width, 85),
+                                               mode != 0, (RefinementAppearance)i, light, state * 0.5, output);
+                    }
+                }
+                [stage layoutIfNeeded];
+                UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:page.bounds.size];
+                NSData *png = [renderer PNGDataWithActions:^(UIGraphicsImageRendererContext *context) {
+                    if (![page drawViewHierarchyInRect:page.bounds afterScreenUpdates:YES]) {
+                        [page.layer renderInContext:context.CGContext];
+                    }
+                }];
+                NSString *name = [NSString stringWithFormat:@"feed-dock-text-refine-%@-%@-%.0f.png", names[i], styleName, width];
+                expect([png writeToURL:[directory URLByAppendingPathComponent:name] options:NSDataWritingAtomic error:nil],
+                       @"writes the UIKit material comparison fixture");
+                [page removeFromSuperview];
+            }
+        }
+    }
+}
+
 static void runTests(UIWindow *window, NSURL *directory, NSMutableString *output) {
     UIViewController *controller = [UIViewController new];
     window.rootViewController = controller;
@@ -399,6 +576,7 @@ static void runTests(UIWindow *window, NSURL *directory, NSMutableString *output
     checkNativeLayoutSelectors();
     checkTransforms();
     checkHiddenArrangedRow(stage);
+    checkNoRelatedSpacing(stage);
 
     for (NSUInteger variant = 0; variant < 2; variant++) {
         FeedTextFixture *fixture = makeFixture(stage, variant == 1);
@@ -493,6 +671,7 @@ static void runTests(UIWindow *window, NSURL *directory, NSMutableString *output
                @"changing a reused video preserves unchanged rows' native height");
         [next.root removeFromSuperview];
     }
+    checkAppearanceMatrix(stage, directory, output);
 }
 
 void DKRunFeedDockTextLayoutTests(UIWindow *window, NSURL *directory) {

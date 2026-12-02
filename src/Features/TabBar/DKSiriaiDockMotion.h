@@ -418,7 +418,24 @@ static inline double DKFeedSpringStep(double shown, double target, double *veloc
                                       DKFeedResolveSpringConfig(0, 0, 1000.0, siriai));
 }
 
-// TikTok 统一缩放进度：柔和缓入缓出曲线（斜率 [0.82, 1.09]），两端 C1 连续延展越界呼吸，轻提过渡柔顺不生硬。
+// TikTok 跟手保留快速连续换向，松手后按速度增加收束阻尼。
+static inline DKFeedSpringConfig DKTikTokResolveSpringConfig(int following, int cancelReturn,
+                                                             double releaseSpeed) {
+    DKFeedSpringConfig cfg = DKFeedResolveSpringConfig(following, cancelReturn, releaseSpeed, 0);
+    double speed = isfinite(releaseSpeed) ? fabs(releaseSpeed) : 0.0;
+    double energy = DKSiriaiSmoothstep(150.0, 950.0, speed);
+    if (following) {
+        cfg.omega0 += 1.0 - 0.55 * energy;
+    } else if (cancelReturn) {
+        cfg.omega0 += 0.4;
+        cfg.zeta = 0.96;
+    } else {
+        cfg.zeta += 0.012 + 0.025 * energy;
+    }
+    return cfg;
+}
+
+// TikTok 统一缩放进度：柔和缓入缓出，两端 C1 连续延展越界呼吸。
 static inline double DKTikTokScaleProgress(double shown) {
     if (!isfinite(shown)) return 0.0;
     const double s0 = 0.84;
@@ -435,7 +452,7 @@ static inline double DKTikTokSoftOvertravel(double rawProgress) {
     if (!isfinite(rawProgress)) return 0.0;
     if (rawProgress >= 0.0 && rawProgress <= 1.0) return rawProgress;
     const double openLimit = 0.14;
-    const double compactLimit = 0.12;
+    const double compactLimit = 0.106;
     if (rawProgress < 0.0) {
         return -openLimit * tanh((-rawProgress) / openLimit);
     }
@@ -449,7 +466,10 @@ static inline double DKTikTokStretchStep(double currentStretch, double velocity,
     if (!isfinite(velocity)) velocity = 0.0;
     if (!isfinite(dt) || dt <= 0.0) return currentStretch;
     double target = tanh(velocity / 3.8);
-    double tau = (fabs(target) > fabs(currentStretch)) ? 0.055 : 0.095;
+    double loading = DKSiriaiSmoothstep(0.0, 0.18, fabs(target) - fabs(currentStretch));
+    double reversing = DKSiriaiSmoothstep(0.0, 0.22, -target * currentStretch);
+    double response = loading + (1.0 - loading) * reversing;
+    double tau = 0.095 - 0.040 * response;
     double alpha = 1.0 - exp(-dt / tau);
     double next = currentStretch + (target - currentStretch) * alpha;
     if (!isfinite(next) || (fabs(target) < 1e-5 && fabs(next) <= 0.0005)) {
@@ -496,7 +516,7 @@ static inline DKTikTokDockGeometry DKTikTokDockShape(double restCapsuleWidth, do
     double u = DKTikTokScaleProgress(softP);
     double u01 = fmax(0.0, fmin(1.0, u));
 
-    // 左右边缘内聚前导曲线 w(u)：C1 连续跨越 0/1，全段严格单调（最小斜率 > 0.80）。
+    // 左右边缘沿同一内聚曲线收束。混入少量手势进度，降低中段加速峰值。
     double w;
     if (u <= 0.0) {
         w = 1.16 * u;
@@ -507,16 +527,17 @@ static inline DKTikTokDockGeometry DKTikTokDockShape(double restCapsuleWidth, do
         double om2 = om * om;
         w = u + 0.16 * u * om2 + 0.72 * u * u * om2;
     }
+    w = 0.74 * w + 0.26 * softP;
     shape.edgeCohesion = (u > 0.0 && u < 1.0) ? fmax(0.0, w - u) : 0.0;
 
-    // 高度基准收拢曲线 h(u)（两端 C1 连续，中段相对宽度轻度滞后）。
+    // 高度基准收拢曲线 h(u)：起手优先释放纵向拉伸，末端斜率与越界段连续。
     double h;
     if (u <= 0.0) {
-        h = 0.72 * u;
+        h = 0.42 * u;
     } else if (u >= 1.0) {
-        h = 1.0 + 0.80 * (u - 1.0);
+        h = 1.0 + 0.85 * (u - 1.0);
     } else {
-        h = u * (0.72 + u * (0.76 - 0.48 * u));
+        h = u * (0.42 + u * (1.31 - 0.73 * u));
     }
 
     // 上滑起手液态纵向拉伸脉冲 psi(u) = u^2 * (1 - u)^8 / (0.2^2 * 0.8^8)：
@@ -530,7 +551,7 @@ static inline DKTikTokDockGeometry DKTikTokDockShape(double restCapsuleWidth, do
     }
 
     double baseSx = 1.0 + (compactSx - 1.0) * w;
-    double baseSy = 1.0 - (1.0 - compactSy) * h + 0.044 * psi;
+    double baseSy = 1.0 - (1.0 - compactSy) * h + 0.039 * psi;
     double sx = fmax(0.35, fmin(1.18, baseSx * (1.0 - 0.010 * tension)));
     double sy = fmax(0.55, fmin(1.18, baseSy * (1.0 + 0.014 * tension)));
 
@@ -552,10 +573,10 @@ static inline DKTikTokDockGeometry DKTikTokDockShape(double restCapsuleWidth, do
     dropU = fmax(-0.18, fmin(1.18, dropU));
     double verticalDrop = (2.4 * dropU - 0.35 * tension) * scaleBase;
 
-    // 拍摄圆键：与胶囊共享同一连续进度与张力，保持正圆，间距随内聚自然收紧。
-    double cameraScale = (1.0 - (1.0 - compactSy) * h + 0.032 * psi) * (1.0 + 0.008 * tension);
-    cameraScale = fmax(0.55, fmin(1.15, cameraScale));
-    double gapScale = (1.0 - 0.22 * w) * (1.0 - 0.012 * tension);
+    // 拍摄圆键使用胶囊的纵向比例作等比缩放，任意手动尺寸均共享同一底边。
+    double cameraScale = sy;
+    double gapTravel = 0.80 * w + 0.20 * h;
+    double gapScale = (1.0 - 0.22 * gapTravel) * (1.0 - 0.012 * tension);
     double curGap = hasCamera ? fmax(gap0 * 0.55, gap0 * gapScale) : 0.0;
     double curCamD = hasCamera ? (cam * cameraScale) : 0.0;
 
@@ -585,11 +606,12 @@ static inline DKTikTokDockGeometry DKTikTokDockShape(double restCapsuleWidth, do
     double iconScale = (1.0 - (1.0 - 0.85) * ip) * (1.0 - 0.008 * tension);
     iconScale = fmax(0.70, fmin(1.12, iconScale));
     shape.iconScale = iconScale;
-    shape.iconOffsetY = -6.8 * DKFeedItemLift(u);
+    double liftWindow = u01 * (1.0 - u01);
+    shape.iconOffsetY = -6.8 * (DKFeedItemLift(u) + 0.68 * liftWindow * liftWindow);
 
-    // 标题独立淡出（2%~46% 行程即收完，远早于图标落定；展开时图标先大幅恢复并腾出空间，文字随后淡入）。
-    shape.captionAlpha = 1.0 - DKSiriaiSmoothstep(0.02, 0.46, u01);
-    double relScale = (u >= 1.0) ? 0.78 : fmax(0.72, fmin(1.08, 1.0 - 0.22 * u));
+    // 标题扩大淡入淡出区间，前段保留字形大小，几何周期两端保持稳定基线。
+    shape.captionAlpha = 1.0 - DKSiriaiSmoothstep(0.01, 0.49, u01);
+    double relScale = 1.0 - 0.22 * DKSiriaiSmoothstep(0.0, 1.0, u);
     shape.captionScale = relScale;
     // 基线精确锁定：10pt Semibold 标题视觉基线位于标签中心下方 3.5pt（restCenter=13.2 -> restBaseline=16.7pt）。
     // 反解 captionOffsetY 使可见淡出/淡入全程屏幕基线漂移 < 0.01pt，杜绝上跳或下沉。
@@ -644,12 +666,6 @@ static inline double DKSiriaiItemCollapseProgress(double progress, double overtr
     double u = q / 0.76;
     if (isfinite(overtravel) && overtravel < 0.0) u += DKSiriaiOpenElasticScale * overtravel;
     return u;
-}
-
-// 白色随实际的尺寸变化迅速退回清透玻璃；反向重压时不会凭空增加白色。
-static inline double DKSiriaiMaterialAfterTravel(double material, double from, double to) {
-    double travel = fabs(DKSiriaiGeometryProgress(to) - DKSiriaiGeometryProgress(from));
-    return fmax(1.0, material - 7.5 * travel);
 }
 
 static inline void DKSiriaiSetDockMaterial(DKSiriaiDockGeometry *shape, double progress) {
@@ -777,17 +793,9 @@ static inline double DKSiriaiMaterialStep(double currentMaterial, double prevGeo
         return fabs(diff) <= step ? expected : (mat + copysign(step, diff));
     }
 
-    if (mat > 1.0) {
-        if (geometry < 0.84) return 1.0;
-        double byTravel = DKSiriaiMaterialAfterTravel(mat, prevGeometry, geometry);
-        // 若短线正处于淡出区间（> 1.16）被唤醒，叠加平滑时间回拉速率确保首帧立即浮现无空白断层。
-        double minRate = (mat > DKSiriaiWhiteProgress)
-            ? ((DKSiriaiHiddenProgress - 1.0) / 0.16)
-            : ((DKSiriaiWhiteProgress - 1.0) / 0.22);
-        double byTime = fmax(1.0, mat - minRate * dt);
-        return fmin(byTravel, byTime);
-    }
-    return 1.0;
+    // 初始下拉先按时间唤醒短线；展开行程加快融合，不在某个几何阈值整帧跳到玻璃。
+    double travel = fmax(0.0, DKSiriaiGeometryProgress(prevGeometry) - DKSiriaiGeometryProgress(geometry));
+    return fmax(1.0, mat - (1.38 * dt + 0.62 * travel));
 }
 
 // 短线稳定后的极轻微材质呼吸曲线（4.4s 慢周期，透明度仅向下柔缓呼吸 10%，无缩放、无闪烁、零高频 CPU 依赖）。
@@ -811,7 +819,8 @@ static inline int DKSiriaiBreathEligible(int compact, int following, int fadingL
                                          double surfaceAlpha, double whiteAmount) {
     if (!compact || following || fadingLine || nativeCover || reduceMotion) return 0;
     if (!isfinite(geometry) || !isfinite(velocity) || !isfinite(surfaceAlpha) || !isfinite(whiteAmount)) return 0;
-    return (geometry >= 0.999 && fabs(velocity) <= 1e-4 && surfaceAlpha >= 0.95 && whiteAmount >= 0.95) ? 1 : 0;
+    return fabs(geometry - 1.0) <= 1e-6 && fabs(velocity) <= 1e-4
+        && fabs(surfaceAlpha - 1.0) <= 1e-6 && fabs(whiteAmount - 1.0) <= 1e-6;
 }
 
 // 延迟淡出任务 generation + session 双重校验：任何旧任务绝不可覆盖已切换/重新拖动的新状态。
@@ -821,6 +830,11 @@ static inline int DKSiriaiCanAcceptFadeTicket(unsigned long ticket, unsigned lon
     return (ticket == currentGeneration
          && ticketSession == currentSession
          && !following && hidesLine && compact) ? 1 : 0;
+}
+
+static inline double DKSiriaiFadeCurve(double from, double to, double progress) {
+    double t = fmax(0.0, fmin(1.0, (progress - from) / (to - from)));
+    return t * t * t * (10.0 + t * (-15.0 + 6.0 * t));
 }
 
 // SiriAI 进化版液态形态解算器：
@@ -853,21 +867,21 @@ static inline DKSiriaiLiquidGeometry DKSiriaiLiquidShape(double capsuleWidth, do
     double lineWidth = totalWidth * DKSiriaiLineWidthRatio;
     double endBottom = fmin(groupHeight0 * 1.14 + thin * 0.5, bottomLimit);
 
-    // 1. 胶囊宽/高连续形变曲线（严格单调，收缩与展开各自具备清晰节奏且两端完全重合）
-    // 收缩：高度初段优雅轻降（1.28），宽度中段液态内聚（峰值斜率 1.15 @ p=0.49），防止中段单纯压扁。
-    double collapseH = p * (1.28 + p * (-0.16 - 0.12 * p));
-    double collapseW = p * (0.72 + p * (0.86 - 0.58 * p));
-    // 反向展开：短线先横向自然延展（expandW 在 p=1 处斜率 1.56），随后胶囊高度再舒展恢复（expandH 在 p=1 处斜率 0.34）。
-    double expandW = p * (0.58 + p * (0.28 + 0.14 * p));
-    double expandH = p * (1.42 + p * (-0.18 - 0.24 * p));
+    // 1. 收缩起手保留胶囊高度，中段两侧逐渐内聚，宽度曲线峰值斜率约 1.12。
+    double collapseH = p * (1.10 + p * (0.04 - 0.14 * p));
+    double collapseW = p * (0.78 + p * (0.68 - 0.46 * p));
+    // 展开先恢复宽度，再抬起胶囊上缘；两端与收缩使用相同的静止几何。
+    double expandW = p * (0.60 + p * (0.26 + 0.14 * p));
+    double expandH = p * (1.40 + p * (-0.10 - 0.30 * p));
 
     double wTravel = collapseW + (expandW - collapseW) * b;
     double hTravel = collapseH + (expandH - collapseH) * b;
 
-    double groupHeight = groupHeight0 + (thin - groupHeight0) * hTravel;
-    double dropTravel = hTravel * (0.45 + 0.55 * wTravel);
-    double center = groupHeight0 * 0.5 + (endBottom - thin * 0.5 - groupHeight0 * 0.5) * dropTravel;
-    double bottom = fmin(bottomLimit, center + groupHeight * 0.5);
+    double restBottom = fmin(groupHeight0, bottomLimit);
+    double dropTravel = hTravel * (0.32 + 0.68 * wTravel);
+    // 先轻抬下缘，再沿可用高度回落；两端已限制在安全区，无需在中段截断曲线。
+    double gathering = 0.16 * restBottom * hTravel * (1.0 - hTravel) * (1.0 - wTravel);
+    double bottom = restBottom + (endBottom - restBottom) * dropTravel - gathering;
 
     shape.width = capsuleWidth + (lineWidth - capsuleWidth) * wTravel;
     shape.height = capsuleHeight + (thin - capsuleHeight) * hTravel;
@@ -876,13 +890,13 @@ static inline DKSiriaiLiquidGeometry DKSiriaiLiquidShape(double capsuleWidth, do
 
     // 2. 拍摄圆键：收缩阶段逐渐并入整体形态并柔隐；展开阶段待短线延展、轮廓与玻璃恢复后自然浮现。
     //    收缩时圆键缩放与间距略早于淡出归零、展开时淡入略早于缩放起势，保证整组视觉中轴全程严格居中零漂移。
-    double collapseCamScale = 1.0 - DKSiriaiSmoothstep(0.0, 0.60, p);
-    double collapseCamAlpha = 1.0 - DKSiriaiSmoothstep(0.18, 0.62, p);
+    double collapseCamScale = 1.0 - DKSiriaiSmoothstep(0.0, 0.62, p);
+    double collapseCamAlpha = 1.0 - DKSiriaiFadeCurve(0.17, 0.67, p);
     double collapseGapRatio = 1.0 - DKSiriaiSmoothstep(0.0, 0.60, p);
 
-    double expandCamScale = DKSiriaiSmoothstep(0.30, 0.86, e);
-    double expandCamAlpha = DKSiriaiSmoothstep(0.28, 0.74, e);
-    double expandGapRatio = DKSiriaiSmoothstep(0.30, 0.86, e);
+    double expandCamScale = DKSiriaiSmoothstep(0.30, 0.88, e);
+    double expandCamAlpha = DKSiriaiFadeCurve(0.25, 0.77, e);
+    double expandGapRatio = DKSiriaiSmoothstep(0.32, 0.86, e);
 
     shape.cameraScale = hasCamera ? (collapseCamScale + (expandCamScale - collapseCamScale) * b) : 0.0;
     shape.cameraAlpha = hasCamera ? (collapseCamAlpha + (expandCamAlpha - collapseCamAlpha) * b) : 0.0;
@@ -896,31 +910,34 @@ static inline DKSiriaiLiquidGeometry DKSiriaiLiquidShape(double capsuleWidth, do
     shape.cameraY = hasCamera ? (bottom - curCamW * 0.5) : shape.centerY;
 
     // 3. 图标与文字独立节奏：收缩时文字先渐隐、图标随行渐隐；展开时拍摄键→图标→文字依次自然恢复。
-    double collapseIconAlpha = 1.0 - DKSiriaiSmoothstep(0.14, 0.56, p);
+    double collapseIconAlpha = 1.0 - DKSiriaiFadeCurve(0.12, 0.62, p);
     double collapseIconScale = 1.0 - 0.36 * DKSiriaiSmoothstep(0.0, 0.65, p);
-    double expandIconAlpha = DKSiriaiSmoothstep(0.44, 0.80, e);
+    double expandIconAlpha = DKSiriaiFadeCurve(0.41, 0.86, e);
     double expandIconScale = 0.64 + 0.36 * DKSiriaiSmoothstep(0.40, 0.88, e);
 
     shape.iconAlpha = collapseIconAlpha + (expandIconAlpha - collapseIconAlpha) * b;
     shape.iconScale = collapseIconScale + (expandIconScale - collapseIconScale) * b;
 
-    double collapseCaptionAlpha = 1.0 - DKSiriaiSmoothstep(0.04, 0.34, p);
-    double expandCaptionAlpha = DKSiriaiSmoothstep(0.66, 0.96, e);
+    double collapseCaptionAlpha = 1.0 - DKSiriaiFadeCurve(0.025, 0.39, p);
+    double expandCaptionAlpha = DKSiriaiFadeCurve(0.62, 1.0, e);
     shape.captionAlpha = collapseCaptionAlpha + (expandCaptionAlpha - collapseCaptionAlpha) * b;
 
-    double itemU = DKSiriaiSmoothstep(0.0, 0.68, p);
-    shape.iconOffsetY = -6.8 * DKFeedItemLift(itemU);
-    shape.captionScale = 1.0 - 0.22 * itemU;
-    shape.captionOffsetY = DKFeedCaptionBaseOffsetY(itemU);
+    // UIKit 把偏移乘回独立图标比例。先在视觉坐标中确定中心，再换算回按钮坐标。
+    double iconLift = 1.0 - DKSiriaiSmoothstep(0.15, 0.64, p);
+    shape.iconOffsetY = -6.8 * iconLift / shape.iconScale;
+    shape.captionOffsetY = 13.2 / shape.iconScale;
+    double captionVisualScale = 1.0 - 0.18 * DKSiriaiSmoothstep(0.0, 0.55, p);
+    // 标题宽度不超过列间距的同一缩放比例，长标题在反向展开的半透明阶段也不挤到邻列。
+    shape.captionScale = fmin(captionVisualScale, shape.width / capsuleWidth) / shape.iconScale;
 
     // 4. 短线与原生液态玻璃连续交叉融合（拒绝短线突然闪现或展开空白断层）及轻微拖动光感。
-    double geoWhiteCollapse = 0.42 * DKSiriaiSmoothstep(0.76, 1.0, p);
-    double geoWhiteExpand = 0.42 * (1.0 - DKSiriaiSmoothstep(0.04, 0.36, e));
+    double geoWhiteCollapse = 0.42 * DKSiriaiFadeCurve(0.73, 1.0, p);
+    double geoWhiteExpand = 0.42 * (1.0 - DKSiriaiFadeCurve(0.02, 0.37, e));
     double geoWhite = geoWhiteCollapse + (geoWhiteExpand - geoWhiteCollapse) * b;
     double matWhite = DKSiriaiSmoothstep(1.0, DKSiriaiWhiteProgress, matP);
     shape.whiteAmount = geoWhite + (1.0 - geoWhite) * matWhite;
     shape.surfaceAlpha = 1.0 - DKSiriaiSmoothstep(DKSiriaiWhiteProgress, DKSiriaiHiddenProgress, matP);
-    shape.glassAlpha = shape.surfaceAlpha * (1.0 - DKSiriaiSmoothstep(0.55, 0.98, shape.whiteAmount));
+    shape.glassAlpha = shape.surfaceAlpha * (1.0 - DKSiriaiSmoothstep(0.46, 0.99, shape.whiteAmount));
 
     const double pi = 3.14159265358979323846;
     double morphGlow = sin(pi * p) * 0.65 + 0.35 * DKSiriaiSmoothstep(0.65, 1.0, p);
@@ -933,11 +950,11 @@ static inline DKSiriaiLiquidGeometry DKSiriaiLiquidShape(double capsuleWidth, do
 // SiriAI 液态形态越界回弹：严格围绕整组水平中线缩放，不越过安全区底边，保持圆角与对称居中。
 static inline void DKSiriaiLiquidApplyRebound(DKSiriaiLiquidGeometry *shape, double overtravel,
                                               double groupWidth, double camera, double bottomLimit) {
-    if (!shape || !isfinite(overtravel) || overtravel == 0.0 || shape->height <= 0.0) return;
+    if (!shape || !isfinite(overtravel) || overtravel == 0.0 || shape->height <= 0.0
+        || !isfinite(groupWidth) || groupWidth <= 0.0 || !isfinite(bottomLimit) || bottomLimit <= 0.0) return;
     double soft = DKSiriaiSoftOvertravel(overtravel);
     double sx = 1.0 - (soft < 0.0 ? DKSiriaiOpenElasticScale : 1.05) * soft;
-    double cameraRadius = (camera > 0.0 && shape->cameraScale > 0.0 && shape->cameraAlpha > 0.01)
-        ? (camera * shape->cameraScale * 0.5) : 0.0;
+    double cameraRadius = (camera > 0.0) ? camera * shape->cameraScale * 0.5 : 0.0;
     double top = shape->centerY - shape->height * 0.5;
     double bottom = shape->centerY + shape->height * 0.5;
     if (cameraRadius > 0.0) {
@@ -947,17 +964,18 @@ static inline void DKSiriaiLiquidApplyRebound(DKSiriaiLiquidGeometry *shape, dou
     double height = fmax(1e-6, bottom - top);
     double sy = fmin(sx, bottomLimit / height);
     double newTop = fmax(0.0, fmin(bottomLimit - height * sy, top + height * (1.0 - sy) * 0.5));
-    double midX = groupWidth * 0.5;
-    shape->centerX = midX + (shape->centerX - midX) * sx;
-    if (camera > 0.0 && shape->cameraScale > 0.0) {
-        double rawCamR = camera * shape->cameraScale * 0.5;
-        shape->cameraX = midX + (shape->cameraX - midX) * sx + rawCamR * (sx - sy);
+    shape->width *= sx;
+    shape->gap *= sx;
+    // 安全区能限制竖向回弹。用实际圆键直径与间距重新居中整组，避免圆形与胶囊脱节。
+    double scaledCameraDiameter = 2.0 * cameraRadius * sy;
+    double left = (groupWidth - shape->width - shape->gap - scaledCameraDiameter) * 0.5;
+    shape->centerX = left + shape->width * 0.5;
+    if (camera > 0.0) {
+        shape->cameraX = left + shape->width + shape->gap + scaledCameraDiameter * 0.5;
         shape->cameraY = newTop + (shape->cameraY - top) * sy;
         shape->cameraScale *= sy;
-        shape->gap *= sx;
     }
     shape->centerY = newTop + (shape->centerY - top) * sy;
-    shape->width *= sx;
     shape->height *= sy;
     shape->cornerRadius = 0.5 * fmin(shape->width, shape->height);
     shape->iconScale *= sy;

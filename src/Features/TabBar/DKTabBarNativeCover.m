@@ -4,6 +4,47 @@
 #import <objc/runtime.h>
 
 static char kDKNativeCoverCompletionKey;
+static char kDKNativeContentStateKey;
+
+@interface DKTabBarNativeContentState : NSObject
+@property (nonatomic) float opacity;
+@property (nonatomic) BOOL interactive;
+@property (nonatomic) BOOL blocksInteraction;
+@end
+
+@implementation DKTabBarNativeContentState
+@end
+
+void DKTabBarNativeContentSetSuppressed(UIView *view, BOOL suppressed, BOOL blocksInteraction) {
+    if (!view) return;
+    DKTabBarNativeContentState *state = objc_getAssociatedObject(view, &kDKNativeContentStateKey);
+    if (!suppressed) {
+        if (!state) return;
+        if (view.layer.opacity == 0 && state.opacity != 0) view.layer.opacity = state.opacity;
+        if (state.blocksInteraction && state.interactive && !view.userInteractionEnabled) {
+            view.userInteractionEnabled = YES;
+        }
+        objc_setAssociatedObject(view, &kDKNativeContentStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+
+    if (!state) {
+        state = [DKTabBarNativeContentState new];
+        state.opacity = view.layer.opacity;
+        objc_setAssociatedObject(view, &kDKNativeContentStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (view.layer.opacity != 0) {
+        state.opacity = view.layer.opacity;
+        view.layer.opacity = 0;
+    }
+    if (!blocksInteraction) return;
+    if (!state.blocksInteraction) state.interactive = view.userInteractionEnabled;
+    state.blocksInteraction = YES;
+    if (view.userInteractionEnabled) {
+        state.interactive = YES;
+        view.userInteractionEnabled = NO;
+    }
+}
 
 static id DKNativeCoverValue(id object, NSString *key) {
     // 这里仅访问类转储确认的对象属性；旧版本没有 getter 时直接跳过，避免逐帧 KVC 异常。

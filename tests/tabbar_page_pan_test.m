@@ -486,6 +486,27 @@ static void runTests(UIWindow *window) {
     [sHost addSubview:sPlatter];
     [siriaiBar addSubview:sHost];
 
+    NSMutableArray<UIView *> *sButtons = [NSMutableArray array];
+    NSMutableArray<UIView *> *sIcons = [NSMutableArray array];
+    NSMutableArray<UILabel *> *sCaptions = [NSMutableArray array];
+    for (NSUInteger i = 0; i < 2; i++) {
+        CGFloat x = CGRectGetMidX(sPlatter.bounds) + (i == 0 ? -22.0 : 22.0);
+        UIView *slot = [[UIView alloc] initWithFrame:CGRectMake(x - 20.0, 0, 40, restCapsuleH)];
+        slot.userInteractionEnabled = NO;
+        UIView *glyph = [[UIView alloc] initWithFrame:CGRectMake(8, (restCapsuleH - 24.0) * 0.5, 24, 24)];
+        UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(2, (restCapsuleH - 12.0) * 0.5, 36, 12)];
+        title.font = [UIFont systemFontOfSize:10.0 weight:UIFontWeightSemibold];
+        title.text = i == 0 ? @"我" : @"新消息与推荐";
+        title.textAlignment = NSTextAlignmentCenter;
+        title.lineBreakMode = NSLineBreakByTruncatingTail;
+        [slot addSubview:glyph];
+        [slot addSubview:title];
+        [sPlatter addSubview:slot];
+        [sButtons addObject:slot];
+        [sIcons addObject:glyph];
+        [sCaptions addObject:title];
+    }
+
     CALayer *sMinFill = [CALayer layer];
     sMinFill.zPosition = 1.0;
     sMinFill.cornerCurve = kCACornerCurveCircular;
@@ -512,6 +533,17 @@ static void runTests(UIWindow *window) {
         sHost.transform = CGAffineTransformMakeScale(sx, sy);
         sHost.center = hostCenter;
         sPlatter.alpha = (CGFloat)s.glassAlpha;
+
+        CATransform3D glyphTransform = CATransform3DMakeScale(s.iconScale / sx, s.iconScale / sy, 1);
+        glyphTransform.m42 = s.iconOffsetY * s.iconScale / sy;
+        CGAffineTransform titleTransform = CGAffineTransformMake(s.captionScale, 0, 0, s.captionScale,
+                                                                 0, s.captionOffsetY - s.iconOffsetY);
+        for (NSUInteger i = 0; i < sButtons.count; i++) {
+            sButtons[i].layer.sublayerTransform = glyphTransform;
+            sIcons[i].alpha = s.iconAlpha;
+            sCaptions[i].alpha = s.captionAlpha;
+            sCaptions[i].transform = titleTransform;
+        }
 
         BOOL controlsHidden = s.iconAlpha < 0.10 && s.cameraAlpha < 0.10;
         sHost.accessibilityElementsHidden = controlsHidden;
@@ -564,6 +596,24 @@ static void runTests(UIWindow *window) {
         CGRect camW = [sCamKey.layer convertRect:sCamKey.layer.bounds toLayer:winLayer];
         CGRect uW = (sCamKey.alpha > 0.01) ? CGRectUnion(capW, camW) : capW;
         expect(fabs(CGRectGetMidX(uW) - screenW * 0.5) < 0.12, @"SiriAI reverse expand stays visually centered in UIKit");
+        CGRect firstGlyph = [sIcons[0].layer convertRect:sIcons[0].bounds toLayer:winLayer];
+        if (sIcons[0].alpha > 0.01) {
+            expect(fabs(CGRectGetWidth(firstGlyph) - CGRectGetHeight(firstGlyph)) < 0.08,
+                   @"SiriAI glyphs stay square under the non-uniform parent scaling");
+            expect(fabs(CGRectGetMidX(firstGlyph) - [sButtons[0].layer convertPoint:
+                CGPointMake(CGRectGetMidX(sButtons[0].bounds), CGRectGetMidY(sButtons[0].bounds)) toLayer:winLayer].x) < 0.08,
+                   @"SiriAI glyph cannot drift outside its column center");
+        }
+        if (sCaptions[0].alpha > 0.01) {
+            CGRect first = [sCaptions[0].layer convertRect:sCaptions[0].bounds toLayer:winLayer];
+            CGRect last = [sCaptions[1].layer convertRect:sCaptions[1].bounds toLayer:winLayer];
+            expect(fabs(CGRectGetMidY(first) - CGRectGetMidY(capW) - 13.2) < 0.12,
+                   @"SiriAI title center stays at the same position relative to the capsule during recovery");
+            expect(CGRectGetMinY(first) > CGRectGetMaxY(firstGlyph) + 0.2,
+                   @"SiriAI glyph and title stay separate during recovery");
+            expect(CGRectGetMaxX(first) < CGRectGetMinX(last),
+                   @"SiriAI long and short titles fit their separate columns");
+        }
     }
 
     // 收缩中段（拍摄键已淡出）：拍摄键位置透明穿透给原生视频层

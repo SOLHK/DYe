@@ -18,6 +18,9 @@ void DKTabBarNativeCoverOrder(UIView *bar, UIView *glassHost, UIView *plusKey);
 // 此函数不持有 bar，不驱动或替换原生动画；调用方的 refresh 不应强捕获 bar。
 void DKTabBarNativeCoverObserveTransitions(UIView *bar, void (^refresh)(UIView *bar));
 
+// 镜像底栏退场时恢复这次接管之前的原生透明度与触摸状态。
+void DKTabBarNativeContentSetSuppressed(UIView *view, BOOL suppressed, BOOL blocksInteraction);
+
 #ifdef __cplusplus
 }
 #endif
