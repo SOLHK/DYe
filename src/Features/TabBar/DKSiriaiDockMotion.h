@@ -92,6 +92,10 @@ typedef struct {
     double glassAlpha;       // 原生玻璃底板连续透明度（与短线平滑重叠过渡，零断层）
     double surfaceAlpha;     // 短线整体显隐透明度（1 -> 0 对应“收缩后隐藏短线”淡出）
     double luminousSheen;    // 形变/拖动期轻微光感与折射高光强度（0..1，克制连续）
+    double endpointWidthSlope;   // 端点处 d(width)/d(progress)，用于回弹 C1 切线衔接
+    double endpointHeightSlope;  // 端点处 d(height)/d(progress)，用于回弹 C1 切线衔接
+    double endpointBottomSlope;  // 端点处 d(bottom)/d(progress)，用于回弹 C1 切线衔接
+    int hasEndpointTangents;
 } DKSiriaiLiquidGeometry;
 
 typedef struct {
@@ -289,10 +293,11 @@ static inline DKFeedSpringConfig DKFeedResolveSpringConfig(int following, int ca
     DKFeedSpringConfig cfg;
     double speed = isfinite(releaseSpeed) ? fabs(releaseSpeed) : 0.0;
     if (following) {
-        // 跟手阶段采用近临界黏滞阻尼：SiriAI 更轻柔顺滑，TikTok 更紧致跟手。
+        // 跟手阶段采用近临界黏滞阻尼：保留慢滑柔顺与 TikTok/SiriAI 风格区分，
+        // 同时适度缓解高速滑动时的过重滞后。
         double dragEnergy = DKSiriaiSmoothstep(150.0, 950.0, speed);
-        double slowFollow = siriai ? 17.5 : 22.0;
-        double fastFollow = siriai ? 13.5 : 15.5;
+        double slowFollow = siriai ? 18.0 : 22.5;
+        double fastFollow = siriai ? 14.8 : 17.5;
         cfg.omega0 = slowFollow + (fastFollow - slowFollow) * dragEnergy;
         cfg.zeta = 0.98;
         return cfg;
@@ -425,7 +430,7 @@ static inline DKFeedSpringConfig DKTikTokResolveSpringConfig(int following, int 
     double speed = isfinite(releaseSpeed) ? fabs(releaseSpeed) : 0.0;
     double energy = DKSiriaiSmoothstep(150.0, 950.0, speed);
     if (following) {
-        cfg.omega0 += 1.0 - 0.55 * energy;
+        cfg.omega0 += 1.0 - 0.35 * energy;
     } else if (cancelReturn) {
         cfg.omega0 += 0.4;
         cfg.zeta = 0.96;
@@ -823,6 +828,32 @@ static inline int DKSiriaiBreathEligible(int compact, int following, int fadingL
         && fabs(surfaceAlpha - 1.0) <= 1e-6 && fabs(whiteAmount - 1.0) <= 1e-6;
 }
 
+// 短线呼吸被打断时的连续接管缩放：读取当前 presentationLayer.opacity 相对 model opacity 的比值，
+// 消除移除 CABasicAnimation 瞬间的 10% 亮跳，随后在非淡出路径中平滑回归 1.0。
+static inline double DKSiriaiBreathTakeoverScale(double modelOpacity, double presentedOpacity) {
+    if (!isfinite(modelOpacity) || modelOpacity <= 1e-4 || !isfinite(presentedOpacity)) return 1.0;
+    double clampedPresented = fmax(0.0, fmin(1.0, presentedOpacity));
+    double scale = clampedPresented / modelOpacity;
+    return fmax(0.80, fmin(1.05, scale));
+}
+
+static inline double DKSiriaiBreathTakeoverStep(double currentScale, double dt) {
+    if (!isfinite(currentScale)) return 1.0;
+    if (fabs(currentScale - 1.0) <= 0.0005) return 1.0;
+    if (!isfinite(dt) || dt <= 0.0) return currentScale;
+    double alpha = 1.0 - exp(-dt / 0.09);
+    double next = currentScale + (1.0 - currentScale) * alpha;
+    return fabs(next - 1.0) <= 0.0005 ? 1.0 : next;
+}
+
+// 手指按住静止时的软暂停判定：仅暂停 DisplayLink 并清空帧时间戳，绝不调用 Finish 破坏跟手会话。
+static inline int DKFeedCanSoftPauseWhileFollowing(int following, int springSettled, int matSettled,
+                                                   int blendSettled, int breathTakeoverSettled,
+                                                   int visualChanged) {
+    return (following && springSettled && matSettled && blendSettled
+            && breathTakeoverSettled && !visualChanged) ? 1 : 0;
+}
+
 // 延迟淡出任务 generation + session 双重校验：任何旧任务绝不可覆盖已切换/重新拖动的新状态。
 static inline int DKSiriaiCanAcceptFadeTicket(unsigned long ticket, unsigned long currentGeneration,
                                               unsigned long ticketSession, unsigned long currentSession,
@@ -944,15 +975,86 @@ static inline DKSiriaiLiquidGeometry DKSiriaiLiquidShape(double capsuleWidth, do
     double motionGlow = 0.30 * fabs(tension) * (1.0 - 0.5 * shape.whiteAmount);
     shape.luminousSheen = fmax(0.0, fmin(1.0, (morphGlow + motionGlow) * shape.surfaceAlpha));
 
+    // 记录端点解析一阶导数，供回弹阶段与主曲线在 p=0 / p=1 精确 C1 切线衔接。
+    const double spanRatio = 1.0 - DKSiriaiLineWidthRatio;
+    const double s0 = DKSiriaiOpenElasticScale / (spanRatio * 1.18);
+    const double s1 = (DKSiriaiLineWidthRatio * DKSiriaiCompactElasticScale) / (spanRatio * 0.82);
+    if (progress <= 0.0) {
+        double dw = 0.78 + (0.60 - 0.78) * b;
+        double dh = 1.10 + (1.40 - 1.10) * b;
+        shape.endpointWidthSlope = (lineWidth - capsuleWidth) * dw * s0;
+        shape.endpointHeightSlope = (thin - capsuleHeight) * dh * s0;
+        shape.endpointBottomSlope = ((endBottom - restBottom) * (0.32 * dh) - 0.16 * restBottom * dh) * s0;
+        shape.hasEndpointTangents = 1;
+    } else if (progress >= 1.0) {
+        double dw = 0.76 + (1.54 - 0.76) * b;
+        double dh = 0.76 + (0.30 - 0.76) * b;
+        shape.endpointWidthSlope = (lineWidth - capsuleWidth) * dw * s1;
+        shape.endpointHeightSlope = (thin - capsuleHeight) * dh * s1;
+        shape.endpointBottomSlope = (endBottom - restBottom) * (dh + 0.68 * dw) * s1;
+        shape.hasEndpointTangents = 1;
+    }
+
     return shape;
 }
 
-// SiriAI 液态形态越界回弹：严格围绕整组水平中线缩放，不越过安全区底边，保持圆角与对称居中。
+static inline double DKSiriaiBoundedTangentDelta(double overtravel, double slope, double maxMagnitude) {
+    if (!isfinite(overtravel) || !isfinite(slope) || !isfinite(maxMagnitude)
+        || overtravel == 0.0 || fabs(slope) <= 1e-12 || maxMagnitude <= 1e-12) {
+        return 0.0;
+    }
+    return maxMagnitude * tanh((slope * overtravel) / maxMagnitude);
+}
+
+// SiriAI 液态形态越界回弹：在 p=0 / p=1 处与主曲线一阶导数精确衔接，同时独立执行 bottomLimit 安全区限幅，
+// 保持整组严格水平居中、圆角自洽及胶囊与拍摄键底边对齐。
 static inline void DKSiriaiLiquidApplyRebound(DKSiriaiLiquidGeometry *shape, double overtravel,
                                               double groupWidth, double camera, double bottomLimit) {
     if (!shape || !isfinite(overtravel) || overtravel == 0.0 || shape->height <= 0.0
         || !isfinite(groupWidth) || groupWidth <= 0.0 || !isfinite(bottomLimit) || bottomLimit <= 0.0) return;
     double soft = DKSiriaiSoftOvertravel(overtravel);
+    if (shape->hasEndpointTangents) {
+        double oldBottom = shape->centerY + shape->height * 0.5;
+        double maxW = (overtravel < 0.0) ? (shape->width * 0.08) : (shape->width * 0.16);
+        double maxH = (overtravel < 0.0) ? (shape->height * 0.08) : (shape->height * 0.28);
+        double maxB = fmax(2.0, 0.08 * fmax(shape->height, bottomLimit * 0.25));
+
+        double newW = shape->width + DKSiriaiBoundedTangentDelta(overtravel, shape->endpointWidthSlope, maxW);
+        double newH = shape->height + DKSiriaiBoundedTangentDelta(overtravel, shape->endpointHeightSlope, maxH);
+        double newBottom = oldBottom + DKSiriaiBoundedTangentDelta(overtravel, shape->endpointBottomSlope, maxB);
+
+        // 安全区限幅独立于端点切线计算：仅在触及底边安全区或极端尺寸下限时介入。
+        if (newH < 1.0) newH = 1.0;
+        if (newH > bottomLimit) newH = bottomLimit;
+        if (newW < newH + 1.0) newW = newH + 1.0;
+        if (newBottom > bottomLimit) newBottom = bottomLimit;
+
+        double camScale = shape->cameraScale;
+        if (camera > 0.0 && camScale > 0.0 && overtravel < 0.0) {
+            // 主曲线在 p=0+ 处 d(cameraScale)/dp = 0；二阶项保证 C1 零折角同时保留轻微弹性呼吸。
+            double bloom = 1.0 + 1.8 * soft * soft;
+            camScale = fmin(camScale * bloom, bottomLimit / camera);
+        }
+        double scaledCameraDiameter = (camera > 0.0) ? (camera * camScale) : 0.0;
+        double left = (groupWidth - newW - shape->gap - scaledCameraDiameter) * 0.5;
+        shape->width = newW;
+        shape->height = newH;
+        shape->cornerRadius = 0.5 * fmin(newW, newH);
+        shape->centerX = left + newW * 0.5;
+        shape->centerY = newBottom - newH * 0.5;
+        if (camera > 0.0) {
+            shape->cameraScale = camScale;
+            shape->cameraX = left + newW + shape->gap + scaledCameraDiameter * 0.5;
+            shape->cameraY = newBottom - scaledCameraDiameter * 0.5;
+        } else {
+            shape->cameraY = shape->centerY;
+        }
+        if (overtravel < 0.0) {
+            shape->iconScale *= (1.0 + 1.8 * soft * soft);
+        }
+        return;
+    }
+
     double sx = 1.0 - (soft < 0.0 ? DKSiriaiOpenElasticScale : 1.05) * soft;
     double cameraRadius = (camera > 0.0) ? camera * shape->cameraScale * 0.5 : 0.0;
     double top = shape->centerY - shape->height * 0.5;
@@ -966,7 +1068,6 @@ static inline void DKSiriaiLiquidApplyRebound(DKSiriaiLiquidGeometry *shape, dou
     double newTop = fmax(0.0, fmin(bottomLimit - height * sy, top + height * (1.0 - sy) * 0.5));
     shape->width *= sx;
     shape->gap *= sx;
-    // 安全区能限制竖向回弹。用实际圆键直径与间距重新居中整组，避免圆形与胶囊脱节。
     double scaledCameraDiameter = 2.0 * cameraRadius * sy;
     double left = (groupWidth - shape->width - shape->gap - scaledCameraDiameter) * 0.5;
     shape->centerX = left + shape->width * 0.5;

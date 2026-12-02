@@ -1786,9 +1786,27 @@ static CGFloat DKGlassFeedRestTarget(BOOL compact) {
 
 static void DKGlassStartFeedDisplayLink(void);
 
+static double gSiriaiBreathTakeoverScale = 1.0;
+static BOOL gFeedBarInteractive = YES;
+static BOOL gFeedCameraInteractive = YES;
+
 static void DKGlassStopSiriaiBreath(void) {
     if (gSiriaiMinimumFill && [gSiriaiMinimumFill animationForKey:kDKSiriaiBreathAnimKey]) {
-        [gSiriaiMinimumFill removeAnimationForKey:kDKSiriaiBreathAnimKey];
+        CALayer *presentation = gSiriaiMinimumFill.presentationLayer;
+        float modelOpacity = gSiriaiMinimumFill.opacity;
+        if (presentation && isfinite(presentation.opacity) && modelOpacity > 1e-4f) {
+            double scale = DKSiriaiBreathTakeoverScale(modelOpacity, presentation.opacity);
+            gSiriaiBreathTakeoverScale = scale;
+            float snapped = (float)fmax(0.0, fmin(1.0, modelOpacity * scale));
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            gSiriaiMinimumFill.opacity = snapped;
+            [gSiriaiMinimumFill removeAnimationForKey:kDKSiriaiBreathAnimKey];
+            [CATransaction commit];
+        } else {
+            [gSiriaiMinimumFill removeAnimationForKey:kDKSiriaiBreathAnimKey];
+            gSiriaiBreathTakeoverScale = 1.0;
+        }
     }
     gSiriaiBreathing = NO;
 }
@@ -1834,9 +1852,10 @@ static void DKGlassApplySiriaiSurface(DKSiriaiLiquidGeometry shape) {
     CGFloat glassAlpha = shape.glassAlpha;
     if (gPlatter && fabs(gPlatter.alpha - glassAlpha) > 1e-4) gPlatter.alpha = glassAlpha;
 
-    float fillAlpha = (float)fmax(0.0, fmin(1.0, shape.whiteAmount * shape.surfaceAlpha * (1.0 + 0.04 * shape.luminousSheen)));
-    if (fillAlpha <= 0.0005f) {
+    float rawFill = (float)fmax(0.0, fmin(1.0, shape.whiteAmount * shape.surfaceAlpha * (1.0 + 0.04 * shape.luminousSheen)));
+    if (rawFill <= 0.0005f) {
         DKGlassStopSiriaiBreath();
+        gSiriaiBreathTakeoverScale = 1.0;
         if (gSiriaiMinimumFill && gSiriaiMinimumFill.opacity != 0.0f) gSiriaiMinimumFill.opacity = 0.0f;
         return;
     }
@@ -1867,6 +1886,7 @@ static void DKGlassApplySiriaiSurface(DKSiriaiLiquidGeometry shape) {
     if (gFeedFollowing || gSiriaiFadingLine || shape.whiteAmount < 0.95 || shape.surfaceAlpha < 0.95) {
         DKGlassStopSiriaiBreath();
     }
+    float fillAlpha = (float)fmax(0.0, fmin(1.0, rawFill * gSiriaiBreathTakeoverScale));
     if (fabsf(gSiriaiMinimumFill.opacity - fillAlpha) > 1e-4f) gSiriaiMinimumFill.opacity = fillAlpha;
 }
 
@@ -1879,8 +1899,10 @@ static void DKGlassApplyFeedFrame(CGRect capsule, CGFloat sx, CGFloat sy,
                                  CGRectGetMidY(capsule) + (gFeedHostAtRest.y - pivot.y) * sy);
     DKGlassSetViewGeometry(gBar, CGAffineTransformMakeScale(gFeedBaseScale * sx, gFeedBaseScale * sy), center);
     gCapsuleFrame = capsule;
-    BOOL dockInteractive = !gNativeCoverActive && iconAlpha >= 0.10
-        && DKFeedDockControlAcceptsTouch(iconAlpha, MIN(capsule.size.width, capsule.size.height));
+    BOOL dockInteractive = !gNativeCoverActive
+        && DKFeedDockControlAcceptsTouchWithHysteresis(iconAlpha, MIN(capsule.size.width, capsule.size.height),
+                                                       gFeedBarInteractive ? 1 : 0) != 0;
+    gFeedBarInteractive = dockInteractive;
     if (gBar.accessibilityElementsHidden == dockInteractive) gBar.accessibilityElementsHidden = !dockInteractive;
     if (gBar.userInteractionEnabled != dockInteractive) gBar.userInteractionEnabled = dockInteractive;
 
@@ -1894,7 +1916,9 @@ static void DKGlassApplyFeedFrame(CGRect capsule, CGFloat sx, CGFloat sy,
     if (!CGAffineTransformIsIdentity(gPlusIcon.transform)) gPlusIcon.transform = CGAffineTransformIdentity;
     if (!CGAffineTransformIsIdentity(gPlusAccent.transform)) gPlusAccent.transform = CGAffineTransformIdentity;
     if (fabs(gPlusKey.alpha - cameraAlpha) > 1e-4) gPlusKey.alpha = cameraAlpha;
-    BOOL cameraInteractive = !gNativeCoverActive && DKFeedDockControlAcceptsTouch(cameraAlpha, diameter);
+    BOOL cameraInteractive = !gNativeCoverActive
+        && DKFeedDockControlAcceptsTouchWithHysteresis(cameraAlpha, diameter, gFeedCameraInteractive ? 1 : 0) != 0;
+    gFeedCameraInteractive = cameraInteractive;
     if (gPlusKey.accessibilityElementsHidden == cameraInteractive) gPlusKey.accessibilityElementsHidden = !cameraInteractive;
     if (gPlusKey.userInteractionEnabled != cameraInteractive) gPlusKey.userInteractionEnabled = cameraInteractive;
     if (gPlusHit.userInteractionEnabled != cameraInteractive) gPlusHit.userInteractionEnabled = cameraInteractive;
@@ -2206,6 +2230,9 @@ static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, BOOL restoreNative) 
     gFastTapForwardedTime = 0.0;
     gFeedLastFrame = 0.0;
     DKGlassStopSiriaiBreath();
+    gSiriaiBreathTakeoverScale = 1.0;
+    gFeedBarInteractive = YES;
+    gFeedCameraInteractive = YES;
     [gSiriaiMinimumFill removeFromSuperlayer];
     gSiriaiMinimumFill = nil;
     gSiriaiAppliedPalette = -1;
@@ -2462,6 +2489,7 @@ static void DKGlassFinishFeedMotion(void) {
     gSiriaiMotionTension = 0.0;
     gFeedCancelReturn = NO;
     gSiriaiExpandBlend = gFeedCompact ? 0.0 : 1.0;
+    gSiriaiBreathTakeoverScale = 1.0;
     gSiriaiMaterialProgress = (gHostSide == DKTabBarCollapseSideSiriai && gFeedCompact)
         ? DKGlassFeedRestTarget(YES) : 1.0;
     DKGlassApplyFeedMotion(gFeedCompact ? 1.0 : 0.0);
@@ -2515,6 +2543,7 @@ static void DKGlassFinishFeedMotion(void) {
     double prevExpandBlend = gSiriaiExpandBlend;
     double prevMotionTension = gSiriaiMotionTension;
     double prevMaterial = gSiriaiMaterialProgress;
+    double prevBreathTakeover = gSiriaiBreathTakeoverScale;
     BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled();
 
     BOOL siriaiExpanding = NO;
@@ -2566,8 +2595,15 @@ static void DKGlassFinishFeedMotion(void) {
         gSiriaiMaterialProgress = DKSiriaiMaterialStep(
             gSiriaiMaterialProgress, prevGeometry, geometry, goal,
             gSiriaiFadingLine ? 1 : 0, reduceMotion ? 1 : 0, dt);
+        // 淡出期间保持中断瞬间的呼吸缩放比例单调淡出至 0；非淡出期间平滑回归 1.0，绝不常驻变暗。
+        if (reduceMotion) {
+            gSiriaiBreathTakeoverScale = 1.0;
+        } else if (!gSiriaiFadingLine && fabs(gSiriaiBreathTakeoverScale - 1.0) > 5e-4) {
+            gSiriaiBreathTakeoverScale = DKSiriaiBreathTakeoverStep(gSiriaiBreathTakeoverScale, dt);
+        }
     } else {
         gSiriaiMaterialProgress = 1.0;
+        gSiriaiBreathTakeoverScale = 1.0;
     }
 
     BOOL visualChanged = fabs(geometry - prevGeometry) > 1e-6
@@ -2575,12 +2611,23 @@ static void DKGlassFinishFeedMotion(void) {
         || (!siriai && fabs(gFeedStretch - prevStretch) > 1e-6)
         || (siriai && (fabs(gSiriaiMaterialProgress - prevMaterial) > 1e-6
                        || fabs(gSiriaiExpandBlend - prevExpandBlend) > 1e-5
-                       || fabs(gSiriaiMotionTension - prevMotionTension) > 1e-5));
+                       || fabs(gSiriaiMotionTension - prevMotionTension) > 1e-5
+                       || fabs(gSiriaiBreathTakeoverScale - prevBreathTakeover) > 5e-4));
     BOOL tensionSettled = siriai ? (fabs(gSiriaiMotionTension) <= 1e-4) : (fabs(gFeedStretch) <= 1e-4);
     BOOL springSettled = (shown == goal && gFeedDragVelocity == 0.0 && tensionSettled);
     BOOL matSettled = !siriai || fabs(gSiriaiMaterialProgress - expectedMaterial) <= 1e-5;
-    if (springSettled && matSettled && !gFeedFollowing) {
+    BOOL blendSettled = !siriai || fabs(gSiriaiExpandBlend - (siriaiExpanding ? 1.0 : 0.0)) <= 1e-4;
+    BOOL breathTakeoverSettled = !siriai || gSiriaiFadingLine || fabs(gSiriaiBreathTakeoverScale - 1.0) <= 5e-4;
+    if (springSettled && matSettled && blendSettled && breathTakeoverSettled && !gFeedFollowing) {
         DKGlassFinishFeedMotion();
+        return;
+    }
+    if (DKFeedCanSoftPauseWhileFollowing(gFeedFollowing ? 1 : 0, springSettled ? 1 : 0,
+                                         matSettled ? 1 : 0, blendSettled ? 1 : 0,
+                                         breathTakeoverSettled ? 1 : 0, visualChanged ? 1 : 0)) {
+        // 跟手按住静止：仅软暂停 DisplayLink 并清空时间戳，保留跟手状态、锚点与会话。
+        if (gFeedDisplayLink) gFeedDisplayLink.paused = YES;
+        gFeedLastFrame = 0.0;
         return;
     }
     if (visualChanged) DKGlassApplyFeedMotion(geometry);
@@ -2687,7 +2734,9 @@ void DKGlassTabBarUpdateFeedDragTarget(CGFloat target, CGFloat velocityY) {
     BOOL needsMotion = (shown != clamped) || (fabs(gFeedDragVelocity) > 0.0)
         || (gHostSide == DKTabBarCollapseSideFeed && fabs(gFeedStretch) > 1e-4)
         || (gHostSide == DKTabBarCollapseSideSiriai
-            && (fabs(gSiriaiMotionTension) > 1e-4 || (clamped < 1.0 && gSiriaiMaterialProgress > 1.0)));
+            && (fabs(gSiriaiMotionTension) > 1e-4
+                || fabs(gSiriaiBreathTakeoverScale - 1.0) > 5e-4
+                || (clamped < 1.0 && gSiriaiMaterialProgress > 1.0)));
     if (needsMotion) DKGlassStartFeedDisplayLink();
 }
 
@@ -2721,9 +2770,11 @@ void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated) {
     BOOL tensionSettled = (gHostSide == DKTabBarCollapseSideSiriai)
         ? (fabs(gSiriaiMotionTension) <= 1e-4)
         : (fabs(gFeedStretch) <= 1e-4);
+    BOOL breathSettled = (gHostSide != DKTabBarCollapseSideSiriai) || gSiriaiFadingLine
+        || fabs(gSiriaiBreathTakeoverScale - 1.0) <= 5e-4;
     if (gFeedCompact == compact && !wasFollowing && animated
         && ((gFeedDisplayLink && !gFeedDisplayLink.paused)
-            || (gFeedProgress == goal && gFeedOvertravel == 0.0 && tensionSettled
+            || (gFeedProgress == goal && gFeedOvertravel == 0.0 && tensionSettled && breathSettled
                 && fabs(gSiriaiMaterialProgress - expectedMat) <= 1e-5))) {
         return;
     }
@@ -2737,7 +2788,7 @@ void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated) {
 
     if (!animated || !gBar.window || UIAccessibilityIsReduceMotionEnabled()
         || (gFeedProgress == goal && gFeedOvertravel == 0.0 && fabs(gFeedDragVelocity) == 0.0
-            && tensionSettled && fabs(gSiriaiMaterialProgress - expectedMat) <= 1e-5)) {
+            && tensionSettled && breathSettled && fabs(gSiriaiMaterialProgress - expectedMat) <= 1e-5)) {
         DKGlassFinishFeedMotion();
         return;
     }

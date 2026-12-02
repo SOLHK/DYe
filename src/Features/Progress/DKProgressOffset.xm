@@ -25,6 +25,7 @@
 #import "DKKeys.h"
 #import "DKPlaybackOverlay.h"
 #import "DKSettings.h"
+#import "DKSmartClean.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
 #import "DKInfoAppearance.h"
@@ -62,6 +63,7 @@ static BOOL gDKProgressDockRefreshScheduled;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSDictionary *> *samples;
 @property (nonatomic, copy) NSString *itemID;
 @property (nonatomic) BOOL needsTextMeasurement;
+@property (nonatomic) BOOL deferredDockSync;
 @property (nonatomic) BOOL managed;
 @property (nonatomic) CGFloat dockTop;
 @property (nonatomic) CGFloat progressHeight;
@@ -324,6 +326,18 @@ static void DKProgressOffsetSyncDock(UIView *root) {
     if (page.isDisplaying) DKProgressDockSample(record);
 }
 
+static BOOL DKProgressOffsetRootActiveOnScreen(UIView *root, DKProgressDockRecord *record) {
+    UIWindow *window = root.window;
+    if (!window) return NO;
+    AWEPlayInteractionViewController *page = record.page;
+    if (page.viewIfLoaded != root) return NO;
+    if ([page respondsToSelector:@selector(isDisplaying)] && page.isDisplaying) return YES;
+    if (root.hidden || root.alpha <= 0.01 || CGRectIsEmpty(root.bounds)) return NO;
+    // 正在上下滑切视频时，相邻进入视口或距视口 32pt 内的预热页同步跟帧，远离屏外的缓存页延后刷新。
+    CGRect inWindow = [root convertRect:root.bounds toView:window];
+    return CGRectIntersectsRect(inWindow, CGRectInset(window.bounds, 0.0, -32.0));
+}
+
 void DKProgressOffsetRefreshDock(void) {
     if (gDKProgressDockRefreshing || !NSThread.isMainThread) return;
     gDKProgressDockRefreshing = YES;
@@ -331,7 +345,22 @@ void DKProgressOffsetRefreshDock(void) {
     [CATransaction setDisableActions:YES];
     @try {
         [UIView performWithoutAnimation:^{
-            for (UIView *root in gDKProgressDockRoots.allObjects) DKProgressOffsetSyncDock(root);
+            for (UIView *root in gDKProgressDockRoots.allObjects) {
+                DKProgressDockRecord *record = objc_getAssociatedObject(root, &kDKProgressDockRecordKey);
+                if (!record) continue;
+                if (!root.window || record.page.viewIfLoaded != root) {
+                    if (record.managed) DKProgressOffsetClearDock(record, root);
+                    record.deferredDockSync = NO;
+                    continue;
+                }
+                if (!DKProgressOffsetRootActiveOnScreen(root, record)) {
+                    record.needsTextMeasurement = YES;
+                    record.deferredDockSync = YES;
+                    continue;
+                }
+                record.deferredDockSync = NO;
+                DKProgressOffsetSyncDock(root);
+            }
         }];
     } @finally {
         [CATransaction commit];
@@ -606,8 +635,8 @@ NSString *DKProgressOffsetStatus(void) {
 - (void)viewDidLayoutSubviews {
     %orig;
     DKProgressDockRecord *record = objc_getAssociatedObject(self.viewIfLoaded, &kDKProgressDockRecordKey);
-    // 评论退场可能只布局 HUD 根视图。重取当前进度，并重测转场后的原生行位。
-    if (record.managed) {
+    // 评论退场或离屏页重新入屏时，重取当前进度并重测原生行位。
+    if (record.managed || record.deferredDockSync) {
         record.needsTextMeasurement = YES;
         DKProgressOffsetScheduleDockRefresh();
     }
@@ -618,8 +647,12 @@ NSString *DKProgressOffsetStatus(void) {
 %hook AWEFeedProgressSlider
 - (void)handleProgressGesture:(UIGestureRecognizer *)gesture {
     %orig;
-    if (gesture.state == UIGestureRecognizerStateEnded || gesture.state == UIGestureRecognizerStateCancelled
-        || gesture.state == UIGestureRecognizerStateFailed) {
+    UIViewController *page = DKPlayInteractionControllerForView(self);
+    if (gesture.state == UIGestureRecognizerStateBegan || gesture.state == UIGestureRecognizerStateChanged) {
+        DKSmartCleanPageSetProgressSliding(page, YES);
+    } else if (gesture.state == UIGestureRecognizerStateEnded || gesture.state == UIGestureRecognizerStateCancelled
+               || gesture.state == UIGestureRecognizerStateFailed) {
+        DKSmartCleanPageSetProgressSliding(page, NO);
         // 等原生拖动状态和手势状态一起退出，即使 Dock 已停帧也完成最后一次对齐。
         DKProgressOffsetScheduleDockRefresh();
     }
