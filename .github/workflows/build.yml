@@ -58,6 +58,11 @@ jobs:
           cc -std=c11 -Wall -Wextra -Werror -pedantic tests/progress_dock_geometry_test.c -lm -o "$RUNNER_TEMP/progress-dock-geometry-test"
           "$RUNNER_TEMP/progress-dock-geometry-test"
 
+      - name: Check feed Dock text layout geometry
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -pedantic tests/feed_dock_text_geometry_test.c -lm -o "$RUNNER_TEMP/feed-dock-text-geometry-test"
+          "$RUNNER_TEMP/feed-dock-text-geometry-test"
+
       - name: Check original-video protocol, quality, concurrency and downloads
         id: original_quality
         run: bash tests/run-original-video-tests.sh
@@ -83,7 +88,7 @@ jobs:
       - name: Check native tab bar cover handoff
         run: bash tests/run-tabbar-native-cover-tests.sh
 
-      - name: Check multi-page TabBar gesture routing
+      - name: Check TabBar gesture routing and feed Dock text rendering
         run: bash tests/run-tabbar-page-pan-tests.sh
 
       - name: Upload UIKit test results

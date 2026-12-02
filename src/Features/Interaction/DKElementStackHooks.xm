@@ -12,6 +12,7 @@
 #import "DKInfoLongPressCopy.h"
 #import "DKInteractionAppearance.h"
 #import "DKPlaybackClean.h"
+#import "DKProgressOffset.h"
 #import "DKPublishInfo.h"
 #import "DKRelatedBarBackground.h"
 #import "DKRelatedBarOffset.h"
@@ -28,11 +29,24 @@
     DKPublishInfoApplyStack(self);
     DKRelatedBarOffsetApplyStack(self);
     DKRelatedBarBackgroundApplyStack(self);
+    DKProgressOffsetStackDidLayout(self);
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    DKProgressOffsetStackDidLayout(self);
 }
 
 %end
 
 %hook AWEBaseElementView
+
+// 原生元素可以独立重排文字而不重排所在栈。
+- (void)layoutSubviews {
+    %orig;
+    UIView *stack = self.superview;
+    if ([stack isKindOfClass:%c(AWEElementStackView)]) DKProgressOffsetStackDidLayout(stack);
+}
 
 // 元素在已有行内换内容时（如解除静音后「取消静音」换成音乐组件）行尺寸不变，抖音不重排栈。
 - (void)didAddSubview:(UIView *)subview {

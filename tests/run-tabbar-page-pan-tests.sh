@@ -7,8 +7,10 @@ app="${build_dir}/DyePagePanTests.app"
 mkdir -p "$app" "$results"
 sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
 xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" \
-    -isysroot "$sdk" -fobjc-arc -Wall -Wextra -Werror -Wno-deprecated-declarations -I src/Features/TabBar \
+    -isysroot "$sdk" -fobjc-arc -Wall -Wextra -Werror -Wno-deprecated-declarations \
+    -I src/Features/TabBar -I src/Features/Progress -I src/Shared \
     tests/tabbar_page_pan_test.m src/Features/TabBar/DKTabBarPagePan.m \
+    tests/feed_dock_text_layout_test.m src/Features/Progress/DKFeedDockTextLayout.m src/Shared/DKViewAdjust.m \
     -framework UIKit -framework Foundation -framework CoreGraphics -framework QuartzCore -o "$app/DyePagePanTests"
 cat > "$app/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -46,7 +48,8 @@ xcrun simctl bootstatus "$device" -b
 xcrun simctl install "$device" "$app"
 xcrun simctl terminate "$device" dev.dye.page-pan-tests 2>/dev/null || true
 container=$(xcrun simctl get_app_container "$device" dev.dye.page-pan-tests data)
-rm -f "$container/Documents/page-pan-result.txt"
+rm -f "$container/Documents/page-pan-result.txt" "$container/Documents/feed-dock-text-result.txt" \
+    "$container/Documents/"feed-dock-text-*.png "$results/feed-dock-text-result.txt"
 xcrun simctl launch "$device" dev.dye.page-pan-tests
 for attempt in {1..60}; do
     if [[ -f "$container/Documents/page-pan-result.txt" ]]; then break; fi
@@ -57,5 +60,13 @@ if [[ ! -f "$container/Documents/page-pan-result.txt" ]]; then
     exit 1
 fi
 cp "$container/Documents/page-pan-result.txt" "$results/"
+for screenshot in "$container/Documents/"feed-dock-text-*.png; do
+    if [[ -f "$screenshot" ]]; then cp "$screenshot" "$results/"; fi
+done
 cat "$results/page-pan-result.txt"
+if [[ -f "$container/Documents/feed-dock-text-result.txt" ]]; then
+    cp "$container/Documents/feed-dock-text-result.txt" "$results/"
+    cat "$results/feed-dock-text-result.txt"
+fi
 grep -q '^PASS ' "$results/page-pan-result.txt"
+grep -q '^PASS ' "$results/feed-dock-text-result.txt"

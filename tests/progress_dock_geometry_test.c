@@ -258,7 +258,7 @@ static void check_siriai_liquid_progress_spacing(void) {
                     devices[d].capW, devices[d].capH, devices[d].cam, gap,
                     devices[d].bottomLimit, progress, 1.0, expandBlend, 0.0);
                 double capTop = s.centerY - s.height * 0.5;
-                double dockLocalTop = (devices[d].cam > 0.0 && s.cameraAlpha > 0.01)
+                double dockLocalTop = (devices[d].cam > 0.0)
                     ? fmin(capTop, s.cameraY - devices[d].cam * s.cameraScale * 0.5)
                     : capTop;
                 double dockTop = baseTop + dockLocalTop;

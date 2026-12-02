@@ -15,7 +15,17 @@ static char kDKAdjustBaseAlphaKey;
 static char kDKAdjustAppliedAlphaKey;
 static char kDKAdjustBaseTransformKey;
 static char kDKAdjustAppliedTransformKey;
+static char kDKAdjustDockTransformKey;
 static char kDKAdjustFadeMaskKey;
+
+@interface DKAdjustDockTransformState : NSObject
+@property (nonatomic) CGAffineTransform appearance;
+@property (nonatomic) CGAffineTransform applied;
+@property (nonatomic) CGFloat translationY;
+@end
+
+@implementation DKAdjustDockTransformState
+@end
 
 BOOL DKAdjustTransformEqual(CGAffineTransform lhs, CGAffineTransform rhs) {
     return fabs(lhs.a - rhs.a) < 0.0005 && fabs(lhs.b - rhs.b) < 0.0005
@@ -55,30 +65,90 @@ CGRect DKAdjustLayoutFrame(UIView *view) {
                       layer.position.y - layer.anchorPoint.y * size.height, size.width, size.height);
 }
 
+static BOOL DKAdjustDockTransformsEqual(CGAffineTransform lhs, CGAffineTransform rhs) {
+    const CGFloat tolerance = 1e-6;
+    return fabs(lhs.a - rhs.a) < tolerance && fabs(lhs.b - rhs.b) < tolerance
+        && fabs(lhs.c - rhs.c) < tolerance && fabs(lhs.d - rhs.d) < tolerance
+        && fabs(lhs.tx - rhs.tx) < tolerance && fabs(lhs.ty - rhs.ty) < tolerance;
+}
+
+static void DKAdjustWriteDockTransform(UIView *view, CGAffineTransform target) {
+    if (!UIView.areAnimationsEnabled) {
+        view.transform = target;
+        return;
+    }
+    [UIView performWithoutAnimation:^{ view.transform = target; }];
+}
+
+static void DKAdjustApplyDockTransform(UIView *view, DKAdjustDockTransformState *state,
+                                       CGAffineTransform current, CGAffineTransform appearance,
+                                       CGFloat translationY) {
+    CGAffineTransform target = appearance;
+    // 增加父坐标的位移，缩放与旋转只保留在原生和外观矩阵里。
+    target.ty += translationY;
+    if (!DKAdjustDockTransformsEqual(current, target)) DKAdjustWriteDockTransform(view, target);
+    state.appearance = appearance;
+    state.applied = view.transform;
+    state.translationY = translationY;
+}
+
 void DKAdjustTransform(UIView *view, CGAffineTransform delta) {
     if (!view) return;
+    DKAdjustDockTransformState *dock = objc_getAssociatedObject(view, &kDKAdjustDockTransformKey);
+    CGAffineTransform current = view.transform;
+    CGAffineTransform appearance = dock && DKAdjustDockTransformsEqual(current, dock.applied)
+        ? dock.appearance : current;
 
     NSValue *appliedValue = objc_getAssociatedObject(view, &kDKAdjustAppliedTransformKey);
     NSValue *baseValue = objc_getAssociatedObject(view, &kDKAdjustBaseTransformKey);
-    CGAffineTransform current = view.transform;
-    CGAffineTransform original = current;
-    if (appliedValue && baseValue && DKAdjustTransformEqual(current, appliedValue.CGAffineTransformValue)) {
+    CGAffineTransform original = appearance;
+    if (appliedValue && baseValue && DKAdjustTransformEqual(appearance, appliedValue.CGAffineTransformValue)) {
         original = baseValue.CGAffineTransformValue;
     }
 
-    if (DKAdjustTransformEqual(delta, CGAffineTransformIdentity)) {
-        if (appliedValue && baseValue) view.transform = original;
-        objc_setAssociatedObject(view, &kDKAdjustBaseTransformKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(view, &kDKAdjustAppliedTransformKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    BOOL clear = DKAdjustTransformEqual(delta, CGAffineTransformIdentity);
+    CGAffineTransform target = clear ? original : CGAffineTransformConcat(original, delta);
+    BOOL changed = clear ? (appliedValue && baseValue) : !DKAdjustTransformEqual(appearance, target);
+    if (dock) {
+        DKAdjustApplyDockTransform(view, dock, current, changed ? target : appearance, dock.translationY);
+    } else if (changed) {
+        view.transform = target;
+    }
+    objc_setAssociatedObject(view, &kDKAdjustBaseTransformKey,
+                             clear ? nil : [NSValue valueWithCGAffineTransform:original], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(view, &kDKAdjustAppliedTransformKey,
+                             clear ? nil : [NSValue valueWithCGAffineTransform:target], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+void DKAdjustSetDockTranslation(UIView *view, CGFloat translationY) {
+    if (!view || !isfinite(translationY)) return;
+    DKAdjustDockTransformState *state = objc_getAssociatedObject(view, &kDKAdjustDockTransformKey);
+    if (!state && translationY == 0.0) return;
+
+    CGAffineTransform current = view.transform;
+    BOOL owned = state && DKAdjustDockTransformsEqual(current, state.applied);
+    if (translationY == 0.0) {
+        if (owned && !CGAffineTransformEqualToTransform(current, state.appearance)) {
+            DKAdjustWriteDockTransform(view, state.appearance);
+        }
+        objc_setAssociatedObject(view, &kDKAdjustDockTransformKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
     }
 
-    CGAffineTransform target = CGAffineTransformConcat(original, delta);
-    if (!DKAdjustTransformEqual(current, target)) view.transform = target;
-    objc_setAssociatedObject(view, &kDKAdjustBaseTransformKey,
-                             [NSValue valueWithCGAffineTransform:original], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(view, &kDKAdjustAppliedTransformKey,
-                             [NSValue valueWithCGAffineTransform:target], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    CGAffineTransform appearance = owned ? state.appearance : current;
+    if (!state) {
+        state = [DKAdjustDockTransformState new];
+        objc_setAssociatedObject(view, &kDKAdjustDockTransformKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    DKAdjustApplyDockTransform(view, state, current, appearance, translationY);
+}
+
+CGFloat DKAdjustDockTranslation(UIView *view) {
+    DKAdjustDockTransformState *state = view ? objc_getAssociatedObject(view, &kDKAdjustDockTransformKey) : nil;
+    if (!state) return 0.0;
+    CGAffineTransform current = view.transform;
+    if (!DKAdjustDockTransformsEqual(current, state.applied)) return 0.0;
+    return current.ty - state.appearance.ty;
 }
 
 void DKAdjustFade(UIView *view, CGFloat factor, CGSize outset) {

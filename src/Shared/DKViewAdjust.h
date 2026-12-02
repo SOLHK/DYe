@@ -33,6 +33,12 @@ void DKAdjustAlpha(UIView *view, CGFloat factor);
 /// delta 叠加在宿主当前 transform 之后；delta 为单位矩阵时还原宿主值。
 void DKAdjustTransform(UIView *view, CGAffineTransform delta);
 
+/// 在原生与外观 transform 之后，沿父视图的 Y 轴平移。0 清除 Dock 位移。
+void DKAdjustSetDockTranslation(UIView *view, CGFloat translationY);
+
+/// 当前实际生效的 Dock 位移。宿主已覆盖 transform 时返回 0。
+CGFloat DKAdjustDockTranslation(UIView *view);
+
 /// 整个视图按系数（0–1）淡出：挂半透明 mask，不改 alpha / hidden，命中不受影响。
 /// mask 向四周外扩 outset，覆盖超出 bounds 的子视图；系数为 1 时摘掉自己的 mask；宿主自带 mask 时不覆盖。
 void DKAdjustFade(UIView *view, CGFloat factor, CGSize outset);

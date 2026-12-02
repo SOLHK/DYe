@@ -2,6 +2,8 @@
 #import "DouyinHeaders.h"
 #import "DKRelatedBarBackground.h"
 #import "DKGlassTabBar.h"
+#import "DKTabBarCollapse.h"
+#import "DKFeedDockTextLayout.h"
 #import "DKKeys.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
@@ -41,6 +43,7 @@ static AWEDProgressLayoutFeedStrategy *nativeStrategy;
 static long long nativePhase = 1;
 static NSUInteger reapplyCount;
 static BOOL fixtureDockEnabled;
+static BOOL fixtureDockCovered;
 static __weak UIViewController *fixtureDockPage;
 static UIView *fixtureDockVisual;
 
@@ -85,9 +88,15 @@ void DKInteractionIconsRefresh(void) {}
 @end
 
 BOOL DKGlassTabBarActive(void) { return glassOn; }
+BOOL DKGlassTabBarFeedIsCovered(UIViewController *page) { return fixtureDockCovered && page == fixtureDockPage; }
+CGFloat DKGlassTabBarCurrentFeedShown(void) { return 0.0; }
+BOOL DKGlassTabBarFeedLineIsHidden(void) { return NO; }
+DKTabBarCollapseSide DKTabBarCollapseCurrentSide(void) {
+    return fixtureDockEnabled ? DKTabBarCollapseSideFeed : DKTabBarCollapseSideOff;
+}
 CGRect DKGlassTabBarFeedDockFrame(UIViewController *page) {
     UIWindow *window = page.viewIfLoaded.window;
-    if (!glassOn || !fixtureDockEnabled || page != fixtureDockPage
+    if (!glassOn || !fixtureDockEnabled || DKGlassTabBarFeedIsCovered(page) || page != fixtureDockPage
         || !window || fixtureDockVisual.window != window) return CGRectNull;
     return [fixtureDockVisual convertRect:fixtureDockVisual.bounds toView:window];
 }
@@ -181,11 +190,13 @@ UIViewController *DKPlayInteractionControllerForView(UIView *view) {
 @property (nonatomic, strong) AWEElementStackView *left;
 @property (nonatomic, strong) AWEElementStackView *right;
 @property (nonatomic, strong) AWEElementStackView *bottom;
+@property (nonatomic) BOOL commentShowing;
 @end
 @implementation FixtureController
 - (UIView *)leftContainerView { return self.left; }
 - (UIView *)rightContainerView { return self.right; }
 - (UIView *)bottomContainerView { return self.bottom; }
+- (BOOL)isCommentVCShowing { return self.commentShowing; }
 - (void)tap:(id)sender { actions++; }
 @end
 
@@ -301,13 +312,18 @@ static void runFeedCardLayoutTests(UIViewController *host, BOOL constrained) {
     [surface removeFromSuperview];
 }
 
+static CGFloat dockContentBottom(UIView *surface, UIView *view) {
+    CGRect drawing = [view isKindOfClass:UIImageView.class] ? view.bounds : DKFeedDockTextDrawingRect(view);
+    expect(!CGRectIsEmpty(drawing), @"Dock fixture has a nonempty drawing area");
+    return CGRectGetMaxY([surface convertRect:drawing fromView:view]);
+}
+
 static void expectDockSpacing(UIView *surface, UIView *slider, UIView *upper, CGFloat dockTop,
                               NSString *state) {
     CGRect track = [surface convertRect:slider.bounds fromView:slider];
-    CGRect content = [surface convertRect:upper.bounds fromView:upper];
     expect(near(dockTop - CGRectGetMaxY(track), 12.0),
            [state stringByAppendingString:@": track keeps 12pt below it to the visible Dock"]);
-    expect(near(CGRectGetMinY(track) - CGRectGetMaxY(content), 12.0),
+    expect(near(CGRectGetMinY(track) - dockContentBottom(surface, upper), 12.0),
            [state stringByAppendingString:@": related content keeps the same 12pt above the track"]);
 }
 
@@ -374,6 +390,7 @@ static void runDynamicDockSpacingTests(UIViewController *host) {
     searchButton.frame = search.bounds;
     [searchButton layoutIfNeeded];
     DKRelatedBarOffsetApplyStack(page.bottom);
+    DKProgressOffsetStackDidLayout(page.bottom);
     [nativeState reapplyCurrentStateAppearance];
     DKProgressOffsetLayoutContainer(progress);
     CGRect nativeTrack = [surface convertRect:slider.bounds fromView:slider];
@@ -382,6 +399,16 @@ static void runDynamicDockSpacingTests(UIViewController *host) {
            @"fixture measures visible search text rather than its 40pt touch container");
 
     fixtureDockEnabled = YES;
+    nativePhase = 0;
+    NSUInteger beforePreload = reapplyCount;
+    DKProgressOffsetRefreshDock();
+    CGAffineTransform preloadRelated = page.bottom.transform;
+    expect(reapplyCount == beforePreload, @"a mounted phase-0 track keeps its native provisional frame");
+    nativePhase = 2;
+    DKProgressOffsetRefreshDock();
+    expect(near(page.bottom.transform.ty, preloadRelated.ty),
+           @"the first valid native track state preserves the space already reserved for it");
+
     const CGFloat tops[] = {873.0, 881.6, 942.5, 896.0, 880.0, 873.0};
     NSArray<NSString *> *names = @[@"expanded", @"TikTok compact", @"SiriAI line",
                                    @"SiriAI reverse drag", @"rebound", @"expanded again"];
@@ -428,6 +455,23 @@ static void runDynamicDockSpacingTests(UIViewController *host) {
             expect(actions == beforeActions + 1, @"forwarded search retains its native action target");
             expect(DKProgressOffsetDockHitTest(dockHost, CGPointMake(220, 76), nil) == nil,
                    @"the forwarding helper leaves the actual SiriAI Dock region to the Dock");
+
+            fixtureDockCovered = YES;
+            CGRect coveredFrame = fixtureDockVisual.frame;
+            fixtureDockVisual.frame = CGRectOffset(coveredFrame, 0, -20);
+            DKProgressOffsetRefreshDock();
+            expect(CGRectEqualToRect(slider.frame, firstTrack)
+                   && CGAffineTransformEqualToTransform(page.bottom.transform, firstRelated),
+                   @"native cover can arrive before the comment flag without resetting Dock contents");
+            page.commentShowing = YES;
+            fixtureDockCovered = NO;
+            DKProgressOffsetRefreshDock();
+            expect(CGRectEqualToRect(slider.frame, firstTrack)
+                   && CGAffineTransformEqualToTransform(page.bottom.transform, firstRelated),
+                   @"comment transition holds the current track and related-content placement");
+            page.commentShowing = NO;
+            DKProgressOffsetRefreshDock();
+            expectDockSpacing(surface, slider, searchLabel, top - 20, @"comment dismissal uses current Dock geometry");
         }
     }
 
@@ -443,6 +487,7 @@ static void runDynamicDockSpacingTests(UIViewController *host) {
     manualRelatedOffset = 5;
     [nativeState reapplyCurrentStateAppearance];
     DKRelatedBarOffsetApplyStack(page.bottom);
+    DKProgressOffsetStackDidLayout(page.bottom);
     DKProgressOffsetRefreshDock();
     expect(near(CGRectGetMaxY(slider.frame), CGRectGetMaxY(autoTrack) - 7),
            @"manual progress lift adds exactly once to the balanced baseline");
@@ -464,6 +509,7 @@ static void runDynamicDockSpacingTests(UIViewController *host) {
     manualProgressOffset = manualRelatedOffset = 0;
     [nativeState reapplyCurrentStateAppearance];
     DKRelatedBarOffsetApplyStack(page.bottom);
+    DKProgressOffsetStackDidLayout(page.bottom);
     expect(near(CGRectGetMaxY(slider.frame), 198.1) && CGAffineTransformIsIdentity(page.bottom.transform),
            @"resetting manual offsets restores both original native positions");
 
@@ -546,6 +592,10 @@ static void runDynamicDockNoRelatedBarSpacingTests(UIViewController *host) {
     musicButton.frame = CGRectMake(12, 0, 44, 44);
     [musicButton addTarget:page action:@selector(tap:) forControlEvents:UIControlEventTouchUpInside];
     [musicRow addSubview:musicButton];
+    UIImageView *musicArtwork = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"music.note"]];
+    musicArtwork.frame = musicButton.bounds;
+    musicArtwork.userInteractionEnabled = NO;
+    [musicButton addSubview:musicArtwork];
 
     AWEDPlayerProgressContainerView *progress = [[AWEDPlayerProgressContainerView alloc]
         initWithFrame:CGRectMake(0, 673, 440, 200)];
@@ -570,6 +620,9 @@ static void runDynamicDockNoRelatedBarSpacingTests(UIViewController *host) {
     DKInfoAppearanceApplyStack(page.left);
     DKInteractionAppearanceApplyStack(page.right);
     DKRelatedBarOffsetApplyStack(page.bottom);
+    DKProgressOffsetStackDidLayout(page.left);
+    DKProgressOffsetStackDidLayout(page.right);
+    DKProgressOffsetStackDidLayout(page.bottom);
     [nativeState reapplyCurrentStateAppearance];
     DKProgressOffsetLayoutContainer(progress);
 
@@ -577,6 +630,8 @@ static void runDynamicDockNoRelatedBarSpacingTests(UIViewController *host) {
            @"no-related-bar fixture reproduces native timestamp content bottom");
     expect(near(CGRectGetMaxY([surface convertRect:musicButton.bounds fromView:musicButton]), 860.6666667),
            @"no-related-bar fixture reproduces native music disc content bottom");
+    CGFloat nativeDifference = dockContentBottom(surface, timestampLabel) - dockContentBottom(surface, musicArtwork);
+    UIView *lowestDrawing = nativeDifference >= 0 ? timestampLabel : musicArtwork;
 
     fixtureDockEnabled = YES;
     const CGFloat tops[] = {873.0, 881.6, 942.5, 896.0, 873.0};
@@ -586,8 +641,9 @@ static void runDynamicDockNoRelatedBarSpacingTests(UIViewController *host) {
         CGFloat top = tops[index];
         fixtureDockVisual.frame = CGRectMake(58, top - 873.0, 324, index == 2 ? 2.3 : 49.6);
         DKProgressOffsetRefreshDock();
-        expectDockSpacing(surface, slider, timestampLabel, top, names[index]);
-        expectDockSpacing(surface, slider, musicButton, top, [names[index] stringByAppendingString:@" (right)"]);
+        expectDockSpacing(surface, slider, lowestDrawing, top, names[index]);
+        expect(near(dockContentBottom(surface, timestampLabel) - dockContentBottom(surface, musicArtwork), nativeDifference),
+               [names[index] stringByAppendingString:@": left and right drawing areas use the same translation"]);
 
         CGRect firstTrack = slider.frame;
         CGAffineTransform firstLeft = page.left.transform;
@@ -636,6 +692,8 @@ static void runDynamicDockNoRelatedBarSpacingTests(UIViewController *host) {
     manualInteractionOffset = 9;
     DKInfoAppearanceApplyStack(page.left);
     DKInteractionAppearanceApplyStack(page.right);
+    DKProgressOffsetStackDidLayout(page.left);
+    DKProgressOffsetStackDidLayout(page.right);
     DKProgressOffsetRefreshDock();
     expect(near(page.left.transform.ty, autoLeft.ty - 6),
            @"manual info offset adds independently on top of dynamic Dock lift");

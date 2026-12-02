@@ -153,6 +153,7 @@ static NSString *gSignature = nil;
 static __weak AWENormalModeTabBar *gDouyinBar = nil;
 // 原生业务覆盖层接管底栏时，两块自建玻璃一起让位，不改原生按钮或覆盖层的状态。
 static BOOL gNativeCoverActive = NO;
+static void DKGlassStopSiriaiBreath(void);
 static __weak UIView *gCapsuleBar = nil;
 static CGRect gCapsuleFrame;
 // 已挂上深浅色监听的场景，避免重复注册。
@@ -194,6 +195,12 @@ UIView *DKGlassPlatterCurrent(void) {
     return (gCollapsed || gNativeCoverActive || (gHostSide == DKTabBarCollapseSideSiriai && gBar.accessibilityElementsHidden)) ? nil : gPlatter;
 }
 
+BOOL DKGlassTabBarFeedIsCovered(UIViewController *page) {
+    UIWindow *window = gDouyinBar.window;
+    return gNativeCoverActive && window && page.viewIfLoaded.window == window
+        && DKTabBarCollapseUsesFeedMotion(gHostSide) && DKTabBarCollapseCurrentSide() == gHostSide;
+}
+
 CGRect DKGlassTabBarFeedDockFrame(UIViewController *page) {
     UIWindow *window = gDouyinBar.window;
     UIView *root = page.viewIfLoaded;
@@ -205,9 +212,9 @@ CGRect DKGlassTabBarFeedDockFrame(UIViewController *page) {
     UITabBarController *controller = DKTabBarControllerForView(gDouyinBar);
     if (!controller || DKTabBarControllerForView(root) != controller
         || (controller.presentedViewController && !controller.presentedViewController.isBeingDismissed)) return CGRectNull;
-    // gCapsuleFrame 与动效同帧计算，包含回弹；白线淡出不改变其几何锚点。
+    // 胶囊和拍摄键使用同一帧的形变几何。透明度只控制绘制，白线淡出和圆键淡出都不切换布局锚点。
     CGRect result = [gDouyinBar convertRect:gCapsuleFrame toView:window];
-    if (gPlusKey.window == window && !gPlusKey.hidden && gPlusKey.alpha > 0.01) {
+    if (gPlusKey.window == window && !gPlusKey.hidden && !CGRectIsEmpty(gFeedCameraAtRest)) {
         result = CGRectUnion(result, [gPlusKey convertRect:gPlusKey.bounds toView:window]);
     }
     return result;
@@ -231,9 +238,19 @@ static void DKGlassSyncNativeCover(AWENormalModeTabBar *bar) {
     BOOL changed = gNativeCoverActive != active;
     gNativeCoverActive = active;
     if (changed) {
-        if (active && DKTabBarCollapseUsesFeedMotion(gHostSide)) {
-            DKTabBarCollapseResetFeedGesture();
-            DKGlassTabBarSetFeedCompact(NO, NO);
+        if (DKTabBarCollapseUsesFeedMotion(gHostSide)) {
+            if (active) {
+                DKTabBarCollapseResetFeedGesture();
+                DKGlassStopSiriaiBreath();
+                gFeedFollowing = NO;
+                gFeedDisplayLink.paused = YES;
+                gFeedLastFrame = 0.0;
+                gFeedSessionGeneration++;
+                gSiriaiFadeGeneration++;
+            } else {
+                // 原生覆盖退场时沿同一弹簧从最后一帧展开。
+                DKGlassTabBarSetFeedCompact(NO, YES);
+            }
         }
         DKAudioVisualizerLayout(bar);
         DKProgressOffsetRefreshDock();
@@ -1800,7 +1817,7 @@ static void DKGlassScheduleSiriaiFade(void) {
     NSUInteger ticket = ++gSiriaiFadeGeneration;
     NSUInteger session = gFeedSessionGeneration;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (gHostSide != DKTabBarCollapseSideSiriai
+        if (gHostSide != DKTabBarCollapseSideSiriai || gNativeCoverActive
             || !DKSiriaiCanAcceptFadeTicket(ticket, gSiriaiFadeGeneration, session, gFeedSessionGeneration,
                                             gFeedFollowing ? 1 : 0, gSiriaiHidesLine ? 1 : 0, gFeedCompact ? 1 : 0)) {
             return;
@@ -2064,13 +2081,13 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
                         gSiriaiHidesLine = hideLine;
                         gSiriaiFadingLine = NO;
                         gSiriaiFadeGeneration++;
-                        if (wasFading && !hideLine && !gFeedFollowing && gFeedCompact) {
+                        if (wasFading && !hideLine && !gFeedFollowing && gFeedCompact && !gNativeCoverActive) {
                             DKGlassStartFeedDisplayLink();
                         }
-                        if (!DKGlassFeedMotionBusy() && gFeedCompact && hideLine) DKGlassScheduleSiriaiFade();
+                        if (!gNativeCoverActive && !DKGlassFeedMotionBusy() && gFeedCompact && hideLine) DKGlassScheduleSiriaiFade();
                     }
                 }
-                if (!DKGlassFeedMotionBusy()) {
+                if (!gNativeCoverActive && !DKGlassFeedMotionBusy()) {
                     gFeedProgress = gFeedCompact ? 1.0 : 0.0;
                     if (gHostSide == DKTabBarCollapseSideSiriai) {
                         gSiriaiMaterialProgress = DKGlassFeedRestTarget(gFeedCompact);
@@ -2588,6 +2605,11 @@ CGFloat DKGlassTabBarCurrentFeedShown(void) {
     return MIN(1.0, MAX(0.0, DKGlassTabBarFeedProgress()));
 }
 
+BOOL DKGlassTabBarFeedLineIsHidden(void) {
+    return gHostSide == DKTabBarCollapseSideSiriai && gFeedCompact
+        && gSiriaiMaterialProgress >= DKSiriaiHiddenProgress - 1e-5;
+}
+
 BOOL DKGlassTabBarBeginFeedDrag(BOOL *caughtMotion) {
     if (caughtMotion) *caughtMotion = NO;
     if (!DKGlassTabBarFeedReady()) return NO;
@@ -2674,7 +2696,7 @@ void DKGlassTabBarEndFeedDrag(BOOL compact, CGFloat velocityY, BOOL cancelReturn
 }
 
 void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated) {
-    if (!DKTabBarCollapseUsesFeedMotion(gHostSide) || !gBar || (compact && gNativeCoverActive)) return;
+    if (!DKTabBarCollapseUsesFeedMotion(gHostSide) || !gBar || gNativeCoverActive) return;
     BOOL wasFollowing = gFeedFollowing;
     if (wasFollowing || !compact) {
         DKGlassStopSiriaiBreath();

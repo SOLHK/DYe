@@ -16,6 +16,8 @@ extern "C" {
 
 /// 进度条容器每轮布局后调用：登记容器并记下进度条的原生底边位置。由进度条容器的统一布局入口调用。
 void DKProgressOffsetLayoutContainer(UIView *container);
+/// 左、右和底部元素栈完成原生布局与外观更新后，合并刷新文字几何。
+void DKProgressOffsetStackDidLayout(UIView *stack);
 /// TikTok / SiriAI 每帧最终几何提交时同步，失活时恢复自动位移。
 void DKProgressOffsetRefreshDock(void);
 /// 紧凑 Dock 下方原生 HUD 范围外的触摸，转给同一页的真实控件。

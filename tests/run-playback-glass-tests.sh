@@ -29,6 +29,7 @@ xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" 
     "$build_dir/DKElementStackHooks.mm" \
     "$build_dir/DKProgressOffset.mm" "$build_dir/DKRelatedBarOffset.mm" \
     "$build_dir/DKProgressContainerHooks.mm" \
+    src/Features/Progress/DKFeedDockTextLayout.m \
     src/Features/PlaybackClean/DKRelatedBarBackground.m \
     src/Features/VideoFullscreen/DKFeedCardFit.m \
     src/Shared/DKViewAdjust.m \

@@ -3,6 +3,8 @@
 #import "DKTabBarPagePan.h"
 #import "DKSiriaiDockMotion.h"
 
+void DKRunFeedDockTextLayoutTests(UIWindow *window, NSURL *directory);
+
 static NSUInteger checks;
 static void expect(BOOL condition, NSString *message) {
     checks++;
@@ -640,13 +642,14 @@ static void runTests(UIWindow *window) {
     self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
     [NSTimer scheduledTimerWithTimeInterval:0.01 repeats:NO block:^(__unused NSTimer *timer) {
         NSString *result;
+        NSURL *documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
         @try {
             runTests(self.window);
+            DKRunFeedDockTextLayoutTests(self.window, documents);
             result = [NSString stringWithFormat:@"PASS %lu multi-page TabBar pan UIKit regression checks\n", (unsigned long)checks];
         } @catch (NSException *exception) {
             result = [NSString stringWithFormat:@"FAIL after %lu checks: %@\n", (unsigned long)checks, exception.reason];
         }
-        NSURL *documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
         [result writeToURL:[documents URLByAppendingPathComponent:@"page-pan-result.txt"]
                atomically:YES encoding:NSUTF8StringEncoding error:nil];
     }];
