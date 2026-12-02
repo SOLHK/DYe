@@ -229,11 +229,11 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
             CGFloat target = (_feedSide == DKTabBarCollapseSideFeed)
                 ? (CGFloat)decision.tiktokDragTarget
                 : (CGFloat)decision.dragTarget;
-            DKGlassTabBarUpdateFeedDragTarget(target, rawVelY);
+            DKGlassTabBarUpdateFeedDragMotion(target, translation.y, rawVelY);
             break;
         }
         case DKFeedPanActionCancel:
-            [self finishFeedPanCompact:(decision.targetCompact != 0) cancelReturn:YES velocity:0.0];
+            [self finishFeedPanCompact:(decision.targetCompact != 0) cancelReturn:YES velocity:(ended ? rawVelY : 0.0)];
             break;
         case DKFeedPanActionCommit:
             [self finishFeedPanCompact:(decision.targetCompact != 0) cancelReturn:NO velocity:(CGFloat)decision.releaseVelocityY];
@@ -347,11 +347,11 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
             CGFloat target = (_feedSide == DKTabBarCollapseSideFeed)
                 ? (CGFloat)decision.tiktokDragTarget
                 : (CGFloat)decision.dragTarget;
-            DKGlassTabBarUpdateFeedDragTarget(target, rawVelY);
+            DKGlassTabBarUpdateFeedDragMotion(target, translation.y, rawVelY);
             break;
         }
         case DKFeedPanActionCancel:
-            [self finishFeedPanCompact:(decision.targetCompact != 0) cancelReturn:YES velocity:0.0];
+            [self finishFeedPanCompact:(decision.targetCompact != 0) cancelReturn:YES velocity:(ended ? rawVelY : 0.0)];
             break;
         case DKFeedPanActionCommit:
             [self finishFeedPanCompact:(decision.targetCompact != 0) cancelReturn:NO velocity:(CGFloat)decision.releaseVelocityY];
@@ -463,6 +463,10 @@ void DKTabBarCollapseResetFeedGesture(void) {
     [gPanTarget resetFeedGesture];
 }
 
+BOOL DKTabBarCollapseHasActiveFeedPan(void) {
+    return gPanTarget && [gPanTarget hasActiveFeedPan];
+}
+
 #pragma mark - Hook
 
 static char kDKFeedPanAttachedKey;
@@ -558,6 +562,15 @@ static void DKTabBarCollapseEnsureFeedPan(AWEFeedTableView *table, BOOL forceRea
 
     if (DKCollapseSupported()) {
         %init(DKTabBarCollapseHooks);
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillResignActiveNotification
+                                                        object:nil
+                                                         queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(__unused NSNotification *note) {
+            if (gPanTarget && [gPanTarget hasActiveFeedPan]) {
+                [gPanTarget resetFeedGesture];
+            }
+            DKGlassTabBarReconcileFeedIdle(NO);
+        }];
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
                                                         object:nil
                                                          queue:NSOperationQueue.mainQueue

@@ -59,6 +59,7 @@ CGRect DKGlassTabBarFeedDockFrame(UIViewController *page);
 /// 尝试开始视频流跟手拖动；底栏尚未就绪时返回 NO。若接手正在播放的动效，*caughtMotion 置 YES。
 BOOL DKGlassTabBarBeginFeedDrag(BOOL *caughtMotion);
 void DKGlassTabBarUpdateFeedDragTarget(CGFloat target, CGFloat velocityY);
+void DKGlassTabBarUpdateFeedDragMotion(CGFloat target, CGFloat rawTranslationY, CGFloat velocityY);
 void DKGlassTabBarEndFeedDrag(BOOL compact, CGFloat velocityY, BOOL cancelReturn);
 void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated);
 /// 应用回到前台后校准空闲态，清理后台挂起残留的陈旧跟手标志或帧时间戳。

@@ -34,6 +34,7 @@ DKTabBarCollapseSide DKTabBarCollapseCurrentSide(void);
 void DKTabBarCollapseAttach(UIView *view);
 void DKTabBarCollapseDetach(void);
 void DKTabBarCollapseResetFeedGesture(void);
+BOOL DKTabBarCollapseHasActiveFeedPan(void);
 
 #ifdef __cplusplus
 }

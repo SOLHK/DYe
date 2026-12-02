@@ -1082,4 +1082,6 @@ static inline void DKSiriaiLiquidApplyRebound(DKSiriaiLiquidGeometry *shape, dou
     shape->iconScale *= sy;
 }
 
+#include "DKTikTokDockLiquid.h"
+
 #endif

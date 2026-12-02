@@ -122,6 +122,33 @@ static CFTimeInterval gFeedLastFrame = 0.0;
 static double gFeedDragVelocity = 0.0;
 static CGFloat gFeedOvertravel = 0.0;
 static double gFeedStretch = 0.0;
+static DKTikTokMicroTracker gTikTokMicroTracker = {0.0, 0.0, 0};
+static double gTikTokMicro = 0.0;
+static double gTikTokMicroTarget = 0.0;
+static double gTikTokMicroVelocity = 0.0;
+static int gTikTokMicroCrossedZero = 0;
+static double gTikTokExpandBlend = 0.0;
+static CAGradientLayer *gTikTokRimLayer = nil;
+static CAShapeLayer *gTikTokRimMask = nil;
+static CGSize gTikTokRimBoundsSize = {0.0, 0.0};
+static CGFloat gTikTokRimCornerSoft = -1.0;
+static CAGradientLayer *gTikTokPlusRimLayer = nil;
+static CAShapeLayer *gTikTokPlusRimMask = nil;
+static CGSize gTikTokPlusRimBoundsSize = {0.0, 0.0};
+static CGFloat gTikTokPlusRimCornerSoft = -1.0;
+static UIPanGestureRecognizer *gDockDirectPan = nil;
+static id gDockDirectPanTarget = nil;
+static BOOL gDockDirectDragActive = NO;
+static BOOL gDockDirectDragSuppressPlus = NO;
+static double gTikTokLastTopSheen = -1.0;
+static double gTikTokLastBotSheen = -1.0;
+static double gTikTokLastRimOpacity = -1.0;
+static BOOL gTikTokLastRimLight = NO;
+static double gTikTokLastShadowOpacity = -1.0;
+static double gTikTokLastShadowRadius = -1.0;
+static double gTikTokLastShadowOffsetY = -1.0;
+static CGRect gTikTokLastBarShadowRect = {{0.0, 0.0}, {0.0, 0.0}};
+static CGSize gTikTokLastPlusShadowSize = {0.0, 0.0};
 static BOOL gFeedCancelReturn = NO;
 static double gFeedDragSpeed = 0.0;
 static double gFeedReleaseSpeed = 380.0;
@@ -233,6 +260,9 @@ static id DKGlassValue(id object, NSString *key) {
 }
 
 // 原生 cover 的独立 UIKit helper 只处理自建视图的显隐与层级，不接管原生行为。
+static void DKGlassResetTikTokDirectPan(void);
+static void DKGlassClearTikTokOptics(void);
+
 static void DKGlassSyncNativeCover(AWENormalModeTabBar *bar) {
     if (!gBar || bar != gDouyinBar) return;
     BOOL active = DKTabBarNativeCoverApply(bar, DKGlassHostView(), gPlusKey, gPlusButton != nil);
@@ -242,10 +272,17 @@ static void DKGlassSyncNativeCover(AWENormalModeTabBar *bar) {
         if (DKTabBarCollapseUsesFeedMotion(gHostSide)) {
             if (active) {
                 DKTabBarCollapseResetFeedGesture();
+                DKGlassResetTikTokDirectPan();
                 DKGlassStopSiriaiBreath();
+                DKGlassClearTikTokOptics();
                 gFeedFollowing = NO;
                 gFeedDisplayLink.paused = YES;
                 gFeedLastFrame = 0.0;
+                gTikTokMicro = 0.0;
+                gTikTokMicroTarget = 0.0;
+                gTikTokMicroVelocity = 0.0;
+                gTikTokMicroCrossedZero = 0;
+                DKTikTokMicroTrackerReset(&gTikTokMicroTracker);
                 gFeedSessionGeneration++;
                 gSiriaiFadeGeneration++;
             } else {
@@ -1017,6 +1054,8 @@ static BOOL DKGlassFeedHasNonRestState(void) {
         || fabs(gFeedProgress) > 1e-4
         || fabs(gFeedOvertravel) > 1e-4
         || fabs(gFeedStretch) > 1e-4
+        || fabs(gTikTokMicro) > 1e-4
+        || fabs(gTikTokMicroVelocity) > 1e-4
         || fabs(gSiriaiMotionTension) > 1e-4
         || fabs(gFeedDragVelocity) > 1e-4;
 }
@@ -1120,6 +1159,10 @@ static BOOL DKGlassFeedHasNonRestState(void) {
 
 // 拍摄不是页面，走抖音自己的拍摄回调，传它自己的按钮。
 - (void)plusKeyDidTap {
+    if (gDockDirectDragSuppressPlus) {
+        gDockDirectDragSuppressPlus = NO;
+        return;
+    }
     if (DKTabBarCollapseUsesFeedMotion(gHostSide) && DKGlassFeedHasNonRestState()) {
         if (gFeedFollowing) DKTabBarCollapseResetFeedGesture();
         DKGlassTabBarSetFeedCompact(NO, YES);
@@ -1746,14 +1789,17 @@ static BOOL DKGlassPointNear(CGPoint a, CGPoint b) {
 static void DKGlassApplyFeedItemsExplicit(CGFloat sx, CGFloat sy, CGFloat glyphScale,
                                           CGFloat iconBaseY, CGFloat captionBaseY,
                                           CGFloat captionRelScale, CGFloat captionAlpha,
-                                          CGFloat contentAlpha) {
+                                          CGFloat contentAlpha, CGFloat iconMicroFollowY) {
     // 图标通过按钮子层变换保持 1:1 视觉等比与独立缩放节奏，文字保持基线稳定并在下方原位独立淡出/恢复，绝不干预选中透镜动画。
     CGFloat safeSx = MAX(0.001, isfinite(sx) ? sx : 1.0);
     CGFloat safeSy = MAX(0.001, isfinite(sy) ? sy : 1.0);
     CGFloat safeGlyph = MAX(0.001, isfinite(glyphScale) ? glyphScale : safeSy);
     CGFloat safeRelScale = MAX(0.001, isfinite(captionRelScale) ? captionRelScale : 1.0);
     CATransform3D iconOnly = CATransform3DMakeScale(safeGlyph / safeSx, safeGlyph / safeSy, 1.0);
-    CATransform3D withCaption = iconOnly;
+    if (isfinite(iconMicroFollowY) && fabs(iconMicroFollowY) > 1e-4) {
+        iconOnly.m42 = iconMicroFollowY / safeSy;
+    }
+    CATransform3D withCaption = CATransform3DMakeScale(safeGlyph / safeSx, safeGlyph / safeSy, 1.0);
     withCaption.m42 = (iconBaseY * safeGlyph) / safeSy;
     CGFloat captionLocalY = captionBaseY - iconBaseY;
     CGAffineTransform text = CGAffineTransformMake(safeRelScale, 0.0, 0.0, safeRelScale, 0.0, captionLocalY);
@@ -1924,6 +1970,222 @@ static void DKGlassApplyFeedFrame(CGRect capsule, CGFloat sx, CGFloat sy,
     if (gPlusHit.userInteractionEnabled != cameraInteractive) gPlusHit.userInteractionEnabled = cameraInteractive;
 }
 
+static void DKGlassUpdateRimStrokePath(CAGradientLayer *rimLayer, CAShapeLayer *rimMask,
+                                       CGRect bounds, CGFloat cornerSoftness,
+                                       CGSize *cachedSize, CGFloat *cachedSoft) {
+    if (!rimLayer || !rimMask) return;
+    if (!isfinite(bounds.size.width) || !isfinite(bounds.size.height)
+        || bounds.size.width <= 1.0 || bounds.size.height <= 1.0) return;
+    BOOL sizeChanged = fabs(cachedSize->width - bounds.size.width) > 0.1
+        || fabs(cachedSize->height - bounds.size.height) > 0.1;
+    BOOL softChanged = fabs(*cachedSoft - cornerSoftness) > 0.008;
+    if (!sizeChanged && !softChanged && rimMask.path) return;
+    rimLayer.frame = bounds;
+    rimMask.frame = bounds;
+    CGRect inset = CGRectInset(bounds, 0.425, 0.425);
+    CGFloat maxRadius = MAX(0.0, MIN(inset.size.width, inset.size.height) * 0.5);
+    CGFloat radius = MIN(maxRadius, maxRadius * MAX(0.92, MIN(1.0, cornerSoftness)));
+    rimMask.path = [UIBezierPath bezierPathWithRoundedRect:inset cornerRadius:radius].CGPath;
+    *cachedSize = bounds.size;
+    *cachedSoft = cornerSoftness;
+}
+
+static void DKGlassClearTikTokOptics(void) {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (gTikTokRimLayer) {
+        gTikTokRimLayer.opacity = 0.0f;
+        [gTikTokRimLayer removeFromSuperlayer];
+    }
+    if (gTikTokPlusRimLayer) {
+        gTikTokPlusRimLayer.opacity = 0.0f;
+        [gTikTokPlusRimLayer removeFromSuperlayer];
+    }
+    if (gBar && gBar.layer.shadowOpacity > 0.0f) {
+        gBar.layer.shadowOpacity = 0.0f;
+    }
+    if (gPlusKey && gPlusKey.layer.shadowOpacity > 0.0f) {
+        gPlusKey.layer.shadowOpacity = 0.0f;
+    }
+    if (gPlatter) {
+        DKVideoMatteBackdropLayer *matte = objc_getAssociatedObject(gPlatter, &kDKPlatterMatteLayerKey);
+        if (matte) {
+            matte.shadowOpacity = 0.08f;
+            matte.shadowRadius = 7.0;
+            matte.shadowOffset = CGSizeMake(0.0, 2.0);
+        }
+    }
+    gTikTokRimBoundsSize = CGSizeZero;
+    gTikTokRimCornerSoft = -1.0;
+    gTikTokPlusRimBoundsSize = CGSizeZero;
+    gTikTokPlusRimCornerSoft = -1.0;
+    gTikTokLastTopSheen = -1.0;
+    gTikTokLastBotSheen = -1.0;
+    gTikTokLastRimOpacity = -1.0;
+    gTikTokLastShadowOpacity = -1.0;
+    gTikTokLastShadowRadius = -1.0;
+    gTikTokLastShadowOffsetY = -1.0;
+    gTikTokLastBarShadowRect = CGRectZero;
+    gTikTokLastPlusShadowSize = CGSizeZero;
+    [CATransaction commit];
+}
+
+// 纯 CALayer 动态液态边缘高光与单层悬浮阴影：
+// · 边缘高光挂在 platter.layer / gPlusKey.layer 自身坐标系，随形变 1:1 GPU 同步移动（绝不固定屏幕坐标、绝不发白）；
+// · 静息时透明度精确为 0.0，绝不在系统原厂液态玻璃上叠加双重阴影或多余遮罩；
+// · 柔性粉雾档直接调制既有 matteLayer 的单层阴影，零重复阴影。
+static void DKGlassApplyTikTokOptics(DKTikTokLiquidOptics optics, BOOL lightPage) {
+    BOOL matte = DKGlassTabBarUsesMatte();
+    float targetRimOpacity = matte ? 0.0f : (float)fmax(0.0, fmin(1.0, optics.rimOpacity));
+    BOOL wantRim = targetRimOpacity > 0.001f;
+
+    if (wantRim && gPlatter && CGRectGetWidth(gPlatter.bounds) > 1.0) {
+        if (!gTikTokRimLayer) {
+            gTikTokRimLayer = [CAGradientLayer layer];
+            gTikTokRimLayer.zPosition = 2.0;
+            gTikTokRimLayer.startPoint = CGPointMake(0.5, 0.0);
+            gTikTokRimLayer.endPoint = CGPointMake(0.5, 1.0);
+            gTikTokRimLayer.locations = @[ @0.0, @0.30, @0.70, @1.0 ];
+            gTikTokRimMask = [CAShapeLayer layer];
+            gTikTokRimMask.fillColor = NULL;
+            gTikTokRimMask.strokeColor = UIColor.blackColor.CGColor;
+            gTikTokRimMask.lineWidth = 0.85;
+            gTikTokRimMask.contentsScale = UIScreen.mainScreen.scale;
+            gTikTokRimLayer.mask = gTikTokRimMask;
+        }
+        if (gTikTokRimLayer.superlayer != gPlatter.layer) {
+            [gPlatter.layer addSublayer:gTikTokRimLayer];
+            gTikTokRimBoundsSize = CGSizeZero;
+        }
+        DKGlassUpdateRimStrokePath(gTikTokRimLayer, gTikTokRimMask, gPlatter.bounds,
+                                   (CGFloat)optics.cornerSoftness, &gTikTokRimBoundsSize, &gTikTokRimCornerSoft);
+    } else if (gTikTokRimLayer && gTikTokRimLayer.opacity > 0.0f) {
+        gTikTokRimLayer.opacity = 0.0f;
+    }
+
+    BOOL showPlusRim = wantRim && gPlusKey && !gPlusKey.isHidden && CGRectGetWidth(gPlusKey.bounds) > 1.0;
+    if (showPlusRim) {
+        if (!gTikTokPlusRimLayer) {
+            gTikTokPlusRimLayer = [CAGradientLayer layer];
+            gTikTokPlusRimLayer.zPosition = 2.0;
+            gTikTokPlusRimLayer.startPoint = CGPointMake(0.5, 0.0);
+            gTikTokPlusRimLayer.endPoint = CGPointMake(0.5, 1.0);
+            gTikTokPlusRimLayer.locations = @[ @0.0, @0.30, @0.70, @1.0 ];
+            gTikTokPlusRimMask = [CAShapeLayer layer];
+            gTikTokPlusRimMask.fillColor = NULL;
+            gTikTokPlusRimMask.strokeColor = UIColor.blackColor.CGColor;
+            gTikTokPlusRimMask.lineWidth = 0.85;
+            gTikTokPlusRimMask.contentsScale = UIScreen.mainScreen.scale;
+            gTikTokPlusRimLayer.mask = gTikTokPlusRimMask;
+        }
+        if (gTikTokPlusRimLayer.superlayer != gPlusKey.layer) {
+            [gPlusKey.layer addSublayer:gTikTokPlusRimLayer];
+            gTikTokPlusRimBoundsSize = CGSizeZero;
+        }
+        DKGlassUpdateRimStrokePath(gTikTokPlusRimLayer, gTikTokPlusRimMask, gPlusKey.bounds,
+                                   (CGFloat)optics.cornerSoftness, &gTikTokPlusRimBoundsSize, &gTikTokPlusRimCornerSoft);
+    } else if (gTikTokPlusRimLayer && gTikTokPlusRimLayer.opacity > 0.0f) {
+        gTikTokPlusRimLayer.opacity = 0.0f;
+    }
+
+    if (wantRim) {
+        BOOL colorsDirty = (fabs(optics.topEdgeSheen - gTikTokLastTopSheen) > 0.006)
+            || (fabs(optics.bottomEdgeSheen - gTikTokLastBotSheen) > 0.006)
+            || (lightPage != gTikTokLastRimLight)
+            || gTikTokLastRimOpacity <= 0.001;
+        if (colorsDirty) {
+            CGFloat topA = (CGFloat)fmax(0.0, fmin(1.0, optics.topEdgeSheen));
+            CGFloat botA = (CGFloat)fmax(0.0, fmin(1.0, optics.bottomEdgeSheen));
+            CGFloat midA = 0.06 * MAX(topA, botA);
+            CGFloat w = lightPage ? 0.96 : 1.0;
+            NSArray *colors = @[
+                (__bridge id)[UIColor colorWithWhite:w alpha:topA].CGColor,
+                (__bridge id)[UIColor colorWithWhite:w alpha:midA].CGColor,
+                (__bridge id)[UIColor colorWithWhite:w alpha:midA].CGColor,
+                (__bridge id)[UIColor colorWithWhite:w alpha:botA].CGColor,
+            ];
+            if (gTikTokRimLayer) gTikTokRimLayer.colors = colors;
+            if (showPlusRim && gTikTokPlusRimLayer) gTikTokPlusRimLayer.colors = colors;
+            gTikTokLastTopSheen = optics.topEdgeSheen;
+            gTikTokLastBotSheen = optics.bottomEdgeSheen;
+            gTikTokLastRimLight = lightPage;
+        }
+        if (fabs(targetRimOpacity - gTikTokLastRimOpacity) > 0.002) {
+            if (gTikTokRimLayer) gTikTokRimLayer.opacity = targetRimOpacity;
+            if (showPlusRim && gTikTokPlusRimLayer) gTikTokPlusRimLayer.opacity = targetRimOpacity;
+            gTikTokLastRimOpacity = targetRimOpacity;
+        }
+    } else {
+        gTikTokLastRimOpacity = 0.0;
+    }
+
+    // 单层动态阴影调制：柔和反映悬浮离地高度与下拉贴地压缩，静息态不增加双重阴影。
+    if (matte) {
+        if (gBar && gBar.layer.shadowOpacity > 0.0f) gBar.layer.shadowOpacity = 0.0f;
+        if (gPlusKey && gPlusKey.layer.shadowOpacity > 0.0f) gPlusKey.layer.shadowOpacity = 0.0f;
+        DKVideoMatteBackdropLayer *matteLayer = gPlatter ? objc_getAssociatedObject(gPlatter, &kDKPlatterMatteLayerKey) : nil;
+        if (matteLayer) {
+            float mOp = (float)fmax(0.05, fmin(0.22, 0.08 + optics.shadowOpacity));
+            CGFloat mRad = (CGFloat)optics.shadowRadius;
+            CGFloat mOff = (CGFloat)optics.shadowOffsetY;
+            if (fabs(mOp - gTikTokLastShadowOpacity) > 0.002) matteLayer.shadowOpacity = mOp;
+            if (fabs(mRad - gTikTokLastShadowRadius) > 0.05) matteLayer.shadowRadius = mRad;
+            if (fabs(mOff - gTikTokLastShadowOffsetY) > 0.05) matteLayer.shadowOffset = CGSizeMake(0.0, mOff);
+            gTikTokLastShadowOpacity = mOp;
+            gTikTokLastShadowRadius = mRad;
+            gTikTokLastShadowOffsetY = mOff;
+        }
+        return;
+    }
+
+    float shOp = (float)fmax(0.0, fmin(0.16, optics.shadowOpacity));
+    BOOL shChanged = fabs(shOp - gTikTokLastShadowOpacity) > 0.002
+        || fabs(optics.shadowRadius - gTikTokLastShadowRadius) > 0.05
+        || fabs(optics.shadowOffsetY - gTikTokLastShadowOffsetY) > 0.05;
+    if (gBar && gPlatter) {
+        if (shOp <= 0.001f) {
+            if (gBar.layer.shadowOpacity > 0.0f) gBar.layer.shadowOpacity = 0.0f;
+        } else {
+            CGRect platterInBar = [gPlatter convertRect:gPlatter.bounds toView:gBar];
+            if (!CGRectIsEmpty(platterInBar) && !CGRectEqualToRect(platterInBar, gTikTokLastBarShadowRect)) {
+                CGFloat r = MIN(CGRectGetWidth(platterInBar), CGRectGetHeight(platterInBar)) * 0.5;
+                gBar.layer.shadowColor = UIColor.blackColor.CGColor;
+                gBar.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:platterInBar cornerRadius:r].CGPath;
+                gTikTokLastBarShadowRect = platterInBar;
+            }
+            if (shChanged || fabs(gBar.layer.shadowOpacity - shOp) > 0.002f) {
+                gBar.layer.shadowColor = UIColor.blackColor.CGColor;
+                gBar.layer.shadowOpacity = shOp;
+                gBar.layer.shadowRadius = (CGFloat)optics.shadowRadius;
+                gBar.layer.shadowOffset = CGSizeMake(0.0, (CGFloat)optics.shadowOffsetY);
+            }
+        }
+    }
+    if (gPlusKey && !gPlusKey.isHidden && !gPlusKey.clipsToBounds) {
+        if (shOp <= 0.001f) {
+            if (gPlusKey.layer.shadowOpacity > 0.0f) gPlusKey.layer.shadowOpacity = 0.0f;
+        } else {
+            CGSize ps = gPlusKey.bounds.size;
+            if (ps.width > 1.0 && (fabs(ps.width - gTikTokLastPlusShadowSize.width) > 0.1
+                                   || fabs(ps.height - gTikTokLastPlusShadowSize.height) > 0.1)) {
+                CGFloat r = MIN(ps.width, ps.height) * 0.5;
+                gPlusKey.layer.shadowColor = UIColor.blackColor.CGColor;
+                gPlusKey.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:gPlusKey.bounds cornerRadius:r].CGPath;
+                gTikTokLastPlusShadowSize = ps;
+            }
+            if (shChanged || fabs(gPlusKey.layer.shadowOpacity - shOp) > 0.002f) {
+                gPlusKey.layer.shadowColor = UIColor.blackColor.CGColor;
+                gPlusKey.layer.shadowOpacity = shOp;
+                gPlusKey.layer.shadowRadius = (CGFloat)optics.shadowRadius;
+                gPlusKey.layer.shadowOffset = CGSizeMake(0.0, (CGFloat)optics.shadowOffsetY);
+            }
+        }
+    }
+    gTikTokLastShadowOpacity = shOp;
+    gTikTokLastShadowRadius = optics.shadowRadius;
+    gTikTokLastShadowOffsetY = optics.shadowOffsetY;
+}
+
 static void DKGlassApplySiriaiMotion(CGFloat progress) {
     CGRect group = gFeedCapsuleAtRest;
     BOOL hasCamera = !CGRectIsEmpty(gFeedCameraAtRest);
@@ -1950,7 +2212,7 @@ static void DKGlassApplySiriaiMotion(CGFloat progress) {
         DKGlassApplySiriaiSurface(shape);
         DKGlassApplyFeedItemsExplicit(sx, sy, shape.iconScale, shape.iconOffsetY,
                                       shape.captionOffsetY, shape.captionScale,
-                                      shape.captionAlpha, shape.iconAlpha);
+                                      shape.captionAlpha, shape.iconAlpha, 0.0);
         DKProgressOffsetRefreshDock();
     }];
     [CATransaction commit];
@@ -1970,9 +2232,14 @@ static void DKGlassApplyFeedMotion(CGFloat progress) {
     CGFloat camera = hasCamera ? CGRectGetWidth(gFeedCameraAtRest) : 0.0;
     CGFloat gap = hasCamera ? kDKPlusKeyGap : 0.0;
     CGFloat x = CGRectGetMinX(gFeedCapsuleAtRest), y = CGRectGetMinY(gFeedCapsuleAtRest);
-    DKTikTokDockGeometry shape = DKTikTokDockShape(
-        width, height, gFeedCompactCapsuleWidth, camera, gap, gFeedBaseScale,
-        geometry + gFeedOvertravel, gFeedStretch);
+    CGFloat bottomLimit = gDouyinBar ? (CGRectGetMaxY(gDouyinBar.bounds) - y) : (height + 16.0);
+    BOOL lightPage = gSiriaiFillLight || (gInkStyle == UIUserInterfaceStyleLight);
+    BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled();
+    DKTikTokLiquidOptics optics = {0};
+    DKTikTokDockGeometry shape = DKTikTokDockShapeLiquid(
+        width, height, gFeedCompactCapsuleWidth, camera, gap, gFeedBaseScale, bottomLimit,
+        geometry + gFeedOvertravel, gFeedStretch, gTikTokMicro, gTikTokExpandBlend,
+        lightPage ? 1 : 0, reduceMotion ? 1 : 0, &optics);
     if (shape.capsuleWidth <= 0.0 || shape.capsuleHeight <= 0.0) return;
     CGRect capsule = CGRectMake(x + shape.capsuleCenterX - shape.capsuleWidth * 0.5,
                                  y + shape.capsuleCenterY - shape.capsuleHeight * 0.5,
@@ -1983,9 +2250,11 @@ static void DKGlassApplyFeedMotion(CGFloat progress) {
         DKGlassApplyFeedFrame(capsule, shape.scaleX, shape.scaleY,
                               CGPointMake(x + shape.cameraX, y + shape.cameraY), shape.cameraScale, 1.0, 1.0);
         if (gPlatter && fabs(gPlatter.alpha - 1.0) > 1e-4) gPlatter.alpha = 1.0;
+        DKGlassApplyTikTokOptics(optics, lightPage);
         DKGlassApplyFeedItemsExplicit(shape.scaleX, shape.scaleY, shape.iconScale,
                                       shape.iconOffsetY, shape.captionOffsetY,
-                                      shape.captionScale, shape.captionAlpha, 1.0);
+                                      shape.captionScale, shape.captionAlpha, 1.0,
+                                      (CGFloat)optics.iconFollowY);
         DKProgressOffsetRefreshDock();
     }];
     [CATransaction commit];
@@ -2210,6 +2479,17 @@ static NSUInteger DKGlassReferenceCount(NSArray *buttons) {
 static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, BOOL restoreNative) {
     if (restoreNative) DKGlassSetDouyinContentVisible(douyinBar, nil, YES);
     DKTabBarCollapseDetach();
+    DKGlassResetTikTokDirectPan();
+    if (gDockDirectPan) {
+        [gDockDirectPan.view removeGestureRecognizer:gDockDirectPan];
+        gDockDirectPan = nil;
+    }
+    gDockDirectPanTarget = nil;
+    DKGlassClearTikTokOptics();
+    gTikTokRimLayer = nil;
+    gTikTokRimMask = nil;
+    gTikTokPlusRimLayer = nil;
+    gTikTokPlusRimMask = nil;
     [gFeedDisplayLink invalidate];
     gFeedDisplayLink = nil;
     gFeedSpringTarget = nil;
@@ -2220,6 +2500,14 @@ static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, BOOL restoreNative) 
     gFeedFollowing = NO;
     gFeedOvertravel = 0.0;
     gFeedStretch = 0.0;
+    DKTikTokMicroTrackerReset(&gTikTokMicroTracker);
+    gTikTokMicro = 0.0;
+    gTikTokMicroTarget = 0.0;
+    gTikTokMicroVelocity = 0.0;
+    gTikTokMicroCrossedZero = 0;
+    gTikTokExpandBlend = 0.0;
+    gDockDirectDragActive = NO;
+    gDockDirectDragSuppressPlus = NO;
     gFeedDragVelocity = 0.0;
     gFeedCancelReturn = NO;
     gFeedDragSpeed = 0.0;
@@ -2359,6 +2647,165 @@ static void DKGlassMakeBar(DKTabBarCollapseSide side, CGRect frame) API_AVAILABL
     gCollapseDot.hidden = YES;
 }
 
+// 直接触摸 TikTok Dock 时的轻量纵向微拖动识别器：
+// 严格执行纵横门控（DKTikTokDirectPanShouldEngage），绝不抢占 iOS 26 原生横向选中胶囊滑选与快速轻点；
+// 与视频流/根页手势严格互斥，挂在抖音底栏父坐标系中，免受 gBar 自身缩放干扰。
+@interface DKGlassDirectDockPanTarget : NSObject <UIGestureRecognizerDelegate>
+- (void)resetActiveDrag;
+- (void)handleDirectPan:(UIPanGestureRecognizer *)pan;
+@end
+
+@implementation DKGlassDirectDockPanTarget {
+    BOOL _engaged;
+    BOOL _rejectedHorizontal;
+    BOOL _startedOnPlus;
+    DKFeedPanState _state;
+    CGPoint _origin;
+}
+
+- (void)resetActiveDrag {
+    _engaged = NO;
+    _rejectedHorizontal = NO;
+    _startedOnPlus = NO;
+    _state = (DKFeedPanState){0};
+    _origin = CGPointZero;
+    gDockDirectDragActive = NO;
+    gDockDirectDragSuppressPlus = NO;
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
+    if (gHostSide != DKTabBarCollapseSideFeed || gNativeCoverActive
+        || !DKGlassTabBarFeedReady() || DKTabBarCollapseHasActiveFeedPan()) {
+        return NO;
+    }
+    UIView *bar = gestureRecognizer.view;
+    if (!bar || !bar.window || bar != gDouyinBar) return NO;
+    CGPoint pt = [touch locationInView:bar];
+    BOOL inCapsule = !CGRectIsEmpty(gCapsuleFrame) && CGRectContainsPoint(CGRectInset(gCapsuleFrame, -8.0, -10.0), pt);
+    BOOL inPlus = gPlusKey && !gPlusKey.isHidden && !CGRectIsEmpty(gFeedCameraFrame)
+        && CGRectContainsPoint(CGRectInset(gFeedCameraFrame, -6.0, -8.0), pt);
+    if (!inCapsule && !inPlus) return NO;
+    _startedOnPlus = inPlus && !inCapsule;
+    return YES;
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+    shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
+    return YES;
+}
+
+- (void)handleDirectPan:(UIPanGestureRecognizer *)pan {
+    UIGestureRecognizerState state = pan.state;
+    UIWindow *window = pan.view.window;
+    if (state == UIGestureRecognizerStateBegan) {
+        _engaged = NO;
+        _rejectedHorizontal = NO;
+        gDockDirectDragSuppressPlus = NO;
+        return;
+    }
+    if (state == UIGestureRecognizerStateCancelled || state == UIGestureRecognizerStateFailed
+        || !window || gHostSide != DKTabBarCollapseSideFeed || gNativeCoverActive) {
+        if (_engaged) {
+            BOOL startedCompact = (_state.startedCompact != 0);
+            [self resetActiveDrag];
+            DKGlassTabBarEndFeedDrag(startedCompact, 0.0, YES);
+        } else {
+            [self resetActiveDrag];
+        }
+        return;
+    }
+
+    BOOL ended = (state == UIGestureRecognizerStateEnded);
+    CGPoint translation = [pan translationInView:window];
+    CGFloat velY = [pan velocityInView:window].y;
+
+    if (!_engaged) {
+        if (_rejectedHorizontal) {
+            if (ended) [self resetActiveDrag];
+            return;
+        }
+        if (fabs(translation.x) > 3.0 && fabs(translation.y) <= 1.35 * fabs(translation.x)) {
+            _rejectedHorizontal = YES;
+            if (ended) [self resetActiveDrag];
+            return;
+        }
+        if (!DKTikTokDirectPanShouldEngage(translation.x, translation.y)) {
+            if (ended) [self resetActiveDrag];
+            return;
+        }
+        if (DKTabBarCollapseHasActiveFeedPan()) {
+            if (ended) [self resetActiveDrag];
+            return;
+        }
+        BOOL caughtMotion = NO;
+        if (!DKGlassTabBarBeginFeedDrag(&caughtMotion)) {
+            if (ended) [self resetActiveDrag];
+            return;
+        }
+        _engaged = YES;
+        gDockDirectDragActive = YES;
+        _origin = caughtMotion ? translation : CGPointZero;
+        DKFeedPanReset(&_state, DKGlassTabBarFeedCompact() ? 1 : 0, caughtMotion ? 1 : 0,
+                       DKGlassTabBarCurrentFeedShown());
+    }
+
+    translation.x -= _origin.x;
+    translation.y -= _origin.y;
+    if (_startedOnPlus && fabs(translation.y) > 10.0) {
+        gDockDirectDragSuppressPlus = YES;
+    }
+    DKFeedPanDecision decision = DKFeedPanStep(&_state, translation.x, translation.y, velY, 0.0,
+                                               DKGlassTabBarCurrentFeedShown(), ended ? 1 : 0);
+    switch (decision.action) {
+        case DKFeedPanActionNone:
+            if (ended) {
+                BOOL startedCompact = (_state.startedCompact != 0);
+                [self resetActiveDrag];
+                DKGlassTabBarEndFeedDrag(startedCompact, velY, YES);
+            }
+            break;
+        case DKFeedPanActionUpdate:
+            DKGlassTabBarUpdateFeedDragMotion((CGFloat)decision.tiktokDragTarget, translation.y, velY);
+            break;
+        case DKFeedPanActionCancel:
+            [self resetActiveDrag];
+            DKGlassTabBarEndFeedDrag(decision.targetCompact != 0, ended ? velY : 0.0, YES);
+            break;
+        case DKFeedPanActionCommit:
+            [self resetActiveDrag];
+            DKGlassTabBarEndFeedDrag(decision.targetCompact != 0, (CGFloat)decision.releaseVelocityY, NO);
+            break;
+    }
+}
+
+@end
+
+static void DKGlassResetTikTokDirectPan(void) {
+    [(DKGlassDirectDockPanTarget *)gDockDirectPanTarget resetActiveDrag];
+}
+
+static void DKGlassSyncDirectDockPan(AWENormalModeTabBar *douyinBar) {
+    if (gHostSide != DKTabBarCollapseSideFeed || !douyinBar) {
+        DKGlassResetTikTokDirectPan();
+        if (gDockDirectPan) [gDockDirectPan.view removeGestureRecognizer:gDockDirectPan];
+        return;
+    }
+    if (!gDockDirectPan) {
+        if (!gDockDirectPanTarget) gDockDirectPanTarget = [DKGlassDirectDockPanTarget new];
+        gDockDirectPan = [[UIPanGestureRecognizer alloc] initWithTarget:gDockDirectPanTarget
+                                                                 action:@selector(handleDirectPan:)];
+        gDockDirectPan.delegate = gDockDirectPanTarget;
+        gDockDirectPan.maximumNumberOfTouches = 1;
+        gDockDirectPan.cancelsTouchesInView = NO;
+        gDockDirectPan.delaysTouchesBegan = NO;
+        gDockDirectPan.delaysTouchesEnded = NO;
+    }
+    if (gDockDirectPan.view != douyinBar) {
+        [gDockDirectPan.view removeGestureRecognizer:gDockDirectPan];
+        [douyinBar addGestureRecognizer:gDockDirectPan];
+    }
+}
+
 // 整个功能只在 iOS 26 及以上成立——低版本没有 UIGlassEffect，装上去只是一条没有玻璃的
 // UITabBar 盖住抖音底栏，比原生还差。故在此一处挡住，各 helper 用 API_AVAILABLE 标注。
 static void DKGlassUpdate(AWENormalModeTabBar *douyinBar) API_AVAILABLE(ios(26.0)) {
@@ -2393,6 +2840,7 @@ static void DKGlassUpdate(AWENormalModeTabBar *douyinBar) API_AVAILABLE(ios(26.0
         gPlusKey = DKGlassMakePlusKey(gProxy);
     }
     if (gBarHost || DKTabBarCollapseUsesFeedMotion(side)) DKTabBarCollapseAttach(controller.view);
+    DKGlassSyncDirectDockPan(douyinBar);
     if (DKTabBarCollapseUsesFeedMotion(side)) {
         UIViewController *selectedTab = controller.selectedViewController;
         BOOL barReplaced = (previousBar != nil && previousBar != douyinBar);
@@ -2401,6 +2849,7 @@ static void DKGlassUpdate(AWENormalModeTabBar *douyinBar) API_AVAILABLE(ios(26.0
             barReplaced ? 1 : 0, tabChanged ? 1 : 0, gFeedFollowing ? 1 : 0);
         if (syncAction != DKFeedTabSyncKeep) {
             DKTabBarCollapseResetFeedGesture();
+            DKGlassResetTikTokDirectPan();
             gFeedSelectedTab = selectedTab;
             // 切页时清理旧页面遗留的拖拽动量、拉伸与呼吸状态，保持新页面优雅展开；换底栏实例才瞬时复位。
             DKGlassStopSiriaiBreath();
@@ -2412,6 +2861,11 @@ static void DKGlassUpdate(AWENormalModeTabBar *douyinBar) API_AVAILABLE(ios(26.0
             gFeedDragVelocity = 0.0;
             gFeedDragSpeed = 0.0;
             gFeedDragTarget = 0.0;
+            DKTikTokMicroTrackerReset(&gTikTokMicroTracker);
+            gTikTokMicroTarget = 0.0;
+            gTikTokMicroVelocity = 0.0;
+            gTikTokMicroCrossedZero = 0;
+            if (syncAction == DKFeedTabSyncResetSnap) gTikTokMicro = 0.0;
             // 仍在屏上的实例沿最后一帧展开，方向混合和形变张力随新弹簧自然归零。
             DKGlassTabBarSetFeedCompact(NO, syncAction == DKFeedTabSyncResetAnimate);
         } else {
@@ -2486,6 +2940,12 @@ static void DKGlassFinishFeedMotion(void) {
     gFeedDragTarget = gFeedCompact ? 1.0 : 0.0;
     gFeedOvertravel = 0.0;
     gFeedStretch = 0.0;
+    DKTikTokMicroTrackerReset(&gTikTokMicroTracker);
+    gTikTokMicro = 0.0;
+    gTikTokMicroTarget = 0.0;
+    gTikTokMicroVelocity = 0.0;
+    gTikTokMicroCrossedZero = 0;
+    gTikTokExpandBlend = gFeedCompact ? 0.0 : 1.0;
     gSiriaiMotionTension = 0.0;
     gFeedCancelReturn = NO;
     gSiriaiExpandBlend = gFeedCompact ? 0.0 : 1.0;
@@ -2540,6 +3000,8 @@ static void DKGlassFinishFeedMotion(void) {
     double prevGeometry = gFeedProgress;
     double prevOvertravel = gFeedOvertravel;
     double prevStretch = gFeedStretch;
+    double prevTikTokMicro = gTikTokMicro;
+    double prevTikTokBlend = gTikTokExpandBlend;
     double prevExpandBlend = gSiriaiExpandBlend;
     double prevMotionTension = gSiriaiMotionTension;
     double prevMaterial = gSiriaiMaterialProgress;
@@ -2547,6 +3009,7 @@ static void DKGlassFinishFeedMotion(void) {
     BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled();
 
     BOOL siriaiExpanding = NO;
+    BOOL tikTokExpanding = NO;
     if (siriai) {
         if (!gFeedFollowing) {
             siriaiExpanding = !gFeedCompact;
@@ -2555,18 +3018,31 @@ static void DKGlassFinishFeedMotion(void) {
         } else {
             siriaiExpanding = (gSiriaiExpandBlend >= 0.5);
         }
+    } else {
+        if (!gFeedFollowing) {
+            tikTokExpanding = !gFeedCompact;
+        } else if (fabs(goal - shown) > 1e-4) {
+            tikTokExpanding = (goal < shown);
+        } else {
+            tikTokExpanding = (gTikTokExpandBlend >= 0.5);
+        }
     }
 
     if (reduceMotion) {
         shown = goal;
         gFeedDragVelocity = 0.0;
         gFeedStretch = 0.0;
+        gTikTokMicro = 0.0;
+        gTikTokMicroTarget = 0.0;
+        gTikTokMicroVelocity = 0.0;
+        gTikTokMicroCrossedZero = 0;
         gSiriaiMotionTension = 0.0;
         if (siriai) gSiriaiExpandBlend = siriaiExpanding ? 1.0 : 0.0;
+        else gTikTokExpandBlend = tikTokExpanding ? 1.0 : 0.0;
     } else {
         double prevVel = gFeedDragVelocity;
+        double speed = gFeedFollowing ? gFeedDragSpeed : gFeedReleaseSpeed;
         if (shown != goal || fabs(gFeedDragVelocity) > 0.0) {
-            double speed = gFeedFollowing ? gFeedDragSpeed : gFeedReleaseSpeed;
             DKFeedSpringConfig cfg = siriai
                 ? DKSiriaiResolveSpringConfig(gFeedFollowing ? 1 : 0, gFeedCancelReturn ? 1 : 0,
                                               speed, siriaiExpanding ? 1 : 0)
@@ -2576,10 +3052,17 @@ static void DKGlassFinishFeedMotion(void) {
         double midVel = 0.5 * (prevVel + gFeedDragVelocity);
         if (siriai) {
             gFeedStretch = 0.0;
+            gTikTokMicro = 0.0;
+            gTikTokMicroVelocity = 0.0;
             gSiriaiExpandBlend = DKSiriaiDirectionBlendStep(gSiriaiExpandBlend, siriaiExpanding ? 1 : 0, dt);
             gSiriaiMotionTension = DKSiriaiTensionStep(gSiriaiMotionTension, midVel, dt);
         } else {
             gFeedStretch = DKTikTokStretchStep(gFeedStretch, midVel, dt);
+            double microGoal = gFeedFollowing ? gTikTokMicroTarget : 0.0;
+            gTikTokMicro = DKTikTokMicroSpringStep(
+                gTikTokMicro, microGoal, &gTikTokMicroVelocity, &gTikTokMicroCrossedZero,
+                dt, gFeedFollowing ? 1 : 0, speed);
+            gTikTokExpandBlend = DKTikTokDirectionBlendStep(gTikTokExpandBlend, tikTokExpanding ? 1 : 0, dt);
             gSiriaiMotionTension = 0.0;
         }
     }
@@ -2608,15 +3091,21 @@ static void DKGlassFinishFeedMotion(void) {
 
     BOOL visualChanged = fabs(geometry - prevGeometry) > 1e-6
         || fabs(gFeedOvertravel - prevOvertravel) > 1e-6
-        || (!siriai && fabs(gFeedStretch - prevStretch) > 1e-6)
+        || (!siriai && (fabs(gFeedStretch - prevStretch) > 1e-6
+                        || fabs(gTikTokMicro - prevTikTokMicro) > 1e-5
+                        || fabs(gTikTokExpandBlend - prevTikTokBlend) > 1e-5))
         || (siriai && (fabs(gSiriaiMaterialProgress - prevMaterial) > 1e-6
                        || fabs(gSiriaiExpandBlend - prevExpandBlend) > 1e-5
                        || fabs(gSiriaiMotionTension - prevMotionTension) > 1e-5
                        || fabs(gSiriaiBreathTakeoverScale - prevBreathTakeover) > 5e-4));
     BOOL tensionSettled = siriai ? (fabs(gSiriaiMotionTension) <= 1e-4) : (fabs(gFeedStretch) <= 1e-4);
-    BOOL springSettled = (shown == goal && gFeedDragVelocity == 0.0 && tensionSettled);
+    double microGoalForSettle = gFeedFollowing ? gTikTokMicroTarget : 0.0;
+    BOOL microSettled = siriai || (fabs(gTikTokMicro - microGoalForSettle) <= 5e-4 && fabs(gTikTokMicroVelocity) <= 0.006);
+    BOOL springSettled = (shown == goal && gFeedDragVelocity == 0.0 && tensionSettled && microSettled);
     BOOL matSettled = !siriai || fabs(gSiriaiMaterialProgress - expectedMaterial) <= 1e-5;
-    BOOL blendSettled = !siriai || fabs(gSiriaiExpandBlend - (siriaiExpanding ? 1.0 : 0.0)) <= 1e-4;
+    BOOL blendSettled = siriai
+        ? (fabs(gSiriaiExpandBlend - (siriaiExpanding ? 1.0 : 0.0)) <= 1e-4)
+        : (fabs(gTikTokExpandBlend - (tikTokExpanding ? 1.0 : 0.0)) <= 1e-4);
     BOOL breathTakeoverSettled = !siriai || gSiriaiFadingLine || fabs(gSiriaiBreathTakeoverScale - 1.0) <= 5e-4;
     if (springSettled && matSettled && blendSettled && breathTakeoverSettled && !gFeedFollowing) {
         DKGlassFinishFeedMotion();
@@ -2679,6 +3168,8 @@ BOOL DKGlassTabBarBeginFeedDrag(BOOL *caughtMotion) {
         && (fabs(gFeedProgress - restGoal) > 1e-4
             || fabs(gFeedOvertravel) > 1e-4
             || fabs(gFeedStretch) > 1e-4
+            || fabs(gTikTokMicro) > 1e-4
+            || fabs(gTikTokMicroVelocity) > 1e-4
             || fabs(gSiriaiMotionTension) > 1e-4
             || fabs(gFeedDragVelocity) > 1e-4);
     BOOL keepSiriaiFaded = (gHostSide == DKTabBarCollapseSideSiriai)
@@ -2691,6 +3182,9 @@ BOOL DKGlassTabBarBeginFeedDrag(BOOL *caughtMotion) {
     gFeedFollowing = YES;
     gFeedCancelReturn = NO;
     gFeedDragSpeed = 0.0;
+    DKTikTokMicroTrackerReset(&gTikTokMicroTracker);
+    gTikTokMicroTarget = active ? gTikTokMicro : 0.0;
+    gTikTokMicroCrossedZero = 0;
     // 接手正在运行的弹簧时以当前姿态为跟手锚点，避免起手瞬间生硬猛冲；同时立即预热 120Hz DisplayLink。
     gFeedDragTarget = active
         ? ((gHostSide == DKTabBarCollapseSideFeed) ? DKGlassTabBarFeedProgress() : DKGlassTabBarCurrentFeedShown())
@@ -2702,8 +3196,12 @@ BOOL DKGlassTabBarBeginFeedDrag(BOOL *caughtMotion) {
 
 void DKGlassTabBarReconcileFeedIdle(BOOL hasActivePan) {
     gFeedLastFrame = 0.0;
+    if (!hasActivePan) DKGlassResetTikTokDirectPan();
     if (hasActivePan || !DKTabBarCollapseUsesFeedMotion(gHostSide) || !gBar) return;
     if (gFeedFollowing) {
+        DKTikTokMicroTrackerReset(&gTikTokMicroTracker);
+        gTikTokMicroTarget = 0.0;
+        gTikTokMicroCrossedZero = 0;
         DKGlassTabBarSetFeedCompact(gFeedCompact, YES);
     } else if (gHostSide == DKTabBarCollapseSideSiriai && gFeedCompact && !DKGlassFeedMotionBusy()) {
         // 回到前台后若处于稳定短线态且呼吸动画被系统切后台清除，安全补齐呼吸。
@@ -2717,7 +3215,7 @@ void DKGlassTabBarReconcileFeedIdle(BOOL hasActivePan) {
     }
 }
 
-void DKGlassTabBarUpdateFeedDragTarget(CGFloat target, CGFloat velocityY) {
+void DKGlassTabBarUpdateFeedDragMotion(CGFloat target, CGFloat rawTranslationY, CGFloat velocityY) {
     if (!gFeedFollowing) return;
     DKGlassStopSiriaiBreath();
     CGFloat minTarget = (gHostSide == DKTabBarCollapseSideFeed) ? -0.08 : 0.0;
@@ -2727,12 +3225,24 @@ void DKGlassTabBarUpdateFeedDragTarget(CGFloat target, CGFloat velocityY) {
     double speed = isfinite(velocityY) ? fabs(velocityY) : 0.0;
     gFeedDragSpeed = (gFeedDragSpeed <= 0.01) ? speed : (gFeedDragSpeed + (speed - gFeedDragSpeed) * 0.35);
     gFeedDragTarget = clamped;
+    if (gHostSide == DKTabBarCollapseSideFeed) {
+        if (UIAccessibilityIsReduceMotionEnabled()) {
+            gTikTokMicroTarget = 0.0;
+        } else if (isfinite(rawTranslationY)) {
+            double pullPts = DKTikTokMicroTrackerStep(&gTikTokMicroTracker, rawTranslationY);
+            gTikTokMicroTarget = DKTikTokMicroTargetForProgress(pullPts, DKGlassTabBarCurrentFeedShown());
+            gTikTokMicroCrossedZero = 0;
+        }
+    }
     if (clamped < 1.0 && gHostSide == DKTabBarCollapseSideSiriai) {
         gSiriaiFadingLine = NO;
         gSiriaiFadeGeneration++;
     }
     BOOL needsMotion = (shown != clamped) || (fabs(gFeedDragVelocity) > 0.0)
-        || (gHostSide == DKTabBarCollapseSideFeed && fabs(gFeedStretch) > 1e-4)
+        || (gHostSide == DKTabBarCollapseSideFeed
+            && (fabs(gFeedStretch) > 1e-4
+                || fabs(gTikTokMicro - gTikTokMicroTarget) > 1e-4
+                || fabs(gTikTokMicroVelocity) > 1e-4))
         || (gHostSide == DKTabBarCollapseSideSiriai
             && (fabs(gSiriaiMotionTension) > 1e-4
                 || fabs(gSiriaiBreathTakeoverScale - 1.0) > 5e-4
@@ -2740,17 +3250,27 @@ void DKGlassTabBarUpdateFeedDragTarget(CGFloat target, CGFloat velocityY) {
     if (needsMotion) DKGlassStartFeedDisplayLink();
 }
 
+void DKGlassTabBarUpdateFeedDragTarget(CGFloat target, CGFloat velocityY) {
+    DKGlassTabBarUpdateFeedDragMotion(target, NAN, velocityY);
+}
+
 void DKGlassTabBarEndFeedDrag(BOOL compact, CGFloat velocityY, BOOL cancelReturn) {
     if (!gFeedFollowing) return;
     gFeedCancelReturn = cancelReturn;
     gFeedReleaseSpeed = isfinite(velocityY) ? fabs(velocityY) : 0.0;
     double goal = compact ? 1.0 : 0.0;
-    if (!cancelReturn && velocityY != 0.0 && !UIAccessibilityIsReduceMotionEnabled()) {
-        if (gHostSide == DKTabBarCollapseSideSiriai) {
-            DKSiriaiApplySwipeImpulse(DKGlassTabBarFeedProgress(), goal, &gFeedDragVelocity, velocityY);
-        } else {
-            DKFeedApplySwipeImpulse(DKGlassTabBarFeedProgress(), goal, &gFeedDragVelocity, velocityY);
+    if (gHostSide == DKTabBarCollapseSideFeed) {
+        DKTikTokMicroTrackerReset(&gTikTokMicroTracker);
+        gTikTokMicroTarget = 0.0;
+        gTikTokMicroCrossedZero = 0;
+        if (!UIAccessibilityIsReduceMotionEnabled()) {
+            DKTikTokApplyReleaseImpulse(DKGlassTabBarFeedProgress(), goal, &gFeedDragVelocity,
+                                        velocityY, cancelReturn ? 1 : 0);
+            DKTikTokApplyMicroReleaseImpulse(gTikTokMicro, &gTikTokMicroVelocity,
+                                             velocityY, cancelReturn ? 1 : 0);
         }
+    } else if (!cancelReturn && velocityY != 0.0 && !UIAccessibilityIsReduceMotionEnabled()) {
+        DKSiriaiApplySwipeImpulse(DKGlassTabBarFeedProgress(), goal, &gFeedDragVelocity, velocityY);
     }
     DKGlassTabBarSetFeedCompact(compact, YES);
 }
@@ -2770,11 +3290,13 @@ void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated) {
     BOOL tensionSettled = (gHostSide == DKTabBarCollapseSideSiriai)
         ? (fabs(gSiriaiMotionTension) <= 1e-4)
         : (fabs(gFeedStretch) <= 1e-4);
+    BOOL microSettled = (gHostSide != DKTabBarCollapseSideFeed)
+        || (fabs(gTikTokMicro) <= 5e-4 && fabs(gTikTokMicroVelocity) <= 0.006);
     BOOL breathSettled = (gHostSide != DKTabBarCollapseSideSiriai) || gSiriaiFadingLine
         || fabs(gSiriaiBreathTakeoverScale - 1.0) <= 5e-4;
     if (gFeedCompact == compact && !wasFollowing && animated
         && ((gFeedDisplayLink && !gFeedDisplayLink.paused)
-            || (gFeedProgress == goal && gFeedOvertravel == 0.0 && tensionSettled && breathSettled
+            || (gFeedProgress == goal && gFeedOvertravel == 0.0 && tensionSettled && microSettled && breathSettled
                 && fabs(gSiriaiMaterialProgress - expectedMat) <= 1e-5))) {
         return;
     }
@@ -2782,13 +3304,17 @@ void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated) {
         // 非拖拽结束触发（例如点击紧凑底栏立即展开）使用柔和带阻尼参数。
         gFeedCancelReturn = NO;
         gFeedReleaseSpeed = 380.0;
+        DKTikTokMicroTrackerReset(&gTikTokMicroTracker);
+        gTikTokMicroTarget = 0.0;
+        gTikTokMicroCrossedZero = 0;
     }
     gFeedCompact = compact;
     gFeedFollowing = NO;
 
     if (!animated || !gBar.window || UIAccessibilityIsReduceMotionEnabled()
         || (gFeedProgress == goal && gFeedOvertravel == 0.0 && fabs(gFeedDragVelocity) == 0.0
-            && tensionSettled && breathSettled && fabs(gSiriaiMaterialProgress - expectedMat) <= 1e-5)) {
+            && tensionSettled && microSettled && breathSettled
+            && fabs(gSiriaiMaterialProgress - expectedMat) <= 1e-5)) {
         DKGlassFinishFeedMotion();
         return;
     }
@@ -3018,8 +3544,15 @@ UIView *DKGlassTabBarCollapsedHitView(void) {
         [NSNotificationCenter.defaultCenter addObserverForName:UIAccessibilityReduceMotionStatusDidChangeNotification
                                                        object:nil queue:NSOperationQueue.mainQueue
                                                    usingBlock:^(__unused NSNotification *notification) {
-            if (UIAccessibilityIsReduceMotionEnabled()) DKGlassStopSiriaiBreath();
-            else if (!gFeedFollowing) DKGlassTabBarReconcileFeedIdle(NO);
+            if (UIAccessibilityIsReduceMotionEnabled()) {
+                DKGlassStopSiriaiBreath();
+                DKGlassClearTikTokOptics();
+                gTikTokMicro = 0.0;
+                gTikTokMicroTarget = 0.0;
+                gTikTokMicroVelocity = 0.0;
+            } else if (!gFeedFollowing) {
+                DKGlassTabBarReconcileFeedIdle(NO);
+            }
         }];
         %init(DKGlassTabBarHooks);
         if (NSClassFromString(@"_UITabSelectionView")) {
