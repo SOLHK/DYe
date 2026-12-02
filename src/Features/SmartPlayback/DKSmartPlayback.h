@@ -57,6 +57,9 @@ typedef NS_ENUM(NSInteger, DKSmartPlaybackEndAction) {
 @interface DKSmartPlaybackProgressStore : NSObject
 - (instancetype)initWithStore:(id<DKSettingsStore>)store;
 @property (nonatomic, assign) NSUInteger capacity; // 默认 500，范围 50..5000
+@property (nonatomic, assign) NSTimeInterval persistCoalesceInterval; // 合并写盘窗口（秒），默认 1.5s
+@property (nonatomic, readonly) uint64_t revision;
+@property (nonatomic, readonly) uint64_t persistedRevision;
 - (void)recordPosition:(double)positionSeconds
               duration:(double)durationSeconds
             forAwemeID:(nullable NSString *)awemeID
@@ -64,6 +67,7 @@ typedef NS_ENUM(NSInteger, DKSmartPlaybackEndAction) {
 - (double)resumePositionForAwemeID:(nullable NSString *)awemeID duration:(double)durationSeconds;
 - (void)clearPositionForAwemeID:(nullable NSString *)awemeID;
 - (NSUInteger)count;
+- (void)flush;
 - (void)clearAll;
 @end
 
@@ -129,6 +133,9 @@ typedef NS_ENUM(NSInteger, DKSmartPlaybackEndAction) {
 
 /// 完播时清除对应作品进度记忆。
 - (void)markCompletedAwemeID:(nullable NSString *)awemeID;
+
+/// 主动将挂起的异步进度记忆立即落盘（切作品/退后台/结束时调用）。
+- (void)flushProgressStore;
 
 /// 仅在开关开启、具备稳定 awemeID 且 seek 能力已验证时返回可恢复位置（秒）；否则安全返回 0。
 - (double)safeResumePositionForAwemeID:(nullable NSString *)awemeID duration:(double)durationSeconds;

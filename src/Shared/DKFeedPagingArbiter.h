@@ -78,6 +78,18 @@ typedef NS_ENUM(NSInteger, DKFeedPagingStopReason) {
 /// 取消待执行任务并递增 generation；reset=YES 时同步清零连续跳过计数。
 - (void)cancelPendingWithReason:(DKFeedPagingStopReason)reason resetConsecutiveSkips:(BOOL)reset;
 
+/// 仅当当前待执行任务与 ticket 的 (sessionID, generation, awemeID, source) 完全匹配时才取消，
+/// 避免旧页延迟回调误取消已切到新页后排队的翻页任务。
+- (BOOL)cancelTicketIfMatching:(nullable DKFeedPagingTicket *)ticket
+                        reason:(DKFeedPagingStopReason)reason
+         resetConsecutiveSkips:(BOOL)reset;
+
+/// 仅按来源（及可选 awemeID）取消待执行任务，避免单条循环/播完停止等播放策略误取消智能过滤自动跳过任务。
+- (BOOL)cancelPendingForSource:(DKFeedPagingSource)source
+                       awemeID:(nullable NSString *)awemeID
+                        reason:(DKFeedPagingStopReason)reason
+         resetConsecutiveSkips:(BOOL)reset;
+
 /// 用户发生主动滑动、点击暂停、展开评论/弹窗等交互时立即取消待执行翻页并清零连续跳过计数。
 - (void)notifyUserInteraction;
 

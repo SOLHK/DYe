@@ -173,6 +173,47 @@
     os_unfair_lock_unlock(&_lock);
 }
 
+- (BOOL)cancelTicketIfMatching:(DKFeedPagingTicket *)ticket
+                        reason:(DKFeedPagingStopReason)reason
+         resetConsecutiveSkips:(BOOL)reset {
+    if (!ticket) return NO;
+    BOOL matched = NO;
+    os_unfair_lock_lock(&_lock);
+    if (_pendingTicket
+        && _pendingTicket.sessionID == ticket.sessionID
+        && _pendingTicket.generation == ticket.generation
+        && _pendingTicket.source == ticket.source
+        && [_pendingTicket.awemeID isEqualToString:ticket.awemeID]) {
+        _currentGeneration++;
+        _pendingTicket = nil;
+        _lastStopReason = reason;
+        if (reset) _consecutiveSkipCount = 0;
+        matched = YES;
+    }
+    os_unfair_lock_unlock(&_lock);
+    return matched;
+}
+
+- (BOOL)cancelPendingForSource:(DKFeedPagingSource)source
+                       awemeID:(NSString *)awemeID
+                        reason:(DKFeedPagingStopReason)reason
+         resetConsecutiveSkips:(BOOL)reset {
+    if (source == DKFeedPagingSourceNone) return NO;
+    BOOL matched = NO;
+    os_unfair_lock_lock(&_lock);
+    if (_pendingTicket
+        && _pendingTicket.source == source
+        && (!awemeID.length || [_pendingTicket.awemeID isEqualToString:awemeID])) {
+        _currentGeneration++;
+        _pendingTicket = nil;
+        _lastStopReason = reason;
+        if (reset) _consecutiveSkipCount = 0;
+        matched = YES;
+    }
+    os_unfair_lock_unlock(&_lock);
+    return matched;
+}
+
 - (void)notifyUserInteraction {
     [self cancelPendingWithReason:DKFeedPagingStopReasonUserCancelled resetConsecutiveSkips:YES];
 }

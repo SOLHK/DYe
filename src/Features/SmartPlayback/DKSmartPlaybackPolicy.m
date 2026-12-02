@@ -83,11 +83,19 @@ NSArray<DKSettingsValue *> *DKSmartPlaybackBackupValues(void) {
 
 #pragma mark - 播放进度记忆存储
 
+static const void *kDKProgressPersistQueueKey = &kDKProgressPersistQueueKey;
+
 @implementation DKSmartPlaybackProgressStore {
     os_unfair_lock _lock;
     id<DKSettingsStore> _store;
     NSMutableDictionary<NSString *, NSDictionary *> *_records; // awemeID -> {pos, dur, at}
     BOOL _loaded;
+    dispatch_queue_t _persistQueue;
+    uint64_t _revision;
+    uint64_t _persistedRevision;
+    BOOL _dirty;
+    BOOL _persistScheduled;
+    BOOL _immediateScheduled;
 }
 
 - (instancetype)initWithStore:(id<DKSettingsStore>)store {
@@ -95,9 +103,26 @@ NSArray<DKSettingsValue *> *DKSmartPlaybackBackupValues(void) {
         _lock = OS_UNFAIR_LOCK_INIT;
         _store = store ?: NSUserDefaults.standardUserDefaults;
         _capacity = 500;
+        _persistCoalesceInterval = 1.5;
         _records = [NSMutableDictionary dictionary];
+        _persistQueue = dispatch_queue_create("com.dye.smartplayback.progress", DISPATCH_QUEUE_SERIAL);
+        dispatch_queue_set_specific(_persistQueue, kDKProgressPersistQueueKey, (__bridge void *)self, NULL);
     }
     return self;
+}
+
+- (uint64_t)revision {
+    os_unfair_lock_lock(&_lock);
+    uint64_t r = _revision;
+    os_unfair_lock_unlock(&_lock);
+    return r;
+}
+
+- (uint64_t)persistedRevision {
+    os_unfair_lock_lock(&_lock);
+    uint64_t r = _persistedRevision;
+    os_unfair_lock_unlock(&_lock);
+    return r;
 }
 
 - (void)ensureLoadedLocked {
@@ -114,8 +139,84 @@ NSArray<DKSettingsValue *> *DKSmartPlaybackBackupValues(void) {
     }
 }
 
-- (void)persistLocked {
-    [_store setObject:[_records copy] forKey:DKSmartPlaybackProgressStorageKey];
+- (void)writeLatestSnapshotOnQueue {
+    NSDictionary *snapshot = nil;
+    uint64_t targetRev = 0;
+    BOOL shouldRemove = NO;
+
+    os_unfair_lock_lock(&_lock);
+    _persistScheduled = NO;
+    _immediateScheduled = NO;
+    if (!_dirty || _revision == _persistedRevision) {
+        os_unfair_lock_unlock(&_lock);
+        return;
+    }
+    targetRev = _revision;
+    if (_records.count == 0) {
+        shouldRemove = YES;
+    } else {
+        snapshot = [_records copy];
+    }
+    os_unfair_lock_unlock(&_lock);
+
+    if (shouldRemove) {
+        [_store removeObjectForKey:DKSmartPlaybackProgressStorageKey];
+    } else if (snapshot) {
+        [_store setObject:snapshot forKey:DKSmartPlaybackProgressStorageKey];
+    }
+
+    os_unfair_lock_lock(&_lock);
+    if (_persistedRevision < targetRev) _persistedRevision = targetRev;
+    if (_revision == _persistedRevision) {
+        _dirty = NO;
+    } else if (!_persistScheduled && !_immediateScheduled) {
+        // 写盘期间又有新写入到达，补排一次串行写盘以收敛至最新 revision，旧快照绝不会覆盖新快照。
+        _immediateScheduled = YES;
+        __weak DKSmartPlaybackProgressStore *weakSelf = self;
+        dispatch_async(_persistQueue, ^{
+            [weakSelf writeLatestSnapshotOnQueue];
+        });
+    }
+    os_unfair_lock_unlock(&_lock);
+}
+
+- (void)schedulePersistLockedImmediate:(BOOL)immediate {
+    _revision++;
+    _dirty = YES;
+    if (immediate) {
+        if (_immediateScheduled) return;
+        _immediateScheduled = YES;
+        __weak DKSmartPlaybackProgressStore *weakSelf = self;
+        dispatch_async(_persistQueue, ^{
+            [weakSelf writeLatestSnapshotOnQueue];
+        });
+        return;
+    }
+    if (_persistScheduled || _immediateScheduled) return;
+    _persistScheduled = YES;
+    NSTimeInterval delay = (isfinite(_persistCoalesceInterval) && _persistCoalesceInterval >= 0.0)
+        ? _persistCoalesceInterval : 1.5;
+    __weak DKSmartPlaybackProgressStore *weakSelf = self;
+    if (delay <= 0.001) {
+        dispatch_async(_persistQueue, ^{
+            [weakSelf writeLatestSnapshotOnQueue];
+        });
+    } else {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * (double)NSEC_PER_SEC)),
+                       _persistQueue, ^{
+            [weakSelf writeLatestSnapshotOnQueue];
+        });
+    }
+}
+
+- (void)flush {
+    if (dispatch_get_specific(kDKProgressPersistQueueKey) == (__bridge void *)self) {
+        [self writeLatestSnapshotOnQueue];
+        return;
+    }
+    dispatch_sync(_persistQueue, ^{
+        [self writeLatestSnapshotOnQueue];
+    });
 }
 
 - (void)enforceCapacityLocked {
@@ -147,7 +248,7 @@ NSArray<DKSettingsValue *> *DKSmartPlaybackBackupValues(void) {
     if (positionSeconds >= durationSeconds * 0.95 || (durationSeconds - positionSeconds) <= 1.5) {
         if (_records[awemeID]) {
             [_records removeObjectForKey:awemeID];
-            [self persistLocked];
+            [self schedulePersistLockedImmediate:YES];
         }
         os_unfair_lock_unlock(&_lock);
         return;
@@ -163,7 +264,7 @@ NSArray<DKSettingsValue *> *DKSmartPlaybackBackupValues(void) {
     }
     _records[awemeID] = @{ @"pos": @(positionSeconds), @"dur": @(durationSeconds), @"at": @(now) };
     [self enforceCapacityLocked];
-    [self persistLocked];
+    [self schedulePersistLockedImmediate:NO];
     os_unfair_lock_unlock(&_lock);
 }
 
@@ -188,7 +289,7 @@ NSArray<DKSettingsValue *> *DKSmartPlaybackBackupValues(void) {
     [self ensureLoadedLocked];
     if (_records[awemeID]) {
         [_records removeObjectForKey:awemeID];
-        [self persistLocked];
+        [self schedulePersistLockedImmediate:YES];
     }
     os_unfair_lock_unlock(&_lock);
 }
@@ -205,8 +306,10 @@ NSArray<DKSettingsValue *> *DKSmartPlaybackBackupValues(void) {
     os_unfair_lock_lock(&_lock);
     _loaded = YES;
     [_records removeAllObjects];
-    [_store removeObjectForKey:DKSmartPlaybackProgressStorageKey];
+    _revision++;
+    _dirty = YES;
     os_unfair_lock_unlock(&_lock);
+    [self flush];
 }
 
 @end
@@ -391,11 +494,14 @@ NSArray<DKSettingsValue *> *DKSmartPlaybackBackupValues(void) {
         return decision;
     }
 
-    // 任意交互或系统中断守护生效时暂停自动化并取消旧任务。
+    // 任意交互或系统中断守护生效时暂停播放自动翻页，并仅取消对应来源/作品的任务（绝不误取消新页或过滤跳过任务）。
     DKSmartPlaybackGuardReason effectiveGuards = guards;
     if (self.manualAutoScrollPaused) effectiveGuards |= DKSmartPlaybackGuardManualAutoPause;
     if (effectiveGuards != DKSmartPlaybackGuardNone) {
-        [arbiter cancelPendingWithReason:DKFeedPagingStopReasonGuardBlocked resetConsecutiveSkips:NO];
+        [arbiter cancelPendingForSource:DKFeedPagingSourcePlaybackAutoNext
+                                awemeID:awemeID
+                                 reason:DKFeedPagingStopReasonGuardBlocked
+                  resetConsecutiveSkips:NO];
         os_unfair_lock_lock(&_lock);
         _guardSuppressedCount++;
         os_unfair_lock_unlock(&_lock);
@@ -409,13 +515,21 @@ NSArray<DKSettingsValue *> *DKSmartPlaybackBackupValues(void) {
         return decision;
     }
     if (behavior == DKSmartPlaybackEndSingleLoop) {
-        [arbiter cancelPendingWithReason:DKFeedPagingStopReasonDisabled resetConsecutiveSkips:NO];
+        // 单条循环仅取消播放自动下一条任务，绝不误取消智能过滤自动跳过任务。
+        [arbiter cancelPendingForSource:DKFeedPagingSourcePlaybackAutoNext
+                                awemeID:awemeID
+                                 reason:DKFeedPagingStopReasonDisabled
+                  resetConsecutiveSkips:NO];
         decision.action = DKSmartPlaybackEndActionKeepLooping;
         decision.reason = @"single_loop";
         return decision;
     }
     if (behavior == DKSmartPlaybackEndStopAtEnd) {
-        [arbiter cancelPendingWithReason:DKFeedPagingStopReasonDisabled resetConsecutiveSkips:NO];
+        // 播完停止仅取消播放自动下一条任务，绝不误取消智能过滤自动跳过任务。
+        [arbiter cancelPendingForSource:DKFeedPagingSourcePlaybackAutoNext
+                                awemeID:awemeID
+                                 reason:DKFeedPagingStopReasonDisabled
+                  resetConsecutiveSkips:NO];
         os_unfair_lock_lock(&_lock);
         _stopAtEndCount++;
         os_unfair_lock_unlock(&_lock);
@@ -468,6 +582,10 @@ NSArray<DKSettingsValue *> *DKSmartPlaybackBackupValues(void) {
 - (void)markCompletedAwemeID:(NSString *)awemeID {
     if (!awemeID.length) return;
     [_progressStore clearPositionForAwemeID:awemeID];
+}
+
+- (void)flushProgressStore {
+    [_progressStore flush];
 }
 
 - (double)safeResumePositionForAwemeID:(NSString *)awemeID duration:(double)durationSeconds {

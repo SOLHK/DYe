@@ -298,10 +298,16 @@ void DKFeedPagingScheduleExecution(DKFeedPagingTicket *ticket,
         UIViewController *vc = weakVC;
         NSString *blockReason = nil;
         if (!vc || DKFeedPagingHasBlockingUI(vc, &blockReason)) {
-            gDKBridgeBlockedCount++;
-            gDKBridgeLastBlockReason = blockReason ?: @"controller_gone";
-            [[DKFeedPagingArbiter shared] cancelPendingWithReason:DKFeedPagingStopReasonGuardBlocked resetConsecutiveSkips:NO];
-            if (completion) completion(NO, DKFeedPagingStopReasonGuardBlocked);
+            BOOL cancelledActive = [[DKFeedPagingArbiter shared] cancelTicketIfMatching:snapshot
+                                                                                 reason:DKFeedPagingStopReasonGuardBlocked
+                                                                  resetConsecutiveSkips:NO];
+            if (cancelledActive) {
+                gDKBridgeBlockedCount++;
+                gDKBridgeLastBlockReason = blockReason ?: @"controller_gone";
+            }
+            if (completion) {
+                completion(NO, cancelledActive ? DKFeedPagingStopReasonGuardBlocked : DKFeedPagingStopReasonStaleSession);
+            }
             return;
         }
         UIViewController *ownerVC = nil;

@@ -281,7 +281,10 @@ void DKSmartPlaybackRefreshCurrentPlayer(void) {
     id model = DKFilterObject(vc, @selector(model));
     DKPBApplyCurrentSpeedForVC(vc, model);
     if (![DKSmartPlaybackEngine shared].isEnabled) {
-        [[DKFeedPagingArbiter shared] cancelPendingWithReason:DKFeedPagingStopReasonDisabled resetConsecutiveSkips:NO];
+        [[DKFeedPagingArbiter shared] cancelPendingForSource:DKFeedPagingSourcePlaybackAutoNext
+                                                     awemeID:nil
+                                                      reason:DKFeedPagingStopReasonDisabled
+                                       resetConsecutiveSkips:NO];
     }
 }
 
@@ -296,7 +299,11 @@ void DKSmartPlaybackRefreshCurrentPlayer(void) {
         objc_setAssociatedObject(self, &kDKLastResumedAwemeKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
         if (self == gDKActivePlayerVC) {
             gDKManualPaused = NO;
-            [[DKFeedPagingArbiter shared] cancelPendingWithReason:DKFeedPagingStopReasonStaleSession resetConsecutiveSkips:NO];
+            [[DKSmartPlaybackEngine shared] flushProgressStore];
+            [[DKFeedPagingArbiter shared] cancelPendingForSource:DKFeedPagingSourcePlaybackAutoNext
+                                                         awemeID:oldID
+                                                          reason:DKFeedPagingStopReasonStaleSession
+                                           resetConsecutiveSkips:NO];
         }
     }
     %orig;
@@ -335,6 +342,7 @@ void DKSmartPlaybackRefreshCurrentPlayer(void) {
         if ([DKSmartPlaybackEngine shared].speedControlVerified) {
             DKPBApplySpeedToPlayerVC(self, 1.0);
         }
+        [[DKSmartPlaybackEngine shared] flushProgressStore];
         [[DKFeedPagingArbiter shared] notifyPageDisappeared];
     }
     %orig;
@@ -543,7 +551,10 @@ static NSArray *DKPBLongPressItems(id aweme, id panel, NSString **signatureOut) 
             DKPBDismissPanelAndRun(^{
                 engine.manualAutoScrollPaused = !paused;
                 if (engine.manualAutoScrollPaused) {
-                    [[DKFeedPagingArbiter shared] cancelPendingWithReason:DKFeedPagingStopReasonUserCancelled resetConsecutiveSkips:NO];
+                    [[DKFeedPagingArbiter shared] cancelPendingForSource:DKFeedPagingSourcePlaybackAutoNext
+                                                                 awemeID:nil
+                                                                  reason:DKFeedPagingStopReasonUserCancelled
+                                                   resetConsecutiveSkips:NO];
                 }
                 UIWindow *win = weakWindow ?: gDKActivePlayerVC.viewIfLoaded.window;
                 DKPBShowPrompt(win, engine.manualAutoScrollPaused ? @"已暂停自动翻页" : @"已继续自动翻页",
@@ -576,17 +587,23 @@ static NSArray *DKPBLongPressItems(id aweme, id panel, NSString **signatureOut) 
         %init(DKSmartPlaybackMergePauseHooks);
     }
 
-    // 监听前后台与音频中断：立即暂停自动化并作废旧翻页任务。
+    // 监听前后台、退出与音频中断：立即暂停自动化、落盘进度记忆并作废旧翻页任务。
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     [nc addObserverForName:UIApplicationWillResignActiveNotification object:nil queue:NSOperationQueue.mainQueue
                 usingBlock:^(__unused NSNotification *note) {
         gDKAppBackgrounded = YES;
+        [[DKSmartPlaybackEngine shared] flushProgressStore];
         [[DKFeedPagingArbiter shared] cancelPendingWithReason:DKFeedPagingStopReasonGuardBlocked resetConsecutiveSkips:NO];
     }];
     [nc addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:NSOperationQueue.mainQueue
                 usingBlock:^(__unused NSNotification *note) {
         gDKAppBackgrounded = YES;
+        [[DKSmartPlaybackEngine shared] flushProgressStore];
         [[DKFeedPagingArbiter shared] cancelPendingWithReason:DKFeedPagingStopReasonGuardBlocked resetConsecutiveSkips:NO];
+    }];
+    [nc addObserverForName:UIApplicationWillTerminateNotification object:nil queue:NSOperationQueue.mainQueue
+                usingBlock:^(__unused NSNotification *note) {
+        [[DKSmartPlaybackEngine shared] flushProgressStore];
     }];
     [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
                 usingBlock:^(__unused NSNotification *note) {
