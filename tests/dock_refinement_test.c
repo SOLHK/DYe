@@ -547,7 +547,6 @@ static void check_anti_jitter_monotonicity_hysteresis_and_frame_timing(void) {
         int intent = startedCompact ? 1 : 0;
         const double dt = 1.0 / 120.0;
         double prevTop = 0.0;
-        double peakCollapseTop = 0.0;
         double topAtRelease = 0.0;
         for (int frame = 1; frame <= 60; frame++) {
             double y = startedCompact ? (frame * 1.4) : (-frame * 1.4);
@@ -555,7 +554,10 @@ static void check_anti_jitter_monotonicity_hysteresis_and_frame_timing(void) {
             DKFeedPanDecision dec = DKFeedPanStep(&pan, 0.0, y, velY, -y, fmax(0.0, fmin(1.0, shown)), 0);
             double target = (dec.action == DKFeedPanActionUpdate) ? dec.tiktokDragTarget : shown;
             double pull = DKTikTokMicroTrackerStep(&tracker, y);
-            double microGoal = DKTikTokMicroTargetForDrag(pull, fmax(0.0, fmin(1.0, shown)), startedCompact);
+            double shown01 = fmax(0.0, fmin(1.0, shown));
+            double target01 = fmax(0.0, fmin(1.0, target));
+            double macroP = startedCompact ? fmin(shown01, target01) : fmax(shown01, target01);
+            double microGoal = DKTikTokMicroTargetForDrag(pull, macroP, startedCompact);
             intent = DKFeedResolveExpandingIntent(1, startedCompact, target, shown, intent);
             double prevV = vel;
             DKFeedSpringConfig cfg = DKTikTokResolveSpringConfig(1, 0, fabs(velY));
@@ -568,17 +570,16 @@ static void check_anti_jitter_monotonicity_hysteresis_and_frame_timing(void) {
                 shown, stretch, micro, blend, 0, 0, NULL);
             double dockTop = 873.0 + (g.capsuleCenterY - g.capsuleHeight * 0.5);
             if (frame > 1) {
-                CHECK(fabs(dockTop - prevTop) < 0.75);
+                CHECK(fabs(dockTop - prevTop) < 0.70);
                 // Once past initial micro pickup (p >= 0.25 for collapse, p <= 0.75 for expand),
-                // dockTop must move cleanly toward destination without reversing against macro travel!
+                // dockTop must advance cleanly frame-by-frame toward destination without reversing!
                 if (!startedCompact && shown >= 0.25) {
-                    CHECK(dockTop >= peakCollapseTop - 0.12);
+                    CHECK(dockTop >= prevTop - 0.02);
                 }
                 if (startedCompact && shown <= 0.75) {
-                    CHECK(dockTop <= prevTop + 0.12);
+                    CHECK(dockTop <= prevTop + 0.08);
                 }
             }
-            if (dockTop > peakCollapseTop) peakCollapseTop = dockTop;
             prevTop = dockTop;
             topAtRelease = dockTop;
         }

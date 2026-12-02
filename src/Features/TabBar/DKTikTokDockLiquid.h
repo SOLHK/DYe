@@ -80,7 +80,7 @@ static inline double DKTikTokMicroTargetForDrag(double pullPts, double macroProg
     if (raw == 0.0) return 0.0;
     double p = isfinite(macroProgress) ? fmax(0.0, fmin(1.0, macroProgress)) : 0.0;
     double travel = startedCompact ? (1.0 - p) : p;
-    double handoff = 1.0 - DKSiriaiSmoothstep(0.08, 0.48, travel);
+    double handoff = 1.0 - DKSiriaiSmoothstep(0.04, 0.36, travel);
     double scale = startedCompact ? 0.78 : 1.0;
     return raw * handoff * scale;
 }

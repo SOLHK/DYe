@@ -3332,8 +3332,11 @@ void DKGlassTabBarUpdateFeedDragMotion(CGFloat target, CGFloat rawTranslationY, 
             gTikTokMicroTarget = 0.0;
         } else if (isfinite(rawTranslationY)) {
             double pullPts = DKTikTokMicroTrackerStep(&gTikTokMicroTracker, rawTranslationY);
+            double shown01 = DKGlassTabBarCurrentFeedShown();
+            double target01 = fmax(0.0, fmin(1.0, (double)clamped));
+            double macroP = gFeedDragStartedCompact ? fmin(shown01, target01) : fmax(shown01, target01);
             gTikTokMicroTarget = DKTikTokMicroTargetForDrag(
-                pullPts, DKGlassTabBarCurrentFeedShown(), gFeedDragStartedCompact ? 1 : 0);
+                pullPts, macroP, gFeedDragStartedCompact ? 1 : 0);
             gTikTokMicroCrossedZero = 0;
         }
     }

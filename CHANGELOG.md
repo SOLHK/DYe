@@ -9,7 +9,7 @@
   - 修复：液态玻璃档严禁在 `gBar.layer` / `gPlusKey.layer` 上设置任何阴影（仅在柔性粉雾档安全调制既有 `DKVideoMatteBackdropLayer` 阴影）；将带 `.mask` 的渐变描边替换为无遮罩纯双弧 `CAShapeLayer`（`fillColor = NULL`，零离屏合成、零 `CGColor` 数组重建，每帧仅更新 2 个 GPU 浮点 `opacity`，静息 `hidden = YES`）。
 - **彻底消除 TikTok 宏/微通道纵向反向打架与松手 5pt 骤降（`DKTikTokDockLiquid.h` / `DKGlassTabBar.xm`）**：
   - 真机 `probe/tabbar.txt` 实证定位：`2.0.2beta11` 中微上提通道（`-5.4pt`）在宏收缩至 100% 时仍未退出，导致 `dockTop` 在 `75%→100%` 倒涨 `-1.50pt`（`877.93 → 876.44`），松手后又骤降 `+5.16pt` 至 `881.60pt` 并连带整套视频 HUD 剧烈上下抖动。
-  - 修复：引入过零严格 C1 连续的 `DKTikTokMicroTargetForDrag` 宏/微交接模型，起手微幅区保持完整细腻上提悬浮/下拉压缩反馈，进入宏展开/收缩行程（`travel ∈ [0.08, 0.48]`）平滑移交控制权至宏曲线，确保 `0%→100%` 与 `100%→0%` 全程单调推进、零折返、零松手骤降。
+  - 修复：引入过零严格 C1 连续的 `DKTikTokMicroTargetForDrag` 宏/微交接模型，起手微幅区保持完整细腻上提悬浮/下拉压缩反馈，进入宏展开/收缩行程（`travel ∈ [0.04, 0.36]`，耦合实时跟手目标）平滑移交控制权至宏曲线，确保 `0%→100%` 与 `100%→0%` 全程单调推进、零折返、零松手骤降。
 - **彻底根治 120Hz 进度条布局风暴、1pt 阶梯跳动与 0.50pt 像素量化反馈环（`DKProgressOffset.xm` / `DKGlassTabBar.h`）**：
   - 真机 `probe/tabbar.txt` 实证定位：TikTok 与 SiriAI 滑动期间，每帧调用 `[state reapplyCurrentStateAppearance]` 既导致抖音对 `slider.frame` 执行整数像素取整（引发 1pt 阶梯跳动与 `0.50pt` 原生底边回流震荡），又触发 `AWEPlayInteractionViewController viewDidLayoutSubviews` 级联将 `needsTextMeasurement` 置脏，在 120Hz 主线程反复执行全树 `NSLayoutManager` 文本测量。
   - 修复：按稳定 `(container, itemID, rootBounds, containerBottom)` 单次锚定 `record.nativeTrackBottom`，阻断像素取整反馈循环；在 `DKGlassTabBarFeedMotionBusy()` 期间通过 `DKAdjustSetDockTranslation(container, ...)` 纯 GPU 浮点平移进度条容器（与 Dock、左右/底部文案在同一 `CATransaction` 原子提交，零 `reapplyCurrentStateAppearance`、零 `viewDidLayoutSubviews` 布局重算、零 1pt 阶梯跳动），落定或进度拖动接管时一次性回写原生 `slider.frame` 并执行延后文本测量。
