@@ -11,11 +11,6 @@
 static NSTimeInterval gDKSmartCleanImmersiveDelay = 2.5;
 static const NSUInteger kDKSmartCleanMaxOutcomeRecords = 64;
 
-void DKSmartCleanSetImmersiveDelay(NSTimeInterval seconds) {
-    if (!isfinite(seconds) || seconds < 0.0) seconds = 2.5;
-    gDKSmartCleanImmersiveDelay = seconds;
-}
-
 static DKSmartCleanRule DKSmartCleanUnchanged(void) {
     return (DKSmartCleanRule){DKSmartCleanVisibilityInherit, 1.0, DKSmartCleanRuleSourceNone, NO};
 }
@@ -43,6 +38,7 @@ static DKSmartCleanRule DKSmartCleanUnchanged(void) {
 @property (nonatomic) NSUInteger configVersion;
 @property (nonatomic) NSUInteger lastAppliedConfigVersion;
 @property (nonatomic) NSUInteger timerGeneration;
+@property (nonatomic, strong) NSTimer *immersiveTimer;
 @property (nonatomic) BOOL displaying;
 @property (nonatomic) BOOL paused;
 @property (nonatomic) BOOL captionExpanded;
@@ -54,6 +50,9 @@ static DKSmartCleanRule DKSmartCleanUnchanged(void) {
 @end
 
 @implementation DKSmartCleanPageSession
+- (void)dealloc {
+    [_immersiveTimer invalidate];
+}
 @end
 
 @interface DKSmartCleanWindowContext : NSObject
@@ -80,6 +79,23 @@ static NSMapTable<UIWindow *, DKSmartCleanWindowContext *> *gSmartCleanWindows;
 static NSMapTable<UIViewController *, DKSmartCleanPageSession *> *gSmartCleanPageSessions;
 static __weak UIWindow *gSmartCleanLastWindow;
 static BOOL gSmartCleanAppInactive = NO;
+
+static void DKSmartCleanCancelImmersiveTimer(DKSmartCleanPageSession *session) {
+    if (!session) return;
+    session.timerGeneration++;
+    [session.immersiveTimer invalidate];
+    session.immersiveTimer = nil;
+}
+
+void DKSmartCleanSetImmersiveDelay(NSTimeInterval seconds) {
+    if (!isfinite(seconds) || seconds < 0.0) seconds = 2.5;
+    gDKSmartCleanImmersiveDelay = seconds;
+    if (NSThread.isMainThread && gSmartCleanPageSessions) {
+        for (UIViewController *page in gSmartCleanPageSessions.keyEnumerator.allObjects) {
+            DKSmartCleanCancelImmersiveTimer([gSmartCleanPageSessions objectForKey:page]);
+        }
+    }
+}
 
 static NSMutableDictionary<NSString *, dispatch_block_t> *gSmartCleanRefreshers;
 static NSMutableSet<NSString *> *gSmartCleanPendingOwners;
@@ -406,7 +422,7 @@ static void DKSmartCleanReconcileSession(DKSmartCleanPageSession *session) {
         && state == DKSmartCleanStateNormalWatching;
 
     if (!canImmerse) {
-        session.timerGeneration++;
+        DKSmartCleanCancelImmersiveTimer(session);
         BOOL wasCore = session.immersiveCoreActive;
         session.immersiveCoreActive = NO;
         DKSmartCleanNotifyRecallOverlay(session);
@@ -419,26 +435,38 @@ static void DKSmartCleanReconcileSession(DKSmartCleanPageSession *session) {
         return;
     }
 
-    // 安排可取消的 2.5s 安全观看延迟；绑定 window / controller / workID / configVersion / timerGeneration。
-    NSUInteger ticket = ++session.timerGeneration;
     NSUInteger cfgVer = DKSmartCleanConfigVersion();
+    UIWindow *currentWindow = session.page.viewIfLoaded.window;
+    if (session.immersiveTimer.isValid && session.configVersion == cfgVer && session.window == currentWindow) {
+        return;
+    }
+
+    // 安排可取消的 2.5s 安全观看延迟（主线程 RunLoop DefaultMode NSTimer：滚动追踪时自动延后，取消立即销毁）；
+    // 绑定 window / controller / workID / configVersion / timerGeneration。
+    DKSmartCleanCancelImmersiveTimer(session);
+    NSUInteger ticket = session.timerGeneration;
+    session.configVersion = cfgVer;
+    session.window = currentWindow;
     NSString *workID = [session.workID copy];
     __weak UIViewController *weakPage = session.page;
-    __weak UIWindow *weakWindow = session.page.viewIfLoaded.window;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(gDKSmartCleanImmersiveDelay * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
+    __weak UIWindow *weakWindow = currentWindow;
+    session.immersiveTimer = [NSTimer scheduledTimerWithTimeInterval:gDKSmartCleanImmersiveDelay
+                                                             repeats:NO
+                                                               block:^(NSTimer *timer) {
         UIViewController *strongPage = weakPage;
         UIWindow *strongWindow = weakWindow;
         if (!strongPage || !strongWindow || strongPage.viewIfLoaded.window != strongWindow) return;
         DKSmartCleanPageSession *live = [gSmartCleanPageSessions objectForKey:strongPage];
-        if (!live || live.timerGeneration != ticket || cfgVer != DKSmartCleanConfigVersion()) return;
+        if (!live) return;
+        if (live.immersiveTimer == timer) live.immersiveTimer = nil;
+        if (live.timerGeneration != ticket || cfgVer != DKSmartCleanConfigVersion()) return;
         if (workID.length && live.workID.length && ![workID isEqualToString:live.workID]) return;
         if (DKSmartCleanComputeState(live) != DKSmartCleanStateNormalWatching) return;
         if (!DKSmartCleanEnabled() || DKSmartCleanCurrentMode() != DKSmartCleanModeImmersive) return;
         live.immersiveCoreActive = YES;
         DKSmartCleanNotifyRecallOverlay(live);
         DKSmartCleanRefreshImmersiveOwners();
-    });
+    }];
 }
 
 DKSmartCleanInteractionState DKSmartCleanStateForPage(UIViewController *page) {
@@ -474,7 +502,7 @@ void DKSmartCleanSetTemporarilyRecalledForPage(UIViewController *page, BOOL reca
     DKSmartCleanPageSession *session = DKSmartCleanSessionForPage(page, YES);
     if (session.recalled == recalled && (!recalled || !session.immersiveCoreActive)) return;
     session.recalled = recalled;
-    session.timerGeneration++;
+    DKSmartCleanCancelImmersiveTimer(session);
     if (recalled) {
         session.immersiveCoreActive = NO;
         DKSmartCleanNotifyRecallOverlay(session);
@@ -546,7 +574,7 @@ void DKSmartCleanPageDidSwitchWork(UIViewController *page, NSString *workID) {
     session.captionExpanded = NO;
     session.progressSliding = NO;
     session.immersiveCoreActive = NO;
-    session.timerGeneration++;
+    DKSmartCleanCancelImmersiveTimer(session);
     DKSmartCleanNotifyRecallOverlay(session);
     DKSmartCleanReconcileSession(session);
 }
@@ -574,7 +602,7 @@ void DKSmartCleanPageDidDisappear(UIViewController *page) {
     DKSmartCleanPageSession *session = DKSmartCleanSessionForPage(page, NO);
     if (!session) return;
     session.displaying = NO;
-    session.timerGeneration++;
+    DKSmartCleanCancelImmersiveTimer(session);
     session.immersiveCoreActive = NO;
     session.recalled = NO;
     DKSmartCleanNotifyRecallOverlay(session);
@@ -669,7 +697,7 @@ void DKSmartCleanOwnerConfigurationDidChange(NSString *owner) {
         DKSmartCleanPageSession *session = [gSmartCleanPageSessions objectForKey:page];
         if (!session) continue;
         session.configVersion = latest;
-        session.timerGeneration++;
+        DKSmartCleanCancelImmersiveTimer(session);
         session.recalled = NO;
         session.immersiveCoreActive = NO;
         DKSmartCleanReconcileSession(session);
@@ -703,7 +731,7 @@ void DKSmartCleanPlaybackDidChange(UIViewController *page, BOOL displaying) {
                 session.captionExpanded = NO;
                 session.progressSliding = NO;
                 session.immersiveCoreActive = NO;
-                session.timerGeneration++;
+                DKSmartCleanCancelImmersiveTimer(session);
             }
             if (workID.length) session.workID = workID;
             session.scene = scene;
@@ -725,7 +753,7 @@ void DKSmartCleanPlaybackDidChange(UIViewController *page, BOOL displaying) {
             session.displaying = NO;
             session.recalled = NO;
             session.immersiveCoreActive = NO;
-            session.timerGeneration++;
+            DKSmartCleanCancelImmersiveTimer(session);
             DKSmartCleanNotifyRecallOverlay(session);
         }
         if (context.lastView == root) {
