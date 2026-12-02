@@ -115,6 +115,7 @@ static CGFloat gFeedDragTarget = 0.0;
 static CFTimeInterval gFeedLastFrame = 0.0;
 static double gFeedDragVelocity = 0.0;
 static CGFloat gFeedOvertravel = 0.0;
+static double gFeedStretch = 0.0;
 static BOOL gFeedCancelReturn = NO;
 static double gFeedDragSpeed = 0.0;
 static double gFeedReleaseSpeed = 380.0;
@@ -971,6 +972,14 @@ static void DKGlassSyncPlusIcon(UIView *button) {
 - (void)forwardSelectionAtIndex:(NSUInteger)index;
 @end
 
+static BOOL DKGlassFeedHasNonRestState(void) {
+    return gFeedCompact || gFeedFollowing
+        || fabs(gFeedProgress) > 1e-4
+        || fabs(gFeedOvertravel) > 1e-4
+        || fabs(gFeedStretch) > 1e-4
+        || fabs(gFeedDragVelocity) > 1e-4;
+}
+
 // 零延迟点击识别器：保留 iOS 26 悬浮胶囊原生按压高光与透镜拖动手势（cancelsTouchesInView=NO），
 // 在轻点离手瞬间即刻切页并同步展开紧凑底栏，消除原生 UITabBar 委托 0.2~0.3s 延迟。
 @interface DKGlassFastTapRecognizer : UIGestureRecognizer
@@ -1047,7 +1056,7 @@ static void DKGlassSyncPlusIcon(UIView *button) {
     gPendingTabDeadline = now + 0.42;
     gFastTapForwardedIndex = index;
     gFastTapForwardedTime = now;
-    if (DKTabBarCollapseUsesFeedMotion(gHostSide) && (gFeedCompact || gFeedProgress > 0.01)) {
+    if (DKTabBarCollapseUsesFeedMotion(gHostSide) && DKGlassFeedHasNonRestState()) {
         if (gFeedFollowing) DKTabBarCollapseResetFeedGesture();
         DKGlassTabBarSetFeedCompact(NO, YES);
     }
@@ -1070,7 +1079,7 @@ static void DKGlassSyncPlusIcon(UIView *button) {
 
 // 拍摄不是页面，走抖音自己的拍摄回调，传它自己的按钮。
 - (void)plusKeyDidTap {
-    if (DKTabBarCollapseUsesFeedMotion(gHostSide) && (gFeedCompact || gFeedProgress > 0.01)) {
+    if (DKTabBarCollapseUsesFeedMotion(gHostSide) && DKGlassFeedHasNonRestState()) {
         if (gFeedFollowing) DKTabBarCollapseResetFeedGesture();
         DKGlassTabBarSetFeedCompact(NO, YES);
     }
@@ -1092,7 +1101,7 @@ static void DKGlassSyncPlusIcon(UIView *button) {
     DKGlassSyncFeedCaptionColors();
     gPendingTabIndex = index;
     gPendingTabDeadline = now + 0.42;
-    if (DKTabBarCollapseUsesFeedMotion(gHostSide) && (gFeedCompact || gFeedProgress > 0.01)) {
+    if (DKTabBarCollapseUsesFeedMotion(gHostSide) && DKGlassFeedHasNonRestState()) {
         if (gFeedFollowing) DKTabBarCollapseResetFeedGesture();
         DKGlassTabBarSetFeedCompact(NO, YES);
     }
@@ -1591,13 +1600,27 @@ static void DKGlassPlaceCollapsePlatter(UIView *collapse, CGFloat barWidth, CGFl
     DKGlassPrepareCollapseContent(collapse);
 }
 
-// UIKit 在选中透镜内外各画一套按钮。按物理位置合并重复项，让两套标题对应同一个 tab。
+// UIKit 在选中透镜内外各画一套按钮。按物理位置合并重复项，让两套标题对应同一个 tab，
+// 并按相邻列真实间距收敛标题最大宽度，防止不同标题长度或缩短胶囊时相邻项发生横向重叠。
 static void DKGlassPrepareFeedItems(UIView *platter, NSMutableArray<UIView *> *buttons) {
     [buttons sortUsingComparator:^NSComparisonResult(UIView *left, UIView *right) {
         CGFloat ax = [platter convertPoint:left.center fromView:left.superview].x;
         CGFloat bx = [platter convertPoint:right.center fromView:right.superview].x;
         return ax < bx ? NSOrderedAscending : (ax > bx ? NSOrderedDescending : NSOrderedSame);
     }];
+
+    CGFloat minPitch = CGFLOAT_MAX;
+    CGFloat prevUniqueX = -CGFLOAT_MAX;
+    for (UIView *button in buttons) {
+        CGFloat x = [platter convertPoint:button.center fromView:button.superview].x;
+        if (prevUniqueX == -CGFLOAT_MAX) {
+            prevUniqueX = x;
+        } else if (fabs(x - prevUniqueX) > 0.5) {
+            CGFloat pitch = fabs(x - prevUniqueX);
+            if (pitch < minPitch) minPitch = pitch;
+            prevUniqueX = x;
+        }
+    }
 
     NSArray<UITabBarItem *> *items = gBar.items;
     BOOL rtl = gBar.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
@@ -1631,7 +1654,8 @@ static void DKGlassPrepareFeedItems(UIView *platter, NSMutableArray<UIView *> *b
             caption.font = [UIFont systemFontOfSize:kDKItemCaptionFontSize weight:UIFontWeightSemibold];
             caption.textAlignment = NSTextAlignmentCenter;
             caption.adjustsFontSizeToFitWidth = YES;
-            caption.minimumScaleFactor = 0.78;
+            caption.minimumScaleFactor = 0.68;
+            caption.lineBreakMode = NSLineBreakByTruncatingTail;
             caption.userInteractionEnabled = NO;
             caption.isAccessibilityElement = NO;
             [button addSubview:caption];
@@ -1640,10 +1664,18 @@ static void DKGlassPrepareFeedItems(UIView *platter, NSMutableArray<UIView *> *b
         UILabel *caption = part.caption;
         if (caption) {
             if (caption.hidden == captionWanted) caption.hidden = !captionWanted;
+            if (!captionWanted) {
+                if (fabs(caption.alpha - 1.0) > 1e-4) caption.alpha = 1.0;
+                if (!CGAffineTransformIsIdentity(caption.transform)) caption.transform = CGAffineTransformIdentity;
+            }
             if (![caption.text isEqualToString:item.accessibilityLabel]) caption.text = item.accessibilityLabel;
             UIColor *ink = DKGlassInkColor(item == gBar.selectedItem);
             if (![caption.textColor isEqual:ink]) caption.textColor = ink;
-            CGRect bounds = CGRectMake(0, 0, MAX(0.0, MIN(kDKTitleMaxWidth, CGRectGetWidth(button.bounds) - 4.0)),
+            CGFloat maxCaptionWidth = MIN(kDKTitleMaxWidth, CGRectGetWidth(button.bounds) - 6.0);
+            if (minPitch < CGFLOAT_MAX) {
+                maxCaptionWidth = MIN(maxCaptionWidth, minPitch - 6.0);
+            }
+            CGRect bounds = CGRectMake(0, 0, MAX(24.0, maxCaptionWidth),
                                        ceil(caption.font.lineHeight));
             CGPoint center = CGPointMake(CGRectGetMidX(button.bounds), CGRectGetMidY(button.bounds));
             if (!CGRectEqualToRect(caption.bounds, bounds)) caption.bounds = bounds;
@@ -1670,20 +1702,20 @@ static BOOL DKGlassPointNear(CGPoint a, CGPoint b) {
     return fabs(a.x - b.x) <= 1e-3 && fabs(a.y - b.y) <= 1e-3;
 }
 
-static void DKGlassApplyFeedItems(CGFloat sx, CGFloat sy, CGFloat glyphScale, CGFloat itemCollapseProgress,
-                                  CGFloat captionAlpha, CGFloat contentAlpha) {
-    // 原位同步缩放：标题文字固定在下方自身槽位就地等比缩放淡出，绝不上移与图标叠压；图标待下方净空释放后顺滑居中。
+static void DKGlassApplyFeedItemsExplicit(CGFloat sx, CGFloat sy, CGFloat glyphScale,
+                                          CGFloat iconBaseY, CGFloat captionBaseY,
+                                          CGFloat captionRelScale, CGFloat captionAlpha,
+                                          CGFloat contentAlpha) {
+    // 图标通过按钮子层变换保持 1:1 视觉等比与独立缩放节奏，文字保持基线稳定并在下方原位独立淡出/恢复，绝不干预选中透镜动画。
     CGFloat safeSx = MAX(0.001, isfinite(sx) ? sx : 1.0);
     CGFloat safeSy = MAX(0.001, isfinite(sy) ? sy : 1.0);
     CGFloat safeGlyph = MAX(0.001, isfinite(glyphScale) ? glyphScale : safeSy);
+    CGFloat safeRelScale = MAX(0.001, isfinite(captionRelScale) ? captionRelScale : 1.0);
     CATransform3D iconOnly = CATransform3DMakeScale(safeGlyph / safeSx, safeGlyph / safeSy, 1.0);
     CATransform3D withCaption = iconOnly;
-    CGFloat iconBaseY = DKFeedIconBaseOffsetY(itemCollapseProgress);
-    CGFloat captionBaseY = DKFeedCaptionBaseOffsetY(itemCollapseProgress);
     withCaption.m42 = (iconBaseY * safeGlyph) / safeSy;
-    CGFloat relScale = DKFeedCaptionScaleFactor(itemCollapseProgress);
     CGFloat captionLocalY = captionBaseY - iconBaseY;
-    CGAffineTransform text = CGAffineTransformMake(relScale, 0.0, 0.0, relScale, 0.0, captionLocalY);
+    CGAffineTransform text = CGAffineTransformMake(safeRelScale, 0.0, 0.0, safeRelScale, 0.0, captionLocalY);
     for (DKFeedDockItemView *part in gFeedDockItems) {
         UILabel *caption = part.caption;
         BOOL hasCaption = caption && !caption.hidden;
@@ -1696,6 +1728,15 @@ static void DKGlassApplyFeedItems(CGFloat sx, CGFloat sy, CGFloat glyphScale, CG
             if (!DKGlassTransformNear(caption.transform, text)) caption.transform = text;
         }
     }
+}
+
+static void DKGlassApplyFeedItems(CGFloat sx, CGFloat sy, CGFloat glyphScale, CGFloat itemCollapseProgress,
+                                  CGFloat captionAlpha, CGFloat contentAlpha) {
+    DKGlassApplyFeedItemsExplicit(sx, sy, glyphScale,
+                                  DKFeedIconBaseOffsetY(itemCollapseProgress),
+                                  DKFeedCaptionBaseOffsetY(itemCollapseProgress),
+                                  DKFeedCaptionScaleFactor(itemCollapseProgress),
+                                  captionAlpha, contentAlpha);
 }
 
 static void DKGlassSetViewGeometry(UIView *view, CGAffineTransform transform, CGPoint center) {
@@ -1800,42 +1841,51 @@ static void DKGlassApplySiriaiMotion(CGFloat progress) {
 // 拖动和回弹只更新现有视图的变换与透明度，整帧包裹在单次无动画事务内提交，防止被宿主动画块接管造成闪烁。
 static void DKGlassApplyFeedMotion(CGFloat progress) {
     CGFloat width = CGRectGetWidth(gFeedCapsuleAtRest);
-    if (width <= 0.0) return;
+    CGFloat height = CGRectGetHeight(gFeedCapsuleAtRest);
+    if (width <= 0.0 || height <= 0.0) return;
     CGFloat geometry = MIN(1.0, MAX(0.0, progress));
     gFeedProgress = geometry;
     if (gHostSide == DKTabBarCollapseSideSiriai) {
         DKGlassApplySiriaiMotion(geometry);
         return;
     }
-    CGFloat scaleProgress = DKTikTokScaleProgress(geometry + gFeedOvertravel);
-    CGFloat sx = 1.0 + (gFeedCompactCapsuleWidth / width - 1.0) * scaleProgress;
-    CGFloat sy = 1.0 - (1.0 - kDKFeedCompactHeight) * scaleProgress;
-    CGFloat height = CGRectGetHeight(gFeedCapsuleAtRest);
     BOOL hasCamera = !CGRectIsEmpty(gFeedCameraAtRest);
     CGFloat camera = hasCamera ? CGRectGetWidth(gFeedCameraAtRest) : 0.0;
     CGFloat gap = hasCamera ? kDKPlusKeyGap : 0.0;
-    CGFloat dynamicGap = hasCamera ? gap * sy : 0.0;
-    CGFloat groupCenterX = CGRectGetMinX(gFeedCapsuleAtRest) + (width + gap + camera) / 2.0;
-    CGFloat left = groupCenterX - (width * sx + dynamicGap + camera * sy) / 2.0;
-    CGFloat verticalDrop = 2.4 * MAX(-0.18, MIN(1.18, scaleProgress)) * gFeedBaseScale;
+    CGFloat restLeft = CGRectGetMinX(gFeedCapsuleAtRest);
+    CGFloat restTop = CGRectGetMinY(gFeedCapsuleAtRest);
+    DKTikTokDockGeometry shape = DKTikTokDockShape(
+        width, height, gFeedCompactCapsuleWidth, camera, gap, gFeedBaseScale,
+        geometry + gFeedOvertravel, gFeedStretch);
+    if (shape.capsuleWidth <= 0.0 || shape.capsuleHeight <= 0.0) return;
+    CGFloat sx = (CGFloat)shape.scaleX;
+    CGFloat sy = (CGFloat)shape.scaleY;
     CGPoint baseCenter = CGPointMake(CGRectGetMidX(gFeedCapsuleAtRest), CGRectGetMidY(gFeedCapsuleAtRest));
-    CGPoint capsuleCenter = CGPointMake(left + width * sx / 2.0, baseCenter.y + verticalDrop);
+    CGPoint capsuleCenter = CGPointMake(restLeft + (CGFloat)shape.capsuleCenterX,
+                                        restTop + (CGFloat)shape.capsuleCenterY);
     CGPoint center = CGPointMake(capsuleCenter.x + (gFeedHostAtRest.x - baseCenter.x) * sx,
                                  capsuleCenter.y + (gFeedHostAtRest.y - baseCenter.y) * sy);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     [UIView performWithoutAnimation:^{
         DKGlassSetViewGeometry(gBar, CGAffineTransformMakeScale(gFeedBaseScale * sx, gFeedBaseScale * sy), center);
-        gCapsuleFrame = CGRectMake(left, capsuleCenter.y - height * sy / 2.0, width * sx, height * sy);
+        if (gPlatter && fabs(gPlatter.alpha - 1.0) > 1e-4) gPlatter.alpha = 1.0;
+        if (gBar.accessibilityElementsHidden) gBar.accessibilityElementsHidden = NO;
+        gCapsuleFrame = CGRectMake(capsuleCenter.x - (CGFloat)shape.capsuleWidth * 0.5,
+                                   capsuleCenter.y - (CGFloat)shape.capsuleHeight * 0.5,
+                                   (CGFloat)shape.capsuleWidth, (CGFloat)shape.capsuleHeight);
 
-        // 胶囊、选中按钮、右侧圆键、全部图标与标题文字统一由同一连续 scaleProgress 同步驱动（含越界回弹）。
-        CGFloat alpha = DKFeedCaptionAlpha(scaleProgress);
-        CGFloat glyphScale = MAX(0.65, MIN(1.15, sy));
-        DKGlassApplyFeedItems(sx, sy, glyphScale, scaleProgress, alpha, 1.0);
+        // 胶囊液态形变、图标独立缩放居中、文字提前基线稳定淡出、右侧拍摄圆键全部由同一 DKTikTokDockShape 原子驱动。
+        DKGlassApplyFeedItemsExplicit(sx, sy, (CGFloat)shape.iconScale,
+                                      (CGFloat)shape.iconOffsetY, (CGFloat)shape.captionOffsetY,
+                                      (CGFloat)shape.captionScale, (CGFloat)shape.captionAlpha, 1.0);
         if (hasCamera) {
-            CGPoint cameraCenter = CGPointMake(left + width * sx + dynamicGap + camera * sy / 2.0,
-                                               CGRectGetMidY(gFeedCameraAtRest) + verticalDrop);
-            DKGlassSetViewGeometry(gPlusKey, CGAffineTransformMakeScale(sy, sy), cameraCenter);
+            CGFloat cameraScale = (CGFloat)shape.cameraScale;
+            CGPoint cameraCenter = CGPointMake(restLeft + (CGFloat)shape.cameraX,
+                                               restTop + (CGFloat)shape.cameraY);
+            DKGlassSetViewGeometry(gPlusKey, CGAffineTransformMakeScale(cameraScale, cameraScale), cameraCenter);
+            if (fabs(gPlusKey.alpha - 1.0) > 1e-4) gPlusKey.alpha = 1.0;
+            if (gPlusKey.accessibilityElementsHidden) gPlusKey.accessibilityElementsHidden = NO;
             if (!CGAffineTransformIsIdentity(gPlusIcon.transform)) gPlusIcon.transform = CGAffineTransformIdentity;
             if (!CGAffineTransformIsIdentity(gPlusAccent.transform)) gPlusAccent.transform = CGAffineTransformIdentity;
         }
@@ -1935,8 +1985,9 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
                 gFeedCapsuleAtRest = capsuleFrame;
                 gFeedHostAtRest = center;
                 gFeedCameraAtRest = available ? keyFrame : CGRectZero;
-                CGFloat accessory = available ? (kDKPlusKeyGap + diameter) * kDKFeedCompactHeight : 0.0;
-                gFeedCompactCapsuleWidth = MAX(MIN(capsuleWidth, count * 44.0), group * kDKFeedCompactWidth - accessory);
+                CGFloat accessory = available ? (kDKPlusKeyGap * 0.78 + diameter * kDKFeedCompactHeight) : 0.0;
+                CGFloat minItemWidth = 44.0 * MIN(1.0, capsuleScale);
+                gFeedCompactCapsuleWidth = MIN(capsuleWidth, MAX(MIN(capsuleWidth, count * minItemWidth), group * kDKFeedCompactWidth - accessory));
                 if (gHostSide == DKTabBarCollapseSideSiriai) {
                     BOOL hideLine = DKPrefBool(DKKeySiriaiHideLine);
                     if (hideLine != gSiriaiHidesLine) {
@@ -2056,6 +2107,7 @@ static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, NSArray *buttons) {
     gFeedProgress = 0.0;
     gFeedFollowing = NO;
     gFeedOvertravel = 0.0;
+    gFeedStretch = 0.0;
     gFeedDragVelocity = 0.0;
     gFeedCancelReturn = NO;
     gFeedDragSpeed = 0.0;
@@ -2219,7 +2271,11 @@ static void DKGlassUpdate(AWENormalModeTabBar *douyinBar) API_AVAILABLE(ios(26.0
         if (syncAction != DKFeedTabSyncKeep) {
             DKTabBarCollapseResetFeedGesture();
             gFeedSelectedTab = selectedTab;
-            // 切页时保持丝滑弹性展开，不再硬切断帧；换底栏实例才瞬时复位。
+            // 切页时清理旧页面遗留的拖拽动量与液态拉伸状态，保持新页面丝滑弹性展开；换底栏实例才瞬时复位。
+            gFeedCancelReturn = NO;
+            gFeedReleaseSpeed = 380.0;
+            if (gFeedDragVelocity > 0.0) gFeedDragVelocity = 0.0;
+            gFeedStretch = 0.0;
             DKGlassTabBarSetFeedCompact(NO, syncAction == DKFeedTabSyncResetAnimate);
         } else {
             // 冷启动首次挂载或 selectedViewController 晚就绪时，绝不打断已开始的视频流首滑。
@@ -2290,6 +2346,8 @@ static void DKGlassFinishFeedMotion(void) {
     gFeedDragVelocity = 0.0;
     gFeedDragSpeed = 0.0;
     gFeedOvertravel = 0.0;
+    gFeedStretch = 0.0;
+    gFeedCancelReturn = NO;
     gSiriaiMaterialProgress = (gHostSide == DKTabBarCollapseSideSiriai && gFeedCompact)
         ? DKGlassFeedRestTarget(YES) : 1.0;
     DKGlassApplyFeedMotion(gFeedCompact ? 1.0 : 0.0);
@@ -2327,15 +2385,21 @@ static void DKGlassFinishFeedMotion(void) {
     double shown = DKGlassTabBarFeedProgress();
     double prevGeometry = gFeedProgress;
     double prevOvertravel = gFeedOvertravel;
+    double prevStretch = gFeedStretch;
     double prevMaterial = gSiriaiMaterialProgress;
 
     if (UIAccessibilityIsReduceMotionEnabled()) {
         shown = goal;
         gFeedDragVelocity = 0.0;
-    } else if (shown != goal || fabs(gFeedDragVelocity) > 0.0) {
-        DKFeedSpringConfig cfg = DKFeedResolveSpringConfig(gFeedFollowing ? 1 : 0,
-            gFeedCancelReturn ? 1 : 0, gFeedFollowing ? gFeedDragSpeed : gFeedReleaseSpeed, siriai ? 1 : 0);
-        shown = DKFeedSpringStepConfigured(shown, goal, &gFeedDragVelocity, dt, cfg);
+        gFeedStretch = 0.0;
+    } else {
+        double prevVel = gFeedDragVelocity;
+        if (shown != goal || fabs(gFeedDragVelocity) > 0.0) {
+            DKFeedSpringConfig cfg = DKFeedResolveSpringConfig(gFeedFollowing ? 1 : 0,
+                gFeedCancelReturn ? 1 : 0, gFeedFollowing ? gFeedDragSpeed : gFeedReleaseSpeed, siriai ? 1 : 0);
+            shown = DKFeedSpringStepConfigured(shown, goal, &gFeedDragVelocity, dt, cfg);
+        }
+        gFeedStretch = siriai ? 0.0 : DKTikTokStretchStep(gFeedStretch, 0.5 * (prevVel + gFeedDragVelocity), dt);
     }
 
     double geometry = MIN(1.0, MAX(0.0, shown));
@@ -2370,12 +2434,13 @@ static void DKGlassFinishFeedMotion(void) {
 
     BOOL visualChanged = fabs(geometry - prevGeometry) > 1e-6
         || fabs(gFeedOvertravel - prevOvertravel) > 1e-6
+        || (!siriai && fabs(gFeedStretch - prevStretch) > 1e-6)
         || (siriai && fabs(gSiriaiMaterialProgress - prevMaterial) > 1e-6);
     if (visualChanged) {
         DKGlassApplyFeedMotion(geometry);
     }
 
-    BOOL springSettled = (shown == goal && gFeedDragVelocity == 0.0);
+    BOOL springSettled = (shown == goal && gFeedDragVelocity == 0.0 && (siriai || fabs(gFeedStretch) <= 1e-4));
     BOOL matSettled = !siriai || fabs(gSiriaiMaterialProgress - expectedMaterial) <= 1e-5;
     if (!springSettled || !matSettled) return;
 
@@ -2422,6 +2487,7 @@ BOOL DKGlassTabBarBeginFeedDrag(BOOL *caughtMotion) {
     BOOL active = gFeedDisplayLink && !gFeedDisplayLink.paused
         && (fabs(gFeedProgress - restGoal) > 1e-4
             || fabs(gFeedOvertravel) > 1e-4
+            || fabs(gFeedStretch) > 1e-4
             || fabs(gFeedDragVelocity) > 1e-4);
     BOOL keepSiriaiFaded = (gHostSide == DKTabBarCollapseSideSiriai)
         && gFeedCompact && gSiriaiHidesLine
@@ -2434,7 +2500,9 @@ BOOL DKGlassTabBarBeginFeedDrag(BOOL *caughtMotion) {
     gFeedCancelReturn = NO;
     gFeedDragSpeed = 0.0;
     // 接手正在运行的弹簧时以当前姿态为跟手锚点，避免起手瞬间生硬猛冲；同时立即预热 120Hz DisplayLink。
-    gFeedDragTarget = active ? DKGlassTabBarCurrentFeedShown() : restGoal;
+    gFeedDragTarget = active
+        ? ((gHostSide == DKTabBarCollapseSideFeed) ? DKGlassTabBarFeedProgress() : DKGlassTabBarCurrentFeedShown())
+        : restGoal;
     DKGlassStartFeedDisplayLink();
     if (caughtMotion) *caughtMotion = active;
     return YES;
@@ -2450,7 +2518,9 @@ void DKGlassTabBarReconcileFeedIdle(BOOL hasActivePan) {
 
 void DKGlassTabBarUpdateFeedDragTarget(CGFloat target, CGFloat velocityY) {
     if (!gFeedFollowing) return;
-    CGFloat clamped = MIN(1.0, MAX(0.0, target));
+    CGFloat minTarget = (gHostSide == DKTabBarCollapseSideFeed) ? -0.08 : 0.0;
+    CGFloat maxTarget = (gHostSide == DKTabBarCollapseSideFeed) ? 1.08 : 1.0;
+    CGFloat clamped = MIN(maxTarget, MAX(minTarget, target));
     double shown = DKGlassTabBarFeedProgress();
     double speed = isfinite(velocityY) ? fabs(velocityY) : 0.0;
     gFeedDragSpeed = (gFeedDragSpeed <= 0.01) ? speed : (gFeedDragSpeed + (speed - gFeedDragSpeed) * 0.35);
@@ -2460,6 +2530,7 @@ void DKGlassTabBarUpdateFeedDragTarget(CGFloat target, CGFloat velocityY) {
         gSiriaiFadeGeneration++;
     }
     BOOL needsMotion = (shown != clamped) || (fabs(gFeedDragVelocity) > 0.0)
+        || (gHostSide == DKTabBarCollapseSideFeed && fabs(gFeedStretch) > 1e-4)
         || (gHostSide == DKTabBarCollapseSideSiriai && clamped < 1.0 && gSiriaiMaterialProgress > 1.0);
     if (needsMotion) DKGlassStartFeedDisplayLink();
 }
@@ -2486,9 +2557,11 @@ void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated) {
     CGFloat expectedMat = (gHostSide == DKTabBarCollapseSideSiriai && compact)
         ? DKGlassFeedRestTarget(YES) : 1.0;
     CGFloat goal = compact ? 1.0 : 0.0;
+    BOOL stretchSettled = (gHostSide == DKTabBarCollapseSideSiriai) || fabs(gFeedStretch) <= 1e-4;
     if (gFeedCompact == compact && !wasFollowing && animated
         && ((gFeedDisplayLink && !gFeedDisplayLink.paused)
-            || (gFeedProgress == goal && gFeedOvertravel == 0.0 && fabs(gSiriaiMaterialProgress - expectedMat) <= 1e-5))) {
+            || (gFeedProgress == goal && gFeedOvertravel == 0.0 && stretchSettled
+                && fabs(gSiriaiMaterialProgress - expectedMat) <= 1e-5))) {
         return;
     }
     if (!wasFollowing) {
@@ -2501,7 +2574,7 @@ void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated) {
 
     if (!animated || !gBar.window || UIAccessibilityIsReduceMotionEnabled()
         || (gFeedProgress == goal && gFeedOvertravel == 0.0 && fabs(gFeedDragVelocity) == 0.0
-            && fabs(gSiriaiMaterialProgress - expectedMat) <= 1e-5)) {
+            && stretchSettled && fabs(gSiriaiMaterialProgress - expectedMat) <= 1e-5)) {
         DKGlassFinishFeedMotion();
         return;
     }

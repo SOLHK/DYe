@@ -173,7 +173,9 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
             if (state == UIGestureRecognizerStateEnded) [self resetFeedGesture];
             return;
         }
-        BOOL anchorOrigin = (state != UIGestureRecognizerStateEnded) && (caughtMotion || _feedPendingFromChanged);
+        CGPoint currentTranslation = [pan translationInView:table.window];
+        BOOL anchorOrigin = (state != UIGestureRecognizerStateEnded)
+            && (caughtMotion || (_feedPendingFromChanged && fabs(currentTranslation.y) > DKFeedDragStroke));
         _feedPendingPan = nil;
         _feedPendingWindow = nil;
         _feedPendingFromChanged = NO;
@@ -181,7 +183,7 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
         BOOL startedCompact = DKGlassTabBarFeedCompact();
         DKFeedPanReset(&_feedState, startedCompact ? 1 : 0, caughtMotion ? 1 : 0,
                        DKGlassTabBarCurrentFeedShown());
-        _feedPanOrigin = anchorOrigin ? [pan translationInView:table.window] : CGPointZero;
+        _feedPanOrigin = anchorOrigin ? currentTranslation : CGPointZero;
     }
 
     if (_feedPan != pan) return;
@@ -205,9 +207,13 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
     switch (decision.action) {
         case DKFeedPanActionNone:
             break;
-        case DKFeedPanActionUpdate:
-            DKGlassTabBarUpdateFeedDragTarget((CGFloat)decision.dragTarget, rawVelY);
+        case DKFeedPanActionUpdate: {
+            CGFloat target = (_feedSide == DKTabBarCollapseSideFeed)
+                ? (CGFloat)decision.tiktokDragTarget
+                : (CGFloat)decision.dragTarget;
+            DKGlassTabBarUpdateFeedDragTarget(target, rawVelY);
             break;
+        }
         case DKFeedPanActionCancel:
             [self finishFeedPanCompact:(decision.targetCompact != 0) cancelReturn:YES velocity:0.0];
             break;
@@ -265,7 +271,9 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
             if (state == UIGestureRecognizerStateEnded) [self resetFeedGesture];
             return;
         }
-        BOOL anchorOrigin = (state != UIGestureRecognizerStateEnded) && (caughtMotion || _feedPendingFromChanged);
+        CGPoint currentTranslation = [pan translationInView:window];
+        BOOL anchorOrigin = (state != UIGestureRecognizerStateEnded)
+            && (caughtMotion || (_feedPendingFromChanged && fabs(currentTranslation.y) > DKFeedDragStroke));
         _feedPendingPan = nil;
         _feedPendingWindow = nil;
         _feedPendingFromChanged = NO;
@@ -273,7 +281,7 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
         BOOL startedCompact = DKGlassTabBarFeedCompact();
         DKFeedPanReset(&_feedState, startedCompact ? 1 : 0, caughtMotion ? 1 : 0,
                        DKGlassTabBarCurrentFeedShown());
-        _feedPanOrigin = anchorOrigin ? [pan translationInView:window] : CGPointZero;
+        _feedPanOrigin = anchorOrigin ? currentTranslation : CGPointZero;
     }
 
     if (_feedPan != pan) {
@@ -316,9 +324,13 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
     switch (decision.action) {
         case DKFeedPanActionNone:
             break;
-        case DKFeedPanActionUpdate:
-            DKGlassTabBarUpdateFeedDragTarget((CGFloat)decision.dragTarget, rawVelY);
+        case DKFeedPanActionUpdate: {
+            CGFloat target = (_feedSide == DKTabBarCollapseSideFeed)
+                ? (CGFloat)decision.tiktokDragTarget
+                : (CGFloat)decision.dragTarget;
+            DKGlassTabBarUpdateFeedDragTarget(target, rawVelY);
             break;
+        }
         case DKFeedPanActionCancel:
             [self finishFeedPanCompact:(decision.targetCompact != 0) cancelReturn:YES velocity:0.0];
             break;

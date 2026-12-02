@@ -1,5 +1,7 @@
 #import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import "DKTabBarPagePan.h"
+#import "DKSiriaiDockMotion.h"
 
 static NSUInteger checks;
 static void expect(BOOL condition, NSString *message) {
@@ -281,6 +283,183 @@ static void runTests(UIWindow *window) {
     expect(route == DKTabBarPageTouchRouteIgnore, @"presented modal blocks page Dock pan");
     [tabController dismissViewControllerAnimated:NO completion:nil];
     pumpRunLoop(0.05);
+
+    // 5. TikTok 液态 Dock UIKit 实测几何校验：胶囊形变、拍摄圆键同步（防自定义图标二次缩放）、
+    //    长短标题防重叠、基线稳定、重复布局零偏移、以及动画取消/切页状态完整恢复。
+    [douyinBar removeFromSuperview];
+    UIView *liquidBar = [[UIView alloc] initWithFrame:CGRectMake(0, screenH - 83.0, screenW, 83.0)];
+    [tabController.view addSubview:liquidBar];
+
+    const CGFloat restCapsuleW = 254.0;
+    const CGFloat restCapsuleH = 62.0;
+    const CGFloat restCamD = 62.0;
+    const CGFloat restGap = 12.0;
+    const CGFloat inset = 21.0;
+    const CGFloat restGroupW = restCapsuleW + restGap + restCamD;
+    const CGFloat restGroupLeft = (screenW - restGroupW) * 0.5;
+    const CGFloat compactW = MAX(MIN(restCapsuleW, 4.0 * 44.0),
+                                 restGroupW * 0.81 - (restGap * 0.78 + restCamD * 0.80));
+
+    UIView *capsuleHost = [[UIView alloc] initWithFrame:CGRectMake(restGroupLeft - inset, 0, restCapsuleW + 2.0 * inset, 83.0)];
+    UIView *platter = [[UIView alloc] initWithFrame:CGRectMake(inset, 0, restCapsuleW, restCapsuleH)];
+    [capsuleHost addSubview:platter];
+    [liquidBar addSubview:capsuleHost];
+
+    // 模拟真实 UIKit _UITabButton 布局：每颗宽 94pt，4 项实测相邻中心距约 50.67pt（按钮本身重叠）。
+    NSArray<NSString *> *titles = @[ @"首页", @"朋友", @"消息中心推荐", @"我" ];
+    const CGFloat btnW = 94.0;
+    const CGFloat firstPad = 4.0;
+    const CGFloat pitch = (restCapsuleW - btnW - 2.0 * firstPad) / 3.0;
+    CGFloat maxCaptionW = MAX(24.0, MIN(64.0, MIN(btnW - 6.0, pitch - 6.0)));
+
+    NSMutableArray<UIView *> *tabButtons = [NSMutableArray array];
+    NSMutableArray<UIImageView *> *tabIcons = [NSMutableArray array];
+    NSMutableArray<UILabel *> *tabCaptions = [NSMutableArray array];
+    for (NSUInteger i = 0; i < titles.count; i++) {
+        UIView *btn = [[UIView alloc] initWithFrame:CGRectMake(firstPad + i * pitch, 0, btnW, restCapsuleH)];
+        UIImageView *icon = [[UIImageView alloc] initWithFrame:CGRectMake((btnW - 24.0) * 0.5, (restCapsuleH - 24.0) * 0.5, 24.0, 24.0)];
+        UILabel *caption = [[UILabel alloc] initWithFrame:CGRectZero];
+        caption.font = [UIFont systemFontOfSize:10.0 weight:UIFontWeightSemibold];
+        caption.textAlignment = NSTextAlignmentCenter;
+        caption.adjustsFontSizeToFitWidth = YES;
+        caption.minimumScaleFactor = 0.68;
+        caption.lineBreakMode = NSLineBreakByTruncatingTail;
+        caption.text = titles[i];
+        caption.bounds = CGRectMake(0, 0, maxCaptionW, ceil(caption.font.lineHeight));
+        caption.center = CGPointMake(btnW * 0.5, restCapsuleH * 0.5);
+        [btn addSubview:icon];
+        [btn addSubview:caption];
+        [platter addSubview:btn];
+        [tabButtons addObject:btn];
+        [tabIcons addObject:icon];
+        [tabCaptions addObject:caption];
+    }
+
+    UIView *camKey = [[UIView alloc] initWithFrame:CGRectMake(restGroupLeft + restCapsuleW + restGap, 0, restCamD, restCamD)];
+    UIImageView *customCamIcon = [[UIImageView alloc] initWithFrame:CGRectInset(camKey.bounds, 7.0, 7.0)];
+    [camKey addSubview:customCamIcon];
+    [liquidBar addSubview:camKey];
+
+    CGPoint hostAtRest = capsuleHost.center;
+    CGPoint baseCapsuleCenter = CGPointMake(restGroupLeft + restCapsuleW * 0.5, restCapsuleH * 0.5);
+
+    void (^applyLiquid)(double, double) = ^(double progress, double tension) {
+        DKTikTokDockGeometry s = DKTikTokDockShape(restCapsuleW, restCapsuleH, compactW, restCamD, restGap, 1.0, progress, tension);
+        CGFloat sx = (CGFloat)s.scaleX;
+        CGFloat sy = (CGFloat)s.scaleY;
+        CGPoint capCenter = CGPointMake(restGroupLeft + (CGFloat)s.capsuleCenterX, (CGFloat)s.capsuleCenterY);
+        CGPoint hostCenter = CGPointMake(capCenter.x + (hostAtRest.x - baseCapsuleCenter.x) * sx,
+                                         capCenter.y + (hostAtRest.y - baseCapsuleCenter.y) * sy);
+        capsuleHost.transform = CGAffineTransformMakeScale(sx, sy);
+        capsuleHost.center = hostCenter;
+
+        CGFloat glyph = (CGFloat)s.iconScale;
+        CATransform3D sub = CATransform3DMakeScale(glyph / sx, glyph / sy, 1.0);
+        sub.m42 = ((CGFloat)s.iconOffsetY * glyph) / sy;
+        CGAffineTransform textTf = CGAffineTransformMake((CGFloat)s.captionScale, 0, 0, (CGFloat)s.captionScale,
+                                                         0, (CGFloat)(s.captionOffsetY - s.iconOffsetY));
+        for (NSUInteger i = 0; i < tabButtons.count; i++) {
+            tabButtons[i].layer.sublayerTransform = sub;
+            tabIcons[i].alpha = 1.0;
+            tabCaptions[i].alpha = (CGFloat)s.captionAlpha;
+            tabCaptions[i].transform = textTf;
+        }
+        camKey.transform = CGAffineTransformMakeScale((CGFloat)s.cameraScale, (CGFloat)s.cameraScale);
+        camKey.center = CGPointMake(restGroupLeft + (CGFloat)s.cameraX, (CGFloat)s.cameraY);
+        camKey.alpha = 1.0;
+        customCamIcon.transform = CGAffineTransformIdentity;
+    };
+
+    applyLiquid(0.0, 0.0);
+    CALayer *winLayer = window.layer;
+    CGRect restPlatterWin = [platter.layer convertRect:platter.layer.bounds toLayer:winLayer];
+    CGRect restCamWin = [camKey.layer convertRect:camKey.layer.bounds toLayer:winLayer];
+    CGRect restCustomIconWin = [customCamIcon.layer convertRect:customCamIcon.layer.bounds toLayer:winLayer];
+    CGRect restCap0Win = [tabCaptions[0].layer convertRect:tabCaptions[0].layer.bounds toLayer:winLayer];
+    CGFloat restBaselineWin = CGRectGetMidY(restCap0Win) + 3.5;
+
+    // 1000+ 连续 UIKit / CoreAnimation 渲染几何采样
+    const int uiSamples = 1000;
+    for (int i = 0; i <= uiSamples; i++) {
+        double p = (double)i / (double)uiSamples;
+        double tension = (i > 0 && i < uiSamples) ? (0.45 * sin(M_PI * p)) : 0.0;
+        applyLiquid(p, tension);
+
+        DKTikTokDockGeometry expected = DKTikTokDockShape(restCapsuleW, restCapsuleH, compactW, restCamD, restGap, 1.0, p, tension);
+        CGRect capWin = [platter.layer convertRect:platter.layer.bounds toLayer:winLayer];
+        CGRect camWin = [camKey.layer convertRect:camKey.layer.bounds toLayer:winLayer];
+        CGRect customWin = [customCamIcon.layer convertRect:customCamIcon.layer.bounds toLayer:winLayer];
+        CGRect unionWin = CGRectUnion(capWin, camWin);
+
+        // 整组视觉居中 & 拍摄圆键正圆同步且自定义图标零二次缩放
+        expect(fabs(CGRectGetMidX(unionWin) - screenW * 0.5) < 0.08, @"UIKit Dock union stays visually centered");
+        expect(fabs(CGRectGetWidth(camWin) - CGRectGetHeight(camWin)) < 0.05, @"UIKit camera button remains circular");
+        expect(fabs((CGRectGetMinX(camWin) - CGRectGetMaxX(capWin)) - expected.gap) < 0.08,
+               @"UIKit camera gap matches continuous shape");
+        expect(fabs(CGRectGetWidth(customWin) / CGRectGetWidth(restCustomIconWin) - expected.cameraScale) < 0.002,
+               @"custom camera icon scales once with camera key without double scaling");
+
+        // 相邻图标、相邻长短标题、以及图标与自身标题零重叠；基线稳定
+        for (NSUInteger t = 0; t < tabButtons.count; t++) {
+            CGRect iconWin = [tabIcons[t].layer convertRect:tabIcons[t].layer.bounds toLayer:winLayer];
+            expect(fabs(CGRectGetWidth(iconWin) - CGRectGetHeight(iconWin)) < 0.08,
+                   @"UIKit tab icon keeps 1:1 aspect ratio despite anisotropic capsule stretch");
+            if (t + 1 < tabButtons.count) {
+                CGRect nextIconWin = [tabIcons[t + 1].layer convertRect:tabIcons[t + 1].layer.bounds toLayer:winLayer];
+                expect(CGRectGetMinX(nextIconWin) - CGRectGetMaxX(iconWin) > 6.0,
+                       @"adjacent UIKit tab icons never overlap");
+            }
+            if (tabCaptions[t].alpha > 0.001) {
+                CGRect capLabelWin = [tabCaptions[t].layer convertRect:tabCaptions[t].layer.bounds toLayer:winLayer];
+                CGFloat worldCapScale = (CGFloat)(expected.iconScale * expected.captionScale);
+                CGFloat baselineWin = CGRectGetMidY(capLabelWin) + 3.5 * worldCapScale;
+                expect(fabs(baselineWin - restBaselineWin) < 0.12,
+                       @"UIKit caption baseline stays stable during fade");
+                expect(CGRectGetMinY(capLabelWin) - CGRectGetMaxY(iconWin) > 0.2,
+                       @"UIKit caption box never overlaps icon box");
+                if (t + 1 < tabButtons.count) {
+                    CGRect nextCapWin = [tabCaptions[t + 1].layer convertRect:tabCaptions[t + 1].layer.bounds toLayer:winLayer];
+                    expect(CGRectGetMinX(nextCapWin) - CGRectGetMaxX(capLabelWin) > 1.5,
+                           @"adjacent UIKit captions never overlap regardless of title length");
+                }
+            }
+        }
+    }
+
+    // 重复布局 100 次不产生任何累计偏移
+    applyLiquid(0.42, 0.2);
+    CGRect midCap = [platter.layer convertRect:platter.layer.bounds toLayer:winLayer];
+    CGRect midCam = [camKey.layer convertRect:camKey.layer.bounds toLayer:winLayer];
+    for (int rep = 0; rep < 100; rep++) {
+        applyLiquid(0.42, 0.2);
+        CGRect curCap = [platter.layer convertRect:platter.layer.bounds toLayer:winLayer];
+        CGRect curCam = [camKey.layer convertRect:camKey.layer.bounds toLayer:winLayer];
+        expect(fabs(curCap.origin.x - midCap.origin.x) < 1e-4 && fabs(curCap.size.width - midCap.size.width) < 1e-4
+               && fabs(curCam.origin.x - midCam.origin.x) < 1e-4 && fabs(curCam.origin.y - midCam.origin.y) < 1e-4,
+               @"repeated UIKit Dock layout never accumulates drift");
+    }
+
+    // 模拟动画中断与切页恢复：精确归位原始 frame、transform 和 alpha
+    applyLiquid(0.0, 0.0);
+    CGRect restoredPlatter = [platter.layer convertRect:platter.layer.bounds toLayer:winLayer];
+    CGRect restoredCam = [camKey.layer convertRect:camKey.layer.bounds toLayer:winLayer];
+    expect(fabs(restoredPlatter.origin.x - restPlatterWin.origin.x) < 0.01
+           && fabs(restoredPlatter.origin.y - restPlatterWin.origin.y) < 0.01
+           && fabs(restoredPlatter.size.width - restPlatterWin.size.width) < 0.01
+           && fabs(restoredPlatter.size.height - restPlatterWin.size.height) < 0.01,
+           @"capsule restores exact original window frame after cancel/tab-switch");
+    expect(fabs(restoredCam.origin.x - restCamWin.origin.x) < 0.01
+           && fabs(restoredCam.origin.y - restCamWin.origin.y) < 0.01
+           && fabs(restoredCam.size.width - restCamWin.size.width) < 0.01,
+           @"camera button restores exact original window frame after cancel/tab-switch");
+    expect(CGAffineTransformIsIdentity(capsuleHost.transform) && CGAffineTransformIsIdentity(camKey.transform)
+           && CGAffineTransformIsIdentity(customCamIcon.transform) && camKey.alpha == 1.0,
+           @"transforms and alpha restore cleanly at rest");
+    for (NSUInteger t = 0; t < tabCaptions.count; t++) {
+        expect(tabIcons[t].alpha == 1.0 && tabCaptions[t].alpha == 1.0,
+               @"icon and caption alpha restore cleanly at rest");
+    }
+    [liquidBar removeFromSuperview];
 }
 
 @interface TestDelegate : UIResponder <UIApplicationDelegate>

@@ -9,7 +9,7 @@ sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
 xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" \
     -isysroot "$sdk" -fobjc-arc -Wall -Wextra -Werror -Wno-deprecated-declarations -I src/Features/TabBar \
     tests/tabbar_page_pan_test.m src/Features/TabBar/DKTabBarPagePan.m \
-    -framework UIKit -framework Foundation -framework CoreGraphics -o "$app/DyePagePanTests"
+    -framework UIKit -framework Foundation -framework CoreGraphics -framework QuartzCore -o "$app/DyePagePanTests"
 cat > "$app/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

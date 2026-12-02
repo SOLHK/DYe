@@ -178,9 +178,55 @@ static void check_invalid_and_absent_content(void) {
     expect_invalid(DKProgressDockSolve(DBL_MAX, 4.0, -DBL_MAX, 863.0, 0.0, 0.0), "overflowing lift is rejected");
 }
 
+static void check_tiktok_liquid_progress_spacing(void) {
+    // Test default 100%/100% AND asymmetric enlarged camera (120%) across 1500+ continuous samples,
+    // boundary overtravel, and liquid velocity tensions.
+    const double camSizes[2] = { 62.0, 74.4 };
+    const double tensions[3] = { -0.8, 0.0, 0.8 };
+    for (int c = 0; c < 2; c++) {
+        double cam = camSizes[c];
+        for (int t = 0; t < 3; t++) {
+            double tension = tensions[t];
+            double prevBottom = 0.0;
+            for (int sample = -100; sample <= 1100; sample++) {
+                double progress = sample / 1000.0;
+                DKTikTokDockGeometry shape = DKTikTokDockShape(254.0, 62.0, 206.7, cam, 12.0, 1.0, progress, tension);
+                double capsuleTop = shape.capsuleCenterY - shape.capsuleHeight * 0.5;
+                double cameraTop = shape.cameraY - shape.cameraDiameter * 0.5;
+                double dockTop = 873.0 + fmin(capsuleTop, cameraTop);
+                for (int height = 2; height <= 4; height += 2) {
+                    DKProgressDockGeometry geometry = DKProgressDockSolve(871.1, height, dockTop, 863.0, 0.0, 0.0);
+                    expect_balanced(geometry, dockTop, height);
+                    // Repeated layout idempotency: no cumulative drift across repeated passes
+                    DKProgressDockGeometry repeated = DKProgressDockSolve(
+                        geometry.progressBottom + geometry.progressLift, height, dockTop,
+                        geometry.upperBottom + geometry.relatedLift, 0.0, 0.0);
+                    expect(close_to(repeated.progressLift, geometry.progressLift)
+                           && close_to(repeated.relatedLift, geometry.relatedLift),
+                           "TikTok liquid deformation repeated layout is idempotent");
+                }
+                DKProgressDockGeometry current = DKProgressDockSolve(871.1, 4.0, dockTop, 863.0, 0.0, 0.0);
+                if (sample > -100) {
+                    expect(fabs(current.progressBottom - prevBottom) < 0.25,
+                           "TikTok liquid deformation produces smooth continuous progress tracking");
+                }
+                prevBottom = current.progressBottom;
+            }
+        }
+    }
+    // Verify exact beta4 expanded (873.0) and compact (881.6) endpoints at rest tension=0
+    DKTikTokDockGeometry rest = DKTikTokDockShape(254.0, 62.0, 206.7, 62.0, 12.0, 1.0, 0.0, 0.0);
+    DKTikTokDockGeometry comp = DKTikTokDockShape(254.0, 62.0, 206.7, 62.0, 12.0, 1.0, 1.0, 0.0);
+    double restTop = 873.0 + fmin(rest.capsuleCenterY - rest.capsuleHeight * 0.5, rest.cameraY - rest.cameraDiameter * 0.5);
+    double compTop = 873.0 + fmin(comp.capsuleCenterY - comp.capsuleHeight * 0.5, comp.cameraY - comp.cameraDiameter * 0.5);
+    expect(close_to(restTop, 873.0), "TikTok liquid rest top preserves beta4 873.0pt baseline");
+    expect(close_to(compTop, 881.6), "TikTok liquid compact top preserves beta4 881.6pt baseline");
+}
+
 int main(void) {
     check_recorded_endpoints();
     check_motion_samples();
+    check_tiktok_liquid_progress_spacing();
     check_manual_adjustments();
     check_invalid_and_absent_content();
     printf("PASS: %u progress/Dock spacing checks\n", checks);

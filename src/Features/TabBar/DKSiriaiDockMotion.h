@@ -44,6 +44,7 @@ typedef struct {
     int targetCompact;
     double dragTarget;
     double releaseVelocityY;
+    double tiktokDragTarget;
 } DKFeedPanDecision;
 
 typedef enum {
@@ -70,6 +71,27 @@ typedef struct {
     double glyphScale, captionAmount, contentAlpha, surfaceAlpha, whiteAmount;
 } DKSiriaiDockGeometry;
 
+typedef struct {
+    double capsuleWidth;      // 实时胶囊宽度（视觉坐标系）
+    double capsuleHeight;     // 实时胶囊高度（视觉坐标系）
+    double cornerRadius;      // 实时胶囊等效圆角半径（与宽、高协调变化）
+    double capsuleCenterX;    // 胶囊中心 X（相对展开组左缘，整组视觉居中）
+    double capsuleCenterY;    // 胶囊中心 Y（相对展开胶囊顶缘）
+    double scaleX;            // 相对展开胶囊宽度的比例
+    double scaleY;            // 相对展开胶囊高度的比例
+    double gap;               // 胶囊右缘与拍摄圆键左缘的实时协调间距
+    double cameraScale;       // 拍摄圆键等比缩放（确保圆键与自定义圆形图标无二次缩放或压扁）
+    double cameraDiameter;    // 拍摄圆键实时直径
+    double cameraX;           // 拍摄圆键中心 X（相对展开组左缘）
+    double cameraY;           // 拍摄圆键中心 Y（相对展开胶囊顶缘）
+    double iconScale;         // 图标独立缩放（视觉等比，含轻微独立弹性节奏）
+    double iconOffsetY;       // 图标相对按钮中心的基准纵向偏移
+    double captionScale;      // 标题相对图标的独立缩放因子
+    double captionOffsetY;    // 标题相对按钮中心的基准纵向偏移（保持基线稳定）
+    double captionAlpha;      // 标题独立透明度（比图标更早淡出，展开时晚于图标恢复）
+    double edgeCohesion;      // 左右边缘内聚前导量（>=0，展开/紧凑端点精确归零）
+} DKTikTokDockGeometry;
+
 static inline double DKSiriaiSmoothstep(double from, double to, double value) {
     if (!isfinite(value) || from == to) return 0.0;
     double t = fmax(0.0, fmin(1.0, (value - from) / (to - from)));
@@ -83,6 +105,29 @@ static inline double DKFeedContinuousDragTarget(double anchorProgress, int direc
     double endpoint = direction < 0 ? 1.0 : 0.0;
     double blend = DKSiriaiSmoothstep(0.0, DKFeedDragStroke, stroke);
     return base + (endpoint - base) * blend;
+}
+
+// TikTok 越界跟手渐增阻尼映射：主行程 [0, DKFeedDragStroke] 保持双端 C1 柔顺映射，
+// 超出展开 (0.0) 或紧凑 (1.0) 边界后通过平滑 tanh 橡胶曲线递进加阻，克制弹性且 C1 无折角。
+static inline double DKTikTokDragTargetWithBoundary(double anchorProgress, int direction, double stroke) {
+    double base = isfinite(anchorProgress) ? fmax(0.0, fmin(1.0, anchorProgress)) : 0.0;
+    if (direction == 0 || !isfinite(stroke) || stroke <= 0.0) return base;
+    double endpoint = direction < 0 ? 1.0 : 0.0;
+    double limit = direction < 0 ? 0.045 : 0.055;
+    if (fabs(endpoint - base) > 1e-6) {
+        if (stroke <= DKFeedDragStroke) {
+            return DKFeedContinuousDragTarget(base, direction, stroke);
+        }
+        double excess = stroke - DKFeedDragStroke;
+        double scale = 45.0;
+        double arg = (excess * excess) / (scale * (excess + scale));
+        double over = limit * tanh(arg);
+        return endpoint + (direction < 0 ? over : -over);
+    }
+    double scale = 38.0;
+    double arg = (stroke * stroke) / (scale * (stroke + scale));
+    double over = limit * tanh(arg);
+    return endpoint + (direction < 0 ? over : -over);
 }
 
 static inline void DKFeedPanReset(DKFeedPanState *state, int startedCompact, int caughtMotion, double currentShown) {
@@ -106,7 +151,7 @@ static inline void DKFeedPanReset(DKFeedPanState *state, int startedCompact, int
 static inline DKFeedPanDecision DKFeedPanStep(DKFeedPanState *state, double dx, double y,
                                               double velocityY, double scrollDeltaY,
                                               double currentShown, int ended) {
-    DKFeedPanDecision out = { DKFeedPanActionNone, state->startedCompact, state->anchorProgress, 0.0 };
+    DKFeedPanDecision out = { DKFeedPanActionNone, state->startedCompact, state->anchorProgress, 0.0, state->anchorProgress };
     if (!isfinite(dx) || !isfinite(y)) {
         if (ended) {
             out.action = DKFeedPanActionCancel;
@@ -151,6 +196,7 @@ static inline DKFeedPanDecision DKFeedPanStep(DKFeedPanState *state, double dx, 
             out.action = DKFeedPanActionUpdate;
             out.targetCompact = state->targetCompact;
             out.dragTarget = DKFeedContinuousDragTarget(state->anchorProgress, state->direction, stroke);
+            out.tiktokDragTarget = DKTikTokDragTargetWithBoundary(state->anchorProgress, state->direction, stroke);
             return out;
         }
         y = effectiveY;
@@ -172,6 +218,7 @@ static inline DKFeedPanDecision DKFeedPanStep(DKFeedPanState *state, double dx, 
             out.action = DKFeedPanActionUpdate;
             out.targetCompact = state->targetCompact;
             out.dragTarget = DKFeedContinuousDragTarget(state->anchorProgress, state->direction, stroke);
+            out.tiktokDragTarget = DKTikTokDragTargetWithBoundary(state->anchorProgress, state->direction, stroke);
             return out;
         }
     }
@@ -189,6 +236,11 @@ static inline DKFeedPanDecision DKFeedPanStep(DKFeedPanState *state, double dx, 
     }
 
     if (!state->reversed && !state->caughtMotion) {
+        if (state->targetCompact == state->startedCompact) {
+            out.action = DKFeedPanActionCancel;
+            out.targetCompact = state->startedCompact;
+            return out;
+        }
         double stroke = (y - state->anchorY) * state->direction;
         double peakStroke = (state->extremeY - state->anchorY) * state->direction;
         double scrollStroke = (-scrollY) * state->direction - DKFeedDeadZone;
@@ -249,11 +301,11 @@ static inline void DKFeedApplySwipeImpulse(double shown, double goal, double *ve
     double currentAligned = (*velocity) * toward;
     if (currentAligned < -0.15) return;
     double gapScale = DKSiriaiSmoothstep(0.10, 0.45, absGap);
-    double boost = fmin(1.50, ((alignedPtsPerSec - 320.0) / 420.0) * 0.34) * gapScale;
+    double boost = fmin(1.50, ((alignedPtsPerSec - 320.0) / 360.0) * 0.42) * gapScale;
     if (boost > currentAligned) *velocity = toward * boost;
 }
 
-// 二阶连续弹簧（支持自适应刚度与阻尼）：去程欠阻尼单次呼吸，越顶回程无缝切换同频临界阻尼（C2 连续、零二次抖动）。
+// 二阶连续弹簧（支持自适应刚度与阻尼）：去程欠阻尼单次呼吸，越界外冲随深度平滑增阻，越顶回程无缝切换同频临界阻尼（零二次反弹）。
 static inline double DKFeedSpringStepConfigured(double shown, double target, double *velocity,
                                                 double dt, DKFeedSpringConfig cfg) {
     if (!isfinite(target)) target = 0.0;
@@ -269,6 +321,13 @@ static inline double DKFeedSpringStepConfigured(double shown, double target, dou
 
     int endpointReturn = (target == 0.0 && err < 0.0 && v >= 0.0)
                       || (target == 1.0 && err > 0.0 && v <= 0.0);
+    int outwardBeyond = (target == 0.0 && err < 0.0 && v < 0.0)
+                     || (target == 1.0 && err > 0.0 && v > 0.0);
+    if (outwardBeyond) {
+        // 超出边界继续外冲时，随越界深度平滑递增阻尼至近临界，自然柔和刹停。
+        double extraZeta = (0.98 - zeta) * DKSiriaiSmoothstep(0.006, 0.060, fabs(err));
+        zeta = fmin(0.98, zeta + extraZeta);
+    }
     double newErr, newVel;
     if (endpointReturn) {
         double decay = exp(-omega0 * dt);
@@ -314,12 +373,176 @@ static inline double DKTikTokScaleProgress(double shown) {
     return shown * (s0 + shown * (b + shown * c));
 }
 
+// TikTok 越界进度平滑渐增阻尼饱和（C2 连续：0 与 1 处值、一阶导、二阶导均严格衔接）。
+static inline double DKTikTokSoftOvertravel(double rawProgress) {
+    if (!isfinite(rawProgress)) return 0.0;
+    if (rawProgress >= 0.0 && rawProgress <= 1.0) return rawProgress;
+    const double openLimit = 0.14;
+    const double compactLimit = 0.12;
+    if (rawProgress < 0.0) {
+        return -openLimit * tanh((-rawProgress) / openLimit);
+    }
+    return 1.0 + compactLimit * tanh((rawProgress - 1.0) / compactLimit);
+}
+
+// 速度驱动的液态张力平滑滤波器（帧率无关精确指数解，60Hz/120Hz 一致）：
+// 上滑正速度产生轻微纵向拉伸张力（>0），下拉负速度产生柔和横向舒展张力（<0），静止时精确衰减归零。
+static inline double DKTikTokStretchStep(double currentStretch, double velocity, double dt) {
+    if (!isfinite(currentStretch)) currentStretch = 0.0;
+    if (!isfinite(velocity)) velocity = 0.0;
+    if (!isfinite(dt) || dt <= 0.0) return currentStretch;
+    double target = tanh(velocity / 3.8);
+    double tau = (fabs(target) > fabs(currentStretch)) ? 0.055 : 0.095;
+    double alpha = 1.0 - exp(-dt / tau);
+    double next = currentStretch + (target - currentStretch) * alpha;
+    if (!isfinite(next) || (fabs(target) < 1e-5 && fabs(next) <= 0.0005)) {
+        return 0.0;
+    }
+    return fmax(-1.0, fmin(1.0, next));
+}
+
 // 图标纵向让位系数：两端均 C1 连续平滑收束（u=0 柔和呼吸，u=1 零斜率落位正中），前中段保持充足文字间距。
 static inline double DKFeedItemLift(double collapseProgress) {
     if (!isfinite(collapseProgress)) return 1.0;
     if (collapseProgress <= 0.0) return 1.0 - 0.30 * collapseProgress;
     if (collapseProgress >= 1.0) return 0.0;
     return 1.0 - collapseProgress * (0.30 + collapseProgress * (0.20 + collapseProgress * (2.70 - 2.20 * collapseProgress)));
+}
+
+// TikTok 液态玻璃 Dock 独立几何解算器：
+// 局部原点 x=0 为展开整组左缘，y=0 为展开胶囊顶缘；整组（胶囊 + 间距 + 拍摄圆键）全程围绕水平中线严格对称居中。
+// 1. 胶囊宽度采用内聚前导曲线 w(u)（左右边缘自然向内收拢），高度采用滞后收拢 + 起手平滑纵向拉伸脉冲 psi(u)；
+// 2. 速度张力 stretchTension 施加面积守恒的微幅纵伸横敛，静止时自动归零，两端几何精确回归静息值；
+// 3. 拍摄圆键共享同一连续进度与张力，保持正圆无压扁，并兼容胶囊/圆键不同尺寸设置下的底边对齐；
+// 4. 图标拥有独立缩放节奏与纵向居中轨迹，文字比图标更早淡出、展开晚于图标恢复，且文字基线全程锁定无上下跳动。
+static inline DKTikTokDockGeometry DKTikTokDockShape(double restCapsuleWidth, double restCapsuleHeight,
+                                                     double compactCapsuleWidth, double cameraDiameter,
+                                                     double restGap, double baseScale,
+                                                     double progress, double stretchTension) {
+    DKTikTokDockGeometry shape = {0};
+    if (!isfinite(restCapsuleWidth) || restCapsuleWidth <= 0.0
+        || !isfinite(restCapsuleHeight) || restCapsuleHeight <= 0.0) {
+        return shape;
+    }
+    int hasCamera = isfinite(cameraDiameter) && cameraDiameter > 0.0;
+    double cam = hasCamera ? cameraDiameter : 0.0;
+    double gap0 = (hasCamera && isfinite(restGap) && restGap > 0.0) ? restGap : 0.0;
+    double scaleBase = (isfinite(baseScale) && baseScale > 0.0) ? baseScale : 1.0;
+    double compactW = (isfinite(compactCapsuleWidth) && compactCapsuleWidth > 0.0)
+        ? fmin(restCapsuleWidth, compactCapsuleWidth)
+        : (restCapsuleWidth * 0.81);
+    double compactSx = fmax(0.35, fmin(1.0, compactW / restCapsuleWidth));
+    const double compactSy = 0.80;
+    double tension = isfinite(stretchTension) ? fmax(-1.0, fmin(1.0, stretchTension)) : 0.0;
+
+    double softP = DKTikTokSoftOvertravel(progress);
+    double u = DKTikTokScaleProgress(softP);
+    double u01 = fmax(0.0, fmin(1.0, u));
+
+    // 左右边缘内聚前导曲线 w(u)：C1 连续跨越 0/1，全段严格单调（最小斜率 > 0.80）。
+    double w;
+    if (u <= 0.0) {
+        w = 1.16 * u;
+    } else if (u >= 1.0) {
+        w = 1.0 + (u - 1.0);
+    } else {
+        double om = 1.0 - u;
+        double om2 = om * om;
+        w = u + 0.16 * u * om2 + 0.72 * u * u * om2;
+    }
+    shape.edgeCohesion = (u > 0.0 && u < 1.0) ? fmax(0.0, w - u) : 0.0;
+
+    // 高度基准收拢曲线 h(u)（两端 C1 连续，中段相对宽度轻度滞后）。
+    double h;
+    if (u <= 0.0) {
+        h = 0.72 * u;
+    } else if (u >= 1.0) {
+        h = 1.0 + 0.80 * (u - 1.0);
+    } else {
+        h = u * (0.72 + u * (0.76 - 0.48 * u));
+    }
+
+    // 上滑起手液态纵向拉伸脉冲 psi(u) = u^2 * (1 - u)^8 / (0.2^2 * 0.8^8)：
+    // 端点 u=0/u=1 值与一阶导均为 0（与越界段 C1 严丝合缝），在 u=0.20 处达峰 1.0。
+    double psi = 0.0;
+    if (u > 0.0 && u < 1.0) {
+        double om = 1.0 - u;
+        double om2 = om * om;
+        double om4 = om2 * om2;
+        psi = (u * u * om4 * om4) / 0.0067108864;
+    }
+
+    double baseSx = 1.0 + (compactSx - 1.0) * w;
+    double baseSy = 1.0 - (1.0 - compactSy) * h + 0.044 * psi;
+    double sx = fmax(0.35, fmin(1.18, baseSx * (1.0 - 0.010 * tension)));
+    double sy = fmax(0.55, fmin(1.18, baseSy * (1.0 + 0.014 * tension)));
+
+    shape.scaleX = sx;
+    shape.scaleY = sy;
+    shape.capsuleWidth = restCapsuleWidth * sx;
+    shape.capsuleHeight = restCapsuleHeight * sy;
+    shape.cornerRadius = 0.5 * fmin(shape.capsuleWidth, shape.capsuleHeight);
+
+    // 纵向沉降：与拉伸期协调，起手轻柔、落点精确吻合 beta4 的 2.4 * baseScale。
+    double dropU;
+    if (u <= 0.0) {
+        dropU = 0.40 * u;
+    } else if (u >= 1.0) {
+        dropU = 1.0 + 0.80 * (u - 1.0);
+    } else {
+        dropU = u * (0.40 + u * (1.40 - 0.80 * u));
+    }
+    dropU = fmax(-0.18, fmin(1.18, dropU));
+    double verticalDrop = (2.4 * dropU - 0.35 * tension) * scaleBase;
+
+    // 拍摄圆键：与胶囊共享同一连续进度与张力，保持正圆，间距随内聚自然收紧。
+    double cameraScale = (1.0 - (1.0 - compactSy) * h + 0.032 * psi) * (1.0 + 0.008 * tension);
+    cameraScale = fmax(0.55, fmin(1.15, cameraScale));
+    double gapScale = (1.0 - 0.22 * w) * (1.0 - 0.012 * tension);
+    double curGap = hasCamera ? fmax(gap0 * 0.55, gap0 * gapScale) : 0.0;
+    double curCamD = hasCamera ? (cam * cameraScale) : 0.0;
+
+    double restGroupW = restCapsuleWidth + gap0 + cam;
+    double groupMidX = restGroupW * 0.5;
+    double curGroupW = shape.capsuleWidth + curGap + curCamD;
+    double groupLeft = groupMidX - curGroupW * 0.5;
+
+    shape.gap = curGap;
+    shape.cameraScale = hasCamera ? cameraScale : 1.0;
+    shape.cameraDiameter = curCamD;
+    shape.capsuleCenterX = groupLeft + shape.capsuleWidth * 0.5;
+    shape.capsuleCenterY = restCapsuleHeight * 0.5 + verticalDrop;
+    shape.cameraX = hasCamera ? (groupLeft + shape.capsuleWidth + curGap + curCamD * 0.5) : 0.0;
+    double restCameraOffsetY = (restCapsuleHeight - cam) * 0.5;
+    shape.cameraY = hasCamera ? (shape.capsuleCenterY + restCameraOffsetY * cameraScale) : shape.capsuleCenterY;
+
+    // 图标独立缩放节奏（与胶囊 scaleY 解耦，保持 1:1 等比；展开时率先恢复，紧凑态保留 0.85 高辨识度）。
+    double ip;
+    if (u <= 0.0) {
+        ip = 0.80 * u;
+    } else if (u >= 1.0) {
+        ip = 1.0 + 0.85 * (u - 1.0);
+    } else {
+        ip = u * (0.80 + u * (0.55 - 0.35 * u));
+    }
+    double iconScale = (1.0 - (1.0 - 0.85) * ip) * (1.0 - 0.008 * tension);
+    iconScale = fmax(0.70, fmin(1.12, iconScale));
+    shape.iconScale = iconScale;
+    shape.iconOffsetY = -6.8 * DKFeedItemLift(u);
+
+    // 标题独立淡出（2%~46% 行程即收完，远早于图标落定；展开时图标先大幅恢复并腾出空间，文字随后淡入）。
+    shape.captionAlpha = 1.0 - DKSiriaiSmoothstep(0.02, 0.46, u01);
+    double relScale = (u >= 1.0) ? 0.78 : fmax(0.72, fmin(1.08, 1.0 - 0.22 * u));
+    shape.captionScale = relScale;
+    // 基线精确锁定：10pt Semibold 标题视觉基线位于标签中心下方 3.5pt（restCenter=13.2 -> restBaseline=16.7pt）。
+    // 反解 captionOffsetY 使可见淡出/淡入全程屏幕基线漂移 < 0.01pt，杜绝上跳或下沉。
+    const double captionBaselineFromCenter = 3.5;
+    const double restCaptionBaselineY = 13.2 + captionBaselineFromCenter;
+    double captionWorldScale = iconScale * relScale;
+    double dropNormalized = verticalDrop / scaleBase;
+    shape.captionOffsetY = (restCaptionBaselineY - dropNormalized - captionBaselineFromCenter * captionWorldScale) / iconScale;
+
+    return shape;
 }
 
 // 标题相对图标的连续就地缩放因子：与 glyphScale 相乘后在原槽位从 >1.0 弹性舒展连续无级缩至 ~0.58。
