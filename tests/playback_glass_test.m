@@ -13,6 +13,7 @@
 #import "DKAdjustRange.h"
 #import "DKProgressTime.h"
 #import "DKPlaybackClean.h"
+#import "DKPlaybackCleanRules.h"
 #import "DKInfoLongPressCopy.h"
 #import "DKPublishInfo.h"
 #import "DKInfoAppearance.h"
@@ -63,11 +64,30 @@ NSInteger DKAdjustValue(NSString *key) {
 }
 CGFloat DKPrefFraction(NSString *key, NSInteger defaultPercent) { return 1.0; }
 CGFloat DKProgressTimeLift(UIView *view) { return 0.0; }
+void DKDebugInspectorUpdateWrench(void) {}
 BOOL DKPublishInfoOwnsTimestampElement(id element) { return NO; }
 
 @interface AWEPlayInteractionLeftElement : NSObject
 @end
 @implementation AWEPlayInteractionLeftElement
+@end
+
+@interface AWEPlayInteractionTagsElementV2 : NSObject
+@end
+@implementation AWEPlayInteractionTagsElementV2
+@end
+
+@interface FixtureBadgeRow : AWEBaseElementView
+@property(nonatomic, strong) id element;
+@end
+@implementation FixtureBadgeRow
+@end
+
+@implementation AWEFeedTopBarContainer
+@end
+@implementation AWENormalModeTabBar
+@end
+@implementation AWELandscapeFeedEntryView
 @end
 
 void DKPlaybackCleanApplyStack(AWEElementStackView *stack) {}
@@ -91,6 +111,7 @@ BOOL DKFilterBool(id object, SEL selector) {
     return [object respondsToSelector:selector] && ((BOOL (*)(id, SEL))objc_msgSend)(object, selector);
 }
 DKFilterSource DKFilterControllerSource(id controller) { return DKFilterSourceUnknown; }
+NSString *DKFilterControllerReferString(id controller) { return nil; }
 BOOL DKFilterIsLive(id model) { return NO; }
 
 @interface FixtureFeedTable : UITableView <UITableViewDataSource>
@@ -142,7 +163,6 @@ BOOL DKPlaybackOverlayActive(void) { return glassOn || fullscreenOn; }
 BOOL DKPlaybackCatalogStackIsBottom(UIView *stack) {
     return [stack.accessibilityLabel isEqualToString:@"bottom"];
 }
-id DKCleanRowElement(UIView *row) { return row.tag >= 300 ? row : nil; }
 UIViewController *DKPlayInteractionControllerForView(UIView *view) {
     for (UIResponder *p = view.nextResponder; p; p = p.nextResponder) {
         if ([p isKindOfClass:AWEPlayInteractionViewController.class]) return (id)p;
@@ -211,7 +231,17 @@ UIViewController *DKPlayInteractionControllerForView(UIView *view) {
 }
 @end
 
+@interface FixtureCleanPlayer : NSObject
+@property (nonatomic, strong) AWEAwemeModel *model;
+@property (nonatomic, getter=isPlaying) BOOL playing;
+@property (nonatomic, getter=isReadyForDisplay) BOOL ready;
+@property (nonatomic, getter=isPlayerInStall) BOOL stalled;
+@end
+@implementation FixtureCleanPlayer
+@end
+
 @interface FixtureController : AWEPlayInteractionViewController
+@property (nonatomic, strong) FixtureCleanPlayer *videoDelegate;
 @property (nonatomic, strong) AWEElementStackView *left;
 @property (nonatomic, strong) AWEElementStackView *right;
 @property (nonatomic, strong) AWEElementStackView *bottom;
@@ -921,6 +951,48 @@ static void runSmartCleanPolicyTests(void) {
 
     DKSmartCleanApplyModeSelection(store, DKSmartCleanModeLight);
     DKSmartCleanRule lightPromo = DKSmartCleanResolveWithStore(store, DKSmartCleanSceneHome, @"feed.promotion");
+    FixtureBadgeRow *badge = [FixtureBadgeRow new];
+    badge.element = [AWEPlayInteractionTagsElementV2 new];
+    UILabel *label = [UILabel new];
+    [badge addSubview:label];
+    for (NSString *count in @[@"共 1195 人推荐", @"共9人推荐", @"共 1.2 万人推荐"]) {
+        label.text = count;
+        expect([DKCleanSmartBadgeComponentForRow(badge) isEqual:@"feed.recommend-count"],
+               @"variable recommendation counts keep their tag identity");
+    }
+    UILabel *sibling = [UILabel new];
+    sibling.text = @"朋友分享";
+    UIControl *recommendChip = [UIControl new];
+    [recommendChip addSubview:label];
+    [badge addSubview:recommendChip];
+    [badge addSubview:sibling];
+    expect(!DKCleanSmartBadgeComponentForRow(badge), @"mixed V2 rows cannot be collapsed by label matching");
+    __block NSUInteger matchedChips = 0;
+    DKCleanEnumerateMixedBadgeControls(badge, ^(UIControl *chip, NSString *component) {
+        if (chip == recommendChip && [component isEqual:@"feed.recommend-count"]) matchedChips++;
+    });
+    expect(matchedChips == 1, @"only the independent count chip is suppressed inside a mixed row");
+    [sibling removeFromSuperview];
+    badge.element = [AWEPlayInteractionLeftElement new];
+    expect(!DKCleanSmartBadgeComponentForRow(badge), @"identical words in an author's caption are preserved");
+    expect([DKSmartCleanCategoryForCatalogIdentifier(@"poi_poi") isEqual:@"feed.location"]
+           && !DKSmartCleanCategoryForCatalogIdentifier(@"无锡市 | 贡湖湾湿地公园")
+           && !DKSmartCleanCategoryForCatalogIdentifier(@"广州市 | 白云山风景区"),
+           @"POI uses its catalog identity across cities, never matches names in a caption");
+    for (NSString *component in @[@"feed.recommend-count", @"feed.featured-recommendation", @"feed.location"]) {
+        DKSmartCleanApplyModeSelection(store, DKSmartCleanModeNative);
+        expect(DKSmartCleanResolveWithStore(store, DKSmartCleanSceneHome, component).visibility == DKSmartCleanVisibilityInherit,
+               @"Native preserves all requested feed badges");
+        for (NSNumber *mode in @[@(DKSmartCleanModeLight), @(DKSmartCleanModeImmersive)]) {
+            DKSmartCleanApplyModeSelection(store, mode.integerValue);
+            for (NSNumber *active in @[@NO, @YES]) {
+                DKSmartCleanRule rule = DKSmartCleanResolveWithStoreForState(store, DKSmartCleanSceneHome, component, active.boolValue);
+                expect(rule.visibility == DKSmartCleanVisibilityHide && rule.collapsesLayout,
+                       @"both clean presets collapse the requested badges, including temporary reveal");
+            }
+        }
+    }
+    DKSmartCleanApplyModeSelection(store, DKSmartCleanModeLight);
     DKSmartCleanRule lightDiv = DKSmartCleanResolveWithStore(store, DKSmartCleanSceneHome, @"feed.external-diversion");
     DKSmartCleanRule lightTs = DKSmartCleanResolveWithStore(store, DKSmartCleanSceneHome, @"feed.timestamp");
     expect(lightPromo.visibility == DKSmartCleanVisibilityHide && lightPromo.collapsesLayout
@@ -932,8 +1004,10 @@ static void runSmartCleanPolicyTests(void) {
            && DKSmartCleanResolveWithStore(store, DKSmartCleanSceneHome, @"feed.author").visibility
            == DKSmartCleanVisibilityInherit,
            @"Light preserves core author and interactions");
-    expect(DKSmartCleanResolveWithStore(store, DKSmartCleanSceneFollowing, @"feed.promotion").visibility
-           == DKSmartCleanVisibilityInherit, @"an unconfirmed scene never receives the home preset");
+    expect(DKSmartCleanResolveWithStore(store, DKSmartCleanSceneFollowing, @"feed.location").visibility
+           == DKSmartCleanVisibilityHide, @"a confirmed following feed collapses location badges in Light");
+    expect(DKSmartCleanResolveWithStore(store, DKSmartCleanSceneUnknown, @"feed.location").visibility
+           == DKSmartCleanVisibilityInherit, @"an unknown scene never receives the feed preset");
 
     // Strict preset vs Custom separation: writing Custom storage NEVER silently cancels Light or Immersive presets!
     NSString *showPromotion = DKSmartCleanVisibilityKey(DKSmartCleanSceneHome, @"feed.promotion");
@@ -941,11 +1015,11 @@ static void runSmartCleanPolicyTests(void) {
     expect(DKSmartCleanResolveWithStore(store, DKSmartCleanSceneHome, @"feed.promotion").visibility
            == DKSmartCleanVisibilityHide, @"Custom Show value never leaks into or cancels the Light preset");
     DKSmartCleanApplyModeSelection(store, DKSmartCleanModeImmersive);
-    expect(DKSmartCleanResolveWithStore(store, DKSmartCleanSceneHome, @"feed.promotion").visibility
+    expect(DKSmartCleanResolveWithStoreForState(store, DKSmartCleanSceneHome, @"feed.promotion", YES).visibility
            == DKSmartCleanVisibilityHide
            && DKSmartCleanResolveWithStore(store, DKSmartCleanSceneHome, @"feed.author-tags").visibility
-           == DKSmartCleanVisibilityHide,
-           @"Immersive stays pure from Custom overrides and hides base clutter");
+           == DKSmartCleanVisibilityInherit,
+           @"immersed video hides clutter and restores ordinary labels on reveal");
     // Immersive Core layer: stays Inherit before 2.5s safe-watching, hides core controls only when immersiveCoreActive=YES on video scenes,
     // while Photo stays conservative static (never auto-hides core interactions).
     for (NSString *coreComponent in @[@"feed.author", @"feed.caption", @"feed.like", @"feed.comment", @"feed.share", @"feed.favorite"]) {
@@ -1178,7 +1252,7 @@ static void runSmartCleanSceneTests(UIViewController *host) {
         [page.view layoutIfNeeded];
         DKSmartCleanPlaybackDidChange(page, YES);
         expect(DKSmartCleanCurrentScene() == DKSmartCleanSceneHome
-               && DKSmartCleanRuleForView(target, @"feed.promotion").visibility == DKSmartCleanVisibilityHide,
+               && DKSmartCleanRuleForView(target, @"feed.featured-recommendation").visibility == DKSmartCleanVisibilityHide,
                @"a displaying video in the selected recommended table resolves as Home");
 
         page.isPreload = YES;
@@ -1186,8 +1260,15 @@ static void runSmartCleanSceneTests(UIViewController *host) {
                @"a preloaded cell never receives the active feed rules");
         page.isPreload = NO;
         model.referString = @"homepage_follow";
-        expect(DKSmartCleanRuleForView(target, @"feed.promotion").visibility == DKSmartCleanVisibilityInherit,
+        expect(DKSmartCleanRuleForView(target, @"feed.location").visibility == DKSmartCleanVisibilityInherit,
                @"conflicting source evidence does not use the Home preset");
+        owner.referString = @"homepage_follow";
+        DKSmartCleanPlaybackDidChange(page, YES);
+        expect(DKSmartCleanCurrentScene() == DKSmartCleanSceneFollowing
+               && DKSmartCleanRuleForView(target, @"feed.location").visibility == DKSmartCleanVisibilityHide
+               && DKSmartCleanRuleForView(target, @"feed.recommend-count").visibility == DKSmartCleanVisibilityHide,
+               @"a confirmed following work hides both badges before immersion");
+        owner.referString = @"homepage_hot";
         model.referString = nil;
         model.awemeType = 68;
         DKSmartCleanPlaybackDidChange(page, YES);
@@ -1206,45 +1287,103 @@ static void runSmartCleanSceneTests(UIViewController *host) {
                && [store integerForKey:DKKeyDescriptionAlpha] == 41,
                @"a scene reset restores its preset without removing an independent preference");
 
-        // State-aware Immersion timer, recall pill callback, guard cancellation, and real-outcome telemetry.
+        // Exercise the production run-loop timer with the same input edges as the host.
         model.awemeType = 0;
-        __block BOOL pillShown = NO;
-        __block BOOL pillRecalled = NO;
-        DKSmartCleanRegisterRecallOverlayUpdater(^(UIViewController *p, BOOL showPill, BOOL recalled) {
-            if (p == page) {
-                pillShown = showPill;
-                pillRecalled = recalled;
-            }
-        });
-        DKSmartCleanSetImmersiveDelay(0.05);
+        model.itemID = @"101";
+        FixtureCleanPlayer *player = [FixtureCleanPlayer new];
+        player.model = model;
+        page.videoDelegate = player;
+        DKSmartCleanSetImmersiveDelay(0.08);
+        void (^advance)(double) = ^(double seconds) {
+            [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]];
+        };
         DKSmartCleanPlaybackDidChange(page, YES);
-        expect(!DKSmartCleanIsImmersiveCoreActiveForPage(page) && !pillShown,
-               @"Immersive core stays deferred before safe-watching delay elapses");
-        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.12]];
-        expect(DKSmartCleanIsImmersiveCoreActiveForPage(page) && pillShown
+        advance(0.12);
+        expect(!DKSmartCleanIsImmersiveCoreActiveForPage(page), @"unknown playback stays visible");
+        player.playing = YES;
+        DKSmartCleanPagePlayerEvent(page, player, NO, NO);
+        advance(0.12);
+        expect(!DKSmartCleanIsImmersiveCoreActiveForPage(page), @"first frame is required");
+        player.ready = YES;
+        DKSmartCleanPagePlayerEvent(page, player, NO, YES);
+        advance(0.12);
+        expect(DKSmartCleanIsImmersiveCoreActiveForView(target)
                && DKSmartCleanRuleForView(target, @"feed.like").visibility == DKSmartCleanVisibilityHide,
-               @"after safe-watching delay, Immersive core activates and recall pill becomes available");
-        // Recall restores ONLY core layer while Light base stays active.
-        DKSmartCleanSetTemporarilyRecalledForPage(page, YES);
-        expect(!DKSmartCleanIsImmersiveCoreActiveForPage(page) && !pillShown && pillRecalled
-               && DKSmartCleanRuleForView(target, @"feed.like").visibility == DKSmartCleanVisibilityInherit
-               && DKSmartCleanRuleForView(target, @"feed.promotion").visibility == DKSmartCleanVisibilityHide,
-               @"temporary recall restores core interactions immediately while keeping Light base hidden");
-        // Returning to Immersive re-activates core cleanly; pausing or sliding progress immediately exits core!
-        DKSmartCleanSetTemporarilyRecalledForPage(page, NO);
-        expect(DKSmartCleanIsImmersiveCoreActiveForPage(page) && pillShown,
-               @"returning to Immersive immediately restores core hiding and recall pill");
-        DKSmartCleanPageSetPaused(page, YES);
-        expect(!DKSmartCleanIsImmersiveCoreActiveForPage(page) && !pillShown
-               && DKSmartCleanStateForPage(page) == DKSmartCleanStatePausedOrReading,
-               @"pausing playback immediately restores core controls and hides recall pill");
-        DKSmartCleanPageSetPaused(page, NO);
+               @"confirmed playing and idle enters immersion");
+        AWEDPlayerProgressContainerView *chromeProgress = [AWEDPlayerProgressContainerView new];
+        AWELandscapeFeedEntryView *fullscreen = [AWELandscapeFeedEntryView new];
+        UIView *subtitle = [UIView new];
+        [page.view addSubview:chromeProgress];
+        [page.view addSubview:fullscreen];
+        [page.view addSubview:subtitle];
+        expect(chromeProgress.alpha == 0 && fullscreen.alpha == 0 && subtitle.alpha == 1,
+               @"late-mounted progress and fullscreen controls follow immersion while video content stays visible");
+        fullscreen.alpha = 0.65;
+        expect(fullscreen.alpha == 0, @"host opacity writes cannot flash a currently suppressed control");
+        DKSmartCleanWindowSetTouching(target.window, YES);
+        expect(DKSmartCleanStateForPage(page) == DKCleanTemporarilyRevealed, @"touch-down reveals immediately");
+        DKSmartCleanWindowSetTouching(target.window, NO);
+        advance(0.05);
+        expect(chromeProgress.alpha == 1 && fabs(fullscreen.alpha - 0.65) < 0.001 && subtitle.alpha == 1,
+               @"touch restores the host's latest fullscreen alpha and progress presentation");
+        DKSmartCleanWindowSetTouching(target.window, YES);
+        DKSmartCleanWindowSetTouching(target.window, NO);
+        advance(0.05);
+        expect(!DKSmartCleanIsImmersiveCoreActiveForPage(page), @"second tap invalidates first deadline");
+        advance(0.06);
+        expect(DKSmartCleanIsImmersiveCoreActiveForPage(page), @"idle after second tap enters");
+        player.playing = NO;
+        DKSmartCleanPagePlayerEvent(page, player, YES, NO);
+        advance(0.12);
+        expect(!DKSmartCleanIsImmersiveCoreActiveForPage(page), @"pause reveals and keeps UI visible");
+        player.playing = YES;
+        DKSmartCleanPagePlayerEvent(page, player, NO, NO);
+        advance(0.12);
+        expect(DKSmartCleanIsImmersiveCoreActiveForPage(page), @"resume starts a fresh deadline");
+        for (NSString *work in @[@"102", @"101"]) {
+            DKSmartCleanFeedSetTransitioning(table, YES);
+            expect(DKSmartCleanStateForPage(page) == DKCleanTransitioning, @"paging reveals immediately");
+            model.itemID = work;
+            DKSmartCleanPageDidSwitchWork(page, work);
+            DKSmartCleanPagePlayerEvent(page, player, NO, YES);
+            advance(0.12);
+            expect(!DKSmartCleanIsImmersiveCoreActiveForPage(page), @"no hiding while new work is moving");
+            DKSmartCleanFeedSetTransitioning(table, NO);
+            advance(0.12);
+            expect(DKSmartCleanIsImmersiveCoreActiveForPage(page), @"settled playing work gets its own timer");
+        }
+        DKSmartCleanWindowSetTouching(target.window, YES);
+        DKSmartCleanWindowSetTouching(target.window, NO);
+        advance(0.05);
+        DKSmartCleanFeedSetTransitioning(table, YES);
+        model.itemID = @"103";
+        DKSmartCleanPageDidSwitchWork(page, model.itemID);
+        player.ready = NO;
+        DKSmartCleanFeedSetTransitioning(table, NO);
+        FixtureCleanPlayer *oldPlayer = [FixtureCleanPlayer new];
+        oldPlayer.model = [FixtureSmartModel new];
+        oldPlayer.model.itemID = @"101";
+        oldPlayer.playing = oldPlayer.ready = YES;
+        DKSmartCleanPagePlayerEvent(page, oldPlayer, NO, YES);
+        advance(0.12);
+        expect(!DKSmartCleanIsImmersiveCoreActiveForPage(page), @"old timer and playback callback cannot hide next work");
+        player.ready = YES;
+        DKSmartCleanPagePlayerEvent(page, player, NO, YES);
+        player.stalled = YES;
+        advance(0.12);
+        expect(!DKSmartCleanIsImmersiveCoreActiveForPage(page), @"deadline checks the live player for stalls");
+        player.stalled = NO;
+        DKSmartCleanPagePlayerEvent(page, player, NO, NO);
+        advance(0.12);
+        expect(DKSmartCleanIsImmersiveCoreActiveForPage(page), @"stable new player enters on its own deadline");
         DKSmartCleanPageSetProgressSliding(page, YES);
-        expect(DKSmartCleanStateForPage(page) == DKSmartCleanStateProgressSliding,
-               @"progress sliding blocks immersive auto-hide");
+        expect(!DKSmartCleanIsImmersiveCoreActiveForPage(page), @"progress tracking reveals");
         DKSmartCleanPageSetProgressSliding(page, NO);
+        DKSmartCleanPageDidDisappear(page);
+        advance(0.12);
+        expect(!DKSmartCleanIsImmersiveCoreActiveForPage(page), @"leaving cancels queued hiding");
         DKSmartCleanSetImmersiveDelay(2.5);
-        DKSmartCleanRegisterRecallOverlayUpdater(nil);
+        DKSmartCleanPlaybackDidChange(page, YES);
 
         // Real-outcome telemetry distinguishes hidden vs already-hidden vs deferred vs unadapted.
         DKSmartCleanBeginAdapterPass(@"test.adapter", target.window);

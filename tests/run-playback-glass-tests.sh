@@ -5,6 +5,8 @@ build_dir="${RUNNER_TEMP}/dye-ui-test"
 results="${RUNNER_TEMP}/dye-ui-results"
 app="${build_dir}/DyeLayoutTests.app"
 mkdir -p "$app" "$results"
+cc -std=c11 -Wall -Wextra -Werror tests/smart_immersion_state_test.c -o "$build_dir/immersion-state"
+"$build_dir/immersion-state"
 sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
 includes=()
 while IFS= read -r directory; do includes+=("-I${directory}"); done < <(find src -type d)
@@ -21,6 +23,8 @@ perl "$THEOS/vendor/logos/bin/logos.pl" -c generator=internal \
     src/Features/Progress/DKRelatedBarOffset.xm > "$build_dir/DKRelatedBarOffset.mm"
 perl "$THEOS/vendor/logos/bin/logos.pl" -c generator=internal \
     src/Features/Progress/DKProgressContainerHooks.xm > "$build_dir/DKProgressContainerHooks.mm"
+perl "$THEOS/vendor/logos/bin/logos.pl" -c generator=internal \
+    src/Features/SmartClean/DKSmartCleanChrome.xm > "$build_dir/DKSmartCleanChrome.mm"
 version=$(awk -F': *' '$1 == "Version" { print $2; exit }' control)
 xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" \
     -isysroot "$sdk" -fobjc-arc -Wno-incomplete-implementation "-DDK_VERSION=@\"${version}\"" \
@@ -29,8 +33,10 @@ xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" 
     "$build_dir/DKElementStackHooks.mm" \
     "$build_dir/DKProgressOffset.mm" "$build_dir/DKRelatedBarOffset.mm" \
     "$build_dir/DKProgressContainerHooks.mm" \
+    "$build_dir/DKSmartCleanChrome.mm" src/Features/TabBar/DKTabBarPagePan.m \
     src/Features/Progress/DKFeedDockTextLayout.m \
     src/Features/PlaybackClean/DKRelatedBarBackground.m \
+    src/Features/PlaybackClean/DKPlaybackCleanRules.m \
     src/Features/VideoFullscreen/DKFeedCardFit.m \
     src/Features/Interaction/DKInteractionIconRules.m \
     src/Features/SmartClean/DKSmartCleanPolicy.m \

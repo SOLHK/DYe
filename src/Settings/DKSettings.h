@@ -58,6 +58,8 @@ void DKSettingsSetItemEnabled(AWESettingItemModel *item, BOOL enabled);
 
 /// 开关项（identifier 即 NSUserDefaults 键）。detail 作为 ⓘ 说明，行内不显示。
 AWESettingItemModel *DKMakeSwitch(NSString *key, NSString *title, NSString *detail);
+/// 复用反向含义的历史键，界面开关表示该键为 NO。
+AWESettingItemModel *DKMakeInvertedSwitch(NSString *key, NSString *title, NSString *detail);
 
 /// 打开前须确认的开关：用户打开时先交给 confirm，confirm 调用 commit 才写入并触发 onChange；
 /// 不调用即保持关闭。关闭不经确认。

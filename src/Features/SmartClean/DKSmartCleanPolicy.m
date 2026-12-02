@@ -24,6 +24,7 @@ static NSString *const kLegacyOpacityPrefix = @"DYKillerSmartClean.opacity.";
 static NSString *DKSmartCleanSceneID(DKSmartCleanScene scene) {
     switch (scene) {
         case DKSmartCleanSceneHome: return @"home";
+        case DKSmartCleanSceneFollowing: return @"following";
         case DKSmartCleanScenePhoto: return @"photo";
         case DKSmartCleanSceneLivePreview: return @"live-preview";
         case DKSmartCleanSceneSearch: return @"search";
@@ -39,7 +40,7 @@ NSArray<NSNumber *> *DKSmartCleanSupportedScenes(void) {
     // The manual selector stores this list's one-based index. Append new entries only.
     return @[ @(DKSmartCleanSceneHome), @(DKSmartCleanScenePhoto), @(DKSmartCleanSceneLivePreview),
               @(DKSmartCleanSceneSearch), @(DKSmartCleanSceneProfile), @(DKSmartCleanSceneDetail),
-              @(DKSmartCleanSceneComments), @(DKSmartCleanSceneFriends) ];
+              @(DKSmartCleanSceneComments), @(DKSmartCleanSceneFriends), @(DKSmartCleanSceneFollowing) ];
 }
 
 NSString *DKSmartCleanSceneTitle(DKSmartCleanScene scene) {
@@ -64,12 +65,14 @@ NSArray<NSString *> *DKSmartCleanComponentsForScene(DKSmartCleanScene scene) {
         NSArray<NSString *> *feed = @[
             @"feed.author", @"feed.caption", @"feed.timestamp", @"feed.author-tags",
             @"feed.promotion", @"feed.external-diversion", @"feed.related-search",
-            @"feed.collection", @"feed.music-info",
+            @"feed.collection", @"feed.music-info", @"feed.featured-recommendation",
+            @"feed.recommend-count", @"feed.location",
             @"feed.like", @"feed.comment", @"feed.favorite", @"feed.share", @"feed.music", @"feed.danmaku",
         ];
         NSArray<NSString *> *detail = [@[@"detail.search"] arrayByAddingObjectsFromArray:feed];
         components = @{
             @(DKSmartCleanSceneHome): [@[@"feed.sidebar", @"feed.search"] arrayByAddingObjectsFromArray:feed],
+            @(DKSmartCleanSceneFollowing): [@[@"feed.sidebar", @"feed.search"] arrayByAddingObjectsFromArray:feed],
             @(DKSmartCleanScenePhoto): detail,
             @(DKSmartCleanSceneDetail): detail,
             @(DKSmartCleanSceneFriends): [@[@"friends.avatar", @"friends.daily", @"friends.request"] arrayByAddingObjectsFromArray:feed],
@@ -94,6 +97,8 @@ NSString *DKSmartCleanComponentTitle(NSString *component) {
             @"feed.caption": @"标题与简介", @"feed.timestamp": @"发布时间与地区", @"feed.author-tags": @"作者辅助标签",
             @"feed.promotion": @"已识别的商业推广与购物",
             @"feed.external-diversion": @"外部平台与小程序导流",
+            @"feed.featured-recommendation": @"推荐抖音精选内容",
+            @"feed.recommend-count": @"视频推荐人数入口", @"feed.location": @"视频地点及榜单入口",
             @"feed.related-search": @"相关搜索", @"feed.collection": @"合集栏",
             @"feed.music-info": @"文案下方的去汽水听", @"feed.like": @"点赞", @"feed.comment": @"评论",
             @"feed.favorite": @"收藏", @"feed.share": @"分享", @"feed.music": @"右侧音乐圆钮",
@@ -120,6 +125,7 @@ BOOL DKSmartCleanComponentCollapsesLayout(NSString *component) {
     dispatch_once(&once, ^{
         // 仅确认的独立辅助行允许收拢占位；作者行/文案行/混合行与右侧核心按钮不收拢父栈。
         collapsible = [NSSet setWithArray:@[
+            @"feed.featured-recommendation", @"feed.recommend-count", @"feed.location",
             @"feed.promotion",
             @"feed.external-diversion",
             @"feed.related-search",
@@ -134,7 +140,8 @@ BOOL DKSmartCleanComponentCollapsesLayout(NSString *component) {
 BOOL DKSmartCleanComponentIsImmersiveCore(DKSmartCleanScene scene, NSString *component) {
     if (!component.length) return NO;
     // 图文场景采用保守静态精简，不把正文/互动按视频自动收起。
-    if (scene != DKSmartCleanSceneHome && scene != DKSmartCleanSceneDetail && scene != DKSmartCleanSceneFriends) {
+    if (scene != DKSmartCleanSceneHome && scene != DKSmartCleanSceneFollowing
+        && scene != DKSmartCleanSceneDetail && scene != DKSmartCleanSceneFriends) {
         return NO;
     }
     static NSSet<NSString *> *core;
@@ -151,6 +158,7 @@ BOOL DKSmartCleanComponentIsImmersiveCore(DKSmartCleanScene scene, NSString *com
 
 NSString *DKSmartCleanCategoryForCatalogIdentifier(NSString *identifier) {
     if (![identifier isKindOfClass:NSString.class] || !identifier.length) return nil;
+    if ([identifier isEqualToString:@"poi_poi"]) return @"feed.location";
     if ([identifier isEqualToString:@"AWEPlayInteractionLearnMoreLynxTopElement"]
         || [identifier isEqualToString:@"ec_shop"]
         || [identifier isEqualToString:@"enterprise_egame"]
@@ -424,6 +432,7 @@ static BOOL DKSmartCleanLightPresetHides(DKSmartCleanScene scene, NSString *comp
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         feedLight = [NSSet setWithArray:@[
+            @"feed.featured-recommendation", @"feed.recommend-count", @"feed.location",
             @"feed.promotion",
             @"feed.external-diversion",
             @"feed.related-search",
@@ -441,7 +450,7 @@ static BOOL DKSmartCleanLightPresetHides(DKSmartCleanScene scene, NSString *comp
             @"comments.music-tag",
         ]];
     });
-    if (scene == DKSmartCleanSceneHome || scene == DKSmartCleanScenePhoto
+    if (scene == DKSmartCleanSceneHome || scene == DKSmartCleanSceneFollowing || scene == DKSmartCleanScenePhoto
         || scene == DKSmartCleanSceneDetail || scene == DKSmartCleanSceneFriends) {
         return [feedLight containsObject:component];
     }
@@ -487,10 +496,16 @@ static DKSmartCleanRule DKSmartCleanResolvePolicyForState(DKSmartCleanPolicy *po
     }
 
     if (policy.mode == DKSmartCleanModeImmersive) {
+        // 播放页临时显示时恢复普通控件；三种已识别的推荐/地点入口在两种净化预设中常驻收拢。
+        BOOL videoScene = scene == DKSmartCleanSceneHome || scene == DKSmartCleanSceneFollowing
+            || scene == DKSmartCleanSceneDetail || scene == DKSmartCleanSceneFriends;
+        BOOL persistentBadge = [component isEqualToString:@"feed.featured-recommendation"]
+            || [component isEqualToString:@"feed.recommend-count"] || [component isEqualToString:@"feed.location"];
+        if (videoScene && !immersiveCoreActive && !persistentBadge) return rule;
         if (DKSmartCleanImmersiveBaseHides(scene, component)) {
             rule.visibility = DKSmartCleanVisibilityHide;
             rule.source = DKSmartCleanRuleSourcePresetImmersiveBase;
-            rule.collapsesLayout = DKSmartCleanComponentCollapsesLayout(component);
+            rule.collapsesLayout = (!videoScene || persistentBadge) && DKSmartCleanComponentCollapsesLayout(component);
             return rule;
         }
         if (immersiveCoreActive && DKSmartCleanComponentIsImmersiveCore(scene, component)) {

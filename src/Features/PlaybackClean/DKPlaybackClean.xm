@@ -33,6 +33,7 @@ static char kDKCleanRowFadedKey;        // 行：直接子视图已挂淡出
 static char kDKCleanSmartHiddenKey;
 static char kDKCleanSmartCollapsedKey;
 static char kDKCleanSmartTagsKey;
+static char kDKCleanMixedBadgesKey;
 
 static NSHashTable<AWEElementStackView *> *gDKCleanStacks;
 static NSHashTable<UIView *> *gDKCleanEntries;
@@ -65,6 +66,19 @@ static void DKCleanFadeRowContent(UIView *row, DKDisplayMode mode) {
 static NSString *DKCleanSmartComponentForRow(UIView *row, NSString **structuredIDOut) {
     if (structuredIDOut) *structuredIDOut = nil;
     NSString *legacy = DKCleanKeyForRow(row);
+    if ([legacy isEqualToString:DKKeyPlaybackSelectedMode]) {
+        if (structuredIDOut) *structuredIDOut = @"daily_recommend";
+        return @"feed.featured-recommendation";
+    }
+    if ([legacy isEqualToString:DKKeyPlaybackLocationMode]) {
+        if (structuredIDOut) *structuredIDOut = @"poi_poi";
+        return @"feed.location";
+    }
+    NSString *tagBadge = !legacy ? DKCleanSmartBadgeComponentForRow(row) : nil;
+    if (tagBadge) {
+        if (structuredIDOut) *structuredIDOut = @"AWEPlayInteractionTagsElementV2";
+        return tagBadge;
+    }
     if ([legacy isEqualToString:DKKeyPlaybackDanmakuMode]) {
         if (structuredIDOut) *structuredIDOut = @"danmaku_element";
         return @"feed.danmaku";
@@ -127,10 +141,19 @@ static BOOL DKCleanHostHidden(UIView *view) {
     return host ? host.boolValue : view.hidden;
 }
 
+static BOOL DKCleanRemoveTagSubview(UIView *view, NSString *key) {
+    if (!key) return NO;
+    if (DKPrefDisplayMode(key) == DKDisplayModeRemove) return YES;
+    // In mixed native tag rows this property owns just the recommendation
+    // chip. Other children (friend share etc.) retain their native visibility.
+    return [key isEqualToString:DKKeyPlaybackOtherUserRecommendMode]
+        && DKSmartCleanRuleForView(view, @"feed.recommend-count").visibility == DKSmartCleanVisibilityHide;
+}
+
 // 子视图 -setHidden: 汇聚点：记下抖音请求值，返回实际应写入的值。
 static BOOL DKCleanSubviewHidden(UIView *view, BOOL hostHidden) {
     NSString *key = DKCleanKeyForTagsSubview(view);
-    BOOL remove = key && DKPrefDisplayMode(key) == DKDisplayModeRemove;
+    BOOL remove = DKCleanRemoveTagSubview(view, key);
     objc_setAssociatedObject(view, &kDKCleanHostHiddenKey, @(hostHidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(view, &kDKCleanRemovedKey, remove ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return hostHidden || remove;
@@ -142,7 +165,7 @@ static void DKCleanSyncSubview(UIView *view, NSString *key) {
     DKAdjustFade(view, DKCleanFadeFactor(mode), CGSizeZero);
 
     BOOL removed = objc_getAssociatedObject(view, &kDKCleanRemovedKey) != nil;
-    BOOL remove = mode == DKDisplayModeRemove;
+    BOOL remove = DKCleanRemoveTagSubview(view, key);
     BOOL hostHidden = DKCleanHostHidden(view);
     if (removed != remove || view.hidden != (hostHidden || remove)) view.hidden = hostHidden;
 }
@@ -165,7 +188,7 @@ static BOOL DKCleanViewShowsContent(UIView *view, NSSet<UIView *> *excluded) {
 static BOOL DKCleanTagsRowRemoved(UIView *row, id element) {
     NSMutableSet<UIView *> *removed = [NSMutableSet set];
     DKCleanEnumerateTagsElementViews(element, ^(UIView *view, NSString *key) {
-        if (DKPrefDisplayMode(key) == DKDisplayModeRemove && !DKCleanHostHidden(view)) [removed addObject:view];
+        if (DKCleanRemoveTagSubview(view, key) && !DKCleanHostHidden(view)) [removed addObject:view];
     });
     if (removed.count == 0) return NO;
     for (UIView *subview in row.subviews) {
@@ -227,9 +250,28 @@ static void DKCleanApplyRowAuthorTags(UIView *row, id element) {
     if (previous || current) objc_setAssociatedObject(row, &kDKCleanSmartTagsKey, current, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
+static void DKCleanSyncMixedBadges(UIView *row, BOOL inspect) {
+    NSHashTable<UIControl *> *old = objc_getAssociatedObject(row, &kDKCleanMixedBadgesKey);
+    __block NSHashTable<UIControl *> *current = nil;
+    if (inspect) DKCleanEnumerateMixedBadgeControls(row, ^(UIControl *chip, NSString *component) {
+        if (DKSmartCleanRuleForView(chip, component).visibility != DKSmartCleanVisibilityHide) return;
+        if (!current) current = [NSHashTable weakObjectsHashTable];
+        [current addObject:chip];
+        DKCleanApplySmartHidden(chip, YES, NO);
+    });
+    for (UIControl *chip in old) {
+        if (![current containsObject:chip]) DKCleanApplySmartHidden(chip, NO, NO);
+    }
+    if (current || old) objc_setAssociatedObject(row, &kDKCleanMixedBadgesKey, current, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
 void DKPlaybackCleanRestoreSmartStack(AWEElementStackView *stack) {
     for (UIView *row in stack.arrangedSubviews) {
         DKCleanApplySmartHidden(row, NO, NO);
+        DKCleanSyncMixedBadges(row, NO);
+        DKCleanEnumerateTagsElementViews(DKCleanRowElement(row), ^(UIView *view, NSString *key) {
+            DKCleanSyncSubview(view, key);
+        });
         DKElementRowSync(row);
         NSHashTable<UIView *> *tags = objc_getAssociatedObject(row, &kDKCleanSmartTagsKey);
         for (UIView *tag in tags) DKCleanApplySmartHidden(tag, NO, NO);
@@ -277,6 +319,7 @@ void DKPlaybackCleanApplyStack(AWEElementStackView *stack) {
         DKDisplayMode rowMode = element ? DKCleanRowMode(row) : DKDisplayModeShow;
         BOOL alreadyHidden = DKElementRowHostHidden(row) || rowMode != DKDisplayModeShow;
         DKCleanApplySmartHidden(row, hide, rule.collapsesLayout);
+        DKCleanSyncMixedBadges(row, enabled && element && !component);
         if (row.window) {
             if (hide) {
                 DKSmartCleanReportOutcome(row, DKSmartCleanSceneUnknown, component, @"feed.playback-stacks",

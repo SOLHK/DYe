@@ -5,6 +5,7 @@
 //
 
 #import "DKTabBarCollapse.h"
+#import "DKSmartCleanChrome.h"
 #import "DKTabBarPagePan.h"
 #import "DKGlassTabBar.h"
 #import "DKSiriaiDockMotion.h"
@@ -228,7 +229,7 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
         case DKFeedPanActionUpdate: {
             CGFloat target = (_feedSide == DKTabBarCollapseSideFeed)
                 ? (CGFloat)decision.tiktokDragTarget
-                : (CGFloat)decision.dragTarget;
+                : (CGFloat)DKSiriaiPanTarget(&_feedState, translation.y, decision.dragTarget);
             DKGlassTabBarUpdateFeedDragMotion(target, translation.y, rawVelY);
             break;
         }
@@ -346,7 +347,7 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
         case DKFeedPanActionUpdate: {
             CGFloat target = (_feedSide == DKTabBarCollapseSideFeed)
                 ? (CGFloat)decision.tiktokDragTarget
-                : (CGFloat)decision.dragTarget;
+                : (CGFloat)DKSiriaiPanTarget(&_feedState, translation.y, decision.dragTarget);
             DKGlassTabBarUpdateFeedDragMotion(target, translation.y, rawVelY);
             break;
         }
@@ -509,6 +510,7 @@ static void DKTabBarCollapseEnsureFeedPan(AWEFeedTableView *table, BOOL forceRea
 %hook AWENormalModeTabBar
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    if (DKSmartCleanChromeIsHidden(self)) return nil;
     UIView *circle = DKGlassTabBarCollapsedHitView();
     if (circle) return [circle hitTest:[self convertPoint:point toView:circle] withEvent:event];
     if (!DKGlassTabBarFeedAllowsHit(self, point)) return DKProgressOffsetDockHitTest(self, point, event);

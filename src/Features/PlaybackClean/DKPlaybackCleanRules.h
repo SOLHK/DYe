@@ -35,6 +35,10 @@ NSString *DKCleanAnchorName(UIView *row);
 /// 元素是否为标签元素（其他用户推荐、好友推荐、好友分享所在的行）。
 BOOL DKCleanIsTagsElement(id element);
 
+/// Only classifies a dedicated V2 tag row; never inspects author or caption rows.
+NSString *DKCleanSmartBadgeComponentForRow(UIView *row);
+void DKCleanEnumerateMixedBadgeControls(UIView *row, void (^block)(UIControl *control, NSString *component));
+
 /// 标签元素里由设置项管理的子视图。
 void DKCleanEnumerateTagsElementViews(id element, void (^block)(UIView *view, NSString *key));
 

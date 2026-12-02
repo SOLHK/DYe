@@ -44,6 +44,7 @@ static NSSet<NSString *> *DKGlassGatedKeySet(void) {
                DKKeyGlassTabBarMatte,
                DKKeyGlassTabBarPinkMist,
                DKKeyGlassTabBarSelectedStyle,
+               DKKeyGlassTabBarSelectedInk,
                DKKeyGlassTabBarPadPosition,
                DKKeyGlassTabBarCapsuleHeight,
                DKKeyGlassTabBarCapsuleLength,

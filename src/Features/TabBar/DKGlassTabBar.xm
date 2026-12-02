@@ -133,23 +133,19 @@ static double gTikTokExpandBlend = 0.0;
 static BOOL gTikTokExpandingIntent = NO;
 static CAShapeLayer *gTikTokTopRimLayer = nil;
 static CAShapeLayer *gTikTokBottomRimLayer = nil;
+static CALayer *gDockEdgeShadow = nil;
 static CGSize gTikTokRimBoundsSize = {0.0, 0.0};
 static CGFloat gTikTokRimCornerSoft = -1.0;
 static CAShapeLayer *gTikTokPlusTopRimLayer = nil;
 static CAShapeLayer *gTikTokPlusBottomRimLayer = nil;
 static CGSize gTikTokPlusRimBoundsSize = {0.0, 0.0};
 static CGFloat gTikTokPlusRimCornerSoft = -1.0;
-static UIPanGestureRecognizer *gDockDirectPan = nil;
-static id gDockDirectPanTarget = nil;
+static UIGestureRecognizer *gDockDirectPan = nil;
 static BOOL gDockDirectDragActive = NO;
-static BOOL gDockDirectDragSuppressPlus = NO;
 static double gTikTokLastTopOpacity = -1.0;
 static double gTikTokLastBotOpacity = -1.0;
 static BOOL gTikTokLastRimLight = NO;
 static BOOL gTikTokRimColorApplied = NO;
-static double gTikTokLastShadowOpacity = -1.0;
-static double gTikTokLastShadowRadius = -1.0;
-static double gTikTokLastShadowOffsetY = -1.0;
 static BOOL gFeedHasLastItemState = NO;
 static CGFloat gFeedLastItemSx = 1.0;
 static CGFloat gFeedLastItemSy = 1.0;
@@ -272,7 +268,7 @@ static id DKGlassValue(id object, NSString *key) {
 }
 
 // 原生 cover 的独立 UIKit helper 只处理自建视图的显隐与层级，不接管原生行为。
-static void DKGlassResetTikTokDirectPan(void);
+static void DKGlassResetDirectPan(void);
 static void DKGlassClearTikTokOptics(void);
 
 static void DKGlassSyncNativeCover(AWENormalModeTabBar *bar) {
@@ -284,7 +280,7 @@ static void DKGlassSyncNativeCover(AWENormalModeTabBar *bar) {
         if (DKTabBarCollapseUsesFeedMotion(gHostSide)) {
             if (active) {
                 DKTabBarCollapseResetFeedGesture();
-                DKGlassResetTikTokDirectPan();
+                DKGlassResetDirectPan();
                 DKGlassStopSiriaiBreath();
                 DKGlassClearTikTokOptics();
                 gFeedFollowing = NO;
@@ -559,6 +555,11 @@ static void DKGlassSyncSelectionLayerBounds(UIView *selView) {
 }
 
 static UIUserInterfaceStyle gInkStyle = UIUserInterfaceStyleUnspecified;
+typedef NS_OPTIONS(NSUInteger, DKGlassSelectedInk) {
+    DKGlassSelectedInkIcon = 1 << 0,
+    DKGlassSelectedInkTitle = 1 << 1,
+};
+static DKGlassSelectedInk gSelectedInk;
 
 static BOOL DKGlassApplyPlatterGlass(UIView *platter, UIUserInterfaceStyle style)
     API_AVAILABLE(ios(26.0)) {
@@ -748,7 +749,21 @@ static void DKGlassSyncPlusInk(void) {
     gPlusIcon.tintColor = DKGlassInkColor(YES);
 }
 
-static UIImage *DKGlassItemImage(NSString *tabID, NSString *title, BOOL selected, UIColor *color);
+static UIColor *DKGlassItemInk(BOOL selected, DKGlassSelectedInk component) {
+    if (selected && (gSelectedInk & component)) {
+        return [UIColor colorWithRed:254.0 / 255.0 green:44.0 / 255.0 blue:85.0 / 255.0 alpha:1.0];
+    }
+    return DKGlassInkColor(selected);
+}
+
+static DKTabBarStyle DKGlassItemStyle(void) {
+    DKTabBarStyle style = DKTabBarCurrentStyle();
+    if ((style == DKTabBarStyleIcon && (gSelectedInk & DKGlassSelectedInkTitle))
+        || (style == DKTabBarStyleDefault && (gSelectedInk & DKGlassSelectedInkIcon))) return DKTabBarStyleIconText;
+    return style;
+}
+
+static UIImage *DKGlassItemImage(NSString *tabID, NSString *title, BOOL selected);
 static UIImage *DKGlassCircleImage(NSString *tabID);
 static void DKGlassSyncFeedCaptionColors(void);
 
@@ -756,8 +771,6 @@ static void DKGlassSyncFeedCaptionColors(void);
 // 极性变化和切页是同一时刻，重建 items 会打断系统正在跑的透镜位移动画。
 static void DKGlassApplyItemImages(void) {
     if (!gBar) return;
-    UIColor *selected = DKGlassInkColor(YES);
-    UIColor *normal = DKGlassInkColor(NO);
     [gBar.items enumerateObjectsUsingBlock:^(UITabBarItem *item, NSUInteger index, __unused BOOL *stop) {
         // 标题不另存一份：建 item 时就写进 accessibilityLabel 了，跟着 item 走不会失配。
         NSString *title = item.accessibilityLabel;
@@ -769,8 +782,8 @@ static void DKGlassApplyItemImages(void) {
             item.image = item.selectedImage = DKGlassCircleImage(tabID);
             return;
         }
-        item.image = DKGlassItemImage(tabID, title, NO, normal);
-        item.selectedImage = DKGlassItemImage(tabID, title, YES, selected);
+        item.image = DKGlassItemImage(tabID, title, NO);
+        item.selectedImage = DKGlassItemImage(tabID, title, YES);
     }];
     DKGlassSyncFeedCaptionColors();
 }
@@ -864,7 +877,10 @@ static void DKGlassApplyInk(UIUserInterfaceStyle style) {
         gSiriaiFillLight = lineOverLightPage;
         DKGlassSyncSiriaiMinimumFillColorWithSheen(gSiriaiFillSheen);
     }
-    if (style == gInkStyle) return;
+    NSInteger preference = DKPrefInteger(DKKeyGlassTabBarSelectedInk);
+    DKGlassSelectedInk ink = (DKGlassSelectedInk)(preference >= 0 && preference <= 3 ? preference : 0);
+    if (style == gInkStyle && ink == gSelectedInk) return;
+    gSelectedInk = ink;
     gInkStyle = style;
     gInkApplyCount++;
     DKGlassApplyItemImages();
@@ -952,22 +968,23 @@ static UIImage *DKGlassIconCaptionImage(UIImage *icon, NSString *title, UIColor 
 
 // 按底栏样式出一张 item 图，颜色烤进图里（悬浮 provider 不采纳 tint）。表外 tabID 回落标题图。
 static UIImage *DKGlassCircleImage(NSString *tabID) {
-    CGFloat side = DKTabBarCurrentStyle() == DKTabBarStyleIconText ? kDKItemIconTextSide : kDKItemIconSide;
+    CGFloat side = DKGlassItemStyle() == DKTabBarStyleIconText ? kDKItemIconTextSide : kDKItemIconSide;
     return [DKTabBarIconTemplate(tabID, YES, side)
-        imageWithTintColor:DKGlassInkColor(YES) renderingMode:UIImageRenderingModeAlwaysOriginal];
+        imageWithTintColor:DKGlassItemInk(YES, DKGlassSelectedInkIcon) renderingMode:UIImageRenderingModeAlwaysOriginal];
 }
 
-static UIImage *DKGlassItemImage(NSString *tabID, NSString *title, BOOL selected, UIColor *color) {
-    DKTabBarStyle style = DKTabBarCurrentStyle();
+static UIImage *DKGlassItemImage(NSString *tabID, NSString *title, BOOL selected) {
+    DKTabBarStyle style = DKGlassItemStyle();
+    UIColor *titleColor = DKGlassItemInk(selected, DKGlassSelectedInkTitle);
     if (DKTabBarCollapseUsesFeedMotion(gHostSide) && style == DKTabBarStyleDefault) style = DKTabBarStyleIconText;
     if (style != DKTabBarStyleDefault && DKTabBarHasIcon(tabID)) {
         CGFloat side = style == DKTabBarStyleIcon ? kDKItemIconSide : kDKItemIconTextSide;
         UIImage *icon = [DKTabBarIconTemplate(tabID, selected, side)
-            imageWithTintColor:color renderingMode:UIImageRenderingModeAlwaysOriginal];
+            imageWithTintColor:DKGlassItemInk(selected, DKGlassSelectedInkIcon) renderingMode:UIImageRenderingModeAlwaysOriginal];
         return style == DKTabBarStyleIcon || DKTabBarCollapseUsesFeedMotion(gHostSide)
-            ? icon : DKGlassIconCaptionImage(icon, title, color);
+            ? icon : DKGlassIconCaptionImage(icon, title, titleColor);
     }
-    return DKGlassTitleImage(title, color);
+    return DKGlassTitleImage(title, titleColor);
 }
 
 #pragma mark - 拍摄图标
@@ -1166,15 +1183,11 @@ static BOOL DKGlassFeedHasNonRestState(void) {
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
     shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
-    return YES;
+    return otherGestureRecognizer != gDockDirectPan;
 }
 
 // 拍摄不是页面，走抖音自己的拍摄回调，传它自己的按钮。
 - (void)plusKeyDidTap {
-    if (gDockDirectDragSuppressPlus) {
-        gDockDirectDragSuppressPlus = NO;
-        return;
-    }
     if (DKTabBarCollapseUsesFeedMotion(gHostSide) && DKGlassFeedHasNonRestState()) {
         if (gFeedFollowing) DKTabBarCollapseResetFeedGesture();
         DKGlassTabBarSetFeedCompact(NO, YES);
@@ -1206,6 +1219,7 @@ static BOOL DKGlassFeedHasNonRestState(void) {
 
 - (void)tabBarController:(UITabBarController *)tabBarController
  didSelectViewController:(UIViewController *)viewController {
+    DKGlassSyncFeedCaptionColors();
     [self forwardSelectionAtIndex:[tabBarController.viewControllers indexOfObjectIdenticalTo:viewController]];
 }
 
@@ -1369,6 +1383,7 @@ static BOOL DKGlassSyncItems(UITabBarController *controller, NSArray *buttons) {
             if (gBarHost.selectedIndex != current) {
                 gBarHost.selectedIndex = current;
                 if (gCollapsed) DKGlassApplyItemImages();
+                else DKGlassSyncFeedCaptionColors();
             }
         } else if (gPendingTabIndex == NSNotFound) {
             UITabBarItem *item = gBar.items[current];
@@ -1484,7 +1499,7 @@ static void DKGlassSyncFeedCaptionColors(void) {
     for (DKFeedDockItemView *part in gFeedDockItems) {
         UILabel *caption = part.caption;
         if (!caption || caption.hidden || part.itemIndex >= items.count) continue;
-        UIColor *ink = DKGlassInkColor(items[part.itemIndex] == selectedItem);
+        UIColor *ink = DKGlassItemInk(items[part.itemIndex] == selectedItem, DKGlassSelectedInkTitle);
         if (![caption.textColor isEqual:ink]) caption.textColor = ink;
     }
 }
@@ -1724,7 +1739,7 @@ static void DKGlassPrepareFeedItems(UIView *platter, NSMutableArray<UIView *> *b
 
     NSArray<UITabBarItem *> *items = gBar.items;
     BOOL rtl = gBar.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
-    BOOL showCaption = DKTabBarCurrentStyle() != DKTabBarStyleIcon;
+    BOOL showCaption = DKGlassItemStyle() != DKTabBarStyleIcon;
     NSMutableArray<DKFeedDockItemView *> *views = [NSMutableArray array];
     NSInteger column = -1;
     CGFloat lastX = -CGFLOAT_MAX;
@@ -1769,7 +1784,7 @@ static void DKGlassPrepareFeedItems(UIView *platter, NSMutableArray<UIView *> *b
                 if (!CGAffineTransformIsIdentity(caption.transform)) caption.transform = CGAffineTransformIdentity;
             }
             if (![caption.text isEqualToString:item.accessibilityLabel]) caption.text = item.accessibilityLabel;
-            UIColor *ink = DKGlassInkColor(item == gBar.selectedItem);
+            UIColor *ink = DKGlassItemInk(item == gBar.selectedItem, DKGlassSelectedInkTitle);
             if (![caption.textColor isEqual:ink]) caption.textColor = ink;
             CGFloat maxCaptionWidth = MIN(kDKTitleMaxWidth, CGRectGetWidth(button.bounds) - 6.0);
             if (minPitch < CGFLOAT_MAX) {
@@ -2111,6 +2126,8 @@ static void DKGlassUpdateRimArcPaths(CAShapeLayer *topArc, CAShapeLayer *botArc,
 static void DKGlassClearTikTokOptics(void) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
+    [gDockEdgeShadow removeFromSuperlayer];
+    gDockEdgeShadow = nil;
     CAShapeLayer *rims[4] = { gTikTokTopRimLayer, gTikTokBottomRimLayer,
                               gTikTokPlusTopRimLayer, gTikTokPlusBottomRimLayer };
     for (int i = 0; i < 4; i++) {
@@ -2142,9 +2159,6 @@ static void DKGlassClearTikTokOptics(void) {
     gTikTokLastTopOpacity = -1.0;
     gTikTokLastBotOpacity = -1.0;
     gTikTokRimColorApplied = NO;
-    gTikTokLastShadowOpacity = -1.0;
-    gTikTokLastShadowRadius = -1.0;
-    gTikTokLastShadowOffsetY = -1.0;
     [CATransaction commit];
 }
 
@@ -2153,7 +2167,7 @@ static void DKGlassClearTikTokOptics(void) {
 //   彻底消除清透玻璃拖动时整块胶囊闪黑；
 // · 采用无 mask 纯双弧 CAShapeLayer（fillColor = NULL），每帧仅更新两个 GPU opacity 浮点，随形变 1:1 同步且零离屏渲染；
 // · 静息时 opacity=0 且 hidden=YES；柔性粉雾档直接调制既有 matteLayer 的单层阴影。
-static void DKGlassApplyTikTokOptics(DKTikTokLiquidOptics optics, BOOL lightPage) {
+static void DKGlassApplyDockOptics(DKTikTokLiquidOptics optics, BOOL lightPage) {
     // 严格确保液态玻璃宿主层永不携带破坏 CABackdropLayer 采样的外部阴影。
     if (gBar && (gBar.layer.shadowOpacity > 0.0f || gBar.layer.shadowPath != NULL)) {
         gBar.layer.shadowOpacity = 0.0f;
@@ -2164,7 +2178,8 @@ static void DKGlassApplyTikTokOptics(DKTikTokLiquidOptics optics, BOOL lightPage
         gPlusKey.layer.shadowPath = NULL;
     }
 
-    BOOL matte = DKGlassTabBarUsesMatte();
+    CALayer *matteShadow = objc_getAssociatedObject(gPlatter, &kDKPlatterMatteLayerKey);
+    BOOL matte = matteShadow != nil;
     float baseRim = matte ? 0.0f : (float)fmax(0.0, fmin(1.0, optics.rimOpacity));
     float topOp = baseRim * (float)fmax(0.0, fmin(1.0, optics.topEdgeSheen));
     float botOp = baseRim * (float)fmax(0.0, fmin(1.0, optics.bottomEdgeSheen));
@@ -2258,20 +2273,35 @@ static void DKGlassApplyTikTokOptics(DKTikTokLiquidOptics optics, BOOL lightPage
         gTikTokLastBotOpacity = 0.0;
     }
 
-    if (matte) {
-        DKVideoMatteBackdropLayer *matteLayer = gPlatter ? objc_getAssociatedObject(gPlatter, &kDKPlatterMatteLayerKey) : nil;
-        if (matteLayer) {
-            float mOp = (float)fmax(0.05, fmin(0.22, 0.08 + optics.shadowOpacity));
-            CGFloat mRad = (CGFloat)optics.shadowRadius;
-            CGFloat mOff = (CGFloat)optics.shadowOffsetY;
-            if (fabs(mOp - gTikTokLastShadowOpacity) > 0.002) matteLayer.shadowOpacity = mOp;
-            if (fabs(mRad - gTikTokLastShadowRadius) > 0.05) matteLayer.shadowRadius = mRad;
-            if (fabs(mOff - gTikTokLastShadowOffsetY) > 0.05) matteLayer.shadowOffset = CGSizeMake(0.0, mOff);
-            gTikTokLastShadowOpacity = mOp;
-            gTikTokLastShadowRadius = mRad;
-            gTikTokLastShadowOffsetY = mOff;
+    BOOL liftShadow = !matte && gHostSide == DKTabBarCollapseSideFeed && optics.shadowOpacity > 0.002;
+    if (liftShadow && gPlatter && !CGRectIsEmpty(gPlatter.bounds)) {
+        if (!gDockEdgeShadow) {
+            gDockEdgeShadow = [CALayer layer];
+            [gBar.layer insertSublayer:gDockEdgeShadow atIndex:0];
         }
+        // The shadow follows the bar transform as a sibling of its glass. A
+        // narrow outline leaves the center transparent for the backdrop sample.
+        CGRect local = [gPlatter convertRect:gPlatter.bounds toView:gBar];
+        if (!CGRectEqualToRect(gDockEdgeShadow.bounds, (CGRect){CGPointZero, local.size})) {
+            gDockEdgeShadow.bounds = (CGRect){CGPointZero, local.size};
+            UIBezierPath *outline = [UIBezierPath bezierPathWithRoundedRect:gDockEdgeShadow.bounds
+                                                               cornerRadius:local.size.height * 0.5];
+            CGPathRef stroke = CGPathCreateCopyByStrokingPath(outline.CGPath, NULL, 2.0,
+                                                              kCGLineCapRound, kCGLineJoinRound, 2.0);
+            gDockEdgeShadow.shadowPath = stroke;
+            CGPathRelease(stroke);
+        }
+        CGPoint position = CGPointMake(CGRectGetMidX(local), CGRectGetMidY(local));
+        if (!CGPointEqualToPoint(gDockEdgeShadow.position, position)) gDockEdgeShadow.position = position;
     }
+    if (gDockEdgeShadow && gDockEdgeShadow.hidden == liftShadow) gDockEdgeShadow.hidden = !liftShadow;
+    CALayer *shadow = matte ? matteShadow : (liftShadow ? gDockEdgeShadow : nil);
+    if (!shadow) return;
+    float opacity = (float)fmin(0.22, (matte ? 0.08 : 0.0) + optics.shadowOpacity);
+    if (fabs(shadow.shadowOpacity - opacity) > 0.002) shadow.shadowOpacity = opacity;
+    if (fabs(shadow.shadowRadius - optics.shadowRadius) > 0.05) shadow.shadowRadius = optics.shadowRadius;
+    if (fabs(shadow.shadowOffset.height - optics.shadowOffsetY) > 0.05)
+        shadow.shadowOffset = CGSizeMake(0.0, optics.shadowOffsetY);
 }
 
 static void DKGlassApplySiriaiMotion(CGFloat progress, BOOL exact) {
@@ -2298,6 +2328,15 @@ static void DKGlassApplySiriaiMotion(CGFloat progress, BOOL exact) {
         DKGlassApplyFeedFrame(capsule, sx, sy, CGPointMake(x + shape.cameraX, y + shape.cameraY),
                               shape.cameraScale, shape.cameraAlpha, shape.iconAlpha, exact);
         DKGlassApplySiriaiSurface(shape, sx, sy, exact);
+        DKTikTokLiquidOptics edges = {};
+        double tension = gSiriaiMotionTension + 10.0 * gFeedOvertravel;
+        edges.rimOpacity = fmin(0.28, 0.25 * fabs(tension)) * shape.glassAlpha;
+        edges.topEdgeSheen = 0.6 + 0.35 * tanh(2.0 * tension);
+        edges.bottomEdgeSheen = 1.2 - edges.topEdgeSheen;
+        edges.cornerSoftness = 1.0;
+        edges.shadowRadius = 7.0;
+        edges.shadowOffsetY = 2.0;
+        DKGlassApplyDockOptics(edges, gSiriaiFillLight);
         DKGlassApplyFeedItemsExplicit(sx, sy, shape.iconScale, shape.iconOffsetY,
                                       shape.captionOffsetY, shape.captionScale,
                                       shape.captionAlpha, shape.iconAlpha, 0.0, exact);
@@ -2338,7 +2377,7 @@ static void DKGlassApplyFeedMotionExact(CGFloat progress, BOOL exact) {
         DKGlassApplyFeedFrame(capsule, shape.scaleX, shape.scaleY,
                               CGPointMake(x + shape.cameraX, y + shape.cameraY), shape.cameraScale, 1.0, 1.0, exact);
         if (gPlatter && (exact ? (gPlatter.alpha != 1.0) : (fabs(gPlatter.alpha - 1.0) > 1e-4))) gPlatter.alpha = 1.0;
-        DKGlassApplyTikTokOptics(optics, lightPage);
+        DKGlassApplyDockOptics(optics, lightPage);
         DKGlassApplyFeedItemsExplicit(shape.scaleX, shape.scaleY, shape.iconScale,
                                       shape.iconOffsetY, shape.captionOffsetY,
                                       shape.captionScale, shape.captionAlpha, 1.0,
@@ -2571,12 +2610,11 @@ static NSUInteger DKGlassReferenceCount(NSArray *buttons) {
 static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, BOOL restoreNative) {
     if (restoreNative) DKGlassSetDouyinContentVisible(douyinBar, nil, YES);
     DKTabBarCollapseDetach();
-    DKGlassResetTikTokDirectPan();
+    DKGlassResetDirectPan();
     if (gDockDirectPan) {
         [gDockDirectPan.view removeGestureRecognizer:gDockDirectPan];
         gDockDirectPan = nil;
     }
-    gDockDirectPanTarget = nil;
     DKGlassClearTikTokOptics();
     gTikTokTopRimLayer = nil;
     gTikTokBottomRimLayer = nil;
@@ -2602,7 +2640,6 @@ static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, BOOL restoreNative) 
     gTikTokExpandingIntent = NO;
     gFeedHasLastItemState = NO;
     gDockDirectDragActive = NO;
-    gDockDirectDragSuppressPlus = NO;
     gFeedDragVelocity = 0.0;
     gFeedCancelReturn = NO;
     gFeedDragSpeed = 0.0;
@@ -2748,158 +2785,152 @@ static void DKGlassMakeBar(DKTabBarCollapseSide side, CGRect frame) API_AVAILABL
     gCollapseDot.hidden = YES;
 }
 
-// 直接触摸 TikTok Dock 时的轻量纵向微拖动识别器：
-// 严格执行纵横门控（DKTikTokDirectPanShouldEngage），绝不抢占 iOS 26 原生横向选中胶囊滑选与快速轻点；
-// 与视频流/根页手势严格互斥，挂在抖音底栏父坐标系中，免受 gBar 自身缩放干扰。
-@interface DKGlassDirectDockPanTarget : NSObject <UIGestureRecognizerDelegate>
-- (void)resetActiveDrag;
-- (void)handleDirectPan:(UIPanGestureRecognizer *)pan;
+// Observe the real touch in window coordinates so a 2pt pull can reach the
+// next display frame without waiting for UIKit's normal pan threshold.
+@interface DKGlassDirectDockPan : UIGestureRecognizer <UIGestureRecognizerDelegate>
 @end
 
-@implementation DKGlassDirectDockPanTarget {
-    BOOL _engaged;
-    BOOL _rejectedHorizontal;
-    BOOL _startedOnPlus;
-    DKFeedPanState _state;
+@implementation DKGlassDirectDockPan {
+    DKFeedPanState _pan;
     CGPoint _origin;
+    CGPoint _lastPoint;
+    NSTimeInterval _lastTime;
+    CGFloat _velocityY;
 }
 
-- (void)resetActiveDrag {
-    _engaged = NO;
-    _rejectedHorizontal = NO;
-    _startedOnPlus = NO;
-    _state = (DKFeedPanState){0};
-    _origin = CGPointZero;
-    gDockDirectDragActive = NO;
-    gDockDirectDragSuppressPlus = NO;
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
+    if (!DKGlassTabBarFeedReady() || DKTabBarCollapseHasActiveFeedPan()
+        || gesture.view != gDouyinBar || !gesture.view.window) return NO;
+    CGPoint point = [touch locationInView:gesture.view];
+    BOOL inBar = gBar.userInteractionEnabled && !CGRectIsEmpty(gCapsuleFrame)
+        && CGRectContainsPoint(CGRectInset(gCapsuleFrame, -8.0, -10.0), point);
+    BOOL inPlus = gPlusKey && !gPlusKey.hidden && gPlusKey.userInteractionEnabled && !CGRectIsEmpty(gFeedCameraFrame)
+        && CGRectContainsPoint(CGRectInset(gFeedCameraFrame, -6.0, -8.0), point);
+    return inBar || inPlus;
 }
 
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
-    if (gHostSide != DKTabBarCollapseSideFeed || gNativeCoverActive
-        || !DKGlassTabBarFeedReady() || DKTabBarCollapseHasActiveFeedPan()) {
-        return NO;
-    }
-    UIView *bar = gestureRecognizer.view;
-    if (!bar || !bar.window || bar != gDouyinBar) return NO;
-    CGPoint pt = [touch locationInView:bar];
-    BOOL inCapsule = !CGRectIsEmpty(gCapsuleFrame) && CGRectContainsPoint(CGRectInset(gCapsuleFrame, -8.0, -10.0), pt);
-    BOOL inPlus = gPlusKey && !gPlusKey.isHidden && !CGRectIsEmpty(gFeedCameraFrame)
-        && CGRectContainsPoint(CGRectInset(gFeedCameraFrame, -6.0, -8.0), pt);
-    if (!inCapsule && !inPlus) return NO;
-    _startedOnPlus = inPlus && !inCapsule;
-    return YES;
-}
+// Only a committed vertical drag recognizes. Native tab scrubbing is free to
+// start during the preview; the direction check below abandons that preview.
+- (BOOL)canBePreventedByGestureRecognizer:(UIGestureRecognizer *)other { return NO; }
 
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
-    shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
-    return YES;
-}
-
-- (void)handleDirectPan:(UIPanGestureRecognizer *)pan {
-    UIGestureRecognizerState state = pan.state;
-    UIWindow *window = pan.view.window;
-    if (state == UIGestureRecognizerStateBegan) {
-        _engaged = NO;
-        _rejectedHorizontal = NO;
-        gDockDirectDragSuppressPlus = NO;
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesBegan:touches withEvent:event];
+    if (self.numberOfTouches > 1 || touches.count != 1) {
+        if (gDockDirectDragActive) {
+            DKGlassTabBarEndFeedDrag(_pan.startedCompact, 0.0, YES);
+            gDockDirectDragActive = NO;
+        }
+        self.state = self.state == UIGestureRecognizerStatePossible
+            ? UIGestureRecognizerStateFailed : UIGestureRecognizerStateCancelled;
         return;
     }
-    if (state == UIGestureRecognizerStateCancelled || state == UIGestureRecognizerStateFailed
-        || !window || gHostSide != DKTabBarCollapseSideFeed || gNativeCoverActive) {
-        if (_engaged) {
-            BOOL startedCompact = (_state.startedCompact != 0);
-            [self resetActiveDrag];
-            DKGlassTabBarEndFeedDrag(startedCompact, 0.0, YES);
-        } else {
-            [self resetActiveDrag];
-        }
-        return;
+    UITouch *touch = touches.anyObject;
+    _origin = _lastPoint = [touch locationInView:touch.window];
+    _lastTime = touch.timestamp;
+    _velocityY = 0.0;
+}
+
+- (void)trackTouch:(UITouch *)touch ended:(BOOL)ended {
+    CGPoint point = [touch locationInView:touch.window];
+    CGFloat dx = point.x - _origin.x, dy = point.y - _origin.y;
+    NSTimeInterval dt = touch.timestamp - _lastTime;
+    if (dt > 0.0) {
+        CGFloat sample = (point.y - _lastPoint.y) / dt;
+        _velocityY += (sample - _velocityY) * (-expm1(-dt / 0.022));
+        _lastPoint = point;
+        _lastTime = touch.timestamp;
     }
 
-    BOOL ended = (state == UIGestureRecognizerStateEnded);
-    CGPoint translation = [pan translationInView:window];
-    CGFloat velY = [pan velocityInView:window].y;
-
-    if (!_engaged) {
-        if (_rejectedHorizontal) {
-            if (ended) [self resetActiveDrag];
-            return;
-        }
-        if (fabs(translation.x) > 3.0 && fabs(translation.y) <= 1.35 * fabs(translation.x)) {
-            _rejectedHorizontal = YES;
-            if (ended) [self resetActiveDrag];
-            return;
-        }
-        if (!DKTikTokDirectPanShouldEngage(translation.x, translation.y)) {
-            if (ended) [self resetActiveDrag];
-            return;
-        }
-        if (DKTabBarCollapseHasActiveFeedPan()) {
-            if (ended) [self resetActiveDrag];
-            return;
-        }
-        BOOL caughtMotion = NO;
-        if (!DKGlassTabBarBeginFeedDrag(&caughtMotion)) {
-            if (ended) [self resetActiveDrag];
-            return;
-        }
-        _engaged = YES;
-        gDockDirectDragActive = YES;
-        _origin = caughtMotion ? translation : CGPointZero;
-        DKFeedPanReset(&_state, DKGlassTabBarFeedCompact() ? 1 : 0, caughtMotion ? 1 : 0,
-                       DKGlassTabBarCurrentFeedShown());
-    }
-
-    translation.x -= _origin.x;
-    translation.y -= _origin.y;
-    if (_startedOnPlus && fabs(translation.y) > 10.0) {
-        gDockDirectDragSuppressPlus = YES;
-    }
-    DKFeedPanDecision decision = DKFeedPanStep(&_state, translation.x, translation.y, velY, 0.0,
-                                               DKGlassTabBarCurrentFeedShown(), ended ? 1 : 0);
-    switch (decision.action) {
-        case DKFeedPanActionNone:
-            if (ended) {
-                BOOL startedCompact = (_state.startedCompact != 0);
-                [self resetActiveDrag];
-                DKGlassTabBarEndFeedDrag(startedCompact, velY, YES);
+    if (self.state == UIGestureRecognizerStatePossible) {
+        if (ended || (fabs(dx) > 3.0 && fabs(dy) <= 1.35 * fabs(dx))) {
+            if (gDockDirectDragActive) {
+                DKGlassTabBarEndFeedDrag(_pan.startedCompact, 0.0, YES);
+                gDockDirectDragActive = NO;
             }
-            break;
-        case DKFeedPanActionUpdate:
-            DKGlassTabBarUpdateFeedDragMotion((CGFloat)decision.tiktokDragTarget, translation.y, velY);
-            break;
-        case DKFeedPanActionCancel:
-            [self resetActiveDrag];
-            DKGlassTabBarEndFeedDrag(decision.targetCompact != 0, ended ? velY : 0.0, YES);
-            break;
-        case DKFeedPanActionCommit:
-            [self resetActiveDrag];
-            DKGlassTabBarEndFeedDrag(decision.targetCompact != 0, (CGFloat)decision.releaseVelocityY, NO);
-            break;
+            self.state = UIGestureRecognizerStateFailed;
+            return;
+        }
+        if (!gDockDirectDragActive) {
+            if (!DKTikTokDirectPanShouldEngage(dx, dy)) return;
+            BOOL caught = NO;
+            if (DKTabBarCollapseHasActiveFeedPan() || !DKGlassTabBarBeginFeedDrag(&caught)) {
+                self.state = UIGestureRecognizerStateFailed;
+                return;
+            }
+            DKFeedPanReset(&_pan, DKGlassTabBarFeedCompact(), caught, DKGlassTabBarCurrentFeedShown());
+            if (caught) {
+                _origin = point;
+                dx = dy = 0.0;
+            }
+            gDockDirectDragActive = YES;
+        }
+        // A 2pt pull already deforms the glass. Only claim the touch once
+        // a vertical stroke commits, preventing both button and fast-tap delivery.
+        if (DKFeedDirectPanClaimsTouch(dx, dy)) self.state = UIGestureRecognizerStateBegan;
+    } else if (!gDockDirectDragActive) {
+        return;
+    } else if (!ended) {
+        self.state = UIGestureRecognizerStateChanged;
+    }
+
+    DKFeedPanDecision decision = DKFeedPanStep(&_pan, dx, dy, _velocityY, 0.0,
+                                               DKGlassTabBarCurrentFeedShown(), ended);
+    if (ended) {
+        DKGlassTabBarEndFeedDrag(decision.targetCompact, _velocityY, decision.action != DKFeedPanActionCommit);
+        gDockDirectDragActive = NO;
+        self.state = UIGestureRecognizerStateEnded;
+    } else if (decision.action == DKFeedPanActionUpdate) {
+        double target = gHostSide == DKTabBarCollapseSideSiriai
+            ? DKSiriaiPanTarget(&_pan, dy, decision.dragTarget) : decision.tiktokDragTarget;
+        DKGlassTabBarUpdateFeedDragMotion(target, dy, _velocityY);
     }
 }
 
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesMoved:touches withEvent:event];
+    [self trackTouch:touches.anyObject ended:NO];
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesEnded:touches withEvent:event];
+    [self trackTouch:touches.anyObject ended:YES];
+}
+
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesCancelled:touches withEvent:event];
+    if (gDockDirectDragActive) DKGlassTabBarEndFeedDrag(_pan.startedCompact, 0.0, YES);
+    gDockDirectDragActive = NO;
+    self.state = self.state == UIGestureRecognizerStatePossible
+        ? UIGestureRecognizerStateFailed : UIGestureRecognizerStateCancelled;
+}
+
+- (void)reset {
+    [super reset];
+    gDockDirectDragActive = NO;
+}
 @end
 
-static void DKGlassResetTikTokDirectPan(void) {
-    [(DKGlassDirectDockPanTarget *)gDockDirectPanTarget resetActiveDrag];
+static void DKGlassResetDirectPan(void) {
+    if (gDockDirectDragActive) {
+        gDockDirectDragActive = NO;
+        gDockDirectPan.enabled = NO;
+        gDockDirectPan.enabled = YES;
+    }
 }
 
 static void DKGlassSyncDirectDockPan(AWENormalModeTabBar *douyinBar) {
-    if (gHostSide != DKTabBarCollapseSideFeed || !douyinBar) {
-        DKGlassResetTikTokDirectPan();
-        if (gDockDirectPan) [gDockDirectPan.view removeGestureRecognizer:gDockDirectPan];
+    if (!DKTabBarCollapseUsesFeedMotion(gHostSide) || !douyinBar) {
+        DKGlassResetDirectPan();
+        [gDockDirectPan.view removeGestureRecognizer:gDockDirectPan];
         return;
     }
     if (!gDockDirectPan) {
-        if (!gDockDirectPanTarget) gDockDirectPanTarget = [DKGlassDirectDockPanTarget new];
-        gDockDirectPan = [[UIPanGestureRecognizer alloc] initWithTarget:gDockDirectPanTarget
-                                                                 action:@selector(handleDirectPan:)];
-        gDockDirectPan.delegate = gDockDirectPanTarget;
-        gDockDirectPan.maximumNumberOfTouches = 1;
-        gDockDirectPan.cancelsTouchesInView = NO;
-        gDockDirectPan.delaysTouchesBegan = NO;
-        gDockDirectPan.delaysTouchesEnded = NO;
+        DKGlassDirectDockPan *pan = [DKGlassDirectDockPan new];
+        pan.delegate = pan;
+        pan.cancelsTouchesInView = YES;
+        pan.delaysTouchesBegan = NO;
+        pan.delaysTouchesEnded = NO;
+        gDockDirectPan = pan;
     }
     if (gDockDirectPan.view != douyinBar) {
         [gDockDirectPan.view removeGestureRecognizer:gDockDirectPan];
@@ -2950,7 +2981,7 @@ static void DKGlassUpdate(AWENormalModeTabBar *douyinBar) API_AVAILABLE(ios(26.0
             barReplaced ? 1 : 0, tabChanged ? 1 : 0, gFeedFollowing ? 1 : 0);
         if (syncAction != DKFeedTabSyncKeep) {
             DKTabBarCollapseResetFeedGesture();
-            DKGlassResetTikTokDirectPan();
+            DKGlassResetDirectPan();
             gFeedSelectedTab = selectedTab;
             // 切页时清理旧页面遗留的拖拽动量、拉伸与呼吸状态，保持新页面优雅展开；换底栏实例才瞬时复位。
             DKGlassStopSiriaiBreath();
@@ -3133,6 +3164,9 @@ static void DKGlassFinishFeedMotion(void) {
         if (siriai) gSiriaiExpandBlend = siriaiExpanding ? 1.0 : 0.0;
         else gTikTokExpandBlend = tikTokExpanding ? 1.0 : 0.0;
     } else {
+        // On reversal the finger owns the new target. The free spring keeps
+        // inertia after release, but must not first travel away from a held touch.
+        if (gFeedFollowing && gFeedDragVelocity * (goal - shown) < 0.0) gFeedDragVelocity = 0.0;
         double prevVel = gFeedDragVelocity;
         double speed = gFeedFollowing ? gFeedDragSpeed : gFeedReleaseSpeed;
         if (shown != goal || fabs(gFeedDragVelocity) > 0.0) {
@@ -3161,6 +3195,7 @@ static void DKGlassFinishFeedMotion(void) {
     }
 
     double geometry = MIN(1.0, MAX(0.0, shown));
+    gFeedProgress = geometry;
     gFeedOvertravel = shown - geometry;
 
     double expectedMaterial = 1.0;
@@ -3289,7 +3324,7 @@ BOOL DKGlassTabBarBeginFeedDrag(BOOL *caughtMotion) {
     gTikTokMicroCrossedZero = 0;
     // 接手正在运行的弹簧时以当前姿态为跟手锚点，避免起手瞬间生硬猛冲；同时立即预热 120Hz DisplayLink。
     gFeedDragTarget = active
-        ? ((gHostSide == DKTabBarCollapseSideFeed) ? DKGlassTabBarFeedProgress() : DKGlassTabBarCurrentFeedShown())
+        ? DKGlassTabBarFeedProgress()
         : restGoal;
     DKGlassStartFeedDisplayLink();
     if (caughtMotion) *caughtMotion = active;
@@ -3298,7 +3333,7 @@ BOOL DKGlassTabBarBeginFeedDrag(BOOL *caughtMotion) {
 
 void DKGlassTabBarReconcileFeedIdle(BOOL hasActivePan) {
     gFeedLastFrame = 0.0;
-    if (!hasActivePan) DKGlassResetTikTokDirectPan();
+    if (!hasActivePan) DKGlassResetDirectPan();
     if (hasActivePan || !DKTabBarCollapseUsesFeedMotion(gHostSide) || !gBar) return;
     if (gFeedFollowing) {
         DKTikTokMicroTrackerReset(&gTikTokMicroTracker);
@@ -3319,16 +3354,17 @@ void DKGlassTabBarReconcileFeedIdle(BOOL hasActivePan) {
 
 void DKGlassTabBarUpdateFeedDragMotion(CGFloat target, CGFloat rawTranslationY, CGFloat velocityY) {
     if (!gFeedFollowing) return;
-    DKGlassStopSiriaiBreath();
-    CGFloat minTarget = (gHostSide == DKTabBarCollapseSideFeed) ? -0.08 : 0.0;
-    CGFloat maxTarget = (gHostSide == DKTabBarCollapseSideFeed) ? 1.08 : 1.0;
+    BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled();
+    CGFloat minTarget = (gHostSide == DKTabBarCollapseSideFeed) ? -0.08 : -0.040;
+    CGFloat maxTarget = (gHostSide == DKTabBarCollapseSideFeed) ? 1.08 : 1.025;
     CGFloat clamped = MIN(maxTarget, MAX(minTarget, target));
+    if (reduceMotion) clamped = MIN(1.0, MAX(0.0, clamped));
     double shown = DKGlassTabBarFeedProgress();
     double speed = isfinite(velocityY) ? fabs(velocityY) : 0.0;
     gFeedDragSpeed = (gFeedDragSpeed <= 0.01) ? speed : (gFeedDragSpeed + (speed - gFeedDragSpeed) * 0.35);
     gFeedDragTarget = clamped;
     if (gHostSide == DKTabBarCollapseSideFeed) {
-        if (UIAccessibilityIsReduceMotionEnabled()) {
+        if (reduceMotion) {
             gTikTokMicroTarget = 0.0;
         } else if (isfinite(rawTranslationY)) {
             double pullPts = DKTikTokMicroTrackerStep(&gTikTokMicroTracker, rawTranslationY);
@@ -3627,6 +3663,13 @@ UIView *DKGlassTabBarCollapsedHitView(void) {
             @"模糊玻璃使用系统 Regular；清透玻璃显示更多背后细节；"
             @"「柔性粉雾」为视频同款纯净哑光雾白底色（#F5F2F6，非液态玻璃/非模糊玻璃，自动切换深色图标文字）；"
             @"「粉雾玻璃」为带视频同款樱粉微光与珍珠粉雾色系的透明液态玻璃，保留真实折射通透感。");
+    });
+
+    DKSettingsRegister(DKKeyGlassTabBarSelectedInk, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeChoice(DKKeyGlassTabBarSelectedInk, @"底栏选中图标与文字",
+            @[@"随页面", @"红色图标", @"红色文字", @"红色图标与文字"]);
+        DKSettingsOnChange(item, ^{ DKGlassTabBarRefresh(); });
+        return DKSettingsWithInfo(item, @"仅当前选中的栏目使用红色。未选中栏目继续随页面配色。");
     });
 
     DKSettingsRegister(DKKeyGlassTabBarSelectedStyle, ^AWESettingItemModel *{

@@ -134,6 +134,17 @@ static inline double DKFeedContinuousDragTarget(double anchorProgress, int direc
     return base + (endpoint - base) * blend;
 }
 
+// At rest, dragging away from the available stroke can still load the SiriAI
+// glass. Its existing endpoint tangents deform the capsule or line continuously.
+static inline double DKSiriaiPanTarget(const DKFeedPanState *pan, double translationY,
+                                       double dragTarget) {
+    double endpoint = pan->direction < 0 ? 1.0 : 0.0;
+    if (!pan->direction || pan->anchorProgress != endpoint) return dragTarget;
+    double stroke = fmax(0.0, (translationY - pan->anchorY) * pan->direction);
+    double limit = endpoint == 0.0 ? -0.040 : 0.025;
+    return endpoint + limit * tanh(stroke / 24.0);
+}
+
 // TikTok 越界跟手渐增阻尼映射：主行程 [0, DKFeedDragStroke] 保持双端 C1 柔顺映射，
 // 超出展开 (0.0) 或紧凑 (1.0) 边界后通过平滑 tanh 橡胶曲线递进加阻，克制弹性且 C1 无折角。
 static inline double DKTikTokDragTargetWithBoundary(double anchorProgress, int direction, double stroke) {

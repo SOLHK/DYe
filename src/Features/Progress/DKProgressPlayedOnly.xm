@@ -19,8 +19,37 @@
 #import "DKSettings.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
+#import <objc/runtime.h>
 
 static NSHashTable<AWEFeedProgressSlider *> *gDKPlayedOnlySliders;
+static char kDKThumbMask;
+
+// 41.2 的滑块将白点和手势热区分开管理。只遮白点层，不动轨道、章节标记或手势。
+static void DKProgressApplyThumb(AWEFeedProgressSlider *slider) {
+    static Ivar thumbIvar;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        thumbIvar = class_getInstanceVariable(NSClassFromString(@"AWEFeedProgressSlider"), "_thumbLayer");
+    });
+    CALayer *thumb = thumbIvar ? object_getIvar(slider, thumbIvar) : nil;
+    if (!thumb) return;
+    CALayer *mask = objc_getAssociatedObject(thumb, &kDKThumbMask);
+    BOOL hide = DKPrefBool(DKKeyProgressHideThumb);
+    if (hide ? (mask && thumb.mask == mask) : !mask) return;
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (hide) {
+        CALayer *transparent = [CALayer layer];
+        objc_setAssociatedObject(transparent, &kDKThumbMask, thumb.mask, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(thumb, &kDKThumbMask, transparent, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        thumb.mask = transparent;
+    } else {
+        if (thumb.mask == mask) thumb.mask = objc_getAssociatedObject(mask, &kDKThumbMask);
+        objc_setAssociatedObject(thumb, &kDKThumbMask, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [CATransaction commit];
+}
 
 static UIView *DKProgressPlayedOnlyTrack(AWEFeedProgressSlider *slider) {
     return [slider respondsToSelector:@selector(sliderRightView)] ? slider.sliderRightView : nil;
@@ -28,6 +57,7 @@ static UIView *DKProgressPlayedOnlyTrack(AWEFeedProgressSlider *slider) {
 
 static void DKProgressPlayedOnlyApply(AWEFeedProgressSlider *slider) {
     DKAdjustFade(DKProgressPlayedOnlyTrack(slider), DKPrefBool(DKKeyProgressPlayedOnly) ? 0.0 : 1.0, CGSizeZero);
+    DKProgressApplyThumb(slider);
 }
 
 static void DKProgressPlayedOnlyRefresh(void) {
@@ -61,6 +91,11 @@ NSString *DKProgressPlayedOnlyStatus(void) {
     DKProgressPlayedOnlyApply(self);
 }
 
+- (void)setThumbImage:(UIImage *)image forState:(NSUInteger)state {
+    %orig;
+    DKProgressApplyThumb(self);
+}
+
 %end
 
 %ctor {
@@ -72,5 +107,10 @@ NSString *DKProgressPlayedOnlyStatus(void) {
         return DKSettingsOnChange(item, ^{
             DKProgressPlayedOnlyRefresh();
         });
+    });
+    DKSettingsRegister(DKKeyProgressHideThumb, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeInvertedSwitch(DKKeyProgressHideThumb, @"显示进度条小白点",
+            @"开启时显示原生滑块。关闭时仅隐藏小白点，进度线仍可拖动。沉浸播放期间随整条进度栏隐藏。");
+        return DKSettingsOnChange(item, ^{ DKProgressPlayedOnlyRefresh(); });
     });
 }

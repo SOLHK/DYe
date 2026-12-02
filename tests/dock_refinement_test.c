@@ -644,7 +644,49 @@ static void check_anti_jitter_monotonicity_hysteresis_and_frame_timing(void) {
     CHECK(isfinite(dtNan) && dtNan >= (1.0 / 240.0) && dtNan <= (1.0 / 30.0));
 }
 
+static void check_finger_tracking_and_outward_pull(void) {
+    CHECK(DKTikTokDirectPanShouldEngage(0.0, 2.0) && !DKFeedDirectPanClaimsTouch(0.0, 2.0));
+    CHECK(!DKFeedDirectPanClaimsTouch(0.0, 7.49));
+    CHECK(DKFeedDirectPanClaimsTouch(0.0, -7.5) && DKFeedDirectPanClaimsTouch(1.0, 8.0));
+    CHECK(!DKFeedDirectPanClaimsTouch(9.0, 8.0) && !DKFeedDirectPanClaimsTouch(18.0, 2.0));
+    const int rates[] = {30, 60, 120};
+    for (size_t r = 0; r < sizeof(rates) / sizeof(rates[0]); ++r) {
+        double dt = 1.0 / rates[r], micro = 0.0, velocity = 0.0;
+        int crossed = 0;
+        for (int i = 0; i < 1000; ++i) {
+            double goal = (i % 2 ? -1.0 : 1.0) * DKTikTokMicroResponseFromPull(4.0);
+            double previous = micro;
+            micro = DKTikTokMicroSpringStep(micro, goal, &velocity, &crossed, dt, 1, 420);
+            CHECK((micro - previous) * (goal - previous) > 0.0);
+            CHECK(fabs(goal - micro) < fabs(goal - previous));
+            CHECK((goal - micro) * (goal - previous) >= 0.0);
+        }
+        DKTikTokApplyMicroReleaseImpulse(micro, &velocity, 0, 1);
+        CHECK(fabs(velocity) <= 0.90);
+        for (int i = 0; i < rates[r] * 2; ++i)
+            micro = DKTikTokMicroSpringStep(micro, 0.0, &velocity, &crossed, dt, 0, 0);
+        CHECK(micro == 0.0 && velocity == 0.0);
+    }
+    for (int compact = 0; compact <= 1; ++compact) {
+        DKFeedPanState pan;
+        DKFeedPanReset(&pan, compact, 0, compact);
+        double sign = compact ? -1.0 : 1.0, last = compact;
+        for (int i = 2; i <= 100; ++i) {
+            double y = i * sign;
+            DKFeedPanDecision dec = DKFeedPanStep(&pan, 0.0, y, sign * 60, 0.0, compact, 0);
+            CHECK(dec.action == DKFeedPanActionUpdate);
+            double target = DKSiriaiPanTarget(&pan, y, dec.dragTarget);
+            CHECK((target - last) * sign < 0.0);
+            CHECK(fabs(target - compact) <= (compact ? 0.025 : 0.040));
+            last = target;
+        }
+        DKFeedPanDecision release = DKFeedPanStep(&pan, 0.0, 100 * sign, 0.0, 0.0, compact, 1);
+        CHECK(release.action == DKFeedPanActionCancel && release.targetCompact == compact);
+    }
+}
+
 int main(void) {
+    check_finger_tracking_and_outward_pull();
     for (size_t i = 0; i < sizeof(fixtures) / sizeof(fixtures[0]); i++) check_paths(fixtures[i]);
     check_rapid_reverse_at_both_cadences(0);
     check_rapid_reverse_at_both_cadences(1);

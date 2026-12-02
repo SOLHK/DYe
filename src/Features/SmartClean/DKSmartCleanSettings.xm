@@ -78,7 +78,7 @@ static void DKSmartCleanShowRulePreview(UIViewController *presenter) {
             if (mode == DKSmartCleanModeImmersive
                 && baseRule.visibility == DKSmartCleanVisibilityInherit
                 && coreRule.visibility == DKSmartCleanVisibilityHide) {
-                [lines addObject:[NSString stringWithFormat:@"· %@ → 安全观看 2.5 秒后自动收起（支持浮标/长按召回）",
+                [lines addObject:[NSString stringWithFormat:@"· %@ → 稳定播放且 2.5 秒无操作后收起，触屏或暂停时恢复",
                                   DKSmartCleanComponentTitle(component)]];
                 continue;
             }
@@ -153,7 +153,7 @@ static void DKSmartCleanOpen(UIViewController *presenter, AWESettingItemModel *e
     AWESettingItemModel *enabled = DKMakeSwitch(DKSmartCleanEnabledKey, @"智能纯净模式",
         @"开启后若当前为原生模式，将自动恢复上次使用的模式（默认轻量）；关闭时立即撤销全部智能纯净效果，保留 DYe 独立设置。");
     AWESettingItemModel *mode = DKMakeChoice(DKSmartCleanModeKey, @"当前模式", DKSmartCleanModes());
-    DKSettingsWithInfo(mode, @"原生：保留独立设置。轻量：静默精简推广、外部导流、相关搜索、发布时间、作者辅助标签、听音乐与弹幕入口并收拢占位。沉浸：在轻量基础上，安全观看 2.5 秒后自动收起昵称/文案/右侧互动与搜索入口，支持浮标与长按菜单即时召回。自定义：仅按下方逐页面选择生效。");
+    DKSettingsWithInfo(mode, @"原生保留播放界面，已开启的独立设置继续生效。轻量收起精选推荐、推荐人数、地点榜单及推广入口，保留顶部导航、视频信息、主要互动、进度条和底栏。沉浸保留这些净化规则，并在视频稳定播放且 2.5 秒无操作后收起导航、互动、全屏入口、进度条和底栏。触屏、暂停或换片会恢复操作界面。自定义沿用下方各页面的设置。");
     AWESettingItemModel *automatic = DKMakeChoice(DKSmartCleanSelectionKey, @"场景识别", selection);
     AWESettingItemModel *manual = DKMakeChoice(DKSmartCleanManualSceneKey, @"手动限定场景", manualOptions);
     DKSettingsWithInfo(manual, @"仅在手动限定时生效。须确认当前实际页面属于所选场景，才会应用相应配置。");
@@ -239,7 +239,7 @@ static void DKSmartCleanOpen(UIViewController *presenter, AWESettingItemModel *e
     DKSettingsPushSections(presenter, @"智能纯净模式", @[
         DKSettingsMakeSection(@"模式", nil, @[enabled, mode, automatic, manual]),
         DKSettingsMakeSection(@"状态与预览", @"「当前页面实际结果」反映本页真实执行统计；「规则策略预览」仅展示当前模式对应的规则表。", @[page, actual, summary]),
-        DKSettingsMakeSection(@"按页面自定义（仅自定义模式）", @"以下独立配置仅在「自定义」模式生效；关注流与未确认归属的页面始终保留原有设置。", sceneRows),
+        DKSettingsMakeSection(@"按页面自定义（仅自定义模式）", @"以下配置在自定义模式生效。未识别的页面继续使用原有设置。", sceneRows),
         DKSettingsMakeSection(@"恢复", nil, @[native, reset]),
     ]);
 }

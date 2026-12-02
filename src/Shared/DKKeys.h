@@ -101,6 +101,7 @@ static NSString *const DKKeyGlassTabBarMatte         = @"DYKillerGlassTabBarMatt
 static NSString *const DKKeyGlassTabBarPinkMist      = @"DYKillerGlassTabBarPinkMist";
 // 底栏选中色：0 默认 / 1 柔粉微光（视频同款选中色）。
 static NSString *const DKKeyGlassTabBarSelectedStyle = @"DYKillerGlassTabBarSelectedStyle";
+static NSString *const DKKeyGlassTabBarSelectedInk = @"DYKillerGlassTabBarSelectedInk";
 // iPad 玻璃底栏位置（单选）：0 默认居中 / 1 左端 / 2 右端；仅 iPad 生效（见 DKGlassPadElements.xm）。
 static NSString *const DKKeyGlassTabBarPadPosition = @"DYKillerGlassTabBarPadPosition";
 // 底栏动态收缩：0 关闭 / 1 左侧 / 2 右侧 / 3 中间 / 4 TikTok / 5 Siriai，仅 iPhone 生效。
@@ -251,6 +252,7 @@ static NSString *const DKKeyDetailSearchMode = @"DYKillerDetailSearchMode";
 static NSString *const DKKeyProgressAlwaysVisible = @"DYKillerProgressAlwaysVisible";
 // 进度条只显示已播部分：隐藏未播放的那段轨道，显隐仍按抖音原逻辑。
 static NSString *const DKKeyProgressPlayedOnly = @"DYKillerProgressPlayedOnly";
+static NSString *const DKKeyProgressHideThumb = @"DYKillerProgressHideThumb";
 // 进度条旁的已播 / 总时长：0 关闭 / 1 两端（与进度条同一行）/ 2 右端 · 上方 / 3 右端 · 下方 / 4 两端 · 上方 / 5 两端 · 下方
 static NSString *const DKKeyProgressTimeStyle = @"DYKillerProgressTimeStyle";
 

@@ -389,6 +389,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
         DKSection(@"底栏", @[
             DKRow(DKKeyGlassTabBar, @"ic_module_outlined_20"),
             DKRow(DKKeyGlassTabBarSelectedStyle, @"ic_magic_outlined_20"),
+            DKRow(DKKeyGlassTabBarSelectedInk, @"ic_magic_outlined_20"),
             DKRow(DKKeyGlassTabBarCapsuleHeight, @"ic_zoomout_outlined_20"),
             DKRow(DKKeyGlassTabBarCapsuleLength, @"ic_zoomoutrectangle_outlined"),
             DKRow(DKKeyGlassTabBarPlusSize, @"ic_camera_outlined"),
@@ -449,6 +450,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
             DKRow(DKKeyVideoOriginalWifiOnly, @"ic_switch_outlined"),
             DKRow(DKKeyProgressAlwaysVisible, @"ic_playertime_outlined_20"),
             DKRow(DKKeyProgressPlayedOnly, @"ic_playerarrow_outlined"),
+            DKRow(DKKeyProgressHideThumb, @"ic_playerarrow_outlined"),
             DKRow(DKKeyProgressTimeStyle, @"ic_clock_outlined_20"),
             DKRow(DKKeyBlockFeedNowPlaying, @"ic_playbackquaver_outlined"),
             DKPage(@"发布时间与地区", @"ic_clock_outlined_20", @[
@@ -680,6 +682,7 @@ NSArray<NSString *> *DKSettingsLayoutRequires(NSString *key) {
             DKKeyTopBarGlassHeight:      @[ DKKeyTopBarGlass ],
             DKKeyTopBarGlassLength:      @[ DKKeyTopBarGlass ],
             DKKeyGlassTabBarSelectedStyle: @[ DKKeyGlassTabBar ],
+            DKKeyGlassTabBarSelectedInk: @[ DKKeyGlassTabBar ],
             DKKeyAudioVizPosition:       @[ DKKeyGlassTabBar ],
             DKKeyGlassTabBarPadPosition: @[ DKKeyGlassTabBar ],
             DKKeyGlassTabBarCapsuleHeight: @[ DKKeyGlassTabBar ],

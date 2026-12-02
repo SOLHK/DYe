@@ -2,6 +2,7 @@
 #define DKSmartClean_h
 
 #import <UIKit/UIKit.h>
+#import "DKImmersionState.h"
 
 typedef NS_ENUM(NSInteger, DKSmartCleanMode) {
     DKSmartCleanModeNative,
@@ -35,17 +36,6 @@ typedef NS_ENUM(NSInteger, DKSmartCleanRuleSource) {
     DKSmartCleanRuleSourcePresetImmersiveBase = 2,
     DKSmartCleanRuleSourcePresetImmersiveCore = 3,
     DKSmartCleanRuleSourceCustom = 4,
-};
-
-typedef NS_ENUM(NSInteger, DKSmartCleanInteractionState) {
-    DKSmartCleanStateNormalWatching = 0,
-    DKSmartCleanStateUserInteracting = 1,
-    DKSmartCleanStateOverlayActive = 2,
-    DKSmartCleanStateProgressSliding = 3,
-    DKSmartCleanStatePausedOrReading = 4,
-    DKSmartCleanStateTemporarilyRecalled = 5,
-    DKSmartCleanStatePageLeft = 6,
-    DKSmartCleanStateAppInactive = 7,
 };
 
 typedef NS_ENUM(NSInteger, DKSmartCleanOutcomeKind) {
@@ -88,23 +78,22 @@ void DKSmartCleanPlaybackDidChange(UIViewController *page, BOOL displaying);
 void DKSmartCleanCommentDidChange(UIViewController *controller, BOOL displaying);
 BOOL DKSmartCleanCommentIsActiveInWindow(UIWindow *window);
 
-// Per-page interaction state & Immersive recall coordination (never mutates Dock state or player).
-DKSmartCleanInteractionState DKSmartCleanStateForPage(UIViewController *page);
+// Single presentation state for the displayed work.
+DKCleanPhase DKSmartCleanStateForPage(UIViewController *page);
 BOOL DKSmartCleanIsImmersiveCoreActiveForPage(UIViewController *page);
 BOOL DKSmartCleanIsImmersiveCoreActiveForView(UIView *view);
-BOOL DKSmartCleanIsTemporarilyRecalledForPage(UIViewController *page);
-void DKSmartCleanSetTemporarilyRecalledForPage(UIViewController *page, BOOL recalled);
-void DKSmartCleanPageSetPaused(UIViewController *page, BOOL paused);
-void DKSmartCleanPageSetCaptionExpanded(UIViewController *page, BOOL expanded);
+void DKSmartCleanPagePlayerEvent(UIViewController *page, id sender, BOOL stopped, BOOL firstFrame);
+BOOL DKSmartCleanTracksWindow(UIWindow *window);
+void DKSmartCleanWindowSetTouching(UIWindow *window, BOOL touching);
+void DKSmartCleanFeedSetTransitioning(UIScrollView *table, BOOL transitioning);
+void DKSmartCleanPageRecheck(UIViewController *page);
 void DKSmartCleanPageSetProgressSliding(UIViewController *page, BOOL sliding);
 void DKSmartCleanPageSetOverlayActive(UIViewController *page, BOOL active);
-void DKSmartCleanPageNotifyUserInteraction(UIViewController *page, BOOL active);
 void DKSmartCleanPageDidSwitchWork(UIViewController *page, NSString *workID);
 void DKSmartCleanPageDidAppear(UIViewController *page);
 void DKSmartCleanPageDidDisappear(UIViewController *page);
 UIViewController *DKSmartCleanActivePlaybackPage(void);
 void DKSmartCleanSetImmersiveDelay(NSTimeInterval seconds);
-void DKSmartCleanRegisterRecallOverlayUpdater(void (^updater)(UIViewController *page, BOOL showPill, BOOL recalled));
 
 // Real-outcome telemetry reported strictly by adapters that actually execute apply/restore.
 void DKSmartCleanBeginAdapterPass(NSString *owner, UIWindow *window);

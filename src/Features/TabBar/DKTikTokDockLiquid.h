@@ -100,6 +100,10 @@ static inline int DKTikTokDirectPanShouldEngage(double dx, double dy) {
     return absY > 1.2 && absY > 1.35 * absX;
 }
 
+static inline int DKFeedDirectPanClaimsTouch(double dx, double dy) {
+    return fabs(dy) >= DKFeedCommitDistance && DKTikTokDirectPanShouldEngage(dx, dy);
+}
+
 // TikTok 方向编排连续混合器（0.0 = 收起编排，1.0 = 展开编排），正反向随时切换零跳变。
 static inline double DKTikTokDirectionBlendStep(double currentBlend, int expanding, double dt) {
     double cur = isfinite(currentBlend) ? fmax(0.0, fmin(1.0, currentBlend)) : 0.0;
@@ -112,16 +116,11 @@ static inline double DKTikTokDirectionBlendStep(double currentBlend, int expandi
     return fmax(0.0, fmin(1.0, next));
 }
 
-// TikTok 微交互通道三档速度自适应弹簧参数（跟手低延迟高阻尼，松手分低/中/高速质量收束）。
-static inline DKFeedSpringConfig DKTikTokMicroSpringConfig(int following, double releaseSpeed) {
+// Only the released glass carries spring inertia. While the finger is down
+// direction changes follow its latest sample without accumulating momentum.
+static inline DKFeedSpringConfig DKTikTokMicroSpringConfig(double releaseSpeed) {
     DKFeedSpringConfig cfg;
     double speed = isfinite(releaseSpeed) ? fabs(releaseSpeed) : 0.0;
-    if (following) {
-        double dragEnergy = DKSiriaiSmoothstep(150.0, 950.0, speed);
-        cfg.omega0 = 27.0 - 4.5 * dragEnergy;
-        cfg.zeta = 0.96;
-        return cfg;
-    }
     double midBlend = DKSiriaiSmoothstep(140.0, 520.0, speed);
     double highBlend = DKSiriaiSmoothstep(520.0, 1200.0, speed);
     cfg.omega0 = 11.2 + 2.4 * midBlend + 2.0 * highBlend;
@@ -141,7 +140,17 @@ static inline double DKTikTokMicroSpringStep(double current, double target, doub
     }
     if (!isfinite(dt) || dt <= 0.0) return current;
 
-    DKFeedSpringConfig cfg = DKTikTokMicroSpringConfig(following, releaseSpeed);
+    if (following) {
+        double remaining = exp(-dt / 0.035);
+        double error = (current - target) * remaining;
+        *velocity = -error / 0.035;
+        if (fabs(error) < 0.0002) {
+            *velocity = 0.0;
+            return target;
+        }
+        return target + error;
+    }
+    DKFeedSpringConfig cfg = DKTikTokMicroSpringConfig(releaseSpeed);
     double err = current - target;
     double v = *velocity;
     double omega0 = cfg.omega0;
@@ -197,9 +206,10 @@ static inline void DKTikTokApplyMicroReleaseImpulse(double currentMicro, double 
     if (!isfinite(*microVel)) *microVel = 0.0;
     double pullVel = -panVelocityY; // >0 上提速度，<0 下拉速度
     double speed = fabs(pullVel);
+    double cap = cancelReturn ? 0.90 : 1.75;
+    *microVel = fmax(-cap, fmin(cap, *microVel));
     if (speed <= 60.0) return;
     double sign = pullVel >= 0.0 ? 1.0 : -1.0;
-    double cap = cancelReturn ? 0.90 : 1.75;
     double normalized = fmin(cap, ((speed - 60.0) / 520.0) * (cancelReturn ? 0.42 : 0.72));
     // 若手指在松手瞬间继续同向推进，平滑叠加惯性；若已反向折返，则顺势助推回位。
     double blended = *microVel + sign * normalized * 0.65;

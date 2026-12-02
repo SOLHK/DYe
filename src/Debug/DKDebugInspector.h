@@ -14,6 +14,7 @@ extern "C" {
 
 void DKDebugInspectorInstall(void);
 void DKDebugInspectorRefreshOverlay(void);
+void DKDebugInspectorUpdateWrench(void);
 
 #ifdef __cplusplus
 }

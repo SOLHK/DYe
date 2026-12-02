@@ -7,6 +7,7 @@
 //
 
 #import "DKDebugInspector.h"
+#import "DKSmartClean.h"
 #import "DKKeys.h"
 #import "DKUtils.h"
 #import "DKDebugCapture.h"
@@ -46,6 +47,7 @@
                                                ? (DKDebugOverlayViewController *)self.rootViewController
                                                : nil;
     if ([controller capturesOverlayTouches]) return [super pointInside:point withEvent:event];
+    if (!controller.wrenchButton.userInteractionEnabled) return NO;
     CGPoint p = [controller.wrenchButton convertPoint:point fromView:self];
     return [controller.wrenchButton pointInside:p withEvent:event];
 }
@@ -265,6 +267,7 @@ static void DKEnsureDebugWindow(void) {
 
     UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleWrenchPan:)];
     [self.wrenchButton addGestureRecognizer:pan];
+    DKDebugInspectorUpdateWrench();
 }
 
 - (void)viewDidLayoutSubviews {
@@ -458,6 +461,14 @@ static void DKEnsureDebugWindow(void) {
 
 #pragma mark - 对外入口
 
+void DKDebugInspectorUpdateWrench(void) {
+    UIButton *wrench = DKDebugController.wrenchButton;
+    if (!wrench) return;
+    BOOL hide = DKSmartCleanIsImmersiveCoreActiveForPage(DKSmartCleanActivePlaybackPage());
+    wrench.userInteractionEnabled = !hide;
+    wrench.alpha = hide ? 0.0 : 1.0;
+}
+
 void DKDebugInspectorRefreshOverlay(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         BOOL enabled = DKPrefBool(DKKeyDebugInspectorEnabled);
@@ -470,6 +481,7 @@ void DKDebugInspectorRefreshOverlay(void) {
         }
 
         DKEnsureDebugWindow();
+        DKDebugInspectorUpdateWrench();
         DKDebugWindow.frame = DKDebugScreenBounds();
         DKDebugWindow.hidden = NO;
         UIWindow *targetWindow = DKDebugTargetWindow();

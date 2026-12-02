@@ -12,6 +12,7 @@
 
 static char kDKInfoKey;
 static char kDKChoiceKey;
+static char kDKInvertedSwitchKey;
 static char kDKSliderRelayKey;
 static char kDKValuesKey;
 static char kDKDescribeKey;
@@ -182,7 +183,7 @@ BOOL DKSettingsShowValue(AWESettingItemModel *item, NSNumber *lockedValue) {
         item.detail = text;
         return YES;
     }
-    BOOL on = value != 0;
+    BOOL on = (value != 0) != DKItemFlag(item, &kDKInvertedSwitchKey);
     if (item.isSwitchOn == on) return NO;
     item.isSwitchOn = on;
     return YES;
@@ -190,11 +191,18 @@ BOOL DKSettingsShowValue(AWESettingItemModel *item, NSNumber *lockedValue) {
 
 #pragma mark - 开关
 
-AWESettingItemModel *DKMakeSwitch(NSString *key, NSString *title, NSString *detail) {
+static AWESettingItemModel *DKSwitchItem(NSString *key, NSString *title, NSString *detail, BOOL inverted) {
     // cellType 6：开关行。detail 不写进项里，卡片样式下它会显示成副标题。
     AWESettingItemModel *item = DKSettingsWithInfo(DKMakeItem(key, title, 6), detail);
-    item.isSwitchOn = [NSUserDefaults.standardUserDefaults boolForKey:key];
-    DKSettingsWithValues(item, @[ [DKSettingsValue boolWithKey:key] ], nil);
+    item.isSwitchOn = [NSUserDefaults.standardUserDefaults boolForKey:key] != inverted;
+    DKSettingsDescribe describe = nil;
+    if (inverted) {
+        DKSetItemFlag(item, &kDKInvertedSwitchKey);
+        describe = ^NSString *(NSArray *values, __unused BOOL brief) {
+            return [values.firstObject isEqual:@YES] ? @"关闭" : @"开启";
+        };
+    }
+    DKSettingsWithValues(item, @[ [DKSettingsValue boolWithKey:key] ], describe);
 
     __weak AWESettingItemModel *weakItem = item;
     item.switchChangedBlock = ^{
@@ -202,11 +210,19 @@ AWESettingItemModel *DKMakeSwitch(NSString *key, NSString *title, NSString *deta
         if (!it.isEnable) return;
         BOOL value = !it.isSwitchOn;
         it.isSwitchOn = value;
-        [NSUserDefaults.standardUserDefaults setBool:value forKey:it.identifier];
+        [NSUserDefaults.standardUserDefaults setBool:(value != inverted) forKey:it.identifier];
         DKSettingsValuesChanged();
         DKRunOnChange(it);
     };
     return item;
+}
+
+AWESettingItemModel *DKMakeSwitch(NSString *key, NSString *title, NSString *detail) {
+    return DKSwitchItem(key, title, detail, NO);
+}
+
+AWESettingItemModel *DKMakeInvertedSwitch(NSString *key, NSString *title, NSString *detail) {
+    return DKSwitchItem(key, title, detail, YES);
 }
 
 AWESettingItemModel *DKMakeSwitchConfirmingOn(NSString *key, NSString *title, NSString *detail,

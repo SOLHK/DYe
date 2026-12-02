@@ -161,6 +161,58 @@ BOOL DKCleanIsTagsElement(id element) {
     return DKCleanIsKind(element, @"AWEPlayInteractionTagsElement");
 }
 
+static void DKCleanReadBadgeText(UIView *node, NSString **component, BOOL *otherText) {
+    if (node.hidden || *otherText) return;
+    NSString *text = nil;
+    if ([node respondsToSelector:@selector(text)]) text = [(UILabel *)node text];
+    if ([text isKindOfClass:NSString.class] && text.length) {
+        text = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if ([text isEqualToString:@"推荐抖音精选内容"]) {
+            *component = @"feed.featured-recommendation";
+        } else if (text.length) {
+            static NSRegularExpression *count;
+            static dispatch_once_t once;
+            dispatch_once(&once, ^{
+                count = [NSRegularExpression regularExpressionWithPattern:@"^共\\s*[0-9][0-9,，]*(?:\\.[0-9]+)?\\s*[千万亿]?\\s*人推荐$"
+                                                                  options:0 error:nil];
+            });
+            if ([count numberOfMatchesInString:text options:0 range:NSMakeRange(0, text.length)]) {
+                *component = @"feed.recommend-count";
+            } else {
+                *otherText = YES;
+            }
+        }
+    }
+    for (UIView *child in node.subviews) DKCleanReadBadgeText(child, component, otherText);
+}
+
+NSString *DKCleanSmartBadgeComponentForRow(UIView *row) {
+    if (!DKCleanIsKind(DKCleanRowElement(row), @"AWEPlayInteractionTagsElementV2")) return nil;
+    NSString *component = nil;
+    BOOL otherText = NO;
+    for (UIView *child in row.subviews) DKCleanReadBadgeText(child, &component, &otherText);
+    return otherText ? nil : component;
+}
+
+static void DKCleanFindBadgeControls(UIView *node, void (^block)(UIControl *, NSString *)) {
+    if ([node isKindOfClass:UIControl.class]) {
+        NSString *component = nil;
+        BOOL otherText = NO;
+        // Read children even if the host or our visibility policy hid the control.
+        for (UIView *child in node.subviews) DKCleanReadBadgeText(child, &component, &otherText);
+        if (component && !otherText) {
+            block((UIControl *)node, component);
+            return;
+        }
+    }
+    for (UIView *child in node.subviews) DKCleanFindBadgeControls(child, block);
+}
+
+void DKCleanEnumerateMixedBadgeControls(UIView *row, void (^block)(UIControl *, NSString *)) {
+    if (!DKCleanIsKind(DKCleanRowElement(row), @"AWEPlayInteractionTagsElementV2")) return;
+    for (UIView *child in row.subviews) DKCleanFindBadgeControls(child, block);
+}
+
 // 好友推荐时关系标签里只有 AFDFriendRecommendTagView 可见，其余子视图全部隐藏。
 static BOOL DKCleanRelationShowsFriendRecommend(UIView *relation) {
     Class friendClass = NSClassFromString(@"AFDFriendRecommendTagView");
