@@ -20,6 +20,10 @@ void DKProgressOffsetLayoutContainer(UIView *container);
 void DKProgressOffsetStackDidLayout(UIView *stack);
 /// TikTok / SiriAI 每帧最终几何提交时同步，失活时恢复自动位移。
 void DKProgressOffsetRefreshDock(void);
+/// 动态 Dock 可见主体落定（不再延后布局维护）时立即补齐延后的精确测量并调度相邻预热。
+void DKProgressOffsetFlushDeferredLayout(void);
+/// 空闲预热相邻离屏作品页的文字测量（测试与空闲主循环共用）。
+NSUInteger DKProgressOffsetPrewarmIdleNow(NSUInteger maxCount);
 /// 紧凑 Dock 下方原生 HUD 范围外的触摸，转给同一页的真实控件。
 UIView *DKProgressOffsetDockHitTest(UIView *bar, CGPoint point, UIEvent *event);
 

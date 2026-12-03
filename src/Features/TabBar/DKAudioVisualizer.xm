@@ -76,6 +76,7 @@ typedef struct {
 } DKVizAnchor;
 
 static UIView *gHost = nil;
+static CALayer *gPoseLayer = nil;
 static CAShapeLayer *gFluidLayer = nil;
 static NSMutableArray<CALayer *> *gBars = nil;
 static CADisplayLink *gLink = nil;
@@ -84,6 +85,7 @@ static DKAudioVisualizerDriver *gDriver = nil;
 static DKVizMode gMode = DKVizModeOff;
 static BOOL gFluid = NO;
 static BOOL gVisible = NO;
+static float gDockPoseOpacity = 1.0f;
 static CFTimeInterval gLastTimestamp = 0;
 
 // 布局产物。gCount 为 0 表示还没建起来。
@@ -204,19 +206,86 @@ static void DKVizBuildTop(CGRect capsule) {
     }
 }
 
+static BOOL DKVizRectNearlyEqual(CGRect a, CGRect b) {
+    if (CGRectIsNull(a) && CGRectIsNull(b)) return YES;
+    if (CGRectIsNull(a) || CGRectIsNull(b)) return NO;
+    return fabs(a.origin.x - b.origin.x) <= 0.05
+        && fabs(a.origin.y - b.origin.y) <= 0.05
+        && fabs(a.size.width - b.size.width) <= 0.05
+        && fabs(a.size.height - b.size.height) <= 0.05;
+}
+
+static BOOL DKVizUpdateAnchors(DKVizMode mode, CGRect capsule, CGRect plus) {
+    if (!gAnchors || !gU || gCount == 0) return NO;
+    switch (mode) {
+        case DKVizModeTop: {
+            if (CGRectIsNull(capsule) || CGRectGetHeight(capsule) <= 4.0) return NO;
+            CGFloat radius = MIN(CGRectGetHeight(capsule), CGRectGetWidth(capsule)) / 2.0;
+            if (CGRectGetWidth(capsule) - 2.0 * radius <= 2.0) return NO;
+            DKVizBuildTop(capsule);
+            return YES;
+        }
+        case DKVizModeCapsuleRing: {
+            if (CGRectIsNull(capsule) || CGRectGetWidth(capsule) <= 4.0 || CGRectGetHeight(capsule) <= 4.0) return NO;
+            CGFloat capsuleRadius = MIN(CGRectGetHeight(capsule), CGRectGetWidth(capsule)) / 2.0;
+            CGFloat perimeter = 2.0 * (CGRectGetWidth(capsule) - 2.0 * capsuleRadius) +
+                                2.0 * (CGFloat)M_PI * capsuleRadius;
+            if (perimeter <= 8.0) return NO;
+            DKVizBuildRing(gCount, perimeter, ^(CGFloat s, CGPoint *p, CGPoint *n) {
+                DKVizCapsulePoint(capsule, capsuleRadius, s, p, n);
+            });
+            return YES;
+        }
+        case DKVizModePlusRing: {
+            if (CGRectIsNull(plus) || CGRectGetWidth(plus) <= 4.0 || CGRectGetHeight(plus) <= 4.0) return NO;
+            CGFloat radius = CGRectGetHeight(plus) / 2.0;
+            CGFloat perimeter = 2.0 * (CGFloat)M_PI * radius;
+            if (perimeter <= 8.0) return NO;
+            CGPoint center = CGPointMake(CGRectGetMidX(plus), CGRectGetMidY(plus));
+            DKVizBuildRing(gCount, perimeter, ^(CGFloat s, CGPoint *p, CGPoint *n) {
+                DKVizCirclePoint(center, radius, perimeter, s, p, n);
+            });
+            return YES;
+        }
+        default:
+            return NO;
+    }
+}
+
+static void DKVizApplyStyleColors(void) {
+    if (!gHost) return;
+    UIColor *color = [UIColor.labelColor resolvedColorWithTraitCollection:gHost.traitCollection];
+    if (gFluidLayer) {
+        gFluidLayer.fillColor = [color colorWithAlphaComponent:kDKAlphaBase + kDKAlphaSpan * 0.35].CGColor;
+        return;
+    }
+    CGColorRef cgColor = color.CGColor;
+    for (CALayer *bar in gBars) bar.backgroundColor = cgColor;
+}
+
 static void DKVizRebuildLayers(void) {
     for (CALayer *bar in gBars) [bar removeFromSuperlayer];
     [gBars removeAllObjects];
     [gFluidLayer removeFromSuperlayer];
     gFluidLayer = nil;
     if (!gHost) return;
+    if (!gPoseLayer) {
+        gPoseLayer = [CALayer layer];
+        gPoseLayer.actions = @{ @"opacity": NSNull.null, @"bounds": NSNull.null, @"position": NSNull.null };
+        gPoseLayer.frame = gHost.bounds;
+        gPoseLayer.opacity = gDockPoseOpacity;
+        [gHost.layer addSublayer:gPoseLayer];
+    } else if (gPoseLayer.superlayer != gHost.layer) {
+        [gHost.layer addSublayer:gPoseLayer];
+    }
+    gPoseLayer.frame = gHost.bounds;
 
     UIColor *color = [UIColor.labelColor resolvedColorWithTraitCollection:gHost.traitCollection];
     if (gFluid) {
         gFluidLayer = [CAShapeLayer layer];
         gFluidLayer.fillColor = [color colorWithAlphaComponent:kDKAlphaBase + kDKAlphaSpan * 0.35].CGColor;
         gFluidLayer.actions = @{ @"path": NSNull.null, @"fillColor": NSNull.null };
-        [gHost.layer addSublayer:gFluidLayer];
+        [gPoseLayer addSublayer:gFluidLayer];
         return;
     }
     for (NSUInteger k = 0; k < gCount; k++) {
@@ -230,7 +299,7 @@ static void DKVizRebuildLayers(void) {
         bar.opacity = kDKAlphaBase;
         bar.actions = @{ @"bounds": NSNull.null, @"opacity": NSNull.null,
                          @"position": NSNull.null, @"transform": NSNull.null };
-        [gHost.layer addSublayer:bar];
+        [gPoseLayer addSublayer:bar];
         [gBars addObject:bar];
     }
 }
@@ -242,11 +311,13 @@ static void DKVizTeardown(void) {
     gDriver = nil;
     [gHost removeFromSuperview];
     gHost = nil;
+    gPoseLayer = nil;
     gFluidLayer = nil;
     [gBars removeAllObjects];
     DKVizFreeGeometry();
     gMode = DKVizModeOff;
     gVisible = NO;
+    gDockPoseOpacity = 1.0f;
     gCapsuleFrame = CGRectNull;
     gPlusFrame = CGRectNull;
     DKAudioLevelsReset();
@@ -378,13 +449,51 @@ static void DKVizSetVisible(BOOL visible) {
     }
     link.preferredFrameRateRange = settled ? CAFrameRateRangeMake(8, 15, 10)
                                            : CAFrameRateRangeMake(30, 60, 60);
-    if (settled) return;
+    if (settled || gDockPoseOpacity <= 0.002f) return;
 
     if (gFluid) DKVizApplyFluid(gCapsuleFrame, gPlusFrame);
     else DKVizApplyBars();
 }
 
 @end
+
+void DKAudioVisualizerSyncDockPose(UIView *douyinBar, CGRect capsule, CGRect plus,
+                                   CGFloat capsuleAlpha, CGFloat plusAlpha) {
+    if (!gHost || !gPoseLayer || gMode == DKVizModeOff || gCount == 0 || !douyinBar) return;
+    if (gHost.superview != douyinBar) return;
+    if (!CGRectEqualToRect(gHost.frame, douyinBar.bounds)) {
+        gHost.frame = douyinBar.bounds;
+        gPoseLayer.frame = gHost.bounds;
+    }
+    CGFloat rawAlpha = (gMode == DKVizModePlusRing) ? plusAlpha : capsuleAlpha;
+    float desiredOpacity = (float)fmax(0.0, fmin(1.0, isfinite(rawAlpha) ? rawAlpha : 0.0));
+    BOOL geomChanged = !DKVizRectNearlyEqual(capsule, gCapsuleFrame) || !DKVizRectNearlyEqual(plus, gPlusFrame);
+    BOOL alphaChanged = fabsf(desiredOpacity - gDockPoseOpacity) > 0.002f;
+    if (!geomChanged && !alphaChanged) return;
+
+    gCapsuleFrame = capsule;
+    gPlusFrame = plus;
+    BOOL valid = DKVizUpdateAnchors(gMode, capsule, plus);
+    float appliedOpacity = valid ? desiredOpacity : 0.0f;
+    gDockPoseOpacity = appliedOpacity;
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (fabsf(gPoseLayer.opacity - appliedOpacity) > 0.001f) gPoseLayer.opacity = appliedOpacity;
+    if (valid && appliedOpacity > 0.002f && geomChanged) {
+        if (gFluid) {
+            DKVizApplyFluid(capsule, plus);
+        } else {
+            NSUInteger n = MIN(gBars.count, gCount);
+            for (NSUInteger k = 0; k < n; k++) {
+                CALayer *bar = gBars[k];
+                bar.position = gAnchors[k].anchor;
+                bar.affineTransform = CGAffineTransformMakeRotation(gAnchors[k].rotation);
+            }
+        }
+    }
+    [CATransaction commit];
+}
 
 #pragma mark - 挂载
 
@@ -429,7 +538,10 @@ void DKAudioVisualizerLayout(UIView *douyinBar) {
                [douyinBar.subviews indexOfObjectIdenticalTo:glass]) {
         [douyinBar insertSubview:gHost belowSubview:glass];
     }
-    if (!CGRectEqualToRect(gHost.frame, douyinBar.bounds)) gHost.frame = douyinBar.bounds;
+    if (!CGRectEqualToRect(gHost.frame, douyinBar.bounds)) {
+        gHost.frame = douyinBar.bounds;
+        if (gPoseLayer) gPoseLayer.frame = gHost.bounds;
+    }
 
     // 深浅色是唯一继承不到的东西：抖音把 window.overrideUserInterfaceStyle 钉死浅色，
     // 只有场景那一层是系统直接下发的真值。与 DKGlassApplyStyle 同源。
@@ -438,51 +550,55 @@ void DKAudioVisualizerLayout(UIView *douyinBar) {
                         gHost.overrideUserInterfaceStyle != style;
     if (styleChanged) gHost.overrideUserInterfaceStyle = style;
 
-    BOOL geometryChanged = mode != gMode || fluid != gFluid ||
-        !CGRectEqualToRect(capsule, gCapsuleFrame) || !CGRectEqualToRect(plus, gPlusFrame);
-    if (!geometryChanged && !styleChanged) return;
+    BOOL structureChanged = mode != gMode || fluid != gFluid || gCount == 0 || !gPoseLayer;
+    BOOL frameChanged = !DKVizRectNearlyEqual(capsule, gCapsuleFrame) || !DKVizRectNearlyEqual(plus, gPlusFrame);
+    if (!structureChanged && !frameChanged && !styleChanged) return;
+
+    if (!structureChanged) {
+        if (styleChanged) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            DKVizApplyStyleColors();
+            [CATransaction commit];
+        }
+        if (frameChanged) {
+            CGFloat capAlpha = platter ? platter.alpha : 0.0;
+            CGFloat camAlpha = (plusKey && !plusKey.isHidden) ? plusKey.alpha : 0.0;
+            DKAudioVisualizerSyncDockPose(douyinBar, capsule, plus, capAlpha, camAlpha);
+        }
+        return;
+    }
 
     gCapsuleFrame = capsule;
     gPlusFrame = plus;
+    gMode = mode;
+    gFluid = fluid;
+    gDockPoseOpacity = 1.0f;
 
-    if (geometryChanged) {
-        gMode = mode;
-        gFluid = fluid;
-        CGFloat capsuleRadius = MIN(CGRectGetHeight(capsule), CGRectGetWidth(capsule)) / 2.0;
-        BOOL built = NO;
-        switch (mode) {
-            case DKVizModeTop:
-                gBarWidth = kDKTopWidth; gBarMin = kDKTopMin; gBarMax = kDKTopMax;
-                if ((built = DKVizAllocGeometry(kDKTopCount))) DKVizBuildTop(capsule);
-                break;
-            case DKVizModeCapsuleRing: {
-                gBarWidth = kDKCapsuleWidth; gBarMin = kDKCapsuleMin; gBarMax = kDKCapsuleMax;
-                if (!(built = DKVizAllocGeometry(kDKCapsuleCount))) break;
-                CGFloat perimeter = 2.0 * (CGRectGetWidth(capsule) - 2.0 * capsuleRadius) +
-                                    2.0 * (CGFloat)M_PI * capsuleRadius;
-                DKVizBuildRing(kDKCapsuleCount, perimeter, ^(CGFloat s, CGPoint *p, CGPoint *n) {
-                    DKVizCapsulePoint(capsule, capsuleRadius, s, p, n);
-                });
-                break;
-            }
-            case DKVizModePlusRing: {
-                gBarWidth = kDKPlusWidth; gBarMin = kDKPlusMin; gBarMax = kDKPlusMax;
-                if (!(built = DKVizAllocGeometry(kDKPlusCount))) break;
-                CGFloat radius = CGRectGetHeight(plus) / 2.0;
-                CGFloat perimeter = 2.0 * (CGFloat)M_PI * radius;
-                CGPoint center = CGPointMake(CGRectGetMidX(plus), CGRectGetMidY(plus));
-                DKVizBuildRing(kDKPlusCount, perimeter, ^(CGFloat s, CGPoint *p, CGPoint *n) {
-                    DKVizCirclePoint(center, radius, perimeter, s, p, n);
-                });
-                break;
-            }
-            default:
-                break;
-        }
-        // 建不起来就整套拆干净：几何签名已经写进去了，半吊子状态会让下一轮布局直接早退，
-        // 从此再也不重试。
-        if (!built) { DKVizTeardown(); return; }
+    NSUInteger count = 0;
+    switch (mode) {
+        case DKVizModeTop:
+            gBarWidth = kDKTopWidth; gBarMin = kDKTopMin; gBarMax = kDKTopMax;
+            count = kDKTopCount;
+            break;
+        case DKVizModeCapsuleRing:
+            gBarWidth = kDKCapsuleWidth; gBarMin = kDKCapsuleMin; gBarMax = kDKCapsuleMax;
+            count = kDKCapsuleCount;
+            break;
+        case DKVizModePlusRing:
+            gBarWidth = kDKPlusWidth; gBarMin = kDKPlusMin; gBarMax = kDKPlusMax;
+            count = kDKPlusCount;
+            break;
+        default:
+            break;
     }
+    BOOL built = count > 0 && DKVizAllocGeometry(count);
+    if (built && !DKVizUpdateAnchors(mode, capsule, plus)) {
+        gDockPoseOpacity = 0.0f;
+    }
+    // 建不起来就整套拆干净：几何签名已经写进去了，半吊子状态会让下一轮布局直接早退，
+    // 从此再也不重试。
+    if (!built) { DKVizTeardown(); return; }
     DKVizRebuildLayers();
 
     if (!gLink) {

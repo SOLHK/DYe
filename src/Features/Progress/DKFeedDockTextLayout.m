@@ -2,6 +2,7 @@
 #import "DKFeedDockTextGeometry.h"
 #import "DKViewAdjust.h"
 #import <CoreText/CoreText.h>
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 
 // The captured description view is a YYLabel. These are the layout and
@@ -33,25 +34,81 @@
 
 typedef void (^DKFeedDockFragment)(CGRect);
 
+static DKFeedDockTextLayoutMetrics gDKTextLayoutMetrics = {0};
+
+DKFeedDockTextLayoutMetrics DKFeedDockTextLayoutGetMetrics(void) {
+    return gDKTextLayoutMetrics;
+}
+
+void DKFeedDockTextLayoutResetMetrics(void) {
+    gDKTextLayoutMetrics = (DKFeedDockTextLayoutMetrics){0};
+}
+
+void DKFeedDockTextLayoutRecordPrewarm(BOOL isHit) {
+    if (isHit) gDKTextLayoutMetrics.prewarmHits++;
+    else gDKTextLayoutMetrics.prewarmMeasures++;
+}
+
+NSString *DKFeedDockTextLayoutMetricsSummary(void) {
+    DKFeedDockTextLayoutMetrics m = gDKTextLayoutMetrics;
+    uint64_t totalMeasures = m.fullMeasures + m.partialLaneMeasures + m.conservativeFallbacks;
+    double avgUs = totalMeasures > 0 ? (double)m.totalMeasureUs / (double)totalMeasures : 0.0;
+    return [NSString stringWithFormat:
+        @"完整测量 %llu · 局部栈 %llu · 保守兜底 %llu · 预热 %llu(命中 %llu) · 标签缓存 命中 %llu / 未中 %llu · TextKit %llu · 均值 %.0fus / 峰值 %lluus",
+        (unsigned long long)m.fullMeasures,
+        (unsigned long long)m.partialLaneMeasures,
+        (unsigned long long)m.conservativeFallbacks,
+        (unsigned long long)m.prewarmMeasures,
+        (unsigned long long)m.prewarmHits,
+        (unsigned long long)m.labelCacheHits,
+        (unsigned long long)m.labelCacheMisses,
+        (unsigned long long)m.textKitExecutions,
+        avgUs,
+        (unsigned long long)m.maxMeasureUs];
+}
+
 @interface DKDockLabelFragments : NSObject
 @property(nonatomic, copy) id content;
 @property(nonatomic, strong) UIFont *font;
-@property(nonatomic) CGRect drawing;
+@property(nonatomic) CGRect labelBounds;
 @property(nonatomic) NSInteger lines;
 @property(nonatomic) NSTextAlignment alignment;
 @property(nonatomic) NSLineBreakMode breakMode;
+@property(nonatomic) BOOL adjustsFontSizeToFitWidth;
+@property(nonatomic) CGFloat minimumScaleFactor;
 @property(nonatomic, copy) NSArray<NSValue *> *rects;
 @end
 @implementation DKDockLabelFragments
 @end
+
 static char kDockLabelFragments;
+enum {
+    kDKLabelCacheCapacity = 96,
+    kDKLineInkCacheCapacity = 128,
+};
+static __weak UILabel *gDKLabelCacheRing[kDKLabelCacheCapacity];
+static NSUInteger gDKLabelCacheCursor = 0;
+
+static void DKFeedDockRegisterLabelCache(UILabel *label, DKDockLabelFragments *cache) {
+    UILabel *evict = gDKLabelCacheRing[gDKLabelCacheCursor];
+    if (evict && evict != label) {
+        objc_setAssociatedObject(evict, &kDockLabelFragments, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    gDKLabelCacheRing[gDKLabelCacheCursor] = label;
+    gDKLabelCacheCursor = (gDKLabelCacheCursor + 1) % kDKLabelCacheCapacity;
+    objc_setAssociatedObject(label, &kDockLabelFragments, cache, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static char kDKLineInkTextKey, kDKLineInkRectKey;
+static __weak id gDKLineInkCacheRing[kDKLineInkCacheCapacity];
+static NSUInteger gDKLineInkCacheCursor = 0;
 
 // A YY line owns an immutable Core Text line, while its baseline may move on
-// reflow. Cache glyphs in baseline coordinates so scrolling never reshapes text.
+// reflow. Cache glyphs in baseline coordinates with bounded eviction so
+// scrolling never reshapes text or grows associated state without bound.
 static CGRect DKFeedDockLineInk(CTLineRef text, id line) {
-    static char textKey, rectKey;
-    if (objc_getAssociatedObject(line, &textKey) == (__bridge id)text)
-        return [objc_getAssociatedObject(line, &rectKey) CGRectValue];
+    if (objc_getAssociatedObject(line, &kDKLineInkTextKey) == (__bridge id)text)
+        return [objc_getAssociatedObject(line, &kDKLineInkRectKey) CGRectValue];
     CFArrayRef runs = CTLineGetGlyphRuns(text);
     CGRect ink = CGRectNull;
     for (CFIndex i = 0; i < CFArrayGetCount(runs); i++) {
@@ -60,8 +117,15 @@ static CGRect DKFeedDockLineInk(CTLineRef text, id line) {
         CGRect rect = CTRunGetImageBounds(run, NULL, CFRangeMake(0, 0));
         if (!CGRectIsEmpty(rect)) ink = CGRectUnion(ink, rect);
     }
-    objc_setAssociatedObject(line, &textKey, (__bridge id)text, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(line, &rectKey, [NSValue valueWithCGRect:ink], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    id evict = gDKLineInkCacheRing[gDKLineInkCacheCursor];
+    if (evict && evict != line) {
+        objc_setAssociatedObject(evict, &kDKLineInkTextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(evict, &kDKLineInkRectKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    gDKLineInkCacheRing[gDKLineInkCacheCursor] = line;
+    gDKLineInkCacheCursor = (gDKLineInkCacheCursor + 1) % kDKLineInkCacheCapacity;
+    objc_setAssociatedObject(line, &kDKLineInkTextKey, (__bridge id)text, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(line, &kDKLineInkRectKey, [NSValue valueWithCGRect:ink], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return ink;
 }
 
@@ -77,62 +141,96 @@ static void DKFeedDockEnumerateTextKit(NSLayoutManager *manager, NSTextContainer
     }];
 }
 
-static void DKFeedDockEnumerateLabel(UILabel *label, DKFeedDockFragment fragment) {
-    if (!label.text.length && !label.attributedText.length) return;
-    CGRect drawing = [label textRectForBounds:label.bounds limitedToNumberOfLines:label.numberOfLines];
-    drawing = CGRectIntersection(drawing, label.bounds);
-    if (CGRectIsEmpty(drawing)) return;
-    if (label.numberOfLines == 1 || label.adjustsFontSizeToFitWidth) {
-        // UIKit owns single-line sizing, truncation, baselineAdjustment and shrink-to-fit.
-        fragment(drawing);
-        return;
-    }
+// Reuse one main-thread TextKit pipeline across multi-line label misses instead
+// of allocating NSTextStorage / NSLayoutManager / NSTextContainer per label.
+static void DKFeedDockRunScratchTextKit(NSAttributedString *text, CGSize widthCap,
+                                        NSInteger maxLines, NSLineBreakMode breakMode,
+                                        CGPoint origin, CGRect clip, NSMutableArray<NSValue *> *rects) {
+    static NSTextStorage *sStorage = nil;
+    static NSLayoutManager *sManager = nil;
+    static NSTextContainer *sContainer = nil;
+    static NSAttributedString *sEmpty = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        sStorage = [NSTextStorage new];
+        sManager = [NSLayoutManager new];
+        sContainer = [[NSTextContainer alloc] initWithSize:CGSizeMake(0, CGFLOAT_MAX)];
+        sContainer.lineFragmentPadding = 0;
+        [sManager addTextContainer:sContainer];
+        [sStorage addLayoutManager:sManager];
+        sEmpty = [[NSAttributedString alloc] init];
+    });
+    gDKTextLayoutMetrics.textKitExecutions++;
+    sContainer.size = CGSizeMake(widthCap.width, CGFLOAT_MAX);
+    sContainer.maximumNumberOfLines = maxLines > 0 ? (NSUInteger)maxLines : 0;
+    sContainer.lineBreakMode = breakMode;
+    [sStorage setAttributedString:text];
+    DKFeedDockEnumerateTextKit(sManager, sContainer, origin, clip, ^(CGRect rect) {
+        [rects addObject:[NSValue valueWithCGRect:rect]];
+    });
+    // Release attributed string references immediately after measurement.
+    [sStorage setAttributedString:sEmpty];
+}
 
-    // Use native drawing bounds as the origin and cap. TextKit provides the
-    // occupied fragments for the attributed runs and the configured line limit.
+static BOOL DKFeedDockLabelCacheMatches(DKDockLabelFragments *cache, UILabel *label, id content) {
+    if (!cache) return NO;
+    if (!CGRectEqualToRect(cache.labelBounds, label.bounds)) return NO;
+    if (cache.lines != label.numberOfLines) return NO;
+    if (cache.alignment != label.textAlignment) return NO;
+    if (cache.breakMode != label.lineBreakMode) return NO;
+    if (cache.adjustsFontSizeToFitWidth != label.adjustsFontSizeToFitWidth) return NO;
+    if (fabs(cache.minimumScaleFactor - label.minimumScaleFactor) > 1e-4) return NO;
+    if (cache.font != label.font && ![cache.font isEqual:label.font]) return NO;
+    if (cache.content != content && ![cache.content isEqual:content]) return NO;
+    return YES;
+}
+
+static void DKFeedDockEnumerateLabel(UILabel *label, DKFeedDockFragment fragment) {
+    if (!NSThread.isMainThread) return;
+    if (!label.text.length && !label.attributedText.length) return;
     id content = label.attributedText.length ? (id)label.attributedText : label.text;
     DKDockLabelFragments *cache = objc_getAssociatedObject(label, &kDockLabelFragments);
-    if (cache && CGRectEqualToRect(cache.drawing, drawing) && cache.lines == label.numberOfLines
-        && cache.alignment == label.textAlignment && cache.breakMode == label.lineBreakMode
-        && [cache.font isEqual:label.font] && [cache.content isEqual:content]) {
+    if (DKFeedDockLabelCacheMatches(cache, label, content)) {
+        gDKTextLayoutMetrics.labelCacheHits++;
         for (NSValue *value in cache.rects) fragment(value.CGRectValue);
         return;
     }
-    NSMutableAttributedString *text = label.attributedText.mutableCopy;
-    if (!text.length) text = [[NSMutableAttributedString alloc] initWithString:label.text];
-    NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
-    style.alignment = label.textAlignment;
-    style.lineBreakMode = label.lineBreakMode;
-    [text.copy enumerateAttributesInRange:NSMakeRange(0, text.length) options:0
-        usingBlock:^(NSDictionary<NSAttributedStringKey, id> *attributes, NSRange range, __unused BOOL *stop) {
-        if (!attributes[NSFontAttributeName] && label.font) [text addAttribute:NSFontAttributeName value:label.font range:range];
-        if (!attributes[NSParagraphStyleAttributeName]) [text addAttribute:NSParagraphStyleAttributeName value:style range:range];
-    }];
-    NSTextStorage *storage = [[NSTextStorage alloc] initWithAttributedString:text];
-    NSLayoutManager *manager = [NSLayoutManager new];
-    NSTextContainer *container = [[NSTextContainer alloc] initWithSize:
-        CGSizeMake(CGRectGetWidth(drawing), CGFLOAT_MAX)];
-    container.lineFragmentPadding = 0;
-    container.maximumNumberOfLines = label.numberOfLines;
-    container.lineBreakMode = label.lineBreakMode;
-    [manager addTextContainer:container];
-    [storage addLayoutManager:manager];
+    gDKTextLayoutMetrics.labelCacheMisses++;
+    CGRect drawing = [label textRectForBounds:label.bounds limitedToNumberOfLines:label.numberOfLines];
+    drawing = CGRectIntersection(drawing, label.bounds);
     NSMutableArray<NSValue *> *rects = [NSMutableArray array];
-    DKFeedDockEnumerateTextKit(manager, container, drawing.origin, drawing, ^(CGRect rect) {
-        [rects addObject:[NSValue valueWithCGRect:rect]];
-    });
-    if (!rects.count) [rects addObject:[NSValue valueWithCGRect:drawing]];
-    if (!cache) {
-        cache = [DKDockLabelFragments new];
-        objc_setAssociatedObject(label, &kDockLabelFragments, cache, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!CGRectIsEmpty(drawing)) {
+        if (label.numberOfLines == 1 || label.adjustsFontSizeToFitWidth) {
+            // UIKit owns single-line sizing, truncation, baselineAdjustment and shrink-to-fit.
+            [rects addObject:[NSValue valueWithCGRect:drawing]];
+        } else {
+            NSMutableAttributedString *text = label.attributedText.mutableCopy;
+            if (!text.length) text = [[NSMutableAttributedString alloc] initWithString:label.text];
+            NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
+            style.alignment = label.textAlignment;
+            style.lineBreakMode = label.lineBreakMode;
+            [text.copy enumerateAttributesInRange:NSMakeRange(0, text.length) options:0
+                usingBlock:^(NSDictionary<NSAttributedStringKey, id> *attributes, NSRange range, __unused BOOL *stop) {
+                if (!attributes[NSFontAttributeName] && label.font) [text addAttribute:NSFontAttributeName value:label.font range:range];
+                if (!attributes[NSParagraphStyleAttributeName]) [text addAttribute:NSParagraphStyleAttributeName value:style range:range];
+            }];
+            DKFeedDockRunScratchTextKit(text, drawing.size, label.numberOfLines, label.lineBreakMode,
+                                        drawing.origin, drawing, rects);
+            if (!rects.count) [rects addObject:[NSValue valueWithCGRect:drawing]];
+        }
     }
+    BOOL isNewCache = (cache == nil);
+    if (!cache) cache = [DKDockLabelFragments new];
     cache.content = content;
-    cache.drawing = drawing;
+    cache.labelBounds = label.bounds;
     cache.lines = label.numberOfLines;
     cache.alignment = label.textAlignment;
     cache.breakMode = label.lineBreakMode;
+    cache.adjustsFontSizeToFitWidth = label.adjustsFontSizeToFitWidth;
+    cache.minimumScaleFactor = label.minimumScaleFactor;
     cache.font = label.font;
     cache.rects = rects;
+    if (isNewCache) DKFeedDockRegisterLabelCache(label, cache);
     for (NSValue *value in rects) fragment(value.CGRectValue);
 }
 
@@ -271,8 +369,14 @@ static CGFloat DKFeedDockRowLift(DKFeedDockTextRow *row, DKFeedDockTextRow *lowe
     return lift;
 }
 
-@interface DKFeedDockTextLayout ()
+@interface DKFeedDockTextLayout () {
+    CGPoint _laneRestOrigin[3];
+    BOOL _laneHidden[3];
+    NSUInteger _laneViewCount[3];
+    BOOL _laneValid[3];
+}
 @property (nonatomic, readwrite) CGFloat contentBottom;
+@property (nonatomic, readwrite) BOOL isConservative;
 @property (nonatomic, weak) UIView *root;
 @property (nonatomic, weak) UIView *left;
 @property (nonatomic, weak) UIView *right;
@@ -291,10 +395,53 @@ static CGFloat DKFeedDockRowLift(DKFeedDockTextRow *row, DKFeedDockTextRow *lowe
     return self;
 }
 
+static void DKFeedDockRecordTiming(CFTimeInterval start) {
+    CFTimeInterval elapsed = CACurrentMediaTime() - start;
+    if (!isfinite(elapsed) || elapsed < 0.0) return;
+    uint64_t us = (uint64_t)llround(elapsed * 1e6);
+    gDKTextLayoutMetrics.totalMeasureUs += us;
+    if (us > gDKTextLayoutMetrics.maxMeasureUs) gDKTextLayoutMetrics.maxMeasureUs = us;
+}
+
+static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *rows) {
+    // Resolve bottom-to-top in native row order. The native related bar is the
+    // last row. Its title and action are separate fragments on either side.
+    [rows sortUsingComparator:^NSComparisonResult(DKFeedDockTextRow *a, DKFeedDockTextRow *b) {
+        if ((a.laneIndex == 0) != (b.laneIndex == 0)) return a.laneIndex == 0 ? NSOrderedAscending : NSOrderedDescending;
+        CGFloat first = CGRectGetMidY(a.drawing), second = CGRectGetMidY(b.drawing);
+        if (first != second) return first > second ? NSOrderedAscending : NSOrderedDescending;
+        return [@(a.laneIndex) compare:@(b.laneIndex)];
+    }];
+    CGFloat bottom = NAN;
+    NSMutableArray<DKFeedDockTextRow *> *placed = [NSMutableArray arrayWithCapacity:rows.count];
+    for (DKFeedDockTextRow *row in rows) {
+        CGFloat lift = 0;
+        for (DKFeedDockTextRow *lower in placed) {
+            // Preserve native whitespace and line spacing. Add a small clearance
+            // only where an independently positioned row can intersect.
+            lift = MAX(lift, DKFeedDockRowLift(row, lower, row.lane == lower.lane ? 0 : 2));
+        }
+        row.lift = lift;
+        [placed addObject:row];
+        CGFloat rowBottom = CGRectGetMaxY(row.drawing) - lift;
+        bottom = isfinite(bottom) ? MAX(bottom, rowBottom) : rowBottom;
+    }
+    return bottom;
+}
+
 - (void)measureInRoot:(UIView *)root left:(UIView *)left right:(UIView *)right related:(UIView *)related {
+    [self measureInRoot:root left:left right:right related:related dirtyLanes:DKFeedDockLaneAll];
+}
+
+- (void)measureInRoot:(UIView *)root left:(UIView *)left right:(UIView *)right related:(UIView *)related
+           dirtyLanes:(DKFeedDockLaneMask)dirtyLanes {
+    if (!NSThread.isMainThread || !root) return;
+    CFTimeInterval start = CACurrentMediaTime();
     if (left.superview != root) left = nil;
     if (right.superview != root) right = nil;
     if (related.superview != root) related = nil;
+    UIView *prevLanes[3] = {_related, _left, _right};
+    UIView *prevRoot = _root;
     if (_left != left && (!_left.superview || _left.superview == _root)) DKAdjustSetDockTranslation(_left, 0);
     if (_right != right && (!_right.superview || _right.superview == _root)) DKAdjustSetDockTranslation(_right, 0);
     if (_related != related && (!_related.superview || _related.superview == _root)) DKAdjustSetDockTranslation(_related, 0);
@@ -304,19 +451,70 @@ static CGFloat DKFeedDockRowLift(DKFeedDockTextRow *row, DKFeedDockTextRow *lowe
     _related = related;
 
     NSMapTable<UIView *, DKFeedDockTextRow *> *previous = [NSMapTable weakToStrongObjectsMapTable];
+    NSMutableArray<DKFeedDockTextRow *> *previousByLane[3] = {
+        [NSMutableArray array], [NSMutableArray array], [NSMutableArray array]
+    };
     for (DKFeedDockTextRow *row in _rows) {
-        if (row.view) [previous setObject:row forKey:row.view];
+        if (row.view) {
+            [previous setObject:row forKey:row.view];
+            if (row.laneIndex < 3) [previousByLane[row.laneIndex] addObject:row];
+        }
     }
     NSMutableArray<DKFeedDockTextRow *> *rows = [NSMutableArray array];
     CGFloat rootWidth = CGRectGetWidth(root.bounds);
-    UIView *lanes[] = {related, left, right};
+    BOOL sameRootAndWidth = !self.isConservative && prevRoot == root && fabs(rootWidth - _rootWidth) < 0.01;
+    UIView *lanes[3] = {related, left, right};
+    NSUInteger reusedLanes = 0, measuredLanes = 0;
+
     for (NSUInteger laneIndex = 0; laneIndex < 3; laneIndex++) {
         UIView *lane = lanes[laneIndex];
-        if (!lane || lane.superview != root) continue;
+        DKFeedDockLaneMask laneBit = (DKFeedDockLaneMask)(1U << laneIndex);
+        if (!lane || lane.superview != root) {
+            _laneValid[laneIndex] = NO;
+            continue;
+        }
         NSArray<UIView *> *views = [lane isKindOfClass:UIStackView.class]
             ? ((UIStackView *)lane).arrangedSubviews : lane.subviews;
+        NSUInteger activeViewCount = 0;
+        for (UIView *view in views) {
+            if (!DKAdjustIsSmartCollapsed(view)) activeViewCount++;
+        }
+        CGPoint restOrigin = DKFeedDockRestRect(lane, lane.bounds, root).origin;
+        BOOL canReuse = sameRootAndWidth && !(dirtyLanes & laneBit) && _laneValid[laneIndex]
+            && lane == prevLanes[laneIndex] && lane.hidden == _laneHidden[laneIndex]
+            && activeViewCount == _laneViewCount[laneIndex];
+        if (canReuse) {
+            for (DKFeedDockTextRow *prior in previousByLane[laneIndex]) {
+                if (!prior.view || prior.view.superview != lane || DKAdjustIsSmartCollapsed(prior.view)) {
+                    canReuse = NO;
+                    break;
+                }
+            }
+        }
+        if (canReuse) {
+            CGFloat dx = restOrigin.x - _laneRestOrigin[laneIndex].x;
+            CGFloat dy = restOrigin.y - _laneRestOrigin[laneIndex].y;
+            BOOL shifted = fabs(dx) > 0.001 || fabs(dy) > 0.001;
+            for (DKFeedDockTextRow *prior in previousByLane[laneIndex]) {
+                if (shifted) {
+                    prior.drawing = CGRectOffset(prior.drawing, dx, dy);
+                    NSMutableArray<NSValue *> *moved = [NSMutableArray arrayWithCapacity:prior.fragments.count];
+                    for (NSValue *part in prior.fragments) {
+                        [moved addObject:[NSValue valueWithCGRect:CGRectOffset(part.CGRectValue, dx, dy)]];
+                    }
+                    prior.fragments = moved;
+                }
+                [rows addObject:prior];
+                [previous removeObjectForKey:prior.view];
+            }
+            _laneRestOrigin[laneIndex] = restOrigin;
+            reusedLanes++;
+            continue;
+        }
+
+        measuredLanes++;
         BOOL reserveSpacing = NO;
-        if (fabs(rootWidth - _rootWidth) < 0.01) {
+        if (fabs(rootWidth - _rootWidth) < 0.01 && !self.isConservative) {
             for (UIView *view in views) {
                 if (DKAdjustIsSmartCollapsed(view)) continue;
                 DKFeedDockTextRow *prior = [previous objectForKey:view];
@@ -365,37 +563,73 @@ static CGFloat DKFeedDockRowLift(DKFeedDockTextRow *row, DKFeedDockTextRow *lowe
             [rows addObject:row];
             [previous removeObjectForKey:view];
         }
+        _laneRestOrigin[laneIndex] = restOrigin;
+        _laneHidden[laneIndex] = lane.hidden;
+        _laneViewCount[laneIndex] = activeViewCount;
+        _laneValid[laneIndex] = YES;
     }
     for (UIView *view in previous) {
         if (!view.superview || [view isDescendantOfView:root]) DKAdjustSetDockTranslation(view, 0);
     }
 
-    // Resolve bottom-to-top in native row order. The native related bar is the
-    // last row. Its title and action are separate fragments on either side.
-    [rows sortUsingComparator:^NSComparisonResult(DKFeedDockTextRow *a, DKFeedDockTextRow *b) {
-        if ((a.laneIndex == 0) != (b.laneIndex == 0)) return a.laneIndex == 0 ? NSOrderedAscending : NSOrderedDescending;
-        CGFloat first = CGRectGetMidY(a.drawing), second = CGRectGetMidY(b.drawing);
-        if (first != second) return first > second ? NSOrderedAscending : NSOrderedDescending;
-        return [@(a.laneIndex) compare:@(b.laneIndex)];
-    }];
-    CGFloat bottom = NAN;
-    NSMutableArray<DKFeedDockTextRow *> *placed = [NSMutableArray arrayWithCapacity:rows.count];
-    for (DKFeedDockTextRow *row in rows) {
-        CGFloat lift = 0;
-        for (DKFeedDockTextRow *lower in placed) {
-            // Preserve native whitespace and line spacing. Add a small clearance
-            // only where an independently positioned row can intersect.
-            lift = MAX(lift, DKFeedDockRowLift(row, lower, row.lane == lower.lane ? 0 : 2));
-        }
-        row.lift = lift;
-        [placed addObject:row];
-        CGFloat rowBottom = CGRectGetMaxY(row.drawing) - lift;
-        bottom = isfinite(bottom) ? MAX(bottom, rowBottom) : rowBottom;
-    }
     _rows = rows;
     _rootWidth = rootWidth;
-    _contentBottom = bottom;
+    _contentBottom = DKFeedDockSolveRowClearance(rows);
+    _isConservative = NO;
     _needsRowPlacement = YES;
+    if (reusedLanes > 0 && measuredLanes > 0) gDKTextLayoutMetrics.partialLaneMeasures++;
+    else if (measuredLanes > 0 || reusedLanes == 0) gDKTextLayoutMetrics.fullMeasures++;
+    DKFeedDockRecordTiming(start);
+}
+
+- (void)measureConservativeInRoot:(UIView *)root left:(UIView *)left right:(UIView *)right related:(UIView *)related {
+    if (!NSThread.isMainThread || !root) return;
+    CFTimeInterval start = CACurrentMediaTime();
+    if (left.superview != root) left = nil;
+    if (right.superview != root) right = nil;
+    if (related.superview != root) related = nil;
+    if (_left != left && (!_left.superview || _left.superview == _root)) DKAdjustSetDockTranslation(_left, 0);
+    if (_right != right && (!_right.superview || _right.superview == _root)) DKAdjustSetDockTranslation(_right, 0);
+    if (_related != related && (!_related.superview || _related.superview == _root)) DKAdjustSetDockTranslation(_related, 0);
+    _root = root;
+    _left = left;
+    _right = right;
+    _related = related;
+
+    NSMutableArray<DKFeedDockTextRow *> *rows = [NSMutableArray array];
+    UIView *lanes[3] = {related, left, right};
+    for (NSUInteger laneIndex = 0; laneIndex < 3; laneIndex++) {
+        _laneValid[laneIndex] = NO;
+        UIView *lane = lanes[laneIndex];
+        if (!lane || lane.superview != root || lane.hidden
+            || DKAdjustLayoutAlpha(lane) <= 0.01 || DKAdjustFadeFactor(lane) <= 0.01) continue;
+        NSArray<UIView *> *views = [lane isKindOfClass:UIStackView.class]
+            ? ((UIStackView *)lane).arrangedSubviews : lane.subviews;
+        for (UIView *view in views) {
+            if (DKAdjustIsSmartCollapsed(view) || DKAdjustLeafIsHeldHidden(view)) continue;
+            if (view.hidden || DKAdjustLayoutAlpha(view) <= 0.01 || DKAdjustFadeFactor(view) <= 0.01) continue;
+            if (CGRectIsEmpty(view.bounds)) continue;
+            CGRect rect = DKFeedDockClippedRestRect(view, view.bounds, root, lane);
+            if (CGRectIsEmpty(rect)) continue;
+            DKFeedDockTextRow *row = [DKFeedDockTextRow new];
+            row.view = view;
+            row.viewClass = view.class;
+            row.lane = lane;
+            row.laneIndex = laneIndex;
+            row.fragments = @[ [NSValue valueWithCGRect:rect] ];
+            row.drawing = rect;
+            row.reservesWhenHidden = NO;
+            [rows addObject:row];
+        }
+    }
+
+    _rows = rows;
+    _rootWidth = CGRectGetWidth(root.bounds);
+    _contentBottom = DKFeedDockSolveRowClearance(rows);
+    _isConservative = YES;
+    _needsRowPlacement = YES;
+    gDKTextLayoutMetrics.conservativeFallbacks++;
+    DKFeedDockRecordTiming(start);
 }
 
 - (CGFloat)contentBottomBeforeLeftLift:(CGFloat)left rightLift:(CGFloat)right relatedLift:(CGFloat)related {
@@ -432,6 +666,7 @@ static CGFloat DKFeedDockRowLift(DKFeedDockTextRow *row, DKFeedDockTextRow *lowe
     for (NSUInteger index = 0; index < 3; index++) {
         UIView *lane = lanes[index];
         if (!lane.superview || lane.superview == _root) DKAdjustSetDockTranslation(lane, 0);
+        _laneValid[index] = NO;
     }
     for (DKFeedDockTextRow *row in _rows) {
         if (!row.view.superview || (row.view.superview == row.lane
@@ -439,6 +674,7 @@ static CGFloat DKFeedDockRowLift(DKFeedDockTextRow *row, DKFeedDockTextRow *lowe
     }
     _rows = nil;
     _contentBottom = NAN;
+    _isConservative = NO;
     _rootWidth = 0;
     _appliedLift = 0;
     _needsRowPlacement = NO;

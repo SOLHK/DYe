@@ -164,6 +164,7 @@ static CFTimeInterval gPendingTabDeadline = 0.0;
 static CADisplayLink *gFeedDisplayLink = nil;
 static id gFeedSpringTarget = nil;
 static BOOL gFeedMotionDeferredUpdate = NO;
+static BOOL gFeedWasDeferringLayout = NO;
 static __weak UITableView *gPagingFeedTable;
 static CGSize gFeedLastBarSize = {0.0, 0.0};
 static CGRect gFeedCapsuleAtRest;
@@ -280,6 +281,12 @@ static id DKGlassValue(id object, NSString *key) {
 static void DKGlassResetDirectPan(void);
 static void DKGlassClearTikTokOptics(void);
 
+static void DKGlassPauseFeedDisplayLink(void) {
+    if (gFeedDisplayLink && !gFeedDisplayLink.paused) gFeedDisplayLink.paused = YES;
+    gFeedLastFrame = 0.0;
+    gFeedWasDeferringLayout = NO;
+}
+
 static void DKGlassSyncNativeCover(AWENormalModeTabBar *bar) {
     if (!gBar || bar != gDouyinBar) return;
     BOOL active = DKTabBarNativeCoverApply(bar, DKGlassHostView(), gPlusKey, gPlusButton != nil);
@@ -295,8 +302,7 @@ static void DKGlassSyncNativeCover(AWENormalModeTabBar *bar) {
                 DKGlassStopSiriaiBreath();
                 DKGlassClearTikTokOptics();
                 gFeedFollowing = NO;
-                gFeedDisplayLink.paused = YES;
-                gFeedLastFrame = 0.0;
+                DKGlassPauseFeedDisplayLink();
                 DKDockMotionReset(&gDockMotion, gHostSide == DKTabBarCollapseSideSiriai, gFeedProgress);
                 gHasDockPose = NO;
                 gFeedSessionGeneration++;
@@ -1426,19 +1432,27 @@ static BOOL DKGlassSyncItems(UITabBarController *controller, NSArray *buttons) {
 //
 // 延到主队列再读，而不是在子视图的 hook 里直接读：谁的 hook 在外层取决于插件加载顺序，
 // 只有等整轮布局结束才保证读到最终值。gPendingMirror 让一轮布局最多排一次。
-static BOOL DKGlassFeedMotionBusy(void) {
+// 区分「物理/淡出时钟仍在运行」与「可见 Dock 主体运动期间仍需延后布局维护」：
+// 端点不可见尾部或 SiriAI 短线淡出不应长期阻断文字重测、角标同步与相邻页预热。
+static BOOL DKGlassFeedPhysicsActive(void) {
     return DKTabBarCollapseUsesFeedMotion(gHostSide)
         && (gFeedFollowing || (gFeedDisplayLink && !gFeedDisplayLink.paused));
 }
 
+static BOOL DKGlassFeedMotionDefersLayout(void) {
+    return DKTabBarCollapseUsesFeedMotion(gHostSide)
+        && (gFeedFollowing
+            || (gFeedDisplayLink && !gFeedDisplayLink.paused && DKDockMotionDefersLayout(&gDockMotion)));
+}
+
 BOOL DKGlassTabBarFeedMotionBusy(void) {
-    return DKGlassFeedMotionBusy();
+    return DKGlassFeedMotionDefersLayout();
 }
 
 static BOOL DKGlassDeferHostLayout(void) {
     UITableView *table = gPagingFeedTable;
-    return DKGlassFeedMotionBusy() || (table && table.window == gDouyinBar.window &&
-                                       (table.dragging || table.decelerating));
+    return DKGlassFeedMotionDefersLayout() || (table && table.window == gDouyinBar.window &&
+                                               (table.dragging || table.decelerating));
 }
 
 void DKGlassTabBarSetFeedPaging(UITableView *table, BOOL paging) {
@@ -1446,7 +1460,7 @@ void DKGlassTabBarSetFeedPaging(UITableView *table, BOOL paging) {
         gPagingFeedTable = table;
     } else if (table == gPagingFeedTable) {
         gPagingFeedTable = nil;
-        if (gFeedMotionDeferredUpdate && !DKGlassFeedMotionBusy()) [gDouyinBar setNeedsLayout];
+        if (gFeedMotionDeferredUpdate && !DKGlassFeedMotionDefersLayout()) [gDouyinBar setNeedsLayout];
     }
 }
 
@@ -2491,6 +2505,9 @@ static void DKGlassApplySiriaiMotion(CGFloat progress, BOOL exact, BOOL material
                                   shape.cameraScale, shape.cameraAlpha, shape.iconAlpha, exact);
         }
         DKGlassApplySiriaiSurface(shape, exact);
+        DKAudioVisualizerSyncDockPose(gDouyinBar, gCapsuleFrame,
+                                      CGRectIsEmpty(gFeedCameraFrame) ? CGRectNull : gFeedCameraFrame,
+                                      (CGFloat)shape.glassAlpha, (CGFloat)shape.cameraAlpha);
         if (materialOnly && gDockMotion.frame.highlight <= 0.002 && fabs(gDockMotion.frame.strain) <= 0.002
             && gTikTokLastTopOpacity <= 0.002 && gTikTokLastBotOpacity <= 0.002) return;
         DKTikTokLiquidOptics edges = {};
@@ -2546,6 +2563,9 @@ static void DKGlassApplyFeedMotionExact(CGFloat progress, BOOL exact) {
     [UIView performWithoutAnimation:^{
         DKGlassApplyFeedFrame(capsule, shape.scaleX, shape.scaleY,
                               CGPointMake(x + shape.cameraX, y + shape.cameraY), shape.cameraScale, 1.0, 1.0, exact);
+        DKAudioVisualizerSyncDockPose(gDouyinBar, gCapsuleFrame,
+                                      CGRectIsEmpty(gFeedCameraFrame) ? CGRectNull : gFeedCameraFrame,
+                                      1.0, 1.0);
         if (gPlatter && (exact ? (gPlatter.alpha != 1.0) : (fabs(gPlatter.alpha - 1.0) > 1e-4))) gPlatter.alpha = 1.0;
         DKGlassApplyDockOptics(optics, lightPage, 1.0, exact);
         DKGlassApplyFeedItemsExplicit(shape.scaleX, shape.scaleY, shape.iconScale,
@@ -2667,10 +2687,10 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
                         if (wasFading && !hideLine && !gFeedFollowing && gFeedCompact && !gNativeCoverActive) {
                             DKGlassStartFeedDisplayLink();
                         }
-                        if (!gNativeCoverActive && !DKGlassFeedMotionBusy() && gFeedCompact && hideLine) DKGlassScheduleSiriaiFade();
+                        if (!gNativeCoverActive && !DKGlassFeedPhysicsActive() && gFeedCompact && hideLine) DKGlassScheduleSiriaiFade();
                     }
                 }
-                if (!gNativeCoverActive && !DKGlassFeedMotionBusy()) {
+                if (!gNativeCoverActive && !DKGlassFeedPhysicsActive()) {
                     gFeedProgress = gFeedCompact ? 1.0 : 0.0;
                     if (gHostSide == DKTabBarCollapseSideSiriai) {
                         gSiriaiMaterialProgress = DKGlassFeedRestTarget(gFeedCompact);
@@ -2686,7 +2706,7 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
                     CGRect bounds = CGRectMake(0.0, 0.0, diameter, diameter);
                     if (!CGRectEqualToRect(gPlusKey.bounds, bounds)) gPlusKey.bounds = bounds;
                 }
-                DKGlassApplyFeedMotionExact(gFeedProgress, !DKGlassFeedMotionBusy());
+                DKGlassApplyFeedMotionExact(gFeedProgress, !DKGlassFeedPhysicsActive());
             } else {
                 gCapsuleFrame = capsuleFrame;
                 DKGlassSetViewGeometry(host, CGAffineTransformMakeScale(capsuleScale, capsuleScale), center, YES);
@@ -2798,6 +2818,7 @@ static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, BOOL restoreNative) 
     gFeedDisplayLink = nil;
     gFeedSpringTarget = nil;
     gFeedMotionDeferredUpdate = NO;
+    gFeedWasDeferringLayout = NO;
     gFeedLastBarSize = CGSizeZero;
     gFeedProgress = 0.0;
     gFeedDragTarget = 0.0;
@@ -2893,7 +2914,7 @@ static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, BOOL restoreNative) 
         [CATransaction setDisableActions:YES];
         @try {
             [UIView performWithoutAnimation:^{
-                BOOL cachedItemsMatch = DKGlassFeedMotionBusy() && [gPlatter isDescendantOfView:self]
+                BOOL cachedItemsMatch = DKGlassFeedPhysicsActive() && [gPlatter isDescendantOfView:self]
                     && gFeedDockItems.count != 0;
                 for (DKFeedDockItemView *part in gFeedDockItems) {
                     if (!cachedItemsMatch) break;
@@ -2917,7 +2938,7 @@ static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, BOOL restoreNative) 
                         if (buttons.count) DKGlassPrepareFeedItems(platterView, buttons);
                     }
                 }
-                DKGlassApplyFeedMotionExact(gFeedProgress, !DKGlassFeedMotionBusy());
+                DKGlassApplyFeedMotionExact(gFeedProgress, !DKGlassFeedPhysicsActive());
             }];
         } @finally {
             [CATransaction commit];
@@ -2968,6 +2989,7 @@ static void DKGlassMakeBar(DKTabBarCollapseSide side, CGRect frame) API_AVAILABL
     CGPoint _lastPoint;
     NSTimeInterval _lastTime;
     CGFloat _velocityY;
+    BOOL _hasVelocity;
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
@@ -3000,6 +3022,7 @@ static void DKGlassMakeBar(DKTabBarCollapseSide side, CGRect frame) API_AVAILABL
     _origin = _lastPoint = [touch locationInView:touch.window];
     _lastTime = touch.timestamp;
     _velocityY = 0.0;
+    _hasVelocity = NO;
     // Leave the running spring alone until the first directional movement.
     // A stationary tap or horizontal selection should never freeze a release.
 }
@@ -3007,10 +3030,17 @@ static void DKGlassMakeBar(DKTabBarCollapseSide side, CGRect frame) API_AVAILABL
 - (void)trackTouch:(UITouch *)touch ended:(BOOL)ended {
     CGPoint point = [touch locationInView:touch.window];
     CGFloat dx = point.x - _origin.x, dy = point.y - _origin.y;
+    CGFloat instantVelY = _velocityY;
     NSTimeInterval dt = touch.timestamp - _lastTime;
     if (dt > 0.0) {
-        CGFloat sample = (point.y - _lastPoint.y) / dt;
-        _velocityY += (sample - _velocityY) * (-expm1(-dt / 0.022));
+        CGFloat sample = fmax(-2500.0, fmin(2500.0, (point.y - _lastPoint.y) / dt));
+        instantVelY = sample;
+        if (!_hasVelocity) {
+            _velocityY = sample;
+            _hasVelocity = YES;
+        } else {
+            _velocityY += (sample - _velocityY) * (-expm1(-dt / 0.014));
+        }
         _lastPoint = point;
         _lastTime = touch.timestamp;
     }
@@ -3057,7 +3087,7 @@ static void DKGlassMakeBar(DKTabBarCollapseSide side, CGRect frame) API_AVAILABL
         self.state = UIGestureRecognizerStateEnded;
     } else if (decision.action == DKFeedPanActionUpdate || decision.action == DKFeedPanActionNone) {
         double target = DKFeedDirectMacroTarget(&_pan, decision, gHostSide == DKTabBarCollapseSideSiriai);
-        DKGlassTabBarUpdateFeedDragMotion(target, dy, _velocityY, point.x, touch.timestamp);
+        DKGlassTabBarUpdateFeedDragMotion(target, dy, instantVelY, point.x, touch.timestamp);
     }
 }
 
@@ -3082,6 +3112,8 @@ static void DKGlassMakeBar(DKTabBarCollapseSide side, CGRect frame) API_AVAILABL
 - (void)reset {
     [super reset];
     gDockDirectDragActive = NO;
+    _hasVelocity = NO;
+    _velocityY = 0.0;
 }
 @end
 
@@ -3239,8 +3271,7 @@ static CGFloat DKGlassTabBarFeedProgress(void) {
 
 static void DKGlassFinishFeedMotion(void) {
     // 复用同一只 CADisplayLink，仅暂停不销毁，消除每次滑动重建与 ProMotion 唤醒掉帧。
-    if (gFeedDisplayLink) gFeedDisplayLink.paused = YES;
-    gFeedLastFrame = 0.0;
+    DKGlassPauseFeedDisplayLink();
     gFeedDragTarget = gFeedCompact ? 1.0 : 0.0;
     gFeedOvertravel = 0;
     DKDockMotionReset(&gDockMotion, gHostSide == DKTabBarCollapseSideSiriai, gFeedDragTarget);
@@ -3265,7 +3296,7 @@ static void DKGlassFinishFeedMotion(void) {
     }
     // 落定后的角标、可视化与延后布局统一合并到空闲主队列帧；若已切入新会话或用户立刻连滑则跳过，绝不覆盖新状态。
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (session != gFeedSessionGeneration || !gBar || DKGlassFeedMotionBusy()) return;
+        if (session != gFeedSessionGeneration || !gBar || DKGlassFeedMotionDefersLayout()) return;
         if (gFeedMotionDeferredUpdate && gDouyinBar) {
             gFeedMotionDeferredUpdate = NO;
             if (@available(iOS 26.0, *)) DKGlassUpdate(gDouyinBar);
@@ -3273,6 +3304,7 @@ static void DKGlassFinishFeedMotion(void) {
             DKGlassSyncBadges();
             DKAudioVisualizerLayout(gDouyinBar);
         }
+        DKProgressOffsetFlushDeferredLayout();
     });
 }
 
@@ -3335,9 +3367,25 @@ static void DKGlassFinishFeedMotion(void) {
         DKGlassApplySiriaiMotion(geometry, NO, YES);
     }
     if (settled) {
-        gFeedDisplayLink.paused = YES;
-        gFeedLastFrame = 0;
+        DKGlassPauseFeedDisplayLink();
+        return;
     }
+    BOOL nowDeferring = DKGlassFeedMotionDefersLayout();
+    if (gFeedWasDeferringLayout && !nowDeferring) {
+        // 可见主体已经落定，无需等边缘微光/内部状态全部归零再解除布局延后。
+        NSUInteger session = gFeedSessionGeneration;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (session != gFeedSessionGeneration || !gBar || DKGlassDeferHostLayout()) return;
+            if (gFeedMotionDeferredUpdate && gDouyinBar) {
+                gFeedMotionDeferredUpdate = NO;
+                if (@available(iOS 26.0, *)) DKGlassUpdate(gDouyinBar);
+            } else {
+                DKGlassSyncBadges();
+            }
+            DKProgressOffsetFlushDeferredLayout();
+        });
+    }
+    gFeedWasDeferringLayout = nowDeferring;
 }
 @end
 
@@ -3361,6 +3409,7 @@ static void DKGlassStartFeedDisplayLink(void) {
         gFeedLastFrame = 0.0;
         gFeedDisplayLink.paused = NO;
     }
+    if (DKGlassFeedMotionDefersLayout()) gFeedWasDeferringLayout = YES;
 }
 
 BOOL DKGlassTabBarFeedReady(void) {
@@ -3424,7 +3473,7 @@ void DKGlassTabBarReconcileFeedIdle(BOOL hasActivePan) {
     if (hasActivePan || !DKTabBarCollapseUsesFeedMotion(gHostSide) || !gBar) return;
     if (gFeedFollowing) {
         DKGlassTabBarEndFeedDrag(gFeedCompact, 0.0, YES);
-    } else if (gHostSide == DKTabBarCollapseSideSiriai && gFeedCompact && !DKGlassFeedMotionBusy()) {
+    } else if (gHostSide == DKTabBarCollapseSideSiriai && gFeedCompact && !DKGlassFeedPhysicsActive()) {
         // 回到前台后若处于稳定短线态且呼吸动画被系统切后台清除，安全补齐呼吸。
         double matWhite = DKSiriaiSmoothstep(1.0, DKSiriaiWhiteProgress, gSiriaiMaterialProgress);
         double surfaceAlpha = 1.0 - DKSiriaiSmoothstep(DKSiriaiWhiteProgress, DKSiriaiHiddenProgress, gSiriaiMaterialProgress);
@@ -3720,6 +3769,17 @@ UIView *DKGlassTabBarCollapsedHitView(void) {
     });
 
     if (DKGlassOSAvailable()) {
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification
+                                                       object:nil queue:NSOperationQueue.mainQueue
+                                                   usingBlock:^(__unused NSNotification *notification) {
+            if (!DKTabBarCollapseUsesFeedMotion(gHostSide) || !gBar) return;
+            DKGlassPauseFeedDisplayLink();
+            if (!gFeedFollowing && !gNativeCoverActive) {
+                DKDockMotionReset(&gDockMotion, gHostSide == DKTabBarCollapseSideSiriai, gFeedCompact ? 1.0 : 0.0);
+                gFeedProgress = gFeedCompact ? 1.0 : 0.0;
+                gFeedOvertravel = 0.0;
+            }
+        }];
         [NSNotificationCenter.defaultCenter addObserverForName:UIAccessibilityReduceMotionStatusDidChangeNotification
                                                        object:nil queue:NSOperationQueue.mainQueue
                                                    usingBlock:^(__unused NSNotification *notification) {

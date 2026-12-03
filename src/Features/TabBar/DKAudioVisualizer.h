@@ -20,6 +20,10 @@ extern "C" {
 /// 每次都重读设置，位置或形态变了即整套重建——设置项因此不需要额外的即时刷新通路。
 void DKAudioVisualizerLayout(UIView *douyinBar);
 
+/// 在动态 Dock 逐帧形变提交的同一 CATransaction 内同步可见轮廓几何，零分配、零重建图层。
+void DKAudioVisualizerSyncDockPose(UIView *douyinBar, CGRect capsule, CGRect plus,
+                                   CGFloat capsuleAlpha, CGFloat plusAlpha);
+
 #ifdef __cplusplus
 }
 #endif

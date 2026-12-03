@@ -2135,6 +2135,147 @@ static void runSmartCleanTabReturnTests(UIViewController *host) {
     }
 }
 
+static void runFeedPrewarmAndConservativeFallbackTests(UIViewController *host) {
+    UIView *surface = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 440, 956)];
+    [host.view addSubview:surface];
+    FixtureFeedTable *table = [[FixtureFeedTable alloc] initWithFrame:surface.bounds style:UITableViewStylePlain];
+    table.fixtureCell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    table.rowHeight = 956 * 4;
+    table.estimatedRowHeight = 0;
+    table.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    table.dataSource = table;
+    [surface addSubview:table];
+    [table reloadData];
+    [table layoutIfNeeded];
+    table.contentOffset = CGPointMake(0, 0);
+
+    AWEFeedTableViewController *delegate = [AWEFeedTableViewController new];
+    delegate.tableView = (id)table;
+    fixtureImmersiveTable = table;
+    fixtureDockEnabled = glassOn = YES;
+    fixtureDockMotionBusy = NO;
+    fixtureDockVisual = [[UIView alloc] initWithFrame:CGRectMake(58, 873, 324, 62)];
+    [surface addSubview:fixtureDockVisual];
+
+    // Cell 0 (on-screen), Cell 1 (preloaded offscreen below, distinct shorter caption),
+    // Cell 2 (un-prewarmed new work entering mid-motion with taller 3-line caption).
+    FixtureController *pageA = [FixtureController new];
+    FixtureController *pageB = [FixtureController new];
+    pageA.model = [AWEAwemeModel new]; pageA.model.itemID = @"prewarm-A";
+    pageB.model = [AWEAwemeModel new]; pageB.model.itemID = @"prewarm-B";
+    fixtureDockPage = pageA;
+    fixtureAdjacentDockPage = pageB;
+
+    UITableViewCell *cellA = [UITableViewCell new];
+    cellA.frame = CGRectMake(0, 0, 440, 956);
+    [table.fixtureCell.contentView addSubview:cellA];
+    [host addChildViewController:pageA];
+    pageA.view.frame = CGRectMake(0, 0, 440, 873);
+    [cellA.contentView addSubview:pageA.view];
+    [pageA didMoveToParentViewController:host];
+    pageA.left = stack(CGRectMake(12, 740, 300, 44), pageA.view);
+    AWEBaseElementView *rowA = row(44, 300, pageA.left);
+    UILabel *labelA = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 260, 40)];
+    labelA.numberOfLines = 2;
+    labelA.text = @"当前作品文案第一行\n第二行";
+    [rowA addSubview:labelA];
+    [pageA.view layoutIfNeeded];
+    DKProgressOffsetStackDidLayout(pageA.left);
+
+    UITableViewCell *cellB = [UITableViewCell new];
+    cellB.frame = CGRectMake(0, 1040, 440, 956);
+    [table.fixtureCell.contentView addSubview:cellB];
+    [host addChildViewController:pageB];
+    pageB.view.frame = CGRectMake(0, 0, 440, 873);
+    [cellB.contentView addSubview:pageB.view];
+    [pageB didMoveToParentViewController:host];
+    pageB.left = stack(CGRectMake(12, 790, 300, 40), pageB.view);
+    AWEBaseElementView *rowB = row(40, 300, pageB.left);
+    UILabel *labelB = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 260, 40)];
+    labelB.numberOfLines = 2;
+    labelB.text = @"相邻预热作品第一行\n第二行";
+    [rowB addSubview:labelB];
+    [pageB.view layoutIfNeeded];
+    DKProgressOffsetStackDidLayout(pageB.left);
+
+    DKProgressOffsetRefreshDock();
+
+    // 1. Idle prewarm measures offscreen cellB before it enters viewport.
+    DKFeedDockTextLayoutResetMetrics();
+    NSUInteger warmed = DKProgressOffsetPrewarmIdleNow(2);
+    DKFeedDockTextLayoutMetrics afterWarm = DKFeedDockTextLayoutGetMetrics();
+    expect(warmed >= 1 && afterWarm.prewarmMeasures >= 1,
+           @"idle prewarm measures adjacent offscreen cell while Dock is idle");
+
+    // 2. Scroll cellB into viewport while Dock motion is busy: zero sync TextKit, exact prewarm hit!
+    fixtureDockMotionBusy = YES;
+    table.contentOffset = CGPointMake(0, 1040);
+    [(id<UIScrollViewDelegate>)delegate scrollViewDidScroll:table];
+    DKFeedDockTextLayoutMetrics afterEnterB = DKFeedDockTextLayoutGetMetrics();
+    expect(afterEnterB.prewarmHits == afterWarm.prewarmHits + 1,
+           @"prewarmed cell entering during motion hits cached prewarm geometry");
+    expect(afterEnterB.textKitExecutions == afterWarm.textKitExecutions
+           && afterEnterB.fullMeasures == afterWarm.fullMeasures,
+           @"prewarmed cell triggers zero synchronous TextKit measurement on entry");
+    expect(near(dockContentBottom(surface, labelB), 873.0 - 12.0),
+           @"prewarmed cell lands at exact 12pt clearance on first frame");
+
+    // 3. Un-prewarmed brand-new cellC enters mid-motion: conservative own-lane fallback, zero TextKit,
+    //    never borrows cellB's geometry, then upgrades cleanly to exact 12pt when motion settles.
+    FixtureController *pageC = [FixtureController new];
+    pageC.model = [AWEAwemeModel new]; pageC.model.itemID = @"uncached-C";
+    fixtureAdjacentDockPage = pageC;
+    UITableViewCell *cellC = [UITableViewCell new];
+    cellC.frame = CGRectMake(0, 2080, 440, 956);
+    [table.fixtureCell.contentView addSubview:cellC];
+    [host addChildViewController:pageC];
+    pageC.view.frame = CGRectMake(0, 0, 440, 873);
+    [cellC.contentView addSubview:pageC.view];
+    [pageC didMoveToParentViewController:host];
+    pageC.left = stack(CGRectMake(12, 700, 300, 96), pageC.view);
+    AWEBaseElementView *rowC = row(96, 300, pageC.left);
+    UILabel *labelC = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 260, 68)];
+    labelC.numberOfLines = 3;
+    labelC.text = @"未预热新作品第一行\n第二行\n第三行较长文字";
+    [rowC addSubview:labelC];
+    [pageC.view layoutIfNeeded];
+    DKProgressOffsetStackDidLayout(pageC.left);
+
+    DKFeedDockTextLayoutMetrics beforeEnterC = DKFeedDockTextLayoutGetMetrics();
+    table.contentOffset = CGPointMake(0, 2080);
+    [(id<UIScrollViewDelegate>)delegate scrollViewDidScroll:table];
+    DKFeedDockTextLayoutMetrics afterEnterC = DKFeedDockTextLayoutGetMetrics();
+    expect(afterEnterC.conservativeFallbacks == beforeEnterC.conservativeFallbacks + 1,
+           @"uncached new cell entering mid-motion uses conservative own-lane fallback");
+    expect(afterEnterC.textKitExecutions == beforeEnterC.textKitExecutions,
+           @"conservative fallback performs zero TextKit measurement during active motion");
+    CGFloat conservativeBottomC = dockContentBottom(surface, labelC);
+    expect(conservativeBottomC <= 873.0 - 12.0 + 0.5,
+           @"conservative own-lane layout keeps incoming caption safely above the Dock");
+
+    // Motion settles -> deferred exact layout flushes cleanly to exact 12pt glyph spacing.
+    fixtureDockMotionBusy = NO;
+    DKProgressOffsetFlushDeferredLayout();
+    DKFeedDockTextLayoutMetrics afterFlushC = DKFeedDockTextLayoutGetMetrics();
+    expect(afterFlushC.fullMeasures > afterEnterC.fullMeasures,
+           @"flushing deferred layout upgrades conservative cell to exact glyph measurement");
+    expect(near(dockContentBottom(surface, labelC), 873.0 - 12.0),
+           @"settled uncached cell reaches exact 12pt clearance");
+
+    for (FixtureController *p in @[pageA, pageB, pageC]) {
+        [p willMoveToParentViewController:nil];
+        [p.view removeFromSuperview];
+        [p removeFromParentViewController];
+    }
+    fixtureDockEnabled = NO;
+    fixtureDockMotionBusy = NO;
+    DKProgressOffsetRefreshDock();
+    fixtureDockPage = fixtureAdjacentDockPage = nil;
+    fixtureDockVisual = nil;
+    fixtureImmersiveTable = nil;
+    [surface removeFromSuperview];
+}
+
 static void runTests(UIViewController *host) {
     UIStackView *scaleStack = [[UIStackView alloc] initWithFrame:CGRectMake(0, 0, 120, 32)];
     UIView *scaleRow = [[UIView alloc] initWithFrame:scaleStack.bounds];
@@ -2336,6 +2477,7 @@ static void runTests(UIViewController *host) {
     runFeedCellHandoff(host);
     runPhotoRailBinding(host);
     runDynamicDockAntiJitterTests(host);
+    runFeedPrewarmAndConservativeFallbackTests(host);
 }
 
 @interface TestDelegate : UIResponder <UIApplicationDelegate>

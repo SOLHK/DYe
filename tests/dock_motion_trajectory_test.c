@@ -527,6 +527,173 @@ static void check_first_small_contact(void) {
     }
 }
 
+static void check_reverse_then_hold(void) {
+    which = "reverse then hold stationary";
+    const double dt = 1.0 / 120.0;
+    for (int siri = 0; siri <= 1; ++siri) {
+        currentStyle = siri;
+        currentRate = 120;
+        DKDockMotion m;
+        DKFeedPanState pan;
+        DKDockMotionReset(&m, siri, 0.0);
+        DKDockMotionBegin(&m, 0.0, 0.0, 0.5);
+        DKFeedPanReset(&pan, 0, 0, 0.0);
+        double y = 0.0, lastY = 0.0;
+        for (int n = 1; n <= 64; ++n) {
+            y += (n <= 60) ? -0.8 : 0.8;
+            double v = (y - lastY) / dt;
+            lastY = y;
+            DKFeedPanDecision d = DKFeedPanStep(&pan, 0, y, v, -y, m.frame.progress, 0);
+            double macro = d.action == DKFeedPanActionUpdate ? DKFeedDockTrackingTarget(&pan, siri) : m.macroGoal;
+            DKDockMotionInput(&m, macro, y, v, 0.5, 1.0 + n * dt);
+            DKDockMotionStepTimed(&m, dt, 1.0 + n * dt);
+        }
+        DKDockFrame atStop = m.frame;
+        double stopW = capsule_width(atStop.progress, atStop, siri);
+        double stopTop = recorded_capsule(atStop, siri).top;
+        double maxDriftW = 0.0, maxDriftTop = 0.0, maxBlendOnlyW = 0.0;
+        double prevBlend = atStop.directionBlend;
+        DKDockFrame f = atStop;
+        for (int n = 1; n <= 24; ++n) {
+            f = DKDockMotionStepTimed(&m, dt, 1.0 + (64 + n) * dt);
+            double w = capsule_width(f.progress, f, siri);
+            double top = recorded_capsule(f, siri).top;
+            DKDockFrame frozen = atStop;
+            frozen.directionBlend = f.directionBlend;
+            double wBlend = capsule_width(atStop.progress, frozen, siri);
+            maxDriftW = fmax(maxDriftW, fabs(w - stopW));
+            maxDriftTop = fmax(maxDriftTop, fabs(top - stopTop));
+            maxBlendOnlyW = fmax(maxBlendOnlyW, fabs(wBlend - stopW));
+            // Direction blend must never hard-cut in one frame.
+            CHECK(fabs(f.directionBlend - prevBlend) < 0.08);
+            prevBlend = f.directionBlend;
+        }
+        // Body geometry must stabilize promptly when the finger stops after a small reversal.
+        CHECK(maxDriftW < 0.35);
+        CHECK(maxDriftTop < 0.25);
+        CHECK(maxBlendOnlyW < 0.25);
+        CHECK(f.directionBlend > 0.0 && f.directionBlend < 0.20);
+        // Local optical activity decays naturally (never jumps upward while stationary).
+        CHECK(f.highlight <= atStop.highlight + 1e-6);
+
+        // Resuming a genuine downward drag after the hold must continuously advance
+        // directionBlend toward 1.0 (preserving distinct expand vs collapse curves).
+        double blendBeforeResume = f.directionBlend;
+        for (int n = 1; n <= 40; ++n) {
+            y += 1.0;
+            double v = (y - lastY) / dt;
+            lastY = y;
+            DKFeedPanDecision d = DKFeedPanStep(&pan, 0, y, v, -y, m.frame.progress, 0);
+            double macro = d.action == DKFeedPanActionUpdate ? DKFeedDockTrackingTarget(&pan, siri) : m.macroGoal;
+            DKDockMotionInput(&m, macro, y, v, 0.5, 1.0 + (88 + n) * dt);
+            f = DKDockMotionStepTimed(&m, dt, 1.0 + (88 + n) * dt);
+            CHECK(fabs(f.directionBlend - prevBlend) < 0.12);
+            prevBlend = f.directionBlend;
+        }
+        CHECK(f.directionBlend > blendBeforeResume + 0.55);
+
+        // Release still settles smoothly with spring continuity.
+        DKDockMotionRelease(&m, 0.0, 120.0, 0);
+        for (int n = 1; n <= 240 && !m.frame.settled; ++n) {
+            DKDockFrame prev = m.frame;
+            DKDockFrame cur = DKDockMotionStepTimed(&m, dt, 1.0 + (128 + n) * dt);
+            Result dummy = {0};
+            check_frame(cur, prev, siri, dt, &dummy);
+        }
+        CHECK(m.frame.settled && fabs(m.frame.progress) < 1e-12);
+    }
+}
+
+static void check_visible_settle_and_cadence_switch(void) {
+    which = "visible settle, endpoint silence, and cadence switch";
+    const double dt120 = 1.0 / 120.0;
+    for (int siri = 0; siri <= 1; ++siri) {
+        currentStyle = siri;
+        currentRate = 120;
+        // 1. Endpoint directionBlend must never trigger visible frame commits when p=0/1.
+        DKDockFrame a = {0}, b = {0};
+        a.progress = 0.0; a.directionBlend = 0.1; a.originX = 0.2; a.highlightX = 0.2;
+        b.progress = 0.0; b.directionBlend = 0.9; b.originX = 0.8; b.highlightX = 0.8;
+        CHECK(!DKDockVisibleFrameChanged(a, b));
+        a.progress = 1.0; b.progress = 1.0;
+        CHECK(!DKDockVisibleFrameChanged(a, b));
+        // Inside the stroke, directionBlend change DOES matter visibly.
+        a.progress = 0.5; b.progress = 0.5;
+        CHECK(DKDockVisibleFrameChanged(a, b));
+
+        // 2. Micro 7pt cancel: layout deferral releases substantially earlier than full physics settle.
+        DKDockMotion m;
+        DKFeedPanState pan;
+        DKDockMotionReset(&m, siri, 0.0);
+        DKDockMotionBegin(&m, 0.0, 0.0, 0.5);
+        DKFeedPanReset(&pan, 0, 0, 0.0);
+        double lastY = 0.0;
+        for (int n = 1; n <= 60; ++n) {
+            double y = -7.0 * (double)n / 60.0;
+            double v = (y - lastY) / dt120;
+            lastY = y;
+            DKFeedPanDecision d = DKFeedPanStep(&pan, 0, y, v, -y, m.frame.progress, 0);
+            double macro = d.action == DKFeedPanActionUpdate ? DKFeedDockTrackingTarget(&pan, siri) : m.macroGoal;
+            DKDockMotionInput(&m, macro, y, v, 0.5, 1.0 + n * dt120);
+            DKDockMotionStepTimed(&m, dt120, 1.0 + n * dt120);
+        }
+        CHECK(DKDockMotionDefersLayout(&m));
+        DKDockMotionRelease(&m, 0.0, -14.0, 1);
+        int deferEndFrame = -1, fullSettleFrame = -1;
+        for (int n = 1; n <= 240; ++n) {
+            DKDockFrame f = DKDockMotionStepTimed(&m, dt120, 1.0 + (60 + n) * dt120);
+            if (deferEndFrame < 0 && !DKDockMotionDefersLayout(&m)) deferEndFrame = n;
+            if (f.settled) { fullSettleFrame = n; break; }
+        }
+        CHECK(deferEndFrame > 0 && fullSettleFrame > deferEndFrame);
+        CHECK(deferEndFrame * dt120 < 0.30);
+
+        // 3. Fast 84pt / 150ms drag: actual rendered capsule width stays tight to finger target.
+        DKDockMotionReset(&m, siri, 0.0);
+        DKDockMotionBegin(&m, 0.0, 0.0, 0.5);
+        DKFeedPanReset(&pan, 0, 0, 0.0);
+        lastY = 0.0;
+        double maxFastW = 0.0;
+        for (int n = 1; n <= 18; ++n) {
+            double y = -84.0 * (double)n / 18.0;
+            double v = (y - lastY) / dt120;
+            lastY = y;
+            DKFeedPanDecision d = DKFeedPanStep(&pan, 0, y, v, -y, m.frame.progress, 0);
+            double macro = d.action == DKFeedPanActionUpdate ? DKFeedDockTrackingTarget(&pan, siri) : m.macroGoal;
+            DKDockMotionInput(&m, macro, y, v, 0.5, 2.0 + n * dt120);
+            DKDockFrame f = DKDockMotionStepTimed(&m, dt120, 2.0 + n * dt120);
+            double liveW = capsule_width(f.progress, f, siri);
+            double idealW = capsule_width(m.macroGoal, f, siri);
+            maxFastW = fmax(maxFastW, fabs(idealW - liveW));
+        }
+        CHECK(maxFastW < (siri ? 2.0 : 1.0));
+
+        // 4. Mid-gesture cadence switches (120 -> 80 -> 60 -> 120 Hz) stay smooth and bounded.
+        DKDockMotionReset(&m, siri, 0.0);
+        DKDockMotionBegin(&m, 0.0, 0.0, 0.5);
+        DKFeedPanReset(&pan, 0, 0, 0.0);
+        const int rates[] = {120, 120, 80, 80, 60, 60, 120, 120, 80, 60, 120, 120};
+        double t = 5.0, lastStamp = 0.0;
+        lastY = 0.0;
+        for (int step = 0; step < 24; ++step) {
+            int hz = rates[step % 12];
+            double period = 1.0 / hz;
+            double dt = DKDockFrameDelta(&lastStamp, t, t + period);
+            t += period;
+            double y = -3.2 * (step + 1);
+            double v = (y - lastY) / period;
+            lastY = y;
+            DKFeedPanDecision d = DKFeedPanStep(&pan, 0, y, v, -y, m.frame.progress, 0);
+            double macro = d.action == DKFeedPanActionUpdate ? DKFeedDockTrackingTarget(&pan, siri) : m.macroGoal;
+            DKDockMotionInput(&m, macro, y, v, 0.5, t);
+            DKDockFrame prev = m.frame;
+            DKDockFrame cur = DKDockMotionStepTimed(&m, dt, t + period);
+            Result dummy = {0};
+            check_frame(cur, prev, siri, dt, &dummy);
+        }
+    }
+}
+
 int main(int argc, char **argv) {
     FILE *frames = argc > 1 ? fopen(argv[1], "w") : NULL;
     FILE *summary = argc > 2 ? fopen(argv[2], "w") : NULL;
@@ -577,6 +744,8 @@ int main(int argc, char **argv) {
     check_partial_packets_and_line_material();
     check_irregular_samples_and_reversal();
     check_first_small_contact();
+    check_reverse_then_hold();
+    check_visible_settle_and_cadence_switch();
     if (frames) {
         fclose(frames);
     }

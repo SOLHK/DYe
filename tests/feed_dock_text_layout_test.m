@@ -597,6 +597,79 @@ static void checkAppearanceMatrix(UIView *stage, NSURL *directory, NSMutableStri
     }
 }
 
+static void checkCacheScratchAndLaneLocalInvalidation(UIView *stage, NSMutableString *output) {
+    FeedTextFixture *fixture = makeFixture(stage, YES);
+    DKFeedDockTextLayout *layout = [DKFeedDockTextLayout new];
+    DKFeedDockTextLayoutResetMetrics();
+
+    // 1. First full measure populates cache and runs scratch TextKit for multi-line bio label.
+    [layout measureInRoot:fixture.root left:fixture.left right:fixture.right related:fixture.related];
+    DKFeedDockTextLayoutMetrics m1 = DKFeedDockTextLayoutGetMetrics();
+    expect(!layout.isConservative && isfinite(layout.contentBottom), @"exact measure produces non-conservative anchor");
+    expect(m1.fullMeasures == 1 && m1.labelCacheMisses >= 1 && m1.textKitExecutions >= 1,
+           @"initial full measure populates label cache and uses reusable TextKit");
+
+    // 2. Repeated full measure on unchanged labels hits bounded cache with zero new TextKit work.
+    CGFloat exactBottom = layout.contentBottom;
+    [layout measureInRoot:fixture.root left:fixture.left right:fixture.right related:fixture.related];
+    DKFeedDockTextLayoutMetrics m2 = DKFeedDockTextLayoutGetMetrics();
+    expect(m2.textKitExecutions == m1.textKitExecutions && m2.labelCacheHits > m1.labelCacheHits,
+           @"unchanged repeat measure hits bounded label cache without invoking TextKit");
+    expect(near(layout.contentBottom, exactBottom), @"cached repeat measure preserves exact contentBottom");
+
+    // 3. Per-lane local invalidation: dirtying ONLY left lane reuses right & related lanes without traversing them.
+    fixture.labels[FeedTextBio].text = @"更新后的第一行\n更新后的第二行";
+    [layout measureInRoot:fixture.root left:fixture.left right:fixture.right related:fixture.related
+               dirtyLanes:DKFeedDockLaneLeft];
+    DKFeedDockTextLayoutMetrics m3 = DKFeedDockTextLayoutGetMetrics();
+    expect(m3.partialLaneMeasures == m2.partialLaneMeasures + 1,
+           @"single-lane invalidation executes a partial lane pass instead of a full 3-lane scan");
+    expect(m3.textKitExecutions == m2.textKitExecutions + 1,
+           @"changed multi-line text invalidates only the edited label");
+
+    // 4. Cache invalidates on font size and bounds width changes.
+    UILabel *bio = fixture.labels[FeedTextBio];
+    CGRect beforeResize = DKFeedDockTextDrawingRect(bio);
+    bio.font = [UIFont systemFontOfSize:20.0];
+    CGRect afterFont = DKFeedDockTextDrawingRect(bio);
+    DKFeedDockTextLayoutMetrics m4 = DKFeedDockTextLayoutGetMetrics();
+    expect(m4.labelCacheMisses > m3.labelCacheMisses && !CGRectEqualToRect(beforeResize, afterFont),
+           @"font size change invalidates cached label fragments");
+    CGRect narrowed = bio.frame;
+    narrowed.size.width = 90.0;
+    bio.frame = narrowed;
+    CGRect afterWidth = DKFeedDockTextDrawingRect(bio);
+    DKFeedDockTextLayoutMetrics m5 = DKFeedDockTextLayoutGetMetrics();
+    expect(m5.labelCacheMisses > m4.labelCacheMisses && !CGRectEqualToRect(afterFont, afterWidth),
+           @"bounds width change invalidates cached label fragments");
+
+    // 5. Conservative own-lane fallback: zero TextKit, strictly own-page bounds, never borrows another work.
+    DKFeedDockTextLayout *conservative = [DKFeedDockTextLayout new];
+    uint64_t tkBefore = DKFeedDockTextLayoutGetMetrics().textKitExecutions;
+    [conservative measureConservativeInRoot:fixture.root left:fixture.left right:fixture.right related:fixture.related];
+    DKFeedDockTextLayoutMetrics m6 = DKFeedDockTextLayoutGetMetrics();
+    expect(conservative.isConservative && isfinite(conservative.contentBottom),
+           @"conservative fallback produces a finite own-lane contentBottom");
+    expect(m6.conservativeFallbacks == m5.conservativeFallbacks + 1 && m6.textKitExecutions == tkBefore,
+           @"conservative fallback performs zero TextKit measurement");
+    expect(conservative.contentBottom >= exactBottom - 0.5,
+           @"conservative own-lane bounds stay conservative relative to tight glyph ink");
+
+    // 6. Bounded eviction over > 110 distinct labels never crashes or grows unbounded.
+    for (NSUInteger i = 0; i < 115; i++) {
+        UILabel *temp = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 140, 44)];
+        temp.numberOfLines = 2;
+        temp.text = [NSString stringWithFormat:@"缓存上限验证 %lu\n第二行", (unsigned long)i];
+        CGRect r = DKFeedDockTextDrawingRect(temp);
+        expect(!CGRectIsEmpty(r), @"bounded label cache handles eviction cleanly");
+    }
+
+    [output appendFormat:@"Cache/Lane/Conservative metrics: %@\n", DKFeedDockTextLayoutMetricsSummary()];
+    [layout restore];
+    [conservative restore];
+    [fixture.root removeFromSuperview];
+}
+
 static void runTests(UIWindow *window, NSURL *directory, NSMutableString *output) {
     UIViewController *controller = [UIViewController new];
     window.rootViewController = controller;
@@ -703,6 +776,7 @@ static void runTests(UIWindow *window, NSURL *directory, NSMutableString *output
         [next.root removeFromSuperview];
     }
     checkAppearanceMatrix(stage, directory, output);
+    checkCacheScratchAndLaneLocalInvalidation(stage, output);
 }
 
 void DKRunFeedDockTextLayoutTests(UIWindow *window, NSURL *directory) {
