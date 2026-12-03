@@ -336,14 +336,18 @@ static void DKCleanApplyRow(UIView *row, BOOL enabled) {
     DKElementRowSync(row);
 }
 
+static void DKCleanTrackStack(AWEElementStackView *stack) {
+    if (!gDKCleanStacks) gDKCleanStacks = [NSHashTable weakObjectsHashTable];
+    [gDKCleanStacks addObject:stack];
+}
+
 void DKPlaybackCleanApplyStack(AWEElementStackView *stack) {
     if (!stack) return;
     if (!DKPlayInteractionControllerForView(stack)) {
         DKPlaybackCleanRestoreSmartStack(stack);
         return;
     }
-    if (!gDKCleanStacks) gDKCleanStacks = [NSHashTable weakObjectsHashTable];
-    [gDKCleanStacks addObject:stack];
+    DKCleanTrackStack(stack);
 
     BOOL enabled = DKSmartCleanEnabled();
     for (UIView *row in stack.arrangedSubviews) DKCleanApplyRow(row, enabled);
@@ -516,11 +520,19 @@ NSString *DKPlaybackCleanStatus(void) {
 %end
 
 void DKPlaybackCleanRowDidLayout(UIView *row) {
-    if (!row.window || !DKSmartCleanEnabled()) return;
+    if (!row.window) return;
+    BOOL enabled = DKSmartCleanEnabled();
+    BOOL applied = objc_getAssociatedObject(row, &kDKCleanSmartHiddenKey) != nil
+        || objc_getAssociatedObject(row, &kDKCleanMixedBadgesKey) != nil
+        || objc_getAssociatedObject(row, &kDKCleanSmartTagsKey) != nil;
+    if (!enabled && !applied) return;
     id element = DKCleanRowElement(row);
-    if ([element isKindOfClass:%c(AWEPlayInteractionTagsElementV2)] || DKCleanIsTagsElement(element)
-        || DKCleanIsAnchorRow(row) || objc_getAssociatedObject(row, &kDKCleanSmartHiddenKey)) {
-        if (DKPlayInteractionControllerForView(row)) DKCleanApplyRow(row, YES);
+    if (applied || [element isKindOfClass:%c(AWEPlayInteractionTagsElementV2)] || DKCleanIsTagsElement(element)
+        || DKCleanIsAnchorRow(row)) {
+        if (DKPlayInteractionControllerForView(row)) {
+            DKCleanTrackStack((AWEElementStackView *)row.superview);
+            DKCleanApplyRow(row, enabled);
+        }
     }
 }
 

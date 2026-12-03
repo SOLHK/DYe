@@ -1290,7 +1290,8 @@ static void runSmartCleanSceneTests(UIViewController *host) {
             DKSmartCleanApplyModeSelection(store, choice.integerValue);
             flushUI();
             expect(lateRow.hidden == (choice.integerValue != DKSmartCleanModeNative),
-                   @"switching modes updates the already mounted badge");
+                   [NSString stringWithFormat:@"mounted badge after mode %ld, effective %ld, scene %ld, hidden %d",
+                    (long)choice.integerValue, (long)DKSmartCleanCurrentMode(), (long)DKSmartCleanCurrentScene(), lateRow.hidden]);
         }
         DKSmartCleanApplyMasterEnabled(store, NO);
         flushUI();
@@ -1836,7 +1837,9 @@ static void runTests(UIViewController *host) {
     UIViewController *host = [UIViewController new];
     self.window.rootViewController = host;
     [self.window makeKeyAndVisible];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+    // These tests pump UIKit's run loop. Running inside a main-queue block
+    // would prevent that loop from servicing the app's queued refresh callbacks.
+    [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:NO block:^(__unused NSTimer *timer) {
         NSString *result;
         @try {
             NSArray *args = NSProcessInfo.processInfo.arguments;
@@ -1878,7 +1881,7 @@ static void runTests(UIViewController *host) {
             }
             [result writeToFile:[documents stringByAppendingPathComponent:@"result.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
         });
-    });
+    }];
     return YES;
 }
 @end
