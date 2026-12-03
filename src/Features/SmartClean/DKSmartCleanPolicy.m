@@ -289,12 +289,11 @@ void DKSmartCleanApplyModeSelection(id<DKSettingsStore> store, DKSmartCleanMode 
     DKSmartCleanMigrateStoreIfNeeded(store);
     [store setObject:@(kSchemaVersionCurrent) forKey:kSchemaKey];
     [store setObject:@(mode) forKey:DKSmartCleanModeKey];
-    if (mode == DKSmartCleanModeNative) {
-        // 原生模式保留既有开关状态或撤销全部 SmartClean 效果；选择非原生模式时同步启用。
-    } else {
+    if (mode != DKSmartCleanModeNative) {
         [store setObject:@(YES) forKey:DKSmartCleanEnabledKey];
         [store setObject:@(mode) forKey:DKSmartCleanLastActiveModeKey];
     }
+    if (store == (id)NSUserDefaults.standardUserDefaults) DKSmartCleanConfigurationDidChange();
 }
 
 void DKSmartCleanApplyMasterEnabled(id<DKSettingsStore> store, BOOL enabled) {
@@ -311,6 +310,7 @@ void DKSmartCleanApplyMasterEnabled(id<DKSettingsStore> store, BOOL enabled) {
             [store setObject:@(last) forKey:DKSmartCleanModeKey];
         }
     }
+    if (store == (id)NSUserDefaults.standardUserDefaults) DKSmartCleanConfigurationDidChange();
 }
 
 @interface DKSmartCleanPolicy : NSObject
@@ -391,6 +391,9 @@ static DKSmartCleanPolicy *sPolicy;
 static NSUInteger gPolicyConfigVersion = 1;
 
 static DKSmartCleanPolicy *DKSmartCleanActivePolicy(void) {
+    // A playback hook may be the first reader, before any settings page exists.
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ DKSmartCleanPolicyEnsureSchema(); });
     os_unfair_lock_lock(&gPolicyLock);
     if (!sPolicy) sPolicy = DKSmartCleanLoadPolicy(NSUserDefaults.standardUserDefaults);
     DKSmartCleanPolicy *result = sPolicy;
@@ -414,8 +417,12 @@ void DKSmartCleanPolicyInvalidate(void) {
 
 void DKSmartCleanPolicyEnsureSchema(void) {
     NSUserDefaults *store = NSUserDefaults.standardUserDefaults;
-    DKSmartCleanMigrateStoreIfNeeded(store);
-    if (![store objectForKey:kSchemaKey]) [store setInteger:kSchemaVersionCurrent forKey:kSchemaKey];
+    BOOL changed = DKSmartCleanMigrateStoreIfNeeded(store);
+    if (![store objectForKey:kSchemaKey]) {
+        [store setInteger:kSchemaVersionCurrent forKey:kSchemaKey];
+        changed = YES;
+    }
+    if (changed) DKSmartCleanPolicyInvalidate();
 }
 
 BOOL DKSmartCleanEnabled(void) { return DKSmartCleanActivePolicy().enabled; }

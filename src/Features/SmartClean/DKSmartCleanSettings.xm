@@ -193,14 +193,13 @@ static void DKSmartCleanOpen(UIViewController *presenter, AWESettingItemModel *e
     };
 
     DKSettingsOnChange(enabled, ^{
-        DKSmartCleanApplyMasterEnabled((id<DKSettingsStore>)NSUserDefaults.standardUserDefaults, weakEnabled.isSwitchOn);
-        DKSmartCleanSettingsChanged();
+        NSUserDefaults *store = NSUserDefaults.standardUserDefaults;
+        DKSmartCleanApplyMasterEnabled(store, [store boolForKey:DKSmartCleanEnabledKey]);
         syncSummary();
     });
     DKSettingsOnChange(mode, ^{
         NSInteger chosen = [NSUserDefaults.standardUserDefaults integerForKey:DKSmartCleanModeKey];
         DKSmartCleanApplyModeSelection((id<DKSettingsStore>)NSUserDefaults.standardUserDefaults, (DKSmartCleanMode)chosen);
-        DKSmartCleanSettingsChanged();
         syncSummary();
     });
     for (AWESettingItemModel *item in @[automatic, manual]) {
@@ -221,7 +220,6 @@ static void DKSmartCleanOpen(UIViewController *presenter, AWESettingItemModel *e
     AWESettingItemModel *native = DKMakeAction(@"DYKillerSmartCleanRestoreNative", @"恢复原生模式", nil,
         ^(__unused AWESettingItemModel *item, __unused UIViewController *current) {
             DKSmartCleanApplyModeSelection((id<DKSettingsStore>)NSUserDefaults.standardUserDefaults, DKSmartCleanModeNative);
-            DKSmartCleanSettingsChanged();
             syncSummary();
         });
     AWESettingItemModel *reset = DKSettingsMarkDestructive(DKMakeAction(
@@ -245,7 +243,6 @@ static void DKSmartCleanOpen(UIViewController *presenter, AWESettingItemModel *e
 }
 
 %ctor {
-    DKSmartCleanPolicyEnsureSchema();
     DKSettingsRegister(DKSmartCleanSettingsKey, ^{
         AWESettingItemModel *item = DKMakeAction(DKSmartCleanSettingsKey, @"智能纯净模式",
             DKSmartCleanEntryDetailText(),

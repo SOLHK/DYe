@@ -484,7 +484,7 @@ static AWESettingItemModel *DKOwnItemAtIndexPath(AWESettingBaseViewController *p
 
 - (void)viewDidDisappear:(BOOL)animated {
     %orig;
-    if (gSettingsPresenter == self && DKSmartCleanEnabled()) DKSmartCleanConfigurationDidChange();
+    if (gSettingsPresenter == self) DKSmartCleanPlaybackEnvironmentDidChange();
 }
 
 // 跨页跳转后定位到目标行并闪现。

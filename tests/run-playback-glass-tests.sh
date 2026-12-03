@@ -7,6 +7,8 @@ app="${build_dir}/DyeLayoutTests.app"
 mkdir -p "$app" "$results"
 cc -std=c11 -Wall -Wextra -Werror tests/smart_immersion_state_test.c -o "$build_dir/immersion-state"
 "$build_dir/immersion-state"
+cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic tests/dock_motion_trajectory_test.c -lm -o "$build_dir/dock-motion"
+"$build_dir/dock-motion" "$results/dock-frames.tsv" "$results/dock-summary.tsv"
 sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
 includes=()
 while IFS= read -r directory; do includes+=("-I${directory}"); done < <(find src -type d)
@@ -25,6 +27,10 @@ perl "$THEOS/vendor/logos/bin/logos.pl" -c generator=internal \
     src/Features/Progress/DKProgressContainerHooks.xm > "$build_dir/DKProgressContainerHooks.mm"
 perl "$THEOS/vendor/logos/bin/logos.pl" -c generator=internal \
     src/Features/SmartClean/DKSmartCleanChrome.xm > "$build_dir/DKSmartCleanChrome.mm"
+perl "$THEOS/vendor/logos/bin/logos.pl" -c generator=internal \
+    src/Features/PlaybackClean/DKPlaybackClean.xm > "$build_dir/DKPlaybackClean.mm"
+perl "$THEOS/vendor/logos/bin/logos.pl" -c generator=internal \
+    src/Features/Interaction/DKElementRowHiding.xm > "$build_dir/DKElementRowHiding.mm"
 version=$(awk -F': *' '$1 == "Version" { print $2; exit }' control)
 xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" \
     -isysroot "$sdk" -fobjc-arc -Wno-incomplete-implementation "-DDK_VERSION=@\"${version}\"" \
@@ -37,6 +43,7 @@ xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" 
     src/Features/Progress/DKFeedDockTextLayout.m \
     src/Features/PlaybackClean/DKRelatedBarBackground.m \
     src/Features/PlaybackClean/DKPlaybackCleanRules.m \
+    "$build_dir/DKPlaybackClean.mm" "$build_dir/DKElementRowHiding.mm" src/Features/PlaybackClean/DKPlaybackCatalog.m \
     src/Features/VideoFullscreen/DKFeedCardFit.m \
     src/Features/Interaction/DKInteractionIconRules.m \
     src/Features/SmartClean/DKSmartCleanPolicy.m \
@@ -98,3 +105,16 @@ fi
 cp "$container/Documents/result.txt" "$results/"
 cat "$results/result.txt"
 grep -q '^PASS ' "$results/result.txt"
+
+for stage in seed light immersive native; do
+    xcrun simctl terminate "$device" dev.dye.layout-tests
+    rm -f "$container/Documents/result.txt"
+    xcrun simctl launch "$device" dev.dye.layout-tests --clean-relaunch "$stage"
+    for attempt in {1..45}; do
+        if [[ -f "$container/Documents/result.txt" ]]; then break; fi
+        sleep 1
+    done
+    cat "$container/Documents/result.txt"
+    grep -q "^PASS cold launch $stage$" "$container/Documents/result.txt"
+    cp "$container/Documents/result.txt" "$results/relaunch-$stage.txt"
+done

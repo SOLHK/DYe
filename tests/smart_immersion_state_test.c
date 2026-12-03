@@ -3,6 +3,12 @@
 #include "../src/Features/SmartClean/DKImmersionState.h"
 
 int main(void) {
+    assert(DKImmersionPageIsSelected(true, false, true, true, false));   // selected before isDisplaying
+    assert(!DKImmersionPageIsSelected(true, false, true, false, true)); // recycled neighbor still displaying
+    assert(!DKImmersionPageIsSelected(true, false, true, false, false));
+    assert(!DKImmersionPageIsSelected(false, false, true, true, true));
+    assert(!DKImmersionPageIsSelected(true, true, true, true, true));
+    assert(DKImmersionPageIsSelected(true, false, false, false, true)); // detail owner without a root table
     DKImmersionState state = {0};
     assert(state.phase == DKCleanNative);
     DKImmersionRequest(&state, DKCleanLightweight);

@@ -299,6 +299,45 @@ BOOL DKPlaybackCleanRowRemoved(UIView *row) {
     return DKCleanIsTagsElement(element) && DKCleanTagsRowRemoved(row, element);
 }
 
+static void DKCleanApplyRow(UIView *row, BOOL enabled) {
+    id element = DKCleanRowElement(row);
+    NSString *structuredID = nil;
+    NSString *component = element && enabled ? DKCleanSmartComponentForRow(row, &structuredID) : nil;
+    DKSmartCleanRule rule = component ? DKSmartCleanRuleForView(row, component)
+        : (DKSmartCleanRule){DKSmartCleanVisibilityInherit, 1.0, DKSmartCleanRuleSourceNone, NO};
+    BOOL hide = (component != nil && rule.visibility == DKSmartCleanVisibilityHide);
+    DKDisplayMode rowMode = element ? DKCleanRowMode(row) : DKDisplayModeShow;
+    BOOL alreadyHidden = DKElementRowHostHidden(row) || rowMode != DKDisplayModeShow;
+    DKCleanApplySmartHidden(row, hide, rule.collapsesLayout);
+    DKCleanSyncMixedBadges(row, enabled && element && !component);
+    if (row.window) {
+        if (hide) {
+            DKSmartCleanReportOutcome(row, DKSmartCleanSceneUnknown, component, @"feed.playback-stacks",
+                                      alreadyHidden ? DKSmartCleanOutcomeAlreadyHiddenByHostOrIndependent
+                                                    : DKSmartCleanOutcomeHiddenBySmart,
+                                      element ? NSStringFromClass([element class]) : NSStringFromClass(row.class),
+                                      structuredID, rule.collapsesLayout ? @"collapsed" : @"faded");
+        } else if (component) {
+            DKSmartCleanReportOutcome(row, DKSmartCleanSceneUnknown, component, @"feed.playback-stacks",
+                                      DKSmartCleanOutcomeRestored,
+                                      element ? NSStringFromClass([element class]) : NSStringFromClass(row.class),
+                                      structuredID, @"");
+        } else if (enabled && structuredID.length && (DKCleanIsAnchorRow(row) || DKCleanIsBottomRow(row)) && !alreadyHidden) {
+            DKSmartCleanReportOutcome(row, DKSmartCleanSceneUnknown, nil, @"feed.playback-stacks",
+                                      DKSmartCleanOutcomeUnadapted,
+                                      element ? NSStringFromClass([element class]) : NSStringFromClass(row.class),
+                                      structuredID, @"unmapped_catalog_row");
+        }
+    }
+    if (element) {
+        DKCleanFadeRowContent(row, rowMode);
+        DKPlaybackCatalogRecordRow(row);
+        DKCleanEnumerateTagsElementViews(element, ^(UIView *view, NSString *key) { DKCleanSyncSubview(view, key); });
+    }
+    DKCleanApplyRowAuthorTags(row, element);
+    DKElementRowSync(row);
+}
+
 void DKPlaybackCleanApplyStack(AWEElementStackView *stack) {
     if (!stack) return;
     if (!DKPlayInteractionControllerForView(stack)) {
@@ -309,44 +348,7 @@ void DKPlaybackCleanApplyStack(AWEElementStackView *stack) {
     [gDKCleanStacks addObject:stack];
 
     BOOL enabled = DKSmartCleanEnabled();
-    for (UIView *row in stack.arrangedSubviews) {
-        id element = DKCleanRowElement(row);
-        NSString *structuredID = nil;
-        NSString *component = element && enabled ? DKCleanSmartComponentForRow(row, &structuredID) : nil;
-        DKSmartCleanRule rule = component ? DKSmartCleanRuleForView(row, component)
-            : (DKSmartCleanRule){DKSmartCleanVisibilityInherit, 1.0, DKSmartCleanRuleSourceNone, NO};
-        BOOL hide = (component != nil && rule.visibility == DKSmartCleanVisibilityHide);
-        DKDisplayMode rowMode = element ? DKCleanRowMode(row) : DKDisplayModeShow;
-        BOOL alreadyHidden = DKElementRowHostHidden(row) || rowMode != DKDisplayModeShow;
-        DKCleanApplySmartHidden(row, hide, rule.collapsesLayout);
-        DKCleanSyncMixedBadges(row, enabled && element && !component);
-        if (row.window) {
-            if (hide) {
-                DKSmartCleanReportOutcome(row, DKSmartCleanSceneUnknown, component, @"feed.playback-stacks",
-                                          alreadyHidden ? DKSmartCleanOutcomeAlreadyHiddenByHostOrIndependent
-                                                        : DKSmartCleanOutcomeHiddenBySmart,
-                                          element ? NSStringFromClass([element class]) : NSStringFromClass(row.class),
-                                          structuredID, rule.collapsesLayout ? @"collapsed" : @"faded");
-            } else if (component) {
-                DKSmartCleanReportOutcome(row, DKSmartCleanSceneUnknown, component, @"feed.playback-stacks",
-                                          DKSmartCleanOutcomeRestored,
-                                          element ? NSStringFromClass([element class]) : NSStringFromClass(row.class),
-                                          structuredID, @"");
-            } else if (enabled && structuredID.length && (DKCleanIsAnchorRow(row) || DKCleanIsBottomRow(row)) && !alreadyHidden) {
-                DKSmartCleanReportOutcome(row, DKSmartCleanSceneUnknown, nil, @"feed.playback-stacks",
-                                          DKSmartCleanOutcomeUnadapted,
-                                          element ? NSStringFromClass([element class]) : NSStringFromClass(row.class),
-                                          structuredID, @"unmapped_catalog_row");
-            }
-        }
-        if (element) {
-            DKCleanFadeRowContent(row, rowMode);
-            DKPlaybackCatalogRecordRow(row);
-            DKCleanEnumerateTagsElementViews(element, ^(UIView *view, NSString *key) { DKCleanSyncSubview(view, key); });
-        }
-        DKCleanApplyRowAuthorTags(row, element);
-        DKElementRowSync(row);
-    }
+    for (UIView *row in stack.arrangedSubviews) DKCleanApplyRow(row, enabled);
 }
 
 void DKPlaybackCleanRefresh(void) {
@@ -501,7 +503,31 @@ NSString *DKPlaybackCleanStatus(void) {
 
 %end
 
+// Reused tags and anchors can finish binding after their stack was laid out.
+%group DKCleanRowBinding
+%hook AWEBaseElementView
+- (void)setElement:(id)element {
+    id previous = DKCleanRowElement(self);
+    %orig;
+    if (previous != element && self.window && [self.superview isKindOfClass:%c(AWEElementStackView)]) {
+        [self.superview setNeedsLayout];
+    }
+}
+
+%end
+%end
+
+void DKPlaybackCleanRowDidLayout(UIView *row) {
+    if (!row.window || !DKSmartCleanEnabled()) return;
+    id element = DKCleanRowElement(row);
+    if ([element isKindOfClass:%c(AWEPlayInteractionTagsElementV2)] || DKCleanIsTagsElement(element)
+        || DKCleanIsAnchorRow(row) || objc_getAssociatedObject(row, &kDKCleanSmartHiddenKey)) {
+        if (DKPlayInteractionControllerForView(row)) DKCleanApplyRow(row, YES);
+    }
+}
+
 %ctor {
+    if (class_getInstanceMethod(%c(AWEBaseElementView), @selector(setElement:))) { %init(DKCleanRowBinding); }
     %init;
     DKSmartCleanRegisterRefresh(@"feed.playback-stacks", ^{ DKPlaybackCleanRefresh(); });
 }

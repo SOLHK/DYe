@@ -1,6 +1,7 @@
 #import "DKSmartClean.h"
 #import "DKSmartCleanPolicy.h"
 #import "DKContentFilter.h"
+#import "DKFeedPagingBridge.h"
 #import "DKSettingsInternal.h"
 #import "DKUtils.h"
 #import "DKVideoFeedTable.h"
@@ -44,7 +45,9 @@ static DKSmartCleanRule DKSmartCleanUnchanged(void) {
 @property (nonatomic, weak) id<UIViewControllerTransitionCoordinator> transition;
 @property (nonatomic) BOOL navigating;
 @property (nonatomic) BOOL playing;
-@property (nonatomic) BOOL firstFrame;
+@property (nonatomic, weak) id boundPlayer;
+@property (nonatomic, weak) id boundVideo;
+@property (nonatomic) BOOL observedFirstFrame;
 @property (nonatomic) BOOL progressSliding;
 @property (nonatomic) BOOL overlayActive;
 @end
@@ -57,9 +60,9 @@ static DKSmartCleanRule DKSmartCleanUnchanged(void) {
 
 @interface DKSmartCleanWindowContext : NSObject
 @property (nonatomic, weak) UIViewController *playback;
+@property (nonatomic, weak) UIViewController *feedOwner;
 @property (nonatomic) BOOL touching;
 @property (nonatomic) DKSmartCleanScene playbackScene;
-@property (nonatomic, copy) NSString *sceneReason;
 @property (nonatomic, weak) UIViewController *comment;
 @property (nonatomic, weak) UIView *lastView;
 @property (nonatomic) DKSmartCleanScene lastScene;
@@ -70,7 +73,6 @@ static DKSmartCleanRule DKSmartCleanUnchanged(void) {
 - (instancetype)init {
     if ((self = [super init])) {
         _outcomes = [NSMutableDictionary dictionary];
-        _sceneReason = @"未采集到活跃页面";
     }
     return self;
 }
@@ -209,6 +211,18 @@ static NSString *DKSmartCleanWorkIDForPage(UIViewController *page) {
     return DKSmartCleanWorkIDForModel(DKFilterObject(page, @selector(model)));
 }
 
+// A feed table keeps several complete, mounted interaction controllers. Only
+// its currentInteractionController describes the work presented to the user.
+static BOOL DKSmartCleanIsCurrentPage(UIViewController *page) {
+    if (!page) return NO;
+    UIViewController *owner = DKSmartCleanAncestor(page, @"AWEFeedTableViewController");
+    SEL current = NSSelectorFromString(@"currentInteractionController");
+    BOOL hasCurrent = [owner respondsToSelector:current];
+    return DKImmersionPageIsSelected(DKSmartCleanVisible(page.viewIfLoaded), DKFilterBool(page, @selector(isPreload)),
+                                     hasCurrent, hasCurrent && DKFilterObject(owner, current) == page,
+                                     !hasCurrent && DKFilterBool(page, @selector(isDisplaying)));
+}
+
 // The 41.2 capture places the merge player and interaction controller under
 // the same parent in both ordinary and rich-content cells. Never sample a
 // neighboring/preloaded cell's player, even when the table reports playing.
@@ -230,14 +244,34 @@ static id DKSmartCleanPlayerForSession(DKSmartCleanPageSession *session) {
     return [player respondsToSelector:@selector(isPlaying)] ? player : nil;
 }
 
-static BOOL DKSmartCleanPlayerIsReadyAndPlaying(DKSmartCleanPageSession *session, id player) {
-    if (!player || !DKFilterBool(player, @selector(isPlaying))
+static id DKSmartCleanLeafForPlayer(id player) {
+    SEL selector = NSSelectorFromString(@"playerViewController");
+    return [player respondsToSelector:selector] ? DKFilterObject(player, selector) : player;
+}
+
+static BOOL DKSmartCleanPlayerIsReadyAndPlaying(DKSmartCleanPageSession *session) {
+    id player = session.boundPlayer;
+    id video = session.boundVideo;
+    if (!player || !video || !DKFilterBool(player, @selector(isPlaying))
         || DKFilterBool(player, NSSelectorFromString(@"isPlayerInStall"))
-        || DKFilterBool(player, NSSelectorFromString(@"isPausedByUserClick"))) return NO;
-    id video = DKFilterObject(player, NSSelectorFromString(@"playerViewController")) ?: player;
-    if (DKFilterBool(video, NSSelectorFromString(@"isPausedVideoByHand"))) return NO;
-    return [video respondsToSelector:NSSelectorFromString(@"isReadyForDisplay")]
-        ? DKFilterBool(video, NSSelectorFromString(@"isReadyForDisplay")) : session.firstFrame;
+        || DKFilterBool(player, NSSelectorFromString(@"isPausedByUserClick"))
+        || DKFilterBool(video, NSSelectorFromString(@"isPausedVideoByHand"))
+        || (video != player && DKFilterBool(video, NSSelectorFromString(@"isPlayerInStall")))) return NO;
+    SEL ready = NSSelectorFromString(@"isReadyForDisplay");
+    return [video respondsToSelector:ready] ? DKFilterBool(video, ready) : session.observedFirstFrame;
+}
+
+// Binding changes independently of the work ID (e.g. replacement video VC).
+// A merged player's last frame or remaining idle interval belongs to the old leaf.
+static void DKSmartCleanSyncBinding(DKSmartCleanPageSession *session) {
+    id player = DKSmartCleanPlayerForSession(session);
+    id video = DKSmartCleanLeafForPlayer(player);
+    if (session.boundPlayer == player && session.boundVideo == video) return;
+    DKSmartCleanResetIdle(session);
+    session.boundPlayer = player;
+    session.boundVideo = video;
+    session.observedFirstFrame = NO;
+    session.playing = DKSmartCleanPlayerIsReadyAndPlaying(session);
 }
 
 static DKSmartCleanScene DKSmartCleanSceneForPlaybackWithReason(UIViewController *page, NSString **reasonOut) {
@@ -250,12 +284,8 @@ static DKSmartCleanScene DKSmartCleanSceneForPlaybackWithReason(UIViewController
         if (reasonOut) *reasonOut = @"播放页不在当前选中导航/标签栈顶";
         return DKSmartCleanSceneUnknown;
     }
-    if (!DKFilterBool(page, @selector(isDisplaying))) {
+    if (!DKSmartCleanIsCurrentPage(page)) {
         if (reasonOut) *reasonOut = @"播放页当前未在展示中";
-        return DKSmartCleanSceneUnknown;
-    }
-    if (DKFilterBool(page, @selector(isPreload))) {
-        if (reasonOut) *reasonOut = @"预加载页不接管当前场景";
         return DKSmartCleanSceneUnknown;
     }
 
@@ -300,6 +330,9 @@ static DKSmartCleanScene DKSmartCleanSceneForPlaybackWithReason(UIViewController
     id rawOwner = DKFilterObject(owner, @selector(referString));
     if (![rawOwner isKindOfClass:NSString.class] || ![(NSString *)rawOwner length]) {
         rawOwner = DKFilterObject(owner, @selector(currentReferString));
+    }
+    if (![rawOwner isKindOfClass:NSString.class] || ![(NSString *)rawOwner length]) {
+        rawOwner = DKFilterObject(owner, @selector(realReferString));
     }
     if ([rawOwner isKindOfClass:NSString.class] && [(NSString *)rawOwner length]) ownerRefer = rawOwner;
     id rawModel = DKFilterObject(model, @selector(referString));
@@ -455,7 +488,8 @@ static DKCleanPhase DKSmartCleanRequestedPhase(DKSmartCleanPageSession *session)
     DKSmartCleanWindowContext *context = [gSmartCleanWindows objectForKey:window];
     if (!session.displaying || !session.workID.length || !DKSmartCleanUsableWindow(window)
         || context.playback != page || gSmartCleanAppInactive
-        || !DKFilterBool(page, @selector(isDisplaying)) || DKFilterBool(page, @selector(isPreload))
+        || UIApplication.sharedApplication.applicationState != UIApplicationStateActive
+        || !DKSmartCleanIsCurrentPage(page)
         || !DKSmartCleanControllerSelected(page)) return DKCleanTransitioning;
     if (session.scene != DKSmartCleanSceneHome && session.scene != DKSmartCleanSceneFollowing && session.scene != DKSmartCleanSceneDetail
         && session.scene != DKSmartCleanSceneFriends) return DKCleanTemporarilyRevealed;
@@ -468,7 +502,7 @@ static DKCleanPhase DKSmartCleanRequestedPhase(DKSmartCleanPageSession *session)
     if (!session.playing || context.touching || session.progressSliding
         || DKFilterBool(page, @selector(isSlidingPorgressSlider))
         || DKSmartCleanPageHasActiveOverlay(session)
-        || !DKSmartCleanPlayerIsReadyAndPlaying(session, DKSmartCleanPlayerForSession(session)))
+        || !DKSmartCleanPlayerIsReadyAndPlaying(session))
         return DKCleanTemporarilyRevealed;
     return DKCleanImmersive;
 }
@@ -483,7 +517,7 @@ static void DKSmartCleanRefreshImmersiveOwners(void) {
     DKSmartCleanScheduleRefresh(@"feed.detail-navigation");
 }
 
-static void DKSmartCleanReconcileSession(DKSmartCleanPageSession *session) {
+static void DKSmartCleanReconcileBoundSession(DKSmartCleanPageSession *session) {
     if (!session || !session.page) return;
     DKCleanPhase previous = session->immersion.phase;
     DKImmersionRequest(&session->immersion, DKSmartCleanRequestedPhase(session));
@@ -500,6 +534,8 @@ static void DKSmartCleanReconcileSession(DKSmartCleanPageSession *session) {
     NSString *workID = [session.workID copy];
     __weak UIViewController *weakPage = session.page;
     __weak UIWindow *weakWindow = session.window;
+    __weak id expectedPlayer = session.boundPlayer;
+    __weak id expectedVideo = session.boundVideo;
     session.immersiveTimer = [NSTimer scheduledTimerWithTimeInterval:gDKSmartCleanImmersiveDelay
                                                              repeats:NO block:^(NSTimer *timer) {
         UIViewController *page = weakPage;
@@ -511,9 +547,21 @@ static void DKSmartCleanReconcileSession(DKSmartCleanPageSession *session) {
             DKSmartCleanResetIdle(live);
             return;
         }
+        DKSmartCleanSyncBinding(live);
+        if (!expectedPlayer || !expectedVideo || live.boundPlayer != expectedPlayer || live.boundVideo != expectedVideo
+            || live->immersion.generation != ticket) {
+            DKSmartCleanReconcileBoundSession(live);
+            return;
+        }
         DKImmersionRequest(&live->immersion, DKSmartCleanRequestedPhase(live));
         if (DKImmersionFinishIdle(&live->immersion, ticket)) DKSmartCleanRefreshImmersiveOwners();
     }];
+}
+
+static void DKSmartCleanReconcileSession(DKSmartCleanPageSession *session) {
+    if (!session) return;
+    DKSmartCleanSyncBinding(session);
+    DKSmartCleanReconcileBoundSession(session);
 }
 
 DKCleanPhase DKSmartCleanStateForPage(UIViewController *page) {
@@ -535,31 +583,80 @@ BOOL DKSmartCleanIsImmersiveCoreActiveForView(UIView *view) {
     return DKSmartCleanIsImmersiveCoreActiveForPage(page);
 }
 
-void DKSmartCleanPagePlayerEvent(UIViewController *page, id sender, BOOL stopped, BOOL firstFrame) {
-    if (!NSThread.isMainThread || !page) return;
-    DKSmartCleanPageSession *session = DKSmartCleanSessionForPage(page, YES);
-    if (!session.workID) session.workID = DKSmartCleanWorkIDForPage(page);
-    id player = DKSmartCleanPlayerForSession(session);
+static void DKSmartCleanUpdatePlayer(DKSmartCleanPageSession *session, id sender, BOOL stopped, BOOL firstFrame) {
+    if (!session) return;
+    DKSmartCleanSyncBinding(session);
+    id player = session.boundPlayer;
     if (sender && player) {
-        id video = DKFilterObject(player, NSSelectorFromString(@"playerViewController"));
+        id video = session.boundVideo;
         NSString *senderID = DKSmartCleanWorkIDForModel(DKFilterObject(sender, @selector(model)));
         if (senderID && ![senderID isEqual:session.workID]) return;
-        BOOL bound = sender == player || sender == video || senderID.length
+        BOOL bound = sender == player || sender == video
             || sender == DKFilterObject(player, NSSelectorFromString(@"playerController"))
             || sender == DKFilterObject(video, NSSelectorFromString(@"playerController"));
-        if (bound && firstFrame) session.firstFrame = YES;
+        if (firstFrame && (sender == video || sender == DKFilterObject(video, NSSelectorFromString(@"playerController"))))
+            session.observedFirstFrame = YES;
         if (bound && stopped) {
             session.playing = NO;
-            DKSmartCleanReconcileSession(session);
+            DKSmartCleanReconcileBoundSession(session);
             return;
         }
     }
-    session.playing = DKSmartCleanPlayerIsReadyAndPlaying(session, player);
-    DKSmartCleanReconcileSession(session);
+    session.playing = DKSmartCleanPlayerIsReadyAndPlaying(session);
+    DKSmartCleanReconcileBoundSession(session);
+}
+
+void DKSmartCleanPagePlayerEvent(UIViewController *page, id sender, BOOL stopped, BOOL firstFrame) {
+    if (!NSThread.isMainThread) {
+        __weak UIViewController *weakPage = page;
+        dispatch_async(dispatch_get_main_queue(), ^{ DKSmartCleanPagePlayerEvent(weakPage, nil, NO, NO); });
+        return;
+    }
+    if (!page.viewIfLoaded.window) return;
+    DKSmartCleanWindowContext *context = [gSmartCleanWindows objectForKey:page.viewIfLoaded.window];
+    NSString *workID = DKSmartCleanWorkIDForPage(page);
+    NSString *senderID = DKSmartCleanWorkIDForModel(DKFilterObject(sender, @selector(model)));
+    if (senderID.length && ![senderID isEqual:workID]) return;
+    DKSmartCleanPageSession *session = DKSmartCleanSessionForPage(page, NO);
+    if (context.playback != page || !session.displaying || ![session.workID isEqual:workID]
+        || session.scene == DKSmartCleanSceneUnknown) {
+        if (stopped || !DKSmartCleanControllerUncovered(page) || page.transitionCoordinator.isAnimated) return;
+        DKSmartCleanPlaybackDidChange(page, YES);
+    }
+    if (DKSmartCleanPlaybackPageInWindow(page.viewIfLoaded.window) == page)
+        DKSmartCleanUpdatePlayer(DKSmartCleanSessionForPage(page, NO), sender, stopped, firstFrame);
 }
 
 void DKSmartCleanPageRecheck(UIViewController *page) {
-    if (NSThread.isMainThread) DKSmartCleanReconcileSession(DKSmartCleanSessionForPage(page, NO));
+    if (NSThread.isMainThread) DKSmartCleanUpdatePlayer(DKSmartCleanSessionForPage(page, NO), nil, NO, NO);
+}
+
+void DKSmartCleanPlayerControllerDidChange(UIViewController *sender, BOOL stopped, BOOL firstFrame) {
+    if (!NSThread.isMainThread) {
+        __weak UIViewController *weakSender = sender;
+        dispatch_async(dispatch_get_main_queue(), ^{ DKSmartCleanPlayerControllerDidChange(weakSender, NO, NO); });
+        return;
+    }
+    if (!sender.viewIfLoaded.window) return;
+    UIViewController *owner = DKSmartCleanAncestor(sender, @"AWEFeedTableViewController");
+    UIViewController *page = DKFilterObject(owner, NSSelectorFromString(@"currentInteractionController"));
+    if (!page || page.viewIfLoaded.window != sender.viewIfLoaded.window) return;
+    // A preload player's callback can arrive while another work is active.
+    BOOL fromMerge = DKSmartCleanIsKind(sender, @"AWEDPlayerViewController_Merge");
+    UIViewController *merge = fromMerge ? sender : sender.parentViewController;
+    if (page.parentViewController != merge.parentViewController
+        || (!fromMerge && DKSmartCleanLeafForPlayer(merge) != sender)
+        || ![DKSmartCleanWorkIDForPage(page) isEqual:DKSmartCleanWorkIDForPage(merge)]) return;
+    DKSmartCleanPagePlayerEvent(page, sender, stopped, firstFrame);
+}
+
+void DKSmartCleanFeedOwnerDidSettle(UIViewController *owner) {
+    if (!NSThread.isMainThread || !DKSmartCleanVisible(owner.viewIfLoaded)
+        || !DKSmartCleanControllerSelected(owner) || !DKSmartCleanControllerUncovered(owner)) return;
+    UIViewController *page = DKFilterObject(owner, NSSelectorFromString(@"currentInteractionController"));
+    if (page && DKSmartCleanAncestor(page, @"AWEFeedTableViewController") == owner) {
+        DKSmartCleanPlaybackDidChange(page, YES);
+    }
 }
 
 BOOL DKSmartCleanTracksWindow(UIWindow *window) {
@@ -579,6 +676,11 @@ void DKSmartCleanFeedSetTransitioning(UIScrollView *table, BOOL transitioning) {
     objc_setAssociatedObject(table, &kDKSmartCleanFeedMoving, @(transitioning),
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     DKSmartCleanWindowContext *context = [gSmartCleanWindows objectForKey:table.window];
+    if (!transitioning) {
+        UIViewController *owner = DKSmartCleanAncestor(DKSmartCleanOwningController(table), @"AWEFeedTableViewController");
+        if (!owner && DKSmartCleanIsKind(table.delegate, @"AWEFeedTableViewController")) owner = (id)table.delegate;
+        DKSmartCleanFeedOwnerDidSettle(owner);
+    }
     if (context.playback && DKSmartCleanTableForPage(context.playback) == table)
         DKSmartCleanPageRecheck(context.playback);
 }
@@ -594,9 +696,9 @@ void DKSmartCleanPageSetProgressSliding(UIViewController *page, BOOL sliding) {
 void DKSmartCleanPageSetOverlayActive(UIViewController *page, BOOL active) {
     if (!NSThread.isMainThread || !page) return;
     DKSmartCleanPageSession *session = DKSmartCleanSessionForPage(page, YES);
-    if (session.overlayActive == active) return;
     session.overlayActive = active;
-    DKSmartCleanReconcileSession(session);
+    if (active) DKSmartCleanReconcileSession(session);
+    else DKSmartCleanPagePlayerEvent(page, nil, NO, NO);
 }
 
 void DKSmartCleanPageDidSwitchWork(UIViewController *page, NSString *workID) {
@@ -606,7 +708,7 @@ void DKSmartCleanPageDidSwitchWork(UIViewController *page, NSString *workID) {
     if ([session.workID isEqual:nextID]) return;
     DKSmartCleanResetIdle(session);
     session.workID = nextID;
-    session.firstFrame = NO;
+    session.observedFirstFrame = NO;
     session.playing = NO;
     session.progressSliding = NO;
     session.overlayActive = NO;
@@ -614,8 +716,7 @@ void DKSmartCleanPageDidSwitchWork(UIViewController *page, NSString *workID) {
 }
 
 void DKSmartCleanPageDidAppear(UIViewController *page) {
-    if (NSThread.isMainThread && DKFilterBool(page, @selector(isDisplaying)))
-        DKSmartCleanPlaybackDidChange(page, YES);
+    if (NSThread.isMainThread) DKSmartCleanPlaybackDidChange(page, YES);
 }
 
 void DKSmartCleanPageDidDisappear(UIViewController *page) {
@@ -625,7 +726,7 @@ void DKSmartCleanPageDidDisappear(UIViewController *page) {
     session.displaying = NO;
     session.transition = nil;
     session.navigating = NO;
-    session.firstFrame = NO;
+    session.observedFirstFrame = NO;
     session.playing = NO;
     session.overlayActive = NO;
     session.progressSliding = NO;
@@ -641,11 +742,13 @@ void DKSmartCleanPageDidDisappear(UIViewController *page) {
     }
 }
 
+UIViewController *DKSmartCleanPlaybackPageInWindow(UIWindow *window) {
+    return NSThread.isMainThread && window ? [gSmartCleanWindows objectForKey:window].playback : nil;
+}
+
 UIViewController *DKSmartCleanActivePlaybackPage(void) {
     if (!NSThread.isMainThread) return nil;
-    UIWindow *window = DKSettingsCurrentPage().viewIfLoaded.window ?: gSmartCleanLastWindow;
-    DKSmartCleanWindowContext *context = window ? [gSmartCleanWindows objectForKey:window] : nil;
-    return context.playback;
+    return DKSmartCleanPlaybackPageInWindow(DKSettingsCurrentPage().viewIfLoaded.window ?: gSmartCleanLastWindow);
 }
 
 #pragma mark - 场景观测与规则解析
@@ -695,7 +798,8 @@ DKSmartCleanScene DKSmartCleanCurrentScene(void) {
     DKSmartCleanWindowContext *context = [gSmartCleanWindows objectForKey:window];
     if (DKSmartCleanCommentIsActiveInWindow(window)) return DKSmartCleanSceneComments;
     DKSmartCleanScene last = context.lastScene;
-    if (last != DKSmartCleanSceneUnknown && context.lastView.window == window) {
+    if (last != DKSmartCleanSceneUnknown && context.lastView != context.playback.viewIfLoaded
+        && context.lastView.window == window) {
         if (settings.window == window || (DKSmartCleanVisible(context.lastView)
             && DKSmartCleanMountedOwner(context.lastView)
             && DKSmartCleanControllerUncovered(DKSmartCleanOwningController(context.lastView)))) return last;
@@ -709,7 +813,11 @@ NSString *DKSmartCleanCurrentSceneReason(void) {
     DKSmartCleanWindowContext *context = window ? [gSmartCleanWindows objectForKey:window] : nil;
     if (!context) return @"未找到活跃主窗口";
     if (DKSmartCleanCommentIsActiveInWindow(window)) return @"评论面板正在展示";
-    return context.sceneReason ?: @"已识别";
+    DKSmartCleanScene current = DKSmartCleanCurrentScene();
+    NSString *reason = nil;
+    if (context.playback && DKSmartCleanSceneForPlaybackWithReason(context.playback, &reason) == current)
+        return reason ?: @"当前播放页";
+    return current == DKSmartCleanSceneUnknown ? @"当前窗口没有在屏播放页" : @"由在屏组件所属页面确认";
 }
 
 BOOL DKSmartCleanCommentIsActiveInWindow(UIWindow *window) {
@@ -719,19 +827,39 @@ BOOL DKSmartCleanCommentIsActiveInWindow(UIWindow *window) {
     return comment.window == window && DKSmartCleanVisible(comment);
 }
 
+// Recover from a returning tab/overlay even if the transient disappearance
+// cleared our page. The paging bridge is a hint only, verified against the
+// host's selected table and work; it never decides visibility.
+static void DKSmartCleanResampleWindows(BOOL resetDeadline) {
+    for (UIWindow *window in gSmartCleanWindows.keyEnumerator.allObjects) {
+        DKSmartCleanWindowContext *context = [gSmartCleanWindows objectForKey:window];
+        DKSmartCleanPageSession *active = DKSmartCleanSessionForPage(context.playback, NO);
+        if (resetDeadline && active) DKSmartCleanResetIdle(active);
+        UIScrollView *table = DKFilterObject(context.feedOwner, @selector(tableView));
+        if (table && !table.tracking && !table.dragging && !table.decelerating)
+            objc_setAssociatedObject(table, &kDKSmartCleanFeedMoving, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (context.feedOwner) DKSmartCleanFeedOwnerDidSettle(context.feedOwner);
+        if (context.playback) DKSmartCleanPageRecheck(context.playback);
+    }
+    UIViewController *candidate = DKFeedPagingLastObservedPage();
+    if (candidate.viewIfLoaded.window && !DKSmartCleanPlaybackPageInWindow(candidate.viewIfLoaded.window)) {
+        UIViewController *owner = DKSmartCleanAncestor(candidate, @"AWEFeedTableViewController");
+        if (owner) DKSmartCleanFeedOwnerDidSettle(owner);
+        else if (DKSmartCleanControllerUncovered(candidate)) DKSmartCleanPageDidAppear(candidate);
+    }
+}
+
+void DKSmartCleanPlaybackEnvironmentDidChange(void) {
+    if (NSThread.isMainThread && DKSmartCleanEnabled()) DKSmartCleanResampleWindows(NO);
+}
+
 void DKSmartCleanOwnerConfigurationDidChange(NSString *owner) {
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{ DKSmartCleanOwnerConfigurationDidChange(owner); });
         return;
     }
     DKSmartCleanPolicyInvalidate();
-    for (UIWindow *window in gSmartCleanWindows) [gSmartCleanWindows objectForKey:window].touching = NO;
-    for (UIViewController *page in gSmartCleanPageSessions.keyEnumerator.allObjects) {
-        DKSmartCleanPageSession *session = [gSmartCleanPageSessions objectForKey:page];
-        if (!session) continue;
-        DKSmartCleanResetIdle(session);
-        DKSmartCleanPagePlayerEvent(page, nil, NO, NO);
-    }
+    if (!owner || DKSmartCleanCurrentMode() == DKSmartCleanModeImmersive) DKSmartCleanResampleWindows(YES);
     DKSmartCleanScheduleRefresh(owner);
 }
 
@@ -751,24 +879,25 @@ void DKSmartCleanPlaybackDidChange(UIViewController *page, BOOL displaying) {
     DKSmartCleanScene previous = context.playbackScene;
     DKSmartCleanPageSession *session = DKSmartCleanSessionForPage(page, displaying);
     if (displaying) {
-        if (DKFilterBool(page, @selector(isPreload)) || !DKSmartCleanControllerSelected(page)) return;
+        if (!DKSmartCleanIsCurrentPage(page) || !DKSmartCleanControllerSelected(page)) return;
+        DKSmartCleanScene scene = DKSmartCleanSceneForPlayback(page);
+        if (scene == DKSmartCleanSceneUnknown && context.playback && context.playback != page
+            && DKSmartCleanIsCurrentPage(context.playback)) return;
         if (context.playback && context.playback != page) DKSmartCleanPageDidDisappear(context.playback);
         context.playback = page;
+        context.feedOwner = DKSmartCleanAncestor(page, @"AWEFeedTableViewController") ?: context.feedOwner;
         gSmartCleanLastWindow = root.window;
-        NSString *reason = nil;
-        DKSmartCleanScene scene = DKSmartCleanSceneForPlaybackWithReason(page, &reason);
         context.playbackScene = scene;
-        context.sceneReason = reason ?: @"已识别";
         if (session) {
             NSString *workID = DKSmartCleanWorkIDForPage(page);
-            if (workID.length && session.workID.length && ![workID isEqualToString:session.workID]) {
+            if (session.workID.length && ![session.workID isEqual:workID]) {
                 session.playing = NO;
-                session.firstFrame = NO;
+                session.observedFirstFrame = NO;
                 session.overlayActive = NO;
                 session.progressSliding = NO;
                 DKSmartCleanResetIdle(session);
             }
-            if (workID.length) session.workID = workID;
+            session.workID = workID;
             session.scene = scene;
             session.displaying = YES;
             id<UIViewControllerTransitionCoordinator> transition = page.transitionCoordinator;
@@ -787,7 +916,7 @@ void DKSmartCleanPlaybackDidChange(UIViewController *page, BOOL displaying) {
             BOOL configStale = (session.lastAppliedConfigVersion != DKSmartCleanConfigVersion());
             session.lastAppliedConfigVersion = DKSmartCleanConfigVersion();
             if (configStale) DKSmartCleanScheduleRefresh(nil);
-            DKSmartCleanPagePlayerEvent(page, nil, NO, NO);
+            DKSmartCleanUpdatePlayer(session, nil, NO, NO);
         }
         if (scene != DKSmartCleanSceneUnknown) DKSmartCleanObserveOwnedScene(root, scene);
         else if (DKSmartCleanControllerUncovered(page) && !DKSmartCleanCommentIsActiveInWindow(root.window)) {
@@ -797,10 +926,7 @@ void DKSmartCleanPlaybackDidChange(UIViewController *page, BOOL displaying) {
     } else {
         DKSmartCleanPageDidDisappear(page);
     }
-    if (DKSmartCleanEnabled() && context.playbackScene != previous) {
-        DKSmartCleanScheduleRefresh(@"feed.top-bar");
-        DKSmartCleanScheduleRefresh(@"feed.detail-navigation");
-    }
+    if (DKSmartCleanEnabled() && context.playbackScene != previous) DKSmartCleanScheduleRefresh(nil);
 }
 
 void DKSmartCleanCommentDidChange(UIViewController *controller, BOOL displaying) {
@@ -821,6 +947,7 @@ void DKSmartCleanCommentDidChange(UIViewController *controller, BOOL displaying)
             DKSmartCleanWindowContext *context = [gSmartCleanWindows objectForKey:window];
             if (context.comment != controller) continue;
             context.comment = nil;
+            DKSmartCleanFeedOwnerDidSettle(context.feedOwner);
             if (context.playback) {
                 DKSmartCleanPageSession *session = DKSmartCleanSessionForPage(context.playback, NO);
                 if (session) DKSmartCleanReconcileSession(session);
@@ -971,7 +1098,7 @@ NSString *DKSmartCleanActualDetailsForCurrentScene(void) {
     NSArray<NSString *> *sortedKeys = [context.outcomes.allKeys sortedArrayUsingSelector:@selector(compare:)];
     for (NSString *key in sortedKeys) {
         DKSmartCleanOutcomeRecord *rec = context.outcomes[key];
-        if (scene != DKSmartCleanSceneUnknown && rec.scene != scene) continue;
+        if (rec.scene != scene) continue;
         if (rec.outcome == DKSmartCleanOutcomeRestored) continue;
         NSString *idInfo = rec.structuredIdentity.length ? [NSString stringWithFormat:@" [%@]", rec.structuredIdentity] : @"";
         [actualLines addObject:[NSString stringWithFormat:@"· %@%@ → %@ (%@)",
@@ -1078,6 +1205,6 @@ __attribute__((constructor)) static void DKSmartCleanObserveLifecycle(void) {
     [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
                 usingBlock:^(__unused NSNotification *notification) {
         gSmartCleanAppInactive = NO;
-        if (DKSmartCleanEnabled()) DKSmartCleanConfigurationDidChange();
+        DKSmartCleanPlaybackEnvironmentDidChange();
     }];
 }

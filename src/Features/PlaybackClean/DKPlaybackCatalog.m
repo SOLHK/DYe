@@ -26,13 +26,11 @@
 // 栈级分类缓存：记住判定过的控制器，容器身份变化时重算。
 @interface DKPlaybackStackKind : NSObject
 @property (nonatomic, weak) UIViewController *controller;
-@property (nonatomic) BOOL bottom;
 @end
 @implementation DKPlaybackStackKind
 @end
 
 static char kDKPlaybackRowTypeKey;
-static char kDKPlaybackRowKindKey;
 static char kDKPlaybackStackKindKey;
 
 static const NSUInteger kDKPlaybackCatalogLimit = 512;
@@ -305,33 +303,23 @@ static UIView *DKCatalogAnchorIn(UIView *view, NSUInteger depth) {
     return nil;
 }
 
-// 栈级缓存：命中正向时只比对容器身份，命中负向时只确认控制器仍拥有该栈，都不再沿响应链找控制器。
+// 只缓存拥有者。宿主可能先挂载栈，再将它指定为底部容器。
 BOOL DKPlaybackCatalogStackIsBottom(UIView *stack) {
     if (![stack isKindOfClass:NSClassFromString(@"AWEElementStackView")]) return NO;
     DKPlaybackStackKind *cached = objc_getAssociatedObject(stack, &kDKPlaybackStackKindKey);
     AWEPlayInteractionViewController *controller = (id)cached.controller;
-    if (cached && controller) {
-        if (cached.bottom) {
-            if (controller.bottomContainerView == stack) return YES;
-        } else if ([stack isDescendantOfView:controller.viewIfLoaded]) {
-            return NO;
-        }
+    if (controller && [stack isDescendantOfView:controller.viewIfLoaded]) {
+        return controller.bottomContainerView == stack;
     }
     controller = (id)DKPlayInteractionControllerForView(stack);
     DKPlaybackStackKind *kind = [DKPlaybackStackKind new];
     kind.controller = controller;
-    kind.bottom = controller && controller.bottomContainerView == stack;
     objc_setAssociatedObject(stack, &kDKPlaybackStackKindKey, kind, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    return kind.bottom;
+    return controller.bottomContainerView == stack;
 }
 
 static BOOL DKCatalogKindForRow(UIView *row, DKPlaybackCatalogKind *kind) {
     if (!DKCleanRowElement(row)) return NO;
-    NSNumber *cached = objc_getAssociatedObject(row, &kDKPlaybackRowKindKey);
-    if (cached) {
-        *kind = (DKPlaybackCatalogKind)(cached.unsignedIntegerValue - 1);
-        return YES;
-    }
     DKPlaybackCatalogKind found;
     if (DKCleanIsAnchorRow(row) || DKCatalogCardTypeForElement(DKCleanRowElement(row))) {
         found = DKPlaybackCatalogAnchors;
@@ -340,7 +328,6 @@ static BOOL DKCatalogKindForRow(UIView *row, DKPlaybackCatalogKind *kind) {
     } else {
         return NO;
     }
-    objc_setAssociatedObject(row, &kDKPlaybackRowKindKey, @(found + 1), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     *kind = found;
     return YES;
 }

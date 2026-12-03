@@ -4,6 +4,7 @@
 
 #include "../src/Features/Progress/DKProgressDockGeometry.h"
 #include "../src/Features/TabBar/DKFeedDockPresentation.h"
+#include "../src/Features/TabBar/DKDockMaterialGeometry.h"
 #include "../src/Features/TabBar/DKSiriaiDockMotion.h"
 
 static unsigned checks;
@@ -685,7 +686,50 @@ static void check_finger_tracking_and_outward_pull(void) {
     }
 }
 
+static void check_rendered_material(void) {
+    for (unsigned i = 0; i < sizeof(fixtures) / sizeof(fixtures[0]); ++i) {
+        DockFixture host = fixtures[i];
+        for (int side = -10; side <= 10; ++side) {
+            DKDockFrame a = {0}, b = {0};
+            a.leftStrain = b.rightStrain = side / 10.0;
+            a.centerStrain = b.centerStrain = side / 24.0;
+            a.rightStrain = b.leftStrain = side / 48.0;
+            DKDockGlassWarp left = DKDockGlassProject(a, host.capsuleWidth, host.capsuleHeight, host.scale);
+            DKDockGlassWarp right = DKDockGlassProject(b, host.capsuleWidth, host.capsuleHeight, host.scale);
+            for (int j = -4; j <= 4; ++j) {
+                double x = host.capsuleWidth * j / 8.0;
+                double l = (x + left.offsetX) / (1 + left.perspectiveX * x);
+                double r = (-x + right.offsetX) / (1 - right.perspectiveX * x);
+                CHECK(fabs(l + r) < 1e-9);
+                CHECK(fabs(left.shearY * x - right.shearY * -x) < 1e-9);
+                if (j == -4 || j == 4 || !side) CHECK(fabs(l - x) < 1e-9);
+            }
+            CHECK(fabs(left.scaleY - right.scaleY) < 1e-12);
+            CHECK(fabs(left.offsetY - right.offsetY) < 1e-12);
+            if (!side) CHECK(left.scaleY == 1 && left.offsetY == 0 && left.shearY == 0);
+            DKDockGlassWarp whiteLine = DKDockGlassProject(a, host.capsuleWidth, 4, host.scale);
+            CHECK(whiteLine.scaleY == 1 && whiteLine.perspectiveX == 0);
+        }
+    }
+    for (int direction = -1; direction <= 1; ++direction) {
+        double actual = DKDockClipContentLag(44, -20.9, 21.1, direction * 1.6);
+        CHECK(-20.9 + actual >= -21.4 - 1e-12);
+        CHECK(21.1 + actual <= 21.4 + 1e-12);
+        if (!direction) CHECK(actual == 0);
+    }
+    DKDisplayedDock prev = {0.25, -1, 300, 62}, latest = {0.45, -3, 280, 58};
+    DKDisplayedDock visible = DKDockReadPresentation(prev, latest, 290, 60);
+    CHECK(fabs(visible.progress - 0.35) < 1e-12 && visible.shellY == -2);
+    CHECK(DKDockReadPresentation(prev, latest, 500, 100).progress == prev.progress);
+    CHECK(DKDockReadPresentation(prev, latest, NAN, NAN).progress == latest.progress);
+    DKDockMotion interrupted = {0};
+    DKDockMotionReset(&interrupted, 0, 0);
+    DKDockMotionBegin(&interrupted, visible.progress, visible.shellY, 0.23);
+    CHECK(interrupted.frame.progress == visible.progress && interrupted.frame.shellY == visible.shellY);
+}
+
 int main(void) {
+    check_rendered_material();
     check_finger_tracking_and_outward_pull();
     for (size_t i = 0; i < sizeof(fixtures) / sizeof(fixtures[0]); i++) check_paths(fixtures[i]);
     check_rapid_reverse_at_both_cadences(0);

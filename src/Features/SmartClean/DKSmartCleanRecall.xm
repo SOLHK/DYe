@@ -70,6 +70,54 @@
 %end
 %end
 
+%group DKSmartCleanCellLifecycle
+%hook AWEPlayInteractionViewController
+- (void)didDisplay {
+    %orig;
+    DKSmartCleanPageDidAppear(self);
+}
+%end
+%end
+
+%group DKSmartCleanFeedLifecycle
+%hook AWEFeedTableViewController
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    DKSmartCleanFeedOwnerDidSettle(self);
+}
+- (void)setDidDisplayFeedCell:(id)cell {
+    %orig;
+    if (cell) DKSmartCleanFeedOwnerDidSettle(self);
+}
+%end
+%end
+
+%group DKSmartCleanPlayerReplacement
+%hook AWEDPlayerViewController_Merge
+- (void)setPlayerViewController:(id)video {
+    %orig;
+    DKSmartCleanPlayerControllerDidChange(self, NO, NO);
+}
+%end
+%end
+
+%group DKSmartCleanLeafPlayback
+%hook AWEPlayVideoViewController
+- (void)playStatusDidChangeForIsPlaying:(BOOL)playing loop:(BOOL)loop {
+    %orig;
+    DKSmartCleanPlayerControllerDidChange(self, !playing, NO);
+}
+- (void)setIsReadyForDisplay:(BOOL)ready {
+    %orig;
+    DKSmartCleanPlayerControllerDidChange(self, NO, ready);
+}
+- (void)setIsPlayerInStall:(BOOL)stalled {
+    %orig;
+    DKSmartCleanPlayerControllerDidChange(self, stalled, NO);
+}
+%end
+%end
+
 // Observe delivered touch phases without adding a recognizer, changing the hit
 // view, or synthesizing a second action. Let the host finish its tap / pause /
 // like / scroll callbacks before starting a fresh idle interval on finger-up.
@@ -125,7 +173,7 @@
 %hook AWEVideoLongPressPanelViewController
 - (void)viewDidDisappear:(BOOL)animated {
     %orig;
-    DKSmartCleanPageRecheck(DKSmartCleanActivePlaybackPage());
+    DKSmartCleanPlaybackEnvironmentDidChange();
 }
 %end
 %end
@@ -148,7 +196,23 @@
     if (DKFilterMethod(page, NSSelectorFromString(@"setSharePanelShowed:"), "v", @[@"B"])) {
         %init(DKSmartCleanShareHooks);
     }
+    if (DKFilterMethod(page, NSSelectorFromString(@"didDisplay"), "v", @[])) {
+        %init(DKSmartCleanCellLifecycle);
+    }
+    Class merge = NSClassFromString(@"AWEDPlayerViewController_Merge");
+    if (DKFilterMethod(merge, NSSelectorFromString(@"setPlayerViewController:"), "v", @[@"@"])) {
+        %init(DKSmartCleanPlayerReplacement);
+    }
+    Class video = NSClassFromString(@"AWEPlayVideoViewController");
+    if (DKFilterMethod(video, NSSelectorFromString(@"playStatusDidChangeForIsPlaying:loop:"), "v", @[@"B", @"B"])
+        && DKFilterMethod(video, NSSelectorFromString(@"setIsReadyForDisplay:"), "v", @[@"B"])
+        && DKFilterMethod(video, NSSelectorFromString(@"setIsPlayerInStall:"), "v", @[@"B"])) {
+        %init(DKSmartCleanLeafPlayback);
+    }
     Class tableOwner = NSClassFromString(@"AWEFeedTableViewController");
+    if (DKFilterMethod(tableOwner, NSSelectorFromString(@"setDidDisplayFeedCell:"), "v", @[@"@"])) {
+        %init(DKSmartCleanFeedLifecycle);
+    }
     if (DKFilterMethod(tableOwner, @selector(scrollViewWillBeginDragging:), "v", @[@"@"])
         && DKFilterMethod(tableOwner, @selector(scrollViewDidEndDragging:willDecelerate:), "v", @[@"@", @"B"])
         && DKFilterMethod(tableOwner, @selector(scrollViewDidEndDecelerating:), "v", @[@"@"])

@@ -25,9 +25,15 @@ static CGFloat DKChromeAlpha(UIView *view, CGFloat requested) {
 
 static void DKChromeSetHidden(UIView *view, BOOL hide) {
     NSNumber *baseline = objc_getAssociatedObject(view, &sHostAlpha);
-    if ((baseline != nil) == hide) return;
-    objc_setAssociatedObject(view, &sHostAlpha, hide ? @(view.alpha) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if ([view isKindOfClass:%c(AWENormalModeTabBar)]) {
+    if (!hide && !baseline) return;
+    BOOL dock = [view isKindOfClass:%c(AWENormalModeTabBar)];
+    if (hide && baseline) {
+        if (dock ? [view.layer animationForKey:@"DYe.immersiveDockOpacity"] != nil : view.alpha == 0) return;
+    }
+    if (!hide || !baseline || !dock) {
+        objc_setAssociatedObject(view, &sHostAlpha, hide ? @(view.alpha) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (dock) {
         // Progress and author layout read this bar's model alpha to choose their
         // geometry. Fade only its presentation; retain native opacity and Dock state.
         CALayer *layer = view.layer;
@@ -71,6 +77,12 @@ static BOOL DKChromeBelongsToPage(UIView *view, AWEPlayInteractionViewController
     return [view isDescendantOfView:root];
 }
 
+static void DKChromeReconcile(UIView *view) {
+    AWEPlayInteractionViewController *page = (id)DKSmartCleanPlaybackPageInWindow(view.window);
+    BOOL hide = DKSmartCleanIsImmersiveCoreActiveForPage(page) && DKChromeBelongsToPage(view, page);
+    DKChromeSetHidden(view, hide);
+}
+
 static void DKChromeMount(UIView *view) {
     if (!view.window) {
         [sMounted removeObject:view];
@@ -79,22 +91,24 @@ static void DKChromeMount(UIView *view) {
     }
     if (!sMounted) sMounted = [NSHashTable weakObjectsHashTable];
     [sMounted addObject:view];
-    AWEPlayInteractionViewController *page = (id)DKSmartCleanActivePlaybackPage();
-    DKChromeSetHidden(view, DKSmartCleanIsImmersiveCoreActiveForPage(page) && DKChromeBelongsToPage(view, page));
+    DKChromeReconcile(view);
 }
 
 %hook AWEElementStackView
 - (void)didMoveToWindow { %orig; DKChromeMount(self); }
+- (void)layoutSubviews { %orig; DKChromeReconcile(self); }
 - (void)setAlpha:(CGFloat)value { %orig(DKChromeAlpha(self, value)); }
 %end
 
 %hook AWEFeedTopBarContainer
 - (void)didMoveToWindow { %orig; DKChromeMount(self); }
+- (void)layoutSubviews { %orig; DKChromeReconcile(self); }
 - (void)setAlpha:(CGFloat)value { %orig(DKChromeAlpha(self, value)); }
 %end
 
 %hook AWENormalModeTabBar
 - (void)didMoveToWindow { %orig; DKChromeMount(self); }
+- (void)layoutSubviews { %orig; DKChromeReconcile(self); }
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     if (DKSmartCleanChromeIsHidden(self)) return nil;
     return %orig;
@@ -103,27 +117,26 @@ static void DKChromeMount(UIView *view) {
 
 %hook AWEDPlayerProgressContainerView
 - (void)didMoveToWindow { %orig; DKChromeMount(self); }
+- (void)layoutSubviews { %orig; DKChromeReconcile(self); }
 - (void)setAlpha:(CGFloat)value { %orig(DKChromeAlpha(self, value)); }
 %end
 
 %hook AWEStoryProgressContainerView
 - (void)didMoveToWindow { %orig; DKChromeMount(self); }
+- (void)layoutSubviews { %orig; DKChromeReconcile(self); }
 - (void)setAlpha:(CGFloat)value { %orig(DKChromeAlpha(self, value)); }
 %end
 
 %hook AWELandscapeFeedEntryView
 - (void)didMoveToWindow { %orig; DKChromeMount(self); }
+- (void)layoutSubviews { %orig; DKChromeReconcile(self); }
 - (void)setAlpha:(CGFloat)value { %orig(DKChromeAlpha(self, value)); }
 %end
 
 %ctor {
     %init;
     DKSmartCleanRegisterRefresh(@"feed.immersive-chrome", ^{
-        AWEPlayInteractionViewController *page = (id)DKSmartCleanActivePlaybackPage();
-        BOOL immersive = DKSmartCleanIsImmersiveCoreActiveForPage(page);
-        for (UIView *view in sMounted.allObjects) {
-            DKChromeSetHidden(view, immersive && DKChromeBelongsToPage(view, page));
-        }
+        for (UIView *view in sMounted.allObjects) DKChromeReconcile(view);
         DKDebugInspectorUpdateWrench();
     });
 }

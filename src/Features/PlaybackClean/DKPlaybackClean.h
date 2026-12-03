@@ -18,6 +18,7 @@ extern "C" {
 
 /// 元素栈布局前应用：行内容淡出、标签与子视图显隐、行显隐同步。由元素栈的统一布局入口调用。
 void DKPlaybackCleanApplyStack(AWEElementStackView *stack);
+void DKPlaybackCleanRowDidLayout(UIView *row);
 void DKPlaybackCleanRestoreSmartStack(AWEElementStackView *stack);
 
 /// 行是否由播放页精简移除（整行项为「移除」，或标签行里只剩被移除的内容）。

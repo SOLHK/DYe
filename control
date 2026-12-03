@@ -1,6 +1,6 @@
 Package: com.hierarch.dykiller
 Name: Dye
-Version: 2.0.2beta13
+Version: 2.0.2beta14
 Architecture: iphoneos-arm
 Description: 抖音 UI 增强插件（模块化 hook 框架）
 Section: Tweaks

@@ -87,11 +87,15 @@ BOOL DKSmartCleanTracksWindow(UIWindow *window);
 void DKSmartCleanWindowSetTouching(UIWindow *window, BOOL touching);
 void DKSmartCleanFeedSetTransitioning(UIScrollView *table, BOOL transitioning);
 void DKSmartCleanPageRecheck(UIViewController *page);
+void DKSmartCleanFeedOwnerDidSettle(UIViewController *owner);
+void DKSmartCleanPlaybackEnvironmentDidChange(void);
+void DKSmartCleanPlayerControllerDidChange(UIViewController *sender, BOOL stopped, BOOL firstFrame);
 void DKSmartCleanPageSetProgressSliding(UIViewController *page, BOOL sliding);
 void DKSmartCleanPageSetOverlayActive(UIViewController *page, BOOL active);
 void DKSmartCleanPageDidSwitchWork(UIViewController *page, NSString *workID);
 void DKSmartCleanPageDidAppear(UIViewController *page);
 void DKSmartCleanPageDidDisappear(UIViewController *page);
+UIViewController *DKSmartCleanPlaybackPageInWindow(UIWindow *window);
 UIViewController *DKSmartCleanActivePlaybackPage(void);
 void DKSmartCleanSetImmersiveDelay(NSTimeInterval seconds);
 

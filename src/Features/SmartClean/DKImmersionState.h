@@ -15,6 +15,14 @@ typedef struct {
     uint64_t generation;
 } DKImmersionState;
 
+// Multiple feed cells can report isDisplaying during reuse. A host table
+// exposing currentInteractionController is the authority, including a nil
+// current controller while it is changing pages.
+static inline bool DKImmersionPageIsSelected(bool mountedVisible, bool preload, bool hasNativeCurrent,
+                                             bool matchesNativeCurrent, bool hostDisplaying) {
+    return mountedVisible && !preload && (hasNativeCurrent ? matchesNativeCurrent : hostDisplaying);
+}
+
 // An immersive request means playback is stable and idle. Stay revealed until
 // this generation's deadline. Every disqualifying event cancels that deadline.
 static inline void DKImmersionRequest(DKImmersionState *state, DKCleanPhase requested) {

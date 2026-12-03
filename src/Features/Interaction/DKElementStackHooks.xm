@@ -64,7 +64,10 @@
 - (void)layoutSubviews {
     %orig;
     UIView *stack = self.superview;
-    if ([stack isKindOfClass:%c(AWEElementStackView)]) DKProgressOffsetStackDidLayout(stack);
+    if ([stack isKindOfClass:%c(AWEElementStackView)]) {
+        DKPlaybackCleanRowDidLayout(self);
+        DKProgressOffsetStackDidLayout(stack);
+    }
 }
 
 // 元素在已有行内换内容时（如解除静音后「取消静音」换成音乐组件）行尺寸不变，抖音不重排栈。

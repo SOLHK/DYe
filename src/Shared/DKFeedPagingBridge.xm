@@ -128,6 +128,10 @@ void DKFeedPagingUpdateActiveContext(UIViewController *interactionVC, id model) 
     gDKActiveScene = scene;
 }
 
+UIViewController *DKFeedPagingLastObservedPage(void) {
+    return NSThread.isMainThread ? gDKActiveInteractionVC : nil;
+}
+
 NSString *DKFeedPagingCurrentAwemeID(void) {
     if (!NSThread.isMainThread) return nil;
     UIViewController *vc = gDKActiveInteractionVC;

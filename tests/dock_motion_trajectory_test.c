@@ -1,0 +1,330 @@
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include "../src/Features/TabBar/DKDockMotion.h"
+#include "../src/Features/TabBar/DKSiriaiDockMotion.h"
+
+typedef struct {
+    const char *id;
+    double origin, amplitude, duration;
+    int compact, reverse, regrab;
+} Gesture;
+static const Gesture gestures[] = {{"A", .50, -52, 1.20, 0, 0, 0},       {"B", .50, 52, 1.20, 1, 0, 0},
+                                   {"C", .50, -84, .15, 0, 0, 0},        {"D", .50, 84, .15, 1, 0, 0},
+                                   {"E", .50, -66, .40, 0, 1, 0},        {"F", .50, 66, .40, 1, 1, 0},
+                                   {"G", .50, -7, .50, 0, 0, 0},         {"H", .08, -7, .50, 0, 0, 0},
+                                   {"I", .92, -7, .50, 0, 0, 0},         {"J", .50, -2, .50, 0, 0, 0},
+                                   {"K", .50, 2, .50, 0, 0, 0},          {"L-left", .08, -61, .40, 0, 1, 1},
+                                   {"L-center", .50, -61, .40, 0, 1, 1}, {"L-right", .92, -61, .40, 0, 1, 1}};
+typedef struct {
+    double maxSpeed, maxAccel, maxShell, maxShellSpeed, maxShellAccel, maxLag;
+    double leftPeak, rightPeak, nearAtRelease, landingError, settle, releaseSpeed, releaseProgress;
+    double reverseMs, maxOvershoot, maxTrackingError, maxWidthError, releaseTrackingError;
+    int seenTracking, seenReversing, regrab, releasePhase;
+} Result;
+
+static unsigned assertions;
+static const char *which;
+static int currentRate, currentStyle;
+#define CHECK(c)                                                                                             \
+    do {                                                                                                     \
+        ++assertions;                                                                                        \
+        if (!(c)) {                                                                                          \
+            fprintf(stderr, "FAIL %s:%d (%s, %dHz, %s) %s\n", __FILE__, __LINE__, which, currentRate,        \
+                    currentStyle ? "SiriAI" : "TikTok", #c);                                                 \
+            exit(1);                                                                                         \
+        }                                                                                                    \
+    } while (0)
+
+static void check_frame(DKDockFrame f, DKDockFrame prev, int siri, double dt, Result *r) {
+    CHECK(isfinite(f.progress) && f.progress >= -0.13 && f.progress <= 1.13);
+    CHECK(fabs(f.velocity) <= (siri ? 38.0 : 42.0) + 1e-8);
+    CHECK(fabs(f.acceleration) <= (siri ? 1750.0 : 2000.0) + 1e-7);
+    CHECK(fabs(f.velocity - prev.velocity) <= (siri ? 1750.0 : 2000.0) * dt + .004);
+    CHECK(isfinite(f.shellY) && f.shellY >= -7.5 && f.shellY <= 5.5);
+    CHECK(fabs(f.shellVelocity) <= (siri ? 56.0 : 76.0) + 1e-8);
+    CHECK(fabs(f.shellAcceleration) <= (siri ? 1500.0 : 2100.0) + 1e-7);
+    CHECK(fabs(f.shellY - prev.shellY) <= (siri ? 56.0 : 76.0) * dt + .003);
+    CHECK(fabs(f.iconLagY) <= 1.4 && fabs(f.pillLagY) <= 1.7);
+    CHECK(fabs(f.strain) <= 1 && f.highlight >= 0 && f.highlight <= 1);
+    CHECK(fabs(DKDockEdgeOffset(f, 0, 0)) <= 2.35 && fabs(DKDockEdgeOffset(f, 1, 1)) <= .75);
+    CHECK(f.originX >= 0 && f.originX <= 1 && f.highlightX >= 0 && f.highlightX <= 1);
+    r->maxSpeed = fmax(r->maxSpeed, fabs(f.velocity));
+    r->maxAccel = fmax(r->maxAccel, fabs(f.acceleration));
+    r->maxShell = fmax(r->maxShell, fabs(f.shellY));
+    r->maxShellSpeed = fmax(r->maxShellSpeed, fabs(f.shellVelocity));
+    r->maxShellAccel = fmax(r->maxShellAccel, fabs(f.shellAcceleration));
+    r->maxLag = fmax(r->maxLag, fmax(fabs(f.iconLagY), fabs(f.pillLagY)));
+    r->leftPeak = fmax(r->leftPeak, fabs(DKDockEdgeOffset(f, 0, 0)));
+    r->rightPeak = fmax(r->rightPeak, fabs(DKDockEdgeOffset(f, 1, 0)));
+    r->maxOvershoot = fmax(r->maxOvershoot, fmax(-f.progress, f.progress - 1.0));
+}
+
+// Same iPhone-sized capsule geometry called by the two UIKit render paths. Use
+// identical strain and blend for the live and ideal pose, isolating input lag.
+static double capsule_width(double p, DKDockFrame f, int siri) {
+    if (siri) {
+        double geometry = DKDockLimit(p, 0.0, 1.0);
+        DKSiriaiLiquidGeometry shape =
+            DKSiriaiLiquidShape(254, 62, 62, 12, 83, geometry, 1, f.directionBlend, f.strain);
+        DKSiriaiLiquidApplyRebound(&shape, p - geometry, 328, 62, 83);
+        return shape.width;
+    }
+    return DKTikTokDockShapeLiquid(254, 62, 205.74, 62, 12, 1, 83, p, 0, 0, f.directionBlend, 0, 0, NULL)
+        .capsuleWidth;
+}
+
+static Result simulate(Gesture g, int rate, int siri, FILE *frames) {
+    which = g.id;
+    currentRate = rate;
+    currentStyle = siri;
+    double dt = 1.0 / rate;
+    DKDockMotion motion;
+    DKDockMotionReset(&motion, siri, g.compact);
+    DKDockMotionBegin(&motion, g.compact, 0.0, g.origin);
+    DKFeedPanState pan;
+    DKFeedPanReset(&pan, g.compact, 0, g.compact);
+    int inputs = (int)lround(g.duration * rate);
+    double lastY = 0, speed = 0, tRelease = 0, end = g.compact;
+    int grabbed = 0, finalRelease = 0;
+    Result r = {0};
+    r.reverseMs = -1.0;
+    double previousWidth = capsule_width(g.compact, motion.frame, siri);
+    for (int n = 1; n < inputs + rate * 3; n++) {
+        double t = n * dt;
+        DKDockFrame prev = motion.frame;
+        if (n <= inputs) {
+            double u = (double)n / inputs;
+            // Reverse at 50%; no pause or synthetic zero-speed sample.
+            double y = g.amplitude * (g.reverse ? (u <= .5 ? 2 * u : 1 - 3 * (u - .5)) : u);
+            speed = (y - lastY) / dt;
+            lastY = y;
+            DKFeedPanDecision d = DKFeedPanStep(&pan, 0, y, speed, -y, motion.frame.progress, 0);
+            double macro = d.action == DKFeedPanActionUpdate
+                               ? (siri ? DKSiriaiPanTarget(&pan, y, d.dragTarget) : d.tiktokDragTarget)
+                               : motion.macroGoal;
+            DKDockMotionInput(&motion, macro, y, speed, g.origin, 1 + t);
+            if (motion.frame.phase == DKDockReversing) {
+                r.seenReversing = 1;
+            }
+            if (motion.frame.phase == DKDockTracking) {
+                r.seenTracking = 1;
+            }
+        } else if (n == inputs + 1) {
+            DKFeedPanDecision d = DKFeedPanStep(&pan, 0, lastY, speed, -lastY, motion.frame.progress, 1);
+            end = d.targetCompact;
+            r.releaseTrackingError = fabs(prev.progress - motion.macroGoal);
+            DKDockMotionRelease(&motion, end, speed, d.action != DKFeedPanActionCommit);
+            CHECK(motion.frame.progress == prev.progress && motion.frame.shellY == prev.shellY);
+            CHECK(motion.frame.velocity == prev.velocity && motion.frame.shellVelocity == prev.shellVelocity);
+            r.releaseSpeed = speed;
+            r.releaseProgress = prev.progress;
+            r.releasePhase = motion.frame.phase;
+            r.nearAtRelease = fabs(DKDockEdgeOffset(prev, g.origin, 0));
+            tRelease = t - dt;
+            finalRelease = !g.regrab;
+        } else if (g.regrab && !grabbed && t >= tRelease + 0.105) {
+            // Catch a moving presentation sample, as UIKit may present an older
+            // display transform. All child offsets must stay continuous at contact.
+            double p = prev.progress - 0.001, shell = prev.shellY + 0.021;
+            DKDockMotionBegin(&motion, p, shell, 1.0 - g.origin);
+            CHECK(fabs(motion.frame.progress - p) < 1e-12 && fabs(motion.frame.shellY - shell) < 1e-12);
+            CHECK(motion.frame.iconLagY == prev.iconLagY && motion.frame.pillLagY == prev.pillLagY);
+            CHECK(motion.frame.leftStrain == prev.leftStrain && motion.frame.highlightX == prev.highlightX);
+            CHECK(motion.frame.velocity == prev.velocity);
+            grabbed = r.regrab = 1;
+        } else if (grabbed && !finalRelease) {
+            double y = -fmin(8.0, (t - tRelease - .105) * 55);
+            DKDockMotionInput(&motion, motion.grabProgress + (-y * .006), y, -55, 1.0 - g.origin, 1 + t);
+            if (t - tRelease > .26) {
+                end = 1;
+                DKDockMotionRelease(&motion, end, -55, 0);
+                tRelease = t;
+                finalRelease = 1;
+            }
+        }
+        DKDockFrame f = DKDockMotionStep(&motion, dt);
+        check_frame(f, prev, siri, dt, &r);
+        double width = capsule_width(f.progress, f, siri);
+        double targetWidth = capsule_width(motion.macroGoal, f, siri);
+        if (n <= inputs) {
+            r.maxTrackingError = fmax(r.maxTrackingError, fabs(f.progress - motion.macroGoal));
+            r.maxWidthError = fmax(r.maxWidthError, fabs(targetWidth - width));
+        }
+        if (g.reverse && t > g.duration * .5 && n <= inputs && r.reverseMs < 0 &&
+            (g.amplitude < 0 ? (width > previousWidth + .005 && f.velocity < -.015)
+                             : (width < previousWidth - .005 && f.velocity > .015))) {
+            r.reverseMs = (t - g.duration * .5) * 1000.0;
+        }
+        previousWidth = width;
+        if (frames) {
+            fprintf(frames,
+                    "%s\t%s\t%d\t%.6f\t%d\t%.4f\t%.3f\t%.3f\t%.7f\t%.5f\t%.4f\t%.5f\t%.4f\t%.3f\t%.6f\t%."
+                    "6f\t%.6f\t%.6f\t%.6f\t%.6f\t%.6f\t%.6f\t%.6f\t%.6f\t%.6f\t%d\t%.7f\t%.5f\t%.5f\n",
+                    g.id, siri ? "SiriAI" : "TikTok", rate, t, f.phase, f.fingerY, f.fingerVelocity,
+                    f.fingerAcceleration, f.progress, f.velocity, f.acceleration, f.shellY, f.shellVelocity,
+                    f.shellAcceleration, f.strain, DKDockEdgeOffset(f, 0, 0), DKDockEdgeOffset(f, .5, 0),
+                    DKDockEdgeOffset(f, 1, 0), DKDockEdgeOffset(f, 0, 1), DKDockEdgeOffset(f, 1, 1),
+                    f.iconLagY, f.pillLagY, f.originX, f.highlightX, f.highlight, f.settled, motion.macroGoal,
+                    width, targetWidth);
+        }
+        if (finalRelease && f.phase == DKDockRest) {
+            r.settle = t - tRelease;
+            r.landingError = fabs(f.progress - end) + fabs(f.shellY);
+            CHECK(r.landingError < 1e-12);
+            CHECK(f.iconLagY == 0 && f.pillLagY == 0 && f.highlight == 0 && f.velocity == 0);
+            break;
+        }
+    }
+    CHECK(r.settle > 0 && r.settle < 1.9 && r.seenTracking);
+    CHECK(r.maxTrackingError < 0.01 && r.releaseTrackingError < 0.001);
+    CHECK(r.maxWidthError < 2.5);
+    if (g.reverse) {
+        CHECK(r.seenReversing && r.reverseMs > 0 && r.reverseMs <= dt * 2000.0 + 0.01);
+    }
+    if (g.regrab) {
+        CHECK(r.regrab);
+    }
+    return r;
+}
+
+static void compare_cadence_and_hold(void) {
+    which = "same samples & stationary hold";
+    for (int siri = 0; siri <= 1; siri++) {
+        DKDockMotion m[3];
+        for (int i = 0; i < 3; i++) {
+            DKDockMotionReset(&m[i], siri, 0);
+            DKDockMotionBegin(&m[i], 0, 0, .12);
+        }
+        for (int n = 1; n <= 42; n++) {
+            double y = n < 18 ? -n * .9 : -15.3 + (n - 17) * .82;
+            for (int i = 0; i < 3; i++) {
+                DKDockMotionInput(&m[i], fmin(1.0, fabs(y) / 95), y, n < 18 ? -27 : 24.6, .12, n / 30.0);
+                for (int k = 0; k < (1 << i); k++) {
+                    DKDockMotionStep(&m[i], 1.0 / (30 * (1 << i)));
+                }
+            }
+            for (int i = 1; i < 3; i++) {
+                CHECK(fabs(m[0].frame.shellY - m[i].frame.shellY) < .005);
+                CHECK(fabs(m[0].frame.progress - m[i].frame.progress) < .001);
+                CHECK(fabs(m[0].frame.leftStrain - m[i].frame.leftStrain) < .002);
+            }
+        }
+        for (int i = 0; i < 3; i++) {
+            for (int n = 0; n < 400; n++) {
+                DKDockMotionStep(&m[i], 1.0 / 120);
+            }
+            CHECK(m[i].held && m[i].frame.settled);
+            double shown = m[i].frame.progress;
+            DKDockMotionInput(&m[i], .99, -40, -150, .12, 3);
+            CHECK(!m[i].frame.settled);
+            DKDockFrame hitched = DKDockMotionStep(&m[i], .110);
+            CHECK(isfinite(hitched.progress) && hitched.progress > shown && hitched.progress < 1.1);
+            CHECK(DKDockMotionStep(&m[i], NAN).progress == hitched.progress);
+        }
+    }
+}
+
+static void check_midstroke_release(void) {
+    which = "midstroke flick and interrupted return";
+    for (int siri = 0; siri <= 1; ++siri) {
+        for (int compact = 0; compact <= 1; ++compact) {
+            for (int reverse = 0; reverse <= 1; ++reverse) {
+                DKDockMotion m;
+                DKDockMotionReset(&m, siri, compact);
+                DKDockMotionBegin(&m, compact, 0.0, 0.75);
+                double sign = compact ? -1.0 : 1.0;
+                double dt = 1.0 / 120.0;
+                for (int n = 1; n <= 4; ++n) {
+                    DKDockMotionInput(&m, compact + sign * n * 0.15, -sign * n * 5, -sign * 600.0, 0.75,
+                                      1.0 + n * dt);
+                    DKDockMotionStep(&m, dt);
+                }
+                double goal = reverse ? compact : 1 - compact;
+                DKDockFrame held = m.frame;
+                CHECK(fabs(held.velocity) > 15.0);
+                DKDockMotionRelease(&m, goal, -sign * 600, 0);
+                CHECK(m.frame.velocity == held.velocity && m.frame.progress == held.progress);
+                Result measurements = {0};
+                for (int n = 0; n < 240 && !m.frame.settled; ++n) {
+                    DKDockFrame previous = m.frame;
+                    DKDockFrame f = DKDockMotionStep(&m, dt);
+                    check_frame(f, previous, siri, dt, &measurements);
+                }
+                CHECK(m.frame.settled && m.frame.progress == goal);
+                CHECK(measurements.maxOvershoot < 0.05);
+            }
+        }
+    }
+}
+
+int main(int argc, char **argv) {
+    FILE *frames = argc > 1 ? fopen(argv[1], "w") : NULL;
+    FILE *summary = argc > 2 ? fopen(argv[2], "w") : NULL;
+    if ((argc > 1 && !frames) || (argc > 2 && !summary)) {
+        return 2;
+    }
+    if (frames) {
+        fputs("case\tstyle\tHz\tt_s\tphase\tfinger_y_pt\tfinger_v_pt_s\tfinger_a_pt_s2\tprogress\tprogress_v_"
+              "s\tprogress_a_s2\tshell_y_pt\tshell_v_pt_s\tshell_a_pt_s2\tstrain\ttop_left_pt\ttop_center_"
+              "pt\ttop_right_pt\tbottom_left_pt\tbottom_right_pt\ticon_lag_pt\tpill_lag_pt\torigin_"
+              "x\thighlight_x\thighlight\tsettled\tmacro_target\trender_width_pt\ttarget_width_pt\n",
+              frames);
+    }
+    if (summary) {
+        fputs("case\tstyle\tHz\tpeak_progress_v\tpeak_progress_a\tpeak_shell_y\tpeak_shell_v\tpeak_shell_"
+              "a\tpeak_child_lag_pt\tpeak_left_top_pt\tpeak_right_top_pt\tnear_at_release_pt\trelease_speed_"
+              "pt_s\trelease_progress\trelease_phase\treverse_latency_ms\tpeak_endpoint_overshoot\tland_"
+              "error\tsettle_s\tmax_tracking_error\tmax_width_error_pt\trelease_tracking_error\n",
+              summary);
+    }
+    for (int siri = 0; siri <= 1; siri++) {
+        for (int rate = 30; rate <= 120; rate *= 2) {
+            Result r[sizeof(gestures) / sizeof(*gestures)];
+            for (size_t j = 0; j < sizeof(r) / sizeof(*r); j++) {
+                r[j] = simulate(gestures[j], rate, siri, frames);
+                Result x = r[j];
+                if (summary) {
+                    fprintf(summary,
+                            "%s\t%s\t%d\t%.5f\t%.4f\t%.5f\t%.4f\t%.4f\t%.5f\t%.5f\t%.5f\t%.5f\t%.3f\t%.6f\t%"
+                            "d\t%.3f\t%.6f\t%.3g\t%.5f\t%.7f\t%.5f\t%.7f\n",
+                            gestures[j].id, siri ? "SiriAI" : "TikTok", rate, x.maxSpeed, x.maxAccel,
+                            x.maxShell, x.maxShellSpeed, x.maxShellAccel, x.maxLag, x.leftPeak, x.rightPeak,
+                            x.nearAtRelease, x.releaseSpeed, x.releaseProgress, x.releasePhase, x.reverseMs,
+                            x.maxOvershoot, x.landingError, x.settle, x.maxTrackingError, x.maxWidthError,
+                            x.releaseTrackingError);
+                }
+            }
+            CHECK(fabs(r[6].leftPeak - r[6].rightPeak) < 1e-10);
+            CHECK(r[7].leftPeak > 2.0 * r[7].rightPeak && r[8].rightPeak > 2.0 * r[8].leftPeak);
+            CHECK(fabs(r[7].leftPeak - r[8].rightPeak) < 1e-8);
+            CHECK(r[9].maxShell > .08 && r[10].maxShell > .08 && r[9].maxLag > 0);
+            CHECK(r[2].maxSpeed > r[0].maxSpeed && r[3].maxSpeed > r[1].maxSpeed);
+        }
+    }
+    compare_cadence_and_hold();
+    check_midstroke_release();
+    if (frames) {
+        fclose(frames);
+    }
+    if (summary) {
+        fclose(summary);
+    }
+    DKDockMotion m;
+    DKDockMotionReset(&m, 0, 0);
+    DKDockMotionBegin(&m, 0, 0, .35);
+    double sum = 0;
+    clock_t begin = clock();
+    for (int i = 1; i <= 120000; i++) {
+        double y = 18 * sin(i * .036);
+        DKDockMotionInput(&m, .2 - .008 * y, y, 78 * cos(i * .036), .35, i / 120.0);
+        sum += DKDockMotionStep(&m, 1.0 / 120).shellY;
+    }
+    double us = (double)(clock() - begin) * 1e6 / CLOCKS_PER_SEC / 120000;
+    printf("PASS %u checks | 84 A-L traces | 30/60/120 Hz | 120000 continuous input+step mean %.3f us on "
+           "this host (checksum %.4f)\n",
+           assertions, us, sum);
+    return 0;
+}

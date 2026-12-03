@@ -14,6 +14,7 @@
 #import "DKProgressTime.h"
 #import "DKPlaybackClean.h"
 #import "DKPlaybackCleanRules.h"
+#import "DKPlaybackCatalog.h"
 #import "DKInfoLongPressCopy.h"
 #import "DKPublishInfo.h"
 #import "DKInfoAppearance.h"
@@ -90,8 +91,6 @@ BOOL DKPublishInfoOwnsTimestampElement(id element) { return NO; }
 @implementation AWELandscapeFeedEntryView
 @end
 
-void DKPlaybackCleanApplyStack(AWEElementStackView *stack) {}
-void DKPlaybackCleanRestoreSmartStack(AWEElementStackView *stack) {}
 void DKInfoLongPressCopyApplyStack(AWEElementStackView *stack) {}
 void DKPublishInfoApplyStack(UIView *stack) {}
 void DKSettingsRegister(NSString *key, DKSettingItemBuilder builder) {}
@@ -104,6 +103,8 @@ void DKPlaybackOverlayLayoutProgress(UIView *container) {}
 void DKProgressTimeLayoutContainer(UIView *container) {}
 void DKInteractionIconsRefresh(void) {}
 UIViewController *DKSettingsCurrentPage(void) { return nil; }
+static __weak UIViewController *fixtureLastObservedPage;
+UIViewController *DKFeedPagingLastObservedPage(void) { return fixtureLastObservedPage; }
 id DKFilterObject(id object, SEL selector) {
     return [object respondsToSelector:selector] ? ((id (*)(id, SEL))objc_msgSend)(object, selector) : nil;
 }
@@ -160,9 +161,6 @@ BOOL DKPrefBool(NSString *key) { return [key isEqual:DKKeyPlaybackBottomBarTrans
 DKDisplayMode DKPrefDisplayMode(NSString *key) { return DKDisplayModeShow; }
 BOOL DKPlaybackOverlayIsPureControl(UIView *view) { return pureMode; }
 BOOL DKPlaybackOverlayActive(void) { return glassOn || fullscreenOn; }
-BOOL DKPlaybackCatalogStackIsBottom(UIView *stack) {
-    return [stack.accessibilityLabel isEqualToString:@"bottom"];
-}
 UIViewController *DKPlayInteractionControllerForView(UIView *view) {
     for (UIResponder *p = view.nextResponder; p; p = p.nextResponder) {
         if ([p isKindOfClass:AWEPlayInteractionViewController.class]) return (id)p;
@@ -231,6 +229,12 @@ UIViewController *DKPlayInteractionControllerForView(UIView *view) {
 }
 @end
 
+@interface FixtureSmartFeedOwner : AWEFeedTableViewController
+@property (nonatomic, weak) UIViewController *currentInteractionController;
+@end
+@implementation FixtureSmartFeedOwner
+@end
+
 @interface FixtureCleanPlayer : NSObject
 @property (nonatomic, strong) AWEAwemeModel *model;
 @property (nonatomic, getter=isPlaying) BOOL playing;
@@ -238,6 +242,11 @@ UIViewController *DKPlayInteractionControllerForView(UIView *view) {
 @property (nonatomic, getter=isPlayerInStall) BOOL stalled;
 @end
 @implementation FixtureCleanPlayer
+@end
+@interface FixtureCleanMerge : FixtureCleanPlayer
+@property (nonatomic, strong) FixtureCleanPlayer *playerViewController;
+@end
+@implementation FixtureCleanMerge
 @end
 
 @interface FixtureController : AWEPlayInteractionViewController
@@ -1222,9 +1231,10 @@ static void runSmartCleanSceneTests(UIViewController *host) {
     NSUserDefaults *store = NSUserDefaults.standardUserDefaults;
     NSString *domain = NSBundle.mainBundle.bundleIdentifier;
     NSDictionary *saved = [store persistentDomainForName:domain];
-    AWEFeedTableViewController *owner = [AWEFeedTableViewController new];
+    FixtureSmartFeedOwner *owner = [FixtureSmartFeedOwner new];
     FixtureFeedTable *table = [[FixtureFeedTable alloc] initWithFrame:host.view.bounds style:UITableViewStylePlain];
     owner.view = table;
+    owner.tableView = (id)table;
     mountSmartSceneController(owner, host, host.view);
     FixtureController *page = [FixtureController new];
     mountSmartSceneController(page, owner, table);
@@ -1232,6 +1242,8 @@ static void runSmartCleanSceneTests(UIViewController *host) {
     AWECommentContainerViewController *comment = [AWECommentContainerViewController new];
     UIView *target = [[UIView alloc] initWithFrame:CGRectMake(12, 12, 70, 30)];
     [page.view addSubview:target];
+    owner.currentInteractionController = page;
+    fixtureLastObservedPage = page;
     page.isDisplaying = YES;
     page.model = model;
     fixtureImmersiveTable = table;
@@ -1254,6 +1266,55 @@ static void runSmartCleanSceneTests(UIViewController *host) {
         expect(DKSmartCleanCurrentScene() == DKSmartCleanSceneHome
                && DKSmartCleanRuleForView(target, @"feed.featured-recommendation").visibility == DKSmartCleanVisibilityHide,
                @"a displaying video in the selected recommended table resolves as Home");
+
+        DKSmartCleanApplyModeSelection(store, DKSmartCleanModeLight);
+        AWEElementStackView *lateStack = [[AWEElementStackView alloc] initWithFrame:CGRectMake(0, 0, 150, 30)];
+        [page.view addSubview:lateStack];
+        expect(!DKPlaybackCatalogStackIsBottom(lateStack), @"unassigned stack has no bottom role");
+        page.bottom = lateStack;
+        expect(DKPlaybackCatalogStackIsBottom(lateStack), @"late assignment supersedes the previous role");
+        FixtureBadgeRow *lateRow = [FixtureBadgeRow new];
+        lateRow.element = [AWEPlayInteractionTagsElementV2 new];
+        UILabel *lateLabel = [UILabel new];
+        [lateRow addSubview:lateLabel];
+        [lateStack addArrangedSubview:lateRow];
+        [lateStack layoutIfNeeded];
+        lateLabel.text = @"共 42 人推荐";
+        [lateRow setNeedsLayout];
+        [lateRow layoutIfNeeded];
+        expect(lateRow.hidden, @"a late-bound badge collapses on its own layout in Lightweight");
+        void (^flushUI)(void) = ^{
+            [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.025]];
+        };
+        for (NSNumber *choice in @[@(DKSmartCleanModeImmersive), @(DKSmartCleanModeNative), @(DKSmartCleanModeLight)]) {
+            DKSmartCleanApplyModeSelection(store, choice.integerValue);
+            flushUI();
+            expect(lateRow.hidden == (choice.integerValue != DKSmartCleanModeNative),
+                   @"switching modes updates the already mounted badge");
+        }
+        DKSmartCleanApplyMasterEnabled(store, NO);
+        flushUI();
+        expect(!lateRow.hidden, @"turning Lightweight off restores the mounted badge");
+        DKSmartCleanApplyMasterEnabled(store, YES);
+        flushUI();
+        expect(lateRow.hidden, @"turning Lightweight on applies the stored mode");
+        DKSmartCleanPageDidDisappear(page);
+        DKSmartCleanFeedOwnerDidSettle(owner);
+        mountSmartSceneController(comment, host, host.view);
+        DKSmartCleanCommentDidChange(comment, YES);
+        unmountSmartSceneController(comment);
+        DKSmartCleanCommentDidChange(comment, NO);
+        [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationWillResignActiveNotification object:nil];
+        [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationDidBecomeActiveNotification object:nil];
+        flushUI();
+        expect(lateRow.hidden && DKSmartCleanPlaybackPageInWindow(table.window) == page,
+               @"Lightweight returns to the current cell after page, comment and foreground transitions");
+        lateLabel.text = @"朋友分享";
+        DKPlaybackCleanRowDidLayout(lateRow);
+        expect(!lateRow.hidden, @"reusing the same row for unrelated content restores it");
+        [lateStack removeFromSuperview];
+        page.bottom = nil;
+        DKSmartCleanApplyModeSelection(store, DKSmartCleanModeImmersive);
 
         page.isPreload = YES;
         expect(DKSmartCleanRuleForView(target, @"feed.promotion").visibility == DKSmartCleanVisibilityInherit,
@@ -1376,6 +1437,77 @@ static void runSmartCleanSceneTests(UIViewController *host) {
         DKSmartCleanPagePlayerEvent(page, player, NO, NO);
         advance(0.12);
         expect(DKSmartCleanIsImmersiveCoreActiveForPage(page), @"stable new player enters on its own deadline");
+        FixtureCleanMerge *merge = [FixtureCleanMerge new];
+        merge.model = model;
+        merge.playing = merge.ready = YES;
+        merge.playerViewController = player;
+        page.videoDelegate = merge;
+        DKSmartCleanPagePlayerEvent(page, player, NO, YES);
+        expect(!DKSmartCleanIsImmersiveCoreActiveForPage(page), @"new merge starts its own interval");
+        advance(0.04);
+        FixtureCleanPlayer *replacement = [FixtureCleanPlayer new];
+        replacement.model = model;
+        replacement.playing = YES;
+        merge.playerViewController = replacement;
+        // No callback. The old deadline must discover same-work leaf replacement itself.
+        advance(0.06);
+        expect(!DKSmartCleanIsImmersiveCoreActiveForPage(page), @"unready replacement cannot use prior leaf or merge readiness");
+        DKSmartCleanPagePlayerEvent(page, player, NO, YES);
+        advance(0.12);
+        expect(!DKSmartCleanIsImmersiveCoreActiveForPage(page), @"late same-work old leaf cannot supply the new first frame");
+        replacement.ready = YES;
+        DKSmartCleanPagePlayerEvent(page, replacement, NO, YES);
+        advance(0.04);
+        expect(!DKSmartCleanIsImmersiveCoreActiveForPage(page), @"new ready leaf waits the full interval");
+        advance(0.06);
+        expect(DKSmartCleanIsImmersiveCoreActiveForPage(page), @"replacement ready leaf can enter");
+        DKSmartCleanWindowSetTouching(target.window, YES);
+        DKSmartCleanWindowSetTouching(target.window, NO);
+        advance(0.04);
+        merge.playerViewController = player;
+        advance(0.06);
+        expect(!DKSmartCleanIsImmersiveCoreActiveForPage(page), @"silent ready-to-ready replacement invalidates previous deadline");
+        advance(0.12);
+        expect(DKSmartCleanIsImmersiveCoreActiveForPage(page), @"replacement deadline re-arms without another event");
+        page.videoDelegate = player;
+        // A real 41.2 dump lost the window's playback owner while the feed stayed selected.
+        DKSmartCleanPageDidDisappear(page);
+        expect(!DKSmartCleanPlaybackPageInWindow(target.window)
+               && ![DKSmartCleanCurrentSceneReason() containsString:@"正向来源确认"],
+               @"a released session cannot report the former source as a current match");
+        page.isDisplaying = NO;
+        DKSmartCleanPagePlayerEvent(page, player, NO, YES);
+        expect(DKSmartCleanPlaybackPageInWindow(target.window) == page && DKSmartCleanCurrentScene() == DKSmartCleanSceneHome,
+               @"a current native player event rebinds the mounted page before its isDisplaying flag arrives");
+        FixtureController *neighbor = [FixtureController new];
+        neighbor.model = [FixtureSmartModel new];
+        neighbor.model.itemID = @"104";
+        neighbor.isDisplaying = YES;
+        mountSmartSceneController(neighbor, owner, table);
+        DKSmartCleanPlaybackDidChange(neighbor, YES);
+        DKSmartCleanPageDidDisappear(neighbor);
+        expect(DKSmartCleanPlaybackPageInWindow(target.window) == page,
+               @"late callbacks from another mounted feed cell cannot displace the selected work");
+        advance(0.12);
+        expect(DKSmartCleanIsImmersiveCoreActiveForPage(page), @"rebound current work enters after idle");
+        DKSmartCleanPageDidDisappear(page);
+        DKSmartCleanFeedSetTransitioning(table, YES);
+        DKSmartCleanFeedSetTransitioning(table, NO);
+        expect(DKSmartCleanPlaybackPageInWindow(target.window) == page,
+               @"native scrolling completion recovers missing window binding");
+        DKSmartCleanPageDidDisappear(page);
+        DKSmartCleanConfigurationDidChange();
+        expect(DKSmartCleanPlaybackPageInWindow(target.window) == page,
+               @"an enabled mode recovers an already-mounted table without another preference toggle");
+        DKSmartCleanFeedSetTransitioning(table, YES);
+        DKSmartCleanPageDidDisappear(page);
+        NSUInteger configBeforeReturn = DKSmartCleanConfigVersion();
+        DKSmartCleanPlaybackEnvironmentDidChange();
+        advance(0.12);
+        expect(DKSmartCleanIsImmersiveCoreActiveForPage(page) && DKSmartCleanConfigVersion() == configBeforeReturn,
+               @"returning to the settled table clears an interrupted drag and uses the already-loaded configuration");
+        unmountSmartSceneController(neighbor);
+        page.isDisplaying = YES;
         DKSmartCleanPageSetProgressSliding(page, YES);
         expect(!DKSmartCleanIsImmersiveCoreActiveForPage(page), @"progress tracking reveals");
         DKSmartCleanPageSetProgressSliding(page, NO);
@@ -1645,9 +1777,31 @@ static void runTests(UIViewController *host) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         NSString *result;
         @try {
-            runTests(host);
-            result = [NSString stringWithFormat:@"PASS %lu UIKit playback layout and hit checks (%lu Smart Clean)",
-                      (unsigned long)checks, (unsigned long)smartCleanChecks];
+            NSArray *args = NSProcessInfo.processInfo.arguments;
+            NSUInteger marker = [args indexOfObject:@"--clean-relaunch"];
+            if (marker != NSNotFound && marker + 1 < args.count) {
+                NSString *stage = args[marker + 1];
+                NSUserDefaults *store = NSUserDefaults.standardUserDefaults;
+                if ([stage isEqual:@"seed"]) {
+                    DKSmartCleanPolicyResetAll();
+                    DKSmartCleanApplyModeSelection(store, DKSmartCleanModeLight);
+                } else {
+                    NSArray *modes = @[@"native", @"light", @"immersive"];
+                    NSUInteger expected = [modes indexOfObject:stage];
+                    expect(expected != NSNotFound && DKSmartCleanEnabled() && DKSmartCleanCurrentMode() == (NSInteger)expected,
+                           @"a cold process reads the persisted preset");
+                    DKSmartCleanRule badge = DKSmartCleanResolve(DKSmartCleanSceneHome, @"feed.recommend-count");
+                    expect((badge.visibility == DKSmartCleanVisibilityHide) == (expected != DKSmartCleanModeNative),
+                           @"a cold process resolves visibility without opening settings");
+                    if (expected == DKSmartCleanModeLight) DKSmartCleanApplyModeSelection(store, DKSmartCleanModeImmersive);
+                    if (expected == DKSmartCleanModeImmersive) DKSmartCleanApplyModeSelection(store, DKSmartCleanModeNative);
+                }
+                result = [@"PASS cold launch " stringByAppendingString:stage];
+            } else {
+                runTests(host);
+                result = [NSString stringWithFormat:@"PASS %lu UIKit playback layout and hit checks (%lu Smart Clean)",
+                          (unsigned long)checks, (unsigned long)smartCleanChecks];
+            }
         }
         @catch (NSException *error) { result = [@"FAIL " stringByAppendingString:error.description]; }
         NSLog(@"%@", result);

@@ -22,6 +22,9 @@ DKSmartFeedScene DKFeedPagingSceneForController(UIViewController * _Nullable con
 /// 记录当前在屏播放交互控制器与作品（仅弱引用控制器与视图，不长期持有已销毁对象）。
 void DKFeedPagingUpdateActiveContext(UIViewController * _Nullable interactionVC, id _Nullable model);
 
+/// Last observed feed page; callers must verify native selection and window before use.
+UIViewController * _Nullable DKFeedPagingLastObservedPage(void);
+
 /// 当前在屏活跃作品 ID（弱上下文核对用）。
 NSString * _Nullable DKFeedPagingCurrentAwemeID(void);
 
