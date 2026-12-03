@@ -23,10 +23,12 @@
 
 - (void)layoutSubviews {
     // 行的显隐在布局前落定，栈按最终的可见行排布一次。
-    DKPlaybackCleanApplyStack(self);
+    DKSmartCleanPerformLayoutPass(self, ^{ DKPlaybackCleanApplyStack(self); });
     %orig;
-    DKInteractionAppearanceApplyStack(self);
-    DKInfoAppearanceApplyStack(self);
+    DKSmartCleanPerformLayoutPass(self, ^{
+        DKInteractionAppearanceApplyStack(self);
+        DKInfoAppearanceApplyStack(self);
+    });
     DKInfoLongPressCopyApplyStack(self);
     DKPublishInfoApplyStack(self);
     DKRelatedBarOffsetApplyStack(self);

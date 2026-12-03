@@ -27,12 +27,45 @@ typedef struct {
     DKDockAxis progress, shell, icon, pill;
     double macroGoal, grabProgress, grabShell, grabStrain, grip;
     double rawY, pullY, directionAnchor, sampleTime, fingerVelocity, fingerAcceleration;
+    double previousSampleInterval, sampleInterval, sampleStart, sampleElapsed, previousTargetDelta;
     double releaseSpeed, coastVelocity, releaseStrain, visualTime, lastInputTime;
-    int siriai, held, direction;
+    int siriai, held, direction, bridgingJump;
 } DKDockMotion;
 
 static inline double DKDockLimit(double value, double low, double high) {
     return fmax(low, fmin(value, high));
+}
+
+// Display timestamps identify actual refreshes. A predicted target timestamp
+// may move backwards when ProMotion changes cadence, so only use its interval
+// for the first refresh after waking the link.
+static inline double DKDockFrameDelta(double *previous, double timestamp, double target) {
+    double fallback = target - timestamp;
+    if (!isfinite(fallback) || fallback < 1.0 / 240.0 || fallback > 1.0 / 24.0)
+        fallback = 1.0 / 120.0;
+    if (!isfinite(timestamp) || timestamp <= *previous) return fallback;
+    double dt = *previous > 0.0 ? timestamp - *previous : fallback;
+    *previous = timestamp;
+    return fmin(dt, 0.25);
+}
+
+// Compare against the last pose actually submitted to CA. Accumulated small
+// movements eventually cross the threshold; a velocity-only decay does not
+// repaint every layer or trigger UIKit layout.
+static inline int DKDockVisibleFrameChanged(DKDockFrame old, DKDockFrame next) {
+    return fabs(next.progress - old.progress) > 0.00006
+        || fabs(next.shellY - old.shellY) > 0.012
+        || fabs(next.strain - old.strain) > 0.0015
+        || fabs(next.leftStrain - old.leftStrain) > 0.002
+        || fabs(next.centerStrain - old.centerStrain) > 0.002
+        || fabs(next.rightStrain - old.rightStrain) > 0.002
+        || fabs(next.iconLagY - old.iconLagY) > 0.012
+        || fabs(next.pillLagY - old.pillLagY) > 0.012
+        || fabs(next.highlight - old.highlight) > 0.0015
+        || fabs(next.directionBlend - old.directionBlend) > 0.0004
+        || ((fmax(old.highlight, next.highlight) > 0.002)
+            && (fabs(next.highlightX - old.highlightX) > 0.0003
+                || fabs(next.originX - old.originX) > 0.0003));
 }
 
 // Saturation limits inertial load, then velocity and displacement are integrated
@@ -58,9 +91,29 @@ static inline double DKDockBlend(double from, double to, double dt, double tau) 
 // exceptional input discontinuities without clipping velocity on reversal.
 static inline void DKDockTrackProgress(DKDockMotion *m, double dt) {
     DKDockAxis *p = &m->progress;
-    double gap = m->macroGoal - p->x;
+    double target = m->macroGoal;
+    m->sampleElapsed += dt;
+    if (m->sampleInterval > 1.25 * dt && m->sampleElapsed < m->sampleInterval) {
+        // A 60Hz pan driving a 120Hz screen otherwise consumes almost its
+        // entire displacement on one tick and stands still on the next.
+        // Spread a corroborated, same-direction sample over the available
+        // refreshes. Never extrapolate beyond the finger or delay a reversal.
+        double remaining = 1.0 - m->sampleElapsed / m->sampleInterval;
+        target -= DKDockLimit((target - m->sampleStart) * remaining, -0.012, 0.012);
+    }
+    double gap = target - p->x;
     double aMax = m->siriai ? 1750.0 : 2000.0;
     double vMax = m->siriai ? 38.0 : 42.0;
+    if (m->bridgingJump) {
+        // The 42pt host pan can first be delivered at its endpoint. In that
+        // case there were no intervening touch samples to transport. Traverse
+        // that one missing segment on the existing display driver.
+        dt = fmin(dt, 1.0 / 30.0);
+        aMax = m->siriai ? 205.0 : 240.0;
+        vMax = m->siriai ? 9.5 : 11.0;
+        double stoppingSpeed = 2.0 * fabs(gap) / (dt + sqrt(dt * dt + 2.0 * fabs(gap) / aMax));
+        vMax = fmin(vMax, stoppingSpeed);
+    }
     double distance = fmax(0.0, gap >= 0.0 ? 1.10 - p->x : p->x + 0.11);
     double brakeV = 2.0 * distance / (dt + sqrt(dt * dt + 2.0 * distance / aMax));
     double limit = fmin(vMax, brakeV);
@@ -70,6 +123,7 @@ static inline void DKDockTrackProgress(DKDockMotion *m, double dt) {
     p->v += DKDockLimit(wanted - p->v, -aMax * dt, aMax * dt);
     p->a = (p->v - previous) / dt;
     p->x += p->v * dt;
+    if (fabs(target - p->x) < 0.012 && fabs(p->v) < 2.5) m->bridgingJump = 0;
 }
 
 static inline void DKDockMotionReset(DKDockMotion *m, int siriai, double progress) {
@@ -109,6 +163,9 @@ static inline void DKDockMotionBegin(DKDockMotion *m, double presentedProgress,
     m->held = 1;
     m->rawY = m->pullY = m->fingerVelocity = m->fingerAcceleration = m->sampleTime = 0.0;
     m->directionAnchor = 0.0;
+    m->bridgingJump = 0;
+    m->previousSampleInterval = m->sampleInterval = m->previousTargetDelta = 0.0;
+    m->sampleElapsed = 0.0;
     m->lastInputTime = m->visualTime;
     m->coastVelocity = 0.0;
     m->direction = 0;
@@ -128,9 +185,26 @@ static inline void DKDockMotionInput(DKDockMotion *m, double macroTarget, double
     double last = m->fingerVelocity;
     m->fingerVelocity = DKDockBlend(last, speed, dt, 0.024);
     m->fingerAcceleration = DKDockLimit((m->fingerVelocity - last) / dt, -18000.0, 18000.0);
+    double target = DKDockLimit(macroTarget, -0.06, 1.05);
+    double change = target - m->macroGoal;
+    if ((fabs(change) > 0.60 || (m->sampleTime == 0.0 && fabs(change) > 0.45))
+        && fabs(target - m->progress.x) > 0.45) {
+        m->bridgingJump = 1;
+    } else if (change * m->previousTargetDelta < 0.0) {
+        m->bridgingJump = 0;
+    }
+    double interval = m->sampleTime > 0.0 ? sampleTimestamp - m->sampleTime : 0.0;
+    m->sampleInterval = (interval >= 1.0 / 240.0 && interval <= 1.0 / 24.0
+                         && fabs(interval - m->previousSampleInterval) < 0.25 * interval
+                         && change * m->previousTargetDelta > 0.0)
+        ? interval : 0.0;
+    m->previousSampleInterval = interval;
+    m->previousTargetDelta = change;
+    m->sampleStart = m->progress.x;
+    m->sampleElapsed = 0.0;
     if (isfinite(sampleTimestamp)) m->sampleTime = sampleTimestamp;
     m->lastInputTime = m->visualTime;
-    m->macroGoal = DKDockLimit(macroTarget, -0.06, 1.05);
+    m->macroGoal = target;
     m->pullY = DKDockLimit(m->pullY + delta, -48.0, 48.0);
     m->rawY = translationY;
     if (isfinite(gripX01)) m->grip = DKDockLimit(gripX01, 0.0, 1.0);

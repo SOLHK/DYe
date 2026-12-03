@@ -104,9 +104,7 @@ static NSString *DKCleanSmartComponentForRow(UIView *row, NSString **structuredI
     // 打通动态目录识别与 SmartClean 语义类别（含 microapp_anchor 如优酷完整版入口、openplatform_anchor:*、ec_shop 等）。
     NSString *catalogID = DKPlaybackCatalogRowIdentifier(row) ?: (DKCleanIsAnchorRow(row) ? DKCleanAnchorName(row) : nil);
     if (structuredIDOut) *structuredIDOut = catalogID;
-    NSString *catalogCategory = DKPlaybackCatalogRowSmartCategory(row);
-    if (catalogCategory.length) return catalogCategory;
-    return nil;
+    return DKPlaybackCatalogSmartCategoryForIdentifier(catalogID);
 }
 
 static void DKCleanApplySmartHidden(UIView *view, BOOL hidden, BOOL collapseLayout) {
@@ -531,7 +529,7 @@ void DKPlaybackCleanRowDidLayout(UIView *row) {
         || DKCleanIsAnchorRow(row)) {
         if (DKPlayInteractionControllerForView(row)) {
             DKCleanTrackStack((AWEElementStackView *)row.superview);
-            DKCleanApplyRow(row, enabled);
+            DKSmartCleanPerformLayoutPass(row, ^{ DKCleanApplyRow(row, enabled); });
         }
     }
 }

@@ -1,6 +1,7 @@
 #import "DKFeedDockTextLayout.h"
 #import "DKFeedDockTextGeometry.h"
 #import "DKViewAdjust.h"
+#import <objc/runtime.h>
 
 // The captured description view is a YYLabel. These are the layout and
 // coordinate-conversion selectors present on that native renderer.
@@ -20,6 +21,19 @@
 @end
 
 typedef void (^DKFeedDockFragment)(CGRect);
+
+@interface DKDockLabelFragments : NSObject
+@property(nonatomic, copy) id content;
+@property(nonatomic, strong) UIFont *font;
+@property(nonatomic) CGRect drawing;
+@property(nonatomic) NSInteger lines;
+@property(nonatomic) NSTextAlignment alignment;
+@property(nonatomic) NSLineBreakMode breakMode;
+@property(nonatomic, copy) NSArray<NSValue *> *rects;
+@end
+@implementation DKDockLabelFragments
+@end
+static char kDockLabelFragments;
 
 static void DKFeedDockEnumerateTextKit(NSLayoutManager *manager, NSTextContainer *container,
                                       CGPoint origin, CGRect clip, DKFeedDockFragment fragment) {
@@ -46,6 +60,14 @@ static void DKFeedDockEnumerateLabel(UILabel *label, DKFeedDockFragment fragment
 
     // Use native drawing bounds as the origin and cap. TextKit provides the
     // occupied fragments for the attributed runs and the configured line limit.
+    id content = label.attributedText.length ? (id)label.attributedText : label.text;
+    DKDockLabelFragments *cache = objc_getAssociatedObject(label, &kDockLabelFragments);
+    if (cache && CGRectEqualToRect(cache.drawing, drawing) && cache.lines == label.numberOfLines
+        && cache.alignment == label.textAlignment && cache.breakMode == label.lineBreakMode
+        && [cache.font isEqual:label.font] && [cache.content isEqual:content]) {
+        for (NSValue *value in cache.rects) fragment(value.CGRectValue);
+        return;
+    }
     NSMutableAttributedString *text = label.attributedText.mutableCopy;
     if (!text.length) text = [[NSMutableAttributedString alloc] initWithString:label.text];
     NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
@@ -65,12 +87,23 @@ static void DKFeedDockEnumerateLabel(UILabel *label, DKFeedDockFragment fragment
     container.lineBreakMode = label.lineBreakMode;
     [manager addTextContainer:container];
     [storage addLayoutManager:manager];
-    __block BOOL found = NO;
+    NSMutableArray<NSValue *> *rects = [NSMutableArray array];
     DKFeedDockEnumerateTextKit(manager, container, drawing.origin, drawing, ^(CGRect rect) {
-        found = YES;
-        fragment(rect);
+        [rects addObject:[NSValue valueWithCGRect:rect]];
     });
-    if (!found) fragment(drawing);
+    if (!rects.count) [rects addObject:[NSValue valueWithCGRect:drawing]];
+    if (!cache) {
+        cache = [DKDockLabelFragments new];
+        objc_setAssociatedObject(label, &kDockLabelFragments, cache, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    cache.content = content;
+    cache.drawing = drawing;
+    cache.lines = label.numberOfLines;
+    cache.alignment = label.textAlignment;
+    cache.breakMode = label.lineBreakMode;
+    cache.font = label.font;
+    cache.rects = rects;
+    for (NSValue *value in rects) fragment(value.CGRectValue);
 }
 
 static void DKFeedDockEnumerateText(UIView *view, DKFeedDockFragment fragment) {

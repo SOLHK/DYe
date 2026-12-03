@@ -87,7 +87,11 @@ static void DKInteractionCollectViews(UIView *root, NSString *className, NSMutab
 }
 
 static BOOL DKInteractionIsRightStack(AWEElementStackView *stack) {
-    if (!stack || !DKPlayInteractionControllerForView(stack)) return NO;
+    AWEPlayInteractionViewController *page = (id)DKPlayInteractionControllerForView(stack);
+    if (!stack || !page) return NO;
+    if ([page respondsToSelector:@selector(rightContainerView)] && page.rightContainerView == stack) return YES;
+    if (([page respondsToSelector:@selector(leftContainerView)] && page.leftContainerView == stack)
+        || ([page respondsToSelector:@selector(bottomContainerView)] && page.bottomContainerView == stack)) return NO;
     if ([stack.accessibilityLabel isEqualToString:@"right"]) return YES;
     if (DKInteractionContainsClass(stack, @"AWEPlayInteractionUserProfileContainerView")) return YES;
     if (DKInteractionContainsClass(stack, @"AWEPlayInteractionListenFeedView")) return YES;
@@ -315,8 +319,10 @@ void DKInteractionAppearanceApplyStack(AWEElementStackView *stack) {
     for (UIView *view in mutes) DKInteractionApplyMute(view, stack.bounds.size);
 
     // 每行按所含元素的比例贴右缘缩放，最底行以内容底边为锚，内容底边与进度条的间距保持 100% 时的值。
+    BOOL nativeScale = DKInteractionScale(DKKeyInteractionScale) == 1.0
+        && DKInteractionScale(DKKeyAvatarScale) == 1.0 && DKInteractionScale(DKKeyMusicScale) == 1.0;
     DKAdjustStackRows(stack, DKStackEdgeRight,
-                      ^CGFloat(UIView *row) { return DKInteractionRowScale(row); },
+                      ^CGFloat(UIView *row) { return nativeScale ? 1.0 : DKInteractionRowScale(row); },
                       ^CGFloat(UIView *row) { return DKInteractionRowContentBottom(row); });
     // 上移整栈：栈的 bounds 随之上移，命中范围与显示一致；父视图不裁剪且高度覆盖上移范围。
     DKAdjustTransform(stack, CGAffineTransformMakeTranslation(0, -DKInteractionAppearanceOffset(stack)));

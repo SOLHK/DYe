@@ -260,6 +260,83 @@ static void check_midstroke_release(void) {
     }
 }
 
+static void check_sparse_touch_delivery(void) {
+    which = "coalesced touch and irregular display";
+    for (int siri = 0; siri <= 1; ++siri) {
+        for (int hz = 60; hz <= 120; hz *= 2) {
+            for (int compact = 0; compact <= 1; ++compact) {
+                DKDockMotion m;
+                DKDockMotionReset(&m, siri, compact);
+                DKDockMotionBegin(&m, compact, 0, .5);
+                double sign = compact ? -1.0 : 1.0;
+                double goal = 1.0 - compact;
+                DKFeedPanState pan;
+                DKFeedPanReset(&pan, compact, 0, compact);
+                // One native pan callback already covers a full 42pt stroke.
+                double y = -sign * 44;
+                DKFeedPanDecision d = DKFeedPanStep(&pan, 0, y, -sign * 1100, -y, compact, 0);
+                CHECK(d.action == DKFeedPanActionUpdate);
+                double target = siri ? DKSiriaiPanTarget(&pan, y, d.dragTarget) : d.tiktokDragTarget;
+                DKDockMotionInput(&m, target, y, -sign * 1100, .5, 1.0);
+                double dt = 1.0 / hz;
+                DKDockFrame first = DKDockMotionStep(&m, dt);
+                CHECK(sign * (first.progress - compact) > .004);
+                for (int n = 1; n < hz / 30; ++n) {
+                    DKDockMotionStep(&m, dt);
+                }
+                double elapsed33 = sign * (m.frame.progress - compact);
+                CHECK(elapsed33 > .05 && elapsed33 < .35);
+                // A missed vsync must not drain the omitted stroke in one frame.
+                double beforeHitch = m.frame.progress;
+                DKDockMotionStep(&m, .052);
+                CHECK(fabs(m.frame.progress - beforeHitch) < .39);
+                for (int n = 0; n < hz / 4; ++n) {
+                    DKDockMotionStep(&m, dt);
+                }
+                CHECK(fabs(m.frame.progress - target) < .003);
+                DKDockMotionRelease(&m, goal, 0.0, 0);
+                int ticks = 0, submitted = 0;
+                DKDockFrame lastSubmitted = m.frame;
+                while (!m.frame.settled && ticks < 2 * hz) {
+                    DKDockFrame f = DKDockMotionStep(&m, dt);
+                    if (DKDockVisibleFrameChanged(lastSubmitted, f) || f.settled) {
+                        ++submitted;
+                        lastSubmitted = f;
+                    }
+                    ++ticks;
+                }
+                CHECK(m.frame.settled && submitted < ticks);
+            }
+        }
+        for (int inputHz = 30; inputHz <= 60; inputHz *= 2) {
+            DKDockMotion m;
+            DKDockMotionReset(&m, siri, 0);
+            DKDockMotionBegin(&m, 0, 0, .5);
+            double previous = 0.0;
+            for (int n = 1; n <= 18; ++n) {
+                DKDockMotionInput(&m, n * .009, -n * .5, -inputHz * .5, .5, 2 + (double)n / inputHz);
+                int displays = 120 / inputHz;
+                for (int k = 0; k < displays; ++k) {
+                    DKDockFrame f = DKDockMotionStep(&m, 1.0 / 120);
+                    double step = f.progress - previous;
+                    if (n > 3) {
+                        CHECK(step > 0.85 * .009 / displays && step < 1.15 * .009 / displays);
+                    }
+                    CHECK(f.progress <= m.macroGoal + 1e-8);
+                    previous = f.progress;
+                }
+            }
+            DKDockMotionInput(&m, m.macroGoal - .011, -8, 120, .5, 3.0);
+            CHECK(DKDockMotionStep(&m, 1.0 / 120).progress < previous);
+        }
+    }
+    double last = 0;
+    CHECK(fabs(DKDockFrameDelta(&last, 10, 10 + 1.0 / 120) - 1.0 / 120) < 1e-8);
+    CHECK(fabs(DKDockFrameDelta(&last, 10.010, 10.005) - .010) < 1e-8);
+    CHECK(fabs(DKDockFrameDelta(&last, 10.007, 10.015) - .008) < 1e-8);
+    CHECK(last == 10.010);
+}
+
 int main(int argc, char **argv) {
     FILE *frames = argc > 1 ? fopen(argv[1], "w") : NULL;
     FILE *summary = argc > 2 ? fopen(argv[2], "w") : NULL;
@@ -306,6 +383,7 @@ int main(int argc, char **argv) {
     }
     compare_cadence_and_hold();
     check_midstroke_release();
+    check_sparse_touch_delivery();
     if (frames) {
         fclose(frames);
     }

@@ -153,11 +153,12 @@ static void DKAdjustApplyDockTransform(UIView *view, DKAdjustDockTransformState 
 void DKAdjustTransform(UIView *view, CGAffineTransform delta) {
     if (!view) return;
     DKAdjustDockTransformState *dock = objc_getAssociatedObject(view, &kDKAdjustDockTransformKey);
+    NSValue *appliedValue = objc_getAssociatedObject(view, &kDKAdjustAppliedTransformKey);
+    if (!dock && !appliedValue && CGAffineTransformIsIdentity(delta)) return;
     CGAffineTransform current = view.transform;
     CGAffineTransform appearance = dock && DKAdjustDockTransformsEqual(current, dock.applied)
         ? dock.appearance : current;
 
-    NSValue *appliedValue = objc_getAssociatedObject(view, &kDKAdjustAppliedTransformKey);
     NSValue *baseValue = objc_getAssociatedObject(view, &kDKAdjustBaseTransformKey);
     CGAffineTransform original = appearance;
     if (appliedValue && baseValue && DKAdjustTransformEqual(appearance, appliedValue.CGAffineTransformValue)) {
@@ -270,8 +271,11 @@ void DKAdjustStackRows(UIStackView *stack, DKStackEdge edge,
     CGFloat shift = 0;
     for (UIView *row in rows.reverseObjectEnumerator) {
         if (row.hidden) continue;
-        CGFloat padding = CGRectGetMaxY(row.bounds) - contentBottomForRow(row);
-        shift = -padding * (1.0 - scaleForRow(row));
+        CGFloat scale = scaleForRow(row);
+        if (scale != 1.0) {
+            CGFloat padding = CGRectGetMaxY(row.bounds) - contentBottomForRow(row);
+            shift = -padding * (1.0 - scale);
+        }
         break;
     }
 

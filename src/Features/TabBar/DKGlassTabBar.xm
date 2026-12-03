@@ -122,6 +122,10 @@ static CFTimeInterval gFeedLastFrame;
 static CGFloat gFeedOvertravel;
 // A grab between display frames samples the pose that Core Animation is displaying.
 static DKDisplayedDock gPreviousDockPose, gLastDockPose;
+static DKDockFrame gSubmittedDockFrame;
+static CGFloat gSubmittedMaterial, gSubmittedBreath;
+static CGFloat gPublishedDockTop = CGFLOAT_MAX;
+static CGRect gDockPlatterInBar;
 static BOOL gHasDockPose;
 static __weak UIView *gDockSelection;
 static __weak CALayer *gDockLensCarrier;
@@ -1474,7 +1478,7 @@ static UIView *DKGlassFindKind(UIView *root, Class cls) {
 @property (nonatomic, weak) UIImageView *icon;
 @property (nonatomic, strong) UILabel *caption;
 @property (nonatomic, assign) NSUInteger itemIndex;
-@property (nonatomic) CGFloat iconMidY, iconHalfHeight, gripX;
+@property (nonatomic) CGFloat iconMidY, iconHalfHeight, gripX, layoutX;
 @end
 
 @implementation DKFeedDockItemView
@@ -1709,16 +1713,26 @@ static void DKGlassPlaceCollapsePlatter(UIView *collapse, CGFloat barWidth, CGFl
 // UIKit 在选中透镜内外各画一套按钮。按物理位置合并重复项，让两套标题对应同一个 tab，
 // 并按相邻列真实间距收敛标题最大宽度，防止不同标题长度或缩短胶囊时相邻项发生横向重叠。
 static void DKGlassPrepareFeedItems(UIView *platter, NSMutableArray<UIView *> *buttons) {
+    // Measure each button once, including the copy inside the selection lens.
+    for (UIView *button in buttons) {
+        DKFeedDockItemView *part = objc_getAssociatedObject(button, &kDKFeedDockItemKey);
+        if (!part) {
+            part = [DKFeedDockItemView new];
+            part.buttonLayer = button.layer;
+            objc_setAssociatedObject(button, &kDKFeedDockItemKey, part, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        part.layoutX = [platter convertPoint:button.center fromView:button.superview].x;
+    }
     [buttons sortUsingComparator:^NSComparisonResult(UIView *left, UIView *right) {
-        CGFloat ax = [platter convertPoint:left.center fromView:left.superview].x;
-        CGFloat bx = [platter convertPoint:right.center fromView:right.superview].x;
+        CGFloat ax = ((DKFeedDockItemView *)objc_getAssociatedObject(left, &kDKFeedDockItemKey)).layoutX;
+        CGFloat bx = ((DKFeedDockItemView *)objc_getAssociatedObject(right, &kDKFeedDockItemKey)).layoutX;
         return ax < bx ? NSOrderedAscending : (ax > bx ? NSOrderedDescending : NSOrderedSame);
     }];
 
     CGFloat minPitch = CGFLOAT_MAX;
     CGFloat prevUniqueX = -CGFLOAT_MAX;
     for (UIView *button in buttons) {
-        CGFloat x = [platter convertPoint:button.center fromView:button.superview].x;
+        CGFloat x = ((DKFeedDockItemView *)objc_getAssociatedObject(button, &kDKFeedDockItemKey)).layoutX;
         if (prevUniqueX == -CGFLOAT_MAX) {
             prevUniqueX = x;
         } else if (fabs(x - prevUniqueX) > 0.5) {
@@ -1735,7 +1749,8 @@ static void DKGlassPrepareFeedItems(UIView *platter, NSMutableArray<UIView *> *b
     NSInteger column = -1;
     CGFloat lastX = -CGFLOAT_MAX;
     for (UIView *button in buttons) {
-        CGFloat x = [platter convertPoint:button.center fromView:button.superview].x;
+        DKFeedDockItemView *part = objc_getAssociatedObject(button, &kDKFeedDockItemKey);
+        CGFloat x = part.layoutX;
         if (fabs(x - lastX) > 0.5) column++;
         lastX = x;
         if ((NSUInteger)column >= items.count) continue;
@@ -1747,12 +1762,6 @@ static void DKGlassPrepareFeedItems(UIView *platter, NSMutableArray<UIView *> *b
         id tabID = index < gItemTabIDs.count ? gItemTabIDs[index] : NSNull.null;
         BOOL captionWanted = showCaption && [tabID isKindOfClass:NSString.class] && DKTabBarHasIcon(tabID);
 
-        DKFeedDockItemView *part = objc_getAssociatedObject(button, &kDKFeedDockItemKey);
-        if (!part) {
-            part = [DKFeedDockItemView new];
-            part.buttonLayer = button.layer;
-            objc_setAssociatedObject(button, &kDKFeedDockItemKey, part, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
         if (part.icon != icon) part.icon = icon;
         part.itemIndex = index;
         part.gripX = (x - CGRectGetMinX(platter.bounds)) / MAX(1.0, CGRectGetWidth(platter.bounds));
@@ -2317,10 +2326,11 @@ static void DKGlassApplyDockOptics(DKTikTokLiquidOptics optics, BOOL lightPage, 
         // portion towards the actual grip; no mask or per-frame gradient allocation.
         CGFloat center = 0.13 + 0.74 * f.highlightX;
         CGFloat span = (siri ? 0.27 : 0.40) - 0.08 * activity;
-        gTikTokTopRimLayer.strokeStart = MAX(0.0, center - span);
-        gTikTokTopRimLayer.strokeEnd = MIN(1.0, center + span);
-        gTikTokBottomRimLayer.strokeStart = MAX(0.0, 1.0 - center - span);
-        gTikTokBottomRimLayer.strokeEnd = MIN(1.0, 1.0 - center + span);
+        CGFloat start = MAX(0.0, center - span), end = MIN(1.0, center + span);
+        if (fabs(gTikTokTopRimLayer.strokeStart - start) > 0.0004) gTikTokTopRimLayer.strokeStart = start;
+        if (fabs(gTikTokTopRimLayer.strokeEnd - end) > 0.0004) gTikTokTopRimLayer.strokeEnd = end;
+        if (fabs(gTikTokBottomRimLayer.strokeStart - (1.0 - end)) > 0.0004) gTikTokBottomRimLayer.strokeStart = 1.0 - end;
+        if (fabs(gTikTokBottomRimLayer.strokeEnd - (1.0 - start)) > 0.0004) gTikTokBottomRimLayer.strokeEnd = 1.0 - start;
         if (!gTikTokRimColorApplied || lightPage != gTikTokLastRimLight) {
             CGColorRef stroke = [UIColor colorWithWhite:(lightPage ? 0.96 : 1.0) alpha:1.0].CGColor;
             if (gTikTokTopRimLayer) gTikTokTopRimLayer.strokeColor = stroke;
@@ -2357,16 +2367,18 @@ static void DKGlassApplyDockOptics(DKTikTokLiquidOptics optics, BOOL lightPage, 
         gTikTokLastBotOpacity = 0.0;
     }
 
-    BOOL liftShadow = !matte && gHostSide == DKTabBarCollapseSideFeed && optics.shadowOpacity > 0.002;
-    if (liftShadow && gPlatter && !CGRectIsEmpty(gPlatter.bounds)) {
+    BOOL liftShadow = !matte && gHostSide == DKTabBarCollapseSideFeed && optics.shadowOpacity > 0.002
+        && gPlatter && !CGRectIsEmpty(gDockPlatterInBar);
+    if (liftShadow) {
         if (!gDockEdgeShadow) {
             gDockEdgeShadow = [CALayer layer];
             [gBar.layer insertSublayer:gDockEdgeShadow atIndex:0];
         }
         // The shadow follows the bar transform as a sibling of its glass. A
         // narrow outline leaves the center transparent for the backdrop sample.
-        CGRect local = [gPlatter convertRect:gPlatter.bounds toView:gBar];
-        if (!CGRectEqualToRect(gDockEdgeShadow.bounds, (CGRect){CGPointZero, local.size})) {
+        CGRect local = gDockPlatterInBar;
+        if (fabs(gDockEdgeShadow.bounds.size.width - local.size.width) > 0.05
+            || fabs(gDockEdgeShadow.bounds.size.height - local.size.height) > 0.05) {
             gDockEdgeShadow.bounds = (CGRect){CGPointZero, local.size};
             UIBezierPath *outline = [UIBezierPath bezierPathWithRoundedRect:gDockEdgeShadow.bounds
                                                                cornerRadius:local.size.height * 0.5];
@@ -2376,7 +2388,7 @@ static void DKGlassApplyDockOptics(DKTikTokLiquidOptics optics, BOOL lightPage, 
             CGPathRelease(stroke);
         }
         CGPoint position = CGPointMake(CGRectGetMidX(local), CGRectGetMidY(local));
-        if (!CGPointEqualToPoint(gDockEdgeShadow.position, position)) gDockEdgeShadow.position = position;
+        if (!DKGlassPointNear(gDockEdgeShadow.position, position)) gDockEdgeShadow.position = position;
     }
     if (gDockEdgeShadow && gDockEdgeShadow.hidden == liftShadow) gDockEdgeShadow.hidden = !liftShadow;
     CALayer *shadow = matte ? matteShadow : (liftShadow ? gDockEdgeShadow : nil);
@@ -2386,6 +2398,15 @@ static void DKGlassApplyDockOptics(DKTikTokLiquidOptics optics, BOOL lightPage, 
     if (fabs(shadow.shadowRadius - optics.shadowRadius) > 0.05) shadow.shadowRadius = optics.shadowRadius;
     if (fabs(shadow.shadowOffset.height - optics.shadowOffsetY) > 0.05)
         shadow.shadowOffset = CGSizeMake(0.0, optics.shadowOffsetY);
+}
+
+// Progress/text depends on the outer top edge, not on animated lens sheen,
+// icon inertia or line opacity. Compare with the last published position.
+static void DKGlassPublishDockTop(BOOL exact) {
+    CGFloat top = CGRectGetMinY(gCapsuleFrame);
+    if (!exact && fabs(top - gPublishedDockTop) < 0.025) return;
+    gPublishedDockTop = top;
+    DKProgressOffsetRefreshDock();
 }
 
 static void DKGlassApplySiriaiMotion(CGFloat progress, BOOL exact) {
@@ -2425,7 +2446,7 @@ static void DKGlassApplySiriaiMotion(CGFloat progress, BOOL exact) {
                                       shape.captionOffsetY, shape.captionScale,
                                       shape.captionAlpha, shape.iconAlpha,
                                       gDockMotion.frame.iconLagY * shape.iconAlpha, exact);
-        DKProgressOffsetRefreshDock();
+        DKGlassPublishDockTop(exact);
     }];
     [CATransaction commit];
 }
@@ -2436,6 +2457,9 @@ static void DKGlassApplyFeedMotionExact(CGFloat progress, BOOL exact) {
     if (width <= 0.0 || height <= 0.0) return;
     CGFloat geometry = MIN(1.0, MAX(0.0, progress));
     gFeedProgress = geometry;
+    gSubmittedDockFrame = gDockMotion.frame;
+    gSubmittedMaterial = gSiriaiMaterialProgress;
+    gSubmittedBreath = gSiriaiBreathTakeoverScale;
     if (gHostSide == DKTabBarCollapseSideSiriai) {
         DKGlassApplySiriaiMotion(geometry, exact);
         return;
@@ -2467,7 +2491,7 @@ static void DKGlassApplyFeedMotionExact(CGFloat progress, BOOL exact) {
                                       shape.iconOffsetY, shape.captionOffsetY,
                                       shape.captionScale, shape.captionAlpha, 1.0,
                                       gDockMotion.frame.iconLagY, exact);
-        DKProgressOffsetRefreshDock();
+        DKGlassPublishDockTop(exact);
     }];
     [CATransaction commit];
 }
@@ -2539,6 +2563,7 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
 
             // 实测量都在 UITabBar 自身坐标里，不受它的缩放影响。
             CGRect platter = platterView ? [platterView convertRect:platterView.bounds toView:gBar] : CGRectZero;
+            gDockPlatterInBar = platter;
             BOOL measured = CGRectGetWidth(platter) > 0.0;
             CGFloat capsule = measured ? CGRectGetWidth(platter) : gGeometryTarget;
             CGFloat capsuleX = measured ? CGRectGetMinX(platter) : gMetrics.inset;
@@ -2753,6 +2778,7 @@ static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, BOOL restoreNative) 
     gNativeCoverActive = NO;
     gCapsuleBar = nil;
     gCapsuleFrame = CGRectZero;
+    gDockPlatterInBar = CGRectZero;
     gFeedCameraFrame = CGRectZero;
     gPlatter = nil;
     gPlusKey = nil;
@@ -2803,7 +2829,8 @@ static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, BOOL restoreNative) 
                     cachedItemsMatch = part.buttonLayer.superlayer && [part.icon isDescendantOfView:gPlatter];
                 }
                 if (cachedItemsMatch) {
-                    gFeedMotionDeferredUpdate = YES;
+                    // UIKit may reposition its platter independently of the host.
+                    gDockPlatterInBar = [gPlatter convertRect:gPlatter.bounds toView:self];
                     // 120Hz 动画进行中仅同步按钮子层变换，不越过 DisplayLink 重复重写宿主帧与进度条布局。
                     if (gFeedHasLastItemState) {
                         DKGlassReapplyCurrentFeedItems();
@@ -2813,6 +2840,7 @@ static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, BOOL restoreNative) 
                     UIView *platterView = DKGlassFindPlatter(self);
                     if (platterView) {
                         gPlatter = platterView;
+                        gDockPlatterInBar = [platterView convertRect:platterView.bounds toView:self];
                         NSMutableArray<UIView *> *buttons = [NSMutableArray array];
                         DKGlassCollectTabButtons(platterView, NSClassFromString(kDKTabButtonClass), buttons);
                         if (buttons.count) DKGlassPrepareFeedItems(platterView, buttons);
@@ -3182,17 +3210,11 @@ static void DKGlassFinishFeedMotion(void) {
 @implementation DKFeedDockSpring
 - (void)advance:(CADisplayLink *)link {
     if (link != gFeedDisplayLink || !gBar || gNativeCoverActive) return;
-    double now = link.targetTimestamp;
-    double dt = gFeedLastFrame > 0 ? now - gFeedLastFrame : now - link.timestamp;
-    if (!isfinite(dt) || dt <= 0) dt = 1.0 / 60.0;
-    gFeedLastFrame = now;
+    double dt = DKDockFrameDelta(&gFeedLastFrame, link.timestamp, link.targetTimestamp);
     BOOL siriai = (gHostSide == DKTabBarCollapseSideSiriai);
     double goal = gFeedFollowing ? gFeedDragTarget : (gFeedCompact ? 1.0 : 0.0);
     double prevGeometry = gFeedProgress;
-    double prevMaterial = gSiriaiMaterialProgress;
-    double prevBreathTakeover = gSiriaiBreathTakeoverScale;
     BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled();
-    BOOL wasSettled = gDockMotion.frame.settled;
     if (reduceMotion) DKDockMotionReset(&gDockMotion, siriai, goal);
     DKDockFrame frame = DKDockMotionStep(&gDockMotion, dt);
     double geometry = fmin(1.0, fmax(0.0, frame.progress));
@@ -3218,9 +3240,9 @@ static void DKGlassFinishFeedMotion(void) {
         gSiriaiBreathTakeoverScale = 1.0;
     }
 
-    BOOL visualChanged = !wasSettled || !frame.settled || geometry != prevGeometry
-        || fabs(gSiriaiMaterialProgress - prevMaterial) > 1e-6
-        || fabs(gSiriaiBreathTakeoverScale - prevBreathTakeover) > 1e-5;
+    BOOL visualChanged = !gHasDockPose || DKDockVisibleFrameChanged(gSubmittedDockFrame, frame)
+        || fabs(gSiriaiMaterialProgress - gSubmittedMaterial) > 0.00025
+        || fabs(gSiriaiBreathTakeoverScale - gSubmittedBreath) > 0.0005;
     BOOL matSettled = !siriai || fabs(gSiriaiMaterialProgress - expectedMaterial) <= 1e-5;
     BOOL breathSettled = !siriai || gSiriaiFadingLine || fabs(gSiriaiBreathTakeoverScale - 1.0) <= 5e-4;
     if (frame.settled && matSettled && breathSettled) {

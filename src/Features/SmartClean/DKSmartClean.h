@@ -69,6 +69,8 @@ DKSmartCleanRule DKSmartCleanResolveForState(DKSmartCleanScene scene, NSString *
 
 // Feed adapters use the owning playback/root hierarchy. Other adapters pass a
 // scene only after checking their existing native owner/slot.
+// Reuse the feed owner's classification within one synchronous adapter layout only.
+void DKSmartCleanPerformLayoutPass(UIView *root, dispatch_block_t apply);
 DKSmartCleanRule DKSmartCleanRuleForView(UIView *view, NSString *component);
 DKSmartCleanRule DKSmartCleanRuleForOwnedView(UIView *view, DKSmartCleanScene scene, NSString *component);
 DKSmartCleanScene DKSmartCleanCurrentScene(void);

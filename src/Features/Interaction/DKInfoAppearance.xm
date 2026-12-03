@@ -260,8 +260,9 @@ void DKInfoAppearanceApplyStack(AWEElementStackView *stack) {
         if (DKInfoApplySmartRule(row, kind, enabled)) collapseChanged = YES;
     }
     if (collapseChanged) [stack setNeedsLayout];
+    BOOL nativeScale = DKInfoScale(DKInfoRowNickname) == 1.0 && DKInfoScale(DKInfoRowDescription) == 1.0;
     DKAdjustStackRows(stack, DKStackEdgeLeft,
-                      ^CGFloat(UIView *row) { return DKInfoScale(DKInfoKindOfRow(row)); },
+                      ^CGFloat(UIView *row) { return nativeScale ? 1.0 : DKInfoScale(DKInfoKindOfRow(row)); },
                       ^CGFloat(UIView *row) { return DKInfoRowContentBottom(row); });
     DKAdjustTransform(stack, CGAffineTransformMakeTranslation(0, -DKInfoAppearanceOffset(stack)));
 }

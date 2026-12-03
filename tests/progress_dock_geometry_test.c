@@ -303,6 +303,18 @@ static void check_siriai_liquid_progress_spacing(void) {
 }
 
 int main(void) {
+    // 0932: six native photo segments occupy y=860..863 inside a 23pt
+    // hit container. The old adapter reported trackHeight=0 at every pose.
+    const double photoDock[] = {873.010, 889.903, 917.089, 932.251, 942.533, 942.779, 917.089, 873.010};
+    for (size_t i = 0; i < sizeof(photoDock)/sizeof(photoDock[0]); i++) {
+        DKProgressDockGeometry g = DKProgressDockSolve(863, 3, photoDock[i], 930.533, 0, 0);
+        expect_balanced(g, photoDock[i], 3);
+        expect(close_to(863 - g.automaticProgressLift, photoDock[i] - 12), "actual photo segment bottom follows dock");
+        expect(close_to(g.upperBottom, photoDock[i] - 27), "photo caption clears the real line, not its 23pt target");
+        DKProgressDockGeometry manual = DKProgressDockSolve(863, 3, photoDock[i], 930.533, 4, 0);
+        expect(close_to(manual.progressTop, g.progressTop - 4) && close_to(manual.upperBottom, g.upperBottom),
+               "photo manual offset does not change caption anchor");
+    }
     check_recorded_endpoints();
     check_motion_samples();
     check_tiktok_liquid_progress_spacing();

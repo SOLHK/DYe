@@ -376,7 +376,45 @@ static DKSmartCleanScene DKSmartCleanSceneForPlayback(UIViewController *page) {
     return DKSmartCleanSceneForPlaybackWithReason(page, NULL);
 }
 
-static DKSmartCleanScene DKSmartCleanSceneForView(UIView *view) {
+// No context survives the synchronous layout that established it. A nested
+// layout gets its own context; UIKit's native layout runs between our passes.
+typedef struct DKCleanLayoutPass {
+    __unsafe_unretained UIView *root;
+    __unsafe_unretained UIWindow *window;
+    BOOL hasScene;
+    DKSmartCleanScene scene;
+    BOOL hasCurrentScene;
+    DKSmartCleanScene currentScene;
+    struct DKCleanLayoutPass *parent;
+} DKCleanLayoutPass;
+
+static DKCleanLayoutPass *gLayoutPass; // main thread
+
+void DKSmartCleanPerformLayoutPass(UIView *root, dispatch_block_t apply) {
+    if (!NSThread.isMainThread || !root.window || !DKSmartCleanEnabled()) {
+        apply();
+        return;
+    }
+    DKCleanLayoutPass pass = {.root = root, .window = root.window, .parent = gLayoutPass};
+    gLayoutPass = &pass;
+    @try { apply(); }
+    @finally { gLayoutPass = pass.parent; }
+}
+
+static void DKCleanInvalidateLayoutPasses(void) {
+    for (DKCleanLayoutPass *pass = gLayoutPass; pass; pass = pass->parent)
+        pass->hasScene = pass->hasCurrentScene = NO;
+}
+
+static BOOL DKCleanPassOwnsView(UIView *view) {
+    if (!gLayoutPass || !view || view.window != gLayoutPass->window || gLayoutPass->root.window != view.window) return NO;
+    // Stop at a child controller boundary rather than borrowing its parent's scene.
+    for (UIResponder *node = view; node && ![node isKindOfClass:UIViewController.class]; node = node.nextResponder)
+        if (node == gLayoutPass->root) return YES;
+    return NO;
+}
+
+static DKSmartCleanScene DKSmartCleanUncachedSceneForView(UIView *view) {
     if (!DKSmartCleanMountedOwner(view)) return DKSmartCleanSceneUnknown;
     UIViewController *owner = DKSmartCleanOwningController(view);
     DKSmartCleanWindowContext *context = [gSmartCleanWindows objectForKey:view.window];
@@ -404,6 +442,15 @@ static DKSmartCleanScene DKSmartCleanSceneForView(UIView *view) {
         }
     }
     return DKSmartCleanSceneUnknown;
+}
+
+static DKSmartCleanScene DKSmartCleanSceneForView(UIView *view) {
+    if (!DKCleanPassOwnsView(view)) return DKSmartCleanUncachedSceneForView(view);
+    if (!gLayoutPass->hasScene) {
+        gLayoutPass->scene = DKSmartCleanUncachedSceneForView(gLayoutPass->root);
+        gLayoutPass->hasScene = YES;
+    }
+    return gLayoutPass->scene;
 }
 
 #pragma mark - 刷新调度
@@ -476,7 +523,7 @@ static UIScrollView *DKSmartCleanTableForPage(UIViewController *page) {
     return table;
 }
 
-static DKCleanPhase DKSmartCleanRequestedPhase(DKSmartCleanPageSession *session) {
+static DKCleanPhase DKSmartCleanRequestedPhase(DKSmartCleanPageSession *session, BOOL verifyPlayer) {
     if (!DKSmartCleanEnabled()) return DKCleanNative;
     switch (DKSmartCleanCurrentMode()) {
         case DKSmartCleanModeNative: return DKCleanNative;
@@ -503,7 +550,7 @@ static DKCleanPhase DKSmartCleanRequestedPhase(DKSmartCleanPageSession *session)
     if (!session.playing || context.touching || session.progressSliding
         || DKFilterBool(page, @selector(isSlidingPorgressSlider))
         || DKSmartCleanPageHasActiveOverlay(session)
-        || !DKSmartCleanPlayerIsReadyAndPlaying(session))
+        || (verifyPlayer && !DKSmartCleanPlayerIsReadyAndPlaying(session)))
         return DKCleanTemporarilyRevealed;
     return DKCleanImmersive;
 }
@@ -518,10 +565,10 @@ static void DKSmartCleanRefreshImmersiveOwners(void) {
     DKSmartCleanScheduleRefresh(@"feed.detail-navigation");
 }
 
-static void DKSmartCleanReconcileBoundSession(DKSmartCleanPageSession *session) {
+static void DKSmartCleanReconcileBoundSession(DKSmartCleanPageSession *session, BOOL verifyPlayer) {
     if (!session || !session.page) return;
     DKCleanPhase previous = session->immersion.phase;
-    DKImmersionRequest(&session->immersion, DKSmartCleanRequestedPhase(session));
+    DKImmersionRequest(&session->immersion, DKSmartCleanRequestedPhase(session, verifyPlayer));
     if (!session->immersion.pending) {
         [session.immersiveTimer invalidate];
         session.immersiveTimer = nil;
@@ -551,10 +598,10 @@ static void DKSmartCleanReconcileBoundSession(DKSmartCleanPageSession *session) 
         DKSmartCleanSyncBinding(live);
         if (!expectedPlayer || !expectedVideo || live.boundPlayer != expectedPlayer || live.boundVideo != expectedVideo
             || live->immersion.generation != ticket) {
-            DKSmartCleanReconcileBoundSession(live);
+            DKSmartCleanReconcileBoundSession(live, YES);
             return;
         }
-        DKImmersionRequest(&live->immersion, DKSmartCleanRequestedPhase(live));
+        DKImmersionRequest(&live->immersion, DKSmartCleanRequestedPhase(live, YES));
         if (DKImmersionFinishIdle(&live->immersion, ticket)) DKSmartCleanRefreshImmersiveOwners();
     }];
 }
@@ -562,7 +609,7 @@ static void DKSmartCleanReconcileBoundSession(DKSmartCleanPageSession *session) 
 static void DKSmartCleanReconcileSession(DKSmartCleanPageSession *session) {
     if (!session) return;
     DKSmartCleanSyncBinding(session);
-    DKSmartCleanReconcileBoundSession(session);
+    DKSmartCleanReconcileBoundSession(session, YES);
 }
 
 DKCleanPhase DKSmartCleanStateForPage(UIViewController *page) {
@@ -599,12 +646,12 @@ static void DKSmartCleanUpdatePlayer(DKSmartCleanPageSession *session, id sender
             session.observedFirstFrame = YES;
         if (bound && stopped) {
             session.playing = NO;
-            DKSmartCleanReconcileBoundSession(session);
+            DKSmartCleanReconcileBoundSession(session, NO);
             return;
         }
     }
     session.playing = DKSmartCleanPlayerIsReadyAndPlaying(session);
-    DKSmartCleanReconcileBoundSession(session);
+    DKSmartCleanReconcileBoundSession(session, NO);
 }
 
 void DKSmartCleanPagePlayerEvent(UIViewController *page, id sender, BOOL stopped, BOOL firstFrame) {
@@ -710,6 +757,7 @@ void DKSmartCleanPageDidSwitchWork(UIViewController *page, NSString *workID) {
     DKSmartCleanResetIdle(session);
     DKSmartCleanWindowContext *context = [gSmartCleanWindows objectForKey:session.window];
     if (context.playback == page) [context.outcomes removeAllObjects];
+    DKCleanInvalidateLayoutPasses();
     session.workID = nextID;
     session.observedFirstFrame = NO;
     session.playing = NO;
@@ -726,6 +774,7 @@ void DKSmartCleanPageDidDisappear(UIViewController *page) {
     if (!NSThread.isMainThread || !page) return;
     DKSmartCleanPageSession *session = DKSmartCleanSessionForPage(page, NO);
     if (!session) return;
+    DKCleanInvalidateLayoutPasses();
     session.displaying = NO;
     session.transition = nil;
     session.navigating = NO;
@@ -768,6 +817,7 @@ void DKSmartCleanObserveOwnedScene(UIView *view, DKSmartCleanScene scene) {
     if (DKSmartCleanCommentIsActiveInWindow(window)) return;
     DKSmartCleanWindowContext *context = DKSmartCleanContext(window);
     if (context.lastView == ownerView && context.lastScene == scene) return;
+    DKCleanInvalidateLayoutPasses();
     context.lastView = ownerView;
     context.lastScene = scene;
     gSmartCleanLastWindow = window;
@@ -794,7 +844,7 @@ DKSmartCleanRule DKSmartCleanRuleForOwnedView(UIView *view, DKSmartCleanScene sc
     return DKSmartCleanResolveForState(scene, component, coreActive);
 }
 
-DKSmartCleanScene DKSmartCleanCurrentScene(void) {
+static DKSmartCleanScene DKSmartCleanUncachedCurrentScene(void) {
     if (!NSThread.isMainThread) return DKSmartCleanSceneUnknown;
     UIView *settings = DKSettingsCurrentPage().viewIfLoaded;
     UIWindow *window = settings.window ?: gSmartCleanLastWindow;
@@ -809,6 +859,15 @@ DKSmartCleanScene DKSmartCleanCurrentScene(void) {
             && DKSmartCleanControllerUncovered(DKSmartCleanOwningController(context.lastView)))) return last;
     }
     return DKSmartCleanSceneForPlayback(context.playback);
+}
+
+DKSmartCleanScene DKSmartCleanCurrentScene(void) {
+    if (!NSThread.isMainThread || !gLayoutPass) return DKSmartCleanUncachedCurrentScene();
+    if (!gLayoutPass->hasCurrentScene) {
+        gLayoutPass->currentScene = DKSmartCleanUncachedCurrentScene();
+        gLayoutPass->hasCurrentScene = YES;
+    }
+    return gLayoutPass->currentScene;
 }
 
 NSString *DKSmartCleanCurrentSceneReason(void) {
@@ -862,6 +921,7 @@ void DKSmartCleanOwnerConfigurationDidChange(NSString *owner) {
         dispatch_async(dispatch_get_main_queue(), ^{ DKSmartCleanOwnerConfigurationDidChange(owner); });
         return;
     }
+    DKCleanInvalidateLayoutPasses();
     DKSmartCleanPolicyInvalidate();
     if (!owner || DKSmartCleanCurrentMode() == DKSmartCleanModeImmersive) DKSmartCleanResampleWindows(YES);
     DKSmartCleanScheduleRefresh(owner);
@@ -873,6 +933,7 @@ void DKSmartCleanConfigurationDidChange(void) {
 
 void DKSmartCleanPlaybackDidChange(UIViewController *page, BOOL displaying) {
     if (!NSThread.isMainThread || !page) return;
+    DKCleanInvalidateLayoutPasses();
     if (!page.viewIfLoaded.window) {
         if (!displaying) DKSmartCleanPageDidDisappear(page);
         return;
@@ -937,6 +998,7 @@ void DKSmartCleanPlaybackDidChange(UIViewController *page, BOOL displaying) {
 
 void DKSmartCleanCommentDidChange(UIViewController *controller, BOOL displaying) {
     if (!NSThread.isMainThread || !controller) return;
+    DKCleanInvalidateLayoutPasses();
     UIView *view = controller.viewIfLoaded;
     if (displaying) {
         UIWindow *window = view.window ?: controller.presentingViewController.viewIfLoaded.window
@@ -982,40 +1044,61 @@ void DKSmartCleanBeginAdapterPass(NSString *owner, UIWindow *window) {
     }
 }
 
+// Most feed rows never produce an active outcome. Remember keys only on
+// measured targets so an ordinary restoration/layout does no reporting work.
+static char kDKSmartCleanTargetOutcomeKeys;
+
 void DKSmartCleanReportOutcome(UIView *view, DKSmartCleanScene scene, NSString *component,
                                NSString *owner, DKSmartCleanOutcomeKind outcome,
                                NSString *targetClass, NSString *structuredIdentity, NSString *detail) {
     if (!NSThread.isMainThread || !owner.length || !view.window) return;
+    NSMutableDictionary<NSString *, NSString *> *keys = objc_getAssociatedObject(view, &kDKSmartCleanTargetOutcomeKeys);
+    NSString *key = keys[owner];
+    if (!key && outcome == DKSmartCleanOutcomeRestored) return;
     DKSmartCleanWindowContext *context = DKSmartCleanContext(view.window);
     if (!context) return;
-    // A single owner's result on one live target is replaced on reuse. The
-    // local address is only a dictionary key and never enters the export.
-    NSString *key = [NSString stringWithFormat:@"%@|%p", owner, (__bridge void *)view];
-    if (outcome == DKSmartCleanOutcomeRestored) {
-        [context.outcomes removeObjectForKey:key];
+    if (outcome != DKSmartCleanOutcomeRestored && scene == DKSmartCleanSceneUnknown)
+        scene = DKSmartCleanSceneForView(view);
+    if (outcome == DKSmartCleanOutcomeRestored || scene == DKSmartCleanSceneUnknown) {
+        if (key) {
+            [context.outcomes removeObjectForKey:key];
+            [keys removeObjectForKey:owner];
+        }
         return;
     }
-    if (scene == DKSmartCleanSceneUnknown) scene = DKSmartCleanSceneForView(view);
-    if (scene == DKSmartCleanSceneUnknown) {
-        [context.outcomes removeObjectForKey:key];
-        return;
+    if (!key) {
+        if (!keys) {
+            keys = [NSMutableDictionary dictionary];
+            objc_setAssociatedObject(view, &kDKSmartCleanTargetOutcomeKeys, keys, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        key = [NSString stringWithFormat:@"%@|%p", owner, (__bridge void *)view];
+        keys[owner] = key;
     }
-    if (!context.outcomes[key] && context.outcomes.count >= kDKSmartCleanMaxOutcomeRecords) {
-        NSString *first = context.outcomes.allKeys.firstObject;
-        if (first) [context.outcomes removeObjectForKey:first];
+    DKSmartCleanOutcomeRecord *rec = context.outcomes[key];
+    NSUInteger version = DKSmartCleanConfigVersion();
+    NSString *componentID = component.length ? component : @"unmapped";
+    targetClass = targetClass ?: NSStringFromClass(view.class);
+    structuredIdentity = structuredIdentity ?: @"";
+    detail = detail ?: @"";
+    if (rec && rec.target == view && rec.scene == scene && rec.configVersion == version && rec.outcome == outcome
+        && [rec.componentID isEqualToString:componentID] && [rec.structuredIdentity isEqualToString:structuredIdentity]
+        && [rec.targetClass isEqualToString:targetClass] && [rec.detail isEqualToString:detail]) return;
+    if (!rec) {
+        if (context.outcomes.count >= kDKSmartCleanMaxOutcomeRecords)
+            [context.outcomes removeObjectForKey:context.outcomes.allKeys.firstObject];
+        rec = [DKSmartCleanOutcomeRecord new];
+        context.outcomes[key] = rec;
     }
-    DKSmartCleanOutcomeRecord *rec = [DKSmartCleanOutcomeRecord new];
     rec.target = view;
-    rec.componentID = component.length ? component : @"unmapped";
+    rec.componentID = componentID;
     rec.owner = owner;
     rec.scene = scene;
     rec.mode = DKSmartCleanCurrentMode();
-    rec.configVersion = DKSmartCleanConfigVersion();
+    rec.configVersion = version;
     rec.outcome = outcome;
-    rec.targetClass = targetClass ?: (view ? NSStringFromClass(view.class) : @"");
-    rec.structuredIdentity = structuredIdentity ?: @"";
-    rec.detail = detail ?: @"";
-    context.outcomes[key] = rec;
+    rec.targetClass = targetClass;
+    rec.structuredIdentity = structuredIdentity;
+    rec.detail = detail;
 }
 
 static NSString *DKSmartCleanModeName(DKSmartCleanMode mode) {

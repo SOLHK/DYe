@@ -30,6 +30,7 @@ static BOOL glassOn = YES;
 static BOOL transparentOn;
 static BOOL fullscreenOn;
 static __weak UITableView *fixtureImmersiveTable;
+static NSUInteger fixtureRootSceneChecks;
 static UIView *fixtureUnderline;
 static UIView *fixtureRoot;
 static NSUInteger checks;
@@ -148,6 +149,7 @@ UIView *DKFeedTableForView(UIView *view) {
     return nil;
 }
 BOOL DKVideoFeedTableIsSelectedRoot(UITableView *table, BOOL *waitingForMount) {
+    fixtureRootSceneChecks++;
     if (waitingForMount) *waitingForMount = NO;
     return table && table == fixtureImmersiveTable;
 }
@@ -236,12 +238,18 @@ UIViewController *DKPlayInteractionControllerForView(UIView *view) {
 @end
 
 @interface FixtureCleanPlayer : NSObject
+@property (nonatomic) NSUInteger playingReads;
 @property (nonatomic, strong) AWEAwemeModel *model;
 @property (nonatomic, getter=isPlaying) BOOL playing;
 @property (nonatomic, getter=isReadyForDisplay) BOOL ready;
 @property (nonatomic, getter=isPlayerInStall) BOOL stalled;
 @end
 @implementation FixtureCleanPlayer
+@synthesize playing = _playing;
+- (BOOL)isPlaying {
+    self.playingReads++;
+    return _playing;
+}
 @end
 @interface FixtureCleanMerge : FixtureCleanPlayer
 @property (nonatomic, strong) FixtureCleanPlayer *playerViewController;
@@ -784,6 +792,66 @@ static void runDynamicDockNoRelatedBarSpacingTests(UIViewController *host) {
     expect(CGAffineTransformIsIdentity(page.left.transform) && CGAffineTransformIsIdentity(page.right.transform),
            @"resetting manual left/right offsets restores native identity transforms");
 
+    // Photo 0932: its 23pt native hit container has only 3pt of visible
+    // segments. An older video slider can remain mounted when a page is reused.
+    AWEStoryProgressContainerView *photo = [[AWEStoryProgressContainerView alloc] initWithFrame:CGRectMake(0, 850, 440, 23)];
+    UIControl *segments = [[UIControl alloc] initWithFrame:CGRectMake(10, 10, 420, 3)];
+    [photo addSubview:segments];
+    [page.view addSubview:photo];
+    DKStoryIndicatorLayout(photo);
+    fixtureDockEnabled = YES;
+    const CGFloat photoTops[] = {873.010, 917.089, 942.533, 942.779, 917.089, 873.010};
+    for (size_t i = 0; i < sizeof(photoTops) / sizeof(photoTops[0]); i++) {
+        fixtureDockMotionBusy = i == 1 || i == 4;
+        fixtureDockVisual.frame = CGRectMake(58, photoTops[i] - 873, 324, 2.3);
+        DKProgressOffsetRefreshDock();
+        CGRect line = [surface convertRect:segments.bounds fromView:segments];
+        expect(near(CGRectGetHeight(line), 3) && near(CGRectGetMaxY(line), photoTops[i] - 12),
+               @"photo segments follow open, closed, hidden-line anchor and reversing Dock");
+        expect(near(dockContentBottom(surface, lowestDrawing), CGRectGetMinY(line) - 12),
+               @"photo captions and author lane stay above the segments while video slider remains mounted");
+        expect(near(photo.bounds.size.height, 23), @"photo native hit area retains its full height");
+        if (i == 2) {
+            CGPoint hit = [segments convertPoint:CGPointMake(15, 1) toView:dockHost];
+            expect(DKProgressOffsetDockHitTest(dockHost, hit, nil) == segments, @"compact Dock forwards native photo segment hit");
+        }
+    }
+    fixtureDockMotionBusy = NO;
+    photo.alpha = 0;
+    DKProgressOffsetRefreshDock();
+    expect(DKAdjustDockTranslation(photo) == 0 && near(CGRectGetMaxY([surface convertRect:slider.bounds fromView:slider]), 873.010 - 12),
+           @"invisible photo indicator yields to the mounted video slider");
+    photo.alpha = 1;
+    segments.frame = CGRectZero;
+    DKStoryIndicatorLayout(photo);
+    DKProgressOffsetRefreshDock();
+    expect(DKAdjustDockTranslation(photo) == 0 && near(CGRectGetMaxY([surface convertRect:slider.bounds fromView:slider]), 873.010 - 12),
+           @"empty reused photo strip cannot claim video geometry");
+    segments.frame = CGRectMake(10, 10, 420, 3);
+    manualStoryOffset = 4;
+    DKStoryIndicatorLayout(photo);
+    DKProgressOffsetRefreshDock();
+    expect(near(CGRectGetMaxY([surface convertRect:segments.bounds fromView:segments]), 873.010 - 16),
+           @"manual photo lift is independent of the automatic anchor");
+    FixtureController *adjacent = [FixtureController new];
+    [host addChildViewController:adjacent];
+    adjacent.view.frame = CGRectOffset(page.view.frame, 440, 0);
+    [table.fixtureCell.contentView addSubview:adjacent.view];
+    [adjacent didMoveToParentViewController:host];
+    [adjacent.view addSubview:photo];
+    DKStoryIndicatorLayout(photo);
+    DKProgressOffsetRefreshDock();
+    expect(near(photo.transform.ty, -4), @"reparenting to an adjacent page removes only the old automatic translation");
+    expect(near(CGRectGetMaxY([surface convertRect:slider.bounds fromView:slider]), 873.010 - 12),
+           @"returning to a video reselects its own native slider");
+    [photo removeFromSuperview];
+    [adjacent willMoveToParentViewController:nil];
+    [adjacent.view removeFromSuperview];
+    [adjacent removeFromParentViewController];
+    manualStoryOffset = 0;
+    fixtureDockEnabled = NO;
+    DKProgressOffsetRefreshDock();
+
     fixtureDockPage = nil;
     fixtureDockVisual = nil;
     fixtureImmersiveTable = nil;
@@ -1283,6 +1351,25 @@ static void runSmartCleanSceneTests(UIViewController *host) {
         [lateRow setNeedsLayout];
         [lateRow layoutIfNeeded];
         expect(lateRow.hidden, @"a late-bound badge collapses on its own layout in Lightweight");
+        // A typical right-hand stack in the host capture contains six rows.
+        // Count the actual fixture table ownership getter, not elapsed wall time.
+        void (^evaluateSix)(void) = ^{
+            for (NSUInteger index = 0; index < 6; index++) {
+                DKSmartCleanRule rule = DKSmartCleanRuleForView(lateRow, @"feed.recommend-count");
+                expect(rule.visibility == DKSmartCleanVisibilityHide, @"scoped and unscoped row policy agree");
+                DKSmartCleanReportOutcome(lateRow, DKSmartCleanSceneUnknown, @"feed.recommend-count", @"fixture.layout",
+                                          DKSmartCleanOutcomeHiddenBySmart, @"FixtureBadgeRow", @"reused", @"");
+            }
+        };
+        NSUInteger baselineChecks = fixtureRootSceneChecks;
+        evaluateSix();
+        baselineChecks = fixtureRootSceneChecks - baselineChecks;
+        NSUInteger scopedChecks = fixtureRootSceneChecks;
+        DKSmartCleanPerformLayoutPass(lateStack, evaluateSix);
+        scopedChecks = fixtureRootSceneChecks - scopedChecks;
+        expect(baselineChecks == 12 && scopedChecks == 1,
+               @"six policy and outcome pairs use one source lookup during a layout pass");
+        DKSmartCleanBeginAdapterPass(@"fixture.layout", lateStack.window);
         void (^flushUI)(void) = ^{
             [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.025]];
         };
@@ -1377,7 +1464,10 @@ static void runSmartCleanSceneTests(UIViewController *host) {
         advance(0.12);
         expect(!DKSmartCleanIsImmersiveCoreActiveForPage(page), @"first frame is required");
         player.ready = YES;
+        NSUInteger readsBeforeReady = player.playingReads;
         DKSmartCleanPagePlayerEvent(page, player, NO, YES);
+        expect(player.playingReads == readsBeforeReady + 1,
+               @"a stable binding samples playback once per ready event");
         advance(0.12);
         expect(DKSmartCleanIsImmersiveCoreActiveForView(target)
                && DKSmartCleanRuleForView(target, @"feed.like").visibility == DKSmartCleanVisibilityHide,
@@ -1644,6 +1734,22 @@ static void runSmartCleanTabReturnTests(UIViewController *host) {
 }
 
 static void runTests(UIViewController *host) {
+    UIStackView *scaleStack = [[UIStackView alloc] initWithFrame:CGRectMake(0, 0, 120, 32)];
+    UIView *scaleRow = [[UIView alloc] initWithFrame:scaleStack.bounds];
+    [scaleStack addArrangedSubview:scaleRow];
+    __block NSUInteger textMeasurements = 0;
+    CGFloat (^bottom)(UIView *) = ^CGFloat(UIView *row) {
+        textMeasurements++;
+        return CGRectGetMaxY(row.bounds) - 3;
+    };
+    DKAdjustSetDockTranslation(scaleRow, -8);
+    DKAdjustStackRows(scaleStack, DKStackEdgeLeft, ^CGFloat(UIView *row) { return 0.85; }, bottom);
+    expect(textMeasurements == 1 && near(scaleRow.transform.a, 0.85), @"custom sizing measures and scales the row");
+    for (NSUInteger i = 0; i < 30; i++) {
+        DKAdjustStackRows(scaleStack, DKStackEdgeLeft, ^CGFloat(UIView *row) { return 1.0; }, bottom);
+    }
+    expect(textMeasurements == 1 && near(scaleRow.transform.a, 1.0) && near(scaleRow.transform.ty, -8),
+           @"native-size rows skip text measurements and restore independent Dock translation");
     NSUInteger beforeSmartClean = checks;
     runSmartCleanPolicyTests();
     runSmartCleanPresentationTests(host.view);
