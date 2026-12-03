@@ -98,8 +98,10 @@ static __thread int tDKRefreshInternalWrite = 0;
 // QuartzCore highFrameRateReason SPI 能力与原始 IMP（用于无 Info.plist 声明时解锁 iPhone >60Hz 门限）。
 static BOOL gHasDisplayLinkHFRReason = NO;
 static BOOL gHasAnimationHFRReason = NO;
+static BOOL gAnimationHFRUsesMsgSend = NO;
 static SEL gHFRGetSEL = NULL;
 static SEL gHFRSetSEL = NULL;
+static NSString *gHFRProbeNote = @"未探测";
 static uint32_t (*gOrigGetDisplayLinkHFRReason)(id, SEL) = NULL;
 static void (*gOrigSetDisplayLinkHFRReason)(id, SEL, uint32_t) = NULL;
 static void (*gOrigSetAnimationHFRReason)(id, SEL, uint32_t) = NULL;
@@ -154,6 +156,7 @@ static void DKRefreshApplyAllTrackedLinksOnMain(BOOL active, int hwMaxFPS);
 static void DKRefreshReconcileHostAdaptersOnMain(BOOL active, int targetFPS);
 static void DKRefreshUpdateAppRequestLinkOnMain(BOOL active, int hwMaxFPS);
 static void DKRefreshUpdateUIUpdateLinkOnMain(BOOL active, int hwMaxFPS);
+static void DKHookSetDisplayLinkHFRReason(CADisplayLink *self, SEL _cmd, uint32_t reason);
 static BOOL DKRefreshVerifyMethod(Class cls, SEL sel, BOOL isClassMethod, unsigned int expectedArgs,
                                   const char * _Nullable allowedRet,
                                   const char * _Nullable allowedArg2,
@@ -219,8 +222,42 @@ BOOL DKRefreshRateIsActive(void) {
 
 #pragma mark - 底层 CADisplayLink 写入与意图恢复
 
+static void DKRefreshProbeDisplayLinkHFRClass(Class cls) {
+    if (gHasDisplayLinkHFRReason || !cls || !gHFRGetSEL || !gHFRSetSEL) return;
+    if (![cls instancesRespondToSelector:gHFRGetSEL] || ![cls instancesRespondToSelector:gHFRSetSEL]) {
+        gHFRProbeNote = [NSString stringWithFormat:@"%@(未响应)", NSStringFromClass(cls)];
+        return;
+    }
+    char getRet = 0, setArg = 0;
+    BOOL okGet = DKRefreshVerifyMethod(cls, gHFRGetSEL, NO, 2, "IiQqLl", NULL, NULL, &getRet, NULL, NULL);
+    BOOL okSet = DKRefreshVerifyMethod(cls, gHFRSetSEL, NO, 3, "v", "IiQqLl", NULL, NULL, &setArg, NULL);
+    if (okGet && okSet) {
+        Method getM = class_getInstanceMethod(cls, gHFRGetSEL);
+        Method setM = class_getInstanceMethod(cls, gHFRSetSEL);
+        if (getM && setM) {
+            gOrigGetDisplayLinkHFRReason = (uint32_t (*)(id, SEL))method_getImplementation(getM);
+            gOrigSetDisplayLinkHFRReason = (void (*)(id, SEL, uint32_t))method_setImplementation(
+                setM, (IMP)DKHookSetDisplayLinkHFRReason);
+            gHasDisplayLinkHFRReason = YES;
+            gHFRProbeNote = [NSString stringWithFormat:@"%@(get=%c set=%c)", NSStringFromClass(cls), getRet, setArg];
+            return;
+        }
+    }
+    Method gm = class_getInstanceMethod(cls, gHFRGetSEL);
+    Method sm = class_getInstanceMethod(cls, gHFRSetSEL);
+    gHFRProbeNote = [NSString stringWithFormat:@"%@(ABI不匹配 get=%s set=%s)",
+                     NSStringFromClass(cls),
+                     gm ? (method_getTypeEncoding(gm) ?: "?") : "null",
+                     sm ? (method_getTypeEncoding(sm) ?: "?") : "null"];
+}
+
 static void DKRefreshWriteRangeDirect(CADisplayLink *link, DKRefreshRange r, int hwMaxFPS) {
     if (!link) return;
+    if (!gHasDisplayLinkHFRReason) {
+        if (@available(iOS 15.0, *)) {
+            DKRefreshProbeDisplayLinkHFRClass(object_getClass(link));
+        }
+    }
     tDKRefreshInternalWrite++;
     if (@available(iOS 15.0, *)) {
         BOOL wantHighRefresh = !DKRefreshRateRangeIsDefault(r)
@@ -236,6 +273,11 @@ static void DKRefreshWriteRangeDirect(CADisplayLink *link, DKRefreshRange r, int
             gOrigSetPreferredFrameRateRange(link, @selector(setPreferredFrameRateRange:), ca);
         } else {
             link.preferredFrameRateRange = ca;
+        }
+        if (wantHighRefresh && gHasDisplayLinkHFRReason && gOrigSetDisplayLinkHFRReason
+            && gOrigGetDisplayLinkHFRReason
+            && gOrigGetDisplayLinkHFRReason(link, gHFRGetSEL) != kDKHighFrameRateReasonUIKit) {
+            gOrigSetDisplayLinkHFRReason(link, gHFRSetSEL, kDKHighFrameRateReasonUIKit);
         }
     } else {
         NSInteger fps = DKRefreshRateRangeIsDefault(r) ? 0 : (NSInteger)lroundf(r.preferred);
@@ -605,9 +647,14 @@ static void DKHookLayerAddAnimation(CALayer *self, SEL _cmd, CAAnimation *anim, 
             DKRefreshRange r = DKRefreshRateClampRange((float)targetFPS, (float)targetFPS, (float)targetFPS, hwMax);
             CAAnimation *patched = [anim copy];
             if (patched) {
-                if (gHasAnimationHFRReason && gOrigSetAnimationHFRReason) {
-                    gOrigSetAnimationHFRReason(patched, gHFRSetSEL, kDKHighFrameRateReasonUIKit);
-                    atomic_fetch_add_explicit(&gCAAnimHFRAppliedCount, 1, memory_order_relaxed);
+                if (gHasAnimationHFRReason) {
+                    if (gOrigSetAnimationHFRReason) {
+                        gOrigSetAnimationHFRReason(patched, gHFRSetSEL, kDKHighFrameRateReasonUIKit);
+                        atomic_fetch_add_explicit(&gCAAnimHFRAppliedCount, 1, memory_order_relaxed);
+                    } else if (gAnimationHFRUsesMsgSend && [patched respondsToSelector:gHFRSetSEL]) {
+                        ((void (*)(id, SEL, uint32_t))objc_msgSend)(patched, gHFRSetSEL, kDKHighFrameRateReasonUIKit);
+                        atomic_fetch_add_explicit(&gCAAnimHFRAppliedCount, 1, memory_order_relaxed);
+                    }
                 }
                 patched.preferredFrameRateRange = CAFrameRateRangeMake(r.minimum, r.maximum, r.preferred);
                 atomic_fetch_add_explicit(&gCAAnimAppliedCount, 1, memory_order_relaxed);
@@ -1380,21 +1427,16 @@ static void DKRefreshEnsureHooksInstalled(void) {
         if (@available(iOS 15.0, *)) {
             gHFRGetSEL = NSSelectorFromString(@"highFrameRateReason");
             gHFRSetSEL = NSSelectorFromString(@"setHighFrameRateReason:");
-            if (DKRefreshVerifyMethod(CADisplayLink.class, gHFRGetSEL, NO, 2, "IiQqLl", NULL, NULL, NULL, NULL, NULL)
-                && DKRefreshVerifyMethod(CADisplayLink.class, gHFRSetSEL, NO, 3, "v", "IiQqLl", NULL, NULL, NULL, NULL)) {
-                Method getM = class_getInstanceMethod(CADisplayLink.class, gHFRGetSEL);
-                Method setM = class_getInstanceMethod(CADisplayLink.class, gHFRSetSEL);
-                if (getM && setM) {
-                    gOrigGetDisplayLinkHFRReason = (uint32_t (*)(id, SEL))method_getImplementation(getM);
-                    gOrigSetDisplayLinkHFRReason = (void (*)(id, SEL, uint32_t))method_setImplementation(
-                        setM, (IMP)DKHookSetDisplayLinkHFRReason);
-                    gHasDisplayLinkHFRReason = YES;
-                }
-            }
-            if (DKRefreshVerifyMethod(CAAnimation.class, gHFRSetSEL, NO, 3, "v", "IiQqLl", NULL, NULL, NULL, NULL)) {
-                Method animSetM = class_getInstanceMethod(CAAnimation.class, gHFRSetSEL);
-                if (animSetM) {
-                    gOrigSetAnimationHFRReason = (void (*)(id, SEL, uint32_t))method_getImplementation(animSetM);
+            DKRefreshProbeDisplayLinkHFRClass(CADisplayLink.class);
+            if ([CAAnimation instancesRespondToSelector:gHFRSetSEL]) {
+                if (DKRefreshVerifyMethod(CAAnimation.class, gHFRSetSEL, NO, 3, "v", "IiQqLl", NULL, NULL, NULL, NULL)) {
+                    Method animSetM = class_getInstanceMethod(CAAnimation.class, gHFRSetSEL);
+                    if (animSetM) {
+                        gOrigSetAnimationHFRReason = (void (*)(id, SEL, uint32_t))method_getImplementation(animSetM);
+                        gHasAnimationHFRReason = YES;
+                    }
+                } else {
+                    gAnimationHFRUsesMsgSend = YES;
                     gHasAnimationHFRReason = YES;
                 }
             }
@@ -1534,8 +1576,9 @@ NSString *DKRefreshRateDiagnostics(void) {
      (unsigned long long)cfStatus.symbol_matches,
      (unsigned long long)cfStatus.successful_writes];
 
-    [out appendFormat:@"  ProMotion门限解锁: DisplayLink.highFrameRateReason=%@(已写=%llu) · CAAnimation.highFrameRateReason=%@(已写=%llu) · UIUpdateLink(iOS18+)=%@\n",
+    [out appendFormat:@"  ProMotion门限解锁: DisplayLink.highFrameRateReason=%@[%@](已写=%llu) · CAAnimation.highFrameRateReason=%@(已写=%llu) · UIUpdateLink(iOS18+)=%@\n",
      gHasDisplayLinkHFRReason ? @"已验证" : @"不可用",
+     gHFRProbeNote ?: @"-",
      (unsigned long long)atomic_load_explicit(&gDisplayLinkHFRAppliedCount, memory_order_relaxed),
      gHasAnimationHFRReason ? @"已验证" : @"不可用",
      (unsigned long long)atomic_load_explicit(&gCAAnimHFRAppliedCount, memory_order_relaxed),

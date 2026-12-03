@@ -232,21 +232,35 @@ static void runRefreshRateRuntimeTests(void) {
     uiA.preferredFrameRateRange = CAFrameRateRangeMake(24, 60, 48);
     expect(uiA.preferredFrameRateRange.preferred == 120.0f, @"host latest range downgrade stays 120Hz while active");
 
-    // 6b. QuartzCore highFrameRateReason SPI override + host reason preservation (when SPI exists on SDK/OS).
+    // 6b. QuartzCore highFrameRateReason SPI override + host reason preservation (when SPI stores reason on this OS/device).
     SEL getReasonSel = NSSelectorFromString(@"highFrameRateReason");
     SEL setReasonSel = NSSelectorFromString(@"setHighFrameRateReason:");
     BOOL linkHasReasonSPI = [uiA respondsToSelector:getReasonSel] && [uiA respondsToSelector:setReasonSel];
+    BOOL linkStoresReasonSPI = NO;
     if (linkHasReasonSPI) {
+        // Probe on an excluded media link whether QuartzCore on this runtime actually stores highFrameRateReason
+        // (some Simulator builds expose the selector as a stub that always returns 0).
+        ((void (*)(id, SEL, uint32_t))objc_msgSend)(mediaLink, setReasonSel, 0x00100002u);
+        uint32_t probeRead = ((uint32_t (*)(id, SEL))objc_msgSend)(mediaLink, getReasonSel);
+        ((void (*)(id, SEL, uint32_t))objc_msgSend)(mediaLink, setReasonSel, 0u);
+        linkStoresReasonSPI = (probeRead == 0x00100002u);
+    }
+    if (linkStoresReasonSPI) {
         uint32_t rA = ((uint32_t (*)(id, SEL))objc_msgSend)(uiA, getReasonSel);
         uint32_t rNew = ((uint32_t (*)(id, SEL))objc_msgSend)(uiNew, getReasonSel);
         uint32_t rDock = ((uint32_t (*)(id, SEL))objc_msgSend)(dockLink, getReasonSel);
-        expect(rA == kDKHighFrameRateReasonUIKit, @"existing UI DisplayLink A receives QuartzCore highFrameRateReason");
-        expect(rNew == kDKHighFrameRateReasonUIKit, @"new UI DisplayLink receives QuartzCore highFrameRateReason");
-        expect(rDock == kDKHighFrameRateReasonUIKit, @"DYe Dock DisplayLink receives QuartzCore highFrameRateReason");
+        expect(rA == kDKHighFrameRateReasonUIKit,
+               [NSString stringWithFormat:@"existing UI DisplayLink A receives QuartzCore highFrameRateReason (got=0x%x class=%@)",
+                rA, NSStringFromClass(object_getClass(uiA))]);
+        expect(rNew == kDKHighFrameRateReasonUIKit,
+               [NSString stringWithFormat:@"new UI DisplayLink receives QuartzCore highFrameRateReason (got=0x%x)", rNew]);
+        expect(rDock == kDKHighFrameRateReasonUIKit,
+               [NSString stringWithFormat:@"DYe Dock DisplayLink receives QuartzCore highFrameRateReason (got=0x%x)", rDock]);
         // Host writes its own reason while active -> stays UIKit ProMotion reason while active, remembered for OFF.
         ((void (*)(id, SEL, uint32_t))objc_msgSend)(uiA, setReasonSel, 0x00100001u);
         uint32_t rAfterHost = ((uint32_t (*)(id, SEL))objc_msgSend)(uiA, getReasonSel);
-        expect(rAfterHost == kDKHighFrameRateReasonUIKit, @"host highFrameRateReason downgrade stays promoted while active");
+        expect(rAfterHost == kDKHighFrameRateReasonUIKit,
+               [NSString stringWithFormat:@"host highFrameRateReason downgrade stays promoted while active (got=0x%x)", rAfterHost]);
     }
 
     // 7. Scoped ProMotion Info.plist hooks (main bundle + exact key ONLY, both objectForInfoDictionaryKey & infoDictionary).
@@ -277,9 +291,10 @@ static void runRefreshRateRuntimeTests(void) {
     if ([attachedUI respondsToSelector:getReasonSel]) {
         uint32_t animReason = ((uint32_t (*)(id, SEL))objc_msgSend)(attachedUI, getReasonSel);
         expect(animReason == kDKHighFrameRateReasonUIKit,
-               @"UI CALayer animation copy receives QuartzCore highFrameRateReason");
+               [NSString stringWithFormat:@"UI CALayer animation copy receives QuartzCore highFrameRateReason (got=0x%x)", animReason]);
         uint32_t origAnimReason = ((uint32_t (*)(id, SEL))objc_msgSend)(fade, getReasonSel);
-        expect(origAnimReason == 0u, @"caller original CAAnimation highFrameRateReason is not mutated");
+        expect(origAnimReason == 0u,
+               [NSString stringWithFormat:@"caller original CAAnimation highFrameRateReason is not mutated (got=0x%x)", origAnimReason]);
     }
 
     CABasicAnimation *breath = [CABasicAnimation animationWithKeyPath:@"opacity"];
@@ -344,14 +359,16 @@ static void runRefreshRateRuntimeTests(void) {
            @"UI link C restores recorded scalar preferredFramesPerSecond (24)");
     expect(dockLink.preferredFrameRateRange.minimum == 60.0f && dockLink.preferredFrameRateRange.maximum == 120.0f,
            @"toggling OFF preserves DYe Dock's native 60-120Hz policy instead of forcing 60Hz");
-    if (linkHasReasonSPI) {
+    if (linkStoresReasonSPI) {
         uint32_t restoredA = ((uint32_t (*)(id, SEL))objc_msgSend)(uiA, getReasonSel);
         uint32_t restoredB = ((uint32_t (*)(id, SEL))objc_msgSend)(uiB, getReasonSel);
         uint32_t dockOffReason = ((uint32_t (*)(id, SEL))objc_msgSend)(dockLink, getReasonSel);
-        expect(restoredA == 0x00100001u, @"UI link A restores latest recorded host highFrameRateReason on toggle OFF");
-        expect(restoredB == 0u, @"UI link B restores default 0 highFrameRateReason on toggle OFF");
+        expect(restoredA == 0x00100001u,
+               [NSString stringWithFormat:@"UI link A restores latest recorded host highFrameRateReason on toggle OFF (got=0x%x)", restoredA]);
+        expect(restoredB == 0u,
+               [NSString stringWithFormat:@"UI link B restores default 0 highFrameRateReason on toggle OFF (got=0x%x)", restoredB]);
         expect(dockOffReason == kDKHighFrameRateReasonUIKit,
-               @"DYe Dock retains highFrameRateReason on ProMotion when Global 120Hz is OFF");
+               [NSString stringWithFormat:@"DYe Dock retains highFrameRateReason on ProMotion when Global 120Hz is OFF (got=0x%x)", dockOffReason]);
     }
     expect(gMockDegradeDisabled == NO,
            @"AWEDisplayLinkDegradeManager restores host's latest disableDegradeOperation intent (NO)");
@@ -401,7 +418,8 @@ static void runRefreshRateRuntimeTests(void) {
             result = [NSString stringWithFormat:@"PASS %lu Global 120Hz runtime coordinator checks\n%@",
                       (unsigned long)gChecks, DKRefreshRateDiagnostics()];
         } @catch (NSException *ex) {
-            result = [NSString stringWithFormat:@"FAIL after %lu checks: %@", (unsigned long)gChecks, ex.reason];
+            result = [NSString stringWithFormat:@"FAIL after %lu checks: %@\n%@",
+                      (unsigned long)gChecks, ex.reason, DKRefreshRateDiagnostics()];
         }
         NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
         [result writeToFile:[docs stringByAppendingPathComponent:@"refresh-rate-result.txt"]
