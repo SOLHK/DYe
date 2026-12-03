@@ -17,6 +17,7 @@ static DKSmartCleanRule DKSmartCleanUnchanged(void) {
 }
 
 @interface DKSmartCleanOutcomeRecord : NSObject
+@property (nonatomic, weak) UIView *target;
 @property (nonatomic, copy) NSString *componentID;
 @property (nonatomic, copy) NSString *owner;
 @property (nonatomic) DKSmartCleanScene scene;
@@ -707,6 +708,8 @@ void DKSmartCleanPageDidSwitchWork(UIViewController *page, NSString *workID) {
     NSString *nextID = workID ?: DKSmartCleanWorkIDForPage(page);
     if ([session.workID isEqual:nextID]) return;
     DKSmartCleanResetIdle(session);
+    DKSmartCleanWindowContext *context = [gSmartCleanWindows objectForKey:session.window];
+    if (context.playback == page) [context.outcomes removeAllObjects];
     session.workID = nextID;
     session.observedFirstFrame = NO;
     session.playing = NO;
@@ -733,6 +736,7 @@ void DKSmartCleanPageDidDisappear(UIViewController *page) {
     DKSmartCleanResetIdle(session);
     DKSmartCleanWindowContext *context = [gSmartCleanWindows objectForKey:session.window];
     if (context.playback == page) {
+        [context.outcomes removeAllObjects];
         context.playback = nil;
         context.playbackScene = DKSmartCleanSceneUnknown;
         if (context.lastView == page.viewIfLoaded) {
@@ -884,6 +888,7 @@ void DKSmartCleanPlaybackDidChange(UIViewController *page, BOOL displaying) {
         if (scene == DKSmartCleanSceneUnknown && context.playback && context.playback != page
             && DKSmartCleanIsCurrentPage(context.playback)) return;
         if (context.playback && context.playback != page) DKSmartCleanPageDidDisappear(context.playback);
+        if (context.playback != page) [context.outcomes removeAllObjects];
         context.playback = page;
         context.feedOwner = DKSmartCleanAncestor(page, @"AWEFeedTableViewController") ?: context.feedOwner;
         gSmartCleanLastWindow = root.window;
@@ -891,6 +896,7 @@ void DKSmartCleanPlaybackDidChange(UIViewController *page, BOOL displaying) {
         if (session) {
             NSString *workID = DKSmartCleanWorkIDForPage(page);
             if (session.workID.length && ![session.workID isEqual:workID]) {
+                [context.outcomes removeAllObjects];
                 session.playing = NO;
                 session.observedFirstFrame = NO;
                 session.overlayActive = NO;
@@ -979,23 +985,28 @@ void DKSmartCleanBeginAdapterPass(NSString *owner, UIWindow *window) {
 void DKSmartCleanReportOutcome(UIView *view, DKSmartCleanScene scene, NSString *component,
                                NSString *owner, DKSmartCleanOutcomeKind outcome,
                                NSString *targetClass, NSString *structuredIdentity, NSString *detail) {
-    if (!NSThread.isMainThread || !owner.length) return;
-    if (scene == DKSmartCleanSceneUnknown && view) {
-        scene = DKSmartCleanSceneForView(view);
-    }
-    if (scene == DKSmartCleanSceneUnknown) return;
-    UIWindow *window = view.window ?: gSmartCleanLastWindow;
-    DKSmartCleanWindowContext *context = DKSmartCleanContext(window);
+    if (!NSThread.isMainThread || !owner.length || !view.window) return;
+    DKSmartCleanWindowContext *context = DKSmartCleanContext(view.window);
     if (!context) return;
-    if (context.outcomes.count >= kDKSmartCleanMaxOutcomeRecords) {
+    // A single owner's result on one live target is replaced on reuse. The
+    // local address is only a dictionary key and never enters the export.
+    NSString *key = [NSString stringWithFormat:@"%@|%p", owner, (__bridge void *)view];
+    if (outcome == DKSmartCleanOutcomeRestored) {
+        [context.outcomes removeObjectForKey:key];
+        return;
+    }
+    if (scene == DKSmartCleanSceneUnknown) scene = DKSmartCleanSceneForView(view);
+    if (scene == DKSmartCleanSceneUnknown) {
+        [context.outcomes removeObjectForKey:key];
+        return;
+    }
+    if (!context.outcomes[key] && context.outcomes.count >= kDKSmartCleanMaxOutcomeRecords) {
         NSString *first = context.outcomes.allKeys.firstObject;
         if (first) [context.outcomes removeObjectForKey:first];
     }
-    NSString *comp = component.length ? component : @"unmapped";
-    NSString *key = [NSString stringWithFormat:@"%@|%ld|%@|%@",
-                     owner, (long)scene, comp, structuredIdentity ?: @""];
     DKSmartCleanOutcomeRecord *rec = [DKSmartCleanOutcomeRecord new];
-    rec.componentID = comp;
+    rec.target = view;
+    rec.componentID = component.length ? component : @"unmapped";
     rec.owner = owner;
     rec.scene = scene;
     rec.mode = DKSmartCleanCurrentMode();
@@ -1045,7 +1056,7 @@ NSString *DKSmartCleanActualSummaryForCurrentScene(void) {
     NSUInteger hiddenCount = 0, dimmedCount = 0, alreadyHidden = 0, deferred = 0, unadapted = 0;
     NSMutableSet<NSString *> *seenComponents = [NSMutableSet set];
     for (DKSmartCleanOutcomeRecord *rec in context.outcomes.allValues) {
-        if (rec.scene != scene) continue;
+        if (rec.scene != scene || rec.target.window != window || rec.configVersion != DKSmartCleanConfigVersion()) continue;
         if (rec.outcome == DKSmartCleanOutcomeUnadapted) {
             unadapted++;
             continue;
@@ -1098,7 +1109,7 @@ NSString *DKSmartCleanActualDetailsForCurrentScene(void) {
     NSArray<NSString *> *sortedKeys = [context.outcomes.allKeys sortedArrayUsingSelector:@selector(compare:)];
     for (NSString *key in sortedKeys) {
         DKSmartCleanOutcomeRecord *rec = context.outcomes[key];
-        if (rec.scene != scene) continue;
+        if (rec.scene != scene || rec.target.window != window || rec.configVersion != DKSmartCleanConfigVersion()) continue;
         if (rec.outcome == DKSmartCleanOutcomeRestored) continue;
         NSString *idInfo = rec.structuredIdentity.length ? [NSString stringWithFormat:@" [%@]", rec.structuredIdentity] : @"";
         [actualLines addObject:[NSString stringWithFormat:@"· %@%@ → %@ (%@)",

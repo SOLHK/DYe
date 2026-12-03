@@ -1309,10 +1309,20 @@ static void runSmartCleanSceneTests(UIViewController *host) {
         flushUI();
         expect(lateRow.hidden && DKSmartCleanPlaybackPageInWindow(table.window) == page,
                @"Lightweight returns to the current cell after page, comment and foreground transitions");
+        NSString *(^actualRows)(void) = ^{
+            return [DKSmartCleanActualDetailsForCurrentScene() componentsSeparatedByString:@"— 规则策略预览 —"].firstObject;
+        };
+        NSString *badgeTitle = DKSmartCleanComponentTitle(@"feed.recommend-count");
+        expect([actualRows() containsString:badgeTitle], @"the in-window badge has a measured result");
         lateLabel.text = @"朋友分享";
         DKPlaybackCleanRowDidLayout(lateRow);
-        expect(!lateRow.hidden, @"reusing the same row for unrelated content restores it");
+        expect(!lateRow.hidden && ![actualRows() containsString:badgeTitle],
+               @"row reuse restores visibility and removes the former badge outcome");
+        lateLabel.text = @"共 42 人推荐";
+        DKPlaybackCleanRowDidLayout(lateRow);
+        expect([actualRows() containsString:badgeTitle], @"the reclassified target is recorded again");
         [lateStack removeFromSuperview];
+        expect(![actualRows() containsString:badgeTitle], @"an unmounted badge has no current-page outcome");
         page.bottom = nil;
         DKSmartCleanApplyModeSelection(store, DKSmartCleanModeImmersive);
 
@@ -1519,11 +1529,14 @@ static void runSmartCleanSceneTests(UIViewController *host) {
 
         // Real-outcome telemetry distinguishes hidden vs already-hidden vs deferred vs unadapted.
         DKSmartCleanBeginAdapterPass(@"test.adapter", target.window);
+        UIView *promotionTarget = [UIView new], *unknownTarget = [UIView new];
+        [page.view addSubview:promotionTarget];
+        [page.view addSubview:unknownTarget];
         DKSmartCleanReportOutcome(target, DKSmartCleanSceneUnknown, @"feed.external-diversion", @"test.adapter",
                                   DKSmartCleanOutcomeHiddenBySmart, @"AWEBaseElementView", @"microapp_anchor", @"collapsed");
-        DKSmartCleanReportOutcome(target, DKSmartCleanSceneUnknown, @"feed.promotion", @"test.adapter",
+        DKSmartCleanReportOutcome(promotionTarget, DKSmartCleanSceneUnknown, @"feed.promotion", @"test.adapter",
                                   DKSmartCleanOutcomeAlreadyHiddenByHostOrIndependent, @"AWEBaseElementView", @"ec_shop", @"");
-        DKSmartCleanReportOutcome(target, DKSmartCleanSceneUnknown, nil, @"test.adapter",
+        DKSmartCleanReportOutcome(unknownTarget, DKSmartCleanSceneUnknown, nil, @"test.adapter",
                                   DKSmartCleanOutcomeUnadapted, @"AWEBaseElementView", @"novel_anchor", @"unmapped");
         NSString *actualSummary = DKSmartCleanActualSummaryForCurrentScene();
         NSString *actualDetails = DKSmartCleanActualDetailsForCurrentScene();
@@ -1581,11 +1594,60 @@ static void runSmartCleanSceneTests(UIViewController *host) {
     }
 }
 
+static void runSmartCleanTabReturnTests(UIViewController *host) {
+    NSUserDefaults *store = NSUserDefaults.standardUserDefaults;
+    NSString *domain = NSBundle.mainBundle.bundleIdentifier;
+    NSDictionary *saved = [store persistentDomainForName:domain];
+    UITabBarController *tabs = [UITabBarController new];
+    FixtureSmartFeedOwner *feed = [FixtureSmartFeedOwner new];
+    FixtureFeedTable *table = [[FixtureFeedTable alloc] initWithFrame:host.view.bounds style:UITableViewStylePlain];
+    feed.view = table;
+    feed.tableView = (id)table;
+    feed.referString = @"homepage_hot";
+    UIViewController *profile = [UIViewController new];
+    tabs.viewControllers = @[feed, profile];
+    mountSmartSceneController(tabs, host, host.view);
+    FixtureController *page = [FixtureController new];
+    mountSmartSceneController(page, feed, table);
+    page.model = [FixtureSmartModel new];
+    page.model.itemID = @"tab-return";
+    feed.currentInteractionController = page;
+    fixtureImmersiveTable = table;
+    fixtureLastObservedPage = page;
+    @try {
+        DKSmartCleanPolicyResetAll();
+        for (NSNumber *choice in @[@(DKSmartCleanModeLight), @(DKSmartCleanModeImmersive), @(DKSmartCleanModeNative)]) {
+            DKSmartCleanPageDidDisappear(page);
+            tabs.selectedIndex = 1;
+            [tabs.view layoutIfNeeded];
+            DKSmartCleanApplyModeSelection(store, choice.integerValue);
+            expect(tabs.selectedViewController == profile && !DKSmartCleanPlaybackPageInWindow(tabs.view.window),
+                   @"changing settings on Profile cannot give the offscreen feed visibility ownership");
+            tabs.selectedIndex = 0;
+            [tabs.view layoutIfNeeded];
+            DKSmartCleanFeedOwnerDidSettle(feed);
+            BOOL hides = choice.integerValue != DKSmartCleanModeNative;
+            expect(DKSmartCleanPlaybackPageInWindow(tabs.view.window) == page
+                   && (DKSmartCleanRuleForView(page.view, @"feed.location").visibility == DKSmartCleanVisibilityHide) == hides,
+                   @"returning from Profile applies the persisted feed preset without a settings toggle");
+        }
+    } @finally {
+        DKSmartCleanPageDidDisappear(page);
+        fixtureLastObservedPage = nil;
+        fixtureImmersiveTable = nil;
+        unmountSmartSceneController(tabs);
+        if (saved) [store setPersistentDomain:saved forName:domain];
+        else [store removePersistentDomainForName:domain];
+        DKSmartCleanPolicyInvalidate();
+    }
+}
+
 static void runTests(UIViewController *host) {
     NSUInteger beforeSmartClean = checks;
     runSmartCleanPolicyTests();
     runSmartCleanPresentationTests(host.view);
     runSmartCleanSceneTests(host);
+    runSmartCleanTabReturnTests(host);
     smartCleanChecks = checks - beforeSmartClean;
     FixtureController *page = [FixtureController new];
     [host addChildViewController:page];

@@ -90,18 +90,23 @@ static inline double DKTikTokMicroTargetForProgress(double pullPts, double macro
     return DKTikTokMicroTargetForDrag(pullPts, macroProgress, 0);
 }
 
-// 直接拖动 TikTok Dock 时的纵横手势门控：仅在明确纵向意图时介入，绝不抢占 iOS 26 横向拖动选中胶囊手势。
+// A directional displacement can preview glass pressure before either the
+// feed's macro dead zone or UIKit's touch-ownership threshold is crossed.
 static inline int DKTikTokDirectPanShouldEngage(double dx, double dy) {
     if (!isfinite(dx) || !isfinite(dy)) return 0;
-    double absX = fabs(dx);
-    double absY = fabs(dy);
-    if (absY <= 1.2) return 0;
-    if (absX > 3.0 && absY <= 1.35 * absX) return 0;
-    return absY > 1.2 && absY > 1.35 * absX;
+    return fabs(dy) >= 0.12 && fabs(dy) > 1.35 * fabs(dx);
 }
 
 static inline int DKFeedDirectPanClaimsTouch(double dx, double dy) {
     return fabs(dy) >= DKFeedCommitDistance && DKTikTokDirectPanShouldEngage(dx, dy);
+}
+
+// Called only during an admitted direct contact. An undecided macro pan still
+// delivers every displacement to the material, anchored at the grab position.
+static inline double DKFeedDirectMacroTarget(const DKFeedPanState *pan, DKFeedPanDecision d,
+                                             double translationY, int siriai) {
+    if (d.action != DKFeedPanActionUpdate) return pan->anchorProgress;
+    return siriai ? DKSiriaiPanTarget(pan, translationY, d.dragTarget) : d.tiktokDragTarget;
 }
 
 // TikTok 方向编排连续混合器（0.0 = 收起编排，1.0 = 展开编排），正反向随时切换零跳变。

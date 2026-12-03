@@ -2857,7 +2857,7 @@ static void DKGlassMakeBar(DKTabBarCollapseSide side, CGRect frame) API_AVAILABL
     gCollapseDot.hidden = YES;
 }
 
-// Observe the real touch in window coordinates so a 2pt pull can reach the
+// Observe the real touch in window coordinates so a sub-point pull can reach the
 // next display frame without waiting for UIKit's normal pan threshold.
 @interface DKGlassDirectDockPan : UIGestureRecognizer <UIGestureRecognizerDelegate>
 @end
@@ -2945,7 +2945,7 @@ static void DKGlassMakeBar(DKTabBarCollapseSide side, CGRect frame) API_AVAILABL
             }
             gDockDirectDragActive = YES;
         }
-        // A 2pt pull already deforms the glass. Only claim the touch once
+        // Tiny pulls already deform the glass. Only claim the touch once
         // a vertical stroke commits, preventing both button and fast-tap delivery.
         if (DKFeedDirectPanClaimsTouch(dx, dy)) self.state = UIGestureRecognizerStateBegan;
     } else if (!gDockDirectDragActive) {
@@ -2960,9 +2960,8 @@ static void DKGlassMakeBar(DKTabBarCollapseSide side, CGRect frame) API_AVAILABL
         DKGlassTabBarEndFeedDrag(decision.targetCompact, _velocityY, decision.action != DKFeedPanActionCommit);
         gDockDirectDragActive = NO;
         self.state = UIGestureRecognizerStateEnded;
-    } else if (decision.action == DKFeedPanActionUpdate) {
-        double target = gHostSide == DKTabBarCollapseSideSiriai
-            ? DKSiriaiPanTarget(&_pan, dy, decision.dragTarget) : decision.tiktokDragTarget;
+    } else if (decision.action == DKFeedPanActionUpdate || decision.action == DKFeedPanActionNone) {
+        double target = DKFeedDirectMacroTarget(&_pan, decision, dy, gHostSide == DKTabBarCollapseSideSiriai);
         DKGlassTabBarUpdateFeedDragMotion(target, dy, _velocityY, point.x, touch.timestamp);
     }
 }
@@ -3331,7 +3330,7 @@ void DKGlassTabBarUpdateFeedDragMotion(CGFloat target, CGFloat rawTranslationY, 
                                       CGFloat windowX, NSTimeInterval timestamp) {
     if (!gFeedFollowing) return;
     BOOL siriai = gHostSide == DKTabBarCollapseSideSiriai;
-    target += gGrabOvertravel * exp(-fabs(rawTranslationY) / 8.0);
+    target += gGrabOvertravel * exp(-MAX(0.0, fabs(rawTranslationY) - DKFeedDeadZone) / 8.0);
     CGFloat clamped = MAX(siriai ? -0.040 : -0.08, MIN(siriai ? 1.025 : 1.08, target));
     if (UIAccessibilityIsReduceMotionEnabled()) clamped = MAX(0.0, MIN(1.0, clamped));
     gFeedDragTarget = clamped;

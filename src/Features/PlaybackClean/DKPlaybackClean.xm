@@ -317,16 +317,14 @@ static void DKCleanApplyRow(UIView *row, BOOL enabled) {
                                                     : DKSmartCleanOutcomeHiddenBySmart,
                                       element ? NSStringFromClass([element class]) : NSStringFromClass(row.class),
                                       structuredID, rule.collapsesLayout ? @"collapsed" : @"faded");
-        } else if (component) {
-            DKSmartCleanReportOutcome(row, DKSmartCleanSceneUnknown, component, @"feed.playback-stacks",
-                                      DKSmartCleanOutcomeRestored,
-                                      element ? NSStringFromClass([element class]) : NSStringFromClass(row.class),
-                                      structuredID, @"");
-        } else if (enabled && structuredID.length && (DKCleanIsAnchorRow(row) || DKCleanIsBottomRow(row)) && !alreadyHidden) {
+        } else if (!component && enabled && structuredID.length && (DKCleanIsAnchorRow(row) || DKCleanIsBottomRow(row)) && !alreadyHidden) {
             DKSmartCleanReportOutcome(row, DKSmartCleanSceneUnknown, nil, @"feed.playback-stacks",
                                       DKSmartCleanOutcomeUnadapted,
                                       element ? NSStringFromClass([element class]) : NSStringFromClass(row.class),
                                       structuredID, @"unmapped_catalog_row");
+        } else {
+            DKSmartCleanReportOutcome(row, DKSmartCleanSceneUnknown, component, @"feed.playback-stacks",
+                                      DKSmartCleanOutcomeRestored, nil, nil, nil);
         }
     }
     if (element) {

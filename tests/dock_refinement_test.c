@@ -522,7 +522,8 @@ static void check_tiktok_liquid_micro_and_rebound(void) {
     CHECK(DKTikTokDirectPanShouldEngage(0.4, 2.0) == 1);
     CHECK(DKTikTokDirectPanShouldEngage(12.0, -3.0) == 0);
     CHECK(DKTikTokDirectPanShouldEngage(-24.0, 4.0) == 0);
-    CHECK(DKTikTokDirectPanShouldEngage(0.0, 0.8) == 0);
+    CHECK(DKTikTokDirectPanShouldEngage(0.0, 0.8) && !DKFeedDirectPanClaimsTouch(0.0, 0.8));
+    CHECK(!DKTikTokDirectPanShouldEngage(0, 0) && !DKTikTokDirectPanShouldEngage(0.01, 0.07));
 
     // ReduceMotion guarantee: exact zero micro deformation, zero rim, zero dynamic shadow
     DKTikTokLiquidOptics rmOpt = {0};
@@ -687,6 +688,34 @@ static void check_finger_tracking_and_outward_pull(void) {
 }
 
 static void check_rendered_material(void) {
+    for (int siri = 0; siri <= 1; ++siri) {
+        for (int direction = -1; direction <= 1; direction += 2) {
+            DKDockMotion model;
+            DKFeedPanState pan;
+            DKDockMotionReset(&model, siri, 0);
+            DKDockMotionBegin(&model, 0, 0, 0.32);
+            DKFeedPanReset(&pan, 0, 0, 0);
+            const double samples[] = {0.3, 0.8, 0.4, 0};
+            for (int i = 0; i < 4; ++i) {
+                double y = direction * samples[i];
+                if (i < 3) CHECK(DKTikTokDirectPanShouldEngage(0.025, y));
+                CHECK(!DKFeedDirectPanClaimsTouch(0.025, y));
+                DKFeedPanDecision d = DKFeedPanStep(&pan, 0.025, y, 0, 0, model.frame.progress, 0);
+                CHECK(d.action == DKFeedPanActionNone);
+                double target = DKFeedDirectMacroTarget(&pan, d, y, siri);
+                DKDockMotionInput(&model, target, y, 0, 0.32, (i + 1) / 120.0);
+                DKDockFrame f = DKDockMotionStep(&model, 1.0 / 120.0);
+                CHECK(f.progress == 0 && f.fingerY == y);
+                if (i == 0) CHECK(f.shellY * direction > 0 && f.strain * direction < 0);
+            }
+            double before = model.frame.shellY;
+            DKDockMotionRelease(&model, 0, 0, 1);
+            CHECK(model.frame.shellY == before);
+            for (int i = 0; i < 400 && !model.frame.settled; ++i) DKDockMotionStep(&model, 1.0 / 120.0);
+            CHECK(model.frame.settled && model.frame.shellY == 0 && model.frame.progress == 0);
+            CHECK(!DKTikTokDirectPanShouldEngage(0.8, 0.3) && !DKFeedDirectPanClaimsTouch(4.2, 0.8));
+        }
+    }
     for (unsigned i = 0; i < sizeof(fixtures) / sizeof(fixtures[0]); ++i) {
         DockFixture host = fixtures[i];
         for (int side = -10; side <= 10; ++side) {
