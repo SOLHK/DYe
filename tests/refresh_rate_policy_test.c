@@ -63,9 +63,15 @@ static void test_client_policies(void) {
     DKRefreshRange r60 = DKRefreshRateRangeForClient(DKRefreshRateClientUIOverride, 1, 1, 60);
     CHECK(DKRefreshRateRangeIsDefault(r60));
 
-    // Global 120Hz OFF on 120Hz screen -> Dock and Naloia PRESERVE 120Hz native policy!
+    // Global 120Hz OFF on 120Hz screen -> Dock, TopBar and Naloia PRESERVE 120Hz native policy!
     DKRefreshRange dockOff = DKRefreshRateRangeForClient(DKRefreshRateClientDock, 0, 1, 120);
     CHECK(dockOff.minimum == 60.0f && dockOff.maximum == 120.0f && dockOff.preferred == 120.0f);
+    DKRefreshRange topOff = DKRefreshRateRangeForClient(DKRefreshRateClientTopBar, 0, 1, 120);
+    CHECK(topOff.minimum == 60.0f && topOff.maximum == 120.0f && topOff.preferred == 120.0f);
+    DKRefreshRange topOn = DKRefreshRateRangeForClient(DKRefreshRateClientTopBar, 1, 1, 120);
+    CHECK(topOn.minimum == 120.0f && topOn.maximum == 120.0f && topOn.preferred == 120.0f);
+    DKRefreshRange top60 = DKRefreshRateRangeForClient(DKRefreshRateClientTopBar, 1, 1, 60);
+    CHECK(DKRefreshRateRangeIsLegal(top60, 60) && top60.maximum == 60.0f);
     DKRefreshRange naloiaOff = DKRefreshRateRangeForClient(DKRefreshRateClientNaloia, 0, 1, 120);
     CHECK(naloiaOff.minimum == 60.0f && naloiaOff.maximum == 120.0f && naloiaOff.preferred == 120.0f);
 
@@ -108,11 +114,17 @@ static void test_host_intent_alternation(void) {
 
     DKDisplayLinkIntentRecordRange(&intent, (DKRefreshRange){24.0f, 60.0f, 48.0f});
     CHECK(intent.kind == DKDisplayLinkIntentRange && intent.range.minimum == 24.0f && intent.range.preferred == 48.0f);
+
+    CHECK(kDKHighFrameRateReasonUIKit == 0x0010002Bu);
+    CHECK(intent.hasHighFrameRateReason == 0 && intent.highFrameRateReason == 0u);
+    DKDisplayLinkIntentRecordReason(&intent, 0x00100001u);
+    CHECK(intent.hasHighFrameRateReason == 1 && intent.highFrameRateReason == 0x00100001u);
 }
 
 static void test_displaylink_classification(void) {
     // DYe-owned
     CHECK(DKRefreshRateClassifyDisplayLink("DKFeedDockSpring", "advance:") == DKDisplayLinkClassDyeOwned);
+    CHECK(DKRefreshRateClassifyDisplayLink("DKTopBarMotionDisplayTarget", "step:") == DKDisplayLinkClassDyeOwned);
     CHECK(DKRefreshRateClassifyDisplayLink("DKNaloiaDisplayLinkProxy", "tick:") == DKDisplayLinkClassDyeOwned);
     CHECK(DKRefreshRateClassifyDisplayLink("DKAudioVisualizerDriver", "tick:") == DKDisplayLinkClassDyeOwned);
     CHECK(DKRefreshRateClassifyDisplayLink("DKRefreshRateAppLinkProxy", "onAppRefreshTick:") == DKDisplayLinkClassDyeOwned);

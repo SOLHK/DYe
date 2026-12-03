@@ -53,6 +53,7 @@ static NSHashTable<CADisplayLink *> *gTrackedLinks = nil;
 static char kDKDisplayLinkStateKey;
 
 static _Atomic(bool) gCoordinatorActive = false;
+static _Atomic(bool) gEarlyPlistAllow = false;
 static _Atomic(int) gActiveTargetFPS = 60;
 static _Atomic(int) gCachedHardwareMaxFPS = 60;
 static _Atomic(bool) gCachedForegroundActive = true;
@@ -63,11 +64,15 @@ static _Atomic(uint64_t) gCAAnimAppliedCount = 0;
 static _Atomic(uint64_t) gCAAnimSkippedCount = 0;
 static _Atomic(uint64_t) gDisplayLinkCreatedCount = 0;
 static _Atomic(uint64_t) gDisplayLinkRestoredCount = 0;
+static _Atomic(uint64_t) gDisplayLinkHFRAppliedCount = 0;
+static _Atomic(uint64_t) gCAAnimHFRAppliedCount = 0;
 
 static BOOL gDiskPlistHasKey = NO;
 static BOOL gDiskPlistEnabled = NO;
 static NSBundle *gMainBundleRef = nil;
 static CFBundleRef gMainCFBundleRef = NULL;
+static NSDictionary *gCachedOrigInfoDict = nil;
+static NSDictionary *gCachedPatchedInfoDict = nil;
 
 static NSInteger gTestingHardwareMaxFPS = 0;
 static NSInteger gTestingForegroundState = -1;
@@ -76,12 +81,28 @@ static NSInteger gTestingForegroundState = -1;
 static CADisplayLink *gAppRequestLink = nil;
 static DKRefreshRateAppLinkProxy *gAppLinkProxy = nil;
 
-// 严格分口径的环形缓冲统计：appRequestLink vs 真实 UI 动画回调。
+// iOS 18+ UIUpdateLink 前台协同高刷请求（零重绘，动态反射加载，兼容 iOS 14–27）。
+static id gUIUpdateLink = nil;
+static __weak UIWindowScene *gUIUpdateLinkScene = nil;
+static BOOL gUIUpdateLinkSupported = NO;
+static BOOL gUIUpdateLinkActive = NO;
+
+// 严格分口径的环形缓冲统计：appRequestLink vs UIUpdateLink vs 真实 UI 动画回调。
 static DKRefreshRateRing gAppRequestRing;
+static DKRefreshRateRing gUpdateLinkRing;
 static DKRefreshRateRing gUIObservedRing;
 
 // 线程局部重入护栏：本协调器内部写入 CADisplayLink / 宿主属性时不覆盖宿主最新意图。
 static __thread int tDKRefreshInternalWrite = 0;
+
+// QuartzCore highFrameRateReason SPI 能力与原始 IMP（用于无 Info.plist 声明时解锁 iPhone >60Hz 门限）。
+static BOOL gHasDisplayLinkHFRReason = NO;
+static BOOL gHasAnimationHFRReason = NO;
+static SEL gHFRGetSEL = NULL;
+static SEL gHFRSetSEL = NULL;
+static uint32_t (*gOrigGetDisplayLinkHFRReason)(id, SEL) = NULL;
+static void (*gOrigSetDisplayLinkHFRReason)(id, SEL, uint32_t) = NULL;
+static void (*gOrigSetAnimationHFRReason)(id, SEL, uint32_t) = NULL;
 
 // 宿主入口 ABI 状态（AWEDisplayLinkDegradeManager / AWEProMotionFPSBooster）。
 static DKHostAdapterStatus gDegradeStatus = DKHostAdapterNotLoaded;
@@ -106,6 +127,7 @@ static void (*gOrigSetFrameInterval)(id, SEL, NSInteger) = NULL;
 static void (*gOrigInvalidateDisplayLink)(id, SEL) = NULL;
 static void (*gOrigLayerAddAnimation)(id, SEL, CAAnimation *, NSString *) = NULL;
 static id (*gOrigBundleObjectForInfoKey)(id, SEL, NSString *) = NULL;
+static NSDictionary * (*gOrigBundleInfoDictionary)(id, SEL) = NULL;
 static CFTypeRef (*gOrigCFBundleGetValueForInfoKey)(CFBundleRef, CFStringRef) = NULL;
 
 // 宿主降帧管理器原始 IMP 与探测出的选择器。
@@ -131,6 +153,14 @@ static void DKRefreshEnsureObserversInstalled(void);
 static void DKRefreshApplyAllTrackedLinksOnMain(BOOL active, int hwMaxFPS);
 static void DKRefreshReconcileHostAdaptersOnMain(BOOL active, int targetFPS);
 static void DKRefreshUpdateAppRequestLinkOnMain(BOOL active, int hwMaxFPS);
+static void DKRefreshUpdateUIUpdateLinkOnMain(BOOL active, int hwMaxFPS);
+static BOOL DKRefreshVerifyMethod(Class cls, SEL sel, BOOL isClassMethod, unsigned int expectedArgs,
+                                  const char * _Nullable allowedRet,
+                                  const char * _Nullable allowedArg2,
+                                  const char * _Nullable allowedArg3,
+                                  char * _Nullable outRet,
+                                  char * _Nullable outArg2,
+                                  char * _Nullable outArg3);
 
 #pragma mark - 屏幕能力与前后台状态
 
@@ -193,6 +223,12 @@ static void DKRefreshWriteRangeDirect(CADisplayLink *link, DKRefreshRange r, int
     if (!link) return;
     tDKRefreshInternalWrite++;
     if (@available(iOS 15.0, *)) {
+        BOOL wantHighRefresh = !DKRefreshRateRangeIsDefault(r)
+            && r.maximum > 60.0f && DKRefreshRateSupportsHighRefresh(hwMaxFPS);
+        if (wantHighRefresh && gHasDisplayLinkHFRReason && gOrigSetDisplayLinkHFRReason) {
+            gOrigSetDisplayLinkHFRReason(link, gHFRSetSEL, kDKHighFrameRateReasonUIKit);
+            atomic_fetch_add_explicit(&gDisplayLinkHFRAppliedCount, 1, memory_order_relaxed);
+        }
         CAFrameRateRange ca = DKRefreshRateRangeIsDefault(r)
             ? CAFrameRateRangeDefault
             : CAFrameRateRangeMake(r.minimum, r.maximum, r.preferred);
@@ -216,6 +252,12 @@ static void DKRefreshWriteRangeDirect(CADisplayLink *link, DKRefreshRange r, int
 static void DKRefreshRestoreHostIntentDirect(CADisplayLink *link, DKDisplayLinkHostIntent intent, int hwMaxFPS) {
     if (!link) return;
     tDKRefreshInternalWrite++;
+    if (@available(iOS 15.0, *)) {
+        if (gHasDisplayLinkHFRReason && gOrigSetDisplayLinkHFRReason) {
+            uint32_t origReason = intent.hasHighFrameRateReason ? intent.highFrameRateReason : 0u;
+            gOrigSetDisplayLinkHFRReason(link, gHFRSetSEL, origReason);
+        }
+    }
     switch (intent.kind) {
         case DKDisplayLinkIntentDefault:
             if (@available(iOS 15.0, *)) {
@@ -289,7 +331,11 @@ static DKTrackedDisplayLinkState *DKRefreshRegisterLinkLocked(CADisplayLink *lin
 
     state = [DKTrackedDisplayLinkState new];
     state.linkClass = DKRefreshRateClassifyDisplayLink(targetClass, selectorName);
-    state.hostIntent = DKDisplayLinkIntentDefaultValue();
+    DKDisplayLinkHostIntent initIntent = DKDisplayLinkIntentDefaultValue();
+    if (gHasDisplayLinkHFRReason && gOrigGetDisplayLinkHFRReason) {
+        DKDisplayLinkIntentRecordReason(&initIntent, gOrigGetDisplayLinkHFRReason(link, gHFRGetSEL));
+    }
+    state.hostIntent = initIntent;
     state.targetClassName = targetClass ? [NSString stringWithUTF8String:targetClass] : @"<unknown>";
     state.selectorName = selectorName ? [NSString stringWithUTF8String:selectorName] : @"<unknown>";
     objc_setAssociatedObject(link, &kDKDisplayLinkStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -464,6 +510,44 @@ static void DKHookSetFrameInterval(CADisplayLink *self, SEL _cmd, NSInteger inte
     }
 }
 
+static void DKHookSetDisplayLinkHFRReason(CADisplayLink *self, SEL _cmd, uint32_t reason) {
+    if (tDKRefreshInternalWrite > 0) {
+        if (gOrigSetDisplayLinkHFRReason) gOrigSetDisplayLinkHFRReason(self, _cmd, reason);
+        return;
+    }
+
+    BOOL overrideNow = NO;
+    os_unfair_lock_lock(&gRefreshLock);
+    DKTrackedDisplayLinkState *state = DKRefreshRegisterLinkLocked(self, NULL, NULL, YES);
+    if (state && !state.invalidated) {
+        DKDisplayLinkHostIntent intent = state.hostIntent;
+        DKDisplayLinkIntentRecordReason(&intent, reason);
+        state.hostIntent = intent;
+
+        if (state.linkClass == DKDisplayLinkClassUIEligible
+            && atomic_load_explicit(&gCoordinatorActive, memory_order_acquire)) {
+            int hwMax = atomic_load_explicit(&gCachedHardwareMaxFPS, memory_order_acquire);
+            if (DKRefreshRateSupportsHighRefresh(hwMax)) {
+                state.overrideApplied = YES;
+                overrideNow = YES;
+            }
+        }
+    }
+    os_unfair_lock_unlock(&gRefreshLock);
+
+    if (overrideNow && gOrigSetDisplayLinkHFRReason) {
+        tDKRefreshInternalWrite++;
+        gOrigSetDisplayLinkHFRReason(self, _cmd, kDKHighFrameRateReasonUIKit);
+        tDKRefreshInternalWrite--;
+        return;
+    }
+    if (gOrigSetDisplayLinkHFRReason) {
+        tDKRefreshInternalWrite++;
+        gOrigSetDisplayLinkHFRReason(self, _cmd, reason);
+        tDKRefreshInternalWrite--;
+    }
+}
+
 static void DKHookInvalidateDisplayLink(CADisplayLink *self, SEL _cmd) {
     os_unfair_lock_lock(&gRefreshLock);
     DKTrackedDisplayLinkState *state = objc_getAssociatedObject(self, &kDKDisplayLinkStateKey);
@@ -521,6 +605,10 @@ static void DKHookLayerAddAnimation(CALayer *self, SEL _cmd, CAAnimation *anim, 
             DKRefreshRange r = DKRefreshRateClampRange((float)targetFPS, (float)targetFPS, (float)targetFPS, hwMax);
             CAAnimation *patched = [anim copy];
             if (patched) {
+                if (gHasAnimationHFRReason && gOrigSetAnimationHFRReason) {
+                    gOrigSetAnimationHFRReason(patched, gHFRSetSEL, kDKHighFrameRateReasonUIKit);
+                    atomic_fetch_add_explicit(&gCAAnimHFRAppliedCount, 1, memory_order_relaxed);
+                }
                 patched.preferredFrameRateRange = CAFrameRateRangeMake(r.minimum, r.maximum, r.preferred);
                 atomic_fetch_add_explicit(&gCAAnimAppliedCount, 1, memory_order_relaxed);
                 if (gOrigLayerAddAnimation) gOrigLayerAddAnimation(self, _cmd, patched, key);
@@ -533,8 +621,13 @@ static void DKHookLayerAddAnimation(CALayer *self, SEL _cmd, CAAnimation *anim, 
 
 #pragma mark - ProMotion Info.plist 作用域读取协调
 
+static BOOL DKRefreshAllowPlistOverride(void) {
+    return atomic_load_explicit(&gCoordinatorActive, memory_order_acquire)
+        || atomic_load_explicit(&gEarlyPlistAllow, memory_order_acquire);
+}
+
 static id DKHookBundleObjectForInfoKey(NSBundle *self, SEL _cmd, NSString *key) {
-    if (atomic_load_explicit(&gCoordinatorActive, memory_order_acquire)
+    if (DKRefreshAllowPlistOverride()
         && self == gMainBundleRef
         && key && [key isEqualToString:@"CADisableMinimumFrameDurationOnPhone"]) {
         atomic_fetch_add_explicit(&gPlistRuntimeHits, 1, memory_order_relaxed);
@@ -543,8 +636,31 @@ static id DKHookBundleObjectForInfoKey(NSBundle *self, SEL _cmd, NSString *key) 
     return gOrigBundleObjectForInfoKey ? gOrigBundleObjectForInfoKey(self, _cmd, key) : nil;
 }
 
+static NSDictionary *DKHookBundleInfoDictionary(NSBundle *self, SEL _cmd) {
+    NSDictionary *orig = gOrigBundleInfoDictionary ? gOrigBundleInfoDictionary(self, _cmd) : nil;
+    if (!orig || self != gMainBundleRef || !DKRefreshAllowPlistOverride()) {
+        return orig;
+    }
+    id existing = orig[@"CADisableMinimumFrameDurationOnPhone"];
+    if ([existing respondsToSelector:@selector(boolValue)] && [existing boolValue]) {
+        return orig;
+    }
+    atomic_fetch_add_explicit(&gPlistRuntimeHits, 1, memory_order_relaxed);
+    os_unfair_lock_lock(&gRefreshLock);
+    NSDictionary *patched = (gCachedOrigInfoDict == orig) ? gCachedPatchedInfoDict : nil;
+    if (!patched) {
+        NSMutableDictionary *copy = [orig mutableCopy];
+        copy[@"CADisableMinimumFrameDurationOnPhone"] = @YES;
+        patched = [copy copy];
+        gCachedOrigInfoDict = orig;
+        gCachedPatchedInfoDict = patched;
+    }
+    os_unfair_lock_unlock(&gRefreshLock);
+    return patched;
+}
+
 static CFTypeRef DKHookCFBundleGetValueForInfoKey(CFBundleRef bundle, CFStringRef key) {
-    if (atomic_load_explicit(&gCoordinatorActive, memory_order_acquire)
+    if (DKRefreshAllowPlistOverride()
         && bundle && bundle == gMainCFBundleRef
         && key && CFEqual(key, CFSTR("CADisableMinimumFrameDurationOnPhone"))) {
         atomic_fetch_add_explicit(&gPlistRuntimeHits, 1, memory_order_relaxed);
@@ -707,6 +823,23 @@ static void DKRefreshProbeDegradeManagerOnMain(void) {
                       hasFPS ? @" / -degradeFPS" : @""];
 }
 
+static NSString *DKRefreshSampleSelectors(Class cls, NSUInteger limit) {
+    if (!cls || limit == 0) return @"";
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    for (int meta = 1; meta >= 0 && names.count < limit; meta--) {
+        Class target = meta ? object_getClass(cls) : cls;
+        unsigned int count = 0;
+        Method *methods = class_copyMethodList(target, &count);
+        for (unsigned int i = 0; i < count && names.count < limit; i++) {
+            NSString *selName = NSStringFromSelector(method_getName(methods[i]));
+            if (!selName.length || [selName hasPrefix:@"."] || [selName hasPrefix:@"_"]) continue;
+            [names addObject:[NSString stringWithFormat:@"%@%@", meta ? @"+" : @"-", selName]];
+        }
+        if (methods) free(methods);
+    }
+    return [names componentsJoinedByString:@","];
+}
+
 static void DKRefreshProbeBoosterOnMain(void) {
     if (gBoosterStatus == DKHostAdapterVerified || gBoosterStatus == DKHostAdapterABIMismatch) return;
     Class cls = NSClassFromString(@"AWEProMotionFPSBooster");
@@ -720,6 +853,11 @@ static void DKRefreshProbeBoosterOnMain(void) {
         NSSelectorFromString(@"sharedInstance"),
         NSSelectorFromString(@"sharedBooster"),
         NSSelectorFromString(@"sharedManager"),
+        NSSelectorFromString(@"shared"),
+        NSSelectorFromString(@"defaultBooster"),
+        NSSelectorFromString(@"defaultManager"),
+        NSSelectorFromString(@"instance"),
+        NSSelectorFromString(@"current"),
     };
     SEL foundSingleton = NULL;
     for (size_t i = 0; i < sizeof(singletonCandidates) / sizeof(singletonCandidates[0]); i++) {
@@ -737,8 +875,10 @@ static void DKRefreshProbeBoosterOnMain(void) {
                                                         NULL, &arg2, &arg3);
     if (!instStart && !clsStart) {
         gBoosterStatus = DKHostAdapterABIMismatch;
-        gBoosterDetail = [NSString stringWithFormat:@"ABI不匹配(singleton=%@ startBoostWithFPS:duration:=不匹配)",
-                          foundSingleton ? NSStringFromSelector(foundSingleton) : @"无"];
+        NSString *sample = DKRefreshSampleSelectors(cls, 8);
+        gBoosterDetail = [NSString stringWithFormat:@"ABI不匹配(singleton=%@ selectors=[%@])",
+                          foundSingleton ? NSStringFromSelector(foundSingleton) : @"无",
+                          sample.length ? sample : @"无"];
         return;
     }
 
@@ -959,6 +1099,90 @@ static void DKRefreshUpdateAppRequestLinkOnMain(BOOL active, int hwMaxFPS) {
     }
 }
 
+static UIWindowScene *DKRefreshResolveActiveWindowSceneOnMain(void) API_AVAILABLE(ios(13.0)) {
+    UIApplication *app = UIApplication.sharedApplication;
+    UIWindowScene *fallback = nil;
+    for (UIScene *scene in app.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        UIWindowScene *ws = (UIWindowScene *)scene;
+        if (ws.activationState == UISceneActivationStateForegroundActive) return ws;
+        if (!fallback && ws.activationState == UISceneActivationStateForegroundInactive) fallback = ws;
+    }
+    return fallback;
+}
+
+static void DKRefreshUpdateUIUpdateLinkOnMain(BOOL active, int hwMaxFPS) {
+    Class updateLinkCls = NSClassFromString(@"UIUpdateLink");
+    SEL createSEL = NSSelectorFromString(@"updateLinkForWindowScene:");
+    SEL addActionSEL = NSSelectorFromString(@"addActionWithHandler:");
+    SEL setRangeSEL = NSSelectorFromString(@"setPreferredFrameRateRange:");
+    SEL setContSEL = NSSelectorFromString(@"setRequiresContinuousUpdates:");
+    SEL setEnabledSEL = NSSelectorFromString(@"setEnabled:");
+    BOOL supported = (updateLinkCls != Nil)
+        && [updateLinkCls respondsToSelector:createSEL]
+        && [updateLinkCls instancesRespondToSelector:addActionSEL]
+        && [updateLinkCls instancesRespondToSelector:setRangeSEL]
+        && [updateLinkCls instancesRespondToSelector:setContSEL]
+        && [updateLinkCls instancesRespondToSelector:setEnabledSEL];
+    gUIUpdateLinkSupported = supported;
+    if (!supported) {
+        gUIUpdateLinkActive = NO;
+        return;
+    }
+
+    if (!active || !DKRefreshRateSupportsHighRefresh(hwMaxFPS)) {
+        if (gUIUpdateLink) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(gUIUpdateLink, setEnabledSEL, NO);
+        }
+        gUIUpdateLinkActive = NO;
+        os_unfair_lock_lock(&gRefreshLock);
+        DKRefreshRateRingResetClock(&gUpdateLinkRing);
+        os_unfair_lock_unlock(&gRefreshLock);
+        return;
+    }
+
+    if (@available(iOS 15.0, *)) {
+        UIWindowScene *scene = DKRefreshResolveActiveWindowSceneOnMain();
+        if (!scene) {
+            if (gUIUpdateLink) ((void (*)(id, SEL, BOOL))objc_msgSend)(gUIUpdateLink, setEnabledSEL, NO);
+            gUIUpdateLinkActive = NO;
+            return;
+        }
+        if (!gUIUpdateLink || gUIUpdateLinkScene != scene) {
+            if (gUIUpdateLink) ((void (*)(id, SEL, BOOL))objc_msgSend)(gUIUpdateLink, setEnabledSEL, NO);
+            id link = ((id (*)(id, SEL, id))objc_msgSend)(updateLinkCls, createSEL, scene);
+            if (!link) {
+                gUIUpdateLinkActive = NO;
+                return;
+            }
+            SEL modelTimeSEL = NSSelectorFromString(@"modelTime");
+            void (^handler)(id, id) = ^(__unused id ul, id info) {
+                if (!info || ![info respondsToSelector:modelTimeSEL]) return;
+                CFTimeInterval t = ((CFTimeInterval (*)(id, SEL))objc_msgSend)(info, modelTimeSEL);
+                int expected = atomic_load_explicit(&gActiveTargetFPS, memory_order_acquire);
+                os_unfair_lock_lock(&gRefreshLock);
+                DKRefreshRateRingRecord(&gUpdateLinkRing, t, expected);
+                os_unfair_lock_unlock(&gRefreshLock);
+            };
+            ((void (*)(id, SEL, id))objc_msgSend)(link, addActionSEL, handler);
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(link, setContSEL, YES);
+            gUIUpdateLink = link;
+            gUIUpdateLinkScene = scene;
+        }
+        DKRefreshRange r = DKRefreshRateRangeForClient(DKRefreshRateClientAppRequest, 1, 1, hwMaxFPS);
+        CAFrameRateRange ca = CAFrameRateRangeMake(r.minimum, r.maximum, r.preferred);
+        ((void (*)(id, SEL, CAFrameRateRange))objc_msgSend)(gUIUpdateLink, setRangeSEL, ca);
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(gUIUpdateLink, setContSEL, YES);
+        if (!gUIUpdateLinkActive) {
+            os_unfair_lock_lock(&gRefreshLock);
+            DKRefreshRateRingResetClock(&gUpdateLinkRing);
+            os_unfair_lock_unlock(&gRefreshLock);
+        }
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(gUIUpdateLink, setEnabledSEL, YES);
+        gUIUpdateLinkActive = YES;
+    }
+}
+
 #pragma mark - 统一对账与客户端配置
 
 static void DKRefreshApplyAllTrackedLinksOnMain(BOOL active, int hwMaxFPS) {
@@ -1073,9 +1297,11 @@ static void DKRefreshReconcileOnMain(void) {
     atomic_store_explicit(&gCachedForegroundActive, foreground ? true : false, memory_order_release);
     atomic_store_explicit(&gActiveTargetFPS, targetFPS, memory_order_release);
     atomic_store_explicit(&gCoordinatorActive, active ? true : false, memory_order_release);
+    atomic_store_explicit(&gEarlyPlistAllow, false, memory_order_release);
 
     DKRefreshApplyAllTrackedLinksOnMain(active, hwMax);
     DKRefreshUpdateAppRequestLinkOnMain(active, hwMax);
+    DKRefreshUpdateUIUpdateLinkOnMain(active, hwMax);
     DKRefreshReconcileHostAdaptersOnMain(active, targetFPS);
 }
 
@@ -1150,6 +1376,30 @@ static void DKRefreshEnsureHooksInstalled(void) {
                 invM, (IMP)DKHookInvalidateDisplayLink);
         }
 
+        // 1b. QuartzCore highFrameRateReason SPI 探测与协调（无 Info.plist 声明时解锁 iPhone >60Hz 门限）
+        if (@available(iOS 15.0, *)) {
+            gHFRGetSEL = NSSelectorFromString(@"highFrameRateReason");
+            gHFRSetSEL = NSSelectorFromString(@"setHighFrameRateReason:");
+            if (DKRefreshVerifyMethod(CADisplayLink.class, gHFRGetSEL, NO, 2, "IiQqLl", NULL, NULL, NULL, NULL, NULL)
+                && DKRefreshVerifyMethod(CADisplayLink.class, gHFRSetSEL, NO, 3, "v", "IiQqLl", NULL, NULL, NULL, NULL)) {
+                Method getM = class_getInstanceMethod(CADisplayLink.class, gHFRGetSEL);
+                Method setM = class_getInstanceMethod(CADisplayLink.class, gHFRSetSEL);
+                if (getM && setM) {
+                    gOrigGetDisplayLinkHFRReason = (uint32_t (*)(id, SEL))method_getImplementation(getM);
+                    gOrigSetDisplayLinkHFRReason = (void (*)(id, SEL, uint32_t))method_setImplementation(
+                        setM, (IMP)DKHookSetDisplayLinkHFRReason);
+                    gHasDisplayLinkHFRReason = YES;
+                }
+            }
+            if (DKRefreshVerifyMethod(CAAnimation.class, gHFRSetSEL, NO, 3, "v", "IiQqLl", NULL, NULL, NULL, NULL)) {
+                Method animSetM = class_getInstanceMethod(CAAnimation.class, gHFRSetSEL);
+                if (animSetM) {
+                    gOrigSetAnimationHFRReason = (void (*)(id, SEL, uint32_t))method_getImplementation(animSetM);
+                    gHasAnimationHFRReason = YES;
+                }
+            }
+        }
+
         // 2. CALayer 动画高刷范围协调 Hook
         Method animM = class_getInstanceMethod(CALayer.class, @selector(addAnimation:forKey:));
         if (animM) {
@@ -1162,6 +1412,11 @@ static void DKRefreshEnsureHooksInstalled(void) {
         if (bundleM) {
             gOrigBundleObjectForInfoKey = (id (*)(id, SEL, NSString *))method_setImplementation(
                 bundleM, (IMP)DKHookBundleObjectForInfoKey);
+        }
+        Method infoDictM = class_getInstanceMethod(NSBundle.class, @selector(infoDictionary));
+        if (infoDictM) {
+            gOrigBundleInfoDictionary = (NSDictionary * (*)(id, SEL))method_setImplementation(
+                infoDictM, (IMP)DKHookBundleInfoDictionary);
         }
         struct dk_rebinding rb = {
             "CFBundleGetValueForInfoDictionaryKey",
@@ -1233,7 +1488,7 @@ NSString *DKRefreshRateDiagnostics(void) {
     NSMutableSet<NSString *> *uiClasses = [NSMutableSet set];
     NSMutableSet<NSString *> *excludedClasses = [NSMutableSet set];
 
-    DKRefreshRateRing appRingCopy, uiRingCopy;
+    DKRefreshRateRing appRingCopy, updateRingCopy, uiRingCopy;
     os_unfair_lock_lock(&gRefreshLock);
     for (CADisplayLink *link in gTrackedLinks) {
         DKTrackedDisplayLinkState *st = objc_getAssociatedObject(link, &kDKDisplayLinkStateKey);
@@ -1258,12 +1513,14 @@ NSString *DKRefreshRateDiagnostics(void) {
         }
     }
     appRingCopy = gAppRequestRing;
+    updateRingCopy = gUpdateLinkRing;
     uiRingCopy = gUIObservedRing;
     BOOL hostDegradeKnown = gHostDisableDegradeKnown;
     BOOL hostDegradeOrig = gHostLatestDisableDegrade;
     os_unfair_lock_unlock(&gRefreshLock);
 
     DKRefreshRateRingSummary appStats = DKRefreshRateRingSummarize(&appRingCopy);
+    DKRefreshRateRingSummary updateStats = DKRefreshRateRingSummarize(&updateRingCopy);
     DKRefreshRateRingSummary uiStats = DKRefreshRateRingSummarize(&uiRingCopy);
 
     struct dk_rebinding_status cfStatus = {0, 0, 0};
@@ -1272,10 +1529,17 @@ NSString *DKRefreshRateDiagnostics(void) {
     NSMutableString *out = [NSMutableString string];
     [out appendFormat:@"[1. 硬件能力] 关联屏幕最大刷新率=%dHz · 支持高刷=%@ · 磁盘Info.plist(CADisableMinimumFrameDurationOnPhone)=%@ · 运行时定向命中=%llu (CFBundle重绑定 匹配=%llu 写入=%llu)\n",
      hwMax, supported ? @"是" : @"否(60Hz锁止)",
-     gDiskPlistHasKey ? (gDiskPlistEnabled ? @"YES(静态已启用)" : @"NO(需预签名写入或依赖运行时)") : @"未声明(若冷启动前已读取需预签名写入)",
+     gDiskPlistHasKey ? (gDiskPlistEnabled ? @"YES(静态已启用)" : @"NO(需预签名写入或依赖highFrameRateReason)") : @"未声明(运行时已启用highFrameRateReason门限解锁)",
      (unsigned long long)atomic_load_explicit(&gPlistRuntimeHits, memory_order_relaxed),
      (unsigned long long)cfStatus.symbol_matches,
      (unsigned long long)cfStatus.successful_writes];
+
+    [out appendFormat:@"  ProMotion门限解锁: DisplayLink.highFrameRateReason=%@(已写=%llu) · CAAnimation.highFrameRateReason=%@(已写=%llu) · UIUpdateLink(iOS18+)=%@\n",
+     gHasDisplayLinkHFRReason ? @"已验证" : @"不可用",
+     (unsigned long long)atomic_load_explicit(&gDisplayLinkHFRAppliedCount, memory_order_relaxed),
+     gHasAnimationHFRReason ? @"已验证" : @"不可用",
+     (unsigned long long)atomic_load_explicit(&gCAAnimHFRAppliedCount, memory_order_relaxed),
+     gUIUpdateLinkSupported ? (gUIUpdateLinkActive ? @"已激活" : @"已支持(未激活)") : @"系统不支持"];
 
     [out appendFormat:@"[2. 请求策略] 开关=%@ · 前台活跃=%@ · 协调器生效=%@ · 目标请求=%@ · 低电量模式=%@ · 温控状态=%@\n",
      enabled ? @"开" : @"关",
@@ -1307,12 +1571,19 @@ NSString *DKRefreshRateDiagnostics(void) {
         [out appendFormat:@"  已排除媒体/监控样本: %@\n", [[excludedClasses allObjects] componentsJoinedByString:@", "]];
     }
 
-    [out appendFormat:@"[4. 回调实测] appRequestLink(仅应用级请求时钟,非全UI渲染证明): 样本=%u 总回调=%llu p50=%.2fms(%.1fHz) p95=%.2fms max=%.2fms hitch=%llu severe=%llu\n",
+    [out appendFormat:@"[4. 回调实测] appRequestLink(应用级DisplayLink+HFRReason,非全UI渲染证明): 样本=%u 总回调=%llu p50=%.2fms(%.1fHz) p95=%.2fms max=%.2fms hitch=%llu severe=%llu\n",
      appStats.sampleCount, (unsigned long long)appStats.totalCallbacks,
      appStats.p50Ms, appStats.estimatedHz, appStats.p95Ms, appStats.maxMs,
      (unsigned long long)appStats.hitchCount, (unsigned long long)appStats.severeHitchCount];
 
-    [out appendFormat:@"  DYe真实UI动画回调(Dock/Naloia/Viz): 样本=%u 总回调=%llu p50=%.2fms(%.1fHz) p95=%.2fms max=%.2fms hitch=%llu severe=%llu\n",
+    if (gUIUpdateLinkSupported) {
+        [out appendFormat:@"  UIUpdateLink(UIKit更新周期协同): 样本=%u 总回调=%llu p50=%.2fms(%.1fHz) p95=%.2fms max=%.2fms hitch=%llu severe=%llu\n",
+         updateStats.sampleCount, (unsigned long long)updateStats.totalCallbacks,
+         updateStats.p50Ms, updateStats.estimatedHz, updateStats.p95Ms, updateStats.maxMs,
+         (unsigned long long)updateStats.hitchCount, (unsigned long long)updateStats.severeHitchCount];
+    }
+
+    [out appendFormat:@"  DYe真实UI动画回调(Dock/TopBar/Naloia/Viz): 样本=%u 总回调=%llu p50=%.2fms(%.1fHz) p95=%.2fms max=%.2fms hitch=%llu severe=%llu\n",
      uiStats.sampleCount, (unsigned long long)uiStats.totalCallbacks,
      uiStats.p50Ms, uiStats.estimatedHz, uiStats.p95Ms, uiStats.maxMs,
      (unsigned long long)uiStats.hitchCount, (unsigned long long)uiStats.severeHitchCount];
@@ -1335,7 +1606,11 @@ static void DKRefreshRateCoordinatorInit(void) {
         });
     });
 
-    // 2. 启动期仅安装低开销基础 Hook 并异步在主线程首次对账（开关默认关闭时零活跃时钟、零覆盖）。
+    // 2. 启动期提前同步预读开关状态，使 UIApplicationMain/QuartzCore 早期读取 Info.plist 时即可命中；
+    //    随后在主线程首次对账读取真实屏幕最大刷新率，60Hz 设备会自动立即关闭该早期放行位。
+    if (DKPrefBool(DKKeyGlobalHighRefreshRate)) {
+        atomic_store_explicit(&gEarlyPlistAllow, true, memory_order_release);
+    }
     DKRefreshEnsureHooksInstalled();
     dispatch_async(dispatch_get_main_queue(), ^{
         DKRefreshRateReconcile();

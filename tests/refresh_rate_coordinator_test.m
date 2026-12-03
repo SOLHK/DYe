@@ -232,9 +232,28 @@ static void runRefreshRateRuntimeTests(void) {
     uiA.preferredFrameRateRange = CAFrameRateRangeMake(24, 60, 48);
     expect(uiA.preferredFrameRateRange.preferred == 120.0f, @"host latest range downgrade stays 120Hz while active");
 
-    // 7. Scoped ProMotion Info.plist hooks (main bundle + exact key ONLY).
+    // 6b. QuartzCore highFrameRateReason SPI override + host reason preservation (when SPI exists on SDK/OS).
+    SEL getReasonSel = NSSelectorFromString(@"highFrameRateReason");
+    SEL setReasonSel = NSSelectorFromString(@"setHighFrameRateReason:");
+    BOOL linkHasReasonSPI = [uiA respondsToSelector:getReasonSel] && [uiA respondsToSelector:setReasonSel];
+    if (linkHasReasonSPI) {
+        uint32_t rA = ((uint32_t (*)(id, SEL))objc_msgSend)(uiA, getReasonSel);
+        uint32_t rNew = ((uint32_t (*)(id, SEL))objc_msgSend)(uiNew, getReasonSel);
+        uint32_t rDock = ((uint32_t (*)(id, SEL))objc_msgSend)(dockLink, getReasonSel);
+        expect(rA == kDKHighFrameRateReasonUIKit, @"existing UI DisplayLink A receives QuartzCore highFrameRateReason");
+        expect(rNew == kDKHighFrameRateReasonUIKit, @"new UI DisplayLink receives QuartzCore highFrameRateReason");
+        expect(rDock == kDKHighFrameRateReasonUIKit, @"DYe Dock DisplayLink receives QuartzCore highFrameRateReason");
+        // Host writes its own reason while active -> stays UIKit ProMotion reason while active, remembered for OFF.
+        ((void (*)(id, SEL, uint32_t))objc_msgSend)(uiA, setReasonSel, 0x00100001u);
+        uint32_t rAfterHost = ((uint32_t (*)(id, SEL))objc_msgSend)(uiA, getReasonSel);
+        expect(rAfterHost == kDKHighFrameRateReasonUIKit, @"host highFrameRateReason downgrade stays promoted while active");
+    }
+
+    // 7. Scoped ProMotion Info.plist hooks (main bundle + exact key ONLY, both objectForInfoDictionaryKey & infoDictionary).
     expect([[NSBundle.mainBundle objectForInfoDictionaryKey:@"CADisableMinimumFrameDurationOnPhone"] boolValue] == YES,
            @"NSBundle mainBundle returns YES for CADisableMinimumFrameDurationOnPhone while active");
+    expect([NSBundle.mainBundle.infoDictionary[@"CADisableMinimumFrameDurationOnPhone"] boolValue] == YES,
+           @"NSBundle mainBundle.infoDictionary contains CADisableMinimumFrameDurationOnPhone=YES while active");
     CFTypeRef cfVal = CFBundleGetValueForInfoDictionaryKey(CFBundleGetMainBundle(),
                                                            CFSTR("CADisableMinimumFrameDurationOnPhone"));
     expect(cfVal == kCFBooleanTrue,
@@ -242,8 +261,10 @@ static void runRefreshRateRuntimeTests(void) {
     NSBundle *uikitBundle = [NSBundle bundleForClass:UIView.class];
     expect([uikitBundle objectForInfoDictionaryKey:@"CADisableMinimumFrameDurationOnPhone"] == nil,
            @"non-main NSBundle is never intercepted");
+    expect(uikitBundle.infoDictionary[@"CADisableMinimumFrameDurationOnPhone"] == nil,
+           @"non-main NSBundle.infoDictionary is never intercepted");
 
-    // 8. CALayer -addAnimation:forKey: applies 120Hz to a copy for UI layers and skips AVPlayerLayer & slow breath.
+    // 8. CALayer -addAnimation:forKey: applies 120Hz (+ highFrameRateReason) to a copy for UI layers and skips AVPlayerLayer & slow breath.
     CALayer *uiLayer = [CALayer layer];
     CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
     fade.duration = 0.25;
@@ -253,6 +274,13 @@ static void runRefreshRateRuntimeTests(void) {
            @"UI CALayer animation copy receives 120Hz preferredFrameRateRange");
     expect(fade.preferredFrameRateRange.preferred == 0.0f,
            @"caller original CAAnimation object is not mutated in place");
+    if ([attachedUI respondsToSelector:getReasonSel]) {
+        uint32_t animReason = ((uint32_t (*)(id, SEL))objc_msgSend)(attachedUI, getReasonSel);
+        expect(animReason == kDKHighFrameRateReasonUIKit,
+               @"UI CALayer animation copy receives QuartzCore highFrameRateReason");
+        uint32_t origAnimReason = ((uint32_t (*)(id, SEL))objc_msgSend)(fade, getReasonSel);
+        expect(origAnimReason == 0u, @"caller original CAAnimation highFrameRateReason is not mutated");
+    }
 
     CABasicAnimation *breath = [CABasicAnimation animationWithKeyPath:@"opacity"];
     breath.duration = 2.2;
@@ -316,6 +344,15 @@ static void runRefreshRateRuntimeTests(void) {
            @"UI link C restores recorded scalar preferredFramesPerSecond (24)");
     expect(dockLink.preferredFrameRateRange.minimum == 60.0f && dockLink.preferredFrameRateRange.maximum == 120.0f,
            @"toggling OFF preserves DYe Dock's native 60-120Hz policy instead of forcing 60Hz");
+    if (linkHasReasonSPI) {
+        uint32_t restoredA = ((uint32_t (*)(id, SEL))objc_msgSend)(uiA, getReasonSel);
+        uint32_t restoredB = ((uint32_t (*)(id, SEL))objc_msgSend)(uiB, getReasonSel);
+        uint32_t dockOffReason = ((uint32_t (*)(id, SEL))objc_msgSend)(dockLink, getReasonSel);
+        expect(restoredA == 0x00100001u, @"UI link A restores latest recorded host highFrameRateReason on toggle OFF");
+        expect(restoredB == 0u, @"UI link B restores default 0 highFrameRateReason on toggle OFF");
+        expect(dockOffReason == kDKHighFrameRateReasonUIKit,
+               @"DYe Dock retains highFrameRateReason on ProMotion when Global 120Hz is OFF");
+    }
     expect(gMockDegradeDisabled == NO,
            @"AWEDisplayLinkDegradeManager restores host's latest disableDegradeOperation intent (NO)");
     NSInteger restoredFPS = ((NSInteger (*)(id, SEL))objc_msgSend)(degradeMgr, NSSelectorFromString(@"degradeFPS"));
@@ -323,15 +360,19 @@ static void runRefreshRateRuntimeTests(void) {
     expect(gMockBoosterStopCalls >= 1, @"AWEProMotionFPSBooster stopBoost invoked on toggle OFF");
     expect([NSBundle.mainBundle objectForInfoDictionaryKey:@"CADisableMinimumFrameDurationOnPhone"] == nil,
            @"ProMotion Info.plist hook returns original value immediately when OFF");
+    expect(NSBundle.mainBundle.infoDictionary[@"CADisableMinimumFrameDurationOnPhone"] == nil,
+           @"NSBundle.mainBundle.infoDictionary is unmutated and clean when OFF");
 
-    // 13. Diagnostics contains all 5 distinct sections cleanly separated.
+    // 13. Diagnostics contains all 5 distinct sections plus highFrameRateReason & UIUpdateLink telemetry.
     NSString *diag = DKRefreshRateDiagnostics();
     expect([diag containsString:@"[1. 硬件能力]"]
            && [diag containsString:@"[2. 请求策略]"]
            && [diag containsString:@"[3. 链路覆盖]"]
            && [diag containsString:@"[4. 回调实测]"]
-           && [diag containsString:@"[5. 能力边界]"],
-           @"diagnostics exposes all 5 distinct capability/policy/coverage/timing/boundary sections");
+           && [diag containsString:@"[5. 能力边界]"]
+           && [diag containsString:@"highFrameRateReason"]
+           && [diag containsString:@"UIUpdateLink"],
+           @"diagnostics exposes all 5 sections plus QuartzCore highFrameRateReason and UIUpdateLink telemetry");
 
     [uiA invalidate];
     [uiB invalidate];

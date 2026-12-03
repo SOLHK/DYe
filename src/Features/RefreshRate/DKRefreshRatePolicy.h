@@ -28,7 +28,13 @@ typedef enum {
     DKRefreshRateClientNaloia = 3,
     DKRefreshRateClientAudioVizActive = 4,
     DKRefreshRateClientAudioVizSettled = 5,
+    DKRefreshRateClientTopBar = 6,
 } DKRefreshRateClient;
+
+// UIKit ProMotion high-frame-rate reason (CAHighFrameRateReasonMake(16, 43) = 0x0010002B).
+// Unlocks QuartzCore >60Hz DisplayLink & CAAnimation pacing on ProMotion iPhones even when
+// the host app's signed Info.plist does not declare CADisableMinimumFrameDurationOnPhone.
+static const uint32_t kDKHighFrameRateReasonUIKit = 0x0010002Bu;
 
 typedef enum {
     DKDisplayLinkClassUIEligible = 0,
@@ -49,6 +55,8 @@ typedef struct {
     DKRefreshRange range;
     int64_t preferredFPS;
     int64_t frameInterval;
+    uint32_t highFrameRateReason;
+    int hasHighFrameRateReason;
 } DKDisplayLinkHostIntent;
 
 static inline int DKRefreshRateSupportsHighRefresh(int hardwareMaxFPS) {
@@ -110,6 +118,7 @@ static inline DKRefreshRange DKRefreshRateRangeForClient(DKRefreshRateClient cli
             return DKRefreshRateClampRange((float)highCap, (float)highCap, (float)highCap, hw);
 
         case DKRefreshRateClientDock:
+        case DKRefreshRateClientTopBar:
         case DKRefreshRateClientNaloia:
             if (globalActive) {
                 return DKRefreshRateClampRange((float)highCap, (float)highCap, (float)highCap, hw);
@@ -154,6 +163,12 @@ static inline void DKDisplayLinkIntentRecordInterval(DKDisplayLinkHostIntent *in
     intent->frameInterval = frameInterval < 1 ? 1 : frameInterval;
 }
 
+static inline void DKDisplayLinkIntentRecordReason(DKDisplayLinkHostIntent *intent, uint32_t reason) {
+    if (!intent) return;
+    intent->highFrameRateReason = reason;
+    intent->hasHighFrameRateReason = 1;
+}
+
 static inline int DKRefreshASCIIContainsFold(const char *haystack, const char *needle) {
     if (!haystack || !needle || !needle[0]) return 0;
     size_t nlen = strlen(needle);
@@ -174,7 +189,7 @@ static inline DKDisplayLinkClass DKRefreshRateClassifyDisplayLink(const char *ta
     const char *sel = selectorName ? selectorName : "";
 
     static const char *const kDyeTokens[] = {
-        "DKFeedDock", "DKNaloia", "DKAudioVisualizer", "DKRefreshRate",
+        "DKFeedDock", "DKTopBarMotion", "DKNaloia", "DKAudioVisualizer", "DKRefreshRate",
     };
     for (size_t i = 0; i < sizeof(kDyeTokens) / sizeof(kDyeTokens[0]); ++i) {
         if (DKRefreshASCIIContainsFold(cls, kDyeTokens[i])) {
