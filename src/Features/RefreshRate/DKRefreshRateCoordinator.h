@@ -43,7 +43,7 @@ void DKRefreshRateRecordUIAnimationTimestamp(CFTimeInterval timestamp, NSInteger
 void DKRefreshRateResetUIAnimationClock(void);
 
 /// 懒格式化多行诊断报告，供调试导出 DKTabBarProbeReport 附带，不产生逐帧日志或浮窗。
-NSString *DKRefreshRateDiagnostics(void);
+NSString * _Nonnull DKRefreshRateDiagnostics(void);
 
 /// 测试专用能力覆盖（0 = 真实硬件屏幕；-1 = 真实前台态）。生产环境保持默认 0 / -1。
 void DKRefreshRateSetTestingOverrides(NSInteger hardwareMaxFPS, NSInteger foregroundState);
