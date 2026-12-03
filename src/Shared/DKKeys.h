@@ -525,6 +525,11 @@ static NSString *const DKKeyProfileSettingsEntryPosition = @"DYKillerProfileSett
 // 入口文字（单选，整数）：0「DYKiller」/ 1「插件设置」。
 static NSString *const DKKeyProfileSettingsEntryName = @"DYKillerProfileSettingsEntryName";
 
+#pragma mark - 功能组：刷新率与流畅度
+
+// 全局 120Hz（强制高刷）：默认关闭，独立于悬浮玻璃底栏与 iOS 26 玻璃能力门。
+static NSString *const DKKeyGlobalHighRefreshRate = @"DYKillerGlobalHighRefreshRate";
+
 #pragma mark - 功能组：调试工具
 
 static NSString *const DKKeyDebugInspectorEnabled = @"DYKillerDebugInspectorEnabled";

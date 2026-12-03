@@ -20,6 +20,7 @@
 #import "DKGlassGuard.h"
 #import "DKGlassTabBar.h"
 #import "DKKeys.h"
+#import "DKRefreshRateCoordinator.h"
 #import "DKSettings.h"
 #import "DKUtils.h"
 #import "DouyinHeaders.h"
@@ -87,6 +88,8 @@ static BOOL gFluid = NO;
 static BOOL gVisible = NO;
 static float gDockPoseOpacity = 1.0f;
 static CFTimeInterval gLastTimestamp = 0;
+static NSTimeInterval gFftAccum = 0.0;
+static NSInteger gVizRateState = -1; // -1=未配置, 0=活跃, 1=静止降频
 
 // 布局产物。gCount 为 0 表示还没建起来。
 static NSUInteger gCount = 0;
@@ -318,6 +321,8 @@ static void DKVizTeardown(void) {
     gMode = DKVizModeOff;
     gVisible = NO;
     gDockPoseOpacity = 1.0f;
+    gFftAccum = 0.0;
+    gVizRateState = -1;
     gCapsuleFrame = CGRectNull;
     gPlusFrame = CGRectNull;
     DKAudioLevelsReset();
@@ -428,11 +433,18 @@ static void DKVizSetVisible(BOOL visible) {
     BOOL active = DKAudioTapHasRecentAudio(kDKIdleSeconds);
     DKVizSetVisible(active);
 
-    if (!DKAudioLevelsSampleBands(gBands, dt)) {
-        memset(gTargets, 0, gCount * sizeof(float));
-    } else {
-        DKAudioLevelsResample(gBands, gU, gTargets, (uint32_t)gCount);
-        DKAudioLevelsSpatialSmooth(gTargets, (uint32_t)gCount);
+    // 音频 FFT 频段分析固定解耦在约 60Hz 采样步长；电平平滑与轮廓渲染随显示刷新率（最高 120Hz）连续插值。
+    gFftAccum += dt;
+    static const NSTimeInterval kDKFftStep = 1.0 / 60.0;
+    if (gVizRateState < 0 || gFftAccum >= kDKFftStep - 0.0005) {
+        NSTimeInterval sampleDt = gFftAccum > 0.0 ? gFftAccum : dt;
+        gFftAccum = fmod(gFftAccum, kDKFftStep);
+        if (!DKAudioLevelsSampleBands(gBands, sampleDt)) {
+            memset(gTargets, 0, gCount * sizeof(float));
+        } else {
+            DKAudioLevelsResample(gBands, gU, gTargets, (uint32_t)gCount);
+            DKAudioLevelsSpatialSmooth(gTargets, (uint32_t)gCount);
+        }
     }
 
     BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled();
@@ -440,16 +452,23 @@ static void DKVizSetVisible(BOOL visible) {
                         reduceMotion ? kDKReduceMotionAttackTau : kDKAttackTau,
                         reduceMotion ? kDKReduceMotionDecayTau : kDKDecayTau);
 
-    // 停了且已经全部落回静止态时，把帧率降下来空转，不再写图层。
+    // 停了且已经全部落回静止态时，仅在状态切换时更新刷新率范围，避免逐帧重写或与全局 120Hz 互相打架。
     BOOL settled = !active;
     if (settled) {
         for (NSUInteger k = 0; k < gCount; k++) {
             if (gLevels[k] > 0.002f) { settled = NO; break; }
         }
     }
-    link.preferredFrameRateRange = settled ? CAFrameRateRangeMake(8, 15, 10)
-                                           : CAFrameRateRangeMake(30, 60, 60);
+    NSInteger desiredRateState = settled ? 1 : 0;
+    if (gVizRateState != desiredRateState) {
+        gVizRateState = desiredRateState;
+        DKRefreshRateConfigureDisplayLink(link,
+            settled ? DKRefreshRateClientAudioVizSettled : DKRefreshRateClientAudioVizActive,
+            gHost.window.windowScene.screen);
+    }
     if (settled || gDockPoseOpacity <= 0.002f) return;
+    DKRefreshRateRecordUIAnimationTimestamp(link.timestamp,
+        DKRefreshRateIsActive() ? DKRefreshRateHardwareMaxFPS(gHost.window.windowScene.screen) : 60);
 
     if (gFluid) DKVizApplyFluid(gCapsuleFrame, gPlusFrame);
     else DKVizApplyBars();
@@ -604,7 +623,10 @@ void DKAudioVisualizerLayout(UIView *douyinBar) {
     if (!gLink) {
         gDriver = [[DKAudioVisualizerDriver alloc] init];
         gLink = [CADisplayLink displayLinkWithTarget:gDriver selector:@selector(tick:)];
-        gLink.preferredFrameRateRange = CAFrameRateRangeMake(30, 60, 60);
+        gVizRateState = 0;
+        gFftAccum = 0.0;
+        DKRefreshRateConfigureDisplayLink(gLink, DKRefreshRateClientAudioVizActive,
+                                          douyinBar.window.windowScene.screen);
         gLastTimestamp = 0;
         [gLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     }

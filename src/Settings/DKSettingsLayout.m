@@ -440,6 +440,9 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
     ]];
 
     DKSettingsPage *enhance = DKPage(@"功能增强", @"ic_squaresplit_outlined_20", @[
+        DKSection(@"显示与流畅度", @[
+            DKRow(DKKeyGlobalHighRefreshRate, @"ic_switch_outlined"),
+        ]),
         DKSection(@"智能播放与信息", @[
             DKRow(DKSmartPlaybackSettingsKey, @"ic_playertime_outlined_20"),
             DKRow(DKMediaInfoExportSettingsKey, @"ic_text_outlined_20"),

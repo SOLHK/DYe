@@ -41,6 +41,7 @@
 #import "DKGlassGuard.h"
 #import "DKImageOpaque.h"
 #import "DKKeys.h"
+#import "DKRefreshRateCoordinator.h"
 #import "DKSettings.h"
 #import "DKUtils.h"
 #import "DKVideoStyleSurface.h"
@@ -285,6 +286,7 @@ static void DKGlassPauseFeedDisplayLink(void) {
     if (gFeedDisplayLink && !gFeedDisplayLink.paused) gFeedDisplayLink.paused = YES;
     gFeedLastFrame = 0.0;
     gFeedWasDeferringLayout = NO;
+    DKRefreshRateResetUIAnimationClock();
 }
 
 static void DKGlassSyncNativeCover(AWENormalModeTabBar *bar) {
@@ -3315,6 +3317,8 @@ static void DKGlassFinishFeedMotion(void) {
 @implementation DKFeedDockSpring
 - (void)advance:(CADisplayLink *)link {
     if (link != gFeedDisplayLink || !gBar || gNativeCoverActive) return;
+    DKRefreshRateRecordUIAnimationTimestamp(link.timestamp,
+        DKRefreshRateHardwareMaxFPS(gDouyinBar.window.windowScene.screen));
     double dt = DKDockFrameDelta(&gFeedLastFrame, link.timestamp, link.targetTimestamp);
     BOOL siriai = (gHostSide == DKTabBarCollapseSideSiriai);
     double goal = gFeedFollowing ? gFeedDragTarget : (gFeedCompact ? 1.0 : 0.0);
@@ -3395,10 +3399,8 @@ static void DKGlassPrepareFeedDisplayLink(void) {
     if (!gFeedSpringTarget) gFeedSpringTarget = [DKFeedDockSpring new];
     gFeedDisplayLink = [CADisplayLink displayLinkWithTarget:gFeedSpringTarget selector:@selector(advance:)];
     gFeedDisplayLink.paused = YES;
-    if (@available(iOS 15.0, *)) {
-        NSInteger maxFPS = MAX(60, UIScreen.mainScreen.maximumFramesPerSecond);
-        gFeedDisplayLink.preferredFrameRateRange = CAFrameRateRangeMake(60, (float)maxFPS, (float)maxFPS);
-    }
+    DKRefreshRateConfigureDisplayLink(gFeedDisplayLink, DKRefreshRateClientDock,
+                                      gDouyinBar.window.windowScene.screen);
     [gFeedDisplayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
 

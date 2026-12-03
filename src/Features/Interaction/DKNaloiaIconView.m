@@ -8,6 +8,7 @@
 
 #import "DKNaloiaIconView.h"
 #import "DKNaloiaIconMotion.h"
+#import "DKRefreshRateCoordinator.h"
 #import "DKTabBarIconDraw.h"
 
 #import <QuartzCore/QuartzCore.h>
@@ -749,8 +750,11 @@ static const CGFloat kDKNaloiaFeedEffectiveViewBox = 60.0;
 #pragma mark - 点赞·心弦动态透明镂空心电图动画（120Hz 原生 CAShapeLayer even-odd）
 
 - (void)dk_stopLikeDisplayLink {
-    [_likeDisplayLink invalidate];
-    _likeDisplayLink = nil;
+    if (_likeDisplayLink) {
+        [_likeDisplayLink invalidate];
+        _likeDisplayLink = nil;
+        DKRefreshRateResetUIAnimationClock();
+    }
 }
 
 - (void)dk_playLikeAnimation:(BOOL)liked {
@@ -767,9 +771,8 @@ static const CGFloat kDKNaloiaFeedEffectiveViewBox = 60.0;
     DKNaloiaDisplayLinkProxy *proxy = [DKNaloiaDisplayLinkProxy new];
     proxy.target = self;
     _likeDisplayLink = [CADisplayLink displayLinkWithTarget:proxy selector:@selector(tick:)];
-    if (@available(iOS 15.0, *)) {
-        _likeDisplayLink.preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120);
-    }
+    DKRefreshRateConfigureDisplayLink(_likeDisplayLink, DKRefreshRateClientNaloia,
+                                      self.window.windowScene.screen);
     [_likeDisplayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     [self dk_stepLikeAnimation:_likeDisplayLink];
 }
@@ -778,6 +781,10 @@ static const CGFloat kDKNaloiaFeedEffectiveViewBox = 60.0;
     if (!self.window || !_likeHeartLayer || _kind != DKNaloiaIconKindLike) {
         [self stopAnimationsAndRestoreStatic];
         return;
+    }
+    if (link.timestamp > 0.0) {
+        DKRefreshRateRecordUIAnimationTimestamp(link.timestamp,
+            DKRefreshRateHardwareMaxFPS(self.window.windowScene.screen));
     }
     CFTimeInterval now = CACurrentMediaTime();
     double progress = _likeDuration > 0.0 ? (now - _likeStartTime) / _likeDuration : 1.0;

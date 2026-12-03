@@ -12,6 +12,7 @@
 #import "DKSettingsLayout.h"
 #import "DKGlassGuard.h"
 #import "DKKeys.h"
+#import "DKRefreshRateCoordinator.h"
 #import "DKUtils.h"
 #import <objc/runtime.h>
 
@@ -24,6 +25,7 @@ static const NSUInteger kDKMaxRequireDepth = 8;
 
 static NSString *const kDKPadTitleSuffix = @" (iPad)";
 static NSString *const kDKPhoneTitleSuffix = @" (iPhone)";
+static NSString *const kDKHighRefreshTitleSuffix = @" (需高刷屏)";
 
 static BOOL DKKeyGlassLocked(NSString *key) {
     return !DKGlassOSAvailable() && DKGlassIsGatedKey(key);
@@ -39,6 +41,10 @@ static BOOL DKKeyPhoneLocked(NSString *key) {
         && [key isEqualToString:DKKeyGlassTabBarCollapse];
 }
 
+static BOOL DKKeyHighRefreshLocked(NSString *key) {
+    return [key isEqualToString:DKKeyGlobalHighRefreshRate] && !DKRefreshRateDeviceSupportsHighRefresh();
+}
+
 static BOOL DKKeyLocked(NSString *key, NSUInteger depth);
 
 static BOOL DKBlockerHolds(DKSettingsBlocker *blocker) {
@@ -52,7 +58,7 @@ static BOOL DKBlockerHolds(DKSettingsBlocker *blocker) {
 
 // 联动的有效值与总开关显示值一致；玻璃守卫优先于总开关。
 static BOOL DKKeyActive(NSString *key, NSUInteger depth) {
-    if (DKKeyGlassLocked(key) || DKKeyPadLocked(key) || DKKeyPhoneLocked(key)) return NO;
+    if (DKKeyGlassLocked(key) || DKKeyPadLocked(key) || DKKeyPhoneLocked(key) || DKKeyHighRefreshLocked(key)) return NO;
     for (DKSettingsBlocker *blocker in DKSettingsLayoutBlockers(key)) {
         if (blocker.shownValue && DKBlockerHolds(blocker)) return blocker.shownValue.integerValue != 0;
     }
@@ -80,7 +86,7 @@ static BOOL DKSyncShownValue(AWESettingItemModel *item) {
 }
 
 static BOOL DKKeyLocked(NSString *key, NSUInteger depth) {
-    if (DKKeyGlassLocked(key) || DKKeyPadLocked(key) || DKKeyPhoneLocked(key)) return YES;
+    if (DKKeyGlassLocked(key) || DKKeyPadLocked(key) || DKKeyPhoneLocked(key) || DKKeyHighRefreshLocked(key)) return YES;
     if (DKKeyBlocked(key)) return YES;
     if (depth >= kDKMaxRequireDepth) return NO;
     for (NSString *parent in DKSettingsLayoutRequires(key)) {
@@ -124,6 +130,12 @@ void DKSettingsPrepareItem(AWESettingItemModel *item, NSString *icon) {
         && item.title.length && ![item.title hasSuffix:kDKPhoneTitleSuffix]) {
         item.title = [item.title stringByAppendingString:kDKPhoneTitleSuffix];
     }
+    if (DKKeyHighRefreshLocked(item.identifier)) {
+        if (item.title.length && ![item.title hasSuffix:kDKHighRefreshTitleSuffix]) {
+            item.title = [item.title stringByAppendingString:kDKHighRefreshTitleSuffix];
+        }
+        item.isSwitchOn = NO;
+    }
 }
 
 void DKSettingsSetItemEnabled(AWESettingItemModel *item, BOOL enabled) {
@@ -162,6 +174,7 @@ NSString *DKSettingsKeyLockReason(NSString *key) {
     if (DKKeyGlassLocked(key)) return @"需要 iOS 26 或更高版本";
     if (DKKeyPadLocked(key)) return @"仅 iPad 可用";
     if (DKKeyPhoneLocked(key)) return @"仅 iPhone 可用";
+    if (DKKeyHighRefreshLocked(key)) return @"当前设备屏幕最高仅支持 60Hz，不支持 120Hz 高刷";
     NSMutableArray<NSString *> *parts = [NSMutableArray array];
     for (NSString *parent in DKSettingsLayoutRequires(key)) {
         if (DKKeyActive(parent, 1)) continue;

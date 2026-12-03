@@ -31,6 +31,7 @@
 #import "DKProgressOffset.h"
 #import "DKProgressPlayedOnly.h"
 #import "DKProgressTime.h"
+#import "DKRefreshRateCoordinator.h"
 #import "DKAdjustRange.h"
 #import "DKTabBarBackdrop.h"
 #import "DKTabBarPageImmersion.h"
@@ -1173,6 +1174,9 @@ NSString *DKTabBarProbeReport(void) {
 
     [out appendString:@"\n----- 进度条与图片指示器上移 -----\n"];
     [out appendString:DKProgressOffsetStatus()];
+
+    [out appendString:@"\n----- 全局 120Hz 与刷新率协调 -----\n"];
+    [out appendString:DKRefreshRateDiagnostics()];
 
     [out appendString:@"\n----- 分享面板输入 -----\n"];
     DKProbeAppendShareInput(out);
