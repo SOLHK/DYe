@@ -755,6 +755,31 @@ static void check_rendered_material(void) {
     DKDockMotionReset(&interrupted, 0, 0);
     DKDockMotionBegin(&interrupted, visible.progress, visible.shellY, 0.23);
     CHECK(interrupted.frame.progress == visible.progress && interrupted.frame.shellY == visible.shellY);
+
+    // TikTok Max -> Min mid-collapse smoothness regression:
+    // Top edge (capsuleCenterY - capsuleHeight/2) must never lurch backward upward in the middle segment,
+    // and mid-stroke release velocity must stay continuous without sudden clamping.
+    DockFixture std = fixtures[1];
+    double prevTop = -1e9;
+    for (int i = 0; i <= 100; ++i) {
+        double p = i / 100.0;
+        DKTikTokDockGeometry g = tiktok(std, p, 0.0);
+        double top = g.capsuleCenterY - g.capsuleHeight * 0.5;
+        if (i > 0) CHECK(top >= prevTop - 0.12);
+        prevTop = top;
+    }
+    DKDockMotion midRel = {0};
+    DKDockMotionReset(&midRel, 0, 0.0);
+    DKDockMotionBegin(&midRel, 0.0, 0.0, 0.5);
+    double tm = 0.0;
+    for (int i = 1; i <= 8; ++i) {
+        tm += 1.0 / 120.0;
+        DKDockMotionInput(&midRel, fmin(1.0, i * 0.075), -i * 6.5, -780.0, 0.5, tm);
+        DKDockMotionStep(&midRel, 1.0 / 120.0);
+    }
+    double preReleaseVel = midRel.progress.v;
+    DKDockMotionRelease(&midRel, 1.0, -780.0, 0);
+    CHECK(midRel.progress.v >= fmin(preReleaseVel, 6.0) - 0.1);
 }
 
 int main(void) {

@@ -400,7 +400,7 @@ static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, 
     double displayTime = isfinite(presentationTime) ? presentationTime : m->sampleTime + m->sampleElapsed;
 
     double moved = fabs(m->macroGoal - m->grabProgress);
-    double u = DKDockLimit((moved - 0.045) / 0.34, 0.0, 1.0);
+    double u = DKDockLimit((moved - (siri ? 0.045 : 0.030)) / (siri ? 0.34 : 0.48), 0.0, 1.0);
     double handoff = 1.0 - u * u * (3.0 - 2.0 * u);
     double shellGoal = 0.0, strainGoal = 0.0;
     double directionGoal = m->held
@@ -419,10 +419,10 @@ static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, 
                 double time = displayTime - (steps - step - 1) * h - m->inputPeriod;
                 pull -= DKDockLimit(pull - DKDockSampleAt(m, time).pull, -1.2, 1.2);
             }
-            load = tanh(-pull / (siri ? 30.0 : 23.0));
+            load = tanh(-pull / (siri ? 30.0 : 24.0));
             double compliance = 1.0 - load * load;
             // A compliant contact point moves before the whole capsule closes.
-            double elastic = -(siri ? 2.4 : 3.6) * load - (siri ? 0.40 : 0.85) * load * load;
+            double elastic = -(siri ? 2.4 : 2.95) * load - (siri ? 0.40 : 0.58) * load * load;
             elastic += (siri ? 0.86 : 0.80) * tanh(pull / 3.0) * compliance;
             shellGoal = DKDockLimit((m->grabShell + elastic) * handoff, -5.3, 3.5);
             // Damp relative to the moving contact point; a stationary finger
@@ -437,10 +437,10 @@ static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, 
             m->fingerAcceleration *= exp(-h / 0.022);
         }
         double coast = m->coastVelocity;
-        m->coastVelocity *= exp(-h / (siri ? 0.042 : 0.032));
+        m->coastVelocity *= exp(-h / (siri ? 0.042 : 0.038));
         double gap = m->macroGoal - m->progress.x;
         double drive = (!m->held && gap * coast < 0.0)
-            ? DKDockLimit(-coast / 1150.0, -0.85, 0.85) * fmin(1.0, fabs(gap) * 4.0) : 0.0;
+            ? DKDockLimit(-coast / (siri ? 1150.0 : 920.0), -1.10, 1.10) * fmin(1.0, fabs(gap) * 4.0) : 0.0;
         if (!m->held) {
             double v = m->progress.v;
             double room = v > 0.0 ? 1.035 - m->progress.x : m->progress.x + 0.045;
@@ -456,8 +456,14 @@ static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, 
                 m->progress.a = (next - v) / h;
                 m->progress.v = next;
             } else {
+                // Preserve mid-stroke release velocity smoothly when already heading
+                // toward the goal inside the braking envelope instead of clamping down.
+                double releaseMaxV = siri ? 4.4 : 6.0;
+                if (gap * v > 0.0 && fabs(v) > releaseMaxV) {
+                    releaseMaxV = fmin(siri ? 7.8 : 10.5, fabs(v));
+                }
                 DKDockAdvanceAxis(&m->progress, m->macroGoal, macroW, macroZ,
-                                  siri ? 4.4 : 6.0, normalLimit, drive, h);
+                                  releaseMaxV, normalLimit, drive, h);
             }
         }
         DKDockAdvanceAxis(&m->shell, shellGoal, m->held ? (siri ? 37.0 : 46.0) : (siri ? 14.0 : 17.0),

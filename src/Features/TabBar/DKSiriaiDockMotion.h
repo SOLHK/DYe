@@ -586,42 +586,42 @@ static inline DKTikTokDockGeometry DKTikTokDockShape(double restCapsuleWidth, do
     double u = DKTikTokScaleProgress(softP);
     double u01 = fmax(0.0, fmin(1.0, u));
 
-    // 左右边缘沿同一内聚曲线收束。混入少量手势进度，降低中段加速峰值。
+    // 左右边缘沿同一内聚曲线收束。收柔中段前倾避免宽/高脱节，同时保持 C1 端点切线。
     double w;
     if (u <= 0.0) {
-        w = 1.16 * u;
+        w = 1.12 * u;
     } else if (u >= 1.0) {
         w = 1.0 + (u - 1.0);
     } else {
         double om = 1.0 - u;
         double om2 = om * om;
-        w = u + 0.16 * u * om2 + 0.72 * u * u * om2;
+        w = u + 0.12 * u * om2 + 0.40 * u * u * om2;
     }
-    w = 0.74 * w + 0.26 * softP;
+    w = 0.78 * w + 0.22 * softP;
     shape.edgeCohesion = (u > 0.0 && u < 1.0) ? fmax(0.0, w - u) : 0.0;
 
-    // 高度基准收拢曲线 h(u)：起手优先释放纵向拉伸，末端斜率与越界段连续。
+    // 高度基准收拢曲线 h(u)：平滑衔接起手微伸与中段收拢，消除 25%→55% 区间骤降感，两端与越界段 C1 衔接。
     double h;
     if (u <= 0.0) {
-        h = 0.42 * u;
+        h = 0.44 * u;
     } else if (u >= 1.0) {
-        h = 1.0 + 0.85 * (u - 1.0);
+        h = 1.0 + 0.94 * (u - 1.0);
     } else {
-        h = u * (0.42 + u * (1.31 - 0.73 * u));
+        h = u * (0.44 + u * (1.18 - 0.62 * u));
     }
 
-    // 上滑起手液态纵向拉伸脉冲 psi(u) = u^2 * (1 - u)^8 / (0.2^2 * 0.8^8)：
-    // 端点 u=0/u=1 值与一阶导均为 0（与越界段 C1 严丝合缝），在 u=0.20 处达峰 1.0。
+    // 上滑起手液态纵向拉伸脉冲 psi(u) = u^2 * (1 - u)^7 / ( (2/9)^2 * (7/9)^7 )：
+    // 比 (1-u)^8 更宽缓、振幅更克制（+0.0365），端点 u=0/u=1 值与一阶导均为 0，平滑渡过中段。
     double psi = 0.0;
     if (u > 0.0 && u < 1.0) {
         double om = 1.0 - u;
         double om2 = om * om;
-        double om4 = om2 * om2;
-        psi = (u * u * om4 * om4) / 0.0067108864;
+        double om7 = om2 * om2 * om2 * om;
+        psi = (u * u * om7) / 0.0085100191120089;
     }
 
     double baseSx = 1.0 + (compactSx - 1.0) * w;
-    double baseSy = 1.0 - (1.0 - compactSy) * h + 0.039 * psi;
+    double baseSy = 1.0 - (1.0 - compactSy) * h + 0.0365 * psi;
     double sx = fmax(0.35, fmin(1.18, baseSx * (1.0 - 0.010 * tension)));
     double sy = fmax(0.55, fmin(1.18, baseSy * (1.0 + 0.014 * tension)));
 
@@ -631,14 +631,14 @@ static inline DKTikTokDockGeometry DKTikTokDockShape(double restCapsuleWidth, do
     shape.capsuleHeight = restCapsuleHeight * sy;
     shape.cornerRadius = 0.5 * fmin(shape.capsuleWidth, shape.capsuleHeight);
 
-    // 纵向沉降：与拉伸期协调，起手轻柔、落点精确吻合 beta4 的 2.4 * baseScale。
+    // 纵向沉降：与高度收敛同频平顺过渡，消除中段顶边倒冲，落点精确吻合 2.4 * baseScale。
     double dropU;
     if (u <= 0.0) {
-        dropU = 0.40 * u;
+        dropU = 0.62 * u;
     } else if (u >= 1.0) {
-        dropU = 1.0 + 0.80 * (u - 1.0);
+        dropU = 1.0 + 0.94 * (u - 1.0);
     } else {
-        dropU = u * (0.40 + u * (1.40 - 0.80 * u));
+        dropU = u * (0.62 + u * (0.82 - 0.44 * u));
     }
     dropU = fmax(-0.18, fmin(1.18, dropU));
     double verticalDrop = (2.4 * dropU - 0.35 * tension) * scaleBase;
@@ -677,7 +677,7 @@ static inline DKTikTokDockGeometry DKTikTokDockShape(double restCapsuleWidth, do
     iconScale = fmax(0.70, fmin(1.12, iconScale));
     shape.iconScale = iconScale;
     double liftWindow = u01 * (1.0 - u01);
-    shape.iconOffsetY = -6.8 * (DKFeedItemLift(u) + 0.68 * liftWindow * liftWindow);
+    shape.iconOffsetY = -6.8 * (DKFeedItemLift(u) + 0.36 * liftWindow * liftWindow);
 
     // 标题扩大淡入淡出区间，前段保留字形大小，几何周期两端保持稳定基线。
     shape.captionAlpha = 1.0 - DKSiriaiSmoothstep(0.01, 0.49, u01);
