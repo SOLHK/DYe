@@ -2423,7 +2423,7 @@ static void DKGlassPublishDockTop(BOOL exact) {
     DKProgressOffsetRefreshDock();
 }
 
-static void DKGlassApplySiriaiMotion(CGFloat progress, BOOL exact) {
+static void DKGlassApplySiriaiMotion(CGFloat progress, BOOL exact, BOOL materialOnly) {
     CGRect group = gFeedCapsuleAtRest;
     BOOL hasCamera = !CGRectIsEmpty(gFeedCameraAtRest);
     if (hasCamera) group = CGRectUnion(group, gFeedCameraAtRest);
@@ -2444,9 +2444,13 @@ static void DKGlassApplySiriaiMotion(CGFloat progress, BOOL exact) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     [UIView performWithoutAnimation:^{
-        DKGlassApplyFeedFrame(capsule, sx, sy, CGPointMake(x + shape.cameraX, y + shape.cameraY),
-                              shape.cameraScale, shape.cameraAlpha, shape.iconAlpha, exact);
+        if (!materialOnly) {
+            DKGlassApplyFeedFrame(capsule, sx, sy, CGPointMake(x + shape.cameraX, y + shape.cameraY),
+                                  shape.cameraScale, shape.cameraAlpha, shape.iconAlpha, exact);
+        }
         DKGlassApplySiriaiSurface(shape, exact);
+        if (materialOnly && gDockMotion.frame.highlight <= 0.002 && fabs(gDockMotion.frame.strain) <= 0.002
+            && gTikTokLastTopOpacity <= 0.002 && gTikTokLastBotOpacity <= 0.002) return;
         DKTikTokLiquidOptics edges = {};
         double tension = gDockMotion.frame.strain + 10.0 * gFeedOvertravel;
         edges.rimOpacity = fmin(0.28, 0.25 * fabs(tension)) * shape.glassAlpha;
@@ -2456,6 +2460,7 @@ static void DKGlassApplySiriaiMotion(CGFloat progress, BOOL exact) {
         edges.shadowRadius = 7.0;
         edges.shadowOffsetY = 2.0;
         DKGlassApplyDockOptics(edges, gSiriaiFillLight, shape.glassAlpha);
+        if (materialOnly) return;
         DKGlassApplyFeedItemsExplicit(sx, sy, shape.iconScale, shape.iconOffsetY,
                                       shape.captionOffsetY, shape.captionScale,
                                       shape.captionAlpha, shape.iconAlpha,
@@ -2475,7 +2480,7 @@ static void DKGlassApplyFeedMotionExact(CGFloat progress, BOOL exact) {
     gSubmittedMaterial = gSiriaiMaterialProgress;
     gSubmittedBreath = gSiriaiBreathTakeoverScale;
     if (gHostSide == DKTabBarCollapseSideSiriai) {
-        DKGlassApplySiriaiMotion(geometry, exact);
+        DKGlassApplySiriaiMotion(geometry, exact, NO);
         return;
     }
     BOOL hasCamera = !CGRectIsEmpty(gFeedCameraAtRest);
@@ -3241,7 +3246,9 @@ static void DKGlassFinishFeedMotion(void) {
     double prevGeometry = gFeedProgress;
     BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled();
     if (reduceMotion) DKDockMotionReset(&gDockMotion, siriai, goal);
-    DKDockFrame frame = DKDockMotionStep(&gDockMotion, dt);
+    double presentationTime = link.targetTimestamp > link.timestamp
+        ? link.targetTimestamp : link.timestamp + dt;
+    DKDockFrame frame = DKDockMotionStepTimed(&gDockMotion, dt, presentationTime);
     double geometry = fmin(1.0, fmax(0.0, frame.progress));
     gFeedProgress = geometry;
     gFeedOvertravel = frame.progress - geometry;
@@ -3265,19 +3272,29 @@ static void DKGlassFinishFeedMotion(void) {
         gSiriaiBreathTakeoverScale = 1.0;
     }
 
-    BOOL visualChanged = !gHasDockPose || DKDockVisibleFrameChanged(gSubmittedDockFrame, frame)
-        || fabs(gSiriaiMaterialProgress - gSubmittedMaterial) > 0.00025
+    BOOL poseChanged = !gHasDockPose || DKDockVisibleFrameChanged(gSubmittedDockFrame, frame);
+    BOOL materialChanged = fabs(gSiriaiMaterialProgress - gSubmittedMaterial) > 0.00025
         || fabs(gSiriaiBreathTakeoverScale - gSubmittedBreath) > 0.0005;
     BOOL matSettled = !siriai || fabs(gSiriaiMaterialProgress - expectedMaterial) <= 1e-5;
     BOOL breathSettled = !siriai || gSiriaiFadingLine || fabs(gSiriaiBreathTakeoverScale - 1.0) <= 5e-4;
-    if (frame.settled && matSettled && breathSettled) {
-        if (!gFeedFollowing) { DKGlassFinishFeedMotion(); return; }
-        if (visualChanged) DKGlassApplyFeedMotion(geometry);
-        gFeedDisplayLink.paused = YES;
-        gFeedLastFrame = 0;
+    BOOL settled = frame.settled && matSettled && breathSettled;
+    if (settled && !gFeedFollowing) {
+        DKGlassFinishFeedMotion();
         return;
     }
-    if (visualChanged) DKGlassApplyFeedMotion(geometry);
+    if (poseChanged) {
+        DKGlassApplyFeedMotion(geometry);
+    } else if (siriai && materialChanged) {
+        // The white-line fade and breathing handoff have their own opacity
+        // clock. Leave stationary button layers and HUD geometry alone.
+        gSubmittedMaterial = gSiriaiMaterialProgress;
+        gSubmittedBreath = gSiriaiBreathTakeoverScale;
+        DKGlassApplySiriaiMotion(geometry, NO, YES);
+    }
+    if (settled) {
+        gFeedDisplayLink.paused = YES;
+        gFeedLastFrame = 0;
+    }
 }
 @end
 

@@ -60,6 +60,8 @@ static BOOL gDKProgressDockRefreshScheduled;
 @property (nonatomic, weak) UIView *progressContainer;
 @property (nonatomic, weak) UIView *anchoredTrackContainer;
 @property (nonatomic, weak) AWEStoryProgressContainerView *storyIndicator;
+@property (nonatomic, weak) UICollectionView *storyCollection;
+@property (nonatomic, copy) NSString *storyWorkID;
 @property (nonatomic) CGRect storyLine;
 @property (nonatomic) CGFloat storyLayoutTop;
 @property (nonatomic) BOOL usesStory;
@@ -85,6 +87,8 @@ static BOOL gDKProgressDockRefreshScheduled;
 @end
 @implementation DKProgressDockRecord
 @end
+
+static CGRect DKStoryIndicatorLine(AWEStoryProgressContainerView *view, UIView *bindingCell, UICollectionView **collectionOut);
 
 #pragma mark - 本机实测
 
@@ -150,9 +154,18 @@ static BOOL DKProgressDockGestureActive(UIView *slider, UIView *root) {
     return NO;
 }
 
+// Valid only for one synchronous layout or hit-test pass. Adjacent cells of
+// the same feed share a viewport and a published Dock outline.
+typedef struct {
+    __unsafe_unretained UITableView *table;
+    __unsafe_unretained UITabBarController *tabs;
+    CGRect dock;
+    CGRect viewport;
+} DKDockViewport;
+
 // 使用 cell 在 viewport 的标准原点，不用正在翻页的 window y；相邻预加载页
 // 得到同一布局，而不会在手势中被错误拉到当前屏幕底部。
-static CGFloat DKProgressDockTop(AWEPlayInteractionViewController *page) {
+static CGFloat DKProgressDockTop(AWEPlayInteractionViewController *page, DKDockViewport *shared) {
     UIView *root = page.viewIfLoaded;
     UIWindow *window = root.window;
     if (!window || DKPlaybackOverlayIsPureControl(root)
@@ -160,16 +173,23 @@ static CGFloat DKProgressDockTop(AWEPlayInteractionViewController *page) {
         || CGRectGetWidth(window.bounds) >= CGRectGetHeight(window.bounds)
         || ([page respondsToSelector:@selector(isCommentVCShowing)] && [page isCommentVCShowing])) return NAN;
     UITableView *table = (id)DKFeedTableForView(root);
-    BOOL waiting = NO;
-    if (!table || !DKVideoFeedTableIsSelectedRoot(table, &waiting)) return NAN;
-    CGRect dock = DKGlassTabBarFeedDockFrame(page);
+    if (!table) return NAN;
+    UITabBarController *tabs = page.tabBarController;
+    if (shared->table != table || shared->tabs != tabs) {
+        shared->table = table;
+        shared->tabs = tabs;
+        BOOL waiting = NO;
+        shared->dock = DKVideoFeedTableIsSelectedRoot(table, &waiting) ? DKGlassTabBarFeedDockFrame(page) : CGRectNull;
+        if (!CGRectIsNull(shared->dock)) shared->viewport = [table convertRect:table.bounds toView:window];
+    }
+    CGRect dock = shared->dock;
     if (CGRectIsNull(dock) || CGRectIsEmpty(dock)) return NAN;
     UIView *cell = nil;
     for (UIView *view = root.superview; view && view != table; view = view.superview) {
         if ([view isKindOfClass:UITableViewCell.class]) { cell = view; break; }
     }
     if (!cell) return NAN;
-    CGRect viewport = [table convertRect:table.bounds toView:window];
+    CGRect viewport = shared->viewport;
     CGRect inCell = [root convertRect:root.bounds toView:cell];
     if (CGRectGetWidth(viewport) <= 0.0 || fabs(CGRectGetWidth(inCell) - CGRectGetWidth(root.bounds)) > 0.5) return NAN;
     return DKProgressDockPageTop(CGRectGetMinY(dock), CGRectGetMinY(viewport), CGRectGetMinY(inCell),
@@ -295,7 +315,7 @@ static void DKProgressDockSample(DKProgressDockRecord *record) {
             record.usesStory ? @"photo" : (record.progressHeight > 0 ? @"video" : @"none"), [record.text geometryDescription]]};
 }
 
-static void DKProgressOffsetSyncDock(UIView *root, BOOL entering, BOOL pagingSettled) {
+static void DKProgressOffsetSyncDock(UIView *root, BOOL entering, BOOL pagingSettled, DKDockViewport *shared) {
     DKProgressDockRecord *record = objc_getAssociatedObject(root, &kDKProgressDockRecordKey);
     AWEPlayInteractionViewController *page = record.page;
     if (page.viewIfLoaded != root) {
@@ -306,7 +326,7 @@ static void DKProgressOffsetSyncDock(UIView *root, BOOL entering, BOOL pagingSet
     BOOL comments = [page respondsToSelector:@selector(isCommentVCShowing)] && [page isCommentVCShowing];
     if (record.managed && root.window && (comments || DKGlassTabBarFeedIsCovered(page)
         || !CGAffineTransformIsIdentity(root.transform))) return;
-    CGFloat dockTop = DKProgressDockTop(page);
+    CGFloat dockTop = DKProgressDockTop(page, shared);
     if (!isfinite(dockTop)) {
         DKProgressOffsetClearDock(record, root);
         return;
@@ -314,7 +334,14 @@ static void DKProgressOffsetSyncDock(UIView *root, BOOL entering, BOOL pagingSet
     CGRect track = CGRectNull;
     NSNumber *applied = nil;
     CGFloat mountedHeight = 0;
+    NSString *itemID = DKProgressDockItemID(page);
     AWEStoryProgressContainerView *story = record.storyIndicator;
+    BOOL newRailWork = record.storyWorkID.length && itemID.length && ![record.storyWorkID isEqual:itemID];
+    if (record.storyCollection && story.superview == root && !story.hidden && DKAdjustLayoutAlpha(story) > 0.01
+        && (newRailWork || CGRectIsEmpty(record.storyLine)) && !CGRectIsEmpty(story.bounds)) {
+        record.storyLine = DKStoryIndicatorLine(story, nil, NULL);
+        record.storyWorkID = CGRectIsEmpty(record.storyLine) ? nil : itemID;
+    }
     BOOL hasStory = story && story.superview == root && !story.hidden && DKAdjustLayoutAlpha(story) > 0.01
         && !CGRectIsEmpty(story.bounds) && !CGRectIsEmpty(record.storyLine);
     UIView *container = hasStory ? nil : DKProgressDockActiveTrack(root, record.tracks, &track, &applied, &mountedHeight);
@@ -341,7 +368,6 @@ static void DKProgressOffsetSyncDock(UIView *root, BOOL entering, BOOL pagingSet
         record.needsTextMeasurement = YES;
         record.deferredTextMeasurement = NO;
     }
-    NSString *itemID = DKProgressDockItemID(page);
     BOOL itemChanged = itemID.length && record.itemID.length && ![itemID isEqualToString:record.itemID];
     BOOL structureChanged = !record.managed || itemChanged || record.leftStack != left
         || record.rightStack != right || record.relatedStack != related
@@ -458,6 +484,7 @@ static void DKProgressOffsetRefreshRecords(UITableView *scrollingTable, BOOL set
     [CATransaction setDisableActions:YES];
     @try {
         [UIView performWithoutAnimation:^{
+            DKDockViewport shared = {};
             for (UIView *root in gDKProgressDockRoots.allObjects) {
                 DKProgressDockRecord *record = objc_getAssociatedObject(root, &kDKProgressDockRecordKey);
                 if (!record) continue;
@@ -478,7 +505,7 @@ static void DKProgressOffsetRefreshRecords(UITableView *scrollingTable, BOOL set
                 // every text row on every contentOffset callback.
                 BOOL entering = record.deferredDockSync;
                 record.deferredDockSync = NO;
-                DKProgressOffsetSyncDock(root, entering, settled);
+                DKProgressOffsetSyncDock(root, entering, settled, &shared);
             }
         }];
     } @finally {
@@ -542,15 +569,14 @@ static BOOL DKProgressDockCanHit(UIView *view, UIWindow *window) {
 UIView *DKProgressOffsetDockHitTest(UIView *bar, CGPoint point, UIEvent *event) {
     UIWindow *window = bar.window;
     if (!window || !CGRectContainsPoint(bar.bounds, point)) return nil;
+    DKDockViewport shared = {};
+    CGPoint inWindow = [bar convertPoint:point toView:window];
     for (UIView *root in gDKProgressDockRoots.allObjects) {
         DKProgressDockRecord *record = objc_getAssociatedObject(root, &kDKProgressDockRecordKey);
         if (!record.managed) continue;
         AWEPlayInteractionViewController *page = record.page;
-        if (page.viewIfLoaded != root) continue;
-        if (!isfinite(DKProgressDockTop(page))) continue;
-        CGRect dock = DKGlassTabBarFeedDockFrame(page);
-        CGPoint inWindow = [bar convertPoint:point toView:window];
-        if (inWindow.y >= CGRectGetMinY(dock)) continue;
+        if (root.window != window || page.viewIfLoaded != root) continue;
+        if (!isfinite(DKProgressDockTop(page, &shared)) || inWindow.y >= CGRectGetMinY(shared.dock)) continue;
         UIView *story = record.storyIndicator;
         if (story.superview == root && !CGRectIsEmpty(record.storyLine) && DKProgressDockCanHit(story, window)) {
             CGPoint local = [bar convertPoint:point toView:story];
@@ -636,23 +662,66 @@ static UIView *DKStoryIndicatorBottomStack(UIView *parent) {
 }
 
 // 图片指示器线条底边到交互层底边的原生距离：取不含 transform 的位置，扣掉底部栈导流条的高度。
-static BOOL DKStoryIndicatorMeasure(AWEStoryProgressContainerView *view, CGFloat *out) {
+static CGRect DKStoryIndicatorLine(AWEStoryProgressContainerView *view, UIView *bindingCell,
+                                   UICollectionView **collectionOut) {
+    CGRect current = [view respondsToSelector:@selector(currentProgressViewFrame)]
+        ? CGRectIntersection([view currentProgressViewFrame], view.bounds) : CGRectNull;
+    AWEStoryProgressSlideView *slide = [view respondsToSelector:@selector(slideView)] ? view.slideView : nil;
+    UICollectionView *collection = [slide respondsToSelector:@selector(collectionView)] ? slide.collectionView : nil;
+    if (!collection || ![collection isDescendantOfView:slide] || ![slide isDescendantOfView:view]
+        || collection.hidden || slide.hidden || collection.alpha <= 0.01 || slide.alpha <= 0.01
+        || CGRectIsEmpty(collection.bounds)) return current;
+    if (collectionOut) *collectionOut = collection;
+    CGRect segments = CGRectNull;
+    Class segmentClass = NSClassFromString(@"AWEStoryProgressCell");
+    if ([bindingCell isKindOfClass:segmentClass] && [bindingCell isDescendantOfView:collection]
+        && !bindingCell.hidden && bindingCell.alpha > 0.01) {
+        segments = CGRectIntersection([bindingCell convertRect:bindingCell.bounds toView:collection], collection.bounds);
+    }
+    if (CGRectIsEmpty(segments)) {
+        for (UICollectionViewCell *cell in collection.visibleCells) {
+            if (![cell isKindOfClass:segmentClass] || cell.hidden || cell.alpha <= 0.01) continue;
+            CGRect rect = CGRectIntersection([cell convertRect:cell.bounds toView:collection], collection.bounds);
+            if (!CGRectIsEmpty(rect)) segments = CGRectUnion(segments, rect);
+        }
+    }
+    // The selected cell can be nil while the collection rebinds index 0/1.
+    // The owner still specifies the actual item size even on the first bind.
+    if (CGRectIsEmpty(segments) && CGRectIsEmpty(current) && collection.numberOfSections > 0
+        && [collection numberOfItemsInSection:0] > 0) {
+        id<UICollectionViewDelegateFlowLayout> provider = (id)slide;
+        if ([provider respondsToSelector:@selector(collectionView:layout:sizeForItemAtIndexPath:)]) {
+            CGSize size = [provider collectionView:collection layout:collection.collectionViewLayout
+                           sizeForItemAtIndexPath:[NSIndexPath indexPathForItem:0 inSection:0]];
+            if (size.width > 0 && DKProgressDockSameRailHeight(CGRectGetHeight(collection.bounds), size.height))
+                segments = collection.bounds;
+        }
+    }
+    if (CGRectIsEmpty(segments)) return current;
+    // 6037: the UICollectionView's own visible band is 420x3; its parent
+    // is a 440x23 hit area. Include both filled and unfilled segment cells.
+    if (DKProgressDockSameRailHeight(CGRectGetHeight(collection.bounds), CGRectGetHeight(segments))) segments = collection.bounds;
+    return CGRectIntersection([collection convertRect:segments toView:view], view.bounds);
+}
+
+static BOOL DKStoryIndicatorMeasureLine(AWEStoryProgressContainerView *view, CGRect line, CGFloat *out) {
     UIView *parent = view.superview;
-    if (!parent || view.hidden || view.alpha < 0.01
-        || ![view respondsToSelector:@selector(currentProgressViewFrame)]) return NO;
-    CGRect line = [view currentProgressViewFrame];
-    if (CGRectIsEmpty(line)) return NO;
+    if (!parent || view.hidden || view.alpha < 0.01 || CGRectIsEmpty(line)) return NO;
     CGFloat top = view.center.y - CGRectGetHeight(view.bounds) / 2;
     CGFloat rows = CGRectGetHeight(DKStoryIndicatorBottomStack(parent).bounds);
     *out = CGRectGetHeight(parent.bounds) - top - CGRectGetMaxY(line) - rows;
     return YES;
 }
 
+static BOOL DKStoryIndicatorMeasure(AWEStoryProgressContainerView *view, CGFloat *out) {
+    return DKStoryIndicatorMeasureLine(view, DKStoryIndicatorLine(view, nil, NULL), out);
+}
+
 static void DKStoryIndicatorApply(UIView *view) {
     DKAdjustTransform(view, CGAffineTransformMakeTranslation(0, -DKAdjustValue(DKKeyStoryIndicatorOffset)));
 }
 
-void DKStoryIndicatorLayout(UIView *view) {
+static void DKStoryIndicatorUpdate(UIView *view, UIView *bindingCell) {
     AWEPlayInteractionViewController *page = (id)DKPlayInteractionControllerForView(view);
     DKProgressDockRecord *prior = objc_getAssociatedObject(view, &kDKStoryDockOwnerKey);
     BOOL inPage = page && view.window && view.superview == page.viewIfLoaded && !DKPlaybackOverlayIsPureControl(view);
@@ -666,13 +735,29 @@ void DKStoryIndicatorLayout(UIView *view) {
     if (!gDKStoryIndicators) gDKStoryIndicators = [NSHashTable weakObjectsHashTable];
     [gDKStoryIndicators addObject:view];
     DKStoryIndicatorApply(view);
-    if (inPage && [view respondsToSelector:@selector(currentProgressViewFrame)]) {
-        AWEStoryProgressContainerView *indicator = (id)view;
-        CGRect line = CGRectIntersection([indicator currentProgressViewFrame], indicator.bounds);
+    AWEStoryProgressContainerView *indicator = (id)view;
+    UICollectionView *collection = nil;
+    CGRect line = DKStoryIndicatorLine(indicator, bindingCell, &collection);
+    if (inPage) {
         DKProgressDockRecord *record = DKProgressDockRegister(page);
-        if (!CGRectIsEmpty(line) && !view.hidden && DKAdjustLayoutAlpha(view) > 0.01) {
+        BOOL visible = !view.hidden && DKAdjustLayoutAlpha(view) > 0.01 && !CGRectIsEmpty(view.bounds);
+        if (visible && collection && !record.storyIndicator) {
+            record.storyIndicator = indicator;
+            record.storyCollection = collection;
+            objc_setAssociatedObject(view, &kDKStoryDockOwnerKey, record, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        NSString *workID = collection ? DKProgressDockItemID(page) : nil;
+        if (visible && CGRectIsEmpty(line) && record.storyIndicator == indicator && record.storyCollection == collection
+            && collection && [workID isEqual:record.storyWorkID] && workID.length
+            && [indicator.slideView respondsToSelector:@selector(progressTotalCount)] && indicator.slideView.progressTotalCount > 0
+            && DKProgressDockSameRailHeight(CGRectGetHeight(collection.bounds), CGRectGetHeight(record.storyLine))) {
+            // During reload the data source can briefly expose no visible
+            // cell. Reuse only the same work's previously measured rail band.
+            line = CGRectIntersection([collection convertRect:collection.bounds toView:indicator], indicator.bounds);
+        }
+        if (!CGRectIsEmpty(line) && visible) {
             CGFloat layoutTop = CGRectGetMinY(DKAdjustLayoutFrame(view));
-            BOOL changed = record.storyIndicator != indicator || record.storyLayoutTop != layoutTop
+            BOOL changed = record.storyIndicator != indicator || record.storyCollection != collection || record.storyLayoutTop != layoutTop
                 || CGRectGetMinY(record.storyLine) != CGRectGetMinY(line)
                 || CGRectGetHeight(record.storyLine) != CGRectGetHeight(line);
             if (record.storyIndicator != indicator) {
@@ -681,8 +766,15 @@ void DKStoryIndicatorLayout(UIView *view) {
                 objc_setAssociatedObject(view, &kDKStoryDockOwnerKey, record, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
             record.storyLine = line;
+            record.storyCollection = collection;
+            if (record.storyWorkID != workID && ![record.storyWorkID isEqual:workID]) record.storyWorkID = workID;
             record.storyLayoutTop = layoutTop;
-            if (changed && !gDKProgressDockRefreshing) DKProgressOffsetScheduleDockRefresh();
+            BOOL lostPlacement = NO;
+            if (!changed && record.managed && record.usesStory) {
+                CGFloat desiredBottom = record.dockTop - DKProgressDockGap - DKAdjustValue(DKKeyStoryIndicatorOffset);
+                lostPlacement = fabs(CGRectGetMaxY([view convertRect:line toView:page.viewIfLoaded]) - desiredBottom) > 0.34;
+            }
+            if ((changed || lostPlacement) && !gDKProgressDockRefreshing) DKProgressOffsetScheduleDockRefresh();
         } else if (record.storyIndicator == indicator && !CGRectIsEmpty(record.storyLine)) {
             record.storyLine = CGRectZero;
             DKAdjustSetDockTranslation(view, 0);
@@ -690,8 +782,21 @@ void DKStoryIndicatorLayout(UIView *view) {
         }
     }
     CGFloat base = 0;
-    if (view.window && DKStoryIndicatorMeasure((AWEStoryProgressContainerView *)view, &base)) {
+    if (view.window && DKStoryIndicatorMeasureLine(indicator, line, &base)) {
         DKProgressOffsetStoreBase(DKKeyStoryIndicatorBaseBottom, base);
+    }
+}
+
+void DKStoryIndicatorLayout(UIView *view) {
+    DKStoryIndicatorUpdate(view, nil);
+}
+
+void DKStorySegmentDidBind(UIView *view) {
+    Class ownerClass = NSClassFromString(@"AWEStoryProgressContainerView");
+    for (UIView *owner = view.superview; owner; owner = owner.superview) {
+        if (![owner isKindOfClass:ownerClass]) continue;
+        DKStoryIndicatorUpdate(owner, view);
+        return;
     }
 }
 

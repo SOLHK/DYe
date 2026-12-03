@@ -26,3 +26,31 @@
 }
 
 %end
+
+// In the photo pager, changing the current segment can rebind collection
+// cells without another layout pass on their outer touch container.
+%group DKStorySegmentIndex
+%hook AWEStoryProgressSlideView
+- (void)setCurrentProgressIndex:(NSUInteger)index {
+    NSUInteger previous = self.currentProgressIndex;
+    %orig;
+    if (previous != index && self.window) DKStorySegmentDidBind(self);
+}
+%end
+%end
+
+%hook AWEStoryProgressCell
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window) DKStorySegmentDidBind(self);
+}
+%end
+
+%ctor {
+    %init;
+    Class slide = NSClassFromString(@"AWEStoryProgressSlideView");
+    if ([slide instancesRespondToSelector:@selector(currentProgressIndex)] &&
+        [slide instancesRespondToSelector:@selector(setCurrentProgressIndex:)]) {
+        %init(DKStorySegmentIndex);
+    }
+}

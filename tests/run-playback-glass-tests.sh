@@ -26,6 +26,8 @@ perl "$THEOS/vendor/logos/bin/logos.pl" -c generator=internal \
 perl "$THEOS/vendor/logos/bin/logos.pl" -c generator=internal \
     src/Features/Progress/DKProgressContainerHooks.xm > "$build_dir/DKProgressContainerHooks.mm"
 perl "$THEOS/vendor/logos/bin/logos.pl" -c generator=internal \
+    src/Features/Progress/DKStoryProgressHooks.xm > "$build_dir/DKStoryProgressHooks.mm"
+perl "$THEOS/vendor/logos/bin/logos.pl" -c generator=internal \
     src/Features/SmartClean/DKSmartCleanChrome.xm > "$build_dir/DKSmartCleanChrome.mm"
 perl "$THEOS/vendor/logos/bin/logos.pl" -c generator=internal \
     src/Features/PlaybackClean/DKPlaybackClean.xm > "$build_dir/DKPlaybackClean.mm"
@@ -40,7 +42,7 @@ xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" 
     "$build_dir/DKInfoAppearance.m" "$build_dir/DKInteractionAppearance.mm" \
     "$build_dir/DKElementStackHooks.mm" \
     "$build_dir/DKProgressOffset.mm" "$build_dir/DKRelatedBarOffset.mm" \
-    "$build_dir/DKProgressContainerHooks.mm" \
+    "$build_dir/DKProgressContainerHooks.mm" "$build_dir/DKStoryProgressHooks.mm" \
     "$build_dir/DKSmartCleanChrome.mm" src/Features/TabBar/DKTabBarPagePan.m \
     src/Features/Progress/DKFeedDockTextLayout.m \
     src/Features/PlaybackClean/DKRelatedBarBackground.m \

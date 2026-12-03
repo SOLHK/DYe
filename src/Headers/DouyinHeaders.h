@@ -613,7 +613,15 @@
 
 // 图文作品底部的图片指示器（分段条 / 圆点）。Masonry 约束在左侧栈下方；
 // currentProgressViewFrame 为当前一段在本视图坐标里的 frame。
+@interface AWEStoryProgressSlideView : UIView
+@property (nonatomic, readonly) UICollectionView *collectionView;
+@property (nonatomic, readonly) NSUInteger currentProgressIndex;
+@property (nonatomic, readonly) long long progressTotalCount;
+@end
+@interface AWEStoryProgressCell : UICollectionViewCell
+@end
 @interface AWEStoryProgressContainerView : UIView
+@property (nonatomic, readonly) AWEStoryProgressSlideView *slideView;
 - (CGRect)currentProgressViewFrame;
 @end
 

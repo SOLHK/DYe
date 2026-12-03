@@ -93,6 +93,7 @@ typedef NS_ENUM(NSInteger, DKSmartPlaybackEndAction) {
 
 - (BOOL)isEnabled;
 - (double)defaultSpeed;
+- (BOOL)automaticallyAppliesSavedSpeed;
 - (DKSmartPlaybackSpeedMemoryMode)speedMemoryMode;
 - (BOOL)isQuickSpeedMenuEnabled;
 - (DKSmartPlaybackEndBehavior)endBehavior;
@@ -152,6 +153,7 @@ extern "C" {
 
 extern NSString *const DKSmartPlaybackSettingsKey;
 extern NSString *const DKSmartPlaybackEnabledKey;
+extern NSString *const DKSmartPlaybackAutoApplySpeedKey;
 extern NSString *const DKSmartPlaybackDefaultSpeedX100Key;      // 整数：50..300（100 = 1.0x）
 extern NSString *const DKSmartPlaybackSpeedMemoryModeKey;       // 0 默认 / 1 上次 / 2 按作品
 extern NSString *const DKSmartPlaybackLastSpeedX100Key;         // 记忆的上次倍速（x100）

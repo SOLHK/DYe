@@ -303,6 +303,19 @@ static void check_siriai_liquid_progress_spacing(void) {
 }
 
 int main(void) {
+    // 6037 export and the user's second-index screenshot were taken at
+    // different moments. Losing this exact 15pt reservation accounts for
+    // the extra 45 pixels of text travel relative to the photographed Dock.
+    expect(DKProgressDockSameRailHeight(3, 3) && DKProgressDockSameRailHeight(3, 3 + 1.0/3.0),
+           "6037 segment cell and its 420x3 collection have the same visual band");
+    expect(!DKProgressDockSameRailHeight(23, 3) && !DKProgressDockSameRailHeight(3, 0),
+           "23pt tap area and absent selected segment never supply a surrogate track height");
+    const double rail6037[] = {873, 882.667, 876.542, 873};
+    for (size_t i = 0; i < sizeof(rail6037)/sizeof(rail6037[0]); ++i) {
+        DKProgressDockGeometry g = DKProgressDockSolve(863, 3, rail6037[i], 849.433, 0, 0);
+        expect_balanced(g, rail6037[i], 3);
+        expect(close_to(rail6037[i] - 12 - g.upperBottom, 15), "switching visible album segments retains the actual text reserve");
+    }
     // The 2524 video and 2620 photo are in distinct page coordinate systems.
     // Neither outgoing nor incoming HUD may cancel the native scroll delta
     // when both cells overlap the viewport and the Dock top is stationary.

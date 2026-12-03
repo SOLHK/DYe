@@ -371,6 +371,60 @@ static RecordedCapsule recorded_capsule(DKDockFrame f, int siri) {
     return out;
 }
 
+static void check_irregular_samples_and_reversal(void) {
+    which = "timed irregular touch delivery and continuous reversal";
+    const int spacing[] = {2, 1, 3, 2, 2, 1, 3, 1, 2, 3};
+    const double dt = 1.0 / 120.0;
+    for (int siri = 0; siri <= 1; ++siri) {
+        DKDockMotion m;
+        DKDockMotionReset(&m, siri, .2);
+        DKDockMotionBegin(&m, .2, 0, .5);
+        int next = 0, packet = 0, count = 0;
+        double previous = .2, squaredError = 0.0, target = .2;
+        for (int n = 0; n < 100; ++n) {
+            double t = n * dt;
+            if (n == next) {
+                target = .2 + .65 * t;
+                DKDockMotionInput(&m, target, -48.0 * t, -48.0, .5, 10.0 + t);
+                next += spacing[packet++ % 10];
+            }
+            DKDockFrame f = DKDockMotionStepTimed(&m, dt, 10.0 + t + dt);
+            if (n >= 15) {
+                double step = f.progress - previous;
+                double error = step - .65 * dt;
+                CHECK(step > .18 * .65 * dt && step < 1.25 * .65 * dt);
+                CHECK(f.progress <= target && target - f.progress < .018);
+                squaredError += error * error;
+                ++count;
+            }
+            previous = f.progress;
+        }
+        CHECK(sqrt(squaredError / count) / (.65 * dt) < .10);
+        for (int i = 0; i < 120; ++i) DKDockMotionStepTimed(&m, dt, 11.0 + i * dt);
+        CHECK(fabs(m.frame.progress - target) < .0001);
+
+        DKFeedPanState pan;
+        DKFeedPanReset(&pan, 0, 0, 0);
+        DKDockMotionReset(&m, siri, 0);
+        DKDockMotionBegin(&m, 0, 0, .5);
+        double lastY = 0.0, lastProgress = 0.0;
+        for (int n = 1; n <= 80; ++n) {
+            double y = n <= 64 ? -.8 * n : -51.2 + .8 * (n - 64);
+            double velocity = (y - lastY) / dt;
+            DKFeedPanDecision d = DKFeedPanStep(&pan, 0, y, velocity, -y, m.frame.progress, 0);
+            target = d.action == DKFeedPanActionUpdate ? DKFeedDockTrackingTarget(&pan, siri) : m.macroGoal;
+            DKDockMotionInput(&m, target, y, velocity, .5, 20.0 + n * dt);
+            DKDockFrame f = DKDockMotionStepTimed(&m, dt, 20.0 + n * dt);
+            if (n >= 69 && n <= 73) {
+                double retreat = lastProgress - f.progress;
+                CHECK(retreat > (siri ? .007 : .011) && retreat < (siri ? .013 : .019));
+            }
+            lastProgress = f.progress;
+            lastY = y;
+        }
+    }
+}
+
 static void check_partial_packets_and_line_material(void) {
     which = "successive partial pan samples and line regrab";
     for (int siri = 0; siri <= 1; ++siri) {
@@ -469,6 +523,7 @@ int main(int argc, char **argv) {
     check_midstroke_release();
     check_sparse_touch_delivery();
     check_partial_packets_and_line_material();
+    check_irregular_samples_and_reversal();
     if (frames) {
         fclose(frames);
     }

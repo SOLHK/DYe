@@ -10,6 +10,10 @@
 
 static void DKPBSettingsChanged(void) {
     [[DKSmartPlaybackEngine shared] invalidateConfiguration];
+}
+
+static void DKPBSpeedSettingsChanged(void) {
+    DKPBSettingsChanged();
     DKSmartPlaybackRefreshCurrentPlayer();
 }
 
@@ -34,13 +38,13 @@ static void DKPBOpenSpeedPicker(UIViewController *presenter, AWESettingItemModel
     DKSmartPlaybackEngine *engine = [DKSmartPlaybackEngine shared];
     double current = engine.defaultSpeed;
     UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"默认播放倍速"
-        message:@"支持 0.5x–2.0x 标准档位及播放器实际支持的自定义倍速。"
+        message:@"此处保存首选值。开启「自动应用保存的倍速」后，进入作品时才会使用。要只调整当前作品，可用长按菜单的快捷倍速。"
         preferredStyle:UIAlertControllerStyleActionSheet];
     __weak AWESettingItemModel *weakRow = row;
     void (^commit)(double) = ^(double speed) {
         double clamped = [engine clampSpeed:speed];
         [NSUserDefaults.standardUserDefaults setInteger:(NSInteger)llround(clamped * 100.0) forKey:DKSmartPlaybackDefaultSpeedX100Key];
-        DKPBSettingsChanged();
+        DKPBSpeedSettingsChanged();
         weakRow.detail = [NSString stringWithFormat:@"%.2gx", clamped];
         DKSettingsReloadCurrentPage();
     };
@@ -97,15 +101,19 @@ static void DKPBOpenMain(UIViewController *presenter, AWESettingItemModel *entry
     __weak AWESettingItemModel *weakEntry = entry;
     dispatch_block_t syncEntry = ^{
         weakEntry.detail = engine.isEnabled
-            ? [NSString stringWithFormat:@"%.2gx · %@", engine.defaultSpeed, DKSmartPlaybackEndBehaviorTitle(engine.endBehavior)]
+            ? [NSString stringWithFormat:@"%@ · %@", engine.automaticallyAppliesSavedSpeed ? [NSString stringWithFormat:@"首选 %.2gx", engine.defaultSpeed] : @"跟随抖音倍速", DKSmartPlaybackEndBehaviorTitle(engine.endBehavior)]
             : @"关闭";
         DKSettingsReloadCurrentPage();
     };
 
     AWESettingItemModel *enabled = DKSettingsOnChange(
         DKMakeSwitch(DKSmartPlaybackEnabledKey, @"启用智能播放控制",
-                     @"默认关闭。关闭后自动恢复 1.0x 原生倍速并撤销所有待执行翻页任务。禁止任何自动点赞/关注/评论/私信。"),
-        ^{ DKPBSettingsChanged(); syncEntry(); });
+                     @"启用播放进度和翻页等设置。倍速默认跟随抖音，自动应用须单独开启。"),
+        ^{ DKPBSpeedSettingsChanged(); syncEntry(); });
+    AWESettingItemModel *autoSpeed = DKSettingsOnChange(
+        DKMakeSwitch(DKSmartPlaybackAutoApplySpeedKey, @"自动应用保存的倍速",
+                     @"默认跟随抖音。开启后，进入视频时按下方默认值或记忆模式应用一次。快捷倍速始终可单独调整当前作品。"),
+        ^{ DKPBSpeedSettingsChanged(); syncEntry(); });
 
     AWESettingItemModel *defaultSpeed = DKMakeAction(@"DYKillerPBDefaultSpeed", @"默认播放倍速",
         [NSString stringWithFormat:@"%.2gx", engine.defaultSpeed],
@@ -115,8 +123,8 @@ static void DKPBOpenMain(UIViewController *presenter, AWESettingItemModel *entry
         });
     AWESettingItemModel *speedMem = DKSettingsOnChange(
         DKMakeChoice(DKSmartPlaybackSpeedMemoryModeKey, @"倍速记忆模式", @[@"仅使用默认倍速", @"记忆上次倍速", @"按作品记忆倍速"]),
-        ^{ DKPBSettingsChanged(); });
-    DKSettingsWithInfo(speedMem, @"离开页面或关闭总开关时自动恢复 1.0x 原生倍速；仅调用经运行时验证的真实播放器控制接口。");
+        ^{ DKPBSpeedSettingsChanged(); });
+    DKSettingsWithInfo(speedMem, @"开启自动应用后生效。仅 DYe 快捷倍速中的主动选择会写入记忆。");
     AWESettingItemModel *quickSpeed = DKSettingsOnChange(
         DKMakeSwitch(DKSmartPlaybackQuickSpeedMenuKey, @"长按菜单快捷倍速",
                      @"在作品长按面板添加快捷倍速入口，不修改现有动态 Dock。"),
@@ -168,8 +176,9 @@ static void DKPBOpenMain(UIViewController *presenter, AWESettingItemModel *entry
         ^(__unused AWESettingItemModel *i, UIViewController *c) {
             DKPBConfirmDestructive(c, @"恢复默认设置？", @"将关闭智能播放控制并重置倍速、自动翻页与进度记忆配置。", @"恢复默认", ^{
                 [engine resetAllSettings];
-                DKPBSettingsChanged();
+                DKPBSpeedSettingsChanged();
                 enabled.isSwitchOn = NO;
+                autoSpeed.isSwitchOn = NO;
                 defaultSpeed.detail = @"1x";
                 endBehavior.detail = @"跟随原生";
                 syncEntry();
@@ -180,7 +189,7 @@ static void DKPBOpenMain(UIViewController *presenter, AWESettingItemModel *entry
         @"所有自动化功能默认关闭，不修改现有动态 Dock，不包含后台音频/画中画或任何自动互动行为。",
         @[
             DKSettingsMakeSection(@"总控", nil, @[enabled]),
-            DKSettingsMakeSection(@"倍速控制", nil, @[defaultSpeed, speedMem, quickSpeed]),
+            DKSettingsMakeSection(@"倍速控制", nil, @[autoSpeed, defaultSpeed, speedMem, quickSpeed]),
             DKSettingsMakeSection(@"循环与自动翻页", nil, @[endBehavior, scenesRow, delayRow, manualPauseRow]),
             DKSettingsMakeSection(@"播放进度记忆", nil, @[progEnable, progCap, progClear]),
             DKSettingsMakeSection(@"状态与恢复", nil, @[statusRow, resetRow]),
@@ -191,7 +200,7 @@ static void DKPBOpenMain(UIViewController *presenter, AWESettingItemModel *entry
     DKSettingsRegister(DKSmartPlaybackSettingsKey, ^AWESettingItemModel *{
         DKSmartPlaybackEngine *engine = [DKSmartPlaybackEngine shared];
         NSString *detail = engine.isEnabled
-            ? [NSString stringWithFormat:@"%.2gx · %@", engine.defaultSpeed, DKSmartPlaybackEndBehaviorTitle(engine.endBehavior)]
+            ? [NSString stringWithFormat:@"%@ · %@", engine.automaticallyAppliesSavedSpeed ? [NSString stringWithFormat:@"首选 %.2gx", engine.defaultSpeed] : @"跟随抖音倍速", DKSmartPlaybackEndBehaviorTitle(engine.endBehavior)]
             : @"关闭";
         AWESettingItemModel *item = DKMakeAction(DKSmartPlaybackSettingsKey, @"智能播放控制", detail,
             ^(AWESettingItemModel *row, UIViewController *presenter) { DKPBOpenMain(presenter, row); });
@@ -200,8 +209,10 @@ static void DKPBOpenMain(UIViewController *presenter, AWESettingItemModel *entry
             if (!on) return @"关闭";
             long long sp = (values.count > 2 && [values[2] isKindOfClass:NSNumber.class]) ? [values[2] longLongValue] : 100;
             NSInteger endB = (values.count > 6 && [values[6] isKindOfClass:NSNumber.class]) ? [values[6] integerValue] : 0;
-            return [NSString stringWithFormat:@"%.2gx · %@", (double)sp / 100.0, DKSmartPlaybackEndBehaviorTitle((DKSmartPlaybackEndBehavior)endB)];
+            BOOL automatic = values.count >= DKSmartPlaybackBackupValues().count && [values.lastObject isKindOfClass:NSNumber.class] && [values.lastObject boolValue];
+            NSString *speed = automatic ? [NSString stringWithFormat:@"首选 %.2gx", (double)sp / 100.0] : @"跟随抖音倍速";
+            return [NSString stringWithFormat:@"%@ · %@", speed, DKSmartPlaybackEndBehaviorTitle((DKSmartPlaybackEndBehavior)endB)];
         });
-        return DKSettingsOnChange(item, ^{ DKPBSettingsChanged(); });
+        return DKSettingsOnChange(item, ^{ DKPBSpeedSettingsChanged(); });
     });
 }

@@ -85,6 +85,14 @@ int main(void) {
         DKAssert(fabs([engine clampSpeed:NAN] - 1.0) < 0.001, @"Invalid NaN speed safely falls back to 1.0x");
 
         [store setObject:@YES forKey:DKSmartPlaybackEnabledKey];
+        [store setObject:@200 forKey:DKSmartPlaybackDefaultSpeedX100Key];
+        DKAssert(engine.isEnabled && !engine.automaticallyAppliesSavedSpeed && fabs(engine.defaultSpeed - 2.0) < 0.001,
+                 @"An upgraded enabled store preserves 2x but does not acquire playback speed");
+        [store setObject:@YES forKey:DKSmartPlaybackAutoApplySpeedKey];
+        DKAssert(engine.automaticallyAppliesSavedSpeed, @"Explicit opt-in enables automatic writes");
+        [store setObject:@NO forKey:DKSmartPlaybackAutoApplySpeedKey];
+        DKAssert(!engine.automaticallyAppliesSavedSpeed && [[store objectForKey:DKSmartPlaybackDefaultSpeedX100Key] integerValue] == 200,
+                 @"Following native speed leaves the user's saved default intact");
         [store setObject:@(125) forKey:DKSmartPlaybackDefaultSpeedX100Key];
         [store setObject:@(DKSmartPlaybackSpeedMemoryDefaultOnly) forKey:DKSmartPlaybackSpeedMemoryModeKey];
         DKAssert(fabs([engine targetSpeedForAwemeID:@"v1"] - 1.25) < 0.001, @"DefaultOnly uses defaultSpeed");

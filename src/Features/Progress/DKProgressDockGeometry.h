@@ -7,6 +7,13 @@
 // Keep the line outside the Dock's existing 10pt extended touch region.
 static const double DKProgressDockGap = 12.0;
 
+// Native collection/cell bounds can differ by one @3x pixel. The outer 23pt
+// touch container or an empty placeholder cannot stand in for a 3pt track.
+static inline int DKProgressDockSameRailHeight(double collectionHeight, double cellHeight) {
+    return isfinite(collectionHeight) && isfinite(cellHeight) && collectionHeight > 0 && cellHeight > 0
+        && fabs(collectionHeight - cellHeight) <= 1.0 / 3.0 + 0.0001;
+}
+
 // Solve for the HUD as if its cell occupied the viewport. UIKit then carries
 // the completed HUD through the page travel once, with the video itself.
 static inline double DKProgressDockPageTop(double dockWindowY, double viewportWindowY,

@@ -26,6 +26,7 @@ UIView *DKProgressOffsetDockHitTest(UIView *bar, CGPoint point, UIEvent *event);
 /// 图片指示器布局后、挂入窗口时调用：播放交互层里的实例按设置上移并记下原生底边位置，其余实例不处理。
 /// 由图片指示器的统一布局入口调用。
 void DKStoryIndicatorLayout(UIView *view);
+void DKStorySegmentDidBind(UIView *view);
 
 /// 底部栏目以进度条原位为对齐零点；两条参考线重合时优先提示进度条。
 NSString *DKRelatedBarOffsetNote(NSInteger value);

@@ -27,6 +27,7 @@ typedef struct {
     int startedCompact;     // 起手时底栏是否处于收起态
     int targetCompact;      // 当前意图终点（1 = 收起, 0 = 展开）
     double anchorY;
+    double trackingAnchorY;
     double anchorProgress;
     double lastY;
     double extremeY;
@@ -176,14 +177,25 @@ static inline double DKTikTokDragTargetWithBoundary(double anchorProgress, int d
 static inline double DKFeedDockTrackingTarget(const DKFeedPanState *pan, int siriai) {
     double endpoint = pan->direction < 0 ? 1.0 : 0.0;
     double remaining = fabs(endpoint - pan->anchorProgress);
-    double travel = DKFeedDragStroke + ((siriai ? 118.0 : 76.0) - DKFeedDragStroke) * remaining;
-    double stroke = (pan->lastY - pan->anchorY) * pan->direction;
+    double fullTravel = siriai ? 118.0 : 76.0;
+    double travel = DKFeedDragStroke + (fullTravel - DKFeedDragStroke) * remaining;
+    double stroke = (pan->lastY - pan->trackingAnchorY) * pan->direction;
+    double base = pan->anchorProgress;
+    if (base > 0.0 && base < 1.0) {
+        // Continue at the current point on the original S-curve. Restarting
+        // smoothstep from zero on every reverse creates a dead spot halfway
+        // through the stroke, precisely where its slope should be highest.
+        double coordinate = 0.5 + sin(asin(2.0 * base - 1.0) / 3.0);
+        stroke += (pan->direction < 0 ? coordinate : 1.0 - coordinate) * fullTravel;
+        base = 1.0 - endpoint;
+        travel = fullTravel;
+    }
     double normalized = stroke * DKFeedDragStroke / travel;
     if (siriai) {
-        double goal = DKFeedContinuousDragTarget(pan->anchorProgress, pan->direction, normalized);
+        double goal = DKFeedContinuousDragTarget(base, pan->direction, normalized);
         return DKSiriaiPanTarget(pan, pan->lastY, goal);
     }
-    return DKTikTokDragTargetWithBoundary(pan->anchorProgress, pan->direction, normalized);
+    return DKTikTokDragTargetWithBoundary(base, pan->direction, normalized);
 }
 
 static inline void DKFeedPanReset(DKFeedPanState *state, int startedCompact, int caughtMotion, double currentShown) {
@@ -193,6 +205,7 @@ static inline void DKFeedPanReset(DKFeedPanState *state, int startedCompact, int
     state->startedCompact = startedCompact ? 1 : 0;
     state->targetCompact = state->startedCompact;
     state->anchorY = 0.0;
+    state->trackingAnchorY = 0.0;
     state->anchorProgress = state->caughtMotion
         ? (isfinite(currentShown) ? fmax(0.0, fmin(1.0, currentShown)) : 0.0)
         : (state->startedCompact ? 1.0 : 0.0);
@@ -241,6 +254,7 @@ static inline DKFeedPanDecision DKFeedPanStep(DKFeedPanState *state, double dx, 
         }
         state->direction = effectiveY < 0.0 ? -1 : 1;
         state->anchorY = state->direction * DKFeedDeadZone;
+        state->trackingAnchorY = state->anchorY;
         state->anchorProgress = state->caughtMotion
             ? (isfinite(currentShown) ? fmax(0.0, fmin(1.0, currentShown)) : 0.0)
             : (state->startedCompact ? 1.0 : 0.0);
@@ -257,12 +271,16 @@ static inline DKFeedPanDecision DKFeedPanStep(DKFeedPanState *state, double dx, 
         }
         y = effectiveY;
     } else {
+        double previousY = state->lastY;
         state->lastY = y;
         double movement = (y - state->extremeY) * state->direction;
         if (movement <= -DKFeedReversalDistance) {
             state->direction = -state->direction;
             state->reversed = 1;
             state->anchorY = state->extremeY;
+            // The already displayed part of the return stroke must not be
+            // counted twice when hysteresis finally confirms the reversal.
+            state->trackingAnchorY = previousY;
             state->anchorProgress = isfinite(currentShown) ? fmax(0.0, fmin(1.0, currentShown)) : 0.0;
             state->extremeY = y;
             state->targetCompact = (state->direction < 0) ? 1 : 0;

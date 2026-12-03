@@ -21,14 +21,17 @@ typedef struct {
 } DKDockFrame;
 
 typedef struct { double x, v, a; } DKDockAxis;
+typedef struct { double time, target; } DKDockTargetSample;
 
 typedef struct {
     DKDockFrame frame;
     DKDockAxis progress, shell, icon, pill;
     double macroGoal, grabProgress, grabShell, grabStrain, grip;
     double rawY, pullY, directionAnchor, sampleTime, fingerVelocity, fingerAcceleration;
-    double previousSampleInterval, sampleInterval, sampleStart, sampleElapsed, previousTargetDelta;
-    double releaseSpeed, coastVelocity, releaseStrain, visualTime, lastInputTime;
+    DKDockTargetSample samples[5];
+    int sampleCount, targetDirection;
+    double inputPeriod, sampleElapsed, lastSampledTarget;
+    double releaseSpeed, coastVelocity, releaseStrain, visualTime, lastInputTime, lastTurnTime;
     int siriai, held, direction;
 } DKDockMotion;
 
@@ -96,18 +99,27 @@ static inline double DKDockBlend(double from, double to, double dt, double tau) 
 // damps sampling noise (<4% of a step at 120Hz), rather than allowing a free
 // spring to chase the finger. Braking distance near the outer rails bounds
 // exceptional input discontinuities without clipping velocity on reversal.
-static inline void DKDockTrackProgress(DKDockMotion *m, double dt) {
+static inline void DKDockTrackProgress(DKDockMotion *m, double dt, double presentationTime) {
     DKDockAxis *p = &m->progress;
     double target = m->macroGoal;
     m->sampleElapsed += dt;
-    if (m->sampleInterval > 1.25 * dt && m->sampleElapsed < m->sampleInterval) {
-        // A 60Hz pan driving a 120Hz screen otherwise consumes almost its
-        // entire displacement on one tick and stands still on the next.
-        // Spread a corroborated, same-direction sample over the available
-        // refreshes. Never extrapolate beyond the finger or delay a reversal.
-        double remaining = 1.0 - m->sampleElapsed / m->sampleInterval;
-        target -= DKDockLimit((target - m->sampleStart) * remaining, -0.012, 0.012);
+    if (m->sampleCount >= 3 && m->inputPeriod > 1.18 * dt) {
+        // Evaluate the same measured trajectory at each presentation time.
+        // Adjacent packets can be 8, 16 or 25ms apart within one steady pan.
+        double now = isfinite(presentationTime) ? presentationTime : m->sampleTime + m->sampleElapsed;
+        double time = now - m->inputPeriod;
+        double measured = m->samples[0].target;
+        for (int i = 1; i < m->sampleCount; ++i) {
+            DKDockTargetSample a = m->samples[i - 1], b = m->samples[i];
+            double fraction = DKDockLimit((time - a.time) / (b.time - a.time), 0.0, 1.0);
+            measured = a.target + fraction * (b.target - a.target);
+            if (time <= b.time) break;
+        }
+        target -= DKDockLimit(target - measured, -0.028, 0.028);
+        if (m->targetDirection > 0) target = fmax(target, m->lastSampledTarget);
+        if (m->targetDirection < 0) target = fmin(target, m->lastSampledTarget);
     }
+    m->lastSampledTarget = target;
     double gap = target - p->x;
     // Bound *every* short input packet by a continuous travel budget. A feed
     // pan can deliver two partial strokes in the same refresh; their aggregate
@@ -117,6 +129,15 @@ static inline void DKDockTrackProgress(DKDockMotion *m, double dt) {
     double aMax = m->siriai ? 205.0 : 240.0;
     double vMax = m->siriai ? 6.3 : 10.25;
     double braking = m->siriai ? 280.0 : 340.0;
+    double turnAge = m->visualTime - m->lastTurnTime;
+    if (turnAge < 0.050) {
+        // Match a genuine reversal without increasing the cruise speed or
+        // spending several frames travelling in the old direction.
+        double energy = fmin(1.0, fabs(m->fingerAcceleration) / 2500.0);
+        double gain = energy * (1.0 - turnAge / 0.050);
+        aMax += 480.0 * gain;
+        braking += 480.0 * gain;
+    }
     if (gap * p->v < 0) aMax = braking;
     double distance = fabs(gap);
     double brakeV = 2.0 * distance / (dt + sqrt(dt * dt + 2.0 * distance / braking));
@@ -166,11 +187,13 @@ static inline void DKDockMotionBegin(DKDockMotion *m, double presentedProgress,
     m->held = 1;
     m->rawY = m->pullY = m->fingerVelocity = m->fingerAcceleration = m->sampleTime = 0.0;
     m->directionAnchor = 0.0;
-    m->previousSampleInterval = m->sampleInterval = m->previousTargetDelta = 0.0;
-    m->sampleElapsed = 0.0;
+    m->sampleCount = m->targetDirection = 0;
+    m->sampleElapsed = m->inputPeriod = 0.0;
+    m->lastSampledTarget = m->macroGoal;
     m->lastInputTime = m->visualTime;
     m->coastVelocity = 0.0;
     m->direction = 0;
+    m->lastTurnTime = -1.0;
     m->frame.phase = DKDockContact;
     m->frame.settled = 0;
 }
@@ -190,13 +213,26 @@ static inline void DKDockMotionInput(DKDockMotion *m, double macroTarget, double
     double target = DKDockLimit(macroTarget, -0.06, 1.05);
     double change = target - m->macroGoal;
     double interval = m->sampleTime > 0.0 ? sampleTimestamp - m->sampleTime : 0.0;
-    m->sampleInterval = (interval >= 1.0 / 240.0 && interval <= 1.0 / 24.0
-                         && fabs(interval - m->previousSampleInterval) < 0.25 * interval
-                         && change * m->previousTargetDelta > 0.0)
-        ? interval : 0.0;
-    m->previousSampleInterval = interval;
-    m->previousTargetDelta = change;
-    m->sampleStart = m->progress.x;
+    int direction = change > 0.0 ? 1 : (change < 0.0 ? -1 : 0);
+    if (interval > 1.0 / 20.0 || (direction && direction != m->targetDirection)) {
+        m->sampleCount = 0;
+        m->lastSampledTarget = m->progress.x;
+    }
+    if (direction) m->targetDirection = direction;
+    if (interval >= 1.0 / 240.0 && interval <= 1.0 / 24.0) {
+        // Keep a short memory of the widest recent delivery interval. This
+        // absorbs jitter without discarding valid samples at a cadence switch.
+        m->inputPeriod = fmax(interval, m->inputPeriod * exp(-interval / 0.45));
+    } else if (interval > 1.0 / 20.0) m->inputPeriod = 0.0;
+    if (isfinite(sampleTimestamp) && sampleTimestamp > 0.0) {
+        if (m->sampleCount && sampleTimestamp == m->samples[m->sampleCount - 1].time)
+            --m->sampleCount;
+        if (m->sampleCount == 5) {
+            for (int i = 1; i < 5; ++i) m->samples[i - 1] = m->samples[i];
+            --m->sampleCount;
+        }
+        m->samples[m->sampleCount++] = (DKDockTargetSample){sampleTimestamp, target};
+    }
     m->sampleElapsed = 0.0;
     if (isfinite(sampleTimestamp)) m->sampleTime = sampleTimestamp;
     m->lastInputTime = m->visualTime;
@@ -209,6 +245,7 @@ static inline void DKDockMotionInput(DKDockMotion *m, double macroTarget, double
     double signedTravel = translationY - m->directionAnchor;
     if ((!m->direction && fabs(signedTravel) >= 0.12)
         || (m->direction && m->direction * signedTravel <= -0.55)) {
+        if (m->direction) m->lastTurnTime = m->visualTime;
         m->frame.phase = m->direction ? DKDockReversing : DKDockTracking;
         m->direction = signedTravel < 0.0 ? -1 : 1;
         m->directionAnchor = translationY;
@@ -244,7 +281,7 @@ static inline int DKDockAxisQuiet(DKDockAxis a, double goal, double positionEpsi
     return fabs(a.x - goal) < positionEpsilon && fabs(a.v) < velocityEpsilon;
 }
 
-static inline DKDockFrame DKDockMotionStep(DKDockMotion *m, double realDt) {
+static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, double presentationTime) {
     DKDockFrame *f = &m->frame;
     if (!isfinite(realDt) || realDt <= 0.0 || f->settled) return *f;
     // After suspension the owner resets its clock. Even if it cannot, do no
@@ -257,7 +294,7 @@ static inline DKDockFrame DKDockMotionStep(DKDockMotion *m, double realDt) {
     double speedMix = fmin(m->releaseSpeed / 1150.0, 1.0);
     double macroW = (siri ? 11.0 : 13.1) + 2.0 * speedMix;
     double macroZ = (siri ? 0.94 : 0.92) - 0.035 * speedMix;
-    if (m->held) DKDockTrackProgress(m, elapsed);
+    if (m->held) DKDockTrackProgress(m, elapsed, presentationTime);
 
     double moved = fabs(m->macroGoal - m->grabProgress);
     double u = DKDockLimit((moved - 0.045) / 0.34, 0.0, 1.0);
@@ -382,6 +419,10 @@ static inline DKDockFrame DKDockMotionStep(DKDockMotion *m, double realDt) {
         }
     }
     return m->frame;
+}
+
+static inline DKDockFrame DKDockMotionStep(DKDockMotion *m, double realDt) {
+    return DKDockMotionStepTimed(m, realDt, NAN);
 }
 
 #endif

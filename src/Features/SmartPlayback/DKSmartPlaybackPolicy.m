@@ -9,6 +9,7 @@
 
 NSString *const DKSmartPlaybackSettingsKey = @"DYKillerSmartPlaybackSettings";
 NSString *const DKSmartPlaybackEnabledKey = @"DYKillerSmartPlayback.enabled";
+NSString *const DKSmartPlaybackAutoApplySpeedKey = @"DYKillerSmartPlayback.autoApplySavedSpeed";
 NSString *const DKSmartPlaybackDefaultSpeedX100Key = @"DYKillerSmartPlayback.defaultSpeedX100";
 NSString *const DKSmartPlaybackSpeedMemoryModeKey = @"DYKillerSmartPlayback.speedMemoryMode";
 NSString *const DKSmartPlaybackLastSpeedX100Key = @"DYKillerSmartPlayback.lastSpeedX100";
@@ -67,6 +68,7 @@ NSArray<DKSettingsValue *> *DKSmartPlaybackBackupValues(void) {
         [DKSettingsValue integerMapWithPrefix:DKSmartPlaybackScenePrefix minimum:0 maximum:1],
         [DKSettingsValue boolWithKey:DKSmartPlaybackProgressEnabledKey],
         [DKSettingsValue integerWithKey:DKSmartPlaybackProgressCapacityKey minimum:50 maximum:5000],
+        [DKSettingsValue boolWithKey:DKSmartPlaybackAutoApplySpeedKey],
     ];
 }
 
@@ -380,6 +382,11 @@ static const void *kDKProgressPersistQueueKey = &kDKProgressPersistQueueKey;
     return round(clamped * 100.0) / 100.0;
 }
 
+- (BOOL)automaticallyAppliesSavedSpeed {
+    // A saved value predates consent to automatically write into Douyin's player.
+    return self.isEnabled && DKPBReadBool(_store, DKSmartPlaybackAutoApplySpeedKey, NO);
+}
+
 - (double)defaultSpeed {
     long long raw = DKPBReadInt(_store, DKSmartPlaybackDefaultSpeedX100Key, 100);
     return [self clampSpeed:(double)raw / 100.0];
@@ -628,12 +635,12 @@ static const void *kDKProgressPersistQueueKey = &kDKProgressPersistQueueKey;
         if ([self isAutoScrollSceneEnabled:s]) [scenes addObject:DKSmartFeedSceneTitle(s)];
     }
     return [NSString stringWithFormat:
-        @"智能播放总开关=%@ 默认倍速=%.2fx 记忆模式=%ld 按作品缓存=%lu\n"
+        @"智能播放总开关=%@ 自动应用保存的倍速=%@ 已存默认值=%.2fx 记忆模式=%ld 按作品缓存=%lu\n"
         @"循环行为=%@ 自动翻页场景=%@ 延迟=%.1fs 手动暂停自动翻页=%@\n"
         @"进度记忆=%@（已存 %lu 条，seek能力=%@:%@）倍速接口=%@:%@\n"
         @"播完事件=%lu 调度自动下一条=%lu 播完停止=%lu 守护阻断=%lu\n",
         self.isEnabled ? @"开启" : @"关闭",
-        self.defaultSpeed, (long)self.speedMemoryMode, (unsigned long)perWork,
+        self.automaticallyAppliesSavedSpeed ? @"开启" : @"关闭（跟随抖音）", self.defaultSpeed, (long)self.speedMemoryMode, (unsigned long)perWork,
         DKSmartPlaybackEndBehaviorTitle(self.endBehavior),
         scenes.count ? [scenes componentsJoinedByString:@"、"] : @"无",
         self.autoScrollDelaySeconds,
@@ -648,7 +655,3 @@ static const void *kDKProgressPersistQueueKey = &kDKProgressPersistQueueKey;
 }
 
 @end
-
-NSString *DKSmartPlaybackDiagnostics(void) {
-    return [[DKSmartPlaybackEngine shared] diagnosticsSummary];
-}

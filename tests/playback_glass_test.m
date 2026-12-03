@@ -32,6 +32,7 @@ static BOOL transparentOn;
 static BOOL fullscreenOn;
 static __weak UITableView *fixtureImmersiveTable;
 static NSUInteger fixtureRootSceneChecks;
+static NSUInteger fixtureDockFrameReads;
 static UIView *fixtureUnderline;
 static UIView *fixtureRoot;
 static NSUInteger checks;
@@ -142,6 +143,7 @@ DKTabBarCollapseSide DKTabBarCollapseCurrentSide(void) {
     return fixtureDockEnabled ? DKTabBarCollapseSideFeed : DKTabBarCollapseSideOff;
 }
 CGRect DKGlassTabBarFeedDockFrame(UIViewController *page) {
+    fixtureDockFrameReads++;
     UIWindow *window = page.viewIfLoaded.window;
     if (!glassOn || !fixtureDockEnabled || DKGlassTabBarFeedIsCovered(page)
         || (page != fixtureDockPage && page != fixtureAdjacentDockPage)
@@ -194,8 +196,34 @@ static NSUInteger fixturePagingCallbacks;
 @end
 @implementation AWEElementStackView
 @end
+@interface AWEStoryProgressSlideView () <UICollectionViewDataSource, UICollectionViewDelegateFlowLayout>
+@property(nonatomic, readwrite, strong) UICollectionView *collectionView;
+@property(nonatomic, readwrite) NSUInteger currentProgressIndex;
+@property(nonatomic, readwrite) long long progressTotalCount;
+@property(nonatomic) BOOL fixtureEmptyReload;
+@end
+@implementation AWEStoryProgressSlideView
+- (NSInteger)collectionView:(UICollectionView *)collection numberOfItemsInSection:(NSInteger)section {
+    return self.fixtureEmptyReload ? 0 : self.progressTotalCount;
+}
+- (CGSize)collectionView:(UICollectionView *)collection layout:(UICollectionViewLayout *)layout sizeForItemAtIndexPath:(NSIndexPath *)path {
+    return CGSizeMake(208.5, 3);
+}
+- (UICollectionViewCell *)collectionView:(UICollectionView *)collection cellForItemAtIndexPath:(NSIndexPath *)path {
+    return [collection dequeueReusableCellWithReuseIdentifier:@"segment" forIndexPath:path];
+}
+@end
+@implementation AWEStoryProgressCell
+@end
 @implementation AWEStoryProgressContainerView
 - (CGRect)currentProgressViewFrame { return self.subviews.firstObject.frame; }
+@end
+@interface FixtureRebindingStory : AWEStoryProgressContainerView
+@property(nonatomic,strong) AWEStoryProgressSlideView *rail;
+@end
+@implementation FixtureRebindingStory
+- (CGRect)currentProgressViewFrame { return CGRectZero; }
+- (AWEStoryProgressSlideView *)slideView { return self.rail; }
 @end
 @implementation AWEBaseElementView
 - (id)element {
@@ -638,6 +666,108 @@ static void runDynamicDockSpacingTests(UIViewController *host) {
     [surface removeFromSuperview];
 }
 
+static void runPhotoRailBinding(UIViewController *host) {
+    UIView *surface = [[UIView alloc] initWithFrame:CGRectMake(0,0,440,956)];
+    [host.view addSubview:surface];
+    FixtureFeedTable *table = [[FixtureFeedTable alloc] initWithFrame:surface.bounds style:UITableViewStylePlain];
+    table.fixtureCell = [UITableViewCell new];
+    table.dataSource = table;
+    table.rowHeight = 956;
+    table.estimatedRowHeight = 0;
+    table.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    [surface addSubview:table];
+    [table reloadData];
+    [table layoutIfNeeded];
+    FixtureController *page = [FixtureController new];
+    [host addChildViewController:page];
+    page.view.frame = CGRectMake(0,0,440,873);
+    [table.fixtureCell.contentView addSubview:page.view];
+    [page didMoveToParentViewController:host];
+    page.model = [AWEAwemeModel new];
+    page.model.itemID = @"6037-album";
+    page.isDisplaying = YES;
+    fixtureImmersiveTable = table;
+    fixtureDockPage = page;
+    fixtureDockEnabled = glassOn = YES;
+    fixtureDockVisual = [[UIView alloc] initWithFrame:CGRectMake(58,873,324,62)];
+    [surface addSubview:fixtureDockVisual];
+    page.left = stack(CGRectMake(12,774.667,325,86), page.view);
+    AWEBaseElementView *author = row(36, 300, page.left);
+    UILabel *name = [[UILabel alloc] initWithFrame:CGRectMake(0,0,165,24)];
+    name.text = @"@作者";
+    [author addSubview:name];
+    AWEBaseElementView *body = row(50, 300, page.left);
+    UILabel *lastLine = [[UILabel alloc] initWithFrame:CGRectMake(0,18,52,21)];
+    lastLine.text = @"剧。…";
+    [body addSubview:lastLine];
+    UILabel *expand = [[UILabel alloc] initWithFrame:CGRectMake(53.333,17.667,40,22)];
+    expand.text = @"展开";
+    [body addSubview:expand];
+    [page.view layoutIfNeeded];
+    FixtureRebindingStory *photo = [[FixtureRebindingStory alloc] initWithFrame:CGRectMake(0,850,440,23)];
+    [page.view addSubview:photo]; // outer owner is mounted before its first segment exists
+    AWEStoryProgressSlideView *rail = [[AWEStoryProgressSlideView alloc] initWithFrame:photo.bounds];
+    photo.rail = rail;
+    [photo addSubview:rail];
+    UICollectionViewFlowLayout *flow = [UICollectionViewFlowLayout new];
+    flow.itemSize = CGSizeMake(208.5, 3);
+    flow.scrollDirection = UICollectionViewScrollDirectionHorizontal;
+    flow.minimumLineSpacing = 3;
+    flow.minimumInteritemSpacing = 0;
+    UICollectionView *collection = [[UICollectionView alloc] initWithFrame:CGRectMake(10,10,420,3) collectionViewLayout:flow];
+    collection.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    rail.collectionView = collection;
+    rail.progressTotalCount = 2;
+    collection.dataSource = rail;
+    collection.delegate = rail;
+    [collection registerClass:AWEStoryProgressCell.class forCellWithReuseIdentifier:@"segment"];
+    [rail addSubview:collection];
+    [collection reloadData];
+    [collection layoutIfNeeded];
+    expect(collection.visibleCells.count >= 1, @"actual UICollectionView mounted native-style story cells");
+    [rail setCurrentProgressIndex:1]; // native index callback; the current-item getter still returns zero
+    CGFloat tops[] = {873, 882.667, 876.542, 873};
+    for (NSUInteger i = 0; i < 4; i++) {
+        fixtureDockVisual.frame = CGRectMake(58,tops[i],324,49);
+        fixtureDockMotionBusy = i == 2;
+        DKProgressOffsetRefreshDock();
+        CGRect band = [collection convertRect:collection.bounds toView:surface];
+        expect(near(CGRectGetHeight(band),3) && near(tops[i] - CGRectGetMaxY(band),12),
+               @"6037 real two-segment rail keeps 12pt below while the selected frame is absent");
+        CGFloat textBottom = MAX(dockContentBottom(surface,lastLine), dockContentBottom(surface,expand));
+        expect(near(CGRectGetMinY(band) - textBottom,12) && dockContentBottom(surface,name) < textBottom,
+               @"folded description and expand action retain 12pt above the full rail across compact/open/reversal");
+    }
+    fixtureDockMotionBusy = NO;
+    manualStoryOffset = 4;
+    [rail setCurrentProgressIndex:0];
+    DKProgressOffsetRefreshDock();
+    expect(near(CGRectGetMaxY([collection convertRect:collection.bounds toView:surface]),873 - 16),
+           @"index rebind preserves the independent 4pt manual indicator lift");
+    manualStoryOffset = 0;
+    rail.fixtureEmptyReload = YES; // host retains the 2-item album, UIKit is between old/new cells
+    [collection reloadData];
+    [collection layoutIfNeeded];
+    [rail setCurrentProgressIndex:1];
+    DKProgressOffsetRefreshDock();
+    expect(near(CGRectGetMaxY([collection convertRect:collection.bounds toView:surface]),873 - 12),
+           @"same-work collection reload retains the previously measured 3pt rail");
+    page.model.itemID = @"6037-next-work"; // no outer layout or index callback
+    DKProgressOffsetRefreshDock();
+    expect(DKAdjustDockTranslation(photo) == 0 &&
+           near(MAX(dockContentBottom(surface,lastLine), dockContentBottom(surface,expand)),873 - 12),
+           @"empty rail on a new work clears the former work's 15pt reservation");
+    fixtureDockEnabled = NO;
+    DKProgressOffsetRefreshDock();
+    fixtureDockPage = nil;
+    fixtureDockVisual = nil;
+    fixtureImmersiveTable = nil;
+    [page willMoveToParentViewController:nil];
+    [page.view removeFromSuperview];
+    [page removeFromParentViewController];
+    [surface removeFromSuperview];
+}
+
 static void runFeedCellHandoff(UIViewController *host) {
     UIView *surface = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 440, 956)];
     [host.view addSubview:surface];
@@ -720,6 +850,17 @@ static void runFeedCellHandoff(UIViewController *host) {
     }
     [(id<UIScrollViewDelegate>)delegate scrollViewDidEndDecelerating:table];
     expect(fixturePagingCallbacks == beforeCallbacks + 4, @"paging adapter forwards every native callback once");
+    NSUInteger previousReads = fixtureDockFrameReads;
+    DKProgressOffsetRefreshDock();
+    expect(fixtureDockFrameReads == previousReads + 1, @"two visible cells resolve the current Dock outline once per frame");
+    CGRect nextDock = CGRectOffset(fixtureDockVisual.frame, 0, -5);
+    fixtureDockVisual.frame = nextDock;
+    DKProgressOffsetRefreshDock();
+    expect(fixtureDockFrameReads == previousReads + 2, @"the next frame reads the moved Dock again");
+    for (NSInteger i = 0; i < 2; ++i) {
+        CGRect line = [strips[i] convertRect:strips[i].bounds toView:pages[i].view];
+        expect(near(CGRectGetMaxY(line), CGRectGetMinY(nextDock) - 12), @"both cells consume this frame's changed outline");
+    }
     for (NSInteger i = 0; i < 2; ++i) {
         [pages[i] willMoveToParentViewController:nil];
         [pages[i].view removeFromSuperview];
@@ -2175,6 +2316,7 @@ static void runTests(UIViewController *host) {
     runDynamicDockSpacingTests(host);
     runDynamicDockNoRelatedBarSpacingTests(host);
     runFeedCellHandoff(host);
+    runPhotoRailBinding(host);
     runDynamicDockAntiJitterTests(host);
 }
 
