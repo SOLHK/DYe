@@ -100,6 +100,9 @@ jobs:
       - name: Check TabBar gesture routing and feed Dock text rendering
         run: bash tests/run-tabbar-page-pan-tests.sh
 
+      - name: Check Global 120Hz policy, pre-sign helper, and coordinator runtime
+        run: bash tests/run-refresh-rate-tests.sh
+
       - name: Upload UIKit test results
         if: always()
         uses: actions/upload-artifact@v4
