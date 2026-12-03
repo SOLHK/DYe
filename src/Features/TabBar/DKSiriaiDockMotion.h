@@ -168,6 +168,24 @@ static inline double DKTikTokDragTargetWithBoundary(double anchorProgress, int d
     return endpoint + (direction < 0 ? over : -over);
 }
 
+// Map the gesture to the visible travel. The 324pt SiriAI capsule narrows to
+// a 46pt line; mapping all 278pt onto a 42pt finger stroke let a pair of pan
+// callbacks collapse the entire HUD before a third frame was drawn. Retain
+// the native pan arbitration and flick threshold, and shorten the stroke
+// proportionally when regrabbing partway through a transition.
+static inline double DKFeedDockTrackingTarget(const DKFeedPanState *pan, int siriai) {
+    double endpoint = pan->direction < 0 ? 1.0 : 0.0;
+    double remaining = fabs(endpoint - pan->anchorProgress);
+    double travel = DKFeedDragStroke + ((siriai ? 118.0 : 76.0) - DKFeedDragStroke) * remaining;
+    double stroke = (pan->lastY - pan->anchorY) * pan->direction;
+    double normalized = stroke * DKFeedDragStroke / travel;
+    if (siriai) {
+        double goal = DKFeedContinuousDragTarget(pan->anchorProgress, pan->direction, normalized);
+        return DKSiriaiPanTarget(pan, pan->lastY, goal);
+    }
+    return DKTikTokDragTargetWithBoundary(pan->anchorProgress, pan->direction, normalized);
+}
+
 static inline void DKFeedPanReset(DKFeedPanState *state, int startedCompact, int caughtMotion, double currentShown) {
     state->direction = 0;
     state->reversed = 0;
@@ -295,6 +313,20 @@ static inline DKFeedPanDecision DKFeedPanStep(DKFeedPanState *state, double dx, 
     out.targetCompact = state->targetCompact;
     out.releaseVelocityY = velY;
     return out;
+}
+
+// Small slow excursions and a few points of backlash at lift-off should
+// release near the visible endpoint rather than traverse the full HUD.
+static inline DKFeedPanDecision DKFeedDockEndDecision(const DKFeedPanState *pan, DKFeedPanDecision d,
+                                                       double shown, int siriai) {
+    if (d.action != DKFeedPanActionCommit || fabs(d.releaseVelocityY) >= 150.0) return d;
+    double stroke = fabs(pan->extremeY - pan->anchorY);
+    int nearEnd = shown <= 0.14 ? 0 : (shown >= 0.86 ? 1 : -1);
+    if (nearEnd >= 0 && nearEnd != d.targetCompact && stroke < (siriai ? 13.0 : 9.0)) {
+        d.action = DKFeedPanActionCancel;
+        d.targetCompact = nearEnd;
+    }
+    return d;
 }
 
 // 按跟手态（快拉增阻尼）/ 轻拉取消回浮 / 低速柔顺过渡 / 高速高阻尼收束自适应匹配弹簧参数。
@@ -1022,8 +1054,12 @@ static inline DKSiriaiLiquidGeometry DKSiriaiLiquidShape(double capsuleWidth, do
     double geoWhiteExpand = 0.42 * (1.0 - DKSiriaiFadeCurve(0.02, 0.37, e));
     double geoWhite = geoWhiteCollapse + (geoWhiteExpand - geoWhiteCollapse) * b;
     double matWhite = DKSiriaiSmoothstep(1.0, DKSiriaiWhiteProgress, matP);
-    shape.whiteAmount = geoWhite + (1.0 - geoWhite) * matWhite;
-    shape.surfaceAlpha = 1.0 - DKSiriaiSmoothstep(DKSiriaiWhiteProgress, DKSiriaiHiddenProgress, matP);
+    // On regrab the material clock can still describe a white or faded line
+    // while its geometry is already opening. Confine that residual pigment
+    // and fade to the thin geometry rather than flashing a full-width fill.
+    double lineBand = 1.0 - DKSiriaiSmoothstep(thin + 0.35, thin + 6.5, shape.height);
+    shape.whiteAmount = geoWhite + (1.0 - geoWhite) * matWhite * lineBand;
+    shape.surfaceAlpha = 1.0 - lineBand * DKSiriaiSmoothstep(DKSiriaiWhiteProgress, DKSiriaiHiddenProgress, matP);
     shape.glassAlpha = shape.surfaceAlpha * (1.0 - DKSiriaiSmoothstep(0.46, 0.99, shape.whiteAmount));
 
     const double pi = 3.14159265358979323846;

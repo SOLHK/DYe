@@ -303,6 +303,23 @@ static void check_siriai_liquid_progress_spacing(void) {
 }
 
 int main(void) {
+    // The 2524 video and 2620 photo are in distinct page coordinate systems.
+    // Neither outgoing nor incoming HUD may cancel the native scroll delta
+    // when both cells overlap the viewport and the Dock top is stationary.
+    const double offsets[] = {1080.0, 1280.0, 1440.0, 1390.0, 1125.0};
+    for (int cell = 1; cell <= 2; ++cell) {
+        double prevScreenBottom = 0.0;
+        for (size_t i = 0; i < sizeof(offsets) / sizeof(offsets[0]); ++i) {
+            double normTop = DKProgressDockPageTop(942.533, 11, 6, 2, 3);
+            DKProgressDockGeometry g = DKProgressDockSolve(863, cell == 1 ? 2 : 3, normTop, 847, 0, 0);
+            double cellTravel = 956 * cell - offsets[i];
+            double screenBottom = 11 + cellTravel + 6 - 2 - 3 + g.progressBottom;
+            expect(close_to(screenBottom, 942.533 - 12 + cellTravel), "native travel adds to the common Dock pose");
+            if (i) expect(close_to(screenBottom - prevScreenBottom, offsets[i - 1] - offsets[i]), "reverse swipe moves each track with its own cell");
+            expect_balanced(g, normTop, cell == 1 ? 2 : 3);
+            prevScreenBottom = screenBottom;
+        }
+    }
     // 0932: six native photo segments occupy y=860..863 inside a 23pt
     // hit container. The old adapter reported trackHeight=0 at every pose.
     const double photoDock[] = {873.010, 889.903, 917.089, 932.251, 942.533, 942.779, 917.089, 873.010};

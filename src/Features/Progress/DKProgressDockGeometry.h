@@ -7,6 +7,13 @@
 // Keep the line outside the Dock's existing 10pt extended touch region.
 static const double DKProgressDockGap = 12.0;
 
+// Solve for the HUD as if its cell occupied the viewport. UIKit then carries
+// the completed HUD through the page travel once, with the video itself.
+static inline double DKProgressDockPageTop(double dockWindowY, double viewportWindowY,
+                                           double rootInCellY, double cellBoundsY, double rootBoundsY) {
+    return dockWindowY - viewportWindowY - rootInCellY + cellBoundsY + rootBoundsY;
+}
+
 typedef struct {
     int valid;
     int hasUpper;

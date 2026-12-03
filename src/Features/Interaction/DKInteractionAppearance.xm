@@ -13,6 +13,7 @@
 #import "DKKeys.h"
 #import "DKProgressTime.h"
 #import "DKSmartClean.h"
+#import "DKSmartCleanChrome.h"
 #import "DKSmartCleanPolicy.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
@@ -143,10 +144,11 @@ static void DKInteractionCollectClickTargets(UIView *stack, NSMutableArray<UIVie
 
 #pragma mark - 目标应用
 
-static void DKInteractionApplySmartHidden(UIView *view, BOOL hidden) {
+static void DKInteractionApplySmartHidden(UIView *view, BOOL hidden, BOOL inheritFade) {
     BOOL previous = [gDKInteractionSmartHiddenViews containsObject:view];
     if (!hidden && !previous) return;
-    DKAdjustPresentationAlphaForOwner(view, @"feed.interaction", hidden ? 0.0 : 1.0);
+    if (!hidden) DKSmartCleanHoldPresetLeaf(view, NO, NO);
+    DKAdjustPresentationAlphaForOwner(view, @"feed.interaction", hidden && !inheritFade ? 0.0 : 1.0);
     DKSmartCleanSetPassthroughForOwner(view, @"feed.interaction", hidden);
     if (hidden && !previous) {
         if (!gDKInteractionSmartHiddenViews) gDKInteractionSmartHiddenViews = [NSHashTable weakObjectsHashTable];
@@ -182,7 +184,7 @@ void DKInteractionAppearanceApplySmartButton(AWEFeedVideoButton *button) {
         : (DKSmartCleanRule){DKSmartCleanVisibilityInherit, 1.0, DKSmartCleanRuleSourceNone, NO};
     BOOL smartHide = (rule.visibility == DKSmartCleanVisibilityHide);
     // 在整个按钮上应用。原有图标替换、Lottie、标签透明度均继续由各自所有者处理。
-    DKInteractionApplySmartHidden(button, smartHide);
+    DKInteractionApplySmartHidden(button, smartHide, DKSmartCleanInheritsChromeFade(button, rule, component));
 
     if (component && button.window) {
         BOOL alreadyHidden = button.isHidden || DKPrefDisplayMode(DKKeyInteractionDisplay) != DKDisplayModeShow;
@@ -243,8 +245,11 @@ static void DKInteractionApplyMusic(UIView *music, CGSize outset) {
     DKDisplayMode display = DKPrefDisplayMode(DKKeyMusicDisplay);
     CGFloat factor = display == DKDisplayModeShow ? DKInteractionAlpha(DKKeyMusicAlpha) : 0.0;
     DKAdjustFade(music, factor, outset);
-    BOOL smartHide = DKSmartCleanRuleForView(music, @"feed.music").visibility == DKSmartCleanVisibilityHide;
-    DKInteractionApplySmartHidden(music, smartHide);
+    DKSmartCleanRule rule = DKSmartCleanRuleForView(music, @"feed.music");
+    BOOL smartHide = rule.visibility == DKSmartCleanVisibilityHide;
+    BOOL inheritFade = DKSmartCleanInheritsChromeFade(music, rule, @"feed.music");
+    DKSmartCleanHoldPresetLeaf(music, smartHide && !inheritFade, NO);
+    DKInteractionApplySmartHidden(music, smartHide, inheritFade);
     if (music.window && DKSmartCleanEnabled()) {
         BOOL alreadyHidden = music.isHidden || display != DKDisplayModeShow;
         DKSmartCleanOutcomeKind outcome = smartHide
@@ -282,7 +287,7 @@ static CGFloat DKInteractionRowContentBottom(UIView *row) {
 
 void DKInteractionAppearanceRestoreSmartStack(AWEElementStackView *stack) {
     for (UIView *target in gDKInteractionSmartHiddenViews.allObjects) {
-        if ([target isDescendantOfView:stack]) DKInteractionApplySmartHidden(target, NO);
+        if ([target isDescendantOfView:stack]) DKInteractionApplySmartHidden(target, NO, NO);
     }
 }
 
@@ -310,7 +315,7 @@ void DKInteractionAppearanceApplyStack(AWEElementStackView *stack) {
     // 冷启动取消静音组件和音乐卡片可共用容器；复用后恢复已失去目标身份的容器。
     for (UIView *target in gDKInteractionSmartHiddenViews.allObjects) {
         if ([target isDescendantOfView:stack] && ![buttons containsObject:target] && ![music containsObject:target]) {
-            DKInteractionApplySmartHidden(target, NO);
+            DKInteractionApplySmartHidden(target, NO, NO);
         }
     }
 

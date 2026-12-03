@@ -137,6 +137,11 @@ BOOL DKSmartCleanComponentCollapsesLayout(NSString *component) {
     return component.length && [collapsible containsObject:component];
 }
 
+BOOL DKSmartCleanIsPersistentFeedBadge(NSString *component) {
+    return [component isEqualToString:@"feed.featured-recommendation"]
+        || [component isEqualToString:@"feed.recommend-count"] || [component isEqualToString:@"feed.location"];
+}
+
 BOOL DKSmartCleanComponentIsImmersiveCore(DKSmartCleanScene scene, NSString *component) {
     if (!component.length) return NO;
     // 图文场景采用保守静态精简，不把正文/互动按视频自动收起。
@@ -506,8 +511,7 @@ static DKSmartCleanRule DKSmartCleanResolvePolicyForState(DKSmartCleanPolicy *po
         // 播放页临时显示时恢复普通控件；三种已识别的推荐/地点入口在两种净化预设中常驻收拢。
         BOOL videoScene = scene == DKSmartCleanSceneHome || scene == DKSmartCleanSceneFollowing
             || scene == DKSmartCleanSceneDetail || scene == DKSmartCleanSceneFriends;
-        BOOL persistentBadge = [component isEqualToString:@"feed.featured-recommendation"]
-            || [component isEqualToString:@"feed.recommend-count"] || [component isEqualToString:@"feed.location"];
+        BOOL persistentBadge = DKSmartCleanIsPersistentFeedBadge(component);
         if (videoScene && !immersiveCoreActive && !persistentBadge) return rule;
         if (DKSmartCleanImmersiveBaseHides(scene, component)) {
             rule.visibility = DKSmartCleanVisibilityHide;

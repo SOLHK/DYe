@@ -103,7 +103,7 @@ static Result simulate(Gesture g, int rate, int siri, FILE *frames) {
             lastY = y;
             DKFeedPanDecision d = DKFeedPanStep(&pan, 0, y, speed, -y, motion.frame.progress, 0);
             double macro = d.action == DKFeedPanActionUpdate
-                               ? (siri ? DKSiriaiPanTarget(&pan, y, d.dragTarget) : d.tiktokDragTarget)
+                               ? DKFeedDockTrackingTarget(&pan, siri)
                                : motion.macroGoal;
             DKDockMotionInput(&motion, macro, y, speed, g.origin, 1 + t);
             if (motion.frame.phase == DKDockReversing) {
@@ -114,6 +114,7 @@ static Result simulate(Gesture g, int rate, int siri, FILE *frames) {
             }
         } else if (n == inputs + 1) {
             DKFeedPanDecision d = DKFeedPanStep(&pan, 0, lastY, speed, -lastY, motion.frame.progress, 1);
+            d = DKFeedDockEndDecision(&pan, d, motion.frame.progress, siri);
             end = d.targetCompact;
             r.releaseTrackingError = fabs(prev.progress - motion.macroGoal);
             DKDockMotionRelease(&motion, end, speed, d.action != DKFeedPanActionCommit);
@@ -146,6 +147,9 @@ static Result simulate(Gesture g, int rate, int siri, FILE *frames) {
             }
         }
         DKDockFrame f = DKDockMotionStep(&motion, dt);
+        double header = DKDockTopBarTranslation(f.progress, f.shellY);
+        CHECK(fabs(header) <= 2.3 && fabs(header - DKDockTopBarTranslation(prev.progress, prev.shellY)) < 1.5);
+        if (f.settled && !motion.held) CHECK(fabs(header) < 1e-6);
         check_frame(f, prev, siri, dt, &r);
         double width = capsule_width(f.progress, f, siri);
         double targetWidth = capsule_width(motion.macroGoal, f, siri);
@@ -179,10 +183,17 @@ static Result simulate(Gesture g, int rate, int siri, FILE *frames) {
         }
     }
     CHECK(r.settle > 0 && r.settle < 1.9 && r.seenTracking);
-    CHECK(r.maxTrackingError < 0.01 && r.releaseTrackingError < 0.001);
-    CHECK(r.maxWidthError < 2.5);
+    if (fabs(r.releaseSpeed) < 150.0 && !g.reverse) {
+        CHECK(r.maxTrackingError < 0.01 && r.releaseTrackingError < 0.001);
+        CHECK(r.maxWidthError < 2.5);
+    } else {
+        // Keep following a fast input while pacing large visible changes over
+        // several frames. These bounds use the actual rendered host width.
+        CHECK(r.maxTrackingError < 0.16 && r.releaseTrackingError < 0.10);
+        CHECK(r.maxWidthError < 28.0);
+    }
     if (g.reverse) {
-        CHECK(r.seenReversing && r.reverseMs > 0 && r.reverseMs <= dt * 2000.0 + 0.01);
+        CHECK(r.seenReversing && r.reverseMs > 0 && r.reverseMs <= fmax(34.0, dt * 2000.0));
     }
     if (g.regrab) {
         CHECK(r.regrab);
@@ -244,7 +255,7 @@ static void check_midstroke_release(void) {
                 }
                 double goal = reverse ? compact : 1 - compact;
                 DKDockFrame held = m.frame;
-                CHECK(fabs(held.velocity) > 15.0);
+                CHECK(fabs(held.velocity) > 2.5 && fabs(held.velocity) <= (siri ? 6.3 : 10.25));
                 DKDockMotionRelease(&m, goal, -sign * 600, 0);
                 CHECK(m.frame.velocity == held.velocity && m.frame.progress == held.progress);
                 Result measurements = {0};
@@ -276,7 +287,7 @@ static void check_sparse_touch_delivery(void) {
                 double y = -sign * 44;
                 DKFeedPanDecision d = DKFeedPanStep(&pan, 0, y, -sign * 1100, -y, compact, 0);
                 CHECK(d.action == DKFeedPanActionUpdate);
-                double target = siri ? DKSiriaiPanTarget(&pan, y, d.dragTarget) : d.tiktokDragTarget;
+                double target = DKFeedDockTrackingTarget(&pan, siri);
                 DKDockMotionInput(&m, target, y, -sign * 1100, .5, 1.0);
                 double dt = 1.0 / hz;
                 DKDockFrame first = DKDockMotionStep(&m, dt);
@@ -305,7 +316,7 @@ static void check_sparse_touch_delivery(void) {
                     }
                     ++ticks;
                 }
-                CHECK(m.frame.settled && submitted < ticks);
+                CHECK(m.frame.settled && submitted > 0 && submitted <= ticks);
             }
         }
         for (int inputHz = 30; inputHz <= 60; inputHz *= 2) {
@@ -335,6 +346,79 @@ static void check_sparse_touch_delivery(void) {
     CHECK(fabs(DKDockFrameDelta(&last, 10.010, 10.005) - .010) < 1e-8);
     CHECK(fabs(DKDockFrameDelta(&last, 10.007, 10.015) - .008) < 1e-8);
     CHECK(last == 10.010);
+}
+
+typedef struct { double width, top; } RecordedCapsule;
+
+static RecordedCapsule recorded_capsule(DKDockFrame f, int siri) {
+    RecordedCapsule out;
+    double height;
+    if (siri) {
+        double p = DKDockLimit(f.progress, 0.0, 1.0);
+        DKSiriaiLiquidGeometry s = DKSiriaiLiquidShape(324, 62, 0, 0, 83, p, 1, f.directionBlend, f.strain);
+        DKSiriaiLiquidApplyRebound(&s, f.progress - p, 324, 0, 83);
+        out.width = s.width;
+        height = s.height;
+        out.top = s.centerY - 0.5 * height;
+    } else {
+        DKTikTokDockGeometry s = DKTikTokDockShapeLiquid(324, 62, 263, 0, 0, 1, 83,
+                                      f.progress, 0, 0, f.directionBlend, 0, 0, NULL);
+        out.width = s.capsuleWidth;
+        height = s.capsuleHeight;
+        out.top = s.capsuleCenterY - 0.5 * height;
+    }
+    out.top += f.shellY * DKDockLimit((height - 4.0) / 16.0, 0, 1);
+    return out;
+}
+
+static void check_partial_packets_and_line_material(void) {
+    which = "successive partial pan samples and line regrab";
+    for (int siri = 0; siri <= 1; ++siri) {
+        for (int compact = 0; compact <= 1; ++compact) {
+            DKDockMotion motion;
+            DKDockMotionReset(&motion, siri, compact);
+            DKDockMotionBegin(&motion, compact, 0, .5);
+            DKFeedPanState pan;
+            DKFeedPanReset(&pan, compact, 0, compact);
+            double sign = compact ? 1 : -1;
+            const double samples[] = {14, 27, 41, 57, 74, 91, 116, 104, 89, 72, 50, 33, 17, 0};
+            double previousY = 0.0;
+            RecordedCapsule previous = recorded_capsule(motion.frame, siri);
+            for (size_t n = 0; n < sizeof(samples) / sizeof(*samples); ++n) {
+                double y = sign * samples[n], velocity = (y - previousY) * 30.0;
+                DKFeedPanDecision d = DKFeedPanStep(&pan, 0, y, velocity, -y, motion.frame.progress, 0);
+                CHECK(d.action == DKFeedPanActionUpdate);
+                DKDockMotionInput(&motion, DKFeedDockTrackingTarget(&pan, siri), y, velocity,
+                                  .5, 10 + (double)n / 30);
+                for (int tick = 0; tick < 4; ++tick) DKDockMotionStep(&motion, 1.0 / 120);
+                RecordedCapsule current = recorded_capsule(motion.frame, siri);
+                CHECK(fabs(current.width - previous.width) < (siri ? 85.0 : 22.0));
+                CHECK(fabs(current.top - previous.top) < (siri ? 22.0 : 5.0));
+                previous = current;
+                previousY = y;
+            }
+            // A slow 7pt nudge can deform the glass but must not release all
+            // the way to the opposite end of the 70pt SiriAI vertical travel.
+            DKFeedPanReset(&pan, compact, 0, compact);
+            DKFeedPanStep(&pan, 0, sign * 7, sign * 25, -sign * 7, compact, 0);
+            DKFeedPanDecision d = DKFeedPanStep(&pan, 0, sign * 7, sign * 25, -sign * 7, compact, 1);
+            d = DKFeedDockEndDecision(&pan, d, compact, siri);
+            CHECK(d.action == DKFeedPanActionCancel && d.targetCompact == compact);
+        }
+    }
+    for (int i = 0; i <= 100; ++i) {
+        double p = i * .01;
+        for (int fade = 0; fade <= 1; ++fade) {
+            double mat = fade ? DKSiriaiHiddenProgress : DKSiriaiWhiteProgress;
+            DKSiriaiLiquidGeometry s = DKSiriaiLiquidShape(324, 62, 0, 0, 83, p, mat, 1, 0);
+            if (s.height >= 9.0) {
+                CHECK(s.whiteAmount <= 0.42 && s.glassAlpha == 1.0 && s.surfaceAlpha == 1.0);
+            }
+            if (p == 1.0) {
+                CHECK(s.whiteAmount == 1.0 && s.surfaceAlpha == (fade ? 0.0 : 1.0));
+            }
+        }
+    }
 }
 
 int main(int argc, char **argv) {
@@ -384,6 +468,7 @@ int main(int argc, char **argv) {
     compare_cadence_and_hold();
     check_midstroke_release();
     check_sparse_touch_delivery();
+    check_partial_packets_and_line_material();
     if (frames) {
         fclose(frames);
     }

@@ -1,7 +1,10 @@
 #import "DKSmartCleanChrome.h"
 #import "DKSmartClean.h"
+#import "DKSmartCleanPolicy.h"
 #import "DKDebugInspector.h"
+#import "DKDockMotion.h"
 #import "DKTabBarPagePan.h"
+#import "DKViewAdjust.h"
 #import "DouyinHeaders.h"
 #import <objc/runtime.h>
 
@@ -10,6 +13,58 @@
 static NSHashTable<UIView *> *sMounted;
 static char sHostAlpha;
 static __weak UIView *sWritingAlpha;
+
+// One cached link per window. The top bar itself can be rebuilt between
+// frames, so read the owner's current property when committing the pose.
+@interface DKTopChromeBinding : NSObject
+@property (nonatomic, weak) UIViewController *page;
+@property (nonatomic, weak) AWEFeedContainerViewController *owner;
+@property (nonatomic, weak) UITabBarController *tabs;
+@property (nonatomic, weak) UIViewController *selected;
+@property (nonatomic, weak) UIView *moved;
+@end
+@implementation DKTopChromeBinding
+@end
+static char sTopBinding;
+
+void DKFeedTopChromeApplyDockPose(UIWindow *window, UIView *container, CGFloat progress, CGFloat shellY) {
+    if (!window) return;
+    DKTopChromeBinding *binding = objc_getAssociatedObject(window, &sTopBinding);
+    if (!container || container.window != window) {
+        DKAdjustSetDockTranslation(binding.moved, 0);
+        if (binding) objc_setAssociatedObject(window, &sTopBinding, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    UIViewController *page = DKSmartCleanPlaybackPageInWindow(window);
+    if (!binding) {
+        if (!page) return;
+        binding = [DKTopChromeBinding new];
+        objc_setAssociatedObject(window, &sTopBinding, binding, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (page && binding.page != page) {
+        binding.page = page;
+        binding.owner = nil;
+        for (UIViewController *vc = page; vc; vc = vc.parentViewController) {
+            if (![vc isKindOfClass:%c(AWEFeedContainerViewController)]) continue;
+            UITabBarController *tabs = DKTabBarControllerForView(container);
+            if (tabs && ![vc.viewIfLoaded isDescendantOfView:tabs.selectedViewController.viewIfLoaded]) break;
+            binding.owner = (AWEFeedContainerViewController *)vc;
+            binding.tabs = tabs;
+            binding.selected = tabs.selectedViewController;
+            break;
+        }
+    }
+    AWEFeedContainerViewController *owner = binding.owner;
+    UIView *top = owner.topBarContainer;
+    if (top.window != window || binding.tabs.selectedViewController != binding.selected
+        || owner.isRefreshDragging || UIAccessibilityIsReduceMotionEnabled()
+        || DKSmartCleanCommentIsActiveInWindow(window)) top = nil;
+    if (binding.moved != top) {
+        DKAdjustSetDockTranslation(binding.moved, 0);
+        binding.moved = top;
+    }
+    if (top) DKAdjustSetDockTranslation(top, DKDockTopBarTranslation(progress, shellY));
+}
 
 BOOL DKSmartCleanChromeIsHidden(UIView *view) {
     return objc_getAssociatedObject(view, &sHostAlpha) != nil;
@@ -77,7 +132,21 @@ static BOOL DKChromeBelongsToPage(UIView *view, AWEPlayInteractionViewController
     return [view isDescendantOfView:root];
 }
 
-static void DKChromeReconcile(UIView *view) {
+BOOL DKSmartCleanInheritsChromeFade(UIView *view, DKSmartCleanRule rule, NSString *component) {
+    if (rule.source != DKSmartCleanRuleSourcePresetImmersiveCore
+        && rule.source != DKSmartCleanRuleSourcePresetImmersiveBase) return NO;
+    AWEPlayInteractionViewController *page = (id)DKSmartCleanPlaybackPageInWindow(view.window);
+    if (!DKSmartCleanIsImmersiveCoreActiveForPage(page) || DKSmartCleanIsPersistentFeedBadge(component)) return NO;
+    for (UIView *parent = view.superview; parent; parent = parent.superview) {
+        if ([sMounted containsObject:parent] && DKChromeBelongsToPage(parent, page)) return YES;
+    }
+    return NO;
+}
+
+static void DKChromeReconcile(UIView *view, BOOL mounting) {
+    // Mounted roots transition together on the queued refresh. A native layout
+    // in between must not preempt that fade. New roots sync immediately below.
+    if (!mounting && DKSmartCleanChromeTransitionPending()) return;
     AWEPlayInteractionViewController *page = (id)DKSmartCleanPlaybackPageInWindow(view.window);
     BOOL hide = DKSmartCleanIsImmersiveCoreActiveForPage(page) && DKChromeBelongsToPage(view, page);
     DKChromeSetHidden(view, hide);
@@ -86,29 +155,38 @@ static void DKChromeReconcile(UIView *view) {
 static void DKChromeMount(UIView *view) {
     if (!view.window) {
         [sMounted removeObject:view];
-        DKChromeSetHidden(view, NO);
+        [UIView performWithoutAnimation:^{ DKChromeSetHidden(view, NO); }];
         return;
     }
     if (!sMounted) sMounted = [NSHashTable weakObjectsHashTable];
     [sMounted addObject:view];
-    DKChromeReconcile(view);
+    [UIView performWithoutAnimation:^{ DKChromeReconcile(view, YES); }];
 }
 
 %hook AWEElementStackView
 - (void)didMoveToWindow { %orig; DKChromeMount(self); }
-- (void)layoutSubviews { %orig; DKChromeReconcile(self); }
+- (void)layoutSubviews { %orig; DKChromeReconcile(self, NO); }
 - (void)setAlpha:(CGFloat)value { %orig(DKChromeAlpha(self, value)); }
 %end
 
 %hook AWEFeedTopBarContainer
-- (void)didMoveToWindow { %orig; DKChromeMount(self); }
-- (void)layoutSubviews { %orig; DKChromeReconcile(self); }
+- (void)didMoveToWindow {
+    %orig;
+    DKChromeMount(self);
+    if (self.window) {
+        DKTopChromeBinding *binding = objc_getAssociatedObject(self.window, &sTopBinding);
+        binding.page = nil;
+    } else {
+        DKAdjustSetDockTranslation(self, 0);
+    }
+}
+- (void)layoutSubviews { %orig; DKChromeReconcile(self, NO); }
 - (void)setAlpha:(CGFloat)value { %orig(DKChromeAlpha(self, value)); }
 %end
 
 %hook AWENormalModeTabBar
 - (void)didMoveToWindow { %orig; DKChromeMount(self); }
-- (void)layoutSubviews { %orig; DKChromeReconcile(self); }
+- (void)layoutSubviews { %orig; DKChromeReconcile(self, NO); }
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     if (DKSmartCleanChromeIsHidden(self)) return nil;
     return %orig;
@@ -117,26 +195,26 @@ static void DKChromeMount(UIView *view) {
 
 %hook AWEDPlayerProgressContainerView
 - (void)didMoveToWindow { %orig; DKChromeMount(self); }
-- (void)layoutSubviews { %orig; DKChromeReconcile(self); }
+- (void)layoutSubviews { %orig; DKChromeReconcile(self, NO); }
 - (void)setAlpha:(CGFloat)value { %orig(DKChromeAlpha(self, value)); }
 %end
 
 %hook AWEStoryProgressContainerView
 - (void)didMoveToWindow { %orig; DKChromeMount(self); }
-- (void)layoutSubviews { %orig; DKChromeReconcile(self); }
+- (void)layoutSubviews { %orig; DKChromeReconcile(self, NO); }
 - (void)setAlpha:(CGFloat)value { %orig(DKChromeAlpha(self, value)); }
 %end
 
 %hook AWELandscapeFeedEntryView
 - (void)didMoveToWindow { %orig; DKChromeMount(self); }
-- (void)layoutSubviews { %orig; DKChromeReconcile(self); }
+- (void)layoutSubviews { %orig; DKChromeReconcile(self, NO); }
 - (void)setAlpha:(CGFloat)value { %orig(DKChromeAlpha(self, value)); }
 %end
 
 %ctor {
     %init;
     DKSmartCleanRegisterRefresh(@"feed.immersive-chrome", ^{
-        for (UIView *view in sMounted.allObjects) DKChromeReconcile(view);
+        for (UIView *view in sMounted.allObjects) DKChromeReconcile(view, NO);
         DKDebugInspectorUpdateWrench();
     });
 }

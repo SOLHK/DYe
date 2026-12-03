@@ -23,6 +23,7 @@ NSArray<NSString *> *DKSmartCleanComponentsForScene(DKSmartCleanScene scene);
 NSString *DKSmartCleanComponentTitle(NSString *component);
 BOOL DKSmartCleanComponentAllowsOpacity(NSString *component);
 BOOL DKSmartCleanComponentCollapsesLayout(NSString *component);
+BOOL DKSmartCleanIsPersistentFeedBadge(NSString *component);
 BOOL DKSmartCleanComponentIsImmersiveCore(DKSmartCleanScene scene, NSString *component);
 NSString *DKSmartCleanVisibilityKey(DKSmartCleanScene scene, NSString *component);
 NSString *DKSmartCleanOpacityKey(DKSmartCleanScene scene, NSString *component);

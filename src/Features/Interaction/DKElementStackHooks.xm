@@ -62,6 +62,11 @@
 
 %hook AWEBaseElementView
 
+- (void)didMoveToWindow {
+    %orig;
+    if (!self.window || DKSmartCleanEnabled()) DKPlaybackCleanRowDidBind(self);
+}
+
 // 原生元素可以独立重排文字而不重排所在栈。
 - (void)layoutSubviews {
     %orig;
@@ -76,7 +81,10 @@
 - (void)didAddSubview:(UIView *)subview {
     %orig;
     UIView *stack = self.superview;
-    if ([stack isKindOfClass:%c(AWEElementStackView)]) [stack setNeedsLayout];
+    if ([stack isKindOfClass:%c(AWEElementStackView)]) {
+        DKPlaybackCleanRowDidLayout(self);
+        [stack setNeedsLayout];
+    }
 }
 
 %end

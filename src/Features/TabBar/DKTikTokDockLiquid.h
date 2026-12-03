@@ -103,10 +103,9 @@ static inline int DKFeedDirectPanClaimsTouch(double dx, double dy) {
 
 // Called only during an admitted direct contact. An undecided macro pan still
 // delivers every displacement to the material, anchored at the grab position.
-static inline double DKFeedDirectMacroTarget(const DKFeedPanState *pan, DKFeedPanDecision d,
-                                             double translationY, int siriai) {
+static inline double DKFeedDirectMacroTarget(const DKFeedPanState *pan, DKFeedPanDecision d, int siriai) {
     if (d.action != DKFeedPanActionUpdate) return pan->anchorProgress;
-    return siriai ? DKSiriaiPanTarget(pan, translationY, d.dragTarget) : d.tiktokDragTarget;
+    return DKFeedDockTrackingTarget(pan, siriai);
 }
 
 // TikTok 方向编排连续混合器（0.0 = 收起编排，1.0 = 展开编排），正反向随时切换零跳变。

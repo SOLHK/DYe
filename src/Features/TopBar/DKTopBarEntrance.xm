@@ -17,6 +17,7 @@
 #import "DouyinHeaders.h"
 #import "DKKeys.h"
 #import "DKSmartClean.h"
+#import "DKSmartCleanChrome.h"
 #import "DKSmartCleanPolicy.h"
 #import "DKTopBarAlpha.h"
 #import "DKTopBarGlass.h"
@@ -89,9 +90,10 @@ static void DKEntranceApplyKind(UIView *item, DKTopBarEntranceKind kind) {
     DKAdjustFade(item, mode == DKTopBarEntranceShown ? 1.0 : 0.0, item.bounds.size);
     NSString *component = kind == DKTopBarEntranceSearch ? @"feed.search"
         : (kind == DKTopBarEntranceSideBar ? @"feed.sidebar" : nil);
-    BOOL smartHide = item.window && component
-        && DKSmartCleanRuleForView(item, component).visibility == DKSmartCleanVisibilityHide;
-    DKEntranceApplySmartAlpha(item, smartHide);
+    DKSmartCleanRule rule = item.window && component ? DKSmartCleanRuleForView(item, component)
+        : (DKSmartCleanRule){DKSmartCleanVisibilityInherit, 1.0, DKSmartCleanRuleSourceNone, NO};
+    BOOL smartHide = rule.visibility == DKSmartCleanVisibilityHide;
+    DKEntranceApplySmartAlpha(item, smartHide && !DKSmartCleanInheritsChromeFade(item, rule, component));
     DKSmartCleanSetPassthroughForOwner(item, @"feed.top-bar", smartHide);
     if (component && item.window) {
         BOOL alreadyHidden = item.isHidden || mode != DKTopBarEntranceShown;

@@ -21,6 +21,7 @@
 #import "DKKeys.h"
 #import "DKProgressTime.h"
 #import "DKSmartClean.h"
+#import "DKSmartCleanChrome.h"
 #import "DKSmartCleanPolicy.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
@@ -160,12 +161,12 @@ static CGFloat DKInfoRowContentBottom(UIView *row) {
 
 #pragma mark - 应用
 
-static void DKInfoApplySmartOpacity(UIView *row, CGFloat opacity) {
+static void DKInfoApplySmartOpacity(UIView *row, CGFloat opacity, BOOL inheritFade) {
     BOOL dimmed = opacity < 1.0;
     BOOL previous = objc_getAssociatedObject(row, &kDKInfoSmartDimmingKey) != nil;
     if (!dimmed && !previous) return;
     // 宿主可能为文案自带 mask。多 owner 系数乘在原生透明度上，与独立外观 mask 合成且互不抢占。
-    DKAdjustPresentationAlphaForOwner(row, @"feed.info", opacity);
+    DKAdjustPresentationAlphaForOwner(row, @"feed.info", inheritFade ? 1.0 : opacity);
     DKSmartCleanSetPassthroughForOwner(row, @"feed.info", opacity <= 0.005);
     if (dimmed != previous) {
         objc_setAssociatedObject(row, &kDKInfoSmartDimmingKey, dimmed ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -180,8 +181,9 @@ static BOOL DKInfoApplySmartRule(UIView *row, DKInfoRowKind kind, BOOL enabled) 
         : (kind == DKInfoRowPublishInfo ? rule.opacity : 1.0);
 
     BOOL prevCollapsed = DKInfoAppearanceRowCollapsed(row);
+    BOOL inheritsFade = DKSmartCleanInheritsChromeFade(row, rule, component);
     BOOL shouldCollapse = (kind == DKInfoRowPublishInfo)
-        && rule.visibility == DKSmartCleanVisibilityHide && rule.collapsesLayout;
+        && rule.visibility == DKSmartCleanVisibilityHide && rule.collapsesLayout && !inheritsFade;
     BOOL collapseChanged = (prevCollapsed != shouldCollapse);
     if (collapseChanged) {
         objc_setAssociatedObject(row, &kDKInfoSmartCollapsedKey,
@@ -190,7 +192,7 @@ static BOOL DKInfoApplySmartRule(UIView *row, DKInfoRowKind kind, BOOL enabled) 
     }
 
     BOOL alreadyHidden = (!prevCollapsed && row.isHidden) || DKAdjustFadeFactor(row) <= 0.01;
-    DKInfoApplySmartOpacity(row, opacity);
+    DKInfoApplySmartOpacity(row, opacity, inheritsFade);
 
     if (component && row.window) {
         id element = DKInfoRowElement(row);
@@ -238,7 +240,7 @@ void DKInfoAppearanceRestoreSmartStack(AWEElementStackView *stack) {
             objc_setAssociatedObject(row, &kDKInfoSmartCollapsedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             DKAdjustSetSmartCollapsed(row, NO);
         }
-        DKInfoApplySmartOpacity(row, 1.0);
+        DKInfoApplySmartOpacity(row, 1.0, NO);
     }
 }
 

@@ -226,13 +226,13 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
     DKFeedPanDecision decision = DKFeedPanStep(&_feedState,
         translation.x, translation.y, rawVelY, scrollDeltaY,
         DKGlassTabBarCurrentFeedShown(), ended ? 1 : 0);
+    if (ended) decision = DKFeedDockEndDecision(&_feedState, decision, DKGlassTabBarCurrentFeedShown(),
+                                                _feedSide == DKTabBarCollapseSideSiriai);
     switch (decision.action) {
         case DKFeedPanActionNone:
             break;
         case DKFeedPanActionUpdate: {
-            CGFloat target = (_feedSide == DKTabBarCollapseSideFeed)
-                ? (CGFloat)decision.tiktokDragTarget
-                : (CGFloat)DKSiriaiPanTarget(&_feedState, translation.y, decision.dragTarget);
+            CGFloat target = DKFeedDockTrackingTarget(&_feedState, _feedSide == DKTabBarCollapseSideSiriai);
             DKGlassTabBarUpdateFeedDragMotion(target, translation.y, rawVelY,
                                               [pan locationInView:window].x, CACurrentMediaTime());
             break;
@@ -348,13 +348,13 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
     DKFeedPanDecision decision = DKFeedPanStep(&_feedState,
         translation.x, translation.y, rawVelY, scrollDeltaY,
         DKGlassTabBarCurrentFeedShown(), ended ? 1 : 0);
+    if (ended) decision = DKFeedDockEndDecision(&_feedState, decision, DKGlassTabBarCurrentFeedShown(),
+                                                _feedSide == DKTabBarCollapseSideSiriai);
     switch (decision.action) {
         case DKFeedPanActionNone:
             break;
         case DKFeedPanActionUpdate: {
-            CGFloat target = (_feedSide == DKTabBarCollapseSideFeed)
-                ? (CGFloat)decision.tiktokDragTarget
-                : (CGFloat)DKSiriaiPanTarget(&_feedState, translation.y, decision.dragTarget);
+            CGFloat target = DKFeedDockTrackingTarget(&_feedState, _feedSide == DKTabBarCollapseSideSiriai);
             DKGlassTabBarUpdateFeedDragMotion(target, translation.y, rawVelY,
                                               [pan locationInView:window].x, CACurrentMediaTime());
             break;

@@ -30,6 +30,8 @@ perl "$THEOS/vendor/logos/bin/logos.pl" -c generator=internal \
 perl "$THEOS/vendor/logos/bin/logos.pl" -c generator=internal \
     src/Features/PlaybackClean/DKPlaybackClean.xm > "$build_dir/DKPlaybackClean.mm"
 perl "$THEOS/vendor/logos/bin/logos.pl" -c generator=internal \
+    src/Features/PlaybackClean/DKPlaybackCatalogHooks.xm > "$build_dir/DKPlaybackCatalogHooks.mm"
+perl "$THEOS/vendor/logos/bin/logos.pl" -c generator=internal \
     src/Features/Interaction/DKElementRowHiding.xm > "$build_dir/DKElementRowHiding.mm"
 version=$(awk -F': *' '$1 == "Version" { print $2; exit }' control)
 xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" \
@@ -43,7 +45,7 @@ xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" 
     src/Features/Progress/DKFeedDockTextLayout.m \
     src/Features/PlaybackClean/DKRelatedBarBackground.m \
     src/Features/PlaybackClean/DKPlaybackCleanRules.m \
-    "$build_dir/DKPlaybackClean.mm" "$build_dir/DKElementRowHiding.mm" src/Features/PlaybackClean/DKPlaybackCatalog.m \
+    "$build_dir/DKPlaybackClean.mm" "$build_dir/DKPlaybackCatalogHooks.mm" "$build_dir/DKElementRowHiding.mm" src/Features/PlaybackClean/DKPlaybackCatalog.m \
     src/Features/VideoFullscreen/DKFeedCardFit.m \
     src/Features/Interaction/DKInteractionIconRules.m \
     src/Features/SmartClean/DKSmartCleanPolicy.m \

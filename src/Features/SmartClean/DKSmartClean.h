@@ -71,6 +71,8 @@ DKSmartCleanRule DKSmartCleanResolveForState(DKSmartCleanScene scene, NSString *
 // scene only after checking their existing native owner/slot.
 // Reuse the feed owner's classification within one synchronous adapter layout only.
 void DKSmartCleanPerformLayoutPass(UIView *root, dispatch_block_t apply);
+BOOL DKSmartCleanKeepsPresetRows(UIViewController *page);
+void DKSmartCleanHoldPresetLeaf(UIView *view, BOOL hidden, BOOL persistentBadge);
 DKSmartCleanRule DKSmartCleanRuleForView(UIView *view, NSString *component);
 DKSmartCleanRule DKSmartCleanRuleForOwnedView(UIView *view, DKSmartCleanScene scene, NSString *component);
 DKSmartCleanScene DKSmartCleanCurrentScene(void);
@@ -84,6 +86,7 @@ BOOL DKSmartCleanCommentIsActiveInWindow(UIWindow *window);
 DKCleanPhase DKSmartCleanStateForPage(UIViewController *page);
 BOOL DKSmartCleanIsImmersiveCoreActiveForPage(UIViewController *page);
 BOOL DKSmartCleanIsImmersiveCoreActiveForView(UIView *view);
+BOOL DKSmartCleanChromeTransitionPending(void);
 void DKSmartCleanPagePlayerEvent(UIViewController *page, id sender, BOOL stopped, BOOL firstFrame);
 BOOL DKSmartCleanTracksWindow(UIWindow *window);
 void DKSmartCleanWindowSetTouching(UIWindow *window, BOOL touching);

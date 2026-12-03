@@ -22,6 +22,8 @@
 #import "DouyinHeaders.h"
 #import "DKKeys.h"
 #import "DKSmartClean.h"
+#import "DKSmartCleanChrome.h"
+#import "DKSmartCleanPolicy.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
 #import <objc/runtime.h>
@@ -34,9 +36,69 @@ static char kDKCleanSmartHiddenKey;
 static char kDKCleanSmartCollapsedKey;
 static char kDKCleanSmartTagsKey;
 static char kDKCleanMixedBadgesKey;
+static char kDKCleanPersistentRowKey;
 
 static NSHashTable<AWEElementStackView *> *gDKCleanStacks;
 static NSHashTable<UIView *> *gDKCleanEntries;
+
+// Labels inside a verified TagsElementV2 can be populated after their parent
+// stack has finished layout. Observe only the bound row's labels while Light is active.
+static char kDKBadgeTextWatchKey;
+@interface DKCleanBadgeTextWatch : NSObject
+@property (nonatomic, weak) UIView *row;
+@property (nonatomic, strong) NSHashTable<UILabel *> *labels;
+@end
+@implementation DKCleanBadgeTextWatch
+- (instancetype)init {
+    if ((self = [super init])) _labels = [NSHashTable weakObjectsHashTable];
+    return self;
+}
+- (void)bindLabelsIn:(UIView *)node {
+    if ([node isKindOfClass:UILabel.class]) {
+        UILabel *label = (UILabel *)node;
+        if (![_labels containsObject:label]) {
+            [_labels addObject:label];
+            [label addObserver:self forKeyPath:@"text" options:0 context:&kDKBadgeTextWatchKey];
+            [label addObserver:self forKeyPath:@"attributedText" options:0 context:&kDKBadgeTextWatchKey];
+        }
+    }
+    for (UIView *child in node.subviews) [self bindLabelsIn:child];
+}
+- (void)stopObserving:(UILabel *)label {
+    [label removeObserver:self forKeyPath:@"text" context:&kDKBadgeTextWatchKey];
+    [label removeObserver:self forKeyPath:@"attributedText" context:&kDKBadgeTextWatchKey];
+}
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
+    if (context != &kDKBadgeTextWatchKey) {
+        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+        return;
+    }
+    UIView *row = self.row;
+    if (row.window && [object isDescendantOfView:row]) DKPlaybackCleanRowDidLayout(row);
+    else {
+        [self stopObserving:object];
+        [_labels removeObject:object];
+    }
+}
+- (void)dealloc {
+    for (UILabel *label in _labels) [self stopObserving:label];
+}
+@end
+
+static void DKCleanUpdateBadgeTextWatch(UIView *row, id element, BOOL enabled) {
+    DKCleanBadgeTextWatch *watch = objc_getAssociatedObject(row, &kDKBadgeTextWatchKey);
+    if (!enabled || ![element isKindOfClass:%c(AWEPlayInteractionTagsElementV2)]
+        || !row.window || (DKSmartCleanCurrentMode() != DKSmartCleanModeLight && DKSmartCleanCurrentMode() != DKSmartCleanModeImmersive)) {
+        if (watch) objc_setAssociatedObject(row, &kDKBadgeTextWatchKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    if (!watch) {
+        watch = [DKCleanBadgeTextWatch new];
+        watch.row = row;
+        objc_setAssociatedObject(row, &kDKBadgeTextWatchKey, watch, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [watch bindLabelsIn:row];
+}
 
 static CGFloat DKCleanFadeFactor(DKDisplayMode mode) {
     return mode == DKDisplayModeHide ? 0.0 : 1.0;
@@ -107,11 +169,12 @@ static NSString *DKCleanSmartComponentForRow(UIView *row, NSString **structuredI
     return DKPlaybackCatalogSmartCategoryForIdentifier(catalogID);
 }
 
-static void DKCleanApplySmartHidden(UIView *view, BOOL hidden, BOOL collapseLayout) {
+static void DKCleanApplySmartHidden(UIView *view, BOOL hidden, BOOL collapseLayout, BOOL persistentBadge) {
     BOOL previouslyHidden = objc_getAssociatedObject(view, &kDKCleanSmartHiddenKey) != nil;
     BOOL previouslyCollapsed = objc_getAssociatedObject(view, &kDKCleanSmartCollapsedKey) != nil;
     BOOL shouldCollapse = hidden && collapseLayout;
     if (!hidden && !previouslyHidden && !previouslyCollapsed) return;
+    DKSmartCleanHoldPresetLeaf(view, hidden && !shouldCollapse, persistentBadge);
     DKAdjustPresentationAlphaForOwner(view, @"feed.playback-stacks", hidden ? 0.0 : 1.0);
     DKSmartCleanSetPassthroughForOwner(view, @"feed.playback-stacks", hidden);
     DKAdjustSetSmartCollapsed(view, shouldCollapse);
@@ -216,16 +279,18 @@ static void DKCleanApplyAuthorTag(UIView *tagView, NSString *key) {
 static void DKCleanApplyRowAuthorTags(UIView *row, id element) {
     NSHashTable<UIView *> *previous = objc_getAssociatedObject(row, &kDKCleanSmartTagsKey);
     __block NSHashTable<UIView *> *current;
-    __block BOOL hasSmartRule = NO, hideTags = NO;
+    __block BOOL hasSmartRule = NO, hideTags = NO, hideLeaves = NO;
     DKCleanEnumerateAuthorTags(element, ^(UIView *tagView, NSString *key) {
         BOOL hostAlreadyHidden = tagView.hidden || DKPrefDisplayMode(key) != DKDisplayModeShow;
         DKCleanApplyAuthorTag(tagView, key);
         if (!hasSmartRule) {
-            hideTags = DKSmartCleanRuleForView(row, @"feed.author-tags").visibility == DKSmartCleanVisibilityHide;
+            DKSmartCleanRule rule = DKSmartCleanRuleForView(row, @"feed.author-tags");
+            hideTags = rule.visibility == DKSmartCleanVisibilityHide;
+            hideLeaves = hideTags && !DKSmartCleanInheritsChromeFade(row, rule, @"feed.author-tags");
             hasSmartRule = YES;
         }
         // 混合行只隐藏确认的叶子标签视图，绝不收拢父作者行。
-        DKCleanApplySmartHidden(tagView, hideTags, NO);
+        DKCleanApplySmartHidden(tagView, hideLeaves, NO, NO);
         if (row.window) {
             DKSmartCleanReportOutcome(tagView, DKSmartCleanSceneUnknown, @"feed.author-tags",
                                       @"feed.playback-stacks",
@@ -235,7 +300,7 @@ static void DKCleanApplyRowAuthorTags(UIView *row, id element) {
                                           : DKSmartCleanOutcomeRestored,
                                       NSStringFromClass(tagView.class), key, @"author_right_tag");
         }
-        if (hideTags) {
+        if (hideLeaves) {
             if (!current) current = [NSHashTable weakObjectsHashTable];
             [current addObject:tagView];
         }
@@ -243,7 +308,7 @@ static void DKCleanApplyRowAuthorTags(UIView *row, id element) {
     for (UIView *tag in previous) {
         if ([current containsObject:tag]) continue;
         UIView *owner = DKCleanRowForView(tag);
-        if (!owner || owner == row) DKCleanApplySmartHidden(tag, NO, NO);
+        if (!owner || owner == row) DKCleanApplySmartHidden(tag, NO, NO, NO);
     }
     if (previous || current) objc_setAssociatedObject(row, &kDKCleanSmartTagsKey, current, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
@@ -255,26 +320,36 @@ static void DKCleanSyncMixedBadges(UIView *row, BOOL inspect) {
         if (DKSmartCleanRuleForView(chip, component).visibility != DKSmartCleanVisibilityHide) return;
         if (!current) current = [NSHashTable weakObjectsHashTable];
         [current addObject:chip];
-        DKCleanApplySmartHidden(chip, YES, NO);
+        DKCleanApplySmartHidden(chip, YES, NO, YES);
     });
     for (UIControl *chip in old) {
-        if (![current containsObject:chip]) DKCleanApplySmartHidden(chip, NO, NO);
+        if (![current containsObject:chip]) DKCleanApplySmartHidden(chip, NO, NO, NO);
     }
     if (current || old) objc_setAssociatedObject(row, &kDKCleanMixedBadgesKey, current, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-void DKPlaybackCleanRestoreSmartStack(AWEElementStackView *stack) {
+void DKPlaybackCleanRestoreStackKeepingBadges(AWEElementStackView *stack, BOOL keepBadges) {
     for (UIView *row in stack.arrangedSubviews) {
-        DKCleanApplySmartHidden(row, NO, NO);
-        DKCleanSyncMixedBadges(row, NO);
+        if (!keepBadges) {
+            DKCleanUpdateBadgeTextWatch(row, nil, NO);
+            DKCleanSyncMixedBadges(row, NO);
+        }
+        if (!keepBadges || !objc_getAssociatedObject(row, &kDKCleanPersistentRowKey)) {
+            DKCleanApplySmartHidden(row, NO, NO, NO);
+            objc_setAssociatedObject(row, &kDKCleanPersistentRowKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
         DKCleanEnumerateTagsElementViews(DKCleanRowElement(row), ^(UIView *view, NSString *key) {
             DKCleanSyncSubview(view, key);
         });
         DKElementRowSync(row);
         NSHashTable<UIView *> *tags = objc_getAssociatedObject(row, &kDKCleanSmartTagsKey);
-        for (UIView *tag in tags) DKCleanApplySmartHidden(tag, NO, NO);
+        for (UIView *tag in tags) DKCleanApplySmartHidden(tag, NO, NO, NO);
         if (tags) objc_setAssociatedObject(row, &kDKCleanSmartTagsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+}
+
+void DKPlaybackCleanRestoreSmartStack(AWEElementStackView *stack) {
+    DKPlaybackCleanRestoreStackKeepingBadges(stack, NO);
 }
 
 #pragma mark - 全屏观看
@@ -299,6 +374,7 @@ BOOL DKPlaybackCleanRowRemoved(UIView *row) {
 
 static void DKCleanApplyRow(UIView *row, BOOL enabled) {
     id element = DKCleanRowElement(row);
+    DKCleanUpdateBadgeTextWatch(row, element, enabled);
     NSString *structuredID = nil;
     NSString *component = element && enabled ? DKCleanSmartComponentForRow(row, &structuredID) : nil;
     DKSmartCleanRule rule = component ? DKSmartCleanRuleForView(row, component)
@@ -306,7 +382,11 @@ static void DKCleanApplyRow(UIView *row, BOOL enabled) {
     BOOL hide = (component != nil && rule.visibility == DKSmartCleanVisibilityHide);
     DKDisplayMode rowMode = element ? DKCleanRowMode(row) : DKDisplayModeShow;
     BOOL alreadyHidden = DKElementRowHostHidden(row) || rowMode != DKDisplayModeShow;
-    DKCleanApplySmartHidden(row, hide, rule.collapsesLayout);
+    BOOL inheritsFade = DKSmartCleanInheritsChromeFade(row, rule, component);
+    BOOL persistent = hide && DKSmartCleanIsPersistentFeedBadge(component);
+    if (persistent != (objc_getAssociatedObject(row, &kDKCleanPersistentRowKey) != nil))
+        objc_setAssociatedObject(row, &kDKCleanPersistentRowKey, persistent ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    DKCleanApplySmartHidden(row, hide && !inheritsFade, rule.collapsesLayout, persistent);
     DKCleanSyncMixedBadges(row, enabled && element && !component);
     if (row.window) {
         if (hide) {
@@ -314,7 +394,7 @@ static void DKCleanApplyRow(UIView *row, BOOL enabled) {
                                       alreadyHidden ? DKSmartCleanOutcomeAlreadyHiddenByHostOrIndependent
                                                     : DKSmartCleanOutcomeHiddenBySmart,
                                       element ? NSStringFromClass([element class]) : NSStringFromClass(row.class),
-                                      structuredID, rule.collapsesLayout ? @"collapsed" : @"faded");
+                                      structuredID, rule.collapsesLayout && !inheritsFade ? @"collapsed" : @"faded");
         } else if (!component && enabled && structuredID.length && (DKCleanIsAnchorRow(row) || DKCleanIsBottomRow(row)) && !alreadyHidden) {
             DKSmartCleanReportOutcome(row, DKSmartCleanSceneUnknown, nil, @"feed.playback-stacks",
                                       DKSmartCleanOutcomeUnadapted,
@@ -510,12 +590,24 @@ NSString *DKPlaybackCleanStatus(void) {
     id previous = DKCleanRowElement(self);
     %orig;
     if (previous != element && self.window && [self.superview isKindOfClass:%c(AWEElementStackView)]) {
+        DKPlaybackCleanRowDidBind(self);
         [self.superview setNeedsLayout];
     }
 }
 
 %end
 %end
+
+void DKPlaybackCleanRowDidBind(UIView *row) {
+    if (!row.window) {
+        DKCleanUpdateBadgeTextWatch(row, nil, NO);
+        return;
+    }
+    if (![row.superview isKindOfClass:%c(AWEElementStackView)]
+        || !DKPlayInteractionControllerForView(row)) return;
+    DKCleanTrackStack((AWEElementStackView *)row.superview);
+    DKSmartCleanPerformLayoutPass(row, ^{ DKCleanApplyRow(row, DKSmartCleanEnabled()); });
+}
 
 void DKPlaybackCleanRowDidLayout(UIView *row) {
     if (!row.window) return;

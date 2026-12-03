@@ -3,7 +3,7 @@
 #import "DKPlaybackClean.h"
 #import "DKInfoAppearance.h"
 #import "DKInteractionAppearance.h"
-#import "DKSmartClean.h"
+#import "DKSmartCleanPolicy.h"
 #import "DouyinHeaders.h"
 
 %hook AWEPlayInteractionViewController
@@ -19,15 +19,17 @@
         return;
     }
     if (!displaying && !DKSmartCleanEnabled()) return;
+    BOOL keepRows = !displaying && DKSmartCleanKeepsPresetRows(self);
     UIView *slots[] = { self.leftContainerView, self.rightContainerView, self.bottomContainerView };
     for (NSUInteger index = 0; index < sizeof(slots) / sizeof(slots[0]); index++) {
         UIView *slot = slots[index];
         if (![slot isKindOfClass:%c(AWEElementStackView)]) continue;
         AWEElementStackView *stack = (AWEElementStackView *)slot;
-        if (displaying) {
+        if (displaying || (keepRows && DKSmartCleanCurrentMode() == DKSmartCleanModeLight)) {
             [stack setNeedsLayout];
         } else {
-            DKPlaybackCleanRestoreSmartStack(stack);
+            DKPlaybackCleanRestoreStackKeepingBadges(stack, keepRows);
+            if (keepRows) [stack setNeedsLayout];
             DKInfoAppearanceRestoreSmartStack(stack);
             DKInteractionAppearanceRestoreSmartStack(stack);
         }

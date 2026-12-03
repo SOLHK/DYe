@@ -15,6 +15,7 @@
 //
 
 #import "DKGlassTabBar.h"
+#import "DKSmartCleanChrome.h"
 #import "DKGlassPadElements.h"
 #import "DKDoubleColumnFeed.h"
 #import "DKPlaybackClean.h"
@@ -125,6 +126,7 @@ static DKDisplayedDock gPreviousDockPose, gLastDockPose;
 static DKDockFrame gSubmittedDockFrame;
 static CGFloat gSubmittedMaterial, gSubmittedBreath;
 static CGFloat gPublishedDockTop = CGFLOAT_MAX;
+static __weak UIWindow *gPublishedDockWindow;
 static CGRect gDockPlatterInBar;
 static BOOL gHasDockPose;
 static __weak UIView *gDockSelection;
@@ -230,6 +232,17 @@ UIView *DKGlassPlatterCurrent(void) {
     return (gCollapsed || gNativeCoverActive || (gHostSide == DKTabBarCollapseSideSiriai && gBar.accessibilityElementsHidden)) ? nil : gPlatter;
 }
 
+static CGRect DKGlassFeedOutline(void) {
+    if (CGRectIsEmpty(gFeedCameraFrame)) return gCapsuleFrame;
+    return CGRectUnion(gCapsuleFrame, gFeedCameraFrame);
+}
+
+static void DKGlassClearPublishedDock(void) {
+    if (gPublishedDockWindow) DKFeedTopChromeApplyDockPose(gPublishedDockWindow, nil, 0.0, 0.0);
+    gPublishedDockWindow = nil;
+    gPublishedDockTop = CGFLOAT_MAX;
+}
+
 BOOL DKGlassTabBarFeedIsCovered(UIViewController *page) {
     UIWindow *window = gDouyinBar.window;
     return gNativeCoverActive && window && page.viewIfLoaded.window == window
@@ -248,9 +261,7 @@ CGRect DKGlassTabBarFeedDockFrame(UIViewController *page) {
     if (!controller || DKTabBarControllerForView(root) != controller
         || (controller.presentedViewController && !controller.presentedViewController.isBeingDismissed)) return CGRectNull;
     // 胶囊和拍摄键使用同一帧的形变几何。透明度只控制绘制，白线淡出和圆键淡出都不切换布局锚点。
-    CGRect outline = gCapsuleFrame;
-    if (!CGRectIsEmpty(gFeedCameraFrame)) outline = CGRectUnion(outline, gFeedCameraFrame);
-    return [gDouyinBar convertRect:outline toView:window];
+    return [gDouyinBar convertRect:DKGlassFeedOutline() toView:window];
 }
 
 #pragma mark - 小工具
@@ -276,6 +287,8 @@ static void DKGlassSyncNativeCover(AWENormalModeTabBar *bar) {
     if (changed) {
         if (DKTabBarCollapseUsesFeedMotion(gHostSide)) {
             if (active) {
+                DKGlassClearPublishedDock();
+                [gSiriaiMinimumFill removeFromSuperlayer];
                 DKTabBarCollapseResetFeedGesture();
                 DKGlassResetDirectPan();
                 DKGlassStopSiriaiBreath();
@@ -1967,7 +1980,7 @@ static void DKGlassScheduleSiriaiFade(void) {
     });
 }
 
-static void DKGlassApplySiriaiSurface(DKSiriaiLiquidGeometry shape, CGFloat sx, CGFloat sy, BOOL exact) {
+static void DKGlassApplySiriaiSurface(DKSiriaiLiquidGeometry shape, BOOL exact) {
     // 原生液态玻璃与通透短线重叠平滑交接，避免临界帧折射闪烁或空白断层。
     CGFloat glassAlpha = shape.glassAlpha;
     if (gPlatter && (exact ? (gPlatter.alpha != glassAlpha) : (fabs(gPlatter.alpha - glassAlpha) > 1e-4))) {
@@ -1982,19 +1995,22 @@ static void DKGlassApplySiriaiSurface(DKSiriaiLiquidGeometry shape, CGFloat sx, 
         return;
     }
 
+    CALayer *container = gBar.layer.superlayer;
+    if (gNativeCoverActive || gBar.hidden || !gBar.window || !container) {
+        [gSiriaiMinimumFill removeFromSuperlayer];
+        return;
+    }
     if (!gSiriaiMinimumFill) {
         gSiriaiMinimumFill = [CALayer layer];
-        gSiriaiMinimumFill.zPosition = 1.0;
         gSiriaiMinimumFill.cornerCurve = kCACornerCurveCircular;
-        [gBar.layer addSublayer:gSiriaiMinimumFill];
     }
+    if (gSiriaiMinimumFill.superlayer != container)
+        [container insertSublayer:gSiriaiMinimumFill above:gBar.layer];
     DKGlassSyncSiriaiMinimumFillColorWithSheen((CGFloat)shape.luminousSheen);
-    // 用静止锚点解析计算短线在 gBar 本地坐标系中的恒定圆心与逆缩放，
-    // 彻底消除对 0.037 极小缩放矩阵做 [gBar convertPoint:fromView:] 求逆产生的 27 倍子像素震颤。
-    CGFloat baseScale = MAX(1e-4, isfinite(gFeedBaseScale) ? gFeedBaseScale : 1.0);
-    CGPoint pivot = CGPointMake(CGRectGetMidX(gFeedCapsuleAtRest), CGRectGetMidY(gFeedCapsuleAtRest));
-    CGPoint pos = CGPointMake(CGRectGetMidX(gBar.bounds) + (pivot.x - gFeedHostAtRest.x) / baseScale,
-                              CGRectGetMidY(gBar.bounds) + (pivot.y - gFeedHostAtRest.y) / baseScale);
+    // Draw directly in the native bar's coordinates. The translucent line
+    // shares the committed capsule center; it never counter-scales a nearly
+    // flat UITabBar or inherits its live glass compositor transform.
+    CGPoint pos = CGPointMake(CGRectGetMidX(gCapsuleFrame), CGRectGetMidY(gCapsuleFrame));
     if (exact ? !CGPointEqualToPoint(gSiriaiMinimumFill.position, pos)
               : !DKGlassPointNear(gSiriaiMinimumFill.position, pos)) {
         gSiriaiMinimumFill.position = pos;
@@ -2005,13 +2021,6 @@ static void DKGlassApplySiriaiSurface(DKSiriaiLiquidGeometry shape, CGFloat sx, 
     if (fabs(gSiriaiMinimumFill.cornerRadius - radius) > 1e-3) gSiriaiMinimumFill.cornerRadius = radius;
     CGFloat border = MIN(0.5, shape.height * 0.16);
     if (fabs(gSiriaiMinimumFill.borderWidth - border) > 1e-3) gSiriaiMinimumFill.borderWidth = border;
-    CGFloat invX = 1.0 / MAX(1e-4, baseScale * sx);
-    CGFloat invY = 1.0 / MAX(1e-4, baseScale * sy);
-    CGAffineTransform inv = CGAffineTransformMakeScale(invX, invY);
-    if (exact ? !CGAffineTransformEqualToTransform([gSiriaiMinimumFill affineTransform], inv)
-              : !DKGlassTransformNear([gSiriaiMinimumFill affineTransform], inv)) {
-        [gSiriaiMinimumFill setAffineTransform:inv];
-    }
     if (gFeedFollowing || gSiriaiFadingLine || shape.whiteAmount < 0.95 || shape.surfaceAlpha < 0.95) {
         DKGlassStopSiriaiBreath();
     }
@@ -2403,7 +2412,12 @@ static void DKGlassApplyDockOptics(DKTikTokLiquidOptics optics, BOOL lightPage, 
 // Progress/text depends on the outer top edge, not on animated lens sheen,
 // icon inertia or line opacity. Compare with the last published position.
 static void DKGlassPublishDockTop(BOOL exact) {
-    CGFloat top = CGRectGetMinY(gCapsuleFrame);
+    UIWindow *window = gDouyinBar.window;
+    if (gPublishedDockWindow != window) DKGlassClearPublishedDock();
+    if (gNativeCoverActive || !window) return;
+    gPublishedDockWindow = window;
+    DKFeedTopChromeApplyDockPose(window, gDouyinBar, gFeedProgress, gDockMotion.frame.shellY);
+    CGFloat top = CGRectGetMinY(DKGlassFeedOutline());
     if (!exact && fabs(top - gPublishedDockTop) < 0.025) return;
     gPublishedDockTop = top;
     DKProgressOffsetRefreshDock();
@@ -2432,7 +2446,7 @@ static void DKGlassApplySiriaiMotion(CGFloat progress, BOOL exact) {
     [UIView performWithoutAnimation:^{
         DKGlassApplyFeedFrame(capsule, sx, sy, CGPointMake(x + shape.cameraX, y + shape.cameraY),
                               shape.cameraScale, shape.cameraAlpha, shape.iconAlpha, exact);
-        DKGlassApplySiriaiSurface(shape, sx, sy, exact);
+        DKGlassApplySiriaiSurface(shape, exact);
         DKTikTokLiquidOptics edges = {};
         double tension = gDockMotion.frame.strain + 10.0 * gFeedOvertravel;
         edges.rimOpacity = fmin(0.28, 0.25 * fabs(tension)) * shape.glassAlpha;
@@ -2718,6 +2732,7 @@ static NSUInteger DKGlassReferenceCount(NSArray *buttons) {
 #pragma mark - 挂载与拆除
 
 static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, BOOL restoreNative) {
+    DKGlassClearPublishedDock();
     if (restoreNative) DKGlassSetDouyinContentVisible(douyinBar, nil, YES);
     DKTabBarCollapseDetach();
     DKGlassResetDirectPan();
@@ -2811,6 +2826,14 @@ static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, BOOL restoreNative) 
 @end
 
 @implementation DKGlassManagedTabBar
+
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (self == gBar && !self.window) {
+        [gSiriaiMinimumFill removeFromSuperlayer];
+        DKGlassClearPublishedDock();
+    }
+}
 
 - (void)layoutSubviews {
     [super layoutSubviews];
@@ -2985,11 +3008,13 @@ static void DKGlassMakeBar(DKTabBarCollapseSide side, CGRect frame) API_AVAILABL
     DKFeedPanDecision decision = DKFeedPanStep(&_pan, dx, dy, _velocityY, 0.0,
                                                DKGlassTabBarCurrentFeedShown(), ended);
     if (ended) {
+        decision = DKFeedDockEndDecision(&_pan, decision, DKGlassTabBarCurrentFeedShown(),
+                                         gHostSide == DKTabBarCollapseSideSiriai);
         DKGlassTabBarEndFeedDrag(decision.targetCompact, _velocityY, decision.action != DKFeedPanActionCommit);
         gDockDirectDragActive = NO;
         self.state = UIGestureRecognizerStateEnded;
     } else if (decision.action == DKFeedPanActionUpdate || decision.action == DKFeedPanActionNone) {
-        double target = DKFeedDirectMacroTarget(&_pan, decision, dy, gHostSide == DKTabBarCollapseSideSiriai);
+        double target = DKFeedDirectMacroTarget(&_pan, decision, gHostSide == DKTabBarCollapseSideSiriai);
         DKGlassTabBarUpdateFeedDragMotion(target, dy, _velocityY, point.x, touch.timestamp);
     }
 }

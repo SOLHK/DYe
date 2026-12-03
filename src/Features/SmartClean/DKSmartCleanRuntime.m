@@ -110,6 +110,10 @@ static BOOL gSmartCleanRefreshAll;
 static BOOL gSmartCleanScheduled;
 static BOOL gSmartCleanAnimateTransition;
 
+BOOL DKSmartCleanChromeTransitionPending(void) {
+    return gSmartCleanAnimateTransition && gSmartCleanScheduled;
+}
+
 static BOOL DKSmartCleanIsKind(id object, NSString *name) {
     Class cls = NSClassFromString(name);
     return cls && [object isKindOfClass:cls];
@@ -275,7 +279,7 @@ static void DKSmartCleanSyncBinding(DKSmartCleanPageSession *session) {
     session.playing = DKSmartCleanPlayerIsReadyAndPlaying(session);
 }
 
-static DKSmartCleanScene DKSmartCleanSceneForPlaybackWithReason(UIViewController *page, NSString **reasonOut) {
+static DKSmartCleanScene DKSmartCleanClassifyPlayback(UIViewController *page, BOOL requireCurrent, NSString **reasonOut) {
     UIView *root = page.viewIfLoaded;
     if (!DKSmartCleanUsableWindow(root.window)) {
         if (reasonOut) *reasonOut = @"播放页未挂载到正常窗口";
@@ -285,7 +289,7 @@ static DKSmartCleanScene DKSmartCleanSceneForPlaybackWithReason(UIViewController
         if (reasonOut) *reasonOut = @"播放页不在当前选中导航/标签栈顶";
         return DKSmartCleanSceneUnknown;
     }
-    if (!DKSmartCleanIsCurrentPage(page)) {
+    if (requireCurrent && !DKSmartCleanIsCurrentPage(page)) {
         if (reasonOut) *reasonOut = @"播放页当前未在展示中";
         return DKSmartCleanSceneUnknown;
     }
@@ -302,13 +306,14 @@ static DKSmartCleanScene DKSmartCleanSceneForPlaybackWithReason(UIViewController
         if (reasonOut) *reasonOut = waitingForMount ? @"根视频表尚未完成挂载" : @"非当前选中根视频表";
         return DKSmartCleanSceneUnknown;
     }
-    if (DKSmartCleanIsPhoto(page, model)) {
+    BOOL photo = DKSmartCleanIsPhoto(page, model);
+    if (photo && requireCurrent) {
         if (reasonOut) *reasonOut = @"当前根表 + 图文模型";
         return DKSmartCleanScenePhoto;
     }
     if (DKSmartCleanAncestor(page, @"AFDFamiliarViewController")) {
         if (reasonOut) *reasonOut = @"朋友页容器";
-        return DKSmartCleanSceneFriends;
+        return photo ? DKSmartCleanScenePhoto : DKSmartCleanSceneFriends;
     }
 
     // 严格区分「来源证据缺失」与「明确来源冲突」，既不把未确认页误判为首页，也不忽略真实冲突。
@@ -346,6 +351,7 @@ static DKSmartCleanScene DKSmartCleanSceneForPlaybackWithReason(UIViewController
             return DKSmartCleanSceneUnknown;
         }
         if (reasonOut) *reasonOut = @"当前根表及关注流来源已确认";
+        if (photo) return DKSmartCleanScenePhoto;
         return DKFilterIsLive(model) ? DKSmartCleanSceneLivePreview : DKSmartCleanSceneFollowing;
     }
 
@@ -366,6 +372,7 @@ static DKSmartCleanScene DKSmartCleanSceneForPlaybackWithReason(UIViewController
     if (recommended) {
         BOOL live = DKFilterIsLive(model);
         if (reasonOut) *reasonOut = live ? @"首页推荐根表 + 直播预览模型" : @"首页推荐根表 + 正向来源确认";
+        if (photo) return DKSmartCleanScenePhoto;
         return live ? DKSmartCleanSceneLivePreview : DKSmartCleanSceneHome;
     }
     if (reasonOut) *reasonOut = @"缺少正向来源证据（保守保留原设置）";
@@ -373,7 +380,7 @@ static DKSmartCleanScene DKSmartCleanSceneForPlaybackWithReason(UIViewController
 }
 
 static DKSmartCleanScene DKSmartCleanSceneForPlayback(UIViewController *page) {
-    return DKSmartCleanSceneForPlaybackWithReason(page, NULL);
+    return DKSmartCleanClassifyPlayback(page, YES, NULL);
 }
 
 // No context survives the synchronous layout that established it. A nested
@@ -383,6 +390,8 @@ typedef struct DKCleanLayoutPass {
     __unsafe_unretained UIWindow *window;
     BOOL hasScene;
     DKSmartCleanScene scene;
+    BOOL hasCellScene;
+    DKSmartCleanScene cellScene;
     BOOL hasCurrentScene;
     DKSmartCleanScene currentScene;
     struct DKCleanLayoutPass *parent;
@@ -403,7 +412,7 @@ void DKSmartCleanPerformLayoutPass(UIView *root, dispatch_block_t apply) {
 
 static void DKCleanInvalidateLayoutPasses(void) {
     for (DKCleanLayoutPass *pass = gLayoutPass; pass; pass = pass->parent)
-        pass->hasScene = pass->hasCurrentScene = NO;
+        pass->hasScene = pass->hasCellScene = pass->hasCurrentScene = NO;
 }
 
 static BOOL DKCleanPassOwnsView(UIView *view) {
@@ -763,6 +772,12 @@ void DKSmartCleanPageDidSwitchWork(UIViewController *page, NSString *workID) {
     session.playing = NO;
     session.progressSliding = NO;
     session.overlayActive = NO;
+    if (page.viewIfLoaded.window && DKSmartCleanEnabled()) {
+        AWEPlayInteractionViewController *cell = (id)page;
+        [cell.leftContainerView setNeedsLayout];
+        [cell.rightContainerView setNeedsLayout];
+        [cell.bottomContainerView setNeedsLayout];
+    }
     DKSmartCleanReconcileSession(session);
 }
 
@@ -823,9 +838,94 @@ void DKSmartCleanObserveOwnedScene(UIView *view, DKSmartCleanScene scene) {
     gSmartCleanLastWindow = window;
 }
 
+// A native feed table mounts both sides of its paging animation. Its static
+// Lightweight preset can follow each cell's own bound work even before/after
+// currentInteractionController changes. The immersive session stays current-only.
+static DKSmartCleanScene DKSmartCleanPresetCellScene(UIViewController *page) {
+    id model = DKFilterObject(page, @selector(model));
+    if (!DKSmartCleanIsKind(model, @"AWEAwemeModel") || !DKSmartCleanWorkIDForModel(model).length)
+        return DKSmartCleanSceneUnknown;
+    UIScrollView *table = DKSmartCleanTableForPage(page);
+    if (!table || table.window != page.viewIfLoaded.window || !DKSmartCleanVisible(table))
+        return DKSmartCleanSceneUnknown;
+    DKSmartCleanWindowContext *context = [gSmartCleanWindows objectForKey:table.window];
+    if (context.playback && DKSmartCleanTableForPage(context.playback) != table) return DKSmartCleanSceneUnknown;
+    UIViewController *detail = DKSmartCleanAncestor(page, @"AWEAwemeDetailTableViewController");
+    UIViewController *owner = DKSmartCleanAncestor(page, @"AWEFeedTableViewController");
+    if (detail) {
+        if (table != DKFilterObject(detail, @selector(tableView))
+            || ![page.viewIfLoaded isDescendantOfView:table]) return DKSmartCleanSceneUnknown;
+    } else if (!owner || table != DKFilterObject(owner, @selector(tableView))
+               || (!context.playback && context.feedOwner && context.feedOwner != owner)) {
+        return DKSmartCleanSceneUnknown;
+    }
+    return DKSmartCleanClassifyPlayback(page, NO, NULL);
+}
+
+BOOL DKSmartCleanKeepsPresetRows(UIViewController *page) {
+    if (!page || !NSThread.isMainThread || !DKSmartCleanEnabled()) return NO;
+    DKSmartCleanMode mode = DKSmartCleanCurrentMode();
+    if (mode != DKSmartCleanModeLight && mode != DKSmartCleanModeImmersive) return NO;
+    DKSmartCleanScene scene = DKSmartCleanPresetCellScene(page);
+    return scene != DKSmartCleanSceneUnknown
+        && (DKSmartCleanAutomaticEnabled() || scene == DKSmartCleanManualScene());
+}
+
+// Mixed chips and the music container cannot collapse their entire parent.
+// Keep their presentation transparent if the host writes model alpha mid-swipe.
+static char kDKLightLeafHeld;
+
+void DKSmartCleanHoldPresetLeaf(UIView *view, BOOL hidden, BOOL persistentBadge) {
+    DKSmartCleanMode mode = hidden ? DKSmartCleanCurrentMode() : DKSmartCleanModeNative;
+    BOOL hold = hidden && DKSmartCleanEnabled()
+        && (mode == DKSmartCleanModeLight || (mode == DKSmartCleanModeImmersive && persistentBadge));
+    BOOL held = objc_getAssociatedObject(view, &kDKLightLeafHeld) != nil;
+    if (!hold && !held) return;
+    NSString *key = @"DYe.cleanLeafOpacity";
+    if (hold && ![view.layer animationForKey:key]) {
+        CABasicAnimation *opacity = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        opacity.additive = YES;
+        opacity.fromValue = opacity.toValue = @(-1.0);
+        opacity.duration = 0;
+        opacity.fillMode = kCAFillModeForwards;
+        opacity.removedOnCompletion = NO;
+        [view.layer addAnimation:opacity forKey:key];
+    } else if (!hold) {
+        [view.layer removeAnimationForKey:key];
+    }
+    if (hold != held)
+        objc_setAssociatedObject(view, &kDKLightLeafHeld, hold ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static DKSmartCleanScene DKSmartCleanPresetSceneForRow(UIView *view) {
+    BOOL scoped = DKCleanPassOwnsView(view);
+    if (scoped && gLayoutPass->hasCellScene) return gLayoutPass->cellScene;
+    UIView *root = scoped ? gLayoutPass->root : view;
+    AWEPlayInteractionViewController *page = (id)DKPlayInteractionControllerForView(root);
+    DKSmartCleanScene scene = DKSmartCleanSceneUnknown;
+    if (page) {
+        for (UIView *node = root; node && node != page.viewIfLoaded; node = node.superview) {
+            if (!DKSmartCleanIsKind(node, @"AWEElementStackView")) continue;
+            if (node == page.leftContainerView || node == page.rightContainerView || node == page.bottomContainerView)
+                scene = DKSmartCleanPresetCellScene(page);
+            break;
+        }
+    }
+    if (scoped) {
+        gLayoutPass->hasCellScene = YES;
+        gLayoutPass->cellScene = scene;
+    }
+    return scene;
+}
+
 DKSmartCleanRule DKSmartCleanRuleForView(UIView *view, NSString *component) {
     if (!NSThread.isMainThread || !DKSmartCleanEnabled() || !view.window) return DKSmartCleanUnchanged();
     DKSmartCleanScene scene = DKSmartCleanSceneForView(view);
+    if (scene == DKSmartCleanSceneUnknown) {
+        DKSmartCleanMode mode = DKSmartCleanCurrentMode();
+        if (mode == DKSmartCleanModeLight || (mode == DKSmartCleanModeImmersive && DKSmartCleanIsPersistentFeedBadge(component)))
+            return DKSmartCleanResolveForState(DKSmartCleanPresetSceneForRow(view), component, NO);
+    }
     BOOL coreActive = DKSmartCleanIsImmersiveCoreActiveForView(view);
     return DKSmartCleanResolveForState(scene, component, coreActive);
 }
@@ -878,7 +978,7 @@ NSString *DKSmartCleanCurrentSceneReason(void) {
     if (DKSmartCleanCommentIsActiveInWindow(window)) return @"评论面板正在展示";
     DKSmartCleanScene current = DKSmartCleanCurrentScene();
     NSString *reason = nil;
-    if (context.playback && DKSmartCleanSceneForPlaybackWithReason(context.playback, &reason) == current)
+    if (context.playback && DKSmartCleanClassifyPlayback(context.playback, YES, &reason) == current)
         return reason ?: @"当前播放页";
     return current == DKSmartCleanSceneUnknown ? @"当前窗口没有在屏播放页" : @"由在屏组件所属页面确认";
 }

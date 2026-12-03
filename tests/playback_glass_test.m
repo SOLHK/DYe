@@ -23,6 +23,7 @@
 #import "DKProgressOffset.h"
 #import "DKSettings.h"
 #import "DKSmartCleanPolicy.h"
+#import "DKSmartCleanChrome.h"
 #import "DKContentFilter.h"
 #import <objc/message.h>
 
@@ -54,6 +55,7 @@ static BOOL fixtureDockCovered;
 static BOOL fixtureDockMotionBusy;
 static BOOL fixtureNativeSliderRoundsY;
 static __weak UIViewController *fixtureDockPage;
+static __weak UIViewController *fixtureAdjacentDockPage;
 static UIView *fixtureDockVisual;
 
 NSInteger DKAdjustValue(NSString *key) {
@@ -86,6 +88,11 @@ BOOL DKPublishInfoOwnsTimestampElement(id element) { return NO; }
 @end
 
 @implementation AWEFeedTopBarContainer
+@end
+@interface AWEFeedContainerViewController ()
+@property (nonatomic, readwrite, strong) AWEFeedTopBarContainer *topBarContainer;
+@end
+@implementation AWEFeedContainerViewController
 @end
 @implementation AWENormalModeTabBar
 @end
@@ -136,7 +143,8 @@ DKTabBarCollapseSide DKTabBarCollapseCurrentSide(void) {
 }
 CGRect DKGlassTabBarFeedDockFrame(UIViewController *page) {
     UIWindow *window = page.viewIfLoaded.window;
-    if (!glassOn || !fixtureDockEnabled || DKGlassTabBarFeedIsCovered(page) || page != fixtureDockPage
+    if (!glassOn || !fixtureDockEnabled || DKGlassTabBarFeedIsCovered(page)
+        || (page != fixtureDockPage && page != fixtureAdjacentDockPage)
         || !window || fixtureDockVisual.window != window) return CGRectNull;
     return [fixtureDockVisual convertRect:fixtureDockVisual.bounds toView:window];
 }
@@ -174,7 +182,13 @@ UIViewController *DKPlayInteractionControllerForView(UIView *view) {
 @end
 @implementation AWEAwemeModel
 @end
+static NSUInteger fixturePagingCallbacks;
 @implementation AWEFeedTableViewController
+- (void)scrollViewDidScroll:(UIScrollView *)table { fixturePagingCallbacks++; }
+- (void)scrollViewDidEndDragging:(UIScrollView *)table willDecelerate:(BOOL)decelerate {}
+- (void)scrollViewDidEndDecelerating:(UIScrollView *)table { fixturePagingCallbacks++; }
+- (void)scrollViewDidEndScrollingAnimation:(UIScrollView *)table {}
+- (void)tableView:(UITableView *)table willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath {}
 @end
 @implementation AWECommentContainerViewController
 @end
@@ -478,6 +492,8 @@ static void runDynamicDockSpacingTests(UIViewController *host) {
            @"fixture measures visible search text rather than its 40pt touch container");
 
     fixtureDockEnabled = YES;
+    page.model = [AWEAwemeModel new];
+    page.model.itemID = @"progress-handoff-a";
     nativePhase = 0;
     NSUInteger beforePreload = reapplyCount;
     DKProgressOffsetRefreshDock();
@@ -487,6 +503,17 @@ static void runDynamicDockSpacingTests(UIViewController *host) {
     DKProgressOffsetRefreshDock();
     expect(near(page.bottom.transform.ty, preloadRelated.ty),
            @"the first valid native track state preserves the space already reserved for it");
+    nativePhase = 0;
+    fixtureDockVisual.frame = CGRectMake(58, 69.53, 324, 2.3);
+    NSUInteger priorPhaseRefresh = reapplyCount;
+    DKProgressOffsetRefreshDock();
+    expect(near(CGRectGetMaxY([slider convertRect:slider.bounds toView:surface]), 942.53 - 12)
+           && reapplyCount == priorPhaseRefresh, @"same-work provisional track follows the displayed page without forcing a native rebuild");
+    page.model.itemID = @"progress-handoff-b";
+    DKProgressOffsetRefreshDock();
+    expect(DKAdjustDockTranslation(progress) == 0 && reapplyCount == priorPhaseRefresh,
+           @"cell reuse invalidates the previous provisional transform and waits for the new native baseline");
+    nativePhase = 2;
 
     const CGFloat tops[] = {873.0, 881.6, 942.5, 896.0, 880.0, 873.0};
     NSArray<NSString *> *names = @[@"expanded", @"TikTok compact", @"SiriAI line",
@@ -608,6 +635,100 @@ static void runDynamicDockSpacingTests(UIViewController *host) {
     [page willMoveToParentViewController:nil];
     [page.view removeFromSuperview];
     [page removeFromParentViewController];
+    [surface removeFromSuperview];
+}
+
+static void runFeedCellHandoff(UIViewController *host) {
+    UIView *surface = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 440, 956)];
+    [host.view addSubview:surface];
+    FixtureFeedTable *table = [[FixtureFeedTable alloc] initWithFrame:surface.bounds style:UITableViewStylePlain];
+    table.fixtureCell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    table.rowHeight = 956 * 3;
+    table.estimatedRowHeight = 0;
+    table.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    table.dataSource = table;
+    [surface addSubview:table];
+    [table reloadData];
+    [table layoutIfNeeded];
+    table.contentOffset = CGPointMake(0, 450);
+    AWEFeedTableViewController *delegate = [AWEFeedTableViewController new];
+    delegate.tableView = (id)table;
+    fixtureImmersiveTable = table;
+    fixtureDockEnabled = glassOn = YES;
+    fixtureDockVisual = [[UIView alloc] initWithFrame:CGRectMake(58, 873, 324, 62)];
+    [surface addSubview:fixtureDockVisual];
+    FixtureController *pages[2] = {[FixtureController new], [FixtureController new]};
+    fixtureDockPage = pages[0];
+    fixtureAdjacentDockPage = pages[1];
+    UILabel *labels[2][4];
+    UIView *strips[2];
+    for (NSInteger i = 0; i < 2; ++i) {
+        // Keep both actual UITableViewCell hierarchies mounted, as the host's
+        // preload buffer does even before the second cell is visible.
+        UITableViewCell *cell = [UITableViewCell new];
+        cell.frame = CGRectMake(0, (i + 1) * 956, 440, 956);
+        [table.fixtureCell.contentView addSubview:cell];
+        FixtureController *page = pages[i];
+        [host addChildViewController:page];
+        page.view.frame = CGRectMake(0, 0, 440, 873);
+        [cell.contentView addSubview:page.view];
+        [page didMoveToParentViewController:host];
+        page.left = stack(CGRectMake(12, 764, 305, 44), page.view);
+        page.right = stack(CGRectMake(372, 795, 68, 22), page.view);
+        page.bottom = stack(CGRectMake(0, 823, 440, 22), page.view);
+        NSArray *lanes = @[page.left, page.left, page.right, page.bottom];
+        NSArray *names = @[@"作者", @"原生文案", @"分享", @"相关内容"];
+        for (NSInteger j = 0; j < 4; ++j) {
+            AWEBaseElementView *r = row(22, 300, lanes[j]);
+            labels[i][j] = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 60, 20)];
+            labels[i][j].text = names[j];
+            [r addSubview:labels[i][j]];
+        }
+        [page.view layoutIfNeeded];
+        AWEStoryProgressContainerView *story = [[AWEStoryProgressContainerView alloc] initWithFrame:CGRectMake(0,850,440,23)];
+        strips[i] = [[UIView alloc] initWithFrame:CGRectMake(10,10,420,3)];
+        [story addSubview:strips[i]];
+        [page.view addSubview:story];
+        DKStoryIndicatorLayout(story);
+    }
+    DKProgressOffsetRefreshDock();
+    fixtureDockVisual.frame = CGRectMake(196, 942.53, 46, 2.3);
+    DKProgressOffsetRefreshDock(); // second HUD is still outside the warm viewport
+    CGFloat positions[] = {1390, 1440, 1400};
+    CGFloat previous[2][5] = {0};
+    NSUInteger beforeCallbacks = fixturePagingCallbacks;
+    for (NSInteger k = 0; k < 3; ++k) {
+        table.contentOffset = CGPointMake(0, positions[k]);
+        // The Dock is stationary throughout. Only a native paging callback occurs.
+        [(id<UIScrollViewDelegate>)delegate scrollViewDidScroll:table];
+        for (NSInteger i = 0; i < 2; ++i) {
+            CGFloat trackBottom = CGRectGetMaxY([strips[i] convertRect:strips[i].bounds toView:surface]);
+            CGFloat localBottom = CGRectGetMaxY([strips[i] convertRect:strips[i].bounds toView:pages[i].view]);
+            expect(near(localBottom, 942.53 - 12), @"incoming and outgoing pages share the settled Dock pose");
+            CGFloat maxText = -CGFLOAT_MAX;
+            for (NSInteger j = 0; j < 4; ++j) {
+                CGFloat bottom = dockContentBottom(surface, labels[i][j]);
+                maxText = MAX(maxText, bottom);
+                if (k) expect(near(bottom - previous[i][j], positions[k - 1] - positions[k]),
+                              @"author, caption, right control and related row travel with their cell");
+                previous[i][j] = bottom;
+            }
+            expect(near(trackBottom - 3 - maxText, 12), @"native page travel preserves photo caption clearance");
+            if (k) expect(near(trackBottom - previous[i][4], positions[k - 1] - positions[k]), @"progress follows native page travel exactly once");
+            previous[i][4] = trackBottom;
+        }
+    }
+    [(id<UIScrollViewDelegate>)delegate scrollViewDidEndDecelerating:table];
+    expect(fixturePagingCallbacks == beforeCallbacks + 4, @"paging adapter forwards every native callback once");
+    for (NSInteger i = 0; i < 2; ++i) {
+        [pages[i] willMoveToParentViewController:nil];
+        [pages[i].view removeFromSuperview];
+        [pages[i] removeFromParentViewController];
+    }
+    fixtureDockPage = fixtureAdjacentDockPage = nil;
+    fixtureDockEnabled = NO;
+    fixtureDockVisual = nil;
+    fixtureImmersiveTable = nil;
     [surface removeFromSuperview];
 }
 
@@ -1295,15 +1416,99 @@ static void unmountSmartSceneController(UIViewController *controller) {
     [controller removeFromParentViewController];
 }
 
+// Exercise the real setIsDisplaying: hook, row mount/bind and text observers.
+static void runLightweightPagingTests(FixtureSmartFeedOwner *owner, FixtureFeedTable *table,
+                                      FixtureController *oldPage, FixtureBadgeRow *oldBadge) {
+    oldPage.model.itemID = @"991";
+    FixtureController *next = [FixtureController new];
+    next.model = [FixtureSmartModel new];
+    next.model.itemID = @"992";
+    next.isPreload = YES;
+    mountSmartSceneController(next, owner, table);
+    next.bottom = [[AWEElementStackView alloc] initWithFrame:CGRectMake(0, 0, 220, 90)];
+    [next.view addSubview:next.bottom];
+    FixtureBadgeRow *badge = [FixtureBadgeRow new];
+    badge.element = [AWEPlayInteractionTagsElementV2 new];
+    UILabel *title = [UILabel new];
+    [badge addSubview:title];
+    [next.bottom addArrangedSubview:badge];
+    title.text = @"推荐抖音精选内容";
+    expect(badge.hidden && oldBadge.hidden
+           && DKSmartCleanPlaybackPageInWindow(table.window) == oldPage,
+           @"late binding in an incoming cell hides its matching badge before playback ownership changes");
+
+    FixtureBadgeRow *mixed = [FixtureBadgeRow new];
+    mixed.element = [AWEPlayInteractionTagsElementV2 new];
+    UILabel *other = [UILabel new];
+    other.text = @"普通作者标签";
+    [mixed addSubview:other];
+    UIControl *chip = [[UIControl alloc] initWithFrame:CGRectMake(0, 0, 110, 24)];
+    UILabel *count = [[UILabel alloc] initWithFrame:chip.bounds];
+    [chip addSubview:count];
+    [mixed addSubview:chip];
+    [next.bottom addArrangedSubview:mixed];
+    count.text = @"共 8 人推荐";
+    expect(!mixed.hidden && other.alpha == 1 && chip.alpha == 0,
+           @"a mixed incoming row masks only the confirmed count chip");
+    chip.alpha = 0.7;
+    CAPropertyAnimation *hold = (id)[chip.layer animationForKey:@"DYe.cleanLeafOpacity"];
+    expect(hold.isAdditive && !mixed.hidden && other.alpha == 1,
+           @"native alpha writes cannot remove the presentation hold from a mixed chip");
+    DKSmartCleanApplyModeSelection(NSUserDefaults.standardUserDefaults, DKSmartCleanModeImmersive);
+    DKPlaybackCleanApplyStack(next.bottom);
+    expect(badge.hidden && [chip.layer animationForKey:@"DYe.cleanLeafOpacity"]
+           && DKSmartCleanRuleForView(badge, @"feed.like").visibility == DKSmartCleanVisibilityInherit
+           && DKSmartCleanRuleForView(badge, @"feed.caption").visibility == DKSmartCleanVisibilityInherit
+           && !DKSmartCleanIsImmersiveCoreActiveForPage(next),
+           @"only persistent badges extend to an immersive neighbour, never its caption or like action");
+    oldPage.isDisplaying = NO;
+    expect(oldBadge.hidden && badge.hidden, @"leaving an immersive cell preserves persistent badges");
+    oldPage.isDisplaying = YES;
+    DKSmartCleanApplyModeSelection(NSUserDefaults.standardUserDefaults, DKSmartCleanModeLight);
+    oldPage.isDisplaying = NO;
+    expect(oldBadge.hidden && badge.hidden, @"outgoing hide notification preserves both badges immediately");
+    DKSmartCleanFeedSetTransitioning(table, YES);
+    DKPlaybackCleanRowDidLayout(badge);
+    DKPlaybackCleanRowDidLayout(oldBadge);
+    oldPage.isDisplaying = YES; // cancelled swipe
+    DKSmartCleanFeedSetTransitioning(table, NO);
+    expect(oldBadge.hidden && badge.hidden && DKSmartCleanPlaybackPageInWindow(table.window) == oldPage,
+           @"cancelled paging keeps matching rows hidden and preserves native ownership");
+
+    DKSmartCleanFeedSetTransitioning(table, YES);
+    oldPage.isDisplaying = NO;
+    owner.currentInteractionController = next;
+    next.isPreload = NO;
+    next.isDisplaying = YES;
+    DKSmartCleanFeedSetTransitioning(table, NO);
+    expect(oldBadge.hidden && badge.hidden && DKSmartCleanPlaybackPageInWindow(table.window) == next,
+           @"committed paging keeps outgoing and incoming row presentation while changing active ownership");
+    count.text = @"朋友分享";
+    title.text = @"作者置顶";
+    expect(!badge.hidden && !mixed.hidden && ![chip.layer animationForKey:@"DYe.cleanLeafOpacity"]
+           && near(chip.alpha, 0.7), @"legitimate label reuse restores the latest native chip value");
+    ((FixtureSmartModel *)oldPage.model).referString = @"general_search";
+    DKPlaybackCleanRowDidLayout(oldBadge);
+    expect(!oldBadge.hidden, @"an ineligible bound model in the same table restores its former badge");
+    ((FixtureSmartModel *)oldPage.model).referString = nil;
+    DKPlaybackCleanRowDidLayout(oldBadge);
+    expect(oldBadge.hidden, @"the previous cell can rejoin the verified feed policy");
+    unmountSmartSceneController(next);
+    owner.currentInteractionController = oldPage;
+    oldPage.isDisplaying = YES;
+}
+
 static void runSmartCleanSceneTests(UIViewController *host) {
     NSUserDefaults *store = NSUserDefaults.standardUserDefaults;
     NSString *domain = NSBundle.mainBundle.bundleIdentifier;
     NSDictionary *saved = [store persistentDomainForName:domain];
+    AWEFeedContainerViewController *feed = [AWEFeedContainerViewController new];
+    mountSmartSceneController(feed, host, host.view);
     FixtureSmartFeedOwner *owner = [FixtureSmartFeedOwner new];
     FixtureFeedTable *table = [[FixtureFeedTable alloc] initWithFrame:host.view.bounds style:UITableViewStylePlain];
     owner.view = table;
     owner.tableView = (id)table;
-    mountSmartSceneController(owner, host, host.view);
+    mountSmartSceneController(owner, feed, feed.view);
     FixtureController *page = [FixtureController new];
     mountSmartSceneController(page, owner, table);
     FixtureSmartModel *model = [FixtureSmartModel new];
@@ -1334,6 +1539,31 @@ static void runSmartCleanSceneTests(UIViewController *host) {
         expect(DKSmartCleanCurrentScene() == DKSmartCleanSceneHome
                && DKSmartCleanRuleForView(target, @"feed.featured-recommendation").visibility == DKSmartCleanVisibilityHide,
                @"a displaying video in the selected recommended table resolves as Home");
+
+        feed.topBarContainer = [AWEFeedTopBarContainer new];
+        [feed.view addSubview:feed.topBarContainer];
+        UIView *search = [UIView new];
+        [feed.topBarContainer addSubview:search];
+        CGAffineTransform hostTransform = CGAffineTransformMakeTranslation(3, -6);
+        feed.topBarContainer.transform = hostTransform;
+        DKFeedTopChromeApplyDockPose(target.window, target, 0.5, 0);
+        CGFloat topLift = UIAccessibilityIsReduceMotionEnabled() ? 0 : 1.5;
+        expect(near(feed.topBarContainer.transform.ty, -6 + topLift)
+               && search.alpha == 1 && feed.topBarContainer.alpha == 1,
+               @"top navigation follows the same Dock sample without changing brightness");
+        DKFeedTopChromeApplyDockPose(target.window, target, 1, 0);
+        expect(CGAffineTransformEqualToTransform(hostTransform, feed.topBarContainer.transform),
+               @"compact endpoint restores native navigation coordinates");
+        DKFeedTopChromeApplyDockPose(target.window, target, 0.5, -2);
+        feed.isRefreshDragging = YES;
+        DKFeedTopChromeApplyDockPose(target.window, target, 0.5, -2);
+        expect(CGAffineTransformEqualToTransform(hostTransform, feed.topBarContainer.transform),
+               @"native pull-to-refresh immediately resumes ownership of the header");
+        feed.isRefreshDragging = NO;
+        DKFeedTopChromeApplyDockPose(target.window, target, 0.5, 2);
+        DKFeedTopChromeApplyDockPose(target.window, nil, 0, 0);
+        expect(CGAffineTransformEqualToTransform(hostTransform, feed.topBarContainer.transform),
+               @"tearing down the Dock restores the host transform");
 
         DKSmartCleanApplyModeSelection(store, DKSmartCleanModeLight);
         AWEElementStackView *lateStack = [[AWEElementStackView alloc] initWithFrame:CGRectMake(0, 0, 150, 30)];
@@ -1386,6 +1616,7 @@ static void runSmartCleanSceneTests(UIViewController *host) {
         DKSmartCleanApplyMasterEnabled(store, YES);
         flushUI();
         expect(lateRow.hidden, @"turning Lightweight on applies the stored mode");
+        runLightweightPagingTests(owner, table, page, lateRow);
         DKSmartCleanPageDidDisappear(page);
         DKSmartCleanFeedOwnerDidSettle(owner);
         mountSmartSceneController(comment, host, host.view);
@@ -1472,6 +1703,13 @@ static void runSmartCleanSceneTests(UIViewController *host) {
         expect(DKSmartCleanIsImmersiveCoreActiveForView(target)
                && DKSmartCleanRuleForView(target, @"feed.like").visibility == DKSmartCleanVisibilityHide,
                @"confirmed playing and idle enters immersion");
+        DKSmartCleanRule searchRule = DKSmartCleanRuleForView(search, @"feed.search");
+        expect(feed.topBarContainer.alpha == 0 && search.alpha == 1
+               && DKSmartCleanInheritsChromeFade(search, searchRule, @"feed.search"),
+               @"immersive search inherits exactly one fade from the mounted top bar");
+        DKSmartCleanRule badgeRule = DKSmartCleanRuleForView(lateRow, @"feed.recommend-count");
+        expect(!DKSmartCleanInheritsChromeFade(lateRow, badgeRule, @"feed.recommend-count"),
+               @"persistent chip protection remains independent of immersive reveal");
         AWEDPlayerProgressContainerView *chromeProgress = [AWEDPlayerProgressContainerView new];
         AWELandscapeFeedEntryView *fullscreen = [AWELandscapeFeedEntryView new];
         UIView *subtitle = [UIView new];
@@ -1484,6 +1722,10 @@ static void runSmartCleanSceneTests(UIViewController *host) {
         expect(fullscreen.alpha == 0, @"host opacity writes cannot flash a currently suppressed control");
         DKSmartCleanWindowSetTouching(target.window, YES);
         expect(DKSmartCleanStateForPage(page) == DKCleanTemporarilyRevealed, @"touch-down reveals immediately");
+        [chromeProgress setNeedsLayout];
+        [chromeProgress layoutIfNeeded];
+        expect(chromeProgress.alpha == 0 && DKSmartCleanChromeTransitionPending(),
+               @"a native layout between touch and coordinated reveal cannot flash the progress track");
         DKSmartCleanWindowSetTouching(target.window, NO);
         advance(0.05);
         expect(chromeProgress.alpha == 1 && fabs(fullscreen.alpha - 0.65) < 0.001 && subtitle.alpha == 1,
@@ -1682,6 +1924,7 @@ static void runSmartCleanSceneTests(UIViewController *host) {
         fixtureImmersiveTable = nil;
         unmountSmartSceneController(page);
         unmountSmartSceneController(owner);
+        unmountSmartSceneController(feed);
     }
 }
 
@@ -1931,6 +2174,7 @@ static void runTests(UIViewController *host) {
     [page removeFromParentViewController];
     runDynamicDockSpacingTests(host);
     runDynamicDockNoRelatedBarSpacingTests(host);
+    runFeedCellHandoff(host);
     runDynamicDockAntiJitterTests(host);
 }
 

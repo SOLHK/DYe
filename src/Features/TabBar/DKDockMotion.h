@@ -29,11 +29,18 @@ typedef struct {
     double rawY, pullY, directionAnchor, sampleTime, fingerVelocity, fingerAcceleration;
     double previousSampleInterval, sampleInterval, sampleStart, sampleElapsed, previousTargetDelta;
     double releaseSpeed, coastVelocity, releaseStrain, visualTime, lastInputTime;
-    int siriai, held, direction, bridgingJump;
+    int siriai, held, direction;
 } DKDockMotion;
 
 static inline double DKDockLimit(double value, double low, double high) {
     return fmax(low, fmin(value, high));
+}
+
+// The top navigation follows the published pose with a small excursion. Both
+// expanded and compact rest positions coincide with the host's original frame.
+static inline double DKDockTopBarTranslation(double progress, double shellY) {
+    double p = DKDockLimit(progress, 0.0, 1.0);
+    return 6.0 * p * (1.0 - p) + 0.8 * tanh(shellY / 4.0);
 }
 
 // Display timestamps identify actual refreshes. A predicted target timestamp
@@ -102,20 +109,17 @@ static inline void DKDockTrackProgress(DKDockMotion *m, double dt) {
         target -= DKDockLimit((target - m->sampleStart) * remaining, -0.012, 0.012);
     }
     double gap = target - p->x;
-    double aMax = m->siriai ? 1750.0 : 2000.0;
-    double vMax = m->siriai ? 38.0 : 42.0;
-    if (m->bridgingJump) {
-        // The 42pt host pan can first be delivered at its endpoint. In that
-        // case there were no intervening touch samples to transport. Traverse
-        // that one missing segment on the existing display driver.
-        dt = fmin(dt, 1.0 / 30.0);
-        aMax = m->siriai ? 205.0 : 240.0;
-        vMax = m->siriai ? 9.5 : 11.0;
-        double stoppingSpeed = 2.0 * fabs(gap) / (dt + sqrt(dt * dt + 2.0 * fabs(gap) / aMax));
-        vMax = fmin(vMax, stoppingSpeed);
-    }
-    double distance = fmax(0.0, gap >= 0.0 ? 1.10 - p->x : p->x + 0.11);
-    double brakeV = 2.0 * distance / (dt + sqrt(dt * dt + 2.0 * distance / aMax));
+    // Bound *every* short input packet by a continuous travel budget. A feed
+    // pan can deliver two partial strokes in the same refresh; their aggregate
+    // must look the same as one stroke. The line travels substantially farther
+    // than the TikTok capsule in both width and height.
+    dt = fmin(dt, 1.0 / 30.0);
+    double aMax = m->siriai ? 205.0 : 240.0;
+    double vMax = m->siriai ? 6.3 : 10.25;
+    double braking = m->siriai ? 280.0 : 340.0;
+    if (gap * p->v < 0) aMax = braking;
+    double distance = fabs(gap);
+    double brakeV = 2.0 * distance / (dt + sqrt(dt * dt + 2.0 * distance / braking));
     double limit = fmin(vMax, brakeV);
     double wanted = gap * (-expm1(-dt / (m->siriai ? 0.0024 : 0.0019))) / dt;
     wanted = DKDockLimit(wanted, -limit, limit);
@@ -123,7 +127,6 @@ static inline void DKDockTrackProgress(DKDockMotion *m, double dt) {
     p->v += DKDockLimit(wanted - p->v, -aMax * dt, aMax * dt);
     p->a = (p->v - previous) / dt;
     p->x += p->v * dt;
-    if (fabs(target - p->x) < 0.012 && fabs(p->v) < 2.5) m->bridgingJump = 0;
 }
 
 static inline void DKDockMotionReset(DKDockMotion *m, int siriai, double progress) {
@@ -163,7 +166,6 @@ static inline void DKDockMotionBegin(DKDockMotion *m, double presentedProgress,
     m->held = 1;
     m->rawY = m->pullY = m->fingerVelocity = m->fingerAcceleration = m->sampleTime = 0.0;
     m->directionAnchor = 0.0;
-    m->bridgingJump = 0;
     m->previousSampleInterval = m->sampleInterval = m->previousTargetDelta = 0.0;
     m->sampleElapsed = 0.0;
     m->lastInputTime = m->visualTime;
@@ -187,12 +189,6 @@ static inline void DKDockMotionInput(DKDockMotion *m, double macroTarget, double
     m->fingerAcceleration = DKDockLimit((m->fingerVelocity - last) / dt, -18000.0, 18000.0);
     double target = DKDockLimit(macroTarget, -0.06, 1.05);
     double change = target - m->macroGoal;
-    if ((fabs(change) > 0.60 || (m->sampleTime == 0.0 && fabs(change) > 0.45))
-        && fabs(target - m->progress.x) > 0.45) {
-        m->bridgingJump = 1;
-    } else if (change * m->previousTargetDelta < 0.0) {
-        m->bridgingJump = 0;
-    }
     double interval = m->sampleTime > 0.0 ? sampleTimestamp - m->sampleTime : 0.0;
     m->sampleInterval = (interval >= 1.0 / 240.0 && interval <= 1.0 / 24.0
                          && fabs(interval - m->previousSampleInterval) < 0.25 * interval

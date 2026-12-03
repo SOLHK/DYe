@@ -702,7 +702,7 @@ static void check_rendered_material(void) {
                 CHECK(!DKFeedDirectPanClaimsTouch(0.025, y));
                 DKFeedPanDecision d = DKFeedPanStep(&pan, 0.025, y, 0, 0, model.frame.progress, 0);
                 CHECK(d.action == DKFeedPanActionNone);
-                double target = DKFeedDirectMacroTarget(&pan, d, y, siri);
+                double target = DKFeedDirectMacroTarget(&pan, d, siri);
                 DKDockMotionInput(&model, target, y, 0, 0.32, (i + 1) / 120.0);
                 DKDockFrame f = DKDockMotionStep(&model, 1.0 / 120.0);
                 CHECK(f.progress == 0 && f.fingerY == y);
