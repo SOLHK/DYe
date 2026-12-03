@@ -54,6 +54,8 @@ jobs:
           "$RUNNER_TEMP/siriai-dock-motion-test"
           cc -std=c11 -Wall -Wextra -Werror -pedantic tests/dock_refinement_test.c -lm -o "$RUNNER_TEMP/dock-refinement-test"
           "$RUNNER_TEMP/dock-refinement-test"
+          cc -std=c11 -Wall -Wextra -Werror -pedantic tests/topbar_motion_test.c -lm -o "$RUNNER_TEMP/topbar-motion-test"
+          "$RUNNER_TEMP/topbar-motion-test"
 
       - name: Check progress and Dock spacing geometry
         run: |

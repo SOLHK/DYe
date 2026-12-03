@@ -17,7 +17,9 @@
 #import "DKGlassGuard.h"
 #import "DKAdjustRange.h"
 #import "DKKeys.h"
+#import "DKSmartCleanChrome.h"
 #import "DKTopBarGlassMetrics.h"
+#import "DKTopBarMotionController.h"
 #import "DKTopChannelCapsule.h"
 #import "DKUtils.h"
 #import "DKVideoStyleSurface.h"
@@ -89,8 +91,10 @@ static void DKTopBarGlassPlaceCircle(AWEHPTopBarCTAItemView *item, CGFloat cente
         objc_setAssociatedObject(item, &kDKTopBarGlassCircleKey, circle, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [item insertSubview:circle atIndex:0];
     }
-    CGRect frame = CGRectMake(centerX - diameter / 2.0, CGRectGetMidY(item.bounds) - diameter / 2.0, diameter, diameter);
-    if (!CGRectEqualToRect(circle.frame, frame)) circle.frame = frame;
+    CGRect bounds = CGRectMake(0.0, 0.0, diameter, diameter);
+    CGPoint center = CGPointMake(centerX, CGRectGetMidY(item.bounds));
+    if (!CGRectEqualToRect(circle.bounds, bounds)) circle.bounds = bounds;
+    if (!CGPointEqualToPoint(circle.center, center)) circle.center = center;
     DKTopBarGlassApplyMaterial(circle, material, nil, YES);
     DKVideoStyleApplyDarkInk(item.customView, material.matte);
     DKAdjustTransform(item.customView, CGAffineTransformMakeScale(diameter / kDKTopBarGlassBaseHeight,
@@ -138,6 +142,8 @@ static DKTopBarGlassMetrics DKTopBarGlassCurrentMetrics(AWEFeedTopBarContainer *
 }
 
 static void DKTopBarGlassTeardown(AWEFeedTopBarContainer *container) API_AVAILABLE(ios(26.0)) {
+    // 先释放顶栏动态收缩 transform 与透明度，再写回配置与移除玻璃，避免残余形变。
+    DKTopBarMotionTeardown(container);
     // 写回配置可能同步触发布局，先清状态，重入时直接返回。
     objc_setAssociatedObject(container, &kDKTopBarGlassStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     AWEFeedMultiTabSegmentedControl *control = container.segmentControlView;
@@ -155,6 +161,7 @@ static void DKTopBarGlassSync(AWEFeedTopBarContainer *container) API_AVAILABLE(i
     if (!container) return;
     if (!DKTopBarGlassEnabled()) {
         if (objc_getAssociatedObject(container, &kDKTopBarGlassStateKey)) DKTopBarGlassTeardown(container);
+        else DKTopBarMotionTeardown(container);
         return;
     }
     // 下面的布局与 updateConfig: 可能同步回到这里，重入时由外层这一轮收尾。
@@ -211,11 +218,34 @@ static void DKTopBarGlassSync(AWEFeedTopBarContainer *container) API_AVAILABLE(i
     [capsule applyMaterial:material];
     [capsule layoutCapsuleFrame:capsuleFrame pillHeight:metrics.height - kDKTopBarGlassCapsuleInset * 2.0];
 
+    CGFloat containerW = CGRectGetWidth(container.bounds);
+    CGFloat containerH = CGRectGetHeight(container.bounds);
+    CGFloat restCapW = CGRectGetWidth(capsuleFrame) > 1.0 ? CGRectGetWidth(capsuleFrame) : metrics.capsuleWidth;
+    DKTopBarRestMetrics rest = {
+        .containerWidth = containerW,
+        .containerHeight = containerH > 1.0 ? containerH : metrics.height,
+        .capsuleX = (containerW - restCapW) * 0.5,
+        .capsuleWidth = restCapW,
+        .capsuleHeight = metrics.height,
+        .leftCenterX = metrics.leftCenterX,
+        .rightCenterX = containerW - metrics.leftCenterX,
+        .circleDiameter = metrics.height,
+        .hasLeft = (left != nil && !left.isHidden) ? 1 : 0,
+        .hasRight = (right != nil && !right.isHidden) ? 1 : 0,
+    };
+    UIView *leftCircle = left ? objc_getAssociatedObject(left, &kDKTopBarGlassCircleKey) : nil;
+    UIView *rightCircle = right ? objc_getAssociatedObject(right, &kDKTopBarGlassCircleKey) : nil;
+    DKTopBarMotionSyncContainer(container, left, leftCircle, right, rightCircle,
+                                control, capsule.capsuleView, capsule.pillView,
+                                scrollView.superview, control.rightNavigationArrowView,
+                                rest, control.isLightTheme, capsule.refreshTipProgress);
+
     objc_setAssociatedObject(container, &kDKTopBarGlassStateKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 static void DKTopBarGlassSetRefreshTip(AWEFeedContainerViewController *controller, CGFloat progress) API_AVAILABLE(ios(26.0)) {
     AWEFeedTopBarContainer *container = controller.topBarContainer;
+    DKTopBarMotionSetRefreshTipProgress(progress);
     CGFloat tipWidth = controller.refreshLabelV2.intrinsicContentSize.width + kDKTopBarGlassRefreshTipPadding * 2.0;
     [DKTopBarGlassCapsule(container.segmentControlView) setRefreshTipProgress:progress
         tipWidth:fmin(tipWidth, DKTopBarGlassCurrentMetrics(container).maxCapsuleWidth)];
@@ -295,6 +325,7 @@ NSString *DKTopBarGlassStatus(void) {
                 left ? NSStringFromCGRect(left.frame) : @"无", right ? NSStringFromCGRect(right.frame) : @"无",
                 pill ? NSStringFromCGRect(pill.frame) : @"无", pill.isHidden];
         }
+        [out appendString:DKTopBarMotionStatus()];
     }
     return out;
 }
@@ -310,8 +341,19 @@ NSString *DKTopBarGlassStatus(void) {
 
 - (void)didMoveToWindow {
     %orig;
-    if (!self.window) return;
+    if (!self.window) {
+        if (@available(iOS 26.0, *)) DKTopBarMotionTeardown(self);
+        return;
+    }
     if (@available(iOS 26.0, *)) DKTopBarGlassSync(self);
+}
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    if (!DKSmartCleanChromeIsHidden(self)) {
+        UIView *hit = nil;
+        if (DKTopBarMotionHandleHitTest(self, point, event, &hit)) return hit;
+    }
+    return %orig;
 }
 
 %end

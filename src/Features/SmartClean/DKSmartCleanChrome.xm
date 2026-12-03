@@ -4,6 +4,7 @@
 #import "DKDebugInspector.h"
 #import "DKDockMotion.h"
 #import "DKTabBarPagePan.h"
+#import "DKTopBarMotionController.h"
 #import "DKViewAdjust.h"
 #import "DouyinHeaders.h"
 #import <objc/runtime.h>
@@ -58,6 +59,7 @@ void DKFeedTopChromeApplyDockPose(UIWindow *window, UIView *container, CGFloat p
     UIView *top = owner.topBarContainer;
     if (top.window != window || binding.tabs.selectedViewController != binding.selected
         || owner.isRefreshDragging || UIAccessibilityIsReduceMotionEnabled()
+        || DKTopBarMotionIsActive()
         || DKSmartCleanCommentIsActiveInWindow(window)) top = nil;
     if (binding.moved != top) {
         DKAdjustSetDockTranslation(binding.moved, 0);

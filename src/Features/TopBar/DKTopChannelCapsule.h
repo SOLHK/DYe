@@ -70,6 +70,8 @@ API_AVAILABLE(ios(26.0))
 /// 是否正在长按拖选；期间拦下原生长按打开频道排序面板。
 @property (class, nonatomic, readonly) BOOL dragging;
 
+@property (nonatomic, readonly) UIView *capsuleView;
+
 @property (nonatomic, readonly) UIView *pillView;
 
 @property (nonatomic, readonly) CGFloat refreshTipProgress;

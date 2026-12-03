@@ -43,6 +43,7 @@
 #import "DKKeys.h"
 #import "DKRefreshRateCoordinator.h"
 #import "DKSettings.h"
+#import "DKTopBarMotionController.h"
 #import "DKUtils.h"
 #import "DKVideoStyleSurface.h"
 #import "DKViewAdjust.h"
@@ -2201,7 +2202,7 @@ static void DKGlassUpdateRimArcPaths(CAShapeLayer *topArc, CAShapeLayer *botArc,
         || fabs(cachedSize->height - bounds.size.height) > 0.1;
     BOOL softChanged = fabs(*cachedSoft - cornerSoftness) > 0.01;
     BOOL body = topArc == gTikTokTopRimLayer;
-    BOOL bendChanged = body && fabs(bend - gDockRimBend) > 0.10;
+    BOOL bendChanged = body && fabs(bend - gDockRimBend) > 0.18;
     if (!sizeChanged && !softChanged && !bendChanged && topArc.path && botArc.path) return;
     if (body) gDockRimBend = bend;
 
@@ -2458,9 +2459,9 @@ static void DKGlassApplyDockOptics(DKTikTokLiquidOptics optics, BOOL lightPage, 
     CALayer *shadow = matte ? matteShadow : (liftShadow ? gDockEdgeShadow : nil);
     if (!shadow) return;
     float opacity = (float)fmin(0.22, (matte ? 0.08 : 0.0) + optics.shadowOpacity);
-    if (fabs(shadow.shadowOpacity - opacity) > 0.002) shadow.shadowOpacity = opacity;
-    if (fabs(shadow.shadowRadius - optics.shadowRadius) > 0.05) shadow.shadowRadius = optics.shadowRadius;
-    if (fabs(shadow.shadowOffset.height - optics.shadowOffsetY) > 0.05)
+    if (fabs(shadow.shadowOpacity - opacity) > 0.004) shadow.shadowOpacity = opacity;
+    if (fabs(shadow.shadowRadius - optics.shadowRadius) > 0.40) shadow.shadowRadius = optics.shadowRadius;
+    if (fabs(shadow.shadowOffset.height - optics.shadowOffsetY) > 0.25)
         shadow.shadowOffset = CGSizeMake(0.0, optics.shadowOffsetY);
 }
 
@@ -3204,6 +3205,7 @@ static void DKGlassUpdate(AWENormalModeTabBar *douyinBar) API_AVAILABLE(ios(26.0
             if (syncAction == DKFeedTabSyncResetSnap) gHasDockPose = NO;
             // 仍在屏上的实例沿最后一帧展开，方向混合和形变张力随新弹簧自然归零。
             DKGlassTabBarSetFeedCompact(NO, syncAction == DKFeedTabSyncResetAnimate);
+            DKTopBarMotionSetCompact(NO, syncAction == DKFeedTabSyncResetAnimate);
         } else {
             // 冷启动首次挂载或 selectedViewController 晚就绪时，绝不打断已开始的视频流首滑。
             if (selectedTab && !gFeedSelectedTab) gFeedSelectedTab = selectedTab;
@@ -3256,6 +3258,7 @@ static void DKGlassUpdate(AWENormalModeTabBar *douyinBar) API_AVAILABLE(ios(26.0
 }
 
 void DKGlassTabBarRefresh(void) {
+    DKTopBarMotionRefresh();
     AWENormalModeTabBar *bar = gDouyinBar;
     if (!bar) return;
     if (@available(iOS 26.0, *)) DKGlassUpdate(bar);
@@ -3730,6 +3733,7 @@ UIView *DKGlassTabBarCollapsedHitView(void) {
                 DKPlaybackOverlayRefresh();
                 DKProgressUnderlineRefresh();
                 DKPlaybackCleanRefresh();
+                DKTopBarMotionRefresh();
                 AWENormalModeTabBar *bar = gDouyinBar;
                 if (@available(iOS 26.0, *)) {
                     if (!bar) return;

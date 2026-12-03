@@ -220,6 +220,10 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
     return self;
 }
 
+- (UIView *)capsuleView {
+    return _capsule;
+}
+
 - (UIView *)pillView {
     return _pill;
 }
@@ -306,14 +310,14 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
     [self syncChannelLabelInk];
 }
 
-// 下拉提示期间胶囊以频道内容的中心向两端加宽。
+// 下拉提示期间胶囊以频道内容的中心向两端加宽；写 bounds + center 兼容非单位 transform（顶栏动态收缩）。
 - (void)placeCapsule {
     CGFloat baseWidth = CGRectGetWidth(_capsuleBaseFrame);
     CGFloat width = baseWidth + fmax(0.0, _refreshTipWidth - baseWidth) * _refreshTipProgress;
-    CGRect frame = _capsuleBaseFrame;
-    frame.origin.x = CGRectGetMidX(_capsuleBaseFrame) - width / 2.0;
-    frame.size.width = width;
-    if (!CGRectEqualToRect(_capsule.frame, frame)) _capsule.frame = frame;
+    CGRect bounds = CGRectMake(0.0, 0.0, width, CGRectGetHeight(_capsuleBaseFrame));
+    CGPoint center = CGPointMake(CGRectGetMidX(_capsuleBaseFrame), CGRectGetMidY(_capsuleBaseFrame));
+    if (!CGRectEqualToRect(_capsule.bounds, bounds)) _capsule.bounds = bounds;
+    if (!CGPointEqualToPoint(_capsule.center, center)) _capsule.center = center;
 }
 
 - (void)setRefreshTipProgress:(CGFloat)progress tipWidth:(CGFloat)tipWidth {

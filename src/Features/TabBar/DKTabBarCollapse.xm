@@ -15,6 +15,7 @@
 #import "DKUtils.h"
 #import "DKVideoFeedTable.h"
 #import "DKProgressOffset.h"
+#import "DKTopBarMotionController.h"
 #import "DouyinHeaders.h"
 #import <objc/runtime.h>
 
@@ -41,17 +42,40 @@ DKTabBarCollapseSide DKTabBarCollapseCurrentSide(void) {
 
 #pragma mark - 上下滑判定
 
-static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
-    UIView *host = DKGlassBarHostCurrent();
+static BOOL DKFeedCanTrackTable(UITableView *table, BOOL wantDock, BOOL wantTop,
+                                BOOL *dockReadyOut, BOOL *topReadyOut, BOOL *waitingForMount) {
     *waitingForMount = NO;
-    if (!table.window || !table.isScrollEnabled
-        || (host.window && table.window != host.window)) return NO;
-    for (UIView *view = host.window ? host : nil; view; view = view.superview) {
-        if (view.isHidden || view.alpha <= 0.01) return NO;
-    }
+    if (dockReadyOut) *dockReadyOut = NO;
+    if (topReadyOut) *topReadyOut = NO;
+    if (!table.window || !table.isScrollEnabled) return NO;
     if (!DKVideoFeedTableIsSelectedRoot(table, waitingForMount)) return NO;
-    *waitingForMount = !host.window || !DKGlassTabBarFeedReady();
-    return !*waitingForMount;
+
+    BOOL dockReady = NO;
+    if (wantDock) {
+        UIView *host = DKGlassBarHostCurrent();
+        if (host.window == table.window && DKGlassTabBarFeedReady()) {
+            BOOL visible = YES;
+            for (UIView *view = host; view; view = view.superview) {
+                if (view.isHidden || view.alpha <= 0.01) { visible = NO; break; }
+            }
+            dockReady = visible;
+        }
+    }
+    BOOL topReady = NO;
+    if (wantTop) {
+        UIView *top = DKTopBarMotionContainerCurrent();
+        if (top.window == table.window && DKTopBarMotionFeedReady()) {
+            BOOL visible = YES;
+            for (UIView *view = top; view; view = view.superview) {
+                if (view.isHidden || view.alpha <= 0.01) { visible = NO; break; }
+            }
+            topReady = visible;
+        }
+    }
+    if (dockReadyOut) *dockReadyOut = dockReady;
+    if (topReadyOut) *topReadyOut = topReady;
+    *waitingForMount = !(dockReady || topReady);
+    return (dockReady || topReady);
 }
 
 static void DKFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision decision, DKTabBarCollapseSide side,
@@ -63,6 +87,17 @@ static void DKFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision decis
     CGFloat target = macro ? DKFeedDockTrackingTarget(state, side == DKTabBarCollapseSideSiriai) : state->anchorProgress;
     NSTimeInterval sampledAt = touch.window == window && touch.timestamp > 0 ? touch.timestamp : CACurrentMediaTime();
     DKGlassTabBarUpdateFeedDragMotion(target, translation.y, velocity, [pan locationInView:window].x, sampledAt);
+}
+
+static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision decision, DKTopBarCollapseMode mode,
+                                     CGPoint translation, CGFloat velocity, UIPanGestureRecognizer *pan,
+                                     UIWindow *window, UITouch *touch) {
+    BOOL macro = decision.action == DKFeedPanActionUpdate;
+    if (!macro && !DKFeedVerticalContact(translation.x, translation.y)
+        && (fabs(translation.x) >= 0.12 || fabs(translation.y) >= 0.12)) return;
+    CGFloat target = macro ? DKFeedDockTrackingTarget(state, mode == DKTopBarCollapseModeSiriai) : state->anchorProgress;
+    NSTimeInterval sampledAt = touch.window == window && touch.timestamp > 0 ? touch.timestamp : CACurrentMediaTime();
+    DKTopBarMotionUpdateFeedDrag(target, translation.y, velocity, [pan locationInView:window].x, sampledAt);
 }
 
 // 圆键档位与非视频流根页（消息、个人主页、商城、双列流等）使用旁听手势；
@@ -85,7 +120,11 @@ static void DKFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision decis
     __weak UIScrollView *_pageScrollView;
     __weak UIScrollView *_pageOuterScrollView;
     DKTabBarCollapseSide _feedSide;
+    DKTopBarCollapseMode _feedTopMode;
+    BOOL _feedDrivingDock;
+    BOOL _feedDrivingTop;
     DKFeedPanState _feedState;
+    DKFeedPanState _topFeedState;
     CGPoint _feedPanOrigin;
     CGFloat _feedStartOffsetY;
     CGFloat _pageOuterStartOffsetY;
@@ -97,27 +136,33 @@ static void DKFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision decis
     CGPoint _contactOrigin;
     NSTimeInterval _contactTime;
     CGFloat _contactProgress;
+    CGFloat _contactTopProgress;
     BOOL _contactDriving, _contactCaught;
+    BOOL _contactDrivingTop, _contactTopCaught;
 }
 
 - (void)endContact {
-    BOOL release = _contactDriving;
+    BOOL releaseDock = _contactDriving;
+    BOOL releaseTop = _contactDrivingTop;
     _contactDriving = _contactCaught = NO;
+    _contactDrivingTop = _contactTopCaught = NO;
     _contact = nil;
     _contactTable = nil;
-    if (release) DKGlassTabBarEndFeedDrag(DKGlassTabBarFeedCompact(), 0, YES);
+    if (releaseDock) DKGlassTabBarEndFeedDrag(DKGlassTabBarFeedCompact(), 0, YES);
+    if (releaseTop) DKTopBarMotionEndFeedDrag(DKTopBarMotionIsCompact(), 0, YES);
 }
 
 - (void)observeContactInWindow:(UIWindow *)window event:(UIEvent *)event {
     UITouch *touch = _contact;
     if (!touch) {
-        if (_contactDriving) [self endContact];
+        if (_contactDriving || _contactDrivingTop) [self endContact];
         return;
     }
     if (event.type != UIEventTypeTouches || (touch.window != window && _contactTable.window != window)) return;
     UITableView *table = _contactTable;
+    BOOL anyReady = DKGlassTabBarFeedReady() || DKTopBarMotionFeedReady();
     if (touch.phase == UITouchPhaseEnded || touch.phase == UITouchPhaseCancelled
-        || table.window != window || [event touchesForWindow:window].count != 1 || !DKGlassTabBarFeedReady()) {
+        || table.window != window || [event touchesForWindow:window].count != 1 || !anyReady) {
         [self endContact];
         return;
     }
@@ -128,23 +173,34 @@ static void DKFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision decis
     CGPoint point = [touch locationInView:window];
     CGFloat dx = point.x - _contactOrigin.x, dy = point.y - _contactOrigin.y;
     if (fabs(dx) > 3 && !DKFeedVerticalContact(dx, dy)) { [self endContact]; return; }
-    if (!_contactDriving && !DKFeedVerticalContact(dx, dy)) return;
+    if (!_contactDriving && !_contactDrivingTop && !DKFeedVerticalContact(dx, dy)) return;
     for (UIGestureRecognizer *gesture in touch.gestureRecognizers) {
         if (gesture.state == UIGestureRecognizerStateBegan || gesture.state == UIGestureRecognizerStateChanged) {
             [self endContact];
             return;
         }
     }
-    if (!_contactDriving) {
-        if (!DKGlassTabBarBeginFeedDrag(_contactOrigin, &_contactCaught)) return;
-        _contactDriving = YES;
-        _contactProgress = DKGlassTabBarCurrentFeedShown();
+    if (!_contactDriving && !_contactDrivingTop) {
+        if (DKGlassTabBarFeedReady() && DKGlassTabBarBeginFeedDrag(_contactOrigin, &_contactCaught)) {
+            _contactDriving = YES;
+            _contactProgress = DKGlassTabBarCurrentFeedShown();
+        }
+        if (DKTopBarMotionFeedReady() && DKTopBarMotionBeginFeedDrag(_contactOrigin, &_contactTopCaught)) {
+            _contactDrivingTop = YES;
+            _contactTopProgress = DKTopBarMotionCurrentShown();
+        }
+        if (!_contactDriving && !_contactDrivingTop) return;
     }
     CGFloat velocity = (point.y - [touch previousLocationInView:window].y) / (touch.timestamp - _contactTime);
     _contactTime = touch.timestamp;
     // Only load the material here. The table's pan owns paging, release
-    // intent and any permanent change of Dock endpoint.
-    DKGlassTabBarUpdateFeedDragMotion(_contactProgress, dy, velocity, point.x, touch.timestamp);
+    // intent and any permanent change of Dock/TopBar endpoint.
+    if (_contactDriving) {
+        DKGlassTabBarUpdateFeedDragMotion(_contactProgress, dy, velocity, point.x, touch.timestamp);
+    }
+    if (_contactDrivingTop) {
+        DKTopBarMotionUpdateFeedDrag(_contactTopProgress, dy, velocity, point.x, touch.timestamp);
+    }
 }
 
 - (void)resetFeedGesture {
@@ -162,7 +218,11 @@ static void DKFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision decis
     _pageTouchAllowed = NO;
     _feedPendingFromChanged = NO;
     _feedSide = DKTabBarCollapseSideOff;
+    _feedTopMode = DKTopBarCollapseModeOff;
+    _feedDrivingDock = NO;
+    _feedDrivingTop = NO;
     _feedState = (DKFeedPanState){0};
+    _topFeedState = (DKFeedPanState){0};
     _feedPanOrigin = CGPointZero;
     _feedStartOffsetY = 0;
     _pageOuterStartOffsetY = 0;
@@ -176,7 +236,7 @@ static void DKFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision decis
 }
 
 - (BOOL)hasActiveFeedPan {
-    if (_contactDriving && _contact) return YES;
+    if ((_contactDriving || _contactDrivingTop) && _contact) return YES;
     UIPanGestureRecognizer *pan = _feedPan;
     if (!pan) return NO;
     UIGestureRecognizerState state = pan.state;
@@ -184,7 +244,7 @@ static void DKFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision decis
 }
 
 - (void)reconcileStaleFeedPan {
-    if (_contactDriving && !_contact) [self endContact];
+    if ((_contactDriving || _contactDrivingTop) && !_contact) [self endContact];
     UIPanGestureRecognizer *active = _feedPan;
     if (active) {
         UIGestureRecognizerState state = active.state;
@@ -202,16 +262,21 @@ static void DKFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision decis
     }
 }
 
-- (void)finishFeedPanCompact:(BOOL)compact cancelReturn:(BOOL)cancelReturn velocity:(CGFloat)velocityY {
+- (void)finishFeedPanDockCompact:(BOOL)dockCompact dockCancel:(BOOL)dockCancel dockVelocity:(CGFloat)dockVel
+                      topCompact:(BOOL)topCompact topCancel:(BOOL)topCancel topVelocity:(CGFloat)topVel {
+    BOOL driveDock = _feedDrivingDock;
+    BOOL driveTop = _feedDrivingTop;
     [self resetFeedGesture];
-    DKGlassTabBarEndFeedDrag(compact, velocityY, cancelReturn);
+    if (driveDock) DKGlassTabBarEndFeedDrag(dockCompact, dockVel, dockCancel);
+    if (driveTop) DKTopBarMotionEndFeedDrag(topCompact, topVel, topCancel);
 }
 
 - (void)cancelFeedPan:(UIPanGestureRecognizer *)pan {
     if (pan == _contactTable.panGestureRecognizer) [self endContact];
     if (_feedPendingPan == pan) [self resetFeedGesture];
     if (_feedPan != pan) return;
-    [self finishFeedPanCompact:(_feedState.startedCompact != 0) cancelReturn:YES velocity:0.0];
+    [self finishFeedPanDockCompact:(_feedState.startedCompact != 0) dockCancel:YES dockVelocity:0.0
+                        topCompact:(_topFeedState.startedCompact != 0) topCancel:YES topVelocity:0.0];
 }
 
 - (void)handleFeedPan:(UIPanGestureRecognizer *)pan {
@@ -219,6 +284,10 @@ static void DKFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision decis
     UITableView *table = (UITableView *)pan.view;
     UIGestureRecognizerState state = pan.state;
     DKTabBarCollapseSide side = DKTabBarCollapseCurrentSide();
+    DKTopBarCollapseMode topMode = DKTopBarCollapseResolvedMode();
+    BOOL wantDock = DKTabBarCollapseUsesFeedMotion(side);
+    BOOL wantTop = (topMode != DKTopBarCollapseModeOff);
+    BOOL wantAny = wantDock || wantTop;
     // 清理陈旧的跨页/后台挂起残留手势，防止阻塞当前视频表的首次滑动。
     if (_feedPan && _feedPan != pan) {
         UIGestureRecognizerState activeState = _feedPan.state;
@@ -227,64 +296,90 @@ static void DKFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision decis
         }
     }
     if (state == UIGestureRecognizerStateBegan) {
-        if (!DKTabBarCollapseUsesFeedMotion(side) || (_feedPan && _feedPan != pan)) return;
+        if (!wantAny || (_feedPan && _feedPan != pan)) return;
         if (_feedPan == pan) {
-            [self finishFeedPanCompact:(_feedState.startedCompact != 0) cancelReturn:YES velocity:0.0];
+            [self finishFeedPanDockCompact:(_feedState.startedCompact != 0) dockCancel:YES dockVelocity:0.0
+                                topCompact:(_topFeedState.startedCompact != 0) topCancel:YES topVelocity:0.0];
         }
         _feedPendingPan = pan;
         _feedPendingWindow = table.window;
         _feedSide = side;
+        _feedTopMode = topMode;
         _feedStartOffsetY = table.contentOffset.y;
         _feedPendingFromChanged = NO;
     } else if (state == UIGestureRecognizerStateChanged
                && !_feedPan && !_feedPendingPan
-               && DKTabBarCollapseUsesFeedMotion(side) && table.window) {
+               && wantAny && table.window) {
         // 起手事件被冷启动挂载或瞬态重置打断时，在同一次拖动的 Changed 帧自动接续。
         _feedPendingPan = pan;
         _feedPendingWindow = table.window;
         _feedSide = side;
+        _feedTopMode = topMode;
         _feedStartOffsetY = table.contentOffset.y;
         _feedPendingFromChanged = YES;
     }
     if (_feedPendingPan == pan) {
         if ((state != UIGestureRecognizerStateBegan && state != UIGestureRecognizerStateChanged && state != UIGestureRecognizerStateEnded)
-            || side != _feedSide || table.window != _feedPendingWindow) {
+            || side != _feedSide || topMode != _feedTopMode || table.window != _feedPendingWindow) {
             [self resetFeedGesture];
             return;
         }
         BOOL waitingForMount = NO;
-        if (!DKFeedCanTrackTable(table, &waitingForMount)) {
+        BOOL dockReady = NO, topReady = NO;
+        if (!DKFeedCanTrackTable(table, wantDock, wantTop, &dockReady, &topReady, &waitingForMount)) {
             if (state == UIGestureRecognizerStateEnded) [self resetFeedGesture];
             return;
         }
         // 起手时页面或玻璃尚未挂好，可由同一原生拖动的 Changed/Ended 接续；接手正在运行的弹簧时不断帧。
-        BOOL handoff = _contactDriving && _contactTable == table;
-        if (!handoff) [self endContact];
-        BOOL caughtMotion = handoff && _contactCaught;
+        BOOL handoffDock = dockReady && _contactDriving && _contactTable == table;
+        BOOL handoffTop = topReady && _contactDrivingTop && _contactTable == table;
+        if (!handoffDock && !handoffTop) [self endContact];
+        BOOL caughtDock = handoffDock && _contactCaught;
+        BOOL caughtTop = handoffTop && _contactTopCaught;
         CGPoint currentTranslation = [pan translationInView:table.window];
         CGPoint location = [pan locationInView:table.window];
         CGPoint origin = location;
         origin.x -= currentTranslation.x;
         origin.y -= currentTranslation.y;
-        if (!handoff && !DKGlassTabBarBeginFeedDrag(origin, &caughtMotion)) {
+
+        BOOL driveDock = handoffDock;
+        if (dockReady && !handoffDock) {
+            driveDock = DKGlassTabBarBeginFeedDrag(origin, &caughtDock);
+        }
+        BOOL driveTop = handoffTop;
+        if (topReady && !handoffTop) {
+            driveTop = DKTopBarMotionBeginFeedDrag(origin, &caughtTop);
+        }
+        if (!driveDock && !driveTop) {
             if (state == UIGestureRecognizerStateEnded) [self resetFeedGesture];
             return;
         }
+        BOOL anyCaught = (driveDock && caughtDock) || (driveTop && caughtTop);
         BOOL anchorOrigin = (state != UIGestureRecognizerStateEnded)
-            && (caughtMotion || (_feedPendingFromChanged && fabs(currentTranslation.y) > DKFeedDragStroke));
+            && (anyCaught || (_feedPendingFromChanged && fabs(currentTranslation.y) > DKFeedDragStroke));
         _feedPendingPan = nil;
         _feedPendingWindow = nil;
         _feedPendingFromChanged = NO;
         _feedPan = pan;
-        DKGlassTabBarSetFeedPaging(table, YES);
-        BOOL startedCompact = DKGlassTabBarFeedCompact();
-        DKFeedPanReset(&_feedState, startedCompact ? 1 : 0, caughtMotion ? 1 : 0,
-                       DKGlassTabBarCurrentFeedShown());
+        _feedDrivingDock = driveDock;
+        _feedDrivingTop = driveTop;
+        if (driveDock) {
+            DKGlassTabBarSetFeedPaging(table, YES);
+            BOOL startedCompact = DKGlassTabBarFeedCompact();
+            DKFeedPanReset(&_feedState, startedCompact ? 1 : 0, caughtDock ? 1 : 0,
+                           DKGlassTabBarCurrentFeedShown());
+        }
+        if (driveTop) {
+            BOOL topStartedCompact = DKTopBarMotionIsCompact();
+            DKFeedPanReset(&_topFeedState, topStartedCompact ? 1 : 0, caughtTop ? 1 : 0,
+                           DKTopBarMotionCurrentShown());
+        }
         _feedPanOrigin = anchorOrigin ? currentTranslation : CGPointZero;
-        if (handoff) {
+        if (handoffDock || handoffTop) {
             _feedPanOrigin = CGPointMake(currentTranslation.x - (location.x - _contactOrigin.x),
                                          currentTranslation.y - (location.y - _contactOrigin.y));
-            _contactDriving = NO; // same spring, now owned by the native pan
+            if (handoffDock) _contactDriving = NO; // same spring, now owned by the native pan
+            if (handoffTop) _contactDrivingTop = NO;
         }
         [self endContact];
     }
@@ -292,8 +387,10 @@ static void DKFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision decis
     if (_feedPan != pan) return;
     // 起手已检查当前根表。切页、原生覆盖和视图离窗会走重置入口，不在每帧遍历控制器。
     UIWindow *window = table.window;
+    BOOL dockInvalid = _feedDrivingDock && (side != _feedSide || window != DKGlassBarHostCurrent().window);
+    BOOL topInvalid = _feedDrivingTop && (topMode != _feedTopMode || window != DKTopBarMotionContainerCurrent().window);
     if (state == UIGestureRecognizerStateCancelled || state == UIGestureRecognizerStateFailed
-        || side != _feedSide || !window || window != DKGlassBarHostCurrent().window || !table.isScrollEnabled) {
+        || !window || !table.isScrollEnabled || dockInvalid || topInvalid) {
         [self cancelFeedPan:pan];
         return;
     }
@@ -304,22 +401,58 @@ static void DKFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision decis
     translation.y -= _feedPanOrigin.y;
     CGFloat rawVelY = [pan velocityInView:window].y;
     CGFloat scrollDeltaY = table.contentOffset.y - _feedStartOffsetY;
-    DKFeedPanDecision decision = DKFeedPanStep(&_feedState,
-        translation.x, translation.y, rawVelY, scrollDeltaY,
-        DKGlassTabBarCurrentFeedShown(), ended ? 1 : 0);
-    if (ended) decision = DKFeedDockEndDecision(&_feedState, decision, DKGlassTabBarCurrentFeedShown(),
-                                                _feedSide == DKTabBarCollapseSideSiriai);
-    switch (decision.action) {
-        case DKFeedPanActionNone:
-        case DKFeedPanActionUpdate:
-            DKFeedSubmitPanSample(&_feedState, decision, _feedSide, translation, rawVelY, pan, window, _panTouch);
-            break;
-        case DKFeedPanActionCancel:
-            [self finishFeedPanCompact:(decision.targetCompact != 0) cancelReturn:YES velocity:(ended ? rawVelY : 0.0)];
-            break;
-        case DKFeedPanActionCommit:
-            [self finishFeedPanCompact:(decision.targetCompact != 0) cancelReturn:NO velocity:(CGFloat)decision.releaseVelocityY];
-            break;
+
+    DKFeedPanDecision dockDec = { DKFeedPanActionNone, _feedState.startedCompact, 0.0, 0.0, 0.0 };
+    if (_feedDrivingDock) {
+        dockDec = DKFeedPanStep(&_feedState, translation.x, translation.y, rawVelY, scrollDeltaY,
+                                DKGlassTabBarCurrentFeedShown(), ended ? 1 : 0);
+        if (ended) {
+            dockDec = DKFeedDockEndDecision(&_feedState, dockDec, DKGlassTabBarCurrentFeedShown(),
+                                            _feedSide == DKTabBarCollapseSideSiriai);
+        }
+    }
+    DKFeedPanDecision topDec = { DKFeedPanActionNone, _topFeedState.startedCompact, 0.0, 0.0, 0.0 };
+    if (_feedDrivingTop) {
+        topDec = DKFeedPanStep(&_topFeedState, translation.x, translation.y, rawVelY, scrollDeltaY,
+                               DKTopBarMotionCurrentShown(), ended ? 1 : 0);
+        if (ended) {
+            topDec = DKFeedDockEndDecision(&_topFeedState, topDec, DKTopBarMotionCurrentShown(),
+                                           _feedTopMode == DKTopBarCollapseModeSiriai);
+        }
+    }
+
+    if (ended) {
+        BOOL dockCancel = (dockDec.action != DKFeedPanActionCommit);
+        CGFloat dockVel = dockCancel ? rawVelY : (CGFloat)dockDec.releaseVelocityY;
+        BOOL topCancel = (topDec.action != DKFeedPanActionCommit);
+        CGFloat topVel = topCancel ? rawVelY : (CGFloat)topDec.releaseVelocityY;
+        [self finishFeedPanDockCompact:(dockDec.targetCompact != 0) dockCancel:dockCancel dockVelocity:dockVel
+                            topCompact:(topDec.targetCompact != 0) topCancel:topCancel topVelocity:topVel];
+        return;
+    }
+
+    if (_feedDrivingDock) {
+        if (dockDec.action == DKFeedPanActionCancel || dockDec.action == DKFeedPanActionCommit) {
+            _feedDrivingDock = NO;
+            DKGlassTabBarEndFeedDrag(dockDec.targetCompact != 0,
+                                     dockDec.action == DKFeedPanActionCommit ? (CGFloat)dockDec.releaseVelocityY : 0.0,
+                                     dockDec.action != DKFeedPanActionCommit);
+        } else {
+            DKFeedSubmitPanSample(&_feedState, dockDec, _feedSide, translation, rawVelY, pan, window, _panTouch);
+        }
+    }
+    if (_feedDrivingTop) {
+        if (topDec.action == DKFeedPanActionCancel || topDec.action == DKFeedPanActionCommit) {
+            _feedDrivingTop = NO;
+            DKTopBarMotionEndFeedDrag(topDec.targetCompact != 0,
+                                      topDec.action == DKFeedPanActionCommit ? (CGFloat)topDec.releaseVelocityY : 0.0,
+                                      topDec.action != DKFeedPanActionCommit);
+        } else {
+            DKTopFeedSubmitPanSample(&_topFeedState, topDec, _feedTopMode, translation, rawVelY, pan, window, _panTouch);
+        }
+    }
+    if (!_feedDrivingDock && !_feedDrivingTop) {
+        [self resetFeedGesture];
     }
 }
 
@@ -328,6 +461,7 @@ static void DKFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision decis
     UIGestureRecognizerState state = pan.state;
     UIView *hostView = pan.view;
     UIWindow *window = hostView.window;
+    DKTopBarCollapseMode topMode = DKTopBarCollapseResolvedMode();
     if (_feedPan && _feedPan != pan) {
         UIGestureRecognizerState activeState = _feedPan.state;
         if (activeState != UIGestureRecognizerStateBegan && activeState != UIGestureRecognizerStateChanged) {
@@ -339,11 +473,13 @@ static void DKFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision decis
     if (state == UIGestureRecognizerStateBegan) {
         if (!_pageTouchAllowed || !window || (_feedPan && _feedPan != pan)) return;
         if (_feedPan == pan) {
-            [self finishFeedPanCompact:(_feedState.startedCompact != 0) cancelReturn:YES velocity:0.0];
+            [self finishFeedPanDockCompact:(_feedState.startedCompact != 0) dockCancel:YES dockVelocity:0.0
+                                topCompact:(_topFeedState.startedCompact != 0) topCancel:YES topVelocity:0.0];
         }
         _feedPendingPan = pan;
         _feedPendingWindow = window;
         _feedSide = side;
+        _feedTopMode = topMode;
         _feedStartOffsetY = _pageScrollView ? _pageScrollView.contentOffset.y : 0.0;
         _pageOuterStartOffsetY = _pageOuterScrollView ? _pageOuterScrollView.contentOffset.y : 0.0;
         _feedPendingFromChanged = NO;
@@ -353,6 +489,7 @@ static void DKFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision decis
         _feedPendingPan = pan;
         _feedPendingWindow = window;
         _feedSide = side;
+        _feedTopMode = topMode;
         _feedStartOffsetY = _pageScrollView ? _pageScrollView.contentOffset.y : 0.0;
         _pageOuterStartOffsetY = _pageOuterScrollView ? _pageOuterScrollView.contentOffset.y : 0.0;
         _feedPendingFromChanged = YES;
@@ -367,24 +504,39 @@ static void DKFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision decis
             [self resetFeedGesture];
             return;
         }
-        BOOL caughtMotion = NO;
+        BOOL caughtDock = NO;
+        BOOL caughtTop = NO;
         CGPoint currentTranslation = [pan translationInView:window];
         CGPoint origin = [pan locationInView:window];
         origin.x -= currentTranslation.x;
         origin.y -= currentTranslation.y;
-        if (!DKGlassTabBarBeginFeedDrag(origin, &caughtMotion)) {
+        BOOL driveDock = DKGlassTabBarBeginFeedDrag(origin, &caughtDock);
+        BOOL driveTop = (topMode != DKTopBarCollapseModeOff)
+            && DKTopBarMotionContainerCurrent().window == window
+            && DKTopBarMotionBeginFeedDrag(origin, &caughtTop);
+        if (!driveDock && !driveTop) {
             if (state == UIGestureRecognizerStateEnded) [self resetFeedGesture];
             return;
         }
+        BOOL anyCaught = (driveDock && caughtDock) || (driveTop && caughtTop);
         BOOL anchorOrigin = (state != UIGestureRecognizerStateEnded)
-            && (caughtMotion || (_feedPendingFromChanged && fabs(currentTranslation.y) > DKFeedDragStroke));
+            && (anyCaught || (_feedPendingFromChanged && fabs(currentTranslation.y) > DKFeedDragStroke));
         _feedPendingPan = nil;
         _feedPendingWindow = nil;
         _feedPendingFromChanged = NO;
         _feedPan = pan;
-        BOOL startedCompact = DKGlassTabBarFeedCompact();
-        DKFeedPanReset(&_feedState, startedCompact ? 1 : 0, caughtMotion ? 1 : 0,
-                       DKGlassTabBarCurrentFeedShown());
+        _feedDrivingDock = driveDock;
+        _feedDrivingTop = driveTop;
+        if (driveDock) {
+            BOOL startedCompact = DKGlassTabBarFeedCompact();
+            DKFeedPanReset(&_feedState, startedCompact ? 1 : 0, caughtDock ? 1 : 0,
+                           DKGlassTabBarCurrentFeedShown());
+        }
+        if (driveTop) {
+            BOOL topStartedCompact = DKTopBarMotionIsCompact();
+            DKFeedPanReset(&_topFeedState, topStartedCompact ? 1 : 0, caughtTop ? 1 : 0,
+                           DKTopBarMotionCurrentShown());
+        }
         _feedPanOrigin = anchorOrigin ? currentTranslation : CGPointZero;
     }
 
@@ -400,8 +552,9 @@ static void DKFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision decis
     }
 
     UIView *host = DKGlassBarHostCurrent();
+    BOOL topInvalid = _feedDrivingTop && (topMode != _feedTopMode || window != DKTopBarMotionContainerCurrent().window);
     if (state == UIGestureRecognizerStateCancelled || state == UIGestureRecognizerStateFailed
-        || side != _feedSide || !window || window != host.window) {
+        || side != _feedSide || !window || window != host.window || topInvalid) {
         [self cancelFeedPan:pan];
         return;
     }
@@ -422,22 +575,57 @@ static void DKFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision decis
         if (fabs(outerDelta) > fabs(scrollDeltaY)) scrollDeltaY = outerDelta;
     }
 
-    DKFeedPanDecision decision = DKFeedPanStep(&_feedState,
-        translation.x, translation.y, rawVelY, scrollDeltaY,
-        DKGlassTabBarCurrentFeedShown(), ended ? 1 : 0);
-    if (ended) decision = DKFeedDockEndDecision(&_feedState, decision, DKGlassTabBarCurrentFeedShown(),
-                                                _feedSide == DKTabBarCollapseSideSiriai);
-    switch (decision.action) {
-        case DKFeedPanActionNone:
-        case DKFeedPanActionUpdate:
-            DKFeedSubmitPanSample(&_feedState, decision, _feedSide, translation, rawVelY, pan, window, _panTouch);
-            break;
-        case DKFeedPanActionCancel:
-            [self finishFeedPanCompact:(decision.targetCompact != 0) cancelReturn:YES velocity:(ended ? rawVelY : 0.0)];
-            break;
-        case DKFeedPanActionCommit:
-            [self finishFeedPanCompact:(decision.targetCompact != 0) cancelReturn:NO velocity:(CGFloat)decision.releaseVelocityY];
-            break;
+    DKFeedPanDecision dockDec = { DKFeedPanActionNone, _feedState.startedCompact, 0.0, 0.0, 0.0 };
+    if (_feedDrivingDock) {
+        dockDec = DKFeedPanStep(&_feedState, translation.x, translation.y, rawVelY, scrollDeltaY,
+                                DKGlassTabBarCurrentFeedShown(), ended ? 1 : 0);
+        if (ended) {
+            dockDec = DKFeedDockEndDecision(&_feedState, dockDec, DKGlassTabBarCurrentFeedShown(),
+                                            _feedSide == DKTabBarCollapseSideSiriai);
+        }
+    }
+    DKFeedPanDecision topDec = { DKFeedPanActionNone, _topFeedState.startedCompact, 0.0, 0.0, 0.0 };
+    if (_feedDrivingTop) {
+        topDec = DKFeedPanStep(&_topFeedState, translation.x, translation.y, rawVelY, scrollDeltaY,
+                               DKTopBarMotionCurrentShown(), ended ? 1 : 0);
+        if (ended) {
+            topDec = DKFeedDockEndDecision(&_topFeedState, topDec, DKTopBarMotionCurrentShown(),
+                                           _feedTopMode == DKTopBarCollapseModeSiriai);
+        }
+    }
+
+    if (ended) {
+        BOOL dockCancel = (dockDec.action != DKFeedPanActionCommit);
+        CGFloat dockVel = dockCancel ? rawVelY : (CGFloat)dockDec.releaseVelocityY;
+        BOOL topCancel = (topDec.action != DKFeedPanActionCommit);
+        CGFloat topVel = topCancel ? rawVelY : (CGFloat)topDec.releaseVelocityY;
+        [self finishFeedPanDockCompact:(dockDec.targetCompact != 0) dockCancel:dockCancel dockVelocity:dockVel
+                            topCompact:(topDec.targetCompact != 0) topCancel:topCancel topVelocity:topVel];
+        return;
+    }
+
+    if (_feedDrivingDock) {
+        if (dockDec.action == DKFeedPanActionCancel || dockDec.action == DKFeedPanActionCommit) {
+            _feedDrivingDock = NO;
+            DKGlassTabBarEndFeedDrag(dockDec.targetCompact != 0,
+                                     dockDec.action == DKFeedPanActionCommit ? (CGFloat)dockDec.releaseVelocityY : 0.0,
+                                     dockDec.action != DKFeedPanActionCommit);
+        } else {
+            DKFeedSubmitPanSample(&_feedState, dockDec, _feedSide, translation, rawVelY, pan, window, _panTouch);
+        }
+    }
+    if (_feedDrivingTop) {
+        if (topDec.action == DKFeedPanActionCancel || topDec.action == DKFeedPanActionCommit) {
+            _feedDrivingTop = NO;
+            DKTopBarMotionEndFeedDrag(topDec.targetCompact != 0,
+                                      topDec.action == DKFeedPanActionCommit ? (CGFloat)topDec.releaseVelocityY : 0.0,
+                                      topDec.action != DKFeedPanActionCommit);
+        } else {
+            DKTopFeedSubmitPanSample(&_topFeedState, topDec, _feedTopMode, translation, rawVelY, pan, window, _panTouch);
+        }
+    }
+    if (!_feedDrivingDock && !_feedDrivingTop) {
+        [self resetFeedGesture];
     }
 }
 
@@ -473,6 +661,8 @@ static void DKFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision decis
     if (!bar.window || bar.isHidden || bar.alpha < 0.01 || [touch.view isDescendantOfView:bar]) return NO;
     UIView *plusKey = DKGlassPlusKeyCurrent();
     if (plusKey && [touch.view isDescendantOfView:plusKey]) return NO;
+    UIView *topBar = DKTopBarMotionIsActive() ? DKTopBarMotionContainerCurrent() : nil;
+    if (topBar && [touch.view isDescendantOfView:topBar]) return NO;
 
     if (!DKTabBarCollapseUsesFeedMotion(side)) {
         for (UIView *view = touch.view; view; view = view.superview) {
@@ -509,7 +699,8 @@ static void DKFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision decis
                && ![view isKindOfClass:UIScrollView.class]
                && ![view isKindOfClass:%c(AWEFeedProgressSlider)]
                && ![view isKindOfClass:%c(AWEStoryProgressContainerView)]) view = view.superview;
-        if (table && view == table && table.scrollEnabled && DKGlassTabBarFeedReady()) {
+        if (table && view == table && table.scrollEnabled
+            && (DKGlassTabBarFeedReady() || DKTopBarMotionFeedReady())) {
             _contact = touch;
             _contactTable = table;
             _contactOrigin = locationInWindow;
@@ -673,13 +864,16 @@ static void DKTabBarCollapseEnsureFeedPan(AWEFeedTableView *table, BOOL forceRea
                 [gPanTarget resetFeedGesture];
             }
             DKGlassTabBarReconcileFeedIdle(NO);
+            DKTopBarMotionReconcileIdle(NO);
         }];
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
                                                         object:nil
                                                          queue:NSOperationQueue.mainQueue
                                                     usingBlock:^(__unused NSNotification *note) {
             [gPanTarget reconcileStaleFeedPan];
-            DKGlassTabBarReconcileFeedIdle(gPanTarget && [gPanTarget hasActiveFeedPan]);
+            BOOL active = gPanTarget && [gPanTarget hasActiveFeedPan];
+            DKGlassTabBarReconcileFeedIdle(active);
+            DKTopBarMotionReconcileIdle(active);
         }];
     }
 }

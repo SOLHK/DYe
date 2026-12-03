@@ -9,6 +9,7 @@
 #import "DKSettings.h"
 #import "DKTopBarAlpha.h"
 #import "DKTopBarGlass.h"
+#import "DKTopBarMotionController.h"
 
 static AWESettingItemModel *DKTopBarGlassSizeItem(NSString *key, NSString *title, NSString *message, NSString *info) {
     AWESettingItemModel *item = DKMakeAdjustSlider(key, title, message, ^(__unused NSInteger value) {
@@ -47,6 +48,27 @@ static AWESettingItemModel *DKTopBarGlassSizeItem(NSString *key, NSString *title
         return DKTopBarGlassSizeItem(DKKeyTopBarGlassLength, @"胶囊长度", @"100% 为默认长度。",
             @"在贴合频道内容的基础上缩短胶囊，放不下的频道可在胶囊内滑动查看；胶囊最长贴合全部频道。"
             @"需开启「顶栏液态玻璃」。");
+    });
+    DKSettingsRegister(DKKeyTopBarGlassCollapse, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeChoice(DKKeyTopBarGlassCollapse, @"动态收缩顶栏",
+                                                 @[ @"关闭", @"跟随底栏", @"tiktok交互", @"Siriai交互" ]);
+        DKSettingsOnChange(item, ^{
+            DKTopBarMotionRefresh();
+            DKTopBarGlassRefresh();
+        });
+        return DKSettingsWithInfo(item,
+            @"为顶栏「左圆钮 + 中间频道胶囊 + 右圆钮」启用三体对称液态收缩物理引擎："
+            @"「跟随底栏」自动同步底栏的 tiktok交互 或 Siriai交互；也可独立选择「tiktok交互」或「Siriai交互」，"
+            @"与底栏自由混搭（例如顶栏 Siriai交互 + 底栏 tiktok交互），不依赖开启底栏。"
+            @"需开启「顶栏外观」，仅 iPhone 可用。");
+    });
+    DKSettingsRegister(DKKeyTopBarSiriaiHideLine, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyTopBarSiriaiHideLine, @"收缩后隐藏顶栏短线",
+            @"顶栏 Siriai交互 收缩为顶部细条后，停留片刻自动淡隐，下拉视频流或点按顶部细条位置随时恢复。");
+        DKSettingsOnChange(item, ^{
+            DKTopBarMotionRefresh();
+        });
+        return item;
     });
 
     // 下标与 DKTopBarEntrance.xm 的显示模式一致：0 显示 / 1 隐藏 / 2 移除。

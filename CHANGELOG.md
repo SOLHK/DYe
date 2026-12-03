@@ -1,5 +1,15 @@
 # 更新日志
 
+## 2.0.2beta21
+
+- **修复 ProMotion 真机「全局 120Hz」未突破 60Hz 门限的问题（`DKRefreshRateCoordinator.m`）**：
+  - 针对抖音宿主磁盘 `Info.plist` 未声明 `CADisableMinimumFrameDurationOnPhone` 时 QuartzCore 在 iPhone 上将 `CADisplayLink` / `CAAnimation` 硬限在 60Hz 的根因，新增经 ABI 校验的 QuartzCore `highFrameRateReason` 协调（写入 UIKit ProMotion reason `0x0010002B` 并在关闭时精确恢复宿主原值）、iOS 18+ `UIUpdateLink` 前台更新周期协同、`NSBundle.mainBundle.infoDictionary` 不可变浅拷贝作用域补齐及启动期早期放行时序修复（60Hz 设备首次对账立即清零，不伪装能力）；诊断导出新增 `highFrameRateReason`、`UIUpdateLink` 及宿主 `AWEProMotionFPSBooster` 选择器采样，便于真机直接复核。
+- **修复 TikTok 动态底栏从最大化向最小化中段收起时的卡顿感（`DKSiriaiDockMotion.h`、`DKDockMotion.h`、`DKGlassTabBar.xm`）**：
+  - 平滑中段宽/高/纵向收束与早期弹性鼓胀曲线，消除中段（25% 行程处）底栏顶边向上倒冲 1.9pt 后再骤降的视觉顿挫，同时放宽 `shellY` 移交窗口、保留中段松手速度连续性并收紧逐帧阴影/描边无效重绘阈值。
+- **新增顶栏三体对称 TikTok / SiriAI 动态交互（`DKTopBarMotion.h`、`DKTopBarMotionController.m`、`DKTopBarGlass.xm`、`DKTabBarCollapse.xm`）**：
+  - 在「液态玻璃 (iOS26+) › 顶栏」新增「动态收缩顶栏」（关闭 / 跟随底栏 / tiktok交互 / Siriai交互）与「收缩后隐藏顶栏短线」，支持跟随底栏同步，也可与底栏任意独立混搭（如顶栏 Siriai交互 + 底栏 tiktok交互，或关闭底栏单独开启顶栏动态收缩）。
+  - 专为顶栏「左圆钮 + 中间频道胶囊 + 右圆钮」三体对称结构设计的独立物理引擎：全程保持严格水平镜像对称、1:1 正圆、零频道文字压扁与零圆钮-胶囊碰撞；TikTok 档紧凑上贴安全区且全程可点击，SiriAI 档两侧圆钮先沿镜像弧线向心融隐、中间胶囊收敛为顶部通透细条（支持点按/下拉恢复与自动隐藏），兼容下拉刷新提示、频道横向滚动、长按拖选与智能纯净。
+
 ## 2.0.2beta20
 
 - TikTok 与 SiriAI 动态 Dock 在快速拖动期间按目标速度前馈参与制动包络，区分正常高速连续拖动、稀疏触控包与异常大跨度输入，并消除直接拖底栏与视频流拖动的速度重复滤波。

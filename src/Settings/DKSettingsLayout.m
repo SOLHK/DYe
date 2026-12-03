@@ -13,6 +13,7 @@
 #import "DKSmartFeedFilter.h"
 #import "DKSmartPlayback.h"
 #import "DKTabBarCollapse.h"
+#import "DKTopBarMotion.h"
 #import "DKVideoQualityLogic.h"
 
 @implementation DKSettingsRow
@@ -385,6 +386,8 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
             DKRow(DKKeyTopBarSelectedStyle, @"ic_magic_outlined_20"),
             DKRow(DKKeyTopBarGlassHeight, @"ic_zoomout_outlined_20"),
             DKRow(DKKeyTopBarGlassLength, @"ic_zoomoutrectangle_outlined"),
+            DKRow(DKKeyTopBarGlassCollapse, @"ic_squaresplit_outlined_20"),
+            DKRow(DKKeyTopBarSiriaiHideLine, @"ic_squaresplit_outlined_20"),
         ]),
         DKSection(@"底栏", @[
             DKRow(DKKeyGlassTabBar, @"ic_module_outlined_20"),
@@ -684,6 +687,8 @@ NSArray<NSString *> *DKSettingsLayoutRequires(NSString *key) {
             DKKeyTopBarSelectedStyle:    @[ DKKeyTopBarGlass ],
             DKKeyTopBarGlassHeight:      @[ DKKeyTopBarGlass ],
             DKKeyTopBarGlassLength:      @[ DKKeyTopBarGlass ],
+            DKKeyTopBarGlassCollapse:    @[ DKKeyTopBarGlass ],
+            DKKeyTopBarSiriaiHideLine:   @[ DKKeyTopBarGlassCollapse ],
             DKKeyGlassTabBarSelectedStyle: @[ DKKeyGlassTabBar ],
             DKKeyGlassTabBarSelectedInk: @[ DKKeyGlassTabBar ],
             DKKeyAudioVizPosition:       @[ DKKeyGlassTabBar ],
@@ -795,6 +800,7 @@ NSArray<DKSettingsBlocker *> *DKSettingsLayoutBlockers(NSString *key) {
             DKKeyPlusIcon: @[ DKBlockNotEqual(DKKeyPlusStyle, 3, @"需先在「拍摄按钮」中选择「自定义图片」"),
                               DKBlockOn(DKKeyHidePlusButton, removedPlus) ],
             DKKeyGlassTabBarPlusSize: @[ DKBlockOn(DKKeyHidePlusButton, removedPlus) ],
+            DKKeyTopBarSiriaiHideLine: @[ DKBlockEqual(DKKeyTopBarGlassCollapse, DKTopBarCollapseModeTikTok, @"「tiktok交互」下无短线可隐藏") ],
             DKKeySiriaiHideLine: @[ DKBlockNotEqual(DKKeyGlassTabBarCollapse, DKTabBarCollapseSideSiriai, @"需先选择「Siriai交互」") ],
             DKKeyVideoOriginalWifiOnly: @[ DKBlockNotEqual(DKKeyVideoDefaultQuality, DKVideoQualityOriginalDirect, @"需先在「默认播放画质」中选择「原画直链」") ],
             DKKeyTabTitleHome: DKTitleBlockers(nil),

@@ -358,6 +358,10 @@ static NSString *const DKKeyTopBarSelectedStyle = @"DYKillerTopBarSelectedStyle"
 // 顶栏液态玻璃尺寸：圆钮与胶囊的统一高度（百分比）、胶囊长度（百分比）。
 static NSString *const DKKeyTopBarGlassHeight  = @"DYKillerTopBarGlassHeight";
 static NSString *const DKKeyTopBarGlassLength  = @"DYKillerTopBarGlassLength";
+// 顶栏动态收缩（单选，整数）：0 关闭 / 1 跟随底栏 / 2 tiktok交互 / 3 Siriai交互；仅 iPhone 生效。
+static NSString *const DKKeyTopBarGlassCollapse = @"DYKillerTopBarGlassCollapse";
+// 顶栏 Siriai 收缩为顶部细条后自动隐藏短线（独立开关，跟随底栏时与底栏隐藏短线任一开启即生效）。
+static NSString *const DKKeyTopBarSiriaiHideLine = @"DYKillerTopBarSiriaiHideLine";
 
 #pragma mark - 功能组：未读红点
 
