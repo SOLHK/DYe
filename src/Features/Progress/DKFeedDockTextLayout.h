@@ -11,4 +11,5 @@ CGRect DKFeedDockTextDrawingRect(UIView *view);
 - (void)applyWithLift:(CGFloat)lift;
 - (void)restore;
 - (NSString *)geometryDescription;
+- (NSString *(^)(void))geometryDescriptionSnapshot;
 @end

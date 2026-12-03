@@ -303,6 +303,21 @@ static void check_siriai_liquid_progress_spacing(void) {
 }
 
 int main(void) {
+    // The first two targets are the two TikTok endpoints. Include a late
+    // 2.063pt native inset change, pixel rounding, and the SiriAI short line.
+    const double tops[] = {873.0, 881.6, 873.0, 942.53, 881.6};
+    double translation = 0.0;
+    for (size_t i = 0; i < sizeof(tops)/sizeof(tops[0]); i++) {
+        double target = tops[i] - DKProgressDockGap;
+        double nativeBottom = round(target) + 2.063;
+        for (int pass = 0; pass < 3; ++pass) {
+            double drawn = nativeBottom + translation;
+            translation = DKProgressDockTrackTranslation(target, drawn, translation);
+            double actual = nativeBottom + translation;
+            expect(close_to(tops[i] - actual, 12), "observed slider bottom yields equal lower gap at either endpoint");
+            expect(close_to((actual - 2) - (target - 2 - 12), 12), "observed upper edge stays aligned to content");
+        }
+    }
     // 6037 export and the user's second-index screenshot were taken at
     // different moments. Losing this exact 15pt reservation accounts for
     // the extra 45 pixels of text travel relative to the photographed Dock.

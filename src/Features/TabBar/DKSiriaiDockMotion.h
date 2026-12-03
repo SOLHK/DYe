@@ -20,6 +20,10 @@ static const double DKFeedFlickProjection = 0.08;
 static const double DKFeedReverseFlickProjection = 0.045;
 static const double DKFeedScrollLockThreshold = 2.0;
 
+static inline int DKFeedVerticalContact(double dx, double dy) {
+    return isfinite(dx) && isfinite(dy) && fabs(dy) >= 0.12 && fabs(dy) > 1.35 * fabs(dx);
+}
+
 typedef struct {
     int direction;          // -1 = 上滑收起, +1 = 下拉展开, 0 = 未定方向
     int reversed;           // 拖动中途是否发生换向

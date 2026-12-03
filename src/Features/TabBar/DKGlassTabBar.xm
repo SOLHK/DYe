@@ -1918,6 +1918,7 @@ static CGFloat DKGlassFeedRestTarget(BOOL compact) {
 }
 
 static void DKGlassStartFeedDisplayLink(void);
+static void DKGlassPrepareFeedDisplayLink(void);
 
 static double gSiriaiBreathTakeoverScale = 1.0;
 static BOOL gFeedBarInteractive = YES;
@@ -2250,7 +2251,7 @@ static void DKGlassClearTikTokOptics(void) {
 //   彻底消除清透玻璃拖动时整块胶囊闪黑；
 // · 复用无 mask 的两条边缘轮廓；曲率变化超过缓存容差时更新路径，触点光斑沿同一轮廓移动；
 // · 静息时 opacity=0 且 hidden=YES；柔性粉雾档直接调制既有 matteLayer 的单层阴影。
-static void DKGlassApplyDockOptics(DKTikTokLiquidOptics optics, BOOL lightPage, CGFloat glassAlpha) {
+static void DKGlassApplyDockOptics(DKTikTokLiquidOptics optics, BOOL lightPage, CGFloat glassAlpha, BOOL exact) {
     DKDockFrame f = gDockMotion.frame;
     BOOL siri = gHostSide == DKTabBarCollapseSideSiriai;
     CGFloat activity = MIN(1.0, f.highlight) * glassAlpha;
@@ -2277,8 +2278,12 @@ static void DKGlassApplyDockOptics(DKTikTokLiquidOptics optics, BOOL lightPage, 
     float topOp = baseRim * (float)fmax(0.0, fmin(1.0, optics.topEdgeSheen));
     float botOp = baseRim * (float)fmax(0.0, fmin(1.0, optics.bottomEdgeSheen));
     BOOL wantRim = (topOp > 0.002f || botOp > 0.002f);
+    // Size the hidden surfaces as part of the initial resting layout. The
+    // first visible fraction of a point then only updates existing layers.
+    BOOL prepare = exact && !gNativeCoverActive && gBar.window != nil;
 
-    if (wantRim && gPlatter && CGRectGetWidth(gPlatter.bounds) > 1.0) {
+    BOOL hasPlatter = gPlatter && CGRectGetWidth(gPlatter.bounds) > 1.0;
+    if ((wantRim || prepare) && hasPlatter) {
         if (!gTikTokTopRimLayer) {
             gTikTokTopRimLayer = DKGlassMakeTikTokRimArcLayer();
             gTikTokBottomRimLayer = DKGlassMakeTikTokRimArcLayer();
@@ -2293,7 +2298,8 @@ static void DKGlassApplyDockOptics(DKTikTokLiquidOptics optics, BOOL lightPage, 
         CGFloat bend = f.centerStrain - 0.5 * (f.leftStrain + f.rightStrain);
         DKGlassUpdateRimArcPaths(gTikTokTopRimLayer, gTikTokBottomRimLayer, gPlatter.bounds,
                                  (CGFloat)optics.cornerSoftness, bend, &gTikTokRimBoundsSize, &gTikTokRimCornerSoft);
-    } else {
+    }
+    if (!wantRim || !hasPlatter) {
         if (gTikTokTopRimLayer && !gTikTokTopRimLayer.hidden) {
             gTikTokTopRimLayer.opacity = 0.0f;
             gTikTokTopRimLayer.hidden = YES;
@@ -2304,8 +2310,9 @@ static void DKGlassApplyDockOptics(DKTikTokLiquidOptics optics, BOOL lightPage, 
         }
     }
 
-    BOOL showPlusRim = wantRim && gPlusKey && !gPlusKey.isHidden && CGRectGetWidth(gPlusKey.bounds) > 1.0;
-    if (showPlusRim) {
+    BOOL hasPlus = !CGRectIsEmpty(gFeedCameraAtRest) && gPlusKey && !gPlusKey.isHidden && CGRectGetWidth(gPlusKey.bounds) > 1.0;
+    BOOL showPlusRim = wantRim && hasPlus;
+    if ((wantRim || prepare) && hasPlus) {
         if (!gTikTokPlusTopRimLayer) {
             gTikTokPlusTopRimLayer = DKGlassMakeTikTokRimArcLayer();
             gTikTokPlusBottomRimLayer = DKGlassMakeTikTokRimArcLayer();
@@ -2319,7 +2326,8 @@ static void DKGlassApplyDockOptics(DKTikTokLiquidOptics optics, BOOL lightPage, 
         }
         DKGlassUpdateRimArcPaths(gTikTokPlusTopRimLayer, gTikTokPlusBottomRimLayer, gPlusKey.bounds,
                                  (CGFloat)optics.cornerSoftness, 0.0, &gTikTokPlusRimBoundsSize, &gTikTokPlusRimCornerSoft);
-    } else {
+    }
+    if (!showPlusRim) {
         if (gTikTokPlusTopRimLayer && !gTikTokPlusTopRimLayer.hidden) {
             gTikTokPlusTopRimLayer.opacity = 0.0f;
             gTikTokPlusTopRimLayer.hidden = YES;
@@ -2351,11 +2359,11 @@ static void DKGlassApplyDockOptics(DKTikTokLiquidOptics optics, BOOL lightPage, 
         }
         BOOL topDirty = fabs((double)topOp - gTikTokLastTopOpacity) > 0.002;
         BOOL botDirty = fabs((double)botOp - gTikTokLastBotOpacity) > 0.002;
-        if (gTikTokTopRimLayer) {
+        if (hasPlatter && gTikTokTopRimLayer) {
             if (gTikTokTopRimLayer.hidden != (topOp <= 0.002f)) gTikTokTopRimLayer.hidden = (topOp <= 0.002f);
             if (topDirty || fabsf(gTikTokTopRimLayer.opacity - topOp) > 0.002f) gTikTokTopRimLayer.opacity = topOp;
         }
-        if (gTikTokBottomRimLayer) {
+        if (hasPlatter && gTikTokBottomRimLayer) {
             if (gTikTokBottomRimLayer.hidden != (botOp <= 0.002f)) gTikTokBottomRimLayer.hidden = (botOp <= 0.002f);
             if (botDirty || fabsf(gTikTokBottomRimLayer.opacity - botOp) > 0.002f) gTikTokBottomRimLayer.opacity = botOp;
         }
@@ -2376,9 +2384,9 @@ static void DKGlassApplyDockOptics(DKTikTokLiquidOptics optics, BOOL lightPage, 
         gTikTokLastBotOpacity = 0.0;
     }
 
-    BOOL liftShadow = !matte && gHostSide == DKTabBarCollapseSideFeed && optics.shadowOpacity > 0.002
-        && gPlatter && !CGRectIsEmpty(gDockPlatterInBar);
-    if (liftShadow) {
+    BOOL supportsShadow = !matte && gHostSide == DKTabBarCollapseSideFeed && gPlatter && !CGRectIsEmpty(gDockPlatterInBar);
+    BOOL liftShadow = supportsShadow && optics.shadowOpacity > 0.002;
+    if ((liftShadow || prepare) && supportsShadow) {
         if (!gDockEdgeShadow) {
             gDockEdgeShadow = [CALayer layer];
             [gBar.layer insertSublayer:gDockEdgeShadow atIndex:0];
@@ -2459,7 +2467,7 @@ static void DKGlassApplySiriaiMotion(CGFloat progress, BOOL exact, BOOL material
         edges.cornerSoftness = 1.0;
         edges.shadowRadius = 7.0;
         edges.shadowOffsetY = 2.0;
-        DKGlassApplyDockOptics(edges, gSiriaiFillLight, shape.glassAlpha);
+        DKGlassApplyDockOptics(edges, gSiriaiFillLight, shape.glassAlpha, exact);
         if (materialOnly) return;
         DKGlassApplyFeedItemsExplicit(sx, sy, shape.iconScale, shape.iconOffsetY,
                                       shape.captionOffsetY, shape.captionScale,
@@ -2505,7 +2513,7 @@ static void DKGlassApplyFeedMotionExact(CGFloat progress, BOOL exact) {
         DKGlassApplyFeedFrame(capsule, shape.scaleX, shape.scaleY,
                               CGPointMake(x + shape.cameraX, y + shape.cameraY), shape.cameraScale, 1.0, 1.0, exact);
         if (gPlatter && (exact ? (gPlatter.alpha != 1.0) : (fabs(gPlatter.alpha - 1.0) > 1e-4))) gPlatter.alpha = 1.0;
-        DKGlassApplyDockOptics(optics, lightPage, 1.0);
+        DKGlassApplyDockOptics(optics, lightPage, 1.0, exact);
         DKGlassApplyFeedItemsExplicit(shape.scaleX, shape.scaleY, shape.iconScale,
                                       shape.iconOffsetY, shape.captionOffsetY,
                                       shape.captionScale, shape.captionAlpha, 1.0,
@@ -2609,6 +2617,7 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
             if (followsFeed) {
                 gFeedBaseScale = capsuleScale;
                 gFeedCapsuleAtRest = capsuleFrame;
+                if (douyinBar.window && !gNativeCoverActive) DKGlassPrepareFeedDisplayLink();
                 gFeedHostAtRest = center;
                 gFeedCameraAtRest = available ? keyFrame : CGRectZero;
                 CGFloat accessory = available ? (kDKPlusKeyGap * 0.78 + diameter * kDKFeedCompactHeight) : 0.0;
@@ -3298,23 +3307,26 @@ static void DKGlassFinishFeedMotion(void) {
 }
 @end
 
-static void DKGlassStartFeedDisplayLink(void) {
-    if (gNativeCoverActive) return;
-    if (gFeedDisplayLink) {
-        if (gFeedDisplayLink.paused) {
-            gFeedLastFrame = 0.0;
-            gFeedDisplayLink.paused = NO;
-        }
-        return;
-    }
+static void DKGlassPrepareFeedDisplayLink(void) {
+    if (gFeedDisplayLink) return;
     gFeedLastFrame = 0.0;
     if (!gFeedSpringTarget) gFeedSpringTarget = [DKFeedDockSpring new];
     gFeedDisplayLink = [CADisplayLink displayLinkWithTarget:gFeedSpringTarget selector:@selector(advance:)];
+    gFeedDisplayLink.paused = YES;
     if (@available(iOS 15.0, *)) {
         NSInteger maxFPS = MAX(60, UIScreen.mainScreen.maximumFramesPerSecond);
         gFeedDisplayLink.preferredFrameRateRange = CAFrameRateRangeMake(60, (float)maxFPS, (float)maxFPS);
     }
     [gFeedDisplayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+}
+
+static void DKGlassStartFeedDisplayLink(void) {
+    if (gNativeCoverActive) return;
+    DKGlassPrepareFeedDisplayLink();
+    if (gFeedDisplayLink.paused) {
+        gFeedLastFrame = 0.0;
+        gFeedDisplayLink.paused = NO;
+    }
 }
 
 BOOL DKGlassTabBarFeedReady(void) {

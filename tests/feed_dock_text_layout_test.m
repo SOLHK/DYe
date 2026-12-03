@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <CoreText/CoreText.h>
 #import "DKFeedDockTextLayout.h"
 #import "DKFeedDockPresentation.h"
 #import "DKProgressDockGeometry.h"
@@ -256,8 +257,11 @@ static void checkTextKitFragments(NSMutableString *output) {
 // same native layout selectors with independent fragment and truncation geometry.
 @interface FeedTextLineProbe : NSObject
 @property (nonatomic) CGRect bounds;
+@property (nonatomic) CGPoint position;
+@property (nonatomic, strong) id nativeLine;
 @end
 @implementation FeedTextLineProbe
+- (CTLineRef)CTLine { return (__bridge CTLineRef)_nativeLine; }
 @end
 
 @interface FeedTextLayoutProbe : NSObject
@@ -290,6 +294,33 @@ static void checkNativeLayoutSelectors(void) {
     CGRect drawn = DKFeedDockTextDrawingRect(renderer);
     expect(CGRectEqualToRect(drawn, CGRectMake(12.0, 15.0, 80.0, 40.0)),
            @"native selector path converts individual fragments and honors the actual truncated line");
+
+    UIFont *font = [UIFont systemFontOfSize:16.0];
+    NSAttributedString *caption = [[NSAttributedString alloc] initWithString:@"展开" attributes:@{NSFontAttributeName:font}];
+    CTLineRef native = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)caption);
+    CGRect ink = CTLineGetImageBounds(native, NULL);
+    shortened.nativeLine = CFBridgingRelease(native);
+    shortened.position = CGPointMake(9, 45);
+    CGRect fromGlyphs = DKFeedDockTextDrawingRect(renderer);
+    expect(near(CGRectGetMaxY(fromGlyphs), 5 + shortened.position.y - CGRectGetMinY(ink)),
+           @"the caption edge follows the truncated glyphs rather than the line box");
+    shortened.position = CGPointMake(9, 48);
+    expect(near(CGRectGetMaxY(DKFeedDockTextDrawingRect(renderer)), CGRectGetMaxY(fromGlyphs) + 3),
+           @"a reused Core Text line follows its new baseline");
+
+    UIView *root = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 440, 956)];
+    UIView *left = lane(root, root.bounds), *right = lane(root, root.bounds);
+    [left addSubview:renderer];
+    UILabel *music = labelRow(right, CGRectMake(350, 160, 60, 36), @"音乐", font, 1);
+    DKFeedDockTextLayout *layout = [DKFeedDockTextLayout new];
+    [layout measureInRoot:root left:left right:right related:nil];
+    CGFloat withMusic = layout.contentBottom;
+    DKAdjustHoldLeafHidden(music.superview, YES);
+    [layout measureInRoot:root left:left right:right related:nil];
+    expect(near(layout.contentBottom, CGRectGetMaxY(fromGlyphs) + 3), @"a held music leaf does not displace visible caption ink");
+    DKAdjustHoldLeafHidden(music.superview, NO);
+    [layout measureInRoot:root left:left right:right related:nil];
+    expect(near(layout.contentBottom, withMusic), @"releasing the hold restores the visible music row");
 }
 
 static void checkTransforms(void) {

@@ -11,7 +11,7 @@ xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" 
     -I src/Features/TabBar -I src/Features/Progress -I src/Shared \
     tests/tabbar_page_pan_test.m src/Features/TabBar/DKTabBarPagePan.m \
     tests/feed_dock_text_layout_test.m src/Features/Progress/DKFeedDockTextLayout.m src/Shared/DKViewAdjust.m \
-    -framework UIKit -framework Foundation -framework CoreGraphics -framework QuartzCore -o "$app/DyePagePanTests"
+    -framework UIKit -framework Foundation -framework CoreGraphics -framework CoreText -framework QuartzCore -o "$app/DyePagePanTests"
 cat > "$app/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

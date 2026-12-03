@@ -17,6 +17,7 @@ static char kDKAdjustBasePresentationAlphaKey;
 static char kDKAdjustAppliedPresentationAlphaKey;
 static char kDKAdjustPresentationOwnersKey;
 static char kDKAdjustSmartCollapsedKey;
+static char kDKHeldLeaf;
 static char kDKAdjustBaseTransformKey;
 static char kDKAdjustAppliedTransformKey;
 static char kDKAdjustDockTransformKey;
@@ -98,6 +99,29 @@ void DKAdjustPresentationAlphaForOwner(UIView *view, NSString *owner, CGFloat fa
 
 void DKAdjustPresentationAlpha(UIView *view, CGFloat factor) {
     DKAdjustPresentationAlphaForOwner(view, @"default", factor);
+}
+
+BOOL DKAdjustLeafIsHeldHidden(UIView *view) {
+    return objc_getAssociatedObject(view, &kDKHeldLeaf) != nil;
+}
+
+void DKAdjustHoldLeafHidden(UIView *view, BOOL hold) {
+    BOOL held = DKAdjustLeafIsHeldHidden(view);
+    if (!hold && !held) return;
+    NSString *key = @"DYe.cleanLeafOpacity";
+    if (hold && ![view.layer animationForKey:key]) {
+        CABasicAnimation *opacity = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        opacity.additive = YES;
+        opacity.fromValue = opacity.toValue = @(-1.0);
+        opacity.duration = 0;
+        opacity.fillMode = kCAFillModeForwards;
+        opacity.removedOnCompletion = NO;
+        [view.layer addAnimation:opacity forKey:key];
+    } else if (!hold) {
+        [view.layer removeAnimationForKey:key];
+    }
+    if (hold != held)
+        objc_setAssociatedObject(view, &kDKHeldLeaf, hold ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 void DKAdjustSetSmartCollapsed(UIView *view, BOOL collapsed) {

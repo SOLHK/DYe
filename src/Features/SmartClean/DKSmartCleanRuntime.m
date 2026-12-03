@@ -5,6 +5,7 @@
 #import "DKSettingsInternal.h"
 #import "DKUtils.h"
 #import "DKVideoFeedTable.h"
+#import "DKViewAdjust.h"
 #import "DouyinHeaders.h"
 #import <math.h>
 #import <objc/runtime.h>
@@ -873,28 +874,11 @@ BOOL DKSmartCleanKeepsPresetRows(UIViewController *page) {
 
 // Mixed chips and the music container cannot collapse their entire parent.
 // Keep their presentation transparent if the host writes model alpha mid-swipe.
-static char kDKLightLeafHeld;
-
 void DKSmartCleanHoldPresetLeaf(UIView *view, BOOL hidden, BOOL persistentBadge) {
     DKSmartCleanMode mode = hidden ? DKSmartCleanCurrentMode() : DKSmartCleanModeNative;
     BOOL hold = hidden && DKSmartCleanEnabled()
         && (mode == DKSmartCleanModeLight || (mode == DKSmartCleanModeImmersive && persistentBadge));
-    BOOL held = objc_getAssociatedObject(view, &kDKLightLeafHeld) != nil;
-    if (!hold && !held) return;
-    NSString *key = @"DYe.cleanLeafOpacity";
-    if (hold && ![view.layer animationForKey:key]) {
-        CABasicAnimation *opacity = [CABasicAnimation animationWithKeyPath:@"opacity"];
-        opacity.additive = YES;
-        opacity.fromValue = opacity.toValue = @(-1.0);
-        opacity.duration = 0;
-        opacity.fillMode = kCAFillModeForwards;
-        opacity.removedOnCompletion = NO;
-        [view.layer addAnimation:opacity forKey:key];
-    } else if (!hold) {
-        [view.layer removeAnimationForKey:key];
-    }
-    if (hold != held)
-        objc_setAssociatedObject(view, &kDKLightLeafHeld, hold ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    DKAdjustHoldLeafHidden(view, hold);
 }
 
 static DKSmartCleanScene DKSmartCleanPresetSceneForRow(UIView *view) {

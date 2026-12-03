@@ -93,8 +93,7 @@ static inline double DKTikTokMicroTargetForProgress(double pullPts, double macro
 // A directional displacement can preview glass pressure before either the
 // feed's macro dead zone or UIKit's touch-ownership threshold is crossed.
 static inline int DKTikTokDirectPanShouldEngage(double dx, double dy) {
-    if (!isfinite(dx) || !isfinite(dy)) return 0;
-    return fabs(dy) >= 0.12 && fabs(dy) > 1.35 * fabs(dx);
+    return DKFeedVerticalContact(dx, dy);
 }
 
 static inline int DKFeedDirectPanClaimsTouch(double dx, double dy) {

@@ -1,4 +1,5 @@
 #import "DKSmartClean.h"
+#import "DKTabBarCollapse.h"
 #import "DKContentFilter.h"
 #import "DKVideoQualityRuntime.h"
 #import "DouyinHeaders.h"
@@ -139,6 +140,7 @@
     }
     %orig;
     if (ended) DKSmartCleanWindowSetTouching(self, NO);
+    DKTabBarCollapseObserveContact(self, event);
 }
 %end
 %end

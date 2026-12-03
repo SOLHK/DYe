@@ -54,7 +54,7 @@ xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" 
     src/Features/SmartClean/DKSmartCleanRuntime.m \
     src/Settings/DKSettingsValue.m src/Shared/DKColorHex.m src/Shared/DKSVGImage.m \
     src/Shared/DKViewAdjust.m \
-    -framework UIKit -framework Foundation -framework QuartzCore -framework CoreGraphics -framework ImageIO \
+    -framework UIKit -framework Foundation -framework QuartzCore -framework CoreGraphics -framework CoreText -framework ImageIO \
     -lc++ -o "$app/DyeLayoutTests"
 cat > "$app/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

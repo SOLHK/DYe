@@ -21,7 +21,7 @@ typedef struct {
 } DKDockFrame;
 
 typedef struct { double x, v, a; } DKDockAxis;
-typedef struct { double time, target; } DKDockTargetSample;
+typedef struct { double time, target, pull; } DKDockTargetSample;
 
 typedef struct {
     DKDockFrame frame;
@@ -30,7 +30,7 @@ typedef struct {
     double rawY, pullY, directionAnchor, sampleTime, fingerVelocity, fingerAcceleration;
     DKDockTargetSample samples[5];
     int sampleCount, targetDirection;
-    double inputPeriod, sampleElapsed, lastSampledTarget;
+    double inputPeriod, sampleElapsed, lastSampledTarget, lastShellGoal;
     double releaseSpeed, coastVelocity, releaseStrain, visualTime, lastInputTime, lastTurnTime;
     int siriai, held, direction;
 } DKDockMotion;
@@ -95,6 +95,18 @@ static inline double DKDockBlend(double from, double to, double dt, double tau) 
     return from + (to - from) * (-expm1(-dt / tau));
 }
 
+static inline DKDockTargetSample DKDockSampleAt(const DKDockMotion *m, double time) {
+    DKDockTargetSample sampled = m->samples[0];
+    for (int i = 1; i < m->sampleCount; ++i) {
+        DKDockTargetSample a = m->samples[i - 1], b = m->samples[i];
+        double fraction = DKDockLimit((time - a.time) / (b.time - a.time), 0.0, 1.0);
+        sampled.target = a.target + fraction * (b.target - a.target);
+        sampled.pull = a.pull + fraction * (b.pull - a.pull);
+        if (time <= b.time) break;
+    }
+    return sampled;
+}
+
 // A held capsule advances by the live target displacement. The small residual
 // damps sampling noise (<4% of a step at 120Hz), rather than allowing a free
 // spring to chase the finger. Braking distance near the outer rails bounds
@@ -107,14 +119,7 @@ static inline void DKDockTrackProgress(DKDockMotion *m, double dt, double presen
         // Evaluate the same measured trajectory at each presentation time.
         // Adjacent packets can be 8, 16 or 25ms apart within one steady pan.
         double now = isfinite(presentationTime) ? presentationTime : m->sampleTime + m->sampleElapsed;
-        double time = now - m->inputPeriod;
-        double measured = m->samples[0].target;
-        for (int i = 1; i < m->sampleCount; ++i) {
-            DKDockTargetSample a = m->samples[i - 1], b = m->samples[i];
-            double fraction = DKDockLimit((time - a.time) / (b.time - a.time), 0.0, 1.0);
-            measured = a.target + fraction * (b.target - a.target);
-            if (time <= b.time) break;
-        }
+        double measured = DKDockSampleAt(m, now - m->inputPeriod).target;
         target -= DKDockLimit(target - measured, -0.028, 0.028);
         if (m->targetDirection > 0) target = fmax(target, m->lastSampledTarget);
         if (m->targetDirection < 0) target = fmin(target, m->lastSampledTarget);
@@ -175,6 +180,7 @@ static inline void DKDockMotionBegin(DKDockMotion *m, double presentedProgress,
     }
     m->frame.progress = m->macroGoal = m->grabProgress = m->progress.x;
     m->frame.shellY = m->grabShell = m->shell.x;
+    m->lastShellGoal = m->shell.x;
     m->grabStrain = m->frame.strain;
     m->grip = isfinite(gripX01) ? DKDockLimit(gripX01, 0.0, 1.0) : 0.5;
     if (wasAtRest) {
@@ -219,6 +225,7 @@ static inline void DKDockMotionInput(DKDockMotion *m, double macroTarget, double
         m->lastSampledTarget = m->progress.x;
     }
     if (direction) m->targetDirection = direction;
+    m->pullY = DKDockLimit(m->pullY + delta, -48.0, 48.0);
     if (interval >= 1.0 / 240.0 && interval <= 1.0 / 24.0) {
         // Keep a short memory of the widest recent delivery interval. This
         // absorbs jitter without discarding valid samples at a cadence switch.
@@ -231,13 +238,12 @@ static inline void DKDockMotionInput(DKDockMotion *m, double macroTarget, double
             for (int i = 1; i < 5; ++i) m->samples[i - 1] = m->samples[i];
             --m->sampleCount;
         }
-        m->samples[m->sampleCount++] = (DKDockTargetSample){sampleTimestamp, target};
+        m->samples[m->sampleCount++] = (DKDockTargetSample){sampleTimestamp, target, m->pullY};
     }
     m->sampleElapsed = 0.0;
     if (isfinite(sampleTimestamp)) m->sampleTime = sampleTimestamp;
     m->lastInputTime = m->visualTime;
     m->macroGoal = target;
-    m->pullY = DKDockLimit(m->pullY + delta, -48.0, 48.0);
     m->rawY = translationY;
     if (isfinite(gripX01)) m->grip = DKDockLimit(gripX01, 0.0, 1.0);
     // Direction needs a real finger delta; delivery of the same sample cannot
@@ -295,22 +301,36 @@ static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, 
     double macroW = (siri ? 11.0 : 13.1) + 2.0 * speedMix;
     double macroZ = (siri ? 0.94 : 0.92) - 0.035 * speedMix;
     if (m->held) DKDockTrackProgress(m, elapsed, presentationTime);
+    double displayTime = isfinite(presentationTime) ? presentationTime : m->sampleTime + m->sampleElapsed;
 
     double moved = fabs(m->macroGoal - m->grabProgress);
     double u = DKDockLimit((moved - 0.045) / 0.34, 0.0, 1.0);
     double handoff = 1.0 - u * u * (3.0 - 2.0 * u);
-    double load = tanh(-m->pullY / (siri ? 30.0 : 23.0));
-    double heldStrain = m->held ? (m->grabStrain + load) * handoff : 0.0;
-    double strainGoal = heldStrain;
-    double rateWeight = handoff * fmin(1.0, fabs(load) * 4.0);
-    double elasticY = -(siri ? 2.4 : 3.6) * load - (siri ? 0.40 : 0.85) * load * load;
-    double shellGoal = m->held ? DKDockLimit((m->grabShell + elasticY) * handoff, -5.3, 3.5) : 0.0;
+    double shellGoal = 0.0, strainGoal = 0.0;
     double directionGoal = m->held
         ? (m->direction ? (m->direction > 0 ? 1.0 : 0.0) : f->directionBlend)
         : (m->macroGoal == 0.0 ? 1.0 : 0.0);
     double iconGoal = 0.0, pillGoal = 0.0;
     for (int step = 0; step < steps; ++step) {
         m->visualTime += h;
+        double load = 0.0, contactDrive = 0.0;
+        if (m->held) {
+            double pull = m->pullY;
+            if (m->sampleCount >= 2 && m->inputPeriod > 0.0) {
+                double time = displayTime - (steps - step - 1) * h - m->inputPeriod;
+                pull -= DKDockLimit(pull - DKDockSampleAt(m, time).pull, -1.2, 1.2);
+            }
+            load = tanh(-pull / (siri ? 30.0 : 23.0));
+            double compliance = 1.0 - load * load;
+            // A compliant contact point moves before the whole capsule closes.
+            double elastic = -(siri ? 2.4 : 3.6) * load - (siri ? 0.40 : 0.85) * load * load;
+            elastic += (siri ? 0.86 : 0.80) * tanh(pull / 3.0) * compliance;
+            shellGoal = DKDockLimit((m->grabShell + elastic) * handoff, -5.3, 3.5);
+            // Damp relative to the moving contact point; a stationary finger
+            // contributes zero drive. Evaluate on the integration clock.
+            contactDrive = DKDockLimit(0.72 * handoff * compliance * (shellGoal - m->lastShellGoal) / h, -38.0, 38.0);
+            m->lastShellGoal = shellGoal;
+        }
         // Decaying stale input never drives a stationary finger indefinitely.
         double age = m->visualTime - m->lastInputTime;
         if (!m->held || age > 0.042) {
@@ -343,9 +363,11 @@ static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, 
         }
         DKDockAdvanceAxis(&m->shell, shellGoal, m->held ? (siri ? 37.0 : 46.0) : (siri ? 14.0 : 17.0),
                           m->held ? 0.98 : 0.88, siri ? 56.0 : 76.0, siri ? 1500.0 : 2100.0,
-                          m->held ? 0.0 : DKDockLimit(coast * m->releaseStrain * 0.017, -14.0, 14.0), h);
+                          m->held ? contactDrive : DKDockLimit(coast * m->releaseStrain * 0.017, -14.0, 14.0), h);
 
         f->originX = DKDockBlend(f->originX, m->grip, h, siri ? 0.065 : 0.043);
+        double heldStrain = m->held ? (m->grabStrain + load) * handoff : 0.0;
+        double rateWeight = handoff * fmin(1.0, fabs(load) * 4.0);
         double dynamicStrain = m->held ? -rateWeight * ((siri ? 0.075 : 0.105) * tanh(m->fingerVelocity / 650.0)
                                           + (siri ? 0.02 : 0.035) * tanh(m->fingerAcceleration / 8000.0)) : 0.0;
         strainGoal = DKDockLimit(heldStrain + dynamicStrain, -1.0, 1.0);

@@ -475,6 +475,34 @@ static void check_partial_packets_and_line_material(void) {
     }
 }
 
+static void check_first_small_contact(void) {
+    which = "first 3pt contact and return";
+    for (int siri = 0; siri < 2; ++siri) for (int direction = -1; direction <= 1; direction += 2) {
+        DKDockMotion motion;
+        DKFeedPanState pan;
+        DKDockMotionReset(&motion, siri, 0);
+        DKDockMotionBegin(&motion, 0, 0, .5);
+        DKFeedPanReset(&pan, 0, 0, 0);
+        int firstPixel = 0, reversed = 0;
+        for (int i = 1; i <= 32; ++i) {
+            double y = direction * 0.1875 * (i <= 16 ? i : 32 - i);
+            double v = direction * (i <= 16 ? 22.5 : -22.5);
+            DKFeedPanDecision d = DKFeedPanStep(&pan, 0, y, v, 0, motion.frame.progress, 0);
+            DKDockMotionInput(&motion, DKFeedDirectMacroTarget(&pan, d, siri), y, v, .5, 1 + i / 120.0);
+            double old = motion.frame.shellY;
+            DKDockFrame f = DKDockMotionStepTimed(&motion, 1.0/120, 1 + i/120.0);
+            CHECK(fabs(f.shellY) <= 1.2 && fabs(f.progress) < .02);
+            if (!firstPixel && direction * f.shellY >= 1.0 / 3) firstPixel = i;
+            if (!reversed && i > 16 && direction * (f.shellY - old) < 0) reversed = i - 16;
+        }
+        CHECK(firstPixel > 0 && firstPixel <= 8);
+        CHECK(reversed > 0 && reversed <= 4);
+        DKDockMotionRelease(&motion, 0, 0, 1);
+        for (int i = 0; i < 360 && !motion.frame.settled; ++i) DKDockMotionStep(&motion, 1.0/120);
+        CHECK(motion.frame.settled && motion.frame.shellY == 0 && motion.frame.progress == 0);
+    }
+}
+
 int main(int argc, char **argv) {
     FILE *frames = argc > 1 ? fopen(argv[1], "w") : NULL;
     FILE *summary = argc > 2 ? fopen(argv[2], "w") : NULL;
@@ -524,6 +552,7 @@ int main(int argc, char **argv) {
     check_sparse_touch_delivery();
     check_partial_packets_and_line_material();
     check_irregular_samples_and_reversal();
+    check_first_small_contact();
     if (frames) {
         fclose(frames);
     }

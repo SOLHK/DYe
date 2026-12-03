@@ -1,6 +1,7 @@
 #import "DKFeedDockTextLayout.h"
 #import "DKFeedDockTextGeometry.h"
 #import "DKViewAdjust.h"
+#import <CoreText/CoreText.h>
 #import <objc/runtime.h>
 
 // The captured description view is a YYLabel. These are the layout and
@@ -16,8 +17,18 @@
 - (CGRect)textBoundingRect;
 @end
 
-@protocol DKFeedYYLine
+@protocol DKFeedYYLine <NSObject>
 - (CGRect)bounds;
+- (CTLineRef)CTLine;
+- (CGPoint)position;
+- (BOOL)vertical;
+- (NSArray *)attachments;
+- (NSArray<NSValue *> *)attachmentRects;
+@end
+
+@protocol DKFeedYYAttachment <NSObject>
+- (id)content;
+- (UIEdgeInsets)contentInsets;
 @end
 
 typedef void (^DKFeedDockFragment)(CGRect);
@@ -34,6 +45,25 @@ typedef void (^DKFeedDockFragment)(CGRect);
 @implementation DKDockLabelFragments
 @end
 static char kDockLabelFragments;
+
+// A YY line owns an immutable Core Text line, while its baseline may move on
+// reflow. Cache glyphs in baseline coordinates so scrolling never reshapes text.
+static CGRect DKFeedDockLineInk(CTLineRef text, id line) {
+    static char textKey, rectKey;
+    if (objc_getAssociatedObject(line, &textKey) == (__bridge id)text)
+        return [objc_getAssociatedObject(line, &rectKey) CGRectValue];
+    CFArrayRef runs = CTLineGetGlyphRuns(text);
+    CGRect ink = CGRectNull;
+    for (CFIndex i = 0; i < CFArrayGetCount(runs); i++) {
+        CTRunRef run = (CTRunRef)CFArrayGetValueAtIndex(runs, i);
+        if (CFDictionaryContainsKey(CTRunGetAttributes(run), kCTRunDelegateAttributeName)) continue;
+        CGRect rect = CTRunGetImageBounds(run, NULL, CFRangeMake(0, 0));
+        if (!CGRectIsEmpty(rect)) ink = CGRectUnion(ink, rect);
+    }
+    objc_setAssociatedObject(line, &textKey, (__bridge id)text, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(line, &rectKey, [NSValue valueWithCGRect:ink], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return ink;
+}
 
 static void DKFeedDockEnumerateTextKit(NSLayoutManager *manager, NSTextContainer *container,
                                       CGPoint origin, CGRect clip, DKFeedDockFragment fragment) {
@@ -140,7 +170,30 @@ static void DKFeedDockEnumerateText(UIView *view, DKFeedDockFragment fragment) {
     }
     for (id<DKFeedYYLine> line in lines) {
         id<DKFeedYYLine> drawn = (line == lines.lastObject && truncated) ? truncated : line;
-        emit([drawn bounds]); // YYTextLine uses the actual baseline, ascent and descent.
+        CTLineRef text = [drawn respondsToSelector:@selector(CTLine)] ? drawn.CTLine : NULL;
+        if (!text || ![drawn respondsToSelector:@selector(position)]
+            || ([drawn respondsToSelector:@selector(vertical)] && drawn.vertical)) {
+            emit(drawn.bounds);
+            continue;
+        }
+        CGRect ink = DKFeedDockLineInk(text, drawn);
+        if (!CGRectIsEmpty(ink)) {
+            CGPoint baseline = drawn.position;
+            emit(CGRectMake(baseline.x + CGRectGetMinX(ink), baseline.y - CGRectGetMaxY(ink),
+                            CGRectGetWidth(ink), CGRectGetHeight(ink)));
+        }
+        NSArray *attachments = [drawn respondsToSelector:@selector(attachments)] ? drawn.attachments : nil;
+        NSArray<NSValue *> *rects = [drawn respondsToSelector:@selector(attachmentRects)] ? drawn.attachmentRects : nil;
+        for (NSUInteger i = 0; i < MIN(attachments.count, rects.count); i++) {
+            id<DKFeedYYAttachment> attachment = attachments[i];
+            // Embedded UIViews (including the expand label and arrow) are
+            // measured at their own drawing edges by the normal descent.
+            id content = [attachment respondsToSelector:@selector(content)] ? attachment.content : nil;
+            if (!content || [content isKindOfClass:UIView.class]) continue;
+            CGRect rect = rects[i].CGRectValue;
+            if ([attachment respondsToSelector:@selector(contentInsets)]) rect = UIEdgeInsetsInsetRect(rect, attachment.contentInsets);
+            if (!CGRectIsEmpty(rect)) emit(rect);
+        }
     }
 }
 
@@ -174,6 +227,7 @@ static CGRect DKFeedDockClippedRestRect(UIView *view, CGRect localRect, UIView *
 
 @interface DKFeedDockTextRow : NSObject
 @property (nonatomic, weak) UIView *view;
+@property (nonatomic) Class viewClass;
 @property (nonatomic, weak) UIView *lane;
 @property (nonatomic) NSUInteger laneIndex;
 @property (nonatomic) CGRect drawing;
@@ -188,6 +242,7 @@ static CGRect DKFeedDockClippedRestRect(UIView *view, CGRect localRect, UIView *
 
 static void DKFeedDockCollect(UIView *view, UIView *root, UIView *lane, BOOL ancestorHidden,
                               NSHashTable<UIView *> *seenViews, NSMutableArray<NSValue *> *fragments) {
+    if (DKAdjustLeafIsHeldHidden(view)) return;
     BOOL hidden = ancestorHidden || view.hidden || DKAdjustLayoutAlpha(view) <= 0.01 || DKAdjustFadeFactor(view) <= 0.01;
     if (hidden && ![seenViews containsObject:view]) return;
     if (CGRectIsEmpty(view.bounds)) return;
@@ -286,6 +341,7 @@ static CGFloat DKFeedDockRowLift(DKFeedDockTextRow *row, DKFeedDockTextRow *lowe
             }
             DKFeedDockTextRow *row = [DKFeedDockTextRow new];
             row.view = view;
+            row.viewClass = view.class;
             row.lane = lane;
             row.laneIndex = laneIndex;
             row.seenViews = seen;
@@ -388,15 +444,23 @@ static CGFloat DKFeedDockRowLift(DKFeedDockTextRow *row, DKFeedDockTextRow *lowe
     _needsRowPlacement = NO;
 }
 
+- (NSString *(^)(void))geometryDescriptionSnapshot {
+    NSArray<DKFeedDockTextRow *> *rows = _rows;
+    CGFloat lift = _appliedLift;
+    return ^{
+        NSMutableString *text = [NSMutableString string];
+        for (DKFeedDockTextRow *row in rows) {
+            CGRect rect = CGRectOffset(row.drawing, 0, -row.lift - lift);
+            [text appendFormat:@"\n      %@/%@ xywh=%@ fragments=%lu relativeLift=%.3f",
+                @[@"related", @"left", @"right"][row.laneIndex], NSStringFromClass(row.viewClass),
+                NSStringFromCGRect(rect), (unsigned long)row.fragments.count, row.lift];
+        }
+        return (NSString *)text;
+    };
+}
+
 - (NSString *)geometryDescription {
-    NSMutableString *text = [NSMutableString string];
-    for (DKFeedDockTextRow *row in _rows) {
-        CGRect rect = CGRectOffset(row.drawing, 0, -row.lift - _appliedLift);
-        [text appendFormat:@"\n      %@/%@ xywh=%@ fragments=%lu relativeLift=%.3f",
-            @[@"related", @"left", @"right"][row.laneIndex], NSStringFromClass(row.view.class),
-            NSStringFromCGRect(rect), (unsigned long)row.fragments.count, row.lift];
-    }
-    return text;
+    return [self geometryDescriptionSnapshot]();
 }
 
 @end

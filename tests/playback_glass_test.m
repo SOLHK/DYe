@@ -55,6 +55,7 @@ static BOOL fixtureDockEnabled;
 static BOOL fixtureDockCovered;
 static BOOL fixtureDockMotionBusy;
 static BOOL fixtureNativeSliderRoundsY;
+static CGFloat fixtureNativeTrackInset = 1.9;
 static __weak UIViewController *fixtureDockPage;
 static __weak UIViewController *fixtureAdjacentDockPage;
 static UIView *fixtureDockVisual;
@@ -242,7 +243,7 @@ static NSUInteger fixturePagingCallbacks;
 @end
 @implementation AWEDProgressLayoutFeedStrategy
 - (AWEArchEventDataController *)edc { return nativeEDC; }
-- (double)posAdjustY { return 1.9; }
+- (double)posAdjustY { return fixtureNativeTrackInset; }
 @end
 @implementation AWEDProgressCoreContainer
 - (AWEFeedProgressSlider *)progressSlider { return nativeSlider; }
@@ -1222,8 +1223,9 @@ static void runDynamicDockAntiJitterTests(UIViewController *host) {
     DKProgressOffsetRefreshDock();
     expect(reapplyCount == reapplyBeforeDrag + 1,
            @"settling commits native slider appearance exactly once");
-    expect(CGAffineTransformIsIdentity(progress.transform),
-           @"settling clears transient GPU container translation back to exact identity");
+    expect(near(DKAdjustDockTranslation(progress), -0.4),
+           @"the settled track retains just the subpixel correction after the native slider rounds");
+    expectDockSpacing(surface, slider, captionLabel, 881.6, @"fractional compact rest");
 
     // Repeated layout & refresh passes after integer rounding MUST NOT accumulate or oscillate (0.50pt feedback bug!)
     CGRect settledSliderFrame = slider.frame;
@@ -1243,9 +1245,24 @@ static void runDynamicDockAntiJitterTests(UIViewController *host) {
            @"anchored nativeTrackBottom prevents repeated reapply oscillation after pixel rounding");
 
     fixtureNativeSliderRoundsY = NO;
+    // 8092: a stable host layout revises the actual bottom by 2.06pt after
+    // the initial slider has already supplied the automatic anchor.
+    fixtureNativeTrackInset -= 2.06;
+    [nativeState reapplyCurrentStateAppearance];
+    for (NSNumber *edge in @[@881.6, @873.0, @942.53, @873.0]) {
+        CGFloat top = edge.doubleValue;
+        fixtureDockVisual.frame = CGRectMake(58, top - 873.0, 324, 49.6);
+        DKProgressOffsetRefreshDock();
+        expectDockSpacing(surface, slider, captionLabel, top, @"revised native inset at rest");
+        NSUInteger settledCalls = reapplyCount;
+        DKProgressOffsetRefreshDock();
+        expect(reapplyCount == settledCalls, @"native inset correction is idempotent");
+    }
+    fixtureNativeTrackInset = 1.9;
     fixtureDockMotionBusy = NO;
     fixtureDockEnabled = NO;
     DKProgressOffsetRefreshDock();
+    expect(near(DKAdjustDockTranslation(progress), 0), @"disabling the Dock releases its optical correction");
     fixtureDockPage = nil;
     fixtureDockVisual = nil;
     fixtureImmersiveTable = nil;

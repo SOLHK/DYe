@@ -7,6 +7,12 @@
 // Keep the line outside the Dock's existing 10pt extended touch region.
 static const double DKProgressDockGap = 12.0;
 
+// The host may round its slider or revise its native inset after the first
+// stable layout. Compute an absolute visual correction from its actual edge.
+static inline double DKProgressDockTrackTranslation(double targetBottom, double measuredBottom, double currentTranslation) {
+    return targetBottom - (measuredBottom - currentTranslation);
+}
+
 // Native collection/cell bounds can differ by one @3x pixel. The outer 23pt
 // touch container or an empty placeholder cannot stand in for a 3pt track.
 static inline int DKProgressDockSameRailHeight(double collectionHeight, double cellHeight) {
