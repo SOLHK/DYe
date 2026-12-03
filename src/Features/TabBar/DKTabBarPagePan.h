@@ -10,6 +10,14 @@ typedef NS_ENUM(NSInteger, DKTabBarPageTouchRoute) {
     DKTabBarPageTouchRoutePageBody = 3,
 };
 
+/// Merges native tab selections and the Dock's touch-up shortcut in either delivery order.
+@interface DKTabBarTapDelivery : NSObject
+@property (nonatomic, weak, readonly) UITabBarItem *pressedItem;
+- (void)beginItem:(UITabBarItem *)item;
+- (BOOL)finishAtTime:(NSTimeInterval)time;
+- (BOOL)consumeNativeItem:(UITabBarItem *)item atTime:(NSTimeInterval)time;
+@end
+
 #ifdef __cplusplus
 extern "C" {
 #endif

@@ -10,6 +10,50 @@ static const CGFloat kDKMinVerticalScrollHeight = 160.0;
 static const CGFloat kDKMinShortListHeight = 260.0;
 static const CGFloat kDKTopBarGuardHeight = 48.0;
 
+@implementation DKTabBarTapDelivery {
+    BOOL _nativeDelivered;
+    NSMapTable<UITabBarItem *, NSMutableArray<NSNumber *> *> *_pending;
+}
+
+- (void)beginItem:(UITabBarItem *)item {
+    _pressedItem = item;
+    _nativeDelivered = NO;
+}
+
+- (NSMutableArray<NSNumber *> *)pendingFor:(UITabBarItem *)item atTime:(NSTimeInterval)time {
+    NSMutableArray<NSNumber *> *times = [_pending objectForKey:item];
+    while (times.count && times.firstObject.doubleValue < time) [times removeObjectAtIndex:0];
+    return times;
+}
+
+- (BOOL)finishAtTime:(NSTimeInterval)time {
+    UITabBarItem *item = _pressedItem;
+    _pressedItem = nil;
+    if (!item || _nativeDelivered) return NO;
+    if (!_pending) _pending = [NSMapTable weakToStrongObjectsMapTable];
+    NSMutableArray<NSNumber *> *times = [self pendingFor:item atTime:time];
+    if (!times) {
+        times = [NSMutableArray array];
+        [_pending setObject:times forKey:item];
+    }
+    [times addObject:@(time + 0.48)];
+    return YES;
+}
+
+- (BOOL)consumeNativeItem:(UITabBarItem *)item atTime:(NSTimeInterval)time {
+    NSMutableArray<NSNumber *> *times = [self pendingFor:item atTime:time];
+    if (times.count) {
+        [times removeObjectAtIndex:0];
+        return YES;
+    }
+    if (_pressedItem == item) {
+        if (_nativeDelivered) return YES;
+        _nativeDelivered = YES;
+    }
+    return NO;
+}
+@end
+
 UITabBarController *DKTabBarControllerForView(UIView *view) {
     for (UIResponder *responder = view; responder; responder = responder.nextResponder) {
         if ([responder isKindOfClass:UITabBarController.class]) {
@@ -76,7 +120,11 @@ BOOL DKTabBarScrollViewIsVerticalCandidate(UIScrollView *scrollView) {
 }
 
 static BOOL DKTabBarViewIsInteractiveControl(UIView *view) {
-    return [view isKindOfClass:UISlider.class]
+    static Class topBarClass;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ topBarClass = NSClassFromString(@"AWEFeedTopBarContainer"); });
+    return (topBarClass && [view isKindOfClass:topBarClass])
+        || [view isKindOfClass:UISlider.class]
         || [view isKindOfClass:UISwitch.class]
         || [view isKindOfClass:UITextField.class]
         || [view isKindOfClass:UITextView.class]

@@ -25,7 +25,29 @@ static void pumpRunLoop(NSTimeInterval seconds) {
 }
 @end
 
+@interface AWEFeedTopBarContainer : UIView
+@end
+@implementation AWEFeedTopBarContainer
+@end
+
 static void runTests(UIWindow *window) {
+    DKTabBarTapDelivery *delivery = [DKTabBarTapDelivery new];
+    UITabBarItem *first = [UITabBarItem new], *second = [UITabBarItem new];
+    [delivery beginItem:first];
+    expect(![delivery consumeNativeItem:first atTime:1] && ![delivery finishAtTime:1.01],
+           @"native-first selects once on a physical tap");
+    for (UITabBarItem *item in @[first, second, first]) {
+        [delivery beginItem:item];
+        expect([delivery finishAtTime:2], @"each quick tap or retap forwards immediately");
+    }
+    expect([delivery consumeNativeItem:second atTime:2.2] && [delivery consumeNativeItem:first atTime:2.2]
+           && [delivery consumeNativeItem:first atTime:2.3] && ![delivery consumeNativeItem:first atTime:2.3],
+           @"three delayed native callbacks in a different item order are consumed once each");
+    [delivery beginItem:second];
+    [delivery beginItem:nil];
+    expect(![delivery finishAtTime:3] && ![delivery consumeNativeItem:second atTime:3], @"cancel leaves native selection available");
+    [delivery beginItem:first];
+    expect([delivery finishAtTime:4] && ![delivery consumeNativeItem:first atTime:5], @"a later native-only activation remains available");
     UITabBarController *tabController = [[UITabBarController alloc] init];
     UIViewController *homeRoot = [[UIViewController alloc] init];
     UIViewController *messageRoot = [[UIViewController alloc] init];
@@ -131,6 +153,13 @@ static void runTests(UIWindow *window) {
         tabController, glassHost, douyinBar, plusKey, topBarTab, CGPointMake(160, 80),
         matchFeed, &primary, &outer);
     expect(route == DKTabBarPageTouchRouteIgnore, @"top bar strip touch is ignored");
+    UIView *top = [[AWEFeedTopBarContainer alloc] initWithFrame:CGRectMake(0, 0, screenW, 52)];
+    UIButton *search = [UIButton buttonWithType:UIButtonTypeSystem];
+    [mallOuter addSubview:top];
+    [top addSubview:search];
+    route = DKTabBarClassifyPageTouch(tabController, glassHost, douyinBar, plusKey, search,
+                                      CGPointMake(160, 80), matchFeed, &primary, &outer);
+    expect(route == DKTabBarPageTouchRouteIgnore && !primary, @"top search on a scrolling Mall page keeps its native tap");
 
     // 2. 消息页：短聊天列表 UITableView + 内部横向好友头像行 UICollectionView + 空态兜底。
     tabController.selectedIndex = 1;

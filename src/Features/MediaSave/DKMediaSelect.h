@@ -28,6 +28,9 @@ NSArray<DKMediaCandidate *> *DKSelectVideoCandidatesWithMode(NSDictionary *video
 NSArray<DKOriginalVideoCandidate *> *DKSelectNativeQualityCandidates(NSDictionary *video);
 // 原画下载后验证：分离流关键声明缺失时拒绝，不能借低档完整文件补成高档证据。
 NSString *DKSelectOriginalNativeFloorRejection(DKVideoQualityProfile *actual, NSArray<DKOriginalVideoCandidate *> *native);
+DKVideoQualityProfile *DKSelectDeclaredFloor(DKVideoQualityProfile *declared, DKVideoQualityProfile *measured);
+NSString *DKSelectDownloadedVideoRejection(DKVideoQualityProfile *actual, DKMediaCandidate *candidate,
+                                           DKVideoQualityProfile *baseline, NSArray<DKOriginalVideoCandidate *> *native);
 NSArray<DKMediaCandidate *> *DKSelectImageCandidates(NSArray *urls, NSArray *free);
 NSArray<DKMediaCandidate *> *DKSelectPlainCandidates(NSArray *urls, NSString *tag);
 

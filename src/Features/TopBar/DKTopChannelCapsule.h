@@ -53,16 +53,13 @@ API_AVAILABLE(ios(26.0))
 - (void)applyMaterial:(DKTopBarGlassMaterial)material;
 
 /// 原生改了选中频道：选中块以弹簧动画移过去。
-- (void)selectionDidChange;
+- (void)selectionDidChangeToIndex:(NSInteger)index;
 
 /// 分页滑动时原生移动了选中线：选中块逐帧跟随。
 - (void)selectionLineDidMove;
 
 /// 频道条滚动：选中块留在原频道上；长按拖选中同步更新手指所指的频道。
 - (void)channelsDidScroll;
-
-/// 频道条开始被拖动滚动：撤销按压态，选中块回到选中频道。
-- (void)channelsWillBeginDragging;
 
 /// 下拉刷新提示：progress 为 0 时是频道内容，为 1 时频道内容淡出、胶囊加宽到 tipWidth。
 - (void)setRefreshTipProgress:(CGFloat)progress tipWidth:(CGFloat)tipWidth;

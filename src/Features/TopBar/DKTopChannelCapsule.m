@@ -3,7 +3,7 @@
 //  DYKiller
 //
 //  选中块的位置统一由「锚点」决定：频道内容坐标里的一个 x，选中块宽度按锚点两侧频道的宽度插值。
-//  平时锚点取原生选中线的中心，按压时取被按频道的中心，拖选时取手指位置。
+//  点按使用原生提交的频道，分页滑动使用选中线，长按拖选使用手指位置。
 //
 
 #import "DKTopChannelCapsule.h"
@@ -30,7 +30,6 @@ static const NSTimeInterval kDKMaterialAnimation = 0.2;
 
 typedef NS_ENUM(NSInteger, DKTopChannelTouchMode) {
     DKTopChannelTouchIdle = 0,
-    DKTopChannelTouchPressing,
     DKTopChannelTouchDragging,
 };
 
@@ -178,8 +177,11 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
     UIVisualEffectView *_pill;
     UIVisualEffectView *_arrowCircle;
     UIImageView *_arrowIcon;
-    UILongPressGestureRecognizer *_pressGesture;
     UILongPressGestureRecognizer *_dragGesture;
+    BOOL _originalDelaysContentTouches;
+    BOOL _appliedMatteInk;
+    NSInteger _selectedAnchorIndex;
+    UISelectionFeedbackGenerator *_dragFeedback;
     DKTopChannelTouchMode _mode;
     CGFloat _pillHeight;
     CGFloat _anchorX;
@@ -198,21 +200,21 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
     if ((self = [super init])) {
         _control = control;
         _hoverIndex = NSNotFound;
+        _selectedAnchorIndex = NSNotFound;
         _capsule = DKTopBarGlassMakeView(nil);
         _pill = DKTopBarGlassMakeView(control.multiTabSegmentedControlScollWrapperView);
         [control insertSubview:_capsule atIndex:0];
         [control insertSubview:_pill atIndex:1];
 
-        _pressGesture = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handlePress:)];
-        _pressGesture.minimumPressDuration = 0.0;
-        _pressGesture.cancelsTouchesInView = NO;
-        _pressGesture.delegate = self;
         _dragGesture = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleDrag:)];
         _dragGesture.minimumPressDuration = kDKDragPressDuration;
         _dragGesture.cancelsTouchesInView = NO;
+        _dragGesture.delaysTouchesBegan = NO;
+        _dragGesture.delaysTouchesEnded = NO;
         _dragGesture.delegate = self;
         UIScrollView *scrollView = control.multiTabSegmentedControlScollWrapperView;
-        [scrollView addGestureRecognizer:_pressGesture];
+        _originalDelaysContentTouches = scrollView.delaysContentTouches;
+        scrollView.delaysContentTouches = NO;
         [scrollView addGestureRecognizer:_dragGesture];
     }
     return self;
@@ -227,8 +229,10 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
 }
 
 - (void)syncChannelLabelInk {
-    NSArray<UIView *> *items = [self items];
     BOOL dark = _material.matte;
+    if (!dark && !_appliedMatteInk) return;
+    _appliedMatteInk = dark;
+    NSArray<UIView *> *items = [self items];
     NSInteger activeIdx = _mode == DKTopChannelTouchIdle ? (NSInteger)_control.selectedIndex : _hoverIndex;
     [items enumerateObjectsUsingBlock:^(UIView *item, NSUInteger idx, __unused BOOL *stop) {
         BOOL selected = ((NSInteger)idx == activeIdx);
@@ -264,7 +268,7 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
     AWEFeedMultiTabSegmentedControl *control = _control;
     _material.matte = NO;
     [self syncChannelLabelInk];
-    [_pressGesture.view removeGestureRecognizer:_pressGesture];
+    ((UIScrollView *)_dragGesture.view).delaysContentTouches = _originalDelaysContentTouches;
     [_dragGesture.view removeGestureRecognizer:_dragGesture];
     [_capsule removeFromSuperview];
     [_pill removeFromSuperview];
@@ -292,7 +296,11 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
     // 原生选中线（含活动样式图）由选中块取代，只取位置。
     UIView *line = control.selectedLineContainerView;
     DKAdjustFade(line, 0.0, line.bounds.size);
-    if (_mode == DKTopChannelTouchIdle) [self updateAnchorFromLine];
+    if (_mode == DKTopChannelTouchIdle) {
+        NSArray<UIView *> *items = [self items];
+        if ((NSUInteger)_selectedAnchorIndex < items.count) _anchorX = CGRectGetMidX(items[_selectedAnchorIndex].frame);
+        else [self updateAnchorFromLine];
+    }
     [self placePillAnimated:NO];
     [self layoutArrow];
     [self syncChannelLabelInk];
@@ -397,7 +405,6 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
         DKTopBarGlassApplyMaterial(_pill, material, pillTint, YES);
     }
     [self applyArrowMaterial];
-    [self syncChannelLabelInk];
 }
 
 #pragma mark - 选中块
@@ -408,9 +415,8 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
 
 - (void)updateAnchorFromLine {
     UIView *line = _control.selectedLineContainerView;
-    // 分页滑动时原生只改约束，取值前先落实；没有待处理的布局时开销可忽略。
-    [line.superview layoutIfNeeded];
-    _anchorX = CGRectGetMidX(line.frame);
+    UIView *content = [self items].firstObject.superview;
+    if (line.superview && content) _anchorX = [line.superview convertPoint:line.center toView:content].x;
 }
 
 // 锚点两侧频道的宽度按距离插值，频道宽度不同（如城市名）时选中块平滑过渡。
@@ -465,30 +471,28 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
     }
 }
 
-- (void)selectionDidChange {
+- (void)selectionDidChangeToIndex:(NSInteger)index {
+    NSArray<UIView *> *items = [self items];
+    if ((NSUInteger)index >= items.count) return;
+    _selectedAnchorIndex = index;
     if (_mode != DKTopChannelTouchIdle) return;
-    [self updateAnchorFromLine];
+    _anchorX = CGRectGetMidX(items[index].frame);
     [self placePillAnimated:YES];
     [self syncChannelLabelInk];
 }
 
 - (void)selectionLineDidMove {
     if (_mode != DKTopChannelTouchIdle) return;
+    _selectedAnchorIndex = NSNotFound;
+    // During interactive paging the host moves the line through constraints.
+    [_control.selectedLineContainerView.superview layoutIfNeeded];
     [self updateAnchorFromLine];
     [self placePillAnimated:NO];
-    [self syncChannelLabelInk];
 }
 
 - (void)channelsDidScroll {
     if (_mode == DKTopChannelTouchDragging) [self updateDragTarget];
     [self placePillAnimated:NO];
-}
-
-- (void)channelsWillBeginDragging {
-    if (_mode != DKTopChannelTouchPressing) return;
-    _mode = DKTopChannelTouchIdle;
-    [self updateAnchorFromLine];
-    [self placePillAnimated:YES];
 }
 
 #pragma mark - 手势
@@ -524,35 +528,6 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
     return [self itemIndexAtContentX:x] == control.selectedIndex;
 }
 
-- (void)handlePress:(UILongPressGestureRecognizer *)gesture {
-    switch (gesture.state) {
-        case UIGestureRecognizerStateBegan: {
-            UIView *content = [self items].firstObject.superview;
-            NSInteger index = content ? [self itemIndexAtContentX:[gesture locationInView:content].x] : NSNotFound;
-            if (index == NSNotFound) return;
-            _mode = DKTopChannelTouchPressing;
-            _anchorX = CGRectGetMidX([self items][index].frame);
-            [self placePillAnimated:YES];
-            break;
-        }
-        case UIGestureRecognizerStateEnded:
-        case UIGestureRecognizerStateCancelled:
-        case UIGestureRecognizerStateFailed: {
-            if (_mode != DKTopChannelTouchPressing) return;
-            _mode = DKTopChannelTouchIdle;
-            // 原生点按在同一轮手势更新里提交，下一轮再按实际选中频道归位。
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (self->_mode != DKTopChannelTouchIdle) return;
-                [self updateAnchorFromLine];
-                [self placePillAnimated:YES];
-            });
-            break;
-        }
-        default:
-            break;
-    }
-}
-
 // 手指所指的频道；接近两端时把该频道滚进可见范围，滚动回调再次进入此处，持续按住即可一路滚到头。
 - (void)updateDragTarget {
     AWEFeedMultiTabSegmentedControl *control = _control;
@@ -565,7 +540,8 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
     NSInteger index = [self itemIndexAtContentX:_anchorX];
     if (index == NSNotFound || index == _hoverIndex) return;
     _hoverIndex = index;
-    [[UISelectionFeedbackGenerator new] selectionChanged];
+    [_dragFeedback selectionChanged];
+    [self syncChannelLabelInk];
 
     UIScrollView *scrollView = control.multiTabSegmentedControlScollWrapperView;
     CGFloat inScroll = [_dragGesture locationInView:scrollView].x - scrollView.contentOffset.x;
@@ -581,6 +557,8 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
         case UIGestureRecognizerStateBegan: {
             _mode = DKTopChannelTouchDragging;
             gDKTopChannelDragging = YES;
+            if (!_dragFeedback) _dragFeedback = [UISelectionFeedbackGenerator new];
+            [_dragFeedback prepare];
             _hoverIndex = control.selectedIndex;
             scrollView.panGestureRecognizer.enabled = NO;
             // 手指还压在选中频道上，撤掉它的点按，避免松手触发原生的重复点击刷新。
@@ -607,8 +585,7 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
             if (gesture.state == UIGestureRecognizerStateEnded && target != NSNotFound && target != control.selectedIndex) {
                 [control segmentedControlTapped:target];
             } else {
-                [self updateAnchorFromLine];
-                [self placePillAnimated:YES];
+                [self selectionDidChangeToIndex:(NSInteger)control.selectedIndex];
             }
             // 原生长按的结束回调可能晚于这里，下一轮再放开拦截。
             dispatch_async(dispatch_get_main_queue(), ^{ gDKTopChannelDragging = NO; });

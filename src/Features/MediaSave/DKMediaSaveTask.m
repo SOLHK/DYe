@@ -33,6 +33,7 @@ static NSString *const DKImageAccept = @"image/heic,image/heif,image/webp,image/
 // 已开始下载的单元下标；下载器的进度只在它等于 index 时属于当前单元。
 @property (nonatomic, assign) NSInteger fetchingIndex;
 @property (nonatomic, copy) NSString *lastError;
+@property (nonatomic, copy) NSString *savedVideoQuality;
 @property (atomic, assign) BOOL cancelled;
 @property (atomic, assign) BOOL finished;
 @property (nonatomic, assign) NSUInteger exported;
@@ -247,7 +248,7 @@ static NSString *DKFileSize(NSURL *file) {
         BOOL stillAllowed = !DKVideoQualityWifiOnlyEnabled() || DKVideoQualityIsUnmeteredWiFi();
         NSMutableArray<DKMediaCandidate *> *candidates = [NSMutableArray array];
         NSString *declaredRejection = result.candidate && item.nativeQualityFloor
-            ? DKOriginalQualityRejection(result.candidate.profile, [self nativeFloor:item.nativeQualityFloor measured:result.candidate.profile], NO) : nil;
+            ? DKOriginalQualityRejection(result.candidate.profile, DKSelectDeclaredFloor(item.nativeQualityFloor, result.candidate.profile), NO) : nil;
         if (result.candidate && stillAllowed && !declaredRejection) {
             DKMediaCandidate *candidate = [DKMediaCandidate candidateWithURLs:result.candidate.urls tag:@"third_party_verified"];
             candidate.source = @"third_party";
@@ -269,21 +270,6 @@ static NSString *DKFileSize(NSURL *file) {
     }];
 }
 
-// 接口失效时仍允许原生最高档下载。未下发的原生字段由当前文件实测补齐；
-// 已知分辨率/FPS/码率/HDR下限不能因元数据缺失而丢失。该规则仅用于原生回退。
-- (DKVideoQualityProfile *)nativeFloor:(DKVideoQualityProfile *)declared measured:(DKVideoQualityProfile *)measured {
-    DKVideoQualityProfile *floor = [measured copy];
-    if (!declared) return floor;
-    if (declared.width > 0 && declared.height > 0) { floor.width = declared.width; floor.height = declared.height; }
-    if (declared.fps > 0) floor.fps = declared.fps;
-    if (declared.bitrate > 0) floor.bitrate = declared.bitrate;
-    if (declared.hdr >= 0) floor.hdr = declared.hdr;
-    if (declared.duration > 0) floor.duration = declared.duration;
-    if (declared.bytes > 0) floor.bytes = declared.bytes;
-    if (declared.codec >= 0) floor.codec = declared.codec;
-    return floor;
-}
-
 - (void)downloadOriginalVideo:(DKMediaSaveItem *)item candidates:(NSArray<DKMediaCandidate *> *)candidates
                     baseline:(DKOriginalVideoCandidate *)baseline done:(void (^)(NSString *, NSString *))done {
     dispatch_async(dispatch_get_main_queue(), ^{ if (!self.finished) self.fetchingIndex = (NSInteger)self.index; });
@@ -294,21 +280,8 @@ static NSString *DKFileSize(NSURL *file) {
         self.validationRequest = DKOriginalProbeURL(file, YES, ^(DKVideoQualityProfile *actual, NSString *probeError) {
             self.validationRequest = nil;
             if (self.cancelled || self.finished) { validated(@"已取消"); return; }
-            NSString *rejection = probeError;
             BOOL thirdParty = [candidate.source isEqualToString:@"third_party"];
-            if (!actual && !rejection) rejection = @"file_probe_failed";
-            if (!rejection) rejection = DKSelectOriginalNativeFloorRejection(actual, item.nativeCandidates);
-            if (!rejection) {
-                DKVideoQualityProfile *floor = baseline.profile;
-                if (!thirdParty && !floor.measured) floor = [self nativeFloor:floor measured:actual];
-                rejection = DKOriginalQualityRejection(actual, floor ?: actual, YES);
-            }
-            // 还要验证真正下载的文件未被 CDN 重定向到与已探测候选不同的档位。
-            if (!rejection && expected) {
-                DKVideoQualityProfile *expectedFloor = thirdParty || expected.measured ? expected : [self nativeFloor:expected measured:actual];
-                rejection = DKOriginalQualityRejection(actual, expectedFloor, YES);
-            }
-            if (!rejection && expected && expected.codec >= 0 && actual.codec != expected.codec) rejection = @"download_codec_changed";
+            NSString *rejection = probeError ?: DKSelectDownloadedVideoRejection(actual, candidate, baseline.profile, item.nativeCandidates);
             DKVideoQualityLog(@"download_file_validation", item.awemeID, @{
                 @"source": candidate.source ?: @"native", @"actual": [actual diagnosticFields] ?: @{},
                 @"requested": [expected diagnosticFields] ?: @{}, @"native": [baseline.profile diagnosticFields] ?: @{},
@@ -328,6 +301,11 @@ static NSString *DKFileSize(NSURL *file) {
     } completion:^(NSURL *file, DKMediaCandidate *candidate, NSString *url, NSString *error) {
         if (self.cancelled || self.finished) return;
         if (error) { done([NSString stringWithFormat:@"原画/原生最高画质验证失败：%@", error], nil); return; }
+        if (self.items.count == 1) {
+            NSString *quality = [candidate.source isEqualToString:@"third_party"] ? @"已验证原画" : @"原生可用画质";
+            self.savedVideoQuality = [NSString stringWithFormat:@"%@ · %ld×%ld", quality,
+                                      (long)candidate.qualityProfile.width, (long)candidate.qualityProfile.height];
+        }
         DKVideoQualityLog(@"download_selected_actual", item.awemeID, @{
             @"source": candidate.source ?: @"native", @"actual": [candidate.qualityProfile diagnosticFields] ?: @{},
             @"fallback": @(![candidate.source isEqualToString:@"third_party"]),
@@ -454,7 +432,7 @@ static NSString *DKFileSize(NSURL *file) {
         [self.hud showResult:DKMediaHUDStateCancelled title:self.audioOnly ? @"已取消下载" : @"已取消保存" subtitle:saved];
     } else if (!self.failed) {
         // 音乐在弹出分享面板前已提示「音乐已下载」。
-        if (!self.audioOnly) [self.hud showResult:DKMediaHUDStateSuccess title:[self successTitle] subtitle:nil];
+        if (!self.audioOnly) [self.hud showResult:DKMediaHUDStateSuccess title:[self successTitle] subtitle:self.savedVideoQuality];
         if (self.saved && DKPrefBool(DKKeyMediaSaveHaptic)) {
             UINotificationFeedbackGenerator *haptic = [UINotificationFeedbackGenerator new];
             [haptic notificationOccurred:UINotificationFeedbackTypeSuccess];

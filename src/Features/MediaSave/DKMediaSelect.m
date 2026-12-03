@@ -253,6 +253,17 @@ NSArray<DKOriginalVideoCandidate *> *DKSelectNativeQualityCandidates(NSDictionar
     return out;
 }
 
+DKVideoQualityProfile *DKSelectDeclaredFloor(DKVideoQualityProfile *declared, DKVideoQualityProfile *measured) {
+    DKVideoQualityProfile *floor = [measured copy];
+    if (!declared) return floor;
+    if (declared.width > 0 && declared.height > 0) { floor.width = declared.width; floor.height = declared.height; }
+    if (declared.fps > 0) floor.fps = declared.fps;
+    if (declared.bitrate > 0) floor.bitrate = declared.bitrate;
+    if (declared.hdr >= 0) floor.hdr = declared.hdr;
+    if (declared.duration > 0) floor.duration = declared.duration;
+    return floor;
+}
+
 NSString *DKSelectOriginalNativeFloorRejection(DKVideoQualityProfile *actual, NSArray<DKOriginalVideoCandidate *> *native) {
     for (DKOriginalVideoCandidate *candidate in native) {
         DKVideoQualityProfile *declared = candidate.profile;
@@ -261,17 +272,38 @@ NSString *DKSelectOriginalNativeFloorRejection(DKVideoQualityProfile *actual, NS
             (declared.hdr != 0 && declared.hdr != 1))) return @"native_separate_track_metadata_incomplete";
     }
     for (DKOriginalVideoCandidate *candidate in native) {
-        DKVideoQualityProfile *declared = candidate.profile;
-        DKVideoQualityProfile *floor = [actual copy];
-        if (declared.width > 0 && declared.height > 0) { floor.width = declared.width; floor.height = declared.height; }
-        if (declared.fps > 0) floor.fps = declared.fps;
-        if (declared.bitrate > 0) floor.bitrate = declared.bitrate;
-        if (declared.hdr >= 0) floor.hdr = declared.hdr;
-        if (declared.duration > 0) floor.duration = declared.duration;
+        DKVideoQualityProfile *floor = DKSelectDeclaredFloor(candidate.profile, actual);
         NSString *reason = DKOriginalQualityRejection(actual, floor, YES);
         if (reason) return reason;
     }
     return nil;
+}
+
+NSString *DKSelectDownloadedVideoRejection(DKVideoQualityProfile *actual, DKMediaCandidate *candidate,
+                                           DKVideoQualityProfile *baseline, NSArray<DKOriginalVideoCandidate *> *native) {
+    if (!actual) return @"file_probe_failed";
+    DKVideoQualityProfile *expected = candidate.qualityProfile;
+    NSString *reason = nil;
+    if ([candidate.source isEqualToString:@"third_party"]) {
+        reason = DKSelectOriginalNativeFloorRejection(actual, native);
+        if (!reason) reason = DKOriginalQualityRejection(actual, baseline ?: actual, YES);
+        if (!reason && expected) reason = DKOriginalQualityRejection(actual, expected, YES);
+    } else {
+        // Native candidates are tried in quality order. Each URL promises its own rendition.
+        DKVideoQualityProfile *floor = DKSelectDeclaredFloor(expected, actual);
+        if (!expected.measured && expected.bytes > 0 && expected.bytes == actual.bytes && actual.duration > 0) {
+            double muxedRate = 8.0 * (double)actual.bytes / actual.duration;
+            // The host rounds duration to milliseconds and the muxed rate to whole bits/s.
+            if (fabs(expected.bitrate - muxedRate) <= 1.0 + muxedRate * 0.001 / actual.duration)
+                floor.bitrate = actual.bitrate;
+        }
+        reason = DKOriginalQualityRejection(actual, floor, YES);
+        if (!reason && baseline.duration > 0 &&
+            fabs(actual.duration - baseline.duration) > fmax(0.35, baseline.duration * 0.005))
+            reason = @"duration_mismatch";
+    }
+    if (!reason && expected && expected.codec >= 0 && actual.codec != expected.codec) return @"download_codec_changed";
+    return reason;
 }
 
 NSArray<DKMediaCandidate *> *DKSelectVideoCandidates(NSDictionary *video) {

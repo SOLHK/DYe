@@ -346,6 +346,30 @@ static void check_sparse_touch_delivery(void) {
     CHECK(fabs(DKDockFrameDelta(&last, 10.010, 10.005) - .010) < 1e-8);
     CHECK(fabs(DKDockFrameDelta(&last, 10.007, 10.015) - .008) < 1e-8);
     CHECK(last == 10.010);
+    for (int hz = 60; hz <= 120; hz *= 2) {
+        double period = 1.0 / hz;
+        for (int siri = 0; siri <= 1; ++siri) {
+            for (int compact = 0; compact <= 1; ++compact) {
+                DKDockMotion m;
+                DKDockMotionReset(&m, siri, compact);
+                DKDockMotionBegin(&m, compact, 0, .5);
+                double sign = compact ? -1 : 1;
+                DKDockMotionInput(&m, compact + sign * .7, -sign * 55, -sign * 1800, .5, 20);
+                DKDockMotionStepTimed(&m, period, 20 + period);
+                DKDockMotionRelease(&m, !compact, -sign * 1800, 0);
+                last = 20;
+                double dt = DKDockFrameDelta(&last, 20.110, 20.110 + period);
+                CHECK(dt <= 1.0 / 30.0 + 1e-9 && last == 20.110);
+                DKDockMotion reference = m;
+                DKDockFrame f = DKDockMotionStepTimed(&m, dt, last + period);
+                DKDockFrame bounded = DKDockMotionStepTimed(&reference, 1.0 / 30.0, last + period);
+                CHECK(fabs(f.progress - bounded.progress) < 1e-8 && fabs(f.shellY - bounded.shellY) < 1e-8);
+                CHECK(fabs(DKDockFrameDelta(&last, 20.110 + period, 20.110 + 2 * period) - period) < 1e-9);
+                for (int n = 0; n < 2 * hz; ++n) DKDockMotionStep(&m, period);
+                CHECK(m.frame.settled && fabs(m.frame.progress - !compact) < .0001);
+            }
+        }
+    }
 }
 
 typedef struct { double width, top; } RecordedCapsule;

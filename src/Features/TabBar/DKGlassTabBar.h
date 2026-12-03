@@ -51,6 +51,7 @@ BOOL DKGlassTabBarFeedReady(void);
 CGFloat DKGlassTabBarCurrentFeedShown(void);
 /// 视频流动效是否正处于实时跟手拖动或 60/120Hz 弹簧动画中（供进度条与文案走纯 GPU 平移避免布局风暴）。
 BOOL DKGlassTabBarFeedMotionBusy(void);
+void DKGlassTabBarSetFeedPaging(UITableView *table, BOOL paging);
 /// SiriAI 短线完全淡出，仅用于记录布局诊断。
 BOOL DKGlassTabBarFeedLineIsHidden(void);
 /// 原生底栏正在为同一窗口覆盖动态 Dock。

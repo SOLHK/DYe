@@ -165,9 +165,7 @@ static void DKTopBarGlassSync(AWEFeedTopBarContainer *container) API_AVAILABLE(i
     if (!control || !scrollView) return;
     objc_setAssociatedObject(container, &kDKTopBarGlassStateKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
-    // 布局由外向内，此时内容宽度与频道条 frame 可能还是旧值。
-    [control layoutIfNeeded];
-    [scrollView layoutIfNeeded];
+    // The segment's post-layout hook updates these frames again when its constraints settle.
 
     if (!gDKTopBarGlassContainers) gDKTopBarGlassContainers = [NSHashTable weakObjectsHashTable];
     [gDKTopBarGlassContainers addObject:container];
@@ -332,7 +330,7 @@ NSString *DKTopBarGlassStatus(void) {
 
 - (void)layoutSelectedLineViewWithIndex:(long long)index {
     %orig;
-    if (@available(iOS 26.0, *)) [DKTopBarGlassCapsule(self) selectionDidChange];
+    if (@available(iOS 26.0, *)) [DKTopBarGlassCapsule(self) selectionDidChangeToIndex:(NSInteger)index];
 }
 
 - (void)updateSelectedLineWhenSlidingDidScroll:(id)scrollView isFigureDragging:(BOOL)dragging {
@@ -343,11 +341,6 @@ NSString *DKTopBarGlassStatus(void) {
 - (void)scrollViewDidScroll:(id)scrollView {
     %orig;
     if (@available(iOS 26.0, *)) [DKTopBarGlassCapsule(self) channelsDidScroll];
-}
-
-- (void)scrollViewWillBeginDragging:(id)scrollView {
-    %orig;
-    if (@available(iOS 26.0, *)) [DKTopBarGlassCapsule(self) channelsWillBeginDragging];
 }
 
 // 原生每帧都写，只在明暗变化时重配材质。

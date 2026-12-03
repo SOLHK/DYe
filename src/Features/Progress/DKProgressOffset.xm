@@ -142,8 +142,7 @@ static NSNumber *DKProgressOffsetFrameApplied(AWEFeedProgressSlider *slider) {
         ?: DKProgressOffsetApplied(DKProgressOffsetCore(slider));
 }
 
-static BOOL DKProgressDockGestureActive(UIView *slider, UIView *root) {
-    AWEPlayInteractionViewController *page = (id)DKPlayInteractionControllerForView(slider);
+static BOOL DKProgressDockGestureActive(UIView *slider, UIView *root, AWEPlayInteractionViewController *page) {
     if ([page respondsToSelector:@selector(isSlidingPorgressSlider)] && [page isSlidingPorgressSlider]) return YES;
     // HUD 自身还有视频 pan/pinch；只检查进度条及它的容器，不能冻结正常刷视频。
     for (UIView *view = slider; view && view != root; view = view.superview) {
@@ -363,7 +362,7 @@ static void DKProgressOffsetSyncDock(UIView *root, BOOL entering, BOOL pagingSet
     if (!hasStory && story.superview == root) DKAdjustSetDockTranslation(story, 0);
     // 原生拖动进度时锁定轨道和上方文字，结束回调按 Dock 的当前帧对齐。
     UIView *activeContainer = container ?: record.progressContainer;
-    if (DKProgressDockGestureActive(hasStory ? story : DKProgressOffsetSliderIn(activeContainer), root)) {
+    if (DKProgressDockGestureActive(hasStory ? story : DKProgressOffsetSliderIn(activeContainer), root, page)) {
         if (!record.trackingProgressGesture && !hasStory && activeContainer && fabs(DKAdjustDockTranslation(activeContainer)) > 1e-4) {
             CGFloat pendingDelta = -DKAdjustDockTranslation(activeContainer);
             AWEFeedProgressSlider *activeSlider = DKProgressOffsetSliderIn(activeContainer);
@@ -533,10 +532,13 @@ static void DKProgressOffsetRefreshRecords(UITableView *scrollingTable, BOOL set
 }
 
 void DKProgressOffsetRefreshDock(void) {
+    // A synchronous Dock frame also satisfies a pending native layout refresh.
+    if (!gDKProgressDockRefreshing) gDKProgressDockRefreshScheduled = NO;
     DKProgressOffsetRefreshRecords(nil, NO);
 }
 
 static void DKProgressOffsetFeedDidScroll(UITableView *table, BOOL settled) {
+    if (settled) DKGlassTabBarSetFeedPaging(table, NO);
     if (!table.window || gDKProgressDockRefreshing || !gDKProgressDockRoots.count) return;
     BOOL needsPass = NO;
     for (UIView *root in gDKProgressDockRoots) {
@@ -551,7 +553,7 @@ static void DKProgressOffsetScheduleDockRefresh(void) {
     if (gDKProgressDockRefreshScheduled) return;
     gDKProgressDockRefreshScheduled = YES;
     dispatch_async(dispatch_get_main_queue(), ^{
-        gDKProgressDockRefreshScheduled = NO;
+        if (!gDKProgressDockRefreshScheduled) return;
         // 合并原生布局通知，执行时只取最新的一帧。
         DKProgressOffsetRefreshDock();
     });
@@ -566,6 +568,11 @@ void DKProgressOffsetStackDidLayout(UIView *stack) {
     BOOL related = [page respondsToSelector:@selector(bottomContainerView)] && page.bottomContainerView == stack;
     if (!info && !interaction && !related) return;
     DKProgressDockRecord *record = DKProgressDockRegister(page);
+    if (record.table && !DKProgressOffsetRootActiveOnScreen(page.viewIfLoaded, record)) {
+        record.needsTextMeasurement = YES;
+        record.deferredDockSync = YES;
+        return;
+    }
     if (DKProgressDockInMotion(record) && record.managed && isfinite(record.nativeUpperBottom)
         && CGSizeEqualToSize(page.viewIfLoaded.bounds.size, record.measuredRootSize)) {
         record.deferredTextMeasurement = YES;
@@ -654,10 +661,15 @@ void DKProgressOffsetLayoutContainer(UIView *container) {
     BOOL ready = DKProgressOffsetMeasureBar(container, &base);
     BOOL wasReady = objc_getAssociatedObject(container, &kDKProgressTrackReadyKey) != nil;
     if (ready != wasReady) objc_setAssociatedObject(container, &kDKProgressTrackReadyKey, ready ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (record.table && !DKProgressOffsetRootActiveOnScreen(record.page.viewIfLoaded, record)) {
+        record.deferredDockSync = YES;
+        return;
+    }
     if (!gDKProgressDockRefreshing && (isNewTrack || ready != wasReady || !DKProgressDockInMotion(record) || !record.managed)) {
         DKProgressOffsetScheduleDockRefresh();
     }
-    if (ready) DKProgressOffsetStoreBase(DKKeyProgressBaseBottom, base);
+    if (ready && container.window && (!record.page || record.page.isDisplaying) && !DKProgressDockInMotion(record))
+        DKProgressOffsetStoreBase(DKKeyProgressBaseBottom, base);
 }
 
 static void DKProgressOffsetRefresh(void) {
@@ -800,7 +812,8 @@ static void DKStoryIndicatorUpdate(UIView *view, UIView *bindingCell) {
         }
     }
     CGFloat base = 0;
-    if (view.window && DKStoryIndicatorMeasureLine(indicator, line, &base)) {
+    DKProgressDockRecord *owner = objc_getAssociatedObject(view, &kDKStoryDockOwnerKey);
+    if (view.window && page.isDisplaying && !DKProgressDockInMotion(owner) && DKStoryIndicatorMeasureLine(indicator, line, &base)) {
         DKProgressOffsetStoreBase(DKKeyStoryIndicatorBaseBottom, base);
     }
 }

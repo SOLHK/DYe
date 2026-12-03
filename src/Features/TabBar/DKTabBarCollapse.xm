@@ -55,12 +55,14 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL *waitingForMount) {
 }
 
 static void DKFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision decision, DKTabBarCollapseSide side,
-                                  CGPoint translation, CGFloat velocity, UIPanGestureRecognizer *pan, UIWindow *window) {
+                                  CGPoint translation, CGFloat velocity, UIPanGestureRecognizer *pan, UIWindow *window,
+                                  UITouch *touch) {
     BOOL macro = decision.action == DKFeedPanActionUpdate;
     if (!macro && !DKFeedVerticalContact(translation.x, translation.y)
         && (fabs(translation.x) >= 0.12 || fabs(translation.y) >= 0.12)) return;
     CGFloat target = macro ? DKFeedDockTrackingTarget(state, side == DKTabBarCollapseSideSiriai) : state->anchorProgress;
-    DKGlassTabBarUpdateFeedDragMotion(target, translation.y, velocity, [pan locationInView:window].x, CACurrentMediaTime());
+    NSTimeInterval sampledAt = touch.window == window && touch.timestamp > 0 ? touch.timestamp : CACurrentMediaTime();
+    DKGlassTabBarUpdateFeedDragMotion(target, translation.y, velocity, [pan locationInView:window].x, sampledAt);
 }
 
 // 圆键档位与非视频流根页（消息、个人主页、商城、双列流等）使用旁听手势；
@@ -90,6 +92,7 @@ static void DKFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision decis
     BOOL _pageTouchAllowed;
     BOOL _feedPendingFromChanged;
     __weak UITouch *_contact;
+    __weak UITouch *_panTouch;
     __weak UITableView *_contactTable;
     CGPoint _contactOrigin;
     NSTimeInterval _contactTime;
@@ -146,6 +149,7 @@ static void DKFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision decis
 
 - (void)resetFeedGesture {
     [self endContact];
+    _panTouch = nil;
     UIPanGestureRecognizer *pan = _feedPan ?: _feedPendingPan;
     if (pan.state == UIGestureRecognizerStateBegan || pan.state == UIGestureRecognizerStateChanged) {
         _invalidatedFeedPan = pan;
@@ -272,6 +276,7 @@ static void DKFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision decis
         _feedPendingWindow = nil;
         _feedPendingFromChanged = NO;
         _feedPan = pan;
+        DKGlassTabBarSetFeedPaging(table, YES);
         BOOL startedCompact = DKGlassTabBarFeedCompact();
         DKFeedPanReset(&_feedState, startedCompact ? 1 : 0, caughtMotion ? 1 : 0,
                        DKGlassTabBarCurrentFeedShown());
@@ -307,7 +312,7 @@ static void DKFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision decis
     switch (decision.action) {
         case DKFeedPanActionNone:
         case DKFeedPanActionUpdate:
-            DKFeedSubmitPanSample(&_feedState, decision, _feedSide, translation, rawVelY, pan, window);
+            DKFeedSubmitPanSample(&_feedState, decision, _feedSide, translation, rawVelY, pan, window, _panTouch);
             break;
         case DKFeedPanActionCancel:
             [self finishFeedPanCompact:(decision.targetCompact != 0) cancelReturn:YES velocity:(ended ? rawVelY : 0.0)];
@@ -425,7 +430,7 @@ static void DKFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision decis
     switch (decision.action) {
         case DKFeedPanActionNone:
         case DKFeedPanActionUpdate:
-            DKFeedSubmitPanSample(&_feedState, decision, _feedSide, translation, rawVelY, pan, window);
+            DKFeedSubmitPanSample(&_feedState, decision, _feedSide, translation, rawVelY, pan, window, _panTouch);
             break;
         case DKFeedPanActionCancel:
             [self finishFeedPanCompact:(decision.targetCompact != 0) cancelReturn:YES velocity:(ended ? rawVelY : 0.0)];
@@ -495,6 +500,7 @@ static void DKFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision decis
             return DKVideoFeedTableIsSelectedRoot(table, &waiting) || waiting;
         },
         &primary, &outer);
+    if (route != DKTabBarPageTouchRouteIgnore) _panTouch = touch;
     if (route == DKTabBarPageTouchRouteNativeFeedTable && !_contact && touch.type == UITouchTypeDirect) {
         UITableView *table = (id)DKFeedTableForView(touch.view);
         // A progress strip, button or inner carousel keeps its native touch.

@@ -139,6 +139,7 @@ BOOL DKGlassTabBarActive(void) { return glassOn; }
 BOOL DKGlassTabBarFeedIsCovered(UIViewController *page) { return fixtureDockCovered && page == fixtureDockPage; }
 CGFloat DKGlassTabBarCurrentFeedShown(void) { return 0.0; }
 BOOL DKGlassTabBarFeedMotionBusy(void) { return fixtureDockMotionBusy; }
+void DKGlassTabBarSetFeedPaging(__unused UITableView *table, __unused BOOL paging) {}
 BOOL DKGlassTabBarFeedLineIsHidden(void) { return NO; }
 DKTabBarCollapseSide DKTabBarCollapseCurrentSide(void) {
     return fixtureDockEnabled ? DKTabBarCollapseSideFeed : DKTabBarCollapseSideOff;

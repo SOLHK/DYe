@@ -131,6 +131,40 @@ static void SelectionTests(void) {
           @"explicit codec download choices remain available when DASH metadata is opaque");
     [NSUserDefaults.standardUserDefaults removeObjectForKey:@"DYKillerMediaSaveVideoCodec"];
 }
+static void NativeRenditionTests(void) {
+    DKOriginalVideoCandidate *higher = [DKOriginalVideoCandidate new];
+    higher.profile.width = 1080; higher.profile.height = 1440;
+    DKMediaCandidate *native = [DKMediaCandidate candidateWithURLs:@[] tag:@"native"];
+    DKVideoQualityProfile *declared = [DKVideoQualityProfile new];
+    declared.width = 864; declared.height = 1152; declared.codec = 1;
+    declared.bitrate = 681468; declared.bytes = 2532848;
+    native.qualityProfile = declared;
+    DKVideoQualityProfile *file = [declared copy];
+    file.duration = 29.734; file.fps = 29.999327; file.bitrate = 623725;
+    file.audioBitrate = 50693; file.hdr = 0; file.hasVideo = file.hasAudio = 1;
+    file.complete = file.measured = YES;
+    NSString *(^validate)(void) = ^{ return DKSelectDownloadedVideoRejection(file, native, higher.profile, @[higher]); };
+    Check(validate() == nil, @"complete native 864x1152 file with correctly declared muxed bitrate is usable");
+    native.source = @"third_party";
+    Check([validate() isEqualToString:@"resolution_regression"], @"same file cannot qualify as original over 1080x1440");
+    native.source = @"native";
+    file.width = 576;
+    Check([validate() isEqualToString:@"resolution_regression"], @"redirect to lower raster still rejected");
+    file.width = 864; file.bytes--;
+    Check([validate() isEqualToString:@"bitrate_regression"], @"different bytes cannot establish muxed rate");
+    file.bytes++; declared.bitrate = 650000;
+    Check([validate() isEqualToString:@"bitrate_regression"], @"unexplained video bitrate regression still rejected");
+    declared.bitrate = 681468; declared.measured = YES;
+    Check([validate() isEqualToString:@"bitrate_regression"], @"measured track bitrate is always a track bitrate");
+    declared.measured = NO; file.hasAudio = 0;
+    Check([validate() isEqualToString:@"missing_audio_or_video"], @"silent native fallback rejected");
+    file.hasAudio = 1; file.complete = NO;
+    Check([validate() isEqualToString:@"file_integrity_unverified"], @"incomplete fallback rejected");
+    file.complete = YES; file.codec = 0;
+    Check([validate() isEqualToString:@"download_codec_changed"], @"redirect to a different codec rejected");
+    file.codec = 1; higher.profile.duration = 40;
+    Check([validate() isEqualToString:@"duration_mismatch"], @"short clip cannot replace the complete work");
+}
 static NSURL *Directory(void) {
     NSURL *url = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString] isDirectory:YES];
     [NSFileManager.defaultManager createDirectoryAtURL:url withIntermediateDirectories:YES attributes:nil error:nil];
@@ -236,6 +270,7 @@ int main(int argc, char **argv) {
         Check(argc == 2, @"localhost test server URL required");
         notes = [NSMutableArray array];
         SelectionTests();
+        NativeRenditionTests();
         DownloadTests([NSString stringWithUTF8String:argv[1]]);
         printf("media original download tests: passed (selection, codec preferences, fallback, async validation, cancellation, URL privacy)\n");
     }

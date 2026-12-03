@@ -47,8 +47,8 @@ static inline double DKDockTopBarTranslation(double progress, double shellY) {
 }
 
 // Display timestamps identify actual refreshes. A predicted target timestamp
-// may move backwards when ProMotion changes cadence, so only use its interval
-// for the first refresh after waking the link.
+// may move backwards on a cadence switch. Use its interval to bound the work
+// on the first frame after a stall; the latest finger position remains the target.
 static inline double DKDockFrameDelta(double *previous, double timestamp, double target) {
     double fallback = target - timestamp;
     if (!isfinite(fallback) || fallback < 1.0 / 240.0 || fallback > 1.0 / 24.0)
@@ -56,7 +56,7 @@ static inline double DKDockFrameDelta(double *previous, double timestamp, double
     if (!isfinite(timestamp) || timestamp <= *previous) return fallback;
     double dt = *previous > 0.0 ? timestamp - *previous : fallback;
     *previous = timestamp;
-    return fmin(dt, 0.25);
+    return fmin(dt, fmax(1.0 / 30.0, 2.0 * fallback));
 }
 
 // Compare against the last pose actually submitted to CA. Accumulated small

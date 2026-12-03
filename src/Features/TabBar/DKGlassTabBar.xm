@@ -126,6 +126,7 @@ static DKDisplayedDock gPreviousDockPose, gLastDockPose;
 static DKDockFrame gSubmittedDockFrame;
 static CGFloat gSubmittedMaterial, gSubmittedBreath;
 static CGFloat gPublishedDockTop = CGFLOAT_MAX;
+static BOOL gPublishedDockExact;
 static __weak UIWindow *gPublishedDockWindow;
 static CGRect gDockPlatterInBar;
 static BOOL gHasDockPose;
@@ -160,11 +161,10 @@ static CGFloat gFeedLastItemContentAlpha = 1.0;
 static CGFloat gFeedLastItemMicroY = 0.0;
 static NSUInteger gPendingTabIndex = NSNotFound;
 static CFTimeInterval gPendingTabDeadline = 0.0;
-static NSUInteger gFastTapForwardedIndex = NSNotFound;
-static CFTimeInterval gFastTapForwardedTime = 0.0;
 static CADisplayLink *gFeedDisplayLink = nil;
 static id gFeedSpringTarget = nil;
 static BOOL gFeedMotionDeferredUpdate = NO;
+static __weak UITableView *gPagingFeedTable;
 static CGSize gFeedLastBarSize = {0.0, 0.0};
 static CGRect gFeedCapsuleAtRest;
 static CGRect gFeedCameraAtRest;
@@ -241,6 +241,7 @@ static void DKGlassClearPublishedDock(void) {
     if (gPublishedDockWindow) DKFeedTopChromeApplyDockPose(gPublishedDockWindow, nil, 0.0, 0.0);
     gPublishedDockWindow = nil;
     gPublishedDockTop = CGFLOAT_MAX;
+    gPublishedDockExact = NO;
 }
 
 BOOL DKGlassTabBarFeedIsCovered(UIViewController *page) {
@@ -1088,6 +1089,7 @@ static void DKGlassSyncPlusIcon(UIView *button) {
 
 @interface DKGlassTabBarProxy : NSObject <UITabBarDelegate, UITabBarControllerDelegate, UIGestureRecognizerDelegate>
 - (void)plusKeyDidTap;
+- (void)selectItemAtIndex:(NSUInteger)index;
 - (void)forwardSelectionAtIndex:(NSUInteger)index;
 @end
 
@@ -1099,38 +1101,65 @@ static BOOL DKGlassFeedHasNonRestState(void) {
 // 零延迟点击识别器：保留 iOS 26 悬浮胶囊原生按压高光与透镜拖动手势（cancelsTouchesInView=NO），
 // 在轻点离手瞬间即刻切页并同步展开紧凑底栏，消除原生 UITabBar 委托 0.2~0.3s 延迟。
 @interface DKGlassFastTapRecognizer : UIGestureRecognizer
+- (BOOL)consumeNativeSelection:(UITabBarItem *)item;
 @end
 
+static __weak DKGlassFastTapRecognizer *gFastTap;
+
 @implementation DKGlassFastTapRecognizer {
-    CGPoint _startInBar;
+    CGPoint _startInWindow;
     CFTimeInterval _startTime;
-    BOOL _moved;
+    DKTabBarTapDelivery *_delivery;
 }
 
 - (void)reset {
     [super reset];
-    _moved = NO;
+    [_delivery beginItem:nil];
+}
+
+- (UITabBarItem *)itemAtTouch:(UITouch *)touch {
+    UIView *platter = gPlatter;
+    NSArray<UITabBarItem *> *items = gBar.items;
+    CGFloat width = CGRectGetWidth(platter.bounds);
+    CGPoint point = [touch locationInView:platter];
+    if (!items.count || width <= 0 || !CGRectContainsPoint(CGRectInset(platter.bounds, -6, -10), point)) return nil;
+    NSUInteger column = (NSUInteger)floor(MIN(0.9999, MAX(0.0, point.x / width)) * items.count);
+    return items[gBar.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft
+                 ? items.count - 1 - column : column];
+}
+
+- (BOOL)consumeNativeSelection:(UITabBarItem *)item {
+    return !UIAccessibilityIsVoiceOverRunning() && !UIAccessibilityIsSwitchControlRunning()
+        && [_delivery consumeNativeItem:item atTime:CACurrentMediaTime()];
 }
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     [super touchesBegan:touches withEvent:event];
-    if (touches.count != 1 || self.numberOfTouches > 1) {
+    if (touches.count != 1 || self.numberOfTouches > 1 || UIAccessibilityIsVoiceOverRunning()
+        || UIAccessibilityIsSwitchControlRunning()) {
         self.state = UIGestureRecognizerStateFailed;
         return;
     }
     UITouch *touch = touches.anyObject;
-    _startInBar = [touch locationInView:self.view];
-    _startTime = CACurrentMediaTime();
-    _moved = NO;
+    _startInWindow = [touch locationInView:touch.window];
+    _startTime = touch.timestamp;
+    if (!_delivery) _delivery = [DKTabBarTapDelivery new];
+    [_delivery beginItem:[self itemAtTouch:touch]];
+    if (!_delivery.pressedItem) self.state = UIGestureRecognizerStateFailed;
+}
+
+- (BOOL)touchStayedWithinTap:(UITouch *)touch {
+    CGPoint point = [touch locationInView:touch.window];
+    CGFloat dx = point.x - _startInWindow.x, dy = point.y - _startInWindow.y;
+    return hypot(dx, dy) <= 10.0 && !DKFeedDirectPanClaimsTouch(dx, dy);
 }
 
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     [super touchesMoved:touches withEvent:event];
     UITouch *touch = touches.anyObject;
     if (!touch) return;
-    CGPoint cur = [touch locationInView:self.view];
-    if (hypot(cur.x - _startInBar.x, cur.y - _startInBar.y) > 10.0) {
-        _moved = YES;
+    if (![self touchStayedWithinTap:touch]) {
+        [_delivery beginItem:nil];
         self.state = UIGestureRecognizerStateFailed;
     }
 }
@@ -1138,45 +1167,15 @@ static BOOL DKGlassFeedHasNonRestState(void) {
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     [super touchesEnded:touches withEvent:event];
     UITouch *touch = touches.anyObject;
-    CFTimeInterval now = CACurrentMediaTime();
-    if (_moved || !touch || !gBar || gBarHost || (now - _startTime) > 0.38) {
+    UITabBarItem *item = _delivery.pressedItem;
+    if (!item || !touch || gBarHost || touch.timestamp - _startTime > 0.38 ||
+        ![self touchStayedWithinTap:touch] || item != [self itemAtTouch:touch]) {
         self.state = UIGestureRecognizerStateFailed;
         return;
     }
-    UIView *platter = gPlatter;
-    NSUInteger count = gBar.items.count;
-    if (!platter || count == 0 || CGRectGetWidth(platter.bounds) <= 0.0) {
-        self.state = UIGestureRecognizerStateFailed;
-        return;
-    }
-    CGPoint pt = [touch locationInView:platter];
-    CGRect hitBounds = CGRectInset(platter.bounds, -6.0, -10.0);
-    if (!CGRectContainsPoint(hitBounds, pt)) {
-        self.state = UIGestureRecognizerStateFailed;
-        return;
-    }
-    CGFloat ratio = MIN(0.9999, MAX(0.0, pt.x / CGRectGetWidth(platter.bounds)));
-    NSUInteger col = (NSUInteger)floor(ratio * (CGFloat)count);
-    BOOL rtl = gBar.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
-    NSUInteger index = rtl ? (count - 1 - col) : col;
-    if (index >= count) {
-        self.state = UIGestureRecognizerStateFailed;
-        return;
-    }
+    BOOL forward = [_delivery finishAtTime:CACurrentMediaTime()];
     self.state = UIGestureRecognizerStateEnded;
-
-    UITabBarItem *item = gBar.items[index];
-    if (gBar.selectedItem != item) gBar.selectedItem = item;
-    DKGlassSyncFeedCaptionColors();
-    gPendingTabIndex = index;
-    gPendingTabDeadline = now + 0.42;
-    gFastTapForwardedIndex = index;
-    gFastTapForwardedTime = now;
-    if (DKTabBarCollapseUsesFeedMotion(gHostSide) && DKGlassFeedHasNonRestState()) {
-        if (gFeedFollowing) DKTabBarCollapseResetFeedGesture();
-        DKGlassTabBarSetFeedCompact(NO, YES);
-    }
-    [(DKGlassTabBarProxy *)gProxy forwardSelectionAtIndex:index];
+    if (forward) [(DKGlassTabBarProxy *)gProxy selectItemAtIndex:[gBar.items indexOfObjectIdenticalTo:item]];
 }
 
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
@@ -1209,14 +1208,26 @@ static BOOL DKGlassFeedHasNonRestState(void) {
 - (void)tabBar:(UITabBar *)tabBar didSelectItem:(UITabBarItem *)item {
     NSUInteger index = [tabBar.items indexOfObjectIdenticalTo:item];
     if (index == NSNotFound) return;
-    CFTimeInterval now = CACurrentMediaTime();
-    if (index == gFastTapForwardedIndex && (now - gFastTapForwardedTime) < 0.48) {
-        gFastTapForwardedIndex = NSNotFound;
+    if ([gFastTap consumeNativeSelection:item]) {
+        NSUInteger current = gPendingTabIndex;
+        if (current == NSNotFound) {
+            UITabBarController *host = DKGlassControllerForView(gDouyinBar);
+            if (host) current = [gItemKinds indexOfObject:@(host.selectedIndex)];
+        }
+        if (current < tabBar.items.count && tabBar.selectedItem != tabBar.items[current])
+            tabBar.selectedItem = tabBar.items[current];
         return;
     }
-    DKGlassSyncFeedCaptionColors();
+    [self selectItemAtIndex:index];
+}
+
+- (void)selectItemAtIndex:(NSUInteger)index {
+    if (index >= gBar.items.count) return;
     gPendingTabIndex = index;
-    gPendingTabDeadline = now + 0.42;
+    gPendingTabDeadline = CACurrentMediaTime() + 0.42;
+    UITabBarItem *item = gBar.items[index];
+    if (gBar.selectedItem != item) gBar.selectedItem = item;
+    DKGlassSyncFeedCaptionColors();
     if (DKTabBarCollapseUsesFeedMotion(gHostSide) && DKGlassFeedHasNonRestState()) {
         if (gFeedFollowing) DKTabBarCollapseResetFeedGesture();
         DKGlassTabBarSetFeedCompact(NO, YES);
@@ -1319,6 +1330,28 @@ static void DKGlassInstallItems(NSArray<UITabBarItem *> *items) {
     gBarHost.viewControllers = pages;
 }
 
+static void DKGlassSyncSelection(UITabBarController *controller) {
+    NSUInteger current = [gItemKinds indexOfObject:@((NSInteger)controller.selectedIndex)];
+    if (current != NSNotFound && current < gBar.items.count) {
+        if (gPendingTabIndex == current || CACurrentMediaTime() >= gPendingTabDeadline) {
+            gPendingTabIndex = NSNotFound;
+        }
+        if (gBarHost) {
+            if (gBarHost.selectedIndex != current) {
+                gBarHost.selectedIndex = current;
+                if (gCollapsed) DKGlassApplyItemImages();
+                else DKGlassSyncFeedCaptionColors();
+            }
+        } else if (gPendingTabIndex == NSNotFound) {
+            UITabBarItem *item = gBar.items[current];
+            if (gBar.selectedItem != item) {
+                gBar.selectedItem = item;
+                DKGlassSyncFeedCaptionColors();
+            }
+        }
+    }
+}
+
 // 抖音的按钮数组本身就是视觉顺序，直接照抄；拍摄入口按 type 认出来单独交给圆键，
 // 其余按 validIndex 映射到 tab。
 //
@@ -1381,25 +1414,7 @@ static BOOL DKGlassSyncItems(UITabBarController *controller, NSArray *buttons) {
         DKGlassApplyItemImages();
     }
 
-    NSUInteger current = [gItemKinds indexOfObject:@((NSInteger)controller.selectedIndex)];
-    if (current != NSNotFound && current < gBar.items.count) {
-        if (gPendingTabIndex == current || CACurrentMediaTime() >= gPendingTabDeadline) {
-            gPendingTabIndex = NSNotFound;
-        }
-        if (gBarHost) {
-            if (gBarHost.selectedIndex != current) {
-                gBarHost.selectedIndex = current;
-                if (gCollapsed) DKGlassApplyItemImages();
-                else DKGlassSyncFeedCaptionColors();
-            }
-        } else if (gPendingTabIndex == NSNotFound) {
-            UITabBarItem *item = gBar.items[current];
-            if (gBar.selectedItem != item) {
-                gBar.selectedItem = item;
-                DKGlassSyncFeedCaptionColors();
-            }
-        }
-    }
+    DKGlassSyncSelection(controller);
 
     DKGlassSyncBadges();
     return rebuilt;
@@ -1420,11 +1435,26 @@ BOOL DKGlassTabBarFeedMotionBusy(void) {
     return DKGlassFeedMotionBusy();
 }
 
+static BOOL DKGlassDeferHostLayout(void) {
+    UITableView *table = gPagingFeedTable;
+    return DKGlassFeedMotionBusy() || (table && table.window == gDouyinBar.window &&
+                                       (table.dragging || table.decelerating));
+}
+
+void DKGlassTabBarSetFeedPaging(UITableView *table, BOOL paging) {
+    if (paging) {
+        gPagingFeedTable = table;
+    } else if (table == gPagingFeedTable) {
+        gPagingFeedTable = nil;
+        if (gFeedMotionDeferredUpdate && !DKGlassFeedMotionBusy()) [gDouyinBar setNeedsLayout];
+    }
+}
+
 static BOOL gPendingMirror = NO;
 
 static void DKGlassScheduleMirror(void) {
     if (!gBar) return;
-    if (DKGlassFeedMotionBusy()) {
+    if (DKGlassDeferHostLayout()) {
         gFeedMotionDeferredUpdate = YES;
         return;
     }
@@ -1432,7 +1462,7 @@ static void DKGlassScheduleMirror(void) {
     gPendingMirror = YES;
     dispatch_async(dispatch_get_main_queue(), ^{
         gPendingMirror = NO;
-        if (DKGlassFeedMotionBusy()) {
+        if (DKGlassDeferHostLayout()) {
             gFeedMotionDeferredUpdate = YES;
             return;
         }
@@ -1925,6 +1955,7 @@ static BOOL gFeedBarInteractive = YES;
 static BOOL gFeedCameraInteractive = YES;
 
 static void DKGlassStopSiriaiBreath(void) {
+    if (!gSiriaiBreathing) return;
     if (gSiriaiMinimumFill && [gSiriaiMinimumFill animationForKey:kDKSiriaiBreathAnimKey]) {
         CALayer *presentation = gSiriaiMinimumFill.presentationLayer;
         float modelOpacity = gSiriaiMinimumFill.opacity;
@@ -2425,8 +2456,11 @@ static void DKGlassPublishDockTop(BOOL exact) {
     if (gNativeCoverActive || !window) return;
     gPublishedDockWindow = window;
     DKFeedTopChromeApplyDockPose(window, gDouyinBar, gFeedProgress, gDockMotion.frame.shellY);
-    CGFloat top = CGRectGetMinY(DKGlassFeedOutline());
-    if (!exact && fabs(top - gPublishedDockTop) < 0.025) return;
+    CGFloat top = CGRectGetMinY([gDouyinBar convertRect:DKGlassFeedOutline() toView:window]);
+    BOOL sameTop = exact ? top == gPublishedDockTop : fabs(top - gPublishedDockTop) < 0.025;
+    BOOL publish = !sameTop || (exact && !gPublishedDockExact);
+    gPublishedDockExact = exact;
+    if (!publish) return;
     gPublishedDockTop = top;
     DKProgressOffsetRefreshDock();
 }
@@ -2746,6 +2780,7 @@ static NSUInteger DKGlassReferenceCount(NSArray *buttons) {
 #pragma mark - 挂载与拆除
 
 static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, BOOL restoreNative) {
+    gPagingFeedTable = nil;
     DKGlassClearPublishedDock();
     if (restoreNative) DKGlassSetDouyinContentVisible(douyinBar, nil, YES);
     DKTabBarCollapseDetach();
@@ -2774,8 +2809,7 @@ static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, BOOL restoreNative) 
     gDockDirectDragActive = NO;
     gPendingTabIndex = NSNotFound;
     gPendingTabDeadline = 0.0;
-    gFastTapForwardedIndex = NSNotFound;
-    gFastTapForwardedTime = 0.0;
+    gFastTap = nil;
     gFeedLastFrame = 0.0;
     DKGlassStopSiriaiBreath();
     gSiriaiBreathTakeoverScale = 1.0;
@@ -2903,6 +2937,7 @@ static void DKGlassMakeBar(DKTabBarCollapseSide side, CGRect frame) API_AVAILABL
         gBar = [[DKGlassManagedTabBar alloc] initWithFrame:frame];
         gBar.delegate = gProxy;
         DKGlassFastTapRecognizer *fastTap = [[DKGlassFastTapRecognizer alloc] init];
+        gFastTap = fastTap;
         fastTap.cancelsTouchesInView = NO;
         fastTap.delaysTouchesBegan = NO;
         fastTap.delaysTouchesEnded = NO;
@@ -2965,15 +3000,8 @@ static void DKGlassMakeBar(DKTabBarCollapseSide side, CGRect frame) API_AVAILABL
     _origin = _lastPoint = [touch locationInView:touch.window];
     _lastTime = touch.timestamp;
     _velocityY = 0.0;
-    // Interrupt a free release on contact; stay Possible so UIKit can still
-    // win a native tap or horizontal drag before we acquire a vertical stroke.
-    if (!gFeedFollowing && gFeedDisplayLink && !gFeedDisplayLink.paused && !gDockMotion.frame.settled) {
-        BOOL caught = NO;
-        if (DKGlassTabBarBeginFeedDrag(_origin, &caught)) {
-            DKFeedPanReset(&_pan, DKGlassTabBarFeedCompact(), caught, DKGlassTabBarCurrentFeedShown());
-            gDockDirectDragActive = YES;
-        }
-    }
+    // Leave the running spring alone until the first directional movement.
+    // A stationary tap or horizontal selection should never freeze a release.
 }
 
 - (void)trackTouch:(UITouch *)touch ended:(BOOL)ended {
@@ -3130,6 +3158,8 @@ static void DKGlassUpdate(AWENormalModeTabBar *douyinBar) API_AVAILABLE(ios(26.0
             DKTabBarCollapseResetFeedGesture();
             DKGlassResetDirectPan();
             gFeedSelectedTab = selectedTab;
+            gPagingFeedTable = nil;
+            gPublishedDockTop = CGFLOAT_MAX;
             // 切页时清理旧页面遗留的拖拽动量、拉伸与呼吸状态，保持新页面优雅展开；换底栏实例才瞬时复位。
             DKGlassStopSiriaiBreath();
             gSiriaiFadeGeneration++;
@@ -3144,18 +3174,21 @@ static void DKGlassUpdate(AWENormalModeTabBar *douyinBar) API_AVAILABLE(ios(26.0
             // 冷启动首次挂载或 selectedViewController 晚就绪时，绝不打断已开始的视频流首滑。
             if (selectedTab && !gFeedSelectedTab) gFeedSelectedTab = selectedTab;
             if (!previousBar && !gFeedFollowing) DKGlassTabBarSetFeedCompact(NO, NO);
-            // 快滑/慢滑驱动 120Hz Dock 动画期间，宿主切视频触发的常规 layoutSubviews 延后到弹簧落定后合并执行，
-            // 避免 2 轮 [host layoutIfNeeded] 与全树扫描打断动画帧造成卡顿掉帧。
-            CGSize barSize = douyinBar.bounds.size;
-            if (gBar && previousBar == douyinBar
-                && gFeedLastBarSize.width > 0.0
-                && !DKGlassMetricChanged(barSize.width, gFeedLastBarSize.width)
-                && !DKGlassMetricChanged(barSize.height, gFeedLastBarSize.height)
-                && DKGlassFeedMotionBusy()) {
-                // 即使跳过重排，仍保持原生底栏内容隐藏与层级顺序，避免滑视频期间原生底栏闪出。
-                UIView *host = DKGlassHostView();
-                if (host.superview == douyinBar) {
-                    DKTabBarNativeCoverOrder(douyinBar, host, gPlusKey);
+        }
+        // A tab change can start an expansion spring in this same layout pass.
+        // Let that spring drive geometry and keep cover ownership current until it settles.
+        CGSize size = douyinBar.bounds.size;
+        UIView *host = DKGlassHostView();
+        if (host.superview == douyinBar && previousBar == douyinBar && gFeedLastBarSize.width > 0.0
+            && !DKGlassMetricChanged(size.width, gFeedLastBarSize.width)
+            && !DKGlassMetricChanged(size.height, gFeedLastBarSize.height) && DKGlassDeferHostLayout()) {
+            DKTabBarNativeCoverOrder(douyinBar, host, gPlusKey);
+            DKGlassSyncNativeCover(douyinBar);
+            if (!gNativeCoverActive && DKGlassDeferHostLayout()) {
+                if (tabChanged) {
+                    UIUserInterfaceStyle ink = DKGlassInkStyleFor(buttons, (NSInteger)controller.selectedIndex, gGlassStyle);
+                    DKGlassApplyInk(DKGlassTabBarUsesMatte() ? UIUserInterfaceStyleLight : ink);
+                    DKGlassSyncSelection(controller);
                 }
                 DKGlassSetDouyinContentVisible(douyinBar, buttons, NO);
                 gFeedMotionDeferredUpdate = YES;
@@ -3165,6 +3198,7 @@ static void DKGlassUpdate(AWENormalModeTabBar *douyinBar) API_AVAILABLE(ios(26.0
     }
 
     // 作为子视图挂在抖音底栏内：显隐/透明度/位置全部随父视图继承。
+    gFeedMotionDeferredUpdate = NO;
     UIView *host = DKGlassHostView();
     if (host.superview != douyinBar) [douyinBar addSubview:host];
     if (gPlusKey.superview != douyinBar) [douyinBar addSubview:gPlusKey];
@@ -3534,7 +3568,7 @@ UIView *DKGlassTabBarCollapsedHitView(void) {
 - (id)p_showBadgeWithStyle:(unsigned long long)style count:(long long)count text:(id)text config:(id)config {
     id result = %orig;
     if (gBar) {
-        if (DKGlassFeedMotionBusy()) gFeedMotionDeferredUpdate = YES;
+        if (DKGlassDeferHostLayout()) gFeedMotionDeferredUpdate = YES;
         else DKGlassSyncBadges();
     }
     return result;
@@ -3543,7 +3577,7 @@ UIView *DKGlassTabBarCollapsedHitView(void) {
 - (void)hideBadge {
     %orig;
     if (gBar) {
-        if (DKGlassFeedMotionBusy()) gFeedMotionDeferredUpdate = YES;
+        if (DKGlassDeferHostLayout()) gFeedMotionDeferredUpdate = YES;
         else DKGlassSyncBadges();
     }
 }
