@@ -1120,6 +1120,10 @@ static void runDynamicDockNoRelatedBarSpacingTests(UIViewController *host) {
     fixtureDockPage = nil;
     fixtureDockVisual = nil;
     fixtureImmersiveTable = nil;
+    [page willMoveToParentViewController:nil];
+    [page.view removeFromSuperview];
+    [page removeFromParentViewController];
+    [surface removeFromSuperview];
 }
 
 static void runDynamicDockAntiJitterTests(UIViewController *host) {

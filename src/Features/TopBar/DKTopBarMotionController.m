@@ -133,7 +133,7 @@ BOOL DKTopBarMotionHasActiveDirectPan(void) {
     return gTopDirectDragActive;
 }
 
-UIView * _Nullable DKTopBarMotionContainerCurrent(void) {
+UIView *DKTopBarMotionContainerCurrent(void) {
     return gTopContainer;
 }
 
@@ -738,16 +738,16 @@ static void DKTopSyncGesturesOnContainer(UIView *container, BOOL active) {
 
 #pragma mark - 对外同步与控制接口
 
-void DKTopBarMotionSyncContainer(UIView * _Nullable container,
-                                 UIView * _Nullable leftItem,
-                                 UIView * _Nullable leftCircle,
-                                 UIView * _Nullable rightItem,
-                                 UIView * _Nullable rightCircle,
-                                 UIView * _Nullable segmentControl,
-                                 UIView * _Nullable capsuleView,
-                                 UIView * _Nullable pillView,
-                                 UIView * _Nullable scrollContainer,
-                                 UIView * _Nullable arrowView,
+void DKTopBarMotionSyncContainer(UIView *container,
+                                 UIView *leftItem,
+                                 UIView *leftCircle,
+                                 UIView *rightItem,
+                                 UIView *rightCircle,
+                                 UIView *segmentControl,
+                                 UIView *capsuleView,
+                                 UIView *pillView,
+                                 UIView *scrollContainer,
+                                 UIView *arrowView,
                                  DKTopBarRestMetrics restMetrics,
                                  BOOL lightPage,
                                  CGFloat refreshTipProgress) {
@@ -823,10 +823,10 @@ void DKTopBarMotionSyncContainer(UIView * _Nullable container,
     }
 }
 
-BOOL DKTopBarMotionHandleHitTest(UIView * _Nullable container,
+BOOL DKTopBarMotionHandleHitTest(UIView *container,
                                  CGPoint point,
-                                 UIEvent * _Nullable event,
-                                 UIView * _Nullable * _Nullable outHitView) {
+                                 UIEvent *event,
+                                 UIView **outHitView) {
     (void)event;
     if (!container || container != gTopContainer || gTopActiveMode != DKTopBarCollapseModeSiriai) return NO;
     if (!gTopLastGeometry.siriaiLineInteractive) return NO;
@@ -851,7 +851,7 @@ void DKTopBarMotionSetRefreshTipProgress(CGFloat progress) {
     gTopRefreshTipProgress = progress;
 }
 
-BOOL DKTopBarMotionBeginFeedDrag(CGPoint originInWindow, BOOL * _Nullable caughtMotion) {
+BOOL DKTopBarMotionBeginFeedDrag(CGPoint originInWindow, BOOL *caughtMotion) {
     if (caughtMotion) *caughtMotion = NO;
     if (!DKTopBarMotionFeedReady()) return NO;
     DKTopStopSiriaiBreath();
@@ -989,7 +989,7 @@ void DKTopBarMotionRefresh(void) {
     }
 }
 
-void DKTopBarMotionTeardown(UIView * _Nullable container) {
+void DKTopBarMotionTeardown(UIView *container) {
     if (container && gTopContainer && container != gTopContainer) return;
     DKTopSyncGesturesOnContainer(gTopContainer, NO);
     DKTopRestoreAllViewsToRest();
@@ -1006,7 +1006,7 @@ void DKTopBarMotionTeardown(UIView * _Nullable container) {
     gTopArrow = nil;
 }
 
-NSString * _Nonnull DKTopBarMotionStatus(void) {
+NSString *DKTopBarMotionStatus(void) {
     static NSString *const kRawNames[] = { @"关闭", @"跟随底栏", @"tiktok交互", @"Siriai交互" };
     static NSString *const kEffNames[] = { @"关闭", @"跟随", @"tiktok交互", @"Siriai交互" };
     DKTopBarCollapseMode raw = DKTopBarCollapseCurrentMode();

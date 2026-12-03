@@ -37,35 +37,35 @@ CGFloat DKTopBarMotionCurrentShown(void);
 BOOL DKTopBarMotionHasActiveDirectPan(void);
 
 /// 当前已挂载的顶栏容器（用于与底栏/视频流手势协调避免双触发）。
-UIView * _Nullable DKTopBarMotionContainerCurrent(void);
+UIView *DKTopBarMotionContainerCurrent(void);
 
 /// 由 DKTopBarGlassSync 在布局/材质更新后同步静息几何与视图引用。
-void DKTopBarMotionSyncContainer(UIView * _Nullable container,
-                                 UIView * _Nullable leftItem,
-                                 UIView * _Nullable leftCircle,
-                                 UIView * _Nullable rightItem,
-                                 UIView * _Nullable rightCircle,
-                                 UIView * _Nullable segmentControl,
-                                 UIView * _Nullable capsuleView,
-                                 UIView * _Nullable pillView,
-                                 UIView * _Nullable scrollContainer,
-                                 UIView * _Nullable arrowView,
+void DKTopBarMotionSyncContainer(UIView *container,
+                                 UIView *leftItem,
+                                 UIView *leftCircle,
+                                 UIView *rightItem,
+                                 UIView *rightCircle,
+                                 UIView *segmentControl,
+                                 UIView *capsuleView,
+                                 UIView *pillView,
+                                 UIView *scrollContainer,
+                                 UIView *arrowView,
                                  DKTopBarRestMetrics restMetrics,
                                  BOOL lightPage,
                                  CGFloat refreshTipProgress);
 
 /// 顶栏容器 hitTest 协调：SiriAI 细条态时居中放宽点击展开，空区穿透给下方视频。
 /// 返回 YES 表示由本模块接管结果并写入 *outHitView。
-BOOL DKTopBarMotionHandleHitTest(UIView * _Nullable container,
+BOOL DKTopBarMotionHandleHitTest(UIView *container,
                                  CGPoint point,
-                                 UIEvent * _Nullable event,
-                                 UIView * _Nullable * _Nullable outHitView);
+                                 UIEvent *event,
+                                 UIView **outHitView);
 
 /// 下拉刷新提示进度变化时通知顶栏物理退让至展开态，避免与下拉刷新文案胶囊冲突。
 void DKTopBarMotionSetRefreshTipProgress(CGFloat progress);
 
 /// 响应视频流原生滑动 / 页面旁听滑动（与底栏解耦，支持顶栏与底栏不同交互模式混搭）。
-BOOL DKTopBarMotionBeginFeedDrag(CGPoint originInWindow, BOOL * _Nullable caughtMotion);
+BOOL DKTopBarMotionBeginFeedDrag(CGPoint originInWindow, BOOL *caughtMotion);
 void DKTopBarMotionUpdateFeedDrag(CGFloat target, CGFloat rawTranslationY, CGFloat velocityY,
                                   CGFloat windowX, NSTimeInterval timestamp);
 void DKTopBarMotionEndFeedDrag(BOOL compact, CGFloat velocityY, BOOL cancelReturn);
@@ -76,10 +76,10 @@ void DKTopBarMotionReconcileIdle(BOOL hasActivePan);
 void DKTopBarMotionRefresh(void);
 
 /// 顶栏玻璃关闭或容器拆除时彻底复位全部 transform、alpha、点击态与短线图层。
-void DKTopBarMotionTeardown(UIView * _Nullable container);
+void DKTopBarMotionTeardown(UIView *container);
 
 /// 供 DKTopBarGlassStatus 附带的简明状态摘要。
-NSString * _Nonnull DKTopBarMotionStatus(void);
+NSString *DKTopBarMotionStatus(void);
 
 #ifdef __cplusplus
 }

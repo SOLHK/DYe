@@ -182,10 +182,11 @@ static CGFloat DKProgressDockTop(AWEPlayInteractionViewController *page, DKDockV
     if (!table) return NAN;
     UITabBarController *tabs = page.tabBarController;
     if (shared->table != table || shared->tabs != tabs) {
+        BOOL waiting = NO;
+        if (!DKVideoFeedTableIsSelectedRoot(table, &waiting)) return NAN;
         shared->table = table;
         shared->tabs = tabs;
-        BOOL waiting = NO;
-        shared->dock = DKVideoFeedTableIsSelectedRoot(table, &waiting) ? DKGlassTabBarFeedDockFrame(page) : CGRectNull;
+        shared->dock = DKGlassTabBarFeedDockFrame(page);
         if (!CGRectIsNull(shared->dock)) shared->viewport = [table convertRect:table.bounds toView:window];
     }
     CGRect dock = shared->dock;
