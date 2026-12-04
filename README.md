@@ -1,9 +1,9 @@
 # Dye
 
 基于 [HierarchThurs/DYKiller](https://github.com/HierarchThurs/DYKiller) 的抖音 UI 增强插件。
-`1.06R3` 同步上游 `01f75475381456ad0c79a0e8dd2d8ad5bee79b57`（0.7.3），保留上游 MIT 许可。上游记录的抖音测试版本为 `41.2.0`。
+当前已同步上游 [`0.7.4`](https://github.com/HierarchThurs/DYKiller/releases/tag/DYKiller_0.7.4) 的功能修复，保留上游 MIT 许可。上游记录的抖音测试版本为 `41.2.0`。
 
-此次同步包含双列作品流沉浸、听抖音与图文详情液态玻璃、底栏收缩居中和隐藏红点、主页顶部设置入口，以及直播卡片、聊天顶栏和评论菜单修复。
+`1.06R3` 同步上游 `0.7.3` 时引入了双列作品流沉浸、听抖音与图文详情液态玻璃、底栏收缩居中和隐藏红点、主页顶部设置入口，以及直播卡片、聊天顶栏和评论菜单修复。
 
 ## 2.0.2beta12 TikTok & SiriAI 动态 Dock 画面抖动专项修复与交互性能重构
 
