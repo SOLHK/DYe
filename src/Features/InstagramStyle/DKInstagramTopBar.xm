@@ -13,6 +13,7 @@
 #import "DKInstagramStyle.h"
 #import "DKInstagramRuntimeBridge.h"
 #import "DKDockMotion.h"
+#import "DKDoubleColumnFeed.h"
 #import "DKFeedHorizontalWake.h"
 #import "DKGlassTabBar.h"
 #import "DKInteractionAppearance.h"
@@ -90,7 +91,10 @@ BOOL DKInstagramHidesTopSearch(void) {
 }
 
 BOOL DKInstagramTopBarAutoHideActive(void) {
-    return DKInstagramStyleEnabled() && !DKPrefBool(DKKeyInsTopBarAutoHide);
+    if (!DKInstagramStyleEnabled() || DKPrefBool(DKKeyInsTopBarAutoHide)) return NO;
+    // 若用户单独关掉 Instagram 顶栏布局而启用了原液态玻璃顶栏动态收缩，避免两套 CADisplayLink 争抢同一段 segmentControl。
+    if (!DKInstagramTopBarLayoutActive() && DKTopBarGlassEnabled() && DKTopBarMotionIsActive()) return NO;
+    return YES;
 }
 
 BOOL DKInstagramVideoFullscreenActive(void) {
@@ -111,6 +115,22 @@ BOOL DKInstagramAuthorOverlayActive(void) {
 
 BOOL DKInstagramBottomDockActive(void) {
     return DKInstagramStyleEnabled() && !DKPrefBool(DKKeyInsBottomDock);
+}
+
+BOOL DKInstagramPlayerControlsActive(void) {
+    return DKInstagramStyleEnabled() && !DKPrefBool(DKKeyInsPlayerControls);
+}
+
+BOOL DKPlayerMuteButtonEnabled(void) {
+    return !DKPrefBool(DKKeyPlayerMuteButtonEnabled);
+}
+
+BOOL DKPlayerMuteRememberEnabled(void) {
+    return DKPrefBool(DKKeyPlayerMuteRemember);
+}
+
+BOOL DKLeftSwipeProfileDefaultWorksEnabled(void) {
+    return DKPrefBool(DKKeyLeftSwipeProfileDefaultWorks);
 }
 
 #pragma mark - 左上角「+」按钮 & 屏幕居中 LTR「Reels · 好友」顶栏视图
@@ -237,19 +257,136 @@ BOOL DKInstagramBottomDockActive(void) {
 
 @end
 
+@interface DKInsTopNotifyButton : UIButton
+@property (nonatomic, assign) BOOL lightTheme;
+@property (nonatomic, assign) BOOL hasUnread;
+@end
+
+@implementation DKInsTopNotifyButton {
+    CAShapeLayer *_heartLayer;
+    CALayer *_unreadDot;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.backgroundColor = UIColor.clearColor;
+        self.accessibilityLabel = @"通知";
+
+        _heartLayer = [CAShapeLayer layer];
+        _heartLayer.fillColor = UIColor.clearColor.CGColor;
+        _heartLayer.lineWidth = 2.0;
+        _heartLayer.lineCap = kCALineCapRound;
+        _heartLayer.lineJoin = kCALineJoinRound;
+        [self.layer addSublayer:_heartLayer];
+
+        _unreadDot = [CALayer layer];
+        _unreadDot.backgroundColor = [UIColor colorWithRed:1.0 green:(48.0 / 255.0) blue:(64.0 / 255.0) alpha:1.0].CGColor;
+        _unreadDot.cornerRadius = 3.5;
+        _unreadDot.hidden = YES;
+        [self.layer addSublayer:_unreadDot];
+
+        [self updateThemeColors];
+        [self addTarget:self action:@selector(handleDown)
+      forControlEvents:UIControlEventTouchDown | UIControlEventTouchDragEnter];
+        [self addTarget:self action:@selector(handleUp)
+      forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchCancel | UIControlEventTouchDragExit];
+        [self addTarget:self action:@selector(handleTap) forControlEvents:UIControlEventTouchUpInside];
+    }
+    return self;
+}
+
+- (void)setLightTheme:(BOOL)lightTheme {
+    if (_lightTheme == lightTheme) return;
+    _lightTheme = lightTheme;
+    [self updateThemeColors];
+}
+
+- (void)setHasUnread:(BOOL)hasUnread {
+    _hasUnread = hasUnread;
+    _unreadDot.hidden = !hasUnread;
+}
+
+- (void)updateThemeColors {
+    UIColor *ink = _lightTheme
+        ? [UIColor colorWithRed:22.0 / 255.0 green:24.0 / 255.0 blue:35.0 / 255.0 alpha:1.0]
+        : UIColor.whiteColor;
+    _heartLayer.strokeColor = ink.CGColor;
+    _heartLayer.shadowColor = UIColor.blackColor.CGColor;
+    _heartLayer.shadowOpacity = _lightTheme ? 0.0f : 0.32f;
+    _heartLayer.shadowOffset = CGSizeMake(0.0, 1.0);
+    _heartLayer.shadowRadius = 2.2;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = CGRectGetWidth(self.bounds);
+    CGFloat h = CGRectGetHeight(self.bounds);
+    CGFloat cx = w * 0.5;
+    CGFloat cy = h * 0.5;
+    // Instagram 风格通知心形线框（22x20pt）
+    UIBezierPath *p = [UIBezierPath bezierPath];
+    [p moveToPoint:CGPointMake(cx, cy + 8.5)];
+    [p addCurveToPoint:CGPointMake(cx - 9.8, cy - 1.5)
+         controlPoint1:CGPointMake(cx - 5.5, cy + 4.4)
+         controlPoint2:CGPointMake(cx - 9.8, cy + 1.8)];
+    [p addCurveToPoint:CGPointMake(cx - 4.8, cy - 7.8)
+         controlPoint1:CGPointMake(cx - 9.8, cy - 5.4)
+         controlPoint2:CGPointMake(cx - 7.7, cy - 7.8)];
+    [p addCurveToPoint:CGPointMake(cx, cy - 4.2)
+         controlPoint1:CGPointMake(cx - 2.4, cy - 7.8)
+         controlPoint2:CGPointMake(cx - 0.8, cy - 6.2)];
+    [p addCurveToPoint:CGPointMake(cx + 4.8, cy - 7.8)
+         controlPoint1:CGPointMake(cx + 0.8, cy - 6.2)
+         controlPoint2:CGPointMake(cx + 2.4, cy - 7.8)];
+    [p addCurveToPoint:CGPointMake(cx + 9.8, cy - 1.5)
+         controlPoint1:CGPointMake(cx + 7.7, cy - 7.8)
+         controlPoint2:CGPointMake(cx + 9.8, cy - 5.4)];
+    [p addCurveToPoint:CGPointMake(cx, cy + 8.5)
+         controlPoint1:CGPointMake(cx + 9.8, cy + 1.8)
+         controlPoint2:CGPointMake(cx + 5.5, cy + 4.4)];
+    [p closePath];
+    _heartLayer.frame = self.bounds;
+    _heartLayer.path = p.CGPath;
+    _unreadDot.frame = CGRectMake(cx + 6.5, cy - 9.5, 7.0, 7.0);
+}
+
+- (void)handleDown {
+    if (UIAccessibilityIsReduceMotionEnabled()) return;
+    [UIView animateWithDuration:0.08 animations:^{ self.transform = CGAffineTransformMakeScale(0.86, 0.86); }];
+}
+
+- (void)handleUp {
+    [UIView animateWithDuration:0.20 delay:0.0 usingSpringWithDamping:0.74 initialSpringVelocity:0.0
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                     animations:^{ self.transform = CGAffineTransformIdentity; } completion:nil];
+}
+
+- (void)handleTap {
+    [self handleUp];
+    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+    DKInsRouteToNotifications();
+}
+
+@end
+
 @interface DKInsTopNavBarView : UIView
 @property (nonatomic, strong, readonly) DKInsTopPlusButton *plusButton;
+@property (nonatomic, strong, readonly) DKInsTopNotifyButton *notifyButton;
 @property (nonatomic, strong, readonly) UIButton *reelsButton;
 @property (nonatomic, strong, readonly) UIButton *friendsButton;
-@property (nonatomic, strong, readonly) UILabel *homeTitleLabel;
-@property (nonatomic, copy) NSString *homeTitle; // 非空时居中展示当前 Home 频道名（如「关注」），为空时展示「Reels · 好友」
+@property (nonatomic, strong, readonly) UIButton *homeDropdownButton;
+@property (nonatomic, copy) NSString *homeTitle; // 非空时居中展示 Instagram Home 标题+下拉入口，为空时展示「Reels · 好友」
 @property (nonatomic, assign) DKInsTopNavTab selectedTab;
 @property (nonatomic, assign) BOOL lightTheme;
 @property (nonatomic, assign) BOOL showPlus;
 @property (nonatomic, assign) BOOL showTabs;
+@property (nonatomic, assign) BOOL showNotify;
+@property (nonatomic, assign) BOOL hasUnreadNotify;
 @end
 
-@implementation DKInsTopNavBarView
+@implementation DKInsTopNavBarView {
+    CAShapeLayer *_homeChevronLayer;
+}
 
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
@@ -263,19 +400,41 @@ BOOL DKInstagramBottomDockActive(void) {
                                                                            kDKInsTopPlusButtonSize)];
         [self addSubview:_plusButton];
 
+        _notifyButton = [[DKInsTopNotifyButton alloc] initWithFrame:CGRectMake(0.0, 0.0,
+                                                                               kDKInsTopPlusButtonSize,
+                                                                               kDKInsTopPlusButtonSize)];
+        _notifyButton.hidden = YES;
+        [self addSubview:_notifyButton];
+
         _reelsButton = [self makeTabButtonWithTitle:@"Reels" tag:DKInsTopNavTabReels];
         _friendsButton = [self makeTabButtonWithTitle:@"好友" tag:DKInsTopNavTabFriends];
         [self addSubview:_reelsButton];
         [self addSubview:_friendsButton];
 
-        _homeTitleLabel = [[UILabel alloc] init];
-        _homeTitleLabel.textAlignment = NSTextAlignmentCenter;
-        _homeTitleLabel.userInteractionEnabled = NO;
-        _homeTitleLabel.hidden = YES;
-        _homeTitleLabel.layer.shadowColor = UIColor.blackColor.CGColor;
-        _homeTitleLabel.layer.shadowOffset = CGSizeMake(0.0, 1.0);
-        _homeTitleLabel.layer.shadowRadius = 2.6;
-        [self addSubview:_homeTitleLabel];
+        // Instagram Home 中央标题 + 下拉频道切换入口（真实功能：展开实时探测到的原生频道菜单）
+        _homeDropdownButton = [UIButton buttonWithType:UIButtonTypeCustom];
+        _homeDropdownButton.backgroundColor = UIColor.clearColor;
+        _homeDropdownButton.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight;
+        _homeDropdownButton.contentHorizontalAlignment = UIControlContentHorizontalAlignmentCenter;
+        _homeDropdownButton.titleEdgeInsets = UIEdgeInsetsMake(0.0, 0.0, 0.0, 14.0);
+        _homeDropdownButton.hidden = YES;
+        _homeDropdownButton.titleLabel.layer.shadowColor = UIColor.blackColor.CGColor;
+        _homeDropdownButton.titleLabel.layer.shadowOffset = CGSizeMake(0.0, 1.0);
+        _homeDropdownButton.titleLabel.layer.shadowRadius = 2.6;
+        [_homeDropdownButton addTarget:self action:@selector(handleHomeDropdownTap)
+                      forControlEvents:UIControlEventTouchUpInside];
+        [_homeDropdownButton addTarget:self action:@selector(handleTabDown:)
+                      forControlEvents:UIControlEventTouchDown | UIControlEventTouchDragEnter];
+        [_homeDropdownButton addTarget:self action:@selector(handleTabUp:)
+                      forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel | UIControlEventTouchDragExit];
+        [self addSubview:_homeDropdownButton];
+
+        _homeChevronLayer = [CAShapeLayer layer];
+        _homeChevronLayer.fillColor = UIColor.clearColor.CGColor;
+        _homeChevronLayer.lineWidth = 1.9;
+        _homeChevronLayer.lineCap = kCALineCapRound;
+        _homeChevronLayer.lineJoin = kCALineJoinRound;
+        [_homeDropdownButton.layer addSublayer:_homeChevronLayer];
 
         _selectedTab = DKInsTopNavTabReels;
         _showPlus = YES;
@@ -314,6 +473,7 @@ BOOL DKInstagramBottomDockActive(void) {
     if (_lightTheme == lightTheme) return;
     _lightTheme = lightTheme;
     _plusButton.lightTheme = lightTheme;
+    _notifyButton.lightTheme = lightTheme;
     [self updateTabTypography];
 }
 
@@ -322,10 +482,21 @@ BOOL DKInstagramBottomDockActive(void) {
     _plusButton.hidden = !showPlus;
 }
 
+- (void)setShowNotify:(BOOL)showNotify {
+    _showNotify = showNotify;
+    [self syncModeVisibility];
+}
+
+- (void)setHasUnreadNotify:(BOOL)hasUnreadNotify {
+    _hasUnreadNotify = hasUnreadNotify;
+    _notifyButton.hasUnread = hasUnreadNotify;
+}
+
 - (void)setHomeTitle:(NSString *)homeTitle {
     if (_homeTitle == homeTitle || [_homeTitle isEqualToString:homeTitle]) return;
     _homeTitle = [homeTitle copy];
-    _homeTitleLabel.text = _homeTitle;
+    [_homeDropdownButton setTitle:_homeTitle forState:UIControlStateNormal];
+    _homeDropdownButton.accessibilityLabel = _homeTitle.length ? [NSString stringWithFormat:@"%@ 切换频道", _homeTitle] : nil;
     [self syncModeVisibility];
     [self setNeedsLayout];
 }
@@ -337,7 +508,8 @@ BOOL DKInstagramBottomDockActive(void) {
 
 - (void)syncModeVisibility {
     BOOL hasHomeTitle = (_showTabs && _homeTitle.length > 0);
-    _homeTitleLabel.hidden = !hasHomeTitle;
+    _homeDropdownButton.hidden = !hasHomeTitle;
+    _notifyButton.hidden = !(_showNotify && hasHomeTitle);
     _reelsButton.hidden = (!_showTabs || hasHomeTitle);
     _friendsButton.hidden = (!_showTabs || hasHomeTitle);
 }
@@ -361,9 +533,10 @@ BOOL DKInstagramBottomDockActive(void) {
     [_friendsButton setTitleColor:(reelsActive ? mutedColor : activeColor) forState:UIControlStateNormal];
     _friendsButton.titleLabel.layer.shadowOpacity = _lightTheme ? 0.0f : (reelsActive ? 0.24f : 0.38f);
 
-    _homeTitleLabel.font = selectedFont;
-    _homeTitleLabel.textColor = activeColor;
-    _homeTitleLabel.layer.shadowOpacity = _lightTheme ? 0.0f : 0.38f;
+    _homeDropdownButton.titleLabel.font = selectedFont;
+    [_homeDropdownButton setTitleColor:activeColor forState:UIControlStateNormal];
+    _homeDropdownButton.titleLabel.layer.shadowOpacity = _lightTheme ? 0.0f : 0.38f;
+    _homeChevronLayer.strokeColor = activeColor.CGColor;
 }
 
 - (void)layoutSubviews {
@@ -375,6 +548,11 @@ BOOL DKInstagramBottomDockActive(void) {
     CGFloat midY = h * 0.5;
     _plusButton.bounds = CGRectMake(0.0, 0.0, kDKInsTopPlusButtonSize, kDKInsTopPlusButtonSize);
     _plusButton.center = CGPointMake(kDKInsTopPlusCenterX, midY);
+
+    // 若调试扳手悬浮窗已开启，通知按钮向左避让 52pt，绝对不与右上角黑色扳手日志抓取工具重叠。
+    CGFloat rightOffset = DKPrefBool(DKKeyDebugInspectorEnabled) ? (kDKInsTopPlusCenterX + 52.0) : kDKInsTopPlusCenterX;
+    _notifyButton.bounds = CGRectMake(0.0, 0.0, kDKInsTopPlusButtonSize, kDKInsTopPlusButtonSize);
+    _notifyButton.center = CGPointMake(w - rightOffset, midY);
 
     // 整组「Reels  好友」严格以屏幕（容器）水平中心为基准，绝不受左侧「+」影响。
     CGSize reelsSz = [_reelsButton sizeThatFits:CGSizeMake(140.0, h)];
@@ -388,9 +566,17 @@ BOOL DKInstagramBottomDockActive(void) {
     _friendsButton.frame = CGRectMake(startX + rW + kDKInsTopNavGap, 0.0, fW, h);
 
     if (_homeTitle.length > 0) {
-        CGSize hSz = [_homeTitleLabel sizeThatFits:CGSizeMake(MAX(80.0, w - 120.0), h)];
-        CGFloat hW = ceil(hSz.width) + 8.0;
-        _homeTitleLabel.frame = CGRectMake(floor((w - hW) * 0.5), 0.0, hW, h);
+        CGSize hSz = [_homeDropdownButton sizeThatFits:CGSizeMake(MAX(90.0, w - 160.0), h)];
+        CGFloat hW = ceil(hSz.width) + 22.0;
+        _homeDropdownButton.frame = CGRectMake(floor((w - hW) * 0.5), 0.0, hW, h);
+        CGFloat cx = hW - 9.0;
+        CGFloat cy = h * 0.5 + 1.0;
+        UIBezierPath *chev = [UIBezierPath bezierPath];
+        [chev moveToPoint:CGPointMake(cx - 4.2, cy - 2.2)];
+        [chev addLineToPoint:CGPointMake(cx, cy + 2.2)];
+        [chev addLineToPoint:CGPointMake(cx + 4.2, cy - 2.2)];
+        _homeChevronLayer.frame = _homeDropdownButton.bounds;
+        _homeChevronLayer.path = chev.CGPath;
     }
 }
 
@@ -399,11 +585,51 @@ BOOL DKInstagramBottomDockActive(void) {
     if (_showPlus && !_plusButton.isHidden && CGRectContainsPoint(CGRectInset(_plusButton.frame, -6.0, -6.0), point)) {
         return _plusButton;
     }
+    if (_showTabs && _homeTitle.length > 0) {
+        if (!_homeDropdownButton.isHidden && CGRectContainsPoint(CGRectInset(_homeDropdownButton.frame, -6.0, -4.0), point)) {
+            return _homeDropdownButton;
+        }
+        if (!_notifyButton.isHidden && CGRectContainsPoint(CGRectInset(_notifyButton.frame, -6.0, -6.0), point)) {
+            return _notifyButton;
+        }
+    }
     if (_showTabs && _homeTitle.length == 0) {
         if (CGRectContainsPoint(CGRectInset(_reelsButton.frame, -6.0, -4.0), point)) return _reelsButton;
         if (CGRectContainsPoint(CGRectInset(_friendsButton.frame, -6.0, -4.0), point)) return _friendsButton;
     }
     return nil;
+}
+
+- (void)handleHomeDropdownTap {
+    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+    NSArray<NSDictionary<NSString *, NSString *> *> *entries = DKInsLiveHomeChannelEntries();
+    if (entries.count == 0) {
+        DKInsRouteToHome();
+        return;
+    }
+    UIViewController *presenter = self.window.rootViewController;
+    while (presenter.presentedViewController && !presenter.presentedViewController.isBeingDismissed) {
+        presenter = presenter.presentedViewController;
+    }
+    if (!presenter) return;
+
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"切换信息流频道"
+                                                                   message:nil
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    for (NSDictionary<NSString *, NSString *> *entry in entries) {
+        NSString *cid = entry[@"id"];
+        NSString *title = entry[@"title"];
+        if (!cid.length || !title.length) continue;
+        [sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+            DKInsSwitchToHomeChannelID(cid);
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    if (sheet.popoverPresentationController) {
+        sheet.popoverPresentationController.sourceView = _homeDropdownButton;
+        sheet.popoverPresentationController.sourceRect = _homeDropdownButton.bounds;
+    }
+    [presenter presentViewController:sheet animated:YES completion:nil];
 }
 
 - (void)handleTabDown:(UIButton *)btn {
@@ -503,6 +729,14 @@ static void DKInsPauseDisplayLink(void) {
     if (wasRunning) DKRefreshRateResetUIAnimationClock();
 }
 
+static void DKInsInvalidateDisplayLink(void) {
+    DKInsPauseDisplayLink();
+    if (gInsDisplayLink) {
+        [gInsDisplayLink invalidate];
+        gInsDisplayLink = nil;
+    }
+}
+
 @interface DKInsTopBarDisplayTarget : NSObject
 - (void)step:(CADisplayLink *)link;
 @end
@@ -536,7 +770,7 @@ static void DKInsPauseDisplayLink(void) {
     DKInsApplyPoseToAllMounted(gInsHideProgress, NO);
 
     BOOL settled = fabs(gInsHideProgress - goal) <= 0.0005 && fabs(gInsHideVelocity) <= 0.008;
-    if (settled && !gInsTopFollowing) {
+    if (settled) {
         gInsHideProgress = goal;
         gInsHideVelocity = 0.0;
         DKInsApplyPoseToAllMounted(gInsHideProgress, NO);
@@ -593,7 +827,15 @@ CGFloat DKInstagramTopBarCurrentHideProgress(void) {
 }
 
 UIView *DKInstagramTopBarContainerCurrent(void) {
-    return gInsActiveHost;
+    UIView *host = gInsActiveHost;
+    if (!host) return nil;
+    // 好友页宿主为整屏 afdVC.view，若直接返回整屏视图会导致横向唤醒误把整屏触摸都排除掉；
+    // 返回实际 44pt 顶栏浮层视图，确保好友页与首页顶栏触控仲裁一致。
+    if (![host isKindOfClass:%c(AWEFeedTopBarContainer)]) {
+        DKInsTopNavBarView *friendNav = objc_getAssociatedObject(host, &kDKInsFriendNavOverlayKey);
+        if (friendNav) return friendNav;
+    }
+    return host;
 }
 
 void DKInstagramTopBarBeginDrag(void) {
@@ -673,7 +915,8 @@ void DKInstagramTopBarReconcileIdle(BOOL hasActivePan) {
 static void DKInsSuppressNativeTopControl(UIView *view, BOOL suppress) {
     if (!view) return;
     if (suppress) {
-        // 三重防叠字屏障：0 透明度 CALayer.mask（完全免疫宿主 setAlpha:1.0 重写）+ 独立透明度通道 + 触摸穿透
+        // 仅用 0 透明度 CALayer.mask + 独立透明度通道 + 触摸穿透：
+        // 避免在 setAlpha: 中覆写原始基准 alpha 导致关闭 Instagram风 后恢复为 0.0。
         DKAdjustFade(view, 0.0, CGSizeMake(64.0, 24.0));
         DKAdjustPresentationAlphaForOwner(view, kDKInsTopFadeOwner, 0.0);
         DKSmartCleanSetPassthroughForOwner(view, kDKInsTopFadeOwner, YES);
@@ -681,6 +924,7 @@ static void DKInsSuppressNativeTopControl(UIView *view, BOOL suppress) {
         DKAdjustFade(view, 1.0, CGSizeZero);
         DKAdjustPresentationAlphaForOwner(view, kDKInsTopFadeOwner, 1.0);
         DKSmartCleanSetPassthroughForOwner(view, kDKInsTopFadeOwner, NO);
+        if (view.alpha < 0.01) view.alpha = 1.0;
     }
 }
 
@@ -688,16 +932,20 @@ void DKInstagramTopBarSyncSelection(DKInsTopNavTab tab) {
     gInsSelectedTopTab = tab;
     BOOL onReelsChannel = DKInsFeedIsOnReelsChannel();
     NSString *homeTitle = onReelsChannel ? nil : DKInsCurrentHomeChannelTitle();
+    BOOL unread = DKInsDirectUnreadBadgeValue() != nil;
     for (AWEFeedTopBarContainer *c in gInsContainers.allObjects) {
         DKInsTopNavBarView *nav = objc_getAssociatedObject(c, &kDKInsTopNavOverlayKey);
         nav.selectedTab = tab;
         nav.homeTitle = homeTitle;
+        nav.showNotify = !onReelsChannel;
+        nav.hasUnreadNotify = unread;
     }
     for (UIViewController *vc in gInsFriendContainers.allObjects) {
         DKInsTopNavBarView *nav = vc.isViewLoaded
             ? objc_getAssociatedObject(vc.view, &kDKInsFriendNavOverlayKey) : nil;
         nav.selectedTab = tab;
         nav.homeTitle = nil;
+        nav.showNotify = NO;
     }
 }
 
@@ -708,10 +956,13 @@ void DKInstagramTopBarSyncChannelState(void) {
     }
     BOOL onReelsChannel = DKInsFeedIsOnReelsChannel();
     NSString *homeTitle = onReelsChannel ? nil : DKInsCurrentHomeChannelTitle();
+    BOOL unread = DKInsDirectUnreadBadgeValue() != nil;
     for (AWEFeedTopBarContainer *c in gInsContainers.allObjects) {
         DKInsTopNavBarView *nav = objc_getAssociatedObject(c, &kDKInsTopNavOverlayKey);
         if (nav) {
             nav.homeTitle = homeTitle;
+            nav.showNotify = !onReelsChannel;
+            nav.hasUnreadNotify = unread;
             if (onReelsChannel) nav.selectedTab = DKInsTopNavTabReels;
         }
         if (DKInstagramTopBarLayoutActive()) {
@@ -807,10 +1058,13 @@ static void DKInsSyncHomeTopBar(AWEFeedTopBarContainer *container) {
         CGPoint targetCenter = CGPointMake(CGRectGetMidX(targetBounds), CGRectGetMidY(targetBounds));
         if (!CGRectEqualToRect(nav.bounds, targetBounds)) nav.bounds = targetBounds;
         if (!CGPointEqualToPoint(nav.center, targetCenter)) nav.center = targetCenter;
+        BOOL onReels = DKInsFeedIsOnReelsChannel();
         nav.showPlus = wantPlus;
         nav.showTabs = wantLayout;
         nav.selectedTab = DKInsTopNavTabReels;
-        nav.homeTitle = DKInsFeedIsOnReelsChannel() ? nil : DKInsCurrentHomeChannelTitle();
+        nav.homeTitle = onReels ? nil : DKInsCurrentHomeChannelTitle();
+        nav.showNotify = !onReels;
+        nav.hasUnreadNotify = (DKInsDirectUnreadBadgeValue() != nil);
         nav.lightTheme = control ? control.isLightTheme : NO;
         nav.hidden = NO;
     } else if (nav) {
@@ -823,7 +1077,7 @@ static void DKInsSyncHomeTopBar(AWEFeedTopBarContainer *container) {
 
     if (!wantAutoHide) {
         if (container == gInsActiveHost) {
-            DKInsPauseDisplayLink();
+            DKInsInvalidateDisplayLink();
             gInsTopHidden = NO;
             gInsTopFollowing = NO;
             gInsHideProgress = 0.0;
@@ -928,6 +1182,8 @@ void DKInstagramStyleRefresh(void) {
     DKVideoPageChromeRefresh();
     DKPlaybackCleanRefresh();
     DKInstagramVideoLayoutRefresh();
+    DKInstagramPlayerControlsRefresh();
+    DKDoubleColumnImmersionSetNeedsUpdate();
     DKInteractionAppearanceRefresh();
     DKInteractionIconsRefresh();
     DKInstagramRightRailRefresh();
@@ -1001,8 +1257,10 @@ NSString *DKInstagramStyleStatus(void) {
 
 - (void)setAlpha:(CGFloat)alpha {
     if (DKInstagramTopBarLayoutActive()) {
-        %orig(0.0);
+        // 保持 0 透明 mask 防叠字，但不把宿主自身 alpha 写死为 0.0 污染 DKViewAdjust 基准值。
+        %orig;
         DKAdjustFade(self, 0.0, CGSizeMake(64.0, 24.0));
+        DKAdjustPresentationAlphaForOwner(self, kDKInsTopFadeOwner, 0.0);
         return;
     }
     %orig;

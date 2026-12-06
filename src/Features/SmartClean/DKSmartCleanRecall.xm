@@ -1,4 +1,6 @@
 #import "DKSmartClean.h"
+#import "DKInstagramPlayerControls.h"
+#import "DKProfileSwipeWorks.h"
 #import "DKTabBarCollapse.h"
 #import "DKContentFilter.h"
 #import "DKVideoQualityRuntime.h"
@@ -10,16 +12,19 @@
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     DKSmartCleanPageDidAppear(self);
+    DKInsPlayerNotifyPageAppear(self);
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
     DKSmartCleanPageDidDisappear(self);
+    DKInsPlayerNotifyPageDisappear(self);
     %orig;
 }
 
 - (void)setModel:(id)model {
     %orig;
     DKSmartCleanPageDidSwitchWork(self, DKVideoQualityAwemeID(model));
+    DKInsPlayerNotifyWorkSwitched(self, model);
     if (self.isDisplaying) DKSmartCleanPlaybackDidChange(self, YES);
 }
 
@@ -31,16 +36,19 @@
 - (void)onPlayerPause:(id)player {
     %orig;
     DKSmartCleanPagePlayerEvent(self, player, YES, NO);
+    DKInsPlayerNotifyPause(self, player);
 }
 
 - (void)onPlayerStop:(id)player {
     %orig;
     DKSmartCleanPagePlayerEvent(self, player, YES, NO);
+    DKInsPlayerNotifyPause(self, player);
 }
 
 - (void)onPlayerPlay:(id)player ifPlay:(BOOL)ifPlay {
     %orig;
     DKSmartCleanPagePlayerEvent(self, player, !ifPlay, NO);
+    DKInsPlayerNotifyPlay(self, player, ifPlay);
 }
 
 %end
@@ -56,6 +64,7 @@
 - (void)onPlayerDidReadyForDisplay:(id)player {
     %orig;
     DKSmartCleanPagePlayerEvent(self, player, NO, YES);
+    DKInsPlayerNotifyReady(self, player);
 }
 
 %end
@@ -76,6 +85,7 @@
 - (void)didDisplay {
     %orig;
     DKSmartCleanPageDidAppear(self);
+    DKInsPlayerNotifyPageAppear(self);
 }
 %end
 %end
@@ -107,6 +117,7 @@
 - (void)playStatusDidChangeForIsPlaying:(BOOL)playing loop:(BOOL)loop {
     %orig;
     DKSmartCleanPlayerControllerDidChange(self, !playing, NO);
+    DKInsPlayerNotifyControllerChanged(self, !playing);
 }
 - (void)setIsReadyForDisplay:(BOOL)ready {
     %orig;
@@ -140,6 +151,7 @@
     }
     %orig;
     if (ended) DKSmartCleanWindowSetTouching(self, NO);
+    DKProfileSwipeObserveWindowEvent(self, event);
     DKTabBarCollapseObserveContact(self, event);
 }
 %end

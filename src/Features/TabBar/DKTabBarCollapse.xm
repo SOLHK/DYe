@@ -7,7 +7,10 @@
 #import "DKTabBarCollapse.h"
 #import "DKFeedHorizontalWake.h"
 #import "DKInstagramStyle.h"
+#import "DKInstagramPlayerControls.h"
+#import "DKProfileSwipeWorks.h"
 #import "DKSmartCleanChrome.h"
+#import "DKVideoFullscreen.h"
 #import "DKTabBarPagePan.h"
 #import "DKGlassTabBar.h"
 #import "DKSiriaiDockMotion.h"
@@ -139,8 +142,22 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL wantDock, BOOL wantTop,
 
 static BOOL DKFeedHorizontalTouchIsExcluded(UIView *touchView, UIWindow *window) {
     if (!touchView || !window || window.windowLevel != UIWindowLevelNormal) return YES;
+    if (DKCommentFullPanelOnScreen() || DKInsPlayerControlsOwnsView(touchView)) return YES;
     UIViewController *rootPresented = window.rootViewController.presentedViewController;
     if (rootPresented && !rootPresented.isBeingDismissed) return YES;
+
+    // 若根 Tab 控制器正弹出 Modal 或已压入子页面（如作者主页/商品详情/设置页），严禁触发视频流横向唤醒。
+    UITabBarController *tabController = DKTabBarControllerForView(touchView);
+    if (tabController) {
+        if (tabController.presentedViewController && !tabController.presentedViewController.isBeingDismissed) {
+            return YES;
+        }
+        UIViewController *sel = tabController.selectedViewController;
+        if ([sel isKindOfClass:UINavigationController.class]
+            && ((UINavigationController *)sel).viewControllers.count > 1) {
+            return YES;
+        }
+    }
 
     UIView *dockHost = DKGlassBarHostCurrent();
     UIView *insDock = DKInstagramDockViewCurrent();
@@ -149,7 +166,7 @@ static BOOL DKFeedHorizontalTouchIsExcluded(UIView *touchView, UIWindow *window)
     UIView *topBar = DKTopBarMotionContainerCurrent() ?: DKInstagramTopBarContainerCurrent();
 
     static Class topBarClass, progressSliderClass, progressContainerClass, storyProgressClass;
-    static Class commentContainerClass, commentInnerClass, shareContainerClass, shareVCClass, longPressClass;
+    static Class commentContainerClass, commentInnerClass, shareContainerClass, shareVCClass, longPressClass, contentSheetClass;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         topBarClass = NSClassFromString(@"AWEFeedTopBarContainer");
@@ -161,6 +178,7 @@ static BOOL DKFeedHorizontalTouchIsExcluded(UIView *touchView, UIWindow *window)
         shareContainerClass = NSClassFromString(@"AWESharePanelContainerViewController");
         shareVCClass = NSClassFromString(@"AWESharePanelViewController");
         longPressClass = NSClassFromString(@"AWEVideoLongPressPanelViewController");
+        contentSheetClass = NSClassFromString(@"DUXContentSheet");
     });
 
     for (UIView *v = touchView; v && v != window; v = v.superview) {
@@ -177,7 +195,6 @@ static BOOL DKFeedHorizontalTouchIsExcluded(UIView *touchView, UIWindow *window)
             || [v isKindOfClass:UIPickerView.class]) {
             return YES;
         }
-        // 排除顶部/底部小条状横向滚动控件（如标签条），保留全屏内容/频道/图文横向滑动容器。
         if ([v isKindOfClass:UIScrollView.class] && CGRectGetHeight(v.bounds) < 120.0) {
             return YES;
         }
@@ -188,7 +205,8 @@ static BOOL DKFeedHorizontalTouchIsExcluded(UIView *touchView, UIWindow *window)
             || (commentInnerClass && [r isKindOfClass:commentInnerClass])
             || (shareContainerClass && [r isKindOfClass:shareContainerClass])
             || (shareVCClass && [r isKindOfClass:shareVCClass])
-            || (longPressClass && [r isKindOfClass:longPressClass])) {
+            || (longPressClass && [r isKindOfClass:longPressClass])
+            || (contentSheetClass && [r isKindOfClass:contentSheetClass])) {
             return YES;
         }
     }
@@ -335,6 +353,8 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
             BOOL dDockIns = _hDockIsIns;
             BOOL dTop = _hDrivingTop;
             BOOL dIns = _hDrivingInsTop;
+            // 若本次触摸系抖音原生左滑进入作者主页（dx < 0 且被原生横滑转场取消），绝不在转场途中误弹开底栏/顶栏。
+            BOOL profileLeftSwipeTakeover = cancelled && (dx < -18.0) && DKProfileSwipeIsActiveFeedLeftSwipe();
             _hTouch = nil;
             _hTable = nil;
             _hDrivingDock = _hDockIsIns = _hDrivingTop = _hDrivingInsTop = NO;
@@ -342,7 +362,7 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
             _hVelX = 0.0;
             DKFeedHorizontalWakeReset(&_hState);
 
-            if (hDec.action == DKHorizontalWakeActionCommit) {
+            if (hDec.action == DKHorizontalWakeActionCommit && !profileLeftSwipeTakeover) {
                 CGFloat vel = (CGFloat)hDec.releaseSpeed;
                 if (dDock) {
                     DKCollapseDockEndFeedDrag(dDockIns, NO, vel, NO);
@@ -992,6 +1012,9 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
     if (plusKey && [touch.view isDescendantOfView:plusKey]) return NO;
     UIView *topBar = DKTopBarMotionIsActive() ? DKTopBarMotionContainerCurrent() : nil;
     if (topBar && [touch.view isDescendantOfView:topBar]) return NO;
+    UIView *insTopBar = DKInstagramTopBarContainerCurrent();
+    if (insTopBar && [touch.view isDescendantOfView:insTopBar]) return NO;
+    if (DKInsPlayerControlsOwnsView(touch.view)) return NO;
 
     if (!DKTabBarCollapseUsesFeedMotion(side)) {
         if (dockIsIns) return NO;
@@ -1028,7 +1051,9 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
         while (view && view != table && ![view isKindOfClass:UIControl.class]
                && ![view isKindOfClass:UIScrollView.class]
                && ![view isKindOfClass:%c(AWEFeedProgressSlider)]
-               && ![view isKindOfClass:%c(AWEStoryProgressContainerView)]) view = view.superview;
+               && ![view isKindOfClass:%c(AWEDPlayerProgressContainerView)]
+               && ![view isKindOfClass:%c(AWEStoryProgressContainerView)]
+               && !DKInsPlayerControlsOwnsView(view)) view = view.superview;
         if (table && view == table && table.scrollEnabled
             && (DKCollapseDockFeedReady(dockIsIns) || DKTopBarMotionFeedReady())) {
             _contact = touch;

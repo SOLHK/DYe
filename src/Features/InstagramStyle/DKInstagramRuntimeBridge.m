@@ -6,7 +6,10 @@
 //
 
 #import "DKInstagramRuntimeBridge.h"
+#import "DKContextSearchRouter.h"
 #import "DKFeedHorizontalWake.h"
+#import "DKInstagramPlayerControls.h"
+#import "DKProfileSwipeWorks.h"
 #import "DKTabBarPagePan.h"
 #import "DKTabBarRemoval.h"
 #import "DKUtils.h"
@@ -14,6 +17,8 @@
 
 #import <objc/message.h>
 #import <objc/runtime.h>
+
+static void DKInsShowLightweightToast(UIViewController *vc, NSString *text);
 
 @implementation DKInsAuthorSnapshot
 @end
@@ -34,6 +39,12 @@ static NSUInteger gInsHitMusicDetail = 0;
 static NSString *gInsLastRepostMethod = @"none";
 static NSString *gInsLastFollowMethod = @"none";
 static NSString *gInsLastSearchMethod = @"none";
+static NSString *gInsLastHomeSource = @"none";
+
+// Home 双列信息流状态隔离：记录双列滚动偏移，切换至 Reels 再返回时完整保留滚动位置。
+static __weak UICollectionView *gInsSavedHomeCollectionView = nil;
+static CGPoint gInsSavedHomeOffset = { 0.0, 0.0 };
+static BOOL gInsHasSavedHomeOffset = NO;
 
 #pragma mark - 安全 KVC / 视图查找工具
 
@@ -428,13 +439,164 @@ static NSInteger DKInsResolveChannelIndex(AWEFeedContainerViewController *feed,
     return NSNotFound;
 }
 
+static BOOL DKInsChannelIDIsDoubleColumnHome(NSString *channelID) {
+    if (!channelID.length) return NO;
+    NSString *low = channelID.lowercaseString;
+    return [low isEqualToString:@"homepage_square"]
+        || [low isEqualToString:@"homepage_experience"]
+        || [low isEqualToString:@"homepage_knowledge"]
+        || [low isEqualToString:@"homepage_mediumvideo"]
+        || [low containsString:@"experience"]
+        || [low containsString:@"double_column"]
+        || [low containsString:@"c2_feed"]
+        || [low containsString:@"graphic"]
+        || [low containsString:@"note_feed"];
+}
+
 static BOOL DKInsIsShowingDoubleColumnInFeed(AWEFeedContainerViewController *feed) {
     UIViewController *curVC = feed.currentViewController;
     if (!curVC) return NO;
-    Class dcCls = NSClassFromString(@"AWEFeedNewDoubleColumnViewController");
-    if (!dcCls) return NO;
-    UIViewController *dc = DKInsFindChildVCOfClass(curVC, dcCls, 4);
-    return (dc != nil && dc.isViewLoaded && dc.view.window != nil && !dc.view.isHidden);
+    NSArray<NSString *> *dcClasses = @[
+        @"AWEFeedNewDoubleColumnViewController",
+        @"AWENewMVChannelViewController",
+        @"AWEDCFeedListViewController",
+    ];
+    for (NSString *clsName in dcClasses) {
+        Class cls = NSClassFromString(clsName);
+        if (!cls) continue;
+        UIViewController *dc = DKInsFindChildVCOfClass(curVC, cls, 5);
+        if (dc && dc.isViewLoaded && dc.view.window != nil && !dc.view.isHidden) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static UICollectionView *DKInsFindActiveDoubleColumnCollectionView(AWEFeedContainerViewController *feed) {
+    UIViewController *curVC = feed.currentViewController;
+    if (!curVC) return nil;
+    Class listCls = NSClassFromString(@"AWEDCFeedListViewController");
+    if (listCls) {
+        UIViewController *listVC = DKInsFindChildVCOfClass(curVC, listCls, 6);
+        id cv = DKInsSafeValue(listVC, @"collectionView");
+        if ([cv isKindOfClass:UICollectionView.class]) return (UICollectionView *)cv;
+    }
+    return nil;
+}
+
+static void DKInsSaveHomeDoubleColumnScrollPosition(AWEFeedContainerViewController *feed) {
+    UICollectionView *cv = DKInsFindActiveDoubleColumnCollectionView(feed);
+    if (!cv || !cv.window) return;
+    gInsSavedHomeCollectionView = cv;
+    gInsSavedHomeOffset = cv.contentOffset;
+    gInsHasSavedHomeOffset = YES;
+}
+
+static void DKInsRestoreHomeDoubleColumnScrollIfNeeded(AWEFeedContainerViewController *feed) {
+    if (!gInsHasSavedHomeOffset) return;
+    UICollectionView *savedCV = gInsSavedHomeCollectionView;
+    CGPoint saved = gInsSavedHomeOffset;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UICollectionView *curCV = DKInsFindActiveDoubleColumnCollectionView(feed);
+        if (!curCV || (savedCV && curCV != savedCV)) return;
+        // 仅在系统意外重置回顶且原位置明显低于顶部时温和恢复，绝不干扰原生已保留的位置。
+        if (saved.y > 24.0 && curCV.contentOffset.y <= 2.0
+            && saved.y <= MAX(0.0, curCV.contentSize.height - CGRectGetHeight(curCV.bounds) + curCV.adjustedContentInset.bottom)) {
+            [curCV setContentOffset:saved animated:NO];
+        }
+    });
+}
+
+static void DKInsPauseBackgroundReelsPlayersInFeed(AWEFeedContainerViewController *feed) {
+    if (!feed) return;
+    Class mergeCls = NSClassFromString(@"AWEDPlayerViewController_Merge");
+    if (!mergeCls) return;
+    // 在进入双列图文首页时安全暂停单列推荐视频播放器，避免多路音频同时在后台发声。
+    NSMutableArray<UIViewController *> *stack = [NSMutableArray arrayWithObject:feed];
+    NSUInteger visited = 0;
+    while (stack.count > 0 && visited < 64) {
+        UIViewController *vc = stack.lastObject;
+        [stack removeLastObject];
+        visited++;
+        if ([vc isKindOfClass:mergeCls]) {
+            BOOL playing = NO;
+            if ([vc respondsToSelector:@selector(isPlaying)]) {
+                playing = ((BOOL (*)(id, SEL))objc_msgSend)(vc, @selector(isPlaying));
+            }
+            if (playing && [vc respondsToSelector:@selector(pause)]) {
+                ((void (*)(id, SEL))objc_msgSend)(vc, @selector(pause));
+            }
+            continue;
+        }
+        for (UIViewController *child in vc.childViewControllers) {
+            [stack addObject:child];
+        }
+    }
+}
+
+static BOOL DKInsEnsureXTabDoubleColumnSquare(AWEFeedContainerViewController *feed) {
+    if (!feed) return NO;
+    if (DKInsIsShowingDoubleColumnInFeed(feed)) return YES;
+    // 优先通过已验证的首页频道切换接口切到原生双列瀑布流 homepage_square（AWEFeedNewDoubleColumnViewController）。
+    SEL switchSel = NSSelectorFromString(@"hpSwitchToTab:callerId:");
+    if ([feed respondsToSelector:switchSel]) {
+        ((void (*)(id, SEL, id, id))objc_msgSend)(feed, switchSel, @"homepage_square", @"dye.ins.home");
+        if (DKInsIsShowingDoubleColumnInFeed(feed)) return YES;
+    }
+    // 若当前在 homepage_hot_container 的 XTab 容器中，先确保在主 XTab，再切子频道 homepage_square。
+    DKInsSwitchFeedChannel(feed,
+                           @[ @"homepage_hot_container", @"homepage_hot" ],
+                           @[ @"homepage_hot" ],
+                           @[ @"推荐" ]);
+    if ([feed respondsToSelector:switchSel]) {
+        ((void (*)(id, SEL, id, id))objc_msgSend)(feed, switchSel, @"homepage_square", @"dye.ins.home");
+        if (DKInsIsShowingDoubleColumnInFeed(feed)) return YES;
+    }
+    // 尝试 XTab 容器子频道真实切换（仅当该控制器确实实现明确切换方法时，绝不盲调未知 selector）。
+    Class xtabCls = NSClassFromString(@"AWEHPXTabChannelViewController");
+    UIViewController *xtab = (xtabCls && feed.currentViewController)
+        ? DKInsFindChildVCOfClass(feed.currentViewController, xtabCls, 3) : nil;
+    if (xtab) {
+        SEL selectTabSel = NSSelectorFromString(@"switchToTabWithId:");
+        if ([xtab respondsToSelector:selectTabSel]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(xtab, selectTabSel, @"homepage_square");
+            if (DKInsIsShowingDoubleColumnInFeed(feed)) return YES;
+        }
+        SEL subSwitchSel = NSSelectorFromString(@"hpSwitchToTab:callerId:");
+        if ([xtab respondsToSelector:subSwitchSel]) {
+            ((void (*)(id, SEL, id, id))objc_msgSend)(xtab, subSwitchSel, @"homepage_square", @"dye.ins.home");
+            if (DKInsIsShowingDoubleColumnInFeed(feed)) return YES;
+        }
+    }
+    return DKInsIsShowingDoubleColumnInFeed(feed);
+}
+
+static void DKInsRefreshDoubleColumnFeedOnly(AWEFeedContainerViewController *feed) {
+    UICollectionView *cv = DKInsFindActiveDoubleColumnCollectionView(feed);
+    if (!cv) return;
+    CGFloat topY = -cv.adjustedContentInset.top;
+    if (cv.contentOffset.y > topY + 24.0) {
+        [cv setContentOffset:CGPointMake(cv.contentOffset.x, topY) animated:YES];
+        return;
+    }
+    UIViewController *curVC = feed.currentViewController;
+    Class listCls = NSClassFromString(@"AWEDCFeedListViewController");
+    UIViewController *listVC = (curVC && listCls) ? DKInsFindChildVCOfClass(curVC, listCls, 6) : nil;
+    for (NSString *selName in @[ @"animatedRefreshWithCompletion:", @"refreshWithCompletion:", @"beginRefresh" ]) {
+        SEL sel = NSSelectorFromString(selName);
+        if (listVC && [listVC respondsToSelector:sel]) {
+            Method m = class_getInstanceMethod(object_getClass(listVC), sel);
+            if (!m) continue;
+            unsigned int nargs = method_getNumberOfArguments(m);
+            if (nargs == 3) {
+                ((void (*)(id, SEL, id))objc_msgSend)(listVC, sel, nil);
+                return;
+            } else if (nargs == 2) {
+                ((void (*)(id, SEL))objc_msgSend)(listVC, sel);
+                return;
+            }
+        }
+    }
 }
 
 static void DKInsEnsureXTabSingleColumnHot(AWEFeedContainerViewController *feed) {
@@ -533,21 +695,37 @@ static void DKInsRefreshSingleColumnFeedOnly(UIViewController *containerVC) {
     }
 }
 
+BOOL DKInsIsOnDoubleColumnHome(void) {
+    AWEFeedContainerViewController *feed = DKInsFindFeedContainerVC();
+    if (!feed) return NO;
+    if (DKInsIsShowingDoubleColumnInFeed(feed)) return YES;
+    NSString *ch = DKInsCurrentFeedChannelID(feed);
+    if (DKInsChannelIDIsDoubleColumnHome(ch)) return YES;
+    NSString *ref = DKInsCurrentFeedReferString(feed);
+    if (DKInsChannelIDIsDoubleColumnHome(ref)) return YES;
+    return NO;
+}
+
 BOOL DKInsFeedIsOnReelsChannel(void) {
     AWEFeedContainerViewController *feed = DKInsFindFeedContainerVC();
     if (!feed) return YES;
+    // 关键隔离：若当前呈现的是原生双列瀑布流（homepage_square / 经验 / 精选），即使外层频道 ID 是 homepage_hot_container，
+    // 也严格归属 Home（双列图文），绝不误判为 Reels 单列视频流！
+    if (DKInsIsShowingDoubleColumnInFeed(feed)) return NO;
+
     NSString *ch = DKInsCurrentFeedChannelID(feed);
+    if (DKInsChannelIDIsDoubleColumnHome(ch)) return NO;
     if (DKInsChannelIDIsReels(ch)) return YES;
     if (DKInsChannelIDIsFollow(ch)) return NO;
 
     NSString *ref = DKInsCurrentFeedReferString(feed);
+    if (DKInsChannelIDIsDoubleColumnHome(ref)) return NO;
     if ([ref isEqualToString:@"homepage_hot"]) return YES;
     if ([ref isEqualToString:@"homepage_follow"] || [ref isEqualToString:@"homepage_concern"]) return NO;
 
     if ([feed respondsToSelector:@selector(currentTabIsFeed)]) {
         if ([feed currentTabIsFeed]) return YES;
     }
-    // 兜底按当前选中视图控制器类判定：AWEFollowContainerViewController 明确属于关注（Home）
     UIViewController *curVC = feed.currentViewController;
     Class followCls = NSClassFromString(@"AWEFollowContainerViewController");
     if (followCls && curVC && DKInsFindChildVCOfClass(curVC, followCls, 3) != nil) return NO;
@@ -563,7 +741,21 @@ BOOL DKInsFeedIsOnReelsChannel(void) {
 
 NSString *DKInsCurrentHomeChannelTitle(void) {
     AWEFeedContainerViewController *feed = DKInsFindFeedContainerVC();
-    if (!feed) return @"关注";
+    if (!feed) return @"首页";
+    if (DKInsIsShowingDoubleColumnInFeed(feed)) {
+        NSString *ch = DKInsCurrentFeedChannelID(feed);
+        if ([ch.lowercaseString containsString:@"experience"] || [ch.lowercaseString containsString:@"knowledge"]) {
+            return @"经验";
+        }
+        AWEFeedMultiTabSegmentedControl *seg = DKInsSafeValue(feed, @"segmentControl") ?: feed.topBarContainer.segmentControlView;
+        NSArray<UIView *> *items = [seg.itemViews isKindOfClass:NSArray.class] ? seg.itemViews : nil;
+        long long idx = feed.currentIndex;
+        if (idx >= 0 && (NSUInteger)idx < items.count) {
+            NSString *t = DKInsTitleOfTopTabItemView(items[(NSUInteger)idx]);
+            if (t.length > 0 && ![t isEqualToString:@"推荐"]) return t;
+        }
+        return @"首页";
+    }
     AWEFeedMultiTabSegmentedControl *seg = DKInsSafeValue(feed, @"segmentControl") ?: feed.topBarContainer.segmentControlView;
     NSArray<UIView *> *items = [seg.itemViews isKindOfClass:NSArray.class] ? seg.itemViews : nil;
     long long idx = feed.currentIndex;
@@ -574,6 +766,67 @@ NSString *DKInsCurrentHomeChannelTitle(void) {
     NSString *ch = DKInsCurrentFeedChannelID(feed);
     if (DKInsChannelIDIsFollow(ch)) return @"关注";
     return @"首页";
+}
+
+NSArray<NSDictionary<NSString *, NSString *> *> *DKInsLiveHomeChannelEntries(void) {
+    AWEFeedContainerViewController *feed = DKInsFindFeedContainerVC();
+    if (!feed) return @[];
+    AWEFeedMultiTabSegmentedControl *seg = DKInsSafeValue(feed, @"segmentControl") ?: feed.topBarContainer.segmentControlView;
+    NSArray *idList = DKInsSafeValue(seg, @"tabIdentiferList");
+    if (![idList isKindOfClass:NSArray.class]) idList = nil;
+    NSArray<UIView *> *items = [seg.itemViews isKindOfClass:NSArray.class] ? seg.itemViews : nil;
+    NSUInteger count = MAX(idList.count, items.count);
+    SEL getTabIdSel = NSSelectorFromString(@"feedSegmentedControlGetTabIdWithIndex:");
+
+    NSMutableArray<NSDictionary<NSString *, NSString *> *> *entries = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+
+    // 若宿主存在原生双列推荐瀑布流（AWEFeedNewDoubleColumnViewController），提供真实的「双列广场」入口
+    if (NSClassFromString(@"AWEFeedNewDoubleColumnViewController") != nil) {
+        [entries addObject:@{ @"id": @"homepage_square", @"title": @"双列首页" }];
+        [seen addObject:@"homepage_square"];
+    }
+
+    for (NSUInteger i = 0; i < count; i++) {
+        NSString *tid = nil;
+        if ([feed respondsToSelector:getTabIdSel]) {
+            id v = ((id (*)(id, SEL, long long))objc_msgSend)(feed, getTabIdSel, (long long)i);
+            if ([v isKindOfClass:NSString.class]) tid = v;
+        }
+        if (!tid.length && i < idList.count && [idList[i] isKindOfClass:NSString.class]) {
+            tid = idList[i];
+        }
+        NSString *title = (i < items.count) ? DKInsTitleOfTopTabItemView(items[i]) : nil;
+        if (!tid.length || !title.length || [seen containsObject:tid]) continue;
+        // 跳过单列推荐（由底栏 Reels 专属承担），保留所有真实可读原生频道（经验/精选/关注/同城等）
+        if (DKInsChannelIDIsReels(tid) || [title isEqualToString:@"推荐"]) continue;
+        [seen addObject:tid];
+        [entries addObject:@{ @"id": tid, @"title": title }];
+    }
+    return entries;
+}
+
+BOOL DKInsSwitchToHomeChannelID(NSString *channelID) {
+    if (!channelID.length) return NO;
+    BOOL alreadyHomeTab = [DKInsCurrentSelectedBottomTabID() isEqualToString:@"homepage_home"];
+    if (!alreadyHomeTab) DKInsClickNativeTab(@"homepage_home", 0);
+    AWEFeedContainerViewController *feed = DKInsFindFeedContainerVC();
+    if (!feed) return NO;
+    BOOL ok = NO;
+    if ([channelID isEqualToString:@"homepage_square"]) {
+        ok = DKInsEnsureXTabDoubleColumnSquare(feed);
+        if (ok) gInsLastHomeSource = @"homepage_square(dropdown)";
+    } else {
+        ok = DKInsSwitchFeedChannel(feed, @[ channelID ], @[ channelID ], @[]);
+        if (ok) gInsLastHomeSource = [NSString stringWithFormat:@"%@(dropdown)", channelID];
+    }
+    if (ok) {
+        DKInsPauseBackgroundReelsPlayersInFeed(feed);
+        DKInstagramTopBarSyncChannelState();
+        DKInstagramDockSyncSelection();
+        DKInstagramTopBarSetHidden(NO, YES);
+    }
+    return ok;
 }
 
 #pragma mark - 角标与当前页面判定
@@ -643,31 +896,98 @@ BOOL DKInsRouteTriggerPublish(void) {
 }
 
 BOOL DKInsRouteToHome(void) {
+    // 废弃原「映射至关注信息流」的实现；Home 严格接入抖音原生双列图文/经验/广场瀑布流。
+    // 绝不用关注流冒充，绝不把全屏视频推荐流缩小伪装，绝不构造虚假卡片。
     BOOL alreadyHomeTab = [DKInsCurrentSelectedBottomTabID() isEqualToString:@"homepage_home"];
     BOOL switched = alreadyHomeTab ? YES : DKInsClickNativeTab(@"homepage_home", 0);
     AWEFeedContainerViewController *feed = DKInsFindFeedContainerVC();
-    if (feed) {
-        BOOL alreadyFollow = alreadyHomeTab && !DKInsFeedIsOnReelsChannel()
-            && DKInsChannelIDIsFollow(DKInsCurrentFeedChannelID(feed));
-        if (alreadyFollow) {
-            DKInsRefreshSingleColumnFeedOnly(feed.currentViewController ?: feed);
-        } else {
-            DKInsSwitchFeedChannel(feed,
-                                   @[ @"homepage_follow", @"homepage_concern" ],
-                                   @[ @"homepage_follow" ],
-                                   @[ @"关注" ]);
+    if (!feed) return NO;
+
+    // 已在原生双列首页：平滑回顶或触发双列原生刷新，绝不翻转回单列推荐流。
+    if (alreadyHomeTab && DKInsIsOnDoubleColumnHome()) {
+        DKInsRefreshDoubleColumnFeedOnly(feed);
+        gInsHitHome++;
+        DKInstagramTopBarSyncChannelState();
+        DKInstagramDockSyncSelection();
+        DKInstagramTopBarSetHidden(NO, YES);
+        return YES;
+    }
+
+    // 切换前暂停单列视频播放器，防止后台残留音频与多路并发播放。
+    DKInsPauseBackgroundReelsPlayersInFeed(feed);
+
+    BOOL enteredDoubleColumn = NO;
+
+    // 1. 优先接入当前账号开放的原生「经验 / 图文」双列频道（真实数据源与控制器）。
+    NSString *expResolvedID = nil;
+    NSInteger expIdx = DKInsResolveChannelIndex(feed,
+                                                @[ @"homepage_experience", @"homepage_knowledge", @"homepage_note", @"homepage_graphic" ],
+                                                @[ @"homepage_experience", @"homepage_knowledge" ],
+                                                @[ @"经验", @"图文" ],
+                                                &expResolvedID);
+    if (expIdx != NSNotFound) {
+        enteredDoubleColumn = DKInsSwitchFeedChannel(feed,
+                                                     expResolvedID.length ? @[ expResolvedID ] : @[ @"homepage_experience", @"homepage_knowledge" ],
+                                                     @[ @"homepage_experience", @"homepage_knowledge" ],
+                                                     @[ @"经验", @"图文" ]);
+        if (enteredDoubleColumn) {
+            gInsLastHomeSource = [NSString stringWithFormat:@"native_experience(%@)", expResolvedID ?: @"matched"];
         }
     }
+
+    // 2. 次选：接入抖音 41.x 原生首页双列瀑布流（homepage_square -> AWEFeedNewDoubleColumnViewController / AWEDCFeedListViewController）。
+    if (!enteredDoubleColumn) {
+        if (DKInsEnsureXTabDoubleColumnSquare(feed)) {
+            enteredDoubleColumn = YES;
+            gInsLastHomeSource = @"AWEFeedNewDoubleColumnViewController(homepage_square)";
+        }
+    }
+
+    // 3. 再次兜底：若账号灰度关闭了 homepage_square，检查真实原生双列「精选」频道（AWENewMVChannelViewController）。
+    if (!enteredDoubleColumn) {
+        NSString *mvResolvedID = nil;
+        NSInteger mvIdx = DKInsResolveChannelIndex(feed,
+                                                   @[ @"homepage_mediumvideo", @"homepage_selected", @"homepage_jingxuan" ],
+                                                   @[ @"homepage_mediumvideo" ],
+                                                   @[ @"精选" ],
+                                                   &mvResolvedID);
+        if (mvIdx != NSNotFound) {
+            enteredDoubleColumn = DKInsSwitchFeedChannel(feed,
+                                                         mvResolvedID.length ? @[ mvResolvedID ] : @[ @"homepage_mediumvideo" ],
+                                                         @[ @"homepage_mediumvideo" ],
+                                                         @[ @"精选" ]);
+            if (enteredDoubleColumn) {
+                gInsLastHomeSource = [NSString stringWithFormat:@"AWENewMVChannelViewController(%@)", mvResolvedID ?: @"精选"];
+            }
+        }
+    }
+
+    if (!enteredDoubleColumn) {
+        // 严格诚实报告障碍：绝不用关注流或单列视频冒充双列图文首页。
+        gInsLastHomeSource = @"unavailable(no_native_double_column_channel)";
+        DKInsShowLightweightToast(feed, @"当前账号未开放原生双列图文频道");
+        DKInstagramTopBarSyncChannelState();
+        DKInstagramDockSyncSelection();
+        return NO;
+    }
+
+    DKInsRestoreHomeDoubleColumnScrollIfNeeded(feed);
     if (switched) gInsHitHome++;
     DKInstagramTopBarSyncChannelState();
     DKInstagramDockSyncSelection();
     DKInstagramTopBarSetHidden(NO, YES);
-    return switched;
+    return YES;
 }
 
 BOOL DKInsRouteToReels(BOOL allowRefreshIfActive) {
     NSString *curTab = DKInsCurrentSelectedBottomTabID();
     BOOL alreadyHomeTab = [curTab isEqualToString:@"homepage_home"];
+    AWEFeedContainerViewController *feedBefore = DKInsFindFeedContainerVC();
+    if (feedBefore && DKInsIsOnDoubleColumnHome()) {
+        // 离开双列首页前保存原生瀑布流滚动位置，实现 Home 与 Reels 状态隔离。
+        DKInsSaveHomeDoubleColumnScrollPosition(feedBefore);
+    }
+
     BOOL switched = alreadyHomeTab ? YES : DKInsClickNativeTab(@"homepage_home", 0);
     AWEFeedContainerViewController *feed = DKInsFindFeedContainerVC();
     if (feed) {
@@ -730,48 +1050,19 @@ BOOL DKInsRouteToDirect(void) {
     return ok;
 }
 
+BOOL DKInsRouteToNotifications(void) {
+    // 首页右上角通知入口直达真实消息/互动通知页（homepage_notification）。
+    return DKInsRouteToDirect();
+}
+
 BOOL DKInsRouteToSearch(void) {
-    // 1. 优先复用首页顶栏真实原生搜索入口视图（AWEHPDiscoverFeedEntranceView）的原生点击手势
-    AWEFeedContainerViewController *feed = DKInsFindFeedContainerVC();
-    AWEFeedTopBarContainer *topBar = feed.topBarContainer;
-    UIView *discoverSlot = topBar.discoverEntranceContentView ?: DKInsSafeValue(topBar, @"discoverEntranceView");
-    Class discoverCls = NSClassFromString(@"AWEHPDiscoverFeedEntranceView");
-    UIView *discoverView = (discoverSlot && discoverCls)
-        ? DKInsFindViewOfClass(discoverSlot, discoverCls, 5) : discoverSlot;
-    if (discoverView && DKInsInvokeNativeTapOnView(discoverView)) {
+    // 统一经由全局上下文搜索路由器 DKContextSearchRouter 按当前可见页面触发对应原生搜索。
+    BOOL ok = DKContextSearchTrigger();
+    if (ok) {
         gInsHitSearch++;
-        gInsLastSearchMethod = @"AWEHPDiscoverFeedEntranceView.tap";
-        return YES;
+        gInsLastSearchMethod = DKContextSearchDiagnostics();
     }
-    // 2. 其次调用实测存在的原生导航栏搜索入口（AWEFollowContainerViewController / AWEFeedTableViewController）
-    SEL navSearchSel = NSSelectorFromString(@"onNavigationBarSearchButtonClick");
-    UITabBarController *tabs = DKInsFindActiveTabBarController();
-    NSArray<NSString *> *candidateVCs = @[ @"AWEFeedTableViewController", @"AWEFollowContainerViewController" ];
-    for (NSString *clsName in candidateVCs) {
-        Class c = NSClassFromString(clsName);
-        UIViewController *vc = (c && tabs) ? DKInsFindChildVCOfClass(tabs, c, 10) : nil;
-        if (vc && [vc respondsToSelector:navSearchSel]) {
-            ((void (*)(id, SEL))objc_msgSend)(vc, navSearchSel);
-            gInsHitSearch++;
-            gInsLastSearchMethod = [NSString stringWithFormat:@"%@.%@", clsName, NSStringFromSelector(navSearchSel)];
-            return YES;
-        }
-    }
-    // 3. 兜底走抖音全局原生路由 AWERouter 打开真实原生搜索页
-    Class routerCls = NSClassFromString(@"AWERouter");
-    if (routerCls) {
-        NSArray<NSString *> *sels = @[ @"transferToURLString:", @"openURLString:" ];
-        for (NSString *selName in sels) {
-            SEL sel = NSSelectorFromString(selName);
-            if ([routerCls respondsToSelector:sel]) {
-                ((void (*)(id, SEL, id))objc_msgSend)(routerCls, sel, @"aweme://search");
-                gInsHitSearch++;
-                gInsLastSearchMethod = [NSString stringWithFormat:@"AWERouter.%@", selName];
-                return YES;
-            }
-        }
-    }
-    return NO;
+    return ok;
 }
 
 BOOL DKInsRouteToProfile(void) {
@@ -1068,6 +1359,7 @@ DKInsAuthorSnapshot *DKInsReadAuthorSnapshot(UIViewController *interactionVC) {
 
 BOOL DKInsOpenAuthorProfile(UIViewController *interactionVC) {
     if (!interactionVC) return NO;
+    DKProfileSwipeMarkNonSwipeEntry(DKProfileEntrySourceAvatarTap);
     UIView *root = interactionVC.viewIfLoaded;
     Class picCls = NSClassFromString(@"AWEPlayInteractionUserProfilePictureView");
     UIView *picView = (picCls && root) ? DKInsFindViewOfClass(root, picCls, 10) : nil;
@@ -1175,12 +1467,16 @@ BOOL DKInsTriggerFollowToggle(UIViewController *interactionVC, BOOL currentlyFol
 
 NSString *DKInsBridgeDiagnostics(void) {
     return [NSString stringWithFormat:
-        @"路由命中：发布=%lu Home=%lu Reels=%lu 好友=%lu Direct=%lu Search=%lu(%@) Profile=%lu · "
-        @"交互命中：转发=%lu(%@) 关注=%lu(%@) 主页=%lu 音乐=%lu\n",
-        (unsigned long)gInsHitPublish, (unsigned long)gInsHitHome, (unsigned long)gInsHitReels,
+        @"路由命中：发布=%lu Home=%lu(%@) Reels=%lu 好友=%lu Direct=%lu Search=%lu Profile=%lu · "
+        @"交互命中：转发=%lu(%@) 关注=%lu(%@) 主页=%lu 音乐=%lu\n%@\n%@\n%@\n",
+        (unsigned long)gInsHitPublish, (unsigned long)gInsHitHome, gInsLastHomeSource,
+        (unsigned long)gInsHitReels,
         (unsigned long)gInsHitFriends, (unsigned long)gInsHitDirect, (unsigned long)gInsHitSearch,
-        gInsLastSearchMethod, (unsigned long)gInsHitProfile,
+        (unsigned long)gInsHitProfile,
         (unsigned long)gInsHitRepost, gInsLastRepostMethod,
         (unsigned long)gInsHitFollow, gInsLastFollowMethod,
-        (unsigned long)gInsHitAuthorProfile, (unsigned long)gInsHitMusicDetail];
+        (unsigned long)gInsHitAuthorProfile, (unsigned long)gInsHitMusicDetail,
+        DKContextSearchDiagnostics(),
+        DKInstagramPlayerControlsStatus(),
+        DKProfileSwipeWorksStatus()];
 }

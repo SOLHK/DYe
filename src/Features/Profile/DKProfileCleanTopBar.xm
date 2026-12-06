@@ -14,6 +14,7 @@
 
 #import "DouyinHeaders.h"
 #import "DKKeys.h"
+#import "DKContextSearchRouter.h"
 #import "DKProfileClean.h"
 #import "DKProfileSettingsEntry.h"
 #import "DKSmartClean.h"
@@ -193,7 +194,12 @@ NSString *DKProfileCleanTopBarStatus(void) {
 }
 
 - (UIView *)navigationItemView {
-    return DKProfileNaviTrackView(self, DKProfileNaviItemSearch, %orig);
+    UIView *view = DKProfileNaviTrackView(self, DKProfileNaviItemSearch, %orig);
+    if (view) {
+        BOOL mine = [self respondsToSelector:@selector(profileContext)] && self.profileContext.isCurrentUser;
+        DKContextSearchRegisterProfileSearchView(view, mine);
+    }
+    return view;
 }
 
 %end

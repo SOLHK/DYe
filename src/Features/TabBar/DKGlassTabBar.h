@@ -63,7 +63,11 @@ CGRect DKGlassTabBarFeedDockFrame(UIViewController *page);
 BOOL DKGlassTabBarBeginFeedDrag(CGPoint originInWindow, BOOL *caughtMotion);
 void DKGlassTabBarUpdateFeedDragMotion(CGFloat target, CGFloat translationY, CGFloat velocityY,
                                       CGFloat windowX, NSTimeInterval timestamp);
+void DKGlassTabBarUpdateFeedDragMotion2D(CGFloat target, CGFloat translationX, CGFloat translationY,
+                                         CGFloat velocityX, CGFloat velocityY,
+                                         CGPoint windowPoint, NSTimeInterval timestamp);
 void DKGlassTabBarEndFeedDrag(BOOL compact, CGFloat velocityY, BOOL cancelReturn);
+void DKGlassTabBarEndFeedDrag2D(BOOL compact, CGFloat velocityX, CGFloat velocityY, BOOL cancelReturn);
 void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated);
 /// 应用回到前台后校准空闲态，清理后台挂起残留的陈旧跟手标志或帧时间戳。
 void DKGlassTabBarReconcileFeedIdle(BOOL hasActivePan);

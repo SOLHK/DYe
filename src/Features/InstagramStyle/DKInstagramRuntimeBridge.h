@@ -36,11 +36,20 @@ NSString *DKInsDirectUnreadBadgeValue(void);
 DKInsBottomTab DKInsCurrentActiveBottomTab(void);
 DKInsTopNavTab DKInsCurrentActiveTopNavTab(void);
 
-/// 首页容器当前是否正停留在「推荐 / Reels」频道（不含关注/商城/热点等非 Reels 频道）。
+/// 首页容器当前是否正停留在「推荐 / Reels」单列视频流（不含原生双列图文/经验/关注/精选等非 Reels 频道）。
 BOOL DKInsFeedIsOnReelsChannel(void);
 
-/// 首页非 Reels 频道（如关注/商城/热点）的真实原生标题，供 Home 顶栏居中展示。
+/// 当前是否停留在 INS 原生双列图文/经验/精选瀑布流首页。
+BOOL DKInsIsOnDoubleColumnHome(void);
+
+/// 首页非 Reels 频道（如经验/双列首页/精选）的真实原生标题，供 Home 顶栏居中展示。
 NSString *DKInsCurrentHomeChannelTitle(void);
+
+/// 返回首页容器当前真实可用的原生频道条目（每项包含 @"id" 与 @"title"，严禁构造模拟频道）。
+NSArray<NSDictionary<NSString *, NSString *> *> *DKInsLiveHomeChannelEntries(void);
+
+/// 切换到指定真实原生频道 ID（用于 Home 顶栏标题下拉选择器）。
+BOOL DKInsSwitchToHomeChannelID(NSString *channelID);
 
 #pragma mark - 顶部导航与底部五栏真实路由
 
@@ -49,6 +58,7 @@ BOOL DKInsRouteToHome(void);
 BOOL DKInsRouteToReels(BOOL allowRefreshIfActive);
 BOOL DKInsRouteToFriends(BOOL allowRefreshIfActive);
 BOOL DKInsRouteToDirect(void);
+BOOL DKInsRouteToNotifications(void);
 BOOL DKInsRouteToSearch(void);
 BOOL DKInsRouteToProfile(void);
 

@@ -2,14 +2,14 @@
 //  DKInstagramDockView.m
 //  DYKiller / Dye
 //
-//  Instagram Reels iOS 26 真实液态玻璃黑五栏导航栏实现：
-//   - iOS 26+ 原生 UIGlassEffect(StyleClear) + capsuleConfiguration，呈现通透「液态玻璃黑（不过黑）」
-//     光学折射与镜面高光边；在浅色页面（消息/主页等）自动切换浅色液态玻璃 + 深色图标；
-//   - iOS < 26 优雅回落半透明 SystemThinMaterial；
-//   - 纯图标 + 灰半透明液态胶囊选中态（绝无抖音红）+ Direct 实时未读角标 + TikTok/SiriAI 动态收缩适配。
+//  Instagram Reels iOS 26 真实液态玻璃五栏导航栏（统一双轴物理引擎与零离屏遮罩玻璃同步）：
+//   - iOS 26+ 原生 UIGlassEffect(StyleClear) + capsuleConfiguration，绝不在祖先层写 shadowOpacity 避免闪黑；
+//   - 所有视觉层（外层容器、UIGlassEffect 折射变形、无 mask 双弧高光、选中胶囊、内部图标）消费同一帧 DKDockFrame；
+//   - 内部图标双轴滞后仅施加在 imageView.layer.sublayerTransform 上，绝不偏移 UIButton.frame 实际点击热区。
 //
 
 #import "DKInstagramDockView.h"
+#import "DKDockMaterialGeometry.h"
 #import "DKInstagramIconView.h"
 
 #import <QuartzCore/QuartzCore.h>
@@ -26,6 +26,10 @@ static const CGFloat kDKInsDockIconSide = 25.0;
     UIVisualEffectView *_glassView;
     UIView *_fallbackTintOverlay;
     CAGradientLayer *_topSheenLayer;
+    // 无 mask 纯双弧 CAShapeLayer 动态边缘高光（零离屏遮罩、静息 hidden=YES）
+    CAShapeLayer *_topRimLayer;
+    CAShapeLayer *_bottomRimLayer;
+    CGSize _rimCachedSize;
     UIView *_selectionPill;
     NSArray<UIButton *> *_buttons;
     UILabel *_directBadgeLabel;
@@ -33,9 +37,9 @@ static const CGFloat kDKInsDockIconSide = 25.0;
 
     DKInsBottomTab _selectedTab;
     NSString *_badgeValue;
-    CGFloat _collapseProgress;
+    DKDockFrame _dockFrame;
     BOOL _siriaiMode;
-    CGFloat _shellY;
+    BOOL _hideSiriaiLine;
     BOOL _usesLiquidGlass;
     BOOL _materialInitialized;
 }
@@ -46,6 +50,12 @@ static const CGFloat kDKInsDockIconSide = 25.0;
         self.clipsToBounds = NO;
         self.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight;
         _selectedTab = DKInsBottomTabReels;
+        _dockFrame.stretchX = 1.0;
+        _dockFrame.originX = 0.5;
+        _dockFrame.originY = 0.5;
+        _dockFrame.highlightX = 0.5;
+        _dockFrame.settled = 1;
+
         if (@available(iOS 26.0, *)) {
             _usesLiquidGlass = (NSClassFromString(@"UIGlassEffect") != nil);
         } else {
@@ -68,18 +78,24 @@ static const CGFloat kDKInsDockIconSide = 25.0;
         }
         [_capsuleContainer addSubview:_glassView];
 
-        // 仅在 iOS < 26 无 UIGlassEffect 时使用的轻透暗/亮叠层（绝不做实心纯黑块）
+        // 仅在 iOS < 26 无 UIGlassEffect 时使用的轻透暗/亮叠层
         _fallbackTintOverlay = [[UIView alloc] init];
         _fallbackTintOverlay.userInteractionEnabled = NO;
         _fallbackTintOverlay.hidden = _usesLiquidGlass;
         [_capsuleContainer addSubview:_fallbackTintOverlay];
 
-        // 细微顶部边缘高光（iOS < 26 补足镜面感；iOS 26 UIGlassEffect 自带真实镜面折射高光）
+        // 细微顶部边缘高光（iOS < 26 补足镜面感）
         _topSheenLayer = [CAGradientLayer layer];
         _topSheenLayer.startPoint = CGPointMake(0.5, 0.0);
         _topSheenLayer.endPoint = CGPointMake(0.5, 1.0);
         _topSheenLayer.hidden = _usesLiquidGlass;
         [_capsuleContainer.layer addSublayer:_topSheenLayer];
+
+        // 无 mask 双弧高光层：挂在 _glassView.layer 上随同一套 2D 折射矩阵形变，绝不断裂错位。
+        _topRimLayer = [self makeRimArcLayer];
+        _bottomRimLayer = [self makeRimArcLayer];
+        [_glassView.layer addSublayer:_topRimLayer];
+        [_glassView.layer addSublayer:_bottomRimLayer];
 
         // 选中状态：半透明液态灰胶囊（绝不使用抖音红色选中态）
         _selectionPill = [[UIView alloc] init];
@@ -127,14 +143,63 @@ static const CGFloat kDKInsDockIconSide = 25.0;
     return self;
 }
 
+- (CAShapeLayer *)makeRimArcLayer {
+    CAShapeLayer *layer = [CAShapeLayer layer];
+    layer.zPosition = 2.0;
+    layer.fillColor = NULL;
+    layer.lineWidth = 0.85;
+    layer.lineCap = kCALineCapRound;
+    layer.masksToBounds = NO;
+    layer.opacity = 0.0f;
+    layer.hidden = YES;
+    layer.contentsScale = UIScreen.mainScreen.scale;
+    return layer;
+}
+
+- (void)updateRimArcPathsIfNeededForBounds:(CGRect)bounds {
+    if (bounds.size.width <= 1.0 || bounds.size.height <= 1.0) return;
+    if (fabs(_rimCachedSize.width - bounds.size.width) <= 0.1
+        && fabs(_rimCachedSize.height - bounds.size.height) <= 0.1
+        && _topRimLayer.path && _bottomRimLayer.path) {
+        return;
+    }
+    _rimCachedSize = bounds.size;
+    _topRimLayer.frame = bounds;
+    _bottomRimLayer.frame = bounds;
+
+    CGRect inset = CGRectInset(bounds, 0.425, 0.425);
+    CGFloat w = CGRectGetWidth(inset), h = CGRectGetHeight(inset);
+    if (w <= 1.0 || h <= 1.0) return;
+    CGFloat r = MIN(w, h) * 0.5;
+    CGFloat minX = CGRectGetMinX(inset), maxX = CGRectGetMaxX(inset);
+    CGFloat minY = CGRectGetMinY(inset), maxY = CGRectGetMaxY(inset);
+    CGFloat leftCX = minX + r, rightCX = maxX - r;
+    CGFloat topCY = minY + r, botCY = maxY - r;
+    const CGFloat pi = (CGFloat)M_PI;
+    const CGFloat padAngle = pi * 0.12;
+
+    UIBezierPath *topPath = [UIBezierPath bezierPath];
+    [topPath addArcWithCenter:CGPointMake(leftCX, topCY) radius:r
+                   startAngle:(pi - padAngle) endAngle:(-pi * 0.5) clockwise:YES];
+    [topPath addLineToPoint:CGPointMake(rightCX, minY)];
+    [topPath addArcWithCenter:CGPointMake(rightCX, topCY) radius:r
+                   startAngle:(-pi * 0.5) endAngle:(-padAngle) clockwise:YES];
+    _topRimLayer.path = topPath.CGPath;
+
+    UIBezierPath *botPath = [UIBezierPath bezierPath];
+    [botPath addArcWithCenter:CGPointMake(rightCX, botCY) radius:r
+                   startAngle:padAngle endAngle:(pi * 0.5) clockwise:YES];
+    [botPath addLineToPoint:CGPointMake(leftCX, maxY)];
+    [botPath addArcWithCenter:CGPointMake(leftCX, botCY) radius:r
+                   startAngle:(pi * 0.5) endAngle:(pi - padAngle) clockwise:YES];
+    _bottomRimLayer.path = botPath.CGPath;
+}
+
 - (void)applyGlassMaterialAnimated:(BOOL)animated {
     BOOL light = _lightAppearance;
     void (^changes)(void) = ^{
         if (@available(iOS 26.0, *)) {
             if (self->_usesLiquidGlass) {
-                // 真实 iOS 26 液态玻璃：
-                // - 深色视频流：Clear + 轻透墨黑染色 (alpha 0.22)，呈现「液态玻璃黑、通透不死黑」的折射质感；
-                // - 浅色页面：Clear + 轻透白染色 (alpha 0.24)，复刻真机 Instagram 消息/主页浅色液态玻璃。
                 UIGlassEffect *glass = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
                 glass.tintColor = light
                     ? [UIColor colorWithWhite:1.0 alpha:0.24]
@@ -167,7 +232,11 @@ static const CGFloat kDKInsDockIconSide = 25.0;
             ];
         }
 
-        // 选中半透明灰胶囊（深色液态玻璃用亮灰半透，浅色液态玻璃用柔烟灰半透）
+        CGColorRef rimStroke = [UIColor colorWithWhite:(light ? 0.96 : 1.0) alpha:1.0].CGColor;
+        self->_topRimLayer.strokeColor = rimStroke;
+        self->_bottomRimLayer.strokeColor = rimStroke;
+
+        // 选中半透明灰胶囊（绝不使用抖音红）
         self->_selectionPill.backgroundColor = light
             ? [UIColor colorWithWhite:0.0 alpha:0.08]
             : [UIColor colorWithWhite:1.0 alpha:0.22];
@@ -232,10 +301,20 @@ static const CGFloat kDKInsDockIconSide = 25.0;
 }
 
 - (CGRect)capsuleFrameInSelf {
-    if (_siriaiMode && _collapseProgress > 0.65 && !CGRectIsEmpty(_siriaiLineLayer.frame)) {
+    if (_siriaiMode && _dockFrame.progress > 0.65 && !CGRectIsEmpty(_siriaiLineLayer.frame)) {
         return _siriaiLineLayer.frame;
     }
     return _capsuleContainer.frame;
+}
+
+- (BOOL)readPresentedCapsuleWidth:(CGFloat *)widthOut center:(CGPoint *)centerOut {
+    CALayer *pres = _capsuleContainer.layer.presentationLayer ?: _capsuleContainer.layer;
+    if (!pres) return NO;
+    CGFloat sx = hypot(pres.transform.m11, pres.transform.m12);
+    if (sx <= 1e-4) sx = 1.0;
+    if (widthOut) *widthOut = CGRectGetWidth(pres.bounds) * sx;
+    if (centerOut) *centerOut = pres.position;
+    return YES;
 }
 
 - (void)layoutSubviews {
@@ -248,6 +327,7 @@ static const CGFloat kDKInsDockIconSide = 25.0;
     _capsuleContainer.layer.cornerRadius = rest.size.height * 0.5;
 
     _glassView.frame = _capsuleContainer.bounds;
+    [self updateRimArcPathsIfNeededForBounds:_glassView.bounds];
     if (!_usesLiquidGlass) {
         _glassView.layer.cornerRadius = rest.size.height * 0.5;
         _glassView.layer.masksToBounds = YES;
@@ -259,6 +339,7 @@ static const CGFloat kDKInsDockIconSide = 25.0;
     _selectionPill.frame = pill;
     _selectionPill.layer.cornerRadius = pill.size.height * 0.5;
 
+    // 实际按钮点击热区始终锚定在胶囊稳定布局网格内，绝不随视觉滞后漂移。
     CGFloat innerW = rest.size.width - kDKInsDockPillInset * 2.0;
     CGFloat slotW = innerW / 5.0;
     for (NSInteger i = 0; i < (NSInteger)_buttons.count; i++) {
@@ -266,7 +347,7 @@ static const CGFloat kDKInsDockIconSide = 25.0;
     }
 
     [self layoutDirectBadge];
-    [self applyCurrentCollapseTransform];
+    [self applyCurrentDockPose];
 }
 
 - (void)layoutDirectBadge {
@@ -302,7 +383,7 @@ static const CGFloat kDKInsDockIconSide = 25.0;
 
     CGRect targetPill = [self pillFrameForTab:selectedTab inCapsuleSize:_capsuleContainer.bounds.size];
     if (animated && !UIAccessibilityIsReduceMotionEnabled() && !CGRectIsEmpty(targetPill)) {
-        [UIView animateWithDuration:0.34 delay:0.0 usingSpringWithDamping:0.80 initialSpringVelocity:0.0
+        [UIView animateWithDuration:0.32 delay:0.0 usingSpringWithDamping:0.82 initialSpringVelocity:0.0
                             options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                          animations:^{
             self->_selectionPill.frame = targetPill;
@@ -321,59 +402,159 @@ static const CGFloat kDKInsDockIconSide = 25.0;
 }
 
 - (void)applyCollapseProgress:(CGFloat)progress siriai:(BOOL)siriai shellY:(CGFloat)shellY {
-    _collapseProgress = fmax(-0.08, fmin(1.08, progress));
-    _siriaiMode = siriai;
-    _shellY = shellY;
-    [self applyCurrentCollapseTransform];
+    DKDockFrame f = {0};
+    f.progress = fmax(-0.08, fmin(1.08, (double)progress));
+    f.shellY = (double)shellY;
+    f.stretchX = 1.0;
+    f.originX = f.originY = f.highlightX = 0.5;
+    [self applyDockFrame:f siriai:siriai hideLine:NO];
 }
 
-- (void)applyCurrentCollapseTransform {
-    CGFloat p = fmax(0.0, fmin(1.0, _collapseProgress));
+- (void)applyDockFrame:(DKDockFrame)frame siriai:(BOOL)siriai hideLine:(BOOL)hideLine {
+    _dockFrame = frame;
+    _siriaiMode = siriai;
+    _hideSiriaiLine = hideLine;
+    [self applyCurrentDockPose];
+}
+
+- (void)applyCurrentDockPose {
     CGRect rest = [self restCapsuleFrame];
     if (CGRectIsEmpty(rest)) return;
 
+    DKDockFrame f = _dockFrame;
+    double rawP = fmax(-0.08, fmin(1.08, f.progress));
+    double p = fmax(0.0, fmin(1.0, rawP));
+    double overtravel = rawP - p; // 保留端点柔和回弹超调，绝不生硬裁切！
+
+    BOOL atRest = (fabs(rawP) <= 0.0004 && fabs(f.shellY) < 0.03 && fabs(f.shellX) < 0.03
+                   && fabs(f.strain) < 0.003 && fabs(f.strainX) < 0.003
+                   && fabs(f.iconLagX) < 0.03 && fabs(f.iconLagY) < 0.03
+                   && fabs(f.pillLagX) < 0.03 && fabs(f.pillLagY) < 0.03
+                   && f.highlight < 0.003);
+
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    if (p <= 0.0005 && fabs(_shellY) < 0.05) {
+
+    if (atRest) {
         _capsuleContainer.transform = CGAffineTransformIdentity;
         _capsuleContainer.alpha = 1.0;
         _capsuleContainer.userInteractionEnabled = YES;
+        _glassView.layer.sublayerTransform = CATransform3DIdentity;
+        _selectionPill.layer.sublayerTransform = CATransform3DIdentity;
+        for (UIButton *btn in _buttons) {
+            btn.imageView.layer.sublayerTransform = CATransform3DIdentity;
+        }
+        _topRimLayer.opacity = 0.0f;
+        _topRimLayer.hidden = YES;
+        _bottomRimLayer.opacity = 0.0f;
+        _bottomRimLayer.hidden = YES;
         _siriaiLineLayer.opacity = 0.0f;
         [CATransaction commit];
         return;
     }
 
+    // 1. 外层胶囊双轴位置与宏观/弹性形变（严格消费同一帧 DKDockFrame）
+    CGFloat glassAlpha = 1.0;
+    CGFloat sx = 1.0, sy = 1.0, dx = 0.0, dy = 0.0;
     if (_siriaiMode) {
-        CGFloat sx = 1.0 - 0.66 * p;
-        CGFloat sy = 1.0 - 0.86 * p;
-        CGFloat dy = 18.0 * p + _shellY * (1.0 - p);
-        _capsuleContainer.transform = CGAffineTransformScale(CGAffineTransformMakeTranslation(0.0, dy), sx, sy);
-        _capsuleContainer.alpha = fmax(0.0, 1.0 - p * 1.15);
+        CGFloat softOver = (CGFloat)(0.26 * tanh(overtravel * 4.0));
+        sx = (CGFloat)fmax(0.28, 1.0 - 0.66 * p - softOver * 0.18);
+        sy = (CGFloat)fmax(0.10, 1.0 - 0.86 * p - softOver * 0.22);
+        CGFloat lateralWeight = (CGFloat)fmax(0.0, 1.0 - p * 0.85);
+        dx = (CGFloat)(f.shellX * lateralWeight);
+        dy = (CGFloat)(18.0 * p + f.shellY * (1.0 - p * 0.85) + softOver * 4.5);
+        glassAlpha = (CGFloat)fmax(0.0, fmin(1.0, 1.0 - p * 1.15));
+        _capsuleContainer.alpha = glassAlpha;
         _capsuleContainer.userInteractionEnabled = (p < 0.55);
 
-        CGFloat lineW = 108.0;
-        CGFloat lineH = 4.5;
+        CGFloat lineW = 108.0, lineH = 4.5;
         _siriaiLineLayer.bounds = CGRectMake(0.0, 0.0, lineW, lineH);
-        _siriaiLineLayer.position = CGPointMake(CGRectGetMidX(rest), CGRectGetMaxY(rest) - 6.0);
+        _siriaiLineLayer.position = CGPointMake(CGRectGetMidX(rest) + dx * 0.35, CGRectGetMaxY(rest) - 6.0);
         _siriaiLineLayer.cornerRadius = lineH * 0.5;
-        _siriaiLineLayer.opacity = (float)fmax(0.0, fmin(1.0, (p - 0.55) / 0.45));
+        float lineOp = _hideSiriaiLine ? 0.0f : (float)fmax(0.0, fmin(1.0, (p - 0.55) / 0.45));
+        _siriaiLineLayer.opacity = lineOp;
     } else {
-        // TikTok 动态交互：平滑紧凑下贴，保持可点与完整玻璃形态
-        CGFloat sx = 1.0 - 0.22 * p;
-        CGFloat sy = 1.0 - 0.24 * p;
-        CGFloat dy = 11.0 * p + _shellY * 0.65;
-        _capsuleContainer.transform = CGAffineTransformScale(CGAffineTransformMakeTranslation(0.0, dy), sx, sy);
-        _capsuleContainer.alpha = 1.0 - 0.14 * p;
+        // INS 轻盈克制 / TikTok 动态紧凑态：保留完整双轴受力反馈与柔和端点弹性
+        CGFloat softOver = (CGFloat)(0.28 * tanh(overtravel * 4.0));
+        sx = (CGFloat)fmax(0.72, 1.0 - 0.22 * p - softOver * 0.10);
+        sy = (CGFloat)fmax(0.70, 1.0 - 0.24 * p - softOver * 0.14);
+        dx = (CGFloat)f.shellX;
+        dy = (CGFloat)(11.0 * p + f.shellY * 0.72 + softOver * 3.8);
+        glassAlpha = (CGFloat)(1.0 - 0.12 * p);
+        _capsuleContainer.alpha = glassAlpha;
         _capsuleContainer.userInteractionEnabled = YES;
         _siriaiLineLayer.opacity = 0.0f;
     }
+
+    CGAffineTransform xform = CGAffineTransformMakeTranslation(dx, dy);
+    if (fabs(f.tiltAngle) > 1e-4 && p < 0.45) {
+        xform = CGAffineTransformRotate(xform, (CGFloat)(f.tiltAngle * (1.0 - p)));
+    }
+    xform = CGAffineTransformScale(xform, sx, sy);
+    _capsuleContainer.transform = xform;
+
+    // 2. 液态玻璃折射与 2D 弹性变形（外层容器 + 折射层同帧统一投影）
+    CGFloat visH = rest.size.height * sy;
+    DKDockGlassWarp warp = DKDockGlassProject(f, rest.size.width, visH, MAX(0.05, sy));
+    CATransform3D glass3D = CATransform3DIdentity;
+    glass3D.m11 = (CGFloat)warp.scaleX;
+    glass3D.m14 = (CGFloat)warp.perspectiveX;
+    glass3D.m41 = (CGFloat)warp.offsetX;
+    glass3D.m21 = (CGFloat)warp.shearX;
+    glass3D.m22 = (CGFloat)warp.scaleY;
+    glass3D.m12 = (CGFloat)warp.shearY;
+    glass3D.m42 = (CGFloat)warp.offsetY;
+    _glassView.layer.sublayerTransform = glass3D;
+
+    // 3. 无遮罩动态边缘高光同步（随触点 highlightX 滑动，绝不断裂或延迟）
+    CGFloat activity = (CGFloat)fmin(1.0, f.highlight) * glassAlpha;
+    float baseRim = (float)(activity * (_siriaiMode ? 0.26 : 0.38));
+    float topSheen = (float)(0.70 + 0.27 * tanh(2.0 * f.strain));
+    float topOp = baseRim * topSheen;
+    float botOp = baseRim * (1.40f - topSheen);
+    BOOL wantRim = (topOp > 0.002f || botOp > 0.002f) && glassAlpha > 0.05;
+    if (wantRim) {
+        CGFloat center = (CGFloat)(0.13 + 0.74 * f.highlightX);
+        CGFloat span = (_siriaiMode ? 0.27 : 0.36) - 0.06 * activity;
+        CGFloat start = MAX(0.0, center - span), end = MIN(1.0, center + span);
+        _topRimLayer.strokeStart = start;
+        _topRimLayer.strokeEnd = end;
+        _bottomRimLayer.strokeStart = 1.0 - end;
+        _bottomRimLayer.strokeEnd = 1.0 - start;
+        _topRimLayer.hidden = (topOp <= 0.002f);
+        _topRimLayer.opacity = topOp;
+        _bottomRimLayer.hidden = (botOp <= 0.002f);
+        _bottomRimLayer.opacity = botOp;
+    } else {
+        _topRimLayer.opacity = 0.0f;
+        _topRimLayer.hidden = YES;
+        _bottomRimLayer.opacity = 0.0f;
+        _bottomRimLayer.hidden = YES;
+    }
+
+    // 4. 选中胶囊与容器同帧物理滞后同步
+    CGFloat pillX = (CGFloat)(f.pillLagX / MAX(0.25, sx));
+    CGFloat pillY = (CGFloat)(f.pillLagY / MAX(0.25, sy));
+    _selectionPill.layer.sublayerTransform = CATransform3DMakeTranslation(pillX, pillY, 0.0);
+
+    // 5. 内部图标按距触点远近产生柔性双轴滞后（仅作用于 imageView.layer，点击区域 btn.frame 丝毫不变！）
+    NSUInteger btnCount = _buttons.count;
+    for (NSUInteger i = 0; i < btnCount; i++) {
+        UIButton *btn = _buttons[i];
+        double slot01 = (btnCount > 1) ? ((double)i / (double)(btnCount - 1)) : 0.5;
+        double distWeight = 1.0 - 0.45 * fabs(slot01 - f.originX);
+        CGFloat ix = (CGFloat)(f.iconLagX * distWeight / MAX(0.25, sx));
+        CGFloat iy = (CGFloat)(f.iconLagY * distWeight / MAX(0.25, sy));
+        btn.imageView.layer.sublayerTransform = CATransform3DMakeTranslation(ix, iy, 0.0);
+    }
+
     [CATransaction commit];
 }
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     if (self.isHidden || self.alpha < 0.01) return nil;
     // SiriAI 短线态下允许点击短线直接展开 Dock
-    if (_siriaiMode && _collapseProgress > 0.55) {
+    if (_siriaiMode && _dockFrame.progress > 0.55) {
         CGRect hitRect = CGRectInset(_siriaiLineLayer.frame, -28.0, -18.0);
         if (CGRectContainsPoint(hitRect, point)) {
             return self;
@@ -390,7 +571,7 @@ static const CGFloat kDKInsDockIconSide = 25.0;
 
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     [super touchesEnded:touches withEvent:event];
-    if (_siriaiMode && _collapseProgress > 0.55) {
+    if (_siriaiMode && _dockFrame.progress > 0.55) {
         DKInstagramDockSetCompact(NO, YES);
     }
 }
@@ -400,12 +581,12 @@ static const CGFloat kDKInsDockIconSide = 25.0;
 - (void)handleTabDown:(UIButton *)btn {
     if (UIAccessibilityIsReduceMotionEnabled()) return;
     [UIView animateWithDuration:0.09 animations:^{
-        btn.transform = CGAffineTransformMakeScale(0.84, 0.84);
+        btn.transform = CGAffineTransformMakeScale(0.86, 0.86);
     }];
 }
 
 - (void)handleTabUp:(UIButton *)btn {
-    [UIView animateWithDuration:0.24 delay:0.0 usingSpringWithDamping:0.70 initialSpringVelocity:0.0
+    [UIView animateWithDuration:0.24 delay:0.0 usingSpringWithDamping:0.72 initialSpringVelocity:0.0
                         options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                      animations:^{
         btn.transform = CGAffineTransformIdentity;
@@ -415,7 +596,7 @@ static const CGFloat kDKInsDockIconSide = 25.0;
 - (void)handleTabTap:(UIButton *)btn {
     DKInsBottomTab tab = (DKInsBottomTab)btn.tag;
     [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
-    // Search 为 push 原生搜索页，不把底栏永久切离当前页面；其余 4 项立即平滑滑动灰胶囊。
+    // Search 为上下文搜索路由（push 原生搜索页），不改变底栏当前选中胶囊；其余 4 项立即平滑过渡。
     if (tab != DKInsBottomTabSearch) {
         [self setSelectedTab:tab animated:YES];
     }

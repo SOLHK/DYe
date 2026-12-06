@@ -65,6 +65,18 @@ BOOL DKInstagramAuthorOverlayActive(void);
 /// 底部 Instagram 深色磨砂玻璃五栏导航（Home / Reels / Direct / Search / Profile）。
 BOOL DKInstagramBottomDockActive(void);
 
+/// Instagram 中央液态玻璃播放按钮与播放器控制升级。
+BOOL DKInstagramPlayerControlsActive(void);
+
+/// 显示一键静音按钮（默认开启）。
+BOOL DKPlayerMuteButtonEnabled(void);
+
+/// 记忆静音状态（默认关闭）。
+BOOL DKPlayerMuteRememberEnabled(void);
+
+/// 左滑进入作者主页默认作品页（默认关闭）。
+BOOL DKLeftSwipeProfileDefaultWorksEnabled(void);
+
 #pragma mark - Instagram 顶栏显隐驱动（供滚动方向识别与横向唤醒调用）
 
 BOOL DKInstagramTopBarFeedReadyInWindow(UIWindow *window);
@@ -98,17 +110,25 @@ void DKInstagramVideoLayoutRefresh(void);
 void DKInstagramRightRailRefresh(void);
 void DKInstagramAuthorOverlayRefresh(void);
 void DKInstagramAuthorSyncLayoutForPage(UIViewController *page);
+void DKInstagramPlayerControlsRefresh(void);
 void DKInstagramDockRefresh(void);
 void DKInstagramDockSyncSelection(void);
 CGRect DKInstagramDockFeedDockFrame(UIViewController *page);
 BOOL DKInstagramDockFeedReady(void);
 BOOL DKInstagramDockIsCompact(void);
+BOOL DKInstagramDockMotionBusy(void);
+BOOL DKInstagramDockIsCovered(void);
+BOOL DKInstagramDockLineIsHidden(void);
 CGFloat DKInstagramDockCurrentShown(void);
 UIView *DKInstagramDockViewCurrent(void);
 BOOL DKInstagramDockBeginFeedDrag(CGPoint originInWindow, BOOL *caughtMotion);
 void DKInstagramDockUpdateFeedDragMotion(CGFloat target, CGFloat translationY, CGFloat velocityY,
                                          CGFloat windowX, NSTimeInterval timestamp);
+void DKInstagramDockUpdateFeedDragMotion2D(CGFloat target, CGFloat translationX, CGFloat translationY,
+                                           CGFloat velocityX, CGFloat velocityY,
+                                           CGPoint windowPoint, NSTimeInterval timestamp);
 void DKInstagramDockEndFeedDrag(BOOL compact, CGFloat velocityY, BOOL cancelReturn);
+void DKInstagramDockEndFeedDrag2D(BOOL compact, CGFloat velocityX, CGFloat velocityY, BOOL cancelReturn);
 void DKInstagramDockSetCompact(BOOL compact, BOOL animated);
 void DKInstagramDockReconcileIdle(BOOL hasActivePan);
 

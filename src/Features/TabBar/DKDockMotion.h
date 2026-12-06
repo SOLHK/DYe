@@ -4,40 +4,215 @@
 #include <math.h>
 
 // p=0 is the open capsule, p=1 the compact Dock. Distances are UIKit points,
-// velocities/accelerations use seconds, and x runs from left (0) to right (1).
+// velocities/accelerations use seconds, and (x, y) run from left/top (0) to right/bottom (1).
 typedef enum {
     DKDockRest, DKDockContact, DKDockTracking, DKDockReversing,
     DKDockCoasting, DKDockRebounding, DKDockSettling
 } DKDockPhase;
 
+typedef enum {
+    DKDockPhysicsStyleTikTok = 0,    // 响应灵敏、动态明显、自然跟手
+    DKDockPhysicsStyleSiriai = 1,    // 细腻流畅、具有浮动和呼吸感
+    DKDockPhysicsStyleInstagram = 2, // 轻盈、克制、柔和、细腻
+} DKDockPhysicsStyle;
+
+typedef enum {
+    DKDockGripZoneCenter = 0,
+    DKDockGripZoneLeft = 1,
+    DKDockGripZoneRight = 2,
+    DKDockGripZoneTopLeft = 3,
+    DKDockGripZoneTopRight = 4,
+    DKDockGripZoneBottomLeft = 5,
+    DKDockGripZoneBottomRight = 6,
+} DKDockGripZone;
+
 typedef struct {
+    double maxShellX;      // 横向安全位移天花板（始终保持在安全布局区域内）
+    double linearZoneX;    // 正常区 1:1 紧密跟手半径
+    double followRatioX;   // 手指水平位移到容器受力的阻尼比例
+    double heldOmegaX;     // 持指态水平跟随固有角频率
+    double heldZetaX;      // 持指态水平阻尼比
+    double freeOmegaX;     // 松手回弹水平角频率（F = -k(x - x0) - c*v）
+    double freeZetaX;      // 松手回弹水平阻尼比
+    double coastTauX;      // 快速横推惯性衰减时间常数
+    double flickGainX;     // 快速推动释放速度继承增益
+    double stretchGainX;   // 受力一侧弹性伸展幅度
+    double iconLagGainX;   // 内部图标水平滞后幅度
+    double pillLagGainX;   // 选中胶囊水平跟随幅度
+    double cornerTiltMax;  // 边角受力连续倾斜上限（弧度）
+    double nearTau;        // 受力近端形变响应时间常数
+    double farTau;         // 远端延迟跟随时间常数
+    double sigmaSq;        // 触点高斯力场扩散方差
+    double macroOmegaBase; // 纵向宏回弹基础角频率
+    double macroZetaBase;  // 纵向宏回弹基础阻尼比
+    double shellHeldW;     // 纵向持指弹性频率
+    double shellFreeW;     // 纵向松手回弹频率
+    double shellFreeZ;     // 纵向松手阻尼比
+    double pullScaleY;     // 纵向拉扯饱和尺度
+    double elasticY1;      // 纵向一阶弹性系数
+    double elasticY2;      // 纵向二阶非对称弹性系数
+} DKDockStyleParams;
+
+static inline DKDockStyleParams DKDockParamsForStyle(DKDockPhysicsStyle style) {
+    DKDockStyleParams p;
+    if (style == DKDockPhysicsStyleSiriai) {
+        // SiriAI：细腻、流畅、浮动呼吸感，柔和惯性与更舒展的远端波浪传播
+        p.maxShellX = 13.0;
+        p.linearZoneX = 3.2;
+        p.followRatioX = 0.64;
+        p.heldOmegaX = 33.0;
+        p.heldZetaX = 0.97;
+        p.freeOmegaX = 13.4;
+        p.freeZetaX = 0.89;
+        p.coastTauX = 0.058;
+        p.flickGainX = 0.044;
+        p.stretchGainX = 0.056;
+        p.iconLagGainX = 0.42;
+        p.pillLagGainX = 0.30;
+        p.cornerTiltMax = 0.022;
+        p.nearTau = 0.024;
+        p.farTau = 0.072;
+        p.sigmaSq = 0.22;
+        p.macroOmegaBase = 11.0;
+        p.macroZetaBase = 0.94;
+        p.shellHeldW = 37.0;
+        p.shellFreeW = 14.0;
+        p.shellFreeZ = 0.88;
+        p.pullScaleY = 30.0;
+        p.elasticY1 = 2.40;
+        p.elasticY2 = 0.40;
+    } else if (style == DKDockPhysicsStyleInstagram) {
+        // INS：轻盈、克制、柔和、细腻，紧凑安全边界与干脆无多余余震的回正
+        p.maxShellX = 7.8;
+        p.linearZoneX = 2.0;
+        p.followRatioX = 0.50;
+        p.heldOmegaX = 41.0;
+        p.heldZetaX = 0.98;
+        p.freeOmegaX = 16.4;
+        p.freeZetaX = 0.93;
+        p.coastTauX = 0.036;
+        p.flickGainX = 0.028;
+        p.stretchGainX = 0.036;
+        p.iconLagGainX = 0.24;
+        p.pillLagGainX = 0.18;
+        p.cornerTiltMax = 0.014;
+        p.nearTau = 0.018;
+        p.farTau = 0.056;
+        p.sigmaSq = 0.18;
+        p.macroOmegaBase = 12.2;
+        p.macroZetaBase = 0.94;
+        p.shellHeldW = 42.0;
+        p.shellFreeW = 15.8;
+        p.shellFreeZ = 0.91;
+        p.pullScaleY = 27.0;
+        p.elasticY1 = 2.15;
+        p.elasticY2 = 0.32;
+    } else {
+        // TikTok：响应灵敏、动态明显、自然跟手、释放惯性鲜明
+        p.maxShellX = 11.5;
+        p.linearZoneX = 2.8;
+        p.followRatioX = 0.60;
+        p.heldOmegaX = 45.0;
+        p.heldZetaX = 0.94;
+        p.freeOmegaX = 17.8;
+        p.freeZetaX = 0.84;
+        p.coastTauX = 0.046;
+        p.flickGainX = 0.040;
+        p.stretchGainX = 0.050;
+        p.iconLagGainX = 0.34;
+        p.pillLagGainX = 0.26;
+        p.cornerTiltMax = 0.020;
+        p.nearTau = 0.014;
+        p.farTau = 0.052;
+        p.sigmaSq = 0.16;
+        p.macroOmegaBase = 13.1;
+        p.macroZetaBase = 0.92;
+        p.shellHeldW = 46.0;
+        p.shellFreeW = 17.0;
+        p.shellFreeZ = 0.88;
+        p.pullScaleY = 24.0;
+        p.elasticY1 = 2.95;
+        p.elasticY2 = 0.58;
+    }
+    return p;
+}
+
+typedef struct {
+    // 纵向与通用状态（保持与所有既有单测与调用方 100% 兼容）
     double progress, velocity, acceleration;
     double shellY, shellVelocity, shellAcceleration;
     double strain, leftStrain, centerStrain, rightStrain;
     double iconLagY, pillLagY, highlightX, highlight, originX, directionBlend;
     double fingerY, fingerVelocity, fingerAcceleration;
+    // 双轴水平与 2D 受力扩展状态
+    double shellX, shellVelocityX, shellAccelerationX;
+    double strainX, stretchX, tiltAngle;
+    double topLeftStrain, topRightStrain, bottomLeftStrain, bottomRightStrain;
+    double iconLagX, pillLagX, originY;
+    double fingerX, fingerVelocityX, fingerAccelerationX;
+    double gestureDuration, dragAngle;
+    DKDockGripZone gripZone;
+    DKDockPhysicsStyle style;
     DKDockPhase phase;
     int settled;
 } DKDockFrame;
 
 typedef struct { double x, v, a; } DKDockAxis;
-typedef struct { double time, target, pull; } DKDockTargetSample;
+typedef struct { double time, target, pull, pullX; } DKDockTargetSample;
 
 typedef struct {
     DKDockFrame frame;
     DKDockAxis progress, shell, icon, pill;
-    double macroGoal, grabProgress, grabShell, grabStrain, grip;
-    double rawY, pullY, directionAnchor, sampleTime, fingerVelocity, fingerAcceleration;
+    DKDockAxis shellX, iconX, pillX;
+    double macroGoal, grabProgress, grabShell, grabShellX, grabStrain, grabStrainX, grip, gripY;
+    double rawY, pullY, rawX, pullX, directionAnchor, sampleTime;
+    double fingerVelocity, fingerAcceleration, fingerVelocityX, fingerAccelerationX;
     double directionTarget, directionReverseTravel, targetVelocity, continuousConfidence;
     DKDockTargetSample samples[5];
     int sampleCount, targetDirection, directionDriveSign;
-    double inputPeriod, sampleElapsed, lastSampledTarget, lastShellGoal;
-    double releaseSpeed, coastVelocity, releaseStrain, visualTime, lastInputTime, lastTurnTime;
+    double inputPeriod, sampleElapsed, lastSampledTarget, lastShellGoal, lastShellXGoal;
+    double releaseSpeed, releaseSpeedX, coastVelocity, coastVelocityX, releaseStrain;
+    double visualTime, grabVisualTime, lastInputTime, lastTurnTime, gestureDuration;
+    DKDockPhysicsStyle style;
     int siriai, held, direction;
 } DKDockMotion;
 
 static inline double DKDockLimit(double value, double low, double high) {
     return fmax(low, fmin(value, high));
+}
+
+// 统一非线性橡皮筋模型（C1 连续）：
+//  - 正常区 |x| <= linearZone：斜率严格为 1.0，与手指紧密 1:1 跟随；
+//  - 边界渐进区 |x| > linearZone：阻力随距离平滑增大，渐近于 ±limit，绝不无限延伸或突然截断。
+static inline double DKDockRubberBand(double offset, double linearZone, double limit) {
+    if (!isfinite(offset) || limit <= 0.0) return 0.0;
+    double a = fabs(offset);
+    double lin = DKDockLimit(linearZone, 0.0, limit * 0.65);
+    if (a <= lin) return offset;
+    double room = fmax(1e-6, limit - lin);
+    double mapped = lin + room * tanh((a - lin) / room);
+    return copysign(mapped, offset);
+}
+
+// 显式弹簧阻尼回复力模型：F = -k(x - x0) - c*v（按实际 deltaTime 积分）
+static inline double DKDockSpringForce(double x, double x0, double v, double k, double c) {
+    return -k * (x - x0) - c * v;
+}
+
+static inline DKDockGripZone DKDockClassifyGripZone(double x01, double y01) {
+    double x = isfinite(x01) ? DKDockLimit(x01, 0.0, 1.0) : 0.5;
+    double y = isfinite(y01) ? DKDockLimit(y01, 0.0, 1.0) : 0.5;
+    int left = x < 0.30;
+    int right = x > 0.70;
+    int top = y < 0.32;
+    int bottom = y > 0.68;
+    if (left && top) return DKDockGripZoneTopLeft;
+    if (right && top) return DKDockGripZoneTopRight;
+    if (left && bottom) return DKDockGripZoneBottomLeft;
+    if (right && bottom) return DKDockGripZoneBottomRight;
+    if (left) return DKDockGripZoneLeft;
+    if (right) return DKDockGripZoneRight;
+    return DKDockGripZoneCenter;
 }
 
 // Direction choreography shares exact endpoints (p=0 and p=1). Outside interior
@@ -77,20 +252,28 @@ static inline int DKDockVisibleFrameChanged(DKDockFrame old, DKDockFrame next) {
     double dirWeight = fmax(DKDockDirectionBlendVisibleWeight(old.progress),
                             DKDockDirectionBlendVisibleWeight(next.progress));
     double rimPeak = fmax(old.highlight, next.highlight);
-    double strainPeak = fmax(fabs(old.strain), fabs(next.strain));
+    double strainPeak = fmax(fmax(fabs(old.strain), fabs(next.strain)),
+                             fmax(fabs(old.strainX), fabs(next.strainX)));
     return fabs(next.progress - old.progress) > 0.00008
         || fabs(next.shellY - old.shellY) > 0.015
+        || fabs(next.shellX - old.shellX) > 0.015
         || fabs(next.strain - old.strain) > 0.003
+        || fabs(next.strainX - old.strainX) > 0.003
+        || fabs(next.stretchX - old.stretchX) > 0.0008
+        || fabs(next.tiltAngle - old.tiltAngle) > 0.0005
         || fabs(next.leftStrain - old.leftStrain) > 0.0035
         || fabs(next.centerStrain - old.centerStrain) > 0.0035
         || fabs(next.rightStrain - old.rightStrain) > 0.0035
         || fabs(next.iconLagY - old.iconLagY) > 0.015
         || fabs(next.pillLagY - old.pillLagY) > 0.015
+        || fabs(next.iconLagX - old.iconLagX) > 0.015
+        || fabs(next.pillLagX - old.pillLagX) > 0.015
         || fabs(next.highlight - old.highlight) > 0.003
         || (dirWeight > 1e-4 && fabs(next.directionBlend - old.directionBlend) * dirWeight > 0.0005)
         || ((rimPeak > 0.004 || strainPeak > 0.005)
             && (fabs(next.highlightX - old.highlightX) > 0.0005
-                || fabs(next.originX - old.originX) > 0.0005));
+                || fabs(next.originX - old.originX) > 0.0005
+                || fabs(next.originY - old.originY) > 0.0005));
 }
 
 // Separate visible Dock-body motion from low-amplitude optical/internal tails.
@@ -101,6 +284,7 @@ static inline int DKDockMotionDefersLayout(const DKDockMotion *m) {
     if (m->held) return 1;
     if (fabs(m->progress.x - m->macroGoal) > 0.004 || fabs(m->progress.v) > 0.04) return 1;
     if (fabs(m->shell.x) > 0.25 || fabs(m->shell.v) > 1.20) return 1;
+    if (fabs(m->shellX.x) > 0.25 || fabs(m->shellX.v) > 1.20) return 1;
     double dirWeight = DKDockDirectionBlendVisibleWeight(m->progress.x);
     double dirGoal = m->macroGoal == 0.0 ? 1.0 : 0.0;
     if (dirWeight > 0.02 && fabs(m->frame.directionBlend - dirGoal) * dirWeight > 0.005) return 1;
@@ -112,7 +296,9 @@ static inline int DKDockMotionDefersLayout(const DKDockMotion *m) {
 // contact spring. A release changes its driving force without rewriting x or v.
 static inline void DKDockAdvanceAxis(DKDockAxis *axis, double goal, double w, double damping,
                                      double maxV, double maxA, double drivingV, double dt) {
-    double acceleration = w * w * (goal - axis->x) + 2.0 * damping * w * (drivingV - axis->v);
+    double k = w * w;
+    double c = 2.0 * damping * w;
+    double acceleration = DKDockSpringForce(axis->x, goal, axis->v - drivingV, k, c);
     double desiredV = DKDockLimit(axis->v + dt * acceleration, -maxV, maxV);
     double nextV = axis->v + DKDockLimit(desiredV - axis->v, -maxA * dt, maxA * dt);
     axis->a = (nextV - axis->v) / dt;
@@ -128,9 +314,11 @@ static inline DKDockTargetSample DKDockSampleAt(const DKDockMotion *m, double ti
     DKDockTargetSample sampled = m->samples[0];
     for (int i = 1; i < m->sampleCount; ++i) {
         DKDockTargetSample a = m->samples[i - 1], b = m->samples[i];
-        double fraction = DKDockLimit((time - a.time) / (b.time - a.time), 0.0, 1.0);
+        double denom = b.time - a.time;
+        double fraction = denom > 1e-9 ? DKDockLimit((time - a.time) / denom, 0.0, 1.0) : 1.0;
         sampled.target = a.target + fraction * (b.target - a.target);
         sampled.pull = a.pull + fraction * (b.pull - a.pull);
+        sampled.pullX = a.pullX + fraction * (b.pullX - a.pullX);
         if (time <= b.time) break;
     }
     return sampled;
@@ -145,8 +333,6 @@ static inline void DKDockTrackProgress(DKDockMotion *m, double dt, double presen
     double target = m->macroGoal;
     m->sampleElapsed += dt;
     if (m->sampleCount >= 3 && m->inputPeriod > 1.18 * dt) {
-        // Evaluate the same measured trajectory at each presentation time.
-        // Adjacent packets can be 8, 16 or 25ms apart within one steady pan.
         double now = isfinite(presentationTime) ? presentationTime : m->sampleTime + m->sampleElapsed;
         double measured = DKDockSampleAt(m, now - m->inputPeriod).target;
         target -= DKDockLimit(target - measured, -0.028, 0.028);
@@ -156,8 +342,6 @@ static inline void DKDockTrackProgress(DKDockMotion *m, double dt, double presen
     m->lastSampledTarget = target;
     double gap = target - p->x;
     dt = fmin(dt, 1.0 / 30.0);
-    // Decay continuous feedforward quickly once new touch samples stop arriving
-    // so a stationary hold brakes cleanly without overshooting.
     double staleWindow = fmax(0.026, 1.8 * m->inputPeriod);
     if (m->sampleElapsed > staleWindow) {
         m->targetVelocity *= exp(-dt / 0.014);
@@ -175,8 +359,6 @@ static inline void DKDockTrackProgress(DKDockMotion *m, double dt, double presen
     }
     double turnAge = m->visualTime - m->lastTurnTime;
     if (turnAge < 0.050) {
-        // Match a genuine reversal without increasing the cruise speed or
-        // spending several frames travelling in the old direction.
         double energy = fmin(1.0, fabs(m->fingerAcceleration) / 2500.0);
         double gain = energy * (1.0 - turnAge / 0.050);
         aMax += 480.0 * gain;
@@ -194,22 +376,36 @@ static inline void DKDockTrackProgress(DKDockMotion *m, double dt, double presen
     p->x += p->v * dt;
 }
 
-static inline void DKDockMotionReset(DKDockMotion *m, int siriai, double progress) {
+static inline void DKDockMotionResetWithStyle(DKDockMotion *m, DKDockPhysicsStyle style, double progress) {
     DKDockMotion zero = {0};
     *m = zero;
     double p = isfinite(progress) ? DKDockLimit(progress, 0.0, 1.0) : 0.0;
-    m->siriai = !!siriai;
+    m->style = style;
+    m->siriai = (style == DKDockPhysicsStyleSiriai) ? 1 : 0;
     m->progress.x = m->frame.progress = m->macroGoal = p;
     m->grip = m->frame.originX = m->frame.highlightX = 0.5;
+    m->gripY = m->frame.originY = 0.5;
+    m->frame.stretchX = 1.0;
+    m->frame.gripZone = DKDockGripZoneCenter;
+    m->frame.style = style;
     m->frame.directionBlend = p >= 0.5 ? 0.0 : 1.0;
     m->directionTarget = m->frame.directionBlend;
     m->frame.phase = DKDockRest;
     m->frame.settled = 1;
 }
 
-static inline void DKDockMotionBegin(DKDockMotion *m, double presentedProgress,
-                                     double presentedShellY, double gripX01) {
+static inline void DKDockMotionReset(DKDockMotion *m, int siriai, double progress) {
+    DKDockMotionResetWithStyle(m, siriai ? DKDockPhysicsStyleSiriai : DKDockPhysicsStyleTikTok, progress);
+}
+
+static inline void DKDockMotionBegin2D(DKDockMotion *m,
+                                       double presentedProgress,
+                                       double presentedShellX,
+                                       double presentedShellY,
+                                       double gripX01,
+                                       double gripY01) {
     int wasAtRest = m->frame.phase == DKDockRest;
+    DKDockStyleParams sp = DKDockParamsForStyle(m->style);
     if (isfinite(presentedProgress))
         m->progress.x = DKDockLimit(presentedProgress, -0.11, 1.11);
     if (isfinite(presentedShellY)) {
@@ -218,15 +414,26 @@ static inline void DKDockMotionBegin(DKDockMotion *m, double presentedProgress,
         m->icon.x += shift;
         m->pill.x += shift;
     }
+    if (isfinite(presentedShellX)) {
+        double lim = sp.maxShellX * 1.12;
+        double shiftX = DKDockLimit(presentedShellX, -lim, lim) - m->shellX.x;
+        m->shellX.x += shiftX;
+        m->iconX.x += shiftX;
+        m->pillX.x += shiftX;
+    }
     m->frame.progress = m->macroGoal = m->grabProgress = m->progress.x;
     m->frame.shellY = m->grabShell = m->shell.x;
+    m->frame.shellX = m->grabShellX = m->shellX.x;
     m->lastShellGoal = m->shell.x;
+    m->lastShellXGoal = m->shellX.x;
     m->grabStrain = m->frame.strain;
+    m->grabStrainX = m->frame.strainX;
     m->grip = isfinite(gripX01) ? DKDockLimit(gripX01, 0.0, 1.0) : 0.5;
+    m->gripY = isfinite(gripY01) ? DKDockLimit(gripY01, 0.0, 1.0) : 0.5;
+    m->frame.gripZone = DKDockClassifyGripZone(m->grip, m->gripY);
     if (wasAtRest) {
         m->frame.originX = m->frame.highlightX = m->grip;
-        // The two choreography curves share their endpoints. Preselect the
-        // natural departure direction while their outlines are still equal.
+        m->frame.originY = m->gripY;
         if (m->progress.x == 0.0 || m->progress.x == 1.0)
             m->frame.directionBlend = m->progress.x;
     }
@@ -236,36 +443,66 @@ static inline void DKDockMotionBegin(DKDockMotion *m, double presentedProgress,
     m->targetVelocity = 0.0;
     m->continuousConfidence = 0.0;
     m->held = 1;
-    m->rawY = m->pullY = m->fingerVelocity = m->fingerAcceleration = m->sampleTime = 0.0;
+    m->rawY = m->pullY = m->fingerVelocity = m->fingerAcceleration = 0.0;
+    m->rawX = m->pullX = m->fingerVelocityX = m->fingerAccelerationX = 0.0;
+    m->sampleTime = 0.0;
     m->directionAnchor = 0.0;
     m->sampleCount = m->targetDirection = 0;
     m->sampleElapsed = m->inputPeriod = 0.0;
     m->lastSampledTarget = m->macroGoal;
+    m->grabVisualTime = m->visualTime;
+    m->gestureDuration = 0.0;
     m->lastInputTime = m->visualTime;
     m->coastVelocity = 0.0;
+    m->coastVelocityX = 0.0;
     m->direction = 0;
     m->lastTurnTime = -1.0;
     m->frame.phase = DKDockContact;
     m->frame.settled = 0;
 }
 
-static inline void DKDockMotionInput(DKDockMotion *m, double macroTarget, double translationY,
-                                     double velocityY, double gripX01, double sampleTimestamp) {
+static inline void DKDockMotionBegin(DKDockMotion *m, double presentedProgress,
+                                     double presentedShellY, double gripX01) {
+    DKDockMotionBegin2D(m, presentedProgress, m->shellX.x, presentedShellY, gripX01, 0.5);
+}
+
+static inline void DKDockMotionInput2D(DKDockMotion *m,
+                                       double macroTarget,
+                                       double translationX,
+                                       double translationY,
+                                       double velocityX,
+                                       double velocityY,
+                                       double gripX01,
+                                       double gripY01,
+                                       double sampleTimestamp) {
     if (!m->held || !isfinite(macroTarget) || !isfinite(translationY)) return;
+    if (!isfinite(translationX)) translationX = 0.0;
     if (m->sampleTime > 0.0 && isfinite(sampleTimestamp) && sampleTimestamp < m->sampleTime) return;
-    double delta = translationY - m->rawY;
+
+    double deltaY = translationY - m->rawY;
+    double deltaX = translationX - m->rawX;
     int hasInterval = m->sampleTime > 0.0 && isfinite(sampleTimestamp) && sampleTimestamp > m->sampleTime;
     double interval = hasInterval ? (sampleTimestamp - m->sampleTime) : 0.0;
     double dt = hasInterval ? DKDockLimit(interval, 0.001, 0.12) : 1.0 / 120.0;
-    // Prefer real timestamped displacement rate once a second touch sample arrives
-    // so UIKit pan-recognizer smoothing is not filtered a second time.
-    double speed = (hasInterval && interval >= 0.001 && interval <= 0.12 && fabs(delta) > 1e-6)
-        ? (delta / dt)
-        : (isfinite(velocityY) ? velocityY : delta / dt);
-    speed = DKDockLimit(speed, -2500.0, 2500.0);
-    double last = m->fingerVelocity;
-    m->fingerVelocity = DKDockBlend(last, speed, dt, 0.014);
-    m->fingerAcceleration = DKDockLimit((m->fingerVelocity - last) / dt, -18000.0, 18000.0);
+
+    // Y 轴真实时间戳速度/加速度采样
+    double speedY = (hasInterval && interval >= 0.001 && interval <= 0.12 && fabs(deltaY) > 1e-6)
+        ? (deltaY / dt)
+        : (isfinite(velocityY) ? velocityY : deltaY / dt);
+    speedY = DKDockLimit(speedY, -2500.0, 2500.0);
+    double lastVY = m->fingerVelocity;
+    m->fingerVelocity = DKDockBlend(lastVY, speedY, dt, 0.014);
+    m->fingerAcceleration = DKDockLimit((m->fingerVelocity - lastVY) / dt, -18000.0, 18000.0);
+
+    // X 轴真实时间戳速度/加速度采样（双轴独立保留，斜向手势保留完整 X/Y 分量）
+    double speedX = (hasInterval && interval >= 0.001 && interval <= 0.12 && fabs(deltaX) > 1e-6)
+        ? (deltaX / dt)
+        : (isfinite(velocityX) ? velocityX : deltaX / dt);
+    speedX = DKDockLimit(speedX, -2800.0, 2800.0);
+    double lastVX = m->fingerVelocityX;
+    m->fingerVelocityX = DKDockBlend(lastVX, speedX, dt, 0.014);
+    m->fingerAccelerationX = DKDockLimit((m->fingerVelocityX - lastVX) / dt, -20000.0, 20000.0);
+
     double target = DKDockLimit(macroTarget, -0.06, 1.05);
     double change = target - m->macroGoal;
     int direction = change > 0.0 ? 1 : (change < 0.0 ? -1 : 0);
@@ -281,7 +518,7 @@ static inline void DKDockMotionInput(DKDockMotion *m, double macroTarget, double
         double rawRate = change / interval;
         double maxStep = m->siriai ? 0.16 : 0.24;
         double maxRate = m->siriai ? 9.5 : 13.5;
-        double slopeBound = (m->siriai ? 0.016 : 0.025) * fmax(fabs(delta), 0.5) + 0.015;
+        double slopeBound = (m->siriai ? 0.016 : 0.025) * fmax(fabs(deltaY), 0.5) + 0.015;
         int consistent = fabs(change) <= maxStep && fabs(rawRate) <= maxRate
             && fabs(change) <= slopeBound && (interval <= 1.0 / 42.0 || m->sampleCount >= 2);
         if (consistent) {
@@ -300,10 +537,10 @@ static inline void DKDockMotionInput(DKDockMotion *m, double macroTarget, double
         m->continuousConfidence = 0.0;
     }
     if (direction) m->targetDirection = direction;
-    m->pullY = DKDockLimit(m->pullY + delta, -48.0, 48.0);
+    m->pullY = DKDockLimit(m->pullY + deltaY, -48.0, 48.0);
+    m->pullX = DKDockLimit(m->pullX + deltaX, -140.0, 140.0);
+
     if (interval >= 1.0 / 240.0 && interval <= 1.0 / 24.0) {
-        // Keep a short memory of the widest recent delivery interval. This
-        // absorbs jitter without discarding valid samples at a cadence switch.
         m->inputPeriod = fmax(interval, m->inputPeriod * exp(-interval / 0.45));
     } else if (interval > 1.0 / 20.0) m->inputPeriod = 0.0;
     if (isfinite(sampleTimestamp) && sampleTimestamp > 0.0) {
@@ -313,37 +550,37 @@ static inline void DKDockMotionInput(DKDockMotion *m, double macroTarget, double
             for (int i = 1; i < 5; ++i) m->samples[i - 1] = m->samples[i];
             --m->sampleCount;
         }
-        m->samples[m->sampleCount++] = (DKDockTargetSample){sampleTimestamp, target, m->pullY};
+        m->samples[m->sampleCount++] = (DKDockTargetSample){sampleTimestamp, target, m->pullY, m->pullX};
     }
     m->sampleElapsed = 0.0;
     if (isfinite(sampleTimestamp)) m->sampleTime = sampleTimestamp;
     m->lastInputTime = m->visualTime;
     m->macroGoal = target;
     m->rawY = translationY;
+    m->rawX = translationX;
     if (isfinite(gripX01)) m->grip = DKDockLimit(gripX01, 0.0, 1.0);
-    // Advance held direction choreography strictly by real displacement consumed.
-    // A small reverse (e.g. 3pt) nudges choreography proportionally instead of
-    // launching a full autonomous 0->1 width expansion after the finger stops.
-    if (fabs(delta) > 1e-6) {
-        int driveSign = delta > 0.0 ? 1 : -1;
+    if (isfinite(gripY01)) m->gripY = DKDockLimit(gripY01, 0.0, 1.0);
+    m->frame.gripZone = DKDockClassifyGripZone(m->grip, m->gripY);
+
+    if (fabs(deltaY) > 1e-6) {
+        int driveSign = deltaY > 0.0 ? 1 : -1;
         if (driveSign != m->directionDriveSign) {
             m->directionDriveSign = driveSign;
             m->directionReverseTravel = 0.0;
         }
         double prevTravel = m->directionReverseTravel;
-        m->directionReverseTravel += fabs(delta);
+        m->directionReverseTravel += fabs(deltaY);
         double midTravel = 0.5 * (prevTravel + m->directionReverseTravel);
         double rampT = DKDockLimit((midTravel - 0.6) / 9.4, 0.0, 1.0);
         double ramp = 0.12 + 0.88 * rampT * rampT * (3.0 - 2.0 * rampT);
         double span = m->siriai ? 34.0 : 28.0;
-        double step = (fabs(delta) / span) * ramp;
+        double step = (fabs(deltaY) / span) * ramp;
         double dirGoal = driveSign > 0 ? 1.0 : 0.0;
         double remaining = dirGoal - m->directionTarget;
         if (fabs(remaining) <= step) m->directionTarget = dirGoal;
         else m->directionTarget += copysign(step, remaining);
     }
-    // Direction needs a real finger delta; delivery of the same sample cannot
-    // reverse the phase. Detect a reversal before the shell has to turn around.
+
     double signedTravel = translationY - m->directionAnchor;
     if ((!m->direction && fabs(signedTravel) >= 0.12)
         || (m->direction && m->direction * signedTravel <= -0.55)) {
@@ -353,22 +590,47 @@ static inline void DKDockMotionInput(DKDockMotion *m, double macroTarget, double
         m->directionAnchor = translationY;
     } else if (m->direction * signedTravel > 0.0) {
         m->directionAnchor = translationY;
+    } else if (fabs(deltaX) >= 0.12 && m->frame.phase == DKDockContact) {
+        m->frame.phase = DKDockTracking;
     }
     m->frame.settled = 0;
 }
 
-static inline void DKDockMotionRelease(DKDockMotion *m, double endpoint, double velocityY, int cancelled) {
+static inline void DKDockMotionInput(DKDockMotion *m, double macroTarget, double translationY,
+                                     double velocityY, double gripX01, double sampleTimestamp) {
+    DKDockMotionInput2D(m, macroTarget, m->rawX, translationY, 0.0, velocityY, gripX01, m->gripY, sampleTimestamp);
+}
+
+static inline void DKDockMotionRelease2D(DKDockMotion *m, double endpoint,
+                                         double velocityX, double velocityY, int cancelled) {
     m->held = 0;
     m->macroGoal = endpoint >= 0.5 ? 1.0 : 0.0;
-    double speed = isfinite(velocityY) ? DKDockLimit(velocityY, -2500.0, 2500.0) : m->fingerVelocity;
-    if (cancelled) speed *= 0.32;
-    m->releaseSpeed = fabs(speed);
-    // Feed a short, exponentially dissipating drive into the existing springs.
-    // A quick lift after the micro/macro handoff must not manufacture new strain.
-    m->coastVelocity = speed;
-    m->releaseStrain = fmin(1.0, 3.0 * fabs(m->frame.strain));
-    m->frame.phase = fabs(m->coastVelocity) >= 110.0 ? DKDockCoasting : DKDockRebounding;
+    double speedY = isfinite(velocityY) ? DKDockLimit(velocityY, -2500.0, 2500.0) : m->fingerVelocity;
+    double speedX = isfinite(velocityX) ? DKDockLimit(velocityX, -2800.0, 2800.0) : m->fingerVelocityX;
+    if (cancelled) {
+        speedY *= 0.32;
+        speedX *= 0.28;
+    }
+    m->releaseSpeed = fabs(speedY);
+    m->releaseSpeedX = fabs(speedX);
+    m->coastVelocity = speedY;
+    m->coastVelocityX = speedX;
+    // 快速横推时保留真实释放速度至水平物理轴（严格区别于慢速拖动）
+    if (fabs(speedX) > 140.0) {
+        DKDockStyleParams sp = DKDockParamsForStyle(m->style);
+        double injectedV = DKDockLimit(speedX * sp.flickGainX * 4.5, -180.0, 180.0);
+        if (m->shellX.v * injectedV <= 0.0 || fabs(injectedV) > fabs(m->shellX.v)) {
+            m->shellX.v = injectedV;
+        }
+    }
+    m->releaseStrain = fmin(1.0, 3.0 * fmax(fabs(m->frame.strain), fabs(m->frame.strainX)));
+    m->frame.phase = (fabs(m->coastVelocity) >= 110.0 || fabs(m->coastVelocityX) >= 160.0)
+        ? DKDockCoasting : DKDockRebounding;
     m->frame.settled = 0;
+}
+
+static inline void DKDockMotionRelease(DKDockMotion *m, double endpoint, double velocityY, int cancelled) {
+    DKDockMotionRelease2D(m, endpoint, m->fingerVelocityX, velocityY, cancelled);
 }
 
 // A quadratic Bezier cross-section interpolates the left, center and right
@@ -386,16 +648,15 @@ static inline int DKDockAxisQuiet(DKDockAxis a, double goal, double positionEpsi
 static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, double presentationTime) {
     DKDockFrame *f = &m->frame;
     if (!isfinite(realDt) || realDt <= 0.0 || f->settled) return *f;
-    // After suspension the owner resets its clock. Even if it cannot, do no
-    // more than 60 physics substeps on a foreground callback.
     double elapsed = fmin(realDt, 0.25);
     int steps = (int)ceil(elapsed * 240.0 - 1e-10);
     if (steps < 1) steps = 1;
     double h = elapsed / steps;
-    int siri = m->siriai;
+    DKDockStyleParams sp = DKDockParamsForStyle(m->style);
+    int siri = (m->style == DKDockPhysicsStyleSiriai) ? 1 : 0;
     double speedMix = fmin(m->releaseSpeed / 1150.0, 1.0);
-    double macroW = (siri ? 11.0 : 13.1) + 2.0 * speedMix;
-    double macroZ = (siri ? 0.94 : 0.92) - 0.035 * speedMix;
+    double macroW = sp.macroOmegaBase + 2.0 * speedMix;
+    double macroZ = sp.macroZetaBase - 0.035 * speedMix;
     if (m->held) DKDockTrackProgress(m, elapsed, presentationTime);
     double displayTime = isfinite(presentationTime) ? presentationTime : m->sampleTime + m->sampleElapsed;
 
@@ -403,6 +664,7 @@ static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, 
     double u = DKDockLimit((moved - (siri ? 0.045 : 0.030)) / (siri ? 0.34 : 0.48), 0.0, 1.0);
     double handoff = 1.0 - u * u * (3.0 - 2.0 * u);
     double shellGoal = 0.0, strainGoal = 0.0;
+    double shellXGoal = 0.0, strainXGoal = 0.0;
     double directionGoal = m->held
         ? m->directionTarget
         : (m->macroGoal == 0.0 ? 1.0 : 0.0);
@@ -410,34 +672,53 @@ static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, 
         ? (siri ? 0.020 : 0.016)
         : (siri ? 0.070 : 0.054);
     double iconGoal = 0.0, pillGoal = 0.0;
+    double iconXGoal = 0.0, pillXGoal = 0.0;
+
     for (int step = 0; step < steps; ++step) {
         m->visualTime += h;
+        if (m->held) m->gestureDuration = m->visualTime - m->grabVisualTime;
+
         double load = 0.0, contactDrive = 0.0;
+        double loadX = 0.0, contactDriveX = 0.0;
         if (m->held) {
             double pull = m->pullY;
+            double pullX = m->pullX;
             if (m->sampleCount >= 2 && m->inputPeriod > 0.0) {
                 double time = displayTime - (steps - step - 1) * h - m->inputPeriod;
-                pull -= DKDockLimit(pull - DKDockSampleAt(m, time).pull, -1.2, 1.2);
+                DKDockTargetSample smp = DKDockSampleAt(m, time);
+                pull -= DKDockLimit(pull - smp.pull, -1.2, 1.2);
+                pullX -= DKDockLimit(pullX - smp.pullX, -2.4, 2.4);
             }
-            load = tanh(-pull / (siri ? 30.0 : 24.0));
+            // Y 轴非线性接触弹性
+            load = tanh(-pull / sp.pullScaleY);
             double compliance = 1.0 - load * load;
-            // A compliant contact point moves before the whole capsule closes.
-            double elastic = -(siri ? 2.4 : 2.95) * load - (siri ? 0.40 : 0.58) * load * load;
+            double elastic = -sp.elasticY1 * load - sp.elasticY2 * load * load;
             elastic += (siri ? 0.86 : 0.80) * tanh(pull / 3.0) * compliance;
             shellGoal = DKDockLimit((m->grabShell + elastic) * handoff, -5.3, 3.5);
-            // Damp relative to the moving contact point; a stationary finger
-            // contributes zero drive. Evaluate on the integration clock.
             contactDrive = DKDockLimit(0.72 * handoff * compliance * (shellGoal - m->lastShellGoal) / h, -38.0, 38.0);
             m->lastShellGoal = shellGoal;
+
+            // X 轴双轴橡皮筋位移（紧跟手指、靠近边界阻力渐增、绝不越界）
+            double rawScaledX = m->grabShellX + pullX * sp.followRatioX;
+            shellXGoal = DKDockRubberBand(rawScaledX, sp.linearZoneX, sp.maxShellX);
+            loadX = tanh(shellXGoal / fmax(1.0, sp.maxShellX * 0.62));
+            double complianceX = 1.0 - 0.72 * loadX * loadX;
+            contactDriveX = DKDockLimit(0.78 * complianceX * (shellXGoal - m->lastShellXGoal) / h, -90.0, 90.0);
+            m->lastShellXGoal = shellXGoal;
         }
-        // Decaying stale input never drives a stationary finger indefinitely.
+
         double age = m->visualTime - m->lastInputTime;
         if (!m->held || age > 0.042) {
             m->fingerVelocity *= exp(-h / 0.038);
             m->fingerAcceleration *= exp(-h / 0.022);
+            m->fingerVelocityX *= exp(-h / 0.038);
+            m->fingerAccelerationX *= exp(-h / 0.022);
         }
         double coast = m->coastVelocity;
         m->coastVelocity *= exp(-h / (siri ? 0.042 : 0.038));
+        double coastX = m->coastVelocityX;
+        m->coastVelocityX *= exp(-h / sp.coastTauX);
+
         double gap = m->macroGoal - m->progress.x;
         double drive = (!m->held && gap * coast < 0.0)
             ? DKDockLimit(-coast / (siri ? 1150.0 : 920.0), -1.10, 1.10) * fmin(1.0, fabs(gap) * 4.0) : 0.0;
@@ -447,8 +728,6 @@ static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, 
             double braking = v * v / (2.0 * fmax(0.0003, room));
             double normalLimit = siri ? 77.0 : 105.0;
             if (braking > normalLimit) {
-                // A mid-stroke flick may release at the finger's full speed.
-                // Spend the remaining travel braking before the endpoint rail.
                 double limit = fmin(siri ? 1750.0 : 2000.0, braking);
                 double duration = fmin(h, fabs(v) / limit);
                 double next = v - copysign(limit * duration, v);
@@ -456,8 +735,6 @@ static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, 
                 m->progress.a = (next - v) / h;
                 m->progress.v = next;
             } else {
-                // Preserve mid-stroke release velocity smoothly when already heading
-                // toward the goal inside the braking envelope instead of clamping down.
                 double releaseMaxV = siri ? 4.4 : 6.0;
                 if (gap * v > 0.0 && fabs(v) > releaseMaxV) {
                     releaseMaxV = fmin(siri ? 7.8 : 10.5, fabs(v));
@@ -466,45 +743,125 @@ static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, 
                                   releaseMaxV, normalLimit, drive, h);
             }
         }
-        DKDockAdvanceAxis(&m->shell, shellGoal, m->held ? (siri ? 37.0 : 46.0) : (siri ? 14.0 : 17.0),
-                          m->held ? 0.98 : 0.88, siri ? 56.0 : 76.0, siri ? 1500.0 : 2100.0,
+
+        // Y 轴弹性壳体积分
+        DKDockAdvanceAxis(&m->shell, shellGoal, m->held ? sp.shellHeldW : sp.shellFreeW,
+                          m->held ? 0.98 : sp.shellFreeZ, siri ? 56.0 : 76.0, siri ? 1500.0 : 2100.0,
                           m->held ? contactDrive : DKDockLimit(coast * m->releaseStrain * 0.017, -14.0, 14.0), h);
 
+        // X 轴双轴水平弹性积分（松手时靠近边界动态提升回复刚度，保证安全区域内平滑减速回弹）
+        double xRatio = fmin(1.0, fabs(m->shellX.x) / fmax(1.0, sp.maxShellX));
+        double boundaryStiffBoost = m->held ? 1.0 : (1.0 + 0.95 * xRatio * xRatio);
+        double freeDriveX = DKDockLimit(coastX * sp.flickGainX * (1.0 - 0.85 * xRatio * xRatio), -48.0, 48.0);
+        DKDockAdvanceAxis(&m->shellX, shellXGoal,
+                          (m->held ? sp.heldOmegaX : sp.freeOmegaX) * boundaryStiffBoost,
+                          m->held ? sp.heldZetaX : sp.freeZetaX,
+                          190.0, 4200.0,
+                          m->held ? contactDriveX : freeDriveX, h);
+        // 绝对安全护栏：任何极端瞬时速度均不允许离开安全布局区
+        if (fabs(m->shellX.x) > sp.maxShellX) {
+            m->shellX.x = copysign(sp.maxShellX, m->shellX.x);
+            if (m->shellX.x * m->shellX.v > 0.0) m->shellX.v *= -0.18;
+        }
+
         f->originX = DKDockBlend(f->originX, m->grip, h, siri ? 0.065 : 0.043);
+        f->originY = DKDockBlend(f->originY, m->gripY, h, siri ? 0.065 : 0.043);
+
+        // Y 轴形变张力
         double heldStrain = m->held ? (m->grabStrain + load) * handoff : 0.0;
         double rateWeight = handoff * fmin(1.0, fabs(load) * 4.0);
         double dynamicStrain = m->held ? -rateWeight * ((siri ? 0.075 : 0.105) * tanh(m->fingerVelocity / 650.0)
                                           + (siri ? 0.02 : 0.035) * tanh(m->fingerAcceleration / 8000.0)) : 0.0;
         strainGoal = DKDockLimit(heldStrain + dynamicStrain, -1.0, 1.0);
         f->strain = DKDockBlend(f->strain, strainGoal, h, m->held ? (siri ? 0.028 : 0.018) : (siri ? 0.096 : 0.078));
-        // The nearest edge is loaded first; force reaching the far side is
-        // weaker and delayed. Mirrored grips have exactly mirrored responses.
+
+        // X 轴形变张力（微拉与快速推动同步驱动玻璃拉伸）
+        double normShellX = DKDockLimit(m->shellX.x / fmax(1.0, sp.maxShellX), -1.0, 1.0);
+        double dynStrainX = m->held
+            ? (0.12 * tanh(m->fingerVelocityX / 900.0))
+            : (0.16 * tanh(m->shellX.v / 65.0));
+        strainXGoal = DKDockLimit(normShellX + dynStrainX, -1.0, 1.0);
+        f->strainX = DKDockBlend(f->strainX, strainXGoal, h, m->held ? sp.nearTau : (sp.farTau * 1.35));
+
+        // 三点水平波浪（左侧受力左先动右延迟、右侧受力严格镜像、中央均衡）
         double *samples[] = { &f->leftStrain, &f->centerStrain, &f->rightStrain };
         for (int i = 0; i < 3; ++i) {
-            double distance = fabs(0.5 * i - f->originX);
-            double weight = 0.16 + 0.84 * exp(-distance * distance / (siri ? 0.22 : 0.16));
-            double tau = (siri ? 0.024 : 0.014) + distance * (siri ? 0.072 : 0.052);
-            *samples[i] = DKDockBlend(*samples[i], f->strain * weight, h, tau);
+            double posX = 0.5 * i;
+            double distance = fabs(posX - f->originX);
+            double weight = 0.16 + 0.84 * exp(-distance * distance / sp.sigmaSq);
+            double tau = sp.nearTau + distance * sp.farTau;
+            // 水平受力向拉动一侧施加连续耦合形变
+            double lateralSign = (i == 0) ? -1.0 : ((i == 2) ? 1.0 : 0.0);
+            double lateralCoupling = 0.24 * f->strainX * lateralSign;
+            *samples[i] = DKDockBlend(*samples[i], (f->strain + lateralCoupling) * weight, h, tau);
         }
+
+        // 四角 2D 连续力场（边角受力同时产生水平与垂直连续形变）
+        double cornerX[4] = { 0.0, 1.0, 0.0, 1.0 };
+        double cornerY[4] = { 0.0, 0.0, 1.0, 1.0 };
+        double *corners[4] = { &f->topLeftStrain, &f->topRightStrain, &f->bottomLeftStrain, &f->bottomRightStrain };
+        double combinedLoad = hypot(f->strain, f->strainX);
+        for (int c = 0; c < 4; ++c) {
+            double dxC = cornerX[c] - f->originX;
+            double dyC = cornerY[c] - f->originY;
+            double d2 = dxC * dxC + 0.55 * dyC * dyC;
+            double wC = 0.14 + 0.86 * exp(-d2 / (sp.sigmaSq * 1.35));
+            double tauC = sp.nearTau + sqrt(d2) * sp.farTau;
+            double signedForce = f->strain * (cornerY[c] < 0.5 ? 1.0 : -0.45)
+                               + f->strainX * (cornerX[c] < 0.5 ? -0.65 : 0.65);
+            double targetC = DKDockLimit(signedForce * wC + 0.12 * combinedLoad * wC, -1.0, 1.0);
+            *corners[c] = DKDockBlend(*corners[c], targetC, h, tauC);
+        }
+
+        // 图标与选中胶囊双轴跟随滞后（视觉层解耦，不破坏点击区域）
         iconGoal = m->shell.x - (siri ? 0.10 : 0.18) * f->strain;
         pillGoal = m->shell.x + (siri ? 0.10 : 0.15) * f->strain;
         DKDockAdvanceAxis(&m->icon, iconGoal, siri ? 33.0 : 40.0, 0.97, 85.0, 2400.0, 0.0, h);
         DKDockAdvanceAxis(&m->pill, pillGoal, siri ? 28.0 : 34.0, 0.93, 85.0, 2400.0, 0.0, h);
-        f->highlightX = DKDockBlend(f->highlightX, f->originX, h, siri ? 0.050 : 0.031);
+
+        iconXGoal = m->shellX.x - sp.iconLagGainX * m->shellX.x;
+        pillXGoal = m->shellX.x + sp.pillLagGainX * f->strainX * 3.0;
+        DKDockAdvanceAxis(&m->iconX, iconXGoal, siri ? 30.0 : 38.0, 0.96, 120.0, 3200.0, 0.0, h);
+        DKDockAdvanceAxis(&m->pillX, pillXGoal, siri ? 26.0 : 33.0, 0.92, 120.0, 3200.0, 0.0, h);
+
+        f->highlightX = DKDockBlend(f->highlightX, DKDockLimit(f->originX + 0.16 * f->strainX, 0.0, 1.0),
+                                    h, siri ? 0.050 : 0.031);
         f->directionBlend = DKDockBlend(f->directionBlend, directionGoal, h, directionTau);
     }
+
     f->progress = m->progress.x;
     f->velocity = m->progress.v;
     f->acceleration = m->progress.a;
     f->shellY = m->shell.x;
     f->shellVelocity = m->shell.v;
     f->shellAcceleration = m->shell.a;
+    f->shellX = m->shellX.x;
+    f->shellVelocityX = m->shellX.v;
+    f->shellAccelerationX = m->shellX.a;
     f->fingerY = m->rawY;
     f->fingerVelocity = m->fingerVelocity;
     f->fingerAcceleration = m->fingerAcceleration;
+    f->fingerX = m->rawX;
+    f->fingerVelocityX = m->fingerVelocityX;
+    f->fingerAccelerationX = m->fingerAccelerationX;
+    f->gestureDuration = m->gestureDuration;
+    f->dragAngle = (fabs(m->rawX) > 1e-4 || fabs(m->rawY) > 1e-4) ? atan2(m->rawY, m->rawX) : 0.0;
+    f->style = m->style;
+
     f->iconLagY = 1.4 * tanh((m->icon.x - m->shell.x) / 1.4);
     f->pillLagY = 1.7 * tanh((m->pill.x - m->shell.x) / 1.7);
-    f->highlight = DKDockLimit(0.78 * fabs(f->strain) + 0.15 * fabs(f->shellVelocity) / 45.0
+    f->iconLagX = 2.6 * tanh((m->iconX.x - m->shellX.x) / 2.6);
+    f->pillLagX = 2.8 * tanh((m->pillX.x - m->shellX.x) / 2.8);
+    // 水平弹性拉伸与连续边角微倾（始终柔和且无突变）
+    f->stretchX = 1.0 + sp.stretchGainX * fabs(f->strainX);
+    double leverX = (f->originX - 0.5) * 2.0; // [-1, +1]
+    double leverY = (f->originY - 0.5) * 2.0; // [-1, +1]
+    double rawTilt = (0.65 * leverX * f->strain + 0.55 * leverY * f->strainX) * sp.cornerTiltMax;
+    f->tiltAngle = DKDockLimit(rawTilt, -sp.cornerTiltMax, sp.cornerTiltMax);
+
+    double totalStrain = fmin(1.0, hypot(f->strain, f->strainX));
+    double totalShellSpeed = hypot(f->shellVelocity, f->shellVelocityX * 0.65);
+    f->highlight = DKDockLimit(0.78 * totalStrain + 0.15 * totalShellSpeed / 45.0
                                + 0.07 * fabs(f->velocity) / 3.5, 0.0, 1.0);
 
     if (m->held && f->phase == DKDockReversing) {
@@ -514,35 +871,47 @@ static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, 
         if (turned) f->phase = DKDockTracking;
     }
     if (!m->held) {
-        if (f->phase == DKDockCoasting && fabs(m->coastVelocity) < 75.0) f->phase = DKDockRebounding;
+        if (f->phase == DKDockCoasting && fabs(m->coastVelocity) < 75.0 && fabs(m->coastVelocityX) < 90.0)
+            f->phase = DKDockRebounding;
         if (f->phase == DKDockRebounding && fabs(f->progress - m->macroGoal) < 0.035
-            && fabs(f->velocity) < 0.28 && fabs(f->shellY) < 0.42) f->phase = DKDockSettling;
+            && fabs(f->velocity) < 0.28 && fabs(f->shellY) < 0.42 && fabs(f->shellX) < 0.45)
+            f->phase = DKDockSettling;
     }
+
     int progressQuiet = DKDockAxisQuiet(m->progress, m->macroGoal,
                                         m->held ? 0.00016 : 0.00045,
                                         m->held ? 0.003 : 0.008);
     int shellQuiet = DKDockAxisQuiet(m->shell, shellGoal,
                                      m->held ? 0.003 : 0.008,
-                                     m->held ? 0.045 : 0.085);
+                                     m->held ? 0.045 : 0.085)
+        && DKDockAxisQuiet(m->shellX, shellXGoal,
+                           m->held ? 0.004 : 0.010,
+                           m->held ? 0.055 : 0.100);
     int childrenQuiet = DKDockAxisQuiet(m->icon, iconGoal, m->held ? 0.003 : 0.008, m->held ? 0.045 : 0.085)
-        && DKDockAxisQuiet(m->pill, pillGoal, m->held ? 0.003 : 0.008, m->held ? 0.045 : 0.085);
+        && DKDockAxisQuiet(m->pill, pillGoal, m->held ? 0.003 : 0.008, m->held ? 0.045 : 0.085)
+        && DKDockAxisQuiet(m->iconX, iconXGoal, m->held ? 0.004 : 0.010, m->held ? 0.055 : 0.100)
+        && DKDockAxisQuiet(m->pillX, pillXGoal, m->held ? 0.004 : 0.010, m->held ? 0.055 : 0.100);
     double dirWeight = DKDockDirectionBlendVisibleWeight(f->progress);
     int directionQuiet = (!m->held && progressQuiet && dirWeight < 0.004)
         || fabs(f->directionBlend - directionGoal) < 0.0005;
-    int opticsVisible = f->highlight > 0.004 || fabs(f->strain) > 0.004;
+    int opticsVisible = f->highlight > 0.004 || fabs(f->strain) > 0.004 || fabs(f->strainX) > 0.004;
     int originQuiet = !opticsVisible
-        || (fabs(f->originX - m->grip) < 0.0005 && fabs(f->highlightX - m->grip) < 0.0005);
-    int strainQuiet = fabs(f->strain - strainGoal) < (m->held ? 0.0005 : 0.004);
+        || (fabs(f->originX - m->grip) < 0.0005 && fabs(f->originY - m->gripY) < 0.0005
+            && fabs(f->highlightX - DKDockLimit(m->grip + 0.16 * strainXGoal, 0.0, 1.0)) < 0.001);
+    int strainQuiet = fabs(f->strain - strainGoal) < (m->held ? 0.0005 : 0.004)
+        && fabs(f->strainX - strainXGoal) < (m->held ? 0.0006 : 0.0045);
+
     if (progressQuiet && shellQuiet && childrenQuiet && strainQuiet && directionQuiet && originQuiet
-        && fabs(m->coastVelocity) < 0.15 && fabs(m->fingerVelocity) < 0.15) {
-        // Edge waves are independent. Do not stop the display link while a far
-        // side still approaches its equilibrium visibly.
+        && fabs(m->coastVelocity) < 0.15 && fabs(m->coastVelocityX) < 0.20
+        && fabs(m->fingerVelocity) < 0.15 && fabs(m->fingerVelocityX) < 0.20) {
         double *samples[] = { &f->leftStrain, &f->centerStrain, &f->rightStrain };
         double edgeEps = m->held ? 0.0006 : 0.0045;
         int quiet = 1;
         for (int i = 0; i < 3; ++i) {
             double distance = 0.5 * i - m->grip;
-            double final = strainGoal * (0.16 + 0.84 * exp(-distance * distance / (siri ? 0.22 : 0.16)));
+            double lateralSign = (i == 0) ? -1.0 : ((i == 2) ? 1.0 : 0.0);
+            double final = (strainGoal + 0.24 * strainXGoal * lateralSign)
+                         * (0.16 + 0.84 * exp(-distance * distance / sp.sigmaSq));
             if (fabs(*samples[i] - final) > edgeEps) quiet = 0;
         }
         if (quiet) {
@@ -550,7 +919,8 @@ static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, 
             if (m->held && f->phase == DKDockReversing) f->phase = DKDockTracking;
             if (!m->held) {
                 double p = m->macroGoal;
-                DKDockMotionReset(m, siri, p);
+                DKDockPhysicsStyle keepStyle = m->style;
+                DKDockMotionResetWithStyle(m, keepStyle, p);
                 m->frame.directionBlend = directionGoal;
                 m->directionTarget = directionGoal;
             }

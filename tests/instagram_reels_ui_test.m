@@ -5,6 +5,7 @@
 #import "DKInstagramAuthorView.h"
 #import "DKInstagramDockView.h"
 #import "DKInstagramIconView.h"
+#import "DKInstagramPlayerControlsView.h"
 #import "DKInstagramStyle.h"
 
 static NSUInteger gChecks = 0;
@@ -291,12 +292,47 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
            @"Dock switches to light liquid glass on light pages and supports Home tab 0");
     saveScreenshot(stage, docsDir, @"ins-reels-light-dock.png");
 
+    // 7c. 验证中央玻璃播放按钮 + 上方独立静音按钮布局、命中隔离与双轴 2D Dock 物理提交
+    DKInstagramPlayerControlsView *playerControls = [[DKInstagramPlayerControlsView alloc] initWithFrame:stage.bounds];
+    __block NSUInteger playHits = 0, muteHits = 0;
+    playerControls.onTapPlay = ^{ playHits++; };
+    playerControls.onTapMute = ^{ muteHits++; };
+    [stage addSubview:playerControls];
+    [playerControls applyShowPlay:YES showMute:YES muted:NO animated:NO];
+    [playerControls layoutIfNeeded];
+    expect(playerControls.showingPlayButton && playerControls.showingMuteButton && !playerControls.mutedState,
+           @"Paused state displays center glass play button and unmuted speaker button");
+    expect(CGRectGetMaxY(playerControls.muteButton.frame) < CGRectGetMinY(playerControls.playButton.frame),
+           @"Mute button sits cleanly above center play button with zero overlap");
+    UIView *hitMute = [playerControls hitTest:playerControls.muteButton.center withEvent:nil];
+    UIView *hitPlay = [playerControls hitTest:playerControls.playButton.center withEvent:nil];
+    UIView *hitBlank = [playerControls hitTest:CGPointMake(12.0, 12.0) withEvent:nil];
+    expect(hitMute == playerControls.muteButton && hitPlay == playerControls.playButton && hitBlank == nil,
+           @"Play and mute controls have strictly isolated hit targets and pass through background taps");
+    [playerControls applyShowPlay:NO showMute:YES muted:YES animated:NO];
+    expect(!playerControls.showingPlayButton && playerControls.mutedState,
+           @"Muted state toggles icon cleanly without showing play button while playing");
+
+    DKDockMotion m2d;
+    DKDockMotionResetWithStyle(&m2d, DKDockPhysicsStyleInstagram, 0.0);
+    DKDockMotionBegin2D(&m2d, 0.0, 0.0, 0.0, 0.2, 0.5);
+    DKDockMotionInput2D(&m2d, 0.0, 10.0, -4.0, 260.0, -90.0, 0.25, 0.5, 1.016);
+    DKDockFrame f2d = DKDockMotionStepTimed(&m2d, 1.0 / 60.0, 1.032);
+    [dock applyDockFrame:f2d siriai:NO hideLine:NO];
+    [dock layoutIfNeeded];
+    CGFloat presentedW = 0.0;
+    CGPoint presentedCenter = CGPointZero;
+    expect([dock readPresentedCapsuleWidth:&presentedW center:&presentedCenter] && presentedW > 100.0,
+           @"2D dock frame applies cleanly and exposes presentation geometry for seamless re-grab");
+
     // 8. 关闭 Instagram风 清理验证（零残留子视图）
+    [playerControls removeFromSuperview];
     [topNav removeFromSuperview];
     [rightRail removeFromSuperview];
     [authorView removeFromSuperview];
     [dock removeFromSuperview];
     expect(stage.subviews.count == 0, @"Turning Instagram style OFF leaves zero orphan subviews");
+    expect(playHits == 0 && muteHits == 0, @"Programmatic state transitions do not fire fake tap callbacks");
     expect(lastRoutedTab == DKInsBottomTabReels || tabRoutes == 0, @"Tab routing callback clean");
 }
 

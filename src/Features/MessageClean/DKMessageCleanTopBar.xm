@@ -16,6 +16,7 @@
 
 #import "DouyinHeaders.h"
 #import "DKKeys.h"
+#import "DKContextSearchRouter.h"
 #import "DKMessageClean.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
@@ -177,6 +178,7 @@ NSString *DKMessageCleanTopBarStatus(void) {
 %hook AWEIMMessageTabSearchComponent
 
 - (BOOL)canShowInNaviBar {
+    DKContextSearchRegisterMessageSearchComponent(self);
     BOOL show = %orig;
     return show && !DKMessageNaviRemoved(DKMessageNaviItemSearch);
 }

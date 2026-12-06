@@ -298,8 +298,13 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyInsRightCleanAvatarMusic, @"ic_eyeslash_outlined_20"),
                     DKRow(DKKeyInsAuthorOverlay, @"ic_user_outlined_20"),
                 ]),
-                DKSectionWithFooter(@"底部五栏导航", @"深色磨砂玻璃五栏纯图标导航（Home / Reels / Direct / Search / Profile），灰半透明胶囊选中态，五个入口均跳转真实原生页面。", @[
+                DKSectionWithFooter(@"底部五栏导航", @"液态玻璃五栏纯图标导航（Home 原生双列图文 / Reels / Direct / 上下文搜索 / Profile），灰半透明胶囊选中态，支持双轴物理引擎与三套风格独立调校。", @[
                     DKRow(DKKeyInsBottomDock, @"ic_module_outlined_20"),
+                ]),
+                DKSectionWithFooter(@"播放控制与一键静音", @"中央半透明玻璃播放按钮与上方独立圆形静音按钮，严格同步真实播放器状态，不改动系统音量；记忆静音开启后跨视频与重启保持静音偏好。", @[
+                    DKRow(DKKeyInsPlayerControls, @"ic_video_outlined_20"),
+                    DKRow(DKKeyPlayerMuteButtonEnabled, @"ic_bellslash_outlined"),
+                    DKRow(DKKeyPlayerMuteRemember, @"ic_clock_outlined_20"),
                 ]),
             ]),
         ]),
@@ -529,6 +534,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
             DKRow(DKKeyDoubleTapOpenComment, @"ic_comment_outlined_20"),
             DKRow(DKKeyLongPressCopyNickname, @"ic_user_outlined_20"),
             DKRow(DKKeyLongPressCopyDescription, @"ic_text_outlined_20"),
+            DKRow(DKKeyLeftSwipeProfileDefaultWorks, @"ic_personcircleclean_outlined_20"),
         ]),
         DKSection(@"评论区", @[
             DKRow(DKKeyCommentCopyWithoutName, @"ic_text_outlined_20"),
@@ -719,7 +725,6 @@ NSArray<NSString *> *DKSettingsLayoutRequires(NSString *key) {
             DKKeyGlassTabBarCapsuleHeight: @[ DKKeyGlassTabBar ],
             DKKeyGlassTabBarCapsuleLength: @[ DKKeyGlassTabBar ],
             DKKeyGlassTabBarPlusSize:    @[ DKKeyGlassTabBar ],
-            DKKeyGlassTabBarCollapse:    @[ DKKeyGlassTabBar ],
             DKKeyGlassTabBarCollapseHideDot: @[ DKKeyGlassTabBarCollapse ],
             DKKeySiriaiHideLine:        @[ DKKeyGlassTabBarCollapse ],
             DKKeyAudioVizStyle:          @[ DKKeyAudioVizPosition ],
@@ -753,6 +758,7 @@ NSArray<NSString *> *DKSettingsLayoutRequires(NSString *key) {
             DKKeyInsRightCleanAvatarMusic: @[ DKKeyFeedStyleMode ],
             DKKeyInsAuthorOverlay: @[ DKKeyFeedStyleMode ],
             DKKeyInsBottomDock: @[ DKKeyFeedStyleMode ],
+            DKKeyInsPlayerControls: @[ DKKeyFeedStyleMode ],
         };
     });
     return (key ? requires[key] : nil) ?: @[];
@@ -763,6 +769,7 @@ NSArray<NSString *> *DKSettingsLayoutRequiresAny(NSString *key) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         requires = @{
+            DKKeyGlassTabBarCollapse: @[ DKKeyGlassTabBar, DKKeyFeedStyleMode ],
             DKKeyPublishTextColors: @[ DKKeyPublishTimeEnabled, DKKeyPublishLocationEnabled ],
             DKKeyGeoNamesUsername: @[ DKKeyPublishLocationEnabled, DKKeyProfilePublishLocation ],
         };

@@ -14,6 +14,7 @@
 //
 
 #import "DKDoubleColumnFeed.h"
+#import "DKInstagramStyle.h"
 #import "DKTabBarPageImmersion.h"
 #import "DKTopBarGlass.h"
 #import "DouyinHeaders.h"
@@ -52,10 +53,10 @@ static CGRect DKDoubleColumnExtendedFrame(AWEDCFeedListViewController *list, UIC
     [gDKDoubleColumnLists addObject:list];
 
     UIEdgeInsets extension = UIEdgeInsetsZero;
-    if (DKTopBarGlassEnabled()) {
+    if (DKTopBarGlassEnabled() || DKInstagramTopBarLayoutActive()) {
         extension.top = MAX(CGRectGetMinY(nativeFrame), 0);
     }
-    if (DKTabBarPageImmersionActive()) {
+    if (DKTabBarPageImmersionActive() || DKInstagramBottomDockActive()) {
         extension.bottom = MAX(CGRectGetHeight(list.view.bounds) - CGRectGetMaxY(nativeFrame), 0);
     }
 

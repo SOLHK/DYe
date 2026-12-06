@@ -120,10 +120,20 @@ BOOL DKTabBarScrollViewIsVerticalCandidate(UIScrollView *scrollView) {
 }
 
 static BOOL DKTabBarViewIsInteractiveControl(UIView *view) {
-    static Class topBarClass;
+    static Class topBarClass, progressSliderClass, progressContainerClass, storyProgressClass, insPlayerControlsClass;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ topBarClass = NSClassFromString(@"AWEFeedTopBarContainer"); });
+    dispatch_once(&once, ^{
+        topBarClass = NSClassFromString(@"AWEFeedTopBarContainer");
+        progressSliderClass = NSClassFromString(@"AWEFeedProgressSlider");
+        progressContainerClass = NSClassFromString(@"AWEDPlayerProgressContainerView");
+        storyProgressClass = NSClassFromString(@"AWEStoryProgressContainerView");
+        insPlayerControlsClass = NSClassFromString(@"DKInstagramPlayerControlsView");
+    });
     return (topBarClass && [view isKindOfClass:topBarClass])
+        || (progressSliderClass && [view isKindOfClass:progressSliderClass])
+        || (progressContainerClass && [view isKindOfClass:progressContainerClass])
+        || (storyProgressClass && [view isKindOfClass:storyProgressClass])
+        || (insPlayerControlsClass && [view isKindOfClass:insPlayerControlsClass])
         || [view isKindOfClass:UISlider.class]
         || [view isKindOfClass:UISwitch.class]
         || [view isKindOfClass:UITextField.class]

@@ -13,6 +13,7 @@ xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" 
     src/Features/InstagramStyle/DKInstagramIconView.m \
     src/Features/InstagramStyle/DKInstagramAuthorView.m \
     src/Features/InstagramStyle/DKInstagramDockView.m \
+    src/Features/InstagramStyle/DKInstagramPlayerControlsView.m \
     src/Features/TabBar/DKTabBarIconDraw.m \
     -framework UIKit -framework Foundation -framework CoreGraphics -framework QuartzCore \
     -o "$app/DyeInstagramReelsTests"

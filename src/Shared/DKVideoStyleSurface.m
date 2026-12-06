@@ -143,8 +143,9 @@ UIColor *DKVideoPinkMistSelectedTintColor(BOOL lightBackdrop) {
     CALayer *_baseMistLayer;
     CAGradientLayer *_pinkGlowLayer;
     CAGradientLayer *_topBevelLayer;
-    CAGradientLayer *_rimGradientLayer;
-    CAShapeLayer *_rimMaskLayer;
+    // 无离屏遮罩纯双弧 CAShapeLayer 外缘描边（零 .mask 离屏合成，彻底消除液态玻璃帧开销）
+    CAShapeLayer *_rimSilverLayer;
+    CAShapeLayer *_rimPinkArcLayer;
 }
 
 - (instancetype)init {
@@ -192,18 +193,21 @@ UIColor *DKVideoPinkMistSelectedTintColor(BOOL lightBackdrop) {
     _topBevelLayer.locations = @[ @0.0, @0.45, @1.0 ];
     [_clipLayer addSublayer:_topBevelLayer];
 
-    // 4. 外缘粉银玻璃折光细边（左上樱粉微光弧 → 中段收敛 → 右下珍珠银高光点）
-    _rimGradientLayer = [CAGradientLayer layer];
-    _rimGradientLayer.startPoint = CGPointMake(0.0, 0.0);
-    _rimGradientLayer.endPoint = CGPointMake(1.0, 1.0);
-    _rimGradientLayer.locations = @[ @0.0, @0.32, @0.68, @1.0 ];
-    _rimMaskLayer = [CAShapeLayer layer];
-    _rimMaskLayer.fillColor = NULL;
-    _rimMaskLayer.strokeColor = UIColor.blackColor.CGColor;
-    _rimMaskLayer.lineWidth = 0.75;
-    _rimMaskLayer.contentsScale = UIScreen.mainScreen.scale;
-    _rimGradientLayer.mask = _rimMaskLayer;
-    [self addSublayer:_rimGradientLayer];
+    // 4. 外缘无遮罩粉银折光细边（基础珍珠银全周描边 + 左上樱粉弧段高亮，零离屏 mask 合成）
+    _rimSilverLayer = [CAShapeLayer layer];
+    _rimSilverLayer.fillColor = NULL;
+    _rimSilverLayer.lineWidth = 0.75;
+    _rimSilverLayer.contentsScale = UIScreen.mainScreen.scale;
+    [self addSublayer:_rimSilverLayer];
+
+    _rimPinkArcLayer = [CAShapeLayer layer];
+    _rimPinkArcLayer.fillColor = NULL;
+    _rimPinkArcLayer.lineWidth = 0.85;
+    _rimPinkArcLayer.lineCap = kCALineCapRound;
+    _rimPinkArcLayer.strokeStart = 0.0;
+    _rimPinkArcLayer.strokeEnd = 0.42;
+    _rimPinkArcLayer.contentsScale = UIScreen.mainScreen.scale;
+    [self addSublayer:_rimPinkArcLayer];
 }
 
 - (void)setLightBackdrop:(BOOL)lightBackdrop {
@@ -234,12 +238,8 @@ UIColor *DKVideoPinkMistSelectedTintColor(BOOL lightBackdrop) {
             (__bridge id)[UIColor colorWithRed:245.0 / 255.0 green:242.0 / 255.0 blue:246.0 / 255.0 alpha:0.00].CGColor,
             (__bridge id)[UIColor colorWithRed:248.0 / 255.0 green:246.0 / 255.0 blue:252.0 / 255.0 alpha:0.10].CGColor,
         ];
-        _rimGradientLayer.colors = @[
-            (__bridge id)[UIColor colorWithRed:228.0 / 255.0 green:158.0 / 255.0 blue:178.0 / 255.0 alpha:0.78].CGColor,
-            (__bridge id)[UIColor colorWithRed:222.0 / 255.0 green:188.0 / 255.0 blue:200.0 / 255.0 alpha:0.46].CGColor,
-            (__bridge id)[UIColor colorWithRed:210.0 / 255.0 green:208.0 / 255.0 blue:216.0 / 255.0 alpha:0.42].CGColor,
-            (__bridge id)[UIColor colorWithRed:224.0 / 255.0 green:222.0 / 255.0 blue:230.0 / 255.0 alpha:0.58].CGColor,
-        ];
+        _rimSilverLayer.strokeColor = [UIColor colorWithRed:218.0 / 255.0 green:214.0 / 255.0 blue:224.0 / 255.0 alpha:0.50].CGColor;
+        _rimPinkArcLayer.strokeColor = [UIColor colorWithRed:228.0 / 255.0 green:158.0 / 255.0 blue:178.0 / 255.0 alpha:0.78].CGColor;
     } else {
         // 深色视频画面上的透明粉雾玻璃：高通透液态玻璃折射叠加视频同款左上角樱粉柔光与淡淡珍珠粉雾
         _baseMistLayer.backgroundColor = [UIColor colorWithRed:242.0 / 255.0
@@ -258,18 +258,14 @@ UIColor *DKVideoPinkMistSelectedTintColor(BOOL lightBackdrop) {
             (__bridge id)[UIColor colorWithRed:242.0 / 255.0 green:238.0 / 255.0 blue:246.0 / 255.0 alpha:0.00].CGColor,
             (__bridge id)[UIColor colorWithRed:240.0 / 255.0 green:238.0 / 255.0 blue:248.0 / 255.0 alpha:0.09].CGColor,
         ];
-        _rimGradientLayer.colors = @[
-            (__bridge id)[UIColor colorWithRed:252.0 / 255.0 green:184.0 / 255.0 blue:204.0 / 255.0 alpha:0.82].CGColor,
-            (__bridge id)[UIColor colorWithRed:244.0 / 255.0 green:198.0 / 255.0 blue:214.0 / 255.0 alpha:0.40].CGColor,
-            (__bridge id)[UIColor colorWithRed:236.0 / 255.0 green:234.0 / 255.0 blue:244.0 / 255.0 alpha:0.26].CGColor,
-            (__bridge id)[UIColor colorWithRed:248.0 / 255.0 green:246.0 / 255.0 blue:252.0 / 255.0 alpha:0.48].CGColor,
-        ];
+        _rimSilverLayer.strokeColor = [UIColor colorWithRed:242.0 / 255.0 green:240.0 / 255.0 blue:248.0 / 255.0 alpha:0.40].CGColor;
+        _rimPinkArcLayer.strokeColor = [UIColor colorWithRed:252.0 / 255.0 green:184.0 / 255.0 blue:204.0 / 255.0 alpha:0.80].CGColor;
     }
     [CATransaction commit];
 }
 
 - (void)dk_syncGeometry {
-    if (!_clipLayer || !_rimMaskLayer) return;
+    if (!_clipLayer || !_rimSilverLayer) return;
     CGRect b = self.bounds;
     if (!isfinite(b.size.width) || !isfinite(b.size.height) || b.size.width <= 0.5 || b.size.height <= 0.5) return;
     CGFloat radius = MIN(b.size.width, b.size.height) * 0.5;
@@ -280,11 +276,13 @@ UIColor *DKVideoPinkMistSelectedTintColor(BOOL lightBackdrop) {
     _baseMistLayer.frame = b;
     _pinkGlowLayer.frame = b;
     _topBevelLayer.frame = b;
-    _rimGradientLayer.frame = b;
     CGRect inset = CGRectInset(b, 0.375, 0.375);
     CGFloat ir = MAX(0.0, MIN(inset.size.width, inset.size.height) * 0.5);
-    _rimMaskLayer.frame = b;
-    _rimMaskLayer.path = [UIBezierPath bezierPathWithRoundedRect:inset cornerRadius:ir].CGPath;
+    CGPathRef path = [UIBezierPath bezierPathWithRoundedRect:inset cornerRadius:ir].CGPath;
+    _rimSilverLayer.frame = b;
+    _rimSilverLayer.path = path;
+    _rimPinkArcLayer.frame = b;
+    _rimPinkArcLayer.path = path;
     [CATransaction commit];
 }
 
@@ -314,8 +312,8 @@ UIColor *DKVideoPinkMistSelectedTintColor(BOOL lightBackdrop) {
     CALayer *_baseFillLayer;
     CAGradientLayer *_pinkGlowLayer;
     CAGradientLayer *_topBevelLayer;
-    CAGradientLayer *_rimGradientLayer;
-    CAShapeLayer *_rimMaskLayer;
+    CAShapeLayer *_rimSilverLayer;
+    CAShapeLayer *_rimPinkArcLayer;
 }
 
 - (instancetype)init {
@@ -362,18 +360,21 @@ UIColor *DKVideoPinkMistSelectedTintColor(BOOL lightBackdrop) {
     _topBevelLayer = [CAGradientLayer layer];
     [_clipLayer addSublayer:_topBevelLayer];
 
-    // 4. 外缘细微粉银液态折光描边（左上樱粉微光弧 → 中段收敛 → 右下珍珠银高光点）
-    _rimGradientLayer = [CAGradientLayer layer];
-    _rimGradientLayer.startPoint = CGPointMake(0.0, 0.0);
-    _rimGradientLayer.endPoint = CGPointMake(1.0, 1.0);
-    _rimGradientLayer.locations = @[ @0.0, @0.32, @0.68, @1.0 ];
-    _rimMaskLayer = [CAShapeLayer layer];
-    _rimMaskLayer.fillColor = NULL;
-    _rimMaskLayer.strokeColor = UIColor.blackColor.CGColor;
-    _rimMaskLayer.lineWidth = 0.75;
-    _rimMaskLayer.contentsScale = UIScreen.mainScreen.scale;
-    _rimGradientLayer.mask = _rimMaskLayer;
-    [self addSublayer:_rimGradientLayer];
+    // 4. 外缘无遮罩粉银液态折光描边（零离屏 mask 合成）
+    _rimSilverLayer = [CAShapeLayer layer];
+    _rimSilverLayer.fillColor = NULL;
+    _rimSilverLayer.lineWidth = 0.75;
+    _rimSilverLayer.contentsScale = UIScreen.mainScreen.scale;
+    [self addSublayer:_rimSilverLayer];
+
+    _rimPinkArcLayer = [CAShapeLayer layer];
+    _rimPinkArcLayer.fillColor = NULL;
+    _rimPinkArcLayer.lineWidth = 0.85;
+    _rimPinkArcLayer.lineCap = kCALineCapRound;
+    _rimPinkArcLayer.strokeStart = 0.0;
+    _rimPinkArcLayer.strokeEnd = 0.42;
+    _rimPinkArcLayer.contentsScale = UIScreen.mainScreen.scale;
+    [self addSublayer:_rimPinkArcLayer];
 }
 
 - (void)setLightBackdrop:(BOOL)lightBackdrop {
@@ -417,12 +418,8 @@ UIColor *DKVideoPinkMistSelectedTintColor(BOOL lightBackdrop) {
             (__bridge id)[UIColor colorWithRed:178.0 / 255.0 green:138.0 / 255.0 blue:150.0 / 255.0 alpha:0.09].CGColor,
             (__bridge id)[UIColor colorWithRed:234.0 / 255.0 green:233.0 / 255.0 blue:238.0 / 255.0 alpha:0.00].CGColor,
         ];
-        _rimGradientLayer.colors = @[
-            (__bridge id)[UIColor colorWithRed:228.0 / 255.0 green:158.0 / 255.0 blue:178.0 / 255.0 alpha:0.82].CGColor,
-            (__bridge id)[UIColor colorWithRed:222.0 / 255.0 green:186.0 / 255.0 blue:198.0 / 255.0 alpha:0.48].CGColor,
-            (__bridge id)[UIColor colorWithRed:210.0 / 255.0 green:208.0 / 255.0 blue:216.0 / 255.0 alpha:0.44].CGColor,
-            (__bridge id)[UIColor colorWithRed:224.0 / 255.0 green:222.0 / 255.0 blue:230.0 / 255.0 alpha:0.62].CGColor,
-        ];
+        _rimSilverLayer.strokeColor = [UIColor colorWithRed:218.0 / 255.0 green:214.0 / 255.0 blue:224.0 / 255.0 alpha:0.54].CGColor;
+        _rimPinkArcLayer.strokeColor = [UIColor colorWithRed:228.0 / 255.0 green:158.0 / 255.0 blue:178.0 / 255.0 alpha:0.82].CGColor;
     } else {
         // 深色玻璃底上的同款樱粉微光胶囊（顶栏与底栏 1:1 共用）：
         // 去掉左上角白斑过曝，呈现清透樱粉晕染 → 右侧通透珍珠玻璃 + 3D 液态折光细边。
@@ -445,18 +442,14 @@ UIColor *DKVideoPinkMistSelectedTintColor(BOOL lightBackdrop) {
             (__bridge id)[UIColor colorWithRed:245.0 / 255.0 green:242.0 / 255.0 blue:248.0 / 255.0 alpha:0.00].CGColor,
             (__bridge id)[UIColor colorWithRed:238.0 / 255.0 green:236.0 / 255.0 blue:246.0 / 255.0 alpha:0.10].CGColor,
         ];
-        _rimGradientLayer.colors = @[
-            (__bridge id)[UIColor colorWithRed:252.0 / 255.0 green:184.0 / 255.0 blue:204.0 / 255.0 alpha:0.88].CGColor,
-            (__bridge id)[UIColor colorWithRed:244.0 / 255.0 green:198.0 / 255.0 blue:214.0 / 255.0 alpha:0.42].CGColor,
-            (__bridge id)[UIColor colorWithRed:236.0 / 255.0 green:234.0 / 255.0 blue:244.0 / 255.0 alpha:0.28].CGColor,
-            (__bridge id)[UIColor colorWithRed:248.0 / 255.0 green:246.0 / 255.0 blue:252.0 / 255.0 alpha:0.52].CGColor,
-        ];
+        _rimSilverLayer.strokeColor = [UIColor colorWithRed:242.0 / 255.0 green:240.0 / 255.0 blue:248.0 / 255.0 alpha:0.44].CGColor;
+        _rimPinkArcLayer.strokeColor = [UIColor colorWithRed:252.0 / 255.0 green:184.0 / 255.0 blue:204.0 / 255.0 alpha:0.86].CGColor;
     }
     [CATransaction commit];
 }
 
 - (void)dk_syncGeometry {
-    if (!_clipLayer || !_rimMaskLayer) return;
+    if (!_clipLayer || !_rimSilverLayer) return;
     CGRect b = self.bounds;
     if (!isfinite(b.size.width) || !isfinite(b.size.height) || b.size.width <= 0.5 || b.size.height <= 0.5) return;
     CGFloat radius = MIN(b.size.width, b.size.height) * 0.5;
@@ -467,11 +460,13 @@ UIColor *DKVideoPinkMistSelectedTintColor(BOOL lightBackdrop) {
     _baseFillLayer.frame = b;
     _pinkGlowLayer.frame = b;
     _topBevelLayer.frame = b;
-    _rimGradientLayer.frame = b;
     CGRect inset = CGRectInset(b, 0.375, 0.375);
     CGFloat ir = MAX(0.0, MIN(inset.size.width, inset.size.height) * 0.5);
-    _rimMaskLayer.frame = b;
-    _rimMaskLayer.path = [UIBezierPath bezierPathWithRoundedRect:inset cornerRadius:ir].CGPath;
+    CGPathRef path = [UIBezierPath bezierPathWithRoundedRect:inset cornerRadius:ir].CGPath;
+    _rimSilverLayer.frame = b;
+    _rimSilverLayer.path = path;
+    _rimPinkArcLayer.frame = b;
+    _rimPinkArcLayer.path = path;
     [CATransaction commit];
 }
 

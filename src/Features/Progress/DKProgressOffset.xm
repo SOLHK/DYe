@@ -883,6 +883,18 @@ UIView *DKProgressOffsetDockHitTest(UIView *bar, CGPoint point, UIEvent *event) 
                 if (hit) return hit;
             }
         }
+        // 兼容 INS 左下角作者信息卡：底栏紧凑态时允许点击落入原底栏区域内的作者卡按钮。
+        Class insAuthorCls = NSClassFromString(@"DKInstagramAuthorView");
+        if (insAuthorCls) {
+            for (UIView *sub in root.subviews) {
+                if (![sub isKindOfClass:insAuthorCls] || !DKProgressDockCanHit(sub, window)) continue;
+                CGPoint local = [bar convertPoint:point toView:sub];
+                if (CGRectContainsPoint(sub.bounds, local)) {
+                    UIView *hit = [sub hitTest:local withEvent:event];
+                    if (hit) return hit;
+                }
+            }
+        }
     }
     return nil;
 }

@@ -1,4 +1,5 @@
 // 搜索框相机入口：隐藏保留命中，移除交由原生显示许可收拢布局。
+#import "DKContextSearchRouter.h"
 #import "DKSearchClean.h"
 #import "DKKeys.h"
 #import "DKSmartClean.h"
@@ -84,6 +85,7 @@ static void DKSearchSmartScopeDidChange(UIView *scope, BOOL displaying) {
 - (void)viewDidDisappear:(BOOL)animated {
     %orig;
     DKSearchSmartScopeDidChange(self.viewIfLoaded, NO);
+    DKContextSearchDidDismissSearch();
 }
 - (UIButton *)scanButton {
     UIButton *button = %orig;

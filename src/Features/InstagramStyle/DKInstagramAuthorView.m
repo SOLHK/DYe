@@ -309,6 +309,7 @@ static void DKInsApplyTextShadow(CALayer *layer, float opacity) {
         CGFloat twoLineH = lineH * kDKInsCaptionCollapsedMaxLines + 2.0;
         CGFloat fullH = [self captionFullSizeForWidth:maxWidth].height;
         _captionTruncated = (fullH > twoLineH + 2.0);
+        _captionTap.enabled = (_captionTruncated || _expanded);
         CGFloat shownH = _expanded ? MIN(fullH, kDKInsCaptionExpandedMaxHeight) : MIN(fullH, twoLineH);
         y += kDKInsRowGap + MAX(lineH, shownH);
         if (_captionTruncated) {
@@ -367,6 +368,7 @@ static void DKInsApplyTextShadow(CALayer *layer, float opacity) {
         CGFloat twoLineH = lineH * kDKInsCaptionCollapsedMaxLines + 2.0;
         CGFloat fullH = MAX(lineH, [self captionFullSizeForWidth:w].height);
         _captionTruncated = (fullH > twoLineH + 2.0);
+        _captionTap.enabled = (_captionTruncated || _expanded);
         CGFloat shownH = _expanded ? MIN(fullH, kDKInsCaptionExpandedMaxHeight) : MIN(fullH, twoLineH);
 
         _captionScrollView.frame = CGRectMake(0.0, y, w, shownH);

@@ -105,4 +105,9 @@ static AWESettingItemModel *DKProfileCleanTabItem(NSString *key, NSString *title
         NSString *info = [NSString stringWithFormat:@"移除个人主页的「%@」分页，其余分页随之重排。全部分页都移除时保持原样。", entry[2]];
         DKSettingsRegister(key, ^AWESettingItemModel *{ return DKProfileCleanTabItem(key, title, info); });
     }
+
+    DKSettingsRegister(DKKeyLeftSwipeProfileDefaultWorks, ^AWESettingItemModel *{
+        return DKMakeSwitch(DKKeyLeftSwipeProfileDefaultWorks, @"左滑进入主页默认作品页",
+            @"仅在视频页通过左滑手势进入他人主页时，默认定位到「作品」分页而非商品橱窗；点击头像、点击昵称、商品链接或手动切换橱窗不受影响。");
+    });
 }

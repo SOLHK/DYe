@@ -1,5 +1,23 @@
 # 更新日志
 
+## 2.0.3beta3
+
+- **INS 首页重构为原生双列图文/经验信息流（`DKInstagramRuntimeBridge.m`、`DKInstagramTopBar.xm`、`DKDoubleColumnImmersion.xm`）**：
+  - 彻底废弃原 Home 映射至「关注」流的做法；按「经验/图文原生频道 → 原生双列广场 `homepage_square`（`AWEFeedNewDoubleColumnViewController` / `AWEDCFeedListViewController`）→ 原生双列精选（`AWENewMVChannelViewController`）」顺序接入真实原生双列控制器与数据源，账号未开放时诚实提示且绝不用关注流或单列视频冒充。
+  - 重构 Instagram Home 顶栏：左侧 `+` 发布、中间互动式标题 + 下拉箭头（展开真实原生频道切换菜单）、右侧通知心形入口（镜像实时未读红点并自动避让调试扳手）。
+  - Home 与 Reels 状态完全隔离：进入双列 Home 时暂停单列推荐视频避免后台双路发声，切换往返完整保留双列滚动偏移与 Reels 播放进度；双列瀑布流自动铺满顶栏与底栏。
+- **全局上下文搜索路由器（`DKContextSearchPolicy.h`、`DKContextSearchRouter.{h,m}`）**：
+  - 综合最上层可见控制器、有效子控制器、导航栈、业务类型、Modal 与转场状态识别真实页面上下文（双列 Home / Reels / 关注 / 消息 / 自己主页 / 他人主页 / 商品橱窗商城 / 其他页）。
+  - 严格按「页面原生搜索入口（`AWEProfileNavSearchItemController` / `AWEIMMessageTabSearchComponent` / `AWEHPDiscoverFeedEntranceView` / `UISearchBar`）→ 业务模块搜索 selector → 全局搜索兜底」三级路由触发，零坐标模拟点击，内置防重入防抖与返回后滚动位置/底栏选中态无损恢复。
+- **INS 中央玻璃播放按钮、独立静音按钮与统一播放器静音管理（`DKPlayerMutePolicy.h`、`DKInstagramPlayerControlsView.{h,m}`、`DKInstagramPlayerControls.xm`）**：
+  - 新增居中 66pt 圆形半透明玻璃播放按钮与上方 40pt 独立圆形静音按钮（完全隔离点击区与动画、不修改系统音量、播放中不常驻遮挡、抑制原生暂停图标防叠显）。
+  - 新增设置项「INS 中央玻璃播放按钮」「显示一键静音按钮（默认开）」「记忆静音状态（默认关）」，基于 ABI 校验的播放器实例静音/音量读写，区分会话静音、持久化记忆、作品/实例切换、直播隔离、广告/图文配乐/合集与后台恢复同步。
+- **新增独立开关「左滑进入主页默认作品页」（默认关闭，`DKProfileSwipeWorksPolicy.h`、`DKProfileSwipeWorks.{h,m}`）**：
+  - 精准识别视频页左滑进入他人主页的路由来源，在着陆默认分页阶段定位至作品页（`profileTabType == 0`），绝不影响点击头像/昵称/商品链接或手动打开商品橱窗购物。
+- **全域双轴 Dock 物理引擎、三套风格独立调校、液态玻璃同步与手势仲裁升级（`DKDockMotion.h`、`DKDockMaterialGeometry.h`、`DKInstagramDockView.m`、`DKInstagramDockHooks.xm`、`DKGlassTabBar.xm`、`DKVideoStyleSurface.m`、`DKTabBarCollapse.xm`、`DKTabBarPagePan.m`、`DKProgressOffset.xm`、`DKRefreshRatePolicy.h`）**：
+  - 将 `DKDockMotion` 升级为统一 X/Y 双轴连续物理核：C1 非线性橡皮筋、显式弹簧阻尼 `F = -k(x - x₀) - cv`、左右微拉与快速横推差异化惯性、左/右/中/四角连续受力形变与严格镜像对称、动画中断 2D 呈现层无瞬移接管（`DKDockReadPresentation2D`）、视觉与点击热区分离的双轴图标/选中胶囊滞后，60Hz/120Hz 释放轨迹零误差且单帧耗时 `~0.50 µs`。
+  - 分别调校 `INS`（轻盈克制）、`TikTok`（灵敏跟手）、`SiriAI`（浮动呼吸）三套独立参数；修复 INS Dock `gPan` 挂载在 `UIWindow`、`DKGlassTabBarFeedMotionBusy` 漏判、原生覆盖层回调抢占、`CADisplayLink` 未释放、粉雾/选中胶囊离屏 `.mask`、Plus 键高光不跟随、边缘阴影未同步形变矩阵、非 `UIControl` 进度条手势冲突、好友页横向唤醒被整屏排除及 `DKInsDock`/`DKInsTopBar` 刷新率分类漏配问题。
+
 ## 2.0.3beta2
 
 - **修复 Instagram风 顶部叠字、作者卡消失与 Reels/Home 路由映射错误**：

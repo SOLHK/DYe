@@ -189,7 +189,8 @@ static inline DKDisplayLinkClass DKRefreshRateClassifyDisplayLink(const char *ta
     const char *sel = selectorName ? selectorName : "";
 
     static const char *const kDyeTokens[] = {
-        "DKFeedDock", "DKTopBarMotion", "DKNaloia", "DKAudioVisualizer", "DKRefreshRate",
+        "DKFeedDock", "DKTopBarMotion", "DKInsDock", "DKInsTopBar",
+        "DKNaloia", "DKAudioVisualizer", "DKRefreshRate",
     };
     for (size_t i = 0; i < sizeof(kDyeTokens) / sizeof(kDyeTokens[0]); ++i) {
         if (DKRefreshASCIIContainsFold(cls, kDyeTokens[i])) {

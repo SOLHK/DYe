@@ -548,6 +548,15 @@ static NSString *const DKKeyInsRightIcons            = @"DYKillerInsDisableRight
 static NSString *const DKKeyInsRightCleanAvatarMusic = @"DYKillerInsDisableRightCleanAvatarMusic";
 static NSString *const DKKeyInsAuthorOverlay         = @"DYKillerInsDisableAuthorOverlay";
 static NSString *const DKKeyInsBottomDock            = @"DYKillerInsDisableBottomDock";
+static NSString *const DKKeyInsPlayerControls        = @"DYKillerInsDisablePlayerControls";
+
+// 播放器一键静音与记忆偏好（显示静音按钮默认开启，记忆静音状态默认关闭）。
+static NSString *const DKKeyPlayerMuteButtonEnabled  = @"DYKillerDisablePlayerMuteButton";
+static NSString *const DKKeyPlayerMuteRemember       = @"DYKillerPlayerMuteRemember";
+static NSString *const DKKeyPlayerMuteSavedState     = @"DYKillerPlayerMuteSavedState";
+
+// 作者主页：视频左滑进入作者主页时默认定位至作品页（而非商品橱窗），默认关闭。
+static NSString *const DKKeyLeftSwipeProfileDefaultWorks = @"DYKillerLeftSwipeProfileDefaultWorks";
 
 #pragma mark - 功能组：调试工具
 

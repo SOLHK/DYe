@@ -74,6 +74,29 @@ static AWESettingItemModel *DKInsSubSwitch(NSString *key, NSString *title, NSStr
 
     DKSettingsRegister(DKKeyInsBottomDock, ^AWESettingItemModel *{
         return DKInsSubSwitch(DKKeyInsBottomDock, @"底部五栏 Instagram 导航栏",
-            @"深色磨砂玻璃五栏纯图标导航（Home / Reels / Direct / Search / Profile），灰半透明胶囊选中态、无红色高亮、同步消息未读角标，五个入口全部接入真实原生页面路由并兼容 TikTok / SiriAI 动态收缩。");
+            @"液态玻璃五栏纯图标导航（Home 原生双列图文 / Reels 推荐视频流 / Direct 消息 / 全局上下文 Search / Profile 个人主页），支持全轴物理引擎、灰半透明选中胶囊与消息角标同步。");
+    });
+
+    DKSettingsRegister(DKKeyInsPlayerControls, ^AWESettingItemModel *{
+        return DKInsSubSwitch(DKKeyInsPlayerControls, @"INS 中央玻璃播放按钮",
+            @"将视频暂停提示重构为 Instagram 风格居中圆形半透明玻璃播放按钮，严格跟随真实播放器状态自动显现与缩放淡出，适配横竖屏且不与原生暂停图标叠显。");
+    });
+
+    DKSettingsRegister(DKKeyPlayerMuteButtonEnabled, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeInvertedSwitch(DKKeyPlayerMuteButtonEnabled, @"显示一键静音按钮",
+            @"在中央播放按钮上方提供独立圆形静音控制按钮，仅控制当前播放器音频输出，不修改系统音量、不触发播放暂停也不影响其他应用声音；播放中不长期遮挡画面。");
+        DKSettingsOnChange(item, ^{
+            DKInstagramPlayerControlsRefresh();
+        });
+        return item;
+    });
+
+    DKSettingsRegister(DKKeyPlayerMuteRemember, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyPlayerMuteRemember, @"记忆静音状态",
+            @"关闭时仅在当前播放会话维持静音操作；开启后在切换视频、切换频道及重新启动抖音后自动恢复用户选择的静音偏好。");
+        DKSettingsOnChange(item, ^{
+            DKInstagramPlayerControlsRefresh();
+        });
+        return item;
     });
 }
