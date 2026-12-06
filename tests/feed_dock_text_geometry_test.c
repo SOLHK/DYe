@@ -74,8 +74,8 @@ static Fixture fixture_at(Fixture native, int siriAI, double progress, double ma
     double top = dock_top(siriAI, progress, materialProgress);
     double upperBottom = fmax(native.collection.maxY, native.nextEpisode.maxY);
     DKProgressDockGeometry spacing = DKProgressDockSolve(871.1, 4.0, top, upperBottom, 0.0, 0.0);
-    expect(spacing.valid && near(top - spacing.progressBottom, 12.0), "12pt below the progress track");
-    expect(near(spacing.progressTop - spacing.upperBottom, 12.0), "12pt above the progress track");
+    expect(spacing.valid && near(top - spacing.progressBottom, DKProgressDockGap), "equal gap below the progress track");
+    expect(near(spacing.progressTop - spacing.upperBottom, DKProgressDockGap), "equal gap above the progress track");
     double leftClearance = fmax(DKFeedDockTextClearance(native.left, native.collection, 2.0),
                                 DKFeedDockTextClearance(native.left, native.nextEpisode, 2.0));
     double rightClearance = fmax(DKFeedDockTextClearance(native.right, native.collection, 2.0),

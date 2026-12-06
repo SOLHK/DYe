@@ -7,14 +7,14 @@
 #import "DKSettingsInternal.h"
 #import "DKKeys.h"
 
-static NSString *const kDKAuthorName   = @"Hierarch";
-static NSString *const kDKAuthorRole   = @"Dye 上游 DYKiller 作者";
-static NSString *const kDKAuthorHandle = @"@Hierarch";
-static NSString *const kDKRepoTitle    = @"上游 GitHub · DYKiller";
-static NSString *const kDKRepoURL      = @"https://github.com/HierarchThurs/DYKiller";
-static NSString *const kDKTelegramName  = @"上游 Telegram";
-static NSString *const kDKTelegramTitle = @"t.me/DYKiller";
-static NSString *const kDKTelegramURL   = @"https://t.me/DYKiller";
+static NSString *const kDKAuthorName   = @"SOLHK";
+static NSString *const kDKAuthorRole   = @"Dye 作者";
+static NSString *const kDKAuthorHandle = @"@SOLHK";
+static NSString *const kDKRepoTitle    = @"GitHub · Dye";
+static NSString *const kDKRepoURL      = @"https://github.com/SOLHK/DYe";
+static NSString *const kDKTelegramName  = @"Telegram 频道";
+static NSString *const kDKTelegramTitle = @"t.me/Naloiafeed";
+static NSString *const kDKTelegramURL   = @"https://t.me/Naloiafeed";
 
 static UIColor *DKDynamicColor(UIColor *light, UIColor *dark) {
     return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *trait) {

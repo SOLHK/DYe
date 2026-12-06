@@ -1166,6 +1166,10 @@ static void DKTabBarCollapseEnsureFeedPan(AWEFeedTableView *table, BOOL forceRea
 %hook AWENormalModeTabBar
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    if (self.isHidden || !self.userInteractionEnabled || self.alpha < 0.01) return nil;
+    for (UIView *ancestor = self.superview; ancestor; ancestor = ancestor.superview) {
+        if (ancestor.isHidden || ancestor.alpha < 0.01) return nil;
+    }
     if (DKSmartCleanChromeIsHidden(self)) return nil;
     UIView *circle = DKGlassTabBarCollapsedHitView();
     if (circle) return [circle hitTest:[self convertPoint:point toView:circle] withEvent:event];

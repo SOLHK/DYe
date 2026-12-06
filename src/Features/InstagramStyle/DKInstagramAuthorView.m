@@ -69,6 +69,7 @@ static void DKInsApplyTextShadow(CALayer *layer, float opacity) {
         self.backgroundColor = UIColor.clearColor;
         self.clipsToBounds = NO;
         self.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight;
+        _showFollowButton = YES;
 
         // 1. 圆形头像
         _avatarButton = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -255,8 +256,15 @@ static void DKInsApplyTextShadow(CALayer *layer, float opacity) {
     [self setNeedsLayout];
 }
 
+- (void)setShowFollowButton:(BOOL)showFollowButton {
+    if (_showFollowButton == showFollowButton) return;
+    _showFollowButton = showFollowButton;
+    [self updateFollowAppearance];
+    [self setNeedsLayout];
+}
+
 - (void)updateFollowAppearance {
-    _followButton.hidden = _isSelfAuthor;
+    _followButton.hidden = _isSelfAuthor || !_showFollowButton;
     BOOL followed = (_followStatus > 0);
     NSString *title = (_followStatus == 2) ? @"互相关注" : (followed ? @"已关注" : @"关注");
     [_followButton setTitle:title forState:UIControlStateNormal];
@@ -385,6 +393,27 @@ static void DKInsApplyTextShadow(CALayer *layer, float opacity) {
     } else {
         _captionToggleButton.hidden = YES;
     }
+}
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    if (self.isHidden || !self.userInteractionEnabled || self.alpha < 0.01) return nil;
+    // 温和扩展关注按钮纵向热区，避免手指偏上下 4~6pt 时误落入昵称按钮跳进作者主页。
+    if (!_followButton.isHidden && _followButton.userInteractionEnabled && _followButton.alpha > 0.01
+        && !CGRectIsEmpty(_followButton.frame)) {
+        CGRect followHit = CGRectInset(_followButton.frame, -3.0, -7.0);
+        if (!CGRectIsEmpty(_nameButton.frame)) {
+            CGFloat minX = CGRectGetMaxX(_nameButton.frame) + 2.0;
+            if (followHit.origin.x < minX) {
+                CGFloat delta = minX - followHit.origin.x;
+                followHit.origin.x = minX;
+                followHit.size.width = MAX(0.0, followHit.size.width - delta);
+            }
+        }
+        if (CGRectContainsPoint(followHit, point)) {
+            return _followButton;
+        }
+    }
+    return [super hitTest:point withEvent:event];
 }
 
 #pragma mark - 交互回调

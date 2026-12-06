@@ -72,6 +72,11 @@ static AWESettingItemModel *DKInsSubSwitch(NSString *key, NSString *title, NSStr
             @"视频左下角呈现圆形真实作者头像、用户名与真实关注/取消关注按钮、当前视频真实音乐信息，以及最多两行可展开收起的视频描述。");
     });
 
+    DKSettingsRegister(DKKeyInsShowFollowButton, ^AWESettingItemModel *{
+        return DKInsSubSwitch(DKKeyInsShowFollowButton, @"显示关注按钮",
+            @"在 Instagram 风格左下角作者信息区昵称右侧显示「关注 / 已关注」按钮，关闭后隐藏该按钮，仅保留头像、昵称、音乐与文案。");
+    });
+
     DKSettingsRegister(DKKeyInsBottomDock, ^AWESettingItemModel *{
         return DKInsSubSwitch(DKKeyInsBottomDock, @"底部五栏 Instagram 导航栏",
             @"液态玻璃五栏纯图标导航（Home 原生双列图文 / Reels 推荐视频流 / Direct 消息 / 全局上下文 Search / Profile 个人主页），支持全轴物理引擎、灰半透明选中胶囊与消息角标同步。");

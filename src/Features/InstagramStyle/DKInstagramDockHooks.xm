@@ -49,9 +49,14 @@ static double gInsDockProgress = 0.0;
 static double gInsDockShellX = 0.0;
 static double gInsDockShellY = 0.0;
 static double gInsDockLastFrame = 0.0;
+static CGFloat gInsPublishedDockTop = CGFLOAT_MAX;
+static __weak UIWindow *gInsPublishedDockWindow = nil;
+static BOOL gInsDeferredBarSync = NO;
 static CADisplayLink *gInsDockDisplayLink = nil;
 static id gInsDockDisplayTarget = nil;
 static UIGestureRecognizer *gInsDirectPan = nil;
+
+static void DKInsDockSyncBar(AWENormalModeTabBar *bar);
 
 static BOOL DKInsDockMotionEnabled(void) {
     return DKInstagramBottomDockActive() && DKTabBarCollapseUsesFeedMotion(DKTabBarCollapseCurrentSide());
@@ -66,11 +71,14 @@ static BOOL DKInsDockHidesSiriaiLine(void) {
 }
 
 static DKDockPhysicsStyle DKInsDockDesiredPhysicsStyle(void) {
-    // 严格区分三种风格参数：
-    //  - SiriAI 收缩档：保持 SiriAI 呼吸/浮动物理；
-    //  - INS 默认/普通档：专属轻盈克制 INS 物理；
-    //  - 若未来需叠加 TikTok 档位则由 GlassTabBar 承担，INS 自身保持轻盈细腻辨识度。
-    return DKInsDockUsesSiriai() ? DKDockPhysicsStyleSiriai : DKDockPhysicsStyleInstagram;
+    // 严格按用户所选交互档位匹配物理引擎：
+    //  - SiriAI 收缩档：SiriAI 呼吸浮动物理；
+    //  - TikTok 收缩档：TikTok Q 弹丝滑物理（与原生玻璃底栏 TikTok 交互共享更强物理内核）；
+    //  - 未开启收缩时：INS 轻盈 Q 弹物理。
+    DKTabBarCollapseSide side = DKTabBarCollapseCurrentSide();
+    if (side == DKTabBarCollapseSideSiriai) return DKDockPhysicsStyleSiriai;
+    if (side == DKTabBarCollapseSideFeed) return DKDockPhysicsStyleTikTok;
+    return DKDockPhysicsStyleInstagram;
 }
 
 static void DKInsDockEnsureMotionInit(void) {
@@ -92,6 +100,22 @@ static void DKInsDockInvalidateDisplayLink(void) {
         [gInsDockDisplayLink invalidate];
         gInsDockDisplayLink = nil;
     }
+}
+
+static void DKInsDockPublishTopIfChanged(BOOL exact) {
+    UIWindow *window = gInsDockView.window;
+    if (gInsPublishedDockWindow != window) {
+        gInsPublishedDockWindow = window;
+        gInsPublishedDockTop = CGFLOAT_MAX;
+    }
+    if (!window || gInsDockNativeCover || !gInsDockView) return;
+    CGRect capInWin = [gInsDockView convertRect:[gInsDockView capsuleFrameInSelf] toView:window];
+    if (CGRectIsEmpty(capInWin)) return;
+    CGFloat top = CGRectGetMinY(capInWin);
+    BOOL same = exact ? (fabs(top - gInsPublishedDockTop) < 1e-4) : (fabs(top - gInsPublishedDockTop) < 0.025);
+    if (same) return;
+    gInsPublishedDockTop = top;
+    DKProgressOffsetRefreshDock();
 }
 
 static void DKInsDockApplyFramePose(DKDockFrame frame, BOOL forceSubmit) {
@@ -117,7 +141,7 @@ static void DKInsDockApplyFramePose(DKDockFrame frame, BOOL forceSubmit) {
     gInsLastDockPose = pose;
     gInsHasSubmittedPose = YES;
 
-    DKProgressOffsetRefreshDock();
+    DKInsDockPublishTopIfChanged(forceSubmit || frame.settled != 0);
 }
 
 // 采样宿主底栏文字明暗：浅色页面自动切换浅色液态玻璃+深墨色图标，视频流保持深色液态玻璃黑。
@@ -145,27 +169,32 @@ static BOOL DKInsDetectHostLightPage(AWENormalModeTabBar *bar) {
 
     id buttons = nil;
     @try { buttons = [bar valueForKey:@"tabBarButtons"]; } @catch (__unused NSException *e) {}
-    if (![buttons isKindOfClass:NSArray.class]) return NO;
-    UITraitCollection *traits = bar.traitCollection;
-    for (id btn in (NSArray *)buttons) {
-        if (![btn isKindOfClass:UIView.class]) continue;
-        UIView *v = (UIView *)btn;
-        for (UIView *sub in v.subviews) {
-            for (UIView *leaf in sub.subviews) {
-                if ([leaf isKindOfClass:UILabel.class]) {
-                    UILabel *lbl = (UILabel *)leaf;
+    if ([buttons isKindOfClass:NSArray.class]) {
+        UITraitCollection *traits = bar.traitCollection;
+        for (id btn in (NSArray *)buttons) {
+            if (![btn isKindOfClass:UIView.class]) continue;
+            UIView *v = (UIView *)btn;
+            for (UIView *sub in v.subviews) {
+                for (UIView *leaf in sub.subviews) {
+                    if ([leaf isKindOfClass:UILabel.class]) {
+                        UILabel *lbl = (UILabel *)leaf;
+                        if (lbl.text.length > 0 && lbl.textColor) {
+                            return DKInsHostColorIsDarkInk(lbl.textColor, traits);
+                        }
+                    }
+                }
+                if ([sub isKindOfClass:UILabel.class]) {
+                    UILabel *lbl = (UILabel *)sub;
                     if (lbl.text.length > 0 && lbl.textColor) {
                         return DKInsHostColorIsDarkInk(lbl.textColor, traits);
                     }
                 }
             }
-            if ([sub isKindOfClass:UILabel.class]) {
-                UILabel *lbl = (UILabel *)sub;
-                if (lbl.text.length > 0 && lbl.textColor) {
-                    return DKInsHostColorIsDarkInk(lbl.textColor, traits);
-                }
-            }
         }
+    }
+    // 原生双列图文频道在浅色系统外观下为白底，兜底同步浅色玻璃。
+    if (curTab == DKInsBottomTabHome && DKInsIsOnDoubleColumnHome()) {
+        return bar.traitCollection.userInterfaceStyle != UIUserInterfaceStyleDark;
     }
     return NO;
 }
@@ -191,6 +220,10 @@ static BOOL DKInsDetectHostLightPage(AWENormalModeTabBar *bar) {
     if (frame.settled) {
         DKInsDockPauseDisplayLink();
         if (!gInsDockFollowing) {
+            if (gInsDeferredBarSync && gInsDouyinBar) {
+                gInsDeferredBarSync = NO;
+                DKInsDockSyncBar(gInsDouyinBar);
+            }
             DKProgressOffsetFlushDeferredLayout();
         }
     }
@@ -525,6 +558,9 @@ static void DKInsDockTeardown(void) {
     gInsDockShellY = 0.0;
     gInsDockNativeCover = NO;
     gInsHasSubmittedPose = NO;
+    gInsPublishedDockTop = CGFLOAT_MAX;
+    gInsPublishedDockWindow = nil;
+    gInsDeferredBarSync = NO;
     [gInsDirectPan.view removeGestureRecognizer:gInsDirectPan];
     if (gInsDockMotionInit) {
         DKDockMotionResetWithStyle(&gInsDockMotion, DKInsDockDesiredPhysicsStyle(), 0.0);
@@ -547,6 +583,15 @@ static void DKInsDockSyncBar(AWENormalModeTabBar *bar) {
         }
         return;
     }
+
+    if (gInsDockView && gInsDockView.superview == bar && CGRectEqualToRect(gInsDockView.frame, bar.bounds)
+        && DKInstagramDockMotionBusy()) {
+        // 120Hz 交互运动进行中跳过宿主高频非必要布局重建，避免微上提/下拉帧间隔抖动。
+        DKInsDockSuppressNativeViewsInBar(bar);
+        gInsDeferredBarSync = YES;
+        return;
+    }
+    gInsDeferredBarSync = NO;
 
     if (!gInsDockView) {
         gInsDockView = [[DKInstagramDockView alloc] initWithFrame:bar.bounds];
@@ -645,11 +690,12 @@ void DKInstagramDockSyncSelection(void) {
 CGRect DKInstagramDockFeedDockFrame(UIViewController *page) {
     UIWindow *window = gInsDouyinBar.window;
     UIView *root = page.viewIfLoaded;
-    if (!DKInstagramBottomDockActive() || !DKInsDockMotionEnabled() || gInsDockNativeCover
+    if (!DKInstagramBottomDockActive() || gInsDockNativeCover
         || !window || !root || root.window != window || !gInsDockView || gInsDockView.window != window
         || gInsDockView.isHidden || gInsDockView.alpha <= 0.01) {
         return CGRectNull;
     }
+    if (gInsDouyinBar.isHidden || gInsDouyinBar.alpha <= 0.01) return CGRectNull;
     CGRect cap = [gInsDockView capsuleFrameInSelf];
     if (CGRectIsEmpty(cap)) return CGRectNull;
     return [gInsDockView convertRect:cap toView:window];
@@ -788,6 +834,14 @@ void DKInstagramDockReconcileIdle(BOOL hasActivePan) {
 }
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    // 聊天页/详情页等二级 push 页面中宿主底栏被隐藏（hidden=YES 或祖先隐藏）：
+    // 必须立刻返回 nil 放行触摸给当前页面的底部输入栏/控件，严禁隐形 INS Dock 拦截点击！
+    if (self.isHidden || !self.userInteractionEnabled || self.alpha < 0.01) {
+        return nil;
+    }
+    for (UIView *ancestor = self.superview; ancestor; ancestor = ancestor.superview) {
+        if (ancestor.isHidden || ancestor.alpha < 0.01) return nil;
+    }
     if (DKInstagramBottomDockActive() && gInsDockView && gInsDockView.superview == self
         && !gInsDockNativeCover && !gInsDockView.isHidden) {
         if (DKSmartCleanChromeIsHidden(self)) return nil;

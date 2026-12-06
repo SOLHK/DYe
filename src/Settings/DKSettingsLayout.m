@@ -297,6 +297,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyInsRightIcons, @"ic_msgheart_outlined_20"),
                     DKRow(DKKeyInsRightCleanAvatarMusic, @"ic_eyeslash_outlined_20"),
                     DKRow(DKKeyInsAuthorOverlay, @"ic_user_outlined_20"),
+                    DKRow(DKKeyInsShowFollowButton, @"ic_userplus_outlined_20"),
                 ]),
                 DKSectionWithFooter(@"底部五栏导航", @"液态玻璃五栏纯图标导航（Home 原生双列图文 / Reels / Direct / 上下文搜索 / Profile），灰半透明胶囊选中态，支持双轴物理引擎与三套风格独立调校。", @[
                     DKRow(DKKeyInsBottomDock, @"ic_module_outlined_20"),
@@ -757,6 +758,7 @@ NSArray<NSString *> *DKSettingsLayoutRequires(NSString *key) {
             DKKeyInsRightIcons: @[ DKKeyFeedStyleMode ],
             DKKeyInsRightCleanAvatarMusic: @[ DKKeyFeedStyleMode ],
             DKKeyInsAuthorOverlay: @[ DKKeyFeedStyleMode ],
+            DKKeyInsShowFollowButton: @[ DKKeyFeedStyleMode ],
             DKKeyInsBottomDock: @[ DKKeyFeedStyleMode ],
             DKKeyInsPlayerControls: @[ DKKeyFeedStyleMode ],
         };

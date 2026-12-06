@@ -1,5 +1,25 @@
 # 更新日志
 
+## 2.0.3beta4
+
+- **重塑底栏全轴物理引擎与 Q 弹液态交互手感（`DKDockMotion.h`、`DKGlassTabBar.xm`、`DKInstagramDockView.m`、`DKInstagramDockHooks.xm`）**：
+  - 恢复并重新调校 `DKDockMotion` 的 Q 弹单峰回弹阻尼、C2 五次平滑交接曲线与连续速度保持（消除微微上提/下拉时的生硬顿挫），并为原生悬浮玻璃底栏回接 `DKTikTokEvaluateLiquidOptics` 实时液态光学与呼吸挤压形变；
+  - INS 底栏在开启 TikTok 交互 / SiriAI 交互时接入真实 `DKTikTokDockShapeLiquid` / `DKSiriaiLiquidShape` 液态形变核并锚定原位（取代生硬线性 11pt 掉落），补齐 `readPresentedCapsuleWidth:center:` 呈现层平移读取、120Hz 帧间 `DKProgressOffsetRefreshDock` 节流与物理样式精准绑定。
+- **彻底修复 INS 播放中误显暂停/静音按钮及暂停时双暂停图标叠显（`DKInstagramPlayerControls.xm`）**：
+  - 直接 Hook `AWEAwemePlayVideoPauseIcon`（合成层加法透明抑制 `DYe.insPauseIconHold`，绝不破坏宿主 alpha 且支持无损还原）与 `AWEDPlayerViewController_Merge` 的显隐与单击暂停回调；
+  - 改为严格同 cell 真实用户手动暂停态判定并校验视口可见性，彻底消除播放过程中误显暂停/静音按钮以及手动暂停时抖音原生图标与 INS 玻璃按钮同时出现的问题。
+- **修复二级页面（私信聊天等）底部按钮误触隐藏底栏（`DKInstagramDockHooks.xm`、`DKTabBarCollapse.xm`、`DKInstagramTopBar.xm`）**：
+  - 在 `AWENormalModeTabBar` 与 `AWEFeedTopBarContainer` 的 `hitTest:withEvent:` 入口增加自身及祖先链 `hidden` / `alpha` / `userInteractionEnabled` 守卫，彻底杜绝隐藏态底栏截获聊天输入栏或二级页底部点击。
+- **修复二倍速文案叠字、评论区开合原生字一闪而过与进度条上下对称间距（`DKInstagramAuthorHooks.xm`、`DKProgressDockGeometry.h`、`DKFeedDockTextLayout.m`、`DKProgressOffset.xm`）**：
+  - 原生左栈改用合成层加法透明抑制（`DYe.insAuthorLeftHold`）并拦截 `AWEElementStackView` 的 `setAlpha:` / `setHidden:`，将宿主淡入淡出精确镜像给 INS 作者卡，彻底消除二倍速叠字与评论区开合闪现原生昵称文案；
+  - 统一降低进度条基准间距 `DKProgressDockGap` 至 `8.0pt`，新增左列与右列不对称高度补偿（修复右栏更低时左侧文案偏高 20pt vs 12pt 的问题），并使 INS 界面与原生界面（无论是否开启动态收缩）进度条上下保持完全一致的 `8.0pt` 对称间距且位置自然不偏高。
+- **修复 INS 作者区关注按钮功能并新增「显示关注按钮」开关（`DKInstagramRuntimeBridge.m`、`DKInstagramAuthorView.{h,m}`、`DKInstagramSettings.xm`、`DKSettingsLayout.m`）**：
+  - 修复合成点击手势 `locationInView:` 落在 `(0,0)` 误触发头像主页的问题，改用 `+` 图标中心锚点与纯关注选择器过滤，并接入 `AWERelationActionManager` / `AWEUserActionManager` 真实关注/取消关注接口，绝不跳转到作者主页；
+  - 在「Instagram风 › 右侧五键与作者信息区」新增「显示关注按钮」独立开关（默认开启，即时生效）。
+- **修复 INS 底部 Home 按钮接入原生双列图文首页（`DKInstagramRuntimeBridge.m`、`DKInstagramTopBar.xm`）**：
+  - 打通抖音 41.x「推荐」XTab（`AWEHPXTabChannelViewController`）下的原生双列瀑布流（`AWEFeedNewDoubleColumnViewController` / `handleTabBarDidSingleClick`），点击 INS 底部 Home 按钮直接进入与原生抖音一致的双列图文界面，不再误报「当前账号未开放原生双列图文频道」，点击 Reels 即可平滑切回单列视频流。
+- **更新作者信息卡片（`DKSettingsPopup.m`）**：更新为 `SOLHK`、`https://github.com/SOLHK/DYe` 与 Telegram 频道 `https://t.me/Naloiafeed`。
+
 ## 2.0.3beta3
 
 - **INS 首页重构为原生双列图文/经验信息流（`DKInstagramRuntimeBridge.m`、`DKInstagramTopBar.xm`、`DKDoubleColumnImmersion.xm`）**：

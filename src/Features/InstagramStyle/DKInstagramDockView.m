@@ -11,6 +11,8 @@
 #import "DKInstagramDockView.h"
 #import "DKDockMaterialGeometry.h"
 #import "DKInstagramIconView.h"
+#import "DKSiriaiDockMotion.h"
+#import "DKTikTokDockLiquid.h"
 
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
@@ -313,7 +315,10 @@ static const CGFloat kDKInsDockIconSide = 25.0;
     CGFloat sx = hypot(pres.transform.m11, pres.transform.m12);
     if (sx <= 1e-4) sx = 1.0;
     if (widthOut) *widthOut = CGRectGetWidth(pres.bounds) * sx;
-    if (centerOut) *centerOut = pres.position;
+    if (centerOut) {
+        *centerOut = CGPointMake(pres.position.x + pres.transform.m41,
+                                 pres.position.y + pres.transform.m42);
+    }
     return YES;
 }
 
@@ -453,34 +458,61 @@ static const CGFloat kDKInsDockIconSide = 25.0;
         return;
     }
 
-    // 1. 外层胶囊双轴位置与宏观/弹性形变（严格消费同一帧 DKDockFrame）
+    // 1. 外层胶囊双轴位置与液态宏观/微弹性形变（严格消费同一帧 DKDockFrame，复用液态 TikTok/SiriAI C2 几何曲线）
+    BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled();
+    CGFloat bottomLimit = MAX(rest.size.height + 10.0, CGRectGetHeight(self.bounds) - CGRectGetMinY(rest));
     CGFloat glassAlpha = 1.0;
     CGFloat sx = 1.0, sy = 1.0, dx = 0.0, dy = 0.0;
+    CGFloat iconScaleBreath = 1.0;
+    double extraRimOpacity = 0.0;
     if (_siriaiMode) {
-        CGFloat softOver = (CGFloat)(0.26 * tanh(overtravel * 4.0));
-        sx = (CGFloat)fmax(0.28, 1.0 - 0.66 * p - softOver * 0.18);
-        sy = (CGFloat)fmax(0.10, 1.0 - 0.86 * p - softOver * 0.22);
+        DKSiriaiLiquidGeometry sShape = DKSiriaiLiquidShape(
+            rest.size.width, rest.size.height, 0.0, 0.0, bottomLimit,
+            p, 1.0, f.directionBlend, reduceMotion ? 0.0 : f.strain);
+        DKSiriaiLiquidApplyRebound(&sShape, reduceMotion ? 0.0 : overtravel, rest.size.width, 0.0, bottomLimit);
+        sx = (CGFloat)fmax(0.22, sShape.width / MAX(1.0, rest.size.width));
+        sy = (CGFloat)fmax(0.08, sShape.height / MAX(1.0, rest.size.height));
         CGFloat lateralWeight = (CGFloat)fmax(0.0, 1.0 - p * 0.85);
+        CGFloat glassFrac = (CGFloat)fmax(0.0, fmin(1.0, (sShape.height - 4.0) / 16.0));
         dx = (CGFloat)(f.shellX * lateralWeight);
-        dy = (CGFloat)(18.0 * p + f.shellY * (1.0 - p * 0.85) + softOver * 4.5);
-        glassAlpha = (CGFloat)fmax(0.0, fmin(1.0, 1.0 - p * 1.15));
+        dy = (CGFloat)((sShape.centerY - rest.size.height * 0.5) + f.shellY * glassFrac);
+        glassAlpha = (CGFloat)fmax(0.0, fmin(1.0, sShape.glassAlpha));
         _capsuleContainer.alpha = glassAlpha;
         _capsuleContainer.userInteractionEnabled = (p < 0.55);
 
-        CGFloat lineW = 108.0, lineH = 4.5;
+        CGFloat lineW = (CGFloat)fmax(88.0, sShape.width);
+        CGFloat lineH = (CGFloat)fmax(3.0, fmin(4.5, sShape.height));
         _siriaiLineLayer.bounds = CGRectMake(0.0, 0.0, lineW, lineH);
-        _siriaiLineLayer.position = CGPointMake(CGRectGetMidX(rest) + dx * 0.35, CGRectGetMaxY(rest) - 6.0);
+        _siriaiLineLayer.position = CGPointMake(CGRectGetMidX(rest) + dx * 0.35,
+                                                CGRectGetMinY(rest) + (CGFloat)sShape.centerY);
         _siriaiLineLayer.cornerRadius = lineH * 0.5;
         float lineOp = _hideSiriaiLine ? 0.0f : (float)fmax(0.0, fmin(1.0, (p - 0.55) / 0.45));
         _siriaiLineLayer.opacity = lineOp;
     } else {
-        // INS 轻盈克制 / TikTok 动态紧凑态：保留完整双轴受力反馈与柔和端点弹性
-        CGFloat softOver = (CGFloat)(0.28 * tanh(overtravel * 4.0));
-        sx = (CGFloat)fmax(0.72, 1.0 - 0.22 * p - softOver * 0.10);
-        sy = (CGFloat)fmax(0.70, 1.0 - 0.24 * p - softOver * 0.14);
+        // INS / TikTok 原位液态 Q 弹几何：保持原位锚定（仅柔和下沉 2.4pt，绝不突兀下坠 11pt 与微上提打架），
+        // 完整引入果冻高度脉动、体积守恒挤压拉伸与方向展开呼吸感。
+        double liveTension = reduceMotion ? 0.0
+            : DKDockLimit(f.velocity * 0.14 + f.strain * 0.45, -1.0, 1.0);
+        double liveMicro = reduceMotion ? 0.0 : DKDockLimit(f.strain * 0.85, -1.0, 1.0);
+        DKTikTokLiquidOptics optics = {0};
+        DKTikTokDockGeometry shape = DKTikTokDockShapeLiquid(
+            rest.size.width, rest.size.height, rest.size.width * 0.81, 0.0, 0.0, 1.0, bottomLimit,
+            rawP, liveTension, 0.0, f.directionBlend,
+            _lightAppearance ? 1 : 0, reduceMotion ? 1 : 0, &optics);
+        sx = (CGFloat)fmax(0.70, shape.scaleX);
+        sy = (CGFloat)fmax(0.68, shape.scaleY);
+        extraRimOpacity = optics.rimOpacity;
+        if (!reduceMotion && fabs(liveMicro) > 1e-4) {
+            DKTikTokLiquidOptics microOpt = DKTikTokEvaluateLiquidOptics(
+                liveMicro, p, f.directionBlend, 1.0, _lightAppearance ? 1 : 0, 0);
+            sx *= (CGFloat)microOpt.scaleX;
+            sy *= (CGFloat)microOpt.scaleY;
+            iconScaleBreath = (CGFloat)microOpt.iconScaleDelta;
+            extraRimOpacity = fmax(extraRimOpacity, microOpt.rimOpacity);
+        }
         dx = (CGFloat)f.shellX;
-        dy = (CGFloat)(11.0 * p + f.shellY * 0.72 + softOver * 3.8);
-        glassAlpha = (CGFloat)(1.0 - 0.12 * p);
+        dy = (CGFloat)((shape.capsuleCenterY - rest.size.height * 0.5) + f.shellY);
+        glassAlpha = (CGFloat)(1.0 - 0.08 * p);
         _capsuleContainer.alpha = glassAlpha;
         _capsuleContainer.userInteractionEnabled = YES;
         _siriaiLineLayer.opacity = 0.0f;
@@ -508,7 +540,7 @@ static const CGFloat kDKInsDockIconSide = 25.0;
 
     // 3. 无遮罩动态边缘高光同步（随触点 highlightX 滑动，绝不断裂或延迟）
     CGFloat activity = (CGFloat)fmin(1.0, f.highlight) * glassAlpha;
-    float baseRim = (float)(activity * (_siriaiMode ? 0.26 : 0.38));
+    float baseRim = (float)fmax(activity * (_siriaiMode ? 0.26 : 0.42), extraRimOpacity * glassAlpha);
     float topSheen = (float)(0.70 + 0.27 * tanh(2.0 * f.strain));
     float topOp = baseRim * topSheen;
     float botOp = baseRim * (1.40f - topSheen);
@@ -537,7 +569,7 @@ static const CGFloat kDKInsDockIconSide = 25.0;
     CGFloat pillY = (CGFloat)(f.pillLagY / MAX(0.25, sy));
     _selectionPill.layer.sublayerTransform = CATransform3DMakeTranslation(pillX, pillY, 0.0);
 
-    // 5. 内部图标按距触点远近产生柔性双轴滞后（仅作用于 imageView.layer，点击区域 btn.frame 丝毫不变！）
+    // 5. 内部图标按距触点远近产生柔性双轴滞后与轻呼吸（仅作用于 imageView.layer，点击区域 btn.frame 丝毫不变！）
     NSUInteger btnCount = _buttons.count;
     for (NSUInteger i = 0; i < btnCount; i++) {
         UIButton *btn = _buttons[i];
@@ -545,7 +577,11 @@ static const CGFloat kDKInsDockIconSide = 25.0;
         double distWeight = 1.0 - 0.45 * fabs(slot01 - f.originX);
         CGFloat ix = (CGFloat)(f.iconLagX * distWeight / MAX(0.25, sx));
         CGFloat iy = (CGFloat)(f.iconLagY * distWeight / MAX(0.25, sy));
-        btn.imageView.layer.sublayerTransform = CATransform3DMakeTranslation(ix, iy, 0.0);
+        CATransform3D iconT = CATransform3DMakeTranslation(ix, iy, 0.0);
+        if (fabs(iconScaleBreath - 1.0) > 0.0005) {
+            iconT = CATransform3DScale(iconT, iconScaleBreath, iconScaleBreath, 1.0);
+        }
+        btn.imageView.layer.sublayerTransform = iconT;
     }
 
     [CATransaction commit];

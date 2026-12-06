@@ -136,10 +136,41 @@ static UIViewController *DKInsFindChildVCOfClass(UIViewController *root, Class c
     return nil;
 }
 
-static BOOL DKInsInvokeSingleTapGesture(UIGestureRecognizer *gesture) {
+static __weak UIGestureRecognizer *gDKInsSyntheticLocGR = nil;
+static __weak UIView *gDKInsSyntheticLocAnchor = nil;
+static CGPoint (*gDKOrigGestureLocationInView)(id, SEL, UIView *) = NULL;
+
+static CGPoint DKInsSwizzledGestureLocationInView(UIGestureRecognizer *self, SEL _cmd, UIView *view) {
+    if (__builtin_expect(gDKInsSyntheticLocGR == self, 0)) {
+        UIView *anchor = gDKInsSyntheticLocAnchor;
+        if (anchor) {
+            CGPoint center = CGPointMake(CGRectGetMidX(anchor.bounds), CGRectGetMidY(anchor.bounds));
+            return (!view || view == anchor) ? center : [anchor convertPoint:center toView:view];
+        }
+    }
+    return gDKOrigGestureLocationInView ? gDKOrigGestureLocationInView(self, _cmd, view) : CGPointZero;
+}
+
+static void DKInsInstallSyntheticGestureLocHookOnce(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Method m = class_getInstanceMethod(UIGestureRecognizer.class, @selector(locationInView:));
+        if (m) {
+            gDKOrigGestureLocationInView = (CGPoint (*)(id, SEL, UIView *))method_getImplementation(m);
+            method_setImplementation(m, (IMP)DKInsSwizzledGestureLocationInView);
+        }
+    });
+}
+
+static BOOL DKInsInvokeSingleTapGestureFiltered(UIGestureRecognizer *gesture,
+                                                UIView *anchor,
+                                                BOOL (^filter)(id target, SEL action),
+                                                NSString **matchedDescOut) {
+    if (matchedDescOut) *matchedDescOut = nil;
     if (!gesture) return NO;
     id targets = DKInsSafeValue(gesture, @"_targets");
     if (![targets isKindOfClass:NSArray.class]) return NO;
+    DKInsInstallSyntheticGestureLocHookOnce();
     BOOL invoked = NO;
     for (id pair in (NSArray *)targets) {
         id target = nil;
@@ -154,18 +185,39 @@ static BOOL DKInsInvokeSingleTapGesture(UIGestureRecognizer *gesture) {
             }
         }
         if (target && action && [target respondsToSelector:action]) {
+            if (filter && !filter(target, action)) continue;
             NSMethodSignature *sig = [target methodSignatureForSelector:action];
             if (!sig) continue;
-            if (sig.numberOfArguments == 2) {
-                ((void (*)(id, SEL))objc_msgSend)(target, action);
-                invoked = YES;
-            } else if (sig.numberOfArguments == 3) {
-                ((void (*)(id, SEL, id))objc_msgSend)(target, action, gesture);
-                invoked = YES;
+            UIGestureRecognizer *prevGR = gDKInsSyntheticLocGR;
+            UIView *prevAnchor = gDKInsSyntheticLocAnchor;
+            gDKInsSyntheticLocGR = gesture;
+            gDKInsSyntheticLocAnchor = anchor ?: gesture.view;
+            @try {
+                if (sig.numberOfArguments == 2) {
+                    ((void (*)(id, SEL))objc_msgSend)(target, action);
+                    invoked = YES;
+                } else if (sig.numberOfArguments == 3) {
+                    const char *argType = [sig getArgumentTypeAtIndex:2];
+                    if (argType && argType[0] == '@') {
+                        ((void (*)(id, SEL, id))objc_msgSend)(target, action, gesture);
+                        invoked = YES;
+                    }
+                }
+            } @finally {
+                gDKInsSyntheticLocGR = prevGR;
+                gDKInsSyntheticLocAnchor = prevAnchor;
+            }
+            if (invoked && matchedDescOut && !*matchedDescOut) {
+                *matchedDescOut = [NSString stringWithFormat:@"%@.%@",
+                                   NSStringFromClass([target class]), NSStringFromSelector(action)];
             }
         }
     }
     return invoked;
+}
+
+static BOOL DKInsInvokeSingleTapGesture(UIGestureRecognizer *gesture) {
+    return DKInsInvokeSingleTapGestureFiltered(gesture, gesture.view, nil, NULL);
 }
 
 BOOL DKInsInvokeNativeTapOnView(UIView *view) {
@@ -539,40 +591,103 @@ static void DKInsPauseBackgroundReelsPlayersInFeed(AWEFeedContainerViewControlle
     }
 }
 
+static BOOL DKInsTrySwitchXTabSubchannel(UIViewController *xtab, NSString *targetTabID) {
+    if (!xtab || !targetTabID.length) return NO;
+    id mgr = DKInsSafeValue(xtab, @"manager");
+    NSArray<id> *receivers = mgr ? @[ mgr, xtab ] : @[ xtab ];
+    for (id recv in receivers) {
+        for (NSString *selName in @[ @"switchToChannelWithTabId:", @"switchToTabWithId:", @"selectChannelWithTabId:", @"switchSelectedChannelWithTabId:" ]) {
+            SEL sel = NSSelectorFromString(selName);
+            if (![recv respondsToSelector:sel]) continue;
+            NSMethodSignature *sig = [recv methodSignatureForSelector:sel];
+            if (!sig || sig.numberOfArguments != 3) continue;
+            const char *argType = [sig getArgumentTypeAtIndex:2];
+            if (!argType || argType[0] != '@') continue;
+            ((void (*)(id, SEL, id))objc_msgSend)(recv, sel, targetTabID);
+            return YES;
+        }
+        for (NSString *selName in @[ @"switchToChannelWithTabId:params:", @"hpSwitchToTab:callerId:" ]) {
+            SEL sel = NSSelectorFromString(selName);
+            if (![recv respondsToSelector:sel]) continue;
+            NSMethodSignature *sig = [recv methodSignatureForSelector:sel];
+            if (!sig || sig.numberOfArguments != 4) continue;
+            const char *a2 = [sig getArgumentTypeAtIndex:2];
+            const char *a3 = [sig getArgumentTypeAtIndex:3];
+            if (!a2 || a2[0] != '@' || !a3 || a3[0] != '@') continue;
+            id arg3 = [selName containsString:@"callerId"] ? (id)@"dye.ins.home" : (id)nil;
+            ((void (*)(id, SEL, id, id))objc_msgSend)(recv, sel, targetTabID, arg3);
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static void DKInsScheduleHomeThemeResync(AWEFeedContainerViewController *feed, BOOL pauseReels) {
+    __weak AWEFeedContainerViewController *weakFeed = feed;
+    void (^syncOnce)(void) = ^{
+        AWEFeedContainerViewController *f = weakFeed;
+        if (f && pauseReels && DKInsIsShowingDoubleColumnInFeed(f)) {
+            DKInsPauseBackgroundReelsPlayersInFeed(f);
+            DKInsRestoreHomeDoubleColumnScrollIfNeeded(f);
+        }
+        DKInstagramTopBarSyncChannelState();
+        DKInstagramDockSyncSelection();
+        DKInstagramTopBarSetHidden(NO, YES);
+    };
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.10 * NSEC_PER_SEC)), dispatch_get_main_queue(), syncOnce);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.32 * NSEC_PER_SEC)), dispatch_get_main_queue(), syncOnce);
+}
+
 static BOOL DKInsEnsureXTabDoubleColumnSquare(AWEFeedContainerViewController *feed) {
     if (!feed) return NO;
     if (DKInsIsShowingDoubleColumnInFeed(feed)) return YES;
-    // 优先通过已验证的首页频道切换接口切到原生双列瀑布流 homepage_square（AWEFeedNewDoubleColumnViewController）。
-    SEL switchSel = NSSelectorFromString(@"hpSwitchToTab:callerId:");
-    if ([feed respondsToSelector:switchSel]) {
-        ((void (*)(id, SEL, id, id))objc_msgSend)(feed, switchSel, @"homepage_square", @"dye.ins.home");
+
+    // 1. 先确保主容器处于「推荐」XTab（homepage_hot_container，原生双列瀑布流 AWEFeedNewDoubleColumnViewController 挂在其下）。
+    NSString *curCh = DKInsCurrentFeedChannelID(feed);
+    if (!DKInsChannelIDIsReels(curCh)) {
+        DKInsSwitchFeedChannel(feed,
+                               @[ @"homepage_hot_container", @"homepage_hot", @"homepage_recommend" ],
+                               @[ @"homepage_hot" ],
+                               @[ @"推荐" ]);
         if (DKInsIsShowingDoubleColumnInFeed(feed)) return YES;
     }
-    // 若当前在 homepage_hot_container 的 XTab 容器中，先确保在主 XTab，再切子频道 homepage_square。
-    DKInsSwitchFeedChannel(feed,
-                           @[ @"homepage_hot_container", @"homepage_hot" ],
-                           @[ @"homepage_hot" ],
-                           @[ @"推荐" ]);
-    if ([feed respondsToSelector:switchSel]) {
-        ((void (*)(id, SEL, id, id))objc_msgSend)(feed, switchSel, @"homepage_square", @"dye.ins.home");
-        if (DKInsIsShowingDoubleColumnInFeed(feed)) return YES;
-    }
-    // 尝试 XTab 容器子频道真实切换（仅当该控制器确实实现明确切换方法时，绝不盲调未知 selector）。
+
     Class xtabCls = NSClassFromString(@"AWEHPXTabChannelViewController");
     UIViewController *xtab = (xtabCls && feed.currentViewController)
         ? DKInsFindChildVCOfClass(feed.currentViewController, xtabCls, 3) : nil;
-    if (xtab) {
-        SEL selectTabSel = NSSelectorFromString(@"switchToTabWithId:");
-        if ([xtab respondsToSelector:selectTabSel]) {
-            ((void (*)(id, SEL, id))objc_msgSend)(xtab, selectTabSel, @"homepage_square");
-            if (DKInsIsShowingDoubleColumnInFeed(feed)) return YES;
+
+    // 2. 尝试通过 AWEHPXTabChannelViewController / AWEHPXTabChannelManager 显式子频道接口切换到 homepage_square。
+    if (xtab && DKInsTrySwitchXTabSubchannel(xtab, @"homepage_square") && DKInsIsShowingDoubleColumnInFeed(feed)) {
+        gInsLastHomeSource = @"AWEHPXTabChannelViewController(homepage_square)";
+        return YES;
+    }
+
+    // 3. 抖音 41.x 原生路径：在「推荐」单列下调用 -[AWEFeedContainerViewController handleTabBarDidSingleClick]，
+    //    与用户在原生抖音点击底部「首页」进入双列瀑布流完全同一入口（含主题过渡、预加载与转场动画）。
+    SEL singleClickSel = NSSelectorFromString(@"handleTabBarDidSingleClick");
+    if ([feed respondsToSelector:singleClickSel]) {
+        BOOL handled = ((BOOL (*)(id, SEL))objc_msgSend)(feed, singleClickSel);
+        if (DKInsIsShowingDoubleColumnInFeed(feed)) {
+            gInsLastHomeSource = @"AWEFeedNewDoubleColumnViewController(singleClick)";
+            return YES;
         }
-        SEL subSwitchSel = NSSelectorFromString(@"hpSwitchToTab:callerId:");
-        if ([xtab respondsToSelector:subSwitchSel]) {
-            ((void (*)(id, SEL, id, id))objc_msgSend)(xtab, subSwitchSel, @"homepage_square", @"dye.ins.home");
-            if (DKInsIsShowingDoubleColumnInFeed(feed)) return YES;
+        if (handled && xtab != nil) {
+            // 部分过渡带微延迟（animateDelayTime）在下一帧挂载子控制器；不误报未开放，由后续帧完成浅色主题同步。
+            gInsLastHomeSource = @"AWEFeedNewDoubleColumnViewController(singleClick.async)";
+            return YES;
         }
     }
+
+    // 4. 兜底：部分版本把 homepage_square 放为顶层频道，直接尝试 hpSwitchToTab:callerId:。
+    SEL switchSel = NSSelectorFromString(@"hpSwitchToTab:callerId:");
+    if ([feed respondsToSelector:switchSel]) {
+        ((void (*)(id, SEL, id, id))objc_msgSend)(feed, switchSel, @"homepage_square", @"dye.ins.home");
+        if (DKInsIsShowingDoubleColumnInFeed(feed)) {
+            gInsLastHomeSource = @"AWEFeedNewDoubleColumnViewController(hpSwitchToTab)";
+            return YES;
+        }
+    }
+
     return DKInsIsShowingDoubleColumnInFeed(feed);
 }
 
@@ -607,20 +722,37 @@ static void DKInsRefreshDoubleColumnFeedOnly(AWEFeedContainerViewController *fee
 static void DKInsEnsureXTabSingleColumnHot(AWEFeedContainerViewController *feed) {
     if (!feed || !DKInsIsShowingDoubleColumnInFeed(feed)) return;
     // 若「推荐」XTab 当前停留在双列瀑布流（homepage_square），切回单列推荐视频流（homepage_hot）。
+    Class xtabCls = NSClassFromString(@"AWEHPXTabChannelViewController");
+    UIViewController *xtab = (xtabCls && feed.currentViewController)
+        ? DKInsFindChildVCOfClass(feed.currentViewController, xtabCls, 3) : nil;
+    if (xtab && DKInsTrySwitchXTabSubchannel(xtab, @"homepage_hot") && !DKInsIsShowingDoubleColumnInFeed(feed)) {
+        DKInsScheduleHomeThemeResync(feed, NO);
+        return;
+    }
     SEL switchSel = NSSelectorFromString(@"hpSwitchToTab:callerId:");
     if ([feed respondsToSelector:switchSel]) {
         ((void (*)(id, SEL, id, id))objc_msgSend)(feed, switchSel, @"homepage_hot", @"dye.ins.reels");
     }
-    if (!DKInsIsShowingDoubleColumnInFeed(feed)) return;
-    Class xtabCls = NSClassFromString(@"AWEHPXTabChannelViewController");
-    UIViewController *xtab = (xtabCls && feed.currentViewController)
-        ? DKInsFindChildVCOfClass(feed.currentViewController, xtabCls, 2) : nil;
+    if (!DKInsIsShowingDoubleColumnInFeed(feed)) {
+        DKInsScheduleHomeThemeResync(feed, NO);
+        return;
+    }
     if (xtab) {
         SEL swipeSwitch = NSSelectorFromString(@"updateSelectedChannelByRightSwipe:");
         if ([xtab respondsToSelector:swipeSwitch]) {
             ((void (*)(id, SEL, id))objc_msgSend)(xtab, swipeSwitch, nil);
         }
     }
+    if (!DKInsIsShowingDoubleColumnInFeed(feed)) {
+        DKInsScheduleHomeThemeResync(feed, NO);
+        return;
+    }
+    // 兜底：原生双列态下再次触发 handleTabBarDidSingleClick 即可平滑翻回单列推荐流。
+    SEL singleClickSel = NSSelectorFromString(@"handleTabBarDidSingleClick");
+    if ([feed respondsToSelector:singleClickSel]) {
+        ((BOOL (*)(id, SEL))objc_msgSend)(feed, singleClickSel);
+    }
+    DKInsScheduleHomeThemeResync(feed, NO);
 }
 
 static BOOL DKInsSwitchFeedChannel(AWEFeedContainerViewController *feed,
@@ -923,32 +1055,56 @@ BOOL DKInsRouteToHome(void) {
 
     BOOL enteredDoubleColumn = NO;
 
-    // 1. 优先接入当前账号开放的原生「经验 / 图文」双列频道（真实数据源与控制器）。
-    NSString *expResolvedID = nil;
-    NSInteger expIdx = DKInsResolveChannelIndex(feed,
-                                                @[ @"homepage_experience", @"homepage_knowledge", @"homepage_note", @"homepage_graphic" ],
-                                                @[ @"homepage_experience", @"homepage_knowledge" ],
-                                                @[ @"经验", @"图文" ],
-                                                &expResolvedID);
-    if (expIdx != NSNotFound) {
-        enteredDoubleColumn = DKInsSwitchFeedChannel(feed,
-                                                     expResolvedID.length ? @[ expResolvedID ] : @[ @"homepage_experience", @"homepage_knowledge" ],
-                                                     @[ @"homepage_experience", @"homepage_knowledge" ],
-                                                     @[ @"经验", @"图文" ]);
-        if (enteredDoubleColumn) {
-            gInsLastHomeSource = [NSString stringWithFormat:@"native_experience(%@)", expResolvedID ?: @"matched"];
+    // 1. 首选：接入抖音 41.x 原生首页双列瀑布流（推荐 XTab -> AWEFeedNewDoubleColumnViewController / homepage_square），
+    //    与用户原生点击首页进入的双列图文界面完全一致。
+    if (DKInsEnsureXTabDoubleColumnSquare(feed)) {
+        enteredDoubleColumn = YES;
+    }
+
+    // 2. 从其他底栏页（消息 / 朋友 / 我）刚切回首页时，若 AWEFeedContainerViewController 尚未完成本帧 appear，
+    //    延迟到下一帧主循环再补执行一次 XTab 双列切换，避免误弹「未开放」。
+    if (!enteredDoubleColumn && !alreadyHomeTab) {
+        Class xtabCls = NSClassFromString(@"AWEHPXTabChannelViewController");
+        BOOL hasXTab = (xtabCls && feed.currentViewController
+                        && DKInsFindChildVCOfClass(feed.currentViewController, xtabCls, 3) != nil);
+        if (hasXTab || [feed respondsToSelector:NSSelectorFromString(@"handleTabBarDidSingleClick")]) {
+            __weak AWEFeedContainerViewController *weakFeed = feed;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                AWEFeedContainerViewController *f = weakFeed;
+                if (!f) return;
+                if (DKInsEnsureXTabDoubleColumnSquare(f)) {
+                    DKInsPauseBackgroundReelsPlayersInFeed(f);
+                    DKInsRestoreHomeDoubleColumnScrollIfNeeded(f);
+                    DKInsScheduleHomeThemeResync(f, YES);
+                }
+            });
+            gInsLastHomeSource = @"AWEFeedNewDoubleColumnViewController(deferredAfterTabSwitch)";
+            if (switched) gInsHitHome++;
+            DKInsScheduleHomeThemeResync(feed, YES);
+            return YES;
         }
     }
 
-    // 2. 次选：接入抖音 41.x 原生首页双列瀑布流（homepage_square -> AWEFeedNewDoubleColumnViewController / AWEDCFeedListViewController）。
+    // 3. 次选：接入当前账号开放的原生「经验 / 图文」双列频道（真实数据源与控制器）。
     if (!enteredDoubleColumn) {
-        if (DKInsEnsureXTabDoubleColumnSquare(feed)) {
-            enteredDoubleColumn = YES;
-            gInsLastHomeSource = @"AWEFeedNewDoubleColumnViewController(homepage_square)";
+        NSString *expResolvedID = nil;
+        NSInteger expIdx = DKInsResolveChannelIndex(feed,
+                                                    @[ @"homepage_experience", @"homepage_knowledge", @"homepage_note", @"homepage_graphic" ],
+                                                    @[ @"homepage_experience", @"homepage_knowledge" ],
+                                                    @[ @"经验", @"图文" ],
+                                                    &expResolvedID);
+        if (expIdx != NSNotFound) {
+            enteredDoubleColumn = DKInsSwitchFeedChannel(feed,
+                                                         expResolvedID.length ? @[ expResolvedID ] : @[ @"homepage_experience", @"homepage_knowledge" ],
+                                                         @[ @"homepage_experience", @"homepage_knowledge" ],
+                                                         @[ @"经验", @"图文" ]);
+            if (enteredDoubleColumn) {
+                gInsLastHomeSource = [NSString stringWithFormat:@"native_experience(%@)", expResolvedID ?: @"matched"];
+            }
         }
     }
 
-    // 3. 再次兜底：若账号灰度关闭了 homepage_square，检查真实原生双列「精选」频道（AWENewMVChannelViewController）。
+    // 4. 再次兜底：若账号灰度关闭了双列推荐与经验，检查真实原生双列「精选」频道（AWENewMVChannelViewController）。
     if (!enteredDoubleColumn) {
         NSString *mvResolvedID = nil;
         NSInteger mvIdx = DKInsResolveChannelIndex(feed,
@@ -981,6 +1137,7 @@ BOOL DKInsRouteToHome(void) {
     DKInstagramTopBarSyncChannelState();
     DKInstagramDockSyncSelection();
     DKInstagramTopBarSetHidden(NO, YES);
+    DKInsScheduleHomeThemeResync(feed, YES);
     return YES;
 }
 
@@ -1411,63 +1568,377 @@ BOOL DKInsOpenMusicDetail(UIViewController *interactionVC) {
     return NO;
 }
 
+static BOOL DKInsSafeSetPropertyIfResponds(id target, NSString *setterName, id value) {
+    if (!target || !setterName.length || !value) return NO;
+    SEL sel = NSSelectorFromString(setterName);
+    if (![target respondsToSelector:sel]) return NO;
+    NSMethodSignature *sig = [target methodSignatureForSelector:sel];
+    if (!sig || sig.numberOfArguments != 3) return NO;
+    const char *t = [sig getArgumentTypeAtIndex:2];
+    if (!t) return NO;
+    if (t[0] == '@') {
+        ((void (*)(id, SEL, id))objc_msgSend)(target, sel, value);
+        return YES;
+    }
+    if ((t[0] == 'q' || t[0] == 'Q' || t[0] == 'i' || t[0] == 'I' || t[0] == 'l' || t[0] == 'L')
+        && [value respondsToSelector:@selector(longLongValue)]) {
+        ((void (*)(id, SEL, long long))objc_msgSend)(target, sel, [value longLongValue]);
+        return YES;
+    }
+    return NO;
+}
+
+static BOOL DKInsInvokeRelationManagerAction(UIViewController *interactionVC,
+                                             BOOL doFollow,
+                                             NSString **methodOut) {
+    if (methodOut) *methodOut = nil;
+    id model = DKInsModelForInteraction(interactionVC);
+    id author = DKInsSafeValue(model, @"author");
+    if (!author) return NO;
+
+    id relCtx = nil;
+    Class ctxCls = NSClassFromString(@"AWERelationContext") ?: NSClassFromString(@"AWEFollowContext");
+    if (ctxCls) {
+        @try {
+            relCtx = [[ctxCls alloc] init];
+            DKInsSafeSetPropertyIfResponds(relCtx, @"setUser:", author);
+            NSString *itemID = DKInsSafeString(model, @"itemID");
+            if (itemID.length) DKInsSafeSetPropertyIfResponds(relCtx, @"setItemID:", itemID);
+            DKInsSafeSetPropertyIfResponds(relCtx, @"setEnterFrom:", @"homepage_hot");
+            DKInsSafeSetPropertyIfResponds(relCtx, @"setReferString:", @"homepage_hot");
+            DKInsSafeSetPropertyIfResponds(relCtx, @"setFromPageType:", @0);
+            DKInsSafeSetPropertyIfResponds(relCtx, @"setChannelID:", @0);
+            DKInsSafeSetPropertyIfResponds(relCtx, @"setNeedMarkFriends:", @NO);
+        } @catch (__unused NSException *e) {
+            relCtx = nil;
+        }
+    }
+
+    // ARM64 ABI 安全回调：使用 intptr_t 参数兼容 (long long status, NSError *err) 与 (NSError *err) 两种签名，绝不误对整型执行 objc_retain。
+    __weak UIViewController *weakVC = interactionVC;
+    void (^completion)(intptr_t, intptr_t) = ^(__unused intptr_t p1, __unused intptr_t p2) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIViewController *vc = weakVC;
+            if (vc) {
+                SEL upd = NSSelectorFromString(@"updateFollowStatus");
+                if ([vc respondsToSelector:upd]) {
+                    ((void (*)(id, SEL))objc_msgSend)(vc, upd);
+                }
+            }
+            DKInstagramAuthorOverlayRefresh();
+        });
+    };
+
+    NSArray<NSString *> *clsNames = @[
+        @"AWERelationActionManager",
+        @"AWEUserActionManager",
+        @"AWEUserRelationManager",
+        @"AWEFollowActionManager",
+        @"AWERelationService",
+    ];
+
+    NSArray<NSString *> *ctxSels = doFollow
+        ? @[ @"follow:completion:", @"followWithContext:completion:", @"requireLoginAndFollow:completion:" ]
+        : @[ @"unfollow:completion:", @"unfollowWithContext:completion:" ];
+    NSArray<NSString *> *userCtxSels = doFollow
+        ? @[ @"followUser:context:completion:" ]
+        : @[ @"unfollowUser:context:completion:" ];
+    NSArray<NSString *> *userSels = doFollow
+        ? @[ @"followUser:completion:" ]
+        : @[ @"unfollowUser:completion:" ];
+
+    for (NSString *clsName in clsNames) {
+        Class cls = NSClassFromString(clsName);
+        if (!cls) continue;
+
+        NSMutableArray<id> *receivers = [NSMutableArray arrayWithObject:cls];
+        for (NSString *singSelName in @[ @"sharedInstance", @"sharedManager", @"defaultManager", @"sharedService" ]) {
+            SEL singSel = NSSelectorFromString(singSelName);
+            if ([cls respondsToSelector:singSel]) {
+                NSMethodSignature *ssig = [cls methodSignatureForSelector:singSel];
+                if (ssig && ssig.numberOfArguments == 2 && ssig.methodReturnType[0] == '@') {
+                    id inst = ((id (*)(id, SEL))objc_msgSend)(cls, singSel);
+                    if (inst && ![receivers containsObject:inst]) [receivers addObject:inst];
+                }
+            }
+        }
+
+        for (id recv in receivers) {
+            if (relCtx) {
+                for (NSString *selName in ctxSels) {
+                    SEL sel = NSSelectorFromString(selName);
+                    if (![recv respondsToSelector:sel]) continue;
+                    NSMethodSignature *sig = [recv methodSignatureForSelector:sel];
+                    if (!sig || sig.numberOfArguments != 4) continue;
+                    char rt = sig.methodReturnType[0];
+                    if (rt != 'v' && rt != 'B' && rt != 'c') continue;
+                    if ([sig getArgumentTypeAtIndex:2][0] != '@' || [sig getArgumentTypeAtIndex:3][0] != '@') continue;
+                    ((void (*)(id, SEL, id, id))objc_msgSend)(recv, sel, relCtx, completion);
+                    if (methodOut) *methodOut = [NSString stringWithFormat:@"%@.%@", clsName, selName];
+                    return YES;
+                }
+                for (NSString *selName in userCtxSels) {
+                    SEL sel = NSSelectorFromString(selName);
+                    if (![recv respondsToSelector:sel]) continue;
+                    NSMethodSignature *sig = [recv methodSignatureForSelector:sel];
+                    if (!sig || sig.numberOfArguments != 5) continue;
+                    char rt = sig.methodReturnType[0];
+                    if (rt != 'v' && rt != 'B' && rt != 'c') continue;
+                    if ([sig getArgumentTypeAtIndex:2][0] != '@'
+                        || [sig getArgumentTypeAtIndex:3][0] != '@'
+                        || [sig getArgumentTypeAtIndex:4][0] != '@') continue;
+                    ((void (*)(id, SEL, id, id, id))objc_msgSend)(recv, sel, author, relCtx, completion);
+                    if (methodOut) *methodOut = [NSString stringWithFormat:@"%@.%@", clsName, selName];
+                    return YES;
+                }
+            }
+            for (NSString *selName in userSels) {
+                SEL sel = NSSelectorFromString(selName);
+                if (![recv respondsToSelector:sel]) continue;
+                NSMethodSignature *sig = [recv methodSignatureForSelector:sel];
+                if (!sig || sig.numberOfArguments != 4) continue;
+                char rt = sig.methodReturnType[0];
+                if (rt != 'v' && rt != 'B' && rt != 'c') continue;
+                if ([sig getArgumentTypeAtIndex:2][0] != '@' || [sig getArgumentTypeAtIndex:3][0] != '@') continue;
+                ((void (*)(id, SEL, id, id))objc_msgSend)(recv, sel, author, completion);
+                if (methodOut) *methodOut = [NSString stringWithFormat:@"%@.%@", clsName, selName];
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+static BOOL DKInsIsProfileJumpingSelectorName(NSString *selLow) {
+    if (!selLow.length) return YES;
+    BOOL looksLikeProfile = [selLow containsString:@"avatar"]
+        || [selLow containsString:@"profile"]
+        || [selLow containsString:@"userdetail"]
+        || [selLow containsString:@"enteruser"]
+        || [selLow containsString:@"homepage"]
+        || [selLow containsString:@"author"]
+        || [selLow containsString:@"head"]
+        || [selLow containsString:@"live"];
+    return looksLikeProfile && ![selLow containsString:@"follow"];
+}
+
+static BOOL DKInsTryInvokeFollowGestureOnView(UIView *view,
+                                              UIView *anchor,
+                                              BOOL requireExplicitFollowName,
+                                              NSString **matchedOut) {
+    if (matchedOut) *matchedOut = nil;
+    if (!view) return NO;
+    BOOL (^filter)(id, SEL) = ^BOOL(__unused id target, SEL action) {
+        NSString *selLow = NSStringFromSelector(action).lowercaseString;
+        if (DKInsIsProfileJumpingSelectorName(selLow)) return NO;
+        if (requireExplicitFollowName && ![selLow containsString:@"follow"]) return NO;
+        return YES;
+    };
+    if ([view isKindOfClass:UIControl.class]) {
+        UIControl *ctrl = (UIControl *)view;
+        for (id target in ctrl.allTargets) {
+            for (NSString *actName in [ctrl actionsForTarget:target forControlEvent:UIControlEventTouchUpInside]) {
+                SEL act = NSSelectorFromString(actName);
+                if (!act || !filter(target, act) || ![target respondsToSelector:act]) continue;
+                NSMethodSignature *sig = [target methodSignatureForSelector:act];
+                if (!sig) continue;
+                if (sig.numberOfArguments == 2) {
+                    ((void (*)(id, SEL))objc_msgSend)(target, act);
+                    if (matchedOut) *matchedOut = [NSString stringWithFormat:@"%@.%@", NSStringFromClass([target class]), actName];
+                    return YES;
+                } else if (sig.numberOfArguments == 3 && [sig getArgumentTypeAtIndex:2][0] == '@') {
+                    ((void (*)(id, SEL, id))objc_msgSend)(target, act, ctrl);
+                    if (matchedOut) *matchedOut = [NSString stringWithFormat:@"%@.%@", NSStringFromClass([target class]), actName];
+                    return YES;
+                }
+            }
+        }
+    }
+    for (UIGestureRecognizer *gr in view.gestureRecognizers) {
+        if (![gr isKindOfClass:UITapGestureRecognizer.class]) continue;
+        UITapGestureRecognizer *tap = (UITapGestureRecognizer *)gr;
+        if (tap.numberOfTapsRequired > 1) continue;
+        NSString *desc = nil;
+        if (DKInsInvokeSingleTapGestureFiltered(tap, anchor ?: view, filter, &desc)) {
+            if (matchedOut) *matchedOut = desc ?: @"tap";
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static BOOL DKInsTryInvokeFollowMethodOnElement(id elem, UIView *followView, NSString **matchedOut) {
+    if (matchedOut) *matchedOut = nil;
+    if (!elem) return NO;
+    NSArray<NSString *> *knownSels = @[
+        @"didClickFollowPromptView", @"didClickFollowPromptView:",
+        @"onFollowPromptViewClicked:", @"onFollowPromptViewClicked",
+        @"onFollowButtonClicked:", @"onFollowButtonClicked",
+        @"handleFollowTap:", @"clickFollowButton:",
+        @"followUserAction", @"doFollowAction", @"followUser"
+    ];
+    for (NSString *selName in knownSels) {
+        SEL sel = NSSelectorFromString(selName);
+        if (![elem respondsToSelector:sel]) continue;
+        NSMethodSignature *sig = [elem methodSignatureForSelector:sel];
+        if (!sig) continue;
+        char rt = sig.methodReturnType[0];
+        if (rt != 'v' && rt != 'B' && rt != 'c') continue;
+        if (sig.numberOfArguments == 2) {
+            ((void (*)(id, SEL))objc_msgSend)(elem, sel);
+            if (matchedOut) *matchedOut = [NSString stringWithFormat:@"%@.%@", NSStringFromClass([elem class]), selName];
+            return YES;
+        } else if (sig.numberOfArguments == 3 && [sig getArgumentTypeAtIndex:2][0] == '@') {
+            ((void (*)(id, SEL, id))objc_msgSend)(elem, sel, followView);
+            if (matchedOut) *matchedOut = [NSString stringWithFormat:@"%@.%@", NSStringFromClass([elem class]), selName];
+            return YES;
+        }
+    }
+    // 动态扫描实例方法中显式以 click/tap/action 命名的纯关注方法（严格排除 avatar/profile/unfollow/setter）。
+    unsigned int mCount = 0;
+    Method *methods = class_copyMethodList([elem class], &mCount);
+    if (methods) {
+        SEL chosen = NULL;
+        for (unsigned int i = 0; i < mCount; i++) {
+            SEL sel = method_getName(methods[i]);
+            NSString *low = NSStringFromSelector(sel).lowercaseString;
+            if (![low containsString:@"follow"]) continue;
+            if ([low containsString:@"unfollow"] || [low containsString:@"status"] || [low containsString:@"update"]
+                || [low containsString:@"refresh"] || [low containsString:@"check"] || [low containsString:@"show"]
+                || [low containsString:@"hide"] || [low containsString:@"remove"] || [low containsString:@"reset"]
+                || [low containsString:@"config"] || [low containsString:@"track"] || [low containsString:@"log"]
+                || [low containsString:@"didfinish"] || [low containsString:@"avatar"] || [low containsString:@"profile"]
+                || [low containsString:@"animation"] || [low containsString:@"lottie"] || [low containsString:@"icon"]
+                || [low containsString:@"frame"] || [low containsString:@"layout"] || [low hasPrefix:@"set"]
+                || [low hasPrefix:@"get"] || [low hasPrefix:@"is"] || [low hasPrefix:@"has"]
+                || [low hasPrefix:@"can"] || [low hasPrefix:@"should"]) {
+                continue;
+            }
+            if (!([low containsString:@"click"] || [low containsString:@"tap"]
+                  || [low containsString:@"action"] || [low containsString:@"dofollow"])) {
+                continue;
+            }
+            NSMethodSignature *sig = [elem methodSignatureForSelector:sel];
+            if (!sig) continue;
+            char rt = sig.methodReturnType[0];
+            if (rt != 'v' && rt != 'B' && rt != 'c') continue;
+            if (sig.numberOfArguments == 2
+                || (sig.numberOfArguments == 3 && [sig getArgumentTypeAtIndex:2][0] == '@')) {
+                chosen = sel;
+                break;
+            }
+        }
+        free(methods);
+        if (chosen) {
+            NSMethodSignature *sig = [elem methodSignatureForSelector:chosen];
+            if (sig.numberOfArguments == 2) ((void (*)(id, SEL))objc_msgSend)(elem, chosen);
+            else ((void (*)(id, SEL, id))objc_msgSend)(elem, chosen, followView);
+            if (matchedOut) {
+                *matchedOut = [NSString stringWithFormat:@"%@.%@",
+                               NSStringFromClass([elem class]), NSStringFromSelector(chosen)];
+            }
+            return YES;
+        }
+    }
+    return NO;
+}
+
 BOOL DKInsTriggerFollowToggle(UIViewController *interactionVC, BOOL currentlyFollowed) {
     if (!interactionVC) return NO;
     UIView *root = interactionVC.viewIfLoaded;
 
     if (!currentlyFollowed) {
-        // 1. 未关注 → 优先触发原生 AWEPlayInteractionFollowPromptView 的真实关注点击手势（完整保留网络请求、失败回滚与广播）
+        // 严禁跳转到作者主页！仅执行真实原生关注链路。
         Class followCls = NSClassFromString(@"AWEPlayInteractionFollowPromptView");
-        UIView *followView = (followCls && root) ? DKInsFindViewOfClass(root, followCls, 10) : nil;
-        if (followView && DKInsInvokeNativeTapOnView(followView)) {
-            gInsHitFollow++;
-            gInsLastFollowMethod = @"AWEPlayInteractionFollowPromptView.tap";
-            return YES;
-        }
-        // 2. 兜底调用右侧头像元素 AWEPlayInteractionUserAvatarOptElementElement 的关注方法
-        UIView *rightStack = DKInsSafeValue(interactionVC, @"rightContainerView");
-        id avatarElem = DKInsFindElementInStack(rightStack, @"AWEPlayInteractionUserAvatarOptElementElement")
-            ?: DKInsFindElementInStack(rightStack, @"AWEPlayInteractionUserAvatarElement");
-        if (avatarElem) {
-            for (NSString *selName in @[ @"didClickFollowPromptView", @"onFollowButtonClicked:", @"followUserAction", @"doFollowAction" ]) {
-                SEL sel = NSSelectorFromString(selName);
-                if ([avatarElem respondsToSelector:sel]) {
-                    NSMethodSignature *sig = [avatarElem methodSignatureForSelector:sel];
-                    if (sig.numberOfArguments == 2) ((void (*)(id, SEL))objc_msgSend)(avatarElem, sel);
-                    else if (sig.numberOfArguments == 3) ((void (*)(id, SEL, id))objc_msgSend)(avatarElem, sel, followView);
-                    gInsHitFollow++;
-                    gInsLastFollowMethod = [NSString stringWithFormat:@"AvatarElement.%@", selName];
-                    return YES;
+        UIView *followView = (followCls && root) ? DKInsFindViewOfClass(root, followCls, 12) : nil;
+
+        // 定位内部真正标注 a11y="关注" 的子视图与 "+" 图标锚点（避开上方与头像重叠的 {0,0} 区域）。
+        UIView *followChild = nil;
+        UIView *plusAnchor = nil;
+        for (UIView *sub in followView.subviews) {
+            if ([sub.accessibilityLabel containsString:@"关注"]) {
+                followChild = sub;
+                for (UIView *g in sub.subviews) {
+                    if ([g isKindOfClass:UIImageView.class] && !CGRectIsEmpty(g.bounds)) {
+                        plusAnchor = g;
+                        break;
+                    }
                 }
+                break;
             }
         }
+        if (!plusAnchor) plusAnchor = followChild ?: followView;
+
+        // 若右侧头像行因精简开关被置 hidden=YES，临时以 alpha=0 无痕解隐再复原，防止宿主点击校验因 hidden 拦截。
+        UIView *hiddenAncestor = nil;
+        CGFloat savedAlpha = 1.0;
+        for (UIView *p = followView.superview; p && p != root; p = p.superview) {
+            if (p.isHidden) {
+                hiddenAncestor = p;
+                savedAlpha = p.alpha;
+                p.alpha = 0.0;
+                p.hidden = NO;
+                break;
+            }
+        }
+
+        NSString *matched = nil;
+        @try {
+            // 1. 优先命中带显式 "follow" 回调名的原生关注手势（且由中心坐标锚定在 "+" 图标，绝不以 (0,0) 误触发头像主页）。
+            if (followChild && DKInsTryInvokeFollowGestureOnView(followChild, plusAnchor, YES, &matched)) {
+                gInsHitFollow++;
+                gInsLastFollowMethod = [NSString stringWithFormat:@"followChild(%@)", matched];
+                return YES;
+            }
+            if (followView && DKInsTryInvokeFollowGestureOnView(followView, plusAnchor, YES, &matched)) {
+                gInsHitFollow++;
+                gInsLastFollowMethod = [NSString stringWithFormat:@"followView(%@)", matched];
+                return YES;
+            }
+
+            // 2. 其次直接调用右侧头像元素的显式纯关注方法（过滤所有 avatar/profile 跳转选择器）。
+            UIView *rightStack = DKInsSafeValue(interactionVC, @"rightContainerView");
+            id avatarElem = DKInsFindElementInStack(rightStack, @"AWEPlayInteractionUserAvatarOptElementElement")
+                ?: DKInsFindElementInStack(rightStack, @"AWEPlayInteractionUserAvatarElement");
+            if (avatarElem && DKInsTryInvokeFollowMethodOnElement(avatarElem, followView, &matched)) {
+                gInsHitFollow++;
+                gInsLastFollowMethod = matched;
+                return YES;
+            }
+
+            // 3. 再次直接走抖音原生关系管理器（AWERelationActionManager / AWEUserActionManager）关注接口，
+            //    纯网络关注请求，绝无可能跳转到作者主页。
+            if (DKInsInvokeRelationManagerAction(interactionVC, YES, &matched)) {
+                gInsHitFollow++;
+                gInsLastFollowMethod = matched;
+                return YES;
+            }
+
+            // 4. 最终兜底：调用 a11y="关注" 子视图上的非头像点击手势（坐标精确落在 "+" 图标中心）。
+            if (followChild && DKInsTryInvokeFollowGestureOnView(followChild, plusAnchor, NO, &matched)) {
+                gInsHitFollow++;
+                gInsLastFollowMethod = [NSString stringWithFormat:@"followChild.any(%@)", matched];
+                return YES;
+            }
+        } @finally {
+            if (hiddenAncestor) {
+                hiddenAncestor.hidden = YES;
+                hiddenAncestor.alpha = savedAlpha;
+            }
+        }
+        DKInsShowLightweightToast(interactionVC, @"关注请求暂不可用");
+        return NO;
     } else {
-        // 已关注 → 优先尝试真实原生取消关注接口；若需宿主二次确认则直接跳转原生作者主页进行真实取关管理，绝不只改文字。
-        id model = DKInsModelForInteraction(interactionVC);
-        id author = DKInsSafeValue(model, @"author");
-        Class relMgrCls = NSClassFromString(@"AWEUserActionManager") ?: NSClassFromString(@"AWERelationActionManager");
-        SEL unfollowSel = NSSelectorFromString(@"unfollowUser:completion:");
-        if (author && relMgrCls && [relMgrCls respondsToSelector:unfollowSel]) {
-            ((void (*)(id, SEL, id, id))objc_msgSend)(relMgrCls, unfollowSel, author, ^(__unused NSError *err) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    SEL upd = NSSelectorFromString(@"updateFollowStatus");
-                    if ([interactionVC respondsToSelector:upd]) {
-                        ((void (*)(id, SEL))objc_msgSend)(interactionVC, upd);
-                    }
-                });
-            });
+        // 已关注 → 仅走真实原生取消关注接口，绝不跳转作者主页。
+        NSString *matched = nil;
+        if (DKInsInvokeRelationManagerAction(interactionVC, NO, &matched)) {
             gInsHitFollow++;
-            gInsLastFollowMethod = [NSString stringWithFormat:@"%@.unfollowUser:completion:", NSStringFromClass(relMgrCls)];
+            gInsLastFollowMethod = matched;
             return YES;
         }
-        // 兜底弹出系统确认并打开真实作者主页（确保用户能真正执行原生取关，不伪造本地状态）。
-        if (DKInsOpenAuthorProfile(interactionVC)) {
-            gInsHitFollow++;
-            gInsLastFollowMethod = @"OpenAuthorProfileForUnfollow";
-            return YES;
-        }
+        DKInsShowLightweightToast(interactionVC, @"当前版本暂不支持快捷取消关注");
+        return NO;
     }
-    return NO;
 }
 
 NSString *DKInsBridgeDiagnostics(void) {

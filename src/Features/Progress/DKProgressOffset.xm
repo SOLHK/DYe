@@ -32,6 +32,7 @@
 #import "DKInteractionAppearance.h"
 #import "DKRelatedBarOffset.h"
 #import "DKGlassTabBar.h"
+#import "DKInstagramStyle.h"
 #import "DKTabBarCollapse.h"
 #import "DKVideoFeedTable.h"
 #import "DKProgressDockGeometry.h"
@@ -106,6 +107,7 @@ static void DKProgressOffsetNotifySyncObservers(UIViewController *page) {
 @property (nonatomic) CGFloat progressHeight;
 @property (nonatomic) CGFloat upperBottom;
 @property (nonatomic) CGFloat nativeUpperBottom;
+@property (nonatomic) CGFloat authorTargetBottom;
 @end
 @implementation DKProgressDockRecord
 @end
@@ -272,6 +274,12 @@ static DKProgressDockRecord *DKProgressDockRegister(AWEPlayInteractionViewContro
     return record;
 }
 
+static BOOL DKProgressDockSpacingActive(void) {
+    return DKTabBarCollapseUsesFeedMotion(DKTabBarCollapseCurrentSide())
+        || DKInstagramBottomDockActive()
+        || DKGlassTabBarActive();
+}
+
 static BOOL DKProgressDockInMotion(DKProgressDockRecord *record) {
     return DKGlassTabBarFeedMotionBusy() || record.table.dragging || record.table.decelerating;
 }
@@ -321,6 +329,7 @@ static void DKProgressOffsetClearDock(DKProgressDockRecord *record, UIView *root
     record.progressHeight = 0;
     record.upperBottom = NAN;
     record.nativeUpperBottom = NAN;
+    record.authorTargetBottom = NAN;
     record.dirtyLanes = DKFeedDockLaneAll;
     record.hasMeasuredGeometry = NO;
     record.prewarmed = NO;
@@ -571,9 +580,20 @@ static void DKProgressOffsetSyncDock(UIView *root, BOOL entering, BOOL pagingSet
     }
     CGFloat textLift = isfinite(upper) ? upper - target : 0;
     record.upperBottom = record.text.contentBottom - textLift;
+    record.authorTargetBottom = target;
     [record.text applyWithLift:textLift];
     DKProgressOffsetNotifySyncObservers(page);
     if (page.isDisplaying) DKProgressDockSample(record);
+}
+
+BOOL DKProgressOffsetAuthorTargetBottomForPage(UIViewController *page, CGFloat *outBottom) {
+    if (outBottom) *outBottom = NAN;
+    UIView *root = page.viewIfLoaded;
+    if (!root) return NO;
+    DKProgressDockRecord *record = objc_getAssociatedObject(root, &kDKProgressDockRecordKey);
+    if (!record || !record.managed || !isfinite(record.authorTargetBottom)) return NO;
+    if (outBottom) *outBottom = record.authorTargetBottom;
+    return YES;
 }
 
 static BOOL DKProgressOffsetRootActiveOnScreen(UIView *root, DKProgressDockRecord *record) {
@@ -646,7 +666,7 @@ static BOOL DKProgressOffsetRootInPrewarmBand(UIView *root, DKProgressDockRecord
 
 NSUInteger DKProgressOffsetPrewarmIdleNow(NSUInteger maxCount) {
     if (!NSThread.isMainThread || gDKProgressDockRefreshing || maxCount == 0) return 0;
-    if (DKGlassTabBarFeedMotionBusy() || !DKTabBarCollapseUsesFeedMotion(DKTabBarCollapseCurrentSide())) return 0;
+    if (DKGlassTabBarFeedMotionBusy() || !DKProgressDockSpacingActive()) return 0;
     if (!gDKProgressDockRoots.count) return 0;
     NSUInteger warmed = 0;
     for (UIView *root in gDKProgressDockRoots.allObjects) {
@@ -710,7 +730,7 @@ static void DKProgressOffsetStopIdlePrewarmObserver(void) {
 
 static void DKProgressOffsetScheduleIdlePrewarm(void) {
     if (!NSThread.isMainThread || gDKProgressIdlePrewarmObserver) return;
-    if (!gDKProgressDockRoots.count || !DKTabBarCollapseUsesFeedMotion(DKTabBarCollapseCurrentSide())) return;
+    if (!gDKProgressDockRoots.count || !DKProgressDockSpacingActive()) return;
     gDKProgressIdlePrewarmObserver = CFRunLoopObserverCreateWithHandler(
         kCFAllocatorDefault, kCFRunLoopBeforeWaiting, true, 2000000,
         ^(__unused CFRunLoopObserverRef observer, __unused CFRunLoopActivity activity) {
@@ -747,7 +767,7 @@ static void DKProgressOffsetFeedDidScroll(UITableView *table, BOOL settled) {
         if (record.table == table && (settled || record.deferredDockSync)
             && DKProgressOffsetRootActiveOnScreen(root, record)) { needsPass = YES; break; }
     }
-    if (needsPass && DKTabBarCollapseUsesFeedMotion(DKTabBarCollapseCurrentSide())) DKProgressOffsetRefreshRecords(table, settled);
+    if (needsPass && DKProgressDockSpacingActive()) DKProgressOffsetRefreshRecords(table, settled);
     if (settled) DKProgressOffsetScheduleIdlePrewarm();
 }
 
@@ -755,7 +775,7 @@ static void DKProgressOffsetSyncSinglePageNow(AWEPlayInteractionViewController *
     if (!NSThread.isMainThread || gDKProgressDockRefreshing || !page) return;
     UIView *root = page.viewIfLoaded;
     if (!root || !root.window) return;
-    if (!DKTabBarCollapseUsesFeedMotion(DKTabBarCollapseCurrentSide())) return;
+    if (!DKProgressDockSpacingActive()) return;
     DKProgressDockRecord *record = DKProgressDockRegister(page);
     if (!record) return;
     gDKProgressDockRefreshing = YES;
@@ -778,7 +798,7 @@ void DKProgressOffsetPreparePageBeforeDisplay(UIViewController *page) {
     AWEPlayInteractionViewController *interaction = (AWEPlayInteractionViewController *)page;
     UIView *root = interaction.viewIfLoaded;
     if (!root || !root.window) return;
-    if (!DKTabBarCollapseUsesFeedMotion(DKTabBarCollapseCurrentSide())) return;
+    if (!DKProgressDockSpacingActive()) return;
     DKProgressDockRecord *record = DKProgressDockRegister(interaction);
     if (!record) return;
     if (!record.hasMeasuredGeometry || record.dirtyLanes != DKFeedDockLaneNone) {

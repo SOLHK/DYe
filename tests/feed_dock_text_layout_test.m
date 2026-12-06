@@ -193,12 +193,12 @@ static void applySample(DKFeedDockTextLayout *layout, FeedTextFixture *fixture, 
     fixture.dock.layer.cornerRadius = dockHeight * 0.5;
     fixture.track.frame = CGRectMake(12.0, geometry.progressTop, width - 24.0, 4.0);
     [layout applyWithLift:geometry.automaticRelatedLift];
-    expect(near(CGRectGetMinY(fixture.dock.frame) - CGRectGetMaxY(fixture.track.frame), 12.0),
-           @"UIKit progress track stays 12pt above the Dock");
+    expect(near(CGRectGetMinY(fixture.dock.frame) - CGRectGetMaxY(fixture.track.frame), DKProgressDockGap),
+           @"UIKit progress track stays DKProgressDockGap above the Dock");
     CGFloat upper = fmax(CGRectGetMaxY(renderedText(fixture, FeedTextCollection)),
                          CGRectGetMaxY(renderedText(fixture, FeedTextNextEpisode)));
-    expect(near(CGRectGetMinY(fixture.track.frame) - upper, 12.0),
-           @"UIKit measured related text stays 12pt above the progress track");
+    expect(near(CGRectGetMinY(fixture.track.frame) - upper, DKProgressDockGap),
+           @"UIKit measured related text stays DKProgressDockGap above the progress track");
 }
 
 static void logAndCapture(NSMutableString *output, NSURL *directory, FeedTextFixture *fixture, DKFeedDockTextLayout *layout,
@@ -452,8 +452,10 @@ static void checkNoRelatedSpacing(UIView *stage) {
                 CGRect countInk = [count convertRect:DKFeedDockTextDrawingRect(count) toView:root];
                 CGFloat inkBottom = fmax(CGRectGetMaxY(captionInk), CGRectGetMaxY(countInk));
                 expect(CGRectIsEmpty(CGRectIntersection(captionInk, countInk)), @"left and right content remain separate without a collection");
-                expect(near(spacing.progressTop - inkBottom, 12) && near(dockTop - spacing.progressBottom, 12),
-                       @"content and physical Dock keep a 12pt gap on each side of the actual track");
+                expect(near(spacing.progressTop - inkBottom, DKProgressDockGap) && near(dockTop - spacing.progressBottom, DKProgressDockGap),
+                       @"content and physical Dock keep symmetric DKProgressDockGap on each side of the actual track");
+                expect(near(spacing.progressTop - CGRectGetMaxY(captionInk), DKProgressDockGap),
+                       @"left caption stays symmetrically aligned above the track even if right rail extends lower");
                 expect(near(CGRectGetHeight(captionInk), CGRectGetHeight(captionNative)), @"native UIKit text height remains mode-independent");
             }
         }

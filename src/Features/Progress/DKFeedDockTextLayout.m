@@ -383,6 +383,7 @@ static CGFloat DKFeedDockRowLift(DKFeedDockTextRow *row, DKFeedDockTextRow *lowe
 @property (nonatomic, weak) UIView *related;
 @property (nonatomic, copy) NSArray<DKFeedDockTextRow *> *rows;
 @property (nonatomic) CGFloat appliedLift;
+@property (nonatomic) CGFloat leftGapCorrection;
 @property (nonatomic) BOOL needsRowPlacement;
 @property (nonatomic) CGFloat rootWidth;
 @end
@@ -401,6 +402,33 @@ static void DKFeedDockRecordTiming(CFTimeInterval start) {
     uint64_t us = (uint64_t)llround(elapsed * 1e6);
     gDKTextLayoutMetrics.totalMeasureUs += us;
     if (us > gDKTextLayoutMetrics.maxMeasureUs) gDKTextLayoutMetrics.maxMeasureUs = us;
+}
+
+static CGFloat DKFeedDockLeftGapCorrection(NSArray<DKFeedDockTextRow *> *rows, CGFloat contentBottom) {
+    if (!isfinite(contentBottom)) return 0.0;
+    BOOL hasRelated = NO, hasLeft = NO, hasRight = NO;
+    CGFloat leftBottom = NAN;
+    CGFloat leftMaxX = -CGFLOAT_MAX;
+    CGFloat rightMinX = CGFLOAT_MAX;
+    for (DKFeedDockTextRow *row in rows) {
+        CGFloat rowBottom = CGRectGetMaxY(row.drawing) - row.lift;
+        if (row.laneIndex == 0) {
+            hasRelated = YES;
+        } else if (row.laneIndex == 1) {
+            hasLeft = YES;
+            leftBottom = isfinite(leftBottom) ? MAX(leftBottom, rowBottom) : rowBottom;
+            leftMaxX = MAX(leftMaxX, CGRectGetMaxX(row.drawing));
+        } else if (row.laneIndex == 2) {
+            hasRight = YES;
+            rightMinX = MIN(rightMinX, CGRectGetMinX(row.drawing));
+        }
+    }
+    // 无底部相关栏目且左右两栏水平完全分离时：若右侧互动栏比左侧文案更靠下，
+    // 补齐左侧文案底边到同一基准，确保进度条上方与下方间距严格一致（不出现上宽下窄）。
+    if (hasRelated || !hasLeft || !hasRight || leftMaxX >= rightMinX - 2.0) return 0.0;
+    CGFloat gap = contentBottom - leftBottom;
+    if (gap <= 0.01) return 0.0;
+    return MIN(18.0, gap);
 }
 
 static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *rows) {
@@ -575,6 +603,7 @@ static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *
     _rows = rows;
     _rootWidth = rootWidth;
     _contentBottom = DKFeedDockSolveRowClearance(rows);
+    _leftGapCorrection = DKFeedDockLeftGapCorrection(rows, _contentBottom);
     _isConservative = NO;
     _needsRowPlacement = YES;
     if (reusedLanes > 0 && measuredLanes > 0) gDKTextLayoutMetrics.partialLaneMeasures++;
@@ -626,6 +655,7 @@ static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *
     _rows = rows;
     _rootWidth = CGRectGetWidth(root.bounds);
     _contentBottom = DKFeedDockSolveRowClearance(rows);
+    _leftGapCorrection = DKFeedDockLeftGapCorrection(rows, _contentBottom);
     _isConservative = YES;
     _needsRowPlacement = YES;
     gDKTextLayoutMetrics.conservativeFallbacks++;
@@ -646,7 +676,7 @@ static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *
 - (void)applyWithLift:(CGFloat)lift {
     _appliedLift = lift;
     if (_related.superview == _root) DKAdjustSetDockTranslation(_related, -lift);
-    if (_left.superview == _root) DKAdjustSetDockTranslation(_left, -lift);
+    if (_left.superview == _root) DKAdjustSetDockTranslation(_left, -lift + _leftGapCorrection);
     if (_right.superview == _root) DKAdjustSetDockTranslation(_right, -lift);
     if (!_needsRowPlacement) return;
     _needsRowPlacement = NO;
@@ -674,6 +704,7 @@ static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *
     }
     _rows = nil;
     _contentBottom = NAN;
+    _leftGapCorrection = 0;
     _isConservative = NO;
     _rootWidth = 0;
     _appliedLift = 0;
@@ -683,10 +714,12 @@ static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *
 - (NSString *(^)(void))geometryDescriptionSnapshot {
     NSArray<DKFeedDockTextRow *> *rows = _rows;
     CGFloat lift = _appliedLift;
+    CGFloat leftCorr = _leftGapCorrection;
     return ^{
         NSMutableString *text = [NSMutableString string];
         for (DKFeedDockTextRow *row in rows) {
-            CGRect rect = CGRectOffset(row.drawing, 0, -row.lift - lift);
+            CGFloat extra = (row.laneIndex == 1) ? leftCorr : 0.0;
+            CGRect rect = CGRectOffset(row.drawing, 0, -row.lift - lift + extra);
             [text appendFormat:@"\n      %@/%@ xywh=%@ fragments=%lu relativeLift=%.3f",
                 @[@"related", @"left", @"right"][row.laneIndex], NSStringFromClass(row.viewClass),
                 NSStringFromCGRect(rect), (unsigned long)row.fragments.count, row.lift];

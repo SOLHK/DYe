@@ -62,6 +62,9 @@ BOOL DKInstagramCleansRightAvatarMusic(void);
 /// 底部 Instagram 风格作者信息区（真实头像 + 用户名 + 真实关注/取消关注 + 真实音乐 + 两行可展开文案）。
 BOOL DKInstagramAuthorOverlayActive(void);
 
+/// Instagram 作者信息区内显示「关注」按钮（可在「Instagram风」设置页单独开关，默认开启）。
+BOOL DKInstagramShowsFollowButton(void);
+
 /// 底部 Instagram 深色磨砂玻璃五栏导航（Home / Reels / Direct / Search / Profile）。
 BOOL DKInstagramBottomDockActive(void);
 

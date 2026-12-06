@@ -4,8 +4,9 @@
 
 #include <math.h>
 
-// Keep the line outside the Dock's existing 10pt extended touch region.
-static const double DKProgressDockGap = 12.0;
+// Keep symmetric breathing room above and below the track while staying
+// outside the Dock's tightened 6pt top touch margin and preventing high float.
+static const double DKProgressDockGap = 8.0;
 
 // The host may round its slider or revise its native inset after the first
 // stable layout. Compute an absolute visual correction from its actual edge.

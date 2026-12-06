@@ -3,10 +3,12 @@
 //  DYKiller / Dye
 //
 //  INS 播放器控制升级与统一播放器静音管理器实现：
-//   - 中央半透明玻璃播放按钮：严格基于真实播放器状态（绝不靠按钮自身显示状态反推）
-//   - 独立圆形静音按钮：仅控制当前播放器音频输出，绝不改动系统音量，不触发播放/暂停
-//   - 统一静音管理器：区分真实静音态、记忆偏好、会话静音、作品/播放器实例切换、直播/广告/图文配乐/合集与后台恢复
-//   - 抑制原生居中暂停图标：仅在 INS 玻璃播放按钮激活时通过独立透明度通道压制，关闭后无损复原
+//   - 中央半透明玻璃播放按钮：严格基于「当前 cell 真实用户暂停态」（pauseBySingleClick / isPausedByUserClick / pauseIcon.isStatePaused），
+//     绝不把起播缓冲、后台/离屏 cell stop、或评论区开合误判为暂停；
+//   - 原生暂停图标抑制：直接 Hook AWEAwemePlayVideoPauseIcon 施加 additive -1.0 合成层透明锁（零闪现、不污染宿主 alpha 逻辑、
+//     关闭开关后无损还原），彻底杜绝「两个暂停按钮同时出现」；
+//   - 独立圆形静音按钮：仅控制当前播放器音频输出，绝不改动系统音量，不触发播放/暂停；
+//   - 统一静音管理器：区分真实静音态、记忆偏好、会话静音、作品/播放器实例切换、直播/广告/图文配乐/合集与后台恢复。
 //
 
 #import "DKInstagramPlayerControls.h"
@@ -28,14 +30,17 @@
 #import <objc/runtime.h>
 
 static NSString *const kDKInsNativePauseOwner = @"ins.native.pause";
+static NSString *const kDKInsPauseIconHoldAnimKey = @"DYe.insPauseIconHold";
 static char kDKInsControlsViewKey;
 static char kDKInsOriginalVolumeKey;
 static char kDKInsSuppressedPauseViewsKey;
+static char kDKInsCellUserPausedKey;
 
 static DKPlayerMuteState gDKMuteState;
 static BOOL gDKMuteStateInited = NO;
 static __weak UIViewController *gDKActiveInteractionVC = nil;
 static NSHashTable<UIViewController *> *gDKMountedInteractionVCs = nil;
+static NSHashTable<UIView *> *gDKSeenPauseIcons = nil;
 static NSUInteger gDKAutoHideGeneration = 0;
 static NSString *gDKLastMuteBinding = @"none";
 static NSString *gDKLastPlayResumeMethod = @"none";
@@ -66,14 +71,27 @@ static id DKInsSafeKVC(id obj, NSString *key) {
     @try { return [obj valueForKey:key]; } @catch (__unused NSException *e) { return nil; }
 }
 
-#pragma mark - 播放器对象链与真实状态 / ABI 校验静音读写
+static BOOL DKInsReadBoolMethod(id obj, NSString *selName, BOOL *foundOut) {
+    if (foundOut) *foundOut = NO;
+    if (!obj || !selName.length) return NO;
+    SEL sel = NSSelectorFromString(selName);
+    Class cls = object_getClass(obj);
+    if (DKFilterMethod(cls, sel, "B", @[]) || DKFilterMethod(cls, sel, "c", @[])) {
+        if (foundOut) *foundOut = YES;
+        @try { return ((BOOL (*)(id, SEL))objc_msgSend)(obj, sel); }
+        @catch (__unused NSException *e) {}
+    }
+    return NO;
+}
+
+#pragma mark - 播放器对象链与同 Cell 兄弟控制器精确定位（绝不跨 Cell 串扰）
 
 static UIViewController *DKInsFindMergeOrVideoVC(UIViewController *interactionVC) {
     if (!interactionVC) return nil;
-    // 向上或向兄弟查找对应的 AWEDPlayerViewController_Merge / AWEPlayVideoViewController
     Class mergeCls = NSClassFromString(@"AWEDPlayerViewController_Merge");
     Class leafCls = NSClassFromString(@"AWEPlayVideoViewController");
-    for (UIViewController *p = interactionVC.parentViewController; p; p = p.parentViewController) {
+    NSInteger depth = 0;
+    for (UIViewController *p = interactionVC.parentViewController; p && depth < 3; p = p.parentViewController, depth++) {
         if ((mergeCls && [p isKindOfClass:mergeCls]) || (leafCls && [p isKindOfClass:leafCls])) {
             return p;
         }
@@ -87,21 +105,82 @@ static UIViewController *DKInsFindMergeOrVideoVC(UIViewController *interactionVC
     return nil;
 }
 
+static UIViewController *DKInsFindSiblingInteractionVC(UIViewController *playerVC) {
+    if (!playerVC) return nil;
+    Class interCls = NSClassFromString(@"AWEPlayInteractionViewController");
+    if (!interCls) return nil;
+    if ([playerVC isKindOfClass:interCls]) return playerVC;
+
+    // 优先检查宿主直接引用的交互控制器（仅当其确实为 AWEPlayInteractionViewController）
+    for (NSString *selName in @[ @"currentInteractionController", @"interactionController", @"interactionDelegate" ]) {
+        id candidate = DKFilterObject(playerVC, NSSelectorFromString(selName));
+        if (candidate && [candidate isKindOfClass:interCls]) return candidate;
+    }
+
+    // 在同一 Cell 容器（向上最多 3 层）内查找兄弟 AWEPlayInteractionViewController，严禁跨 Cell 借用全局 VC！
+    NSInteger depth = 0;
+    for (UIViewController *p = playerVC.parentViewController; p && depth < 3; p = p.parentViewController, depth++) {
+        if ([p isKindOfClass:interCls]) return p;
+        for (UIViewController *child in p.childViewControllers) {
+            if (child == playerVC) continue;
+            if ([child isKindOfClass:interCls]) return child;
+            for (UIViewController *grand in child.childViewControllers) {
+                if ([grand isKindOfClass:interCls]) return grand;
+            }
+        }
+    }
+    return nil;
+}
+
+static UIViewController *DKInsFindInteractionForPauseIcon(UIView *pauseIcon) {
+    if (!pauseIcon) return nil;
+    Class interCls = NSClassFromString(@"AWEPlayInteractionViewController");
+    Class mergeCls = NSClassFromString(@"AWEDPlayerViewController_Merge");
+    Class leafCls = NSClassFromString(@"AWEPlayVideoViewController");
+    for (UIResponder *r = pauseIcon.nextResponder; r; r = r.nextResponder) {
+        if ([r isKindOfClass:UIViewController.class]) {
+            UIViewController *vc = (UIViewController *)r;
+            if (interCls && [vc isKindOfClass:interCls]) return vc;
+            if ((mergeCls && [vc isKindOfClass:mergeCls]) || (leafCls && [vc isKindOfClass:leafCls])) {
+                return DKInsFindSiblingInteractionVC(vc);
+            }
+            UIViewController *sib = DKInsFindSiblingInteractionVC(vc);
+            if (sib) return sib;
+        }
+    }
+    return nil;
+}
+
+static BOOL DKInsInteractionIsVisibleInViewport(UIViewController *interactionVC) {
+    UIView *root = interactionVC.viewIfLoaded;
+    UIWindow *window = root.window;
+    if (!window || root.isHidden || root.alpha <= 0.01 || CGRectIsEmpty(root.bounds)) return NO;
+    CGRect inWin = [root convertRect:root.bounds toView:window];
+    CGRect inter = CGRectIntersection(inWin, window.bounds);
+    if (CGRectIsEmpty(inter)) return NO;
+    return CGRectGetHeight(inter) >= CGRectGetHeight(window.bounds) * 0.35;
+}
+
 static NSArray *DKInsCollectPlayerTargets(UIViewController *interactionVC, id hintPlayer) {
     NSMutableArray *targets = [NSMutableArray arrayWithCapacity:6];
     void (^add)(id) = ^(id obj) {
         if (obj && ![targets containsObject:obj]) [targets addObject:obj];
     };
-    add(hintPlayer);
     UIViewController *holder = DKInsFindMergeOrVideoVC(interactionVC);
     if (holder) {
+        add(holder);
         id leaf = DKFilterObject(holder, NSSelectorFromString(@"playerViewController"));
         add(leaf);
-        add(holder);
         id pc = DKFilterObject(leaf ?: holder, NSSelectorFromString(@"playerController"));
         add(pc);
         id engine = DKFilterObject(pc, NSSelectorFromString(@"videoEngine"));
         add(engine);
+    }
+    if (hintPlayer) {
+        add(hintPlayer);
+        id pc = DKFilterObject(hintPlayer, NSSelectorFromString(@"playerController"));
+        add(pc);
+        add(DKFilterObject(pc, NSSelectorFromString(@"videoEngine")));
     }
     id directPlayer = DKInsSafeKVC(interactionVC, @"videoDelegate") ?: DKInsSafeKVC(interactionVC, @"playerController");
     add(directPlayer);
@@ -112,22 +191,64 @@ static NSArray *DKInsCollectPlayerTargets(UIViewController *interactionVC, id hi
     return targets;
 }
 
-static BOOL DKInsReadRealPlayingState(UIViewController *interactionVC, id hintPlayer, BOOL *knownOut) {
+/// 严格判断「当前 cell 是否处于用户主动点击暂停态」：
+/// 只采信真实用户暂停语义（pauseBySingleClick / isPausedByUserClick / isPausedVideoByHand / pauseIcon.isStatePaused），
+/// 绝不把起播缓冲 (!isPlaying)、视频循环瞬态或评论区开关误判为暂停！
+static BOOL DKInsReadUserPausedState(UIViewController *interactionVC, id hintPlayer, BOOL *knownOut) {
     if (knownOut) *knownOut = NO;
     NSArray *targets = DKInsCollectPlayerTargets(interactionVC, hintPlayer);
+    BOOL sawIndicator = NO;
+
     for (id obj in targets) {
-        Class cls = object_getClass(obj);
-        if (DKFilterMethod(cls, @selector(isPlaying), "B", @[]) || DKFilterMethod(cls, @selector(isPlaying), "c", @[])) {
-            if (knownOut) *knownOut = YES;
-            return ((BOOL (*)(id, SEL))objc_msgSend)(obj, @selector(isPlaying));
+        BOOL found = NO;
+        BOOL val = DKInsReadBoolMethod(obj, @"isPausedByUserClick", &found);
+        if (found) {
+            sawIndicator = YES;
+            if (val) {
+                if (knownOut) *knownOut = YES;
+                return YES;
+            }
         }
-        SEL pausedByHand = NSSelectorFromString(@"isPausedByUserClick");
-        if (DKFilterMethod(cls, pausedByHand, "B", @[]) || DKFilterMethod(cls, pausedByHand, "c", @[])) {
-            if (knownOut) *knownOut = YES;
-            return !((BOOL (*)(id, SEL))objc_msgSend)(obj, pausedByHand);
+        val = DKInsReadBoolMethod(obj, @"pauseBySingleClick", &found);
+        if (found) {
+            sawIndicator = YES;
+            if (val) {
+                if (knownOut) *knownOut = YES;
+                return YES;
+            }
+        }
+        val = DKInsReadBoolMethod(obj, @"isPausedVideoByHand", &found);
+        if (found) {
+            sawIndicator = YES;
+            if (val) {
+                if (knownOut) *knownOut = YES;
+                return YES;
+            }
+        }
+        id pauseIcon = DKFilterObject(obj, NSSelectorFromString(@"pauseIcon"));
+        if (pauseIcon) {
+            BOOL iconFound = NO;
+            BOOL iconPaused = DKInsReadBoolMethod(pauseIcon, @"isStatePaused", &iconFound);
+            if (iconFound) {
+                sawIndicator = YES;
+                if (iconPaused) {
+                    if (knownOut) *knownOut = YES;
+                    return YES;
+                }
+            }
         }
     }
-    return YES;
+
+    if (sawIndicator) {
+        if (knownOut) *knownOut = YES;
+        return NO;
+    }
+    NSNumber *cached = objc_getAssociatedObject(interactionVC, &kDKInsCellUserPausedKey);
+    if (cached) {
+        if (knownOut) *knownOut = YES;
+        return cached.boolValue;
+    }
+    return NO;
 }
 
 static DKPlayerContentKind DKInsClassifyContentKind(id model) {
@@ -151,8 +272,10 @@ static id DKInsResolveMuteTarget(NSArray *targets, SEL *setterOut, char *argType
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         boolPairs = @[
-            @[ @"setMuted:", @"isMuted" ],
             @[ @"setMute:", @"mute" ],
+            @[ @"setMute:", @"isMute" ],
+            @[ @"setMuted:", @"isMuted" ],
+            @[ @"setMuted:", @"isMute" ],
             @[ @"setMute:", @"isMuted" ],
             @[ @"setIsMuted:", @"isMuted" ],
         ];
@@ -161,7 +284,7 @@ static id DKInsResolveMuteTarget(NSArray *targets, SEL *setterOut, char *argType
         ];
     });
 
-    // 1. 优先使用专用 BOOL 静音接口（TTVideoEngine / IESVideoPlayer / AVPlayer 均无损保留原音量）
+    // 1. 优先使用专用 BOOL 静音接口（AWEDPlayerViewController_Merge / TTVideoEngine / IESVideoPlayer 均无损保留原音量）
     for (id obj in targets) {
         Class cls = object_getClass(obj);
         for (NSArray<NSString *> *pair in boolPairs) {
@@ -261,83 +384,107 @@ static BOOL DKInsWriteTargetMuted(id target, SEL setter, char argType, SEL gette
 
 static BOOL DKInsResumeRealPlayer(UIViewController *interactionVC) {
     NSArray *targets = DKInsCollectPlayerTargets(interactionVC, nil);
+    // 1. 优先调用原生带状态同步的恢复方法（自动清除 pauseBySingleClick / isPausedByUserClick 与 pauseIcon）
     for (id obj in targets) {
         Class cls = object_getClass(obj);
-        if (DKFilterMethod(cls, @selector(play), "v", @[])) {
-            ((void (*)(id, SEL))objc_msgSend)(obj, @selector(play));
-            gDKLastPlayResumeMethod = [NSString stringWithFormat:@"%@.play", NSStringFromClass(cls)];
-            return YES;
+        for (NSString *selName in @[ @"feed_playWithAnimation", @"playWithAnimation" ]) {
+            SEL sel = NSSelectorFromString(selName);
+            if (DKFilterMethod(cls, sel, "v", @[])) {
+                @try {
+                    ((void (*)(id, SEL))objc_msgSend)(obj, sel);
+                    gDKLastPlayResumeMethod = [NSString stringWithFormat:@"%@.%@", NSStringFromClass(cls), selName];
+                    return YES;
+                } @catch (__unused NSException *e) {}
+            }
         }
+    }
+    // 2. 次选：先清零用户暂停标志并隐藏 pauseIcon，再调用兼容 BOOL/void 返回类型的 play
+    for (id obj in targets) {
+        Class cls = object_getClass(obj);
+        BOOL isBoolPlay = DKFilterMethod(cls, @selector(play), "B", @[]) || DKFilterMethod(cls, @selector(play), "c", @[]);
+        BOOL isVoidPlay = !isBoolPlay && DKFilterMethod(cls, @selector(play), "v", @[]);
+        if (!isBoolPlay && !isVoidPlay) continue;
+        @try {
+            SEL clearClick = NSSelectorFromString(@"updatePauseBySingleClick:");
+            if (DKFilterMethod(cls, clearClick, "v", @[@"B"]) || DKFilterMethod(cls, clearClick, "v", @[@"c"])) {
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(obj, clearClick, NO);
+            }
+            SEL clearUser = NSSelectorFromString(@"setIsPausedByUserClick:");
+            if (DKFilterMethod(cls, clearUser, "v", @[@"B"]) || DKFilterMethod(cls, clearUser, "v", @[@"c"])) {
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(obj, clearUser, NO);
+            }
+            SEL hideIcon = NSSelectorFromString(@"hidePauseIcon");
+            if (DKFilterMethod(cls, hideIcon, "v", @[])) {
+                ((void (*)(id, SEL))objc_msgSend)(obj, hideIcon);
+            }
+            if (isBoolPlay) {
+                ((BOOL (*)(id, SEL))objc_msgSend)(obj, @selector(play));
+            } else {
+                ((void (*)(id, SEL))objc_msgSend)(obj, @selector(play));
+            }
+            gDKLastPlayResumeMethod = [NSString stringWithFormat:@"%@.play(%s)", NSStringFromClass(cls), isBoolPlay ? "BOOL" : "void"];
+            return YES;
+        } @catch (__unused NSException *e) {}
     }
     return NO;
 }
 
 #pragma mark - 原生居中暂停图标抑制与还原（严禁重复显示两个播放按钮）
 
+static void DKInsApplyNativePauseIconHold(UIView *pauseIcon, BOOL hold) {
+    if (!pauseIcon) return;
+    if (!gDKSeenPauseIcons) gDKSeenPauseIcons = [NSHashTable weakObjectsHashTable];
+    [gDKSeenPauseIcons addObject:pauseIcon];
+    CALayer *layer = pauseIcon.layer;
+    if (!layer) return;
+    if (hold) {
+        if (![layer animationForKey:kDKInsPauseIconHoldAnimKey]) {
+            CABasicAnimation *op = [CABasicAnimation animationWithKeyPath:@"opacity"];
+            op.additive = YES;
+            op.fromValue = op.toValue = @(-1.0);
+            op.duration = 0.0;
+            op.fillMode = kCAFillModeForwards;
+            op.removedOnCompletion = NO;
+            [layer addAnimation:op forKey:kDKInsPauseIconHoldAnimKey];
+        }
+    } else {
+        [layer removeAnimationForKey:kDKInsPauseIconHoldAnimKey];
+    }
+}
+
 static void DKInsRestoreSuppressedPauseViews(UIViewController *interactionVC) {
     NSHashTable<UIView *> *set = objc_getAssociatedObject(interactionVC, &kDKInsSuppressedPauseViewsKey);
     for (UIView *v in set.allObjects) {
+        DKInsApplyNativePauseIconHold(v, NO);
         DKAdjustPresentationAlphaForOwner(v, kDKInsNativePauseOwner, 1.0);
     }
     [set removeAllObjects];
 }
 
-static BOOL DKInsLooksLikeNativePauseIcon(UIView *v, UIView *root, UIView *ourOverlay) {
-    if (!v || v == root || v == ourOverlay || [v isDescendantOfView:ourOverlay]) return NO;
-    if (v.isHidden || v.alpha < 0.01) return NO;
-    NSString *cls = NSStringFromClass(v.class);
-    BOOL tokenMatch = ([cls rangeOfString:@"PauseIcon" options:NSCaseInsensitiveSearch].location != NSNotFound)
-        || ([cls rangeOfString:@"PauseImage" options:NSCaseInsensitiveSearch].location != NSNotFound)
-        || ([cls rangeOfString:@"PlayPauseIcon" options:NSCaseInsensitiveSearch].location != NSNotFound);
-    if (tokenMatch) return YES;
-
-    if ([v isKindOfClass:UIImageView.class] && ((UIImageView *)v).image != nil) {
-        CGRect f = [v convertRect:v.bounds toView:root];
-        CGFloat bw = CGRectGetWidth(f), bh = CGRectGetHeight(f);
-        if (bw >= 28.0 && bw <= 116.0 && bh >= 28.0 && bh <= 116.0 && fabs(bw - bh) <= 18.0) {
-            CGFloat dx = fabs(CGRectGetMidX(f) - CGRectGetMidX(root.bounds));
-            CGFloat dy = fabs(CGRectGetMidY(f) - CGRectGetMidY(root.bounds));
-            if (dx <= 26.0 && dy <= 44.0) {
-                // 确保不是进度条或作者头像组件
-                if ([cls rangeOfString:@"Avatar" options:NSCaseInsensitiveSearch].location == NSNotFound
-                    && [cls rangeOfString:@"Cover" options:NSCaseInsensitiveSearch].location == NSNotFound) {
-                    return YES;
-                }
-            }
-        }
-    }
-    return NO;
-}
-
-static void DKInsSuppressNativePauseIcons(UIViewController *interactionVC, UIView *ourOverlay, BOOL suppress) {
-    if (!interactionVC || !interactionVC.isViewLoaded) return;
+static void DKInsSuppressNativePauseIcons(UIViewController *interactionVC, BOOL suppress) {
+    if (!interactionVC) return;
     if (!suppress) {
         DKInsRestoreSuppressedPauseViews(interactionVC);
         return;
     }
-    UIView *root = interactionVC.view;
     NSHashTable<UIView *> *set = objc_getAssociatedObject(interactionVC, &kDKInsSuppressedPauseViewsKey);
     if (!set) {
         set = [NSHashTable weakObjectsHashTable];
         objc_setAssociatedObject(interactionVC, &kDKInsSuppressedPauseViewsKey, set, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    // 扫描交互容器及其直接父容器（部分版本暂停图标挂载在视频容器视图层）
-    NSMutableArray<UIView *> *roots = [NSMutableArray arrayWithObject:root];
-    if (root.superview && root.superview != root.window) [roots addObject:root.superview];
-    for (UIView *scanRoot in roots) {
-        NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:scanRoot];
-        NSUInteger visited = 0;
-        while (stack.count > 0 && visited < 80) {
-            UIView *cur = stack.lastObject;
-            [stack removeLastObject];
-            visited++;
-            if (cur == ourOverlay) continue;
-            if (DKInsLooksLikeNativePauseIcon(cur, root, ourOverlay)) {
-                [set addObject:cur];
-                DKAdjustPresentationAlphaForOwner(cur, kDKInsNativePauseOwner, 0.0);
-                continue;
-            }
-            for (UIView *sub in cur.subviews) [stack addObject:sub];
+    // 直接通过兄弟 AWEDPlayerViewController_Merge / AWEPlayVideoViewController 的 pauseIcon 属性施加合成层压制
+    UIViewController *holder = DKInsFindMergeOrVideoVC(interactionVC);
+    if (holder) {
+        id icon = DKFilterObject(holder, NSSelectorFromString(@"pauseIcon"));
+        if ([icon isKindOfClass:UIView.class]) {
+            [set addObject:icon];
+            DKInsApplyNativePauseIconHold((UIView *)icon, YES);
+        }
+        id leaf = DKFilterObject(holder, NSSelectorFromString(@"playerViewController"));
+        id leafIcon = leaf ? DKFilterObject(leaf, NSSelectorFromString(@"pauseIcon")) : nil;
+        if ([leafIcon isKindOfClass:UIView.class]) {
+            [set addObject:leafIcon];
+            DKInsApplyNativePauseIconHold((UIView *)leafIcon, YES);
         }
     }
 }
@@ -372,6 +519,9 @@ static CGRect DKInsDetectVideoRectInInteraction(UIViewController *interactionVC)
     return root.bounds;
 }
 
+static void DKInsSyncControlsForInteraction(UIViewController *interactionVC, id hintPlayer,
+                                            BOOL hasExplicitPause, BOOL explicitPaused, BOOL animated);
+
 static void DKInsScheduleMuteAutoHide(UIViewController *interactionVC) {
     if (!gDKMuteState.controlsTemporarilyAwake || gDKMuteState.isPaused) return;
     double remain = gDKMuteState.tempAwakeUntil - CACurrentMediaTime();
@@ -384,7 +534,8 @@ static void DKInsScheduleMuteAutoHide(UIViewController *interactionVC) {
         if (!vc || !vc.isViewLoaded) return;
         DKInstagramPlayerControlsView *overlay = objc_getAssociatedObject(vc, &kDKInsControlsViewKey);
         if (!overlay) return;
-        DKPlayerControlPresentation pres = DKPlayerMuteEvaluatePresentation(&gDKMuteState, gDKMuteState.isPaused, CACurrentMediaTime());
+        BOOL cellPaused = [objc_getAssociatedObject(vc, &kDKInsCellUserPausedKey) boolValue];
+        DKPlayerControlPresentation pres = DKPlayerMuteEvaluatePresentation(&gDKMuteState, cellPaused ? 1 : 0, CACurrentMediaTime());
         BOOL wantPlay = DKInstagramPlayerControlsActive() && pres.showPlayButton;
         [overlay applyShowPlay:wantPlay showMute:(pres.showMuteButton != 0) muted:(pres.displayMutedIcon != 0) animated:YES];
     });
@@ -401,7 +552,7 @@ static DKInstagramPlayerControlsView *DKInsEnsureControlsOverlay(UIViewControlle
             [overlay removeFromSuperview];
             objc_setAssociatedObject(interactionVC, &kDKInsControlsViewKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        DKInsSuppressNativePauseIcons(interactionVC, nil, NO);
+        DKInsSuppressNativePauseIcons(interactionVC, NO);
         return nil;
     }
 
@@ -413,7 +564,10 @@ static DKInstagramPlayerControlsView *DKInsEnsureControlsOverlay(UIViewControlle
         overlay.onTapPlay = ^{
             UIViewController *vc = weakVC;
             if (!vc) return;
-            DKInsResumeRealPlayer(vc);
+            if (DKInsResumeRealPlayer(vc)) {
+                objc_setAssociatedObject(vc, &kDKInsCellUserPausedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                DKInsSyncControlsForInteraction(vc, nil, YES, NO, YES);
+            }
         };
         overlay.onTapMute = ^{
             UIViewController *vc = weakVC;
@@ -435,7 +589,8 @@ static DKInstagramPlayerControlsView *DKInsEnsureControlsOverlay(UIViewControlle
                     [NSUserDefaults.standardUserDefaults setBool:(gDKMuteState.userPreferredMuted != 0)
                                                           forKey:DKKeyPlayerMuteSavedState];
                 }
-                pres = DKPlayerMuteEvaluatePresentation(&gDKMuteState, gDKMuteState.isPaused, CACurrentMediaTime());
+                BOOL cellPaused = [objc_getAssociatedObject(vc, &kDKInsCellUserPausedKey) boolValue];
+                pres = DKPlayerMuteEvaluatePresentation(&gDKMuteState, cellPaused ? 1 : 0, CACurrentMediaTime());
             }
             DKInstagramPlayerControlsView *ov = objc_getAssociatedObject(vc, &kDKInsControlsViewKey);
             BOOL wantPlay = DKInstagramPlayerControlsActive() && pres.showPlayButton;
@@ -468,6 +623,19 @@ static void DKInsSyncControlsForInteraction(UIViewController *interactionVC, id 
     DKInstagramPlayerControlsView *overlay = DKInsEnsureControlsOverlay(interactionVC);
     if (!overlay) return;
 
+    // 只要 INS 播放按钮开启，即刻压制本 cell 原生 AWEAwemePlayVideoPauseIcon，绝不出现双暂停按钮
+    DKInsSuppressNativePauseIcons(interactionVC, DKInstagramPlayerControlsActive());
+
+    // 离屏预加载 cell 或已被滑走的旧 cell 绝不允许篡改全局活跃播放态或把播放按钮留在屏上
+    BOOL visibleOnScreen = DKInsInteractionIsVisibleInViewport(interactionVC);
+    if (!visibleOnScreen) {
+        if (!hasExplicitPause || !explicitPaused) {
+            objc_setAssociatedObject(interactionVC, &kDKInsCellUserPausedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        [overlay applyShowPlay:NO showMute:NO muted:(gDKMuteState.actualPlayerMuted != 0) animated:NO];
+        return;
+    }
+
     // 评论展开或智能纯净隐藏态时不叠显播放按钮
     if (DKCommentFullPanelOnScreen() || DKSmartCleanChromeIsHidden(interactionVC.view)) {
         [overlay applyShowPlay:NO showMute:NO muted:(gDKMuteState.actualPlayerMuted != 0) animated:NO];
@@ -484,11 +652,12 @@ static void DKInsSyncControlsForInteraction(UIViewController *interactionVC, id 
     char argType = 0, retType = 0;
     id muteTarget = DKInsResolveMuteTarget(targets, &setter, &argType, &getter, &retType);
 
-    BOOL knownPlaying = NO;
-    BOOL realPlaying = DKInsReadRealPlayingState(interactionVC, hintPlayer, &knownPlaying);
-    BOOL isPaused = hasExplicitPause ? explicitPaused : (knownPlaying ? !realPlaying : (gDKMuteState.isPaused != 0));
-    BOOL nativeMuted = muteTarget ? DKInsReadTargetMuted(muteTarget, getter, retType, gDKMuteState.actualPlayerMuted != 0) : NO;
+    BOOL knownUserPaused = NO;
+    BOOL realUserPaused = DKInsReadUserPausedState(interactionVC, hintPlayer, &knownUserPaused);
+    BOOL isPaused = hasExplicitPause ? explicitPaused : (knownUserPaused ? realUserPaused : NO);
+    objc_setAssociatedObject(interactionVC, &kDKInsCellUserPausedKey, @(isPaused), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
+    BOOL nativeMuted = muteTarget ? DKInsReadTargetMuted(muteTarget, getter, retType, gDKMuteState.actualPlayerMuted != 0) : NO;
     uint64_t playerToken = (uint64_t)(uintptr_t)(__bridge void *)(muteTarget ?: targets.firstObject);
     uint64_t workHash = DKInsHashString(awemeID);
     double now = CACurrentMediaTime();
@@ -506,7 +675,6 @@ static void DKInsSyncControlsForInteraction(UIViewController *interactionVC, id 
     }
 
     BOOL wantInsPlay = DKInstagramPlayerControlsActive() && (kind != DKPlayerContentLive) && pres.showPlayButton;
-    DKInsSuppressNativePauseIcons(interactionVC, overlay, wantInsPlay);
     [overlay applyShowPlay:wantInsPlay
                   showMute:(pres.showMuteButton != 0)
                      muted:(pres.displayMutedIcon != 0)
@@ -514,30 +682,43 @@ static void DKInsSyncControlsForInteraction(UIViewController *interactionVC, id 
     DKInsScheduleMuteAutoHide(interactionVC);
 }
 
-#pragma mark - 生命周期事件入口（由 DKSmartCleanRecall 转发，零重复 Hook）
+#pragma mark - 生命周期事件入口（由 DKSmartCleanRecall 转发）
 
 void DKInsPlayerNotifyPageAppear(UIViewController *interactionVC) {
+    // 切入新页面或评论区关闭恢复时，按真实用户暂停态同步，绝不沿用上一页残留 paused 态
     DKInsSyncControlsForInteraction(interactionVC, nil, NO, NO, NO);
 }
 
 void DKInsPlayerNotifyPageDisappear(UIViewController *interactionVC) {
     if (!interactionVC) return;
+    objc_setAssociatedObject(interactionVC, &kDKInsCellUserPausedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     DKInstagramPlayerControlsView *overlay = objc_getAssociatedObject(interactionVC, &kDKInsControlsViewKey);
     [overlay applyShowPlay:NO showMute:NO muted:(gDKMuteState.actualPlayerMuted != 0) animated:NO];
-    DKInsSuppressNativePauseIcons(interactionVC, overlay, NO);
 }
 
 void DKInsPlayerNotifyWorkSwitched(UIViewController *interactionVC, id model) {
     (void)model;
-    DKInsSyncControlsForInteraction(interactionVC, nil, NO, NO, NO);
+    if (interactionVC) {
+        objc_setAssociatedObject(interactionVC, &kDKInsCellUserPausedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    DKInsSyncControlsForInteraction(interactionVC, nil, YES, NO, NO);
 }
 
 void DKInsPlayerNotifyPause(UIViewController *interactionVC, id player) {
-    DKInsSyncControlsForInteraction(interactionVC, player, YES, YES, YES);
+    // 宿主 stop/pause 回调包含离屏切换、缓冲与评论联动，严禁无条件强置 paused=YES；
+    // 必须校验本 cell 的真实用户点击暂停态。
+    DKInsSyncControlsForInteraction(interactionVC, player, NO, NO, YES);
 }
 
 void DKInsPlayerNotifyPlay(UIViewController *interactionVC, id player, BOOL isPlaying) {
-    DKInsSyncControlsForInteraction(interactionVC, player, YES, !isPlaying, YES);
+    if (isPlaying) {
+        if (interactionVC) {
+            objc_setAssociatedObject(interactionVC, &kDKInsCellUserPausedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        DKInsSyncControlsForInteraction(interactionVC, player, YES, NO, YES);
+    } else {
+        DKInsSyncControlsForInteraction(interactionVC, player, NO, NO, YES);
+    }
 }
 
 void DKInsPlayerNotifyReady(UIViewController *interactionVC, id player) {
@@ -545,13 +726,14 @@ void DKInsPlayerNotifyReady(UIViewController *interactionVC, id player) {
 }
 
 void DKInsPlayerNotifyControllerChanged(UIViewController *playerOrMergeVC, BOOL paused) {
-    UIViewController *interactionVC = nil;
-    if ([playerOrMergeVC respondsToSelector:NSSelectorFromString(@"currentInteractionController")]) {
-        interactionVC = DKFilterObject(playerOrMergeVC, NSSelectorFromString(@"currentInteractionController"));
-    }
-    if (!interactionVC) interactionVC = gDKActiveInteractionVC;
-    if (interactionVC) {
-        DKInsSyncControlsForInteraction(interactionVC, playerOrMergeVC, YES, paused, YES);
+    // 严格只定位同一 cell 的兄弟 AWEPlayInteractionViewController，严禁退回 gDKActiveInteractionVC 导致离屏 cell 污染当前播放视频！
+    UIViewController *interactionVC = DKInsFindSiblingInteractionVC(playerOrMergeVC);
+    if (!interactionVC) return;
+    if (!paused) {
+        objc_setAssociatedObject(interactionVC, &kDKInsCellUserPausedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKInsSyncControlsForInteraction(interactionVC, playerOrMergeVC, YES, NO, YES);
+    } else {
+        DKInsSyncControlsForInteraction(interactionVC, playerOrMergeVC, NO, NO, YES);
     }
 }
 
@@ -575,6 +757,10 @@ void DKInstagramPlayerControlsRefresh(void) {
         gDKMuteState.userPreferredMuted = DKPrefBool(DKKeyPlayerMuteSavedState) ? 1 : 0;
     } else {
         gDKMuteState.userPreferredMuted = 0;
+    }
+    BOOL holdNativePause = DKInstagramPlayerControlsActive();
+    for (UIView *icon in gDKSeenPauseIcons.allObjects) {
+        DKInsApplyNativePauseIconHold(icon, holdNativePause);
     }
     for (UIViewController *vc in gDKMountedInteractionVCs.allObjects) {
         if (!DKInsShouldShowControlsOverlay()) {
@@ -602,7 +788,142 @@ NSString *DKInstagramPlayerControlsStatus(void) {
         gDKLastPlayResumeMethod];
 }
 
+#pragma mark - 原生暂停图标与用户点击暂停状态直接 Hook（根治双暂停按钮与误显）
+
+@interface AWEAwemePlayVideoPauseIcon : UIImageView
+@end
+
+%group DKInsPauseIconHooks
+%hook AWEAwemePlayVideoPauseIcon
+
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window) {
+        DKInsApplyNativePauseIconHold(self, DKInstagramPlayerControlsActive());
+    }
+}
+
+- (void)playAnimationWithPaused:(BOOL)paused duration:(double)duration {
+    DKInsApplyNativePauseIconHold(self, DKInstagramPlayerControlsActive());
+    %orig;
+    UIViewController *inter = DKInsFindInteractionForPauseIcon(self);
+    if (inter) {
+        objc_setAssociatedObject(inter, &kDKInsCellUserPausedKey, @(paused), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKInsSyncControlsForInteraction(inter, nil, YES, paused, YES);
+    }
+}
+
+- (void)playAnimationWithPaused:(BOOL)paused duration:(double)duration customPauseIcon:(id)customIcon {
+    DKInsApplyNativePauseIconHold(self, DKInstagramPlayerControlsActive());
+    %orig;
+    UIViewController *inter = DKInsFindInteractionForPauseIcon(self);
+    if (inter) {
+        objc_setAssociatedObject(inter, &kDKInsCellUserPausedKey, @(paused), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKInsSyncControlsForInteraction(inter, nil, YES, paused, YES);
+    }
+}
+
+- (void)dimissPauseIcon {
+    %orig;
+    UIViewController *inter = DKInsFindInteractionForPauseIcon(self);
+    if (inter) {
+        objc_setAssociatedObject(inter, &kDKInsCellUserPausedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKInsSyncControlsForInteraction(inter, nil, YES, NO, YES);
+    }
+}
+
+- (void)reset {
+    %orig;
+    UIViewController *inter = DKInsFindInteractionForPauseIcon(self);
+    if (inter) {
+        objc_setAssociatedObject(inter, &kDKInsCellUserPausedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKInsSyncControlsForInteraction(inter, nil, YES, NO, NO);
+    }
+}
+
+%end
+%end
+
+%group DKInsMergePlayerPauseHooks
+%hook AWEDPlayerViewController_Merge
+
+- (void)showPauseIcon {
+    id icon = DKFilterObject(self, NSSelectorFromString(@"pauseIcon"));
+    if ([icon isKindOfClass:UIView.class]) {
+        DKInsApplyNativePauseIconHold((UIView *)icon, DKInstagramPlayerControlsActive());
+    }
+    %orig;
+    UIViewController *inter = DKInsFindSiblingInteractionVC(self);
+    if (inter) {
+        objc_setAssociatedObject(inter, &kDKInsCellUserPausedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKInsSyncControlsForInteraction(inter, self, YES, YES, YES);
+    }
+}
+
+- (void)hidePauseIcon {
+    %orig;
+    UIViewController *inter = DKInsFindSiblingInteractionVC(self);
+    if (inter) {
+        objc_setAssociatedObject(inter, &kDKInsCellUserPausedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKInsSyncControlsForInteraction(inter, self, YES, NO, YES);
+    }
+}
+
+- (void)resetPauseIcon {
+    %orig;
+    UIViewController *inter = DKInsFindSiblingInteractionVC(self);
+    if (inter) {
+        objc_setAssociatedObject(inter, &kDKInsCellUserPausedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKInsSyncControlsForInteraction(inter, self, YES, NO, NO);
+    }
+}
+
+- (void)updatePauseBySingleClick:(BOOL)paused {
+    %orig;
+    UIViewController *inter = DKInsFindSiblingInteractionVC(self);
+    if (inter) {
+        objc_setAssociatedObject(inter, &kDKInsCellUserPausedKey, @(paused), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKInsSyncControlsForInteraction(inter, self, YES, paused, YES);
+    }
+}
+
+- (void)setIsPausedByUserClick:(BOOL)paused {
+    %orig;
+    UIViewController *inter = DKInsFindSiblingInteractionVC(self);
+    if (inter) {
+        objc_setAssociatedObject(inter, &kDKInsCellUserPausedKey, @(paused), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKInsSyncControlsForInteraction(inter, self, YES, paused, YES);
+    }
+}
+
+- (void)feed_playWithAnimation {
+    %orig;
+    UIViewController *inter = DKInsFindSiblingInteractionVC(self);
+    if (inter) {
+        objc_setAssociatedObject(inter, &kDKInsCellUserPausedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKInsSyncControlsForInteraction(inter, self, YES, NO, YES);
+    }
+}
+
+- (void)playWithAnimation {
+    %orig;
+    UIViewController *inter = DKInsFindSiblingInteractionVC(self);
+    if (inter) {
+        objc_setAssociatedObject(inter, &kDKInsCellUserPausedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKInsSyncControlsForInteraction(inter, self, YES, NO, YES);
+    }
+}
+
+%end
+%end
+
 %ctor {
+    if (NSClassFromString(@"AWEAwemePlayVideoPauseIcon")) {
+        %init(DKInsPauseIconHooks);
+    }
+    if (NSClassFromString(@"AWEDPlayerViewController_Merge")) {
+        %init(DKInsMergePlayerPauseHooks);
+    }
     // 从后台恢复前台时重新同步真实播放器静音态，避免宿主 AudioSession 重建导致静音失效。
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
                                                     object:nil

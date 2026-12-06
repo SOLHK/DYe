@@ -261,8 +261,22 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     expect(!authorView.expanded, @"Switching awemeID resets caption to collapsed");
     expect(authorView.followStatus == 2, @"Mutual follow status synced");
 
+    // 7a. 验证「显示关注按钮」开关可即时隐藏并恢复关注按钮
+    expect(authorView.showFollowButton == YES, @"Follow button visible by default");
+    authorView.showFollowButton = NO;
+    [authorView layoutIfNeeded];
+    expect(authorView.showFollowButton == NO, @"Follow button setting turns off cleanly");
+    authorView.showFollowButton = YES;
+    [authorView layoutIfNeeded];
+    expect(authorView.showFollowButton == YES, @"Follow button setting restores cleanly");
+
     [dock setSelectedTab:DKInsBottomTabReels animated:NO];
     [dock setDirectBadgeValue:@"99+"];
+    // 隐藏态底栏绝不拦截点击（修复二级聊天页底部输入栏被隐藏 Dock 拦截的问题）
+    dock.hidden = YES;
+    expect([dock hitTest:CGPointMake(220.0, 40.0) withEvent:nil] == nil,
+           @"Hidden INS dock passes through all touches");
+    dock.hidden = NO;
     [dock applyCollapseProgress:1.0 siriai:YES shellY:0.0];
     DKInsTopBarPose hiddenPose = DKInsTopBarComputePose(1.0, 0);
     topNav.alpha = (CGFloat)hiddenPose.alpha;

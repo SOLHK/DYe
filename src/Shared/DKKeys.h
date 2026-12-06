@@ -547,6 +547,7 @@ static NSString *const DKKeyInsVideoFullscreen       = @"DYKillerInsDisableVideo
 static NSString *const DKKeyInsRightIcons            = @"DYKillerInsDisableRightIcons";
 static NSString *const DKKeyInsRightCleanAvatarMusic = @"DYKillerInsDisableRightCleanAvatarMusic";
 static NSString *const DKKeyInsAuthorOverlay         = @"DYKillerInsDisableAuthorOverlay";
+static NSString *const DKKeyInsShowFollowButton      = @"DYKillerInsDisableShowFollowButton";
 static NSString *const DKKeyInsBottomDock            = @"DYKillerInsDisableBottomDock";
 static NSString *const DKKeyInsPlayerControls        = @"DYKillerInsDisablePlayerControls";
 

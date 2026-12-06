@@ -113,6 +113,10 @@ BOOL DKInstagramAuthorOverlayActive(void) {
     return DKInstagramStyleEnabled() && !DKPrefBool(DKKeyInsAuthorOverlay);
 }
 
+BOOL DKInstagramShowsFollowButton(void) {
+    return DKInstagramAuthorOverlayActive() && !DKPrefBool(DKKeyInsShowFollowButton);
+}
+
 BOOL DKInstagramBottomDockActive(void) {
     return DKInstagramStyleEnabled() && !DKPrefBool(DKKeyInsBottomDock);
 }
@@ -1237,6 +1241,10 @@ NSString *DKInstagramStyleStatus(void) {
 }
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    if (self.isHidden || !self.userInteractionEnabled || self.alpha < 0.01) return nil;
+    for (UIView *ancestor = self.superview; ancestor; ancestor = ancestor.superview) {
+        if (ancestor.isHidden || ancestor.alpha < 0.01) return nil;
+    }
     if (!DKSmartCleanChromeIsHidden(self)) {
         if (DKInstagramTopBarAutoHideActive() && !gInsLastPose.interactive) {
             return nil;
@@ -1336,6 +1344,14 @@ NSString *DKInstagramStyleStatus(void) {
 }
 
 - (void)slidingViewController:(id)sliding didScrollToIndex:(long long)index preIndex:(long long)preIndex {
+    %orig;
+    if (DKInstagramStyleEnabled()) {
+        DKInstagramTopBarSyncChannelState();
+        DKInstagramDockSyncSelection();
+    }
+}
+
+- (void)handleFeedXTabControllerDidFinishSelectedTab:(id)arg0 {
     %orig;
     if (DKInstagramStyleEnabled()) {
         DKInstagramTopBarSyncChannelState();

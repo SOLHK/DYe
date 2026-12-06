@@ -28,6 +28,8 @@ NSUInteger DKProgressOffsetPrewarmIdleNow(NSUInteger maxCount);
 void DKProgressOffsetPreparePageBeforeDisplay(UIViewController *page);
 /// 注册动态 Dock 文本位姿更新后的观察者（供 Instagram 作者卡等叠加层随左栈同步平移）。
 void DKProgressOffsetRegisterSyncObserver(void (^observer)(UIViewController *page));
+/// 返回该交互页紧贴进度条上方（扣除 DKProgressDockGap 后的）精确作者卡底边 Y（root 坐标系）。
+BOOL DKProgressOffsetAuthorTargetBottomForPage(UIViewController *page, CGFloat *outBottom);
 /// 紧凑 Dock 下方原生 HUD 范围外的触摸，转给同一页的真实控件。
 UIView *DKProgressOffsetDockHitTest(UIView *bar, CGPoint point, UIEvent *event);
 

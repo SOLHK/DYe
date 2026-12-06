@@ -22,10 +22,10 @@ static int close_to(double actual, double expected) {
 static void expect_balanced(DKProgressDockGeometry geometry, double dockTop,
                             double trackHeight) {
     expect(geometry.valid && geometry.hasUpper, "visible content produces valid geometry");
-    expect(close_to(dockTop - geometry.progressBottom, 12.0),
-           "track bottom stays 12pt above the visible Dock");
-    expect(close_to(geometry.progressTop - geometry.upperBottom, 12.0),
-           "related content stays 12pt above the track");
+    expect(close_to(dockTop - geometry.progressBottom, DKProgressDockGap),
+           "track bottom stays DKProgressDockGap above the visible Dock");
+    expect(close_to(geometry.progressTop - geometry.upperBottom, DKProgressDockGap),
+           "related content stays DKProgressDockGap above the track");
     expect(close_to(geometry.progressBottom - geometry.progressTop, trackHeight),
            "automatic spacing preserves native track thickness");
 }
@@ -40,26 +40,31 @@ static void expect_invalid(DKProgressDockGeometry geometry, const char *name) {
 }
 
 static void check_recorded_endpoints(void) {
-    // User's 2.0.2R1 capture: HUD bottom 873, paused track bottom 871.1,
+    // User's capture: HUD bottom 873, paused track bottom 871.1,
     // thickness 4 and visible related-search content bottom about 863pt.
     DKProgressDockGeometry expanded = DKProgressDockSolve(871.1, 4.0, 873.0, 863.0, 0.0, 0.0);
     expect_balanced(expanded, 873.0, 4.0);
-    expect(close_to(expanded.automaticProgressLift, 10.1), "expanded Dock clears the captured 1.9pt squeeze");
-    expect(close_to(expanded.progressBottom, 861.0), "expanded track bottom matches the reviewed geometry");
-    expect(close_to(expanded.upperBottom, 845.0), "expanded related content reserves the same gap");
+    expect(close_to(expanded.automaticProgressLift, 871.1 - (873.0 - DKProgressDockGap)),
+           "expanded Dock clears the captured 1.9pt squeeze with symmetric gap");
+    expect(close_to(expanded.progressBottom, 873.0 - DKProgressDockGap),
+           "expanded track bottom matches the reviewed geometry");
+    expect(close_to(expanded.upperBottom, 873.0 - 2.0 * DKProgressDockGap - 4.0),
+           "expanded related content reserves the same gap");
 
     DKProgressDockGeometry compact = DKProgressDockSolve(871.1, 4.0, 881.6, 863.0, 0.0, 0.0);
     expect_balanced(compact, 881.6, 4.0);
-    expect(close_to(compact.automaticProgressLift, 1.5), "TikTok compact geometry removes only the needed lift");
+    expect(close_to(compact.automaticProgressLift, 871.1 - (881.6 - DKProgressDockGap)),
+           "TikTok compact geometry removes only the needed lift");
     expect(close_to(compact.progressBottom - expanded.progressBottom, 8.6),
            "TikTok track follows the real change in the capsule top");
 
     DKProgressDockGeometry siriai = DKProgressDockSolve(871.1, 4.0, 942.5, 863.0, 0.0, 0.0);
     expect_balanced(siriai, 942.5, 4.0);
-    expect(close_to(siriai.automaticProgressLift, -59.4),
+    expect(close_to(siriai.automaticProgressLift, 871.1 - (942.5 - DKProgressDockGap)),
            "SiriAI permits downward motion beyond the native HUD boundary");
-    expect(close_to(siriai.progressBottom, 930.5), "SiriAI track follows the actual white line");
-    expect(close_to(siriai.upperBottom, 914.5), "SiriAI related content follows without a reserved-band shortcut");
+    expect(close_to(siriai.progressBottom, 942.5 - DKProgressDockGap), "SiriAI track follows the actual white line");
+    expect(close_to(siriai.upperBottom, 942.5 - 2.0 * DKProgressDockGap - 4.0),
+           "SiriAI related content follows without a reserved-band shortcut");
 }
 
 static void check_motion_samples(void) {
@@ -162,7 +167,8 @@ static void check_manual_adjustments(void) {
 static void check_invalid_and_absent_content(void) {
     DKProgressDockGeometry absent = DKProgressDockSolve(871.1, 4.0, 873.0, NAN, 5.0, 8.0);
     expect(absent.valid && !absent.hasUpper, "missing related content does not disable progress spacing");
-    expect(close_to(absent.progressBottom, 856.0), "progress still respects its manual setting without related content");
+    expect(close_to(absent.progressBottom, 873.0 - DKProgressDockGap - 5.0),
+           "progress still respects its manual setting without related content");
     expect(absent.automaticRelatedLift == 0.0 && absent.relatedLift == 0.0 && absent.upperBottom == 0.0,
            "absent related content cannot create a synthetic target");
 
@@ -314,13 +320,13 @@ int main(void) {
             double drawn = nativeBottom + translation;
             translation = DKProgressDockTrackTranslation(target, drawn, translation);
             double actual = nativeBottom + translation;
-            expect(close_to(tops[i] - actual, 12), "observed slider bottom yields equal lower gap at either endpoint");
-            expect(close_to((actual - 2) - (target - 2 - 12), 12), "observed upper edge stays aligned to content");
+            expect(close_to(tops[i] - actual, DKProgressDockGap), "observed slider bottom yields equal lower gap at either endpoint");
+            expect(close_to((actual - 2) - (target - 2 - DKProgressDockGap), DKProgressDockGap), "observed upper edge stays aligned to content");
         }
     }
     // 6037 export and the user's second-index screenshot were taken at
-    // different moments. Losing this exact 15pt reservation accounts for
-    // the extra 45 pixels of text travel relative to the photographed Dock.
+    // different moments. Losing this exact rail reservation accounts for
+    // the extra text travel relative to the photographed Dock.
     expect(DKProgressDockSameRailHeight(3, 3) && DKProgressDockSameRailHeight(3, 3 + 1.0/3.0),
            "6037 segment cell and its 420x3 collection have the same visual band");
     expect(!DKProgressDockSameRailHeight(23, 3) && !DKProgressDockSameRailHeight(3, 0),
@@ -329,7 +335,8 @@ int main(void) {
     for (size_t i = 0; i < sizeof(rail6037)/sizeof(rail6037[0]); ++i) {
         DKProgressDockGeometry g = DKProgressDockSolve(863, 3, rail6037[i], 849.433, 0, 0);
         expect_balanced(g, rail6037[i], 3);
-        expect(close_to(rail6037[i] - 12 - g.upperBottom, 15), "switching visible album segments retains the actual text reserve");
+        expect(close_to(rail6037[i] - DKProgressDockGap - g.upperBottom, 3.0 + DKProgressDockGap),
+               "switching visible album segments retains the actual text reserve");
     }
     // The 2524 video and 2620 photo are in distinct page coordinate systems.
     // Neither outgoing nor incoming HUD may cancel the native scroll delta
@@ -342,7 +349,7 @@ int main(void) {
             DKProgressDockGeometry g = DKProgressDockSolve(863, cell == 1 ? 2 : 3, normTop, 847, 0, 0);
             double cellTravel = 956 * cell - offsets[i];
             double screenBottom = 11 + cellTravel + 6 - 2 - 3 + g.progressBottom;
-            expect(close_to(screenBottom, 942.533 - 12 + cellTravel), "native travel adds to the common Dock pose");
+            expect(close_to(screenBottom, 942.533 - DKProgressDockGap + cellTravel), "native travel adds to the common Dock pose");
             if (i) expect(close_to(screenBottom - prevScreenBottom, offsets[i - 1] - offsets[i]), "reverse swipe moves each track with its own cell");
             expect_balanced(g, normTop, cell == 1 ? 2 : 3);
             prevScreenBottom = screenBottom;
@@ -354,8 +361,8 @@ int main(void) {
     for (size_t i = 0; i < sizeof(photoDock)/sizeof(photoDock[0]); i++) {
         DKProgressDockGeometry g = DKProgressDockSolve(863, 3, photoDock[i], 930.533, 0, 0);
         expect_balanced(g, photoDock[i], 3);
-        expect(close_to(863 - g.automaticProgressLift, photoDock[i] - 12), "actual photo segment bottom follows dock");
-        expect(close_to(g.upperBottom, photoDock[i] - 27), "photo caption clears the real line, not its 23pt target");
+        expect(close_to(863 - g.automaticProgressLift, photoDock[i] - DKProgressDockGap), "actual photo segment bottom follows dock");
+        expect(close_to(g.upperBottom, photoDock[i] - (2.0 * DKProgressDockGap + 3.0)), "photo caption clears the real line, not its 23pt target");
         DKProgressDockGeometry manual = DKProgressDockSolve(863, 3, photoDock[i], 930.533, 4, 0);
         expect(close_to(manual.progressTop, g.progressTop - 4) && close_to(manual.upperBottom, g.upperBottom),
                "photo manual offset does not change caption anchor");

@@ -23,6 +23,8 @@
 @property (nonatomic, readonly, copy) NSString *awemeID;
 @property (nonatomic, readonly) BOOL expanded;
 @property (nonatomic, readonly) NSInteger followStatus;
+/// 控制是否显示「关注 / 已关注」按钮（默认 YES，关闭后即时隐藏，保留头像/昵称/音乐/文案）。
+@property (nonatomic) BOOL showFollowButton;
 
 /// 绑定当前作品数据（切换作品自动重置文案折叠态；同一作品仅刷新变化字段）。
 - (void)configureWithAwemeID:(NSString *)awemeID
