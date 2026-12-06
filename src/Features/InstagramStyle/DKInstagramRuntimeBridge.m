@@ -19,6 +19,11 @@
 #import <objc/runtime.h>
 
 static void DKInsShowLightweightToast(UIViewController *vc, NSString *text);
+static BOOL DKInsSwitchFeedChannel(AWEFeedContainerViewController *feed,
+                                   NSArray<NSString *> *channelIDs,
+                                   NSArray<NSString *> *referStrings,
+                                   NSArray<NSString *> *fallbackTitles);
+static NSString *DKInsCurrentSelectedBottomTabID(void);
 
 @implementation DKInsAuthorSnapshot
 @end
