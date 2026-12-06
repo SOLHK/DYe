@@ -404,14 +404,18 @@ static void DKFeedDockRecordTiming(CFTimeInterval start) {
     if (us > gDKTextLayoutMetrics.maxMeasureUs) gDKTextLayoutMetrics.maxMeasureUs = us;
 }
 
-static CGFloat DKFeedDockLeftGapCorrection(NSArray<DKFeedDockTextRow *> *rows, CGFloat contentBottom) {
-    if (!isfinite(contentBottom)) return 0.0;
+static CGFloat DKFeedDockLeftGapCorrection(NSArray<DKFeedDockTextRow *> *rows,
+                                           CGFloat nativeContentBottom,
+                                           CGFloat leftManualLift,
+                                           CGFloat rightManualLift) {
+    if (!isfinite(nativeContentBottom)) return 0.0;
     BOOL hasRelated = NO, hasLeft = NO, hasRight = NO;
     CGFloat leftBottom = NAN;
     CGFloat leftMaxX = -CGFLOAT_MAX;
     CGFloat rightMinX = CGFLOAT_MAX;
+    CGFloat lifts[3] = { 0.0, leftManualLift, rightManualLift };
     for (DKFeedDockTextRow *row in rows) {
-        CGFloat rowBottom = CGRectGetMaxY(row.drawing) - row.lift;
+        CGFloat rowBottom = CGRectGetMaxY(row.drawing) - row.lift + lifts[row.laneIndex];
         if (row.laneIndex == 0) {
             hasRelated = YES;
         } else if (row.laneIndex == 1) {
@@ -424,9 +428,9 @@ static CGFloat DKFeedDockLeftGapCorrection(NSArray<DKFeedDockTextRow *> *rows, C
         }
     }
     // 无底部相关栏目且左右两栏水平完全分离时：若右侧互动栏比左侧文案更靠下，
-    // 补齐左侧文案底边到同一基准，确保进度条上方与下方间距严格一致（不出现上宽下窄）。
+    // 按扣除手动偏移后的原生底边对齐左侧文案基准，确保进度条上下间距严格一致且不抵消手动位移设置。
     if (hasRelated || !hasLeft || !hasRight || leftMaxX >= rightMinX - 2.0) return 0.0;
-    CGFloat gap = contentBottom - leftBottom;
+    CGFloat gap = nativeContentBottom - leftBottom;
     if (gap <= 0.01) return 0.0;
     return MIN(18.0, gap);
 }
@@ -603,7 +607,7 @@ static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *
     _rows = rows;
     _rootWidth = rootWidth;
     _contentBottom = DKFeedDockSolveRowClearance(rows);
-    _leftGapCorrection = DKFeedDockLeftGapCorrection(rows, _contentBottom);
+    _leftGapCorrection = DKFeedDockLeftGapCorrection(rows, _contentBottom, 0.0, 0.0);
     _isConservative = NO;
     _needsRowPlacement = YES;
     if (reusedLanes > 0 && measuredLanes > 0) gDKTextLayoutMetrics.partialLaneMeasures++;
@@ -655,7 +659,7 @@ static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *
     _rows = rows;
     _rootWidth = CGRectGetWidth(root.bounds);
     _contentBottom = DKFeedDockSolveRowClearance(rows);
-    _leftGapCorrection = DKFeedDockLeftGapCorrection(rows, _contentBottom);
+    _leftGapCorrection = DKFeedDockLeftGapCorrection(rows, _contentBottom, 0.0, 0.0);
     _isConservative = YES;
     _needsRowPlacement = YES;
     gDKTextLayoutMetrics.conservativeFallbacks++;
@@ -663,13 +667,17 @@ static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *
 }
 
 - (CGFloat)contentBottomBeforeLeftLift:(CGFloat)left rightLift:(CGFloat)right relatedLift:(CGFloat)related {
-    if (left == 0 && right == 0 && related == 0) return _contentBottom;
+    if (left == 0 && right == 0 && related == 0) {
+        _leftGapCorrection = DKFeedDockLeftGapCorrection(_rows, _contentBottom, 0.0, 0.0);
+        return _contentBottom;
+    }
     CGFloat lifts[] = {related, left, right};
     CGFloat bottom = NAN;
     for (DKFeedDockTextRow *row in _rows) {
         CGFloat edge = CGRectGetMaxY(row.drawing) - row.lift + lifts[row.laneIndex];
         bottom = isfinite(bottom) ? MAX(bottom, edge) : edge;
     }
+    _leftGapCorrection = DKFeedDockLeftGapCorrection(_rows, bottom, left, right);
     return bottom;
 }
 

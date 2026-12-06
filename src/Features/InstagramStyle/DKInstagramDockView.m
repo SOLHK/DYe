@@ -504,7 +504,7 @@ static const CGFloat kDKInsDockIconSide = 25.0;
         extraRimOpacity = optics.rimOpacity;
         if (!reduceMotion && fabs(liveMicro) > 1e-4) {
             DKTikTokLiquidOptics microOpt = DKTikTokEvaluateLiquidOptics(
-                liveMicro, p, f.directionBlend, 1.0, _lightAppearance ? 1 : 0, 0);
+                liveMicro, liveTension, p, 1.0, _lightAppearance ? 1 : 0, 0);
             sx *= (CGFloat)microOpt.scaleX;
             sy *= (CGFloat)microOpt.scaleY;
             iconScaleBreath = (CGFloat)microOpt.iconScaleDelta;

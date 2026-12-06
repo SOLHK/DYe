@@ -20,6 +20,7 @@
 #import "DKInfoAppearance.h"
 #import "DKInteractionAppearance.h"
 #import "DKRelatedBarOffset.h"
+#import "DKProgressDockGeometry.h"
 #import "DKProgressOffset.h"
 #import "DKSettings.h"
 #import "DKSmartCleanPolicy.h"
@@ -76,6 +77,7 @@ BOOL DKTopBarMotionIsActive(void) { return NO; }
 BOOL DKInstagramCleansRightAvatarMusic(void) { return NO; }
 BOOL DKInstagramTopBarAutoHideActive(void) { return NO; }
 BOOL DKInstagramVideoFullscreenActive(void) { return NO; }
+BOOL DKInstagramBottomDockActive(void) { return NO; }
 
 @interface AWEPlayInteractionLeftElement : NSObject
 @end
@@ -448,10 +450,10 @@ static CGFloat dockContentBottom(UIView *surface, UIView *view) {
 static void expectDockSpacing(UIView *surface, UIView *slider, UIView *upper, CGFloat dockTop,
                               NSString *state) {
     CGRect track = [surface convertRect:slider.bounds fromView:slider];
-    expect(near(dockTop - CGRectGetMaxY(track), 12.0),
-           [state stringByAppendingString:@": track keeps 12pt below it to the visible Dock"]);
-    expect(near(CGRectGetMinY(track) - dockContentBottom(surface, upper), 12.0),
-           [state stringByAppendingString:@": related content keeps the same 12pt above the track"]);
+    expect(near(dockTop - CGRectGetMaxY(track), DKProgressDockGap),
+           [state stringByAppendingString:@": track keeps DKProgressDockGap below it to the visible Dock"]);
+    expect(near(CGRectGetMinY(track) - dockContentBottom(surface, upper), DKProgressDockGap),
+           [state stringByAppendingString:@": related content keeps the same DKProgressDockGap above the track"]);
 }
 
 static void runDynamicDockSpacingTests(UIViewController *host) {
@@ -541,7 +543,7 @@ static void runDynamicDockSpacingTests(UIViewController *host) {
     fixtureDockVisual.frame = CGRectMake(58, 69.53, 324, 2.3);
     NSUInteger priorPhaseRefresh = reapplyCount;
     DKProgressOffsetRefreshDock();
-    expect(near(CGRectGetMaxY([slider convertRect:slider.bounds toView:surface]), 942.53 - 12)
+    expect(near(CGRectGetMaxY([slider convertRect:slider.bounds toView:surface]), 942.53 - DKProgressDockGap)
            && reapplyCount == priorPhaseRefresh, @"same-work provisional track follows the displayed page without forcing a native rebuild");
     page.model.itemID = @"progress-handoff-b";
     DKProgressOffsetRefreshDock();
@@ -738,17 +740,17 @@ static void runPhotoRailBinding(UIViewController *host) {
         fixtureDockMotionBusy = i == 2;
         DKProgressOffsetRefreshDock();
         CGRect band = [collection convertRect:collection.bounds toView:surface];
-        expect(near(CGRectGetHeight(band),3) && near(tops[i] - CGRectGetMaxY(band),12),
-               @"6037 real two-segment rail keeps 12pt below while the selected frame is absent");
+        expect(near(CGRectGetHeight(band),3) && near(tops[i] - CGRectGetMaxY(band), DKProgressDockGap),
+               @"6037 real two-segment rail keeps symmetric lower gap while the selected frame is absent");
         CGFloat textBottom = MAX(dockContentBottom(surface,lastLine), dockContentBottom(surface,expand));
-        expect(near(CGRectGetMinY(band) - textBottom,12) && dockContentBottom(surface,name) < textBottom,
-               @"folded description and expand action retain 12pt above the full rail across compact/open/reversal");
+        expect(near(CGRectGetMinY(band) - textBottom, DKProgressDockGap) && dockContentBottom(surface,name) < textBottom,
+               @"folded description and expand action retain symmetric upper gap above the full rail across compact/open/reversal");
     }
     fixtureDockMotionBusy = NO;
     manualStoryOffset = 4;
     [rail setCurrentProgressIndex:0];
     DKProgressOffsetRefreshDock();
-    expect(near(CGRectGetMaxY([collection convertRect:collection.bounds toView:surface]),873 - 16),
+    expect(near(CGRectGetMaxY([collection convertRect:collection.bounds toView:surface]), 873 - (DKProgressDockGap + 4)),
            @"index rebind preserves the independent 4pt manual indicator lift");
     manualStoryOffset = 0;
     rail.fixtureEmptyReload = YES; // host retains the 2-item album, UIKit is between old/new cells
@@ -756,13 +758,13 @@ static void runPhotoRailBinding(UIViewController *host) {
     [collection layoutIfNeeded];
     [rail setCurrentProgressIndex:1];
     DKProgressOffsetRefreshDock();
-    expect(near(CGRectGetMaxY([collection convertRect:collection.bounds toView:surface]),873 - 12),
+    expect(near(CGRectGetMaxY([collection convertRect:collection.bounds toView:surface]), 873 - DKProgressDockGap),
            @"same-work collection reload retains the previously measured 3pt rail");
     page.model.itemID = @"6037-next-work"; // no outer layout or index callback
     DKProgressOffsetRefreshDock();
     expect(DKAdjustDockTranslation(photo) == 0 &&
-           near(MAX(dockContentBottom(surface,lastLine), dockContentBottom(surface,expand)),873 - 12),
-           @"empty rail on a new work clears the former work's 15pt reservation");
+           near(MAX(dockContentBottom(surface,lastLine), dockContentBottom(surface,expand)), 873 - DKProgressDockGap),
+           @"empty rail on a new work clears the former work's rail reservation");
     fixtureDockEnabled = NO;
     DKProgressOffsetRefreshDock();
     fixtureDockPage = nil;
@@ -840,7 +842,7 @@ static void runFeedCellHandoff(UIViewController *host) {
         for (NSInteger i = 0; i < 2; ++i) {
             CGFloat trackBottom = CGRectGetMaxY([strips[i] convertRect:strips[i].bounds toView:surface]);
             CGFloat localBottom = CGRectGetMaxY([strips[i] convertRect:strips[i].bounds toView:pages[i].view]);
-            expect(near(localBottom, 942.53 - 12), @"incoming and outgoing pages share the settled Dock pose");
+            expect(near(localBottom, 942.53 - DKProgressDockGap), @"incoming and outgoing pages share the settled Dock pose");
             CGFloat maxText = -CGFLOAT_MAX;
             for (NSInteger j = 0; j < 4; ++j) {
                 CGFloat bottom = dockContentBottom(surface, labels[i][j]);
@@ -849,7 +851,7 @@ static void runFeedCellHandoff(UIViewController *host) {
                               @"author, caption, right control and related row travel with their cell");
                 previous[i][j] = bottom;
             }
-            expect(near(trackBottom - 3 - maxText, 12), @"native page travel preserves photo caption clearance");
+            expect(near(trackBottom - 3 - maxText, DKProgressDockGap), @"native page travel preserves photo caption clearance");
             if (k) expect(near(trackBottom - previous[i][4], positions[k - 1] - positions[k]), @"progress follows native page travel exactly once");
             previous[i][4] = trackBottom;
         }
@@ -865,7 +867,7 @@ static void runFeedCellHandoff(UIViewController *host) {
     expect(fixtureDockFrameReads == previousReads + 2, @"the next frame reads the moved Dock again");
     for (NSInteger i = 0; i < 2; ++i) {
         CGRect line = [strips[i] convertRect:strips[i].bounds toView:pages[i].view];
-        expect(near(CGRectGetMaxY(line), CGRectGetMinY(nextDock) - 12), @"both cells consume this frame's changed outline");
+        expect(near(CGRectGetMaxY(line), CGRectGetMinY(nextDock) - DKProgressDockGap), @"both cells consume this frame's changed outline");
     }
     for (NSInteger i = 0; i < 2; ++i) {
         [pages[i] willMoveToParentViewController:nil];
@@ -989,8 +991,8 @@ static void runDynamicDockNoRelatedBarSpacingTests(UIViewController *host) {
         fixtureDockVisual.frame = CGRectMake(58, top - 873.0, 324, index == 2 ? 2.3 : 49.6);
         DKProgressOffsetRefreshDock();
         expectDockSpacing(surface, slider, lowestDrawing, top, names[index]);
-        expect(near(dockContentBottom(surface, timestampLabel) - dockContentBottom(surface, musicArtwork), nativeDifference),
-               [names[index] stringByAppendingString:@": left and right drawing areas use the same translation"]);
+        expectDockSpacing(surface, slider, timestampLabel, top,
+                          [names[index] stringByAppendingString:@": left caption aligns symmetrically above track"]);
 
         CGRect firstTrack = slider.frame;
         CGAffineTransform firstLeft = page.left.transform;
@@ -1074,9 +1076,9 @@ static void runDynamicDockNoRelatedBarSpacingTests(UIViewController *host) {
         fixtureDockVisual.frame = CGRectMake(58, photoTops[i] - 873, 324, 2.3);
         DKProgressOffsetRefreshDock();
         CGRect line = [surface convertRect:segments.bounds fromView:segments];
-        expect(near(CGRectGetHeight(line), 3) && near(CGRectGetMaxY(line), photoTops[i] - 12),
+        expect(near(CGRectGetHeight(line), 3) && near(CGRectGetMaxY(line), photoTops[i] - DKProgressDockGap),
                @"photo segments follow open, closed, hidden-line anchor and reversing Dock");
-        expect(near(dockContentBottom(surface, lowestDrawing), CGRectGetMinY(line) - 12),
+        expect(near(dockContentBottom(surface, lowestDrawing), CGRectGetMinY(line) - DKProgressDockGap),
                @"photo captions and author lane stay above the segments while video slider remains mounted");
         expect(near(photo.bounds.size.height, 23), @"photo native hit area retains its full height");
         if (i == 2) {
@@ -1087,19 +1089,19 @@ static void runDynamicDockNoRelatedBarSpacingTests(UIViewController *host) {
     fixtureDockMotionBusy = NO;
     photo.alpha = 0;
     DKProgressOffsetRefreshDock();
-    expect(DKAdjustDockTranslation(photo) == 0 && near(CGRectGetMaxY([surface convertRect:slider.bounds fromView:slider]), 873.010 - 12),
+    expect(DKAdjustDockTranslation(photo) == 0 && near(CGRectGetMaxY([surface convertRect:slider.bounds fromView:slider]), 873.010 - DKProgressDockGap),
            @"invisible photo indicator yields to the mounted video slider");
     photo.alpha = 1;
     segments.frame = CGRectZero;
     DKStoryIndicatorLayout(photo);
     DKProgressOffsetRefreshDock();
-    expect(DKAdjustDockTranslation(photo) == 0 && near(CGRectGetMaxY([surface convertRect:slider.bounds fromView:slider]), 873.010 - 12),
+    expect(DKAdjustDockTranslation(photo) == 0 && near(CGRectGetMaxY([surface convertRect:slider.bounds fromView:slider]), 873.010 - DKProgressDockGap),
            @"empty reused photo strip cannot claim video geometry");
     segments.frame = CGRectMake(10, 10, 420, 3);
     manualStoryOffset = 4;
     DKStoryIndicatorLayout(photo);
     DKProgressOffsetRefreshDock();
-    expect(near(CGRectGetMaxY([surface convertRect:segments.bounds fromView:segments]), 873.010 - 16),
+    expect(near(CGRectGetMaxY([surface convertRect:segments.bounds fromView:segments]), 873.010 - (DKProgressDockGap + 4)),
            @"manual photo lift is independent of the automatic anchor");
     FixtureController *adjacent = [FixtureController new];
     [host addChildViewController:adjacent];
@@ -1110,7 +1112,7 @@ static void runDynamicDockNoRelatedBarSpacingTests(UIViewController *host) {
     DKStoryIndicatorLayout(photo);
     DKProgressOffsetRefreshDock();
     expect(near(photo.transform.ty, -4), @"reparenting to an adjacent page removes only the old automatic translation");
-    expect(near(CGRectGetMaxY([surface convertRect:slider.bounds fromView:slider]), 873.010 - 12),
+    expect(near(CGRectGetMaxY([surface convertRect:slider.bounds fromView:slider]), 873.010 - DKProgressDockGap),
            @"returning to a video reselects its own native slider");
     [photo removeFromSuperview];
     [adjacent willMoveToParentViewController:nil];
@@ -1213,10 +1215,10 @@ static void runDynamicDockAntiJitterTests(UIViewController *host) {
         DKProgressOffsetStackDidLayout(page.left);
         DKProgressOffsetRefreshDock();
         CGRect curTrack = [surface convertRect:slider.bounds fromView:slider];
-        expect(near(top - CGRectGetMaxY(curTrack), 12.0),
-               @"active 120Hz drag keeps exact sub-pixel 12pt track gap via GPU translation");
-        expect(near(CGRectGetMinY(curTrack) - dockContentBottom(surface, captionLabel), 12.0),
-               @"active 120Hz drag keeps exact 12pt upper text gap in lockstep");
+        expect(near(top - CGRectGetMaxY(curTrack), DKProgressDockGap),
+               @"active 120Hz drag keeps exact sub-pixel track gap via GPU translation");
+        expect(near(CGRectGetMinY(curTrack) - dockContentBottom(surface, captionLabel), DKProgressDockGap),
+               @"active 120Hz drag keeps exact upper text gap in lockstep");
         expect(CGRectGetMaxY(curTrack) > prevTrackY,
                @"active 120Hz drag advances progress track strictly monotonically without staircase stalls");
         prevTrackY = CGRectGetMaxY(curTrack);
@@ -2225,8 +2227,8 @@ static void runFeedPrewarmAndConservativeFallbackTests(UIViewController *host) {
     expect(afterEnterB.textKitExecutions == afterWarm.textKitExecutions
            && afterEnterB.fullMeasures == afterWarm.fullMeasures,
            @"prewarmed cell triggers zero synchronous TextKit measurement on entry");
-    expect(near(dockContentBottom(surface, labelB), 873.0 - 12.0),
-           @"prewarmed cell lands at exact 12pt clearance on first frame");
+    expect(near(dockContentBottom(surface, labelB), 873.0 - DKProgressDockGap),
+           @"prewarmed cell lands at exact DKProgressDockGap clearance on first frame");
 
     // 3. Un-prewarmed brand-new cellC enters mid-motion: measures exact glyph ink on frame 1 so
     //    it never borrows cellB's geometry AND never snaps down 14-28pt after motion settles.
@@ -2256,8 +2258,8 @@ static void runFeedPrewarmAndConservativeFallbackTests(UIViewController *host) {
     expect(afterEnterC.fullMeasures > beforeEnterC.fullMeasures,
            @"uncached new cell entering mid-motion performs exact glyph measurement on frame 1");
     CGFloat firstBottomC = dockContentBottom(surface, labelC);
-    expect(near(firstBottomC, 873.0 - 12.0),
-           @"uncached new cell lands at exact 12pt glyph clearance on frame 1 without conservative over-lift");
+    expect(near(firstBottomC, 873.0 - DKProgressDockGap),
+           @"uncached new cell lands at exact glyph clearance on frame 1 without conservative over-lift");
 
     // Motion settles -> zero post-swipe caption snap!
     fixtureDockMotionBusy = NO;
@@ -2265,8 +2267,8 @@ static void runFeedPrewarmAndConservativeFallbackTests(UIViewController *host) {
     CGFloat settledBottomC = dockContentBottom(surface, labelC);
     expect(fabs(settledBottomC - firstBottomC) < 0.5,
            @"settling motion causes zero post-swipe caption snap on uncached cells");
-    expect(near(settledBottomC, 873.0 - 12.0),
-           @"settled uncached cell retains exact 12pt clearance");
+    expect(near(settledBottomC, 873.0 - DKProgressDockGap),
+           @"settled uncached cell retains exact clearance");
 
     for (FixtureController *p in @[pageA, pageB, pageC]) {
         [p willMoveToParentViewController:nil];

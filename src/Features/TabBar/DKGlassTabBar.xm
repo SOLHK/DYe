@@ -2609,7 +2609,7 @@ static void DKGlassApplyFeedMotionExact(CGFloat progress, BOOL exact) {
     CGFloat iconScaleBreath = 1.0;
     if (!reduceMotion && fabs(liveMicro) > 1e-4) {
         DKTikTokLiquidOptics microOpt = DKTikTokEvaluateLiquidOptics(
-            liveMicro, geometry, gDockMotion.frame.directionBlend,
+            liveMicro, liveTension, geometry,
             gFeedBaseScale, lightPage ? 1 : 0, 0);
         shape.scaleX *= microOpt.scaleX;
         shape.scaleY *= microOpt.scaleY;
