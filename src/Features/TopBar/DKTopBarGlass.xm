@@ -16,6 +16,7 @@
 
 #import "DKGlassGuard.h"
 #import "DKAdjustRange.h"
+#import "DKInstagramStyle.h"
 #import "DKKeys.h"
 #import "DKSmartCleanChrome.h"
 #import "DKTopBarGlassMetrics.h"
@@ -40,7 +41,7 @@ static const CGFloat kDKTopBarGlassRefreshTipPadding = 16.0;
 static NSHashTable<AWEFeedTopBarContainer *> *gDKTopBarGlassContainers;
 
 BOOL DKTopBarGlassEnabled(void) {
-    return DKGlassOSAvailable() && DKPrefBool(DKKeyTopBarGlass);
+    return DKGlassOSAvailable() && DKPrefBool(DKKeyTopBarGlass) && !DKInstagramTopBarLayoutActive();
 }
 
 static CGFloat DKTopBarGlassScale(NSString *key) {
@@ -256,6 +257,18 @@ void DKTopBarGlassRefresh(void) {
         for (AWEFeedTopBarContainer *container in gDKTopBarGlassContainers.allObjects) {
             DKTopBarGlassSync(container);
             [container setNeedsLayout];
+        }
+    }
+}
+
+void DKTopBarGlassTeardownIfNeeded(UIView *container) {
+    if (!container || ![container isKindOfClass:%c(AWEFeedTopBarContainer)]) return;
+    if (@available(iOS 26.0, *)) {
+        AWEFeedTopBarContainer *topBar = (AWEFeedTopBarContainer *)container;
+        if (objc_getAssociatedObject(topBar, &kDKTopBarGlassStateKey)) {
+            DKTopBarGlassTeardown(topBar);
+        } else {
+            DKTopBarMotionTeardown(topBar);
         }
     }
 }

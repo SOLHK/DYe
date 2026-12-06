@@ -73,6 +73,8 @@ CGFloat DKProgressTimeLift(UIView *view) { return 0.0; }
 void DKDebugInspectorUpdateWrench(void) {}
 BOOL DKPublishInfoOwnsTimestampElement(id element) { return NO; }
 BOOL DKTopBarMotionIsActive(void) { return NO; }
+BOOL DKInstagramCleansRightAvatarMusic(void) { return NO; }
+BOOL DKInstagramTopBarAutoHideActive(void) { return NO; }
 
 @interface AWEPlayInteractionLeftElement : NSObject
 @end

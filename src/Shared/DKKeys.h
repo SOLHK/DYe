@@ -534,6 +534,18 @@ static NSString *const DKKeyProfileSettingsEntryName = @"DYKillerProfileSettings
 // 全局 120Hz（强制高刷）：默认关闭，独立于悬浮玻璃底栏与 iOS 26 玻璃能力门。
 static NSString *const DKKeyGlobalHighRefreshRate = @"DYKillerGlobalHighRefreshRate";
 
+#pragma mark - 功能组：Instagram风
+
+// 刷视频界面风格（单选，整数）：0 原生 / 1 Instagram风。
+static NSString *const DKKeyFeedStyleMode            = @"DYKillerFeedStyleMode";
+// Instagram风子功能开关（反向存值，未写入默认开启，可在「Instagram风」设置页逐项单独开关）。
+static NSString *const DKKeyInsTopBarLayout          = @"DYKillerInsDisableTopBarLayout";
+static NSString *const DKKeyInsTopLeftPublish        = @"DYKillerInsDisableTopLeftPublish";
+static NSString *const DKKeyInsHideTopSearch         = @"DYKillerInsDisableHideTopSearch";
+static NSString *const DKKeyInsTopBarAutoHide        = @"DYKillerInsDisableTopBarAutoHide";
+static NSString *const DKKeyInsRightIcons            = @"DYKillerInsDisableRightIcons";
+static NSString *const DKKeyInsRightCleanAvatarMusic = @"DYKillerInsDisableRightCleanAvatarMusic";
+
 #pragma mark - 功能组：调试工具
 
 static NSString *const DKKeyDebugInspectorEnabled = @"DYKillerDebugInspectorEnabled";

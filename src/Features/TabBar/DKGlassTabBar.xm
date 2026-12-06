@@ -15,6 +15,7 @@
 //
 
 #import "DKGlassTabBar.h"
+#import "DKInstagramStyle.h"
 #import "DKSmartCleanChrome.h"
 #import "DKGlassPadElements.h"
 #import "DKDoubleColumnFeed.h"
@@ -3206,6 +3207,7 @@ static void DKGlassUpdate(AWENormalModeTabBar *douyinBar) API_AVAILABLE(ios(26.0
             // 仍在屏上的实例沿最后一帧展开，方向混合和形变张力随新弹簧自然归零。
             DKGlassTabBarSetFeedCompact(NO, syncAction == DKFeedTabSyncResetAnimate);
             DKTopBarMotionSetCompact(NO, syncAction == DKFeedTabSyncResetAnimate);
+            DKInstagramTopBarSetHidden(NO, syncAction == DKFeedTabSyncResetAnimate);
         } else {
             // 冷启动首次挂载或 selectedViewController 晚就绪时，绝不打断已开始的视频流首滑。
             if (selectedTab && !gFeedSelectedTab) gFeedSelectedTab = selectedTab;

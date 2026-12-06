@@ -56,6 +56,8 @@ jobs:
           "$RUNNER_TEMP/dock-refinement-test"
           cc -std=c11 -Wall -Wextra -Werror -pedantic tests/topbar_motion_test.c -lm -o "$RUNNER_TEMP/topbar-motion-test"
           "$RUNNER_TEMP/topbar-motion-test"
+          cc -std=c11 -Wall -Wextra -Werror -pedantic tests/instagram_and_horizontal_wake_test.c -lm -o "$RUNNER_TEMP/instagram-horizontal-wake-test"
+          "$RUNNER_TEMP/instagram-horizontal-wake-test"
 
       - name: Check progress and Dock spacing geometry
         run: |

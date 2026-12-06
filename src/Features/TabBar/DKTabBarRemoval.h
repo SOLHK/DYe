@@ -33,6 +33,9 @@ NSInteger DKTabBarRemovedCount(void);
 /// 按当前设置重排一次抖音底栏，玻璃底栏随之更新。
 void DKTabBarRemovalRefresh(void);
 
+/// 触发抖音原生底栏发布（拍摄 / 发抖音）按钮动作，即使该按钮已从底栏隐藏（供 Instagram风 左上角「+」按钮调用）。
+BOOL DKTabBarTriggerPublishAction(void);
+
 #ifdef __cplusplus
 }
 #endif

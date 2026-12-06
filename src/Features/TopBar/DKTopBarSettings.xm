@@ -59,7 +59,7 @@ static AWESettingItemModel *DKTopBarGlassSizeItem(NSString *key, NSString *title
         return DKSettingsWithInfo(item,
             @"为顶栏「左圆钮 + 中间频道胶囊 + 右圆钮」启用三体对称液态收缩物理引擎："
             @"「跟随底栏」自动同步底栏的 tiktok交互 或 Siriai交互；也可独立选择「tiktok交互」或「Siriai交互」，"
-            @"与底栏自由混搭（例如顶栏 Siriai交互 + 底栏 tiktok交互），不依赖开启底栏。"
+            @"与底栏自由混搭（例如顶栏 Siriai交互 + 底栏 tiktok交互），不依赖开启底栏；最小化时左右横拉或微横拉可平滑展开。"
             @"需开启「顶栏外观」，仅 iPhone 可用。");
     });
     DKSettingsRegister(DKKeyTopBarSiriaiHideLine, ^AWESettingItemModel *{

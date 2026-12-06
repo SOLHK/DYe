@@ -1,4 +1,5 @@
 #import "DKSmartCleanChrome.h"
+#import "DKInstagramStyle.h"
 #import "DKSmartClean.h"
 #import "DKSmartCleanPolicy.h"
 #import "DKDebugInspector.h"
@@ -60,6 +61,7 @@ void DKFeedTopChromeApplyDockPose(UIWindow *window, UIView *container, CGFloat p
     if (top.window != window || binding.tabs.selectedViewController != binding.selected
         || owner.isRefreshDragging || UIAccessibilityIsReduceMotionEnabled()
         || DKTopBarMotionIsActive()
+        || DKInstagramTopBarAutoHideActive()
         || DKSmartCleanCommentIsActiveInWindow(window)) top = nil;
     if (binding.moved != top) {
         DKAdjustSetDockTranslation(binding.moved, 0);

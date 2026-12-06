@@ -20,6 +20,9 @@ BOOL DKTopBarGlassEnabled(void);
 /// 设置改变后立即刷新已见过的顶栏。
 void DKTopBarGlassRefresh(void);
 
+/// 若指定顶栏容器当前挂有顶栏液态玻璃，立即拆除并还原原始槽位配置（供 Instagram 顶栏接管前调用）。
+void DKTopBarGlassTeardownIfNeeded(UIView *container);
+
 /// 玻璃开启时，触点是否落在槽位内圆钮之外（这部分空白不应触发入口）。
 BOOL DKTopBarGlassSlotRejectsPoint(UIView *item, CGPoint point);
 

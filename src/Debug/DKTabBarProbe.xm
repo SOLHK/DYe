@@ -37,6 +37,7 @@
 #import "DKTabBarPageImmersion.h"
 #import "DKTopBarAlpha.h"
 #import "DKTopBarGlass.h"
+#import "DKInstagramStyle.h"
 #import "DKUnreadBadge.h"
 #import "DKTabBarRemoval.h"
 #import "DouyinHeaders.h"
@@ -1215,6 +1216,9 @@ NSString *DKTabBarProbeReport(void) {
 
     [out appendString:@"\n----- 顶栏液态玻璃 -----\n"];
     [out appendString:DKTopBarGlassStatus()];
+
+    [out appendString:@"\n----- Instagram风 -----\n"];
+    [out appendString:DKInstagramStyleStatus()];
 
     [out appendString:@"\n----- 双列作品流 -----\n"];
     [out appendString:DKDoubleColumnImmersionStatus()];

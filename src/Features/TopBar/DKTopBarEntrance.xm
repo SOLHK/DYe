@@ -14,7 +14,9 @@
 //     一个 mask 只由这里管理。顶栏液态玻璃开启时，副本垫同样的圆钮（DKTopBarGlass.xm）。
 //
 
+#import "DKTopBarEntrance.h"
 #import "DouyinHeaders.h"
+#import "DKInstagramStyle.h"
 #import "DKKeys.h"
 #import "DKSmartClean.h"
 #import "DKSmartCleanChrome.h"
@@ -56,6 +58,12 @@ static DKTopBarEntranceKind DKEntranceKindInView(UIView *view, NSInteger depth) 
 }
 
 static DKTopBarEntranceMode DKEntranceMode(DKTopBarEntranceKind kind) {
+    if (kind == DKTopBarEntranceSideBar && DKInstagramMovesPublishToTopLeft()) {
+        return DKTopBarEntranceRemoved;
+    }
+    if (kind == DKTopBarEntranceSearch && DKInstagramHidesTopSearch()) {
+        return DKTopBarEntranceRemoved;
+    }
     NSString *key = kind == DKTopBarEntranceSideBar ? DKKeyTopBarSideBarMode
                   : kind == DKTopBarEntranceSearch ? DKKeyTopBarSearchMode : nil;
     if (!key) return DKTopBarEntranceShown;
@@ -142,7 +150,7 @@ static void DKEntranceApplySearchCopy(UIView *copy, BOOL configured) {
     }
 }
 
-static void DKEntranceRefresh(void) {
+void DKTopBarEntranceRefresh(void) {
     for (UIView *slot in gDKEntranceSlots.allObjects) DKEntranceApplyKind(slot, DKEntranceCachedKind(slot));
     for (UIView *copy in gDKEntranceSearchCopies.objectEnumerator.allObjects) DKEntranceApplySearchCopy(copy, YES);
 }
@@ -200,5 +208,5 @@ static void DKEntranceRefresh(void) {
 
 %ctor {
     %init;
-    DKSmartCleanRegisterRefresh(@"feed.top-bar", ^{ DKEntranceRefresh(); });
+    DKSmartCleanRegisterRefresh(@"feed.top-bar", ^{ DKTopBarEntranceRefresh(); });
 }

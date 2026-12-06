@@ -17,7 +17,9 @@
 
 #import "DKTabBarRemoval.h"
 #import "DouyinHeaders.h"
+#import "DKInstagramStyle.h"
 #import "DKKeys.h"
+#import "DKTabBarPagePan.h"
 #import "DKUtils.h"
 
 #import <objc/message.h>
@@ -69,15 +71,22 @@ NSString *DKTabBarRemovableTitle(NSString *tabID) {
 }
 
 // 只认表内项目：备份恢复可能写入表外的 ID（如首页），运行期一律忽略。
-static BOOL DKTabBarRemovalWants(NSString *tabID) {
+static BOOL DKTabBarRemovalPrefWants(NSString *tabID) {
     if (!DKTabBarRemovableTitle(tabID)) return NO;
     return DKPrefBool([DKKeyBottomBarHidePrefix stringByAppendingString:tabID]);
+}
+
+static BOOL DKTabBarRemovalWants(NSString *tabID) {
+    if ([tabID isEqualToString:@"homepage_publish"] && DKInstagramMovesPublishToTopLeft()) {
+        return YES;
+    }
+    return DKTabBarRemovalPrefWants(tabID);
 }
 
 NSInteger DKTabBarRemovedCount(void) {
     NSInteger count = 0;
     for (NSString *tabID in DKTabBarRemovableTabIDs()) {
-        if (DKTabBarRemovalWants(tabID)) count++;
+        if (DKTabBarRemovalPrefWants(tabID)) count++;
     }
     return count;
 }
@@ -206,6 +215,65 @@ static void DKRemovalRedistribute(NSArray<UIView *> *buttons) {
 
 void DKTabBarRemovalRefresh(void) {
     [gRemovalBar setNeedsLayout];
+    [gRemovalBar layoutIfNeeded];
+}
+
+static AWENormalModeTabBar *DKRemovalFindActiveTabBar(void) {
+    if (gRemovalBar.window) return gRemovalBar;
+    Class barClass = %c(AWENormalModeTabBar);
+    if (!barClass) return gRemovalBar;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+            if (window.hidden || window.alpha <= 0.01) continue;
+            NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:window];
+            while (queue.count > 0) {
+                UIView *v = queue.firstObject;
+                [queue removeObjectAtIndex:0];
+                if ([v isKindOfClass:barClass]) return (AWENormalModeTabBar *)v;
+                for (UIView *sub in v.subviews) [queue addObject:sub];
+            }
+        }
+    }
+    return gRemovalBar;
+}
+
+BOOL DKTabBarTriggerPublishAction(void) {
+    AWENormalModeTabBar *bar = DKRemovalFindActiveTabBar();
+    if (!bar) return NO;
+
+    UIView *plusButton = nil;
+    for (UIView *button in DKRemovalButtons(bar)) {
+        NSString *tabID = DKTabBarButtonTabID(button);
+        NSNumber *type = DKRemovalValue(button, @"type");
+        if ([tabID isEqualToString:@"homepage_publish"]
+            || ([type isKindOfClass:NSNumber.class] && type.longLongValue == 2)) {
+            plusButton = button;
+            break;
+        }
+    }
+    if (!plusButton) return NO;
+
+    SEL selector = NSSelectorFromString(@"plusTabBarButtonDidClick:");
+    id target = DKTabBarControllerForView(bar);
+    if (![target respondsToSelector:selector] && [bar.delegate respondsToSelector:selector]) {
+        target = bar.delegate;
+    }
+
+    BOOL wasHidden = plusButton.isHidden;
+    if (wasHidden) DKRemovalSetHidden(plusButton, NO);
+
+    BOOL invoked = NO;
+    if (target && [target respondsToSelector:selector]) {
+        ((void (*)(id, SEL, id))objc_msgSend)(target, selector, plusButton);
+        invoked = YES;
+    } else if ([plusButton isKindOfClass:UIControl.class]) {
+        [(UIControl *)plusButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+        invoked = YES;
+    }
+
+    if (wasHidden) DKRemovalSetHidden(plusButton, YES);
+    return invoked;
 }
 
 #pragma mark - Hook
@@ -255,7 +323,7 @@ void DKTabBarRemovalRefresh(void) {
 %group DKRemovalPlusInnerBubble
 %hook AWENormalModeTabBarGeneralPlusInnerButton
 - (void)showBubbleWithText:(id)text {
-    if (DKPrefBool(DKKeyHidePlusButton)) return;
+    if (DKPrefBool(DKKeyHidePlusButton) || DKInstagramMovesPublishToTopLeft()) return;
     %orig;
 }
 %end
@@ -264,7 +332,7 @@ void DKTabBarRemovalRefresh(void) {
 %group DKRemovalPlusBubble
 %hook AWENormalModeTabBarPlusButton
 - (void)showBubbleWithText:(id)text {
-    if (DKPrefBool(DKKeyHidePlusButton)) return;
+    if (DKPrefBool(DKKeyHidePlusButton) || DKInstagramMovesPublishToTopLeft()) return;
     %orig;
 }
 %end

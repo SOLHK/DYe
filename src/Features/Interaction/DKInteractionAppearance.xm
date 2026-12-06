@@ -6,6 +6,7 @@
 //
 
 #import "DKInteractionAppearance.h"
+#import "DKInstagramStyle.h"
 #import "DKInteractionIconRules.h"
 #import "DKInteractionIcons.h"
 #import "DouyinHeaders.h"
@@ -134,10 +135,10 @@ static void DKInteractionCollectClickTargets(UIView *stack, NSMutableArray<UIVie
     if (DKPrefDisplayMode(DKKeyInteractionDisplay) != DKDisplayModeRemove) {
         DKInteractionCollectViews(stack, @"AWEFeedVideoButton", result);
     }
-    if (DKPrefDisplayMode(DKKeyAvatarDisplay) != DKDisplayModeRemove) {
+    if (DKPrefDisplayMode(DKKeyAvatarDisplay) != DKDisplayModeRemove && !DKInstagramCleansRightAvatarMusic()) {
         DKInteractionCollectViews(stack, @"AWEPlayInteractionUserProfileContainerView", result);
     }
-    if (DKPrefDisplayMode(DKKeyMusicDisplay) != DKDisplayModeRemove) {
+    if (DKPrefDisplayMode(DKKeyMusicDisplay) != DKDisplayModeRemove && !DKInstagramCleansRightAvatarMusic()) {
         DKInteractionCollectMusic(stack, result);
     }
 }
@@ -338,8 +339,9 @@ void DKInteractionAppearanceApplyStack(AWEElementStackView *stack) {
 // 「移除」由行隐藏实现（见 DKElementRowHiding）：隐藏行不参与命中，右侧栈按抖音原生排布收拢。
 BOOL DKInteractionRowRemoved(UIView *row) {
     BOOL buttons = DKPrefDisplayMode(DKKeyInteractionDisplay) == DKDisplayModeRemove;
-    BOOL avatar = DKPrefDisplayMode(DKKeyAvatarDisplay) == DKDisplayModeRemove;
-    BOOL music = DKPrefDisplayMode(DKKeyMusicDisplay) == DKDisplayModeRemove;
+    BOOL insClean = DKInstagramCleansRightAvatarMusic();
+    BOOL avatar = DKPrefDisplayMode(DKKeyAvatarDisplay) == DKDisplayModeRemove || insClean;
+    BOOL music = DKPrefDisplayMode(DKKeyMusicDisplay) == DKDisplayModeRemove || insClean;
     if (!buttons && !avatar && !music) return NO;
 
     Class stackClass = NSClassFromString(@"AWEElementStackView");

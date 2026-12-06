@@ -280,6 +280,24 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
     ]);
 
     DKSettingsPage *appearance = DKPage(@"外观定制", @"ic_magic_outlined_20", @[
+        DKSection(@"界面风格", @[
+            DKNotedPage(@"Instagram风", @"ic_magic_outlined_20", nil,
+                        @"选择「Instagram风」即可将刷视频界面改为 Instagram Reels 风格排版；下方各项功能默认全部开启，可按需单独开启或关闭。切回「原生」后立即无损还原原有设置与外观。", @[
+                DKSection(@"刷视频界面风格", @[
+                    DKRow(DKKeyFeedStyleMode, @"ic_magic_outlined_20"),
+                ]),
+                DKSectionWithFooter(@"顶部排版与按钮", @"开启后顶栏去掉胶囊/圆钮改为无框居中文字，发抖音按钮从底栏移至左上角「+」；上滑切换下一个视频自动隐藏顶栏，下滑回上一个视频或左右横拉/微横拉时自动显示（同时展开最小化的 TikTok / SiriAI 底栏）。", @[
+                    DKRow(DKKeyInsTopBarLayout, @"ic_squaresplit_outlined_20"),
+                    DKRow(DKKeyInsTopLeftPublish, @"ic_pluscircle_outlined_20"),
+                    DKRow(DKKeyInsHideTopSearch, @"ic_videosearch_outlined_20"),
+                    DKRow(DKKeyInsTopBarAutoHide, @"ic_doublearrowup_outlined_20"),
+                ]),
+                DKSectionWithFooter(@"右侧互动按钮", @"点赞、评论、收藏、分享替换为 Instagram Reels 同款线框矢量图标（点赞红心弹跳、收藏实心白标弹跳），并可选精简右侧头像与音乐唱片。", @[
+                    DKRow(DKKeyInsRightIcons, @"ic_msgheart_outlined_20"),
+                    DKRow(DKKeyInsRightCleanAvatarMusic, @"ic_eyeslash_outlined_20"),
+                ]),
+            ]),
+        ]),
         DKSection(@"底栏图标", @[
             DKRow(DKKeyBottomBar, @"ic_module_outlined_20"),
             DKRow(DKKeyTabBarStyle, @"ic_module_outlined_20"),
@@ -721,6 +739,12 @@ NSArray<NSString *> *DKSettingsLayoutRequires(NSString *key) {
             DKKeyPublishLocationFixedColor: @[ DKKeyPublishLocationColorEnabled ],
             DKKeyPublishLocationHexColor: @[ DKKeyPublishLocationColorEnabled ],
             DKKeyPublishLocationGradientColors: @[ DKKeyPublishLocationColorEnabled ],
+            DKKeyInsTopBarLayout: @[ DKKeyFeedStyleMode ],
+            DKKeyInsTopLeftPublish: @[ DKKeyFeedStyleMode ],
+            DKKeyInsHideTopSearch: @[ DKKeyFeedStyleMode ],
+            DKKeyInsTopBarAutoHide: @[ DKKeyFeedStyleMode ],
+            DKKeyInsRightIcons: @[ DKKeyFeedStyleMode ],
+            DKKeyInsRightCleanAvatarMusic: @[ DKKeyFeedStyleMode ],
         };
     });
     return (key ? requires[key] : nil) ?: @[];
