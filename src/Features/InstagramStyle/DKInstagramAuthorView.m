@@ -155,6 +155,7 @@ static void DKInsApplyTextShadow(CALayer *layer, float opacity) {
 
         _captionToggleButton = [UIButton buttonWithType:UIButtonTypeCustom];
         _captionToggleButton.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
+        _captionToggleButton.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
         [_captionToggleButton setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.78] forState:UIControlStateNormal];
         [_captionToggleButton addTarget:self action:@selector(handleCaptionTap) forControlEvents:UIControlEventTouchUpInside];
         _captionToggleButton.hidden = YES;

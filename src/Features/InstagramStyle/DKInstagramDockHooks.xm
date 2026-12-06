@@ -98,7 +98,7 @@ static void DKInsDockStartDisplayLink(void) {
         if (!gInsDockDisplayTarget) gInsDockDisplayTarget = [DKInsDockDisplayTarget new];
         gInsDockDisplayLink = [CADisplayLink displayLinkWithTarget:gInsDockDisplayTarget selector:@selector(step:)];
         gInsDockDisplayLink.paused = YES;
-        DKRefreshRateConfigureDisplayLink(gInsDockDisplayLink, DKRefreshRateClientTabBar,
+        DKRefreshRateConfigureDisplayLink(gInsDockDisplayLink, DKRefreshRateClientDock,
                                           gInsDockView.window.windowScene.screen);
         [gInsDockDisplayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     }
