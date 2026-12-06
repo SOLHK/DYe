@@ -109,26 +109,26 @@ static inline DKDockStyleParams DKDockParamsForStyle(DKDockPhysicsStyle style) {
         p.elasticY2 = 0.48;
     } else {
         // TikTok：响应灵敏、饱满 Q 弹果冻回弹与清晰惯性，全界面顺滑如一
-        p.maxShellX = 12.4;
-        p.linearZoneX = 3.1;
+        p.maxShellX = 12.0;
+        p.linearZoneX = 3.0;
         p.followRatioX = 0.62;
         p.heldOmegaX = 38.0;
         p.heldZetaX = 0.92;
-        p.freeOmegaX = 18.4;
-        p.freeZetaX = 0.73;
+        p.freeOmegaX = 17.6;
+        p.freeZetaX = 0.69;
         p.coastTauX = 0.048;
-        p.flickGainX = 0.043;
-        p.stretchGainX = 0.070;
+        p.flickGainX = 0.044;
+        p.stretchGainX = 0.072;
         p.iconLagGainX = 0.44;
         p.pillLagGainX = 0.33;
         p.cornerTiltMax = 0.020;
         p.nearTau = 0.012;
         p.farTau = 0.044;
         p.sigmaSq = 0.16;
-        p.macroOmegaBase = 14.2;
-        p.macroZetaBase = 0.77;
+        p.macroOmegaBase = 14.0;
+        p.macroZetaBase = 0.76;
         p.shellHeldW = 36.0;
-        p.shellFreeW = 17.6;
+        p.shellFreeW = 17.2;
         p.shellFreeZ = 0.66;
         p.pullScaleY = 21.5;
         p.elasticY1 = 3.70;
@@ -190,7 +190,7 @@ static inline double DKDockRubberBand(double offset, double linearZone, double l
     double lin = DKDockLimit(linearZone, 0.0, limit * 0.65);
     if (a <= lin) return offset;
     double room = fmax(1e-6, limit - lin);
-    double mapped = lin + room * tanh((a - lin) / room);
+    double mapped = fmin(limit, lin + room * tanh((a - lin) / room));
     return copysign(mapped, offset);
 }
 
