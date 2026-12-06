@@ -40,6 +40,7 @@ static const CGFloat kDKInsDockIconSide = 25.0;
     DKInsBottomTab _selectedTab;
     NSString *_badgeValue;
     DKDockFrame _dockFrame;
+    CGRect _macroCapsuleFrame;
     BOOL _siriaiMode;
     BOOL _hideSiriaiLine;
     BOOL _usesLiquidGlass;
@@ -306,7 +307,10 @@ static const CGFloat kDKInsDockIconSide = 25.0;
     if (_siriaiMode && _dockFrame.progress > 0.65 && !CGRectIsEmpty(_siriaiLineLayer.frame)) {
         return _siriaiLineLayer.frame;
     }
-    return _capsuleContainer.frame;
+    if (!CGRectIsEmpty(_macroCapsuleFrame)) {
+        return _macroCapsuleFrame;
+    }
+    return [self restCapsuleFrame];
 }
 
 - (BOOL)readPresentedCapsuleWidth:(CGFloat *)widthOut center:(CGPoint *)centerOut {
@@ -352,6 +356,7 @@ static const CGFloat kDKInsDockIconSide = 25.0;
     }
 
     [self layoutDirectBadge];
+    _macroCapsuleFrame = rest;
     [self applyCurrentDockPose];
 }
 
@@ -454,6 +459,7 @@ static const CGFloat kDKInsDockIconSide = 25.0;
         _bottomRimLayer.opacity = 0.0f;
         _bottomRimLayer.hidden = YES;
         _siriaiLineLayer.opacity = 0.0f;
+        _macroCapsuleFrame = rest;
         [CATransaction commit];
         return;
     }
@@ -464,7 +470,6 @@ static const CGFloat kDKInsDockIconSide = 25.0;
     CGFloat glassAlpha = 1.0;
     CGFloat sx = 1.0, sy = 1.0, dx = 0.0, dy = 0.0;
     CGFloat iconScaleBreath = 1.0;
-    double extraRimOpacity = 0.0;
     if (_siriaiMode) {
         DKSiriaiLiquidGeometry sShape = DKSiriaiLiquidShape(
             rest.size.width, rest.size.height, 0.0, 0.0, bottomLimit,
@@ -489,11 +494,10 @@ static const CGFloat kDKInsDockIconSide = 25.0;
         float lineOp = _hideSiriaiLine ? 0.0f : (float)fmax(0.0, fmin(1.0, (p - 0.55) / 0.45));
         _siriaiLineLayer.opacity = lineOp;
     } else {
-        // INS / TikTok 原位液态 Q 弹几何：保持原位锚定（仅柔和下沉 2.4pt，绝不突兀下坠 11pt 与微上提打架），
-        // 完整引入果冻高度脉动、体积守恒挤压拉伸与方向展开呼吸感。
+        // INS / TikTok 原位液态 Q 弹几何：保持原位锚定，完整引入果冻高度脉动、体积守恒挤压拉伸与方向展开呼吸感。
         double liveTension = reduceMotion ? 0.0
-            : DKDockLimit(f.velocity * 0.14 + f.strain * 0.45, -1.0, 1.0);
-        double liveMicro = reduceMotion ? 0.0 : DKDockLimit(f.strain * 0.85, -1.0, 1.0);
+            : DKDockLimit(f.velocity * 0.16 + f.strain * 0.52, -1.0, 1.0);
+        double liveMicro = reduceMotion ? 0.0 : DKDockLimit(f.strain * 1.0, -1.0, 1.0);
         DKTikTokLiquidOptics optics = {0};
         DKTikTokDockGeometry shape = DKTikTokDockShapeLiquid(
             rest.size.width, rest.size.height, rest.size.width * 0.81, 0.0, 0.0, 1.0, bottomLimit,
@@ -501,14 +505,12 @@ static const CGFloat kDKInsDockIconSide = 25.0;
             _lightAppearance ? 1 : 0, reduceMotion ? 1 : 0, &optics);
         sx = (CGFloat)fmax(0.70, shape.scaleX);
         sy = (CGFloat)fmax(0.68, shape.scaleY);
-        extraRimOpacity = optics.rimOpacity;
         if (!reduceMotion && fabs(liveMicro) > 1e-4) {
             DKTikTokLiquidOptics microOpt = DKTikTokEvaluateLiquidOptics(
                 liveMicro, liveTension, p, 1.0, _lightAppearance ? 1 : 0, 0);
             sx *= (CGFloat)microOpt.scaleX;
             sy *= (CGFloat)microOpt.scaleY;
             iconScaleBreath = (CGFloat)microOpt.iconScaleDelta;
-            extraRimOpacity = fmax(extraRimOpacity, microOpt.rimOpacity);
         }
         dx = (CGFloat)f.shellX;
         dy = (CGFloat)((shape.capsuleCenterY - rest.size.height * 0.5) + f.shellY);
@@ -518,6 +520,14 @@ static const CGFloat kDKInsDockIconSide = 25.0;
         _siriaiLineLayer.opacity = 0.0f;
     }
 
+    // 记录无旋转包围盒膨胀的真实胶囊外框：既精准提供给中断接管与进度条/作者区同帧联动，
+    // 又彻底杜绝横滑 tiltAngle 造成的 ±4pt 顶边跳动与全屏文字按钮闪烁！
+    CGFloat visW = rest.size.width * sx;
+    CGFloat visH = rest.size.height * sy;
+    CGFloat capMidX = CGRectGetMidX(rest) + dx;
+    CGFloat capMidY = CGRectGetMidY(rest) + dy;
+    _macroCapsuleFrame = CGRectMake(capMidX - visW * 0.5, capMidY - visH * 0.5, visW, visH);
+
     CGAffineTransform xform = CGAffineTransformMakeTranslation(dx, dy);
     if (fabs(f.tiltAngle) > 1e-4 && p < 0.45) {
         xform = CGAffineTransformRotate(xform, (CGFloat)(f.tiltAngle * (1.0 - p)));
@@ -526,7 +536,6 @@ static const CGFloat kDKInsDockIconSide = 25.0;
     _capsuleContainer.transform = xform;
 
     // 2. 液态玻璃折射与 2D 弹性变形（外层容器 + 折射层同帧统一投影）
-    CGFloat visH = rest.size.height * sy;
     DKDockGlassWarp warp = DKDockGlassProject(f, rest.size.width, visH, MAX(0.05, sy));
     CATransform3D glass3D = CATransform3DIdentity;
     glass3D.m11 = (CGFloat)warp.scaleX;
@@ -538,31 +547,11 @@ static const CGFloat kDKInsDockIconSide = 25.0;
     glass3D.m42 = (CGFloat)warp.offsetY;
     _glassView.layer.sublayerTransform = glass3D;
 
-    // 3. 无遮罩动态边缘高光同步（随触点 highlightX 滑动，绝不断裂或延迟）
-    CGFloat activity = (CGFloat)fmin(1.0, f.highlight) * glassAlpha;
-    float baseRim = (float)fmax(activity * (_siriaiMode ? 0.26 : 0.42), extraRimOpacity * glassAlpha);
-    float topSheen = (float)(0.70 + 0.27 * tanh(2.0 * f.strain));
-    float topOp = baseRim * topSheen;
-    float botOp = baseRim * (1.40f - topSheen);
-    BOOL wantRim = (topOp > 0.002f || botOp > 0.002f) && glassAlpha > 0.05;
-    if (wantRim) {
-        CGFloat center = (CGFloat)(0.13 + 0.74 * f.highlightX);
-        CGFloat span = (_siriaiMode ? 0.27 : 0.36) - 0.06 * activity;
-        CGFloat start = MAX(0.0, center - span), end = MIN(1.0, center + span);
-        _topRimLayer.strokeStart = start;
-        _topRimLayer.strokeEnd = end;
-        _bottomRimLayer.strokeStart = 1.0 - end;
-        _bottomRimLayer.strokeEnd = 1.0 - start;
-        _topRimLayer.hidden = (topOp <= 0.002f);
-        _topRimLayer.opacity = topOp;
-        _bottomRimLayer.hidden = (botOp <= 0.002f);
-        _bottomRimLayer.opacity = botOp;
-    } else {
-        _topRimLayer.opacity = 0.0f;
-        _topRimLayer.hidden = YES;
-        _bottomRimLayer.opacity = 0.0f;
-        _bottomRimLayer.hidden = YES;
-    }
+    // 3. 彻底关闭物理交互期间的外圈白色细线描边（纯靠真实液态玻璃折射与 Q 弹形变呈现质感，绝不出白线）。
+    _topRimLayer.opacity = 0.0f;
+    _topRimLayer.hidden = YES;
+    _bottomRimLayer.opacity = 0.0f;
+    _bottomRimLayer.hidden = YES;
 
     // 4. 选中胶囊与容器同帧物理滞后同步
     CGFloat pillX = (CGFloat)(f.pillLagX / MAX(0.25, sx));

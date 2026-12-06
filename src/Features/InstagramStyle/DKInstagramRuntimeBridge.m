@@ -9,6 +9,10 @@
 #import "DKContextSearchRouter.h"
 #import "DKFeedHorizontalWake.h"
 #import "DKInstagramPlayerControls.h"
+#import "DKMediaResolver.h"
+#import "DKMediaSaveRuntime.h"
+#import "DKMediaSaveTask.h"
+#import "DKMediaSelect.h"
 #import "DKProfileSwipeWorks.h"
 #import "DKTabBarPagePan.h"
 #import "DKTabBarRemoval.h"
@@ -138,7 +142,9 @@ static UIViewController *DKInsFindChildVCOfClass(UIViewController *root, Class c
 
 static __weak UIGestureRecognizer *gDKInsSyntheticLocGR = nil;
 static __weak UIView *gDKInsSyntheticLocAnchor = nil;
+static __weak UIGestureRecognizer *gDKInsSyntheticStateBeganGR = nil;
 static CGPoint (*gDKOrigGestureLocationInView)(id, SEL, UIView *) = NULL;
+static UIGestureRecognizerState (*gDKOrigGestureState)(id, SEL) = NULL;
 
 static CGPoint DKInsSwizzledGestureLocationInView(UIGestureRecognizer *self, SEL _cmd, UIView *view) {
     if (__builtin_expect(gDKInsSyntheticLocGR == self, 0)) {
@@ -151,6 +157,13 @@ static CGPoint DKInsSwizzledGestureLocationInView(UIGestureRecognizer *self, SEL
     return gDKOrigGestureLocationInView ? gDKOrigGestureLocationInView(self, _cmd, view) : CGPointZero;
 }
 
+static UIGestureRecognizerState DKInsSwizzledGestureState(UIGestureRecognizer *self, SEL _cmd) {
+    if (__builtin_expect(gDKInsSyntheticStateBeganGR == self, 0)) {
+        return UIGestureRecognizerStateBegan;
+    }
+    return gDKOrigGestureState ? gDKOrigGestureState(self, _cmd) : UIGestureRecognizerStatePossible;
+}
+
 static void DKInsInstallSyntheticGestureLocHookOnce(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -158,6 +171,11 @@ static void DKInsInstallSyntheticGestureLocHookOnce(void) {
         if (m) {
             gDKOrigGestureLocationInView = (CGPoint (*)(id, SEL, UIView *))method_getImplementation(m);
             method_setImplementation(m, (IMP)DKInsSwizzledGestureLocationInView);
+        }
+        Method sm = class_getInstanceMethod(UIGestureRecognizer.class, @selector(state));
+        if (sm) {
+            gDKOrigGestureState = (UIGestureRecognizerState (*)(id, SEL))method_getImplementation(sm);
+            method_setImplementation(sm, (IMP)DKInsSwizzledGestureState);
         }
     });
 }
@@ -1502,6 +1520,19 @@ DKInsAuthorSnapshot *DKInsReadAuthorSnapshot(UIViewController *interactionVC) {
         UILabel *ml = DKInsSafeValue(mView, @"musicStringLabel");
         snap.musicTitle = ml.text.length ? ml.text : DKInsSafeString(mView, @"musicLoopString");
     }
+    snap.musicCoverURL = DKInsExtractURLString(DKInsSafeValue(music, @"coverThumb"))
+        ?: DKInsExtractURLString(DKInsSafeValue(music, @"coverMedium"))
+        ?: DKInsExtractURLString(DKInsSafeValue(music, @"avatarThumb"))
+        ?: snap.avatarURL;
+    if (interactionVC.viewIfLoaded) {
+        Class mcCls = NSClassFromString(@"AWEMusicCoverButton");
+        UIView *mcBtn = mcCls ? DKInsFindViewOfClass(interactionVC.viewIfLoaded, mcCls, 12) : nil;
+        UIImageView *ownerIV = DKInsSafeValue(mcBtn, @"ownerImageView");
+        if ([ownerIV isKindOfClass:UIImageView.class] && ownerIV.image.size.width > 1.0) {
+            snap.liveMusicCoverImage = ownerIV.image;
+        }
+    }
+    if (!snap.liveMusicCoverImage) snap.liveMusicCoverImage = snap.liveAvatarImage;
 
     // 真实文案数据：优先读 model.descriptionString / desc，回落原生 AWEPlayInteractionDescriptionLabel
     NSString *desc = DKInsSafeString(model, @"descriptionString")
@@ -1555,6 +1586,34 @@ BOOL DKInsOpenMusicDetail(UIViewController *interactionVC) {
         return YES;
     }
     UIView *root = interactionVC.viewIfLoaded;
+    Class mcCls = NSClassFromString(@"AWEMusicCoverButton");
+    UIView *mcBtn = (mcCls && root) ? DKInsFindViewOfClass(root, mcCls, 12) : nil;
+    if (mcBtn) {
+        UIView *hiddenAncestor = nil;
+        CGFloat savedAlpha = 1.0;
+        for (UIView *p = mcBtn; p && p != root; p = p.superview) {
+            if (p.isHidden) {
+                hiddenAncestor = p;
+                savedAlpha = p.alpha;
+                p.alpha = 0.0;
+                p.hidden = NO;
+                break;
+            }
+        }
+        BOOL tapped = NO;
+        @try {
+            tapped = DKInsInvokeNativeTapOnView(mcBtn);
+        } @finally {
+            if (hiddenAncestor) {
+                hiddenAncestor.hidden = YES;
+                hiddenAncestor.alpha = savedAlpha;
+            }
+        }
+        if (tapped) {
+            gInsHitMusicDetail++;
+            return YES;
+        }
+    }
     Class mCls = NSClassFromString(@"AWEInteractionMusicInfoView");
     UIView *mView = (mCls && root) ? DKInsFindViewOfClass(root, mCls, 12) : nil;
     if (mView) {
@@ -1566,6 +1625,132 @@ BOOL DKInsOpenMusicDetail(UIViewController *interactionVC) {
         }
     }
     return NO;
+}
+
+#pragma mark - 动态运行时发现：关系服务（原地取关）与长按业务 VM（第六键菜单）
+
+static NSArray<Class> *DKInsDiscoverRelationServiceClasses(void) {
+    static NSArray<Class> *cached = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableArray<Class> *found = [NSMutableArray array];
+        // 1. 优先置顶已知常见类名
+        for (NSString *name in @[
+            @"AWERelationActionManager", @"AWERelationActionManagerImpl",
+            @"AWERelationService", @"AWERelationServiceImpl",
+            @"AWEUserRelationManager", @"AWEUserRelationService", @"AWEUserRelationServiceImpl",
+            @"AWEUserActionManager", @"AWEUserActionManagerImpl",
+            @"AWEFollowActionManager", @"AWEFollowService", @"AWEFollowServiceImpl",
+            @"AWEUserService", @"AWEUserServiceImpl",
+            @"AWERelationCommonService", @"AWERelationNetworkManager",
+            @"AWEUserNetwork", @"AFDUserRelationService", @"AFDUserRelationManager",
+        ]) {
+            Class c = NSClassFromString(name);
+            if (c && ![found containsObject:c]) [found addObject:c];
+        }
+        // 2. 一次性遍历已加载类，发现抖音 41.x 模块化后的 *Relation* / *Follow* Manager/Service/Impl 类
+        unsigned int count = 0;
+        Class *classes = objc_copyClassList(&count);
+        if (classes) {
+            for (unsigned int i = 0; i < count; i++) {
+                Class c = classes[i];
+                const char *cname = class_getName(c);
+                if (!cname) continue;
+                if (strncmp(cname, "AWE", 3) != 0 && strncmp(cname, "AFD", 3) != 0 && strncmp(cname, "IES", 3) != 0) {
+                    continue;
+                }
+                if (!strstr(cname, "Relation") && !strstr(cname, "Follow") && !strstr(cname, "UserAction")) {
+                    continue;
+                }
+                if (!strstr(cname, "Manager") && !strstr(cname, "Service") && !strstr(cname, "Action")
+                    && !strstr(cname, "Helper") && !strstr(cname, "Network") && !strstr(cname, "Request")
+                    && !strstr(cname, "Impl")) {
+                    continue;
+                }
+                if (strstr(cname, "View") || strstr(cname, "Cell") || strstr(cname, "Controller")
+                    || strstr(cname, "Layout") || strstr(cname, "Track") || strstr(cname, "Log")
+                    || strstr(cname, "Model") || strstr(cname, "Config") || strstr(cname, "Test")
+                    || strstr(cname, "Button") || strstr(cname, "Icon") || strstr(cname, "Tag")
+                    || strstr(cname, "List") || strstr(cname, "Alert") || strstr(cname, "Dialog")
+                    || strstr(cname, "Guide") || strstr(cname, "Prompt")) {
+                    continue;
+                }
+                if (![found containsObject:c]) [found addObject:c];
+            }
+            free(classes);
+        }
+        cached = [found copy];
+    });
+    return cached;
+}
+
+static NSArray<Class> *DKInsDiscoverRelationContextClasses(void) {
+    static NSArray<Class> *cached = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableArray<Class> *found = [NSMutableArray array];
+        for (NSString *name in @[
+            @"AWERelationContext", @"AWEFollowContext", @"AWEUserRelationContext",
+            @"AWEUserFollowContext", @"AWERelationActionContext", @"AWEFollowActionContext",
+        ]) {
+            Class c = NSClassFromString(name);
+            if (c && ![found containsObject:c]) [found addObject:c];
+        }
+        unsigned int count = 0;
+        Class *classes = objc_copyClassList(&count);
+        if (classes) {
+            for (unsigned int i = 0; i < count; i++) {
+                const char *cname = class_getName(classes[i]);
+                if (!cname) continue;
+                if (strncmp(cname, "AWE", 3) != 0 && strncmp(cname, "AFD", 3) != 0) continue;
+                if (!strstr(cname, "Context")) continue;
+                if (!strstr(cname, "Relation") && !strstr(cname, "Follow")) continue;
+                if (strstr(cname, "View") || strstr(cname, "Controller") || strstr(cname, "Cell")) continue;
+                if (![found containsObject:classes[i]]) [found addObject:classes[i]];
+            }
+            free(classes);
+        }
+        cached = [found copy];
+    });
+    return cached;
+}
+
+static void DKInsCollectHTSServiceInstances(NSMutableArray<id> *receivers) {
+    Class centerCls = NSClassFromString(@"HTSServiceCenter");
+    if (!centerCls) return;
+    id center = nil;
+    for (NSString *s in @[ @"defaultCenter", @"sharedCenter", @"sharedInstance" ]) {
+        SEL sel = NSSelectorFromString(s);
+        if ([centerCls respondsToSelector:sel]) {
+            NSMethodSignature *sig = [centerCls methodSignatureForSelector:sel];
+            if (sig && sig.numberOfArguments == 2 && sig.methodReturnType[0] == '@') {
+                center = ((id (*)(id, SEL))objc_msgSend)(centerCls, sel);
+                if (center) break;
+            }
+        }
+    }
+    if (!center) return;
+    SEL getSel = NSSelectorFromString(@"getService:");
+    if (![center respondsToSelector:getSel]) getSel = NSSelectorFromString(@"serviceForProtocol:");
+    if (![center respondsToSelector:getSel]) return;
+
+    NSArray<NSString *> *protoNames = @[
+        @"AWERelationActionManager", @"AWERelationActionManagerProtocol",
+        @"AWERelationService", @"AWERelationServiceProtocol",
+        @"AWEUserRelationService", @"AWEUserRelationServiceProtocol",
+        @"AWEFollowService", @"AWEFollowServiceProtocol",
+        @"AWEUserService", @"AWEUserServiceProtocol",
+        @"AWERelationCommonService", @"AWERelationCommonServiceProtocol",
+        @"AFDUserRelationService", @"AFDUserRelationServiceProtocol",
+    ];
+    for (NSString *pname in protoNames) {
+        Protocol *proto = NSProtocolFromString(pname);
+        if (!proto) continue;
+        @try {
+            id svc = ((id (*)(id, SEL, Protocol *))objc_msgSend)(center, getSel, proto);
+            if (svc && ![receivers containsObject:svc]) [receivers addObject:svc];
+        } @catch (__unused NSException *e) {}
+    }
 }
 
 static BOOL DKInsSafeSetPropertyIfResponds(id target, NSString *setterName, id value) {
@@ -1580,10 +1765,180 @@ static BOOL DKInsSafeSetPropertyIfResponds(id target, NSString *setterName, id v
         ((void (*)(id, SEL, id))objc_msgSend)(target, sel, value);
         return YES;
     }
-    if ((t[0] == 'q' || t[0] == 'Q' || t[0] == 'i' || t[0] == 'I' || t[0] == 'l' || t[0] == 'L')
+    if ((t[0] == 'q' || t[0] == 'Q' || t[0] == 'i' || t[0] == 'I' || t[0] == 'l' || t[0] == 'L'
+         || t[0] == 'B' || t[0] == 'c')
         && [value respondsToSelector:@selector(longLongValue)]) {
         ((void (*)(id, SEL, long long))objc_msgSend)(target, sel, [value longLongValue]);
         return YES;
+    }
+    return NO;
+}
+
+static id DKInsBuildRelationContextForClass(Class ctxCls, id model, id author, UIViewController *vc) {
+    if (!ctxCls) return nil;
+    @try {
+        id relCtx = [[ctxCls alloc] init];
+        if (!relCtx) return nil;
+        NSString *uid = DKInsSafeString(author, @"userID") ?: DKInsSafeString(author, @"uid");
+        NSString *secUid = DKInsSafeString(author, @"secUid") ?: DKInsSafeString(author, @"secUserID");
+        NSString *itemID = DKInsSafeString(model, @"itemID");
+        NSString *refer = DKInsSafeString(vc, @"referString") ?: @"homepage_hot";
+        NSString *enterFrom = DKInsSafeString(vc, @"enterFrom") ?: refer;
+        DKInsSafeSetPropertyIfResponds(relCtx, @"setUser:", author);
+        if (uid.length) {
+            DKInsSafeSetPropertyIfResponds(relCtx, @"setUserID:", uid);
+            DKInsSafeSetPropertyIfResponds(relCtx, @"setUid:", uid);
+        }
+        if (secUid.length) {
+            DKInsSafeSetPropertyIfResponds(relCtx, @"setSecUserID:", secUid);
+            DKInsSafeSetPropertyIfResponds(relCtx, @"setSecUid:", secUid);
+        }
+        if (itemID.length) {
+            DKInsSafeSetPropertyIfResponds(relCtx, @"setItemID:", itemID);
+            DKInsSafeSetPropertyIfResponds(relCtx, @"setAwemeID:", itemID);
+        }
+        if (model) DKInsSafeSetPropertyIfResponds(relCtx, @"setAwemeModel:", model);
+        DKInsSafeSetPropertyIfResponds(relCtx, @"setEnterFrom:", enterFrom);
+        DKInsSafeSetPropertyIfResponds(relCtx, @"setReferString:", refer);
+        DKInsSafeSetPropertyIfResponds(relCtx, @"setFromPageType:", @0);
+        DKInsSafeSetPropertyIfResponds(relCtx, @"setChannelID:", @0);
+        DKInsSafeSetPropertyIfResponds(relCtx, @"setNeedMarkFriends:", @NO);
+        return relCtx;
+    } @catch (__unused NSException *e) {
+        return nil;
+    }
+}
+
+static BOOL DKInsIsUnfollowActionSelectorName(NSString *low) {
+    if (!low.length || ![low containsString:@"unfollow"]) return NO;
+    NSArray<NSString *> *banned = @[
+        @"didfinish", @"will", @"track", @"log", @"metric", @"check", @"status", @"update",
+        @"refresh", @"sync", @"notify", @"broadcast", @"alert", @"dialog", @"confirm", @"sheet",
+        @"pop", @"toast", @"guide", @"cache", @"local", @"mock", @"view", @"button", @"icon",
+        @"anim", @"show", @"hide", @"remove", @"clear", @"reset", @"delegate", @"observer",
+        @"handler", @"callback", @"block", @"label", @"title", @"text", @"color", @"image",
+        @"batch", @"all", @"group", @"topic", @"hashtag", @"challenge", @"music", @"poi",
+        @"shop", @"store", @"product", @"brand", @"live", @"room", @"anchor", @"circle",
+    ];
+    for (NSString *b in banned) {
+        if ([low containsString:b]) return NO;
+    }
+    if ([low hasPrefix:@"set"] || [low hasPrefix:@"get"] || [low hasPrefix:@"is"]
+        || [low hasPrefix:@"has"] || [low hasPrefix:@"can"] || [low hasPrefix:@"should"]
+        || [low hasPrefix:@"p_"] || [low hasPrefix:@"_"]) {
+        return NO;
+    }
+    return YES;
+}
+
+static BOOL DKInsTryInvokeRelationMethodOnReceiver(id recv,
+                                                   SEL sel,
+                                                   NSArray *contexts,
+                                                   id author,
+                                                   NSString *uid,
+                                                   NSString *secUid,
+                                                   void (^completion)(intptr_t, intptr_t),
+                                                   NSString **methodOut) {
+    if (!recv || !sel || ![recv respondsToSelector:sel]) return NO;
+    NSMethodSignature *sig = [recv methodSignatureForSelector:sel];
+    if (!sig) return NO;
+    char rt = sig.methodReturnType[0];
+    if (rt != 'v' && rt != 'B' && rt != 'c' && rt != '@') return NO;
+    NSString *selName = NSStringFromSelector(sel);
+    NSString *low = selName.lowercaseString;
+    NSUInteger n = sig.numberOfArguments;
+    id primaryCtx = contexts.firstObject;
+
+    @try {
+        if (n == 4) {
+            char t2 = [sig getArgumentTypeAtIndex:2][0];
+            char t3 = [sig getArgumentTypeAtIndex:3][0];
+            if (t2 == '@' && t3 == '@') {
+                BOOL wantsUser = ([low containsString:@"user:"] && ![low containsString:@"userid:"]
+                                  && ![low containsString:@"context"]);
+                BOOL wantsUID = ([low containsString:@"userid:"] || [low containsString:@"uid:"]);
+                id arg2 = wantsUID ? uid : (wantsUser ? author : (primaryCtx ?: author));
+                if (!arg2) return NO;
+                ((void (*)(id, SEL, id, id))objc_msgSend)(recv, sel, arg2, completion);
+                if (methodOut) *methodOut = [NSString stringWithFormat:@"%@.%@", NSStringFromClass([recv class]), selName];
+                return YES;
+            }
+        } else if (n == 5) {
+            char t2 = [sig getArgumentTypeAtIndex:2][0];
+            char t3 = [sig getArgumentTypeAtIndex:3][0];
+            char t4 = [sig getArgumentTypeAtIndex:4][0];
+            if (t2 == '@' && t3 == '@' && t4 == '@') {
+                if (([low containsString:@"userid:"] || [low containsString:@"uid:"])
+                    && ([low containsString:@"secuserid:"] || [low containsString:@"secuid:"])) {
+                    if (!uid.length) return NO;
+                    ((void (*)(id, SEL, id, id, id))objc_msgSend)(recv, sel, uid, secUid ?: @"", completion);
+                    if (methodOut) *methodOut = [NSString stringWithFormat:@"%@.%@", NSStringFromClass([recv class]), selName];
+                    return YES;
+                }
+                if ([low containsString:@"context"] && primaryCtx && author) {
+                    ((void (*)(id, SEL, id, id, id))objc_msgSend)(recv, sel, author, primaryCtx, completion);
+                    if (methodOut) *methodOut = [NSString stringWithFormat:@"%@.%@", NSStringFromClass([recv class]), selName];
+                    return YES;
+                }
+                if (([low containsString:@"param"] || [low containsString:@"extra"] || [low containsString:@"track"])
+                    && (primaryCtx || author)) {
+                    BOOL wantsUser = ([low containsString:@"user:"] && ![low containsString:@"userid:"]);
+                    id arg2 = wantsUser ? author : (primaryCtx ?: author);
+                    ((void (*)(id, SEL, id, id, id))objc_msgSend)(recv, sel, arg2, @{}, completion);
+                    if (methodOut) *methodOut = [NSString stringWithFormat:@"%@.%@", NSStringFromClass([recv class]), selName];
+                    return YES;
+                }
+            } else if (t2 == '@' && (t3 == 'q' || t3 == 'Q' || t3 == 'i' || t3 == 'I' || t3 == 'l') && t4 == '@') {
+                BOOL wantsUID = ([low containsString:@"userid:"] || [low containsString:@"uid:"]);
+                BOOL wantsUser = ([low containsString:@"user:"] && ![low containsString:@"userid:"]);
+                id arg2 = wantsUID ? uid : (wantsUser ? author : (primaryCtx ?: author));
+                if (!arg2) return NO;
+                ((void (*)(id, SEL, id, long long, id))objc_msgSend)(recv, sel, arg2, 0, completion);
+                if (methodOut) *methodOut = [NSString stringWithFormat:@"%@.%@", NSStringFromClass([recv class]), selName];
+                return YES;
+            }
+        } else if (n == 6) {
+            char t2 = [sig getArgumentTypeAtIndex:2][0];
+            char t3 = [sig getArgumentTypeAtIndex:3][0];
+            char t4 = [sig getArgumentTypeAtIndex:4][0];
+            char t5 = [sig getArgumentTypeAtIndex:5][0];
+            BOOL t3Int = (t3 == 'q' || t3 == 'Q' || t3 == 'i' || t3 == 'I' || t3 == 'l');
+            BOOL t4Int = (t4 == 'q' || t4 == 'Q' || t4 == 'i' || t4 == 'I' || t4 == 'l');
+            if (t2 == '@' && t3 == '@' && t4Int && t5 == '@'
+                && ([low containsString:@"userid:"] || [low containsString:@"uid:"])) {
+                if (!uid.length) return NO;
+                ((void (*)(id, SEL, id, id, long long, id))objc_msgSend)(recv, sel, uid, secUid ?: @"", 0, completion);
+                if (methodOut) *methodOut = [NSString stringWithFormat:@"%@.%@", NSStringFromClass([recv class]), selName];
+                return YES;
+            }
+            if (t2 == '@' && t3Int && t4Int && t5 == '@' && (author || primaryCtx)) {
+                BOOL wantsUID = ([low containsString:@"userid:"] || [low containsString:@"uid:"]);
+                BOOL wantsUser = ([low containsString:@"user:"] && ![low containsString:@"userid:"]);
+                id arg2 = wantsUID ? uid : (wantsUser ? author : (primaryCtx ?: author));
+                if (!arg2) return NO;
+                ((void (*)(id, SEL, id, long long, long long, id))objc_msgSend)(recv, sel, arg2, 0, 0, completion);
+                if (methodOut) *methodOut = [NSString stringWithFormat:@"%@.%@", NSStringFromClass([recv class]), selName];
+                return YES;
+            }
+        } else if (n == 3 && [sig getArgumentTypeAtIndex:2][0] == '@') {
+            if ([low containsString:@"completion"]) {
+                // 如 [author unfollowWithCompletion:]
+                if (recv == author) {
+                    ((void (*)(id, SEL, id))objc_msgSend)(recv, sel, completion);
+                    if (methodOut) *methodOut = [NSString stringWithFormat:@"%@.%@", NSStringFromClass([recv class]), selName];
+                    return YES;
+                }
+            } else {
+                BOOL wantsUser = ([low containsString:@"user:"] && ![low containsString:@"userid:"]);
+                id arg2 = wantsUser ? author : (primaryCtx ?: author);
+                if (!arg2) return NO;
+                ((void (*)(id, SEL, id))objc_msgSend)(recv, sel, arg2);
+                if (methodOut) *methodOut = [NSString stringWithFormat:@"%@.%@", NSStringFromClass([recv class]), selName];
+                return YES;
+            }
+        }
+    } @catch (__unused NSException *e) {
+        return NO;
     }
     return NO;
 }
@@ -1596,22 +1951,13 @@ static BOOL DKInsInvokeRelationManagerAction(UIViewController *interactionVC,
     id author = DKInsSafeValue(model, @"author");
     if (!author) return NO;
 
-    id relCtx = nil;
-    Class ctxCls = NSClassFromString(@"AWERelationContext") ?: NSClassFromString(@"AWEFollowContext");
-    if (ctxCls) {
-        @try {
-            relCtx = [[ctxCls alloc] init];
-            DKInsSafeSetPropertyIfResponds(relCtx, @"setUser:", author);
-            NSString *itemID = DKInsSafeString(model, @"itemID");
-            if (itemID.length) DKInsSafeSetPropertyIfResponds(relCtx, @"setItemID:", itemID);
-            DKInsSafeSetPropertyIfResponds(relCtx, @"setEnterFrom:", @"homepage_hot");
-            DKInsSafeSetPropertyIfResponds(relCtx, @"setReferString:", @"homepage_hot");
-            DKInsSafeSetPropertyIfResponds(relCtx, @"setFromPageType:", @0);
-            DKInsSafeSetPropertyIfResponds(relCtx, @"setChannelID:", @0);
-            DKInsSafeSetPropertyIfResponds(relCtx, @"setNeedMarkFriends:", @NO);
-        } @catch (__unused NSException *e) {
-            relCtx = nil;
-        }
+    NSString *uid = DKInsSafeString(author, @"userID") ?: DKInsSafeString(author, @"uid");
+    NSString *secUid = DKInsSafeString(author, @"secUid") ?: DKInsSafeString(author, @"secUserID");
+
+    NSMutableArray *contexts = [NSMutableArray array];
+    for (Class ctxCls in DKInsDiscoverRelationContextClasses()) {
+        id ctx = DKInsBuildRelationContextForClass(ctxCls, model, author, interactionVC);
+        if (ctx) [contexts addObject:ctx];
     }
 
     // ARM64 ABI 安全回调：使用 intptr_t 参数兼容 (long long status, NSError *err) 与 (NSError *err) 两种签名，绝不误对整型执行 objc_retain。
@@ -1629,84 +1975,268 @@ static BOOL DKInsInvokeRelationManagerAction(UIViewController *interactionVC,
         });
     };
 
-    NSArray<NSString *> *clsNames = @[
-        @"AWERelationActionManager",
-        @"AWEUserActionManager",
-        @"AWEUserRelationManager",
-        @"AWEFollowActionManager",
-        @"AWERelationService",
-    ];
-
-    NSArray<NSString *> *ctxSels = doFollow
-        ? @[ @"follow:completion:", @"followWithContext:completion:", @"requireLoginAndFollow:completion:" ]
-        : @[ @"unfollow:completion:", @"unfollowWithContext:completion:" ];
-    NSArray<NSString *> *userCtxSels = doFollow
-        ? @[ @"followUser:context:completion:" ]
-        : @[ @"unfollowUser:context:completion:" ];
-    NSArray<NSString *> *userSels = doFollow
-        ? @[ @"followUser:completion:" ]
-        : @[ @"unfollowUser:completion:" ];
-
-    for (NSString *clsName in clsNames) {
-        Class cls = NSClassFromString(clsName);
-        if (!cls) continue;
-
-        NSMutableArray<id> *receivers = [NSMutableArray arrayWithObject:cls];
-        for (NSString *singSelName in @[ @"sharedInstance", @"sharedManager", @"defaultManager", @"sharedService" ]) {
+    // 收集所有候选关系服务接收者（HTSServiceCenter 协议服务 + 类方法 + 单例实例 + 作者模型自身）
+    NSMutableArray<id> *receivers = [NSMutableArray array];
+    DKInsCollectHTSServiceInstances(receivers);
+    for (Class cls in DKInsDiscoverRelationServiceClasses()) {
+        if (![receivers containsObject:cls]) [receivers addObject:cls];
+        for (NSString *singSelName in @[ @"sharedInstance", @"shareInstance", @"sharedManager", @"defaultManager", @"sharedService" ]) {
             SEL singSel = NSSelectorFromString(singSelName);
             if ([cls respondsToSelector:singSel]) {
                 NSMethodSignature *ssig = [cls methodSignatureForSelector:singSel];
                 if (ssig && ssig.numberOfArguments == 2 && ssig.methodReturnType[0] == '@') {
-                    id inst = ((id (*)(id, SEL))objc_msgSend)(cls, singSel);
-                    if (inst && ![receivers containsObject:inst]) [receivers addObject:inst];
+                    @try {
+                        id inst = ((id (*)(id, SEL))objc_msgSend)(cls, singSel);
+                        if (inst && ![receivers containsObject:inst]) [receivers addObject:inst];
+                    } @catch (__unused NSException *e) {}
                 }
             }
         }
+    }
+    [receivers addObject:author];
 
-        for (id recv in receivers) {
-            if (relCtx) {
-                for (NSString *selName in ctxSels) {
-                    SEL sel = NSSelectorFromString(selName);
-                    if (![recv respondsToSelector:sel]) continue;
-                    NSMethodSignature *sig = [recv methodSignatureForSelector:sel];
-                    if (!sig || sig.numberOfArguments != 4) continue;
-                    char rt = sig.methodReturnType[0];
-                    if (rt != 'v' && rt != 'B' && rt != 'c') continue;
-                    if ([sig getArgumentTypeAtIndex:2][0] != '@' || [sig getArgumentTypeAtIndex:3][0] != '@') continue;
-                    ((void (*)(id, SEL, id, id))objc_msgSend)(recv, sel, relCtx, completion);
-                    if (methodOut) *methodOut = [NSString stringWithFormat:@"%@.%@", clsName, selName];
-                    return YES;
-                }
-                for (NSString *selName in userCtxSels) {
-                    SEL sel = NSSelectorFromString(selName);
-                    if (![recv respondsToSelector:sel]) continue;
-                    NSMethodSignature *sig = [recv methodSignatureForSelector:sel];
-                    if (!sig || sig.numberOfArguments != 5) continue;
-                    char rt = sig.methodReturnType[0];
-                    if (rt != 'v' && rt != 'B' && rt != 'c') continue;
-                    if ([sig getArgumentTypeAtIndex:2][0] != '@'
-                        || [sig getArgumentTypeAtIndex:3][0] != '@'
-                        || [sig getArgumentTypeAtIndex:4][0] != '@') continue;
-                    ((void (*)(id, SEL, id, id, id))objc_msgSend)(recv, sel, author, relCtx, completion);
-                    if (methodOut) *methodOut = [NSString stringWithFormat:@"%@.%@", clsName, selName];
-                    return YES;
-                }
-            }
-            for (NSString *selName in userSels) {
-                SEL sel = NSSelectorFromString(selName);
-                if (![recv respondsToSelector:sel]) continue;
-                NSMethodSignature *sig = [recv methodSignatureForSelector:sel];
-                if (!sig || sig.numberOfArguments != 4) continue;
-                char rt = sig.methodReturnType[0];
-                if (rt != 'v' && rt != 'B' && rt != 'c') continue;
-                if ([sig getArgumentTypeAtIndex:2][0] != '@' || [sig getArgumentTypeAtIndex:3][0] != '@') continue;
-                ((void (*)(id, SEL, id, id))objc_msgSend)(recv, sel, author, completion);
-                if (methodOut) *methodOut = [NSString stringWithFormat:@"%@.%@", clsName, selName];
+    // 1. 优先匹配已知高置信度 selector
+    NSArray<NSString *> *prioritySels = doFollow
+        ? @[ @"follow:completion:", @"followWithContext:completion:", @"requireLoginAndFollow:completion:",
+             @"followUser:context:completion:", @"followUser:completion:", @"followUser:fromPageType:completion:",
+             @"followWithUserID:secUserID:completion:" ]
+        : @[ @"unfollow:completion:", @"unfollowWithContext:completion:", @"unfollowUserWithContext:completion:",
+             @"unfollowUser:context:completion:", @"unfollowUser:completion:", @"unfollowUser:fromPageType:completion:",
+             @"unfollowWithUserID:secUserID:completion:", @"unfollowWithUserID:secUserID:fromPageType:completion:",
+             @"unfollowWithCompletion:", @"unfollow:" ];
+
+    for (id recv in receivers) {
+        for (NSString *selName in prioritySels) {
+            SEL sel = NSSelectorFromString(selName);
+            if (DKInsTryInvokeRelationMethodOnReceiver(recv, sel, contexts, author, uid, secUid, completion, methodOut)) {
                 return YES;
             }
         }
     }
+
+    // 2. 动态扫描已发现的关系服务类/实例上所有合法 unfollow* 方法（仅在取关路径启用）
+    if (!doFollow) {
+        for (id recv in receivers) {
+            BOOL isClassObj = object_isClass(recv);
+            Class scanCls = isClassObj ? object_getClass(recv) : [recv class];
+            unsigned int mCount = 0;
+            Method *methods = class_copyMethodList(scanCls, &mCount);
+            if (!methods) continue;
+            NSMutableArray<NSString *> *matchedSels = [NSMutableArray array];
+            for (unsigned int i = 0; i < mCount; i++) {
+                NSString *name = NSStringFromSelector(method_getName(methods[i]));
+                if (DKInsIsUnfollowActionSelectorName(name.lowercaseString)) {
+                    [matchedSels addObject:name];
+                }
+            }
+            free(methods);
+            for (NSString *selName in matchedSels) {
+                SEL sel = NSSelectorFromString(selName);
+                if (DKInsTryInvokeRelationMethodOnReceiver(recv, sel, contexts, author, uid, secUid, completion, methodOut)) {
+                    return YES;
+                }
+            }
+        }
+    }
     return NO;
+}
+
+#pragma mark - 第六键「=」菜单真实原生动作桥接
+
+static NSArray<Class> *DKInsDiscoverLongPressVMClasses(void) {
+    static NSArray<Class> *cached = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Class baseCls = NSClassFromString(@"AWELongPressPanelBaseViewModel");
+        NSMutableArray<Class> *list = [NSMutableArray array];
+        if (baseCls) {
+            unsigned int count = 0;
+            Class *classes = objc_copyClassList(&count);
+            if (classes) {
+                for (unsigned int i = 0; i < count; i++) {
+                    Class c = classes[i];
+                    if (c == baseCls) continue;
+                    Class sup = class_getSuperclass(c);
+                    while (sup) {
+                        if (sup == baseCls) {
+                            [list addObject:c];
+                            break;
+                        }
+                        sup = class_getSuperclass(sup);
+                    }
+                }
+                free(classes);
+            }
+        }
+        cached = [list copy];
+    });
+    return cached;
+}
+
+static BOOL DKInsExecuteLongPressBizVM(UIViewController *interactionVC,
+                                       NSArray<NSString *> *bizIDs,
+                                       NSArray<NSString *> *classKeywords) {
+    id model = DKInsModelForInteraction(interactionVC);
+    if (!model) return NO;
+    NSString *refer = DKInsSafeString(interactionVC, @"referString") ?: @"homepage_hot";
+    id logExtra = DKInsSafeValue(interactionVC, @"logExtraDict");
+    NSArray<Class> *vmClasses = DKInsDiscoverLongPressVMClasses();
+    if (vmClasses.count == 0) return NO;
+
+    NSMutableArray<Class> *ordered = [NSMutableArray array];
+    for (Class c in vmClasses) {
+        NSString *cname = NSStringFromClass(c).lowercaseString;
+        for (NSString *kw in classKeywords) {
+            if ([cname containsString:kw.lowercaseString]) {
+                [ordered addObject:c];
+                break;
+            }
+        }
+    }
+
+    for (Class c in ordered) {
+        @try {
+            id vm = nil;
+            SEL lpSel = NSSelectorFromString(@"longPressPanelViewModel");
+            if ([c respondsToSelector:lpSel]) {
+                NSMethodSignature *sig = [c methodSignatureForSelector:lpSel];
+                if (sig && sig.numberOfArguments == 2 && sig.methodReturnType[0] == '@') {
+                    vm = ((id (*)(id, SEL))objc_msgSend)(c, lpSel);
+                }
+            }
+            if (!vm) vm = [[c alloc] init];
+            if (!vm) continue;
+
+            DKInsSafeSetPropertyIfResponds(vm, @"setAwemeModel:", model);
+            DKInsSafeSetPropertyIfResponds(vm, @"setReferString:", refer);
+            DKInsSafeSetPropertyIfResponds(vm, @"setEnterFrom:", refer);
+            if (logExtra) DKInsSafeSetPropertyIfResponds(vm, @"setLogExtraDict:", logExtra);
+            if ([vm respondsToSelector:@selector(configVMIfNeeded)]) {
+                ((void (*)(id, SEL))objc_msgSend)(vm, @selector(configVMIfNeeded));
+            } else if ([vm respondsToSelector:@selector(configVM)]) {
+                ((void (*)(id, SEL))objc_msgSend)(vm, @selector(configVM));
+            }
+
+            // 若提供了精确 bizIDs，先校验命中的 VM 确实是目标业务或类名强匹配
+            NSString *bizID = [vm respondsToSelector:@selector(panelBizVMIdentifier)]
+                ? ((id (*)(id, SEL))objc_msgSend)(vm, @selector(panelBizVMIdentifier)) : nil;
+            if (bizID.length && bizIDs.count > 0) {
+                BOOL idMatched = NO;
+                for (NSString *want in bizIDs) {
+                    if ([bizID.lowercaseString isEqualToString:want.lowercaseString]
+                        || [bizID.lowercaseString containsString:want.lowercaseString]) {
+                        idMatched = YES;
+                        break;
+                    }
+                }
+                if (!idMatched) continue;
+            }
+
+            id actionObj = [vm respondsToSelector:@selector(action)] ? [vm valueForKey:@"action"] : nil;
+            if (actionObj) {
+                void (^blk)(void) = actionObj;
+                blk();
+                return YES;
+            }
+        } @catch (__unused NSException *e) {}
+    }
+    return NO;
+}
+
+BOOL DKInsTriggerNativeLongPressPanel(UIViewController *interactionVC) {
+    if (!interactionVC) return NO;
+    UIGestureRecognizer *gr = DKInsSafeValue(interactionVC, @"dislikeGesture");
+    if ([gr isKindOfClass:UIGestureRecognizer.class]) {
+        DKInsInstallSyntheticGestureLocHookOnce();
+        UIGestureRecognizer *prevStateGR = gDKInsSyntheticStateBeganGR;
+        gDKInsSyntheticStateBeganGR = gr;
+        BOOL ok = NO;
+        @try {
+            ok = DKInsInvokeSingleTapGestureFiltered(gr, interactionVC.viewIfLoaded, nil, NULL);
+        } @finally {
+            gDKInsSyntheticStateBeganGR = prevStateGR;
+        }
+        if (ok) return YES;
+    }
+    return NO;
+}
+
+BOOL DKInsTriggerShootSame(UIViewController *interactionVC) {
+    if (!interactionVC) return NO;
+    if (DKInsExecuteLongPressBizVM(interactionVC,
+                                   @[ @"shoot_same", @"same_style", @"use_same", @"duet_shoot" ],
+                                   @[ @"shootsame", @"samestyle", @"usesame", @"template" ])) {
+        return YES;
+    }
+    // 抖音原生的「拍同款」主入口即位于当前视频音乐详情页底部，进入音乐详情页即可一键拍同款并试听原声。
+    if (DKInsOpenMusicDetail(interactionVC)) return YES;
+    return DKInsTriggerNativeLongPressPanel(interactionVC);
+}
+
+BOOL DKInsTriggerDuet(UIViewController *interactionVC) {
+    if (!interactionVC) return NO;
+    if (DKInsExecuteLongPressBizVM(interactionVC, @[ @"duet", @"co_shoot" ], @[ @"duet", @"coshoot" ])) {
+        return YES;
+    }
+    return DKInsTriggerNativeLongPressPanel(interactionVC);
+}
+
+BOOL DKInsTriggerListenDouyin(UIViewController *interactionVC) {
+    if (!interactionVC) return NO;
+    UIView *root = interactionVC.viewIfLoaded;
+    Class listenCls = NSClassFromString(@"AWEPlayInteractionListenFeedView");
+    UIView *listenView = (listenCls && root) ? DKInsFindViewOfClass(root, listenCls, 12) : nil;
+    if (listenView && DKInsInvokeNativeTapOnView(listenView)) {
+        return YES;
+    }
+    if (DKInsExecuteLongPressBizVM(interactionVC,
+                                   @[ @"bg_play", @"listen_video", @"listen_feed", @"listen_douyin" ],
+                                   @[ @"bgplay", @"backgroundplay", @"listenfeed", @"listenvideo", @"listendouyin" ])) {
+        return YES;
+    }
+    return DKInsTriggerNativeLongPressPanel(interactionVC);
+}
+
+BOOL DKInsTriggerSaveMedia(UIViewController *interactionVC) {
+    if (!interactionVC) return NO;
+    id model = DKInsModelForInteraction(interactionVC);
+    if (model) {
+        NSDictionary *dict = DKResolveAweme(model);
+        NSArray<DKMediaSaveItem *> *items = DKSelectAlbumItems(dict, NO);
+        if (items.count == 0) {
+            DKMediaSaveItem *mainItem = DKSelectAwemeMain(dict);
+            if (mainItem) items = @[ mainItem ];
+        }
+        if (items.count > 0) {
+            DKMediaSaveRun(items, @"INS更多菜单·保存作品", DKPromptSceneForResponder(interactionVC));
+            return YES;
+        }
+    }
+    if (DKInsExecuteLongPressBizVM(interactionVC, @[ @"download" ], @[ @"download" ])) {
+        return YES;
+    }
+    return DKInsTriggerNativeLongPressPanel(interactionVC);
+}
+
+BOOL DKInsTriggerDislike(UIViewController *interactionVC) {
+    if (!interactionVC) return NO;
+    if (DKInsExecuteLongPressBizVM(interactionVC, @[ @"dislike" ], @[ @"dislike" ])) {
+        return YES;
+    }
+    SEL dislikeSel = NSSelectorFromString(@"showDislikeOnVideo");
+    if ([interactionVC respondsToSelector:dislikeSel]) {
+        ((void (*)(id, SEL))objc_msgSend)(interactionVC, dislikeSel);
+        return YES;
+    }
+    return DKInsTriggerNativeLongPressPanel(interactionVC);
+}
+
+BOOL DKInsTriggerReport(UIViewController *interactionVC) {
+    if (!interactionVC) return NO;
+    if (DKInsExecuteLongPressBizVM(interactionVC, @[ @"report" ], @[ @"report" ])) {
+        return YES;
+    }
+    return DKInsTriggerNativeLongPressPanel(interactionVC);
 }
 
 static BOOL DKInsIsProfileJumpingSelectorName(NSString *selLow) {
@@ -1936,6 +2466,13 @@ BOOL DKInsTriggerFollowToggle(UIViewController *interactionVC, BOOL currentlyFol
             gInsLastFollowMethod = matched;
             return YES;
         }
+        NSArray<Class> *relClasses = DKInsDiscoverRelationServiceClasses();
+        NSMutableArray<NSString *> *names = [NSMutableArray array];
+        for (NSUInteger i = 0; i < MIN((NSUInteger)5, relClasses.count); i++) {
+            [names addObject:NSStringFromClass(relClasses[i])];
+        }
+        gInsLastFollowMethod = [NSString stringWithFormat:@"unfollow_miss(%lu:%@)",
+                                (unsigned long)relClasses.count, [names componentsJoinedByString:@","]];
         DKInsShowLightweightToast(interactionVC, @"当前版本暂不支持快捷取消关注");
         return NO;
     }

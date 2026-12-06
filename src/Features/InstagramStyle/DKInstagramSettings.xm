@@ -58,8 +58,38 @@ static AWESettingItemModel *DKInsSubSwitch(NSString *key, NSString *title, NSStr
     });
 
     DKSettingsRegister(DKKeyInsRightIcons, ^AWESettingItemModel *{
-        return DKInsSubSwitch(DKKeyInsRightIcons, @"右侧五键 Instagram 互动栏",
-            @"按 Instagram 顺序排列为 点赞 → 评论 → 转发(推荐给朋友) → 分享 → 收藏，全部白色线框图标与等宽防抖数字格式（196 / 2,555 / 1.2万），全部接入真实原生交互。");
+        return DKInsSubSwitch(DKKeyInsRightIcons, @"右侧六键 Instagram 互动栏",
+            @"按 Instagram 顺序排列为 点赞 → 评论 → 转发(推荐给朋友) → 分享 → 收藏 → 更多(=)，全部白色线框图标与等宽防抖数字格式，全部接入真实原生交互。");
+    });
+
+    DKSettingsRegister(DKKeyInsBtnLike, ^AWESettingItemModel *{
+        return DKInsSubSwitch(DKKeyInsBtnLike, @"显示点赞按钮",
+            @"在 Instagram 风格右侧互动栏显示点赞按钮，关闭后隐藏该按钮。");
+    });
+
+    DKSettingsRegister(DKKeyInsBtnComment, ^AWESettingItemModel *{
+        return DKInsSubSwitch(DKKeyInsBtnComment, @"显示评论按钮",
+            @"在 Instagram 风格右侧互动栏显示评论按钮，关闭后隐藏该按钮。");
+    });
+
+    DKSettingsRegister(DKKeyInsBtnRepost, ^AWESettingItemModel *{
+        return DKInsSubSwitch(DKKeyInsBtnRepost, @"显示转发按钮",
+            @"在 Instagram 风格右侧互动栏显示转发（推荐给朋友）按钮，关闭后隐藏该按钮。");
+    });
+
+    DKSettingsRegister(DKKeyInsBtnShare, ^AWESettingItemModel *{
+        return DKInsSubSwitch(DKKeyInsBtnShare, @"显示分享按钮",
+            @"在 Instagram 风格右侧互动栏显示分享纸飞机按钮，关闭后隐藏该按钮。");
+    });
+
+    DKSettingsRegister(DKKeyInsBtnFavorite, ^AWESettingItemModel *{
+        return DKInsSubSwitch(DKKeyInsBtnFavorite, @"显示收藏按钮",
+            @"在 Instagram 风格右侧互动栏显示收藏书签按钮，关闭后隐藏该按钮。");
+    });
+
+    DKSettingsRegister(DKKeyInsBtnMore, ^AWESettingItemModel *{
+        return DKInsSubSwitch(DKKeyInsBtnMore, @"显示更多按钮 (=)",
+            @"在收藏按钮下方显示 Instagram 风格第六键「=」，点击弹出 Instagram 风格底部菜单（去听音乐 / 拍同款 / 合拍和拼接 / 听抖音 / 保存视频 / 不感兴趣 / 举报）。");
     });
 
     DKSettingsRegister(DKKeyInsRightCleanAvatarMusic, ^AWESettingItemModel *{
@@ -74,7 +104,16 @@ static AWESettingItemModel *DKInsSubSwitch(NSString *key, NSString *title, NSStr
 
     DKSettingsRegister(DKKeyInsShowFollowButton, ^AWESettingItemModel *{
         return DKInsSubSwitch(DKKeyInsShowFollowButton, @"显示关注按钮",
-            @"在 Instagram 风格左下角作者信息区昵称右侧显示「关注 / 已关注」按钮，关闭后隐藏该按钮，仅保留头像、昵称、音乐与文案。");
+            @"在 Instagram 风格左下角作者信息区昵称右侧显示「关注 / 已关注」按钮（支持原地关注与取消关注），关闭后隐藏该按钮。");
+    });
+
+    DKSettingsRegister(DKKeyInsShowRelatedBar, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyInsShowRelatedBar, @"显示底部相关搜索栏",
+            @"在 Instagram 风格下显示视频底部的抖音「相关搜索」等原生栏位；默认关闭以保持极简画面，开启后立即恢复显示。");
+        DKSettingsOnChange(item, ^{
+            DKInstagramStyleRefresh();
+        });
+        return item;
     });
 
     DKSettingsRegister(DKKeyInsBottomDock, ^AWESettingItemModel *{

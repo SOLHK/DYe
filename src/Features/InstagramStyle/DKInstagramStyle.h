@@ -53,8 +53,16 @@ BOOL DKInstagramTopBarAutoHideActive(void);
 /// Instagram 视频全屏 + 横屏模糊背景填充 + 顶部/底部渐变 + 隐藏「全屏观看」。
 BOOL DKInstagramVideoFullscreenActive(void);
 
-/// 右侧五键（Like / Comment / Repost / Share / Save）Instagram 线框图标与规范数字。
+/// 右侧六键（Like / Comment / Repost / Share / Save / More）Instagram 线框图标与规范数字。
 BOOL DKInstagramRightIconsActive(void);
+
+/// 右侧六键各自独立开关（均默认开启）。
+BOOL DKInstagramShowsRightLike(void);
+BOOL DKInstagramShowsRightComment(void);
+BOOL DKInstagramShowsRightRepost(void);
+BOOL DKInstagramShowsRightShare(void);
+BOOL DKInstagramShowsRightFavorite(void);
+BOOL DKInstagramShowsRightMore(void);
 
 /// 精简右侧作者头像与底部听音乐唱片（还原纯图标右侧栏）。
 BOOL DKInstagramCleansRightAvatarMusic(void);
@@ -64,6 +72,9 @@ BOOL DKInstagramAuthorOverlayActive(void);
 
 /// Instagram 作者信息区内显示「关注」按钮（可在「Instagram风」设置页单独开关，默认开启）。
 BOOL DKInstagramShowsFollowButton(void);
+
+/// Instagram 风格下是否显示底部「相关搜索」栏（默认关闭，开启后恢复显示原生相关搜索栏）。
+BOOL DKInstagramShowsRelatedBar(void);
 
 /// 底部 Instagram 深色磨砂玻璃五栏导航（Home / Reels / Direct / Search / Profile）。
 BOOL DKInstagramBottomDockActive(void);

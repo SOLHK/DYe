@@ -44,6 +44,7 @@ static NSHashTable<UIView *> *gDKSeenPauseIcons = nil;
 static NSUInteger gDKAutoHideGeneration = 0;
 static NSString *gDKLastMuteBinding = @"none";
 static NSString *gDKLastPlayResumeMethod = @"none";
+static BOOL gDKInsWritingMute = NO;
 
 static void DKInsMuteEnsureInit(void) {
     if (gDKMuteStateInited) return;
@@ -349,6 +350,8 @@ static BOOL DKInsReadTargetMuted(id target, SEL getter, char retType, BOOL fallb
 static BOOL DKInsWriteTargetMuted(id target, SEL setter, char argType, SEL getter, char retType,
                                   BOOL wantMuted, BOOL *actualAfterOut) {
     if (!target || !setter) return NO;
+    BOOL prevWriting = gDKInsWritingMute;
+    gDKInsWritingMute = YES;
     @try {
         if (argType == 'B' || argType == 'c') {
             ((void (*)(id, SEL, BOOL))objc_msgSend)(target, setter, wantMuted);
@@ -379,7 +382,69 @@ static BOOL DKInsWriteTargetMuted(id target, SEL setter, char argType, SEL gette
         return YES;
     } @catch (__unused NSException *e) {
         return NO;
+    } @finally {
+        gDKInsWritingMute = prevWriting;
     }
+}
+
+/// 同步写入整条播放器对象链（MergeVC / PlayVideoVC / PlayerController / VideoEngine），避免宿主子层与外层状态分裂导致滑多几个视频后失灵。
+static BOOL DKInsWriteChainMuted(NSArray *targets, BOOL wantMuted, BOOL *actualAfterOut) {
+    BOOL anyOK = NO;
+    BOOL firstActual = wantMuted;
+    BOOL hasFirst = NO;
+    for (id obj in targets) {
+        SEL s = NULL, g = NULL;
+        char at = 0, rt = 0;
+        id t = DKInsResolveMuteTarget(@[ obj ], &s, &at, &g, &rt);
+        if (!t || !s) continue;
+        BOOL actual = wantMuted;
+        if (DKInsWriteTargetMuted(t, s, at, g, rt, wantMuted, &actual)) {
+            anyOK = YES;
+            if (!hasFirst) {
+                hasFirst = YES;
+                firstActual = actual;
+            }
+        }
+    }
+    if (actualAfterOut) *actualAfterOut = firstActual;
+    return anyOK;
+}
+
+static BOOL DKInsShouldEnforceMuteForPlayerVC(id playerVC) {
+    DKInsMuteEnsureInit();
+    gDKMuteState.rememberMute = DKPlayerMuteRememberEnabled() ? 1 : 0;
+    BOOL wantMute = gDKMuteState.rememberMute
+        ? (gDKMuteState.userPreferredMuted != 0)
+        : (gDKMuteState.sessionItemMuted != 0);
+    if (!wantMute) return NO;
+    if (!playerVC) return gDKMuteState.rememberMute != 0;
+    id model = DKInsSafeKVC(playerVC, @"model") ?: DKInsSafeKVC(playerVC, @"awemeModel");
+    if (!model && [playerVC isKindOfClass:UIViewController.class]) {
+        UIViewController *inter = DKInsFindSiblingInteractionVC((UIViewController *)playerVC);
+        model = DKInsSafeKVC(inter, @"model") ?: DKInsSafeKVC(inter, @"awemeModel");
+    }
+    if (model && !DKPlayerContentSupportsAutoMute(DKInsClassifyContentKind(model))) return NO;
+    if (!gDKMuteState.rememberMute && model) {
+        NSString *itemID = DKInsSafeKVC(model, @"itemID");
+        uint64_t h = DKInsHashString(itemID);
+        if (h != 0 && gDKMuteState.activeWorkHash != 0 && h != gDKMuteState.activeWorkHash) {
+            return NO;
+        }
+    }
+    return YES;
+}
+
+static void DKInsEnforceMuteOnPlayerChain(id playerVC) {
+    if (!playerVC || gDKInsWritingMute || !DKInsShouldEnforceMuteForPlayerVC(playerVC)) return;
+    NSMutableArray *chain = [NSMutableArray arrayWithCapacity:4];
+    [chain addObject:playerVC];
+    id leaf = DKFilterObject(playerVC, NSSelectorFromString(@"playerViewController"));
+    if (leaf && ![chain containsObject:leaf]) [chain addObject:leaf];
+    id pc = DKFilterObject(leaf ?: playerVC, NSSelectorFromString(@"playerController"));
+    if (pc && ![chain containsObject:pc]) [chain addObject:pc];
+    id engine = DKFilterObject(pc, NSSelectorFromString(@"videoEngine"));
+    if (engine && ![chain containsObject:engine]) [chain addObject:engine];
+    DKInsWriteChainMuted(chain, YES, NULL);
 }
 
 static BOOL DKInsResumeRealPlayer(UIViewController *interactionVC) {
@@ -582,8 +647,7 @@ static DKInstagramPlayerControlsView *DKInsEnsureControlsOverlay(UIViewControlle
             DKPlayerControlPresentation pres = DKPlayerMuteOnUserToggle(&gDKMuteState, CACurrentMediaTime());
             if (pres.shouldApplyToPlayer) {
                 BOOL actual = NO;
-                BOOL ok = DKInsWriteTargetMuted(target, setter, argType, getter, retType,
-                                                pres.targetMuted != 0, &actual);
+                BOOL ok = DKInsWriteChainMuted(targets, pres.targetMuted != 0, &actual);
                 DKPlayerMuteConfirmWrite(&gDKMuteState, ok ? 1 : 0, actual ? 1 : 0);
                 if (ok && gDKMuteState.rememberMute) {
                     [NSUserDefaults.standardUserDefaults setBool:(gDKMuteState.userPreferredMuted != 0)
@@ -668,8 +732,7 @@ static void DKInsSyncControlsForInteraction(UIViewController *interactionVC, id 
 
     if (pres.shouldApplyToPlayer && muteTarget) {
         BOOL actualAfter = nativeMuted;
-        BOOL ok = DKInsWriteTargetMuted(muteTarget, setter, argType, getter, retType,
-                                        pres.targetMuted != 0, &actualAfter);
+        BOOL ok = DKInsWriteChainMuted(targets, pres.targetMuted != 0, &actualAfter);
         DKPlayerMuteConfirmWrite(&gDKMuteState, ok ? 1 : 0, actualAfter ? 1 : 0);
         pres = DKPlayerMuteEvaluatePresentation(&gDKMuteState, isPaused ? 1 : 0, now);
     }
@@ -907,11 +970,81 @@ NSString *DKInstagramPlayerControlsStatus(void) {
 
 - (void)playWithAnimation {
     %orig;
+    DKInsEnforceMuteOnPlayerChain(self);
     UIViewController *inter = DKInsFindSiblingInteractionVC(self);
     if (inter) {
         objc_setAssociatedObject(inter, &kDKInsCellUserPausedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         DKInsSyncControlsForInteraction(inter, self, YES, NO, YES);
     }
+}
+
+- (void)setMute:(BOOL)mute {
+    if (!gDKInsWritingMute && !mute && DKInsShouldEnforceMuteForPlayerVC(self)) {
+        %orig(YES);
+        return;
+    }
+    %orig;
+}
+
+- (void)setMuted:(BOOL)muted {
+    if (!gDKInsWritingMute && !muted && DKInsShouldEnforceMuteForPlayerVC(self)) {
+        %orig(YES);
+        return;
+    }
+    %orig;
+}
+
+- (void)setMuteWithInactiveAudio:(BOOL)mute {
+    if (!gDKInsWritingMute && !mute && DKInsShouldEnforceMuteForPlayerVC(self)) {
+        %orig(YES);
+        return;
+    }
+    %orig;
+}
+
+- (BOOL)play {
+    DKInsEnforceMuteOnPlayerChain(self);
+    BOOL r = %orig;
+    DKInsEnforceMuteOnPlayerChain(self);
+    return r;
+}
+
+- (void)prepareForDisplay {
+    %orig;
+    DKInsEnforceMuteOnPlayerChain(self);
+}
+
+- (void)playerDidReadyForDisplay:(id)player {
+    %orig;
+    DKInsEnforceMuteOnPlayerChain(self);
+}
+
+%end
+%end
+
+%group DKInsLeafVideoMuteHooks
+%hook AWEPlayVideoViewController
+
+- (void)setMute:(BOOL)mute {
+    if (!gDKInsWritingMute && !mute && DKInsShouldEnforceMuteForPlayerVC(self)) {
+        %orig(YES);
+        return;
+    }
+    %orig;
+}
+
+%end
+%end
+
+%group DKInsLeafVideoMutedHooks
+%hook AWEPlayVideoViewController
+
+- (void)setMuted:(BOOL)muted {
+    if (!gDKInsWritingMute && !muted && DKInsShouldEnforceMuteForPlayerVC(self)) {
+        %orig(YES);
+        return;
+    }
+    %orig;
 }
 
 %end
@@ -923,6 +1056,13 @@ NSString *DKInstagramPlayerControlsStatus(void) {
     }
     if (NSClassFromString(@"AWEDPlayerViewController_Merge")) {
         %init(DKInsMergePlayerPauseHooks);
+    }
+    Class leafCls = NSClassFromString(@"AWEPlayVideoViewController");
+    if (leafCls && class_getInstanceMethod(leafCls, @selector(setMute:))) {
+        %init(DKInsLeafVideoMuteHooks);
+    }
+    if (leafCls && class_getInstanceMethod(leafCls, @selector(setMuted:))) {
+        %init(DKInsLeafVideoMutedHooks);
     }
     // 从后台恢复前台时重新同步真实播放器静音态，避免宿主 AudioSession 重建导致静音失效。
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification

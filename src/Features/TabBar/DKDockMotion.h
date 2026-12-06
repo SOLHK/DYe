@@ -56,83 +56,83 @@ typedef struct {
 static inline DKDockStyleParams DKDockParamsForStyle(DKDockPhysicsStyle style) {
     DKDockStyleParams p;
     if (style == DKDockPhysicsStyleSiriai) {
-        // SiriAI：细腻、流畅、浮动呼吸感，Q弹柔和惯性与更舒展的远端波浪传播
-        p.maxShellX = 13.0;
+        // SiriAI：细腻、流畅、浮动呼吸感，Q 弹舒展惯性与更优雅的波浪回弹
+        p.maxShellX = 13.8;
+        p.linearZoneX = 3.4;
+        p.followRatioX = 0.68;
+        p.heldOmegaX = 32.0;
+        p.heldZetaX = 0.92;
+        p.freeOmegaX = 11.4;
+        p.freeZetaX = 0.68;
+        p.coastTauX = 0.064;
+        p.flickGainX = 0.050;
+        p.stretchGainX = 0.074;
+        p.iconLagGainX = 0.46;
+        p.pillLagGainX = 0.36;
+        p.cornerTiltMax = 0.022;
+        p.nearTau = 0.020;
+        p.farTau = 0.068;
+        p.sigmaSq = 0.22;
+        p.macroOmegaBase = 10.8;
+        p.macroZetaBase = 0.77;
+        p.shellHeldW = 32.0;
+        p.shellFreeW = 12.8;
+        p.shellFreeZ = 0.68;
+        p.pullScaleY = 26.0;
+        p.elasticY1 = 3.25;
+        p.elasticY2 = 0.58;
+    } else if (style == DKDockPhysicsStyleInstagram) {
+        // INS：轻盈、丝滑、精致 Q 弹果冻单呼吸回弹，紧凑边界与高辨识弹性
+        p.maxShellX = 8.8;
+        p.linearZoneX = 2.4;
+        p.followRatioX = 0.56;
+        p.heldOmegaX = 36.0;
+        p.heldZetaX = 0.92;
+        p.freeOmegaX = 16.2;
+        p.freeZetaX = 0.70;
+        p.coastTauX = 0.044;
+        p.flickGainX = 0.036;
+        p.stretchGainX = 0.056;
+        p.iconLagGainX = 0.32;
+        p.pillLagGainX = 0.25;
+        p.cornerTiltMax = 0.014;
+        p.nearTau = 0.015;
+        p.farTau = 0.048;
+        p.sigmaSq = 0.18;
+        p.macroOmegaBase = 13.0;
+        p.macroZetaBase = 0.78;
+        p.shellHeldW = 36.0;
+        p.shellFreeW = 16.0;
+        p.shellFreeZ = 0.69;
+        p.pullScaleY = 23.5;
+        p.elasticY1 = 3.10;
+        p.elasticY2 = 0.50;
+    } else {
+        // TikTok：响应灵敏、饱满 Q 弹果冻回弹与清晰惯性，全界面顺滑如一
+        p.maxShellX = 12.6;
         p.linearZoneX = 3.2;
         p.followRatioX = 0.65;
-        p.heldOmegaX = 31.0;
-        p.heldZetaX = 0.94;
-        p.freeOmegaX = 12.8;
-        p.freeZetaX = 0.80;
-        p.coastTauX = 0.060;
-        p.flickGainX = 0.046;
-        p.stretchGainX = 0.064;
-        p.iconLagGainX = 0.44;
-        p.pillLagGainX = 0.34;
-        p.cornerTiltMax = 0.024;
-        p.nearTau = 0.022;
-        p.farTau = 0.070;
-        p.sigmaSq = 0.22;
-        p.macroOmegaBase = 11.4;
-        p.macroZetaBase = 0.85;
-        p.shellHeldW = 32.0;
-        p.shellFreeW = 14.8;
-        p.shellFreeZ = 0.77;
-        p.pullScaleY = 27.0;
-        p.elasticY1 = 2.65;
-        p.elasticY2 = 0.48;
-    } else if (style == DKDockPhysicsStyleInstagram) {
-        // INS：轻盈、克制、Q弹细腻，紧凑安全边界与干脆单呼吸回正
-        p.maxShellX = 8.4;
-        p.linearZoneX = 2.2;
-        p.followRatioX = 0.54;
-        p.heldOmegaX = 36.0;
-        p.heldZetaX = 0.94;
-        p.freeOmegaX = 17.6;
-        p.freeZetaX = 0.82;
-        p.coastTauX = 0.040;
-        p.flickGainX = 0.032;
-        p.stretchGainX = 0.046;
-        p.iconLagGainX = 0.28;
-        p.pillLagGainX = 0.22;
-        p.cornerTiltMax = 0.016;
-        p.nearTau = 0.016;
-        p.farTau = 0.052;
-        p.sigmaSq = 0.18;
-        p.macroOmegaBase = 13.4;
-        p.macroZetaBase = 0.85;
-        p.shellHeldW = 36.0;
-        p.shellFreeW = 17.4;
-        p.shellFreeZ = 0.80;
-        p.pullScaleY = 25.0;
-        p.elasticY1 = 2.55;
-        p.elasticY2 = 0.42;
-    } else {
-        // TikTok：响应灵敏、Q弹丝滑、动态饱满、单次呼吸回弹与清晰惯性
-        p.maxShellX = 11.8;
-        p.linearZoneX = 3.0;
-        p.followRatioX = 0.62;
         p.heldOmegaX = 38.0;
-        p.heldZetaX = 0.92;
-        p.freeOmegaX = 18.8;
-        p.freeZetaX = 0.76;
-        p.coastTauX = 0.048;
-        p.flickGainX = 0.044;
-        p.stretchGainX = 0.062;
-        p.iconLagGainX = 0.40;
-        p.pillLagGainX = 0.30;
-        p.cornerTiltMax = 0.022;
-        p.nearTau = 0.013;
-        p.farTau = 0.048;
+        p.heldZetaX = 0.90;
+        p.freeOmegaX = 17.2;
+        p.freeZetaX = 0.66;
+        p.coastTauX = 0.052;
+        p.flickGainX = 0.048;
+        p.stretchGainX = 0.072;
+        p.iconLagGainX = 0.44;
+        p.pillLagGainX = 0.33;
+        p.cornerTiltMax = 0.020;
+        p.nearTau = 0.012;
+        p.farTau = 0.044;
         p.sigmaSq = 0.16;
-        p.macroOmegaBase = 14.4;
-        p.macroZetaBase = 0.82;
+        p.macroOmegaBase = 14.0;
+        p.macroZetaBase = 0.75;
         p.shellHeldW = 36.0;
-        p.shellFreeW = 19.2;
-        p.shellFreeZ = 0.74;
-        p.pullScaleY = 22.0;
-        p.elasticY1 = 3.25;
-        p.elasticY2 = 0.62;
+        p.shellFreeW = 17.2;
+        p.shellFreeZ = 0.65;
+        p.pullScaleY = 21.0;
+        p.elasticY1 = 3.75;
+        p.elasticY2 = 0.72;
     }
     return p;
 }

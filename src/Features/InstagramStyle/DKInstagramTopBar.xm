@@ -20,6 +20,7 @@
 #import "DKInteractionIcons.h"
 #import "DKKeys.h"
 #import "DKPlaybackClean.h"
+#import "DKProgressOffset.h"
 #import "DKRefreshRateCoordinator.h"
 #import "DKSmartCleanChrome.h"
 #import "DKTabBarRemoval.h"
@@ -105,6 +106,30 @@ BOOL DKInstagramRightIconsActive(void) {
     return DKInstagramStyleEnabled() && !DKPrefBool(DKKeyInsRightIcons);
 }
 
+BOOL DKInstagramShowsRightLike(void) {
+    return DKInstagramRightIconsActive() && !DKPrefBool(DKKeyInsBtnLike);
+}
+
+BOOL DKInstagramShowsRightComment(void) {
+    return DKInstagramRightIconsActive() && !DKPrefBool(DKKeyInsBtnComment);
+}
+
+BOOL DKInstagramShowsRightRepost(void) {
+    return DKInstagramRightIconsActive() && !DKPrefBool(DKKeyInsBtnRepost);
+}
+
+BOOL DKInstagramShowsRightShare(void) {
+    return DKInstagramRightIconsActive() && !DKPrefBool(DKKeyInsBtnShare);
+}
+
+BOOL DKInstagramShowsRightFavorite(void) {
+    return DKInstagramRightIconsActive() && !DKPrefBool(DKKeyInsBtnFavorite);
+}
+
+BOOL DKInstagramShowsRightMore(void) {
+    return DKInstagramRightIconsActive() && !DKPrefBool(DKKeyInsBtnMore);
+}
+
 BOOL DKInstagramCleansRightAvatarMusic(void) {
     return DKInstagramStyleEnabled() && !DKPrefBool(DKKeyInsRightCleanAvatarMusic);
 }
@@ -115,6 +140,10 @@ BOOL DKInstagramAuthorOverlayActive(void) {
 
 BOOL DKInstagramShowsFollowButton(void) {
     return DKInstagramAuthorOverlayActive() && !DKPrefBool(DKKeyInsShowFollowButton);
+}
+
+BOOL DKInstagramShowsRelatedBar(void) {
+    return !DKInstagramStyleEnabled() || DKPrefBool(DKKeyInsShowRelatedBar);
 }
 
 BOOL DKInstagramBottomDockActive(void) {
@@ -1192,6 +1221,7 @@ void DKInstagramStyleRefresh(void) {
     DKInteractionIconsRefresh();
     DKInstagramRightRailRefresh();
     DKInstagramAuthorOverlayRefresh();
+    DKProgressOffsetRefreshDock();
 }
 
 NSString *DKInstagramStyleStatus(void) {

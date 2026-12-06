@@ -80,17 +80,28 @@ BOOL DKInsTriggerRepostAction(UIViewController *interactionVC);
 @property (nonatomic, assign) NSInteger followStatus; // 0 未关注, 1 已关注, 2 互相关注
 @property (nonatomic, assign) BOOL isSelfAuthor;
 @property (nonatomic, copy) NSString *musicTitle;
+@property (nonatomic, copy) NSString *musicCoverURL;
+@property (nonatomic, strong) UIImage *liveMusicCoverImage;
 @property (nonatomic, copy) NSString *captionText;
 @end
 
 DKInsAuthorSnapshot *DKInsReadAuthorSnapshot(UIViewController *interactionVC);
 
-/// 触发真实原生关注 / 取消关注（绝不只改按钮文字）。
+/// 触发真实原生关注 / 取消关注（绝不只改按钮文字，绝不跳转作者主页）。
 BOOL DKInsTriggerFollowToggle(UIViewController *interactionVC, BOOL currentlyFollowed);
 
 /// 打开真实原生作者个人主页 / 音乐详情页。
 BOOL DKInsOpenAuthorProfile(UIViewController *interactionVC);
 BOOL DKInsOpenMusicDetail(UIViewController *interactionVC);
+
+/// 第六键「=」Instagram 底部菜单真实原生功能桥接：拍同款 / 合拍和拼接 / 听抖音 / 无水印保存视频 / 不感兴趣 / 举报 / 原生长按菜单。
+BOOL DKInsTriggerShootSame(UIViewController *interactionVC);
+BOOL DKInsTriggerDuet(UIViewController *interactionVC);
+BOOL DKInsTriggerListenDouyin(UIViewController *interactionVC);
+BOOL DKInsTriggerSaveMedia(UIViewController *interactionVC);
+BOOL DKInsTriggerDislike(UIViewController *interactionVC);
+BOOL DKInsTriggerReport(UIViewController *interactionVC);
+BOOL DKInsTriggerNativeLongPressPanel(UIViewController *interactionVC);
 
 /// 运行期桥接命中诊断（供探针核实每个按钮的真实调用路径与次数）。
 NSString *DKInsBridgeDiagnostics(void);

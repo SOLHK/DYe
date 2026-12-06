@@ -18,6 +18,7 @@ typedef NS_ENUM(NSInteger, DKInstagramIconKind) {
     DKInstagramIconKindRepost,
     DKInstagramIconKindShare,
     DKInstagramIconKindFavorite,
+    DKInstagramIconKindMore,
 };
 
 typedef NS_ENUM(NSInteger, DKInstagramDockIconKind) {

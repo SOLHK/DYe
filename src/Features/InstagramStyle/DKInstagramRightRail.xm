@@ -12,9 +12,11 @@
 
 #import "DKInstagramStyle.h"
 #import "DKInstagramIconView.h"
+#import "DKInstagramMoreSheetView.h"
 #import "DKInstagramRuntimeBridge.h"
 #import "DKInteractionAppearance.h"
 #import "DKUtils.h"
+#import "DKViewAdjust.h"
 #import "DouyinHeaders.h"
 
 #import <objc/runtime.h>
@@ -22,7 +24,9 @@
 
 static char kDKInsRightOrigOrderKey;
 static char kDKInsRepostRowKey;
+static char kDKInsMoreRowKey;
 static char kDKInsRightSyncingKey;
+static char kDKInsRightHiddenByUsKey;
 
 static NSHashTable<AWEElementStackView *> *gInsRightStacks;
 
@@ -147,7 +151,121 @@ static NSHashTable<AWEElementStackView *> *gInsRightStacks;
 
 @end
 
-#pragma mark - 右侧栈识别与 Instagram 五键重排
+#pragma mark - 第六键 More（=）行视图（点击弹出 Instagram 风格三段卡片操作面板）
+
+@interface DKInsMoreRowView : UIView
+@property (nonatomic, weak) UIViewController *interactionVC;
+@property (nonatomic, strong, readonly) UIButton *hitButton;
+@property (nonatomic, strong, readonly) DKInstagramIconView *iconView;
+@end
+
+@implementation DKInsMoreRowView {
+    NSLayoutConstraint *_heightConstraint;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.backgroundColor = UIColor.clearColor;
+        self.clipsToBounds = NO;
+        self.translatesAutoresizingMaskIntoConstraints = NO;
+        _heightConstraint = [self.heightAnchor constraintEqualToConstant:44.0];
+        _heightConstraint.priority = UILayoutPriorityRequired - 1;
+        _heightConstraint.active = YES;
+
+        _hitButton = [UIButton buttonWithType:UIButtonTypeCustom];
+        _hitButton.backgroundColor = UIColor.clearColor;
+        _hitButton.accessibilityLabel = @"更多选项";
+        [_hitButton addTarget:self action:@selector(handleDown)
+             forControlEvents:UIControlEventTouchDown | UIControlEventTouchDragEnter];
+        [_hitButton addTarget:self action:@selector(handleCancel)
+             forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchCancel | UIControlEventTouchDragExit];
+        [_hitButton addTarget:self action:@selector(handleTap)
+             forControlEvents:UIControlEventTouchUpInside];
+        [self addSubview:_hitButton];
+
+        _iconView = [[DKInstagramIconView alloc] initWithKind:DKInstagramIconKindMore];
+        [_hitButton addSubview:_iconView];
+    }
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = CGRectGetWidth(self.bounds);
+    CGFloat h = CGRectGetHeight(self.bounds);
+    if (w <= 1.0 || h <= 1.0) return;
+
+    CGFloat btnW = MIN(w, 58.0);
+    CGFloat btnX = MAX(0.0, w - btnW);
+    _hitButton.frame = CGRectMake(btnX, 2.0, btnW, MAX(40.0, h - 4.0));
+    _iconView.frame = CGRectMake((btnW - 36.0) * 0.5, (CGRectGetHeight(_hitButton.bounds) - 36.0) * 0.5, 36.0, 36.0);
+}
+
+- (void)handleDown {
+    [_iconView setPressed:YES];
+}
+
+- (void)handleCancel {
+    [_iconView setPressed:NO];
+}
+
+- (void)handleTap {
+    [_iconView setPressed:NO];
+    UIViewController *vc = _interactionVC;
+    UIWindow *win = self.window ?: vc.viewIfLoaded.window;
+    if (!vc || !win) return;
+    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+
+    DKInsAuthorSnapshot *snap = DKInsReadAuthorSnapshot(vc);
+    NSString *title = snap.musicTitle.length
+        ? snap.musicTitle
+        : (snap.authorName.length ? [NSString stringWithFormat:@"原创音频 · %@", snap.authorName] : @"原创音频");
+
+    __weak UIViewController *weakVC = vc;
+    [DKInstagramMoreSheetView presentInWindow:win
+                                   audioTitle:title
+                                audioSubtitle:@"音频 · 去听音乐"
+                                   coverImage:snap.liveMusicCoverImage
+                                     coverURL:snap.musicCoverURL
+                                    configure:^(DKInstagramMoreSheetView *sheet) {
+        sheet.onTapMusic = ^{
+            UIViewController *sVC = weakVC;
+            if (sVC) DKInsOpenMusicDetail(sVC);
+        };
+        sheet.onTapShootSame = ^{
+            UIViewController *sVC = weakVC;
+            if (sVC) DKInsTriggerShootSame(sVC);
+        };
+        sheet.onTapDuet = ^{
+            UIViewController *sVC = weakVC;
+            if (sVC) DKInsTriggerDuet(sVC);
+        };
+        sheet.onTapListenDouyin = ^{
+            UIViewController *sVC = weakVC;
+            if (sVC) DKInsTriggerListenDouyin(sVC);
+        };
+        sheet.onTapSaveMedia = ^{
+            UIViewController *sVC = weakVC;
+            if (sVC) DKInsTriggerSaveMedia(sVC);
+        };
+        sheet.onTapMoreNative = ^{
+            UIViewController *sVC = weakVC;
+            if (sVC) DKInsTriggerNativeLongPressPanel(sVC);
+        };
+        sheet.onTapDislike = ^{
+            UIViewController *sVC = weakVC;
+            if (sVC) DKInsTriggerDislike(sVC);
+        };
+        sheet.onTapReport = ^{
+            UIViewController *sVC = weakVC;
+            if (sVC) DKInsTriggerReport(sVC);
+        };
+    }];
+}
+
+@end
+
+#pragma mark - 右侧栈识别与 Instagram 六键重排及独立开关
 
 typedef NS_ENUM(NSInteger, DKInsRightRowRole) {
     DKInsRightRowOther = 0,
@@ -158,7 +276,9 @@ typedef NS_ENUM(NSInteger, DKInsRightRowRole) {
 };
 
 static DKInsRightRowRole DKInsRoleForRightRow(UIView *row) {
-    if (!row || [row isKindOfClass:DKInsRepostRowView.class]) return DKInsRightRowOther;
+    if (!row || [row isKindOfClass:DKInsRepostRowView.class] || [row isKindOfClass:DKInsMoreRowView.class]) {
+        return DKInsRightRowOther;
+    }
     id elem = nil;
     @try { elem = [row valueForKey:@"element"]; } @catch (__unused NSException *e) {}
     if (!elem) return DKInsRightRowOther;
@@ -168,6 +288,22 @@ static DKInsRightRowRole DKInsRoleForRightRow(UIView *row) {
     if ([clsName containsString:@"FavoriteElement"]) return DKInsRightRowFavorite;
     if ([clsName containsString:@"ShareElement"]) return DKInsRightRowShare;
     return DKInsRightRowOther;
+}
+
+static void DKInsApplyNativeRightRowVisible(UIView *row, BOOL visible) {
+    if (!row) return;
+    BOOL hiddenByUs = [objc_getAssociatedObject(row, &kDKInsRightHiddenByUsKey) boolValue];
+    if (!visible) {
+        if (!hiddenByUs) {
+            objc_setAssociatedObject(row, &kDKInsRightHiddenByUsKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (!row.isHidden) row.hidden = YES;
+        DKAdjustSetSmartCollapsed(row, YES);
+    } else if (hiddenByUs) {
+        objc_setAssociatedObject(row, &kDKInsRightHiddenByUsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKAdjustSetSmartCollapsed(row, NO);
+        if (row.isHidden) row.hidden = NO;
+    }
 }
 
 static BOOL DKInsIsRightInteractionStack(AWEElementStackView *stack) {
@@ -191,6 +327,7 @@ static void DKInsSyncRightRailStack(AWEElementStackView *stack) {
 
     BOOL active = DKInstagramRightIconsActive();
     DKInsRepostRowView *repostRow = objc_getAssociatedObject(stack, &kDKInsRepostRowKey);
+    DKInsMoreRowView *moreRow = objc_getAssociatedObject(stack, &kDKInsMoreRowKey);
     UIViewController *vc = DKPlayInteractionControllerForView(stack);
 
     if (active) {
@@ -198,22 +335,26 @@ static void DKInsSyncRightRailStack(AWEElementStackView *stack) {
         if (!objc_getAssociatedObject(stack, &kDKInsRightOrigOrderKey)) {
             NSMutableArray<UIView *> *orig = [NSMutableArray array];
             for (UIView *r in stack.arrangedSubviews) {
-                if (![r isKindOfClass:DKInsRepostRowView.class]) [orig addObject:r];
+                if (![r isKindOfClass:DKInsRepostRowView.class] && ![r isKindOfClass:DKInsMoreRowView.class]) {
+                    [orig addObject:r];
+                }
             }
             objc_setAssociatedObject(stack, &kDKInsRightOrigOrderKey, orig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
 
+        UIView *likeRow = nil;
         UIView *commentRow = nil;
         UIView *favoriteRow = nil;
         UIView *shareRow = nil;
         for (UIView *r in stack.arrangedSubviews) {
             DKInsRightRowRole role = DKInsRoleForRightRow(r);
-            if (role == DKInsRightRowComment) commentRow = r;
+            if (role == DKInsRightRowLike) likeRow = r;
+            else if (role == DKInsRightRowComment) commentRow = r;
             else if (role == DKInsRightRowFavorite) favoriteRow = r;
             else if (role == DKInsRightRowShare) shareRow = r;
         }
 
-        // 1. 确保 Share 排在 Favorite（Save）之前 → 顺序严格为 Like → Comment → Repost → Share → Save
+        // 1. 确保 Share 排在 Favorite（Save）之前 → 顺序严格为 Like → Comment → Repost → Share → Save → More(=)
         if (shareRow && favoriteRow) {
             NSUInteger shareIdx = [stack.arrangedSubviews indexOfObjectIdenticalTo:shareRow];
             NSUInteger favIdx = [stack.arrangedSubviews indexOfObjectIdenticalTo:favoriteRow];
@@ -223,8 +364,15 @@ static void DKInsSyncRightRailStack(AWEElementStackView *stack) {
             }
         }
 
-        // 2. 在 Comment 之后、Share 之前挂载真实 Repost（推荐给朋友）行
-        if (commentRow) {
+        // 2. 应用四个原生键独立显隐开关（Like / Comment / Share / Favorite）
+        DKInsApplyNativeRightRowVisible(likeRow, DKInstagramShowsRightLike());
+        DKInsApplyNativeRightRowVisible(commentRow, DKInstagramShowsRightComment());
+        DKInsApplyNativeRightRowVisible(shareRow, DKInstagramShowsRightShare());
+        DKInsApplyNativeRightRowVisible(favoriteRow, DKInstagramShowsRightFavorite());
+
+        // 3. 在 Comment 之后、Share 之前按开关挂载真实 Repost（推荐给朋友）行
+        BOOL showRepost = DKInstagramShowsRightRepost();
+        if (showRepost && commentRow) {
             if (!repostRow) {
                 repostRow = [[DKInsRepostRowView alloc] initWithFrame:CGRectZero];
                 objc_setAssociatedObject(stack, &kDKInsRepostRowKey, repostRow, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -242,19 +390,61 @@ static void DKInsSyncRightRailStack(AWEElementStackView *stack) {
             }
             repostRow.hidden = NO;
             [repostRow syncWithInteractionVC:vc animated:NO];
+        } else if (repostRow) {
+            [stack removeArrangedSubview:repostRow];
+            [repostRow removeFromSuperview];
+            objc_setAssociatedObject(stack, &kDKInsRepostRowKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            repostRow = nil;
+        }
+
+        // 4. 在 Favorite（Save）下方按开关挂载第六键 More（=）行
+        BOOL showMore = DKInstagramShowsRightMore();
+        UIView *anchorBeforeMore = favoriteRow ?: shareRow ?: repostRow ?: commentRow ?: likeRow;
+        if (showMore && anchorBeforeMore) {
+            if (!moreRow) {
+                moreRow = [[DKInsMoreRowView alloc] initWithFrame:CGRectZero];
+                objc_setAssociatedObject(stack, &kDKInsMoreRowKey, moreRow, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            moreRow.interactionVC = vc;
+            NSUInteger anchorIdx = [stack.arrangedSubviews indexOfObjectIdenticalTo:anchorBeforeMore];
+            NSUInteger curMoreIdx = [stack.arrangedSubviews indexOfObjectIdenticalTo:moreRow];
+            NSUInteger targetIdx = (anchorIdx != NSNotFound) ? (anchorIdx + 1) : stack.arrangedSubviews.count;
+            if (curMoreIdx == NSNotFound) {
+                [stack insertArrangedSubview:moreRow atIndex:MIN(targetIdx, stack.arrangedSubviews.count)];
+            } else if (curMoreIdx != targetIdx && curMoreIdx + 1 != targetIdx) {
+                [stack removeArrangedSubview:moreRow];
+                NSUInteger aIdx2 = [stack.arrangedSubviews indexOfObjectIdenticalTo:anchorBeforeMore];
+                NSUInteger ins = (aIdx2 != NSNotFound) ? (aIdx2 + 1) : stack.arrangedSubviews.count;
+                [stack insertArrangedSubview:moreRow atIndex:MIN(ins, stack.arrangedSubviews.count)];
+            }
+            moreRow.hidden = NO;
+        } else if (moreRow) {
+            [stack removeArrangedSubview:moreRow];
+            [moreRow removeFromSuperview];
+            objc_setAssociatedObject(stack, &kDKInsMoreRowKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            moreRow = nil;
         }
     } else {
-        // 关闭 Instagram风 时彻底拆掉 Repost 行并无损复原抖音原生顺序（Like → Comment → Favorite → Share）
+        // 关闭 Instagram风 时彻底拆掉 Repost / More 行、还原被单独隐藏的原生键并无损复原抖音原生顺序
         if (repostRow) {
             [stack removeArrangedSubview:repostRow];
             [repostRow removeFromSuperview];
             objc_setAssociatedObject(stack, &kDKInsRepostRowKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (moreRow) {
+            [stack removeArrangedSubview:moreRow];
+            [moreRow removeFromSuperview];
+            objc_setAssociatedObject(stack, &kDKInsMoreRowKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        for (UIView *r in stack.arrangedSubviews) {
+            DKInsApplyNativeRightRowVisible(r, YES);
         }
         NSArray<UIView *> *orig = objc_getAssociatedObject(stack, &kDKInsRightOrigOrderKey);
         if (orig.count > 0) {
             objc_setAssociatedObject(stack, &kDKInsRightOrigOrderKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             NSUInteger cursor = 0;
             for (UIView *r in orig) {
+                DKInsApplyNativeRightRowVisible(r, YES);
                 if (r.superview == stack && [stack.arrangedSubviews containsObject:r]) {
                     NSUInteger cur = [stack.arrangedSubviews indexOfObjectIdenticalTo:r];
                     if (cur != cursor && cursor < stack.arrangedSubviews.count) {
@@ -297,6 +487,8 @@ void DKInstagramRightRailRefresh(void) {
     if ([right isKindOfClass:%c(AWEElementStackView)]) {
         DKInsRepostRowView *repostRow = objc_getAssociatedObject(right, &kDKInsRepostRowKey);
         [repostRow syncWithInteractionVC:self animated:NO];
+        DKInsMoreRowView *moreRow = objc_getAssociatedObject(right, &kDKInsMoreRowKey);
+        if (moreRow) moreRow.interactionVC = self;
     }
 }
 

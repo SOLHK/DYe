@@ -122,20 +122,18 @@ static inline DKPlayerControlPresentation DKPlayerMuteOnContextSync(DKPlayerMute
         } else {
             s->actualPlayerMuted = !!nativeActualMuted;
         }
-        // 开启记忆且新视频处于静音起播时，短暂显示静音提示（2.2s），随后自动隐藏不遮挡画面。
-        if (!s->isPaused && s->actualPlayerMuted && (workChanged || playerChanged)) {
-            s->controlsTemporarilyAwake = 1;
-            s->tempAwakeUntil = now + 2.2;
-        }
+        // 播放期与切视频时绝不弹出或残留静音按钮遮挡画面，仅在手动暂停时与中央播放按钮一同显现。
+        s->controlsTemporarilyAwake = 0;
+        s->tempAwakeUntil = 0.0;
     } else {
         // 播放器不支持安全静音：绝不伪造静音图标，保持真实状态。
         s->actualPlayerMuted = !!nativeActualMuted;
     }
 
-    int tempVisible = (!s->isPaused && s->controlsTemporarilyAwake && now < s->tempAwakeUntil);
+    (void)now;
     out.displayMutedIcon = s->actualPlayerMuted;
     out.showPlayButton = s->isPaused ? 1 : 0;
-    out.showMuteButton = (s->muteButtonEnabled && s->activePlayerSupported && (s->isPaused || tempVisible)) ? 1 : 0;
+    out.showMuteButton = (s->muteButtonEnabled && s->activePlayerSupported && s->isPaused) ? 1 : 0;
     return out;
 }
 
@@ -159,14 +157,12 @@ static inline DKPlayerControlPresentation DKPlayerMuteOnUserToggle(DKPlayerMuteS
     out.targetMuted = nextMuted;
     // 注意：真实写入完成后调用方应以 DKPlayerMuteConfirmWrite 确认；先同步预期值供返回结构使用。
     s->actualPlayerMuted = nextMuted;
-
-    if (!s->isPaused) {
-        s->controlsTemporarilyAwake = 1;
-        s->tempAwakeUntil = now + 2.6;
-    }
+    s->controlsTemporarilyAwake = 0;
+    s->tempAwakeUntil = 0.0;
+    (void)now;
     out.displayMutedIcon = s->actualPlayerMuted;
     out.showPlayButton = s->isPaused ? 1 : 0;
-    out.showMuteButton = s->muteButtonEnabled ? 1 : 0;
+    out.showMuteButton = (s->muteButtonEnabled && s->isPaused) ? 1 : 0;
     return out;
 }
 
@@ -188,15 +184,12 @@ static inline DKPlayerControlPresentation DKPlayerMuteEvaluatePresentation(DKPla
     DKPlayerControlPresentation out = { 0, 0, 0, 0, 0 };
     if (!s) return out;
     s->isPaused = !!isPaused;
-    if (s->isPaused) {
-        s->controlsTemporarilyAwake = 0;
-    } else if (s->controlsTemporarilyAwake && now >= s->tempAwakeUntil) {
-        s->controlsTemporarilyAwake = 0;
-    }
-    int tempVisible = (!s->isPaused && s->controlsTemporarilyAwake && now < s->tempAwakeUntil);
+    s->controlsTemporarilyAwake = 0;
+    s->tempAwakeUntil = 0.0;
+    (void)now;
     out.displayMutedIcon = s->actualPlayerMuted;
     out.showPlayButton = s->isPaused ? 1 : 0;
-    out.showMuteButton = (s->muteButtonEnabled && s->activePlayerSupported && (s->isPaused || tempVisible)) ? 1 : 0;
+    out.showMuteButton = (s->muteButtonEnabled && s->activePlayerSupported && s->isPaused) ? 1 : 0;
     return out;
 }
 

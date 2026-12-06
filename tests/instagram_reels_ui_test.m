@@ -5,6 +5,7 @@
 #import "DKInstagramAuthorView.h"
 #import "DKInstagramDockView.h"
 #import "DKInstagramIconView.h"
+#import "DKInstagramMoreSheetView.h"
 #import "DKInstagramPlayerControlsView.h"
 #import "DKInstagramStyle.h"
 
@@ -133,37 +134,40 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     expect(fabs(groupMidX - 220.0) <= 1.5, @"Reels · 好友 centered on screen independent of left +");
     expect(CGRectGetMaxX(plusBtn.frame) < CGRectGetMinX(reelsBtn.frame) - 20.0, @"left + does not collide with center tabs");
 
-    // 3. 右侧五键（严格 Instagram 顺序：Like -> Comment -> Repost -> Share -> Save）
-    UIView *rightRail = [[UIView alloc] initWithFrame:CGRectMake(372, 470, 58, 355)];
+    // 3. 右侧六键（严格 Instagram 顺序：Like -> Comment -> Repost -> Share -> Save -> More(=)）
+    UIView *rightRail = [[UIView alloc] initWithFrame:CGRectMake(372, 430, 58, 395)];
     [stage addSubview:rightRail];
 
-    DKInstagramIconKind kinds[5] = {
+    DKInstagramIconKind kinds[6] = {
         DKInstagramIconKindLike,
         DKInstagramIconKindComment,
         DKInstagramIconKindRepost,
         DKInstagramIconKindShare,
         DKInstagramIconKindFavorite,
+        DKInstagramIconKindMore,
     };
-    long long counts[5] = { 187000, 2555, 4425, 51000, 17000 };
-    NSMutableArray<DKInstagramIconView *> *iconViews = [NSMutableArray arrayWithCapacity:5];
-    for (int i = 0; i < 5; i++) {
-        CGFloat rowY = i * 68.0;
+    long long counts[6] = { 187000, 2555, 4425, 51000, 17000, 0 };
+    NSMutableArray<DKInstagramIconView *> *iconViews = [NSMutableArray arrayWithCapacity:6];
+    for (int i = 0; i < 6; i++) {
+        CGFloat rowY = i * 64.0;
         DKInstagramIconView *iv = [[DKInstagramIconView alloc] initWithKind:kinds[i]];
         iv.frame = CGRectMake(11, rowY, 36, 36);
         [rightRail addSubview:iv];
         [iconViews addObject:iv];
 
-        UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(-2, rowY + 38, 62, 16)];
-        lbl.font = [UIFont monospacedDigitSystemFontOfSize:12.5 weight:UIFontWeightSemibold];
-        lbl.textColor = UIColor.whiteColor;
-        lbl.textAlignment = NSTextAlignmentCenter;
-        lbl.text = formatCount(counts[i]);
-        [rightRail addSubview:lbl];
+        if (kinds[i] != DKInstagramIconKindMore) {
+            UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(-2, rowY + 38, 62, 16)];
+            lbl.font = [UIFont monospacedDigitSystemFontOfSize:12.5 weight:UIFontWeightSemibold];
+            lbl.textColor = UIColor.whiteColor;
+            lbl.textAlignment = NSTextAlignmentCenter;
+            lbl.text = formatCount(counts[i]);
+            [rightRail addSubview:lbl];
+        }
     }
-    expect(iconViews.count == 5, @"5 Instagram interaction icons mounted");
-    for (int i = 1; i < 5; i++) {
+    expect(iconViews.count == 6, @"6 Instagram interaction icons mounted including More (=)");
+    for (int i = 1; i < 6; i++) {
         expect(CGRectGetMinY(iconViews[i].frame) > CGRectGetMinY(iconViews[i - 1].frame),
-               @"Right rail strictly ordered Like -> Comment -> Repost -> Share -> Save");
+               @"Right rail strictly ordered Like -> Comment -> Repost -> Share -> Save -> More");
     }
 
     // 4. 作者信息区（真实头像 + 用户名 + 关注/取消关注 + 音乐 + 两行可展开文案）
@@ -338,6 +342,37 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     CGPoint presentedCenter = CGPointZero;
     expect([dock readPresentedCapsuleWidth:&presentedW center:&presentedCenter] && presentedW > 100.0,
            @"2D dock frame applies cleanly and exposes presentation geometry for seamless re-grab");
+
+    // 纯横向拖拽（无 Y 位移）不得因 tiltAngle 旋转包围盒膨胀引起胶囊顶边跳动
+    [dock applyCollapseProgress:0.0 siriai:NO shellY:0.0];
+    CGFloat restTopY = CGRectGetMinY([dock capsuleFrameInSelf]);
+    DKDockFrame horiz = {0};
+    horiz.shellX = 6.0;
+    horiz.tiltAngle = 0.015;
+    horiz.stretchX = 1.02;
+    horiz.originX = 0.2;
+    horiz.originY = 0.5;
+    horiz.highlightX = 0.2;
+    horiz.highlight = 0.8;
+    [dock applyDockFrame:horiz siriai:NO hideLine:NO];
+    expect(fabs(CGRectGetMinY([dock capsuleFrameInSelf]) - restTopY) < 0.05,
+           @"Horizontal Dock tilt does not bounce capsuleFrameInSelf minY");
+
+    // 7d. 验证第六键「=」Instagram 三段悬浮圆角操作面板展示、回调与无残留收起
+    __block NSInteger sheetMusicHits = 0;
+    DKInstagramMoreSheetView *sheet = [DKInstagramMoreSheetView presentInWindow:window
+                                                                     audioTitle:@"原创音频 · global_tire_supplier"
+                                                                  audioSubtitle:@"音频 · 去听音乐"
+                                                                     coverImage:avatarImg
+                                                                       coverURL:nil
+                                                                      configure:^(DKInstagramMoreSheetView *s) {
+        s.onTapMusic = ^{ sheetMusicHits++; };
+    }];
+    expect(sheet != nil && sheet.superview == window, @"Instagram More sheet mounts in key window");
+    expect(!CGRectIsEmpty(sheet.sheetContainer.bounds), @"Instagram More sheet lays out non-empty container");
+    expect([sheet.audioTitle containsString:@"global_tire_supplier"], @"Sheet preserves audio title");
+    [sheet dismissAnimated:NO completion:sheet.onTapMusic];
+    expect(sheet.superview == nil && sheetMusicHits == 1, @"Sheet dismisses cleanly and fires action callback");
 
     // 8. 关闭 Instagram风 清理验证（零残留子视图）
     [playerControls removeFromSuperview];

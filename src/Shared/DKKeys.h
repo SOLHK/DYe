@@ -548,6 +548,15 @@ static NSString *const DKKeyInsRightIcons            = @"DYKillerInsDisableRight
 static NSString *const DKKeyInsRightCleanAvatarMusic = @"DYKillerInsDisableRightCleanAvatarMusic";
 static NSString *const DKKeyInsAuthorOverlay         = @"DYKillerInsDisableAuthorOverlay";
 static NSString *const DKKeyInsShowFollowButton      = @"DYKillerInsDisableShowFollowButton";
+// Instagram风底部相关搜索栏（正向存值，默认关闭，开启后显示抖音原生「相关搜索」栏）。
+static NSString *const DKKeyInsShowRelatedBar        = @"DYKillerInsShowRelatedBar";
+// Instagram风右侧六键独立开关（反向存值，未写入默认开启）：点赞 / 评论 / 转发 / 分享 / 收藏 / 更多(=)。
+static NSString *const DKKeyInsBtnLike               = @"DYKillerInsDisableBtnLike";
+static NSString *const DKKeyInsBtnComment            = @"DYKillerInsDisableBtnComment";
+static NSString *const DKKeyInsBtnRepost             = @"DYKillerInsDisableBtnRepost";
+static NSString *const DKKeyInsBtnShare              = @"DYKillerInsDisableBtnShare";
+static NSString *const DKKeyInsBtnFavorite           = @"DYKillerInsDisableBtnFavorite";
+static NSString *const DKKeyInsBtnMore               = @"DYKillerInsDisableBtnMore";
 static NSString *const DKKeyInsBottomDock            = @"DYKillerInsDisableBottomDock";
 static NSString *const DKKeyInsPlayerControls        = @"DYKillerInsDisablePlayerControls";
 

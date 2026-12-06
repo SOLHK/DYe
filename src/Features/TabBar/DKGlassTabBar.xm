@@ -2355,13 +2355,13 @@ static void DKGlassApplyDockOptics(DKTikTokLiquidOptics optics, BOOL lightPage, 
 
     CALayer *matteShadow = objc_getAssociatedObject(gPlatter, &kDKPlatterMatteLayerKey);
     BOOL matte = matteShadow != nil;
-    float baseRim = (matte ? 0.62f : 1.0f) * (float)fmax(0.0, fmin(1.0, optics.rimOpacity));
-    float topOp = baseRim * (float)fmax(0.0, fmin(1.0, optics.topEdgeSheen));
-    float botOp = baseRim * (float)fmax(0.0, fmin(1.0, optics.bottomEdgeSheen));
-    BOOL wantRim = (topOp > 0.002f || botOp > 0.002f);
-    // Size the hidden surfaces as part of the initial resting layout. The
-    // first visible fraction of a point then only updates existing layers.
-    BOOL prepare = exact && !gNativeCoverActive && gBar.window != nil;
+    // 物理交互期间纯靠液态玻璃折射与 Q 弹形变呈现质感，禁用外圈白色细线描边避免交互出现白线。
+    float topOp = 0.0f;
+    float botOp = 0.0f;
+    BOOL wantRim = NO;
+    BOOL prepare = NO;
+    (void)lightPage;
+    (void)exact;
 
     BOOL hasPlatter = gPlatter && CGRectGetWidth(gPlatter.bounds) > 1.0;
     if ((wantRim || prepare) && hasPlatter) {

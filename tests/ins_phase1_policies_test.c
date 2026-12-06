@@ -117,14 +117,18 @@ static void test_player_mute_policy(void) {
     CHECK(p.shouldApplyToPlayer == 0);
     CHECK(p.displayMutedIcon == 0);
 
-    // 开启记忆模式：静音后跨作品、跨实例、重启均恢复静音
+    // 开启记忆模式：静音后跨作品、跨实例、重启均恢复静音，且播放中绝不弹出静音按钮遮挡画面
     DKPlayerMuteStateInit(&st, 1, 1, 1);
     p = DKPlayerMuteOnContextSync(&st, 0x2001, 301, DKPlayerContentVideo, 1, 0, 0, 10.0);
     CHECK(p.shouldApplyToPlayer == 1);
     CHECK(p.targetMuted == 1);
     CHECK(p.displayMutedIcon == 1);
-    CHECK(p.showMuteButton == 1); // 静音起播短暂提示（<= 2.2s）
-    // 超过 2.2s 后自动隐藏，绝不常驻遮挡
+    CHECK(p.showMuteButton == 0); // 播放中切视频绝不弹显静音按钮
+    // 暂停时清晰显示静音状态图标，恢复播放后立即隐藏
+    p = DKPlayerMuteEvaluatePresentation(&st, 1, 11.0);
+    CHECK(p.showPlayButton == 1);
+    CHECK(p.showMuteButton == 1);
+    CHECK(p.displayMutedIcon == 1);
     p = DKPlayerMuteEvaluatePresentation(&st, 0, 12.5);
     CHECK(p.showMuteButton == 0);
 

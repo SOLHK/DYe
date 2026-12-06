@@ -55,6 +55,10 @@ static const char *const kDKInsBookmarkPath =
     "C12.15 15.38 11.85 15.38 11.64 15.55 L5.55 20.63 "
     "C5.18 20.92 4.65 20.66 4.65 20.20 V5.25 A1.9 1.9 0 0 1 6.55 3.35 Z";
 
+// 6. More 更多选项（Instagram Reels 第六键：上长下短双白圆角横杠 =）
+static const char *const kDKInsMorePath =
+    "M4.90 9.10 H19.10 M4.90 14.90 H14.80";
+
 #pragma mark - 底部五栏 24×24 矢量路径（Home / Reels / Direct / Search / Profile）
 
 // Home 房屋（空心轮廓 + 内门拱）
@@ -211,6 +215,9 @@ static void DKInsConfigureHighFPS(CAAnimation *anim) {
         case DKInstagramIconKindFavorite:
             primarySVG = kDKInsBookmarkPath;
             break;
+        case DKInstagramIconKindMore:
+            primarySVG = kDKInsMorePath;
+            break;
         default:
             break;
     }
@@ -364,6 +371,7 @@ static void DKInsConfigureHighFPS(CAAnimation *anim) {
             detailSVG = kDKInsShareCreasePath;
             break;
         case DKInstagramIconKindFavorite: primarySVG = kDKInsBookmarkPath; break;
+        case DKInstagramIconKindMore: primarySVG = kDKInsMorePath; break;
         default: break;
     }
 

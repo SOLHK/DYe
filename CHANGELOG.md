@@ -1,5 +1,23 @@
 # 更新日志
 
+## 2.0.3beta5
+
+- **彻底根治关闭评论区原生抖音与 INS 布局重叠一闪而过（`DKInstagramAuthorHooks.xm`）**：
+  - 为原生左栈（`leftContainerView`）加装模型层 `0×0` 零透明 `CALayer.mask` + 合成层加法抑制双保险，即使抖音在评论区关闭转场截帧或清空动画时也严格 0% 可见，并挂载 `commentVCDidDismiss` / `hideLeftContainer:animated:` / `animateLeftBottomByXOffset:yOffset:alpha:` / `rebuildLeftContainer` / `viewDidAppear:` 全生命周期护航。
+- **修复一键静音播放中残留、切视频复现及滑多个视频后自动解除静音（`DKPlayerMutePolicy.h`、`DKInstagramPlayerControls.xm`）**：
+  - 静音按钮严格仅在真实暂停态随中央播放按钮显现，播放态及切换视频时绝不弹出或滞留画面；
+  - 新增播放器静音写入全链路强制同步（覆盖 `AWEDPlayerViewController_Merge` 与 `AWEPlayVideoViewController` 的 `setMute:` / `setMuted:` / `setMuteWithInactiveAudio:` / `play` / `prepareForDisplay` / `playerDidReadyForDisplay:`），彻底拦截抖音跨视频静音重置，静音状态跨任意数量视频持久稳定。
+- **支持原地取消关注 + 新增底部相关搜索栏开关（默认关闭）（`DKInstagramRuntimeBridge.m`、`DKInstagramAuthorHooks.xm`、`DKInstagramSettings.xm`、`DKSettingsLayout.m`）**：
+  - 引入 `HTSServiceCenter` 协议服务查询 + 运行时关系服务与上下文类动态发现，点击已关注按钮可直接原地发起真实原生取消关注并即时回写状态，绝不跳转作者主页；
+  - 在「Instagram风」设置中新增「显示底部相关搜索栏」开关（默认关闭，开启后恢复显示原生相关搜索栏，关闭时完全收拢且无残留空白）。
+- **新增 Instagram 右侧第六键（`=`）、三段式悬浮操作面板与六键独立开关（`DKInstagramIconView.{h,m}`、`DKInstagramMoreSheetView.{h,m}`、`DKInstagramRightRail.xm`、`DKInstagramRuntimeBridge.m`）**：
+  - 在收藏按钮下方新增 Instagram Reels 同款上长下短双白横杠「=」第六键，并将右侧六键（点赞 / 评论 / 转发 / 分享 / 收藏 / 更多）全部接入「Instagram风」设置页独立开关；
+  - 点击第六键弹出 1:1 复刻 Instagram Reels 风格的三段分组悬浮圆角卡片面板（支持下拉手势回弹收起），内置真实音频头（去听音乐）、拍同款、合拍和拼接、听抖音、无水印保存视频、播放与更多原生选项、不感兴趣、举报（红字），全部接入真实原生交互。
+- **消除底栏物理交互白线与全界面文字按钮闪烁，升级 Q 弹丝滑物理手感（`DKInstagramDockView.m`、`DKGlassTabBar.xm`、`DKInstagramAuthorHooks.xm`、`DKDockMotion.h`）**：
+  - 彻底关闭 INS 底栏与原生液态玻璃底栏物理交互时的外圈白色描边细线；
+  - 修复横滑倾斜 `tiltAngle` 导致 `capsuleFrameInSelf` 顶边跳动与作者卡每帧 `floor(y)` 重排引起的全屏文字按钮闪烁，全面改为纯 GPU 亚像素同帧平移；
+  - 优化 `INS / TikTok / SiriAI` 三套物理引擎阻尼与弹性参数，让底栏与全界面交互更 Q 弹、流畅、一体。
+
 ## 2.0.3beta4
 
 - **重塑底栏全轴物理引擎与 Q 弹液态交互手感（`DKDockMotion.h`、`DKGlassTabBar.xm`、`DKInstagramDockView.m`、`DKInstagramDockHooks.xm`）**：
