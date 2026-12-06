@@ -9,6 +9,8 @@
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
 
+typedef void (^DKInsSheetActionBlock)(void);
+
 typedef NS_ENUM(NSInteger, DKInsSheetGlyphKind) {
     DKInsSheetGlyphShootSame = 0,
     DKInsSheetGlyphDuet,
@@ -333,7 +335,7 @@ static __weak DKInstagramMoreSheetView *gActiveMoreSheet = nil;
 - (DKInsSheetRowButton *)makeActionRowWithGlyph:(DKInsSheetGlyphKind)glyph
                                           title:(NSString *)title
                                     destructive:(BOOL)destructive
-                                   actionGetter:(void (^ (^)(DKInstagramMoreSheetView *sheet))(void))actionGetter {
+                                   actionGetter:(DKInsSheetActionBlock (^)(DKInstagramMoreSheetView *sheet))actionGetter {
     UIColor *hl = DKInsSheetDynamicColor(
         [UIColor colorWithWhite:0.0 alpha:0.06],
         [UIColor colorWithWhite:1.0 alpha:0.08]);
@@ -443,10 +445,10 @@ static __weak DKInstagramMoreSheetView *gActiveMoreSheet = nil;
     DKInsSheetRowButton *audioRow = [self makeAudioHeaderRow];
     audioRow.tag = 401;
     DKInsSheetRowButton *shootRow = [self makeActionRowWithGlyph:DKInsSheetGlyphShootSame title:@"拍同款" destructive:NO
-        actionGetter:^void (^)(DKInstagramMoreSheetView *s) { return s.onTapShootSame; }];
+        actionGetter:^DKInsSheetActionBlock(DKInstagramMoreSheetView *s) { return s.onTapShootSame; }];
     shootRow.tag = 402;
     DKInsSheetRowButton *duetRow = [self makeActionRowWithGlyph:DKInsSheetGlyphDuet title:@"合拍和拼接" destructive:NO
-        actionGetter:^void (^)(DKInstagramMoreSheetView *s) { return s.onTapDuet; }];
+        actionGetter:^DKInsSheetActionBlock(DKInstagramMoreSheetView *s) { return s.onTapDuet; }];
     duetRow.tag = 403;
     [card1 addSubview:audioRow];
     [card1 addSubview:[self makeHairlineDivider]];
@@ -459,13 +461,13 @@ static __weak DKInstagramMoreSheetView *gActiveMoreSheet = nil;
     UIView *card2 = [self makeGroupCard];
     card2.tag = 302;
     DKInsSheetRowButton *listenRow = [self makeActionRowWithGlyph:DKInsSheetGlyphListen title:@"听抖音" destructive:NO
-        actionGetter:^void (^)(DKInstagramMoreSheetView *s) { return s.onTapListenDouyin; }];
+        actionGetter:^DKInsSheetActionBlock(DKInstagramMoreSheetView *s) { return s.onTapListenDouyin; }];
     listenRow.tag = 404;
     DKInsSheetRowButton *saveRow = [self makeActionRowWithGlyph:DKInsSheetGlyphSave title:@"保存视频" destructive:NO
-        actionGetter:^void (^)(DKInstagramMoreSheetView *s) { return s.onTapSaveMedia; }];
+        actionGetter:^DKInsSheetActionBlock(DKInstagramMoreSheetView *s) { return s.onTapSaveMedia; }];
     saveRow.tag = 405;
     DKInsSheetRowButton *playRow = [self makeActionRowWithGlyph:DKInsSheetGlyphPlayback title:@"播放与更多选项" destructive:NO
-        actionGetter:^void (^)(DKInstagramMoreSheetView *s) { return s.onTapMoreNative; }];
+        actionGetter:^DKInsSheetActionBlock(DKInstagramMoreSheetView *s) { return s.onTapMoreNative; }];
     playRow.tag = 406;
     [card2 addSubview:listenRow];
     [card2 addSubview:[self makeHairlineDivider]];
@@ -478,10 +480,10 @@ static __weak DKInstagramMoreSheetView *gActiveMoreSheet = nil;
     UIView *card3 = [self makeGroupCard];
     card3.tag = 303;
     DKInsSheetRowButton *dislikeRow = [self makeActionRowWithGlyph:DKInsSheetGlyphDislike title:@"不感兴趣" destructive:NO
-        actionGetter:^void (^)(DKInstagramMoreSheetView *s) { return s.onTapDislike; }];
+        actionGetter:^DKInsSheetActionBlock(DKInstagramMoreSheetView *s) { return s.onTapDislike; }];
     dislikeRow.tag = 407;
     DKInsSheetRowButton *reportRow = [self makeActionRowWithGlyph:DKInsSheetGlyphReport title:@"举报" destructive:YES
-        actionGetter:^void (^)(DKInstagramMoreSheetView *s) { return s.onTapReport; }];
+        actionGetter:^DKInsSheetActionBlock(DKInstagramMoreSheetView *s) { return s.onTapReport; }];
     reportRow.tag = 408;
     [card3 addSubview:dislikeRow];
     [card3 addSubview:[self makeHairlineDivider]];
