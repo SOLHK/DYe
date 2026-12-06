@@ -14,6 +14,7 @@
 
 #import "DKTabBarBackdrop.h"
 #import "DKGlassTabBar.h"
+#import "DKInstagramStyle.h"
 #import "DKVideoFullscreen.h"
 #import "DKViewAdjust.h"
 #import "DouyinHeaders.h"
@@ -37,7 +38,7 @@ static UIView *DKBackdropView(id object, const char *name) {
 }
 
 static BOOL DKBackdropShouldHide(void) {
-    return !DKGlassTabBarActive() && DKVideoFullscreenOn();
+    return !DKGlassTabBarActive() && (DKVideoFullscreenOn() || DKInstagramBottomDockActive());
 }
 
 static void DKBackdropApply(AWENormalModeTabBar *bar) {

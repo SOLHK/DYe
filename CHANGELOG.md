@@ -1,5 +1,17 @@
 # 更新日志
 
+## 2.0.3beta1
+
+- **Instagram Reels 风格深度重构与全按钮真实原生功能接入（`外观定制 › 界面风格 › Instagram风`，共 9 项独立子开关，无需重启实时生效与无损还原）**：
+  - **顶部导航（`+ / Reels / 好友`）**：强制 LTR 严格按屏幕中心居中排版（左侧 `+` 不偏移中心），`Reels` 默认白粗选中、`好友` 半透明灰白；`+` 复用真实原生发布入口，`Reels` 真实切回推荐视频流（再次轻点触发刷新/回顶），`好友` 真实切换至原生朋友视频流（`AFDContainerViewController`）并同步顶部导航状态。
+  - **方向识别顶部导航显隐状态机（`DKFeedHorizontalWake.h`、`DKInstagramTopBar.xm`）**：接入 `AWEFeedTableViewController` 真实滚动生命周期，严格区分手指运动方向与 `contentOffset.y` 滚动方向——手指上滑/内容上移平滑上移淡出无占位留白，手指下滑/内容下移自然滑入恢复；覆盖初次进入默认显示、顶部安全边界（`<= 8pt`）强制显示、微动防抖阈值、速度自适应弹簧频率、停滑保态与连续快速切视频防闪烁，零定时器，并与视频分页、TikTok/SiriAI 动态底栏及左右横拉唤醒零冲突。
+  - **视频全屏与横屏模糊环境背景（`DKInstagramVideoLayout.xm`、`DKVideoGeometry.xm`、`DKPlaybackClean.xm`）**：消除顶部/底部大面积留白，竖屏无黑边满屏铺满，横屏保持原比例前景不拉伸并复位 `-31pt` 偏移同时叠加真实封面驱动的模糊背景填充，自动隐藏「全屏观看」入口，顶部与底部叠加透明至深色可读性渐变。
+  - **右侧五键互动栏与真实 Repost 转发（`DKInstagramRightRail.xm`、`DKInteractionIconHooks.xm`、`DKInstagramIconView.m`）**：按 Instagram 顺序排列为 `点赞 → 评论 → 转发 → 分享 → 收藏`，全部白色线框图标与等宽防抖数字格式（`196` / `2,555` / `1.2万` / `18.7万`）；新增的 `Repost` 真实复用抖音原生「推荐给朋友」入口（`AFDRecommendToFriendEntranceLabel` / `AFDFriendRecommendTagView`），绝不拿分享面板冒充，也不伪造假状态；关闭后瞬时复原抖音原生顺序。
+  - **左下角作者信息区（`DKInstagramAuthorView.m`、`DKInstagramAuthorHooks.xm`）**：第一行真实圆形作者头像 + 作者名 + 真实关注/取消关注按钮（调用原生关注链路与取消关注回调并实时同步状态）；第二行音乐音符 + 当前视频真实音乐名称（点击跳转真实音乐详情页）；第三行最多两行折叠描述（支持展开/收起并在切换视频时自动复位折叠）。
+  - **底部五栏深色磨砂玻璃 Dock（`DKInstagramDockView.m`、`DKInstagramDockHooks.xm`、`DKTabBarCollapse.xm`）**：严格 LTR 均匀分布纯白色线性图标（无中文标签、无红色高亮、灰色半透明滑动胶囊），依次为 `Home`（真实关注/首页流）、`Reels`（默认选中、真实推荐流）、`Direct`（真实消息页并镜像实时未读红点/数字角标）、`Search`（真实原生搜索页）、`Profile`（真实个人主页）；完整兼容 TikTok / SiriAI 动态收缩、SiriAI 短线点按展开与左右横拉/微横拉唤醒。
+  - **独立性与兼容性保障**：完全保留右上角黑色扳手日志抓取工具（`DKDebugInspector`），零修改、零耦合；关闭「Instagram风」后实时彻底拆除所有覆盖层并无损恢复原生界面、悬浮玻璃底栏、原画质、智能纯净与全局 120Hz。
+  - **自动化回归测试**：扩充 C11 滚动方向状态机（全部 10 项边界用例）与数字格式测试，新增 iOS 26 UIKit 模拟器布局与视觉截图测试 `tests/run-instagram-reels-tests.sh`。
+
 ## 2.0.2beta23
 
 - **新增「Instagram风」刷视频界面风格（`外观定制 › 界面风格 › Instagram风`）**：

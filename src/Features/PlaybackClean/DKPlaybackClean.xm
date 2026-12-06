@@ -15,6 +15,7 @@
 //
 
 #import "DKPlaybackClean.h"
+#import "DKInstagramStyle.h"
 #import "DKPlaybackCleanRules.h"
 #import "DKPlaybackCatalog.h"
 #import "DKElementRowHiding.h"
@@ -355,7 +356,8 @@ void DKPlaybackCleanRestoreSmartStack(AWEElementStackView *stack) {
 #pragma mark - 全屏观看
 
 static void DKCleanApplyEntry(UIView *entry) {
-    DKDisplayMode mode = DKPrefDisplayMode(DKKeyPlaybackFullscreenMode);
+    DKDisplayMode mode = DKInstagramVideoFullscreenActive()
+        ? DKDisplayModeRemove : DKPrefDisplayMode(DKKeyPlaybackFullscreenMode);
     DKAdjustFade(entry, DKCleanFadeFactor(mode), CGSizeZero);
     BOOL hostHidden = DKCleanHostHidden(entry);
     if (entry.hidden != (hostHidden || mode == DKDisplayModeRemove)) entry.hidden = hostHidden;
@@ -561,7 +563,8 @@ NSString *DKPlaybackCleanStatus(void) {
 
 - (void)setHidden:(BOOL)hidden {
     objc_setAssociatedObject(self, &kDKCleanHostHiddenKey, @(hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    %orig(hidden || DKPrefDisplayMode(DKKeyPlaybackFullscreenMode) == DKDisplayModeRemove);
+    %orig(hidden || DKPrefDisplayMode(DKKeyPlaybackFullscreenMode) == DKDisplayModeRemove
+          || DKInstagramVideoFullscreenActive());
 }
 
 - (void)didMoveToWindow {
@@ -577,7 +580,8 @@ NSString *DKPlaybackCleanStatus(void) {
 %hook AWEPlayInteractionLandscapeFeedController
 
 - (BOOL)enableShowEntryView {
-    if (DKPrefDisplayMode(DKKeyPlaybackFullscreenMode) == DKDisplayModeRemove) return NO;
+    if (DKPrefDisplayMode(DKKeyPlaybackFullscreenMode) == DKDisplayModeRemove
+        || DKInstagramVideoFullscreenActive()) return NO;
     return %orig;
 }
 

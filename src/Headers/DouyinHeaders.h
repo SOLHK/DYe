@@ -291,6 +291,14 @@
 @property (nonatomic, strong) AWETabBarElementContainerView *rightElementContainerView;
 @end
 
+// 抖音主底栏控制器（承载首页 / 朋友 / 消息 / 我四大根页面）。
+@interface AWENormalModeTabBarController : UITabBarController
+@end
+
+// 朋友（好友）视频流容器控制器。
+@interface AFDContainerViewController : UIViewController
+@end
+
 // 底栏文字视图的配置（文字项为 TextViewUIConfig、首页为 FeedUIConfig，均继承此类）。抖音按选中状态与明暗进度
 // 算好的文字色同步写进 textColor，文字视图再经绑定延后同步到 label。
 @interface AWENormalModeTabBarInnerViewUIConfig : NSObject

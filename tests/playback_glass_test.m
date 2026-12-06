@@ -75,6 +75,7 @@ BOOL DKPublishInfoOwnsTimestampElement(id element) { return NO; }
 BOOL DKTopBarMotionIsActive(void) { return NO; }
 BOOL DKInstagramCleansRightAvatarMusic(void) { return NO; }
 BOOL DKInstagramTopBarAutoHideActive(void) { return NO; }
+BOOL DKInstagramVideoFullscreenActive(void) { return NO; }
 
 @interface AWEPlayInteractionLeftElement : NSObject
 @end

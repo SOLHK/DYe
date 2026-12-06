@@ -1,0 +1,307 @@
+//
+//  DKInstagramRightRail.xm
+//  DYKiller / Dye
+//
+//  第四阶段：右侧五键 Instagram Reels 互动栏（严格顺序：Like → Comment → Repost → Share → Save）：
+//   - 保留原生 Like / Comment / Share / Save 的 AWEFeedVideoButton 真实点击、网络请求与错误回滚；
+//   - 在 Comment 与 Share 之间插入真实 Repost（推荐给朋友）行，复用抖音原生 AFDRecommendToFriendEntranceLabel /
+//     AFDFriendRecommendTagView 真实操作与真实状态同步（绝不拿分享面板冒充，绝不假改状态）；
+//   - 动态重排 Share 到 Save 之前，关闭 Instagram风 后瞬时还原抖音原生顺序与移除转发槽位；
+//   - 统一使用等宽数字格式（196 / 2,555 / 1.2万 / 18.7万），避免数字变化造成横向抖动。
+//
+
+#import "DKInstagramStyle.h"
+#import "DKInstagramIconView.h"
+#import "DKInstagramRuntimeBridge.h"
+#import "DKInteractionAppearance.h"
+#import "DKUtils.h"
+#import "DouyinHeaders.h"
+
+#import <objc/runtime.h>
+#import <math.h>
+
+static char kDKInsRightOrigOrderKey;
+static char kDKInsRepostRowKey;
+static char kDKInsRightSyncingKey;
+
+static NSHashTable<AWEElementStackView *> *gInsRightStacks;
+
+#pragma mark - Repost 行视图（与原生 AWEFeedVideoButton 像素级对齐）
+
+@interface DKInsRepostRowView : UIView
+@property (nonatomic, weak) UIViewController *interactionVC;
+@property (nonatomic, strong, readonly) UIButton *hitButton;
+@property (nonatomic, strong, readonly) DKInstagramIconView *iconView;
+@property (nonatomic, strong, readonly) UILabel *countLabel;
+- (void)syncWithInteractionVC:(UIViewController *)vc animated:(BOOL)animated;
+@end
+
+@implementation DKInsRepostRowView {
+    NSLayoutConstraint *_heightConstraint;
+    NSString *_lastAwemeID;
+    BOOL _repostActive;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.backgroundColor = UIColor.clearColor;
+        self.clipsToBounds = NO;
+        self.translatesAutoresizingMaskIntoConstraints = NO;
+        _heightConstraint = [self.heightAnchor constraintEqualToConstant:63.0];
+        _heightConstraint.priority = UILayoutPriorityRequired - 1;
+        _heightConstraint.active = YES;
+
+        _hitButton = [UIButton buttonWithType:UIButtonTypeCustom];
+        _hitButton.backgroundColor = UIColor.clearColor;
+        _hitButton.accessibilityLabel = @"转发推荐";
+        [_hitButton addTarget:self action:@selector(handleDown)
+             forControlEvents:UIControlEventTouchDown | UIControlEventTouchDragEnter];
+        [_hitButton addTarget:self action:@selector(handleCancel)
+             forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchCancel | UIControlEventTouchDragExit];
+        [_hitButton addTarget:self action:@selector(handleTap)
+             forControlEvents:UIControlEventTouchUpInside];
+        [self addSubview:_hitButton];
+
+        _iconView = [[DKInstagramIconView alloc] initWithKind:DKInstagramIconKindRepost];
+        [_hitButton addSubview:_iconView];
+
+        _countLabel = [[UILabel alloc] init];
+        _countLabel.font = [UIFont monospacedDigitSystemFontOfSize:12.5 weight:UIFontWeightSemibold];
+        _countLabel.textColor = UIColor.whiteColor;
+        _countLabel.textAlignment = NSTextAlignmentCenter;
+        _countLabel.userInteractionEnabled = NO;
+        _countLabel.layer.shadowColor = UIColor.blackColor.CGColor;
+        _countLabel.layer.shadowOffset = CGSizeMake(0.0, 1.0);
+        _countLabel.layer.shadowRadius = 2.0;
+        _countLabel.layer.shadowOpacity = 0.38f;
+        [_hitButton addSubview:_countLabel];
+    }
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = CGRectGetWidth(self.bounds);
+    CGFloat h = CGRectGetHeight(self.bounds);
+    if (w <= 1.0 || h <= 1.0) return;
+
+    // 与抖音原生右侧 AWEFeedVideoButton（x=22, w=58）逐像素垂直居中对齐
+    CGFloat btnW = MIN(w, 58.0);
+    CGFloat btnX = MAX(0.0, w - btnW);
+    _hitButton.frame = CGRectMake(btnX, 5.0, btnW, MAX(48.0, h - 10.0));
+    _iconView.frame = CGRectMake((btnW - 36.0) * 0.5, 0.0, 36.0, 36.0);
+    _countLabel.frame = CGRectMake(-2.0, 37.0, btnW + 4.0, 16.0);
+}
+
+- (void)syncWithInteractionVC:(UIViewController *)vc animated:(BOOL)animated {
+    _interactionVC = vc;
+    if (!vc) return;
+
+    NSString *awemeID = nil;
+    @try {
+        id m = [vc valueForKey:@"model"];
+        awemeID = [m valueForKey:@"itemID"];
+    } @catch (__unused NSException *e) {}
+
+    BOOL sameModel = (awemeID.length && [awemeID isEqualToString:_lastAwemeID]);
+    if (awemeID.length) _lastAwemeID = [awemeID copy];
+
+    BOOL active = NO;
+    long long count = 0;
+    BOOL supported = NO;
+    DKInsQueryRepostState(vc, &active, &count, &supported);
+
+    _repostActive = active;
+    [_iconView setActive:active animated:(animated && sameModel)];
+
+    NSString *formatted = DKInsFormatCountString(count);
+    _countLabel.text = formatted.length ? formatted : @"转发";
+}
+
+- (void)handleDown {
+    [_iconView setPressed:YES];
+}
+
+- (void)handleCancel {
+    [_iconView setPressed:NO];
+}
+
+- (void)handleTap {
+    [_iconView setPressed:NO];
+    UIViewController *vc = _interactionVC;
+    if (!vc) return;
+    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+    BOOL invoked = DKInsTriggerRepostAction(vc);
+    if (invoked) {
+        // 触发真实原生动作后延迟回读模型与视图真实状态（绝不假造激活态）
+        __weak typeof(self) weakSelf = self;
+        __weak UIViewController *weakVC = vc;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf syncWithInteractionVC:weakVC animated:YES];
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.65 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf syncWithInteractionVC:weakVC animated:YES];
+        });
+    }
+}
+
+@end
+
+#pragma mark - 右侧栈识别与 Instagram 五键重排
+
+typedef NS_ENUM(NSInteger, DKInsRightRowRole) {
+    DKInsRightRowOther = 0,
+    DKInsRightRowLike,
+    DKInsRightRowComment,
+    DKInsRightRowFavorite,
+    DKInsRightRowShare,
+};
+
+static DKInsRightRowRole DKInsRoleForRightRow(UIView *row) {
+    if (!row || [row isKindOfClass:DKInsRepostRowView.class]) return DKInsRightRowOther;
+    id elem = nil;
+    @try { elem = [row valueForKey:@"element"]; } @catch (__unused NSException *e) {}
+    if (!elem) return DKInsRightRowOther;
+    NSString *clsName = NSStringFromClass([elem class]);
+    if ([clsName containsString:@"LikeElement"]) return DKInsRightRowLike;
+    if ([clsName containsString:@"CommentElement"]) return DKInsRightRowComment;
+    if ([clsName containsString:@"FavoriteElement"]) return DKInsRightRowFavorite;
+    if ([clsName containsString:@"ShareElement"]) return DKInsRightRowShare;
+    return DKInsRightRowOther;
+}
+
+static BOOL DKInsIsRightInteractionStack(AWEElementStackView *stack) {
+    if (!stack || !DKPlayInteractionControllerForView(stack)) return NO;
+    BOOL hasLike = NO, hasComment = NO;
+    for (UIView *row in stack.arrangedSubviews) {
+        DKInsRightRowRole role = DKInsRoleForRightRow(row);
+        if (role == DKInsRightRowLike) hasLike = YES;
+        else if (role == DKInsRightRowComment) hasComment = YES;
+    }
+    return hasLike && hasComment;
+}
+
+static void DKInsSyncRightRailStack(AWEElementStackView *stack) {
+    if (!stack || !DKInsIsRightInteractionStack(stack)) return;
+    if ([objc_getAssociatedObject(stack, &kDKInsRightSyncingKey) boolValue]) return;
+    objc_setAssociatedObject(stack, &kDKInsRightSyncingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    if (!gInsRightStacks) gInsRightStacks = [NSHashTable weakObjectsHashTable];
+    [gInsRightStacks addObject:stack];
+
+    BOOL active = DKInstagramRightIconsActive();
+    DKInsRepostRowView *repostRow = objc_getAssociatedObject(stack, &kDKInsRepostRowKey);
+    UIViewController *vc = DKPlayInteractionControllerForView(stack);
+
+    if (active) {
+        // 首次接管记下抖音原生行顺序，供切回「原生」时瞬时精确复原。
+        if (!objc_getAssociatedObject(stack, &kDKInsRightOrigOrderKey)) {
+            NSMutableArray<UIView *> *orig = [NSMutableArray array];
+            for (UIView *r in stack.arrangedSubviews) {
+                if (![r isKindOfClass:DKInsRepostRowView.class]) [orig addObject:r];
+            }
+            objc_setAssociatedObject(stack, &kDKInsRightOrigOrderKey, orig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+
+        UIView *commentRow = nil;
+        UIView *favoriteRow = nil;
+        UIView *shareRow = nil;
+        for (UIView *r in stack.arrangedSubviews) {
+            DKInsRightRowRole role = DKInsRoleForRightRow(r);
+            if (role == DKInsRightRowComment) commentRow = r;
+            else if (role == DKInsRightRowFavorite) favoriteRow = r;
+            else if (role == DKInsRightRowShare) shareRow = r;
+        }
+
+        // 1. 确保 Share 排在 Favorite（Save）之前 → 顺序严格为 Like → Comment → Repost → Share → Save
+        if (shareRow && favoriteRow) {
+            NSUInteger shareIdx = [stack.arrangedSubviews indexOfObjectIdenticalTo:shareRow];
+            NSUInteger favIdx = [stack.arrangedSubviews indexOfObjectIdenticalTo:favoriteRow];
+            if (shareIdx != NSNotFound && favIdx != NSNotFound && shareIdx > favIdx) {
+                [stack removeArrangedSubview:shareRow];
+                [stack insertArrangedSubview:shareRow atIndex:favIdx];
+            }
+        }
+
+        // 2. 在 Comment 之后、Share 之前挂载真实 Repost（推荐给朋友）行
+        if (commentRow) {
+            if (!repostRow) {
+                repostRow = [[DKInsRepostRowView alloc] initWithFrame:CGRectZero];
+                objc_setAssociatedObject(stack, &kDKInsRepostRowKey, repostRow, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            NSUInteger commentIdx = [stack.arrangedSubviews indexOfObjectIdenticalTo:commentRow];
+            NSUInteger curRepostIdx = [stack.arrangedSubviews indexOfObjectIdenticalTo:repostRow];
+            NSUInteger targetIdx = (commentIdx != NSNotFound) ? (commentIdx + 1) : stack.arrangedSubviews.count;
+            if (curRepostIdx == NSNotFound) {
+                [stack insertArrangedSubview:repostRow atIndex:MIN(targetIdx, stack.arrangedSubviews.count)];
+            } else if (curRepostIdx != targetIdx && curRepostIdx + 1 != targetIdx) {
+                [stack removeArrangedSubview:repostRow];
+                NSUInteger cIdx2 = [stack.arrangedSubviews indexOfObjectIdenticalTo:commentRow];
+                NSUInteger ins = (cIdx2 != NSNotFound) ? (cIdx2 + 1) : stack.arrangedSubviews.count;
+                [stack insertArrangedSubview:repostRow atIndex:MIN(ins, stack.arrangedSubviews.count)];
+            }
+            repostRow.hidden = NO;
+            [repostRow syncWithInteractionVC:vc animated:NO];
+        }
+    } else {
+        // 关闭 Instagram风 时彻底拆掉 Repost 行并无损复原抖音原生顺序（Like → Comment → Favorite → Share）
+        if (repostRow) {
+            [stack removeArrangedSubview:repostRow];
+            [repostRow removeFromSuperview];
+            objc_setAssociatedObject(stack, &kDKInsRepostRowKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        NSArray<UIView *> *orig = objc_getAssociatedObject(stack, &kDKInsRightOrigOrderKey);
+        if (orig.count > 0) {
+            objc_setAssociatedObject(stack, &kDKInsRightOrigOrderKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            NSUInteger cursor = 0;
+            for (UIView *r in orig) {
+                if (r.superview == stack && [stack.arrangedSubviews containsObject:r]) {
+                    NSUInteger cur = [stack.arrangedSubviews indexOfObjectIdenticalTo:r];
+                    if (cur != cursor && cursor < stack.arrangedSubviews.count) {
+                        [stack removeArrangedSubview:r];
+                        [stack insertArrangedSubview:r atIndex:MIN(cursor, stack.arrangedSubviews.count)];
+                    }
+                    cursor++;
+                }
+            }
+        }
+    }
+
+    objc_setAssociatedObject(stack, &kDKInsRightSyncingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+void DKInstagramRightRailRefresh(void) {
+    for (AWEElementStackView *stack in gInsRightStacks.allObjects) {
+        DKInsSyncRightRailStack(stack);
+        [stack setNeedsLayout];
+    }
+}
+
+#pragma mark - Hooks
+
+%hook AWEElementStackView
+
+- (void)layoutSubviews {
+    DKInsSyncRightRailStack(self);
+    %orig;
+}
+
+%end
+
+%hook AWEPlayInteractionViewController
+
+- (void)setModel:(id)model {
+    %orig;
+    if (!DKInstagramRightIconsActive()) return;
+    UIView *right = self.rightContainerView;
+    if ([right isKindOfClass:%c(AWEElementStackView)]) {
+        DKInsRepostRowView *repostRow = objc_getAssociatedObject(right, &kDKInsRepostRowKey);
+        [repostRow syncWithInteractionVC:self animated:NO];
+    }
+}
+
+%end
+
+%ctor {
+    %init;
+}

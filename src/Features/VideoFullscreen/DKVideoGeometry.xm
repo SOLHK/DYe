@@ -17,6 +17,7 @@
 
 #import "DouyinHeaders.h"
 #import "DKVideoFullscreen.h"
+#import "DKInstagramStyle.h"
 #import "DKDoubleColumnFeed.h"
 #import "DKPlaybackOverlay.h"
 #import "DKTabBarBackdrop.h"
@@ -37,7 +38,17 @@ static void (*gRestoreHooks[4])(void);
 static NSUInteger gRestoreCount = 0;
 
 BOOL DKVideoFullscreenOn(void) {
-    return DKPrefBool(DKKeyVideoFullscreen);
+    return DKPrefBool(DKKeyVideoFullscreen) || DKInstagramVideoFullscreenActive();
+}
+
+void DKVideoFullscreenSyncAfterChange(void) {
+    DKTabBarBackdropSetNeedsUpdate();
+    DKTabBarPageImmersionSetNeedsUpdate();
+    DKDoubleColumnImmersionSetNeedsUpdate();
+    DKPlaybackOverlayRefresh();
+    DKProgressUnderlineRefresh();
+    if (DKVideoFullscreenOn()) return;
+    for (NSUInteger i = 0; i < gRestoreCount; i++) gRestoreHooks[i]();
 }
 
 BOOL DKCommentFreezeOn(void) {
@@ -189,13 +200,7 @@ static CGRect DKAdjustFrame(UIView *view, CGRect frame) {
             @"底栏、清屏模式与长按倍速提示的背景透明，按钮与文字悬浮在画面上"
         );
         return DKSettingsOnChange(item, ^{
-            DKTabBarBackdropSetNeedsUpdate();
-            DKTabBarPageImmersionSetNeedsUpdate();
-            DKDoubleColumnImmersionSetNeedsUpdate();
-            DKPlaybackOverlayRefresh();
-            DKProgressUnderlineRefresh();
-            if (DKVideoFullscreenOn()) return;
-            for (NSUInteger i = 0; i < gRestoreCount; i++) gRestoreHooks[i]();
+            DKVideoFullscreenSyncAfterChange();
         });
     });
 }

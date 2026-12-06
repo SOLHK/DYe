@@ -95,6 +95,9 @@ void DKProgressUnderlineRefresh(void);
 /// 开关变化时还原不再需要的背景/控件变换；玻璃仍开着时保留根 feed 所需的背景延伸。
 void DKVideoPageChromeRefresh(void);
 
+/// 视频全屏有效状态变化（含 Instagram风 子开关切换）后同步刷新底栏背景、页面沉浸与还原回调。
+void DKVideoFullscreenSyncAfterChange(void);
+
 /// 注册一个「开关关闭时立刻还原」的回调。各分支在 %ctor 里登记，由统一的开关项触发。
 void DKVideoFullscreenRegisterRestore(void (*restore)(void));
 

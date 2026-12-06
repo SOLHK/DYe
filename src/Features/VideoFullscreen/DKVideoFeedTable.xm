@@ -4,6 +4,7 @@
 
 #import "DKVideoFeedTable.h"
 #import "DKVideoFullscreen.h"
+#import "DKInstagramStyle.h"
 #import "DKGlassTabBar.h"
 #import "DKFeedImmersionGeometry.h"
 #import "DouyinHeaders.h"
@@ -156,7 +157,7 @@ BOOL DKVideoFeedTableIsSelectedRoot(UITableView *table, BOOL *waitingForMount) {
 
 BOOL DKVideoFeedTableImmersionActive(UIView *table) {
     if (DKVideoFullscreenOn()) return YES;
-    return DKGlassTabBarActive() && DKRootFeedController(table) != nil;
+    return (DKGlassTabBarActive() || DKInstagramBottomDockActive()) && DKRootFeedController(table) != nil;
 }
 
 UIView *DKFeedTableForView(UIView *view) {

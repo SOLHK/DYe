@@ -2,8 +2,7 @@
 //  DKInstagramStyle.h
 //  DYKiller / Dye
 //
-//  Instagram Reels 风格排版（顶栏无框排版、左上角发抖音 + 按钮、顶栏上滑自动隐藏/下滑与横拉显示、
-//  右侧 Instagram 线框点赞/评论/收藏/分享图标与可选精简头像音乐）的统一状态与运行时控制接口。
+//  Instagram Reels 风格完整状态、开关判定、顶栏/底栏/视频全屏/作者卡/右侧五键联动与运行时控制接口。
 //
 
 #ifndef DKInstagramStyle_h
@@ -16,6 +15,19 @@ typedef NS_ENUM(NSInteger, DKFeedStyleMode) {
     DKFeedStyleModeInstagram = 1,
 };
 
+typedef NS_ENUM(NSInteger, DKInsTopNavTab) {
+    DKInsTopNavTabReels = 0,
+    DKInsTopNavTabFriends = 1,
+};
+
+typedef NS_ENUM(NSInteger, DKInsBottomTab) {
+    DKInsBottomTabHome = 0,
+    DKInsBottomTabReels = 1,
+    DKInsBottomTabDirect = 2,
+    DKInsBottomTabSearch = 3,
+    DKInsBottomTabProfile = 4,
+};
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -26,7 +38,7 @@ DKFeedStyleMode DKFeedStyleCurrentMode(void);
 /// 是否开启「Instagram风」总开关。
 BOOL DKInstagramStyleEnabled(void);
 
-/// 顶部 Instagram 无框排版（去玻璃胶囊/圆钮/选中下划线、居中加粗清晰文字）。
+/// 顶部 Instagram Reels / 好友无框居中 LTR 导航。
 BOOL DKInstagramTopBarLayoutActive(void);
 
 /// 把发抖音按钮从底栏移到左上角（+ 按钮）。
@@ -35,43 +47,70 @@ BOOL DKInstagramMovesPublishToTopLeft(void);
 /// 隐藏顶栏右上角搜索按钮。
 BOOL DKInstagramHidesTopSearch(void);
 
-/// 顶栏上滑切下一个视频自动隐藏、下滑回上一个视频与左右横拉/微横拉显示。
+/// 顶栏方向识别自动隐藏（上滑隐藏、下滑回看与顶部边界强制显示、横拉唤醒）。
 BOOL DKInstagramTopBarAutoHideActive(void);
 
-/// 右侧点赞/评论/收藏/分享改为 1:1 Instagram 风格图标与紧凑数字排版。
+/// Instagram 视频全屏 + 横屏模糊背景填充 + 顶部/底部渐变 + 隐藏「全屏观看」。
+BOOL DKInstagramVideoFullscreenActive(void);
+
+/// 右侧五键（Like / Comment / Repost / Share / Save）Instagram 线框图标与规范数字。
 BOOL DKInstagramRightIconsActive(void);
 
 /// 精简右侧作者头像与底部听音乐唱片（还原纯图标右侧栏）。
 BOOL DKInstagramCleansRightAvatarMusic(void);
 
-#pragma mark - Instagram 顶栏显隐驱动（供视频流手势与横向唤醒调用）
+/// 底部 Instagram 风格作者信息区（真实头像 + 用户名 + 真实关注/取消关注 + 真实音乐 + 两行可展开文案）。
+BOOL DKInstagramAuthorOverlayActive(void);
 
-/// Instagram 顶栏是否已挂载于指定窗口且具备响应手势条件。
+/// 底部 Instagram 深色磨砂玻璃五栏导航（Home / Reels / Direct / Search / Profile）。
+BOOL DKInstagramBottomDockActive(void);
+
+#pragma mark - Instagram 顶栏显隐驱动（供滚动方向识别与横向唤醒调用）
+
 BOOL DKInstagramTopBarFeedReadyInWindow(UIWindow *window);
-
-/// Instagram 顶栏当前逻辑上是否处于隐藏态。
 BOOL DKInstagramTopBarIsHidden(void);
-
-/// Instagram 顶栏当前是否可被左右横拉 / 左右微横拉唤醒显示。
 BOOL DKInstagramTopBarCanHorizontalReveal(void);
-
-/// Instagram 顶栏当前呈现的隐藏进度 [0.0 = 完全显示, 1.0 = 完全隐藏]。
 CGFloat DKInstagramTopBarCurrentHideProgress(void);
-
-/// 当前挂载中的首页顶栏容器（用于触摸排除判定）。
 UIView *DKInstagramTopBarContainerCurrent(void);
 
-/// 视频流纵向或横向拖动期间驱动 Instagram 顶栏跟手显隐。
 void DKInstagramTopBarBeginDrag(void);
 void DKInstagramTopBarUpdateDragProgress(CGFloat hideProgress);
 void DKInstagramTopBarEndDrag(BOOL hidden, CGFloat velocityY, BOOL cancelReturn);
 void DKInstagramTopBarSetHidden(BOOL hidden, BOOL animated);
+void DKInstagramTopBarSetHiddenWithOmega(BOOL hidden, BOOL animated, CGFloat omega);
 void DKInstagramTopBarReconcileIdle(BOOL hasActivePan);
 
-/// 设置变更后立即同步刷新顶栏、底栏、右侧互动图标与布局（无需重启）。
+/// 同步顶栏当前激活标签（Reels vs 好友）与深浅主题。
+void DKInstagramTopBarSyncSelection(DKInsTopNavTab tab);
+
+/// 驱动视频流滚动方向状态机（供 AWEFeedTableView 滚动生命周期调用）。
+void DKInstagramTopBarScrollWillBeginDragging(UIScrollView *scrollView);
+void DKInstagramTopBarScrollDidScroll(UIScrollView *scrollView);
+void DKInstagramTopBarScrollDidEndDragging(UIScrollView *scrollView, BOOL decelerate);
+void DKInstagramTopBarScrollDidEndDecelerating(UIScrollView *scrollView);
+
+#pragma mark - 子模块刷新入口（供总刷新串联，无需重启实时生效）
+
+void DKInstagramVideoLayoutRefresh(void);
+void DKInstagramRightRailRefresh(void);
+void DKInstagramAuthorOverlayRefresh(void);
+void DKInstagramDockRefresh(void);
+void DKInstagramDockSyncSelection(void);
+BOOL DKInstagramDockFeedReady(void);
+BOOL DKInstagramDockIsCompact(void);
+CGFloat DKInstagramDockCurrentShown(void);
+UIView *DKInstagramDockViewCurrent(void);
+BOOL DKInstagramDockBeginFeedDrag(CGPoint originInWindow, BOOL *caughtMotion);
+void DKInstagramDockUpdateFeedDragMotion(CGFloat target, CGFloat translationY, CGFloat velocityY,
+                                         CGFloat windowX, NSTimeInterval timestamp);
+void DKInstagramDockEndFeedDrag(BOOL compact, CGFloat velocityY, BOOL cancelReturn);
+void DKInstagramDockSetCompact(BOOL compact, BOOL animated);
+void DKInstagramDockReconcileIdle(BOOL hasActivePan);
+
+/// 设置变更后立即同步刷新全部模块（无需重启）。
 void DKInstagramStyleRefresh(void);
 
-/// 状态摘要（供调试诊断输出）。
+/// 状态与功能映射诊断摘要（供调试探针输出）。
 NSString *DKInstagramStyleStatus(void);
 
 #ifdef __cplusplus

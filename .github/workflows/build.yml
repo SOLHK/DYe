@@ -104,6 +104,9 @@ jobs:
       - name: Check TabBar gesture routing and feed Dock text rendering
         run: bash tests/run-tabbar-page-pan-tests.sh
 
+      - name: Check Instagram Reels UI layout, right rail, author card, and 5-tab Dock
+        run: bash tests/run-instagram-reels-tests.sh
+
       - name: Check Global 120Hz policy, pre-sign helper, and coordinator runtime
         run: bash tests/run-refresh-rate-tests.sh
 

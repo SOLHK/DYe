@@ -2,20 +2,23 @@
 //  DKInstagramTopBar.xm
 //  DYKiller / Dye
 //
-//  Instagram Reels 风格首页顶栏实现：
-//   - 无框居中频道排版（去除玻璃胶囊、圆钮、选中块与底部下划线，当前频道清晰加粗纯白，未选频道半透明）；
-//   - 左上角简洁「+」矢量按钮（从底栏移入发抖音入口，轻点原生触发发抖音拍摄/发布）；
-//   - 隐藏右上角搜索入口（可单独关闭）；
-//   - 120Hz 弹簧驱动的 Instagram 顶栏显隐（上滑切下一个视频自动隐藏、下滑回上一个视频与左右横拉/微横拉显示）。
+//  Instagram Reels 风格顶部导航与方向识别显隐控制器：
+//   - 严格 LTR 居中「Reels · 好友」真实切换导航 + 左上角「+」真实发布入口；
+//   - 左侧「+」完全不影响中间导航以屏幕中心居中；
+//   - 同时挂载于首页（AWEFeedTopBarContainer）与好友流（AFDContainerViewController），切换真实同步；
+//   - 基于内容滚动偏移 + 手指速度 + 顶部边界强制显示 + 防抖防闪烁状态机的 120Hz 弹簧上滑收起/下滑滑入动画，
+//     并兼容左右横拉 / 左右微横拉唤醒。
 //
 
 #import "DKInstagramStyle.h"
+#import "DKInstagramRuntimeBridge.h"
 #import "DKDockMotion.h"
 #import "DKFeedHorizontalWake.h"
 #import "DKGlassTabBar.h"
 #import "DKInteractionAppearance.h"
 #import "DKInteractionIcons.h"
 #import "DKKeys.h"
+#import "DKPlaybackClean.h"
 #import "DKRefreshRateCoordinator.h"
 #import "DKSmartCleanChrome.h"
 #import "DKTabBarRemoval.h"
@@ -23,6 +26,8 @@
 #import "DKTopBarGlass.h"
 #import "DKTopBarMotionController.h"
 #import "DKUtils.h"
+#import "DKVideoFeedTable.h"
+#import "DKVideoFullscreen.h"
 #import "DKViewAdjust.h"
 #import "DouyinHeaders.h"
 
@@ -31,31 +36,31 @@
 #import <objc/runtime.h>
 
 static NSString *const kDKInsTopAlphaOwner = @"ins.topbar";
+static NSString *const kDKInsTopFadeOwner  = @"ins.topbar.native";
 
-static const CGFloat kDKInsTopSlotWidth = 56.0;
-static const CGFloat kDKInsTopSlotEdgePadding = 16.0;
 static const CGFloat kDKInsTopPlusButtonSize = 44.0;
 static const CGFloat kDKInsTopPlusCenterX = 28.0;
-static const CGFloat kDKInsTopPlusGlassCenterX = 34.0;
-static const CGFloat kDKInsChannelSelectedFontSize = 18.5;
-static const CGFloat kDKInsChannelNormalFontSize = 18.0;
+static const CGFloat kDKInsTopNavGap = 18.0;
 
-static char kDKInsTopSlotOrigKey;
-static char kDKInsTopLabelOrigKey;
+static char kDKInsTopNavOverlayKey;
 static char kDKInsTopSyncingKey;
-static char kDKInsTopPlusButtonKey;
-static char kDKInsTopLineHiddenKey;
+static char kDKInsFriendNavOverlayKey;
 
 static NSHashTable<AWEFeedTopBarContainer *> *gInsContainers;
-static __weak AWEFeedTopBarContainer *gInsActiveContainer = nil;
+static NSHashTable<UIViewController *> *gInsFriendContainers;
+static __weak UIView *gInsActiveHost = nil;
+static __weak UIScrollView *gInsTrackedScrollView = nil;
 static BOOL gInsRefreshDragging = NO;
 
-// 顶栏上滑隐藏 / 下滑与横拉显示 120Hz 弹簧状态
+// 顶栏 120Hz 显隐弹簧与滚动方向识别状态
+static DKInsScrollNavState gInsScrollState = { 0, 0, 0, 0, 0.0, 0.0, -10.0 };
+static DKInsTopNavTab gInsSelectedTopTab = DKInsTopNavTabReels;
 static BOOL gInsTopHidden = NO;
 static BOOL gInsTopFollowing = NO;
 static double gInsHideProgress = 0.0;
 static double gInsHideTarget = 0.0;
 static double gInsHideVelocity = 0.0;
+static double gInsSpringOmega = 15.0;
 static double gInsLastFrameTime = 0.0;
 static DKInsTopBarPose gInsLastPose = { 1.0, 0.0, 1.0, 1 };
 static CADisplayLink *gInsDisplayLink = nil;
@@ -88,6 +93,10 @@ BOOL DKInstagramTopBarAutoHideActive(void) {
     return DKInstagramStyleEnabled() && !DKPrefBool(DKKeyInsTopBarAutoHide);
 }
 
+BOOL DKInstagramVideoFullscreenActive(void) {
+    return DKInstagramStyleEnabled() && !DKPrefBool(DKKeyInsVideoFullscreen);
+}
+
 BOOL DKInstagramRightIconsActive(void) {
     return DKInstagramStyleEnabled() && !DKPrefBool(DKKeyInsRightIcons);
 }
@@ -96,7 +105,15 @@ BOOL DKInstagramCleansRightAvatarMusic(void) {
     return DKInstagramStyleEnabled() && !DKPrefBool(DKKeyInsRightCleanAvatarMusic);
 }
 
-#pragma mark - 左上角「+」发抖音按钮
+BOOL DKInstagramAuthorOverlayActive(void) {
+    return DKInstagramStyleEnabled() && !DKPrefBool(DKKeyInsAuthorOverlay);
+}
+
+BOOL DKInstagramBottomDockActive(void) {
+    return DKInstagramStyleEnabled() && !DKPrefBool(DKKeyInsBottomDock);
+}
+
+#pragma mark - 左上角「+」按钮 & 屏幕居中 LTR「Reels · 好友」顶栏视图
 
 @interface DKInsTopPlusButton : UIButton
 @property (nonatomic, assign) BOOL lightTheme;
@@ -114,12 +131,12 @@ BOOL DKInstagramCleansRightAvatarMusic(void) {
 
         _plusLayer = [CAShapeLayer layer];
         _plusLayer.fillColor = UIColor.clearColor.CGColor;
-        _plusLayer.lineWidth = 2.05;
+        _plusLayer.lineWidth = 2.1;
         _plusLayer.lineCap = kCALineCapRound;
         _plusLayer.lineJoin = kCALineJoinRound;
         _plusLayer.shadowColor = UIColor.blackColor.CGColor;
         _plusLayer.shadowOffset = CGSizeMake(0.0, 1.0);
-        _plusLayer.shadowRadius = 2.5;
+        _plusLayer.shadowRadius = 2.6;
         [self.layer addSublayer:_plusLayer];
 
         [self addTarget:self action:@selector(handleTouchDown)
@@ -139,7 +156,6 @@ BOOL DKInstagramCleansRightAvatarMusic(void) {
     CGRect b = self.bounds;
     CGFloat cx = CGRectGetMidX(b);
     CGFloat cy = CGRectGetMidY(b);
-    // 19.6pt 对称加号，精确匹配 Instagram Reels 左上角「+」的视觉尺寸与笔划比例。
     CGFloat halfArm = 9.8;
     CGMutablePathRef path = CGPathCreateMutable();
     CGPathMoveToPoint(path, NULL, cx, cy - halfArm);
@@ -164,7 +180,7 @@ BOOL DKInstagramCleansRightAvatarMusic(void) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     _plusLayer.strokeColor = ink.CGColor;
-    _plusLayer.shadowOpacity = _lightTheme ? 0.0f : 0.36f;
+    _plusLayer.shadowOpacity = _lightTheme ? 0.0f : 0.40f;
     [CATransaction commit];
 }
 
@@ -210,186 +226,203 @@ BOOL DKInstagramCleansRightAvatarMusic(void) {
     [_plusLayer addAnimation:opAnim forKey:@"dk.insPlusOpacity"];
 }
 
-- (void)handleTouchDown {
-    [self setPressedVisual:YES];
-}
-
-- (void)handleTouchCancel {
-    [self setPressedVisual:NO];
-}
+- (void)handleTouchDown { [self setPressedVisual:YES]; }
+- (void)handleTouchCancel { [self setPressedVisual:NO]; }
 
 - (void)handleTouchUpInside {
     [self setPressedVisual:NO];
     [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
-    DKTabBarTriggerPublishAction();
+    DKInsRouteTriggerPublish();
 }
 
 @end
 
-#pragma mark - 槽位对称与频道文字排版
-
-@interface DKInsLabelSnapshot : NSObject
-@property (nonatomic, strong) UIFont *font;
-@property (nonatomic, strong) UIColor *textColor;
-@property (nonatomic, assign) BOOL adjustsFontSizeToFitWidth;
-@property (nonatomic, assign) CGFloat minimumScaleFactor;
-@property (nonatomic, assign) float shadowOpacity;
-@property (nonatomic, assign) CGFloat shadowRadius;
-@property (nonatomic, assign) CGSize shadowOffset;
-@property (nonatomic, strong) UIColor *shadowColor;
+@interface DKInsTopNavBarView : UIView
+@property (nonatomic, strong, readonly) DKInsTopPlusButton *plusButton;
+@property (nonatomic, strong, readonly) UIButton *reelsButton;
+@property (nonatomic, strong, readonly) UIButton *friendsButton;
+@property (nonatomic, assign) DKInsTopNavTab selectedTab;
+@property (nonatomic, assign) BOOL lightTheme;
+@property (nonatomic, assign) BOOL showPlus;
+@property (nonatomic, assign) BOOL showTabs;
 @end
 
-@implementation DKInsLabelSnapshot
-@end
+@implementation DKInsTopNavBarView
 
-static AWEHPTopBarCTAItemView *DKInsLeftSlot(AWEFeedTopBarContainer *container) {
-    UIView *v = container.leftContentView;
-    return [v isKindOfClass:%c(AWEHPTopBarCTAItemView)] ? (AWEHPTopBarCTAItemView *)v : nil;
-}
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.backgroundColor = UIColor.clearColor;
+        self.clipsToBounds = NO;
+        // 强制 LTR 排列，严格不受系统语言或 RTL 布局影响
+        self.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight;
 
-static AWEHPTopBarCTAItemView *DKInsRightSlot(AWEFeedTopBarContainer *container) {
-    UIView *v = container.discoverEntranceContentView;
-    return [v isKindOfClass:%c(AWEHPTopBarCTAItemView)] ? (AWEHPTopBarCTAItemView *)v : nil;
-}
+        _plusButton = [[DKInsTopPlusButton alloc] initWithFrame:CGRectMake(0.0, 0.0,
+                                                                           kDKInsTopPlusButtonSize,
+                                                                           kDKInsTopPlusButtonSize)];
+        [self addSubview:_plusButton];
 
-static void DKInsSetSlotConfigValues(AWEHPTopTabCTAItemLayoutConfig *config, const CGFloat values[4]) {
-    config.leftMargin = values[0];
-    config.leftPadding = values[1];
-    config.rightPadding = values[2];
-    config.rightMargin = values[3];
-}
+        _reelsButton = [self makeTabButtonWithTitle:@"Reels" tag:DKInsTopNavTabReels];
+        _friendsButton = [self makeTabButtonWithTitle:@"好友" tag:DKInsTopNavTabFriends];
+        [self addSubview:_reelsButton];
+        [self addSubview:_friendsButton];
 
-static void DKInsApplySymmetricSlot(AWEHPTopBarCTAItemView *item, BOOL isLeft) {
-    AWEHPTopTabCTAItemLayoutConfig *config = item.config;
-    if (!config) return;
-    if (!objc_getAssociatedObject(config, &kDKInsTopSlotOrigKey)) {
-        NSArray *orig = @[ @(config.leftMargin), @(config.leftPadding), @(config.rightPadding), @(config.rightMargin) ];
-        objc_setAssociatedObject(config, &kDKInsTopSlotOrigKey, orig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        _selectedTab = DKInsTopNavTabReels;
+        _showPlus = YES;
+        _showTabs = YES;
+        [self updateTabTypography];
     }
-    CGFloat iconW = CGRectGetWidth(item.customView.bounds);
-    if (!isfinite(iconW) || iconW <= 0.0 || iconW > 40.0) iconW = 24.0;
-    CGFloat filler = fmax(0.0, kDKInsTopSlotWidth - kDKInsTopSlotEdgePadding - iconW);
-    const CGFloat leftValues[4] = { 0.0, kDKInsTopSlotEdgePadding, 0.0, filler };
-    const CGFloat rightValues[4] = { 0.0, filler, kDKInsTopSlotEdgePadding, 0.0 };
-    const CGFloat *values = isLeft ? leftValues : rightValues;
-    if (fabs(config.leftMargin - values[0]) < 0.01 && fabs(config.leftPadding - values[1]) < 0.01
-        && fabs(config.rightPadding - values[2]) < 0.01 && fabs(config.rightMargin - values[3]) < 0.01) {
-        return;
-    }
-    DKInsSetSlotConfigValues(config, values);
-    [item updateConfig:config];
+    return self;
 }
 
-static void DKInsRestoreSlot(AWEHPTopBarCTAItemView *item) {
-    AWEHPTopTabCTAItemLayoutConfig *config = item.config;
-    NSArray<NSNumber *> *orig = config ? objc_getAssociatedObject(config, &kDKInsTopSlotOrigKey) : nil;
-    if (!orig) return;
-    const CGFloat values[4] = { orig[0].doubleValue, orig[1].doubleValue, orig[2].doubleValue, orig[3].doubleValue };
-    DKInsSetSlotConfigValues(config, values);
-    objc_setAssociatedObject(config, &kDKInsTopSlotOrigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [item updateConfig:config];
+- (UIButton *)makeTabButtonWithTitle:(NSString *)title tag:(NSInteger)tag {
+    UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
+    btn.tag = tag;
+    btn.backgroundColor = UIColor.clearColor;
+    btn.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight;
+    [btn setTitle:title forState:UIControlStateNormal];
+    btn.accessibilityLabel = title;
+    btn.titleLabel.layer.shadowColor = UIColor.blackColor.CGColor;
+    btn.titleLabel.layer.shadowOffset = CGSizeMake(0.0, 1.0);
+    btn.titleLabel.layer.shadowRadius = 2.6;
+    [btn addTarget:self action:@selector(handleTabTap:) forControlEvents:UIControlEventTouchUpInside];
+    [btn addTarget:self action:@selector(handleTabDown:)
+  forControlEvents:UIControlEventTouchDown | UIControlEventTouchDragEnter];
+    [btn addTarget:self action:@selector(handleTabUp:)
+  forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel | UIControlEventTouchDragExit];
+    return btn;
 }
 
-static void DKInsStyleChannelLabels(AWEFeedMultiTabSegmentedControl *control, BOOL enable) {
-    if (!control) return;
-    NSArray<UIView *> *items = control.itemViews;
-    NSInteger selectedIdx = (NSInteger)control.selectedIndex;
-    BOOL light = control.isLightTheme;
+- (void)setSelectedTab:(DKInsTopNavTab)selectedTab {
+    if (_selectedTab == selectedTab) return;
+    _selectedTab = selectedTab;
+    [self updateTabTypography];
+    [self setNeedsLayout];
+}
 
-    UIFont *selectedFont = [UIFont systemFontOfSize:kDKInsChannelSelectedFontSize weight:UIFontWeightBold];
-    UIFont *normalFont = [UIFont systemFontOfSize:kDKInsChannelNormalFontSize weight:UIFontWeightSemibold];
-    UIColor *selectedColor = light
+- (void)setLightTheme:(BOOL)lightTheme {
+    if (_lightTheme == lightTheme) return;
+    _lightTheme = lightTheme;
+    _plusButton.lightTheme = lightTheme;
+    [self updateTabTypography];
+}
+
+- (void)setShowPlus:(BOOL)showPlus {
+    _showPlus = showPlus;
+    _plusButton.hidden = !showPlus;
+}
+
+- (void)setShowTabs:(BOOL)showTabs {
+    _showTabs = showTabs;
+    _reelsButton.hidden = !showTabs;
+    _friendsButton.hidden = !showTabs;
+}
+
+- (void)updateTabTypography {
+    UIFont *selectedFont = [UIFont systemFontOfSize:19.5 weight:UIFontWeightBold];
+    UIFont *normalFont = [UIFont systemFontOfSize:19.5 weight:UIFontWeightSemibold];
+    UIColor *activeColor = _lightTheme
         ? [UIColor colorWithRed:22.0 / 255.0 green:24.0 / 255.0 blue:35.0 / 255.0 alpha:1.0]
         : UIColor.whiteColor;
-    UIColor *normalColor = light
-        ? [UIColor colorWithRed:22.0 / 255.0 green:24.0 / 255.0 blue:35.0 / 255.0 alpha:0.50]
-        : [UIColor colorWithWhite:1.0 alpha:0.60];
+    UIColor *mutedColor = _lightTheme
+        ? [UIColor colorWithRed:22.0 / 255.0 green:24.0 / 255.0 blue:35.0 / 255.0 alpha:0.46]
+        : [UIColor colorWithWhite:1.0 alpha:0.56];
 
-    [items enumerateObjectsUsingBlock:^(UIView *item, NSUInteger idx, __unused BOOL *stop) {
-        BOOL selected = ((NSInteger)idx == selectedIdx);
-        NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:item];
-        while (stack.count > 0) {
-            UIView *v = stack.lastObject;
-            [stack removeLastObject];
-            if ([v isKindOfClass:UILabel.class]) {
-                UILabel *label = (UILabel *)v;
-                // 跳过红点徽标或极小辅助角标文字。
-                if (label.font.pointSize < 12.0 || [NSStringFromClass(label.superview.class) containsString:@"Badge"]) {
-                    continue;
-                }
-                DKInsLabelSnapshot *snap = objc_getAssociatedObject(label, &kDKInsTopLabelOrigKey);
-                if (enable) {
-                    if (!snap) {
-                        snap = [DKInsLabelSnapshot new];
-                        snap.font = label.font;
-                        snap.textColor = label.textColor;
-                        snap.adjustsFontSizeToFitWidth = label.adjustsFontSizeToFitWidth;
-                        snap.minimumScaleFactor = label.minimumScaleFactor;
-                        snap.shadowOpacity = label.layer.shadowOpacity;
-                        snap.shadowRadius = label.layer.shadowRadius;
-                        snap.shadowOffset = label.layer.shadowOffset;
-                        snap.shadowColor = label.layer.shadowColor
-                            ? [UIColor colorWithCGColor:label.layer.shadowColor] : nil;
-                        objc_setAssociatedObject(label, &kDKInsTopLabelOrigKey, snap, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                    }
-                    UIFont *targetFont = selected ? selectedFont : normalFont;
-                    UIColor *targetColor = selected ? selectedColor : normalColor;
-                    if (![label.font isEqual:targetFont]) label.font = targetFont;
-                    if (![label.textColor isEqual:targetColor]) label.textColor = targetColor;
-                    if (!label.adjustsFontSizeToFitWidth) label.adjustsFontSizeToFitWidth = YES;
-                    if (fabs(label.minimumScaleFactor - 0.82) > 0.01) label.minimumScaleFactor = 0.82;
-                    float targetShadow = light ? 0.0f : (selected ? 0.36f : 0.22f);
-                    if (fabsf(label.layer.shadowOpacity - targetShadow) > 0.005f) {
-                        label.layer.shadowColor = UIColor.blackColor.CGColor;
-                        label.layer.shadowOffset = CGSizeMake(0.0, 1.0);
-                        label.layer.shadowRadius = 2.5;
-                        label.layer.shadowOpacity = targetShadow;
-                    }
-                } else if (snap) {
-                    label.font = snap.font;
-                    label.textColor = snap.textColor;
-                    label.adjustsFontSizeToFitWidth = snap.adjustsFontSizeToFitWidth;
-                    label.minimumScaleFactor = snap.minimumScaleFactor;
-                    label.layer.shadowOpacity = snap.shadowOpacity;
-                    label.layer.shadowRadius = snap.shadowRadius;
-                    label.layer.shadowOffset = snap.shadowOffset;
-                    label.layer.shadowColor = snap.shadowColor.CGColor;
-                    objc_setAssociatedObject(label, &kDKInsTopLabelOrigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                }
-            } else {
-                for (UIView *sub in v.subviews) [stack addObject:sub];
-            }
-        }
-    }];
+    BOOL reelsActive = (_selectedTab == DKInsTopNavTabReels);
+    _reelsButton.titleLabel.font = reelsActive ? selectedFont : normalFont;
+    [_reelsButton setTitleColor:(reelsActive ? activeColor : mutedColor) forState:UIControlStateNormal];
+    _reelsButton.titleLabel.layer.shadowOpacity = _lightTheme ? 0.0f : (reelsActive ? 0.38f : 0.24f);
+
+    _friendsButton.titleLabel.font = reelsActive ? normalFont : selectedFont;
+    [_friendsButton setTitleColor:(reelsActive ? mutedColor : activeColor) forState:UIControlStateNormal];
+    _friendsButton.titleLabel.layer.shadowOpacity = _lightTheme ? 0.0f : (reelsActive ? 0.24f : 0.38f);
 }
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = CGRectGetWidth(self.bounds);
+    CGFloat h = CGRectGetHeight(self.bounds);
+    if (w <= 1.0 || h <= 1.0) return;
+
+    CGFloat midY = h * 0.5;
+    _plusButton.bounds = CGRectMake(0.0, 0.0, kDKInsTopPlusButtonSize, kDKInsTopPlusButtonSize);
+    _plusButton.center = CGPointMake(kDKInsTopPlusCenterX, midY);
+
+    // 整组「Reels  好友」严格以屏幕（容器）水平中心为基准，绝不受左侧「+」影响。
+    CGSize reelsSz = [_reelsButton sizeThatFits:CGSizeMake(140.0, h)];
+    CGSize friendsSz = [_friendsButton sizeThatFits:CGSizeMake(140.0, h)];
+    CGFloat rW = ceil(reelsSz.width) + 4.0;
+    CGFloat fW = ceil(friendsSz.width) + 4.0;
+    CGFloat groupW = rW + kDKInsTopNavGap + fW;
+    CGFloat startX = floor((w - groupW) * 0.5);
+    // 左到右固定顺序：Reels -> 好友
+    _reelsButton.frame = CGRectMake(startX, 0.0, rW, h);
+    _friendsButton.frame = CGRectMake(startX + rW + kDKInsTopNavGap, 0.0, fW, h);
+}
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    if (self.isHidden || self.alpha < 0.05 || !self.userInteractionEnabled) return nil;
+    if (_showPlus && !_plusButton.isHidden && CGRectContainsPoint(CGRectInset(_plusButton.frame, -6.0, -6.0), point)) {
+        return _plusButton;
+    }
+    if (_showTabs) {
+        if (CGRectContainsPoint(CGRectInset(_reelsButton.frame, -6.0, -4.0), point)) return _reelsButton;
+        if (CGRectContainsPoint(CGRectInset(_friendsButton.frame, -6.0, -4.0), point)) return _friendsButton;
+    }
+    return nil;
+}
+
+- (void)handleTabDown:(UIButton *)btn {
+    if (UIAccessibilityIsReduceMotionEnabled()) return;
+    [UIView animateWithDuration:0.08 animations:^{ btn.transform = CGAffineTransformMakeScale(0.92, 0.92); }];
+}
+
+- (void)handleTabUp:(UIButton *)btn {
+    [UIView animateWithDuration:0.20 delay:0.0 usingSpringWithDamping:0.78 initialSpringVelocity:0.0
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                     animations:^{ btn.transform = CGAffineTransformIdentity; } completion:nil];
+}
+
+- (void)handleTabTap:(UIButton *)btn {
+    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+    DKInsTopNavTab target = (DKInsTopNavTab)btn.tag;
+    if (target == DKInsTopNavTabReels) {
+        DKInsRouteToReels(YES);
+    } else {
+        DKInsRouteToFriends(YES);
+    }
+}
+
+@end
 
 #pragma mark - 120Hz 显隐姿态提交
 
-static DKInsTopPlusButton *DKInsPlusButtonForContainer(AWEFeedTopBarContainer *container) {
-    return container ? objc_getAssociatedObject(container, &kDKInsTopPlusButtonKey) : nil;
+static DKInsTopNavBarView *DKInsNavBarForHost(UIView *host) {
+    if (!host) return nil;
+    DKInsTopNavBarView *nav = objc_getAssociatedObject(host, &kDKInsTopNavOverlayKey);
+    if (!nav) nav = objc_getAssociatedObject(host, &kDKInsFriendNavOverlayKey);
+    return nav;
 }
 
-static void DKInsApplyPoseToContainer(AWEFeedTopBarContainer *container, double progress, BOOL clearOnly) {
-    if (!container) return;
-    DKInsTopPlusButton *plus = DKInsPlusButtonForContainer(container);
-    UIView *control = container.segmentControlView;
-    UIView *left = container.leftContentView;
-    UIView *right = container.discoverEntranceContentView;
+static void DKInsApplyPoseToHost(UIView *host, double progress, BOOL clearOnly) {
+    if (!host) return;
+    DKInsTopNavBarView *nav = DKInsNavBarForHost(host);
+    UIView *segControl = [host isKindOfClass:%c(AWEFeedTopBarContainer)]
+        ? ((AWEFeedTopBarContainer *)host).segmentControlView : nil;
 
     if (clearOnly || !DKInstagramTopBarAutoHideActive()) {
         gInsLastPose.alpha = 1.0;
         gInsLastPose.translationY = 0.0;
         gInsLastPose.scale = 1.0;
         gInsLastPose.interactive = 1;
-        UIView *targets[4] = { plus, control, left, right };
-        for (int i = 0; i < 4; i++) {
+        UIView *targets[2] = { nav, segControl };
+        for (int i = 0; i < 2; i++) {
             UIView *v = targets[i];
             if (!v) continue;
             DKAdjustPresentationAlphaForOwner(v, kDKInsTopAlphaOwner, 1.0);
             DKAdjustTransform(v, CGAffineTransformIdentity);
             DKSmartCleanSetPassthroughForOwner(v, kDKInsTopAlphaOwner, NO);
         }
-        if (plus) plus.userInteractionEnabled = YES;
+        if (nav) nav.userInteractionEnabled = YES;
         return;
     }
 
@@ -405,17 +438,27 @@ static void DKInsApplyPoseToContainer(AWEFeedTopBarContainer *container, double 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     [UIView performWithoutAnimation:^{
-        UIView *targets[4] = { plus, control, left, right };
-        for (int i = 0; i < 4; i++) {
+        UIView *targets[2] = { nav, DKInstagramTopBarLayoutActive() ? nil : segControl };
+        for (int i = 0; i < 2; i++) {
             UIView *v = targets[i];
             if (!v) continue;
             DKAdjustPresentationAlphaForOwner(v, kDKInsTopAlphaOwner, (CGFloat)pose.alpha);
             DKAdjustTransform(v, xform);
             DKSmartCleanSetPassthroughForOwner(v, kDKInsTopAlphaOwner, pose.interactive == 0);
         }
-        if (plus) plus.userInteractionEnabled = (pose.interactive != 0);
+        if (nav) nav.userInteractionEnabled = (pose.interactive != 0);
     }];
     [CATransaction commit];
+}
+
+static void DKInsApplyPoseToAllMounted(double progress, BOOL clearOnly) {
+    for (AWEFeedTopBarContainer *c in gInsContainers.allObjects) {
+        if (c.window) DKInsApplyPoseToHost(c, progress, clearOnly);
+    }
+    for (UIViewController *vc in gInsFriendContainers.allObjects) {
+        UIView *root = vc.viewIfLoaded;
+        if (root.window) DKInsApplyPoseToHost(root, progress, clearOnly);
+    }
 }
 
 static void DKInsPauseDisplayLink(void) {
@@ -431,13 +474,13 @@ static void DKInsPauseDisplayLink(void) {
 
 @implementation DKInsTopBarDisplayTarget
 - (void)step:(CADisplayLink *)link {
-    AWEFeedTopBarContainer *container = gInsActiveContainer;
-    if (link != gInsDisplayLink || !container.window || !DKInstagramTopBarAutoHideActive()) {
+    UIView *host = gInsActiveHost;
+    if (link != gInsDisplayLink || !host.window || !DKInstagramTopBarAutoHideActive()) {
         DKInsPauseDisplayLink();
         return;
     }
     DKRefreshRateRecordUIAnimationTimestamp(link.timestamp,
-        DKRefreshRateHardwareMaxFPS(container.window.windowScene.screen));
+        DKRefreshRateHardwareMaxFPS(host.window.windowScene.screen));
     double dt = DKDockFrameDelta(&gInsLastFrameTime, link.timestamp, link.targetTimestamp);
 
     double goal = gInsTopFollowing ? gInsHideTarget : (gInsTopHidden ? 1.0 : 0.0);
@@ -445,37 +488,37 @@ static void DKInsPauseDisplayLink(void) {
     if (reduceMotion) {
         gInsHideProgress = goal;
         gInsHideVelocity = 0.0;
-        DKInsApplyPoseToContainer(container, gInsHideProgress, NO);
+        DKInsApplyPoseToAllMounted(gInsHideProgress, NO);
         if (!gInsTopFollowing) DKInsPauseDisplayLink();
         return;
     }
 
     DKFeedSpringConfig cfg;
-    cfg.omega0 = gInsTopFollowing ? 24.0 : 13.8;
-    cfg.zeta = gInsTopFollowing ? 0.98 : 0.94;
+    cfg.omega0 = gInsTopFollowing ? 24.0 : fmax(12.5, fmin(22.0, gInsSpringOmega));
+    cfg.zeta = gInsTopFollowing ? 0.98 : 0.93;
     double next = DKFeedSpringStepConfigured(gInsHideProgress, goal, &gInsHideVelocity, dt, cfg);
     gInsHideProgress = fmax(0.0, fmin(1.0, next));
-    DKInsApplyPoseToContainer(container, gInsHideProgress, NO);
+    DKInsApplyPoseToAllMounted(gInsHideProgress, NO);
 
     BOOL settled = fabs(gInsHideProgress - goal) <= 0.0005 && fabs(gInsHideVelocity) <= 0.008;
     if (settled && !gInsTopFollowing) {
         gInsHideProgress = goal;
         gInsHideVelocity = 0.0;
-        DKInsApplyPoseToContainer(container, gInsHideProgress, NO);
+        DKInsApplyPoseToAllMounted(gInsHideProgress, NO);
         DKInsPauseDisplayLink();
     }
 }
 @end
 
 static void DKInsStartDisplayLink(void) {
-    AWEFeedTopBarContainer *container = gInsActiveContainer;
-    if (!container.window || !DKInstagramTopBarAutoHideActive()) return;
+    UIView *host = gInsActiveHost;
+    if (!host.window || !DKInstagramTopBarAutoHideActive()) return;
     if (!gInsDisplayLink) {
         if (!gInsDisplayTarget) gInsDisplayTarget = [DKInsTopBarDisplayTarget new];
         gInsDisplayLink = [CADisplayLink displayLinkWithTarget:gInsDisplayTarget selector:@selector(step:)];
         gInsDisplayLink.paused = YES;
         DKRefreshRateConfigureDisplayLink(gInsDisplayLink, DKRefreshRateClientTopBar,
-                                          container.window.windowScene.screen);
+                                          host.window.windowScene.screen);
         [gInsDisplayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     }
     if (gInsDisplayLink.paused) {
@@ -484,12 +527,12 @@ static void DKInsStartDisplayLink(void) {
     }
 }
 
-#pragma mark - 对外显隐与手势接口
+#pragma mark - 对外显隐、方向识别与手势接口
 
-static BOOL DKInsContainerVisiblyMountedInWindow(AWEFeedTopBarContainer *container, UIWindow *window) {
-    if (!container || !container.window || (window && container.window != window) || gInsRefreshDragging) return NO;
-    if (CGRectGetWidth(container.bounds) <= 1.0 || CGRectGetHeight(container.bounds) <= 1.0) return NO;
-    for (UIView *v = container; v; v = v.superview) {
+static BOOL DKInsHostVisiblyMountedInWindow(UIView *host, UIWindow *window) {
+    if (!host || !host.window || (window && host.window != window) || gInsRefreshDragging) return NO;
+    if (CGRectGetWidth(host.bounds) <= 1.0 || CGRectGetHeight(host.bounds) <= 1.0) return NO;
+    for (UIView *v = host; v; v = v.superview) {
         if (v.isHidden || v.alpha <= 0.01) return NO;
     }
     return YES;
@@ -497,7 +540,7 @@ static BOOL DKInsContainerVisiblyMountedInWindow(AWEFeedTopBarContainer *contain
 
 BOOL DKInstagramTopBarFeedReadyInWindow(UIWindow *window) {
     if (!DKInstagramTopBarAutoHideActive() || !window) return NO;
-    return DKInsContainerVisiblyMountedInWindow(gInsActiveContainer, window);
+    return DKInsHostVisiblyMountedInWindow(gInsActiveHost, window);
 }
 
 BOOL DKInstagramTopBarIsHidden(void) {
@@ -506,7 +549,7 @@ BOOL DKInstagramTopBarIsHidden(void) {
 
 BOOL DKInstagramTopBarCanHorizontalReveal(void) {
     if (!DKInstagramTopBarAutoHideActive()) return NO;
-    if (!DKInsContainerVisiblyMountedInWindow(gInsActiveContainer, nil)) return NO;
+    if (!DKInsHostVisiblyMountedInWindow(gInsActiveHost, nil)) return NO;
     return gInsTopHidden || gInsHideProgress > 0.05;
 }
 
@@ -515,11 +558,11 @@ CGFloat DKInstagramTopBarCurrentHideProgress(void) {
 }
 
 UIView *DKInstagramTopBarContainerCurrent(void) {
-    return gInsActiveContainer;
+    return gInsActiveHost;
 }
 
 void DKInstagramTopBarBeginDrag(void) {
-    if (!DKInstagramTopBarAutoHideActive() || !gInsActiveContainer.window) return;
+    if (!DKInstagramTopBarAutoHideActive() || !gInsActiveHost.window) return;
     gInsTopFollowing = YES;
     gInsHideTarget = gInsHideProgress;
     DKInsStartDisplayLink();
@@ -535,45 +578,53 @@ void DKInstagramTopBarEndDrag(BOOL hidden, CGFloat velocityY, BOOL cancelReturn)
     if (!gInsTopFollowing) return;
     gInsTopFollowing = NO;
     if (!cancelReturn && isfinite(velocityY) && fabs(velocityY) > 120.0) {
-        // 速度向下（+）表示展开（progress → 0，负速度）；速度向上（-）表示隐藏（progress → 1，正速度）。
         double mapped = fmax(-3.6, fmin(3.6, -velocityY / 380.0));
         if ((hidden && mapped > gInsHideVelocity) || (!hidden && mapped < gInsHideVelocity)) {
             gInsHideVelocity = mapped;
         }
     }
-    DKInstagramTopBarSetHidden(hidden, YES);
+    gInsScrollState.hidden = hidden ? 1 : 0;
+    DKInstagramTopBarSetHiddenWithOmega(hidden, YES, 15.5);
 }
 
-void DKInstagramTopBarSetHidden(BOOL hidden, BOOL animated) {
+void DKInstagramTopBarSetHiddenWithOmega(BOOL hidden, BOOL animated, CGFloat omega) {
     if (!DKInstagramTopBarAutoHideActive()) {
         gInsTopHidden = NO;
         gInsTopFollowing = NO;
         gInsHideProgress = 0.0;
         gInsHideTarget = 0.0;
         gInsHideVelocity = 0.0;
+        DKInsScrollNavReset(&gInsScrollState, 0);
         DKInsPauseDisplayLink();
-        DKInsApplyPoseToContainer(gInsActiveContainer, 0.0, YES);
+        DKInsApplyPoseToAllMounted(0.0, YES);
         return;
     }
     gInsTopHidden = hidden;
+    gInsScrollState.hidden = hidden ? 1 : 0;
     gInsTopFollowing = NO;
     gInsHideTarget = hidden ? 1.0 : 0.0;
-    AWEFeedTopBarContainer *container = gInsActiveContainer;
-    if (!animated || !container.window || UIAccessibilityIsReduceMotionEnabled()) {
+    gInsSpringOmega = (isfinite(omega) && omega > 6.0) ? omega : 15.0;
+
+    UIView *host = gInsActiveHost;
+    if (!animated || !host.window || UIAccessibilityIsReduceMotionEnabled()) {
         DKInsPauseDisplayLink();
         gInsHideProgress = gInsHideTarget;
         gInsHideVelocity = 0.0;
-        DKInsApplyPoseToContainer(container, gInsHideProgress, NO);
+        DKInsApplyPoseToAllMounted(gInsHideProgress, NO);
         return;
     }
     if (fabs(gInsHideProgress - gInsHideTarget) <= 0.0005 && fabs(gInsHideVelocity) <= 0.008) {
         DKInsPauseDisplayLink();
         gInsHideProgress = gInsHideTarget;
         gInsHideVelocity = 0.0;
-        DKInsApplyPoseToContainer(container, gInsHideProgress, NO);
+        DKInsApplyPoseToAllMounted(gInsHideProgress, NO);
         return;
     }
     DKInsStartDisplayLink();
+}
+
+void DKInstagramTopBarSetHidden(BOOL hidden, BOOL animated) {
+    DKInstagramTopBarSetHiddenWithOmega(hidden, animated, 15.0);
 }
 
 void DKInstagramTopBarReconcileIdle(BOOL hasActivePan) {
@@ -584,99 +635,209 @@ void DKInstagramTopBarReconcileIdle(BOOL hasActivePan) {
     }
 }
 
-#pragma mark - 顶栏容器同步
+void DKInstagramTopBarSyncSelection(DKInsTopNavTab tab) {
+    gInsSelectedTopTab = tab;
+    for (AWEFeedTopBarContainer *c in gInsContainers.allObjects) {
+        DKInsTopNavBarView *nav = objc_getAssociatedObject(c, &kDKInsTopNavOverlayKey);
+        nav.selectedTab = tab;
+    }
+    for (UIViewController *vc in gInsFriendContainers.allObjects) {
+        DKInsTopNavBarView *nav = vc.isViewLoaded
+            ? objc_getAssociatedObject(vc.view, &kDKInsFriendNavOverlayKey) : nil;
+        nav.selectedTab = tab;
+    }
+}
 
-static void DKInsSyncContainer(AWEFeedTopBarContainer *container) {
+#pragma mark - 滚动方向识别驱动（接入 AWEFeedTableView 真实 contentOffset）
+
+static BOOL DKInsScrollViewEligible(UIScrollView *scrollView) {
+    if (!DKInstagramTopBarAutoHideActive() || !scrollView || !scrollView.window || gInsRefreshDragging) return NO;
+    if (![scrollView isKindOfClass:UITableView.class]) return NO;
+    BOOL waiting = NO;
+    return DKVideoFeedTableIsSelectedRoot((UITableView *)scrollView, &waiting);
+}
+
+void DKInstagramTopBarScrollWillBeginDragging(UIScrollView *scrollView) {
+    if (!DKInsScrollViewEligible(scrollView)) return;
+    gInsTrackedScrollView = scrollView;
+    DKInsScrollNavBeginDrag(&gInsScrollState, scrollView.contentOffset.y);
+}
+
+void DKInstagramTopBarScrollDidScroll(UIScrollView *scrollView) {
+    if (!DKInstagramTopBarAutoHideActive() || gInsTopFollowing || gInsRefreshDragging) return;
+    if (scrollView != gInsTrackedScrollView) {
+        if (!DKInsScrollViewEligible(scrollView)) return;
+        gInsTrackedScrollView = scrollView;
+    }
+    CGFloat velY = [scrollView.panGestureRecognizer velocityInView:scrollView.window].y;
+    DKInsScrollNavDecision dec = DKInsScrollNavStep(
+        &gInsScrollState, scrollView.contentOffset.y, velY,
+        scrollView.isDragging ? 1 : 0, CACurrentMediaTime());
+    if (dec.event == DKInsScrollNavEventHide) {
+        DKInstagramTopBarSetHiddenWithOmega(YES, YES, (CGFloat)dec.springOmega);
+    } else if (dec.event == DKInsScrollNavEventShow) {
+        DKInstagramTopBarSetHiddenWithOmega(NO, YES, (CGFloat)dec.springOmega);
+    }
+}
+
+void DKInstagramTopBarScrollDidEndDragging(UIScrollView *scrollView, BOOL decelerate) {
+    if (scrollView != gInsTrackedScrollView) return;
+    if (!decelerate) {
+        DKInsScrollNavEndDrag(&gInsScrollState);
+    } else {
+        gInsScrollState.tracking = 0;
+    }
+}
+
+void DKInstagramTopBarScrollDidEndDecelerating(UIScrollView *scrollView) {
+    if (scrollView != gInsTrackedScrollView) return;
+    DKInsScrollNavEndDrag(&gInsScrollState);
+    // 停滑时若恰好落在最顶部，强制确保顶栏可见；其余位置严格保持当前显隐状态，绝不闪烁。
+    if (scrollView.contentOffset.y <= DKInsNavTopBoundaryY && gInsTopHidden) {
+        DKInstagramTopBarSetHiddenWithOmega(NO, YES, 16.0);
+    }
+}
+
+#pragma mark - 首页与好友页顶栏同步
+
+static void DKInsSyncHomeTopBar(AWEFeedTopBarContainer *container) {
     if (!container) return;
     if ([objc_getAssociatedObject(container, &kDKInsTopSyncingKey) boolValue]) return;
     objc_setAssociatedObject(container, &kDKInsTopSyncingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     if (!gInsContainers) gInsContainers = [NSHashTable weakObjectsHashTable];
     [gInsContainers addObject:container];
-    if (container.window) gInsActiveContainer = container;
+    if (container.window) gInsActiveHost = container;
 
     AWEFeedMultiTabSegmentedControl *control = container.segmentControlView;
-    AWEHPTopBarCTAItemView *left = DKInsLeftSlot(container);
-    AWEHPTopBarCTAItemView *right = DKInsRightSlot(container);
-
     BOOL wantLayout = DKInstagramTopBarLayoutActive();
     BOOL wantPlus = DKInstagramMovesPublishToTopLeft();
+    BOOL wantAnyOverlay = wantLayout || wantPlus;
     BOOL wantAutoHide = DKInstagramTopBarAutoHideActive();
 
-    // 1. 顶部无框排版：先确保液态玻璃已拆除并归还槽位，再写入居中对称槽位、隐去下划线并套用 Instagram 频道排版。
     if (wantLayout) {
         DKTopBarGlassTeardownIfNeeded(container);
-        if (left) DKInsApplySymmetricSlot(left, YES);
-        if (right) DKInsApplySymmetricSlot(right, NO);
         if (control) {
-            UIView *line = control.selectedLineContainerView;
-            if (line) {
-                DKAdjustFade(line, 0.0, line.bounds.size);
-                objc_setAssociatedObject(control, &kDKInsTopLineHiddenKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            }
-            DKInsStyleChannelLabels(control, YES);
+            DKAdjustPresentationAlphaForOwner(control, kDKInsTopFadeOwner, 0.0);
+            DKSmartCleanSetPassthroughForOwner(control, kDKInsTopFadeOwner, YES);
         }
-    } else {
-        if (left) DKInsRestoreSlot(left);
-        if (right) DKInsRestoreSlot(right);
-        if (control) {
-            if (objc_getAssociatedObject(control, &kDKInsTopLineHiddenKey)) {
-                objc_setAssociatedObject(control, &kDKInsTopLineHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                if (!DKTopBarGlassEnabled()) {
-                    DKAdjustFade(control.selectedLineContainerView, 1.0, CGSizeZero);
-                }
-            }
-            DKInsStyleChannelLabels(control, NO);
-        }
+    } else if (control) {
+        DKAdjustPresentationAlphaForOwner(control, kDKInsTopFadeOwner, 1.0);
+        DKSmartCleanSetPassthroughForOwner(control, kDKInsTopFadeOwner, NO);
     }
 
-    // 2. 左上角「+」发抖音按钮。
-    DKInsTopPlusButton *plus = DKInsPlusButtonForContainer(container);
-    if (wantPlus) {
-        if (!plus) {
-            plus = [[DKInsTopPlusButton alloc] initWithFrame:CGRectMake(0.0, 0.0,
-                                                                        kDKInsTopPlusButtonSize,
-                                                                        kDKInsTopPlusButtonSize)];
-            objc_setAssociatedObject(container, &kDKInsTopPlusButtonKey, plus, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    DKInsTopNavBarView *nav = objc_getAssociatedObject(container, &kDKInsTopNavOverlayKey);
+    if (wantAnyOverlay) {
+        if (!nav) {
+            nav = [[DKInsTopNavBarView alloc] initWithFrame:container.bounds];
+            objc_setAssociatedObject(container, &kDKInsTopNavOverlayKey, nav, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        if (plus.superview != container) {
-            [container addSubview:plus];
-        } else if (container.subviews.lastObject != plus) {
-            [container bringSubviewToFront:plus];
-        }
-        CGFloat cx = DKTopBarGlassEnabled() ? kDKInsTopPlusGlassCenterX : kDKInsTopPlusCenterX;
-        CGFloat cy = CGRectGetMidY(container.bounds);
-        if (!isfinite(cy) || cy <= 1.0) cy = kDKInsTopPlusButtonSize * 0.5;
-        CGRect bounds = CGRectMake(0.0, 0.0, kDKInsTopPlusButtonSize, kDKInsTopPlusButtonSize);
-        CGPoint center = CGPointMake(cx, cy);
-        if (!CGRectEqualToRect(plus.bounds, bounds)) plus.bounds = bounds;
-        if (!CGPointEqualToPoint(plus.center, center)) plus.center = center;
-        plus.lightTheme = control ? control.isLightTheme : NO;
-        plus.hidden = NO;
-    } else if (plus) {
-        DKAdjustPresentationAlphaForOwner(plus, kDKInsTopAlphaOwner, 1.0);
-        DKAdjustTransform(plus, CGAffineTransformIdentity);
-        DKSmartCleanSetPassthroughForOwner(plus, kDKInsTopAlphaOwner, NO);
-        [plus removeFromSuperview];
-        objc_setAssociatedObject(container, &kDKInsTopPlusButtonKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (nav.superview != container) [container addSubview:nav];
+        else if (container.subviews.lastObject != nav) [container bringSubviewToFront:nav];
+
+        CGRect targetBounds = container.bounds;
+        CGPoint targetCenter = CGPointMake(CGRectGetMidX(targetBounds), CGRectGetMidY(targetBounds));
+        if (!CGRectEqualToRect(nav.bounds, targetBounds)) nav.bounds = targetBounds;
+        if (!CGPointEqualToPoint(nav.center, targetCenter)) nav.center = targetCenter;
+        nav.showPlus = wantPlus;
+        nav.showTabs = wantLayout;
+        nav.selectedTab = DKInsTopNavTabReels;
+        nav.lightTheme = control ? control.isLightTheme : NO;
+        nav.hidden = NO;
+    } else if (nav) {
+        DKAdjustPresentationAlphaForOwner(nav, kDKInsTopAlphaOwner, 1.0);
+        DKAdjustTransform(nav, CGAffineTransformIdentity);
+        DKSmartCleanSetPassthroughForOwner(nav, kDKInsTopAlphaOwner, NO);
+        [nav removeFromSuperview];
+        objc_setAssociatedObject(container, &kDKInsTopNavOverlayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
-    // 3. 同步自动显隐姿态。
     if (!wantAutoHide) {
-        if (container == gInsActiveContainer) {
+        if (container == gInsActiveHost) {
             DKInsPauseDisplayLink();
             gInsTopHidden = NO;
             gInsTopFollowing = NO;
             gInsHideProgress = 0.0;
             gInsHideTarget = 0.0;
             gInsHideVelocity = 0.0;
+            DKInsScrollNavReset(&gInsScrollState, 0);
         }
-        DKInsApplyPoseToContainer(container, 0.0, YES);
-    } else if (container == gInsActiveContainer) {
-        DKInsApplyPoseToContainer(container, gInsHideProgress, NO);
+        DKInsApplyPoseToHost(container, 0.0, YES);
+    } else {
+        DKInsApplyPoseToHost(container, gInsHideProgress, NO);
     }
 
     objc_setAssociatedObject(container, &kDKInsTopSyncingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static void DKInsSyncFriendsTopBar(UIViewController *afdVC) {
+    if (!afdVC || !afdVC.isViewLoaded) return;
+    UIView *root = afdVC.view;
+    if (!gInsFriendContainers) gInsFriendContainers = [NSHashTable weakObjectsHashTable];
+    [gInsFriendContainers addObject:afdVC];
+    if (root.window) gInsActiveHost = root;
+
+    BOOL wantLayout = DKInstagramTopBarLayoutActive();
+    BOOL wantPlus = DKInstagramMovesPublishToTopLeft();
+    BOOL wantOverlay = wantLayout || wantPlus;
+
+    UIView *nativeNav = nil;
+    @try { nativeNav = [afdVC valueForKey:@"familiarNavView"]; } @catch (__unused NSException *e) {}
+    if (![nativeNav isKindOfClass:UIView.class]) nativeNav = nil;
+    UIView *nativeSeg = nil;
+    @try { nativeSeg = [afdVC valueForKey:@"familiarSegmentControl"]; } @catch (__unused NSException *e) {}
+    if (![nativeSeg isKindOfClass:UIView.class]) nativeSeg = nil;
+
+    if (wantLayout) {
+        if (nativeNav) {
+            DKAdjustPresentationAlphaForOwner(nativeNav, kDKInsTopFadeOwner, 0.0);
+            DKSmartCleanSetPassthroughForOwner(nativeNav, kDKInsTopFadeOwner, YES);
+        }
+        if (nativeSeg) {
+            DKAdjustPresentationAlphaForOwner(nativeSeg, kDKInsTopFadeOwner, 0.0);
+            DKSmartCleanSetPassthroughForOwner(nativeSeg, kDKInsTopFadeOwner, YES);
+        }
+    } else {
+        if (nativeNav) {
+            DKAdjustPresentationAlphaForOwner(nativeNav, kDKInsTopFadeOwner, 1.0);
+            DKSmartCleanSetPassthroughForOwner(nativeNav, kDKInsTopFadeOwner, NO);
+        }
+        if (nativeSeg) {
+            DKAdjustPresentationAlphaForOwner(nativeSeg, kDKInsTopFadeOwner, 1.0);
+            DKSmartCleanSetPassthroughForOwner(nativeSeg, kDKInsTopFadeOwner, NO);
+        }
+    }
+
+    DKInsTopNavBarView *nav = objc_getAssociatedObject(root, &kDKInsFriendNavOverlayKey);
+    if (wantOverlay) {
+        if (!nav) {
+            nav = [[DKInsTopNavBarView alloc] initWithFrame:CGRectZero];
+            objc_setAssociatedObject(root, &kDKInsFriendNavOverlayKey, nav, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (nav.superview != root) [root addSubview:nav];
+        else if (root.subviews.lastObject != nav) [root bringSubviewToFront:nav];
+
+        CGFloat topInset = root.safeAreaInsets.top;
+        if (topInset < 20.0 && root.window) topInset = root.window.safeAreaInsets.top;
+        CGFloat barY = MAX(topInset, 44.0);
+        CGRect bounds = CGRectMake(0.0, 0.0, CGRectGetWidth(root.bounds), 44.0);
+        CGPoint center = CGPointMake(CGRectGetWidth(root.bounds) * 0.5, barY + 22.0);
+        if (!CGRectEqualToRect(nav.bounds, bounds)) nav.bounds = bounds;
+        if (!CGPointEqualToPoint(nav.center, center)) nav.center = center;
+        nav.showPlus = wantPlus;
+        nav.showTabs = wantLayout;
+        nav.selectedTab = DKInsTopNavTabFriends;
+        nav.lightTheme = NO;
+        nav.hidden = NO;
+        DKInsApplyPoseToHost(root, DKInstagramTopBarAutoHideActive() ? gInsHideProgress : 0.0,
+                             !DKInstagramTopBarAutoHideActive());
+    } else if (nav) {
+        DKAdjustPresentationAlphaForOwner(nav, kDKInsTopAlphaOwner, 1.0);
+        DKAdjustTransform(nav, CGAffineTransformIdentity);
+        DKSmartCleanSetPassthroughForOwner(nav, kDKInsTopAlphaOwner, NO);
+        [nav removeFromSuperview];
+        objc_setAssociatedObject(root, &kDKInsFriendNavOverlayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
 }
 
 void DKInstagramStyleRefresh(void) {
@@ -685,15 +846,17 @@ void DKInstagramStyleRefresh(void) {
         return;
     }
     BOOL wantInsTop = DKInstagramTopBarLayoutActive();
-    // 切入 Instagram 顶栏时先拆顶栏液态玻璃，切回原生时先还原 Instagram 槽位再重挂液态玻璃。
     if (wantInsTop) {
         DKTopBarGlassRefresh();
         DKTopBarMotionRefresh();
     }
     for (AWEFeedTopBarContainer *container in gInsContainers.allObjects) {
-        DKInsSyncContainer(container);
+        DKInsSyncHomeTopBar(container);
         [container setNeedsLayout];
         [container layoutIfNeeded];
+    }
+    for (UIViewController *afdVC in gInsFriendContainers.allObjects) {
+        DKInsSyncFriendsTopBar(afdVC);
     }
     if (!wantInsTop) {
         DKTopBarGlassRefresh();
@@ -701,14 +864,28 @@ void DKInstagramStyleRefresh(void) {
     }
     DKTopBarEntranceRefresh();
     DKTabBarRemovalRefresh();
-    DKGlassTabBarRefresh();
+    if (DKInstagramBottomDockActive()) {
+        DKGlassTabBarRefresh();
+        DKInstagramDockRefresh();
+    } else {
+        DKInstagramDockRefresh();
+        DKGlassTabBarRefresh();
+    }
+    DKVideoFullscreenSyncAfterChange();
+    DKVideoFeedTableRefresh();
+    DKVideoPageChromeRefresh();
+    DKPlaybackCleanRefresh();
+    DKInstagramVideoLayoutRefresh();
     DKInteractionAppearanceRefresh();
     DKInteractionIconsRefresh();
+    DKInstagramRightRailRefresh();
+    DKInstagramAuthorOverlayRefresh();
 }
 
 NSString *DKInstagramStyleStatus(void) {
     return [NSString stringWithFormat:
-        @"风格=%@ · 顶栏排版=%d 左上角发布=%d 隐藏搜索=%d 顶栏自动显隐=%d(状态=%@ 进度=%.2f) · 右侧图标=%d 精简头像音乐=%d\n",
+        @"风格=%@ · 顶栏Reels/好友=%d 左上角发布=%d 隐藏搜索=%d 顶栏方向显隐=%d(状态=%@ 进度=%.2f) · "
+        @"全屏与横屏模糊=%d · 右侧五键=%d 精简头像音乐=%d · 作者区=%d · 底部五栏Dock=%d\n%@",
         DKInstagramStyleEnabled() ? @"Instagram风" : @"原生",
         DKInstagramTopBarLayoutActive(),
         DKInstagramMovesPublishToTopLeft(),
@@ -716,8 +893,12 @@ NSString *DKInstagramStyleStatus(void) {
         DKInstagramTopBarAutoHideActive(),
         gInsTopHidden ? @"隐藏" : @"显示",
         gInsHideProgress,
+        DKInstagramVideoFullscreenActive(),
         DKInstagramRightIconsActive(),
-        DKInstagramCleansRightAvatarMusic()];
+        DKInstagramCleansRightAvatarMusic(),
+        DKInstagramAuthorOverlayActive(),
+        DKInstagramBottomDockActive(),
+        DKInsBridgeDiagnostics()];
 }
 
 #pragma mark - Hooks
@@ -726,34 +907,37 @@ NSString *DKInstagramStyleStatus(void) {
 
 - (void)layoutSubviews {
     %orig;
-    DKInsSyncContainer(self);
+    DKInsSyncHomeTopBar(self);
 }
 
 - (void)didMoveToWindow {
     %orig;
     if (!self.window) {
-        if (self == gInsActiveContainer) {
+        if (self == gInsActiveHost) {
             DKInsPauseDisplayLink();
-            DKInsApplyPoseToContainer(self, 0.0, YES);
-            gInsActiveContainer = nil;
+            DKInsApplyPoseToHost(self, 0.0, YES);
+            gInsActiveHost = nil;
         }
         return;
     }
-    gInsActiveContainer = self;
-    DKInsSyncContainer(self);
+    gInsActiveHost = self;
+    gInsSelectedTopTab = DKInsTopNavTabReels;
+    DKInsScrollNavReset(&gInsScrollState, 0);
+    gInsTopHidden = NO;
+    gInsHideProgress = 0.0;
+    DKInsSyncHomeTopBar(self);
 }
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     if (!DKSmartCleanChromeIsHidden(self)) {
-        if (DKInstagramTopBarAutoHideActive() && self == gInsActiveContainer && !gInsLastPose.interactive) {
+        if (DKInstagramTopBarAutoHideActive() && !gInsLastPose.interactive) {
             return nil;
         }
-        if (DKInstagramMovesPublishToTopLeft()) {
-            DKInsTopPlusButton *plus = DKInsPlusButtonForContainer(self);
-            if (plus && !plus.isHidden && plus.userInteractionEnabled
-                && CGRectContainsPoint(plus.frame, point)) {
-                return plus;
-            }
+        DKInsTopNavBarView *nav = objc_getAssociatedObject(self, &kDKInsTopNavOverlayKey);
+        if (nav && !nav.isHidden && nav.userInteractionEnabled) {
+            CGPoint p = [self convertPoint:point toView:nav];
+            UIView *hit = [nav hitTest:p withEvent:event];
+            if (hit) return hit;
         }
     }
     return %orig;
@@ -763,58 +947,14 @@ NSString *DKInstagramStyleStatus(void) {
 
 %hook AWEFeedMultiTabSegmentedControl
 
-- (void)layoutSubviews {
-    %orig;
-    if (!DKInstagramTopBarLayoutActive()) return;
-    UIView *line = self.selectedLineContainerView;
-    if (line) DKAdjustFade(line, 0.0, line.bounds.size);
-    DKInsStyleChannelLabels(self, YES);
-}
-
-- (void)layoutSelectedLineViewWithIndex:(long long)index {
-    %orig;
-    if (!DKInstagramTopBarLayoutActive()) return;
-    DKInsStyleChannelLabels(self, YES);
-    // 切换顶部频道时确保 Instagram 顶栏立即清晰可见。
-    if (DKInstagramTopBarAutoHideActive() && (gInsTopHidden || gInsHideProgress > 0.01)) {
-        DKInstagramTopBarSetHidden(NO, YES);
-    }
-}
-
-- (void)updateSelectedLineWhenSlidingDidScroll:(id)scrollView isFigureDragging:(BOOL)dragging {
-    %orig;
-    if (DKInstagramTopBarLayoutActive()) {
-        DKInsStyleChannelLabels(self, YES);
-    }
-}
-
 - (void)setIsLightTheme:(BOOL)isLightTheme {
     BOOL changed = self.isLightTheme != isLightTheme;
     %orig;
     if (!changed) return;
-    if (DKInstagramTopBarLayoutActive()) {
-        DKInsStyleChannelLabels(self, YES);
-    }
-    if (DKInstagramMovesPublishToTopLeft()) {
-        for (UIView *v = self.superview; v; v = v.superview) {
-            if ([v isKindOfClass:%c(AWEFeedTopBarContainer)]) {
-                DKInsPlusButtonForContainer((AWEFeedTopBarContainer *)v).lightTheme = isLightTheme;
-                break;
-            }
-        }
-    }
-}
-
-%end
-
-%hook AWEHPTopTabItemView
-
-- (void)layoutSubviews {
-    %orig;
-    if (!DKInstagramTopBarLayoutActive()) return;
-    for (UIView *p = self.superview; p; p = p.superview) {
-        if ([p isKindOfClass:%c(AWEFeedMultiTabSegmentedControl)]) {
-            DKInsStyleChannelLabels((AWEFeedMultiTabSegmentedControl *)p, YES);
+    for (UIView *v = self.superview; v; v = v.superview) {
+        if ([v isKindOfClass:%c(AWEFeedTopBarContainer)]) {
+            DKInsTopNavBarView *nav = objc_getAssociatedObject(v, &kDKInsTopNavOverlayKey);
+            nav.lightTheme = isLightTheme;
             break;
         }
     }
@@ -849,6 +989,61 @@ NSString *DKInstagramStyleStatus(void) {
 
 %end
 
+// 好友视频流容器（AFDContainerViewController）：切入「好友」时同步显示同一套居中 LTR「Reels · 好友」顶栏。
+%group DKInsFriendsTopBarHooks
+%hook AFDContainerViewController
+
+- (void)viewDidLayoutSubviews {
+    %orig;
+    DKInsSyncFriendsTopBar(self);
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    gInsSelectedTopTab = DKInsTopNavTabFriends;
+    DKInsScrollNavReset(&gInsScrollState, 0);
+    gInsTopHidden = NO;
+    gInsHideProgress = 0.0;
+    DKInsSyncFriendsTopBar(self);
+    DKInstagramDockSyncSelection();
+}
+
+%end
+%end
+
+// 接入 AWEFeedTableViewController 的原生 UIScrollViewDelegate 滚动周期，驱动方向识别状态机（零定时器）。
+%group DKInsFeedScrollHooks
+%hook AWEFeedTableViewController
+
+- (void)scrollViewWillBeginDragging:(UIScrollView *)scrollView {
+    %orig;
+    DKInstagramTopBarScrollWillBeginDragging(scrollView);
+}
+
+- (void)scrollViewDidScroll:(UIScrollView *)scrollView {
+    %orig;
+    DKInstagramTopBarScrollDidScroll(scrollView);
+}
+
+- (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {
+    %orig;
+    DKInstagramTopBarScrollDidEndDragging(scrollView, decelerate);
+}
+
+- (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
+    %orig;
+    DKInstagramTopBarScrollDidEndDecelerating(scrollView);
+}
+
+%end
+%end
+
 %ctor {
     %init;
+    if (NSClassFromString(@"AFDContainerViewController")) {
+        %init(DKInsFriendsTopBarHooks);
+    }
+    if (NSClassFromString(@"AWEFeedTableViewController")) {
+        %init(DKInsFeedScrollHooks);
+    }
 }

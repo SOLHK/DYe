@@ -543,8 +543,11 @@ static NSString *const DKKeyInsTopBarLayout          = @"DYKillerInsDisableTopBa
 static NSString *const DKKeyInsTopLeftPublish        = @"DYKillerInsDisableTopLeftPublish";
 static NSString *const DKKeyInsHideTopSearch         = @"DYKillerInsDisableHideTopSearch";
 static NSString *const DKKeyInsTopBarAutoHide        = @"DYKillerInsDisableTopBarAutoHide";
+static NSString *const DKKeyInsVideoFullscreen       = @"DYKillerInsDisableVideoFullscreen";
 static NSString *const DKKeyInsRightIcons            = @"DYKillerInsDisableRightIcons";
 static NSString *const DKKeyInsRightCleanAvatarMusic = @"DYKillerInsDisableRightCleanAvatarMusic";
+static NSString *const DKKeyInsAuthorOverlay         = @"DYKillerInsDisableAuthorOverlay";
+static NSString *const DKKeyInsBottomDock            = @"DYKillerInsDisableBottomDock";
 
 #pragma mark - 功能组：调试工具
 

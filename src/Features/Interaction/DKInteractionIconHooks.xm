@@ -10,6 +10,7 @@
 
 #import "DKInteractionIcons.h"
 #import "DKInstagramIconView.h"
+#import "DKInstagramRuntimeBridge.h"
 #import "DKInstagramStyle.h"
 #import "DKInteractionAppearance.h"
 #import "DKInteractionIconAssets.h"
@@ -30,6 +31,8 @@
 @property (nonatomic, strong) DKInstagramIconView *insIconView;
 @property (nonatomic, weak) UILabel *insStyledLabel;
 @property (nonatomic, strong) UIFont *insOrigLabelFont;
+@property (nonatomic, copy) NSString *insOrigLabelText;
+@property (nonatomic, copy) NSString *insAppliedLabelText;
 @property (nonatomic, assign) float insOrigLabelShadowOpacity;
 @property (nonatomic, assign) CGFloat insOrigLabelShadowRadius;
 @property (nonatomic, assign) CGSize insOrigLabelShadowOffset;
@@ -228,6 +231,30 @@ static void DKIconSuppressNativeLotties(UIView *root, DKInteractionIconState *st
     }
 }
 
+static long long DKIconModelCountForKind(AWEFeedVideoButton *button, DKInstagramIconKind kind, BOOL *foundOut) {
+    if (foundOut) *foundOut = NO;
+    id model = DKIconModelForButton(button);
+    id stats = DKIconSafeValue(model, @"statistics");
+    if (!stats) return 0;
+    NSArray<NSString *> *keys = nil;
+    switch (kind) {
+        case DKInstagramIconKindLike:     keys = @[ @"diggCount" ]; break;
+        case DKInstagramIconKindComment:  keys = @[ @"commentCount" ]; break;
+        case DKInstagramIconKindFavorite: keys = @[ @"collectCount", @"favoriteCount" ]; break;
+        case DKInstagramIconKindShare:    keys = @[ @"shareCount" ]; break;
+        default: return 0;
+    }
+    for (NSString *k in keys) {
+        if (![stats respondsToSelector:NSSelectorFromString(k)]) continue;
+        id val = DKIconSafeValue(stats, k);
+        if ([val respondsToSelector:@selector(longLongValue)]) {
+            if (foundOut) *foundOut = YES;
+            return [val longLongValue];
+        }
+    }
+    return 0;
+}
+
 static void DKIconRestoreInsLabel(DKInteractionIconState *state) {
     UILabel *label = state.insStyledLabel;
     if (label && state.insOrigLabelFont) {
@@ -235,9 +262,15 @@ static void DKIconRestoreInsLabel(DKInteractionIconState *state) {
         label.layer.shadowOpacity = state.insOrigLabelShadowOpacity;
         label.layer.shadowRadius = state.insOrigLabelShadowRadius;
         label.layer.shadowOffset = state.insOrigLabelShadowOffset;
+        if (state.insOrigLabelText && state.insAppliedLabelText
+            && [label.text isEqualToString:state.insAppliedLabelText]) {
+            label.text = state.insOrigLabelText;
+        }
     }
     state.insStyledLabel = nil;
     state.insOrigLabelFont = nil;
+    state.insOrigLabelText = nil;
+    state.insAppliedLabelText = nil;
 }
 
 static void DKIconDetachInstagram(AWEFeedVideoButton *button, DKInteractionIconState *state) {
@@ -504,13 +537,26 @@ static void DKIconApplyInstagram(AWEFeedVideoButton *button, DKInteractionIconSt
             state.insOrigLabelShadowRadius = countLabel.layer.shadowRadius;
             state.insOrigLabelShadowOffset = countLabel.layer.shadowOffset;
         }
-        UIFont *insNumFont = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
+        UIFont *insNumFont = [UIFont monospacedDigitSystemFontOfSize:12.5 weight:UIFontWeightSemibold];
         if (![countLabel.font isEqual:insNumFont]) countLabel.font = insNumFont;
         if (fabsf(countLabel.layer.shadowOpacity - 0.38f) > 0.005f) {
             countLabel.layer.shadowColor = UIColor.blackColor.CGColor;
             countLabel.layer.shadowOffset = CGSizeMake(0.0, 1.0);
             countLabel.layer.shadowRadius = 2.0;
             countLabel.layer.shadowOpacity = 0.38f;
+        }
+        // 使用真实模型计数格式化（196 / 2,555 / 1.2万 / 18.7万），避免纯文本提示被覆盖
+        BOOL hasCount = NO;
+        long long rawCount = DKIconModelCountForKind(button, insKind, &hasCount);
+        if (hasCount && rawCount > 0) {
+            NSString *formatted = DKInsFormatCountString(rawCount);
+            if (formatted.length > 0 && ![countLabel.text isEqualToString:formatted]) {
+                if (!state.insAppliedLabelText || ![countLabel.text isEqualToString:state.insAppliedLabelText]) {
+                    state.insOrigLabelText = countLabel.text;
+                }
+                countLabel.text = formatted;
+                state.insAppliedLabelText = formatted;
+            }
         }
     }
 

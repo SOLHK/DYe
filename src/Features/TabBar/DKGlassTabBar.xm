@@ -353,7 +353,7 @@ static UITabBarController *DKGlassControllerForView(UIView *view) {
 #pragma mark - 开关
 
 static BOOL DKGlassTabBarEnabled(void) {
-    return DKGlassOSAvailable() && DKPrefBool(DKKeyGlassTabBar);
+    return DKGlassOSAvailable() && DKPrefBool(DKKeyGlassTabBar) && !DKInstagramBottomDockActive();
 }
 
 BOOL DKGlassTabBarActive(void) {

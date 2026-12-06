@@ -1,6 +1,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "../src/Features/InstagramStyle/DKFeedHorizontalWake.h"
 #include "../src/Features/TabBar/DKDockMotion.h"
@@ -73,7 +74,7 @@ static void test_full_horizontal_drag_monotonic_target(void) {
 }
 
 static void test_fast_micro_flick_and_cancelled_takeover(void) {
-    // 1. Velocity-projected micro flick (5.5pt + 180pt/s * 0.045 = 13.6pt >= 7.5pt)
+    // 1. Velocity-projected micro flick
     DKFeedHorizontalWakeState st;
     DKFeedHorizontalWakeReset(&st);
     DKFeedHorizontalWakeDecision d1 = DKFeedHorizontalWakeStep(&st, -5.5, 0.5, -180.0, 0.0, 0, 0);
@@ -87,7 +88,7 @@ static void test_fast_micro_flick_and_cancelled_takeover(void) {
     CHECK(dQuick.action == DKHorizontalWakeActionCommit);
     CHECK(dQuick.releaseSpeed >= 180.0);
 
-    // 3. Native horizontal scroll container cancels touch after 10pt drag -> still commits expand!
+    // 3. Native horizontal scroll container cancels touch after 10pt drag -> still commits expand
     DKFeedHorizontalWakeReset(&st);
     DKFeedHorizontalWakeStep(&st, -6.0, 0.8, -220.0, 0.0, 0, 0);
     DKFeedHorizontalWakeDecision dCancelTakeover = DKFeedHorizontalWakeStep(&st, -10.5, 1.2, -260.0, 0.0, 1, 1);
@@ -96,36 +97,30 @@ static void test_fast_micro_flick_and_cancelled_takeover(void) {
 }
 
 static void test_jitter_cancel_and_vertical_disqualification(void) {
-    // 1. Tap jitter (< 3pt) stays None on move and end
     DKFeedHorizontalWakeState st;
     DKFeedHorizontalWakeReset(&st);
     CHECK(DKFeedHorizontalWakeStep(&st, 1.8, 0.5, 25.0, 0.0, 0, 0).action == DKHorizontalWakeActionNone);
     CHECK(DKFeedHorizontalWakeStep(&st, 1.8, 0.5, 10.0, 0.0, 1, 0).action == DKHorizontalWakeActionNone);
 
-    // 2. Slow tiny nudge (4.5pt, vel 20pt/s -> projected 5.4pt < 7.5pt) cancels back cleanly
     DKFeedHorizontalWakeReset(&st);
     CHECK(DKFeedHorizontalWakeStep(&st, 4.5, 0.2, 20.0, 0.0, 0, 0).action == DKHorizontalWakeActionUpdate);
     CHECK(DKFeedHorizontalWakeStep(&st, 4.5, 0.2, 20.0, 0.0, 1, 0).action == DKHorizontalWakeActionCancel);
 
-    // 3. Vertical swipe up/down disqualifies permanently
     for (int sign = -1; sign <= 1; sign += 2) {
         DKFeedHorizontalWakeReset(&st);
         DKFeedHorizontalWakeDecision dv = DKFeedHorizontalWakeStep(&st, 2.0, sign * 8.0, 20.0, 0.0, 0, 0);
         CHECK(dv.action == DKHorizontalWakeActionDisqualified);
         CHECK(st.disqualified == 1);
-        // Subsequent large horizontal drift in same touch remains disqualified
         DKFeedHorizontalWakeDecision dLater = DKFeedHorizontalWakeStep(&st, 30.0, sign * 10.0, 300.0, 0.0, 1, 0);
         CHECK(dLater.action == DKHorizontalWakeActionDisqualified);
     }
 
-    // 4. Active vertical table scroll disqualifies even if already active (cancels safely)
     DKFeedHorizontalWakeReset(&st);
     CHECK(DKFeedHorizontalWakeStep(&st, 6.0, 0.5, 100.0, 0.0, 0, 0).action == DKHorizontalWakeActionUpdate);
     DKFeedHorizontalWakeDecision dScroll = DKFeedHorizontalWakeStep(&st, 8.0, 1.5, 100.0, 4.0, 0, 0);
     CHECK(dScroll.action == DKHorizontalWakeActionCancel);
     CHECK(st.disqualified == 1);
 
-    // 5. NaN/Inf input safety
     DKFeedHorizontalWakeReset(&st);
     CHECK(DKFeedHorizontalWakeStep(&st, NAN, 0.0, 0.0, 0.0, 0, 0).action == DKHorizontalWakeActionNone);
     CHECK(DKFeedHorizontalWakeStep(&st, NAN, 0.0, 0.0, 0.0, 1, 0).action == DKHorizontalWakeActionCancel);
@@ -140,8 +135,8 @@ static void test_instagram_topbar_pose_curve(void) {
 
     DKInsTopBarPose p1 = DKInsTopBarComputePose(1.0, 0);
     CHECK(fabs(p1.alpha - 0.0) < 1e-9);
-    CHECK(fabs(p1.translationY - (-10.5)) < 1e-9);
-    CHECK(fabs(p1.scale - 0.975) < 1e-9);
+    CHECK(fabs(p1.translationY - (-18.0)) < 1e-9);
+    CHECK(fabs(p1.scale - 0.97) < 1e-9);
     CHECK(p1.interactive == 0);
 
     DKInsTopBarPose prev = p0;
@@ -159,15 +154,138 @@ static void test_instagram_topbar_pose_curve(void) {
     }
     CHECK(seenNonInteractive == 1);
 
-    // Reduce motion: fades alpha only, zero vertical slide & zero scale
     DKInsTopBarPose rm = DKInsTopBarComputePose(0.5, 1);
     CHECK(fabs(rm.translationY) < 1e-9);
     CHECK(fabs(rm.scale - 1.0) < 1e-9);
     CHECK(rm.alpha > 0.0 && rm.alpha < 1.0);
 }
 
+static void test_instagram_scroll_nav_direction_all_cases(void) {
+    DKInsScrollNavState st;
+
+    // 1. Initial enter: visible by default
+    DKInsScrollNavReset(&st, 0);
+    CHECK(st.hidden == 0);
+
+    // 2. Micro vertical jitter (< threshold) never toggles
+    DKInsScrollNavBeginDrag(&st, 956.0);
+    CHECK(DKInsScrollNavStep(&st, 962.0, -90.0, 1, 1.00).event == DKInsScrollNavEventNone);
+    CHECK(DKInsScrollNavStep(&st, 970.0, -90.0, 1, 1.02).event == DKInsScrollNavEventNone);
+    CHECK(DKInsScrollNavStep(&st, 960.0, 80.0, 1, 1.04).event == DKInsScrollNavEventNone);
+    CHECK(st.hidden == 0);
+
+    // 3. Finger up -> contentOffset increases >= 26pt -> hides top nav
+    DKInsScrollNavBeginDrag(&st, 956.0);
+    CHECK(DKInsScrollNavStep(&st, 972.0, -200.0, 1, 2.00).event == DKInsScrollNavEventNone);
+    DKInsScrollNavDecision hideDec = DKInsScrollNavStep(&st, 986.0, -240.0, 1, 2.02);
+    CHECK(hideDec.event == DKInsScrollNavEventHide);
+    CHECK(hideDec.targetHidden == 1);
+    CHECK(st.hidden == 1);
+    double slowHideOmega = hideDec.springOmega;
+
+    // 4. Deceleration bounce after hide never flickers back to visible
+    DKInsScrollNavEndDrag(&st);
+    CHECK(DKInsScrollNavStep(&st, 980.0, 0.0, 0, 2.05).event == DKInsScrollNavEventNone);
+    CHECK(DKInsScrollNavStep(&st, 974.0, 0.0, 0, 2.08).event == DKInsScrollNavEventNone);
+    CHECK(st.hidden == 1);
+
+    // 5. Stop scrolling preserves hidden state (no spontaneous show)
+    CHECK(DKInsScrollNavStep(&st, 974.0, 0.0, 0, 5.00).event == DKInsScrollNavEventNone);
+    CHECK(st.hidden == 1);
+
+    // 6. Finger down -> contentOffset decreases >= 20pt -> reveals top nav
+    DKInsScrollNavBeginDrag(&st, 1912.0);
+    CHECK(DKInsScrollNavStep(&st, 1900.0, 180.0, 1, 6.00).event == DKInsScrollNavEventNone);
+    DKInsScrollNavDecision showDec = DKInsScrollNavStep(&st, 1890.0, 220.0, 1, 6.02);
+    CHECK(showDec.event == DKInsScrollNavEventShow);
+    CHECK(showDec.targetHidden == 0);
+    CHECK(st.hidden == 0);
+
+    // 7. Fast upward flick hides faster (higher springOmega) with smaller displacement (>= 10pt)
+    DKInsScrollNavBeginDrag(&st, 1912.0);
+    DKInsScrollNavDecision fastHide = DKInsScrollNavStep(&st, 1925.0, -980.0, 1, 7.00);
+    CHECK(fastHide.event == DKInsScrollNavEventHide);
+    CHECK(fastHide.springOmega > slowHideOmega + 2.0);
+
+    // 8. Fast downward flick reveals faster (higher springOmega) with smaller displacement (>= 10pt)
+    DKInsScrollNavBeginDrag(&st, 2868.0);
+    DKInsScrollNavDecision fastShow = DKInsScrollNavStep(&st, 2855.0, 1020.0, 1, 8.00);
+    CHECK(fastShow.event == DKInsScrollNavEventShow);
+    CHECK(fastShow.springOmega > showDec.springOmega + 2.0);
+
+    // 9. Top boundary (contentOffset.y <= 8pt) ALWAYS forces top nav visible
+    DKInsScrollNavReset(&st, 1);
+    DKInsScrollNavDecision topForce = DKInsScrollNavStep(&st, 4.0, 0.0, 0, 9.00);
+    CHECK(topForce.event == DKInsScrollNavEventShow);
+    CHECK(st.hidden == 0);
+    // At top boundary, dragging downward (overscroll bounce) never hides
+    CHECK(DKInsScrollNavStep(&st, -24.0, 260.0, 1, 9.05).event == DKInsScrollNavEventNone);
+    CHECK(st.hidden == 0);
+
+    // 10. Rapid consecutive next-video swipes never flicker
+    DKInsScrollNavReset(&st, 0);
+    double y = 0.0;
+    double t = 10.0;
+    int hideCount = 0;
+    int showCount = 0;
+    for (int video = 0; video < 5; video++) {
+        DKInsScrollNavBeginDrag(&st, y);
+        for (int step = 0; step < 4; step++) {
+            y += 239.0;
+            t += 0.02;
+            DKInsScrollNavDecision d = DKInsScrollNavStep(&st, y, -900.0, 1, t);
+            if (d.event == DKInsScrollNavEventHide) hideCount++;
+            if (d.event == DKInsScrollNavEventShow) showCount++;
+        }
+        DKInsScrollNavEndDrag(&st);
+        // Simulate slight paging snap overshoot bounce
+        t += 0.02;
+        DKInsScrollNavDecision bounce = DKInsScrollNavStep(&st, y - 6.0, 0.0, 0, t);
+        if (bounce.event == DKInsScrollNavEventShow) showCount++;
+    }
+    CHECK(hideCount == 1);
+    CHECK(showCount == 0);
+    CHECK(st.hidden == 1);
+}
+
+static void test_instagram_count_formatting(void) {
+    char buf[40];
+
+    DKInsFormatCountC(0, buf, sizeof(buf));
+    CHECK(strcmp(buf, "") == 0);
+
+    DKInsFormatCountC(196, buf, sizeof(buf));
+    CHECK(strcmp(buf, "196") == 0);
+
+    DKInsFormatCountC(999, buf, sizeof(buf));
+    CHECK(strcmp(buf, "999") == 0);
+
+    DKInsFormatCountC(1000, buf, sizeof(buf));
+    CHECK(strcmp(buf, "1,000") == 0);
+
+    DKInsFormatCountC(2555, buf, sizeof(buf));
+    CHECK(strcmp(buf, "2,555") == 0);
+
+    DKInsFormatCountC(6869, buf, sizeof(buf));
+    CHECK(strcmp(buf, "6,869") == 0);
+
+    DKInsFormatCountC(10000, buf, sizeof(buf));
+    CHECK(strcmp(buf, "1\xE4\xB8\x87") == 0);
+
+    DKInsFormatCountC(12000, buf, sizeof(buf));
+    CHECK(strcmp(buf, "1.2\xE4\xB8\x87") == 0);
+
+    DKInsFormatCountC(70000, buf, sizeof(buf));
+    CHECK(strcmp(buf, "7\xE4\xB8\x87") == 0);
+
+    DKInsFormatCountC(187000, buf, sizeof(buf));
+    CHECK(strcmp(buf, "18.7\xE4\xB8\x87") == 0);
+
+    DKInsFormatCountC(120000000LL, buf, sizeof(buf));
+    CHECK(strcmp(buf, "1.2\xE4\xBA\xBF") == 0);
+}
+
 static void test_dock_motion_horizontal_expand_integration(void) {
-    // Verify both TikTok (siriai=0) and SiriAI (siriai=1) minimized docks smoothly expand to 0.0 on micro horizontal drag.
     for (int siriai = 0; siriai <= 1; siriai++) {
         DKDockMotion m;
         DKDockMotionReset(&m, siriai, 1.0);
@@ -208,6 +326,8 @@ int main(void) {
     test_fast_micro_flick_and_cancelled_takeover();
     test_jitter_cancel_and_vertical_disqualification();
     test_instagram_topbar_pose_curve();
+    test_instagram_scroll_nav_direction_all_cases();
+    test_instagram_count_formatting();
     test_dock_motion_horizontal_expand_integration();
     printf("PASS instagram_and_horizontal_wake_test (%u checks)\n", gChecks);
     return 0;

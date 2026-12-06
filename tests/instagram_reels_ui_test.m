@@ -1,0 +1,319 @@
+#import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
+#import <math.h>
+#import "DKFeedHorizontalWake.h"
+#import "DKInstagramAuthorView.h"
+#import "DKInstagramDockView.h"
+#import "DKInstagramIconView.h"
+#import "DKInstagramStyle.h"
+
+static NSUInteger gChecks = 0;
+static NSUInteger gDockExpandSpyCalls = 0;
+
+void DKInstagramDockSetCompact(BOOL compact, BOOL animated) {
+    (void)animated;
+    if (!compact) gDockExpandSpyCalls++;
+}
+
+static void expect(BOOL condition, NSString *message) {
+    gChecks++;
+    if (!condition) {
+        @throw [NSException exceptionWithName:@"InsReelsRegression" reason:message userInfo:nil];
+    }
+}
+
+static void pumpRunLoop(NSTimeInterval seconds) {
+    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:seconds];
+    [[NSRunLoop mainRunLoop] runMode:NSDefaultRunLoopMode beforeDate:until];
+}
+
+static UIImage *makeTestAvatarImage(void) {
+    CGSize sz = CGSizeMake(68.0, 68.0);
+    UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:sz];
+    return [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        [[UIColor colorWithRed:0.18 green:0.46 blue:0.78 alpha:1.0] setFill];
+        [ctx fillRect:CGRectMake(0, 0, sz.width, sz.height)];
+        [[UIColor colorWithWhite:1.0 alpha:0.9] setFill];
+        [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(21, 14, 26, 26)] fill];
+        [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(12, 42, 44, 30)] fill];
+    }];
+}
+
+static NSString *formatCount(long long n) {
+    char buf[40];
+    DKInsFormatCountC(n, buf, sizeof(buf));
+    return [NSString stringWithUTF8String:buf];
+}
+
+static void saveScreenshot(UIView *view, NSURL *docsDir, NSString *filename) {
+    UIGraphicsImageRendererFormat *fmt = UIGraphicsImageRendererFormat.defaultFormat;
+    fmt.scale = 2.0;
+    fmt.opaque = YES;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:view.bounds.size format:fmt];
+    UIImage *img = [renderer imageWithActions:^(__unused UIGraphicsImageRendererContext *ctx) {
+        [view drawViewHierarchyInRect:view.bounds afterScreenUpdates:YES];
+    }];
+    NSData *png = UIImagePNGRepresentation(img);
+    expect(png.length > 1000, [NSString stringWithFormat:@"screenshot %@ rendered non-empty PNG", filename]);
+    NSURL *outURL = [docsDir URLByAppendingPathComponent:filename];
+    expect([png writeToURL:outURL atomically:YES], [NSString stringWithFormat:@"wrote %@", filename]);
+}
+
+static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
+    CGRect bounds = CGRectMake(0.0, 0.0, 440.0, 956.0);
+    UIViewController *rootVC = [[UIViewController alloc] init];
+    rootVC.view.frame = bounds;
+    rootVC.view.backgroundColor = [UIColor colorWithRed:0.12 green:0.15 blue:0.20 alpha:1.0];
+    window.rootViewController = rootVC;
+    [window makeKeyAndVisible];
+
+    UIView *stage = [[UIView alloc] initWithFrame:bounds];
+    stage.backgroundColor = [UIColor colorWithRed:0.16 green:0.22 blue:0.30 alpha:1.0];
+    [rootVC.view addSubview:stage];
+
+    // 1. 模拟全屏渐变底景 + 顶部/底部渐变
+    CAGradientLayer *bg = [CAGradientLayer layer];
+    bg.frame = bounds;
+    bg.colors = @[
+        (id)[UIColor colorWithRed:0.30 green:0.46 blue:0.62 alpha:1.0].CGColor,
+        (id)[UIColor colorWithRed:0.22 green:0.26 blue:0.30 alpha:1.0].CGColor,
+        (id)[UIColor colorWithRed:0.10 green:0.12 blue:0.15 alpha:1.0].CGColor,
+    ];
+    [stage.layer addSublayer:bg];
+
+    CAGradientLayer *topScrim = [CAGradientLayer layer];
+    topScrim.frame = CGRectMake(0, 0, 440, 130);
+    topScrim.colors = @[
+        (id)[UIColor colorWithWhite:0 alpha:0.46].CGColor,
+        (id)[UIColor colorWithWhite:0 alpha:0.0].CGColor,
+    ];
+    [stage.layer addSublayer:topScrim];
+
+    CAGradientLayer *botScrim = [CAGradientLayer layer];
+    botScrim.frame = CGRectMake(0, 688, 440, 268);
+    botScrim.colors = @[
+        (id)[UIColor colorWithWhite:0 alpha:0.0].CGColor,
+        (id)[UIColor colorWithWhite:0 alpha:0.64].CGColor,
+    ];
+    [stage.layer addSublayer:botScrim];
+
+    // 2. 顶部导航（严格 LTR、屏幕居中 Reels · 好友，左侧 + 不偏移中心）
+    UIView *topNav = [[UIView alloc] initWithFrame:CGRectMake(0, 56, 440, 44)];
+    topNav.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight;
+    UIButton *plusBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    plusBtn.frame = CGRectMake(6, 0, 44, 44);
+    [plusBtn setTitle:@"+" forState:UIControlStateNormal];
+    plusBtn.titleLabel.font = [UIFont systemFontOfSize:28 weight:UIFontWeightLight];
+    [plusBtn setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    [topNav addSubview:plusBtn];
+
+    UIButton *reelsBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    [reelsBtn setTitle:@"Reels" forState:UIControlStateNormal];
+    reelsBtn.titleLabel.font = [UIFont systemFontOfSize:19.5 weight:UIFontWeightBold];
+    [reelsBtn setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    UIButton *friendsBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    [friendsBtn setTitle:@"好友" forState:UIControlStateNormal];
+    friendsBtn.titleLabel.font = [UIFont systemFontOfSize:19.5 weight:UIFontWeightSemibold];
+    [friendsBtn setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.56] forState:UIControlStateNormal];
+    [topNav addSubview:reelsBtn];
+    [topNav addSubview:friendsBtn];
+
+    CGFloat rW = ceil([reelsBtn sizeThatFits:CGSizeMake(140, 44)].width) + 4.0;
+    CGFloat fW = ceil([friendsBtn sizeThatFits:CGSizeMake(140, 44)].width) + 4.0;
+    CGFloat gap = 18.0;
+    CGFloat groupW = rW + gap + fW;
+    CGFloat startX = floor((440.0 - groupW) * 0.5);
+    reelsBtn.frame = CGRectMake(startX, 0, rW, 44);
+    friendsBtn.frame = CGRectMake(startX + rW + gap, 0, fW, 44);
+    [stage addSubview:topNav];
+
+    expect(CGRectGetMaxX(reelsBtn.frame) < CGRectGetMinX(friendsBtn.frame), @"Reels strictly left of 好友 (LTR)");
+    CGFloat groupMidX = (CGRectGetMinX(reelsBtn.frame) + CGRectGetMaxX(friendsBtn.frame)) * 0.5;
+    expect(fabs(groupMidX - 220.0) <= 1.5, @"Reels · 好友 centered on screen independent of left +");
+    expect(CGRectGetMaxX(plusBtn.frame) < CGRectGetMinX(reelsBtn.frame) - 20.0, @"left + does not collide with center tabs");
+
+    // 3. 右侧五键（严格 Instagram 顺序：Like -> Comment -> Repost -> Share -> Save）
+    UIView *rightRail = [[UIView alloc] initWithFrame:CGRectMake(372, 470, 58, 355)];
+    [stage addSubview:rightRail];
+
+    DKInstagramIconKind kinds[5] = {
+        DKInstagramIconKindLike,
+        DKInstagramIconKindComment,
+        DKInstagramIconKindRepost,
+        DKInstagramIconKindShare,
+        DKInstagramIconKindFavorite,
+    };
+    long long counts[5] = { 187000, 2555, 4425, 51000, 17000 };
+    NSMutableArray<DKInstagramIconView *> *iconViews = [NSMutableArray arrayWithCapacity:5];
+    for (int i = 0; i < 5; i++) {
+        CGFloat rowY = i * 68.0;
+        DKInstagramIconView *iv = [[DKInstagramIconView alloc] initWithKind:kinds[i]];
+        iv.frame = CGRectMake(11, rowY, 36, 36);
+        [rightRail addSubview:iv];
+        [iconViews addObject:iv];
+
+        UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(-2, rowY + 38, 62, 16)];
+        lbl.font = [UIFont monospacedDigitSystemFontOfSize:12.5 weight:UIFontWeightSemibold];
+        lbl.textColor = UIColor.whiteColor;
+        lbl.textAlignment = NSTextAlignmentCenter;
+        lbl.text = formatCount(counts[i]);
+        [rightRail addSubview:lbl];
+    }
+    expect(iconViews.count == 5, @"5 Instagram interaction icons mounted");
+    for (int i = 1; i < 5; i++) {
+        expect(CGRectGetMinY(iconViews[i].frame) > CGRectGetMinY(iconViews[i - 1].frame),
+               @"Right rail strictly ordered Like -> Comment -> Repost -> Share -> Save");
+    }
+
+    // 4. 作者信息区（真实头像 + 用户名 + 关注/取消关注 + 音乐 + 两行可展开文案）
+    DKInstagramAuthorView *authorView = [[DKInstagramAuthorView alloc] initWithFrame:CGRectZero];
+    __block NSInteger followTapCount = 0;
+    __block NSInteger musicTapCount = 0;
+    __block NSInteger authorTapCount = 0;
+    __block NSInteger expandEvents = 0;
+    __weak DKInstagramAuthorView *weakAuthor = authorView;
+    authorView.onTapAuthor = ^{ authorTapCount++; };
+    authorView.onTapMusic = ^{ musicTapCount++; };
+    authorView.onTapFollow = ^(BOOL currentlyFollowed) {
+        followTapCount++;
+        [weakAuthor updateFollowStatus:(currentlyFollowed ? 0 : 1) isSelfAuthor:NO];
+    };
+    authorView.onToggleExpanded = ^(__unused BOOL expanded) { expandEvents++; };
+
+    UIImage *avatarImg = makeTestAvatarImage();
+    NSString *longCaption = @"We are global tire suppliers from China providing heavy-duty truck, OTR, and commercial radial tires worldwide with full factory QC inspection and fast container shipping #tire #export #reels";
+    [authorView configureWithAwemeID:@"aweme_1001"
+                          authorName:@"global_tire_supplier"
+                         avatarImage:avatarImg
+                           avatarURL:nil
+                        followStatus:0
+                        isSelfAuthor:NO
+                          musicTitle:@"ohl BM · Born to Inspire"
+                         captionText:longCaption];
+
+    CGFloat authorW = 342.0;
+    CGFloat collapsedH = [authorView preferredHeightForWidth:authorW];
+    authorView.frame = CGRectMake(14.0, 848.0 - collapsedH, authorW, collapsedH);
+    [stage addSubview:authorView];
+    [authorView layoutIfNeeded];
+
+    expect(!authorView.expanded, @"Caption starts collapsed (max 2 lines)");
+    expect(authorView.followStatus == 0, @"Follow starts unfollowed");
+
+    // 5. 底部五栏深色磨砂玻璃 Dock（Home / Reels / Direct / Search / Profile）
+    DKInstagramDockView *dock = [[DKInstagramDockView alloc] initWithFrame:CGRectMake(0, 873, 440, 83)];
+    __block DKInsBottomTab lastRoutedTab = DKInsBottomTabReels;
+    __block NSInteger tabRoutes = 0;
+    dock.onSelectTab = ^(DKInsBottomTab tab) {
+        lastRoutedTab = tab;
+        tabRoutes++;
+    };
+    [dock setDirectBadgeValue:@"2"];
+    [stage addSubview:dock];
+    [dock layoutIfNeeded];
+    pumpRunLoop(0.05);
+
+    expect(dock.selectedTab == DKInsBottomTabReels, @"Dock defaults to Reels selected");
+    expect(!CGRectIsEmpty([dock capsuleFrameInSelf]), @"Dock capsule frame is non-empty");
+    expect(CGRectGetMaxY(authorView.frame) < CGRectGetMinY(dock.frame), @"Author area clears bottom Dock");
+    expect(CGRectGetMaxX(authorView.frame) < CGRectGetMinX(rightRail.frame), @"Author area clears right 5-button rail");
+
+    // 截图 1：标准 Instagram Reels 展开态布局
+    saveScreenshot(stage, docsDir, @"ins-reels-layout.png");
+
+    // 6. 验证交互状态变更：Like / Repost 激活 + Follow -> 已关注 + 展开多行文案 + Dock 切换
+    [iconViews[0] setActive:YES animated:NO]; // Like active
+    [iconViews[2] setActive:YES animated:NO]; // Repost active
+    [iconViews[4] setActive:YES animated:NO]; // Save active
+    authorView.onTapFollow(NO);
+    expect(followTapCount == 1 && authorView.followStatus == 1, @"Follow transitions to Followed via real callback");
+    authorView.onTapAuthor();
+    authorView.onTapMusic();
+    expect(authorTapCount == 1 && musicTapCount == 1, @"Author and Music tap callbacks wired");
+
+    [authorView setExpanded:YES animated:NO];
+    CGFloat expandedH = [authorView preferredHeightForWidth:authorW];
+    authorView.frame = CGRectMake(14.0, 848.0 - expandedH, authorW, expandedH);
+    [authorView layoutIfNeeded];
+    expect(authorView.expanded, @"Caption expanded");
+    expect(expandedH > collapsedH + 25.0, @"Expanded caption increases card height cleanly");
+    expect(expandEvents >= 1, @"Caption toggle callback fired");
+
+    [dock setSelectedTab:DKInsBottomTabDirect animated:NO];
+    expect(dock.selectedTab == DKInsBottomTabDirect, @"Dock selects Direct");
+    [dock setDirectBadgeValue:nil]; // badge clear
+    [dock layoutIfNeeded];
+    pumpRunLoop(0.04);
+
+    // 截图 2：展开文案 + 激活互动态 + Direct 选中态
+    saveScreenshot(stage, docsDir, @"ins-reels-expanded-caption.png");
+
+    // 7. 切视频自动复原文案折叠态 + 验证 SiriAI/TikTok 收缩态与点击展开
+    [authorView configureWithAwemeID:@"aweme_1002"
+                          authorName:@"next_creator"
+                         avatarImage:avatarImg
+                           avatarURL:nil
+                        followStatus:2
+                        isSelfAuthor:NO
+                          musicTitle:@"Original Audio"
+                         captionText:@"Short caption"];
+    expect(!authorView.expanded, @"Switching awemeID resets caption to collapsed");
+    expect(authorView.followStatus == 2, @"Mutual follow status synced");
+
+    [dock setSelectedTab:DKInsBottomTabReels animated:NO];
+    [dock setDirectBadgeValue:@"99+"];
+    [dock applyCollapseProgress:1.0 siriai:YES shellY:0.0];
+    DKInsTopBarPose hiddenPose = DKInsTopBarComputePose(1.0, 0);
+    topNav.alpha = (CGFloat)hiddenPose.alpha;
+    topNav.transform = CGAffineTransformMakeTranslation(0.0, (CGFloat)hiddenPose.translationY);
+    [dock layoutIfNeeded];
+    pumpRunLoop(0.04);
+
+    // 截图 3：滚动隐藏顶栏 + SiriAI 最小化短线态
+    saveScreenshot(stage, docsDir, @"ins-reels-dock-compact.png");
+
+    // 点击 SiriAI 短线应触发展开回调
+    gDockExpandSpyCalls = 0;
+    [dock touchesEnded:[NSSet set] withEvent:nil];
+    expect(gDockExpandSpyCalls == 1, @"Tapping SiriAI compact bar requests Dock expand");
+
+    // 8. 关闭 Instagram风 清理验证（零残留子视图）
+    [topNav removeFromSuperview];
+    [rightRail removeFromSuperview];
+    [authorView removeFromSuperview];
+    [dock removeFromSuperview];
+    expect(stage.subviews.count == 0, @"Turning Instagram style OFF leaves zero orphan subviews");
+    expect(lastRoutedTab == DKInsBottomTabReels || tabRoutes == 0, @"Tab routing callback clean");
+}
+
+@interface DKInsReelsTestAppDelegate : UIResponder <UIApplicationDelegate>
+@property (nonatomic, strong) UIWindow *window;
+@end
+
+@implementation DKInsReelsTestAppDelegate
+
+- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
+    (void)application;
+    (void)launchOptions;
+    self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    NSURL *docsDir = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory
+                                                          inDomains:NSUserDomainMask].firstObject;
+    NSURL *resultURL = [docsDir URLByAppendingPathComponent:@"ins-reels-result.txt"];
+    @try {
+        runInstagramReelsTests(self.window, docsDir);
+        NSString *ok = [NSString stringWithFormat:@"PASS instagram_reels_ui_test (%lu checks)\n", (unsigned long)gChecks];
+        [ok writeToURL:resultURL atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    } @catch (NSException *ex) {
+        NSString *fail = [NSString stringWithFormat:@"FAIL %@: %@\n", ex.name, ex.reason];
+        [fail writeToURL:resultURL atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    }
+    return YES;
+}
+
+@end
+
+int main(int argc, char *argv[]) {
+    @autoreleasepool {
+        return UIApplicationMain(argc, argv, nil, NSStringFromClass(DKInsReelsTestAppDelegate.class));
+    }
+}

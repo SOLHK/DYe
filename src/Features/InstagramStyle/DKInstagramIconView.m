@@ -2,7 +2,15 @@
 //  DKInstagramIconView.m
 //  DYKiller / Dye
 //
-//  严格 1:1 还原 Instagram Reels 右侧点赞、评论、收藏、分享四款线框图标与点赞红心/书签收藏弹性动画。
+//  1:1 矢量还原 Instagram Reels：
+//   - 右侧五键（严格按 Like → Comment → Repost → Share → Save 顺序）：
+//       Like:    纯白空心爱心 → #FF3040 实心红心弹性跳动
+//       Comment: 右下尾 C1 对称空心圆形气泡
+//       Repost:  Instagram 双折返循环双箭头（激活态为清爽绿 #00D26A 弹性跳动）
+//       Share:   平顶对角折痕空心纸飞机
+//       Save:    竖向折口书签线框 → 纯白实心弹性跳动
+//   - 底部五栏（Home / Reels / Direct / Search / Profile）：
+//       与参考图二一致的纯白线性/选中态矢量图标。
 //
 
 #import "DKInstagramIconView.h"
@@ -11,8 +19,9 @@
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
 
-// 24×24 标准化 viewBox 矢量路径，逐像素对齐 Instagram Reels 右侧栏：
-// 1. 点赞爱心：宽润双瓣、柔和顶谷、圆润底尖。
+#pragma mark - 右侧五键 24×24 矢量路径
+
+// 1. Like 点赞爱心
 static const char *const kDKInsHeartPath =
     "M12 20.45 C11.72 20.45 11.44 20.35 11.21 20.17 "
     "C8.92 18.42 2.45 13.52 2.45 8.68 C2.45 5.58 4.86 3.55 7.62 3.55 "
@@ -20,35 +29,81 @@ static const char *const kDKInsHeartPath =
     "C19.14 3.55 21.55 5.58 21.55 8.68 C21.55 13.52 15.08 18.42 12.79 20.17 "
     "C12.56 20.35 12.28 20.45 12.0 20.45 Z";
 
-// 2. 评论气泡：正圆轮廓 + 右下角（4:30 方向）严格对称 C1 尖圆小尾，内部留空（无圆点、无横线）。
+// 2. Comment 评论气泡（严格对称 4:30 方向 C1 小尾）
 static const char *const kDKInsCommentPath =
     "M19.49 16.33 A8.65 8.65 0 1 0 16.33 19.49 "
     "L20.31 20.62 Q20.75 20.75 20.62 20.31 Z";
 
-// 3. 收藏书签：竖向对称丝带，顶部微圆角，底部居中倒 V 切口。
+// 3. Repost 转发双循环箭头（参考图二右侧第三键：左支向上折右 + 右支向下折左，对称箭头尖）
+static const char *const kDKInsRepostMainPath =
+    "M7.10 15.30 V8.20 A2.70 2.70 0 0 1 9.80 5.50 H14.90 "
+    "M16.90 8.70 V15.80 A2.70 2.70 0 0 1 14.20 18.50 H9.10";
+static const char *const kDKInsRepostArrowsPath =
+    "M4.55 12.85 L7.10 15.40 L9.65 12.85 "
+    "M19.45 11.15 L16.90 8.60 L14.35 11.15";
+
+// 4. Share 分享纸飞机
+static const char *const kDKInsShareOuterPath =
+    "M2.85 4.35 H21.15 L12.30 20.15 L9.65 11.85 Z";
+static const char *const kDKInsShareCreasePath =
+    "M9.65 11.85 L20.85 4.55";
+
+// 5. Save 收藏书签
 static const char *const kDKInsBookmarkPath =
     "M6.55 3.35 H17.45 A1.9 1.9 0 0 1 19.35 5.25 V20.20 "
     "C19.35 20.66 18.82 20.92 18.45 20.63 L12.36 15.55 "
     "C12.15 15.38 11.85 15.38 11.64 15.55 L5.55 20.63 "
     "C5.18 20.92 4.65 20.66 4.65 20.20 V5.25 A1.9 1.9 0 0 1 6.55 3.35 Z";
 
-// 4. 分享纸飞机：平顶翼缘 + 右上机头 + 右下尾尖 + 内折痕线（空心线框）。
-static const char *const kDKInsShareOuterPath =
-    "M2.85 4.35 H21.15 L12.30 20.15 L9.65 11.85 Z";
-static const char *const kDKInsShareCreasePath =
-    "M9.65 11.85 L20.85 4.55";
+#pragma mark - 底部五栏 24×24 矢量路径（Home / Reels / Direct / Search / Profile）
+
+// Home 房屋（空心轮廓 + 内门拱）
+static const char *const kDKDockHomeOutlinePath =
+    "M3.60 10.35 L11.15 3.70 C11.64 3.27 12.36 3.27 12.85 3.70 L20.40 10.35 "
+    "C20.78 10.69 21.00 11.18 21.00 11.69 V19.35 A1.65 1.65 0 0 1 19.35 21.00 "
+    "H15.10 V15.35 A1.35 1.35 0 0 0 13.75 14.00 H10.25 A1.35 1.35 0 0 0 8.90 15.35 "
+    "V21.00 H4.65 A1.65 1.65 0 0 1 3.00 19.35 V11.69 C3.00 11.18 3.22 10.69 3.60 10.35 Z";
+
+// Reels 圆角竖屏播放框（与图二选中胶囊内图标 1:1 一致：圆角矩形 + 居中向右三角形）
+static const char *const kDKDockReelsBoxPath =
+    "M6.10 3.40 H17.90 A3.10 3.10 0 0 1 21.00 6.50 V17.50 A3.10 3.10 0 0 1 17.90 20.60 "
+    "H6.10 A3.10 3.10 0 0 1 3.00 17.50 V6.50 A3.10 3.10 0 0 1 6.10 3.40 Z";
+static const char *const kDKDockReelsPlayPath =
+    "M10.10 8.85 C10.10 8.32 10.68 8.00 11.13 8.28 L15.72 11.18 "
+    "C16.14 11.45 16.14 12.05 15.72 12.32 L11.13 15.22 C10.68 15.50 10.10 15.18 10.10 14.65 Z";
+
+// Direct 纸飞机（平顶折痕）
+static const char *const kDKDockDirectOuterPath =
+    "M3.10 4.60 H20.90 L12.30 19.90 L9.75 11.95 Z";
+static const char *const kDKDockDirectCreasePath =
+    "M9.75 11.95 L20.55 4.85";
+
+// Search 放大镜
+static const char *const kDKDockSearchCirclePath =
+    "M10.75 3.60 A7.15 7.15 0 1 0 10.75 17.90 A7.15 7.15 0 1 0 10.75 3.60 Z";
+static const char *const kDKDockSearchHandlePath =
+    "M16.15 16.15 L20.60 20.60";
+
+// Profile 圆框人像（图二最右：外圆 + 头部圆 + 肩部弧线）
+static const char *const kDKDockProfileOuterPath =
+    "M12.00 3.00 A9.00 9.00 0 1 0 12.00 21.00 A9.00 9.00 0 1 0 12.00 3.00 Z";
+static const char *const kDKDockProfileHeadPath =
+    "M12.00 6.85 A2.95 2.95 0 1 0 12.00 12.75 A2.95 2.95 0 1 0 12.00 6.85 Z";
+static const char *const kDKDockProfileShouldersPath =
+    "M6.55 18.65 C7.55 15.85 9.60 14.55 12.00 14.55 C14.40 14.55 16.45 15.85 17.45 18.65";
 
 static const CGFloat kDKInsStrokeWidth24 = 1.98;
 static const CGFloat kDKInsFilledStrokeWidth24 = 1.15;
-
-// 视觉比例：在抖音 36–40pt 图标槽位内呈现约 28.5pt 精致 Instagram 线框体量，微下移 1.8pt 紧贴下方数字。
 static const CGFloat kDKInsOpticalRatio = 0.76;
-static const CGFloat kDKInsMaxGlyphSide = 29.5;
-static const CGFloat kDKInsVerticalOpticalOffset = 1.8;
+static const CGFloat kDKInsMaxGlyphSide = 29.0;
+static const CGFloat kDKInsVerticalOpticalOffset = 1.6;
 
 static UIColor *DKInsLikeRedColor(void) {
-    // Instagram 官方点赞红 #FF3040
     return [UIColor colorWithRed:1.0 green:(48.0 / 255.0) blue:(64.0 / 255.0) alpha:1.0];
+}
+
+static UIColor *DKInsRepostGreenColor(void) {
+    return [UIColor colorWithRed:(0.0 / 255.0) green:(210.0 / 255.0) blue:(106.0 / 255.0) alpha:1.0];
 }
 
 static CGPathRef DKInsCreateScaledPath(const char *svgData, CGRect glyphRect) {
@@ -145,12 +200,16 @@ static void DKInsConfigureHighFPS(CAAnimation *anim) {
         case DKInstagramIconKindComment:
             primarySVG = kDKInsCommentPath;
             break;
-        case DKInstagramIconKindFavorite:
-            primarySVG = kDKInsBookmarkPath;
+        case DKInstagramIconKindRepost:
+            primarySVG = kDKInsRepostMainPath;
+            detailSVG = kDKInsRepostArrowsPath;
             break;
         case DKInstagramIconKindShare:
             primarySVG = kDKInsShareOuterPath;
             detailSVG = kDKInsShareCreasePath;
+            break;
+        case DKInstagramIconKindFavorite:
+            primarySVG = kDKInsBookmarkPath;
             break;
         default:
             break;
@@ -182,19 +241,27 @@ static void DKInsConfigureHighFPS(CAAnimation *anim) {
         _primaryLayer.fillColor = red;
         _primaryLayer.strokeColor = red;
         _primaryLayer.lineWidth = filledStrokeW;
+        _detailLayer.strokeColor = red;
     } else if (_kind == DKInstagramIconKindFavorite && _active) {
         CGColorRef white = UIColor.whiteColor.CGColor;
         _primaryLayer.fillColor = white;
         _primaryLayer.strokeColor = white;
         _primaryLayer.lineWidth = filledStrokeW;
+        _detailLayer.strokeColor = white;
+    } else if (_kind == DKInstagramIconKindRepost && _active) {
+        CGColorRef green = DKInsRepostGreenColor().CGColor;
+        _primaryLayer.fillColor = UIColor.clearColor.CGColor;
+        _primaryLayer.strokeColor = green;
+        _primaryLayer.lineWidth = strokeW * 1.08;
+        _detailLayer.strokeColor = green;
     } else {
         CGColorRef white = UIColor.whiteColor.CGColor;
         _primaryLayer.fillColor = UIColor.clearColor.CGColor;
         _primaryLayer.strokeColor = white;
         _primaryLayer.lineWidth = strokeW;
+        _detailLayer.strokeColor = white;
     }
-    _detailLayer.strokeColor = UIColor.whiteColor.CGColor;
-    _detailLayer.lineWidth = strokeW;
+    _detailLayer.lineWidth = (_kind == DKInstagramIconKindRepost && _active) ? (strokeW * 1.08) : strokeW;
 }
 
 - (void)configureKind:(DKInstagramIconKind)kind active:(BOOL)active {
@@ -219,8 +286,6 @@ static void DKInsConfigureHighFPS(CAAnimation *anim) {
         return;
     }
 
-    // Instagram Reels 原生点赞 / 收藏果冻弹跳曲线：
-    // 激活时干脆弹出 (1.0 -> 0.78 -> 1.26 -> 0.94 -> 1.0)，取消时轻柔回收 (1.0 -> 0.86 -> 1.03 -> 1.0)。
     CAKeyframeAnimation *pop = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
     if (active) {
         pop.values = @[ @1.0, @0.78, @1.26, @0.94, @1.0 ];
@@ -290,11 +355,15 @@ static void DKInsConfigureHighFPS(CAAnimation *anim) {
     switch (kind) {
         case DKInstagramIconKindLike: primarySVG = kDKInsHeartPath; break;
         case DKInstagramIconKindComment: primarySVG = kDKInsCommentPath; break;
-        case DKInstagramIconKindFavorite: primarySVG = kDKInsBookmarkPath; break;
+        case DKInstagramIconKindRepost:
+            primarySVG = kDKInsRepostMainPath;
+            detailSVG = kDKInsRepostArrowsPath;
+            break;
         case DKInstagramIconKindShare:
             primarySVG = kDKInsShareOuterPath;
             detailSVG = kDKInsShareCreasePath;
             break;
+        case DKInstagramIconKindFavorite: primarySVG = kDKInsBookmarkPath; break;
         default: break;
     }
 
@@ -312,6 +381,10 @@ static void DKInsConfigureHighFPS(CAAnimation *anim) {
                 CGContextSetRGBStrokeColor(context, 1.0, 1.0, 1.0, 1.0);
                 CGContextSetLineWidth(context, kDKInsFilledStrokeWidth24);
                 CGContextDrawPath(context, kCGPathFillStroke);
+            } else if (kind == DKInstagramIconKindRepost && active) {
+                CGContextSetRGBStrokeColor(context, 0.0, 210.0 / 255.0, 106.0 / 255.0, 1.0);
+                CGContextSetLineWidth(context, kDKInsStrokeWidth24 * 1.08);
+                CGContextDrawPath(context, kCGPathStroke);
             } else {
                 CGContextSetRGBStrokeColor(context, 1.0, 1.0, 1.0, 1.0);
                 CGContextSetLineWidth(context, kDKInsStrokeWidth24);
@@ -324,13 +397,149 @@ static void DKInsConfigureHighFPS(CAAnimation *anim) {
         CGPathRef p = DKSVGPathCreate(detailSVG);
         if (p) {
             CGContextAddPath(context, p);
-            CGContextSetRGBStrokeColor(context, 1.0, 1.0, 1.0, 1.0);
-            CGContextSetLineWidth(context, kDKInsStrokeWidth24);
+            if (kind == DKInstagramIconKindRepost && active) {
+                CGContextSetRGBStrokeColor(context, 0.0, 210.0 / 255.0, 106.0 / 255.0, 1.0);
+                CGContextSetLineWidth(context, kDKInsStrokeWidth24 * 1.08);
+            } else {
+                CGContextSetRGBStrokeColor(context, 1.0, 1.0, 1.0, 1.0);
+                CGContextSetLineWidth(context, kDKInsStrokeWidth24);
+            }
             CGContextDrawPath(context, kCGPathStroke);
             CGPathRelease(p);
         }
     }
     CGContextRestoreGState(context);
+}
+
++ (UIImage *)dockIconImageForKind:(DKInstagramDockIconKind)kind selected:(BOOL)selected side:(CGFloat)side {
+    static NSCache<NSString *, UIImage *> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSCache new]; });
+    NSString *key = [NSString stringWithFormat:@"%ld|%d|%.1f", (long)kind, selected ? 1 : 0, side];
+    UIImage *cached = [cache objectForKey:key];
+    if (cached) return cached;
+
+    UIGraphicsImageRendererFormat *fmt = UIGraphicsImageRendererFormat.preferredFormat;
+    fmt.opaque = NO;
+    UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(side, side) format:fmt]
+        imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            CGContextRef c = ctx.CGContext;
+            CGContextScaleCTM(c, side / 24.0, side / 24.0);
+            CGContextSetLineCap(c, kCGLineCapRound);
+            CGContextSetLineJoin(c, kCGLineJoinRound);
+            CGFloat alpha = selected ? 1.0 : 0.90;
+            CGContextSetRGBStrokeColor(c, 1.0, 1.0, 1.0, alpha);
+            CGContextSetRGBFillColor(c, 1.0, 1.0, 1.0, alpha);
+
+            switch (kind) {
+                case DKInstagramDockIconHome: {
+                    CGPathRef p = DKSVGPathCreate(kDKDockHomeOutlinePath);
+                    if (p) {
+                        CGContextAddPath(c, p);
+                        if (selected) {
+                            CGContextSetLineWidth(c, 1.1);
+                            CGContextDrawPath(c, kCGPathFillStroke);
+                        } else {
+                            CGContextSetLineWidth(c, 1.85);
+                            CGContextDrawPath(c, kCGPathStroke);
+                        }
+                        CGPathRelease(p);
+                    }
+                    break;
+                }
+                case DKInstagramDockIconReels: {
+                    CGPathRef box = DKSVGPathCreate(kDKDockReelsBoxPath);
+                    CGPathRef play = DKSVGPathCreate(kDKDockReelsPlayPath);
+                    if (selected) {
+                        // 参考图二：实心白圆角框 + 居中播放三角镂空（even-odd fill）
+                        if (box) CGContextAddPath(c, box);
+                        if (play) CGContextAddPath(c, play);
+                        CGContextDrawPath(c, kCGPathEOFill);
+                    } else {
+                        if (box) {
+                            CGContextAddPath(c, box);
+                            CGContextSetLineWidth(c, 1.85);
+                            CGContextDrawPath(c, kCGPathStroke);
+                        }
+                        if (play) {
+                            CGContextAddPath(c, play);
+                            CGContextSetLineWidth(c, 1.55);
+                            CGContextDrawPath(c, kCGPathStroke);
+                        }
+                    }
+                    if (box) CGPathRelease(box);
+                    if (play) CGPathRelease(play);
+                    break;
+                }
+                case DKInstagramDockIconDirect: {
+                    CGPathRef outer = DKSVGPathCreate(kDKDockDirectOuterPath);
+                    CGPathRef crease = DKSVGPathCreate(kDKDockDirectCreasePath);
+                    if (outer) {
+                        CGContextAddPath(c, outer);
+                        CGContextSetLineWidth(c, selected ? 2.15 : 1.80);
+                        CGContextDrawPath(c, kCGPathStroke);
+                        CGPathRelease(outer);
+                    }
+                    if (crease) {
+                        CGContextAddPath(c, crease);
+                        CGContextSetLineWidth(c, selected ? 2.05 : 1.75);
+                        CGContextDrawPath(c, kCGPathStroke);
+                        CGPathRelease(crease);
+                    }
+                    break;
+                }
+                case DKInstagramDockIconSearch: {
+                    CGPathRef circle = DKSVGPathCreate(kDKDockSearchCirclePath);
+                    CGPathRef handle = DKSVGPathCreate(kDKDockSearchHandlePath);
+                    CGFloat lw = selected ? 2.35 : 1.85;
+                    if (circle) {
+                        CGContextAddPath(c, circle);
+                        CGContextSetLineWidth(c, lw);
+                        CGContextDrawPath(c, kCGPathStroke);
+                        CGPathRelease(circle);
+                    }
+                    if (handle) {
+                        CGContextAddPath(c, handle);
+                        CGContextSetLineWidth(c, lw);
+                        CGContextDrawPath(c, kCGPathStroke);
+                        CGPathRelease(handle);
+                    }
+                    break;
+                }
+                case DKInstagramDockIconProfile: {
+                    CGPathRef outer = DKSVGPathCreate(kDKDockProfileOuterPath);
+                    CGPathRef head = DKSVGPathCreate(kDKDockProfileHeadPath);
+                    CGPathRef shoulders = DKSVGPathCreate(kDKDockProfileShouldersPath);
+                    CGFloat lw = selected ? 2.20 : 1.80;
+                    if (outer) {
+                        CGContextAddPath(c, outer);
+                        CGContextSetLineWidth(c, lw);
+                        CGContextDrawPath(c, kCGPathStroke);
+                        CGPathRelease(outer);
+                    }
+                    if (head) {
+                        CGContextAddPath(c, head);
+                        if (selected) {
+                            CGContextDrawPath(c, kCGPathFill);
+                        } else {
+                            CGContextSetLineWidth(c, 1.75);
+                            CGContextDrawPath(c, kCGPathStroke);
+                        }
+                        CGPathRelease(head);
+                    }
+                    if (shoulders) {
+                        CGContextAddPath(c, shoulders);
+                        CGContextSetLineWidth(c, lw);
+                        CGContextDrawPath(c, kCGPathStroke);
+                        CGPathRelease(shoulders);
+                    }
+                    break;
+                }
+            }
+        }];
+    img = [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    if (img) [cache setObject:img forKey:key];
+    return img;
 }
 
 @end
