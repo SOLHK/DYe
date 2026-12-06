@@ -255,6 +255,9 @@ BOOL DKGlassTabBarFeedIsCovered(UIViewController *page) {
 }
 
 CGRect DKGlassTabBarFeedDockFrame(UIViewController *page) {
+    if (DKInstagramBottomDockActive()) {
+        return DKInstagramDockFeedDockFrame(page);
+    }
     UIWindow *window = gDouyinBar.window;
     UIView *root = page.viewIfLoaded;
     if (!DKGlassTabBarActive() || !DKTabBarCollapseUsesFeedMotion(gHostSide)
@@ -3427,6 +3430,9 @@ BOOL DKGlassTabBarFeedReady(void) {
 }
 
 CGFloat DKGlassTabBarCurrentFeedShown(void) {
+    if (DKInstagramBottomDockActive()) {
+        return DKInstagramDockCurrentShown();
+    }
     return MIN(1.0, MAX(0.0, DKGlassTabBarFeedProgress()));
 }
 

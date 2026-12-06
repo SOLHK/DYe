@@ -548,6 +548,18 @@ static void DKIconApplyInstagram(AWEFeedVideoButton *button, DKInteractionIconSt
         // 使用真实模型计数格式化（196 / 2,555 / 1.2万 / 18.7万），避免纯文本提示被覆盖
         BOOL hasCount = NO;
         long long rawCount = DKIconModelCountForKind(button, insKind, &hasCount);
+        if (!hasCount && countLabel.text.length >= 4) {
+            // 若部分字段名（如分享统计）模型未暴露，对纯整数文本（如 "2879"）同样补齐千分位逗号
+            NSString *rawText = [countLabel.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            NSCharacterSet *nonDigits = [NSCharacterSet.decimalDigitCharacterSet invertedSet];
+            if (rawText.length >= 4 && [rawText rangeOfCharacterFromSet:nonDigits].location == NSNotFound) {
+                long long parsed = rawText.longLongValue;
+                if (parsed >= 1000) {
+                    rawCount = parsed;
+                    hasCount = YES;
+                }
+            }
+        }
         if (hasCount && rawCount > 0) {
             NSString *formatted = DKInsFormatCountString(rawCount);
             if (formatted.length > 0 && ![countLabel.text isEqualToString:formatted]) {

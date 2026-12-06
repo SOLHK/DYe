@@ -277,6 +277,20 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     [dock touchesEnded:[NSSet set] withEvent:nil];
     expect(gDockExpandSpyCalls == 1, @"Tapping SiriAI compact bar requests Dock expand");
 
+    // 7b. 验证浅色液态玻璃底栏（浅色消息/主页场景自动切浅色玻璃 + 深色图标）
+    [dock applyCollapseProgress:0.0 siriai:NO shellY:0.0];
+    [dock setSelectedTab:DKInsBottomTabHome animated:NO];
+    [dock setLightAppearance:YES animated:NO];
+    stage.backgroundColor = [UIColor colorWithWhite:0.96 alpha:1.0];
+    bg.hidden = YES;
+    topScrim.hidden = YES;
+    botScrim.hidden = YES;
+    [dock layoutIfNeeded];
+    pumpRunLoop(0.05);
+    expect(dock.lightAppearance == YES && dock.selectedTab == DKInsBottomTabHome,
+           @"Dock switches to light liquid glass on light pages and supports Home tab 0");
+    saveScreenshot(stage, docsDir, @"ins-reels-light-dock.png");
+
     // 8. 关闭 Instagram风 清理验证（零残留子视图）
     [topNav removeFromSuperview];
     [rightRail removeFromSuperview];

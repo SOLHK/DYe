@@ -16,6 +16,7 @@
 #import "DKRefreshRateCoordinator.h"
 #import "DKSmartClean.h"
 #import "DKTabBarCollapse.h"
+#import "DKTopBarGlass.h"
 #import "DKTopChannelCapsule.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
@@ -92,7 +93,7 @@ static BOOL DKTopBarSiriaiShouldHideLine(void) {
 }
 
 DKTopBarCollapseMode DKTopBarCollapseCurrentMode(void) {
-    if (!DKTopBarMotionSupported() || !DKPrefBool(DKKeyTopBarGlass)) return DKTopBarCollapseModeOff;
+    if (!DKTopBarMotionSupported() || !DKTopBarGlassEnabled()) return DKTopBarCollapseModeOff;
     NSInteger val = DKPrefInteger(DKKeyTopBarGlassCollapse);
     if (val >= DKTopBarCollapseModeFollowDock && val <= DKTopBarCollapseModeSiriai) {
         return (DKTopBarCollapseMode)val;

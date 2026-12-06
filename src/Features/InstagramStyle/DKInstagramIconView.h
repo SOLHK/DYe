@@ -50,8 +50,11 @@ typedef NS_ENUM(NSInteger, DKInstagramDockIconKind) {
 /// 在 24×24 网格上静态绘制指定右侧 Instagram Reels 图标。
 + (void)drawStaticKind:(DKInstagramIconKind)kind active:(BOOL)active inContext:(CGContextRef)context rect:(CGRect)rect;
 
-/// 渲染底部五栏 Instagram 纯图标（Home / Reels / Direct / Search / Profile）。
+/// 渲染底部五栏 Instagram 纯图标（Home / Reels / Direct / Search / Profile），默认白色图标。
 + (UIImage *)dockIconImageForKind:(DKInstagramDockIconKind)kind selected:(BOOL)selected side:(CGFloat)side;
+
+/// 渲染底部五栏 Instagram 纯图标，支持深色液态玻璃（lightInk=YES 白图标）与浅色液态玻璃（lightInk=NO 深墨图标）。
++ (UIImage *)dockIconImageForKind:(DKInstagramDockIconKind)kind selected:(BOOL)selected lightInk:(BOOL)lightInk side:(CGFloat)side;
 
 @end
 

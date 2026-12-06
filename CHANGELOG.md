@@ -1,5 +1,18 @@
 # 更新日志
 
+## 2.0.3beta2
+
+- **修复 Instagram风 顶部叠字、作者卡消失与 Reels/Home 路由映射错误**：
+  - **消除顶栏叠字（`DKInstagramTopBar.xm`、`DKTopBarMotionController.m`）**：对原生 `AWEFeedMultiTabSegmentedControl` 施加三重屏蔽（0 透明度 `CALayer.mask` + 独立透明度通道 + 触摸穿透），并拦截 `setAlpha:` 与 `AWEFeedContainerViewController` 的 `hpSetSegmentControlAlpha:fromClass:selector:`，彻底杜绝原生「关注 商城 热点 推荐」与下划线叠在「Reels 好友」背后。
+  - **修复左下角作者信息区不显示（`DKInstagramAuthorHooks.xm`、`DKInstagramRuntimeBridge.m`）**：将左栈隐藏判定由误读被自身置零的原始 `leftStack.alpha` 修正为 `DKAdjustLayoutAlpha(leftStack)`，新增作者昵称原生标签兜底读取，并注册至动态 Dock 同步观察者，确保作者头像、昵称、关注按钮、音乐与两行可展开文案稳定显示并随动态 Dock 同步跟帧。
+  - **修正 Reels / Home / 底部五栏真实路由映射（`DKInstagramRuntimeBridge.m`、`DKInstagramTopBar.xm`、`DKInstagramDockHooks.xm`）**：明确将 Instagram 第二按钮 `Reels` 与顶部 `Reels` 严格映射至抖音单列「推荐」视频流（兼容抖音 41.x `homepage_hot_container` 与 `homepage_hot` 频道 ID，移除会导致翻成双列瀑布流的 `handleTabBarDidSingleClick` 调用），打开抖音停在推荐流时默认高亮底部第二个按钮 `Reels`；第一按钮 `Home` 映射至「关注」流并在顶栏显示频道标题「关注」；顶部「好友」切至 `homepage_familiar` 并保持底部第二按钮 `Reels` 选中。
+- **升级 Instagram风 底栏为真 iOS 26 液态玻璃（`DKInstagramDockView.m`、`DKInstagramIconView.m`、`DKInstagramDockHooks.xm`）**：
+  - 改为原生 iOS 26 `UIGlassEffect(UIGlassEffectStyleClear)` + `UICornerConfiguration.capsuleConfiguration`，深色视频流使用通透轻烟黑染色（`alpha 0.22`，不死黑、保留真实液态折射镜面边），浅色页面（消息/浅色主页）自动切换浅色液态玻璃与深墨色图标，并接入动态 Dock 几何同步与紧凑态触摸转发。
+- **彻底修复刷视频刷到直播预览卡片残留微抖（`DKVideoPageChrome.xm`）**：
+  - 移除会与 IESLive 约束重排互搏的 `kDKLiveSettledBottomKey` / `DKLiveControlChromeIdentityBottom` 动态反馈闭环、`IESLiveStackView` 拦截钩子以及 `layoutSubviews` 前置变换写入，回归 DYKiller 零抖动基线——仅在布局后以关闭隐式动画的恒定 `-lift` 平移 `controlContainer` 与暗水印。
+- **彻底修复刷视频与图文作品文案抖动（`DKProgressOffset.xm`、`DKVideoFeedTable.xm`）**：
+  - 移除未预热页滑入时先按保守外框多抬 14–28pt、停滑后再骤降回精确字形的保守回退路径，改为入屏首帧直接走精确字形测量；在 `willDisplay` / `viewWillAppear:` 后同步对齐动态 Dock 轨道与文案，并在首帧主动扫描已挂载的 `AWEStoryProgressContainerView`（图文进度条）与 `AWEDPlayerProgressContainerView`（视频进度条），配合栈高变更/复用页同步刷新与 `@3x` 像素死区（`0.35pt`），消除滑动切换与停滑落定时的文案跳动。
+
 ## 2.0.3beta1
 
 - **Instagram Reels 风格深度重构与全按钮真实原生功能接入（`外观定制 › 界面风格 › Instagram风`，共 9 项独立子开关，无需重启实时生效与无损还原）**：

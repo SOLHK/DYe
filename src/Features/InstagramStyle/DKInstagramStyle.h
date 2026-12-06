@@ -83,6 +83,9 @@ void DKInstagramTopBarReconcileIdle(BOOL hasActivePan);
 /// 同步顶栏当前激活标签（Reels vs 好友）与深浅主题。
 void DKInstagramTopBarSyncSelection(DKInsTopNavTab tab);
 
+/// 根据首页当前频道（推荐 Reels vs 关注 Home）同步顶栏显示形态与底栏选中项。
+void DKInstagramTopBarSyncChannelState(void);
+
 /// 驱动视频流滚动方向状态机（供 AWEFeedTableView 滚动生命周期调用）。
 void DKInstagramTopBarScrollWillBeginDragging(UIScrollView *scrollView);
 void DKInstagramTopBarScrollDidScroll(UIScrollView *scrollView);
@@ -94,8 +97,10 @@ void DKInstagramTopBarScrollDidEndDecelerating(UIScrollView *scrollView);
 void DKInstagramVideoLayoutRefresh(void);
 void DKInstagramRightRailRefresh(void);
 void DKInstagramAuthorOverlayRefresh(void);
+void DKInstagramAuthorSyncLayoutForPage(UIViewController *page);
 void DKInstagramDockRefresh(void);
 void DKInstagramDockSyncSelection(void);
+CGRect DKInstagramDockFeedDockFrame(UIViewController *page);
 BOOL DKInstagramDockFeedReady(void);
 BOOL DKInstagramDockIsCompact(void);
 CGFloat DKInstagramDockCurrentShown(void);

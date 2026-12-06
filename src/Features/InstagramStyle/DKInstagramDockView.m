@@ -2,7 +2,11 @@
 //  DKInstagramDockView.m
 //  DYKiller / Dye
 //
-//  Instagram Reels 深色磨砂玻璃五栏导航栏实现（纯图标 + 灰半透明胶囊 + 未读角标 + TikTok/SiriAI 动态收缩适配）。
+//  Instagram Reels iOS 26 真实液态玻璃黑五栏导航栏实现：
+//   - iOS 26+ 原生 UIGlassEffect(StyleClear) + capsuleConfiguration，呈现通透「液态玻璃黑（不过黑）」
+//     光学折射与镜面高光边；在浅色页面（消息/主页等）自动切换浅色液态玻璃 + 深色图标；
+//   - iOS < 26 优雅回落半透明 SystemThinMaterial；
+//   - 纯图标 + 灰半透明液态胶囊选中态（绝无抖音红）+ Direct 实时未读角标 + TikTok/SiriAI 动态收缩适配。
 //
 
 #import "DKInstagramDockView.h"
@@ -19,8 +23,8 @@ static const CGFloat kDKInsDockIconSide = 25.0;
 
 @implementation DKInstagramDockView {
     UIView *_capsuleContainer;
-    UIVisualEffectView *_blurView;
-    UIView *_tintOverlay;
+    UIVisualEffectView *_glassView;
+    UIView *_fallbackTintOverlay;
     CAGradientLayer *_topSheenLayer;
     UIView *_selectionPill;
     NSArray<UIButton *> *_buttons;
@@ -32,6 +36,8 @@ static const CGFloat kDKInsDockIconSide = 25.0;
     CGFloat _collapseProgress;
     BOOL _siriaiMode;
     CGFloat _shellY;
+    BOOL _usesLiquidGlass;
+    BOOL _materialInitialized;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -40,42 +46,44 @@ static const CGFloat kDKInsDockIconSide = 25.0;
         self.clipsToBounds = NO;
         self.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight;
         _selectedTab = DKInsBottomTabReels;
+        if (@available(iOS 26.0, *)) {
+            _usesLiquidGlass = (NSClassFromString(@"UIGlassEffect") != nil);
+        } else {
+            _usesLiquidGlass = NO;
+        }
 
         _capsuleContainer = [[UIView alloc] init];
         _capsuleContainer.backgroundColor = UIColor.clearColor;
-        _capsuleContainer.layer.cornerRadius = kDKInsDockHeight * 0.5;
-        _capsuleContainer.layer.masksToBounds = YES;
-        _capsuleContainer.layer.borderWidth = 0.75;
-        _capsuleContainer.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.17].CGColor;
         _capsuleContainer.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight;
+        // iOS 26 UIGlassEffect 依赖 capsuleConfiguration 在层外渲染镜面光晕，不可开启 masksToBounds 裁切。
+        _capsuleContainer.layer.masksToBounds = !_usesLiquidGlass;
         [self addSubview:_capsuleContainer];
 
-        // 深色磨砂玻璃基底（兼容 iOS 14–27，视觉与参考图二深色毛玻璃一致）
-        UIBlurEffect *blur = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterialDark];
-        _blurView = [[UIVisualEffectView alloc] initWithEffect:blur];
-        _blurView.userInteractionEnabled = NO;
-        [_capsuleContainer addSubview:_blurView];
+        _glassView = [[UIVisualEffectView alloc] initWithEffect:nil];
+        _glassView.userInteractionEnabled = NO;
+        if (@available(iOS 26.0, *)) {
+            if (_usesLiquidGlass) {
+                _glassView.cornerConfiguration = [UICornerConfiguration capsuleConfiguration];
+            }
+        }
+        [_capsuleContainer addSubview:_glassView];
 
-        _tintOverlay = [[UIView alloc] init];
-        _tintOverlay.backgroundColor = [UIColor colorWithRed:18.0 / 255.0 green:18.0 / 255.0 blue:20.0 / 255.0 alpha:0.52];
-        _tintOverlay.userInteractionEnabled = NO;
-        [_capsuleContainer addSubview:_tintOverlay];
+        // 仅在 iOS < 26 无 UIGlassEffect 时使用的轻透暗/亮叠层（绝不做实心纯黑块）
+        _fallbackTintOverlay = [[UIView alloc] init];
+        _fallbackTintOverlay.userInteractionEnabled = NO;
+        _fallbackTintOverlay.hidden = _usesLiquidGlass;
+        [_capsuleContainer addSubview:_fallbackTintOverlay];
 
-        // 细微顶部边缘高光
+        // 细微顶部边缘高光（iOS < 26 补足镜面感；iOS 26 UIGlassEffect 自带真实镜面折射高光）
         _topSheenLayer = [CAGradientLayer layer];
-        _topSheenLayer.colors = @[
-            (id)[UIColor colorWithWhite:1.0 alpha:0.14].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
-        ];
         _topSheenLayer.startPoint = CGPointMake(0.5, 0.0);
         _topSheenLayer.endPoint = CGPointMake(0.5, 1.0);
+        _topSheenLayer.hidden = _usesLiquidGlass;
         [_capsuleContainer.layer addSublayer:_topSheenLayer];
 
-        // 选中状态：灰色半透明胶囊（绝不使用抖音红色选中态）
+        // 选中状态：半透明液态灰胶囊（绝不使用抖音红色选中态）
         _selectionPill = [[UIView alloc] init];
-        _selectionPill.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.20];
         _selectionPill.layer.borderWidth = 0.5;
-        _selectionPill.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
         _selectionPill.userInteractionEnabled = NO;
         [_capsuleContainer addSubview:_selectionPill];
 
@@ -110,20 +118,94 @@ static const CGFloat kDKInsDockIconSide = 25.0;
 
         // SiriAI 最小化短线指示条（仅在 SiriAI 收缩态显现）
         _siriaiLineLayer = [CALayer layer];
-        _siriaiLineLayer.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.86].CGColor;
         _siriaiLineLayer.opacity = 0.0f;
         [self.layer addSublayer:_siriaiLineLayer];
 
+        [self applyGlassMaterialAnimated:NO];
         [self refreshButtonImages];
     }
     return self;
 }
 
+- (void)applyGlassMaterialAnimated:(BOOL)animated {
+    BOOL light = _lightAppearance;
+    void (^changes)(void) = ^{
+        if (@available(iOS 26.0, *)) {
+            if (self->_usesLiquidGlass) {
+                // 真实 iOS 26 液态玻璃：
+                // - 深色视频流：Clear + 轻透墨黑染色 (alpha 0.22)，呈现「液态玻璃黑、通透不死黑」的折射质感；
+                // - 浅色页面：Clear + 轻透白染色 (alpha 0.24)，复刻真机 Instagram 消息/主页浅色液态玻璃。
+                UIGlassEffect *glass = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
+                glass.tintColor = light
+                    ? [UIColor colorWithWhite:1.0 alpha:0.24]
+                    : [UIColor colorWithRed:10.0 / 255.0 green:10.0 / 255.0 blue:14.0 / 255.0 alpha:0.22];
+                glass.interactive = YES;
+                self->_glassView.overrideUserInterfaceStyle = light ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+                self->_glassView.effect = glass;
+                self->_capsuleContainer.layer.borderWidth = 0.0;
+                self->_capsuleContainer.layer.borderColor = nil;
+                self->_fallbackTintOverlay.hidden = YES;
+                self->_topSheenLayer.hidden = YES;
+            }
+        }
+        if (!self->_usesLiquidGlass) {
+            UIBlurEffectStyle style = light ? UIBlurEffectStyleSystemThinMaterialLight : UIBlurEffectStyleSystemThinMaterialDark;
+            self->_glassView.effect = [UIBlurEffect effectWithStyle:style];
+            self->_glassView.overrideUserInterfaceStyle = light ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+            self->_fallbackTintOverlay.hidden = NO;
+            self->_fallbackTintOverlay.backgroundColor = light
+                ? [UIColor colorWithWhite:1.0 alpha:0.24]
+                : [UIColor colorWithRed:12.0 / 255.0 green:12.0 / 255.0 blue:16.0 / 255.0 alpha:0.22];
+            self->_capsuleContainer.layer.borderWidth = 0.75;
+            self->_capsuleContainer.layer.borderColor = light
+                ? [UIColor colorWithWhite:0.0 alpha:0.10].CGColor
+                : [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
+            self->_topSheenLayer.hidden = NO;
+            self->_topSheenLayer.colors = @[
+                (id)[UIColor colorWithWhite:1.0 alpha:(light ? 0.30 : 0.16)].CGColor,
+                (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
+            ];
+        }
+
+        // 选中半透明灰胶囊（深色液态玻璃用亮灰半透，浅色液态玻璃用柔烟灰半透）
+        self->_selectionPill.backgroundColor = light
+            ? [UIColor colorWithWhite:0.0 alpha:0.08]
+            : [UIColor colorWithWhite:1.0 alpha:0.22];
+        self->_selectionPill.layer.borderColor = light
+            ? [UIColor colorWithWhite:0.0 alpha:0.06].CGColor
+            : [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
+
+        self->_siriaiLineLayer.backgroundColor = light
+            ? [UIColor colorWithWhite:0.12 alpha:0.46].CGColor
+            : [UIColor colorWithWhite:1.0 alpha:0.86].CGColor;
+    };
+
+    if (animated && _materialInitialized && !UIAccessibilityIsReduceMotionEnabled()) {
+        [UIView animateWithDuration:0.22 animations:changes];
+    } else {
+        changes();
+    }
+    _materialInitialized = YES;
+}
+
+- (void)setLightAppearance:(BOOL)lightAppearance {
+    [self setLightAppearance:lightAppearance animated:NO];
+}
+
+- (void)setLightAppearance:(BOOL)lightAppearance animated:(BOOL)animated {
+    if (_lightAppearance == lightAppearance && _materialInitialized) return;
+    _lightAppearance = lightAppearance;
+    [self applyGlassMaterialAnimated:animated];
+    [self refreshButtonImages];
+}
+
 - (void)refreshButtonImages {
+    BOOL lightInk = !_lightAppearance;
     for (NSInteger i = 0; i < (NSInteger)_buttons.count; i++) {
         BOOL sel = (i == (NSInteger)_selectedTab);
         UIImage *img = [DKInstagramIconView dockIconImageForKind:(DKInstagramDockIconKind)i
                                                         selected:sel
+                                                        lightInk:lightInk
                                                             side:kDKInsDockIconSide];
         [_buttons[i] setImage:img forState:UIControlStateNormal];
     }
@@ -150,6 +232,9 @@ static const CGFloat kDKInsDockIconSide = 25.0;
 }
 
 - (CGRect)capsuleFrameInSelf {
+    if (_siriaiMode && _collapseProgress > 0.65 && !CGRectIsEmpty(_siriaiLineLayer.frame)) {
+        return _siriaiLineLayer.frame;
+    }
     return _capsuleContainer.frame;
 }
 
@@ -162,9 +247,13 @@ static const CGFloat kDKInsDockIconSide = 25.0;
     _capsuleContainer.center = CGPointMake(CGRectGetMidX(rest), CGRectGetMidY(rest));
     _capsuleContainer.layer.cornerRadius = rest.size.height * 0.5;
 
-    _blurView.frame = _capsuleContainer.bounds;
-    _tintOverlay.frame = _capsuleContainer.bounds;
-    _topSheenLayer.frame = CGRectMake(0.0, 0.0, rest.size.width, 16.0);
+    _glassView.frame = _capsuleContainer.bounds;
+    if (!_usesLiquidGlass) {
+        _glassView.layer.cornerRadius = rest.size.height * 0.5;
+        _glassView.layer.masksToBounds = YES;
+        _fallbackTintOverlay.frame = _capsuleContainer.bounds;
+        _topSheenLayer.frame = CGRectMake(0.0, 0.0, rest.size.width, 16.0);
+    }
 
     CGRect pill = [self pillFrameForTab:_selectedTab inCapsuleSize:rest.size];
     _selectionPill.frame = pill;

@@ -2228,8 +2228,8 @@ static void runFeedPrewarmAndConservativeFallbackTests(UIViewController *host) {
     expect(near(dockContentBottom(surface, labelB), 873.0 - 12.0),
            @"prewarmed cell lands at exact 12pt clearance on first frame");
 
-    // 3. Un-prewarmed brand-new cellC enters mid-motion: conservative own-lane fallback, zero TextKit,
-    //    never borrows cellB's geometry, then upgrades cleanly to exact 12pt when motion settles.
+    // 3. Un-prewarmed brand-new cellC enters mid-motion: measures exact glyph ink on frame 1 so
+    //    it never borrows cellB's geometry AND never snaps down 14-28pt after motion settles.
     FixtureController *pageC = [FixtureController new];
     pageC.model = [AWEAwemeModel new]; pageC.model.itemID = @"uncached-C";
     fixtureAdjacentDockPage = pageC;
@@ -2253,22 +2253,20 @@ static void runFeedPrewarmAndConservativeFallbackTests(UIViewController *host) {
     table.contentOffset = CGPointMake(0, 2080);
     [(id<UIScrollViewDelegate>)delegate scrollViewDidScroll:table];
     DKFeedDockTextLayoutMetrics afterEnterC = DKFeedDockTextLayoutGetMetrics();
-    expect(afterEnterC.conservativeFallbacks == beforeEnterC.conservativeFallbacks + 1,
-           @"uncached new cell entering mid-motion uses conservative own-lane fallback");
-    expect(afterEnterC.textKitExecutions == beforeEnterC.textKitExecutions,
-           @"conservative fallback performs zero TextKit measurement during active motion");
-    CGFloat conservativeBottomC = dockContentBottom(surface, labelC);
-    expect(conservativeBottomC <= 873.0 - 12.0 + 0.5,
-           @"conservative own-lane layout keeps incoming caption safely above the Dock");
+    expect(afterEnterC.fullMeasures > beforeEnterC.fullMeasures,
+           @"uncached new cell entering mid-motion performs exact glyph measurement on frame 1");
+    CGFloat firstBottomC = dockContentBottom(surface, labelC);
+    expect(near(firstBottomC, 873.0 - 12.0),
+           @"uncached new cell lands at exact 12pt glyph clearance on frame 1 without conservative over-lift");
 
-    // Motion settles -> deferred exact layout flushes cleanly to exact 12pt glyph spacing.
+    // Motion settles -> zero post-swipe caption snap!
     fixtureDockMotionBusy = NO;
     DKProgressOffsetFlushDeferredLayout();
-    DKFeedDockTextLayoutMetrics afterFlushC = DKFeedDockTextLayoutGetMetrics();
-    expect(afterFlushC.fullMeasures > afterEnterC.fullMeasures,
-           @"flushing deferred layout upgrades conservative cell to exact glyph measurement");
-    expect(near(dockContentBottom(surface, labelC), 873.0 - 12.0),
-           @"settled uncached cell reaches exact 12pt clearance");
+    CGFloat settledBottomC = dockContentBottom(surface, labelC);
+    expect(fabs(settledBottomC - firstBottomC) < 0.5,
+           @"settling motion causes zero post-swipe caption snap on uncached cells");
+    expect(near(settledBottomC, 873.0 - 12.0),
+           @"settled uncached cell retains exact 12pt clearance");
 
     for (FixtureController *p in @[pageA, pageB, pageC]) {
         [p willMoveToParentViewController:nil];

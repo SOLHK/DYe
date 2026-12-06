@@ -281,66 +281,299 @@ static UIViewController *DKInsFindFriendsContainerVC(void) {
 
 static NSString *DKInsCurrentFeedChannelID(AWEFeedContainerViewController *feed) {
     if (!feed) return nil;
-    SEL sel = NSSelectorFromString(@"currentTabId");
+    SEL sel = NSSelectorFromString(@"hpTopTabGetCurrentChannelID");
     if ([feed respondsToSelector:sel]) {
         id val = ((id (*)(id, SEL))objc_msgSend)(feed, sel);
-        if ([val isKindOfClass:NSString.class]) return val;
+        if ([val isKindOfClass:NSString.class] && [(NSString *)val length] > 0) return val;
     }
-    SEL sel2 = NSSelectorFromString(@"hpTopTabGetCurrentChannelID");
+    SEL sel2 = NSSelectorFromString(@"currentTabId");
     if ([feed respondsToSelector:sel2]) {
         id val = ((id (*)(id, SEL))objc_msgSend)(feed, sel2);
-        if ([val isKindOfClass:NSString.class]) return val;
+        if ([val isKindOfClass:NSString.class] && [(NSString *)val length] > 0) return val;
+    }
+    SEL sel3 = NSSelectorFromString(@"feedSegmentedControlGetTabIdWithIndex:");
+    if ([feed respondsToSelector:sel3]) {
+        long long idx = feed.currentIndex;
+        if (idx >= 0) {
+            id val = ((id (*)(id, SEL, long long))objc_msgSend)(feed, sel3, idx);
+            if ([val isKindOfClass:NSString.class] && [(NSString *)val length] > 0) return val;
+        }
     }
     return nil;
 }
 
-static BOOL DKInsSwitchFeedChannel(AWEFeedContainerViewController *feed, NSString *channelID, NSArray<NSString *> *fallbackTitles) {
-    if (!feed) return NO;
-    SEL switchSel = NSSelectorFromString(@"hpSwitchToTab:callerId:");
-    if (channelID.length && [feed respondsToSelector:switchSel]) {
-        ((void (*)(id, SEL, id, id))objc_msgSend)(feed, switchSel, channelID, @"dye.ins");
-        NSString *now = DKInsCurrentFeedChannelID(feed);
-        if (!now.length || [now isEqualToString:channelID]) return YES;
+static NSString *DKInsCurrentFeedReferString(AWEFeedContainerViewController *feed) {
+    if (!feed) return nil;
+    SEL sel = NSSelectorFromString(@"currentTabReferString");
+    if ([feed respondsToSelector:sel]) {
+        id val = ((id (*)(id, SEL))objc_msgSend)(feed, sel);
+        if ([val isKindOfClass:NSString.class] && [(NSString *)val length] > 0) return val;
     }
-    AWEFeedMultiTabSegmentedControl *seg = DKInsSafeValue(feed, @"segmentControl");
-    if (!seg) seg = feed.topBarContainer.segmentControlView;
-    if (!seg) return NO;
-    id idList = DKInsSafeValue(seg, @"tabIdentiferList");
-    if (channelID.length && [idList isKindOfClass:NSArray.class]) {
-        NSUInteger idx = [(NSArray *)idList indexOfObject:channelID];
-        if (idx != NSNotFound) {
-            [seg segmentedControlTapped:(long long)idx];
-            return YES;
+    SEL sel2 = NSSelectorFromString(@"referStringForIndex:");
+    if ([feed respondsToSelector:sel2]) {
+        long long idx = feed.currentIndex;
+        if (idx >= 0) {
+            id val = ((id (*)(id, SEL, long long))objc_msgSend)(feed, sel2, idx);
+            if ([val isKindOfClass:NSString.class] && [(NSString *)val length] > 0) return val;
         }
     }
-    NSArray<UIView *> *items = seg.itemViews;
-    for (NSString *targetTitle in fallbackTitles) {
+    return nil;
+}
+
+static NSString *DKInsTitleOfTopTabItemView(UIView *itemView) {
+    if (!itemView) return nil;
+    NSString *a11y = [itemView.accessibilityLabel stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (a11y.length > 0) return a11y;
+    for (UIView *sub in itemView.subviews) {
+        if ([sub isKindOfClass:UILabel.class]) {
+            NSString *t = [((UILabel *)sub).text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            if (t.length > 0) return t;
+        }
+        for (UIView *leaf in sub.subviews) {
+            if ([leaf isKindOfClass:UILabel.class]) {
+                NSString *t = [((UILabel *)leaf).text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                if (t.length > 0) return t;
+            }
+        }
+    }
+    return nil;
+}
+
+static BOOL DKInsChannelIDIsReels(NSString *channelID) {
+    if (!channelID.length) return NO;
+    return [channelID isEqualToString:@"homepage_hot"]
+        || [channelID isEqualToString:@"homepage_hot_container"]
+        || [channelID isEqualToString:@"homepage_recommend"]
+        || [channelID hasPrefix:@"homepage_hot"];
+}
+
+static BOOL DKInsChannelIDIsFollow(NSString *channelID) {
+    if (!channelID.length) return NO;
+    return [channelID isEqualToString:@"homepage_follow"]
+        || [channelID isEqualToString:@"homepage_concern"];
+}
+
+static NSInteger DKInsResolveChannelIndex(AWEFeedContainerViewController *feed,
+                                          NSArray<NSString *> *channelIDs,
+                                          NSArray<NSString *> *referStrings,
+                                          NSArray<NSString *> *titles,
+                                          NSString **resolvedIDOut) {
+    if (resolvedIDOut) *resolvedIDOut = nil;
+    if (!feed) return NSNotFound;
+
+    AWEFeedMultiTabSegmentedControl *seg = DKInsSafeValue(feed, @"segmentControl");
+    if (!seg) seg = feed.topBarContainer.segmentControlView;
+    NSArray *idList = DKInsSafeValue(seg, @"tabIdentiferList");
+    if (![idList isKindOfClass:NSArray.class]) idList = nil;
+    NSArray<UIView *> *items = [seg.itemViews isKindOfClass:NSArray.class] ? seg.itemViews : nil;
+    NSArray *orderedVCs = DKInsSafeValue(feed, @"orderedViewControllers");
+    if (![orderedVCs isKindOfClass:NSArray.class]) orderedVCs = nil;
+
+    NSUInteger count = MAX(MAX(idList.count, items.count), orderedVCs.count);
+    if (count == 0) return NSNotFound;
+
+    SEL getTabIdSel = NSSelectorFromString(@"feedSegmentedControlGetTabIdWithIndex:");
+    SEL getReferSel = NSSelectorFromString(@"referStringForIndex:");
+
+    // 1. 优先匹配精确频道 ID（兼容抖音 41.x 推荐频道 ID 为 homepage_hot_container 或 homepage_hot）
+    for (NSString *wantID in channelIDs) {
+        for (NSUInteger i = 0; i < count; i++) {
+            NSString *tid = nil;
+            if ([feed respondsToSelector:getTabIdSel]) {
+                id v = ((id (*)(id, SEL, long long))objc_msgSend)(feed, getTabIdSel, (long long)i);
+                if ([v isKindOfClass:NSString.class]) tid = v;
+            }
+            if (!tid.length && i < idList.count && [idList[i] isKindOfClass:NSString.class]) {
+                tid = idList[i];
+            }
+            if (tid.length && [tid isEqualToString:wantID]) {
+                if (resolvedIDOut) *resolvedIDOut = tid;
+                return (NSInteger)i;
+            }
+        }
+    }
+
+    // 2. 其次匹配 referString（例如 homepage_hot / homepage_follow）
+    for (NSString *wantRefer in referStrings) {
+        if (![feed respondsToSelector:getReferSel]) break;
+        for (NSUInteger i = 0; i < count; i++) {
+            id ref = ((id (*)(id, SEL, long long))objc_msgSend)(feed, getReferSel, (long long)i);
+            if ([ref isKindOfClass:NSString.class] && [(NSString *)ref isEqualToString:wantRefer]) {
+                NSString *tid = (i < idList.count && [idList[i] isKindOfClass:NSString.class]) ? idList[i] : nil;
+                if (!tid.length && [feed respondsToSelector:getTabIdSel]) {
+                    id v = ((id (*)(id, SEL, long long))objc_msgSend)(feed, getTabIdSel, (long long)i);
+                    if ([v isKindOfClass:NSString.class]) tid = v;
+                }
+                if (resolvedIDOut) *resolvedIDOut = tid;
+                return (NSInteger)i;
+            }
+        }
+    }
+
+    // 3. 最后按顶栏 itemViews 文案匹配（「推荐」/「关注」），itemViews 严格按左到右下标排列
+    for (NSString *wantTitle in titles) {
         for (NSUInteger i = 0; i < items.count; i++) {
-            NSString *a11y = items[i].accessibilityLabel;
-            if (a11y.length && [a11y isEqualToString:targetTitle]) {
-                [seg segmentedControlTapped:(long long)i];
+            NSString *t = DKInsTitleOfTopTabItemView(items[i]);
+            if (t.length && [t isEqualToString:wantTitle]) {
+                NSString *tid = (i < idList.count && [idList[i] isKindOfClass:NSString.class]) ? idList[i] : nil;
+                if (!tid.length && [feed respondsToSelector:getTabIdSel]) {
+                    id v = ((id (*)(id, SEL, long long))objc_msgSend)(feed, getTabIdSel, (long long)i);
+                    if ([v isKindOfClass:NSString.class]) tid = v;
+                }
+                if (resolvedIDOut) *resolvedIDOut = tid;
+                return (NSInteger)i;
+            }
+        }
+    }
+    return NSNotFound;
+}
+
+static BOOL DKInsIsShowingDoubleColumnInFeed(AWEFeedContainerViewController *feed) {
+    UIViewController *curVC = feed.currentViewController;
+    if (!curVC) return NO;
+    Class dcCls = NSClassFromString(@"AWEFeedNewDoubleColumnViewController");
+    if (!dcCls) return NO;
+    UIViewController *dc = DKInsFindChildVCOfClass(curVC, dcCls, 4);
+    return (dc != nil && dc.isViewLoaded && dc.view.window != nil && !dc.view.isHidden);
+}
+
+static void DKInsEnsureXTabSingleColumnHot(AWEFeedContainerViewController *feed) {
+    if (!feed || !DKInsIsShowingDoubleColumnInFeed(feed)) return;
+    // 若「推荐」XTab 当前停留在双列瀑布流（homepage_square），切回单列推荐视频流（homepage_hot）。
+    SEL switchSel = NSSelectorFromString(@"hpSwitchToTab:callerId:");
+    if ([feed respondsToSelector:switchSel]) {
+        ((void (*)(id, SEL, id, id))objc_msgSend)(feed, switchSel, @"homepage_hot", @"dye.ins.reels");
+    }
+    if (!DKInsIsShowingDoubleColumnInFeed(feed)) return;
+    Class xtabCls = NSClassFromString(@"AWEHPXTabChannelViewController");
+    UIViewController *xtab = (xtabCls && feed.currentViewController)
+        ? DKInsFindChildVCOfClass(feed.currentViewController, xtabCls, 2) : nil;
+    if (xtab) {
+        SEL swipeSwitch = NSSelectorFromString(@"updateSelectedChannelByRightSwipe:");
+        if ([xtab respondsToSelector:swipeSwitch]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(xtab, swipeSwitch, nil);
+        }
+    }
+}
+
+static BOOL DKInsSwitchFeedChannel(AWEFeedContainerViewController *feed,
+                                   NSArray<NSString *> *channelIDs,
+                                   NSArray<NSString *> *referStrings,
+                                   NSArray<NSString *> *fallbackTitles) {
+    if (!feed) return NO;
+    NSString *resolvedID = nil;
+    NSInteger targetIndex = DKInsResolveChannelIndex(feed, channelIDs, referStrings, fallbackTitles, &resolvedID);
+
+    // 1. 最可靠路径：直接按解析到的真实下标调用 AWEFeedContainerViewController 的 hpSwitchToTabWithIndex:callerId:
+    //    绕过可能被遮罩/禁交互的 segmentControl，且绝不因 homepage_hot vs homepage_hot_container 命名差异失配。
+    SEL switchIdxSel = NSSelectorFromString(@"hpSwitchToTabWithIndex:callerId:");
+    if (targetIndex != NSNotFound && [feed respondsToSelector:switchIdxSel]) {
+        ((void (*)(id, SEL, long long, id))objc_msgSend)(feed, switchIdxSel, (long long)targetIndex, @"dye.ins");
+        if (feed.currentIndex == (long long)targetIndex) return YES;
+    }
+
+    // 2. 次选：用实测解析出的真实 channelID（如 homepage_hot_container / homepage_follow）调用 hpSwitchToTab:callerId:
+    SEL switchSel = NSSelectorFromString(@"hpSwitchToTab:callerId:");
+    if ([feed respondsToSelector:switchSel]) {
+        NSMutableArray<NSString *> *tryIDs = [NSMutableArray array];
+        if (resolvedID.length) [tryIDs addObject:resolvedID];
+        for (NSString *cid in channelIDs) {
+            if (cid.length && ![tryIDs containsObject:cid]) [tryIDs addObject:cid];
+        }
+        for (NSString *cid in tryIDs) {
+            ((void (*)(id, SEL, id, id))objc_msgSend)(feed, switchSel, cid, @"dye.ins");
+            NSString *now = DKInsCurrentFeedChannelID(feed);
+            if (now.length && ([now isEqualToString:cid] || (targetIndex != NSNotFound && feed.currentIndex == (long long)targetIndex))) {
                 return YES;
             }
         }
     }
+
+    // 3. 再次兜底：直接驱动 slidingViewController 与 segmentControl 同步切页
+    if (targetIndex != NSNotFound) {
+        id sliding = [feed respondsToSelector:@selector(slidingViewController)] ? [feed slidingViewController] : DKInsSafeValue(feed, @"slidingViewController");
+        SEL hpUpdateIdx = NSSelectorFromString(@"hpUpdateSelectedIndex:ignoreScrolling:isByTap:extraInfo:");
+        if (sliding && [sliding respondsToSelector:hpUpdateIdx]) {
+            ((void (*)(id, SEL, long long, BOOL, BOOL, id))objc_msgSend)(sliding, hpUpdateIdx, (long long)targetIndex, NO, YES, nil);
+        } else if (sliding && [sliding respondsToSelector:@selector(setSelectedIndex:)]) {
+            ((void (*)(id, SEL, long long))objc_msgSend)(sliding, @selector(setSelectedIndex:), (long long)targetIndex);
+        }
+        AWEFeedMultiTabSegmentedControl *seg = DKInsSafeValue(feed, @"segmentControl") ?: feed.topBarContainer.segmentControlView;
+        if (seg) {
+            SEL setIdxAnim = NSSelectorFromString(@"setSelectedIndex:animated:");
+            if ([seg respondsToSelector:setIdxAnim]) {
+                ((void (*)(id, SEL, long long, BOOL))objc_msgSend)(seg, setIdxAnim, (long long)targetIndex, YES);
+            } else if ([seg respondsToSelector:@selector(segmentedControlTapped:)]) {
+                [seg segmentedControlTapped:(long long)targetIndex];
+            }
+        }
+        return YES;
+    }
     return NO;
 }
 
-static void DKInsScrollFeedToTopOrRefresh(UIViewController *containerVC) {
+static void DKInsRefreshSingleColumnFeedOnly(UIViewController *containerVC) {
     if (!containerVC) return;
-    SEL singleClick = NSSelectorFromString(@"handleTabBarDidSingleClick");
-    if ([containerVC respondsToSelector:singleClick]) {
-        ((BOOL (*)(id, SEL))objc_msgSend)(containerVC, singleClick);
+    // 严禁调用 handleTabBarDidSingleClick（抖音首页单击会在单列推荐与双列瀑布流之间来回翻转！），
+    // 仅直接刷新当前单列 AWEFeedTableViewController。
+    id feedTableVC = DKInsSafeValue(containerVC, @"currentFeedVC") ?: DKInsSafeValue(containerVC, @"feedTableVC");
+    if (!feedTableVC) {
+        Class tblCls = NSClassFromString(@"AWEFeedTableViewController");
+        if (tblCls) feedTableVC = DKInsFindChildVCOfClass(containerVC, tblCls, 6);
+    }
+    if (!feedTableVC) return;
+    SEL animRefresh = NSSelectorFromString(@"animatedRefreshWithCompletion:");
+    if ([feedTableVC respondsToSelector:animRefresh]) {
+        ((void (*)(id, SEL, id))objc_msgSend)(feedTableVC, animRefresh, nil);
         return;
     }
-    id feedTableVC = DKInsSafeValue(containerVC, @"currentFeedVC") ?: DKInsSafeValue(containerVC, @"feedTableVC");
-    if (feedTableVC) {
-        SEL refreshSel = NSSelectorFromString(@"refreshWithCompletion:");
-        if ([feedTableVC respondsToSelector:refreshSel]) {
-            ((BOOL (*)(id, SEL, id))objc_msgSend)(feedTableVC, refreshSel, nil);
-            return;
-        }
+    SEL refreshSel = NSSelectorFromString(@"refreshWithCompletion:");
+    if ([feedTableVC respondsToSelector:refreshSel]) {
+        ((BOOL (*)(id, SEL, id))objc_msgSend)(feedTableVC, refreshSel, nil);
     }
+}
+
+BOOL DKInsFeedIsOnReelsChannel(void) {
+    AWEFeedContainerViewController *feed = DKInsFindFeedContainerVC();
+    if (!feed) return YES;
+    NSString *ch = DKInsCurrentFeedChannelID(feed);
+    if (DKInsChannelIDIsReels(ch)) return YES;
+    if (DKInsChannelIDIsFollow(ch)) return NO;
+
+    NSString *ref = DKInsCurrentFeedReferString(feed);
+    if ([ref isEqualToString:@"homepage_hot"]) return YES;
+    if ([ref isEqualToString:@"homepage_follow"] || [ref isEqualToString:@"homepage_concern"]) return NO;
+
+    if ([feed respondsToSelector:@selector(currentTabIsFeed)]) {
+        if ([feed currentTabIsFeed]) return YES;
+    }
+    // 兜底按当前选中视图控制器类判定：AWEFollowContainerViewController 明确属于关注（Home）
+    UIViewController *curVC = feed.currentViewController;
+    Class followCls = NSClassFromString(@"AWEFollowContainerViewController");
+    if (followCls && curVC && DKInsFindChildVCOfClass(curVC, followCls, 3) != nil) return NO;
+
+    NSInteger hotIdx = DKInsResolveChannelIndex(feed,
+                                                @[ @"homepage_hot_container", @"homepage_hot", @"homepage_recommend" ],
+                                                @[ @"homepage_hot" ],
+                                                @[ @"推荐" ],
+                                                NULL);
+    if (hotIdx != NSNotFound) return (feed.currentIndex == (long long)hotIdx);
+    return YES;
+}
+
+NSString *DKInsCurrentHomeChannelTitle(void) {
+    AWEFeedContainerViewController *feed = DKInsFindFeedContainerVC();
+    if (!feed) return @"关注";
+    AWEFeedMultiTabSegmentedControl *seg = DKInsSafeValue(feed, @"segmentControl") ?: feed.topBarContainer.segmentControlView;
+    NSArray<UIView *> *items = [seg.itemViews isKindOfClass:NSArray.class] ? seg.itemViews : nil;
+    long long idx = feed.currentIndex;
+    if (idx >= 0 && (NSUInteger)idx < items.count) {
+        NSString *t = DKInsTitleOfTopTabItemView(items[(NSUInteger)idx]);
+        if (t.length > 0 && ![t isEqualToString:@"推荐"]) return t;
+    }
+    NSString *ch = DKInsCurrentFeedChannelID(feed);
+    if (DKInsChannelIDIsFollow(ch)) return @"关注";
+    return @"首页";
 }
 
 #pragma mark - 角标与当前页面判定
@@ -387,12 +620,10 @@ DKInsBottomTab DKInsCurrentActiveBottomTab(void) {
     NSString *tid = DKInsCurrentSelectedBottomTabID();
     if ([tid isEqualToString:@"homepage_notification"]) return DKInsBottomTabDirect;
     if ([tid isEqualToString:@"homepage_profile"]) return DKInsBottomTabProfile;
-    if ([tid isEqualToString:@"homepage_familiar"]) return DKInsBottomTabReels; // 好友视频流归属 Reels 顶部切换，底栏保持 Reels 选中
+    if ([tid isEqualToString:@"homepage_familiar"]) return DKInsBottomTabReels; // 好友视频流归属 Reels 顶部切换，底栏保持第二个按钮 Reels 选中
     if ([tid isEqualToString:@"homepage_home"] || !tid.length) {
-        AWEFeedContainerViewController *feed = DKInsFindFeedContainerVC();
-        NSString *ch = DKInsCurrentFeedChannelID(feed);
-        if ([ch isEqualToString:@"homepage_follow"]) return DKInsBottomTabHome;
-        return DKInsBottomTabReels;
+        // ins 的 Reels = 推荐（底栏第 2 个按钮刷视频）；关注/其余非推荐频道归属底栏第 1 个按钮 Home。
+        return DKInsFeedIsOnReelsChannel() ? DKInsBottomTabReels : DKInsBottomTabHome;
     }
     return DKInsBottomTabReels;
 }
@@ -412,41 +643,52 @@ BOOL DKInsRouteTriggerPublish(void) {
 }
 
 BOOL DKInsRouteToHome(void) {
-    BOOL alreadyHome = [DKInsCurrentSelectedBottomTabID() isEqualToString:@"homepage_home"];
-    BOOL switched = alreadyHome ? YES : DKInsClickNativeTab(@"homepage_home", 0);
+    BOOL alreadyHomeTab = [DKInsCurrentSelectedBottomTabID() isEqualToString:@"homepage_home"];
+    BOOL switched = alreadyHomeTab ? YES : DKInsClickNativeTab(@"homepage_home", 0);
     AWEFeedContainerViewController *feed = DKInsFindFeedContainerVC();
     if (feed) {
-        NSString *curCh = DKInsCurrentFeedChannelID(feed);
-        if (alreadyHome && [curCh isEqualToString:@"homepage_follow"]) {
-            DKInsScrollFeedToTopOrRefresh(feed);
+        BOOL alreadyFollow = alreadyHomeTab && !DKInsFeedIsOnReelsChannel()
+            && DKInsChannelIDIsFollow(DKInsCurrentFeedChannelID(feed));
+        if (alreadyFollow) {
+            DKInsRefreshSingleColumnFeedOnly(feed.currentViewController ?: feed);
         } else {
-            DKInsSwitchFeedChannel(feed, @"homepage_follow", @[ @"关注" ]);
+            DKInsSwitchFeedChannel(feed,
+                                   @[ @"homepage_follow", @"homepage_concern" ],
+                                   @[ @"homepage_follow" ],
+                                   @[ @"关注" ]);
         }
     }
     if (switched) gInsHitHome++;
+    DKInstagramTopBarSyncChannelState();
     DKInstagramDockSyncSelection();
-    DKInstagramTopBarSyncSelection(DKInsTopNavTabReels);
     DKInstagramTopBarSetHidden(NO, YES);
     return switched;
 }
 
 BOOL DKInsRouteToReels(BOOL allowRefreshIfActive) {
     NSString *curTab = DKInsCurrentSelectedBottomTabID();
-    BOOL alreadyHome = [curTab isEqualToString:@"homepage_home"];
-    BOOL switched = alreadyHome ? YES : DKInsClickNativeTab(@"homepage_home", 0);
+    BOOL alreadyHomeTab = [curTab isEqualToString:@"homepage_home"];
+    BOOL switched = alreadyHomeTab ? YES : DKInsClickNativeTab(@"homepage_home", 0);
     AWEFeedContainerViewController *feed = DKInsFindFeedContainerVC();
     if (feed) {
-        NSString *curCh = DKInsCurrentFeedChannelID(feed);
-        BOOL alreadyHot = alreadyHome && ([curCh isEqualToString:@"homepage_hot"] || !curCh.length);
-        if (alreadyHot) {
-            if (allowRefreshIfActive) DKInsScrollFeedToTopOrRefresh(feed);
+        BOOL onReels = alreadyHomeTab && DKInsFeedIsOnReelsChannel();
+        BOOL inDoubleCol = DKInsIsShowingDoubleColumnInFeed(feed);
+        if (onReels && !inDoubleCol) {
+            if (allowRefreshIfActive) {
+                DKInsRefreshSingleColumnFeedOnly(feed.currentViewController ?: feed);
+            }
         } else {
-            DKInsSwitchFeedChannel(feed, @"homepage_hot", @[ @"推荐" ]);
+            DKInsSwitchFeedChannel(feed,
+                                   @[ @"homepage_hot_container", @"homepage_hot", @"homepage_recommend" ],
+                                   @[ @"homepage_hot" ],
+                                   @[ @"推荐" ]);
+            DKInsEnsureXTabSingleColumnHot(feed);
         }
     }
     if (switched) gInsHitReels++;
-    DKInstagramDockSyncSelection();
     DKInstagramTopBarSyncSelection(DKInsTopNavTabReels);
+    DKInstagramTopBarSyncChannelState();
+    DKInstagramDockSyncSelection();
     DKInstagramTopBarSetHidden(NO, YES);
     return switched;
 }
@@ -457,7 +699,7 @@ BOOL DKInsRouteToFriends(BOOL allowRefreshIfActive) {
     if (alreadyFriends) {
         if (allowRefreshIfActive) {
             UIViewController *afd = DKInsFindFriendsContainerVC();
-            DKInsScrollFeedToTopOrRefresh(afd);
+            DKInsRefreshSingleColumnFeedOnly(afd);
         }
         gInsHitFriends++;
         DKInstagramDockSyncSelection();
@@ -469,7 +711,10 @@ BOOL DKInsRouteToFriends(BOOL allowRefreshIfActive) {
     if (!switched) {
         // 若宿主配置不含朋友 Tab，退化到真实原生关注流，绝不构造空白假页。
         AWEFeedContainerViewController *feed = DKInsFindFeedContainerVC();
-        switched = DKInsSwitchFeedChannel(feed, @"homepage_follow", @[ @"关注" ]);
+        switched = DKInsSwitchFeedChannel(feed,
+                                          @[ @"homepage_follow", @"homepage_concern" ],
+                                          @[ @"homepage_follow" ],
+                                          @[ @"关注" ]);
     }
     if (switched) gInsHitFriends++;
     DKInstagramDockSyncSelection();
@@ -758,6 +1003,21 @@ DKInsAuthorSnapshot *DKInsReadAuthorSnapshot(UIViewController *interactionVC) {
     snap.authorName = DKInsSafeString(author, @"nickname")
         ?: DKInsSafeString(author, @"uniqueID")
         ?: DKInsSafeString(author, @"shortID");
+    if (!snap.authorName.length && interactionVC.viewIfLoaded) {
+        // 模型昵称未就绪时回落读取原生左侧作者标签（去掉前缀 @），绝不留空
+        UIView *leftStack = DKInsSafeValue(interactionVC, @"leftContainerView");
+        if ([leftStack isKindOfClass:UIStackView.class]) {
+            for (UIView *row in ((UIStackView *)leftStack).arrangedSubviews) {
+                id elem = DKInsSafeValue(row, @"element");
+                if (elem && [NSStringFromClass([elem class]) containsString:@"Author"]) {
+                    UILabel *lbl = (UILabel *)DKInsFindViewOfClass(row, UILabel.class, 6);
+                    NSString *txt = [lbl.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                    if ([txt hasPrefix:@"@"]) txt = [txt substringFromIndex:1];
+                    if (txt.length) { snap.authorName = txt; break; }
+                }
+            }
+        }
+    }
     snap.authorUID = DKInsSafeString(author, @"userID") ?: DKInsSafeString(author, @"uid");
     snap.avatarURL = DKInsExtractURLString(DKInsSafeValue(author, @"avatarThumb"))
         ?: DKInsExtractURLString(DKInsSafeValue(author, @"avatarMedium"))

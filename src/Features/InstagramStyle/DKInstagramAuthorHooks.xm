@@ -13,6 +13,7 @@
 #import "DKInstagramStyle.h"
 #import "DKInstagramAuthorView.h"
 #import "DKInstagramRuntimeBridge.h"
+#import "DKProgressOffset.h"
 #import "DKSmartCleanChrome.h"
 #import "DKViewAdjust.h"
 #import "DKUtils.h"
@@ -69,18 +70,25 @@ static void DKInsLayoutAuthorView(AWEPlayInteractionViewController *vc, DKInstag
     CGFloat maxW = MAX(180.0, rightEdge - leftX);
 
     // 底部基准与原生左栈贴齐（自动避让进度条与底部相关栏目），若左栈尚未布局则贴近容器底边。
+    // 注意：leftStack.frame 已包含 DKProgressOffset 施加的 Dock 位移，因此作者卡可随动态 Dock 同步平移。
     CGFloat bottomY = h - 18.0;
-    if (leftStack && CGRectGetMaxY(leftStack.frame) > h * 0.45 && CGRectGetMaxY(leftStack.frame) <= h) {
-        bottomY = CGRectGetMaxY(leftStack.frame);
+    if (leftStack && !leftStack.isHidden && CGRectGetHeight(leftStack.bounds) > 4.0
+        && CGRectGetMaxY(leftStack.frame) > h * 0.35 && CGRectGetMaxY(leftStack.frame) <= h + 40.0) {
+        bottomY = CGRectGetMaxY(leftStack.frame) - 4.0;
     } else if (root.window && h >= CGRectGetHeight(root.window.bounds) - 2.0) {
         CGFloat safeBot = root.safeAreaInsets.bottom;
         if (safeBot < 1.0) safeBot = root.window.safeAreaInsets.bottom;
         bottomY = h - safeBot - 78.0;
     }
 
-    // 与智能纯净模式 / 清屏模式保持完全同步
-    BOOL chromeHidden = (leftStack && (leftStack.isHidden || leftStack.alpha < 0.05 || DKSmartCleanChromeIsHidden(leftStack)));
-    card.hidden = chromeHidden;
+    // 与智能纯净模式 / 清屏模式保持完全同步：
+    // 必须读取 DKAdjustLayoutAlpha(leftStack)（原生逻辑透明度），绝不能读原始 leftStack.alpha，
+    // 因为本模块自身通过 DKAdjustPresentationAlphaForOwner(leftStack, kDKInsAuthorOwner, 0.0) 将其置零！
+    BOOL hostHidden = root.isHidden || root.alpha < 0.05;
+    BOOL leftHidden = (leftStack && (leftStack.isHidden
+                                     || DKAdjustLayoutAlpha(leftStack) < 0.05
+                                     || DKSmartCleanChromeIsHidden(leftStack)));
+    card.hidden = hostHidden || leftHidden;
 
     CGFloat cardH = [card preferredHeightForWidth:maxW];
     CGFloat y = MAX(120.0, bottomY - cardH);
@@ -88,6 +96,13 @@ static void DKInsLayoutAuthorView(AWEPlayInteractionViewController *vc, DKInstag
     if (!CGRectEqualToRect(card.frame, target)) {
         card.frame = target;
     }
+}
+
+void DKInstagramAuthorSyncLayoutForPage(UIViewController *page) {
+    if (!DKInstagramAuthorOverlayActive() || ![page isKindOfClass:%c(AWEPlayInteractionViewController)]) return;
+    AWEPlayInteractionViewController *vc = (AWEPlayInteractionViewController *)page;
+    DKInstagramAuthorView *card = objc_getAssociatedObject(vc, &kDKInsAuthorViewKey);
+    if (card) DKInsLayoutAuthorView(vc, card);
 }
 
 static void DKInsPopulateAuthorView(AWEPlayInteractionViewController *vc, DKInstagramAuthorView *card) {
@@ -258,6 +273,9 @@ void DKInstagramAuthorOverlayRefresh(void) {
 
 %ctor {
     %init;
+    DKProgressOffsetRegisterSyncObserver(^(UIViewController *page) {
+        DKInstagramAuthorSyncLayoutForPage(page);
+    });
     Class feedCls = NSClassFromString(@"AWEFeedTableViewController");
     if (feedCls && class_getInstanceMethod(feedCls, NSSelectorFromString(@"didFinishUnFollowUser:status:error:"))) {
         %init(DKInsFollowSyncHooks);

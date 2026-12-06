@@ -36,6 +36,12 @@ NSString *DKInsDirectUnreadBadgeValue(void);
 DKInsBottomTab DKInsCurrentActiveBottomTab(void);
 DKInsTopNavTab DKInsCurrentActiveTopNavTab(void);
 
+/// 首页容器当前是否正停留在「推荐 / Reels」频道（不含关注/商城/热点等非 Reels 频道）。
+BOOL DKInsFeedIsOnReelsChannel(void);
+
+/// 首页非 Reels 频道（如关注/商城/热点）的真实原生标题，供 Home 顶栏居中展示。
+NSString *DKInsCurrentHomeChannelTitle(void);
+
 #pragma mark - 顶部导航与底部五栏真实路由
 
 BOOL DKInsRouteTriggerPublish(void);

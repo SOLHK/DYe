@@ -24,6 +24,10 @@ void DKProgressOffsetRefreshDock(void);
 void DKProgressOffsetFlushDeferredLayout(void);
 /// 空闲预热相邻离屏作品页的文字测量（测试与空闲主循环共用）。
 NSUInteger DKProgressOffsetPrewarmIdleNow(NSUInteger maxCount);
+/// 交互页即将展示前同步对齐动态 Dock 轨道与文案，消除入屏首帧跳动。
+void DKProgressOffsetPreparePageBeforeDisplay(UIViewController *page);
+/// 注册动态 Dock 文本位姿更新后的观察者（供 Instagram 作者卡等叠加层随左栈同步平移）。
+void DKProgressOffsetRegisterSyncObserver(void (^observer)(UIViewController *page));
 /// 紧凑 Dock 下方原生 HUD 范围外的触摸，转给同一页的真实控件。
 UIView *DKProgressOffsetDockHitTest(UIView *bar, CGPoint point, UIEvent *event);
 

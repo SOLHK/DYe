@@ -412,10 +412,14 @@ static void DKInsConfigureHighFPS(CAAnimation *anim) {
 }
 
 + (UIImage *)dockIconImageForKind:(DKInstagramDockIconKind)kind selected:(BOOL)selected side:(CGFloat)side {
+    return [self dockIconImageForKind:kind selected:selected lightInk:YES side:side];
+}
+
++ (UIImage *)dockIconImageForKind:(DKInstagramDockIconKind)kind selected:(BOOL)selected lightInk:(BOOL)lightInk side:(CGFloat)side {
     static NSCache<NSString *, UIImage *> *cache;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ cache = [NSCache new]; });
-    NSString *key = [NSString stringWithFormat:@"%ld|%d|%.1f", (long)kind, selected ? 1 : 0, side];
+    NSString *key = [NSString stringWithFormat:@"%ld|%d|%d|%.1f", (long)kind, selected ? 1 : 0, lightInk ? 1 : 0, side];
     UIImage *cached = [cache objectForKey:key];
     if (cached) return cached;
 
@@ -427,9 +431,15 @@ static void DKInsConfigureHighFPS(CAAnimation *anim) {
             CGContextScaleCTM(c, side / 24.0, side / 24.0);
             CGContextSetLineCap(c, kCGLineCapRound);
             CGContextSetLineJoin(c, kCGLineJoinRound);
-            CGFloat alpha = selected ? 1.0 : 0.90;
-            CGContextSetRGBStrokeColor(c, 1.0, 1.0, 1.0, alpha);
-            CGContextSetRGBFillColor(c, 1.0, 1.0, 1.0, alpha);
+            if (lightInk) {
+                CGFloat alpha = selected ? 1.0 : 0.90;
+                CGContextSetRGBStrokeColor(c, 1.0, 1.0, 1.0, alpha);
+                CGContextSetRGBFillColor(c, 1.0, 1.0, 1.0, alpha);
+            } else {
+                CGFloat alpha = selected ? 1.0 : 0.84;
+                CGContextSetRGBStrokeColor(c, 18.0 / 255.0, 20.0 / 255.0, 26.0 / 255.0, alpha);
+                CGContextSetRGBFillColor(c, 18.0 / 255.0, 20.0 / 255.0, 26.0 / 255.0, alpha);
+            }
 
             switch (kind) {
                 case DKInstagramDockIconHome: {

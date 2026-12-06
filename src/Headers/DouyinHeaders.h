@@ -809,8 +809,22 @@
 
 @interface AWEFeedContainerViewController : UIViewController       // 首页容器：顶栏与下拉刷新
 @property (nonatomic, readonly, strong) AWEFeedTopBarContainer *topBarContainer;
+@property (nonatomic, strong) AWEFeedMultiTabSegmentedControl *segmentControl;
+@property (nonatomic, readonly, strong) UIViewController *currentViewController;
+@property (nonatomic, readonly, weak) UIViewController *currentFeedVC;
+@property (nonatomic, assign) long long currentIndex;
 @property (nonatomic, strong) UILabel *refreshLabelV2;             // 下拉刷新提示语
 @property (nonatomic, assign) BOOL isRefreshDragging;
+- (id)currentTabId;
+- (id)hpTopTabGetCurrentChannelID;
+- (id)currentTabReferString;
+- (BOOL)currentTabIsFeed;
+- (id)feedSegmentedControlGetTabIdWithIndex:(long long)index;
+- (id)referStringForIndex:(long long)index;
+- (void)hpSwitchToTab:(id)tabId callerId:(id)callerId;
+- (void)hpSwitchToTabWithIndex:(long long)index callerId:(id)callerId;
+- (void)hpSetSegmentControlAlpha:(double)alpha fromClass:(Class)cls selector:(SEL)sel;
+- (id)slidingViewController;
 @end
 
 @interface AWELeftSideBarEntranceView : UIView                     // 左侧栏入口（≡）

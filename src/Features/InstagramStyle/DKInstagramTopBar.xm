@@ -241,6 +241,8 @@ BOOL DKInstagramBottomDockActive(void) {
 @property (nonatomic, strong, readonly) DKInsTopPlusButton *plusButton;
 @property (nonatomic, strong, readonly) UIButton *reelsButton;
 @property (nonatomic, strong, readonly) UIButton *friendsButton;
+@property (nonatomic, strong, readonly) UILabel *homeTitleLabel;
+@property (nonatomic, copy) NSString *homeTitle; // 非空时居中展示当前 Home 频道名（如「关注」），为空时展示「Reels · 好友」
 @property (nonatomic, assign) DKInsTopNavTab selectedTab;
 @property (nonatomic, assign) BOOL lightTheme;
 @property (nonatomic, assign) BOOL showPlus;
@@ -265,6 +267,15 @@ BOOL DKInstagramBottomDockActive(void) {
         _friendsButton = [self makeTabButtonWithTitle:@"好友" tag:DKInsTopNavTabFriends];
         [self addSubview:_reelsButton];
         [self addSubview:_friendsButton];
+
+        _homeTitleLabel = [[UILabel alloc] init];
+        _homeTitleLabel.textAlignment = NSTextAlignmentCenter;
+        _homeTitleLabel.userInteractionEnabled = NO;
+        _homeTitleLabel.hidden = YES;
+        _homeTitleLabel.layer.shadowColor = UIColor.blackColor.CGColor;
+        _homeTitleLabel.layer.shadowOffset = CGSizeMake(0.0, 1.0);
+        _homeTitleLabel.layer.shadowRadius = 2.6;
+        [self addSubview:_homeTitleLabel];
 
         _selectedTab = DKInsTopNavTabReels;
         _showPlus = YES;
@@ -311,10 +322,24 @@ BOOL DKInstagramBottomDockActive(void) {
     _plusButton.hidden = !showPlus;
 }
 
+- (void)setHomeTitle:(NSString *)homeTitle {
+    if (_homeTitle == homeTitle || [_homeTitle isEqualToString:homeTitle]) return;
+    _homeTitle = [homeTitle copy];
+    _homeTitleLabel.text = _homeTitle;
+    [self syncModeVisibility];
+    [self setNeedsLayout];
+}
+
 - (void)setShowTabs:(BOOL)showTabs {
     _showTabs = showTabs;
-    _reelsButton.hidden = !showTabs;
-    _friendsButton.hidden = !showTabs;
+    [self syncModeVisibility];
+}
+
+- (void)syncModeVisibility {
+    BOOL hasHomeTitle = (_showTabs && _homeTitle.length > 0);
+    _homeTitleLabel.hidden = !hasHomeTitle;
+    _reelsButton.hidden = (!_showTabs || hasHomeTitle);
+    _friendsButton.hidden = (!_showTabs || hasHomeTitle);
 }
 
 - (void)updateTabTypography {
@@ -335,6 +360,10 @@ BOOL DKInstagramBottomDockActive(void) {
     _friendsButton.titleLabel.font = reelsActive ? normalFont : selectedFont;
     [_friendsButton setTitleColor:(reelsActive ? mutedColor : activeColor) forState:UIControlStateNormal];
     _friendsButton.titleLabel.layer.shadowOpacity = _lightTheme ? 0.0f : (reelsActive ? 0.24f : 0.38f);
+
+    _homeTitleLabel.font = selectedFont;
+    _homeTitleLabel.textColor = activeColor;
+    _homeTitleLabel.layer.shadowOpacity = _lightTheme ? 0.0f : 0.38f;
 }
 
 - (void)layoutSubviews {
@@ -357,6 +386,12 @@ BOOL DKInstagramBottomDockActive(void) {
     // 左到右固定顺序：Reels -> 好友
     _reelsButton.frame = CGRectMake(startX, 0.0, rW, h);
     _friendsButton.frame = CGRectMake(startX + rW + kDKInsTopNavGap, 0.0, fW, h);
+
+    if (_homeTitle.length > 0) {
+        CGSize hSz = [_homeTitleLabel sizeThatFits:CGSizeMake(MAX(80.0, w - 120.0), h)];
+        CGFloat hW = ceil(hSz.width) + 8.0;
+        _homeTitleLabel.frame = CGRectMake(floor((w - hW) * 0.5), 0.0, hW, h);
+    }
 }
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
@@ -364,7 +399,7 @@ BOOL DKInstagramBottomDockActive(void) {
     if (_showPlus && !_plusButton.isHidden && CGRectContainsPoint(CGRectInset(_plusButton.frame, -6.0, -6.0), point)) {
         return _plusButton;
     }
-    if (_showTabs) {
+    if (_showTabs && _homeTitle.length == 0) {
         if (CGRectContainsPoint(CGRectInset(_reelsButton.frame, -6.0, -4.0), point)) return _reelsButton;
         if (CGRectContainsPoint(CGRectInset(_friendsButton.frame, -6.0, -4.0), point)) return _friendsButton;
     }
@@ -635,16 +670,53 @@ void DKInstagramTopBarReconcileIdle(BOOL hasActivePan) {
     }
 }
 
+static void DKInsSuppressNativeTopControl(UIView *view, BOOL suppress) {
+    if (!view) return;
+    if (suppress) {
+        // 三重防叠字屏障：0 透明度 CALayer.mask（完全免疫宿主 setAlpha:1.0 重写）+ 独立透明度通道 + 触摸穿透
+        DKAdjustFade(view, 0.0, CGSizeMake(64.0, 24.0));
+        DKAdjustPresentationAlphaForOwner(view, kDKInsTopFadeOwner, 0.0);
+        DKSmartCleanSetPassthroughForOwner(view, kDKInsTopFadeOwner, YES);
+    } else {
+        DKAdjustFade(view, 1.0, CGSizeZero);
+        DKAdjustPresentationAlphaForOwner(view, kDKInsTopFadeOwner, 1.0);
+        DKSmartCleanSetPassthroughForOwner(view, kDKInsTopFadeOwner, NO);
+    }
+}
+
 void DKInstagramTopBarSyncSelection(DKInsTopNavTab tab) {
     gInsSelectedTopTab = tab;
+    BOOL onReelsChannel = DKInsFeedIsOnReelsChannel();
+    NSString *homeTitle = onReelsChannel ? nil : DKInsCurrentHomeChannelTitle();
     for (AWEFeedTopBarContainer *c in gInsContainers.allObjects) {
         DKInsTopNavBarView *nav = objc_getAssociatedObject(c, &kDKInsTopNavOverlayKey);
         nav.selectedTab = tab;
+        nav.homeTitle = homeTitle;
     }
     for (UIViewController *vc in gInsFriendContainers.allObjects) {
         DKInsTopNavBarView *nav = vc.isViewLoaded
             ? objc_getAssociatedObject(vc.view, &kDKInsFriendNavOverlayKey) : nil;
         nav.selectedTab = tab;
+        nav.homeTitle = nil;
+    }
+}
+
+void DKInstagramTopBarSyncChannelState(void) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ DKInstagramTopBarSyncChannelState(); });
+        return;
+    }
+    BOOL onReelsChannel = DKInsFeedIsOnReelsChannel();
+    NSString *homeTitle = onReelsChannel ? nil : DKInsCurrentHomeChannelTitle();
+    for (AWEFeedTopBarContainer *c in gInsContainers.allObjects) {
+        DKInsTopNavBarView *nav = objc_getAssociatedObject(c, &kDKInsTopNavOverlayKey);
+        if (nav) {
+            nav.homeTitle = homeTitle;
+            if (onReelsChannel) nav.selectedTab = DKInsTopNavTabReels;
+        }
+        if (DKInstagramTopBarLayoutActive()) {
+            DKInsSuppressNativeTopControl(c.segmentControlView, YES);
+        }
     }
 }
 
@@ -717,13 +789,9 @@ static void DKInsSyncHomeTopBar(AWEFeedTopBarContainer *container) {
 
     if (wantLayout) {
         DKTopBarGlassTeardownIfNeeded(container);
-        if (control) {
-            DKAdjustPresentationAlphaForOwner(control, kDKInsTopFadeOwner, 0.0);
-            DKSmartCleanSetPassthroughForOwner(control, kDKInsTopFadeOwner, YES);
-        }
+        DKInsSuppressNativeTopControl(control, YES);
     } else if (control) {
-        DKAdjustPresentationAlphaForOwner(control, kDKInsTopFadeOwner, 1.0);
-        DKSmartCleanSetPassthroughForOwner(control, kDKInsTopFadeOwner, NO);
+        DKInsSuppressNativeTopControl(control, NO);
     }
 
     DKInsTopNavBarView *nav = objc_getAssociatedObject(container, &kDKInsTopNavOverlayKey);
@@ -742,6 +810,7 @@ static void DKInsSyncHomeTopBar(AWEFeedTopBarContainer *container) {
         nav.showPlus = wantPlus;
         nav.showTabs = wantLayout;
         nav.selectedTab = DKInsTopNavTabReels;
+        nav.homeTitle = DKInsFeedIsOnReelsChannel() ? nil : DKInsCurrentHomeChannelTitle();
         nav.lightTheme = control ? control.isLightTheme : NO;
         nav.hidden = NO;
     } else if (nav) {
@@ -788,25 +857,8 @@ static void DKInsSyncFriendsTopBar(UIViewController *afdVC) {
     @try { nativeSeg = [afdVC valueForKey:@"familiarSegmentControl"]; } @catch (__unused NSException *e) {}
     if (![nativeSeg isKindOfClass:UIView.class]) nativeSeg = nil;
 
-    if (wantLayout) {
-        if (nativeNav) {
-            DKAdjustPresentationAlphaForOwner(nativeNav, kDKInsTopFadeOwner, 0.0);
-            DKSmartCleanSetPassthroughForOwner(nativeNav, kDKInsTopFadeOwner, YES);
-        }
-        if (nativeSeg) {
-            DKAdjustPresentationAlphaForOwner(nativeSeg, kDKInsTopFadeOwner, 0.0);
-            DKSmartCleanSetPassthroughForOwner(nativeSeg, kDKInsTopFadeOwner, YES);
-        }
-    } else {
-        if (nativeNav) {
-            DKAdjustPresentationAlphaForOwner(nativeNav, kDKInsTopFadeOwner, 1.0);
-            DKSmartCleanSetPassthroughForOwner(nativeNav, kDKInsTopFadeOwner, NO);
-        }
-        if (nativeSeg) {
-            DKAdjustPresentationAlphaForOwner(nativeSeg, kDKInsTopFadeOwner, 1.0);
-            DKSmartCleanSetPassthroughForOwner(nativeSeg, kDKInsTopFadeOwner, NO);
-        }
-    }
+    DKInsSuppressNativeTopControl(nativeNav, wantLayout);
+    DKInsSuppressNativeTopControl(nativeSeg, wantLayout);
 
     DKInsTopNavBarView *nav = objc_getAssociatedObject(root, &kDKInsFriendNavOverlayKey);
     if (wantOverlay) {
@@ -947,6 +999,34 @@ NSString *DKInstagramStyleStatus(void) {
 
 %hook AWEFeedMultiTabSegmentedControl
 
+- (void)setAlpha:(CGFloat)alpha {
+    if (DKInstagramTopBarLayoutActive()) {
+        %orig(0.0);
+        DKAdjustFade(self, 0.0, CGSizeMake(64.0, 24.0));
+        return;
+    }
+    %orig;
+}
+
+- (void)layoutSubviews {
+    %orig;
+    if (DKInstagramTopBarLayoutActive()) {
+        DKInsSuppressNativeTopControl(self, YES);
+    }
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window && DKInstagramTopBarLayoutActive()) {
+        DKInsSuppressNativeTopControl(self, YES);
+    }
+}
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    if (DKInstagramTopBarLayoutActive()) return nil;
+    return %orig;
+}
+
 - (void)setIsLightTheme:(BOOL)isLightTheme {
     BOOL changed = self.isLightTheme != isLightTheme;
     %orig;
@@ -963,6 +1043,47 @@ NSString *DKInstagramStyleStatus(void) {
 %end
 
 %hook AWEFeedContainerViewController
+
+- (void)hpSetSegmentControlAlpha:(double)alpha fromClass:(Class)cls selector:(SEL)sel {
+    if (DKInstagramTopBarLayoutActive()) {
+        %orig(0.0, cls, sel);
+        DKInsSuppressNativeTopControl(self.topBarContainer.segmentControlView, YES);
+        return;
+    }
+    %orig;
+}
+
+- (void)hpSwitchToTab:(id)tabId callerId:(id)callerId {
+    %orig;
+    if (DKInstagramStyleEnabled()) {
+        DKInstagramTopBarSyncChannelState();
+        DKInstagramDockSyncSelection();
+    }
+}
+
+- (void)hpSwitchToTabWithIndex:(long long)index callerId:(id)callerId {
+    %orig;
+    if (DKInstagramStyleEnabled()) {
+        DKInstagramTopBarSyncChannelState();
+        DKInstagramDockSyncSelection();
+    }
+}
+
+- (void)slidingViewController:(id)sliding didFinishTransitionFromPreviousIndex:(long long)prev currentIndex:(long long)cur {
+    %orig;
+    if (DKInstagramStyleEnabled()) {
+        DKInstagramTopBarSyncChannelState();
+        DKInstagramDockSyncSelection();
+    }
+}
+
+- (void)slidingViewController:(id)sliding didScrollToIndex:(long long)index preIndex:(long long)preIndex {
+    %orig;
+    if (DKInstagramStyleEnabled()) {
+        DKInstagramTopBarSyncChannelState();
+        DKInstagramDockSyncSelection();
+    }
+}
 
 - (void)hideFeedTopBarWithTransform:(CGAffineTransform)transform alpha:(double)alpha {
     if (self.isRefreshDragging && DKInstagramTopBarAutoHideActive()) {

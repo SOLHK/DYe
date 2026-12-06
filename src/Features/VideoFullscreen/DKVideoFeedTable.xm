@@ -6,6 +6,7 @@
 #import "DKVideoFullscreen.h"
 #import "DKInstagramStyle.h"
 #import "DKGlassTabBar.h"
+#import "DKProgressOffset.h"
 #import "DKFeedImmersionGeometry.h"
 #import "DouyinHeaders.h"
 #import <objc/runtime.h>
@@ -434,6 +435,7 @@ static void DKPinFeedHUDAndLayoutBeforeDisplay(UIView *view) {
     DKPinFeedHUDAndLayoutBeforeDisplay(self.viewIfLoaded);
     %orig;
     DKPinFeedHUDAndLayoutBeforeDisplay(self.viewIfLoaded);
+    DKProgressOffsetPreparePageBeforeDisplay(self);
 }
 
 - (void)viewWillLayoutSubviews {
@@ -456,6 +458,7 @@ static void DKPinFeedHUDAndLayoutBeforeDisplay(UIView *view) {
     DKPinFeedHUDAndLayoutBeforeDisplay(self.viewIfLoaded);
     %orig;
     DKPinFeedHUDAndLayoutBeforeDisplay(self.viewIfLoaded);
+    DKProgressOffsetPreparePageBeforeDisplay(self);
 }
 
 %end
