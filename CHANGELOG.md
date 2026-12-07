@@ -1,5 +1,23 @@
 # 更新日志
 
+## 2.0.3beta7
+
+- **修复 INS 第六键（`=`）底部操作面板全部功能失效（`DKInstagramRuntimeBridge.m`、`DKInstagramRightRail.xm`、`DKFeedMenuNoPanel.xm`、`DKFeedMenuClean.xm`）**：
+  - 修复原声音频头「去听音乐」因抖音 41.x 空桩 `enterMusicDetail:nil` 导致点击无反应的问题，改为优先命中真实 `AWEMusicCoverButton` / 音乐视图 / 音乐元素控制器及 `AWERouter` 音频路由；
+  - 「拍同款」接入 `AWERouter` 原生同款拍摄路由并无缝回落真实音乐详情页；
+  - 「合拍和拼接」「听抖音」「不感兴趣」「举报」与右侧转发按钮全部升级为**无痕原生面板业务 VM 分发**（临时放行「长按不弹出面板」并在精简过滤前捕获真实 `duet` / `bg_play` / `dislike` / `report` / `familiar_recommend` VM 静默执行，配合 `AWELongPressPanelManager` 零动画回调透传），彻底解决点击无反应；
+  - 「播放与更多选项」改由原生 `[interactionVC showDislikeOnVideo]` 驱动并放行禁弹限制，确保任何设置下都能拉起完整原生菜单。
+- **修复磨砂/浅色评论区 INS 展开文案头白字看不清，升级评论区大弧度倒角与下拉关闭小白条（`DKInstagramAuthorHooks.xm`、`DKInstagramCommentCaptionHeaderView.m`、`DKCommentGlass.xm`）**：
+  - 评论区明暗判定改为优先采样原生评论文字真实墨色（不再被透明玻璃底色和系统深色 `windowScene` 误导），浅色/液态玻璃评论区下作者名、文案、`#话题`与发布日期全部以清晰深黑色呈现；
+  - INS 风格半屏评论区升级为 Instagram 同款 `30pt` 连续大弧度顶部倒角（同步适配液态玻璃圆角），顶部居中新增可下拉拖动关闭评论区的小白条（联动原生关闭按钮无痕退场与复原）。
+- **新增 iPad 底栏三项独立隐藏开关（`DKGlassPadElements.xm`、`DKSettingsLock.m`、`DKSettingsLayout.m`）**：
+  - 在「界面精简 › iPad 底栏控制」新增「隐藏 iPad 自动连播按钮」「隐藏 iPad 弹幕开关按钮」「隐藏 iPad 倍速按钮」三个独立开关，兼容液态玻璃与原生 iPad 底栏，开关即时生效自动重排。
+- **彻底根治点击暂停与继续播放时原生抖音暂停图标一闪而过（`DKInstagramPlayerControls.xm`）**：
+  - 为 `AWEAwemePlayVideoPauseIcon` 加装模型层 `0×0` 零透明 `CALayer.mask`（免疫宿主 `removeAllAnimations`）并在暂停/恢复/显隐方法 `%orig` 前后双端锚定，消除暂停与取消暂停瞬间的原生白三角闪烁。
+- **新增可选「底部模糊遮罩（不裁切视频）」与「底栏无底色（清透无灰底）」（`DKInstagramVideoLayout.xm`、`DKVideoGeometry.xm`、`DKVideoPageChrome.xm`、`DKInstagramDockView.{h,m}`、`DKInstagramDockHooks.xm`）**：
+  - 在「Instagram风」新增「底部模糊遮罩（不裁切视频）」开关：开启后保持原生未裁切视频比例（不再拉长放大到底栏背后，无额外黑边），在底栏区域基于 Accelerate vImage 渲染与当前视频底缘自然衔接的柔和同色模糊遮罩；
+  - 在「Instagram风 › 底部五栏导航」新增「底栏无底色（清透无灰底）」开关：可在现行 Instagram 灰黑底液态玻璃与 TikTok / SiriAI 同款无底色清透液态玻璃之间实时切换。
+
 ## 2.0.3beta6
 
 - **视频右侧转发按钮完整接入抖音原生转发链路（`DKInstagramRuntimeBridge.m`）**：

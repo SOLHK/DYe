@@ -19,6 +19,7 @@
 #import "DKProgressDockGeometry.h"
 #import "DKProgressOffset.h"
 #import "DKSmartCleanChrome.h"
+#import "DKVideoFullscreen.h"
 #import "DKViewAdjust.h"
 #import "DKUtils.h"
 #import "DouyinHeaders.h"
@@ -69,30 +70,383 @@ static CGFloat gInsLastStableRootHeight = 0.0;
 @end
 
 static DKInsCommentCaptionSession *gInsPendingCommentSession = nil;
+static NSHashTable<UIViewController *> *gInsActiveCommentVCs = nil;
 static char kDKInsCommentSessionKey;
 static char kDKInsCommentHeaderViewKey;
 static char kDKInsCommentAddedTopInsetKey;
 static char kDKInsCommentNativeTopInsetKey;
 static char kDKInsCommentApplyingInsetKey;
+static char kDKInsCommentGrabberKey;
+static char kDKInsCommentOrigRadiusKey;
+static char kDKInsCommentOrigCurveKey;
+static char kDKInsCommentOrigMaskedCornersKey;
+static char kDKInsCommentOrigMasksToBoundsKey;
+static char kDKInsCommentCornerAppliedKey;
 
-static BOOL DKInsCommentPanelUsesLightAppearance(UIView *view) {
-    if (!view) return NO;
-    // 检查评论容器或其父视图的真实非透明底色明度，精确适配暗黑/浅色/液态玻璃评论区。
-    for (UIView *v = view; v; v = v.superview) {
-        UIColor *bg = v.backgroundColor;
-        if (!bg) continue;
-        CGFloat r = 0, g = 0, b = 0, a = 0;
-        if ([bg getRed:&r green:&g blue:&b alpha:&a] && a >= 0.45) {
-            return (0.2126 * r + 0.7152 * g + 0.0722 * b) > 0.55;
+static NSString *const kDKInsCommentInnerVCClass =
+    @"AWECommentPanelContainerSwiftImpl.CommentContainerInnerViewController";
+static NSString *const kDKInsCommentInputContainerClass =
+    @"AWECommentInputViewSwiftImpl.CommentInputContainerView";
+static NSString *const kDKInsCommentCloseBarClass =
+    @"AWECommentPanelContainerSwiftImpl.CommentVCHeaderCloseBar";
+static const CGFloat kDKInsCommentSheetCornerRadius = 30.0;
+
+static BOOL DKInsExtractNeutralLuminance(UIColor *color, UITraitCollection *traits, CGFloat *lumOut) {
+    if (!color) return NO;
+    UIColor *resolved = traits ? [color resolvedColorWithTraitCollection:traits] : color;
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    if ([resolved getRed:&r green:&g blue:&b alpha:&a]) {
+        if (a < 0.45) return NO;
+        CGFloat mx = MAX(r, MAX(g, b));
+        CGFloat mn = MIN(r, MIN(g, b));
+        CGFloat sat = (mx > 1e-4) ? ((mx - mn) / mx) : 0.0;
+        if (sat > 0.28) return NO; // 跳过彩色高亮徽标/蓝色搜索词
+        if (lumOut) *lumOut = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        return YES;
+    }
+    CGFloat w = 0;
+    if ([resolved getWhite:&w alpha:&a]) {
+        if (a < 0.45) return NO;
+        if (lumOut) *lumOut = w;
+        return YES;
+    }
+    return NO;
+}
+
+static BOOL DKInsCommentPanelUsesLightAppearance(UIView *commentRoot, UIView *scroll) {
+    UIView *scope = commentRoot ?: scroll;
+    if (!scope) return YES;
+
+    // 1. 最可靠判据：采样评论面板内抖音原生文字的实际墨色（液态玻璃下背景被清透明，且 windowScene 可能是深色但抖音评论本身是浅色黑字！）
+    NSUInteger darkInkCount = 0;
+    NSUInteger lightInkCount = 0;
+    UITraitCollection *traits = scope.traitCollection;
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:scope];
+    NSUInteger visited = 0;
+    while (queue.count > 0 && visited < 220 && (darkInkCount + lightInkCount) < 12) {
+        UIView *cur = queue.firstObject;
+        [queue removeObjectAtIndex:0];
+        visited++;
+        if (!cur || cur.isHidden || cur.alpha < 0.05) continue;
+        if ([cur isKindOfClass:DKInstagramCommentCaptionHeaderView.class]) continue;
+
+        UIColor *ink = nil;
+        if ([cur isKindOfClass:UILabel.class]) {
+            UILabel *lbl = (UILabel *)cur;
+            if (lbl.text.length > 0) ink = lbl.textColor;
+            else if (lbl.attributedText.length > 0) {
+                ink = [lbl.attributedText attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:NULL];
+            }
+        } else if ([cur respondsToSelector:@selector(attributedText)]) {
+            @try {
+                id attr = [cur valueForKey:@"attributedText"];
+                if ([attr isKindOfClass:NSAttributedString.class] && [(NSAttributedString *)attr length] > 0) {
+                    ink = [(NSAttributedString *)attr attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:NULL];
+                }
+            } @catch (__unused NSException *e) {}
         }
-        CGFloat w = 0;
-        if ([bg getWhite:&w alpha:&a] && a >= 0.45) {
-            return w > 0.55;
+        if (ink) {
+            CGFloat lum = 0.5;
+            if (DKInsExtractNeutralLuminance(ink, traits, &lum)) {
+                if (lum < 0.42) darkInkCount++;
+                else if (lum > 0.68) lightInkCount++;
+            }
+        }
+        for (UIView *sub in cur.subviews) {
+            [queue addObject:sub];
         }
     }
-    UIUserInterfaceStyle st = view.window.windowScene.traitCollection.userInterfaceStyle;
-    if (st == UIUserInterfaceStyleUnspecified) st = view.traitCollection.userInterfaceStyle;
-    return st == UIUserInterfaceStyleLight;
+    if (darkInkCount > 0 || lightInkCount > 0) {
+        return darkInkCount >= lightInkCount;
+    }
+
+    // 2. 次选：仅在评论面板内部检查不透明底色（止步于 commentRoot，绝不向上爬到暗色视频流）
+    for (UIView *v = scroll ?: scope; v; v = v.superview) {
+        UIColor *bg = v.backgroundColor;
+        if (bg) {
+            CGFloat r = 0, g = 0, b = 0, a = 0;
+            if ([bg getRed:&r green:&g blue:&b alpha:&a] && a >= 0.45) {
+                return (0.2126 * r + 0.7152 * g + 0.0722 * b) > 0.50;
+            }
+            CGFloat w = 0;
+            if ([bg getWhite:&w alpha:&a] && a >= 0.45) {
+                return w > 0.50;
+            }
+        }
+        if (v == commentRoot) break;
+    }
+
+    // 3. 兜底：取抖音自身容器的 traitCollection（抖音浅色皮肤把 window override 钉死浅色），不盲从 windowScene
+    return scope.traitCollection.userInterfaceStyle != UIUserInterfaceStyleDark;
+}
+
+static UIView *DKInsCommentInnerPanelView(UIViewController *commentVC) {
+    if (!commentVC || !commentVC.isViewLoaded) return nil;
+    UIViewController *inner = DKChildControllerNamed(commentVC, kDKInsCommentInnerVCClass);
+    if (inner.isViewLoaded && inner.view) return inner.view;
+    return nil;
+}
+
+static UIView *DKInsCommentInputContainerView(UIViewController *commentVC) {
+    if (!commentVC || !commentVC.isViewLoaded) return nil;
+    Class cls = NSClassFromString(kDKInsCommentInputContainerClass);
+    if (!cls) return nil;
+    for (UIView *sub in commentVC.view.subviews) {
+        if ([sub isKindOfClass:cls]) return sub;
+    }
+    return nil;
+}
+
+static BOOL DKInsDismissNativeCommentPanel(UIViewController *commentVC) {
+    if (!commentVC) return NO;
+    UIView *root = commentVC.viewIfLoaded;
+    // 1. 优先命中抖音原生评论关闭栏 CommentVCHeaderCloseBar 内的关闭按钮（同步触发原生退场与视频恢复）
+    Class closeBarCls = NSClassFromString(kDKInsCommentCloseBarClass);
+    if (closeBarCls && root) {
+        NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:root];
+        UIView *closeBar = nil;
+        NSUInteger visited = 0;
+        while (q.count > 0 && visited < 180) {
+            UIView *cur = q.firstObject;
+            [q removeObjectAtIndex:0];
+            visited++;
+            if ([cur isKindOfClass:closeBarCls]) { closeBar = cur; break; }
+            for (UIView *s in cur.subviews) [q addObject:s];
+        }
+        if (closeBar) {
+            UIButton *bestCloseBtn = nil;
+            CGFloat bestMaxX = -1.0;
+            NSMutableArray<UIView *> *bq = [NSMutableArray arrayWithObject:closeBar];
+            while (bq.count > 0) {
+                UIView *cur = bq.firstObject;
+                [bq removeObjectAtIndex:0];
+                if ([cur isKindOfClass:UIButton.class] && !cur.isHidden && cur.alpha > 0.01) {
+                    UIButton *b = (UIButton *)cur;
+                    NSString *a11y = (b.accessibilityLabel ?: @"").lowercaseString;
+                    if ([a11y containsString:@"关闭"] || [a11y containsString:@"close"]) {
+                        bestCloseBtn = b;
+                        break;
+                    }
+                    CGRect inBar = [b convertRect:b.bounds toView:closeBar];
+                    if (CGRectGetMaxX(inBar) > bestMaxX) {
+                        bestMaxX = CGRectGetMaxX(inBar);
+                        bestCloseBtn = b;
+                    }
+                }
+                for (UIView *s in cur.subviews) [bq addObject:s];
+            }
+            if (bestCloseBtn && DKInsInvokeNativeTapOnView(bestCloseBtn)) {
+                return YES;
+            }
+        }
+    }
+
+    // 2. 次选：调用评论控制器或内层控制器的原生关闭方法
+    UIViewController *inner = DKChildControllerNamed(commentVC, kDKInsCommentInnerVCClass);
+    for (id target in (inner ? @[ commentVC, inner ] : @[ commentVC ])) {
+        for (NSString *selName in @[
+            @"dismissWithAnimated:", @"dismissCommentVCWithAnimated:",
+            @"dismiss", @"dismissCommentVC", @"closeCommentPanel", @"hideCommentView",
+            @"onCloseButtonClicked:", @"closeButtonClicked:"
+        ]) {
+            SEL sel = NSSelectorFromString(selName);
+            if (![target respondsToSelector:sel]) continue;
+            NSMethodSignature *sig = [target methodSignatureForSelector:sel];
+            if (!sig) continue;
+            @try {
+                if (sig.numberOfArguments == 2) {
+                    ((void (*)(id, SEL))objc_msgSend)(target, sel);
+                    return YES;
+                } else if (sig.numberOfArguments == 3) {
+                    char t2 = [sig getArgumentTypeAtIndex:2][0];
+                    if (t2 == 'B' || t2 == 'c') {
+                        ((void (*)(id, SEL, BOOL))objc_msgSend)(target, sel, YES);
+                        return YES;
+                    } else if (t2 == '@') {
+                        ((void (*)(id, SEL, id))objc_msgSend)(target, sel, nil);
+                        return YES;
+                    }
+                }
+            } @catch (__unused NSException *e) {}
+        }
+    }
+
+    // 3. 兜底：若为系统 modal 弹出则直接 dismiss
+    if (commentVC.presentingViewController) {
+        [commentVC dismissViewControllerAnimated:YES completion:nil];
+        return YES;
+    }
+    return NO;
+}
+
+@interface DKInsCommentGrabberView : UIView <UIGestureRecognizerDelegate>
+@property (nonatomic, weak) UIViewController *commentVC;
+@property (nonatomic, weak) UIView *panelView;
+@end
+
+@implementation DKInsCommentGrabberView {
+    UIView *_pillView;
+    UIPanGestureRecognizer *_pan;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.backgroundColor = UIColor.clearColor;
+        self.clipsToBounds = NO;
+        self.userInteractionEnabled = YES;
+        self.accessibilityLabel = @"下拉关闭评论区";
+
+        _pillView = [[UIView alloc] initWithFrame:CGRectZero];
+        _pillView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.90];
+        _pillView.layer.cornerRadius = 2.0;
+        _pillView.layer.shadowColor = UIColor.blackColor.CGColor;
+        _pillView.layer.shadowOpacity = 0.28f;
+        _pillView.layer.shadowRadius = 1.6;
+        _pillView.layer.shadowOffset = CGSizeMake(0.0, 0.5);
+        _pillView.userInteractionEnabled = NO;
+        [self addSubview:_pillView];
+
+        _pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
+        _pan.delegate = self;
+        [self addGestureRecognizer:_pan];
+    }
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = CGRectGetWidth(self.bounds);
+    _pillView.frame = CGRectMake(floor((w - 38.0) * 0.5), 7.0, 38.0, 4.0);
+}
+
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
+    if (gestureRecognizer == _pan) {
+        CGPoint v = [_pan velocityInView:self.superview ?: self];
+        return fabs(v.y) >= fabs(v.x) * 0.6;
+    }
+    return YES;
+}
+
+- (void)handlePan:(UIPanGestureRecognizer *)pan {
+    UIViewController *vc = self.commentVC;
+    UIView *panel = self.panelView;
+    UIView *host = vc.viewIfLoaded ?: panel.superview;
+    if (!vc || !panel || !host) return;
+    UIView *inputBar = DKInsCommentInputContainerView(vc);
+
+    CGFloat ty = MAX(0.0, [pan translationInView:host].y);
+    if (pan.state == UIGestureRecognizerStateBegan || pan.state == UIGestureRecognizerStateChanged) {
+        CGAffineTransform t = CGAffineTransformMakeTranslation(0.0, ty);
+        panel.transform = t;
+        if (inputBar && inputBar.superview == vc.viewIfLoaded && !inputBar.isHidden) {
+            inputBar.transform = t;
+        }
+    } else if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
+        CGFloat vy = [pan velocityInView:host].y;
+        BOOL shouldClose = (pan.state == UIGestureRecognizerStateEnded) && (ty > 70.0 || vy > 460.0);
+        if (shouldClose) {
+            CGFloat drop = MAX(220.0, CGRectGetHeight(panel.bounds));
+            [UIView animateWithDuration:0.18 delay:0.0 options:UIViewAnimationOptionCurveEaseIn animations:^{
+                CGAffineTransform t = CGAffineTransformMakeTranslation(0.0, drop);
+                panel.transform = t;
+                if (inputBar && inputBar.superview == vc.viewIfLoaded) inputBar.transform = t;
+            } completion:^(__unused BOOL finished) {
+                panel.transform = CGAffineTransformIdentity;
+                if (inputBar) inputBar.transform = CGAffineTransformIdentity;
+                DKInsDismissNativeCommentPanel(vc);
+            }];
+        } else {
+            [UIView animateWithDuration:0.30 delay:0.0 usingSpringWithDamping:0.84 initialSpringVelocity:0.3
+                                options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                             animations:^{
+                panel.transform = CGAffineTransformIdentity;
+                if (inputBar) inputBar.transform = CGAffineTransformIdentity;
+            } completion:nil];
+        }
+    }
+}
+
+@end
+
+static void DKInsRestoreCommentSheetChrome(UIViewController *commentVC) {
+    if (!commentVC) return;
+    DKInsCommentGrabberView *grabber = objc_getAssociatedObject(commentVC, &kDKInsCommentGrabberKey);
+    if (grabber) {
+        [grabber removeFromSuperview];
+        objc_setAssociatedObject(commentVC, &kDKInsCommentGrabberKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    UIView *panel = DKInsCommentInnerPanelView(commentVC);
+    if (panel) {
+        if (!CGAffineTransformIsIdentity(panel.transform)) {
+            panel.transform = CGAffineTransformIdentity;
+        }
+        if ([objc_getAssociatedObject(panel, &kDKInsCommentCornerAppliedKey) boolValue]) {
+            NSNumber *r = objc_getAssociatedObject(panel, &kDKInsCommentOrigRadiusKey);
+            CALayerCornerCurve curve = objc_getAssociatedObject(panel, &kDKInsCommentOrigCurveKey);
+            NSNumber *mc = objc_getAssociatedObject(panel, &kDKInsCommentOrigMaskedCornersKey);
+            NSNumber *mtb = objc_getAssociatedObject(panel, &kDKInsCommentOrigMasksToBoundsKey);
+            if (r) panel.layer.cornerRadius = r.doubleValue;
+            if ([curve isKindOfClass:NSString.class] && curve.length) panel.layer.cornerCurve = curve;
+            if (mc) panel.layer.maskedCorners = (CACornerMask)mc.unsignedIntegerValue;
+            if (mtb) panel.layer.masksToBounds = mtb.boolValue;
+            objc_setAssociatedObject(panel, &kDKInsCommentCornerAppliedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+    UIView *inputBar = DKInsCommentInputContainerView(commentVC);
+    if (inputBar && !CGAffineTransformIsIdentity(inputBar.transform)) {
+        inputBar.transform = CGAffineTransformIdentity;
+    }
+}
+
+static void DKInsSyncCommentSheetChrome(UIViewController *commentVC) {
+    if (!commentVC || !commentVC.isViewLoaded) return;
+    if (!gInsActiveCommentVCs) gInsActiveCommentVCs = [NSHashTable weakObjectsHashTable];
+    [gInsActiveCommentVCs addObject:commentVC];
+
+    UIView *panel = DKInsCommentInnerPanelView(commentVC);
+    if (!panel) return;
+
+    BOOL fullscreen = DKCommentFullPanelOnScreen();
+    if (!DKInstagramStyleEnabled() || fullscreen) {
+        DKInsRestoreCommentSheetChrome(commentVC);
+        return;
+    }
+
+    if (![objc_getAssociatedObject(panel, &kDKInsCommentCornerAppliedKey) boolValue]) {
+        objc_setAssociatedObject(panel, &kDKInsCommentOrigRadiusKey, @(panel.layer.cornerRadius), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(panel, &kDKInsCommentOrigCurveKey, panel.layer.cornerCurve ?: kCACornerCurveCircular, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        objc_setAssociatedObject(panel, &kDKInsCommentOrigMaskedCornersKey, @((NSUInteger)panel.layer.maskedCorners), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(panel, &kDKInsCommentOrigMasksToBoundsKey, @(panel.layer.masksToBounds), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(panel, &kDKInsCommentCornerAppliedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (fabs(panel.layer.cornerRadius - kDKInsCommentSheetCornerRadius) > 0.25) {
+        panel.layer.cornerRadius = kDKInsCommentSheetCornerRadius;
+    }
+    panel.layer.cornerCurve = kCACornerCurveContinuous;
+    panel.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+    panel.layer.masksToBounds = YES;
+
+    DKInsCommentGrabberView *grabber = objc_getAssociatedObject(commentVC, &kDKInsCommentGrabberKey);
+    if (!grabber) {
+        grabber = [[DKInsCommentGrabberView alloc] initWithFrame:CGRectZero];
+        objc_setAssociatedObject(commentVC, &kDKInsCommentGrabberKey, grabber, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    grabber.commentVC = commentVC;
+    grabber.panelView = panel;
+    if (grabber.superview != panel) {
+        [panel addSubview:grabber];
+    } else if (panel.subviews.lastObject != grabber) {
+        [panel bringSubviewToFront:grabber];
+    }
+    CGFloat panelW = CGRectGetWidth(panel.bounds);
+    if (panelW > 120.0) {
+        CGFloat grabW = MIN(132.0, panelW * 0.42);
+        CGRect target = CGRectMake(floor((panelW - grabW) * 0.5), 0.0, grabW, 24.0);
+        if (!CGRectEqualToRect(grabber.frame, target)) {
+            grabber.frame = target;
+        }
+    }
+    grabber.hidden = NO;
 }
 
 static UIScrollView *DKInsFindPrimaryCommentScrollView(UIView *root, NSUInteger depth) {
@@ -269,7 +623,7 @@ static void DKInsSyncCommentCaptionHeader(UIViewController *commentVC) {
         objc_setAssociatedObject(commentVC, &kDKInsCommentHeaderViewKey, header, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
-    header.lightAppearance = DKInsCommentPanelUsesLightAppearance(scroll);
+    header.lightAppearance = DKInsCommentPanelUsesLightAppearance(commentVC.view, scroll);
     header.showFollowButton = DKInstagramShowsFollowButton();
     if (header.superview != scroll) {
         [scroll addSubview:header];
@@ -285,6 +639,20 @@ static void DKInsSyncCommentCaptionHeader(UIViewController *commentVC) {
     session.mounted = YES;
     session.scrolledToHeader = YES;
     DKInsSetScrollTopInsetDelta(scroll, headerH, firstMount);
+
+    if (firstMount) {
+        __weak UIViewController *weakCVC = commentVC;
+        __weak DKInstagramCommentCaptionHeaderView *weakH = header;
+        __weak UIScrollView *weakS = scroll;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            UIViewController *cvc = weakCVC;
+            DKInstagramCommentCaptionHeaderView *h = weakH;
+            UIScrollView *s = weakS;
+            if (cvc && h && h.superview) {
+                h.lightAppearance = DKInsCommentPanelUsesLightAppearance(cvc.viewIfLoaded, s);
+            }
+        });
+    }
 }
 
 static void DKInsOpenExpandedCaptionWithComments(AWEPlayInteractionViewController *vc) {
@@ -770,6 +1138,9 @@ void DKInstagramAuthorOverlayRefresh(void) {
     for (AWEPlayInteractionViewController *vc in gInsAuthorVCs.allObjects) {
         DKInsSyncAuthorOverlay(vc, YES);
     }
+    for (UIViewController *cvc in gInsActiveCommentVCs.allObjects) {
+        DKInsSyncCommentSheetChrome(cvc);
+    }
 }
 
 #pragma mark - Hooks
@@ -947,27 +1318,31 @@ static void DKInsPreMaskStacksBeforeHostUpdate(AWEPlayInteractionViewController 
 %end
 %end
 
-// 图四：Instagram 展开文案 + 发布日期挂载到真实原生评论区列表顶部（随评论流自然滚动，关闭无痕清理）
+// 图三/图四：Instagram 评论区 30pt 大倒角 + 顶部下拉关闭小白条 + 列表顶部展开文案与发布日期头
 %group DKInsCommentCaptionHooks
 %hook AWECommentContainerViewController
 
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
+    DKInsSyncCommentSheetChrome(self);
     DKInsSyncCommentCaptionHeader(self);
 }
 
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
+    DKInsSyncCommentSheetChrome(self);
     DKInsSyncCommentCaptionHeader(self);
 }
 
 - (void)viewDidLayoutSubviews {
     %orig;
+    DKInsSyncCommentSheetChrome(self);
     DKInsSyncCommentCaptionHeader(self);
 }
 
 - (void)viewDidDisappear:(BOOL)animated {
     DKInsDetachCommentCaptionHeader(self);
+    DKInsRestoreCommentSheetChrome(self);
     %orig;
 }
 

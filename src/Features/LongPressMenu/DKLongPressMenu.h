@@ -61,6 +61,14 @@ void DKLongPressMenuRegisterFeedProvider(NSString *identifier, DKFeedLongPressIt
 /// 收集所有已登记提供者的插件扩展项及拼接签名。
 NSArray *DKLongPressMenuCollectFeedProviderItems(id aweme, id panel, NSString **signatureOut);
 
+/// 临时放行「长按不弹出长按面板」（供 INS 更多菜单主动拉起原生面板或静默执行原生业务项）。
+void DKFeedMenuNoPanelSetTemporaryBypass(BOOL bypass);
+BOOL DKFeedMenuNoPanelIsTemporarilyBypassed(void);
+
+/// 作品长按面板原始分组拦截回调：在长按精简过滤前执行，返回 YES 表示由拦截方静默接管本次面板。
+typedef BOOL (^DKFeedMenuRawGroupsInterceptor)(id tableVC, NSArray *rawGroups);
+void DKLongPressMenuRegisterRawGroupsInterceptor(DKFeedMenuRawGroupsInterceptor interceptor);
+
 #ifdef __cplusplus
 }
 #endif

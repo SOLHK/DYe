@@ -103,9 +103,27 @@ static NSArray *DKFeedMenuFilter(NSArray *groups) {
     return result;
 }
 
+static NSMutableArray<DKFeedMenuRawGroupsInterceptor> *gDKFeedMenuRawInterceptors = nil;
+
+void DKLongPressMenuRegisterRawGroupsInterceptor(DKFeedMenuRawGroupsInterceptor interceptor) {
+    if (!interceptor) return;
+    if (!gDKFeedMenuRawInterceptors) {
+        gDKFeedMenuRawInterceptors = [NSMutableArray array];
+    }
+    [gDKFeedMenuRawInterceptors addObject:[interceptor copy]];
+}
+
 %hook AWELongPressPanelTableViewController
 
 - (void)setDataArray:(NSArray *)dataArray {
+    if ([dataArray isKindOfClass:NSArray.class] && dataArray.count > 0 && gDKFeedMenuRawInterceptors.count > 0) {
+        for (DKFeedMenuRawGroupsInterceptor interceptor in [gDKFeedMenuRawInterceptors copy]) {
+            if (interceptor(self, dataArray)) {
+                %orig(dataArray);
+                return;
+            }
+        }
+    }
     %orig(DKFeedMenuFilter(dataArray));
 }
 

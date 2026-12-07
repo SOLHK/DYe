@@ -21,6 +21,7 @@
 
 @property (nonatomic, readonly) DKInsBottomTab selectedTab;
 @property (nonatomic, assign) BOOL lightAppearance; // NO = 深色液态玻璃黑（视频流），YES = 浅色液态玻璃+深色图标（浅色消息/主页）
+@property (nonatomic, assign) BOOL noBackdrop;      // NO = INS 灰黑底色液态玻璃（默认），YES = TikTok / SiriAI 同款无底色清透液态玻璃
 @property (nonatomic, copy) void (^onSelectTab)(DKInsBottomTab tab);
 
 /// 更新当前选中的底栏标签（animated=YES 时执行平滑弹簧灰胶囊切换）。
@@ -28,6 +29,9 @@
 
 /// 切换深色/浅色液态玻璃外观（animated=YES 时平滑过渡玻璃染色与图标极性）。
 - (void)setLightAppearance:(BOOL)lightAppearance animated:(BOOL)animated;
+
+/// 切换 INS 灰黑底 vs TikTok/SiriAI 无底色清透液态玻璃。
+- (void)setNoBackdrop:(BOOL)noBackdrop animated:(BOOL)animated;
 
 /// 同步 Direct（消息）真实未读角标（nil = 无角标，@"" = 红点，@"2" / @"99+" = 数字角标）。
 - (void)setDirectBadgeValue:(NSString *)badgeValue;

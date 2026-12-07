@@ -494,7 +494,9 @@ static BOOL DKInsResumeRealPlayer(UIViewController *interactionVC) {
     return NO;
 }
 
-#pragma mark - 原生居中暂停图标抑制与还原（严禁重复显示两个播放按钮）
+#pragma mark - 原生居中暂停图标抑制与还原（严禁重复显示两个播放按钮或暂停/恢复瞬间闪现）
+
+static char kDKInsPauseIconMaskKey;
 
 static void DKInsApplyNativePauseIconHold(UIView *pauseIcon, BOOL hold) {
     if (!pauseIcon) return;
@@ -503,17 +505,56 @@ static void DKInsApplyNativePauseIconHold(UIView *pauseIcon, BOOL hold) {
     CALayer *layer = pauseIcon.layer;
     if (!layer) return;
     if (hold) {
+        // 1. 模型层 0×0 零透明 CALayer.mask：完全免疫宿主 [layer removeAllAnimations] 与 UIView 显隐动画，
+        //    彻底根治单击暂停与单击恢复播放时原生白色暂停三角一闪而过！
+        CALayer *mask = objc_getAssociatedObject(pauseIcon, &kDKInsPauseIconMaskKey);
+        if (!mask) {
+            mask = [CALayer layer];
+            mask.backgroundColor = UIColor.clearColor.CGColor;
+            mask.opacity = 0.0f;
+            mask.bounds = CGRectZero;
+            mask.frame = CGRectZero;
+            objc_setAssociatedObject(pauseIcon, &kDKInsPauseIconMaskKey, mask, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (layer.mask != mask) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            layer.mask = mask;
+            [CATransaction commit];
+        }
+        // 2. 合成层加法抑制双保险（kCAFillModeBoth 确保起止零空窗）
         if (![layer animationForKey:kDKInsPauseIconHoldAnimKey]) {
             CABasicAnimation *op = [CABasicAnimation animationWithKeyPath:@"opacity"];
             op.additive = YES;
             op.fromValue = op.toValue = @(-1.0);
             op.duration = 0.0;
-            op.fillMode = kCAFillModeForwards;
+            op.fillMode = kCAFillModeBoth;
             op.removedOnCompletion = NO;
             [layer addAnimation:op forKey:kDKInsPauseIconHoldAnimKey];
         }
     } else {
+        CALayer *mask = objc_getAssociatedObject(pauseIcon, &kDKInsPauseIconMaskKey);
+        if (mask && layer.mask == mask) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            layer.mask = nil;
+            [CATransaction commit];
+        }
+        objc_setAssociatedObject(pauseIcon, &kDKInsPauseIconMaskKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [layer removeAnimationForKey:kDKInsPauseIconHoldAnimKey];
+    }
+}
+
+static void DKInsHoldPauseIconOnMerge(id mergeVC) {
+    if (!mergeVC || !DKInstagramPlayerControlsActive()) return;
+    id icon = DKFilterObject(mergeVC, NSSelectorFromString(@"pauseIcon"));
+    if ([icon isKindOfClass:UIView.class]) {
+        DKInsApplyNativePauseIconHold((UIView *)icon, YES);
+    }
+    id leaf = DKFilterObject(mergeVC, NSSelectorFromString(@"playerViewController"));
+    id leafIcon = leaf ? DKFilterObject(leaf, NSSelectorFromString(@"pauseIcon")) : nil;
+    if ([leafIcon isKindOfClass:UIView.class]) {
+        DKInsApplyNativePauseIconHold((UIView *)leafIcon, YES);
     }
 }
 
@@ -859,6 +900,29 @@ NSString *DKInstagramPlayerControlsStatus(void) {
 %group DKInsPauseIconHooks
 %hook AWEAwemePlayVideoPauseIcon
 
+- (instancetype)init {
+    id r = %orig;
+    if (r && DKInstagramPlayerControlsActive()) {
+        DKInsApplyNativePauseIconHold(r, YES);
+    }
+    return r;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    id r = %orig;
+    if (r && DKInstagramPlayerControlsActive()) {
+        DKInsApplyNativePauseIconHold(r, YES);
+    }
+    return r;
+}
+
+- (void)didMoveToSuperview {
+    %orig;
+    if (self.superview) {
+        DKInsApplyNativePauseIconHold(self, DKInstagramPlayerControlsActive());
+    }
+}
+
 - (void)didMoveToWindow {
     %orig;
     if (self.window) {
@@ -866,9 +930,41 @@ NSString *DKInstagramPlayerControlsStatus(void) {
     }
 }
 
-- (void)playAnimationWithPaused:(BOOL)paused duration:(double)duration {
-    DKInsApplyNativePauseIconHold(self, DKInstagramPlayerControlsActive());
+- (void)layoutSubviews {
     %orig;
+    if (DKInstagramPlayerControlsActive()) {
+        DKInsApplyNativePauseIconHold(self, YES);
+    }
+}
+
+- (void)setAlpha:(CGFloat)alpha {
+    %orig;
+    if (DKInstagramPlayerControlsActive()) {
+        DKInsApplyNativePauseIconHold(self, YES);
+    }
+}
+
+- (void)setHidden:(BOOL)hidden {
+    %orig;
+    if (!hidden && DKInstagramPlayerControlsActive()) {
+        DKInsApplyNativePauseIconHold(self, YES);
+    }
+}
+
+- (void)setImage:(UIImage *)image {
+    %orig;
+    if (DKInstagramPlayerControlsActive()) {
+        DKInsApplyNativePauseIconHold(self, YES);
+    }
+}
+
+- (void)playAnimationWithPaused:(BOOL)paused duration:(double)duration {
+    BOOL hold = DKInstagramPlayerControlsActive();
+    DKInsApplyNativePauseIconHold(self, hold);
+    %orig;
+    // 宿主 %orig 内部会调用 removeAllAnimations 并重写图层动画，必须在 %orig 之后再次锚定 mask + hold，
+    // 彻底杜绝点击暂停与点击继续播放时原生暂停图标一闪而过！
+    DKInsApplyNativePauseIconHold(self, hold);
     UIViewController *inter = DKInsFindInteractionForPauseIcon(self);
     if (inter) {
         objc_setAssociatedObject(inter, &kDKInsCellUserPausedKey, @(paused), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -877,8 +973,10 @@ NSString *DKInstagramPlayerControlsStatus(void) {
 }
 
 - (void)playAnimationWithPaused:(BOOL)paused duration:(double)duration customPauseIcon:(id)customIcon {
-    DKInsApplyNativePauseIconHold(self, DKInstagramPlayerControlsActive());
+    BOOL hold = DKInstagramPlayerControlsActive();
+    DKInsApplyNativePauseIconHold(self, hold);
     %orig;
+    DKInsApplyNativePauseIconHold(self, hold);
     UIViewController *inter = DKInsFindInteractionForPauseIcon(self);
     if (inter) {
         objc_setAssociatedObject(inter, &kDKInsCellUserPausedKey, @(paused), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -887,7 +985,10 @@ NSString *DKInstagramPlayerControlsStatus(void) {
 }
 
 - (void)dimissPauseIcon {
+    BOOL hold = DKInstagramPlayerControlsActive();
+    DKInsApplyNativePauseIconHold(self, hold);
     %orig;
+    DKInsApplyNativePauseIconHold(self, hold);
     UIViewController *inter = DKInsFindInteractionForPauseIcon(self);
     if (inter) {
         objc_setAssociatedObject(inter, &kDKInsCellUserPausedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -896,7 +997,10 @@ NSString *DKInstagramPlayerControlsStatus(void) {
 }
 
 - (void)reset {
+    BOOL hold = DKInstagramPlayerControlsActive();
+    DKInsApplyNativePauseIconHold(self, hold);
     %orig;
+    DKInsApplyNativePauseIconHold(self, hold);
     UIViewController *inter = DKInsFindInteractionForPauseIcon(self);
     if (inter) {
         objc_setAssociatedObject(inter, &kDKInsCellUserPausedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -910,12 +1014,17 @@ NSString *DKInstagramPlayerControlsStatus(void) {
 %group DKInsMergePlayerPauseHooks
 %hook AWEDPlayerViewController_Merge
 
-- (void)showPauseIcon {
-    id icon = DKFilterObject(self, NSSelectorFromString(@"pauseIcon"));
-    if ([icon isKindOfClass:UIView.class]) {
-        DKInsApplyNativePauseIconHold((UIView *)icon, DKInstagramPlayerControlsActive());
-    }
+- (void)setPauseIcon:(id)pauseIcon {
     %orig;
+    if ([pauseIcon isKindOfClass:UIView.class] && DKInstagramPlayerControlsActive()) {
+        DKInsApplyNativePauseIconHold((UIView *)pauseIcon, YES);
+    }
+}
+
+- (void)showPauseIcon {
+    DKInsHoldPauseIconOnMerge(self);
+    %orig;
+    DKInsHoldPauseIconOnMerge(self);
     UIViewController *inter = DKInsFindSiblingInteractionVC(self);
     if (inter) {
         objc_setAssociatedObject(inter, &kDKInsCellUserPausedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -924,7 +1033,9 @@ NSString *DKInstagramPlayerControlsStatus(void) {
 }
 
 - (void)hidePauseIcon {
+    DKInsHoldPauseIconOnMerge(self);
     %orig;
+    DKInsHoldPauseIconOnMerge(self);
     UIViewController *inter = DKInsFindSiblingInteractionVC(self);
     if (inter) {
         objc_setAssociatedObject(inter, &kDKInsCellUserPausedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -933,7 +1044,9 @@ NSString *DKInstagramPlayerControlsStatus(void) {
 }
 
 - (void)resetPauseIcon {
+    DKInsHoldPauseIconOnMerge(self);
     %orig;
+    DKInsHoldPauseIconOnMerge(self);
     UIViewController *inter = DKInsFindSiblingInteractionVC(self);
     if (inter) {
         objc_setAssociatedObject(inter, &kDKInsCellUserPausedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -941,8 +1054,22 @@ NSString *DKInstagramPlayerControlsStatus(void) {
     }
 }
 
-- (void)updatePauseBySingleClick:(BOOL)paused {
+- (void)pauseWithAnimation {
+    DKInsHoldPauseIconOnMerge(self);
     %orig;
+    DKInsHoldPauseIconOnMerge(self);
+}
+
+- (void)feed_pauseWithAnimation {
+    DKInsHoldPauseIconOnMerge(self);
+    %orig;
+    DKInsHoldPauseIconOnMerge(self);
+}
+
+- (void)updatePauseBySingleClick:(BOOL)paused {
+    DKInsHoldPauseIconOnMerge(self);
+    %orig;
+    DKInsHoldPauseIconOnMerge(self);
     UIViewController *inter = DKInsFindSiblingInteractionVC(self);
     if (inter) {
         objc_setAssociatedObject(inter, &kDKInsCellUserPausedKey, @(paused), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -951,7 +1078,9 @@ NSString *DKInstagramPlayerControlsStatus(void) {
 }
 
 - (void)setIsPausedByUserClick:(BOOL)paused {
+    DKInsHoldPauseIconOnMerge(self);
     %orig;
+    DKInsHoldPauseIconOnMerge(self);
     UIViewController *inter = DKInsFindSiblingInteractionVC(self);
     if (inter) {
         objc_setAssociatedObject(inter, &kDKInsCellUserPausedKey, @(paused), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -960,7 +1089,9 @@ NSString *DKInstagramPlayerControlsStatus(void) {
 }
 
 - (void)feed_playWithAnimation {
+    DKInsHoldPauseIconOnMerge(self);
     %orig;
+    DKInsHoldPauseIconOnMerge(self);
     UIViewController *inter = DKInsFindSiblingInteractionVC(self);
     if (inter) {
         objc_setAssociatedObject(inter, &kDKInsCellUserPausedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -969,7 +1100,9 @@ NSString *DKInstagramPlayerControlsStatus(void) {
 }
 
 - (void)playWithAnimation {
+    DKInsHoldPauseIconOnMerge(self);
     %orig;
+    DKInsHoldPauseIconOnMerge(self);
     DKInsEnforceMuteOnPlayerChain(self);
     UIViewController *inter = DKInsFindSiblingInteractionVC(self);
     if (inter) {

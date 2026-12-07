@@ -510,6 +510,33 @@ void DKInstagramRightRailRefresh(void) {
 
 %end
 
+%group DKInsLongPressDismissHook
+%hook AWELongPressPanelManager
+
+- (void)dismissWithAnimation:(BOOL)animated completion:(id)completion {
+    if (DKInsIsDirectLongPressVMDispatching()) {
+        %orig(NO, nil);
+        if (completion) {
+            void (^blk)(void) = completion;
+            if (NSThread.isMainThread) blk();
+            else dispatch_async(dispatch_get_main_queue(), blk);
+        }
+        return;
+    }
+    if (DKInsIsHeadlessLongPressDismissInstant()) {
+        %orig(NO, completion);
+        return;
+    }
+    %orig;
+}
+
+%end
+%end
+
 %ctor {
     %init;
+    Class mgrCls = NSClassFromString(@"AWELongPressPanelManager");
+    if (mgrCls && class_getInstanceMethod(mgrCls, NSSelectorFromString(@"dismissWithAnimation:completion:"))) {
+        %init(DKInsLongPressDismissHook);
+    }
 }

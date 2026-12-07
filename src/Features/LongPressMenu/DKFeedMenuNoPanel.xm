@@ -12,15 +12,26 @@
 
 #import "DouyinHeaders.h"
 #import "DKKeys.h"
+#import "DKLongPressMenu.h"
 #import "DKSettings.h"
 #import "DKUtils.h"
+
+static BOOL gFeedMenuNoPanelTempBypass = NO;
+
+void DKFeedMenuNoPanelSetTemporaryBypass(BOOL bypass) {
+    gFeedMenuNoPanelTempBypass = bypass;
+}
+
+BOOL DKFeedMenuNoPanelIsTemporarilyBypassed(void) {
+    return gFeedMenuNoPanelTempBypass;
+}
 
 %group DKFeedMenuNoPanelHooks
 
 %hook AWELongPressPanelManager
 
 - (BOOL)shouldShowPanelWhenUserDidLongPressWithModel:(id)model referString:(id)referString scene:(id)scene {
-    return DKPrefBool(DKKeyFeedMenuNoPanel) ? NO : %orig;
+    return (DKPrefBool(DKKeyFeedMenuNoPanel) && !gFeedMenuNoPanelTempBypass) ? NO : %orig;
 }
 
 %end

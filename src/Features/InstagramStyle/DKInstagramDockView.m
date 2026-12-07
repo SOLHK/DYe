@@ -276,7 +276,7 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
 - (void)applyNativePlatterGlassIfNeeded {
     if (!_usesLiquidGlass || !_nativePlatter) return;
     if (_platterGlassProbed && !_platterGlassSupported) return;
-    NSInteger sig = _lightAppearance ? 1 : 0;
+    NSInteger sig = (_lightAppearance ? 1 : 0) | (_noBackdrop ? 2 : 0);
     if (_appliedPlatterStyleSig == sig) return;
 
     if (@available(iOS 26.0, *)) {
@@ -292,9 +292,14 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
         _platterGlassSupported = YES;
 
         UIGlassEffect *glass = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
-        glass.tintColor = _lightAppearance
-            ? [UIColor colorWithWhite:1.0 alpha:0.24]
-            : [UIColor colorWithRed:10.0 / 255.0 green:10.0 / 255.0 blue:14.0 / 255.0 alpha:0.24];
+        if (_noBackdrop) {
+            // 无底色模式（同 TikTok / SiriAI 清透液态玻璃底栏）：不添加任何灰黑/白底染色
+            glass.tintColor = nil;
+        } else {
+            glass.tintColor = _lightAppearance
+                ? [UIColor colorWithWhite:1.0 alpha:0.24]
+                : [UIColor colorWithRed:10.0 / 255.0 green:10.0 / 255.0 blue:14.0 / 255.0 alpha:0.24];
+        }
         glass.interactive = [current isKindOfClass:UIGlassEffect.class] ? ((UIGlassEffect *)current).interactive : YES;
         @try {
             [_nativePlatter setValue:glass forKey:@"glassEffect"];
@@ -345,6 +350,7 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
 
 - (void)applyGlassMaterialAnimated:(BOOL)animated {
     BOOL light = _lightAppearance;
+    BOOL noBackdrop = _noBackdrop;
     void (^changes)(void) = ^{
         if (self->_nativeTabBar) {
             self->_nativeTabBar.overrideUserInterfaceStyle = light ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
@@ -360,9 +366,13 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
         if (@available(iOS 26.0, *)) {
             if (self->_usesLiquidGlass) {
                 UIGlassEffect *glass = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
-                glass.tintColor = light
-                    ? [UIColor colorWithWhite:1.0 alpha:0.24]
-                    : [UIColor colorWithRed:10.0 / 255.0 green:10.0 / 255.0 blue:14.0 / 255.0 alpha:0.24];
+                if (noBackdrop) {
+                    glass.tintColor = nil;
+                } else {
+                    glass.tintColor = light
+                        ? [UIColor colorWithWhite:1.0 alpha:0.24]
+                        : [UIColor colorWithRed:10.0 / 255.0 green:10.0 / 255.0 blue:14.0 / 255.0 alpha:0.24];
+                }
                 glass.interactive = YES;
                 self->_glassView.overrideUserInterfaceStyle = light ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
                 self->_glassView.effect = glass;
@@ -373,22 +383,34 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
             }
         }
         if (!self->_usesLiquidGlass) {
-            UIBlurEffectStyle style = light ? UIBlurEffectStyleSystemThinMaterialLight : UIBlurEffectStyleSystemThinMaterialDark;
-            self->_glassView.effect = [UIBlurEffect effectWithStyle:style];
-            self->_glassView.overrideUserInterfaceStyle = light ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
-            self->_fallbackTintOverlay.hidden = NO;
-            self->_fallbackTintOverlay.backgroundColor = light
-                ? [UIColor colorWithWhite:1.0 alpha:0.24]
-                : [UIColor colorWithRed:12.0 / 255.0 green:12.0 / 255.0 blue:16.0 / 255.0 alpha:0.22];
-            self->_capsuleContainer.layer.borderWidth = 0.75;
-            self->_capsuleContainer.layer.borderColor = light
-                ? [UIColor colorWithWhite:0.0 alpha:0.10].CGColor
-                : [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
-            self->_topSheenLayer.hidden = NO;
-            self->_topSheenLayer.colors = @[
-                (id)[UIColor colorWithWhite:1.0 alpha:(light ? 0.30 : 0.16)].CGColor,
-                (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
-            ];
+            if (noBackdrop) {
+                UIBlurEffectStyle style = light ? UIBlurEffectStyleSystemUltraThinMaterialLight : UIBlurEffectStyleSystemUltraThinMaterialDark;
+                self->_glassView.effect = [UIBlurEffect effectWithStyle:style];
+                self->_glassView.overrideUserInterfaceStyle = light ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+                self->_fallbackTintOverlay.hidden = YES;
+                self->_capsuleContainer.layer.borderWidth = 0.5;
+                self->_capsuleContainer.layer.borderColor = light
+                    ? [UIColor colorWithWhite:0.0 alpha:0.08].CGColor
+                    : [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
+                self->_topSheenLayer.hidden = YES;
+            } else {
+                UIBlurEffectStyle style = light ? UIBlurEffectStyleSystemThinMaterialLight : UIBlurEffectStyleSystemThinMaterialDark;
+                self->_glassView.effect = [UIBlurEffect effectWithStyle:style];
+                self->_glassView.overrideUserInterfaceStyle = light ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+                self->_fallbackTintOverlay.hidden = NO;
+                self->_fallbackTintOverlay.backgroundColor = light
+                    ? [UIColor colorWithWhite:1.0 alpha:0.24]
+                    : [UIColor colorWithRed:12.0 / 255.0 green:12.0 / 255.0 blue:16.0 / 255.0 alpha:0.22];
+                self->_capsuleContainer.layer.borderWidth = 0.75;
+                self->_capsuleContainer.layer.borderColor = light
+                    ? [UIColor colorWithWhite:0.0 alpha:0.10].CGColor
+                    : [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
+                self->_topSheenLayer.hidden = NO;
+                self->_topSheenLayer.colors = @[
+                    (id)[UIColor colorWithWhite:1.0 alpha:(light ? 0.30 : 0.16)].CGColor,
+                    (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
+                ];
+            }
         }
 
         self->_selectionPill.backgroundColor = light
@@ -420,6 +442,17 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     _lightAppearance = lightAppearance;
     [self applyGlassMaterialAnimated:animated];
     [self refreshButtonImages];
+}
+
+- (void)setNoBackdrop:(BOOL)noBackdrop {
+    [self setNoBackdrop:noBackdrop animated:NO];
+}
+
+- (void)setNoBackdrop:(BOOL)noBackdrop animated:(BOOL)animated {
+    if (_noBackdrop == noBackdrop && _materialInitialized) return;
+    _noBackdrop = noBackdrop;
+    _appliedPlatterStyleSig = -1;
+    [self applyGlassMaterialAnimated:animated];
 }
 
 - (void)refreshButtonImages {

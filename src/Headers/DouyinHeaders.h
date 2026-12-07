@@ -274,6 +274,8 @@
 
 // iPad 紧凑底栏两侧的元素按钮（连播 / 弹幕 / 倍速等）。图标、文字与折叠态都由抖音按 viewModel 绘制。
 @interface AWETabBarElementButton : UIButton
+@property (nonatomic, strong) id viewModel;
+@property (nonatomic, strong) UIImageView *elementIcon;
 @property (nonatomic, strong) UILabel *elementLabel;
 @end
 
@@ -282,6 +284,8 @@
 @interface AWETabBarElementContainerView : UIView
 @property (nonatomic, strong) UIScrollView *scrollView;
 @property (nonatomic, strong) NSMutableArray *elementButtons;
+@property (nonatomic, copy) NSArray *elementButtonViewModels;
+- (void)updateElementButtonViewModels:(NSArray *)viewModels;
 - (void)p_refreshLayout;
 @end
 

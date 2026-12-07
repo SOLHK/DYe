@@ -102,6 +102,14 @@ BOOL DKInstagramVideoFullscreenActive(void) {
     return DKInstagramStyleEnabled() && !DKPrefBool(DKKeyInsVideoFullscreen);
 }
 
+BOOL DKInstagramBottomBlurMaskActive(void) {
+    return DKInstagramStyleEnabled() && DKPrefBool(DKKeyInsBottomBlurMask);
+}
+
+BOOL DKInstagramDockNoBackdropActive(void) {
+    return DKInstagramStyleEnabled() && DKPrefBool(DKKeyInsDockNoBackdrop);
+}
+
 BOOL DKInstagramRightIconsActive(void) {
     return DKInstagramStyleEnabled() && !DKPrefBool(DKKeyInsRightIcons);
 }
@@ -1227,7 +1235,7 @@ void DKInstagramStyleRefresh(void) {
 NSString *DKInstagramStyleStatus(void) {
     return [NSString stringWithFormat:
         @"风格=%@ · 顶栏Reels/好友=%d 左上角发布=%d 隐藏搜索=%d 顶栏方向显隐=%d(状态=%@ 进度=%.2f) · "
-        @"全屏与横屏模糊=%d · 右侧五键=%d 精简头像音乐=%d · 作者区=%d · 底部五栏Dock=%d\n%@",
+        @"全屏与横屏模糊=%d 底部模糊遮罩=%d · 右侧五键=%d 精简头像音乐=%d · 作者区=%d · 底部五栏Dock=%d(无底色=%d)\n%@",
         DKInstagramStyleEnabled() ? @"Instagram风" : @"原生",
         DKInstagramTopBarLayoutActive(),
         DKInstagramMovesPublishToTopLeft(),
@@ -1236,10 +1244,12 @@ NSString *DKInstagramStyleStatus(void) {
         gInsTopHidden ? @"隐藏" : @"显示",
         gInsHideProgress,
         DKInstagramVideoFullscreenActive(),
+        DKInstagramBottomBlurMaskActive(),
         DKInstagramRightIconsActive(),
         DKInstagramCleansRightAvatarMusic(),
         DKInstagramAuthorOverlayActive(),
         DKInstagramBottomDockActive(),
+        DKInstagramDockNoBackdropActive(),
         DKInsBridgeDiagnostics()];
 }
 

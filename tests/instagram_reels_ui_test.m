@@ -314,9 +314,13 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     [dock touchesEnded:[NSSet set] withEvent:nil];
     expect(gDockExpandSpyCalls == 1, @"Tapping SiriAI compact bar requests Dock expand");
 
-    // 7b. 验证浅色液态玻璃底栏（浅色消息/主页场景自动切浅色玻璃 + 深色图标）
+    // 7b. 验证浅色液态玻璃底栏与无底色清透模式（INS 灰黑底 ↔ TikTok/SiriAI 无底色自由切换）
     [dock applyCollapseProgress:0.0 siriai:NO shellY:0.0];
     [dock setSelectedTab:DKInsBottomTabHome animated:NO];
+    [dock setNoBackdrop:YES animated:NO];
+    expect(dock.noBackdrop == YES, @"Dock switches cleanly to no-backdrop clear liquid glass mode");
+    [dock setNoBackdrop:NO animated:NO];
+    expect(dock.noBackdrop == NO, @"Dock restores INS tinted glass backdrop cleanly");
     [dock setLightAppearance:YES animated:NO];
     stage.backgroundColor = [UIColor colorWithWhite:0.96 alpha:1.0];
     bg.hidden = YES;
@@ -327,6 +331,20 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     expect(dock.lightAppearance == YES && dock.selectedTab == DKInsBottomTabHome,
            @"Dock switches to light liquid glass on light pages and supports Home tab 0");
     saveScreenshot(stage, docsDir, @"ins-reels-light-dock.png");
+
+    // 7b2. 验证浅色/磨砂玻璃评论区展开文案头切换黑色高对比文字，避免白字看不清
+    DKInstagramCommentCaptionHeaderView *lightHeader = [[DKInstagramCommentCaptionHeaderView alloc] initWithFrame:CGRectMake(0, 0, 440, 140)];
+    lightHeader.lightAppearance = YES;
+    [lightHeader configureWithAuthorName:@"E灯"
+                             avatarImage:avatarImg
+                               avatarURL:nil
+                            followStatus:0
+                            isSelfAuthor:NO
+                             captionText:@"当爷爷挑战农场主穿搭 #西部牛仔 #黄石穿搭"
+                         publishDateText:@"12月4日"];
+    [lightHeader layoutIfNeeded];
+    expect(lightHeader.lightAppearance == YES && [lightHeader preferredHeightForWidth:440.0] > 90.0,
+           @"Light comment caption header renders crisp dark ink cleanly");
 
     // 7c. 验证中央玻璃播放按钮 + 上方独立静音按钮布局、命中隔离与双轴 2D Dock 物理提交
     DKInstagramPlayerControlsView *playerControls = [[DKInstagramPlayerControlsView alloc] initWithFrame:stage.bounds];

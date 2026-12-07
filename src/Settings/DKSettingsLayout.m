@@ -114,6 +114,11 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
             DKRow(DKKeyTopBarRemoveBadge, @"ic_bellslash_outlined"),
             DKRow(DKKeySideBarRemoveBadge, @"ic_bellslash_outlined"),
         ]),
+        DKSectionWithFooter(@"iPad 底栏控制", @"单独隐藏 iPad 播放页底栏的自动连播、弹幕开关与倍速按钮，实时生效，仅 iPad 可用。", @[
+            DKRow(DKKeyPadHideAutoPlay, @"ic_switch_outlined"),
+            DKRow(DKKeyPadHideDanmaku, @"ic_comment_outlined_20"),
+            DKRow(DKKeyPadHideSpeed, @"ic_playertime_outlined_20"),
+        ]),
         DKSection(@"视频播放", @[
             DKPage(@"播放页精简", @"ic_eyeslash_outlined_20", @[
                 DKSection(@"播放页元素", @[
@@ -292,6 +297,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyInsHideTopSearch, @"ic_videosearch_outlined_20"),
                     DKRow(DKKeyInsTopBarAutoHide, @"ic_doublearrowup_outlined_20"),
                     DKRow(DKKeyInsVideoFullscreen, @"ic_video_outlined_20"),
+                    DKRow(DKKeyInsBottomBlurMask, @"ic_rectangleportraitwater_outlined_20"),
                 ]),
                 DKSectionWithFooter(@"右侧六键与作者信息区", @"右侧按 Instagram 顺序呈现 点赞 → 评论 → 转发 → 分享 → 收藏 → 更多(=)，六个按钮均可下方单独开关；左下角呈现真实作者头像、可原地取关的关注按钮、真实音乐与两行折叠文案，底部相关搜索栏默认关闭可按需开启。", @[
                     DKRow(DKKeyInsRightIcons, @"ic_msgheart_outlined_20"),
@@ -306,8 +312,9 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyInsShowFollowButton, @"ic_userplus_outlined_20"),
                     DKRow(DKKeyInsShowRelatedBar, @"ic_videosearch_outlined_20"),
                 ]),
-                DKSectionWithFooter(@"底部五栏导航", @"液态玻璃五栏纯图标导航（Home 原生双列图文 / Reels / Direct / 上下文搜索 / Profile），灰半透明胶囊选中态，支持双轴物理引擎与三套风格独立调校。", @[
+                DKSectionWithFooter(@"底部五栏导航", @"液态玻璃五栏纯图标导航（Home 原生双列图文 / Reels / Direct / 上下文搜索 / Profile），支持切换 INS 灰黑底色与 TikTok / SiriAI 同款无底色清透玻璃。", @[
                     DKRow(DKKeyInsBottomDock, @"ic_module_outlined_20"),
+                    DKRow(DKKeyInsDockNoBackdrop, @"ic_magic_outlined_20"),
                 ]),
                 DKSectionWithFooter(@"播放控制与一键静音", @"中央半透明玻璃播放按钮与上方独立圆形静音按钮，严格同步真实播放器状态，不改动系统音量；记忆静音开启后跨视频与重启保持静音偏好。", @[
                     DKRow(DKKeyInsPlayerControls, @"ic_video_outlined_20"),
@@ -762,6 +769,7 @@ NSArray<NSString *> *DKSettingsLayoutRequires(NSString *key) {
             DKKeyInsHideTopSearch: @[ DKKeyFeedStyleMode ],
             DKKeyInsTopBarAutoHide: @[ DKKeyFeedStyleMode ],
             DKKeyInsVideoFullscreen: @[ DKKeyFeedStyleMode ],
+            DKKeyInsBottomBlurMask: @[ DKKeyFeedStyleMode ],
             DKKeyInsRightIcons: @[ DKKeyFeedStyleMode ],
             DKKeyInsBtnLike: @[ DKKeyFeedStyleMode ],
             DKKeyInsBtnComment: @[ DKKeyFeedStyleMode ],
@@ -774,6 +782,7 @@ NSArray<NSString *> *DKSettingsLayoutRequires(NSString *key) {
             DKKeyInsShowFollowButton: @[ DKKeyFeedStyleMode ],
             DKKeyInsShowRelatedBar: @[ DKKeyFeedStyleMode ],
             DKKeyInsBottomDock: @[ DKKeyFeedStyleMode ],
+            DKKeyInsDockNoBackdrop: @[ DKKeyFeedStyleMode ],
             DKKeyInsPlayerControls: @[ DKKeyFeedStyleMode ],
         };
     });

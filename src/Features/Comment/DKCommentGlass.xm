@@ -44,9 +44,11 @@
 #import "DKCommentPadBackdrop.h"
 #import "DKGlassFlexView.h"
 #import "DKGlassGuard.h"
+#import "DKInstagramStyle.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
 #import "DKUtils.h"
+#import "DKVideoFullscreen.h"
 #import "DKViewAdjust.h"
 
 #import <QuartzCore/QuartzCore.h>
@@ -410,6 +412,15 @@ static void DKApplyGlassShape(UIVisualEffectView *glass, UIView *slot, DKGlassSh
         glass.cornerConfiguration = radius > 0.0
             ? [UICornerConfiguration configurationWithUniformRadius:[UICornerRadius fixedRadius:radius]]
             : [UICornerConfiguration capsuleConfiguration];
+        return;
+    }
+
+    if (shape == DKGlassShapeTopRounded && DKInstagramStyleEnabled() && !DKCommentFullPanelOnScreen()) {
+        UICornerRadius *top = [UICornerRadius fixedRadius:30.0];
+        glass.cornerConfiguration =
+            [UICornerConfiguration configurationWithUniformTopRadius:top
+                                                    bottomLeftRadius:nil
+                                                   bottomRightRadius:nil];
         return;
     }
 

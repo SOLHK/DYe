@@ -637,6 +637,7 @@ static void DKInsDockSyncBar(AWENormalModeTabBar *bar) {
     DKInsDockSyncBadgeNow();
     if (!DKCommentFullPanelOnScreen()) {
         [gInsDockView setLightAppearance:DKInsDetectHostLightPage(bar) animated:NO];
+        [gInsDockView setNoBackdrop:DKInstagramDockNoBackdropActive() animated:NO];
         [gInsDockView setSelectedTab:DKInsCurrentActiveBottomTab() animated:NO];
     }
     DKInsSyncDirectDockPan(bar);

@@ -16,6 +16,7 @@
 //
 
 #import "DouyinHeaders.h"
+#import "DKVideoFeedTable.h"
 #import "DKVideoFullscreen.h"
 #import "DKInstagramStyle.h"
 #import "DKDoubleColumnFeed.h"
@@ -126,6 +127,17 @@ CGRect DKVideoContainerTargetFrame(UIView *view) {
     CGFloat width = CGRectGetWidth(parent.bounds);
     CGFloat height = CGRectGetHeight(parent.bounds);
     if (width <= 0.0 || height <= 0.0) return CGRectNull;
+
+    // 开启「底部模糊遮罩」后，视频容器严格保持原生未撑高比例（不放大裁切到底栏背后），
+    // 底部区域由 DKInstagramVideoLayout 渲染视频同色系模糊遮罩无缝衔接，无黑边。
+    if (DKInstagramBottomBlurMaskActive()) {
+        UIView *table = DKFeedTableForView(view);
+        NSNumber *original = table ? DKVideoFeedTableOriginalHeight(table) : nil;
+        if (original && original.doubleValue > 100.0 && original.doubleValue < height - kDKGeometryTolerance) {
+            return CGRectMake(0.0, 0.0, width, original.doubleValue);
+        }
+        return CGRectMake(0.0, 0.0, width, height);
+    }
 
     if (DKVideoFullscreenOn()
         && DKMergeCanCoverScreen((AWEDPlayerViewController_Merge *)view.nextResponder)) {

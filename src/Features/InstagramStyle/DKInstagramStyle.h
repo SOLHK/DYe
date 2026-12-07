@@ -53,6 +53,12 @@ BOOL DKInstagramTopBarAutoHideActive(void);
 /// Instagram 视频全屏 + 横屏模糊背景填充 + 顶部/底部渐变 + 隐藏「全屏观看」。
 BOOL DKInstagramVideoFullscreenActive(void);
 
+/// Instagram 可选底部模糊遮罩（开启后保持原生未裁切视频比例，底部叠加视频同色系模糊遮罩）。
+BOOL DKInstagramBottomBlurMaskActive(void);
+
+/// Instagram 底栏无底色模式（关闭＝INS 灰黑底液态玻璃，开启＝TikTok / SiriAI 同款无底色清透液态玻璃）。
+BOOL DKInstagramDockNoBackdropActive(void);
+
 /// 右侧六键（Like / Comment / Repost / Share / Save / More）Instagram 线框图标与规范数字。
 BOOL DKInstagramRightIconsActive(void);
 

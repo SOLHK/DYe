@@ -8,7 +8,39 @@
 #import "DKInstagramCommentCaptionHeaderView.h"
 
 #import <QuartzCore/QuartzCore.h>
+#import <objc/runtime.h>
 #import <math.h>
+
+@interface DKInsFallbackSheetPanHandler : NSObject
+@property (nonatomic, weak) UIView *overlay;
+@property (nonatomic, weak) UIView *sheet;
+@property (nonatomic, copy) void (^onDismiss)(void);
+- (void)handlePan:(UIPanGestureRecognizer *)pan;
+@end
+
+@implementation DKInsFallbackSheetPanHandler
+- (void)handlePan:(UIPanGestureRecognizer *)pan {
+    UIView *o = self.overlay;
+    UIView *s = self.sheet;
+    if (!o || !s) return;
+    CGFloat ty = MAX(0.0, [pan translationInView:o].y);
+    if (pan.state == UIGestureRecognizerStateChanged) {
+        s.transform = CGAffineTransformMakeTranslation(0.0, ty);
+    } else if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
+        CGFloat vy = [pan velocityInView:o].y;
+        if (pan.state == UIGestureRecognizerStateEnded && (ty > 64.0 || vy > 420.0)) {
+            if (self.onDismiss) self.onDismiss();
+        } else {
+            [UIView animateWithDuration:0.28 delay:0.0 usingSpringWithDamping:0.84 initialSpringVelocity:0.3
+                                options:UIViewAnimationOptionAllowUserInteraction
+                             animations:^{ s.transform = CGAffineTransformIdentity; }
+                             completion:nil];
+        }
+    }
+}
+@end
+
+static char kDKInsFallbackPanHandlerKey;
 
 static const CGFloat kDKInsHeaderPadX = 16.0;
 static const CGFloat kDKInsHeaderPadTop = 10.0;
@@ -29,10 +61,10 @@ static NSAttributedString *DKInsBuildCaptionAttributedString(NSString *text, BOO
     if (text.length == 0) return [[NSAttributedString alloc] initWithString:@""];
     UIFont *font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightRegular];
     UIColor *bodyColor = light
-        ? [UIColor colorWithRed:22.0 / 255.0 green:24.0 / 255.0 blue:35.0 / 255.0 alpha:1.0]
+        ? [UIColor colorWithRed:14.0 / 255.0 green:16.0 / 255.0 blue:22.0 / 255.0 alpha:1.0]
         : [UIColor colorWithWhite:0.96 alpha:1.0];
     UIColor *tagColor = light
-        ? [UIColor colorWithRed:98.0 / 255.0 green:108.0 / 255.0 blue:128.0 / 255.0 alpha:1.0]
+        ? [UIColor colorWithRed:32.0 / 255.0 green:36.0 / 255.0 blue:46.0 / 255.0 alpha:0.94]
         : [UIColor colorWithWhite:0.64 alpha:1.0];
 
     NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
@@ -157,13 +189,13 @@ static NSAttributedString *DKInsBuildCaptionAttributedString(NSString *text, BOO
         ? [UIColor colorWithWhite:0.0 alpha:0.10].CGColor
         : [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
     _nameLabel.textColor = light
-        ? [UIColor colorWithRed:22.0 / 255.0 green:24.0 / 255.0 blue:35.0 / 255.0 alpha:1.0]
+        ? [UIColor colorWithRed:14.0 / 255.0 green:16.0 / 255.0 blue:22.0 / 255.0 alpha:1.0]
         : UIColor.whiteColor;
     _dateLabel.textColor = light
-        ? [UIColor colorWithWhite:0.46 alpha:1.0]
+        ? [UIColor colorWithRed:44.0 / 255.0 green:48.0 / 255.0 blue:58.0 / 255.0 alpha:0.90]
         : [UIColor colorWithWhite:0.58 alpha:1.0];
     _dividerView.backgroundColor = light
-        ? [UIColor colorWithWhite:0.0 alpha:0.08]
+        ? [UIColor colorWithWhite:0.0 alpha:0.12]
         : [UIColor colorWithWhite:1.0 alpha:0.10];
     _captionLabel.attributedText = DKInsBuildCaptionAttributedString(_captionText, light);
     [self updateFollowAppearance];
@@ -176,12 +208,12 @@ static NSAttributedString *DKInsBuildCaptionAttributedString(NSString *text, BOO
     NSString *title = (_followStatus == 2) ? @"互相关注" : (followed ? @"已关注" : @"关注");
     [_followButton setTitle:title forState:UIControlStateNormal];
     if (light) {
-        [_followButton setTitleColor:[UIColor colorWithRed:22.0 / 255.0 green:24.0 / 255.0 blue:35.0 / 255.0 alpha:1.0]
+        [_followButton setTitleColor:[UIColor colorWithRed:14.0 / 255.0 green:16.0 / 255.0 blue:22.0 / 255.0 alpha:1.0]
                             forState:UIControlStateNormal];
         _followButton.backgroundColor = followed
-            ? [UIColor colorWithWhite:0.0 alpha:0.06]
+            ? [UIColor colorWithWhite:0.0 alpha:0.08]
             : UIColor.clearColor;
-        _followButton.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:(followed ? 0.16 : 0.30)].CGColor;
+        _followButton.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:(followed ? 0.22 : 0.36)].CGColor;
     } else {
         [_followButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
         _followButton.backgroundColor = followed
@@ -366,17 +398,23 @@ static NSAttributedString *DKInsBuildCaptionAttributedString(NSString *text, BOO
     CGFloat sheetH = MIN(h * 0.62, MAX(180.0, headerH + 26.0 + safeBot));
     UIView *sheet = [[UIView alloc] initWithFrame:CGRectMake(0.0, h - sheetH, w, sheetH)];
     sheet.backgroundColor = [UIColor colorWithRed:28.0 / 255.0 green:28.0 / 255.0 blue:30.0 / 255.0 alpha:0.98];
-    sheet.layer.cornerRadius = 20.0;
+    sheet.layer.cornerRadius = 30.0;
+    sheet.layer.cornerCurve = kCACornerCurveContinuous;
     sheet.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
     sheet.clipsToBounds = YES;
     [overlay addSubview:sheet];
 
-    UIView *grabber = [[UIView alloc] initWithFrame:CGRectMake((w - 36.0) * 0.5, 9.0, 36.0, 4.0)];
-    grabber.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.32];
-    grabber.layer.cornerRadius = 2.0;
-    [sheet addSubview:grabber];
+    UIView *grabberZone = [[UIView alloc] initWithFrame:CGRectMake((w - 120.0) * 0.5, 0.0, 120.0, 26.0)];
+    grabberZone.backgroundColor = UIColor.clearColor;
+    [sheet addSubview:grabberZone];
 
-    UIScrollView *scroll = [[UIScrollView alloc] initWithFrame:CGRectMake(0.0, 20.0, w, sheetH - 20.0 - safeBot)];
+    UIView *grabber = [[UIView alloc] initWithFrame:CGRectMake((120.0 - 38.0) * 0.5, 10.0, 38.0, 4.0)];
+    grabber.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.86];
+    grabber.layer.cornerRadius = 2.0;
+    grabber.userInteractionEnabled = NO;
+    [grabberZone addSubview:grabber];
+
+    UIScrollView *scroll = [[UIScrollView alloc] initWithFrame:CGRectMake(0.0, 24.0, w, sheetH - 24.0 - safeBot)];
     scroll.alwaysBounceVertical = YES;
     header.frame = CGRectMake(0.0, 0.0, w, headerH);
     scroll.contentSize = CGSizeMake(w, headerH);
@@ -385,7 +423,7 @@ static NSAttributedString *DKInsBuildCaptionAttributedString(NSString *text, BOO
 
     __weak UIView *weakOverlay = overlay;
     __weak UIView *weakSheet = sheet;
-    [dim addAction:[UIAction actionWithHandler:^(__unused UIAction *a) {
+    void (^dismissSheet)(void) = ^{
         UIView *o = weakOverlay;
         UIView *s = weakSheet;
         if (!o) return;
@@ -395,7 +433,18 @@ static NSAttributedString *DKInsBuildCaptionAttributedString(NSString *text, BOO
         } completion:^(__unused BOOL f) {
             [o removeFromSuperview];
         }];
+    };
+    [dim addAction:[UIAction actionWithHandler:^(__unused UIAction *a) {
+        dismissSheet();
     }] forControlEvents:UIControlEventTouchUpInside];
+
+    DKInsFallbackSheetPanHandler *panHandler = [DKInsFallbackSheetPanHandler new];
+    panHandler.overlay = overlay;
+    panHandler.sheet = sheet;
+    panHandler.onDismiss = dismissSheet;
+    objc_setAssociatedObject(overlay, &kDKInsFallbackPanHandlerKey, panHandler, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:panHandler action:@selector(handlePan:)];
+    [grabberZone addGestureRecognizer:pan];
 
     [window addSubview:overlay];
     sheet.transform = CGAffineTransformMakeTranslation(0.0, sheetH + 24.0);

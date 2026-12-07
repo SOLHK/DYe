@@ -20,6 +20,9 @@ CGFloat DKGlassPadGroupLeft(UIView *douyinBar, CGRect groupFrame);
 /// 按当前位置重排两侧元素按钮并同步其玻璃。groupFrame 传 CGRectNull 表示玻璃底栏已关闭，全部还原。
 void DKGlassPadElementsLayout(UIView *douyinBar, CGRect groupFrame);
 
+/// iPad 底部控制项（连播 / 弹幕 / 倍速）隐藏开关变动后立即刷新容器与玻璃。
+void DKGlassPadElementsRefreshVisibility(void);
+
 /// 元素按钮玻璃的当前读数，一句话自述，供调试导出。
 NSString *DKGlassPadElementsStatus(void);
 

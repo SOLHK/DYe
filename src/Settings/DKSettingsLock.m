@@ -33,7 +33,10 @@ static BOOL DKKeyGlassLocked(NSString *key) {
 
 static BOOL DKKeyPadLocked(NSString *key) {
     return UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPad
-        && [key isEqualToString:DKKeyGlassTabBarPadPosition];
+        && ([key isEqualToString:DKKeyGlassTabBarPadPosition]
+            || [key isEqualToString:DKKeyPadHideAutoPlay]
+            || [key isEqualToString:DKKeyPadHideDanmaku]
+            || [key isEqualToString:DKKeyPadHideSpeed]);
 }
 
 static BOOL DKKeyPhoneLocked(NSString *key) {

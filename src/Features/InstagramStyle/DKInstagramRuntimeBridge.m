@@ -9,6 +9,7 @@
 #import "DKContextSearchRouter.h"
 #import "DKFeedHorizontalWake.h"
 #import "DKInstagramPlayerControls.h"
+#import "DKLongPressMenu.h"
 #import "DKMediaResolver.h"
 #import "DKMediaSaveRuntime.h"
 #import "DKMediaSaveTask.h"
@@ -19,6 +20,7 @@
 #import "DKUtils.h"
 #import "DouyinHeaders.h"
 
+#import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 
@@ -49,6 +51,19 @@ static NSString *gInsLastRepostMethod = @"none";
 static NSString *gInsLastFollowMethod = @"none";
 static NSString *gInsLastSearchMethod = @"none";
 static NSString *gInsLastHomeSource = @"none";
+static NSString *gInsLastMusicMethod = @"none";
+static NSString *gInsLastMoreSheetMethod = @"none";
+
+static BOOL gInsDirectLongPressVMDispatching = NO;
+static BOOL gInsHeadlessLongPressDismissInstant = NO;
+
+BOOL DKInsIsDirectLongPressVMDispatching(void) {
+    return gInsDirectLongPressVMDispatching;
+}
+
+BOOL DKInsIsHeadlessLongPressDismissInstant(void) {
+    return gInsHeadlessLongPressDismissInstant;
+}
 
 // Home 双列信息流状态隔离：记录双列滚动偏移，切换至 Reels 再返回时完整保留滚动位置。
 static __weak UICollectionView *gInsSavedHomeCollectionView = nil;
@@ -1568,6 +1583,34 @@ static BOOL DKInsTryInvokeRepostService(UIViewController *interactionVC, BOOL cu
     return NO;
 }
 
+static BOOL DKInsSafeSetPropertyIfResponds(id target, NSString *setterName, id value);
+static BOOL DKInsTriggerHeadlessLongPressAction(UIViewController *interactionVC,
+                                                NSArray<NSString *> *bizIDs,
+                                                NSArray<NSString *> *titleKeywords,
+                                                NSArray<NSString *> *fallbackClassKeywords,
+                                                NSString *unsupportedToast,
+                                                NSString **methodOut);
+
+static BOOL DKInsSafeInvokeVMConfig(id vm) {
+    if (!vm) return NO;
+    Class baseCls = NSClassFromString(@"AWELongPressPanelBaseViewModel");
+    Class ownCls = [vm class];
+    if (baseCls && ownCls) {
+        Method baseM = class_getInstanceMethod(baseCls, @selector(configVM));
+        Method ownM = class_getInstanceMethod(ownCls, @selector(configVM));
+        if (!ownM || ownM == baseM) return NO;
+    }
+    if ([vm respondsToSelector:@selector(configVMIfNeeded)]) {
+        ((void (*)(id, SEL))objc_msgSend)(vm, @selector(configVMIfNeeded));
+        return YES;
+    }
+    if ([vm respondsToSelector:@selector(configVM)]) {
+        ((void (*)(id, SEL))objc_msgSend)(vm, @selector(configVM));
+        return YES;
+    }
+    return NO;
+}
+
 static BOOL DKInsTriggerLongPressRecommendVM(UIViewController *interactionVC, NSString **methodOut) {
     if (methodOut) *methodOut = nil;
     id model = DKInsModelForInteraction(interactionVC);
@@ -1575,7 +1618,17 @@ static BOOL DKInsTriggerLongPressRecommendVM(UIViewController *interactionVC, NS
     NSString *refer = DKInsSafeString(interactionVC, @"referString") ?: @"homepage_hot";
     id logExtra = DKInsSafeValue(interactionVC, @"logExtraDict");
 
-    // 扫描 AWELongPressPanelBaseViewModel 子类中属于「推荐给朋友 / 转发」的真实原生业务 VM（严格排除 dislike/不感兴趣）。
+    // 优先通过无痕原生面板通道直达真实 familiar_recommend 业务 VM（即使被「长按菜单精简」隐藏也有效）
+    if (DKInsTriggerHeadlessLongPressAction(interactionVC,
+                                            @[ @"familiar_recommend", @"repost" ],
+                                            @[ @"推荐给朋友", @"推荐" ],
+                                            @[ @"familiarrecommend", @"friendrecommend", @"repost" ],
+                                            nil,
+                                            methodOut)) {
+        return YES;
+    }
+
+    // 兜底扫描 AWELongPressPanelBaseViewModel 子类中属于「推荐给朋友 / 转发」的真实原生业务 VM（严格排除 teen/dislike）。
     Class baseCls = NSClassFromString(@"AWELongPressPanelBaseViewModel");
     if (!baseCls) return NO;
     unsigned int count = 0;
@@ -1588,13 +1641,17 @@ static BOOL DKInsTriggerLongPressRecommendVM(UIViewController *interactionVC, NS
         const char *cname = class_getName(c);
         if (!cname) continue;
         NSString *low = [NSString stringWithUTF8String:cname].lowercaseString;
-        BOOL looksRepost = ([low containsString:@"recommend"] || [low containsString:@"repost"]
-                            || [low containsString:@"forward"]);
+        BOOL looksRepost = ([low containsString:@"familiarrecommend"] || [low containsString:@"friendrecommend"]
+                            || [low containsString:@"repost"] || [low containsString:@"forward"]
+                            || ([low containsString:@"recommend"] && ![low containsString:@"teen"]
+                                && ![low containsString:@"minor"] && ![low containsString:@"youth"]
+                                && ![low containsString:@"anti"] && ![low containsString:@"feedback"]));
         if (!looksRepost) continue;
         if ([low containsString:@"dislike"] || [low containsString:@"unrecommend"]
             || [low containsString:@"notrecommend"] || [low containsString:@"notinterest"]
             || [low containsString:@"reduce"] || [low containsString:@"block"]
-            || [low containsString:@"report"] || [low containsString:@"feedback"]) {
+            || [low containsString:@"report"] || [low containsString:@"feedback"]
+            || [low containsString:@"teen"] || [low containsString:@"minor"]) {
             continue;
         }
         Class sup = class_getSuperclass(c);
@@ -1621,23 +1678,27 @@ static BOOL DKInsTriggerLongPressRecommendVM(UIViewController *interactionVC, NS
             DKInsSafeSetPropertyIfResponds(vm, @"setReferString:", refer);
             DKInsSafeSetPropertyIfResponds(vm, @"setEnterFrom:", refer);
             if (logExtra) DKInsSafeSetPropertyIfResponds(vm, @"setLogExtraDict:", logExtra);
-            if ([vm respondsToSelector:@selector(configVMIfNeeded)]) {
-                ((void (*)(id, SEL))objc_msgSend)(vm, @selector(configVMIfNeeded));
-            } else if ([vm respondsToSelector:@selector(configVM)]) {
-                ((void (*)(id, SEL))objc_msgSend)(vm, @selector(configVM));
-            }
+            DKInsSafeInvokeVMConfig(vm);
             NSString *bizID = [vm respondsToSelector:@selector(panelBizVMIdentifier)]
                 ? ((id (*)(id, SEL))objc_msgSend)(vm, @selector(panelBizVMIdentifier)) : nil;
             if (bizID.length) {
                 NSString *bLow = bizID.lowercaseString;
-                if ([bLow containsString:@"dislike"] || [bLow containsString:@"not_"] || [bLow containsString:@"report"]) {
+                if ([bLow containsString:@"dislike"] || [bLow containsString:@"not_"]
+                    || [bLow containsString:@"report"] || [bLow containsString:@"teen"]) {
                     continue;
                 }
             }
             id actionObj = [vm respondsToSelector:@selector(action)] ? [vm valueForKey:@"action"] : nil;
             if (actionObj) {
                 void (^blk)(void) = actionObj;
-                blk();
+                gInsDirectLongPressVMDispatching = YES;
+                @try {
+                    blk();
+                } @finally {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        gInsDirectLongPressVMDispatching = NO;
+                    });
+                }
                 if (methodOut) *methodOut = [NSString stringWithFormat:@"LP:%@(%@)", NSStringFromClass(c), bizID ?: @""];
                 return YES;
             }
@@ -1960,49 +2021,186 @@ BOOL DKInsOpenAuthorProfile(UIViewController *interactionVC) {
     return NO;
 }
 
-BOOL DKInsOpenMusicDetail(UIViewController *interactionVC) {
-    if (!interactionVC) return NO;
-    SEL enterSel = NSSelectorFromString(@"enterMusicDetail:");
-    if ([interactionVC respondsToSelector:enterSel]) {
-        ((void (*)(id, SEL, id))objc_msgSend)(interactionVC, enterSel, nil);
-        gInsHitMusicDetail++;
-        return YES;
+static BOOL DKInsOpenRouterURL(NSString *urlString) {
+    if (urlString.length == 0) return NO;
+    Class routerCls = NSClassFromString(@"AWERouter");
+    if (!routerCls) return NO;
+    SEL canSel = NSSelectorFromString(@"canOpenURLString:");
+    if ([routerCls respondsToSelector:canSel]) {
+        NSMethodSignature *csig = [routerCls methodSignatureForSelector:canSel];
+        if (csig && csig.numberOfArguments == 3 && (csig.methodReturnType[0] == 'B' || csig.methodReturnType[0] == 'c')) {
+            BOOL ok = NO;
+            @try {
+                ok = ((BOOL (*)(id, SEL, id))objc_msgSend)(routerCls, canSel, urlString);
+            } @catch (__unused NSException *e) { ok = NO; }
+            if (!ok) return NO;
+        }
     }
-    SEL clickSel = NSSelectorFromString(@"onMusicButtonClicked:");
-    if ([interactionVC respondsToSelector:clickSel]) {
-        ((void (*)(id, SEL, id))objc_msgSend)(interactionVC, clickSel, nil);
-        gInsHitMusicDetail++;
-        return YES;
+    for (NSString *selName in @[ @"transferToURLString:", @"openURLString:" ]) {
+        SEL sel = NSSelectorFromString(selName);
+        if (![routerCls respondsToSelector:sel]) continue;
+        NSMethodSignature *sig = [routerCls methodSignatureForSelector:sel];
+        if (!sig || sig.numberOfArguments != 3) continue;
+        @try {
+            if (sig.methodReturnType[0] == 'B' || sig.methodReturnType[0] == 'c') {
+                if (((BOOL (*)(id, SEL, id))objc_msgSend)(routerCls, sel, urlString)) return YES;
+            } else {
+                ((void (*)(id, SEL, id))objc_msgSend)(routerCls, sel, urlString);
+                return YES;
+            }
+        } @catch (__unused NSException *e) {}
     }
-    UIView *root = interactionVC.viewIfLoaded;
-    Class mcCls = NSClassFromString(@"AWEMusicCoverButton");
-    UIView *mcBtn = (mcCls && root) ? DKInsFindViewOfClass(root, mcCls, 12) : nil;
-    if (mcBtn) {
-        UIView *hiddenAncestor = nil;
-        CGFloat savedAlpha = 1.0;
-        for (UIView *p = mcBtn; p && p != root; p = p.superview) {
-            if (p.isHidden) {
-                hiddenAncestor = p;
-                savedAlpha = p.alpha;
-                p.alpha = 0.0;
-                p.hidden = NO;
+    return NO;
+}
+
+static NSString *DKInsExtractMusicID(id model) {
+    id music = DKInsSafeValue(model, @"music");
+    if (!music) return nil;
+    for (NSString *k in @[ @"musicID", @"idStr", @"mid", @"songID", @"id" ]) {
+        id v = DKInsSafeValue(music, k);
+        if ([v isKindOfClass:NSString.class] && [(NSString *)v length] > 0) return (NSString *)v;
+        if ([v isKindOfClass:NSNumber.class] && [v longLongValue] > 0) return [v stringValue];
+    }
+    return nil;
+}
+
+static BOOL DKInsTryInvokeMusicElementClick(id elem, UIView *senderView, NSString **methodOut) {
+    if (!elem) return NO;
+    NSArray<NSString *> *sels = @[
+        @"didClickMusicView:", @"didClickMusicView",
+        @"onMusicButtonClicked:", @"onMusicButtonClicked",
+        @"enterMusicDetail:", @"enterMusicDetail",
+        @"musicButtonClicked:", @"musicCoverTapped:",
+        @"didTapMusicView:", @"didTapMusicView",
+        @"handleMusicTap:", @"clickMusicButton:",
+        @"didClickAction:", @"didClickAction",
+        @"didTap:", @"handleTap:",
+    ];
+    for (NSString *selName in sels) {
+        SEL sel = NSSelectorFromString(selName);
+        if (![elem respondsToSelector:sel]) continue;
+        NSMethodSignature *sig = [elem methodSignatureForSelector:sel];
+        if (!sig) continue;
+        char rt = sig.methodReturnType[0];
+        if (rt != 'v' && rt != 'B' && rt != 'c') continue;
+        @try {
+            if (sig.numberOfArguments == 2) {
+                ((void (*)(id, SEL))objc_msgSend)(elem, sel);
+                if (methodOut) *methodOut = [NSString stringWithFormat:@"%@.%@", NSStringFromClass([elem class]), selName];
+                return YES;
+            } else if (sig.numberOfArguments == 3 && [sig getArgumentTypeAtIndex:2][0] == '@') {
+                ((void (*)(id, SEL, id))objc_msgSend)(elem, sel, senderView);
+                if (methodOut) *methodOut = [NSString stringWithFormat:@"%@.%@", NSStringFromClass([elem class]), selName];
+                return YES;
+            }
+        } @catch (__unused NSException *e) {}
+    }
+    unsigned int mCount = 0;
+    Method *methods = class_copyMethodList([elem class], &mCount);
+    if (methods) {
+        SEL chosen = NULL;
+        for (unsigned int i = 0; i < mCount; i++) {
+            SEL sel = method_getName(methods[i]);
+            NSString *low = NSStringFromSelector(sel).lowercaseString;
+            if (!([low containsString:@"music"] || [low containsString:@"audio"] || [low containsString:@"song"])) continue;
+            if (!([low containsString:@"click"] || [low containsString:@"tap"] || [low containsString:@"enter"])) continue;
+            if ([low containsString:@"track"] || [low containsString:@"log"] || [low containsString:@"report"]
+                || [low containsString:@"anim"] || [low containsString:@"show"] || [low containsString:@"hide"]
+                || [low containsString:@"config"] || [low containsString:@"update"] || [low hasPrefix:@"set"]
+                || [low hasPrefix:@"is"] || [low hasPrefix:@"can"] || [low hasPrefix:@"should"]) {
+                continue;
+            }
+            NSMethodSignature *sig = [elem methodSignatureForSelector:sel];
+            if (!sig) continue;
+            char rt = sig.methodReturnType[0];
+            if (rt != 'v' && rt != 'B' && rt != 'c') continue;
+            if (sig.numberOfArguments == 2
+                || (sig.numberOfArguments == 3 && [sig getArgumentTypeAtIndex:2][0] == '@')) {
+                chosen = sel;
                 break;
             }
         }
-        BOOL tapped = NO;
-        @try {
-            tapped = DKInsInvokeNativeTapOnView(mcBtn);
-        } @finally {
-            if (hiddenAncestor) {
-                hiddenAncestor.hidden = YES;
-                hiddenAncestor.alpha = savedAlpha;
+        free(methods);
+        if (chosen) {
+            NSMethodSignature *sig = [elem methodSignatureForSelector:chosen];
+            @try {
+                if (sig.numberOfArguments == 2) ((void (*)(id, SEL))objc_msgSend)(elem, chosen);
+                else ((void (*)(id, SEL, id))objc_msgSend)(elem, chosen, senderView);
+                if (methodOut) *methodOut = [NSString stringWithFormat:@"%@.%@", NSStringFromClass([elem class]), NSStringFromSelector(chosen)];
+                return YES;
+            } @catch (__unused NSException *e) {}
+        }
+    }
+    return NO;
+}
+
+BOOL DKInsOpenMusicDetail(UIViewController *interactionVC) {
+    if (!interactionVC) return NO;
+    UIView *root = interactionVC.viewIfLoaded;
+
+    // 1. 优先命中视频页内真实存在的 AWEMusicCoverButton / AWEPlayInteractionMusicView / 单曲样式视图
+    //    （注意：抖音 41.x 中 [interactionVC enterMusicDetail:nil] 为空桩，必须优先走真实控件与元素链路！）
+    UIView *mcBtn = nil;
+    for (NSString *clsName in @[
+        @"AWEMusicCoverButton",
+        @"AWEPlayInteractionSingleSongMusicStyleView",
+        @"AWEPlayInteractionMusicView",
+    ]) {
+        Class cls = NSClassFromString(clsName);
+        UIView *found = (cls && root) ? DKInsFindViewOfClass(root, cls, 14) : nil;
+        if (found) {
+            mcBtn = found;
+            break;
+        }
+    }
+
+    if (mcBtn) {
+        NSMutableArray<UIView *> *unhiddenViews = [NSMutableArray array];
+        NSMutableArray<NSNumber *> *savedAlphas = [NSMutableArray array];
+        for (UIView *p = mcBtn; p && p != root; p = p.superview) {
+            if (p.isHidden) {
+                [unhiddenViews addObject:p];
+                [savedAlphas addObject:@(p.alpha)];
+                p.alpha = 0.0;
+                p.hidden = NO;
             }
         }
-        if (tapped) {
+        BOOL opened = NO;
+        @try {
+            // 1a. 沿音乐按钮向上依次尝试 UIControl 事件与原生单击手势（按钮本体 -> 音乐样式容器 -> 音乐元素壳）
+            for (UIView *cur = mcBtn; cur && cur != root; cur = cur.superview) {
+                if (DKInsInvokeNativeTapOnView(cur)) {
+                    gInsLastMusicMethod = [NSString stringWithFormat:@"tap(%@)", NSStringFromClass(cur.class)];
+                    opened = YES;
+                    break;
+                }
+                if ([NSStringFromClass(cur.class) isEqualToString:@"AWEBaseElementView"]) break;
+            }
+            // 1b. 若视图本身由元素控制器响应点击，直接触发对应音乐元素的真实点击方法
+            if (!opened) {
+                UIView *rightStack = DKInsSafeValue(interactionVC, @"rightContainerView");
+                id musicElem = DKInsFindElementInStack(rightStack, @"AWEPlayInteractionMusicAiRefactorElement")
+                    ?: DKInsFindElementInStack(rightStack, @"AWEPlayInteractionMusicElement")
+                    ?: DKInsFindElementInStack(rightStack, @"MusicElement");
+                NSString *em = nil;
+                if (musicElem && DKInsTryInvokeMusicElementClick(musicElem, mcBtn, &em)) {
+                    gInsLastMusicMethod = em ?: @"musicElement";
+                    opened = YES;
+                }
+            }
+        } @finally {
+            for (NSUInteger i = 0; i < unhiddenViews.count; i++) {
+                unhiddenViews[i].hidden = YES;
+                unhiddenViews[i].alpha = savedAlphas[i].doubleValue;
+            }
+        }
+        if (opened) {
             gInsHitMusicDetail++;
             return YES;
         }
     }
+
+    // 2. 尝试左侧原生滚动音乐条 AWEInteractionMusicInfoView
     Class mCls = NSClassFromString(@"AWEInteractionMusicInfoView");
     UIView *mView = (mCls && root) ? DKInsFindViewOfClass(root, mCls, 12) : nil;
     if (mView) {
@@ -2010,8 +2208,49 @@ BOOL DKInsOpenMusicDetail(UIViewController *interactionVC) {
         if ([mView respondsToSelector:didClick]) {
             ((void (*)(id, SEL))objc_msgSend)(mView, didClick);
             gInsHitMusicDetail++;
+            gInsLastMusicMethod = @"AWEInteractionMusicInfoView.didClickAction";
             return YES;
         }
+        if (DKInsInvokeNativeTapOnView(mView)) {
+            gInsHitMusicDetail++;
+            gInsLastMusicMethod = @"AWEInteractionMusicInfoView.tap";
+            return YES;
+        }
+    }
+
+    // 3. 通过抖音真实 AWERouter 跳转当前作品原声详情页（经 canOpenURLString: 校验）
+    id model = DKInsModelForInteraction(interactionVC);
+    NSString *musicID = DKInsExtractMusicID(model);
+    if (musicID.length) {
+        NSString *itemID = DKInsSafeString(model, @"itemID") ?: @"";
+        NSString *refer = DKInsSafeString(interactionVC, @"referString") ?: @"homepage_hot";
+        NSArray<NSString *> *urls = @[
+            [NSString stringWithFormat:@"aweme://music/detail/%@?enter_from=%@&aweme_id=%@", musicID, refer, itemID],
+            [NSString stringWithFormat:@"snssdk1128://music/detail/%@?enter_from=%@&aweme_id=%@", musicID, refer, itemID],
+        ];
+        for (NSString *u in urls) {
+            if (DKInsOpenRouterURL(u)) {
+                gInsHitMusicDetail++;
+                gInsLastMusicMethod = @"AWERouter(music/detail)";
+                return YES;
+            }
+        }
+    }
+
+    // 4. 最终兜底：携带非空 sender 调用控制器接口
+    SEL clickSel = NSSelectorFromString(@"onMusicButtonClicked:");
+    if ([interactionVC respondsToSelector:clickSel]) {
+        ((void (*)(id, SEL, id))objc_msgSend)(interactionVC, clickSel, mcBtn ?: root);
+        gInsHitMusicDetail++;
+        gInsLastMusicMethod = @"interactionVC.onMusicButtonClicked:";
+        return YES;
+    }
+    SEL enterSel = NSSelectorFromString(@"enterMusicDetail:");
+    if ([interactionVC respondsToSelector:enterSel]) {
+        ((void (*)(id, SEL, id))objc_msgSend)(interactionVC, enterSel, mcBtn ?: root);
+        gInsHitMusicDetail++;
+        gInsLastMusicMethod = @"interactionVC.enterMusicDetail:";
+        return YES;
     }
     return NO;
 }
@@ -2462,6 +2701,174 @@ static NSArray<Class> *DKInsDiscoverLongPressVMClasses(void) {
     return cached;
 }
 
+@interface DKInsHeadlessLongPressRequest : NSObject
+@property (nonatomic, copy) NSArray<NSString *> *bizIDs;
+@property (nonatomic, copy) NSArray<NSString *> *titleKeywords;
+@property (nonatomic, copy) NSArray<NSString *> *fallbackClassKeywords;
+@property (nonatomic, copy) NSString *unsupportedToast;
+@property (nonatomic, weak) UIViewController *interactionVC;
+@property (nonatomic, assign) CFTimeInterval armedAt;
+@property (nonatomic, assign) NSUInteger ticket;
+@property (nonatomic, assign) BOOL consumed;
+@end
+
+@implementation DKInsHeadlessLongPressRequest
+@end
+
+static DKInsHeadlessLongPressRequest *gInsHeadlessLPReq = nil;
+static NSUInteger gInsHeadlessLPTicket = 0;
+
+static void DKInsDismissNativeLongPressPanelSilently(void) {
+    Class mgrCls = NSClassFromString(@"AWELongPressPanelManager");
+    AWELongPressPanelManager *mgr = [mgrCls respondsToSelector:@selector(shareInstance)] ? [mgrCls shareInstance] : nil;
+    if (mgr && [mgr respondsToSelector:@selector(dismissWithAnimation:completion:)]) {
+        @try {
+            [mgr dismissWithAnimation:NO completion:nil];
+        } @catch (__unused NSException *e) {}
+    }
+}
+
+static NSArray<NSDictionary *> *DKInsHideLongPressSheetContainers(UIViewController *tableVC) {
+    NSMutableArray<NSDictionary *> *saved = [NSMutableArray array];
+    NSMutableSet<UIView *> *seen = [NSMutableSet set];
+    void (^hideView)(UIView *) = ^(UIView *v) {
+        if (!v || [v isKindOfClass:UIWindow.class] || [seen containsObject:v]) return;
+        [seen addObject:v];
+        [saved addObject:@{ @"view": v, @"alpha": @(v.alpha) }];
+        v.alpha = 0.0;
+    };
+    if (tableVC.isViewLoaded) hideView(tableVC.view);
+    for (UIViewController *pvc = tableVC.parentViewController; pvc; pvc = pvc.parentViewController) {
+        NSString *cname = NSStringFromClass(pvc.class);
+        if ([pvc isKindOfClass:UITabBarController.class] || [cname containsString:@"Feed"] || [cname containsString:@"Root"]) {
+            break;
+        }
+        if (pvc.isViewLoaded) hideView(pvc.view);
+        if ([cname containsString:@"Sheet"] || [cname containsString:@"LongPress"]) break;
+    }
+    for (UIView *v = tableVC.viewIfLoaded.superview; v && ![v isKindOfClass:UIWindow.class]; v = v.superview) {
+        NSString *cname = NSStringFromClass(v.class);
+        if ([cname containsString:@"LongPress"] || [cname containsString:@"DUXContentSheet"]
+            || [cname containsString:@"DUXSheet"] || [cname containsString:@"SheetContainer"]) {
+            hideView(v);
+        }
+    }
+    return saved;
+}
+
+static void DKInsRestoreHiddenSheetContainers(NSArray<NSDictionary *> *saved) {
+    for (NSDictionary *entry in saved) {
+        UIView *v = entry[@"view"];
+        NSNumber *a = entry[@"alpha"];
+        if ([v isKindOfClass:UIView.class] && a) {
+            v.alpha = a.doubleValue;
+        }
+    }
+}
+
+static id DKInsMatchLongPressVMInRawGroups(NSArray *rawGroups,
+                                           NSArray<NSString *> *bizIDs,
+                                           NSArray<NSString *> *titleKeywords) {
+    id substringMatch = nil;
+    id titleMatch = nil;
+    for (id group in rawGroups) {
+        NSArray *items = [group respondsToSelector:@selector(groupArr)] ? [group groupArr] : nil;
+        if (![items isKindOfClass:NSArray.class]) continue;
+        for (id item in items) {
+            NSString *bid = [item respondsToSelector:@selector(panelBizVMIdentifier)]
+                ? ((id (*)(id, SEL))objc_msgSend)(item, @selector(panelBizVMIdentifier)) : nil;
+            NSString *title = [item respondsToSelector:@selector(describeString)]
+                ? ((id (*)(id, SEL))objc_msgSend)(item, @selector(describeString)) : nil;
+            if ([bid isKindOfClass:NSString.class] && bid.length > 0) {
+                NSString *bLow = bid.lowercaseString;
+                for (NSString *want in bizIDs) {
+                    NSString *wLow = want.lowercaseString;
+                    if ([bLow isEqualToString:wLow]) return item;
+                    if (!substringMatch && [bLow containsString:wLow]) substringMatch = item;
+                }
+            }
+            if (!titleMatch && [title isKindOfClass:NSString.class] && title.length > 0) {
+                for (NSString *kw in titleKeywords) {
+                    if ([title containsString:kw]) {
+                        titleMatch = item;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    return substringMatch ?: titleMatch;
+}
+
+static void DKInsInstallHeadlessLongPressInterceptorOnce(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        DKLongPressMenuRegisterRawGroupsInterceptor(^BOOL(id tableVC, NSArray *rawGroups) {
+            DKInsHeadlessLongPressRequest *req = gInsHeadlessLPReq;
+            if (!req || req.consumed) return NO;
+            CFTimeInterval age = CACurrentMediaTime() - req.armedAt;
+            if (age < 0.0 || age > 1.8) {
+                gInsHeadlessLPReq = nil;
+                return NO;
+            }
+            req.consumed = YES;
+            gInsHeadlessLPReq = nil;
+
+            id matchedVM = DKInsMatchLongPressVMInRawGroups(rawGroups, req.bizIDs, req.titleKeywords);
+            UIViewController *tvc = [tableVC isKindOfClass:UIViewController.class] ? (UIViewController *)tableVC : nil;
+            NSArray<NSDictionary *> *hiddenViews = tvc ? DKInsHideLongPressSheetContainers(tvc) : @[];
+            __weak UIViewController *weakTVC = tvc;
+            __weak UIViewController *weakInter = req.interactionVC;
+            NSString *toastMsg = req.unsupportedToast;
+
+            dispatch_async(dispatch_get_main_queue(), ^{
+                UIViewController *strongTVC = weakTVC;
+                gInsHeadlessLongPressDismissInstant = YES;
+                if (matchedVM) {
+                    NSString *bid = [matchedVM respondsToSelector:@selector(panelBizVMIdentifier)]
+                        ? ((id (*)(id, SEL))objc_msgSend)(matchedVM, @selector(panelBizVMIdentifier)) : nil;
+                    gInsLastMoreSheetMethod = [NSString stringWithFormat:@"headless(%@:%@)",
+                                               NSStringFromClass([matchedVM class]), bid ?: @""];
+                    @try {
+                        if (strongTVC && [strongTVC respondsToSelector:@selector(executeActionForViewModel:)]) {
+                            [(AWELongPressPanelTableViewController *)strongTVC executeActionForViewModel:matchedVM];
+                        } else {
+                            id act = [matchedVM respondsToSelector:@selector(action)] ? [matchedVM valueForKey:@"action"] : nil;
+                            if (act) {
+                                void (^blk)(void) = act;
+                                blk();
+                            }
+                        }
+                    } @catch (__unused NSException *e) {
+                        DKInsDismissNativeLongPressPanelSilently();
+                    }
+                    // 保险清理：若个别原生 VM 仅发请求未主动收起面板，0.28s 后确保隐藏面板无残留并恢复复用的容器 alpha
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.28 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                        UIViewController *stillTVC = weakTVC;
+                        if (stillTVC && stillTVC.viewIfLoaded.window && stillTVC.viewIfLoaded.alpha < 0.05) {
+                            DKInsDismissNativeLongPressPanelSilently();
+                        }
+                        DKInsRestoreHiddenSheetContainers(hiddenViews);
+                        gInsHeadlessLongPressDismissInstant = NO;
+                    });
+                } else {
+                    gInsLastMoreSheetMethod = [NSString stringWithFormat:@"headless_miss(%@)",
+                                               [req.bizIDs componentsJoinedByString:@","]];
+                    DKInsDismissNativeLongPressPanelSilently();
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                        DKInsRestoreHiddenSheetContainers(hiddenViews);
+                        gInsHeadlessLongPressDismissInstant = NO;
+                        if (toastMsg.length) {
+                            DKInsShowLightweightToast(weakInter, toastMsg);
+                        }
+                    });
+                }
+            });
+            return YES;
+        });
+    });
+}
+
 static BOOL DKInsExecuteLongPressBizVM(UIViewController *interactionVC,
                                        NSArray<NSString *> *bizIDs,
                                        NSArray<NSString *> *classKeywords) {
@@ -2483,6 +2890,7 @@ static BOOL DKInsExecuteLongPressBizVM(UIViewController *interactionVC,
         }
     }
 
+    Class cfgCls = NSClassFromString(@"AWELongPressPanelConfiguration");
     for (Class c in ordered) {
         @try {
             id vm = nil;
@@ -2500,11 +2908,15 @@ static BOOL DKInsExecuteLongPressBizVM(UIViewController *interactionVC,
             DKInsSafeSetPropertyIfResponds(vm, @"setReferString:", refer);
             DKInsSafeSetPropertyIfResponds(vm, @"setEnterFrom:", refer);
             if (logExtra) DKInsSafeSetPropertyIfResponds(vm, @"setLogExtraDict:", logExtra);
-            if ([vm respondsToSelector:@selector(configVMIfNeeded)]) {
-                ((void (*)(id, SEL))objc_msgSend)(vm, @selector(configVMIfNeeded));
-            } else if ([vm respondsToSelector:@selector(configVM)]) {
-                ((void (*)(id, SEL))objc_msgSend)(vm, @selector(configVM));
+            if (cfgCls) {
+                id cfg = [[cfgCls alloc] init];
+                if (cfg) {
+                    DKInsSafeSetPropertyIfResponds(cfg, @"setAwemeModel:", model);
+                    DKInsSafeSetPropertyIfResponds(cfg, @"setReferString:", refer);
+                    DKInsSafeSetPropertyIfResponds(vm, @"setConfiguration:", cfg);
+                }
             }
+            DKInsSafeInvokeVMConfig(vm);
 
             // 若提供了精确 bizIDs，先校验命中的 VM 确实是目标业务或类名强匹配
             NSString *bizID = [vm respondsToSelector:@selector(panelBizVMIdentifier)]
@@ -2524,7 +2936,15 @@ static BOOL DKInsExecuteLongPressBizVM(UIViewController *interactionVC,
             id actionObj = [vm respondsToSelector:@selector(action)] ? [vm valueForKey:@"action"] : nil;
             if (actionObj) {
                 void (^blk)(void) = actionObj;
-                blk();
+                gInsDirectLongPressVMDispatching = YES;
+                @try {
+                    blk();
+                } @finally {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        gInsDirectLongPressVMDispatching = NO;
+                    });
+                }
+                gInsLastMoreSheetMethod = [NSString stringWithFormat:@"directVM(%@:%@)", NSStringFromClass(c), bizID ?: @""];
                 return YES;
             }
         } @catch (__unused NSException *e) {}
@@ -2534,40 +2954,128 @@ static BOOL DKInsExecuteLongPressBizVM(UIViewController *interactionVC,
 
 BOOL DKInsTriggerNativeLongPressPanel(UIViewController *interactionVC) {
     if (!interactionVC) return NO;
-    UIGestureRecognizer *gr = DKInsSafeValue(interactionVC, @"dislikeGesture");
-    if ([gr isKindOfClass:UIGestureRecognizer.class]) {
-        DKInsInstallSyntheticGestureLocHookOnce();
-        UIGestureRecognizer *prevStateGR = gDKInsSyntheticStateBeganGR;
-        gDKInsSyntheticStateBeganGR = gr;
-        BOOL ok = NO;
-        @try {
-            ok = DKInsInvokeSingleTapGestureFiltered(gr, interactionVC.viewIfLoaded, nil, NULL);
-        } @finally {
-            gDKInsSyntheticStateBeganGR = prevStateGR;
+    // 临时放行「长按不弹出长按面板」，保证 INS 菜单中的「播放与更多选项」与无痕原生分发恒可用
+    DKFeedMenuNoPanelSetTemporaryBypass(YES);
+    BOOL triggered = NO;
+    @try {
+        // 1. 抖音 41.x 播放页官方主入口：-[AWEPlayInteractionViewController showDislikeOnVideo]
+        for (NSString *selName in @[ @"showDislikeOnVideo", @"showLongPressPanel", @"triggerLongPressPanel" ]) {
+            SEL sel = NSSelectorFromString(selName);
+            if (![interactionVC respondsToSelector:sel]) continue;
+            NSMethodSignature *sig = [interactionVC methodSignatureForSelector:sel];
+            if (sig && sig.numberOfArguments == 2) {
+                ((void (*)(id, SEL))objc_msgSend)(interactionVC, sel);
+                gInsLastMoreSheetMethod = [NSString stringWithFormat:@"nativePanel(%@)", selName];
+                triggered = YES;
+                break;
+            }
         }
-        if (ok) return YES;
+        // 2. 兜底触发原生 dislikeGesture（模拟 UIGestureRecognizerStateBegan）
+        if (!triggered) {
+            UIGestureRecognizer *gr = DKInsSafeValue(interactionVC, @"dislikeGesture");
+            if ([gr isKindOfClass:UIGestureRecognizer.class]) {
+                DKInsInstallSyntheticGestureLocHookOnce();
+                UIGestureRecognizer *prevStateGR = gDKInsSyntheticStateBeganGR;
+                gDKInsSyntheticStateBeganGR = gr;
+                @try {
+                    if (DKInsInvokeSingleTapGestureFiltered(gr, interactionVC.viewIfLoaded, nil, NULL)) {
+                        gInsLastMoreSheetMethod = @"nativePanel(dislikeGesture)";
+                        triggered = YES;
+                    }
+                } @finally {
+                    gDKInsSyntheticStateBeganGR = prevStateGR;
+                }
+            }
+        }
+    } @finally {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            DKFeedMenuNoPanelSetTemporaryBypass(NO);
+        });
     }
-    return NO;
+    return triggered;
+}
+
+static BOOL DKInsTriggerHeadlessLongPressAction(UIViewController *interactionVC,
+                                                NSArray<NSString *> *bizIDs,
+                                                NSArray<NSString *> *titleKeywords,
+                                                NSArray<NSString *> *fallbackClassKeywords,
+                                                NSString *unsupportedToast,
+                                                NSString **methodOut) {
+    if (!interactionVC) return NO;
+    DKInsInstallHeadlessLongPressInterceptorOnce();
+
+    DKInsHeadlessLongPressRequest *req = [DKInsHeadlessLongPressRequest new];
+    req.bizIDs = bizIDs;
+    req.titleKeywords = titleKeywords;
+    req.fallbackClassKeywords = fallbackClassKeywords;
+    req.unsupportedToast = unsupportedToast;
+    req.interactionVC = interactionVC;
+    req.armedAt = CACurrentMediaTime();
+    req.ticket = ++gInsHeadlessLPTicket;
+    req.consumed = NO;
+    gInsHeadlessLPReq = req;
+
+    BOOL opened = DKInsTriggerNativeLongPressPanel(interactionVC);
+    if (!opened) {
+        if (gInsHeadlessLPReq == req) gInsHeadlessLPReq = nil;
+        BOOL fb = DKInsExecuteLongPressBizVM(interactionVC, bizIDs, fallbackClassKeywords);
+        if (!fb && unsupportedToast.length) DKInsShowLightweightToast(interactionVC, unsupportedToast);
+        if (fb && methodOut) *methodOut = gInsLastMoreSheetMethod;
+        return fb;
+    }
+
+    // 超时兜底：若当前页面未走 AWELongPressPanelTableViewController.setDataArray:，自动退回直调 VM
+    NSUInteger ticket = req.ticket;
+    __weak UIViewController *weakVC = interactionVC;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.55 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (gInsHeadlessLPReq && gInsHeadlessLPReq.ticket == ticket && !gInsHeadlessLPReq.consumed) {
+            gInsHeadlessLPReq = nil;
+            UIViewController *sVC = weakVC;
+            if (sVC && !DKInsExecuteLongPressBizVM(sVC, bizIDs, fallbackClassKeywords) && unsupportedToast.length) {
+                DKInsShowLightweightToast(sVC, unsupportedToast);
+            }
+        }
+    });
+    if (methodOut) *methodOut = [NSString stringWithFormat:@"headless_armed(%@)", bizIDs.firstObject ?: @""];
+    return YES;
 }
 
 BOOL DKInsTriggerShootSame(UIViewController *interactionVC) {
     if (!interactionVC) return NO;
-    if (DKInsExecuteLongPressBizVM(interactionVC,
-                                   @[ @"shoot_same", @"same_style", @"use_same", @"duet_shoot" ],
-                                   @[ @"shootsame", @"samestyle", @"usesame", @"template" ])) {
+    id model = DKInsModelForInteraction(interactionVC);
+    NSString *musicID = DKInsExtractMusicID(model);
+    NSString *itemID = DKInsSafeString(model, @"itemID") ?: @"";
+
+    // 1. 优先通过 AWERouter 直达原生「拍同款」拍摄页（携带当前作品真实 music_id 与 from_group_id）
+    if (musicID.length) {
+        NSArray<NSString *> *urls = @[
+            [NSString stringWithFormat:@"aweme://studio/create?music_id=%@&shoot_way=single_song&from_group_id=%@", musicID, itemID],
+            [NSString stringWithFormat:@"snssdk1128://studio/create?music_id=%@&shoot_way=single_song&from_group_id=%@", musicID, itemID],
+            [NSString stringWithFormat:@"aweme://aweme/create?music_id=%@&shoot_way=single_song&from_group_id=%@", musicID, itemID],
+        ];
+        for (NSString *u in urls) {
+            if (DKInsOpenRouterURL(u)) {
+                gInsLastMoreSheetMethod = @"shootSame(AWERouter)";
+                return YES;
+            }
+        }
+    }
+    // 2. 次选进入当前作品真实原声详情页（底部即抖音官方「拍同款」主按钮）
+    if (DKInsOpenMusicDetail(interactionVC)) {
+        gInsLastMoreSheetMethod = [NSString stringWithFormat:@"shootSame->music(%@)", gInsLastMusicMethod];
         return YES;
     }
-    // 抖音原生的「拍同款」主入口即位于当前视频音乐详情页底部，进入音乐详情页即可一键拍同款并试听原声。
-    if (DKInsOpenMusicDetail(interactionVC)) return YES;
     return DKInsTriggerNativeLongPressPanel(interactionVC);
 }
 
 BOOL DKInsTriggerDuet(UIViewController *interactionVC) {
     if (!interactionVC) return NO;
-    if (DKInsExecuteLongPressBizVM(interactionVC, @[ @"duet", @"co_shoot" ], @[ @"duet", @"coshoot" ])) {
-        return YES;
-    }
-    return DKInsTriggerNativeLongPressPanel(interactionVC);
+    return DKInsTriggerHeadlessLongPressAction(interactionVC,
+                                               @[ @"duet", @"co_shoot" ],
+                                               @[ @"合拍", @"拼接" ],
+                                               @[ @"duet", @"coshoot" ],
+                                               @"当前作品暂不支持合拍",
+                                               NULL);
 }
 
 BOOL DKInsTriggerListenDouyin(UIViewController *interactionVC) {
@@ -2576,14 +3084,15 @@ BOOL DKInsTriggerListenDouyin(UIViewController *interactionVC) {
     Class listenCls = NSClassFromString(@"AWEPlayInteractionListenFeedView");
     UIView *listenView = (listenCls && root) ? DKInsFindViewOfClass(root, listenCls, 12) : nil;
     if (listenView && DKInsInvokeNativeTapOnView(listenView)) {
+        gInsLastMoreSheetMethod = @"listenDouyin(view.tap)";
         return YES;
     }
-    if (DKInsExecuteLongPressBizVM(interactionVC,
-                                   @[ @"bg_play", @"listen_video", @"listen_feed", @"listen_douyin" ],
-                                   @[ @"bgplay", @"backgroundplay", @"listenfeed", @"listenvideo", @"listendouyin" ])) {
-        return YES;
-    }
-    return DKInsTriggerNativeLongPressPanel(interactionVC);
+    return DKInsTriggerHeadlessLongPressAction(interactionVC,
+                                               @[ @"bg_play", @"listen_video", @"listen_feed", @"listen_douyin" ],
+                                               @[ @"听抖音", @"后台播放" ],
+                                               @[ @"bgplay", @"backgroundplay", @"listenfeed", @"listenvideo", @"listendouyin" ],
+                                               @"当前作品暂不支持听抖音",
+                                               NULL);
 }
 
 BOOL DKInsTriggerSaveMedia(UIViewController *interactionVC) {
@@ -2598,34 +3107,36 @@ BOOL DKInsTriggerSaveMedia(UIViewController *interactionVC) {
         }
         if (items.count > 0) {
             DKMediaSaveRun(items, @"INS更多菜单·保存作品", DKPromptSceneForResponder(interactionVC));
+            gInsLastMoreSheetMethod = @"saveMedia(DKMediaSaveRun)";
             return YES;
         }
     }
-    if (DKInsExecuteLongPressBizVM(interactionVC, @[ @"download" ], @[ @"download" ])) {
-        return YES;
-    }
-    return DKInsTriggerNativeLongPressPanel(interactionVC);
+    return DKInsTriggerHeadlessLongPressAction(interactionVC,
+                                               @[ @"download" ],
+                                               @[ @"保存至相册", @"保存" ],
+                                               @[ @"download" ],
+                                               @"当前作品暂不支持保存",
+                                               NULL);
 }
 
 BOOL DKInsTriggerDislike(UIViewController *interactionVC) {
     if (!interactionVC) return NO;
-    if (DKInsExecuteLongPressBizVM(interactionVC, @[ @"dislike" ], @[ @"dislike" ])) {
-        return YES;
-    }
-    SEL dislikeSel = NSSelectorFromString(@"showDislikeOnVideo");
-    if ([interactionVC respondsToSelector:dislikeSel]) {
-        ((void (*)(id, SEL))objc_msgSend)(interactionVC, dislikeSel);
-        return YES;
-    }
-    return DKInsTriggerNativeLongPressPanel(interactionVC);
+    return DKInsTriggerHeadlessLongPressAction(interactionVC,
+                                               @[ @"dislike" ],
+                                               @[ @"不感兴趣" ],
+                                               @[ @"dislike" ],
+                                               @"当前作品暂不支持不感兴趣",
+                                               NULL);
 }
 
 BOOL DKInsTriggerReport(UIViewController *interactionVC) {
     if (!interactionVC) return NO;
-    if (DKInsExecuteLongPressBizVM(interactionVC, @[ @"report" ], @[ @"report" ])) {
-        return YES;
-    }
-    return DKInsTriggerNativeLongPressPanel(interactionVC);
+    return DKInsTriggerHeadlessLongPressAction(interactionVC,
+                                               @[ @"report" ],
+                                               @[ @"举报" ],
+                                               @[ @"report" ],
+                                               @"当前作品暂不支持举报",
+                                               NULL);
 }
 
 static BOOL DKInsIsProfileJumpingSelectorName(NSString *selLow) {
@@ -2870,14 +3381,15 @@ BOOL DKInsTriggerFollowToggle(UIViewController *interactionVC, BOOL currentlyFol
 NSString *DKInsBridgeDiagnostics(void) {
     return [NSString stringWithFormat:
         @"路由命中：发布=%lu Home=%lu(%@) Reels=%lu 好友=%lu Direct=%lu Search=%lu Profile=%lu · "
-        @"交互命中：转发=%lu(%@) 关注=%lu(%@) 主页=%lu 音乐=%lu\n%@\n%@\n%@\n",
+        @"交互命中：转发=%lu(%@) 关注=%lu(%@) 主页=%lu 音乐=%lu(%@) 更多面板=[%@]\n%@\n%@\n%@\n",
         (unsigned long)gInsHitPublish, (unsigned long)gInsHitHome, gInsLastHomeSource,
         (unsigned long)gInsHitReels,
         (unsigned long)gInsHitFriends, (unsigned long)gInsHitDirect, (unsigned long)gInsHitSearch,
         (unsigned long)gInsHitProfile,
         (unsigned long)gInsHitRepost, gInsLastRepostMethod,
         (unsigned long)gInsHitFollow, gInsLastFollowMethod,
-        (unsigned long)gInsHitAuthorProfile, (unsigned long)gInsHitMusicDetail,
+        (unsigned long)gInsHitAuthorProfile, (unsigned long)gInsHitMusicDetail, gInsLastMusicMethod,
+        gInsLastMoreSheetMethod,
         DKContextSearchDiagnostics(),
         DKInstagramPlayerControlsStatus(),
         DKProfileSwipeWorksStatus()];

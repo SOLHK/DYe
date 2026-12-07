@@ -46,8 +46,12 @@ static char kDKPadGlassViewsKey;       // 底栏上的元素玻璃
 static char kDKPadGlassSignatureKey;   // 玻璃当前材质的签名
 static char kDKPadMatteBackdropKey;    // 柔性粉雾底色视图（挂在 glass.contentView 内）
 static char kDKPadPinkMistOverlayKey;  // 粉雾玻璃透明叠层视图（挂在 glass.contentView 内）
+static char kDKPadRawViewModelsKey;    // 过滤前的原始元素 VM 列表，供运行期即时还原
+static char kDKPadHiddenByUsKey;       // 被本插件隐藏的按钮标记
 
 static __weak UIView *gPadLastBar = nil;
+static NSHashTable<AWETabBarElementContainerView *> *gPadSeenContainers = nil;
+static BOOL gPadRefreshingVMs = NO;
 static CGRect gPadLastGroupFrame;
 static NSUInteger gPadLayoutCount = 0;
 static NSUInteger gPadInnerApplyCount = 0;
@@ -81,16 +85,195 @@ static NSArray<AWETabBarElementContainerView *> *DKPadContainers(UIView *bar) {
     return containers;
 }
 
+typedef NS_ENUM(NSInteger, DKPadElementKind) {
+    DKPadElementKindUnknown = 0,
+    DKPadElementKindAutoPlay = 1,
+    DKPadElementKindDanmaku = 2,
+    DKPadElementKindSpeed = 3,
+};
+
+static DKPadElementKind DKPadClassifyString(NSString *raw) {
+    if (![raw isKindOfClass:NSString.class] || raw.length == 0) return DKPadElementKindUnknown;
+    NSString *trimmed = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (trimmed.length == 0) return DKPadElementKindUnknown;
+    NSString *low = trimmed.lowercaseString;
+    if ([trimmed containsString:@"连播"] || [low containsString:@"autoplay"] || [low containsString:@"auto_play"]
+        || [low containsString:@"autofeed"] || [low containsString:@"auto_feed"]
+        || [low containsString:@"continuous"] || [low containsString:@"serialplay"]) {
+        return DKPadElementKindAutoPlay;
+    }
+    if ([trimmed containsString:@"弹幕"] || [trimmed isEqualToString:@"弹"]
+        || [low containsString:@"danmaku"] || [low containsString:@"danmu"]
+        || [low containsString:@"barrage"] || [low containsString:@"bullet"]) {
+        return DKPadElementKindDanmaku;
+    }
+    if ([trimmed containsString:@"倍速"] || [low containsString:@"speed"]
+        || [low containsString:@"playrate"] || [low containsString:@"playbackrate"]
+        || [low containsString:@"0.5x"] || [low containsString:@"0.75x"]
+        || [low containsString:@"1.0x"] || [low containsString:@"1.25x"]
+        || [low containsString:@"1.5x"] || [low containsString:@"2.0x"]
+        || [low containsString:@"3.0x"]) {
+        return DKPadElementKindSpeed;
+    }
+    return DKPadElementKindUnknown;
+}
+
+static DKPadElementKind DKPadClassifyObject(id obj) {
+    if (!obj) return DKPadElementKindUnknown;
+    // 1. 优先读高置信度 KVC 字段（identify / title / text / iconName 等）
+    static NSArray<NSString *> *keys;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        keys = @[
+            @"identify", @"identifier", @"elementIdentify", @"elementID", @"bizID", @"itemID",
+            @"title", @"text", @"labelText", @"normalTitle", @"selectedTitle", @"accessibilityLabel",
+            @"iconName", @"imageName", @"normalIconName", @"selectedIconName", @"name",
+        ];
+    });
+    for (NSString *k in keys) {
+        @try {
+            id v = [obj valueForKey:k];
+            if ([v isKindOfClass:NSString.class]) {
+                DKPadElementKind kind = DKPadClassifyString((NSString *)v);
+                if (kind != DKPadElementKindUnknown) return kind;
+            }
+        } @catch (__unused NSException *e) {}
+    }
+    // 2. 扫描该对象自身声明的 NSString ivar（兼容折叠纯图标 VM 使用自定义属性名）
+    Class cls = [obj class];
+    unsigned int ivarCount = 0;
+    Ivar *ivars = class_copyIvarList(cls, &ivarCount);
+    if (ivars) {
+        for (unsigned int i = 0; i < ivarCount; i++) {
+            const char *enc = ivar_getTypeEncoding(ivars[i]);
+            if (!enc || enc[0] != '@') continue;
+            id val = object_getIvar(obj, ivars[i]);
+            if ([val isKindOfClass:NSString.class]) {
+                DKPadElementKind kind = DKPadClassifyString((NSString *)val);
+                if (kind != DKPadElementKindUnknown) {
+                    free(ivars);
+                    return kind;
+                }
+            }
+        }
+        free(ivars);
+    }
+    return DKPadElementKindUnknown;
+}
+
+static DKPadElementKind DKPadClassifyButton(UIButton *button) {
+    if (!button) return DKPadElementKindUnknown;
+    if ([button respondsToSelector:@selector(elementLabel)]) {
+        UILabel *lbl = ((AWETabBarElementButton *)button).elementLabel;
+        DKPadElementKind k = DKPadClassifyString(lbl.text);
+        if (k != DKPadElementKindUnknown) return k;
+    }
+    DKPadElementKind k = DKPadClassifyString(button.accessibilityLabel);
+    if (k != DKPadElementKindUnknown) return k;
+    k = DKPadClassifyString(button.currentTitle);
+    if (k != DKPadElementKindUnknown) return k;
+    if ([button respondsToSelector:@selector(viewModel)]) {
+        id vm = ((AWETabBarElementButton *)button).viewModel;
+        k = DKPadClassifyObject(vm);
+        if (k != DKPadElementKindUnknown) return k;
+    }
+    if ([button respondsToSelector:@selector(elementIcon)]) {
+        UIImageView *iv = ((AWETabBarElementButton *)button).elementIcon;
+        k = DKPadClassifyString(iv.accessibilityLabel);
+        if (k != DKPadElementKindUnknown) return k;
+        k = DKPadClassifyString(iv.accessibilityIdentifier);
+        if (k != DKPadElementKindUnknown) return k;
+    }
+    return DKPadElementKindUnknown;
+}
+
+static BOOL DKPadShouldHideKind(DKPadElementKind kind) {
+    switch (kind) {
+        case DKPadElementKindAutoPlay: return DKPrefBool(DKKeyPadHideAutoPlay);
+        case DKPadElementKindDanmaku:  return DKPrefBool(DKKeyPadHideDanmaku);
+        case DKPadElementKindSpeed:    return DKPrefBool(DKKeyPadHideSpeed);
+        case DKPadElementKindUnknown:  return NO;
+    }
+    return NO;
+}
+
+static BOOL DKPadAnyElementHiddenEnabled(void) {
+    return DKPrefBool(DKKeyPadHideAutoPlay) || DKPrefBool(DKKeyPadHideDanmaku) || DKPrefBool(DKKeyPadHideSpeed);
+}
+
+static NSArray *DKPadFilterViewModels(AWETabBarElementContainerView *container, NSArray *rawModels) {
+    if (![rawModels isKindOfClass:NSArray.class] || rawModels.count == 0 || !DKPadAnyElementHiddenEnabled()) {
+        return rawModels;
+    }
+    // 先逐项识别每个 VM 语义，并对左容器里紧跟「连播」的折叠纯图标项补齐弹幕位置推断
+    NSMutableArray<NSNumber *> *kinds = [NSMutableArray arrayWithCapacity:rawModels.count];
+    BOOL hasAutoPlay = NO;
+    for (id vm in rawModels) {
+        DKPadElementKind k = DKPadClassifyObject(vm);
+        if (k == DKPadElementKindAutoPlay) hasAutoPlay = YES;
+        [kinds addObject:@(k)];
+    }
+    UIView *bar = container.superview;
+    BOOL isLeftContainer = [bar respondsToSelector:@selector(leftElementContainerView)]
+        && ((AWENormalModeTabBar *)bar).leftElementContainerView == container;
+    if (isLeftContainer && hasAutoPlay && rawModels.count == 2) {
+        if (kinds[0].integerValue == DKPadElementKindAutoPlay && kinds[1].integerValue == DKPadElementKindUnknown) {
+            kinds[1] = @(DKPadElementKindDanmaku);
+        }
+    }
+
+    NSMutableArray *kept = [NSMutableArray arrayWithCapacity:rawModels.count];
+    for (NSUInteger i = 0; i < rawModels.count; i++) {
+        DKPadElementKind k = (DKPadElementKind)kinds[i].integerValue;
+        if (!DKPadShouldHideKind(k)) {
+            [kept addObject:rawModels[i]];
+        }
+    }
+    return [kept copy];
+}
+
 // 当前显示的按钮：复用池里不在当前列表的按钮被抖音设为 hidden。池的顺序即视觉顺序。
 static NSArray<UIButton *> *DKPadVisibleButtons(AWETabBarElementContainerView *container) {
     UIScrollView *scroll = container.scrollView;
     if (!scroll || container.hidden) return @[];
-    NSMutableArray *buttons = [NSMutableArray array];
+    NSMutableArray<UIButton *> *rawButtons = [NSMutableArray array];
     for (id object in container.elementButtons) {
         if (![object isKindOfClass:UIButton.class]) continue;
         UIButton *button = object;
-        if (button.hidden || button.alpha < 0.01 || button.superview != scroll
+        BOOL hiddenByUs = [objc_getAssociatedObject(button, &kDKPadHiddenByUsKey) boolValue];
+        if ((button.hidden && !hiddenByUs) || button.alpha < 0.01 || button.superview != scroll
             || CGRectIsEmpty(button.bounds)) continue;
+        [rawButtons addObject:button];
+    }
+    UIView *bar = container.superview;
+    BOOL isLeftContainer = [bar respondsToSelector:@selector(leftElementContainerView)]
+        && ((AWENormalModeTabBar *)bar).leftElementContainerView == container;
+    BOOL hasAutoPlay = NO;
+    NSMutableArray<NSNumber *> *kinds = [NSMutableArray arrayWithCapacity:rawButtons.count];
+    for (UIButton *b in rawButtons) {
+        DKPadElementKind k = DKPadClassifyButton(b);
+        if (k == DKPadElementKindAutoPlay) hasAutoPlay = YES;
+        [kinds addObject:@(k)];
+    }
+    if (isLeftContainer && hasAutoPlay && rawButtons.count == 2
+        && kinds[0].integerValue == DKPadElementKindAutoPlay
+        && kinds[1].integerValue == DKPadElementKindUnknown) {
+        kinds[1] = @(DKPadElementKindDanmaku);
+    }
+
+    NSMutableArray<UIButton *> *buttons = [NSMutableArray arrayWithCapacity:rawButtons.count];
+    for (NSUInteger i = 0; i < rawButtons.count; i++) {
+        UIButton *button = rawButtons[i];
+        DKPadElementKind k = (DKPadElementKind)kinds[i].integerValue;
+        if (DKPadShouldHideKind(k)) {
+            objc_setAssociatedObject(button, &kDKPadHiddenByUsKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (!button.hidden) button.hidden = YES;
+            continue;
+        }
+        if ([objc_getAssociatedObject(button, &kDKPadHiddenByUsKey) boolValue]) {
+            objc_setAssociatedObject(button, &kDKPadHiddenByUsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (button.hidden) button.hidden = NO;
+        }
         [buttons addObject:button];
     }
     return buttons;
@@ -501,7 +684,83 @@ NSString *DKGlassPadElementsStatus(void) {
             (unsigned long)gPadRelayoutRequests, (unsigned long)gPadFallbackCount];
 }
 
+void DKGlassPadElementsRefreshVisibility(void) {
+    if (!DKPadIsPad()) return;
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ DKGlassPadElementsRefreshVisibility(); });
+        return;
+    }
+    gPadRefreshingVMs = YES;
+    @try {
+        NSMutableSet<AWETabBarElementContainerView *> *containers = [NSMutableSet setWithArray:gPadSeenContainers.allObjects ?: @[]];
+        if (gPadLastBar) {
+            [containers addObjectsFromArray:DKPadContainers(gPadLastBar)];
+        }
+        for (AWETabBarElementContainerView *container in containers) {
+            NSArray *raw = objc_getAssociatedObject(container, &kDKPadRawViewModelsKey);
+            if ([raw isKindOfClass:NSArray.class] && [container respondsToSelector:@selector(updateElementButtonViewModels:)]) {
+                [container updateElementButtonViewModels:raw];
+            } else {
+                // 同步按钮显隐并触发重排
+                DKPadVisibleButtons(container);
+                if ([container respondsToSelector:@selector(p_refreshLayout)]) {
+                    [container p_refreshLayout];
+                }
+            }
+            [container setNeedsLayout];
+            [container.superview setNeedsLayout];
+        }
+    } @finally {
+        gPadRefreshingVMs = NO;
+    }
+    DKGlassTabBarRefresh();
+}
+
 #pragma mark - Hook
+
+%group DKPadElementVisibilityHooks
+
+%hook AWETabBarElementContainerView
+
+- (void)updateElementButtonViewModels:(NSArray *)viewModels {
+    if (!gPadSeenContainers) gPadSeenContainers = [NSHashTable weakObjectsHashTable];
+    [gPadSeenContainers addObject:self];
+    if ([viewModels isKindOfClass:NSArray.class]) {
+        objc_setAssociatedObject(self, &kDKPadRawViewModelsKey, [viewModels copy], OBJC_ASSOCIATION_COPY_NONATOMIC);
+    }
+    NSArray *filtered = DKPadFilterViewModels(self, viewModels);
+    %orig(filtered);
+    if (!gPadRefreshingVMs && DKGlassTabBarActive()) {
+        [self.superview setNeedsLayout];
+    }
+}
+
+- (void)p_refreshLayout {
+    if (!gPadSeenContainers) gPadSeenContainers = [NSHashTable weakObjectsHashTable];
+    [gPadSeenContainers addObject:self];
+    %orig;
+    if (objc_getAssociatedObject(self, &kDKPadContainerFrameKey)) {
+        DKPadApplyInner(self);
+    } else if (DKPadAnyElementHiddenEnabled()) {
+        // 非玻璃原生 iPad 底栏下同样保证被勾选隐藏的按钮不显示且余下按钮紧凑排布
+        NSArray<UIButton *> *vis = DKPadVisibleButtons(self);
+        CGFloat x = 0.0;
+        for (UIButton *b in vis) {
+            CGRect f = b.frame;
+            if (fabs(f.origin.x - x) > 0.5) {
+                f.origin.x = x;
+                b.frame = f;
+            }
+            x = CGRectGetMaxX(f) + 8.0;
+        }
+    } else {
+        DKPadVisibleButtons(self);
+    }
+}
+
+%end
+
+%end
 
 %group DKGlassPadElementHooks
 
@@ -511,11 +770,6 @@ NSString *DKGlassPadElementsStatus(void) {
 - (void)setFrame:(CGRect)frame {
     NSValue *planned = objc_getAssociatedObject(self, &kDKPadContainerFrameKey);
     %orig(planned ? planned.CGRectValue : frame);
-}
-
-- (void)p_refreshLayout {
-    %orig;
-    DKPadApplyInner(self);
 }
 
 %end
@@ -557,6 +811,27 @@ NSString *DKGlassPadElementsStatus(void) {
             @"开启玻璃底栏后这几个按钮同样变为玻璃：相邻的纯图标按钮合成一个胶囊，带文字的按钮各自成胶囊。");
     });
 
+    DKSettingsRegister(DKKeyPadHideAutoPlay, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyPadHideAutoPlay, @"隐藏 iPad 自动连播按钮",
+            @"隐藏 iPad 播放页底栏左侧的「连播关闭 / 自动连播」控制按钮，关闭后立即恢复显示。");
+        return DKSettingsOnChange(item, ^{ DKGlassPadElementsRefreshVisibility(); });
+    });
+
+    DKSettingsRegister(DKKeyPadHideDanmaku, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyPadHideDanmaku, @"隐藏 iPad 弹幕开关按钮",
+            @"隐藏 iPad 播放页底栏左侧的「弹」弹幕开关按钮，关闭后立即恢复显示。");
+        return DKSettingsOnChange(item, ^{ DKGlassPadElementsRefreshVisibility(); });
+    });
+
+    DKSettingsRegister(DKKeyPadHideSpeed, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyPadHideSpeed, @"隐藏 iPad 倍速按钮",
+            @"隐藏 iPad 播放页底栏的「1.0倍速」播放速度按钮，关闭后立即恢复显示。");
+        return DKSettingsOnChange(item, ^{ DKGlassPadElementsRefreshVisibility(); });
+    });
+
+    if (DKPadIsPad()) {
+        %init(DKPadElementVisibilityHooks);
+    }
     if (DKGlassOSAvailable() && DKPadIsPad()) {
         %init(DKGlassPadElementHooks);
     }

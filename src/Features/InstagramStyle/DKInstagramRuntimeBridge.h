@@ -107,6 +107,11 @@ BOOL DKInsTriggerDislike(UIViewController *interactionVC);
 BOOL DKInsTriggerReport(UIViewController *interactionVC);
 BOOL DKInsTriggerNativeLongPressPanel(UIViewController *interactionVC);
 
+/// 是否正处于 INS 桥接的直调原生 LongPress VM 执行窗口（供 AWELongPressPanelManager 透传 completion）。
+BOOL DKInsIsDirectLongPressVMDispatching(void);
+/// 是否正处于 INS 桥接的无痕长按面板执行窗口（强制 0ms 无动画关闭隐藏面板并立刻回调 completion）。
+BOOL DKInsIsHeadlessLongPressDismissInstant(void);
+
 /// 运行期桥接命中诊断（供探针核实每个按钮的真实调用路径与次数）。
 NSString *DKInsBridgeDiagnostics(void);
 

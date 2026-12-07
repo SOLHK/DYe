@@ -104,6 +104,10 @@ static NSString *const DKKeyGlassTabBarSelectedStyle = @"DYKillerGlassTabBarSele
 static NSString *const DKKeyGlassTabBarSelectedInk = @"DYKillerGlassTabBarSelectedInk";
 // iPad 玻璃底栏位置（单选）：0 默认居中 / 1 左端 / 2 右端；仅 iPad 生效（见 DKGlassPadElements.xm）。
 static NSString *const DKKeyGlassTabBarPadPosition = @"DYKillerGlassTabBarPadPosition";
+// iPad 底部控制项独立隐藏开关（连播 / 弹幕 / 倍速，仅 iPad 生效，开启即隐藏）。
+static NSString *const DKKeyPadHideAutoPlay = @"DYKillerPadHideAutoPlay";
+static NSString *const DKKeyPadHideDanmaku  = @"DYKillerPadHideDanmaku";
+static NSString *const DKKeyPadHideSpeed    = @"DYKillerPadHideSpeed";
 // 底栏动态收缩：0 关闭 / 1 左侧 / 2 右侧 / 3 中间 / 4 TikTok / 5 Siriai，仅 iPhone 生效。
 static NSString *const DKKeyGlassTabBarCollapse = @"DYKillerGlassTabBarCollapse";
 static NSString *const DKKeyGlassTabBarCollapseHideDot = @"DYKillerGlassTabBarCollapseHideDot";
@@ -558,6 +562,10 @@ static NSString *const DKKeyInsBtnShare              = @"DYKillerInsDisableBtnSh
 static NSString *const DKKeyInsBtnFavorite           = @"DYKillerInsDisableBtnFavorite";
 static NSString *const DKKeyInsBtnMore               = @"DYKillerInsDisableBtnMore";
 static NSString *const DKKeyInsBottomDock            = @"DYKillerInsDisableBottomDock";
+// Instagram风可选底部模糊遮罩（正向存值，默认关闭；开启后保持原生未裁切视频比例，底部叠加视频色模糊遮罩）。
+static NSString *const DKKeyInsBottomBlurMask        = @"DYKillerInsBottomBlurMask";
+// Instagram风底栏无底色（正向存值，默认关闭；开启后移除 INS 灰黑底色，改为 TikTok / SiriAI 同款无底色清透玻璃）。
+static NSString *const DKKeyInsDockNoBackdrop        = @"DYKillerInsDockNoBackdrop";
 static NSString *const DKKeyInsPlayerControls        = @"DYKillerInsDisablePlayerControls";
 
 // 播放器一键静音与记忆偏好（显示静音按钮默认开启，记忆静音状态默认关闭）。

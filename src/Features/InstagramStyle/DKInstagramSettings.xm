@@ -57,6 +57,15 @@ static AWESettingItemModel *DKInsSubSwitch(NSString *key, NSString *title, NSStr
             @"视频从顶部延伸至底部消除上下大面积留白，竖屏无黑边铺满，横屏保持原比例前景并自动叠加真实模糊背景，隐藏「全屏观看」按钮并叠加顶部/底部透明渐变。");
     });
 
+    DKSettingsRegister(DKKeyInsBottomBlurMask, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyInsBottomBlurMask, @"底部模糊遮罩（不裁切视频）",
+            @"复刻 Instagram Reels 底部同色系柔和模糊遮罩：开启后视频保持原生比例不放大裁切到底栏背后（无额外黑边），底栏下方以当前视频底缘自然模糊衔接。");
+        DKSettingsOnChange(item, ^{
+            DKInstagramStyleRefresh();
+        });
+        return item;
+    });
+
     DKSettingsRegister(DKKeyInsRightIcons, ^AWESettingItemModel *{
         return DKInsSubSwitch(DKKeyInsRightIcons, @"右侧六键 Instagram 互动栏",
             @"按 Instagram 顺序排列为 点赞 → 评论 → 转发(推荐给朋友) → 分享 → 收藏 → 更多(=)，全部白色线框图标与等宽防抖数字格式，全部接入真实原生交互。");
@@ -119,6 +128,15 @@ static AWESettingItemModel *DKInsSubSwitch(NSString *key, NSString *title, NSStr
     DKSettingsRegister(DKKeyInsBottomDock, ^AWESettingItemModel *{
         return DKInsSubSwitch(DKKeyInsBottomDock, @"底部五栏 Instagram 导航栏",
             @"液态玻璃五栏纯图标导航（Home 原生双列图文 / Reels 推荐视频流 / Direct 消息 / 全局上下文 Search / Profile 个人主页），支持全轴物理引擎、灰半透明选中胶囊与消息角标同步。");
+    });
+
+    DKSettingsRegister(DKKeyInsDockNoBackdrop, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyInsDockNoBackdrop, @"底栏无底色（清透无灰底）",
+            @"关闭时使用 Instagram 风格灰黑底色液态玻璃底栏；开启后移除底栏灰黑底色，改为与 TikTok / SiriAI 同款无底色清透液态玻璃。");
+        DKSettingsOnChange(item, ^{
+            DKInstagramStyleRefresh();
+        });
+        return item;
     });
 
     DKSettingsRegister(DKKeyInsPlayerControls, ^AWESettingItemModel *{

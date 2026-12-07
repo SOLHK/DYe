@@ -70,6 +70,7 @@ static BOOL DKMergeIsStretchedTarget(AWEDPlayerViewController_Merge *merge) {
 // 补正后 frame 与目标一致，下一轮不再写，不会成环。
 static NSUInteger gPinWillDisplay = 0;
 static NSUInteger gPinLayout = 0;
+static NSHashTable<UIViewController *> *gDKSeenMergeControllers = nil;
 
 NSString *DKVideoContainerPinStats(void) {
     return [NSString stringWithFormat:@"willDisplay 重钉=%lu  布局后兜底=%lu",
@@ -77,6 +78,9 @@ NSString *DKVideoContainerPinStats(void) {
 }
 
 static BOOL DKPinMergeToTarget(UIViewController *merge) {
+    if (!merge) return NO;
+    if (!gDKSeenMergeControllers) gDKSeenMergeControllers = [NSHashTable weakObjectsHashTable];
+    [gDKSeenMergeControllers addObject:merge];
     UIView *view = merge.viewIfLoaded;
     if (!view) return NO;
 
@@ -1084,6 +1088,12 @@ NSString *DKLiveChromeStats(UIView *view) {
 %end
 
 void DKVideoPageChromeRefresh(void) {
+    for (UIViewController *merge in gDKSeenMergeControllers.allObjects) {
+        if (DKPinMergeToTarget(merge)) {
+            [merge.viewIfLoaded setNeedsLayout];
+            [merge.viewIfLoaded layoutIfNeeded];
+        }
+    }
     for (UIView *view in gDKManagedVisualViews.allObjects) {
         if (!DKVideoFullscreenOn()) {
             DKRestoreTransformBaseline(view, &kDKRichGradientTransformKey);
