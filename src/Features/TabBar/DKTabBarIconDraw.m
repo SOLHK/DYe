@@ -311,12 +311,12 @@ static const char *const kDKTikTokFriendsRightStroke =
     "A0.98 0.98 0 0 1 19.27 19.5 H15.8";
 
 // 消息可选图标路径
-// 图一左3：IG 纸飞机（平顶翼缘 + 右上机头 + 中轴折痕）
+// 图一左3：IG 底栏同款纸飞机（40° 右上斜飞、顶部 +15° 轻扬、柔和圆角 + 中轴折痕）
 static const char *const kDKPaperPlane =
-    "M19.85 6.85 L13.15 19.15 C12.68 20.02 11.4 19.9 11.1 18.96 L9.35 12.65 L4.18 7.55 "
-    "C3.48 6.86 3.97 5.68 4.96 5.68 H18.92 C19.74 5.68 20.25 6.12 19.85 6.85 Z";
-static const char *const kDKPaperPlaneCreaseStroke = "M9.45 12.55 L19.1 6.35";
-static const char *const kDKPaperPlaneCreaseCut = "M9.35 12.65 L16.5 8.05";
+    "M20.04 3.76 Q21.10 3.47 20.63 4.47 L13.58 19.44 Q13.06 20.53 12.84 19.34 "
+    "L11.48 12.05 Q11.40 11.61 10.98 11.45 L4.03 8.85 Q2.90 8.42 4.07 8.10 Z";
+static const char *const kDKPaperPlaneCreaseStroke = "M11.40 11.61 L20.50 3.97";
+static const char *const kDKPaperPlaneCreaseCut = "M11.40 11.61 L17.22 6.73";
 // 图三左3：TikTok 方圆气泡 + 左下小尾 + 居中横线
 static const char *const kDKTikTokInboxBubble =
     "M7.4 4.4 H16.6 A3.2 3.2 0 0 1 19.8 7.6 V13.6 A3.2 3.2 0 0 1 16.6 16.8 H11.8 "

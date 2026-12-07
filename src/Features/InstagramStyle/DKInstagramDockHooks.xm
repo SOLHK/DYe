@@ -649,6 +649,7 @@ static void DKInsDockSyncBar(AWENormalModeTabBar *bar) {
     DKInsDockSuppressNativeViewsInBar(bar);
     DKInsDockSyncNativeCover(bar);
     DKInsDockSyncBadgeNow();
+    gInsDockView.tapHapticDisabled = DKPrefBool(DKKeyTabBarDisableHaptic);
     if (!DKCommentFullPanelOnScreen()) {
         [gInsDockView setLightAppearance:DKInsDetectHostLightPage(bar) animated:NO];
         [gInsDockView setNoBackdrop:DKInstagramDockNoBackdropActive() animated:NO];

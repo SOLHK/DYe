@@ -4,9 +4,9 @@
 //
 //  Instagram Reels 风格左下角作者信息区实现：
 //   - 真实头像 + 作者名 + 关注/取消关注按钮；
-//   - 真实音乐名；
 //   - 与 Instagram 图三一致的严格单行文案，超长时行尾内联浅色「 ...」，无「展开」独立行；
-//     点击文案触发 onTapExpandCaption，弹出完整文案 + 发布日期 + 真实评论面板（图四）。
+//     点击文案触发 onTapExpandCaption，弹出完整文案 + 发布日期 + 真实评论面板（图四）；
+//   - 音乐与拍同款统一由右侧「=」按钮进入，视频画面上不再显示音乐行。
 //
 
 #import "DKInstagramAuthorView.h"
@@ -134,9 +134,10 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
                 forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel | UIControlEventTouchDragExit];
         [self addSubview:_followButton];
 
-        // 4. 第二行：音乐音符 + 音乐名称
+        // 4. 音乐行保留子视图以兼容旧接口，默认永久隐藏（音乐与拍同款已收口至右侧「=」菜单）
         _musicButton = [UIButton buttonWithType:UIButtonTypeCustom];
         _musicButton.backgroundColor = UIColor.clearColor;
+        _musicButton.hidden = YES;
         [_musicButton addTarget:self action:@selector(handleMusicTap) forControlEvents:UIControlEventTouchUpInside];
         [self addSubview:_musicButton];
 
@@ -246,11 +247,13 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
         _nameLabel.text = _authorName;
     }
 
-    _musicTitle = musicTitle ?: @"";
-    if (![_musicLabel.text isEqualToString:_musicTitle]) {
-        _musicLabel.text = _musicTitle;
+    // 视频画面不再显示音乐/汽水音乐/跟拍条，统一由右侧「=」菜单进入音乐详情与拍同款。
+    (void)musicTitle;
+    _musicTitle = @"";
+    if (_musicLabel.text.length > 0) {
+        _musicLabel.text = @"";
     }
-    _musicButton.hidden = (_musicTitle.length == 0);
+    _musicButton.hidden = YES;
 
     NSString *newCap = captionText ?: @"";
     if (![_captionText isEqualToString:newCap]) {

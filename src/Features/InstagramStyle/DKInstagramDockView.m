@@ -1114,7 +1114,9 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
 - (void)tabBar:(UITabBar *)tabBar didSelectItem:(UITabBarItem *)item {
     if (tabBar != _nativeTabBar) return;
     DKInsBottomTab tab = (DKInsBottomTab)item.tag;
-    [_tapFeedback impactOccurred];
+    if (!_tapHapticDisabled) {
+        [_tapFeedback impactOccurred];
+    }
 
     if (tab == DKInsBottomTabSearch) {
         // Search 触发上下文搜索并播放一次透镜按压弹跳，随后柔和恢复到当前驻留栏目（Reels/Home 等）
@@ -1158,7 +1160,9 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
 
 - (void)handleTabTap:(UIButton *)btn {
     DKInsBottomTab tab = (DKInsBottomTab)btn.tag;
-    [_tapFeedback impactOccurred];
+    if (!_tapHapticDisabled) {
+        [_tapFeedback impactOccurred];
+    }
     if (tab != DKInsBottomTabSearch) {
         [self setSelectedTab:tab animated:YES];
     }

@@ -3,6 +3,7 @@
 //  功能：外观定制 —— 底栏样式、各分页图标样式（含行图标实时预览）、拍摄按钮与五项底栏文字的设置项。
 //
 
+#import "DKInstagramStyle.h"
 #import "DKTabBarAppearance.h"
 #import "DKTabBarIcons.h"
 #import "DKPlusIcon.h"
@@ -120,6 +121,13 @@ static void DKTabIconSettingsCellApply(AWESettingsTableViewCell *cell) {
     DKRegisterTitle(DKKeyTabTitleMall, @"商城");
     DKRegisterTitle(DKKeyTabTitleNotification, @"消息");
     DKRegisterTitle(DKKeyTabTitleProfile, @"我");
+
+    DKSettingsRegister(DKKeyTabBarDisableHaptic, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyTabBarDisableHaptic, @"关闭底栏点击震动",
+            @"开启后关闭底部导航栏点击与切栏时的震动反馈（Instagram 风格五栏底栏、悬浮液态玻璃底栏与抖音原生底栏均生效），不影响点赞、关注等其他按钮震动。");
+        DKSettingsOnChange(item, ^{ DKInstagramDockRefresh(); });
+        return item;
+    });
 
     %init;
 }

@@ -4,9 +4,9 @@
 //
 //  Instagram Reels 风格左下角作者信息区域（纯 UIKit 复用视图）：
 //  - 第一行：真实圆形作者头像 + 作者用户名 + 真实关注/取消关注按钮；
-//  - 第二行：音乐音符图标 + 当前视频真实音乐名称（点击跳转音乐详情）；
-//  - 第三行：严格单行视频描述，超出单行仅在行尾显示浅色「...」（无「展开」二字），
-//    点击文案直接拉起 Instagram 统一展开文案 + 发布日期 + 真实原生评论区面板。
+//  - 第二行：严格单行视频描述，超出单行仅在行尾显示浅色「...」（无「展开」二字），
+//    点击文案直接拉起 Instagram 统一展开文案 + 发布日期 + 真实原生评论区面板；
+//  - 音乐与拍同款入口统一收口到右侧「=」更多菜单，视频画面上不再显示音乐条。
 //
 
 #ifndef DKInstagramAuthorView_h
@@ -27,7 +27,7 @@
 @property (nonatomic, readonly) BOOL captionTruncated;
 @property (nonatomic, readonly, copy) NSString *renderedCaptionText;
 @property (nonatomic, readonly) NSInteger followStatus;
-/// 控制是否显示「关注 / 已关注」按钮（默认 YES，关闭后即时隐藏，保留头像/昵称/音乐/文案）。
+/// 控制是否显示「关注 / 已关注」按钮（默认 YES，关闭后即时隐藏，保留头像/昵称/文案）。
 @property (nonatomic) BOOL showFollowButton;
 /// 暗景 HDR 线性曝光倍率（1.0 = SDR，1.68+ = 暗景高亮清晰 HDR 白字，默认 1.48）。
 @property (nonatomic, assign) CGFloat hdrExposure;

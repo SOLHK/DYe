@@ -148,6 +148,8 @@ static NSString *const DKKeyTabTitleFriends      = @"DYKillerTabBarTitle.homepag
 static NSString *const DKKeyTabTitleMall         = @"DYKillerTabBarTitle.homepage_mall";
 static NSString *const DKKeyTabTitleNotification = @"DYKillerTabBarTitle.homepage_notification";
 static NSString *const DKKeyTabTitleProfile      = @"DYKillerTabBarTitle.homepage_profile";
+// 关闭底栏点击震动反馈（BOOL，默认 NO；作用于 Instagram 风格底栏、悬浮液态玻璃底栏与抖音原生底栏）。
+static NSString *const DKKeyTabBarDisableHaptic  = @"DYKillerTabBarDisableHaptic";
 
 #pragma mark - 功能组：互动按钮
 

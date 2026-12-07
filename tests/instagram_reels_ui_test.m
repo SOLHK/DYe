@@ -208,7 +208,7 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     expect(authorView.captionTruncated, @"Long/multiline caption is truncated to 1 line");
     expect([authorView.renderedCaptionText hasSuffix:@"..."], @"Truncated single-line caption ends with inline ...");
     expect(![authorView.renderedCaptionText containsString:@"展开"], @"Single-line caption never renders 展开 text");
-    expect(collapsedH <= 84.0, @"Single-line caption keeps compact 1-line author card height");
+    expect(collapsedH <= 64.0, @"Author card omits on-video music bar and keeps compact 2-row height");
     expect(authorView.followStatus == 0, @"Follow starts unfollowed");
 
     // 5. 底部五栏深色磨砂玻璃 Dock（Home / Reels / Direct / Search / Profile）
@@ -225,6 +225,10 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     pumpRunLoop(0.05);
 
     expect(dock.selectedTab == DKInsBottomTabReels, @"Dock defaults to Reels selected");
+    expect(dock.tapHapticDisabled == NO, @"Dock tap haptic is enabled by default");
+    dock.tapHapticDisabled = YES;
+    expect(dock.tapHapticDisabled == YES, @"Dock tap haptic can be disabled cleanly");
+    dock.tapHapticDisabled = NO;
     expect(!CGRectIsEmpty([dock capsuleFrameInSelf]), @"Dock capsule frame is non-empty");
     expect(CGRectGetMaxY(authorView.frame) < CGRectGetMinY(dock.frame), @"Author area clears bottom Dock");
     expect(CGRectGetMaxX(authorView.frame) < CGRectGetMinX(rightRail.frame), @"Author area clears right 5-button rail");

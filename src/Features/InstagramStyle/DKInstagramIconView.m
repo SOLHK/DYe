@@ -7,7 +7,7 @@
 //       Like:    纯白空心爱心 → #FF3040 实心红心弹性跳动
 //       Comment: 右下尾 C1 对称空心圆形气泡
 //       Repost:  Instagram 双折返循环双箭头（激活态为清爽绿 #00D26A 弹性跳动）
-//       Share:   平顶对角折痕空心纸飞机
+//       Share:   40° 斜向右上飞行的 Instagram 纸飞机（圆润顶角 + 中轴折痕）
 //       Save:    竖向折口书签线框 → 纯白实心弹性跳动
 //   - 底部五栏（Home / Reels / Direct / Search / Profile）：
 //       与参考图二一致的纯白线性/选中态矢量图标。
@@ -43,11 +43,12 @@ static const char *const kDKInsRepostArrowsPath =
     "M4.55 12.85 L7.10 15.40 L9.65 12.85 "
     "M19.45 11.15 L16.90 8.60 L14.35 11.15";
 
-// 4. Share 分享纸飞机
+// 4. Share 分享纸飞机（与 Instagram 底栏纸飞机同源：40° 飞行轴、顶部 +15° 上扬、柔和微圆角）
 static const char *const kDKInsShareOuterPath =
-    "M2.85 4.35 H21.15 L12.30 20.15 L9.65 11.85 Z";
+    "M20.04 3.76 Q21.10 3.47 20.63 4.47 L13.58 19.44 Q13.06 20.53 12.84 19.34 "
+    "L11.48 12.05 Q11.40 11.61 10.98 11.45 L4.03 8.85 Q2.90 8.42 4.07 8.10 Z";
 static const char *const kDKInsShareCreasePath =
-    "M9.65 11.85 L20.85 4.55";
+    "M11.40 11.61 L20.50 3.97";
 
 // 5. Save 收藏书签
 static const char *const kDKInsBookmarkPath =
@@ -77,11 +78,14 @@ static const char *const kDKDockReelsPlayPath =
     "M10.10 8.85 C10.10 8.32 10.68 8.00 11.13 8.28 L15.72 11.18 "
     "C16.14 11.45 16.14 12.05 15.72 12.32 L11.13 15.22 C10.68 15.50 10.10 15.18 10.10 14.65 Z";
 
-// Direct 纸飞机（平顶折痕）
+// Direct 纸飞机（Instagram 底栏同款：40° 右上斜飞、顶部 +15° 轻扬、居中视觉质心与柔和圆角）
 static const char *const kDKDockDirectOuterPath =
-    "M3.10 4.60 H20.90 L12.30 19.90 L9.75 11.95 Z";
+    "M20.04 3.76 Q21.10 3.47 20.63 4.47 L13.58 19.44 Q13.06 20.53 12.84 19.34 "
+    "L11.48 12.05 Q11.40 11.61 10.98 11.45 L4.03 8.85 Q2.90 8.42 4.07 8.10 Z";
 static const char *const kDKDockDirectCreasePath =
-    "M9.75 11.95 L20.55 4.85";
+    "M11.40 11.61 L20.50 3.97";
+static const char *const kDKDockDirectCreaseCutPath =
+    "M11.40 11.61 L17.22 6.73";
 
 // Search 放大镜
 static const char *const kDKDockSearchCirclePath =
@@ -508,17 +512,31 @@ static void DKInsConfigureHighFPS(CAAnimation *anim) {
                 }
                 case DKInstagramDockIconDirect: {
                     CGPathRef outer = DKSVGPathCreate(kDKDockDirectOuterPath);
-                    CGPathRef crease = DKSVGPathCreate(kDKDockDirectCreasePath);
                     if (outer) {
                         CGContextAddPath(c, outer);
-                        CGContextSetLineWidth(c, selected ? 2.15 : 1.80);
-                        CGContextDrawPath(c, kCGPathStroke);
+                        if (selected) {
+                            CGContextSetLineWidth(c, 1.15);
+                            CGContextDrawPath(c, kCGPathFillStroke);
+                        } else {
+                            CGContextSetLineWidth(c, 1.85);
+                            CGContextDrawPath(c, kCGPathStroke);
+                        }
                         CGPathRelease(outer);
                     }
+                    CGPathRef crease = DKSVGPathCreate(selected ? kDKDockDirectCreaseCutPath : kDKDockDirectCreasePath);
                     if (crease) {
-                        CGContextAddPath(c, crease);
-                        CGContextSetLineWidth(c, selected ? 2.05 : 1.75);
-                        CGContextDrawPath(c, kCGPathStroke);
+                        if (selected) {
+                            CGContextSaveGState(c);
+                            CGContextSetBlendMode(c, kCGBlendModeClear);
+                            CGContextAddPath(c, crease);
+                            CGContextSetLineWidth(c, 1.85);
+                            CGContextDrawPath(c, kCGPathStroke);
+                            CGContextRestoreGState(c);
+                        } else {
+                            CGContextAddPath(c, crease);
+                            CGContextSetLineWidth(c, 1.80);
+                            CGContextDrawPath(c, kCGPathStroke);
+                        }
                         CGPathRelease(crease);
                     }
                     break;

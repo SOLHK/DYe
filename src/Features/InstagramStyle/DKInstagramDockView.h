@@ -20,8 +20,9 @@
 @interface DKInstagramDockView : UIView
 
 @property (nonatomic, readonly) DKInsBottomTab selectedTab;
-@property (nonatomic, assign) BOOL lightAppearance; // NO = 深色液态玻璃黑（视频流），YES = 浅色液态玻璃+深色图标（浅色消息/主页）
-@property (nonatomic, assign) BOOL noBackdrop;      // NO = INS 灰黑底色液态玻璃（默认），YES = TikTok / SiriAI 同款无底色清透液态玻璃
+@property (nonatomic, assign) BOOL lightAppearance;   // NO = 深色液态玻璃黑（视频流），YES = 浅色液态玻璃+深色图标（浅色消息/主页）
+@property (nonatomic, assign) BOOL noBackdrop;        // NO = INS 灰黑底色液态玻璃（默认），YES = TikTok / SiriAI 同款无底色清透液态玻璃
+@property (nonatomic, assign) BOOL tapHapticDisabled; // YES = 关闭底栏点击震动反馈（默认 NO）
 @property (nonatomic, copy) void (^onSelectTab)(DKInsBottomTab tab);
 
 /// 更新当前选中的底栏标签（animated=YES 时执行平滑弹簧灰胶囊切换）。

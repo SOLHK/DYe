@@ -1,5 +1,14 @@
 # 更新日志
 
+## 2.0.3beta9
+
+- **重绘 Instagram 底栏同款斜角纸飞机图标（`DKInstagramIconView.m`、`DKTabBarIconDraw.m`、`DKInteractionIconDraw.m`）**：
+  - 将原平顶偏直的纸飞机图标重绘为与 Instagram 底栏一致的 40° 轴向右上倾斜柔角纸飞机，同步更新底栏 Direct 图标（含选中态实心与对角折痕镂空）、右侧分享纸飞机及底栏/互动按钮自定义纸飞机样式。
+- **移除视频画面左下角音乐/原声条（`DKInstagramAuthorView.{h,m}`、`DKInstagramAuthorHooks.xm`、`DKInstagramSettings.xm`、`DKSettingsLayout.m`）**：
+  - Instagram 风格左下角作者区精简为「头像 + 昵称 + 关注按钮」与单行可展开文案，视频画面不再显示音乐/汽水音乐/跟拍条，音乐详情与拍同款继续统一由右侧「`=`」菜单进入。
+- **新增「关闭底栏点击震动」开关（`DKTabBarHaptic.xm`、`DKInstagramDockView.{h,m}`、`DKInstagramDockHooks.xm`、`DKTabBarAppearanceSettings.xm`、`DKKeys.h`、`DKSettingsLayout.m`）**：
+  - 在「外观定制 › 底栏图标」新增独立开关，开启后静默底部导航栏点击与切栏触觉反馈（全面覆盖 Instagram 风格五栏底栏、悬浮液态玻璃底栏、抖音原生底栏及 iOS 26/27 原生液态透镜系统反馈），且不影响点赞、关注等页面其他按钮震动。
+
 ## 2.0.3beta8
 
 - **彻底消除底部模糊遮罩“上下分层/两个界面”割裂感，升级实时 GPU 渐进模糊（`DKInstagramVideoLayout.xm`）**：

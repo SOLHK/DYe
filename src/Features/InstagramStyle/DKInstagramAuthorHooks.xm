@@ -1006,7 +1006,7 @@ static void DKInsPopulateAuthorView(AWEPlayInteractionViewController *vc, DKInst
                      avatarURL:snap.avatarURL
                   followStatus:snap.followStatus
                   isSelfAuthor:snap.isSelfAuthor
-                    musicTitle:snap.musicTitle
+                    musicTitle:nil
                    captionText:snap.captionText];
 }
 

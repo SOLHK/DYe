@@ -301,7 +301,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyInsVideoFullscreen, @"ic_video_outlined_20"),
                     DKRow(DKKeyInsBottomBlurMask, @"ic_rectangleportraitwater_outlined_20"),
                 ]),
-                DKSectionWithFooter(@"右侧六键与作者信息区", @"右侧按 Instagram 顺序呈现 点赞 → 评论 → 转发 → 分享 → 收藏 → 更多(=)，六个按钮均可下方单独开关；左下角呈现真实作者头像、可原地取关的关注按钮、真实音乐与两行折叠文案，底部相关搜索栏默认关闭可按需开启。", @[
+                DKSectionWithFooter(@"右侧六键与作者信息区", @"右侧按 Instagram 顺序呈现 点赞 → 评论 → 转发 → 分享 → 收藏 → 更多(=)，六个按钮均可下方单独开关；左下角呈现真实作者头像、可原地取关的关注按钮与单行可展开文案，音乐与拍同款收口至右侧「=」按钮，底部相关搜索栏默认关闭可按需开启。", @[
                     DKRow(DKKeyInsRightIcons, @"ic_msgheart_outlined_20"),
                     DKRow(DKKeyInsBtnLike, @"ic_msgheart_outlined_20"),
                     DKRow(DKKeyInsBtnComment, @"ic_comment_outlined_20"),
@@ -347,6 +347,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyTabTitleProfile, @"ic_text_outlined_20"),
                 ]),
             ]),
+            DKRow(DKKeyTabBarDisableHaptic, @"ic_bellslash_outlined"),
         ]),
         DKSection(@"视频播放", @[
             DKNotedPage(@"弹幕改色", @"ic_comment_outlined_20", nil,
