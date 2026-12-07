@@ -755,7 +755,7 @@ static UIColor *DKInvertColorForDarkGlass(UIColor *color) {
 
 static NSAttributedString *DKInvertAttributedStringForDarkGlass(NSAttributedString *attr, BOOL treatMissingAsDark) {
     if (!attr || attr.length == 0) return nil;
-    NSMutableAttributedString *mut = nil;
+    __block NSMutableAttributedString *mut = nil;
     NSRange full = NSMakeRange(0, attr.length);
     NSString *ctColorKey = (__bridge NSString *)kCTForegroundColorAttributeName;
 

@@ -1053,15 +1053,15 @@ NSString *DKCommentHeaderStatus(void) {
 %hook DKCommentHeaderInner
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
-    DKHeaderSyncInnerChrome(self.viewIfLoaded);
+    DKHeaderSyncInnerChrome([(UIViewController *)self viewIfLoaded]);
 }
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
-    DKHeaderSyncInnerChrome(self.viewIfLoaded);
+    DKHeaderSyncInnerChrome([(UIViewController *)self viewIfLoaded]);
 }
 - (void)viewDidLayoutSubviews {
     %orig;
-    DKHeaderSyncInnerChrome(self.viewIfLoaded);
+    DKHeaderSyncInnerChrome([(UIViewController *)self viewIfLoaded]);
 }
 - (UIView *)segmentedControlForSectionController:(id)section {
     UIView *view = %orig;
