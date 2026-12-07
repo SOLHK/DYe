@@ -55,6 +55,9 @@ static NSString *const DKKeyCommentDramaAnchorMode = @"DYKillerCommentDramaAncho
 static NSString *const DKKeyCommentDramaReviewMode = @"DYKillerCommentDramaReviewMode";
 static NSString *const DKKeyCommentRemoveAllTopTags = @"DYKillerCommentRemoveAllTopTags";
 static NSString *const DKKeyCommentRemoveAllTabs = @"DYKillerCommentRemoveAllTabs";
+// 评论区右上角两个操作按钮独立隐藏开关（放大/全屏按钮 与 关闭×按钮，开启即隐藏，无需重启生效）。
+static NSString *const DKKeyCommentHideFullScreenButton = @"DYKillerCommentHideFullScreenButton";
+static NSString *const DKKeyCommentHideCloseButton = @"DYKillerCommentHideCloseButton";
 // 移除评论列表中的「评论氛围是否满意」评价卡片。
 static NSString *const DKKeyRemoveCommentSurvey = @"DYKillerRemoveCommentSurvey";
 static NSString *const DKKeyCommentMediaCleanBottomBar = @"DYKillerCommentMediaCleanBottomBar";

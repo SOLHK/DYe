@@ -1,12 +1,15 @@
 // 评论区顶部业务行与评论分页的显示、隐藏和移除。
 #import "DKCommentHeaderClean.h"
+#import "DKInstagramStyle.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
 #import "DKSmartClean.h"
 #import "DKUtils.h"
+#import "DKVideoFullscreen.h"
 #import "DKViewAdjust.h"
 #import <objc/message.h>
 #import <objc/runtime.h>
+#import <math.h>
 
 typedef void (^DKHeaderTopCallback)(BOOL, BOOL);
 typedef void (^DKHeaderHeightCallback)(double);
@@ -36,6 +39,8 @@ typedef void (^DKHeaderHeightCallback)(double);
 @interface DKHeaderSeriesView : UIView
 @end
 @interface DKHeaderCountLabel : UIView
+@end
+@interface DKHeaderCloseBarView : UIView
 @end
 @interface DKHeaderComponentContainer : NSObject
 - (UIView *)mountedView;
@@ -173,6 +178,9 @@ static char kDKHeaderHiddenTabsKey;
 static char kDKHeaderHostHiddenKey;
 static char kDKHeaderRemovedKey;
 static char kDKHeaderCountPinKey;
+static char kDKHeaderCloseBtnHiddenByUsKey;
+static char kDKHeaderCloseBarShiftedKey;
+static char kDKHeaderSearchShiftedKey;
 
 // 以下状态只在主线程读写。
 static BOOL gDKHeaderInternalWrite;
@@ -183,6 +191,189 @@ static NSUInteger gDKHeaderTabFilters;
 static NSString *gDKHeaderHooks;
 static __weak DKCommentHeaderState *gDKHeaderLastState;
 static NSHashTable<DKCommentHeaderState *> *gDKHeaderSmartStates;
+static NSHashTable<UIView *> *gDKHeaderCloseBars;
+
+static void DKHeaderScheduleLayout(DKCommentHeaderState *state);
+
+static const double kDKHeaderInsGrabberTopPad = 16.0;
+
+// Instagram风半屏评论区有 30pt 大倒角与顶部居中下拉白条，为「大家都在搜」与右上角按钮预留 16pt 顶部呼吸区，
+// 避免与白条和大圆角生硬碰撞、也避免下方「评论 xxx / AI 解析」被挤压裁切；全屏或切回原生后自动清零。
+static double DKHeaderInsTopPad(void) {
+    return (DKInstagramStyleEnabled() && !DKCommentFullPanelOnScreen()) ? kDKHeaderInsGrabberTopPad : 0.0;
+}
+
+static BOOL DKHeaderApplyInsCellLayout(DKCommentHeaderState *state) {
+    if (!state || !state.cell) return NO;
+    BOOL changed = NO;
+    double pad = DKHeaderInsTopPad();
+    UIView *cv = state.cell.contentView;
+    if (cv) {
+        CGRect b = cv.bounds;
+        CGFloat wantY = (pad > 0.5) ? (CGFloat)(-pad) : 0.0;
+        if (fabs(b.origin.y - wantY) > 0.25) {
+            b.origin.y = wantY;
+            cv.bounds = b;
+            changed = YES;
+        }
+    }
+    UIView *leaf = state.leaf;
+    if (leaf && DKHeaderIsKind(leaf, @"AWECommentSearchAnchorView")) {
+        BOOL wantInset = (pad > 0.5 && state.mode == DKDisplayModeShow && !state.smartHidden && !leaf.isHidden);
+        BOOL applied = [objc_getAssociatedObject(leaf, &kDKHeaderSearchShiftedKey) boolValue];
+        if (wantInset) {
+            CGAffineTransform t = CGAffineTransformMakeTranslation(4.0, 0.0);
+            if (!CGAffineTransformEqualToTransform(leaf.transform, t)) {
+                leaf.transform = t;
+            }
+            if (!applied) {
+                objc_setAssociatedObject(leaf, &kDKHeaderSearchShiftedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+        } else if (applied) {
+            leaf.transform = CGAffineTransformIdentity;
+            objc_setAssociatedObject(leaf, &kDKHeaderSearchShiftedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+    return changed;
+}
+
+static void DKHeaderCollectCloseBarButtons(UIView *node, NSUInteger depth, NSMutableArray<UIView *> *out) {
+    if (!node || depth > 3) return;
+    for (UIView *sub in node.subviews) {
+        BOOL isControl = [sub isKindOfClass:UIControl.class];
+        BOOL hasTap = NO;
+        if (!isControl) {
+            for (UIGestureRecognizer *gr in sub.gestureRecognizers) {
+                if ([gr isKindOfClass:UITapGestureRecognizer.class]) { hasTap = YES; break; }
+            }
+        }
+        CGSize sz = sub.bounds.size;
+        if ((isControl || (hasTap && sz.width >= 14.0 && sz.width <= 68.0 && sz.height >= 14.0 && sz.height <= 68.0))) {
+            [out addObject:sub];
+            continue;
+        }
+        DKHeaderCollectCloseBarButtons(sub, depth + 1, out);
+    }
+}
+
+static void DKHeaderApplyCloseBarButtonHidden(UIView *btn, BOOL shouldHide) {
+    if (!btn) return;
+    BOOL hiddenByUs = [objc_getAssociatedObject(btn, &kDKHeaderCloseBtnHiddenByUsKey) boolValue];
+    if (shouldHide) {
+        if (!hiddenByUs) {
+            objc_setAssociatedObject(btn, &kDKHeaderCloseBtnHiddenByUsKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (!btn.isHidden) btn.hidden = YES;
+        if (btn.alpha != 0.0) btn.alpha = 0.0;
+        if (btn.userInteractionEnabled) btn.userInteractionEnabled = NO;
+    } else if (hiddenByUs) {
+        objc_setAssociatedObject(btn, &kDKHeaderCloseBtnHiddenByUsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (btn.isHidden) btn.hidden = NO;
+        if (btn.alpha < 0.99) btn.alpha = 1.0;
+        if (!btn.userInteractionEnabled) btn.userInteractionEnabled = YES;
+    }
+}
+
+static void DKHeaderSyncCloseBar(UIView *bar) {
+    if (!bar) return;
+    if (!gDKHeaderCloseBars) gDKHeaderCloseBars = [NSHashTable weakObjectsHashTable];
+    [gDKHeaderCloseBars addObject:bar];
+
+    // 1. INS 半屏模式同步下移 16pt，与「大家都在搜」保持水平对齐并避开右上 30pt 大倒角
+    double pad = DKHeaderInsTopPad();
+    BOOL shifted = [objc_getAssociatedObject(bar, &kDKHeaderCloseBarShiftedKey) boolValue];
+    if (pad > 0.5) {
+        CGAffineTransform wantT = CGAffineTransformMakeTranslation(0.0, (CGFloat)pad);
+        if (!CGAffineTransformEqualToTransform(bar.transform, wantT)) {
+            bar.transform = wantT;
+        }
+        if (!shifted) {
+            objc_setAssociatedObject(bar, &kDKHeaderCloseBarShiftedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    } else if (shifted) {
+        bar.transform = CGAffineTransformIdentity;
+        objc_setAssociatedObject(bar, &kDKHeaderCloseBarShiftedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    // 2. 识别并独立控制右上角两颗按钮（放大/全屏按钮 + 关闭×按钮）
+    NSMutableArray<UIView *> *candidates = [NSMutableArray arrayWithCapacity:4];
+    DKHeaderCollectCloseBarButtons(bar, 0, candidates);
+    if (candidates.count == 0) return;
+
+    [candidates sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
+        CGFloat ax = CGRectGetMidX([a convertRect:a.bounds toView:bar]);
+        CGFloat bx = CGRectGetMidX([b convertRect:b.bounds toView:bar]);
+        if (ax < bx) return NSOrderedAscending;
+        if (ax > bx) return NSOrderedDescending;
+        return NSOrderedSame;
+    }];
+
+    UIView *closeBtn = nil;
+    UIView *fullBtn = nil;
+    for (UIView *cand in candidates) {
+        NSString *label = [NSString stringWithFormat:@"%@ %@", cand.accessibilityLabel ?: @"", cand.accessibilityIdentifier ?: @""].lowercaseString;
+        if (!closeBtn && ([label containsString:@"关闭"] || [label containsString:@"close"])) {
+            closeBtn = cand;
+        } else if (!fullBtn && ([label containsString:@"全屏"] || [label containsString:@"放大"]
+                                || [label containsString:@"展开"] || [label containsString:@"缩"]
+                                || [label containsString:@"full"] || [label containsString:@"expand"])) {
+            fullBtn = cand;
+        }
+    }
+    if (!closeBtn) {
+        for (NSInteger i = (NSInteger)candidates.count - 1; i >= 0; i--) {
+            if (candidates[(NSUInteger)i] != fullBtn) {
+                closeBtn = candidates[(NSUInteger)i];
+                break;
+            }
+        }
+    }
+    if (!fullBtn && candidates.count >= 2) {
+        for (NSInteger i = (NSInteger)candidates.count - 1; i >= 0; i--) {
+            if (candidates[(NSUInteger)i] != closeBtn) {
+                fullBtn = candidates[(NSUInteger)i];
+                break;
+            }
+        }
+    }
+
+    BOOL hideFull = DKPrefBool(DKKeyCommentHideFullScreenButton);
+    BOOL hideClose = DKPrefBool(DKKeyCommentHideCloseButton);
+    DKHeaderApplyCloseBarButtonHidden(fullBtn, hideFull);
+    DKHeaderApplyCloseBarButtonHidden(closeBtn, hideClose);
+
+    // 若仅隐藏「关闭」而保留「放大」，将放大按钮平滑右移补齐右侧边距，避免右侧留空突兀。
+    if (fullBtn) {
+        if (hideClose && !hideFull && closeBtn && fullBtn.superview && closeBtn.superview) {
+            CGRect fRect = [fullBtn.superview convertRect:DKAdjustLayoutFrame(fullBtn) toView:bar];
+            CGRect cRect = [closeBtn.superview convertRect:DKAdjustLayoutFrame(closeBtn) toView:bar];
+            CGFloat dx = CGRectGetMidX(cRect) - CGRectGetMidX(fRect);
+            if (dx > 1.0 && dx < 72.0) {
+                CGAffineTransform shift = CGAffineTransformMakeTranslation(dx, 0.0);
+                if (!CGAffineTransformEqualToTransform(fullBtn.transform, shift)) {
+                    fullBtn.transform = shift;
+                }
+            }
+        } else if (!CGAffineTransformIsIdentity(fullBtn.transform)) {
+            fullBtn.transform = CGAffineTransformIdentity;
+        }
+    }
+}
+
+void DKCommentHeaderRefreshChrome(void) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ DKCommentHeaderRefreshChrome(); });
+        return;
+    }
+    for (UIView *bar in gDKHeaderCloseBars.allObjects) {
+        DKHeaderSyncCloseBar(bar);
+    }
+    for (DKCommentHeaderState *state in gDKHeaderSmartStates.allObjects) {
+        if (state.cell && DKHeaderApplyInsCellLayout(state)) {
+            DKHeaderScheduleLayout(state);
+        }
+    }
+}
 
 static DKCommentHeaderState *DKHeaderState(DKCommentHeaderSection *section) {
     DKCommentHeaderState *state = objc_getAssociatedObject(section, &kDKHeaderStateKey);
@@ -435,7 +626,12 @@ static double DKHeaderCountRowHeight(DKCommentHeaderState *state) {
 #pragma mark - 同步与原生布局更新
 
 static double DKHeaderEffectiveHeight(DKCommentHeaderState *state, double nativeHeight) {
-    return state.collapsed ? state.retainedHeight : nativeHeight;
+    double base = state.collapsed ? state.retainedHeight : nativeHeight;
+    double pad = DKHeaderInsTopPad();
+    if (pad > 0.5) {
+        return base + pad;
+    }
+    return base;
 }
 
 static void DKHeaderReleaseCell(DKCommentHeaderState *state) {
@@ -532,6 +728,7 @@ static void DKHeaderSync(DKCommentHeaderState *state) {
         DKHeaderRemoveRegions(state, regions);
     }
     gDKHeaderLastState = state;
+    DKHeaderApplyInsCellLayout(state);
     if (changed) DKHeaderScheduleLayout(state);
 }
 
@@ -694,7 +891,11 @@ NSString *DKCommentHeaderStatus(void) {
 - (CGSize)sizeForItemAtIndex:(NSInteger)index model:(id)model collectionViewSize:(CGSize)size {
     CGSize result = %orig;
     DKCommentHeaderState *state = DKHeaderState(self);
-    if (state.model == model && state.collapsed) result.height = state.retainedHeight;
+    if (state.model == model) {
+        double pad = DKHeaderInsTopPad();
+        if (state.collapsed) result.height = state.retainedHeight + pad;
+        else if (pad > 0.5) result.height += pad;
+    }
     return result;
 }
 
@@ -807,6 +1008,19 @@ NSString *DKCommentHeaderStatus(void) {
 %end
 %end
 
+%group DKHeaderCloseBarHooks
+%hook DKHeaderCloseBarView
+- (void)layoutSubviews {
+    %orig;
+    DKHeaderSyncCloseBar(self);
+}
+- (void)didAddSubview:(UIView *)subview {
+    %orig;
+    DKHeaderSyncCloseBar(self);
+}
+%end
+%end
+
 %hook AWETabContainerSectionViewModel
 - (NSArray *)itemModelsArray {
     return DKHeaderFilterTabs(%orig);
@@ -844,6 +1058,18 @@ NSString *DKCommentHeaderStatus(void) {
         return DKMakeSwitch(DKKeyCommentRemoveAllTabs, @"移除全部评论区分页",
             @"保留基础「评论」页，移除其余业务分页，包含新增的同类分页。下方分页项锁定为「移除」，关闭后恢复各项原设置。更改后重新打开评论区生效。");
     });
+    DKSettingsRegister(DKKeyCommentHideFullScreenButton, ^{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyCommentHideFullScreenButton, @"隐藏评论区放大按钮",
+            @"隐藏评论区右上角的全屏/放大切换按钮，开关即时生效。");
+        DKSettingsOnChange(item, ^{ DKCommentHeaderRefreshChrome(); });
+        return item;
+    });
+    DKSettingsRegister(DKKeyCommentHideCloseButton, ^{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyCommentHideCloseButton, @"隐藏评论区关闭按钮",
+            @"隐藏评论区右上角的关闭（×）按钮，仍可通过下拉评论区或顶部白条关闭，开关即时生效。");
+        DKSettingsOnChange(item, ^{ DKCommentHeaderRefreshChrome(); });
+        return item;
+    });
     NSMutableArray<NSString *> *installed = [NSMutableArray array];
     Class section = NSClassFromString(@"AWECommentPanelHeaderSwiftImpl.CommentPanelHeaderSectionController");
     Class cell = NSClassFromString(@"AWECommentPanelHeaderSwiftImpl.CommentPanelHeaderNewCell");
@@ -869,6 +1095,11 @@ NSString *DKCommentHeaderStatus(void) {
         if (tpl) { %init(DKHeaderTemplateGuard, DKHeaderTemplateView=tpl); [installed addObject:@"模板守门"]; }
         Class count = NSClassFromString(kDKHeaderCountLabelClass);
         if (count) { %init(DKHeaderCountGuard, DKHeaderCountLabel=count); [installed addObject:@"计数守门"]; }
+    }
+    Class closeBar = NSClassFromString(@"AWECommentPanelContainerSwiftImpl.CommentVCHeaderCloseBar");
+    if (closeBar) {
+        %init(DKHeaderCloseBarHooks, DKHeaderCloseBarView=closeBar);
+        [installed addObject:@"右上角按钮"];
     }
     %init;
     [installed addObject:@"分页"];

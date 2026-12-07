@@ -1,5 +1,21 @@
 # 更新日志
 
+## 2.0.3beta8
+
+- **彻底消除底部模糊遮罩“上下分层/两个界面”割裂感，升级实时 GPU 渐进模糊（`DKInstagramVideoLayout.xm`）**：
+  - 改为使用 QuartzCore `CAPortalLayer` 在 GPU 侧 120Hz 零拷贝实时镜像 `TTPlayerView` 近底栏画面（严格保持视频原生未裁切比例，告别静态封面与实时视频色差/错图）；
+  - 跨越视频底边叠加系统原生渐进高斯模糊（`effectWithVariableBlurRadius:imageMask:` + 标准梯度 `UIVisualEffectView` 兜底），彻底融化视频底边与底栏遮罩之间的接缝；
+  - 开启底部模糊遮罩时同步静默抖音原生截断在视频底边的 `AWEGradientView`，并将 `DKInsScrimOverlayView` 铺满整屏改为柔和连续过渡，同时横屏 16:9 视频保持原生 Instagram Reels 纯黑上下留白，完全消除明暗断层。
+- **重塑 INS 底栏左右横拉交互与物理引擎，并根治底栏点击与交互概率卡顿掉帧（`DKDockMotion.h`、`DKInstagramDockView.m`、`DKInstagramDockHooks.xm`、`DKTabBarCollapse.xm`）**：
+  - 移除会中断慢速微横拉的误退让逻辑，并修复横向拖拽释放时因纵向未提交被强制标记 `cancelReturn=YES` 砍掉 72% 横向速度的缺陷；
+  - 无论微微左/右横拉还是大力左右横推，均实时输出体积守恒液态果冻水平延展、轻微纵向收窄、方向微倾角、选中透镜与图标惯性滞后以及 Q 弹惯性回弹；
+  - 彻底根治底栏点击/拖动概率掉帧：将直接拖拽死区从 `0.8pt` 提升至 `2.8pt`（避开普通轻点手指微抖误唤 120Hz 物理循环打断 `_UILiquidLensView` 动画）、缓存原生底板与图标槽位跳过高频 DFS 遍历与同步两遍 `layoutIfNeeded`、原生栏就绪时跳过隐藏按钮的 5 次 CoreGraphics 图标重绘、复用预热触觉反馈引擎。
+- **新增暗景/低光 HDR 高亮清晰白字与图标增强（`DKInstagramHDR.h`、`DKInstagramVideoLayout.xm`、`DKInstagramTopBar.xm`、`DKInstagramAuthorView.{h,m}`、`DKInstagramIconView.{h,m}`、`DKInstagramRightRail.xm`、`DKInteractionIconHooks.xm`）**：
+  - O(1) 缓存估算当前视频画面亮度，在暗夜视频与横屏黑底场景自动启用 iOS 26 原生 `UIColor linearExposure` 与 `CALayer CADynamicRangeConstrainedHigh`（兼容 iOS 17–25 `wantsExtendedDynamicRangeContent`），让顶栏、右侧互动图标与计数、左下角作者名/音乐/文案在暗背景下通透锐利，亮景自动收敛避免过曝。
+- **优化评论区/展开文案「大家都在搜」顶部位置，并新增右上角放大与关闭按钮独立关闭开关（`DKCommentHeaderClean.{h,xm}`、`DKInstagramAuthorHooks.xm`、`DKKeys.h`、`DKSettingsLayout.m`）**：
+  - INS 半屏大圆角评论区与点开文案面板自动为顶部白条预留 `16pt` 呼吸区，同步顺滑下移「大家都在搜」与右上角按钮并微调内缩，消除与大倒角/白条的突兀碰撞及下方「评论 / AI 解析」挤压；
+  - 在「界面精简 › 评论区精简 › 评论区元素」新增「隐藏评论区放大按钮」与「隐藏评论区关闭按钮」两个独立开关（即时生效，仅隐藏关闭按钮时放大按钮自动右移补齐边距，且下拉顶部白条仍可正常关闭评论区）。
+
 ## 2.0.3beta7
 
 - **修复 INS 第六键（`=`）底部操作面板全部功能失效（`DKInstagramRuntimeBridge.m`、`DKInstagramRightRail.xm`、`DKFeedMenuNoPanel.xm`、`DKFeedMenuClean.xm`）**：

@@ -5,6 +5,7 @@
 #import "DKInstagramAuthorView.h"
 #import "DKInstagramCommentCaptionHeaderView.h"
 #import "DKInstagramDockView.h"
+#import "DKInstagramHDR.h"
 #import "DKInstagramIconView.h"
 #import "DKInstagramMoreSheetView.h"
 #import "DKInstagramPlayerControlsView.h"
@@ -398,20 +399,49 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
         prevMinY = curMinY;
     }
 
-    // 纯横向拖拽（无 Y 位移）不得因 tiltAngle 旋转包围盒膨胀引起胶囊顶边跳动
+    // 纯横向拖拽（微微左/右横拉 + 大力左右横拉）具备清晰水平位移与体积守恒液态拉伸，且不抖动胶囊顶边
     [dock applyCollapseProgress:0.0 siriai:NO shellY:0.0];
     CGFloat restTopY = CGRectGetMinY([dock capsuleFrameInSelf]);
-    DKDockFrame horiz = {0};
-    horiz.shellX = 6.0;
-    horiz.tiltAngle = 0.015;
-    horiz.stretchX = 1.02;
-    horiz.originX = 0.2;
-    horiz.originY = 0.5;
-    horiz.highlightX = 0.2;
-    horiz.highlight = 0.8;
-    [dock applyDockFrame:horiz siriai:NO hideLine:NO];
+    CGFloat restMidX = CGRectGetMidX([dock capsuleFrameInSelf]);
+    DKDockMotion mh;
+    DKDockMotionResetWithStyle(&mh, DKDockPhysicsStyleInstagram, 0.0);
+    DKDockMotionBegin2D(&mh, 0.0, 0.0, 0.0, 0.2, 0.5);
+    double ht = 2.0;
+    for (int step = 1; step <= 8; step++) {
+        ht += 1.0 / 120.0;
+        DKDockMotionInput2D(&mh, 0.0, 1.5 * step, 0.0, 180.0, 0.0, 0.25, 0.5, ht);
+        DKDockMotionStepTimed(&mh, 1.0 / 120.0, ht);
+    }
+    DKDockFrame microHoriz = mh.frame;
+    [dock applyDockFrame:microHoriz siriai:NO hideLine:NO];
+    expect(microHoriz.shellX > 1.5 && microHoriz.stretchX > 1.01,
+           @"Gentle horizontal micro-pull produces visible horizontal travel and elastic stretch");
+    expect(CGRectGetMidX([dock capsuleFrameInSelf]) > restMidX + 1.0,
+           @"INS dock shifts smoothly horizontally on micro-pull");
     expect(fabs(CGRectGetMinY([dock capsuleFrameInSelf]) - restTopY) < 0.05,
-           @"Horizontal Dock tilt does not bounce capsuleFrameInSelf minY");
+           @"Horizontal Dock pull does not bounce capsuleFrameInSelf minY");
+    // 大力左右横拉释放后保留惯性并弹性回弹归零
+    DKDockMotionRelease2D(&mh, 0.0, 1150.0, 0.0, 0);
+    double peakAfterRelease = microHoriz.shellX;
+    for (int step = 0; step < 240 && !mh.frame.settled; step++) {
+        ht += 1.0 / 120.0;
+        DKDockFrame rf = DKDockMotionStepTimed(&mh, 1.0 / 120.0, ht);
+        if (rf.shellX > peakAfterRelease) peakAfterRelease = rf.shellX;
+        [dock applyDockFrame:rf siriai:NO hideLine:NO];
+    }
+    expect(peakAfterRelease > microHoriz.shellX + 1.0 && mh.frame.settled == 1,
+           @"Strong horizontal flick preserves inertia overshoot and settles cleanly to rest");
+
+    // 7d2. 验证暗景/横屏黑底 HDR 文字与图标曝光自适应（暗景高曝光清晰，亮景温和不刺眼）
+    CGFloat darkExp = DKInsHDRExposureForSceneLuminance(0.12, NO);
+    CGFloat landscapeExp = DKInsHDRExposureForSceneLuminance(0.50, YES);
+    CGFloat brightExp = DKInsHDRExposureForSceneLuminance(0.75, NO);
+    expect(darkExp >= 1.65 && landscapeExp >= 1.68 && brightExp <= 1.20 && darkExp > brightExp + 0.4,
+           @"Dark scene and landscape black bars boost HDR exposure while bright scenes stay restrained");
+    authorView.hdrExposure = darkExp;
+    iconViews[0].hdrExposure = darkExp;
+    expect(fabs(authorView.hdrExposure - darkExp) < 0.01 && fabs(iconViews[0].hdrExposure - darkExp) < 0.01,
+           @"Author card and right rail icons apply adaptive HDR exposure cleanly");
 
     // 7e. 验证兜底暗色展开文案浮层可正常弹出并无残留移除
     UIView *fallbackCaptionSheet = [DKInstagramCommentCaptionHeaderView presentFallbackSheetInWindow:window

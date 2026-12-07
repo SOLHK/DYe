@@ -174,6 +174,8 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyCommentDramaReviewMode, @"ic_star_outlined_20"),
                 ]),
                 DKSection(@"评论区元素", @[
+                    DKRow(DKKeyCommentHideFullScreenButton, @"ic_fullscreen_outlined_16"),
+                    DKRow(DKKeyCommentHideCloseButton, @"ic_eyeslash_outlined_20"),
                     DKRow(DKKeyCommentReplyBottomBarMode, @"ic_comment_outlined_20"),
                     DKRow(DKKeyRemoveCommentSurvey, @"ic_emoji_outlined_20"),
                 ]),

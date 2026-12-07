@@ -431,7 +431,11 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
             CGFloat syntheticVel = (CGFloat)hDec.releaseSpeed;
             if (_hDrivingDock) {
                 CGFloat target = (CGFloat)DKFeedHorizontalWakeTarget(_hDockAnchor, frac);
-                DKCollapseDockUpdateFeedDrag(_hDockIsIns, target, syntheticY, syntheticVel, point.x, touch.timestamp);
+                if (_hDockIsIns) {
+                    DKInstagramDockUpdateFeedDragMotion2D(target, dx * 0.45, syntheticY, _hVelX * 0.45, syntheticVel, point, touch.timestamp);
+                } else {
+                    DKCollapseDockUpdateFeedDrag(_hDockIsIns, target, syntheticY, syntheticVel, point.x, touch.timestamp);
+                }
             }
             if (_hDrivingTop) {
                 CGFloat target = (CGFloat)DKFeedHorizontalWakeTarget(_hTopAnchor, frac);

@@ -33,6 +33,8 @@ typedef NS_ENUM(NSInteger, DKInstagramDockIconKind) {
 
 @property (nonatomic, readonly) DKInstagramIconKind kind;
 @property (nonatomic, readonly) BOOL active;
+/// 暗景 HDR 线性曝光倍率（1.0 = SDR，1.68+ = 暗景高亮清晰 HDR 白图标，默认 1.48）。
+@property (nonatomic, assign) CGFloat hdrExposure;
 
 - (instancetype)initWithKind:(DKInstagramIconKind)kind;
 

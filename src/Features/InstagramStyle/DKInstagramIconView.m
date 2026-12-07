@@ -14,6 +14,7 @@
 //
 
 #import "DKInstagramIconView.h"
+#import "DKInstagramHDR.h"
 #import "DKTabBarIconDraw.h"
 
 #import <QuartzCore/QuartzCore.h>
@@ -148,6 +149,7 @@ static void DKInsConfigureHighFPS(CAAnimation *anim) {
         self.userInteractionEnabled = NO;
         self.backgroundColor = UIColor.clearColor;
         self.clipsToBounds = NO;
+        _hdrExposure = 1.48;
 
         _containerLayer = [CALayer layer];
         _containerLayer.shadowColor = UIColor.blackColor.CGColor;
@@ -235,6 +237,16 @@ static void DKInsConfigureHighFPS(CAAnimation *anim) {
     [CATransaction commit];
 }
 
+- (void)setHdrExposure:(CGFloat)hdrExposure {
+    CGFloat clamped = isfinite(hdrExposure) ? fmax(1.0, fmin(2.0, hdrExposure)) : 1.0;
+    if (fabs(_hdrExposure - clamped) < 0.02) return;
+    _hdrExposure = clamped;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [self applyStaticColorsWithScale24:0.0];
+    [CATransaction commit];
+}
+
 - (void)applyStaticColorsWithScale24:(CGFloat)scale24 {
     if (!isfinite(scale24) || scale24 <= 0.0) {
         CGRect glyph = DKInsGlyphRectInBounds(self.bounds);
@@ -242,6 +254,11 @@ static void DKInsConfigureHighFPS(CAAnimation *anim) {
     }
     CGFloat strokeW = kDKInsStrokeWidth24 * scale24;
     CGFloat filledStrokeW = kDKInsFilledStrokeWidth24 * scale24;
+    BOOL hdrOn = (_hdrExposure > 1.02);
+    DKInsSetLayerHDR(self.layer, hdrOn);
+    DKInsSetLayerHDR(_containerLayer, hdrOn);
+    DKInsSetLayerHDR(_primaryLayer, hdrOn);
+    DKInsSetLayerHDR(_detailLayer, hdrOn);
 
     if (_kind == DKInstagramIconKindLike && _active) {
         CGColorRef red = DKInsLikeRedColor().CGColor;
@@ -250,7 +267,7 @@ static void DKInsConfigureHighFPS(CAAnimation *anim) {
         _primaryLayer.lineWidth = filledStrokeW;
         _detailLayer.strokeColor = red;
     } else if (_kind == DKInstagramIconKindFavorite && _active) {
-        CGColorRef white = UIColor.whiteColor.CGColor;
+        CGColorRef white = DKInsHDRWhiteColor(1.0, _hdrExposure).CGColor;
         _primaryLayer.fillColor = white;
         _primaryLayer.strokeColor = white;
         _primaryLayer.lineWidth = filledStrokeW;
@@ -262,7 +279,7 @@ static void DKInsConfigureHighFPS(CAAnimation *anim) {
         _primaryLayer.lineWidth = strokeW * 1.08;
         _detailLayer.strokeColor = green;
     } else {
-        CGColorRef white = UIColor.whiteColor.CGColor;
+        CGColorRef white = DKInsHDRWhiteColor(1.0, _hdrExposure).CGColor;
         _primaryLayer.fillColor = UIColor.clearColor.CGColor;
         _primaryLayer.strokeColor = white;
         _primaryLayer.lineWidth = strokeW;

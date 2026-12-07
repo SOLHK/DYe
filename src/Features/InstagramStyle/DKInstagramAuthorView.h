@@ -29,6 +29,8 @@
 @property (nonatomic, readonly) NSInteger followStatus;
 /// 控制是否显示「关注 / 已关注」按钮（默认 YES，关闭后即时隐藏，保留头像/昵称/音乐/文案）。
 @property (nonatomic) BOOL showFollowButton;
+/// 暗景 HDR 线性曝光倍率（1.0 = SDR，1.68+ = 暗景高亮清晰 HDR 白字，默认 1.48）。
+@property (nonatomic, assign) CGFloat hdrExposure;
 
 /// 绑定当前作品数据（切换作品自动刷新全部字段；同一作品仅更新变更字段）。
 - (void)configureWithAwemeID:(NSString *)awemeID

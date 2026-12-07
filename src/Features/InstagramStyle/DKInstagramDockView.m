@@ -111,17 +111,23 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     __weak UIView *_nativePlatter;
     __weak CALayer *_nativeLensCarrier;
     NSArray<UIView *> *_nativeTabButtons;
+    CGFloat _nativeButtonSlots[8];
+    NSUInteger _nativeButtonSlotCount;
     CGRect _nativePlatterInBar;
+    CGRect _lastLaidOutBounds;
+    CGFloat _lastSafeBottom;
     CGFloat _nativeBaseScale;
     CGPoint _nativeHostAtRest;
     BOOL _nativeTabBarReady;
     BOOL _syncingNativeLayout;
+    BOOL _atRestApplied;
     BOOL _platterGlassProbed;
     BOOL _platterGlassSupported;
     NSInteger _appliedPlatterStyleSig;
     DKInsDockLayerPose _nativeShellPose;
     DKInsDockLayerPose _nativeLensPose;
     NSUInteger _searchRestoreTicket;
+    UIImpactFeedbackGenerator *_tapFeedback;
 
     // iOS < 26 兜底或原生底板尚未建立时的液态胶囊载体
     UIView *_capsuleContainer;
@@ -151,7 +157,9 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
         self.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight;
         _selectedTab = DKInsBottomTabReels;
         _nativeBaseScale = 1.0;
+        _lastSafeBottom = -1.0;
         _appliedPlatterStyleSig = -1;
+        _tapFeedback = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
         _dockFrame.stretchX = 1.0;
         _dockFrame.originX = 0.5;
         _dockFrame.originY = 0.5;
@@ -192,8 +200,23 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
             _nativeTabBar.onDidLayout = ^{
                 DKInstagramDockView *strongSelf = weakSelf;
                 if (!strongSelf || strongSelf->_syncingNativeLayout) return;
-                [strongSelf syncNativePlatterAndButtons];
-                [strongSelf applyCurrentDockPose];
+                // 仅在底板尚未建立或被系统重建时才重扫子树，彻底杜绝点击切栏 _UILiquidLensView 动画期间的 DFS 卡顿与动画打断！
+                BOOL needsDiscovery = (!strongSelf->_nativeTabBarReady
+                                       || !strongSelf->_nativePlatter
+                                       || strongSelf->_nativePlatter.superview == nil
+                                       || strongSelf->_nativeTabButtons.count == 0);
+                if (needsDiscovery) {
+                    BOOL wasReady = strongSelf->_nativeTabBarReady;
+                    [strongSelf syncNativePlatterAndButtons];
+                    if (strongSelf->_nativeTabBarReady && !wasReady) {
+                        strongSelf->_atRestApplied = NO;
+                        strongSelf->_lastLaidOutBounds = CGRectZero;
+                        [strongSelf setNeedsLayout];
+                    } else {
+                        strongSelf->_atRestApplied = NO;
+                        [strongSelf applyCurrentDockPose];
+                    }
+                }
             };
             [self addSubview:_nativeTabBar];
         }
@@ -317,6 +340,7 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     if (platter != _nativePlatter) {
         _nativePlatter = platter;
         _appliedPlatterStyleSig = -1;
+        _atRestApplied = NO;
     }
     if (platter && CGRectGetWidth(platter.bounds) > 10.0 && CGRectGetHeight(platter.bounds) > 10.0) {
         _nativePlatterInBar = [platter convertRect:platter.bounds toView:_nativeTabBar];
@@ -325,13 +349,23 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
             ? selView.superview.layer : selView.layer;
 
         Class btnCls = NSClassFromString(kDKInsTabButtonClassName);
-        NSMutableArray<UIView *> *collected = [NSMutableArray array];
+        NSMutableArray<UIView *> *collected = [NSMutableArray arrayWithCapacity:5];
         DKInsDockCollectTabButtons(platter, btnCls, collected);
         _nativeTabButtons = [collected copy];
+        CGFloat platterW = MAX(1.0, CGRectGetWidth(_nativePlatterInBar));
+        CGFloat platterMinX = CGRectGetMinX(_nativePlatterInBar);
+        NSUInteger count = MIN((NSUInteger)8, _nativeTabButtons.count);
+        _nativeButtonSlotCount = count;
+        for (NSUInteger i = 0; i < count; i++) {
+            UIView *btn = _nativeTabButtons[i];
+            CGPoint centerInBar = [btn.superview convertPoint:btn.center toView:_nativeTabBar];
+            _nativeButtonSlots[i] = (CGFloat)DKDockLimit((centerInBar.x - platterMinX) / platterW, 0.0, 1.0);
+        }
         [self applyNativePlatterGlassIfNeeded];
         _nativeTabBarReady = YES;
     } else {
         _nativeTabBarReady = NO;
+        _nativeButtonSlotCount = 0;
     }
 
     if (_nativeTabBarReady) {
@@ -534,8 +568,12 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     CGRect rest = [self restCapsuleFrame];
     if (CGRectIsEmpty(rest)) return;
 
-    // 1. 布局 iOS 26+ 原生 UITabBar（实测 _UITabBarPlatterView 几何并对齐到 restCapsuleFrame）
-    if (_nativeTabBar) {
+    CGFloat safeBottom = self.safeAreaInsets.bottom;
+    BOOL geometryChanged = (!CGRectEqualToRect(_lastLaidOutBounds, self.bounds)
+                            || fabs(_lastSafeBottom - safeBottom) > 0.25);
+
+    // 1. 仅在容器几何真正变化或底板未就绪时才执行原生 UITabBar 两遍实测，避免高频重排造成点击/滑动掉帧！
+    if (_nativeTabBar && (geometryChanged || !_nativeTabBarReady || !_nativePlatter || _nativePlatter.superview == nil)) {
         _syncingNativeLayout = YES;
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
@@ -581,32 +619,40 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
         }
     }
 
-    // 2. 布局兜底液态胶囊（iOS < 26 或首帧过渡）
-    _capsuleContainer.bounds = CGRectMake(0.0, 0.0, rest.size.width, rest.size.height);
-    _capsuleContainer.center = CGPointMake(CGRectGetMidX(rest), CGRectGetMidY(rest));
-    _capsuleContainer.layer.cornerRadius = rest.size.height * 0.5;
+    if (geometryChanged || !_nativeTabBarReady) {
+        // 2. 布局兜底液态胶囊（iOS < 26 或首帧过渡）
+        _capsuleContainer.bounds = CGRectMake(0.0, 0.0, rest.size.width, rest.size.height);
+        _capsuleContainer.center = CGPointMake(CGRectGetMidX(rest), CGRectGetMidY(rest));
+        _capsuleContainer.layer.cornerRadius = rest.size.height * 0.5;
 
-    _glassView.frame = _capsuleContainer.bounds;
-    if (!_usesLiquidGlass) {
-        _glassView.layer.cornerRadius = rest.size.height * 0.5;
-        _glassView.layer.masksToBounds = YES;
-        _fallbackTintOverlay.frame = _capsuleContainer.bounds;
-        _topSheenLayer.frame = CGRectMake(0.0, 0.0, rest.size.width, 16.0);
+        _glassView.frame = _capsuleContainer.bounds;
+        if (!_usesLiquidGlass) {
+            _glassView.layer.cornerRadius = rest.size.height * 0.5;
+            _glassView.layer.masksToBounds = YES;
+            _fallbackTintOverlay.frame = _capsuleContainer.bounds;
+            _topSheenLayer.frame = CGRectMake(0.0, 0.0, rest.size.width, 16.0);
+        }
+
+        CGRect pill = [self pillFrameForTab:_selectedTab inCapsuleSize:rest.size];
+        _selectionPill.bounds = CGRectMake(0.0, 0.0, pill.size.width, pill.size.height);
+        _selectionPill.center = CGPointMake(CGRectGetMidX(pill), CGRectGetMidY(pill));
+        _selectionPill.layer.cornerRadius = pill.size.height * 0.5;
+
+        CGFloat innerW = rest.size.width - kDKInsDockPillInset * 2.0;
+        CGFloat slotW = innerW / 5.0;
+        for (NSInteger i = 0; i < (NSInteger)_buttons.count; i++) {
+            _buttons[i].frame = CGRectMake(kDKInsDockPillInset + slotW * i, 0.0, slotW, rest.size.height);
+        }
     }
 
-    CGRect pill = [self pillFrameForTab:_selectedTab inCapsuleSize:rest.size];
-    _selectionPill.bounds = CGRectMake(0.0, 0.0, pill.size.width, pill.size.height);
-    _selectionPill.center = CGPointMake(CGRectGetMidX(pill), CGRectGetMidY(pill));
-    _selectionPill.layer.cornerRadius = pill.size.height * 0.5;
-
-    CGFloat innerW = rest.size.width - kDKInsDockPillInset * 2.0;
-    CGFloat slotW = innerW / 5.0;
-    for (NSInteger i = 0; i < (NSInteger)_buttons.count; i++) {
-        _buttons[i].frame = CGRectMake(kDKInsDockPillInset + slotW * i, 0.0, slotW, rest.size.height);
-    }
+    _lastLaidOutBounds = self.bounds;
+    _lastSafeBottom = safeBottom;
 
     [self layoutDirectBadge];
-    _macroCapsuleFrame = rest;
+    if (geometryChanged) {
+        _atRestApplied = NO;
+        _macroCapsuleFrame = rest;
+    }
     [self applyCurrentDockPose];
 }
 
@@ -663,18 +709,20 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
         }
     }
 
-    // 仅刷新兜底 UIButton 图像，绝不在切栏瞬间重写 _nativeItems 的 image/selectedImage 以免打断原生透镜动画。
-    BOOL lightInk = !_lightAppearance;
-    for (NSInteger i = 0; i < (NSInteger)_buttons.count; i++) {
-        BOOL sel = (i == (NSInteger)_selectedTab);
-        UIImage *img = [DKInstagramIconView dockIconImageForKind:(DKInstagramDockIconKind)i
-                                                        selected:sel
-                                                        lightInk:lightInk
-                                                            side:kDKInsDockIconSide];
-        [_buttons[i] setImage:img forState:UIControlStateNormal];
+    // 原生 iOS 26 UITabBar 就绪时兜底容器已完全隐藏，严禁在每次切栏点击时重绘 5 张 CoreGraphics 图标造成卡顿掉帧！
+    if (!_nativeTabBarReady) {
+        BOOL lightInk = !_lightAppearance;
+        for (NSInteger i = 0; i < (NSInteger)_buttons.count; i++) {
+            BOOL sel = (i == (NSInteger)_selectedTab);
+            UIImage *img = [DKInstagramIconView dockIconImageForKind:(DKInstagramDockIconKind)i
+                                                            selected:sel
+                                                            lightInk:lightInk
+                                                                side:kDKInsDockIconSide];
+            [_buttons[i] setImage:img forState:UIControlStateNormal];
+        }
     }
 
-    if (!changed) return;
+    if (!changed || _nativeTabBarReady) return;
 
     CGRect targetPill = [self pillFrameForTab:selectedTab inCapsuleSize:_capsuleContainer.bounds.size];
     if (CGRectIsEmpty(targetPill)) return;
@@ -745,35 +793,43 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     CGFloat counterY = safeGlyph / safeSy;
 
     if (_nativeTabBarReady && _nativeTabButtons.count > 0) {
-        CGFloat platterW = MAX(1.0, CGRectGetWidth(_nativePlatterInBar));
-        CGFloat platterMinX = CGRectGetMinX(_nativePlatterInBar);
-        for (UIView *btn in _nativeTabButtons) {
-            CGPoint centerInBar = [btn.superview convertPoint:btn.center toView:_nativeTabBar];
-            double slot01 = DKDockLimit((centerInBar.x - platterMinX) / platterW, 0.0, 1.0);
-            double distWeight = 1.0 - 0.45 * fabs(slot01 - f.originX);
-            CGFloat ix = (CGFloat)(f.iconLagX * distWeight / MAX(0.25, safeSx * _nativeBaseScale));
-            CGFloat iy = (CGFloat)(f.iconLagY * distWeight / MAX(0.25, safeSy * _nativeBaseScale));
+        NSUInteger count = _nativeTabButtons.count;
+        CGFloat invSx = 1.0 / MAX(0.25, safeSx * _nativeBaseScale);
+        CGFloat invSy = 1.0 / MAX(0.25, safeSy * _nativeBaseScale);
+        for (NSUInteger i = 0; i < count; i++) {
+            UIView *btn = _nativeTabButtons[i];
+            double slot01 = (i < _nativeButtonSlotCount)
+                ? (double)_nativeButtonSlots[i]
+                : ((count > 1) ? ((double)i / (double)(count - 1)) : 0.5);
+            double distWeight = 1.0 - 0.42 * fabs(slot01 - f.originX);
+            CGFloat ix = (CGFloat)(f.iconLagX * distWeight * invSx);
+            CGFloat iy = (CGFloat)(f.iconLagY * distWeight * invSy);
             CATransform3D t = CATransform3DMakeScale(counterX, counterY, 1.0);
-            t.m41 = MAX(-4.5, MIN(4.5, ix));
-            t.m42 = MAX(-4.0, MIN(4.0, iy));
-            btn.layer.sublayerTransform = t;
+            t.m41 = MAX(-5.5, MIN(5.5, ix));
+            t.m42 = MAX(-4.5, MIN(4.5, iy));
+            if (!CATransform3DEqualToTransform(btn.layer.sublayerTransform, t)) {
+                btn.layer.sublayerTransform = t;
+            }
             if (fabs(btn.alpha - iconAlpha) > 0.002) {
                 btn.alpha = iconAlpha;
             }
         }
+        return;
     }
 
     NSUInteger btnCount = _buttons.count;
     for (NSUInteger i = 0; i < btnCount; i++) {
         UIButton *btn = _buttons[i];
         double slot01 = (btnCount > 1) ? ((double)i / (double)(btnCount - 1)) : 0.5;
-        double distWeight = 1.0 - 0.45 * fabs(slot01 - f.originX);
+        double distWeight = 1.0 - 0.42 * fabs(slot01 - f.originX);
         CGFloat ix = (CGFloat)(f.iconLagX * distWeight / MAX(0.25, safeSx));
         CGFloat iy = (CGFloat)(f.iconLagY * distWeight / MAX(0.25, safeSy));
         CATransform3D iconT = CATransform3DMakeScale(counterX, counterY, 1.0);
-        iconT.m41 = MAX(-4.5, MIN(4.5, ix));
-        iconT.m42 = MAX(-4.0, MIN(4.0, iy));
-        btn.imageView.layer.sublayerTransform = iconT;
+        iconT.m41 = MAX(-5.5, MIN(5.5, ix));
+        iconT.m42 = MAX(-4.5, MIN(4.5, iy));
+        if (!CATransform3DEqualToTransform(btn.imageView.layer.sublayerTransform, iconT)) {
+            btn.imageView.layer.sublayerTransform = iconT;
+        }
         if (fabs(btn.alpha - iconAlpha) > 0.002) {
             btn.alpha = iconAlpha;
         }
@@ -791,9 +847,15 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
 
     BOOL atRest = (fabs(rawP) <= 0.0004 && fabs(f.shellY) < 0.03 && fabs(f.shellX) < 0.03
                    && fabs(f.strain) < 0.003 && fabs(f.strainX) < 0.003
+                   && fabs((f.stretchX > 0.5 ? f.stretchX : 1.0) - 1.0) < 0.001
+                   && fabs(f.tiltAngle) < 0.0004
                    && fabs(f.iconLagX) < 0.03 && fabs(f.iconLagY) < 0.03
                    && fabs(f.pillLagX) < 0.03 && fabs(f.pillLagY) < 0.03
                    && f.highlight < 0.003);
+
+    if (atRest && _atRestApplied) {
+        return;
+    }
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -822,15 +884,16 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
                 }
                 if (btn.alpha != 1.0) btn.alpha = 1.0;
             }
-        }
-        _capsuleContainer.transform = CGAffineTransformIdentity;
-        _capsuleContainer.alpha = 1.0;
-        _capsuleContainer.userInteractionEnabled = YES;
-        _glassView.layer.sublayerTransform = CATransform3DIdentity;
-        _selectionPill.layer.sublayerTransform = CATransform3DIdentity;
-        for (UIButton *btn in _buttons) {
-            btn.imageView.layer.sublayerTransform = CATransform3DIdentity;
-            if (btn.alpha != 1.0) btn.alpha = 1.0;
+        } else {
+            _capsuleContainer.transform = CGAffineTransformIdentity;
+            _capsuleContainer.alpha = 1.0;
+            _capsuleContainer.userInteractionEnabled = YES;
+            _glassView.layer.sublayerTransform = CATransform3DIdentity;
+            _selectionPill.layer.sublayerTransform = CATransform3DIdentity;
+            for (UIButton *btn in _buttons) {
+                btn.imageView.layer.sublayerTransform = CATransform3DIdentity;
+                if (btn.alpha != 1.0) btn.alpha = 1.0;
+            }
         }
         _siriaiLineLayer.opacity = 0.0f;
         CGFloat restVisW = (_nativeTabBarReady && CGRectGetWidth(_nativePlatterInBar) > 10.0)
@@ -840,9 +903,11 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
         _macroCapsuleFrame = CGRectMake(CGRectGetMidX(rest) - restVisW * 0.5,
                                         CGRectGetMidY(rest) - restVisH * 0.5,
                                         restVisW, restVisH);
+        _atRestApplied = YES;
         [CATransaction commit];
         return;
     }
+    _atRestApplied = NO;
 
     // 1. 平滑交接微交互与宏展开/收缩（彻底根除 0%→25%→50% 顶边反向跳动与突兀缩放感）：
     //    - 静息端点附近（p≈0 或 p≈1）：保留 100% 细腻 Q 弹微拉/微压与横向弹性果冻；
@@ -914,7 +979,23 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
         _siriaiLineLayer.opacity = 0.0f;
     }
 
-    // 2. 记录统一胶囊可视包围盒（排除 tiltAngle 旋转膨胀，供进度条/作者区同帧联动与中断无缝接管）
+    // 1b. 横向体积守恒液态果冻弹性（微微左/右横拉即有柔顺水平延展与轻微纵向收窄，大力横推回弹更 Q 弹！）
+    //     注意：横向拉伸仅改变可视弹性缩放，绝不抬高 _macroCapsuleFrame 顶边（避免进度条抖动）。
+    CGFloat renderSx = sx;
+    CGFloat renderSy = sy;
+    if (!reduceMotion && p < 0.72) {
+        double latWeight = fmax(0.0, 1.0 - p * 1.15);
+        double stretchDelta = (f.stretchX > 0.5 ? (f.stretchX - 1.0) : 0.0);
+        double latMag = fmax(fabs(f.strainX) * 0.075, stretchDelta);
+        if (latMag > 1e-4) {
+            double latStretch = 1.0 + DKDockLimit(latMag * 0.92 * latWeight, 0.0, 0.088);
+            double latSquashY = 1.0 / sqrt(latStretch);
+            renderSx *= (CGFloat)latStretch;
+            renderSy *= (CGFloat)latSquashY;
+        }
+    }
+
+    // 2. 记录统一胶囊可视包围盒（排除 tiltAngle 旋转膨胀与横向果冻微收窄，供进度条/作者区同帧联动与中断无缝接管）
     CGFloat restVisW = (_nativeTabBarReady && CGRectGetWidth(_nativePlatterInBar) > 10.0)
         ? (CGRectGetWidth(_nativePlatterInBar) * _nativeBaseScale) : rest.size.width;
     CGFloat restVisH = (_nativeTabBarReady && CGRectGetHeight(_nativePlatterInBar) > 10.0)
@@ -925,16 +1006,19 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     CGFloat capMidY = CGRectGetMidY(rest) + dy;
     _macroCapsuleFrame = CGRectMake(capMidX - visW * 0.5, capMidY - visH * 0.5, visW, visH);
 
-    CGFloat tilt = (fabs(f.tiltAngle) > 1e-4 && p < 0.45)
-        ? (CGFloat)(f.tiltAngle * (1.0 - p) * microHandoff) : 0.0;
+    // 水平横拉时结合触点方向施加克制连贯的液态微倾角（左拉向左轻倾、右拉向右轻倾，手感更灵动）
+    double combinedTilt = f.tiltAngle + (reduceMotion ? 0.0 : (0.0085 * f.strainX));
+    CGFloat tilt = (fabs(combinedTilt) > 1e-4 && p < 0.45)
+        ? (CGFloat)(DKDockLimit(combinedTilt, -0.026, 0.026) * (1.0 - p) * microHandoff) : 0.0;
 
     // 3. 液态玻璃 2D 折射变形矩阵（仅作用于 sublayerTransform，绝不打断系统 _UILiquidLensView 动画）
-    DKDockGlassWarp warp = DKDockGlassProject(f, rest.size.width, visH, MAX(0.05, sy));
+    DKDockGlassWarp warp = DKDockGlassProject(f, rest.size.width, visH, MAX(0.05, renderSy));
     CATransform3D glass3D = CATransform3DIdentity;
-    glass3D.m11 = (CGFloat)warp.scaleX;
+    // renderSx 已在整体宿主承接主要水平延展，底板折射层叠加轻度二级剪切与微拉伸，视觉饱满无过冲
+    glass3D.m11 = (CGFloat)(1.0 + (warp.scaleX - 1.0) * 0.35);
     glass3D.m14 = (CGFloat)warp.perspectiveX;
     glass3D.m41 = (CGFloat)warp.offsetX;
-    glass3D.m21 = (CGFloat)warp.shearX;
+    glass3D.m21 = (CGFloat)DKDockLimit(warp.shearX + (reduceMotion ? 0.0 : f.strainX * 0.022), -0.042, 0.042);
     glass3D.m22 = (CGFloat)warp.scaleY;
     glass3D.m12 = (CGFloat)warp.shearY;
     glass3D.m42 = (CGFloat)warp.offsetY;
@@ -944,8 +1028,8 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
         CGFloat barMidY = CGRectGetMidY(_nativeTabBar.bounds);
         CGFloat platterMidX = CGRectGetMidX(_nativePlatterInBar);
         CGFloat platterMidY = CGRectGetMidY(_nativePlatterInBar);
-        CGFloat scaleX = _nativeBaseScale * sx;
-        CGFloat scaleY = _nativeBaseScale * sy;
+        CGFloat scaleX = _nativeBaseScale * renderSx;
+        CGFloat scaleY = _nativeBaseScale * renderSy;
         CGPoint barCenter = CGPointMake(capMidX + (barMidX - platterMidX) * scaleX,
                                         capMidY + (barMidY - platterMidY) * scaleY);
         CGAffineTransform barT = CGAffineTransformMakeScale(scaleX, scaleY);
@@ -967,26 +1051,26 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
 
         DKInsDockSetMaterialTransform(&_nativeShellPose, _nativePlatter.layer, glass3D);
         CGFloat visible = MIN(1.0, MAX(0.0, (visH - 8.0) / 18.0));
-        CGFloat pillX = MAX(-4.0, MIN(4.0, visible * (CGFloat)(f.pillLagX / MAX(0.25, scaleX))));
-        CGFloat pillY = MAX(-4.0, MIN(4.0, visible * (CGFloat)(f.pillLagY / MAX(0.25, scaleY))));
+        CGFloat pillX = MAX(-5.5, MIN(5.5, visible * (CGFloat)(f.pillLagX / MAX(0.25, scaleX))));
+        CGFloat pillY = MAX(-4.5, MIN(4.5, visible * (CGFloat)(f.pillLagY / MAX(0.25, scaleY))));
         DKInsDockSetMaterialTransform(&_nativeLensPose, _nativeLensCarrier,
                                       CATransform3DMakeTranslation(pillX, pillY, 0.0));
     } else {
         CGAffineTransform xform = CGAffineTransformMakeTranslation(dx, dy);
         if (fabs(tilt) > 1e-4) xform = CGAffineTransformRotate(xform, tilt);
-        xform = CGAffineTransformScale(xform, sx, sy);
+        xform = CGAffineTransformScale(xform, renderSx, renderSy);
         _capsuleContainer.transform = xform;
         _capsuleContainer.alpha = glassAlpha;
         _capsuleContainer.userInteractionEnabled = dockInteractive;
         _glassView.layer.sublayerTransform = glass3D;
 
-        CGFloat pillX = (CGFloat)(f.pillLagX / MAX(0.25, sx));
-        CGFloat pillY = (CGFloat)(f.pillLagY / MAX(0.25, sy));
+        CGFloat pillX = (CGFloat)(f.pillLagX / MAX(0.25, renderSx));
+        CGFloat pillY = (CGFloat)(f.pillLagY / MAX(0.25, renderSy));
         _selectionPill.layer.sublayerTransform = CATransform3DMakeTranslation(pillX, pillY, 0.0);
     }
 
     // 4. 图标 1:1 反向等比防压扁 + 触点惯性滞后与呼吸编排
-    [self applyIconChoreographySX:sx sy:sy iconScale:iconScale iconAlpha:iconAlpha frame:f];
+    [self applyIconChoreographySX:renderSx sy:renderSy iconScale:iconScale iconAlpha:iconAlpha frame:f];
 
     [CATransaction commit];
 }
@@ -1030,7 +1114,7 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
 - (void)tabBar:(UITabBar *)tabBar didSelectItem:(UITabBarItem *)item {
     if (tabBar != _nativeTabBar) return;
     DKInsBottomTab tab = (DKInsBottomTab)item.tag;
-    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+    [_tapFeedback impactOccurred];
 
     if (tab == DKInsBottomTabSearch) {
         // Search 触发上下文搜索并播放一次透镜按压弹跳，随后柔和恢复到当前驻留栏目（Reels/Home 等）
@@ -1074,7 +1158,7 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
 
 - (void)handleTabTap:(UIButton *)btn {
     DKInsBottomTab tab = (DKInsBottomTab)btn.tag;
-    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+    [_tapFeedback impactOccurred];
     if (tab != DKInsBottomTabSearch) {
         [self setSelectedTab:tab animated:YES];
     }

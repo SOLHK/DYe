@@ -10,6 +10,7 @@
 //
 
 #import "DKInstagramAuthorView.h"
+#import "DKInstagramHDR.h"
 #import "DKTabBarIconDraw.h"
 
 #import <QuartzCore/QuartzCore.h>
@@ -88,6 +89,7 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
         self.clipsToBounds = NO;
         self.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight;
         _showFollowButton = YES;
+        _hdrExposure = 1.48;
 
         // 1. 圆形头像
         _avatarButton = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -169,8 +171,39 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
 
         [self rebuildMusicGlyph];
         [self updateFollowAppearance];
+        [self applyHDRColors];
     }
     return self;
+}
+
+- (void)setHdrExposure:(CGFloat)hdrExposure {
+    CGFloat clamped = isfinite(hdrExposure) ? fmax(1.0, fmin(2.0, hdrExposure)) : 1.0;
+    if (fabs(_hdrExposure - clamped) < 0.02) return;
+    _hdrExposure = clamped;
+    _lastCaptionMeasuredSource = nil;
+    [self applyHDRColors];
+    [self setNeedsLayout];
+}
+
+- (void)applyHDRColors {
+    BOOL hdrOn = (_hdrExposure > 1.02);
+    CGFloat exposure = _hdrExposure;
+    UIColor *whiteHDR = DKInsHDRWhiteColor(1.0, exposure);
+    UIColor *musicHDR = DKInsHDRWhiteColor(0.92, exposure);
+    UIColor *captionHDR = DKInsHDRWhiteColor(0.95, exposure);
+
+    DKInsSetLayerHDR(self.layer, hdrOn);
+    DKInsSetLayerHDR(_nameLabel.layer, hdrOn);
+    DKInsSetLayerHDR(_musicLabel.layer, hdrOn);
+    DKInsSetLayerHDR(_musicNoteLayer, hdrOn);
+    DKInsSetLayerHDR(_captionLabel.layer, hdrOn);
+    DKInsSetLayerHDR(_followButton.titleLabel.layer, hdrOn);
+
+    _nameLabel.textColor = whiteHDR;
+    _musicLabel.textColor = musicHDR;
+    _musicNoteLayer.fillColor = whiteHDR.CGColor;
+    _captionLabel.textColor = captionHDR;
+    [_followButton setTitleColor:whiteHDR forState:UIControlStateNormal];
 }
 
 - (NSString *)renderedCaptionText {
@@ -289,7 +322,7 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
     BOOL followed = (_followStatus > 0);
     NSString *title = (_followStatus == 2) ? @"互相关注" : (followed ? @"已关注" : @"关注");
     [_followButton setTitle:title forState:UIControlStateNormal];
-    [_followButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    [_followButton setTitleColor:DKInsHDRWhiteColor(1.0, _hdrExposure) forState:UIControlStateNormal];
     if (followed) {
         _followButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.18];
         _followButton.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.35].CGColor;
@@ -323,11 +356,11 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
     UIFont *font = _captionLabel.font;
     NSDictionary *mainAttrs = @{
         NSFontAttributeName: font,
-        NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:0.95],
+        NSForegroundColorAttributeName: DKInsHDRWhiteColor(0.95, _hdrExposure),
     };
     NSDictionary *dotsAttrs = @{
         NSFontAttributeName: font,
-        NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:0.68],
+        NSForegroundColorAttributeName: DKInsHDRWhiteColor(0.72, fmax(1.0, _hdrExposure * 0.88)),
     };
 
     BOOL hadNewline = NO;

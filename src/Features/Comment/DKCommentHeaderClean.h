@@ -17,6 +17,9 @@ extern "C" {
 /// 输出各项档位、Hook 安装、当前顶部状态与守门计数，供调试探针使用。
 NSString *DKCommentHeaderStatus(void);
 
+/// 实时刷新评论区顶部 INS 留白偏移与右上角「放大 / 关闭」按钮显隐状态。
+void DKCommentHeaderRefreshChrome(void);
+
 #ifdef __cplusplus
 }
 #endif

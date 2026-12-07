@@ -13,6 +13,7 @@
 //
 
 #import "DKInstagramStyle.h"
+#import "DKCommentHeaderClean.h"
 #import "DKInstagramAuthorView.h"
 #import "DKInstagramCommentCaptionHeaderView.h"
 #import "DKInstagramRuntimeBridge.h"
@@ -220,7 +221,8 @@ static BOOL DKInsDismissNativeCommentPanel(UIViewController *commentVC) {
             while (bq.count > 0) {
                 UIView *cur = bq.firstObject;
                 [bq removeObjectAtIndex:0];
-                if ([cur isKindOfClass:UIButton.class] && !cur.isHidden && cur.alpha > 0.01) {
+                // 即使开启「隐藏评论区关闭按钮」将 × 隐藏，仍允许顶部下拉白条触发该原生关闭按钮！
+                if ([cur isKindOfClass:UIButton.class]) {
                     UIButton *b = (UIButton *)cur;
                     NSString *a11y = (b.accessibilityLabel ?: @"").lowercaseString;
                     if ([a11y containsString:@"关闭"] || [a11y containsString:@"close"]) {
@@ -396,6 +398,7 @@ static void DKInsRestoreCommentSheetChrome(UIViewController *commentVC) {
     if (inputBar && !CGAffineTransformIsIdentity(inputBar.transform)) {
         inputBar.transform = CGAffineTransformIdentity;
     }
+    DKCommentHeaderRefreshChrome();
 }
 
 static void DKInsSyncCommentSheetChrome(UIViewController *commentVC) {
@@ -441,12 +444,13 @@ static void DKInsSyncCommentSheetChrome(UIViewController *commentVC) {
     CGFloat panelW = CGRectGetWidth(panel.bounds);
     if (panelW > 120.0) {
         CGFloat grabW = MIN(132.0, panelW * 0.42);
-        CGRect target = CGRectMake(floor((panelW - grabW) * 0.5), 0.0, grabW, 24.0);
+        CGRect target = CGRectMake(floor((panelW - grabW) * 0.5), 0.0, grabW, 20.0);
         if (!CGRectEqualToRect(grabber.frame, target)) {
             grabber.frame = target;
         }
     }
     grabber.hidden = NO;
+    DKCommentHeaderRefreshChrome();
 }
 
 static UIScrollView *DKInsFindPrimaryCommentScrollView(UIView *root, NSUInteger depth) {
@@ -995,6 +999,7 @@ static void DKInsPopulateAuthorView(AWEPlayInteractionViewController *vc, DKInst
     if (!vc || !card) return;
     DKInsAuthorSnapshot *snap = DKInsReadAuthorSnapshot(vc);
     card.showFollowButton = DKInstagramShowsFollowButton();
+    card.hdrExposure = DKInstagramSceneHDRExposureForInteractionVC(vc);
     [card configureWithAwemeID:snap.awemeID
                     authorName:snap.authorName
                    avatarImage:snap.liveAvatarImage

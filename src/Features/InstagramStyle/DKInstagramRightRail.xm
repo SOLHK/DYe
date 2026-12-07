@@ -11,6 +11,7 @@
 //
 
 #import "DKInstagramStyle.h"
+#import "DKInstagramHDR.h"
 #import "DKInstagramIconView.h"
 #import "DKInstagramMoreSheetView.h"
 #import "DKInstagramRuntimeBridge.h"
@@ -116,6 +117,10 @@ static NSHashTable<AWEElementStackView *> *gInsRightStacks;
     DKInsQueryRepostState(vc, &active, &count, &supported);
 
     _repostActive = active;
+    CGFloat hdrExp = DKInstagramSceneHDRExposureForInteractionVC(vc);
+    _iconView.hdrExposure = hdrExp;
+    DKInsSetLayerHDR(_countLabel.layer, hdrExp > 1.02);
+    _countLabel.textColor = DKInsHDRWhiteColor(1.0, hdrExp);
     [_iconView setActive:active animated:(animated && sameModel)];
 
     NSString *formatted = DKInsFormatCountString(count);
@@ -406,6 +411,7 @@ static void DKInsSyncRightRailStack(AWEElementStackView *stack) {
                 objc_setAssociatedObject(stack, &kDKInsMoreRowKey, moreRow, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
             moreRow.interactionVC = vc;
+            moreRow.iconView.hdrExposure = DKInstagramSceneHDRExposureForInteractionVC(vc);
             NSUInteger anchorIdx = [stack.arrangedSubviews indexOfObjectIdenticalTo:anchorBeforeMore];
             NSUInteger curMoreIdx = [stack.arrangedSubviews indexOfObjectIdenticalTo:moreRow];
             NSUInteger targetIdx = (anchorIdx != NSNotFound) ? (anchorIdx + 1) : stack.arrangedSubviews.count;

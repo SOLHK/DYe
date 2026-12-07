@@ -57,21 +57,21 @@ static inline DKDockStyleParams DKDockParamsForStyle(DKDockPhysicsStyle style) {
     DKDockStyleParams p;
     if (style == DKDockPhysicsStyleSiriai) {
         // SiriAI：细腻、流畅、浮动呼吸感，Q 弹舒展惯性与更优雅的波浪回弹
-        p.maxShellX = 13.6;
-        p.linearZoneX = 3.3;
-        p.followRatioX = 0.66;
-        p.heldOmegaX = 32.0;
-        p.heldZetaX = 0.93;
-        p.freeOmegaX = 11.8;
-        p.freeZetaX = 0.72;
-        p.coastTauX = 0.062;
-        p.flickGainX = 0.047;
-        p.stretchGainX = 0.072;
-        p.iconLagGainX = 0.46;
-        p.pillLagGainX = 0.36;
-        p.cornerTiltMax = 0.022;
-        p.nearTau = 0.020;
-        p.farTau = 0.068;
+        p.maxShellX = 16.2;
+        p.linearZoneX = 4.2;
+        p.followRatioX = 0.72;
+        p.heldOmegaX = 34.0;
+        p.heldZetaX = 0.90;
+        p.freeOmegaX = 11.2;
+        p.freeZetaX = 0.64;
+        p.coastTauX = 0.068;
+        p.flickGainX = 0.058;
+        p.stretchGainX = 0.088;
+        p.iconLagGainX = 0.50;
+        p.pillLagGainX = 0.40;
+        p.cornerTiltMax = 0.024;
+        p.nearTau = 0.018;
+        p.farTau = 0.064;
         p.sigmaSq = 0.22;
         p.macroOmegaBase = 11.0;
         p.macroZetaBase = 0.79;
@@ -82,22 +82,22 @@ static inline DKDockStyleParams DKDockParamsForStyle(DKDockPhysicsStyle style) {
         p.elasticY1 = 3.20;
         p.elasticY2 = 0.56;
     } else if (style == DKDockPhysicsStyleInstagram) {
-        // INS：轻盈、丝滑、精致 Q 弹果冻单呼吸回弹，紧凑边界与高辨识弹性
-        p.maxShellX = 8.6;
-        p.linearZoneX = 2.3;
-        p.followRatioX = 0.55;
-        p.heldOmegaX = 36.0;
-        p.heldZetaX = 0.93;
-        p.freeOmegaX = 16.8;
-        p.freeZetaX = 0.74;
-        p.coastTauX = 0.042;
-        p.flickGainX = 0.034;
-        p.stretchGainX = 0.054;
-        p.iconLagGainX = 0.32;
-        p.pillLagGainX = 0.25;
-        p.cornerTiltMax = 0.014;
-        p.nearTau = 0.015;
-        p.farTau = 0.048;
+        // INS：轻盈跟手、清晰 Q 弹果冻单呼吸回弹，微横拉即刻柔顺形变，大力横推保留惯性回弹
+        p.maxShellX = 11.2;
+        p.linearZoneX = 3.2;
+        p.followRatioX = 0.62;
+        p.heldOmegaX = 38.0;
+        p.heldZetaX = 0.90;
+        p.freeOmegaX = 16.5;
+        p.freeZetaX = 0.64;
+        p.coastTauX = 0.048;
+        p.flickGainX = 0.042;
+        p.stretchGainX = 0.072;
+        p.iconLagGainX = 0.40;
+        p.pillLagGainX = 0.34;
+        p.cornerTiltMax = 0.018;
+        p.nearTau = 0.014;
+        p.farTau = 0.046;
         p.sigmaSq = 0.18;
         p.macroOmegaBase = 13.2;
         p.macroZetaBase = 0.80;
@@ -109,19 +109,19 @@ static inline DKDockStyleParams DKDockParamsForStyle(DKDockPhysicsStyle style) {
         p.elasticY2 = 0.48;
     } else {
         // TikTok：响应灵敏、饱满 Q 弹果冻回弹与清晰惯性，全界面顺滑如一
-        p.maxShellX = 12.0;
-        p.linearZoneX = 3.0;
-        p.followRatioX = 0.62;
-        p.heldOmegaX = 38.0;
-        p.heldZetaX = 0.92;
-        p.freeOmegaX = 17.6;
-        p.freeZetaX = 0.69;
-        p.coastTauX = 0.048;
-        p.flickGainX = 0.044;
-        p.stretchGainX = 0.072;
-        p.iconLagGainX = 0.44;
-        p.pillLagGainX = 0.33;
-        p.cornerTiltMax = 0.020;
+        p.maxShellX = 14.5;
+        p.linearZoneX = 3.8;
+        p.followRatioX = 0.68;
+        p.heldOmegaX = 40.0;
+        p.heldZetaX = 0.89;
+        p.freeOmegaX = 16.8;
+        p.freeZetaX = 0.60;
+        p.coastTauX = 0.054;
+        p.flickGainX = 0.052;
+        p.stretchGainX = 0.086;
+        p.iconLagGainX = 0.48;
+        p.pillLagGainX = 0.38;
+        p.cornerTiltMax = 0.022;
         p.nearTau = 0.012;
         p.farTau = 0.044;
         p.sigmaSq = 0.16;

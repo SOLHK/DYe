@@ -9,6 +9,7 @@
 //
 
 #import "DKInteractionIcons.h"
+#import "DKInstagramHDR.h"
 #import "DKInstagramIconView.h"
 #import "DKInstagramRuntimeBridge.h"
 #import "DKInstagramStyle.h"
@@ -31,6 +32,7 @@
 @property (nonatomic, strong) DKInstagramIconView *insIconView;
 @property (nonatomic, weak) UILabel *insStyledLabel;
 @property (nonatomic, strong) UIFont *insOrigLabelFont;
+@property (nonatomic, strong) UIColor *insOrigLabelColor;
 @property (nonatomic, copy) NSString *insOrigLabelText;
 @property (nonatomic, copy) NSString *insAppliedLabelText;
 @property (nonatomic, assign) float insOrigLabelShadowOpacity;
@@ -259,6 +261,8 @@ static void DKIconRestoreInsLabel(DKInteractionIconState *state) {
     UILabel *label = state.insStyledLabel;
     if (label && state.insOrigLabelFont) {
         label.font = state.insOrigLabelFont;
+        if (state.insOrigLabelColor) label.textColor = state.insOrigLabelColor;
+        DKInsSetLayerHDR(label.layer, NO);
         label.layer.shadowOpacity = state.insOrigLabelShadowOpacity;
         label.layer.shadowRadius = state.insOrigLabelShadowRadius;
         label.layer.shadowOffset = state.insOrigLabelShadowOffset;
@@ -269,6 +273,7 @@ static void DKIconRestoreInsLabel(DKInteractionIconState *state) {
     }
     state.insStyledLabel = nil;
     state.insOrigLabelFont = nil;
+    state.insOrigLabelColor = nil;
     state.insOrigLabelText = nil;
     state.insAppliedLabelText = nil;
 }
@@ -527,18 +532,24 @@ static void DKIconApplyInstagram(AWEFeedVideoButton *button, DKInteractionIconSt
     CGFloat alpha = DKIconDesiredAlpha();
     if (fabs(iconView.alpha - alpha) > 0.001) iconView.alpha = alpha;
 
+    CGFloat hdrExp = DKInstagramSceneHDRExposureForInteractionVC(DKPlayInteractionControllerForView(button));
+    iconView.hdrExposure = hdrExp;
+
     UILabel *countLabel = DKIconButtonCountLabel(button);
     if (countLabel) {
         if (state.insStyledLabel != countLabel) {
             DKIconRestoreInsLabel(state);
             state.insStyledLabel = countLabel;
             state.insOrigLabelFont = countLabel.font;
+            state.insOrigLabelColor = countLabel.textColor;
             state.insOrigLabelShadowOpacity = countLabel.layer.shadowOpacity;
             state.insOrigLabelShadowRadius = countLabel.layer.shadowRadius;
             state.insOrigLabelShadowOffset = countLabel.layer.shadowOffset;
         }
         UIFont *insNumFont = [UIFont monospacedDigitSystemFontOfSize:12.5 weight:UIFontWeightSemibold];
         if (![countLabel.font isEqual:insNumFont]) countLabel.font = insNumFont;
+        DKInsSetLayerHDR(countLabel.layer, hdrExp > 1.02);
+        countLabel.textColor = DKInsHDRWhiteColor(1.0, hdrExp);
         if (fabsf(countLabel.layer.shadowOpacity - 0.38f) > 0.005f) {
             countLabel.layer.shadowColor = UIColor.blackColor.CGColor;
             countLabel.layer.shadowOffset = CGSizeMake(0.0, 1.0);

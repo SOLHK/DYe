@@ -127,6 +127,9 @@ void DKInstagramTopBarScrollDidEndDecelerating(UIScrollView *scrollView);
 #pragma mark - 子模块刷新入口（供总刷新串联，无需重启实时生效）
 
 void DKInstagramVideoLayoutRefresh(void);
+void DKInstagramTopBarSyncHDR(void);
+CGFloat DKInstagramSceneHDRExposureForInteractionVC(UIViewController *interactionVC);
+CGFloat DKInstagramCurrentGlobalHDRExposure(void);
 void DKInstagramRightRailRefresh(void);
 void DKInstagramAuthorOverlayRefresh(void);
 void DKInstagramAuthorSyncLayoutForPage(UIViewController *page);
