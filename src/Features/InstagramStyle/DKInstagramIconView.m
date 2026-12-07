@@ -10,7 +10,7 @@
 //       Share:   40° 斜向右上飞行的 Instagram 纸飞机（圆润顶角 + 中轴折痕）
 //       Save:    竖向折口书签线框 → 纯白实心弹性跳动
 //   - 底部五栏（Home / Reels / Direct / Search / Profile）：
-//       与参考图二一致的纯白线性/选中态矢量图标。
+//       1:1 像素级还原新版 Instagram 底栏五键（含选中/未选中全十态）。
 //
 
 #import "DKInstagramIconView.h"
@@ -61,45 +61,54 @@ static const char *const kDKInsBookmarkPath =
 static const char *const kDKInsMorePath =
     "M4.90 9.10 H19.10 M4.90 14.90 H14.80";
 
-#pragma mark - 底部五栏 24×24 矢量路径（Home / Reels / Direct / Search / Profile）
+#pragma mark - 底部五栏 24×24 矢量路径（Home / Reels / Direct / Search / Profile，1:1 对齐新版 Instagram 底栏）
 
-// Home 房屋（空心轮廓 + 内门拱）
-static const char *const kDKDockHomeOutlinePath =
-    "M3.60 10.35 L11.15 3.70 C11.64 3.27 12.36 3.27 12.85 3.70 L20.40 10.35 "
-    "C20.78 10.69 21.00 11.18 21.00 11.69 V19.35 A1.65 1.65 0 0 1 19.35 21.00 "
-    "H15.10 V15.35 A1.35 1.35 0 0 0 13.75 14.00 H10.25 A1.35 1.35 0 0 0 8.90 15.35 "
-    "V21.00 H4.65 A1.65 1.65 0 0 1 3.00 19.35 V11.69 C3.00 11.18 3.22 10.69 3.60 10.35 Z";
+// 1. Home 房屋（圆顶屋脊 + 大圆拱门洞；未选中空心轮廓，选中实心填充）
+static const char *const kDKDockHomePath =
+    "M2.95 10.15 L10.75 2.75 C11.46 2.08 12.54 2.08 13.25 2.75 L21.05 10.15 "
+    "C21.40 10.48 21.60 10.95 21.60 11.44 V20.00 A1.80 1.80 0 0 1 19.80 21.80 "
+    "H15.65 A0.85 0.85 0 0 1 14.80 20.95 V15.20 A2.80 2.80 0 0 0 9.20 15.20 "
+    "V20.95 A0.85 0.85 0 0 1 8.35 21.80 H4.20 A1.80 1.80 0 0 1 2.40 20.00 "
+    "V11.44 C2.40 10.95 2.60 10.48 2.95 10.15 Z";
 
-// Reels 圆角竖屏播放框（与图二选中胶囊内图标 1:1 一致：圆角矩形 + 居中向右三角形）
+// 2. Reels 竖向大圆角播放框（宽 16.0 × 高 20.8、圆角 5.4 + 居中圆角播放三角；选中态实心白框 + 透明镂空播放三角）
 static const char *const kDKDockReelsBoxPath =
-    "M6.10 3.40 H17.90 A3.10 3.10 0 0 1 21.00 6.50 V17.50 A3.10 3.10 0 0 1 17.90 20.60 "
-    "H6.10 A3.10 3.10 0 0 1 3.00 17.50 V6.50 A3.10 3.10 0 0 1 6.10 3.40 Z";
+    "M9.40 1.60 H14.60 A5.40 5.40 0 0 1 20.00 7.00 V17.00 A5.40 5.40 0 0 1 14.60 22.40 "
+    "H9.40 A5.40 5.40 0 0 1 4.00 17.00 V7.00 A5.40 5.40 0 0 1 9.40 1.60 Z";
 static const char *const kDKDockReelsPlayPath =
-    "M10.10 8.85 C10.10 8.32 10.68 8.00 11.13 8.28 L15.72 11.18 "
-    "C16.14 11.45 16.14 12.05 15.72 12.32 L11.13 15.22 C10.68 15.50 10.10 15.18 10.10 14.65 Z";
+    "M9.35 8.70 C9.35 7.98 10.14 7.55 10.74 7.94 L15.72 11.24 "
+    "C16.26 11.60 16.26 12.40 15.72 12.76 L10.74 16.06 C10.14 16.45 9.35 16.02 9.35 15.30 Z";
+static const char *const kDKDockReelsPlayCutoutPath =
+    "M9.05 8.40 C9.05 7.64 9.89 7.19 10.52 7.61 L16.05 11.21 "
+    "C16.63 11.59 16.63 12.41 16.05 12.79 L10.52 16.39 C9.89 16.81 9.05 16.36 9.05 15.60 Z";
 
-// Direct 纸飞机（Instagram 底栏同款：40° 右上斜飞、顶部 +15° 轻扬、居中视觉质心与柔和圆角）
+// 3. Direct 纸飞机（平直上边 + 圆钝底尾 + 内收折痕；选中态实心 + 折痕透明镂空）
 static const char *const kDKDockDirectOuterPath =
-    "M20.04 3.76 Q21.10 3.47 20.63 4.47 L13.58 19.44 Q13.06 20.53 12.84 19.34 "
-    "L11.48 12.05 Q11.40 11.61 10.98 11.45 L4.03 8.85 Q2.90 8.42 4.07 8.10 Z";
+    "M4.05 3.45 H19.95 C21.55 3.45 22.52 5.20 21.70 6.56 L14.08 19.65 "
+    "C13.15 21.25 10.75 20.92 10.28 19.12 L8.62 12.75 C8.50 12.28 8.24 11.86 7.87 11.55 "
+    "L2.76 7.05 C1.55 5.98 2.30 3.45 4.05 3.45 Z";
 static const char *const kDKDockDirectCreasePath =
-    "M11.40 11.61 L20.50 3.97";
+    "M8.60 12.10 L15.50 8.05";
 static const char *const kDKDockDirectCreaseCutPath =
-    "M11.40 11.61 L17.22 6.73";
+    "M7.75 12.58 L15.30 8.12";
 
-// Search 放大镜
+// 4. Search 放大镜（未选中常规线宽 2.05，选中态粗环加粗线宽 3.15 且外径一致）
 static const char *const kDKDockSearchCirclePath =
-    "M10.75 3.60 A7.15 7.15 0 1 0 10.75 17.90 A7.15 7.15 0 1 0 10.75 3.60 Z";
+    "M10.55 2.40 A8.15 8.15 0 1 0 10.55 18.70 A8.15 8.15 0 1 0 10.55 2.40 Z";
 static const char *const kDKDockSearchHandlePath =
-    "M16.15 16.15 L20.60 20.60";
+    "M16.50 16.50 L21.45 21.45";
+static const char *const kDKDockSearchSelectedCirclePath =
+    "M10.55 2.95 A7.60 7.60 0 1 0 10.55 18.15 A7.60 7.60 0 1 0 10.55 2.95 Z";
+static const char *const kDKDockSearchSelectedHandlePath =
+    "M16.20 16.20 L21.15 21.15";
 
-// Profile 圆框人像（图二最右：外圆 + 头部圆 + 肩部弧线）
+// 5. Profile 圆框人像（未选中外圆+空心头+内裁肩弧；选中态实心白圆+透明镂空人像并保留底缘白边）
 static const char *const kDKDockProfileOuterPath =
-    "M12.00 3.00 A9.00 9.00 0 1 0 12.00 21.00 A9.00 9.00 0 1 0 12.00 3.00 Z";
+    "M12.00 2.00 A10.00 10.00 0 1 0 12.00 22.00 A10.00 10.00 0 1 0 12.00 2.00 Z";
 static const char *const kDKDockProfileHeadPath =
-    "M12.00 6.85 A2.95 2.95 0 1 0 12.00 12.75 A2.95 2.95 0 1 0 12.00 6.85 Z";
+    "M12.00 6.20 A3.05 3.05 0 1 0 12.00 12.30 A3.05 3.05 0 1 0 12.00 6.20 Z";
 static const char *const kDKDockProfileShouldersPath =
-    "M6.55 18.65 C7.55 15.85 9.60 14.55 12.00 14.55 C14.40 14.55 16.45 15.85 17.45 18.65";
+    "M5.35 19.35 C6.80 16.35 9.15 15.00 12.00 15.00 C14.85 15.00 17.20 16.35 18.65 19.35";
 
 static const CGFloat kDKInsStrokeWidth24 = 1.98;
 static const CGFloat kDKInsFilledStrokeWidth24 = 1.15;
@@ -461,25 +470,25 @@ static void DKInsConfigureHighFPS(CAAnimation *anim) {
             CGContextSetLineCap(c, kCGLineCapRound);
             CGContextSetLineJoin(c, kCGLineJoinRound);
             if (lightInk) {
-                CGFloat alpha = selected ? 1.0 : 0.90;
+                CGFloat alpha = selected ? 1.0 : 0.96;
                 CGContextSetRGBStrokeColor(c, 1.0, 1.0, 1.0, alpha);
                 CGContextSetRGBFillColor(c, 1.0, 1.0, 1.0, alpha);
             } else {
-                CGFloat alpha = selected ? 1.0 : 0.84;
+                CGFloat alpha = selected ? 1.0 : 0.88;
                 CGContextSetRGBStrokeColor(c, 18.0 / 255.0, 20.0 / 255.0, 26.0 / 255.0, alpha);
                 CGContextSetRGBFillColor(c, 18.0 / 255.0, 20.0 / 255.0, 26.0 / 255.0, alpha);
             }
 
             switch (kind) {
                 case DKInstagramDockIconHome: {
-                    CGPathRef p = DKSVGPathCreate(kDKDockHomeOutlinePath);
+                    CGPathRef p = DKSVGPathCreate(kDKDockHomePath);
                     if (p) {
                         CGContextAddPath(c, p);
                         if (selected) {
-                            CGContextSetLineWidth(c, 1.1);
+                            CGContextSetLineWidth(c, 1.55);
                             CGContextDrawPath(c, kCGPathFillStroke);
                         } else {
-                            CGContextSetLineWidth(c, 1.85);
+                            CGContextSetLineWidth(c, 2.00);
                             CGContextDrawPath(c, kCGPathStroke);
                         }
                         CGPathRelease(p);
@@ -488,26 +497,36 @@ static void DKInsConfigureHighFPS(CAAnimation *anim) {
                 }
                 case DKInstagramDockIconReels: {
                     CGPathRef box = DKSVGPathCreate(kDKDockReelsBoxPath);
-                    CGPathRef play = DKSVGPathCreate(kDKDockReelsPlayPath);
                     if (selected) {
-                        // 参考图二：实心白圆角框 + 居中播放三角镂空（even-odd fill）
-                        if (box) CGContextAddPath(c, box);
-                        if (play) CGContextAddPath(c, play);
-                        CGContextDrawPath(c, kCGPathEOFill);
+                        if (box) {
+                            CGContextAddPath(c, box);
+                            CGContextSetLineWidth(c, 1.55);
+                            CGContextDrawPath(c, kCGPathFillStroke);
+                        }
+                        CGPathRef playCut = DKSVGPathCreate(kDKDockReelsPlayCutoutPath);
+                        if (playCut) {
+                            CGContextSaveGState(c);
+                            CGContextSetBlendMode(c, kCGBlendModeClear);
+                            CGContextAddPath(c, playCut);
+                            CGContextDrawPath(c, kCGPathFill);
+                            CGContextRestoreGState(c);
+                            CGPathRelease(playCut);
+                        }
                     } else {
                         if (box) {
                             CGContextAddPath(c, box);
-                            CGContextSetLineWidth(c, 1.85);
+                            CGContextSetLineWidth(c, 2.00);
                             CGContextDrawPath(c, kCGPathStroke);
                         }
+                        CGPathRef play = DKSVGPathCreate(kDKDockReelsPlayPath);
                         if (play) {
                             CGContextAddPath(c, play);
-                            CGContextSetLineWidth(c, 1.55);
+                            CGContextSetLineWidth(c, 1.85);
                             CGContextDrawPath(c, kCGPathStroke);
+                            CGPathRelease(play);
                         }
                     }
                     if (box) CGPathRelease(box);
-                    if (play) CGPathRelease(play);
                     break;
                 }
                 case DKInstagramDockIconDirect: {
@@ -515,10 +534,10 @@ static void DKInsConfigureHighFPS(CAAnimation *anim) {
                     if (outer) {
                         CGContextAddPath(c, outer);
                         if (selected) {
-                            CGContextSetLineWidth(c, 1.15);
+                            CGContextSetLineWidth(c, 1.45);
                             CGContextDrawPath(c, kCGPathFillStroke);
                         } else {
-                            CGContextSetLineWidth(c, 1.85);
+                            CGContextSetLineWidth(c, 2.00);
                             CGContextDrawPath(c, kCGPathStroke);
                         }
                         CGPathRelease(outer);
@@ -529,12 +548,12 @@ static void DKInsConfigureHighFPS(CAAnimation *anim) {
                             CGContextSaveGState(c);
                             CGContextSetBlendMode(c, kCGBlendModeClear);
                             CGContextAddPath(c, crease);
-                            CGContextSetLineWidth(c, 1.85);
+                            CGContextSetLineWidth(c, 2.35);
                             CGContextDrawPath(c, kCGPathStroke);
                             CGContextRestoreGState(c);
                         } else {
                             CGContextAddPath(c, crease);
-                            CGContextSetLineWidth(c, 1.80);
+                            CGContextSetLineWidth(c, 2.00);
                             CGContextDrawPath(c, kCGPathStroke);
                         }
                         CGPathRelease(crease);
@@ -542,9 +561,9 @@ static void DKInsConfigureHighFPS(CAAnimation *anim) {
                     break;
                 }
                 case DKInstagramDockIconSearch: {
-                    CGPathRef circle = DKSVGPathCreate(kDKDockSearchCirclePath);
-                    CGPathRef handle = DKSVGPathCreate(kDKDockSearchHandlePath);
-                    CGFloat lw = selected ? 2.35 : 1.85;
+                    CGPathRef circle = DKSVGPathCreate(selected ? kDKDockSearchSelectedCirclePath : kDKDockSearchCirclePath);
+                    CGPathRef handle = DKSVGPathCreate(selected ? kDKDockSearchSelectedHandlePath : kDKDockSearchHandlePath);
+                    CGFloat lw = selected ? 3.15 : 2.05;
                     if (circle) {
                         CGContextAddPath(c, circle);
                         CGContextSetLineWidth(c, lw);
@@ -560,31 +579,46 @@ static void DKInsConfigureHighFPS(CAAnimation *anim) {
                     break;
                 }
                 case DKInstagramDockIconProfile: {
-                    CGPathRef outer = DKSVGPathCreate(kDKDockProfileOuterPath);
-                    CGPathRef head = DKSVGPathCreate(kDKDockProfileHeadPath);
-                    CGPathRef shoulders = DKSVGPathCreate(kDKDockProfileShouldersPath);
-                    CGFloat lw = selected ? 2.20 : 1.80;
-                    if (outer) {
-                        CGContextAddPath(c, outer);
-                        CGContextSetLineWidth(c, lw);
-                        CGContextDrawPath(c, kCGPathStroke);
-                        CGPathRelease(outer);
-                    }
-                    if (head) {
-                        CGContextAddPath(c, head);
-                        if (selected) {
-                            CGContextDrawPath(c, kCGPathFill);
-                        } else {
-                            CGContextSetLineWidth(c, 1.75);
+                    if (selected) {
+                        // 选中态：实心圆盘 + 透明镂空头肩剪影（保留底部完整白色圆弧边）
+                        CGContextAddEllipseInRect(c, CGRectMake(1.05, 1.05, 21.90, 21.90));
+                        CGContextDrawPath(c, kCGPathFill);
+
+                        CGContextSaveGState(c);
+                        CGContextSetBlendMode(c, kCGBlendModeClear);
+                        CGContextAddEllipseInRect(c, CGRectMake(12.0 - 3.65, 9.10 - 3.65, 7.30, 7.30));
+                        CGContextDrawPath(c, kCGPathFill);
+                        CGContextAddEllipseInRect(c, CGRectMake(12.0 - 8.45, 12.0 - 8.45, 16.90, 16.90));
+                        CGContextClip(c);
+                        CGContextAddEllipseInRect(c, CGRectMake(12.0 - 7.10, 19.60 - 4.70, 14.20, 9.40));
+                        CGContextDrawPath(c, kCGPathFill);
+                        CGContextRestoreGState(c);
+                    } else {
+                        CGPathRef outer = DKSVGPathCreate(kDKDockProfileOuterPath);
+                        CGPathRef head = DKSVGPathCreate(kDKDockProfileHeadPath);
+                        CGPathRef shoulders = DKSVGPathCreate(kDKDockProfileShouldersPath);
+                        if (outer) {
+                            CGContextAddPath(c, outer);
+                            CGContextSetLineWidth(c, 2.00);
                             CGContextDrawPath(c, kCGPathStroke);
+                            CGPathRelease(outer);
                         }
-                        CGPathRelease(head);
-                    }
-                    if (shoulders) {
-                        CGContextAddPath(c, shoulders);
-                        CGContextSetLineWidth(c, lw);
-                        CGContextDrawPath(c, kCGPathStroke);
-                        CGPathRelease(shoulders);
+                        if (head) {
+                            CGContextAddPath(c, head);
+                            CGContextSetLineWidth(c, 1.95);
+                            CGContextDrawPath(c, kCGPathStroke);
+                            CGPathRelease(head);
+                        }
+                        if (shoulders) {
+                            CGContextSaveGState(c);
+                            CGContextAddEllipseInRect(c, CGRectMake(2.20, 2.20, 19.60, 19.60));
+                            CGContextClip(c);
+                            CGContextAddPath(c, shoulders);
+                            CGContextSetLineWidth(c, 1.95);
+                            CGContextDrawPath(c, kCGPathStroke);
+                            CGContextRestoreGState(c);
+                            CGPathRelease(shoulders);
+                        }
                     }
                     break;
                 }

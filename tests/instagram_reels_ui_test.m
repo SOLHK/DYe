@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
+#import <stdlib.h>
 #import "DKFeedHorizontalWake.h"
 #import "DKInstagramAuthorView.h"
 #import "DKInstagramCommentCaptionHeaderView.h"
@@ -210,6 +211,71 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     expect(![authorView.renderedCaptionText containsString:@"展开"], @"Single-line caption never renders 展开 text");
     expect(collapsedH <= 64.0, @"Author card omits on-video music bar and keeps compact 2-row height");
     expect(authorView.followStatus == 0, @"Follow starts unfollowed");
+
+    // 4b. 回归校验：高 HDR 曝光（模拟纯黑/暗夜背景）下，截断带「 ...」的单行文案在纯黑底上必须真实渲染出高亮白字像素（杜绝 iOS 26/27 多段 attributedText 退化为纯黑文字）
+    authorView.hdrExposure = 1.72;
+    [authorView layoutIfNeeded];
+    {
+        CGSize capSz = authorView.bounds.size;
+        UIGraphicsImageRendererFormat *capFmt = UIGraphicsImageRendererFormat.defaultFormat;
+        capFmt.scale = 1.0;
+        capFmt.opaque = YES;
+        UIImage *capShot = [[[UIGraphicsImageRenderer alloc] initWithSize:capSz format:capFmt]
+            imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+                [UIColor.blackColor setFill];
+                [ctx fillRect:CGRectMake(0, 0, capSz.width, capSz.height)];
+                [authorView.layer renderInContext:ctx.CGContext];
+            }];
+        CGImageRef cgCap = capShot.CGImage;
+        expect(cgCap != NULL, @"Author caption verification snapshot created");
+        size_t cw = CGImageGetWidth(cgCap);
+        size_t ch = CGImageGetHeight(cgCap);
+        uint8_t *buf = (uint8_t *)calloc(cw * ch, 4);
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGBitmapInfo bi = (CGBitmapInfo)(kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+        CGContextRef bctx = CGBitmapContextCreate(buf, cw, ch, 8, cw * 4, cs, bi);
+        CGContextDrawImage(bctx, CGRectMake(0, 0, cw, ch), cgCap);
+        CGContextRelease(bctx);
+        CGColorSpaceRelease(cs);
+        NSUInteger brightCapPixels = 0;
+        size_t startY = (ch > 20) ? (ch - 20) : 0;
+        for (size_t y = startY; y < ch; y++) {
+            for (size_t x = 0; x < cw; x++) {
+                size_t idx = (y * cw + x) * 4;
+                if (buf[idx + 0] > 140 && buf[idx + 1] > 140 && buf[idx + 2] > 140) {
+                    brightCapPixels++;
+                }
+            }
+        }
+        free(buf);
+        authorView.hdrExposure = 1.48;
+        [authorView layoutIfNeeded];
+        expect(brightCapPixels >= 20,
+               [NSString stringWithFormat:@"Truncated HDR caption must render crisp white pixels on black backdrop (got %lu)",
+                (unsigned long)brightCapPixels]);
+    }
+
+    // 4c. 回归校验：Instagram 底栏五键（Home / Reels / Direct / Search / Profile）选中与未选中全十态矢量图均非空且两态可区分
+    for (NSInteger k = DKInstagramDockIconHome; k <= DKInstagramDockIconProfile; k++) {
+        for (int lightInk = 0; lightInk <= 1; lightInk++) {
+            UIImage *offImg = [DKInstagramIconView dockIconImageForKind:(DKInstagramDockIconKind)k
+                                                               selected:NO
+                                                               lightInk:(lightInk == 1)
+                                                                   side:26.0];
+            UIImage *onImg = [DKInstagramIconView dockIconImageForKind:(DKInstagramDockIconKind)k
+                                                              selected:YES
+                                                              lightInk:(lightInk == 1)
+                                                                  side:26.0];
+            NSData *offPng = UIImagePNGRepresentation(offImg);
+            NSData *onPng = UIImagePNGRepresentation(onImg);
+            expect(offPng.length > 100 && onPng.length > 100,
+                   [NSString stringWithFormat:@"Dock icon kind=%ld lightInk=%d renders non-empty selected/unselected PNGs",
+                    (long)k, lightInk]);
+            expect(![offPng isEqualToData:onPng],
+                   [NSString stringWithFormat:@"Dock icon kind=%ld lightInk=%d has distinct selected and unselected graphics",
+                    (long)k, lightInk]);
+        }
+    }
 
     // 5. 底部五栏深色磨砂玻璃 Dock（Home / Reels / Direct / Search / Profile）
     DKInstagramDockView *dock = [[DKInstagramDockView alloc] initWithFrame:CGRectMake(0, 873, 440, 83)];

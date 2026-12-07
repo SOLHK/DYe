@@ -23,7 +23,7 @@ static const CGFloat kDKInsDockHeight = 56.0;
 static const CGFloat kDKInsDockHorizontalInset = 18.0;
 static const CGFloat kDKInsDockMaxWidth = 404.0;
 static const CGFloat kDKInsDockPillInset = 4.0;
-static const CGFloat kDKInsDockIconSide = 25.0;
+static const CGFloat kDKInsDockIconSide = 26.0;
 
 static NSString *const kDKInsPlatterClassName = @"UIKit._UITabBarPlatterView";
 static NSString *const kDKInsTabButtonClassName = @"_UITabButton";
@@ -182,7 +182,7 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
             _nativeTabBar.translucent = YES;
             _nativeTabBar.itemPositioning = UITabBarItemPositioningFill;
             _nativeTabBar.tintColor = UIColor.whiteColor;
-            _nativeTabBar.unselectedItemTintColor = [UIColor colorWithWhite:1.0 alpha:0.90];
+            _nativeTabBar.unselectedItemTintColor = [UIColor colorWithWhite:1.0 alpha:0.96];
 
             NSArray<NSString *> *titles = @[ @"首页", @"Reels", @"消息", @"搜索", @"我" ];
             NSMutableArray<UITabBarItem *> *items = [NSMutableArray arrayWithCapacity:5];
@@ -392,8 +392,8 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
                 ? [UIColor colorWithRed:18.0 / 255.0 green:20.0 / 255.0 blue:26.0 / 255.0 alpha:1.0]
                 : UIColor.whiteColor;
             self->_nativeTabBar.unselectedItemTintColor = light
-                ? [UIColor colorWithRed:18.0 / 255.0 green:20.0 / 255.0 blue:26.0 / 255.0 alpha:0.84]
-                : [UIColor colorWithWhite:1.0 alpha:0.90];
+                ? [UIColor colorWithRed:18.0 / 255.0 green:20.0 / 255.0 blue:26.0 / 255.0 alpha:0.88]
+                : [UIColor colorWithWhite:1.0 alpha:0.96];
             [self applyNativePlatterGlassIfNeeded];
         }
 

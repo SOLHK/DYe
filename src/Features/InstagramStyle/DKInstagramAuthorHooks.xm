@@ -13,6 +13,7 @@
 //
 
 #import "DKInstagramStyle.h"
+#import "DKCommentGlass.h"
 #import "DKCommentHeaderClean.h"
 #import "DKInstagramAuthorView.h"
 #import "DKInstagramCommentCaptionHeaderView.h"
@@ -100,8 +101,9 @@ static BOOL DKInsExtractNeutralLuminance(UIColor *color, UITraitCollection *trai
         if (a < 0.45) return NO;
         CGFloat mx = MAX(r, MAX(g, b));
         CGFloat mn = MIN(r, MIN(g, b));
-        CGFloat sat = (mx > 1e-4) ? ((mx - mn) / mx) : 0.0;
-        if (sat > 0.28) return NO; // 跳过彩色高亮徽标/蓝色搜索词
+        CGFloat chroma = mx - mn;
+        CGFloat sat = (mx > 1e-4) ? (chroma / mx) : 0.0;
+        if (chroma > 0.14 && sat > 0.38) return NO; // 跳过彩色高亮徽标/蓝色搜索词，同时正确识别抖音 #161823 主黑墨色
         if (lumOut) *lumOut = 0.2126 * r + 0.7152 * g + 0.0722 * b;
         return YES;
     }
@@ -115,6 +117,12 @@ static BOOL DKInsExtractNeutralLuminance(UIColor *color, UITraitCollection *trai
 }
 
 static BOOL DKInsCommentPanelUsesLightAppearance(UIView *commentRoot, UIView *scroll) {
+    // 0. 评论区液态玻璃开启时，玻璃背景直接跟随系统深浅外观，展开文案头必须与玻璃深浅严格反色对齐：
+    //    暗色玻璃 → 恒为深色模式（白字），浅色玻璃 → 恒为浅色模式（黑字）。
+    UIUserInterfaceStyle glassStyle = DKCommentGlassEffectiveStyle();
+    if (glassStyle == UIUserInterfaceStyleDark) return NO;
+    if (glassStyle == UIUserInterfaceStyleLight) return YES;
+
     UIView *scope = commentRoot ?: scroll;
     if (!scope) return YES;
 
@@ -201,7 +209,18 @@ static UIView *DKInsCommentInputContainerView(UIViewController *commentVC) {
 static BOOL DKInsDismissNativeCommentPanel(UIViewController *commentVC) {
     if (!commentVC) return NO;
     UIView *root = commentVC.viewIfLoaded;
-    // 1. 优先命中抖音原生评论关闭栏 CommentVCHeaderCloseBar 内的关闭按钮（同步触发原生退场与视频恢复）
+    // 0. 优先命中抖音 41.2+ 直挂在 CommentContainerInnerViewController.view 上的关闭按钮（CommentInteractionBaseButton）
+    UIView *innerPanel = DKInsCommentInnerPanelView(commentVC);
+    if (innerPanel) {
+        for (UIView *sub in innerPanel.subviews) {
+            if (![sub isKindOfClass:UIControl.class]) continue;
+            NSString *a11y = (sub.accessibilityLabel ?: @"").lowercaseString;
+            if ([a11y containsString:@"关闭"] || [a11y containsString:@"close"]) {
+                if (DKInsInvokeNativeTapOnView(sub)) return YES;
+            }
+        }
+    }
+    // 1. 兼容旧版：命中抖音原生评论关闭栏 CommentVCHeaderCloseBar 内的关闭按钮（同步触发原生退场与视频恢复）
     Class closeBarCls = NSClassFromString(kDKInsCommentCloseBarClass);
     if (closeBarCls && root) {
         NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:root];
@@ -1155,6 +1174,7 @@ void DKInstagramAuthorOverlayRefresh(void) {
     }
     for (UIViewController *cvc in gInsActiveCommentVCs.allObjects) {
         DKInsSyncCommentSheetChrome(cvc);
+        DKInsSyncCommentCaptionHeader(cvc);
     }
 }
 

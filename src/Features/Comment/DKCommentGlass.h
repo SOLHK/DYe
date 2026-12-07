@@ -39,6 +39,12 @@ NSUInteger DKCommentGlassRenderOptimizeBlocks(void);
 /// 输入栏显隐改变后，按当前实际覆盖重新同步主面板玻璃。
 void DKCommentGlassRefreshInputCoverage(UIView *container);
 
+/// 评论区液态玻璃当前生效的外观样式；未开启玻璃时返回 UIUserInterfaceStyleUnspecified。
+UIUserInterfaceStyle DKCommentGlassEffectiveStyle(void);
+
+/// 评论区液态玻璃当前是否开启并处于暗色外观（供 INS 展开文案头同步反色）。
+BOOL DKCommentGlassIsActiveDarkStyle(void);
+
 #ifdef __cplusplus
 }
 #endif

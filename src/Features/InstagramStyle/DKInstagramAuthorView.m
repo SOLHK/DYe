@@ -69,6 +69,7 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
 
     UIButton *_captionButton;
     UILabel *_captionLabel;
+    UILabel *_captionDotsLabel;
 
     NSString *_awemeID;
     NSString *_avatarURL;
@@ -79,6 +80,8 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
     BOOL _isSelfAuthor;
     BOOL _expanded;
     BOOL _captionTruncated;
+    CGFloat _captionPrefixWidth;
+    CGFloat _captionDotsWidth;
     CGFloat _lastCaptionMeasuredWidth;
     NSString *_lastCaptionMeasuredSource;
 }
@@ -164,11 +167,25 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
         _captionLabel = [[UILabel alloc] init];
         _captionLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightRegular];
         _captionLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.95];
+        _captionLabel.backgroundColor = UIColor.clearColor;
+        _captionLabel.opaque = NO;
         _captionLabel.numberOfLines = 1;
         _captionLabel.lineBreakMode = NSLineBreakByClipping;
         _captionLabel.userInteractionEnabled = NO;
         DKInsApplyTextShadow(_captionLabel.layer, 0.38f);
         [_captionButton addSubview:_captionLabel];
+
+        _captionDotsLabel = [[UILabel alloc] init];
+        _captionDotsLabel.font = _captionLabel.font;
+        _captionDotsLabel.text = @" ...";
+        _captionDotsLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.72];
+        _captionDotsLabel.backgroundColor = UIColor.clearColor;
+        _captionDotsLabel.opaque = NO;
+        _captionDotsLabel.numberOfLines = 1;
+        _captionDotsLabel.userInteractionEnabled = NO;
+        _captionDotsLabel.hidden = YES;
+        DKInsApplyTextShadow(_captionDotsLabel.layer, 0.34f);
+        [_captionButton addSubview:_captionDotsLabel];
 
         [self rebuildMusicGlyph];
         [self updateFollowAppearance];
@@ -192,23 +209,30 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
     UIColor *whiteHDR = DKInsHDRWhiteColor(1.0, exposure);
     UIColor *musicHDR = DKInsHDRWhiteColor(0.92, exposure);
     UIColor *captionHDR = DKInsHDRWhiteColor(0.95, exposure);
+    UIColor *dotsHDR = DKInsHDRWhiteColor(0.72, fmax(1.0, exposure * 0.88));
 
     DKInsSetLayerHDR(self.layer, hdrOn);
     DKInsSetLayerHDR(_nameLabel.layer, hdrOn);
     DKInsSetLayerHDR(_musicLabel.layer, hdrOn);
     DKInsSetLayerHDR(_musicNoteLayer, hdrOn);
     DKInsSetLayerHDR(_captionLabel.layer, hdrOn);
+    DKInsSetLayerHDR(_captionDotsLabel.layer, hdrOn);
     DKInsSetLayerHDR(_followButton.titleLabel.layer, hdrOn);
 
     _nameLabel.textColor = whiteHDR;
     _musicLabel.textColor = musicHDR;
     _musicNoteLayer.fillColor = whiteHDR.CGColor;
     _captionLabel.textColor = captionHDR;
+    _captionDotsLabel.textColor = dotsHDR;
     [_followButton setTitleColor:whiteHDR forState:UIControlStateNormal];
 }
 
 - (NSString *)renderedCaptionText {
-    return _captionLabel.attributedText.string ?: _captionLabel.text ?: @"";
+    NSString *base = _captionLabel.text ?: @"";
+    if (_captionTruncated && !_captionDotsLabel.isHidden) {
+        return [base stringByAppendingString:(_captionDotsLabel.text ?: @" ...")];
+    }
+    return base;
 }
 
 - (void)rebuildMusicGlyph {
@@ -342,11 +366,15 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
 }
 
 /// 将任意长度文案精确排版为单行：未超宽且无换行则整行直出；超出单行或含多行时，
-/// 二分查找最大可容纳字符边界并拼接柔和浅色「 ...」（完整匹配 Instagram 图三效果，绝不截断代理对/Emoji）。
+/// 二分查找最大可容纳字符边界并由独立纯文本标签拼接柔和浅色「 ...」（规避 iOS 26/27 多段
+/// attributedText 携带 linearExposure HDR 颜色在 CoreText 中退化为纯黑文字的系统缺陷）。
 - (void)rebuildSingleLineCaptionForWidth:(CGFloat)width {
     if (_captionText.length == 0 || width <= 16.0) {
-        _captionLabel.attributedText = nil;
+        _captionLabel.text = nil;
+        _captionDotsLabel.hidden = YES;
         _captionTruncated = NO;
+        _captionPrefixWidth = 0.0;
+        _captionDotsWidth = 0.0;
         return;
     }
     if ([_lastCaptionMeasuredSource isEqualToString:_captionText]
@@ -357,27 +385,23 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
     _lastCaptionMeasuredWidth = width;
 
     UIFont *font = _captionLabel.font;
-    NSDictionary *mainAttrs = @{
-        NSFontAttributeName: font,
-        NSForegroundColorAttributeName: DKInsHDRWhiteColor(0.95, _hdrExposure),
-    };
-    NSDictionary *dotsAttrs = @{
-        NSFontAttributeName: font,
-        NSForegroundColorAttributeName: DKInsHDRWhiteColor(0.72, fmax(1.0, _hdrExposure * 0.88)),
-    };
+    NSDictionary *fontAttrs = @{ NSFontAttributeName: font };
 
     BOOL hadNewline = NO;
     NSString *singleLine = DKInsSingleLineCaption(_captionText, &hadNewline);
-    CGFloat fullW = ceil([singleLine sizeWithAttributes:mainAttrs].width);
+    CGFloat fullW = ceil([singleLine sizeWithAttributes:fontAttrs].width);
     if (!hadNewline && fullW <= width) {
         _captionTruncated = NO;
-        _captionLabel.attributedText = [[NSAttributedString alloc] initWithString:singleLine attributes:mainAttrs];
+        _captionLabel.text = singleLine;
+        _captionDotsLabel.hidden = YES;
+        _captionPrefixWidth = MIN(width, fullW);
+        _captionDotsWidth = 0.0;
         return;
     }
 
     _captionTruncated = YES;
     NSString *suffix = @" ...";
-    CGFloat suffixW = ceil([suffix sizeWithAttributes:dotsAttrs].width);
+    CGFloat suffixW = ceil([suffix sizeWithAttributes:fontAttrs].width);
     CGFloat budget = MAX(0.0, width - suffixW - 1.0);
 
     // 二分查找单行最大前缀长度（按 composed character sequence 对齐，避免撕裂 Emoji）
@@ -389,7 +413,7 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
         NSUInteger safeEnd = NSMaxRange(seq);
         if (safeEnd > singleLine.length) safeEnd = singleLine.length;
         NSString *cand = [singleLine substringToIndex:safeEnd];
-        CGFloat w = ceil([cand sizeWithAttributes:mainAttrs].width);
+        CGFloat w = ceil([cand sizeWithAttributes:fontAttrs].width);
         if (w <= budget) {
             lo = safeEnd;
             if (safeEnd == hi) break;
@@ -401,9 +425,14 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
     NSString *prefix = (lo > 0)
         ? [[singleLine substringToIndex:lo] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]
         : @"";
-    NSMutableAttributedString *attr = [[NSMutableAttributedString alloc] initWithString:prefix attributes:mainAttrs];
-    [attr appendAttributedString:[[NSAttributedString alloc] initWithString:suffix attributes:dotsAttrs]];
-    _captionLabel.attributedText = attr;
+    CGFloat prefixW = (prefix.length > 0)
+        ? MIN(budget, ceil([prefix sizeWithAttributes:fontAttrs].width))
+        : 0.0;
+    _captionLabel.text = prefix;
+    _captionDotsLabel.text = suffix;
+    _captionDotsLabel.hidden = NO;
+    _captionPrefixWidth = prefixW;
+    _captionDotsWidth = suffixW;
 }
 
 - (CGFloat)preferredHeightForWidth:(CGFloat)maxWidth {
@@ -461,13 +490,21 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
         y += musicH;
     }
 
-    // 第三行：严格单行视频文案（超宽行尾显示浅色「 ...」，点击展开完整文案 + 日期 + 评论区）
+    // 第三行：严格单行视频文案（超宽行尾由独立纯文本标签显示浅色「 ...」，点击展开完整文案 + 日期 + 评论区）
     if (!_captionButton.isHidden) {
         y += kDKInsRowGap;
         CGFloat lineH = ceil(_captionLabel.font.lineHeight);
         [self rebuildSingleLineCaptionForWidth:w];
         _captionButton.frame = CGRectMake(0.0, y, w, lineH);
-        _captionLabel.frame = _captionButton.bounds;
+        if (_captionTruncated && !_captionDotsLabel.isHidden) {
+            CGFloat dotsW = MIN(w, _captionDotsWidth);
+            CGFloat prefixW = MIN(MAX(0.0, w - dotsW), _captionPrefixWidth);
+            _captionLabel.frame = CGRectMake(0.0, 0.0, prefixW, lineH);
+            _captionDotsLabel.frame = CGRectMake(prefixW, 0.0, dotsW, lineH);
+        } else {
+            _captionLabel.frame = _captionButton.bounds;
+            _captionDotsLabel.frame = CGRectZero;
+        }
     }
 }
 

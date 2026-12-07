@@ -42,6 +42,8 @@ typedef void (^DKHeaderHeightCallback)(double);
 @end
 @interface DKHeaderCloseBarView : UIView
 @end
+@interface DKHeaderActionButton : UIButton
+@end
 @interface DKHeaderComponentContainer : NSObject
 - (UIView *)mountedView;
 @end
@@ -179,6 +181,10 @@ static char kDKHeaderHostHiddenKey;
 static char kDKHeaderRemovedKey;
 static char kDKHeaderCountPinKey;
 static char kDKHeaderCloseBtnHiddenByUsKey;
+static char kDKHeaderCloseBtnKindKey;
+static char kDKHeaderCloseBtnHostHiddenKey;
+static char kDKHeaderCloseBtnHostAlphaKey;
+static char kDKHeaderCloseBtnTransformByUsKey;
 static char kDKHeaderCloseBarShiftedKey;
 static char kDKHeaderSearchShiftedKey;
 
@@ -192,6 +198,7 @@ static NSString *gDKHeaderHooks;
 static __weak DKCommentHeaderState *gDKHeaderLastState;
 static NSHashTable<DKCommentHeaderState *> *gDKHeaderSmartStates;
 static NSHashTable<UIView *> *gDKHeaderCloseBars;
+static NSHashTable<UIView *> *gDKHeaderInnerViews;
 
 static void DKHeaderScheduleLayout(DKCommentHeaderState *state);
 
@@ -237,6 +244,36 @@ static BOOL DKHeaderApplyInsCellLayout(DKCommentHeaderState *state) {
     return changed;
 }
 
+typedef NS_ENUM(NSInteger, DKHeaderActionBtnKind) {
+    DKHeaderActionBtnKindNone = 0,
+    DKHeaderActionBtnKindFullScreen = 1,
+    DKHeaderActionBtnKindClose = 2,
+};
+
+static BOOL DKHeaderActionButtonShouldHideForKind(DKHeaderActionBtnKind kind) {
+    if (kind == DKHeaderActionBtnKindFullScreen) return DKPrefBool(DKKeyCommentHideFullScreenButton);
+    if (kind == DKHeaderActionBtnKindClose) return DKPrefBool(DKKeyCommentHideCloseButton);
+    return NO;
+}
+
+static DKHeaderActionBtnKind DKHeaderClassifyActionButton(UIView *btn) {
+    if (!btn) return DKHeaderActionBtnKindNone;
+    NSString *label = [NSString stringWithFormat:@"%@ %@",
+                       btn.accessibilityLabel ?: @"",
+                       btn.accessibilityIdentifier ?: @""].lowercaseString;
+    if ([label containsString:@"回复"]) return DKHeaderActionBtnKindNone;
+    if ([label containsString:@"关闭"] || [label containsString:@"close"]) {
+        return DKHeaderActionBtnKindClose;
+    }
+    if ([label containsString:@"全屏"] || [label containsString:@"放大"]
+        || [label containsString:@"缩小"] || [label containsString:@"展开评论"]
+        || [label containsString:@"full"] || [label containsString:@"expand"]
+        || [label containsString:@"shrink"]) {
+        return DKHeaderActionBtnKindFullScreen;
+    }
+    return DKHeaderActionBtnKindNone;
+}
+
 static void DKHeaderCollectCloseBarButtons(UIView *node, NSUInteger depth, NSMutableArray<UIView *> *out) {
     if (!node || depth > 3) return;
     for (UIView *sub in node.subviews) {
@@ -256,22 +293,144 @@ static void DKHeaderCollectCloseBarButtons(UIView *node, NSUInteger depth, NSMut
     }
 }
 
-static void DKHeaderApplyCloseBarButtonHidden(UIView *btn, BOOL shouldHide) {
+static void DKHeaderApplyCloseBarButtonHidden(UIView *btn, DKHeaderActionBtnKind kind, BOOL shouldHide) {
     if (!btn) return;
+    if (kind != DKHeaderActionBtnKindNone) {
+        objc_setAssociatedObject(btn, &kDKHeaderCloseBtnKindKey, @(kind), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     BOOL hiddenByUs = [objc_getAssociatedObject(btn, &kDKHeaderCloseBtnHiddenByUsKey) boolValue];
     if (shouldHide) {
         if (!hiddenByUs) {
+            if (!objc_getAssociatedObject(btn, &kDKHeaderCloseBtnHostHiddenKey)) {
+                objc_setAssociatedObject(btn, &kDKHeaderCloseBtnHostHiddenKey, @(btn.isHidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            if (!objc_getAssociatedObject(btn, &kDKHeaderCloseBtnHostAlphaKey)) {
+                objc_setAssociatedObject(btn, &kDKHeaderCloseBtnHostAlphaKey, @(btn.alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
             objc_setAssociatedObject(btn, &kDKHeaderCloseBtnHiddenByUsKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
+        gDKHeaderInternalWrite = YES;
         if (!btn.isHidden) btn.hidden = YES;
         if (btn.alpha != 0.0) btn.alpha = 0.0;
         if (btn.userInteractionEnabled) btn.userInteractionEnabled = NO;
+        gDKHeaderInternalWrite = NO;
+        DKAdjustFade(btn, 0.0, CGSizeZero);
     } else if (hiddenByUs) {
+        NSNumber *origHidden = objc_getAssociatedObject(btn, &kDKHeaderCloseBtnHostHiddenKey);
+        NSNumber *origAlpha = objc_getAssociatedObject(btn, &kDKHeaderCloseBtnHostAlphaKey);
         objc_setAssociatedObject(btn, &kDKHeaderCloseBtnHiddenByUsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        if (btn.isHidden) btn.hidden = NO;
-        if (btn.alpha < 0.99) btn.alpha = 1.0;
+        objc_setAssociatedObject(btn, &kDKHeaderCloseBtnHostHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(btn, &kDKHeaderCloseBtnHostAlphaKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKAdjustFade(btn, 1.0, CGSizeZero);
+        BOOL targetHidden = origHidden ? origHidden.boolValue : NO;
+        CGFloat targetAlpha = origAlpha ? origAlpha.doubleValue : 1.0;
+        if (targetAlpha < 0.05) targetAlpha = 1.0;
+        gDKHeaderInternalWrite = YES;
+        if (btn.isHidden != targetHidden) btn.hidden = targetHidden;
+        if (fabs(btn.alpha - targetAlpha) > 0.01) btn.alpha = targetAlpha;
         if (!btn.userInteractionEnabled) btn.userInteractionEnabled = YES;
+        gDKHeaderInternalWrite = NO;
     }
+}
+
+static void DKHeaderApplyButtonTransform(UIView *btn, CGFloat dx, CGFloat dy) {
+    if (!btn) return;
+    BOOL applied = [objc_getAssociatedObject(btn, &kDKHeaderCloseBtnTransformByUsKey) boolValue];
+    if (fabs(dx) > 0.25 || fabs(dy) > 0.25) {
+        CGAffineTransform want = CGAffineTransformMakeTranslation(dx, dy);
+        if (!CGAffineTransformEqualToTransform(btn.transform, want)) {
+            btn.transform = want;
+        }
+        if (!applied) {
+            objc_setAssociatedObject(btn, &kDKHeaderCloseBtnTransformByUsKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    } else if (applied) {
+        btn.transform = CGAffineTransformIdentity;
+        objc_setAssociatedObject(btn, &kDKHeaderCloseBtnTransformByUsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
+static void DKHeaderSyncButtonSet(NSArray<UIView *> *candidates, UIView *coordSpace, CGFloat verticalPad) {
+    if (candidates.count == 0 || !coordSpace) return;
+
+    NSMutableArray<UIView *> *closeBtns = [NSMutableArray arrayWithCapacity:2];
+    NSMutableArray<UIView *> *fullBtns = [NSMutableArray arrayWithCapacity:2];
+    NSMutableArray<UIView *> *unlabeled = [NSMutableArray arrayWithCapacity:2];
+
+    for (UIView *cand in candidates) {
+        DKHeaderActionBtnKind k = DKHeaderClassifyActionButton(cand);
+        if (k == DKHeaderActionBtnKindClose) [closeBtns addObject:cand];
+        else if (k == DKHeaderActionBtnKindFullScreen) [fullBtns addObject:cand];
+        else [unlabeled addObject:cand];
+    }
+
+    if (unlabeled.count > 0 && (closeBtns.count == 0 || fullBtns.count == 0)) {
+        [unlabeled sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
+            CGFloat ax = CGRectGetMidX([a.superview convertRect:DKAdjustLayoutFrame(a) toView:coordSpace]);
+            CGFloat bx = CGRectGetMidX([b.superview convertRect:DKAdjustLayoutFrame(b) toView:coordSpace]);
+            if (ax < bx) return NSOrderedAscending;
+            if (ax > bx) return NSOrderedDescending;
+            return NSOrderedSame;
+        }];
+        if (closeBtns.count == 0 && unlabeled.count > 0) {
+            UIView *rightmost = unlabeled.lastObject;
+            [closeBtns addObject:rightmost];
+            [unlabeled removeLastObject];
+        }
+        if (fullBtns.count == 0 && unlabeled.count > 0) {
+            [fullBtns addObject:unlabeled.lastObject];
+        }
+    }
+
+    BOOL hideFull = DKPrefBool(DKKeyCommentHideFullScreenButton);
+    BOOL hideClose = DKPrefBool(DKKeyCommentHideCloseButton);
+
+    for (UIView *cb in closeBtns) {
+        DKHeaderApplyCloseBarButtonHidden(cb, DKHeaderActionBtnKindClose, hideClose);
+        DKHeaderApplyButtonTransform(cb, 0.0, hideClose ? 0.0 : verticalPad);
+    }
+
+    UIView *refClose = closeBtns.firstObject;
+    for (UIView *fb in fullBtns) {
+        DKHeaderApplyCloseBarButtonHidden(fb, DKHeaderActionBtnKindFullScreen, hideFull);
+        CGFloat dx = 0.0;
+        if (hideClose && !hideFull && refClose && fb.superview && refClose.superview) {
+            CGRect fRect = [fb.superview convertRect:DKAdjustLayoutFrame(fb) toView:coordSpace];
+            CGRect cRect = [refClose.superview convertRect:DKAdjustLayoutFrame(refClose) toView:coordSpace];
+            CGFloat delta = CGRectGetMidX(cRect) - CGRectGetMidX(fRect);
+            if (delta > 1.0 && delta < 72.0) dx = delta;
+        }
+        DKHeaderApplyButtonTransform(fb, dx, hideFull ? 0.0 : verticalPad);
+    }
+}
+
+/// 同步评论面板内层容器直属的右上角操作按钮（抖音 41.2+ 中放大/缩小/关闭按钮为 CommentContainerInnerViewController.view 的直接子视图，
+/// 而非挂在隐藏的 CommentVCHeaderCloseBar 内部）。
+static void DKHeaderSyncInnerChrome(UIView *innerView) {
+    if (!innerView) return;
+    if (!gDKHeaderInnerViews) gDKHeaderInnerViews = [NSHashTable weakObjectsHashTable];
+    [gDKHeaderInnerViews addObject:innerView];
+
+    CGFloat w = CGRectGetWidth(innerView.bounds);
+    Class actionBtnCls = NSClassFromString(@"AWECommentSwiftBizUI.CommentInteractionBaseButton");
+    NSMutableArray<UIView *> *topRightBtns = [NSMutableArray arrayWithCapacity:4];
+
+    for (UIView *sub in innerView.subviews) {
+        if (![sub isKindOfClass:UIControl.class]) continue;
+        DKHeaderActionBtnKind labeled = DKHeaderClassifyActionButton(sub);
+        CGRect f = DKAdjustLayoutFrame(sub);
+        BOOL inTopRight = (f.origin.y >= -4.0 && f.origin.y <= 64.0
+                           && f.size.width >= 14.0 && f.size.width <= 68.0
+                           && f.size.height >= 14.0 && f.size.height <= 68.0
+                           && (w <= 100.0 || CGRectGetMinX(f) >= w * 0.60));
+        if (labeled != DKHeaderActionBtnKindNone || (inTopRight && (!actionBtnCls || [sub isKindOfClass:actionBtnCls]))) {
+            [topRightBtns addObject:sub];
+        }
+    }
+    if (topRightBtns.count == 0) return;
+
+    double pad = DKHeaderInsTopPad();
+    DKHeaderSyncButtonSet(topRightBtns, innerView, (pad > 0.5) ? (CGFloat)pad : 0.0);
 }
 
 static void DKHeaderSyncCloseBar(UIView *bar) {
@@ -295,68 +454,14 @@ static void DKHeaderSyncCloseBar(UIView *bar) {
         objc_setAssociatedObject(bar, &kDKHeaderCloseBarShiftedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
-    // 2. 识别并独立控制右上角两颗按钮（放大/全屏按钮 + 关闭×按钮）
-    NSMutableArray<UIView *> *candidates = [NSMutableArray arrayWithCapacity:4];
-    DKHeaderCollectCloseBarButtons(bar, 0, candidates);
-    if (candidates.count == 0) return;
-
-    [candidates sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
-        CGFloat ax = CGRectGetMidX([a convertRect:a.bounds toView:bar]);
-        CGFloat bx = CGRectGetMidX([b convertRect:b.bounds toView:bar]);
-        if (ax < bx) return NSOrderedAscending;
-        if (ax > bx) return NSOrderedDescending;
-        return NSOrderedSame;
-    }];
-
-    UIView *closeBtn = nil;
-    UIView *fullBtn = nil;
-    for (UIView *cand in candidates) {
-        NSString *label = [NSString stringWithFormat:@"%@ %@", cand.accessibilityLabel ?: @"", cand.accessibilityIdentifier ?: @""].lowercaseString;
-        if (!closeBtn && ([label containsString:@"关闭"] || [label containsString:@"close"])) {
-            closeBtn = cand;
-        } else if (!fullBtn && ([label containsString:@"全屏"] || [label containsString:@"放大"]
-                                || [label containsString:@"展开"] || [label containsString:@"缩"]
-                                || [label containsString:@"full"] || [label containsString:@"expand"])) {
-            fullBtn = cand;
-        }
+    // 2. 同步旧版位于 CloseBar 内部的按钮，同时同步 41.2+ 直挂在父容器（CommentContainerInnerViewController.view）上的兄弟按钮
+    NSMutableArray<UIView *> *barCandidates = [NSMutableArray arrayWithCapacity:4];
+    DKHeaderCollectCloseBarButtons(bar, 0, barCandidates);
+    if (barCandidates.count > 0) {
+        DKHeaderSyncButtonSet(barCandidates, bar, 0.0);
     }
-    if (!closeBtn) {
-        for (NSInteger i = (NSInteger)candidates.count - 1; i >= 0; i--) {
-            if (candidates[(NSUInteger)i] != fullBtn) {
-                closeBtn = candidates[(NSUInteger)i];
-                break;
-            }
-        }
-    }
-    if (!fullBtn && candidates.count >= 2) {
-        for (NSInteger i = (NSInteger)candidates.count - 1; i >= 0; i--) {
-            if (candidates[(NSUInteger)i] != closeBtn) {
-                fullBtn = candidates[(NSUInteger)i];
-                break;
-            }
-        }
-    }
-
-    BOOL hideFull = DKPrefBool(DKKeyCommentHideFullScreenButton);
-    BOOL hideClose = DKPrefBool(DKKeyCommentHideCloseButton);
-    DKHeaderApplyCloseBarButtonHidden(fullBtn, hideFull);
-    DKHeaderApplyCloseBarButtonHidden(closeBtn, hideClose);
-
-    // 若仅隐藏「关闭」而保留「放大」，将放大按钮平滑右移补齐右侧边距，避免右侧留空突兀。
-    if (fullBtn) {
-        if (hideClose && !hideFull && closeBtn && fullBtn.superview && closeBtn.superview) {
-            CGRect fRect = [fullBtn.superview convertRect:DKAdjustLayoutFrame(fullBtn) toView:bar];
-            CGRect cRect = [closeBtn.superview convertRect:DKAdjustLayoutFrame(closeBtn) toView:bar];
-            CGFloat dx = CGRectGetMidX(cRect) - CGRectGetMidX(fRect);
-            if (dx > 1.0 && dx < 72.0) {
-                CGAffineTransform shift = CGAffineTransformMakeTranslation(dx, 0.0);
-                if (!CGAffineTransformEqualToTransform(fullBtn.transform, shift)) {
-                    fullBtn.transform = shift;
-                }
-            }
-        } else if (!CGAffineTransformIsIdentity(fullBtn.transform)) {
-            fullBtn.transform = CGAffineTransformIdentity;
-        }
+    if (bar.superview) {
+        DKHeaderSyncInnerChrome(bar.superview);
     }
 }
 
@@ -364,6 +469,9 @@ void DKCommentHeaderRefreshChrome(void) {
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{ DKCommentHeaderRefreshChrome(); });
         return;
+    }
+    for (UIView *inner in gDKHeaderInnerViews.allObjects) {
+        DKHeaderSyncInnerChrome(inner);
     }
     for (UIView *bar in gDKHeaderCloseBars.allObjects) {
         DKHeaderSyncCloseBar(bar);
@@ -943,6 +1051,18 @@ NSString *DKCommentHeaderStatus(void) {
 %end
 
 %hook DKCommentHeaderInner
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    DKHeaderSyncInnerChrome(self.viewIfLoaded);
+}
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    DKHeaderSyncInnerChrome(self.viewIfLoaded);
+}
+- (void)viewDidLayoutSubviews {
+    %orig;
+    DKHeaderSyncInnerChrome(self.viewIfLoaded);
+}
 - (UIView *)segmentedControlForSectionController:(id)section {
     UIView *view = %orig;
     DKHeaderMarkTabs(self, section, view);
@@ -1017,6 +1137,45 @@ NSString *DKCommentHeaderStatus(void) {
 - (void)didAddSubview:(UIView *)subview {
     %orig;
     DKHeaderSyncCloseBar(self);
+}
+%end
+%end
+
+%group DKHeaderActionButtonGuard
+%hook DKHeaderActionButton
+- (void)setHidden:(BOOL)hidden {
+    if (!gDKHeaderInternalWrite) {
+        NSNumber *kindNum = objc_getAssociatedObject(self, &kDKHeaderCloseBtnKindKey);
+        DKHeaderActionBtnKind kind = kindNum ? (DKHeaderActionBtnKind)kindNum.integerValue : DKHeaderClassifyActionButton(self);
+        if (kind != DKHeaderActionBtnKindNone) {
+            objc_setAssociatedObject(self, &kDKHeaderCloseBtnKindKey, @(kind), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(self, &kDKHeaderCloseBtnHostHiddenKey, @(hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (DKHeaderActionButtonShouldHideForKind(kind)) {
+                objc_setAssociatedObject(self, &kDKHeaderCloseBtnHiddenByUsKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                DKAdjustFade(self, 0.0, CGSizeZero);
+                %orig(YES);
+                return;
+            }
+        }
+    }
+    %orig(hidden);
+}
+- (void)setAlpha:(CGFloat)alpha {
+    if (!gDKHeaderInternalWrite) {
+        NSNumber *kindNum = objc_getAssociatedObject(self, &kDKHeaderCloseBtnKindKey);
+        DKHeaderActionBtnKind kind = kindNum ? (DKHeaderActionBtnKind)kindNum.integerValue : DKHeaderClassifyActionButton(self);
+        if (kind != DKHeaderActionBtnKindNone) {
+            objc_setAssociatedObject(self, &kDKHeaderCloseBtnKindKey, @(kind), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(self, &kDKHeaderCloseBtnHostAlphaKey, @(alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (DKHeaderActionButtonShouldHideForKind(kind)) {
+                objc_setAssociatedObject(self, &kDKHeaderCloseBtnHiddenByUsKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                DKAdjustFade(self, 0.0, CGSizeZero);
+                %orig(0.0);
+                return;
+            }
+        }
+    }
+    %orig(alpha);
 }
 %end
 %end
@@ -1100,6 +1259,11 @@ NSString *DKCommentHeaderStatus(void) {
     if (closeBar) {
         %init(DKHeaderCloseBarHooks, DKHeaderCloseBarView=closeBar);
         [installed addObject:@"右上角按钮"];
+    }
+    Class actionBtn = NSClassFromString(@"AWECommentSwiftBizUI.CommentInteractionBaseButton");
+    if (actionBtn) {
+        %init(DKHeaderActionButtonGuard, DKHeaderActionButton=actionBtn);
+        [installed addObject:@"按钮守门"];
     }
     %init;
     [installed addObject:@"分页"];

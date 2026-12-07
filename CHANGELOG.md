@@ -1,5 +1,19 @@
 # 更新日志
 
+## 2.0.4beta1
+
+- **彻底修复 INS「底部模糊遮罩（不裁切视频）」视频与底栏分层硬切及暗背景底部文案变黑看不清（`DKInstagramVideoLayout.xm`、`DKInstagramAuthorView.m`）**：
+  - 修复 iOS 26/27 下截断带「` ...`」的多段 `NSMutableAttributedString` 携带 `linearExposure` HDR 白字在 CoreText 中退化为纯黑文字的问题，改为双纯文本 `UILabel` 拼接方案，暗/黑背景下底部单行文案与「` ...`」始终通透纯白清晰可读；
+  - 递归深度 6 层静默抖音贴底 `AWEGradientView` 暗线，修正 `DKInsScrimOverlayView` 底部渐变严格单调平滑过渡；
+  - 重写底部遮罩采样与羽化架构：非触底（横屏/带上下留白）与纯黑底边视频直接 1:1 延续播放器真实底色（零灰底泛白、零分层）；触底彩色竖屏视频仅采样最底端 `8%` 像素并用 `68pt` 三次平滑羽化跨越视频底边，实现视频与底栏零接缝自然衔接。
+- **修复抖音 41.2+ 已开启「隐藏评论区放大按钮 / 隐藏评论区关闭按钮」仍显示右上角两键（`DKCommentHeaderClean.xm`、`DKInstagramAuthorHooks.xm`）**：
+  - 适配抖音 41.2+ 将放大/缩小/关闭按钮（`AWECommentSwiftBizUI.CommentInteractionBaseButton`）直挂于 `CommentContainerInnerViewController.view` 顶层的新布局，补齐容器同步与写入点守门，彻底隐藏两键并支持开关即时无损还原。
+- **修复评论区液态玻璃在系统暗色模式下文字与图标未反色成白色导致看不清（`DKCommentGlass.{h,xm}`、`DKInstagramAuthorHooks.xm`）**：
+  - 新增暗色玻璃无损反色引擎：当系统为深色模式且抖音评论区原底为浅色时，实时将评论正文（`YYLabel` / `BaseCellCommentLabel`）、作者名/日期/回复/分页标题（`UILabel` / `IESSegmentedControl`）、底部输入框占位文字与输入文字、深蓝歌名/链接、分页指示条及单色小图标反色为高对比通透白色/浅蓝色（自动跳过彩色头像、表情包与红心），并在切回浅色模式或关闭玻璃时 100% 原样还原；
+  - 同步对齐 INS 展开文案头与评论区液态玻璃的明暗外观。
+- **1:1 像素级重绘 Instagram 风格底部五栏图标全十态（`DKInstagramIconView.m`、`DKInstagramDockView.m`、`tests/instagram_reels_ui_test.m`）**：
+  - 按最新 Instagram 底栏图标逐像素 1:1 重绘全部 5 栏（`Home` / `Reels` / `Direct` / `Search` / `Profile`）的未选中与选中全部十种状态，包括圆顶大拱门房屋、竖向大圆角 Reels 播放框与镂空三角、平顶圆尾 Direct 纸飞机与镂空折痕、选中加粗 Search 放大镜及实心镂空人像 Profile，并微调未选中纯白透明度与视觉尺寸。
+
 ## 2.0.3beta10
 
 - **彻底修复刷到直播间预览画面与控件剧烈抖动（`DKVideoPageChrome.xm`、`DKRefreshRatePolicy.h`、`DouyinHeaders.h`、`tests/refresh_rate_policy_test.c`）**：

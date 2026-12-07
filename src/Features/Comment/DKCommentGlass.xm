@@ -51,9 +51,22 @@
 #import "DKVideoFullscreen.h"
 #import "DKViewAdjust.h"
 
+#import <CoreText/CoreText.h>
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
+#import <objc/message.h>
 #import <objc/runtime.h>
+
+@interface DKCommentYYLabel : UIView
+- (void)setTextLayout:(id)layout;
+- (void)setAttributedText:(NSAttributedString *)attributedText;
+- (void)setTextColor:(UIColor *)textColor;
+@end
+
+@interface DKCommentSegmentedControl : UIView
+- (void)updateSelectedItemWithIndex:(NSInteger)index animated:(BOOL)animated;
+- (UICollectionViewCell *)collectionView:(UICollectionView *)collectionView cellForItemAtIndexPath:(NSIndexPath *)indexPath;
+@end
 
 // 依赖的抖音类名集中在此，抖音改名时只改这里。
 static NSString *const kDKInnerControllerClass =
@@ -83,6 +96,20 @@ static char kCoverOriginalColorKey;    // 遮盖层：抖音写的底色
 static char kGlassClearModeKey;         // 玻璃：当前 effect 是否按 Clear 构造
 static char kGlassMaterializingKey;     // 玻璃：已排入 materialize，防止重复排队
 static char kFoldMaskedHiddenKey;       // 被折叠条盖住的兄弟：抖音原本的 hidden
+static char kDarkInkOrigTextColorKey;   // 暗色反色：UILabel/UITextView 原 textColor
+static char kDarkInkOrigAttrTextKey;    // 暗色反色：UILabel/YYLabel 原 attributedText
+static char kDarkInkOrigLayoutKey;      // 暗色反色：YYLabel 原 textLayout
+static char kDarkInkAppliedLayoutKey;   // 暗色反色：YYLabel 已应用的反色 textLayout
+static char kDarkInkOrigBgColorKey;     // 暗色反色：指示条/分隔线/右上角胶囊原底色
+static char kDarkInkOrigImageKey;       // 暗色反色：UIImageView/UIButton 原图标
+static char kDarkInkOrigTintKey;        // 暗色反色：UITextView 原 tintColor
+static char kDarkInkOrigPlaceholderColorKey; // 暗色反色：AWEGrowingTextView 原 placeholderColor
+static char kDarkInkImageAnalyzedKey;   // UIImage 单色暗图判定缓存（@(YES/NO)）
+static char kDarkInkImageWhiteKey;      // UIImage 白色反色图缓存
+
+static BOOL gDarkInkActive = NO;
+static BOOL gDarkInkWriting = NO;
+static NSHashTable<UIView *> *gDarkInkViews = nil;
 
 // 本次会话是否接管过槽位。开关一直关着的用户不必为每帧的查找与还原付出代价。
 static BOOL gEverAttached = NO;
@@ -164,6 +191,20 @@ static UIUserInterfaceStyle DKGlassStyleForView(UIView *view) {
 static BOOL DKCommentGlassEnabled(void) {
     return DKGlassOSAvailable() && DKPrefBool(DKKeyCommentGlass);
 }
+
+UIUserInterfaceStyle DKCommentGlassEffectiveStyle(void) {
+    if (!DKCommentGlassEnabled()) return UIUserInterfaceStyleUnspecified;
+    UIView *slot = gLastPanelSlot;
+    if (slot) return DKGlassStyleForView(slot);
+    return gGlassStyle;
+}
+
+BOOL DKCommentGlassIsActiveDarkStyle(void) {
+    return DKCommentGlassEffectiveStyle() == UIUserInterfaceStyleDark;
+}
+
+static void DKSyncCommentDarkInkForActivePanel(void);
+static void DKRestoreAllDarkInk(void);
 
 static BOOL DKCommentGlassUsesClearMaterial(void) {
     return DKGlassOSAvailable() && DKPrefBool(DKKeyCommentGlassClear);
@@ -253,13 +294,15 @@ static void DKApplyGlassStyle(UIUserInterfaceStyle style, BOOL animated) API_AVA
         }
         if (glass.effect && DKGlassNeedsAppearance(glass, clear, style)) [restyle addObject:glass];
     }
-    if (restyle.count == 0) return;
-
-    DKRunGlassAnimation(nil, animated, ^{
-        for (UIVisualEffectView *glass in restyle) {
-            DKInstallGlassEffect(glass, DKMakeCommentGlassEffect(clear, style), clear);
-        }
-    });
+    if (restyle.count > 0) {
+        DKRunGlassAnimation(nil, animated, ^{
+            for (UIVisualEffectView *glass in restyle) {
+                DKInstallGlassEffect(glass, DKMakeCommentGlassEffect(clear, style), clear);
+            }
+        });
+    }
+    DKSyncCommentDarkInkForActivePanel();
+    DKInstagramAuthorOverlayRefresh();
 }
 
 // 挂在场景上监听，系统一切深浅色即刻改；否则只能等抖音下次布局。
@@ -353,6 +396,7 @@ static BOOL DKGlassShapeIsBar(DKGlassShape shape) {
 
 static void DKSyncPanelGlassHeight(void);
 static void DKClearCoverLayers(UIView *slot, NSUInteger maxDepth);
+static void DKApplyDarkInkToViewTree(UIView *root, NSUInteger depth);
 
 // 输入栏那块玻璃。它带 FlexibleWidth|FlexibleHeight，输入栏容器在常驻态与回复态之间
 // 改尺寸（82 ↔ 545）时 UIKit 会跟着改它的 bounds，于是本回调必然被调用一次。
@@ -374,9 +418,13 @@ static void DKClearCoverLayers(UIView *slot, NSUInteger maxDepth);
     // 出现**之前**就被抖音画过底色，取色口那道拦截赶不上，按形态变化补扫一次。
     // 只认尺寸变化：layoutSubviews 本身可能被调很多次，而形态切换一共就那么几次。
     CGSize size = self.bounds.size;
-    if (CGSizeEqualToSize(size, _dkSweptSize)) return;
-    _dkSweptSize = size;
-    DKClearCoverLayers(self.superview, kDKInputCoverWalkDepth);
+    if (!CGSizeEqualToSize(size, _dkSweptSize)) {
+        _dkSweptSize = size;
+        DKClearCoverLayers(self.superview, kDKInputCoverWalkDepth);
+    }
+    if (gDarkInkActive && self.superview) {
+        DKApplyDarkInkToViewTree(self.superview, 0);
+    }
 }
 
 @end
@@ -634,6 +682,509 @@ void DKCommentGlassRefreshInputCoverage(UIView *container) {
     if (container && container == gLastInputContainer) DKSyncPanelGlassHeight();
 }
 
+#pragma mark - 暗色模式浅色评论区反色（系统深色 + 抖音浅色面板）
+
+static BOOL DKColorExtractRGBA(UIColor *color, CGFloat *rOut, CGFloat *gOut, CGFloat *bOut, CGFloat *aOut) {
+    if (!color) return NO;
+    UITraitCollection *lightTraits = [UITraitCollection traitCollectionWithUserInterfaceStyle:UIUserInterfaceStyleLight];
+    UIColor *resolved = [color resolvedColorWithTraitCollection:lightTraits] ?: color;
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    if ([resolved getRed:&r green:&g blue:&b alpha:&a]) {
+        if (rOut) *rOut = r;
+        if (gOut) *gOut = g;
+        if (bOut) *bOut = b;
+        if (aOut) *aOut = a;
+        return YES;
+    }
+    CGFloat w = 0;
+    if ([resolved getWhite:&w alpha:&a]) {
+        if (rOut) *rOut = w;
+        if (gOut) *gOut = w;
+        if (bOut) *bOut = w;
+        if (aOut) *aOut = a;
+        return YES;
+    }
+    return NO;
+}
+
+static BOOL DKCommentPanelOriginalIsLight(UIView *slot) {
+    UIView *ref = slot ?: gLastPanelSlot;
+    if (!ref) return NO;
+    UIColor *orig = objc_getAssociatedObject(ref, &kSlotOriginalColorKey);
+    if (orig) {
+        CGFloat r = 0, g = 0, b = 0, a = 0;
+        if (DKColorExtractRGBA(orig, &r, &g, &b, &a) && a >= 0.45) {
+            return (0.2126 * r + 0.7152 * g + 0.0722 * b) > 0.50;
+        }
+    }
+    return ref.traitCollection.userInterfaceStyle == UIUserInterfaceStyleLight;
+}
+
+static BOOL DKCommentShouldInvertDarkInk(UIView *panelSlot) {
+    if (!DKCommentGlassEnabled()) return NO;
+    UIView *ref = panelSlot ?: gLastPanelSlot;
+    if (!ref) return NO;
+    if (DKGlassStyleForView(ref) != UIUserInterfaceStyleDark) return NO;
+    return DKCommentPanelOriginalIsLight(ref);
+}
+
+static UIColor *DKInvertColorForDarkGlass(UIColor *color) {
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    if (!DKColorExtractRGBA(color, &r, &g, &b, &a) || a < 0.04) return nil;
+    CGFloat lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    CGFloat mx = MAX(r, MAX(g, b));
+    CGFloat mn = MIN(r, MIN(g, b));
+    CGFloat chroma = mx - mn;
+    CGFloat sat = (mx > 1e-4) ? (chroma / mx) : 0.0;
+
+    // 1. 中性暗色文字（涵盖抖音浅色主色 #161823、次色、弱色，chroma≈0.05）：反色为高对比通透白字
+    if (lum < 0.50 && (chroma < 0.12 || sat < 0.42)) {
+        CGFloat outAlpha = 0.95;
+        if (a >= 0.85) outAlpha = 0.95;
+        else if (a >= 0.50) outAlpha = 0.78;
+        else if (a >= 0.25) outAlpha = 0.58;
+        else outAlpha = MIN(0.50, a + 0.16);
+        return [UIColor colorWithWhite:1.0 alpha:outAlpha];
+    }
+    // 2. 深蓝链接色（如「去汽水听」歌名 #04498D、@提及、#话题）：暗色玻璃上提亮为清透浅蓝
+    if (lum < 0.46 && b > r + 0.12 && b > g + 0.08) {
+        return [UIColor colorWithRed:0.46 green:0.75 blue:1.0 alpha:MAX(0.88, a)];
+    }
+    return nil;
+}
+
+static NSAttributedString *DKInvertAttributedStringForDarkGlass(NSAttributedString *attr, BOOL treatMissingAsDark) {
+    if (!attr || attr.length == 0) return nil;
+    NSMutableAttributedString *mut = nil;
+    NSRange full = NSMakeRange(0, attr.length);
+    NSString *ctColorKey = (__bridge NSString *)kCTForegroundColorAttributeName;
+
+    [attr enumerateAttributesInRange:full options:0
+                          usingBlock:^(NSDictionary<NSAttributedStringKey, id> *attrs, NSRange range, __unused BOOL *stop) {
+        UIColor *srcColor = nil;
+        id nsCol = attrs[NSForegroundColorAttributeName];
+        if ([nsCol isKindOfClass:UIColor.class]) {
+            srcColor = (UIColor *)nsCol;
+        } else {
+            id ctCol = attrs[ctColorKey];
+            if (ctCol && CFGetTypeID((__bridge CFTypeRef)ctCol) == CGColorGetTypeID()) {
+                srcColor = [UIColor colorWithCGColor:(__bridge CGColorRef)ctCol];
+            }
+        }
+        UIColor *inv = nil;
+        if (srcColor) {
+            inv = DKInvertColorForDarkGlass(srcColor);
+        } else if (treatMissingAsDark) {
+            inv = [UIColor colorWithWhite:1.0 alpha:0.95];
+        }
+        if (inv) {
+            if (!mut) mut = [attr mutableCopy];
+            [mut addAttribute:NSForegroundColorAttributeName value:inv range:range];
+            [mut addAttribute:ctColorKey value:(__bridge id)inv.CGColor range:range];
+        }
+    }];
+    return mut ? [mut copy] : nil;
+}
+
+static BOOL DKImageIsMonochromeDarkIcon(UIImage *image) {
+    if (!image || !image.CGImage) return NO;
+    NSNumber *cached = objc_getAssociatedObject(image, &kDarkInkImageAnalyzedKey);
+    if (cached) return cached.boolValue;
+
+    const size_t side = 16;
+    uint8_t rgba[16 * 16 * 4];
+    memset(rgba, 0, sizeof(rgba));
+    BOOL isDarkMono = NO;
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    if (cs) {
+        CGBitmapInfo bi = (CGBitmapInfo)(kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+        CGContextRef ctx = CGBitmapContextCreate(rgba, side, side, 8, side * 4, cs, bi);
+        if (ctx) {
+            CGContextSetInterpolationQuality(ctx, kCGInterpolationLow);
+            CGContextDrawImage(ctx, CGRectMake(0, 0, side, side), image.CGImage);
+            CGContextRelease(ctx);
+
+            NSUInteger visible = 0;
+            NSUInteger darkMono = 0;
+            for (size_t i = 0; i < side * side; i++) {
+                double a = rgba[i * 4 + 3] / 255.0;
+                if (a < 0.16) continue;
+                visible++;
+                double r = fmin(1.0, (rgba[i * 4 + 0] / 255.0) / a);
+                double g = fmin(1.0, (rgba[i * 4 + 1] / 255.0) / a);
+                double b = fmin(1.0, (rgba[i * 4 + 2] / 255.0) / a);
+                double lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                double mx = fmax(r, fmax(g, b));
+                double mn = fmin(r, fmin(g, b));
+                double chroma = mx - mn;
+                double sat = (mx > 1e-4) ? (chroma / mx) : 0.0;
+                if (lum < 0.48 && (chroma < 0.14 || sat < 0.42)) {
+                    darkMono++;
+                }
+            }
+            if (visible >= 4 && ((double)darkMono / (double)visible) >= 0.78) {
+                isDarkMono = YES;
+            }
+        }
+        CGColorSpaceRelease(cs);
+    }
+    objc_setAssociatedObject(image, &kDarkInkImageAnalyzedKey, @(isDarkMono), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return isDarkMono;
+}
+
+static UIImage *DKWhiteInvertedIconImage(UIImage *orig) {
+    if (!orig) return nil;
+    UIImage *cached = objc_getAssociatedObject(orig, &kDarkInkImageWhiteKey);
+    if (cached) return cached;
+
+    CGSize sz = orig.size;
+    if (sz.width <= 0.5 || sz.height <= 0.5) return nil;
+    UIGraphicsImageRendererFormat *fmt = UIGraphicsImageRendererFormat.preferredFormat;
+    fmt.opaque = NO;
+    fmt.scale = orig.scale > 0.0 ? orig.scale : UIScreen.mainScreen.scale;
+    UIImage *tmpl = [orig imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    UIImage *whiteImg = [[[UIGraphicsImageRenderer alloc] initWithSize:sz format:fmt]
+        imageWithActions:^(__unused UIGraphicsImageRendererContext *ctx) {
+            [[UIColor colorWithWhite:1.0 alpha:0.86] set];
+            [tmpl drawInRect:CGRectMake(0.0, 0.0, sz.width, sz.height)];
+        }];
+    whiteImg = [whiteImg imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    if (whiteImg) {
+        // 标记为非暗色，避免后续遍历反复误判
+        objc_setAssociatedObject(whiteImg, &kDarkInkImageAnalyzedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(orig, &kDarkInkImageWhiteKey, whiteImg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return whiteImg;
+}
+
+static Class DKYYLabelClass(void) {
+    static Class cls;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cls = NSClassFromString(@"YYLabel"); });
+    return cls;
+}
+
+static Class DKYYTextLayoutClass(void) {
+    static Class cls;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cls = NSClassFromString(@"YYTextLayout"); });
+    return cls;
+}
+
+static void DKApplyDarkInkToYYLabel(UIView *view) {
+    if (!view || gDarkInkWriting) return;
+    SEL getLayoutSel = NSSelectorFromString(@"textLayout");
+    SEL setLayoutSel = NSSelectorFromString(@"setTextLayout:");
+    if ([view respondsToSelector:getLayoutSel] && [view respondsToSelector:setLayoutSel]) {
+        id layout = ((id (*)(id, SEL))objc_msgSend)(view, getLayoutSel);
+        if (layout) {
+            id applied = objc_getAssociatedObject(view, &kDarkInkAppliedLayoutKey);
+            if (layout == applied) return;
+            @try {
+                id srcText = [layout valueForKey:@"text"];
+                id container = [layout valueForKey:@"container"];
+                if ([srcText isKindOfClass:NSAttributedString.class] && container) {
+                    NSAttributedString *invAttr = DKInvertAttributedStringForDarkGlass((NSAttributedString *)srcText, YES);
+                    Class layoutCls = DKYYTextLayoutClass();
+                    SEL factorySel = NSSelectorFromString(@"layoutWithContainer:text:");
+                    if (invAttr && layoutCls && [layoutCls respondsToSelector:factorySel]) {
+                        id newLayout = ((id (*)(id, SEL, id, id))objc_msgSend)(layoutCls, factorySel, container, invAttr);
+                        if (newLayout) {
+                            objc_setAssociatedObject(view, &kDarkInkOrigLayoutKey, layout, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                            objc_setAssociatedObject(view, &kDarkInkAppliedLayoutKey, newLayout, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                            [gDarkInkViews addObject:view];
+                            gDarkInkWriting = YES;
+                            ((void (*)(id, SEL, id))objc_msgSend)(view, setLayoutSel, newLayout);
+                            gDarkInkWriting = NO;
+                            return;
+                        }
+                    }
+                }
+            } @catch (__unused NSException *e) {
+                gDarkInkWriting = NO;
+            }
+        }
+    }
+
+    SEL getAttrSel = NSSelectorFromString(@"attributedText");
+    SEL setAttrSel = NSSelectorFromString(@"setAttributedText:");
+    if ([view respondsToSelector:getAttrSel] && [view respondsToSelector:setAttrSel]) {
+        id rawAttr = ((id (*)(id, SEL))objc_msgSend)(view, getAttrSel);
+        if ([rawAttr isKindOfClass:NSAttributedString.class] && [(NSAttributedString *)rawAttr length] > 0) {
+            NSAttributedString *invAttr = DKInvertAttributedStringForDarkGlass((NSAttributedString *)rawAttr, YES);
+            if (invAttr) {
+                objc_setAssociatedObject(view, &kDarkInkOrigAttrTextKey, rawAttr, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                [gDarkInkViews addObject:view];
+                gDarkInkWriting = YES;
+                ((void (*)(id, SEL, id))objc_msgSend)(view, setAttrSel, invAttr);
+                gDarkInkWriting = NO;
+                return;
+            }
+        }
+    }
+
+    SEL getColSel = NSSelectorFromString(@"textColor");
+    SEL setColSel = NSSelectorFromString(@"setTextColor:");
+    if ([view respondsToSelector:getColSel] && [view respondsToSelector:setColSel]) {
+        id rawCol = ((id (*)(id, SEL))objc_msgSend)(view, getColSel);
+        if ([rawCol isKindOfClass:UIColor.class]) {
+            UIColor *inv = DKInvertColorForDarkGlass((UIColor *)rawCol);
+            if (inv) {
+                objc_setAssociatedObject(view, &kDarkInkOrigTextColorKey, rawCol, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                [gDarkInkViews addObject:view];
+                gDarkInkWriting = YES;
+                ((void (*)(id, SEL, id))objc_msgSend)(view, setColSel, inv);
+                gDarkInkWriting = NO;
+            }
+        }
+    }
+}
+
+static void DKApplyDarkInkToLabel(UILabel *label) {
+    if (!label || gDarkInkWriting) return;
+    UIColor *tc = label.textColor;
+    UIColor *invTC = DKInvertColorForDarkGlass(tc);
+    NSAttributedString *attr = label.attributedText;
+    NSAttributedString *invAttr = (attr.length > 0) ? DKInvertAttributedStringForDarkGlass(attr, NO) : nil;
+    // 先写 textColor 再写 attributedText，避免后写 textColor 覆盖多段富文本中的浅蓝链接色（如「去汽水听：歌名」）。
+    if (invTC) {
+        if (!objc_getAssociatedObject(label, &kDarkInkOrigTextColorKey)) {
+            objc_setAssociatedObject(label, &kDarkInkOrigTextColorKey, tc, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        [gDarkInkViews addObject:label];
+        gDarkInkWriting = YES;
+        label.textColor = invTC;
+        gDarkInkWriting = NO;
+    }
+    if (invAttr) {
+        objc_setAssociatedObject(label, &kDarkInkOrigAttrTextKey, attr, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [gDarkInkViews addObject:label];
+        gDarkInkWriting = YES;
+        label.attributedText = invAttr;
+        gDarkInkWriting = NO;
+    }
+}
+
+static void DKApplyDarkInkToViewTree(UIView *root, NSUInteger depth) {
+    if (!root || depth > 14) return;
+    if ([root isKindOfClass:UIVisualEffectView.class]) return;
+    NSString *clsName = NSStringFromClass(root.class);
+    // 跳过 INS 自身管理的评论头/下拉白条（它们按外观独立配色）
+    if ([clsName isEqualToString:@"DKInstagramCommentCaptionHeaderView"]
+        || [clsName isEqualToString:@"DKInsCommentGrabberView"]) {
+        return;
+    }
+
+    Class yyCls = DKYYLabelClass();
+    if ([root isKindOfClass:UILabel.class]) {
+        DKApplyDarkInkToLabel((UILabel *)root);
+    } else if (yyCls && [root isKindOfClass:yyCls]) {
+        DKApplyDarkInkToYYLabel(root);
+    } else if ([root isKindOfClass:UITextView.class]) {
+        UITextView *tv = (UITextView *)root;
+        UIColor *invTC = DKInvertColorForDarkGlass(tv.textColor ?: UIColor.blackColor);
+        if (invTC) {
+            objc_setAssociatedObject(tv, &kDarkInkOrigTextColorKey, tv.textColor ?: UIColor.blackColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [gDarkInkViews addObject:tv];
+            tv.textColor = invTC;
+            NSMutableDictionary *typing = [tv.typingAttributes mutableCopy] ?: [NSMutableDictionary dictionary];
+            typing[NSForegroundColorAttributeName] = invTC;
+            tv.typingAttributes = typing;
+        }
+        if (DKInvertColorForDarkGlass(tv.tintColor)) {
+            objc_setAssociatedObject(tv, &kDarkInkOrigTintKey, tv.tintColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [gDarkInkViews addObject:tv];
+            tv.tintColor = UIColor.whiteColor;
+        }
+    } else if ([root isKindOfClass:UIButton.class]) {
+        UIButton *btn = (UIButton *)root;
+        UIImage *img = [btn imageForState:UIControlStateNormal];
+        CGSize bsz = btn.bounds.size;
+        if (img && MAX(img.size.width, img.size.height) <= 30.0 && MAX(bsz.width, bsz.height) <= 56.0) {
+            if (img.renderingMode == UIImageRenderingModeAlwaysTemplate) {
+                if (DKInvertColorForDarkGlass(btn.tintColor)) {
+                    if (!objc_getAssociatedObject(btn, &kDarkInkOrigTintKey)) {
+                        objc_setAssociatedObject(btn, &kDarkInkOrigTintKey, btn.tintColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    }
+                    [gDarkInkViews addObject:btn];
+                    btn.tintColor = [UIColor colorWithWhite:1.0 alpha:0.86];
+                }
+            } else if (DKImageIsMonochromeDarkIcon(img)) {
+                UIImage *whiteImg = DKWhiteInvertedIconImage(img);
+                if (whiteImg) {
+                    objc_setAssociatedObject(btn, &kDarkInkOrigImageKey, img, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    [gDarkInkViews addObject:btn];
+                    [btn setImage:whiteImg forState:UIControlStateNormal];
+                }
+            }
+        }
+        UIColor *titleCol = [btn titleColorForState:UIControlStateNormal];
+        UIColor *invTitle = DKInvertColorForDarkGlass(titleCol);
+        if (invTitle) {
+            objc_setAssociatedObject(btn, &kDarkInkOrigTextColorKey, titleCol, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [gDarkInkViews addObject:btn];
+            [btn setTitleColor:invTitle forState:UIControlStateNormal];
+        }
+        // 右上角放大/关闭胶囊按钮浅暗底色提亮为暗色玻璃微亮底
+        if ([clsName containsString:@"CommentInteractionBaseButton"] && btn.backgroundColor) {
+            CGFloat r = 0, g = 0, b = 0, a = 0;
+            if (DKColorExtractRGBA(btn.backgroundColor, &r, &g, &b, &a) && a > 0.01 && a < 0.30
+                && (0.2126 * r + 0.7152 * g + 0.0722 * b) < 0.35) {
+                objc_setAssociatedObject(btn, &kDarkInkOrigBgColorKey, btn.backgroundColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                [gDarkInkViews addObject:btn];
+                btn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
+            }
+        }
+    } else if ([root isKindOfClass:UIImageView.class]) {
+        UIImageView *iv = (UIImageView *)root;
+        CGSize sz = iv.bounds.size;
+        BOOL looksLikeAvatar = (iv.layer.cornerRadius >= 6.0 || MAX(sz.width, sz.height) > 28.0);
+        BOOL managedByParentButton = ([iv.superview isKindOfClass:UIButton.class]
+                                      && [(UIButton *)iv.superview imageForState:UIControlStateNormal] != nil);
+        if (!looksLikeAvatar && !managedByParentButton && iv.image
+            && MAX(iv.image.size.width, iv.image.size.height) <= 30.0) {
+            if (iv.image.renderingMode == UIImageRenderingModeAlwaysTemplate) {
+                if (DKInvertColorForDarkGlass(iv.tintColor)) {
+                    if (!objc_getAssociatedObject(iv, &kDarkInkOrigTintKey)) {
+                        objc_setAssociatedObject(iv, &kDarkInkOrigTintKey, iv.tintColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    }
+                    [gDarkInkViews addObject:iv];
+                    iv.tintColor = [UIColor colorWithWhite:1.0 alpha:0.86];
+                }
+            } else if (DKImageIsMonochromeDarkIcon(iv.image)) {
+                UIImage *whiteImg = DKWhiteInvertedIconImage(iv.image);
+                if (whiteImg) {
+                    objc_setAssociatedObject(iv, &kDarkInkOrigImageKey, iv.image, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    [gDarkInkViews addObject:iv];
+                    iv.image = whiteImg;
+                }
+            }
+        }
+    } else {
+        // 1. AWEGrowingTextView 占位文字色
+        SEL phGet = NSSelectorFromString(@"placeholderColor");
+        SEL phSet = NSSelectorFromString(@"setPlaceholderColor:");
+        if ([root respondsToSelector:phGet] && [root respondsToSelector:phSet]) {
+            id rawPh = ((id (*)(id, SEL))objc_msgSend)(root, phGet);
+            if ([rawPh isKindOfClass:UIColor.class]) {
+                UIColor *invPh = DKInvertColorForDarkGlass((UIColor *)rawPh);
+                if (invPh) {
+                    objc_setAssociatedObject(root, &kDarkInkOrigPlaceholderColorKey, rawPh, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    [gDarkInkViews addObject:root];
+                    ((void (*)(id, SEL, id))objc_msgSend)(root, phSet, invPh);
+                }
+            }
+        }
+        // 2. 分页下划线指示条（IESSegmentedIndicator）与细分隔线
+        if ([clsName isEqualToString:@"IESSegmentedIndicator"] && root.backgroundColor) {
+            UIColor *invInd = DKInvertColorForDarkGlass(root.backgroundColor);
+            if (invInd) {
+                objc_setAssociatedObject(root, &kDarkInkOrigBgColorKey, root.backgroundColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                [gDarkInkViews addObject:root];
+                root.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.94];
+            }
+        } else if (root.backgroundColor && CGRectGetHeight(root.bounds) > 0.1 && CGRectGetHeight(root.bounds) <= 1.5
+                   && CGRectGetWidth(root.bounds) >= 30.0) {
+            CGFloat r = 0, g = 0, b = 0, a = 0;
+            if (DKColorExtractRGBA(root.backgroundColor, &r, &g, &b, &a) && a > 0.02 && a < 0.45
+                && (0.2126 * r + 0.7152 * g + 0.0722 * b) < 0.35) {
+                objc_setAssociatedObject(root, &kDarkInkOrigBgColorKey, root.backgroundColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                [gDarkInkViews addObject:root];
+                root.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
+            }
+        }
+    }
+
+    for (UIView *sub in root.subviews) {
+        DKApplyDarkInkToViewTree(sub, depth + 1);
+    }
+}
+
+static void DKRestoreDarkInkForView(UIView *view) {
+    if (!view) return;
+    gDarkInkWriting = YES;
+    id origLayout = objc_getAssociatedObject(view, &kDarkInkOrigLayoutKey);
+    if (origLayout) {
+        SEL setLayoutSel = NSSelectorFromString(@"setTextLayout:");
+        if ([view respondsToSelector:setLayoutSel]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(view, setLayoutSel, origLayout);
+        }
+        objc_setAssociatedObject(view, &kDarkInkOrigLayoutKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(view, &kDarkInkAppliedLayoutKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    UIColor *origTC = objc_getAssociatedObject(view, &kDarkInkOrigTextColorKey);
+    if (origTC) {
+        if ([view isKindOfClass:UILabel.class]) ((UILabel *)view).textColor = origTC;
+        else if ([view isKindOfClass:UITextView.class]) ((UITextView *)view).textColor = origTC;
+        else if ([view isKindOfClass:UIButton.class]) [(UIButton *)view setTitleColor:origTC forState:UIControlStateNormal];
+        else if ([view respondsToSelector:@selector(setTextColor:)]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(view, @selector(setTextColor:), origTC);
+        }
+        objc_setAssociatedObject(view, &kDarkInkOrigTextColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    NSAttributedString *origAttr = objc_getAssociatedObject(view, &kDarkInkOrigAttrTextKey);
+    if (origAttr) {
+        if ([view isKindOfClass:UILabel.class]) {
+            UILabel *lbl = (UILabel *)view;
+            if ([origAttr.string isEqualToString:(lbl.text ?: @"")]) {
+                lbl.attributedText = origAttr;
+            }
+        } else if ([view respondsToSelector:@selector(setAttributedText:)]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(view, @selector(setAttributedText:), origAttr);
+        }
+        objc_setAssociatedObject(view, &kDarkInkOrigAttrTextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    UIColor *origTint = objc_getAssociatedObject(view, &kDarkInkOrigTintKey);
+    if (origTint) {
+        view.tintColor = origTint;
+        objc_setAssociatedObject(view, &kDarkInkOrigTintKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    UIColor *origPh = objc_getAssociatedObject(view, &kDarkInkOrigPlaceholderColorKey);
+    if (origPh) {
+        SEL phSet = NSSelectorFromString(@"setPlaceholderColor:");
+        if ([view respondsToSelector:phSet]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(view, phSet, origPh);
+        }
+        objc_setAssociatedObject(view, &kDarkInkOrigPlaceholderColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    UIColor *origBg = objc_getAssociatedObject(view, &kDarkInkOrigBgColorKey);
+    if (origBg) {
+        view.backgroundColor = origBg;
+        objc_setAssociatedObject(view, &kDarkInkOrigBgColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    UIImage *origImg = objc_getAssociatedObject(view, &kDarkInkOrigImageKey);
+    if (origImg) {
+        if ([view isKindOfClass:UIButton.class]) [(UIButton *)view setImage:origImg forState:UIControlStateNormal];
+        else if ([view isKindOfClass:UIImageView.class]) ((UIImageView *)view).image = origImg;
+        objc_setAssociatedObject(view, &kDarkInkOrigImageKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    gDarkInkWriting = NO;
+}
+
+static void DKRestoreAllDarkInk(void) {
+    gDarkInkActive = NO;
+    NSArray<UIView *> *views = gDarkInkViews.allObjects;
+    [gDarkInkViews removeAllObjects];
+    for (UIView *view in views) {
+        DKRestoreDarkInkForView(view);
+    }
+}
+
+static void DKSyncCommentDarkInkForActivePanel(void) {
+    UIView *panel = gLastPanelSlot;
+    UIView *input = gLastInputContainer;
+    BOOL shouldInvert = DKCommentShouldInvertDarkInk(panel);
+    if (!shouldInvert) {
+        if (gDarkInkActive || gDarkInkViews.count > 0) {
+            DKRestoreAllDarkInk();
+        }
+        return;
+    }
+    gDarkInkActive = YES;
+    if (panel) DKApplyDarkInkToViewTree(panel, 0);
+    if (input) DKApplyDarkInkToViewTree(input, 0);
+}
+
 #pragma mark - 折叠提示条
 
 // 对某条评论点「不喜欢」后，抖音把这条 Cell 压矮并亮出「① 该评论被折叠」提示条。
@@ -797,6 +1348,7 @@ static void DKCommentGlassSync(UIViewController *controller) API_AVAILABLE(ios(2
     if (!enabled) {
         // 还原一次即收敛：槽位记忆清空后，后续布局只剩几次空查找。
         // 玻璃可能正处在「整块被盖住」的隐藏态，DKDetachGlass 直接把它摘掉，不必先复位。
+        DKRestoreAllDarkInk();
         DKDetachGlass(panel);
         DKDetachGlass(inputContainer);
         DKDetachGlass(DKInputFieldSlot(inputContainer));
@@ -838,6 +1390,7 @@ static void DKCommentGlassSync(UIViewController *controller) API_AVAILABLE(ios(2
             DKMaterializeSlotGlass(DKInputFieldSlot(inputContainer), controller);
         }
         DKApplyEmoticonBars();
+        DKSyncCommentDarkInkForActivePanel();
     }
 }
 
@@ -938,8 +1491,75 @@ static void DKTrackEmoticonBar(UIView *bar) API_AVAILABLE(ios(26.0)) {
     %orig;
     if (!DKCommentGlassEnabled()) return;
     Class foldClass = DKFoldDisplayClass();
-    if (!foldClass) return;
-    DKSyncFoldRowsIn(self, foldClass, 0);
+    if (foldClass) {
+        DKSyncFoldRowsIn(self, foldClass, 0);
+    }
+    if (gDarkInkActive && gLastPanelSlot && [self isDescendantOfView:gLastPanelSlot]) {
+        for (UICollectionViewCell *cell in self.visibleCells) {
+            DKApplyDarkInkToViewTree(cell, 0);
+        }
+    }
+}
+
+%end
+
+%end
+
+// 暗色玻璃模式实时守护：拦截滚动/复用过程中异步写入的 YYLabel / BaseCellCommentLabel 布局与富文本，
+// 确保每条评论正文零闪烁反色为高对比白字；非暗色反色态零开销放行。
+%group DKCommentDarkInkYYHook
+
+%hook DKCommentYYLabel
+
+- (void)setTextLayout:(id)layout {
+    %orig;
+    if (gDarkInkActive && !gDarkInkWriting && layout && gLastPanelSlot && [self isDescendantOfView:gLastPanelSlot]) {
+        DKApplyDarkInkToYYLabel(self);
+    }
+}
+
+- (void)setAttributedText:(NSAttributedString *)attributedText {
+    %orig;
+    if (gDarkInkActive && !gDarkInkWriting && attributedText.length > 0 && gLastPanelSlot && [self isDescendantOfView:gLastPanelSlot]) {
+        DKApplyDarkInkToYYLabel(self);
+    }
+}
+
+- (void)setTextColor:(UIColor *)textColor {
+    %orig;
+    if (gDarkInkActive && !gDarkInkWriting && textColor && gLastPanelSlot && [self isDescendantOfView:gLastPanelSlot]) {
+        DKApplyDarkInkToYYLabel(self);
+    }
+}
+
+%end
+
+%end
+
+%group DKCommentDarkInkSegHook
+
+%hook DKCommentSegmentedControl
+
+- (void)layoutSubviews {
+    %orig;
+    if (gDarkInkActive && gLastPanelSlot && [self isDescendantOfView:gLastPanelSlot]) {
+        DKApplyDarkInkToViewTree(self, 0);
+    }
+}
+
+- (void)updateSelectedItemWithIndex:(NSInteger)index animated:(BOOL)animated {
+    %orig;
+    if (gDarkInkActive && gLastPanelSlot && [self isDescendantOfView:gLastPanelSlot]) {
+        DKApplyDarkInkToViewTree(self, 0);
+    }
+}
+
+- (UICollectionViewCell *)collectionView:(UICollectionView *)collectionView cellForItemAtIndexPath:(NSIndexPath *)indexPath {
+    UICollectionViewCell *cell = %orig;
+    if (cell && gDarkInkActive && gLastPanelSlot && [self isDescendantOfView:gLastPanelSlot]) {
+        DKApplyDarkInkToViewTree(cell, 0);
+    }
+    return cell;
 }
 
 %end
@@ -999,6 +1619,7 @@ static void DKTrackEmoticonBar(UIView *bar) API_AVAILABLE(ios(26.0)) {
     gClearedCovers = [NSHashTable weakObjectsHashTable];
     gFoldMaskedViews = [NSHashTable weakObjectsHashTable];
     gEmoticonBars = [NSHashTable weakObjectsHashTable];
+    gDarkInkViews = [NSHashTable weakObjectsHashTable];
 
     DKSettingsRegister(DKKeyCommentGlass, ^AWESettingItemModel *{
         AWESettingItemModel *item = DKMakeGlassChoice(DKKeyCommentGlass, DKKeyCommentGlassClear, @"评论区液态玻璃", ^{
@@ -1032,6 +1653,17 @@ static void DKTrackEmoticonBar(UIView *bar) API_AVAILABLE(ios(26.0)) {
 
         if (NSClassFromString(@"AWEListKitMagicCollectionView") && DKFoldDisplayClass()) {
             %init(DKCommentFoldHook);
+        }
+
+        Class yyLabelCls = NSClassFromString(@"YYLabel");
+        if (yyLabelCls && [yyLabelCls instancesRespondToSelector:@selector(setTextLayout:)]
+            && [yyLabelCls instancesRespondToSelector:@selector(setAttributedText:)]) {
+            %init(DKCommentDarkInkYYHook, DKCommentYYLabel=yyLabelCls);
+        }
+
+        Class segCls = NSClassFromString(@"IESSegmentedControl");
+        if (segCls && [segCls instancesRespondToSelector:@selector(updateSelectedItemWithIndex:animated:)]) {
+            %init(DKCommentDarkInkSegHook, DKCommentSegmentedControl=segCls);
         }
 
         Class searchPanel = NSClassFromString(@"AWECommentSearchViewController");
