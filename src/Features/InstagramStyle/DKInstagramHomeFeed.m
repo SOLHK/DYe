@@ -1307,10 +1307,11 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
     };
     cell.onTapFollow = ^(DKInsHomePostItem *item, UIButton *btn) {
         (void)btn;
+        DKInstagramHomeOverlayView *s = weakSelf;
         [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
         DKInsHomeToggleFollowForPost(item);
         item.followed = !item.followed;
-        [weakCell configureWithPost:item dark:[weakSelf isDarkMode] muted:weakSelf ? weakSelf->_muted : YES];
+        [weakCell configureWithPost:item dark:[s isDarkMode] muted:s ? s->_muted : YES];
     };
     cell.onTapMore = ^(DKInsHomePostItem *item) {
         Class mgrCls = NSClassFromString(@"AWELongPressPanelManager");
@@ -1331,6 +1332,7 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
         DKInsHomeOpenRouterURL([NSString stringWithFormat:@"snssdk1128://aweme/detail/%@", item.itemID]);
     };
     cell.onDoubleTapMedia = ^(DKInsHomePostItem *item, CGPoint ptInCell) {
+        DKInstagramHomeOverlayView *s = weakSelf;
         DKInsHomePostCell *sc = weakCell;
         if (!sc) return;
         [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
@@ -1341,14 +1343,15 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
         if (!item.liked) {
             item.liked = YES;
             item.likeCount += 1;
-            [sc configureWithPost:item dark:[weakSelf isDarkMode] muted:weakSelf ? weakSelf->_muted : YES];
+            [sc configureWithPost:item dark:[s isDarkMode] muted:s ? s->_muted : YES];
         }
     };
     cell.onTapLike = ^(DKInsHomePostItem *item) {
+        DKInstagramHomeOverlayView *s = weakSelf;
         [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
         item.liked = !item.liked;
         item.likeCount = MAX(0, item.likeCount + (item.liked ? 1 : -1));
-        [weakCell configureWithPost:item dark:[weakSelf isDarkMode] muted:weakSelf ? weakSelf->_muted : YES];
+        [weakCell configureWithPost:item dark:[s isDarkMode] muted:s ? s->_muted : YES];
     };
     cell.onTapComment = ^(DKInsHomePostItem *item) {
         [weakSelf pauseInlinePlayback];
@@ -1365,9 +1368,10 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
                                                      reposted:item.reposted
                                                   bottomInset:0.0
                                                        onUndo:item.reposted ? ^{
+                DKInstagramHomeOverlayView *s2 = weakSelf;
                 item.reposted = NO;
                 DKInstagramSetLocallyReposted(item.itemID, NO);
-                [weakCell configureWithPost:item dark:[weakSelf isDarkMode] muted:weakSelf ? weakSelf->_muted : YES];
+                [weakCell configureWithPost:item dark:[s2 isDarkMode] muted:s2 ? s2->_muted : YES];
             } : nil];
         }
     };
@@ -1387,9 +1391,10 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
         DKInsHomeOpenRouterURL([NSString stringWithFormat:@"snssdk1128://aweme/detail/%@", item.itemID]);
     };
     cell.onTapBookmark = ^(DKInsHomePostItem *item) {
+        DKInstagramHomeOverlayView *s = weakSelf;
         [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
         item.favorited = !item.favorited;
-        [weakCell configureWithPost:item dark:[weakSelf isDarkMode] muted:weakSelf ? weakSelf->_muted : YES];
+        [weakCell configureWithPost:item dark:[s isDarkMode] muted:s ? s->_muted : YES];
     };
     cell.onTapMute = ^{
         DKInstagramHomeOverlayView *s = weakSelf;
@@ -1403,10 +1408,12 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
         }
     };
     cell.onToggleCaption = ^(DKInsHomePostItem *item) {
+        DKInstagramHomeOverlayView *s = weakSelf;
+        if (!s) return;
         item.expandedCaption = !item.expandedCaption;
-        [weakSelf->_tableView beginUpdates];
-        [weakCell configureWithPost:item dark:[weakSelf isDarkMode] muted:weakSelf ? weakSelf->_muted : YES];
-        [weakSelf->_tableView endUpdates];
+        [s->_tableView beginUpdates];
+        [weakCell configureWithPost:item dark:[s isDarkMode] muted:s->_muted];
+        [s->_tableView endUpdates];
     };
 
     if ((NSUInteger)indexPath.row + 3 >= _posts.count) {
