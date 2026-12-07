@@ -652,6 +652,29 @@ static BOOL DKInsTrySwitchXTabSubchannel(UIViewController *xtab, NSString *targe
             return YES;
         }
     }
+    // 兼容抖音 40.x/41.x：通过 AWEHPXTabChannelManager 子频道对象表查找目标并调用 switchSelectedChannelFrom:to:config:
+    SEL switchObjSel = NSSelectorFromString(@"channelManager:switchSelectedChannelFrom:to:config:");
+    if (mgr && [xtab respondsToSelector:switchObjSel]) {
+        id curChannel = DKInsSafeValue(mgr, @"currentChannel") ?: DKInsSafeValue(mgr, @"selectedChannel");
+        NSArray *candidates = nil;
+        for (NSString *listKey in @[ @"channels", @"channelList", @"subChannels", @"tabList", @"channelModels" ]) {
+            id arr = DKInsSafeValue(mgr, listKey);
+            if ([arr isKindOfClass:NSArray.class] && [(NSArray *)arr count] > 0) {
+                candidates = (NSArray *)arr;
+                break;
+            }
+        }
+        for (id ch in candidates) {
+            NSString *cid = DKInsSafeString(ch, @"tabId")
+                ?: DKInsSafeString(ch, @"channelID")
+                ?: DKInsSafeString(ch, @"tabID")
+                ?: DKInsSafeString(ch, @"channelId");
+            if (cid.length && [cid isEqualToString:targetTabID]) {
+                ((void (*)(id, SEL, id, id, id, id))objc_msgSend)(xtab, switchObjSel, mgr, curChannel, ch, nil);
+                return YES;
+            }
+        }
+    }
     return NO;
 }
 
@@ -1156,13 +1179,48 @@ BOOL DKInsRouteToHome(void) {
         }
     }
 
+    // 5. 账号未灰度开放原生双列图文频道（如部分账号或精简顶栏仅保留「关注 / 推荐」）：
+    //    平滑切至「关注」（或首个非推荐原生频道），已在目标页则刷新，不再弹出未开放报错提示。
     if (!enteredDoubleColumn) {
-        // 严格诚实报告障碍：绝不用关注流或单列视频冒充双列图文首页。
-        gInsLastHomeSource = @"unavailable(no_native_double_column_channel)";
-        DKInsShowLightweightToast(feed, @"当前账号未开放原生双列图文频道");
+        BOOL alreadyOnNonReels = alreadyHomeTab && !DKInsFeedIsOnReelsChannel();
+        if (alreadyOnNonReels) {
+            DKInsRefreshSingleColumnFeedOnly(feed.currentViewController ?: feed);
+            gInsLastHomeSource = @"native_follow(refresh)";
+            gInsHitHome++;
+            DKInstagramTopBarSyncChannelState();
+            DKInstagramDockSyncSelection();
+            DKInstagramTopBarSetHidden(NO, YES);
+            return YES;
+        }
+
+        BOOL switchedFallback = DKInsSwitchFeedChannel(feed,
+                                                       @[ @"homepage_follow", @"homepage_concern" ],
+                                                       @[ @"homepage_follow", @"homepage_concern" ],
+                                                       @[ @"关注" ]);
+        if (switchedFallback) {
+            gInsLastHomeSource = @"native_follow(fallback)";
+        } else {
+            // 若用户连「关注」也移除了，切到顶栏任意首个非推荐频道；若只剩推荐流则停留在首页并温和刷新。
+            for (NSDictionary<NSString *, NSString *> *entry in DKInsLiveHomeChannelEntries()) {
+                NSString *cid = entry[@"id"];
+                if (!cid.length || [cid isEqualToString:@"homepage_square"]) continue;
+                if (DKInsSwitchFeedChannel(feed, @[ cid ], @[ cid ], @[])) {
+                    switchedFallback = YES;
+                    gInsLastHomeSource = [NSString stringWithFormat:@"native_channel(%@)", cid];
+                    break;
+                }
+            }
+            if (!switchedFallback) {
+                DKInsRefreshSingleColumnFeedOnly(feed.currentViewController ?: feed);
+                gInsLastHomeSource = @"native_home(refresh_fallback)";
+            }
+        }
+        gInsHitHome++;
         DKInstagramTopBarSyncChannelState();
         DKInstagramDockSyncSelection();
-        return NO;
+        DKInstagramTopBarSetHidden(NO, YES);
+        DKInsScheduleHomeThemeResync(feed, NO);
+        return YES;
     }
 
     DKInsRestoreHomeDoubleColumnScrollIfNeeded(feed);

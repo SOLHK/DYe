@@ -132,7 +132,8 @@ static void test_displaylink_classification(void) {
     // Media / Video / Audio / Camera / Live encoder / Metal excluded
     const char *mediaClasses[] = {
         "TTVideoEnginePlayer", "AVPlayerItemVideoOutput", "AWEDPlayerViewController",
-        "IESLivePlayerController", "LiveCorePublisher", "ByteRTCEngine",
+        "IESLivePlayerController", "IESLiveCommonTaskScheduler", "AWELivePreStreamViewController",
+        "LiveCorePublisher", "ByteRTCEngine",
         "VERecordSession", "TECameraCapture", "IESMMCamera", "NLEPlayerImpl",
         "MTKView", "CAMetalLayerProxy", "AudioEngineClock", "VideoDecoderPipeline",
     };

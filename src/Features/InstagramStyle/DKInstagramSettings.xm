@@ -125,18 +125,26 @@ static AWESettingItemModel *DKInsSubSwitch(NSString *key, NSString *title, NSStr
         return item;
     });
 
+    DKSettingsRegister(DKKeyInsCommentGrabber, ^AWESettingItemModel *{
+        return DKInsSubSwitch(DKKeyInsCommentGrabber, @"显示评论区顶部小白条",
+            @"在 Instagram 风格半屏评论区顶部居中显示可下拉关闭的白色短条；关闭后立即隐藏该短条并收紧顶部留白。");
+    });
+
     DKSettingsRegister(DKKeyInsBottomDock, ^AWESettingItemModel *{
         return DKInsSubSwitch(DKKeyInsBottomDock, @"底部五栏 Instagram 导航栏",
             @"液态玻璃五栏纯图标导航（Home 原生双列图文 / Reels 推荐视频流 / Direct 消息 / 全局上下文 Search / Profile 个人主页），支持全轴物理引擎、灰半透明选中胶囊与消息角标同步。");
     });
 
     DKSettingsRegister(DKKeyInsDockNoBackdrop, ^AWESettingItemModel *{
-        AWESettingItemModel *item = DKMakeSwitch(DKKeyInsDockNoBackdrop, @"底栏无底色（清透无灰底）",
-            @"关闭时使用 Instagram 风格灰黑底色液态玻璃底栏；开启后移除底栏灰黑底色，改为与 TikTok / SiriAI 同款无底色清透液态玻璃。");
+        AWESettingItemModel *item = DKMakeChoice(DKKeyInsDockNoBackdrop, @"底栏无底色",
+                                                 @[ @"关闭", @"始终无底色", @"跟随系统" ]);
         DKSettingsOnChange(item, ^{
             DKInstagramStyleRefresh();
         });
-        return item;
+        return DKSettingsWithInfo(item,
+            @"配置 Instagram 底部五栏液态玻璃的底色材质：「关闭」使用 INS 默认灰黑底色液态玻璃；"
+            @"「始终无底色」移除底栏灰黑底色，始终呈现清透无底色液态玻璃；"
+            @"「跟随系统」在系统深色模式下自动跟随暗黑玻璃底色，在系统浅色模式下保持默认无底色清透液态玻璃，切换系统外观实时生效。");
     });
 
     DKSettingsRegister(DKKeyInsPlayerControls, ^AWESettingItemModel *{

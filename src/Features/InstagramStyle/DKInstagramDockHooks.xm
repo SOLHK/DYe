@@ -34,6 +34,7 @@
 
 static __weak AWENormalModeTabBar *gInsDouyinBar = nil;
 static DKInstagramDockView *gInsDockView = nil;
+static NSHashTable<UIWindowScene *> *gInsDockObservedScenes = nil;
 static NSHashTable<UIView *> *gInsSuppressedNativeViews = nil;
 static BOOL gInsDockNativeCover = NO;
 static BOOL gInsBadgeSyncScheduled = NO;
@@ -162,6 +163,35 @@ static BOOL DKInsHostColorIsDarkInk(UIColor *color, UITraitCollection *traits) {
         return w < 0.45;
     }
     return NO;
+}
+
+static BOOL DKInsSystemIsDarkMode(UIView *refView) {
+    UIUserInterfaceStyle style = UIUserInterfaceStyleUnspecified;
+    UIWindowScene *scene = refView.window.windowScene;
+    if (scene) style = scene.traitCollection.userInterfaceStyle;
+    if (style == UIUserInterfaceStyleUnspecified) {
+        style = UIScreen.mainScreen.traitCollection.userInterfaceStyle;
+    }
+    if (style == UIUserInterfaceStyleUnspecified && refView) {
+        style = refView.traitCollection.userInterfaceStyle;
+    }
+    return style == UIUserInterfaceStyleDark;
+}
+
+static void DKInsEnsureDockTraitObserver(UIView *refView) {
+    if (@available(iOS 17.0, *)) {
+        UIWindowScene *scene = refView.window.windowScene;
+        if (!scene) return;
+        if (!gInsDockObservedScenes) gInsDockObservedScenes = [NSHashTable weakObjectsHashTable];
+        if ([gInsDockObservedScenes containsObject:scene]) return;
+        [gInsDockObservedScenes addObject:scene];
+        [scene registerForTraitChanges:@[ UITraitUserInterfaceStyle.class ]
+                           withHandler:^(__unused UIWindowScene *changed, __unused UITraitCollection *previous) {
+            if (DKInstagramDockBackdropMode() == DKInsDockBackdropFollowSystem) {
+                DKInstagramDockRefresh();
+            }
+        }];
+    }
 }
 
 static BOOL DKInsDetectHostLightPage(AWENormalModeTabBar *bar) {
@@ -625,6 +655,11 @@ static void DKInsDockSyncBar(AWENormalModeTabBar *bar) {
 
     if (!gInsDockView) {
         gInsDockView = [[DKInstagramDockView alloc] initWithFrame:bar.bounds];
+        gInsDockView.onSystemAppearanceChange = ^{
+            if (DKInstagramDockBackdropMode() == DKInsDockBackdropFollowSystem) {
+                DKInstagramDockRefresh();
+            }
+        };
         gInsDockView.onSelectTab = ^(DKInsBottomTab tab) {
             if (tab != DKInsBottomTabReels && tab != DKInsBottomTabHome && gInsDockCompact) {
                 DKInstagramDockSetCompact(NO, YES);
@@ -649,10 +684,25 @@ static void DKInsDockSyncBar(AWENormalModeTabBar *bar) {
     DKInsDockSuppressNativeViewsInBar(bar);
     DKInsDockSyncNativeCover(bar);
     DKInsDockSyncBadgeNow();
+    DKInsEnsureDockTraitObserver(bar);
     gInsDockView.tapHapticDisabled = DKPrefBool(DKKeyTabBarDisableHaptic);
     if (!DKCommentFullPanelOnScreen()) {
-        [gInsDockView setLightAppearance:DKInsDetectHostLightPage(bar) animated:NO];
-        [gInsDockView setNoBackdrop:DKInstagramDockNoBackdropActive() animated:NO];
+        DKInsDockBackdropMode backdropMode = DKInstagramDockBackdropMode();
+        BOOL wantLight = DKInsDetectHostLightPage(bar);
+        BOOL wantNoBackdrop = NO;
+        if (backdropMode == DKInsDockBackdropAlwaysClear) {
+            wantNoBackdrop = YES;
+        } else if (backdropMode == DKInsDockBackdropFollowSystem) {
+            // 跟随系统：深色模式使用系统暗黑玻璃底色，浅色模式使用默认无底色清透液态玻璃。
+            if (DKInsSystemIsDarkMode(bar)) {
+                wantNoBackdrop = NO;
+                wantLight = NO;
+            } else {
+                wantNoBackdrop = YES;
+            }
+        }
+        [gInsDockView setLightAppearance:wantLight animated:NO];
+        [gInsDockView setNoBackdrop:wantNoBackdrop animated:NO];
         [gInsDockView setSelectedTab:DKInsCurrentActiveBottomTab() animated:NO];
     }
     DKInsSyncDirectDockPan(bar);

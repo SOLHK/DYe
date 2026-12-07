@@ -28,6 +28,12 @@ typedef NS_ENUM(NSInteger, DKInsBottomTab) {
     DKInsBottomTabProfile = 4,
 };
 
+typedef NS_ENUM(NSInteger, DKInsDockBackdropMode) {
+    DKInsDockBackdropDefault = 0,      // 默认 INS 灰黑底色液态玻璃
+    DKInsDockBackdropAlwaysClear = 1,  // 始终无底色清透液态玻璃
+    DKInsDockBackdropFollowSystem = 2, // 跟随系统（深色暗黑底 / 浅色无底色）
+};
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -56,8 +62,14 @@ BOOL DKInstagramVideoFullscreenActive(void);
 /// Instagram 可选底部模糊遮罩（开启后保持原生未裁切视频比例，底部叠加视频同色系模糊遮罩）。
 BOOL DKInstagramBottomBlurMaskActive(void);
 
-/// Instagram 底栏无底色模式（关闭＝INS 灰黑底液态玻璃，开启＝TikTok / SiriAI 同款无底色清透液态玻璃）。
+/// Instagram 底栏无底色档位（0 关闭/灰黑底，1 始终无底色，2 跟随系统：深色暗黑底 / 浅色无底色）。
+DKInsDockBackdropMode DKInstagramDockBackdropMode(void);
+
+/// Instagram 底栏是否处于无底色模式（始终无底色档位）。
 BOOL DKInstagramDockNoBackdropActive(void);
+
+/// Instagram 风格半屏评论区是否显示顶部居中白色下拉短条（默认开启，关闭后隐藏并收紧顶部间距）。
+BOOL DKInstagramShowsCommentGrabber(void);
 
 /// 右侧六键（Like / Comment / Repost / Share / Save / More）Instagram 线框图标与规范数字。
 BOOL DKInstagramRightIconsActive(void);

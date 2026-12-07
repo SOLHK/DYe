@@ -134,6 +134,8 @@ static void DKInteractionCollectMute(UIView *stack, NSMutableArray<UIView *> *re
 static void DKInteractionCollectClickTargets(UIView *stack, NSMutableArray<UIView *> *result) {
     if (DKPrefDisplayMode(DKKeyInteractionDisplay) != DKDisplayModeRemove) {
         DKInteractionCollectViews(stack, @"AWEFeedVideoButton", result);
+        DKInteractionCollectViews(stack, @"DKInsRepostRowView", result);
+        DKInteractionCollectViews(stack, @"DKInsMoreRowView", result);
     }
     if (DKPrefDisplayMode(DKKeyAvatarDisplay) != DKDisplayModeRemove && !DKInstagramCleansRightAvatarMusic()) {
         DKInteractionCollectViews(stack, @"AWEPlayInteractionUserProfileContainerView", result);
@@ -266,11 +268,24 @@ static void DKInteractionApplyMute(UIView *mute, CGSize outset) {
     DKAdjustFade(mute, DKInteractionAlpha(DKKeyMusicAlpha), outset);
 }
 
+static void DKInteractionApplyCustomRow(UIView *row) {
+    if (!row) return;
+    DKDisplayMode display = DKPrefDisplayMode(DKKeyInteractionDisplay);
+    CGFloat visibleFactor = display == DKDisplayModeShow ? DKInteractionAlpha(DKKeyInteractionIconAlpha) : 0.0;
+    CGFloat labelFactor = display == DKDisplayModeShow ? DKInteractionAlpha(DKKeyInteractionLabelAlpha) : 0.0;
+    id iconView = DKInteractionValue(row, @"iconView");
+    if ([iconView isKindOfClass:UIView.class]) DKAdjustAlpha((UIView *)iconView, visibleFactor);
+    id countLabel = DKInteractionValue(row, @"countLabel");
+    if ([countLabel isKindOfClass:UIView.class]) DKAdjustAlpha((UIView *)countLabel, labelFactor);
+}
+
 static CGFloat DKInteractionRowScale(UIView *row) {
     if (DKInteractionContainsClass(row, @"AWEPlayInteractionUserProfileContainerView")) return DKInteractionScale(DKKeyAvatarScale);
     if (DKInteractionContainsClass(row, @"AWEMusicCoverButton")
         || DKInteractionContainsClass(row, @"AFDCancelMuteAwemeView")) return DKInteractionScale(DKKeyMusicScale);
-    if (DKInteractionContainsClass(row, @"AWEFeedVideoButton")) return DKInteractionScale(DKKeyInteractionScale);
+    if (DKInteractionContainsClass(row, @"AWEFeedVideoButton")
+        || DKInteractionIsClass(row, @"DKInsRepostRowView")
+        || DKInteractionIsClass(row, @"DKInsMoreRowView")) return DKInteractionScale(DKKeyInteractionScale);
     return 1.0;
 }
 
@@ -303,6 +318,11 @@ void DKInteractionAppearanceApplyStack(AWEElementStackView *stack) {
     NSMutableArray<UIView *> *buttons = [NSMutableArray array];
     DKInteractionCollectViews(stack, @"AWEFeedVideoButton", buttons);
     for (UIView *button in buttons) DKInteractionApplyButton((AWEFeedVideoButton *)button);
+
+    NSMutableArray<UIView *> *customRows = [NSMutableArray array];
+    DKInteractionCollectViews(stack, @"DKInsRepostRowView", customRows);
+    DKInteractionCollectViews(stack, @"DKInsMoreRowView", customRows);
+    for (UIView *row in customRows) DKInteractionApplyCustomRow(row);
 
     NSMutableArray<UIView *> *avatars = [NSMutableArray array];
     DKInteractionCollectViews(stack, @"AWEPlayInteractionUserProfileContainerView", avatars);
@@ -347,7 +367,9 @@ BOOL DKInteractionRowRemoved(UIView *row) {
     Class stackClass = NSClassFromString(@"AWEElementStackView");
     UIView *stack = row.superview;
     if (!stackClass || ![stack isKindOfClass:stackClass] || !DKInteractionIsRightStack((AWEElementStackView *)stack)) return NO;
-    if (buttons && DKInteractionContainsClass(row, @"AWEFeedVideoButton")) return YES;
+    if (buttons && (DKInteractionContainsClass(row, @"AWEFeedVideoButton")
+                    || DKInteractionIsClass(row, @"DKInsRepostRowView")
+                    || DKInteractionIsClass(row, @"DKInsMoreRowView"))) return YES;
     if (avatar && DKInteractionContainsClass(row, @"AWEPlayInteractionUserProfileContainerView")) return YES;
     return music && DKInteractionContainsClass(row, @"AWEMusicCoverButton");
 }

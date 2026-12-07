@@ -489,6 +489,14 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     [self applyGlassMaterialAnimated:animated];
 }
 
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    if (previousTraitCollection
+        && previousTraitCollection.userInterfaceStyle != self.traitCollection.userInterfaceStyle) {
+        if (self.onSystemAppearanceChange) self.onSystemAppearanceChange();
+    }
+}
+
 - (void)refreshButtonImages {
     BOOL lightInk = !_lightAppearance;
     for (NSInteger i = 0; i < (NSInteger)_buttons.count; i++) {

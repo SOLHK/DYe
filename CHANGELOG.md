@@ -1,5 +1,23 @@
 # 更新日志
 
+## 2.0.3beta10
+
+- **彻底修复刷到直播间预览画面与控件剧烈抖动（`DKVideoPageChrome.xm`、`DKRefreshRatePolicy.h`、`DouyinHeaders.h`、`tests/refresh_rate_policy_test.c`）**：
+  - 直播预播控制层 `controlContainer`（`HTSEventForwardingView`）由 `transform.ty` 改为 `bounds.origin.y` 坐标系抬升并加装 `setBounds:` 锚定，保持 `frame` 与 `transform` 始终为原生零冲突状态，彻底消除与宿主 AutoLayout / Masonry 及复用瞬态互相打架引发的 ±83pt 剧烈抖动；
+  - 将 `IESLiveCommonTaskScheduler` / `IESLiveStream` / `AWELivePreStream` 纳入媒体帧率保护名单，避免高刷劫持 30/60fps 直播流调度器导致高频掉帧与卡顿。
+- **修复部分账号点击 INS 底栏最左 Home 按钮提示「当前账号未开放原生双列图文频道」（`DKInstagramRuntimeBridge.m`）**：
+  - 扩展 `AWEHPXTabChannelManager` 子频道探测以优先切换真实原生双列图文频道；当该账号确实未灰度开放原生双列频道时，不再弹出阻断提示，自动平滑回退至关注页 / 首频道或刷新当前首页。
+- **修复右侧互动按钮缩放后 INS 转发键错位偏大（`DKInteractionAppearance.xm`、`DKInstagramRightRail.xm`）**：
+  - 将 `DKInsRepostRowView` 与 `DKInsMoreRowView` 完整纳入「互动按钮缩放」「透明度」与「显示模式」管理，并按原生 `AWEBaseElementView` 几何尺寸对齐，彻底消除转发按钮尺寸偏大与横向错位。
+- **新增全局「显示收藏成功提示」开关（`DKFavoriteToastBlock.xm`、`DKKeys.h`、`DKSettingsLayout.m`）**：
+  - 在「界面精简 › 视频播放 › 播放页精简 › 播放页元素」新增开关（默认开启），关闭后在原生与 Instagram 风格下均不再弹出底部「收藏成功 · 去看看」提示条，不影响收藏写入与取消收藏提示。
+- **新增「显示评论区顶部小白条」独立开关（`DKInstagramAuthorHooks.xm`、`DKCommentHeaderClean.xm`、`DKInstagramTopBar.xm`、`DKInstagramSettings.xm`、`DKInstagramStyle.h`、`DKKeys.h`、`DKSettingsLayout.m`）**：
+  - 在「Instagram风 › 右侧六键与作者信息区」新增开关（默认开启），关闭后隐藏评论区顶部居中下拉小白条并自动收回顶部 `16pt` 额外留白。
+- **新增「隐藏关注页直播胶囊」独立开关（`DKFollowLiveCapsule.xm`、`DKKeys.h`、`DKSettingsLayout.m`）**：
+  - 在「界面精简 › 首页顶栏」新增独立开关，可单独隐藏关注页顶部的「N 个直播 ▾」悬浮胶囊（`AWEConcernSkylightCapsuleView`），开关即时生效。
+- **INS 无底色底栏新增「跟随系统」模式（`DKInstagramDockHooks.xm`、`DKInstagramDockView.{h,m}`、`DKInstagramSettings.xm`、`DKInstagramTopBar.xm`、`DKInstagramStyle.h`、`DKKeys.h`、`DKSettingsLayout.m`）**：
+  - 在「Instagram风 › 底部五栏导航」将「底栏无底色」升级为三档可选（`关闭 / 始终无底色 / 跟随系统`）：选择「跟随系统」后，系统深色模式自动呈现暗黑玻璃底色，系统浅色模式呈现默认无底色清透液态玻璃，并实时响应系统明暗切换。
+
 ## 2.0.3beta9
 
 - **重绘 Instagram 底栏同款斜角纸飞机图标（`DKInstagramIconView.m`、`DKTabBarIconDraw.m`、`DKInteractionIconDraw.m`）**：

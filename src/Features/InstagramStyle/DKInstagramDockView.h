@@ -24,6 +24,7 @@
 @property (nonatomic, assign) BOOL noBackdrop;        // NO = INS 灰黑底色液态玻璃（默认），YES = TikTok / SiriAI 同款无底色清透液态玻璃
 @property (nonatomic, assign) BOOL tapHapticDisabled; // YES = 关闭底栏点击震动反馈（默认 NO）
 @property (nonatomic, copy) void (^onSelectTab)(DKInsBottomTab tab);
+@property (nonatomic, copy) void (^onSystemAppearanceChange)(void);
 
 /// 更新当前选中的底栏标签（animated=YES 时执行平滑弹簧灰胶囊切换）。
 - (void)setSelectedTab:(DKInsBottomTab)selectedTab animated:(BOOL)animated;

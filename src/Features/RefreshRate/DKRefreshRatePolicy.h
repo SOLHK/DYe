@@ -212,7 +212,8 @@ static inline DKDisplayLinkClass DKRefreshRateClassifyDisplayLink(const char *ta
 
     static const char *const kMediaClassTokens[] = {
         "AVPlayer", "AVSampleBuffer", "AVCapture",
-        "TTVideo", "TTPlayer", "IESLivePlayer", "IESVideo", "IESSysPlayer",
+        "TTVideo", "TTPlayer", "IESLivePlayer", "IESLiveCommonTaskScheduler",
+        "IESLiveStream", "AWELivePreStream", "IESVideo", "IESSysPlayer",
         "AWEDPlayer", "AWEVideoPlayer", "MetalPlayer", "GLKView", "EAGL",
         "MTKView", "CAMetalLayer", "LiveCore", "ByteRTC", "TTLive",
         "AudioEngine", "AudioUnit", "AudioQueue", "AudioPlayer",

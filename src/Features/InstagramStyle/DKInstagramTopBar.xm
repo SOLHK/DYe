@@ -108,8 +108,20 @@ BOOL DKInstagramBottomBlurMaskActive(void) {
     return DKInstagramStyleEnabled() && DKPrefBool(DKKeyInsBottomBlurMask);
 }
 
+DKInsDockBackdropMode DKInstagramDockBackdropMode(void) {
+    if (!DKInstagramStyleEnabled()) return DKInsDockBackdropDefault;
+    NSInteger mode = DKPrefInteger(DKKeyInsDockNoBackdrop);
+    if (mode == DKInsDockBackdropAlwaysClear) return DKInsDockBackdropAlwaysClear;
+    if (mode == DKInsDockBackdropFollowSystem) return DKInsDockBackdropFollowSystem;
+    return DKInsDockBackdropDefault;
+}
+
 BOOL DKInstagramDockNoBackdropActive(void) {
-    return DKInstagramStyleEnabled() && DKPrefBool(DKKeyInsDockNoBackdrop);
+    return DKInstagramDockBackdropMode() == DKInsDockBackdropAlwaysClear;
+}
+
+BOOL DKInstagramShowsCommentGrabber(void) {
+    return DKInstagramStyleEnabled() && !DKPrefBool(DKKeyInsCommentGrabber);
 }
 
 BOOL DKInstagramRightIconsActive(void) {
@@ -1300,7 +1312,7 @@ NSString *DKInstagramStyleStatus(void) {
         DKInstagramCleansRightAvatarMusic(),
         DKInstagramAuthorOverlayActive(),
         DKInstagramBottomDockActive(),
-        DKInstagramDockNoBackdropActive(),
+        (int)DKInstagramDockBackdropMode(),
         DKInsBridgeDiagnostics()];
 }
 

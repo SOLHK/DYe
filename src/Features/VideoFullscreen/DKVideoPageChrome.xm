@@ -254,6 +254,8 @@ static char kDKKnowledgeTransformKey;
 static char kDKRichGradientTransformKey;
 static char kDKVideoGradientTransformKey;
 static char kDKLiveChromeTransformKey;
+static char kDKLiveBoundsLiftKey;
+static BOOL gDKLiveApplyingBounds = NO;
 
 // center/bounds/anchorPoint 不受 transform 影响，可据此还原应用 transform 前的几何。
 static CGRect DKIdentityFrameInSuperview(UIView *view) {
@@ -875,7 +877,7 @@ static BOOL DKLiveWatermarkNeedsLift(UIImageView *watermark, UIView *container, 
         > CGRectGetHeight(container.bounds) - lift + kDKSignatureTolerance;
 }
 
-// 该抬就抬、不该抬就还原，两个槽位共用。幂等：值没变不写。
+// 该抬就抬、不该抬就还原，供暗水印使用。幂等：值没变不写。
 static void DKApplyLiveLift(UIView *target, CGFloat lift, BOOL wanted) {
     if (!target) return;
 
@@ -886,6 +888,53 @@ static void DKApplyLiveLift(UIView *target, CGFloat lift, BOOL wanted) {
         return;
     }
     DKRestoreTransformBaseline(target, &kDKLiveChromeTransformKey);
+}
+
+// 直播控制层（controlContainer / HTSEventForwardingView）改用 bounds.origin.y = +lift 上抬子视图坐标系：
+//  - controlContainer.frame 始终保持原生 {{0,0},{w,h}}、transform 始终保持 Identity；
+//  - 彻底根除 transform 非单位矩阵时宿主/AutoLayout/Masonry 写 frame 或重置 transform 导致的 ±83pt 剧烈抖动；
+//  - UIKit hitTest / convertPoint 原生跟随 bounds.origin，点击热区 100% 精准一致。
+static void DKApplyLiveControlBoundsLift(UIView *control, CGFloat lift, BOOL wanted) {
+    if (!control) return;
+    // 清理可能残留的旧 transform 基线，避免双重偏移。
+    DKRestoreTransformBaseline(control, &kDKLiveChromeTransformKey);
+
+    NSNumber *prevNum = objc_getAssociatedObject(control, &kDKLiveBoundsLiftKey);
+    if (!wanted || lift <= kDKSignatureTolerance) {
+        if (!prevNum) return;
+        objc_setAssociatedObject(control, &kDKLiveBoundsLiftKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        CGRect b = control.bounds;
+        if (fabs(b.origin.y) > 0.01) {
+            b.origin.y = 0.0;
+            gDKLiveApplyingBounds = YES;
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            [UIView performWithoutAnimation:^{
+                control.bounds = b;
+            }];
+            [CATransaction commit];
+            gDKLiveApplyingBounds = NO;
+        }
+        return;
+    }
+
+    if (!prevNum || fabs(prevNum.doubleValue - lift) > 0.25) {
+        objc_setAssociatedObject(control, &kDKLiveBoundsLiftKey, @(lift), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [gDKManagedVisualViews addObject:control];
+        if (!prevNum) gLiftTakeovers++;
+    }
+    CGRect b = control.bounds;
+    if (fabs(b.origin.y - lift) > 0.25) {
+        b.origin.y = lift;
+        gDKLiveApplyingBounds = YES;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [UIView performWithoutAnimation:^{
+            control.bounds = b;
+        }];
+        [CATransaction commit];
+        gDKLiveApplyingBounds = NO;
+    }
 }
 
 static BOOL gLiveChromeSyncing = NO;
@@ -927,19 +976,37 @@ static void DKLiveSuspendDecoration(AWELivePreStream4LayerContainerView *contain
     DKLiveSyncDecoration(container);
 }
 
-// 位移为 0（表本就满高，或容器还没跟着 cell 长高）时两个槽位都走还原分支，没接管过就是空转。
-// 与 DYKiller 零抖动基线保持一致：位移量恒为 -(Cell 满高 − 表原高)，绝不回读内部文案底边做动态反馈，
-// 彻底消除与 IESLive 约束重排互搏引起的微幅上下抖动。
+// 恒定按 (Cell 满高 − 表原高) 抬升控制层（bounds.origin.y）与暗水印（transform）：
+//  - 仅在表实际未撑高或功能关闭时才还原，不在切页/复用瞬态把位移清零再恢复，彻底消除往复跳变；
+//  - controlContainer 保持 frame & transform 原生不变，与 IESLive / Masonry / setBottomContainerOffset 零冲突。
 static void DKSyncLiveChrome(AWELivePreStream4LayerContainerView *container) {
     if (!container || gLiveChromeSyncing) return;
     gLiveChromeSyncing = YES;
     gLiftRuns++;
 
-    CGFloat lift = DKVideoFeedBackdropActive(container) ? DKLiveChromeLift(container) : 0.0;
+    BOOL backdropActive = DKVideoFeedBackdropActive(container);
     UIImageView *watermark = container.bottomDarkWatermark;
+    if (!backdropActive) {
+        // 仅当真正脱离沉浸作用域（开关关闭或进入未撑高表格）时才还原；离屏复用暂不脱管，避免滑出时闪跳。
+        if (container.window || !DKVideoFullscreenOn()) {
+            DKApplyLiveControlBoundsLift(container.controlContainer, 0.0, NO);
+            DKApplyLiveLift(watermark, 0.0, NO);
+        }
+        gLiveChromeSyncing = NO;
+        return;
+    }
 
-    DKApplyLiveLift(container.controlContainer, lift, lift > kDKSignatureTolerance);
-    DKApplyLiveLift(watermark, lift, DKLiveWatermarkNeedsLift(watermark, container, lift));
+    CGFloat lift = DKLiveChromeLift(container);
+    if (lift <= kDKSignatureTolerance) {
+        // 容器尚未完成满高布局的瞬态直接保持现态，不来回清零-重抬。
+        gLiveChromeSyncing = NO;
+        return;
+    }
+
+    DKApplyLiveControlBoundsLift(container.controlContainer, lift, YES);
+    BOOL wmManaged = (watermark && objc_getAssociatedObject(watermark, &kDKLiveChromeTransformKey) != nil);
+    BOOL wmWant = wmManaged || DKLiveWatermarkNeedsLift(watermark, container, lift);
+    DKApplyLiveLift(watermark, lift, wmWant);
     gLiveChromeSyncing = NO;
 }
 
@@ -968,9 +1035,10 @@ static NSString *DKLiveLiftDesc(UIView *target, UIView *contentView) {
         ? [target.superview convertPoint:CGPointMake(0.0, CGRectGetMaxY(target.frame))
                                   toView:contentView].y
         : 0.0;
-    return [NSString stringWithFormat:@"%@ %p  identity=%@  ty=%.1f  实际底边=%.1f\n",
+    return [NSString stringWithFormat:@"%@ %p  identity=%@  boundsY=%.1f  ty=%.1f  实际底边=%.1f\n",
             NSStringFromClass(target.class), target,
             NSStringFromCGRect(DKIdentityFrameInSuperview(target)),
+            target.bounds.origin.y,
             target.transform.ty, bottom];
 }
 
@@ -1033,18 +1101,36 @@ NSString *DKLiveChromeStats(UIView *view) {
 
 %end
 
+%group DKLiveControlBoundsHooks
+%hook HTSEventForwardingView
+
+- (void)setBounds:(CGRect)bounds {
+    if (!gDKLiveApplyingBounds) {
+        NSNumber *liftNum = objc_getAssociatedObject(self, &kDKLiveBoundsLiftKey);
+        if (liftNum) {
+            CGFloat lift = liftNum.doubleValue;
+            if (lift > kDKSignatureTolerance && fabs(bounds.origin.y - lift) > 0.25) {
+                bounds.origin.y = lift;
+            }
+        }
+    }
+    %orig(bounds);
+}
+
+%end
+%end
+
 %group DKLiveContainerLifecycleHooks
 %hook AWELivePreStream4LayerContainerView
 
 - (void)reset {
     %orig;
-    DKSyncLiveChrome(self);
+    if (self.window) DKSyncLiveChrome(self);
 }
 
 - (void)prepareForPreReuse {
     DKLiveSuspendDecoration(self, YES);
     %orig;
-    DKSyncLiveChrome(self);
 }
 
 - (void)streamPlayerPlay:(id)arg0 {
@@ -1061,7 +1147,7 @@ NSString *DKLiveChromeStats(UIView *view) {
 - (void)setBottomContainerOffset:(double)offset {
     %orig;
     AWELivePreStream4LayerContainerView *container = DKLiveContainerInController(self);
-    if (container) DKSyncLiveChrome(container);
+    if (container && container.window) DKSyncLiveChrome(container);
 }
 
 - (void)prepareForDisplay {
@@ -1074,14 +1160,13 @@ NSString *DKLiveChromeStats(UIView *view) {
 - (void)didEndDisplaying {
     %orig;
     AWELivePreStream4LayerContainerView *container = DKLiveContainerInController(self);
-    if (container) DKSyncLiveChrome(container);
     DKLiveSuspendDecoration(container, YES);
 }
 
 - (void)playerUpdateLayout {
     %orig;
     AWELivePreStream4LayerContainerView *container = DKLiveContainerInController(self);
-    if (container) DKSyncLiveChrome(container);
+    if (container && container.window) DKSyncLiveChrome(container);
 }
 
 %end
@@ -1101,6 +1186,7 @@ void DKVideoPageChromeRefresh(void) {
             if (!DKVideoFeedBackdropActive(view)) {
                 DKRestoreTransformBaseline(view, &kDKKnowledgeTransformKey);
                 DKRestoreTransformBaseline(view, &kDKLiveChromeTransformKey);
+                DKApplyLiveControlBoundsLift(view, 0.0, NO);
                 DKRestoreRichOverflow(view);
                 [gDKManagedVisualViews removeObject:view];
             }
@@ -1119,6 +1205,9 @@ void DKVideoPageChromeRefresh(void) {
         }
     });
     %init;
+    if (NSClassFromString(@"HTSEventForwardingView")) {
+        %init(DKLiveControlBoundsHooks);
+    }
     Class containerCls = DKLivePreStreamContainerClass();
     if ([containerCls instancesRespondToSelector:@selector(reset)]
         && [containerCls instancesRespondToSelector:@selector(prepareForPreReuse)]

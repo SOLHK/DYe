@@ -108,6 +108,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
             DKRow(DKKeyTopBarSearchMode, @"ic_videosearch_outlined_20"),
             DKRow(DKKeyTopChannels, @"ic_doublearrowup_outlined_20"),
             DKRow(DKKeyTopBarAlpha, @"ic_eyeslash_outlined_20"),
+            DKRow(DKKeyHideFollowLiveCapsule, @"ic_tv_outlined_20"),
         ]),
         DKSection(@"未读红点", @[
             DKRow(DKKeyTabBarRemoveBadge, @"ic_bellslash_outlined"),
@@ -125,6 +126,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyPlaybackFullscreenMode, @"ic_fullscreen_outlined_16"),
                     DKRow(DKKeyPlaybackDanmakuMode, @"ic_comment_outlined_20"),
                     DKRow(DKKeyDoubleColumnRemoveCopilot, @"ic_magic_outlined_20"),
+                    DKRow(DKKeyHideFavoriteSuccessToast, @"ic_star_outlined_20"),
                 ]),
                 DKSection(@"作品详情页", @[
                     DKRow(DKKeyDetailReturnMode, @"ic_arrowleft_outlined_20"),
@@ -313,8 +315,9 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyInsAuthorOverlay, @"ic_user_outlined_20"),
                     DKRow(DKKeyInsShowFollowButton, @"ic_userplus_outlined_20"),
                     DKRow(DKKeyInsShowRelatedBar, @"ic_videosearch_outlined_20"),
+                    DKRow(DKKeyInsCommentGrabber, @"ic_comment_outlined_20"),
                 ]),
-                DKSectionWithFooter(@"底部五栏导航", @"液态玻璃五栏纯图标导航（Home 原生双列图文 / Reels / Direct / 上下文搜索 / Profile），支持切换 INS 灰黑底色与 TikTok / SiriAI 同款无底色清透玻璃。", @[
+                DKSectionWithFooter(@"底部五栏导航", @"液态玻璃五栏纯图标导航（Home 原生双列图文/关注 / Reels / Direct / 上下文搜索 / Profile），底栏无底色支持关闭、始终无底色与跟随系统（深色暗黑底 / 浅色无底色）三档切换。", @[
                     DKRow(DKKeyInsBottomDock, @"ic_module_outlined_20"),
                     DKRow(DKKeyInsDockNoBackdrop, @"ic_magic_outlined_20"),
                 ]),
@@ -784,6 +787,7 @@ NSArray<NSString *> *DKSettingsLayoutRequires(NSString *key) {
             DKKeyInsAuthorOverlay: @[ DKKeyFeedStyleMode ],
             DKKeyInsShowFollowButton: @[ DKKeyFeedStyleMode ],
             DKKeyInsShowRelatedBar: @[ DKKeyFeedStyleMode ],
+            DKKeyInsCommentGrabber: @[ DKKeyFeedStyleMode ],
             DKKeyInsBottomDock: @[ DKKeyFeedStyleMode ],
             DKKeyInsDockNoBackdrop: @[ DKKeyFeedStyleMode ],
             DKKeyInsPlayerControls: @[ DKKeyFeedStyleMode ],

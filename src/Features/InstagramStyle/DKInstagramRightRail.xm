@@ -52,7 +52,7 @@ static NSHashTable<AWEElementStackView *> *gInsRightStacks;
         self.backgroundColor = UIColor.clearColor;
         self.clipsToBounds = NO;
         self.translatesAutoresizingMaskIntoConstraints = NO;
-        _heightConstraint = [self.heightAnchor constraintEqualToConstant:63.0];
+        _heightConstraint = [self.heightAnchor constraintEqualToConstant:67.0];
         _heightConstraint.priority = UILayoutPriorityRequired - 1;
         _heightConstraint.active = YES;
 
@@ -90,12 +90,14 @@ static NSHashTable<AWEElementStackView *> *gInsRightStacks;
     CGFloat h = CGRectGetHeight(self.bounds);
     if (w <= 1.0 || h <= 1.0) return;
 
-    // 与抖音原生右侧 AWEFeedVideoButton（x=22, w=58）逐像素垂直居中对齐
+    // 与抖音原生右侧 AWEFeedVideoButton（frame={{22, 7}, {58, 53}}，容器 80×67）逐像素对齐
     CGFloat btnW = MIN(w, 58.0);
     CGFloat btnX = MAX(0.0, w - btnW);
-    _hitButton.frame = CGRectMake(btnX, 5.0, btnW, MAX(48.0, h - 10.0));
+    CGFloat btnH = MIN(53.0, MAX(48.0, h - 10.0));
+    CGFloat btnY = (h >= 60.0) ? 7.0 : MAX(0.0, (h - btnH) * 0.5);
+    _hitButton.frame = CGRectMake(btnX, btnY, btnW, btnH);
     _iconView.frame = CGRectMake((btnW - 36.0) * 0.5, 0.0, 36.0, 36.0);
-    _countLabel.frame = CGRectMake(-2.0, 37.0, btnW + 4.0, 16.0);
+    _countLabel.frame = CGRectMake(0.0, 37.0, btnW, 16.0);
 }
 
 - (void)syncWithInteractionVC:(UIViewController *)vc animated:(BOOL)animated {
@@ -495,6 +497,7 @@ void DKInstagramRightRailRefresh(void) {
         [CATransaction setDisableActions:YES];
         [UIView performWithoutAnimation:^{
             DKInsSyncRightRailStack((AWEElementStackView *)right);
+            [right setNeedsLayout];
         }];
         [CATransaction commit];
     }
@@ -509,6 +512,7 @@ void DKInstagramRightRailRefresh(void) {
         [CATransaction setDisableActions:YES];
         [UIView performWithoutAnimation:^{
             DKInsSyncRightRailStack((AWEElementStackView *)right);
+            [right setNeedsLayout];
         }];
         [CATransaction commit];
     }

@@ -197,10 +197,10 @@ static void DKHeaderScheduleLayout(DKCommentHeaderState *state);
 
 static const double kDKHeaderInsGrabberTopPad = 16.0;
 
-// Instagram风半屏评论区有 30pt 大倒角与顶部居中下拉白条，为「大家都在搜」与右上角按钮预留 16pt 顶部呼吸区，
-// 避免与白条和大圆角生硬碰撞、也避免下方「评论 xxx / AI 解析」被挤压裁切；全屏或切回原生后自动清零。
+// Instagram风半屏评论区开启顶部居中下拉白条时，为「大家都在搜」与右上角按钮预留 16pt 顶部呼吸区，
+// 避免与白条和大圆角生硬碰撞、也避免下方「评论 xxx / AI 解析」被挤压裁切；关闭白条、全屏或切回原生后自动清零。
 static double DKHeaderInsTopPad(void) {
-    return (DKInstagramStyleEnabled() && !DKCommentFullPanelOnScreen()) ? kDKHeaderInsGrabberTopPad : 0.0;
+    return (DKInstagramShowsCommentGrabber() && !DKCommentFullPanelOnScreen()) ? kDKHeaderInsGrabberTopPad : 0.0;
 }
 
 static BOOL DKHeaderApplyInsCellLayout(DKCommentHeaderState *state) {

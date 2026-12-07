@@ -429,6 +429,16 @@ static void DKInsSyncCommentSheetChrome(UIViewController *commentVC) {
     panel.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
     panel.layer.masksToBounds = YES;
 
+    if (!DKInstagramShowsCommentGrabber()) {
+        DKInsCommentGrabberView *oldGrabber = objc_getAssociatedObject(commentVC, &kDKInsCommentGrabberKey);
+        if (oldGrabber) {
+            [oldGrabber removeFromSuperview];
+            objc_setAssociatedObject(commentVC, &kDKInsCommentGrabberKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        DKCommentHeaderRefreshChrome();
+        return;
+    }
+
     DKInsCommentGrabberView *grabber = objc_getAssociatedObject(commentVC, &kDKInsCommentGrabberKey);
     if (!grabber) {
         grabber = [[DKInsCommentGrabberView alloc] initWithFrame:CGRectZero];

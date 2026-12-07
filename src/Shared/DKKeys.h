@@ -559,6 +559,12 @@ static NSString *const DKKeyInsAuthorOverlay         = @"DYKillerInsDisableAutho
 static NSString *const DKKeyInsShowFollowButton      = @"DYKillerInsDisableShowFollowButton";
 // Instagram风底部相关搜索栏（正向存值，默认关闭，开启后显示抖音原生「相关搜索」栏）。
 static NSString *const DKKeyInsShowRelatedBar        = @"DYKillerInsShowRelatedBar";
+// Instagram风半屏评论区顶部居中白色下拉短条（反向存值，未写入默认显示，关闭后隐藏并收紧顶部间距）。
+static NSString *const DKKeyInsCommentGrabber        = @"DYKillerInsDisableCommentGrabber";
+// 全局收藏成功提示条开关（反向存值，未写入默认显示；关闭后原生与 Instagram风均不再弹出「收藏成功 · 去看看」提示）。
+static NSString *const DKKeyHideFavoriteSuccessToast = @"DYKillerHideFavoriteSuccessToast";
+// 关注页顶部「N 个直播 ▾」悬浮胶囊开关（正向存值，默认关闭；开启后隐藏该胶囊）。
+static NSString *const DKKeyHideFollowLiveCapsule    = @"DYKillerHideFollowLiveCapsule";
 // Instagram风右侧六键独立开关（反向存值，未写入默认开启）：点赞 / 评论 / 转发 / 分享 / 收藏 / 更多(=)。
 static NSString *const DKKeyInsBtnLike               = @"DYKillerInsDisableBtnLike";
 static NSString *const DKKeyInsBtnComment            = @"DYKillerInsDisableBtnComment";
@@ -569,7 +575,7 @@ static NSString *const DKKeyInsBtnMore               = @"DYKillerInsDisableBtnMo
 static NSString *const DKKeyInsBottomDock            = @"DYKillerInsDisableBottomDock";
 // Instagram风可选底部模糊遮罩（正向存值，默认关闭；开启后保持原生未裁切视频比例，底部叠加视频色模糊遮罩）。
 static NSString *const DKKeyInsBottomBlurMask        = @"DYKillerInsBottomBlurMask";
-// Instagram风底栏无底色（正向存值，默认关闭；开启后移除 INS 灰黑底色，改为 TikTok / SiriAI 同款无底色清透玻璃）。
+// Instagram风底栏无底色（单选，整数）：0 关闭（INS 灰黑底）/ 1 始终无底色（清透）/ 2 跟随系统（深色暗黑底 / 浅色无底色）。
 static NSString *const DKKeyInsDockNoBackdrop        = @"DYKillerInsDockNoBackdrop";
 static NSString *const DKKeyInsPlayerControls        = @"DYKillerInsDisablePlayerControls";
 
