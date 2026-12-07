@@ -18,6 +18,7 @@
 #import "DKRefreshRateCoordinator.h"
 #import "DKSiriaiDockMotion.h"
 #import "DKSmartCleanChrome.h"
+#import "DKTabBarAppearance.h"
 #import "DKTabBarBackdrop.h"
 #import "DKTabBarCollapse.h"
 #import "DKTabBarNativeCover.h"
@@ -62,7 +63,9 @@ static UIGestureRecognizer *gInsDirectPan = nil;
 static void DKInsDockSyncBar(AWENormalModeTabBar *bar);
 
 static BOOL DKInsDockMotionEnabled(void) {
-    return DKInstagramBottomDockActive() && DKTabBarCollapseUsesFeedMotion(DKTabBarCollapseCurrentSide());
+    return DKDockPhysicsEnabled()
+        && DKInstagramBottomDockActive()
+        && DKTabBarCollapseUsesFeedMotion(DKTabBarCollapseCurrentSide());
 }
 
 static BOOL DKInsDockUsesSiriai(void) {
@@ -342,7 +345,7 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
-    if (!DKInstagramBottomDockActive() || gInsDockNativeCover || !gInsDockView || !gInsDockView.window) return NO;
+    if (!DKDockPhysicsEnabled() || !DKInstagramBottomDockActive() || gInsDockNativeCover || !gInsDockView || !gInsDockView.window) return NO;
     if (DKTabBarCollapseHasActiveFeedPan()) return NO;
     CGPoint inDock = [touch locationInView:gInsDockView];
     CGRect cap = [gInsDockView capsuleFrameInSelf];
@@ -511,7 +514,7 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
 @end
 
 static void DKInsSyncDirectDockPan(AWENormalModeTabBar *bar) {
-    if (!DKInstagramBottomDockActive() || !bar) {
+    if (!DKDockPhysicsEnabled() || !DKInstagramBottomDockActive() || !bar) {
         gInsDirectDragActive = NO;
         [gInsDirectPan.view removeGestureRecognizer:gInsDirectPan];
         return;
@@ -694,6 +697,9 @@ static void DKInsDockSyncBar(AWENormalModeTabBar *bar) {
     DKInsDockSyncBadgeNow();
     DKInsEnsureDockTraitObserver(bar);
     gInsDockView.tapHapticDisabled = DKPrefBool(DKKeyTabBarDisableHaptic);
+    gInsDockView.dockScaleFactor = DKDockScaleFactor();
+    gInsDockView.dockLengthFactor = DKDockLengthFactor();
+    gInsDockView.dockHeightFactor = DKDockHeightFactor();
     if (!DKCommentFullPanelOnScreen()) {
         DKInsDockBackdropMode backdropMode = DKInstagramDockBackdropMode();
         BOOL wantLight = DKInsDetectHostLightPage(bar);
@@ -724,9 +730,16 @@ static void DKInsDockSyncBar(AWENormalModeTabBar *bar) {
     DKInsDockEnsureMotionInit();
     DKDockPhysicsStyle wantStyle = DKInsDockDesiredPhysicsStyle();
     if (!DKInsDockMotionEnabled()) {
-        if (gInsDockCompact || fabs(gInsDockProgress) > 0.001) {
+        BOOL hasResidualMotion = gInsDockCompact
+            || gInsDockFollowing
+            || fabs(gInsDockProgress) > 0.001
+            || fabs(gInsDockShellX) > 0.01
+            || fabs(gInsDockShellY) > 0.01
+            || (gInsDockDisplayLink && !gInsDockDisplayLink.paused);
+        if (hasResidualMotion) {
             DKInsDockPauseDisplayLink();
             gInsDockFollowing = NO;
+            gInsDirectDragActive = NO;
             gInsDockCompact = NO;
             DKDockMotionResetWithStyle(&gInsDockMotion, wantStyle, 0.0);
             DKInsDockApplyFramePose(gInsDockMotion.frame, YES);
@@ -857,7 +870,7 @@ void DKInstagramDockUpdateFeedDragMotion(CGFloat target, CGFloat translationY, C
 void DKInstagramDockUpdateFeedDragMotion2D(CGFloat target, CGFloat translationX, CGFloat translationY,
                                            CGFloat velocityX, CGFloat velocityY,
                                            CGPoint windowPoint, NSTimeInterval timestamp) {
-    if (!gInsDockFollowing || !DKInstagramBottomDockActive() || gInsDockNativeCover) return;
+    if (!DKDockPhysicsEnabled() || !gInsDockFollowing || !DKInstagramBottomDockActive() || gInsDockNativeCover) return;
     double gx = 0.5, gy = 0.5;
     DKInsComputeGripInDock(windowPoint, &gx, &gy);
     DKDockMotionInput2D(&gInsDockMotion, target, translationX, translationY,

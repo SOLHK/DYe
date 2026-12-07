@@ -299,6 +299,27 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     dock.tapHapticDisabled = YES;
     expect(dock.tapHapticDisabled == YES, @"Dock tap haptic can be disabled cleanly");
     dock.tapHapticDisabled = NO;
+    // 验证 Dock 整体大小 / 长度（宽） / 高度（高）百分比独立缩放（极小 15% 到极大 200% 及 100% 无损还原）
+    CGRect defaultRestCap = [dock restCapsuleFrame];
+    dock.dockScaleFactor = 0.25;
+    [dock layoutIfNeeded];
+    CGRect tinyCap = [dock restCapsuleFrame];
+    expect(tinyCap.size.width < defaultRestCap.size.width * 0.35 && tinyCap.size.height < defaultRestCap.size.height * 0.35,
+           @"Dock overall scale 25% shrinks capsule cleanly");
+    dock.dockScaleFactor = 1.0;
+    dock.dockLengthFactor = 0.50;
+    dock.dockHeightFactor = 1.60;
+    [dock layoutIfNeeded];
+    CGRect customCap = [dock restCapsuleFrame];
+    expect(fabs(customCap.size.width - defaultRestCap.size.width * 0.50) < 2.0
+           && fabs(customCap.size.height - defaultRestCap.size.height * 1.60) < 2.0
+           && fabs(CGRectGetMaxY(customCap) - CGRectGetMaxY(defaultRestCap)) < 0.5,
+           @"Dock length and height scale independently while remaining bottom-anchored");
+    dock.dockLengthFactor = 1.0;
+    dock.dockHeightFactor = 1.0;
+    [dock layoutIfNeeded];
+    expect(CGRectEqualToRect([dock restCapsuleFrame], defaultRestCap),
+           @"Dock restores exact default geometry at 100%");
     expect(!CGRectIsEmpty([dock capsuleFrameInSelf]), @"Dock capsule frame is non-empty");
     expect(CGRectGetMaxY(authorView.frame) < CGRectGetMinY(dock.frame), @"Author area clears bottom Dock");
     expect(CGRectGetMaxX(authorView.frame) < CGRectGetMinX(rightRail.frame), @"Author area clears right 5-button rail");

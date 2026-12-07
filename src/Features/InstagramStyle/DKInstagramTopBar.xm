@@ -26,6 +26,7 @@
 #import "DKRefreshRateCoordinator.h"
 #import "DKSmartCleanChrome.h"
 #import "DKTabBarRemoval.h"
+#import "DKTopBarAlpha.h"
 #import "DKTopBarEntrance.h"
 #import "DKTopBarGlass.h"
 #import "DKTopBarMotionController.h"
@@ -41,6 +42,7 @@
 
 static NSString *const kDKInsTopAlphaOwner = @"ins.topbar";
 static NSString *const kDKInsTopFadeOwner  = @"ins.topbar.native";
+static NSString *const kDKInsTopPauseOwner = @"ins.topbar.pauseonly";
 
 static const CGFloat kDKInsTopPlusButtonSize = 44.0;
 static const CGFloat kDKInsTopPlusCenterX = 28.0;
@@ -96,6 +98,7 @@ BOOL DKInstagramHidesTopSearch(void) {
 }
 
 BOOL DKInstagramTopBarAutoHideActive(void) {
+    if (DKTopBarHideUntilPausedEnabled()) return NO;
     if (!DKInstagramStyleEnabled() || DKPrefBool(DKKeyInsTopBarAutoHide)) return NO;
     // 若用户单独关掉 Instagram 顶栏布局而启用了原液态玻璃顶栏动态收缩，避免两套 CADisplayLink 争抢同一段 segmentControl。
     if (!DKInstagramTopBarLayoutActive() && DKTopBarGlassEnabled() && DKTopBarMotionIsActive()) return NO;
@@ -924,6 +927,7 @@ BOOL DKInstagramTopBarIsHidden(void) {
 }
 
 BOOL DKInstagramTopBarCanHorizontalReveal(void) {
+    if (DKTopBarHideUntilPausedEnabled()) return NO;
     if (!DKInstagramTopBarAutoHideActive()) return NO;
     if (!DKInsHostVisiblyMountedInWindow(gInsActiveHost, nil)) return NO;
     return gInsTopHidden || gInsHideProgress > 0.05;
@@ -1009,6 +1013,53 @@ void DKInstagramTopBarSetHiddenWithOmega(BOOL hidden, BOOL animated, CGFloat ome
 
 void DKInstagramTopBarSetHidden(BOOL hidden, BOOL animated) {
     DKInstagramTopBarSetHiddenWithOmega(hidden, animated, 15.0);
+}
+
+static void DKInsApplyPauseVisibilityToView(UIView *v, BOOL hide, BOOL animated) {
+    if (!v) return;
+    CGFloat targetAlpha = hide ? 0.0 : 1.0;
+    void (^apply)(void) = ^{
+        DKAdjustPresentationAlphaForOwner(v, kDKInsTopPauseOwner, targetAlpha);
+        DKSmartCleanSetPassthroughForOwner(v, kDKInsTopPauseOwner, hide);
+        if ([v isKindOfClass:DKInsTopNavBarView.class]) {
+            v.userInteractionEnabled = !hide;
+        }
+    };
+    if (animated && v.window && !UIAccessibilityIsReduceMotionEnabled()) {
+        [UIView animateWithDuration:0.20
+                              delay:0.0
+                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                         animations:apply
+                         completion:nil];
+    } else {
+        apply();
+    }
+}
+
+void DKInstagramTopBarSyncPauseVisibility(BOOL paused, BOOL animated) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ DKInstagramTopBarSyncPauseVisibility(paused, animated); });
+        return;
+    }
+    BOOL hide = DKTopBarHideUntilPausedEnabled() && !paused;
+    for (AWEFeedTopBarContainer *c in gInsContainers.allObjects) {
+        DKInsTopNavBarView *nav = objc_getAssociatedObject(c, &kDKInsTopNavOverlayKey);
+        if (nav) DKInsApplyPauseVisibilityToView(nav, hide, animated);
+    }
+    for (UIViewController *afdVC in gInsFriendContainers.allObjects) {
+        UIView *root = afdVC.viewIfLoaded;
+        if (!root) continue;
+        DKInsTopNavBarView *nav = objc_getAssociatedObject(root, &kDKInsFriendNavOverlayKey);
+        if (nav) DKInsApplyPauseVisibilityToView(nav, hide, animated);
+        if (!DKInstagramTopBarLayoutActive()) {
+            UIView *nativeNav = nil;
+            @try { nativeNav = [afdVC valueForKey:@"familiarNavView"]; } @catch (__unused NSException *e) {}
+            if ([nativeNav isKindOfClass:UIView.class]) DKInsApplyPauseVisibilityToView(nativeNav, hide, animated);
+            UIView *nativeSeg = nil;
+            @try { nativeSeg = [afdVC valueForKey:@"familiarSegmentControl"]; } @catch (__unused NSException *e) {}
+            if ([nativeSeg isKindOfClass:UIView.class]) DKInsApplyPauseVisibilityToView(nativeSeg, hide, animated);
+        }
+    }
 }
 
 void DKInstagramTopBarReconcileIdle(BOOL hasActivePan) {
@@ -1276,6 +1327,9 @@ static void DKInsSyncHomeTopBar(AWEFeedTopBarContainer *container) {
     } else {
         DKInsApplyPoseToHost(container, gInsHideProgress, NO);
     }
+    if (nav) {
+        DKInsApplyPauseVisibilityToView(nav, DKTopBarHideUntilPausedEnabled() && !DKTopBarPauseVisibilityIsPaused(), NO);
+    }
 
     objc_setAssociatedObject(container, &kDKInsTopSyncingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
@@ -1325,12 +1379,20 @@ static void DKInsSyncFriendsTopBar(UIViewController *afdVC) {
         nav.hidden = NO;
         DKInsApplyPoseToHost(root, DKInstagramTopBarAutoHideActive() ? gInsHideProgress : 0.0,
                              !DKInstagramTopBarAutoHideActive());
+        DKInsApplyPauseVisibilityToView(nav, DKTopBarHideUntilPausedEnabled() && !DKTopBarPauseVisibilityIsPaused(), NO);
     } else if (nav) {
         DKAdjustPresentationAlphaForOwner(nav, kDKInsTopAlphaOwner, 1.0);
+        DKAdjustPresentationAlphaForOwner(nav, kDKInsTopPauseOwner, 1.0);
         DKAdjustTransform(nav, CGAffineTransformIdentity);
         DKSmartCleanSetPassthroughForOwner(nav, kDKInsTopAlphaOwner, NO);
+        DKSmartCleanSetPassthroughForOwner(nav, kDKInsTopPauseOwner, NO);
         [nav removeFromSuperview];
         objc_setAssociatedObject(root, &kDKInsFriendNavOverlayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (!wantLayout) {
+        BOOL hideNative = DKTopBarHideUntilPausedEnabled() && !DKTopBarPauseVisibilityIsPaused();
+        DKInsApplyPauseVisibilityToView(nativeNav, hideNative, NO);
+        DKInsApplyPauseVisibilityToView(nativeSeg, hideNative, NO);
     }
 }
 
@@ -1450,6 +1512,7 @@ NSString *DKInstagramStyleStatus(void) {
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     if (self.isHidden || !self.userInteractionEnabled || self.alpha < 0.01) return nil;
+    if (DKTopBarHideUntilPausedEnabled() && !DKTopBarPauseVisibilityIsPaused()) return nil;
     for (UIView *ancestor = self.superview; ancestor; ancestor = ancestor.superview) {
         if (ancestor.isHidden || ancestor.alpha < 0.01) return nil;
     }

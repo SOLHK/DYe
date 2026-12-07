@@ -88,12 +88,115 @@ static NSString *DKInsHomeRelativeTime(NSTimeInterval createTime) {
     if (createTime <= 0) return @"刚刚";
     NSTimeInterval diff = MAX(0.0, [NSDate date].timeIntervalSince1970 - createTime);
     if (diff < 60.0) return @"刚刚";
-    if (diff < 3600.0) return [NSString stringWithFormat:@"%ld 分钟前", (long)(diff / 60.0)];
-    if (diff < 86400.0) return [NSString stringWithFormat:@"%ld 小时前", (long)(diff / 3600.0)];
-    if (diff < 86400.0 * 30.0) return [NSString stringWithFormat:@"%ld 天前", (long)(diff / 86400.0)];
+    if (diff < 3600.0) return [NSString stringWithFormat:@"%ld分钟前", (long)(diff / 60.0)];
+    if (diff < 86400.0) return [NSString stringWithFormat:@"%ld小时前", (long)(diff / 3600.0)];
+    if (diff < 86400.0 * 30.0) return [NSString stringWithFormat:@"%ld天前", (long)(diff / 86400.0)];
     NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
-    fmt.dateFormat = @"M 月 d 日";
+    fmt.dateFormat = @"M月d日";
     return [fmt stringFromDate:[NSDate dateWithTimeIntervalSince1970:createTime]];
+}
+
+static UIImage *DKInsHomeRenderPlusIcon(void) {
+    UIGraphicsImageRendererFormat *fmt = UIGraphicsImageRendererFormat.preferredFormat;
+    fmt.opaque = NO;
+    UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(22.0, 22.0) format:fmt]
+        imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            CGContextRef c = ctx.CGContext;
+            CGContextSetStrokeColorWithColor(c, UIColor.whiteColor.CGColor);
+            CGContextSetLineWidth(c, 1.9);
+            CGContextSetLineCap(c, kCGLineCapRound);
+            CGContextMoveToPoint(c, 11.0, 2.8);
+            CGContextAddLineToPoint(c, 11.0, 19.2);
+            CGContextMoveToPoint(c, 2.8, 11.0);
+            CGContextAddLineToPoint(c, 19.2, 11.0);
+            CGContextStrokePath(c);
+        }];
+    return [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+}
+
+static UIImage *DKInsHomeRenderBadgePlusIcon(void) {
+    UIGraphicsImageRendererFormat *fmt = UIGraphicsImageRendererFormat.preferredFormat;
+    fmt.opaque = NO;
+    UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(12.0, 12.0) format:fmt]
+        imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            CGContextRef c = ctx.CGContext;
+            CGContextSetStrokeColorWithColor(c, UIColor.whiteColor.CGColor);
+            CGContextSetLineWidth(c, 2.05);
+            CGContextSetLineCap(c, kCGLineCapRound);
+            CGContextMoveToPoint(c, 6.0, 1.8);
+            CGContextAddLineToPoint(c, 6.0, 10.2);
+            CGContextMoveToPoint(c, 1.8, 6.0);
+            CGContextAddLineToPoint(c, 10.2, 6.0);
+            CGContextStrokePath(c);
+        }];
+    return [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+}
+
+static UIImage *DKInsHomeRenderTemplateIcon(DKInstagramIconKind kind, CGFloat side) {
+    UIGraphicsImageRendererFormat *fmt = UIGraphicsImageRendererFormat.preferredFormat;
+    fmt.opaque = NO;
+    UIImage *im = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(side, side) format:fmt]
+        imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            [DKInstagramIconView drawStaticKind:kind active:NO inContext:ctx.CGContext rect:CGRectMake(0.0, 0.0, side, side)];
+        }];
+    return [im imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+}
+
+static UIImage *DKInsHomeRenderSpeakerIcon(BOOL muted) {
+    UIGraphicsImageRendererFormat *fmt = UIGraphicsImageRendererFormat.preferredFormat;
+    fmt.opaque = NO;
+    UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(15.0, 15.0) format:fmt]
+        imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            CGContextRef c = ctx.CGContext;
+            CGContextSetFillColorWithColor(c, UIColor.whiteColor.CGColor);
+            CGContextSetStrokeColorWithColor(c, UIColor.whiteColor.CGColor);
+            CGContextSetLineWidth(c, 1.45);
+            CGContextSetLineCap(c, kCGLineCapRound);
+            CGContextSetLineJoin(c, kCGLineJoinRound);
+            // 扬声器本体
+            UIBezierPath *body = [UIBezierPath bezierPath];
+            [body moveToPoint:CGPointMake(2.0, 5.6)];
+            [body addLineToPoint:CGPointMake(4.6, 5.6)];
+            [body addLineToPoint:CGPointMake(8.0, 2.8)];
+            [body addLineToPoint:CGPointMake(8.0, 12.2)];
+            [body addLineToPoint:CGPointMake(4.6, 9.4)];
+            [body addLineToPoint:CGPointMake(2.0, 9.4)];
+            [body closePath];
+            CGContextAddPath(c, body.CGPath);
+            CGContextFillPath(c);
+
+            if (muted) {
+                CGContextMoveToPoint(c, 10.2, 5.4);
+                CGContextAddLineToPoint(c, 13.4, 9.6);
+                CGContextMoveToPoint(c, 13.4, 5.4);
+                CGContextAddLineToPoint(c, 10.2, 9.6);
+                CGContextStrokePath(c);
+            } else {
+                CGContextAddArc(c, 8.6, 7.5, 2.5, -0.78, 0.78, 0);
+                CGContextStrokePath(c);
+                CGContextAddArc(c, 8.6, 7.5, 4.7, -0.82, 0.82, 0);
+                CGContextStrokePath(c);
+            }
+        }];
+    return [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+}
+
+static UIFont *DKInsHomeWordmarkFont(void) {
+    UIFont *base = [UIFont systemFontOfSize:23.5 weight:UIFontWeightSemibold];
+    if (@available(iOS 13.0, *)) {
+        UIFontDescriptor *desc = [base.fontDescriptor fontDescriptorWithDesign:UIFontDescriptorSystemDesignRounded];
+        if (desc) return [UIFont fontWithDescriptor:desc size:23.5];
+    }
+    return base;
+}
+
+static NSRegularExpression *DKInsHomeTagRegex(void) {
+    static NSRegularExpression *rx;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        rx = [NSRegularExpression regularExpressionWithPattern:@"[#@][^\\s#@]+" options:0 error:nil];
+    });
+    return rx;
 }
 
 @interface DKInsHomeStoryItem : NSObject
@@ -129,6 +232,7 @@ static NSString *DKInsHomeRelativeTime(NSTimeInterval createTime) {
 @property (nonatomic, assign) BOOL expandedCaption;
 @property (nonatomic, assign) long long likeCount;
 @property (nonatomic, assign) long long commentCount;
+@property (nonatomic, assign) long long repostCount;
 @property (nonatomic, assign) long long shareCount;
 @end
 
@@ -157,10 +261,13 @@ static DKInsHomePostItem *DKInsHomeParseAweme(id aweme) {
 
     id music = DKInsHomeSafeVal(aweme, @"music");
     NSString *musicTitle = DKInsHomeSafeVal(music, @"musicName") ?: DKInsHomeSafeVal(music, @"title");
-    if ([musicTitle isKindOfClass:NSString.class] && musicTitle.length) {
+    if ([musicTitle isKindOfClass:NSString.class] && musicTitle.length
+        && ![musicTitle containsString:@"创作的原声"]
+        && ![musicTitle containsString:@"的原声"]
+        && ![musicTitle hasPrefix:@"@"]) {
         p.subtitle = musicTitle;
     } else {
-        p.subtitle = @"原创内容";
+        p.subtitle = @"为你推荐";
     }
 
     NSString *desc = DKInsHomeSafeVal(aweme, @"descriptionString") ?: DKInsHomeSafeVal(aweme, @"desc");
@@ -179,6 +286,9 @@ static DKInsHomePostItem *DKInsHomeParseAweme(id aweme) {
     id stats = DKInsHomeSafeVal(aweme, @"statistics");
     p.likeCount = [DKInsHomeSafeVal(stats, @"diggCount") longLongValue];
     p.commentCount = [DKInsHomeSafeVal(stats, @"commentCount") longLongValue];
+    id fwd = DKInsHomeSafeVal(stats, @"forwardCount") ?: DKInsHomeSafeVal(stats, @"recommendCount") ?: DKInsHomeSafeVal(stats, @"repostCount");
+    p.repostCount = [fwd respondsToSelector:@selector(longLongValue)] ? [fwd longLongValue] : 0;
+    if (p.reposted && p.repostCount == 0) p.repostCount = 1;
     p.shareCount = [DKInsHomeSafeVal(stats, @"shareCount") longLongValue];
 
     // 媒体提取：视频或图文轮播
@@ -266,7 +376,9 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
     UIView *_innerBorder;
     UIImageView *_avatarIV;
     UIView *_plusBadge;
+    UIImageView *_plusBadgeIcon;
     UILabel *_nameLabel;
+    BOOL _isSelf;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -287,34 +399,28 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
         _ringMask = [CAShapeLayer layer];
         _ringMask.fillColor = UIColor.clearColor.CGColor;
         _ringMask.strokeColor = UIColor.whiteColor.CGColor;
-        _ringMask.lineWidth = 2.6;
+        _ringMask.lineWidth = 2.8;
         _ringGrad.mask = _ringMask;
 
         _innerBorder = [[UIView alloc] init];
-        _innerBorder.layer.cornerRadius = 31.0;
         [self.contentView addSubview:_innerBorder];
 
         _avatarIV = [[UIImageView alloc] init];
         _avatarIV.contentMode = UIViewContentModeScaleAspectFill;
         _avatarIV.clipsToBounds = YES;
-        _avatarIV.layer.cornerRadius = 29.0;
         [self.contentView addSubview:_avatarIV];
 
         _plusBadge = [[UIView alloc] init];
-        _plusBadge.backgroundColor = [UIColor colorWithRed:0.0 green:149.0 / 255.0 blue:246.0 / 255.0 alpha:1.0];
-        _plusBadge.layer.cornerRadius = 11.0;
-        _plusBadge.layer.borderWidth = 2.0;
+        _plusBadge.layer.cornerRadius = 13.0;
+        _plusBadge.layer.borderWidth = 2.5;
         _plusBadge.hidden = YES;
-        UILabel *plusLbl = [[UILabel alloc] initWithFrame:CGRectMake(0.0, -0.5, 22.0, 22.0)];
-        plusLbl.text = @"+";
-        plusLbl.textAlignment = NSTextAlignmentCenter;
-        plusLbl.textColor = UIColor.whiteColor;
-        plusLbl.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightBold];
-        [_plusBadge addSubview:plusLbl];
+        _plusBadgeIcon = [[UIImageView alloc] initWithImage:DKInsHomeRenderBadgePlusIcon()];
+        _plusBadgeIcon.contentMode = UIViewContentModeCenter;
+        [_plusBadge addSubview:_plusBadgeIcon];
         [self.contentView addSubview:_plusBadge];
 
         _nameLabel = [[UILabel alloc] init];
-        _nameLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular];
+        _nameLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightRegular];
         _nameLabel.textAlignment = NSTextAlignmentCenter;
         _nameLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         [self.contentView addSubview:_nameLabel];
@@ -325,7 +431,7 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat w = CGRectGetWidth(self.contentView.bounds);
-    CGFloat ringSide = 68.0;
+    CGFloat ringSide = 82.0;
     CGRect ringRect = CGRectMake((w - ringSide) * 0.5, 4.0, ringSide, ringSide);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -336,22 +442,31 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
 
     _innerBorder.frame = CGRectInset(ringRect, 3.0, 3.0);
     _innerBorder.layer.cornerRadius = CGRectGetWidth(_innerBorder.frame) * 0.5;
-    _avatarIV.frame = CGRectInset(ringRect, 5.0, 5.0);
+    CGFloat avInset = _isSelf ? 3.0 : 5.5;
+    _avatarIV.frame = CGRectInset(ringRect, avInset, avInset);
     _avatarIV.layer.cornerRadius = CGRectGetWidth(_avatarIV.frame) * 0.5;
-    _plusBadge.frame = CGRectMake(CGRectGetMaxX(_avatarIV.frame) - 18.0, CGRectGetMaxY(_avatarIV.frame) - 18.0, 22.0, 22.0);
+    _plusBadge.frame = CGRectMake(CGRectGetMaxX(_avatarIV.frame) - 23.0, CGRectGetMaxY(_avatarIV.frame) - 23.0, 26.0, 26.0);
+    _plusBadgeIcon.frame = _plusBadge.bounds;
     _nameLabel.frame = CGRectMake(2.0, CGRectGetMaxY(ringRect) + 5.0, w - 4.0, 16.0);
 }
 
 - (void)configureWithItem:(DKInsHomeStoryItem *)item dark:(BOOL)dark {
+    _isSelf = item.isSelf;
     _nameLabel.text = item.isSelf ? @"你的快拍" : item.name;
-    _nameLabel.textColor = dark ? [UIColor colorWithWhite:0.94 alpha:1.0] : [UIColor colorWithWhite:0.10 alpha:1.0];
+    _nameLabel.textColor = dark ? [UIColor colorWithWhite:0.94 alpha:1.0] : [UIColor colorWithWhite:0.12 alpha:1.0];
     UIColor *bg = dark ? UIColor.blackColor : UIColor.whiteColor;
-    _innerBorder.backgroundColor = bg;
+    _innerBorder.backgroundColor = item.hasRing ? bg : UIColor.clearColor;
     _avatarIV.backgroundColor = dark ? [UIColor colorWithWhite:0.16 alpha:1.0] : [UIColor colorWithWhite:0.93 alpha:1.0];
+    // 1:1 复刻 Instagram 浅/深色自拍加号徽标（浅色黑底白加号，深色白底黑加号，外圈页面底色描边）
+    _plusBadge.backgroundColor = dark
+        ? [UIColor colorWithRed:242.0 / 255.0 green:242.0 / 255.0 blue:247.0 / 255.0 alpha:1.0]
+        : [UIColor colorWithRed:28.0 / 255.0 green:28.0 / 255.0 blue:30.0 / 255.0 alpha:1.0];
+    _plusBadgeIcon.tintColor = dark ? UIColor.blackColor : UIColor.whiteColor;
     _plusBadge.layer.borderColor = bg.CGColor;
     _plusBadge.hidden = !item.isSelf;
     _ringGrad.hidden = !item.hasRing;
     DKInsHomeLoadImage(item.avatarURL, _avatarIV, item.uid ?: @"story");
+    [self setNeedsLayout];
 }
 
 @end
@@ -374,6 +489,7 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
 @property (nonatomic, copy) void (^onTapMute)(void);
 @property (nonatomic, copy) void (^onToggleCaption)(DKInsHomePostItem *item);
 - (void)configureWithPost:(DKInsHomePostItem *)post dark:(BOOL)dark muted:(BOOL)muted;
+- (void)updateMutedState:(BOOL)muted;
 + (CGFloat)estimatedHeightForPost:(DKInsHomePostItem *)post width:(CGFloat)width;
 @end
 
@@ -389,6 +505,8 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
     UIImageView *_coverIV;
     UIButton *_muteBtn;
     UILabel *_carouselBadge;
+    UIView *_dotsHost;
+    NSMutableArray<UIView *> *_dots;
     UIButton *_likeBtn;
     DKInstagramIconView *_likeIcon;
     UILabel *_likeCountLbl;
@@ -397,8 +515,10 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
     UILabel *_commentCountLbl;
     UIButton *_repostBtn;
     DKInstagramIconView *_repostIcon;
+    UILabel *_repostCountLbl;
     UIButton *_shareBtn;
     DKInstagramIconView *_shareIcon;
+    UILabel *_shareCountLbl;
     UIButton *_saveBtn;
     DKInstagramIconView *_saveIcon;
     UILabel *_captionLabel;
@@ -413,14 +533,15 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
 
 + (CGFloat)estimatedHeightForPost:(DKInsHomePostItem *)post width:(CGFloat)width {
     CGFloat mediaH = [self mediaHeightForPost:post width:width];
-    CGFloat headerH = 54.0;
+    CGFloat headerH = 52.0;
+    CGFloat dotsH = (post.imageURLs.count > 1) ? 16.0 : 0.0;
     CGFloat actionsH = 44.0;
     CGFloat capH = 0.0;
     if (post.caption.length > 0) {
         capH = post.expandedCaption ? 74.0 : 38.0;
     }
     CGFloat timeH = 22.0;
-    return headerH + mediaH + actionsH + capH + timeH + 14.0;
+    return headerH + mediaH + dotsH + actionsH + capH + timeH + 16.0;
 }
 
 - (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
@@ -432,7 +553,7 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
         _avatarIV = [[UIImageView alloc] init];
         _avatarIV.contentMode = UIViewContentModeScaleAspectFill;
         _avatarIV.clipsToBounds = YES;
-        _avatarIV.layer.cornerRadius = 17.0;
+        _avatarIV.layer.cornerRadius = 16.0;
         [self.contentView addSubview:_avatarIV];
 
         _authorLabel = [[UILabel alloc] init];
@@ -440,7 +561,7 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
         [self.contentView addSubview:_authorLabel];
 
         _subtitleLabel = [[UILabel alloc] init];
-        _subtitleLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular];
+        _subtitleLabel.font = [UIFont systemFontOfSize:11.8 weight:UIFontWeightRegular];
         [self.contentView addSubview:_subtitleLabel];
 
         _authorTapBtn = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -448,7 +569,7 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
         [self.contentView addSubview:_authorTapBtn];
 
         _followBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-        _followBtn.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
+        _followBtn.titleLabel.font = [UIFont systemFontOfSize:13.2 weight:UIFontWeightSemibold];
         _followBtn.layer.cornerRadius = 8.0;
         if (@available(iOS 13.0, *)) {
             _followBtn.layer.cornerCurve = kCACornerCurveContinuous;
@@ -456,9 +577,8 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
         [_followBtn addTarget:self action:@selector(handleFollowTap) forControlEvents:UIControlEventTouchUpInside];
         [self.contentView addSubview:_followBtn];
 
-        _moreBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-        [_moreBtn setTitle:@"•••" forState:UIControlStateNormal];
-        _moreBtn.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightBold];
+        _moreBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        [_moreBtn setImage:DKInsHomeRenderTemplateIcon(DKInstagramIconKindMore, 21.0) forState:UIControlStateNormal];
         [_moreBtn addTarget:self action:@selector(handleMoreTap) forControlEvents:UIControlEventTouchUpInside];
         [self.contentView addSubview:_moreBtn];
 
@@ -492,20 +612,26 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
         [_mediaHostView addSubview:_carouselBadge];
 
         _muteBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-        _muteBtn.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.56];
+        _muteBtn.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.62];
         _muteBtn.layer.cornerRadius = 14.0;
-        _muteBtn.titleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
-        [_muteBtn setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
         [_muteBtn addTarget:self action:@selector(handleMuteTap) forControlEvents:UIControlEventTouchUpInside];
         [_mediaHostView addSubview:_muteBtn];
 
-        // 互动行按钮
+        _dotsHost = [[UIView alloc] init];
+        _dotsHost.userInteractionEnabled = NO;
+        _dotsHost.hidden = YES;
+        _dots = [NSMutableArray array];
+        [self.contentView addSubview:_dotsHost];
+
+        // 互动行按钮（1:1 复刻 Instagram：四项全部展示计数 + 右侧书签）
         _likeBtn = [self makeIconActionButtonWithKind:DKInstagramIconKindLike iconOut:&_likeIcon action:@selector(handleLikeTap)];
         _likeCountLbl = [self makeCountLabel];
         _commentBtn = [self makeIconActionButtonWithKind:DKInstagramIconKindComment iconOut:&_commentIcon action:@selector(handleCommentTap)];
         _commentCountLbl = [self makeCountLabel];
         _repostBtn = [self makeIconActionButtonWithKind:DKInstagramIconKindRepost iconOut:&_repostIcon action:@selector(handleRepostTap)];
+        _repostCountLbl = [self makeCountLabel];
         _shareBtn = [self makeIconActionButtonWithKind:DKInstagramIconKindShare iconOut:&_shareIcon action:@selector(handleShareTap)];
+        _shareCountLbl = [self makeCountLabel];
         _saveBtn = [self makeIconActionButtonWithKind:DKInstagramIconKindFavorite iconOut:&_saveIcon action:@selector(handleSaveTap)];
 
         _captionLabel = [[UILabel alloc] init];
@@ -515,10 +641,11 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
         [self.contentView addSubview:_captionLabel];
 
         _timeLabel = [[UILabel alloc] init];
-        _timeLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular];
+        _timeLabel.font = [UIFont systemFontOfSize:11.8 weight:UIFontWeightRegular];
         [self.contentView addSubview:_timeLabel];
 
         _bottomDivider = [[UIView alloc] init];
+        _bottomDivider.hidden = YES;
         [self.contentView addSubview:_bottomDivider];
     }
     return self;
@@ -526,6 +653,10 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
 
 - (UIButton *)mutePillButton {
     return _muteBtn;
+}
+
+- (void)updateMutedState:(BOOL)muted {
+    [_muteBtn setImage:DKInsHomeRenderSpeakerIcon(muted) forState:UIControlStateNormal];
 }
 
 - (UIButton *)makeIconActionButtonWithKind:(DKInstagramIconKind)kind
@@ -603,49 +734,76 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
     _authorLabel.textColor = ink;
     _subtitleLabel.text = post.subtitle;
     _subtitleLabel.textColor = subInk;
-    [_moreBtn setTitleColor:ink forState:UIControlStateNormal];
+    _moreBtn.tintColor = ink;
 
     [_followBtn setTitle:(post.followed ? @"已关注" : @"关注") forState:UIControlStateNormal];
-    if (post.followed) {
-        _followBtn.backgroundColor = dark ? [UIColor colorWithWhite:1.0 alpha:0.12] : [UIColor colorWithWhite:0.0 alpha:0.06];
-        [_followBtn setTitleColor:ink forState:UIControlStateNormal];
-    } else {
-        _followBtn.backgroundColor = dark ? [UIColor colorWithWhite:1.0 alpha:0.16] : [UIColor colorWithWhite:0.0 alpha:0.07];
-        [_followBtn setTitleColor:ink forState:UIControlStateNormal];
-    }
+    _followBtn.backgroundColor = dark
+        ? [UIColor colorWithRed:38.0 / 255.0 green:38.0 / 255.0 blue:38.0 / 255.0 alpha:1.0]
+        : [UIColor colorWithRed:240.0 / 255.0 green:242.0 / 255.0 blue:245.0 / 255.0 alpha:1.0];
+    [_followBtn setTitleColor:ink forState:UIControlStateNormal];
 
     _avatarIV.backgroundColor = dark ? [UIColor colorWithWhite:0.16 alpha:1.0] : [UIColor colorWithWhite:0.92 alpha:1.0];
     DKInsHomeLoadImage(post.avatarURL, _avatarIV, [NSString stringWithFormat:@"av_%@", post.itemID]);
     DKInsHomeLoadImage(post.coverURL, _coverIV, [NSString stringWithFormat:@"cv_%@", post.itemID]);
 
     BOOL hasMultiImages = (post.imageURLs.count > 1);
-    _carouselBadge.hidden = !hasMultiImages;
-    if (hasMultiImages) {
+    _carouselBadge.hidden = (post.imageURLs.count <= 2);
+    if (post.imageURLs.count > 2) {
         _carouselBadge.text = [NSString stringWithFormat:@"1/%lu", (unsigned long)post.imageURLs.count];
+    }
+    _dotsHost.hidden = !hasMultiImages;
+    if (hasMultiImages) {
+        NSUInteger dotCount = MIN((NSUInteger)5, post.imageURLs.count);
+        while (_dots.count < dotCount) {
+            UIView *d = [[UIView alloc] init];
+            [_dotsHost addSubview:d];
+            [_dots addObject:d];
+        }
+        UIColor *activeBlue = [UIColor colorWithRed:56.0 / 255.0 green:81.0 / 255.0 blue:246.0 / 255.0 alpha:1.0];
+        UIColor *inactiveDot = dark ? [UIColor colorWithWhite:0.35 alpha:1.0] : [UIColor colorWithWhite:0.82 alpha:1.0];
+        for (NSUInteger i = 0; i < _dots.count; i++) {
+            UIView *d = _dots[i];
+            d.hidden = (i >= dotCount);
+            d.backgroundColor = (i == 0) ? activeBlue : inactiveDot;
+        }
     }
 
     BOOL hasVideo = (post.videoURL.length > 0);
     _muteBtn.hidden = !hasVideo;
-    [_muteBtn setTitle:(muted ? @"🔇" : @"🔊") forState:UIControlStateNormal];
+    [self updateMutedState:muted];
 
     [self applyIconTintForTheme];
     _likeCountLbl.text = DKInsFormatCountString(post.likeCount);
     _likeCountLbl.textColor = ink;
     _commentCountLbl.text = DKInsFormatCountString(post.commentCount);
     _commentCountLbl.textColor = ink;
+    _repostCountLbl.text = DKInsFormatCountString(post.repostCount);
+    _repostCountLbl.textColor = ink;
+    _shareCountLbl.text = DKInsFormatCountString(post.shareCount);
+    _shareCountLbl.textColor = ink;
 
     if (post.caption.length > 0) {
+        UIColor *tagBlue = dark
+            ? [UIColor colorWithRed:155.0 / 255.0 green:184.0 / 255.0 blue:1.0 alpha:1.0]
+            : [UIColor colorWithRed:56.0 / 255.0 green:88.0 / 255.0 blue:152.0 / 255.0 alpha:1.0];
         NSMutableAttributedString *att = [[NSMutableAttributedString alloc] init];
         [att appendAttributedString:[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@"%@ ", post.authorName]
                                                                     attributes:@{
-            NSFontAttributeName: [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold],
+            NSFontAttributeName: [UIFont systemFontOfSize:13.8 weight:UIFontWeightSemibold],
             NSForegroundColorAttributeName: ink,
         }]];
-        [att appendAttributedString:[[NSAttributedString alloc] initWithString:post.caption
-                                                                    attributes:@{
-            NSFontAttributeName: [UIFont systemFontOfSize:13.5 weight:UIFontWeightRegular],
+        NSMutableAttributedString *bodyAtt = [[NSMutableAttributedString alloc] initWithString:post.caption
+                                                                                    attributes:@{
+            NSFontAttributeName: [UIFont systemFontOfSize:13.8 weight:UIFontWeightRegular],
             NSForegroundColorAttributeName: ink,
-        }]];
+        }];
+        NSArray<NSTextCheckingResult *> *matches = [DKInsHomeTagRegex() matchesInString:post.caption
+                                                                                options:0
+                                                                                  range:NSMakeRange(0, post.caption.length)];
+        for (NSTextCheckingResult *m in matches) {
+            [bodyAtt addAttribute:NSForegroundColorAttributeName value:tagBlue range:m.range];
+        }
+        [att appendAttributedString:bodyAtt];
         _captionLabel.attributedText = att;
         _captionLabel.numberOfLines = post.expandedCaption ? 0 : 2;
         _captionLabel.hidden = NO;
@@ -656,7 +814,6 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
 
     _timeLabel.text = post.timeText;
     _timeLabel.textColor = subInk;
-    _bottomDivider.backgroundColor = dark ? [UIColor colorWithWhite:1.0 alpha:0.08] : [UIColor colorWithWhite:0.0 alpha:0.06];
     [self setNeedsLayout];
 }
 
@@ -665,30 +822,48 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
     CGFloat w = CGRectGetWidth(self.contentView.bounds);
     if (w <= 20.0) return;
 
-    // 1. Header (54pt)
-    _avatarIV.frame = CGRectMake(14.0, 10.0, 34.0, 34.0);
-    _moreBtn.frame = CGRectMake(w - 42.0, 9.0, 34.0, 36.0);
-    CGFloat followW = _post.followed ? 60.0 : 54.0;
-    _followBtn.frame = CGRectMake(CGRectGetMinX(_moreBtn.frame) - followW - 6.0, 13.0, followW, 28.0);
+    // 1. Header (52pt)
+    _avatarIV.frame = CGRectMake(14.0, 10.0, 32.0, 32.0);
+    _moreBtn.frame = CGRectMake(w - 42.0, 9.0, 34.0, 34.0);
+    CGFloat followW = _post.followed ? 72.0 : 66.0;
+    _followBtn.frame = CGRectMake(CGRectGetMinX(_moreBtn.frame) - followW - 8.0, 11.0, followW, 30.0);
 
     CGFloat textX = CGRectGetMaxX(_avatarIV.frame) + 10.0;
     CGFloat textW = MAX(60.0, CGRectGetMinX(_followBtn.frame) - textX - 8.0);
-    _authorLabel.frame = CGRectMake(textX, 10.0, textW, 18.0);
-    _subtitleLabel.frame = CGRectMake(textX, 29.0, textW, 15.0);
-    _authorTapBtn.frame = CGRectMake(10.0, 4.0, CGRectGetMinX(_followBtn.frame) - 16.0, 46.0);
+    _authorLabel.frame = CGRectMake(textX, 9.0, textW, 18.0);
+    _subtitleLabel.frame = CGRectMake(textX, 27.0, textW, 15.0);
+    _authorTapBtn.frame = CGRectMake(10.0, 4.0, CGRectGetMinX(_followBtn.frame) - 16.0, 44.0);
 
     // 2. Media Stage
     CGFloat mediaH = [DKInsHomePostCell mediaHeightForPost:_post width:w];
-    _mediaHostView.frame = CGRectMake(0.0, 54.0, w, mediaH);
+    _mediaHostView.frame = CGRectMake(0.0, 52.0, w, mediaH);
     _coverIV.frame = _mediaHostView.bounds;
     _carouselBadge.frame = CGRectMake(w - 50.0, 12.0, 38.0, 22.0);
     _muteBtn.frame = CGRectMake(w - 40.0, mediaH - 40.0, 28.0, 28.0);
 
+    // 2.5 Optional Carousel Pagination Dots (16pt)
+    CGFloat belowMediaY = CGRectGetMaxY(_mediaHostView.frame);
+    if (!_dotsHost.isHidden) {
+        _dotsHost.frame = CGRectMake(0.0, belowMediaY, w, 16.0);
+        NSUInteger visibleDots = MIN((NSUInteger)5, _post.imageURLs.count);
+        CGFloat gap = 5.0;
+        CGFloat totalDotsW = 6.0 + (visibleDots > 1 ? (visibleDots - 1) * (5.0 + gap) : 0.0);
+        CGFloat dx = round((w - totalDotsW) * 0.5);
+        for (NSUInteger i = 0; i < visibleDots && i < _dots.count; i++) {
+            CGFloat s = (i == 0) ? 6.0 : 5.0;
+            UIView *d = _dots[i];
+            d.frame = CGRectMake(dx, round((16.0 - s) * 0.5) + 2.0, s, s);
+            d.layer.cornerRadius = s * 0.5;
+            dx += s + gap;
+        }
+        belowMediaY += 16.0;
+    }
+
     // 3. Action Bar (44pt)
-    CGFloat ay = CGRectGetMaxY(_mediaHostView.frame) + 6.0;
-    CGFloat x = 12.0;
+    CGFloat ay = belowMediaY + 5.0;
+    CGFloat x = 10.0;
     _likeBtn.frame = CGRectMake(x, ay, 34.0, 34.0);
-    x += 34.0;
+    x += 33.0;
     if (_likeCountLbl.text.length > 0) {
         CGFloat lw = ceil([_likeCountLbl sizeThatFits:CGSizeMake(80.0, 34.0)].width);
         _likeCountLbl.frame = CGRectMake(x, ay, lw, 34.0);
@@ -699,7 +874,7 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
     }
 
     _commentBtn.frame = CGRectMake(x, ay, 34.0, 34.0);
-    x += 34.0;
+    x += 33.0;
     if (_commentCountLbl.text.length > 0) {
         CGFloat cw = ceil([_commentCountLbl sizeThatFits:CGSizeMake(80.0, 34.0)].width);
         _commentCountLbl.frame = CGRectMake(x, ay, cw, 34.0);
@@ -710,9 +885,26 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
     }
 
     _repostBtn.frame = CGRectMake(x, ay, 34.0, 34.0);
-    x += 38.0;
+    x += 33.0;
+    if (_repostCountLbl.text.length > 0) {
+        CGFloat rw = ceil([_repostCountLbl sizeThatFits:CGSizeMake(80.0, 34.0)].width);
+        _repostCountLbl.frame = CGRectMake(x, ay, rw, 34.0);
+        x += rw + 12.0;
+    } else {
+        _repostCountLbl.frame = CGRectZero;
+        x += 6.0;
+    }
+
     _shareBtn.frame = CGRectMake(x, ay, 34.0, 34.0);
-    _saveBtn.frame = CGRectMake(w - 46.0, ay, 34.0, 34.0);
+    x += 33.0;
+    if (_shareCountLbl.text.length > 0) {
+        CGFloat sw = ceil([_shareCountLbl sizeThatFits:CGSizeMake(80.0, 34.0)].width);
+        _shareCountLbl.frame = CGRectMake(x, ay, sw, 34.0);
+    } else {
+        _shareCountLbl.frame = CGRectZero;
+    }
+
+    _saveBtn.frame = CGRectMake(w - 44.0, ay, 34.0, 34.0);
 
     // 4. Caption & Timestamp
     CGFloat y = ay + 38.0;
@@ -720,10 +912,9 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
         CGFloat capMaxH = _post.expandedCaption ? 74.0 : 38.0;
         CGSize csz = [_captionLabel sizeThatFits:CGSizeMake(w - 28.0, capMaxH)];
         _captionLabel.frame = CGRectMake(14.0, y, w - 28.0, MIN(capMaxH, ceil(csz.height) + 2.0));
-        y = CGRectGetMaxY(_captionLabel.frame) + 4.0;
+        y = CGRectGetMaxY(_captionLabel.frame) + 5.0;
     }
     _timeLabel.frame = CGRectMake(14.0, y, w - 28.0, 16.0);
-    _bottomDivider.frame = CGRectMake(0.0, CGRectGetHeight(self.contentView.bounds) - 0.5, w, 0.5);
 }
 
 - (void)handleAuthorTap { if (self.onTapAuthor && _post) self.onTapAuthor(_post); }
@@ -800,14 +991,14 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
         [_refreshControl addTarget:self action:@selector(handlePullRefresh) forControlEvents:UIControlEventValueChanged];
         _tableView.refreshControl = _refreshControl;
 
-        // Stories 头部区域
-        _headerWrapper = [[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, CGRectGetWidth(frame), 104.0)];
+        // Stories 头部区域（大尺寸头像，无底部分隔线）
+        _headerWrapper = [[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, CGRectGetWidth(frame), 116.0)];
         UICollectionViewFlowLayout *fl = [[UICollectionViewFlowLayout alloc] init];
         fl.scrollDirection = UICollectionViewScrollDirectionHorizontal;
-        fl.itemSize = CGSizeMake(78.0, 94.0);
+        fl.itemSize = CGSizeMake(88.0, 110.0);
         fl.minimumLineSpacing = 8.0;
-        fl.sectionInset = UIEdgeInsetsMake(4.0, 12.0, 4.0, 12.0);
-        _storiesView = [[UICollectionView alloc] initWithFrame:CGRectMake(0.0, 0.0, CGRectGetWidth(frame), 102.0) collectionViewLayout:fl];
+        fl.sectionInset = UIEdgeInsetsMake(2.0, 12.0, 4.0, 12.0);
+        _storiesView = [[UICollectionView alloc] initWithFrame:CGRectMake(0.0, 0.0, CGRectGetWidth(frame), 114.0) collectionViewLayout:fl];
         _storiesView.backgroundColor = UIColor.clearColor;
         _storiesView.showsHorizontalScrollIndicator = NO;
         _storiesView.dataSource = self;
@@ -816,10 +1007,11 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
         [_headerWrapper addSubview:_storiesView];
 
         _storiesSep = [[UIView alloc] init];
+        _storiesSep.hidden = YES;
         [_headerWrapper addSubview:_storiesSep];
         _tableView.tableHeaderView = _headerWrapper;
 
-        // 顶部渐进模糊 + Instagram 导航栏（+ / Instagram ▾ / ♡）
+        // 顶部渐进模糊 + Instagram 导航栏（矢量 + / Instagram Sans 字标 / 矢量心形 + 红点）
         _topBlurView = [[DKInstagramVariableBlurView alloc] initWithFrame:CGRectZero];
         _topBlurView.direction = DKInstagramBlurDirectionTopToBottom;
         _topBlurView.blurRadius = 20.0;
@@ -832,25 +1024,24 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
         [self addSubview:_navBarView];
 
         _plusBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-        [_plusBtn setTitle:@"＋" forState:UIControlStateNormal];
-        _plusBtn.titleLabel.font = [UIFont systemFontOfSize:26.0 weight:UIFontWeightLight];
+        [_plusBtn setImage:DKInsHomeRenderPlusIcon() forState:UIControlStateNormal];
         [_plusBtn addTarget:self action:@selector(handlePlusTap) forControlEvents:UIControlEventTouchUpInside];
         [_navBarView addSubview:_plusBtn];
 
         _titleBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-        _titleBtn.titleLabel.font = [UIFont systemFontOfSize:22.0 weight:UIFontWeightBold];
         [_titleBtn addTarget:self action:@selector(handleSourceMenuTap) forControlEvents:UIControlEventTouchUpInside];
         [_navBarView addSubview:_titleBtn];
 
         _notifyBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-        [_notifyBtn setTitle:@"♡" forState:UIControlStateNormal];
-        _notifyBtn.titleLabel.font = [UIFont systemFontOfSize:24.0 weight:UIFontWeightRegular];
+        [_notifyBtn setImage:DKInsHomeRenderTemplateIcon(DKInstagramIconKindLike, 24.0) forState:UIControlStateNormal];
         [_notifyBtn addTarget:self action:@selector(handleNotifyTap) forControlEvents:UIControlEventTouchUpInside];
         [_navBarView addSubview:_notifyBtn];
 
         _notifyDot = [[UIView alloc] init];
         _notifyDot.backgroundColor = [UIColor colorWithRed:1.0 green:48.0 / 255.0 blue:64.0 / 255.0 alpha:1.0];
-        _notifyDot.layer.cornerRadius = 3.5;
+        _notifyDot.layer.cornerRadius = 4.25;
+        _notifyDot.layer.borderWidth = 1.6;
+        _notifyDot.userInteractionEnabled = NO;
         _notifyDot.hidden = YES;
         [_notifyBtn addSubview:_notifyDot];
 
@@ -902,25 +1093,41 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
 }
 
 - (void)updateNavTitle {
-    NSString *title = @"Instagram ▾";
-    if (_currentSource == DKInsHomeFeedSourceFollowing) title = @"已关注 ▾";
-    else if (_currentSource == DKInsHomeFeedSourceFriends) title = @"朋友 ▾";
-    [_titleBtn setTitle:title forState:UIControlStateNormal];
+    BOOL dark = [self isDarkMode];
+    UIColor *ink = dark ? UIColor.whiteColor : [UIColor colorWithWhite:0.06 alpha:1.0];
+    NSString *title = @"Instagram";
+    UIFont *font = DKInsHomeWordmarkFont();
+    CGFloat kern = -0.55;
+    if (_currentSource == DKInsHomeFeedSourceFollowing) {
+        title = @"已关注";
+        font = [UIFont systemFontOfSize:20.0 weight:UIFontWeightBold];
+        kern = 0.0;
+    } else if (_currentSource == DKInsHomeFeedSourceFriends) {
+        title = @"朋友";
+        font = [UIFont systemFontOfSize:20.0 weight:UIFontWeightBold];
+        kern = 0.0;
+    }
+    NSAttributedString *att = [[NSAttributedString alloc] initWithString:title attributes:@{
+        NSFontAttributeName: font,
+        NSForegroundColorAttributeName: ink,
+        NSKernAttributeName: @(kern),
+    }];
+    [_titleBtn setAttributedTitle:att forState:UIControlStateNormal];
 }
 
 - (void)refreshAppearanceAndLayout {
     BOOL dark = [self isDarkMode];
     UIColor *bg = dark ? UIColor.blackColor : UIColor.whiteColor;
-    UIColor *ink = dark ? UIColor.whiteColor : [UIColor colorWithWhite:0.08 alpha:1.0];
+    UIColor *ink = dark ? UIColor.whiteColor : [UIColor colorWithWhite:0.06 alpha:1.0];
     self.backgroundColor = bg;
     _tableView.backgroundColor = bg;
     _topBlurView.tintColorOverride = bg;
-    _topBlurView.tintMaxAlpha = dark ? 0.72 : 0.78;
-    [_plusBtn setTitleColor:ink forState:UIControlStateNormal];
-    [_titleBtn setTitleColor:ink forState:UIControlStateNormal];
-    [_notifyBtn setTitleColor:ink forState:UIControlStateNormal];
-    _storiesSep.backgroundColor = dark ? [UIColor colorWithWhite:1.0 alpha:0.09] : [UIColor colorWithWhite:0.0 alpha:0.07];
+    _topBlurView.tintMaxAlpha = dark ? 0.88 : 0.92;
+    _plusBtn.tintColor = ink;
+    _notifyBtn.tintColor = ink;
+    _notifyDot.layer.borderColor = bg.CGColor;
     _notifyDot.hidden = (DKInsDirectUnreadBadgeValue() == nil);
+    [self updateNavTitle];
     [self setNeedsLayout];
 }
 
@@ -950,18 +1157,17 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
     }
 
     if (fabs(CGRectGetWidth(_headerWrapper.frame) - w) > 0.5) {
-        _headerWrapper.frame = CGRectMake(0.0, 0.0, w, 104.0);
+        _headerWrapper.frame = CGRectMake(0.0, 0.0, w, 116.0);
         _tableView.tableHeaderView = _headerWrapper;
     }
-    _storiesView.frame = CGRectMake(0.0, 0.0, w, 102.0);
-    _storiesSep.frame = CGRectMake(0.0, 103.5, w, 0.5);
+    _storiesView.frame = CGRectMake(0.0, 0.0, w, 114.0);
 
     _topBlurView.frame = CGRectMake(0.0, 0.0, w, topInset + 14.0);
     _navBarView.frame = CGRectMake(0.0, topSafe, w, navH);
     _plusBtn.frame = CGRectMake(10.0, 0.0, 44.0, navH);
     _titleBtn.frame = CGRectMake(64.0, 0.0, w - 128.0, navH);
     _notifyBtn.frame = CGRectMake(w - 54.0, 0.0, 44.0, navH);
-    _notifyDot.frame = CGRectMake(28.0, 10.0, 7.0, 7.0);
+    _notifyDot.frame = CGRectMake(27.5, 9.5, 8.5, 8.5);
     _spinner.center = CGPointMake(w * 0.5, topInset + 180.0);
 }
 
@@ -1361,6 +1567,7 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
         DKInstagramHomeOverlayView *s = weakSelf;
         [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
         item.reposted = !item.reposted;
+        item.repostCount = MAX(0, item.repostCount + (item.reposted ? 1 : -1));
         DKInstagramSetLocallyReposted(item.itemID, item.reposted);
         [weakCell configureWithPost:item dark:[s isDarkMode] muted:s ? s->_muted : YES];
         if (s.window) {
@@ -1370,6 +1577,7 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
                                                        onUndo:item.reposted ? ^{
                 DKInstagramHomeOverlayView *s2 = weakSelf;
                 item.reposted = NO;
+                item.repostCount = MAX(0, item.repostCount - 1);
                 DKInstagramSetLocallyReposted(item.itemID, NO);
                 [weakCell configureWithPost:item dark:[s2 isDarkMode] muted:s2 ? s2->_muted : YES];
             } : nil];
@@ -1403,7 +1611,7 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
         s->_sharedPlayer.muted = s->_muted;
         for (UITableViewCell *vc in s->_tableView.visibleCells) {
             if ([vc isKindOfClass:DKInsHomePostCell.class]) {
-                [((DKInsHomePostCell *)vc).mutePillButton setTitle:(s->_muted ? @"🔇" : @"🔊") forState:UIControlStateNormal];
+                [(DKInsHomePostCell *)vc updateMutedState:s->_muted];
             }
         }
     };

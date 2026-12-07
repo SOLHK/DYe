@@ -108,6 +108,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
             DKRow(DKKeyTopBarSearchMode, @"ic_videosearch_outlined_20"),
             DKRow(DKKeyTopChannels, @"ic_doublearrowup_outlined_20"),
             DKRow(DKKeyTopBarAlpha, @"ic_eyeslash_outlined_20"),
+            DKRow(DKKeyTopBarHideUntilPaused, @"ic_eyeslash_outlined_20"),
             DKRow(DKKeyHideFollowLiveCapsule, @"ic_tv_outlined_20"),
         ]),
         DKSection(@"未读红点", @[
@@ -333,6 +334,12 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyPlayerMuteRemember, @"ic_clock_outlined_20"),
                 ]),
             ]),
+        ]),
+        DKSectionWithFooter(@"Dock 栏尺寸与物理", @"控制底部 Dock 栏物理引擎以及整体大小、长度（宽）与高度（高）百分比调节（10%–250%），Instagram 风格、悬浮液态玻璃与抖音原生底栏均生效。", @[
+            DKRow(DKKeyDockPhysicsDisabled, @"ic_switch_outlined"),
+            DKRow(DKKeyDockScalePercent, @"ic_zoomout_outlined_20"),
+            DKRow(DKKeyDockLengthPercent, @"ic_zoomoutrectangle_outlined"),
+            DKRow(DKKeyDockHeightPercent, @"ic_doublearrowup_outlined_20"),
         ]),
         DKSection(@"底栏图标", @[
             DKRow(DKKeyBottomBar, @"ic_module_outlined_20"),

@@ -45,18 +45,18 @@ void DKInstagramSaveSelfNote(NSString *noteText) {
 
         _pillView = [[UIView alloc] init];
         _pillView.userInteractionEnabled = NO;
-        _pillView.layer.cornerRadius = 13.0;
+        _pillView.layer.cornerRadius = 15.0;
         if (@available(iOS 13.0, *)) {
             _pillView.layer.cornerCurve = kCACornerCurveContinuous;
         }
         _pillView.layer.shadowColor = UIColor.blackColor.CGColor;
-        _pillView.layer.shadowOpacity = 0.14f;
-        _pillView.layer.shadowRadius = 6.0;
+        _pillView.layer.shadowOpacity = 0.11f;
+        _pillView.layer.shadowRadius = 8.0;
         _pillView.layer.shadowOffset = CGSizeMake(0.0, 2.0);
         [self addSubview:_pillView];
 
         _label = [[UILabel alloc] init];
-        _label.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightMedium];
+        _label.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightRegular];
         _label.numberOfLines = 2;
         _label.textAlignment = NSTextAlignmentCenter;
         _label.userInteractionEnabled = NO;
@@ -64,12 +64,20 @@ void DKInstagramSaveSelfNote(NSString *noteText) {
 
         _dotLarge = [[UIView alloc] init];
         _dotLarge.userInteractionEnabled = NO;
-        _dotLarge.layer.cornerRadius = 3.5;
+        _dotLarge.layer.cornerRadius = 4.0;
+        _dotLarge.layer.shadowColor = UIColor.blackColor.CGColor;
+        _dotLarge.layer.shadowOpacity = 0.08f;
+        _dotLarge.layer.shadowRadius = 2.0;
+        _dotLarge.layer.shadowOffset = CGSizeMake(0.0, 1.0);
         [self addSubview:_dotLarge];
 
         _dotSmall = [[UIView alloc] init];
         _dotSmall.userInteractionEnabled = NO;
-        _dotSmall.layer.cornerRadius = 2.0;
+        _dotSmall.layer.cornerRadius = 2.25;
+        _dotSmall.layer.shadowColor = UIColor.blackColor.CGColor;
+        _dotSmall.layer.shadowOpacity = 0.08f;
+        _dotSmall.layer.shadowRadius = 1.5;
+        _dotSmall.layer.shadowOffset = CGSizeMake(0.0, 0.5);
         [self addSubview:_dotSmall];
 
         [self refreshAppearance];
@@ -100,17 +108,18 @@ void DKInstagramSaveSelfNote(NSString *noteText) {
     _label.text = hasNote ? _noteText : _placeholderText;
 
     UIColor *bg = _darkTheme
-        ? [UIColor colorWithRed:38.0 / 255.0 green:38.0 / 255.0 blue:42.0 / 255.0 alpha:0.96]
-        : [UIColor colorWithWhite:1.0 alpha:0.98];
+        ? [UIColor colorWithRed:38.0 / 255.0 green:38.0 / 255.0 blue:42.0 / 255.0 alpha:0.98]
+        : [UIColor colorWithWhite:1.0 alpha:0.99];
     UIColor *border = _darkTheme
-        ? [UIColor colorWithWhite:1.0 alpha:0.12]
-        : [UIColor colorWithWhite:0.0 alpha:0.08];
+        ? [UIColor colorWithWhite:1.0 alpha:0.10]
+        : [UIColor colorWithWhite:0.0 alpha:0.04];
     UIColor *fg = hasNote
         ? (_darkTheme ? UIColor.whiteColor : [UIColor colorWithWhite:0.08 alpha:1.0])
-        : (_darkTheme ? [UIColor colorWithWhite:0.62 alpha:1.0] : [UIColor colorWithWhite:0.48 alpha:1.0]);
+        : (_darkTheme ? [UIColor colorWithWhite:0.62 alpha:1.0] : [UIColor colorWithWhite:0.52 alpha:1.0]);
 
+    _label.font = [UIFont systemFontOfSize:11.0 weight:(hasNote ? UIFontWeightMedium : UIFontWeightRegular)];
     _pillView.backgroundColor = bg;
-    _pillView.layer.borderWidth = 0.5;
+    _pillView.layer.borderWidth = _darkTheme ? 0.5 : 0.0;
     _pillView.layer.borderColor = border.CGColor;
     _label.textColor = fg;
     _dotLarge.backgroundColor = bg;
@@ -118,11 +127,11 @@ void DKInstagramSaveSelfNote(NSString *noteText) {
 }
 
 - (CGSize)preferredBubbleSizeWithMaxWidth:(CGFloat)maxWidth {
-    CGFloat capW = MAX(66.0, maxWidth);
-    CGSize textSz = [_label sizeThatFits:CGSizeMake(capW - 18.0, 32.0)];
-    CGFloat pillW = MAX(62.0, MIN(capW, ceil(textSz.width) + 18.0));
-    CGFloat pillH = MAX(26.0, MIN(38.0, ceil(textSz.height) + 10.0));
-    return CGSizeMake(pillW, pillH + 9.0);
+    CGFloat capW = MAX(68.0, maxWidth);
+    CGSize textSz = [_label sizeThatFits:CGSizeMake(capW - 20.0, 34.0)];
+    CGFloat pillW = MAX(66.0, MIN(capW, ceil(textSz.width) + 20.0));
+    CGFloat pillH = MAX(28.0, MIN(42.0, ceil(textSz.height) + 12.0));
+    return CGSizeMake(pillW, pillH + 10.0);
 }
 
 - (void)layoutSubviews {
@@ -131,13 +140,13 @@ void DKInstagramSaveSelfNote(NSString *noteText) {
     CGFloat h = CGRectGetHeight(self.bounds);
     if (w <= 4.0 || h <= 10.0) return;
 
-    CGFloat pillH = MAX(22.0, h - 9.0);
+    CGFloat pillH = MAX(24.0, h - 10.0);
     _pillView.frame = CGRectMake(0.0, 0.0, w, pillH);
-    _pillView.layer.cornerRadius = MIN(14.0, pillH * 0.46);
-    _label.frame = CGRectInset(_pillView.bounds, 8.0, 3.0);
+    _pillView.layer.cornerRadius = MIN(16.0, pillH * 0.46);
+    _label.frame = CGRectInset(_pillView.bounds, 9.0, 4.0);
 
-    _dotLarge.frame = CGRectMake(14.0, pillH - 2.0, 7.0, 7.0);
-    _dotSmall.frame = CGRectMake(19.0, pillH + 5.0, 4.0, 4.0);
+    _dotLarge.frame = CGRectMake(14.0, pillH - 2.5, 8.0, 8.0);
+    _dotSmall.frame = CGRectMake(21.0, pillH + 5.5, 4.5, 4.5);
 }
 
 - (void)setHighlighted:(BOOL)highlighted {

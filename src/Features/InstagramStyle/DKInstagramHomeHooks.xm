@@ -17,9 +17,24 @@
 
 #import <objc/runtime.h>
 
+@interface AWEFeedRootViewController : UIViewController
+@end
+
 static __weak AWEFeedContainerViewController *gDKInsHomeHostVC = nil;
 static DKInstagramHomeOverlayView *gDKInsHomeOverlay = nil;
 static BOOL gDKInsHomeVisible = NO;
+
+static void DKInsHomeUpdateStatusBar(void) {
+    UIViewController *cur = gDKInsHomeHostVC;
+    while (cur) {
+        [cur setNeedsStatusBarAppearanceUpdate];
+        cur = cur.parentViewController;
+    }
+    UIWindow *win = gDKInsHomeHostVC.viewIfLoaded.window ?: gDKInsHomeOverlay.window;
+    if (win.rootViewController) {
+        [win.rootViewController setNeedsStatusBarAppearanceUpdate];
+    }
+}
 
 BOOL DKInstagramHomeFeedIsVisible(void) {
     return DKInstagramHomeFeedActive() && gDKInsHomeVisible && gDKInsHomeOverlay && !gDKInsHomeOverlay.isHidden;
@@ -55,6 +70,7 @@ static void DKInsHomeMountIfNeeded(void) {
             gDKInsHomeOverlay = nil;
         }
         gDKInsHomeVisible = NO;
+        DKInsHomeUpdateStatusBar();
         return;
     }
 
@@ -64,6 +80,7 @@ static void DKInsHomeMountIfNeeded(void) {
             gDKInsHomeOverlay.feedActive = NO;
             gDKInsHomeOverlay.hidden = YES;
         }
+        DKInsHomeUpdateStatusBar();
         return;
     }
 
@@ -82,6 +99,7 @@ static void DKInsHomeMountIfNeeded(void) {
     gDKInsHomeOverlay.hidden = NO;
     gDKInsHomeOverlay.feedActive = YES;
     [gDKInsHomeOverlay refreshAppearanceAndLayout];
+    DKInsHomeUpdateStatusBar();
     DKInsHomePauseUnderlyingReelsPlayers(hostView);
     [gDKInsHomeOverlay loadIfNeededOrRefresh:NO];
 }
@@ -180,8 +198,37 @@ void DKInstagramHomeFeedRefresh(void) {
         DKInsHomeMountIfNeeded();
         [gDKInsHomeOverlay resumeInlinePlaybackIfVisible];
     }
+    DKInsHomeUpdateStatusBar();
 }
 
+- (UIStatusBarStyle)preferredStatusBarStyle {
+    if (!DKInstagramHomeFeedIsVisible()) return %orig;
+    BOOL dark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    return dark ? UIStatusBarStyleLightContent : UIStatusBarStyleDarkContent;
+}
+
+- (UIViewController *)childViewControllerForStatusBarStyle {
+    if (DKInstagramHomeFeedIsVisible()) return nil;
+    return %orig;
+}
+
+%end
+
+%group DKInsHomeRootVCHooks
+%hook AWEFeedRootViewController
+
+- (UIStatusBarStyle)preferredStatusBarStyle {
+    if (!DKInstagramHomeFeedIsVisible()) return %orig;
+    BOOL dark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    return dark ? UIStatusBarStyleLightContent : UIStatusBarStyleDarkContent;
+}
+
+- (UIViewController *)childViewControllerForStatusBarStyle {
+    if (DKInstagramHomeFeedIsVisible()) return nil;
+    return %orig;
+}
+
+%end
 %end
 
 %hook AWEPlayVideoViewController
@@ -210,6 +257,9 @@ void DKInstagramHomeFeedRefresh(void) {
 
 %ctor {
     %init;
+    if (NSClassFromString(@"AWEFeedRootViewController")) {
+        %init(DKInsHomeRootVCHooks);
+    }
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillResignActiveNotification
                                                     object:nil
                                                      queue:NSOperationQueue.mainQueue

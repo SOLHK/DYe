@@ -5,6 +5,7 @@
 
 #import "DouyinHeaders.h"
 #import "DKDoubleColumnFeed.h"
+#import "DKInstagramStyle.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
 #import "DKTopBarAlpha.h"
@@ -93,5 +94,14 @@ static AWESettingItemModel *DKTopBarGlassSizeItem(NSString *key, NSString *title
         return DKSettingsWithInfo(item,
             @"同时调整首页顶栏左侧栏入口、全部频道与搜索图标的透明度；打开评论区时右上角的搜索图标一并生效。"
             @"透明后仍可点击。");
+    });
+    DKSettingsRegister(DKKeyTopBarHideUntilPaused, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyTopBarHideUntilPaused, @"默认隐藏顶部按钮（暂停时显示）",
+            @"开启后视频播放期间默认隐藏顶部按钮与导航栏，仅点击暂停视频时自动显现，继续播放或切换视频后再次隐藏（原生模式、液态玻璃与 Instagram风均生效）。");
+        DKSettingsOnChange(item, ^{
+            DKTopBarPauseVisibilityRefresh();
+            DKInstagramStyleRefresh();
+        });
+        return item;
     });
 }

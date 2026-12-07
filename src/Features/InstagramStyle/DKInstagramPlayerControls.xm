@@ -19,6 +19,7 @@
 #import "DKKeys.h"
 #import "DKSmartClean.h"
 #import "DKSmartCleanChrome.h"
+#import "DKTopBarAlpha.h"
 #import "DKUtils.h"
 #import "DKVideoFullscreen.h"
 #import "DKVideoQualityRuntime.h"
@@ -712,6 +713,20 @@ static DKInstagramPlayerControlsView *DKInsEnsureControlsOverlay(UIViewControlle
     return overlay;
 }
 
+static BOOL DKInsViewIsVisibleInViewport(UIView *view) {
+    UIWindow *window = view.window;
+    if (!window || view.isHidden || view.alpha <= 0.01 || CGRectIsEmpty(view.bounds)) return NO;
+    CGRect inWin = [view convertRect:view.bounds toView:window];
+    CGRect inter = CGRectIntersection(inWin, window.bounds);
+    return !CGRectIsEmpty(inter) && CGRectGetHeight(inter) >= 24.0;
+}
+
+static void DKInsNotifyPauseStateFallbackIfVisible(UIView *view, BOOL paused, BOOL animated) {
+    if (DKInsViewIsVisibleInViewport(view)) {
+        DKTopBarPauseVisibilitySetPaused(paused, animated);
+    }
+}
+
 static void DKInsSyncControlsForInteraction(UIViewController *interactionVC, id hintPlayer,
                                             BOOL hasExplicitPause, BOOL explicitPaused, BOOL animated) {
     if (!NSThread.isMainThread) {
@@ -725,6 +740,16 @@ static void DKInsSyncControlsForInteraction(UIViewController *interactionVC, id 
     gDKMuteState.muteButtonEnabled = DKPlayerMuteButtonEnabled() ? 1 : 0;
     gDKMuteState.rememberMute = DKPlayerMuteRememberEnabled() ? 1 : 0;
 
+    // 无论 INS 播放按钮与静音按钮是否开启，均同步当前可见视频的真实暂停态至「暂停时显示顶部按钮」开关。
+    BOOL visibleOnScreen = DKInsInteractionIsVisibleInViewport(interactionVC);
+    if (visibleOnScreen && !DKCommentFullPanelOnScreen()) {
+        BOOL knownPause = NO;
+        BOOL realPause = DKInsReadUserPausedState(interactionVC, hintPlayer, &knownPause);
+        BOOL resolvedPaused = hasExplicitPause ? explicitPaused : (knownPause ? realPause : NO);
+        objc_setAssociatedObject(interactionVC, &kDKInsCellUserPausedKey, @(resolvedPaused), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKTopBarPauseVisibilitySetPaused(resolvedPaused, animated);
+    }
+
     DKInstagramPlayerControlsView *overlay = DKInsEnsureControlsOverlay(interactionVC);
     if (!overlay) return;
 
@@ -732,7 +757,6 @@ static void DKInsSyncControlsForInteraction(UIViewController *interactionVC, id 
     DKInsSuppressNativePauseIcons(interactionVC, DKInstagramPlayerControlsActive());
 
     // 离屏预加载 cell 或已被滑走的旧 cell 绝不允许篡改全局活跃播放态或把播放按钮留在屏上
-    BOOL visibleOnScreen = DKInsInteractionIsVisibleInViewport(interactionVC);
     if (!visibleOnScreen) {
         if (!hasExplicitPause || !explicitPaused) {
             objc_setAssociatedObject(interactionVC, &kDKInsCellUserPausedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -969,6 +993,8 @@ NSString *DKInstagramPlayerControlsStatus(void) {
     if (inter) {
         objc_setAssociatedObject(inter, &kDKInsCellUserPausedKey, @(paused), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         DKInsSyncControlsForInteraction(inter, nil, YES, paused, YES);
+    } else {
+        DKInsNotifyPauseStateFallbackIfVisible(self, paused, YES);
     }
 }
 
@@ -981,6 +1007,8 @@ NSString *DKInstagramPlayerControlsStatus(void) {
     if (inter) {
         objc_setAssociatedObject(inter, &kDKInsCellUserPausedKey, @(paused), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         DKInsSyncControlsForInteraction(inter, nil, YES, paused, YES);
+    } else {
+        DKInsNotifyPauseStateFallbackIfVisible(self, paused, YES);
     }
 }
 
@@ -993,6 +1021,8 @@ NSString *DKInstagramPlayerControlsStatus(void) {
     if (inter) {
         objc_setAssociatedObject(inter, &kDKInsCellUserPausedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         DKInsSyncControlsForInteraction(inter, nil, YES, NO, YES);
+    } else {
+        DKInsNotifyPauseStateFallbackIfVisible(self, NO, YES);
     }
 }
 
@@ -1005,6 +1035,8 @@ NSString *DKInstagramPlayerControlsStatus(void) {
     if (inter) {
         objc_setAssociatedObject(inter, &kDKInsCellUserPausedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         DKInsSyncControlsForInteraction(inter, nil, YES, NO, NO);
+    } else {
+        DKInsNotifyPauseStateFallbackIfVisible(self, NO, NO);
     }
 }
 
@@ -1029,6 +1061,8 @@ NSString *DKInstagramPlayerControlsStatus(void) {
     if (inter) {
         objc_setAssociatedObject(inter, &kDKInsCellUserPausedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         DKInsSyncControlsForInteraction(inter, self, YES, YES, YES);
+    } else if (self.isViewLoaded) {
+        DKInsNotifyPauseStateFallbackIfVisible(self.view, YES, YES);
     }
 }
 
@@ -1040,6 +1074,8 @@ NSString *DKInstagramPlayerControlsStatus(void) {
     if (inter) {
         objc_setAssociatedObject(inter, &kDKInsCellUserPausedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         DKInsSyncControlsForInteraction(inter, self, YES, NO, YES);
+    } else if (self.isViewLoaded) {
+        DKInsNotifyPauseStateFallbackIfVisible(self.view, NO, YES);
     }
 }
 
@@ -1051,6 +1087,8 @@ NSString *DKInstagramPlayerControlsStatus(void) {
     if (inter) {
         objc_setAssociatedObject(inter, &kDKInsCellUserPausedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         DKInsSyncControlsForInteraction(inter, self, YES, NO, NO);
+    } else if (self.isViewLoaded) {
+        DKInsNotifyPauseStateFallbackIfVisible(self.view, NO, NO);
     }
 }
 
@@ -1074,6 +1112,8 @@ NSString *DKInstagramPlayerControlsStatus(void) {
     if (inter) {
         objc_setAssociatedObject(inter, &kDKInsCellUserPausedKey, @(paused), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         DKInsSyncControlsForInteraction(inter, self, YES, paused, YES);
+    } else if (self.isViewLoaded) {
+        DKInsNotifyPauseStateFallbackIfVisible(self.view, paused, YES);
     }
 }
 
@@ -1085,6 +1125,8 @@ NSString *DKInstagramPlayerControlsStatus(void) {
     if (inter) {
         objc_setAssociatedObject(inter, &kDKInsCellUserPausedKey, @(paused), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         DKInsSyncControlsForInteraction(inter, self, YES, paused, YES);
+    } else if (self.isViewLoaded) {
+        DKInsNotifyPauseStateFallbackIfVisible(self.view, paused, YES);
     }
 }
 
@@ -1096,6 +1138,8 @@ NSString *DKInstagramPlayerControlsStatus(void) {
     if (inter) {
         objc_setAssociatedObject(inter, &kDKInsCellUserPausedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         DKInsSyncControlsForInteraction(inter, self, YES, NO, YES);
+    } else if (self.isViewLoaded) {
+        DKInsNotifyPauseStateFallbackIfVisible(self.view, NO, YES);
     }
 }
 
@@ -1108,6 +1152,8 @@ NSString *DKInstagramPlayerControlsStatus(void) {
     if (inter) {
         objc_setAssociatedObject(inter, &kDKInsCellUserPausedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         DKInsSyncControlsForInteraction(inter, self, YES, NO, YES);
+    } else if (self.isViewLoaded) {
+        DKInsNotifyPauseStateFallbackIfVisible(self.view, NO, YES);
     }
 }
 

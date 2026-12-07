@@ -5,6 +5,7 @@
 //
 
 #import "DKTabBarCollapse.h"
+#import "DKTabBarAppearance.h"
 #import "DKFeedHorizontalWake.h"
 #import "DKInstagramStyle.h"
 #import "DKInstagramPlayerControls.h"
@@ -632,7 +633,7 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
     UIGestureRecognizerState state = pan.state;
     DKTabBarCollapseSide side = DKTabBarCollapseCurrentSide();
     DKTopBarCollapseMode topMode = DKTopBarCollapseResolvedMode();
-    BOOL wantDock = DKTabBarCollapseUsesFeedMotion(side);
+    BOOL wantDock = DKDockPhysicsEnabled() && DKTabBarCollapseUsesFeedMotion(side);
     BOOL wantTop = (topMode != DKTopBarCollapseModeOff);
     BOOL wantAny = wantDock || wantTop;
     // 清理陈旧的跨页/后台挂起残留手势，防止阻塞当前视频表的首次滑动。
@@ -993,6 +994,7 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
         [self handlePageFeedPan:pan side:side];
         return;
     }
+    if (!DKDockPhysicsEnabled()) return;
     if (pan.state == UIGestureRecognizerStateBegan) _fired = NO;
     BOOL ended = pan.state == UIGestureRecognizerStateEnded;
     if ((pan.state != UIGestureRecognizerStateChanged && !ended) || _fired) return;

@@ -35,20 +35,21 @@ static const char *const kDKInsCommentPath =
     "M19.49 16.33 A8.65 8.65 0 1 0 16.33 19.49 "
     "L20.31 20.62 Q20.75 20.75 20.62 20.31 Z";
 
-// 3. Repost 转发双循环箭头（参考图二右侧第三键：左支向上折右 + 右支向下折左，对称箭头尖）
+// 3. Repost 转发双循环箭头（1:1 复刻 Instagram 图六/图九：左支向上箭头+左下圆弧右折，右支向下箭头+右上圆弧左折）
 static const char *const kDKInsRepostMainPath =
-    "M7.10 15.30 V8.20 A2.70 2.70 0 0 1 9.80 5.50 H14.90 "
-    "M16.90 8.70 V15.80 A2.70 2.70 0 0 1 14.20 18.50 H9.10";
+    "M6.80 6.20 V15.20 A2.80 2.80 0 0 0 9.60 18.00 H13.40 "
+    "M17.20 17.80 V8.80 A2.80 2.80 0 0 0 14.40 6.00 H10.60";
 static const char *const kDKInsRepostArrowsPath =
-    "M4.55 12.85 L7.10 15.40 L9.65 12.85 "
-    "M19.45 11.15 L16.90 8.60 L14.35 11.15";
+    "M4.10 8.90 L6.80 6.20 L9.50 8.90 "
+    "M14.50 15.10 L17.20 17.80 L19.90 15.10";
 
-// 4. Share 分享纸飞机（与 Instagram 底栏纸飞机同源：40° 飞行轴、顶部 +15° 上扬、柔和微圆角）
+// 4. Share 分享纸飞机（1:1 复刻新版 Instagram 图六/图九：平直上边 + 圆钝底尾 + 内收折痕）
 static const char *const kDKInsShareOuterPath =
-    "M20.04 3.76 Q21.10 3.47 20.63 4.47 L13.58 19.44 Q13.06 20.53 12.84 19.34 "
-    "L11.48 12.05 Q11.40 11.61 10.98 11.45 L4.03 8.85 Q2.90 8.42 4.07 8.10 Z";
+    "M4.05 3.85 H19.95 C21.50 3.85 22.45 5.55 21.65 6.88 L14.08 19.65 "
+    "C13.15 21.22 10.78 20.90 10.30 19.12 L8.65 12.80 C8.52 12.33 8.26 11.91 7.89 11.60 "
+    "L2.82 7.22 C1.62 6.18 2.35 3.85 4.05 3.85 Z";
 static const char *const kDKInsShareCreasePath =
-    "M11.40 11.61 L20.50 3.97";
+    "M8.60 12.15 L15.50 8.15";
 
 // 5. Save 收藏书签
 static const char *const kDKInsBookmarkPath =
@@ -57,9 +58,9 @@ static const char *const kDKInsBookmarkPath =
     "C12.15 15.38 11.85 15.38 11.64 15.55 L5.55 20.63 "
     "C5.18 20.92 4.65 20.66 4.65 20.20 V5.25 A1.9 1.9 0 0 1 6.55 3.35 Z";
 
-// 6. More 更多选项（Instagram Reels 第六键：上长下短双白圆角横杠 =）
+// 6. More 更多选项（Instagram Reels / 首页卡片 1:1 上长下短双圆角横杠 =）
 static const char *const kDKInsMorePath =
-    "M4.90 9.10 H19.10 M4.90 14.90 H14.80";
+    "M4.60 9.00 H19.40 M4.60 15.00 H13.80";
 
 #pragma mark - 底部五栏 24×24 矢量路径（Home / Reels / Direct / Search / Profile，1:1 对齐新版 Instagram 底栏）
 

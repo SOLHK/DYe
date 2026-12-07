@@ -4,6 +4,8 @@
 //
 
 #import "DKInstagramStyle.h"
+#import "DKGlassTabBar.h"
+#import "DKProgressOffset.h"
 #import "DKTabBarAppearance.h"
 #import "DKTabBarIcons.h"
 #import "DKPlusIcon.h"
@@ -127,6 +129,44 @@ static void DKTabIconSettingsCellApply(AWESettingsTableViewCell *cell) {
             @"开启后关闭底部导航栏点击与切栏时的震动反馈（Instagram 风格五栏底栏、悬浮液态玻璃底栏与抖音原生底栏均生效），不影响点赞、关注等其他按钮震动。");
         DKSettingsOnChange(item, ^{ DKInstagramDockRefresh(); });
         return item;
+    });
+
+    dispatch_block_t refreshAllDocks = ^{
+        DKInstagramDockRefresh();
+        DKGlassTabBarRefresh();
+        DKTabBarAppearanceRefresh();
+        DKProgressOffsetRefreshDock();
+    };
+
+    DKSettingsRegister(DKKeyDockPhysicsDisabled, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeInvertedSwitch(DKKeyDockPhysicsDisabled, @"底栏物理引擎",
+            @"控制底部 Dock 栏的拖拽弹性、液态果冻形变与滑动收缩物理引擎（Instagram 风格与悬浮玻璃底栏均生效）。关闭后底栏立即归位并彻底停用物理引擎。");
+        DKSettingsOnChange(item, refreshAllDocks);
+        return item;
+    });
+
+    DKSettingsRegister(DKKeyDockScalePercent, ^AWESettingItemModel *{
+        return DKMakeRangeSlider(DKKeyDockScalePercent, @"Dock 整体大小",
+            @"按百分比整体缩放底部 Dock 栏（10% 极小 – 250% 极大，默认 100%）。Instagram 风格、悬浮液态玻璃与抖音原生底栏均生效。",
+            10, 250, 100, ^(__unused NSInteger value) {
+                refreshAllDocks();
+            });
+    });
+
+    DKSettingsRegister(DKKeyDockLengthPercent, ^AWESettingItemModel *{
+        return DKMakeRangeSlider(DKKeyDockLengthPercent, @"Dock 长度（宽）",
+            @"按百分比独立调节底部 Dock 栏水平宽度（10% – 250%，默认 100%）。Instagram 风格、悬浮液态玻璃与抖音原生底栏均生效。",
+            10, 250, 100, ^(__unused NSInteger value) {
+                refreshAllDocks();
+            });
+    });
+
+    DKSettingsRegister(DKKeyDockHeightPercent, ^AWESettingItemModel *{
+        return DKMakeRangeSlider(DKKeyDockHeightPercent, @"Dock 高度（高）",
+            @"按百分比独立调节底部 Dock 栏垂直高度（10% – 250%，默认 100%）。Instagram 风格、悬浮液态玻璃与抖音原生底栏均生效。",
+            10, 250, 100, ^(__unused NSInteger value) {
+                refreshAllDocks();
+            });
     });
 
     %init;

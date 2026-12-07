@@ -40,6 +40,14 @@ NSString *DKTabBarCustomTitle(NSString *tabID);
 /// 立即按当前设置重排底栏文字、图标与拍摄按钮（两种底栏都会跟上）。
 void DKTabBarAppearanceRefresh(void);
 
+/// 底栏物理引擎是否启用（默认 YES；关闭后禁用底栏拖拽/果冻/滑动物理收缩）。
+BOOL DKDockPhysicsEnabled(void);
+
+/// 全局 Dock 百分比缩放系数（0.10–2.50，默认 1.0；分别对应整体大小、长度/宽、高度/高）。
+CGFloat DKDockScaleFactor(void);
+CGFloat DKDockLengthFactor(void);
+CGFloat DKDockHeightFactor(void);
+
 /// 当前外观状态，一段多行文字，供探针输出。
 NSString *DKTabBarAppearanceStatus(void);
 

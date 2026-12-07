@@ -173,7 +173,8 @@ static CGSize gFeedLastBarSize = {0.0, 0.0};
 static CGRect gFeedCapsuleAtRest;
 static CGRect gFeedCameraAtRest;
 static CGPoint gFeedHostAtRest;
-static CGFloat gFeedBaseScale;
+static CGFloat gFeedBaseScaleX = 1.0;
+static CGFloat gFeedBaseScaleY = 1.0;
 static CGFloat gFeedCompactCapsuleWidth;
 // 收缩底板及其在 UITabBar 内的位置，由 DKGlassPlaceCollapsePlatter 算出。
 static __weak UIView *gCollapsePlatter = nil;
@@ -1060,7 +1061,7 @@ CGFloat DKGlassPlusIconInset(void) {
         case DKPlusStyleBrand: inset = kDKPlusIconCameraInset; break;
         case DKPlusStyleDefault: break;
     }
-    return inset * DKGlassSizeFactor(DKKeyGlassTabBarPlusSize);
+    return inset * DKGlassSizeFactor(DKKeyGlassTabBarPlusSize) * DKDockScaleFactor() * DKDockHeightFactor();
 }
 
 // 拍摄圆键的图按「拍摄按钮」选项出：默认镜像抖音原图；新图标 / 新双色图标为照相机，
@@ -1922,8 +1923,8 @@ static void DKGlassApplyFeedItemsExplicit(CGFloat sx, CGFloat sy, CGFloat glyphS
         CATransform3D contents = CATransform3DMakeScale(safeGlyph / safeSx, safeGlyph / safeSy, 1);
         CGFloat baseY = hasCaption ? iconBaseY * contents.m22 : 0;
         CGFloat weight = 1 - 0.45 * MIN(1.0, fabs(part.gripX - gDockMotion.frame.originX));
-        CGFloat lagY = weight * iconMicroFollowY / MAX(0.001, safeSy * gFeedBaseScale);
-        CGFloat lagX = weight * (CGFloat)gDockMotion.frame.iconLagX / MAX(0.001, safeSx * gFeedBaseScale);
+        CGFloat lagY = weight * iconMicroFollowY / MAX(0.001, safeSy * gFeedBaseScaleY);
+        CGFloat lagX = weight * (CGFloat)gDockMotion.frame.iconLagX / MAX(0.001, safeSx * gFeedBaseScaleX);
         CGFloat top = (part.iconMidY - part.iconHalfHeight) * contents.m22 + baseY;
         CGFloat bottom = (part.iconMidY + part.iconHalfHeight) * contents.m22 + baseY;
         if (hasCaption && captionAlpha > 0.01) {
@@ -2126,8 +2127,8 @@ static void DKGlassSetMaterialTransform(DKDockLayerPose *slot, CALayer *layer, C
 static void DKGlassDeformMaterial(CGRect capsule, CGFloat sx, CGFloat sy) {
     DKDockFrame f = gDockMotion.frame;
     CGFloat h = CGRectGetHeight(capsule), w = CGRectGetWidth(gPlatter.bounds);
-    CGFloat xScale = MAX(0.001, sx * gFeedBaseScale);
-    CGFloat yScale = MAX(0.001, sy * gFeedBaseScale);
+    CGFloat xScale = MAX(0.001, sx * gFeedBaseScaleX);
+    CGFloat yScale = MAX(0.001, sy * gFeedBaseScaleY);
     CGFloat visible = MIN(1.0, MAX(0.0, (h - 8.0) / 18.0));
     CATransform3D nativeGlass = CATransform3DIdentity;
     DKDockGlassWarp warp = DKDockGlassProject(f, w, h, yScale);
@@ -2165,15 +2166,15 @@ static void DKGlassApplyFeedFrame(CGRect capsule, CGFloat sx, CGFloat sy,
                                  CGRectGetMidY(capsule) + (gFeedHostAtRest.y - pivot.y) * sy);
     CGFloat tilt = (gDockMotion.frame.progress < 0.45 && fabs(gDockMotion.frame.tiltAngle) > 1e-4)
         ? (CGFloat)(gDockMotion.frame.tiltAngle * (1.0 - gDockMotion.frame.progress)) : 0.0;
-    CGAffineTransform barTransform = (exact && fabs(gFeedBaseScale * sx - 1.0) <= 1e-9
-                                      && fabs(gFeedBaseScale * sy - 1.0) <= 1e-9 && fabs(tilt) <= 1e-5)
+    CGAffineTransform barTransform = (exact && fabs(gFeedBaseScaleX * sx - 1.0) <= 1e-9
+                                      && fabs(gFeedBaseScaleY * sy - 1.0) <= 1e-9 && fabs(tilt) <= 1e-5)
         ? CGAffineTransformIdentity
-        : CGAffineTransformRotate(CGAffineTransformMakeScale(gFeedBaseScale * sx, gFeedBaseScale * sy), tilt);
+        : CGAffineTransformRotate(CGAffineTransformMakeScale(gFeedBaseScaleX * sx, gFeedBaseScaleY * sy), tilt);
     DKGlassSetViewGeometry(gBar, barTransform, center, exact);
     DKGlassDeformMaterial(capsule, sx, sy);
     DKDisplayedDock2D pose = {
         gDockMotion.frame.progress, gDockMotion.frame.shellX, gDockMotion.frame.shellY,
-        gBar.bounds.size.width * (gFeedBaseScale * sx), center.x, center.y
+        gBar.bounds.size.width * (gFeedBaseScaleX * sx), center.x, center.y
     };
     if (!gHasDockPose || pose.width != gLastDockPose.width || pose.centerX != gLastDockPose.centerX
         || pose.centerY != gLastDockPose.centerY || pose.progress != gLastDockPose.progress
@@ -2600,7 +2601,7 @@ static void DKGlassApplyFeedMotionExact(CGFloat progress, BOOL exact) {
         : DKDockLimit(gDockMotion.frame.velocity * 0.14 + gDockMotion.frame.strain * 0.45, -1.0, 1.0);
     double liveMicro = reduceMotion ? 0.0 : DKDockLimit(gDockMotion.frame.strain * 0.85, -1.0, 1.0);
     DKTikTokDockGeometry shape = DKTikTokDockShapeLiquid(
-        width, height, gFeedCompactCapsuleWidth, camera, gap, gFeedBaseScale, bottomLimit,
+        width, height, gFeedCompactCapsuleWidth, camera, gap, gFeedBaseScaleY, bottomLimit,
         geometry + gFeedOvertravel, liveTension, 0.0, gDockMotion.frame.directionBlend,
         lightPage ? 1 : 0, reduceMotion ? 1 : 0, &optics);
     if (shape.capsuleWidth <= 0.0 || shape.capsuleHeight <= 0.0) return;
@@ -2610,7 +2611,7 @@ static void DKGlassApplyFeedMotionExact(CGFloat progress, BOOL exact) {
     if (!reduceMotion && fabs(liveMicro) > 1e-4) {
         DKTikTokLiquidOptics microOpt = DKTikTokEvaluateLiquidOptics(
             liveMicro, liveTension, geometry,
-            gFeedBaseScale, lightPage ? 1 : 0, 0);
+            gFeedBaseScaleY, lightPage ? 1 : 0, 0);
         shape.scaleX *= microOpt.scaleX;
         shape.scaleY *= microOpt.scaleY;
         shape.capsuleWidth = width * shape.scaleX;
@@ -2682,8 +2683,14 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
             BOOL hidePlus = !available || gNativeCoverActive;
             if (gPlusKey.isHidden != hidePlus) gPlusKey.hidden = hidePlus;
 
+            CGFloat dockScale = DKDockScaleFactor();
+            CGFloat dockLength = DKDockLengthFactor();
+            CGFloat dockHeight = DKDockHeightFactor();
             CGFloat capsuleScale = DKGlassSizeFactor(DKKeyGlassTabBarCapsuleHeight);
-            CGFloat plusScale = DKGlassSizeFactor(DKKeyGlassTabBarPlusSize);
+            CGFloat capsuleScaleX = capsuleScale * dockScale * dockLength;
+            CGFloat capsuleScaleY = capsuleScale * dockScale * dockHeight;
+            CGFloat plusScale = DKGlassSizeFactor(DKKeyGlassTabBarPlusSize) * dockScale * dockHeight;
+            CGFloat plusGap = kDKPlusKeyGap * dockScale;
             CGFloat length = DKGlassSizeFactor(DKKeyGlassTabBarCapsuleLength);
             NSUInteger count = gBar.items.count;
             UIView *host = DKGlassHostView();
@@ -2721,33 +2728,44 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
             CGFloat capsuleX = measured ? CGRectGetMinX(platter) : gMetrics.inset;
             // 默认几何下胶囊的底边；UITabBar 不缩放时 y 为 0，两套坐标同值。
             CGFloat bottom = gMetrics.top + gMetrics.height;
-            CGFloat capsuleWidth = capsule * capsuleScale;
+            CGFloat capsuleWidth = capsule * capsuleScaleX;
             CGFloat diameter = gMetrics.height * plusScale;
             gGeometryMeasured = capsule;
 
             // 纵向取默认胶囊带：iPad 两侧元素按钮按它排高度，不随尺寸设置变化。
-            CGFloat group = capsuleWidth + (available ? kDKPlusKeyGap + diameter : 0.0);
+            CGFloat group = capsuleWidth + (available ? plusGap + diameter : 0.0);
             CGRect groupFrame = CGRectMake((size.width - group) / 2.0, gMetrics.top, group, gMetrics.height);
             // iPad 可把玻璃组靠到左端 / 右端，两侧元素按钮随之重排（见 DKGlassPadElements.xm）。
             groupFrame.origin.x = DKGlassPadGroupLeft(douyinBar, groupFrame);
             CGFloat left = CGRectGetMinX(groupFrame);
-            CGFloat capsuleHeight = gMetrics.height * capsuleScale;
+            CGFloat capsuleHeight = gMetrics.height * capsuleScaleY;
             CGRect capsuleFrame = CGRectMake(left, bottom - capsuleHeight, capsuleWidth, capsuleHeight);
             BOOL followsFeed = DKTabBarCollapseUsesFeedMotion(gHostSide);
             gCapsuleBar = douyinBar;
             CGRect barBounds = host.bounds;
-            CGPoint center = CGPointMake(left - capsuleScale * (capsuleX - CGRectGetMidX(barBounds)),
-                                        bottom - capsuleScale * (bottom - CGRectGetMidY(barBounds)));
-            CGRect keyFrame = CGRectMake(left + capsuleWidth + kDKPlusKeyGap, bottom - diameter, diameter, diameter);
+            CGPoint center = CGPointMake(left - capsuleScaleX * (capsuleX - CGRectGetMidX(barBounds)),
+                                        bottom - capsuleScaleY * (bottom - CGRectGetMidY(barBounds)));
+            CGRect keyFrame = CGRectMake(left + capsuleWidth + plusGap, bottom - diameter, diameter, diameter);
             if (followsFeed) {
-                gFeedBaseScale = capsuleScale;
+                gFeedBaseScaleX = capsuleScaleX;
+                gFeedBaseScaleY = capsuleScaleY;
                 gFeedCapsuleAtRest = capsuleFrame;
-                if (douyinBar.window && !gNativeCoverActive) DKGlassPrepareFeedDisplayLink();
+                if (douyinBar.window && !gNativeCoverActive && DKDockPhysicsEnabled()) DKGlassPrepareFeedDisplayLink();
                 gFeedHostAtRest = center;
                 gFeedCameraAtRest = available ? keyFrame : CGRectZero;
-                CGFloat accessory = available ? (kDKPlusKeyGap * 0.78 + diameter * kDKFeedCompactHeight) : 0.0;
-                CGFloat minItemWidth = 44.0 * MIN(1.0, capsuleScale);
+                CGFloat accessory = available ? (plusGap * 0.78 + diameter * kDKFeedCompactHeight) : 0.0;
+                CGFloat minItemWidth = 44.0 * MIN(1.0, capsuleScaleX);
                 gFeedCompactCapsuleWidth = MIN(capsuleWidth, MAX(MIN(capsuleWidth, count * minItemWidth), group * kDKFeedCompactWidth - accessory));
+                if (!DKDockPhysicsEnabled()) {
+                    DKGlassPauseFeedDisplayLink();
+                    DKGlassStopSiriaiBreath();
+                    DKGlassClearTikTokOptics();
+                    gFeedFollowing = NO;
+                    gFeedCompact = NO;
+                    gFeedProgress = 0.0;
+                    if (gHostSide == DKTabBarCollapseSideSiriai) gSiriaiMaterialProgress = 0.0;
+                    DKDockMotionReset(&gDockMotion, gHostSide == DKTabBarCollapseSideSiriai, 0.0);
+                }
                 if (gHostSide == DKTabBarCollapseSideSiriai) {
                     BOOL hideLine = DKPrefBool(DKKeySiriaiHideLine);
                     if (hideLine != gSiriaiHidesLine) {
@@ -2781,8 +2799,8 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
             } else {
                 gCapsuleFrame = capsuleFrame;
                 gFeedCameraFrame = (available && !gCollapsed) ? keyFrame : CGRectZero;
-                DKGlassSetViewGeometry(host, CGAffineTransformMakeScale(capsuleScale, capsuleScale), center, YES);
-                DKGlassPlaceCollapsePlatter(collapsePlatter, size.width, left, capsuleX, capsuleScale);
+                DKGlassSetViewGeometry(host, CGAffineTransformMakeScale(capsuleScaleX, capsuleScaleY), center, YES);
+                DKGlassPlaceCollapsePlatter(collapsePlatter, size.width, left, capsuleX, capsuleScaleY);
                 DKGlassPadElementsLayout(douyinBar, groupFrame);
                 if (available && !CGRectEqualToRect(gPlusKey.frame, keyFrame)) gPlusKey.frame = keyFrame;
                 DKGlassPublishDockTop(YES);
@@ -3231,7 +3249,7 @@ static void DKGlassResetDirectPan(void) {
 }
 
 static void DKGlassSyncDirectDockPan(AWENormalModeTabBar *douyinBar) {
-    if (!DKTabBarCollapseUsesFeedMotion(gHostSide) || !douyinBar) {
+    if (!DKDockPhysicsEnabled() || !DKTabBarCollapseUsesFeedMotion(gHostSide) || !douyinBar) {
         DKGlassResetDirectPan();
         [gDockDirectPan.view removeGestureRecognizer:gDockDirectPan];
         return;
@@ -3521,7 +3539,8 @@ static void DKGlassStartFeedDisplayLink(void) {
 }
 
 BOOL DKGlassTabBarFeedReady(void) {
-    return DKTabBarCollapseUsesFeedMotion(gHostSide)
+    return DKDockPhysicsEnabled()
+        && DKTabBarCollapseUsesFeedMotion(gHostSide)
         && gBar.window != nil
         && !gNativeCoverActive
         && CGRectGetWidth(gFeedCapsuleAtRest) > 0.0;

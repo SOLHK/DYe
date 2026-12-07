@@ -40,10 +40,15 @@
 static char kDKInsProfNavOverlayKey;
 static char kDKInsProfHeaderOverlayKey;
 static char kDKInsProfSavedAlphaKey;
+static char kDKInsProfSavedBgKey;
 static char kDKInsProfTabIconKey;
+static char kDKInsProfTabSelectedKey;
+static char kDKInsProfSegHairlineKey;
+static char kDKInsProfSegUnderlineKey;
 
 static NSHashTable<UIViewController *> *gDKInsProfileVCs = nil;
 static NSHashTable<AWEProfileNavigationContainerView *> *gDKInsProfileNavViews = nil;
+static NSHashTable<UIView *> *gDKInsProfileSegmentViews = nil;
 static NSHashTable<UIView *> *gDKInsProfileTabItems = nil;
 
 #pragma mark - 真实用户信息抽取与原生路由
@@ -112,13 +117,7 @@ static DKInsProfileSnapshot *DKInsProfBuildSnapshot(UIViewController *vc) {
 
     NSString *sig = DKInsProfSafeVal(user, @"signature");
     snap.bioText = ([sig isKindOfClass:NSString.class]) ? [sig stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : @"";
-
-    NSString *ipLoc = DKInsProfSafeVal(user, @"ipLocation");
-    if ([ipLoc isKindOfClass:NSString.class] && ipLoc.length) {
-        snap.metaPillText = ipLoc;
-    } else if ([uid isKindOfClass:NSString.class] && uid.length) {
-        snap.metaPillText = [NSString stringWithFormat:@"抖音号：%@", uid];
-    }
+    snap.metaPillText = nil;
 
     id av = DKInsProfSafeVal(user, @"avatarLarger") ?: DKInsProfSafeVal(user, @"avatarMedium") ?: DKInsProfSafeVal(user, @"avatarThumb");
     snap.avatarURL = DKInsProfFirstURL(av);
@@ -201,6 +200,31 @@ static void DKInsProfHideNativeSiblings(UIView *container, UIView *skipOverlay) 
     }
 }
 
+static void DKInsProfSaveAndSetBg(UIView *v, UIColor *bg) {
+    if (!v) return;
+    if (!objc_getAssociatedObject(v, &kDKInsProfSavedBgKey)) {
+        objc_setAssociatedObject(v, &kDKInsProfSavedBgKey,
+                                 v.backgroundColor ?: [NSNull null],
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    v.backgroundColor = bg;
+}
+
+static void DKInsProfRestoreBg(UIView *v) {
+    if (!v) return;
+    id saved = objc_getAssociatedObject(v, &kDKInsProfSavedBgKey);
+    if (saved) {
+        v.backgroundColor = [saved isKindOfClass:UIColor.class] ? (UIColor *)saved : nil;
+        objc_setAssociatedObject(v, &kDKInsProfSavedBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
+static void DKInsProfRequestStatusBarUpdate(UIViewController *vc) {
+    for (UIViewController *cur = vc; cur; cur = cur.parentViewController) {
+        [cur setNeedsStatusBarAppearanceUpdate];
+    }
+}
+
 static void DKInsSyncProfileNavContainer(AWEProfileNavigationContainerView *nav) {
     if (!nav) return;
     if (!gDKInsProfileNavViews) gDKInsProfileNavViews = [NSHashTable weakObjectsHashTable];
@@ -214,12 +238,17 @@ static void DKInsSyncProfileNavContainer(AWEProfileNavigationContainerView *nav)
             objc_setAssociatedObject(nav, &kDKInsProfNavOverlayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         DKInsProfRestoreHiddenSiblings(nav, nil);
+        DKInsProfRestoreBg(nav);
         return;
     }
 
     UIViewController *ownerVC = DKInsProfOwningVCForView(nav);
     DKInsProfileSnapshot *snap = DKInsProfBuildSnapshot(ownerVC);
     DKInsProfHideNativeSiblings(nav, overlay);
+
+    BOOL dark = (nav.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    DKInsProfSaveAndSetBg(nav, dark ? UIColor.blackColor : UIColor.whiteColor);
+    nav.clipsToBounds = NO;
 
     if (!overlay) {
         overlay = [[DKInstagramProfileNavBarView alloc] initWithFrame:nav.bounds];
@@ -232,6 +261,7 @@ static void DKInsSyncProfileNavContainer(AWEProfileNavigationContainerView *nav)
     overlay.isSelfProfile = snap.isSelfProfile;
     overlay.titleText = snap.isSelfProfile ? snap.handleText : snap.displayName;
     [overlay refreshTheme];
+    DKInsProfRequestStatusBarUpdate(ownerVC);
 
     __weak UIViewController *weakOwner = ownerVC;
     __weak AWEProfileNavigationContainerView *weakNav = nav;
@@ -295,6 +325,8 @@ static void DKInsSyncProfileHeaderVC(AWEProfileHeaderContainerViewController *he
             objc_setAssociatedObject(headerVC, &kDKInsProfHeaderOverlayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         DKInsProfRestoreHiddenSiblings(root, nil);
+        DKInsProfRestoreBg(root);
+        DKInsProfRequestStatusBarUpdate(ownerVC);
         return;
     }
 
@@ -319,7 +351,8 @@ static void DKInsSyncProfileHeaderVC(AWEProfileHeaderContainerViewController *he
         insHeader.frame = desired;
     }
     BOOL dark = (root.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
-    root.backgroundColor = dark ? UIColor.blackColor : UIColor.whiteColor;
+    DKInsProfSaveAndSetBg(root, dark ? UIColor.blackColor : UIColor.whiteColor);
+    DKInsProfRequestStatusBarUpdate(ownerVC);
 
     __weak UIViewController *weakOwner = ownerVC;
     __weak AWEProfileHeaderContainerViewController *weakHeaderVC = headerVC;
@@ -399,6 +432,180 @@ static void DKInsSyncProfileHeaderVC(AWEProfileHeaderContainerViewController *he
     };
 }
 
+static void DKInsSyncProfileSegmentView(UIView *segView);
+
+static UIView *DKInsFindAncestorSegmentView(UIView *v) {
+    Class segCls = NSClassFromString(@"AWERLSegmentView");
+    for (UIView *cur = v.superview; cur; cur = cur.superview) {
+        if (segCls && [cur isKindOfClass:segCls]) return cur;
+        if ([NSStringFromClass(cur.class) containsString:@"AWERLSegmentView"]) return cur;
+    }
+    return nil;
+}
+
+static BOOL DKInsSegmentItemIsSelected(UIView *itemView, UILabel *titleLabel, BOOL dark) {
+    if (!itemView) return NO;
+    // 1. 直接查视图或控制器的选中属性
+    if ([itemView respondsToSelector:@selector(isSelected)]) {
+        @try {
+            if ([(id)itemView isSelected]) return YES;
+        } @catch (__unused NSException *e) {}
+    }
+    id selVal = DKInsProfSafeVal(itemView, @"selected") ?: DKInsProfSafeVal(itemView, @"isSelected");
+    if ([selVal respondsToSelector:@selector(boolValue)] && [selVal boolValue]) return YES;
+
+    // 2. 借助父级 AWERLSegmentView 原生指示条中心横坐标精确判定当前激活项
+    UIView *seg = DKInsFindAncestorSegmentView(itemView);
+    if (seg) {
+        UIView *hairline = objc_getAssociatedObject(seg, &kDKInsProfSegHairlineKey);
+        UIView *underline = objc_getAssociatedObject(seg, &kDKInsProfSegUnderlineKey);
+        CGRect itemInSeg = [itemView convertRect:itemView.bounds toView:seg];
+        NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:seg];
+        while (q.count > 0) {
+            UIView *cur = q.firstObject;
+            [q removeObjectAtIndex:0];
+            if (cur == hairline || cur == underline || cur == itemView) continue;
+            if ([NSStringFromClass(cur.class) containsString:@"SegmentItem"]) continue;
+            CGFloat cw = CGRectGetWidth(cur.bounds);
+            CGFloat ch = CGRectGetHeight(cur.bounds);
+            if (cw >= 8.0 && cw <= 96.0 && ch >= 1.0 && ch <= 5.5 && cur.subviews.count == 0) {
+                CGRect indInSeg = [cur convertRect:cur.bounds toView:seg];
+                if (CGRectGetMidY(indInSeg) > CGRectGetHeight(seg.bounds) * 0.60) {
+                    CGFloat indMidX = CGRectGetMidX(indInSeg);
+                    if (indMidX >= CGRectGetMinX(itemInSeg) - 2.0 && indMidX <= CGRectGetMaxX(itemInSeg) + 2.0) {
+                        return YES;
+                    }
+                    return NO;
+                }
+            }
+            if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+        }
+    }
+
+    // 3. 兜底按标题字体加粗与颜色对比度判定
+    if (titleLabel) {
+        UIFontDescriptorSymbolicTraits traits = titleLabel.font.fontDescriptor.symbolicTraits;
+        if ((traits & UIFontDescriptorTraitBold) != 0) return YES;
+        NSString *fn = titleLabel.font.fontName ?: @"";
+        if ([fn containsString:@"Medium"] || [fn containsString:@"Semibold"] || [fn containsString:@"Bold"]) {
+            return YES;
+        }
+        CGFloat r = 0, g = 0, b = 0, a = 1.0;
+        if ([titleLabel.textColor getRed:&r green:&g blue:&b alpha:&a]) {
+            CGFloat lum = 0.299 * r + 0.587 * g + 0.114 * b;
+            return dark ? (lum > 0.72 && a > 0.72) : (lum < 0.30 && a > 0.72);
+        }
+        CGFloat w = 0;
+        if ([titleLabel.textColor getWhite:&w alpha:&a]) {
+            return dark ? (w > 0.72 && a > 0.72) : (w < 0.30 && a > 0.72);
+        }
+    }
+    return NO;
+}
+
+static void DKInsSyncProfileSegmentView(UIView *segView) {
+    if (!segView) return;
+    if (!DKInsProfOwningVCForView(segView)) return;
+    if (!gDKInsProfileSegmentViews) gDKInsProfileSegmentViews = [NSHashTable weakObjectsHashTable];
+    [gDKInsProfileSegmentViews addObject:segView];
+
+    BOOL active = DKInstagramProfileUIActive();
+    UIView *hairline = objc_getAssociatedObject(segView, &kDKInsProfSegHairlineKey);
+    UIView *underline = objc_getAssociatedObject(segView, &kDKInsProfSegUnderlineKey);
+
+    if (!active) {
+        if (hairline) {
+            [hairline removeFromSuperview];
+            objc_setAssociatedObject(segView, &kDKInsProfSegHairlineKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (underline) {
+            [underline removeFromSuperview];
+            objc_setAssociatedObject(segView, &kDKInsProfSegUnderlineKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        DKInsProfRestoreBg(segView);
+        NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:segView];
+        while (q.count > 0) {
+            UIView *cur = q.firstObject;
+            [q removeObjectAtIndex:0];
+            if ([NSStringFromClass(cur.class) containsString:@"SegmentItem"]) continue;
+            DKInsProfRestoreBg(cur);
+            NSNumber *savedA = objc_getAssociatedObject(cur, &kDKInsProfSavedAlphaKey);
+            if (savedA) {
+                cur.alpha = savedA.doubleValue;
+                objc_setAssociatedObject(cur, &kDKInsProfSavedAlphaKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+        }
+        return;
+    }
+
+    BOOL dark = (segView.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    UIColor *bg = dark ? UIColor.blackColor : UIColor.whiteColor;
+    UIColor *ink = dark ? UIColor.whiteColor : [UIColor colorWithWhite:0.06 alpha:1.0];
+    DKInsProfSaveAndSetBg(segView, bg);
+
+    // 清除抖音原生深色底条与细线，仅保留透明容器与 SegmentItem
+    Class itemCls = NSClassFromString(@"AWERLSegmentItemView");
+    UIView *selectedItem = nil;
+    UIView *firstItem = nil;
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithArray:segView.subviews];
+    while (q.count > 0) {
+        UIView *cur = q.firstObject;
+        [q removeObjectAtIndex:0];
+        if (cur == hairline || cur == underline) continue;
+        if ((itemCls && [cur isKindOfClass:itemCls]) || [NSStringFromClass(cur.class) containsString:@"SegmentItem"]) {
+            if (!firstItem) firstItem = cur;
+            if ([objc_getAssociatedObject(cur, &kDKInsProfTabSelectedKey) boolValue]) {
+                selectedItem = cur;
+            }
+            continue;
+        }
+        CGFloat cw = CGRectGetWidth(cur.bounds);
+        CGFloat ch = CGRectGetHeight(cur.bounds);
+        BOOL isThinLine = (cw >= 8.0 && ch >= 0.5 && ch <= 5.5 && cur.subviews.count == 0);
+        if (isThinLine) {
+            if (!objc_getAssociatedObject(cur, &kDKInsProfSavedAlphaKey)) {
+                objc_setAssociatedObject(cur, &kDKInsProfSavedAlphaKey, @(cur.alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            if (cur.alpha > 0.001) cur.alpha = 0.0;
+        } else {
+            DKInsProfSaveAndSetBg(cur, UIColor.clearColor);
+        }
+        if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+    }
+
+    if (!hairline) {
+        hairline = [[UIView alloc] initWithFrame:CGRectZero];
+        hairline.userInteractionEnabled = NO;
+        objc_setAssociatedObject(segView, &kDKInsProfSegHairlineKey, hairline, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (hairline.superview != segView) [segView addSubview:hairline];
+    hairline.backgroundColor = dark ? [UIColor colorWithWhite:1.0 alpha:0.12] : [UIColor colorWithWhite:0.0 alpha:0.08];
+    CGFloat w = CGRectGetWidth(segView.bounds);
+    CGFloat h = CGRectGetHeight(segView.bounds);
+    hairline.frame = CGRectMake(0.0, MAX(0.0, h - 0.5), w, 0.5);
+
+    if (!underline) {
+        underline = [[UIView alloc] initWithFrame:CGRectZero];
+        underline.userInteractionEnabled = NO;
+        underline.layer.cornerRadius = 1.0;
+        objc_setAssociatedObject(segView, &kDKInsProfSegUnderlineKey, underline, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (underline.superview != segView) [segView addSubview:underline];
+    else [segView bringSubviewToFront:underline];
+    underline.backgroundColor = ink;
+
+    UIView *target = selectedItem ?: firstItem;
+    if (target && CGRectGetWidth(target.bounds) > 8.0) {
+        CGRect r = [target convertRect:target.bounds toView:segView];
+        CGFloat lineW = MIN(64.0, MAX(38.0, CGRectGetWidth(r) * 0.62));
+        underline.frame = CGRectMake(round(CGRectGetMidX(r) - lineW * 0.5), MAX(0.0, h - 2.0), lineW, 2.0);
+        underline.hidden = NO;
+    } else {
+        underline.hidden = YES;
+    }
+}
+
 static void DKInsSyncProfileSegmentItem(UIView *itemView) {
     if (!itemView) return;
     if (!DKInsProfOwningVCForView(itemView)) return;
@@ -412,28 +619,32 @@ static void DKInsSyncProfileSegmentItem(UIView *itemView) {
             [iconOverlay removeFromSuperview];
             objc_setAssociatedObject(itemView, &kDKInsProfTabIconKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
+        objc_setAssociatedObject(itemView, &kDKInsProfTabSelectedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         DKInsProfRestoreHiddenSiblings(itemView, nil);
+        DKInsProfRestoreBg(itemView);
         return;
     }
 
     // 采集原标签文字（作品 / 喜欢 / 收藏 / 私密 / 推荐）用于映射对应 Instagram 矢量图标
     NSString *title = @"";
-    BOOL selected = NO;
+    UILabel *bestLabel = nil;
     for (UIView *sub in itemView.subviews) {
         if (sub == iconOverlay) continue;
         if ([sub isKindOfClass:UILabel.class]) {
             UILabel *l = (UILabel *)sub;
             if (l.text.length > title.length) {
                 title = l.text;
-                CGFloat a = 1.0;
-                if ([l.textColor getWhite:NULL alpha:&a] || [l.textColor getRed:NULL green:NULL blue:NULL alpha:&a]) {
-                    selected = (a > 0.72);
-                }
+                bestLabel = l;
             }
         }
     }
     if (!title.length) return;
 
+    BOOL dark = (itemView.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    BOOL selected = DKInsSegmentItemIsSelected(itemView, bestLabel, dark);
+    objc_setAssociatedObject(itemView, &kDKInsProfTabSelectedKey, @(selected), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    DKInsProfSaveAndSetBg(itemView, UIColor.clearColor);
     DKInsProfHideNativeSiblings(itemView, iconOverlay);
     if (!iconOverlay) {
         iconOverlay = [[UIImageView alloc] initWithFrame:CGRectZero];
@@ -443,8 +654,10 @@ static void DKInsSyncProfileSegmentItem(UIView *itemView) {
     }
     if (iconOverlay.superview != itemView) [itemView addSubview:iconOverlay];
     iconOverlay.frame = itemView.bounds;
-    BOOL dark = (itemView.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
     iconOverlay.image = DKInstagramProfileTabIconForTitle(title, selected, dark);
+
+    UIView *seg = DKInsFindAncestorSegmentView(itemView);
+    if (seg) DKInsSyncProfileSegmentView(seg);
 }
 
 void DKInstagramProfileRefresh(void) {
@@ -458,7 +671,11 @@ void DKInstagramProfileRefresh(void) {
     for (UIView *item in gDKInsProfileTabItems.allObjects) {
         DKInsSyncProfileSegmentItem(item);
     }
+    for (UIView *seg in gDKInsProfileSegmentViews.allObjects) {
+        DKInsSyncProfileSegmentView(seg);
+    }
     for (UIViewController *vc in gDKInsProfileVCs.allObjects) {
+        DKInsProfRequestStatusBarUpdate(vc);
         for (UIViewController *child in vc.childViewControllers) {
             if ([NSStringFromClass([child class]) containsString:@"AWEProfileHeaderContainer"]) {
                 DKInsSyncProfileHeaderVC((AWEProfileHeaderContainerViewController *)child);
@@ -509,6 +726,15 @@ void DKInstagramProfileRefresh(void) {
 %group DKInsProfileHomeHooks
 %hook AWEUserHomeViewControllerV2
 
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    if (DKInstagramProfileUIActive()) {
+        if (!gDKInsProfileVCs) gDKInsProfileVCs = [NSHashTable weakObjectsHashTable];
+        [gDKInsProfileVCs addObject:self];
+        DKInsProfRequestStatusBarUpdate(self);
+    }
+}
+
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     if (DKInstagramProfileUIActive()) {
@@ -518,11 +744,31 @@ void DKInstagramProfileRefresh(void) {
     }
 }
 
+- (UIStatusBarStyle)preferredStatusBarStyle {
+    if (!DKInstagramProfileUIActive()) return %orig;
+    BOOL dark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    return dark ? UIStatusBarStyleLightContent : UIStatusBarStyleDarkContent;
+}
+
+- (UIViewController *)childViewControllerForStatusBarStyle {
+    if (DKInstagramProfileUIActive()) return nil;
+    return %orig;
+}
+
 %end
 %end
 
 %group DKInsProfileDetailHooks
 %hook AWEUserDetailViewControllerV2
+
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    if (DKInstagramProfileUIActive()) {
+        if (!gDKInsProfileVCs) gDKInsProfileVCs = [NSHashTable weakObjectsHashTable];
+        [gDKInsProfileVCs addObject:self];
+        DKInsProfRequestStatusBarUpdate(self);
+    }
+}
 
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
@@ -530,6 +776,37 @@ void DKInstagramProfileRefresh(void) {
         if (!gDKInsProfileVCs) gDKInsProfileVCs = [NSHashTable weakObjectsHashTable];
         [gDKInsProfileVCs addObject:self];
         DKInstagramProfileRefresh();
+    }
+}
+
+- (UIStatusBarStyle)preferredStatusBarStyle {
+    if (!DKInstagramProfileUIActive()) return %orig;
+    BOOL dark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    return dark ? UIStatusBarStyleLightContent : UIStatusBarStyleDarkContent;
+}
+
+- (UIViewController *)childViewControllerForStatusBarStyle {
+    if (DKInstagramProfileUIActive()) return nil;
+    return %orig;
+}
+
+%end
+%end
+
+%group DKInsProfileSegmentViewHooks
+%hook AWERLSegmentView
+
+- (void)layoutSubviews {
+    %orig;
+    if (DKInstagramProfileUIActive() || objc_getAssociatedObject(self, &kDKInsProfSegHairlineKey)) {
+        DKInsSyncProfileSegmentView(self);
+    }
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window && (DKInstagramProfileUIActive() || objc_getAssociatedObject(self, &kDKInsProfSegHairlineKey))) {
+        DKInsSyncProfileSegmentView(self);
     }
 }
 
@@ -559,6 +836,9 @@ void DKInstagramProfileRefresh(void) {
     }
     if (NSClassFromString(@"AWEUserDetailViewControllerV2")) {
         %init(DKInsProfileDetailHooks);
+    }
+    if (NSClassFromString(@"AWERLSegmentView")) {
+        %init(DKInsProfileSegmentViewHooks);
     }
     if (NSClassFromString(@"AWERLSegmentItemView")) {
         %init(DKInsProfileSegmentHooks);

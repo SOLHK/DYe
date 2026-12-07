@@ -120,6 +120,12 @@ static NSString *const DKKeySiriaiHideLine = @"DYKillerGlassTabBarSiriaiHideLine
 static NSString *const DKKeyGlassTabBarCapsuleHeight = @"DYKillerGlassTabBarCapsuleHeight";
 static NSString *const DKKeyGlassTabBarCapsuleLength = @"DYKillerGlassTabBarCapsuleLength";
 static NSString *const DKKeyGlassTabBarPlusSize      = @"DYKillerGlassTabBarPlusSize";
+// 底栏物理引擎开关（反向存值，未写入默认开启；关闭后彻底禁用 INS 底栏与悬浮玻璃底栏拖拽/果冻/滑动收缩物理引擎）。
+static NSString *const DKKeyDockPhysicsDisabled      = @"DYKillerDockPhysicsDisabled";
+// 全局 Dock 栏百分比尺寸（10–250，默认 100）：整体大小、长度（宽）、高度（高），INS 底栏、悬浮玻璃底栏与抖音原生底栏均生效。
+static NSString *const DKKeyDockScalePercent         = @"DYKillerDockScalePercent";
+static NSString *const DKKeyDockLengthPercent        = @"DYKillerDockLengthPercent";
+static NSString *const DKKeyDockHeightPercent        = @"DYKillerDockHeightPercent";
 // 自定义拍摄图标：图片本体存文件（见 DKPlusIcon.xm），这个键只作设置项 identifier，
 // NSUserDefaults 里不写值。是否使用由「拍摄按钮」（DKKeyPlusStyle）选「自定义图片」决定。
 static NSString *const DKKeyPlusIcon         = @"DYKillerPlusIcon";
@@ -371,6 +377,8 @@ static NSString *const DKKeyTopBarGlassLength  = @"DYKillerTopBarGlassLength";
 static NSString *const DKKeyTopBarGlassCollapse = @"DYKillerTopBarGlassCollapse";
 // 顶栏 Siriai 收缩为顶部细条后自动隐藏短线（独立开关，跟随底栏时与底栏隐藏短线任一开启即生效）。
 static NSString *const DKKeyTopBarSiriaiHideLine = @"DYKillerTopBarSiriaiHideLine";
+// 默认隐藏顶部按钮（暂停时显示）：默认关闭；开启后播放期间自动隐藏顶部按钮，仅点击暂停视频时显现（原生与 Instagram风均生效）。
+static NSString *const DKKeyTopBarHideUntilPaused = @"DYKillerTopBarHideUntilPaused";
 
 #pragma mark - 功能组：未读红点
 

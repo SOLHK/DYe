@@ -2,11 +2,14 @@
 //  DKInstagramProfileViews.m
 //  DYKiller / Dye
 //
+//  1:1 复刻 Instagram 个人主页（图五）顶栏、头像+黑底白加号角标+便签云朵、
+//  三列数据（篇帖子 / 位粉丝 / 关注）、双圆角按钮+线框添加好友矢量图标、
+//  以及纯矢量作品/Reels/标记/喜欢/收藏/私密标签栏图标。
+//
 
 #import "DKInstagramProfileViews.h"
 #import "DKFeedHorizontalWake.h"
 #import "DKInstagramNoteComposer.h"
-#import "DKInstagramVariableBlurView.h"
 
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
@@ -31,12 +34,169 @@ static NSString *DKInsFormatProfileStat(long long count) {
     return buf[0] ? [NSString stringWithUTF8String:buf] : @"0";
 }
 
+#pragma mark - 1:1 Instagram Profile 矢量图标绘制（全部模板图像，绝不使用系统 Emoji）
+
+static UIImage *DKInsProfileVectorImage(CGSize size, void (^draw)(CGContextRef c)) {
+    UIGraphicsImageRendererFormat *fmt = UIGraphicsImageRendererFormat.preferredFormat;
+    fmt.opaque = NO;
+    UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:size format:fmt]
+        imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            CGContextRef c = ctx.CGContext;
+            CGContextSetStrokeColorWithColor(c, UIColor.whiteColor.CGColor);
+            CGContextSetFillColorWithColor(c, UIColor.whiteColor.CGColor);
+            CGContextSetLineCap(c, kCGLineCapRound);
+            CGContextSetLineJoin(c, kCGLineJoinRound);
+            if (draw) draw(c);
+        }];
+    return [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+}
+
+// 顶栏左上角「+」
+static UIImage *DKInsProfPlusIcon(void) {
+    return DKInsProfileVectorImage(CGSizeMake(22.0, 22.0), ^(CGContextRef c) {
+        CGContextSetLineWidth(c, 1.9);
+        CGContextMoveToPoint(c, 11.0, 2.5);
+        CGContextAddLineToPoint(c, 11.0, 19.5);
+        CGContextMoveToPoint(c, 2.5, 11.0);
+        CGContextAddLineToPoint(c, 19.5, 11.0);
+        CGContextStrokePath(c);
+    });
+}
+
+// 作者主页返回「<」
+static UIImage *DKInsProfBackIcon(void) {
+    return DKInsProfileVectorImage(CGSizeMake(22.0, 22.0), ^(CGContextRef c) {
+        CGContextSetLineWidth(c, 2.1);
+        CGContextMoveToPoint(c, 14.5, 3.5);
+        CGContextAddLineToPoint(c, 7.0, 11.0);
+        CGContextAddLineToPoint(c, 14.5, 18.5);
+        CGContextStrokePath(c);
+    });
+}
+
+// 图五右上左键：Threads @ 矢量图标（点击进入 Dye 设置）
+static UIImage *DKInsProfThreadsIcon(void) {
+    return DKInsProfileVectorImage(CGSizeMake(22.0, 22.0), ^(CGContextRef c) {
+        CGContextSetLineWidth(c, 1.85);
+        // 外圈大弧（右下方微开口，1:1 复刻 Instagram 主页 Threads 图标）
+        UIBezierPath *outer = [UIBezierPath bezierPath];
+        [outer moveToPoint:CGPointMake(17.8, 15.6)];
+        [outer addCurveToPoint:CGPointMake(11.1, 19.6)
+                 controlPoint1:CGPointMake(16.2, 18.4)
+                 controlPoint2:CGPointMake(13.8, 19.6)];
+        [outer addCurveToPoint:CGPointMake(3.0, 11.1)
+                 controlPoint1:CGPointMake(6.3, 19.6)
+                 controlPoint2:CGPointMake(3.0, 16.0)];
+        [outer addCurveToPoint:CGPointMake(11.3, 2.4)
+                 controlPoint1:CGPointMake(3.0, 6.0)
+                 controlPoint2:CGPointMake(6.4, 2.4)];
+        [outer addCurveToPoint:CGPointMake(18.6, 8.6)
+                 controlPoint1:CGPointMake(15.5, 2.4)
+                 controlPoint2:CGPointMake(18.1, 4.9)];
+        CGContextAddPath(c, outer.CGPath);
+        CGContextStrokePath(c);
+
+        // 内部螺旋环
+        UIBezierPath *inner = [UIBezierPath bezierPath];
+        [inner moveToPoint:CGPointMake(7.8, 8.4)];
+        [inner addCurveToPoint:CGPointMake(11.2, 6.6)
+                 controlPoint1:CGPointMake(8.5, 7.1)
+                 controlPoint2:CGPointMake(9.7, 6.6)];
+        [inner addCurveToPoint:CGPointMake(14.5, 10.6)
+                 controlPoint1:CGPointMake(13.4, 6.6)
+                 controlPoint2:CGPointMake(14.5, 8.2)];
+        [inner addCurveToPoint:CGPointMake(11.1, 15.2)
+                 controlPoint1:CGPointMake(14.5, 13.5)
+                 controlPoint2:CGPointMake(13.1, 15.2)];
+        [inner addCurveToPoint:CGPointMake(7.5, 12.8)
+                 controlPoint1:CGPointMake(9.0, 15.2)
+                 controlPoint2:CGPointMake(7.5, 14.2)];
+        [inner addCurveToPoint:CGPointMake(11.8, 10.3)
+                 controlPoint1:CGPointMake(7.5, 11.2)
+                 controlPoint2:CGPointMake(9.3, 10.3)];
+        [inner addCurveToPoint:CGPointMake(18.5, 13.6)
+                 controlPoint1:CGPointMake(15.2, 10.3)
+                 controlPoint2:CGPointMake(18.6, 11.4)];
+        [inner addCurveToPoint:CGPointMake(17.8, 15.6)
+                 controlPoint1:CGPointMake(18.5, 14.5)
+                 controlPoint2:CGPointMake(18.2, 15.1)];
+        CGContextAddPath(c, inner.CGPath);
+        CGContextStrokePath(c);
+    });
+}
+
+// 图五右上右键：三条简洁圆角横杠菜单（≡）
+static UIImage *DKInsProfMenuIcon(void) {
+    return DKInsProfileVectorImage(CGSizeMake(22.0, 22.0), ^(CGContextRef c) {
+        CGContextSetLineWidth(c, 2.0);
+        CGContextMoveToPoint(c, 2.5, 5.2);
+        CGContextAddLineToPoint(c, 19.5, 5.2);
+        CGContextMoveToPoint(c, 2.5, 11.0);
+        CGContextAddLineToPoint(c, 19.5, 11.0);
+        CGContextMoveToPoint(c, 2.5, 16.8);
+        CGContextAddLineToPoint(c, 19.5, 16.8);
+        CGContextStrokePath(c);
+    });
+}
+
+// 作者主页右上搜索放大镜
+static UIImage *DKInsProfSearchIcon(void) {
+    return DKInsProfileVectorImage(CGSizeMake(20.0, 20.0), ^(CGContextRef c) {
+        CGContextSetLineWidth(c, 1.9);
+        CGContextAddEllipseInRect(c, CGRectMake(2.5, 2.5, 12.0, 12.0));
+        CGContextMoveToPoint(c, 13.2, 13.2);
+        CGContextAddLineToPoint(c, 17.8, 17.8);
+        CGContextStrokePath(c);
+    });
+}
+
+// 作者主页右上更多三点
+static UIImage *DKInsProfDotsIcon(void) {
+    return DKInsProfileVectorImage(CGSizeMake(22.0, 22.0), ^(CGContextRef c) {
+        CGContextAddEllipseInRect(c, CGRectMake(3.0, 9.5, 3.0, 3.0));
+        CGContextAddEllipseInRect(c, CGRectMake(9.5, 9.5, 3.0, 3.0));
+        CGContextAddEllipseInRect(c, CGRectMake(16.0, 9.5, 3.0, 3.0));
+        CGContextFillPath(c);
+    });
+}
+
+// 图五右侧「+👤」线框添加好友矢量图标（左侧细 +，右侧圆头+肩弧）
+static UIImage *DKInsProfAddPersonIcon(void) {
+    return DKInsProfileVectorImage(CGSizeMake(20.0, 18.0), ^(CGContextRef c) {
+        CGContextSetLineWidth(c, 1.65);
+        // 左侧小加号
+        CGContextMoveToPoint(c, 4.2, 6.2);
+        CGContextAddLineToPoint(c, 4.2, 11.4);
+        CGContextMoveToPoint(c, 1.6, 8.8);
+        CGContextAddLineToPoint(c, 6.8, 8.8);
+        CGContextStrokePath(c);
+
+        // 右侧人物头部
+        CGContextAddEllipseInRect(c, CGRectMake(9.6, 2.4, 5.6, 5.6));
+        CGContextStrokePath(c);
+
+        // 右侧人物肩弧
+        UIBezierPath *sh = [UIBezierPath bezierPath];
+        [sh moveToPoint:CGPointMake(7.6, 15.6)];
+        [sh addCurveToPoint:CGPointMake(12.4, 11.2)
+              controlPoint1:CGPointMake(7.8, 12.8)
+              controlPoint2:CGPointMake(9.8, 11.2)];
+        [sh addCurveToPoint:CGPointMake(17.2, 15.6)
+              controlPoint1:CGPointMake(15.0, 11.2)
+              controlPoint2:CGPointMake(17.0, 12.8)];
+        CGContextAddPath(c, sh.CGPath);
+        CGContextStrokePath(c);
+    });
+}
+
 #pragma mark - Instagram Profile 顶栏
 
 @implementation DKInstagramProfileNavBarView {
-    DKInstagramVariableBlurView *_blurView;
+    UIView *_solidBgView;
     UIButton *_leadingBtn;
     UIButton *_titleBtn;
+    UILabel *_titleLabel;
+    CAShapeLayer *_chevronLayer;
     UIButton *_secTrailBtn;
     UIButton *_trailBtn;
 }
@@ -46,31 +206,37 @@ static NSString *DKInsFormatProfileStat(long long count) {
         self.backgroundColor = UIColor.clearColor;
         self.clipsToBounds = NO;
 
-        _blurView = [[DKInstagramVariableBlurView alloc] initWithFrame:CGRectZero];
-        _blurView.direction = DKInstagramBlurDirectionTopToBottom;
-        _blurView.blurRadius = 18.0;
-        _blurView.rampSpan = 0.72;
-        _blurView.curveExponent = 1.25;
-        [self addSubview:_blurView];
+        // 纯净实底顶栏（延伸覆盖状态栏，彻底消除图一顶部抖音原横幅暗色透底）
+        _solidBgView = [[UIView alloc] initWithFrame:CGRectZero];
+        _solidBgView.userInteractionEnabled = NO;
+        [self addSubview:_solidBgView];
 
         _leadingBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-        _leadingBtn.titleLabel.font = [UIFont systemFontOfSize:24.0 weight:UIFontWeightLight];
         [_leadingBtn addTarget:self action:@selector(handleLeading) forControlEvents:UIControlEventTouchUpInside];
         [self addSubview:_leadingBtn];
 
-        _titleBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-        _titleBtn.titleLabel.font = [UIFont systemFontOfSize:18.0 weight:UIFontWeightBold];
-        _titleBtn.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        _titleBtn = [UIButton buttonWithType:UIButtonTypeCustom];
         [_titleBtn addTarget:self action:@selector(handleTitle) forControlEvents:UIControlEventTouchUpInside];
         [self addSubview:_titleBtn];
 
+        _titleLabel = [[UILabel alloc] init];
+        _titleLabel.font = [UIFont systemFontOfSize:20.5 weight:UIFontWeightBold];
+        _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        _titleLabel.userInteractionEnabled = NO;
+        [_titleBtn addSubview:_titleLabel];
+
+        _chevronLayer = [CAShapeLayer layer];
+        _chevronLayer.fillColor = UIColor.clearColor.CGColor;
+        _chevronLayer.lineWidth = 1.75;
+        _chevronLayer.lineCap = kCALineCapRound;
+        _chevronLayer.lineJoin = kCALineJoinRound;
+        [_titleBtn.layer addSublayer:_chevronLayer];
+
         _secTrailBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-        _secTrailBtn.titleLabel.font = [UIFont systemFontOfSize:18.0 weight:UIFontWeightRegular];
         [_secTrailBtn addTarget:self action:@selector(handleSecTrail) forControlEvents:UIControlEventTouchUpInside];
         [self addSubview:_secTrailBtn];
 
         _trailBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-        _trailBtn.titleLabel.font = [UIFont systemFontOfSize:22.0 weight:UIFontWeightRegular];
         [_trailBtn addTarget:self action:@selector(handleTrail) forControlEvents:UIControlEventTouchUpInside];
         [self addSubview:_trailBtn];
 
@@ -82,32 +248,36 @@ static NSString *DKInsFormatProfileStat(long long count) {
 - (void)setIsSelfProfile:(BOOL)isSelfProfile {
     _isSelfProfile = isSelfProfile;
     [self refreshTheme];
+    [self setNeedsLayout];
 }
 
 - (void)setTitleText:(NSString *)titleText {
     _titleText = [titleText copy] ?: @"";
-    NSString *shown = _isSelfProfile
-        ? (_titleText.length ? [NSString stringWithFormat:@"%@ ▾", _titleText] : @"主页 ▾")
-        : (_titleText.length ? _titleText : @"主页");
-    [_titleBtn setTitle:shown forState:UIControlStateNormal];
+    _titleLabel.text = _titleText.length ? _titleText : @"主页";
+    [self setNeedsLayout];
 }
 
 - (void)refreshTheme {
     BOOL dark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
     UIColor *bg = dark ? UIColor.blackColor : UIColor.whiteColor;
-    UIColor *ink = dark ? UIColor.whiteColor : [UIColor colorWithWhite:0.08 alpha:1.0];
-    _blurView.tintColorOverride = bg;
-    _blurView.tintMaxAlpha = dark ? 0.72 : 0.78;
+    UIColor *ink = dark ? UIColor.whiteColor : [UIColor colorWithWhite:0.06 alpha:1.0];
+
+    _solidBgView.backgroundColor = bg;
     _leadingBtn.tintColor = ink;
-    _titleBtn.tintColor = ink;
+    _titleLabel.textColor = ink;
+    _chevronLayer.strokeColor = ink.CGColor;
+    _chevronLayer.hidden = !_isSelfProfile;
     _secTrailBtn.tintColor = ink;
     _trailBtn.tintColor = ink;
 
-    [_leadingBtn setTitle:(_isSelfProfile ? @"＋" : @"‹") forState:UIControlStateNormal];
-    _leadingBtn.titleLabel.font = [UIFont systemFontOfSize:(_isSelfProfile ? 25.0 : 30.0) weight:UIFontWeightLight];
-    [_secTrailBtn setTitle:(_isSelfProfile ? @"⚙" : @"🔍") forState:UIControlStateNormal];
-    [_trailBtn setTitle:(_isSelfProfile ? @"≡" : @"•••") forState:UIControlStateNormal];
-    _trailBtn.titleLabel.font = [UIFont systemFontOfSize:(_isSelfProfile ? 24.0 : 15.0) weight:UIFontWeightMedium];
+    [_leadingBtn setTitle:nil forState:UIControlStateNormal];
+    [_leadingBtn setImage:(_isSelfProfile ? DKInsProfPlusIcon() : DKInsProfBackIcon()) forState:UIControlStateNormal];
+
+    [_secTrailBtn setTitle:nil forState:UIControlStateNormal];
+    [_secTrailBtn setImage:(_isSelfProfile ? DKInsProfThreadsIcon() : DKInsProfSearchIcon()) forState:UIControlStateNormal];
+
+    [_trailBtn setTitle:nil forState:UIControlStateNormal];
+    [_trailBtn setImage:(_isSelfProfile ? DKInsProfMenuIcon() : DKInsProfDotsIcon()) forState:UIControlStateNormal];
 }
 
 - (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
@@ -125,11 +295,37 @@ static NSString *DKInsFormatProfileStat(long long count) {
 
     CGFloat barH = 44.0;
     CGFloat barY = MAX(0.0, h - barH);
-    _blurView.frame = CGRectMake(0.0, 0.0, w, h + 10.0);
+    // 向上额外延伸 60pt 彻底兜住状态栏上方区域
+    _solidBgView.frame = CGRectMake(0.0, -60.0, w, h + 60.0);
     _leadingBtn.frame = CGRectMake(8.0, barY, 44.0, barH);
     _trailBtn.frame = CGRectMake(w - 50.0, barY, 44.0, barH);
-    _secTrailBtn.frame = CGRectMake(w - 92.0, barY, 42.0, barH);
-    _titleBtn.frame = CGRectMake(56.0, barY, MAX(80.0, w - 152.0), barH);
+    _secTrailBtn.frame = CGRectMake(w - 96.0, barY, 44.0, barH);
+
+    // 标题 + 细向下折线箭头「⌄」作为整体严格水平居中于屏幕中轴
+    CGFloat maxTitleW = MAX(80.0, w - 204.0);
+    CGSize tsz = [_titleLabel sizeThatFits:CGSizeMake(maxTitleW, barH)];
+    CGFloat textW = MIN(maxTitleW, ceil(tsz.width));
+    CGFloat chevW = _isSelfProfile ? 10.0 : 0.0;
+    CGFloat gap = _isSelfProfile ? 6.0 : 0.0;
+    CGFloat groupW = textW + gap + chevW;
+    CGFloat btnW = MAX(groupW + 16.0, 64.0);
+    _titleBtn.frame = CGRectMake(floor((w - btnW) * 0.5), barY, btnW, barH);
+
+    CGFloat contentStartX = floor((btnW - groupW) * 0.5);
+    _titleLabel.frame = CGRectMake(contentStartX, 0.0, textW, barH);
+
+    if (_isSelfProfile) {
+        CGFloat cx = contentStartX + textW + gap + 5.0;
+        CGFloat cy = barH * 0.5 + 1.0;
+        UIBezierPath *chev = [UIBezierPath bezierPath];
+        [chev moveToPoint:CGPointMake(cx - 4.4, cy - 2.3)];
+        [chev addLineToPoint:CGPointMake(cx, cy + 2.3)];
+        [chev addLineToPoint:CGPointMake(cx + 4.4, cy - 2.3)];
+        _chevronLayer.frame = _titleBtn.bounds;
+        _chevronLayer.path = chev.CGPath;
+    } else {
+        _chevronLayer.path = NULL;
+    }
 }
 
 - (void)handleLeading { if (self.onTapLeading) self.onTapLeading(); }
@@ -143,8 +339,9 @@ static NSString *DKInsFormatProfileStat(long long count) {
 
 @implementation DKInstagramProfileHeaderView {
     DKInsProfileSnapshot *_snap;
-    UIView *_avatarRing;
     UIImageView *_avatarIV;
+    UIView *_avatarPlusBadge;
+    CAShapeLayer *_avatarPlusCross;
     UIButton *_avatarBtn;
     DKInstagramNoteBubbleView *_noteBubble;
     UILabel *_nameLabel;
@@ -162,29 +359,38 @@ static NSString *DKInsFormatProfileStat(long long count) {
     if ((self = [super initWithFrame:frame])) {
         self.clipsToBounds = NO;
 
-        _avatarRing = [[UIView alloc] init];
-        _avatarRing.layer.cornerRadius = 44.0;
-        _avatarRing.layer.borderWidth = 1.5;
-        [self addSubview:_avatarRing];
-
         _avatarIV = [[UIImageView alloc] init];
         _avatarIV.contentMode = UIViewContentModeScaleAspectFill;
         _avatarIV.clipsToBounds = YES;
-        _avatarIV.layer.cornerRadius = 40.0;
+        _avatarIV.layer.cornerRadius = 41.0;
         [self addSubview:_avatarIV];
+
+        // 图五本人头像右下角黑底白加号圆标（深色模式反白底黑加号，带页面底色白环描边）
+        _avatarPlusBadge = [[UIView alloc] init];
+        _avatarPlusBadge.layer.cornerRadius = 13.0;
+        _avatarPlusBadge.layer.borderWidth = 2.5;
+        _avatarPlusBadge.userInteractionEnabled = NO;
+        _avatarPlusBadge.hidden = YES;
+        [self addSubview:_avatarPlusBadge];
+
+        _avatarPlusCross = [CAShapeLayer layer];
+        _avatarPlusCross.fillColor = UIColor.clearColor.CGColor;
+        _avatarPlusCross.lineWidth = 2.05;
+        _avatarPlusCross.lineCap = kCALineCapRound;
+        [_avatarPlusBadge.layer addSublayer:_avatarPlusCross];
 
         _avatarBtn = [UIButton buttonWithType:UIButtonTypeCustom];
         [_avatarBtn addTarget:self action:@selector(handleAvatarTap) forControlEvents:UIControlEventTouchUpInside];
         [self addSubview:_avatarBtn];
 
         _noteBubble = [[DKInstagramNoteBubbleView alloc] initWithFrame:CGRectZero];
-        _noteBubble.placeholderText = @"分享想法...";
+        _noteBubble.placeholderText = @"打造你的专属\n空间...";
         [_noteBubble addTarget:self action:@selector(handleNoteTap) forControlEvents:UIControlEventTouchUpInside];
         _noteBubble.hidden = YES;
         [self addSubview:_noteBubble];
 
         _nameLabel = [[UILabel alloc] init];
-        _nameLabel.font = [UIFont systemFontOfSize:15.5 weight:UIFontWeightSemibold];
+        _nameLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightSemibold];
         _nameLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         [self addSubview:_nameLabel];
 
@@ -198,14 +404,15 @@ static NSString *DKInsFormatProfileStat(long long count) {
         [self addSubview:_bioLabel];
 
         _metaLabel = [[UILabel alloc] init];
-        _metaLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightMedium];
+        _metaLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightRegular];
+        _metaLabel.hidden = YES;
         [self addSubview:_metaLabel];
 
         _primaryBtn = [self makePillButtonWithAction:@selector(handlePrimaryTap)];
         _secondaryBtn = [self makePillButtonWithAction:@selector(handleSecondaryTap)];
         _accessoryBtn = [self makePillButtonWithAction:@selector(handleAccessoryTap)];
-        [_accessoryBtn setTitle:@"👤+" forState:UIControlStateNormal];
-        _accessoryBtn.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
+        [_accessoryBtn setTitle:nil forState:UIControlStateNormal];
+        [_accessoryBtn setImage:DKInsProfAddPersonIcon() forState:UIControlStateNormal];
 
         [self refreshThemeAndNote];
     }
@@ -224,7 +431,7 @@ static NSString *DKInsFormatProfileStat(long long count) {
 
 - (UIButton *)makePillButtonWithAction:(SEL)action {
     UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
-    btn.layer.cornerRadius = 9.0;
+    btn.layer.cornerRadius = 8.0;
     if (@available(iOS 13.0, *)) {
         btn.layer.cornerCurve = kCACornerCurveContinuous;
     }
@@ -235,18 +442,21 @@ static NSString *DKInsFormatProfileStat(long long count) {
 }
 
 - (NSAttributedString *)statAttrWithNumber:(NSString *)num label:(NSString *)lbl dark:(BOOL)dark {
-    UIColor *ink = dark ? UIColor.whiteColor : [UIColor colorWithWhite:0.08 alpha:1.0];
-    UIColor *sub = dark ? [UIColor colorWithWhite:0.78 alpha:1.0] : [UIColor colorWithWhite:0.25 alpha:1.0];
+    UIColor *ink = dark ? UIColor.whiteColor : [UIColor colorWithWhite:0.06 alpha:1.0];
+    NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
+    ps.lineSpacing = 1.5;
     NSMutableAttributedString *att = [[NSMutableAttributedString alloc] init];
     [att appendAttributedString:[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@"%@\n", num]
                                                                 attributes:@{
-        NSFontAttributeName: [UIFont monospacedDigitSystemFontOfSize:16.0 weight:UIFontWeightBold],
+        NSFontAttributeName: [UIFont monospacedDigitSystemFontOfSize:16.5 weight:UIFontWeightBold],
         NSForegroundColorAttributeName: ink,
+        NSParagraphStyleAttributeName: ps,
     }]];
     [att appendAttributedString:[[NSAttributedString alloc] initWithString:lbl
                                                                 attributes:@{
-        NSFontAttributeName: [UIFont systemFontOfSize:12.5 weight:UIFontWeightRegular],
-        NSForegroundColorAttributeName: sub,
+        NSFontAttributeName: [UIFont systemFontOfSize:13.0 weight:UIFontWeightRegular],
+        NSForegroundColorAttributeName: ink,
+        NSParagraphStyleAttributeName: ps,
     }]];
     return att;
 }
@@ -259,6 +469,7 @@ static NSString *DKInsFormatProfileStat(long long count) {
     _metaLabel.text = snapshot.metaPillText;
     _metaLabel.hidden = (snapshot.metaPillText.length == 0);
     _noteBubble.hidden = !snapshot.isSelfProfile;
+    _avatarPlusBadge.hidden = !snapshot.isSelfProfile;
 
     if (snapshot.avatarImage) {
         _avatarIV.image = snapshot.avatarImage;
@@ -294,15 +505,18 @@ static NSString *DKInsFormatProfileStat(long long count) {
 - (void)refreshThemeAndNote {
     BOOL dark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
     UIColor *bg = dark ? UIColor.blackColor : UIColor.whiteColor;
-    UIColor *ink = dark ? UIColor.whiteColor : [UIColor colorWithWhite:0.08 alpha:1.0];
+    UIColor *ink = dark ? UIColor.whiteColor : [UIColor colorWithWhite:0.06 alpha:1.0];
     UIColor *subInk = dark ? [UIColor colorWithWhite:0.64 alpha:1.0] : [UIColor colorWithWhite:0.46 alpha:1.0];
     UIColor *pillBg = dark
         ? [UIColor colorWithRed:38.0 / 255.0 green:38.0 / 255.0 blue:42.0 / 255.0 alpha:1.0]
-        : [UIColor colorWithRed:239.0 / 255.0 green:239.0 / 255.0 blue:242.0 / 255.0 alpha:1.0];
+        : [UIColor colorWithRed:240.0 / 255.0 green:242.0 / 255.0 blue:245.0 / 255.0 alpha:1.0];
 
     self.backgroundColor = bg;
-    _avatarRing.layer.borderColor = (dark ? [UIColor colorWithWhite:1.0 alpha:0.22] : [UIColor colorWithWhite:0.0 alpha:0.12]).CGColor;
     _avatarIV.backgroundColor = pillBg;
+    _avatarPlusBadge.backgroundColor = dark ? UIColor.whiteColor : [UIColor colorWithWhite:0.12 alpha:1.0];
+    _avatarPlusBadge.layer.borderColor = bg.CGColor;
+    _avatarPlusCross.strokeColor = dark ? UIColor.blackColor.CGColor : UIColor.whiteColor.CGColor;
+
     _nameLabel.textColor = ink;
     _bioLabel.textColor = ink;
     _metaLabel.textColor = subInk;
@@ -310,7 +524,8 @@ static NSString *DKInsFormatProfileStat(long long count) {
     _noteBubble.darkTheme = dark;
     _noteBubble.noteText = DKInstagramReadSelfNote();
 
-    [_postStatBtn setAttributedTitle:[self statAttrWithNumber:DKInsFormatProfileStat(_snap.postCount) label:@"篇作品" dark:dark]
+    // 1:1 复刻图五：篇帖子 / 位粉丝 / 关注
+    [_postStatBtn setAttributedTitle:[self statAttrWithNumber:DKInsFormatProfileStat(_snap.postCount) label:@"篇帖子" dark:dark]
                             forState:UIControlStateNormal];
     [_followerStatBtn setAttributedTitle:[self statAttrWithNumber:DKInsFormatProfileStat(_snap.followerCount) label:@"位粉丝" dark:dark]
                                 forState:UIControlStateNormal];
@@ -333,7 +548,7 @@ static NSString *DKInsFormatProfileStat(long long count) {
             _primaryBtn.backgroundColor = pillBg;
             [_primaryBtn setTitleColor:ink forState:UIControlStateNormal];
         } else {
-            _primaryBtn.backgroundColor = [UIColor colorWithRed:0.0 green:149.0 / 255.0 blue:246.0 / 255.0 alpha:1.0];
+            _primaryBtn.backgroundColor = [UIColor colorWithRed:65.0 / 255.0 green:80.0 / 255.0 blue:247.0 / 255.0 alpha:1.0];
             [_primaryBtn setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
         }
         [_secondaryBtn setTitle:@"发消息" forState:UIControlStateNormal];
@@ -341,7 +556,7 @@ static NSString *DKInsFormatProfileStat(long long count) {
         [_secondaryBtn setTitleColor:ink forState:UIControlStateNormal];
     }
     _accessoryBtn.backgroundColor = pillBg;
-    [_accessoryBtn setTitleColor:ink forState:UIControlStateNormal];
+    _accessoryBtn.tintColor = ink;
 }
 
 - (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
@@ -353,16 +568,16 @@ static NSString *DKInsFormatProfileStat(long long count) {
 
 - (CGFloat)preferredHeightForWidth:(CGFloat)width {
     CGFloat w = MAX(300.0, width);
-    CGFloat topPad = _snap.isSelfProfile ? 30.0 : 12.0;
-    CGFloat y = topPad + 88.0 + 12.0;
+    CGFloat topPad = _snap.isSelfProfile ? 38.0 : 12.0;
+    CGFloat y = topPad + 82.0 + 18.0;
     if (!_bioLabel.isHidden && _bioLabel.text.length > 0) {
         CGSize bs = [_bioLabel sizeThatFits:CGSizeMake(w - 32.0, 82.0)];
-        y += ceil(bs.height) + 6.0;
+        y += ceil(bs.height) + 10.0;
     }
     if (!_metaLabel.isHidden && _metaLabel.text.length > 0) {
         y += 18.0 + 6.0;
     }
-    y += 34.0 + 16.0; // 按钮行 + 底部留白
+    y += 33.0 + 12.0; // 按钮行 + 底部留白
     return ceil(y);
 }
 
@@ -371,32 +586,53 @@ static NSString *DKInsFormatProfileStat(long long count) {
     CGFloat w = CGRectGetWidth(self.bounds);
     if (w <= 20.0) return;
 
-    CGFloat topPad = _snap.isSelfProfile ? 30.0 : 12.0;
+    CGFloat topPad = _snap.isSelfProfile ? 38.0 : 12.0;
     CGFloat avX = 16.0;
-    _avatarRing.frame = CGRectMake(avX, topPad, 88.0, 88.0);
-    _avatarIV.frame = CGRectInset(_avatarRing.frame, 4.0, 4.0);
-    _avatarBtn.frame = _avatarRing.frame;
+    CGFloat avSize = 82.0;
+    _avatarIV.frame = CGRectMake(avX, topPad, avSize, avSize);
+    _avatarIV.layer.cornerRadius = avSize * 0.5;
+    _avatarBtn.frame = _avatarIV.frame;
 
-    if (!_noteBubble.isHidden) {
-        CGSize bsz = [_noteBubble preferredBubbleSizeWithMaxWidth:108.0];
-        _noteBubble.frame = CGRectMake(avX + (88.0 - bsz.width) * 0.5, MAX(0.0, topPad - bsz.height + 12.0), bsz.width, bsz.height);
+    CGFloat badgeSide = 26.0;
+    _avatarPlusBadge.frame = CGRectMake(avX + avSize - badgeSide + 3.0,
+                                        topPad + avSize - badgeSide + 2.0,
+                                        badgeSide, badgeSide);
+    _avatarPlusBadge.layer.cornerRadius = badgeSide * 0.5;
+    {
+        CGFloat cx = badgeSide * 0.5;
+        CGFloat cy = badgeSide * 0.5;
+        CGFloat arm = 4.6;
+        UIBezierPath *cross = [UIBezierPath bezierPath];
+        [cross moveToPoint:CGPointMake(cx, cy - arm)];
+        [cross addLineToPoint:CGPointMake(cx, cy + arm)];
+        [cross moveToPoint:CGPointMake(cx - arm, cy)];
+        [cross addLineToPoint:CGPointMake(cx + arm, cy)];
+        _avatarPlusCross.frame = _avatarPlusBadge.bounds;
+        _avatarPlusCross.path = cross.CGPath;
     }
 
-    CGFloat rightX = CGRectGetMaxX(_avatarRing.frame) + 20.0;
+    if (!_noteBubble.isHidden) {
+        CGSize bsz = [_noteBubble preferredBubbleSizeWithMaxWidth:100.0];
+        _noteBubble.frame = CGRectMake(avX - 2.0,
+                                       MAX(0.0, topPad - bsz.height + 16.0),
+                                       bsz.width, bsz.height);
+    }
+
+    CGFloat rightX = avX + avSize + 20.0;
     CGFloat rightW = MAX(140.0, w - rightX - 16.0);
-    _nameLabel.frame = CGRectMake(rightX, topPad + 6.0, rightW, 22.0);
+    _nameLabel.frame = CGRectMake(rightX, topPad + 2.0, rightW, 20.0);
 
     CGFloat colW = rightW / 3.0;
-    CGFloat statY = topPad + 34.0;
+    CGFloat statY = topPad + 28.0;
     _postStatBtn.frame = CGRectMake(rightX, statY, colW, 44.0);
     _followerStatBtn.frame = CGRectMake(rightX + colW, statY, colW, 44.0);
     _followingStatBtn.frame = CGRectMake(rightX + colW * 2.0, statY, colW, 44.0);
 
-    CGFloat y = CGRectGetMaxY(_avatarRing.frame) + 12.0;
+    CGFloat y = CGRectGetMaxY(_avatarIV.frame) + 18.0;
     if (!_bioLabel.isHidden) {
         CGSize bs = [_bioLabel sizeThatFits:CGSizeMake(w - 32.0, 82.0)];
         _bioLabel.frame = CGRectMake(16.0, y, w - 32.0, ceil(bs.height));
-        y = CGRectGetMaxY(_bioLabel.frame) + 6.0;
+        y = CGRectGetMaxY(_bioLabel.frame) + 10.0;
     }
     if (!_metaLabel.isHidden) {
         _metaLabel.frame = CGRectMake(16.0, y, w - 32.0, 18.0);
@@ -404,11 +640,11 @@ static NSString *DKInsFormatProfileStat(long long count) {
     }
 
     CGFloat gap = 6.0;
-    CGFloat accW = 36.0;
+    CGFloat accW = 34.0;
     CGFloat btnW = (w - 32.0 - accW - gap * 2.0) * 0.5;
-    _primaryBtn.frame = CGRectMake(16.0, y, btnW, 34.0);
-    _secondaryBtn.frame = CGRectMake(CGRectGetMaxX(_primaryBtn.frame) + gap, y, btnW, 34.0);
-    _accessoryBtn.frame = CGRectMake(CGRectGetMaxX(_secondaryBtn.frame) + gap, y, accW, 34.0);
+    _primaryBtn.frame = CGRectMake(16.0, y, btnW, 33.0);
+    _secondaryBtn.frame = CGRectMake(CGRectGetMaxX(_primaryBtn.frame) + gap, y, btnW, 33.0);
+    _accessoryBtn.frame = CGRectMake(CGRectGetMaxX(_secondaryBtn.frame) + gap, y, accW, 33.0);
 }
 
 - (void)handleAvatarTap { if (self.onTapAvatar) self.onTapAvatar(); }
@@ -421,12 +657,12 @@ static NSString *DKInsFormatProfileStat(long long count) {
 
 @end
 
-#pragma mark - Instagram Profile 图标标签栏矢量图标
+#pragma mark - Instagram Profile 图标标签栏矢量图标（1:1 复刻图五）
 
 UIImage *DKInstagramProfileTabIconForTitle(NSString *title, BOOL selected, BOOL darkTheme) {
     UIColor *ink = darkTheme
-        ? [UIColor colorWithWhite:1.0 alpha:(selected ? 1.0 : 0.48)]
-        : [UIColor colorWithWhite:0.08 alpha:(selected ? 1.0 : 0.42)];
+        ? [UIColor colorWithWhite:1.0 alpha:(selected ? 1.0 : 0.45)]
+        : [UIColor colorWithWhite:0.06 alpha:(selected ? 1.0 : 0.44)];
 
     UIGraphicsImageRendererFormat *fmt = UIGraphicsImageRendererFormat.preferredFormat;
     fmt.opaque = NO;
@@ -435,12 +671,11 @@ UIImage *DKInstagramProfileTabIconForTitle(NSString *title, BOOL selected, BOOL 
             CGContextRef c = ctx.CGContext;
             CGContextSetStrokeColorWithColor(c, ink.CGColor);
             CGContextSetFillColorWithColor(c, ink.CGColor);
-            CGContextSetLineWidth(c, selected ? 2.0 : 1.75);
+            CGContextSetLineWidth(c, selected ? 2.0 : 1.8);
             CGContextSetLineCap(c, kCGLineCapRound);
             CGContextSetLineJoin(c, kCGLineJoinRound);
 
             if ([title containsString:@"喜欢"]) {
-                // 红心轮廓
                 UIBezierPath *p = [UIBezierPath bezierPath];
                 [p moveToPoint:CGPointMake(12.0, 20.0)];
                 [p addCurveToPoint:CGPointMake(3.2, 9.2) controlPoint1:CGPointMake(6.8, 16.5) controlPoint2:CGPointMake(3.2, 13.0)];
@@ -451,21 +686,19 @@ UIImage *DKInstagramProfileTabIconForTitle(NSString *title, BOOL selected, BOOL 
                 [p addCurveToPoint:CGPointMake(12.0, 20.0) controlPoint1:CGPointMake(20.8, 13.0) controlPoint2:CGPointMake(17.2, 16.5)];
                 [p closePath];
                 CGContextAddPath(c, p.CGPath);
-                CGContextStrokePath(c);
+                CGContextDrawPath(c, selected ? kCGPathFillStroke : kCGPathStroke);
             } else if ([title containsString:@"收藏"]) {
-                // 书签轮廓
                 UIBezierPath *p = [UIBezierPath bezierPath];
-                [p moveToPoint:CGPointMake(5.2, 4.2)];
-                [p addLineToPoint:CGPointMake(18.8, 4.2)];
-                [p addLineToPoint:CGPointMake(18.8, 20.0)];
-                [p addLineToPoint:CGPointMake(12.0, 15.4)];
-                [p addLineToPoint:CGPointMake(5.2, 20.0)];
+                [p moveToPoint:CGPointMake(5.4, 3.8)];
+                [p addLineToPoint:CGPointMake(18.6, 3.8)];
+                [p addLineToPoint:CGPointMake(18.6, 20.2)];
+                [p addLineToPoint:CGPointMake(12.0, 15.2)];
+                [p addLineToPoint:CGPointMake(5.4, 20.2)];
                 [p closePath];
                 CGContextAddPath(c, p.CGPath);
-                CGContextStrokePath(c);
+                CGContextDrawPath(c, selected ? kCGPathFillStroke : kCGPathStroke);
             } else if ([title containsString:@"私密"] || [title containsString:@"锁"]) {
-                // 挂锁
-                UIBezierPath *body = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(5.0, 10.5, 14.0, 9.5) cornerRadius:2.5];
+                UIBezierPath *body = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(5.0, 10.5, 14.0, 9.5) cornerRadius:2.6];
                 CGContextAddPath(c, body.CGPath);
                 CGContextStrokePath(c);
                 UIBezierPath *shackle = [UIBezierPath bezierPathWithArcCenter:CGPointMake(12.0, 10.5)
@@ -476,30 +709,65 @@ UIImage *DKInstagramProfileTabIconForTitle(NSString *title, BOOL selected, BOOL 
                 CGContextAddPath(c, shackle.CGPath);
                 CGContextStrokePath(c);
             } else if ([title containsString:@"推荐"] || [title containsString:@"日常"] || [title containsString:@"动态"]) {
-                // Reels 圆角影片播放框
-                UIBezierPath *box = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(3.5, 3.5, 17.0, 17.0) cornerRadius:4.5];
+                // 图五中栏：Instagram 竖向圆角 Reels 播放框
+                UIBezierPath *box = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(4.2, 2.6, 15.6, 18.8) cornerRadius:5.0];
                 CGContextAddPath(c, box.CGPath);
                 CGContextStrokePath(c);
                 UIBezierPath *tri = [UIBezierPath bezierPath];
-                [tri moveToPoint:CGPointMake(10.0, 8.6)];
-                [tri addLineToPoint:CGPointMake(16.0, 12.0)];
-                [tri addLineToPoint:CGPointMake(10.0, 15.4)];
+                [tri moveToPoint:CGPointMake(9.8, 8.6)];
+                [tri addLineToPoint:CGPointMake(15.6, 12.0)];
+                [tri addLineToPoint:CGPointMake(9.8, 15.4)];
                 [tri closePath];
                 CGContextAddPath(c, tri.CGPath);
-                CGContextFillPath(c);
-            } else {
-                // 默认：经典 3×3 作品网格
-                CGRect outer = CGRectMake(3.5, 3.5, 17.0, 17.0);
-                CGContextStrokeRect(c, outer);
-                CGContextMoveToPoint(c, 9.16, 3.5);
-                CGContextAddLineToPoint(c, 9.16, 20.5);
-                CGContextMoveToPoint(c, 14.83, 3.5);
-                CGContextAddLineToPoint(c, 14.83, 20.5);
-                CGContextMoveToPoint(c, 3.5, 9.16);
-                CGContextAddLineToPoint(c, 20.5, 9.16);
-                CGContextMoveToPoint(c, 3.5, 14.83);
-                CGContextAddLineToPoint(c, 20.5, 14.83);
+                if (selected) CGContextFillPath(c);
+                else CGContextStrokePath(c);
+            } else if ([title containsString:@"足迹"] || [title containsString:@"标记"] || [title containsString:@"商品"]) {
+                // 图五右栏：Instagram 标记人物方框（带顶部小尖角 + 人物头肩）
+                UIBezierPath *frame = [UIBezierPath bezierPath];
+                [frame moveToPoint:CGPointMake(9.2, 5.2)];
+                [frame addLineToPoint:CGPointMake(12.0, 2.6)];
+                [frame addLineToPoint:CGPointMake(14.8, 5.2)];
+                [frame addLineToPoint:CGPointMake(18.2, 5.2)];
+                [frame addQuadCurveToPoint:CGPointMake(20.6, 7.6) controlPoint:CGPointMake(20.6, 5.2)];
+                [frame addLineToPoint:CGPointMake(20.6, 18.2)];
+                [frame addQuadCurveToPoint:CGPointMake(18.2, 20.6) controlPoint:CGPointMake(20.6, 20.6)];
+                [frame addLineToPoint:CGPointMake(5.8, 20.6)];
+                [frame addQuadCurveToPoint:CGPointMake(3.4, 18.2) controlPoint:CGPointMake(3.4, 20.6)];
+                [frame addLineToPoint:CGPointMake(3.4, 7.6)];
+                [frame addQuadCurveToPoint:CGPointMake(5.8, 5.2) controlPoint:CGPointMake(3.4, 5.2)];
+                [frame closePath];
+                CGContextAddPath(c, frame.CGPath);
                 CGContextStrokePath(c);
+                CGContextAddEllipseInRect(c, CGRectMake(9.3, 8.2, 5.4, 5.4));
+                CGContextStrokePath(c);
+                UIBezierPath *sh = [UIBezierPath bezierPath];
+                [sh moveToPoint:CGPointMake(7.2, 20.2)];
+                [sh addCurveToPoint:CGPointMake(12.0, 15.6) controlPoint1:CGPointMake(7.4, 17.2) controlPoint2:CGPointMake(9.4, 15.6)];
+                [sh addCurveToPoint:CGPointMake(16.8, 20.2) controlPoint1:CGPointMake(14.6, 15.6) controlPoint2:CGPointMake(16.6, 17.2)];
+                CGContextAddPath(c, sh.CGPath);
+                CGContextStrokePath(c);
+            } else {
+                // 图五左栏：1:1 Instagram 九宫格（3×3 圆角小方块阵列）
+                CGFloat cellW = 4.4;
+                CGFloat cellH = 5.4;
+                CGFloat gapX = 2.0;
+                CGFloat gapY = 1.8;
+                CGFloat startX = (24.0 - (cellW * 3.0 + gapX * 2.0)) * 0.5;
+                CGFloat startY = (24.0 - (cellH * 3.0 + gapY * 2.0)) * 0.5;
+                for (NSInteger r = 0; r < 3; r++) {
+                    for (NSInteger col = 0; col < 3; col++) {
+                        CGRect sq = CGRectMake(startX + col * (cellW + gapX),
+                                               startY + r * (cellH + gapY),
+                                               cellW, cellH);
+                        UIBezierPath *p = [UIBezierPath bezierPathWithRoundedRect:sq cornerRadius:1.0];
+                        CGContextAddPath(c, p.CGPath);
+                        if (selected) CGContextFillPath(c);
+                        else {
+                            CGContextSetLineWidth(c, 1.35);
+                            CGContextStrokePath(c);
+                        }
+                    }
+                }
             }
         }];
 }

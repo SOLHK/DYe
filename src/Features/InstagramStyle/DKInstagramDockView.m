@@ -116,7 +116,8 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     CGRect _nativePlatterInBar;
     CGRect _lastLaidOutBounds;
     CGFloat _lastSafeBottom;
-    CGFloat _nativeBaseScale;
+    CGFloat _nativeBaseScaleX;
+    CGFloat _nativeBaseScaleY;
     CGPoint _nativeHostAtRest;
     BOOL _nativeTabBarReady;
     BOOL _syncingNativeLayout;
@@ -156,7 +157,11 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
         self.clipsToBounds = NO;
         self.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight;
         _selectedTab = DKInsBottomTabReels;
-        _nativeBaseScale = 1.0;
+        _dockScaleFactor = 1.0;
+        _dockLengthFactor = 1.0;
+        _dockHeightFactor = 1.0;
+        _nativeBaseScaleX = 1.0;
+        _nativeBaseScaleY = 1.0;
         _lastSafeBottom = -1.0;
         _appliedPlatterStyleSig = -1;
         _tapFeedback = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
@@ -261,6 +266,7 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
             btn.backgroundColor = UIColor.clearColor;
             btn.accessibilityLabel = a11yTitles[i];
             btn.adjustsImageWhenHighlighted = NO;
+            btn.imageView.contentMode = UIViewContentModeScaleAspectFit;
             [btn addTarget:self action:@selector(handleTabTap:) forControlEvents:UIControlEventTouchUpInside];
             [btn addTarget:self action:@selector(handleTabDown:)
           forControlEvents:UIControlEventTouchDown | UIControlEventTouchDragEnter];
@@ -489,6 +495,33 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     [self applyGlassMaterialAnimated:animated];
 }
 
+- (void)setDockScaleFactor:(CGFloat)dockScaleFactor {
+    CGFloat clamped = MAX(0.10, MIN(2.50, dockScaleFactor));
+    if (fabs(_dockScaleFactor - clamped) <= 1e-4) return;
+    _dockScaleFactor = clamped;
+    _lastLaidOutBounds = CGRectZero;
+    _atRestApplied = NO;
+    [self setNeedsLayout];
+}
+
+- (void)setDockLengthFactor:(CGFloat)dockLengthFactor {
+    CGFloat clamped = MAX(0.10, MIN(2.50, dockLengthFactor));
+    if (fabs(_dockLengthFactor - clamped) <= 1e-4) return;
+    _dockLengthFactor = clamped;
+    _lastLaidOutBounds = CGRectZero;
+    _atRestApplied = NO;
+    [self setNeedsLayout];
+}
+
+- (void)setDockHeightFactor:(CGFloat)dockHeightFactor {
+    CGFloat clamped = MAX(0.10, MIN(2.50, dockHeightFactor));
+    if (fabs(_dockHeightFactor - clamped) <= 1e-4) return;
+    _dockHeightFactor = clamped;
+    _lastLaidOutBounds = CGRectZero;
+    _atRestApplied = NO;
+    [self setNeedsLayout];
+}
+
 - (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
     [super traitCollectionDidChange:previousTraitCollection];
     if (previousTraitCollection
@@ -522,12 +555,22 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     CGFloat w = CGRectGetWidth(self.bounds);
     CGFloat h = CGRectGetHeight(self.bounds);
     if (w <= 1.0 || h <= 1.0) return CGRectZero;
-    CGFloat capW = MIN(kDKInsDockMaxWidth, MAX(240.0, w - kDKInsDockHorizontalInset * 2.0));
+    CGFloat baseCapW = MIN(kDKInsDockMaxWidth, MAX(240.0, w - kDKInsDockHorizontalInset * 2.0));
+    CGFloat baseCapH = kDKInsDockHeight;
     CGFloat safeBottom = self.safeAreaInsets.bottom;
-    CGFloat capY = (h > kDKInsDockHeight + safeBottom + 4.0)
-        ? (h - safeBottom - kDKInsDockHeight - 4.0)
-        : MAX(0.0, (h - kDKInsDockHeight) * 0.5 - (safeBottom > 0.0 ? 8.0 : 0.0));
-    return CGRectMake((w - capW) * 0.5, capY, capW, kDKInsDockHeight);
+    CGFloat baseCapY = (h > baseCapH + safeBottom + 4.0)
+        ? (h - safeBottom - baseCapH - 4.0)
+        : MAX(0.0, (h - baseCapH) * 0.5 - (safeBottom > 0.0 ? 8.0 : 0.0));
+    CGFloat scale = MAX(0.10, MIN(2.50, _dockScaleFactor));
+    CGFloat lenF = MAX(0.10, MIN(2.50, _dockLengthFactor));
+    CGFloat hgtF = MAX(0.10, MIN(2.50, _dockHeightFactor));
+    if (fabs(scale - 1.0) <= 1e-4 && fabs(lenF - 1.0) <= 1e-4 && fabs(hgtF - 1.0) <= 1e-4) {
+        return CGRectMake((w - baseCapW) * 0.5, baseCapY, baseCapW, baseCapH);
+    }
+    CGFloat baseBottom = baseCapY + baseCapH;
+    CGFloat capW = MAX(24.0, baseCapW * scale * lenF);
+    CGFloat capH = MAX(6.0, baseCapH * scale * hgtF);
+    return CGRectMake((w - capW) * 0.5, baseBottom - capH, capW, capH);
 }
 
 - (CGRect)pillFrameForTab:(DKInsBottomTab)tab inCapsuleSize:(CGSize)capSize {
@@ -588,14 +631,18 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
         @try {
             CGFloat barW = CGRectGetWidth(self.bounds);
             CGFloat barH = CGRectGetHeight(self.bounds);
+            CGFloat baseCapW = MIN(kDKInsDockMaxWidth, MAX(240.0, barW - kDKInsDockHorizontalInset * 2.0));
+            BOOL isDefaultSize = (fabs(_dockScaleFactor - 1.0) <= 1e-4
+                                  && fabs(_dockLengthFactor - 1.0) <= 1e-4
+                                  && fabs(_dockHeightFactor - 1.0) <= 1e-4);
             // 两遍实测原生 _UITabBarPlatterView 宽度与内缩（与 DKGlassTabBar 同口径），让五栏液态玻璃精确铺满 restCapsuleFrame。
             for (NSUInteger pass = 0; pass < 2; pass++) {
                 CGFloat targetBarW = barW;
                 if (pass == 1 && _nativeTabBarReady && CGRectGetHeight(_nativePlatterInBar) > 10.0) {
                     CGFloat platterH = CGRectGetHeight(_nativePlatterInBar);
-                    CGFloat baseScale = MAX(0.72, MIN(1.05, rest.size.height / platterH));
+                    CGFloat refScale = MAX(0.72, MIN(1.05, kDKInsDockHeight / platterH));
                     CGFloat curInset = MAX(0.0, (CGRectGetWidth(_nativeTabBar.bounds) - CGRectGetWidth(_nativePlatterInBar)) * 0.5);
-                    targetBarW = rest.size.width / baseScale + 2.0 * curInset;
+                    targetBarW = baseCapW / refScale + 2.0 * curInset;
                 }
                 CGRect desiredBounds = CGRectMake(0.0, 0.0, targetBarW, barH);
                 if (fabs(CGRectGetWidth(_nativeTabBar.bounds) - targetBarW) > 0.25
@@ -610,16 +657,22 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
             if (_nativeTabBarReady && CGRectGetWidth(_nativePlatterInBar) > 10.0 && CGRectGetHeight(_nativePlatterInBar) > 10.0) {
                 CGFloat platterW = CGRectGetWidth(_nativePlatterInBar);
                 CGFloat platterH = CGRectGetHeight(_nativePlatterInBar);
-                CGFloat baseScale = MIN(rest.size.height / platterH, rest.size.width / platterW);
-                baseScale = MAX(0.72, MIN(1.05, baseScale));
-                _nativeBaseScale = baseScale;
+                if (isDefaultSize) {
+                    CGFloat baseScale = MIN(rest.size.height / platterH, rest.size.width / platterW);
+                    baseScale = MAX(0.72, MIN(1.05, baseScale));
+                    _nativeBaseScaleX = baseScale;
+                    _nativeBaseScaleY = baseScale;
+                } else {
+                    _nativeBaseScaleX = MAX(0.05, MIN(5.0, rest.size.width / platterW));
+                    _nativeBaseScaleY = MAX(0.05, MIN(5.0, rest.size.height / platterH));
+                }
 
                 CGFloat platterMidX = CGRectGetMidX(_nativePlatterInBar);
                 CGFloat platterMidY = CGRectGetMidY(_nativePlatterInBar);
                 CGFloat barMidX = CGRectGetMidX(_nativeTabBar.bounds);
                 CGFloat barMidY = CGRectGetMidY(_nativeTabBar.bounds);
-                _nativeHostAtRest = CGPointMake(CGRectGetMidX(rest) + (barMidX - platterMidX) * baseScale,
-                                                CGRectGetMidY(rest) + (barMidY - platterMidY) * baseScale);
+                _nativeHostAtRest = CGPointMake(CGRectGetMidX(rest) + (barMidX - platterMidX) * _nativeBaseScaleX,
+                                                CGRectGetMidY(rest) + (barMidY - platterMidY) * _nativeBaseScaleY);
             }
         } @finally {
             [CATransaction commit];
@@ -646,10 +699,15 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
         _selectionPill.center = CGPointMake(CGRectGetMidX(pill), CGRectGetMidY(pill));
         _selectionPill.layer.cornerRadius = pill.size.height * 0.5;
 
-        CGFloat innerW = rest.size.width - kDKInsDockPillInset * 2.0;
+        CGFloat pillInset = MIN(kDKInsDockPillInset, MIN(rest.size.width * 0.06, rest.size.height * 0.14));
+        CGFloat innerW = MAX(5.0, rest.size.width - pillInset * 2.0);
         CGFloat slotW = innerW / 5.0;
+        CGFloat iconPadV = (rest.size.height < 34.0) ? MAX(1.0, rest.size.height * 0.15) : 0.0;
+        CGFloat iconPadH = (slotW < 34.0) ? MAX(1.0, slotW * 0.15) : 0.0;
         for (NSInteger i = 0; i < (NSInteger)_buttons.count; i++) {
-            _buttons[i].frame = CGRectMake(kDKInsDockPillInset + slotW * i, 0.0, slotW, rest.size.height);
+            UIButton *btn = _buttons[i];
+            btn.frame = CGRectMake(pillInset + slotW * i, 0.0, slotW, rest.size.height);
+            btn.imageEdgeInsets = UIEdgeInsetsMake(iconPadV, iconPadH, iconPadV, iconPadH);
         }
     }
 
@@ -789,8 +847,8 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
 
     if (_nativeTabBarReady && _nativeTabButtons.count > 0) {
         NSUInteger count = _nativeTabButtons.count;
-        CGFloat invSx = 1.0 / MAX(0.25, safeSx * _nativeBaseScale);
-        CGFloat invSy = 1.0 / MAX(0.25, safeSy * _nativeBaseScale);
+        CGFloat invSx = 1.0 / MAX(0.05, safeSx * _nativeBaseScaleX);
+        CGFloat invSy = 1.0 / MAX(0.05, safeSy * _nativeBaseScaleY);
         for (NSUInteger i = 0; i < count; i++) {
             UIView *btn = _nativeTabButtons[i];
             double slot01 = (i < _nativeButtonSlotCount)
@@ -857,9 +915,9 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
 
     if (atRest) {
         if (_nativeTabBarReady) {
-            CGAffineTransform baseT = (fabs(_nativeBaseScale - 1.0) <= 1e-4)
+            CGAffineTransform baseT = (fabs(_nativeBaseScaleX - 1.0) <= 1e-4 && fabs(_nativeBaseScaleY - 1.0) <= 1e-4)
                 ? CGAffineTransformIdentity
-                : CGAffineTransformMakeScale(_nativeBaseScale, _nativeBaseScale);
+                : CGAffineTransformMakeScale(_nativeBaseScaleX, _nativeBaseScaleY);
             if (!CGAffineTransformEqualToTransform(_nativeTabBar.transform, baseT)) {
                 _nativeTabBar.transform = baseT;
             }
@@ -892,9 +950,9 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
         }
         _siriaiLineLayer.opacity = 0.0f;
         CGFloat restVisW = (_nativeTabBarReady && CGRectGetWidth(_nativePlatterInBar) > 10.0)
-            ? (CGRectGetWidth(_nativePlatterInBar) * _nativeBaseScale) : rest.size.width;
+            ? (CGRectGetWidth(_nativePlatterInBar) * _nativeBaseScaleX) : rest.size.width;
         CGFloat restVisH = (_nativeTabBarReady && CGRectGetHeight(_nativePlatterInBar) > 10.0)
-            ? (CGRectGetHeight(_nativePlatterInBar) * _nativeBaseScale) : rest.size.height;
+            ? (CGRectGetHeight(_nativePlatterInBar) * _nativeBaseScaleY) : rest.size.height;
         _macroCapsuleFrame = CGRectMake(CGRectGetMidX(rest) - restVisW * 0.5,
                                         CGRectGetMidY(rest) - restVisH * 0.5,
                                         restVisW, restVisH);
@@ -991,9 +1049,9 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
 
     // 2. 记录统一胶囊可视包围盒（排除 tiltAngle 旋转膨胀与横向微收窄，供进度条/作者区同帧联动与中断无缝接管）
     CGFloat restVisW = (_nativeTabBarReady && CGRectGetWidth(_nativePlatterInBar) > 10.0)
-        ? (CGRectGetWidth(_nativePlatterInBar) * _nativeBaseScale) : rest.size.width;
+        ? (CGRectGetWidth(_nativePlatterInBar) * _nativeBaseScaleX) : rest.size.width;
     CGFloat restVisH = (_nativeTabBarReady && CGRectGetHeight(_nativePlatterInBar) > 10.0)
-        ? (CGRectGetHeight(_nativePlatterInBar) * _nativeBaseScale) : rest.size.height;
+        ? (CGRectGetHeight(_nativePlatterInBar) * _nativeBaseScaleY) : rest.size.height;
     CGFloat visW = restVisW * sx;
     CGFloat visH = restVisH * sy;
     CGFloat capMidX = CGRectGetMidX(rest) + dx;
@@ -1021,8 +1079,8 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
         CGFloat barMidY = CGRectGetMidY(_nativeTabBar.bounds);
         CGFloat platterMidX = CGRectGetMidX(_nativePlatterInBar);
         CGFloat platterMidY = CGRectGetMidY(_nativePlatterInBar);
-        CGFloat scaleX = _nativeBaseScale * renderSx;
-        CGFloat scaleY = _nativeBaseScale * renderSy;
+        CGFloat scaleX = _nativeBaseScaleX * renderSx;
+        CGFloat scaleY = _nativeBaseScaleY * renderSy;
         CGPoint barCenter = CGPointMake(capMidX + (barMidX - platterMidX) * scaleX,
                                         capMidY + (barMidY - platterMidY) * scaleY);
         CGAffineTransform barT = CGAffineTransformMakeScale(scaleX, scaleY);

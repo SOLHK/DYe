@@ -17,7 +17,7 @@
 #import <math.h>
 
 static const CGFloat kDKInsAvatarSize = 34.0;
-static const CGFloat kDKInsRowGap = 6.0;
+static const CGFloat kDKInsRowGap = 7.0;
 
 static const char *const kDKInsMusicNotePath =
     "M9.2 18.2 A2.6 2.2 0 1 1 6.6 16.0 C7.5 16.0 8.3 16.3 8.8 16.8 V6.4 L19.0 4.4 V15.2 "
@@ -124,12 +124,15 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
         DKInsApplyTextShadow(_nameLabel.layer, 0.42f);
         [_nameButton addSubview:_nameLabel];
 
-        // 3. 关注 / 已关注 按钮
+        // 3. 关注 / 已关注 按钮（1:1 复刻图六细边透明圆角描边按钮）
         _followButton = [UIButton buttonWithType:UIButtonTypeCustom];
-        _followButton.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
-        _followButton.layer.cornerRadius = 7.0;
+        _followButton.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
+        _followButton.layer.cornerRadius = 7.5;
+        if (@available(iOS 13.0, *)) {
+            _followButton.layer.cornerCurve = kCACornerCurveContinuous;
+        }
         _followButton.layer.borderWidth = 1.0;
-        _followButton.contentEdgeInsets = UIEdgeInsetsMake(0.0, 10.0, 0.0, 10.0);
+        _followButton.contentEdgeInsets = UIEdgeInsetsMake(0.0, 11.0, 0.0, 11.0);
         [_followButton addTarget:self action:@selector(handleFollowTap) forControlEvents:UIControlEventTouchUpInside];
         [_followButton addTarget:self action:@selector(handleControlPressDown:)
                 forControlEvents:UIControlEventTouchDown | UIControlEventTouchDragEnter];
@@ -351,11 +354,11 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
     [_followButton setTitle:title forState:UIControlStateNormal];
     [_followButton setTitleColor:DKInsHDRWhiteColor(1.0, _hdrExposure) forState:UIControlStateNormal];
     if (followed) {
-        _followButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.18];
-        _followButton.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.35].CGColor;
+        _followButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
+        _followButton.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.38].CGColor;
     } else {
-        _followButton.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.18];
-        _followButton.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.72].CGColor;
+        _followButton.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.12];
+        _followButton.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.62].CGColor;
     }
 }
 

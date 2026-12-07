@@ -144,6 +144,9 @@ void DKInstagramTopBarSetHidden(BOOL hidden, BOOL animated);
 void DKInstagramTopBarSetHiddenWithOmega(BOOL hidden, BOOL animated, CGFloat omega);
 void DKInstagramTopBarReconcileIdle(BOOL hasActivePan);
 
+/// 同步「默认隐藏顶部按钮（暂停时显示）」开关下的顶栏显隐态（覆盖首页与好友流顶栏）。
+void DKInstagramTopBarSyncPauseVisibility(BOOL paused, BOOL animated);
+
 /// 同步顶栏当前激活标签（Reels vs 好友）与深浅主题。
 void DKInstagramTopBarSyncSelection(DKInsTopNavTab tab);
 

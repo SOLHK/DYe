@@ -1,5 +1,19 @@
 # 更新日志
 
+## 2.0.5
+
+- **1:1 像素级复刻 Instagram 四大界面（个人主页 / Reels / 消息页 / 首页信息流，保持底栏外观不变）**：
+  - **个人主页（`DKInstagramProfileViews.m`、`DKInstagramProfileHooks.xm`）**：顶栏切换为纯白/纯黑自适应不透明背景（根除上方横幅渗透与状态栏配色错乱），全矢量重绘 `+`、居中加粗用户名与细下拉箭头 `⌄`、Threads `@`（直达 Dye 设置）与三横线 `≡`；头像换为无外环 `82pt` 圆形加右下角反色圆形 `+` 徽标与「打造你的专属空间...」便签气泡；数据文案对齐「篇帖子 / 位粉丝 / 关注」并移除「抖音号：...」；修复作品标签栏（`AWERLSegmentView`）浅色模式下深灰底条并补齐底部细线与纯色激活下划线、3×3 实心圆角方格 / Reels / 标记人像矢量图标；
+  - **Reels 视频流（`DKInstagramIconView.m`、`DKInstagramAuthorView.m`）**：按最新版 Instagram 方向重绘转发双箭头（左上向上 + 右下向下）、平顶圆尾 Direct 分享纸飞机与 `=` 更多按钮，微调关注描边胶囊比例与间距；
+  - **消息页 Direct（`DKInstagramMessagesHooks.xm`、`DKInstagramNoteComposer.m`）**：顶栏升级为居中加粗用户名 + 极细下拉矢量箭头 + 矢量新建消息图标，紧接顶栏下方置顶全宽圆角搜索胶囊（灰阶矢量放大镜 +「搜索」，位于便签头像行之上）；Skylight 头像行仅在本人首格挂载「痴迷于...」便签气泡、文案改为「你的便签」并隐藏绿色 `+` 角标，同时隐藏「状态设置」齿轮格；列表分段头更新为「消息 / 陌生消息」；
+  - **首页信息流（`DKInstagramHomeFeed.m`、`DKInstagramHomeHooks.xm`）**：修复浅色模式下状态栏文字白色不可见；顶栏改用矢量 `+`、无下拉箭头的 Instagram Sans 圆角几何字标（点击仍可切换内容源）及带描边红点的矢量心形；放大 Stories 头像并改用反色圆形 `+` 徽标、去掉多余分隔线；帖子卡片升级「为你推荐」副标题、`=` 更多按钮、矢量静音扬声器图标、多图居中圆点指示器、全部四项互动计数展示、蓝紫色 `#话题` / `@提及` 高亮及紧凑中文日期；
+- **新增「底栏物理引擎」总开关（`DKTabBarAppearance.{h,xm}`、`DKTabBarAppearanceSettings.xm`、`DKInstagramDockHooks.xm`、`DKGlassTabBar.xm`、`DKTabBarCollapse.xm`）**：
+  - 在「外观定制 › Dock 栏尺寸与物理」新增开关（默认开启），关闭后立即归位并彻底停用底栏拖拽弹性、液态果冻形变与滑动收缩物理引擎（Instagram 风格底栏与悬浮液态玻璃底栏均生效）；
+- **新增 Dock 栏长宽高百分比尺寸调节（`DKTabBarAppearance.{h,xm}`、`DKInstagramDockView.{h,m}`、`DKInstagramDockHooks.xm`、`DKGlassTabBar.xm`、`DKSettingsLayout.m`）**：
+  - 在「外观定制 › Dock 栏尺寸与物理」新增「Dock 整体大小」「Dock 长度（宽）」「Dock 高度（高）」三项 `10%–250%` 百分比滑条（最小可调极小，最大可调极大，默认 `100%`），同时支持 Instagram 风格底栏、悬浮液态玻璃底栏与抖音原生底栏；
+- **新增「默认隐藏顶部按钮（暂停时显示）」开关（`DKTopBarAlpha.{h,xm}`、`DKTopBarSettings.xm`、`DKInstagramTopBar.xm`、`DKInstagramPlayerControls.xm`、`DKSettingsLayout.m`）**：
+  - 在「界面精简 › 首页顶栏」新增开关（默认关闭），开启后视频播放期间默认隐藏顶部按钮与导航栏，仅点击暂停视频时自动显现，继续播放或切换视频后再次隐藏（原生模式、液态玻璃与 Instagram风均生效）。
+
 ## 2.0.4beta1
 
 - **Instagram 风格全页升级（第一栏首页、第三栏消息、第五栏个人/作者主页，仅开启「Instagram风」生效，原生模式零影响）**：

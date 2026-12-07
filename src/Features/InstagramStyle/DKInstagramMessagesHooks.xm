@@ -2,18 +2,17 @@
 //  DKInstagramMessagesHooks.xm
 //  DYKiller / Dye
 //
-//  Instagram Direct 风格消息页（第三栏）：
-//   - 顶部纯光学渐进模糊（DKInstagramVariableBlurView）+ 居中用户名下拉标题 + 右侧极简新建消息矢量按钮；
-//   - 列表顶部注入 Instagram 圆角搜索胶囊（点击直达原生搜索）与「消息 / 请求」分段栏；
-//   - 保留抖音原生 Skylight 好友在线头像行全部真实交互，在首格（本人）上方叠加与个人主页共享的思考便签气泡；
-//   - 净化聊天列表单元格分隔线与背景，完美自适应深色/浅色外观；
-//   - 严格限定仅在开启 Instagram风 + 消息页子开关时生效，关闭后即时无损恢复所有原生节点状态。
+//  Instagram Direct 风格消息页（第三栏，1:1 复刻 Instagram Direct）：
+//   - 顶部纯色自适应导航栏（居中用户名 + 极细下拉矢量箭头 + 右侧极简新建消息矢量按钮）；
+//   - 紧接导航栏下方的全宽圆角搜索胶囊（灰阶矢量放大镜 +「搜索」，点击直达原生搜索），位于 Skylight 便签头像行之上；
+//   - Skylight 头像行：仅在本人首格（AWEIMSkylightBizViewModel）上方挂载「痴迷于...」思考便签气泡、文案改为「你的便签」并隐藏绿色加号角标，同时隐藏「状态设置」齿轮格；
+//   - 聊天列表分段头：「消息」（左加粗）+「陌生消息」（右浅灰），移除单元格分隔线并适配深/浅外观；
+//   - 严格限定仅在开启 Instagram风 + 消息页子开关时生效，关闭后即时无损还原所有原生节点与 inset。
 //
 
 #import "DKInstagramStyle.h"
 #import "DKInstagramNoteComposer.h"
 #import "DKInstagramRuntimeBridge.h"
-#import "DKInstagramVariableBlurView.h"
 #import "DKContextSearchRouter.h"
 #import "DouyinHeaders.h"
 
@@ -27,15 +26,27 @@
 @interface AWEIMMessageTabRootViewController : UIViewController
 @end
 
+static const CGFloat kDKInsMsgSearchStripHeight = 50.0;
+
 static char kDKInsMsgNavOverlayKey;
 static char kDKInsMsgSavedHiddenKey;
-static char kDKInsMsgSearchHeaderKey;
+static char kDKInsMsgSavedClipsKey;
+static char kDKInsMsgSavedBgKey;
+static char kDKInsMsgSectionHeaderKey;
 static char kDKInsMsgNoteBubbleKey;
 static char kDKInsMsgTableSavedBgKey;
+static char kDKInsMsgCellIsBizKey;
+static char kDKInsMsgSavedLabelTextKey;
+static char kDKInsMsgSavedLabelColorKey;
+static char kDKInsMsgSavedBadgeAlphaKey;
+static char kDKInsMsgAddedInsetKey;
+static char kDKInsMsgShiftedSkylightKey;
 
 static NSHashTable<AWENavigationBar *> *gDKInsMsgNavBars = nil;
 static NSHashTable<AWEIMChatTabTableView *> *gDKInsMsgTables = nil;
-static NSHashTable<AWEIMSkylightCommonCell *> *gDKInsMsgSkylightCells = nil;
+static NSHashTable<AWEIMSkylightListView *> *gDKInsMsgSkylightLists = nil;
+static NSHashTable<UICollectionViewCell *> *gDKInsMsgSkylightCells = nil;
+static NSHashTable<UIScrollView *> *gDKInsMsgInsetScrolls = nil;
 
 #pragma mark - 辅助工具
 
@@ -87,14 +98,13 @@ static BOOL DKInsMsgIsMessageTabNavBar(AWENavigationBar *bar) {
 
 static void DKInsMsgTriggerNativeComposeInNavBar(AWENavigationBar *bar) {
     if (!bar) return;
-    // 在原生消息顶栏子视图中寻找新建聊天/加号按钮并触发其真实点击事件
     UIControl *bestCtrl = nil;
     UIView *bestTapView = nil;
     NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:bar];
     while (q.count > 0) {
         UIView *cur = q.firstObject;
         [q removeObjectAtIndex:0];
-        if ([cur isKindOfClass:DKInstagramVariableBlurView.class] || cur.tag == 918273) continue;
+        if (cur.tag == 918273) continue;
         NSString *cls = NSStringFromClass(cur.class);
         NSString *a11y = cur.accessibilityLabel ?: @"";
         BOOL looksCompose = ([cls containsString:@"Plus"] || [cls containsString:@"Compose"]
@@ -123,13 +133,83 @@ static void DKInsMsgTriggerNativeComposeInNavBar(AWENavigationBar *bar) {
     }
 }
 
-#pragma mark - Instagram Direct 顶部浮层视图
+static UIImage *DKInsMsgRenderChevronDown(void) {
+    UIGraphicsImageRendererFormat *fmt = UIGraphicsImageRendererFormat.preferredFormat;
+    fmt.opaque = NO;
+    UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(12.0, 8.0) format:fmt]
+        imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            CGContextRef c = ctx.CGContext;
+            CGContextSetStrokeColorWithColor(c, UIColor.whiteColor.CGColor);
+            CGContextSetLineWidth(c, 1.75);
+            CGContextSetLineCap(c, kCGLineCapRound);
+            CGContextSetLineJoin(c, kCGLineJoinRound);
+            CGContextMoveToPoint(c, 2.0, 2.0);
+            CGContextAddLineToPoint(c, 6.0, 6.0);
+            CGContextAddLineToPoint(c, 10.0, 2.0);
+            CGContextStrokePath(c);
+        }];
+    return [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+}
+
+static UIImage *DKInsMsgRenderComposeIcon(void) {
+    UIGraphicsImageRendererFormat *fmt = UIGraphicsImageRendererFormat.preferredFormat;
+    fmt.opaque = NO;
+    UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(24.0, 24.0) format:fmt]
+        imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            CGContextRef c = ctx.CGContext;
+            CGContextSetStrokeColorWithColor(c, UIColor.whiteColor.CGColor);
+            CGContextSetLineWidth(c, 1.95);
+            CGContextSetLineCap(c, kCGLineCapRound);
+            CGContextSetLineJoin(c, kCGLineJoinRound);
+            // 圆角方框（右上开口）
+            UIBezierPath *box = [UIBezierPath bezierPath];
+            [box moveToPoint:CGPointMake(12.8, 3.6)];
+            [box addLineToPoint:CGPointMake(7.0, 3.6)];
+            [box addQuadCurveToPoint:CGPointMake(3.4, 7.2) controlPoint:CGPointMake(3.4, 3.6)];
+            [box addLineToPoint:CGPointMake(3.4, 17.0)];
+            [box addQuadCurveToPoint:CGPointMake(7.0, 20.6) controlPoint:CGPointMake(3.4, 20.6)];
+            [box addLineToPoint:CGPointMake(16.8, 20.6)];
+            [box addQuadCurveToPoint:CGPointMake(20.4, 17.0) controlPoint:CGPointMake(20.4, 20.6)];
+            [box addLineToPoint:CGPointMake(20.4, 11.2)];
+            CGContextAddPath(c, box.CGPath);
+            CGContextStrokePath(c);
+            // 铅笔斜线 + 笔尖微顿
+            CGContextMoveToPoint(c, 10.2, 13.8);
+            CGContextAddLineToPoint(c, 19.6, 4.4);
+            CGContextStrokePath(c);
+        }];
+    return [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+}
+
+static UIImage *DKInsMsgRenderSearchIcon(void) {
+    UIGraphicsImageRendererFormat *fmt = UIGraphicsImageRendererFormat.preferredFormat;
+    fmt.opaque = NO;
+    UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(16.0, 16.0) format:fmt]
+        imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            CGContextRef c = ctx.CGContext;
+            CGContextSetStrokeColorWithColor(c, UIColor.whiteColor.CGColor);
+            CGContextSetLineWidth(c, 1.7);
+            CGContextSetLineCap(c, kCGLineCapRound);
+            CGContextAddEllipseInRect(c, CGRectMake(2.0, 2.0, 9.6, 9.6));
+            CGContextMoveToPoint(c, 10.3, 10.3);
+            CGContextAddLineToPoint(c, 14.0, 14.0);
+            CGContextStrokePath(c);
+        }];
+    return [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+}
+
+#pragma mark - Instagram Direct 顶部浮层视图（导航栏 + 下挂全宽搜索胶囊）
 
 @interface DKInsMessagesNavOverlay : UIView
 @property (nonatomic, weak) AWENavigationBar *hostNavBar;
-@property (nonatomic, strong, readonly) DKInstagramVariableBlurView *blurView;
-@property (nonatomic, strong, readonly) UIButton *titleButton;
+@property (nonatomic, strong, readonly) UIView *bgFillView;
+@property (nonatomic, strong, readonly) UIControl *titleControl;
+@property (nonatomic, strong, readonly) UILabel *titleLabel;
+@property (nonatomic, strong, readonly) UIImageView *chevronView;
 @property (nonatomic, strong, readonly) UIButton *composeButton;
+@property (nonatomic, strong, readonly) UIButton *searchPillButton;
+@property (nonatomic, strong, readonly) UIImageView *searchIconView;
+@property (nonatomic, strong, readonly) UILabel *searchPlaceholderLabel;
 - (void)refreshThemeAndTitle;
 @end
 
@@ -141,69 +221,73 @@ static void DKInsMsgTriggerNativeComposeInNavBar(AWENavigationBar *bar) {
         self.backgroundColor = UIColor.clearColor;
         self.clipsToBounds = NO;
 
-        _blurView = [[DKInstagramVariableBlurView alloc] initWithFrame:CGRectZero];
-        _blurView.direction = DKInstagramBlurDirectionTopToBottom;
-        _blurView.blurRadius = 20.0;
-        _blurView.rampSpan = 0.74;
-        _blurView.curveExponent = 1.25;
-        [self addSubview:_blurView];
+        _bgFillView = [[UIView alloc] initWithFrame:CGRectZero];
+        _bgFillView.userInteractionEnabled = NO;
+        [self addSubview:_bgFillView];
 
-        _titleButton = [UIButton buttonWithType:UIButtonTypeSystem];
-        _titleButton.titleLabel.font = [UIFont systemFontOfSize:20.0 weight:UIFontWeightBold];
-        _titleButton.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
-        [_titleButton addTarget:self action:@selector(handleTitleTap) forControlEvents:UIControlEventTouchUpInside];
-        [self addSubview:_titleButton];
+        _titleControl = [[UIControl alloc] initWithFrame:CGRectZero];
+        [_titleControl addTarget:self action:@selector(handleTitleTap) forControlEvents:UIControlEventTouchUpInside];
+        [self addSubview:_titleControl];
+
+        _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _titleLabel.font = [UIFont systemFontOfSize:20.5 weight:UIFontWeightBold];
+        _titleLabel.textAlignment = NSTextAlignmentCenter;
+        _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        _titleLabel.userInteractionEnabled = NO;
+        [_titleControl addSubview:_titleLabel];
+
+        _chevronView = [[UIImageView alloc] initWithImage:DKInsMsgRenderChevronDown()];
+        _chevronView.contentMode = UIViewContentModeCenter;
+        _chevronView.userInteractionEnabled = NO;
+        [_titleControl addSubview:_chevronView];
 
         _composeButton = [UIButton buttonWithType:UIButtonTypeSystem];
+        [_composeButton setImage:DKInsMsgRenderComposeIcon() forState:UIControlStateNormal];
         [_composeButton addTarget:self action:@selector(handleComposeTap) forControlEvents:UIControlEventTouchUpInside];
         [self addSubview:_composeButton];
+
+        _searchPillButton = [UIButton buttonWithType:UIButtonTypeCustom];
+        _searchPillButton.layer.cornerRadius = 19.0;
+        _searchPillButton.layer.cornerCurve = kCACornerCurveContinuous;
+        [_searchPillButton addTarget:self action:@selector(handleSearchTap) forControlEvents:UIControlEventTouchUpInside];
+        [self addSubview:_searchPillButton];
+
+        _searchIconView = [[UIImageView alloc] initWithImage:DKInsMsgRenderSearchIcon()];
+        _searchIconView.contentMode = UIViewContentModeCenter;
+        _searchIconView.userInteractionEnabled = NO;
+        [_searchPillButton addSubview:_searchIconView];
+
+        _searchPlaceholderLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _searchPlaceholderLabel.text = @"搜索";
+        _searchPlaceholderLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightRegular];
+        _searchPlaceholderLabel.userInteractionEnabled = NO;
+        [_searchPillButton addSubview:_searchPlaceholderLabel];
 
         [self refreshThemeAndTitle];
     }
     return self;
 }
 
-- (UIImage *)composeIconImage {
-    UIGraphicsImageRendererFormat *fmt = UIGraphicsImageRendererFormat.preferredFormat;
-    fmt.opaque = NO;
-    UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(22.0, 22.0) format:fmt]
-        imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-            CGContextRef c = ctx.CGContext;
-            CGContextSetStrokeColorWithColor(c, UIColor.whiteColor.CGColor);
-            CGContextSetLineWidth(c, 1.9);
-            CGContextSetLineCap(c, kCGLineCapRound);
-            CGContextSetLineJoin(c, kCGLineJoinRound);
-            // 圆角方框（右上开口）
-            UIBezierPath *box = [UIBezierPath bezierPath];
-            [box moveToPoint:CGPointMake(12.2, 3.2)];
-            [box addLineToPoint:CGPointMake(5.8, 3.2)];
-            [box addQuadCurveToPoint:CGPointMake(2.8, 6.2) controlPoint:CGPointMake(2.8, 3.2)];
-            [box addLineToPoint:CGPointMake(2.8, 16.2)];
-            [box addQuadCurveToPoint:CGPointMake(5.8, 19.2) controlPoint:CGPointMake(2.8, 19.2)];
-            [box addLineToPoint:CGPointMake(15.8, 19.2)];
-            [box addQuadCurveToPoint:CGPointMake(18.8, 16.2) controlPoint:CGPointMake(18.8, 19.2)];
-            [box addLineToPoint:CGPointMake(18.8, 9.8)];
-            CGContextAddPath(c, box.CGPath);
-            CGContextStrokePath(c);
-            // 铅笔斜线
-            CGContextMoveToPoint(c, 9.5, 12.5);
-            CGContextAddLineToPoint(c, 18.8, 3.2);
-            CGContextStrokePath(c);
-        }];
-    return [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
-}
-
 - (void)refreshThemeAndTitle {
     BOOL dark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
     UIColor *bg = dark ? UIColor.blackColor : UIColor.whiteColor;
-    UIColor *ink = dark ? UIColor.whiteColor : [UIColor colorWithWhite:0.08 alpha:1.0];
-    _blurView.tintColorOverride = bg;
-    _blurView.tintMaxAlpha = dark ? 0.72 : 0.78;
-    NSString *title = [NSString stringWithFormat:@"%@ ▾", DKInsMsgCurrentUsername()];
-    [_titleButton setTitle:title forState:UIControlStateNormal];
-    [_titleButton setTitleColor:ink forState:UIControlStateNormal];
+    UIColor *ink = dark ? UIColor.whiteColor : [UIColor colorWithWhite:0.06 alpha:1.0];
+    UIColor *pillBg = dark
+        ? [UIColor colorWithRed:38.0 / 255.0 green:38.0 / 255.0 blue:38.0 / 255.0 alpha:1.0]
+        : [UIColor colorWithRed:240.0 / 255.0 green:242.0 / 255.0 blue:245.0 / 255.0 alpha:1.0];
+    UIColor *muted = dark
+        ? [UIColor colorWithWhite:0.60 alpha:1.0]
+        : [UIColor colorWithWhite:0.46 alpha:1.0];
+
+    _bgFillView.backgroundColor = bg;
+    _titleLabel.text = DKInsMsgCurrentUsername();
+    _titleLabel.textColor = ink;
+    _chevronView.tintColor = ink;
     _composeButton.tintColor = ink;
-    [_composeButton setImage:[self composeIconImage] forState:UIControlStateNormal];
+    _searchPillButton.backgroundColor = pillBg;
+    _searchIconView.tintColor = muted;
+    _searchPlaceholderLabel.textColor = muted;
+    [self setNeedsLayout];
 }
 
 - (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
@@ -219,11 +303,31 @@ static void DKInsMsgTriggerNativeComposeInNavBar(AWENavigationBar *bar) {
     CGFloat h = CGRectGetHeight(self.bounds);
     if (w <= 10.0 || h <= 10.0) return;
 
+    CGFloat navH = MAX(44.0, h - kDKInsMsgSearchStripHeight);
     CGFloat barH = 44.0;
-    CGFloat barY = MAX(0.0, h - barH);
-    _blurView.frame = CGRectMake(0.0, 0.0, w, h + 10.0);
-    _titleButton.frame = CGRectMake(18.0, barY, w - 76.0, barH);
-    _composeButton.frame = CGRectMake(w - 52.0, barY, 44.0, barH);
+    CGFloat barY = MAX(0.0, navH - barH);
+
+    // 向上覆盖状态栏，向下包住搜索条
+    _bgFillView.frame = CGRectMake(0.0, -80.0, w, h + 80.0);
+
+    _composeButton.frame = CGRectMake(w - 50.0, barY, 44.0, barH);
+
+    CGFloat maxTitleW = MAX(80.0, w - 120.0);
+    CGSize tsz = [_titleLabel sizeThatFits:CGSizeMake(maxTitleW, barH)];
+    CGFloat tw = MIN(maxTitleW, ceil(tsz.width));
+    CGFloat chevW = 12.0;
+    CGFloat gap = 5.0;
+    CGFloat totalW = tw + gap + chevW;
+    CGFloat ctrlW = totalW + 16.0;
+    _titleControl.frame = CGRectMake(round((w - ctrlW) * 0.5), barY, ctrlW, barH);
+    _titleLabel.frame = CGRectMake(8.0, 0.0, tw, barH);
+    _chevronView.frame = CGRectMake(8.0 + tw + gap, round((barH - 8.0) * 0.5) + 1.0, chevW, 8.0);
+
+    CGFloat pillY = navH + 5.0;
+    CGFloat pillW = MAX(120.0, w - 32.0);
+    _searchPillButton.frame = CGRectMake(16.0, pillY, pillW, 38.0);
+    _searchIconView.frame = CGRectMake(14.0, 11.0, 16.0, 16.0);
+    _searchPlaceholderLabel.frame = CGRectMake(38.0, 0.0, MAX(40.0, pillW - 50.0), 38.0);
 }
 
 - (void)handleTitleTap {
@@ -235,45 +339,39 @@ static void DKInsMsgTriggerNativeComposeInNavBar(AWENavigationBar *bar) {
     DKInsMsgTriggerNativeComposeInNavBar(_hostNavBar);
 }
 
+- (void)handleSearchTap {
+    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+    DKContextSearchTrigger();
+}
+
 @end
 
-#pragma mark - Instagram Direct 搜索胶囊 + 消息/请求 分段条
+#pragma mark - 聊天列表分段头（消息 / 陌生消息）
 
-@interface DKInsMessagesSearchHeaderView : UIView
+@interface DKInsMessagesSectionHeaderView : UIView
 - (void)refreshTheme;
 @end
 
-@implementation DKInsMessagesSearchHeaderView {
-    UIButton *_searchPill;
+@implementation DKInsMessagesSectionHeaderView {
     UILabel *_titleLbl;
-    UILabel *_reqLbl;
+    UIButton *_strangerBtn;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
         self.backgroundColor = UIColor.clearColor;
-        _searchPill = [UIButton buttonWithType:UIButtonTypeCustom];
-        _searchPill.layer.cornerRadius = 18.0;
-        if (@available(iOS 13.0, *)) {
-            _searchPill.layer.cornerCurve = kCACornerCurveContinuous;
-        }
-        _searchPill.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
-        _searchPill.contentEdgeInsets = UIEdgeInsetsMake(0.0, 14.0, 0.0, 14.0);
-        _searchPill.titleLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightRegular];
-        [_searchPill setTitle:@"🔍  搜索" forState:UIControlStateNormal];
-        [_searchPill addTarget:self action:@selector(handleSearchTap) forControlEvents:UIControlEventTouchUpInside];
-        [self addSubview:_searchPill];
 
         _titleLbl = [[UILabel alloc] init];
         _titleLbl.text = @"消息";
-        _titleLbl.font = [UIFont systemFontOfSize:15.5 weight:UIFontWeightBold];
+        _titleLbl.font = [UIFont systemFontOfSize:16.5 weight:UIFontWeightBold];
         [self addSubview:_titleLbl];
 
-        _reqLbl = [[UILabel alloc] init];
-        _reqLbl.text = @"请求";
-        _reqLbl.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightSemibold];
-        _reqLbl.textAlignment = NSTextAlignmentRight;
-        [self addSubview:_reqLbl];
+        _strangerBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        [_strangerBtn setTitle:@"陌生消息" forState:UIControlStateNormal];
+        _strangerBtn.titleLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightRegular];
+        _strangerBtn.contentHorizontalAlignment = UIControlContentHorizontalAlignmentRight;
+        [_strangerBtn addTarget:self action:@selector(handleStrangerTap) forControlEvents:UIControlEventTouchUpInside];
+        [self addSubview:_strangerBtn];
 
         [self refreshTheme];
     }
@@ -282,13 +380,9 @@ static void DKInsMsgTriggerNativeComposeInNavBar(AWENavigationBar *bar) {
 
 - (void)refreshTheme {
     BOOL dark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
-    _searchPill.backgroundColor = dark
-        ? [UIColor colorWithRed:38.0 / 255.0 green:38.0 / 255.0 blue:42.0 / 255.0 alpha:1.0]
-        : [UIColor colorWithRed:239.0 / 255.0 green:239.0 / 255.0 blue:242.0 / 255.0 alpha:1.0];
-    [_searchPill setTitleColor:(dark ? [UIColor colorWithWhite:0.56 alpha:1.0] : [UIColor colorWithWhite:0.48 alpha:1.0])
-                      forState:UIControlStateNormal];
-    _titleLbl.textColor = dark ? UIColor.whiteColor : [UIColor colorWithWhite:0.08 alpha:1.0];
-    _reqLbl.textColor = [UIColor colorWithRed:0.0 green:149.0 / 255.0 blue:246.0 / 255.0 alpha:1.0];
+    _titleLbl.textColor = dark ? UIColor.whiteColor : [UIColor colorWithWhite:0.06 alpha:1.0];
+    [_strangerBtn setTitleColor:(dark ? [UIColor colorWithWhite:0.64 alpha:1.0] : [UIColor colorWithWhite:0.46 alpha:1.0])
+                       forState:UIControlStateNormal];
 }
 
 - (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
@@ -301,19 +395,304 @@ static void DKInsMsgTriggerNativeComposeInNavBar(AWENavigationBar *bar) {
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat w = CGRectGetWidth(self.bounds);
-    _searchPill.frame = CGRectMake(16.0, 6.0, MAX(120.0, w - 32.0), 36.0);
-    _titleLbl.frame = CGRectMake(18.0, 52.0, 120.0, 22.0);
-    _reqLbl.frame = CGRectMake(w - 98.0, 52.0, 80.0, 22.0);
+    CGFloat h = CGRectGetHeight(self.bounds);
+    _titleLbl.frame = CGRectMake(16.0, 0.0, 120.0, h);
+    _strangerBtn.frame = CGRectMake(w - 116.0, 0.0, 100.0, h);
 }
 
-- (void)handleSearchTap {
+- (void)handleStrangerTap {
     [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
-    DKContextSearchTrigger();
+    Class routerCls = NSClassFromString(@"AWERouter");
+    SEL sel = NSSelectorFromString(@"transferToURLString:");
+    if (routerCls && [routerCls respondsToSelector:sel]) {
+        @try { ((void (*)(id, SEL, NSString *))objc_msgSend)(routerCls, sel, @"snssdk1128://im/stranger"); } @catch (__unused NSException *e) {}
+    }
 }
 
 @end
 
-#pragma mark - 同步与无损还原逻辑
+#pragma mark - 顶部 Inset 与 Skylight 位置协调
+
+static void DKInsMsgSetScrollExtraTopInset(UIScrollView *sv, BOOL apply) {
+    if (!sv) return;
+    if (!gDKInsMsgInsetScrolls) gDKInsMsgInsetScrolls = [NSHashTable weakObjectsHashTable];
+    [gDKInsMsgInsetScrolls addObject:sv];
+
+    NSNumber *applied = objc_getAssociatedObject(sv, &kDKInsMsgAddedInsetKey);
+    CGFloat curAdded = applied ? applied.doubleValue : 0.0;
+    CGFloat target = apply ? kDKInsMsgSearchStripHeight : 0.0;
+    CGFloat delta = target - curAdded;
+    if (fabs(delta) < 0.5) return;
+
+    UIEdgeInsets inset = sv.contentInset;
+    BOOL atTop = (sv.contentOffset.y <= -inset.top + 4.0);
+    inset.top += delta;
+    sv.contentInset = inset;
+    UIEdgeInsets ind = sv.scrollIndicatorInsets;
+    ind.top += delta;
+    sv.scrollIndicatorInsets = ind;
+    if (atTop) {
+        sv.contentOffset = CGPointMake(sv.contentOffset.x, -inset.top);
+    }
+    objc_setAssociatedObject(sv, &kDKInsMsgAddedInsetKey,
+                             apply ? @(target) : nil,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static UIScrollView *DKInsMsgEnclosingScrollViewFor(UIView *view) {
+    UIView *cur = view.superview;
+    for (int depth = 0; cur && depth < 6; depth++, cur = cur.superview) {
+        if ([cur isKindOfClass:UIScrollView.class]) {
+            return (UIScrollView *)cur;
+        }
+    }
+    return nil;
+}
+
+static UICollectionView *DKInsMsgSkylightCollectionView(AWEIMSkylightListView *list) {
+    if (!list) return nil;
+    id iface = [list respondsToSelector:@selector(skylightInterface)] ? list.skylightInterface : nil;
+    if (iface && [iface respondsToSelector:@selector(collectionView)]) {
+        UICollectionView *cv = [(AWEIMSkylightViewComponent *)iface collectionView];
+        if ([cv isKindOfClass:UICollectionView.class]) return cv;
+    }
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:list];
+    while (q.count > 0) {
+        UIView *cur = q.firstObject;
+        [q removeObjectAtIndex:0];
+        if ([cur isKindOfClass:UICollectionView.class]) return (UICollectionView *)cur;
+        if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+    }
+    return nil;
+}
+
+#pragma mark - Skylight 本人便签气泡、文案与绿色角标同步
+
+static BOOL DKInsMsgCellHasSelfLabelText(UIView *root) {
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:root];
+    while (q.count > 0) {
+        UIView *cur = q.firstObject;
+        [q removeObjectAtIndex:0];
+        if ([cur isKindOfClass:DKInstagramNoteBubbleView.class]) continue;
+        if ([cur isKindOfClass:UILabel.class]) {
+            NSString *t = ((UILabel *)cur).text ?: @"";
+            if ([t containsString:@"限时日常"] || [t isEqualToString:@"你的便签"] || [t containsString:@"发日常"]) {
+                return YES;
+            }
+        }
+        if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+    }
+    return NO;
+}
+
+static BOOL DKInsSkylightCellIsSelfSlot(UICollectionViewCell *cell) {
+    if (!cell) return NO;
+    // 1. 优先使用 renderWithViewModel: 记录的精准模型判定（AWEIMSkylightBizViewModel / vmType == 8）
+    NSNumber *isBiz = objc_getAssociatedObject(cell, &kDKInsMsgCellIsBizKey);
+    if (isBiz != nil) {
+        return isBiz.boolValue;
+    }
+    // 2. 若未经过 AWEIMSkylightCommonCell renderWithViewModel:，按文案或 Biz 分区 (0,0) 判定
+    if (DKInsMsgCellHasSelfLabelText(cell.contentView)) {
+        return YES;
+    }
+    UIView *sv = cell.superview;
+    while (sv && ![sv isKindOfClass:UICollectionView.class]) sv = sv.superview;
+    if ([sv isKindOfClass:UICollectionView.class]) {
+        UICollectionView *cv = (UICollectionView *)sv;
+        NSIndexPath *ip = [cv indexPathForCell:cell];
+        if (ip && ip.section == 0 && ip.item == 0) {
+            // 仅当其确实位于最左侧（x < 32pt）且不是状态设置项时视为本人格
+            CGRect f = cell.frame;
+            if (CGRectGetMinX(f) < 32.0) {
+                // 排除明确属于好友或状态设置的标签
+                NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:cell.contentView];
+                while (q.count > 0) {
+                    UIView *cur = q.firstObject;
+                    [q removeObjectAtIndex:0];
+                    if ([cur isKindOfClass:UILabel.class] && [((UILabel *)cur).text containsString:@"状态"]) {
+                        return NO;
+                    }
+                    if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+                }
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+static void DKInsMsgRestoreCellDecorations(UICollectionViewCell *cell) {
+    if (!cell) return;
+    DKInstagramNoteBubbleView *bubble = objc_getAssociatedObject(cell, &kDKInsMsgNoteBubbleKey);
+    if (bubble) {
+        [bubble removeFromSuperview];
+        objc_setAssociatedObject(cell, &kDKInsMsgNoteBubbleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:cell.contentView];
+    while (q.count > 0) {
+        UIView *cur = q.firstObject;
+        [q removeObjectAtIndex:0];
+        if ([cur isKindOfClass:UILabel.class]) {
+            NSString *origText = objc_getAssociatedObject(cur, &kDKInsMsgSavedLabelTextKey);
+            if (origText) {
+                ((UILabel *)cur).text = origText;
+                objc_setAssociatedObject(cur, &kDKInsMsgSavedLabelTextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            id origColor = objc_getAssociatedObject(cur, &kDKInsMsgSavedLabelColorKey);
+            if (origColor) {
+                ((UILabel *)cur).textColor = [origColor isKindOfClass:UIColor.class] ? (UIColor *)origColor : nil;
+                objc_setAssociatedObject(cur, &kDKInsMsgSavedLabelColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+        }
+        NSNumber *origAlpha = objc_getAssociatedObject(cur, &kDKInsMsgSavedBadgeAlphaKey);
+        if (origAlpha) {
+            cur.alpha = origAlpha.doubleValue;
+            objc_setAssociatedObject(cur, &kDKInsMsgSavedBadgeAlphaKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+    }
+}
+
+static void DKInsMsgPresentNoteForCell(UICollectionViewCell *cell) {
+    if (!cell || !cell.window) return;
+    UIImage *av = nil;
+    CGFloat bestArea = 0.0;
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:cell.contentView];
+    while (q.count > 0) {
+        UIView *cur = q.firstObject;
+        [q removeObjectAtIndex:0];
+        if ([cur isKindOfClass:DKInstagramNoteBubbleView.class]) continue;
+        if ([cur isKindOfClass:UIImageView.class]) {
+            UIImageView *iv = (UIImageView *)cur;
+            CGFloat area = CGRectGetWidth(iv.bounds) * CGRectGetHeight(iv.bounds);
+            if (iv.image && iv.image.size.width > 16.0 && area > bestArea) {
+                bestArea = area;
+                av = iv.image;
+            }
+        }
+        if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+    }
+    DKInstagramPresentNoteComposer(cell.window, av, ^(__unused NSString *text) {
+        DKInstagramMessagesRefresh();
+    });
+}
+
+@interface DKInsMsgBubbleTapProxy : NSObject
+@property (nonatomic, weak) UICollectionViewCell *cell;
+- (void)handleTap;
+@end
+
+@implementation DKInsMsgBubbleTapProxy
+- (void)handleTap {
+    DKInsMsgPresentNoteForCell(self.cell);
+}
+@end
+
+static char kDKInsMsgBubbleProxyKey;
+
+static void DKInsSyncSkylightCell(UICollectionViewCell *cell) {
+    if (!cell) return;
+    if (!gDKInsMsgSkylightCells) gDKInsMsgSkylightCells = [NSHashTable weakObjectsHashTable];
+    [gDKInsMsgSkylightCells addObject:cell];
+
+    BOOL active = DKInstagramMessagesUIActive() && DKInsSkylightCellIsSelfSlot(cell);
+    if (!active) {
+        DKInsMsgRestoreCellDecorations(cell);
+        return;
+    }
+
+    BOOL dark = (cell.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+
+    // 1. 查找本人头像矩形，重命名「限时日常」→「你的便签」，并隐藏头像右下角绿色 + 徽标
+    CGRect avatarRect = CGRectZero;
+    CGFloat bestAvatarSide = 0.0;
+    NSMutableArray<UIView *> *allNodes = [NSMutableArray array];
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:cell.contentView];
+    while (q.count > 0) {
+        UIView *cur = q.firstObject;
+        [q removeObjectAtIndex:0];
+        if ([cur isKindOfClass:DKInstagramNoteBubbleView.class]) continue;
+        [allNodes addObject:cur];
+        if ([cur isKindOfClass:UIImageView.class] || [NSStringFromClass(cur.class) containsString:@"Avatar"]) {
+            CGFloat cw = CGRectGetWidth(cur.bounds);
+            CGFloat ch = CGRectGetHeight(cur.bounds);
+            if (cw >= 44.0 && ch >= 44.0 && fabs(cw - ch) < 12.0 && cw > bestAvatarSide) {
+                bestAvatarSide = cw;
+                avatarRect = [cur convertRect:cur.bounds toView:cell.contentView];
+            }
+        }
+        if ([cur isKindOfClass:UILabel.class]) {
+            UILabel *lbl = (UILabel *)cur;
+            NSString *txt = lbl.text ?: @"";
+            if ([txt containsString:@"限时日常"] || [txt containsString:@"发日常"] || [txt isEqualToString:@"你的便签"]) {
+                if (!objc_getAssociatedObject(lbl, &kDKInsMsgSavedLabelTextKey)) {
+                    objc_setAssociatedObject(lbl, &kDKInsMsgSavedLabelTextKey, txt, OBJC_ASSOCIATION_COPY_NONATOMIC);
+                }
+                if (!objc_getAssociatedObject(lbl, &kDKInsMsgSavedLabelColorKey)) {
+                    objc_setAssociatedObject(lbl, &kDKInsMsgSavedLabelColorKey,
+                                             lbl.textColor ?: [NSNull null], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                if (![lbl.text isEqualToString:@"你的便签"]) {
+                    lbl.text = @"你的便签";
+                }
+                lbl.textColor = dark ? [UIColor colorWithWhite:0.62 alpha:1.0] : [UIColor colorWithWhite:0.46 alpha:1.0];
+            }
+        }
+        if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+    }
+
+    if (bestAvatarSide >= 44.0) {
+        for (UIView *node in allNodes) {
+            if (node == cell.contentView || [node isKindOfClass:UILabel.class]) continue;
+            CGFloat nw = CGRectGetWidth(node.bounds);
+            CGFloat nh = CGRectGetHeight(node.bounds);
+            if (nw >= 10.0 && nw <= 30.0 && nh >= 10.0 && nh <= 30.0 && fabs(nw - nh) <= 6.0) {
+                CGRect r = [node convertRect:node.bounds toView:cell.contentView];
+                BOOL inBottomRight = (CGRectGetMidX(r) >= CGRectGetMidX(avatarRect) + 4.0
+                                      && CGRectGetMidY(r) >= CGRectGetMidY(avatarRect) + 4.0
+                                      && CGRectGetMaxX(r) <= CGRectGetMaxX(avatarRect) + 14.0
+                                      && CGRectGetMaxY(r) <= CGRectGetMaxY(avatarRect) + 14.0);
+                if (inBottomRight) {
+                    if (!objc_getAssociatedObject(node, &kDKInsMsgSavedBadgeAlphaKey)) {
+                        objc_setAssociatedObject(node, &kDKInsMsgSavedBadgeAlphaKey, @(node.alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    }
+                    if (node.alpha > 0.001) node.alpha = 0.0;
+                }
+            }
+        }
+    }
+
+    // 2. 在本人头像上方挂载 Instagram「痴迷于...」思考便签气泡
+    DKInstagramNoteBubbleView *bubble = objc_getAssociatedObject(cell, &kDKInsMsgNoteBubbleKey);
+    if (!bubble) {
+        bubble = [[DKInstagramNoteBubbleView alloc] initWithFrame:CGRectZero];
+        bubble.placeholderText = @"痴迷于...";
+        DKInsMsgBubbleTapProxy *proxy = [[DKInsMsgBubbleTapProxy alloc] init];
+        proxy.cell = cell;
+        objc_setAssociatedObject(bubble, &kDKInsMsgBubbleProxyKey, proxy, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [bubble addTarget:proxy action:@selector(handleTap) forControlEvents:UIControlEventTouchUpInside];
+        objc_setAssociatedObject(cell, &kDKInsMsgNoteBubbleKey, bubble, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    cell.clipsToBounds = NO;
+    cell.contentView.clipsToBounds = NO;
+    if (bubble.superview != cell.contentView) [cell.contentView addSubview:bubble];
+    else [cell.contentView bringSubviewToFront:bubble];
+
+    bubble.darkTheme = dark;
+    bubble.noteText = DKInstagramReadSelfNote();
+    CGFloat cellW = CGRectGetWidth(cell.bounds);
+    CGSize sz = [bubble preferredBubbleSizeWithMaxWidth:MAX(84.0, cellW + 14.0)];
+    CGFloat bx = (bestAvatarSide >= 44.0)
+        ? round(CGRectGetMidX(avatarRect) - sz.width * 0.5)
+        : round((cellW - sz.width) * 0.5);
+    CGFloat by = (bestAvatarSide >= 44.0)
+        ? round(CGRectGetMinY(avatarRect) - sz.height + 16.0)
+        : -6.0;
+    bubble.frame = CGRectMake(bx, by, sz.width, sz.height);
+}
+
+#pragma mark - 顶栏、列表、Skylight 同步与无损还原
 
 static void DKInsSyncMessagesNavBar(AWENavigationBar *bar) {
     if (!bar || !DKInsMsgIsMessageTabNavBar(bar)) return;
@@ -324,6 +703,15 @@ static void DKInsSyncMessagesNavBar(AWENavigationBar *bar) {
     DKInsMessagesNavOverlay *overlay = objc_getAssociatedObject(bar, &kDKInsMsgNavOverlayKey);
 
     if (active) {
+        if (!objc_getAssociatedObject(bar, &kDKInsMsgSavedClipsKey)) {
+            objc_setAssociatedObject(bar, &kDKInsMsgSavedClipsKey, @(bar.clipsToBounds), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (!objc_getAssociatedObject(bar, &kDKInsMsgSavedBgKey)) {
+            objc_setAssociatedObject(bar, &kDKInsMsgSavedBgKey,
+                                     bar.backgroundColor ?: [NSNull null], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        bar.clipsToBounds = NO;
+
         for (UIView *sub in bar.subviews) {
             if (sub == overlay) continue;
             if (!objc_getAssociatedObject(sub, &kDKInsMsgSavedHiddenKey)) {
@@ -331,20 +719,33 @@ static void DKInsSyncMessagesNavBar(AWENavigationBar *bar) {
             }
             if (sub.alpha > 0.001) sub.alpha = 0.0;
         }
+        CGRect desiredFrame = CGRectMake(0.0, 0.0, CGRectGetWidth(bar.bounds),
+                                         CGRectGetHeight(bar.bounds) + kDKInsMsgSearchStripHeight);
         if (!overlay) {
-            overlay = [[DKInsMessagesNavOverlay alloc] initWithFrame:bar.bounds];
+            overlay = [[DKInsMessagesNavOverlay alloc] initWithFrame:desiredFrame];
             overlay.hostNavBar = bar;
             objc_setAssociatedObject(bar, &kDKInsMsgNavOverlayKey, overlay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         if (overlay.superview != bar) [bar addSubview:overlay];
         else if (bar.subviews.lastObject != overlay) [bar bringSubviewToFront:overlay];
-        if (!CGRectEqualToRect(overlay.frame, bar.bounds)) overlay.frame = bar.bounds;
+        if (!CGRectEqualToRect(overlay.frame, desiredFrame)) overlay.frame = desiredFrame;
         [overlay refreshThemeAndTitle];
-        bar.backgroundColor = UIColor.clearColor;
+        BOOL dark = (bar.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+        bar.backgroundColor = dark ? UIColor.blackColor : UIColor.whiteColor;
     } else {
         if (overlay) {
             [overlay removeFromSuperview];
             objc_setAssociatedObject(bar, &kDKInsMsgNavOverlayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        NSNumber *savedClips = objc_getAssociatedObject(bar, &kDKInsMsgSavedClipsKey);
+        if (savedClips) {
+            bar.clipsToBounds = savedClips.boolValue;
+            objc_setAssociatedObject(bar, &kDKInsMsgSavedClipsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        id savedBg = objc_getAssociatedObject(bar, &kDKInsMsgSavedBgKey);
+        if (savedBg) {
+            bar.backgroundColor = [savedBg isKindOfClass:UIColor.class] ? (UIColor *)savedBg : nil;
+            objc_setAssociatedObject(bar, &kDKInsMsgSavedBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         for (UIView *sub in bar.subviews) {
             NSNumber *saved = objc_getAssociatedObject(sub, &kDKInsMsgSavedHiddenKey);
@@ -356,13 +757,74 @@ static void DKInsSyncMessagesNavBar(AWENavigationBar *bar) {
     }
 }
 
+static void DKInsSyncSkylightList(AWEIMSkylightListView *list) {
+    if (!list) return;
+    if (!gDKInsMsgSkylightLists) gDKInsMsgSkylightLists = [NSHashTable weakObjectsHashTable];
+    [gDKInsMsgSkylightLists addObject:list];
+
+    BOOL active = DKInstagramMessagesUIActive();
+    UICollectionView *cv = DKInsMsgSkylightCollectionView(list);
+    UIScrollView *hostScroll = DKInsMsgEnclosingScrollViewFor(list);
+
+    if (active) {
+        BOOL dark = (list.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+        UIColor *bg = dark ? UIColor.blackColor : UIColor.whiteColor;
+        if (!objc_getAssociatedObject(list, &kDKInsMsgSavedBgKey)) {
+            objc_setAssociatedObject(list, &kDKInsMsgSavedBgKey,
+                                     list.backgroundColor ?: [NSNull null], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        list.backgroundColor = bg;
+        list.clipsToBounds = NO;
+        if (cv) {
+            cv.clipsToBounds = NO;
+            cv.backgroundColor = UIColor.clearColor;
+        }
+        if (hostScroll) {
+            // 如果之前误给子表加了 inset 且 hostScroll 是更外层容器，先卸掉子表 inset 避免双倍留白
+            for (AWEIMChatTabTableView *tbl in gDKInsMsgTables.allObjects) {
+                if (tbl != hostScroll && [tbl isDescendantOfView:hostScroll]) {
+                    DKInsMsgSetScrollExtraTopInset(tbl, NO);
+                }
+            }
+            DKInsMsgSetScrollExtraTopInset(hostScroll, YES);
+            if ([objc_getAssociatedObject(list, &kDKInsMsgShiftedSkylightKey) boolValue]) {
+                list.transform = CGAffineTransformIdentity;
+                objc_setAssociatedObject(list, &kDKInsMsgShiftedSkylightKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+        } else {
+            // Skylight 为静态同级视图：下移 50pt 给上方搜索胶囊腾出空间
+            list.transform = CGAffineTransformMakeTranslation(0.0, kDKInsMsgSearchStripHeight);
+            objc_setAssociatedObject(list, &kDKInsMsgShiftedSkylightKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        for (UICollectionViewCell *cell in cv.visibleCells) {
+            DKInsSyncSkylightCell(cell);
+        }
+    } else {
+        id savedBg = objc_getAssociatedObject(list, &kDKInsMsgSavedBgKey);
+        if (savedBg) {
+            list.backgroundColor = [savedBg isKindOfClass:UIColor.class] ? (UIColor *)savedBg : nil;
+            objc_setAssociatedObject(list, &kDKInsMsgSavedBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if ([objc_getAssociatedObject(list, &kDKInsMsgShiftedSkylightKey) boolValue]) {
+            list.transform = CGAffineTransformIdentity;
+            objc_setAssociatedObject(list, &kDKInsMsgShiftedSkylightKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (hostScroll) {
+            DKInsMsgSetScrollExtraTopInset(hostScroll, NO);
+        }
+        for (UICollectionViewCell *cell in cv.visibleCells) {
+            DKInsMsgRestoreCellDecorations(cell);
+        }
+    }
+}
+
 static void DKInsSyncMessagesTable(AWEIMChatTabTableView *table) {
     if (!table) return;
     if (!gDKInsMsgTables) gDKInsMsgTables = [NSHashTable weakObjectsHashTable];
     [gDKInsMsgTables addObject:table];
 
     BOOL active = DKInstagramMessagesUIActive();
-    DKInsMessagesSearchHeaderView *hdr = objc_getAssociatedObject(table, &kDKInsMsgSearchHeaderKey);
+    DKInsMessagesSectionHeaderView *hdr = objc_getAssociatedObject(table, &kDKInsMsgSectionHeaderKey);
 
     if (active) {
         if (!objc_getAssociatedObject(table, &kDKInsMsgTableSavedBgKey)) {
@@ -373,32 +835,35 @@ static void DKInsSyncMessagesTable(AWEIMChatTabTableView *table) {
         table.backgroundColor = dark ? UIColor.blackColor : UIColor.whiteColor;
         table.separatorStyle = UITableViewCellSeparatorStyleNone;
 
-        // 仅当未挂载或当前表头不是自定义搜索栏时，将其优雅插在原生表头上方（保留 Skylight 好友行！）
+        // 仅当外层没有已经应用 50pt inset 的滚动容器时，才对 table 自身补足顶部搜索条间距
+        BOOL ancestorHasInset = NO;
+        for (UIView *cur = table.superview; cur; cur = cur.superview) {
+            if ([cur isKindOfClass:UIScrollView.class] && objc_getAssociatedObject(cur, &kDKInsMsgAddedInsetKey)) {
+                ancestorHasInset = YES;
+                break;
+            }
+        }
+        DKInsMsgSetScrollExtraTopInset(table, !ancestorHasInset);
+
         UIView *curHeader = table.tableHeaderView;
         if (!hdr) {
-            hdr = [[DKInsMessagesSearchHeaderView alloc] initWithFrame:CGRectMake(0.0, 0.0, CGRectGetWidth(table.bounds), 78.0)];
-            objc_setAssociatedObject(table, &kDKInsMsgSearchHeaderKey, hdr, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            hdr = [[DKInsMessagesSectionHeaderView alloc] initWithFrame:CGRectMake(0.0, 0.0, MAX(300.0, CGRectGetWidth(table.bounds)), 36.0)];
+            objc_setAssociatedObject(table, &kDKInsMsgSectionHeaderKey, hdr, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         [hdr refreshTheme];
-        if (curHeader && curHeader != hdr && hdr.superview != curHeader) {
-            // 如果原生表头就是 Skylight 容器，把搜索条放在顶部并不遮挡下方好友头像
-            CGFloat w = MAX(300.0, CGRectGetWidth(table.bounds));
-            if (CGRectGetHeight(curHeader.bounds) < 20.0) {
-                hdr.frame = CGRectMake(0.0, 0.0, w, 78.0);
-                table.tableHeaderView = hdr;
-            }
-        } else if (!curHeader) {
-            hdr.frame = CGRectMake(0.0, 0.0, MAX(300.0, CGRectGetWidth(table.bounds)), 78.0);
+        if (!curHeader || (curHeader != hdr && CGRectGetHeight(curHeader.bounds) < 20.0)) {
+            hdr.frame = CGRectMake(0.0, 0.0, MAX(300.0, CGRectGetWidth(table.bounds)), 36.0);
             table.tableHeaderView = hdr;
         }
     } else {
+        DKInsMsgSetScrollExtraTopInset(table, NO);
         if (hdr) {
             if (table.tableHeaderView == hdr) {
                 table.tableHeaderView = nil;
             } else {
                 [hdr removeFromSuperview];
             }
-            objc_setAssociatedObject(table, &kDKInsMsgSearchHeaderKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(table, &kDKInsMsgSectionHeaderKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         id savedBg = objc_getAssociatedObject(table, &kDKInsMsgTableSavedBgKey);
         if (savedBg) {
@@ -406,50 +871,6 @@ static void DKInsSyncMessagesTable(AWEIMChatTabTableView *table) {
             objc_setAssociatedObject(table, &kDKInsMsgTableSavedBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
     }
-}
-
-static BOOL DKInsSkylightCellIsSelfSlot(AWEIMSkylightCommonCell *cell) {
-    if (!cell) return NO;
-    // 通过父 UICollectionView indexPath == 0 或标签文案判断首格本人位置
-    UIView *sv = cell.superview;
-    while (sv && ![sv isKindOfClass:UICollectionView.class]) sv = sv.superview;
-    if ([sv isKindOfClass:UICollectionView.class]) {
-        NSIndexPath *ip = [(UICollectionView *)sv indexPathForCell:cell];
-        if (ip && ip.section == 0 && ip.item == 0) return YES;
-    }
-    return NO;
-}
-
-static void DKInsSyncSkylightNoteBubble(AWEIMSkylightCommonCell *cell) {
-    if (!cell) return;
-    if (!gDKInsMsgSkylightCells) gDKInsMsgSkylightCells = [NSHashTable weakObjectsHashTable];
-    [gDKInsMsgSkylightCells addObject:cell];
-
-    BOOL active = DKInstagramMessagesUIActive() && DKInsSkylightCellIsSelfSlot(cell);
-    DKInstagramNoteBubbleView *bubble = objc_getAssociatedObject(cell, &kDKInsMsgNoteBubbleKey);
-    if (!active) {
-        if (bubble) {
-            [bubble removeFromSuperview];
-            objc_setAssociatedObject(cell, &kDKInsMsgNoteBubbleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        return;
-    }
-
-    if (!bubble) {
-        bubble = [[DKInstagramNoteBubbleView alloc] initWithFrame:CGRectZero];
-        bubble.placeholderText = @"便签...";
-        [bubble addTarget:cell action:@selector(dk_insHandleNoteBubbleTap) forControlEvents:UIControlEventTouchUpInside];
-        objc_setAssociatedObject(cell, &kDKInsMsgNoteBubbleKey, bubble, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    cell.clipsToBounds = NO;
-    cell.contentView.clipsToBounds = NO;
-    if (bubble.superview != cell.contentView) [cell.contentView addSubview:bubble];
-    else [cell.contentView bringSubviewToFront:bubble];
-
-    bubble.darkTheme = (cell.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
-    bubble.noteText = DKInstagramReadSelfNote();
-    CGSize sz = [bubble preferredBubbleSizeWithMaxWidth:MAX(76.0, CGRectGetWidth(cell.bounds) + 8.0)];
-    bubble.frame = CGRectMake((CGRectGetWidth(cell.bounds) - sz.width) * 0.5, -6.0, sz.width, sz.height);
 }
 
 void DKInstagramMessagesRefresh(void) {
@@ -460,11 +881,28 @@ void DKInstagramMessagesRefresh(void) {
     for (AWENavigationBar *bar in gDKInsMsgNavBars.allObjects) {
         DKInsSyncMessagesNavBar(bar);
     }
+    for (AWEIMSkylightListView *list in gDKInsMsgSkylightLists.allObjects) {
+        DKInsSyncSkylightList(list);
+        // 触发快照刷新以即时隐藏/恢复「状态设置」格
+        AWEIMSkylightViewComponent *vc = [list respondsToSelector:@selector(skylightInterface)] ? list.skylightInterface : nil;
+        if (vc && [vc respondsToSelector:@selector(dataSource)]) {
+            RxDiffableDataSourceSnapshot *snap = [vc.dataSource snapshot];
+            if (snap) [vc applySnapshot:snap animatingDifferences:NO completion:^{}];
+        }
+        if ([list respondsToSelector:@selector(refreshWithIgnoreFrequency:)]) {
+            [list refreshWithIgnoreFrequency:YES];
+        }
+    }
     for (AWEIMChatTabTableView *tbl in gDKInsMsgTables.allObjects) {
         DKInsSyncMessagesTable(tbl);
     }
-    for (AWEIMSkylightCommonCell *cell in gDKInsMsgSkylightCells.allObjects) {
-        DKInsSyncSkylightNoteBubble(cell);
+    if (!DKInstagramMessagesUIActive()) {
+        for (UIScrollView *sv in gDKInsMsgInsetScrolls.allObjects) {
+            DKInsMsgSetScrollExtraTopInset(sv, NO);
+        }
+    }
+    for (UICollectionViewCell *cell in gDKInsMsgSkylightCells.allObjects) {
+        DKInsSyncSkylightCell(cell);
     }
 }
 
@@ -479,6 +917,18 @@ void DKInstagramMessagesRefresh(void) {
     }
 }
 
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    DKInsMessagesNavOverlay *overlay = objc_getAssociatedObject(self, &kDKInsMsgNavOverlayKey);
+    if (overlay && !overlay.isHidden && overlay.alpha > 0.01 && DKInstagramMessagesUIActive()) {
+        CGPoint ptInOverlay = [self convertPoint:point toView:overlay];
+        if (CGRectContainsPoint(overlay.bounds, ptInOverlay)) {
+            UIView *hit = [overlay hitTest:ptInOverlay withEvent:event];
+            if (hit) return hit;
+        }
+    }
+    return %orig;
+}
+
 %end
 
 %group DKInsMsgTableHooks
@@ -486,8 +936,53 @@ void DKInstagramMessagesRefresh(void) {
 
 - (void)layoutSubviews {
     %orig;
-    if (DKInstagramMessagesUIActive() || objc_getAssociatedObject(self, &kDKInsMsgSearchHeaderKey)) {
+    if (DKInstagramMessagesUIActive() || objc_getAssociatedObject(self, &kDKInsMsgSectionHeaderKey)) {
         DKInsSyncMessagesTable(self);
+    }
+}
+
+%end
+%end
+
+%group DKInsMsgSkylightViewCompHooks
+%hook AWEIMSkylightViewComponent
+
+- (void)applySnapshot:(RxDiffableDataSourceSnapshot *)snapshot animatingDifferences:(BOOL)animating completion:(id)completion {
+    // INS 风格下过滤「状态设置」齿轮格（vmType == 4），对齐 Instagram 简洁便签行
+    if (DKInstagramMessagesUIActive()
+        && [snapshot respondsToSelector:@selector(itemIdentifiers)]
+        && [snapshot respondsToSelector:@selector(deleteItemsWithIdentifiers:)]) {
+        NSMutableArray *drop = [NSMutableArray array];
+        for (id model in [snapshot itemIdentifiers]) {
+            if ([model respondsToSelector:@selector(vmType)]
+                && [(AWEIMOnlineContactAvatarViewModel *)model vmType] == 4) {
+                [drop addObject:model];
+            }
+        }
+        if (drop.count > 0) {
+            [snapshot deleteItemsWithIdentifiers:drop];
+        }
+    }
+    %orig;
+}
+
+%end
+%end
+
+%group DKInsMsgSkylightListHooks
+%hook AWEIMSkylightListView
+
+- (void)layoutSubviews {
+    %orig;
+    if (DKInstagramMessagesUIActive() || objc_getAssociatedObject(self, &kDKInsMsgSavedBgKey)) {
+        DKInsSyncSkylightList(self);
+    }
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window && (DKInstagramMessagesUIActive() || objc_getAssociatedObject(self, &kDKInsMsgSavedBgKey))) {
+        DKInsSyncSkylightList(self);
     }
 }
 
@@ -497,30 +992,29 @@ void DKInstagramMessagesRefresh(void) {
 %group DKInsMsgSkylightHooks
 %hook AWEIMSkylightCommonCell
 
-- (void)layoutSubviews {
+- (void)renderWithViewModel:(AWEIMSkylightCellViewModel *)viewModel {
     %orig;
+    id model = [viewModel respondsToSelector:@selector(model)] ? viewModel.model : nil;
+    Class bizCls = NSClassFromString(@"AWEIMSkylightBizViewModel");
+    BOOL isBiz = (bizCls && [model isKindOfClass:bizCls])
+        || ([model respondsToSelector:@selector(vmType)] && [(AWEIMOnlineContactAvatarViewModel *)model vmType] == 8);
+    objc_setAssociatedObject(self, &kDKInsMsgCellIsBizKey, @(isBiz), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (DKInstagramMessagesUIActive() || objc_getAssociatedObject(self, &kDKInsMsgNoteBubbleKey)) {
-        DKInsSyncSkylightNoteBubble(self);
+        DKInsSyncSkylightCell(self);
     }
 }
 
-%new
-- (void)dk_insHandleNoteBubbleTap {
-    if (!self.window) return;
-    UIImage *av = nil;
-    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:self.contentView];
-    while (q.count > 0) {
-        UIView *cur = q.firstObject;
-        [q removeObjectAtIndex:0];
-        if ([cur isKindOfClass:UIImageView.class] && ((UIImageView *)cur).image.size.width > 16.0) {
-            av = ((UIImageView *)cur).image;
-            break;
-        }
-        if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+- (void)prepareForReuse {
+    %orig;
+    objc_setAssociatedObject(self, &kDKInsMsgCellIsBizKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    DKInsMsgRestoreCellDecorations(self);
+}
+
+- (void)layoutSubviews {
+    %orig;
+    if (DKInstagramMessagesUIActive() || objc_getAssociatedObject(self, &kDKInsMsgNoteBubbleKey)) {
+        DKInsSyncSkylightCell(self);
     }
-    DKInstagramPresentNoteComposer(self.window, av, ^(__unused NSString *text) {
-        DKInstagramMessagesRefresh();
-    });
 }
 
 %end
@@ -539,16 +1033,37 @@ void DKInstagramMessagesRefresh(void) {
 %end
 %end
 
+%group DKInsMsgRootVCHooks
+%hook AWEIMMessageTabRootViewController
+
+- (UIStatusBarStyle)preferredStatusBarStyle {
+    if (!DKInstagramMessagesUIActive()) return %orig;
+    BOOL dark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    return dark ? UIStatusBarStyleLightContent : UIStatusBarStyleDarkContent;
+}
+
+%end
+%end
+
 %ctor {
     %init;
     if (NSClassFromString(@"AWEIMChatTabTableView")) {
         %init(DKInsMsgTableHooks);
+    }
+    if (NSClassFromString(@"AWEIMSkylightViewComponent")) {
+        %init(DKInsMsgSkylightViewCompHooks);
+    }
+    if (NSClassFromString(@"AWEIMSkylightListView")) {
+        %init(DKInsMsgSkylightListHooks);
     }
     if (NSClassFromString(@"AWEIMSkylightCommonCell")) {
         %init(DKInsMsgSkylightHooks);
     }
     if (NSClassFromString(@"AWEIMChatListCommonCell")) {
         %init(DKInsMsgCellHooks);
+    }
+    if (NSClassFromString(@"AWEIMMessageTabRootViewController")) {
+        %init(DKInsMsgRootVCHooks);
     }
     [NSNotificationCenter.defaultCenter addObserverForName:DKInstagramSelfNoteDidChangeNotification
                                                     object:nil
