@@ -23,6 +23,8 @@
 #import "DKTabBarNativeCover.h"
 #import "DKTabBarPagePan.h"
 #import "DKUtils.h"
+#import "DKVideoFullscreen.h"
+#import "DKViewAdjust.h"
 #import "DouyinHeaders.h"
 
 #import <QuartzCore/QuartzCore.h>
@@ -373,6 +375,14 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
             self.state = UIGestureRecognizerStateFailed;
             return;
         }
+        // 慢速长距水平拖选（>16pt 且竖向极小且速度 <220pt/s）：礼让 iOS 26/27 原生 _UILiquidLensView 跨栏滑选；
+        // 微拉、快速横推与纵向/斜向拖动仍由双轴物理引擎完整承接！
+        BOOL slowNativeTabScrub = (fabs(dx) > 16.0 && fabs(dy) < 5.0 && fabs(_velX) < 220.0);
+        if (slowNativeTabScrub) {
+            if (_tracking) [self finishTrackingCancelled:YES];
+            self.state = UIGestureRecognizerStateFailed;
+            return;
+        }
         // 超过 0.8pt 即立即响应双轴物理形变（零响应延迟），超过 6.5pt 正式接管触摸，绝不误触发栏目切换！
         if (!_tracking && travel >= 0.8) {
             BOOL caught = NO;
@@ -484,6 +494,7 @@ static UIView *DKInsDockCustomCoverRootInBar(UIView *bar) {
 static void DKInsDockRestoreSuppressedNativeViews(void) {
     for (UIView *v in gInsSuppressedNativeViews.allObjects) {
         DKTabBarNativeContentSetSuppressed(v, NO, YES);
+        if (DKAdjustFadeFactor(v) == 0.0) DKAdjustFade(v, 1.0, CGSizeZero);
     }
     [gInsSuppressedNativeViews removeAllObjects];
 }
@@ -498,9 +509,13 @@ static void DKInsDockSuppressNativeViewsInBar(AWENormalModeTabBar *bar) {
         if (sub == gInsDockView || sub == coverRoot || sub == glassHost || sub == plusKey) continue;
         [gInsSuppressedNativeViews addObject:sub];
         DKTabBarNativeContentSetSuppressed(sub, YES, YES);
+        // 附加模型层 0x0 透明遮罩（与 DKGlassTabBar 同源）：
+        // 评论区关闭时抖音会对原生 tabBarButtons 动画写入 alpha=1.0，零尺寸 mask 可保证原生底栏文字/底板 0 帧闪现！
+        if (DKAdjustFadeFactor(sub) != 0.0) DKAdjustFade(sub, 0.0, CGSizeZero);
     }
     if (coverRoot) {
         DKTabBarNativeContentSetSuppressed(coverRoot, NO, YES);
+        if (DKAdjustFadeFactor(coverRoot) == 0.0) DKAdjustFade(coverRoot, 1.0, CGSizeZero);
         [gInsSuppressedNativeViews removeObject:coverRoot];
     }
 }
@@ -528,7 +543,8 @@ static void DKInsDockSyncNativeCover(AWENormalModeTabBar *bar) {
             gInsDockFollowing = NO;
             DKInsDockPauseDisplayLink();
             DKDockMotionResetWithStyle(&gInsDockMotion, DKInsDockDesiredPhysicsStyle(), gInsDockProgress);
-        } else {
+        } else if (gInsDockCompact || fabs(gInsDockProgress) > 0.01) {
+            // 仅在原本确实处于收缩态时平滑展开；若本来就是展开态则零重置、零闪烁！
             DKInstagramDockSetCompact(NO, YES);
         }
     }
@@ -619,8 +635,10 @@ static void DKInsDockSyncBar(AWENormalModeTabBar *bar) {
     DKInsDockSuppressNativeViewsInBar(bar);
     DKInsDockSyncNativeCover(bar);
     DKInsDockSyncBadgeNow();
-    [gInsDockView setLightAppearance:DKInsDetectHostLightPage(bar) animated:NO];
-    [gInsDockView setSelectedTab:DKInsCurrentActiveBottomTab() animated:NO];
+    if (!DKCommentFullPanelOnScreen()) {
+        [gInsDockView setLightAppearance:DKInsDetectHostLightPage(bar) animated:NO];
+        [gInsDockView setSelectedTab:DKInsCurrentActiveBottomTab() animated:NO];
+    }
     DKInsSyncDirectDockPan(bar);
 
     // 关键修复：必须挂载在 UITabBarController.view 而非 bar.window，否则 DKTabBarControllerForView 返回 nil 导致非视频根页滑动与预接触失效！
@@ -822,6 +840,28 @@ void DKInstagramDockReconcileIdle(BOOL hasActivePan) {
 - (void)layoutSubviews {
     %orig;
     DKInsDockSyncBar(self);
+}
+
+- (void)didAddSubview:(UIView *)subview {
+    %orig;
+    if (DKInstagramBottomDockActive() && self == gInsDouyinBar && subview != gInsDockView) {
+        DKInsDockSuppressNativeViewsInBar(self);
+        DKInsDockSyncNativeCover(self);
+    }
+}
+
+- (void)setHidden:(BOOL)hidden {
+    %orig;
+    if (!hidden && DKInstagramBottomDockActive() && self == gInsDouyinBar) {
+        DKInsDockSuppressNativeViewsInBar(self);
+    }
+}
+
+- (void)setAlpha:(CGFloat)alpha {
+    %orig;
+    if (alpha > 0.01 && DKInstagramBottomDockActive() && self == gInsDouyinBar) {
+        DKInsDockSuppressNativeViewsInBar(self);
+    }
 }
 
 - (void)didMoveToWindow {

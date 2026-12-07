@@ -1337,10 +1337,313 @@ void DKInsQueryRepostState(UIViewController *interactionVC, BOOL *outActive, lon
             active = YES;
         }
     }
-    BOOL supported = (entrance != nil || tagView != nil);
+    BOOL supported = (model != nil || entrance != nil || tagView != nil);
     if (outActive) *outActive = active;
     if (outCount) *outCount = count;
     if (outSupported) *outSupported = supported;
+}
+
+static BOOL DKInsExecuteLongPressBizVM(UIViewController *interactionVC,
+                                       NSArray<NSString *> *bizIDs,
+                                       NSArray<NSString *> *classKeywords);
+static BOOL DKInsSafeSetPropertyIfResponds(id target, NSString *setterName, id value);
+
+static NSArray<Class> *DKInsDiscoverRepostServiceClasses(void) {
+    static NSArray<Class> *cached = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableArray<Class> *found = [NSMutableArray array];
+        for (NSString *name in @[
+            @"AFDFamiliarRecommendService", @"AFDFamiliarRecommendServiceImpl",
+            @"AFDFamiliarRecommendManager", @"AFDFamiliarRecommendActionManager",
+            @"AFDRecommendToFriendService", @"AFDRecommendToFriendServiceImpl",
+            @"AFDRecommendToFriendManager", @"AFDRecommendToFriendActionManager",
+            @"AWERecommendToFriendService", @"AWERecommendToFriendManager",
+            @"AWEFamiliarRecommendService", @"AWEFamiliarRecommendManager",
+            @"AWERepostService", @"AWERepostManager", @"AFDRepostService",
+        ]) {
+            Class c = NSClassFromString(name);
+            if (c && ![found containsObject:c]) [found addObject:c];
+        }
+        unsigned int count = 0;
+        Class *classes = objc_copyClassList(&count);
+        if (classes) {
+            for (unsigned int i = 0; i < count; i++) {
+                Class c = classes[i];
+                const char *cname = class_getName(c);
+                if (!cname) continue;
+                if (strncmp(cname, "AWE", 3) != 0 && strncmp(cname, "AFD", 3) != 0 && strncmp(cname, "IES", 3) != 0) {
+                    continue;
+                }
+                BOOL isRec = (strstr(cname, "RecommendToFriend") != NULL
+                              || strstr(cname, "FamiliarRecommend") != NULL
+                              || strstr(cname, "FriendRecommend") != NULL
+                              || strstr(cname, "Repost") != NULL);
+                if (!isRec) continue;
+                if (!strstr(cname, "Manager") && !strstr(cname, "Service") && !strstr(cname, "Action")
+                    && !strstr(cname, "Helper") && !strstr(cname, "Handler") && !strstr(cname, "Network")
+                    && !strstr(cname, "Impl")) {
+                    continue;
+                }
+                if (strstr(cname, "View") || strstr(cname, "Cell") || strstr(cname, "Controller")
+                    || strstr(cname, "Layout") || strstr(cname, "Track") || strstr(cname, "Log")
+                    || strstr(cname, "Model") || strstr(cname, "Config") || strstr(cname, "Test")
+                    || strstr(cname, "Button") || strstr(cname, "Icon") || strstr(cname, "Tag")
+                    || strstr(cname, "List") || strstr(cname, "Alert") || strstr(cname, "Dialog")
+                    || strstr(cname, "Guide") || strstr(cname, "Prompt") || strstr(cname, "Label")
+                    || strstr(cname, "Badge") || strstr(cname, "Banner") || strstr(cname, "Card")
+                    || strstr(cname, "Bubble") || strstr(cname, "Toast") || strstr(cname, "User")
+                    || strstr(cname, "Notice") || strstr(cname, "Feed") || strstr(cname, "Dislike")) {
+                    continue;
+                }
+                if (![found containsObject:c]) [found addObject:c];
+            }
+            free(classes);
+        }
+        cached = [found copy];
+    });
+    return cached;
+}
+
+static void DKInsCollectRepostHTSServices(NSMutableArray<id> *receivers) {
+    Class centerCls = NSClassFromString(@"HTSServiceCenter");
+    if (!centerCls) return;
+    id center = nil;
+    for (NSString *s in @[ @"defaultCenter", @"sharedCenter", @"sharedInstance" ]) {
+        SEL sel = NSSelectorFromString(s);
+        if ([centerCls respondsToSelector:sel]) {
+            NSMethodSignature *sig = [centerCls methodSignatureForSelector:sel];
+            if (sig && sig.numberOfArguments == 2 && sig.methodReturnType[0] == '@') {
+                center = ((id (*)(id, SEL))objc_msgSend)(centerCls, sel);
+                if (center) break;
+            }
+        }
+    }
+    if (!center) return;
+    SEL getSel = NSSelectorFromString(@"getService:");
+    if (![center respondsToSelector:getSel]) getSel = NSSelectorFromString(@"serviceForProtocol:");
+    if (![center respondsToSelector:getSel]) return;
+
+    NSArray<NSString *> *protoNames = @[
+        @"AFDFamiliarRecommendService", @"AFDFamiliarRecommendServiceProtocol",
+        @"AFDRecommendToFriendService", @"AFDRecommendToFriendServiceProtocol",
+        @"AWERecommendToFriendService", @"AWERecommendToFriendServiceProtocol",
+        @"AWEFamiliarRecommendService", @"AWEFamiliarRecommendServiceProtocol",
+        @"AWERepostService", @"AWERepostServiceProtocol",
+    ];
+    for (NSString *pname in protoNames) {
+        Protocol *proto = NSProtocolFromString(pname);
+        if (!proto) continue;
+        @try {
+            id svc = ((id (*)(id, SEL, Protocol *))objc_msgSend)(center, getSel, proto);
+            if (svc && ![receivers containsObject:svc]) [receivers addObject:svc];
+        } @catch (__unused NSException *e) {}
+    }
+}
+
+static BOOL DKInsIsRepostActionSelectorName(NSString *low, BOOL wantCancel) {
+    if (!low.length) return NO;
+    BOOL match = wantCancel
+        ? ([low containsString:@"unrecommend"] || [low containsString:@"cancelrecommend"]
+           || [low containsString:@"deleterecommend"] || [low containsString:@"cancelrepost"]
+           || [low containsString:@"togglerecommend"])
+        : (([low containsString:@"recommend"] && ![low containsString:@"unrecommend"]
+            && ![low containsString:@"cancelrecommend"] && ![low containsString:@"notrecommend"]
+            && ![low containsString:@"dislike"])
+           || ([low containsString:@"repost"] && ![low containsString:@"cancelrepost"]));
+    if (!match) return NO;
+    NSArray<NSString *> *banned = @[
+        @"didfinish", @"will", @"track", @"log", @"metric", @"check", @"status", @"update",
+        @"refresh", @"sync", @"notify", @"broadcast", @"alert", @"dialog", @"confirm", @"sheet",
+        @"pop", @"toast", @"guide", @"cache", @"local", @"mock", @"view", @"button", @"icon",
+        @"anim", @"show", @"hide", @"remove", @"clear", @"reset", @"delegate", @"observer",
+        @"handler", @"callback", @"block", @"label", @"title", @"text", @"color", @"image",
+        @"list", @"fetch", @"load", @"query", @"count", @"badge", @"bubble", @"hint", @"card",
+        @"reason", @"user", @"friendlist", @"panel",
+    ];
+    for (NSString *b in banned) {
+        if ([low containsString:b]) return NO;
+    }
+    if ([low hasPrefix:@"set"] || [low hasPrefix:@"get"] || [low hasPrefix:@"is"]
+        || [low hasPrefix:@"has"] || [low hasPrefix:@"can"] || [low hasPrefix:@"should"]
+        || [low hasPrefix:@"p_"] || [low hasPrefix:@"_"]) {
+        return NO;
+    }
+    return YES;
+}
+
+static BOOL DKInsTryInvokeRepostService(UIViewController *interactionVC, BOOL currentlyRecommended, NSString **methodOut) {
+    if (methodOut) *methodOut = nil;
+    id model = DKInsModelForInteraction(interactionVC);
+    if (!model) return NO;
+    NSString *itemID = DKInsSafeString(model, @"itemID");
+    NSString *refer = DKInsSafeString(interactionVC, @"referString") ?: @"homepage_hot";
+
+    NSMutableArray<id> *receivers = [NSMutableArray array];
+    DKInsCollectRepostHTSServices(receivers);
+    for (Class cls in DKInsDiscoverRepostServiceClasses()) {
+        if (![receivers containsObject:cls]) [receivers addObject:cls];
+        for (NSString *singSelName in @[ @"sharedInstance", @"shareInstance", @"sharedManager", @"defaultManager", @"sharedService" ]) {
+            SEL singSel = NSSelectorFromString(singSelName);
+            if ([cls respondsToSelector:singSel]) {
+                NSMethodSignature *ssig = [cls methodSignatureForSelector:singSel];
+                if (ssig && ssig.numberOfArguments == 2 && ssig.methodReturnType[0] == '@') {
+                    @try {
+                        id inst = ((id (*)(id, SEL))objc_msgSend)(cls, singSel);
+                        if (inst && ![receivers containsObject:inst]) [receivers addObject:inst];
+                    } @catch (__unused NSException *e) {}
+                }
+            }
+        }
+    }
+    if (receivers.count == 0) return NO;
+
+    void (^completion)(intptr_t, intptr_t) = ^(__unused intptr_t p1, __unused intptr_t p2) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            DKInstagramRightRailRefresh();
+        });
+    };
+
+    NSArray<NSString *> *prioritySels = currentlyRecommended
+        ? @[ @"cancelRecommendAweme:completion:", @"unrecommendAweme:completion:",
+             @"cancelRecommendToFriendWithAweme:completion:", @"cancelRecommendWithAweme:completion:",
+             @"cancelRecommendAweme:enterFrom:completion:", @"toggleRecommendAweme:completion:",
+             @"cancelRecommendWithItemID:completion:" ]
+        : @[ @"recommendAweme:completion:", @"recommendToFriendWithAweme:completion:",
+             @"recommendWithAweme:completion:", @"familiarRecommendAweme:completion:",
+             @"recommendAweme:enterFrom:completion:", @"recommendAweme:referString:completion:",
+             @"recommendToFriendWithModel:completion:", @"repostAweme:completion:",
+             @"toggleRecommendAweme:completion:", @"recommendWithItemID:completion:",
+             @"recommendAweme:" ];
+
+    for (id recv in receivers) {
+        NSMutableArray<NSString *> *candidates = [NSMutableArray arrayWithArray:prioritySels];
+        BOOL isClassObj = object_isClass(recv);
+        Class scanCls = isClassObj ? object_getClass(recv) : [recv class];
+        unsigned int mCount = 0;
+        Method *methods = class_copyMethodList(scanCls, &mCount);
+        if (methods) {
+            for (unsigned int i = 0; i < mCount; i++) {
+                NSString *name = NSStringFromSelector(method_getName(methods[i]));
+                if (DKInsIsRepostActionSelectorName(name.lowercaseString, currentlyRecommended)
+                    && ![candidates containsObject:name]) {
+                    [candidates addObject:name];
+                }
+            }
+            free(methods);
+        }
+
+        for (NSString *selName in candidates) {
+            SEL sel = NSSelectorFromString(selName);
+            if (![recv respondsToSelector:sel]) continue;
+            NSMethodSignature *sig = [recv methodSignatureForSelector:sel];
+            if (!sig) continue;
+            char rt = sig.methodReturnType[0];
+            if (rt != 'v' && rt != 'B' && rt != 'c' && rt != '@') continue;
+            NSString *low = selName.lowercaseString;
+            NSUInteger n = sig.numberOfArguments;
+            BOOL wantsID = ([low containsString:@"itemid:"] || [low containsString:@"awemeid:"]);
+            id primaryArg = wantsID ? itemID : model;
+            if (!primaryArg) continue;
+            @try {
+                if (n == 3 && [sig getArgumentTypeAtIndex:2][0] == '@') {
+                    ((void (*)(id, SEL, id))objc_msgSend)(recv, sel, primaryArg);
+                    if (methodOut) *methodOut = [NSString stringWithFormat:@"%@.%@", NSStringFromClass([recv class]), selName];
+                    return YES;
+                } else if (n == 4 && [sig getArgumentTypeAtIndex:2][0] == '@' && [sig getArgumentTypeAtIndex:3][0] == '@') {
+                    id arg3 = ([low containsString:@"completion"] || [low containsString:@"callback"]) ? (id)completion : (id)refer;
+                    ((void (*)(id, SEL, id, id))objc_msgSend)(recv, sel, primaryArg, arg3);
+                    if (methodOut) *methodOut = [NSString stringWithFormat:@"%@.%@", NSStringFromClass([recv class]), selName];
+                    return YES;
+                } else if (n == 5 && [sig getArgumentTypeAtIndex:2][0] == '@'
+                           && [sig getArgumentTypeAtIndex:3][0] == '@' && [sig getArgumentTypeAtIndex:4][0] == '@') {
+                    id arg3 = ([low containsString:@"extra"] || [low containsString:@"param"]) ? (id)@{} : (id)refer;
+                    ((void (*)(id, SEL, id, id, id))objc_msgSend)(recv, sel, primaryArg, arg3, completion);
+                    if (methodOut) *methodOut = [NSString stringWithFormat:@"%@.%@", NSStringFromClass([recv class]), selName];
+                    return YES;
+                }
+            } @catch (__unused NSException *e) {}
+        }
+    }
+    return NO;
+}
+
+static BOOL DKInsTriggerLongPressRecommendVM(UIViewController *interactionVC, NSString **methodOut) {
+    if (methodOut) *methodOut = nil;
+    id model = DKInsModelForInteraction(interactionVC);
+    if (!model) return NO;
+    NSString *refer = DKInsSafeString(interactionVC, @"referString") ?: @"homepage_hot";
+    id logExtra = DKInsSafeValue(interactionVC, @"logExtraDict");
+
+    // 扫描 AWELongPressPanelBaseViewModel 子类中属于「推荐给朋友 / 转发」的真实原生业务 VM（严格排除 dislike/不感兴趣）。
+    Class baseCls = NSClassFromString(@"AWELongPressPanelBaseViewModel");
+    if (!baseCls) return NO;
+    unsigned int count = 0;
+    Class *classes = objc_copyClassList(&count);
+    if (!classes) return NO;
+    NSMutableArray<Class> *matched = [NSMutableArray array];
+    for (unsigned int i = 0; i < count; i++) {
+        Class c = classes[i];
+        if (c == baseCls) continue;
+        const char *cname = class_getName(c);
+        if (!cname) continue;
+        NSString *low = [NSString stringWithUTF8String:cname].lowercaseString;
+        BOOL looksRepost = ([low containsString:@"recommend"] || [low containsString:@"repost"]
+                            || [low containsString:@"forward"]);
+        if (!looksRepost) continue;
+        if ([low containsString:@"dislike"] || [low containsString:@"unrecommend"]
+            || [low containsString:@"notrecommend"] || [low containsString:@"notinterest"]
+            || [low containsString:@"reduce"] || [low containsString:@"block"]
+            || [low containsString:@"report"] || [low containsString:@"feedback"]) {
+            continue;
+        }
+        Class sup = class_getSuperclass(c);
+        while (sup) {
+            if (sup == baseCls) { [matched addObject:c]; break; }
+            sup = class_getSuperclass(sup);
+        }
+    }
+    free(classes);
+
+    for (Class c in matched) {
+        @try {
+            id vm = nil;
+            SEL lpSel = NSSelectorFromString(@"longPressPanelViewModel");
+            if ([c respondsToSelector:lpSel]) {
+                NSMethodSignature *sig = [c methodSignatureForSelector:lpSel];
+                if (sig && sig.numberOfArguments == 2 && sig.methodReturnType[0] == '@') {
+                    vm = ((id (*)(id, SEL))objc_msgSend)(c, lpSel);
+                }
+            }
+            if (!vm) vm = [[c alloc] init];
+            if (!vm) continue;
+            DKInsSafeSetPropertyIfResponds(vm, @"setAwemeModel:", model);
+            DKInsSafeSetPropertyIfResponds(vm, @"setReferString:", refer);
+            DKInsSafeSetPropertyIfResponds(vm, @"setEnterFrom:", refer);
+            if (logExtra) DKInsSafeSetPropertyIfResponds(vm, @"setLogExtraDict:", logExtra);
+            if ([vm respondsToSelector:@selector(configVMIfNeeded)]) {
+                ((void (*)(id, SEL))objc_msgSend)(vm, @selector(configVMIfNeeded));
+            } else if ([vm respondsToSelector:@selector(configVM)]) {
+                ((void (*)(id, SEL))objc_msgSend)(vm, @selector(configVM));
+            }
+            NSString *bizID = [vm respondsToSelector:@selector(panelBizVMIdentifier)]
+                ? ((id (*)(id, SEL))objc_msgSend)(vm, @selector(panelBizVMIdentifier)) : nil;
+            if (bizID.length) {
+                NSString *bLow = bizID.lowercaseString;
+                if ([bLow containsString:@"dislike"] || [bLow containsString:@"not_"] || [bLow containsString:@"report"]) {
+                    continue;
+                }
+            }
+            id actionObj = [vm respondsToSelector:@selector(action)] ? [vm valueForKey:@"action"] : nil;
+            if (actionObj) {
+                void (^blk)(void) = actionObj;
+                blk();
+                if (methodOut) *methodOut = [NSString stringWithFormat:@"LP:%@(%@)", NSStringFromClass(c), bizID ?: @""];
+                return YES;
+            }
+        } @catch (__unused NSException *e) {}
+    }
+    return NO;
 }
 
 static void DKInsShowLightweightToast(UIViewController *vc, NSString *text) {
@@ -1425,8 +1728,70 @@ BOOL DKInsTriggerRepostAction(UIViewController *interactionVC) {
         }
     }
 
-    // 绝不将 Share 分享面板冒充为 Repost，也不伪造仅改图标的假状态；诚实提示当前作品不支持。
-    DKInsShowLightweightToast(interactionVC, @"当前视频暂不支持原生推荐转发");
+    // 4. 扫描长按面板原生「推荐给朋友 / 转发」业务 VM（与抖音原生长按「推荐」同源）
+    NSString *matched = nil;
+    if (DKInsTriggerLongPressRecommendVM(interactionVC, &matched)) {
+        gInsHitRepost++;
+        gInsLastRepostMethod = matched ?: @"LongPressRecommendVM";
+        return YES;
+    }
+
+    // 5. 动态发现抖音 41.x 推荐给朋友 / 转发关系服务（HTSServiceCenter + objc_copyClassList，支持推荐与取消推荐）
+    BOOL currentlyActive = NO;
+    DKInsQueryRepostState(interactionVC, &currentlyActive, NULL, NULL);
+    if (DKInsTryInvokeRepostService(interactionVC, currentlyActive, &matched)) {
+        gInsHitRepost++;
+        gInsLastRepostMethod = matched ?: @"RepostService";
+        return YES;
+    }
+
+    // 6. 兜底调起抖音原生转发/分享面板（内含原生「推荐给朋友 / 转发到日常 / 转发给好友」全部通道），绝不弹出死胡同报错。
+    SEL sharePanelSel = NSSelectorFromString(@"showSharePanel");
+    if ([interactionVC respondsToSelector:sharePanelSel]) {
+        ((void (*)(id, SEL))objc_msgSend)(interactionVC, sharePanelSel);
+        gInsHitRepost++;
+        NSArray<Class> *svcs = DKInsDiscoverRepostServiceClasses();
+        gInsLastRepostMethod = [NSString stringWithFormat:@"showSharePanel(svcs=%lu)", (unsigned long)svcs.count];
+        return YES;
+    }
+    SEL shareBtnSel = NSSelectorFromString(@"onShareButtonTapped:");
+    if ([interactionVC respondsToSelector:shareBtnSel]) {
+        ((void (*)(id, SEL, id))objc_msgSend)(interactionVC, shareBtnSel, nil);
+        gInsHitRepost++;
+        gInsLastRepostMethod = @"onShareButtonTapped:";
+        return YES;
+    }
+
+    DKInsShowLightweightToast(interactionVC, @"当前视频暂不支持原生转发");
+    return NO;
+}
+
+BOOL DKInsOpenCommentPanelForInteractionVC(UIViewController *interactionVC) {
+    if (!interactionVC) return NO;
+    // 1. 最稳妥原生入口（与 DKDoubleTapComment 同源：自动顶部缩小视频 + 弹出完整原生评论流）
+    SEL performSel = NSSelectorFromString(@"performCommentAction");
+    if ([interactionVC respondsToSelector:performSel]) {
+        @try {
+            ((void (*)(id, SEL))objc_msgSend)(interactionVC, performSel);
+            return YES;
+        } @catch (__unused NSException *e) {}
+    }
+    SEL clickSel = NSSelectorFromString(@"onCommentButtonClicked:");
+    if ([interactionVC respondsToSelector:clickSel]) {
+        @try {
+            ((void (*)(id, SEL, id))objc_msgSend)(interactionVC, clickSel, nil);
+            return YES;
+        } @catch (__unused NSException *e) {}
+    }
+    UIView *rightStack = DKInsSafeValue(interactionVC, @"rightContainerView");
+    if ([rightStack isKindOfClass:UIStackView.class]) {
+        for (UIView *row in ((UIStackView *)rightStack).arrangedSubviews) {
+            id elem = DKInsSafeValue(row, @"element");
+            if (elem && [NSStringFromClass([elem class]) containsString:@"CommentElement"]) {
+                if (DKInsInvokeNativeTapOnView(row)) return YES;
+            }
+        }
+    }
     return NO;
 }
 
@@ -1547,6 +1912,30 @@ DKInsAuthorSnapshot *DKInsReadAuthorSnapshot(UIViewController *interactionVC) {
         }
     }
     snap.captionText = desc ?: @"";
+
+    // 真实发布日期（如「11月27日」或跨年「2025年11月27日」，与 Instagram 图四完全一致）
+    BOOL ctFound = NO;
+    long long createSec = DKInsSafeLongLong(model, @"createTime", &ctFound);
+    if (!ctFound || createSec <= 0) {
+        id ctObj = DKInsSafeValue(model, @"createTime");
+        if ([ctObj respondsToSelector:@selector(doubleValue)]) {
+            createSec = (long long)[ctObj doubleValue];
+        }
+    }
+    if (createSec > 1000000000LL) {
+        if (createSec > 100000000000LL) createSec /= 1000LL; // 兼容毫秒时间戳
+        NSDate *date = [NSDate dateWithTimeIntervalSince1970:(NSTimeInterval)createSec];
+        NSCalendar *cal = [NSCalendar currentCalendar];
+        NSDateComponents *dc = [cal components:(NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay) fromDate:date];
+        NSDateComponents *now = [cal components:NSCalendarUnitYear fromDate:[NSDate date]];
+        if (dc.year == now.year) {
+            snap.publishDateText = [NSString stringWithFormat:@"%ld月%ld日", (long)dc.month, (long)dc.day];
+        } else {
+            snap.publishDateText = [NSString stringWithFormat:@"%ld年%ld月%ld日", (long)dc.year, (long)dc.month, (long)dc.day];
+        }
+    } else {
+        snap.publishDateText = @"";
+    }
     return snap;
 }
 

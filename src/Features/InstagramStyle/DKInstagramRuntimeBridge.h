@@ -83,9 +83,13 @@ BOOL DKInsTriggerRepostAction(UIViewController *interactionVC);
 @property (nonatomic, copy) NSString *musicCoverURL;
 @property (nonatomic, strong) UIImage *liveMusicCoverImage;
 @property (nonatomic, copy) NSString *captionText;
+@property (nonatomic, copy) NSString *publishDateText;
 @end
 
 DKInsAuthorSnapshot *DKInsReadAuthorSnapshot(UIViewController *interactionVC);
+
+/// 打开当前视频的真实原生评论面板（与点击右侧评论图标一致，顶部自动缩小视频，底部弹出评论流）。
+BOOL DKInsOpenCommentPanelForInteractionVC(UIViewController *interactionVC);
 
 /// 触发真实原生关注 / 取消关注（绝不只改按钮文字，绝不跳转作者主页）。
 BOOL DKInsTriggerFollowToggle(UIViewController *interactionVC, BOOL currentlyFollowed);

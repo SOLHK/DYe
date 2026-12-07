@@ -310,13 +310,18 @@ static void DKInsSyncScrimForInteraction(AWEPlayInteractionViewController *vc) {
         }
         if (scrim.superview != root) [root insertSubview:scrim atIndex:0];
         else if (root.subviews.firstObject != scrim) [root sendSubviewToBack:scrim];
-        // 渐变压暗层覆盖整屏高度（即便 HUD 底部留出底栏高），无缝衔接底部 Dock
+        // 渐变压暗层覆盖整屏高度（即便预加载阶段 root.window 尚未就绪也按主屏高度一步到位，
+        // 彻底杜绝上下翻页落位 didDisplay 时顶部/底部渐变突然弹出造成全屏闪一下！）
         CGRect targetFrame = root.bounds;
-        if (root.window && CGRectGetHeight(root.window.bounds) > CGRectGetHeight(targetFrame)) {
-            targetFrame.size.height = CGRectGetHeight(root.window.bounds);
+        CGFloat screenH = CGRectGetHeight(root.window ? root.window.bounds : UIScreen.mainScreen.bounds);
+        if (screenH > CGRectGetHeight(targetFrame)) {
+            targetFrame.size.height = screenH;
         }
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
         if (!CGRectEqualToRect(scrim.frame, targetFrame)) scrim.frame = targetFrame;
-        scrim.hidden = NO;
+        if (scrim.hidden) scrim.hidden = NO;
+        [CATransaction commit];
     } else if (scrim) {
         [scrim removeFromSuperview];
         objc_setAssociatedObject(vc, &kDKInsScrimViewKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -336,6 +341,21 @@ void DKInstagramVideoLayoutRefresh(void) {
 
 %hook AWEPlayVideoViewController
 
+- (void)setModel:(id)model {
+    %orig;
+    DKInsSyncVideoControllerLayout(self);
+}
+
+- (void)willDisplay {
+    %orig;
+    DKInsSyncVideoControllerLayout(self);
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    DKInsSyncVideoControllerLayout(self);
+}
+
 - (void)viewDidLayoutSubviews {
     %orig;
     DKInsSyncVideoControllerLayout(self);
@@ -349,6 +369,26 @@ void DKInstagramVideoLayoutRefresh(void) {
 %end
 
 %hook AWEPlayInteractionViewController
+
+- (void)viewDidLoad {
+    %orig;
+    DKInsSyncScrimForInteraction(self);
+}
+
+- (void)setModel:(id)model {
+    %orig;
+    DKInsSyncScrimForInteraction(self);
+}
+
+- (void)willDisplay {
+    %orig;
+    DKInsSyncScrimForInteraction(self);
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    DKInsSyncScrimForInteraction(self);
+}
 
 - (void)viewDidLayoutSubviews {
     %orig;

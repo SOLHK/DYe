@@ -13,7 +13,7 @@ expected_assets=(
     "packages/${name}_${version}_arm-rootful.deb"
     "packages/${name}_${version}_arm64-rootless.deb"
     "packages/${name}_${version}_arm64e-roothide.deb"
-    "packages/${name}.dylib"
+    "packages/${name}_${version}.dylib"
 )
 
 for asset in "${expected_assets[@]}"; do

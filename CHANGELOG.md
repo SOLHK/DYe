@@ -1,5 +1,21 @@
 # 更新日志
 
+## 2.0.3beta6
+
+- **视频右侧转发按钮完整接入抖音原生转发链路（`DKInstagramRuntimeBridge.m`）**：
+  - 保留原生推荐入口与标签回调的同时，新增 `AWELongPressPanelBaseViewModel` 推荐/转发业务 VM 发现、`HTSServiceCenter` + 运行时推荐/转发服务动态发现（支持推荐与取消推荐），并在未暴露直调服务时无缝接入抖音原生转发/分享面板，彻底解决带转发数的视频提示「暂不支持原生推荐转发」的问题。
+- **INS 底栏升级 iOS 26/27 原生 `_UILiquidLensView` 液态透镜点击交互与丝滑单调缩放物理（`DKInstagramDockView.m`、`DKInstagramDockHooks.xm`）**：
+  - iOS 26+ INS 底栏内置真实系统 `UITabBar` + `_UITabBarPlatterView(UIGlassEffectStyleClear)` + `_UILiquidLensView`，点击和横滑切栏获得与 SiriAI / TikTok 完全一致的系统液态玻璃放大透镜交互动效，告别单调位移；
+  - 根治 `0%→25%→50%` 微微上拉/下拉时的顶边反向跳动与突然变大感，引入端点微交互到宏缩放的 C1 平滑交接与图标 1:1 反向等比防压扁编排，最大化与最小化缩放全程单调如原生 iOS 动画。
+- **单行文案内联 `...` 与 Instagram 统一展开文案 + 发布日期 + 原生评论区面板（`DKInstagramAuthorView.{h,m}`、`DKInstagramCommentCaptionHeaderView.{h,m}`、`DKInstagramAuthorHooks.xm`、`DKInstagramRuntimeBridge.{h,m}`）**：
+  - 左下角视频文案改为严格单行展示，超长或含换行时行尾内联柔和浅色「`...`」，移除原独立「展开」行；
+  - 点击文案自动缩小顶部视频并拉起抖音真实原生评论区，同时在评论列表顶部自然嵌入作者头像 + 昵称 + 关注按钮 + 完整多行文案（`#话题`区分色）+ 真实发布日期（如 `11月27日`）+ 分隔线，与下方真实评论及底部评论输入框统一滚动，关闭无痕清理（关闭评论的视频自动兜底暗色半屏浮层）。
+- **彻底修复上下划视频整屏闪一下与打开/关闭评论区底栏闪一下（`DKInstagramDockHooks.xm`、`DKInstagramAuthorHooks.xm`、`DKInstagramVideoLayout.xm`、`DKInstagramRightRail.xm`）**：
+  - INS 底栏为被抑制的原生抖音底栏按钮补齐 `DKAdjustFade` 0×0 零透明遮罩，评论面板在屏期间冻结非必要外观刷新且展开态不再重复重置弹簧，消除评论区开合时底栏闪烁；
+  - 视频渐变遮罩、横屏模糊背景、右侧六键重排与左栈遮罩全部前移至 `setModel:` / `willDisplay` 之前同步就位，并缓存同屏作者区稳态底边基准，彻底消除上下切视频时的整体画面闪烁。
+- **全量软件包名统一附带版本号（`Makefile`、`.github/scripts/verify-assets.sh`、`.github/scripts/release-notes.sh`）**：
+  - 除三个 `.deb` 安装包外，独立动态库同步命名为 `Dye_2.0.3beta6.dylib`。
+
 ## 2.0.3beta5
 
 - **彻底根治关闭评论区原生抖音与 INS 布局重叠一闪而过（`DKInstagramAuthorHooks.xm`）**：

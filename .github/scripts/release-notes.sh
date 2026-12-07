@@ -19,7 +19,7 @@ cat > "${notes_file}" <<NOTES
 - Rootful: \`${name}_${version}_arm-rootful.deb\`
 - Rootless: \`${name}_${version}_arm64-rootless.deb\`
 - Roothide: \`${name}_${version}_arm64e-roothide.deb\`
-- Dylib: \`${name}.dylib\`
+- Dylib: \`${name}_${version}.dylib\`
 NOTES
 
 if [[ -f CHANGELOG.md ]]; then

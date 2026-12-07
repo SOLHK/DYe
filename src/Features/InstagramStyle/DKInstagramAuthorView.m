@@ -2,7 +2,11 @@
 //  DKInstagramAuthorView.m
 //  DYKiller / Dye
 //
-//  Instagram Reels 风格左下角作者信息区实现（真实头像、真实关注、真实音乐、两行可折叠文案）。
+//  Instagram Reels 风格左下角作者信息区实现：
+//   - 真实头像 + 作者名 + 关注/取消关注按钮；
+//   - 真实音乐名；
+//   - 与 Instagram 图三一致的严格单行文案，超长时行尾内联浅色「 ...」，无「展开」独立行；
+//     点击文案触发 onTapExpandCaption，弹出完整文案 + 发布日期 + 真实评论面板（图四）。
 //
 
 #import "DKInstagramAuthorView.h"
@@ -13,8 +17,6 @@
 
 static const CGFloat kDKInsAvatarSize = 34.0;
 static const CGFloat kDKInsRowGap = 6.0;
-static const CGFloat kDKInsCaptionCollapsedMaxLines = 2;
-static const CGFloat kDKInsCaptionExpandedMaxHeight = 168.0;
 
 static const char *const kDKInsMusicNotePath =
     "M9.2 18.2 A2.6 2.2 0 1 1 6.6 16.0 C7.5 16.0 8.3 16.3 8.8 16.8 V6.4 L19.0 4.4 V15.2 "
@@ -37,6 +39,22 @@ static void DKInsApplyTextShadow(CALayer *layer, float opacity) {
     layer.shadowOpacity = opacity;
 }
 
+static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
+    if (hadNewlineOut) *hadNewlineOut = NO;
+    if (raw.length == 0) return @"";
+    NSCharacterSet *nlSet = NSCharacterSet.newlineCharacterSet;
+    BOOL hasNL = ([raw rangeOfCharacterFromSet:nlSet].location != NSNotFound);
+    if (hadNewlineOut) *hadNewlineOut = hasNL;
+    if (!hasNL) return raw;
+    NSArray<NSString *> *parts = [raw componentsSeparatedByCharactersInSet:nlSet];
+    NSMutableArray<NSString *> *clean = [NSMutableArray arrayWithCapacity:parts.count];
+    for (NSString *p in parts) {
+        NSString *t = [p stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        if (t.length > 0) [clean addObject:t];
+    }
+    return [clean componentsJoinedByString:@" "];
+}
+
 @implementation DKInstagramAuthorView {
     UIButton *_avatarButton;
     UIImageView *_avatarImageView;
@@ -48,10 +66,8 @@ static void DKInsApplyTextShadow(CALayer *layer, float opacity) {
     CAShapeLayer *_musicNoteLayer;
     UILabel *_musicLabel;
 
-    UIScrollView *_captionScrollView;
+    UIButton *_captionButton;
     UILabel *_captionLabel;
-    UIButton *_captionToggleButton;
-    UITapGestureRecognizer *_captionTap;
 
     NSString *_awemeID;
     NSString *_avatarURL;
@@ -62,6 +78,8 @@ static void DKInsApplyTextShadow(CALayer *layer, float opacity) {
     BOOL _isSelfAuthor;
     BOOL _expanded;
     BOOL _captionTruncated;
+    CGFloat _lastCaptionMeasuredWidth;
+    NSString *_lastCaptionMeasuredSource;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -134,38 +152,29 @@ static void DKInsApplyTextShadow(CALayer *layer, float opacity) {
         DKInsApplyTextShadow(_musicLabel.layer, 0.36f);
         [_musicButton addSubview:_musicLabel];
 
-        // 5. 第三行：视频描述（最多两行折叠，支持点击展开和收起）
-        _captionScrollView = [[UIScrollView alloc] init];
-        _captionScrollView.backgroundColor = UIColor.clearColor;
-        _captionScrollView.showsVerticalScrollIndicator = YES;
-        _captionScrollView.showsHorizontalScrollIndicator = NO;
-        _captionScrollView.scrollEnabled = NO;
-        [self addSubview:_captionScrollView];
+        // 5. 第三行：严格单行视频文案（超出单行在行尾内联显示浅色「 ...」，点击拉起完整文案 + 日期 + 评论区）
+        _captionButton = [UIButton buttonWithType:UIButtonTypeCustom];
+        _captionButton.backgroundColor = UIColor.clearColor;
+        [_captionButton addTarget:self action:@selector(handleCaptionTap) forControlEvents:UIControlEventTouchUpInside];
+        [self addSubview:_captionButton];
 
         _captionLabel = [[UILabel alloc] init];
         _captionLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightRegular];
         _captionLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.95];
-        _captionLabel.numberOfLines = kDKInsCaptionCollapsedMaxLines;
-        _captionLabel.lineBreakMode = NSLineBreakByTruncatingTail;
-        _captionLabel.userInteractionEnabled = YES;
+        _captionLabel.numberOfLines = 1;
+        _captionLabel.lineBreakMode = NSLineBreakByClipping;
+        _captionLabel.userInteractionEnabled = NO;
         DKInsApplyTextShadow(_captionLabel.layer, 0.38f);
-        [_captionScrollView addSubview:_captionLabel];
-
-        _captionTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleCaptionTap)];
-        [_captionScrollView addGestureRecognizer:_captionTap];
-
-        _captionToggleButton = [UIButton buttonWithType:UIButtonTypeCustom];
-        _captionToggleButton.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
-        _captionToggleButton.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
-        [_captionToggleButton setTitleColor:[UIColor colorWithWhite:1.0 alpha:0.78] forState:UIControlStateNormal];
-        [_captionToggleButton addTarget:self action:@selector(handleCaptionTap) forControlEvents:UIControlEventTouchUpInside];
-        _captionToggleButton.hidden = YES;
-        [self addSubview:_captionToggleButton];
+        [_captionButton addSubview:_captionLabel];
 
         [self rebuildMusicGlyph];
         [self updateFollowAppearance];
     }
     return self;
+}
+
+- (NSString *)renderedCaptionText {
+    return _captionLabel.attributedText.string ?: _captionLabel.text ?: @"";
 }
 
 - (void)rebuildMusicGlyph {
@@ -190,23 +199,32 @@ static void DKInsApplyTextShadow(CALayer *layer, float opacity) {
     if (modelChanged) {
         _awemeID = [awemeID copy];
         _expanded = NO;
-        _captionScrollView.contentOffset = CGPointZero;
-        _avatarImageView.image = nil;
+        _lastCaptionMeasuredSource = nil;
+        _lastCaptionMeasuredWidth = 0.0;
+        if (!avatarImage && !(avatarURL.length && [DKInsAvatarImageCache() objectForKey:avatarURL])) {
+            _avatarImageView.image = nil;
+        }
     } else if (!_awemeID && awemeID.length) {
         _awemeID = [awemeID copy];
     }
 
     _authorName = authorName ?: @"";
-    _nameLabel.text = _authorName;
+    if (![_nameLabel.text isEqualToString:_authorName]) {
+        _nameLabel.text = _authorName;
+    }
 
     _musicTitle = musicTitle ?: @"";
-    _musicLabel.text = _musicTitle;
+    if (![_musicLabel.text isEqualToString:_musicTitle]) {
+        _musicLabel.text = _musicTitle;
+    }
     _musicButton.hidden = (_musicTitle.length == 0);
 
-    _captionText = captionText ?: @"";
-    _captionLabel.text = _captionText;
-    _captionLabel.numberOfLines = _expanded ? 0 : kDKInsCaptionCollapsedMaxLines;
-    _captionScrollView.hidden = (_captionText.length == 0);
+    NSString *newCap = captionText ?: @"";
+    if (![_captionText isEqualToString:newCap]) {
+        _captionText = [newCap copy];
+        _lastCaptionMeasuredSource = nil;
+    }
+    _captionButton.hidden = (_captionText.length == 0);
 
     [self updateFollowStatus:followStatus isSelfAuthor:isSelfAuthor];
 
@@ -250,6 +268,9 @@ static void DKInsApplyTextShadow(CALayer *layer, float opacity) {
 }
 
 - (void)updateFollowStatus:(NSInteger)followStatus isSelfAuthor:(BOOL)isSelfAuthor {
+    if (_followStatus == followStatus && _isSelfAuthor == isSelfAuthor && _followButton.currentTitle.length > 0) {
+        return;
+    }
     _followStatus = followStatus;
     _isSelfAuthor = isSelfAuthor;
     [self updateFollowAppearance];
@@ -279,32 +300,74 @@ static void DKInsApplyTextShadow(CALayer *layer, float opacity) {
 }
 
 - (void)setExpanded:(BOOL)expanded animated:(BOOL)animated {
-    if (_expanded == expanded) return;
+    (void)animated;
     _expanded = expanded;
-    _captionLabel.numberOfLines = expanded ? 0 : kDKInsCaptionCollapsedMaxLines;
-    _captionScrollView.scrollEnabled = expanded;
-    if (!expanded) _captionScrollView.contentOffset = CGPointZero;
-    void (^apply)(void) = ^{
-        [self setNeedsLayout];
-        [self layoutIfNeeded];
-        if (self.onToggleExpanded) self.onToggleExpanded(expanded);
-    };
-    if (animated && !UIAccessibilityIsReduceMotionEnabled()) {
-        [UIView animateWithDuration:0.24 delay:0.0 usingSpringWithDamping:0.88 initialSpringVelocity:0.0
-                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
-                         animations:apply completion:nil];
-    } else {
-        apply();
-    }
+    if (self.onToggleExpanded) self.onToggleExpanded(expanded);
 }
 
-- (CGSize)captionFullSizeForWidth:(CGFloat)width {
-    if (_captionText.length == 0 || width <= 1.0) return CGSizeZero;
-    CGRect r = [_captionText boundingRectWithSize:CGSizeMake(width, CGFLOAT_MAX)
-                                          options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading
-                                       attributes:@{ NSFontAttributeName: _captionLabel.font }
-                                          context:nil];
-    return CGSizeMake(ceil(r.size.width), ceil(r.size.height));
+/// 将任意长度文案精确排版为单行：未超宽且无换行则整行直出；超出单行或含多行时，
+/// 二分查找最大可容纳字符边界并拼接柔和浅色「 ...」（完整匹配 Instagram 图三效果，绝不截断代理对/Emoji）。
+- (void)rebuildSingleLineCaptionForWidth:(CGFloat)width {
+    if (_captionText.length == 0 || width <= 16.0) {
+        _captionLabel.attributedText = nil;
+        _captionTruncated = NO;
+        return;
+    }
+    if ([_lastCaptionMeasuredSource isEqualToString:_captionText]
+        && fabs(_lastCaptionMeasuredWidth - width) < 0.5) {
+        return;
+    }
+    _lastCaptionMeasuredSource = [_captionText copy];
+    _lastCaptionMeasuredWidth = width;
+
+    UIFont *font = _captionLabel.font;
+    NSDictionary *mainAttrs = @{
+        NSFontAttributeName: font,
+        NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:0.95],
+    };
+    NSDictionary *dotsAttrs = @{
+        NSFontAttributeName: font,
+        NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:0.68],
+    };
+
+    BOOL hadNewline = NO;
+    NSString *singleLine = DKInsSingleLineCaption(_captionText, &hadNewline);
+    CGFloat fullW = ceil([singleLine sizeWithAttributes:mainAttrs].width);
+    if (!hadNewline && fullW <= width) {
+        _captionTruncated = NO;
+        _captionLabel.attributedText = [[NSAttributedString alloc] initWithString:singleLine attributes:mainAttrs];
+        return;
+    }
+
+    _captionTruncated = YES;
+    NSString *suffix = @" ...";
+    CGFloat suffixW = ceil([suffix sizeWithAttributes:dotsAttrs].width);
+    CGFloat budget = MAX(0.0, width - suffixW - 1.0);
+
+    // 二分查找单行最大前缀长度（按 composed character sequence 对齐，避免撕裂 Emoji）
+    NSUInteger lo = 0;
+    NSUInteger hi = singleLine.length;
+    while (lo < hi) {
+        NSUInteger mid = (lo + hi + 1) / 2;
+        NSRange seq = [singleLine rangeOfComposedCharacterSequenceAtIndex:(mid - 1)];
+        NSUInteger safeEnd = NSMaxRange(seq);
+        if (safeEnd > singleLine.length) safeEnd = singleLine.length;
+        NSString *cand = [singleLine substringToIndex:safeEnd];
+        CGFloat w = ceil([cand sizeWithAttributes:mainAttrs].width);
+        if (w <= budget) {
+            lo = safeEnd;
+            if (safeEnd == hi) break;
+        } else {
+            hi = (seq.location < mid) ? seq.location : (mid - 1);
+        }
+    }
+
+    NSString *prefix = (lo > 0)
+        ? [[singleLine substringToIndex:lo] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]
+        : @"";
+    NSMutableAttributedString *attr = [[NSMutableAttributedString alloc] initWithString:prefix attributes:mainAttrs];
+    [attr appendAttributedString:[[NSAttributedString alloc] initWithString:suffix attributes:dotsAttrs]];
+    _captionLabel.attributedText = attr;
 }
 
 - (CGFloat)preferredHeightForWidth:(CGFloat)maxWidth {
@@ -312,17 +375,10 @@ static void DKInsApplyTextShadow(CALayer *layer, float opacity) {
     if (!_musicButton.isHidden) {
         y += kDKInsRowGap + 18.0;
     }
-    if (!_captionScrollView.isHidden) {
+    if (!_captionButton.isHidden) {
         CGFloat lineH = ceil(_captionLabel.font.lineHeight);
-        CGFloat twoLineH = lineH * kDKInsCaptionCollapsedMaxLines + 2.0;
-        CGFloat fullH = [self captionFullSizeForWidth:maxWidth].height;
-        _captionTruncated = (fullH > twoLineH + 2.0);
-        _captionTap.enabled = (_captionTruncated || _expanded);
-        CGFloat shownH = _expanded ? MIN(fullH, kDKInsCaptionExpandedMaxHeight) : MIN(fullH, twoLineH);
-        y += kDKInsRowGap + MAX(lineH, shownH);
-        if (_captionTruncated) {
-            y += 20.0;
-        }
+        [self rebuildSingleLineCaptionForWidth:maxWidth];
+        y += kDKInsRowGap + lineH;
     } else {
         _captionTruncated = NO;
     }
@@ -334,7 +390,7 @@ static void DKInsApplyTextShadow(CALayer *layer, float opacity) {
     CGFloat w = CGRectGetWidth(self.bounds);
     if (w <= 1.0) return;
 
-    // 第一行：[34pt 圆形头像] + 8pt + [作者名] + 8pt + [关注按钮]
+    // 第一行：[34pt 圆形头像] + 9pt + [作者名] + 8pt + [关注按钮]
     _avatarButton.frame = CGRectMake(0.0, 0.0, kDKInsAvatarSize, kDKInsAvatarSize);
     _avatarImageView.frame = _avatarButton.bounds;
 
@@ -369,29 +425,13 @@ static void DKInsApplyTextShadow(CALayer *layer, float opacity) {
         y += musicH;
     }
 
-    // 第三行：视频描述（两行折叠 / 展开滚动）
-    if (!_captionScrollView.isHidden) {
+    // 第三行：严格单行视频文案（超宽行尾显示浅色「 ...」，点击展开完整文案 + 日期 + 评论区）
+    if (!_captionButton.isHidden) {
         y += kDKInsRowGap;
         CGFloat lineH = ceil(_captionLabel.font.lineHeight);
-        CGFloat twoLineH = lineH * kDKInsCaptionCollapsedMaxLines + 2.0;
-        CGFloat fullH = MAX(lineH, [self captionFullSizeForWidth:w].height);
-        _captionTruncated = (fullH > twoLineH + 2.0);
-        _captionTap.enabled = (_captionTruncated || _expanded);
-        CGFloat shownH = _expanded ? MIN(fullH, kDKInsCaptionExpandedMaxHeight) : MIN(fullH, twoLineH);
-
-        _captionScrollView.frame = CGRectMake(0.0, y, w, shownH);
-        _captionScrollView.scrollEnabled = (_expanded && fullH > kDKInsCaptionExpandedMaxHeight + 1.0);
-        _captionScrollView.contentSize = CGSizeMake(w, _expanded ? fullH : shownH);
-        _captionLabel.frame = CGRectMake(0.0, 0.0, w, _expanded ? fullH : shownH);
-        y += shownH;
-
-        _captionToggleButton.hidden = !_captionTruncated;
-        if (_captionTruncated) {
-            [_captionToggleButton setTitle:(_expanded ? @"收起" : @"展开") forState:UIControlStateNormal];
-            _captionToggleButton.frame = CGRectMake(0.0, y + 2.0, 44.0, 18.0);
-        }
-    } else {
-        _captionToggleButton.hidden = YES;
+        [self rebuildSingleLineCaptionForWidth:w];
+        _captionButton.frame = CGRectMake(0.0, y, w, lineH);
+        _captionLabel.frame = _captionButton.bounds;
     }
 }
 
@@ -411,6 +451,13 @@ static void DKInsApplyTextShadow(CALayer *layer, float opacity) {
         }
         if (CGRectContainsPoint(followHit, point)) {
             return _followButton;
+        }
+    }
+    // 扩展单行文案点击热区（上下各 +6pt），让点按「...」极其顺手。
+    if (!_captionButton.isHidden && !CGRectIsEmpty(_captionButton.frame)) {
+        CGRect capHit = CGRectInset(_captionButton.frame, -4.0, -6.0);
+        if (CGRectContainsPoint(capHit, point)) {
+            return _captionButton;
         }
     }
     return [super hitTest:point withEvent:event];
@@ -443,8 +490,14 @@ static void DKInsApplyTextShadow(CALayer *layer, float opacity) {
 }
 
 - (void)handleCaptionTap {
-    if (!_captionTruncated && !_expanded) return;
-    [self setExpanded:!_expanded animated:YES];
+    if (_captionText.length == 0) return;
+    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+    if (self.onTapExpandCaption) {
+        self.onTapExpandCaption();
+    } else if (self.onToggleExpanded) {
+        _expanded = !_expanded;
+        self.onToggleExpanded(_expanded);
+    }
 }
 
 @end

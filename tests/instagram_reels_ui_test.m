@@ -3,6 +3,7 @@
 #import <math.h>
 #import "DKFeedHorizontalWake.h"
 #import "DKInstagramAuthorView.h"
+#import "DKInstagramCommentCaptionHeaderView.h"
 #import "DKInstagramDockView.h"
 #import "DKInstagramIconView.h"
 #import "DKInstagramMoreSheetView.h"
@@ -170,12 +171,12 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
                @"Right rail strictly ordered Like -> Comment -> Repost -> Share -> Save -> More");
     }
 
-    // 4. 作者信息区（真实头像 + 用户名 + 关注/取消关注 + 音乐 + 两行可展开文案）
+    // 4. 作者信息区（真实头像 + 用户名 + 关注/取消关注 + 音乐 + 严格单行内联「 ...」文案，无「展开」二字）
     DKInstagramAuthorView *authorView = [[DKInstagramAuthorView alloc] initWithFrame:CGRectZero];
     __block NSInteger followTapCount = 0;
     __block NSInteger musicTapCount = 0;
     __block NSInteger authorTapCount = 0;
-    __block NSInteger expandEvents = 0;
+    __block NSInteger expandCaptionTapCount = 0;
     __weak DKInstagramAuthorView *weakAuthor = authorView;
     authorView.onTapAuthor = ^{ authorTapCount++; };
     authorView.onTapMusic = ^{ musicTapCount++; };
@@ -183,17 +184,17 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
         followTapCount++;
         [weakAuthor updateFollowStatus:(currentlyFollowed ? 0 : 1) isSelfAuthor:NO];
     };
-    authorView.onToggleExpanded = ^(__unused BOOL expanded) { expandEvents++; };
+    authorView.onTapExpandCaption = ^{ expandCaptionTapCount++; };
 
     UIImage *avatarImg = makeTestAvatarImage();
-    NSString *longCaption = @"We are global tire suppliers from China providing heavy-duty truck, OTR, and commercial radial tires worldwide with full factory QC inspection and fast container shipping #tire #export #reels";
+    NSString *longCaption = @"私密照片放哪裡？我來教你！\n話說明天投票你們都會回家投嗎\n#台中 #南屯 #手機教學 #投票 #選舉";
     [authorView configureWithAwemeID:@"aweme_1001"
-                          authorName:@"global_tire_supplier"
+                          authorName:@"links3c_408"
                          avatarImage:avatarImg
                            avatarURL:nil
                         followStatus:0
                         isSelfAuthor:NO
-                          musicTitle:@"ohl BM · Born to Inspire"
+                          musicTitle:@"@links3c_408 创作的原声"
                          captionText:longCaption];
 
     CGFloat authorW = 342.0;
@@ -202,7 +203,11 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     [stage addSubview:authorView];
     [authorView layoutIfNeeded];
 
-    expect(!authorView.expanded, @"Caption starts collapsed (max 2 lines)");
+    expect(!authorView.expanded, @"Caption starts single-line collapsed");
+    expect(authorView.captionTruncated, @"Long/multiline caption is truncated to 1 line");
+    expect([authorView.renderedCaptionText hasSuffix:@"..."], @"Truncated single-line caption ends with inline ...");
+    expect(![authorView.renderedCaptionText containsString:@"展开"], @"Single-line caption never renders 展开 text");
+    expect(collapsedH <= 84.0, @"Single-line caption keeps compact 1-line author card height");
     expect(authorView.followStatus == 0, @"Follow starts unfollowed");
 
     // 5. 底部五栏深色磨砂玻璃 Dock（Home / Reels / Direct / Search / Profile）
@@ -226,7 +231,7 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     // 截图 1：标准 Instagram Reels 展开态布局
     saveScreenshot(stage, docsDir, @"ins-reels-layout.png");
 
-    // 6. 验证交互状态变更：Like / Repost 激活 + Follow -> 已关注 + 展开多行文案 + Dock 切换
+    // 6. 验证交互状态变更：Like / Repost 激活 + Follow -> 已关注 + 点击单行「...」弹出图四完整文案+日期评论头
     [iconViews[0] setActive:YES animated:NO]; // Like active
     [iconViews[2] setActive:YES animated:NO]; // Repost active
     [iconViews[4] setActive:YES animated:NO]; // Save active
@@ -234,15 +239,27 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     expect(followTapCount == 1 && authorView.followStatus == 1, @"Follow transitions to Followed via real callback");
     authorView.onTapAuthor();
     authorView.onTapMusic();
-    expect(authorTapCount == 1 && musicTapCount == 1, @"Author and Music tap callbacks wired");
+    authorView.onTapExpandCaption();
+    expect(authorTapCount == 1 && musicTapCount == 1 && expandCaptionTapCount == 1,
+           @"Author, Music, and single-line Caption expand callbacks wired");
 
-    [authorView setExpanded:YES animated:NO];
-    CGFloat expandedH = [authorView preferredHeightForWidth:authorW];
-    authorView.frame = CGRectMake(14.0, 848.0 - expandedH, authorW, expandedH);
-    [authorView layoutIfNeeded];
-    expect(authorView.expanded, @"Caption expanded");
-    expect(expandedH > collapsedH + 25.0, @"Expanded caption increases card height cleanly");
-    expect(expandEvents >= 1, @"Caption toggle callback fired");
+    DKInstagramCommentCaptionHeaderView *captionHeader = [[DKInstagramCommentCaptionHeaderView alloc] initWithFrame:CGRectZero];
+    captionHeader.lightAppearance = NO;
+    captionHeader.showFollowButton = YES;
+    [captionHeader configureWithAuthorName:@"links3c_408"
+                               avatarImage:avatarImg
+                                 avatarURL:nil
+                              followStatus:0
+                              isSelfAuthor:NO
+                               captionText:longCaption
+                           publishDateText:@"11月27日"];
+    CGFloat headerH = [captionHeader preferredHeightForWidth:440.0];
+    expect(headerH > 100.0 && headerH < 320.0, @"Expanded caption + date comment header computes clean height");
+    expect([captionHeader.publishDateText isEqualToString:@"11月27日"], @"Comment header preserves publish date");
+    captionHeader.frame = CGRectMake(0.0, 420.0, 440.0, headerH);
+    captionHeader.backgroundColor = [UIColor colorWithRed:28.0 / 255.0 green:28.0 / 255.0 blue:30.0 / 255.0 alpha:0.96];
+    [stage addSubview:captionHeader];
+    [captionHeader layoutIfNeeded];
 
     [dock setSelectedTab:DKInsBottomTabDirect animated:NO];
     expect(dock.selectedTab == DKInsBottomTabDirect, @"Dock selects Direct");
@@ -250,8 +267,9 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     [dock layoutIfNeeded];
     pumpRunLoop(0.04);
 
-    // 截图 2：展开文案 + 激活互动态 + Direct 选中态
+    // 截图 2：图四展开完整文案 + 发布日期头部 + 激活互动态 + Direct 选中态
     saveScreenshot(stage, docsDir, @"ins-reels-expanded-caption.png");
+    [captionHeader removeFromSuperview];
 
     // 7. 切视频自动复原文案折叠态 + 验证 SiriAI/TikTok 收缩态与点击展开
     [authorView configureWithAwemeID:@"aweme_1002"
@@ -343,6 +361,25 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     expect([dock readPresentedCapsuleWidth:&presentedW center:&presentedCenter] && presentedW > 100.0,
            @"2D dock frame applies cleanly and exposes presentation geometry for seamless re-grab");
 
+    // 验证 TikTok 收缩行程 0%→25%→50%→75%→100% 即使携带上提 strain/shellY 也严格单调下沉，零 25% 处倒跳！
+    CGFloat prevMinY = -1e6;
+    for (int step = 0; step <= 4; step++) {
+        DKDockFrame mf = {0};
+        mf.progress = step * 0.25;
+        mf.strain = (step > 0 && step < 4) ? 0.65 : 0.0;
+        mf.shellY = (step > 0 && step < 4) ? -3.2 : 0.0;
+        mf.stretchX = 1.0;
+        mf.originX = mf.originY = mf.highlightX = 0.5;
+        [dock applyDockFrame:mf siriai:NO hideLine:NO];
+        CGFloat curMinY = CGRectGetMinY([dock capsuleFrameInSelf]);
+        if (step > 0) {
+            expect(curMinY >= prevMinY - 0.15,
+                   [NSString stringWithFormat:@"TikTok collapse step %d%% must not jump upward (%.2f -> %.2f)",
+                    step * 25, prevMinY, curMinY]);
+        }
+        prevMinY = curMinY;
+    }
+
     // 纯横向拖拽（无 Y 位移）不得因 tiltAngle 旋转包围盒膨胀引起胶囊顶边跳动
     [dock applyCollapseProgress:0.0 siriai:NO shellY:0.0];
     CGFloat restTopY = CGRectGetMinY([dock capsuleFrameInSelf]);
@@ -357,6 +394,22 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     [dock applyDockFrame:horiz siriai:NO hideLine:NO];
     expect(fabs(CGRectGetMinY([dock capsuleFrameInSelf]) - restTopY) < 0.05,
            @"Horizontal Dock tilt does not bounce capsuleFrameInSelf minY");
+
+    // 7e. 验证兜底暗色展开文案浮层可正常弹出并无残留移除
+    UIView *fallbackCaptionSheet = [DKInstagramCommentCaptionHeaderView presentFallbackSheetInWindow:window
+                                                                                          authorName:@"links3c_408"
+                                                                                         avatarImage:avatarImg
+                                                                                           avatarURL:nil
+                                                                                        followStatus:0
+                                                                                        isSelfAuthor:NO
+                                                                                    showFollowButton:YES
+                                                                                         captionText:longCaption
+                                                                                     publishDateText:@"11月27日"
+                                                                                         onTapAuthor:nil
+                                                                                         onTapFollow:nil];
+    expect(fallbackCaptionSheet != nil && fallbackCaptionSheet.superview == window,
+           @"Fallback expanded caption + date sheet mounts cleanly");
+    [fallbackCaptionSheet removeFromSuperview];
 
     // 7d. 验证第六键「=」Instagram 三段悬浮圆角操作面板展示、回调与无残留收起
     __block NSInteger sheetMusicHits = 0;

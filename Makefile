@@ -84,6 +84,6 @@ after-package::
 	 if [ -n "$$DEB" ] && [ -f "$$DEB" ]; then mv -f "$$DEB" "$$OUT"; fi
 	@if [ "$(DYKILLER_PACKAGE_SCHEME)" = "rootful" ]; then \
 		DYLIB="$(THEOS_OBJ_DIR)/$(TWEAK_NAME).dylib"; \
-		if [ -n "$$DYLIB" ]; then cp -f "$$DYLIB" packages/$(TWEAK_NAME).dylib; fi; \
+		if [ -n "$$DYLIB" ]; then cp -f "$$DYLIB" "packages/$(TWEAK_NAME)_$(DK_VERSION).dylib"; fi; \
 	fi
 	@echo "==> 成品: packages/$(TWEAK_NAME)_$(DK_VERSION)_$(DYKILLER_PACKAGE_SUFFIX).deb"

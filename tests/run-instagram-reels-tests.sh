@@ -12,6 +12,7 @@ xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" 
     tests/instagram_reels_ui_test.m \
     src/Features/InstagramStyle/DKInstagramIconView.m \
     src/Features/InstagramStyle/DKInstagramMoreSheetView.m \
+    src/Features/InstagramStyle/DKInstagramCommentCaptionHeaderView.m \
     src/Features/InstagramStyle/DKInstagramAuthorView.m \
     src/Features/InstagramStyle/DKInstagramDockView.m \
     src/Features/InstagramStyle/DKInstagramPlayerControlsView.m \

@@ -485,10 +485,26 @@ void DKInstagramRightRailRefresh(void) {
     if (!DKInstagramRightIconsActive()) return;
     UIView *right = self.rightContainerView;
     if ([right isKindOfClass:%c(AWEElementStackView)]) {
-        DKInsRepostRowView *repostRow = objc_getAssociatedObject(right, &kDKInsRepostRowKey);
-        [repostRow syncWithInteractionVC:self animated:NO];
-        DKInsMoreRowView *moreRow = objc_getAssociatedObject(right, &kDKInsMoreRowKey);
-        if (moreRow) moreRow.interactionVC = self;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [UIView performWithoutAnimation:^{
+            DKInsSyncRightRailStack((AWEElementStackView *)right);
+        }];
+        [CATransaction commit];
+    }
+}
+
+- (void)willDisplay {
+    %orig;
+    if (!DKInstagramRightIconsActive()) return;
+    UIView *right = self.rightContainerView;
+    if ([right isKindOfClass:%c(AWEElementStackView)]) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [UIView performWithoutAnimation:^{
+            DKInsSyncRightRailStack((AWEElementStackView *)right);
+        }];
+        [CATransaction commit];
     }
 }
 
