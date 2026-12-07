@@ -73,11 +73,11 @@ static inline DKDockStyleParams DKDockParamsForStyle(DKDockPhysicsStyle style) {
         p.nearTau = 0.020;
         p.farTau = 0.064;
         p.sigmaSq = 0.22;
-        p.macroOmegaBase = 10.8;
+        p.macroOmegaBase = 11.4;
         p.macroZetaBase = 0.87;
-        p.shellHeldW = 30.0;
-        p.shellFreeW = 12.2;
-        p.shellFreeZ = 0.85;
+        p.shellHeldW = 32.0;
+        p.shellFreeW = 14.4;
+        p.shellFreeZ = 0.84;
         p.pullScaleY = 26.0;
         p.elasticY1 = 2.85;
         p.elasticY2 = 0.44;
