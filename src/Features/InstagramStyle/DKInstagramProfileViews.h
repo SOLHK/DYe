@@ -49,7 +49,15 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)refreshThemeAndNote;
 @end
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /// 绘制 Instagram 主页分栏图标（作品网格 / Reels 影片 / 喜欢红心 / 收藏书签 / 私密锁）。
 UIImage *DKInstagramProfileTabIconForTitle(NSString *title, BOOL selected, BOOL darkTheme);
+
+#ifdef __cplusplus
+}
+#endif
 
 NS_ASSUME_NONNULL_END

@@ -9,6 +9,10 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 extern NSNotificationName const DKInstagramSelfNoteDidChangeNotification;
 
 /// 读取当前用户自定义的 Instagram 状态便签（为空表示尚未设置）。
@@ -21,6 +25,10 @@ void DKInstagramSaveSelfNote(NSString * _Nullable noteText);
 void DKInstagramPresentNoteComposer(UIWindow *window,
                                     UIImage * _Nullable avatarImage,
                                     void (^ _Nullable onSaved)(NSString * _Nullable text));
+
+#ifdef __cplusplus
+}
+#endif
 
 /// 供消息页与个人主页复用的 Instagram 思考云朵便签气泡视图。
 @interface DKInstagramNoteBubbleView : UIControl
