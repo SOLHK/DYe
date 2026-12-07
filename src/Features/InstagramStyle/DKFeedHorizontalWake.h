@@ -311,6 +311,140 @@ static inline DKInsScrollNavDecision DKInsScrollNavStep(DKInsScrollNavState *sta
     return out;
 }
 
+/* === 2b. Instagram 顶栏原生 Pan 手势直驱状态机（彻底解决分页快滑脱手漏判与斜滑误显） === */
+
+typedef struct {
+    int active;
+    int committedDir;          // 0 = 本次手势尚未触发；+1 = 已触发隐藏(上滑)；-1 = 已触发显示(下滑)
+    double extremeY;           // 本次手势沿当前方向到达的最远 translationY，用于支持同一次拖动内丝滑反悔
+    double lastValidVelY;      // 松手前最近一次有效纵向速度（避免 Ended 帧速度归零）
+} DKInsPanNavState;
+
+static inline void DKInsPanNavReset(DKInsPanNavState *state) {
+    if (!state) return;
+    state->active = 0;
+    state->committedDir = 0;
+    state->extremeY = 0.0;
+    state->lastValidVelY = 0.0;
+}
+
+// 直接依据 UIPanGestureRecognizer 的真实手指位移与速度判定顶栏显隐：
+// - translationY < 0：手指上滑（浏览下一个视频）→ 隐藏顶栏；
+// - translationY > 0：手指向下滑（回看上一个视频 / 拉出顶栏）→ 显示顶栏；
+// - 对快滑（速度投影）、短促分页轻扫、顶部下拉与同手势中途折返全部确定性响应，斜向上滑绝不误弹出顶栏。
+static inline DKInsScrollNavDecision DKInsPanNavStep(DKInsPanNavState *state,
+                                                     int currentHidden,
+                                                     double translationX,
+                                                     double translationY,
+                                                     double velocityY,
+                                                     double contentOffsetY,
+                                                     int ended) {
+    DKInsScrollNavDecision out = { DKInsScrollNavEventNone, currentHidden ? 1 : 0, 14.5 };
+    if (!state || !isfinite(translationX) || !isfinite(translationY)) return out;
+
+    double dx = translationX;
+    double dy = translationY;
+    double vel = isfinite(velocityY) ? velocityY : 0.0;
+    double offsetY = isfinite(contentOffsetY) ? contentOffsetY : 0.0;
+
+    if (!state->active) {
+        state->active = 1;
+        state->committedDir = 0;
+        state->extremeY = dy;
+        state->lastValidVelY = vel;
+    }
+
+    if (fabs(vel) > 15.0) {
+        state->lastValidVelY = vel;
+    }
+    double effectiveVel = (fabs(vel) > 15.0) ? vel : state->lastValidVelY;
+
+    // 明显横向滑动（如左滑进主页/右滑返回）直接忽略，不干扰纵向显隐。
+    double absDx = fabs(dx);
+    double absDy = fabs(dy);
+    if (absDx > 10.0 && absDy < absDx * 0.95) {
+        return out;
+    }
+
+    // 处于列表最顶部且未上滑离开时，始终显示顶栏。
+    if (offsetY <= DKInsNavTopBoundaryY && dy >= -6.0 && currentHidden) {
+        state->committedDir = -1;
+        state->extremeY = dy;
+        out.event = DKInsScrollNavEventShow;
+        out.targetHidden = 0;
+        out.springOmega = 16.0;
+        return out;
+    }
+
+    // 追踪当前手势极值以支持“拖动中途明显反向”丝滑切换。
+    if (state->committedDir > 0) {
+        if (dy < state->extremeY) state->extremeY = dy;
+        // 已经上滑触发隐藏后，若手指在同一拖动中明确回拉下滑 >= 22pt，允许立即滑出顶栏。
+        double pullBack = dy - state->extremeY;
+        if (pullBack >= 22.0 && effectiveVel >= -40.0) {
+            state->committedDir = -1;
+            state->extremeY = dy;
+            double energy = DKSiriaiSmoothstep(220.0, 1100.0, fabs(effectiveVel));
+            out.event = DKInsScrollNavEventShow;
+            out.targetHidden = 0;
+            out.springOmega = 14.2 + 5.6 * energy;
+            return out;
+        }
+        return out;
+    } else if (state->committedDir < 0) {
+        if (dy > state->extremeY) state->extremeY = dy;
+        // 已经下滑触发显示后，若手指在同一拖动中明确折返上滑 >= 26pt 且不在顶部，允许收起顶栏。
+        double pushUp = state->extremeY - dy;
+        if (pushUp >= 26.0 && effectiveVel <= 40.0 && offsetY > DKInsNavTopBoundaryY) {
+            state->committedDir = 1;
+            state->extremeY = dy;
+            double energy = DKSiriaiSmoothstep(220.0, 1100.0, fabs(effectiveVel));
+            out.event = DKInsScrollNavEventHide;
+            out.targetHidden = 1;
+            out.springOmega = 14.2 + 5.6 * energy;
+            return out;
+        }
+        return out;
+    }
+
+    double speedEnergy = DKSiriaiSmoothstep(220.0, 1150.0, fabs(effectiveVel));
+    double adaptiveOmega = 14.0 + 5.8 * speedEnergy;
+
+    // 向下滑（dy > 0）：显示顶栏（灵敏可靠，涵盖慢拉、短轻扫、松手惯性投影）
+    if (currentHidden && dy > 0.0 && absDy >= absDx * 1.05) {
+        double projected = dy + (ended && effectiveVel > 0.0 ? effectiveVel * 0.055 : 0.0);
+        int dragReached = (dy >= 16.0);
+        int flickReached = (dy >= 7.0 && effectiveVel >= 320.0);
+        int endReached = (ended && dy >= 5.0 && projected >= 16.0 && effectiveVel >= -40.0);
+        if (dragReached || flickReached || endReached) {
+            state->committedDir = -1;
+            state->extremeY = dy;
+            out.event = DKInsScrollNavEventShow;
+            out.targetHidden = 0;
+            out.springOmega = adaptiveOmega;
+            return out;
+        }
+    }
+
+    // 向上滑（dy < 0）：隐藏顶栏（要求已离开顶部或正向下一页翻页）
+    if (!currentHidden && dy < 0.0 && absDy >= absDx * 1.05) {
+        double projected = (-dy) + (ended && effectiveVel < 0.0 ? (-effectiveVel) * 0.055 : 0.0);
+        int dragReached = ((-dy) >= 22.0);
+        int flickReached = ((-dy) >= 9.0 && effectiveVel <= -380.0);
+        int endReached = (ended && (-dy) >= 7.0 && projected >= 22.0 && effectiveVel <= 40.0);
+        if ((dragReached || flickReached || endReached) && (offsetY > DKInsNavTopBoundaryY || (-dy) >= 24.0)) {
+            state->committedDir = 1;
+            state->extremeY = dy;
+            out.event = DKInsScrollNavEventHide;
+            out.targetHidden = 1;
+            out.springOmega = adaptiveOmega;
+            return out;
+        }
+    }
+
+    return out;
+}
+
 /* === 3. Instagram 顶栏显隐姿态解算 === */
 
 typedef struct {

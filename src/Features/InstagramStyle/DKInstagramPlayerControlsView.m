@@ -84,10 +84,10 @@ static const CGFloat kDKInsPlayMuteGap = 14.0;
 
 - (void)handlePressDown {
     if (UIAccessibilityIsReduceMotionEnabled()) return;
-    [UIView animateWithDuration:0.08 delay:0.0
-                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+    [UIView animateWithDuration:0.10 delay:0.0
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseOut
                      animations:^{
-        self.transform = CGAffineTransformMakeScale(0.88, 0.88);
+        self.transform = CGAffineTransformMakeScale(0.92, 0.92);
     } completion:nil];
 }
 
@@ -96,7 +96,7 @@ static const CGFloat kDKInsPlayMuteGap = 14.0;
         self.transform = CGAffineTransformIdentity;
         return;
     }
-    [UIView animateWithDuration:0.24 delay:0.0 usingSpringWithDamping:0.68 initialSpringVelocity:0.0
+    [UIView animateWithDuration:0.24 delay:0.0 usingSpringWithDamping:0.89 initialSpringVelocity:0.0
                         options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                      animations:^{
         self.transform = CGAffineTransformIdentity;
@@ -294,10 +294,10 @@ static const CGFloat kDKInsPlayMuteGap = 14.0;
         if (control.isHidden || control.alpha < 0.05) {
             control.hidden = NO;
             control.alpha = 0.0;
-            control.transform = CGAffineTransformMakeScale(0.84, 0.84);
+            control.transform = CGAffineTransformMakeScale(0.90, 0.90);
         }
         control.userInteractionEnabled = YES;
-        [UIView animateWithDuration:0.24 delay:0.0 usingSpringWithDamping:0.78 initialSpringVelocity:0.0
+        [UIView animateWithDuration:0.24 delay:0.0 usingSpringWithDamping:0.91 initialSpringVelocity:0.0
                             options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                          animations:^{
             control.alpha = 1.0;
@@ -309,7 +309,7 @@ static const CGFloat kDKInsPlayMuteGap = 14.0;
                             options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut
                          animations:^{
             control.alpha = 0.0;
-            control.transform = CGAffineTransformMakeScale(0.86, 0.86);
+            control.transform = CGAffineTransformMakeScale(0.92, 0.92);
         } completion:^(BOOL finished) {
             if (finished && control.alpha < 0.02) {
                 control.hidden = YES;

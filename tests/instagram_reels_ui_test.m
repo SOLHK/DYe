@@ -8,9 +8,13 @@
 #import "DKInstagramDockView.h"
 #import "DKInstagramHDR.h"
 #import "DKInstagramIconView.h"
+#import "DKInstagramLikeAnimation.h"
 #import "DKInstagramMoreSheetView.h"
+#import "DKInstagramNoteComposer.h"
 #import "DKInstagramPlayerControlsView.h"
+#import "DKInstagramProfileViews.h"
 #import "DKInstagramStyle.h"
+#import "DKInstagramVariableBlurView.h"
 
 static NSUInteger gChecks = 0;
 static NSUInteger gDockExpandSpyCalls = 0;
@@ -545,7 +549,54 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     [sheet dismissAnimated:NO completion:sheet.onTapMusic];
     expect(sheet.superview == nil && sheetMusicHits == 1, @"Sheet dismisses cleanly and fires action callback");
 
+    // 7f. 验证新增组件：纯光学渐进模糊视图、渐变红心点赞动画、转发提示条、共享便签与个人主页视图
+    DKInstagramVariableBlurView *varBlur = [[DKInstagramVariableBlurView alloc] initWithFrame:CGRectMake(0.0, 0.0, 390.0, 170.0)];
+    varBlur.direction = DKInstagramBlurDirectionBottomToTop;
+    varBlur.blurRadius = 26.0;
+    [stage addSubview:varBlur];
+    [varBlur layoutIfNeeded];
+    expect(varBlur.subviews.count >= 1 && !varBlur.userInteractionEnabled, @"VariableBlurView mounts non-blocking");
+    [varBlur removeFromSuperview];
+
+    [DKInstagramLikeAnimation playDoubleTapHeartInView:stage
+                                               atPoint:CGPointMake(180.0, 320.0)
+                                           targetPoint:CGPointMake(360.0, 560.0)
+                                                onLand:nil];
+    [DKInstagramLikeAnimation playButtonLikeBurstInView:stage atPoint:CGPointMake(360.0, 560.0)];
+    [DKInstagramLikeAnimation showRepostToastInWindow:window reposted:YES bottomInset:96.0 onUndo:^{}];
+
+    DKInstagramNoteBubbleView *bubble = [[DKInstagramNoteBubbleView alloc] initWithFrame:CGRectZero];
+    bubble.noteText = @"今天天气不错";
+    CGSize bsz = [bubble preferredBubbleSizeWithMaxWidth:108.0];
+    expect(bsz.width >= 62.0 && bsz.height >= 34.0, @"NoteBubble sizes cleanly");
+
+    DKInstagramProfileNavBarView *pNav = [[DKInstagramProfileNavBarView alloc] initWithFrame:CGRectMake(0.0, 0.0, 390.0, 98.0)];
+    pNav.isSelfProfile = YES;
+    pNav.titleText = @"dye_user";
+    [pNav layoutIfNeeded];
+
+    DKInstagramProfileHeaderView *pHdr = [[DKInstagramProfileHeaderView alloc] initWithFrame:CGRectMake(0.0, 0.0, 390.0, 240.0)];
+    DKInsProfileSnapshot *pSnap = [DKInsProfileSnapshot new];
+    pSnap.isSelfProfile = YES;
+    pSnap.displayName = @"Dye User";
+    pSnap.handleText = @"dye_user";
+    pSnap.bioText = @"Clean Instagram profile mode";
+    pSnap.postCount = 128;
+    pSnap.followerCount = 14200;
+    pSnap.followingCount = 320;
+    [pHdr applySnapshot:pSnap];
+    CGFloat pHdrH = [pHdr preferredHeightForWidth:390.0];
+    expect(pHdrH >= 190.0 && pHdrH <= 320.0, @"INS Profile header height stays compact and clean");
+    UIImage *gridTabImg = DKInstagramProfileTabIconForTitle(@"作品", YES, YES);
+    UIImage *likeTabImg = DKInstagramProfileTabIconForTitle(@"喜欢", NO, NO);
+    expect(gridTabImg.size.width > 16.0 && likeTabImg.size.width > 16.0, @"INS Profile tab icons render cleanly");
+
     // 8. 关闭 Instagram风 清理验证（零残留子视图）
+    for (UIView *extra in [stage.subviews copy]) {
+        if (extra != playerControls && extra != topNav && extra != rightRail && extra != authorView && extra != dock) {
+            [extra removeFromSuperview];
+        }
+    }
     [playerControls removeFromSuperview];
     [topNav removeFromSuperview];
     [rightRail removeFromSuperview];

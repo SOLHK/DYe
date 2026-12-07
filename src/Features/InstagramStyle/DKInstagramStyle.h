@@ -100,6 +100,26 @@ BOOL DKInstagramBottomDockActive(void);
 /// Instagram 中央液态玻璃播放按钮与播放器控制升级。
 BOOL DKInstagramPlayerControlsActive(void);
 
+/// Instagram 风格首页信息流（第一栏：顶栏 + Stories 好友圈 + 信息流卡片，无缝进入 Reels）。
+BOOL DKInstagramHomeFeedActive(void);
+
+/// Instagram 风格消息页（第三栏 Direct：顶栏渐进模糊 + 搜索胶囊 + 便签气泡 + 极简私信列表）。
+BOOL DKInstagramMessagesUIActive(void);
+
+/// Instagram 风格个人主页（第五栏我的 & 作者主页：三列数据 + 便签 + 按钮行 + 图标标签栏）。
+BOOL DKInstagramProfileUIActive(void);
+
+/// Instagram 风格渐变红心点赞动画（双击抛物线飞心 + 单击星点微爆）。
+BOOL DKInstagramLikeAnimationActive(void);
+
+/// 转发本地状态查询/写入与静默原生转发面板触发接口。
+BOOL DKInstagramIsLocallyReposted(NSString *awemeID);
+void DKInstagramSetLocallyReposted(NSString *awemeID, BOOL reposted);
+void DKInstagramArmSilentSharePanelRepost(UIViewController *interactionVC,
+                                          NSString *awemeID,
+                                          BOOL wantUndo,
+                                          void (^completion)(BOOL succeeded, BOOL isNowReposted));
+
 /// 显示一键静音按钮（默认开启）。
 BOOL DKPlayerMuteButtonEnabled(void);
 
@@ -135,6 +155,8 @@ void DKInstagramTopBarScrollWillBeginDragging(UIScrollView *scrollView);
 void DKInstagramTopBarScrollDidScroll(UIScrollView *scrollView);
 void DKInstagramTopBarScrollDidEndDragging(UIScrollView *scrollView, BOOL decelerate);
 void DKInstagramTopBarScrollDidEndDecelerating(UIScrollView *scrollView);
+/// 直接由视频流原生 UIPanGestureRecognizer 驱动顶栏显隐（涵盖首页与好友流，解决分页快滑脱手漏判）。
+void DKInstagramTopBarHandleFeedPan(UIPanGestureRecognizer *pan, UITableView *table);
 
 #pragma mark - 子模块刷新入口（供总刷新串联，无需重启实时生效）
 
@@ -146,6 +168,11 @@ void DKInstagramRightRailRefresh(void);
 void DKInstagramAuthorOverlayRefresh(void);
 void DKInstagramAuthorSyncLayoutForPage(UIViewController *page);
 void DKInstagramPlayerControlsRefresh(void);
+void DKInstagramHomeFeedRefresh(void);
+void DKInstagramHomeFeedSetVisible(BOOL visible);
+BOOL DKInstagramHomeFeedIsVisible(void);
+void DKInstagramMessagesRefresh(void);
+void DKInstagramProfileRefresh(void);
 void DKInstagramDockRefresh(void);
 void DKInstagramDockSyncSelection(void);
 CGRect DKInstagramDockFeedDockFrame(UIViewController *page);

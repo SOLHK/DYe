@@ -13,6 +13,7 @@
 
 #import "DKInstagramStyle.h"
 #import "DKInstagramHDR.h"
+#import "DKInstagramVariableBlurView.h"
 #import "DKUtils.h"
 #import "DKVideoFeedTable.h"
 #import "DouyinHeaders.h"
@@ -115,76 +116,7 @@ static CGFloat DKInsEstimateImageLuminance(UIImage *image, NSString *cacheKey) {
     return lum;
 }
 
-/// 生成 2×128 渐进模糊遮罩图（顶部透明=0px 无模糊，在 overlap 区内平滑起雾并在视频底边自然融化）。
-static UIImage *DKInsSharedProgressiveBlurMaskImage(void) {
-    static UIImage *sMask = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        const CGFloat w = 2.0;
-        const CGFloat h = 128.0;
-        UIGraphicsImageRendererFormat *fmt = UIGraphicsImageRendererFormat.defaultFormat;
-        fmt.scale = 1.0;
-        fmt.opaque = NO;
-        UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(w, h) format:fmt];
-        sMask = [r imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-            CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-            if (!cs) return;
-            // overlapH=68pt 占总高 151pt 约 45%：顶部完全清晰无雾，中段柔和渐进模糊，
-            // 抵达视频底边（45%）时达到 100% 平滑过渡，彻底消除接缝台阶。
-            CGFloat comps[] = {
-                1.0, 1.0, 1.0, 0.00,
-                1.0, 1.0, 1.0, 0.08,
-                1.0, 1.0, 1.0, 0.42,
-                1.0, 1.0, 1.0, 0.88,
-                1.0, 1.0, 1.0, 1.00,
-                1.0, 1.0, 1.0, 1.00,
-            };
-            CGFloat locs[] = { 0.00, 0.14, 0.28, 0.40, 0.48, 1.00 };
-            CGGradientRef grad = CGGradientCreateWithColorComponents(cs, comps, locs, 6);
-            if (grad) {
-                CGContextDrawLinearGradient(ctx.CGContext, grad, CGPointMake(0, 0), CGPointMake(0, h), 0);
-                CGGradientRelease(grad);
-            }
-            CGColorSpaceRelease(cs);
-        }];
-    });
-    return sMask;
-}
-
-/// 尝试构造系统原生渐进模糊 UIBlurEffect（iOS 16–27 私有 API，严格校验签名，不可用时自动返回 nil 走标准兜底）。
-static UIBlurEffect *DKInsCreateProgressiveBlurEffect(CGFloat maxRadius) {
-    static SEL sVarBlurSel = NULL;
-    static BOOL sChecked = NO;
-    static BOOL sSupported = NO;
-    if (!sChecked) {
-        sChecked = YES;
-        sVarBlurSel = NSSelectorFromString(@"effectWithVariableBlurRadius:imageMask:");
-        if ([UIBlurEffect respondsToSelector:sVarBlurSel]) {
-            NSMethodSignature *sig = [UIBlurEffect methodSignatureForSelector:sVarBlurSel];
-            if (sig && sig.numberOfArguments == 4 && sig.methodReturnType[0] == '@') {
-                char arg2 = [sig getArgumentTypeAtIndex:2][0];
-                char arg3 = [sig getArgumentTypeAtIndex:3][0];
-                if ((arg2 == 'd' || arg2 == 'f') && arg3 == '@') {
-                    sSupported = YES;
-                }
-            }
-        }
-    }
-    if (!sSupported) return nil;
-    UIImage *mask = DKInsSharedProgressiveBlurMaskImage();
-    if (!mask) return nil;
-    @try {
-        UIBlurEffect *(*fn)(id, SEL, double, UIImage *) =
-            (UIBlurEffect *(*)(id, SEL, double, UIImage *))objc_msgSend;
-        id effect = fn(UIBlurEffect.class, sVarBlurSel, (double)maxRadius, mask);
-        if ([effect isKindOfClass:UIBlurEffect.class]) return (UIBlurEffect *)effect;
-    } @catch (__unused NSException *e) {}
-    return nil;
-}
-
-// 仅采样视频最底端 8% 边缘像素生成无缝模糊延展底图：
-// 若最底端 4% 属于纯黑留白/暗边（avgLum < 0.045，如内嵌上下黑边的 9:16 横屏剪辑或暗夜底边），
-// 返回 nil 并缓存哨兵，直接衔接纯黑底色，彻底避免把视频中段亮色拖入底栏制造灰带分层。
+// 仅作为首帧 Metal 画布尚未就绪时的瞬时兜底底图（严格限定在 y >= vidH 区域，绝不覆盖上方实时视频，也不烘焙黑边暗角）。
 static UIImage *DKInsRenderBottomBlurStripImage(UIImage *sourceImage, NSString *cacheKey) {
     if (!sourceImage || sourceImage.size.width <= 1.0 || sourceImage.size.height <= 1.0) return nil;
     NSString *key = cacheKey.length ? cacheKey
@@ -205,8 +137,7 @@ static UIImage *DKInsRenderBottomBlurStripImage(UIImage *sourceImage, NSString *
         CGContextRef c = ctx.CGContext;
         CGContextTranslateCTM(c, 0.0, (CGFloat)h);
         CGContextScaleCTM(c, 1.0, -1.0);
-        // 仅取最底端 8%（不再向上侵入 24% 拉扯中景亮色），row 0 紧贴视频底边 y = vidH。
-        CGFloat drawH = (CGFloat)h / 0.08;
+        CGFloat drawH = (CGFloat)h / 0.12;
         CGFloat rectY = (CGFloat)h - drawH;
         [sourceImage drawInRect:CGRectMake(0.0, rectY, (CGFloat)w, drawH)];
     }];
@@ -232,7 +163,6 @@ static UIImage *DKInsRenderBottomBlurStripImage(UIImage *sourceImage, NSString *
             CGContextDrawImage(ctxA, CGRectMake(0, 0, w, h), cgStrip);
             CGContextRelease(ctxA);
 
-            // 检查最底端 4%（前 16 行）平均亮度：纯黑/极暗底边无需彩色模糊条，直接无缝走纯黑底。
             double lumSum = 0.0;
             const size_t edgeRows = h / 2;
             for (size_t y = 0; y < edgeRows; y++) {
@@ -245,14 +175,13 @@ static UIImage *DKInsRenderBottomBlurStripImage(UIImage *sourceImage, NSString *
                 }
             }
             double avgEdgeLum = lumSum / (double)(edgeRows * w);
-            if (avgEdgeLum < 0.045) {
+            if (avgEdgeLum < 0.035) {
                 isPitchDarkEdge = YES;
             } else {
                 vImage_Buffer vA = { .data = bufA, .height = (vImagePixelCount)h, .width = (vImagePixelCount)w, .rowBytes = rowBytes };
                 vImage_Buffer vB = { .data = bufB, .height = (vImagePixelCount)h, .width = (vImagePixelCount)w, .rowBytes = rowBytes };
-                // 横向宽核（15）消除垂直条纹，纵向克制核（7）严守视频真实底边色相，不向上串色。
-                vImage_Error err = vImageBoxConvolve_ARGB8888(&vA, &vB, NULL, 0, 0, 7, 15, NULL, kvImageEdgeExtend);
-                if (err == kvImageNoError) err = vImageBoxConvolve_ARGB8888(&vB, &vA, NULL, 0, 0, 7, 15, NULL, kvImageEdgeExtend);
+                vImage_Error err = vImageBoxConvolve_ARGB8888(&vA, &vB, NULL, 0, 0, 7, 13, NULL, kvImageEdgeExtend);
+                if (err == kvImageNoError) err = vImageBoxConvolve_ARGB8888(&vB, &vA, NULL, 0, 0, 7, 13, NULL, kvImageEdgeExtend);
 
                 if (err == kvImageNoError) {
                     CGContextRef ctxEdge = CGBitmapContextCreate(bufA, w, h, 8, rowBytes, cs, bi);
@@ -260,30 +189,7 @@ static UIImage *DKInsRenderBottomBlurStripImage(UIImage *sourceImage, NSString *
                         CGImageRef blurredCG = CGBitmapContextCreateImage(ctxEdge);
                         CGContextRelease(ctxEdge);
                         if (blurredCG) {
-                            // 合成为完整 64×64 过渡图：上方 28px 向上平滑延展底边首行色供羽化桥接，
-                            // 下方 36px 展示镜像模糊底边并自然轻压暗度，底栏与视频零断层融为一体。
-                            UIGraphicsImageRenderer *outR = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(64.0, 64.0) format:fmt];
-                            result = [outR imageWithActions:^(UIGraphicsImageRendererContext *outCtx) {
-                                CGContextRef oc = outCtx.CGContext;
-                                CGImageRef topRowCG = CGImageCreateWithImageInRect(blurredCG, CGRectMake(0, 0, w, 2));
-                                if (topRowCG) {
-                                    [[UIImage imageWithCGImage:topRowCG] drawInRect:CGRectMake(0.0, 0.0, 64.0, 29.0)];
-                                    CGImageRelease(topRowCG);
-                                }
-                                [[UIImage imageWithCGImage:blurredCG] drawInRect:CGRectMake(0.0, 28.0, 64.0, 36.0)];
-
-                                CGFloat vigComps[] = {
-                                    0.0, 0.0, 0.0, 0.00,
-                                    0.0, 0.0, 0.0, 0.06,
-                                    0.0, 0.0, 0.0, 0.22,
-                                };
-                                CGFloat vigLocs[] = { 0.0, 0.46, 1.0 };
-                                CGGradientRef vig = CGGradientCreateWithColorComponents(cs, vigComps, vigLocs, 3);
-                                if (vig) {
-                                    CGContextDrawLinearGradient(oc, vig, CGPointMake(0, 0), CGPointMake(0, 64.0), 0);
-                                    CGGradientRelease(vig);
-                                }
-                            }];
+                            result = [UIImage imageWithCGImage:blurredCG scale:1.0 orientation:UIImageOrientationUp];
                             CGImageRelease(blurredCG);
                         }
                     }
@@ -353,20 +259,90 @@ static id DKInsVidSafeValue(id obj, NSString *key) {
 
 @end
 
-#pragma mark - 1b. Instagram 零分层渐进底部遮罩视图（连续三次羽化衔接，杜绝视频与底栏硬切分层）
+#pragma mark - 1b. Instagram 120Hz 实时镜像 + 顶层原生渐进模糊遮罩（彻底根除视频底边硬切分层）
+
+@interface DKInsPortalMirrorView : UIView
+@property (nonatomic, weak) UIView *sourceView;
+@property (nonatomic, readonly) BOOL portalSupported;
+- (void)clearPortal;
+@end
+
+@implementation DKInsPortalMirrorView {
+    BOOL _portalSupported;
+}
+
++ (Class)layerClass {
+    static Class sCls = Nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        sCls = NSClassFromString(@"CAPortalLayer");
+    });
+    return sCls ?: CALayer.class;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.userInteractionEnabled = NO;
+        self.backgroundColor = UIColor.clearColor;
+        Class portalCls = NSClassFromString(@"CAPortalLayer");
+        _portalSupported = (portalCls != Nil && [self.layer isKindOfClass:portalCls]);
+        if (_portalSupported) {
+            @try {
+                [self.layer setValue:@NO forKey:@"hidesSourceLayer"];
+                [self.layer setValue:@YES forKey:@"matchesOpacity"];
+                [self.layer setValue:@NO forKey:@"matchesPosition"];
+                [self.layer setValue:@NO forKey:@"matchesTransform"];
+                if ([self.layer respondsToSelector:NSSelectorFromString(@"setAllowsBackdropGroups:")]) {
+                    [self.layer setValue:@YES forKey:@"allowsBackdropGroups"];
+                }
+            } @catch (__unused NSException *e) {
+                _portalSupported = NO;
+            }
+        }
+    }
+    return self;
+}
+
+- (void)setSourceView:(UIView *)sourceView {
+    if (_sourceView == sourceView) return;
+    _sourceView = sourceView;
+    if (!_portalSupported) return;
+    @try {
+        [self.layer setValue:sourceView.layer forKey:@"sourceLayer"];
+    } @catch (__unused NSException *e) {
+        _portalSupported = NO;
+    }
+}
+
+- (void)clearPortal {
+    _sourceView = nil;
+    if (_portalSupported) {
+        @try { [self.layer setValue:nil forKey:@"sourceLayer"]; } @catch (__unused NSException *e) {}
+    }
+}
+
+- (void)dealloc {
+    [self clearPortal];
+}
+
+@end
 
 @interface DKInsBottomBlurMaskView : UIView
 @property (nonatomic, assign) CGFloat overlapHeight;
-- (void)setBlurredImage:(UIImage *)blurredImage;
+@property (nonatomic, assign) BOOL liveBlurActive;
+- (void)setMirrorSourceView:(UIView *)sourceView sourceRectInHost:(CGRect)sourceRectInHost;
+- (void)setFallbackCoverImage:(UIImage *)blurredImage;
 - (void)setFallbackColor:(UIColor *)color;
+- (void)teardownPortal;
 @end
 
 @implementation DKInsBottomBlurMaskView {
-    UIVisualEffectView *_progressiveBlurView; // 仅彩色满屏竖屏且系统支持原生 variableBlur 时启用，绝不走泛灰材质兜底
-    UIView *_contentContainer;
+    UIView *_mirrorContainer;           // 严格位于 y = vidH..hostH（绝不侵入上方实时画面）
     UIView *_fallbackView;
-    UIImageView *_blurImageView;
-    CAGradientLayer *_featherMaskLayer;
+    UIImageView *_fallbackCoverView;    // 仅作为 Metal 帧尚未上屏时的首帧兜底，位于 CAPortalLayer 之下
+    DKInsPortalMirrorView *_portalView; // 120Hz GPU 零拷贝实时垂直镜像视频底缘
+    DKInstagramVariableBlurView *_variableBlurView; // 置顶横跨 [vidH - overlap .. hostH]，光学融合折缝与视频边缘
+    CGRect _sourceRectInHost;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -375,72 +351,78 @@ static id DKInsVidSafeValue(id obj, NSString *key) {
         self.backgroundColor = UIColor.clearColor;
         self.clipsToBounds = YES;
         _overlapHeight = 0.0;
+        _liveBlurActive = NO;
 
-        // 1. 仅在系统支持原生 variableBlur 时构造跨视频底边的轻度渐进模糊（不引入 SystemUltraThinMaterialDark 灰底！）
-        UIBlurEffect *varBlur = DKInsCreateProgressiveBlurEffect(16.0);
-        if (varBlur) {
-            _progressiveBlurView = [[UIVisualEffectView alloc] initWithEffect:varBlur];
-            _progressiveBlurView.userInteractionEnabled = NO;
-            _progressiveBlurView.hidden = YES;
-            [self addSubview:_progressiveBlurView];
-        }
-
-        // 2. 延展内容容器：在彩色全屏视频时跨越 vidH-68..hostH 并由平滑三次羽化遮罩无缝过渡至 alpha=1.0@vidH；
-        //    在黑边/横屏/纯色背景视频时无遮罩紧贴 vidH..hostH，1:1 像素同色延续零台阶。
-        _contentContainer = [[UIView alloc] initWithFrame:CGRectZero];
-        _contentContainer.backgroundColor = UIColor.blackColor;
-        _contentContainer.clipsToBounds = YES;
-        _contentContainer.userInteractionEnabled = NO;
-        [self addSubview:_contentContainer];
+        _mirrorContainer = [[UIView alloc] initWithFrame:CGRectZero];
+        _mirrorContainer.backgroundColor = UIColor.blackColor;
+        _mirrorContainer.clipsToBounds = YES;
+        _mirrorContainer.userInteractionEnabled = NO;
+        [self addSubview:_mirrorContainer];
 
         _fallbackView = [[UIView alloc] initWithFrame:CGRectZero];
         _fallbackView.backgroundColor = UIColor.blackColor;
         _fallbackView.userInteractionEnabled = NO;
-        [_contentContainer addSubview:_fallbackView];
+        [_mirrorContainer addSubview:_fallbackView];
 
-        _blurImageView = [[UIImageView alloc] initWithFrame:CGRectZero];
-        _blurImageView.contentMode = UIViewContentModeScaleToFill;
-        _blurImageView.userInteractionEnabled = NO;
-        _blurImageView.hidden = YES;
-        [_contentContainer addSubview:_blurImageView];
+        _fallbackCoverView = [[UIImageView alloc] initWithFrame:CGRectZero];
+        _fallbackCoverView.contentMode = UIViewContentModeScaleToFill;
+        _fallbackCoverView.userInteractionEnabled = NO;
+        _fallbackCoverView.hidden = YES;
+        [_mirrorContainer addSubview:_fallbackCoverView];
 
-        _featherMaskLayer = [CAGradientLayer layer];
-        _featherMaskLayer.startPoint = CGPointMake(0.5, 0.0);
-        _featherMaskLayer.endPoint = CGPointMake(0.5, 1.0);
-        _featherMaskLayer.colors = @[
-            (id)[UIColor colorWithWhite:1.0 alpha:0.00].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:0.05].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:0.22].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:0.58].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:0.92].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:1.00].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:1.00].CGColor,
-        ];
+        _portalView = [[DKInsPortalMirrorView alloc] initWithFrame:CGRectZero];
+        _portalView.hidden = YES;
+        [_mirrorContainer addSubview:_portalView];
+
+        // 顶层纯光学渐进模糊：顶部 0px（C2 零导数起雾，无上边界线）→ 跨过 vidH 处 18~20px 抹平镜像折线 → 底栏背后 26px 柔光
+        _variableBlurView = [[DKInstagramVariableBlurView alloc] initWithFrame:CGRectZero];
+        _variableBlurView.direction = DKInstagramBlurDirectionBottomToTop;
+        _variableBlurView.blurRadius = 26.0;
+        _variableBlurView.curveExponent = 1.38;
+        _variableBlurView.rampSpan = 0.68;
+        _variableBlurView.hidden = YES;
+        [self addSubview:_variableBlurView];
     }
     return self;
 }
 
-- (void)setBlurredImage:(UIImage *)blurredImage {
-    BOOL hadImage = (_blurImageView.image != nil);
-    BOOL hasImage = (blurredImage != nil);
-    if (_blurImageView.image != blurredImage) {
-        _blurImageView.image = blurredImage;
+- (void)setMirrorSourceView:(UIView *)sourceView sourceRectInHost:(CGRect)sourceRectInHost {
+    _sourceRectInHost = sourceRectInHost;
+    BOOL hasLive = (_liveBlurActive && sourceView != nil && _portalView.portalSupported);
+    _portalView.sourceView = hasLive ? sourceView : nil;
+    _portalView.hidden = !hasLive;
+    [self setNeedsLayout];
+}
+
+- (void)setFallbackCoverImage:(UIImage *)blurredImage {
+    if (_fallbackCoverView.image != blurredImage) {
+        _fallbackCoverView.image = blurredImage;
     }
-    _blurImageView.hidden = !hasImage;
-    if (_progressiveBlurView) {
-        _progressiveBlurView.hidden = !hasImage;
-    }
-    if (hadImage != hasImage) {
-        [self setNeedsLayout];
-    }
+    _fallbackCoverView.hidden = (!_liveBlurActive || blurredImage == nil);
 }
 
 - (void)setFallbackColor:(UIColor *)color {
     UIColor *resolved = color ?: UIColor.blackColor;
     if (![_fallbackView.backgroundColor isEqual:resolved]) {
         _fallbackView.backgroundColor = resolved;
-        _contentContainer.backgroundColor = resolved;
+        _mirrorContainer.backgroundColor = resolved;
     }
+}
+
+- (void)setLiveBlurActive:(BOOL)liveBlurActive {
+    if (_liveBlurActive == liveBlurActive) return;
+    _liveBlurActive = liveBlurActive;
+    if (!liveBlurActive) {
+        [_portalView clearPortal];
+        _portalView.hidden = YES;
+        _fallbackCoverView.hidden = YES;
+        _variableBlurView.hidden = YES;
+    }
+    [self setNeedsLayout];
+}
+
+- (void)teardownPortal {
+    [_portalView clearPortal];
 }
 
 - (void)layoutSubviews {
@@ -449,39 +431,45 @@ static id DKInsVidSafeValue(id obj, NSString *key) {
     CGFloat h = CGRectGetHeight(self.bounds);
     if (w <= 1.0 || h <= 1.0) return;
 
-    BOOL feathered = (!_blurImageView.isHidden && _overlapHeight > 4.0);
-    CGFloat overlap = feathered ? MIN(_overlapHeight, h * 0.65) : 0.0;
+    CGFloat overlap = (_liveBlurActive && _overlapHeight > 4.0) ? MIN(_overlapHeight, h * 0.65) : 0.0;
+    CGFloat barH = MAX(0.0, h - overlap);
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    if (_progressiveBlurView) {
-        _progressiveBlurView.frame = self.bounds;
-        _progressiveBlurView.hidden = !feathered;
-    }
-    _contentContainer.frame = self.bounds;
-    _fallbackView.frame = _contentContainer.bounds;
-    _blurImageView.frame = _contentContainer.bounds;
 
-    if (feathered) {
-        // seam = overlap / h 处恰好对应视频底边 y = vidH：
-        // 在抵达 y = vidH 前通过平滑 S 曲线自然过渡到 alpha = 1.0，使 vidH 上下像素差恒为 0，零分层感！
-        CGFloat seam = MAX(0.10, MIN(0.75, overlap / h));
-        _featherMaskLayer.frame = _contentContainer.bounds;
-        _featherMaskLayer.locations = @[
-            @0.00,
-            @(seam * 0.22),
-            @(seam * 0.48),
-            @(seam * 0.74),
-            @(seam * 0.92),
-            @(seam),
-            @1.00,
-        ];
-        if (_contentContainer.layer.mask != _featherMaskLayer) {
-            _contentContainer.layer.mask = _featherMaskLayer;
-        }
-    } else if (_contentContainer.layer.mask != nil) {
-        _contentContainer.layer.mask = nil;
+    // 1. 镜像区严格贴在 [overlap .. h]（即宿主坐标系 y = vidH .. hostH），绝不盖住上方实时视频！
+    _mirrorContainer.frame = CGRectMake(0.0, overlap, w, barH);
+    _fallbackView.frame = _mirrorContainer.bounds;
+    _fallbackCoverView.frame = _mirrorContainer.bounds;
+    _fallbackCoverView.hidden = (!_liveBlurActive || _fallbackCoverView.image == nil);
+
+    if (_liveBlurActive && _portalView.sourceView && _portalView.portalSupported && barH > 0.5) {
+        CGFloat srcW = CGRectGetWidth(_sourceRectInHost) > 1.0 ? CGRectGetWidth(_sourceRectInHost) : w;
+        CGFloat srcH = CGRectGetHeight(_sourceRectInHost) > 1.0 ? CGRectGetHeight(_sourceRectInHost) : MAX(100.0, h);
+        CGFloat midX = CGRectGetWidth(_sourceRectInHost) > 1.0 ? CGRectGetMidX(_sourceRectInHost) : w * 0.5;
+        // 垂直翻转镜像数学关系（anchorPoint = 0.5, 0.5，scaleY = -1.0）：
+        // parentY = centerY - (localY - srcH * 0.5)。
+        // 令 localY = srcH - 0.5（视频最底行像素）落到 mirrorContainer.y = 0.0，
+        // 则 centerY = srcH * 0.5 - 0.5，完全杜绝 @3x 亚像素黑缝！
+        _portalView.transform = CGAffineTransformIdentity;
+        _portalView.bounds = CGRectMake(0.0, 0.0, srcW, srcH);
+        _portalView.center = CGPointMake(midX, srcH * 0.5 - 0.5);
+        _portalView.transform = CGAffineTransformMakeScale(1.0, -1.0);
+        _portalView.hidden = NO;
+    } else {
+        _portalView.hidden = YES;
     }
+
+    // 2. 顶层原生渐进模糊覆盖完整 [vidH - overlap .. hostH]，跨过 vidH 丝滑过渡至底栏全柔焦。
+    if (_liveBlurActive && overlap > 4.0) {
+        CGFloat rampSpan = fmax(0.35, fmin(0.92, (overlap + MIN(28.0, barH * 0.36)) / h));
+        _variableBlurView.rampSpan = rampSpan;
+        _variableBlurView.frame = self.bounds;
+        _variableBlurView.hidden = NO;
+    } else {
+        _variableBlurView.hidden = YES;
+    }
+
     [CATransaction commit];
 }
 
@@ -535,15 +523,19 @@ static id DKInsVidSafeValue(id obj, NSString *key) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     if (_smoothBottomBlurMode) {
-        // 底部模糊遮罩模式：严格单调平滑渐暗（禁止在 y=873 附近出现先暗后亮的回弹台阶），贯穿整屏底边。
+        // 底部模糊遮罩模式：9 段二次平滑曲线单调微暗，消除任何可见梯度折点，贯穿整屏底边。
         _bottomGradient.colors = @[
             (id)[UIColor colorWithWhite:0.0 alpha:0.00].CGColor,
-            (id)[UIColor colorWithWhite:0.0 alpha:0.06].CGColor,
-            (id)[UIColor colorWithWhite:0.0 alpha:0.18].CGColor,
-            (id)[UIColor colorWithWhite:0.0 alpha:0.34].CGColor,
-            (id)[UIColor colorWithWhite:0.0 alpha:0.46].CGColor,
+            (id)[UIColor colorWithWhite:0.0 alpha:0.01].CGColor,
+            (id)[UIColor colorWithWhite:0.0 alpha:0.04].CGColor,
+            (id)[UIColor colorWithWhite:0.0 alpha:0.09].CGColor,
+            (id)[UIColor colorWithWhite:0.0 alpha:0.15].CGColor,
+            (id)[UIColor colorWithWhite:0.0 alpha:0.22].CGColor,
+            (id)[UIColor colorWithWhite:0.0 alpha:0.30].CGColor,
+            (id)[UIColor colorWithWhite:0.0 alpha:0.37].CGColor,
+            (id)[UIColor colorWithWhite:0.0 alpha:0.43].CGColor,
         ];
-        _bottomGradient.locations = @[ @0.0, @0.28, @0.56, @0.80, @1.0 ];
+        _bottomGradient.locations = @[ @0.00, @0.13, @0.26, @0.40, @0.54, @0.67, @0.80, @0.91, @1.00 ];
     } else {
         _bottomGradient.colors = @[
             (id)[UIColor colorWithWhite:0.0 alpha:0.00].CGColor,
@@ -807,8 +799,9 @@ static UIColor *DKInsPlayerFallbackColorForVideoVC(AWEPlayVideoViewController *v
     return UIColor.blackColor;
 }
 
-static void DKInsApplyBottomMaskGeometry(DKInsBottomBlurMaskView *mask, CGFloat hostW, CGFloat vidH, CGFloat barH, BOOL hasBlurredStrip) {
-    CGFloat overlap = hasBlurredStrip ? 68.0 : 0.0;
+static void DKInsApplyBottomMaskGeometry(DKInsBottomBlurMaskView *mask, CGFloat hostW, CGFloat vidH, CGFloat barH, BOOL liveBlur) {
+    CGFloat overlap = liveBlur ? 92.0 : 0.0;
+    mask.liveBlurActive = liveBlur;
     mask.overlapHeight = overlap;
     CGRect targetFrame = CGRectMake(0.0, MAX(0.0, vidH - overlap), hostW, barH + overlap);
     [CATransaction begin];
@@ -816,6 +809,7 @@ static void DKInsApplyBottomMaskGeometry(DKInsBottomBlurMaskView *mask, CGFloat 
     if (!CGRectEqualToRect(mask.frame, targetFrame)) mask.frame = targetFrame;
     if (mask.hidden) mask.hidden = NO;
     [CATransaction commit];
+    [mask setNeedsLayout];
 }
 
 static UIView *DKInsCellHostForVideoVC(AWEPlayVideoViewController *vc, UIView **mergeViewOut) {
@@ -839,6 +833,7 @@ static void DKInsSyncBottomBlurMaskForVideoVC(AWEPlayVideoViewController *vc) {
     if (!blurMaskOn || isImagePost || !cellHost || !mergeView
         || mergeView.isHidden || mergeView.alpha < 0.01) {
         if (mask) {
+            [mask teardownPortal];
             [mask removeFromSuperview];
             objc_setAssociatedObject(vc, &kDKInsBottomBlurMaskKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             objc_setAssociatedObject(vc, &kDKInsBottomBlurCoverURLKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
@@ -880,30 +875,34 @@ static void DKInsSyncBottomBlurMaskForVideoVC(AWEPlayVideoViewController *vc) {
     UIColor *fallbackColor = DKInsPlayerFallbackColorForVideoVC(vc);
     [mask setFallbackColor:fallbackColor];
 
-    // 1. 非触底视频（横屏 16:9 / 4:3 / 3:4 / 1:1 留白视频）：底部直接 1:1 延续播放器背景色（通常纯黑），绝不贴封面模糊条产生灰带断层。
+    // 1. 非触底视频（横屏 16:9 / 4:3 / 3:4 / 1:1 留白视频）：底部直接 1:1 延续播放器背景色（纯黑），绝不制造灰带。
     if (!DKInsVideoFillsBottomEdge(vc, vidH)) {
-        [mask setBlurredImage:nil];
+        [mask setFallbackCoverImage:nil];
+        [mask setMirrorSourceView:nil sourceRectInHost:CGRectZero];
         DKInsApplyBottomMaskGeometry(mask, hostW, vidH, barH, NO);
         return;
     }
 
-    // 2. 触底满屏竖屏视频：仅采样最底端 8% 边缘像素（纯黑/极暗底边自动返回 nil 走纯黑无缝衔接），
-    //    有色彩底边通过 68pt 平滑三次羽化桥接跨过 vidH，实现零接缝自然过渡。
+    // 2. 触底满屏竖屏视频：
+    //    - 直接以 TTPlayerView（纯视频层，不含水印/渐变）为 CAPortalLayer 镜像源，120Hz 零拷贝反射至 vidH..hostH；
+    //    - 仅在首帧 Metal 画布未就绪前用无暗角封面底条在 CAPortalLayer 下方垫底；
+    //    - 顶层 DKInstagramVariableBlurView 跨越 [vidH - 92 .. hostH] 光学融化镜像折线，彻底无缝。
+    UIView *mirrorSource = DKInsFindTTPlayerViewInVideoVC(vc) ?: vc.view;
+    CGRect sourceRect = mirrorSource ? [mirrorSource convertRect:mirrorSource.bounds toView:cellHost] : CGRectMake(0.0, 0.0, hostW, vidH);
+
     NSString *urlStr = DKInsCoverURLForVideoVC(vc);
     UIImage *liveCover = DKInsExtractCoverImageFromVideoVC(vc);
-    UIImage *resolvedStrip = nil;
+    UIImage *fallbackStrip = nil;
     if (liveCover) {
-        resolvedStrip = DKInsRenderBottomBlurStripImage(liveCover, urlStr);
+        fallbackStrip = DKInsRenderBottomBlurStripImage(liveCover, urlStr);
     } else if (urlStr.length) {
         id cachedObj = [DKInsBottomBlurStripCache() objectForKey:urlStr];
-        if (cachedObj == [NSNull null]) {
-            resolvedStrip = nil;
-        } else if ([cachedObj isKindOfClass:UIImage.class]) {
-            resolvedStrip = (UIImage *)cachedObj;
-        } else {
+        if ([cachedObj isKindOfClass:UIImage.class]) {
+            fallbackStrip = (UIImage *)cachedObj;
+        } else if (cachedObj != [NSNull null]) {
             UIImage *cachedCover = [DKInsCoverImageCache() objectForKey:urlStr];
             if (cachedCover) {
-                resolvedStrip = DKInsRenderBottomBlurStripImage(cachedCover, urlStr);
+                fallbackStrip = DKInsRenderBottomBlurStripImage(cachedCover, urlStr);
             } else {
                 NSString *lastURL = objc_getAssociatedObject(vc, &kDKInsBottomBlurCoverURLKey);
                 if (![urlStr isEqualToString:lastURL]) {
@@ -933,8 +932,9 @@ static void DKInsSyncBottomBlurMaskForVideoVC(AWEPlayVideoViewController *vc) {
         }
     }
 
-    [mask setBlurredImage:resolvedStrip];
-    DKInsApplyBottomMaskGeometry(mask, hostW, vidH, barH, resolvedStrip != nil);
+    DKInsApplyBottomMaskGeometry(mask, hostW, vidH, barH, YES);
+    [mask setFallbackCoverImage:fallbackStrip];
+    [mask setMirrorSourceView:mirrorSource sourceRectInHost:sourceRect];
 }
 
 static void DKInsSyncVideoControllerLayout(AWEPlayVideoViewController *vc) {

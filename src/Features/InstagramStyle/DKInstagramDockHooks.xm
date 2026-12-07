@@ -224,6 +224,14 @@ static BOOL DKInsDetectHostLightPage(AWENormalModeTabBar *bar) {
             }
         }
     }
+    // INS 首页信息流与消息/主页均自适应系统深浅色外观，浅色模式下同步浅色玻璃与深墨图标。
+    if (DKInstagramHomeFeedIsVisible()) {
+        return bar.traitCollection.userInterfaceStyle != UIUserInterfaceStyleDark;
+    }
+    if ((curTab == DKInsBottomTabDirect && DKInstagramMessagesUIActive())
+        || (curTab == DKInsBottomTabProfile && DKInstagramProfileUIActive())) {
+        return bar.traitCollection.userInterfaceStyle != UIUserInterfaceStyleDark;
+    }
     // 原生双列图文频道在浅色系统外观下为白底，兜底同步浅色玻璃。
     if (curTab == DKInsBottomTabHome && DKInsIsOnDoubleColumnHome()) {
         return bar.traitCollection.userInterfaceStyle != UIUserInterfaceStyleDark;

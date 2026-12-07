@@ -2,6 +2,17 @@
 
 ## 2.0.4beta1
 
+- **Instagram 风格全页升级（第一栏首页、第三栏消息、第五栏个人/作者主页，仅开启「Instagram风」生效，原生模式零影响）**：
+  - **Instagram 首页信息流（`DKInstagramHomeFeed.{h,m}`、`DKInstagramHomeHooks.xm`）**：开启「Instagram风」后点击底部第一栏进入 Instagram 风格主页（顶部渐进模糊导航 `+` / `Instagram ▾` 频道切换 / 通知红心、Stories 真实作者渐变环、4:5 信息流卡片、共享单路 `AVPlayer` 居中自动播放与静音切换、双击渐变红心、转发与点击直达详情），离开或关闭「Instagram风」后立即停止播放并无损恢复原生界面；
+  - **Instagram 消息页风格（`DKInstagramMessagesHooks.xm`、`DKInstagramNoteComposer.{h,m}`）**：在消息页启用顶部纯光学渐进模糊导航、用户名下拉标题与新建聊天矢量入口、圆角搜索胶囊与「消息 / 请求」分段栏、本人好友动态思考便签气泡（与个人主页实时同步）及极简列表外观，关闭即刻无损还原；
+  - **Instagram 个人与作者主页（`DKInstagramProfileViews.{h,m}`、`DKInstagramProfileHooks.xm`）**：为个人主页与作者主页提供清洁顶栏（保留 Dye 设置快捷入口）、头像与共享状态便签、三列作品/粉丝/关注数据、圆角双按钮与纯图标作品标签栏，全部桥接真实抖音原生操作，关闭即刻无损还原；
+- **新增 Instagram 渐变红心点赞动画与真实转发接入（`DKInstagramLikeAnimation.{h,m}`、`DKInstagramLikeHooks.xm`、`DKInstagramRepostHooks.xm`、`DKInstagramRuntimeBridge.m`）**：
+  - 双击视频在点击坐标弹出多段渐变红心并沿平滑弧线飞入右侧点赞图标（兼容「双击打开评论区」互斥，并在「Instagram风」下静默抖音原生双击动画）；单击点赞按钮伴随轻盈红心星点动效；
+  - 接入真实抖音转发通道（优先直调推荐给朋友服务，自动兜底静默调度原生分享面板命中「推荐给朋友 / 取消推荐 / 转发到日常」），并弹出 Instagram 风格「已转发给朋友 · 撤销」悬浮提示条；
+- **全面优化交互动画丝滑度、顶栏显隐手势与底部渐进模糊无缝过渡（`DKInstagramVariableBlurView.{h,m}`、`DKInstagramVideoLayout.xm`、`DKFeedHorizontalWake.h`、`DKInstagramTopBar.xm`、`DKTabBarCollapse.xm`、`DKDockMotion.h`）**：
+  - 底部模糊遮罩改为 `CAPortalLayer` 120Hz 实时垂直镜像视频底缘 + 顶层无色偏 `CAFilter("variableBlur")` 五次 C2 羽化滤镜 + 9 段平滑单调暗角，彻底消除静态封面叠加造成的底栏硬切分层；
+  - 顶栏文字按钮显隐接入原生视频表 `UIPanGestureRecognizer` 速度投影与折返直驱状态机并收紧斜滑横向唤醒门槛，解决分页快滑上滑/下滑偶尔不出现或误弹出的问题；
+  - 统一将三套 Dock 物理与全项目按键/面板/胶囊弹簧收敛至高阻尼丝滑流畅曲线，消除多段生硬 Q 弹与衔接顿挫。
 - **彻底修复 INS「底部模糊遮罩（不裁切视频）」视频与底栏分层硬切及暗背景底部文案变黑看不清（`DKInstagramVideoLayout.xm`、`DKInstagramAuthorView.m`）**：
   - 修复 iOS 26/27 下截断带「` ...`」的多段 `NSMutableAttributedString` 携带 `linearExposure` HDR 白字在 CoreText 中退化为纯黑文字的问题，改为双纯文本 `UILabel` 拼接方案，暗/黑背景下底部单行文案与「` ...`」始终通透纯白清晰可读；
   - 递归深度 6 层静默抖音贴底 `AWEGradientView` 暗线，修正 `DKInsScrimOverlayView` 底部渐变严格单调平滑过渡；

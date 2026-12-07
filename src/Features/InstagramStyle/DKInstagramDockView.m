@@ -736,25 +736,12 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     if (CGRectIsEmpty(targetPill)) return;
 
     if (animated && !UIAccessibilityIsReduceMotionEnabled()) {
-        // iOS < 26 兜底液态水滴拉伸切栏动效：沿移动方向先拉长再 Q 弹落位
+        // iOS < 26 兜底胶囊单段丝滑滑移（消除两段式强行拉伸造成的衔接顿挫）
         CGPoint targetCenter = CGPointMake(CGRectGetMidX(targetPill), CGRectGetMidY(targetPill));
-        CGFloat travelSlots = fabs((CGFloat)selectedTab - (CGFloat)prevTab);
-        CGFloat stretchX = MIN(1.26, 1.08 + 0.05 * travelSlots);
-        CGFloat squashY = 1.0 / sqrt(stretchX);
-        [UIView animateWithDuration:0.14 delay:0.0
-                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseOut
-                         animations:^{
-            self->_selectionPill.transform = CGAffineTransformMakeScale(stretchX, squashY);
-        } completion:^(__unused BOOL f) {
-            [UIView animateWithDuration:0.34 delay:0.0 usingSpringWithDamping:0.68 initialSpringVelocity:0.6
-                                options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
-                             animations:^{
-                self->_selectionPill.transform = CGAffineTransformIdentity;
-            } completion:nil];
-        }];
-        [UIView animateWithDuration:0.36 delay:0.0 usingSpringWithDamping:0.74 initialSpringVelocity:0.4
+        [UIView animateWithDuration:0.30 delay:0.0 usingSpringWithDamping:0.90 initialSpringVelocity:0.20
                             options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                          animations:^{
+            self->_selectionPill.transform = CGAffineTransformIdentity;
             self->_selectionPill.bounds = CGRectMake(0.0, 0.0, targetPill.size.width, targetPill.size.height);
             self->_selectionPill.center = targetCenter;
             self->_selectionPill.layer.cornerRadius = targetPill.size.height * 0.5;
@@ -987,23 +974,22 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
         _siriaiLineLayer.opacity = 0.0f;
     }
 
-    // 1b. 横向体积守恒液态果冻弹性（微微左/右横拉即有柔顺水平延展与轻微纵向收窄，大力横推回弹更 Q 弹！）
-    //     注意：横向拉伸仅改变可视弹性缩放，绝不抬高 _macroCapsuleFrame 顶边（避免进度条抖动）。
+    // 1b. 克制丝滑的液态微弹性：保持高级玻璃跟手质感，不做过度橡皮筋拉扯。
     CGFloat renderSx = sx;
     CGFloat renderSy = sy;
     if (!reduceMotion && p < 0.72) {
         double latWeight = fmax(0.0, 1.0 - p * 1.15);
         double stretchDelta = (f.stretchX > 0.5 ? (f.stretchX - 1.0) : 0.0);
-        double latMag = fmax(fabs(f.strainX) * 0.075, stretchDelta);
+        double latMag = fmax(fabs(f.strainX) * 0.045, stretchDelta * 0.65);
         if (latMag > 1e-4) {
-            double latStretch = 1.0 + DKDockLimit(latMag * 0.92 * latWeight, 0.0, 0.088);
+            double latStretch = 1.0 + DKDockLimit(latMag * 0.62 * latWeight, 0.0, 0.042);
             double latSquashY = 1.0 / sqrt(latStretch);
             renderSx *= (CGFloat)latStretch;
             renderSy *= (CGFloat)latSquashY;
         }
     }
 
-    // 2. 记录统一胶囊可视包围盒（排除 tiltAngle 旋转膨胀与横向果冻微收窄，供进度条/作者区同帧联动与中断无缝接管）
+    // 2. 记录统一胶囊可视包围盒（排除 tiltAngle 旋转膨胀与横向微收窄，供进度条/作者区同帧联动与中断无缝接管）
     CGFloat restVisW = (_nativeTabBarReady && CGRectGetWidth(_nativePlatterInBar) > 10.0)
         ? (CGRectGetWidth(_nativePlatterInBar) * _nativeBaseScale) : rest.size.width;
     CGFloat restVisH = (_nativeTabBarReady && CGRectGetHeight(_nativePlatterInBar) > 10.0)
@@ -1014,19 +1000,18 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     CGFloat capMidY = CGRectGetMidY(rest) + dy;
     _macroCapsuleFrame = CGRectMake(capMidX - visW * 0.5, capMidY - visH * 0.5, visW, visH);
 
-    // 水平横拉时结合触点方向施加克制连贯的液态微倾角（左拉向左轻倾、右拉向右轻倾，手感更灵动）
-    double combinedTilt = f.tiltAngle + (reduceMotion ? 0.0 : (0.0085 * f.strainX));
+    // 轻微倾角与折射随手指柔和过渡（绝不过度摇晃）
+    double combinedTilt = f.tiltAngle * 0.65 + (reduceMotion ? 0.0 : (0.0045 * f.strainX));
     CGFloat tilt = (fabs(combinedTilt) > 1e-4 && p < 0.45)
-        ? (CGFloat)(DKDockLimit(combinedTilt, -0.026, 0.026) * (1.0 - p) * microHandoff) : 0.0;
+        ? (CGFloat)(DKDockLimit(combinedTilt, -0.013, 0.013) * (1.0 - p) * microHandoff) : 0.0;
 
     // 3. 液态玻璃 2D 折射变形矩阵（仅作用于 sublayerTransform，绝不打断系统 _UILiquidLensView 动画）
     DKDockGlassWarp warp = DKDockGlassProject(f, rest.size.width, visH, MAX(0.05, renderSy));
     CATransform3D glass3D = CATransform3DIdentity;
-    // renderSx 已在整体宿主承接主要水平延展，底板折射层叠加轻度二级剪切与微拉伸，视觉饱满无过冲
-    glass3D.m11 = (CGFloat)(1.0 + (warp.scaleX - 1.0) * 0.35);
-    glass3D.m14 = (CGFloat)warp.perspectiveX;
+    glass3D.m11 = (CGFloat)(1.0 + (warp.scaleX - 1.0) * 0.25);
+    glass3D.m14 = (CGFloat)(warp.perspectiveX * 0.65);
     glass3D.m41 = (CGFloat)warp.offsetX;
-    glass3D.m21 = (CGFloat)DKDockLimit(warp.shearX + (reduceMotion ? 0.0 : f.strainX * 0.022), -0.042, 0.042);
+    glass3D.m21 = (CGFloat)DKDockLimit(warp.shearX * 0.65 + (reduceMotion ? 0.0 : f.strainX * 0.012), -0.022, 0.022);
     glass3D.m22 = (CGFloat)warp.scaleY;
     glass3D.m12 = (CGFloat)warp.shearY;
     glass3D.m42 = (CGFloat)warp.offsetY;
@@ -1149,16 +1134,18 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
 
 - (void)handleTabDown:(UIButton *)btn {
     if (UIAccessibilityIsReduceMotionEnabled()) return;
-    [UIView animateWithDuration:0.10 animations:^{
-        btn.transform = CGAffineTransformMakeScale(0.86, 0.86);
+    [UIView animateWithDuration:0.10 delay:0.0
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseOut
+                     animations:^{
+        btn.transform = CGAffineTransformMakeScale(0.93, 0.93);
         if (btn.tag == (NSInteger)self->_selectedTab) {
-            self->_selectionPill.transform = CGAffineTransformMakeScale(1.10, 1.07);
+            self->_selectionPill.transform = CGAffineTransformMakeScale(1.03, 1.02);
         }
-    }];
+    } completion:nil];
 }
 
 - (void)handleTabUp:(UIButton *)btn {
-    [UIView animateWithDuration:0.28 delay:0.0 usingSpringWithDamping:0.66 initialSpringVelocity:0.4
+    [UIView animateWithDuration:0.24 delay:0.0 usingSpringWithDamping:0.90 initialSpringVelocity:0.0
                         options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                      animations:^{
         btn.transform = CGAffineTransformIdentity;

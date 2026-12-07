@@ -11,6 +11,7 @@
 #import "DKInteractionIcons.h"
 #import "DKInstagramHDR.h"
 #import "DKInstagramIconView.h"
+#import "DKInstagramLikeAnimation.h"
 #import "DKInstagramRuntimeBridge.h"
 #import "DKInstagramStyle.h"
 #import "DKInteractionAppearance.h"
@@ -654,6 +655,11 @@ static void DKIconApplyInstagram(AWEFeedVideoButton *button, DKInteractionIconSt
     } else if (state.lastActive != effectiveActive) {
         if (canAnimate) state.lastAutoChangeTime = now;
         [iconView setActive:effectiveActive animated:canAnimate];
+        if (canAnimate && effectiveActive && insKind == DKInstagramIconKindLike
+            && DKInstagramLikeAnimationActive() && button.window) {
+            CGPoint centerInWin = [iconView.superview convertPoint:iconView.center toView:button.window];
+            [DKInstagramLikeAnimation playButtonLikeBurstInView:button.window atPoint:centerInWin];
+        }
     }
 
     state.lastModelKey = modelKey;

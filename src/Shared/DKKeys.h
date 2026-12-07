@@ -578,6 +578,11 @@ static NSString *const DKKeyInsBottomBlurMask        = @"DYKillerInsBottomBlurMa
 // Instagram风底栏无底色（单选，整数）：0 关闭（INS 灰黑底）/ 1 始终无底色（清透）/ 2 跟随系统（深色暗黑底 / 浅色无底色）。
 static NSString *const DKKeyInsDockNoBackdrop        = @"DYKillerInsDockNoBackdrop";
 static NSString *const DKKeyInsPlayerControls        = @"DYKillerInsDisablePlayerControls";
+// Instagram风 首页 / 消息 / 我的 / 点赞动画 子开关（反向存值，开启 Instagram风 时默认全部启用，关闭 Instagram风 后零影响）。
+static NSString *const DKKeyInsHomeFeed              = @"DYKillerInsDisableHomeFeed";
+static NSString *const DKKeyInsMessagesUI            = @"DYKillerInsDisableMessagesUI";
+static NSString *const DKKeyInsProfileUI             = @"DYKillerInsDisableProfileUI";
+static NSString *const DKKeyInsLikeAnimation         = @"DYKillerInsDisableLikeAnimation";
 
 // 播放器一键静音与记忆偏好（显示静音按钮默认开启，记忆静音状态默认关闭）。
 static NSString *const DKKeyPlayerMuteButtonEnabled  = @"DYKillerDisablePlayerMuteButton";

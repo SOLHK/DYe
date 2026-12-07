@@ -31,8 +31,8 @@
         if (pan.state == UIGestureRecognizerStateEnded && (ty > 64.0 || vy > 420.0)) {
             if (self.onDismiss) self.onDismiss();
         } else {
-            [UIView animateWithDuration:0.28 delay:0.0 usingSpringWithDamping:0.84 initialSpringVelocity:0.3
-                                options:UIViewAnimationOptionAllowUserInteraction
+            [UIView animateWithDuration:0.28 delay:0.0 usingSpringWithDamping:0.92 initialSpringVelocity:0.0
+                                options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
                              animations:^{ s.transform = CGAffineTransformIdentity; }
                              completion:nil];
         }
@@ -448,8 +448,8 @@ static NSAttributedString *DKInsBuildCaptionAttributedString(NSString *text, BOO
 
     [window addSubview:overlay];
     sheet.transform = CGAffineTransformMakeTranslation(0.0, sheetH + 24.0);
-    [UIView animateWithDuration:0.32 delay:0.0 usingSpringWithDamping:0.86 initialSpringVelocity:0.3
-                        options:UIViewAnimationOptionAllowUserInteraction
+    [UIView animateWithDuration:0.32 delay:0.0 usingSpringWithDamping:0.92 initialSpringVelocity:0.1
+                        options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
                      animations:^{
         overlay.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.42];
         sheet.transform = CGAffineTransformIdentity;

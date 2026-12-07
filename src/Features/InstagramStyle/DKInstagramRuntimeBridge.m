@@ -8,6 +8,7 @@
 #import "DKInstagramRuntimeBridge.h"
 #import "DKContextSearchRouter.h"
 #import "DKFeedHorizontalWake.h"
+#import "DKInstagramLikeAnimation.h"
 #import "DKInstagramPlayerControls.h"
 #import "DKLongPressMenu.h"
 #import "DKMediaResolver.h"
@@ -1068,6 +1069,7 @@ DKInsBottomTab DKInsCurrentActiveBottomTab(void) {
     if ([tid isEqualToString:@"homepage_profile"]) return DKInsBottomTabProfile;
     if ([tid isEqualToString:@"homepage_familiar"]) return DKInsBottomTabReels; // 好友视频流归属 Reels 顶部切换，底栏保持第二个按钮 Reels 选中
     if ([tid isEqualToString:@"homepage_home"] || !tid.length) {
+        if (DKInstagramHomeFeedIsVisible()) return DKInsBottomTabHome;
         // ins 的 Reels = 推荐（底栏第 2 个按钮刷视频）；关注/其余非推荐频道归属底栏第 1 个按钮 Home。
         return DKInsFeedIsOnReelsChannel() ? DKInsBottomTabReels : DKInsBottomTabHome;
     }
@@ -1089,8 +1091,19 @@ BOOL DKInsRouteTriggerPublish(void) {
 }
 
 BOOL DKInsRouteToHome(void) {
-    // 废弃原「映射至关注信息流」的实现；Home 严格接入抖音原生双列图文/经验/广场瀑布流。
-    // 绝不用关注流冒充，绝不把全屏视频推荐流缩小伪装，绝不构造虚假卡片。
+    // 开启 Instagram 首页信息流（第一栏）时，直接呈现原生数据源驱动的 Instagram Home 页面（Stories + 信息流卡片）。
+    if (DKInstagramHomeFeedActive()) {
+        BOOL alreadyHomeTab = [DKInsCurrentSelectedBottomTabID() isEqualToString:@"homepage_home"];
+        if (!alreadyHomeTab) {
+            DKInsClickNativeTab(@"homepage_home", 0);
+        }
+        DKInstagramHomeFeedSetVisible(YES);
+        gInsHitHome++;
+        gInsLastHomeSource = @"ins_home_feed";
+        DKInstagramDockSyncSelection();
+        return YES;
+    }
+    // 关闭 INS 首页子开关时回退至原双列图文频道。
     BOOL alreadyHomeTab = [DKInsCurrentSelectedBottomTabID() isEqualToString:@"homepage_home"];
     BOOL switched = alreadyHomeTab ? YES : DKInsClickNativeTab(@"homepage_home", 0);
     AWEFeedContainerViewController *feed = DKInsFindFeedContainerVC();
@@ -1233,6 +1246,10 @@ BOOL DKInsRouteToHome(void) {
 }
 
 BOOL DKInsRouteToReels(BOOL allowRefreshIfActive) {
+    BOOL wasInInsHome = DKInstagramHomeFeedIsVisible();
+    if (wasInInsHome) {
+        DKInstagramHomeFeedSetVisible(NO);
+    }
     NSString *curTab = DKInsCurrentSelectedBottomTabID();
     BOOL alreadyHomeTab = [curTab isEqualToString:@"homepage_home"];
     AWEFeedContainerViewController *feedBefore = DKInsFindFeedContainerVC();
@@ -1297,6 +1314,7 @@ BOOL DKInsRouteToFriends(BOOL allowRefreshIfActive) {
 }
 
 BOOL DKInsRouteToDirect(void) {
+    if (DKInstagramHomeFeedIsVisible()) DKInstagramHomeFeedSetVisible(NO);
     BOOL ok = DKInsClickNativeTab(@"homepage_notification", 3);
     if (ok) gInsHitDirect++;
     DKInstagramDockSyncSelection();
@@ -1319,6 +1337,7 @@ BOOL DKInsRouteToSearch(void) {
 }
 
 BOOL DKInsRouteToProfile(void) {
+    if (DKInstagramHomeFeedIsVisible()) DKInstagramHomeFeedSetVisible(NO);
     BOOL ok = DKInsClickNativeTab(@"homepage_profile", 4);
     if (ok) gInsHitProfile++;
     DKInstagramDockSyncSelection();
@@ -1855,30 +1874,84 @@ BOOL DKInsTriggerRepostAction(UIViewController *interactionVC) {
         return YES;
     }
 
-    // 5. 动态发现抖音 41.x 推荐给朋友 / 转发关系服务（HTSServiceCenter + objc_copyClassList，支持推荐与取消推荐）
     BOOL currentlyActive = NO;
     DKInsQueryRepostState(interactionVC, &currentlyActive, NULL, NULL);
+    NSString *awemeID = nil;
+    id curModel = DKInsSafeValue(interactionVC, @"model");
+    if (curModel) {
+        awemeID = DKInsSafeString(curModel, @"itemID");
+        if (awemeID.length && DKInstagramIsLocallyReposted(awemeID)) {
+            currentlyActive = YES;
+        }
+    }
+
     if (DKInsTryInvokeRepostService(interactionVC, currentlyActive, &matched)) {
         gInsHitRepost++;
         gInsLastRepostMethod = matched ?: @"RepostService";
+        BOOL nextState = !currentlyActive;
+        if (awemeID.length) DKInstagramSetLocallyReposted(awemeID, nextState);
+        UIWindow *win = interactionVC.viewIfLoaded.window ?: DKInsActiveKeyWindow();
+        if (win && DKInstagramStyleEnabled()) {
+            __weak UIViewController *weakVC = interactionVC;
+            [DKInstagramLikeAnimation showRepostToastInWindow:win
+                                                     reposted:nextState
+                                                  bottomInset:0.0
+                                                       onUndo:nextState ? ^{
+                UIViewController *sVC = weakVC;
+                if (sVC) DKInsTriggerRepostAction(sVC);
+            } : nil];
+        }
         return YES;
     }
 
-    // 6. 兜底调起抖音原生转发/分享面板（内含原生「推荐给朋友 / 转发到日常 / 转发给好友」全部通道），绝不弹出死胡同报错。
+    // 6. 静默调起抖音原生分享面板并自动定位点击「推荐给朋友 / 取消推荐 / 转发到日常」真实业务单元；
+    //    若在安全超时内未匹配到单元格，自动恢复分享面板可见让用户手动操作（绝不卡死）。
+    BOOL wantUndo = currentlyActive;
+    __weak UIViewController *weakVC = interactionVC;
+    DKInstagramArmSilentSharePanelRepost(interactionVC, awemeID, wantUndo, ^(BOOL succeeded, BOOL isNowReposted) {
+        UIViewController *sVC = weakVC;
+        if (!succeeded) return;
+        UIWindow *win = sVC.viewIfLoaded.window ?: DKInsActiveKeyWindow();
+        if (win && DKInstagramStyleEnabled()) {
+            [DKInstagramLikeAnimation showRepostToastInWindow:win
+                                                     reposted:isNowReposted
+                                                  bottomInset:0.0
+                                                       onUndo:isNowReposted ? ^{
+                UIViewController *uVC = weakVC;
+                if (uVC) DKInsTriggerRepostAction(uVC);
+            } : nil];
+        }
+        DKInstagramRightRailRefresh();
+    });
+
     SEL sharePanelSel = NSSelectorFromString(@"showSharePanel");
     if ([interactionVC respondsToSelector:sharePanelSel]) {
         ((void (*)(id, SEL))objc_msgSend)(interactionVC, sharePanelSel);
         gInsHitRepost++;
-        NSArray<Class> *svcs = DKInsDiscoverRepostServiceClasses();
-        gInsLastRepostMethod = [NSString stringWithFormat:@"showSharePanel(svcs=%lu)", (unsigned long)svcs.count];
+        gInsLastRepostMethod = wantUndo ? @"silentSharePanel.undo" : @"silentSharePanel.repost";
         return YES;
     }
     SEL shareBtnSel = NSSelectorFromString(@"onShareButtonTapped:");
     if ([interactionVC respondsToSelector:shareBtnSel]) {
         ((void (*)(id, SEL, id))objc_msgSend)(interactionVC, shareBtnSel, nil);
         gInsHitRepost++;
-        gInsLastRepostMethod = @"onShareButtonTapped:";
+        gInsLastRepostMethod = wantUndo ? @"silentShareBtn.undo" : @"silentShareBtn.repost";
         return YES;
+    }
+
+    // 尝试 AWEShareService 全局入口兜底
+    Class shareSvcCls = NSClassFromString(@"AWEShareService");
+    if (shareSvcCls && curModel && [shareSvcCls respondsToSelector:NSSelectorFromString(@"sharedInstance")]) {
+        id svc = ((id (*)(id, SEL))objc_msgSend)(shareSvcCls, NSSelectorFromString(@"sharedInstance"));
+        SEL showSel = NSSelectorFromString(@"showPanelWithAweme:extraLogInfo:onViewController:");
+        if (svc && [svc respondsToSelector:showSel]) {
+            @try {
+                ((void (*)(id, SEL, id, id, id))objc_msgSend)(svc, showSel, curModel, nil, interactionVC);
+                gInsHitRepost++;
+                gInsLastRepostMethod = @"silentShareService.repost";
+                return YES;
+            } @catch (__unused NSException *e) {}
+        }
     }
 
     DKInsShowLightweightToast(interactionVC, @"当前视频暂不支持原生转发");

@@ -248,6 +248,39 @@ static void test_instagram_scroll_nav_direction_all_cases(void) {
     CHECK(st.hidden == 1);
 }
 
+static void test_instagram_pan_nav_gesture_reliability(void) {
+    DKInsPanNavState pan;
+
+    // 1. Paged quick downward flick (small 9pt drag before lift, high speed): ALWAYS reveals!
+    DKInsPanNavReset(&pan);
+    CHECK(DKInsPanNavStep(&pan, 1, 1.5, 9.0, 420.0, 1912.0, 0).event == DKInsScrollNavEventShow);
+
+    // 2. Paged quick upward flick (small -10pt drag before lift, high speed): ALWAYS hides!
+    DKInsPanNavReset(&pan);
+    CHECK(DKInsPanNavStep(&pan, 0, -2.0, -10.0, -480.0, 956.0, 0).event == DKInsScrollNavEventHide);
+
+    // 3. Ended velocity projection rescues short flick when velocity drops to 0 on Ended frame!
+    DKInsPanNavReset(&pan);
+    CHECK(DKInsPanNavStep(&pan, 1, 0.5, 6.0, 260.0, 1912.0, 0).event == DKInsScrollNavEventNone);
+    DKInsScrollNavDecision dEndShow = DKInsPanNavStep(&pan, 1, 0.5, 6.5, 0.0, 1912.0, 1);
+    CHECK(dEndShow.event == DKInsScrollNavEventShow && dEndShow.targetHidden == 0);
+
+    // 4. Natural diagonal upward thumb swipe NEVER accidentally reveals top bar when hidden!
+    DKInsPanNavReset(&pan);
+    CHECK(DKInsPanNavStep(&pan, 1, 14.0, -18.0, -320.0, 956.0, 0).event == DKInsScrollNavEventNone);
+    CHECK(DKInsPanNavStep(&pan, 1, 18.0, -36.0, -400.0, 956.0, 1).event == DKInsScrollNavEventNone);
+
+    // 5. Same-gesture mid-drag reversal: swipe up hides, pulling back down >= 22pt reveals smoothly!
+    DKInsPanNavReset(&pan);
+    CHECK(DKInsPanNavStep(&pan, 0, 0.0, -28.0, -280.0, 956.0, 0).event == DKInsScrollNavEventHide);
+    CHECK(DKInsPanNavStep(&pan, 1, 0.0, -40.0, -180.0, 956.0, 0).event == DKInsScrollNavEventNone);
+    CHECK(DKInsPanNavStep(&pan, 1, 0.0, -15.0, 240.0, 956.0, 0).event == DKInsScrollNavEventShow);
+
+    // 6. Pure horizontal swipe is ignored by vertical pan nav.
+    DKInsPanNavReset(&pan);
+    CHECK(DKInsPanNavStep(&pan, 1, 40.0, 14.0, 180.0, 956.0, 1).event == DKInsScrollNavEventNone);
+}
+
 static void test_instagram_count_formatting(void) {
     char buf[40];
 
@@ -327,6 +360,7 @@ int main(void) {
     test_jitter_cancel_and_vertical_disqualification();
     test_instagram_topbar_pose_curve();
     test_instagram_scroll_nav_direction_all_cases();
+    test_instagram_pan_nav_gesture_reliability();
     test_instagram_count_formatting();
     test_dock_motion_horizontal_expand_integration();
     printf("PASS instagram_and_horizontal_wake_test (%u checks)\n", gChecks);

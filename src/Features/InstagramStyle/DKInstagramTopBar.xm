@@ -54,10 +54,12 @@ static NSHashTable<AWEFeedTopBarContainer *> *gInsContainers;
 static NSHashTable<UIViewController *> *gInsFriendContainers;
 static __weak UIView *gInsActiveHost = nil;
 static __weak UIScrollView *gInsTrackedScrollView = nil;
+static __weak UIPanGestureRecognizer *gInsTrackedPan = nil;
 static BOOL gInsRefreshDragging = NO;
 
 // 顶栏 120Hz 显隐弹簧与滚动方向识别状态
 static DKInsScrollNavState gInsScrollState = { 0, 0, 0, 0, 0.0, 0.0, -10.0 };
+static DKInsPanNavState gInsPanNavState = { 0, 0, 0.0, 0.0 };
 static DKInsTopNavTab gInsSelectedTopTab = DKInsTopNavTabReels;
 static BOOL gInsTopHidden = NO;
 static BOOL gInsTopFollowing = NO;
@@ -170,6 +172,22 @@ BOOL DKInstagramShowsRelatedBar(void) {
 
 BOOL DKInstagramBottomDockActive(void) {
     return DKInstagramStyleEnabled() && !DKPrefBool(DKKeyInsBottomDock);
+}
+
+BOOL DKInstagramHomeFeedActive(void) {
+    return DKInstagramStyleEnabled() && !DKPrefBool(DKKeyInsHomeFeed);
+}
+
+BOOL DKInstagramMessagesUIActive(void) {
+    return DKInstagramStyleEnabled() && !DKPrefBool(DKKeyInsMessagesUI);
+}
+
+BOOL DKInstagramProfileUIActive(void) {
+    return DKInstagramStyleEnabled() && !DKPrefBool(DKKeyInsProfileUI);
+}
+
+BOOL DKInstagramLikeAnimationActive(void) {
+    return DKInstagramStyleEnabled() && !DKPrefBool(DKKeyInsLikeAnimation);
 }
 
 BOOL DKInstagramPlayerControlsActive(void) {
@@ -419,11 +437,13 @@ BOOL DKLeftSwipeProfileDefaultWorksEnabled(void) {
 
 - (void)handleDown {
     if (UIAccessibilityIsReduceMotionEnabled()) return;
-    [UIView animateWithDuration:0.08 animations:^{ self.transform = CGAffineTransformMakeScale(0.86, 0.86); }];
+    [UIView animateWithDuration:0.10 delay:0.0
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseOut
+                     animations:^{ self.transform = CGAffineTransformMakeScale(0.92, 0.92); } completion:nil];
 }
 
 - (void)handleUp {
-    [UIView animateWithDuration:0.20 delay:0.0 usingSpringWithDamping:0.74 initialSpringVelocity:0.0
+    [UIView animateWithDuration:0.22 delay:0.0 usingSpringWithDamping:0.90 initialSpringVelocity:0.0
                         options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                      animations:^{ self.transform = CGAffineTransformIdentity; } completion:nil];
 }
@@ -718,11 +738,13 @@ BOOL DKLeftSwipeProfileDefaultWorksEnabled(void) {
 
 - (void)handleTabDown:(UIButton *)btn {
     if (UIAccessibilityIsReduceMotionEnabled()) return;
-    [UIView animateWithDuration:0.08 animations:^{ btn.transform = CGAffineTransformMakeScale(0.92, 0.92); }];
+    [UIView animateWithDuration:0.10 delay:0.0
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseOut
+                     animations:^{ btn.transform = CGAffineTransformMakeScale(0.95, 0.95); } completion:nil];
 }
 
 - (void)handleTabUp:(UIButton *)btn {
-    [UIView animateWithDuration:0.20 delay:0.0 usingSpringWithDamping:0.78 initialSpringVelocity:0.0
+    [UIView animateWithDuration:0.22 delay:0.0 usingSpringWithDamping:0.90 initialSpringVelocity:0.0
                         options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                      animations:^{ btn.transform = CGAffineTransformIdentity; } completion:nil];
 }
@@ -846,9 +868,10 @@ static void DKInsInvalidateDisplayLink(void) {
         return;
     }
 
+    // 丝滑平滑的近临界阻尼弹簧（零弹性回弹抖动，跟手与释放自然衔接）
     DKFeedSpringConfig cfg;
-    cfg.omega0 = gInsTopFollowing ? 24.0 : fmax(12.5, fmin(22.0, gInsSpringOmega));
-    cfg.zeta = gInsTopFollowing ? 0.98 : 0.93;
+    cfg.omega0 = gInsTopFollowing ? 22.0 : fmax(12.5, fmin(19.5, gInsSpringOmega));
+    cfg.zeta = gInsTopFollowing ? 0.99 : 0.95;
     double next = DKFeedSpringStepConfigured(gInsHideProgress, goal, &gInsHideVelocity, dt, cfg);
     gInsHideProgress = fmax(0.0, fmin(1.0, next));
     DKInsApplyPoseToAllMounted(gInsHideProgress, NO);
@@ -1061,7 +1084,76 @@ static BOOL DKInsScrollViewEligible(UIScrollView *scrollView) {
     if (!DKInstagramTopBarAutoHideActive() || !scrollView || !scrollView.window || gInsRefreshDragging) return NO;
     if (![scrollView isKindOfClass:UITableView.class]) return NO;
     BOOL waiting = NO;
-    return DKVideoFeedTableIsSelectedRoot((UITableView *)scrollView, &waiting);
+    if (DKVideoFeedTableIsSelectedRoot((UITableView *)scrollView, &waiting) || waiting) return YES;
+    // 兼容好友流（AFDContainerViewController 内嵌视频表）
+    for (UIViewController *afdVC in gInsFriendContainers.allObjects) {
+        UIView *root = afdVC.viewIfLoaded;
+        if (root && root.window == scrollView.window && [scrollView isDescendantOfView:root]) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+void DKInstagramTopBarHandleFeedPan(UIPanGestureRecognizer *pan, UITableView *table) {
+    if (!pan || !table || !DKInstagramTopBarAutoHideActive() || gInsRefreshDragging) return;
+    if (gInsTopFollowing) return;
+    if (!DKInsScrollViewEligible(table)) return;
+
+    UIGestureRecognizerState state = pan.state;
+    if (state == UIGestureRecognizerStateBegan) {
+        gInsTrackedPan = pan;
+        gInsTrackedScrollView = table;
+        DKInsPanNavReset(&gInsPanNavState);
+        DKInsScrollNavBeginDrag(&gInsScrollState, table.contentOffset.y);
+        return;
+    }
+
+    if (state == UIGestureRecognizerStateCancelled || state == UIGestureRecognizerStateFailed) {
+        if (gInsTrackedPan == pan) {
+            gInsTrackedPan = nil;
+            DKInsPanNavReset(&gInsPanNavState);
+        }
+        return;
+    }
+
+    if (state != UIGestureRecognizerStateChanged && state != UIGestureRecognizerStateEnded) return;
+    if (gInsTrackedPan != pan) {
+        gInsTrackedPan = pan;
+        gInsTrackedScrollView = table;
+        DKInsPanNavReset(&gInsPanNavState);
+    }
+
+    UIWindow *win = table.window;
+    CGPoint tr = [pan translationInView:win ?: table];
+    CGPoint vel = [pan velocityInView:win ?: table];
+    BOOL ended = (state == UIGestureRecognizerStateEnded);
+
+    DKInsScrollNavDecision dec = DKInsPanNavStep(
+        &gInsPanNavState,
+        gInsTopHidden ? 1 : 0,
+        tr.x, tr.y, vel.y,
+        table.contentOffset.y,
+        ended ? 1 : 0);
+
+    if (dec.event == DKInsScrollNavEventHide) {
+        gInsScrollState.hidden = 1;
+        gInsScrollState.lastCommitTime = CACurrentMediaTime();
+        gInsScrollState.accumulatedDelta = 0.0;
+        gInsScrollState.lastDirection = 1;
+        DKInstagramTopBarSetHiddenWithOmega(YES, YES, (CGFloat)dec.springOmega);
+    } else if (dec.event == DKInsScrollNavEventShow) {
+        gInsScrollState.hidden = 0;
+        gInsScrollState.lastCommitTime = CACurrentMediaTime();
+        gInsScrollState.accumulatedDelta = 0.0;
+        gInsScrollState.lastDirection = -1;
+        DKInstagramTopBarSetHiddenWithOmega(NO, YES, (CGFloat)dec.springOmega);
+    }
+
+    if (ended) {
+        gInsTrackedPan = nil;
+        DKInsPanNavReset(&gInsPanNavState);
+    }
 }
 
 void DKInstagramTopBarScrollWillBeginDragging(UIScrollView *scrollView) {
@@ -1075,6 +1167,16 @@ void DKInstagramTopBarScrollDidScroll(UIScrollView *scrollView) {
     if (scrollView != gInsTrackedScrollView) {
         if (!DKInsScrollViewEligible(scrollView)) return;
         gInsTrackedScrollView = scrollView;
+    }
+    // 当前正在由原生 Pan 手势实时裁决时，仅同步顶部边界强显，避免与 Pan 裁决重复打架。
+    if (gInsTrackedPan && (gInsTrackedPan.state == UIGestureRecognizerStateBegan
+                           || gInsTrackedPan.state == UIGestureRecognizerStateChanged)) {
+        if (scrollView.contentOffset.y <= DKInsNavTopBoundaryY && gInsTopHidden) {
+            gInsScrollState.hidden = 0;
+            gInsScrollState.lastCommitTime = CACurrentMediaTime();
+            DKInstagramTopBarSetHiddenWithOmega(NO, YES, 16.0);
+        }
+        return;
     }
     CGFloat velY = [scrollView.panGestureRecognizer velocityInView:scrollView.window].y;
     DKInsScrollNavDecision dec = DKInsScrollNavStep(
@@ -1291,6 +1393,9 @@ void DKInstagramStyleRefresh(void) {
     DKInteractionIconsRefresh();
     DKInstagramRightRailRefresh();
     DKInstagramAuthorOverlayRefresh();
+    DKInstagramHomeFeedRefresh();
+    DKInstagramMessagesRefresh();
+    DKInstagramProfileRefresh();
     DKCommentHeaderRefreshChrome();
     DKProgressOffsetRefreshDock();
 }

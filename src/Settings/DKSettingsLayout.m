@@ -317,6 +317,12 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyInsShowRelatedBar, @"ic_videosearch_outlined_20"),
                     DKRow(DKKeyInsCommentGrabber, @"ic_comment_outlined_20"),
                 ]),
+                DKSectionWithFooter(@"Instagram 全页风格（首页 / 消息 / 我的 / 点赞动效）", @"仅在上方选择「Instagram风」后生效，切回「原生」即刻无损恢复抖音原貌。", @[
+                    DKRow(DKKeyInsHomeFeed, @"ic_module_outlined_20"),
+                    DKRow(DKKeyInsMessagesUI, @"ic_msg_outlined_20"),
+                    DKRow(DKKeyInsProfileUI, @"ic_personcircleclean_outlined_20"),
+                    DKRow(DKKeyInsLikeAnimation, @"ic_msgheart_outlined_20"),
+                ]),
                 DKSectionWithFooter(@"底部五栏导航", @"液态玻璃五栏纯图标导航（Home 原生双列图文/关注 / Reels / Direct / 上下文搜索 / Profile），底栏无底色支持关闭、始终无底色与跟随系统（深色暗黑底 / 浅色无底色）三档切换。", @[
                     DKRow(DKKeyInsBottomDock, @"ic_module_outlined_20"),
                     DKRow(DKKeyInsDockNoBackdrop, @"ic_magic_outlined_20"),

@@ -56,83 +56,83 @@ typedef struct {
 static inline DKDockStyleParams DKDockParamsForStyle(DKDockPhysicsStyle style) {
     DKDockStyleParams p;
     if (style == DKDockPhysicsStyleSiriai) {
-        // SiriAI：细腻、流畅、浮动呼吸感，Q 弹舒展惯性与更优雅的波浪回弹
-        p.maxShellX = 13.6;
+        // SiriAI：细腻、舒展、低阻力丝滑悬浮（高阻尼顺滑归位，绝无生硬多轮回弹）
+        p.maxShellX = 13.4;
         p.linearZoneX = 3.3;
-        p.followRatioX = 0.66;
-        p.heldOmegaX = 32.0;
-        p.heldZetaX = 0.93;
-        p.freeOmegaX = 11.8;
-        p.freeZetaX = 0.72;
-        p.coastTauX = 0.062;
-        p.flickGainX = 0.047;
-        p.stretchGainX = 0.086;
-        p.iconLagGainX = 0.50;
-        p.pillLagGainX = 0.40;
-        p.cornerTiltMax = 0.024;
-        p.nearTau = 0.020;
-        p.farTau = 0.068;
-        p.sigmaSq = 0.22;
-        p.macroOmegaBase = 11.0;
-        p.macroZetaBase = 0.79;
-        p.shellHeldW = 32.0;
-        p.shellFreeW = 13.4;
-        p.shellFreeZ = 0.69;
-        p.pullScaleY = 26.0;
-        p.elasticY1 = 3.20;
-        p.elasticY2 = 0.56;
-    } else if (style == DKDockPhysicsStyleInstagram) {
-        // INS：轻盈跟手、清晰 Q 弹果冻单呼吸回弹，微横拉即刻柔顺形变，大力横推保留惯性回弹
-        p.maxShellX = 9.6;
-        p.linearZoneX = 2.6;
-        p.followRatioX = 0.58;
-        p.heldOmegaX = 36.0;
-        p.heldZetaX = 0.92;
-        p.freeOmegaX = 16.6;
-        p.freeZetaX = 0.68;
-        p.coastTauX = 0.046;
-        p.flickGainX = 0.038;
-        p.stretchGainX = 0.072;
-        p.iconLagGainX = 0.40;
-        p.pillLagGainX = 0.34;
-        p.cornerTiltMax = 0.018;
-        p.nearTau = 0.015;
-        p.farTau = 0.048;
-        p.sigmaSq = 0.18;
-        p.macroOmegaBase = 13.2;
-        p.macroZetaBase = 0.80;
-        p.shellHeldW = 36.0;
-        p.shellFreeW = 16.4;
-        p.shellFreeZ = 0.70;
-        p.pullScaleY = 24.0;
-        p.elasticY1 = 3.05;
-        p.elasticY2 = 0.48;
-    } else {
-        // TikTok：响应灵敏、饱满 Q 弹果冻回弹与清晰惯性，全界面顺滑如一
-        p.maxShellX = 12.0;
-        p.linearZoneX = 3.0;
-        p.followRatioX = 0.62;
-        p.heldOmegaX = 38.0;
-        p.heldZetaX = 0.92;
-        p.freeOmegaX = 17.6;
-        p.freeZetaX = 0.69;
-        p.coastTauX = 0.048;
+        p.followRatioX = 0.65;
+        p.heldOmegaX = 30.0;
+        p.heldZetaX = 0.96;
+        p.freeOmegaX = 10.6;
+        p.freeZetaX = 0.85;
+        p.coastTauX = 0.064;
         p.flickGainX = 0.044;
-        p.stretchGainX = 0.084;
-        p.iconLagGainX = 0.48;
-        p.pillLagGainX = 0.38;
-        p.cornerTiltMax = 0.022;
-        p.nearTau = 0.012;
+        p.stretchGainX = 0.058;
+        p.iconLagGainX = 0.44;
+        p.pillLagGainX = 0.34;
+        p.cornerTiltMax = 0.015;
+        p.nearTau = 0.020;
+        p.farTau = 0.064;
+        p.sigmaSq = 0.22;
+        p.macroOmegaBase = 10.8;
+        p.macroZetaBase = 0.87;
+        p.shellHeldW = 30.0;
+        p.shellFreeW = 12.2;
+        p.shellFreeZ = 0.85;
+        p.pullScaleY = 26.0;
+        p.elasticY1 = 2.85;
+        p.elasticY2 = 0.44;
+    } else if (style == DKDockPhysicsStyleInstagram) {
+        // INS：轻盈精准、近临界阻尼丝滑落位（克制微弹性，零橡皮筋晃动）
+        p.maxShellX = 9.2;
+        p.linearZoneX = 2.6;
+        p.followRatioX = 0.56;
+        p.heldOmegaX = 34.0;
+        p.heldZetaX = 0.96;
+        p.freeOmegaX = 16.0;
+        p.freeZetaX = 0.88;
+        p.coastTauX = 0.044;
+        p.flickGainX = 0.034;
+        p.stretchGainX = 0.046;
+        p.iconLagGainX = 0.34;
+        p.pillLagGainX = 0.28;
+        p.cornerTiltMax = 0.011;
+        p.nearTau = 0.015;
         p.farTau = 0.044;
+        p.sigmaSq = 0.18;
+        p.macroOmegaBase = 13.6;
+        p.macroZetaBase = 0.90;
+        p.shellHeldW = 34.0;
+        p.shellFreeW = 15.8;
+        p.shellFreeZ = 0.88;
+        p.pullScaleY = 24.5;
+        p.elasticY1 = 2.65;
+        p.elasticY2 = 0.38;
+    } else {
+        // TikTok：跟手利落、丝滑惯性衔接（平滑单次落位，不做强行果冻弹跳）
+        p.maxShellX = 11.8;
+        p.linearZoneX = 3.0;
+        p.followRatioX = 0.61;
+        p.heldOmegaX = 36.0;
+        p.heldZetaX = 0.95;
+        p.freeOmegaX = 15.8;
+        p.freeZetaX = 0.84;
+        p.coastTauX = 0.048;
+        p.flickGainX = 0.042;
+        p.stretchGainX = 0.056;
+        p.iconLagGainX = 0.42;
+        p.pillLagGainX = 0.32;
+        p.cornerTiltMax = 0.014;
+        p.nearTau = 0.012;
+        p.farTau = 0.042;
         p.sigmaSq = 0.16;
-        p.macroOmegaBase = 14.0;
-        p.macroZetaBase = 0.76;
-        p.shellHeldW = 36.0;
-        p.shellFreeW = 17.2;
-        p.shellFreeZ = 0.66;
-        p.pullScaleY = 21.5;
-        p.elasticY1 = 3.70;
-        p.elasticY2 = 0.70;
+        p.macroOmegaBase = 13.8;
+        p.macroZetaBase = 0.86;
+        p.shellHeldW = 34.0;
+        p.shellFreeW = 15.6;
+        p.shellFreeZ = 0.84;
+        p.pullScaleY = 22.0;
+        p.elasticY1 = 3.20;
+        p.elasticY2 = 0.54;
     }
     return p;
 }
@@ -656,8 +656,8 @@ static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, 
     DKDockStyleParams sp = DKDockParamsForStyle(m->style);
     int siri = (m->style == DKDockPhysicsStyleSiriai) ? 1 : 0;
     double speedMix = fmin(m->releaseSpeed / 1150.0, 1.0);
-    double macroW = sp.macroOmegaBase + 2.0 * speedMix;
-    double macroZ = sp.macroZetaBase - 0.035 * speedMix;
+    double macroW = sp.macroOmegaBase + 1.8 * speedMix;
+    double macroZ = sp.macroZetaBase - 0.020 * speedMix;
     if (m->held) DKDockTrackProgress(m, elapsed, presentationTime);
     double displayTime = isfinite(presentationTime) ? presentationTime : m->sampleTime + m->sampleElapsed;
 

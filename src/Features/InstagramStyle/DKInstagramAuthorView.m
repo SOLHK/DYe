@@ -540,11 +540,13 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
 
 - (void)handleControlPressDown:(UIButton *)btn {
     if (UIAccessibilityIsReduceMotionEnabled()) return;
-    [UIView animateWithDuration:0.10 animations:^{ btn.transform = CGAffineTransformMakeScale(0.92, 0.92); }];
+    [UIView animateWithDuration:0.10 delay:0.0
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseOut
+                     animations:^{ btn.transform = CGAffineTransformMakeScale(0.95, 0.95); } completion:nil];
 }
 
 - (void)handleControlPressUp:(UIButton *)btn {
-    [UIView animateWithDuration:0.20 delay:0.0 usingSpringWithDamping:0.75 initialSpringVelocity:0.0
+    [UIView animateWithDuration:0.20 delay:0.0 usingSpringWithDamping:0.91 initialSpringVelocity:0.0
                         options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                      animations:^{ btn.transform = CGAffineTransformIdentity; } completion:nil];
 }

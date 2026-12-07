@@ -152,6 +152,26 @@ static AWESettingItemModel *DKInsSubSwitch(NSString *key, NSString *title, NSStr
             @"将视频暂停提示重构为 Instagram 风格居中圆形半透明玻璃播放按钮，严格跟随真实播放器状态自动显现与缩放淡出，适配横竖屏且不与原生暂停图标叠显。");
     });
 
+    DKSettingsRegister(DKKeyInsHomeFeed, ^AWESettingItemModel *{
+        return DKInsSubSwitch(DKKeyInsHomeFeed, @"Instagram 首页信息流（第一栏）",
+            @"在开启 Instagram风 时，将底部第一栏切换为 Instagram 风格主页（顶部导航、真实好友动态头像栏与卡片信息流，点击即平滑进入全屏 Reels），关闭 Instagram风 后零影响。");
+    });
+
+    DKSettingsRegister(DKKeyInsMessagesUI, ^AWESettingItemModel *{
+        return DKInsSubSwitch(DKKeyInsMessagesUI, @"Instagram 消息页风格（第三栏）",
+            @"在开启 Instagram风 时，将消息页改造为 Instagram Direct 风格（顶部渐进模糊、用户名下拉标题、圆角搜索胶囊、好友动态便签与极简会话列表），关闭后即时还原原生界面。");
+    });
+
+    DKSettingsRegister(DKKeyInsProfileUI, ^AWESettingItemModel *{
+        return DKInsSubSwitch(DKKeyInsProfileUI, @"Instagram 主页风格（我的与作者）",
+            @"在开启 Instagram风 时，将个人主页与作者主页改造为 Instagram 风格（清洁顶栏、头像与状态便签、三列作品/粉丝/关注数据、双圆角按钮与纯图标作品栏），关闭后即时还原原生界面。");
+    });
+
+    DKSettingsRegister(DKKeyInsLikeAnimation, ^AWESettingItemModel *{
+        return DKInsSubSwitch(DKKeyInsLikeAnimation, @"Instagram 渐变红心点赞动画",
+            @"双击视频在点击处弹出 Instagram 多段渐变红心并沿丝滑弧线飞入右侧点赞按钮，单击点赞伴随轻盈红心星点动效；仅在开启 Instagram风 时生效。");
+    });
+
     DKSettingsRegister(DKKeyPlayerMuteButtonEnabled, ^AWESettingItemModel *{
         AWESettingItemModel *item = DKMakeInvertedSwitch(DKKeyPlayerMuteButtonEnabled, @"显示一键静音按钮",
             @"在中央播放按钮上方提供独立圆形静音控制按钮，仅控制当前播放器音频输出，不修改系统音量、不触发播放暂停也不影响其他应用声音；播放中不长期遮挡画面。");

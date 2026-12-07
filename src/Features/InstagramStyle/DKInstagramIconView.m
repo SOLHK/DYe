@@ -325,15 +325,15 @@ static void DKInsConfigureHighFPS(CAAnimation *anim) {
 
     CAKeyframeAnimation *pop = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
     if (active) {
-        pop.values = @[ @1.0, @0.78, @1.26, @0.94, @1.0 ];
-        pop.keyTimes = @[ @0.0, @0.16, @0.50, @0.78, @1.0 ];
-        pop.duration = (_kind == DKInstagramIconKindLike) ? 0.36 : 0.32;
+        pop.values = @[ @1.0, @0.89, @1.14, @1.0 ];
+        pop.keyTimes = @[ @0.0, @0.22, @0.58, @1.0 ];
+        pop.duration = (_kind == DKInstagramIconKindLike) ? 0.28 : 0.25;
     } else {
-        pop.values = @[ @1.0, @0.86, @1.03, @1.0 ];
-        pop.keyTimes = @[ @0.0, @0.30, @0.72, @1.0 ];
-        pop.duration = 0.24;
+        pop.values = @[ @1.0, @0.92, @1.0 ];
+        pop.keyTimes = @[ @0.0, @0.38, @1.0 ];
+        pop.duration = 0.20;
     }
-    pop.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    pop.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22f :1.0f :0.36f :1.0f];
     DKInsConfigureHighFPS(pop);
     [_containerLayer addAnimation:pop forKey:@"dk.insPop"];
 }
@@ -341,7 +341,7 @@ static void DKInsConfigureHighFPS(CAAnimation *anim) {
 - (void)setPressed:(BOOL)pressed {
     if (_pressed == pressed) return;
     _pressed = pressed;
-    CGFloat targetScale = pressed ? 0.86 : 1.0;
+    CGFloat targetScale = pressed ? 0.90 : 1.0;
     CATransform3D targetT = CATransform3DMakeScale(targetScale, targetScale, 1.0);
     if (UIAccessibilityIsReduceMotionEnabled()) {
         [CATransaction begin];
@@ -355,8 +355,8 @@ static void DKInsConfigureHighFPS(CAAnimation *anim) {
                         ? _containerLayer.presentationLayer.transform : _containerLayer.transform];
     spring.toValue = [NSValue valueWithCATransform3D:targetT];
     spring.mass = 1.0;
-    spring.stiffness = pressed ? 460.0 : 320.0;
-    spring.damping = pressed ? 32.0 : 22.0;
+    spring.stiffness = pressed ? 440.0 : 380.0;
+    spring.damping = pressed ? 38.0 : 34.0;
     spring.duration = spring.settlingDuration;
     DKInsConfigureHighFPS(spring);
 

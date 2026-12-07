@@ -462,9 +462,9 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
     if (_pill.hidden != hidden) _pill.hidden = hidden;
     if (hidden || CGRectEqualToRect(_pill.frame, target)) return;
     if (animated && !UIAccessibilityIsReduceMotionEnabled()) {
-        [UIView animateWithDuration:0.42
+        [UIView animateWithDuration:0.36
                               delay:0.0
-             usingSpringWithDamping:0.78
+             usingSpringWithDamping:0.90
               initialSpringVelocity:0.0
                             options:UIViewAnimationOptionBeginFromCurrentState
                                   | UIViewAnimationOptionAllowUserInteraction

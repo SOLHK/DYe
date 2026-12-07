@@ -117,6 +117,10 @@ static NSHashTable<AWEElementStackView *> *gInsRightStacks;
     long long count = 0;
     BOOL supported = NO;
     DKInsQueryRepostState(vc, &active, &count, &supported);
+    if (!active && awemeID.length && DKInstagramIsLocallyReposted(awemeID)) {
+        active = YES;
+        count += 1;
+    }
 
     _repostActive = active;
     CGFloat hdrExp = DKInstagramSceneHDRExposureForInteractionVC(vc);

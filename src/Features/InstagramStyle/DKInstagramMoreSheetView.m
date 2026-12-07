@@ -616,11 +616,11 @@ static __weak DKInstagramMoreSheetView *gActiveMoreSheet = nil;
     }
     _backdropView.alpha = 0.0;
     _sheetContainer.transform = CGAffineTransformMakeTranslation(0.0, offY);
-    [UIView animateWithDuration:0.36
+    [UIView animateWithDuration:0.34
                           delay:0.0
-         usingSpringWithDamping:0.84
-          initialSpringVelocity:0.35
-                        options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseOut
+         usingSpringWithDamping:0.92
+          initialSpringVelocity:0.15
+                        options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
                      animations:^{
         self->_backdropView.alpha = 1.0;
         self->_sheetContainer.transform = CGAffineTransformIdentity;
@@ -665,11 +665,11 @@ static __weak DKInstagramMoreSheetView *gActiveMoreSheet = nil;
         if (trans.y > 76.0 || vel.y > 540.0) {
             [self dismissAnimated:YES completion:nil];
         } else {
-            [UIView animateWithDuration:0.32
+            [UIView animateWithDuration:0.28
                                   delay:0.0
-                 usingSpringWithDamping:0.78
-                  initialSpringVelocity:0.2
-                                options:UIViewAnimationOptionAllowUserInteraction
+                 usingSpringWithDamping:0.92
+                  initialSpringVelocity:0.0
+                                options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
                              animations:^{
                 self->_backdropView.alpha = 1.0;
                 self->_sheetContainer.transform = CGAffineTransformIdentity;

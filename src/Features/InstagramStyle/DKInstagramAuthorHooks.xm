@@ -377,7 +377,7 @@ static BOOL DKInsDismissNativeCommentPanel(UIViewController *commentVC) {
                 DKInsDismissNativeCommentPanel(vc);
             }];
         } else {
-            [UIView animateWithDuration:0.30 delay:0.0 usingSpringWithDamping:0.84 initialSpringVelocity:0.3
+            [UIView animateWithDuration:0.28 delay:0.0 usingSpringWithDamping:0.92 initialSpringVelocity:0.0
                                 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
                              animations:^{
                 panel.transform = CGAffineTransformIdentity;

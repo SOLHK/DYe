@@ -381,7 +381,8 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
                 }
 
                 if (dIns) DKInstagramTopBarEndDrag(NO, vel, NO);
-                else if (DKInstagramTopBarContainerCurrent().window == window && DKInstagramTopBarCanHorizontalReveal()) {
+                else if (DKInstagramTopBarContainerCurrent().window == window && DKInstagramTopBarCanHorizontalReveal()
+                         && fabs(dx) >= 12.0 && fabs(dx) > fabs(dy) * 1.9) {
                     DKInstagramTopBarSetHidden(NO, YES);
                 }
             } else {
@@ -415,7 +416,9 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
                     _hDrivingTop = YES;
                     _hTopAnchor = DKTopBarMotionCurrentShown();
                 }
-                if (DKInstagramTopBarContainerCurrent().window == window && DKInstagramTopBarCanHorizontalReveal()) {
+                // 顶栏横向唤醒要求更明确的水平意图（|dx|>=10 且 |dx|>1.85*|dy|），杜绝单手斜向上滑刷视频时误弹出顶栏。
+                if (DKInstagramTopBarContainerCurrent().window == window && DKInstagramTopBarCanHorizontalReveal()
+                    && fabs(dx) >= 10.0 && fabs(dx) > fabs(dy) * 1.85) {
                     DKInstagramTopBarBeginDrag();
                     _hDrivingInsTop = YES;
                     _hInsAnchor = DKInstagramTopBarCurrentHideProgress();
@@ -624,6 +627,8 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
 - (void)handleFeedPan:(UIPanGestureRecognizer *)pan {
     if ([self ignoreInvalidatedFeedPan:pan]) return;
     UITableView *table = (UITableView *)pan.view;
+    // Instagram 顶栏方向显隐直接接入原生视频表 Pan（不依赖是否开启底栏收缩，涵盖快滑/微拉/好友流）。
+    DKInstagramTopBarHandleFeedPan(pan, table);
     UIGestureRecognizerState state = pan.state;
     DKTabBarCollapseSide side = DKTabBarCollapseCurrentSide();
     DKTopBarCollapseMode topMode = DKTopBarCollapseResolvedMode();
