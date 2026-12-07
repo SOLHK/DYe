@@ -35,9 +35,10 @@ static UIImage *DKInsGenerateVariableBlurMaskImage(DKInstagramBlurDirection dire
     UIImage *cached = [DKInsVariableBlurMaskCache() objectForKey:key];
     if (cached) return cached;
 
-    const size_t w = 1;
-    const size_t h = 128;
-    uint8_t pixels[h * 4];
+    enum { kMaskW = 1, kMaskH = 128 };
+    const size_t w = kMaskW;
+    const size_t h = kMaskH;
+    uint8_t pixels[kMaskH * 4];
     for (size_t row = 0; row < h; row++) {
         double t = (double)row / (double)(h - 1);
         double u = 0.0;
