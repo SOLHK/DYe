@@ -10,6 +10,8 @@ NSArray<NSArray<NSString *> *> *DKChangelogEntries(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         entries = @[
+            @[ @"2.1.0",
+               @"• 修复 iPad 首页右上角搜索显示越界。开启顶栏玻璃后，右上角显示圆钮和居中的放大镜，点击继续进入抖音原生搜索。关闭顶栏玻璃后恢复原生入口样式。" ],
             @[ @"2.0.9",
                @"• 修复 Instagram 风格下「我的」页面下拉露出动态封面并卡住的问题。收住原生动态封面的下拉展开，隔离封面播放器与 Reels 布局，保留作品列表滚动、下拉刷新和点开作品播放。" ],
             @[ @"2.0.8",

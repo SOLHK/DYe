@@ -25,6 +25,7 @@
 #import "DKSettings.h"
 #import "DKSmartCleanPolicy.h"
 #import "DKSmartCleanChrome.h"
+#import "DKTopBarGlassPadSearch.h"
 #import "DKContentFilter.h"
 #import <objc/message.h>
 
@@ -2284,7 +2285,59 @@ static void runFeedPrewarmAndConservativeFallbackTests(UIViewController *host) {
     [surface removeFromSuperview];
 }
 
+static void runPadSearchGlassTests(UIViewController *host) {
+    UIView *slot = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 309, 44)];
+    UIView *circle = [[UIView alloc] initWithFrame:CGRectMake(253, 0, 44, 44)];
+    circle.userInteractionEnabled = NO;
+    UIButton *nativeEntrance = [UIButton buttonWithType:UIButtonTypeSystem];
+    nativeEntrance.frame = CGRectMake(192, 6, 166, 32);
+    [nativeEntrance setTitle:@"Native hot word" forState:UIControlStateNormal];
+    __block NSUInteger searches = 0;
+    [nativeEntrance addAction:[UIAction actionWithHandler:^(__unused UIAction *action) {
+        searches++;
+    }] forControlEvents:UIControlEventTouchUpInside];
+    [slot addSubview:nativeEntrance];
+    [slot addSubview:circle];
+    [host.view addSubview:slot];
+
+    DKTopBarGlassUpdatePadSearch(circle, nativeEntrance, UIColor.whiteColor);
+    expect(circle.subviews.count == 1 && [circle.subviews.firstObject isKindOfClass:UIImageView.class],
+           @"iPad glass installs exactly one search glyph");
+    UIImageView *glyph = (UIImageView *)circle.subviews.firstObject;
+    expect(glyph.image != nil && !glyph.userInteractionEnabled && [glyph.tintColor isEqual:UIColor.whiteColor],
+           @"iPad search glyph follows the glass ink and passes input through");
+    expect(near(glyph.center.x, 22) && near(glyph.center.y, 22) && near(CGRectGetWidth(glyph.bounds), 22),
+           @"glyph is centered in the 44pt glass circle");
+    expect(near(DKAdjustFadeFactor(nativeEntrance), 0) && nativeEntrance.alpha == 1 && !nativeEntrance.hidden,
+           @"166pt native hot-word capsule is visually masked without hiding the control");
+    UIView *hit = [slot hitTest:circle.center withEvent:nil];
+    expect(hit == nativeEntrance, @"glass center hits the original iPad search control");
+    [(UIControl *)hit sendActionsForControlEvents:UIControlEventTouchUpInside];
+    expect(searches == 1, @"center tap dispatches exactly one native search action");
+
+    circle.bounds = CGRectMake(0, 0, 60, 60);
+    nativeEntrance.frame = CGRectMake(180, 6, 190, 32);
+    DKTopBarGlassUpdatePadSearch(circle, nativeEntrance, UIColor.blackColor);
+    expect(circle.subviews.count == 1 && circle.subviews.firstObject == glyph
+           && near(glyph.center.x, 30) && near(glyph.center.y, 30) && near(CGRectGetWidth(glyph.bounds), 30),
+           @"glass resize keeps one centered glyph after native hot-word layout changes");
+    expect([glyph.tintColor isEqual:UIColor.blackColor] && near(DKAdjustFadeFactor(nativeEntrance), 0)
+           && CGRectContainsRect(nativeEntrance.layer.mask.frame, nativeEntrance.bounds),
+           @"theme and capsule size updates leave native artwork fully masked");
+
+    UIView *replacement = [[UIView alloc] initWithFrame:nativeEntrance.frame];
+    [slot insertSubview:replacement belowSubview:circle];
+    DKTopBarGlassUpdatePadSearch(circle, replacement, UIColor.blackColor);
+    expect(nativeEntrance.layer.mask == nil && near(DKAdjustFadeFactor(replacement), 0) && circle.subviews.count == 1,
+           @"replacing the native search restores its old mask and reuses one glyph");
+    DKTopBarGlassUpdatePadSearch(circle, nil, UIColor.blackColor);
+    expect(replacement.layer.mask == nil && circle.subviews.count == 0,
+           @"disabling iPad glass restores native capsule rendering and removes its glyph");
+    [slot removeFromSuperview];
+}
+
 static void runTests(UIViewController *host) {
+    runPadSearchGlassTests(host);
     UIStackView *scaleStack = [[UIStackView alloc] initWithFrame:CGRectMake(0, 0, 120, 32)];
     UIView *scaleRow = [[UIView alloc] initWithFrame:scaleStack.bounds];
     [scaleStack addArrangedSubview:scaleRow];

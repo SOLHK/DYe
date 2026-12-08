@@ -20,6 +20,7 @@
 #import "DKKeys.h"
 #import "DKSmartCleanChrome.h"
 #import "DKTopBarGlassMetrics.h"
+#import "DKTopBarGlassPadSearch.h"
 #import "DKTopBarMotionController.h"
 #import "DKTopChannelCapsule.h"
 #import "DKUtils.h"
@@ -85,7 +86,7 @@ static void DKTopBarGlassRestoreSlot(AWEHPTopBarCTAItemView *item) {
 #pragma mark - 圆钮
 
 static void DKTopBarGlassPlaceCircle(AWEHPTopBarCTAItemView *item, CGFloat centerX, CGFloat diameter,
-                                     DKTopBarGlassMaterial material) API_AVAILABLE(ios(26.0)) {
+                                     DKTopBarGlassMaterial material, BOOL padSearch) API_AVAILABLE(ios(26.0)) {
     UIVisualEffectView *circle = objc_getAssociatedObject(item, &kDKTopBarGlassCircleKey);
     if (!circle) {
         circle = DKTopBarGlassMakeView(item);
@@ -97,14 +98,15 @@ static void DKTopBarGlassPlaceCircle(AWEHPTopBarCTAItemView *item, CGFloat cente
     if (!CGRectEqualToRect(circle.bounds, bounds)) circle.bounds = bounds;
     if (!CGPointEqualToPoint(circle.center, center)) circle.center = center;
     DKTopBarGlassApplyMaterial(circle, material, nil, YES);
-    DKVideoStyleApplyDarkInk(item.customView, material.matte);
-    DKAdjustTransform(item.customView, CGAffineTransformMakeScale(diameter / kDKTopBarGlassBaseHeight,
-                                                                  diameter / kDKTopBarGlassBaseHeight));
+    DKVideoStyleApplyDarkInk(item.customView, material.matte && !padSearch);
+    CGFloat scale = diameter / kDKTopBarGlassBaseHeight;
+    DKAdjustTransform(item.customView, CGAffineTransformMakeScale(padSearch ? 1.0 : scale, scale));
 }
 
 static void DKTopBarGlassRemoveCircle(AWEHPTopBarCTAItemView *item) {
-    UIView *circle = objc_getAssociatedObject(item, &kDKTopBarGlassCircleKey);
+    UIVisualEffectView *circle = objc_getAssociatedObject(item, &kDKTopBarGlassCircleKey);
     if (!circle) return;
+    DKTopBarGlassUpdatePadSearch(circle.contentView, nil, nil);
     DKVideoStyleApplyDarkInk(item.customView, NO);
     [circle removeFromSuperview];
     objc_setAssociatedObject(item, &kDKTopBarGlassCircleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -122,6 +124,16 @@ BOOL DKTopBarGlassSlotRejectsPoint(UIView *item, CGPoint point) {
 static AWEHPTopBarCTAItemView *DKTopBarGlassSearchItem(AWEFeedTopBarContainer *container) {
     UIView *item = container.discoverEntranceContentView;
     return [item isKindOfClass:%c(AWEHPTopBarCTAItemView)] ? (AWEHPTopBarCTAItemView *)item : nil;
+}
+
+static UIView *DKTopBarGlassPadSearchEntrance(UIView *customView) {
+    Class padClass = %c(AWEPadSearchEntranceView);
+    if (!padClass) return nil;
+    if ([customView isKindOfClass:padClass]) return customView;
+    for (UIView *subview in customView.subviews) {
+        if ([subview isKindOfClass:padClass]) return subview;
+    }
+    return nil;
 }
 
 static AWEHPTopBarCTAItemView *DKTopBarGlassSideBarItem(AWEFeedTopBarContainer *container) {
@@ -202,13 +214,22 @@ static void DKTopBarGlassSync(AWEFeedTopBarContainer *container) API_AVAILABLE(i
         CGFloat icon = CGRectGetWidth(left.customView.bounds);
         CGFloat leftPadding = metrics.leftCenterX - icon / 2.0;
         DKTopBarGlassApplySlot(left, leftPadding, 0.0, metrics.slotWidth - leftPadding - icon);
-        DKTopBarGlassPlaceCircle(left, metrics.leftCenterX, metrics.height, material);
+        DKTopBarGlassPlaceCircle(left, metrics.leftCenterX, metrics.height, material, NO);
     }
     if (right) {
         CGFloat icon = CGRectGetWidth(right.customView.bounds);
         CGFloat leftPadding = metrics.rightCenterX - icon / 2.0;
-        DKTopBarGlassApplySlot(right, leftPadding, metrics.slotWidth - leftPadding - icon, 0.0);
-        DKTopBarGlassPlaceCircle(right, metrics.rightCenterX, metrics.height, material);
+        UIView *padEntrance = DKTopBarGlassPadSearchEntrance(right.customView);
+        if (padEntrance) {
+            leftPadding = fmax(0.0, fmin(leftPadding, metrics.slotWidth - icon));
+        }
+        CGFloat rightPadding = metrics.slotWidth - leftPadding - icon;
+        DKTopBarGlassApplySlot(right, leftPadding, padEntrance ? fmax(0.0, rightPadding) : rightPadding, 0.0);
+        DKTopBarGlassPlaceCircle(right, metrics.rightCenterX, metrics.height, material, padEntrance != nil);
+        UIVisualEffectView *circle = objc_getAssociatedObject(right, &kDKTopBarGlassCircleKey);
+        UIColor *ink = material.matte ? DKVideoMatteInkColor(YES)
+            : (material.lightContent ? UIColor.blackColor : UIColor.whiteColor);
+        DKTopBarGlassUpdatePadSearch(circle.contentView, padEntrance, ink);
     }
 
     // 这一轮改了槽位时频道条 frame 还是旧值，约束变化会再来一轮布局，同一帧内收敛。
