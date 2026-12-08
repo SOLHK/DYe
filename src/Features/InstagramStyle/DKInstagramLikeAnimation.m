@@ -348,39 +348,34 @@ static __weak DKInsRepostToastView *gActiveRepostToast = nil;
 
 - (void)handleDown:(UIButton *)btn {
     if (!btn || UIAccessibilityIsReduceMotionEnabled()) return;
-    CGFloat w = CGRectGetWidth(btn.bounds);
-    // 宽胶囊按钮轻压微缩，小图标按钮轻盈微胀聚光，契合 Liquid Glass 触感反馈
-    CGFloat sx = (w > 64.0) ? 0.96 : 1.06;
-    CGFloat sy = (w > 64.0) ? 0.94 : 1.06;
-    [UIView animateWithDuration:0.14
+    // 参考 Liquid Glass (GlassButton) 克制触感反馈：统一轻压微缩与微淡，不做反向膨胀或果冻回弹。
+    [UIView animateWithDuration:0.12
                           delay:0.0
-         usingSpringWithDamping:0.68
-          initialSpringVelocity:0.35
+         usingSpringWithDamping:0.94
+          initialSpringVelocity:0.15
                         options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                      animations:^{
-        btn.transform = CGAffineTransformMakeScale(sx, sy);
+        btn.transform = CGAffineTransformMakeScale(0.96, 0.96);
+        btn.alpha = 0.78;
     } completion:nil];
 }
 
 - (void)handleCancel:(UIButton *)btn {
     if (!btn) return;
-    [UIView animateWithDuration:0.30
+    [UIView animateWithDuration:0.20
                           delay:0.0
-         usingSpringWithDamping:0.62
-          initialSpringVelocity:0.25
+         usingSpringWithDamping:0.95
+          initialSpringVelocity:0.10
                         options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                      animations:^{
         btn.transform = CGAffineTransformIdentity;
+        btn.alpha = 1.0;
     } completion:nil];
 }
 
 - (void)handleTap:(UIButton *)btn {
     if (!btn) return;
     [self handleCancel:btn];
-    if (CGRectGetWidth(btn.bounds) >= 32.0 && btn.layer.cornerRadius >= 6.0) {
-        BOOL light = (btn.traitCollection.userInterfaceStyle != UIUserInterfaceStyleDark);
-        [DKInstagramLikeAnimation playLiquidGlassSpecularSweepOnView:btn lightTheme:light];
-    }
 }
 
 @end

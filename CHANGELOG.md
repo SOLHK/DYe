@@ -1,5 +1,17 @@
 # 更新日志
 
+## 2.0.7
+
+- **1:1 像素级重构 Instagram 首页艺术体字标（`DKInstagramIconView.m`、`DKInstagramHomeFeed.m`）**：
+  - 按新版真机 Instagram 艺术体字标精确重写全部矢量贝塞尔路径，还原标志性的 `n → s` 连续手写连笔、`r → a` 平顶横折连笔以及更饱满均匀的笔画粗细与紧凑字宽，并默认移除首页字标右侧多余的 `⌄` 下拉箭头（点击字标仍可切换内容源）；
+- **INS 首页顶部滚动自然渐进模糊遮罩（`DKInstagramHomeFeed.m`）**：
+  - 将首页顶部导航栏（`+`、`Instagram` 字标、`♡`）并入内容流头部，下滑浏览时导航栏随画面自然上滚并柔和淡出，不再悬浮遮挡作品画面；
+  - 重调顶部 `DKInstagramVariableBlurView` 高度与纯光学参数（仅覆盖状态栏安全区及约 `18pt` 自然羽化尾段，`blurRadius = 11.0`，轻柔低不透明度 `tintMaxAlpha = 0.08 / 0.14`，随滚动位置平滑浮现），彻底去除大面积发白厚雾感；
+- **参考 Liquid Glass UI（`liquidglass.onemorethink.dev`）全面精简优化 SiriAI / TikTok / INS 底栏交互动画（`DKDockMotion.h`、`DKGlassTabBar.xm`、`DKInstagramDockView.m`、`DKInstagramDockHooks.xm`、`DKInstagramLikeAnimation.m`）**：
+  - 遵循「单一清晰语义、不堆叠多余动效」原则，去除底栏叠层果冻挤压形变、整栏倾斜旋转、人工透视/切变矩阵（`sublayerTransform` 透视扭曲）、图标与选中透镜漂移晃动、切栏白色斜扫光以及 SiriAI 短线静息态周期性呼吸闪烁；
+  - 将 SiriAI、TikTok、INS 三套底栏物理弹簧统一提升至近临界阻尼（`ζ = 0.94–0.97`），实现干净利落、无多余 Q 弹回弹的收放体验；
+  - 停止拦截底栏横向滑动去晃动整个胶囊，将横向滑动与轻点完整交还 iOS 26 原生 `_UILiquidLensView` 跨栏平滑滑选；同步将 `< iOS 26` 兜底切栏与按钮按压收束为克制、顺滑的高阻尼反馈。
+
 ## 2.0.6
 
 - **全面升级 Reels 与 INS 首页信息流点赞渐变红心交互动画（`DKInstagramLikeAnimation.{h,m}`、`DKInstagramLikeHooks.xm`、`DKInteractionIconHooks.xm`、`DKInstagramHomeFeed.m`）**：

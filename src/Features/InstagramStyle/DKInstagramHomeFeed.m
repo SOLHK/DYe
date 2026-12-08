@@ -1077,37 +1077,12 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
         [_refreshControl addTarget:self action:@selector(handlePullRefresh) forControlEvents:UIControlEventValueChanged];
         _tableView.refreshControl = _refreshControl;
 
-        // Stories 头部区域（大尺寸头像，无底部分隔线）
-        _headerWrapper = [[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, CGRectGetWidth(frame), 116.0)];
-        UICollectionViewFlowLayout *fl = [[UICollectionViewFlowLayout alloc] init];
-        fl.scrollDirection = UICollectionViewScrollDirectionHorizontal;
-        fl.itemSize = CGSizeMake(88.0, 110.0);
-        fl.minimumLineSpacing = 8.0;
-        fl.sectionInset = UIEdgeInsetsMake(2.0, 12.0, 4.0, 12.0);
-        _storiesView = [[UICollectionView alloc] initWithFrame:CGRectMake(0.0, 0.0, CGRectGetWidth(frame), 114.0) collectionViewLayout:fl];
-        _storiesView.backgroundColor = UIColor.clearColor;
-        _storiesView.showsHorizontalScrollIndicator = NO;
-        _storiesView.dataSource = self;
-        _storiesView.delegate = self;
-        [_storiesView registerClass:DKInsHomeStoryCell.class forCellWithReuseIdentifier:@"DKInsHomeStoryCell"];
-        [_headerWrapper addSubview:_storiesView];
+        // 顶部随内容滚动的 Header 区域（导航栏 + Stories 大头像，下滑时自然滚出屏幕，绝不悬浮遮挡画面）
+        _headerWrapper = [[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, CGRectGetWidth(frame), 158.0)];
 
-        _storiesSep = [[UIView alloc] init];
-        _storiesSep.hidden = YES;
-        [_headerWrapper addSubview:_storiesSep];
-        _tableView.tableHeaderView = _headerWrapper;
-
-        // 顶部渐进模糊 + Instagram 导航栏（矢量 + / Instagram Sans 字标 / 矢量心形 + 红点）
-        _topBlurView = [[DKInstagramVariableBlurView alloc] initWithFrame:CGRectZero];
-        _topBlurView.direction = DKInstagramBlurDirectionTopToBottom;
-        _topBlurView.blurRadius = 20.0;
-        _topBlurView.rampSpan = 0.72;
-        _topBlurView.curveExponent = 1.25;
-        [self addSubview:_topBlurView];
-
-        _navBarView = [[UIView alloc] init];
+        _navBarView = [[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, CGRectGetWidth(frame), 44.0)];
         _navBarView.backgroundColor = UIColor.clearColor;
-        [self addSubview:_navBarView];
+        [_headerWrapper addSubview:_navBarView];
 
         _plusBtn = [UIButton buttonWithType:UIButtonTypeSystem];
         [_plusBtn setImage:DKInsHomeRenderPlusIcon() forState:UIControlStateNormal];
@@ -1133,6 +1108,33 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
         _notifyDot.userInteractionEnabled = NO;
         _notifyDot.hidden = YES;
         [_notifyBtn addSubview:_notifyDot];
+
+        UICollectionViewFlowLayout *fl = [[UICollectionViewFlowLayout alloc] init];
+        fl.scrollDirection = UICollectionViewScrollDirectionHorizontal;
+        fl.itemSize = CGSizeMake(88.0, 110.0);
+        fl.minimumLineSpacing = 8.0;
+        fl.sectionInset = UIEdgeInsetsMake(2.0, 12.0, 4.0, 12.0);
+        _storiesView = [[UICollectionView alloc] initWithFrame:CGRectMake(0.0, 44.0, CGRectGetWidth(frame), 114.0) collectionViewLayout:fl];
+        _storiesView.backgroundColor = UIColor.clearColor;
+        _storiesView.showsHorizontalScrollIndicator = NO;
+        _storiesView.dataSource = self;
+        _storiesView.delegate = self;
+        [_storiesView registerClass:DKInsHomeStoryCell.class forCellWithReuseIdentifier:@"DKInsHomeStoryCell"];
+        [_headerWrapper addSubview:_storiesView];
+
+        _storiesSep = [[UIView alloc] init];
+        _storiesSep.hidden = YES;
+        [_headerWrapper addSubview:_storiesSep];
+        _tableView.tableHeaderView = _headerWrapper;
+
+        // 顶部状态栏微柔渐进光学模糊遮罩（1:1 复刻真机 INS 下滑顶部自然过渡，无悬浮按钮/文字与白雾感）
+        _topBlurView = [[DKInstagramVariableBlurView alloc] initWithFrame:CGRectZero];
+        _topBlurView.direction = DKInstagramBlurDirectionTopToBottom;
+        _topBlurView.blurRadius = 11.0;
+        _topBlurView.rampSpan = 0.86;
+        _topBlurView.curveExponent = 1.50;
+        _topBlurView.alpha = 0.0;
+        [self addSubview:_topBlurView];
 
         _spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
         _spinner.hidesWhenStopped = YES;
@@ -1189,9 +1191,9 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
     UIColor *ink = dark ? UIColor.whiteColor : [UIColor colorWithWhite:0.06 alpha:1.0];
     _titleBtn.tintColor = ink;
     if (_currentSource == DKInsHomeFeedSourceRecommend) {
-        // 1:1 复刻 Instagram Sans Headline 艺术体字标 + 右侧轻细下拉箭头 ⌄
+        // 1:1 复刻新版 Instagram 艺术体字标（无下拉箭头，点击仍可切换推荐/关注/朋友）
         [_titleBtn setAttributedTitle:nil forState:UIControlStateNormal];
-        [_titleBtn setImage:[DKInstagramIconView instagramWordmarkImageWithChevron:YES] forState:UIControlStateNormal];
+        [_titleBtn setImage:[DKInstagramIconView instagramWordmarkImageWithChevron:NO] forState:UIControlStateNormal];
         _titleBtn.imageView.contentMode = UIViewContentModeScaleAspectFit;
     } else {
         [_titleBtn setImage:nil forState:UIControlStateNormal];
@@ -1211,7 +1213,7 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
     self.backgroundColor = bg;
     _tableView.backgroundColor = bg;
     _topBlurView.tintColorOverride = bg;
-    _topBlurView.tintMaxAlpha = dark ? 0.88 : 0.92;
+    _topBlurView.tintMaxAlpha = dark ? 0.14 : 0.08;
     _plusBtn.tintColor = ink;
     _notifyBtn.tintColor = ink;
     _notifyDot.layer.borderColor = bg.CGColor;
@@ -1232,7 +1234,8 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
     if (botSafe < 1.0 && self.window) botSafe = self.window.safeAreaInsets.bottom;
 
     CGFloat navH = 44.0;
-    CGFloat topInset = topSafe + navH;
+    CGFloat headerH = navH + 114.0;
+    CGFloat topInset = topSafe;
     CGFloat botInset = botSafe + 82.0;
 
     _tableView.frame = self.bounds;
@@ -1245,20 +1248,31 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
         }
     }
 
-    if (fabs(CGRectGetWidth(_headerWrapper.frame) - w) > 0.5) {
-        _headerWrapper.frame = CGRectMake(0.0, 0.0, w, 116.0);
+    if (fabs(CGRectGetWidth(_headerWrapper.frame) - w) > 0.5 ||
+        fabs(CGRectGetHeight(_headerWrapper.frame) - headerH) > 0.5) {
+        _headerWrapper.frame = CGRectMake(0.0, 0.0, w, headerH);
         _tableView.tableHeaderView = _headerWrapper;
     }
-    _storiesView.frame = CGRectMake(0.0, 0.0, w, 114.0);
+    _navBarView.frame = CGRectMake(0.0, 0.0, w, navH);
+    _storiesView.frame = CGRectMake(0.0, navH, w, 114.0);
 
-    _topBlurView.frame = CGRectMake(0.0, 0.0, w, topInset + 14.0);
-    _navBarView.frame = CGRectMake(0.0, topSafe, w, navH);
+    _topBlurView.frame = CGRectMake(0.0, 0.0, w, topSafe + 18.0);
     _plusBtn.frame = CGRectMake(10.0, 0.0, 44.0, navH);
     _titleBtn.frame = CGRectMake(64.0, 0.0, w - 128.0, navH);
     CGFloat rightEdge = DKPrefBool(DKKeyDebugInspectorEnabled) ? (w - 98.0) : (w - 54.0);
     _notifyBtn.frame = CGRectMake(rightEdge, 0.0, 44.0, navH);
     _notifyDot.frame = CGRectMake(27.5, 9.5, 8.5, 8.5);
-    _spinner.center = CGPointMake(w * 0.5, topInset + 180.0);
+    _spinner.center = CGPointMake(w * 0.5, topSafe + navH + 180.0);
+    [self syncTopScrollMask];
+}
+
+- (void)syncTopScrollMask {
+    CGFloat topSafe = _tableView.contentInset.top;
+    CGFloat scrolled = _tableView.contentOffset.y + topSafe;
+    CGFloat blurP = fmax(0.0, fmin(1.0, scrolled / 20.0));
+    _topBlurView.alpha = blurP * blurP * (3.0 - 2.0 * blurP);
+    CGFloat navFade = fmax(0.0, fmin(1.0, scrolled / 28.0));
+    _navBarView.alpha = 1.0 - navFade * navFade * (3.0 - 2.0 * navFade);
 }
 
 #pragma mark - 真实抖音数据源接入
@@ -1802,6 +1816,12 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
         [self loadMoreIfNeeded];
     }
     return cell;
+}
+
+- (void)scrollViewDidScroll:(UIScrollView *)scrollView {
+    if (scrollView == _tableView) {
+        [self syncTopScrollMask];
+    }
 }
 
 - (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {

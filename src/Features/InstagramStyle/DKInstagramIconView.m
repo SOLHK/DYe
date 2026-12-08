@@ -636,7 +636,7 @@ static void DKInsConfigureHighFPS(CAAnimation *anim) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         UIImage *(^renderWordmark)(BOOL) = ^UIImage *(BOOL withChevron) {
-            CGSize sz = CGSizeMake(withChevron ? 132.0 : 120.0, 30.0);
+            CGSize sz = CGSizeMake(withChevron ? 134.0 : 120.0, 30.0);
             UIGraphicsImageRendererFormat *fmt = UIGraphicsImageRendererFormat.preferredFormat;
             fmt.opaque = NO;
             UIImage *im = [[[UIGraphicsImageRenderer alloc] initWithSize:sz format:fmt]
@@ -644,7 +644,12 @@ static void DKInsConfigureHighFPS(CAAnimation *anim) {
                     CGContextRef c = ctx.CGContext;
                     CGContextSetStrokeColorWithColor(c, UIColor.whiteColor.CGColor);
                     CGContextSetLineJoin(c, kCGLineJoinRound);
-                    CGFloat sw = 2.25;
+
+                    // 1:1 复刻新版 Instagram 艺术体字标（124×28 实测母版等比缩放至 116×26.2pt）
+                    CGContextSaveGState(c);
+                    CGContextTranslateCTM(c, 2.0, 2.0);
+                    CGContextScaleCTM(c, 0.935, 0.935);
+                    CGFloat sw = 2.68;
 
                     void (^strokeButtLine)(CGPoint, CGPoint) = ^(CGPoint a, CGPoint b) {
                         CGContextSetLineCap(c, kCGLineCapButt);
@@ -653,171 +658,169 @@ static void DKInsConfigureHighFPS(CAAnimation *anim) {
                         CGContextAddLineToPoint(c, b.x, b.y);
                         CGContextStrokePath(c);
                     };
-                    void (^strokeRoundPath)(UIBezierPath *, CGFloat) = ^(UIBezierPath *path, CGFloat w) {
-                        CGContextSetLineCap(c, kCGLineCapRound);
-                        CGContextSetLineWidth(c, w);
-                        CGContextAddPath(c, path.CGPath);
-                        CGContextStrokePath(c);
-                    };
+                    void (^strokePathWithCap)(UIBezierPath *, CGFloat, CGLineCap) =
+                        ^(UIBezierPath *path, CGFloat w, CGLineCap cap) {
+                            CGContextSetLineCap(c, cap);
+                            CGContextSetLineWidth(c, w);
+                            CGContextAddPath(c, path.CGPath);
+                            CGContextStrokePath(c);
+                        };
 
                     // 1. 'I'
-                    strokeButtLine(CGPointMake(4.5, 3.2), CGPointMake(4.5, 21.8));
+                    strokeButtLine(CGPointMake(1.50, 0.55), CGPointMake(1.50, 20.50));
 
-                    // 2. 'n'
-                    strokeButtLine(CGPointMake(10.0, 8.6), CGPointMake(10.0, 21.8));
-                    UIBezierPath *nArch = [UIBezierPath bezierPath];
-                    [nArch moveToPoint:CGPointMake(10.0, 13.4)];
-                    [nArch addCurveToPoint:CGPointMake(15.0, 8.9)
-                             controlPoint1:CGPointMake(10.0, 10.2)
-                             controlPoint2:CGPointMake(12.2, 8.9)];
-                    [nArch addCurveToPoint:CGPointMake(19.6, 14.0)
-                             controlPoint1:CGPointMake(17.9, 8.9)
-                             controlPoint2:CGPointMake(19.6, 10.8)];
-                    strokeRoundPath(nArch, sw);
-                    strokeButtLine(CGPointMake(19.6, 13.8), CGPointMake(19.6, 21.8));
-
-                    // 3. 's' (Instagram Sans Headline 艺术体 s)
-                    UIBezierPath *sPath = [UIBezierPath bezierPath];
-                    [sPath moveToPoint:CGPointMake(31.2, 10.8)];
-                    [sPath addCurveToPoint:CGPointMake(26.4, 9.3)
-                             controlPoint1:CGPointMake(30.4, 9.2)
-                             controlPoint2:CGPointMake(28.3, 8.8)];
-                    [sPath addCurveToPoint:CGPointMake(26.0, 13.8)
-                             controlPoint1:CGPointMake(24.0, 9.9)
-                             controlPoint2:CGPointMake(23.8, 12.6)];
-                    [sPath addCurveToPoint:CGPointMake(30.6, 15.6)
-                             controlPoint1:CGPointMake(27.6, 14.6)
-                             controlPoint2:CGPointMake(29.2, 14.8)];
-                    [sPath addCurveToPoint:CGPointMake(28.6, 21.1)
-                             controlPoint1:CGPointMake(32.7, 16.9)
-                             controlPoint2:CGPointMake(32.0, 20.6)];
-                    [sPath addCurveToPoint:CGPointMake(23.4, 19.0)
-                             controlPoint1:CGPointMake(26.2, 21.4)
-                             controlPoint2:CGPointMake(24.2, 20.4)];
-                    strokeRoundPath(sPath, sw);
+                    // 2 + 3. 'n' → 's' 标志性手写连笔（n 右腿底弧顺势右上挑入 s 顶点）
+                    strokeButtLine(CGPointMake(6.85, 6.10), CGPointMake(6.85, 20.50));
+                    UIBezierPath *nsPath = [UIBezierPath bezierPath];
+                    [nsPath moveToPoint:CGPointMake(6.85, 11.50)];
+                    [nsPath addCurveToPoint:CGPointMake(11.80, 6.95)
+                              controlPoint1:CGPointMake(6.85, 7.70)
+                              controlPoint2:CGPointMake(9.10, 6.95)];
+                    [nsPath addCurveToPoint:CGPointMake(16.55, 12.00)
+                              controlPoint1:CGPointMake(14.80, 6.95)
+                              controlPoint2:CGPointMake(16.55, 8.60)];
+                    [nsPath addLineToPoint:CGPointMake(16.55, 16.50)];
+                    [nsPath addCurveToPoint:CGPointMake(20.80, 17.20)
+                              controlPoint1:CGPointMake(16.55, 19.90)
+                              controlPoint2:CGPointMake(19.00, 20.10)];
+                    [nsPath addCurveToPoint:CGPointMake(25.60, 6.95)
+                              controlPoint1:CGPointMake(22.70, 13.90)
+                              controlPoint2:CGPointMake(24.10, 9.60)];
+                    [nsPath addCurveToPoint:CGPointMake(31.40, 15.80)
+                              controlPoint1:CGPointMake(27.70, 9.20)
+                              controlPoint2:CGPointMake(31.30, 12.60)];
+                    [nsPath addCurveToPoint:CGPointMake(27.10, 19.45)
+                              controlPoint1:CGPointMake(31.50, 18.70)
+                              controlPoint2:CGPointMake(29.40, 19.55)];
+                    [nsPath addCurveToPoint:CGPointMake(24.90, 18.90)
+                              controlPoint1:CGPointMake(26.20, 19.40)
+                              controlPoint2:CGPointMake(25.50, 19.20)];
+                    strokePathWithCap(nsPath, sw, kCGLineCapButt);
 
                     // 4. 't'
-                    strokeButtLine(CGPointMake(37.2, 4.6), CGPointMake(37.2, 17.8));
-                    UIBezierPath *tFoot = [UIBezierPath bezierPath];
-                    [tFoot moveToPoint:CGPointMake(37.2, 17.6)];
-                    [tFoot addCurveToPoint:CGPointMake(41.0, 20.8)
-                             controlPoint1:CGPointMake(37.2, 20.4)
-                             controlPoint2:CGPointMake(38.7, 21.1)];
-                    strokeRoundPath(tFoot, sw);
-                    strokeButtLine(CGPointMake(34.1, 9.3), CGPointMake(40.8, 9.3));
+                    UIBezierPath *tStem = [UIBezierPath bezierPath];
+                    [tStem moveToPoint:CGPointMake(36.70, 1.80)];
+                    [tStem addLineToPoint:CGPointMake(36.70, 16.40)];
+                    [tStem addCurveToPoint:CGPointMake(41.20, 19.35)
+                             controlPoint1:CGPointMake(36.70, 19.10)
+                             controlPoint2:CGPointMake(38.00, 19.45)];
+                    strokePathWithCap(tStem, sw, kCGLineCapButt);
+                    strokeButtLine(CGPointMake(32.30, 7.10), CGPointMake(41.10, 7.10));
 
                     // 5. 'a' (first)
                     UIBezierPath *a1 = [UIBezierPath bezierPath];
-                    [a1 moveToPoint:CGPointMake(54.2, 14.8)];
-                    [a1 addCurveToPoint:CGPointMake(49.0, 8.9)
-                          controlPoint1:CGPointMake(54.2, 10.9)
-                          controlPoint2:CGPointMake(51.9, 8.9)];
-                    [a1 addCurveToPoint:CGPointMake(43.6, 15.0)
-                          controlPoint1:CGPointMake(45.7, 8.9)
-                          controlPoint2:CGPointMake(43.6, 11.6)];
-                    [a1 addCurveToPoint:CGPointMake(49.0, 21.2)
-                          controlPoint1:CGPointMake(43.6, 18.5)
-                          controlPoint2:CGPointMake(45.7, 21.2)];
-                    [a1 addCurveToPoint:CGPointMake(54.2, 15.4)
-                          controlPoint1:CGPointMake(51.9, 21.2)
-                          controlPoint2:CGPointMake(54.2, 19.2)];
-                    strokeRoundPath(a1, sw);
-                    strokeButtLine(CGPointMake(54.2, 8.6), CGPointMake(54.2, 21.8));
+                    [a1 moveToPoint:CGPointMake(55.85, 12.50)];
+                    [a1 addCurveToPoint:CGPointMake(49.90, 6.95)
+                          controlPoint1:CGPointMake(55.85, 8.50)
+                          controlPoint2:CGPointMake(53.40, 6.95)];
+                    [a1 addCurveToPoint:CGPointMake(44.05, 13.25)
+                          controlPoint1:CGPointMake(45.90, 6.95)
+                          controlPoint2:CGPointMake(44.05, 9.50)];
+                    [a1 addCurveToPoint:CGPointMake(49.80, 19.45)
+                          controlPoint1:CGPointMake(44.05, 17.10)
+                          controlPoint2:CGPointMake(45.90, 19.45)];
+                    [a1 addCurveToPoint:CGPointMake(55.85, 13.90)
+                          controlPoint1:CGPointMake(53.40, 19.45)
+                          controlPoint2:CGPointMake(55.85, 17.60)];
+                    strokePathWithCap(a1, sw, kCGLineCapRound);
+                    strokeButtLine(CGPointMake(55.85, 6.00), CGPointMake(55.85, 20.50));
 
                     // 6. 'g'
                     UIBezierPath *gBowl = [UIBezierPath bezierPath];
-                    [gBowl moveToPoint:CGPointMake(68.8, 14.6)];
-                    [gBowl addCurveToPoint:CGPointMake(63.6, 8.9)
-                             controlPoint1:CGPointMake(68.8, 10.8)
-                             controlPoint2:CGPointMake(66.5, 8.9)];
-                    [gBowl addCurveToPoint:CGPointMake(58.2, 14.9)
-                             controlPoint1:CGPointMake(60.3, 8.9)
-                             controlPoint2:CGPointMake(58.2, 11.5)];
-                    [gBowl addCurveToPoint:CGPointMake(63.6, 20.9)
-                             controlPoint1:CGPointMake(58.2, 18.3)
-                             controlPoint2:CGPointMake(60.3, 20.9)];
-                    [gBowl addCurveToPoint:CGPointMake(68.8, 15.2)
-                             controlPoint1:CGPointMake(66.5, 20.9)
-                             controlPoint2:CGPointMake(68.8, 19.0)];
-                    strokeRoundPath(gBowl, sw);
-                    strokeButtLine(CGPointMake(68.8, 8.6), CGPointMake(68.8, 22.0));
-                    UIBezierPath *gTail = [UIBezierPath bezierPath];
-                    [gTail moveToPoint:CGPointMake(68.8, 21.6)];
-                    [gTail addCurveToPoint:CGPointMake(63.5, 27.4)
-                             controlPoint1:CGPointMake(68.8, 25.8)
-                             controlPoint2:CGPointMake(66.4, 27.4)];
-                    [gTail addCurveToPoint:CGPointMake(58.7, 24.3)
-                             controlPoint1:CGPointMake(60.8, 27.4)
-                             controlPoint2:CGPointMake(59.2, 25.9)];
-                    strokeRoundPath(gTail, sw);
+                    [gBowl moveToPoint:CGPointMake(72.45, 12.50)];
+                    [gBowl addCurveToPoint:CGPointMake(66.60, 6.95)
+                             controlPoint1:CGPointMake(72.45, 8.50)
+                             controlPoint2:CGPointMake(70.00, 6.95)];
+                    [gBowl addCurveToPoint:CGPointMake(60.75, 13.25)
+                             controlPoint1:CGPointMake(62.60, 6.95)
+                             controlPoint2:CGPointMake(60.75, 9.50)];
+                    [gBowl addCurveToPoint:CGPointMake(66.60, 19.45)
+                             controlPoint1:CGPointMake(60.75, 17.10)
+                             controlPoint2:CGPointMake(62.60, 19.45)];
+                    [gBowl addCurveToPoint:CGPointMake(72.45, 13.90)
+                             controlPoint1:CGPointMake(70.00, 19.45)
+                             controlPoint2:CGPointMake(72.45, 17.60)];
+                    strokePathWithCap(gBowl, sw, kCGLineCapRound);
+                    UIBezierPath *gDesc = [UIBezierPath bezierPath];
+                    [gDesc moveToPoint:CGPointMake(72.45, 6.00)];
+                    [gDesc addLineToPoint:CGPointMake(72.45, 21.70)];
+                    [gDesc addCurveToPoint:CGPointMake(68.10, 26.40)
+                             controlPoint1:CGPointMake(72.45, 25.10)
+                             controlPoint2:CGPointMake(70.80, 26.40)];
+                    [gDesc addCurveToPoint:CGPointMake(64.70, 23.00)
+                             controlPoint1:CGPointMake(65.60, 26.40)
+                             controlPoint2:CGPointMake(64.70, 24.90)];
+                    [gDesc addCurveToPoint:CGPointMake(65.20, 21.40)
+                             controlPoint1:CGPointMake(64.70, 22.30)
+                             controlPoint2:CGPointMake(64.90, 21.80)];
+                    strokePathWithCap(gDesc, sw, kCGLineCapButt);
 
-                    // 7. 'r' (标志性艺术体手写 r)
+                    // 7. 'r' → 'a' 标志性平顶横折连笔
                     UIBezierPath *rPath = [UIBezierPath bezierPath];
-                    [rPath moveToPoint:CGPointMake(72.9, 10.6)];
-                    [rPath addCurveToPoint:CGPointMake(75.8, 9.1)
-                             controlPoint1:CGPointMake(73.0, 9.3)
-                             controlPoint2:CGPointMake(74.0, 9.1)];
-                    [rPath addLineToPoint:CGPointMake(81.4, 9.1)];
-                    [rPath addCurveToPoint:CGPointMake(75.5, 17.4)
-                             controlPoint1:CGPointMake(79.5, 11.1)
-                             controlPoint2:CGPointMake(76.6, 14.6)];
-                    [rPath addCurveToPoint:CGPointMake(78.2, 21.1)
-                             controlPoint1:CGPointMake(74.6, 19.6)
-                             controlPoint2:CGPointMake(75.7, 21.1)];
-                    [rPath addCurveToPoint:CGPointMake(82.2, 19.1)
-                             controlPoint1:CGPointMake(80.0, 21.1)
-                             controlPoint2:CGPointMake(81.4, 20.2)];
-                    strokeRoundPath(rPath, sw);
+                    [rPath moveToPoint:CGPointMake(75.90, 7.05)];
+                    [rPath addLineToPoint:CGPointMake(82.70, 7.05)];
+                    [rPath addCurveToPoint:CGPointMake(79.20, 15.60)
+                             controlPoint1:CGPointMake(81.50, 9.70)
+                             controlPoint2:CGPointMake(79.50, 13.00)];
+                    [rPath addCurveToPoint:CGPointMake(83.40, 19.45)
+                             controlPoint1:CGPointMake(78.90, 18.20)
+                             controlPoint2:CGPointMake(80.60, 19.45)];
+                    [rPath addCurveToPoint:CGPointMake(87.40, 17.30)
+                             controlPoint1:CGPointMake(85.30, 19.35)
+                             controlPoint2:CGPointMake(86.40, 18.60)];
+                    strokePathWithCap(rPath, sw, kCGLineCapButt);
 
                     // 8. 'a' (second)
                     UIBezierPath *a2 = [UIBezierPath bezierPath];
-                    [a2 moveToPoint:CGPointMake(95.0, 14.8)];
-                    [a2 addCurveToPoint:CGPointMake(89.8, 8.9)
-                          controlPoint1:CGPointMake(95.0, 10.9)
-                          controlPoint2:CGPointMake(92.7, 8.9)];
-                    [a2 addCurveToPoint:CGPointMake(84.4, 15.0)
-                          controlPoint1:CGPointMake(86.5, 8.9)
-                          controlPoint2:CGPointMake(84.4, 11.6)];
-                    [a2 addCurveToPoint:CGPointMake(89.8, 21.2)
-                          controlPoint1:CGPointMake(84.4, 18.5)
-                          controlPoint2:CGPointMake(86.5, 21.2)];
-                    [a2 addCurveToPoint:CGPointMake(95.0, 15.4)
-                          controlPoint1:CGPointMake(92.7, 21.2)
-                          controlPoint2:CGPointMake(95.0, 19.2)];
-                    strokeRoundPath(a2, sw);
-                    strokeButtLine(CGPointMake(95.0, 8.6), CGPointMake(95.0, 21.8));
+                    [a2 moveToPoint:CGPointMake(99.00, 12.50)];
+                    [a2 addCurveToPoint:CGPointMake(93.05, 6.95)
+                          controlPoint1:CGPointMake(99.00, 8.50)
+                          controlPoint2:CGPointMake(96.55, 6.95)];
+                    [a2 addCurveToPoint:CGPointMake(87.20, 13.25)
+                          controlPoint1:CGPointMake(89.05, 6.95)
+                          controlPoint2:CGPointMake(87.20, 9.50)];
+                    [a2 addCurveToPoint:CGPointMake(92.95, 19.45)
+                          controlPoint1:CGPointMake(87.20, 17.10)
+                          controlPoint2:CGPointMake(89.05, 19.45)];
+                    [a2 addCurveToPoint:CGPointMake(99.00, 13.90)
+                          controlPoint1:CGPointMake(96.55, 19.45)
+                          controlPoint2:CGPointMake(99.00, 17.60)];
+                    strokePathWithCap(a2, sw, kCGLineCapRound);
+                    strokeButtLine(CGPointMake(99.00, 6.00), CGPointMake(99.00, 20.50));
 
                     // 9. 'm'
-                    strokeButtLine(CGPointMake(99.0, 8.6), CGPointMake(99.0, 21.8));
+                    strokeButtLine(CGPointMake(104.25, 6.00), CGPointMake(104.25, 20.50));
                     UIBezierPath *m1 = [UIBezierPath bezierPath];
-                    [m1 moveToPoint:CGPointMake(99.0, 13.2)];
-                    [m1 addCurveToPoint:CGPointMake(103.2, 8.9)
-                          controlPoint1:CGPointMake(99.0, 10.2)
-                          controlPoint2:CGPointMake(100.8, 8.9)];
-                    [m1 addCurveToPoint:CGPointMake(107.3, 14.0)
-                          controlPoint1:CGPointMake(105.7, 8.9)
-                          controlPoint2:CGPointMake(107.3, 10.8)];
-                    strokeRoundPath(m1, sw);
-                    strokeButtLine(CGPointMake(107.3, 13.8), CGPointMake(107.3, 21.8));
+                    [m1 moveToPoint:CGPointMake(104.25, 11.40)];
+                    [m1 addCurveToPoint:CGPointMake(108.95, 6.95)
+                          controlPoint1:CGPointMake(104.25, 7.70)
+                          controlPoint2:CGPointMake(106.40, 6.95)];
+                    [m1 addCurveToPoint:CGPointMake(113.45, 11.80)
+                          controlPoint1:CGPointMake(111.55, 6.95)
+                          controlPoint2:CGPointMake(113.45, 8.50)];
+                    strokePathWithCap(m1, sw, kCGLineCapRound);
+                    strokeButtLine(CGPointMake(113.45, 11.40), CGPointMake(113.45, 20.50));
 
                     UIBezierPath *m2 = [UIBezierPath bezierPath];
-                    [m2 moveToPoint:CGPointMake(107.3, 13.2)];
-                    [m2 addCurveToPoint:CGPointMake(111.5, 8.9)
-                          controlPoint1:CGPointMake(107.3, 10.2)
-                          controlPoint2:CGPointMake(109.1, 8.9)];
-                    [m2 addCurveToPoint:CGPointMake(115.6, 14.0)
-                          controlPoint1:CGPointMake(114.0, 8.9)
-                          controlPoint2:CGPointMake(115.6, 10.8)];
-                    strokeRoundPath(m2, sw);
-                    strokeButtLine(CGPointMake(115.6, 13.8), CGPointMake(115.6, 21.8));
+                    [m2 moveToPoint:CGPointMake(113.45, 11.40)];
+                    [m2 addCurveToPoint:CGPointMake(118.05, 6.95)
+                          controlPoint1:CGPointMake(113.45, 7.70)
+                          controlPoint2:CGPointMake(115.60, 6.95)];
+                    [m2 addCurveToPoint:CGPointMake(122.45, 11.80)
+                          controlPoint1:CGPointMake(120.60, 6.95)
+                          controlPoint2:CGPointMake(122.45, 8.50)];
+                    strokePathWithCap(m2, sw, kCGLineCapRound);
+                    strokeButtLine(CGPointMake(122.45, 11.40), CGPointMake(122.45, 20.50));
 
-                    // 10. 右侧轻细下拉折线箭头 '⌄'
+                    CGContextRestoreGState(c);
+
+                    // 10. 可选右侧轻细下拉折线箭头 '⌄'
                     if (withChevron) {
                         UIBezierPath *chev = [UIBezierPath bezierPath];
-                        [chev moveToPoint:CGPointMake(122.4, 13.6)];
-                        [chev addLineToPoint:CGPointMake(125.8, 17.0)];
-                        [chev addLineToPoint:CGPointMake(129.2, 13.6)];
-                        strokeRoundPath(chev, 1.55);
+                        [chev moveToPoint:CGPointMake(123.6, 12.6)];
+                        [chev addLineToPoint:CGPointMake(127.0, 16.0)];
+                        [chev addLineToPoint:CGPointMake(130.4, 12.6)];
+                        strokePathWithCap(chev, 1.55, kCGLineCapRound);
                     }
                 }];
             return [im imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];

@@ -56,83 +56,83 @@ typedef struct {
 static inline DKDockStyleParams DKDockParamsForStyle(DKDockPhysicsStyle style) {
     DKDockStyleParams p;
     if (style == DKDockPhysicsStyleSiriai) {
-        // SiriAI：细腻、舒展、低阻力丝滑悬浮（高阻尼顺滑归位，绝无生硬多轮回弹）
+        // SiriAI：平顺克制、近临界阻尼流体收放（参考 Liquid Glass 交互克制原则，消除多余回弹）
         p.maxShellX = 13.4;
         p.linearZoneX = 3.3;
         p.followRatioX = 0.65;
         p.heldOmegaX = 30.0;
-        p.heldZetaX = 0.96;
-        p.freeOmegaX = 10.6;
-        p.freeZetaX = 0.85;
+        p.heldZetaX = 0.98;
+        p.freeOmegaX = 11.0;
+        p.freeZetaX = 0.95;
         p.coastTauX = 0.064;
         p.flickGainX = 0.044;
-        p.stretchGainX = 0.058;
+        p.stretchGainX = 0.048;
         p.iconLagGainX = 0.44;
         p.pillLagGainX = 0.34;
-        p.cornerTiltMax = 0.015;
+        p.cornerTiltMax = 0.008;
         p.nearTau = 0.020;
         p.farTau = 0.064;
         p.sigmaSq = 0.22;
-        p.macroOmegaBase = 11.4;
-        p.macroZetaBase = 0.87;
+        p.macroOmegaBase = 12.0;
+        p.macroZetaBase = 0.95;
         p.shellHeldW = 32.0;
-        p.shellFreeW = 14.4;
-        p.shellFreeZ = 0.84;
+        p.shellFreeW = 15.4;
+        p.shellFreeZ = 0.95;
         p.pullScaleY = 26.0;
-        p.elasticY1 = 2.85;
-        p.elasticY2 = 0.44;
+        p.elasticY1 = 1.95;
+        p.elasticY2 = 0.22;
     } else if (style == DKDockPhysicsStyleInstagram) {
-        // INS：轻盈精准、近临界阻尼丝滑落位（克制微弹性，零橡皮筋晃动）
+        // INS：干净利落、近临界阻尼无晃动落位（去 Q 弹，一镜直达）
         p.maxShellX = 9.2;
         p.linearZoneX = 2.6;
         p.followRatioX = 0.56;
         p.heldOmegaX = 34.0;
-        p.heldZetaX = 0.96;
-        p.freeOmegaX = 16.0;
-        p.freeZetaX = 0.88;
+        p.heldZetaX = 0.98;
+        p.freeOmegaX = 17.2;
+        p.freeZetaX = 0.96;
         p.coastTauX = 0.044;
-        p.flickGainX = 0.034;
-        p.stretchGainX = 0.046;
+        p.flickGainX = 0.036;
+        p.stretchGainX = 0.040;
         p.iconLagGainX = 0.34;
         p.pillLagGainX = 0.28;
-        p.cornerTiltMax = 0.011;
+        p.cornerTiltMax = 0.006;
         p.nearTau = 0.015;
         p.farTau = 0.044;
         p.sigmaSq = 0.18;
-        p.macroOmegaBase = 13.6;
-        p.macroZetaBase = 0.90;
+        p.macroOmegaBase = 14.6;
+        p.macroZetaBase = 0.97;
         p.shellHeldW = 34.0;
-        p.shellFreeW = 15.8;
-        p.shellFreeZ = 0.88;
+        p.shellFreeW = 17.4;
+        p.shellFreeZ = 0.96;
         p.pullScaleY = 24.5;
-        p.elasticY1 = 2.65;
-        p.elasticY2 = 0.38;
+        p.elasticY1 = 1.65;
+        p.elasticY2 = 0.16;
     } else {
-        // TikTok：跟手利落、丝滑惯性衔接（平滑单次落位，不做强行果冻弹跳）
+        // TikTok：直接跟手、高阻尼干净落位（去除夸张果冻回弹与二次晃动）
         p.maxShellX = 11.8;
         p.linearZoneX = 3.0;
         p.followRatioX = 0.61;
         p.heldOmegaX = 36.0;
-        p.heldZetaX = 0.95;
-        p.freeOmegaX = 15.8;
-        p.freeZetaX = 0.84;
+        p.heldZetaX = 0.98;
+        p.freeOmegaX = 16.6;
+        p.freeZetaX = 0.94;
         p.coastTauX = 0.048;
         p.flickGainX = 0.042;
-        p.stretchGainX = 0.056;
+        p.stretchGainX = 0.046;
         p.iconLagGainX = 0.42;
         p.pillLagGainX = 0.32;
-        p.cornerTiltMax = 0.014;
+        p.cornerTiltMax = 0.008;
         p.nearTau = 0.012;
         p.farTau = 0.042;
         p.sigmaSq = 0.16;
-        p.macroOmegaBase = 13.8;
-        p.macroZetaBase = 0.86;
+        p.macroOmegaBase = 14.4;
+        p.macroZetaBase = 0.94;
         p.shellHeldW = 34.0;
-        p.shellFreeW = 15.6;
-        p.shellFreeZ = 0.84;
+        p.shellFreeW = 16.8;
+        p.shellFreeZ = 0.94;
         p.pullScaleY = 22.0;
-        p.elasticY1 = 3.20;
-        p.elasticY2 = 0.54;
+        p.elasticY1 = 2.15;
+        p.elasticY2 = 0.24;
     }
     return p;
 }
@@ -657,7 +657,7 @@ static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, 
     int siri = (m->style == DKDockPhysicsStyleSiriai) ? 1 : 0;
     double speedMix = fmin(m->releaseSpeed / 1150.0, 1.0);
     double macroW = sp.macroOmegaBase + 1.8 * speedMix;
-    double macroZ = sp.macroZetaBase - 0.020 * speedMix;
+    double macroZ = sp.macroZetaBase - 0.012 * speedMix;
     if (m->held) DKDockTrackProgress(m, elapsed, presentationTime);
     double displayTime = isfinite(presentationTime) ? presentationTime : m->sampleTime + m->sampleElapsed;
 
@@ -746,10 +746,10 @@ static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, 
             }
         }
 
-        // Y 轴弹性壳体积分（持指期柔和跟手、松手期单呼吸 Q 弹回正）
+        // Y 轴高阻尼壳体积分（紧跟手指、松手平滑无多余回弹归位）
         DKDockAdvanceAxis(&m->shell, shellGoal, m->held ? sp.shellHeldW : sp.shellFreeW,
-                          m->held ? 0.94 : sp.shellFreeZ, siri ? 56.0 : 76.0, siri ? 1500.0 : 2100.0,
-                          m->held ? contactDrive : DKDockLimit(coast * m->releaseStrain * 0.020, -16.0, 16.0), h);
+                          m->held ? 0.98 : sp.shellFreeZ, siri ? 56.0 : 76.0, siri ? 1500.0 : 2100.0,
+                          m->held ? contactDrive : DKDockLimit(coast * m->releaseStrain * 0.015, -12.0, 12.0), h);
 
         // X 轴双轴水平弹性积分（松手时靠近边界动态提升回复刚度，保证安全区域内平滑减速回弹）
         double xRatio = fmin(1.0, fabs(m->shellX.x) / fmax(1.0, sp.maxShellX));
@@ -815,16 +815,16 @@ static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, 
             *corners[c] = DKDockBlend(*corners[c], targetC, h, tauC);
         }
 
-        // 图标与选中胶囊双轴跟随滞后（柔润 Q 弹悬浮惯性，视觉层解耦、不破坏点击区域）
+        // 图标与选中胶囊阻尼跟随（高阻尼收敛，无多余振荡）
         iconGoal = m->shell.x - (siri ? 0.14 : 0.22) * f->strain;
         pillGoal = m->shell.x + (siri ? 0.14 : 0.20) * f->strain;
-        DKDockAdvanceAxis(&m->icon, iconGoal, siri ? 31.0 : 37.0, 0.88, 85.0, 2400.0, 0.0, h);
-        DKDockAdvanceAxis(&m->pill, pillGoal, siri ? 26.0 : 31.0, 0.84, 85.0, 2400.0, 0.0, h);
+        DKDockAdvanceAxis(&m->icon, iconGoal, siri ? 31.0 : 37.0, 0.95, 85.0, 2400.0, 0.0, h);
+        DKDockAdvanceAxis(&m->pill, pillGoal, siri ? 26.0 : 31.0, 0.94, 85.0, 2400.0, 0.0, h);
 
         iconXGoal = m->shellX.x - sp.iconLagGainX * m->shellX.x;
         pillXGoal = m->shellX.x + sp.pillLagGainX * f->strainX * 3.2;
-        DKDockAdvanceAxis(&m->iconX, iconXGoal, siri ? 28.0 : 35.0, 0.88, 120.0, 3200.0, 0.0, h);
-        DKDockAdvanceAxis(&m->pillX, pillXGoal, siri ? 24.0 : 30.0, 0.84, 120.0, 3200.0, 0.0, h);
+        DKDockAdvanceAxis(&m->iconX, iconXGoal, siri ? 28.0 : 35.0, 0.95, 120.0, 3200.0, 0.0, h);
+        DKDockAdvanceAxis(&m->pillX, pillXGoal, siri ? 24.0 : 30.0, 0.94, 120.0, 3200.0, 0.0, h);
 
         f->highlightX = DKDockBlend(f->highlightX, DKDockLimit(f->originX + 0.16 * f->strainX, 0.0, 1.0),
                                     h, siri ? 0.050 : 0.031);

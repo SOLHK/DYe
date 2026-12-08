@@ -338,11 +338,9 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
     CGPoint _trackAnchor;
     CGPoint _lastPoint;
     NSTimeInterval _lastTime;
-    CGFloat _velX;
     CGFloat _velY;
     BOOL _hasVel;
     BOOL _verticalEnabled;
-    BOOL _lateralActive;
     BOOL _tracking;
 }
 
@@ -358,7 +356,7 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
 - (BOOL)canBePreventedByGestureRecognizer:(UIGestureRecognizer *)other { return NO; }
 
 - (BOOL)canPreventGestureRecognizer:(UIGestureRecognizer *)other {
-    // 进入拖动（Began/Changed）后坚决接管触摸，彻底防止原生 _UITabBarPlatterView 透镜与本物理引擎互相抢触摸导致卡顿或生硬跳回！
+    // 仅在明确进入纵向拖动（Began/Changed）后接管触摸，横向滑选与轻点完全放行给原生 _UILiquidLensView。
     return (self.state == UIGestureRecognizerStateBegan || self.state == UIGestureRecognizerStateChanged);
 }
 
@@ -373,10 +371,9 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
     UITouch *t = touches.anyObject;
     _origin = _trackAnchor = _lastPoint = [t locationInView:t.window];
     _lastTime = t.timestamp;
-    _velX = _velY = 0.0;
+    _velY = 0.0;
     _hasVel = NO;
     _tracking = NO;
-    _lateralActive = NO;
     _verticalEnabled = DKInsDockMotionEnabled();
 }
 
@@ -384,20 +381,16 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
     if (!_tracking) return;
     _tracking = NO;
     gInsDirectDragActive = NO;
-    BOOL lateral = _lateralActive;
-    _lateralActive = NO;
-    if (lateral || !_verticalEnabled) {
-        // 横向微拉 / 大力左右横推：绝不能传入 cancelReturn=YES（此前会把横向释放速度砍掉 72% 导致完全无惯性回弹！）
-        // 保持当前收缩态不变，将 100% 真实横向释放速度 _velX 交给双轴物理弹簧执行 Q 弹惯性回弹！
-        DKInstagramDockEndFeedDrag2D(gInsDockCompact, _velX, lateral ? 0.0 : _velY, cancelled);
+    if (!_verticalEnabled) {
+        DKInstagramDockEndFeedDrag2D(gInsDockCompact, 0.0, _velY, YES);
         return;
     }
     DKFeedPanDecision d = DKFeedPanStep(&_pan, _lastPoint.x - _trackAnchor.x, _lastPoint.y - _trackAnchor.y,
                                         _velY, 0.0, DKInstagramDockCurrentShown(), 1);
     d = DKFeedDockEndDecision(&_pan, d, DKInstagramDockCurrentShown(), DKInsDockUsesSiriai());
-    BOOL pureCancel = cancelled || (d.action != DKFeedPanActionCommit && fabs(_velX) < 120.0);
+    BOOL pureCancel = cancelled || (d.action != DKFeedPanActionCommit);
     DKInstagramDockEndFeedDrag2D(cancelled ? _pan.startedCompact : d.targetCompact,
-                                 _velX, _velY, pureCancel);
+                                 0.0, _velY, pureCancel);
 }
 
 - (void)trackTouch:(UITouch *)t ended:(BOOL)ended {
@@ -405,35 +398,35 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
     CGPoint pt = [t locationInView:t.window];
     CGFloat rawDx = pt.x - _origin.x;
     CGFloat rawDy = pt.y - _origin.y;
-    CGFloat instVX = _velX, instVY = _velY;
+    CGFloat instVY = _velY;
     NSTimeInterval dt = t.timestamp - _lastTime;
     if (dt > 0.0004) {
-        instVX = (CGFloat)DKDockLimit((pt.x - _lastPoint.x) / dt, -2800.0, 2800.0);
         instVY = (CGFloat)DKDockLimit((pt.y - _lastPoint.y) / dt, -2500.0, 2500.0);
         if (!_hasVel) {
-            _velX = instVX;
             _velY = instVY;
             _hasVel = YES;
         } else {
             CGFloat alpha = (CGFloat)(-expm1(-dt / 0.014));
-            _velX += (instVX - _velX) * alpha;
             _velY += (instVY - _velY) * alpha;
         }
         _lastPoint = pt;
         _lastTime = t.timestamp;
     }
 
-    CGFloat travel = hypot(rawDx, rawDy);
     if (self.state == UIGestureRecognizerStatePossible) {
         if (ended) {
-            // 普通点击（手指微抖 < 2.8pt）全程不唤醒 CADisplayLink，0 干扰释放给原生 _UILiquidLensView 顺滑点击动画！
             if (_tracking) [self finishTrackingCancelled:NO];
             self.state = UIGestureRecognizerStateFailed;
             return;
         }
-        // 超过 2.8pt 进入真实拖动物理响应（避开普通轻点 1~2.5pt 手指微抖导致的点击掉帧），
-        // 左右微拉、大力左右横推与纵向/斜向拖动 100% 全程由双轴 120Hz 物理引擎丝滑承接！
-        if (!_tracking && travel >= 2.8) {
+        // 未启用纵向收放或检测到横向拖动时立即让位给原生 _UILiquidLensView 透镜滑选，不晃动整条底栏。
+        if (!_verticalEnabled || (fabs(rawDx) >= 2.4 && fabs(rawDx) >= fabs(rawDy) * 1.15)) {
+            if (_tracking) [self finishTrackingCancelled:YES];
+            self.state = UIGestureRecognizerStateFailed;
+            return;
+        }
+        if (!_tracking) {
+            if (!DKTikTokDirectPanShouldEngage(rawDx, rawDy)) return;
             BOOL caught = NO;
             DKInsDockEnsureMotionInit();
             double p0 = 0.0, sx0 = 0.0, sy0 = 0.0;
@@ -443,17 +436,12 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
             gInsDockFollowing = YES;
             gInsDirectDragActive = YES;
             _tracking = YES;
-            // 清晰轴向锁：横向位移显著大于纵向时锁定为纯横向弹性拉扯，绝不误触上下收缩抖动
-            _lateralActive = (fabs(rawDx) > fabs(rawDy) * 1.15);
-            // 从首次越过死区的当前点记作平滑起点，彻底消除 2.8pt 瞬间跳变
             _trackAnchor = caught ? pt : _origin;
-            DKDockMotionBegin2D(&gInsDockMotion, p0, sx0, sy0, gx, gy);
+            DKDockMotionBegin2D(&gInsDockMotion, p0, 0.0, sy0, gx, gy);
             DKInsDockStartDisplayLink();
-            if (_verticalEnabled && !_lateralActive) {
-                DKFeedPanReset(&_pan, gInsDockCompact, caught, DKInstagramDockCurrentShown());
-            }
+            DKFeedPanReset(&_pan, gInsDockCompact, caught, DKInstagramDockCurrentShown());
         }
-        if (_tracking && travel >= 5.5) {
+        if (_tracking && DKFeedDirectPanClaimsTouch(rawDx, rawDy)) {
             self.state = UIGestureRecognizerStateBegan;
         }
     } else if (!_tracking) {
@@ -473,18 +461,11 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
     CGFloat dx = pt.x - _trackAnchor.x;
     CGFloat dy = pt.y - _trackAnchor.y;
     double target = gInsDockCompact ? 1.0 : 0.0;
-    if (_verticalEnabled && !_lateralActive) {
-        DKFeedPanDecision d = DKFeedPanStep(&_pan, dx, dy, _velY, 0.0, DKInstagramDockCurrentShown(), 0);
-        if (d.action == DKFeedPanActionUpdate || d.action == DKFeedPanActionNone) {
-            target = DKFeedDirectMacroTarget(&_pan, d, DKInsDockUsesSiriai());
-        }
-    } else {
-        target = (double)DKInstagramDockCurrentShown();
+    DKFeedPanDecision d = DKFeedPanStep(&_pan, dx, dy, _velY, 0.0, DKInstagramDockCurrentShown(), 0);
+    if (d.action == DKFeedPanActionUpdate || d.action == DKFeedPanActionNone) {
+        target = DKFeedDirectMacroTarget(&_pan, d, DKInsDockUsesSiriai());
     }
-    // 横向拖动时柔化纵向微小杂波，确保微微左/右横拉与大力左右横推的水平形变与回弹纯净跟手
-    CGFloat feedDy = _lateralActive ? (dy * 0.25) : dy;
-    CGFloat feedVy = _lateralActive ? (instVY * 0.25) : instVY;
-    DKInstagramDockUpdateFeedDragMotion2D((CGFloat)target, dx, feedDy, instVX, feedVy, pt, t.timestamp);
+    DKInstagramDockUpdateFeedDragMotion2D((CGFloat)target, 0.0, dy, 0.0, instVY, pt, t.timestamp);
 }
 
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
@@ -507,10 +488,9 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
 - (void)reset {
     [super reset];
     _tracking = NO;
-    _lateralActive = NO;
     gInsDirectDragActive = NO;
     _hasVel = NO;
-    _velX = _velY = 0.0;
+    _velY = 0.0;
 }
 
 @end
