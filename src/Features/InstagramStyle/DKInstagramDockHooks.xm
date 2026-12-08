@@ -118,7 +118,10 @@ static void DKInsDockPublishTopIfChanged(BOOL exact) {
     CGRect capInWin = [gInsDockView convertRect:[gInsDockView capsuleFrameInSelf] toView:window];
     if (CGRectIsEmpty(capInWin)) return;
     CGFloat top = CGRectGetMinY(capInWin);
-    BOOL same = exact ? (fabs(top - gInsPublishedDockTop) < 1e-4) : (fabs(top - gInsPublishedDockTop) < 0.025);
+    // 2.0.7：运动途中按 1/3 物理像素阈值发布（@3x 下肉眼不可分辨），只在静止帧精确对齐。
+    // 原 0.025pt 阈值让弹簧尾段每一帧都触发一次进度条/文案整页同步，是收放末段偶发掉帧的主要来源。
+    CGFloat pixel = 1.0 / MAX(1.0, window.screen.scale);
+    BOOL same = exact ? (fabs(top - gInsPublishedDockTop) < 1e-4) : (fabs(top - gInsPublishedDockTop) < pixel * 0.34);
     if (same) return;
     gInsPublishedDockTop = top;
     DKProgressOffsetRefreshDock();
@@ -904,11 +907,44 @@ void DKInstagramDockReconcileIdle(BOOL hasActivePan) {
 
 #pragma mark - Hooks
 
+// 2.0.7：push 作者主页（hidesBottomBarWhenPushed）以及从主页侧滑返回时，UIKit 会把宿主底栏整个挂进
+// UINavigationTransitionView 里的来源页，跟着页面视差平移。这个容器里液态玻璃取不到背景、透镜的
+// dest-out 也会错位（用户图八：玻璃底板消失、首页图标被扣掉）。转场期间改用实色胶囊兜底，
+// 回到 UITabBarController.view 后立刻恢复原生玻璃。
+static BOOL DKInsBarIsInNavigationTransition(UIView *bar) {
+    static Class transitionCls;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        transitionCls = NSClassFromString(@"UINavigationTransitionView");
+    });
+    if (!bar.superview || !transitionCls) return NO;
+    NSUInteger depth = 0;
+    for (UIView *node = bar.superview; node && depth < 24; node = node.superview, depth++) {
+        if ([node isKindOfClass:transitionCls]) return YES;
+        if ([node isKindOfClass:UIWindow.class]) break;
+    }
+    return NO;
+}
+
+static void DKInsDockSyncTransitionFallback(AWENormalModeTabBar *bar) {
+    if (!gInsDockView) return;
+    BOOL want = DKInstagramBottomDockActive() && bar == gInsDouyinBar && DKInsBarIsInNavigationTransition(bar);
+    if (gInsDockView.transitionFallback != want) {
+        gInsDockView.transitionFallback = want;
+    }
+}
+
 %hook AWENormalModeTabBar
+
+- (void)didMoveToSuperview {
+    %orig;
+    if (self == gInsDouyinBar || !gInsDouyinBar) DKInsDockSyncTransitionFallback(self);
+}
 
 - (void)layoutSubviews {
     %orig;
     DKInsDockSyncBar(self);
+    DKInsDockSyncTransitionFallback(self);
 }
 
 - (void)didAddSubview:(UIView *)subview {

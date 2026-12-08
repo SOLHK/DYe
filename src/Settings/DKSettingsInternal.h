@@ -88,7 +88,7 @@ void DKSettingsShowTip(UIView *source, NSString *text);
 /// 弹作者信息卡片，host 用来取窗口与深浅色。
 void DKSettingsShowAuthorCard(UIView *host);
 
-/// 弹 2.0.1 正式版版本与功能更新日志卡片。
+/// 弹版本更新日志卡片：首次显示本次更新；卡片已打开时再次调用（再点一次版本号）切换为全部版本更新日志。
 void DKSettingsShowVersionCard(UIView *host);
 
 #ifdef __cplusplus

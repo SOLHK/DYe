@@ -168,6 +168,25 @@ static AWESettingItemModel *DKInsSubSwitch(NSString *key, NSString *title, NSStr
             @"未单独选择时默认进入 Instagram 首页信息流；也可自行选择直接接入抖音原生同城、关注、好友、热点、经验、团购或直播频道，无需重启即时生效。");
     });
 
+    DKSettingsRegister(DKKeyInsHomeFeedImageOnly, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyInsHomeFeedImageOnly, @"首页仅推荐图文作品",
+            @"开启后 Instagram 首页信息流只展示图文 / 图集作品，自动跳过普通视频与直播；关闭后恢复图文与视频混排。");
+        DKSettingsOnChange(item, ^{
+            DKInstagramHomeFeedRefresh();
+            [NSNotificationCenter.defaultCenter postNotificationName:@"DKInstagramHomeFeedFilterDidChange" object:nil];
+        });
+        return item;
+    });
+
+    DKSettingsRegister(DKKeyInsProfileHideNoteBubble, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyInsProfileHideNoteBubble, @"隐藏头像便签气泡",
+            @"隐藏 Instagram 风格个人主页头像左上角的「打造你的专属空间…」便签气泡，头像与其余信息保持不变。");
+        DKSettingsOnChange(item, ^{
+            DKInstagramProfileRefresh();
+        });
+        return item;
+    });
+
     DKSettingsRegister(DKKeyInsMessagesUI, ^AWESettingItemModel *{
         return DKInsSubSwitch(DKKeyInsMessagesUI, @"Instagram 消息页风格（第三栏）",
             @"在开启 Instagram风 时，将消息页改造为 Instagram Direct 风格（顶部渐进模糊、用户名下拉标题、圆角搜索胶囊、好友动态便签与极简会话列表），关闭后即时还原原生界面。");

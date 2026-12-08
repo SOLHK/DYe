@@ -839,6 +839,31 @@ static Class DKLivePreStreamContainerClass(void) {
     return cls;
 }
 
+// 2.0.7：新版抖音把直播预览容器换成了 AWELivePreStreamView（直接继承 UIView，不再是 4 层容器子类），
+// 具名槽位 controlContainer / bottomDarkWatermark / reset / prepareForPreReuse 完全同名。
+// 导出 1796707987 实证：旧钩子认不出新容器，「直播中 / 昵称 / 简介」信息块停在 y=787~862，
+// 正好压在悬浮底栏（791~874）后面。两个类共用同一套抬升逻辑。
+static Class DKLivePreStreamViewClass(void) {
+    static Class cls;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        cls = NSClassFromString(@"AWELivePreStreamView");
+        if (cls && (![cls instancesRespondToSelector:@selector(controlContainer)]
+                    || ![cls instancesRespondToSelector:@selector(bottomDarkWatermark)])) {
+            cls = Nil;
+        }
+    });
+    return cls;
+}
+
+static BOOL DKIsLivePreStreamContainer(UIView *view) {
+    if (!view) return NO;
+    Class legacy = DKLivePreStreamContainerClass();
+    if (legacy && [view isKindOfClass:legacy]) return YES;
+    Class modern = DKLivePreStreamViewClass();
+    return modern && [view isKindOfClass:modern];
+}
+
 // 同步跑了几次、首次接管了几个槽位。两个数分开记：只记接管数时，「钩子没被调用」与
 // 「调用了但位移还算不出来」是同一个 0，分不出该往哪边查。
 static NSUInteger gLiftRuns = 0;
@@ -1011,12 +1036,11 @@ static void DKSyncLiveChrome(AWELivePreStream4LayerContainerView *container) {
 }
 
 static AWELivePreStream4LayerContainerView *DKLiveContainerInController(UIViewController *controller) {
-    Class containerCls = DKLivePreStreamContainerClass();
     UIView *root = controller.viewIfLoaded;
-    if (!containerCls || !root) return nil;
-    if ([root isKindOfClass:containerCls]) return (AWELivePreStream4LayerContainerView *)root;
+    if (!root) return nil;
+    if (DKIsLivePreStreamContainer(root)) return (AWELivePreStream4LayerContainerView *)root;
     for (UIView *sub in root.subviews) {
-        if ([sub isKindOfClass:containerCls]) return (AWELivePreStream4LayerContainerView *)sub;
+        if (DKIsLivePreStreamContainer(sub)) return (AWELivePreStream4LayerContainerView *)sub;
     }
     return nil;
 }
@@ -1043,8 +1067,7 @@ static NSString *DKLiveLiftDesc(UIView *target, UIView *contentView) {
 }
 
 NSString *DKLiveChromeStats(UIView *view) {
-    Class containerCls = DKLivePreStreamContainerClass();
-    if (!containerCls || ![view isKindOfClass:containerCls]) return @"  (不是 4 层容器)\n";
+    if (!DKIsLivePreStreamContainer(view)) return @"  (不是 4 层容器)\n";
 
     AWELivePreStream4LayerContainerView *container =
         (AWELivePreStream4LayerContainerView *)view;
@@ -1099,6 +1122,63 @@ NSString *DKLiveChromeStats(UIView *view) {
     }
 }
 
+%end
+
+// 新版直播预览容器 AWELivePreStreamView：与旧 4 层容器同一套生命周期触发点。
+@interface DKLivePreStreamViewHost : UIView
+@end
+
+%group DKLivePreStreamViewHooks
+%hook DKLivePreStreamViewHost
+
+- (void)didMoveToSuperview {
+    %orig;
+    UIView *view = (UIView *)self;
+    if (view.superview && CGRectGetHeight(view.bounds) > 0.0) {
+        DKSyncLiveChrome((AWELivePreStream4LayerContainerView *)view);
+    }
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    AWELivePreStream4LayerContainerView *container = (AWELivePreStream4LayerContainerView *)self;
+    if (((UIView *)self).window) DKSyncLiveChrome(container);
+    DKLiveSyncDecoration(container);
+}
+
+- (void)didAddSubview:(UIView *)subview {
+    %orig;
+    AWELivePreStream4LayerContainerView *container = (AWELivePreStream4LayerContainerView *)self;
+    UIView *view = (UIView *)self;
+    if (view.window && CGRectGetHeight(view.bounds) > 0.0 && !gLiveChromeSyncing) {
+        if (subview == container.controlContainer || subview == container.bottomDarkWatermark) {
+            DKSyncLiveChrome(container);
+        }
+        if (subview == container.bottomDarkWatermark) DKLiveSyncDecoration(container);
+    }
+}
+
+- (void)layoutSubviews {
+    %orig;
+    AWELivePreStream4LayerContainerView *container = (AWELivePreStream4LayerContainerView *)self;
+    DKSyncLiveChrome(container);
+    if (((UIView *)self).window && !objc_getAssociatedObject(self, &kDKLiveDecorationSuspendedKey)
+        && [gDKLiveDecorations objectForKey:container] != container.bottomDarkWatermark) {
+        DKLiveSyncDecoration(container);
+    }
+}
+
+- (void)reset {
+    %orig;
+    if (((UIView *)self).window) DKSyncLiveChrome((AWELivePreStream4LayerContainerView *)self);
+}
+
+- (void)prepareForPreReuse {
+    DKLiveSuspendDecoration((AWELivePreStream4LayerContainerView *)self, YES);
+    %orig;
+}
+
+%end
 %end
 
 %group DKLiveControlBoundsHooks
@@ -1213,6 +1293,13 @@ void DKVideoPageChromeRefresh(void) {
         && [containerCls instancesRespondToSelector:@selector(prepareForPreReuse)]
         && [containerCls instancesRespondToSelector:@selector(streamPlayerPlay:)]) {
         %init(DKLiveContainerLifecycleHooks);
+    }
+    Class modernLiveCls = DKLivePreStreamViewClass();
+    if (modernLiveCls && modernLiveCls != containerCls
+        && (!containerCls || ![modernLiveCls isSubclassOfClass:containerCls])
+        && [modernLiveCls instancesRespondToSelector:@selector(reset)]
+        && [modernLiveCls instancesRespondToSelector:@selector(prepareForPreReuse)]) {
+        %init(DKLivePreStreamViewHooks, DKLivePreStreamViewHost = modernLiveCls);
     }
     Class liveVCCls = NSClassFromString(@"AWELiveNewPreStreamViewController");
     if ([liveVCCls instancesRespondToSelector:@selector(setBottomContainerOffset:)]

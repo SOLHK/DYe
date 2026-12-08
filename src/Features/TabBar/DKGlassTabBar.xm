@@ -697,20 +697,36 @@ NSString *DKGlassPlatterGlassStatus(void) {
 // 玻璃材质归染色管——Clear 对 override 不敏感，实测给 platter 加 override 深色后中位亮度
 // 157.9，等于没压暗；换成染色黑 30% 才是 99.8。
 static UIUserInterfaceStyle gGlassStyle = UIUserInterfaceStyleUnspecified;
+// 2.0.7：材质实际下发的档位。「模糊玻璃」（Regular）不再跟场景 trait 走，而跟底色极性 gInkStyle 走：
+// 浅色模式下首页是黑视频、图标是白色，若材质仍跟系统浅色就会是一块白雾压白图标，几乎读不出来。
+// 暗底页 → 深色磨砂 + 白图标（与旧版 DYKiller 的黑色模糊一致）；亮底页 → 浅色磨砂 + 黑图标。
+// 清透 / 柔性粉雾 / 粉雾玻璃均有自己的染色口径，维持场景 trait。
+static UIUserInterfaceStyle gGlassMaterialStyle = UIUserInterfaceStyleUnspecified;
+
+static UIUserInterfaceStyle DKGlassMaterialStyleFor(UIUserInterfaceStyle sceneStyle) {
+    if (DKGlassTabBarUsesClear() || DKGlassTabBarUsesMatte() || DKGlassTabBarUsesPinkMistGlass()) {
+        return sceneStyle;
+    }
+    if (gInkStyle != UIUserInterfaceStyleUnspecified) return gInkStyle;
+    return sceneStyle;
+}
 
 static void DKGlassApplyStyle(UIUserInterfaceStyle style) API_AVAILABLE(ios(26.0)) {
-    if (style == UIUserInterfaceStyleUnspecified || style == gGlassStyle) return;
+    if (style == UIUserInterfaceStyleUnspecified) return;
+    UIUserInterfaceStyle material = DKGlassMaterialStyleFor(style);
+    if (style == gGlassStyle && material == gGlassMaterialStyle) return;
     gGlassStyle = style;
+    gGlassMaterialStyle = material;
 
-    if (gBar) gBar.overrideUserInterfaceStyle = style;
+    if (gBar) gBar.overrideUserInterfaceStyle = material;
     if (gPlusKey) {
         BOOL matte = DKGlassTabBarUsesMatte();
         BOOL pinkMist = DKGlassTabBarUsesPinkMistGlass();
         BOOL lightBackdrop = (gInkStyle != UIUserInterfaceStyleUnspecified)
             ? (gInkStyle == UIUserInterfaceStyleLight)
             : (style == UIUserInterfaceStyleLight);
-        gPlusKey.overrideUserInterfaceStyle = matte ? UIUserInterfaceStyleLight : style;
-        gPlusKey.effect = matte ? nil : DKGlassMakeGlassEffect(style, YES);
+        gPlusKey.overrideUserInterfaceStyle = matte ? UIUserInterfaceStyleLight : material;
+        gPlusKey.effect = matte ? nil : DKGlassMakeGlassEffect(material, YES);
         DKGlassSyncPlusMatteBackdrop(gPlusKey.contentView, matte);
         DKGlassSyncPlusPinkMistBackdrop(gPlusKey.contentView, pinkMist, lightBackdrop);
     }
@@ -919,6 +935,10 @@ static void DKGlassApplyInk(UIUserInterfaceStyle style) {
     gInkApplyCount++;
     DKGlassApplyItemImages();
     DKGlassSyncPlusInk();
+    // 模糊玻璃的材质档跟底色极性走（见 DKGlassMaterialStyleFor），极性变了顺手重写一次。
+    if (@available(iOS 26.0, *)) {
+        if (gGlassStyle != UIUserInterfaceStyleUnspecified) DKGlassApplyStyle(gGlassStyle);
+    }
     if (gPlusKey && DKGlassTabBarUsesPinkMistGlass()) {
         DKGlassSyncPlusPinkMistBackdrop(gPlusKey.contentView, YES, style == UIUserInterfaceStyleLight);
     }
@@ -2909,6 +2929,7 @@ static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, BOOL restoreNative) 
     // 重新开启时材质要能重新装上；platter 玻璃的记录挂在 platter 上，随新底栏一起重建。
     // 探测结果不复位，那是设备能力，一次为准。
     gGlassStyle = UIUserInterfaceStyleUnspecified;
+    gGlassMaterialStyle = UIUserInterfaceStyleUnspecified;
     gInkStyle = UIUserInterfaceStyleUnspecified;
     gInkHostColor = nil;
     gPlusIconInkStyle = UIUserInterfaceStyleUnspecified;
@@ -3808,6 +3829,7 @@ UIView *DKGlassTabBarCollapsedHitView(void) {
                     // 材质变了但深浅色没变，DKGlassApplyStyle 会因档位相同而空转；
                     // 复位它，让拍摄圆键与底板效果都跟着重建。
                     gGlassStyle = UIUserInterfaceStyleUnspecified;
+                    gGlassMaterialStyle = UIUserInterfaceStyleUnspecified;
                     DKGlassUpdate(bar);
                 }
             });

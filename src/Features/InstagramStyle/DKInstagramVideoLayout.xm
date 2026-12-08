@@ -375,11 +375,13 @@ static id DKInsVidSafeValue(id obj, NSString *key) {
         [_mirrorContainer addSubview:_portalView];
 
         // 顶层纯光学渐进模糊：顶部 0px（C2 零导数起雾，无上边界线）→ 跨过 vidH 处 18~20px 抹平镜像折线 → 底栏背后 26px 柔光
+        // 2.0.7：对齐 Instagram Reels——模糊只在文案与进度条下方起雾，强度减淡（半径 26→15），
+        // 曲线更缓（指数 1.62）、爬坡更长，让视频底缘到底栏背后是一段自然的薄雾而不是一块模糊带。
         _variableBlurView = [[DKInstagramVariableBlurView alloc] initWithFrame:CGRectZero];
         _variableBlurView.direction = DKInstagramBlurDirectionBottomToTop;
-        _variableBlurView.blurRadius = 26.0;
-        _variableBlurView.curveExponent = 1.38;
-        _variableBlurView.rampSpan = 0.68;
+        _variableBlurView.blurRadius = 15.0;
+        _variableBlurView.curveExponent = 1.62;
+        _variableBlurView.rampSpan = 0.78;
         _variableBlurView.hidden = YES;
         [self addSubview:_variableBlurView];
     }
@@ -462,7 +464,8 @@ static id DKInsVidSafeValue(id obj, NSString *key) {
 
     // 2. 顶层原生渐进模糊覆盖完整 [vidH - overlap .. hostH]，跨过 vidH 丝滑过渡至底栏全柔焦。
     if (_liveBlurActive && overlap > 4.0) {
-        CGFloat rampSpan = fmax(0.35, fmin(0.92, (overlap + MIN(28.0, barH * 0.36)) / h));
+        // 爬坡覆盖「折缝上方的少量重叠 + 底栏区 70%」，顶部起点零导数，文案底边处几乎不模糊。
+        CGFloat rampSpan = fmax(0.55, fmin(0.92, (overlap + barH * 0.70) / h));
         _variableBlurView.rampSpan = rampSpan;
         _variableBlurView.frame = self.bounds;
         _variableBlurView.hidden = NO;
@@ -800,7 +803,10 @@ static UIColor *DKInsPlayerFallbackColorForVideoVC(AWEPlayVideoViewController *v
 }
 
 static void DKInsApplyBottomMaskGeometry(DKInsBottomBlurMaskView *mask, CGFloat hostW, CGFloat vidH, CGFloat barH, BOOL liveBlur) {
-    CGFloat overlap = liveBlur ? 92.0 : 0.0;
+    // 2.0.7：重叠区由 92pt 收窄到 12pt。旧值会把模糊一直拉到作者名/文案上方（用户图七），
+    // Instagram 的做法是只在进度条以下起雾，文案及以上保持清晰。镜像折线处像素上下对称，
+    // 12pt 的零导数爬坡足以抹平，不再需要大范围重叠。
+    CGFloat overlap = liveBlur ? 12.0 : 0.0;
     mask.liveBlurActive = liveBlur;
     mask.overlapHeight = overlap;
     CGRect targetFrame = CGRectMake(0.0, MAX(0.0, vidH - overlap), hostW, barH + overlap);

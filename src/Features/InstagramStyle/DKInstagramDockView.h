@@ -56,6 +56,10 @@
 /// 静止态胶囊在自身坐标系中的基准矩形（用于双轴受力触点归一化）。
 - (CGRect)restCapsuleFrame;
 
+/// 2.0.7：push/pop 转场（宿主底栏被 UIKit 挪进转场视图随页面平移）期间改用不依赖背景采样的
+/// 实色胶囊 + 普通图标按钮渲染，避免液态玻璃与透镜在转场容器里失效导致底栏「缺失」。
+@property (nonatomic, assign) BOOL transitionFallback;
+
 @end
 
 #endif /* DKInstagramDockView_h */

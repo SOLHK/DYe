@@ -188,11 +188,6 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
             ]),
             DKRow(DKKeyShareMenu, @"ic_share_outlined"),
         ]),
-        DKSection(@"长按菜单", @[
-            DKRow(DKKeyFeedMenuNoPanel, @"ic_eyeslash_outlined_20"),
-            DKRow(DKKeyFeedMenu, @"ic_video_outlined_20"),
-            DKRow(DKKeyCommentMenu, @"ic_comment_outlined_20"),
-        ]),
         DKSection(@"朋友页", @[
             DKPage(@"朋友页精简", @"ic_user_outlined_20", @[
                 DKSection(@"顶栏", @[
@@ -289,9 +284,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
         ]),
     ]);
 
-    DKSettingsPage *appearance = DKPage(@"外观定制", @"ic_magic_outlined_20", @[
-        DKSection(@"界面风格", @[
-            DKNotedPage(@"Instagram风", @"ic_magic_outlined_20", nil,
+    DKSettingsPage *insStyle = DKNotedPage(@"Instagram 风格", @"ic_magic_outlined_20", nil,
                         @"选择「Instagram风」即可将刷视频界面全面切换为 Instagram Reels 风格并接入真实原生功能；下方各项功能默认全部开启，可按需单独开启或关闭。切回「原生」后立即无损还原，不影响右上角日志抓取工具与原有功能。", @[
                 DKSection(@"刷视频界面风格", @[
                     DKRow(DKKeyFeedStyleMode, @"ic_magic_outlined_20"),
@@ -320,8 +313,10 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                 ]),
                 DKSectionWithFooter(@"Instagram 全页风格（首页 / 消息 / 我的 / 点赞动效）", @"仅在上方选择「Instagram风」后生效，切回「原生」即刻无损恢复抖音原貌。", @[
                     DKRow(DKKeyInsHomeFeed, @"ic_module_outlined_20"),
+                    DKRow(DKKeyInsHomeFeedImageOnly, @"ic_image_outlined_20"),
                     DKRow(DKKeyInsMessagesUI, @"ic_msg_outlined_20"),
                     DKRow(DKKeyInsProfileUI, @"ic_personcircleclean_outlined_20"),
+                    DKRow(DKKeyInsProfileHideNoteBubble, @"ic_eyeslash_outlined_20"),
                     DKRow(DKKeyInsLikeAnimation, @"ic_msgheart_outlined_20"),
                 ]),
                 DKSectionWithFooter(@"底部五栏导航", @"液态玻璃五栏纯图标导航（Home / Reels / Direct / 上下文搜索 / Profile）。底栏首页按钮可自由选择默认 Instagram 首页或接入抖音原生同城/关注/好友/热点/经验/团购/直播；底栏无底色支持关闭、始终无底色与跟随系统三档切换。", @[
@@ -334,8 +329,9 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyPlayerMuteButtonEnabled, @"ic_bellslash_outlined"),
                     DKRow(DKKeyPlayerMuteRemember, @"ic_clock_outlined_20"),
                 ]),
-            ]),
-        ]),
+            ]);
+
+    DKSettingsPage *dock = DKPage(@"底栏与 Dock", @"ic_module_outlined_20", @[
         DKSectionWithFooter(@"Dock 栏尺寸与物理", @"控制底部 Dock 栏物理引擎以及整体大小、长度（宽）与高度（高）百分比调节（10%–250%），Instagram 风格、悬浮液态玻璃与抖音原生底栏均生效。", @[
             DKRow(DKKeyDockPhysicsDisabled, @"ic_switch_outlined"),
             DKRow(DKKeyDockScalePercent, @"ic_zoomout_outlined_20"),
@@ -366,7 +362,10 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
             ]),
             DKRow(DKKeyTabBarDisableHaptic, @"ic_bellslash_outlined"),
         ]),
-        DKSection(@"视频播放", @[
+    ]);
+
+    DKSettingsPage *playbackLook = DKPage(@"播放页外观", @"ic_squaresplit_outlined_20", @[
+        DKSectionWithFooter(@"弹幕与互动", @"弹幕颜色、右侧互动按钮与左下角昵称文案的透明度、缩放、位置与图标。", @[
             DKNotedPage(@"弹幕改色", @"ic_comment_outlined_20", nil,
                         @"调整视频滚动弹幕的文字颜色，保留原有内容、速度与显示开关。置灰的设置会保留存值，切回对应模式后继续使用。", @[
                 DKSection(@"总开关", @[
@@ -434,6 +433,8 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyInfoOffset, @"ic_doublearrowup_outlined_20"),
                 ]),
             ]),
+        ]),
+        DKSectionWithFooter(@"位置微调", @"手动上移进度条、图片指示器与底部相关栏目，避免与 Dock 或文案重叠。", @[
             DKRow(DKKeyProgressOffset, @"ic_doublearrowup_outlined_20"),
             DKRow(DKKeyStoryIndicatorOffset, @"ic_doublearrowup_outlined_20"),
             DKRow(DKKeyRelatedBarOffset, @"ic_doublearrowup_outlined_20"),
@@ -505,7 +506,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
         ]),
     ]];
 
-    DKSettingsPage *enhance = DKPage(@"功能增强", @"ic_squaresplit_outlined_20", @[
+    DKSettingsPage *enhance = DKPage(@"播放与画质", @"ic_video_outlined_20", @[
         DKSection(@"显示与流畅度", @[
             DKRow(DKKeyGlobalHighRefreshRate, @"ic_switch_outlined"),
         ]),
@@ -565,11 +566,19 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                 ]),
             ]),
         ]),
+    ]);
+
+    DKSettingsPage *gestures = DKPage(@"手势与交互", @"ic_switch_outlined", @[
         DKSection(@"手势", @[
             DKRow(DKKeyDoubleTapOpenComment, @"ic_comment_outlined_20"),
             DKRow(DKKeyLongPressCopyNickname, @"ic_user_outlined_20"),
             DKRow(DKKeyLongPressCopyDescription, @"ic_text_outlined_20"),
             DKRow(DKKeyLeftSwipeProfileDefaultWorks, @"ic_personcircleclean_outlined_20"),
+        ]),
+        DKSection(@"长按菜单", @[
+            DKRow(DKKeyFeedMenuNoPanel, @"ic_eyeslash_outlined_20"),
+            DKRow(DKKeyFeedMenu, @"ic_video_outlined_20"),
+            DKRow(DKKeyCommentMenu, @"ic_comment_outlined_20"),
         ]),
         DKSection(@"评论区", @[
             DKRow(DKKeyCommentCopyWithoutName, @"ic_text_outlined_20"),
@@ -660,9 +669,11 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                                                              action:DKSettingsLinkAuthor];
 
     return @[
-        DKSection(@"功能", @[ interface, appearance, glass, enhance, media, filter ]),
-        [[DKSettingsSection alloc] initWithHeader:@"Dye" footer:kDKDisclaimer
-                                             rows:@[ tools, backup, version, author ]],
+        DKSection(@"风格与外观", @[ insStyle, glass, dock, playbackLook ]),
+        DKSection(@"播放与内容", @[ enhance, filter, interface, gestures ]),
+        DKSection(@"保存与数据", @[ media, backup, tools ]),
+        [[DKSettingsSection alloc] initWithHeader:@"关于" footer:kDKDisclaimer
+                                             rows:@[ version, author ]],
     ];
 }
 
@@ -671,6 +682,49 @@ NSArray<DKSettingsSection *> *DKSettingsLayoutMain(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{ main = DKBuildMain(); });
     return main;
+}
+
+static void DKCollectCategory(NSArray *sections, NSInteger category, NSMutableDictionary<NSString *, NSNumber *> *out,
+                              NSUInteger depth) {
+    if (depth > 8) return;
+    for (DKSettingsSection *section in sections) {
+        for (id row in section.rows) {
+            NSString *identifier = nil;
+            if ([row isKindOfClass:DKSettingsRow.class]) identifier = ((DKSettingsRow *)row).key;
+            else if ([row isKindOfClass:DKSettingsPage.class]) identifier = ((DKSettingsPage *)row).identifier;
+            else if ([row isKindOfClass:DKSettingsLink.class]) identifier = ((DKSettingsLink *)row).title;
+            if (identifier.length && !out[identifier]) out[identifier] = @(category);
+            if ([row isKindOfClass:DKSettingsPage.class]) {
+                DKCollectCategory(((DKSettingsPage *)row).sections, category, out, depth + 1);
+            }
+        }
+    }
+}
+
+NSInteger DKSettingsLayoutCategoryIndex(NSString *identifier) {
+    static NSDictionary<NSString *, NSNumber *> *map;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableDictionary<NSString *, NSNumber *> *table = [NSMutableDictionary dictionary];
+        NSInteger category = 0;
+        // 一级页上每个入口（子页 / 动作）各算一个分类，子页里的全部行继承它的分类色。
+        for (DKSettingsSection *section in DKSettingsLayoutMain()) {
+            for (id row in section.rows) {
+                NSString *identifier = nil;
+                if ([row isKindOfClass:DKSettingsRow.class]) identifier = ((DKSettingsRow *)row).key;
+                else if ([row isKindOfClass:DKSettingsPage.class]) identifier = ((DKSettingsPage *)row).identifier;
+                else if ([row isKindOfClass:DKSettingsLink.class]) identifier = ((DKSettingsLink *)row).title;
+                if (identifier.length) table[identifier] = @(category);
+                if ([row isKindOfClass:DKSettingsPage.class]) {
+                    DKCollectCategory(((DKSettingsPage *)row).sections, category, table, 0);
+                }
+                category++;
+            }
+        }
+        map = [table copy];
+    });
+    NSNumber *value = identifier ? map[identifier] : nil;
+    return value ? value.integerValue : -1;
 }
 
 // 布局表里的每一行设置：键、所在子页标题、图标，按页面从上到下。
@@ -810,6 +864,8 @@ NSArray<NSString *> *DKSettingsLayoutRequires(NSString *key) {
             DKKeyInsMessagesUI: @[ DKKeyFeedStyleMode ],
             DKKeyInsProfileUI: @[ DKKeyFeedStyleMode ],
             DKKeyInsLikeAnimation: @[ DKKeyFeedStyleMode ],
+            DKKeyInsHomeFeedImageOnly: @[ DKKeyFeedStyleMode ],
+            DKKeyInsProfileHideNoteBubble: @[ DKKeyFeedStyleMode ],
         };
     });
     return (key ? requires[key] : nil) ?: @[];

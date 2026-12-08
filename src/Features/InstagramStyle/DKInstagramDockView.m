@@ -148,6 +148,7 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     BOOL _hideSiriaiLine;
     BOOL _usesLiquidGlass;
     BOOL _materialInitialized;
+    UIView *_transitionBacking;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -363,7 +364,7 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
         _nativeTabBarReady = NO;
     }
 
-    if (_nativeTabBarReady) {
+    if (_nativeTabBarReady && !_transitionFallback) {
         if (!_capsuleContainer.hidden) _capsuleContainer.hidden = YES;
         if (_nativeTabBar.hidden) _nativeTabBar.hidden = NO;
         if (_directBadgeLabel.superview != _nativeTabBar) {
@@ -371,10 +372,72 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
         }
     } else {
         if (_capsuleContainer.hidden) _capsuleContainer.hidden = NO;
+        if (_transitionFallback && _nativeTabBar && !_nativeTabBar.hidden) _nativeTabBar.hidden = YES;
         if (_directBadgeLabel.superview != _capsuleContainer) {
             [_capsuleContainer addSubview:_directBadgeLabel];
         }
     }
+}
+
+#pragma mark - 转场实色兜底
+
+- (void)setTransitionFallback:(BOOL)transitionFallback {
+    if (_transitionFallback == transitionFallback) return;
+    _transitionFallback = transitionFallback;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [UIView performWithoutAnimation:^{
+        if (transitionFallback) {
+            CGRect rest = [self restCapsuleFrame];
+            if (!self->_transitionBacking) {
+                UIView *backing = [[UIView alloc] init];
+                backing.userInteractionEnabled = NO;
+                backing.layer.cornerCurve = kCACornerCurveContinuous;
+                self->_transitionBacking = backing;
+            }
+            if (self->_transitionBacking.superview != self->_capsuleContainer) {
+                [self->_capsuleContainer insertSubview:self->_transitionBacking atIndex:0];
+            }
+            self->_capsuleContainer.transform = CGAffineTransformIdentity;
+            if (!CGRectIsEmpty(rest)) {
+                self->_capsuleContainer.bounds = CGRectMake(0.0, 0.0, rest.size.width, rest.size.height);
+                self->_capsuleContainer.center = CGPointMake(CGRectGetMidX(rest), CGRectGetMidY(rest));
+            }
+            self->_capsuleContainer.alpha = 1.0;
+            self->_capsuleContainer.hidden = NO;
+            self->_capsuleContainer.userInteractionEnabled = NO;
+            CGRect bounds = self->_capsuleContainer.bounds;
+            self->_transitionBacking.frame = bounds;
+            self->_transitionBacking.layer.cornerRadius = CGRectGetHeight(bounds) * 0.5;
+            BOOL light = self->_lightAppearance;
+            self->_transitionBacking.backgroundColor = light
+                ? [UIColor colorWithWhite:0.97 alpha:0.94]
+                : [UIColor colorWithRed:28.0 / 255.0 green:28.0 / 255.0 blue:30.0 / 255.0 alpha:0.92];
+            self->_transitionBacking.layer.borderWidth = 0.5;
+            self->_transitionBacking.layer.borderColor = light
+                ? [UIColor colorWithWhite:0.0 alpha:0.06].CGColor
+                : [UIColor colorWithWhite:1.0 alpha:0.12].CGColor;
+            self->_transitionBacking.hidden = NO;
+            self->_glassView.hidden = YES;
+            for (UIButton *btn in self->_buttons) {
+                btn.imageView.layer.sublayerTransform = CATransform3DIdentity;
+                btn.alpha = 1.0;
+            }
+            if (self->_nativeTabBar) self->_nativeTabBar.hidden = YES;
+            if (self->_directBadgeLabel.superview != self->_capsuleContainer) {
+                [self->_capsuleContainer addSubview:self->_directBadgeLabel];
+            }
+        } else {
+            self->_transitionBacking.hidden = YES;
+            self->_glassView.hidden = NO;
+            self->_capsuleContainer.userInteractionEnabled = YES;
+            self->_atRestApplied = NO;
+            self->_lastLaidOutBounds = CGRectZero;
+            [self syncNativePlatterAndButtons];
+        }
+    }];
+    [CATransaction commit];
+    [self setNeedsLayout];
 }
 
 - (void)applyGlassMaterialAnimated:(BOOL)animated {
@@ -676,6 +739,10 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
         _capsuleContainer.layer.cornerRadius = rest.size.height * 0.5;
 
         _glassView.frame = _capsuleContainer.bounds;
+        if (_transitionBacking) {
+            _transitionBacking.frame = _capsuleContainer.bounds;
+            _transitionBacking.layer.cornerRadius = rest.size.height * 0.5;
+        }
         if (!_usesLiquidGlass) {
             _glassView.layer.cornerRadius = rest.size.height * 0.5;
             _glassView.layer.masksToBounds = YES;

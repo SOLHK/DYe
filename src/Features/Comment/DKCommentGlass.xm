@@ -181,7 +181,23 @@ static BOOL DKColorsEqual(UIColor *lhs, UIColor *rhs) {
     return lhs == rhs || [lhs isEqual:rhs];
 }
 
+static BOOL DKCommentGlassUsesClearMaterial(void);
+
+// 2.0.7：非 INS 风格的「模糊玻璃」（Regular）固定走深色磨砂。评论面板永远压在视频上，
+// 浅色模式下跟随场景 trait 会得到一块灰白雾，抖音的灰色昵称/时间/图标在上面几乎读不出来；
+// 深色磨砂配合下方的暗色反色（白字白图标），与旧版 DYKiller 的黑色模糊观感一致。
+// 清透玻璃仍按场景 trait 染色；INS 风格有自己的配色，不受影响。
+static BOOL DKCommentGlassForcesDarkBlur(void) {
+    return !DKCommentGlassUsesClearMaterial() && !DKInstagramStyleEnabled();
+}
+
+static UIUserInterfaceStyle DKCommentResolvedStyle(UIUserInterfaceStyle sceneStyle) {
+    if (DKCommentGlassForcesDarkBlur()) return UIUserInterfaceStyleDark;
+    return sceneStyle;
+}
+
 static UIUserInterfaceStyle DKGlassStyleForView(UIView *view) {
+    if (DKCommentGlassForcesDarkBlur()) return UIUserInterfaceStyleDark;
     UIUserInterfaceStyle style = view.window.windowScene.traitCollection.userInterfaceStyle;
     if (style == UIUserInterfaceStyleUnspecified) style = gGlassStyle;
     if (style == UIUserInterfaceStyleUnspecified) style = view.traitCollection.userInterfaceStyle;
@@ -281,6 +297,7 @@ static BOOL DKGlassNeedsAppearance(UIVisualEffectView *glass, BOOL clear, UIUser
 // 外观切换只改 overrideUserInterfaceStyle；只有 Regular/Clear 档位或 tint 真的变了才重建 effect。
 static void DKApplyGlassStyle(UIUserInterfaceStyle style, BOOL animated) API_AVAILABLE(ios(26.0)) {
     if (style == UIUserInterfaceStyleUnspecified) return;
+    style = DKCommentResolvedStyle(style);
     gGlassStyle = style;
 
     BOOL clear = DKCommentGlassUsesClearMaterial();

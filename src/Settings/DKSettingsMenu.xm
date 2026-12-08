@@ -11,12 +11,15 @@
 #import "DKSearchReveal.h"
 #import "DKSmartClean.h"
 #import "DKUtils.h"
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 
 static char kDKViewModelKey;   // 手动创建的设置页把 viewModel 挂在这，有值即 DYKiller 页面
 static char kDKPageNoteKey;    // 页面顶部说明文字
 static char kDKPageNoteViewKey; // 承载顶部说明的表头视图
 static char kDKOpenMainPendingKey;
+static char kDKHeroHeaderKey;   // 2.0.7：一级页顶部 iOS 27 风格大标题头图（有值即一级页）
+static char kDKHeroViewKey;
 
 // 顶部说明的排版：左右缩进与抖音分区页脚文字一致（卡片外边距 16 + 文字缩进 16）。
 static const CGFloat kDKNoteInset = 32.0;
@@ -279,6 +282,112 @@ static void DKLayoutPageNote(UIViewController *page) {
     table.tableHeaderView = header;
 }
 
+#pragma mark - 一级页大标题头图（2.0.7 iOS 27 风格）
+
+static const CGFloat kDKHeroHeight = 206.0;
+static const NSInteger kDKHeroTileTag = 7301;
+static const NSInteger kDKHeroTitleTag = 7302;
+static const NSInteger kDKHeroSubtitleTag = 7303;
+static const NSInteger kDKHeroVersionTag = 7304;
+
+static UIView *DKMakeHeroHeader(UIViewController *page) {
+    UIView *header = [[UIView alloc] initWithFrame:CGRectZero];
+    header.backgroundColor = UIColor.clearColor;
+
+    UIView *tile = [[UIView alloc] init];
+    tile.tag = kDKHeroTileTag;
+    tile.layer.cornerRadius = 17.0;
+    if (@available(iOS 13.0, *)) tile.layer.cornerCurve = kCACornerCurveContinuous;
+    tile.layer.masksToBounds = YES;
+    CAGradientLayer *gradient = [CAGradientLayer layer];
+    gradient.colors = @[
+        (id)[UIColor colorWithRed:1.0 green:0.37 blue:0.54 alpha:1.0].CGColor,
+        (id)[UIColor colorWithRed:0.48 green:0.36 blue:1.0 alpha:1.0].CGColor,
+        (id)[UIColor colorWithRed:0.18 green:0.66 blue:1.0 alpha:1.0].CGColor,
+    ];
+    gradient.startPoint = CGPointMake(0.0, 0.0);
+    gradient.endPoint = CGPointMake(1.0, 1.0);
+    gradient.frame = CGRectMake(0.0, 0.0, 72.0, 72.0);
+    [tile.layer addSublayer:gradient];
+    UIImageSymbolConfiguration *config =
+        [UIImageSymbolConfiguration configurationWithPointSize:30.0 weight:UIImageSymbolWeightSemibold];
+    UIImageView *glyph = [[UIImageView alloc] initWithImage:
+        ([UIImage systemImageNamed:@"sparkles" withConfiguration:config]
+         ?: [UIImage systemImageNamed:@"star.fill" withConfiguration:config])];
+    glyph.tintColor = UIColor.whiteColor;
+    glyph.contentMode = UIViewContentModeCenter;
+    glyph.frame = CGRectMake(0.0, 0.0, 72.0, 72.0);
+    [tile addSubview:glyph];
+    [header addSubview:tile];
+
+    UILabel *title = [[UILabel alloc] init];
+    title.tag = kDKHeroTitleTag;
+    title.text = @"Dye";
+    title.font = [UIFont systemFontOfSize:30.0 weight:UIFontWeightBold];
+    title.textColor = UIColor.labelColor;
+    title.textAlignment = NSTextAlignmentCenter;
+    [header addSubview:title];
+
+    UILabel *subtitle = [[UILabel alloc] init];
+    subtitle.tag = kDKHeroSubtitleTag;
+    subtitle.text = @"抖音界面增强 · 按分类整理，所有开关一目了然";
+    subtitle.font = [UIFont systemFontOfSize:13.0];
+    subtitle.textColor = UIColor.secondaryLabelColor;
+    subtitle.textAlignment = NSTextAlignmentCenter;
+    subtitle.numberOfLines = 1;
+    subtitle.adjustsFontSizeToFitWidth = YES;
+    subtitle.minimumScaleFactor = 0.8;
+    [header addSubview:subtitle];
+
+    UIButton *version = [UIButton buttonWithType:UIButtonTypeSystem];
+    version.tag = kDKHeroVersionTag;
+    NSString *versionTitle = [NSString stringWithFormat:@"版本 %@  ›", DKVersionDisplayText()];
+    [version setTitle:versionTitle forState:UIControlStateNormal];
+    version.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
+    version.tintColor = UIColor.systemBlueColor;
+    version.backgroundColor = [UIColor.systemBlueColor colorWithAlphaComponent:0.12];
+    version.contentEdgeInsets = UIEdgeInsetsMake(6.0, 14.0, 6.0, 14.0);
+    version.layer.cornerRadius = 15.0;
+    if (@available(iOS 13.0, *)) version.layer.cornerCurve = kCACornerCurveContinuous;
+    version.accessibilityHint = @"点击查看本次更新，再次点击版本号查看全部更新日志";
+    __weak UIViewController *weakPage = page;
+    [version addAction:[UIAction actionWithHandler:^(__unused UIAction *action) {
+        UIViewController *strongPage = weakPage;
+        if (strongPage.viewIfLoaded) DKSettingsShowVersionCard(strongPage.view);
+    }] forControlEvents:UIControlEventTouchUpInside];
+    [header addSubview:version];
+    return header;
+}
+
+static void DKLayoutHeroHeader(UIViewController *page) {
+    if (!objc_getAssociatedObject(page, &kDKHeroHeaderKey)) return;
+    UITableView *table = DKSettingsPageTableView(page);
+    CGFloat width = CGRectGetWidth(table.bounds);
+    if (!table || width < 120.0) return;
+    UIView *header = objc_getAssociatedObject(page, &kDKHeroViewKey);
+    if (!header) {
+        header = DKMakeHeroHeader(page);
+        objc_setAssociatedObject(page, &kDKHeroViewKey, header, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    UIUserInterfaceStyle style = DKSettingsEffectiveInterfaceStyle(table);
+    if (header.overrideUserInterfaceStyle != style) header.overrideUserInterfaceStyle = style;
+    CGRect frame = CGRectMake(0.0, 0.0, width, kDKHeroHeight);
+    if (table.tableHeaderView == header && CGRectEqualToRect(header.frame, frame)) return;
+
+    UIView *tile = [header viewWithTag:kDKHeroTileTag];
+    UIView *title = [header viewWithTag:kDKHeroTitleTag];
+    UIView *subtitle = [header viewWithTag:kDKHeroSubtitleTag];
+    UIButton *version = (UIButton *)[header viewWithTag:kDKHeroVersionTag];
+    tile.frame = CGRectMake((width - 72.0) * 0.5, 18.0, 72.0, 72.0);
+    title.frame = CGRectMake(24.0, 98.0, width - 48.0, 36.0);
+    subtitle.frame = CGRectMake(24.0, 136.0, width - 48.0, 18.0);
+    CGSize versionSize = [version sizeThatFits:CGSizeMake(width - 48.0, 30.0)];
+    CGFloat versionW = MIN(width - 48.0, ceil(versionSize.width));
+    version.frame = CGRectMake((width - versionW) * 0.5, 162.0, versionW, 30.0);
+    header.frame = frame;
+    table.tableHeaderView = header;
+}
+
 static void DKPushPage(UIViewController *presenter, AWESettingBaseViewController *page) {
     UINavigationController *nav = presenter.navigationController;
     if (nav && page) [nav pushViewController:page animated:YES];
@@ -383,6 +492,7 @@ static AWESettingBaseViewController *DKMakeMainPage(void) {
     if (unplaced) [sections addObject:unplaced];
 
     AWESettingBaseViewController *page = DKMakeSettingsPage(@"Dye", sections);
+    objc_setAssociatedObject(page, &kDKHeroHeaderKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     DKSearchSetPagePath(page, @[]);
     gSettingsPresenter = page;
     return page;
@@ -497,6 +607,7 @@ static AWESettingItemModel *DKOwnItemAtIndexPath(AWESettingBaseViewController *p
 - (void)viewDidLayoutSubviews {
     %orig;
     DKLayoutPageNote(self);
+    DKLayoutHeroHeader(self);
     DKSearchUpdateInsets(self);
 }
 

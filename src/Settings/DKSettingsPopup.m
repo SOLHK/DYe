@@ -6,6 +6,7 @@
 
 #import "DKSettingsInternal.h"
 #import "DKKeys.h"
+#import "DKChangelogData.h"
 
 static NSString *const kDKAuthorName   = @"SOLHK";
 static NSString *const kDKAuthorRole   = @"Dye 作者";
@@ -280,7 +281,8 @@ static UIImageView *DKSymbol(NSString *name, NSString *fallback, CGFloat size, U
     self.badgeColor = panel;
 
     self.backgroundColor = panel;
-    self.layer.cornerRadius = 16.0;
+    self.layer.cornerRadius = 28.0;
+    if (@available(iOS 13.0, *)) self.layer.cornerCurve = kCACornerCurveContinuous;
     self.layer.masksToBounds = YES;
     self.translatesAutoresizingMaskIntoConstraints = NO;
 
@@ -359,138 +361,281 @@ void DKSettingsShowAuthorCard(UIView *host) {
     [popup presentFromScale:1.06];
 }
 
-#pragma mark - 版本与更新日志卡片
+#pragma mark - 版本与更新日志卡片（iOS 27 风格）
+
+// 第一次点版本号：显示本次版本的更新；再点一次版本号（卡片标题或设置里的版本行/版本胶囊）：
+// 切到全部版本的更新日志；再点切回本次。正文由 DKChangelogEntries() 提供（CHANGELOG.md 生成）。
+
+typedef NS_ENUM(NSInteger, DKVersionNotesMode) {
+    DKVersionNotesModeCurrent = 0,
+    DKVersionNotesModeAll = 1,
+};
+
+static NSArray<NSString *> *DKVersionCurrentEntry(void) {
+    NSArray<NSArray<NSString *> *> *entries = DKChangelogEntries();
+    if (entries.count == 0) return nil;
+    NSString *current = DK_VERSION;
+    for (NSArray<NSString *> *entry in entries) {
+        if (entry.count >= 2 && [entry[0] isEqualToString:current]) return entry;
+    }
+    return entries.firstObject;
+}
+
+static void DKVersionAppendBody(NSMutableAttributedString *out, NSString *body,
+                                UIColor *text, UIColor *sub, UIColor *accent) {
+    NSMutableParagraphStyle *headPara = [[NSMutableParagraphStyle alloc] init];
+    headPara.lineSpacing = 3.0;
+    headPara.paragraphSpacingBefore = 10.0;
+    headPara.paragraphSpacing = 4.0;
+    headPara.headIndent = 14.0;
+    headPara.firstLineHeadIndent = 0.0;
+
+    NSMutableParagraphStyle *subPara = [[NSMutableParagraphStyle alloc] init];
+    subPara.lineSpacing = 3.0;
+    subPara.paragraphSpacing = 3.0;
+    subPara.firstLineHeadIndent = 14.0;
+    subPara.headIndent = 26.0;
+
+    NSMutableParagraphStyle *plainPara = [[NSMutableParagraphStyle alloc] init];
+    plainPara.lineSpacing = 3.0;
+    plainPara.paragraphSpacing = 4.0;
+
+    UIFont *headFont = [UIFont systemFontOfSize:14.5 weight:UIFontWeightSemibold];
+    UIFont *subFont = [UIFont systemFontOfSize:13.0];
+
+    for (NSString *rawLine in [body componentsSeparatedByString:@"\n"]) {
+        NSString *line = [rawLine stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        if (line.length == 0) continue;
+        if ([line hasPrefix:@"• "]) {
+            NSString *content = [line substringFromIndex:2];
+            [out appendAttributedString:[[NSAttributedString alloc] initWithString:@"●  " attributes:@{
+                NSFontAttributeName: [UIFont systemFontOfSize:8.0 weight:UIFontWeightBold],
+                NSForegroundColorAttributeName: accent,
+                NSBaselineOffsetAttributeName: @(2.5),
+                NSParagraphStyleAttributeName: headPara,
+            }]];
+            [out appendAttributedString:[[NSAttributedString alloc] initWithString:[content stringByAppendingString:@"\n"] attributes:@{
+                NSFontAttributeName: headFont,
+                NSForegroundColorAttributeName: text,
+                NSParagraphStyleAttributeName: headPara,
+            }]];
+        } else if ([line hasPrefix:@"◦ "]) {
+            NSString *content = [line substringFromIndex:2];
+            [out appendAttributedString:[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@"–  %@\n", content] attributes:@{
+                NSFontAttributeName: subFont,
+                NSForegroundColorAttributeName: sub,
+                NSParagraphStyleAttributeName: subPara,
+            }]];
+        } else if ([line hasPrefix:@"#"]) {
+            NSString *content = [[line stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"# "]] copy];
+            [out appendAttributedString:[[NSAttributedString alloc] initWithString:[content stringByAppendingString:@"\n"] attributes:@{
+                NSFontAttributeName: [UIFont systemFontOfSize:13.0 weight:UIFontWeightBold],
+                NSForegroundColorAttributeName: accent,
+                NSParagraphStyleAttributeName: headPara,
+            }]];
+        } else {
+            [out appendAttributedString:[[NSAttributedString alloc] initWithString:[line stringByAppendingString:@"\n"] attributes:@{
+                NSFontAttributeName: subFont,
+                NSForegroundColorAttributeName: sub,
+                NSParagraphStyleAttributeName: plainPara,
+            }]];
+        }
+    }
+}
+
+static NSAttributedString *DKVersionNotesText(DKVersionNotesMode mode, UIColor *text, UIColor *sub, UIColor *accent) {
+    NSMutableAttributedString *out = [[NSMutableAttributedString alloc] init];
+    if (mode == DKVersionNotesModeCurrent) {
+        NSArray<NSString *> *entry = DKVersionCurrentEntry();
+        if (entry.count >= 2) DKVersionAppendBody(out, entry[1], text, sub, accent);
+    } else {
+        NSMutableParagraphStyle *versionPara = [[NSMutableParagraphStyle alloc] init];
+        versionPara.paragraphSpacingBefore = 18.0;
+        versionPara.paragraphSpacing = 2.0;
+        BOOL first = YES;
+        for (NSArray<NSString *> *entry in DKChangelogEntries()) {
+            if (entry.count < 2) continue;
+            NSMutableParagraphStyle *para = [versionPara mutableCopy];
+            if (first) para.paragraphSpacingBefore = 2.0;
+            first = NO;
+            [out appendAttributedString:[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@"Dye %@\n", entry[0]] attributes:@{
+                NSFontAttributeName: [UIFont systemFontOfSize:17.0 weight:UIFontWeightBold],
+                NSForegroundColorAttributeName: text,
+                NSParagraphStyleAttributeName: para,
+            }]];
+            DKVersionAppendBody(out, entry[1], text, sub, accent);
+        }
+    }
+    if (out.length == 0) {
+        [out appendAttributedString:[[NSAttributedString alloc] initWithString:@"暂无更新说明" attributes:@{
+            NSFontAttributeName: [UIFont systemFontOfSize:13.0],
+            NSForegroundColorAttributeName: sub,
+        }]];
+    }
+    return out;
+}
 
 @interface DKSettingsVersionCard : UIView
+- (void)toggleMode;
 @end
 
-@implementation DKSettingsVersionCard
+@implementation DKSettingsVersionCard {
+    DKVersionNotesMode _mode;
+    UIButton *_titleButton;
+    UILabel *_subtitle;
+    UILabel *_hint;
+    UITextView *_textView;
+    NSAttributedString *_currentText;
+    NSAttributedString *_allText;
+    UIColor *_text;
+    UIColor *_sub;
+    UIColor *_accent;
+}
 
 - (instancetype)initWithMaxHeight:(CGFloat)maxHeight {
     if (!(self = [super initWithFrame:CGRectZero])) return nil;
-    UIColor *panel = DKDynamicColor(UIColor.whiteColor, DKRGB(0x1E1E22, 1.0));
-    UIColor *text = DKDynamicColor(DKRGB(0x161823, 1.0), [UIColor colorWithWhite:1.0 alpha:0.92]);
-    UIColor *sub = DKDynamicColor(DKRGB(0x8A8B91, 1.0), [UIColor colorWithWhite:1.0 alpha:0.54]);
-    UIColor *well = DKDynamicColor(DKRGB(0xF4F5F7, 1.0), DKRGB(0x2A2A2F, 1.0));
-    UIColor *line = DKDynamicColor(DKRGB(0x161823, 0.06), [UIColor colorWithWhite:1.0 alpha:0.08]);
+    UIColor *panel = DKDynamicColor(DKRGB(0xF9F9FB, 0.98), DKRGB(0x1C1C1F, 0.98));
+    _text = DKDynamicColor(DKRGB(0x111216, 1.0), [UIColor colorWithWhite:1.0 alpha:0.94]);
+    _sub = DKDynamicColor(DKRGB(0x6E6F76, 1.0), [UIColor colorWithWhite:1.0 alpha:0.58]);
+    _accent = DKDynamicColor(DKRGB(0x007AFF, 1.0), DKRGB(0x0A84FF, 1.0));
+    UIColor *well = DKDynamicColor(UIColor.whiteColor, DKRGB(0x2A2A2E, 1.0));
 
     self.backgroundColor = panel;
-    self.layer.cornerRadius = 16.0;
+    self.layer.cornerRadius = 30.0;
+    if (@available(iOS 13.0, *)) self.layer.cornerCurve = kCACornerCurveContinuous;
     self.layer.masksToBounds = YES;
     self.translatesAutoresizingMaskIntoConstraints = NO;
 
-    UILabel *title = DKLabel([NSString stringWithFormat:@"Dye %@", DKVersionDisplayText()],
-                             [UIFont systemFontOfSize:19.0 weight:UIFontWeightSemibold], text);
-    UILabel *subtitle = DKLabel(DKVersionIsTestingBuild() ? @"完整功能汇总 · 测试版本" : @"完整功能汇总 · 正式发布",
-                               [UIFont systemFontOfSize:12.5], sub);
+    // 顶部 App 图标式渐变方块。
+    UIView *tile = [[UIView alloc] init];
+    tile.translatesAutoresizingMaskIntoConstraints = NO;
+    tile.layer.cornerRadius = 13.0;
+    if (@available(iOS 13.0, *)) tile.layer.cornerCurve = kCACornerCurveContinuous;
+    tile.layer.masksToBounds = YES;
+    CAGradientLayer *gradient = [CAGradientLayer layer];
+    gradient.colors = @[ (id)DKRGB(0xFF5E8A, 1.0).CGColor, (id)DKRGB(0x7B5CFF, 1.0).CGColor, (id)DKRGB(0x2FA8FF, 1.0).CGColor ];
+    gradient.startPoint = CGPointMake(0.0, 0.0);
+    gradient.endPoint = CGPointMake(1.0, 1.0);
+    gradient.frame = CGRectMake(0.0, 0.0, 56.0, 56.0);
+    [tile.layer addSublayer:gradient];
+    UIImageView *glyph = DKSymbol(@"sparkles", @"star.fill", 24.0, UIColor.whiteColor);
+    [tile addSubview:glyph];
 
-    UIScrollView *scroll = [[UIScrollView alloc] init];
-    scroll.translatesAutoresizingMaskIntoConstraints = NO;
-    scroll.showsVerticalScrollIndicator = YES;
-    scroll.alwaysBounceVertical = YES;
+    _titleButton = [UIButton buttonWithType:UIButtonTypeCustom];
+    _titleButton.translatesAutoresizingMaskIntoConstraints = NO;
+    [_titleButton setTitle:[NSString stringWithFormat:@"Dye %@", DKVersionDisplayText()] forState:UIControlStateNormal];
+    [_titleButton setTitleColor:_text forState:UIControlStateNormal];
+    [_titleButton setTitleColor:[_text colorWithAlphaComponent:0.5] forState:UIControlStateHighlighted];
+    _titleButton.titleLabel.font = [UIFont systemFontOfSize:24.0 weight:UIFontWeightBold];
+    _titleButton.accessibilityHint = @"再次点击版本号切换本次更新与全部更新日志";
+    [_titleButton addTarget:self action:@selector(toggleMode) forControlEvents:UIControlEventTouchUpInside];
 
-    UIStackView *stack = [[UIStackView alloc] init];
-    stack.axis = UILayoutConstraintAxisVertical;
-    stack.spacing = 10.0;
-    stack.translatesAutoresizingMaskIntoConstraints = NO;
-    [scroll addSubview:stack];
+    _subtitle = DKLabel(@"", [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold], _accent);
+    _hint = DKLabel(@"", [UIFont systemFontOfSize:11.5], _sub);
 
-    NSArray<NSArray<NSString *> *> *sections = @[
-        @[ @"画质与无水印下载增强",
-           @"· 默认播放画质：支持「跟随抖音 / 抖音最高档 / 原画直链」\n"
-           @"· 原画仅 Wi-Fi：仅非计费 Wi-Fi 启用原画直链，移动/计费网络自动回退抖音最高档\n"
-           @"· 下载视频编码格式：支持「默认 / H264 / H265 / 原画直链」，自动相册兼容校验并兜底回退" ],
-        @[ @"iOS 26+ 液态玻璃与外观材质",
-           @"· 顶栏与底栏提供 5 档外观：关闭 / 模糊玻璃 / 清透玻璃 / 柔性粉雾 / 粉雾玻璃\n"
-           @"· 顶栏与底栏新增「柔粉微光」选中色，完整保留原生透镜滑动与弹性交互\n"
-           @"· 播放页回归上游原生排版与按钮位置，消除评论区开合时的进度条与文案抖动\n"
-           @"· 评论区、分享面板、聊天页、图文详情页、听抖音、长按菜单、应用内通知与音频可视化全场景适配" ],
-        @[ @"Dock 动态交互与 120Hz 流畅度优化",
-           @"· 支持系统圆键（左 / 右 / 中）、「tiktok交互」与「Siriai交互」（居中短线形变与自动淡出）\n"
-           @"· 优化轻提过渡缓动与快速上下拉黏滞阻尼，120Hz 全程丝滑跟手、自然回弹\n"
-           @"· 零延迟点击响应；胶囊、拍摄键、图标与文字原位同步等比缩放零重叠" ],
-        @[ @"互动图标与播放体验",
-           @"· 内置 Naloia 专属四键动态图标（点赞 / 评论 / 收藏 / 分享），统一视觉大小并优化点赞 0ms 跟手动画\n"
-           @"· 支持视频全屏、进度条与底部栏目手动偏移、Lynx 特殊卡片与原生覆盖层避让、双列沉浸\n"
-           @"· 支持发布时间与地区显色/渐变、GeoNames 国外地区解析、弹幕改色及全方位界面精简与备份" ],
-    ];
+    UIView *notesWell = [[UIView alloc] init];
+    notesWell.translatesAutoresizingMaskIntoConstraints = NO;
+    notesWell.backgroundColor = well;
+    notesWell.layer.cornerRadius = 22.0;
+    if (@available(iOS 13.0, *)) notesWell.layer.cornerCurve = kCACornerCurveContinuous;
+    notesWell.layer.masksToBounds = YES;
 
-    for (NSArray<NSString *> *entry in sections) {
-        UIView *card = [[UIView alloc] init];
-        card.backgroundColor = well;
-        card.layer.cornerRadius = 12.0;
-        card.translatesAutoresizingMaskIntoConstraints = NO;
-
-        UILabel *secTitle = DKLabel(entry[0], [UIFont systemFontOfSize:14.0 weight:UIFontWeightSemibold], text);
-        secTitle.numberOfLines = 0;
-        UILabel *secBody = DKLabel(entry[1], [UIFont systemFontOfSize:12.5], sub);
-        secBody.numberOfLines = 0;
-
-        NSMutableParagraphStyle *para = [[NSMutableParagraphStyle alloc] init];
-        para.lineSpacing = 3.0;
-        secBody.attributedText = [[NSAttributedString alloc] initWithString:entry[1] attributes:@{
-            NSFontAttributeName: [UIFont systemFontOfSize:12.5],
-            NSForegroundColorAttributeName: sub,
-            NSParagraphStyleAttributeName: para,
-        }];
-
-        [card addSubview:secTitle];
-        [card addSubview:secBody];
-        [NSLayoutConstraint activateConstraints:@[
-            [secTitle.topAnchor constraintEqualToAnchor:card.topAnchor constant:10.0],
-            [secTitle.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:12.0],
-            [secTitle.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-12.0],
-            [secBody.topAnchor constraintEqualToAnchor:secTitle.bottomAnchor constant:5.0],
-            [secBody.leadingAnchor constraintEqualToAnchor:secTitle.leadingAnchor],
-            [secBody.trailingAnchor constraintEqualToAnchor:secTitle.trailingAnchor],
-            [secBody.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-10.0],
-        ]];
-        [stack addArrangedSubview:card];
-    }
-
-    UIView *separator = [[UIView alloc] init];
-    separator.backgroundColor = line;
-    separator.translatesAutoresizingMaskIntoConstraints = NO;
+    _textView = [[UITextView alloc] init];
+    _textView.translatesAutoresizingMaskIntoConstraints = NO;
+    _textView.editable = NO;
+    _textView.selectable = NO;
+    _textView.backgroundColor = UIColor.clearColor;
+    _textView.textContainerInset = UIEdgeInsetsMake(14.0, 14.0, 16.0, 14.0);
+    _textView.textContainer.lineFragmentPadding = 0.0;
+    _textView.showsVerticalScrollIndicator = YES;
+    _textView.alwaysBounceVertical = YES;
+    [notesWell addSubview:_textView];
 
     UIButton *close = [UIButton buttonWithType:UIButtonTypeSystem];
-    [close setTitle:@"关闭" forState:UIControlStateNormal];
-    [close setTitleColor:text forState:UIControlStateNormal];
-    close.titleLabel.font = [UIFont systemFontOfSize:16.0 weight:UIFontWeightMedium];
     close.translatesAutoresizingMaskIntoConstraints = NO;
+    [close setTitle:@"完成" forState:UIControlStateNormal];
+    [close setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    close.titleLabel.font = [UIFont systemFontOfSize:16.0 weight:UIFontWeightSemibold];
+    close.backgroundColor = _accent;
+    close.layer.cornerRadius = 24.0;
+    if (@available(iOS 13.0, *)) close.layer.cornerCurve = kCACornerCurveContinuous;
     [close addTarget:self action:@selector(dk_close) forControlEvents:UIControlEventTouchUpInside];
 
-    for (UIView *view in @[ title, subtitle, scroll, separator, close ]) [self addSubview:view];
+    for (UIView *view in @[ tile, _titleButton, _subtitle, _hint, notesWell, close ]) [self addSubview:view];
 
-    CGFloat scrollHeight = MAX(220.0, MIN(380.0, maxHeight - 130.0));
+    CGFloat notesHeight = MAX(220.0, MIN(460.0, maxHeight - 236.0));
     [NSLayoutConstraint activateConstraints:@[
-        [self.widthAnchor constraintEqualToConstant:320.0],
-        [title.topAnchor constraintEqualToAnchor:self.topAnchor constant:22.0],
-        [title.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
-        [subtitle.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:3.0],
-        [subtitle.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
+        [self.widthAnchor constraintEqualToConstant:332.0],
+        [tile.topAnchor constraintEqualToAnchor:self.topAnchor constant:24.0],
+        [tile.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
+        [tile.widthAnchor constraintEqualToConstant:56.0],
+        [tile.heightAnchor constraintEqualToConstant:56.0],
+        [glyph.centerXAnchor constraintEqualToAnchor:tile.centerXAnchor],
+        [glyph.centerYAnchor constraintEqualToAnchor:tile.centerYAnchor],
 
-        [scroll.topAnchor constraintEqualToAnchor:subtitle.bottomAnchor constant:14.0],
-        [scroll.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14.0],
-        [scroll.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-14.0],
-        [scroll.heightAnchor constraintEqualToConstant:scrollHeight],
+        [_titleButton.topAnchor constraintEqualToAnchor:tile.bottomAnchor constant:10.0],
+        [_titleButton.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
+        [_subtitle.topAnchor constraintEqualToAnchor:_titleButton.bottomAnchor constant:0.0],
+        [_subtitle.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
+        [_hint.topAnchor constraintEqualToAnchor:_subtitle.bottomAnchor constant:3.0],
+        [_hint.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
 
-        [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor],
-        [stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor],
-        [stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor],
-        [stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor],
-        [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor],
+        [notesWell.topAnchor constraintEqualToAnchor:_hint.bottomAnchor constant:14.0],
+        [notesWell.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14.0],
+        [notesWell.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-14.0],
+        [notesWell.heightAnchor constraintEqualToConstant:notesHeight],
+        [_textView.topAnchor constraintEqualToAnchor:notesWell.topAnchor],
+        [_textView.leadingAnchor constraintEqualToAnchor:notesWell.leadingAnchor],
+        [_textView.trailingAnchor constraintEqualToAnchor:notesWell.trailingAnchor],
+        [_textView.bottomAnchor constraintEqualToAnchor:notesWell.bottomAnchor],
 
-        [separator.topAnchor constraintEqualToAnchor:scroll.bottomAnchor constant:14.0],
-        [separator.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
-        [separator.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
-        [separator.heightAnchor constraintEqualToConstant:1.0 / UIScreen.mainScreen.scale],
-        [close.topAnchor constraintEqualToAnchor:separator.bottomAnchor],
-        [close.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
-        [close.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
-        [close.heightAnchor constraintEqualToConstant:50.0],
-        [close.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
+        [close.topAnchor constraintEqualToAnchor:notesWell.bottomAnchor constant:14.0],
+        [close.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:18.0],
+        [close.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-18.0],
+        [close.heightAnchor constraintEqualToConstant:48.0],
+        [close.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-18.0],
     ]];
+
+    _mode = DKVersionNotesModeCurrent;
+    [self dk_applyModeAnimated:NO];
     return self;
+}
+
+- (void)dk_applyModeAnimated:(BOOL)animated {
+    NSAttributedString *content = nil;
+    if (_mode == DKVersionNotesModeCurrent) {
+        if (!_currentText) _currentText = DKVersionNotesText(DKVersionNotesModeCurrent, _text, _sub, _accent);
+        content = _currentText;
+        _subtitle.text = @"本次更新";
+        _hint.text = @"再次点击版本号查看全部更新日志";
+    } else {
+        if (!_allText) _allText = DKVersionNotesText(DKVersionNotesModeAll, _text, _sub, _accent);
+        content = _allText;
+        _subtitle.text = [NSString stringWithFormat:@"全部更新日志 · %lu 个版本", (unsigned long)DKChangelogEntries().count];
+        _hint.text = @"点击版本号返回本次更新";
+    }
+    void (^apply)(void) = ^{
+        self->_textView.attributedText = content;
+        [self->_textView setContentOffset:CGPointZero animated:NO];
+    };
+    if (!animated || UIAccessibilityIsReduceMotionEnabled()) {
+        apply();
+        return;
+    }
+    [UIView transitionWithView:_textView duration:0.22
+                       options:UIViewAnimationOptionTransitionCrossDissolve | UIViewAnimationOptionAllowUserInteraction
+                    animations:apply completion:nil];
+    [UIView transitionWithView:_subtitle duration:0.22 options:UIViewAnimationOptionTransitionCrossDissolve
+                    animations:nil completion:nil];
+}
+
+- (void)toggleMode {
+    _mode = (_mode == DKVersionNotesModeCurrent) ? DKVersionNotesModeAll : DKVersionNotesModeCurrent;
+    if (@available(iOS 10.0, *)) {
+        UISelectionFeedbackGenerator *feedback = [[UISelectionFeedbackGenerator alloc] init];
+        [feedback selectionChanged];
+    }
+    [self dk_applyModeAnimated:YES];
 }
 
 - (void)dk_close {
@@ -500,9 +645,15 @@ void DKSettingsShowAuthorCard(UIView *host) {
 @end
 
 void DKSettingsShowVersionCard(UIView *host) {
+    // 卡片已经开着时（例如再点一次设置里的版本号），切换本次 / 全部更新日志。
+    DKSettingsPopupHost *existing = gPopup;
+    if ([existing.content isKindOfClass:DKSettingsVersionCard.class]) {
+        [(DKSettingsVersionCard *)existing.content toggleMode];
+        return;
+    }
     DKSettingsPopupHost *popup = DKMakeHost(host, YES);
     if (!popup) return;
-    CGFloat maxHeight = CGRectGetHeight(popup.bounds) * 0.72;
+    CGFloat maxHeight = CGRectGetHeight(popup.bounds) * 0.82;
     DKSettingsVersionCard *card = [[DKSettingsVersionCard alloc] initWithMaxHeight:maxHeight];
     [popup addSubview:card];
     [NSLayoutConstraint activateConstraints:@[

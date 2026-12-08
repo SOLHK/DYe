@@ -1054,6 +1054,19 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
     NSString *_playingItemID;
     __weak DKInsHomePostCell *_playingCell;
     id _loopObserver;
+    id _filterObserver;
+    NSUInteger _imageOnlyAutoLoads;
+}
+
+// 2.0.7：「首页仅推荐图文作品」。只保留带图集的作品（images 非空），普通视频与直播一律跳过。
+static BOOL DKInsHomeImageOnly(void) {
+    return DKPrefBool(DKKeyInsHomeFeedImageOnly);
+}
+
+static BOOL DKInsHomeAcceptsPost(DKInsHomePostItem *post) {
+    if (!post) return NO;
+    if (!DKInsHomeImageOnly()) return YES;
+    return post.imageURLs.count > 0;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -1063,6 +1076,18 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
         _stories = [NSMutableArray array];
         _currentSource = DKInsHomeFeedSourceRecommend;
         _muted = YES;
+        __weak typeof(self) weakFilterSelf = self;
+        _filterObserver = [NSNotificationCenter.defaultCenter addObserverForName:@"DKInstagramHomeFeedFilterDidChange"
+                                                                          object:nil
+                                                                           queue:NSOperationQueue.mainQueue
+                                                                      usingBlock:^(__unused NSNotification *note) {
+            DKInstagramHomeOverlayView *s = weakFilterSelf;
+            if (!s) return;
+            s->_imageOnlyAutoLoads = 0;
+            [s->_posts removeAllObjects];
+            [s->_tableView reloadData];
+            [s loadIfNeededOrRefresh:YES];
+        }];
 
         _tableView = [[UITableView alloc] initWithFrame:self.bounds style:UITableViewStylePlain];
         _tableView.dataSource = self;
@@ -1170,6 +1195,7 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
 
 - (void)dealloc {
     if (_loopObserver) [NSNotificationCenter.defaultCenter removeObserver:_loopObserver];
+    if (_filterObserver) [NSNotificationCenter.defaultCenter removeObserver:_filterObserver];
     [_sharedPlayer pause];
 }
 
@@ -1361,6 +1387,7 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
         }
         DKInsHomePostItem *parsed = DKInsHomeParseAweme(aweme);
         if (!parsed || [seen containsObject:parsed.itemID]) continue;
+        if (!DKInsHomeAcceptsPost(parsed)) continue;
         [seen addObject:parsed.itemID];
         [_posts addObject:parsed];
         if (++added >= 12) break;
@@ -1393,8 +1420,18 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
         }
         DKInsHomePostItem *parsed = DKInsHomeParseAweme(aweme);
         if (!parsed || [existing containsObject:parsed.itemID]) continue;
+        if (!DKInsHomeAcceptsPost(parsed)) continue;
         [existing addObject:parsed.itemID];
         [_posts addObject:parsed];
+    }
+    // 仅图文模式下一页推荐里图文可能很少：自动续拉几页凑够首屏，最多 4 次，避免无限请求。
+    if (DKInsHomeImageOnly() && _posts.count < 6 && _imageOnlyAutoLoads < 4) {
+        _imageOnlyAutoLoads++;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self loadMoreIfNeeded];
+        });
+    } else if (_posts.count >= 6) {
+        _imageOnlyAutoLoads = 0;
     }
     [self rebuildSelfStory];
     [_tableView reloadData];

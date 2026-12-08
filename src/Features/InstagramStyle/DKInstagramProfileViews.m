@@ -15,6 +15,12 @@
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
 
+// 2.0.7：「隐藏头像便签气泡」（与 DKKeys.h 的 DKKeyInsProfileHideNoteBubble 同值）。本文件也被 UI 测试单独编译，
+// 不引入 DKKeys.h / DKUtils，直接读 NSUserDefaults。
+static BOOL DKInsProfileHidesNoteBubble(void) {
+    return [[NSUserDefaults standardUserDefaults] boolForKey:@"DYKillerInsProfileHideNoteBubble"];
+}
+
 @implementation DKInsProfileSnapshot
 @end
 
@@ -475,7 +481,7 @@ static UIImage *DKInsProfAddPersonIcon(void) {
     _bioLabel.hidden = (snapshot.bioText.length == 0);
     _metaLabel.text = snapshot.metaPillText;
     _metaLabel.hidden = (snapshot.metaPillText.length == 0);
-    _noteBubble.hidden = !snapshot.isSelfProfile;
+    _noteBubble.hidden = !snapshot.isSelfProfile || DKInsProfileHidesNoteBubble();
     _avatarPlusBadge.hidden = !snapshot.isSelfProfile;
 
     if (snapshot.avatarImage) {
@@ -530,6 +536,11 @@ static UIImage *DKInsProfAddPersonIcon(void) {
 
     _noteBubble.darkTheme = dark;
     _noteBubble.noteText = DKInstagramReadSelfNote();
+    BOOL wantNoteHidden = !_snap.isSelfProfile || DKInsProfileHidesNoteBubble();
+    if (_noteBubble.hidden != wantNoteHidden) {
+        _noteBubble.hidden = wantNoteHidden;
+        [self setNeedsLayout];
+    }
 
     // 1:1 复刻图五：篇帖子 / 位粉丝 / 关注
     [_postStatBtn setAttributedTitle:[self statAttrWithNumber:DKInsFormatProfileStat(_snap.postCount) label:@"篇帖子" dark:dark]

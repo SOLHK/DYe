@@ -591,6 +591,10 @@ static NSString *const DKKeyInsHomeFeed              = @"DYKillerInsDisableHomeF
 // Instagram风底栏最左首页（Home）按钮自定义接入页面（单选，整数）：
 // 0 默认（Instagram首页）/ 1 同城 / 2 关注 / 3 好友 / 4 热点 / 5 经验 / 6 团购 / 7 直播。
 static NSString *const DKKeyInsHomeTabTarget         = @"DYKillerInsHomeTabTarget";
+// 2.0.7：Instagram风首页信息流「仅推荐图文作品」（正向存值，默认关闭；开启后首页只填充图文/图集作品，过滤视频与直播）。
+static NSString *const DKKeyInsHomeFeedImageOnly     = @"DYKillerInsHomeFeedImageOnly";
+// 2.0.7：Instagram风个人主页隐藏头像左上角「打造你的专属空间…」便签气泡（正向存值，默认关闭）。
+static NSString *const DKKeyInsProfileHideNoteBubble = @"DYKillerInsProfileHideNoteBubble";
 static NSString *const DKKeyInsMessagesUI            = @"DYKillerInsDisableMessagesUI";
 static NSString *const DKKeyInsProfileUI             = @"DYKillerInsDisableProfileUI";
 static NSString *const DKKeyInsLikeAnimation         = @"DYKillerInsDisableLikeAnimation";

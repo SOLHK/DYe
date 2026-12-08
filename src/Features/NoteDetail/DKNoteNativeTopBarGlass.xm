@@ -6,6 +6,7 @@
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
 
+#import <math.h>
 #import <objc/runtime.h>
 
 @interface DKNoteNativeTopBar : UIView @end
@@ -69,6 +70,11 @@ static char kDKNoteNativeGlassStateKey;
 @property (nonatomic, strong) DKNoteNativeGlassItem *primaryItem;
 @property (nonatomic) BOOL syncing;
 @property (nonatomic) BOOL followBorderCleared;
+// 2.0.7：上一次居中时返回/搜索图标的 identity 框（顶栏坐标），用于发现内容层晚一拍布局。
+@property (nonatomic) CGRect appliedBackFrame;
+@property (nonatomic) CGRect appliedSearchFrame;
+@property (nonatomic) CGRect appliedAvatarFrame;
+@property (nonatomic) BOOL resyncPending;
 @end
 @implementation DKNoteNativeGlassState
 - (void)dealloc {
@@ -177,21 +183,53 @@ static CGRect DKNoteNativeFrame(UIView *view, UIView *bar) {
 }
 
 static void DKNoteCenterNativeElement(UIView *view, CGRect glass, UIView *bar) {
+    if (!view || !view.superview) return;
+    CGRect frame = DKAdjustLayoutFrame(view);
+    if (CGRectIsEmpty(frame)) {
+        DKAdjustTransform(view, CGAffineTransformIdentity);
+        return;
+    }
     CGPoint center = CGPointMake(CGRectGetMidX(glass), CGRectGetMidY(glass));
     center = [view.superview convertPoint:center fromView:bar];
-    CGRect frame = DKAdjustLayoutFrame(view);
     DKAdjustTransform(view, CGAffineTransformMakeTranslation(center.x - CGRectGetMidX(frame), center.y - CGRectGetMidY(frame)));
 }
 
 // 图标按实际画出的像素居中：返回图片里的箭头不在 24pt 画布中间。没有位图时按图片框。
-static void DKNoteCenterNativeIcon(UIImageView *icon, CGRect glass, UIView *bar) {
-    if (!icon) return;
-    CGRect visible = DKImageOpaqueVisibleRect(icon);
-    if (CGRectIsNull(visible)) visible = icon.bounds;
-    CGPoint center = [icon.superview convertPoint:CGPointMake(CGRectGetMidX(glass), CGRectGetMidY(glass)) fromView:bar];
+// 2.0.7：导出 1796716390 实证返回图标被平移了 tx=405、搜索图标 tx=28——内容层的子视图在顶栏
+// layoutSubviews 之后才排布，读到的是未就位的框。正常居中只有十几 pt，超过阈值就是脱靶：
+// 保持原位并返回 NO，由调用方延后重排。
+static const CGFloat kDKNoteIconMaxShift = 64.0;
+
+static BOOL DKNoteCenterNativeIcon(UIImageView *icon, CGRect glass, UIView *bar) {
+    if (!icon) return YES;
     CGRect frame = DKAdjustLayoutFrame(icon);
-    DKAdjustTransform(icon, CGAffineTransformMakeTranslation(center.x - CGRectGetMinX(frame) - CGRectGetMidX(visible),
-                                                             center.y - CGRectGetMinY(frame) - CGRectGetMidY(visible)));
+    if (CGRectIsEmpty(frame) || !icon.superview) {
+        DKAdjustTransform(icon, CGAffineTransformIdentity);
+        return NO;
+    }
+    CGRect visible = DKImageOpaqueVisibleRect(icon);
+    if (CGRectIsNull(visible) || CGRectIsEmpty(visible)
+        || !CGRectContainsRect(CGRectInset(icon.bounds, -1.0, -1.0), visible)) {
+        visible = icon.bounds;
+    }
+    CGPoint center = [icon.superview convertPoint:CGPointMake(CGRectGetMidX(glass), CGRectGetMidY(glass)) fromView:bar];
+    CGFloat dx = center.x - CGRectGetMinX(frame) - CGRectGetMidX(visible);
+    CGFloat dy = center.y - CGRectGetMinY(frame) - CGRectGetMidY(visible);
+    if (!isfinite(dx) || !isfinite(dy) || fabs(dx) > kDKNoteIconMaxShift || fabs(dy) > kDKNoteIconMaxShift) {
+        DKAdjustTransform(icon, CGAffineTransformIdentity);
+        return NO;
+    }
+    CGAffineTransform want = CGAffineTransformMakeTranslation(dx, dy);
+    DKAdjustTransform(icon, want);
+    // 组合基线若曾被宿主或旧的脱靶结果污染，叠上去的仍会偏出玻璃：按实际落点核对，偏了就清基线重写。
+    CGRect actual = [icon.superview convertRect:icon.frame toView:bar];
+    if (fabs(CGRectGetMidX(actual) - CGRectGetMidX(glass)) > CGRectGetWidth(glass)
+        || fabs(CGRectGetMidY(actual) - CGRectGetMidY(glass)) > CGRectGetHeight(glass)) {
+        DKAdjustTransform(icon, CGAffineTransformIdentity);
+        icon.transform = CGAffineTransformIdentity;
+        DKAdjustTransform(icon, want);
+    }
+    return YES;
 }
 
 static CGRect DKNoteNativeCapsule(CGFloat x, CGFloat width, CGFloat centerY) {
@@ -390,8 +428,12 @@ static void DKNoteApplyNativeGlass(UIView *bar, DKNoteNativeGlassState *state, D
     CGFloat centerY = CGRectGetMidY(DKNoteNativeFrame(parts.back, bar));
     CGRect back = DKNoteNativeCapsule(CGRectGetMinX(bar.bounds) + kDKNoteEdge, kDKNoteTopHeight, centerY);
     CGRect search = DKNoteNativeCapsule(CGRectGetMaxX(bar.bounds) - kDKNoteEdge - kDKNoteTopHeight, kDKNoteTopHeight, centerY);
-    DKNoteCenterNativeIcon(parts.back, back, bar);
-    DKNoteCenterNativeIcon(parts.search, search, bar);
+    BOOL backOK = DKNoteCenterNativeIcon(parts.back, back, bar);
+    BOOL searchOK = DKNoteCenterNativeIcon(parts.search, search, bar);
+    state.appliedBackFrame = DKNoteNativeFrame(parts.back, bar);
+    state.appliedSearchFrame = DKNoteNativeFrame(parts.search, bar);
+    state.appliedAvatarFrame = DKNoteNativeFrame(parts.avatar, bar);
+    if (!backOK || !searchOK) state.appliedBackFrame = CGRectNull;
     DKNoteNativeGlassItem *backItem = DKNoteNativeItem(parts.back, back);
     DKNoteNativeGlassItem *searchItem = !parts.search.hidden && parts.search.alpha > 0.01
         ? DKNoteNativeItem(parts.search, search) : nil;
@@ -460,9 +502,49 @@ static CAPropertyAnimation *DKNoteOpacityAnimation(UIView *view) {
 }
 
 API_AVAILABLE(ios(26.0))
+static void DKNoteSyncNativeTopBar(UIView *bar);
+
+// 内容层（返回/搜索/作者信息）在顶栏 layoutSubviews 之后才完成自己的布局，同一拍里读到的可能是
+// 上一帧或未就位的框。每次应用后下一个 runloop 对账一次：图标框变了或上次脱靶就重排。
+// 每次最多挂一个待办，对账一致即停，不会形成循环。
+API_AVAILABLE(ios(26.0))
+static void DKNoteScheduleResync(UIView *bar, DKNoteNativeGlassState *state) {
+    if (!bar || !state || state.resyncPending) return;
+    state.resyncPending = YES;
+    __weak UIView *weakBar = bar;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIView *strongBar = weakBar;
+        DKNoteNativeGlassState *current = DKNoteNativeState(strongBar);
+        if (!strongBar || !current) return;
+        current.resyncPending = NO;
+        DKNoteNativeParts *parts = current.parts;
+        if (!parts || !strongBar.window) return;
+        CGRect backNow = DKNoteNativeFrame(parts.back, strongBar);
+        CGRect searchNow = DKNoteNativeFrame(parts.search, strongBar);
+        CGRect avatarNow = DKNoteNativeFrame(parts.avatar, strongBar);
+        BOOL stale = CGRectIsNull(current.appliedBackFrame)
+            || fabs(CGRectGetMidX(avatarNow) - CGRectGetMidX(current.appliedAvatarFrame)) > 0.5
+            || fabs(CGRectGetMidY(avatarNow) - CGRectGetMidY(current.appliedAvatarFrame)) > 0.5
+            || fabs(CGRectGetMidX(backNow) - CGRectGetMidX(current.appliedBackFrame)) > 0.5
+            || fabs(CGRectGetMidY(backNow) - CGRectGetMidY(current.appliedBackFrame)) > 0.5
+            || fabs(CGRectGetMidX(searchNow) - CGRectGetMidX(current.appliedSearchFrame)) > 0.5
+            || fabs(CGRectGetMidY(searchNow) - CGRectGetMidY(current.appliedSearchFrame)) > 0.5;
+        if (!stale || CGRectIsEmpty(backNow)) return;
+        DKNoteSyncNativeTopBar(strongBar);
+    });
+}
+
+API_AVAILABLE(ios(26.0))
 static void DKNoteSyncNativeTopBar(UIView *bar) {
     DKNoteNativeGlassState *state = DKNoteNativeState(bar);
     if (state.syncing) return;
+    if (DKNoteGlassEnabled() && CGRectGetWidth(bar.bounds) > 0.0) {
+        // 先让内容层把自己的子视图排好，再读框；否则首帧拿到的是未就位的图标位置。
+        for (UIView *child in bar.subviews) {
+            if (child == state.glassContainer) continue;
+            [child layoutIfNeeded];
+        }
+    }
     DKNoteNativeParts *parts = DKNoteGlassEnabled() ? DKNoteReadNativeParts(bar, state.glassContainer) : nil;
     if (!parts) {
         if (!state) return;
@@ -499,10 +581,12 @@ static void DKNoteSyncNativeTopBar(UIView *bar) {
             UIViewPropertyAnimator *animator = [[UIViewPropertyAnimator alloc] initWithDuration:opacity.duration timingParameters:timing];
             [animator addAnimations:^{ DKNoteApplyNativeGlass(bar, state, parts, middle, YES); }];
             [animator startAnimation];
+            DKNoteScheduleResync(bar, state);
             return;
         }
     }
     DKNoteApplyNativeGlass(bar, state, parts, middle, changed && inherited);
+    DKNoteScheduleResync(bar, state);
 }
 
 void DKNoteRefreshNativeTopBars(void) {

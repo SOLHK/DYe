@@ -935,6 +935,36 @@ static void DKInsSyncCardHostVisibility(AWEPlayInteractionViewController *vc,
 
 static void DKInsLayoutAuthorView(AWEPlayInteractionViewController *vc,
                                   DKInstagramAuthorView *card,
+                                  BOOL allowFrameUpdate);
+
+// 2.0.7：同层原生进度条（AWEDPlayerProgressContainerView → AWEFeedProgressSlider）在 root 坐标下的实际顶边。
+// 作者卡与进度条是同一个 root 的兄弟视图，frame 已含各自的 Dock 平移，可以直接做几何对账。
+static BOOL DKInsProgressTopInRoot(UIView *root, CGFloat *topOut) {
+    static Class containerCls;
+    static Class sliderCls;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        containerCls = NSClassFromString(@"AWEDPlayerProgressContainerView");
+        sliderCls = NSClassFromString(@"AWEFeedProgressSlider");
+    });
+    if (!root || !containerCls || !sliderCls) return NO;
+    CGFloat h = CGRectGetHeight(root.bounds);
+    for (UIView *sub in root.subviews) {
+        if (![sub isKindOfClass:containerCls] || sub.hidden || sub.alpha < 0.01) continue;
+        for (UIView *slider in sub.subviews) {
+            if (![slider isKindOfClass:sliderCls] || slider.hidden || CGRectGetWidth(slider.bounds) < 40.0) continue;
+            CGRect r = [slider convertRect:slider.bounds toView:root];
+            CGFloat top = CGRectGetMinY(r);
+            if (!isfinite(top) || top < h * 0.45 || top > h + 40.0) return NO;
+            if (topOut) *topOut = top;
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static void DKInsLayoutAuthorView(AWEPlayInteractionViewController *vc,
+                                  DKInstagramAuthorView *card,
                                   BOOL allowFrameUpdate) {
     if (!vc || !vc.isViewLoaded || !card) return;
     UIView *root = vc.view;
@@ -963,6 +993,7 @@ static void DKInsLayoutAuthorView(AWEPlayInteractionViewController *vc,
     // 3. 非首页详情流未接入 DKProgressOffset 时回落到左栈底边或安全区。
     CGFloat bottomY = h - 18.0;
     CGFloat targetBottom = NAN;
+    CGFloat progressTop = NAN;
     if (DKInstagramShowsRelatedBar() && bottomStack && DKInsStackHasVisibleContent(bottomStack)) {
         CGRect botRest = DKAdjustLayoutFrame(bottomStack);
         CGFloat botVisMinY = CGRectGetMinY(botRest) + DKAdjustDockTranslation(bottomStack);
@@ -974,6 +1005,10 @@ static void DKInsLayoutAuthorView(AWEPlayInteractionViewController *vc,
         bottomY = targetBottom;
         gInsLastStableAuthorBottom = targetBottom;
         gInsLastStableRootHeight = h;
+    } else if (DKInsProgressTopInRoot(root, &progressTop)) {
+        // 2.0.7：本页进度条已经在位时直接贴它，不再沿用全局「稳态底边」——那个值可能来自 Dock
+        // 收缩/展开的另一种姿态或另一个 cell，正是进度条压在文案中间、上滑一下才恢复的来源。
+        bottomY = progressTop - (CGFloat)DKProgressDockGap;
     } else if (isfinite(gInsLastStableAuthorBottom) && fabs(gInsLastStableRootHeight - h) < 2.0) {
         // 预加载/刚复用 cell 在 DKProgressOffset 完成测量前沿用同屏稳态基准，彻底消除切视频时 1 帧上下跳闪！
         bottomY = gInsLastStableAuthorBottom;
@@ -1013,6 +1048,18 @@ static void DKInsLayoutAuthorView(AWEPlayInteractionViewController *vc,
         CGFloat baseBottom = baseBottomNum.doubleValue;
         CGFloat deltaY = clampedBottom - baseBottom;
         DKAdjustSetDockTranslation(card, fabs(deltaY) < 0.001 ? 0.0 : deltaY);
+    }
+
+    // 2.0.7 几何兜底：无论基准来自哪里，作者卡可视底边都不允许压进本页进度条。
+    // 只在明显重叠（>6pt）时纠偏：动画里两者同帧更新的顺序差不会超过一两个 pt，不能拿来打架。
+    CGFloat guardTop = NAN;
+    if (card.superview == root && DKInsProgressTopInRoot(root, &guardTop)) {
+        CGFloat limit = guardTop - (CGFloat)DKProgressDockGap;
+        CGFloat visualBottom = CGRectGetMaxY(card.frame);
+        if (isfinite(visualBottom) && visualBottom > limit + 6.0) {
+            CGFloat current = DKAdjustDockTranslation(card);
+            DKAdjustSetDockTranslation(card, current - (visualBottom - limit));
+        }
     }
     [CATransaction commit];
 }
