@@ -61,11 +61,11 @@ static inline DKDockStyleParams DKDockParamsForStyle(DKDockPhysicsStyle style) {
         p.linearZoneX = 3.3;
         p.followRatioX = 0.65;
         p.heldOmegaX = 30.0;
-        p.heldZetaX = 0.98;
+        p.heldZetaX = 0.97;
         p.freeOmegaX = 11.0;
         p.freeZetaX = 0.95;
         p.coastTauX = 0.064;
-        p.flickGainX = 0.044;
+        p.flickGainX = 0.040;
         p.stretchGainX = 0.048;
         p.iconLagGainX = 0.44;
         p.pillLagGainX = 0.34;
@@ -87,11 +87,11 @@ static inline DKDockStyleParams DKDockParamsForStyle(DKDockPhysicsStyle style) {
         p.linearZoneX = 2.6;
         p.followRatioX = 0.56;
         p.heldOmegaX = 34.0;
-        p.heldZetaX = 0.98;
+        p.heldZetaX = 0.97;
         p.freeOmegaX = 17.2;
         p.freeZetaX = 0.96;
         p.coastTauX = 0.044;
-        p.flickGainX = 0.036;
+        p.flickGainX = 0.032;
         p.stretchGainX = 0.040;
         p.iconLagGainX = 0.34;
         p.pillLagGainX = 0.28;
@@ -113,11 +113,11 @@ static inline DKDockStyleParams DKDockParamsForStyle(DKDockPhysicsStyle style) {
         p.linearZoneX = 3.0;
         p.followRatioX = 0.61;
         p.heldOmegaX = 36.0;
-        p.heldZetaX = 0.98;
-        p.freeOmegaX = 16.6;
+        p.heldZetaX = 0.96;
+        p.freeOmegaX = 16.2;
         p.freeZetaX = 0.94;
         p.coastTauX = 0.048;
-        p.flickGainX = 0.042;
+        p.flickGainX = 0.036;
         p.stretchGainX = 0.046;
         p.iconLagGainX = 0.42;
         p.pillLagGainX = 0.32;
@@ -760,10 +760,10 @@ static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, 
                           m->held ? sp.heldZetaX : sp.freeZetaX,
                           190.0, 4200.0,
                           m->held ? contactDriveX : freeDriveX, h);
-        // 绝对安全护栏：任何极端瞬时速度均不允许离开安全布局区
+        // 绝对安全护栏：任何极端瞬时速度均不允许离开安全布局区，柔和停泊无硬反弹跳变
         if (fabs(m->shellX.x) > sp.maxShellX) {
             m->shellX.x = copysign(sp.maxShellX, m->shellX.x);
-            if (m->shellX.x * m->shellX.v > 0.0) m->shellX.v *= -0.18;
+            if (m->shellX.x * m->shellX.v > 0.0) m->shellX.v = 0.0;
         }
 
         f->originX = DKDockBlend(f->originX, m->grip, h, siri ? 0.065 : 0.043);
