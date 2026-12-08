@@ -1084,6 +1084,7 @@ static BOOL DKInsHomeAcceptsPost(DKInsHomePostItem *post) {
             DKInstagramHomeOverlayView *s = weakFilterSelf;
             if (!s) return;
             s->_imageOnlyAutoLoads = 0;
+            [s pauseInlinePlayback];
             [s->_posts removeAllObjects];
             [s->_tableView reloadData];
             [s loadIfNeededOrRefresh:YES];
@@ -1427,8 +1428,9 @@ static BOOL DKInsHomeAcceptsPost(DKInsHomePostItem *post) {
     // 仅图文模式下一页推荐里图文可能很少：自动续拉几页凑够首屏，最多 4 次，避免无限请求。
     if (DKInsHomeImageOnly() && _posts.count < 6 && _imageOnlyAutoLoads < 4) {
         _imageOnlyAutoLoads++;
+        NSUInteger ticket = _loadTicket;
         dispatch_async(dispatch_get_main_queue(), ^{
-            [self loadMoreIfNeeded];
+            if (self->_loadTicket == ticket && DKInsHomeImageOnly()) [self loadMoreIfNeeded];
         });
     } else if (_posts.count >= 6) {
         _imageOnlyAutoLoads = 0;
@@ -1449,6 +1451,7 @@ static BOOL DKInsHomeAcceptsPost(DKInsHomePostItem *post) {
     id dc = [self ensureDataControllerForSource:_currentSource];
     if (!dc) return;
 
+    if (forceRefresh) _imageOnlyAutoLoads = 0;
     _loading = YES;
     NSUInteger ticket = ++_loadTicket;
     if (_posts.count == 0) [_spinner startAnimating];
@@ -1503,12 +1506,13 @@ static BOOL DKInsHomeAcceptsPost(DKInsHomePostItem *post) {
     SEL sel = NSSelectorFromString(@"loadMoreWithCompletion:");
     if (!dc || ![dc respondsToSelector:sel]) return;
     _loading = YES;
+    NSUInteger ticket = ++_loadTicket;
     __weak typeof(self) weakSelf = self;
     void (^done)(NSArray *, NSError *) = ^(NSArray *list, NSError *err) {
         (void)list; (void)err;
         dispatch_async(dispatch_get_main_queue(), ^{
             DKInstagramHomeOverlayView *s = weakSelf;
-            if (!s) return;
+            if (!s || s->_loadTicket != ticket) return;
             s->_loading = NO;
             [s consumeDataSourceFromController:dc replace:NO];
         });
@@ -1646,9 +1650,14 @@ static BOOL DKInsHomeAcceptsPost(DKInsHomePostItem *post) {
         [sheet addAction:[UIAlertAction actionWithTitle:t style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
             if (self->_currentSource == (DKInsHomeFeedSource)i) return;
             self->_currentSource = (DKInsHomeFeedSource)i;
+            self->_loadTicket++;
+            self->_loading = NO;
             self->_hasLoadedOnce = NO;
             [self pauseInlinePlayback];
             self->_playingItemID = nil;
+            [self->_posts removeAllObjects];
+            [self rebuildSelfStory];
+            [self->_tableView reloadData];
             [self updateNavTitle];
             [self loadIfNeededOrRefresh:YES];
         }]];
