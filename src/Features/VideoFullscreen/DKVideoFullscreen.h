@@ -27,6 +27,9 @@ BOOL DKVideoFullscreenOn(void);
 /// 评论区几何冻结是否生效：评论区液态玻璃开着时，视频与图文一律不许被缩放平移。
 BOOL DKCommentFreezeOn(void);
 
+/// 动态主页封面的播放器由宿主管理。打开主页作品进入的普通播放器仍走视频布局。
+BOOL DKVideoIsProfileCoverPreview(UIView *view);
+
 /// 视频容器（Merge 根视图）此刻应有的 frame；两个开关都关着或算不出来时返回 CGRectNull。
 /// 写入拦截、两处重钉与调试探针共用这一个判据。
 CGRect DKVideoContainerTargetFrame(UIView *view);

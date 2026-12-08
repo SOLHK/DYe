@@ -31,6 +31,9 @@
 @interface AWEProfileHeaderContainerViewController : UIViewController
 @end
 
+@interface AWEProfileNormalBannerView : UIView
+@end
+
 @interface AWERLSegmentView : UIView
 @end
 
@@ -41,6 +44,7 @@ static char kDKInsProfNavOverlayKey;
 static char kDKInsProfHeaderOverlayKey;
 static char kDKInsProfSavedAlphaKey;
 static char kDKInsProfSavedBgKey;
+static char kDKInsProfBannerAlphaKey;
 static char kDKInsProfTabIconKey;
 static char kDKInsProfTabSelectedKey;
 static char kDKInsProfSegHairlineKey;
@@ -48,6 +52,7 @@ static char kDKInsProfSegUnderlineKey;
 
 static NSHashTable<UIViewController *> *gDKInsProfileVCs = nil;
 static NSHashTable<AWEProfileNavigationContainerView *> *gDKInsProfileNavViews = nil;
+static NSHashTable<AWEProfileNormalBannerView *> *gDKInsProfileBanners = nil;
 static NSHashTable<UIView *> *gDKInsProfileSegmentViews = nil;
 static NSHashTable<UIView *> *gDKInsProfileTabItems = nil;
 
@@ -515,6 +520,37 @@ static void DKInsProfRestoreBg(UIView *v) {
     }
 }
 
+static BOOL DKInsProfSuppressBanner(AWEProfileNormalBannerView *banner) {
+    return DKInstagramProfileUIActive() && banner.window
+        && DKInsProfVCIsSelf(DKInsProfOwningVCForView(banner));
+}
+
+static void DKInsProfRestoreBanner(AWEProfileNormalBannerView *banner) {
+    NSNumber *alpha = objc_getAssociatedObject(banner, &kDKInsProfBannerAlphaKey);
+    if (!alpha) return;
+    objc_setAssociatedObject(banner, &kDKInsProfBannerAlphaKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    banner.alpha = alpha.doubleValue;
+    DKInsProfRestoreBg(banner.superview);
+}
+
+static void DKInsProfSyncBanner(AWEProfileNormalBannerView *banner) {
+    if (!DKInsProfSuppressBanner(banner)) {
+        DKInsProfRestoreBanner(banner);
+        return;
+    }
+
+    // 原生动态封面与自绘资料头部各自布局，下拉时会露出封面及其宿主底色。
+    if (!objc_getAssociatedObject(banner, &kDKInsProfBannerAlphaKey)) {
+        if (!gDKInsProfileBanners) gDKInsProfileBanners = [NSHashTable weakObjectsHashTable];
+        [gDKInsProfileBanners addObject:banner];
+        objc_setAssociatedObject(banner, &kDKInsProfBannerAlphaKey, @(banner.alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (banner.alpha != 0.0) banner.alpha = 0.0;
+    BOOL dark = (banner.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    UIColor *bg = dark ? UIColor.blackColor : UIColor.whiteColor;
+    if (![banner.superview.backgroundColor isEqual:bg]) DKInsProfSaveAndSetBg(banner.superview, bg);
+}
+
 static void DKInsProfRequestStatusBarUpdate(UIViewController *vc) {
     for (UIViewController *cur = vc; cur; cur = cur.parentViewController) {
         [cur setNeedsStatusBarAppearanceUpdate];
@@ -980,6 +1016,9 @@ void DKInstagramProfileRefresh(void) {
     for (AWEProfileNavigationContainerView *nav in gDKInsProfileNavViews.allObjects) {
         DKInsSyncProfileNavContainer(nav);
     }
+    for (AWEProfileNormalBannerView *banner in gDKInsProfileBanners.allObjects) {
+        DKInsProfSyncBanner(banner);
+    }
     for (UIView *item in gDKInsProfileTabItems.allObjects) {
         DKInsSyncProfileSegmentItem(item);
     }
@@ -1030,6 +1069,58 @@ void DKInstagramProfileRefresh(void) {
     if (topSafe < 20.0) topSafe = 54.0;
     CGFloat h = insHeader ? [insHeader preferredHeightForWidth:w] : (DKInsProfVCIsSelf(owner) ? 236.0 : 216.0);
     return topSafe + 44.0 + h;
+}
+
+%end
+%end
+
+%group DKInsProfileBannerHooks
+%hook AWEProfileNormalBannerView
+
+- (void)willMoveToSuperview:(UIView *)newSuperview {
+    if (newSuperview != self.superview) DKInsProfRestoreBanner(self);
+    %orig;
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window && DKInsProfVCIsSelf(DKInsProfOwningVCForView(self))) {
+        if (!gDKInsProfileBanners) gDKInsProfileBanners = [NSHashTable weakObjectsHashTable];
+        [gDKInsProfileBanners addObject:self];
+    }
+    DKInsProfSyncBanner(self);
+}
+
+- (void)layoutSubviews {
+    %orig;
+    DKInsProfSyncBanner(self);
+}
+
+- (BOOL)canBecomeFullScreen {
+    if (DKInsProfSuppressBanner(self)) return NO;
+    return %orig;
+}
+
+- (void)dynamicCoverEnterFullScreenWithEnterMethod:(id)method {
+    if (!DKInsProfSuppressBanner(self)) %orig;
+}
+
+- (void)scrollViewBeginDraging {
+    if (!DKInsProfSuppressBanner(self)) %orig;
+}
+
+%end
+%end
+
+%group DKInsProfileBannerScrollHooks
+%hook AWEProfileNormalBannerView
+
+- (void)scrollViewDidScrollWithOffset:(CGPoint)offset {
+    if (!DKInsProfSuppressBanner(self)) %orig;
+}
+
+- (void)scrollViewDidEndDragingWithOffset:(CGPoint)offset {
+    if (!DKInsProfSuppressBanner(self)) %orig;
 }
 
 %end
@@ -1142,6 +1233,17 @@ void DKInstagramProfileRefresh(void) {
     %init;
     if (NSClassFromString(@"AWEProfileHeaderContainerViewController")) {
         %init(DKInsProfileHeaderHooks);
+    }
+    Class bannerClass = NSClassFromString(@"AWEProfileNormalBannerView");
+    if (bannerClass) {
+        %init(DKInsProfileBannerHooks);
+        NSMethodSignature *scroll = [bannerClass instanceMethodSignatureForSelector:@selector(scrollViewDidScrollWithOffset:)];
+        NSMethodSignature *end = [bannerClass instanceMethodSignatureForSelector:@selector(scrollViewDidEndDragingWithOffset:)];
+        if (scroll.numberOfArguments == 3 && end.numberOfArguments == 3
+            && strcmp([scroll getArgumentTypeAtIndex:2], @encode(CGPoint)) == 0
+            && strcmp([end getArgumentTypeAtIndex:2], @encode(CGPoint)) == 0) {
+            %init(DKInsProfileBannerScrollHooks);
+        }
     }
     if (NSClassFromString(@"AWEUserHomeViewControllerV2")) {
         %init(DKInsProfileHomeHooks);

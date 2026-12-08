@@ -16,6 +16,7 @@
 #import "DKInstagramVariableBlurView.h"
 #import "DKUtils.h"
 #import "DKVideoFeedTable.h"
+#import "DKVideoFullscreen.h"
 #import "DouyinHeaders.h"
 
 #import <Accelerate/Accelerate.h>
@@ -825,14 +826,14 @@ static UIView *DKInsCellHostForVideoVC(AWEPlayVideoViewController *vc, UIView **
     return mergeView.superview;
 }
 
-static void DKInsSyncBottomBlurMaskForVideoVC(AWEPlayVideoViewController *vc) {
+static void DKInsSyncBottomBlurMaskForVideoVC(AWEPlayVideoViewController *vc, BOOL allowMask) {
     if (!vc || !vc.isViewLoaded) return;
     DKInsBottomBlurMaskView *mask = objc_getAssociatedObject(vc, &kDKInsBottomBlurMaskKey);
     UIView *mergeView = nil;
     UIView *cellHost = DKInsCellHostForVideoVC(vc, &mergeView);
     AWEAwemeModel *model = DKInsModelForVideoVC(vc);
     BOOL isImagePost = (model && model.awemeType == 68);
-    BOOL blurMaskOn = DKInstagramBottomBlurMaskActive();
+    BOOL blurMaskOn = allowMask && DKInstagramBottomBlurMaskActive();
 
     DKInsSyncNativeBottomGradientForVideoVC(vc, blurMaskOn && !isImagePost);
 
@@ -925,10 +926,10 @@ static void DKInsSyncBottomBlurMaskForVideoVC(AWEPlayVideoViewController *vc) {
                             dispatch_async(dispatch_get_main_queue(), ^{
                                 AWEPlayVideoViewController *strongVC = weakVC;
                                 DKInsBottomBlurMaskView *strongMask = weakMask;
-                                if (!strongVC || !strongMask) return;
+                                if (!strongVC || !strongMask || DKVideoIsProfileCoverPreview(strongVC.viewIfLoaded)) return;
                                 if ([urlStr isEqualToString:objc_getAssociatedObject(strongVC, &kDKInsBottomBlurCoverURLKey)]) {
                                     DKInsUpdateSceneExposureForVideoVC(strongVC, img, urlStr);
-                                    DKInsSyncBottomBlurMaskForVideoVC(strongVC);
+                                    DKInsSyncBottomBlurMaskForVideoVC(strongVC, YES);
                                 }
                             });
                         }] resume];
@@ -945,20 +946,26 @@ static void DKInsSyncBottomBlurMaskForVideoVC(AWEPlayVideoViewController *vc) {
 
 static void DKInsSyncVideoControllerLayout(AWEPlayVideoViewController *vc) {
     if (!vc || !vc.isViewLoaded) return;
-    if (!gInsVideoControllers) gInsVideoControllers = [NSHashTable weakObjectsHashTable];
-    [gInsVideoControllers addObject:vc];
-
-    NSString *urlStr = DKInsCoverURLForVideoVC(vc);
-    UIImage *liveCover = DKInsExtractCoverImageFromVideoVC(vc);
-    if (!liveCover && urlStr.length) {
-        liveCover = [DKInsCoverImageCache() objectForKey:urlStr];
-    }
-    DKInsUpdateSceneExposureForVideoVC(vc, liveCover, urlStr);
-    DKInsSyncBottomBlurMaskForVideoVC(vc);
-
     UIView *root = vc.view;
+    BOOL profileCover = DKVideoIsProfileCoverPreview(root);
+    NSString *urlStr = nil;
+    UIImage *liveCover = nil;
+    if (profileCover) {
+        // 复用播放器归属可能在首次布局之后才确定，撤回已挂载的效果。
+        if (![gInsVideoControllers containsObject:vc]) return;
+        [gInsVideoControllers removeObject:vc];
+    } else {
+        if (!gInsVideoControllers) gInsVideoControllers = [NSHashTable weakObjectsHashTable];
+        [gInsVideoControllers addObject:vc];
+        urlStr = DKInsCoverURLForVideoVC(vc);
+        liveCover = DKInsExtractCoverImageFromVideoVC(vc);
+        if (!liveCover && urlStr.length) liveCover = [DKInsCoverImageCache() objectForKey:urlStr];
+        DKInsUpdateSceneExposureForVideoVC(vc, liveCover, urlStr);
+    }
+    DKInsSyncBottomBlurMaskForVideoVC(vc, !profileCover);
+
     DKInsAmbientBlurView *blur = objc_getAssociatedObject(vc, &kDKInsAmbientBlurKey);
-    BOOL active = DKInstagramVideoFullscreenActive();
+    BOOL active = !profileCover && DKInstagramVideoFullscreenActive();
     BOOL landscape = active && DKInsVideoIsLandscape(vc);
     // 开启「底部模糊遮罩」时，横屏 16:9 遵循原生 Instagram Reels 纯黑留白美学（绝不硬贴封面色块），
     // 同时仍消除抖音原生为「全屏观看」强行上移的 -31pt 偏移，让横屏居中呈现。
@@ -1037,7 +1044,7 @@ static void DKInsSyncScrimForInteraction(AWEPlayInteractionViewController *vc) {
 
     UIView *root = vc.view;
     DKInsScrimOverlayView *scrim = objc_getAssociatedObject(vc, &kDKInsScrimViewKey);
-    BOOL active = DKInstagramVideoFullscreenActive();
+    BOOL active = !DKVideoIsProfileCoverPreview(root) && DKInstagramVideoFullscreenActive();
     BOOL blurMaskOn = DKInstagramBottomBlurMaskActive();
     if (active) {
         if (!scrim) {

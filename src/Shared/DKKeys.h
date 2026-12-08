@@ -13,10 +13,14 @@
 #error DK_VERSION must be injected by Makefile from control Version.
 #endif
 
-// 设置入口、页面与作者卡片共用构建版本标签，beta/test 构建显示为测试版。
+// 设置入口、页面与作者卡片共用构建版本标签。
 static inline BOOL DKVersionIsTestingBuild(void) {
+#if defined(DK_TEST_BUILD) && DK_TEST_BUILD
+    return YES;
+#else
     NSString *normalized = [DK_VERSION lowercaseString];
     return [normalized containsString:@"beta"] || [normalized containsString:@"test"];
+#endif
 }
 
 static inline NSString *DKVersionDisplayText(void) {

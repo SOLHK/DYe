@@ -15,6 +15,13 @@
 #import "DKInstagramProfileViews.h"
 #import "DKInstagramStyle.h"
 #import "DKInstagramVariableBlurView.h"
+#import "DKVideoFullscreen.h"
+
+@interface AWEProfileVideoPreviewViewController : UIViewController @end
+@implementation AWEProfileVideoPreviewViewController @end
+
+@interface AWEProfileNormalBannerView : UIView @end
+@implementation AWEProfileNormalBannerView @end
 
 static NSUInteger gChecks = 0;
 static NSUInteger gDockExpandSpyCalls = 0;
@@ -75,6 +82,20 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     rootVC.view.backgroundColor = [UIColor colorWithRed:0.12 green:0.15 blue:0.20 alpha:1.0];
     window.rootViewController = rootVC;
     [window makeKeyAndVisible];
+
+    AWEProfileVideoPreviewViewController *preview = [AWEProfileVideoPreviewViewController new];
+    UIViewController *player = [UIViewController new];
+    [preview addChildViewController:player];
+    expect(DKVideoIsProfileCoverPreview(player.view), @"Native preview controller owns its player before layout");
+    [player removeFromParentViewController];
+    AWEProfileNormalBannerView *banner = [AWEProfileNormalBannerView new];
+    UIView *coverContainer = [UIView new];
+    [banner addSubview:coverContainer];
+    [coverContainer addSubview:player.view];
+    expect(DKVideoIsProfileCoverPreview(player.view), @"Player inside native banner is excluded while mounting");
+    [rootVC.view addSubview:player.view];
+    expect(!DKVideoIsProfileCoverPreview(player.view), @"Ordinary player is eligible after leaving the banner");
+    [player.view removeFromSuperview];
 
     UIView *stage = [[UIView alloc] initWithFrame:bounds];
     stage.backgroundColor = [UIColor colorWithRed:0.16 green:0.22 blue:0.30 alpha:1.0];

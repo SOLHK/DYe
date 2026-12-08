@@ -20,10 +20,6 @@ fi
 release_flags=()
 case "$branch" in
     test)
-        if [[ ! "$version" =~ (R|beta)[1-9][0-9]*$ ]]; then
-            echo "The test branch requires an R-numbered or beta-numbered prerelease version." >&2
-            exit 1
-        fi
         release_flags+=(--prerelease --latest=false)
         ;;
     main)

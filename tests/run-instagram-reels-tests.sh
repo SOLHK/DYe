@@ -8,7 +8,7 @@ mkdir -p "$app" "$results"
 sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
 xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" \
     -isysroot "$sdk" -fobjc-arc -Wall -Wextra -Werror -Wno-deprecated-declarations \
-    -I src/Features/InstagramStyle -I src/Features/TabBar -I src/Shared \
+    -I src/Features/InstagramStyle -I src/Features/TabBar -I src/Features/VideoFullscreen -I src/Shared \
     tests/instagram_reels_ui_test.m \
     src/Features/InstagramStyle/DKInstagramIconView.m \
     src/Features/InstagramStyle/DKInstagramMoreSheetView.m \
@@ -21,6 +21,7 @@ xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" 
     src/Features/InstagramStyle/DKInstagramNoteComposer.m \
     src/Features/InstagramStyle/DKInstagramProfileViews.m \
     src/Features/TabBar/DKTabBarIconDraw.m \
+    src/Features/VideoFullscreen/DKVideoProfileCover.m \
     -framework UIKit -framework Foundation -framework CoreGraphics -framework QuartzCore \
     -o "$app/DyeInstagramReelsTests"
 cat > "$app/Info.plist" <<'PLIST'

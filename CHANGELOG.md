@@ -1,5 +1,9 @@
 # 更新日志
 
+## 2.0.9
+
+- **修复 Instagram 风格下「我的」页面下拉露出动态封面并卡住的问题**。收住原生动态封面的下拉展开，隔离封面播放器与 Reels 布局，保留作品列表滚动、下拉刷新和点开作品播放。
+
 ## 2.0.8
 
 - **插件设置全面重排为 iOS 27 风格（`DKSettingsLayout.{h,m}`、`DKSettingsMenu.xm`、`DKSettingsCell.xm`、`DKSettingsPopup.m`、`DKChangelogData.{h,m}`、`tools/gen-changelog-data.py`）**：

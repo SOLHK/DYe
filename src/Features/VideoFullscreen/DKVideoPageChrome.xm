@@ -106,7 +106,7 @@ static BOOL DKPinMergeToTarget(UIViewController *merge) {
 // 抖音展开评论区时靠这里把视频缩成小窗。两个开关任一开着，容器都由我们钉着，
 // 缩放只会让玻璃背后只剩黑底、并留下顶部那条黑遮罩，一律压掉。
 - (void)videoDidShrink {
-    if (!DKVideoFullscreenOn() && !DKCommentFreezeOn()) {
+    if ((!DKVideoFullscreenOn() && !DKCommentFreezeOn()) || DKVideoIsProfileCoverPreview(self.viewIfLoaded)) {
         %orig;
         return;
     }
@@ -222,8 +222,9 @@ static BOOL DKIsUnderRichContent(UIViewController *controller) {
 
 static void DKSyncPlayerBackdrop(AWEPlayVideoViewController *controller) {
     if (DKIsUnderRichContent(controller)) return;
-    DKSyncBackdrop(controller, controller.viewIfLoaded,
-                   DKVideoFeedBackdropActive(controller.viewIfLoaded) ? DKPlayerBackdropColor(controller) : nil);
+    UIView *view = controller.viewIfLoaded;
+    BOOL active = !DKVideoIsProfileCoverPreview(view) && DKVideoFeedBackdropActive(view);
+    DKSyncBackdrop(controller, view, active ? DKPlayerBackdropColor(controller) : nil);
 }
 
 %hook AWEPlayVideoViewController
