@@ -11,6 +11,8 @@
 #import "DKInstagramRuntimeBridge.h"
 #import "DKInstagramStyle.h"
 #import "DKInstagramVariableBlurView.h"
+#import "DKKeys.h"
+#import "DKUtils.h"
 #import "DouyinHeaders.h"
 
 #import <AVFoundation/AVFoundation.h>
@@ -91,103 +93,133 @@ static NSString *DKInsHomeRelativeTime(NSTimeInterval createTime) {
     if (diff < 3600.0) return [NSString stringWithFormat:@"%ld分钟前", (long)(diff / 60.0)];
     if (diff < 86400.0) return [NSString stringWithFormat:@"%ld小时前", (long)(diff / 3600.0)];
     if (diff < 86400.0 * 30.0) return [NSString stringWithFormat:@"%ld天前", (long)(diff / 86400.0)];
-    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
-    fmt.dateFormat = @"M月d日";
-    return [fmt stringFromDate:[NSDate dateWithTimeIntervalSince1970:createTime]];
+    static NSDateFormatter *sFmt = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        sFmt = [[NSDateFormatter alloc] init];
+        sFmt.dateFormat = @"M月d日";
+    });
+    return [sFmt stringFromDate:[NSDate dateWithTimeIntervalSince1970:createTime]];
 }
 
 static UIImage *DKInsHomeRenderPlusIcon(void) {
-    UIGraphicsImageRendererFormat *fmt = UIGraphicsImageRendererFormat.preferredFormat;
-    fmt.opaque = NO;
-    UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(22.0, 22.0) format:fmt]
-        imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-            CGContextRef c = ctx.CGContext;
-            CGContextSetStrokeColorWithColor(c, UIColor.whiteColor.CGColor);
-            CGContextSetLineWidth(c, 1.9);
-            CGContextSetLineCap(c, kCGLineCapRound);
-            CGContextMoveToPoint(c, 11.0, 2.8);
-            CGContextAddLineToPoint(c, 11.0, 19.2);
-            CGContextMoveToPoint(c, 2.8, 11.0);
-            CGContextAddLineToPoint(c, 19.2, 11.0);
-            CGContextStrokePath(c);
-        }];
-    return [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    static UIImage *cached = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        UIGraphicsImageRendererFormat *fmt = UIGraphicsImageRendererFormat.preferredFormat;
+        fmt.opaque = NO;
+        UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(22.0, 22.0) format:fmt]
+            imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+                CGContextRef c = ctx.CGContext;
+                CGContextSetStrokeColorWithColor(c, UIColor.whiteColor.CGColor);
+                CGContextSetLineWidth(c, 1.9);
+                CGContextSetLineCap(c, kCGLineCapRound);
+                CGContextMoveToPoint(c, 11.0, 2.8);
+                CGContextAddLineToPoint(c, 11.0, 19.2);
+                CGContextMoveToPoint(c, 2.8, 11.0);
+                CGContextAddLineToPoint(c, 19.2, 11.0);
+                CGContextStrokePath(c);
+            }];
+        cached = [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    });
+    return cached;
 }
 
 static UIImage *DKInsHomeRenderBadgePlusIcon(void) {
-    UIGraphicsImageRendererFormat *fmt = UIGraphicsImageRendererFormat.preferredFormat;
-    fmt.opaque = NO;
-    UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(12.0, 12.0) format:fmt]
-        imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-            CGContextRef c = ctx.CGContext;
-            CGContextSetStrokeColorWithColor(c, UIColor.whiteColor.CGColor);
-            CGContextSetLineWidth(c, 2.05);
-            CGContextSetLineCap(c, kCGLineCapRound);
-            CGContextMoveToPoint(c, 6.0, 1.8);
-            CGContextAddLineToPoint(c, 6.0, 10.2);
-            CGContextMoveToPoint(c, 1.8, 6.0);
-            CGContextAddLineToPoint(c, 10.2, 6.0);
-            CGContextStrokePath(c);
-        }];
-    return [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    static UIImage *cached = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        UIGraphicsImageRendererFormat *fmt = UIGraphicsImageRendererFormat.preferredFormat;
+        fmt.opaque = NO;
+        UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(12.0, 12.0) format:fmt]
+            imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+                CGContextRef c = ctx.CGContext;
+                CGContextSetStrokeColorWithColor(c, UIColor.whiteColor.CGColor);
+                CGContextSetLineWidth(c, 2.05);
+                CGContextSetLineCap(c, kCGLineCapRound);
+                CGContextMoveToPoint(c, 6.0, 1.8);
+                CGContextAddLineToPoint(c, 6.0, 10.2);
+                CGContextMoveToPoint(c, 1.8, 6.0);
+                CGContextAddLineToPoint(c, 10.2, 6.0);
+                CGContextStrokePath(c);
+            }];
+        cached = [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    });
+    return cached;
 }
 
-static UIImage *DKInsHomeRenderTemplateIcon(DKInstagramIconKind kind, CGFloat side) {
+static UIImage *DKInsHomeActionIconImage(DKInstagramIconKind kind, BOOL active, CGFloat side) {
+    static NSMutableDictionary<NSString *, UIImage *> *cache = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSMutableDictionary dictionary]; });
+    NSString *key = [NSString stringWithFormat:@"%ld_%d_%.0f", (long)kind, active ? 1 : 0, side];
+    UIImage *hit = cache[key];
+    if (hit) return hit;
+
     UIGraphicsImageRendererFormat *fmt = UIGraphicsImageRendererFormat.preferredFormat;
     fmt.opaque = NO;
     UIImage *im = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(side, side) format:fmt]
         imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-            [DKInstagramIconView drawStaticKind:kind active:NO inContext:ctx.CGContext rect:CGRectMake(0.0, 0.0, side, side)];
+            [DKInstagramIconView drawStaticKind:kind active:active inContext:ctx.CGContext rect:CGRectMake(0.0, 0.0, side, side)];
         }];
-    return [im imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    UIImageRenderingMode mode = (active && (kind == DKInstagramIconKindLike || kind == DKInstagramIconKindRepost))
+        ? UIImageRenderingModeAlwaysOriginal
+        : UIImageRenderingModeAlwaysTemplate;
+    UIImage *out = [im imageWithRenderingMode:mode];
+    if (out) cache[key] = out;
+    return out;
+}
+
+static UIImage *DKInsHomeRenderTemplateIcon(DKInstagramIconKind kind, CGFloat side) {
+    return DKInsHomeActionIconImage(kind, NO, side);
 }
 
 static UIImage *DKInsHomeRenderSpeakerIcon(BOOL muted) {
-    UIGraphicsImageRendererFormat *fmt = UIGraphicsImageRendererFormat.preferredFormat;
-    fmt.opaque = NO;
-    UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(15.0, 15.0) format:fmt]
-        imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-            CGContextRef c = ctx.CGContext;
-            CGContextSetFillColorWithColor(c, UIColor.whiteColor.CGColor);
-            CGContextSetStrokeColorWithColor(c, UIColor.whiteColor.CGColor);
-            CGContextSetLineWidth(c, 1.45);
-            CGContextSetLineCap(c, kCGLineCapRound);
-            CGContextSetLineJoin(c, kCGLineJoinRound);
-            // 扬声器本体
-            UIBezierPath *body = [UIBezierPath bezierPath];
-            [body moveToPoint:CGPointMake(2.0, 5.6)];
-            [body addLineToPoint:CGPointMake(4.6, 5.6)];
-            [body addLineToPoint:CGPointMake(8.0, 2.8)];
-            [body addLineToPoint:CGPointMake(8.0, 12.2)];
-            [body addLineToPoint:CGPointMake(4.6, 9.4)];
-            [body addLineToPoint:CGPointMake(2.0, 9.4)];
-            [body closePath];
-            CGContextAddPath(c, body.CGPath);
-            CGContextFillPath(c);
+    static UIImage *cachedMuted = nil;
+    static UIImage *cachedUnmuted = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        UIImage *(^render)(BOOL) = ^UIImage *(BOOL m) {
+            UIGraphicsImageRendererFormat *fmt = UIGraphicsImageRendererFormat.preferredFormat;
+            fmt.opaque = NO;
+            UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(15.0, 15.0) format:fmt]
+                imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+                    CGContextRef c = ctx.CGContext;
+                    CGContextSetFillColorWithColor(c, UIColor.whiteColor.CGColor);
+                    CGContextSetStrokeColorWithColor(c, UIColor.whiteColor.CGColor);
+                    CGContextSetLineWidth(c, 1.45);
+                    CGContextSetLineCap(c, kCGLineCapRound);
+                    CGContextSetLineJoin(c, kCGLineJoinRound);
+                    UIBezierPath *body = [UIBezierPath bezierPath];
+                    [body moveToPoint:CGPointMake(2.0, 5.6)];
+                    [body addLineToPoint:CGPointMake(4.6, 5.6)];
+                    [body addLineToPoint:CGPointMake(8.0, 2.8)];
+                    [body addLineToPoint:CGPointMake(8.0, 12.2)];
+                    [body addLineToPoint:CGPointMake(4.6, 9.4)];
+                    [body addLineToPoint:CGPointMake(2.0, 9.4)];
+                    [body closePath];
+                    CGContextAddPath(c, body.CGPath);
+                    CGContextFillPath(c);
 
-            if (muted) {
-                CGContextMoveToPoint(c, 10.2, 5.4);
-                CGContextAddLineToPoint(c, 13.4, 9.6);
-                CGContextMoveToPoint(c, 13.4, 5.4);
-                CGContextAddLineToPoint(c, 10.2, 9.6);
-                CGContextStrokePath(c);
-            } else {
-                CGContextAddArc(c, 8.6, 7.5, 2.5, -0.78, 0.78, 0);
-                CGContextStrokePath(c);
-                CGContextAddArc(c, 8.6, 7.5, 4.7, -0.82, 0.82, 0);
-                CGContextStrokePath(c);
-            }
-        }];
-    return [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
-}
-
-static UIFont *DKInsHomeWordmarkFont(void) {
-    UIFont *base = [UIFont systemFontOfSize:23.5 weight:UIFontWeightSemibold];
-    if (@available(iOS 13.0, *)) {
-        UIFontDescriptor *desc = [base.fontDescriptor fontDescriptorWithDesign:UIFontDescriptorSystemDesignRounded];
-        if (desc) return [UIFont fontWithDescriptor:desc size:23.5];
-    }
-    return base;
+                    if (m) {
+                        CGContextMoveToPoint(c, 10.2, 5.4);
+                        CGContextAddLineToPoint(c, 13.4, 9.6);
+                        CGContextMoveToPoint(c, 13.4, 5.4);
+                        CGContextAddLineToPoint(c, 10.2, 9.6);
+                        CGContextStrokePath(c);
+                    } else {
+                        CGContextAddArc(c, 8.6, 7.5, 2.5, -0.78, 0.78, 0);
+                        CGContextStrokePath(c);
+                        CGContextAddArc(c, 8.6, 7.5, 4.7, -0.82, 0.82, 0);
+                        CGContextStrokePath(c);
+                    }
+                }];
+            return [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+        };
+        cachedMuted = render(YES);
+        cachedUnmuted = render(NO);
+    });
+    return muted ? cachedMuted : cachedUnmuted;
 }
 
 static NSRegularExpression *DKInsHomeTagRegex(void) {
@@ -340,6 +372,69 @@ static void DKInsHomeOpenRouterURL(NSString *urlStr) {
     }
 }
 
+static void DKInsHomeCommitDigg(DKInsHomePostItem *post, BOOL liked) {
+    if (!post || !post.itemID.length) return;
+    @try {
+        if (post.rawModel) {
+            if ([post.rawModel respondsToSelector:NSSelectorFromString(@"setUserDigged:")]) {
+                [post.rawModel setValue:@(liked ? 1 : 0) forKey:@"userDigged"];
+            }
+            id stats = DKInsHomeSafeVal(post.rawModel, @"statistics");
+            if (stats && [stats respondsToSelector:NSSelectorFromString(@"setDiggCount:")]) {
+                [stats setValue:@(post.likeCount) forKey:@"diggCount"];
+            }
+        }
+    } @catch (__unused NSException *e) {}
+
+    // 尝试触发真实抖音点赞接口（严格做类/方法探测与异常兜底，不崩溃不阻塞主线程）
+    @try {
+        Class netCls = NSClassFromString(@"AWENetwork");
+        SEL getSel = NSSelectorFromString(@"getWithURLString:params:completion:");
+        if (netCls && [netCls respondsToSelector:getSel]) {
+            NSDictionary *params = @{
+                @"aweme_id": post.itemID,
+                @"type": liked ? @"1" : @"0",
+                @"channel_id": @"0",
+            };
+            ((void (*)(id, SEL, id, id, id))objc_msgSend)(
+                netCls, getSel,
+                @"https://aweme.snssdk.com/aweme/v1/commit/item/digg/",
+                params,
+                ^(__unused id resp, __unused NSError *err) {});
+        }
+    } @catch (__unused NSException *e) {}
+}
+
+static void DKInsHomeCommitCollect(DKInsHomePostItem *post, BOOL favorited) {
+    if (!post || !post.itemID.length) return;
+    @try {
+        if (post.rawModel) {
+            if ([post.rawModel respondsToSelector:NSSelectorFromString(@"setUserFavorited:")]) {
+                [post.rawModel setValue:@(favorited) forKey:@"userFavorited"];
+            }
+            if ([post.rawModel respondsToSelector:NSSelectorFromString(@"setIsCollected:")]) {
+                [post.rawModel setValue:@(favorited) forKey:@"isCollected"];
+            }
+        }
+    } @catch (__unused NSException *e) {}
+
+    @try {
+        Class netCls = NSClassFromString(@"AWENetwork");
+        SEL getSel = NSSelectorFromString(@"getWithURLString:params:completion:");
+        if (netCls && [netCls respondsToSelector:getSel]) {
+            NSDictionary *params = @{
+                @"aweme_id": post.itemID,
+                @"action": favorited ? @"1" : @"0",
+            };
+            ((void (*)(id, SEL, id, id, id))objc_msgSend)(
+                netCls, getSel,
+                @"https://aweme.snssdk.com/aweme/v1/aweme/collect/",
+                params,
+                ^(__unused id resp, __unused NSError *err) {});
+        }
+    } @catch (__unused NSException *e) {}
+}
+
 static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
     if (!post || !post.authorUID.length) return;
     Class relCls = NSClassFromString(@"AWEConcernRelation");
@@ -476,6 +571,8 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
 @interface DKInsHomePostCell : UITableViewCell
 @property (nonatomic, strong, readonly) UIView *mediaHostView;
 @property (nonatomic, strong, readonly) UIButton *mutePillButton;
+@property (nonatomic, strong, readonly) UIButton *likeButton;
+@property (nonatomic, strong, readonly) UIButton *saveButton;
 @property (nonatomic, copy) void (^onTapAuthor)(DKInsHomePostItem *item);
 @property (nonatomic, copy) void (^onTapFollow)(DKInsHomePostItem *item, UIButton *btn);
 @property (nonatomic, copy) void (^onTapMore)(DKInsHomePostItem *item);
@@ -575,6 +672,7 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
             _followBtn.layer.cornerCurve = kCACornerCurveContinuous;
         }
         [_followBtn addTarget:self action:@selector(handleFollowTap) forControlEvents:UIControlEventTouchUpInside];
+        [DKInstagramLikeAnimation attachLiquidGlassPressMotionToButton:_followBtn];
         [self.contentView addSubview:_followBtn];
 
         _moreBtn = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -655,6 +753,14 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
     return _muteBtn;
 }
 
+- (UIButton *)likeButton {
+    return _likeBtn;
+}
+
+- (UIButton *)saveButton {
+    return _saveBtn;
+}
+
 - (void)updateMutedState:(BOOL)muted {
     [_muteBtn setImage:DKInsHomeRenderSpeakerIcon(muted) forState:UIControlStateNormal];
 }
@@ -681,28 +787,6 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
 }
 
 - (void)applyIconTintForTheme {
-    // 浅色主题下对未激活图标采用深墨色滤镜/反转适配：使用系统模板图像保证清晰可读
-    CGFloat alpha = _dark ? 1.0 : 0.92;
-    _likeIcon.alpha = alpha;
-    _commentIcon.alpha = alpha;
-    _repostIcon.alpha = alpha;
-    _shareIcon.alpha = alpha;
-    _saveIcon.alpha = alpha;
-    // DKInstagramIconView 绘制白色线框，浅色模式下用 UIButton 的 tint/color 或微暗背板？
-    // 用 UIImageRenderingModeAlwaysTemplate 为浅色卡片提供深色矢量图标，暗色卡片用纯白矢量图标！
-    UIImage *(^imgFor)(DKInstagramIconKind, BOOL) = ^UIImage *(DKInstagramIconKind k, BOOL active) {
-        UIGraphicsImageRendererFormat *fmt = UIGraphicsImageRendererFormat.preferredFormat;
-        fmt.opaque = NO;
-        UIImage *im = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(24.0, 24.0) format:fmt]
-            imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-                [DKInstagramIconView drawStaticKind:k active:active inContext:ctx.CGContext rect:CGRectMake(0.0, 0.0, 24.0, 24.0)];
-            }];
-        if (active && (k == DKInstagramIconKindLike || k == DKInstagramIconKindRepost)) {
-            return [im imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
-        }
-        return [im imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
-    };
-
     UIColor *ink = _dark ? UIColor.whiteColor : [UIColor colorWithWhite:0.08 alpha:1.0];
     _likeIcon.hidden = YES;
     _commentIcon.hidden = YES;
@@ -716,11 +800,11 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
     _shareBtn.tintColor = ink;
     _saveBtn.tintColor = ink;
 
-    [_likeBtn setImage:imgFor(DKInstagramIconKindLike, _post.liked) forState:UIControlStateNormal];
-    [_commentBtn setImage:imgFor(DKInstagramIconKindComment, NO) forState:UIControlStateNormal];
-    [_repostBtn setImage:imgFor(DKInstagramIconKindRepost, _post.reposted) forState:UIControlStateNormal];
-    [_shareBtn setImage:imgFor(DKInstagramIconKindShare, NO) forState:UIControlStateNormal];
-    [_saveBtn setImage:imgFor(DKInstagramIconKindFavorite, _post.favorited) forState:UIControlStateNormal];
+    [_likeBtn setImage:DKInsHomeActionIconImage(DKInstagramIconKindLike, _post.liked, 24.0) forState:UIControlStateNormal];
+    [_commentBtn setImage:DKInsHomeActionIconImage(DKInstagramIconKindComment, NO, 24.0) forState:UIControlStateNormal];
+    [_repostBtn setImage:DKInsHomeActionIconImage(DKInstagramIconKindRepost, _post.reposted, 24.0) forState:UIControlStateNormal];
+    [_shareBtn setImage:DKInsHomeActionIconImage(DKInstagramIconKindShare, NO, 24.0) forState:UIControlStateNormal];
+    [_saveBtn setImage:DKInsHomeActionIconImage(DKInstagramIconKindFavorite, _post.favorited, 24.0) forState:UIControlStateNormal];
 }
 
 - (void)configureWithPost:(DKInsHomePostItem *)post dark:(BOOL)dark muted:(BOOL)muted {
@@ -961,8 +1045,10 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
     BOOL _loading;
     BOOL _hasLoadedOnce;
     BOOL _muted;
+    NSUInteger _loadTicket;
+    NSUInteger _playRequestTicket;
 
-    // 共享单路行内视频播放器（平滑自动播放居中卡片，离开即暂停释放）
+    // 共享单路行内视频播放器（按需惰性创建 + 异步 AVURLAsset 预载，彻底消除首次进页主线程阻塞卡顿）
     AVPlayer *_sharedPlayer;
     AVPlayerLayer *_sharedPlayerLayer;
     NSString *_playingItemID;
@@ -1026,15 +1112,18 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
         _plusBtn = [UIButton buttonWithType:UIButtonTypeSystem];
         [_plusBtn setImage:DKInsHomeRenderPlusIcon() forState:UIControlStateNormal];
         [_plusBtn addTarget:self action:@selector(handlePlusTap) forControlEvents:UIControlEventTouchUpInside];
+        [DKInstagramLikeAnimation attachLiquidGlassPressMotionToButton:_plusBtn];
         [_navBarView addSubview:_plusBtn];
 
         _titleBtn = [UIButton buttonWithType:UIButtonTypeSystem];
         [_titleBtn addTarget:self action:@selector(handleSourceMenuTap) forControlEvents:UIControlEventTouchUpInside];
+        [DKInstagramLikeAnimation attachLiquidGlassPressMotionToButton:_titleBtn];
         [_navBarView addSubview:_titleBtn];
 
         _notifyBtn = [UIButton buttonWithType:UIButtonTypeSystem];
         [_notifyBtn setImage:DKInsHomeRenderTemplateIcon(DKInstagramIconKindLike, 24.0) forState:UIControlStateNormal];
         [_notifyBtn addTarget:self action:@selector(handleNotifyTap) forControlEvents:UIControlEventTouchUpInside];
+        [DKInstagramLikeAnimation attachLiquidGlassPressMotionToButton:_notifyBtn];
         [_navBarView addSubview:_notifyBtn];
 
         _notifyDot = [[UIView alloc] init];
@@ -1049,29 +1138,32 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
         _spinner.hidesWhenStopped = YES;
         [self addSubview:_spinner];
 
-        _sharedPlayer = [[AVPlayer alloc] init];
-        _sharedPlayer.muted = _muted;
-        _sharedPlayer.actionAtItemEnd = AVPlayerActionAtItemEndNone;
-        _sharedPlayerLayer = [AVPlayerLayer playerLayerWithPlayer:_sharedPlayer];
-        _sharedPlayerLayer.videoGravity = AVLayerVideoGravityResizeAspectFill;
-
-        __weak typeof(self) weakSelf = self;
-        _loopObserver = [NSNotificationCenter.defaultCenter addObserverForName:AVPlayerItemDidPlayToEndTimeNotification
-                                                                        object:nil
-                                                                         queue:NSOperationQueue.mainQueue
-                                                                    usingBlock:^(NSNotification *note) {
-            DKInstagramHomeOverlayView *s = weakSelf;
-            if (s && s->_sharedPlayer.currentItem == note.object && s.feedActive) {
-                [s->_sharedPlayer seekToTime:kCMTimeZero];
-                [s->_sharedPlayer play];
-            }
-        }];
-
         [self updateNavTitle];
         [self rebuildSelfStory];
         [self refreshAppearanceAndLayout];
     }
     return self;
+}
+
+- (void)ensureSharedPlayerIfNeeded {
+    if (_sharedPlayer) return;
+    _sharedPlayer = [[AVPlayer alloc] init];
+    _sharedPlayer.muted = _muted;
+    _sharedPlayer.actionAtItemEnd = AVPlayerActionAtItemEndNone;
+    _sharedPlayerLayer = [AVPlayerLayer playerLayerWithPlayer:_sharedPlayer];
+    _sharedPlayerLayer.videoGravity = AVLayerVideoGravityResizeAspectFill;
+
+    __weak typeof(self) weakSelf = self;
+    _loopObserver = [NSNotificationCenter.defaultCenter addObserverForName:AVPlayerItemDidPlayToEndTimeNotification
+                                                                    object:nil
+                                                                     queue:NSOperationQueue.mainQueue
+                                                                usingBlock:^(NSNotification *note) {
+        DKInstagramHomeOverlayView *s = weakSelf;
+        if (s && s->_sharedPlayer && s->_sharedPlayer.currentItem == note.object && s.feedActive) {
+            [s->_sharedPlayer seekToTime:kCMTimeZero];
+            [s->_sharedPlayer play];
+        }
+    }];
 }
 
 - (void)dealloc {
@@ -1095,24 +1187,21 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
 - (void)updateNavTitle {
     BOOL dark = [self isDarkMode];
     UIColor *ink = dark ? UIColor.whiteColor : [UIColor colorWithWhite:0.06 alpha:1.0];
-    NSString *title = @"Instagram";
-    UIFont *font = DKInsHomeWordmarkFont();
-    CGFloat kern = -0.55;
-    if (_currentSource == DKInsHomeFeedSourceFollowing) {
-        title = @"已关注";
-        font = [UIFont systemFontOfSize:20.0 weight:UIFontWeightBold];
-        kern = 0.0;
-    } else if (_currentSource == DKInsHomeFeedSourceFriends) {
-        title = @"朋友";
-        font = [UIFont systemFontOfSize:20.0 weight:UIFontWeightBold];
-        kern = 0.0;
+    _titleBtn.tintColor = ink;
+    if (_currentSource == DKInsHomeFeedSourceRecommend) {
+        // 1:1 复刻 Instagram Sans Headline 艺术体字标 + 右侧轻细下拉箭头 ⌄
+        [_titleBtn setAttributedTitle:nil forState:UIControlStateNormal];
+        [_titleBtn setImage:[DKInstagramIconView instagramWordmarkImageWithChevron:YES] forState:UIControlStateNormal];
+        _titleBtn.imageView.contentMode = UIViewContentModeScaleAspectFit;
+    } else {
+        [_titleBtn setImage:nil forState:UIControlStateNormal];
+        NSString *title = (_currentSource == DKInsHomeFeedSourceFollowing) ? @"已关注 ⌄" : @"朋友 ⌄";
+        NSAttributedString *att = [[NSAttributedString alloc] initWithString:title attributes:@{
+            NSFontAttributeName: [UIFont systemFontOfSize:20.0 weight:UIFontWeightBold],
+            NSForegroundColorAttributeName: ink,
+        }];
+        [_titleBtn setAttributedTitle:att forState:UIControlStateNormal];
     }
-    NSAttributedString *att = [[NSAttributedString alloc] initWithString:title attributes:@{
-        NSFontAttributeName: font,
-        NSForegroundColorAttributeName: ink,
-        NSKernAttributeName: @(kern),
-    }];
-    [_titleBtn setAttributedTitle:att forState:UIControlStateNormal];
 }
 
 - (void)refreshAppearanceAndLayout {
@@ -1166,7 +1255,8 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
     _navBarView.frame = CGRectMake(0.0, topSafe, w, navH);
     _plusBtn.frame = CGRectMake(10.0, 0.0, 44.0, navH);
     _titleBtn.frame = CGRectMake(64.0, 0.0, w - 128.0, navH);
-    _notifyBtn.frame = CGRectMake(w - 54.0, 0.0, 44.0, navH);
+    CGFloat rightEdge = DKPrefBool(DKKeyDebugInspectorEnabled) ? (w - 98.0) : (w - 54.0);
+    _notifyBtn.frame = CGRectMake(rightEdge, 0.0, 44.0, navH);
     _notifyDot.frame = CGRectMake(27.5, 9.5, 8.5, 8.5);
     _spinner.center = CGPointMake(w * 0.5, topInset + 180.0);
 }
@@ -1243,9 +1333,37 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
     [_storiesView reloadData];
 }
 
+- (void)seedFromLiveFeedModels:(NSArray *)models {
+    if (_posts.count > 0 || ![models isKindOfClass:NSArray.class] || models.count == 0) return;
+    if (_currentSource != DKInsHomeFeedSourceRecommend) return;
+
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    NSUInteger added = 0;
+    for (id raw in models) {
+        id aweme = raw;
+        if (!DKInsHomeSafeVal(aweme, @"itemID")) {
+            id inner = DKInsHomeSafeVal(raw, @"aweme") ?: DKInsHomeSafeVal(raw, @"awemeModel");
+            if (inner) aweme = inner;
+        }
+        DKInsHomePostItem *parsed = DKInsHomeParseAweme(aweme);
+        if (!parsed || [seen containsObject:parsed.itemID]) continue;
+        [seen addObject:parsed.itemID];
+        [_posts addObject:parsed];
+        if (++added >= 12) break;
+    }
+    if (added > 0) {
+        [_spinner stopAnimating];
+        [self rebuildSelfStory];
+        [_tableView reloadData];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self updateCenteredAutoplay];
+        });
+    }
+}
+
 - (void)consumeDataSourceFromController:(id)dc replace:(BOOL)replace {
     id arr = DKInsHomeSafeVal(dc, @"filteredDataSource") ?: DKInsHomeSafeVal(dc, @"dataSource");
-    if (![arr isKindOfClass:NSArray.class]) return;
+    if (![arr isKindOfClass:NSArray.class] || [(NSArray *)arr count] == 0) return;
     if (replace) [_posts removeAllObjects];
 
     NSMutableSet<NSString *> *existing = [NSMutableSet set];
@@ -1281,25 +1399,41 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
     if (!dc) return;
 
     _loading = YES;
+    NSUInteger ticket = ++_loadTicket;
     if (_posts.count == 0) [_spinner startAnimating];
 
     __weak typeof(self) weakSelf = self;
+    BOOL shouldReplaceOnLoad = (forceRefresh || _posts.count == 0);
     void (^done)(NSArray *, NSError *) = ^(NSArray *list, NSError *err) {
         (void)list; (void)err;
         dispatch_async(dispatch_get_main_queue(), ^{
             DKInstagramHomeOverlayView *s = weakSelf;
-            if (!s) return;
+            if (!s || s->_loadTicket != ticket) return;
             s->_loading = NO;
             s->_hasLoadedOnce = YES;
             [s->_spinner stopAnimating];
             [s->_refreshControl endRefreshing];
-            [s consumeDataSourceFromController:dc replace:YES];
+            [s consumeDataSourceFromController:dc replace:shouldReplaceOnLoad];
         });
     };
 
-    SEL sel = forceRefresh ? NSSelectorFromString(@"refreshWithCompletion:") : NSSelectorFromString(@"initFetchWithCompletion:");
-    if (![dc respondsToSelector:sel]) sel = NSSelectorFromString(@"refreshWithCompletion:");
+    // 关键修复：抖音 41.2 的 AWEHotListDataController 执行 initFetchWithCompletion: 会触发冷启动同步磁盘锁，
+    // 导致首次切入 INS 首页主线程卡死数秒！一律优先走轻量异步 refreshWithCompletion:！
+    SEL sel = NSSelectorFromString(@"refreshWithCompletion:");
     if (![dc respondsToSelector:sel]) sel = NSSelectorFromString(@"loadMoreWithCompletion:");
+    if (![dc respondsToSelector:sel] && _currentSource != DKInsHomeFeedSourceRecommend) {
+        sel = NSSelectorFromString(@"initFetchWithCompletion:");
+    }
+
+    // 超时兜底保护：若某版本 dataController 未触发 completion，4 秒后自动解锁 _loading 与转圈
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        DKInstagramHomeOverlayView *s = weakSelf;
+        if (!s || s->_loadTicket != ticket || !s->_loading) return;
+        s->_loading = NO;
+        [s->_spinner stopAnimating];
+        [s->_refreshControl endRefreshing];
+        [s consumeDataSourceFromController:dc replace:(s->_posts.count == 0)];
+    });
 
     if ([dc respondsToSelector:sel]) {
         @try {
@@ -1388,7 +1522,7 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
         return;
     }
 
-    if ([_playingItemID isEqualToString:bestPost.itemID] && _playingCell == bestCell) {
+    if ([_playingItemID isEqualToString:bestPost.itemID] && _playingCell == bestCell && _sharedPlayer) {
         if (_sharedPlayerLayer.superlayer != bestCell.mediaHostView.layer) {
             [_sharedPlayerLayer removeFromSuperlayer];
             _sharedPlayerLayer.frame = bestCell.mediaHostView.bounds;
@@ -1404,16 +1538,35 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
     NSURL *url = [NSURL URLWithString:bestPost.videoURL];
     if (!url) return;
 
-    AVPlayerItem *item = [AVPlayerItem playerItemWithURL:url];
-    [_sharedPlayer replaceCurrentItemWithPlayerItem:item];
-    _sharedPlayer.muted = _muted;
-    [_sharedPlayerLayer removeFromSuperlayer];
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    _sharedPlayerLayer.frame = bestCell.mediaHostView.bounds;
-    [bestCell.mediaHostView.layer insertSublayer:_sharedPlayerLayer atIndex:1];
-    [CATransaction commit];
-    [_sharedPlayer play];
+    // 异步探测 AVURLAsset 可播放性后再挂载 AVPlayerItem，杜绝主线程 CoreMedia/FigPlayer 同步 XPC 卡顿
+    NSUInteger playTicket = ++_playRequestTicket;
+    NSString *expectedID = [bestPost.itemID copy];
+    __weak typeof(self) weakSelf = self;
+    __weak DKInsHomePostCell *weakCell = bestCell;
+    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url
+                                            options:@{ AVURLAssetPreferPreciseDurationAndTimingKey: @NO }];
+    [asset loadValuesAsynchronouslyForKeys:@[ @"playable" ] completionHandler:^{
+        NSError *err = nil;
+        AVKeyValueStatus status = [asset statusOfValueForKey:@"playable" error:&err];
+        if (status != AVKeyValueStatusLoaded) return;
+        AVPlayerItem *item = [AVPlayerItem playerItemWithAsset:asset];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            DKInstagramHomeOverlayView *s = weakSelf;
+            DKInsHomePostCell *cell = weakCell;
+            if (!s || !cell || !s.feedActive || s.isHidden || !s.window) return;
+            if (s->_playRequestTicket != playTicket || ![s->_playingItemID isEqualToString:expectedID]) return;
+            [s ensureSharedPlayerIfNeeded];
+            [s->_sharedPlayer replaceCurrentItemWithPlayerItem:item];
+            s->_sharedPlayer.muted = s->_muted;
+            [s->_sharedPlayerLayer removeFromSuperlayer];
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            s->_sharedPlayerLayer.frame = cell.mediaHostView.bounds;
+            [cell.mediaHostView.layer insertSublayer:s->_sharedPlayerLayer atIndex:1];
+            [CATransaction commit];
+            [s->_sharedPlayer play];
+        });
+    }];
 }
 
 #pragma mark - 顶部交互
@@ -1542,22 +1695,39 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
         DKInsHomePostCell *sc = weakCell;
         if (!sc) return;
         [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
-        [DKInstagramLikeAnimation playDoubleTapHeartInView:sc.contentView
-                                                   atPoint:ptInCell
-                                               targetPoint:CGPointZero
-                                                    onLand:nil];
+        UIView *hostView = s.window ?: sc.contentView;
+        CGPoint tapPt = [sc.contentView convertPoint:ptInCell toView:hostView];
+        CGPoint targetPt = sc.likeButton.superview
+            ? [sc.likeButton.superview convertPoint:sc.likeButton.center toView:hostView]
+            : CGPointZero;
         if (!item.liked) {
             item.liked = YES;
             item.likeCount += 1;
+            DKInsHomeCommitDigg(item, YES);
             [sc configureWithPost:item dark:[s isDarkMode] muted:s ? s->_muted : YES];
         }
+        [DKInstagramLikeAnimation playDoubleTapHeartInView:hostView
+                                                   atPoint:tapPt
+                                               targetPoint:targetPt
+                                                    onLand:^{
+            DKInsHomePostCell *c2 = weakCell;
+            if (c2 && c2.likeButton) {
+                [DKInstagramLikeAnimation pulseLandingButtonView:c2.likeButton];
+            }
+        }];
     };
     cell.onTapLike = ^(DKInsHomePostItem *item) {
         DKInstagramHomeOverlayView *s = weakSelf;
+        DKInsHomePostCell *sc = weakCell;
+        if (!sc) return;
         [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
         item.liked = !item.liked;
         item.likeCount = MAX(0, item.likeCount + (item.liked ? 1 : -1));
-        [weakCell configureWithPost:item dark:[s isDarkMode] muted:s ? s->_muted : YES];
+        DKInsHomeCommitDigg(item, item.liked);
+        [sc configureWithPost:item dark:[s isDarkMode] muted:s ? s->_muted : YES];
+        [DKInstagramLikeAnimation animateLikeButtonView:sc.likeButton
+                                                  liked:item.liked
+                                             inHostView:(s.window ?: sc.contentView)];
     };
     cell.onTapComment = ^(DKInsHomePostItem *item) {
         [weakSelf pauseInlinePlayback];
@@ -1600,9 +1770,13 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
     };
     cell.onTapBookmark = ^(DKInsHomePostItem *item) {
         DKInstagramHomeOverlayView *s = weakSelf;
+        DKInsHomePostCell *sc = weakCell;
+        if (!sc) return;
         [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
         item.favorited = !item.favorited;
-        [weakCell configureWithPost:item dark:[s isDarkMode] muted:s ? s->_muted : YES];
+        DKInsHomeCommitCollect(item, item.favorited);
+        [sc configureWithPost:item dark:[s isDarkMode] muted:s ? s->_muted : YES];
+        [DKInstagramLikeAnimation pulseLandingButtonView:sc.saveButton];
     };
     cell.onTapMute = ^{
         DKInstagramHomeOverlayView *s = weakSelf;

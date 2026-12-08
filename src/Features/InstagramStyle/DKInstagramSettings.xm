@@ -157,6 +157,17 @@ static AWESettingItemModel *DKInsSubSwitch(NSString *key, NSString *title, NSStr
             @"在开启 Instagram风 时，将底部第一栏切换为 Instagram 风格主页（顶部导航、真实好友动态头像栏与卡片信息流，点击即平滑进入全屏 Reels），关闭 Instagram风 后零影响。");
     });
 
+    DKSettingsRegister(DKKeyInsHomeTabTarget, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeChoice(DKKeyInsHomeTabTarget, @"底栏首页按钮接入",
+                                                 @[ @"默认（Instagram首页）", @"同城", @"关注", @"好友", @"热点", @"经验", @"团购", @"直播" ]);
+        DKSettingsOnChange(item, ^{
+            DKInstagramStyleRefresh();
+        });
+        return DKSettingsWithInfo(item,
+            @"自定义 Instagram 底栏最左侧首页（Home）按钮接入的页面："
+            @"未单独选择时默认进入 Instagram 首页信息流；也可自行选择直接接入抖音原生同城、关注、好友、热点、经验、团购或直播频道，无需重启即时生效。");
+    });
+
     DKSettingsRegister(DKKeyInsMessagesUI, ^AWESettingItemModel *{
         return DKInsSubSwitch(DKKeyInsMessagesUI, @"Instagram 消息页风格（第三栏）",
             @"在开启 Instagram风 时，将消息页改造为 Instagram Direct 风格（顶部渐进模糊、用户名下拉标题、圆角搜索胶囊、好友动态便签与极简会话列表），关闭后即时还原原生界面。");

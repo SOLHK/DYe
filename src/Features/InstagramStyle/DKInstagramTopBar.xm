@@ -177,7 +177,17 @@ BOOL DKInstagramBottomDockActive(void) {
     return DKInstagramStyleEnabled() && !DKPrefBool(DKKeyInsBottomDock);
 }
 
+DKInsHomeTabTarget DKInstagramHomeTabTarget(void) {
+    if (!DKInstagramStyleEnabled()) return DKInsHomeTabTargetDefault;
+    NSInteger raw = DKPrefInteger(DKKeyInsHomeTabTarget);
+    if (raw >= DKInsHomeTabTargetNearby && raw <= DKInsHomeTabTargetLive) {
+        return (DKInsHomeTabTarget)raw;
+    }
+    return DKInsHomeTabTargetDefault;
+}
+
 BOOL DKInstagramHomeFeedActive(void) {
+    if (DKInstagramHomeTabTarget() != DKInsHomeTabTargetDefault) return NO;
     return DKInstagramStyleEnabled() && !DKPrefBool(DKKeyInsHomeFeed);
 }
 

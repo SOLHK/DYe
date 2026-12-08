@@ -59,6 +59,32 @@ static void DKInsHomePauseUnderlyingReelsPlayers(UIView *root) {
     }
 }
 
+static NSArray *DKInsHomeExtractLiveFeedModels(UIViewController *rootVC) {
+    if (!rootVC) return nil;
+    Class tblCls = NSClassFromString(@"AWEFeedTableViewController");
+    if (!tblCls) return nil;
+    NSMutableArray<UIViewController *> *stack = [NSMutableArray arrayWithObject:rootVC];
+    NSUInteger visited = 0;
+    while (stack.count > 0 && visited < 48) {
+        UIViewController *cur = stack.lastObject;
+        [stack removeLastObject];
+        visited++;
+        if ([cur isKindOfClass:tblCls]) {
+            @try {
+                id dc = [cur valueForKey:@"dataController"];
+                id arr = [dc valueForKey:@"filteredDataSource"] ?: [dc valueForKey:@"dataSource"];
+                if ([arr isKindOfClass:NSArray.class] && [(NSArray *)arr count] > 0) {
+                    return [(NSArray *)arr copy];
+                }
+            } @catch (__unused NSException *e) {}
+        }
+        for (UIViewController *child in cur.childViewControllers) {
+            [stack addObject:child];
+        }
+    }
+    return nil;
+}
+
 static void DKInsHomeMountIfNeeded(void) {
     AWEFeedContainerViewController *host = gDKInsHomeHostVC;
     if (!host || !host.isViewLoaded) return;
@@ -100,8 +126,23 @@ static void DKInsHomeMountIfNeeded(void) {
     gDKInsHomeOverlay.feedActive = YES;
     [gDKInsHomeOverlay refreshAppearanceAndLayout];
     DKInsHomeUpdateStatusBar();
-    DKInsHomePauseUnderlyingReelsPlayers(hostView);
-    [gDKInsHomeOverlay loadIfNeededOrRefresh:NO];
+
+    // 内存零阻塞瞬时预填首屏卡片，再把播放器暂停与后台刷新延后至下一帧主循环，彻底消除首次点击卡死！
+    NSArray *liveModels = DKInsHomeExtractLiveFeedModels(host);
+    if (liveModels.count > 0) {
+        [gDKInsHomeOverlay seedFromLiveFeedModels:liveModels];
+    }
+    __weak UIView *weakHostView = hostView;
+    __weak DKInstagramHomeOverlayView *weakOverlay = gDKInsHomeOverlay;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!gDKInsHomeVisible) return;
+        UIView *hv = weakHostView;
+        DKInstagramHomeOverlayView *ov = weakOverlay;
+        if (hv) DKInsHomePauseUnderlyingReelsPlayers(hv);
+        if (ov && !ov.isHidden) {
+            [ov loadIfNeededOrRefresh:NO];
+        }
+    });
 }
 
 static void DKInsHomeResumeVisibleReelsPlayer(UIView *root) {

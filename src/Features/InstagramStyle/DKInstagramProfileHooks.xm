@@ -138,8 +138,50 @@ static void DKInsProfOpenURL(NSString *urlStr) {
     }
 }
 
+static UIView *DKInsProfFindSubviewByClassName(UIView *root, NSString *classNameSubstr) {
+    if (!root || !classNameSubstr.length) return nil;
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:root];
+    while (q.count > 0) {
+        UIView *cur = q.firstObject;
+        [q removeObjectAtIndex:0];
+        if ([cur isKindOfClass:DKInstagramProfileNavBarView.class]
+            || [cur isKindOfClass:DKInstagramProfileHeaderView.class]) continue;
+        if ([NSStringFromClass(cur.class) containsString:classNameSubstr]) {
+            return cur;
+        }
+        if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+    }
+    return nil;
+}
+
+static BOOL DKInsProfInvokeTapUpward(UIView *view) {
+    if (!view) return NO;
+    if (DKInsInvokeNativeTapOnView(view)) return YES;
+    UIView *anc = view.superview;
+    for (int depth = 0; depth < 3 && anc; depth++, anc = anc.superview) {
+        if ([anc isKindOfClass:DKInstagramProfileNavBarView.class]
+            || [anc isKindOfClass:DKInstagramProfileHeaderView.class]) break;
+        if ([anc isKindOfClass:UIControl.class]) {
+            UIControl *ctrl = (UIControl *)anc;
+            if (ctrl.allTargets.count > 0) {
+                [ctrl sendActionsForControlEvents:UIControlEventTouchUpInside];
+                return YES;
+            }
+        }
+        for (UIGestureRecognizer *gr in anc.gestureRecognizers) {
+            if ([gr isKindOfClass:UITapGestureRecognizer.class]
+                && ((UITapGestureRecognizer *)gr).numberOfTapsRequired <= 1) {
+                if (DKInsInvokeNativeTapOnView(anc)) return YES;
+            }
+        }
+    }
+    return NO;
+}
+
 static BOOL DKInsProfTriggerNativeButtonInTree(UIView *root, NSArray<NSString *> *keywords) {
     if (!root || keywords.count == 0) return NO;
+    NSMutableArray<UIView *> *controls = [NSMutableArray array];
+    NSMutableArray<UIView *> *others = [NSMutableArray array];
     NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:root];
     while (q.count > 0) {
         UIView *cur = q.firstObject;
@@ -150,21 +192,275 @@ static BOOL DKInsProfTriggerNativeButtonInTree(UIView *root, NSArray<NSString *>
         NSString *cls = NSStringFromClass(cur.class);
         NSString *a11y = cur.accessibilityLabel ?: @"";
         NSString *title = [cur isKindOfClass:UIButton.class] ? ([(UIButton *)cur currentTitle] ?: @"") : @"";
+        NSString *lblText = [cur isKindOfClass:UILabel.class] ? ([(UILabel *)cur text] ?: @"") : @"";
         BOOL hit = NO;
         for (NSString *kw in keywords) {
-            if ([cls containsString:kw] || [a11y containsString:kw] || [title containsString:kw]) {
+            if ([cls containsString:kw]
+                || [a11y containsString:kw]
+                || [title containsString:kw]
+                || [lblText containsString:kw]) {
                 hit = YES;
                 break;
             }
         }
         if (hit) {
-            if (DKInsInvokeNativeTapOnView(cur)) {
-                return YES;
+            if ([cur isKindOfClass:UIControl.class] && ((UIControl *)cur).allTargets.count > 0) {
+                [controls addObject:cur];
+            } else {
+                [others addObject:cur];
             }
         }
         if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
     }
+    for (UIView *c in controls) {
+        if (DKInsProfInvokeTapUpward(c)) return YES;
+    }
+    for (UIView *v in others) {
+        if (DKInsProfInvokeTapUpward(v)) return YES;
+    }
     return NO;
+}
+
+static BOOL DKInsProfTriggerSocialStatistic(UIViewController *headerVC,
+                                            UIViewController *ownerVC,
+                                            NSString *labelKeyword,
+                                            long long itemTag) {
+    UIView *searchRoot = headerVC.viewIfLoaded ?: ownerVC.viewIfLoaded;
+    if (!searchRoot) return NO;
+
+    // 1. 优先命中抖音 41.x 真实 AWEProfileSocialStatisticViewV2 内对应 UIControl（tag=1 粉丝 / tag=2 关注）
+    UIView *statView = DKInsProfFindSubviewByClassName(searchRoot, @"AWEProfileSocialStatisticView");
+    if (statView) {
+        UIControl *matchedByText = nil;
+        UIControl *matchedByTag = nil;
+        for (UIView *sub in statView.subviews) {
+            if (![sub isKindOfClass:UIControl.class]) continue;
+            UIControl *ctrl = (UIControl *)sub;
+            if (ctrl.tag == itemTag && !matchedByTag) {
+                matchedByTag = ctrl;
+            }
+            if (labelKeyword.length) {
+                for (UIView *child in ctrl.subviews) {
+                    if ([child isKindOfClass:UILabel.class]) {
+                        NSString *t = ((UILabel *)child).text ?: @"";
+                        if ([t containsString:labelKeyword]) {
+                            matchedByText = ctrl;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        UIControl *targetCtrl = matchedByText ?: matchedByTag;
+        if (targetCtrl) {
+            if (targetCtrl.allTargets.count > 0) {
+                [targetCtrl sendActionsForControlEvents:UIControlEventTouchUpInside];
+                return YES;
+            }
+            SEL tapSel = NSSelectorFromString(@"p_handleTap:");
+            if ([statView respondsToSelector:tapSel]) {
+                @try {
+                    ((void (*)(id, SEL, id))objc_msgSend)(statView, tapSel, targetCtrl);
+                    return YES;
+                } @catch (__unused NSException *e) {}
+            }
+        }
+    }
+
+    // 2. 次选：直接调用 AWEProfileHeaderSocialStatisticCollectionViewCellV2.handleClickWithItemId:
+    UIView *statCell = DKInsProfFindSubviewByClassName(searchRoot, @"AWEProfileHeaderSocialStatisticCollectionViewCell");
+    SEL cellClickSel = NSSelectorFromString(@"handleClickWithItemId:");
+    if (statCell && [statCell respondsToSelector:cellClickSel]) {
+        @try {
+            ((void (*)(id, SEL, long long))objc_msgSend)(statCell, cellClickSel, itemTag);
+            return YES;
+        } @catch (__unused NSException *e) {}
+    }
+
+    // 3. 第三级：直接调用 headerVC 或子控制器 AWEProfileHeaderMyProfileViewController 的 relationBtnClickedWithTag:
+    SEL relSel = NSSelectorFromString(@"relationBtnClickedWithTag:");
+    NSMutableArray<UIViewController *> *vcs = [NSMutableArray array];
+    if (headerVC) {
+        [vcs addObject:headerVC];
+        [vcs addObjectsFromArray:headerVC.childViewControllers];
+    }
+    if (ownerVC) {
+        [vcs addObject:ownerVC];
+        [vcs addObjectsFromArray:ownerVC.childViewControllers];
+    }
+    for (UIViewController *vc in vcs) {
+        if ([vc respondsToSelector:relSel]) {
+            @try {
+                ((void (*)(id, SEL, long long))objc_msgSend)(vc, relSel, itemTag);
+                return YES;
+            } @catch (__unused NSException *e) {}
+        }
+    }
+    return NO;
+}
+
+static BOOL DKInsProfTriggerHomeShortcutEdit(UIViewController *headerVC, UIViewController *ownerVC) {
+    UIView *root = headerVC.viewIfLoaded ?: ownerVC.viewIfLoaded;
+    UIView *shortcut = DKInsProfFindSubviewByClassName(root, @"AWEProfileHeaderHomeShortcutView");
+    if (shortcut) {
+        id editBtn = DKInsProfSafeVal(shortcut, @"editButton");
+        if ([editBtn isKindOfClass:UIControl.class] && ((UIControl *)editBtn).allTargets.count > 0) {
+            [(UIControl *)editBtn sendActionsForControlEvents:UIControlEventTouchUpInside];
+            return YES;
+        }
+        SEL editSel = NSSelectorFromString(@"editProfile:");
+        if ([shortcut respondsToSelector:editSel]) {
+            @try {
+                ((void (*)(id, SEL, id))objc_msgSend)(shortcut, editSel, editBtn);
+                return YES;
+            } @catch (__unused NSException *e) {}
+        }
+        id blockObj = DKInsProfSafeVal(shortcut, @"editButtonClicked");
+        if (blockObj) {
+            @try {
+                ((void (^)(void))blockObj)();
+                return YES;
+            } @catch (__unused NSException *e) {}
+        }
+    }
+    return DKInsProfTriggerNativeButtonInTree(root, @[ @"编辑主页", @"编辑资料", @"EditProfile" ]);
+}
+
+static BOOL DKInsProfTriggerShareSelfProfile(UIViewController *headerVC, UIViewController *ownerVC) {
+    UIView *root = headerVC.viewIfLoaded ?: ownerVC.viewIfLoaded;
+    // 1. 抖音 41.x 个人主页「我的二维码 / 分享名片」原生直通入口（AWEProfileHeaderNameLabelContainerView.qrcodeIconTapped）
+    UIView *nameContainer = DKInsProfFindSubviewByClassName(root, @"AWEProfileHeaderNameLabelContainerView");
+    SEL qrSel = NSSelectorFromString(@"qrcodeIconTapped");
+    if (nameContainer && [nameContainer respondsToSelector:qrSel]) {
+        @try {
+            ((void (*)(id, SEL))objc_msgSend)(nameContainer, qrSel);
+            return YES;
+        } @catch (__unused NSException *e) {}
+    }
+    // 2. 次选：命中姓名区的「我的二维码」或「分享主页」控件
+    if (DKInsProfTriggerNativeButtonInTree(root, @[ @"我的二维码", @"分享主页", @"QRCode", @"Share" ])) {
+        return YES;
+    }
+    if (ownerVC.viewIfLoaded && DKInsProfTriggerNativeButtonInTree(ownerVC.viewIfLoaded, @[ @"我的二维码", @"分享主页", @"分享", @"Share" ])) {
+        return YES;
+    }
+    // 3. 兜底：使用 AWEShareService 分享当前用户或打开二维码名片路由
+    id user = DKInsProfUserForVC(ownerVC);
+    Class shareSvc = NSClassFromString(@"AWEShareService");
+    if (shareSvc && user && [shareSvc respondsToSelector:NSSelectorFromString(@"sharedInstance")]) {
+        @try {
+            id svc = ((id (*)(id, SEL))objc_msgSend)(shareSvc, NSSelectorFromString(@"sharedInstance"));
+            for (NSString *selName in @[ @"showPanelWithUser:onViewController:", @"showPanelWithUser:extraLogInfo:onViewController:" ]) {
+                SEL s = NSSelectorFromString(selName);
+                if (svc && [svc respondsToSelector:s]) {
+                    if ([selName containsString:@"extraLogInfo"]) {
+                        ((void (*)(id, SEL, id, id, id))objc_msgSend)(svc, s, user, nil, ownerVC);
+                    } else {
+                        ((void (*)(id, SEL, id, id))objc_msgSend)(svc, s, user, ownerVC);
+                    }
+                    return YES;
+                }
+            }
+        } @catch (__unused NSException *e) {}
+    }
+    DKInsProfOpenURL(@"snssdk1128://qrcode");
+    return YES;
+}
+
+static BOOL DKInsProfTriggerAddFriends(UIViewController *headerVC, UIViewController *ownerVC) {
+    // 1. 抖音 41.x 顶栏 AWEProfileNavigationButton (a11y='添加好友')
+    if (ownerVC.viewIfLoaded && DKInsProfTriggerNativeButtonInTree(ownerVC.viewIfLoaded, @[ @"添加好友", @"添加朋友", @"AddFriend" ])) {
+        return YES;
+    }
+    // 2. 次选：AWEProfileHeaderHomeShortcutView.addFriend: / addFriendButtonClicked
+    UIView *shortcut = DKInsProfFindSubviewByClassName(headerVC.viewIfLoaded ?: ownerVC.viewIfLoaded, @"AWEProfileHeaderHomeShortcutView");
+    if (shortcut) {
+        SEL addSel = NSSelectorFromString(@"addFriend:");
+        if ([shortcut respondsToSelector:addSel]) {
+            @try {
+                ((void (*)(id, SEL, id))objc_msgSend)(shortcut, addSel, nil);
+                return YES;
+            } @catch (__unused NSException *e) {}
+        }
+        id blockObj = DKInsProfSafeVal(shortcut, @"addFriendButtonClicked");
+        if (blockObj) {
+            @try {
+                ((void (^)(void))blockObj)();
+                return YES;
+            } @catch (__unused NSException *e) {}
+        }
+    }
+    DKInsProfOpenURL(@"snssdk1128://user/add_friends");
+    return YES;
+}
+
+static BOOL DKInsProfTriggerSwitchAccount(UIViewController *ownerVC) {
+    UIView *root = ownerVC.viewIfLoaded;
+    UIView *nameContainer = DKInsProfFindSubviewByClassName(root, @"AWEProfileHeaderNameLabelContainerView");
+    if (nameContainer) {
+        id switchBtn = DKInsProfSafeVal(nameContainer, @"switchAccountButton");
+        if ([switchBtn isKindOfClass:UIControl.class] && ((UIControl *)switchBtn).allTargets.count > 0) {
+            [(UIControl *)switchBtn sendActionsForControlEvents:UIControlEventTouchUpInside];
+            return YES;
+        }
+        for (NSString *selName in @[ @"switchAccountButtonTapped", @"showQuickSwitchAccountPanel" ]) {
+            SEL sel = NSSelectorFromString(selName);
+            if ([nameContainer respondsToSelector:sel]) {
+                @try {
+                    ((void (*)(id, SEL))objc_msgSend)(nameContainer, sel);
+                    return YES;
+                } @catch (__unused NSException *e) {}
+            }
+        }
+    }
+    return DKInsProfTriggerNativeButtonInTree(root, @[ @"切换账号", @"SwitchAccount" ]);
+}
+
+static BOOL DKInsProfTriggerSideBarMenu(UIView *nav, UIViewController *ownerVC) {
+    UIView *sideBar = DKInsProfFindSubviewByClassName(nav ?: ownerVC.viewIfLoaded, @"AWELeftSideBarEntranceView");
+    SEL tapSel = NSSelectorFromString(@"leftSideBarEntranceViewTapped:");
+    if (sideBar && [sideBar respondsToSelector:tapSel]) {
+        @try {
+            ((void (*)(id, SEL, id))objc_msgSend)(sideBar, tapSel, nil);
+            return YES;
+        } @catch (__unused NSException *e) {}
+    }
+    if (nav && DKInsProfTriggerNativeButtonInTree(nav, @[ @"菜单", @"侧边栏", @"SideBar", @"Menu", @"更多" ])) {
+        return YES;
+    }
+    return DKInsProfTriggerNativeButtonInTree(ownerVC.viewIfLoaded, @[ @"菜单", @"侧边栏", @"SideBar" ]);
+}
+
+static void DKInsProfScrollToPostsSection(UIViewController *ownerVC) {
+    if (!ownerVC) return;
+    // 1. 切换分栏控制器到第 0 栏（作品）
+    id tabList = DKInsProfSafeVal(ownerVC, @"tabListViewController");
+    SEL scrollIdxSel = NSSelectorFromString(@"scrollToItemAtIndex:animated:");
+    if (tabList && [tabList respondsToSelector:scrollIdxSel]) {
+        @try {
+            ((void (*)(id, SEL, long long, BOOL))objc_msgSend)(tabList, scrollIdxSel, 0, YES);
+        } @catch (__unused NSException *e) {}
+    }
+    UIView *seg = DKInsProfFindSubviewByClassName(ownerVC.viewIfLoaded, @"AWERLSegmentView");
+    SEL segIdxSel = NSSelectorFromString(@"setSelectedIndex:animated:");
+    if (seg && [seg respondsToSelector:segIdxSel]) {
+        @try {
+            ((void (*)(id, SEL, long long, BOOL))objc_msgSend)(seg, segIdxSel, 0, YES);
+        } @catch (__unused NSException *e) {}
+    }
+    // 2. 平滑滚到作品列表区域（若已滚到下方则回到顶部，否则轻滑定位到作品栏）
+    id curScroll = nil;
+    SEL curScrollSel = NSSelectorFromString(@"currentScrollView");
+    if ([ownerVC respondsToSelector:curScrollSel]) {
+        @try { curScroll = ((id (*)(id, SEL))objc_msgSend)(ownerVC, curScrollSel); } @catch (__unused NSException *e) {}
+    }
+    if ([curScroll isKindOfClass:UIScrollView.class]) {
+        UIScrollView *sv = (UIScrollView *)curScroll;
+        CGFloat topY = -sv.adjustedContentInset.top;
+        CGFloat targetY = (sv.contentOffset.y > topY + 28.0) ? topY : MIN(sv.contentSize.height - CGRectGetHeight(sv.bounds), topY + 180.0);
+        if (targetY < topY) targetY = topY;
+        [sv setContentOffset:CGPointMake(sv.contentOffset.x, targetY) animated:YES];
+    }
 }
 
 static UIViewController *DKInsProfOwningVCForView(UIView *view) {
@@ -259,7 +555,8 @@ static void DKInsSyncProfileNavContainer(AWEProfileNavigationContainerView *nav)
     if (!CGRectEqualToRect(overlay.frame, nav.bounds)) overlay.frame = nav.bounds;
 
     overlay.isSelfProfile = snap.isSelfProfile;
-    overlay.titleText = snap.isSelfProfile ? snap.handleText : snap.displayName;
+    // 顶部始终展示真实抖音昵称（如 Steam），不再展示数字抖音号
+    overlay.titleText = snap.displayName;
     [overlay refreshTheme];
     DKInsProfRequestStatusBarUpdate(ownerVC);
 
@@ -281,7 +578,7 @@ static void DKInsSyncProfileNavContainer(AWEProfileNavigationContainerView *nav)
     overlay.onTapTitle = ^{
         [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
         if (snap.isSelfProfile) {
-            DKInsProfTriggerNativeButtonInTree(weakOwner.viewIfLoaded, @[ @"SwitchAccount", @"切换账号" ]);
+            DKInsProfTriggerSwitchAccount(weakOwner);
         }
     };
     overlay.onTapSecondaryTrailing = ^{
@@ -298,9 +595,7 @@ static void DKInsSyncProfileNavContainer(AWEProfileNavigationContainerView *nav)
     overlay.onTapTrailing = ^{
         [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
         if (snap.isSelfProfile) {
-            if (!DKInsProfTriggerNativeButtonInTree(weakNav, @[ @"SideBar", @"Menu", @"更多", @"侧边栏" ])) {
-                DKInsProfTriggerNativeButtonInTree(weakOwner.viewIfLoaded, @[ @"SideBar", @"更多" ]);
-            }
+            DKInsProfTriggerSideBarMenu(weakNav, weakOwner);
         } else {
             DKInsProfTriggerNativeButtonInTree(weakNav, @[ @"More", @"Share", @"更多", @"分享" ]);
         }
@@ -362,29 +657,43 @@ static void DKInsSyncProfileHeaderVC(AWEProfileHeaderContainerViewController *he
     NSString *secUID = [DKInsProfSafeVal(user, @"secUserID") isKindOfClass:NSString.class] ? DKInsProfSafeVal(user, @"secUserID") : nil;
 
     insHeader.onTapAvatar = ^{
-        DKInsProfTriggerNativeButtonInTree(weakHeaderVC.viewIfLoaded, @[ @"Avatar", @"头像" ]);
+        [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+        if (!DKInsProfTriggerNativeButtonInTree(weakHeaderVC.viewIfLoaded, @[ @"头像", @"Avatar", @"发日常" ])) {
+            if (snap.isSelfProfile) DKInsRouteTriggerPublish();
+        }
     };
     insHeader.onTapNote = ^{
+        [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
         UIWindow *win = weakInsHeader.window;
         if (!win) return;
         DKInstagramPresentNoteComposer(win, nil, ^(__unused NSString *text) {
             [weakInsHeader refreshThemeAndNote];
         });
     };
+    insHeader.onTapPosts = ^{
+        [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+        DKInsProfScrollToPostsSection(weakOwner);
+    };
     insHeader.onTapFollowers = ^{
-        if (!DKInsProfTriggerNativeButtonInTree(weakHeaderVC.viewIfLoaded, @[ @"粉丝", @"Follower" ]) && userUID.length) {
+        [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+        if (!DKInsProfTriggerSocialStatistic(weakHeaderVC, weakOwner, @"粉丝", 1)
+            && !DKInsProfTriggerNativeButtonInTree(weakHeaderVC.viewIfLoaded, @[ @"粉丝", @"Follower" ])
+            && userUID.length) {
             DKInsProfOpenURL([NSString stringWithFormat:@"snssdk1128://user/follower/list?user_id=%@", userUID]);
         }
     };
     insHeader.onTapFollowing = ^{
-        if (!DKInsProfTriggerNativeButtonInTree(weakHeaderVC.viewIfLoaded, @[ @"关注", @"Following" ]) && userUID.length) {
+        [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+        if (!DKInsProfTriggerSocialStatistic(weakHeaderVC, weakOwner, @"关注", 2)
+            && !DKInsProfTriggerNativeButtonInTree(weakHeaderVC.viewIfLoaded, @[ @"关注", @"Following" ])
+            && userUID.length) {
             DKInsProfOpenURL([NSString stringWithFormat:@"snssdk1128://user/following/list?user_id=%@", userUID]);
         }
     };
     insHeader.onTapPrimaryButton = ^{
         [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
         if (snap.isSelfProfile) {
-            if (!DKInsProfTriggerNativeButtonInTree(weakHeaderVC.viewIfLoaded, @[ @"编辑资料", @"编辑主页", @"EditProfile" ])) {
+            if (!DKInsProfTriggerHomeShortcutEdit(weakHeaderVC, weakOwner)) {
                 DKInsProfOpenURL(@"snssdk1128://user/profile/edit");
             }
         } else {
@@ -417,9 +726,7 @@ static void DKInsSyncProfileHeaderVC(AWEProfileHeaderContainerViewController *he
     insHeader.onTapSecondaryButton = ^{
         [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
         if (snap.isSelfProfile) {
-            if (!DKInsProfTriggerNativeButtonInTree(weakHeaderVC.viewIfLoaded, @[ @"分享主页", @"添加朋友", @"Share" ])) {
-                DKInsProfTriggerNativeButtonInTree(weakOwner.viewIfLoaded, @[ @"Share", @"分享" ]);
-            }
+            DKInsProfTriggerShareSelfProfile(weakHeaderVC, weakOwner);
         } else {
             if (!DKInsProfTriggerNativeButtonInTree(weakHeaderVC.viewIfLoaded, @[ @"发私信", @"私信", @"Message", @"Chat" ]) && userUID.length) {
                 DKInsProfOpenURL([NSString stringWithFormat:@"snssdk1128://chat?uid=%@", userUID]);
@@ -428,7 +735,12 @@ static void DKInsSyncProfileHeaderVC(AWEProfileHeaderContainerViewController *he
     };
     insHeader.onTapAccessoryButton = ^{
         [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
-        DKInsProfTriggerNativeButtonInTree(weakHeaderVC.viewIfLoaded, @[ @"推荐", @"添加朋友", @"Recommend", @"AddFriend" ]);
+        if (snap.isSelfProfile) {
+            DKInsProfTriggerAddFriends(weakHeaderVC, weakOwner);
+        } else {
+            DKInsProfTriggerNativeButtonInTree(weakHeaderVC.viewIfLoaded ?: weakOwner.viewIfLoaded,
+                                               @[ @"推荐", @"添加好友", @"添加朋友", @"Recommend", @"AddFriend" ]);
+        }
     };
 }
 

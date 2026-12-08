@@ -25,6 +25,9 @@ typedef NS_ENUM(NSInteger, DKInsHomeFeedSource) {
 @property (nonatomic, assign, readonly) DKInsHomeFeedSource currentSource;
 @property (nonatomic, assign) BOOL feedActive;
 
+/// 利用宿主推荐流已在内存中的作品快速预填首屏（零阻塞零磁盘读取），后台继续平滑拉取新内容。
+- (void)seedFromLiveFeedModels:(nullable NSArray *)models;
+
 /// 刷新信息流（若尚未加载则首次拉取，否则触发下拉刷新）。
 - (void)loadIfNeededOrRefresh:(BOOL)forceRefresh;
 

@@ -39,6 +39,7 @@ NS_ASSUME_NONNULL_BEGIN
 @interface DKInstagramProfileHeaderView : UIView
 @property (nonatomic, copy, nullable) dispatch_block_t onTapAvatar;
 @property (nonatomic, copy, nullable) dispatch_block_t onTapNote;
+@property (nonatomic, copy, nullable) dispatch_block_t onTapPosts;
 @property (nonatomic, copy, nullable) dispatch_block_t onTapFollowers;
 @property (nonatomic, copy, nullable) dispatch_block_t onTapFollowing;
 @property (nonatomic, copy, nullable) dispatch_block_t onTapPrimaryButton;   // 本人: 编辑主页 / 作者: 关注

@@ -324,8 +324,9 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyInsProfileUI, @"ic_personcircleclean_outlined_20"),
                     DKRow(DKKeyInsLikeAnimation, @"ic_msgheart_outlined_20"),
                 ]),
-                DKSectionWithFooter(@"底部五栏导航", @"液态玻璃五栏纯图标导航（Home 原生双列图文/关注 / Reels / Direct / 上下文搜索 / Profile），底栏无底色支持关闭、始终无底色与跟随系统（深色暗黑底 / 浅色无底色）三档切换。", @[
+                DKSectionWithFooter(@"底部五栏导航", @"液态玻璃五栏纯图标导航（Home / Reels / Direct / 上下文搜索 / Profile）。底栏首页按钮可自由选择默认 Instagram 首页或接入抖音原生同城/关注/好友/热点/经验/团购/直播；底栏无底色支持关闭、始终无底色与跟随系统三档切换。", @[
                     DKRow(DKKeyInsBottomDock, @"ic_module_outlined_20"),
+                    DKRow(DKKeyInsHomeTabTarget, @"ic_squaresplit_outlined_20"),
                     DKRow(DKKeyInsDockNoBackdrop, @"ic_magic_outlined_20"),
                 ]),
                 DKSectionWithFooter(@"播放控制与一键静音", @"中央半透明玻璃播放按钮与上方独立圆形静音按钮，严格同步真实播放器状态，不改动系统音量；记忆静音开启后跨视频与重启保持静音偏好。", @[
@@ -802,8 +803,13 @@ NSArray<NSString *> *DKSettingsLayoutRequires(NSString *key) {
             DKKeyInsShowRelatedBar: @[ DKKeyFeedStyleMode ],
             DKKeyInsCommentGrabber: @[ DKKeyFeedStyleMode ],
             DKKeyInsBottomDock: @[ DKKeyFeedStyleMode ],
+            DKKeyInsHomeTabTarget: @[ DKKeyFeedStyleMode ],
             DKKeyInsDockNoBackdrop: @[ DKKeyFeedStyleMode ],
             DKKeyInsPlayerControls: @[ DKKeyFeedStyleMode ],
+            DKKeyInsHomeFeed: @[ DKKeyFeedStyleMode ],
+            DKKeyInsMessagesUI: @[ DKKeyFeedStyleMode ],
+            DKKeyInsProfileUI: @[ DKKeyFeedStyleMode ],
+            DKKeyInsLikeAnimation: @[ DKKeyFeedStyleMode ],
         };
     });
     return (key ? requires[key] : nil) ?: @[];

@@ -9,6 +9,7 @@
 
 #import "DKInstagramProfileViews.h"
 #import "DKFeedHorizontalWake.h"
+#import "DKInstagramLikeAnimation.h"
 #import "DKInstagramNoteComposer.h"
 
 #import <QuartzCore/QuartzCore.h>
@@ -213,10 +214,12 @@ static UIImage *DKInsProfAddPersonIcon(void) {
 
         _leadingBtn = [UIButton buttonWithType:UIButtonTypeSystem];
         [_leadingBtn addTarget:self action:@selector(handleLeading) forControlEvents:UIControlEventTouchUpInside];
+        [DKInstagramLikeAnimation attachLiquidGlassPressMotionToButton:_leadingBtn];
         [self addSubview:_leadingBtn];
 
         _titleBtn = [UIButton buttonWithType:UIButtonTypeCustom];
         [_titleBtn addTarget:self action:@selector(handleTitle) forControlEvents:UIControlEventTouchUpInside];
+        [DKInstagramLikeAnimation attachLiquidGlassPressMotionToButton:_titleBtn];
         [self addSubview:_titleBtn];
 
         _titleLabel = [[UILabel alloc] init];
@@ -234,10 +237,12 @@ static UIImage *DKInsProfAddPersonIcon(void) {
 
         _secTrailBtn = [UIButton buttonWithType:UIButtonTypeSystem];
         [_secTrailBtn addTarget:self action:@selector(handleSecTrail) forControlEvents:UIControlEventTouchUpInside];
+        [DKInstagramLikeAnimation attachLiquidGlassPressMotionToButton:_secTrailBtn];
         [self addSubview:_secTrailBtn];
 
         _trailBtn = [UIButton buttonWithType:UIButtonTypeSystem];
         [_trailBtn addTarget:self action:@selector(handleTrail) forControlEvents:UIControlEventTouchUpInside];
+        [DKInstagramLikeAnimation attachLiquidGlassPressMotionToButton:_trailBtn];
         [self addSubview:_trailBtn];
 
         [self refreshTheme];
@@ -394,7 +399,7 @@ static UIImage *DKInsProfAddPersonIcon(void) {
         _nameLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         [self addSubview:_nameLabel];
 
-        _postStatBtn = [self makeStatButtonWithAction:nil];
+        _postStatBtn = [self makeStatButtonWithAction:@selector(handlePostsTap)];
         _followerStatBtn = [self makeStatButtonWithAction:@selector(handleFollowersTap)];
         _followingStatBtn = [self makeStatButtonWithAction:@selector(handleFollowingTap)];
 
@@ -425,6 +430,7 @@ static UIImage *DKInsProfAddPersonIcon(void) {
     btn.titleLabel.textAlignment = NSTextAlignmentLeft;
     btn.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
     if (action) [btn addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    [DKInstagramLikeAnimation attachLiquidGlassPressMotionToButton:btn];
     [self addSubview:btn];
     return btn;
 }
@@ -437,6 +443,7 @@ static UIImage *DKInsProfAddPersonIcon(void) {
     }
     btn.titleLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
     [btn addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    [DKInstagramLikeAnimation attachLiquidGlassPressMotionToButton:btn];
     [self addSubview:btn];
     return btn;
 }
@@ -649,6 +656,7 @@ static UIImage *DKInsProfAddPersonIcon(void) {
 
 - (void)handleAvatarTap { if (self.onTapAvatar) self.onTapAvatar(); }
 - (void)handleNoteTap { if (self.onTapNote) self.onTapNote(); }
+- (void)handlePostsTap { if (self.onTapPosts) self.onTapPosts(); }
 - (void)handleFollowersTap { if (self.onTapFollowers) self.onTapFollowers(); }
 - (void)handleFollowingTap { if (self.onTapFollowing) self.onTapFollowing(); }
 - (void)handlePrimaryTap { if (self.onTapPrimaryButton) self.onTapPrimaryButton(); }

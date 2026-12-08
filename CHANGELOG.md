@@ -1,5 +1,24 @@
 # 更新日志
 
+## 2.0.6
+
+- **全面升级 Reels 与 INS 首页信息流点赞渐变红心交互动画（`DKInstagramLikeAnimation.{h,m}`、`DKInstagramLikeHooks.xm`、`DKInteractionIconHooks.xm`、`DKInstagramHomeFeed.m`）**：
+  - 扩展至 8 组非连续 Instagram 日落/珊瑚/绯红/品红/幻紫流光渐变色盘，优化圆润饱满矢量心形与连点双击瀑布错位体验；
+  - 双击 Reels 或 INS 首页信息流作品时，多段渐变红心弹性跃出后沿平滑二次贝塞尔弧线精准飞入对应点赞心形按钮，落点自动触发柔光晕环与接心弹性回弹；
+  - 修复 Reels 单击点赞按钮漏播迷你渐变红心星点动效的问题，并为 INS 首页信息流补齐单击点赞跃心光晕、六粒放射渐变微粒、取消点赞柔顺回弹及收藏回弹，同步接入真实抖音点赞/收藏状态写入；
+- **INS 首页信息流艺术体字标与首次进页防卡死重构（`DKInstagramIconView.{h,m}`、`DKInstagramHomeFeed.{h,m}`、`DKInstagramHomeHooks.xm`、`DKInstagramDockHooks.xm`）**：
+  - 纯矢量重绘 Instagram Sans Headline 艺术体 `Instagram ⌄` 顶部字标（模板图自动适配深浅模式，切换「已关注 / 朋友」平滑还原中文标题）；
+  - 根除首次点击 INS 首页出现数秒卡死的问题：`AWEHotListDataController` 改用轻量异步 `refreshWithCompletion:` 避开冷启动同步磁盘锁，首帧零阻塞从内存推荐流瞬时预填卡片，将 `AVPlayer` 改为按需惰性初始化并用 `AVURLAsset loadValuesAsynchronouslyForKeys:` 异步探测可播放性，增加 4 秒加载超时保护并静态缓存互动图标与日期格式化器；
+  - 顺带修复浅色模式下 INS 首页底部五栏 Dock 图标受底层暗色视频流误判导致白底白图标的问题；
+- **新增「底栏首页按钮接入」自定义频道选择（`DKKeys.h`、`DKInstagramStyle.h`、`DKInstagramSettings.xm`、`DKSettingsLayout.m`、`DKInstagramTopBar.xm`、`DKInstagramRuntimeBridge.m`）**：
+  - 在「外观定制 › Instagram风 › 底部五栏导航」新增「底栏首页按钮接入」单选项，支持自由选择接入「默认（Instagram首页）/ 同城 / 关注 / 好友 / 热点 / 经验 / 团购 / 直播」，未单独选择时默认保持 Instagram 首页信息流；
+  - 兼容同城城市名目录还原（`DKTopChannelCatalog`）与独立好友 Tab 路由，并修正 `homepage_hotspot` 不被误判为推荐流；
+- **修复 INS 个人主页顶部显示昵称并全量打通原生按钮接口（`DKInstagramProfileViews.{h,m}`、`DKInstagramProfileHooks.xm`）**：
+  - 顶部标题由数字抖音号改为显示真实抖音昵称；
+  - 基于抖音 41.2 实机视图树与接口全量打通「篇帖子」（定位切换作品分栏）、「位粉丝 / 关注」（直连 `AWEProfileSocialStatisticViewV2` / `handleClickWithItemId:` / `relationBtnClickedWithTag:`）、「编辑主页」（直连 `AWEProfileHeaderHomeShortcutView.editButton` / `editProfile:`）、「分享主页」（直连 `AWEProfileHeaderNameLabelContainerView.qrcodeIconTapped` 与原生分享）、「+👤 添加好友」（直连顶栏 `添加好友` / `addFriend:`）、切换账号与侧边栏入口；
+- **复刻 Liquid Glass UI 交互动效至 INS 风格底栏与按钮（`DKInstagramLikeAnimation.{h,m}`、`DKInstagramDockView.m`、`DKInstagramProfileViews.m`、`DKInstagramHomeFeed.m`）**：
+  - 借鉴 `liquidglass.onemorethink.dev` 的 `GlassLens` 旅行透镜膨胀（`ω=14 ζ=0.75`）、抵达镜面高光扫光与 `GlassButton` 果冻按压弹簧（`ω=16 ζ=0.60`），为 INS 底栏切栏（含 iOS 26+ 原生 `_UILiquidLensView` 协同高光与 `< iOS 26` 旅行放大胶囊）以及 INS 首页/个人主页核心按钮叠加细腻 120Hz 液态玻璃按压弹性与镜面高光扫光，全程遵循系统减少动态效果设置。
+
 ## 2.0.5
 
 - **1:1 像素级复刻 Instagram 四大界面（个人主页 / Reels / 消息页 / 首页信息流，保持底栏外观不变）**：

@@ -93,9 +93,10 @@ static void DKInsTriggerDoubleTapHeartForVC(UIViewController *vc, id eventObj) {
     UIView *hostView = vc.view.window ?: vc.view;
     if (!hostView || CGRectIsEmpty(hostView.bounds)) return;
 
-    // 同一双击可能同时回调 onPlayer:didDoubleClick: 与 onVideoPlayerViewDoubleClicked:，做 120ms 去重。
+    // 同一双击可能同时回调 onPlayer:didDoubleClick: 与 onVideoPlayerViewDoubleClicked:（间隔 <5ms），
+    // 用 55ms 窄窗口去重，同时完整放行连点双击的渐变红心连发瀑布效果。
     CFTimeInterval now = CACurrentMediaTime();
-    if (now - gDKInsLastHeartFireTime < 0.12) return;
+    if (now - gDKInsLastHeartFireTime < 0.055) return;
     gDKInsLastHeartFireTime = now;
 
     CGPoint tapPt = CGPointZero;
@@ -126,6 +127,7 @@ static void DKInsTriggerDoubleTapHeartForVC(UIViewController *vc, id eventObj) {
         DKInstagramIconView *likeIcon = DKInsFindLikeIconView(sVC);
         if (likeIcon) {
             [likeIcon setActive:YES animated:YES];
+            [DKInstagramLikeAnimation pulseLandingButtonView:likeIcon];
         }
     }];
 }

@@ -13,6 +13,7 @@
 #import "DKInstagramDockView.h"
 #import "DKDockMaterialGeometry.h"
 #import "DKInstagramIconView.h"
+#import "DKInstagramLikeAnimation.h"
 #import "DKSiriaiDockMotion.h"
 #import "DKTikTokDockLiquid.h"
 
@@ -794,9 +795,22 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     if (CGRectIsEmpty(targetPill)) return;
 
     if (animated && !UIAccessibilityIsReduceMotionEnabled()) {
-        // iOS < 26 兜底胶囊单段丝滑滑移（消除两段式强行拉伸造成的衔接顿挫）
+        // 复刻 Liquid Glass UI（GlassLens）跨栏旅行放大透镜动效：
+        // 行进中胶囊水平+10%、垂直+18%膨胀成清透折射透镜（ω=14 ζ=0.75），抵达目标后轻盈收拢并叠加镜面高光扫光与图标回弹！
         CGPoint targetCenter = CGPointMake(CGRectGetMidX(targetPill), CGRectGetMidY(targetPill));
-        [UIView animateWithDuration:0.30 delay:0.0 usingSpringWithDamping:0.90 initialSpringVelocity:0.20
+
+        CAKeyframeAnimation *swell = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
+        swell.values = @[ @1.00, @1.14, @0.97, @1.00 ];
+        swell.keyTimes = @[ @0.00, @0.38, @0.78, @1.00 ];
+        swell.duration = 0.36;
+        swell.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.20f :0.94f :0.30f :1.0f];
+        if (@available(iOS 15.0, *)) {
+            swell.preferredFrameRateRange = CAFrameRateRangeMake(80.0f, 120.0f, 120.0f);
+        }
+        [_selectionPill.layer removeAnimationForKey:@"dk.insGlassLensSwell"];
+        [_selectionPill.layer addAnimation:swell forKey:@"dk.insGlassLensSwell"];
+
+        [UIView animateWithDuration:0.34 delay:0.0 usingSpringWithDamping:0.75 initialSpringVelocity:0.32
                             options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                          animations:^{
             self->_selectionPill.transform = CGAffineTransformIdentity;
@@ -804,6 +818,21 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
             self->_selectionPill.center = targetCenter;
             self->_selectionPill.layer.cornerRadius = targetPill.size.height * 0.5;
         } completion:nil];
+
+        [DKInstagramLikeAnimation playLiquidGlassSpecularSweepOnView:_selectionPill lightTheme:_lightAppearance];
+        if ((NSUInteger)selectedTab < _buttons.count) {
+            UIButton *destBtn = _buttons[selectedTab];
+            CAKeyframeAnimation *iconPop = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
+            iconPop.values = @[ @1.00, @1.14, @0.97, @1.00 ];
+            iconPop.keyTimes = @[ @0.00, @0.40, @0.76, @1.00 ];
+            iconPop.duration = 0.32;
+            iconPop.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+            if (@available(iOS 15.0, *)) {
+                iconPop.preferredFrameRateRange = CAFrameRateRangeMake(80.0f, 120.0f, 120.0f);
+            }
+            [destBtn.imageView.layer removeAnimationForKey:@"dk.insGlassIconPop"];
+            [destBtn.imageView.layer addAnimation:iconPop forKey:@"dk.insGlassIconPop"];
+        }
     } else {
         _selectionPill.transform = CGAffineTransformIdentity;
         _selectionPill.bounds = CGRectMake(0.0, 0.0, targetPill.size.width, targetPill.size.height);
@@ -1185,25 +1214,75 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
 
     _searchRestoreTicket++;
     _selectedTab = tab;
+    // iOS 26+ 原生 _UILiquidLensView 协同增色：切栏抵达时叠加一道细腻 Liquid Glass 镜面高光扫光与轻盈图标弹性，零干扰原生透镜
+    UIView *platter = _nativePlatter;
+    if (!UIAccessibilityIsReduceMotionEnabled() && platter && CGRectGetWidth(platter.bounds) > 20.0) {
+        if (platter.layer.cornerRadius < 1.0) {
+            // 仅在扫描层临时使用圆角胶囊半径，不改写系统 platter 自身属性
+            CALayer *glintHost = [CALayer layer];
+            glintHost.frame = platter.bounds;
+            glintHost.cornerRadius = CGRectGetHeight(platter.bounds) * 0.5;
+            glintHost.masksToBounds = YES;
+            [platter.layer addSublayer:glintHost];
+
+            CGFloat w = CGRectGetWidth(platter.bounds);
+            CGFloat h = CGRectGetHeight(platter.bounds);
+            CGFloat bandW = MAX(56.0, w * 0.36);
+            CAGradientLayer *sheen = [CAGradientLayer layer];
+            sheen.frame = CGRectMake(-bandW, -4.0, bandW, h + 8.0);
+            CGFloat peak = _lightAppearance ? 0.36 : 0.24;
+            sheen.colors = @[
+                (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
+                (id)[UIColor colorWithWhite:1.0 alpha:peak].CGColor,
+                (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
+            ];
+            sheen.startPoint = CGPointMake(0.0, 0.2);
+            sheen.endPoint = CGPointMake(1.0, 0.8);
+            [glintHost addSublayer:sheen];
+
+            CABasicAnimation *sweep = [CABasicAnimation animationWithKeyPath:@"position.x"];
+            sweep.fromValue = @(-bandW * 0.4);
+            sweep.toValue = @(w + bandW * 0.4);
+            CAKeyframeAnimation *op = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
+            op.values = @[ @0.0, @1.0, @0.0 ];
+            op.keyTimes = @[ @0.0, @0.30, @1.0 ];
+            CAAnimationGroup *g = [CAAnimationGroup animation];
+            g.animations = @[ sweep, op ];
+            g.duration = 0.40;
+            g.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22f :0.92f :0.32f :1.0f];
+            g.fillMode = kCAFillModeForwards;
+            g.removedOnCompletion = NO;
+            if (@available(iOS 15.0, *)) {
+                g.preferredFrameRateRange = CAFrameRateRangeMake(80.0f, 120.0f, 120.0f);
+            }
+            [sheen addAnimation:g forKey:@"dk.insPlatterGlint"];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.44 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                [glintHost removeFromSuperlayer];
+            });
+        } else {
+            [DKInstagramLikeAnimation playLiquidGlassSpecularSweepOnView:platter lightTheme:_lightAppearance];
+        }
+    }
     if (self.onSelectTab) self.onSelectTab(tab);
 }
 
-#pragma mark - 兜底按钮液态水滴按压反馈（iOS < 26）
+#pragma mark - 兜底按钮液态水滴按压反馈（iOS < 26，复刻 Liquid Glass UI press 弹簧 ω=16 ζ=0.60）
 
 - (void)handleTabDown:(UIButton *)btn {
     if (UIAccessibilityIsReduceMotionEnabled()) return;
-    [UIView animateWithDuration:0.10 delay:0.0
-                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseOut
+    [UIView animateWithDuration:0.14 delay:0.0 usingSpringWithDamping:0.64 initialSpringVelocity:0.35
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                      animations:^{
-        btn.transform = CGAffineTransformMakeScale(0.93, 0.93);
+        btn.transform = CGAffineTransformMakeScale(0.91, 0.91);
         if (btn.tag == (NSInteger)self->_selectedTab) {
-            self->_selectionPill.transform = CGAffineTransformMakeScale(1.03, 1.02);
+            self->_selectionPill.transform = CGAffineTransformMakeScale(1.08, 1.12);
         }
     } completion:nil];
 }
 
 - (void)handleTabUp:(UIButton *)btn {
-    [UIView animateWithDuration:0.24 delay:0.0 usingSpringWithDamping:0.90 initialSpringVelocity:0.0
+    [UIView animateWithDuration:0.32 delay:0.0 usingSpringWithDamping:0.60 initialSpringVelocity:0.25
                         options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                      animations:^{
         btn.transform = CGAffineTransformIdentity;

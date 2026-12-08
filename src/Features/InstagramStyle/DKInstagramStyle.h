@@ -34,6 +34,17 @@ typedef NS_ENUM(NSInteger, DKInsDockBackdropMode) {
     DKInsDockBackdropFollowSystem = 2, // 跟随系统（深色暗黑底 / 浅色无底色）
 };
 
+typedef NS_ENUM(NSInteger, DKInsHomeTabTarget) {
+    DKInsHomeTabTargetDefault    = 0,  // 默认（Instagram首页）
+    DKInsHomeTabTargetNearby     = 1,  // 同城
+    DKInsHomeTabTargetFollow     = 2,  // 关注
+    DKInsHomeTabTargetFriends    = 3,  // 好友
+    DKInsHomeTabTargetHotspot    = 4,  // 热点
+    DKInsHomeTabTargetExperience = 5,  // 经验
+    DKInsHomeTabTargetGroupon    = 6,  // 团购
+    DKInsHomeTabTargetLive       = 7,  // 直播
+};
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -102,6 +113,9 @@ BOOL DKInstagramPlayerControlsActive(void);
 
 /// Instagram 风格首页信息流（第一栏：顶栏 + Stories 好友圈 + 信息流卡片，无缝进入 Reels）。
 BOOL DKInstagramHomeFeedActive(void);
+
+/// Instagram 底栏最左侧 Home 按钮接入目标（默认 0 为 Instagram 首页，1..7 接入抖音原生同城/关注/好友/热点/经验/团购/直播）。
+DKInsHomeTabTarget DKInstagramHomeTabTarget(void);
 
 /// Instagram 风格消息页（第三栏 Direct：顶栏渐进模糊 + 搜索胶囊 + 便签气泡 + 极简私信列表）。
 BOOL DKInstagramMessagesUIActive(void);

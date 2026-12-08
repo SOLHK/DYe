@@ -20,14 +20,31 @@ NS_ASSUME_NONNULL_BEGIN
                      targetPoint:(CGPoint)targetPoint
                           onLand:(nullable dispatch_block_t)onLand;
 
-/// 点击右侧点赞心形按钮时，在按钮位置上方轻盈跃出迷你渐变红心与微光星点。
+/// 点击点赞心形按钮时，在按钮位置上方轻盈跃出迷你渐变红心、扩散柔光环与渐变微粒。
 + (void)playButtonLikeBurstInView:(UIView *)hostView atPoint:(CGPoint)buttonCenter;
+
+/// 为点赞按钮本体叠加果冻弹簧回弹动效；当 liked=YES 且提供 hostView 时同步触发迷你渐变红心与星点微爆。
++ (void)animateLikeButtonView:(UIView *)buttonView
+                        liked:(BOOL)liked
+                   inHostView:(nullable UIView *)hostView;
+
+/// 当双击飞心落入目标点赞按钮时触发的柔和接心弹性回弹（不重复喷发迷你心）。
++ (void)pulseLandingButtonView:(UIView *)buttonView;
+
+/// 判断在最近 seconds 秒内是否刚触发过双击渐变红心，避免模型同步瞬间重复喷发单击迷你心。
++ (BOOL)hasRecentDoubleTapWithin:(NSTimeInterval)seconds;
 
 /// 展示 Instagram 风格转发成功悬浮提示条（「已转发 · 撤销」），贴合底栏上方平滑淡入。
 + (void)showRepostToastInWindow:(UIWindow *)window
                        reposted:(BOOL)reposted
                     bottomInset:(CGFloat)bottomInset
                          onUndo:(nullable dispatch_block_t)onUndo;
+
+/// 复刻 Liquid Glass UI（liquidglass.onemorethink.dev）按钮按压果冻弹性反馈（press 弹簧 ω≈16 ζ≈0.60 + 释放镜面扫光）。
++ (void)attachLiquidGlassPressMotionToButton:(UIButton *)button;
+
+/// 在按钮或液态玻璃胶囊表面播放一道轻盈斜向镜面高光扫光（抵达高光脉冲，自动清理零残留）。
++ (void)playLiquidGlassSpecularSweepOnView:(UIView *)view lightTheme:(BOOL)lightTheme;
 
 @end
 

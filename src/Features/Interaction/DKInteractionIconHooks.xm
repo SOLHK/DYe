@@ -656,7 +656,8 @@ static void DKIconApplyInstagram(AWEFeedVideoButton *button, DKInteractionIconSt
         if (canAnimate) state.lastAutoChangeTime = now;
         [iconView setActive:effectiveActive animated:canAnimate];
         if (canAnimate && effectiveActive && insKind == DKInstagramIconKindLike
-            && DKInstagramLikeAnimationActive() && button.window) {
+            && DKInstagramLikeAnimationActive() && button.window
+            && ![DKInstagramLikeAnimation hasRecentDoubleTapWithin:0.65]) {
             CGPoint centerInWin = [iconView.superview convertPoint:iconView.center toView:button.window];
             [DKInstagramLikeAnimation playButtonLikeBurstInView:button.window atPoint:centerInWin];
         }
@@ -784,6 +785,11 @@ static void DKIconTriggerInstantToggle(AWEFeedVideoButton *button) {
     if (insView) {
         [insView setPressed:NO];
         [insView setActive:nextActive animated:YES];
+        if (insView.kind == DKInstagramIconKindLike && DKInstagramLikeAnimationActive()) {
+            [DKInstagramLikeAnimation animateLikeButtonView:insView
+                                                      liked:nextActive
+                                                 inHostView:nextActive ? button.window : nil];
+        }
     }
     DKIconSuppressNativeLotties(button, state);
 

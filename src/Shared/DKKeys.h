@@ -588,6 +588,9 @@ static NSString *const DKKeyInsDockNoBackdrop        = @"DYKillerInsDockNoBackdr
 static NSString *const DKKeyInsPlayerControls        = @"DYKillerInsDisablePlayerControls";
 // Instagram风 首页 / 消息 / 我的 / 点赞动画 子开关（反向存值，开启 Instagram风 时默认全部启用，关闭 Instagram风 后零影响）。
 static NSString *const DKKeyInsHomeFeed              = @"DYKillerInsDisableHomeFeed";
+// Instagram风底栏最左首页（Home）按钮自定义接入页面（单选，整数）：
+// 0 默认（Instagram首页）/ 1 同城 / 2 关注 / 3 好友 / 4 热点 / 5 经验 / 6 团购 / 7 直播。
+static NSString *const DKKeyInsHomeTabTarget         = @"DYKillerInsHomeTabTarget";
 static NSString *const DKKeyInsMessagesUI            = @"DYKillerInsDisableMessagesUI";
 static NSString *const DKKeyInsProfileUI             = @"DYKillerInsDisableProfileUI";
 static NSString *const DKKeyInsLikeAnimation         = @"DYKillerInsDisableLikeAnimation";

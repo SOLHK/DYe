@@ -18,6 +18,7 @@
 #import "DKProfileSwipeWorks.h"
 #import "DKTabBarPagePan.h"
 #import "DKTabBarRemoval.h"
+#import "DKTopChannels.h"
 #import "DKUtils.h"
 #import "DouyinHeaders.h"
 
@@ -57,6 +58,7 @@ static NSString *gInsLastMoreSheetMethod = @"none";
 
 static BOOL gInsDirectLongPressVMDispatching = NO;
 static BOOL gInsHeadlessLongPressDismissInstant = NO;
+static BOOL gInsFriendsEnteredFromHomeDock = NO;
 
 BOOL DKInsIsDirectLongPressVMDispatching(void) {
     return gInsDirectLongPressVMDispatching;
@@ -441,12 +443,21 @@ static NSString *DKInsTitleOfTopTabItemView(UIView *itemView) {
     return nil;
 }
 
-static BOOL DKInsChannelIDIsReels(NSString *channelID) {
+static BOOL DKInsChannelIDIsHotspot(NSString *channelID) {
     if (!channelID.length) return NO;
+    NSString *low = channelID.lowercaseString;
+    return [low containsString:@"hotspot"]
+        || [low containsString:@"hot_spot"]
+        || [low containsString:@"hotsearch"]
+        || [low containsString:@"hot_search"]
+        || [low containsString:@"trending"];
+}
+
+static BOOL DKInsChannelIDIsReels(NSString *channelID) {
+    if (!channelID.length || DKInsChannelIDIsHotspot(channelID)) return NO;
     return [channelID isEqualToString:@"homepage_hot"]
         || [channelID isEqualToString:@"homepage_hot_container"]
-        || [channelID isEqualToString:@"homepage_recommend"]
-        || [channelID hasPrefix:@"homepage_hot"];
+        || [channelID isEqualToString:@"homepage_recommend"];
 }
 
 static BOOL DKInsChannelIDIsFollow(NSString *channelID) {
@@ -1067,10 +1078,16 @@ DKInsBottomTab DKInsCurrentActiveBottomTab(void) {
     NSString *tid = DKInsCurrentSelectedBottomTabID();
     if ([tid isEqualToString:@"homepage_notification"]) return DKInsBottomTabDirect;
     if ([tid isEqualToString:@"homepage_profile"]) return DKInsBottomTabProfile;
-    if ([tid isEqualToString:@"homepage_familiar"]) return DKInsBottomTabReels; // 好友视频流归属 Reels 顶部切换，底栏保持第二个按钮 Reels 选中
+    if ([tid isEqualToString:@"homepage_familiar"]) {
+        // 若用户将底栏首页按钮自定义接入「好友」并通过底栏首页进入，高亮底栏第一项 Home；否则归属 Reels 顶栏切换。
+        if (DKInstagramHomeTabTarget() == DKInsHomeTabTargetFriends && gInsFriendsEnteredFromHomeDock) {
+            return DKInsBottomTabHome;
+        }
+        return DKInsBottomTabReels;
+    }
     if ([tid isEqualToString:@"homepage_home"] || !tid.length) {
         if (DKInstagramHomeFeedIsVisible()) return DKInsBottomTabHome;
-        // ins 的 Reels = 推荐（底栏第 2 个按钮刷视频）；关注/其余非推荐频道归属底栏第 1 个按钮 Home。
+        // ins 的 Reels = 推荐（底栏第 2 个按钮刷视频）；同城/关注/热点/经验/团购/直播等非推荐频道归属底栏第 1 个按钮 Home。
         return DKInsFeedIsOnReelsChannel() ? DKInsBottomTabReels : DKInsBottomTabHome;
     }
     return DKInsBottomTabReels;
@@ -1090,8 +1107,236 @@ BOOL DKInsRouteTriggerPublish(void) {
     return ok;
 }
 
+static void DKInsCollectCatalogChannelIDsForTitles(NSArray<NSString *> *titles,
+                                                 NSMutableArray<NSString *> *outIDs) {
+    if (titles.count == 0 || !outIDs) return;
+    for (NSDictionary *entry in DKTopChannelCatalog()) {
+        NSString *cid = entry[DKTopChannelFieldID];
+        NSString *name = entry[DKTopChannelFieldName];
+        NSString *title = entry[DKTopChannelFieldTitle];
+        if (![cid isKindOfClass:NSString.class] || cid.length == 0) continue;
+        BOOL matched = NO;
+        for (NSString *want in titles) {
+            if (([name isKindOfClass:NSString.class] && [name containsString:want])
+                || ([title isKindOfClass:NSString.class] && [title containsString:want])) {
+                matched = YES;
+                break;
+            }
+        }
+        if (matched && ![outIDs containsObject:cid]) {
+            [outIDs insertObject:cid atIndex:0];
+        }
+    }
+}
+
+static NSInteger DKInsResolveChannelIndexWithSubstrings(AWEFeedContainerViewController *feed,
+                                                        NSArray<NSString *> *channelIDs,
+                                                        NSArray<NSString *> *referStrings,
+                                                        NSArray<NSString *> *titles,
+                                                        NSArray<NSString *> *idSubstrings,
+                                                        NSString **resolvedIDOut) {
+    NSInteger idx = DKInsResolveChannelIndex(feed, channelIDs, referStrings, titles, resolvedIDOut);
+    if (idx != NSNotFound || !feed) return idx;
+
+    // 兜底子串匹配：兼容各地区/灰度版本的频道 ID（如同城城市名展示、团购/热点/直播细分 ID）
+    AWEFeedMultiTabSegmentedControl *seg = DKInsSafeValue(feed, @"segmentControl") ?: feed.topBarContainer.segmentControlView;
+    NSArray *idList = DKInsSafeValue(seg, @"tabIdentiferList");
+    if (![idList isKindOfClass:NSArray.class]) idList = nil;
+    NSArray<UIView *> *items = [seg.itemViews isKindOfClass:NSArray.class] ? seg.itemViews : nil;
+    NSUInteger count = MAX(idList.count, items.count);
+    SEL getTabIdSel = NSSelectorFromString(@"feedSegmentedControlGetTabIdWithIndex:");
+
+    for (NSUInteger i = 0; i < count; i++) {
+        NSString *tid = nil;
+        if ([feed respondsToSelector:getTabIdSel]) {
+            id v = ((id (*)(id, SEL, long long))objc_msgSend)(feed, getTabIdSel, (long long)i);
+            if ([v isKindOfClass:NSString.class]) tid = v;
+        }
+        if (!tid.length && i < idList.count && [idList[i] isKindOfClass:NSString.class]) {
+            tid = idList[i];
+        }
+        NSString *lowID = tid.lowercaseString ?: @"";
+        NSString *itemTitle = (i < items.count) ? (DKInsTitleOfTopTabItemView(items[i]) ?: @"") : @"";
+
+        for (NSString *t in titles) {
+            if (itemTitle.length && [itemTitle containsString:t]) {
+                if (resolvedIDOut) *resolvedIDOut = tid;
+                return (NSInteger)i;
+            }
+        }
+        for (NSString *sub in idSubstrings) {
+            if (lowID.length && [lowID containsString:sub]) {
+                if (resolvedIDOut) *resolvedIDOut = tid;
+                return (NSInteger)i;
+            }
+        }
+    }
+    return NSNotFound;
+}
+
+static BOOL DKInsRouteToCustomHomeTarget(DKInsHomeTabTarget target) {
+    // 离开 INS 首页浮层，直通用户指定的真实抖音原生频道
+    if (DKInstagramHomeFeedIsVisible()) {
+        DKInstagramHomeFeedSetVisible(NO);
+    }
+
+    if (target == DKInsHomeTabTargetFriends) {
+        gInsFriendsEnteredFromHomeDock = YES;
+        NSString *curTab = DKInsCurrentSelectedBottomTabID();
+        if ([curTab isEqualToString:@"homepage_familiar"]) {
+            UIViewController *afd = DKInsFindFriendsContainerVC();
+            DKInsRefreshSingleColumnFeedOnly(afd);
+            gInsHitHome++;
+            gInsLastHomeSource = @"custom_home_friends(refresh)";
+            DKInstagramDockSyncSelection();
+            DKInstagramTopBarSyncSelection(DKInsTopNavTabFriends);
+            DKInstagramTopBarSetHidden(NO, YES);
+            return YES;
+        }
+        BOOL switched = DKInsClickNativeTab(@"homepage_familiar", 8);
+        if (switched) {
+            gInsHitHome++;
+            gInsLastHomeSource = @"custom_home_friends(native_tab)";
+            DKInstagramDockSyncSelection();
+            DKInstagramTopBarSyncSelection(DKInsTopNavTabFriends);
+            DKInstagramTopBarSetHidden(NO, YES);
+            return YES;
+        }
+        // 若底栏未挂独立朋友页，回退尝试顶栏朋友频道
+    } else {
+        gInsFriendsEnteredFromHomeDock = NO;
+    }
+
+    NSString *targetLabel = @"首页";
+    NSMutableArray<NSString *> *channelIDs = [NSMutableArray array];
+    NSArray<NSString *> *referStrings = @[];
+    NSArray<NSString *> *titles = @[];
+    NSArray<NSString *> *substrings = @[];
+
+    switch (target) {
+        case DKInsHomeTabTargetNearby:
+            targetLabel = @"同城";
+            [channelIDs addObjectsFromArray:@[ @"homepage_fresh", @"homepage_nearby", @"homepage_city", @"homepage_local" ]];
+            referStrings = @[ @"homepage_fresh", @"homepage_nearby" ];
+            titles = @[ @"同城", @"附近" ];
+            substrings = @[ @"fresh", @"nearby", @"local" ];
+            break;
+        case DKInsHomeTabTargetFollow:
+            targetLabel = @"关注";
+            [channelIDs addObjectsFromArray:@[ @"homepage_follow", @"homepage_concern" ]];
+            referStrings = @[ @"homepage_follow", @"homepage_concern" ];
+            titles = @[ @"关注" ];
+            substrings = @[ @"follow", @"concern" ];
+            break;
+        case DKInsHomeTabTargetFriends:
+            targetLabel = @"好友";
+            [channelIDs addObjectsFromArray:@[ @"homepage_familiar", @"homepage_friends", @"homepage_friend" ]];
+            referStrings = @[ @"homepage_familiar" ];
+            titles = @[ @"好友", @"朋友" ];
+            substrings = @[ @"familiar", @"friend" ];
+            break;
+        case DKInsHomeTabTargetHotspot:
+            targetLabel = @"热点";
+            [channelIDs addObjectsFromArray:@[ @"homepage_hotspot", @"homepage_hot_spot", @"homepage_trending", @"homepage_hot_search", @"homepage_discovery", @"homepage_news" ]];
+            referStrings = @[ @"homepage_hotspot", @"homepage_hot_spot", @"homepage_trending" ];
+            titles = @[ @"热点", @"热榜" ];
+            substrings = @[ @"hotspot", @"hot_spot", @"hotsearch", @"trending" ];
+            break;
+        case DKInsHomeTabTargetExperience:
+            targetLabel = @"经验";
+            [channelIDs addObjectsFromArray:@[ @"homepage_experience", @"homepage_knowledge", @"homepage_note", @"homepage_graphic" ]];
+            referStrings = @[ @"homepage_experience", @"homepage_knowledge" ];
+            titles = @[ @"经验", @"知识", @"图文" ];
+            substrings = @[ @"experience", @"knowledge" ];
+            break;
+        case DKInsHomeTabTargetGroupon:
+            targetLabel = @"团购";
+            [channelIDs addObjectsFromArray:@[ @"homepage_groupon", @"homepage_life", @"homepage_nearby_groupon", @"homepage_mall_groupon", @"homepage_life_service", @"homepage_poi" ]];
+            referStrings = @[ @"homepage_groupon", @"homepage_life", @"homepage_nearby_groupon" ];
+            titles = @[ @"团购", @"生活", @"吃喝玩乐" ];
+            substrings = @[ @"groupon", @"life_service" ];
+            break;
+        case DKInsHomeTabTargetLive:
+            targetLabel = @"直播";
+            [channelIDs addObjectsFromArray:@[ @"homepage_tablive", @"homepage_live", @"homepage_xlive", @"live_tab" ]];
+            referStrings = @[ @"homepage_tablive", @"homepage_live" ];
+            titles = @[ @"直播" ];
+            substrings = @[ @"tablive", @"_live" ];
+            break;
+        default:
+            return NO;
+    }
+
+    // 融合 Dye 顶部频道扫描目录中的真实 channelID（特别是同城显示为城市名时仍能精确还原）
+    DKInsCollectCatalogChannelIDsForTitles(titles, channelIDs);
+
+    BOOL alreadyHomeTab = [DKInsCurrentSelectedBottomTabID() isEqualToString:@"homepage_home"];
+    if (!alreadyHomeTab) {
+        DKInsClickNativeTab(@"homepage_home", 0);
+    }
+    AWEFeedContainerViewController *feed = DKInsFindFeedContainerVC();
+    if (!feed) return NO;
+
+    NSString *resolvedID = nil;
+    NSInteger targetIdx = DKInsResolveChannelIndexWithSubstrings(feed, channelIDs, referStrings, titles, substrings, &resolvedID);
+    BOOL alreadyOnTarget = (alreadyHomeTab && targetIdx != NSNotFound && feed.currentIndex == (long long)targetIdx
+                            && !DKInsIsShowingDoubleColumnInFeed(feed));
+    if (alreadyOnTarget) {
+        if (DKInsIsOnDoubleColumnHome()) {
+            DKInsRefreshDoubleColumnFeedOnly(feed);
+        } else {
+            DKInsRefreshSingleColumnFeedOnly(feed.currentViewController ?: feed);
+        }
+        gInsHitHome++;
+        gInsLastHomeSource = [NSString stringWithFormat:@"custom_home_%@(refresh)", targetLabel];
+        DKInstagramTopBarSyncChannelState();
+        DKInstagramDockSyncSelection();
+        DKInstagramTopBarSetHidden(NO, YES);
+        return YES;
+    }
+
+    if (DKInsIsShowingDoubleColumnInFeed(feed)) {
+        DKInsEnsureXTabSingleColumnHot(feed);
+    }
+
+    NSArray<NSString *> *tryIDs = resolvedID.length ? [@[ resolvedID ] arrayByAddingObjectsFromArray:channelIDs] : channelIDs;
+    BOOL switched = NO;
+    if (targetIdx != NSNotFound) {
+        SEL switchIdxSel = NSSelectorFromString(@"hpSwitchToTabWithIndex:callerId:");
+        if ([feed respondsToSelector:switchIdxSel]) {
+            ((void (*)(id, SEL, long long, id))objc_msgSend)(feed, switchIdxSel, (long long)targetIdx, @"dye.ins.home");
+            switched = (feed.currentIndex == (long long)targetIdx);
+        }
+    }
+    if (!switched) {
+        switched = DKInsSwitchFeedChannel(feed, tryIDs, referStrings, titles);
+    }
+
+    if (switched) {
+        gInsHitHome++;
+        gInsLastHomeSource = [NSString stringWithFormat:@"custom_home_%@(%@)", targetLabel, resolvedID ?: @"matched"];
+        DKInstagramTopBarSyncChannelState();
+        DKInstagramDockSyncSelection();
+        DKInstagramTopBarSetHidden(NO, YES);
+        DKInsScheduleHomeThemeResync(feed, NO);
+        return YES;
+    }
+
+    DKInsShowLightweightToast(feed, [NSString stringWithFormat:@"当前账号顶栏未找到「%@」频道", targetLabel]);
+    DKInstagramTopBarSyncChannelState();
+    DKInstagramDockSyncSelection();
+    return NO;
+}
+
 BOOL DKInsRouteToHome(void) {
-    // 开启 Instagram 首页信息流（第一栏）时，直接呈现原生数据源驱动的 Instagram Home 页面（Stories + 信息流卡片）。
+    // 若用户在插件中为底栏首页按钮指定了特定原生频道（同城/关注/好友/热点/经验/团购/直播），直接接入该频道
+    DKInsHomeTabTarget customTarget = DKInstagramHomeTabTarget();
+    if (customTarget != DKInsHomeTabTargetDefault) {
+        return DKInsRouteToCustomHomeTarget(customTarget);
+    }
+
+    gInsFriendsEnteredFromHomeDock = NO;
+    // 未单独选择时默认进入 Instagram 首页信息流（图三页面）
     if (DKInstagramHomeFeedActive()) {
         BOOL alreadyHomeTab = [DKInsCurrentSelectedBottomTabID() isEqualToString:@"homepage_home"];
         if (!alreadyHomeTab) {
@@ -1246,6 +1491,7 @@ BOOL DKInsRouteToHome(void) {
 }
 
 BOOL DKInsRouteToReels(BOOL allowRefreshIfActive) {
+    gInsFriendsEnteredFromHomeDock = NO;
     BOOL wasInInsHome = DKInstagramHomeFeedIsVisible();
     if (wasInInsHome) {
         DKInstagramHomeFeedSetVisible(NO);
@@ -1284,6 +1530,10 @@ BOOL DKInsRouteToReels(BOOL allowRefreshIfActive) {
 }
 
 BOOL DKInsRouteToFriends(BOOL allowRefreshIfActive) {
+    gInsFriendsEnteredFromHomeDock = NO;
+    if (DKInstagramHomeFeedIsVisible()) {
+        DKInstagramHomeFeedSetVisible(NO);
+    }
     NSString *curTab = DKInsCurrentSelectedBottomTabID();
     BOOL alreadyFriends = [curTab isEqualToString:@"homepage_familiar"];
     if (alreadyFriends) {

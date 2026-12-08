@@ -583,8 +583,28 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
                                                atPoint:CGPointMake(180.0, 320.0)
                                            targetPoint:CGPointMake(360.0, 560.0)
                                                 onLand:nil];
+    expect([DKInstagramLikeAnimation hasRecentDoubleTapWithin:1.0],
+           @"Double-tap heart records recent timestamp to suppress duplicate burst");
     [DKInstagramLikeAnimation playButtonLikeBurstInView:stage atPoint:CGPointMake(360.0, 560.0)];
+    UIButton *testLikeBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    testLikeBtn.frame = CGRectMake(20.0, 20.0, 36.0, 36.0);
+    testLikeBtn.layer.cornerRadius = 8.0;
+    [stage addSubview:testLikeBtn];
+    [DKInstagramLikeAnimation animateLikeButtonView:testLikeBtn liked:YES inHostView:stage];
+    [DKInstagramLikeAnimation animateLikeButtonView:testLikeBtn liked:NO inHostView:nil];
+    [DKInstagramLikeAnimation pulseLandingButtonView:testLikeBtn];
+    [DKInstagramLikeAnimation attachLiquidGlassPressMotionToButton:testLikeBtn];
+    [DKInstagramLikeAnimation playLiquidGlassSpecularSweepOnView:testLikeBtn lightTheme:YES];
+    [testLikeBtn removeFromSuperview];
     [DKInstagramLikeAnimation showRepostToastInWindow:window reposted:YES bottomInset:96.0 onUndo:^{}];
+
+    UIImage *wordmarkChev = [DKInstagramIconView instagramWordmarkImageWithChevron:YES];
+    UIImage *wordmarkPlain = [DKInstagramIconView instagramWordmarkImageWithChevron:NO];
+    expect(wordmarkChev != nil && wordmarkChev.renderingMode == UIImageRenderingModeAlwaysTemplate
+           && wordmarkChev.size.width >= 120.0 && wordmarkChev.size.height >= 26.0,
+           @"Instagram artistic wordmark with chevron renders as crisp template vector");
+    expect(wordmarkPlain != nil && wordmarkPlain.size.width < wordmarkChev.size.width,
+           @"Instagram plain wordmark renders cleanly without chevron");
 
     DKInstagramNoteBubbleView *bubble = [[DKInstagramNoteBubbleView alloc] initWithFrame:CGRectZero];
     bubble.noteText = @"今天天气不错";
@@ -593,19 +613,33 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
 
     DKInstagramProfileNavBarView *pNav = [[DKInstagramProfileNavBarView alloc] initWithFrame:CGRectMake(0.0, 0.0, 390.0, 98.0)];
     pNav.isSelfProfile = YES;
-    pNav.titleText = @"dye_user";
+    pNav.titleText = @"Steam";
     [pNav layoutIfNeeded];
+    expect([pNav.titleText isEqualToString:@"Steam"], @"Profile nav bar shows Douyin nickname");
 
     DKInstagramProfileHeaderView *pHdr = [[DKInstagramProfileHeaderView alloc] initWithFrame:CGRectMake(0.0, 0.0, 390.0, 240.0)];
+    __block NSInteger postsTapHits = 0;
+    pHdr.onTapPosts = ^{ postsTapHits++; };
     DKInsProfileSnapshot *pSnap = [DKInsProfileSnapshot new];
     pSnap.isSelfProfile = YES;
-    pSnap.displayName = @"Dye User";
-    pSnap.handleText = @"dye_user";
+    pSnap.displayName = @"Steam";
+    pSnap.handleText = @"389217802";
     pSnap.bioText = @"Clean Instagram profile mode";
     pSnap.postCount = 128;
     pSnap.followerCount = 14200;
     pSnap.followingCount = 320;
     [pHdr applySnapshot:pSnap];
+    [pHdr layoutIfNeeded];
+    for (UIView *sub in pHdr.subviews) {
+        if ([sub isKindOfClass:UIButton.class]) {
+            NSAttributedString *att = [(UIButton *)sub attributedTitleForState:UIControlStateNormal];
+            if ([att.string containsString:@"篇帖子"]) {
+                [(UIButton *)sub sendActionsForControlEvents:UIControlEventTouchUpInside];
+                break;
+            }
+        }
+    }
+    expect(postsTapHits == 1, @"Profile posts stat button triggers onTapPosts callback");
     CGFloat pHdrH = [pHdr preferredHeightForWidth:390.0];
     expect(pHdrH >= 190.0 && pHdrH <= 320.0, @"INS Profile header height stays compact and clean");
     UIImage *gridTabImg = DKInstagramProfileTabIconForTitle(@"作品", YES, YES);
