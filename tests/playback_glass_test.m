@@ -32,6 +32,7 @@
 static BOOL glassOn = YES;
 static BOOL transparentOn;
 static BOOL fullscreenOn;
+static BOOL fixtureHideVideoAIEntrance;
 static __weak UITableView *fixtureImmersiveTable;
 static NSUInteger fixtureRootSceneChecks;
 static NSUInteger fixtureDockFrameReads;
@@ -88,6 +89,16 @@ BOOL DKInstagramBottomDockActive(void) { return NO; }
 @interface AWEPlayInteractionTagsElementV2 : NSObject
 @end
 @implementation AWEPlayInteractionTagsElementV2
+@end
+
+@interface AWEPadPlayInteractionAIACLearnElement : NSObject
+@end
+@implementation AWEPadPlayInteractionAIACLearnElement
+@end
+
+@interface AWEPlayInteractionMusicAiRefactorElement : NSObject
+@end
+@implementation AWEPlayInteractionMusicAiRefactorElement
 @end
 
 @interface FixtureBadgeRow : AWEBaseElementView
@@ -178,7 +189,11 @@ NSNumber *DKVideoFeedTableOriginalHeight(UIView *table) {
 BOOL DKVideoFeedTableImmersionActive(UIView *table) {
     return fullscreenOn || (glassOn && table && table == fixtureImmersiveTable);
 }
-BOOL DKPrefBool(NSString *key) { return [key isEqual:DKKeyPlaybackBottomBarTransparent] ? transparentOn : YES; }
+BOOL DKPrefBool(NSString *key) {
+    if ([key isEqual:DKKeyPlaybackBottomBarTransparent]) return transparentOn;
+    if ([key isEqual:DKKeyPlaybackHideVideoAIEntrance]) return fixtureHideVideoAIEntrance;
+    return YES;
+}
 DKDisplayMode DKPrefDisplayMode(NSString *key) { return DKDisplayModeShow; }
 BOOL DKPlaybackOverlayIsPureControl(UIView *view) { return pureMode; }
 BOOL DKPlaybackOverlayActive(void) { return glassOn || fullscreenOn; }
@@ -2336,8 +2351,56 @@ static void runPadSearchGlassTests(UIViewController *host) {
     [slot removeFromSuperview];
 }
 
+static void runVideoAIEntranceTests(UIViewController *host) {
+    FixtureController *page = [FixtureController new];
+    mountSmartSceneController(page, host, host.view);
+    page.right = stack(CGRectMake(200, 0, 80, 133), page.view);
+
+    FixtureBadgeRow *ai = [FixtureBadgeRow new];
+    ai.element = [AWEPadPlayInteractionAIACLearnElement new];
+    UIControl *aiButton = [[UIControl alloc] initWithFrame:CGRectMake(8, 4, 53, 53)];
+    [ai addSubview:aiButton];
+    [page.right addArrangedSubview:ai];
+    NSLayoutConstraint *aiHeight = [ai.heightAnchor constraintEqualToConstant:61];
+    aiHeight.priority = UILayoutPriorityDefaultHigh;
+    aiHeight.active = YES;
+
+    FixtureBadgeRow *music = [FixtureBadgeRow new];
+    music.element = [AWEPlayInteractionMusicAiRefactorElement new];
+    [page.right addArrangedSubview:music];
+    NSLayoutConstraint *musicHeight = [music.heightAnchor constraintEqualToConstant:72];
+    musicHeight.priority = UILayoutPriorityDefaultHigh;
+    musicHeight.active = YES;
+    [page.right layoutIfNeeded];
+
+    CGPoint buttonPoint = CGPointMake(20, 20);
+    expect(!ai.hidden && [ai hitTest:buttonPoint withEvent:nil] == aiButton,
+           @"video AI remains visible and tappable by default");
+    fixtureHideVideoAIEntrance = YES;
+    DKPlaybackCleanRefresh();
+    expect(ai.hidden && [ai hitTest:buttonPoint withEvent:nil] == nil && !music.hidden,
+           @"switch removes the exact video AI row and tap target while keeping the music row");
+    ai.hidden = NO;
+    expect(ai.hidden, @"host visibility writes cannot show the AI row while its switch removes it");
+
+    fixtureHideVideoAIEntrance = NO;
+    DKPlaybackCleanRefresh();
+    expect(!ai.hidden && [ai hitTest:buttonPoint withEvent:nil] == aiButton && !music.hidden,
+           @"turning off the switch restores the original tappable AI row");
+
+    fixtureHideVideoAIEntrance = YES;
+    DKPlaybackCleanRefresh();
+    ai.hidden = YES;
+    fixtureHideVideoAIEntrance = NO;
+    DKPlaybackCleanRefresh();
+    expect(ai.hidden && !music.hidden, @"disabling the switch preserves a native hidden request");
+
+    unmountSmartSceneController(page);
+}
+
 static void runTests(UIViewController *host) {
     runPadSearchGlassTests(host);
+    runVideoAIEntranceTests(host);
     UIStackView *scaleStack = [[UIStackView alloc] initWithFrame:CGRectMake(0, 0, 120, 32)];
     UIView *scaleRow = [[UIView alloc] initWithFrame:scaleStack.bounds];
     [scaleStack addArrangedSubview:scaleRow];

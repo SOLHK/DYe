@@ -112,6 +112,9 @@ static DKDisplayMode DKCleanRowMode(UIView *row) {
     DKDisplayMode mode;
     if (DKPlaybackCatalogRowMode(row, &mode)) return mode;
     NSString *key = DKCleanKeyForRow(row);
+    if ([key isEqualToString:DKKeyPlaybackHideVideoAIEntrance]) {
+        return DKPrefBool(key) ? DKDisplayModeRemove : DKDisplayModeShow;
+    }
     return key ? DKPrefDisplayMode(key) : DKDisplayModeShow;
 }
 

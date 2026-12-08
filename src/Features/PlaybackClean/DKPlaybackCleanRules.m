@@ -125,6 +125,7 @@ NSString *DKCleanKeyForRow(UIView *row) {
     id element = DKCleanRowElement(row);
     if (!element) return nil;
     if (DKCleanIsKind(element, @"AWEPlayInteractionDanmakuElement")) return DKKeyPlaybackDanmakuMode;
+    if (DKCleanIsKind(element, @"AWEPadPlayInteractionAIACLearnElement")) return DKKeyPlaybackHideVideoAIEntrance;
     if (DKCleanIsKind(element, @"AWEPlayInteractionRiskNoticeElement")) return DKKeyPlaybackRiskNoticeMode;
     if (DKCleanIsKind(element, @"AWEPlayInteractionECommerceEntryElement")) return DKKeyPlaybackStoreMode;
     if (DKCleanIsKind(element, @"AWEPlayInteractionMusicInfoAiRefactorElement")

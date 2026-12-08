@@ -126,6 +126,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                 DKSection(@"播放页元素", @[
                     DKRow(DKKeyPlaybackFullscreenMode, @"ic_fullscreen_outlined_16"),
                     DKRow(DKKeyPlaybackDanmakuMode, @"ic_comment_outlined_20"),
+                    DKRow(DKKeyPlaybackHideVideoAIEntrance, @"ic_magic_outlined_20"),
                     DKRow(DKKeyDoubleColumnRemoveCopilot, @"ic_magic_outlined_20"),
                     DKRow(DKKeyHideFavoriteSuccessToast, @"ic_star_outlined_20"),
                 ]),

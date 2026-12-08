@@ -17,6 +17,12 @@ static AWESettingItemModel *DKCleanSettingItem(NSString *key, NSString *title, N
 }
 
 %ctor {
+    DKSettingsRegister(DKKeyPlaybackHideVideoAIEntrance, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeInvertedSwitch(DKKeyPlaybackHideVideoAIEntrance, @"显示视频右侧 AI 按钮",
+            @"控制视频播放页右侧、头像上方的 AI 入口。关闭后移除按钮和点击区域。");
+        return DKSettingsOnChange(item, ^{ DKPlaybackCleanRefresh(); });
+    });
+
     NSArray<NSArray<NSString *> *> *items = @[
         // 播放页元素
         @[ DKKeyPlaybackFullscreenMode, @"全屏观看",
