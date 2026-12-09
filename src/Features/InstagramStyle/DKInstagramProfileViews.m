@@ -195,8 +195,8 @@ static UIImage *DKInsProfAddPersonIcon(void) {
 }
 
 + (Class)layerClass { return CAShapeLayer.class; }
-+ (CGFloat)arrowBase { return 16.0; }
-+ (CGFloat)arrowHeight { return 9.0; }
++ (CGFloat)arrowBase { return 27.0; }
++ (CGFloat)arrowHeight { return 8.0; }
 + (UIEdgeInsets)contentViewInsets { return UIEdgeInsetsMake(4.0, 4.0, 4.0, 4.0); }
 
 - (CGFloat)arrowOffset { return _profileArrowOffset; }
@@ -229,43 +229,60 @@ static UIImage *DKInsProfAddPersonIcon(void) {
 
     CGFloat left = CGRectGetMinX(frame), right = CGRectGetMaxX(frame);
     CGFloat top = CGRectGetMinY(frame), bottom = CGRectGetMaxY(frame);
-    CGFloat radius = MIN(18.0, MIN(CGRectGetHeight(frame) * 0.5, CGRectGetWidth(frame) * 0.25));
+    CGFloat radius = MIN(28.0, MIN(CGRectGetHeight(frame) * 0.5, CGRectGetWidth(frame) * 0.25));
+    CGFloat curve = radius * 0.62;
     CGFloat arrowX = MIN(right - radius - halfBase,
                          MAX(left + radius + halfBase, CGRectGetMidX(frame) + self.arrowOffset));
     UIBezierPath *path = [UIBezierPath bezierPath];
     [path moveToPoint:CGPointMake(left + radius, top)];
     if (up) {
         [path addLineToPoint:CGPointMake(arrowX - halfBase, top)];
-        [path addLineToPoint:CGPointMake(arrowX, top - arrowHeight)];
-        [path addLineToPoint:CGPointMake(arrowX + halfBase, top)];
+        [path addCurveToPoint:CGPointMake(arrowX, top - arrowHeight)
+               controlPoint1:CGPointMake(arrowX - halfBase * 0.45, top)
+               controlPoint2:CGPointMake(arrowX - halfBase * 0.36, top - arrowHeight)];
+        [path addCurveToPoint:CGPointMake(arrowX + halfBase, top)
+               controlPoint1:CGPointMake(arrowX + halfBase * 0.36, top - arrowHeight)
+               controlPoint2:CGPointMake(arrowX + halfBase * 0.45, top)];
     }
     [path addLineToPoint:CGPointMake(right - radius, top)];
-    [path addQuadCurveToPoint:CGPointMake(right, top + radius) controlPoint:CGPointMake(right, top)];
+    [path addCurveToPoint:CGPointMake(right, top + radius)
+           controlPoint1:CGPointMake(right - radius + curve, top)
+           controlPoint2:CGPointMake(right, top + radius - curve)];
     [path addLineToPoint:CGPointMake(right, bottom - radius)];
-    [path addQuadCurveToPoint:CGPointMake(right - radius, bottom) controlPoint:CGPointMake(right, bottom)];
+    [path addCurveToPoint:CGPointMake(right - radius, bottom)
+           controlPoint1:CGPointMake(right, bottom - radius + curve)
+           controlPoint2:CGPointMake(right - radius + curve, bottom)];
     if (down) {
         [path addLineToPoint:CGPointMake(arrowX + halfBase, bottom)];
-        [path addLineToPoint:CGPointMake(arrowX, bottom + arrowHeight)];
-        [path addLineToPoint:CGPointMake(arrowX - halfBase, bottom)];
+        [path addCurveToPoint:CGPointMake(arrowX, bottom + arrowHeight)
+               controlPoint1:CGPointMake(arrowX + halfBase * 0.45, bottom)
+               controlPoint2:CGPointMake(arrowX + halfBase * 0.36, bottom + arrowHeight)];
+        [path addCurveToPoint:CGPointMake(arrowX - halfBase, bottom)
+               controlPoint1:CGPointMake(arrowX - halfBase * 0.36, bottom + arrowHeight)
+               controlPoint2:CGPointMake(arrowX - halfBase * 0.45, bottom)];
     }
     [path addLineToPoint:CGPointMake(left + radius, bottom)];
-    [path addQuadCurveToPoint:CGPointMake(left, bottom - radius) controlPoint:CGPointMake(left, bottom)];
+    [path addCurveToPoint:CGPointMake(left, bottom - radius)
+           controlPoint1:CGPointMake(left + radius - curve, bottom)
+           controlPoint2:CGPointMake(left, bottom - radius + curve)];
     [path addLineToPoint:CGPointMake(left, top + radius)];
-    [path addQuadCurveToPoint:CGPointMake(left + radius, top) controlPoint:CGPointMake(left, top)];
+    [path addCurveToPoint:CGPointMake(left + radius, top)
+           controlPoint1:CGPointMake(left, top + radius - curve)
+           controlPoint2:CGPointMake(left + radius - curve, top)];
     [path closePath];
 
     BOOL dark = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
     CAShapeLayer *shape = (CAShapeLayer *)self.layer;
     shape.path = path.CGPath;
-    shape.fillColor = [UIColor colorWithWhite:(dark ? 0.145 : 0.985) alpha:1.0].CGColor;
-    shape.strokeColor = [UIColor colorWithWhite:(dark ? 1.0 : 0.0) alpha:(dark ? 0.30 : 0.23)].CGColor;
-    shape.lineWidth = 1.25;
+    shape.fillColor = (dark ? DKInsDarkControlColor() : DKInsRGBColor(0xFBFBFC)).CGColor;
+    shape.strokeColor = [UIColor colorWithWhite:(dark ? 1.0 : 0.0) alpha:(dark ? 0.20 : 0.14)].CGColor;
+    shape.lineWidth = 1.0;
     shape.lineJoin = kCALineJoinRound;
     shape.shadowPath = path.CGPath;
     shape.shadowColor = UIColor.blackColor.CGColor;
-    shape.shadowRadius = 9.0;
-    shape.shadowOffset = CGSizeMake(0.0, 4.0);
-    shape.shadowOpacity = dark ? 0.48 : 0.22;
+    shape.shadowRadius = 11.0;
+    shape.shadowOffset = CGSizeMake(0.0, 3.0);
+    shape.shadowOpacity = dark ? 0.32 : 0.14;
 }
 @end
 
@@ -462,38 +479,49 @@ void DKInstagramPresentProfileInfo(UIView *anchor, UIViewController *presenter, 
     details.view.backgroundColor = UIColor.clearColor;
     details.view.accessibilityViewIsModal = YES;
 
+    UIColor *ink = dark ? UIColor.whiteColor : DKInsRGBColor(0x101418);
+    UIColor *muted = dark ? DKInsDarkSecondaryInk() : DKInsRGBColor(0x626873);
     UILabel *title = [UILabel new];
     title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
-    title.textColor = UIColor.labelColor;
+    title.textColor = ink;
     title.text = @"公开资料";
     title.accessibilityTraits = UIAccessibilityTraitHeader;
 
     UILabel *body = [UILabel new];
     body.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
-    body.textColor = UIColor.labelColor;
     body.numberOfLines = 0;
-    body.text = [NSString stringWithFormat:@"性别  %@\nIP 属地  %@",
-                 gender.length ? gender : @"未公开", location.length ? location : @"未公开"];
-    if (workLocation.length && ![workLocation isEqualToString:location]) {
-        body.text = [body.text stringByAppendingFormat:@"\n可见作品发布地  %@", workLocation];
+    NSMutableAttributedString *rows = [NSMutableAttributedString new];
+    NSArray<NSString *> *labels = @[@"性别", @"IP 属地", @"可见作品发布地"];
+    NSArray<NSString *> *values = @[gender.length ? gender : @"未公开", location.length ? location : @"未公开", workLocation ?: @""];
+    NSUInteger rowCount = workLocation.length && ![workLocation isEqualToString:location] ? 3 : 2;
+    for (NSUInteger index = 0; index < rowCount; ++index) {
+        NSString *label = [NSString stringWithFormat:@"%@%@  ", index ? @"\n" : @"", labels[index]];
+        [rows appendAttributedString:[[NSAttributedString alloc] initWithString:label
+            attributes:@{ NSForegroundColorAttributeName:muted }]];
+        [rows appendAttributedString:[[NSAttributedString alloc] initWithString:values[index]
+            attributes:@{ NSForegroundColorAttributeName:ink }]];
     }
+    NSMutableParagraphStyle *paragraph = [NSMutableParagraphStyle new];
+    paragraph.lineSpacing = 3.0;
+    [rows addAttribute:NSParagraphStyleAttributeName value:paragraph range:NSMakeRange(0, rows.length)];
+    body.attributedText = rows;
 
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[title, body]];
     stack.axis = UILayoutConstraintAxisVertical;
-    stack.spacing = 7.0;
+    stack.spacing = 8.0;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
     [details.view addSubview:stack];
     [NSLayoutConstraint activateConstraints:@[
-        [stack.leadingAnchor constraintEqualToAnchor:details.view.leadingAnchor constant:16.0],
-        [stack.trailingAnchor constraintEqualToAnchor:details.view.trailingAnchor constant:-16.0],
-        [stack.topAnchor constraintEqualToAnchor:details.view.topAnchor constant:13.0],
-        [stack.bottomAnchor constraintEqualToAnchor:details.view.bottomAnchor constant:-13.0],
+        [stack.leadingAnchor constraintEqualToAnchor:details.view.leadingAnchor constant:18.0],
+        [stack.trailingAnchor constraintEqualToAnchor:details.view.trailingAnchor constant:-18.0],
+        [stack.topAnchor constraintEqualToAnchor:details.view.topAnchor constant:14.0],
+        [stack.bottomAnchor constraintEqualToAnchor:details.view.bottomAnchor constant:-14.0],
     ]];
-    CGFloat width = MIN(270.0, CGRectGetWidth(anchor.window.bounds) - 28.0);
-    CGSize content = [stack systemLayoutSizeFittingSize:CGSizeMake(width - 32.0, UILayoutFittingCompressedSize.height)
+    CGFloat width = MIN(252.0, CGRectGetWidth(anchor.window.bounds) - 28.0);
+    CGSize content = [stack systemLayoutSizeFittingSize:CGSizeMake(width - 36.0, UILayoutFittingCompressedSize.height)
                            withHorizontalFittingPriority:UILayoutPriorityRequired
                                  verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
-    details.preferredContentSize = CGSizeMake(width, ceil(content.height) + 26.0);
+    details.preferredContentSize = CGSizeMake(width, ceil(content.height) + 28.0);
 
     UIPopoverPresentationController *popover = details.popoverPresentationController;
     popover.delegate = details;

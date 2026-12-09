@@ -10,6 +10,8 @@ NSArray<NSArray<NSString *> *> *DKChangelogEntries(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         entries = @[
+            @[ @"2.2.4",
+               @"• Ins 公开资料气泡使用更圆润的边角和指向箭头，文字和阴影贴合主页配色。\n• Ins 分享联系人头像在弹出时使用固定圆形裁切，避免棱形过渡。" ],
             @[ @"2.2.3",
                @"• Ins 公开资料气泡增加可见轮廓、阴影和指向箭头，适配浅色和深色主页。\n• 公开资料读取抖音原生主页标签，识别 IP： 格式和公开性别。" ],
             @[ @"2.2.2",

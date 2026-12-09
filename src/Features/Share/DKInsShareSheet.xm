@@ -655,8 +655,32 @@ void DKInstagramShareSheetRefresh(void) {
 @property (nonatomic) CGAffineTransform transform;
 @property (nonatomic) CGFloat radius;
 @property (nonatomic) NSTextAlignment alignment;
+@property (nonatomic) BOOL replacedAvatarClip;
+@property (nonatomic) BOOL masksToBounds;
+@property (nonatomic, copy) CALayerCornerCurve cornerCurve;
+@property (nonatomic) CACornerMask maskedCorners;
+@property (nonatomic, strong) CALayer *mask;
+- (void)setAvatarClipRadius:(CGFloat)radius;
 @end
 @implementation DKInsContactGeometry
+- (void)setAvatarClipRadius:(CGFloat)radius {
+    CALayer *layer = self.view.layer;
+    self.replacedAvatarClip = YES;
+    self.masksToBounds = layer.masksToBounds;
+    self.cornerCurve = layer.cornerCurve;
+    self.maskedCorners = layer.maskedCorners;
+    self.mask = layer.mask;
+    // An avatar has one clipping boundary, sized with the photo in the same frame.
+    layer.mask = nil;
+    layer.cornerCurve = kCACornerCurveCircular;
+    layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+    layer.cornerRadius = radius;
+    layer.masksToBounds = YES;
+    [layer removeAnimationForKey:@"bounds"];
+    [layer removeAnimationForKey:@"position"];
+    [layer removeAnimationForKey:@"cornerRadius"];
+    [layer removeAnimationForKey:@"mask"];
+}
 @end
 
 static DKInsContactGeometry *DKShareRememberContactGeometry(UIView *view) {
@@ -672,15 +696,24 @@ static DKInsContactGeometry *DKShareRememberContactGeometry(UIView *view) {
 
 static void DKShareRestoreInsContact(UICollectionViewCell *cell) {
     NSArray<DKInsContactGeometry *> *saved = objc_getAssociatedObject(cell, &kShareContactGeometryKey);
-    for (DKInsContactGeometry *geometry in saved) {
-        UIView *view = geometry.view;
-        view.transform = geometry.transform;
-        view.bounds = geometry.bounds;
-        view.center = geometry.center;
-        view.layer.cornerRadius = geometry.radius;
-        if ([view isKindOfClass:UILabel.class]) ((UILabel *)view).textAlignment = geometry.alignment;
-    }
-    if (saved) objc_setAssociatedObject(cell, &kShareContactGeometryKey, nil, OBJC_ASSOCIATION_ASSIGN);
+    if (!saved) return;
+    [UIView performWithoutAnimation:^{
+        for (DKInsContactGeometry *geometry in saved) {
+            UIView *view = geometry.view;
+            view.transform = geometry.transform;
+            view.bounds = geometry.bounds;
+            view.center = geometry.center;
+            view.layer.cornerRadius = geometry.radius;
+            if (geometry.replacedAvatarClip) {
+                view.layer.mask = geometry.mask;
+                view.layer.cornerCurve = geometry.cornerCurve;
+                view.layer.maskedCorners = geometry.maskedCorners;
+                view.layer.masksToBounds = geometry.masksToBounds;
+            }
+            if ([view isKindOfClass:UILabel.class]) ((UILabel *)view).textAlignment = geometry.alignment;
+        }
+    }];
+    objc_setAssociatedObject(cell, &kShareContactGeometryKey, nil, OBJC_ASSOCIATION_ASSIGN);
 }
 
 static void DKShareStyleInsContact(UICollectionViewCell *cell) {
@@ -694,30 +727,37 @@ static void DKShareStyleInsContact(UICollectionViewCell *cell) {
     UILabel *name = DKShareContactName(cell);
     Class doubleAvatar = NSClassFromString(@"AWEShareDoubleAvatarViewV2");
     NSMutableArray<DKInsContactGeometry *> *saved = [NSMutableArray array];
-    for (UIView *child in cell.contentView.subviews) {
-        [saved addObject:DKShareRememberContactGeometry(child)];
-        if ([child isKindOfClass:doubleAvatar]) {
-            CGFloat scale = avatarSize / MAX(1.0, CGRectGetWidth(child.bounds));
-            child.transform = CGAffineTransformScale(child.transform, scale, scale);
-            child.center = CGPointMake(CGRectGetMidX(avatar), CGRectGetMidY(avatar));
-        } else if (child == name) {
-            name.frame = CGRectMake(4.0, CGRectGetMaxY(avatar) + 6.0, width - 8.0, 18.0);
-            name.textAlignment = NSTextAlignmentCenter;
-        } else if ([child isKindOfClass:UILabel.class] || [child isKindOfClass:UIStackView.class]) {
-            // Keep the host's secondary content available when the standard layout returns.
-            child.frame = CGRectMake(0.0, CGRectGetHeight(cell.bounds), 0.0, 0.0);
-        } else if (child.subviews.count == 1 && [child.subviews.firstObject isKindOfClass:UIImageView.class]
-                   && CGRectGetWidth(child.bounds) >= 45.0) {
-            child.frame = avatar;
-            child.layer.cornerRadius = avatarSize * 0.5;
-            UIImageView *image = (UIImageView *)child.subviews.firstObject;
-            [saved addObject:DKShareRememberContactGeometry(image)];
-            image.frame = child.bounds;
-            image.layer.cornerRadius = avatarSize * 0.5;
-        } else if (CGRectGetWidth(child.bounds) >= 12.0 && CGRectGetWidth(child.bounds) <= 24.0) {
-            child.center = CGPointMake(CGRectGetMaxX(avatar) - 7.0, CGRectGetMaxY(avatar) - 7.0);
+    [UIView performWithoutAnimation:^{
+        for (UIView *child in cell.contentView.subviews) {
+            DKInsContactGeometry *geometry = DKShareRememberContactGeometry(child);
+            [saved addObject:geometry];
+            UIView *image = child.subviews.count == 1 ? child.subviews.firstObject : nil;
+            CGFloat childWidth = CGRectGetWidth(child.bounds);
+            if ([child isKindOfClass:doubleAvatar]) {
+                CGFloat scale = avatarSize / MAX(1.0, childWidth);
+                child.transform = CGAffineTransformScale(child.transform, scale, scale);
+                child.center = CGPointMake(CGRectGetMidX(avatar), CGRectGetMidY(avatar));
+            } else if (child == name) {
+                name.frame = CGRectMake(4.0, CGRectGetMaxY(avatar) + 6.0, width - 8.0, 18.0);
+                name.textAlignment = NSTextAlignmentCenter;
+            } else if ([child isKindOfClass:UILabel.class] || [child isKindOfClass:UIStackView.class]) {
+                // Keep the host's secondary content available when the standard layout returns.
+                child.frame = CGRectMake(0.0, CGRectGetHeight(cell.bounds), 0.0, 0.0);
+            } else if (childWidth >= 45.0 && [child isKindOfClass:UIImageView.class]) {
+                child.frame = avatar;
+                [geometry setAvatarClipRadius:avatarSize * 0.5];
+            } else if (childWidth >= 45.0 && [image isKindOfClass:UIImageView.class]) {
+                DKInsContactGeometry *photoGeometry = DKShareRememberContactGeometry(image);
+                [saved addObject:photoGeometry];
+                child.frame = avatar;
+                image.frame = child.bounds;
+                [photoGeometry setAvatarClipRadius:0.0];
+                [geometry setAvatarClipRadius:avatarSize * 0.5];
+            } else if (childWidth >= 12.0 && childWidth <= 24.0) {
+                child.center = CGPointMake(CGRectGetMaxX(avatar) - 7.0, CGRectGetMaxY(avatar) - 7.0);
+            }
         }
-    }
+    }];
     objc_setAssociatedObject(cell, &kShareContactGeometryKey, saved, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
