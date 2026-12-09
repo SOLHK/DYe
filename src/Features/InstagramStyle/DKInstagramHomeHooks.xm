@@ -10,6 +10,7 @@
 //   - 关闭 Instagram风 或子开关时立即销毁视图并 100% 还原原生抖音首页。
 //
 
+#import "DKContentFilter.h"
 #import "DKInstagramHomeFeed.h"
 #import "DKInstagramStyle.h"
 #import "DKInstagramRuntimeBridge.h"
@@ -18,6 +19,11 @@
 #import <objc/runtime.h>
 
 @interface AWEFeedRootViewController : UIViewController
+@end
+
+@interface AWEFeedTableViewController (DKInsHomeNativeBatch)
+- (NSArray *)awe_getDataSource;
+- (void)onDataSourceReload;
 @end
 
 static __weak AWEFeedContainerViewController *gDKInsHomeHostVC = nil;
@@ -59,28 +65,42 @@ static void DKInsHomePauseUnderlyingReelsPlayers(UIView *root) {
     }
 }
 
+static BOOL DKInsHomeIsNativeRecommendation(AWEFeedTableViewController *table) {
+    NSString *refer = [table respondsToSelector:@selector(currentReferString)] ? [table currentReferString] : nil;
+    if (!refer.length) refer = table.referString;
+    if (refer.length) {
+        return [refer isEqualToString:@"homepage_hot"] || [refer isEqualToString:@"homepage_hot_container"];
+    }
+    id controller = table.dataController;
+    DKFilterSource source = DKFilterControllerSource(controller);
+    return source == DKFilterSourceRecommended
+        || (source == DKFilterSourceUnknown && [controller isKindOfClass:NSClassFromString(@"AWEHotListDataController")]);
+}
+
+static NSArray *DKInsHomeNativeModels(AWEFeedTableViewController *table) {
+    id models = [table respondsToSelector:@selector(awe_getDataSource)] ? [table awe_getDataSource] : nil;
+    if ([models isKindOfClass:NSArray.class] && [models count]) return [models copy];
+    id controller = table.dataController;
+    @try { models = [controller valueForKey:@"filteredDataSource"]; } @catch (__unused NSException *e) {}
+    if ([models isKindOfClass:NSArray.class]) return [models copy];
+    @try { models = [controller valueForKey:@"dataSource"]; } @catch (__unused NSException *e) {}
+    return [models isKindOfClass:NSArray.class] ? [models copy] : nil;
+}
+
 static NSArray *DKInsHomeExtractLiveFeedModels(UIViewController *rootVC) {
-    if (!rootVC) return nil;
-    Class tblCls = NSClassFromString(@"AWEFeedTableViewController");
-    if (!tblCls) return nil;
+    Class tableClass = NSClassFromString(@"AWEFeedTableViewController");
+    if (!rootVC || !tableClass) return nil;
     NSMutableArray<UIViewController *> *stack = [NSMutableArray arrayWithObject:rootVC];
     NSUInteger visited = 0;
-    while (stack.count > 0 && visited < 48) {
-        UIViewController *cur = stack.lastObject;
+    while (stack.count && visited++ < 48) {
+        UIViewController *current = stack.lastObject;
         [stack removeLastObject];
-        visited++;
-        if ([cur isKindOfClass:tblCls]) {
-            @try {
-                id dc = [cur valueForKey:@"dataController"];
-                id arr = [dc valueForKey:@"filteredDataSource"] ?: [dc valueForKey:@"dataSource"];
-                if ([arr isKindOfClass:NSArray.class] && [(NSArray *)arr count] > 0) {
-                    return [(NSArray *)arr copy];
-                }
-            } @catch (__unused NSException *e) {}
+        if ([current isKindOfClass:tableClass]
+            && DKInsHomeIsNativeRecommendation((AWEFeedTableViewController *)current)) {
+            NSArray *models = DKInsHomeNativeModels((AWEFeedTableViewController *)current);
+            if (models.count) return models;
         }
-        for (UIViewController *child in cur.childViewControllers) {
-            [stack addObject:child];
-        }
+        [stack addObjectsFromArray:current.childViewControllers];
     }
     return nil;
 }
@@ -138,10 +158,8 @@ static void DKInsHomeMountIfNeeded(void) {
         if (!gDKInsHomeVisible) return;
         UIView *hv = weakHostView;
         DKInstagramHomeOverlayView *ov = weakOverlay;
+        if (ov && !ov.isHidden) [ov loadIfNeededOrRefresh:NO];
         if (hv) DKInsHomePauseUnderlyingReelsPlayers(hv);
-        if (ov && !ov.isHidden) {
-            [ov loadIfNeededOrRefresh:NO];
-        }
     });
 }
 
@@ -276,6 +294,26 @@ void DKInstagramHomeFeedRefreshAppearance(void) {
 %end
 %end
 
+%group DKInsHomeNativeBatchHooks
+%hook AWEFeedTableViewController
+- (void)onDataSourceReload {
+    %orig;
+    if (!DKInstagramHomeFeedIsVisible() || !DKInsHomeIsNativeRecommendation(self)) return;
+    __weak AWEFeedTableViewController *weakTable = self;
+    __weak DKInstagramHomeOverlayView *weakOverlay = gDKInsHomeOverlay;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        AWEFeedTableViewController *table = weakTable;
+        DKInstagramHomeOverlayView *overlay = weakOverlay;
+        UIView *root = gDKInsHomeHostVC.viewIfLoaded;
+        if (!root || overlay != gDKInsHomeOverlay || !DKInstagramHomeFeedIsVisible()
+            || overlay.currentSource != DKInsHomeFeedSourceRecommend
+            || ![table.viewIfLoaded isDescendantOfView:root]) return;
+        [overlay seedFromLiveFeedModels:DKInsHomeNativeModels(table)];
+    });
+}
+%end
+%end
+
 %hook AWEPlayVideoViewController
 
 - (void)play {
@@ -302,6 +340,10 @@ void DKInstagramHomeFeedRefreshAppearance(void) {
 
 %ctor {
     %init;
+    Class nativeTable = NSClassFromString(@"AWEFeedTableViewController");
+    if (class_getInstanceMethod(nativeTable, @selector(onDataSourceReload))) {
+        %init(DKInsHomeNativeBatchHooks);
+    }
     if (NSClassFromString(@"AWEFeedRootViewController")) {
         %init(DKInsHomeRootVCHooks);
     }

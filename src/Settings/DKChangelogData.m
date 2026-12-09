@@ -10,6 +10,8 @@ NSArray<NSArray<NSString *> *> *DKChangelogEntries(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         entries = @[
+            @[ @"2.1.6",
+               @"• 修复冷启动进入 INS 首页时常只显示首条作品、下方长时间留白的问题。接续已到达的原生推荐批次，直接使用请求返回的作品，并在首屏内容不足时提前加载下一页。" ],
             @[ @"2.1.5",
                @"• 修复抖音切回浅色模式后，INS 首页、消息和个人主页仍套用暗黑配色的问题。\n• 底栏图标按当前页面选择深浅，修复浅底上的白色图标。" ],
             @[ @"2.1.4",

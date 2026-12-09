@@ -5,8 +5,10 @@
 //  Instagram 风格首页信息流完整原创 UI 与真实抖音数据源接入实现。
 //
 
+#import "DKContentFilter.h"
 #import "DKInstagramPalette.h"
 #import "DKInstagramHomeFeed.h"
+#import "DKInstagramHomeStartup.h"
 #import "DKInstagramIconView.h"
 #import "DKInstagramLikeAnimation.h"
 #import "DKInstagramRuntimeBridge.h"
@@ -343,8 +345,10 @@ static DKInsHomePostItem *DKInsHomeParseAweme(id aweme) {
     if (video) {
         w = [DKInsHomeSafeVal(video, @"width") doubleValue];
         h = [DKInsHomeSafeVal(video, @"height") doubleValue];
-        id cover = DKInsHomeSafeVal(video, @"originCover") ?: DKInsHomeSafeVal(video, @"coverURL") ?: DKInsHomeSafeVal(video, @"cover");
-        p.coverURL = DKInsHomeFirstURLFromModel(cover);
+        // Resolve each variant before falling back. A non-nil model can have no URLs.
+        p.coverURL = DKInsHomeFirstURLFromModel(DKInsHomeSafeVal(video, @"cover"))
+            ?: DKInsHomeFirstURLFromModel(DKInsHomeSafeVal(video, @"coverURL"))
+            ?: DKInsHomeFirstURLFromModel(DKInsHomeSafeVal(video, @"originCover"));
         id playAddr = DKInsHomeSafeVal(video, @"playURL") ?: DKInsHomeSafeVal(video, @"h264URL") ?: DKInsHomeSafeVal(video, @"downloadURL");
         NSMutableOrderedSet<NSURL *> *urls = [NSMutableOrderedSet orderedSet];
         for (NSString *key in @[ @"originURLList", @"URLList", @"urlList" ]) {
@@ -1057,6 +1061,7 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
     UIButton *_notifyBtn;
     UIView *_notifyDot;
     UIActivityIndicatorView *_spinner;
+    UIActivityIndicatorView *_nextPageSpinner;
 
     id _dataControllers[3];
     NSMutableArray<DKInsHomePostItem *> *_posts;
@@ -1076,7 +1081,8 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
     __weak DKInsHomePostCell *_playingCell;
     id _loopObserver;
     id _filterObserver;
-    NSUInteger _imageOnlyAutoLoads;
+    NSUInteger _startupAutoLoads;
+    BOOL _acceptsNativeSeed;
 }
 
 // 2.0.7：「首页仅推荐图文作品」。只保留带图集的作品（images 非空），普通视频与直播一律跳过。
@@ -1096,6 +1102,7 @@ static BOOL DKInsHomeAcceptsPost(DKInsHomePostItem *post) {
         _posts = [NSMutableArray array];
         _stories = [NSMutableArray array];
         _currentSource = DKInsHomeFeedSourceRecommend;
+        _acceptsNativeSeed = YES;
         _muted = YES;
         __weak typeof(self) weakFilterSelf = self;
         _filterObserver = [NSNotificationCenter.defaultCenter addObserverForName:@"DKInstagramHomeFeedFilterDidChange"
@@ -1104,7 +1111,6 @@ static BOOL DKInsHomeAcceptsPost(DKInsHomePostItem *post) {
                                                                       usingBlock:^(__unused NSNotification *note) {
             DKInstagramHomeOverlayView *s = weakFilterSelf;
             if (!s) return;
-            s->_imageOnlyAutoLoads = 0;
             [s stopInlinePlayback];
             s->_loadTicket++;
             s->_loading = NO;
@@ -1120,6 +1126,9 @@ static BOOL DKInsHomeAcceptsPost(DKInsHomePostItem *post) {
         _tableView.showsVerticalScrollIndicator = NO;
         _tableView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
         [_tableView registerClass:DKInsHomePostCell.class forCellReuseIdentifier:@"DKInsHomePostCell"];
+        _nextPageSpinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+        _nextPageSpinner.frame = CGRectMake(0.0, 0.0, CGRectGetWidth(frame), 44.0);
+        _nextPageSpinner.hidesWhenStopped = YES;
         [self addSubview:_tableView];
 
         _refreshControl = [[UIRefreshControl alloc] init];
@@ -1271,6 +1280,8 @@ static BOOL DKInsHomeAcceptsPost(DKInsHomePostItem *post) {
     _tableView.backgroundColor = bg;
     _topBlurView.tintColorOverride = bg;
     _topBlurView.tintMaxAlpha = dark ? 0.14 : 0.08;
+    _spinner.color = dark ? DKInsDarkSecondaryInk() : UIColor.grayColor;
+    _nextPageSpinner.color = _spinner.color;
     _plusBtn.tintColor = ink;
     _notifyBtn.tintColor = ink;
     _notifyDot.layer.borderColor = bg.CGColor;
@@ -1420,166 +1431,142 @@ static BOOL DKInsHomeAcceptsPost(DKInsHomePostItem *post) {
     [_storiesView reloadData];
 }
 
-- (void)seedFromLiveFeedModels:(NSArray *)models {
-    if (_posts.count > 0 || ![models isKindOfClass:NSArray.class] || models.count == 0) return;
-    if (_currentSource != DKInsHomeFeedSourceRecommend) return;
-
-    NSMutableSet<NSString *> *seen = [NSMutableSet set];
-    NSUInteger added = 0;
-    for (id raw in models) {
-        id aweme = raw;
-        if (!DKInsHomeSafeVal(aweme, @"itemID")) {
-            id inner = DKInsHomeSafeVal(raw, @"aweme") ?: DKInsHomeSafeVal(raw, @"awemeModel");
-            if (inner) aweme = inner;
-        }
-        DKInsHomePostItem *parsed = DKInsHomeParseAweme(aweme);
-        if (!parsed || [seen containsObject:parsed.itemID]) continue;
-        if (!DKInsHomeAcceptsPost(parsed)) continue;
-        [seen addObject:parsed.itemID];
-        [_posts addObject:parsed];
-        if (++added >= 12) break;
-    }
-    if (added > 0) {
-        [_spinner stopAnimating];
-        [self rebuildSelfStory];
-        [_tableView reloadData];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [self updateCenteredAutoplay];
-        });
-    }
-}
-
-- (void)consumeDataSourceFromController:(id)dc replace:(BOOL)replace {
-    id arr = DKInsHomeSafeVal(dc, @"filteredDataSource") ?: DKInsHomeSafeVal(dc, @"dataSource");
-    if (![arr isKindOfClass:NSArray.class] || [(NSArray *)arr count] == 0) return;
+- (void)consumeModels:(NSArray *)models replace:(BOOL)replace limit:(NSUInteger)limit {
+    if (![models isKindOfClass:NSArray.class] || models.count == 0) return;
     NSUInteger previousCount = _posts.count;
-    if (replace) [_posts removeAllObjects];
+    NSMutableArray<DKInsHomePostItem *> *posts = replace ? [NSMutableArray array] : _posts;
+    NSMutableSet<NSString *> *seen = [NSMutableSet setWithCapacity:posts.count];
+    for (DKInsHomePostItem *post in posts) [seen addObject:post.itemID];
+    for (id raw in models) {
+        id aweme = DKInsHomeSafeVal(raw, @"itemID") ? raw :
+            (DKInsHomeSafeVal(raw, @"aweme") ?: DKInsHomeSafeVal(raw, @"awemeModel"));
+        id itemID = DKInsHomeSafeVal(aweme, @"itemID");
+        if (![itemID isKindOfClass:NSString.class] || [seen containsObject:itemID]) continue;
+        DKInsHomePostItem *post = DKInsHomeParseAweme(aweme);
+        if (!DKInsHomeAcceptsPost(post)) continue;
+        [seen addObject:post.itemID];
+        [posts addObject:post];
+        if (posts.count >= limit) break;
+    }
+    if (!posts.count || (!replace && posts.count == previousCount)) return;
 
-    NSMutableSet<NSString *> *existing = [NSMutableSet set];
-    for (DKInsHomePostItem *it in _posts) {
-        if (it.itemID.length) [existing addObject:it.itemID];
-    }
-    for (id raw in (NSArray *)arr) {
-        // 兼容 Concern 包装卡片（aweme 属性）
-        id aweme = raw;
-        if (!DKInsHomeSafeVal(aweme, @"itemID")) {
-            id inner = DKInsHomeSafeVal(raw, @"aweme") ?: DKInsHomeSafeVal(raw, @"awemeModel");
-            if (inner) aweme = inner;
-        }
-        DKInsHomePostItem *parsed = DKInsHomeParseAweme(aweme);
-        if (!parsed || [existing containsObject:parsed.itemID]) continue;
-        if (!DKInsHomeAcceptsPost(parsed)) continue;
-        [existing addObject:parsed.itemID];
-        [_posts addObject:parsed];
-    }
-    // 仅图文模式下一页推荐里图文可能很少：自动续拉几页凑够首屏，最多 4 次，避免无限请求。
-    if (DKInsHomeImageOnly() && _posts.count < 6 && _imageOnlyAutoLoads < 4) {
-        _imageOnlyAutoLoads++;
-        NSUInteger ticket = _loadTicket;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (self->_loadTicket == ticket && DKInsHomeImageOnly()) [self loadMoreIfNeeded];
-        });
-    } else if (_posts.count >= 6) {
-        _imageOnlyAutoLoads = 0;
-    }
-    if (replace) {
-        [self stopInlinePlayback];
+    if (replace || previousCount == 0) {
+        if (replace) [self stopInlinePlayback];
+        _posts = posts;
         [self rebuildSelfStory];
         [_tableView reloadData];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [self resumeInlinePlaybackIfVisible];
-        });
-    } else if (_posts.count > previousCount) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self resumeInlinePlaybackIfVisible]; });
+    } else {
         NSMutableArray<NSIndexPath *> *inserted = [NSMutableArray array];
-        for (NSUInteger row = previousCount; row < _posts.count; row++) {
+        for (NSUInteger row = previousCount; row < posts.count; row++) {
             [inserted addObject:[NSIndexPath indexPathForRow:row inSection:0]];
         }
         [UIView performWithoutAnimation:^{
             [self->_tableView insertRowsAtIndexPaths:inserted withRowAnimation:UITableViewRowAnimationNone];
         }];
+        if (previousCount < DKInsHomeStartupRowCount(DKInsHomeImageOnly())) [self rebuildSelfStory];
     }
+}
+
+- (void)seedFromLiveFeedModels:(NSArray *)models {
+    if (!_acceptsNativeSeed || !_feedActive || _currentSource != DKInsHomeFeedSourceRecommend
+        || _posts.count >= DKInsHomeStartupRowCount(DKInsHomeImageOnly())) return;
+    [self consumeModels:models replace:NO limit:12];
+}
+
+- (void)loadMoreForShortFirstPage {
+    BOOL imageOnly = DKInsHomeImageOnly();
+    if (!DKInsHomeShouldLoadStartupPage(_feedActive, _loading, imageOnly, _posts.count, _startupAutoLoads)) return;
+    _startupAutoLoads++;
+    [self loadMoreIfNeeded];
+}
+
+- (void)finishLoading {
+    _loading = NO;
+    [_spinner stopAnimating];
+    [_nextPageSpinner stopAnimating];
+    if (_tableView.tableFooterView == _nextPageSpinner) _tableView.tableFooterView = nil;
+    [_refreshControl endRefreshing];
+}
+
+- (void)requestPageFromController:(id)controller selector:(SEL)selector replace:(BOOL)replace {
+    if (![controller respondsToSelector:selector]) {
+        [self finishLoading];
+        return;
+    }
+    _loading = YES;
+    NSUInteger ticket = ++_loadTicket;
+    if (_posts.count == 0) {
+        [_spinner startAnimating];
+    } else if (!_refreshControl.isRefreshing) {
+        _tableView.tableFooterView = _nextPageSpinner;
+        [_nextPageSpinner startAnimating];
+    }
+
+    __weak typeof(self) weakSelf = self;
+    void (^done)(NSArray *, NSError *) = ^(NSArray *list, NSError *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            DKInstagramHomeOverlayView *s = weakSelf;
+            if (!s || s->_loadTicket != ticket) return;
+            NSArray *models = list;
+            if (![models isKindOfClass:NSArray.class] || models.count == 0) {
+                models = DKInsHomeSafeVal(controller, @"filteredDataSource") ?: DKInsHomeSafeVal(controller, @"dataSource");
+            } else {
+                DKFilterSource source = s->_currentSource == DKInsHomeFeedSourceRecommend ? DKFilterSourceRecommended : DKFilterSourceOther;
+                models = DKFilterApplyArray(models, DKFilterCurrentConfig(), source, DKFilterStageAll, NULL);
+            }
+
+            [s consumeModels:models replace:replace && !error limit:NSUIntegerMax];
+            [s finishLoading];
+            if (error) return;
+            s->_hasLoadedOnce = YES;
+            [s loadMoreForShortFirstPage];
+        });
+    };
+
+    @try {
+        ((void (*)(id, SEL, id))objc_msgSend)(controller, selector, done);
+    } @catch (__unused NSException *e) {
+        [self finishLoading];
+        return;
+    }
+    // Never use this timeout as the first opportunity to append a batch. It
+    // only clears a missing callback, retaining any items already on screen.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        DKInstagramHomeOverlayView *s = weakSelf;
+        if (!s || s->_loadTicket != ticket || !s->_loading) return;
+        NSArray *stored = DKInsHomeSafeVal(controller, @"filteredDataSource") ?: DKInsHomeSafeVal(controller, @"dataSource");
+        [s consumeModels:stored replace:NO limit:NSUIntegerMax];
+        [s finishLoading];
+    });
 }
 
 - (void)loadIfNeededOrRefresh:(BOOL)forceRefresh {
     if (_loading) return;
     if (_hasLoadedOnce && !forceRefresh && _posts.count > 0) {
         [self resumeInlinePlaybackIfVisible];
+        [self loadMoreForShortFirstPage];
         return;
     }
+    if (forceRefresh) {
+        _startupAutoLoads = 0;
+        _acceptsNativeSeed = NO;
+    }
+
     id dc = [self ensureDataControllerForSource:_currentSource];
-    if (!dc) return;
-
-    if (forceRefresh) _imageOnlyAutoLoads = 0;
-    _loading = YES;
-    NSUInteger ticket = ++_loadTicket;
-    if (_posts.count == 0) [_spinner startAnimating];
-
-    __weak typeof(self) weakSelf = self;
-    BOOL shouldReplaceOnLoad = (forceRefresh || _posts.count == 0);
-    void (^done)(NSArray *, NSError *) = ^(NSArray *list, NSError *err) {
-        (void)list; (void)err;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            DKInstagramHomeOverlayView *s = weakSelf;
-            if (!s || s->_loadTicket != ticket) return;
-            s->_loading = NO;
-            s->_hasLoadedOnce = YES;
-            [s->_spinner stopAnimating];
-            [s->_refreshControl endRefreshing];
-            [s consumeDataSourceFromController:dc replace:shouldReplaceOnLoad];
-        });
-    };
-
-    // 关键修复：抖音 41.2 的 AWEHotListDataController 执行 initFetchWithCompletion: 会触发冷启动同步磁盘锁，
-    // 导致首次切入 INS 首页主线程卡死数秒！一律优先走轻量异步 refreshWithCompletion:！
+    // HotList's initFetch can synchronously block the cold main thread.
     SEL sel = NSSelectorFromString(@"refreshWithCompletion:");
     if (![dc respondsToSelector:sel]) sel = NSSelectorFromString(@"loadMoreWithCompletion:");
     if (![dc respondsToSelector:sel] && _currentSource != DKInsHomeFeedSourceRecommend) {
         sel = NSSelectorFromString(@"initFetchWithCompletion:");
     }
-
-    // 超时兜底保护：若某版本 dataController 未触发 completion，4 秒后自动解锁 _loading 与转圈
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        DKInstagramHomeOverlayView *s = weakSelf;
-        if (!s || s->_loadTicket != ticket || !s->_loading) return;
-        s->_loading = NO;
-        [s->_spinner stopAnimating];
-        [s->_refreshControl endRefreshing];
-        [s consumeDataSourceFromController:dc replace:(s->_posts.count == 0)];
-    });
-
-    if ([dc respondsToSelector:sel]) {
-        @try {
-            ((void (*)(id, SEL, id))objc_msgSend)(dc, sel, done);
-            return;
-        } @catch (__unused NSException *e) {}
-    }
-    _loading = NO;
-    [_spinner stopAnimating];
-    [_refreshControl endRefreshing];
+    [self requestPageFromController:dc selector:sel replace:forceRefresh];
 }
 
 - (void)loadMoreIfNeeded {
-    if (_loading) return;
+    if (_loading || !_feedActive) return;
     id dc = [self ensureDataControllerForSource:_currentSource];
-    SEL sel = NSSelectorFromString(@"loadMoreWithCompletion:");
-    if (!dc || ![dc respondsToSelector:sel]) return;
-    _loading = YES;
-    NSUInteger ticket = ++_loadTicket;
-    __weak typeof(self) weakSelf = self;
-    void (^done)(NSArray *, NSError *) = ^(NSArray *list, NSError *err) {
-        (void)list; (void)err;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            DKInstagramHomeOverlayView *s = weakSelf;
-            if (!s || s->_loadTicket != ticket) return;
-            s->_loading = NO;
-            [s consumeDataSourceFromController:dc replace:NO];
-        });
-    };
-    @try {
-        ((void (*)(id, SEL, id))objc_msgSend)(dc, sel, done);
-    } @catch (__unused NSException *e) {
-        _loading = NO;
-    }
+    [self requestPageFromController:dc selector:NSSelectorFromString(@"loadMoreWithCompletion:") replace:NO];
 }
 
 - (void)handlePullRefresh {

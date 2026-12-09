@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "../src/Features/InstagramStyle/DKContextSearchPolicy.h"
+#include "../src/Features/InstagramStyle/DKInstagramHomeStartup.h"
 #include "../src/Features/InstagramStyle/DKPlayerMutePolicy.h"
 #include "../src/Features/Profile/DKProfileSwipeWorksPolicy.h"
 
@@ -198,10 +199,24 @@ static void test_profile_swipe_works_policy(void) {
     CHECK(DKProfileSwipeShouldForceWorksTab(&st, 0, 1, 0, 0, 42.0) == 0);
 }
 
+static void test_home_short_startup_batch(void) {
+    // One locally available item needs another page without requiring a scroll.
+    CHECK(DKInsHomeShouldLoadStartupPage(true, false, false, 1, 0));
+    CHECK(DKInsHomeShouldLoadStartupPage(true, false, false, 0, 0));
+    CHECK(!DKInsHomeShouldLoadStartupPage(true, true, false, 1, 0));
+    CHECK(!DKInsHomeShouldLoadStartupPage(false, false, false, 1, 0));
+    CHECK(!DKInsHomeShouldLoadStartupPage(true, false, false, 3, 0));
+    CHECK(!DKInsHomeShouldLoadStartupPage(true, false, false, 1, 1));
+    CHECK(DKInsHomeShouldLoadStartupPage(true, false, true, 5, 3));
+    CHECK(!DKInsHomeShouldLoadStartupPage(true, false, true, 6, 3));
+    CHECK(!DKInsHomeShouldLoadStartupPage(true, false, true, 0, 4));
+}
+
 int main(void) {
     test_context_search_policy();
     test_player_mute_policy();
     test_profile_swipe_works_policy();
+    test_home_short_startup_batch();
     printf("PASS ins_phase1_policies_test (%d checks)\n", gChecks);
     return 0;
 }
