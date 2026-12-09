@@ -665,6 +665,19 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     pNav.titleText = @"Steam";
     [pNav layoutIfNeeded];
     expect([pNav.titleText isEqualToString:@"Steam"], @"Profile nav bar shows Douyin nickname");
+    expect(fabs(CGRectGetMidX(pNav.titleAnchor.frame) - CGRectGetMidX(pNav.bounds)) < 1.1,
+           @"Own profile title and account switch affordance stay centered");
+    __block NSUInteger authorInfoTaps = 0;
+    pNav.onTapTitle = ^{ authorInfoTaps++; };
+    pNav.isSelfProfile = NO;
+    [pNav layoutIfNeeded];
+    expect(CGRectGetMinX(pNav.titleAnchor.frame) < 0.25 * CGRectGetWidth(pNav.bounds)
+           && CGRectGetWidth(pNav.titleAnchor.frame) >= 44.0,
+           @"Author profile puts its title next to Back and keeps a tappable target");
+    [(UIButton *)pNav.titleAnchor sendActionsForControlEvents:UIControlEventTouchUpInside];
+    expect(authorInfoTaps == 1, @"Author profile title forwards one public info action");
+    pNav.onTapTitle = nil;
+    pNav.isSelfProfile = YES;
 
     DKInstagramProfileHeaderView *pHdr = [[DKInstagramProfileHeaderView alloc] initWithFrame:CGRectMake(0.0, 0.0, 390.0, 240.0)];
     __block NSInteger postsTapHits = 0;

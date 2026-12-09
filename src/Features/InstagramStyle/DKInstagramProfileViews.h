@@ -24,7 +24,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) BOOL verified;
 @end
 
-/// Instagram 风格主页顶栏（本人：+ / 用户名▾ / Dye设置 + ≡；作者：< / 用户名 / 搜索 + •••）
+/// Ins 主页顶栏。自己的主页使用居中的名称，作者主页使用靠左的名称。
 @interface DKInstagramProfileNavBarView : UIView
 @property (nonatomic, assign) BOOL isSelfProfile;
 @property (nonatomic, copy) NSString *titleText;
@@ -33,12 +33,13 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) dispatch_block_t onTapSecondaryTrailing;
 @property (nonatomic, copy, nullable) dispatch_block_t onTapTrailing;
 - (void)refreshTheme;
-- (void)showGender:(NSString *)gender location:(NSString *)location presenter:(UIViewController *)presenter;
+@property (nonatomic, readonly) UIView *titleAnchor;
 @end
 
 /// Instagram 风格主页头部卡（84pt 头像 + 共享便签气泡 + 姓名 + 三列数据 + 简介 + 圆角双按钮行）
 @interface DKInstagramProfileHeaderView : UIView
 @property (nonatomic, copy, nullable) dispatch_block_t onTapAvatar;
+@property (nonatomic, readonly) UIView *avatarAnchor;
 @property (nonatomic, copy, nullable) dispatch_block_t onTapNote;
 @property (nonatomic, copy, nullable) dispatch_block_t onTapPosts;
 @property (nonatomic, copy, nullable) dispatch_block_t onTapFollowers;
@@ -54,6 +55,9 @@ NS_ASSUME_NONNULL_BEGIN
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+void DKInstagramPresentProfileInfo(UIView *anchor, UIViewController *presenter, NSString * _Nullable gender,
+                                   NSString * _Nullable location, NSString * _Nullable workLocation);
 
 /// 绘制 Instagram 主页分栏图标（作品网格 / Reels 影片 / 喜欢红心 / 收藏书签 / 私密锁）。
 UIImage *DKInstagramProfileTabIconForTitle(NSString *title, BOOL selected, BOOL darkTheme);

@@ -96,17 +96,6 @@ static UIImage *DKInsProfMenuIcon(void) {
 }
 
 // 作者主页右上搜索放大镜
-static UIImage *DKInsProfSearchIcon(void) {
-    return DKInsProfileVectorImage(CGSizeMake(20.0, 20.0), ^(CGContextRef c) {
-        CGContextSetLineWidth(c, 1.9);
-        CGContextAddEllipseInRect(c, CGRectMake(2.5, 2.5, 12.0, 12.0));
-        CGContextMoveToPoint(c, 13.2, 13.2);
-        CGContextAddLineToPoint(c, 17.8, 17.8);
-        CGContextStrokePath(c);
-    });
-}
-
-// 作者主页右上更多三点
 static UIImage *DKInsProfDotsIcon(void) {
     return DKInsProfileVectorImage(CGSizeMake(22.0, 22.0), ^(CGContextRef c) {
         CGContextAddEllipseInRect(c, CGRectMake(3.0, 9.5, 3.0, 3.0));
@@ -255,10 +244,11 @@ static UIImage *DKInsProfAddPersonIcon(void) {
     [_secTrailBtn setTitle:nil forState:UIControlStateNormal];
     UIImage *settingsIcon = [UIImage systemImageNamed:@"gearshape"
                                  withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:21.0]];
-    [_secTrailBtn setImage:(_isSelfProfile ? settingsIcon : DKInsProfSearchIcon()) forState:UIControlStateNormal];
+    _secTrailBtn.hidden = !_isSelfProfile;
+    [_secTrailBtn setImage:settingsIcon forState:UIControlStateNormal];
     _leadingBtn.accessibilityLabel = _isSelfProfile ? @"发布" : @"返回";
     _titleBtn.accessibilityHint = _isSelfProfile ? @"切换账号" : @"查看公开资料";
-    _secTrailBtn.accessibilityLabel = _isSelfProfile ? @"DYe 设置" : @"搜索";
+    _secTrailBtn.accessibilityLabel = @"DYe 设置";
     _trailBtn.accessibilityLabel = @"更多";
 
     [_trailBtn setTitle:nil forState:UIControlStateNormal];
@@ -282,21 +272,23 @@ static UIImage *DKInsProfAddPersonIcon(void) {
     CGFloat barY = MAX(0.0, h - barH);
     // 向上额外延伸 60pt 彻底兜住状态栏上方区域
     _solidBgView.frame = CGRectMake(0.0, -60.0, w, h + 60.0);
-    _leadingBtn.frame = CGRectMake(8.0, barY, 44.0, barH);
-    _trailBtn.frame = CGRectMake(w - 50.0, barY, 44.0, barH);
-    _secTrailBtn.frame = CGRectMake(w - 96.0, barY, 44.0, barH);
+    _leadingBtn.frame = CGRectMake(16.0, barY, 44.0, barH);
+    _trailBtn.frame = CGRectMake(w - 60.0, barY, 44.0, barH);
+    _secTrailBtn.frame = CGRectMake(w - 114.0, barY, 44.0, barH);
 
-    // 标题 + 细向下折线箭头「⌄」作为整体严格水平居中于屏幕中轴
-    CGFloat maxTitleW = MAX(80.0, w - 204.0);
+    CGFloat authorTitleX = CGRectGetMaxX(_leadingBtn.frame) + 12.0;
+    CGFloat maxTitleW = _isSelfProfile ? MAX(0.0, w - 244.0)
+                                     : MAX(0.0, CGRectGetMinX(_trailBtn.frame) - authorTitleX - 12.0);
     CGSize tsz = [_titleLabel sizeThatFits:CGSizeMake(maxTitleW, barH)];
     CGFloat textW = MIN(maxTitleW, ceil(tsz.width));
     CGFloat chevW = _isSelfProfile ? 10.0 : 0.0;
     CGFloat gap = _isSelfProfile ? 6.0 : 0.0;
     CGFloat groupW = textW + gap + chevW;
-    CGFloat btnW = MAX(groupW + 16.0, 64.0);
-    _titleBtn.frame = CGRectMake(floor((w - btnW) * 0.5), barY, btnW, barH);
+    CGFloat btnW = MAX(groupW + (_isSelfProfile ? 16.0 : 0.0), 44.0);
+    CGFloat titleX = _isSelfProfile ? floor((w - btnW) * 0.5) : authorTitleX;
+    _titleBtn.frame = CGRectMake(titleX, barY, btnW, barH);
 
-    CGFloat contentStartX = floor((btnW - groupW) * 0.5);
+    CGFloat contentStartX = _isSelfProfile ? floor((btnW - groupW) * 0.5) : 0.0;
     _titleLabel.frame = CGRectMake(contentStartX, 0.0, textW, barH);
 
     if (_isSelfProfile) {
@@ -313,10 +305,20 @@ static UIImage *DKInsProfAddPersonIcon(void) {
     }
 }
 
-- (void)showGender:(NSString *)gender location:(NSString *)location presenter:(UIViewController *)presenter {
-    if (!_titleBtn.window || !presenter.viewIfLoaded.window || presenter.presentedViewController) return;
+- (UIView *)titleAnchor { return _titleBtn; }
 
-    BOOL dark = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+- (void)handleLeading { if (self.onTapLeading) self.onTapLeading(); }
+- (void)handleTitle { if (self.onTapTitle) self.onTapTitle(); }
+- (void)handleSecTrail { if (self.onTapSecondaryTrailing) self.onTapSecondaryTrailing(); }
+- (void)handleTrail { if (self.onTapTrailing) self.onTapTrailing(); }
+
+@end
+
+void DKInstagramPresentProfileInfo(UIView *anchor, UIViewController *presenter, NSString *gender,
+                                   NSString *location, NSString *workLocation) {
+    if (!anchor.window || anchor.window != presenter.viewIfLoaded.window || presenter.presentedViewController) return;
+
+    BOOL dark = anchor.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
     UIColor *surface = dark ? [UIColor colorWithWhite:0.16 alpha:1.0] : UIColor.whiteColor;
     DKInstagramProfileInfoController *details = [DKInstagramProfileInfoController new];
     details.modalPresentationStyle = UIModalPresentationPopover;
@@ -336,6 +338,9 @@ static UIImage *DKInsProfAddPersonIcon(void) {
     body.numberOfLines = 0;
     body.text = [NSString stringWithFormat:@"性别  %@\nIP 属地  %@",
                  gender.length ? gender : @"未公开", location.length ? location : @"未公开"];
+    if (workLocation.length && ![workLocation isEqualToString:location]) {
+        body.text = [body.text stringByAppendingFormat:@"\n可见作品发布地  %@", workLocation];
+    }
 
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[title, body]];
     stack.axis = UILayoutConstraintAxisVertical;
@@ -348,7 +353,7 @@ static UIImage *DKInsProfAddPersonIcon(void) {
         [stack.topAnchor constraintEqualToAnchor:details.view.topAnchor constant:13.0],
         [stack.bottomAnchor constraintEqualToAnchor:details.view.bottomAnchor constant:-13.0],
     ]];
-    CGFloat width = MIN(270.0, CGRectGetWidth(self.window.bounds) - 28.0);
+    CGFloat width = MIN(270.0, CGRectGetWidth(anchor.window.bounds) - 28.0);
     CGSize content = [stack systemLayoutSizeFittingSize:CGSizeMake(width - 32.0, UILayoutFittingCompressedSize.height)
                            withHorizontalFittingPriority:UILayoutPriorityRequired
                                  verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
@@ -356,19 +361,12 @@ static UIImage *DKInsProfAddPersonIcon(void) {
 
     UIPopoverPresentationController *popover = details.popoverPresentationController;
     popover.delegate = details;
-    popover.sourceView = _titleBtn;
-    popover.sourceRect = _titleBtn.bounds;
+    popover.sourceView = anchor;
+    popover.sourceRect = anchor.bounds;
     popover.permittedArrowDirections = UIPopoverArrowDirectionUp;
     popover.backgroundColor = surface;
     [presenter presentViewController:details animated:YES completion:nil];
 }
-
-- (void)handleLeading { if (self.onTapLeading) self.onTapLeading(); }
-- (void)handleTitle { if (self.onTapTitle) self.onTapTitle(); }
-- (void)handleSecTrail { if (self.onTapSecondaryTrailing) self.onTapSecondaryTrailing(); }
-- (void)handleTrail { if (self.onTapTrailing) self.onTapTrailing(); }
-
-@end
 
 #pragma mark - Instagram Profile 头部信息卡
 
@@ -689,6 +687,7 @@ static UIImage *DKInsProfAddPersonIcon(void) {
     _accessoryBtn.frame = CGRectMake(CGRectGetMaxX(_secondaryBtn.frame) + gap, y, accW, 33.0);
 }
 
+- (UIView *)avatarAnchor { return _avatarBtn; }
 - (void)handleAvatarTap { if (self.onTapAvatar) self.onTapAvatar(); }
 - (void)handleNoteTap { if (self.onTapNote) self.onTapNote(); }
 - (void)handlePostsTap { if (self.onTapPosts) self.onTapPosts(); }

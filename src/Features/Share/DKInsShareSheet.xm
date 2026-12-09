@@ -32,7 +32,7 @@ static const CGFloat kShareSearchHeight = 56.0;
 static const CGFloat kShareControlSide = 44.0;
 static const CGFloat kShareContactHeight = 103.0;
 static const CGFloat kDKInsShareTopCornerRadius = 34.0;
-static char kShareStateKey, kShareContactOwnerKey, kShareContainerKey, kShareContactGeometryKey;
+static char kShareStateKey, kShareContactOwnerKey, kShareContainerKey, kShareContactGeometryKey, kShareSyncQueuedKey;
 static char kShareCornerSavedKey;
 
 @interface DKInsSavedLayerCorner : NSObject
@@ -78,6 +78,7 @@ static void DKShareRestoreSavedCorners(NSArray<DKInsSavedLayerCorner *> *savedLi
     }
 }
 static NSHashTable<AWESharePanelViewController *> *gSharePanels;
+static Class gShareContactWrapperClass, gShareRecipientCellClass, gShareRecentCellClass;
 
 @interface DKInsShareGrid : UICollectionViewLayout
 @property (nonatomic, copy) NSString *query;
@@ -329,19 +330,18 @@ static void DKShareRestoreInsContact(UICollectionViewCell *cell);
     self.slotHeight.active = NO;
     [NSLayoutConstraint activateConstraints:self.nativeHeights];
     UICollectionView *list = self.contacts;
-    if (list.collectionViewLayout == self.grid) {
-        for (UICollectionViewCell *cell in list.visibleCells) DKShareRestoreInsContact(cell);
-        list.collectionViewLayout = self.nativeLayout;
-        list.contentInsetAdjustmentBehavior = self.nativeInsetAdjustment;
-        list.contentInset = self.nativeInsets;
-        list.alwaysBounceVertical = self.nativeVertical;
-        list.alwaysBounceHorizontal = self.nativeHorizontal;
-        list.showsVerticalScrollIndicator = self.nativeIndicators;
-        list.keyboardDismissMode = self.nativeKeyboardDismiss;
-        list.frame = self.nativeListFrame;
-        list.contentOffset = self.nativeOffset;
-        [list reloadData];
-    }
+    BOOL hasGrid = list.collectionViewLayout == self.grid;
+    for (UICollectionViewCell *cell in list.visibleCells) DKShareRestoreInsContact(cell);
+    if (hasGrid) list.collectionViewLayout = self.nativeLayout;
+    list.contentInsetAdjustmentBehavior = self.nativeInsetAdjustment;
+    list.contentInset = self.nativeInsets;
+    list.alwaysBounceVertical = self.nativeVertical;
+    list.alwaysBounceHorizontal = self.nativeHorizontal;
+    list.showsVerticalScrollIndicator = self.nativeIndicators;
+    list.keyboardDismissMode = self.nativeKeyboardDismiss;
+    list.frame = self.nativeListFrame;
+    list.contentOffset = self.nativeOffset;
+    if (hasGrid) [list reloadData];
     self.wrapper.frame = self.nativeWrapperFrame;
     [self.wrapper setNeedsLayout];
 }
@@ -354,6 +354,41 @@ static UICollectionView *DKShareFindList(UIView *view) {
         if (list) return list;
     }
     return nil;
+}
+
+static UICollectionView *DKShareFindContacts(UIView *view) {
+    if ([view isKindOfClass:gShareContactWrapperClass]) return DKShareFindList(view);
+    if ([view isKindOfClass:UICollectionView.class]) {
+        // The contacts list may be nested inside another carrier in the native sheet.
+        UICollectionView *list = (UICollectionView *)view;
+        for (UICollectionViewCell *cell in list.visibleCells) {
+            if ([cell isKindOfClass:gShareRecipientCellClass] || [cell isKindOfClass:gShareRecentCellClass]) return list;
+        }
+        return nil;
+    }
+    for (UIView *child in view.subviews) {
+        UICollectionView *list = DKShareFindContacts(child);
+        if (list) return list;
+    }
+    return nil;
+}
+
+static void DKShareBindActions(DKInsShareState *state, UIStackView *stack) {
+    if ([state.actions isDescendantOfView:stack] && !state.actionSlot.hidden) return;
+    state.actions = nil;
+    state.actionSlot = nil;
+    [state.divider removeFromSuperview];
+    for (UIView *slot in stack.arrangedSubviews) {
+        if (slot == state.slot || slot.hidden) continue;
+        UICollectionView *list = DKShareFindList(slot);
+        for (UICollectionViewCell *cell in list.visibleCells) {
+            if (![cell isKindOfClass:%c(AWESharePanelFunctionCell)]) continue;
+            state.actions = list;
+            state.actionSlot = slot;
+            [slot addSubview:state.divider];
+            return;
+        }
+    }
 }
 
 static AWESharePanelContainerViewController *DKShareInsContainer(AWESharePanelViewController *panel) {
@@ -371,27 +406,23 @@ static CGFloat DKShareInsHeight(UIView *view) {
 }
 
 static DKInsShareState *DKShareInstallGrid(AWESharePanelViewController *panel, UIStackView *stack) {
-    UICollectionView *contacts = nil, *actions = nil;
-    UIView *contactSlot = nil, *actionSlot = nil;
+    UICollectionView *contacts = nil;
+    UIView *contactSlot = nil;
     for (UIView *slot in stack.arrangedSubviews) {
-        UICollectionView *list = DKShareFindList(slot);
-        if ([list.superview isKindOfClass:NSClassFromString(@"AWEIMShareImpl.ShareContactListView")]) {
-            contacts = list;
+        if (slot.hidden) continue;
+        contacts = DKShareFindContacts(slot);
+        if (contacts) {
             contactSlot = slot;
-        } else if (list && [list.visibleCells.firstObject isKindOfClass:%c(AWESharePanelFunctionCell)]) {
-            actions = list;
-            actionSlot = slot;
+            break;
         }
     }
-    if (!contacts || !actions || CGRectIsEmpty(contacts.bounds)) return nil;
+    if (!contacts || CGRectGetWidth(contacts.superview.bounds) <= 0.0) return nil;
 
     DKInsShareState *state = [DKInsShareState new];
     UIView *wrapper = contacts.superview;
     state.wrapper = wrapper;
     state.slot = contactSlot;
     state.contacts = contacts;
-    state.actions = actions;
-    state.actionSlot = actionSlot;
     state.nativeLayout = contacts.collectionViewLayout;
     state.nativeInsets = contacts.contentInset;
     state.nativeInsetAdjustment = contacts.contentInsetAdjustmentBehavior;
@@ -432,10 +463,14 @@ static DKInsShareState *DKShareInstallGrid(AWESharePanelViewController *panel, U
     state.search.layer.cornerRadius = kShareControlSide * 0.5;
     state.search.layer.cornerCurve = kCACornerCurveCircular;
     state.search.delegate = state;
-    UIImageView *magnifier = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"magnifyingglass"]];
-    magnifier.frame = CGRectMake(0.0, 0.0, 38.0, 19.0);
-    magnifier.contentMode = UIViewContentModeCenter;
-    state.search.leftView = magnifier;
+    UIView *searchAccessory = [[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, 44.0, kShareControlSide)];
+    searchAccessory.userInteractionEnabled = NO;
+    UIImageView *magnifier = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"magnifyingglass"
+        withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:17.0 weight:UIImageSymbolWeightMedium]]];
+    magnifier.frame = CGRectMake(15.0, (kShareControlSide - 19.0) * 0.5, 19.0, 19.0);
+    magnifier.contentMode = UIViewContentModeScaleAspectFit;
+    [searchAccessory addSubview:magnifier];
+    state.search.leftView = searchAccessory;
     state.search.leftViewMode = UITextFieldViewModeAlways;
     [state.search addTarget:state action:@selector(searchChanged) forControlEvents:UIControlEventEditingChanged];
     [wrapper addSubview:state.search];
@@ -472,7 +507,7 @@ static DKInsShareState *DKShareInstallGrid(AWESharePanelViewController *panel, U
 
     state.divider = [UIView new];
     state.divider.userInteractionEnabled = NO;
-    [actionSlot addSubview:state.divider];
+    DKShareBindActions(state, stack);
 
     objc_setAssociatedObject(panel, &kShareStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(wrapper, &kShareContactOwnerKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -480,13 +515,12 @@ static DKInsShareState *DKShareInstallGrid(AWESharePanelViewController *panel, U
 }
 
 static void DKShareSyncInsPanel(AWESharePanelViewController *panel) {
+    if (!panel.isViewLoaded) return;
     DKInsShareState *state = objc_getAssociatedObject(panel, &kShareStateKey);
     AWESharePanelContainerViewController *container = DKShareInsContainer(panel);
-    if (container) {
-        if (!gSharePanels) gSharePanels = [NSHashTable weakObjectsHashTable];
-        [gSharePanels addObject:panel];
-    }
-    if (!DKInstagramStyleEnabled() || !container) {
+    if (!gSharePanels) gSharePanels = [NSHashTable weakObjectsHashTable];
+    [gSharePanels addObject:panel];
+    if (!DKInstagramStyleEnabled()) {
         if (container) objc_setAssociatedObject(container, &kShareContainerKey, nil, OBJC_ASSOCIATION_ASSIGN);
         if (state) {
             [state restore];
@@ -496,7 +530,9 @@ static void DKShareSyncInsPanel(AWESharePanelViewController *panel) {
     }
     if (![panel respondsToSelector:@selector(containerStackView)]) return;
     UIStackView *stack = panel.containerStackView;
-    if (state && state.slot.superview != stack) {
+    if (state && (!state.slot || ![stack.arrangedSubviews containsObject:state.slot]
+        || ![state.contacts isDescendantOfView:state.slot] || state.contacts.collectionViewLayout != state.grid)) {
+        if (container) objc_setAssociatedObject(container, &kShareContainerKey, nil, OBJC_ASSOCIATION_ASSIGN);
         [state restore];
         objc_setAssociatedObject(panel, &kShareStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         state = nil;
@@ -505,7 +541,8 @@ static void DKShareSyncInsPanel(AWESharePanelViewController *panel) {
     if (firstLayout) state = DKShareInstallGrid(panel, stack);
     if (!state) return;
     [state syncCloseButtonIn:panel];
-    objc_setAssociatedObject(container, &kShareContainerKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    DKShareBindActions(state, stack);
+    if (container) objc_setAssociatedObject(container, &kShareContainerKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     // 图一 1:1 大弧度连续平滑倒角（34pt）：统一约束面板与宿主 DUXVisualEffectView 顶边载体
     DKShareApplyLargeTopCorner(panel.view, state.savedCorners);
     UIView *containerRoot = container.viewIfLoaded;
@@ -514,7 +551,7 @@ static void DKShareSyncInsPanel(AWESharePanelViewController *panel) {
             DKShareApplyLargeTopCorner(cur, state.savedCorners);
         }
     }
-    if (firstLayout && [panel respondsToSelector:@selector(getTotalHeight)]
+    if (firstLayout && container && [panel respondsToSelector:@selector(getTotalHeight)]
         && [container respondsToSelector:@selector(updateContentHeight:keyboardHeight:layoutIfNeed:animateSheetHeight:)]
         && [container respondsToSelector:@selector(currentKeyboardHeight)] && container.currentKeyboardHeight <= 1.0) {
         [container updateContentHeight:panel.getTotalHeight keyboardHeight:0.0 layoutIfNeed:NO animateSheetHeight:NO];
@@ -535,6 +572,18 @@ static void DKShareSyncInsPanel(AWESharePanelViewController *panel) {
     CGFloat lineWidth = CGRectGetWidth(state.actionSlot.bounds);
     state.divider.frame = CGRectMake(18.0, 3.0, MAX(0.0, lineWidth - 36.0), 1.0 / MAX(1.0, panel.view.traitCollection.displayScale));
     [state layoutContacts];
+}
+
+static void DKShareScheduleSync(AWESharePanelViewController *panel) {
+    if (!DKInstagramStyleEnabled() || objc_getAssociatedObject(panel, &kShareSyncQueuedKey)) return;
+    objc_setAssociatedObject(panel, &kShareSyncQueuedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak AWESharePanelViewController *weakPanel = panel;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        AWESharePanelViewController *visible = weakPanel;
+        if (!visible) return;
+        objc_setAssociatedObject(visible, &kShareSyncQueuedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (visible.viewIfLoaded.window) DKShareSyncInsPanel(visible);
+    });
 }
 
 void DKInstagramShareSheetRefresh(void) {
@@ -644,12 +693,17 @@ static void DKShareStyleInsContact(UICollectionViewCell *cell) {
     %orig;
     DKInsShareState *state = objc_getAssociatedObject(self, &kShareStateKey);
     [state invalidateNames];
-    if (DKInstagramStyleEnabled()) [self.viewIfLoaded setNeedsLayout];
+    DKShareScheduleSync(self);
 }
 
 - (void)functionDidFinishRender {
     %orig;
-    if (DKInstagramStyleEnabled()) [self.viewIfLoaded setNeedsLayout];
+    DKShareScheduleSync(self);
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    DKShareScheduleSync(self);
 }
 
 - (NSArray *)dux_sheetShouldRecognizeAsynchronousScrollViewArray {
@@ -712,12 +766,11 @@ static void DKShareStyleInsContact(UICollectionViewCell *cell) {
 %end
 
 %ctor {
-    Class wrapper = NSClassFromString(@"AWEIMShareImpl.ShareContactListView");
-    if (!wrapper) return;
+    gShareContactWrapperClass = NSClassFromString(@"AWEIMShareImpl.ShareContactListView");
+    gShareRecipientCellClass = NSClassFromString(@"AWEIMShareImpl.ShareContactListTargetCell");
+    gShareRecentCellClass = NSClassFromString(@"AWEIMShareImpl.ShareContactListRecentShareCell");
     %init(DKInsShareSheet);
-    %init(DKInsShareWrapper, DKInsShareContacts = wrapper);
-    Class recipient = NSClassFromString(@"AWEIMShareImpl.ShareContactListTargetCell");
-    if (recipient) { %init(DKInsShareRecipientCell, DKInsShareContactCell = recipient); }
-    Class recent = NSClassFromString(@"AWEIMShareImpl.ShareContactListRecentShareCell");
-    if (recent) { %init(DKInsShareRecentCell, DKInsShareContactCell = recent); }
+    if (gShareContactWrapperClass) { %init(DKInsShareWrapper, DKInsShareContacts = gShareContactWrapperClass); }
+    if (gShareRecipientCellClass) { %init(DKInsShareRecipientCell, DKInsShareContactCell = gShareRecipientCellClass); }
+    if (gShareRecentCellClass) { %init(DKInsShareRecentCell, DKInsShareContactCell = gShareRecentCellClass); }
 }

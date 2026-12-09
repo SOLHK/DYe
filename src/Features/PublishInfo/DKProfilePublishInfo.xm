@@ -39,6 +39,31 @@ static NSString *DKProfileLocation(AWEAwemeModel *model) {
     });
 }
 
+NSString *DKProfileLatestVisibleWorkLocation(UIView *profileView) {
+    if (!profileView.window) return nil;
+    NSString *location = nil;
+    double latest = 0.0;
+    Class workCell = NSClassFromString(@"AWEUserWorkCollectionViewComponentCell");
+    for (UICollectionView *list in gDKProfileLists.allObjects) {
+        if (list.hidden || list.alpha <= 0.01 || ![list isDescendantOfView:profileView]) continue;
+        for (UICollectionViewCell *visible in list.visibleCells) {
+            if (![visible isKindOfClass:workCell]) continue;
+            AWEUserWorkCellViewModel *vm = [(AWEUserWorkCollectionViewComponentCell *)visible viewModel];
+            if (vm.cellContext.componentConfig.profileTabType != 0) continue;
+            AWEAwemeModel *work = vm.cellContext.data ?: vm.rootComponent.data;
+            double createdAt = work.createTime.doubleValue;
+            if (!isfinite(createdAt) || createdAt <= latest) continue;
+            if (!work.cityCode.length) continue;
+            NSString *resolved = DKPublishRegionName(work.cityCode, work.region, work.ipAttribution, nil, nil);
+            if (resolved.length) {
+                location = resolved;
+                latest = createdAt;
+            }
+        }
+    }
+    return location;
+}
+
 static UIFont *DKProfileFont(void) {
     return [UIFont systemFontOfSize:10 weight:UIFontWeightRegular];
 }
