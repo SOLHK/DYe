@@ -222,7 +222,7 @@ static CGFloat DKProgressDockTop(AWEPlayInteractionViewController *page, DKDockV
 }
 
 static BOOL DKProgressDockInsMasksLeftStack(UIView *left) {
-    return left.layer.mask && CGRectIsEmpty(left.layer.mask.bounds) && (DKPrefInteger(DKKeyFeedStyleMode) == 1 && !DKPrefBool(DKKeyInsAuthorOverlay));
+    return left.layer.mask && CGRectIsEmpty(left.layer.mask.bounds) && ([NSUserDefaults.standardUserDefaults integerForKey:DKKeyFeedStyleMode] == 1 && ![NSUserDefaults.standardUserDefaults boolForKey:DKKeyInsAuthorOverlay]);
 }
 
 static BOOL DKProgressDockCommitTrack(UIView *container, CGFloat lift) {
