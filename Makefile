@@ -3,7 +3,7 @@
 #
 
 TARGET = iphone:clang:latest:14.0
-ARCHS = arm64 arm64e
+ARCHS = $(if $(DYKILLER_PACKAGE_ARCH),$(DYKILLER_PACKAGE_ARCH),arm64 arm64e)
 
 INSTALL_TARGET_PROCESSES = Aweme
 
@@ -25,6 +25,11 @@ export THEOS_PACKAGE_SCHEME = roothide
 DYKILLER_PACKAGE_SUFFIX = arm64e-roothide
 else
 $(error Unsupported DYKILLER_PACKAGE_SCHEME: $(DYKILLER_PACKAGE_SCHEME))
+endif
+
+ifneq ($(DYKILLER_PACKAGE_ARCH),)
+DYKILLER_PACKAGE_SUFFIX = $(DYKILLER_PACKAGE_SCHEME)-$(DYKILLER_PACKAGE_ARCH)
+DYKILLER_DYLIB_SUFFIX = _$(DYKILLER_PACKAGE_ARCH)
 endif
 
 # Capture the explicit request before Theos defines its default DEBUG value.
@@ -93,11 +98,17 @@ endif
 
 after-package::
 	@mkdir -p packages
+	@if [ -n "$(DYKILLER_PACKAGE_ARCH)" ]; then \
+		ACTUAL_ARCH=$$(lipo -archs "$(THEOS_OBJ_DIR)/$(TWEAK_NAME).dylib") || exit 1; \
+		if [ "$$ACTUAL_ARCH" != "$(DYKILLER_PACKAGE_ARCH)" ]; then \
+			echo "Expected $(DYKILLER_PACKAGE_ARCH), got $$ACTUAL_ARCH" >&2; exit 1; \
+		fi; \
+	fi
 	@DEB=$$(cat "$(_THEOS_LOCAL_DATA_DIR)/last_package" 2>/dev/null || true); \
 	 OUT="packages/$(TWEAK_NAME)_$(DK_VERSION)_$(DYKILLER_PACKAGE_SUFFIX).deb"; \
 	 if [ -n "$$DEB" ] && [ -f "$$DEB" ]; then mv -f "$$DEB" "$$OUT"; fi
 	@if [ "$(DYKILLER_PACKAGE_SCHEME)" = "rootful" ]; then \
 		DYLIB="$(THEOS_OBJ_DIR)/$(TWEAK_NAME).dylib"; \
-		if [ -n "$$DYLIB" ]; then cp -f "$$DYLIB" "packages/$(TWEAK_NAME)_$(DK_VERSION).dylib"; fi; \
+		if [ -n "$$DYLIB" ]; then cp -f "$$DYLIB" "packages/$(TWEAK_NAME)_$(DK_VERSION)$(DYKILLER_DYLIB_SUFFIX).dylib"; fi; \
 	fi
 	@echo "==> 成品: packages/$(TWEAK_NAME)_$(DK_VERSION)_$(DYKILLER_PACKAGE_SUFFIX).deb"

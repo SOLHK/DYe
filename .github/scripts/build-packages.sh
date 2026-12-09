@@ -5,6 +5,12 @@ set -euo pipefail
 rm -rf packages
 mkdir -p packages
 
-make package-rootful FINALPACKAGE=1
-make package-rootless FINALPACKAGE=1
-make package-roothide FINALPACKAGE=1
+for scheme in rootful rootless roothide; do
+    if [[ "${GITHUB_REF_NAME:-}" == test ]]; then
+        for arch in arm64 arm64e; do
+            make "package-${scheme}" FINALPACKAGE=1 DYKILLER_PACKAGE_ARCH="${arch}"
+        done
+    else
+        make "package-${scheme}" FINALPACKAGE=1
+    fi
+done

@@ -16,11 +16,25 @@ cat > "${notes_file}" <<NOTES
 ## ${name} ${version}
 
 - Commit: \`${release_sha}\`
+NOTES
+
+if [[ -f "packages/${name}_${version}_rootful-arm64.deb" ]]; then
+    for arch in arm64 arm64e; do
+        cat >> "${notes_file}" <<NOTES
+- Rootful (${arch}): \`${name}_${version}_rootful-${arch}.deb\`
+- Rootless (${arch}): \`${name}_${version}_rootless-${arch}.deb\`
+- RootHide (${arch}): \`${name}_${version}_roothide-${arch}.deb\`
+- Dylib (${arch}): \`${name}_${version}_${arch}.dylib\`
+NOTES
+    done
+else
+    cat >> "${notes_file}" <<NOTES
 - Rootful: \`${name}_${version}_arm-rootful.deb\`
 - Rootless: \`${name}_${version}_arm64-rootless.deb\`
 - Roothide: \`${name}_${version}_arm64e-roothide.deb\`
 - Dylib: \`${name}_${version}.dylib\`
 NOTES
+fi
 
 if [[ -f CHANGELOG.md ]]; then
     awk -v version="$version" '$0 == "## " version { active=1; next } active && /^## / { exit } active { print }' CHANGELOG.md >> "$notes_file"
