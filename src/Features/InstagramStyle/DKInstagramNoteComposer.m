@@ -3,6 +3,7 @@
 //  DYKiller / Dye
 //
 
+#import "DKInstagramPalette.h"
 #import "DKInstagramNoteComposer.h"
 
 NSNotificationName const DKInstagramSelfNoteDidChangeNotification = @"DKInstagramSelfNoteDidChangeNotification";
@@ -108,14 +109,14 @@ void DKInstagramSaveSelfNote(NSString *noteText) {
     _label.text = hasNote ? _noteText : _placeholderText;
 
     UIColor *bg = _darkTheme
-        ? [UIColor colorWithRed:38.0 / 255.0 green:38.0 / 255.0 blue:42.0 / 255.0 alpha:0.98]
+        ? [DKInsDarkControlColor() colorWithAlphaComponent:0.98]
         : [UIColor colorWithWhite:1.0 alpha:0.99];
     UIColor *border = _darkTheme
         ? [UIColor colorWithWhite:1.0 alpha:0.10]
         : [UIColor colorWithWhite:0.0 alpha:0.04];
     UIColor *fg = hasNote
         ? (_darkTheme ? UIColor.whiteColor : [UIColor colorWithWhite:0.08 alpha:1.0])
-        : (_darkTheme ? [UIColor colorWithWhite:0.62 alpha:1.0] : [UIColor colorWithWhite:0.52 alpha:1.0]);
+        : (_darkTheme ? DKInsDarkSecondaryInk() : [UIColor colorWithWhite:0.52 alpha:1.0]);
 
     _label.font = [UIFont systemFontOfSize:11.0 weight:(hasNote ? UIFontWeightMedium : UIFontWeightRegular)];
     _pillView.backgroundColor = bg;

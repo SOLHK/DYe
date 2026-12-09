@@ -11,6 +11,7 @@
 //   - 严格限定仅在开启 Instagram风 + 个人主页子开关时生效，关闭后即时无损还原。
 //
 
+#import "DKInstagramPalette.h"
 #import "DKInstagramProfileViews.h"
 #import "DKInstagramNoteComposer.h"
 #import "DKInstagramRuntimeBridge.h"
@@ -508,7 +509,7 @@ static void DKInsProfSaveAndSetBg(UIView *v, UIColor *bg) {
                                  v.backgroundColor ?: [NSNull null],
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    v.backgroundColor = bg;
+    if (![v.backgroundColor isEqual:bg]) v.backgroundColor = bg;
 }
 
 static void DKInsProfRestoreBg(UIView *v) {
@@ -517,6 +518,18 @@ static void DKInsProfRestoreBg(UIView *v) {
     if (saved) {
         v.backgroundColor = [saved isKindOfClass:UIColor.class] ? (UIColor *)saved : nil;
         objc_setAssociatedObject(v, &kDKInsProfSavedBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
+static void DKInsProfSyncPageBackground(UIViewController *controller) {
+    UIView *root = controller.viewIfLoaded;
+    if (!root) return;
+    BOOL dark = DKInsPageInterfaceStyle(root) == UIUserInterfaceStyleDark;
+    if (DKInstagramProfileUIActive() && dark) {
+        // Profile grids in AWERL are transparent and share this page surface.
+        DKInsProfSaveAndSetBg(root, DKInsPageBackground(YES));
+    } else {
+        DKInsProfRestoreBg(root);
     }
 }
 
@@ -547,7 +560,7 @@ static void DKInsProfSyncBanner(AWEProfileNormalBannerView *banner) {
     }
     if (banner.alpha != 0.0) banner.alpha = 0.0;
     BOOL dark = DKInsPageInterfaceStyle(banner) == UIUserInterfaceStyleDark;
-    UIColor *bg = dark ? UIColor.blackColor : UIColor.whiteColor;
+    UIColor *bg = DKInsPageBackground(dark);
     if (![banner.superview.backgroundColor isEqual:bg]) DKInsProfSaveAndSetBg(banner.superview, bg);
 }
 
@@ -580,7 +593,7 @@ static void DKInsSyncProfileNavContainer(AWEProfileNavigationContainerView *nav)
 
     UIUserInterfaceStyle style = DKInsPageInterfaceStyle(nav);
     BOOL dark = style == UIUserInterfaceStyleDark;
-    DKInsProfSaveAndSetBg(nav, dark ? UIColor.blackColor : UIColor.whiteColor);
+    DKInsProfSaveAndSetBg(nav, DKInsPageBackground(dark));
     nav.clipsToBounds = NO;
 
     if (!overlay) {
@@ -686,7 +699,7 @@ static void DKInsSyncProfileHeaderVC(AWEProfileHeaderContainerViewController *he
         insHeader.frame = desired;
     }
     BOOL dark = style == UIUserInterfaceStyleDark;
-    DKInsProfSaveAndSetBg(root, dark ? UIColor.blackColor : UIColor.whiteColor);
+    DKInsProfSaveAndSetBg(root, DKInsPageBackground(dark));
     DKInsProfRequestStatusBarUpdate(ownerVC);
 
     __weak UIViewController *weakOwner = ownerVC;
@@ -892,7 +905,7 @@ static void DKInsSyncProfileSegmentView(UIView *segView) {
     }
 
     BOOL dark = DKInsPageInterfaceStyle(segView) == UIUserInterfaceStyleDark;
-    UIColor *bg = dark ? UIColor.blackColor : UIColor.whiteColor;
+    UIColor *bg = DKInsPageBackground(dark);
     UIColor *ink = dark ? UIColor.whiteColor : [UIColor colorWithWhite:0.06 alpha:1.0];
     DKInsProfSaveAndSetBg(segView, bg);
 
@@ -1030,6 +1043,7 @@ void DKInstagramProfileRefresh(void) {
         DKInsSyncProfileSegmentView(seg);
     }
     for (UIViewController *vc in gDKInsProfileVCs.allObjects) {
+        DKInsProfSyncPageBackground(vc);
         DKInsProfRequestStatusBarUpdate(vc);
         for (UIViewController *child in vc.childViewControllers) {
             if ([NSStringFromClass([child class]) containsString:@"AWEProfileHeaderContainer"]) {
@@ -1146,6 +1160,7 @@ void DKInstagramProfileRefresh(void) {
     if (DKInstagramProfileUIActive()) {
         if (!gDKInsProfileVCs) gDKInsProfileVCs = [NSHashTable weakObjectsHashTable];
         [gDKInsProfileVCs addObject:self];
+        DKInsProfSyncPageBackground(self);
         DKInsProfRequestStatusBarUpdate(self);
     }
 }
@@ -1157,6 +1172,11 @@ void DKInstagramProfileRefresh(void) {
         [gDKInsProfileVCs addObject:self];
         DKInstagramProfileRefresh();
     }
+}
+
+- (void)viewDidLayoutSubviews {
+    %orig;
+    DKInsProfSyncPageBackground(self);
 }
 
 - (UIStatusBarStyle)preferredStatusBarStyle {
@@ -1189,6 +1209,7 @@ void DKInstagramProfileRefresh(void) {
     if (DKInstagramProfileUIActive()) {
         if (!gDKInsProfileVCs) gDKInsProfileVCs = [NSHashTable weakObjectsHashTable];
         [gDKInsProfileVCs addObject:self];
+        DKInsProfSyncPageBackground(self);
         DKInsProfRequestStatusBarUpdate(self);
     }
 }
@@ -1200,6 +1221,11 @@ void DKInstagramProfileRefresh(void) {
         [gDKInsProfileVCs addObject:self];
         DKInstagramProfileRefresh();
     }
+}
+
+- (void)viewDidLayoutSubviews {
+    %orig;
+    DKInsProfSyncPageBackground(self);
 }
 
 - (UIStatusBarStyle)preferredStatusBarStyle {

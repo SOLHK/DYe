@@ -27,6 +27,7 @@
 #import <objc/runtime.h>
 
 static void DKInsShowLightweightToast(UIViewController *vc, NSString *text);
+static BOOL DKInsOpenRouterURL(NSString *urlString);
 static BOOL DKInsSwitchFeedChannel(AWEFeedContainerViewController *feed,
                                    NSArray<NSString *> *channelIDs,
                                    NSArray<NSString *> *referStrings,
@@ -1206,6 +1207,14 @@ static NSInteger DKInsResolveChannelIndexWithSubstrings(AWEFeedContainerViewCont
     return NSNotFound;
 }
 
+static BOOL DKInsRouteToLiveSquare(void) {
+    // The native Live Square route is available independently of the home channel list.
+    if (!DKInsOpenRouterURL(@"snssdk1128://webcast_feed")) return NO;
+    gInsHitHome++;
+    gInsLastHomeSource = @"custom_home_live(square)";
+    return YES;
+}
+
 static BOOL DKInsRouteToCustomHomeTarget(DKInsHomeTabTarget target) {
     // 离开 INS 首页浮层，直通用户指定的真实抖音原生频道
     if (DKInstagramHomeFeedIsVisible()) {
@@ -1307,7 +1316,7 @@ static BOOL DKInsRouteToCustomHomeTarget(DKInsHomeTabTarget target) {
         DKInsClickNativeTab(@"homepage_home", 0);
     }
     AWEFeedContainerViewController *feed = DKInsFindFeedContainerVC();
-    if (!feed) return NO;
+    if (!feed) return target == DKInsHomeTabTargetLive && DKInsRouteToLiveSquare();
 
     NSString *resolvedID = nil;
     NSInteger targetIdx = DKInsResolveChannelIndexWithSubstrings(feed, channelIDs, referStrings, titles, substrings, &resolvedID);
@@ -1354,7 +1363,12 @@ static BOOL DKInsRouteToCustomHomeTarget(DKInsHomeTabTarget target) {
         return YES;
     }
 
-    DKInsShowLightweightToast(feed, [NSString stringWithFormat:@"当前账号顶栏未找到「%@」频道", targetLabel]);
+    if (target == DKInsHomeTabTargetLive) {
+        if (DKInsRouteToLiveSquare()) return YES;
+        DKInsShowLightweightToast(feed, @"暂时无法打开直播广场");
+    } else {
+        DKInsShowLightweightToast(feed, [NSString stringWithFormat:@"当前账号顶栏未找到「%@」频道", targetLabel]);
+    }
     DKInstagramTopBarSyncChannelState();
     DKInstagramDockSyncSelection();
     return NO;

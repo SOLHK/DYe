@@ -202,6 +202,10 @@ void DKInstagramHomeFeedRefresh(void) {
     DKInsHomeMountIfNeeded();
 }
 
+void DKInstagramHomeFeedRefreshAppearance(void) {
+    [gDKInsHomeOverlay refreshAppearanceAndLayout];
+}
+
 #pragma mark - 宿主视图与播放器隔离钩子（严格仅在 INS 首页可见时介入）
 
 %hook AWEFeedContainerViewController

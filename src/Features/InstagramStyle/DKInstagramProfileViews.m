@@ -7,6 +7,7 @@
 //  以及纯矢量作品/Reels/标记/喜欢/收藏/私密标签栏图标。
 //
 
+#import "DKInstagramPalette.h"
 #import "DKInstagramProfileViews.h"
 #import "DKFeedHorizontalWake.h"
 #import "DKInstagramLikeAnimation.h"
@@ -270,7 +271,7 @@ static UIImage *DKInsProfAddPersonIcon(void) {
 
 - (void)refreshTheme {
     BOOL dark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
-    UIColor *bg = dark ? UIColor.blackColor : UIColor.whiteColor;
+    UIColor *bg = DKInsPageBackground(dark);
     UIColor *ink = dark ? UIColor.whiteColor : [UIColor colorWithWhite:0.06 alpha:1.0];
 
     _solidBgView.backgroundColor = bg;
@@ -517,11 +518,11 @@ static UIImage *DKInsProfAddPersonIcon(void) {
 
 - (void)refreshThemeAndNote {
     BOOL dark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
-    UIColor *bg = dark ? UIColor.blackColor : UIColor.whiteColor;
+    UIColor *bg = DKInsPageBackground(dark);
     UIColor *ink = dark ? UIColor.whiteColor : [UIColor colorWithWhite:0.06 alpha:1.0];
-    UIColor *subInk = dark ? [UIColor colorWithWhite:0.64 alpha:1.0] : [UIColor colorWithWhite:0.46 alpha:1.0];
+    UIColor *subInk = dark ? DKInsDarkSecondaryInk() : [UIColor colorWithWhite:0.46 alpha:1.0];
     UIColor *pillBg = dark
-        ? [UIColor colorWithRed:38.0 / 255.0 green:38.0 / 255.0 blue:42.0 / 255.0 alpha:1.0]
+        ? DKInsDarkControlColor()
         : [UIColor colorWithRed:240.0 / 255.0 green:242.0 / 255.0 blue:245.0 / 255.0 alpha:1.0];
 
     self.backgroundColor = bg;

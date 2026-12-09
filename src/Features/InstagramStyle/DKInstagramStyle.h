@@ -189,6 +189,8 @@ void DKInstagramHomeFeedRefresh(void);
 void DKInstagramHomeFeedSetVisible(BOOL visible);
 BOOL DKInstagramHomeFeedIsVisible(void);
 void DKInstagramMessagesRefresh(void);
+void DKInstagramMessagesRefreshAppearance(void);
+void DKInstagramHomeFeedRefreshAppearance(void);
 void DKInstagramProfileRefresh(void);
 void DKInstagramDockRefresh(void);
 void DKInstagramDockSyncSelection(void);

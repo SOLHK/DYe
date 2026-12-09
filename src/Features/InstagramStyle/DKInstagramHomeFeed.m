@@ -5,6 +5,7 @@
 //  Instagram 风格首页信息流完整原创 UI 与真实抖音数据源接入实现。
 //
 
+#import "DKInstagramPalette.h"
 #import "DKInstagramHomeFeed.h"
 #import "DKInstagramIconView.h"
 #import "DKInstagramLikeAnimation.h"
@@ -567,9 +568,9 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
     _isSelf = item.isSelf;
     _nameLabel.text = item.isSelf ? @"你的快拍" : item.name;
     _nameLabel.textColor = dark ? [UIColor colorWithWhite:0.94 alpha:1.0] : [UIColor colorWithWhite:0.12 alpha:1.0];
-    UIColor *bg = dark ? UIColor.blackColor : UIColor.whiteColor;
+    UIColor *bg = DKInsPageBackground(dark);
     _innerBorder.backgroundColor = item.hasRing ? bg : UIColor.clearColor;
-    _avatarIV.backgroundColor = dark ? [UIColor colorWithWhite:0.16 alpha:1.0] : [UIColor colorWithWhite:0.93 alpha:1.0];
+    _avatarIV.backgroundColor = dark ? DKInsDarkControlColor() : [UIColor colorWithWhite:0.93 alpha:1.0];
     // 1:1 复刻 Instagram 浅/深色自拍加号徽标（浅色黑底白加号，深色白底黑加号，外圈页面底色描边）
     _plusBadge.backgroundColor = dark
         ? [UIColor colorWithRed:242.0 / 255.0 green:242.0 / 255.0 blue:247.0 / 255.0 alpha:1.0]
@@ -830,7 +831,7 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
     _dark = dark;
 
     UIColor *ink = dark ? UIColor.whiteColor : [UIColor colorWithWhite:0.08 alpha:1.0];
-    UIColor *subInk = dark ? [UIColor colorWithWhite:0.65 alpha:1.0] : [UIColor colorWithWhite:0.44 alpha:1.0];
+    UIColor *subInk = dark ? DKInsDarkSecondaryInk() : [UIColor colorWithWhite:0.44 alpha:1.0];
 
     _authorLabel.text = post.authorName;
     _authorLabel.textColor = ink;
@@ -840,11 +841,11 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
 
     [_followBtn setTitle:(post.followed ? @"已关注" : @"关注") forState:UIControlStateNormal];
     _followBtn.backgroundColor = dark
-        ? [UIColor colorWithRed:38.0 / 255.0 green:38.0 / 255.0 blue:38.0 / 255.0 alpha:1.0]
+        ? DKInsDarkControlColor()
         : [UIColor colorWithRed:240.0 / 255.0 green:242.0 / 255.0 blue:245.0 / 255.0 alpha:1.0];
     [_followBtn setTitleColor:ink forState:UIControlStateNormal];
 
-    _avatarIV.backgroundColor = dark ? [UIColor colorWithWhite:0.16 alpha:1.0] : [UIColor colorWithWhite:0.92 alpha:1.0];
+    _avatarIV.backgroundColor = dark ? DKInsDarkControlColor() : [UIColor colorWithWhite:0.92 alpha:1.0];
     DKInsHomeLoadImage(post.avatarURL, _avatarIV);
     DKInsHomeLoadImage(post.coverURL, _coverIV);
 
@@ -1066,6 +1067,7 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
     NSUInteger _loadTicket;
     AVURLAsset *_loadingAsset;
     UIUserInterfaceStyle _renderedStyle;
+    BOOL _renderedNativeDarkPalette;
 
     // 共享单路行内视频播放器（按需惰性创建 + 异步 AVURLAsset 预载，彻底消除首次进页主线程阻塞卡顿）
     AVPlayer *_sharedPlayer;
@@ -1258,10 +1260,12 @@ static BOOL DKInsHomeAcceptsPost(DKInsHomePostItem *post) {
 
 - (void)refreshAppearanceAndLayout {
     UIUserInterfaceStyle style = DKInsPageInterfaceStyle(self);
-    BOOL changed = _renderedStyle != style;
-    _renderedStyle = style;
     BOOL dark = style == UIUserInterfaceStyleDark;
-    UIColor *bg = dark ? UIColor.blackColor : UIColor.whiteColor;
+    BOOL nativeDark = dark && DKInsUsesNativeDarkPalette();
+    BOOL changed = _renderedStyle != style || _renderedNativeDarkPalette != nativeDark;
+    _renderedStyle = style;
+    _renderedNativeDarkPalette = nativeDark;
+    UIColor *bg = DKInsPageBackground(dark);
     UIColor *ink = dark ? UIColor.whiteColor : [UIColor colorWithWhite:0.06 alpha:1.0];
     self.backgroundColor = bg;
     _tableView.backgroundColor = bg;

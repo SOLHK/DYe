@@ -11,6 +11,7 @@
 #import "DKInstagramLikeAnimation.h"
 #import "DKInstagramMoreSheetView.h"
 #import "DKInstagramNoteComposer.h"
+#import "DKInstagramPalette.h"
 #import "DKInstagramPlayerControlsView.h"
 #import "DKInstagramProfileViews.h"
 #import "DKInstagramStyle.h"
@@ -663,6 +664,33 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     expect(postsTapHits == 1, @"Profile posts stat button triggers onTapPosts callback");
     CGFloat pHdrH = [pHdr preferredHeightForWidth:390.0];
     expect(pHdrH >= 190.0 && pHdrH <= 320.0, @"INS Profile header height stays compact and clean");
+
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    id savedPalette = [defaults objectForKey:DKKeyInsDarkPalette];
+    [defaults removeObjectForKey:DKKeyInsDarkPalette];
+    pNav.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    pHdr.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    [pNav refreshTheme];
+    [pHdr applySnapshot:pSnap];
+    UIColor *insDark = [UIColor colorWithRed:12.0 / 255.0 green:15.0 / 255.0 blue:20.0 / 255.0 alpha:1.0];
+    expect([pNav.subviews.firstObject.backgroundColor isEqual:insDark] && [pHdr.backgroundColor isEqual:insDark],
+           @"Profile navigation and header use the reference color by default");
+
+    [defaults setInteger:1 forKey:DKKeyInsDarkPalette];
+    [pNav refreshTheme];
+    [pHdr applySnapshot:pSnap];
+    UIColor *nativeDark = [UIColor colorWithRed:22.0 / 255.0 green:22.0 / 255.0 blue:22.0 / 255.0 alpha:1.0];
+    expect([pNav.subviews.firstObject.backgroundColor isEqual:nativeDark] && [pHdr.backgroundColor isEqual:nativeDark],
+           @"Switching to native dark updates both surfaces without a trait change");
+
+    pNav.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
+    pHdr.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
+    [pNav refreshTheme];
+    [pHdr applySnapshot:pSnap];
+    expect([pNav.subviews.firstObject.backgroundColor isEqual:UIColor.whiteColor]
+           && [pHdr.backgroundColor isEqual:UIColor.whiteColor], @"Both surfaces follow light mode");
+    if (savedPalette) [defaults setObject:savedPalette forKey:DKKeyInsDarkPalette];
+    else [defaults removeObjectForKey:DKKeyInsDarkPalette];
     UIImage *gridTabImg = DKInstagramProfileTabIconForTitle(@"作品", YES, YES);
     UIImage *likeTabImg = DKInstagramProfileTabIconForTitle(@"喜欢", NO, NO);
     expect(gridTabImg.size.width > 16.0 && likeTabImg.size.width > 16.0, @"INS Profile tab icons render cleanly");

@@ -5,6 +5,7 @@
 //  图标名取自抖音 IconSvgBundle.bundle（40.7.0 已核对存在）。
 //
 
+#import "DKInstagramPalette.h"
 #import "DKSettingsLayout.h"
 #import "DKKeys.h"
 #import "DKMediaWorkInfoExport.h"
@@ -313,6 +314,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyInsCommentGrabber, @"ic_comment_outlined_20"),
                 ]),
                 DKSectionWithFooter(@"Instagram 全页风格（首页 / 消息 / 我的 / 点赞动效）", @"仅在上方选择「Instagram风」后生效，切回「原生」即刻无损恢复抖音原貌。", @[
+                    DKRow(DKKeyInsDarkPalette, @"ic_magic_outlined_20"),
                     DKRow(DKKeyInsHomeFeed, @"ic_module_outlined_20"),
                     DKRow(DKKeyInsHomeFeedImageOnly, @"ic_image_outlined_20"),
                     DKRow(DKKeyInsMessagesUI, @"ic_msg_outlined_20"),
@@ -865,6 +867,7 @@ NSArray<NSString *> *DKSettingsLayoutRequires(NSString *key) {
             DKKeyInsMessagesUI: @[ DKKeyFeedStyleMode ],
             DKKeyInsProfileUI: @[ DKKeyFeedStyleMode ],
             DKKeyInsLikeAnimation: @[ DKKeyFeedStyleMode ],
+            DKKeyInsDarkPalette: @[ DKKeyFeedStyleMode ],
             DKKeyInsHomeFeedImageOnly: @[ DKKeyFeedStyleMode ],
             DKKeyInsProfileHideNoteBubble: @[ DKKeyFeedStyleMode ],
         };

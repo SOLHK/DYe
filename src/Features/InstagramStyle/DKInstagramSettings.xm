@@ -5,6 +5,7 @@
 //  「Instagram风」设置项注册：原生 / Instagram风 一键切换与 9 个独立子功能开关（无需重启即时生效）。
 //
 
+#import "DKInstagramPalette.h"
 #import "DKInstagramStyle.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
@@ -150,6 +151,18 @@ static AWESettingItemModel *DKInsSubSwitch(NSString *key, NSString *title, NSStr
     DKSettingsRegister(DKKeyInsPlayerControls, ^AWESettingItemModel *{
         return DKInsSubSwitch(DKKeyInsPlayerControls, @"INS 中央玻璃播放按钮",
             @"将视频暂停提示重构为 Instagram 风格居中圆形半透明玻璃播放按钮，严格跟随真实播放器状态自动显现与缩放淡出，适配横竖屏且不与原生暂停图标叠显。");
+    });
+
+    DKSettingsRegister(DKKeyInsDarkPalette, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeChoice(DKKeyInsDarkPalette, @"暗黑配色",
+                                                 @[ @"INS 暗黑", @"原生暗黑" ]);
+        DKSettingsOnChange(item, ^{
+            DKInstagramHomeFeedRefreshAppearance();
+            DKInstagramMessagesRefreshAppearance();
+            DKInstagramProfileRefresh();
+        });
+        return DKSettingsWithInfo(item,
+            @"抖音开启深色模式时应用到 Instagram 风格的首页、消息和个人主页。默认使用 INS 暗黑，可切回抖音原生暗黑。");
     });
 
     DKSettingsRegister(DKKeyInsHomeFeed, ^AWESettingItemModel *{
