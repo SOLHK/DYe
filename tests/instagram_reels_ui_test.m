@@ -448,6 +448,24 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     pumpRunLoop(0.05);
     expect(dock.lightAppearance == YES && dock.selectedTab == DKInsBottomTabHome,
            @"Dock switches to light liquid glass on light pages and supports Home tab 0");
+    UITabBar *nativeDock = nil;
+    for (UIView *child in dock.subviews) {
+        if ([child isKindOfClass:UITabBar.class]) { nativeDock = (UITabBar *)child; break; }
+    }
+    expect(nativeDock.items.count == 5, @"Light dock renders all five native tabs");
+    for (NSNumber *clearBackdrop in @[ @NO, @YES ]) {
+        [dock setNoBackdrop:clearBackdrop.boolValue animated:NO];
+        for (UITabBarItem *item in nativeDock.items) {
+            UIImage *darkIcon = [DKInstagramIconView dockIconImageForKind:(DKInstagramDockIconKind)item.tag
+                                                               selected:NO lightInk:NO side:26.0];
+            UIImage *darkSelected = [DKInstagramIconView dockIconImageForKind:(DKInstagramDockIconKind)item.tag
+                                                                   selected:YES lightInk:NO side:26.0];
+            expect([UIImagePNGRepresentation(item.image) isEqualToData:UIImagePNGRepresentation(darkIcon)]
+                   && [UIImagePNGRepresentation(item.selectedImage) isEqualToData:UIImagePNGRepresentation(darkSelected)],
+                   @"Light dock retains dark ink on both backdrop modes");
+        }
+    }
+    [dock setNoBackdrop:NO animated:NO];
     saveScreenshot(stage, docsDir, @"ins-reels-light-dock.png");
 
     // 7b2. 验证浅色/磨砂玻璃评论区展开文案头切换黑色高对比文字，避免白字看不清
@@ -688,7 +706,12 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     [pNav refreshTheme];
     [pHdr applySnapshot:pSnap];
     expect([pNav.subviews.firstObject.backgroundColor isEqual:UIColor.whiteColor]
-           && [pHdr.backgroundColor isEqual:UIColor.whiteColor], @"Both surfaces follow light mode");
+           && [pHdr.backgroundColor isEqual:UIColor.whiteColor], @"Native dark palette is inactive on light pages");
+    [defaults removeObjectForKey:DKKeyInsDarkPalette];
+    [pNav refreshTheme];
+    [pHdr applySnapshot:pSnap];
+    expect([pNav.subviews.firstObject.backgroundColor isEqual:UIColor.whiteColor]
+           && [pHdr.backgroundColor isEqual:UIColor.whiteColor], @"INS dark palette is inactive on light pages");
     if (savedPalette) [defaults setObject:savedPalette forKey:DKKeyInsDarkPalette];
     else [defaults removeObjectForKey:DKKeyInsDarkPalette];
     UIImage *gridTabImg = DKInstagramProfileTabIconForTitle(@"作品", YES, YES);

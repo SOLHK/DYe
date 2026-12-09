@@ -184,6 +184,22 @@ static BOOL DKInsSystemIsDarkMode(UIView *refView) {
     return style == UIUserInterfaceStyleDark;
 }
 
+static void DKInsSchedulePageAppearanceRefresh(void) {
+    static BOOL pending = NO;
+    if (pending || !DKInstagramStyleEnabled()) return;
+    pending = YES;
+    // Apply after Douyin has propagated its new appearance to native pages.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        pending = NO;
+        if (!DKInstagramStyleEnabled()) return;
+        DKInstagramHomeFeedRefreshAppearance();
+        DKInstagramMessagesRefreshAppearance();
+        DKInstagramProfileRefresh();
+        DKInstagramDockRefresh();
+        [DKInsFindActiveTabBarController() setNeedsStatusBarAppearanceUpdate];
+    });
+}
+
 static void DKInsEnsureDockTraitObserver(UIView *refView) {
     if (@available(iOS 17.0, *)) {
         UIWindowScene *scene = refView.window.windowScene;
@@ -193,9 +209,7 @@ static void DKInsEnsureDockTraitObserver(UIView *refView) {
         [gInsDockObservedScenes addObject:scene];
         [scene registerForTraitChanges:@[ UITraitUserInterfaceStyle.class ]
                            withHandler:^(__unused UIWindowScene *changed, __unused UITraitCollection *previous) {
-            if (DKInstagramDockBackdropMode() == DKInsDockBackdropFollowSystem) {
-                DKInstagramDockRefresh();
-            }
+            DKInsSchedulePageAppearanceRefresh();
         }];
     }
 }
@@ -245,6 +259,17 @@ static BOOL DKInsDetectHostLightPage(AWENormalModeTabBar *bar) {
         return bar.traitCollection.userInterfaceStyle != UIUserInterfaceStyleDark;
     }
     return NO;
+}
+
+static void DKInsDockSyncAppearance(AWENormalModeTabBar *bar, BOOL animated) {
+    if (!bar || DKCommentFullPanelOnScreen()) return;
+    DKInsDockBackdropMode mode = DKInstagramDockBackdropMode();
+    // The backdrop preference controls tint only. Icons need to contrast with
+    // the displayed page even when the iOS and Douyin appearances differ.
+    BOOL noBackdrop = mode == DKInsDockBackdropAlwaysClear
+        || (mode == DKInsDockBackdropFollowSystem && !DKInsSystemIsDarkMode(bar));
+    [gInsDockView setLightAppearance:DKInsDetectHostLightPage(bar) animated:animated];
+    [gInsDockView setNoBackdrop:noBackdrop animated:animated];
 }
 
 @interface DKInsDockDisplayTarget : NSObject
@@ -652,9 +677,7 @@ static void DKInsDockSyncBar(AWENormalModeTabBar *bar) {
     if (!gInsDockView) {
         gInsDockView = [[DKInstagramDockView alloc] initWithFrame:bar.bounds];
         gInsDockView.onSystemAppearanceChange = ^{
-            if (DKInstagramDockBackdropMode() == DKInsDockBackdropFollowSystem) {
-                DKInstagramDockRefresh();
-            }
+            DKInsSchedulePageAppearanceRefresh();
         };
         gInsDockView.onSelectTab = ^(DKInsBottomTab tab) {
             if (tab != DKInsBottomTabReels && tab != DKInsBottomTabHome && gInsDockCompact) {
@@ -685,25 +708,8 @@ static void DKInsDockSyncBar(AWENormalModeTabBar *bar) {
     gInsDockView.dockScaleFactor = DKDockScaleFactor();
     gInsDockView.dockLengthFactor = DKDockLengthFactor();
     gInsDockView.dockHeightFactor = DKDockHeightFactor();
-    if (!DKCommentFullPanelOnScreen()) {
-        DKInsDockBackdropMode backdropMode = DKInstagramDockBackdropMode();
-        BOOL wantLight = DKInsDetectHostLightPage(bar);
-        BOOL wantNoBackdrop = NO;
-        if (backdropMode == DKInsDockBackdropAlwaysClear) {
-            wantNoBackdrop = YES;
-        } else if (backdropMode == DKInsDockBackdropFollowSystem) {
-            // 跟随系统：深色模式使用系统暗黑玻璃底色，浅色模式使用默认无底色清透液态玻璃。
-            if (DKInsSystemIsDarkMode(bar)) {
-                wantNoBackdrop = NO;
-                wantLight = NO;
-            } else {
-                wantNoBackdrop = YES;
-            }
-        }
-        [gInsDockView setLightAppearance:wantLight animated:NO];
-        [gInsDockView setNoBackdrop:wantNoBackdrop animated:NO];
-        [gInsDockView setSelectedTab:DKInsCurrentActiveBottomTab() animated:NO];
-    }
+    DKInsDockSyncAppearance(bar, NO);
+    if (!DKCommentFullPanelOnScreen()) [gInsDockView setSelectedTab:DKInsCurrentActiveBottomTab() animated:NO];
     DKInsSyncDirectDockPan(bar);
 
     // 关键修复：必须挂载在 UITabBarController.view 而非 bar.window，否则 DKTabBarControllerForView 返回 nil 导致非视频根页滑动与预接触失效！
@@ -771,9 +777,7 @@ void DKInstagramDockSyncSelection(void) {
     }
     if (!gInsDockView || !DKInstagramBottomDockActive()) return;
     [gInsDockView setSelectedTab:DKInsCurrentActiveBottomTab() animated:YES];
-    if (gInsDouyinBar) {
-        [gInsDockView setLightAppearance:DKInsDetectHostLightPage(gInsDouyinBar) animated:YES];
-    }
+    DKInsDockSyncAppearance(gInsDouyinBar, YES);
     DKInsDockSyncBadgeNow();
 }
 
@@ -1067,6 +1071,18 @@ static void DKInsDockSyncTransitionFallback(AWENormalModeTabBar *bar) {
 
 // 监听底栏控制器切页，保证任何原生跳转都会实时同步灰胶囊位置与角标。
 %hook AWENormalModeTabBarController
+
+- (void)awe_themeReload {
+    %orig;
+    if (self.viewIfLoaded.window) DKInsSchedulePageAppearanceRefresh();
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection *)previous {
+    %orig;
+    if (self.viewIfLoaded.window && previous.userInterfaceStyle != self.traitCollection.userInterfaceStyle) {
+        DKInsSchedulePageAppearanceRefresh();
+    }
+}
 
 - (void)setSelectedIndex:(NSUInteger)selectedIndex {
     %orig;

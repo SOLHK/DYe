@@ -526,9 +526,9 @@ static void DKInsProfSyncPageBackground(UIViewController *controller) {
     UIView *root = controller.viewIfLoaded;
     if (!root) return;
     BOOL dark = DKInsPageInterfaceStyle(root) == UIUserInterfaceStyleDark;
-    if (DKInstagramProfileUIActive() && dark) {
-        // Profile grids in AWERL are transparent and share this page surface.
-        DKInsProfSaveAndSetBg(root, DKInsPageBackground(YES));
+    if (DKInstagramProfileUIActive()) {
+        // The transparent works grid shares the same surface on either theme.
+        DKInsProfSaveAndSetBg(root, DKInsPageBackground(dark));
     } else {
         DKInsProfRestoreBg(root);
     }

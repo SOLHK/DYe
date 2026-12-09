@@ -10,6 +10,8 @@ NSArray<NSArray<NSString *> *> *DKChangelogEntries(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         entries = @[
+            @[ @"2.1.5",
+               @"• 修复抖音切回浅色模式后，INS 首页、消息和个人主页仍套用暗黑配色的问题。\n• 底栏图标按当前页面选择深浅，修复浅底上的白色图标。" ],
             @[ @"2.1.4",
                @"• 修复即时切换暗黑配色时，个人主页的头像、简介和按钮区域偶尔保留上一套配色的问题。" ],
             @[ @"2.1.3",

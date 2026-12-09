@@ -33,6 +33,7 @@ static BOOL DKInsSwitchFeedChannel(AWEFeedContainerViewController *feed,
                                    NSArray<NSString *> *referStrings,
                                    NSArray<NSString *> *fallbackTitles);
 static NSString *DKInsCurrentSelectedBottomTabID(void);
+static UIWindow *DKInsActiveKeyWindow(void);
 
 @interface UIView (DKInsNativeAppearance)
 - (long long)awe_currentThemeStyle;
@@ -40,7 +41,6 @@ static NSString *DKInsCurrentSelectedBottomTabID(void);
 @end
 
 UIUserInterfaceStyle DKInsPageInterfaceStyle(UIView *view) {
-    static UIView *appTheme;
     static long long lightStyle, darkStyle;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
@@ -54,16 +54,22 @@ UIUserInterfaceStyle DKInsPageInterfaceStyle(UIView *view) {
         [dark awe_preferDarkTheme];
         lightStyle = [light awe_currentThemeStyle];
         darkStyle = [dark awe_currentThemeStyle];
-        if (lightStyle != darkStyle) appTheme = [UIView new];
     });
-    if (appTheme) {
-        // The detached view has no feed or controller theme preference to inherit.
-        long long style = [appTheme awe_currentThemeStyle];
+    UIWindow *window = view.window ?: DKInsActiveKeyWindow();
+    // Read Douyin's current appearance from its attached root window. A detached
+    // view can miss subsequent theme reloads, and the feed subtree can prefer dark.
+    if (window.overrideUserInterfaceStyle != UIUserInterfaceStyleUnspecified) {
+        return window.overrideUserInterfaceStyle;
+    }
+    if (lightStyle != darkStyle && [window respondsToSelector:@selector(awe_currentThemeStyle)]) {
+        long long style = [window awe_currentThemeStyle];
         if (style == darkStyle) return UIUserInterfaceStyleDark;
         if (style == lightStyle) return UIUserInterfaceStyleLight;
     }
-    return view.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark
-        ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
+    UIUserInterfaceStyle style = window.traitCollection.userInterfaceStyle;
+    if (style == UIUserInterfaceStyleUnspecified) style = window.windowScene.traitCollection.userInterfaceStyle;
+    if (style == UIUserInterfaceStyleUnspecified && !window) style = view.traitCollection.userInterfaceStyle;
+    return style == UIUserInterfaceStyleDark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
 }
 
 @implementation DKInsAuthorSnapshot
