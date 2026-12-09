@@ -694,7 +694,49 @@ static void check_visible_settle_and_cadence_switch(void) {
     }
 }
 
+static void check_without_physics(void) {
+    for (int style = DKDockPhysicsStyleTikTok; style <= DKDockPhysicsStyleInstagram; style++) {
+        double results[2];
+        for (int rate = 60; rate <= 120; rate *= 2) {
+            DKDockMotion m;
+            DKDockMotionResetWithStyle(&m, (DKDockPhysicsStyle)style, 0);
+            CHECK(DKDockMotionSetPhysicsEnabled(&m, 0));
+            DKDockMotionBegin2D(&m, 0.0, -4.0, 5.0, 0.1, 0.9);
+            DKDockMotionInput2D(&m, 1.16, -80, -90, -1200, -1400, 0.1, 0.9, 1.0);
+            DKDockFrame f = DKDockMotionStep(&m, 1.0 / rate);
+            CHECK(f.progress == 1.0 && f.shellX == 0.0 && f.shellY == 0.0);
+            DKDockMotionInput(&m, 0.42, -30, -100, 0.5, 1.1);
+            f = DKDockMotionStep(&m, 1.0 / rate);
+            CHECK(f.progress == 0.42);
+            DKDockMotionRelease2D(&m, 1.0, 1500, -1700, 0);
+            for (int step = 0; step < rate; step++) {
+                double previous = f.progress;
+                f = DKDockMotionStep(&m, 1.0 / rate);
+                CHECK(f.progress >= previous && f.progress <= 1.0);
+                CHECK(f.strain == 0.0 && f.highlight == 0.0 && f.iconLagX == 0.0 && f.pillLagY == 0.0);
+            }
+            CHECK(f.settled && f.progress == 1.0);
+
+            DKDockMotionBegin(&m, f.progress, 5.0, 0.6);
+            DKDockMotionInput(&m, 0.68, 35, 450, 0.6, 2.0);
+            f = DKDockMotionStep(&m, 1.0 / rate);
+            DKDockMotionRelease(&m, 0.0, 1100, 0);
+            for (int step = 0; step < rate / 10; step++) {
+                double previous = f.progress;
+                f = DKDockMotionStep(&m, 1.0 / rate);
+                CHECK(f.progress <= previous && f.progress >= 0.0);
+            }
+            results[rate / 60 - 1] = f.progress;
+            f = DKDockMotionStep(&m, 0.25);
+            f = DKDockMotionStep(&m, 0.25);
+            CHECK(f.settled && f.progress == 0.0 && DKDockMotionSetPhysicsEnabled(&m, 1));
+        }
+        CHECK(fabs(results[0] - results[1]) < 1e-12);
+    }
+}
+
 int main(int argc, char **argv) {
+    check_without_physics();
     FILE *frames = argc > 1 ? fopen(argv[1], "w") : NULL;
     FILE *summary = argc > 2 ? fopen(argv[2], "w") : NULL;
     if ((argc > 1 && !frames) || (argc > 2 && !summary)) {

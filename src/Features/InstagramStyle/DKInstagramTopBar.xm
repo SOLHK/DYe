@@ -1465,6 +1465,7 @@ void DKInstagramStyleRefresh(void) {
     DKInteractionIconsRefresh();
     DKInstagramRightRailRefresh();
     DKInstagramAuthorOverlayRefresh();
+    DKInstagramShareSheetRefresh();
     DKInstagramHomeFeedRefresh();
     DKInstagramMessagesRefresh();
     DKInstagramProfileRefresh();

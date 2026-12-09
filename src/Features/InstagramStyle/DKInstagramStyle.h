@@ -183,6 +183,8 @@ CGFloat DKInstagramSceneHDRExposureForInteractionVC(UIViewController *interactio
 CGFloat DKInstagramCurrentGlobalHDRExposure(void);
 void DKInstagramRightRailRefresh(void);
 void DKInstagramAuthorOverlayRefresh(void);
+void DKInstagramAuthorPublishInfoRefresh(void);
+void DKInstagramShareSheetRefresh(void);
 void DKInstagramAuthorSyncLayoutForPage(UIViewController *page);
 void DKInstagramPlayerControlsRefresh(void);
 void DKInstagramHomeFeedRefresh(void);

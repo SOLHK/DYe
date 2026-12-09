@@ -2511,7 +2511,7 @@ static void DKGlassApplySiriaiMotion(CGFloat progress, BOOL exact, BOOL material
     CGFloat x = CGRectGetMinX(group), y = CGRectGetMinY(group);
     CGFloat camera = hasCamera ? CGRectGetWidth(gFeedCameraAtRest) : 0.0;
     CGFloat bottomLimit = CGRectGetMaxY(gDouyinBar.bounds) - y;
-    BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled();
+    BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled() || !DKDockPhysicsEnabled();
     DKSiriaiLiquidGeometry shape = DKSiriaiLiquidShape(
         width, height, camera, hasCamera ? kDKPlusKeyGap : 0.0, bottomLimit,
         progress, gSiriaiMaterialProgress, gDockMotion.frame.directionBlend,
@@ -2575,7 +2575,7 @@ static void DKGlassApplyFeedMotionExact(CGFloat progress, BOOL exact) {
     CGFloat x = CGRectGetMinX(gFeedCapsuleAtRest), y = CGRectGetMinY(gFeedCapsuleAtRest);
     CGFloat bottomLimit = gDouyinBar ? (CGRectGetMaxY(gDouyinBar.bounds) - y) : (height + 16.0);
     BOOL lightPage = gSiriaiFillLight || (gInkStyle == UIUserInterfaceStyleLight);
-    BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled();
+    BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled() || !DKDockPhysicsEnabled();
     DKTikTokLiquidOptics optics = {0};
     // 单一克制缩放过渡：去除叠层果冻挤压，贴合 Liquid Glass 干净顺滑的收放质感。
     double liveTension = reduceMotion ? 0.0
@@ -2708,21 +2708,18 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
                 gFeedBaseScaleX = capsuleScaleX;
                 gFeedBaseScaleY = capsuleScaleY;
                 gFeedCapsuleAtRest = capsuleFrame;
-                if (douyinBar.window && !gNativeCoverActive && DKDockPhysicsEnabled()) DKGlassPrepareFeedDisplayLink();
+                if (douyinBar.window && !gNativeCoverActive) DKGlassPrepareFeedDisplayLink();
                 gFeedHostAtRest = center;
                 gFeedCameraAtRest = available ? keyFrame : CGRectZero;
                 CGFloat accessory = available ? (plusGap * 0.78 + diameter * kDKFeedCompactHeight) : 0.0;
                 CGFloat minItemWidth = 44.0 * MIN(1.0, capsuleScaleX);
                 gFeedCompactCapsuleWidth = MIN(capsuleWidth, MAX(MIN(capsuleWidth, count * minItemWidth), group * kDKFeedCompactWidth - accessory));
-                if (!DKDockPhysicsEnabled()) {
-                    DKGlassPauseFeedDisplayLink();
+                if (DKDockMotionSetPhysicsEnabled(&gDockMotion, DKDockPhysicsEnabled())) {
+                    gFeedProgress = gDockMotion.frame.progress;
+                    gFeedOvertravel = 0.0;
                     DKGlassStopSiriaiBreath();
                     DKGlassClearTikTokOptics();
-                    gFeedFollowing = NO;
-                    gFeedCompact = NO;
-                    gFeedProgress = 0.0;
-                    if (gHostSide == DKTabBarCollapseSideSiriai) gSiriaiMaterialProgress = 0.0;
-                    DKDockMotionReset(&gDockMotion, gHostSide == DKTabBarCollapseSideSiriai, 0.0);
+                    if (!gDockMotion.frame.settled) DKGlassStartFeedDisplayLink();
                 }
                 if (gHostSide == DKTabBarCollapseSideSiriai) {
                     BOOL hideLine = DKPrefBool(DKKeySiriaiHideLine);
@@ -3386,6 +3383,7 @@ static void DKGlassFinishFeedMotion(void) {
     if (reduceMotion) DKDockMotionReset(&gDockMotion, siriai, goal);
     double presentationTime = link.targetTimestamp > link.timestamp
         ? link.targetTimestamp : link.timestamp + dt;
+    DKDockMotionSetPhysicsEnabled(&gDockMotion, DKDockPhysicsEnabled());
     DKDockFrame frame = DKDockMotionStepTimed(&gDockMotion, dt, presentationTime);
     double geometry = fmin(1.0, fmax(0.0, frame.progress));
     gFeedProgress = geometry;
@@ -3474,8 +3472,7 @@ static void DKGlassStartFeedDisplayLink(void) {
 }
 
 BOOL DKGlassTabBarFeedReady(void) {
-    return DKDockPhysicsEnabled()
-        && DKTabBarCollapseUsesFeedMotion(gHostSide)
+    return DKTabBarCollapseUsesFeedMotion(gHostSide)
         && gBar.window != nil
         && !gNativeCoverActive
         && CGRectGetWidth(gFeedCapsuleAtRest) > 0.0;
@@ -3530,6 +3527,7 @@ BOOL DKGlassTabBarBeginFeedDrag(CGPoint originInWindow, BOOL *caughtMotion) {
     gGripHeight = MAX(1.0, capInWin.size.height);
     gGripFraction = fmin(1.0, fmax(0.0, x));
     gGripFractionY = fmin(1.0, fmax(0.0, y));
+    DKDockMotionSetPhysicsEnabled(&gDockMotion, DKDockPhysicsEnabled());
     DKDockMotionBegin2D(&gDockMotion, progress, shellX, shellY, gGripFraction, gGripFractionY);
     gFeedProgress = MIN(1.0, MAX(0.0, progress));
     gGrabOvertravel = gFeedOvertravel = progress - gFeedProgress;
@@ -3578,7 +3576,7 @@ void DKGlassTabBarUpdateFeedDragMotion2D(CGFloat target, CGFloat rawTranslationX
     BOOL siriai = gHostSide == DKTabBarCollapseSideSiriai;
     target += gGrabOvertravel * exp(-MAX(0.0, fabs(rawTranslationY) - DKFeedDeadZone) / 8.0);
     CGFloat clamped = MAX(siriai ? -0.040 : -0.08, MIN(siriai ? 1.025 : 1.08, target));
-    if (UIAccessibilityIsReduceMotionEnabled()) clamped = MAX(0.0, MIN(1.0, clamped));
+    if (UIAccessibilityIsReduceMotionEnabled() || !DKDockPhysicsEnabled()) clamped = MAX(0.0, MIN(1.0, clamped));
     gFeedDragTarget = clamped;
     double gx = gGripFraction + (windowPoint.x - gGripWindowX) / MAX(1.0, gGripWidth);
     double gy = gGripFractionY + (windowPoint.y - gGripWindowY) / MAX(1.0, gGripHeight);
@@ -3593,6 +3591,7 @@ void DKGlassTabBarUpdateFeedDragMotion2D(CGFloat target, CGFloat rawTranslationX
 
 void DKGlassTabBarEndFeedDrag2D(BOOL compact, CGFloat velocityX, CGFloat velocityY, BOOL cancelReturn) {
     if (!gFeedFollowing) return;
+    DKDockMotionSetPhysicsEnabled(&gDockMotion, DKDockPhysicsEnabled());
     DKDockMotionRelease2D(&gDockMotion, compact ? 1.0 : 0.0, velocityX, velocityY, cancelReturn ? 1 : 0);
     DKGlassTabBarSetFeedCompact(compact, YES);
 }
@@ -3621,6 +3620,7 @@ void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated) {
                 && fabs(gSiriaiMaterialProgress - expectedMat) <= 1e-5))) {
         return;
     }
+    DKDockMotionSetPhysicsEnabled(&gDockMotion, DKDockPhysicsEnabled());
     if (!wasFollowing || gDockMotion.held) DKDockMotionRelease(&gDockMotion, goal, 0.0, 0);
     gFeedCompact = compact;
     gFeedFollowing = NO;

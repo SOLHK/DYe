@@ -140,7 +140,7 @@ static void DKTabIconSettingsCellApply(AWESettingsTableViewCell *cell) {
 
     DKSettingsRegister(DKKeyDockPhysicsDisabled, ^AWESettingItemModel *{
         AWESettingItemModel *item = DKMakeInvertedSwitch(DKKeyDockPhysicsDisabled, @"底栏物理引擎",
-            @"控制底部 Dock 栏的拖拽弹性、液态果冻形变与滑动收缩物理引擎（Instagram 风格与悬浮玻璃底栏均生效）。关闭后底栏立即归位并彻底停用物理引擎。");
+            @"控制底部 Dock 的拖拽弹性、液态形变和回弹。关闭后保留上滑收缩与下滑展开，适用于 Instagram 风格与悬浮玻璃底栏。");
         DKSettingsOnChange(item, refreshAllDocks);
         return item;
     });

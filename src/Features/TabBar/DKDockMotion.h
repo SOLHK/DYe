@@ -154,7 +154,7 @@ typedef struct {
     DKDockGripZone gripZone;
     DKDockPhysicsStyle style;
     DKDockPhase phase;
-    int settled;
+    int settled, physicsDisabled;
 } DKDockFrame;
 
 typedef struct { double x, v, a; } DKDockAxis;
@@ -398,12 +398,35 @@ static inline void DKDockMotionReset(DKDockMotion *m, int siriai, double progres
     DKDockMotionResetWithStyle(m, siriai ? DKDockPhysicsStyleSiriai : DKDockPhysicsStyleTikTok, progress);
 }
 
+// Changing the preference clears transient deformation while preserving the current gesture and endpoint.
+static inline int DKDockMotionSetPhysicsEnabled(DKDockMotion *m, int enabled) {
+    if (m->frame.physicsDisabled == !enabled) return 0;
+    int held = m->held;
+    double goal = DKDockLimit(m->macroGoal, 0.0, 1.0);
+    double position = m->frame.progress;
+    DKDockMotionResetWithStyle(m, m->style, position);
+    m->frame.physicsDisabled = !enabled;
+    m->held = held;
+    m->macroGoal = goal;
+    m->frame.settled = fabs(m->progress.x - goal) < 0.001;
+    m->frame.phase = held ? DKDockTracking : (m->frame.settled ? DKDockRest : DKDockRebounding);
+    return 1;
+}
+
 static inline void DKDockMotionBegin2D(DKDockMotion *m,
                                        double presentedProgress,
                                        double presentedShellX,
                                        double presentedShellY,
                                        double gripX01,
                                        double gripY01) {
+    if (m->frame.physicsDisabled) {
+        double position = isfinite(presentedProgress) ? presentedProgress : m->frame.progress;
+        DKDockMotionResetWithStyle(m, m->style, position);
+        m->frame.physicsDisabled = 1;
+        m->held = 1;
+        m->frame.phase = DKDockTracking;
+        return;
+    }
     int wasAtRest = m->frame.phase == DKDockRest;
     DKDockStyleParams sp = DKDockParamsForStyle(m->style);
     if (isfinite(presentedProgress))
@@ -478,6 +501,12 @@ static inline void DKDockMotionInput2D(DKDockMotion *m,
     if (!m->held || !isfinite(macroTarget) || !isfinite(translationY)) return;
     if (!isfinite(translationX)) translationX = 0.0;
     if (m->sampleTime > 0.0 && isfinite(sampleTimestamp) && sampleTimestamp < m->sampleTime) return;
+    if (m->frame.physicsDisabled) {
+        if (isfinite(sampleTimestamp)) m->sampleTime = sampleTimestamp;
+        m->macroGoal = DKDockLimit(macroTarget, 0.0, 1.0);
+        m->frame.settled = 0;
+        return;
+    }
 
     double deltaY = translationY - m->rawY;
     double deltaX = translationX - m->rawX;
@@ -606,6 +635,11 @@ static inline void DKDockMotionRelease2D(DKDockMotion *m, double endpoint,
                                          double velocityX, double velocityY, int cancelled) {
     m->held = 0;
     m->macroGoal = endpoint >= 0.5 ? 1.0 : 0.0;
+    if (m->frame.physicsDisabled) {
+        m->frame.phase = DKDockRebounding;
+        m->frame.settled = 0;
+        return;
+    }
     double speedY = isfinite(velocityY) ? DKDockLimit(velocityY, -2500.0, 2500.0) : m->fingerVelocity;
     double speedX = isfinite(velocityX) ? DKDockLimit(velocityX, -2800.0, 2800.0) : m->fingerVelocityX;
     if (cancelled) {
@@ -650,6 +684,14 @@ static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, 
     DKDockFrame *f = &m->frame;
     if (!isfinite(realDt) || realDt <= 0.0 || f->settled) return *f;
     double elapsed = fmin(realDt, 0.25);
+    if (m->frame.physicsDisabled) {
+        double p = m->held ? m->macroGoal : DKDockBlend(m->progress.x, m->macroGoal, elapsed, 0.055);
+        int reached = fabs(p - m->macroGoal) < 0.001;
+        f->progress = m->progress.x = reached ? m->macroGoal : p;
+        f->settled = reached;
+        f->phase = m->held ? DKDockTracking : (reached ? DKDockRest : DKDockRebounding);
+        return *f;
+    }
     int steps = (int)ceil(elapsed * 240.0 - 1e-10);
     if (steps < 1) steps = 1;
     double h = elapsed / steps;

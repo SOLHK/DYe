@@ -231,6 +231,7 @@ static NSString *const DKKeyProfilePublishTime = @"DYKillerProfileShowPublishTim
 static NSString *const DKKeyProfilePublishLocation = @"DYKillerProfileShowPublishLocation";
 // 播放页文案下方一行：具体发布时间（作品创建时间，按设备时区）与发布地区（作品城市代码与国家地区码，不含作者自选地点）。
 static NSString *const DKKeyPublishTimeEnabled = @"DYKillerShowPublishTime";
+static NSString *const DKKeyPublishInsPosition = @"DYKillerPublishInsPosition";
 static NSString *const DKKeyPublishLocationEnabled = @"DYKillerShowPublishLocation";
 // 国外地名解析用的 GeoNames 用户名；空串为未填写。两个网页入口只作行标识，不存值。
 static NSString *const DKKeyGeoNamesUsername = @"DYKillerGeoNamesUsername";

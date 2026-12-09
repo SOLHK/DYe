@@ -74,7 +74,9 @@ void DKInsQueryRepostState(UIViewController *interactionVC, BOOL *outActive, lon
 BOOL DKInsTriggerRepostAction(UIViewController *interactionVC);
 
 /// 从 AWEPlayInteractionViewController 读取当前作品真实作者/音乐/文案/关注状态数据。
+@class AWEAwemeModel;
 @interface DKInsAuthorSnapshot : NSObject
+@property (nonatomic, strong) AWEAwemeModel *model;
 @property (nonatomic, copy) NSString *awemeID;
 @property (nonatomic, copy) NSString *authorName;
 @property (nonatomic, copy) NSString *authorUID;

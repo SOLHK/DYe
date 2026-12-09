@@ -19,6 +19,7 @@
 //
 
 #import "DKPublishInfo.h"
+#import "DKInstagramStyle.h"
 #import "DKProfilePublishInfo.h"
 #import "DKPublishRegion.h"
 #import "DouyinHeaders.h"
@@ -31,6 +32,7 @@
 #import <math.h>
 
 static char kDKPublishStateKey;
+static char kDKInsPublishColorsKey;
 
 // 一段文字的配色：方案标识不变时沿用同一组颜色。
 @interface DKPublishPartColor : NSObject
@@ -165,6 +167,38 @@ static void DKAppendPart(NSMutableAttributedString *line, NSString *text, NSArra
 
 static void DKPublishInfoRefreshGeoname(NSString *geonameId);
 
+static NSString *DKPublishLocationText(AWEAwemeModel *model) {
+    return DKPublishRegionName(DKModelString(model, @selector(cityCode)), DKModelString(model, @selector(region)),
+                               DKModelString(model, @selector(ipAttribution)),
+                               [NSUserDefaults.standardUserDefaults stringForKey:DKKeyGeoNamesUsername],
+                               ^(NSString *geonameId) { DKPublishInfoRefreshGeoname(geonameId); DKProfilePublishInfoRefresh(); });
+}
+
+NSAttributedString *DKPublishInfoInsText(AWEAwemeModel *model, BOOL expanded,
+                                      UIFont *font, UIColor *color, CGFloat displayScale) {
+    if (!model || !DKInstagramAuthorOverlayActive() || !DKPublishInfoWanted()) return nil;
+    NSInteger position = DKPrefInteger(DKKeyPublishInsPosition);
+    if (position != 2 && (position == 1) != expanded) return nil;
+
+    NSString *time = DKPrefBool(DKKeyPublishTimeEnabled) ? DKPublishTimeText(DKCreateSeconds(model)) : nil;
+    NSString *location = DKPrefBool(DKKeyPublishLocationEnabled) ? DKPublishLocationText(model) : nil;
+    if (!time.length && !location.length) return nil;
+
+    DKPublishInfoState *colors = objc_getAssociatedObject(model, &kDKInsPublishColorsKey);
+    if (!colors) {
+        colors = [DKPublishInfoState new];
+        objc_setAssociatedObject(model, &kDKInsPublishColorsKey, colors, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    CGFloat scale = MAX(1.0, displayScale);
+    NSMutableAttributedString *line = [NSMutableAttributedString new];
+    if (time.length) DKAppendPart(line, time, DKPartColors(colors, NO), font, color, scale);
+    if (location.length) {
+        if (line.length) DKAppendPart(line, @"\n", nil, font, color, scale);
+        DKAppendPart(line, location, DKPartColors(colors, YES), font, color, scale);
+    }
+    return line;
+}
+
 // 本功能要写的一行；两项都没有本功能的内容时返回 nil，保持原生。
 static NSAttributedString *DKPublishLine(AWEPlayInteractionTimestampElement *element, DKPublishInfoState *state, UILabel *label) {
     AWEAwemeModel *model = state.model;
@@ -173,13 +207,7 @@ static NSAttributedString *DKPublishLine(AWEPlayInteractionTimestampElement *ele
     BOOL ownTime = time != nil;
     if (!time && state.nativeActive) time = DKNativeDateText(element, seconds);
 
-    NSString *location = nil;
-    if (DKPrefBool(DKKeyPublishLocationEnabled)) {
-        location = DKPublishRegionName(DKModelString(model, @selector(cityCode)), DKModelString(model, @selector(region)),
-                                       DKModelString(model, @selector(ipAttribution)),
-                                       [NSUserDefaults.standardUserDefaults stringForKey:DKKeyGeoNamesUsername],
-                                       ^(NSString *geonameId) { DKPublishInfoRefreshGeoname(geonameId); DKProfilePublishInfoRefresh(); });
-    }
+    NSString *location = DKPrefBool(DKKeyPublishLocationEnabled) ? DKPublishLocationText(model) : nil;
     BOOL ownLocation = location != nil;
     if (!location && state.nativeActive) location = DKNativeAttribution(model);
     if (!ownTime && !ownLocation) return nil;
@@ -322,6 +350,7 @@ static void DKPublishInfoRefreshGeoname(NSString *geonameId) {
         if ([DKModelString(model, @selector(cityCode)) isEqualToString:geonameId]) [element layoutElementView];
     }
     DKInfoAppearanceRefresh();
+    DKInstagramAuthorPublishInfoRefresh();
 }
 
 void DKPublishInfoRefresh(void) {
@@ -332,6 +361,7 @@ void DKPublishInfoRefresh(void) {
     // 先完成文字与原生显隐恢复，再重排左侧栈，使时间行的透明度 mask 与接管状态同步。
     for (AWEPlayInteractionTimestampElement *element in gDKPublishElements.allObjects) [element layoutElementView];
     DKInfoAppearanceRefresh();
+    DKInstagramAuthorPublishInfoRefresh();
 }
 
 #pragma mark - 诊断

@@ -2309,6 +2309,7 @@ static NSString *DKInsExtractURLString(id urlModel) {
 DKInsAuthorSnapshot *DKInsReadAuthorSnapshot(UIViewController *interactionVC) {
     DKInsAuthorSnapshot *snap = [DKInsAuthorSnapshot new];
     id model = DKInsModelForInteraction(interactionVC);
+    snap.model = model;
     snap.awemeID = DKInsSafeString(model, @"itemID") ?: [NSString stringWithFormat:@"%p", model ?: interactionVC];
 
     id author = DKInsSafeValue(model, @"author");

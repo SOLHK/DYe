@@ -63,8 +63,7 @@ static UIGestureRecognizer *gInsDirectPan = nil;
 static void DKInsDockSyncBar(AWENormalModeTabBar *bar);
 
 static BOOL DKInsDockMotionEnabled(void) {
-    return DKDockPhysicsEnabled()
-        && DKInstagramBottomDockActive()
+    return DKInstagramBottomDockActive()
         && DKTabBarCollapseUsesFeedMotion(DKTabBarCollapseCurrentSide());
 }
 
@@ -268,6 +267,7 @@ static void DKInsDockSyncAppearance(AWENormalModeTabBar *bar, BOOL animated) {
     double dt = DKDockFrameDelta(&gInsDockLastFrame, link.timestamp, link.targetTimestamp);
     double presentationTime = link.targetTimestamp > link.timestamp
         ? link.targetTimestamp : link.timestamp + dt;
+    DKDockMotionSetPhysicsEnabled(&gInsDockMotion, DKDockPhysicsEnabled());
     DKDockFrame frame = DKDockMotionStepTimed(&gInsDockMotion, dt, presentationTime);
     DKInsDockApplyFramePose(frame, NO);
     // 静止即停算（含持指静止态软暂停），零无效 CPU 消耗。
@@ -724,6 +724,10 @@ static void DKInsDockSyncBar(AWENormalModeTabBar *bar) {
         DKDockMotionResetWithStyle(&gInsDockMotion, wantStyle, gInsDockCompact ? 1.0 : 0.0);
         DKInsDockApplyFramePose(gInsDockMotion.frame, YES);
     }
+    if (DKDockMotionSetPhysicsEnabled(&gInsDockMotion, DKDockPhysicsEnabled())) {
+        DKInsDockApplyFramePose(gInsDockMotion.frame, YES);
+        if (!gInsDockMotion.frame.settled) DKInsDockStartDisplayLink();
+    }
 }
 
 #pragma mark - 对外接口实现（声明于 DKInstagramStyle.h）
@@ -823,6 +827,7 @@ BOOL DKInstagramDockBeginFeedDrag(CGPoint originInWindow, BOOL *caughtMotion) {
     double gx = 0.5, gy = 0.5;
     DKInsComputeGripInDock(originInWindow, &gx, &gy);
     gInsDockFollowing = YES;
+    DKDockMotionSetPhysicsEnabled(&gInsDockMotion, DKDockPhysicsEnabled());
     DKDockMotionBegin2D(&gInsDockMotion, p0, sx0, sy0, gx, gy);
     DKInsDockStartDisplayLink();
     return YES;
@@ -840,7 +845,7 @@ void DKInstagramDockUpdateFeedDragMotion(CGFloat target, CGFloat translationY, C
 void DKInstagramDockUpdateFeedDragMotion2D(CGFloat target, CGFloat translationX, CGFloat translationY,
                                            CGFloat velocityX, CGFloat velocityY,
                                            CGPoint windowPoint, NSTimeInterval timestamp) {
-    if (!DKDockPhysicsEnabled() || !gInsDockFollowing || !DKInstagramBottomDockActive() || gInsDockNativeCover) return;
+    if (!gInsDockFollowing || !DKInstagramDockFeedReady()) return;
     double gx = 0.5, gy = 0.5;
     DKInsComputeGripInDock(windowPoint, &gx, &gy);
     DKDockMotionInput2D(&gInsDockMotion, target, translationX, translationY,
@@ -859,6 +864,7 @@ void DKInstagramDockEndFeedDrag2D(BOOL compact, CGFloat velocityX, CGFloat veloc
         DKInsDockApplyFramePose(gInsDockMotion.frame, YES);
         return;
     }
+    DKDockMotionSetPhysicsEnabled(&gInsDockMotion, DKDockPhysicsEnabled());
     DKDockMotionRelease2D(&gInsDockMotion, endpoint, velocityX, velocityY, cancelReturn ? 1 : 0);
     DKInsDockStartDisplayLink();
 }
@@ -878,6 +884,7 @@ void DKInstagramDockSetCompact(BOOL compact, BOOL animated) {
         DKInsDockApplyFramePose(gInsDockMotion.frame, YES);
         return;
     }
+    DKDockMotionSetPhysicsEnabled(&gInsDockMotion, DKDockPhysicsEnabled());
     DKDockMotionRelease2D(&gInsDockMotion, endpoint, 0.0, 0.0, 0);
     DKInsDockStartDisplayLink();
 }

@@ -66,6 +66,11 @@ static void DKRegisterPartColors(BOOL location) {
             @"根据抖音返回的地区信息显示发布地区，国内尽量显示省市，国外显示可解析的国家与地区。精度以数据为准，网络属地可能与实际所在位置不同。"),
             ^{ DKPublishInfoRefresh(); });
     });
+    DKSettingsRegister(DKKeyPublishInsPosition, ^AWESettingItemModel *{
+        return DKPublishRefreshing(DKMakeChoice(DKKeyPublishInsPosition, @"Ins 风格显示位置",
+            @[ @"播放页头像昵称旁", @"展开文案头像昵称旁", @"两处均显示" ]),
+            @"按所选位置在作者昵称右侧显示已开启的发布时间和发布地区，适用于视频和图文。");
+    });
     DKRegisterPartColors(NO);
     DKRegisterPartColors(YES);
     DKSettingsRegister(DKKeyGeoNamesUsername, ^AWESettingItemModel *{

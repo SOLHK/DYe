@@ -61,6 +61,7 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
     UIImageView *_avatarImageView;
     UIButton *_nameButton;
     UILabel *_nameLabel;
+    UILabel *_publishInfoLabel;
     UIButton *_followButton;
 
     UIButton *_musicButton;
@@ -124,6 +125,13 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
         _nameLabel.userInteractionEnabled = NO;
         DKInsApplyTextShadow(_nameLabel.layer, 0.42f);
         [_nameButton addSubview:_nameLabel];
+
+        _publishInfoLabel = [UILabel new];
+        _publishInfoLabel.numberOfLines = 2;
+        _publishInfoLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        _publishInfoLabel.userInteractionEnabled = NO;
+        _publishInfoLabel.hidden = YES;
+        [self addSubview:_publishInfoLabel];
 
         // 3. 关注 / 已关注 按钮（1:1 复刻图六细边透明圆角描边按钮）
         _followButton = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -468,6 +476,17 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
     return ceil(y);
 }
 
+- (void)setPublishInfoText:(NSAttributedString *)text {
+    if (_publishInfoLabel.attributedText == text || [_publishInfoLabel.attributedText isEqualToAttributedString:text]) return;
+    _publishInfoLabel.attributedText = text;
+    _publishInfoLabel.hidden = text.length == 0;
+    [self setNeedsLayout];
+}
+
+- (NSAttributedString *)publishInfoText {
+    return _publishInfoLabel.attributedText;
+}
+
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat w = CGRectGetWidth(self.bounds);
@@ -485,13 +504,22 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
     }
     CGFloat nameX = CGRectGetMaxX(_avatarButton.frame) + 9.0;
     CGFloat availNameW = MAX(40.0, w - nameX - (followW > 0.0 ? (followW + 10.0) : 0.0));
+    CGFloat infoW = 0.0;
+    if (self.publishInfoText.length && availNameW >= 92.0) {
+        CGFloat desiredW = ceil([_publishInfoLabel sizeThatFits:CGSizeMake(CGFLOAT_MAX, 34.0)].width);
+        infoW = MIN(desiredW, availNameW - 52.0);
+        availNameW -= infoW + 8.0;
+    }
     CGSize nameSize = [_nameLabel sizeThatFits:CGSizeMake(availNameW, 24.0)];
     CGFloat nameW = MIN(availNameW, ceil(nameSize.width));
     _nameButton.frame = CGRectMake(nameX, (kDKInsAvatarSize - 24.0) * 0.5, nameW, 24.0);
     _nameLabel.frame = _nameButton.bounds;
+    _publishInfoLabel.hidden = infoW <= 0.0;
+    _publishInfoLabel.frame = CGRectMake(CGRectGetMaxX(_nameButton.frame) + 8.0,
+                                         CGRectGetMidY(_nameButton.frame) - 15.0, infoW, 30.0);
 
     if (!_followButton.isHidden) {
-        _followButton.frame = CGRectMake(CGRectGetMaxX(_nameButton.frame) + 8.0,
+        _followButton.frame = CGRectMake(CGRectGetMaxX(_nameButton.frame) + (infoW > 0.0 ? infoW + 8.0 : 0.0) + 8.0,
                                          (kDKInsAvatarSize - followH) * 0.5,
                                          followW, followH);
     }

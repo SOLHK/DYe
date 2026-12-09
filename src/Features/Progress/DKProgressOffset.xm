@@ -107,7 +107,6 @@ static void DKProgressOffsetNotifySyncObservers(UIViewController *page) {
 @property (nonatomic) CGFloat progressHeight;
 @property (nonatomic) CGFloat upperBottom;
 @property (nonatomic) CGFloat nativeUpperBottom;
-@property (nonatomic) CGFloat authorTargetBottom;
 @end
 @implementation DKProgressDockRecord
 @end
@@ -222,6 +221,10 @@ static CGFloat DKProgressDockTop(AWEPlayInteractionViewController *page, DKDockV
                                  CGRectGetMinY(cell.bounds), CGRectGetMinY(root.bounds));
 }
 
+static BOOL DKProgressDockInsMasksLeftStack(UIView *left) {
+    return left.layer.mask && CGRectIsEmpty(left.layer.mask.bounds) && (DKPrefInteger(DKKeyFeedStyleMode) == 1 && !DKPrefBool(DKKeyInsAuthorOverlay));
+}
+
 static BOOL DKProgressDockCommitTrack(UIView *container, CGFloat lift) {
     AWEFeedProgressSlider *slider = DKProgressOffsetSliderIn(container);
     AWEDProgressCoreContainer *core = DKProgressOffsetCore(slider);
@@ -329,7 +332,6 @@ static void DKProgressOffsetClearDock(DKProgressDockRecord *record, UIView *root
     record.progressHeight = 0;
     record.upperBottom = NAN;
     record.nativeUpperBottom = NAN;
-    record.authorTargetBottom = NAN;
     record.dirtyLanes = DKFeedDockLaneAll;
     record.hasMeasuredGeometry = NO;
     record.prewarmed = NO;
@@ -461,6 +463,7 @@ static void DKProgressOffsetSyncDock(UIView *root, BOOL entering, BOOL pagingSet
     record.trackingProgressGesture = NO;
     UIView *related = [page respondsToSelector:@selector(bottomContainerView)] ? page.bottomContainerView : nil;
     UIView *left = [page respondsToSelector:@selector(leftContainerView)] ? page.leftContainerView : nil;
+    if (DKProgressDockInsMasksLeftStack(left)) left = nil;
     UIView *right = [page respondsToSelector:@selector(rightContainerView)] ? page.rightContainerView : nil;
     if (!record.text) record.text = [DKFeedDockTextLayout new];
     BOOL motionBusy = DKGlassTabBarFeedMotionBusy() || (!pagingSettled && (record.table.dragging || record.table.decelerating));
@@ -580,22 +583,14 @@ static void DKProgressOffsetSyncDock(UIView *root, BOOL entering, BOOL pagingSet
     }
     CGFloat textLift = isfinite(upper) ? upper - target : 0;
     record.upperBottom = record.text.contentBottom - textLift;
-    record.authorTargetBottom = target;
     [record.text applyWithLift:textLift];
     DKProgressOffsetNotifySyncObservers(page);
     if (page.isDisplaying) DKProgressDockSample(record);
 }
 
-BOOL DKProgressOffsetAuthorTargetBottomForPage(UIViewController *page, CGFloat *outBottom) {
-    if (outBottom) *outBottom = NAN;
-    UIView *root = page.viewIfLoaded;
-    if (!root) return NO;
-    DKProgressDockRecord *record = objc_getAssociatedObject(root, &kDKProgressDockRecordKey);
-    if (!record || !record.managed || !isfinite(record.authorTargetBottom)) return NO;
-    NSString *workID = DKProgressDockItemID((AWEPlayInteractionViewController *)page);
-    if (workID.length && ![record.itemID isEqualToString:workID]) return NO;
-    if (outBottom) *outBottom = record.authorTargetBottom;
-    return YES;
+CGFloat DKProgressOffsetAuthorDockTopForPage(UIViewController *page) {
+    DKDockViewport viewport = {};
+    return DKProgressDockTop((AWEPlayInteractionViewController *)page, &viewport);
 }
 
 static BOOL DKProgressOffsetRootActiveOnScreen(UIView *root, DKProgressDockRecord *record) {
@@ -681,6 +676,7 @@ NSUInteger DKProgressOffsetPrewarmIdleNow(NSUInteger maxCount) {
         AWEPlayInteractionViewController *page = record.page;
         UIView *related = [page respondsToSelector:@selector(bottomContainerView)] ? page.bottomContainerView : nil;
         UIView *left = [page respondsToSelector:@selector(leftContainerView)] ? page.leftContainerView : nil;
+        if (DKProgressDockInsMasksLeftStack(left)) left = nil;
         UIView *right = [page respondsToSelector:@selector(rightContainerView)] ? page.rightContainerView : nil;
         if (!related && !left && !right) continue;
         NSString *itemID = DKProgressDockItemID(page);
@@ -828,6 +824,7 @@ void DKProgressOffsetStackDidLayout(UIView *stack) {
     BOOL interaction = [page respondsToSelector:@selector(rightContainerView)] && page.rightContainerView == stack;
     BOOL related = [page respondsToSelector:@selector(bottomContainerView)] && page.bottomContainerView == stack;
     if (!info && !interaction && !related) return;
+    if (info && DKProgressDockInsMasksLeftStack(stack)) return;
     DKProgressDockRecord *record = DKProgressDockRegister(page);
     DKFeedDockLaneMask laneBit = related ? DKFeedDockLaneRelated : (info ? DKFeedDockLaneLeft : DKFeedDockLaneRight);
     record.dirtyLanes = (DKFeedDockLaneMask)(record.dirtyLanes | laneBit);
@@ -1369,3 +1366,4 @@ NSString *DKProgressOffsetStatus(void) {
             @"整体上移图文作品底部的图片指示器，点按与拖动切换图片随之移动；左下昵称文案与右侧互动区不跟随。");
     });
 }
+

@@ -530,6 +530,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                 DKSection(@"显示内容", @[
                     DKRow(DKKeyPublishTimeEnabled, @"ic_clock_outlined_20"),
                     DKRow(DKKeyPublishLocationEnabled, @"ic_location_outlined_20"),
+                        DKRow(DKKeyPublishInsPosition, @"ic_clock_outlined_20"),
                 ]),
                 DKSectionWithFooter(@"主页作品", @"主页三列封面在点赞上方显示时间与地区；双列卡片把时间与地区并成两行，与点赞数同一行。", @[
                     DKRow(DKKeyProfilePublishTime, @"ic_clock_outlined_20"),
@@ -882,6 +883,7 @@ NSArray<NSString *> *DKSettingsLayoutRequiresAny(NSString *key) {
         requires = @{
             DKKeyGlassTabBarCollapse: @[ DKKeyGlassTabBar, DKKeyFeedStyleMode ],
             DKKeyPublishTextColors: @[ DKKeyPublishTimeEnabled, DKKeyPublishLocationEnabled ],
+            DKKeyPublishInsPosition: @[ DKKeyPublishTimeEnabled, DKKeyPublishLocationEnabled ],
             DKKeyGeoNamesUsername: @[ DKKeyPublishLocationEnabled, DKKeyProfilePublishLocation ],
         };
     });
@@ -966,6 +968,7 @@ NSArray<DKSettingsBlocker *> *DKSettingsLayoutBlockers(NSString *key) {
             DKKeyDanmakuFixedColor: @[ DKBlockNotEqual(DKKeyDanmakuColorMode, 0, @"当前颜色模式不是「固定颜色」") ],
             DKKeyDanmakuHexColor: @[ DKBlockNotEqual(DKKeyDanmakuColorMode, 0, @"当前颜色模式不是「固定颜色」") ],
             DKKeyDanmakuGradientColors: @[ DKBlockNotEqual(DKKeyDanmakuColorMode, 4, @"当前颜色模式不是「自定义渐变」") ],
+            DKKeyPublishInsPosition: @[ DKBlockNotEqual(DKKeyFeedStyleMode, 1, @"请先开启 Instagram 风格") ],
             DKKeyPublishTimeFixedColor: @[ DKBlockNotEqual(DKKeyPublishTimeColorMode, 0, @"当前颜色模式不是「固定颜色」") ],
             DKKeyPublishTimeHexColor: @[ DKBlockNotEqual(DKKeyPublishTimeColorMode, 0, @"当前颜色模式不是「固定颜色」") ],
             DKKeyPublishTimeGradientColors: @[ DKBlockNotEqual(DKKeyPublishTimeColorMode, 4, @"当前颜色模式不是「自定义渐变」") ],

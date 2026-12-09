@@ -16,6 +16,7 @@
 
 @interface DKInstagramAuthorView : UIView
 
+@property (nonatomic, copy) NSAttributedString *publishInfoText;
 @property (nonatomic, copy) void (^onTapAuthor)(void);
 @property (nonatomic, copy) void (^onTapFollow)(BOOL currentlyFollowed);
 @property (nonatomic, copy) void (^onTapMusic)(void);

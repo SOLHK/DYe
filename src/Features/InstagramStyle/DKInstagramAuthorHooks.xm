@@ -17,6 +17,7 @@
 #import "DKCommentHeaderClean.h"
 #import "DKInstagramAuthorView.h"
 #import "DKInstagramCommentCaptionHeaderView.h"
+#import "DKPublishInfo.h"
 #import "DKInstagramRuntimeBridge.h"
 #import "DKProgressDockGeometry.h"
 #import "DKProgressOffset.h"
@@ -36,7 +37,6 @@ static NSString *const kDKInsRelatedOwner = @"ins.related";
 static NSString *const kDKInsLeftStackOpacityHoldKey = @"DYe.insAuthorLeftHold";
 static NSString *const kDKInsRelatedOpacityHoldKey = @"DYe.insRelatedHold";
 static char kDKInsAuthorViewKey;
-static char kDKInsAuthorBaseBottomKey;
 static char kDKInsAuthorProgressAnchorKey;
 static char kDKInsLeftStackOwnerVCKey;
 static char kDKInsLeftStackMaskKey;
@@ -578,6 +578,41 @@ static NSString *DKInsCommentVCAwemeID(UIViewController *commentVC) {
     return nil;
 }
 
+static NSMapTable<UIView *, AWEAwemeModel *> *gInsPublishRows;
+
+static void DKInsApplyPublishRow(UIView *row, AWEAwemeModel *model) {
+    BOOL expanded = [row isKindOfClass:DKInstagramCommentCaptionHeaderView.class];
+    DKInstagramCommentCaptionHeaderView *header = expanded ? (DKInstagramCommentCaptionHeaderView *)row : nil;
+    UIColor *ink = header.lightAppearance ? [UIColor colorWithWhite:0.17 alpha:0.80]
+                                         : [UIColor colorWithWhite:1.0 alpha:0.84];
+    static UIFont *font;
+    if (!font) font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightMedium];
+    NSAttributedString *text = DKPublishInfoInsText(model, expanded, font, ink, row.traitCollection.displayScale);
+    if (header) header.publishInfoText = text;
+    else ((DKInstagramAuthorView *)row).publishInfoText = text;
+}
+
+static void DKInsBindPublishRow(UIView *row, AWEAwemeModel *model) {
+    if (!gInsPublishRows) gInsPublishRows = [NSMapTable weakToStrongObjectsMapTable];
+    if (model) [gInsPublishRows setObject:model forKey:row];
+    else [gInsPublishRows removeObjectForKey:row];
+    DKInsApplyPublishRow(row, model);
+}
+
+void DKInstagramAuthorPublishInfoRefresh(void) {
+    for (UIView *row in gInsPublishRows.keyEnumerator.allObjects) {
+        DKInsApplyPublishRow(row, [gInsPublishRows objectForKey:row]);
+    }
+}
+
+static void DKInsBindFallbackPublishRow(UIView *view, AWEAwemeModel *model) {
+    if ([view isKindOfClass:DKInstagramCommentCaptionHeaderView.class]) {
+        DKInsBindPublishRow(view, model);
+        return;
+    }
+    for (UIView *child in view.subviews) DKInsBindFallbackPublishRow(child, model);
+}
+
 static void DKInsSyncCommentCaptionHeader(UIViewController *commentVC) {
     if (!commentVC || !commentVC.isViewLoaded || !DKInstagramAuthorOverlayActive()) return;
 
@@ -656,6 +691,7 @@ static void DKInsSyncCommentCaptionHeader(UIViewController *commentVC) {
     }
 
     header.lightAppearance = DKInsCommentPanelUsesLightAppearance(commentVC.view, scroll);
+    DKInsBindPublishRow(header, session.snapshot.model);
     header.showFollowButton = DKInstagramShowsFollowButton();
     if (header.superview != scroll) {
         [scroll addSubview:header];
@@ -682,6 +718,7 @@ static void DKInsSyncCommentCaptionHeader(UIViewController *commentVC) {
             UIScrollView *s = weakS;
             if (cvc && h && h.superview) {
                 h.lightAppearance = DKInsCommentPanelUsesLightAppearance(cvc.viewIfLoaded, s);
+                DKInsApplyPublishRow(h, [gInsPublishRows objectForKey:h]);
             }
         });
     }
@@ -706,7 +743,7 @@ static void DKInsOpenExpandedCaptionWithComments(AWEPlayInteractionViewControlle
         gInsPendingCommentSession = nil;
         UIWindow *win = vc.viewIfLoaded.window;
         __weak AWEPlayInteractionViewController *weakVC = vc;
-        [DKInstagramCommentCaptionHeaderView presentFallbackSheetInWindow:win
+        UIView *overlay = [DKInstagramCommentCaptionHeaderView presentFallbackSheetInWindow:win
                                                                authorName:snap.authorName
                                                               avatarImage:snap.liveAvatarImage
                                                                 avatarURL:snap.avatarURL
@@ -722,6 +759,7 @@ static void DKInsOpenExpandedCaptionWithComments(AWEPlayInteractionViewControlle
             AWEPlayInteractionViewController *sVC = weakVC;
             if (sVC) DKInsTriggerFollowToggle(sVC, currentlyFollowed);
         }];
+        DKInsBindFallbackPublishRow(overlay, snap.model);
         return;
     }
 
@@ -733,7 +771,7 @@ static void DKInsOpenExpandedCaptionWithComments(AWEPlayInteractionViewControlle
             AWEPlayInteractionViewController *sVC = weakVC;
             UIWindow *win = sVC.viewIfLoaded.window;
             if (!sVC || !win) return;
-            [DKInstagramCommentCaptionHeaderView presentFallbackSheetInWindow:win
+            UIView *overlay = [DKInstagramCommentCaptionHeaderView presentFallbackSheetInWindow:win
                                                                    authorName:snap.authorName
                                                                   avatarImage:snap.liveAvatarImage
                                                                     avatarURL:snap.avatarURL
@@ -749,6 +787,7 @@ static void DKInsOpenExpandedCaptionWithComments(AWEPlayInteractionViewControlle
                 AWEPlayInteractionViewController *inner = weakVC;
                 if (inner) DKInsTriggerFollowToggle(inner, currentlyFollowed);
             }];
+            DKInsBindFallbackPublishRow(overlay, snap.model);
         }
     });
 }
@@ -935,32 +974,6 @@ static void DKInsSyncCardHostVisibility(AWEPlayInteractionViewController *vc,
 static void DKInsLayoutAuthorView(AWEPlayInteractionViewController *vc,
                                   DKInstagramAuthorView *card);
 
-// 2.0.7：同层原生进度条（AWEDPlayerProgressContainerView → AWEFeedProgressSlider）在 root 坐标下的实际顶边。
-// 作者卡与进度条是同一个 root 的兄弟视图，frame 已含各自的 Dock 平移，可以直接做几何对账。
-static BOOL DKInsProgressTopInRoot(UIView *root, CGFloat *topOut) {
-    static Class containerCls;
-    static Class sliderCls;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        containerCls = NSClassFromString(@"AWEDPlayerProgressContainerView");
-        sliderCls = NSClassFromString(@"AWEFeedProgressSlider");
-    });
-    if (!root || !containerCls || !sliderCls) return NO;
-    CGFloat h = CGRectGetHeight(root.bounds);
-    for (UIView *sub in root.subviews) {
-        if (![sub isKindOfClass:containerCls] || sub.hidden || sub.alpha < 0.01) continue;
-        for (UIView *slider in sub.subviews) {
-            if (![slider isKindOfClass:sliderCls] || slider.hidden || DKAdjustLayoutAlpha(slider) < 0.01 || CGRectGetWidth(slider.bounds) < 40.0) continue;
-            CGRect r = [slider convertRect:slider.bounds toView:root];
-            CGFloat top = CGRectGetMinY(r);
-            if (!isfinite(top) || top < h * 0.45 || top > h + 40.0) return NO;
-            if (topOut) *topOut = top;
-            return YES;
-        }
-    }
-    return NO;
-}
-
 static void DKInsLayoutAuthorView(AWEPlayInteractionViewController *vc,
                                   DKInstagramAuthorView *card) {
     if (!vc || !vc.isViewLoaded || !card) return;
@@ -983,71 +996,39 @@ static void DKInsLayoutAuthorView(AWEPlayInteractionViewController *vc,
     }
     CGFloat maxW = floor(MAX(180.0, rightEdge - leftX));
 
-    // 底部对齐策略（全程亚像素连续，零 floor(y) 1pt 台阶抖动）：
-    // 1. 若用户开启底部相关搜索栏且该栏存在可见内容，精确贴合其可视顶边上方 8pt；
-    // 2. 否则直接对齐 DKProgressOffset 的对称间距基准（progressTop - 8pt），
-    //    与进度条、右侧互动栏消费同一帧 GPU transform 平移，整体丝滑如一；
-    // 3. 非首页详情流未接入 DKProgressOffset 时回落到左栈底边或安全区。
-    CGFloat bottomY = h - 18.0;
+    // 固定为 Dock 上方两段间距和一条轨道的预算，不读取滑块起播状态。
     CGFloat targetBottom = NAN;
-    CGFloat progressTop = NAN;
+    CGFloat dockTop = DKProgressOffsetAuthorDockTopForPage(vc);
+    if (isfinite(dockTop)) targetBottom = dockTop - 2.0 * DKProgressDockGap - 3.0;
     if (DKInstagramShowsRelatedBar() && bottomStack && DKInsStackHasVisibleContent(bottomStack)) {
-        CGRect botRest = DKAdjustLayoutFrame(bottomStack);
-        CGFloat botVisMinY = CGRectGetMinY(botRest) + DKAdjustDockTranslation(bottomStack);
-        if (botVisMinY > h * 0.4) targetBottom = botVisMinY - (CGFloat)DKProgressDockGap;
+        CGFloat relatedTop = CGRectGetMinY(DKAdjustLayoutFrame(bottomStack)) + DKAdjustDockTranslation(bottomStack);
+        if (relatedTop > h * 0.4) {
+            CGFloat relatedBottom = relatedTop - DKProgressDockGap;
+            targetBottom = isfinite(targetBottom) ? MIN(targetBottom, relatedBottom) : relatedBottom;
+        }
     }
-    if (!isfinite(targetBottom)) DKProgressOffsetAuthorTargetBottomForPage(vc, &targetBottom);
-    NSValue *previousAnchor = objc_getAssociatedObject(card, &kDKInsAuthorProgressAnchorKey);
-    CGPoint anchor = previousAnchor ? previousAnchor.CGPointValue : CGPointZero;
+    NSValue *last = objc_getAssociatedObject(card, &kDKInsAuthorProgressAnchorKey);
+    CGPoint anchor = last.CGPointValue;
     if (targetBottom > h * 0.35 && targetBottom <= h + 40.0) {
-        bottomY = targetBottom;
-        if (!previousAnchor || fabs(anchor.y - targetBottom) > 0.005 || anchor.x != h) {
+        if (!last || anchor.x != h || fabs(anchor.y - targetBottom) > 0.001) {
             objc_setAssociatedObject(card, &kDKInsAuthorProgressAnchorKey,
                                      [NSValue valueWithCGPoint:CGPointMake(h, targetBottom)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-    } else if (previousAnchor && fabs(anchor.x - h) < 2.0) {
-        // Keep this card anchored during an incomplete native layout pass.
-        bottomY = anchor.y;
-    } else if (DKInsProgressTopInRoot(root, &progressTop)) {
-        bottomY = progressTop - (CGFloat)DKProgressDockGap;
-    } else if (leftStack && !leftStack.isHidden && CGRectGetHeight(leftStack.bounds) > 4.0) {
-        CGRect leftRest = DKAdjustLayoutFrame(leftStack);
-        CGFloat leftVisMaxY = CGRectGetMaxY(leftRest) + DKAdjustDockTranslation(leftStack);
-        if (leftVisMaxY > h * 0.35 && leftVisMaxY <= h + 40.0) {
-            bottomY = leftVisMaxY;
-        }
-    } else if (root.window && h >= CGRectGetHeight(root.window.bounds) - 2.0) {
-        CGFloat safeBot = root.safeAreaInsets.bottom;
-        if (safeBot < 1.0) safeBot = root.window.safeAreaInsets.bottom;
-        bottomY = h - safeBot - 78.0;
-    }
-
-    CGFloat cardH = ceil([card preferredHeightForWidth:maxW]);
-    CGFloat clampedBottom = MAX(120.0 + cardH, bottomY);
-
-    NSNumber *baseBottomNum = objc_getAssociatedObject(card, &kDKInsAuthorBaseBottomKey);
-    CGRect restFrame = DKAdjustLayoutFrame(card);
-    BOOL sizeChanged = (!baseBottomNum
-                        || fabs(CGRectGetWidth(restFrame) - maxW) > 0.5
-                        || fabs(CGRectGetHeight(restFrame) - cardH) > 0.5
-                        || fabs(CGRectGetMinX(restFrame) - leftX) > 0.5);
-
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    DKInsSyncCardHostVisibility(vc, card, leftStack);
-    if (sizeChanged) {
-        DKAdjustSetDockTranslation(card, 0.0);
-        CGRect targetFrame = CGRectMake(leftX, clampedBottom - cardH, maxW, cardH);
-        card.frame = targetFrame;
-        objc_setAssociatedObject(card, &kDKInsAuthorBaseBottomKey, @(clampedBottom), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if (last && fabs(anchor.x - h) < 2.0) {
+        targetBottom = anchor.y;
     } else {
-        // 交互过程与稳态均使用纯 GPU 亚像素 transform 平移，永不触发 layoutSubviews 文本闪烁或松手跳变！
-        CGFloat baseBottom = baseBottomNum.doubleValue;
-        CGFloat deltaY = clampedBottom - baseBottom;
-        DKAdjustSetDockTranslation(card, fabs(deltaY) < 0.001 ? 0.0 : deltaY);
+        BOOL fillsWindow = root.window && h >= CGRectGetHeight(root.window.bounds) - 2.0;
+        targetBottom = h - (fillsWindow ? MAX(root.safeAreaInsets.bottom, root.window.safeAreaInsets.bottom) + 78.0 : 18.0);
     }
 
-    [CATransaction commit];
+    CGFloat scale = MAX(1.0, root.traitCollection.displayScale);
+    CGFloat cardH = ceil([card preferredHeightForWidth:maxW]);
+    CGFloat bottom = floor(MAX(120.0 + cardH, targetBottom) * scale) / scale;
+    CGRect targetFrame = CGRectMake(leftX, bottom - cardH, maxW, cardH);
+    [UIView performWithoutAnimation:^{
+        DKInsSyncCardHostVisibility(vc, card, leftStack);
+        if (!CGRectEqualToRect(card.frame, targetFrame)) card.frame = targetFrame;
+    }];
 }
 
 void DKInstagramAuthorSyncLayoutForPage(UIViewController *page) {
@@ -1070,6 +1051,7 @@ static void DKInsPopulateAuthorView(AWEPlayInteractionViewController *vc, DKInst
                   isSelfAuthor:snap.isSelfAuthor
                     musicTitle:nil
                    captionText:snap.captionText];
+    DKInsBindPublishRow(card, snap.model);
 }
 
 static void DKInsSyncAuthorOverlay(AWEPlayInteractionViewController *vc, BOOL reloadData) {
@@ -1274,8 +1256,6 @@ static void DKInsPreMaskStacksBeforeHostUpdate(AWEPlayInteractionViewController 
 - (void)setModel:(id)model {
     DKInsPreMaskStacksBeforeHostUpdate(self);
     %orig;
-    UIView *card = objc_getAssociatedObject(self, &kDKInsAuthorViewKey);
-    if (card) objc_setAssociatedObject(card, &kDKInsAuthorProgressAnchorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     DKInsSyncAuthorOverlay(self, YES);
 }
 

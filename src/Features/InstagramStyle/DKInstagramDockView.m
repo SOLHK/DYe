@@ -1017,7 +1017,7 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     // 1. 平滑交接微交互与宏展开/收缩（彻底根除 0%→25%→50% 顶边反向跳动与突兀缩放感）：
     //    - 静息端点附近（p≈0 或 p≈1）：保留 100% 细腻 Q 弹微拉/微压与横向弹性果冻；
     //    - 进入最大化↔最小化宏缩放行程（p∈[0.12, 0.88]）：平滑交权给 C2 连续 iOS 缩放曲线，保证顶边单调顺滑！
-    BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled();
+    BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled() || f.physicsDisabled;
     double edgeDist = fmin(p, 1.0 - p);
     double microHandoff = 1.0 - DKSiriaiSmoothstep(0.025, 0.22, edgeDist);
 
