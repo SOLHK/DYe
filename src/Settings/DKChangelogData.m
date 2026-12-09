@@ -10,6 +10,8 @@ NSArray<NSArray<NSString *> *> *DKChangelogEntries(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         entries = @[
+            @[ @"2.1.4",
+               @"• 修复即时切换暗黑配色时，个人主页的头像、简介和按钮区域偶尔保留上一套配色的问题。" ],
             @[ @"2.1.3",
                @"• Instagram 风格新增「暗黑配色」，可选「INS 暗黑」或「原生暗黑」。首页、消息和主页统一使用所选深色配色。\n• 统一个人主页头部、作品标签和作品区底色，消除上下分层。\n• 底栏首页按钮设为「直播」时，移除顶栏直播频道后仍可打开抖音直播广场。" ],
             @[ @"2.1.2",

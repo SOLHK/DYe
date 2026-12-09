@@ -52,6 +52,7 @@ static char kDKInsProfSegHairlineKey;
 static char kDKInsProfSegUnderlineKey;
 
 static NSHashTable<UIViewController *> *gDKInsProfileVCs = nil;
+static NSHashTable<AWEProfileHeaderContainerViewController *> *gDKInsProfileHeaders = nil;
 static NSHashTable<AWEProfileNavigationContainerView *> *gDKInsProfileNavViews = nil;
 static NSHashTable<AWEProfileNormalBannerView *> *gDKInsProfileBanners = nil;
 static NSHashTable<UIView *> *gDKInsProfileSegmentViews = nil;
@@ -1045,11 +1046,9 @@ void DKInstagramProfileRefresh(void) {
     for (UIViewController *vc in gDKInsProfileVCs.allObjects) {
         DKInsProfSyncPageBackground(vc);
         DKInsProfRequestStatusBarUpdate(vc);
-        for (UIViewController *child in vc.childViewControllers) {
-            if ([NSStringFromClass([child class]) containsString:@"AWEProfileHeaderContainer"]) {
-                DKInsSyncProfileHeaderVC((AWEProfileHeaderContainerViewController *)child);
-            }
-        }
+    }
+    for (AWEProfileHeaderContainerViewController *header in gDKInsProfileHeaders.allObjects) {
+        DKInsSyncProfileHeaderVC(header);
     }
 }
 
@@ -1071,6 +1070,9 @@ void DKInstagramProfileRefresh(void) {
 
 - (void)viewDidLayoutSubviews {
     %orig;
+    // Douyin nests the header inside its works list, below the profile controller.
+    if (!gDKInsProfileHeaders) gDKInsProfileHeaders = [NSHashTable weakObjectsHashTable];
+    [gDKInsProfileHeaders addObject:self];
     if (DKInstagramProfileUIActive() || objc_getAssociatedObject(self, &kDKInsProfHeaderOverlayKey)) {
         DKInsSyncProfileHeaderVC(self);
     }
