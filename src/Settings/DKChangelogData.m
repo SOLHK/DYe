@@ -10,6 +10,8 @@ NSArray<NSArray<NSString *> *> *DKChangelogEntries(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         entries = @[
+            @[ @"2.2.3",
+               @"• Ins 公开资料气泡增加可见轮廓、阴影和指向箭头，适配浅色和深色主页。\n• 公开资料读取抖音原生主页标签，识别 IP： 格式和公开性别。" ],
             @[ @"2.2.2",
                @"• 接管抖音 41.5.0 的普通与吸顶双容器，恢复 DYe 原有 Ins 主页顶栏与点击入口。\n• 分享进场沿用原生面板动画。联系人网格只生成当前可见行，关闭按钮复用配置，减少重复布局与材质动画。" ],
             @[ @"2.2.1",

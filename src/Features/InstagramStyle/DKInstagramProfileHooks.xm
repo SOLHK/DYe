@@ -592,40 +592,113 @@ static NSString *DKInsPublicProfileValue(NSString *text, NSString *prefix) {
             [NSCharacterSet characterSetWithCharactersInString:@":：，, \t\r\n"]];
 }
 
+static NSString *DKInsPublicIPLocation(NSString *text) {
+    for (NSString *prefix in @[ @"IP属地", @"IP 属地", @"IP：", @"IP:" ]) {
+        NSString *value = DKInsPublicProfileValue(text, prefix);
+        if (value) return value;
+    }
+    return nil;
+}
+
+static NSString *DKInsPublicGenderText(NSString *text) {
+    NSString *value = DKInsPublicProfileValue(text, @"性别") ?: text;
+    value = [value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!value.length) return nil;
+    NSString *first = [value substringToIndex:1];
+    if (![first isEqualToString:@"男"] && ![first isEqualToString:@"女"]) return nil;
+    NSString *suffix = [value substringFromIndex:1];
+    if (!suffix.length || [suffix isEqualToString:@"性"] || [suffix isEqualToString:@"生"]
+        || [@" ·・，、0123456789" rangeOfString:[suffix substringToIndex:1]].location != NSNotFound) {
+        return first;
+    }
+    return nil;
+}
+
+static id DKInsProfileTagField(id model, NSString *key) {
+    return [model respondsToSelector:NSSelectorFromString(key)] ? DKInsProfSafeVal(model, key) : nil;
+}
+
+static NSString *DKInsGenderFromPublicTagIcon(id model) {
+    for (NSString *key in @[ @"iconName", @"imageName" ]) {
+        id icon = DKInsProfileTagField(model, key);
+        if (![icon isKindOfClass:NSString.class]) continue;
+        NSString *name = [(NSString *)icon lastPathComponent].stringByDeletingPathExtension.lowercaseString;
+        NSArray<NSString *> *parts = [name componentsSeparatedByCharactersInSet:
+            [NSCharacterSet characterSetWithCharactersInString:@"_.-"]];
+        if ([parts containsObject:@"female"]) return @"女";
+        if ([parts containsObject:@"male"]) return @"男";
+    }
+    return nil;
+}
+
 static void DKInsShowPublicProfile(UIViewController *owner, UIView *anchor) {
     if (!DKInstagramProfileUIActive() || !owner || !anchor.window || DKInsProfVCIsSelf(owner)) return;
-    NSString *gender = nil, *location = nil;
-    NSMutableArray<UIView *> *views = [NSMutableArray array];
-    for (UIViewController *header in gDKInsProfileHeaders.allObjects) {
-        UIView *view = header.viewIfLoaded;
-        if (view.window && DKInsProfOwningVCForView(view) == owner) [views addObject:view];
+    UIViewController *profileHeader = DKInsProfSafeVal(owner, @"profileHeaderVC");
+    UIView *headerRoot = [profileHeader isKindOfClass:UIViewController.class] ? profileHeader.viewIfLoaded : nil;
+    if (!headerRoot.window) {
+        for (UIViewController *header in gDKInsProfileHeaders.allObjects) {
+            if (header.viewIfLoaded.window == anchor.window && DKInsProfOwningVCForView(header.viewIfLoaded) == owner) {
+                profileHeader = header;
+                headerRoot = header.viewIfLoaded;
+                break;
+            }
+        }
     }
-    // Read the host's public profile labels even when the DYe header is covering them.
+
+    UIView *tagCell = DKInsProfFindSubviewByClassName(headerRoot, @"AWEProfileHeaderTagAreaCell");
+    NSString *gender = nil, *location = nil;
+    id publicTags = DKInsProfileTagField(tagCell, @"tagListArray");
+    if ([publicTags isKindOfClass:NSArray.class]) {
+        for (id tag in (NSArray *)publicTags) {
+            for (NSString *key in @[ @"text", @"labelText", @"title", @"accessibilityLabel" ]) {
+                id value = DKInsProfileTagField(tag, key);
+                if (![value isKindOfClass:NSString.class]) continue;
+                if (!location.length) location = DKInsPublicIPLocation(value);
+                if (!gender.length) gender = DKInsPublicGenderText(value);
+            }
+            if (!gender.length) gender = DKInsGenderFromPublicTagIcon(tag);
+        }
+    }
+
+    // AWEMe renders its public location as a native UIButton title, e.g. “IP：…”.
+    NSMutableArray<UIView *> *views = [NSMutableArray array];
+    if (tagCell) [views addObject:tagCell];
     while (views.count && (!gender.length || !location.length)) {
         UIView *view = views.lastObject;
         [views removeLastObject];
-        NSNumber *nativeAlpha = objc_getAssociatedObject(view, &kDKInsProfSavedAlphaKey);
-        if (view.hidden || (nativeAlpha ? nativeAlpha.doubleValue : view.alpha) <= 0.01
-            || [view isKindOfClass:DKInstagramProfileHeaderView.class]) continue;
-        NSString *visibleText = [view isKindOfClass:UILabel.class] ? [(UILabel *)view text] : nil;
-        for (NSString *text in @[visibleText ?: @"", view.accessibilityLabel ?: @""]) {
-            if (!gender.length) {
-                NSString *value = DKInsPublicProfileValue(text, @"性别") ?: text;
-                if (!value.length && [text isEqualToString:@"性别"]) value = view.accessibilityValue;
-                if ([value isEqualToString:@"男"] || [value isEqualToString:@"女"]
-                    || [value isEqualToString:@"男性"] || [value isEqualToString:@"女性"]) gender = value;
-            }
+        UIButton *button = [view isKindOfClass:UIButton.class] ? (UIButton *)view : nil;
+        UILabel *label = [view isKindOfClass:UILabel.class] ? (UILabel *)view : nil;
+        NSString *title = button.currentAttributedTitle.string ?: button.currentTitle ?: label.text;
+        for (NSString *value in @[ title ?: @"", view.accessibilityLabel ?: @"" ]) {
             if (!location.length) {
-                location = DKInsPublicProfileValue(text, @"IP属地") ?: DKInsPublicProfileValue(text, @"IP 属地");
+                location = DKInsPublicIPLocation(value);
                 if (location && !location.length) location = view.accessibilityValue;
             }
+            if (!gender.length) gender = DKInsPublicGenderText(value);
+        }
+        if (!gender.length && [NSStringFromClass(view.class) containsString:@"AWEProfileBaseTagView"]) {
+            gender = DKInsGenderFromPublicTagIcon(DKInsProfileTagField(view, @"model"));
         }
         [views addObjectsFromArray:view.subviews];
     }
+
+    // Read the model delivered to this native profile, keeping any hidden gender private.
+    id user = DKInsProfileTagField(profileHeader, @"user") ?: DKInsProfUserForVC(owner);
     if (!location.length) {
-        id publicRegion = DKInsProfSafeVal(DKInsProfUserForVC(owner), @"ipAttribution");
-        if ([publicRegion isKindOfClass:NSString.class]) {
-            location = DKInsPublicProfileValue(publicRegion, @"IP属地") ?: publicRegion;
+        id publicRegion = DKInsProfileTagField(user, @"ipAttribution");
+        if ([publicRegion isKindOfClass:NSString.class]) location = DKInsPublicIPLocation(publicRegion) ?: publicRegion;
+    }
+    if (!gender.length) {
+        id visible = DKInsProfileTagField(user, @"showGender") ?: DKInsProfileTagField(user, @"genderVisible");
+        if ([visible isKindOfClass:NSNumber.class] && [visible boolValue]) {
+            id value = DKInsProfileTagField(user, @"gender");
+            if ([value isKindOfClass:NSNumber.class]) {
+                NSInteger kind = [value integerValue];
+                if (kind == 1) gender = @"男";
+                else if (kind == 2) gender = @"女";
+            } else if ([value isKindOfClass:NSString.class]) {
+                gender = DKInsPublicGenderText(value);
+            }
         }
     }
     location = [location stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];

@@ -186,6 +186,89 @@ static UIImage *DKInsProfAddPersonIcon(void) {
 
 #pragma mark - Instagram Profile 顶栏
 
+@interface DKInstagramProfileInfoBackground : UIPopoverBackgroundView
+@end
+
+@implementation DKInstagramProfileInfoBackground {
+    CGFloat _profileArrowOffset;
+    UIPopoverArrowDirection _profileArrowDirection;
+}
+
++ (Class)layerClass { return CAShapeLayer.class; }
++ (CGFloat)arrowBase { return 16.0; }
++ (CGFloat)arrowHeight { return 9.0; }
++ (UIEdgeInsets)contentViewInsets { return UIEdgeInsetsMake(4.0, 4.0, 4.0, 4.0); }
+
+- (CGFloat)arrowOffset { return _profileArrowOffset; }
+- (void)setArrowOffset:(CGFloat)offset {
+    _profileArrowOffset = offset;
+    [self setNeedsLayout];
+}
+
+- (UIPopoverArrowDirection)arrowDirection { return _profileArrowDirection; }
+- (void)setArrowDirection:(UIPopoverArrowDirection)direction {
+    _profileArrowDirection = direction;
+    [self setNeedsLayout];
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection *)previous {
+    [super traitCollectionDidChange:previous];
+    if ([self.traitCollection hasDifferentColorAppearanceComparedToTraitCollection:previous]) [self setNeedsLayout];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGRect frame = CGRectInset(self.bounds, 1.0, 1.0);
+    BOOL up = self.arrowDirection == UIPopoverArrowDirectionUp;
+    BOOL down = self.arrowDirection == UIPopoverArrowDirectionDown;
+    CGFloat arrowHeight = [DKInstagramProfileInfoBackground arrowHeight];
+    CGFloat halfBase = [DKInstagramProfileInfoBackground arrowBase] * 0.5;
+    if (up) frame.origin.y += arrowHeight;
+    if (up || down) frame.size.height -= arrowHeight;
+    if (CGRectIsEmpty(frame)) return;
+
+    CGFloat left = CGRectGetMinX(frame), right = CGRectGetMaxX(frame);
+    CGFloat top = CGRectGetMinY(frame), bottom = CGRectGetMaxY(frame);
+    CGFloat radius = MIN(18.0, MIN(CGRectGetHeight(frame) * 0.5, CGRectGetWidth(frame) * 0.25));
+    CGFloat arrowX = MIN(right - radius - halfBase,
+                         MAX(left + radius + halfBase, CGRectGetMidX(frame) + self.arrowOffset));
+    UIBezierPath *path = [UIBezierPath bezierPath];
+    [path moveToPoint:CGPointMake(left + radius, top)];
+    if (up) {
+        [path addLineToPoint:CGPointMake(arrowX - halfBase, top)];
+        [path addLineToPoint:CGPointMake(arrowX, top - arrowHeight)];
+        [path addLineToPoint:CGPointMake(arrowX + halfBase, top)];
+    }
+    [path addLineToPoint:CGPointMake(right - radius, top)];
+    [path addQuadCurveToPoint:CGPointMake(right, top + radius) controlPoint:CGPointMake(right, top)];
+    [path addLineToPoint:CGPointMake(right, bottom - radius)];
+    [path addQuadCurveToPoint:CGPointMake(right - radius, bottom) controlPoint:CGPointMake(right, bottom)];
+    if (down) {
+        [path addLineToPoint:CGPointMake(arrowX + halfBase, bottom)];
+        [path addLineToPoint:CGPointMake(arrowX, bottom + arrowHeight)];
+        [path addLineToPoint:CGPointMake(arrowX - halfBase, bottom)];
+    }
+    [path addLineToPoint:CGPointMake(left + radius, bottom)];
+    [path addQuadCurveToPoint:CGPointMake(left, bottom - radius) controlPoint:CGPointMake(left, bottom)];
+    [path addLineToPoint:CGPointMake(left, top + radius)];
+    [path addQuadCurveToPoint:CGPointMake(left + radius, top) controlPoint:CGPointMake(left, top)];
+    [path closePath];
+
+    BOOL dark = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+    CAShapeLayer *shape = (CAShapeLayer *)self.layer;
+    shape.path = path.CGPath;
+    shape.fillColor = [UIColor colorWithWhite:(dark ? 0.145 : 0.985) alpha:1.0].CGColor;
+    shape.strokeColor = [UIColor colorWithWhite:(dark ? 1.0 : 0.0) alpha:(dark ? 0.30 : 0.23)].CGColor;
+    shape.lineWidth = 1.25;
+    shape.lineJoin = kCALineJoinRound;
+    shape.shadowPath = path.CGPath;
+    shape.shadowColor = UIColor.blackColor.CGColor;
+    shape.shadowRadius = 9.0;
+    shape.shadowOffset = CGSizeMake(0.0, 4.0);
+    shape.shadowOpacity = dark ? 0.48 : 0.22;
+}
+@end
+
 @interface DKInstagramProfileInfoController : UIViewController <UIPopoverPresentationControllerDelegate>
 @end
 
@@ -373,11 +456,10 @@ void DKInstagramPresentProfileInfo(UIView *anchor, UIViewController *presenter, 
     if (!anchor.window || anchor.window != presenter.viewIfLoaded.window || presenter.presentedViewController) return;
 
     BOOL dark = anchor.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
-    UIColor *surface = dark ? [UIColor colorWithWhite:0.16 alpha:1.0] : UIColor.whiteColor;
     DKInstagramProfileInfoController *details = [DKInstagramProfileInfoController new];
     details.modalPresentationStyle = UIModalPresentationPopover;
     details.overrideUserInterfaceStyle = dark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
-    details.view.backgroundColor = surface;
+    details.view.backgroundColor = UIColor.clearColor;
     details.view.accessibilityViewIsModal = YES;
 
     UILabel *title = [UILabel new];
@@ -388,7 +470,7 @@ void DKInstagramPresentProfileInfo(UIView *anchor, UIViewController *presenter, 
 
     UILabel *body = [UILabel new];
     body.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
-    body.textColor = UIColor.secondaryLabelColor;
+    body.textColor = UIColor.labelColor;
     body.numberOfLines = 0;
     body.text = [NSString stringWithFormat:@"性别  %@\nIP 属地  %@",
                  gender.length ? gender : @"未公开", location.length ? location : @"未公开"];
@@ -417,8 +499,8 @@ void DKInstagramPresentProfileInfo(UIView *anchor, UIViewController *presenter, 
     popover.delegate = details;
     popover.sourceView = anchor;
     popover.sourceRect = anchor.bounds;
-    popover.permittedArrowDirections = UIPopoverArrowDirectionUp;
-    popover.backgroundColor = surface;
+    popover.permittedArrowDirections = UIPopoverArrowDirectionUp | UIPopoverArrowDirectionDown;
+    popover.popoverBackgroundViewClass = DKInstagramProfileInfoBackground.class;
     [presenter presentViewController:details animated:YES completion:nil];
 }
 
