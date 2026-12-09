@@ -33,6 +33,7 @@ static char kDKInsScrimViewKey;
 static char kDKInsCoverURLKey;
 static char kDKInsNativeGradOrigHiddenKey;
 static char kDKInsSceneExposureKey;
+static char kDKInsVideoLayoutPendingKey;
 
 static NSHashTable<AWEPlayVideoViewController *> *gInsVideoControllers;
 static NSHashTable<AWEPlayInteractionViewController *> *gInsInteractionControllers;
@@ -1142,7 +1143,15 @@ void DKInstagramVideoLayoutRefresh(void) {
 
 - (void)viewDidLayoutSubviews {
     %orig;
-    DKInsSyncVideoControllerLayout(self);
+    if (objc_getAssociatedObject(self, &kDKInsVideoLayoutPendingKey)) return;
+    objc_setAssociatedObject(self, &kDKInsVideoLayoutPendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak AWEPlayVideoViewController *weakVC = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        AWEPlayVideoViewController *vc = weakVC;
+        if (!vc) return;
+        objc_setAssociatedObject(vc, &kDKInsVideoLayoutPendingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKInsSyncVideoControllerLayout(vc);
+    });
 }
 
 - (void)updatePlayerBackgroundViewIfNeededWhenLandscape:(BOOL)landscape fromHomepageHot:(BOOL)fromHomepageHot {

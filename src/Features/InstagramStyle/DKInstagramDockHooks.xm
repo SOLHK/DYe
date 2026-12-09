@@ -296,6 +296,7 @@ static void DKInsDockStartDisplayLink(void) {
     }
     if (gInsDockDisplayLink.paused) {
         gInsDockLastFrame = 0.0;
+        DKRefreshRateResetUIAnimationClock();
         gInsDockDisplayLink.paused = NO;
     }
 }

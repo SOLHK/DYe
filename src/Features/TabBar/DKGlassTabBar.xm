@@ -3466,6 +3466,7 @@ static void DKGlassStartFeedDisplayLink(void) {
     DKGlassPrepareFeedDisplayLink();
     if (gFeedDisplayLink.paused) {
         gFeedLastFrame = 0.0;
+        DKRefreshRateResetUIAnimationClock();
         gFeedDisplayLink.paused = NO;
     }
     if (DKGlassFeedMotionDefersLayout()) gFeedWasDeferringLayout = YES;

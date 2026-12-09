@@ -466,7 +466,9 @@ static void DKProgressOffsetSyncDock(UIView *root, BOOL entering, BOOL pagingSet
     if (DKProgressDockInsMasksLeftStack(left)) left = nil;
     UIView *right = [page respondsToSelector:@selector(rightContainerView)] ? page.rightContainerView : nil;
     if (!record.text) record.text = [DKFeedDockTextLayout new];
-    BOOL motionBusy = DKGlassTabBarFeedMotionBusy() || (!pagingSettled && (record.table.dragging || record.table.decelerating));
+    BOOL motionBusy = DKGlassTabBarFeedMotionBusy()
+        || (DKInstagramBottomDockActive() && DKInstagramDockMotionBusy())
+        || (!pagingSettled && (record.table.dragging || record.table.decelerating));
     if (!motionBusy && (record.deferredTextMeasurement || record.text.isConservative)) {
         record.needsTextMeasurement = YES;
         if (record.text.isConservative || record.dirtyLanes == DKFeedDockLaneNone) {
@@ -585,7 +587,7 @@ static void DKProgressOffsetSyncDock(UIView *root, BOOL entering, BOOL pagingSet
     record.upperBottom = record.text.contentBottom - textLift;
     [record.text applyWithLift:textLift];
     DKProgressOffsetNotifySyncObservers(page);
-    if (page.isDisplaying) DKProgressDockSample(record);
+    if (page.isDisplaying && !motionBusy) DKProgressDockSample(record);
 }
 
 CGFloat DKProgressOffsetAuthorDockTopForPage(UIViewController *page) {

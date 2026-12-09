@@ -380,6 +380,33 @@ static void DKInsConfigureHighFPS(CAAnimation *anim) {
     [CATransaction commit];
 }
 
+- (CGRect)dk_dockOpticalBounds {
+    if (CGRectIsEmpty(self.bounds)) return CGRectZero;
+    if (!_primaryLayer.path && _kind != DKInstagramIconKindNone) {
+        [self rebuildPaths];
+    }
+    CGRect unionBox = CGRectNull;
+    if (_primaryLayer.path && !_primaryLayer.hidden && _primaryLayer.opacity > 0.01f) {
+        CGRect b = CGPathGetBoundingBox(_primaryLayer.path);
+        if (!CGRectIsNull(b) && !CGRectIsInfinite(b)) {
+            CGFloat pad = MAX(0.5, _primaryLayer.lineWidth * 0.5);
+            unionBox = CGRectInset(b, -pad, -pad);
+        }
+    }
+    if (_detailLayer.path && !_detailLayer.hidden && _detailLayer.opacity > 0.01f) {
+        CGRect b2 = CGPathGetBoundingBox(_detailLayer.path);
+        if (!CGRectIsNull(b2) && !CGRectIsInfinite(b2)) {
+            CGFloat pad2 = MAX(0.5, _detailLayer.lineWidth * 0.5);
+            CGRect eb2 = CGRectInset(b2, -pad2, -pad2);
+            unionBox = CGRectIsNull(unionBox) ? eb2 : CGRectUnion(unionBox, eb2);
+        }
+    }
+    if (!CGRectIsNull(unionBox) && !CGRectIsEmpty(unionBox)) {
+        return CGRectIntersection(unionBox, self.bounds);
+    }
+    return DKInsGlyphRectInBounds(self.bounds);
+}
+
 + (void)drawStaticKind:(DKInstagramIconKind)kind active:(BOOL)active inContext:(CGContextRef)context rect:(CGRect)rect {
     if (!context || CGRectGetWidth(rect) <= 0.0 || CGRectGetHeight(rect) <= 0.0) return;
     CGContextSaveGState(context);

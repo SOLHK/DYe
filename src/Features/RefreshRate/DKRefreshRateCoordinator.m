@@ -15,6 +15,7 @@
 
 #import <CoreFoundation/CoreFoundation.h>
 #import <QuartzCore/QuartzCore.h>
+#import <dlfcn.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <os/lock.h>
@@ -105,6 +106,7 @@ static NSString *gHFRProbeNote = @"未探测";
 static uint32_t (*gOrigGetDisplayLinkHFRReason)(id, SEL) = NULL;
 static void (*gOrigSetDisplayLinkHFRReason)(id, SEL, uint32_t) = NULL;
 static void (*gOrigSetAnimationHFRReason)(id, SEL, uint32_t) = NULL;
+static uint32_t (*gOrigGetAnimationHFRReason)(id, SEL) = NULL;
 
 // 宿主入口 ABI 状态（AWEDisplayLinkDegradeManager / AWEProMotionFPSBooster）。
 static DKHostAdapterStatus gDegradeStatus = DKHostAdapterNotLoaded;
@@ -262,22 +264,28 @@ static void DKRefreshWriteRangeDirect(CADisplayLink *link, DKRefreshRange r, int
     if (@available(iOS 15.0, *)) {
         BOOL wantHighRefresh = !DKRefreshRateRangeIsDefault(r)
             && r.maximum > 60.0f && DKRefreshRateSupportsHighRefresh(hwMaxFPS);
-        if (wantHighRefresh && gHasDisplayLinkHFRReason && gOrigSetDisplayLinkHFRReason) {
+        BOOL reasonAlreadySet = wantHighRefresh && gHasDisplayLinkHFRReason
+            && gOrigGetDisplayLinkHFRReason
+            && (gOrigGetDisplayLinkHFRReason(link, gHFRGetSEL) == kDKHighFrameRateReasonUIKit);
+        if (wantHighRefresh && !reasonAlreadySet && gHasDisplayLinkHFRReason && gOrigSetDisplayLinkHFRReason) {
             gOrigSetDisplayLinkHFRReason(link, gHFRSetSEL, kDKHighFrameRateReasonUIKit);
             atomic_fetch_add_explicit(&gDisplayLinkHFRAppliedCount, 1, memory_order_relaxed);
         }
         CAFrameRateRange ca = DKRefreshRateRangeIsDefault(r)
             ? CAFrameRateRangeDefault
             : CAFrameRateRangeMake(r.minimum, r.maximum, r.preferred);
-        if (gOrigSetPreferredFrameRateRange) {
-            gOrigSetPreferredFrameRateRange(link, @selector(setPreferredFrameRateRange:), ca);
-        } else {
-            link.preferredFrameRateRange = ca;
-        }
-        if (wantHighRefresh && gHasDisplayLinkHFRReason && gOrigSetDisplayLinkHFRReason
-            && gOrigGetDisplayLinkHFRReason
-            && gOrigGetDisplayLinkHFRReason(link, gHFRGetSEL) != kDKHighFrameRateReasonUIKit) {
-            gOrigSetDisplayLinkHFRReason(link, gHFRSetSEL, kDKHighFrameRateReasonUIKit);
+        CAFrameRateRange cur = link.preferredFrameRateRange;
+        if (!CAFrameRateRangeIsEqualToRange(cur, ca)) {
+            if (gOrigSetPreferredFrameRateRange) {
+                gOrigSetPreferredFrameRateRange(link, @selector(setPreferredFrameRateRange:), ca);
+            } else {
+                link.preferredFrameRateRange = ca;
+            }
+            if (wantHighRefresh && gHasDisplayLinkHFRReason && gOrigSetDisplayLinkHFRReason
+                && gOrigGetDisplayLinkHFRReason
+                && gOrigGetDisplayLinkHFRReason(link, gHFRGetSEL) != kDKHighFrameRateReasonUIKit) {
+                gOrigSetDisplayLinkHFRReason(link, gHFRSetSEL, kDKHighFrameRateReasonUIKit);
+            }
         }
     } else {
         NSInteger fps = DKRefreshRateRangeIsDefault(r) ? 0 : (NSInteger)lroundf(r.preferred);
@@ -645,6 +653,14 @@ static void DKHookLayerAddAnimation(CALayer *self, SEL _cmd, CAAnimation *anim, 
         int targetFPS = atomic_load_explicit(&gActiveTargetFPS, memory_order_acquire);
         if (DKRefreshRateSupportsHighRefresh(hwMax)) {
             DKRefreshRange r = DKRefreshRateClampRange((float)targetFPS, (float)targetFPS, (float)targetFPS, hwMax);
+            CAFrameRateRange wantRange = CAFrameRateRangeMake(r.minimum, r.maximum, r.preferred);
+            BOOL rangeSatisfied = CAFrameRateRangeIsEqualToRange(anim.preferredFrameRateRange, wantRange);
+            BOOL hfrSatisfied = !gHasAnimationHFRReason
+                || (gOrigGetAnimationHFRReason && gOrigGetAnimationHFRReason(anim, gHFRGetSEL) != 0u);
+            if (rangeSatisfied && hfrSatisfied) {
+                if (gOrigLayerAddAnimation) gOrigLayerAddAnimation(self, _cmd, anim, key);
+                return;
+            }
             CAAnimation *patched = [anim copy];
             if (patched) {
                 if (gHasAnimationHFRReason) {
@@ -656,7 +672,7 @@ static void DKHookLayerAddAnimation(CALayer *self, SEL _cmd, CAAnimation *anim, 
                         atomic_fetch_add_explicit(&gCAAnimHFRAppliedCount, 1, memory_order_relaxed);
                     }
                 }
-                patched.preferredFrameRateRange = CAFrameRateRangeMake(r.minimum, r.maximum, r.preferred);
+                patched.preferredFrameRateRange = wantRange;
                 atomic_fetch_add_explicit(&gCAAnimAppliedCount, 1, memory_order_relaxed);
                 if (gOrigLayerAddAnimation) gOrigLayerAddAnimation(self, _cmd, patched, key);
                 return;
@@ -1428,6 +1444,10 @@ static void DKRefreshEnsureHooksInstalled(void) {
             gHFRGetSEL = NSSelectorFromString(@"highFrameRateReason");
             gHFRSetSEL = NSSelectorFromString(@"setHighFrameRateReason:");
             DKRefreshProbeDisplayLinkHFRClass(CADisplayLink.class);
+            if (DKRefreshVerifyMethod(CAAnimation.class, gHFRGetSEL, NO, 2, "I", NULL, NULL, NULL, NULL, NULL)) {
+                Method animGetM = class_getInstanceMethod(CAAnimation.class, gHFRGetSEL);
+                gOrigGetAnimationHFRReason = (uint32_t (*)(id, SEL))method_getImplementation(animGetM);
+            }
             if ([CAAnimation instancesRespondToSelector:gHFRSetSEL]) {
                 if (DKRefreshVerifyMethod(CAAnimation.class, gHFRSetSEL, NO, 3, "v", "IiQqLl", NULL, NULL, NULL, NULL)) {
                     Method animSetM = class_getInstanceMethod(CAAnimation.class, gHFRSetSEL);
@@ -1460,12 +1480,17 @@ static void DKRefreshEnsureHooksInstalled(void) {
             gOrigBundleInfoDictionary = (NSDictionary * (*)(id, SEL))method_setImplementation(
                 infoDictM, (IMP)DKHookBundleInfoDictionary);
         }
-        struct dk_rebinding rb = {
-            "CFBundleGetValueForInfoDictionaryKey",
-            (void *)DKHookCFBundleGetValueForInfoKey,
-            (void **)&gOrigCFBundleGetValueForInfoKey,
-        };
-        dk_rebind_symbols(&rb, 1);
+        // 早期加载时，镜像的惰性绑定槽可能尚未解析。原函数从系统导出取址，不从槽位回读。
+        gOrigCFBundleGetValueForInfoKey = (CFTypeRef (*)(CFBundleRef, CFStringRef))
+            dlsym(RTLD_DEFAULT, "CFBundleGetValueForInfoDictionaryKey");
+        if (gOrigCFBundleGetValueForInfoKey) {
+            struct dk_rebinding rb = {
+                "CFBundleGetValueForInfoDictionaryKey",
+                (void *)DKHookCFBundleGetValueForInfoKey,
+                NULL,
+            };
+            dk_rebind_symbols(&rb, 1);
+        }
     });
 }
 

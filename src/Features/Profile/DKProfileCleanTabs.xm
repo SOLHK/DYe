@@ -16,6 +16,8 @@
 #import "DouyinHeaders.h"
 #import "DKKeys.h"
 #import "DKProfileClean.h"
+#import "DKInstagramStyle.h"
+#import <objc/message.h>
 #import "DKProfileSettingsEntry.h"
 #import "DKUtils.h"
 #import <objc/runtime.h>
@@ -66,17 +68,85 @@ static void DKProfileTabStore(AWEUserProfileTabHelper *helper, NSArray *tabs) {
     *(NSInteger *)((uint8_t *)(__bridge void *)helper + ivar_getOffset(count)) = (NSInteger)tabs.count;
 }
 
+static NSString *DKProfileTabModelTitle(id tab) {
+    for (NSString *key in @[ @"tabShowName", @"title", @"tabName", @"name" ]) {
+        SEL sel = NSSelectorFromString(key);
+        Method getter = class_getInstanceMethod(object_getClass(tab), sel);
+        if (!getter || method_getNumberOfArguments(getter) != 2) continue;
+        char resultType[8];
+        method_getReturnType(getter, resultType, sizeof(resultType));
+        if (resultType[0] == '@') {
+            id val = ((id (*)(id, SEL))objc_msgSend)(tab, sel);
+            if ([val isKindOfClass:NSString.class] && [(NSString *)val length] > 0) {
+                return (NSString *)val;
+            }
+        }
+    }
+    return @"";
+}
+
+static BOOL DKProfileTabIsWorks(id tab) {
+    if ([tab respondsToSelector:@selector(profileTabType)]
+        && [(AWEUserProfileTabModel *)tab profileTabType] == 0) {
+        return YES;
+    }
+    NSString *title = DKProfileTabModelTitle(tab);
+    return [title hasPrefix:@"作品"];
+}
+
+static BOOL DKProfileTabIsGridPostsOrStory(id tab) {
+    if ([tab respondsToSelector:@selector(profileTabType)]) {
+        NSInteger t = [(AWEUserProfileTabModel *)tab profileTabType];
+        // 38 = 日常, 101 = 推荐/动态, 14/25 = 动态/图文帖子（排除收藏16/喜欢2,100/足迹46/私密）
+        if (t == 38 || t == 101) return YES;
+        if (t == 0 || t == 2 || t == 16 || t == 46 || t == 100) return NO;
+    }
+    NSString *title = DKProfileTabModelTitle(tab);
+    return ([title containsString:@"日常"] || [title containsString:@"动态"]
+            || [title containsString:@"图文"] || [title containsString:@"帖子"]
+            || [title containsString:@"推荐"]);
+}
+
 static NSArray *DKProfileTabFilter(AWEUserProfileTabHelper *helper, NSArray *tabs) {
+    BOOL isMine = DKProfileTabHelperMine(helper);
+    BOOL insProfile = DKInstagramProfileUIActive();
     NSMutableArray *kept = [NSMutableArray arrayWithCapacity:tabs.count];
     for (id tab in tabs) {
-        if (!DKProfileTabRemoved(tab)) [kept addObject:tab];
+        if (isMine && DKProfileTabRemoved(tab)) continue;
+        [kept addObject:tab];
     }
-    if (kept.count == tabs.count) return tabs;
+    if (!kept.count) {
+        [kept addObjectsFromArray:tabs];
+    }
+
+    BOOL reordered = NO;
+    if (insProfile && kept.count >= 2) {
+        NSUInteger worksIdx = NSNotFound;
+        NSUInteger gridIdx = NSNotFound;
+        for (NSUInteger i = 0; i < kept.count; i++) {
+            id tab = kept[i];
+            if (worksIdx == NSNotFound && DKProfileTabIsWorks(tab)) {
+                worksIdx = i;
+            } else if (gridIdx == NSNotFound && DKProfileTabIsGridPostsOrStory(tab)) {
+                gridIdx = i;
+            }
+        }
+        // 图五/图六及所有他人个人主页统一修正：
+        // 当「作品(视频)」排在「日常/动态/图文/推荐」前面时，将九宫格页 [▦] 置于第 1 栏、作品视频页 [▶] 置于第 2 栏，
+        // 使图六的视频精确落在图五的 Reels [▶] 栏下（自己主页与他人主页一致生效）。
+        if (worksIdx != NSNotFound && gridIdx != NSNotFound && worksIdx < gridIdx) {
+            id gridTab = kept[gridIdx];
+            [kept removeObjectAtIndex:gridIdx];
+            [kept insertObject:gridTab atIndex:worksIdx];
+            reordered = YES;
+        }
+    }
+
+    if (kept.count == tabs.count && !reordered) return tabs;
     if (NSThread.isMainThread) {
         gDKProfileTabLastFilter = [NSString stringWithFormat:@"[%@] → [%@]%@", DKProfileTabTypes(tabs), DKProfileTabTypes(kept),
-                                   kept.count ? @"" : @"（全部移除，保留原数组）"];
+                                   isMine ? @"" : @" (author)"];
     }
-    if (!kept.count) return tabs;
     NSArray *filtered = [kept copy];
     DKProfileTabStore(helper, filtered);
     return filtered;
@@ -85,13 +155,16 @@ static NSArray *DKProfileTabFilter(AWEUserProfileTabHelper *helper, NSArray *tab
 void DKProfileCleanTabsRefresh(void) {
     for (AWEUIOrchestrationHomeComponent *component in gDKProfileTabComponents.allObjects) {
         AWEUserProfileTabHelper *helper = [component respondsToSelector:@selector(tabHelper)] ? [component tabHelper] : nil;
-        if (!DKProfileTabHelperMine(helper) || ![helper respondsToSelector:@selector(user)] ||
-            ![helper respondsToSelector:@selector(updateUser:shouldRefreshTab:)] ||
-            ![component respondsToSelector:@selector(p_updateTabView)]) continue;
+        if (!helper || ![helper respondsToSelector:@selector(user)] ||
+            ![helper respondsToSelector:@selector(updateUser:shouldRefreshTab:)]) continue;
         id user = [helper user];
         if (!user) continue;
         [helper updateUser:user shouldRefreshTab:YES];
-        [component p_updateTabView];
+        if ([component respondsToSelector:@selector(p_updateTabView)]) {
+            [component p_updateTabView];
+        } else if ([component respondsToSelector:NSSelectorFromString(@"refreshTabView")]) {
+            ((void (*)(id, SEL))objc_msgSend)(component, NSSelectorFromString(@"refreshTabView"));
+        }
     }
 }
 
@@ -111,7 +184,8 @@ NSString *DKProfileCleanTabsStatus(void) {
 
 - (NSArray *)tabArray {
     NSArray *tabs = %orig;
-    if (![tabs isKindOfClass:NSArray.class] || !tabs.count || !DKProfileTabHelperMine(self)) return tabs;
+    if (![tabs isKindOfClass:NSArray.class] || !tabs.count) return tabs;
+    if (!DKProfileTabHelperMine(self) && !DKInstagramProfileUIActive()) return tabs;
     return DKProfileTabFilter(self, tabs);
 }
 
@@ -122,10 +196,39 @@ NSString *DKProfileCleanTabsStatus(void) {
 - (void)viewDidAppear {
     %orig;
     AWEUserProfileTabHelper *helper = [self respondsToSelector:@selector(tabHelper)] ? [self tabHelper] : nil;
-    if (!DKProfileTabHelperMine(helper)) return;
-    DKProfileComposeEntryRefresh();
+    if (!helper) return;
+    if (DKProfileTabHelperMine(helper)) {
+        DKProfileComposeEntryRefresh();
+    }
     if (!gDKProfileTabComponents) gDKProfileTabComponents = [NSHashTable weakObjectsHashTable];
     [gDKProfileTabComponents addObject:self];
 }
 
 %end
+
+%group DKProfileDetailTabComponentHooks
+%hook DKAuthorTabComponent
+
+- (void)viewDidAppear {
+    %orig;
+    if (![self respondsToSelector:@selector(tabHelper)]) return;
+    AWEUserProfileTabHelper *helper = [(AWEUIOrchestrationHomeComponent *)self tabHelper];
+    if (!helper) return;
+    if (!gDKProfileTabComponents) gDKProfileTabComponents = [NSHashTable weakObjectsHashTable];
+    [gDKProfileTabComponents addObject:(AWEUIOrchestrationHomeComponent *)self];
+}
+
+%end
+%end
+
+%ctor {
+    %init;
+    for (NSString *clsName in @[ @"AWEUIOrchestrationDetailComponent", @"AWEUserDetailTabComponent", @"AWEProfileTabListComponent" ]) {
+        Class cls = NSClassFromString(clsName);
+        if (cls && [cls instancesRespondToSelector:@selector(tabHelper)]
+            && [cls instancesRespondToSelector:@selector(viewDidAppear)]) {
+            %init(DKProfileDetailTabComponentHooks, DKAuthorTabComponent = cls);
+            break;
+        }
+    }
+}

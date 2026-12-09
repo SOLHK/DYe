@@ -24,7 +24,7 @@ static const double DKHorizontalWakeDeadZone = 3.0;
 static const double DKHorizontalWakeCommitDistance = 7.0;
 static const double DKHorizontalWakeProjectedCommit = 7.5;
 static const double DKHorizontalWakeFlickProjection = 0.045;
-static const double DKHorizontalWakeFullStroke = 26.0;
+static const double DKHorizontalWakeFullStroke = 52.0; // 拓宽至自然拇指横滑弧长，消除 26pt 骤然弹开感
 static const double DKHorizontalWakeMinRatio = 1.20;
 static const double DKHorizontalWakeVerticalRejectY = 6.0;
 static const double DKHorizontalWakeVerticalRejectRatio = 0.92;
@@ -61,6 +61,22 @@ static inline void DKFeedHorizontalWakeReset(DKFeedHorizontalWakeState *state) {
     state->maxAbsDx = 0.0;
     state->lastAbsDx = 0.0;
     state->lastVelX = 0.0;
+}
+
+// 起手即时柔顺跟手 + 末端零冲击收束的 C1 单调 Hermite 曲线：
+// H(0)=0, H(1)=1, H'(0)=0.64（消除初段死滞后中段猛冲）, H'(1)=0（末端自然贴合最大化）
+static inline double DKHorizontalWakeEaseOutCurve(double stroke, double fullStroke) {
+    if (!isfinite(stroke) || fullStroke <= 0.0 || stroke <= 0.0) return 0.0;
+    double x = fmax(0.0, fmin(1.0, stroke / fullStroke));
+    const double m0 = 0.64;
+    return x * (m0 + x * ((3.0 - 2.0 * m0) + x * (m0 - 2.0)));
+}
+
+static inline double DKHorizontalWakeMapReleaseSpeed(double speed, int cancelled) {
+    double floorSpeed = cancelled ? 260.0 : 180.0;
+    double gentle = floorSpeed + fmin(speed, 180.0) * 0.24;
+    double scaled = gentle + fmax(0.0, speed - 180.0) * 0.42;
+    return fmin(560.0, fmax(floorSpeed, scaled));
 }
 
 static inline double DKFeedHorizontalWakeTarget(double anchorProgress, double expandFraction) {
@@ -113,21 +129,22 @@ static inline DKFeedHorizontalWakeDecision DKFeedHorizontalWakeStep(DKFeedHorizo
 
     double stroke = fmax(0.0, state->maxAbsDx - DKHorizontalWakeDeadZone);
     double liveStroke = fmax(0.0, absDx - DKHorizontalWakeDeadZone);
-    double effectiveStroke = state->active ? fmax(liveStroke, stroke * 0.72) : 0.0;
-    double expandFrac = state->active ? DKSiriaiSmoothstep(0.0, DKHorizontalWakeFullStroke, effectiveStroke) : 0.0;
+    // 双向连续跟手：去除 0.72 硬锁棘轮，使最小化状态下左滑或右滑跟手与微回拉均自然顺滑无跳变
+    double effectiveStroke = state->active ? liveStroke : 0.0;
+    double expandFrac = state->active ? DKHorizontalWakeEaseOutCurve(effectiveStroke, DKHorizontalWakeFullStroke) : 0.0;
     double speed = fabs(velX) > 1e-3 ? fabs(velX) : fabs(state->lastVelX);
 
     if (ended) {
         double projected = state->maxAbsDx + speed * DKHorizontalWakeFlickProjection;
         int clearlyHorizontal = state->active
             || (state->maxAbsDx >= DKHorizontalWakeCommitDistance && absDx > DKHorizontalWakeMinRatio * absDy);
-        if (clearlyHorizontal
+        int reversedBack = (state->active && state->maxAbsDx > 10.0 && absDx < DKHorizontalWakeCommitDistance * 0.65);
+        if (clearlyHorizontal && !reversedBack
             && (state->maxAbsDx >= DKHorizontalWakeCommitDistance || projected >= DKHorizontalWakeProjectedCommit)) {
             out.action = DKHorizontalWakeActionCommit;
             out.expandFraction = 1.0;
             out.horizontalStroke = stroke;
-            double mapped = fmin(920.0, fmax(cancelled ? 260.0 : 180.0, speed * 0.75));
-            out.releaseSpeed = mapped;
+            out.releaseSpeed = DKHorizontalWakeMapReleaseSpeed(speed, cancelled);
             return out;
         }
         out.action = state->active ? DKHorizontalWakeActionCancel : DKHorizontalWakeActionNone;
@@ -140,7 +157,7 @@ static inline DKFeedHorizontalWakeDecision DKFeedHorizontalWakeStep(DKFeedHorizo
         out.action = DKHorizontalWakeActionUpdate;
         out.expandFraction = expandFrac;
         out.horizontalStroke = effectiveStroke;
-        out.releaseSpeed = fmin(920.0, speed * 0.75);
+        out.releaseSpeed = fmin(560.0, speed * 0.52);
     }
     return out;
 }

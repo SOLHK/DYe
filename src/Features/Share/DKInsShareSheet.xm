@@ -27,7 +27,52 @@
 
 static const CGFloat kShareSearchHeight = 52.0;
 static const CGFloat kShareContactHeight = 103.0;
+static const CGFloat kDKInsShareTopCornerRadius = 34.0;
 static char kShareStateKey, kShareContactOwnerKey, kShareContainerKey, kShareContactGeometryKey;
+static char kShareCornerSavedKey;
+
+@interface DKInsSavedLayerCorner : NSObject
+@property (nonatomic, weak) UIView *view;
+@property (nonatomic) CGFloat cornerRadius;
+@property (nonatomic, copy) CALayerCornerCurve cornerCurve;
+@property (nonatomic) CACornerMask maskedCorners;
+@property (nonatomic) BOOL masksToBounds;
+@end
+@implementation DKInsSavedLayerCorner
+@end
+
+static void DKShareApplyLargeTopCorner(UIView *view, NSMutableArray<DKInsSavedLayerCorner *> *savedList) {
+    if (!view) return;
+    DKInsSavedLayerCorner *snap = objc_getAssociatedObject(view, &kShareCornerSavedKey);
+    if (!snap) {
+        snap = [DKInsSavedLayerCorner new];
+        snap.view = view;
+        snap.cornerRadius = view.layer.cornerRadius;
+        snap.cornerCurve = view.layer.cornerCurve ?: kCACornerCurveCircular;
+        snap.maskedCorners = view.layer.maskedCorners;
+        snap.masksToBounds = view.layer.masksToBounds;
+        objc_setAssociatedObject(view, &kShareCornerSavedKey, snap, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (![savedList containsObject:snap]) [savedList addObject:snap];
+    if (fabs(view.layer.cornerRadius - kDKInsShareTopCornerRadius) > 0.25) {
+        view.layer.cornerRadius = kDKInsShareTopCornerRadius;
+    }
+    view.layer.cornerCurve = kCACornerCurveContinuous;
+    view.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+    view.layer.masksToBounds = YES;
+}
+
+static void DKShareRestoreSavedCorners(NSArray<DKInsSavedLayerCorner *> *savedList) {
+    for (DKInsSavedLayerCorner *snap in savedList) {
+        UIView *v = snap.view;
+        if (!v) continue;
+        v.layer.cornerRadius = snap.cornerRadius;
+        v.layer.cornerCurve = snap.cornerCurve ?: kCACornerCurveCircular;
+        v.layer.maskedCorners = snap.maskedCorners;
+        v.layer.masksToBounds = snap.masksToBounds;
+        objc_setAssociatedObject(v, &kShareCornerSavedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
 static NSHashTable<AWESharePanelViewController *> *gSharePanels;
 
 @interface DKInsShareGrid : UICollectionViewLayout
@@ -136,6 +181,7 @@ static NSIndexPath *DKShareGroupPath(UICollectionView *actions) {
 @property (nonatomic, strong) UIView *divider;
 @property (nonatomic, strong) UIView *tint;
 @property (nonatomic, strong) UILabel *empty;
+@property (nonatomic, strong) NSMutableArray<DKInsSavedLayerCorner *> *savedCorners;
 @property (nonatomic) UIEdgeInsets nativeInsets;
 @property (nonatomic) UIScrollViewContentInsetAdjustmentBehavior nativeInsetAdjustment;
 @property (nonatomic) UIScrollViewKeyboardDismissMode nativeKeyboardDismiss;
@@ -244,6 +290,8 @@ static void DKShareRestoreInsContact(UICollectionViewCell *cell);
     [self.divider removeFromSuperview];
     [self.empty removeFromSuperview];
     [self.tint removeFromSuperview];
+    DKShareRestoreSavedCorners(self.savedCorners);
+    [self.savedCorners removeAllObjects];
     objc_setAssociatedObject(self.wrapper, &kShareContactOwnerKey, nil, OBJC_ASSOCIATION_ASSIGN);
     self.slotHeight.active = NO;
     [NSLayoutConstraint activateConstraints:self.nativeHeights];
@@ -378,9 +426,14 @@ static DKInsShareState *DKShareInstallGrid(AWESharePanelViewController *panel, U
     state.grabber.layer.cornerRadius = 2.0;
     state.grabber.userInteractionEnabled = NO;
     [stack.arrangedSubviews.firstObject addSubview:state.grabber];
+    state.savedCorners = [NSMutableArray arrayWithCapacity:4];
     state.tint = [[UIView alloc] initWithFrame:panel.view.bounds];
     state.tint.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     state.tint.userInteractionEnabled = NO;
+    state.tint.layer.cornerRadius = kDKInsShareTopCornerRadius;
+    state.tint.layer.cornerCurve = kCACornerCurveContinuous;
+    state.tint.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+    state.tint.layer.masksToBounds = YES;
     if (stack.superview == panel.view) [panel.view insertSubview:state.tint belowSubview:stack];
 
     state.divider = [UIView new];
@@ -418,6 +471,14 @@ static void DKShareSyncInsPanel(AWESharePanelViewController *panel) {
     if (firstLayout) state = DKShareInstallGrid(panel, stack);
     if (!state) return;
     objc_setAssociatedObject(container, &kShareContainerKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    // 图一 1:1 大弧度连续平滑倒角（34pt）：统一约束面板与宿主 DUXVisualEffectView 顶边载体
+    DKShareApplyLargeTopCorner(panel.view, state.savedCorners);
+    UIView *containerRoot = container.viewIfLoaded;
+    for (UIView *cur = panel.view.superview; containerRoot && cur && cur != containerRoot; cur = cur.superview) {
+        if ([cur isKindOfClass:UIVisualEffectView.class] || cur.layer.cornerRadius > 0.5 || cur.superview == containerRoot) {
+            DKShareApplyLargeTopCorner(cur, state.savedCorners);
+        }
+    }
     if (firstLayout && [panel respondsToSelector:@selector(getTotalHeight)]
         && [container respondsToSelector:@selector(updateContentHeight:keyboardHeight:layoutIfNeed:animateSheetHeight:)]
         && [container respondsToSelector:@selector(currentKeyboardHeight)] && container.currentKeyboardHeight <= 1.0) {

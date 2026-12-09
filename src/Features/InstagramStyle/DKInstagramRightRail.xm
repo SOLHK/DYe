@@ -179,7 +179,8 @@ static NSHashTable<AWEElementStackView *> *gInsRightStacks;
         self.backgroundColor = UIColor.clearColor;
         self.clipsToBounds = NO;
         self.translatesAutoresizingMaskIntoConstraints = NO;
-        _heightConstraint = [self.heightAnchor constraintEqualToConstant:44.0];
+        // 紧凑 34pt 行高（配合 dk_dockOpticalBounds 字形底边测量），使「=」紧接收藏计数下方并与左下角文案行水平精准对齐
+        _heightConstraint = [self.heightAnchor constraintEqualToConstant:34.0];
         _heightConstraint.priority = UILayoutPriorityRequired - 1;
         _heightConstraint.active = YES;
 
@@ -195,9 +196,28 @@ static NSHashTable<AWEElementStackView *> *gInsRightStacks;
         [self addSubview:_hitButton];
 
         _iconView = [[DKInstagramIconView alloc] initWithKind:DKInstagramIconKindMore];
+        _iconView.userInteractionEnabled = NO;
         [_hitButton addSubview:_iconView];
     }
     return self;
+}
+
+- (CGSize)intrinsicContentSize {
+    return CGSizeMake(58.0, 34.0);
+}
+
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    if (self.hidden || self.alpha <= 0.01 || !self.userInteractionEnabled) return NO;
+    return CGRectContainsPoint(CGRectInset(self.bounds, -4.0, -6.0), point);
+}
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    if (![self pointInside:point withEvent:event]) return nil;
+    CGPoint inBtn = [self convertPoint:point toView:_hitButton];
+    if (CGRectContainsPoint(CGRectInset(_hitButton.bounds, -4.0, -4.0), inBtn)) {
+        return _hitButton;
+    }
+    return [super hitTest:point withEvent:event];
 }
 
 - (void)layoutSubviews {
@@ -208,7 +228,7 @@ static NSHashTable<AWEElementStackView *> *gInsRightStacks;
 
     CGFloat btnW = MIN(w, 58.0);
     CGFloat btnX = MAX(0.0, w - btnW);
-    _hitButton.frame = CGRectMake(btnX, 2.0, btnW, MAX(40.0, h - 4.0));
+    _hitButton.frame = CGRectMake(btnX, -5.0, btnW, h + 10.0);
     _iconView.frame = CGRectMake((btnW - 36.0) * 0.5, (CGRectGetHeight(_hitButton.bounds) - 36.0) * 0.5, 36.0, 36.0);
 }
 

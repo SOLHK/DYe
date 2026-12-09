@@ -679,14 +679,47 @@ static UIImage *DKInsProfAddPersonIcon(void) {
 
 #pragma mark - Instagram Profile 图标标签栏矢量图标（1:1 复刻图五）
 
+typedef NS_ENUM(NSInteger, DKInsProfileTabIconKind) {
+    DKInsProfileTabIconKindGrid = 0,
+    DKInsProfileTabIconKindReels = 1,
+    DKInsProfileTabIconKindSaved = 2,
+    DKInsProfileTabIconKindLiked = 3,
+    DKInsProfileTabIconKindTagged = 4,
+    DKInsProfileTabIconKindPrivate = 5,
+    DKInsProfileTabIconKindCount = 6,
+};
+
+static DKInsProfileTabIconKind DKInsProfileClassifyTabTitle(NSString *title) {
+    if ([title containsString:@"喜欢"]) return DKInsProfileTabIconKindLiked;
+    if ([title containsString:@"收藏"]) return DKInsProfileTabIconKindSaved;
+    if ([title containsString:@"私密"] || [title containsString:@"锁"]) return DKInsProfileTabIconKindPrivate;
+    // 图五/图六修复：「作品 / 视频 / 合集 / 短剧」映射至 Reels 视频播放框 [▶]，
+    // 「日常 / 动态 / 图文 / 帖子 / 推荐」映射至左一 3×3 九宫格 [▦]，配合分页排序使视频始终位于 [▶] 栏！
+    if ([title containsString:@"作品"] || [title containsString:@"视频"]
+        || [title containsString:@"短剧"] || [title containsString:@"合集"]) {
+        return DKInsProfileTabIconKindReels;
+    }
+    if ([title containsString:@"足迹"] || [title containsString:@"标记"] || [title containsString:@"商品"] || [title containsString:@"橱窗"]) {
+        return DKInsProfileTabIconKindTagged;
+    }
+    return DKInsProfileTabIconKindGrid;
+}
+
 UIImage *DKInstagramProfileTabIconForTitle(NSString *title, BOOL selected, BOOL darkTheme) {
+    DKInsProfileTabIconKind kind = DKInsProfileClassifyTabTitle(title ?: @"");
+    int selIdx = selected ? 1 : 0;
+    int darkIdx = darkTheme ? 1 : 0;
+    static UIImage *sIconCache[DKInsProfileTabIconKindCount][2][2];
+    UIImage *cached = sIconCache[kind][selIdx][darkIdx];
+    if (cached) return cached;
+
     UIColor *ink = darkTheme
         ? [UIColor colorWithWhite:1.0 alpha:(selected ? 1.0 : 0.45)]
         : [UIColor colorWithWhite:0.06 alpha:(selected ? 1.0 : 0.44)];
 
     UIGraphicsImageRendererFormat *fmt = UIGraphicsImageRendererFormat.preferredFormat;
     fmt.opaque = NO;
-    return [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(24.0, 24.0) format:fmt]
+    UIImage *rendered = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(24.0, 24.0) format:fmt]
         imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
             CGContextRef c = ctx.CGContext;
             CGContextSetStrokeColorWithColor(c, ink.CGColor);
@@ -695,7 +728,7 @@ UIImage *DKInstagramProfileTabIconForTitle(NSString *title, BOOL selected, BOOL 
             CGContextSetLineCap(c, kCGLineCapRound);
             CGContextSetLineJoin(c, kCGLineJoinRound);
 
-            if ([title containsString:@"喜欢"]) {
+            if (kind == DKInsProfileTabIconKindLiked) {
                 UIBezierPath *p = [UIBezierPath bezierPath];
                 [p moveToPoint:CGPointMake(12.0, 20.0)];
                 [p addCurveToPoint:CGPointMake(3.2, 9.2) controlPoint1:CGPointMake(6.8, 16.5) controlPoint2:CGPointMake(3.2, 13.0)];
@@ -707,7 +740,7 @@ UIImage *DKInstagramProfileTabIconForTitle(NSString *title, BOOL selected, BOOL 
                 [p closePath];
                 CGContextAddPath(c, p.CGPath);
                 CGContextDrawPath(c, selected ? kCGPathFillStroke : kCGPathStroke);
-            } else if ([title containsString:@"收藏"]) {
+            } else if (kind == DKInsProfileTabIconKindSaved) {
                 UIBezierPath *p = [UIBezierPath bezierPath];
                 [p moveToPoint:CGPointMake(5.4, 3.8)];
                 [p addLineToPoint:CGPointMake(18.6, 3.8)];
@@ -717,7 +750,7 @@ UIImage *DKInstagramProfileTabIconForTitle(NSString *title, BOOL selected, BOOL 
                 [p closePath];
                 CGContextAddPath(c, p.CGPath);
                 CGContextDrawPath(c, selected ? kCGPathFillStroke : kCGPathStroke);
-            } else if ([title containsString:@"私密"] || [title containsString:@"锁"]) {
+            } else if (kind == DKInsProfileTabIconKindPrivate) {
                 UIBezierPath *body = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(5.0, 10.5, 14.0, 9.5) cornerRadius:2.6];
                 CGContextAddPath(c, body.CGPath);
                 CGContextStrokePath(c);
@@ -728,7 +761,7 @@ UIImage *DKInstagramProfileTabIconForTitle(NSString *title, BOOL selected, BOOL 
                                                                     clockwise:YES];
                 CGContextAddPath(c, shackle.CGPath);
                 CGContextStrokePath(c);
-            } else if ([title containsString:@"推荐"] || [title containsString:@"日常"] || [title containsString:@"动态"]) {
+            } else if (kind == DKInsProfileTabIconKindReels) {
                 // 图五中栏：Instagram 竖向圆角 Reels 播放框
                 UIBezierPath *box = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(4.2, 2.6, 15.6, 18.8) cornerRadius:5.0];
                 CGContextAddPath(c, box.CGPath);
@@ -741,7 +774,7 @@ UIImage *DKInstagramProfileTabIconForTitle(NSString *title, BOOL selected, BOOL 
                 CGContextAddPath(c, tri.CGPath);
                 if (selected) CGContextFillPath(c);
                 else CGContextStrokePath(c);
-            } else if ([title containsString:@"足迹"] || [title containsString:@"标记"] || [title containsString:@"商品"]) {
+            } else if (kind == DKInsProfileTabIconKindTagged) {
                 // 图五右栏：Instagram 标记人物方框（带顶部小尖角 + 人物头肩）
                 UIBezierPath *frame = [UIBezierPath bezierPath];
                 [frame moveToPoint:CGPointMake(9.2, 5.2)];
@@ -790,4 +823,8 @@ UIImage *DKInstagramProfileTabIconForTitle(NSString *title, BOOL selected, BOOL 
                 }
             }
         }];
+    if (rendered) {
+        sIconCache[kind][selIdx][darkIdx] = rendered;
+    }
+    return rendered;
 }

@@ -107,6 +107,9 @@ static char kDarkInkOrigPlaceholderColorKey; // 暗色反色：AWEGrowingTextVie
 static char kDarkInkImageAnalyzedKey;   // UIImage 单色暗图判定缓存（@(YES/NO)）
 static char kDarkInkImageWhiteKey;      // UIImage 白色反色图缓存
 
+static char kDarkInkCellStampKey;
+static char kPanelSweptSizeKey;
+static NSUInteger gDarkInkGeneration = 1;
 static BOOL gDarkInkActive = NO;
 static BOOL gDarkInkWriting = NO;
 static NSHashTable<UIView *> *gDarkInkViews = nil;
@@ -662,8 +665,9 @@ static BOOL DKInputGlassCoverage(UIView *slot, CGFloat *coverTop) {
 
     CGRect cover = [glass convertRect:glass.bounds toView:slot];
     CGSize size = slot.bounds.size;
-    if (CGRectGetMinX(cover) > 0.5 || CGRectGetMaxX(cover) < size.width - 0.5) return NO;
-    if (CGRectGetMaxY(cover) < size.height - 0.5) return NO;
+    // iOS 26/27 @3x 半屏弹层槽位高度常带亚像素（如 650.1pt vs 输入栏底边 650.0pt），放宽至 1.5pt 消除双层玻璃叠加台阶与 GPU 过绘
+    if (CGRectGetMinX(cover) > 1.5 || CGRectGetMaxX(cover) < size.width - 1.5) return NO;
+    if (CGRectGetMaxY(cover) < size.height - 1.5) return NO;
 
     // 可以是负的：艾特 / 表情面板把输入区顶出主面板之后，容器顶边高过槽位顶边，
     // 等于整个槽位都被盖住。调用方据此把主面板玻璃整块收起来。
@@ -1193,10 +1197,13 @@ static void DKSyncCommentDarkInkForActivePanel(void) {
     BOOL shouldInvert = DKCommentShouldInvertDarkInk(panel);
     if (!shouldInvert) {
         if (gDarkInkActive || gDarkInkViews.count > 0) {
+            gDarkInkGeneration++;
             DKRestoreAllDarkInk();
         }
         return;
     }
+    BOOL toggledOn = !gDarkInkActive;
+    if (toggledOn) gDarkInkGeneration++;
     gDarkInkActive = YES;
     if (panel) DKApplyDarkInkToViewTree(panel, 0);
     if (input) DKApplyDarkInkToViewTree(input, 0);
@@ -1383,13 +1390,20 @@ static void DKCommentGlassSync(UIViewController *controller) API_AVAILABLE(ios(2
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
 
+    NSValue *lastSweptVal = objc_getAssociatedObject(panel, &kPanelSweptSizeKey);
+    CGSize curPanelSize = panel.bounds.size;
+    BOOL panelGeomChanged = (!lastSweptVal || !CGSizeEqualToSize(lastSweptVal.CGSizeValue, curPanelSize));
+
     panelGlass = (UIVisualEffectView *)DKAttachGlass(panel, DKGlassShapeTopRounded, NO);
     if (panelGlass) {
         gLastPanelSlot = panel;
         gLastController = controller;
 
         DKEnsureBackmost(panel, panelGlass);
-        DKClearCoverLayers(panel, kDKPanelCoverWalkDepth);
+        if (panelGeomChanged) {
+            objc_setAssociatedObject(panel, &kPanelSweptSizeKey, [NSValue valueWithCGSize:curPanelSize], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            DKClearCoverLayers(panel, kDKPanelCoverWalkDepth);
+        }
 
         // 先摆输入栏，再按它实际盖住的那一段给主面板玻璃定高。
         DKSyncInputGlass(inputContainer);
@@ -1400,6 +1414,7 @@ static void DKCommentGlassSync(UIViewController *controller) API_AVAILABLE(ios(2
 
     // 几何就位后统一更新已存在的材质，再让新玻璃从 nil → effect materialize。
     if (panelGlass) {
+        BOOL styleChanged = (style != gGlassStyle);
         DKApplyGlassStyle(style, YES);
         DKMaterializeGlass(panelGlass, controller);
         if (DKViewIsVisible(inputContainer)) {
@@ -1407,7 +1422,9 @@ static void DKCommentGlassSync(UIViewController *controller) API_AVAILABLE(ios(2
             DKMaterializeSlotGlass(DKInputFieldSlot(inputContainer), controller);
         }
         DKApplyEmoticonBars();
-        DKSyncCommentDarkInkForActivePanel();
+        if (panelGeomChanged || styleChanged) {
+            DKSyncCommentDarkInkForActivePanel();
+        }
     }
 }
 
@@ -1508,12 +1525,18 @@ static void DKTrackEmoticonBar(UIView *bar) API_AVAILABLE(ios(26.0)) {
     %orig;
     if (!DKCommentGlassEnabled()) return;
     Class foldClass = DKFoldDisplayClass();
-    if (foldClass) {
-        DKSyncFoldRowsIn(self, foldClass, 0);
-    }
-    if (gDarkInkActive && gLastPanelSlot && [self isDescendantOfView:gLastPanelSlot]) {
-        for (UICollectionViewCell *cell in self.visibleCells) {
-            DKApplyDarkInkToViewTree(cell, 0);
+    BOOL checkInk = (gDarkInkActive && gLastPanelSlot && [self isDescendantOfView:gLastPanelSlot]);
+    for (UICollectionViewCell *cell in self.visibleCells) {
+        if (foldClass) {
+            DKSyncFoldRowsIn(cell, foldClass, 0);
+        }
+        if (checkInk) {
+            NSInteger wantStamp = (NSInteger)(gDarkInkGeneration * 100000 + llround(CGRectGetHeight(cell.bounds) * 10.0));
+            NSNumber *curStamp = objc_getAssociatedObject(cell, &kDarkInkCellStampKey);
+            if (!curStamp || curStamp.integerValue != wantStamp) {
+                objc_setAssociatedObject(cell, &kDarkInkCellStampKey, @(wantStamp), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                DKApplyDarkInkToViewTree(cell, 0);
+            }
         }
     }
 }

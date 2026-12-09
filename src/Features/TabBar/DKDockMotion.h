@@ -548,8 +548,9 @@ static inline void DKDockMotionInput2D(DKDockMotion *m,
         double maxStep = m->siriai ? 0.16 : 0.24;
         double maxRate = m->siriai ? 9.5 : 13.5;
         double slopeBound = (m->siriai ? 0.016 : 0.025) * fmax(fabs(deltaY), 0.5) + 0.015;
+        int gentleMicroMove = (fabs(change) <= 0.045 && fabs(rawRate) <= 2.4 && m->sampleCount >= 1);
         int consistent = fabs(change) <= maxStep && fabs(rawRate) <= maxRate
-            && fabs(change) <= slopeBound && (interval <= 1.0 / 42.0 || m->sampleCount >= 2);
+            && fabs(change) <= slopeBound && (interval <= 1.0 / 42.0 || m->sampleCount >= 2 || gentleMicroMove);
         if (consistent) {
             if (m->continuousConfidence <= 0.001 || m->targetVelocity * rawRate < 0.0) {
                 m->targetVelocity = rawRate;
@@ -558,9 +559,9 @@ static inline void DKDockMotionInput2D(DKDockMotion *m,
             }
             m->continuousConfidence = DKDockBlend(m->continuousConfidence, 1.0, interval, 0.014);
         } else {
-            // 轻微触控抖动时平滑衰减而非一帧清零，彻底消除微上提/微下拉时的速度台阶顿挫。
-            m->targetVelocity *= 0.45;
-            m->continuousConfidence *= 0.45;
+            // 轻微触控抖动时柔和衰减而非骤砍 55%，彻底消除微上提/微下拉起手阶段的速度台阶顿挫。
+            m->targetVelocity *= 0.68;
+            m->continuousConfidence *= 0.68;
         }
     } else if (!hasInterval || interval > 1.0 / 20.0) {
         m->targetVelocity = 0.0;
@@ -733,11 +734,11 @@ static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, 
                 pull -= DKDockLimit(pull - smp.pull, -1.2, 1.2);
                 pullX -= DKDockLimit(pullX - smp.pullX, -2.4, 2.4);
             }
-            // Y 轴非线性接触弹性
+            // Y 轴非线性接触弹性：拓宽微幅线性顺应区（3.0 -> 4.6pt），使微微上提/下拉全程丝滑连贯不发木
             load = tanh(-pull / sp.pullScaleY);
             double compliance = 1.0 - load * load;
             double elastic = -sp.elasticY1 * load - sp.elasticY2 * load * load;
-            elastic += (siri ? 0.86 : 0.80) * tanh(pull / 3.0) * compliance;
+            elastic += ((siri ? 0.84 : 0.78) * tanh(pull / 3.0) + 0.24 * tanh(pull / 11.0)) * compliance;
             shellGoal = DKDockLimit((m->grabShell + elastic) * handoff, -5.3, 3.5);
             contactDrive = DKDockLimit(0.72 * handoff * compliance * (shellGoal - m->lastShellGoal) / h, -38.0, 38.0);
             m->lastShellGoal = shellGoal;

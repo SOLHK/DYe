@@ -50,6 +50,9 @@ typedef NS_ENUM(NSInteger, DKInstagramDockIconKind) {
 /// 停止所有进行中动画并恢复静态态（离窗 / 复用时调用）。
 - (void)stopAnimationsAndRestoreStatic;
 
+/// 返回当前矢量图标在本视图坐标系内的真实光学墨迹外框（供 DKFeedDockTextLayout 精确测量无文字行的底边对齐）。
+- (CGRect)dk_dockOpticalBounds;
+
 /// 在 24×24 网格上静态绘制指定右侧 Instagram Reels 图标。
 + (void)drawStaticKind:(DKInstagramIconKind)kind active:(BOOL)active inContext:(CGContextRef)context rect:(CGRect)rect;
 

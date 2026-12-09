@@ -247,14 +247,14 @@ static void DKApplyCommentListState(AWEListKitMagicCollectionView *collectionVie
     }
 
     if (fill) {
-        UIEdgeInsets contentInset = nativeContentValue ? nativeContentValue.UIEdgeInsetsValue : collectionView.contentInset;
-        UIEdgeInsets indicatorInset = nativeIndicatorValue ? nativeIndicatorValue.UIEdgeInsetsValue : collectionView.scrollIndicatorInsets;
-        contentInset.bottom = 0.0;
-        indicatorInset.bottom = 0.0;
-        if (!UIEdgeInsetsEqualToEdgeInsets(collectionView.contentInset, contentInset)) {
+        UIEdgeInsets contentInset = collectionView.contentInset;
+        UIEdgeInsets indicatorInset = collectionView.scrollIndicatorInsets;
+        if (fabs(contentInset.bottom) > 0.01) {
+            contentInset.bottom = 0.0;
             DKSetListContentInset(collectionView, contentInset);
         }
-        if (!UIEdgeInsetsEqualToEdgeInsets(collectionView.scrollIndicatorInsets, indicatorInset)) {
+        if (fabs(indicatorInset.bottom) > 0.01) {
+            indicatorInset.bottom = 0.0;
             DKSetListIndicatorInset(collectionView, indicatorInset);
         }
 
@@ -265,11 +265,22 @@ static void DKApplyCommentListState(AWEListKitMagicCollectionView *collectionVie
             collectionView.frame = frame;
         }
     } else {
-        if (nativeContentValue && !UIEdgeInsetsEqualToEdgeInsets(collectionView.contentInset, nativeContentValue.UIEdgeInsetsValue)) {
-            DKSetListContentInset(collectionView, nativeContentValue.UIEdgeInsetsValue);
+        // 仅还原底栏所属的 bottom inset，严禁覆盖顶部展开文案（DKInstagramCommentCaptionHeaderView）注入的 contentInset.top
+        if (nativeContentValue) {
+            UIEdgeInsets targetContent = collectionView.contentInset;
+            CGFloat nativeBottom = nativeContentValue.UIEdgeInsetsValue.bottom;
+            if (fabs(targetContent.bottom - nativeBottom) > 0.01) {
+                targetContent.bottom = nativeBottom;
+                DKSetListContentInset(collectionView, targetContent);
+            }
         }
-        if (nativeIndicatorValue && !UIEdgeInsetsEqualToEdgeInsets(collectionView.scrollIndicatorInsets, nativeIndicatorValue.UIEdgeInsetsValue)) {
-            DKSetListIndicatorInset(collectionView, nativeIndicatorValue.UIEdgeInsetsValue);
+        if (nativeIndicatorValue) {
+            UIEdgeInsets targetIndicator = collectionView.scrollIndicatorInsets;
+            CGFloat nativeIndBottom = nativeIndicatorValue.UIEdgeInsetsValue.bottom;
+            if (fabs(targetIndicator.bottom - nativeIndBottom) > 0.01) {
+                targetIndicator.bottom = nativeIndBottom;
+                DKSetListIndicatorInset(collectionView, targetIndicator);
+            }
         }
     }
 

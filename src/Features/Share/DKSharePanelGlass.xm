@@ -12,6 +12,10 @@
 #import "DKSettings.h"
 #import "DKShareSelectionHooks.h"
 #import "DKShareImagePlate.h"
+#import "DKInstagramStyle.h"
+
+static const CGFloat kDKInsShareSheetCornerRadius = 34.0;
+static char kSlotAppliedRadiusKey;
 #import "DKUtils.h"
 
 #import <QuartzCore/QuartzCore.h>
@@ -448,17 +452,25 @@ static UIVisualEffectView *DKShareAttachPanel(UIView *slot, UIView *shell)
     if (!glass) {
         if ([slot.subviews.firstObject isKindOfClass:UIVisualEffectView.class]) return nil;
         glass = DKShareMakeShell();
-        CGFloat radius = shell.layer.cornerRadius;
-        if (radius <= 0.0) radius = kDKShareRadiusFloor;
-        UICornerRadius *top = [UICornerRadius containerConcentricRadiusWithMinimum:radius];
-        glass.cornerConfiguration =
-            [UICornerConfiguration configurationWithUniformTopRadius:top
-                                                    bottomLeftRadius:nil
-                                                   bottomRightRadius:nil];
         ((DKGlassFlexView *)glass).flexSourceView = slot;
         objc_setAssociatedObject(slot, &kSlotGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [gGlassCarriers addObject:glass];
         gEverAttached = YES;
+    }
+    BOOL insStyle = DKInstagramStyleEnabled();
+    CGFloat radius = insStyle ? kDKInsShareSheetCornerRadius : shell.layer.cornerRadius;
+    if (radius <= 0.0) radius = kDKShareRadiusFloor;
+    CGFloat encodedRadius = insStyle ? -radius : radius;
+    NSNumber *appliedNum = objc_getAssociatedObject(slot, &kSlotAppliedRadiusKey);
+    if (!appliedNum || fabs(appliedNum.doubleValue - encodedRadius) > 0.25) {
+        UICornerRadius *top = insStyle
+            ? [UICornerRadius fixedRadius:kDKInsShareSheetCornerRadius]
+            : [UICornerRadius containerConcentricRadiusWithMinimum:radius];
+        glass.cornerConfiguration =
+            [UICornerConfiguration configurationWithUniformTopRadius:top
+                                                    bottomLeftRadius:nil
+                                                   bottomRightRadius:nil];
+        objc_setAssociatedObject(slot, &kSlotAppliedRadiusKey, @(encodedRadius), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (!CGRectEqualToRect(glass.frame, slot.bounds)) glass.frame = slot.bounds;
     DKShareEnsureBackmost(slot, glass);
@@ -472,6 +484,7 @@ static void DKShareDetachPanel(UIView *slot) {
     slot.backgroundColor = original;
     objc_setAssociatedObject(slot, &kSlotColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(slot, &kSlotGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(slot, &kSlotAppliedRadiusKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 #pragma mark - 关闭键

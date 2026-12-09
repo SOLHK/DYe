@@ -14,6 +14,7 @@
 #import "DKInstagramPalette.h"
 #import "DKInstagramSystemThemeSync.h"
 #import "DKInstagramProfileViews.h"
+#import "DKProfileClean.h"
 #import "DKInstagramNoteComposer.h"
 #import "DKInstagramRuntimeBridge.h"
 #import "DKInstagramStyle.h"
@@ -49,6 +50,8 @@ static char kDKInsProfSavedBgKey;
 static char kDKInsProfBannerAlphaKey;
 static char kDKInsProfTabIconKey;
 static char kDKInsProfTabSelectedKey;
+static char kDKInsProfTabRenderSigKey;
+static NSInteger gDKInsProfLastTabOrderActive = -1;
 static char kDKInsProfSegHairlineKey;
 static char kDKInsProfSegUnderlineKey;
 
@@ -989,6 +992,7 @@ static void DKInsSyncProfileSegmentItem(UIView *itemView) {
             objc_setAssociatedObject(itemView, &kDKInsProfTabIconKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         objc_setAssociatedObject(itemView, &kDKInsProfTabSelectedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(itemView, &kDKInsProfTabRenderSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         DKInsProfRestoreHiddenSiblings(itemView, nil);
         DKInsProfRestoreBg(itemView);
         return;
@@ -1022,17 +1026,31 @@ static void DKInsSyncProfileSegmentItem(UIView *itemView) {
         objc_setAssociatedObject(itemView, &kDKInsProfTabIconKey, iconOverlay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (iconOverlay.superview != itemView) [itemView addSubview:iconOverlay];
-    iconOverlay.frame = itemView.bounds;
-    iconOverlay.image = DKInstagramProfileTabIconForTitle(title, selected, dark);
-
-    UIView *seg = DKInsFindAncestorSegmentView(itemView);
-    if (seg) DKInsSyncProfileSegmentView(seg);
+    if (!CGRectEqualToRect(iconOverlay.frame, itemView.bounds)) {
+        iconOverlay.frame = itemView.bounds;
+    }
+    NSString *sig = [NSString stringWithFormat:@"%@|%d|%d", title, selected ? 1 : 0, dark ? 1 : 0];
+    NSString *prevSig = objc_getAssociatedObject(itemView, &kDKInsProfTabRenderSigKey);
+    if (![sig isEqualToString:prevSig] || !iconOverlay.image) {
+        objc_setAssociatedObject(itemView, &kDKInsProfTabRenderSigKey, sig, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        iconOverlay.image = DKInstagramProfileTabIconForTitle(title, selected, dark);
+        UIView *seg = DKInsFindAncestorSegmentView(itemView);
+        if (seg) DKInsSyncProfileSegmentView(seg);
+    }
 }
 
 void DKInstagramProfileRefresh(void) {
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{ DKInstagramProfileRefresh(); });
         return;
+    }
+    NSInteger curActive = DKInstagramProfileUIActive() ? 1 : 0;
+    if (gDKInsProfLastTabOrderActive != curActive) {
+        BOOL shouldRebuildTabs = (gDKInsProfLastTabOrderActive != -1);
+        gDKInsProfLastTabOrderActive = curActive;
+        if (shouldRebuildTabs) {
+            DKProfileCleanTabsRefresh();
+        }
     }
     for (AWEProfileNavigationContainerView *nav in gDKInsProfileNavViews.allObjects) {
         DKInsSyncProfileNavContainer(nav);

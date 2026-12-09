@@ -335,6 +335,10 @@ static CGRect DKFeedDockClippedRestRect(UIView *view, CGRect localRect, UIView *
 @property (nonatomic) CGFloat visibilityLift;
 @property (nonatomic) BOOL reservesWhenHidden;
 @end
+@protocol DKFeedDockOpticalBoundsProviding <NSObject>
+- (CGRect)dk_dockOpticalBounds;
+@end
+
 @implementation DKFeedDockTextRow
 @end
 
@@ -350,7 +354,11 @@ static void DKFeedDockCollect(UIView *view, UIView *root, UIView *lane, BOOL anc
         if (!CGRectIsEmpty(rect)) [fragments addObject:[NSValue valueWithCGRect:rect]];
     };
     DKFeedDockEnumerateText(view, append);
-    if ([view isKindOfClass:UIImageView.class] && ((UIImageView *)view).image) append(view.bounds);
+    if ([view isKindOfClass:UIImageView.class] && ((UIImageView *)view).image) {
+        append(view.bounds);
+    } else if ([view respondsToSelector:@selector(dk_dockOpticalBounds)]) {
+        append([(id<DKFeedDockOpticalBoundsProviding>)view dk_dockOpticalBounds]);
+    }
     for (UIView *child in view.subviews) DKFeedDockCollect(child, root, lane, hidden, seenViews, fragments);
 }
 

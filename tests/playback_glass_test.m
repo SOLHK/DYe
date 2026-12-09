@@ -80,6 +80,7 @@ BOOL DKInstagramCleansRightAvatarMusic(void) { return NO; }
 BOOL DKInstagramTopBarAutoHideActive(void) { return NO; }
 BOOL DKInstagramVideoFullscreenActive(void) { return NO; }
 BOOL DKInstagramBottomDockActive(void) { return NO; }
+BOOL DKInstagramDockMotionBusy(void) { return NO; }
 
 @interface AWEPlayInteractionLeftElement : NSObject
 @end
