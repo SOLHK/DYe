@@ -36,6 +36,9 @@
 @interface AWEProfileHeaderContainerViewController : UIViewController
 @end
 
+@interface AWEProfileNavigationPlatformV2DualContainerView : UIView
+@end
+
 @interface AWEProfileNormalBannerView : UIView
 @end
 
@@ -659,8 +662,11 @@ static void DKInsSyncProfileNavContainer(UIView *nav) {
     UIViewController *ownerVC = DKInsProfileNavOwner(nav);
     if (!ownerVC || !nav.window || nav.window != ownerVC.viewIfLoaded.window || CGRectIsEmpty(nav.bounds)) return;
     BOOL isSelf = DKInsProfVCIsSelf(ownerVC);
-    id nick = DKInsProfSafeVal(DKInsProfUserForVC(ownerVC), @"nickname");
-    NSString *title = [nick isKindOfClass:NSString.class] && [nick length] ? nick : (isSelf ? @"我的主页" : @"用户");
+    id user = DKInsProfUserForVC(ownerVC);
+    id handle = DKInsProfSafeVal(user, @"uniqueID");
+    id nick = DKInsProfSafeVal(user, @"nickname");
+    NSString *title = [handle isKindOfClass:NSString.class] && [handle length] ? handle :
+                      ([nick isKindOfClass:NSString.class] && [nick length] ? nick : (isSelf ? @"我的主页" : @"用户"));
     DKInsProfHideNativeSiblings(nav, overlay);
 
     UIUserInterfaceStyle style = DKInsPageInterfaceStyle(nav);
@@ -1113,10 +1119,20 @@ void DKInstagramProfileSyncNavigation(UIView *container) {
 
 static void DKInsSyncProfileOwnerNavigation(UIViewController *owner) {
     if (!DKInstagramProfileUIActive() || !owner.viewIfLoaded.window) return;
-    id component = DKInsProfSafeVal(owner, @"navigationComponent");
-    id container = DKInsProfSafeVal(component, @"navigationContainerView");
-    if (![container isKindOfClass:UIView.class]) {
-        container = DKInsProfFindSubviewByClassName(owner.viewIfLoaded, @"AWEProfileNavigationContainerView");
+    UIView *root = owner.viewIfLoaded;
+    UIView *container = nil;
+    Class dualClass = NSClassFromString(@"AWEProfileNavigationPlatformV2DualContainerView");
+    for (UIView *subview in root.subviews) {
+        if ([subview isKindOfClass:dualClass]) {
+            container = subview;
+            break;
+        }
+    }
+    if (!container) {
+        id component = DKInsProfSafeVal(owner, @"navigationComponent");
+        id legacy = DKInsProfSafeVal(component, @"navigationContainerView");
+        container = [legacy isKindOfClass:UIView.class] ? legacy :
+            DKInsProfFindSubviewByClassName(root, @"AWEProfileNavigationContainerView");
     }
     if (!container) return;
     if (!gDKInsProfileNavOwners) gDKInsProfileNavOwners = [NSMapTable weakToWeakObjectsMapTable];
@@ -1173,6 +1189,32 @@ void DKInstagramProfileRefresh(void) {
     if (self.window) DKInstagramProfileSyncNavigation(self);
 }
 
+%end
+
+%group DKInsProfilePlatformNavigationHooks
+%hook AWEProfileNavigationPlatformV2DualContainerView
+
+- (void)layoutSubviews {
+    %orig;
+    DKInstagramProfileSyncNavigation(self);
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window) DKInstagramProfileSyncNavigation(self);
+}
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    DKInstagramProfileNavBarView *overlay = objc_getAssociatedObject(self, &kDKInsProfNavOverlayKey);
+    if (DKInstagramProfileUIActive() && overlay.superview == self && self.userInteractionEnabled
+        && !self.hidden && self.alpha > 0.01 && CGRectContainsPoint(self.bounds, point)) {
+        UIView *hit = [overlay hitTest:[overlay convertPoint:point fromView:self] withEvent:event];
+        if (hit) return hit;
+    }
+    return %orig;
+}
+
+%end
 %end
 
 %group DKInsProfileHeaderHooks
@@ -1391,6 +1433,9 @@ void DKInstagramProfileRefresh(void) {
 
 %ctor {
     %init;
+    if (NSClassFromString(@"AWEProfileNavigationPlatformV2DualContainerView")) {
+        %init(DKInsProfilePlatformNavigationHooks);
+    }
     if (NSClassFromString(@"AWEProfileHeaderContainerViewController")) {
         %init(DKInsProfileHeaderHooks);
     }

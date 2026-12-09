@@ -82,6 +82,56 @@ static UIImage *DKInsProfBackIcon(void) {
     });
 }
 
+static UIImage *DKInsProfThreadsIcon(void) {
+    return DKInsProfileVectorImage(CGSizeMake(22.0, 22.0), ^(CGContextRef c) {
+        CGContextSetLineWidth(c, 1.85);
+        // 外圈大弧（右下方微开口，1:1 复刻 Instagram 主页 Threads 图标）
+        UIBezierPath *outer = [UIBezierPath bezierPath];
+        [outer moveToPoint:CGPointMake(17.8, 15.6)];
+        [outer addCurveToPoint:CGPointMake(11.1, 19.6)
+                 controlPoint1:CGPointMake(16.2, 18.4)
+                 controlPoint2:CGPointMake(13.8, 19.6)];
+        [outer addCurveToPoint:CGPointMake(3.0, 11.1)
+                 controlPoint1:CGPointMake(6.3, 19.6)
+                 controlPoint2:CGPointMake(3.0, 16.0)];
+        [outer addCurveToPoint:CGPointMake(11.3, 2.4)
+                 controlPoint1:CGPointMake(3.0, 6.0)
+                 controlPoint2:CGPointMake(6.4, 2.4)];
+        [outer addCurveToPoint:CGPointMake(18.6, 8.6)
+                 controlPoint1:CGPointMake(15.5, 2.4)
+                 controlPoint2:CGPointMake(18.1, 4.9)];
+        CGContextAddPath(c, outer.CGPath);
+        CGContextStrokePath(c);
+
+        // 内部螺旋环
+        UIBezierPath *inner = [UIBezierPath bezierPath];
+        [inner moveToPoint:CGPointMake(7.8, 8.4)];
+        [inner addCurveToPoint:CGPointMake(11.2, 6.6)
+                 controlPoint1:CGPointMake(8.5, 7.1)
+                 controlPoint2:CGPointMake(9.7, 6.6)];
+        [inner addCurveToPoint:CGPointMake(14.5, 10.6)
+                 controlPoint1:CGPointMake(13.4, 6.6)
+                 controlPoint2:CGPointMake(14.5, 8.2)];
+        [inner addCurveToPoint:CGPointMake(11.1, 15.2)
+                 controlPoint1:CGPointMake(14.5, 13.5)
+                 controlPoint2:CGPointMake(13.1, 15.2)];
+        [inner addCurveToPoint:CGPointMake(7.5, 12.8)
+                 controlPoint1:CGPointMake(9.0, 15.2)
+                 controlPoint2:CGPointMake(7.5, 14.2)];
+        [inner addCurveToPoint:CGPointMake(11.8, 10.3)
+                 controlPoint1:CGPointMake(7.5, 11.2)
+                 controlPoint2:CGPointMake(9.3, 10.3)];
+        [inner addCurveToPoint:CGPointMake(18.5, 13.6)
+                 controlPoint1:CGPointMake(15.2, 10.3)
+                 controlPoint2:CGPointMake(18.6, 11.4)];
+        [inner addCurveToPoint:CGPointMake(17.8, 15.6)
+                 controlPoint1:CGPointMake(18.5, 14.5)
+                 controlPoint2:CGPointMake(18.2, 15.1)];
+        CGContextAddPath(c, inner.CGPath);
+        CGContextStrokePath(c);
+    });
+}
+
 static UIImage *DKInsProfMenuIcon(void) {
     return DKInsProfileVectorImage(CGSizeMake(22.0, 22.0), ^(CGContextRef c) {
         CGContextSetLineWidth(c, 2.0);
@@ -200,6 +250,10 @@ static UIImage *DKInsProfAddPersonIcon(void) {
         [self addSubview:_secTrailBtn];
 
         _trailBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        UIEdgeInsets iconInsets = UIEdgeInsetsMake(6.0, 0.0, 0.0, 0.0);
+        _leadingBtn.imageEdgeInsets = iconInsets;
+        _secTrailBtn.imageEdgeInsets = iconInsets;
+        _trailBtn.imageEdgeInsets = iconInsets;
         [_trailBtn addTarget:self action:@selector(handleTrail) forControlEvents:UIControlEventTouchUpInside];
         [DKInstagramLikeAnimation attachLiquidGlassPressMotionToButton:_trailBtn];
         [self addSubview:_trailBtn];
@@ -242,10 +296,8 @@ static UIImage *DKInsProfAddPersonIcon(void) {
     [_leadingBtn setImage:(_isSelfProfile ? DKInsProfPlusIcon() : DKInsProfBackIcon()) forState:UIControlStateNormal];
 
     [_secTrailBtn setTitle:nil forState:UIControlStateNormal];
-    UIImage *settingsIcon = [UIImage systemImageNamed:@"gearshape"
-                                 withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:21.0]];
     _secTrailBtn.hidden = !_isSelfProfile;
-    [_secTrailBtn setImage:settingsIcon forState:UIControlStateNormal];
+    [_secTrailBtn setImage:(_isSelfProfile ? DKInsProfThreadsIcon() : nil) forState:UIControlStateNormal];
     _leadingBtn.accessibilityLabel = _isSelfProfile ? @"发布" : @"返回";
     _titleBtn.accessibilityHint = _isSelfProfile ? @"切换账号" : @"查看公开资料";
     _secTrailBtn.accessibilityLabel = @"DYe 设置";
@@ -270,8 +322,10 @@ static UIImage *DKInsProfAddPersonIcon(void) {
 
     CGFloat barH = 44.0;
     CGFloat barY = MAX(0.0, h - barH);
-    // 向上额外延伸 60pt 彻底兜住状态栏上方区域
-    _solidBgView.frame = CGRectMake(0.0, -60.0, w, h + 60.0);
+    CGFloat safeTop = self.window.safeAreaInsets.top;
+    CGFloat originY = [self convertPoint:CGPointZero toView:self.window].y;
+    CGFloat cover = MAX(0.0, MIN(safeTop, originY));
+    _solidBgView.frame = CGRectMake(0.0, -cover, w, h + cover);
     _leadingBtn.frame = CGRectMake(16.0, barY, 44.0, barH);
     _trailBtn.frame = CGRectMake(w - 60.0, barY, 44.0, barH);
     _secTrailBtn.frame = CGRectMake(w - 114.0, barY, 44.0, barH);
@@ -289,11 +343,11 @@ static UIImage *DKInsProfAddPersonIcon(void) {
     _titleBtn.frame = CGRectMake(titleX, barY, btnW, barH);
 
     CGFloat contentStartX = _isSelfProfile ? floor((btnW - groupW) * 0.5) : 0.0;
-    _titleLabel.frame = CGRectMake(contentStartX, 0.0, textW, barH);
+    _titleLabel.frame = CGRectMake(contentStartX, 3.0, textW, barH);
 
     if (_isSelfProfile) {
         CGFloat cx = contentStartX + textW + gap + 5.0;
-        CGFloat cy = barH * 0.5 + 1.0;
+        CGFloat cy = barH * 0.5 + 4.0;
         UIBezierPath *chev = [UIBezierPath bezierPath];
         [chev moveToPoint:CGPointMake(cx - 4.4, cy - 2.3)];
         [chev addLineToPoint:CGPointMake(cx, cy + 2.3)];

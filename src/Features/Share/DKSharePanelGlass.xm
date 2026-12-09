@@ -47,6 +47,7 @@ static char kCloseOriginalConfigKey;
 static char kCloseOriginalImageKey;
 static char kCloseOriginalStyleKey;
 static char kCloseAppliedStyleKey;
+static char kCloseAppliedConfigKey;
 static char kCloseModeKey;
 static char kCloseGlassKey;
 static char kCellImageStateKey;
@@ -303,7 +304,7 @@ static void DKShareMaterialize(UIVisualEffectView *glass, UIViewController *cont
         return;
     }
     objc_setAssociatedObject(glass, &kGlassMaterializingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    DKShareRunAnimation(controller, YES, ^{
+    DKShareRunAnimation(controller, controller != nil, ^{
         if (!glass.superview || !DKShareEnabled()) {
             objc_setAssociatedObject(glass, &kGlassMaterializingKey,
                                      nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -530,11 +531,12 @@ static void DKShareRestoreClose(UIButton *button) {
     objc_setAssociatedObject(button, &kCloseOriginalStyleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(button, &kCloseAppliedStyleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(button, &kCloseOriginalConfigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(button, &kCloseAppliedConfigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(button, &kCloseOriginalImageKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(button, &kCloseModeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-static void DKShareApplyCloseOverlay(UIButton *button, UIViewController *controller)
+static void DKShareApplyCloseOverlay(UIButton *button)
     API_AVAILABLE(ios(26.0)) {
     UIImage *original = objc_getAssociatedObject(button, &kCloseOriginalImageKey);
     if (original) {
@@ -557,11 +559,14 @@ static void DKShareApplyCloseOverlay(UIButton *button, UIViewController *control
     DKSharePlaceGlass(glass, button.frame, host, button);
     objc_setAssociatedObject(button, &kCloseModeKey,
                              @(DKShareCloseModeOverlay), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    DKShareMaterialize(glass, controller);
+    DKShareMaterialize(glass, nil);
 }
 
 static BOOL DKShareApplyCloseOfficial(UIButton *button) API_AVAILABLE(ios(26.0)) {
     if (![UIButtonConfiguration respondsToSelector:@selector(glassButtonConfiguration)]) return NO;
+    UIButtonConfiguration *applied = objc_getAssociatedObject(button, &kCloseAppliedConfigKey);
+    if (applied && button.configuration == applied
+        && [objc_getAssociatedObject(button, &kCloseModeKey) integerValue] == DKShareCloseModeOfficial) return YES;
     DKShareRemoveCloseOverlay(button);
 
     UIImage *original = objc_getAssociatedObject(button, &kCloseOriginalImageKey);
@@ -570,6 +575,7 @@ static BOOL DKShareApplyCloseOfficial(UIButton *button) API_AVAILABLE(ios(26.0))
     config.contentInsets = NSDirectionalEdgeInsetsZero;
     if (original) config.image = DKShareDestainPlate(original);
     button.configuration = config;
+    objc_setAssociatedObject(button, &kCloseAppliedConfigKey, button.configuration, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(button, &kCloseModeKey,
                              @(DKShareCloseModeOfficial), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return YES;
@@ -581,11 +587,7 @@ static void DKShareApplyClose(UIButton *button, UIViewController *controller)
     DKShareRememberClose(button);
     [gCloseButtons addObject:button];
     DKShareApplyCloseStyle(button, DKShareUsesClear(), DKShareStyleForView(controller.view));
-    if (DKShareUsesClear()) {
-        DKShareApplyCloseOverlay(button, controller);
-        return;
-    }
-    if (!DKShareApplyCloseOfficial(button)) DKShareApplyCloseOverlay(button, controller);
+    if (DKShareUsesClear() || !DKShareApplyCloseOfficial(button)) DKShareApplyCloseOverlay(button);
 }
 
 #pragma mark - 第三行圆钮
@@ -1444,13 +1446,12 @@ static void DKShareSync(AWESharePanelContainerViewController *container) API_AVA
     [CATransaction setDisableActions:YES];
     UIVisualEffectView *panel = DKShareAttachPanel(content.view, shell ?: content.view);
     DKShareApplyClose(DKShareCloseButton(content), content);
-    DKShareApplyVisibleCells(content);
     DKShareSyncInput(content);
     [CATransaction commit];
 
     if (panel) {
-        DKShareApplyStyle(style, YES);
-        DKShareMaterialize(panel, content);
+        DKShareApplyStyle(style, NO);
+        DKShareMaterialize(panel, nil);
     }
 }
 
@@ -1459,6 +1460,9 @@ static void DKShareRefreshVisible(void) {
     if (!enabled) DKShareRestoreAll();
     for (AWESharePanelContainerViewController *container in gContainers.allObjects) {
         [container.viewIfLoaded setNeedsLayout];
+        if (enabled) {
+            if (@available(iOS 26.0, *)) DKShareApplyVisibleCells(DKShareContentController(container));
+        }
     }
     for (UIViewController *sheet in gCommentSheets.allObjects) {
         [sheet.viewIfLoaded setNeedsLayout];
@@ -1501,9 +1505,8 @@ static void DKShareRefreshVisible(void) {
     while (parent && ![parent isKindOfClass:%c(AWESharePanelContainerViewController)]) {
         parent = parent.parentViewController;
     }
-    if ([parent isKindOfClass:%c(AWESharePanelContainerViewController)]
-        && @available(iOS 26.0, *)) {
-        DKShareSync((AWESharePanelContainerViewController *)parent);
+    if ([parent isKindOfClass:%c(AWESharePanelContainerViewController)] && DKShareEnabled()) {
+        if (@available(iOS 26.0, *)) DKShareSyncInput(self);
     }
 }
 

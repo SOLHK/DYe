@@ -33,7 +33,7 @@ static const CGFloat kShareControlSide = 44.0;
 static const CGFloat kShareContactHeight = 103.0;
 static const CGFloat kDKInsShareTopCornerRadius = 34.0;
 static char kShareStateKey, kShareContactOwnerKey, kShareContainerKey, kShareContactGeometryKey, kShareSyncQueuedKey;
-static char kShareCornerSavedKey;
+static char kShareCornerSavedKey, kShareAppearedKey;
 
 @interface DKInsSavedLayerCorner : NSObject
 @property (nonatomic, weak) UIView *view;
@@ -87,59 +87,96 @@ static Class gShareContactWrapperClass, gShareRecipientCellClass, gShareRecentCe
 @end
 
 @implementation DKInsShareGrid {
-    NSArray<UICollectionViewLayoutAttributes *> *_items;
-    NSDictionary<NSIndexPath *, UICollectionViewLayoutAttributes *> *_itemsByPath;
-    CGFloat _height;
+    NSArray<NSNumber *> *_sectionEnds;
+    NSArray<NSIndexPath *> *_filteredPaths;
+    NSDictionary<NSIndexPath *, NSNumber *> *_filteredIndexes;
+    CGFloat _columnWidth;
+    NSInteger _visibleCount;
 }
 
 - (void)prepareLayout {
     [super prepareLayout];
     UICollectionView *list = self.collectionView;
-    CGFloat width = CGRectGetWidth(list.bounds);
-    CGFloat column = MAX(0.0, (width - 24.0) / 3.0);
-    NSMutableArray *items = [NSMutableArray array];
-    NSMutableDictionary *byPath = [NSMutableDictionary dictionary];
-    for (NSInteger section = 0; section < list.numberOfSections; section++) {
+    _columnWidth = MAX(0.0, (CGRectGetWidth(list.bounds) - 24.0) / 3.0);
+    BOOL filtering = self.query.length != 0;
+    NSInteger sectionCount = list.numberOfSections;
+    NSMutableArray<NSNumber *> *ends = [NSMutableArray arrayWithCapacity:sectionCount];
+    NSMutableArray<NSIndexPath *> *paths = filtering ? [NSMutableArray array] : nil;
+    NSMutableDictionary<NSIndexPath *, NSNumber *> *indexes = filtering ? [NSMutableDictionary dictionary] : nil;
+    NSInteger total = 0;
+    for (NSInteger section = 0; section < sectionCount; section++) {
         NSInteger count = [list numberOfItemsInSection:section];
+        total += count;
+        [ends addObject:@(total)];
+        if (!filtering) continue;
         for (NSInteger item = 0; item < count; item++) {
             NSIndexPath *path = [NSIndexPath indexPathForItem:item inSection:section];
-            NSString *name = self.names[path];
-            if (self.query.length && ![name localizedStandardContainsString:self.query]) continue;
-            NSUInteger index = items.count;
-            UICollectionViewLayoutAttributes *attrs = [UICollectionViewLayoutAttributes layoutAttributesForCellWithIndexPath:path];
-            attrs.frame = CGRectMake(12.0 + column * (index % 3), 6.0 + kShareContactHeight * (index / 3),
-                                     column, kShareContactHeight);
-            [items addObject:attrs];
-            byPath[path] = attrs;
+            if (![self.names[path] localizedStandardContainsString:self.query]) continue;
+            indexes[path] = @(paths.count);
+            [paths addObject:path];
         }
     }
-    _height = items.count ? CGRectGetMaxY(((UICollectionViewLayoutAttributes *)items.lastObject).frame) + 6.0 : 0.0;
-    _items = items;
-    _itemsByPath = byPath;
+    _sectionEnds = ends;
+    _filteredPaths = paths;
+    _filteredIndexes = indexes;
+    _visibleCount = filtering ? (NSInteger)paths.count : total;
 }
 
 - (NSInteger)visibleCount {
-    return _items.count;
+    return _visibleCount;
 }
 
 - (CGSize)collectionViewContentSize {
-    return CGSizeMake(CGRectGetWidth(self.collectionView.bounds), _height);
+    NSInteger rows = (_visibleCount + 2) / 3;
+    return CGSizeMake(CGRectGetWidth(self.collectionView.bounds), rows ? rows * kShareContactHeight + 12.0 : 0.0);
+}
+
+- (UICollectionViewLayoutAttributes *)attributesForPath:(NSIndexPath *)path gridIndex:(NSInteger)index {
+    UICollectionViewLayoutAttributes *attributes = [UICollectionViewLayoutAttributes layoutAttributesForCellWithIndexPath:path];
+    if (index < 0) attributes.hidden = YES;
+    else attributes.frame = CGRectMake(12.0 + _columnWidth * (index % 3), 6.0 + kShareContactHeight * (index / 3),
+                                       _columnWidth, kShareContactHeight);
+    return attributes;
 }
 
 - (NSArray<UICollectionViewLayoutAttributes *> *)layoutAttributesForElementsInRect:(CGRect)rect {
-    NSMutableArray *visible = [NSMutableArray array];
-    for (UICollectionViewLayoutAttributes *item in _items) {
-        if (CGRectIntersectsRect(item.frame, rect)) [visible addObject:item];
+    NSInteger rowCount = (_visibleCount + 2) / 3;
+    CGFloat firstRow = floor((CGRectGetMinY(rect) - 6.0) / kShareContactHeight);
+    CGFloat lastRow = ceil((CGRectGetMaxY(rect) - 6.0) / kShareContactHeight);
+    NSInteger first = (NSInteger)MIN(rowCount, MAX(0.0, firstRow)) * 3;
+    NSInteger end = MIN(_visibleCount, (NSInteger)MIN(rowCount, MAX(0.0, lastRow)) * 3);
+    if (first >= end) return @[];
+
+    NSMutableArray<UICollectionViewLayoutAttributes *> *visible = [NSMutableArray arrayWithCapacity:end - first];
+    NSUInteger section = 0;
+    NSInteger sectionStart = 0;
+    for (NSInteger index = first; index < end; index++) {
+        NSIndexPath *path;
+        if (_filteredPaths) {
+            path = _filteredPaths[index];
+        } else {
+            while (index >= _sectionEnds[section].integerValue) {
+                sectionStart = _sectionEnds[section++].integerValue;
+            }
+            path = [NSIndexPath indexPathForItem:index - sectionStart inSection:section];
+        }
+        UICollectionViewLayoutAttributes *attrs = [self attributesForPath:path gridIndex:index];
+        if (CGRectIntersectsRect(attrs.frame, rect)) [visible addObject:attrs];
     }
     return visible;
 }
 
 - (UICollectionViewLayoutAttributes *)layoutAttributesForItemAtIndexPath:(NSIndexPath *)path {
-    UICollectionViewLayoutAttributes *attributes = _itemsByPath[path];
-    if (attributes) return attributes;
-    attributes = [UICollectionViewLayoutAttributes layoutAttributesForCellWithIndexPath:path];
-    attributes.hidden = YES;
-    return attributes;
+    NSInteger index = -1;
+    if (_filteredIndexes) {
+        NSNumber *value = _filteredIndexes[path];
+        if (value) index = value.integerValue;
+    } else if (path.section >= 0 && path.section < (NSInteger)_sectionEnds.count) {
+        NSInteger start = path.section ? _sectionEnds[path.section - 1].integerValue : 0;
+        NSInteger end = _sectionEnds[path.section].integerValue;
+        if (path.item >= 0 && path.item < end - start) index = start + path.item;
+    }
+    return [self attributesForPath:path gridIndex:index];
 }
 
 - (BOOL)shouldInvalidateLayoutForBoundsChange:(CGRect)bounds {
@@ -184,6 +221,7 @@ static NSIndexPath *DKShareGroupPath(UICollectionView *actions) {
 @property (nonatomic, strong) UIButton *group;
 @property (nonatomic, weak) UIButton *hiddenCloseButton;
 @property (nonatomic) BOOL closeWasHidden;
+@property (nonatomic) BOOL heightReconciled;
 @property (nonatomic) UIUserInterfaceStyle controlsStyle;
 @property (nonatomic, strong) UIView *grabber;
 @property (nonatomic, strong) UIView *divider;
@@ -238,8 +276,10 @@ static void DKShareRestoreInsContact(UICollectionViewCell *cell);
     const CGFloat inset = 18.0, gap = 8.0;
     CGFloat y = (kShareSearchHeight - kShareControlSide) * 0.5;
     CGFloat groupX = width - inset - kShareControlSide;
-    self.search.frame = CGRectMake(inset, y, MAX(0.0, groupX - gap - inset), kShareControlSide);
-    self.group.frame = CGRectMake(groupX, y, kShareControlSide, kShareControlSide);
+    CGRect searchFrame = CGRectMake(inset, y, MAX(0.0, groupX - gap - inset), kShareControlSide);
+    CGRect groupFrame = CGRectMake(groupX, y, kShareControlSide, kShareControlSide);
+    if (!CGRectEqualToRect(self.search.frame, searchFrame)) self.search.frame = searchFrame;
+    if (!CGRectEqualToRect(self.group.frame, groupFrame)) self.group.frame = groupFrame;
     self.empty.frame = CGRectMake(18.0, kShareSearchHeight + 16.0, MAX(0.0, width - 36.0), 30.0);
 }
 
@@ -551,11 +591,6 @@ static void DKShareSyncInsPanel(AWESharePanelViewController *panel) {
             DKShareApplyLargeTopCorner(cur, state.savedCorners);
         }
     }
-    if (firstLayout && container && [panel respondsToSelector:@selector(getTotalHeight)]
-        && [container respondsToSelector:@selector(updateContentHeight:keyboardHeight:layoutIfNeed:animateSheetHeight:)]
-        && [container respondsToSelector:@selector(currentKeyboardHeight)] && container.currentKeyboardHeight <= 1.0) {
-        [container updateContentHeight:panel.getTotalHeight keyboardHeight:0.0 layoutIfNeed:NO animateSheetHeight:NO];
-    }
     if (state.wrapper.superview == state.slot && !CGRectEqualToRect(state.wrapper.frame, state.slot.bounds)) {
         state.wrapper.frame = state.slot.bounds;
     }
@@ -572,6 +607,17 @@ static void DKShareSyncInsPanel(AWESharePanelViewController *panel) {
     CGFloat lineWidth = CGRectGetWidth(state.actionSlot.bounds);
     state.divider.frame = CGRectMake(18.0, 3.0, MAX(0.0, lineWidth - 36.0), 1.0 / MAX(1.0, panel.view.traitCollection.displayScale));
     [state layoutContacts];
+
+    // A late contact list can arrive after the host has already chosen a compact height.
+    if (!state.heightReconciled && container && objc_getAssociatedObject(panel, &kShareAppearedKey)
+        && [container respondsToSelector:@selector(currentKeyboardHeight)] && container.currentKeyboardHeight <= 1.0
+        && [container respondsToSelector:@selector(updateContentHeight:keyboardHeight:layoutIfNeed:animateSheetHeight:)]) {
+        state.heightReconciled = YES;
+        CGFloat expectedHeight = DKShareInsHeight(panel.view);
+        if (CGRectGetHeight(panel.view.bounds) < expectedHeight - 1.0) {
+            [container updateContentHeight:expectedHeight keyboardHeight:0.0 layoutIfNeed:NO animateSheetHeight:YES];
+        }
+    }
 }
 
 static void DKShareScheduleSync(AWESharePanelViewController *panel) {
@@ -680,7 +726,11 @@ static void DKShareStyleInsContact(UICollectionViewCell *cell) {
 
 - (double)getTotalHeight {
     double native = %orig;
-    if (!DKInstagramStyleEnabled() || !objc_getAssociatedObject(self, &kShareStateKey)) return native;
+    if (!DKInstagramStyleEnabled() || !self.isViewLoaded) return native;
+    if (!objc_getAssociatedObject(self, &kShareStateKey)) {
+        UIStackView *stack = [self respondsToSelector:@selector(containerStackView)] ? self.containerStackView : nil;
+        if (!DKShareFindContacts(stack)) return native;
+    }
     return MAX(native, DKShareInsHeight(self.viewIfLoaded));
 }
 
@@ -701,8 +751,14 @@ static void DKShareStyleInsContact(UICollectionViewCell *cell) {
     DKShareScheduleSync(self);
 }
 
+- (void)viewWillAppear:(BOOL)animated {
+    objc_setAssociatedObject(self, &kShareAppearedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    %orig;
+}
+
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
+    objc_setAssociatedObject(self, &kShareAppearedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     DKShareScheduleSync(self);
 }
 
