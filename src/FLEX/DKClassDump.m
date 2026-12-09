@@ -29,7 +29,6 @@ static CFSetRef DKUnsafeClassSet;
 static Class DKcNSObject;
 static Class DKcNSProxy;
 
-__attribute__((constructor))
 static void DKClassDumpInit(void) {
     DKcNSObject = [NSObject class];
     DKcNSProxy = [NSProxy class];
@@ -54,6 +53,8 @@ static void DKClassDumpInit(void) {
 
 BOOL DKClassIsSafe(Class cls) {
     if (!cls) return NO;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ DKClassDumpInit(); });
     if (DKUnsafeClassSet && CFSetContainsValue(DKUnsafeClassSet, (__bridge const void *)cls)) return NO;
     // 无父类者只有 NSObject / NSProxy 两个已知根类是安全的
     if (!class_getSuperclass(cls)) {

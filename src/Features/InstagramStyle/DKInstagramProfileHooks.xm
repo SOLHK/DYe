@@ -15,6 +15,7 @@
 #import "DKInstagramSystemThemeSync.h"
 #import "DKInstagramProfileViews.h"
 #import "DKProfileClean.h"
+#import <arpa/inet.h>
 #import "DKInstagramNoteComposer.h"
 #import "DKInstagramRuntimeBridge.h"
 #import "DKInstagramStyle.h"
@@ -500,7 +501,7 @@ static void DKInsProfRestoreHiddenSiblings(UIView *container, UIView *skipOverla
 static void DKInsProfHideNativeSiblings(UIView *container, UIView *skipOverlay) {
     for (UIView *sub in container.subviews) {
         if (sub == skipOverlay) continue;
-        if (!objc_getAssociatedObject(sub, &kDKInsProfSavedAlphaKey)) {
+        if (sub.alpha > 0.001 || !objc_getAssociatedObject(sub, &kDKInsProfSavedAlphaKey)) {
             objc_setAssociatedObject(sub, &kDKInsProfSavedAlphaKey, @(sub.alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         if (sub.alpha > 0.001) sub.alpha = 0.0;
@@ -577,6 +578,57 @@ static void DKInsProfRequestStatusBarUpdate(UIViewController *vc) {
     }
 }
 
+static NSString *DKInsPublicProfileValue(NSString *text, NSString *prefix) {
+    NSString *value = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (![value hasPrefix:prefix]) return nil;
+    return [[value substringFromIndex:prefix.length] stringByTrimmingCharactersInSet:
+            [NSCharacterSet characterSetWithCharactersInString:@":：，, \t\r\n"]];
+}
+
+static void DKInsShowPublicProfile(UIViewController *owner, DKInstagramProfileNavBarView *overlay) {
+    NSString *gender = nil, *location = nil;
+    NSMutableArray<UIView *> *views = [NSMutableArray array];
+    for (UIViewController *header in gDKInsProfileHeaders.allObjects) {
+        UIView *view = header.viewIfLoaded;
+        if (view.window && DKInsProfOwningVCForView(view) == owner) [views addObject:view];
+    }
+    // Read the host's public profile labels even when the DYe header is covering them.
+    while (views.count && (!gender.length || !location.length)) {
+        UIView *view = views.lastObject;
+        [views removeLastObject];
+        NSNumber *nativeAlpha = objc_getAssociatedObject(view, &kDKInsProfSavedAlphaKey);
+        if (view.hidden || (nativeAlpha ? nativeAlpha.doubleValue : view.alpha) <= 0.01
+            || [view isKindOfClass:DKInstagramProfileHeaderView.class]) continue;
+        NSString *visibleText = [view isKindOfClass:UILabel.class] ? [(UILabel *)view text] : nil;
+        for (NSString *text in @[visibleText ?: @"", view.accessibilityLabel ?: @""]) {
+            if (!gender.length) {
+                NSString *value = DKInsPublicProfileValue(text, @"性别") ?: text;
+                if (!value.length && [text isEqualToString:@"性别"]) value = view.accessibilityValue;
+                if ([value isEqualToString:@"男"] || [value isEqualToString:@"女"]
+                    || [value isEqualToString:@"男性"] || [value isEqualToString:@"女性"]) gender = value;
+            }
+            if (!location.length) {
+                location = DKInsPublicProfileValue(text, @"IP属地") ?: DKInsPublicProfileValue(text, @"IP 属地");
+                if (location && !location.length) location = view.accessibilityValue;
+            }
+        }
+        [views addObjectsFromArray:view.subviews];
+    }
+    if (!location.length) {
+        id publicRegion = DKInsProfSafeVal(DKInsProfUserForVC(owner), @"ipAttribution");
+        if ([publicRegion isKindOfClass:NSString.class]) {
+            location = DKInsPublicProfileValue(publicRegion, @"IP属地") ?: publicRegion;
+        }
+    }
+    location = [location stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (location.length) {
+        struct in6_addr address;
+        if (inet_pton(AF_INET, location.UTF8String, &address) == 1
+            || inet_pton(AF_INET6, location.UTF8String, &address) == 1) location = nil;
+    }
+    [overlay showGender:gender location:location presenter:owner];
+}
+
 static void DKInsSyncProfileNavContainer(AWEProfileNavigationContainerView *nav) {
     if (!nav) return;
     if (!gDKInsProfileNavViews) gDKInsProfileNavViews = [NSHashTable weakObjectsHashTable];
@@ -595,7 +647,10 @@ static void DKInsSyncProfileNavContainer(AWEProfileNavigationContainerView *nav)
     }
 
     UIViewController *ownerVC = DKInsProfOwningVCForView(nav);
-    DKInsProfileSnapshot *snap = DKInsProfBuildSnapshot(ownerVC);
+    if (!ownerVC || !nav.window) return;
+    BOOL isSelf = DKInsProfVCIsSelf(ownerVC);
+    id nick = DKInsProfSafeVal(DKInsProfUserForVC(ownerVC), @"nickname");
+    NSString *title = [nick isKindOfClass:NSString.class] && [nick length] ? nick : (isSelf ? @"我的主页" : @"用户");
     DKInsProfHideNativeSiblings(nav, overlay);
 
     UIUserInterfaceStyle style = DKInsPageInterfaceStyle(nav);
@@ -603,29 +658,33 @@ static void DKInsSyncProfileNavContainer(AWEProfileNavigationContainerView *nav)
     DKInsProfSaveAndSetBg(nav, DKInsPageBackground(dark));
     nav.clipsToBounds = NO;
 
-    if (!overlay) {
+    BOOL firstLayout = !overlay;
+    if (firstLayout) {
         overlay = [[DKInstagramProfileNavBarView alloc] initWithFrame:nav.bounds];
         objc_setAssociatedObject(nav, &kDKInsProfNavOverlayKey, overlay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    if (overlay.overrideUserInterfaceStyle != style) overlay.overrideUserInterfaceStyle = style;
+    BOOL styleChanged = overlay.overrideUserInterfaceStyle != style;
+    if (styleChanged) overlay.overrideUserInterfaceStyle = style;
     if (overlay.superview != nav) [nav addSubview:overlay];
     else if (nav.subviews.lastObject != overlay) [nav bringSubviewToFront:overlay];
     if (!CGRectEqualToRect(overlay.frame, nav.bounds)) overlay.frame = nav.bounds;
 
-    overlay.isSelfProfile = snap.isSelfProfile;
-    // 顶部始终展示真实抖音昵称（如 Steam），不再展示数字抖音号
-    overlay.titleText = snap.displayName;
-    [overlay refreshTheme];
-    DKInsProfRequestStatusBarUpdate(ownerVC);
+    overlay.isSelfProfile = isSelf;
+    overlay.titleText = title;
+    if (firstLayout || styleChanged) {
+        [overlay refreshTheme];
+        DKInsProfRequestStatusBarUpdate(ownerVC);
+    }
+    if (!firstLayout) return;
 
-    __weak UIViewController *weakOwner = ownerVC;
     __weak AWEProfileNavigationContainerView *weakNav = nav;
+    __weak DKInstagramProfileNavBarView *weakOverlay = overlay;
     overlay.onTapLeading = ^{
         [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
-        if (snap.isSelfProfile) {
+        if (weakOverlay.isSelfProfile) {
             DKInsRouteTriggerPublish();
         } else {
-            UIViewController *vc = weakOwner;
+            UIViewController *vc = DKInsProfOwningVCForView(weakNav);
             if (vc.navigationController.viewControllers.count > 1) {
                 [vc.navigationController popViewControllerAnimated:YES];
             } else {
@@ -635,14 +694,13 @@ static void DKInsSyncProfileNavContainer(AWEProfileNavigationContainerView *nav)
     };
     overlay.onTapTitle = ^{
         [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
-        if (snap.isSelfProfile) {
-            DKInsProfTriggerSwitchAccount(weakOwner);
-        }
+        if (weakOverlay.isSelfProfile) DKInsProfTriggerSwitchAccount(DKInsProfOwningVCForView(weakNav));
+        else DKInsShowPublicProfile(DKInsProfOwningVCForView(weakNav), weakOverlay);
     };
     overlay.onTapSecondaryTrailing = ^{
         [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
-        if (snap.isSelfProfile) {
-            UIViewController *vc = weakOwner;
+        if (weakOverlay.isSelfProfile) {
+            UIViewController *vc = DKInsProfOwningVCForView(weakNav);
             if (vc) DKSettingsOpenMain(vc);
         } else {
             if (!DKInsProfTriggerNativeButtonInTree(weakNav, @[ @"Search", @"搜索" ])) {
@@ -652,8 +710,8 @@ static void DKInsSyncProfileNavContainer(AWEProfileNavigationContainerView *nav)
     };
     overlay.onTapTrailing = ^{
         [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
-        if (snap.isSelfProfile) {
-            DKInsProfTriggerSideBarMenu(weakNav, weakOwner);
+        if (weakOverlay.isSelfProfile) {
+            DKInsProfTriggerSideBarMenu(weakNav, DKInsProfOwningVCForView(weakNav));
         } else {
             DKInsProfTriggerNativeButtonInTree(weakNav, @[ @"More", @"Share", @"更多", @"分享" ]);
         }
@@ -1039,6 +1097,12 @@ static void DKInsSyncProfileSegmentItem(UIView *itemView) {
     }
 }
 
+void DKInstagramProfileSyncNavigation(UIView *container) {
+    if (DKInstagramProfileUIActive() || objc_getAssociatedObject(container, &kDKInsProfNavOverlayKey)) {
+        DKInsSyncProfileNavContainer((AWEProfileNavigationContainerView *)container);
+    }
+}
+
 void DKInstagramProfileRefresh(void) {
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{ DKInstagramProfileRefresh(); });
@@ -1079,9 +1143,12 @@ void DKInstagramProfileRefresh(void) {
 
 - (void)layoutSubviews {
     %orig;
-    if (DKInstagramProfileUIActive() || objc_getAssociatedObject(self, &kDKInsProfNavOverlayKey)) {
-        DKInsSyncProfileNavContainer(self);
-    }
+    DKInstagramProfileSyncNavigation(self);
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window) DKInstagramProfileSyncNavigation(self);
 }
 
 %end

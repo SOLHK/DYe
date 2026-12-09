@@ -89,10 +89,10 @@ static NSDictionary *DKNotificationDetails(NSNotification *notification) {
 #pragma mark - 生命周期
 
 void DKAudioProbeInstallIfEnabled(BOOL launchPhase) {
-    BOOL enabled = DKPrefBool(DKKeyDebugInspectorEnabled);
+    BOOL enabled = DKPrefBool(DKKeyDebugInspectorEnabled) && DKPrefBool(DKKeyDebugAudioProbeEnabled);
     DKProbeEnabled.store(enabled, std::memory_order_release);
 
-    // 符号包装是探针与音频可视化共用的，任一开着就装；导出通路仍然只看调试开关。
+    // 音频专项和音频可视化共用包装；仅使用页面导出时不启用它。
     // 包装只能在启动期装上，故这两个开关都是"打开后需重启抖音才生效"。
     if (!DKAudioSamplingWanted()) return;
     DKAudioTapInstall();
@@ -110,7 +110,9 @@ void DKAudioProbeInstallIfEnabled(BOOL launchPhase) {
                                            AVAudioSessionMediaServicesWereResetNotification,
                                            AVAudioSessionSilenceSecondaryAudioHintNotification ]) {
             [center addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
-                DKAudioProbeRecordObjectDetails(note.name, note.object, DKNotificationDetails(note));
+                if (DKAudioProbeIsEnabled()) {
+                    DKAudioProbeRecordObjectDetails(note.name, note.object, DKNotificationDetails(note));
+                }
             }];
         }
     }
@@ -118,15 +120,17 @@ void DKAudioProbeInstallIfEnabled(BOOL launchPhase) {
 }
 
 void DKAudioProbePreferenceDidChange(void) {
-    BOOL enabled = DKPrefBool(DKKeyDebugInspectorEnabled);
-    DKProbeEnabled.store(enabled, std::memory_order_release);
-    if (enabled && !DKAudioTapIsInstalled()) {
-        DKAudioProbeInstallIfEnabled(NO);
-        return;
-    }
+    BOOL enabled = DKPrefBool(DKKeyDebugInspectorEnabled) && DKPrefBool(DKKeyDebugAudioProbeEnabled);
+    DKProbeEnabled.store(enabled && DKLaunchCoverage.load(std::memory_order_acquire), std::memory_order_release);
     // 关掉调试开关不能顺手把包装器也关了——音频可视化可能正靠它取样。
     DKAudioTapSetEnabled(DKAudioSamplingWanted());
-    if (!enabled) DKLaunchCoverage.store(false, std::memory_order_release);
+    if (!enabled) {
+        DKLaunchCoverage.store(false, std::memory_order_release);
+        os_unfair_lock_lock(&DKObjectEventLock);
+        [DKObjectEvents removeAllObjects];
+        [DKObservedObjects removeAllObjects];
+        os_unfair_lock_unlock(&DKObjectEventLock);
+    }
 }
 
 BOOL DKAudioProbeHasLaunchCoverage(void) {

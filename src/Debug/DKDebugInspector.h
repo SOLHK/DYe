@@ -12,7 +12,6 @@
 extern "C" {
 #endif
 
-void DKDebugInspectorInstall(void);
 void DKDebugInspectorRefreshOverlay(void);
 void DKDebugInspectorUpdateWrench(void);
 

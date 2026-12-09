@@ -194,6 +194,7 @@ void DKInstagramMessagesRefresh(void);
 void DKInstagramMessagesRefreshAppearance(void);
 void DKInstagramHomeFeedRefreshAppearance(void);
 void DKInstagramProfileRefresh(void);
+void DKInstagramProfileSyncNavigation(UIView *container);
 void DKInstagramDockRefresh(void);
 void DKInstagramDockSyncSelection(void);
 CGRect DKInstagramDockFeedDockFrame(UIViewController *page);

@@ -32,7 +32,8 @@ CGFloat DKPrefFraction(NSString *key, NSInteger defaultPercent) {
 }
 
 BOOL DKAudioSamplingWanted(void) {
-    return DKPrefBool(DKKeyDebugInspectorEnabled) || DKPrefInteger(DKKeyAudioVizPosition) != 0;
+    return DKPrefInteger(DKKeyAudioVizPosition) != 0
+        || (DKPrefBool(DKKeyDebugInspectorEnabled) && DKPrefBool(DKKeyDebugAudioProbeEnabled));
 }
 
 #pragma mark - 控制器查找

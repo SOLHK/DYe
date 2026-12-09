@@ -1,54 +1,25 @@
-//
-//  DKDebugEntry.xm
-//  DYKiller
-//
-//  注册调试开关，并在前台窗口变化时同步全局调试浮层。
-//
-
+// 注册设备本地调试开关。窗口观察由调试工具按需装卸。
 #import "DKDebugInspector.h"
 #import "DKAudioProbe.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
 
-static BOOL DKEntryIsDebugWindow(UIWindow *window) {
-    return [NSStringFromClass(window.class) hasPrefix:@"DKDebug"];
-}
-
-static AWESettingItemModel *DKMakeDebugSwitch(void) {
-    AWESettingItemModel *item = DKMakeSwitch(DKKeyDebugInspectorEnabled, @"调试工具", @"开启后显示全局扳手入口");
-    void (^origBlock)(void) = [item.switchChangedBlock copy];
-    item.switchChangedBlock = ^{
-        if (origBlock) origBlock();
-        DKAudioProbePreferenceDidChange();
-        DKDebugInspectorRefreshOverlay();
-    };
-    return item;
-}
-
-%hook UIWindow
-
-- (void)becomeKeyWindow {
-    %orig;
-    if (!DKEntryIsDebugWindow(self)) DKDebugInspectorRefreshOverlay();
-}
-
-- (void)makeKeyAndVisible {
-    %orig;
-    if (!DKEntryIsDebugWindow(self)) DKDebugInspectorRefreshOverlay();
-}
-
-- (void)setHidden:(BOOL)hidden {
-    %orig(hidden);
-    if (!hidden && !DKEntryIsDebugWindow(self)) DKDebugInspectorRefreshOverlay();
-}
-
-%end
-
 %ctor {
     DKAudioProbeInstallIfEnabled(YES);
-    // 调试入口按设备临时开关，不进备份，恢复与恢复默认都不改它。
     DKSettingsRegister(DKKeyDebugInspectorEnabled, ^AWESettingItemModel *{
-        return DKSettingsWithoutBackup(DKMakeDebugSwitch());
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyDebugInspectorEnabled, @"调试工具",
+            @"开启后用浮动扳手导出当前页面的日志 ZIP。");
+        return DKSettingsWithoutBackup(DKSettingsOnChange(item, ^{
+            DKAudioProbePreferenceDidChange();
+            DKDebugInspectorRefreshOverlay();
+        }));
     });
-    DKDebugInspectorInstall();
+    DKSettingsRegister(DKKeyDebugAudioProbeEnabled, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyDebugAudioProbeEnabled, @"音频专项诊断",
+            @"仅在需要导出音频专项 ZIP 时开启，同时开启调试工具并重启抖音。");
+        return DKSettingsWithoutBackup(DKSettingsOnChange(item, ^{
+            DKAudioProbePreferenceDidChange();
+        }));
+    });
+    DKDebugInspectorRefreshOverlay();
 }

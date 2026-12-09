@@ -189,6 +189,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                 ]),
             ]),
             DKRow(DKKeyShareMenu, @"ic_share_outlined"),
+            DKRow(DKKeyInsShareHideClose, @"ic_eyeslash_outlined_20"),
         ]),
         DKSection(@"朋友页", @[
             DKPage(@"朋友页精简", @"ic_user_outlined_20", @[
@@ -647,6 +648,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
         ]),
         DKSection(@"调试", @[
             DKRow(DKKeyDebugInspectorEnabled, @"ic_videosearch_outlined_20"),
+            DKRow(DKKeyDebugAudioProbeEnabled, @"ic_sound_outlined_20"),
         ]),
         DKSection(@"高级", @[
             DKRow(DKKeyAdjustRangeExtended, @"ic_fullscreen_outlined_16"),

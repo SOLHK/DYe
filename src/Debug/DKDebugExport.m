@@ -124,21 +124,25 @@ static BOOL DKWriteData(DKExportSink *sink, NSString *relativePath, NSData *data
 }
 
 static BOOL DKWriteString(DKExportSink *sink, NSString *relativePath, NSString *string, BOOL critical) {
-    return DKWriteData(sink, relativePath, [(string ?: @"") dataUsingEncoding:NSUTF8StringEncoding], critical);
+    @autoreleasepool {
+        return DKWriteData(sink, relativePath, [(string ?: @"") dataUsingEncoding:NSUTF8StringEncoding], critical);
+    }
 }
 
 static BOOL DKWriteJSON(DKExportSink *sink, NSString *relativePath, id object, BOOL critical) {
-    NSError *jsonError = nil;
-    NSData *data = [NSJSONSerialization dataWithJSONObject:object ?: @{}
-                                                   options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys
-                                                     error:&jsonError];
-    if (!data) {
-        DKRecordError(sink, relativePath, @"json",
-                      jsonError ?: DKMakeExportError(11, @"JSON 序列化失败", nil), critical);
-        if (critical) sink.criticalFailed = YES;
-        return NO;
+    @autoreleasepool {
+        NSError *jsonError = nil;
+        NSData *data = [NSJSONSerialization dataWithJSONObject:object ?: @{}
+                                                       options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys
+                                                         error:&jsonError];
+        if (!data) {
+            DKRecordError(sink, relativePath, @"json",
+                          jsonError ?: DKMakeExportError(11, @"JSON 序列化失败", nil), critical);
+            if (critical) sink.criticalFailed = YES;
+            return NO;
+        }
+        return DKWriteData(sink, relativePath, data, critical);
     }
-    return DKWriteData(sink, relativePath, data, critical);
 }
 
 static NSString *DKModeName(DKDebugExportMode mode) {

@@ -269,41 +269,36 @@ static NSMutableDictionary *DKBaseViewInfo(UIView *view, NSUInteger depth) {
     return info;
 }
 
-static NSDictionary *DKViewTreeJSON(UIView *view, NSUInteger depth, NSMutableArray *layers) {
-    NSMutableDictionary *info = DKBaseViewInfo(view, depth);
-    [layers addObject:@{
-        @"viewClass": info[@"class"],
-        @"viewAddress": info[@"address"],
-        @"nearestViewController": info[@"nearestViewController"],
-        @"layer": info[@"layer"]
-    }];
+static void DKCollectClassAndSupers(Class cls, NSMutableSet<NSString *> *names);
 
-    NSMutableArray *children = [NSMutableArray arrayWithCapacity:view.subviews.count];
-    for (UIView *subview in view.subviews) {
-        [children addObject:DKViewTreeJSON(subview, depth + 1, layers)];
+static NSDictionary *DKViewTreeJSON(UIView *view, NSUInteger depth, NSMutableArray *layers,
+                                    NSMutableString *text, NSMutableSet<NSString *> *classes) {
+    @autoreleasepool {
+        NSMutableDictionary *info = DKBaseViewInfo(view, depth);
+        [layers addObject:@{
+            @"viewClass": info[@"class"],
+            @"viewAddress": info[@"address"],
+            @"nearestViewController": info[@"nearestViewController"],
+            @"layer": info[@"layer"]
+        }];
+
+        NSDictionary *controller = info[@"nearestViewController"];
+        for (NSUInteger i = 0; i < depth; i++) [text appendString:@"  "];
+        [text appendFormat:@"%@ %@ frame=%@ bounds=%@ vc=%@ %@ hidden=%d alpha=%.3f clips=%d user=%d layer=%@\n",
+         info[@"class"], info[@"address"], info[@"frame"][@"string"], info[@"bounds"][@"string"],
+         controller[@"class"] ?: @"", controller[@"address"] ?: @"", view.hidden, view.alpha,
+         view.clipsToBounds, view.userInteractionEnabled, info[@"layer"][@"class"] ?: @""];
+
+        DKCollectClassAndSupers(object_getClass(view), classes);
+        DKCollectClassAndSupers(object_getClass(view.layer), classes);
+        NSArray<UIView *> *subviews = view.subviews;
+        NSMutableArray *children = [NSMutableArray arrayWithCapacity:subviews.count];
+        for (UIView *subview in subviews) {
+            [children addObject:DKViewTreeJSON(subview, depth + 1, layers, text, classes)];
+        }
+        info[@"children"] = children;
+        return info;
     }
-    info[@"children"] = children;
-    return info;
-}
-
-static void DKAppendViewTreeText(UIView *view, NSUInteger depth, NSMutableString *out) {
-    NSMutableString *indent = [NSMutableString string];
-    for (NSUInteger i = 0; i < depth; i++) [indent appendString:@"  "];
-    UIViewController *vc = DKViewControllerForView(view);
-    [out appendFormat:@"%@%@ %@ frame=%@ bounds=%@ vc=%@ %@ hidden=%d alpha=%.3f clips=%d user=%d layer=%@\n",
-     indent,
-     DKClassName(view),
-     DKStringFromPointer((__bridge const void *)view),
-     NSStringFromCGRect(view.frame),
-     NSStringFromCGRect(view.bounds),
-     vc ? DKClassName(vc) : @"",
-     vc ? DKStringFromPointer((__bridge const void *)vc) : @"",
-     view.hidden,
-     view.alpha,
-     view.clipsToBounds,
-     view.userInteractionEnabled,
-     DKClassName(view.layer)];
-    for (UIView *subview in view.subviews) DKAppendViewTreeText(subview, depth + 1, out);
 }
 
 static NSDictionary *DKWindowJSON(UIWindow *window) {
@@ -376,14 +371,19 @@ static NSData *DKScreenshotPNG(UIWindow *targetWindow) {
         }];
     if (windows.count == 0) windows = @[ targetWindow ];
 
-    UIGraphicsBeginImageContextWithOptions(targetWindow.bounds.size, NO, 0);
-    for (UIWindow *window in windows) {
-        BOOL drew = [window drawViewHierarchyInRect:window.bounds afterScreenUpdates:NO];
-        if (!drew) [window.layer renderInContext:UIGraphicsGetCurrentContext()];
-    }
-    UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
-    UIGraphicsEndImageContext();
-    return image ? UIImagePNGRepresentation(image) : NSData.data;
+    CGSize size = targetWindow.bounds.size;
+    if (size.width <= 0.0 || size.height <= 0.0) return NSData.data;
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
+    format.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
+    format.opaque = YES;
+    format.scale = targetWindow.traitCollection.displayScale;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
+    return [renderer PNGDataWithActions:^(UIGraphicsImageRendererContext *context) {
+        for (UIWindow *window in windows) {
+            BOOL drew = [window drawViewHierarchyInRect:window.bounds afterScreenUpdates:NO];
+            if (!drew) [window.layer renderInContext:context.CGContext];
+        }
+    }];
 }
 
 #pragma mark - 页面类收集
@@ -396,14 +396,6 @@ static void DKCollectClassAndSupers(Class cls, NSMutableSet<NSString *> *names) 
         if (name.length && !DKClassNameIsRuntimeGenerated(name)) [names addObject:name];
         cls = class_getSuperclass(cls);
     }
-}
-
-// 递归收集视图子树里每个 view 及其 layer 的类（含继承链）。
-static void DKCollectPageClassesFromView(UIView *view, NSMutableSet<NSString *> *names) {
-    if (!view) return;
-    DKCollectClassAndSupers(object_getClass(view), names);
-    DKCollectClassAndSupers(object_getClass(view.layer), names);
-    for (UIView *sub in view.subviews) DKCollectPageClassesFromView(sub, names);
 }
 
 // 递归收集 VC 树（child + presented）里每个 VC 及其已加载 view 的类（含继承链）。
@@ -459,9 +451,7 @@ DKDebugExportContext *DKDebugCaptureContext(UIWindow *targetWindow, CGPoint poin
 
     for (UIWindow *window in windows) {
         [windowsJSON addObject:DKWindowJSON(window)];
-        [treeJSON addObject:DKViewTreeJSON(window, 0, layersJSON)];
-        DKAppendViewTreeText(window, 0, treeText);
-        DKCollectPageClassesFromView(window, pageClasses);
+        [treeJSON addObject:DKViewTreeJSON(window, 0, layersJSON, treeText, pageClasses)];
         DKCollectPageClassesFromVC(window.rootViewController, pageClasses, seenClassVCs);
         if (window.rootViewController) {
             [vcText appendFormat:@"Window %@ %@\n", DKClassName(window), DKStringFromPointer((__bridge const void *)window)];

@@ -3,6 +3,9 @@
 #import "DouyinHeaders.h"
 #import "DKInstagramStyle.h"
 #import "DKInstagramRuntimeBridge.h"
+#import "DKKeys.h"
+#import "DKShareMenu.h"
+#import "DKUtils.h"
 
 @interface AWESharePanelViewController (DKInsShareLayout)
 @property (nonatomic, readonly) UIStackView *containerStackView;
@@ -25,7 +28,8 @@
 @interface DKInsShareContactCell : UICollectionViewCell
 @end
 
-static const CGFloat kShareSearchHeight = 52.0;
+static const CGFloat kShareSearchHeight = 56.0;
+static const CGFloat kShareControlSide = 44.0;
 static const CGFloat kShareContactHeight = 103.0;
 static const CGFloat kDKInsShareTopCornerRadius = 34.0;
 static char kShareStateKey, kShareContactOwnerKey, kShareContainerKey, kShareContactGeometryKey;
@@ -177,6 +181,9 @@ static NSIndexPath *DKShareGroupPath(UICollectionView *actions) {
 @property (nonatomic, strong) NSLayoutConstraint *slotHeight;
 @property (nonatomic, strong) UITextField *search;
 @property (nonatomic, strong) UIButton *group;
+@property (nonatomic, weak) UIButton *hiddenCloseButton;
+@property (nonatomic) BOOL closeWasHidden;
+@property (nonatomic) UIUserInterfaceStyle controlsStyle;
 @property (nonatomic, strong) UIView *grabber;
 @property (nonatomic, strong) UIView *divider;
 @property (nonatomic, strong) UIView *tint;
@@ -189,6 +196,7 @@ static NSIndexPath *DKShareGroupPath(UICollectionView *actions) {
 @property (nonatomic) CGPoint nativeOffset;
 @property (nonatomic) BOOL nativeVertical, nativeHorizontal, nativeIndicators;
 - (void)layoutContacts;
+- (void)syncCloseButtonIn:(AWESharePanelViewController *)panel;
 - (void)invalidateNames;
 - (void)restore;
 @end
@@ -200,31 +208,55 @@ static void DKShareRestoreInsContact(UICollectionViewCell *cell);
     CGFloat width = CGRectGetWidth(self.wrapper.bounds);
     CGFloat height = CGRectGetHeight(self.wrapper.bounds);
     if (width <= 0.0 || height <= 0.0) return;
-    BOOL light = DKInsPageInterfaceStyle(self.wrapper) == UIUserInterfaceStyleLight;
-    UIColor *ink = [UIColor colorWithWhite:light ? 0.10 : 1.0 alpha:1.0];
-    UIColor *fill = [UIColor colorWithWhite:light ? 0.0 : 1.0 alpha:light ? 0.08 : 0.13];
-    self.search.backgroundColor = fill;
-    self.search.textColor = ink;
-    self.search.leftView.tintColor = [ink colorWithAlphaComponent:0.70];
-    self.search.keyboardAppearance = light ? UIKeyboardAppearanceLight : UIKeyboardAppearanceDark;
-    self.search.attributedPlaceholder = [[NSAttributedString alloc] initWithString:@"搜索联系人"
-        attributes:@{NSForegroundColorAttributeName: [ink colorWithAlphaComponent:0.65]}];
-    self.group.backgroundColor = fill;
-    self.group.tintColor = ink;
-    self.grabber.backgroundColor = [ink colorWithAlphaComponent:0.46];
-    self.divider.backgroundColor = [ink colorWithAlphaComponent:0.16];
-    self.empty.textColor = [ink colorWithAlphaComponent:0.72];
-    self.tint.backgroundColor = light ? [UIColor colorWithWhite:0.96 alpha:0.54]
-                                     : [UIColor colorWithRed:0.10 green:0.12 blue:0.16 alpha:0.62];
+    UIUserInterfaceStyle style = DKInsPageInterfaceStyle(self.wrapper);
+    if (self.controlsStyle != style) {
+        self.controlsStyle = style;
+        BOOL light = style == UIUserInterfaceStyleLight;
+        UIColor *ink = [UIColor colorWithWhite:light ? 0.10 : 1.0 alpha:1.0];
+        UIColor *fill = [UIColor colorWithWhite:light ? 0.0 : 1.0 alpha:light ? 0.08 : 0.13];
+        self.search.backgroundColor = fill;
+        self.search.textColor = ink;
+        self.search.leftView.tintColor = [ink colorWithAlphaComponent:0.70];
+        self.search.keyboardAppearance = light ? UIKeyboardAppearanceLight : UIKeyboardAppearanceDark;
+        self.search.attributedPlaceholder = [[NSAttributedString alloc] initWithString:@"搜索联系人"
+            attributes:@{NSForegroundColorAttributeName: [ink colorWithAlphaComponent:0.65]}];
+        self.group.backgroundColor = fill;
+        self.group.tintColor = ink;
+        self.grabber.backgroundColor = [ink colorWithAlphaComponent:0.46];
+        self.divider.backgroundColor = [ink colorWithAlphaComponent:0.16];
+        self.empty.textColor = [ink colorWithAlphaComponent:0.72];
+        self.tint.backgroundColor = light ? [UIColor colorWithWhite:0.96 alpha:0.54]
+                                         : [UIColor colorWithRed:0.10 green:0.12 blue:0.16 alpha:0.62];
+    }
     NSIndexPath *groupPath = DKShareGroupPath(self.actions);
     self.group.enabled = groupPath != nil;
     self.group.alpha = groupPath ? 1.0 : 0.45;
 
     CGRect listFrame = CGRectMake(0.0, kShareSearchHeight, width, MAX(0.0, height - kShareSearchHeight));
     if (!CGRectEqualToRect(self.contacts.frame, listFrame)) self.contacts.frame = listFrame;
-    self.search.frame = CGRectMake(18.0, 2.0, MAX(0.0, width - 90.0), 44.0);
-    self.group.frame = CGRectMake(width - 62.0, 2.0, 44.0, 44.0);
+    const CGFloat inset = 18.0, gap = 8.0;
+    CGFloat y = (kShareSearchHeight - kShareControlSide) * 0.5;
+    CGFloat groupX = width - inset - kShareControlSide;
+    self.search.frame = CGRectMake(inset, y, MAX(0.0, groupX - gap - inset), kShareControlSide);
+    self.group.frame = CGRectMake(groupX, y, kShareControlSide, kShareControlSide);
     self.empty.frame = CGRectMake(18.0, kShareSearchHeight + 16.0, MAX(0.0, width - 36.0), 30.0);
+}
+
+- (void)syncCloseButtonIn:(AWESharePanelViewController *)panel {
+    BOOL hide = panel && DKPrefBool(DKKeyInsShareHideClose);
+    UIButton *button = self.hiddenCloseButton;
+    if (button && (!hide || ![button isDescendantOfView:panel.viewIfLoaded])) {
+        button.hidden = self.closeWasHidden;
+        self.hiddenCloseButton = nil;
+        button = nil;
+    }
+    if (!hide) return;
+    if (!button) {
+        button = DKShareCloseButton(panel);
+        self.closeWasHidden = button.hidden;
+        self.hiddenCloseButton = button;
+    }
+    if (!button.hidden) button.hidden = YES;
 }
 
 - (void)searchChanged {
@@ -283,6 +315,7 @@ static void DKShareRestoreInsContact(UICollectionViewCell *cell);
 }
 
 - (void)restore {
+    [self syncCloseButtonIn:nil];
     [self.search resignFirstResponder];
     [self.search removeFromSuperview];
     [self.group removeFromSuperview];
@@ -396,8 +429,8 @@ static DKInsShareState *DKShareInstallGrid(AWESharePanelViewController *panel, U
     state.search.returnKeyType = UIReturnKeySearch;
     state.search.accessibilityLabel = @"搜索联系人";
     state.search.clearButtonMode = UITextFieldViewModeWhileEditing;
-    state.search.layer.cornerRadius = 15.0;
-    state.search.layer.cornerCurve = kCACornerCurveContinuous;
+    state.search.layer.cornerRadius = kShareControlSide * 0.5;
+    state.search.layer.cornerCurve = kCACornerCurveCircular;
     state.search.delegate = state;
     UIImageView *magnifier = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"magnifyingglass"]];
     magnifier.frame = CGRectMake(0.0, 0.0, 38.0, 19.0);
@@ -408,10 +441,11 @@ static DKInsShareState *DKShareInstallGrid(AWESharePanelViewController *panel, U
     [wrapper addSubview:state.search];
 
     state.group = [UIButton buttonWithType:UIButtonTypeSystem];
-    state.group.layer.cornerRadius = 15.0;
-    state.group.layer.cornerCurve = kCACornerCurveContinuous;
+    state.group.layer.cornerRadius = kShareControlSide * 0.5;
+    state.group.layer.cornerCurve = kCACornerCurveCircular;
     state.group.accessibilityLabel = @"分享至群或更多好友";
-    [state.group setImage:[UIImage systemImageNamed:@"person.2"] forState:UIControlStateNormal];
+    UIImage *groupIcon = [UIImage systemImageNamed:@"person.2.badge.plus"] ?: [UIImage systemImageNamed:@"person.2"];
+    [state.group setImage:groupIcon forState:UIControlStateNormal];
     [state.group addTarget:state action:@selector(openGroup) forControlEvents:UIControlEventTouchUpInside];
     [wrapper addSubview:state.group];
 
@@ -470,6 +504,7 @@ static void DKShareSyncInsPanel(AWESharePanelViewController *panel) {
     BOOL firstLayout = !state;
     if (firstLayout) state = DKShareInstallGrid(panel, stack);
     if (!state) return;
+    [state syncCloseButtonIn:panel];
     objc_setAssociatedObject(container, &kShareContainerKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     // 图一 1:1 大弧度连续平滑倒角（34pt）：统一约束面板与宿主 DUXVisualEffectView 顶边载体
     DKShareApplyLargeTopCorner(panel.view, state.savedCorners);

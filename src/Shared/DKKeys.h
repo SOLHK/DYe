@@ -77,6 +77,7 @@ static NSString *const DKKeySharePanelGlassClear = @"DYKillerSharePanelGlassClea
 // 分享面板精简：入口、累计功能目录、前缀 + shareType 的独立移除开关。
 static NSString *const DKKeyShareMenu            = @"DYKillerShareMenu";
 static NSString *const DKKeyShareMenuCatalog     = @"DYKillerShareMenuCatalog";
+static NSString *const DKKeyInsShareHideClose   = @"DYKillerInsShareHideClose";
 static NSString *const DKKeyShareMenuHidePrefix  = @"DYKillerHideShareMenu.";
 
 #pragma mark - 功能组：搜索页精简
@@ -616,5 +617,6 @@ static NSString *const DKKeyLeftSwipeProfileDefaultWorks = @"DYKillerLeftSwipePr
 #pragma mark - 功能组：调试工具
 
 static NSString *const DKKeyDebugInspectorEnabled = @"DYKillerDebugInspectorEnabled";
+static NSString *const DKKeyDebugAudioProbeEnabled = @"DYKillerDebugAudioProbeEnabled";
 
 #endif /* DKKeys_h */

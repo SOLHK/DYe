@@ -2,6 +2,7 @@
 #import "DKKeys.h"
 #import "DKSettings.h"
 #import "DKShareMenu.h"
+#import "DKInstagramStyle.h"
 
 static void DKOpenShareMenuPage(UIViewController *presenter) {
     NSMutableArray *rows = [NSMutableArray array];
@@ -19,6 +20,11 @@ static void DKOpenShareMenuPage(UIViewController *presenter) {
 }
 
 %ctor {
+    DKSettingsRegister(DKKeyInsShareHideClose, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeInvertedSwitch(DKKeyInsShareHideClose, @"显示 Ins 分享面板关闭按钮",
+            @"控制分享面板右上角的 ×。关闭后仍可下拉收起面板。");
+        return DKSettingsOnChange(item, ^{ DKInstagramShareSheetRefresh(); });
+    });
     DKSettingsRegister(DKKeyShareMenu, ^AWESettingItemModel *{
         AWESettingItemModel *item = DKMakeAction(DKKeyShareMenu, @"分享面板精简", nil,
             ^(__unused AWESettingItemModel *it, UIViewController *presenter) {

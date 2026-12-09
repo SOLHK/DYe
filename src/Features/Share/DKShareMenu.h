@@ -4,6 +4,8 @@
 
 #import <Foundation/Foundation.h>
 
+@class AWESharePanelViewController, UIButton;
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -13,6 +15,7 @@ NSString *DKShareMenuHideKey(NSString *itemID);
 /// 收录原始功能行，再按移除开关过滤；空行一并移除，未调整时返回原数组。
 NSArray *DKShareMenuFilter(NSArray *lines);
 NSString *DKShareMenuStatus(void);
+UIButton *DKShareCloseButton(AWESharePanelViewController *controller);
 
 #ifdef __cplusplus
 }

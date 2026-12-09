@@ -66,7 +66,8 @@
 
 static DKDebugOverlayWindow *DKDebugWindow;
 static DKDebugOverlayViewController *DKDebugController;
-static BOOL DKDebugInstalled;
+static NSArray *DKDebugObservers;
+static BOOL DKDebugRefreshQueued;
 static BOOL DKDebugExportBusy;
 
 #pragma mark - UI 工具
@@ -149,16 +150,20 @@ static void DKCreateExportInBackground(DKDebugExportContext *context,
         return;
     }
 
+    UIView *sourceView = context.sourceView;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSError *exportError = nil;
-        DKDebugExportResult *result = DKDebugCreateExport(context, mode, ^(NSString *text) {
-            DKSetProgress(progressAlert, text);
-        }, &exportError);
+        DKDebugExportResult *result;
+        @autoreleasepool {
+            result = DKDebugCreateExport(context, mode, ^(NSString *text) {
+                DKSetProgress(progressAlert, text);
+            }, &exportError);
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
             DKDebugExportBusy = NO;
             [progressAlert dismissViewControllerAnimated:YES completion:^{
                 if (result) {
-                    DKShareExport(result, presenter, context.sourceView ?: presenter.view);
+                    DKShareExport(result, presenter, sourceView ?: presenter.view);
                 } else {
                     DKPresentError(presenter, DKExportErrorMessage(exportError, @"没有生成 ZIP 文件"));
                 }
@@ -329,6 +334,10 @@ static void DKEnsureDebugWindow(void) {
 }
 
 - (void)exportWholePage {
+    if (DKDebugExportBusy) {
+        DKPresentError(self, @"已有调试采集或导出正在进行");
+        return;
+    }
     UIWindow *targetWindow = DKDebugTargetWindow();
     if (!targetWindow) {
         DKPresentError(self, @"没有找到可导出的 App 窗口");
@@ -336,10 +345,12 @@ static void DKEnsureDebugWindow(void) {
     }
 
     // 调试浮层始终置顶、无需选元素：直接快照整页（selectedView=nil 即整窗）。
-    DKDebugExportContext *context = DKDebugCaptureContext(targetWindow, CGPointZero, nil);
-    context.presenter = self;
-    context.sourceView = self.wrenchButton;
-    DKStartExport(context, DKDebugExportModePage);
+    @autoreleasepool {
+        DKDebugExportContext *context = DKDebugCaptureContext(targetWindow, CGPointZero, nil);
+        context.presenter = self;
+        context.sourceView = self.wrenchButton;
+        DKStartExport(context, DKDebugExportModePage);
+    }
 }
 
 - (void)showAudioStateMenu {
@@ -348,7 +359,7 @@ static void DKEnsureDebugWindow(void) {
         return;
     }
     if (!DKAudioProbeHasLaunchCoverage()) {
-        DKPresentError(self, @"本进程没有启动期音频覆盖。请保持“调试工具”开启，彻底退出并重新启动抖音后再导出。");
+        DKPresentError(self, @"本进程没有启动期音频覆盖。请开启“音频专项诊断”和“调试工具”，彻底退出并重新启动抖音后再导出。");
         return;
     }
 
@@ -470,41 +481,46 @@ void DKDebugInspectorUpdateWrench(void) {
 }
 
 void DKDebugInspectorRefreshOverlay(void) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ DKDebugInspectorRefreshOverlay(); });
+        return;
+    }
+    if (DKDebugRefreshQueued) return;
+    DKDebugRefreshQueued = YES;
     dispatch_async(dispatch_get_main_queue(), ^{
-        BOOL enabled = DKPrefBool(DKKeyDebugInspectorEnabled);
-        if (!enabled) {
+        DKDebugRefreshQueued = NO;
+        NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+        if (!DKPrefBool(DKKeyDebugInspectorEnabled)) {
+            for (id observer in DKDebugObservers) [nc removeObserver:observer];
+            DKDebugObservers = nil;
             if (DKDebugWindow) {
+                BOOL wasKey = DKDebugWindow.isKeyWindow;
                 DKDebugWindow.hidden = YES;
-                [DKDebugTargetWindow() makeKeyWindow];
+                DKDebugWindow.rootViewController = nil;
+                DKDebugWindow = nil;
+                DKDebugController = nil;
+                if (wasKey) [DKDebugTargetWindow() makeKeyWindow];
             }
             return;
         }
 
+        if (!DKDebugObservers) {
+            NSOperationQueue *main = NSOperationQueue.mainQueue;
+            void (^windowChanged)(NSNotification *) = ^(NSNotification *note) {
+                if (!DKIsDebugOverlayWindow(note.object)) DKDebugInspectorRefreshOverlay();
+            };
+            DKDebugObservers = @[
+                [nc addObserverForName:UIWindowDidBecomeKeyNotification object:nil queue:main usingBlock:windowChanged],
+                [nc addObserverForName:UIWindowDidBecomeVisibleNotification object:nil queue:main usingBlock:windowChanged],
+                [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:main usingBlock:^(__unused NSNotification *note) {
+                    DKDebugInspectorRefreshOverlay();
+                }],
+            ];
+        }
         DKEnsureDebugWindow();
         DKDebugInspectorUpdateWrench();
-        DKDebugWindow.frame = DKDebugScreenBounds();
-        DKDebugWindow.hidden = NO;
-        UIWindow *targetWindow = DKDebugTargetWindow();
-        if (targetWindow && !targetWindow.isKeyWindow) [targetWindow makeKeyWindow];
-    });
-}
-
-void DKDebugInspectorInstall(void) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (DKDebugInstalled) {
-            DKDebugInspectorRefreshOverlay();
-            return;
-        }
-        DKDebugInstalled = YES;
-
-        NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
-        [nc addObserverForName:UIWindowDidBecomeKeyNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
-            if (DKIsDebugOverlayWindow((UIWindow *)note.object)) return;
-            DKDebugInspectorRefreshOverlay();
-        }];
-        [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
-            DKDebugInspectorRefreshOverlay();
-        }];
-        DKDebugInspectorRefreshOverlay();
+        CGRect frame = DKDebugScreenBounds();
+        if (!CGRectEqualToRect(DKDebugWindow.frame, frame)) DKDebugWindow.frame = frame;
+        if (DKDebugWindow.hidden) DKDebugWindow.hidden = NO;
     });
 }

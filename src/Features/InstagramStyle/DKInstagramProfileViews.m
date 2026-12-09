@@ -82,58 +82,6 @@ static UIImage *DKInsProfBackIcon(void) {
     });
 }
 
-// 图五右上左键：Threads @ 矢量图标（点击进入 Dye 设置）
-static UIImage *DKInsProfThreadsIcon(void) {
-    return DKInsProfileVectorImage(CGSizeMake(22.0, 22.0), ^(CGContextRef c) {
-        CGContextSetLineWidth(c, 1.85);
-        // 外圈大弧（右下方微开口，1:1 复刻 Instagram 主页 Threads 图标）
-        UIBezierPath *outer = [UIBezierPath bezierPath];
-        [outer moveToPoint:CGPointMake(17.8, 15.6)];
-        [outer addCurveToPoint:CGPointMake(11.1, 19.6)
-                 controlPoint1:CGPointMake(16.2, 18.4)
-                 controlPoint2:CGPointMake(13.8, 19.6)];
-        [outer addCurveToPoint:CGPointMake(3.0, 11.1)
-                 controlPoint1:CGPointMake(6.3, 19.6)
-                 controlPoint2:CGPointMake(3.0, 16.0)];
-        [outer addCurveToPoint:CGPointMake(11.3, 2.4)
-                 controlPoint1:CGPointMake(3.0, 6.0)
-                 controlPoint2:CGPointMake(6.4, 2.4)];
-        [outer addCurveToPoint:CGPointMake(18.6, 8.6)
-                 controlPoint1:CGPointMake(15.5, 2.4)
-                 controlPoint2:CGPointMake(18.1, 4.9)];
-        CGContextAddPath(c, outer.CGPath);
-        CGContextStrokePath(c);
-
-        // 内部螺旋环
-        UIBezierPath *inner = [UIBezierPath bezierPath];
-        [inner moveToPoint:CGPointMake(7.8, 8.4)];
-        [inner addCurveToPoint:CGPointMake(11.2, 6.6)
-                 controlPoint1:CGPointMake(8.5, 7.1)
-                 controlPoint2:CGPointMake(9.7, 6.6)];
-        [inner addCurveToPoint:CGPointMake(14.5, 10.6)
-                 controlPoint1:CGPointMake(13.4, 6.6)
-                 controlPoint2:CGPointMake(14.5, 8.2)];
-        [inner addCurveToPoint:CGPointMake(11.1, 15.2)
-                 controlPoint1:CGPointMake(14.5, 13.5)
-                 controlPoint2:CGPointMake(13.1, 15.2)];
-        [inner addCurveToPoint:CGPointMake(7.5, 12.8)
-                 controlPoint1:CGPointMake(9.0, 15.2)
-                 controlPoint2:CGPointMake(7.5, 14.2)];
-        [inner addCurveToPoint:CGPointMake(11.8, 10.3)
-                 controlPoint1:CGPointMake(7.5, 11.2)
-                 controlPoint2:CGPointMake(9.3, 10.3)];
-        [inner addCurveToPoint:CGPointMake(18.5, 13.6)
-                 controlPoint1:CGPointMake(15.2, 10.3)
-                 controlPoint2:CGPointMake(18.6, 11.4)];
-        [inner addCurveToPoint:CGPointMake(17.8, 15.6)
-                 controlPoint1:CGPointMake(18.5, 14.5)
-                 controlPoint2:CGPointMake(18.2, 15.1)];
-        CGContextAddPath(c, inner.CGPath);
-        CGContextStrokePath(c);
-    });
-}
-
-// 图五右上右键：三条简洁圆角横杠菜单（≡）
 static UIImage *DKInsProfMenuIcon(void) {
     return DKInsProfileVectorImage(CGSizeMake(22.0, 22.0), ^(CGContextRef c) {
         CGContextSetLineWidth(c, 2.0);
@@ -199,6 +147,21 @@ static UIImage *DKInsProfAddPersonIcon(void) {
 
 #pragma mark - Instagram Profile 顶栏
 
+@interface DKInstagramProfileInfoController : UIViewController <UIPopoverPresentationControllerDelegate>
+@end
+
+@implementation DKInstagramProfileInfoController
+- (UIModalPresentationStyle)adaptivePresentationStyleForPresentationController:(__unused UIPresentationController *)controller
+                                                              traitCollection:(__unused UITraitCollection *)traitCollection {
+    return UIModalPresentationNone;
+}
+
+- (BOOL)accessibilityPerformEscape {
+    [self dismissViewControllerAnimated:YES completion:nil];
+    return YES;
+}
+@end
+
 @implementation DKInstagramProfileNavBarView {
     UIView *_solidBgView;
     UIButton *_leadingBtn;
@@ -258,14 +221,18 @@ static UIImage *DKInsProfAddPersonIcon(void) {
 }
 
 - (void)setIsSelfProfile:(BOOL)isSelfProfile {
+    if (_isSelfProfile == isSelfProfile) return;
     _isSelfProfile = isSelfProfile;
     [self refreshTheme];
     [self setNeedsLayout];
 }
 
 - (void)setTitleText:(NSString *)titleText {
-    _titleText = [titleText copy] ?: @"";
+    titleText = titleText ?: @"";
+    if ([_titleText isEqualToString:titleText]) return;
+    _titleText = [titleText copy];
     _titleLabel.text = _titleText.length ? _titleText : @"主页";
+    _titleBtn.accessibilityLabel = _titleLabel.text;
     [self setNeedsLayout];
 }
 
@@ -286,7 +253,13 @@ static UIImage *DKInsProfAddPersonIcon(void) {
     [_leadingBtn setImage:(_isSelfProfile ? DKInsProfPlusIcon() : DKInsProfBackIcon()) forState:UIControlStateNormal];
 
     [_secTrailBtn setTitle:nil forState:UIControlStateNormal];
-    [_secTrailBtn setImage:(_isSelfProfile ? DKInsProfThreadsIcon() : DKInsProfSearchIcon()) forState:UIControlStateNormal];
+    UIImage *settingsIcon = [UIImage systemImageNamed:@"gearshape"
+                                 withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:21.0]];
+    [_secTrailBtn setImage:(_isSelfProfile ? settingsIcon : DKInsProfSearchIcon()) forState:UIControlStateNormal];
+    _leadingBtn.accessibilityLabel = _isSelfProfile ? @"发布" : @"返回";
+    _titleBtn.accessibilityHint = _isSelfProfile ? @"切换账号" : @"查看公开资料";
+    _secTrailBtn.accessibilityLabel = _isSelfProfile ? @"DYe 设置" : @"搜索";
+    _trailBtn.accessibilityLabel = @"更多";
 
     [_trailBtn setTitle:nil forState:UIControlStateNormal];
     [_trailBtn setImage:(_isSelfProfile ? DKInsProfMenuIcon() : DKInsProfDotsIcon()) forState:UIControlStateNormal];
@@ -338,6 +311,56 @@ static UIImage *DKInsProfAddPersonIcon(void) {
     } else {
         _chevronLayer.path = NULL;
     }
+}
+
+- (void)showGender:(NSString *)gender location:(NSString *)location presenter:(UIViewController *)presenter {
+    if (!_titleBtn.window || !presenter.viewIfLoaded.window || presenter.presentedViewController) return;
+
+    BOOL dark = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+    UIColor *surface = dark ? [UIColor colorWithWhite:0.16 alpha:1.0] : UIColor.whiteColor;
+    DKInstagramProfileInfoController *details = [DKInstagramProfileInfoController new];
+    details.modalPresentationStyle = UIModalPresentationPopover;
+    details.overrideUserInterfaceStyle = dark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
+    details.view.backgroundColor = surface;
+    details.view.accessibilityViewIsModal = YES;
+
+    UILabel *title = [UILabel new];
+    title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+    title.textColor = UIColor.labelColor;
+    title.text = @"公开资料";
+    title.accessibilityTraits = UIAccessibilityTraitHeader;
+
+    UILabel *body = [UILabel new];
+    body.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+    body.textColor = UIColor.secondaryLabelColor;
+    body.numberOfLines = 0;
+    body.text = [NSString stringWithFormat:@"性别  %@\nIP 属地  %@",
+                 gender.length ? gender : @"未公开", location.length ? location : @"未公开"];
+
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[title, body]];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 7.0;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [details.view addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.leadingAnchor constraintEqualToAnchor:details.view.leadingAnchor constant:16.0],
+        [stack.trailingAnchor constraintEqualToAnchor:details.view.trailingAnchor constant:-16.0],
+        [stack.topAnchor constraintEqualToAnchor:details.view.topAnchor constant:13.0],
+        [stack.bottomAnchor constraintEqualToAnchor:details.view.bottomAnchor constant:-13.0],
+    ]];
+    CGFloat width = MIN(270.0, CGRectGetWidth(self.window.bounds) - 28.0);
+    CGSize content = [stack systemLayoutSizeFittingSize:CGSizeMake(width - 32.0, UILayoutFittingCompressedSize.height)
+                           withHorizontalFittingPriority:UILayoutPriorityRequired
+                                 verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
+    details.preferredContentSize = CGSizeMake(width, ceil(content.height) + 26.0);
+
+    UIPopoverPresentationController *popover = details.popoverPresentationController;
+    popover.delegate = details;
+    popover.sourceView = _titleBtn;
+    popover.sourceRect = _titleBtn.bounds;
+    popover.permittedArrowDirections = UIPopoverArrowDirectionUp;
+    popover.backgroundColor = surface;
+    [presenter presentViewController:details animated:YES completion:nil];
 }
 
 - (void)handleLeading { if (self.onTapLeading) self.onTapLeading(); }

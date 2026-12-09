@@ -170,30 +170,50 @@ static NSData *DKZipEndRecords(uint64_t entryCount, uint64_t centralSize, uint64
                     break;
                 }
                 [seenPaths addObject:relative];
-                NSData *content = [NSData dataWithContentsOfFile:file];
+                uint64_t fileSize = [[fm attributesOfItemAtPath:file error:&entryError][NSFileSize] unsignedLongLongValue];
                 NSData *nameData = [relative dataUsingEncoding:NSUTF8StringEncoding];
-                if (!content || !nameData.length || nameData.length > UINT16_MAX || content.length > UINT32_MAX) {
+                if (entryError) break;
+                if (!nameData.length || nameData.length > UINT16_MAX || fileSize > UINT32_MAX) {
                     entryError = DKZipError(-4, [NSString stringWithFormat:@"ZIP entry unsupported: %@", relative]);
                     break;
                 }
 
-                uint32_t size = (uint32_t)content.length;
-                uint32_t crc = (uint32_t)crc32(0, content.bytes, (uInt)content.length);
-                NSData *local = DKZipLocalHeader(nameData, crc, size);
-                if (local.length + content.length > UINT32_MAX - offset) {
+                uint32_t size = (uint32_t)fileSize;
+                NSData *local = DKZipLocalHeader(nameData, 0, size);
+                uint64_t nextOffset = (uint64_t)offset + local.length + size;
+                if (nextOffset > UINT32_MAX) {
                     entryError = DKZipError(-8, @"ZIP32 data offset overflow");
                     break;
                 }
-                @try {
-                    [handle writeData:local];
-                    [handle writeData:content];
-                } @catch (NSException *exception) {
-                    entryError = DKZipError(-5, exception.reason ?: @"ZIP entry write failed");
+                NSFileHandle *source = [NSFileHandle fileHandleForReadingFromURL:[NSURL fileURLWithPath:file] error:&entryError];
+                if (!source) break;
+                uint32_t crc = (uint32_t)crc32(0, Z_NULL, 0);
+                BOOL written = [handle writeData:local error:&entryError];
+                for (NSUInteger remaining = size; written && remaining > 0;) {
+                    @autoreleasepool {
+                        NSData *chunk = [source readDataUpToLength:MIN(remaining, 64U * 1024U) error:&entryError];
+                        if (!chunk.length) {
+                            if (!entryError) entryError = DKZipError(-4, @"ZIP source ended early");
+                            written = NO;
+                        } else {
+                            crc = (uint32_t)crc32(crc, chunk.bytes, (uInt)chunk.length);
+                            written = [handle writeData:chunk error:&entryError];
+                            remaining -= chunk.length;
+                        }
+                    }
+                }
+                [source closeAndReturnError:NULL];
+                if (written) {
+                    written = [handle seekToOffset:offset error:&entryError]
+                        && [handle writeData:DKZipLocalHeader(nameData, crc, size) error:&entryError]
+                        && [handle seekToOffset:nextOffset error:&entryError];
+                }
+                if (!written) {
+                    if (!entryError) entryError = DKZipError(-5, @"ZIP entry write failed");
                     break;
                 }
                 [central appendData:DKZipCentralHeader(nameData, crc, size, offset)];
-
-                offset += (uint32_t)(local.length + content.length);
+                offset = (uint32_t)nextOffset;
                 entryCount++;
                 done++;
                 if (progress) progress((CGFloat)done / (CGFloat)MAX(total, 1));

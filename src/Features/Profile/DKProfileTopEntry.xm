@@ -1,5 +1,6 @@
 #import "DouyinHeaders.h"
 #import "DKProfileSettingsEntry.h"
+#import "DKInstagramStyle.h"
 
 #import <objc/runtime.h>
 
@@ -140,14 +141,16 @@ static BOOL DKProfileTopEntryPlace(UIView *container, AWEProfileNavigationBaseCo
 
 void DKProfileTopEntryLayout(UIView *container) {
     AWEProfileNavigationBaseComponent *component = [gDKProfileTopEntryComponents objectForKey:container];
-    if (!DKProfileEntryInTopBar() || !DKProfileTopEntryIsMine(component) || !DKProfileTopEntryPlace(container, component)) {
+    if (DKInstagramProfileUIActive() || !DKProfileEntryInTopBar()
+        || !DKProfileTopEntryIsMine(component) || !DKProfileTopEntryPlace(container, component)) {
         DKProfileTopEntryRemove(container);
     }
 }
 
 UIView *DKProfileTopEntryHit(UIView *container, CGPoint point, UIEvent *event) {
     DKProfileTopEntryButton *button = objc_getAssociatedObject(container, &kDKProfileTopEntryButtonKey);
-    if (!DKProfileEntryInTopBar() || button.superview != container || container.hidden || container.alpha <= 0.01
+    if (DKInstagramProfileUIActive() || !DKProfileEntryInTopBar()
+        || button.superview != container || container.hidden || container.alpha <= 0.01
         || !container.userInteractionEnabled || !CGRectContainsPoint(container.bounds, point)) return nil;
     return [button hitTest:[button convertPoint:point fromView:container] withEvent:event];
 }
@@ -162,6 +165,7 @@ static void DKProfileTopEntrySync(AWEProfileNavigationBaseComponent *component) 
         || ![component respondsToSelector:@selector(currentRightShowViews)]) return;
     UIView *container = component.navigationContainerView;
     if (![container isKindOfClass:objc_getClass("AWEProfileNavigationContainerView")]) return;
+    DKInstagramProfileSyncNavigation(container);
     if (!DKProfileTopEntryIsMine(component)) {
         if ([gDKProfileTopEntryComponents objectForKey:container] == component) {
             [gDKProfileTopEntryComponents removeObjectForKey:container];

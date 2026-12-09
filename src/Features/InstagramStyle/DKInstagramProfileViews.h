@@ -33,6 +33,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) dispatch_block_t onTapSecondaryTrailing;
 @property (nonatomic, copy, nullable) dispatch_block_t onTapTrailing;
 - (void)refreshTheme;
+- (void)showGender:(NSString *)gender location:(NSString *)location presenter:(UIViewController *)presenter;
 @end
 
 /// Instagram 风格主页头部卡（84pt 头像 + 共享便签气泡 + 姓名 + 三列数据 + 简介 + 圆角双按钮行）

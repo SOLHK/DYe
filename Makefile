@@ -30,7 +30,8 @@ endif
 # Capture the explicit request before Theos defines its default DEBUG value.
 Dye_ENABLE_DIAGNOSTICS := $(if $(filter test,$(GITHUB_REF_NAME)),1,$(if $(filter 1,$(DEBUG)),1,0))
 ifeq ($(Dye_ENABLE_DIAGNOSTICS),0)
-Dye_SOURCE_EXCLUSIONS = -path src/Debug -prune -o -path src/FLEX -prune -o
+# Page and audio export are local tools. The external provider remains test-only.
+Dye_SOURCE_EXCLUSIONS = -path src/Debug/DKFlexKingDebugProvider.xm -prune -o
 endif
 
 include $(THEOS)/makefiles/common.mk
