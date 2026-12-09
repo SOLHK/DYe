@@ -3,7 +3,7 @@
 #
 
 TARGET = iphone:clang:latest:14.0
-ARCHS = $(if $(DYKILLER_PACKAGE_ARCH),$(DYKILLER_PACKAGE_ARCH),arm64 arm64e)
+ARCHS = $(if $(DYKILLER_SELFSIGN_ARCH),$(DYKILLER_SELFSIGN_ARCH),arm64 arm64e)
 
 INSTALL_TARGET_PROCESSES = Aweme
 
@@ -25,11 +25,6 @@ export THEOS_PACKAGE_SCHEME = roothide
 DYKILLER_PACKAGE_SUFFIX = arm64e-roothide
 else
 $(error Unsupported DYKILLER_PACKAGE_SCHEME: $(DYKILLER_PACKAGE_SCHEME))
-endif
-
-ifneq ($(DYKILLER_PACKAGE_ARCH),)
-DYKILLER_PACKAGE_SUFFIX = $(DYKILLER_PACKAGE_SCHEME)-$(DYKILLER_PACKAGE_ARCH)
-DYKILLER_DYLIB_SUFFIX = _$(DYKILLER_PACKAGE_ARCH)
 endif
 
 # Capture the explicit request before Theos defines its default DEBUG value.
@@ -55,6 +50,16 @@ endif
 Dye_FRAMEWORKS = UIKit Foundation QuartzCore CoreGraphics CoreText Photos PhotosUI ImageIO UniformTypeIdentifiers AudioToolbox AVFAudio AVFoundation CoreMedia CoreVideo MediaToolbox Accelerate Network
 Dye_LDFLAGS += -lz -Wl,-dead_strip -Wl,-x
 Dye_LOGOS_DEFAULT_GENERATOR = internal
+
+ifneq ($(DYKILLER_SELFSIGN_ARCH),)
+Dye_INSTALL_PATH = @rpath
+Dye_LDFLAGS += -Wl,-headerpad,0x400
+ifeq ($(DYKILLER_SELFSIGN_ARCH),arm64)
+Dye_LDFLAGS += -Wl,-no_fixup_chains
+else
+Dye_LDFLAGS += -Wl,-fixup_chains
+endif
+endif
 
 export THEOS_STRICT_LOGOS = 0
 export ERROR_ON_WARNINGS = 0
@@ -90,6 +95,19 @@ all-packages::
 	@$(MAKE) package-rootful FINALPACKAGE=1
 	@$(MAKE) package-rootless FINALPACKAGE=1
 	@$(MAKE) package-roothide FINALPACKAGE=1
+	@$(MAKE) selfsign-arm64 FINALPACKAGE=1
+	@$(MAKE) selfsign-arm64e FINALPACKAGE=1
+
+.PHONY: selfsign-arm64 selfsign-arm64e
+selfsign-arm64 selfsign-arm64e: selfsign-%:
+	@rm -rf .theos
+	@$(MAKE) all DYKILLER_PACKAGE_SCHEME=rootful DYKILLER_SELFSIGN_ARCH=$* FINALPACKAGE=1
+
+ifneq ($(DYKILLER_SELFSIGN_ARCH),)
+after-all:: internal-all
+	@mkdir -p packages
+	@cp "$(THEOS_OBJ_DIR)/$(TWEAK_NAME).dylib" "packages/$(TWEAK_NAME)_$(DYKILLER_SELFSIGN_ARCH).dylib"
+endif
 
 before-package::
 ifneq ($(THEOS_PACKAGE_INSTALL_PREFIX),)
@@ -98,17 +116,7 @@ endif
 
 after-package::
 	@mkdir -p packages
-	@if [ -n "$(DYKILLER_PACKAGE_ARCH)" ]; then \
-		ACTUAL_ARCH=$$(lipo -archs "$(THEOS_OBJ_DIR)/$(TWEAK_NAME).dylib") || exit 1; \
-		if [ "$$ACTUAL_ARCH" != "$(DYKILLER_PACKAGE_ARCH)" ]; then \
-			echo "Expected $(DYKILLER_PACKAGE_ARCH), got $$ACTUAL_ARCH" >&2; exit 1; \
-		fi; \
-	fi
 	@DEB=$$(cat "$(_THEOS_LOCAL_DATA_DIR)/last_package" 2>/dev/null || true); \
 	 OUT="packages/$(TWEAK_NAME)_$(DK_VERSION)_$(DYKILLER_PACKAGE_SUFFIX).deb"; \
 	 if [ -n "$$DEB" ] && [ -f "$$DEB" ]; then mv -f "$$DEB" "$$OUT"; fi
-	@if [ "$(DYKILLER_PACKAGE_SCHEME)" = "rootful" ]; then \
-		DYLIB="$(THEOS_OBJ_DIR)/$(TWEAK_NAME).dylib"; \
-		if [ -n "$$DYLIB" ]; then cp -f "$$DYLIB" "packages/$(TWEAK_NAME)_$(DK_VERSION)$(DYKILLER_DYLIB_SUFFIX).dylib"; fi; \
-	fi
 	@echo "==> 成品: packages/$(TWEAK_NAME)_$(DK_VERSION)_$(DYKILLER_PACKAGE_SUFFIX).deb"
