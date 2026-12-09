@@ -53,7 +53,7 @@ if ! find "${theos_dir}/sdks" -maxdepth 1 -type d -name '*.sdk' | grep -q .; the
     trap 'rm -rf "${work_dir}"' EXIT
 
     archive="${work_dir}/sdks.zip"
-    curl -L "${theos_sdks}/archive/${theos_sdks_branch}.zip" -o "${archive}"
+    curl --fail --location --retry 5 --retry-all-errors --retry-delay 2 --connect-timeout 30 "${theos_sdks}/archive/${theos_sdks_branch}.zip" -o "${archive}"
     7z x "${archive}" "-o${work_dir}/sdks"
 
     find "${work_dir}/sdks" -maxdepth 2 -type d -name '*.sdk' -exec cp -R {} "${theos_dir}/sdks/" \;
