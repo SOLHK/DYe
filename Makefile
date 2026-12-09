@@ -27,17 +27,27 @@ else
 $(error Unsupported DYKILLER_PACKAGE_SCHEME: $(DYKILLER_PACKAGE_SCHEME))
 endif
 
+# Capture the explicit request before Theos defines its default DEBUG value.
+Dye_ENABLE_DIAGNOSTICS := $(if $(filter test,$(GITHUB_REF_NAME)),1,$(if $(filter 1,$(DEBUG)),1,0))
+ifeq ($(Dye_ENABLE_DIAGNOSTICS),0)
+Dye_SOURCE_EXCLUSIONS = -path src/Debug -prune -o -path src/FLEX -prune -o
+endif
+
 include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = Dye
-Dye_FILES = $(shell find src -type f \( -name '*.m' -o -name '*.mm' -o -name '*.x' -o -name '*.xm' -o -name '*.c' -o -name '*.cc' -o -name '*.cpp' \) | sort)
+Dye_FILES = $(shell find src $(Dye_SOURCE_EXCLUSIONS) -type f \( -name '*.m' -o -name '*.mm' -o -name '*.x' -o -name '*.xm' -o -name '*.c' -o -name '*.cc' -o -name '*.cpp' \) -print | sort)
 Dye_INCLUDE_DIRS = $(shell find src -type d | sort)
-Dye_CFLAGS = -fobjc-arc -w -fmodules-cache-path=$(CURDIR)/debug/details/cache/module-cache $(addprefix -I,$(Dye_INCLUDE_DIRS)) -DDK_VERSION=@\"$(DK_VERSION)\"
+Dye_CFLAGS = -fobjc-arc -w -Os -fvisibility=hidden -ffunction-sections -fdata-sections \
+	-fmodules-cache-path=$(CURDIR)/debug/details/cache/module-cache \
+	$(addprefix -I,$(Dye_INCLUDE_DIRS)) -DDK_VERSION=@\"$(DK_VERSION)\" -DDK_ENABLE_DIAGNOSTICS=$(Dye_ENABLE_DIAGNOSTICS)
+
 ifeq ($(GITHUB_REF_NAME),test)
 Dye_CFLAGS += -DDK_TEST_BUILD=1
 endif
+
 Dye_FRAMEWORKS = UIKit Foundation QuartzCore CoreGraphics CoreText Photos PhotosUI ImageIO UniformTypeIdentifiers AudioToolbox AVFAudio AVFoundation CoreMedia CoreVideo MediaToolbox Accelerate Network
-Dye_LDFLAGS += -lz
+Dye_LDFLAGS += -lz -Wl,-dead_strip -Wl,-x
 Dye_LOGOS_DEFAULT_GENERATOR = internal
 
 export THEOS_STRICT_LOGOS = 0

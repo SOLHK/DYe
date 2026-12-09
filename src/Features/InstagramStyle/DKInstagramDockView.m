@@ -365,13 +365,15 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     }
 
     if (_nativeTabBarReady && !_transitionFallback) {
-        if (!_capsuleContainer.hidden) _capsuleContainer.hidden = YES;
+        _capsuleContainer.hidden = YES;
+        if (_glassView.effect) _glassView.effect = nil;
         if (_nativeTabBar.hidden) _nativeTabBar.hidden = NO;
         if (_directBadgeLabel.superview != _nativeTabBar) {
             [_nativeTabBar addSubview:_directBadgeLabel];
         }
     } else {
         if (_capsuleContainer.hidden) _capsuleContainer.hidden = NO;
+        if (!_transitionFallback && !_glassView.effect) [self applyGlassMaterialAnimated:NO];
         if (_transitionFallback && _nativeTabBar && !_nativeTabBar.hidden) _nativeTabBar.hidden = YES;
         if (_directBadgeLabel.superview != _capsuleContainer) {
             [_capsuleContainer addSubview:_directBadgeLabel];
@@ -454,6 +456,8 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
                 : [UIColor colorWithWhite:1.0 alpha:0.96];
             [self applyNativePlatterGlassIfNeeded];
         }
+
+        if (self->_nativeTabBarReady || self->_transitionFallback) return;
 
         if (@available(iOS 26.0, *)) {
             if (self->_usesLiquidGlass) {

@@ -12,6 +12,7 @@
 //
 
 #import "DKInstagramPalette.h"
+#import "DKInstagramSystemThemeSync.h"
 #import "DKInstagramProfileViews.h"
 #import "DKInstagramNoteComposer.h"
 #import "DKInstagramRuntimeBridge.h"
@@ -525,8 +526,10 @@ static void DKInsProfRestoreBg(UIView *v) {
 static void DKInsProfSyncPageBackground(UIViewController *controller) {
     UIView *root = controller.viewIfLoaded;
     if (!root) return;
+    BOOL active = DKInstagramProfileUIActive();
+    DKInsSyncNativeSystemTheme(root, active);
     BOOL dark = DKInsPageInterfaceStyle(root) == UIUserInterfaceStyleDark;
-    if (DKInstagramProfileUIActive()) {
+    if (active) {
         // The transparent works grid shares the same surface on either theme.
         DKInsProfSaveAndSetBg(root, DKInsPageBackground(dark));
     } else {

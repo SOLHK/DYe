@@ -2,7 +2,9 @@
 #import "DKInstagramStyle.h"
 #import "DKSmartClean.h"
 #import "DKSmartCleanPolicy.h"
+#if DK_ENABLE_DIAGNOSTICS
 #import "DKDebugInspector.h"
+#endif
 #import "DKDockMotion.h"
 #import "DKTabBarPagePan.h"
 #import "DKTopBarMotionController.h"
@@ -219,6 +221,8 @@ static void DKChromeMount(UIView *view) {
     %init;
     DKSmartCleanRegisterRefresh(@"feed.immersive-chrome", ^{
         for (UIView *view in sMounted.allObjects) DKChromeReconcile(view, NO);
+#if DK_ENABLE_DIAGNOSTICS
         DKDebugInspectorUpdateWrench();
+#endif
     });
 }

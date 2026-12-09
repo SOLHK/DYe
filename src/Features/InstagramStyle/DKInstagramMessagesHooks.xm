@@ -12,6 +12,7 @@
 
 #import "DKInstagramStyle.h"
 #import "DKInstagramPalette.h"
+#import "DKInstagramSystemThemeSync.h"
 #import "DKInstagramNoteComposer.h"
 #import "DKInstagramRuntimeBridge.h"
 #import "DKContextSearchRouter.h"
@@ -487,7 +488,7 @@ static BOOL DKInsMsgCellHasSelfLabelText(UIView *root) {
 }
 
 static BOOL DKInsSkylightCellIsSelfSlot(UICollectionViewCell *cell) {
-    if (!cell) return NO;
+    if (!cell || cell.hidden || cell.alpha < 0.05) return NO;
     // 1. 优先使用 renderWithViewModel: 记录的精准模型判定（AWEIMSkylightBizViewModel / vmType == 8）
     NSNumber *isBiz = objc_getAssociatedObject(cell, &kDKInsMsgCellIsBizKey);
     if (isBiz != nil) {
@@ -819,7 +820,7 @@ static void DKInsSyncSkylightList(AWEIMSkylightListView *list) {
     }
 }
 
-static void DKInsMsgSyncRowBackground(UITableViewCell *cell, BOOL dark);
+static void DKInsMsgSyncRowBackground(UITableViewCell *cell, BOOL active, BOOL dark);
 
 static void DKInsSyncMessagesTable(AWEIMChatTabTableView *table) {
     if (!table) return;
@@ -875,13 +876,19 @@ static void DKInsSyncMessagesTable(AWEIMChatTabTableView *table) {
             objc_setAssociatedObject(table, &kDKInsMsgTableSavedBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
     }
-    for (UITableViewCell *cell in table.visibleCells) DKInsMsgSyncRowBackground(cell, dark);
+    for (UITableViewCell *cell in table.visibleCells) DKInsMsgSyncRowBackground(cell, active, dark);
 }
+
+static NSHashTable<UIViewController *> *gDKInsMessageRoots;
 
 void DKInstagramMessagesRefresh(void) {
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{ DKInstagramMessagesRefresh(); });
         return;
+    }
+    BOOL active = DKInstagramMessagesUIActive();
+    for (UIViewController *vc in gDKInsMessageRoots.allObjects) {
+        DKInsSyncNativeSystemTheme(vc.viewIfLoaded, active);
     }
     for (AWENavigationBar *bar in gDKInsMsgNavBars.allObjects) {
         DKInsSyncMessagesNavBar(bar);
@@ -1029,8 +1036,9 @@ static char kDKInsMsgRowBgKey;
 static char kDKInsMsgAppliedRowBgKey;
 static char kDKInsMsgRowStyledKey;
 
-static void DKInsMsgSyncRowBackground(UITableViewCell *cell, BOOL dark) {
-    if (!dark && !objc_getAssociatedObject(cell, &kDKInsMsgRowStyledKey)) return;
+static void DKInsMsgSyncRowBackground(UITableViewCell *cell, BOOL active, BOOL dark) {
+    DKInsSyncNativeSystemTheme(cell, active);
+    if (!active && !objc_getAssociatedObject(cell, &kDKInsMsgRowStyledKey)) return;
     UIView *content = cell.contentView;
     NSMutableArray<UIView *> *surfaces = [NSMutableArray arrayWithObjects:cell, content, nil];
     if (cell.backgroundView) [surfaces addObject:cell.backgroundView];
@@ -1049,17 +1057,20 @@ static void DKInsMsgSyncRowBackground(UITableViewCell *cell, BOOL dark) {
         BOOL stillApplied = previous && [current isEqual:previous];
         UIColor *native = stillApplied ? objc_getAssociatedObject(view, &kDKInsMsgRowBgKey) : current;
         UIColor *target = nil;
-        if (dark) {
+        if (active) {
             CGFloat red = 0, green = 0, blue = 0, alpha = 0;
             UIColor *resolved = [native resolvedColorWithTraitCollection:view.traitCollection];
             if ([resolved getRed:&red green:&green blue:&blue alpha:&alpha] && alpha > 0.05) {
                 CGFloat lightest = MAX(red, MAX(green, blue));
                 CGFloat darkest = MIN(red, MIN(green, blue));
                 if (lightest - darkest <= 0.10) {
-                    if (!nativeDark) {
+                    if (!dark && lightest <= 0.22) {
+                        BOOL selected = view == cell.selectedBackgroundView;
+                        target = [UIColor colorWithWhite:selected ? 0.92 : 1.0 alpha:alpha];
+                    } else if (dark && !nativeDark) {
                         UIColor *fill = view == cell.selectedBackgroundView ? DKInsDarkControlColor() : DKInsPageBackground(YES);
                         target = [fill colorWithAlphaComponent:alpha];
-                    } else if (darkest >= 0.75) {
+                    } else if (dark && darkest >= 0.75) {
                         target = [UIColor colorWithWhite:0.13 alpha:alpha];
                     }
                 }
@@ -1082,6 +1093,10 @@ static void DKInsMsgSyncRowBackground(UITableViewCell *cell, BOOL dark) {
 }
 
 void DKInstagramMessagesRefreshAppearance(void) {
+    BOOL active = DKInstagramMessagesUIActive();
+    for (UIViewController *vc in gDKInsMessageRoots.allObjects) {
+        DKInsSyncNativeSystemTheme(vc.viewIfLoaded, active);
+    }
     for (AWENavigationBar *bar in gDKInsMsgNavBars.allObjects) DKInsSyncMessagesNavBar(bar);
     for (AWEIMSkylightListView *list in gDKInsMsgSkylightLists.allObjects) DKInsSyncSkylightList(list);
     for (UICollectionViewCell *cell in gDKInsMsgSkylightCells.allObjects) DKInsSyncSkylightCell(cell);
@@ -1092,14 +1107,14 @@ void DKInstagramMessagesRefreshAppearance(void) {
 %hook AWEIMChatListCommonCell
 
 - (void)prepareForReuse {
-    DKInsMsgSyncRowBackground(self, NO);
+    DKInsMsgSyncRowBackground(self, NO, NO);
     %orig;
 }
 
 
 - (void)layoutSubviews {
     %orig;
-    DKInsMsgSyncRowBackground(self, DKInstagramMessagesUIActive() && DKInsPageInterfaceStyle(self) == UIUserInterfaceStyleDark);
+    DKInsMsgSyncRowBackground(self, DKInstagramMessagesUIActive(), DKInsPageInterfaceStyle(self) == UIUserInterfaceStyleDark);
 }
 
 %end
@@ -1107,6 +1122,13 @@ void DKInstagramMessagesRefreshAppearance(void) {
 
 %group DKInsMsgRootVCHooks
 %hook AWEIMMessageTabRootViewController
+
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    if (!gDKInsMessageRoots) gDKInsMessageRoots = [NSHashTable weakObjectsHashTable];
+    [gDKInsMessageRoots addObject:self];
+    DKInsSyncNativeSystemTheme(self.viewIfLoaded, DKInstagramMessagesUIActive());
+}
 
 - (void)awe_themeReload {
     %orig;

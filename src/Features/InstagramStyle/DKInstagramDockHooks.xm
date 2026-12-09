@@ -118,10 +118,8 @@ static void DKInsDockPublishTopIfChanged(BOOL exact) {
     CGRect capInWin = [gInsDockView convertRect:[gInsDockView capsuleFrameInSelf] toView:window];
     if (CGRectIsEmpty(capInWin)) return;
     CGFloat top = CGRectGetMinY(capInWin);
-    // 2.0.7：运动途中按 1/3 物理像素阈值发布（@3x 下肉眼不可分辨），只在静止帧精确对齐。
-    // 原 0.025pt 阈值让弹簧尾段每一帧都触发一次进度条/文案整页同步，是收放末段偶发掉帧的主要来源。
-    CGFloat pixel = 1.0 / MAX(1.0, window.screen.scale);
-    BOOL same = exact ? (fabs(top - gInsPublishedDockTop) < 1e-4) : (fabs(top - gInsPublishedDockTop) < pixel * 0.34);
+    // 运动途中跳过不足 1 pt 的变化，停稳后精确对齐进度条。
+    BOOL same = exact ? (fabs(top - gInsPublishedDockTop) < 1e-4) : (fabs(top - gInsPublishedDockTop) < 1.0);
     if (same) return;
     gInsPublishedDockTop = top;
     DKProgressOffsetRefreshDock();
@@ -171,19 +169,6 @@ static BOOL DKInsHostColorIsDarkInk(UIColor *color, UITraitCollection *traits) {
     return NO;
 }
 
-static BOOL DKInsSystemIsDarkMode(UIView *refView) {
-    UIUserInterfaceStyle style = UIUserInterfaceStyleUnspecified;
-    UIWindowScene *scene = refView.window.windowScene;
-    if (scene) style = scene.traitCollection.userInterfaceStyle;
-    if (style == UIUserInterfaceStyleUnspecified) {
-        style = UIScreen.mainScreen.traitCollection.userInterfaceStyle;
-    }
-    if (style == UIUserInterfaceStyleUnspecified && refView) {
-        style = refView.traitCollection.userInterfaceStyle;
-    }
-    return style == UIUserInterfaceStyleDark;
-}
-
 static void DKInsSchedulePageAppearanceRefresh(void) {
     static BOOL pending = NO;
     if (pending || !DKInstagramStyleEnabled()) return;
@@ -221,7 +206,7 @@ static BOOL DKInsDetectHostLightPage(AWENormalModeTabBar *bar) {
 
     // 关键优先级：INS 首页信息流 / INS 消息页 / INS 个人主页直接跟随系统深浅色外观，
     // 绝不被底层仍处于暗色视频流的原生 tabBarButtons 白字误导成白底白图标！
-    if (DKInstagramHomeFeedIsVisible()) {
+    if (DKInstagramHomeFeedIsVisible() || (curTab == DKInsBottomTabHome && DKInsIsOnDoubleColumnHome())) {
         return DKInsPageInterfaceStyle(bar) == UIUserInterfaceStyleLight;
     }
     if ((curTab == DKInsBottomTabDirect && DKInstagramMessagesUIActive())
@@ -254,10 +239,6 @@ static BOOL DKInsDetectHostLightPage(AWENormalModeTabBar *bar) {
             }
         }
     }
-    // 原生双列图文频道在浅色系统外观下为白底，兜底同步浅色玻璃。
-    if (curTab == DKInsBottomTabHome && DKInsIsOnDoubleColumnHome()) {
-        return bar.traitCollection.userInterfaceStyle != UIUserInterfaceStyleDark;
-    }
     return NO;
 }
 
@@ -267,7 +248,7 @@ static void DKInsDockSyncAppearance(AWENormalModeTabBar *bar, BOOL animated) {
     // The backdrop preference controls tint only. Icons need to contrast with
     // the displayed page even when the iOS and Douyin appearances differ.
     BOOL noBackdrop = mode == DKInsDockBackdropAlwaysClear
-        || (mode == DKInsDockBackdropFollowSystem && !DKInsSystemIsDarkMode(bar));
+        || (mode == DKInsDockBackdropFollowSystem && DKInsPageInterfaceStyle(bar) == UIUserInterfaceStyleLight);
     [gInsDockView setLightAppearance:DKInsDetectHostLightPage(bar) animated:animated];
     [gInsDockView setNoBackdrop:noBackdrop animated:animated];
 }
@@ -1071,6 +1052,12 @@ static void DKInsDockSyncTransitionFallback(AWENormalModeTabBar *bar) {
 
 // 监听底栏控制器切页，保证任何原生跳转都会实时同步灰胶囊位置与角标。
 %hook AWENormalModeTabBarController
+
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    DKInsEnsureDockTraitObserver(self.viewIfLoaded);
+    DKInsSchedulePageAppearanceRefresh();
+}
 
 - (void)awe_themeReload {
     %orig;

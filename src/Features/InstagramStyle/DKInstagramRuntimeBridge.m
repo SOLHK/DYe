@@ -35,40 +35,22 @@ static BOOL DKInsSwitchFeedChannel(AWEFeedContainerViewController *feed,
 static NSString *DKInsCurrentSelectedBottomTabID(void);
 static UIWindow *DKInsActiveKeyWindow(void);
 
-@interface UIView (DKInsNativeAppearance)
-- (long long)awe_currentThemeStyle;
-- (void)awe_preferLightTheme;
-@end
-
 UIUserInterfaceStyle DKInsPageInterfaceStyle(UIView *view) {
-    static long long lightStyle, darkStyle;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        UIView *light = [UIView new];
-        UIView *dark = [UIView new];
-        if (![light respondsToSelector:@selector(awe_currentThemeStyle)]
-            || ![light respondsToSelector:@selector(awe_preferLightTheme)]
-            || ![dark respondsToSelector:@selector(awe_preferDarkTheme)]) return;
-        // Read the host's own values without assuming its enum matches UIKit.
-        [light awe_preferLightTheme];
-        [dark awe_preferDarkTheme];
-        lightStyle = [light awe_currentThemeStyle];
-        darkStyle = [dark awe_currentThemeStyle];
-    });
     UIWindow *window = view.window ?: DKInsActiveKeyWindow();
-    // Read Douyin's current appearance from its attached root window. A detached
-    // view can miss subsequent theme reloads, and the feed subtree can prefer dark.
-    if (window.overrideUserInterfaceStyle != UIUserInterfaceStyleUnspecified) {
-        return window.overrideUserInterfaceStyle;
+    UIWindowScene *scene = window.windowScene;
+    if (!scene) {
+        for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+            if ([s isKindOfClass:UIWindowScene.class]
+                && s.activationState == UISceneActivationStateForegroundActive) {
+                scene = (UIWindowScene *)s;
+                break;
+            }
+        }
     }
-    if (lightStyle != darkStyle && [window respondsToSelector:@selector(awe_currentThemeStyle)]) {
-        long long style = [window awe_currentThemeStyle];
-        if (style == darkStyle) return UIUserInterfaceStyleDark;
-        if (style == lightStyle) return UIUserInterfaceStyleLight;
+    UIUserInterfaceStyle style = scene ? scene.traitCollection.userInterfaceStyle : UIUserInterfaceStyleUnspecified;
+    if (style == UIUserInterfaceStyleUnspecified) {
+        style = UIScreen.mainScreen.traitCollection.userInterfaceStyle;
     }
-    UIUserInterfaceStyle style = window.traitCollection.userInterfaceStyle;
-    if (style == UIUserInterfaceStyleUnspecified) style = window.windowScene.traitCollection.userInterfaceStyle;
-    if (style == UIUserInterfaceStyleUnspecified && !window) style = view.traitCollection.userInterfaceStyle;
     return style == UIUserInterfaceStyleDark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
 }
 
