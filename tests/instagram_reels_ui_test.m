@@ -39,6 +39,15 @@ static void expect(BOOL condition, NSString *message) {
     }
 }
 
+static BOOL colorMatchesRGB(UIColor *color, NSUInteger rgb) {
+    CGFloat red = 0, green = 0, blue = 0, alpha = 0;
+    if (![color getRed:&red green:&green blue:&blue alpha:&alpha]) return NO;
+    return lround(red * 255.0) == (long)((rgb >> 16) & 0xff)
+        && lround(green * 255.0) == (long)((rgb >> 8) & 0xff)
+        && lround(blue * 255.0) == (long)(rgb & 0xff)
+        && lround(alpha * 255.0) == 255;
+}
+
 static void pumpRunLoop(NSTimeInterval seconds) {
     NSDate *until = [NSDate dateWithTimeIntervalSinceNow:seconds];
     [[NSRunLoop mainRunLoop] runMode:NSDefaultRunLoopMode beforeDate:until];
@@ -686,32 +695,40 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     id savedPalette = [defaults objectForKey:DKKeyInsDarkPalette];
     [defaults removeObjectForKey:DKKeyInsDarkPalette];
+    [stage addSubview:pNav];
+    [stage addSubview:pHdr];
     pNav.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     pHdr.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    [pNav updateTraitsIfNeeded];
+    [pHdr updateTraitsIfNeeded];
     [pNav refreshTheme];
     [pHdr applySnapshot:pSnap];
-    UIColor *insDark = [UIColor colorWithRed:12.0 / 255.0 green:15.0 / 255.0 blue:20.0 / 255.0 alpha:1.0];
-    expect([pNav.subviews.firstObject.backgroundColor isEqual:insDark] && [pHdr.backgroundColor isEqual:insDark],
+    expect(colorMatchesRGB(pNav.subviews.firstObject.backgroundColor, 0x0C0F14)
+           && colorMatchesRGB(pHdr.backgroundColor, 0x0C0F14),
            @"Profile navigation and header use the reference color by default");
 
     [defaults setInteger:1 forKey:DKKeyInsDarkPalette];
     [pNav refreshTheme];
     [pHdr applySnapshot:pSnap];
-    UIColor *nativeDark = [UIColor colorWithRed:22.0 / 255.0 green:22.0 / 255.0 blue:22.0 / 255.0 alpha:1.0];
-    expect([pNav.subviews.firstObject.backgroundColor isEqual:nativeDark] && [pHdr.backgroundColor isEqual:nativeDark],
+    expect(colorMatchesRGB(pNav.subviews.firstObject.backgroundColor, 0x161616)
+           && colorMatchesRGB(pHdr.backgroundColor, 0x161616),
            @"Switching to native dark updates both surfaces without a trait change");
 
     pNav.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
     pHdr.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
+    [pNav updateTraitsIfNeeded];
+    [pHdr updateTraitsIfNeeded];
     [pNav refreshTheme];
     [pHdr applySnapshot:pSnap];
-    expect([pNav.subviews.firstObject.backgroundColor isEqual:UIColor.whiteColor]
-           && [pHdr.backgroundColor isEqual:UIColor.whiteColor], @"Native dark palette is inactive on light pages");
+    expect(colorMatchesRGB(pNav.subviews.firstObject.backgroundColor, 0xFFFFFF)
+           && colorMatchesRGB(pHdr.backgroundColor, 0xFFFFFF), @"Native dark palette is inactive on light pages");
     [defaults removeObjectForKey:DKKeyInsDarkPalette];
     [pNav refreshTheme];
     [pHdr applySnapshot:pSnap];
-    expect([pNav.subviews.firstObject.backgroundColor isEqual:UIColor.whiteColor]
-           && [pHdr.backgroundColor isEqual:UIColor.whiteColor], @"INS dark palette is inactive on light pages");
+    expect(colorMatchesRGB(pNav.subviews.firstObject.backgroundColor, 0xFFFFFF)
+           && colorMatchesRGB(pHdr.backgroundColor, 0xFFFFFF), @"INS dark palette is inactive on light pages");
+    [pNav removeFromSuperview];
+    [pHdr removeFromSuperview];
     if (savedPalette) [defaults setObject:savedPalette forKey:DKKeyInsDarkPalette];
     else [defaults removeObjectForKey:DKKeyInsDarkPalette];
     UIImage *gridTabImg = DKInstagramProfileTabIconForTitle(@"作品", YES, YES);
