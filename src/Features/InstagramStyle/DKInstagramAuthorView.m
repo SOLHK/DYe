@@ -73,6 +73,7 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
 
     NSString *_awemeID;
     NSString *_avatarURL;
+    NSURLSessionDataTask *_avatarTask;
     NSString *_authorName;
     NSString *_musicTitle;
     NSString *_captionText;
@@ -259,6 +260,9 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
     BOOL modelChanged = awemeID.length && ![awemeID isEqualToString:_awemeID];
     if (modelChanged) {
         _awemeID = [awemeID copy];
+        [_avatarTask cancel];
+        _avatarTask = nil;
+        _avatarURL = nil;
         _expanded = NO;
         _lastCaptionMeasuredSource = nil;
         _lastCaptionMeasuredWidth = 0.0;
@@ -292,36 +296,47 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
     [self updateFollowStatus:followStatus isSelfAuthor:isSelfAuthor];
 
     if (avatarImage) {
+        [_avatarTask cancel];
+        _avatarTask = nil;
         _avatarImageView.image = avatarImage;
     } else if (avatarURL.length) {
         UIImage *cached = [DKInsAvatarImageCache() objectForKey:avatarURL];
         if (cached) {
             _avatarImageView.image = cached;
-        } else if (![avatarURL isEqualToString:_avatarURL] || !_avatarImageView.image) {
+        } else if (![avatarURL isEqualToString:_avatarURL]) {
+            [_avatarTask cancel];
+            _avatarTask = nil;
             _avatarURL = [avatarURL copy];
             NSString *expectedAweme = _awemeID;
             NSString *urlCopy = [avatarURL copy];
             NSURL *url = [NSURL URLWithString:urlCopy];
             if (url) {
                 __weak typeof(self) weakSelf = self;
-                [[NSURLSession.sharedSession dataTaskWithURL:url completionHandler:^(NSData *data, __unused NSURLResponse *resp, NSError *err) {
+                _avatarTask = [NSURLSession.sharedSession dataTaskWithURL:url completionHandler:^(NSData *data, __unused NSURLResponse *resp, NSError *err) {
                     if (err || data.length == 0) return;
                     UIImage *decoded = [UIImage imageWithData:data];
                     if (!decoded) return;
                     [DKInsAvatarImageCache() setObject:decoded forKey:urlCopy];
                     dispatch_async(dispatch_get_main_queue(), ^{
                         DKInstagramAuthorView *strongSelf = weakSelf;
-                        if (!strongSelf || (expectedAweme.length && ![strongSelf->_awemeID isEqualToString:expectedAweme])) return;
+                        if (!strongSelf || (expectedAweme.length && ![strongSelf->_awemeID isEqualToString:expectedAweme])
+                            || ![strongSelf->_avatarURL isEqualToString:urlCopy]) return;
+                        strongSelf->_avatarTask = nil;
                         if (!strongSelf->_avatarImageView.image) {
                             strongSelf->_avatarImageView.image = decoded;
                         }
                     });
-                }] resume];
+                }];
+                [_avatarTask resume];
             }
         }
     }
 
     [self setNeedsLayout];
+}
+
+- (void)dealloc {
+    [_avatarTask cancel];
 }
 
 - (void)updateAvatarImage:(UIImage *)avatarImage {

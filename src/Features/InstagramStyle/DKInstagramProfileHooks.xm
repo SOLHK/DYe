@@ -546,7 +546,7 @@ static void DKInsProfSyncBanner(AWEProfileNormalBannerView *banner) {
         objc_setAssociatedObject(banner, &kDKInsProfBannerAlphaKey, @(banner.alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (banner.alpha != 0.0) banner.alpha = 0.0;
-    BOOL dark = (banner.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    BOOL dark = DKInsPageInterfaceStyle(banner) == UIUserInterfaceStyleDark;
     UIColor *bg = dark ? UIColor.blackColor : UIColor.whiteColor;
     if (![banner.superview.backgroundColor isEqual:bg]) DKInsProfSaveAndSetBg(banner.superview, bg);
 }
@@ -578,7 +578,8 @@ static void DKInsSyncProfileNavContainer(AWEProfileNavigationContainerView *nav)
     DKInsProfileSnapshot *snap = DKInsProfBuildSnapshot(ownerVC);
     DKInsProfHideNativeSiblings(nav, overlay);
 
-    BOOL dark = (nav.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    UIUserInterfaceStyle style = DKInsPageInterfaceStyle(nav);
+    BOOL dark = style == UIUserInterfaceStyleDark;
     DKInsProfSaveAndSetBg(nav, dark ? UIColor.blackColor : UIColor.whiteColor);
     nav.clipsToBounds = NO;
 
@@ -586,6 +587,7 @@ static void DKInsSyncProfileNavContainer(AWEProfileNavigationContainerView *nav)
         overlay = [[DKInstagramProfileNavBarView alloc] initWithFrame:nav.bounds];
         objc_setAssociatedObject(nav, &kDKInsProfNavOverlayKey, overlay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    if (overlay.overrideUserInterfaceStyle != style) overlay.overrideUserInterfaceStyle = style;
     if (overlay.superview != nav) [nav addSubview:overlay];
     else if (nav.subviews.lastObject != overlay) [nav bringSubviewToFront:overlay];
     if (!CGRectEqualToRect(overlay.frame, nav.bounds)) overlay.frame = nav.bounds;
@@ -675,13 +677,15 @@ static void DKInsSyncProfileHeaderVC(AWEProfileHeaderContainerViewController *he
     if (topSafe < 20.0 && root.window) topSafe = root.window.safeAreaInsets.top;
     CGFloat navOffset = topSafe + 44.0;
     CGFloat w = CGRectGetWidth(root.bounds);
+    UIUserInterfaceStyle style = DKInsPageInterfaceStyle(root);
+    if (insHeader.overrideUserInterfaceStyle != style) insHeader.overrideUserInterfaceStyle = style;
     [insHeader applySnapshot:snap];
     CGFloat headerH = [insHeader preferredHeightForWidth:w];
     CGRect desired = CGRectMake(0.0, navOffset, w, MAX(headerH, CGRectGetHeight(root.bounds) - navOffset));
     if (!CGRectEqualToRect(insHeader.frame, desired)) {
         insHeader.frame = desired;
     }
-    BOOL dark = (root.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    BOOL dark = style == UIUserInterfaceStyleDark;
     DKInsProfSaveAndSetBg(root, dark ? UIColor.blackColor : UIColor.whiteColor);
     DKInsProfRequestStatusBarUpdate(ownerVC);
 
@@ -887,7 +891,7 @@ static void DKInsSyncProfileSegmentView(UIView *segView) {
         return;
     }
 
-    BOOL dark = (segView.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    BOOL dark = DKInsPageInterfaceStyle(segView) == UIUserInterfaceStyleDark;
     UIColor *bg = dark ? UIColor.blackColor : UIColor.whiteColor;
     UIColor *ink = dark ? UIColor.whiteColor : [UIColor colorWithWhite:0.06 alpha:1.0];
     DKInsProfSaveAndSetBg(segView, bg);
@@ -988,7 +992,7 @@ static void DKInsSyncProfileSegmentItem(UIView *itemView) {
     }
     if (!title.length) return;
 
-    BOOL dark = (itemView.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    BOOL dark = DKInsPageInterfaceStyle(itemView) == UIUserInterfaceStyleDark;
     BOOL selected = DKInsSegmentItemIsSelected(itemView, bestLabel, dark);
     objc_setAssociatedObject(itemView, &kDKInsProfTabSelectedKey, @(selected), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
@@ -1129,6 +1133,14 @@ void DKInstagramProfileRefresh(void) {
 %group DKInsProfileHomeHooks
 %hook AWEUserHomeViewControllerV2
 
+- (void)awe_themeReload {
+    %orig;
+    if (self.viewIfLoaded.window && DKInstagramProfileUIActive()) {
+        DKInstagramProfileRefresh();
+        DKInstagramDockRefresh();
+    }
+}
+
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
     if (DKInstagramProfileUIActive()) {
@@ -1149,7 +1161,7 @@ void DKInstagramProfileRefresh(void) {
 
 - (UIStatusBarStyle)preferredStatusBarStyle {
     if (!DKInstagramProfileUIActive()) return %orig;
-    BOOL dark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    BOOL dark = DKInsPageInterfaceStyle(self.viewIfLoaded) == UIUserInterfaceStyleDark;
     return dark ? UIStatusBarStyleLightContent : UIStatusBarStyleDarkContent;
 }
 
@@ -1164,6 +1176,14 @@ void DKInstagramProfileRefresh(void) {
 %group DKInsProfileDetailHooks
 %hook AWEUserDetailViewControllerV2
 
+- (void)awe_themeReload {
+    %orig;
+    if (self.viewIfLoaded.window && DKInstagramProfileUIActive()) {
+        DKInstagramProfileRefresh();
+        DKInstagramDockRefresh();
+    }
+}
+
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
     if (DKInstagramProfileUIActive()) {
@@ -1184,7 +1204,7 @@ void DKInstagramProfileRefresh(void) {
 
 - (UIStatusBarStyle)preferredStatusBarStyle {
     if (!DKInstagramProfileUIActive()) return %orig;
-    BOOL dark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    BOOL dark = DKInsPageInterfaceStyle(self.viewIfLoaded) == UIUserInterfaceStyleDark;
     return dark ? UIStatusBarStyleLightContent : UIStatusBarStyleDarkContent;
 }
 

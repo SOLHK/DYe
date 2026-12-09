@@ -244,7 +244,7 @@ void DKInstagramHomeFeedRefresh(void) {
 
 - (UIStatusBarStyle)preferredStatusBarStyle {
     if (!DKInstagramHomeFeedIsVisible()) return %orig;
-    BOOL dark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    BOOL dark = DKInsPageInterfaceStyle(self.viewIfLoaded) == UIUserInterfaceStyleDark;
     return dark ? UIStatusBarStyleLightContent : UIStatusBarStyleDarkContent;
 }
 
@@ -260,7 +260,7 @@ void DKInstagramHomeFeedRefresh(void) {
 
 - (UIStatusBarStyle)preferredStatusBarStyle {
     if (!DKInstagramHomeFeedIsVisible()) return %orig;
-    BOOL dark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    BOOL dark = DKInsPageInterfaceStyle(self.viewIfLoaded) == UIUserInterfaceStyleDark;
     return dark ? UIStatusBarStyleLightContent : UIStatusBarStyleDarkContent;
 }
 

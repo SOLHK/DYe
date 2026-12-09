@@ -592,6 +592,8 @@ BOOL DKProgressOffsetAuthorTargetBottomForPage(UIViewController *page, CGFloat *
     if (!root) return NO;
     DKProgressDockRecord *record = objc_getAssociatedObject(root, &kDKProgressDockRecordKey);
     if (!record || !record.managed || !isfinite(record.authorTargetBottom)) return NO;
+    NSString *workID = DKProgressDockItemID((AWEPlayInteractionViewController *)page);
+    if (workID.length && ![record.itemID isEqualToString:workID]) return NO;
     if (outBottom) *outBottom = record.authorTargetBottom;
     return YES;
 }

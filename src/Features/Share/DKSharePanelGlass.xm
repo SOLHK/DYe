@@ -66,7 +66,9 @@ static char kPlateColorKey;
 static char kPlateOpaqueKey;
 static char kPlateGlassKey;
 static char kCardLayerKey;
-static char kCardFillKey;
+static char kCardHiddenKey;
+static char kCommentMaskColorKey;
+static char kCommentMaskOpaqueKey;
 static char kCardGlassKey;
 static char kCardDividerKey;
 static char kCardDividerHiddenKey;
@@ -115,8 +117,8 @@ static BOOL DKShareColorOpaque(UIColor *color) {
 
 // 抖音铺的白 / 近白底板（#FFFFFF、#F3F3F4）：不透明 + 高明度 + 低饱和。
 // 与去白底那套用同一对阈值；收 CGColor 是为了同时判 UIColor 与 CALayer 的填充。
-static BOOL DKShareCGColorIsPlate(CGColorRef color) {
-    if (!color || CGColorGetAlpha(color) < 0.99) return NO;
+static BOOL DKShareCGColorIsLightFill(CGColorRef color, CGFloat minimumAlpha) {
+    if (!color || CGColorGetAlpha(color) < minimumAlpha) return NO;
     size_t count = CGColorGetNumberOfComponents(color);
     const CGFloat *components = CGColorGetComponents(color);
     if (!components) return NO;
@@ -134,6 +136,10 @@ static BOOL DKShareCGColorIsPlate(CGColorRef color) {
     CGFloat minimum = MIN(red, MIN(green, blue));
     CGFloat saturation = maximum > 0.001 ? (maximum - minimum) / maximum : 0.0;
     return maximum >= kDKSharePlateLuma && saturation <= kDKSharePlateSat;
+}
+
+static BOOL DKShareCGColorIsPlate(CGColorRef color) {
+    return DKShareCGColorIsLightFill(color, 0.99);
 }
 
 static UIUserInterfaceStyle DKShareStyleForView(UIView *view) {
@@ -1080,30 +1086,24 @@ static void DKShareRestoreCardDivider(UICollectionViewCell *cell) {
 
 static void DKShareRestoreCardCell(UICollectionViewCell *cell) {
     CALayer *layer = objc_getAssociatedObject(cell, &kCardLayerKey);
-    UIColor *fill = objc_getAssociatedObject(cell, &kCardFillKey);
-    if (layer && fill) {
-        if ([layer isKindOfClass:CAShapeLayer.class]) ((CAShapeLayer *)layer).fillColor = fill.CGColor;
-        else layer.backgroundColor = fill.CGColor;
-    }
+    NSNumber *hidden = objc_getAssociatedObject(cell, &kCardHiddenKey);
+    if (layer && hidden) layer.hidden = hidden.boolValue;
     DKShareRestoreCardDivider(cell);
     DKShareDiscardGlass(cell, &kCardGlassKey);
     objc_setAssociatedObject(cell, &kCardLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(cell, &kCardFillKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(cell, &kCardHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [gCardCells removeObject:cell];
 }
 
 // 每行一枚独立胶囊：矩形取抖音那块卡片底的实际几何，上下各内缩 kDKShareCardGapInset 让相邻两行
 // 之间露出面板玻璃，圆角交给系统 capsuleConfiguration 按内缩后的高度算，行序与行数都不参与。
-// covered：输入区白垫整段罩住了卡片。此时卡片玻璃要藏起来，否则它会从白垫玻璃底下透成
-// 一块更亮的矩形（同一处三层玻璃）；填充与分割线仍保持清掉 / 隐藏，写回去会更显眼。
-static void DKShareApplyCardCell(UICollectionViewCell *cell, UIViewController *controller,
-                                 BOOL covered)
+static void DKShareApplyCardCell(UICollectionViewCell *cell, UIViewController *controller)
     API_AVAILABLE(ios(26.0)) {
     CALayer *layer = objc_getAssociatedObject(cell, &kCardLayerKey);
     // 抖音换掉绘制层时旧层会脱离层级，记着的那个再清也没用，重新找一次。
     if (layer && !layer.superlayer) {
         objc_setAssociatedObject(cell, &kCardLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(cell, &kCardFillKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(cell, &kCardHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         layer = nil;
     }
     BOOL taken = layer != nil;
@@ -1119,23 +1119,19 @@ static void DKShareApplyCardCell(UICollectionViewCell *cell, UIViewController *c
                               0.0, kDKShareCardGapInset);
     if (!DKShareRectUsable(rect)) return;
 
-    BOOL shape = [layer isKindOfClass:CAShapeLayer.class];
     if (!taken) {
-        CGColorRef fill = shape ? ((CAShapeLayer *)layer).fillColor : layer.backgroundColor;
         objc_setAssociatedObject(cell, &kCardLayerKey, layer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(cell, &kCardFillKey, [UIColor colorWithCGColor:fill],
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(cell, &kCardHiddenKey, @(layer.hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [gCardCells addObject:cell];
     }
-    // 复用后抖音会把填充写回来，每次布局都清一次；行间分割线同理。
-    if (shape) ((CAShapeLayer *)layer).fillColor = NULL;
-    else layer.backgroundColor = NULL;
+    // Theme updates can write the native fill back independently of the cell's layout.
+    // Keep the plate hidden while retaining its geometry and native fill for reuse.
+    if (!layer.hidden) layer.hidden = YES;
     DKShareHideCardDivider(cell, host, layer);
 
     BOOL fresh = objc_getAssociatedObject(cell, &kCardGlassKey) == nil;
     UIVisualEffectView *glass = DKShareEnsureGlass(cell, &kCardGlassKey, cell);
     glass.autoresizingMask = UIViewAutoresizingNone;
-    if (glass.hidden != covered) glass.hidden = covered;
     if (fresh) glass.cornerConfiguration = [UICornerConfiguration capsuleConfiguration];
     DKSharePlaceGlass(glass, rect, cell, nil);
     DKShareMaterialize(glass, controller);
@@ -1216,6 +1212,20 @@ static void DKShareCommentWalk(UIViewController *list, UIView **overlay,
     }
 }
 
+// The selection mask sits above the composer and continues to block the action rows.
+static UIView *DKShareCommentActionMask(UIView *host, UIView *overlay) {
+    for (UIView *view in host.subviews) {
+        if (objc_getAssociatedObject(view, &kCommentMaskColorKey)) return view;
+        if (!overlay || view == overlay || !DKShareCanBePlate(view)) continue;
+        if (!DKShareCGColorIsLightFill(view.backgroundColor.CGColor, 0.5)) continue;
+        if (fabs(CGRectGetWidth(view.frame) - CGRectGetWidth(overlay.frame)) > 1.0
+            || fabs(CGRectGetMaxY(view.frame) - CGRectGetMinY(overlay.frame)) > 1.0
+            || CGRectGetHeight(view.frame) < 40.0) continue;
+        return view;
+    }
+    return nil;
+}
+
 static UIViewController *DKShareCommentList(UIViewController *sheet) {
     return DKChildControllerNamed(sheet, kDKShareCommentListClass);
 }
@@ -1229,6 +1239,8 @@ static void DKShareRestoreCommentSheet(UIViewController *sheet) {
     UIView *plate = nil;
     UIView *toolbar = nil;
     DKShareCommentWalk(list, &overlay, &plate, &toolbar);
+    DKShareRestoreColor(DKShareCommentActionMask(list.viewIfLoaded, overlay),
+                        &kCommentMaskColorKey, &kCommentMaskOpaqueKey);
     if (overlay) {
         NSMutableArray<UIView *> *buttons = [NSMutableArray array];
         DKShareCollectSendButtons(overlay, buttons, 0);
@@ -1264,6 +1276,7 @@ static void DKShareCommentSync(UIViewController *sheet) API_AVAILABLE(ios(26.0))
     UIView *plate = nil;
     UIView *toolbar = nil;
     DKShareCommentWalk(list, &overlay, &plate, &toolbar);
+    UIView *actionMask = DKShareCommentActionMask(list.viewIfLoaded, overlay);
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -1278,22 +1291,27 @@ static void DKShareCommentSync(UIViewController *sheet) API_AVAILABLE(ios(26.0))
                                                    bottomRightRadius:nil];
         panel = DKShareApplyPlate(slot, corners, controller);
     }
-    BOOL inputUp = overlay && !overlay.hidden;
+    BOOL inputUp = overlay && !overlay.hidden && overlay.alpha > 0.01;
+    if (inputUp && actionMask) {
+        DKShareRememberColor(actionMask, &kCommentMaskColorKey, &kCommentMaskOpaqueKey);
+        actionMask.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.20];
+        actionMask.opaque = NO;
+    } else {
+        DKShareRestoreColor(actionMask, &kCommentMaskColorKey, &kCommentMaskOpaqueKey);
+    }
     if (inputUp) {
         DKShareStripOverlay(overlay);
         DKShareApplySendButtons(overlay, controller);
-        if (!DKShareApplyPlate(plate, nil, controller)) plate = nil;
+        DKShareApplyPlate(plate, nil, controller);
     } else {
         if (overlay) DKShareRestoreOverlay(overlay);
         if (plate) DKShareRestorePlate(plate);
-        plate = nil;
     }
     if (toolbar) DKShareApplyToolbar(toolbar, controller);
 
     NSMutableArray<UICollectionViewCell *> *cells = [NSMutableArray array];
     DKShareCollectCardCells(list.viewIfLoaded, cells, 0);
-    BOOL covered = plate != nil && !plate.hidden;
-    for (UICollectionViewCell *cell in cells) DKShareApplyCardCell(cell, controller, covered);
+    for (UICollectionViewCell *cell in cells) DKShareApplyCardCell(cell, controller);
     [CATransaction commit];
 
     if (panel) DKShareApplyStyle(style, YES);
@@ -1616,8 +1634,8 @@ static void DKShareRefreshVisible(void) {
 }
 
 - (void)prepareForReuse {
+    if (objc_getAssociatedObject(self, &kCardLayerKey)) DKShareRestoreCardCell(self);
     %orig;
-    if (!DKShareEnabled()) DKShareRestoreCardCell(self);
 }
 
 %end
@@ -1650,6 +1668,11 @@ static void DKShareRefreshVisible(void) {
 %hook UIView
 
 - (void)setBackgroundColor:(UIColor *)color {
+    if (DKShareEnabled() && objc_getAssociatedObject(self, &kCommentMaskColorKey)
+        && DKShareCGColorIsLightFill(color.CGColor, 0.5)) {
+        %orig([UIColor colorWithWhite:0.0 alpha:0.20]);
+        return;
+    }
     if (DKShareEnabled() && DKShareColorOpaque(color)
         && (objc_getAssociatedObject(self, &kOverlayColorKey)
             || objc_getAssociatedObject(self, &kButtonColorKey)

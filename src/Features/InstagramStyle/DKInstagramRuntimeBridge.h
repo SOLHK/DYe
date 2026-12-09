@@ -19,6 +19,9 @@
 extern "C" {
 #endif
 
+/// 抖音全局明暗外观，适用于 INS 自绘的非视频页面。
+UIUserInterfaceStyle DKInsPageInterfaceStyle(UIView *view);
+
 /// 安全触发视图或其子树上的原生 UIControl 事件或 UITapGestureRecognizer 真实目标动作。
 BOOL DKInsInvokeNativeTapOnView(UIView *view);
 

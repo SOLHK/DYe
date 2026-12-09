@@ -208,11 +208,11 @@ static BOOL DKInsDetectHostLightPage(AWENormalModeTabBar *bar) {
     // 关键优先级：INS 首页信息流 / INS 消息页 / INS 个人主页直接跟随系统深浅色外观，
     // 绝不被底层仍处于暗色视频流的原生 tabBarButtons 白字误导成白底白图标！
     if (DKInstagramHomeFeedIsVisible()) {
-        return bar.traitCollection.userInterfaceStyle != UIUserInterfaceStyleDark;
+        return DKInsPageInterfaceStyle(bar) == UIUserInterfaceStyleLight;
     }
     if ((curTab == DKInsBottomTabDirect && DKInstagramMessagesUIActive())
         || (curTab == DKInsBottomTabProfile && DKInstagramProfileUIActive())) {
-        return bar.traitCollection.userInterfaceStyle != UIUserInterfaceStyleDark;
+        return DKInsPageInterfaceStyle(bar) == UIUserInterfaceStyleLight;
     }
 
     id buttons = nil;

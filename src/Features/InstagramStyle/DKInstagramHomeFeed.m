@@ -21,6 +21,10 @@
 #import <objc/runtime.h>
 #import <math.h>
 
+@interface UIView (DKInsHomeNativeTheme)
+- (void)awe_themeReload;
+@end
+
 #pragma mark - 轻量数据模型与图片缓存
 
 static NSCache<NSString *, UIImage *> *DKInsHomeImageCache(void) {
@@ -33,37 +37,36 @@ static NSCache<NSString *, UIImage *> *DKInsHomeImageCache(void) {
     return cache;
 }
 
-static void DKInsHomeLoadImage(NSString *urlString, UIImageView *imageView, NSString *token) {
-    if (!imageView) return;
-    objc_setAssociatedObject(imageView, @selector(accessibilityIdentifier), token, OBJC_ASSOCIATION_COPY_NONATOMIC);
-    if (!urlString.length) {
-        imageView.image = nil;
-        return;
-    }
-    UIImage *cached = [DKInsHomeImageCache() objectForKey:urlString];
-    if (cached) {
-        imageView.image = cached;
-        return;
-    }
-    imageView.image = nil;
+static char kDKInsHomeImageURLKey;
+static char kDKInsHomeImageTaskKey;
+
+static void DKInsHomeLoadImage(NSString *urlString, UIImageView *imageView) {
+    NSString *previous = objc_getAssociatedObject(imageView, &kDKInsHomeImageURLKey);
+    if ([urlString isEqualToString:previous]) return;
+    [objc_getAssociatedObject(imageView, &kDKInsHomeImageTaskKey) cancel];
+    objc_setAssociatedObject(imageView, &kDKInsHomeImageTaskKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(imageView, &kDKInsHomeImageURLKey, urlString, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    UIImage *cached = urlString.length ? [DKInsHomeImageCache() objectForKey:urlString] : nil;
+    imageView.image = cached;
+    if (cached || !urlString.length) return;
     NSURL *url = [NSURL URLWithString:urlString];
     if (!url) return;
+
     __weak UIImageView *weakIV = imageView;
-    NSString *key = [urlString copy];
-    NSString *expectedToken = [token copy];
-    [[NSURLSession.sharedSession dataTaskWithURL:url completionHandler:^(NSData *data, __unused NSURLResponse *r, NSError *e) {
-        if (e || data.length == 0) return;
-        UIImage *img = [UIImage imageWithData:data];
-        if (!img) return;
-        [DKInsHomeImageCache() setObject:img forKey:key];
+    NSURLSessionDataTask *task = [NSURLSession.sharedSession dataTaskWithURL:url
+        completionHandler:^(NSData *data, __unused NSURLResponse *response, NSError *error) {
+        UIImage *image = !error && data.length ? [UIImage imageWithData:data] : nil;
+        if (image) [DKInsHomeImageCache() setObject:image forKey:urlString];
         dispatch_async(dispatch_get_main_queue(), ^{
-            UIImageView *iv = weakIV;
-            if (!iv) return;
-            NSString *curToken = objc_getAssociatedObject(iv, @selector(accessibilityIdentifier));
-            if (expectedToken.length && ![expectedToken isEqualToString:curToken]) return;
-            iv.image = img;
+            UIImageView *view = weakIV;
+            if (!view || ![urlString isEqualToString:objc_getAssociatedObject(view, &kDKInsHomeImageURLKey)]) return;
+            if (!image && error.code == NSURLErrorCancelled) return;
+            objc_setAssociatedObject(view, &kDKInsHomeImageTaskKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            view.image = image;
         });
-    }] resume];
+    }];
+    objc_setAssociatedObject(imageView, &kDKInsHomeImageTaskKey, task, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [task resume];
 }
 
 static id DKInsHomeSafeVal(id obj, NSString *key) {
@@ -252,7 +255,7 @@ static NSRegularExpression *DKInsHomeTagRegex(void) {
 @property (nonatomic, copy) NSString *subtitle;
 @property (nonatomic, copy, nullable) NSString *avatarURL;
 @property (nonatomic, copy, nullable) NSString *coverURL;
-@property (nonatomic, copy, nullable) NSString *videoURL;
+@property (nonatomic, copy) NSArray<NSURL *> *videoURLs;
 @property (nonatomic, copy) NSArray<NSString *> *imageURLs;
 @property (nonatomic, copy) NSString *caption;
 @property (nonatomic, copy) NSString *timeText;
@@ -342,7 +345,22 @@ static DKInsHomePostItem *DKInsHomeParseAweme(id aweme) {
         id cover = DKInsHomeSafeVal(video, @"originCover") ?: DKInsHomeSafeVal(video, @"coverURL") ?: DKInsHomeSafeVal(video, @"cover");
         p.coverURL = DKInsHomeFirstURLFromModel(cover);
         id playAddr = DKInsHomeSafeVal(video, @"playURL") ?: DKInsHomeSafeVal(video, @"h264URL") ?: DKInsHomeSafeVal(video, @"downloadURL");
-        p.videoURL = DKInsHomeFirstURLFromModel(playAddr);
+        NSMutableOrderedSet<NSURL *> *urls = [NSMutableOrderedSet orderedSet];
+        for (NSString *key in @[ @"originURLList", @"URLList", @"urlList" ]) {
+            id candidates = DKInsHomeSafeVal(playAddr, key);
+            if (![candidates isKindOfClass:NSArray.class]) continue;
+            for (id candidate in (NSArray *)candidates) {
+                if (![candidate isKindOfClass:NSString.class]) continue;
+                NSURL *url = [NSURL URLWithString:candidate];
+                NSString *scheme = url.scheme.lowercaseString;
+                if (url.host.length && ([scheme isEqualToString:@"https"] || [scheme isEqualToString:@"http"])) {
+                    [urls addObject:url];
+                }
+                if (urls.count == 3) break;
+            }
+            if (urls.count == 3) break;
+        }
+        p.videoURLs = urls.array;
     }
     if (!p.coverURL.length && imgs.count > 0) {
         p.coverURL = imgs.firstObject;
@@ -560,7 +578,7 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
     _plusBadge.layer.borderColor = bg.CGColor;
     _plusBadge.hidden = !item.isSelf;
     _ringGrad.hidden = !item.hasRing;
-    DKInsHomeLoadImage(item.avatarURL, _avatarIV, item.uid ?: @"story");
+    DKInsHomeLoadImage(item.avatarURL, _avatarIV);
     [self setNeedsLayout];
 }
 
@@ -827,8 +845,8 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
     [_followBtn setTitleColor:ink forState:UIControlStateNormal];
 
     _avatarIV.backgroundColor = dark ? [UIColor colorWithWhite:0.16 alpha:1.0] : [UIColor colorWithWhite:0.92 alpha:1.0];
-    DKInsHomeLoadImage(post.avatarURL, _avatarIV, [NSString stringWithFormat:@"av_%@", post.itemID]);
-    DKInsHomeLoadImage(post.coverURL, _coverIV, [NSString stringWithFormat:@"cv_%@", post.itemID]);
+    DKInsHomeLoadImage(post.avatarURL, _avatarIV);
+    DKInsHomeLoadImage(post.coverURL, _coverIV);
 
     BOOL hasMultiImages = (post.imageURLs.count > 1);
     _carouselBadge.hidden = (post.imageURLs.count <= 2);
@@ -852,7 +870,7 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
         }
     }
 
-    BOOL hasVideo = (post.videoURL.length > 0);
+    BOOL hasVideo = (post.videoURLs.count > 0);
     _muteBtn.hidden = !hasVideo;
     [self updateMutedState:muted];
 
@@ -1046,7 +1064,8 @@ static void DKInsHomeToggleFollowForPost(DKInsHomePostItem *post) {
     BOOL _hasLoadedOnce;
     BOOL _muted;
     NSUInteger _loadTicket;
-    NSUInteger _playRequestTicket;
+    AVURLAsset *_loadingAsset;
+    UIUserInterfaceStyle _renderedStyle;
 
     // 共享单路行内视频播放器（按需惰性创建 + 异步 AVURLAsset 预载，彻底消除首次进页主线程阻塞卡顿）
     AVPlayer *_sharedPlayer;
@@ -1084,7 +1103,9 @@ static BOOL DKInsHomeAcceptsPost(DKInsHomePostItem *post) {
             DKInstagramHomeOverlayView *s = weakFilterSelf;
             if (!s) return;
             s->_imageOnlyAutoLoads = 0;
-            [s pauseInlinePlayback];
+            [s stopInlinePlayback];
+            s->_loadTicket++;
+            s->_loading = NO;
             [s->_posts removeAllObjects];
             [s->_tableView reloadData];
             [s loadIfNeededOrRefresh:YES];
@@ -1197,20 +1218,22 @@ static BOOL DKInsHomeAcceptsPost(DKInsHomePostItem *post) {
 - (void)dealloc {
     if (_loopObserver) [NSNotificationCenter.defaultCenter removeObserver:_loopObserver];
     if (_filterObserver) [NSNotificationCenter.defaultCenter removeObserver:_filterObserver];
+    [_loadingAsset cancelLoading];
     [_sharedPlayer pause];
 }
 
 - (BOOL)isDarkMode {
-    return self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+    return DKInsPageInterfaceStyle(self) == UIUserInterfaceStyleDark;
 }
 
 - (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
     [super traitCollectionDidChange:previousTraitCollection];
-    if (previousTraitCollection.userInterfaceStyle != self.traitCollection.userInterfaceStyle) {
-        [self refreshAppearanceAndLayout];
-        [_storiesView reloadData];
-        [_tableView reloadData];
-    }
+    [self refreshAppearanceAndLayout];
+}
+
+- (void)awe_themeReload {
+    [super awe_themeReload];
+    [self refreshAppearanceAndLayout];
 }
 
 - (void)updateNavTitle {
@@ -1234,7 +1257,10 @@ static BOOL DKInsHomeAcceptsPost(DKInsHomePostItem *post) {
 }
 
 - (void)refreshAppearanceAndLayout {
-    BOOL dark = [self isDarkMode];
+    UIUserInterfaceStyle style = DKInsPageInterfaceStyle(self);
+    BOOL changed = _renderedStyle != style;
+    _renderedStyle = style;
+    BOOL dark = style == UIUserInterfaceStyleDark;
     UIColor *bg = dark ? UIColor.blackColor : UIColor.whiteColor;
     UIColor *ink = dark ? UIColor.whiteColor : [UIColor colorWithWhite:0.06 alpha:1.0];
     self.backgroundColor = bg;
@@ -1245,7 +1271,23 @@ static BOOL DKInsHomeAcceptsPost(DKInsHomePostItem *post) {
     _notifyBtn.tintColor = ink;
     _notifyDot.layer.borderColor = bg.CGColor;
     _notifyDot.hidden = (DKInsDirectUnreadBadgeValue() == nil);
-    [self updateNavTitle];
+    if (changed) {
+        [self updateNavTitle];
+        [self.window.rootViewController setNeedsStatusBarAppearanceUpdate];
+        if (self.window && self.feedActive && !self.hidden) DKInstagramDockRefresh();
+        for (UICollectionViewCell *cell in _storiesView.visibleCells) {
+            NSIndexPath *indexPath = [_storiesView indexPathForCell:cell];
+            if (indexPath && (NSUInteger)indexPath.item < _stories.count) {
+                [(DKInsHomeStoryCell *)cell configureWithItem:_stories[indexPath.item] dark:dark];
+            }
+        }
+        for (DKInsHomePostCell *cell in _tableView.visibleCells) {
+            NSIndexPath *indexPath = [_tableView indexPathForCell:cell];
+            if (indexPath && (NSUInteger)indexPath.row < _posts.count) {
+                [cell configureWithPost:_posts[indexPath.row] dark:dark muted:_muted];
+            }
+        }
+    }
     [self setNeedsLayout];
 }
 
@@ -1406,6 +1448,7 @@ static BOOL DKInsHomeAcceptsPost(DKInsHomePostItem *post) {
 - (void)consumeDataSourceFromController:(id)dc replace:(BOOL)replace {
     id arr = DKInsHomeSafeVal(dc, @"filteredDataSource") ?: DKInsHomeSafeVal(dc, @"dataSource");
     if (![arr isKindOfClass:NSArray.class] || [(NSArray *)arr count] == 0) return;
+    NSUInteger previousCount = _posts.count;
     if (replace) [_posts removeAllObjects];
 
     NSMutableSet<NSString *> *existing = [NSMutableSet set];
@@ -1435,11 +1478,22 @@ static BOOL DKInsHomeAcceptsPost(DKInsHomePostItem *post) {
     } else if (_posts.count >= 6) {
         _imageOnlyAutoLoads = 0;
     }
-    [self rebuildSelfStory];
-    [_tableView reloadData];
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [self updateCenteredAutoplay];
-    });
+    if (replace) {
+        [self stopInlinePlayback];
+        [self rebuildSelfStory];
+        [_tableView reloadData];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self resumeInlinePlaybackIfVisible];
+        });
+    } else if (_posts.count > previousCount) {
+        NSMutableArray<NSIndexPath *> *inserted = [NSMutableArray array];
+        for (NSUInteger row = previousCount; row < _posts.count; row++) {
+            [inserted addObject:[NSIndexPath indexPathForRow:row inSection:0]];
+        }
+        [UIView performWithoutAnimation:^{
+            [self->_tableView insertRowsAtIndexPaths:inserted withRowAnimation:UITableViewRowAnimationNone];
+        }];
+    }
 }
 
 - (void)loadIfNeededOrRefresh:(BOOL)forceRefresh {
@@ -1540,17 +1594,62 @@ static BOOL DKInsHomeAcceptsPost(DKInsHomePostItem *post) {
 #pragma mark - 共享单路 AVPlayer 行内平滑播放
 
 - (void)pauseInlinePlayback {
+    AVURLAsset *pending = _loadingAsset;
+    _loadingAsset = nil;
+    [pending cancelLoading];
     [_sharedPlayer pause];
 }
 
+- (void)stopInlinePlayback {
+    [self pauseInlinePlayback];
+    [_sharedPlayerLayer removeFromSuperlayer];
+    if (_sharedPlayer.currentItem) [_sharedPlayer replaceCurrentItemWithPlayerItem:nil];
+    _playingItemID = nil;
+    _playingCell = nil;
+}
+
 - (void)resumeInlinePlaybackIfVisible {
-    if (!_feedActive || self.isHidden || !self.window) return;
+    if (!_feedActive || self.isHidden || !self.window || _tableView.dragging || _tableView.decelerating) return;
     [self updateCenteredAutoplay];
+}
+
+- (void)prepareInlinePost:(DKInsHomePostItem *)post cell:(DKInsHomePostCell *)cell endpoint:(NSUInteger)endpoint {
+    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:post.videoURLs[endpoint]
+                                            options:@{ AVURLAssetPreferPreciseDurationAndTimingKey: @NO }];
+    _loadingAsset = asset;
+    __weak typeof(self) weakSelf = self;
+    __weak DKInsHomePostCell *weakCell = cell;
+    [asset loadValuesAsynchronouslyForKeys:@[ @"playable" ] completionHandler:^{
+        BOOL playable = [asset statusOfValueForKey:@"playable" error:NULL] == AVKeyValueStatusLoaded && asset.playable;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            DKInstagramHomeOverlayView *s = weakSelf;
+            DKInsHomePostCell *target = weakCell;
+            if (!s || s->_loadingAsset != asset) return;
+            s->_loadingAsset = nil;
+            NSIndexPath *indexPath = target ? [s->_tableView indexPathForCell:target] : nil;
+            if (!s.feedActive || s.hidden || !s.window || !indexPath || (NSUInteger)indexPath.row >= s->_posts.count
+                || s->_posts[indexPath.row] != post) return;
+            if (!playable) {
+                if (endpoint + 1 < post.videoURLs.count) [s prepareInlinePost:post cell:target endpoint:endpoint + 1];
+                return;
+            }
+
+            [s ensureSharedPlayerIfNeeded];
+            [s->_sharedPlayer replaceCurrentItemWithPlayerItem:[AVPlayerItem playerItemWithAsset:asset]];
+            s->_sharedPlayer.muted = s->_muted;
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            s->_sharedPlayerLayer.frame = target.mediaHostView.bounds;
+            [target.mediaHostView.layer insertSublayer:s->_sharedPlayerLayer atIndex:1];
+            [CATransaction commit];
+            [s->_sharedPlayer play];
+        });
+    }];
 }
 
 - (void)updateCenteredAutoplay {
     if (!_feedActive || self.isHidden || !self.window) {
-        [_sharedPlayer pause];
+        [self pauseInlinePlayback];
         return;
     }
     CGFloat midY = _tableView.contentOffset.y + CGRectGetHeight(_tableView.bounds) * 0.48;
@@ -1563,7 +1662,7 @@ static BOOL DKInsHomeAcceptsPost(DKInsHomePostItem *post) {
         NSIndexPath *ip = [_tableView indexPathForCell:c];
         if (!ip || (NSUInteger)ip.row >= _posts.count) continue;
         DKInsHomePostItem *post = _posts[ip.row];
-        if (!post.videoURL.length) continue;
+        if (!post.videoURLs.count) continue;
         CGFloat dist = fabs(CGRectGetMidY(c.frame) - midY);
         if (dist < bestDist) {
             bestDist = dist;
@@ -1573,55 +1672,23 @@ static BOOL DKInsHomeAcceptsPost(DKInsHomePostItem *post) {
     }
 
     if (!bestCell || !bestPost) {
-        [_sharedPlayer pause];
+        [self stopInlinePlayback];
         return;
     }
 
-    if ([_playingItemID isEqualToString:bestPost.itemID] && _playingCell == bestCell && _sharedPlayer) {
-        if (_sharedPlayerLayer.superlayer != bestCell.mediaHostView.layer) {
-            [_sharedPlayerLayer removeFromSuperlayer];
-            _sharedPlayerLayer.frame = bestCell.mediaHostView.bounds;
-            [bestCell.mediaHostView.layer insertSublayer:_sharedPlayerLayer atIndex:1];
+    if ([_playingItemID isEqualToString:bestPost.itemID] && _playingCell == bestCell) {
+        if (_loadingAsset) return;
+        if (_sharedPlayer.currentItem && _sharedPlayer.currentItem.status != AVPlayerItemStatusFailed) {
+            _sharedPlayer.muted = _muted;
+            [_sharedPlayer play];
+            return;
         }
-        _sharedPlayer.muted = _muted;
-        [_sharedPlayer play];
-        return;
     }
 
+    [self stopInlinePlayback];
     _playingItemID = [bestPost.itemID copy];
     _playingCell = bestCell;
-    NSURL *url = [NSURL URLWithString:bestPost.videoURL];
-    if (!url) return;
-
-    // 异步探测 AVURLAsset 可播放性后再挂载 AVPlayerItem，杜绝主线程 CoreMedia/FigPlayer 同步 XPC 卡顿
-    NSUInteger playTicket = ++_playRequestTicket;
-    NSString *expectedID = [bestPost.itemID copy];
-    __weak typeof(self) weakSelf = self;
-    __weak DKInsHomePostCell *weakCell = bestCell;
-    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url
-                                            options:@{ AVURLAssetPreferPreciseDurationAndTimingKey: @NO }];
-    [asset loadValuesAsynchronouslyForKeys:@[ @"playable" ] completionHandler:^{
-        NSError *err = nil;
-        AVKeyValueStatus status = [asset statusOfValueForKey:@"playable" error:&err];
-        if (status != AVKeyValueStatusLoaded) return;
-        AVPlayerItem *item = [AVPlayerItem playerItemWithAsset:asset];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            DKInstagramHomeOverlayView *s = weakSelf;
-            DKInsHomePostCell *cell = weakCell;
-            if (!s || !cell || !s.feedActive || s.isHidden || !s.window) return;
-            if (s->_playRequestTicket != playTicket || ![s->_playingItemID isEqualToString:expectedID]) return;
-            [s ensureSharedPlayerIfNeeded];
-            [s->_sharedPlayer replaceCurrentItemWithPlayerItem:item];
-            s->_sharedPlayer.muted = s->_muted;
-            [s->_sharedPlayerLayer removeFromSuperlayer];
-            [CATransaction begin];
-            [CATransaction setDisableActions:YES];
-            s->_sharedPlayerLayer.frame = cell.mediaHostView.bounds;
-            [cell.mediaHostView.layer insertSublayer:s->_sharedPlayerLayer atIndex:1];
-            [CATransaction commit];
-            [s->_sharedPlayer play];
-        });
-    }];
+    [self prepareInlinePost:bestPost cell:bestCell endpoint:0];
 }
 
 #pragma mark - 顶部交互
@@ -1653,8 +1720,7 @@ static BOOL DKInsHomeAcceptsPost(DKInsHomePostItem *post) {
             self->_loadTicket++;
             self->_loading = NO;
             self->_hasLoadedOnce = NO;
-            [self pauseInlinePlayback];
-            self->_playingItemID = nil;
+            [self stopInlinePlayback];
             [self->_posts removeAllObjects];
             [self rebuildSelfStory];
             [self->_tableView reloadData];
@@ -1858,10 +1924,28 @@ static BOOL DKInsHomeAcceptsPost(DKInsHomePostItem *post) {
         [s->_tableView endUpdates];
     };
 
-    if ((NSUInteger)indexPath.row + 3 >= _posts.count) {
-        [self loadMoreIfNeeded];
-    }
     return cell;
+}
+
+- (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (!_hasLoadedOnce || !_feedActive || (NSUInteger)indexPath.row + 3 < _posts.count) return;
+    NSUInteger ticket = _loadTicket;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self->_feedActive && self->_loadTicket == ticket && [tableView indexPathForCell:cell]) {
+            [self loadMoreIfNeeded];
+        }
+    });
+}
+
+- (void)tableView:(UITableView *)tableView didEndDisplayingCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (cell == _playingCell) {
+        [self stopInlinePlayback];
+        dispatch_async(dispatch_get_main_queue(), ^{ [self resumeInlinePlaybackIfVisible]; });
+    }
+}
+
+- (void)scrollViewWillBeginDragging:(UIScrollView *)scrollView {
+    if (scrollView == _tableView && _loadingAsset) [self pauseInlinePlayback];
 }
 
 - (void)scrollViewDidScroll:(UIScrollView *)scrollView {
@@ -1871,13 +1955,11 @@ static BOOL DKInsHomeAcceptsPost(DKInsHomePostItem *post) {
 }
 
 - (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
-    (void)scrollView;
-    [self updateCenteredAutoplay];
+    if (scrollView == _tableView) [self resumeInlinePlaybackIfVisible];
 }
 
 - (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {
-    (void)scrollView;
-    if (!decelerate) [self updateCenteredAutoplay];
+    if (scrollView == _tableView && !decelerate) [self resumeInlinePlaybackIfVisible];
 }
 
 @end

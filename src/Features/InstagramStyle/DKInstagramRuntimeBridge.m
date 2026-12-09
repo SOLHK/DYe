@@ -33,6 +33,38 @@ static BOOL DKInsSwitchFeedChannel(AWEFeedContainerViewController *feed,
                                    NSArray<NSString *> *fallbackTitles);
 static NSString *DKInsCurrentSelectedBottomTabID(void);
 
+@interface UIView (DKInsNativeAppearance)
+- (long long)awe_currentThemeStyle;
+- (void)awe_preferLightTheme;
+@end
+
+UIUserInterfaceStyle DKInsPageInterfaceStyle(UIView *view) {
+    static UIView *appTheme;
+    static long long lightStyle, darkStyle;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        UIView *light = [UIView new];
+        UIView *dark = [UIView new];
+        if (![light respondsToSelector:@selector(awe_currentThemeStyle)]
+            || ![light respondsToSelector:@selector(awe_preferLightTheme)]
+            || ![dark respondsToSelector:@selector(awe_preferDarkTheme)]) return;
+        // Read the host's own values without assuming its enum matches UIKit.
+        [light awe_preferLightTheme];
+        [dark awe_preferDarkTheme];
+        lightStyle = [light awe_currentThemeStyle];
+        darkStyle = [dark awe_currentThemeStyle];
+        if (lightStyle != darkStyle) appTheme = [UIView new];
+    });
+    if (appTheme) {
+        // The detached view has no feed or controller theme preference to inherit.
+        long long style = [appTheme awe_currentThemeStyle];
+        if (style == darkStyle) return UIUserInterfaceStyleDark;
+        if (style == lightStyle) return UIUserInterfaceStyleLight;
+    }
+    return view.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark
+        ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
+}
+
 @implementation DKInsAuthorSnapshot
 @end
 
