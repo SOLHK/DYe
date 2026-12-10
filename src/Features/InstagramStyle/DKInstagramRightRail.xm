@@ -16,6 +16,7 @@
 #import "DKInstagramMoreSheetView.h"
 #import "DKInstagramRuntimeBridge.h"
 #import "DKInteractionAppearance.h"
+#import "DKProgressOffset.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
 #import "DouyinHeaders.h"
@@ -48,6 +49,7 @@ static NSHashTable<AWEElementStackView *> *gInsRightStacks;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
+    if (CGRectIsEmpty(frame)) frame = CGRectMake(0.0, 0.0, 58.0, 67.0);
     if ((self = [super initWithFrame:frame])) {
         self.backgroundColor = UIColor.clearColor;
         self.clipsToBounds = NO;
@@ -80,6 +82,7 @@ static NSHashTable<AWEElementStackView *> *gInsRightStacks;
         _countLabel.layer.shadowRadius = 2.0;
         _countLabel.layer.shadowOpacity = 0.38f;
         [_hitButton addSubview:_countLabel];
+        [self layoutSubviews];
     }
     return self;
 }
@@ -111,6 +114,13 @@ static NSHashTable<AWEElementStackView *> *gInsRightStacks;
     } @catch (__unused NSException *e) {}
 
     BOOL sameModel = (awemeID.length && [awemeID isEqualToString:_lastAwemeID]);
+    if (!animated && sameModel && _countLabel.text.length > 0) {
+        CGFloat hdrExp = DKInstagramSceneHDRExposureForInteractionVC(vc);
+        _iconView.hdrExposure = hdrExp;
+        DKInsSetLayerHDR(_countLabel.layer, hdrExp > 1.02);
+        _countLabel.textColor = DKInsHDRWhiteColor(1.0, hdrExp);
+        return;
+    }
     if (awemeID.length) _lastAwemeID = [awemeID copy];
 
     BOOL active = NO;
@@ -175,6 +185,7 @@ static NSHashTable<AWEElementStackView *> *gInsRightStacks;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
+    if (CGRectIsEmpty(frame)) frame = CGRectMake(0.0, 0.0, 58.0, 34.0);
     if ((self = [super initWithFrame:frame])) {
         self.backgroundColor = UIColor.clearColor;
         self.clipsToBounds = NO;
@@ -198,12 +209,22 @@ static NSHashTable<AWEElementStackView *> *gInsRightStacks;
         _iconView = [[DKInstagramIconView alloc] initWithKind:DKInstagramIconKindMore];
         _iconView.userInteractionEnabled = NO;
         [_hitButton addSubview:_iconView];
+        [self layoutSubviews];
     }
     return self;
 }
 
 - (CGSize)intrinsicContentSize {
     return CGSizeMake(58.0, 34.0);
+}
+
+- (CGRect)dk_dockOpticalBounds {
+    if (_iconView && !CGRectIsEmpty(_iconView.bounds)) {
+        return [_iconView convertRect:[_iconView dk_dockOpticalBounds] toView:self];
+    }
+    CGFloat w = MAX(58.0, CGRectGetWidth(self.bounds));
+    CGFloat h = MAX(34.0, CGRectGetHeight(self.bounds));
+    return CGRectMake(w - 41.0, (h - 11.0) * 0.5, 24.0, 11.0);
 }
 
 - (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
@@ -522,8 +543,10 @@ void DKInstagramRightRailRefresh(void) {
         [UIView performWithoutAnimation:^{
             DKInsSyncRightRailStack((AWEElementStackView *)right);
             [right setNeedsLayout];
+            [right layoutIfNeeded];
         }];
         [CATransaction commit];
+        DKProgressOffsetStackDidLayout(right);
     }
 }
 
@@ -537,8 +560,10 @@ void DKInstagramRightRailRefresh(void) {
         [UIView performWithoutAnimation:^{
             DKInsSyncRightRailStack((AWEElementStackView *)right);
             [right setNeedsLayout];
+            [right layoutIfNeeded];
         }];
         [CATransaction commit];
+        DKProgressOffsetStackDidLayout(right);
     }
 }
 

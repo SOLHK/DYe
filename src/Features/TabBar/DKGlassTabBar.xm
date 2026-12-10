@@ -2675,8 +2675,10 @@ static void DKGlassPublishDockTop(BOOL exact) {
         DKFeedTopChromeApplyDockPose(window, gDouyinBar, gFeedProgress, gDockMotion.frame.shellY);
     }
     CGFloat top = CGRectGetMinY([gDouyinBar convertRect:DKGlassFeedLayoutOutline() toView:window]);
-    // 运动过程中以 0.33pt（@3x 1 物理像素）合并跨视图进度条/文案布局广播，静止帧保持 1e-4 精确对齐，彻底消除上下滑动掉帧卡顿。
-    BOOL sameTop = exact ? (fabs(top - gPublishedDockTop) < 1e-4) : (fabs(top - gPublishedDockTop) < 0.33);
+    // 运动过程中以 0.33pt（表格高速滚动叠加时放宽至 0.55pt）合并跨视图进度条/文案布局广播，静止帧保持 1e-4 精确对齐。
+    BOOL pagingBusy = DKTabBarCollapseHasActiveFeedPan() || (gPagingFeedTable && (gPagingFeedTable.dragging || gPagingFeedTable.decelerating));
+    CGFloat stepQuantum = pagingBusy ? 0.55 : 0.33;
+    BOOL sameTop = exact ? (fabs(top - gPublishedDockTop) < 1e-4) : (fabs(top - gPublishedDockTop) < stepQuantum);
     BOOL publish = !sameTop || (exact && !gPublishedDockExact);
     gPublishedDockExact = exact;
     if (!publish) return;
@@ -4001,6 +4003,22 @@ UIView *DKGlassTabBarCollapsedHitView(void) {
 - (void)layoutSubviews {
     %orig;
     if (@available(iOS 26.0, *)) DKGlassUpdate(self);
+}
+
+- (void)setHidden:(BOOL)hidden {
+    BOOL wasHidden = self.isHidden;
+    %orig;
+    if (!hidden && wasHidden && self == gDouyinBar && DKGlassTabBarActive()) {
+        DKProgressOffsetRequestDockResync();
+    }
+}
+
+- (void)setAlpha:(CGFloat)alpha {
+    CGFloat prevAlpha = self.alpha;
+    %orig;
+    if (alpha > 0.01 && prevAlpha <= 0.01 && self == gDouyinBar && DKGlassTabBarActive()) {
+        DKProgressOffsetRequestDockResync();
+    }
 }
 
 %end

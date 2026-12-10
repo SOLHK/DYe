@@ -32,6 +32,9 @@
 @interface AWERLTabListViewController : UIViewController
 @end
 
+@interface AWERLPageViewController : UIViewController
+@end
+
 @interface AWEUserHomeViewControllerV2 : UIViewController
 @end
 
@@ -1464,14 +1467,22 @@ static void DKInsSyncProfileSegmentView(UIView *segView) {
     else [segView bringSubviewToFront:underline];
     underline.backgroundColor = ink;
 
-    UIView *target = selectedItem ?: firstItem;
-    if (target && CGRectGetWidth(target.bounds) > 8.0) {
-        CGRect r = [target convertRect:target.bounds toView:segView];
-        CGFloat lineW = MIN(64.0, MAX(38.0, CGRectGetWidth(r) * 0.62));
-        underline.frame = CGRectMake(round(CGRectGetMidX(r) - lineW * 0.5), MAX(0.0, h - 2.0), lineW, 2.0);
+    NSValue *liveUnderlineVal = objc_getAssociatedObject(segView, @selector(dk_insLiveUnderlineRect));
+    if (liveUnderlineVal) {
+        CGRect liveRect = liveUnderlineVal.CGRectValue;
+        liveRect.origin.y = MAX(0.0, h - 2.0);
+        underline.frame = liveRect;
         underline.hidden = NO;
     } else {
-        underline.hidden = YES;
+        UIView *target = selectedItem ?: firstItem;
+        if (target && CGRectGetWidth(target.bounds) > 8.0) {
+            CGRect r = [target convertRect:target.bounds toView:segView];
+            CGFloat lineW = MIN(64.0, MAX(38.0, CGRectGetWidth(r) * 0.62));
+            underline.frame = CGRectMake(round(CGRectGetMidX(r) - lineW * 0.5), MAX(0.0, h - 2.0), lineW, 2.0);
+            underline.hidden = NO;
+        } else {
+            underline.hidden = YES;
+        }
     }
 }
 
@@ -1532,8 +1543,124 @@ static void DKInsSyncProfileSegmentItem(UIView *itemView) {
         objc_setAssociatedObject(itemView, &kDKInsProfTabRenderSigKey, sig, OBJC_ASSOCIATION_COPY_NONATOMIC);
         iconOverlay.image = DKInstagramProfileTabIconForTitle(title, selected, dark);
         UIView *seg = DKInsFindAncestorSegmentView(itemView);
-        if (seg) DKInsSyncProfileSegmentView(seg);
+        if (seg && !objc_getAssociatedObject(seg, @selector(dk_insLiveUnderlineRect))) {
+            DKInsSyncProfileSegmentView(seg);
+        }
     }
+}
+
+static NSArray<UIView *> *DKInsProfileOrderedItemsInSegment(UIView *segView) {
+    if (!segView) return @[];
+    id rawItems = DKInsProfSafeVal(segView, @"itemViews");
+    if ([rawItems isKindOfClass:NSArray.class] && [(NSArray *)rawItems count] > 0) {
+        NSMutableArray<UIView *> *valid = [NSMutableArray arrayWithCapacity:[(NSArray *)rawItems count]];
+        for (id obj in (NSArray *)rawItems) {
+            if ([obj isKindOfClass:UIView.class] && !((UIView *)obj).hidden) [valid addObject:(UIView *)obj];
+        }
+        if (valid.count > 0) return valid;
+    }
+    Class itemCls = NSClassFromString(@"AWERLSegmentItemView");
+    NSMutableArray<UIView *> *found = [NSMutableArray array];
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithArray:segView.subviews];
+    while (q.count > 0) {
+        UIView *cur = q.firstObject;
+        [q removeObjectAtIndex:0];
+        if ((itemCls && [cur isKindOfClass:itemCls]) || [NSStringFromClass(cur.class) containsString:@"SegmentItem"]) {
+            if (!cur.hidden && CGRectGetWidth(cur.bounds) > 4.0) [found addObject:cur];
+            continue;
+        }
+        if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+    }
+    [found sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
+        CGFloat ax = CGRectGetMinX([a convertRect:a.bounds toView:segView]);
+        CGFloat bx = CGRectGetMinX([b convertRect:b.bounds toView:segView]);
+        return ax < bx ? NSOrderedAscending : (ax > bx ? NSOrderedDescending : NSOrderedSame);
+    }];
+    return found;
+}
+
+static void DKInsApplySegmentItemForcedSelection(UIView *itemView, BOOL selected, BOOL dark) {
+    if (!itemView) return;
+    NSNumber *curSel = objc_getAssociatedObject(itemView, &kDKInsProfTabSelectedKey);
+    UIImageView *iconOverlay = objc_getAssociatedObject(itemView, &kDKInsProfTabIconKey);
+    if (!iconOverlay) {
+        DKInsSyncProfileSegmentItem(itemView);
+        iconOverlay = objc_getAssociatedObject(itemView, &kDKInsProfTabIconKey);
+        if (!iconOverlay) return;
+    }
+    if (curSel && curSel.boolValue == selected && iconOverlay.image) return;
+    NSString *title = @"";
+    for (UIView *sub in itemView.subviews) {
+        if (sub == iconOverlay) continue;
+        if ([sub isKindOfClass:UILabel.class]) {
+            NSString *t = ((UILabel *)sub).text;
+            if (t.length > title.length) title = t;
+        }
+    }
+    if (!title.length) return;
+    objc_setAssociatedObject(itemView, &kDKInsProfTabSelectedKey, @(selected), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSString *sig = [NSString stringWithFormat:@"%@|%d|%d", title, selected ? 1 : 0, dark ? 1 : 0];
+    objc_setAssociatedObject(itemView, &kDKInsProfTabRenderSigKey, sig, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    iconOverlay.image = DKInstagramProfileTabIconForTitle(title, selected, dark);
+}
+
+static void DKInsUpdateProfileSegmentLiveProgress(UIView *segView, NSInteger leftIdx, NSInteger rightIdx, CGFloat percent, BOOL settled) {
+    if (!segView || !DKInstagramProfileUIActive() || !DKInsProfOwningVCForView(segView)) return;
+    NSArray<UIView *> *items = DKInsProfileOrderedItemsInSegment(segView);
+    NSInteger count = (NSInteger)items.count;
+    if (count <= 0) return;
+    UIView *underline = objc_getAssociatedObject(segView, &kDKInsProfSegUnderlineKey);
+    if (!underline) {
+        DKInsSyncProfileSegmentView(segView);
+        underline = objc_getAssociatedObject(segView, &kDKInsProfSegUnderlineKey);
+        if (!underline) return;
+    }
+    leftIdx = MAX(0, MIN(count - 1, leftIdx));
+    rightIdx = MAX(0, MIN(count - 1, rightIdx));
+    CGFloat t = fmax(0.0, fmin(1.0, percent));
+    UIView *leftView = items[(NSUInteger)leftIdx];
+    UIView *rightView = items[(NSUInteger)rightIdx];
+    if (CGRectGetWidth(leftView.bounds) <= 4.0 || CGRectGetWidth(rightView.bounds) <= 4.0) return;
+
+    CGRect lr = [leftView convertRect:leftView.bounds toView:segView];
+    CGRect rr = [rightView convertRect:rightView.bounds toView:segView];
+    CGFloat lw = MIN(64.0, MAX(38.0, CGRectGetWidth(lr) * 0.62));
+    CGFloat rw = MIN(64.0, MAX(38.0, CGRectGetWidth(rr) * 0.62));
+    CGFloat lineW = lw + (rw - lw) * t;
+    CGFloat midX = CGRectGetMidX(lr) + (CGRectGetMidX(rr) - CGRectGetMidX(lr)) * t;
+    CGFloat h = CGRectGetHeight(segView.bounds);
+    CGFloat scale = MAX(1.0, segView.traitCollection.displayScale);
+    CGFloat alignedX = round((midX - lineW * 0.5) * scale) / scale;
+    CGRect targetRect = CGRectMake(alignedX, MAX(0.0, h - 2.0), lineW, 2.0);
+
+    if (settled || (leftIdx == rightIdx) || t <= 0.001 || t >= 0.999) {
+        objc_setAssociatedObject(segView, @selector(dk_insLiveUnderlineRect), nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else {
+        objc_setAssociatedObject(segView, @selector(dk_insLiveUnderlineRect),
+                                 [NSValue valueWithCGRect:targetRect], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    BOOL dark = DKInsPageInterfaceStyle(segView) == UIUserInterfaceStyleDark;
+    NSInteger activeIdx = (t >= 0.5) ? rightIdx : leftIdx;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    underline.hidden = NO;
+    if (!CGRectEqualToRect(underline.frame, targetRect)) {
+        underline.frame = targetRect;
+    }
+    for (NSInteger i = 0; i < count; i++) {
+        DKInsApplySegmentItemForcedSelection(items[(NSUInteger)i], i == activeIdx, dark);
+    }
+    [CATransaction commit];
+}
+
+static void DKInsUpdateProfileSegmentContinuousProgress(UIView *segView, CGFloat continuousProgress, BOOL settled) {
+    if (!segView || !isfinite(continuousProgress)) return;
+    CGFloat clamped = fmax(0.0, continuousProgress);
+    NSInteger leftIdx = (NSInteger)floor(clamped);
+    NSInteger rightIdx = (NSInteger)ceil(clamped);
+    CGFloat frac = clamped - (CGFloat)leftIdx;
+    DKInsUpdateProfileSegmentLiveProgress(segView, leftIdx, rightIdx, frac, settled);
 }
 
 void DKInstagramProfileSyncNavigation(UIView *container) {
@@ -1944,6 +2071,108 @@ static void DKInsProfSyncFirstEntry(UIViewController *detailVC) {
 %end
 %end
 
+%group DKInsProfileSegmentRealtimeHooks
+%hook AWERLSegmentView
+
+- (void)__updateIndicator:(long long)left right:(long long)right percent:(double)percent {
+    %orig;
+    if (DKInstagramProfileUIActive()) {
+        DKInsUpdateProfileSegmentLiveProgress(self, (NSInteger)left, (NSInteger)right, (CGFloat)percent, NO);
+    }
+}
+
+- (void)__updateIndicatorToIndex:(long long)index animated:(BOOL)animated {
+    %orig;
+    if (DKInstagramProfileUIActive()) {
+        DKInsUpdateProfileSegmentLiveProgress(self, (NSInteger)index, (NSInteger)index, 0.0, YES);
+    }
+}
+
+- (void)updateScrollProgress:(double)progress {
+    %orig;
+    if (DKInstagramProfileUIActive()) {
+        DKInsUpdateProfileSegmentContinuousProgress(self, (CGFloat)progress, NO);
+    }
+}
+
+- (void)setSelectedIndex:(long long)selectedIndex {
+    %orig;
+    if (DKInstagramProfileUIActive()) {
+        DKInsUpdateProfileSegmentLiveProgress(self, (NSInteger)selectedIndex, (NSInteger)selectedIndex, 0.0, YES);
+    }
+}
+
+- (void)setSelectedIndex:(long long)selectedIndex animated:(BOOL)animated {
+    %orig;
+    if (DKInstagramProfileUIActive()) {
+        DKInsUpdateProfileSegmentLiveProgress(self, (NSInteger)selectedIndex, (NSInteger)selectedIndex, 0.0, YES);
+    }
+}
+
+- (void)scrollViewDidScroll:(UIScrollView *)scrollView {
+    %orig;
+    if (!DKInstagramProfileUIActive() || !scrollView || scrollView == DKInsProfSafeVal(self, @"scrollView")) return;
+    CGFloat pageW = CGRectGetWidth(scrollView.bounds);
+    if (pageW > 40.0) {
+        DKInsUpdateProfileSegmentContinuousProgress(self, scrollView.contentOffset.x / pageW, NO);
+    }
+}
+
+%end
+%end
+
+static UIView *DKInsResolveSegmentViewForPageVC(UIViewController *pageVC) {
+    if (!pageVC || !pageVC.isViewLoaded) return nil;
+    NSHashTable<UIView *> *cache = objc_getAssociatedObject(pageVC, @selector(dk_insCachedSegmentView));
+    UIView *cached = cache.anyObject;
+    if (cached.window && cached.window == pageVC.view.window) return cached;
+    for (UIViewController *p = pageVC.parentViewController; p; p = p.parentViewController) {
+        if (!p.isViewLoaded) continue;
+        UIView *found = DKInsProfFindSubviewByClassNameMaxDepth(p.view, @"AWERLSegmentView", 6);
+        if (found) {
+            cache = [NSHashTable weakObjectsHashTable];
+            [cache addObject:found];
+            objc_setAssociatedObject(pageVC, @selector(dk_insCachedSegmentView), cache, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return found;
+        }
+    }
+    return nil;
+}
+
+%group DKInsProfilePageScrollHooks
+%hook AWERLPageViewController
+
+- (void)scrollViewDidScroll:(UIScrollView *)scrollView {
+    %orig;
+    if (!DKInstagramProfileUIActive() || !scrollView) return;
+    CGFloat pageW = CGRectGetWidth(scrollView.bounds);
+    if (pageW <= 40.0) return;
+    UIView *seg = DKInsResolveSegmentViewForPageVC(self);
+    if (seg) {
+        BOOL settled = !scrollView.dragging && !scrollView.decelerating;
+        DKInsUpdateProfileSegmentContinuousProgress(seg, scrollView.contentOffset.x / pageW, settled);
+    }
+}
+
+- (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
+    %orig;
+    if (!DKInstagramProfileUIActive() || !scrollView) return;
+    CGFloat pageW = CGRectGetWidth(scrollView.bounds);
+    UIView *seg = (pageW > 40.0) ? DKInsResolveSegmentViewForPageVC(self) : nil;
+    if (seg) DKInsUpdateProfileSegmentContinuousProgress(seg, round(scrollView.contentOffset.x / pageW), YES);
+}
+
+- (void)scrollViewDidEndScrollingAnimation:(UIScrollView *)scrollView {
+    %orig;
+    if (!DKInstagramProfileUIActive() || !scrollView) return;
+    CGFloat pageW = CGRectGetWidth(scrollView.bounds);
+    UIView *seg = (pageW > 40.0) ? DKInsResolveSegmentViewForPageVC(self) : nil;
+    if (seg) DKInsUpdateProfileSegmentContinuousProgress(seg, round(scrollView.contentOffset.x / pageW), YES);
+}
+
+%end
+%end
+
 static void DKInsSyncProfileTabListTopView(UIView *topView) {
     if (!topView) return;
     UIViewController *owner = DKInsProfOwningVCForView(topView);
@@ -2136,17 +2365,28 @@ static AWEProfileHeaderContainerViewController *DKInsProfEnclosingHeaderContaine
 %group DKInsProfileSegmentHooks
 %hook AWERLSegmentItemView
 
+- (void)setSelected:(BOOL)selected {
+    %orig;
+    if (DKInstagramProfileUIActive()) {
+        UIView *seg = DKInsFindAncestorSegmentView(self);
+        if (!seg || !objc_getAssociatedObject(seg, @selector(dk_insLiveUnderlineRect))) {
+            DKInsSyncProfileSegmentItem(self);
+        }
+    }
+}
+
 - (void)layoutSubviews {
     %orig;
     if (DKInstagramProfileUIActive() || objc_getAssociatedObject(self, &kDKInsProfTabIconKey)) {
-        DKInsSyncProfileSegmentItem(self);
-        if (DKInstagramProfileUIActive()) {
-            UIViewController *owner = DKInsProfOwningVCForView(self);
-            id hdr = owner ? (DKInsProfSafeVal(owner, @"profileHeaderVC") ?: DKInsProfSafeVal(owner, @"headerViewController")) : nil;
-            if ([hdr isKindOfClass:NSClassFromString(@"AWEProfileHeaderContainerViewController")]) {
-                DKInsSyncProfileHeaderVC((AWEProfileHeaderContainerViewController *)hdr);
+        UIView *seg = DKInsFindAncestorSegmentView(self);
+        if (seg && objc_getAssociatedObject(seg, @selector(dk_insLiveUnderlineRect))) {
+            UIImageView *iconOverlay = objc_getAssociatedObject(self, &kDKInsProfTabIconKey);
+            if (iconOverlay && !CGRectEqualToRect(iconOverlay.frame, self.bounds)) {
+                iconOverlay.frame = self.bounds;
             }
+            return;
         }
+        DKInsSyncProfileSegmentItem(self);
     }
 }
 
@@ -2181,8 +2421,23 @@ static AWEProfileHeaderContainerViewController *DKInsProfEnclosingHeaderContaine
     if (NSClassFromString(@"AWERLTabListViewController")) {
         %init(DKInsProfileTabListHooks);
     }
-    if (NSClassFromString(@"AWERLSegmentView")) {
+    Class segViewCls = NSClassFromString(@"AWERLSegmentView");
+    if (segViewCls) {
         %init(DKInsProfileSegmentViewHooks);
+        if ([segViewCls instancesRespondToSelector:NSSelectorFromString(@"__updateIndicator:right:percent:")]
+            && [segViewCls instancesRespondToSelector:NSSelectorFromString(@"__updateIndicatorToIndex:animated:")]
+            && [segViewCls instancesRespondToSelector:NSSelectorFromString(@"updateScrollProgress:")]
+            && [segViewCls instancesRespondToSelector:@selector(setSelectedIndex:)]
+            && [segViewCls instancesRespondToSelector:@selector(setSelectedIndex:animated:)]
+            && [segViewCls instancesRespondToSelector:@selector(scrollViewDidScroll:)]) {
+            %init(DKInsProfileSegmentRealtimeHooks);
+        }
+    }
+    Class pageVCCls = NSClassFromString(@"AWERLPageViewController");
+    if (pageVCCls && [pageVCCls instancesRespondToSelector:@selector(scrollViewDidScroll:)]
+        && [pageVCCls instancesRespondToSelector:@selector(scrollViewDidEndDecelerating:)]
+        && [pageVCCls instancesRespondToSelector:@selector(scrollViewDidEndScrollingAnimation:)]) {
+        %init(DKInsProfilePageScrollHooks);
     }
     if (NSClassFromString(@"AWERLSegmentItemView")) {
         %init(DKInsProfileSegmentHooks);

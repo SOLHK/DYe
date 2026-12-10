@@ -26,6 +26,10 @@ void DKProgressOffsetFlushDeferredLayout(void);
 NSUInteger DKProgressOffsetPrewarmIdleNow(NSUInteger maxCount);
 /// 交互页即将展示前同步对齐动态 Dock 轨道与文案，消除入屏首帧跳动。
 void DKProgressOffsetPreparePageBeforeDisplay(UIViewController *page);
+/// 评论区/弹层退场或宿主底栏显隐恢复后请求合并重同步 Dock 与右侧栏对齐。
+void DKProgressOffsetRequestDockResync(void);
+/// 作者卡创建或头像顶边高度变化后，请求单页立即重算右侧栏「=」抬升约束。
+void DKProgressOffsetRequestPageResync(UIViewController *page);
 /// 注册动态 Dock 文本位姿更新后的观察者（供 Instagram 作者卡等叠加层随左栈同步平移）。
 void DKProgressOffsetRegisterSyncObserver(void (^observer)(UIViewController *page));
 /// 返回该交互页对应的 Dock 顶边，使用交互层坐标，不依赖滑块起播状态。

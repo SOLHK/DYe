@@ -651,7 +651,11 @@ static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *
             if (DKAdjustIsSmartCollapsed(view) || DKAdjustLeafIsHeldHidden(view)) continue;
             if (view.hidden || DKAdjustLayoutAlpha(view) <= 0.01 || DKAdjustFadeFactor(view) <= 0.01) continue;
             if (CGRectIsEmpty(view.bounds)) continue;
-            CGRect rect = DKFeedDockClippedRestRect(view, view.bounds, root, lane);
+            CGRect localBounds = [view respondsToSelector:@selector(dk_dockOpticalBounds)]
+                ? [(id<DKFeedDockOpticalBoundsProviding>)view dk_dockOpticalBounds]
+                : view.bounds;
+            if (CGRectIsEmpty(localBounds)) localBounds = view.bounds;
+            CGRect rect = DKFeedDockClippedRestRect(view, localBounds, root, lane);
             if (CGRectIsEmpty(rect)) continue;
             DKFeedDockTextRow *row = [DKFeedDockTextRow new];
             row.view = view;

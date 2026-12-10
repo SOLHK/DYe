@@ -45,6 +45,9 @@ BOOL DKCommentFloatingInputBarActiveForContainer(UIView * _Nullable container);
 /// 悬浮发评论框开关或编辑态切换时，立即重同步当前在场评论面板玻璃。
 void DKCommentGlassRefreshActiveController(void);
 
+/// 指定评论控制器立即同步评论面板与悬浮发评框液态玻璃（避免首次进场 gLastController 尚未登记的空窗口期）。
+void DKCommentGlassSyncController(UIViewController * _Nullable controller);
+
 /// 评论区液态玻璃当前生效的外观样式；未开启玻璃时返回 UIUserInterfaceStyleUnspecified。
 UIUserInterfaceStyle DKCommentGlassEffectiveStyle(void);
 

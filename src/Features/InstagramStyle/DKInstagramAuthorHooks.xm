@@ -21,6 +21,7 @@
 #import "DKInstagramRuntimeBridge.h"
 #import "DKProgressDockGeometry.h"
 #import "DKProgressOffset.h"
+#import "DKVideoFeedTable.h"
 #import "DKSmartCleanChrome.h"
 #import "DKVideoFullscreen.h"
 #import "DKViewAdjust.h"
@@ -1095,6 +1096,10 @@ static CGRect DKInsSolveAuthorCardTargetFrame(AWEPlayInteractionViewController *
 static void DKInsLayoutAuthorView(AWEPlayInteractionViewController *vc,
                                   DKInstagramAuthorView *card);
 
+static char kDKInsAuthorLastAvatarTopKey;
+static char kDKInsAuthorLastSyncedItemKey;
+static BOOL gDKInsAuthorNotifyingProgress = NO;
+
 static void DKInsLayoutAuthorView(AWEPlayInteractionViewController *vc,
                                   DKInstagramAuthorView *card) {
     if (!vc || !vc.isViewLoaded || !card) return;
@@ -1120,6 +1125,17 @@ static void DKInsLayoutAuthorView(AWEPlayInteractionViewController *vc,
         }
     }];
     [CATransaction commit];
+
+    CGFloat newTop = CGRectGetMinY(targetFrame);
+    NSNumber *prevTopNum = objc_getAssociatedObject(card, &kDKInsAuthorLastAvatarTopKey);
+    if (!prevTopNum || fabs(prevTopNum.doubleValue - newTop) > 0.5) {
+        objc_setAssociatedObject(card, &kDKInsAuthorLastAvatarTopKey, @(newTop), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!gDKInsAuthorNotifyingProgress && vc.view.window) {
+            gDKInsAuthorNotifyingProgress = YES;
+            DKProgressOffsetRequestPageResync(vc);
+            gDKInsAuthorNotifyingProgress = NO;
+        }
+    }
 }
 
 CGFloat DKInstagramAuthorTargetAvatarTopForPage(UIViewController *page, CGFloat dockTop) {
@@ -1256,10 +1272,23 @@ static void DKInsSyncAuthorOverlay(AWEPlayInteractionViewController *vc, BOOL re
         [root bringSubviewToFront:card];
     }
 
-    if (created || reloadData) {
+    NSString *curItemID = nil;
+    @try {
+        id m = [vc valueForKey:@"model"];
+        curItemID = [m respondsToSelector:@selector(itemID)] ? [m valueForKey:@"itemID"] : nil;
+    } @catch (__unused NSException *e) {}
+    NSString *prevSyncedID = objc_getAssociatedObject(card, &kDKInsAuthorLastSyncedItemKey);
+    UITableView *feedTable = (UITableView *)DKFeedTableForView(root);
+    BOOL fastScrolling = feedTable && (feedTable.dragging || feedTable.decelerating);
+    BOOL alreadyPopulatedSameItem = !created && curItemID.length > 0 && [curItemID isEqualToString:prevSyncedID];
+
+    if (created || (reloadData && !(fastScrolling && alreadyPopulatedSameItem))) {
         DKInsPopulateAuthorView(vc, card);
-    } else {
-        // 晚到的原生头像解码完成后立即补充注入
+        if (curItemID.length) {
+            objc_setAssociatedObject(card, &kDKInsAuthorLastSyncedItemKey, curItemID, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        }
+    } else if (!fastScrolling) {
+        // 晚到的原生头像解码完成后立即补充注入；高速滑动中途跳过整棵子视图树反射扫描以保满帧 120Hz
         DKInsAuthorSnapshot *snap = DKInsReadAuthorSnapshot(vc);
         if (snap.liveAvatarImage) [card updateAvatarImage:snap.liveAvatarImage];
         if (snap.followStatus != card.followStatus) {
@@ -1287,6 +1316,8 @@ void DKInstagramAuthorOverlayRefresh(void) {
         [gInsSuppressedBottomStacks removeAllObjects];
     }
     for (AWEPlayInteractionViewController *vc in gInsAuthorVCs.allObjects) {
+        DKInstagramAuthorView *c = objc_getAssociatedObject(vc, &kDKInsAuthorViewKey);
+        if (c) objc_setAssociatedObject(c, &kDKInsAuthorLastSyncedItemKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
         DKInsSyncAuthorOverlay(vc, YES);
     }
     for (UIViewController *cvc in gInsActiveCommentVCs.allObjects) {
@@ -1405,6 +1436,14 @@ static void DKInsPreMaskStacksBeforeHostUpdate(AWEPlayInteractionViewController 
     DKInsSyncAuthorOverlay(self, NO);
     %orig;
     DKInsSyncAuthorOverlay(self, NO);
+    DKProgressOffsetRequestPageResync(self);
+    DKProgressOffsetRequestDockResync();
+    __weak AWEPlayInteractionViewController *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        AWEPlayInteractionViewController *sVC = weakSelf;
+        if (sVC) DKProgressOffsetRequestPageResync(sVC);
+        DKProgressOffsetRequestDockResync();
+    });
     for (UIViewController *cvc in [gInsActiveCommentVCs.allObjects copy]) {
         if (!cvc.isViewLoaded || !cvc.view.window) {
             DKInsDetachCommentCaptionHeader(cvc);
@@ -1504,6 +1543,7 @@ static void DKInsPreMaskStacksBeforeHostUpdate(AWEPlayInteractionViewController 
     // 抖音先 removeFromSuperview 再 addSubview 到新容器，中间瞬态 self.viewIfLoaded.window 为 nil！
     // 延迟核实面板是否真正关闭退出，严禁在下拉/往回拉搬家瞬态误拆展开文案头。
     if (self.viewIfLoaded.window) return;
+    DKProgressOffsetRequestDockResync();
     __weak UIViewController *weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.38 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         UIViewController *cvc = weakSelf;

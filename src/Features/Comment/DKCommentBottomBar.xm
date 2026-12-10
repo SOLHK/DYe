@@ -46,6 +46,8 @@ static char kFloatFieldSavedStateKey;
 static char kFloatShadowCarrierKey;
 static char kFloatTrackedViewsKey;
 static char kFloatTrackedLayersKey;
+static char kFloatScrollBottomEdgeSavedHiddenKey;
+static char kCommentDismissedKey;
 
 @interface DKCommentFloatingInputHost : UIView
 @end
@@ -190,8 +192,10 @@ static BOOL DKCommentFloatingBarPrefEnabled(void) {
 }
 
 static BOOL DKCommentControllerShouldFloat(AWECommentContainerViewController *controller) {
+    if (!controller || !controller.isViewLoaded) return NO;
     if (!DKCommentFloatingBarPrefEnabled() || !DKCommentControllerIsStandard(controller)) return NO;
-    if (![objc_getAssociatedObject(controller, &kCommentVisibleKey) boolValue]) return NO;
+    // 不以 viewWillAppear 才置位的 kCommentVisibleKey 卡死首轮布局，防止首帧误挂 DKCommentBarGlassView 矩形底栏遮罩！
+    if ([objc_getAssociatedObject(controller, &kCommentDismissedKey) boolValue]) return NO;
     if ([objc_getAssociatedObject(controller, &kCommentEditingKey) boolValue]) return NO;
     UIView *inputContainer = DKCommentInputContainer(controller);
     if (!inputContainer || inputContainer.hidden || inputContainer.alpha < 0.01) return NO;
@@ -295,6 +299,9 @@ static BOOL DKStretchCommentListFrame(AWEListKitMagicCollectionView *collectionV
     return YES;
 }
 
+static void DKSyncScrollBottomEdgeEffectAPI(UIScrollView *scrollView, BOOL suppress);
+static void DKApplyCommentEdgeEffectsInView(UIView *view, UIView *containerView, BOOL suppress);
+
 static void DKApplyCommentListState(AWEListKitMagicCollectionView *collectionView, BOOL forgetState) {
     if (!collectionView) return;
 
@@ -371,6 +378,18 @@ static void DKApplyCommentListState(AWEListKitMagicCollectionView *collectionVie
     }
 
     // 恢复列表高度不反向写 frame（会和布局引擎打架），只请父视图重排让抖音自己算回去。
+    DKSyncScrollBottomEdgeEffectAPI(collectionView, stretch);
+    if (stretch && controller) {
+        // 列表滚动与重排期间 UIKit 可能动态重建/重显 ScrollEdgeEffectView 与 BackdropView，在列表自身 layout 尾部实时压制。
+        UIView *refContainer = collectionView.superview ?: controller.view;
+        DKApplyCommentEdgeEffectsInView(collectionView, refContainer, YES);
+        if (collectionView.superview) {
+            for (UIView *sib in collectionView.superview.subviews) {
+                if (sib != collectionView) DKApplyCommentEdgeEffectsInView(sib, refContainer, YES);
+            }
+        }
+    }
+
     if (!stretch && objc_getAssociatedObject(collectionView, &kListStretchedKey)) {
         objc_setAssociatedObject(collectionView, &kListStretchedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [collectionView.superview setNeedsLayout];
@@ -404,20 +423,47 @@ static BOOL DKIsScrollEdgeEffectLayer(UIView *view) {
     return [name containsString:@"ScrollEdgeEffectView"] && [name containsString:@"BackdropView"];
 }
 
+static void DKSyncScrollBottomEdgeEffectAPI(UIScrollView *scrollView, BOOL suppress) {
+    if (!scrollView) return;
+    SEL edgeSel = NSSelectorFromString(@"bottomEdgeEffect");
+    if (![scrollView respondsToSelector:edgeSel]) return;
+    id effect = ((id (*)(id, SEL))objc_msgSend)(scrollView, edgeSel);
+    if (!effect || ![effect respondsToSelector:@selector(isHidden)] || ![effect respondsToSelector:@selector(setHidden:)]) return;
+    if (suppress) {
+        if (!objc_getAssociatedObject(scrollView, &kFloatScrollBottomEdgeSavedHiddenKey)) {
+            BOOL wasHidden = ((BOOL (*)(id, SEL))objc_msgSend)(effect, @selector(isHidden));
+            objc_setAssociatedObject(scrollView, &kFloatScrollBottomEdgeSavedHiddenKey, @(wasHidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (!((BOOL (*)(id, SEL))objc_msgSend)(effect, @selector(isHidden))) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(effect, @selector(setHidden:), YES);
+        }
+    } else {
+        NSNumber *saved = objc_getAssociatedObject(scrollView, &kFloatScrollBottomEdgeSavedHiddenKey);
+        if (saved) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(effect, @selector(setHidden:), saved.boolValue);
+            objc_setAssociatedObject(scrollView, &kFloatScrollBottomEdgeSavedHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+}
+
 static BOOL DKIsBottomCommentEdgeEffect(UIView *view, UIView *containerView) {
     if (!view || !containerView || !DKIsScrollEdgeEffectLayer(view)) return NO;
 
-    CGRect frame = [view convertRect:view.bounds toView:containerView];
     CGRect bounds = containerView.bounds;
-    CGFloat tolerance = MAX(1.0 / UIScreen.mainScreen.scale, 0.5);
-    BOOL fullWidth = fabs(CGRectGetMinX(frame) - CGRectGetMinX(bounds)) <= tolerance
-        && fabs(CGRectGetWidth(frame) - CGRectGetWidth(bounds)) <= tolerance;
-    BOOL bottomAligned = fabs(CGRectGetMaxY(frame) - CGRectGetMaxY(bounds)) <= tolerance;
-    return fullWidth && bottomAligned;
+    if (CGRectGetWidth(bounds) <= 40.0 || CGRectGetHeight(bounds) <= 80.0) return NO;
+    CGRect frame = [view convertRect:view.bounds toView:containerView];
+    // 兼容半屏面板 650.08pt 亚像素高度与列表拉伸前 568pt / 拉伸后 650pt 两种底边位置，彻底清除底部矩形雾化遮罩！
+    BOOL wideEnough = CGRectGetWidth(frame) >= CGRectGetWidth(bounds) * 0.75;
+    BOOL inBottomZone = CGRectGetMidY(frame) >= CGRectGetHeight(bounds) * 0.45
+        && CGRectGetMaxY(frame) >= CGRectGetHeight(bounds) - 140.0;
+    return wideEnough && inBottomZone;
 }
 
 static void DKApplyCommentEdgeEffectsInView(UIView *view, UIView *containerView, BOOL suppress) {
     if (!view) return;
+    if ([view isKindOfClass:UIScrollView.class]) {
+        DKSyncScrollBottomEdgeEffectAPI((UIScrollView *)view, suppress);
+    }
     if (DKIsBottomCommentEdgeEffect(view, containerView)) {
         if (suppress) {
             DKSuppressView(view, YES);
@@ -431,12 +477,15 @@ static void DKApplyCommentEdgeEffectsInView(UIView *view, UIView *containerView,
 }
 
 static void DKApplyCommentEdgeEffectState(AWECommentContainerViewController *controller, BOOL suppress) {
+    if (!controller || !controller.isViewLoaded) return;
     UIViewController *innerController = DKChildControllerNamed(
         controller,
         @"AWECommentPanelContainerSwiftImpl.CommentContainerInnerViewController"
     );
-    if (!innerController.isViewLoaded) return;
-    DKApplyCommentEdgeEffectsInView(innerController.view, innerController.view, suppress);
+    if (innerController.isViewLoaded) {
+        DKApplyCommentEdgeEffectsInView(innerController.view, innerController.view, suppress);
+    }
+    DKApplyCommentEdgeEffectsInView(controller.view, controller.view, suppress);
 }
 
 #pragma mark - 详情页底层输入栏
@@ -615,7 +664,7 @@ static void DKApplyFloatingInputContainerAppearance(UIView *container, BOOL floa
     NSMutableArray<DKFloatSavedSublayerOpacity *> *trackedLayers =
         [objc_getAssociatedObject(container, &kFloatTrackedLayersKey) mutableCopy] ?: [NSMutableArray array];
 
-    // 1. 清空满宽底座背景色并隐藏 <=2.5pt 的顶部横穿细分隔线（不触碰悬浮胶囊 field 及其子树）。
+    // 1. 彻底清除输入栏容器与主面板底部的整块遮罩底板、满宽毛玻璃层、渐变层以及顶部分隔细线（严禁触碰胶囊 field 及其内部子视图）。
     NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:container];
     NSMutableArray<NSNumber *> *depths = [NSMutableArray arrayWithObject:@0];
     while (queue.count > 0) {
@@ -624,15 +673,26 @@ static void DKApplyFloatingInputContainerAppearance(UIView *container, BOOL floa
         [queue removeObjectAtIndex:0];
         [depths removeObjectAtIndex:0];
 
-        if (cur == field || [cur isKindOfClass:UIVisualEffectView.class]) continue;
+        if (cur == field) continue;
         UIView *shadowCarrier = objc_getAssociatedObject(container, &kFloatShadowCarrierKey);
         if (cur == shadowCarrier) continue;
 
+        BOOL containsField = [field isDescendantOfView:cur];
+        if ([cur isKindOfClass:UIVisualEffectView.class] && !containsField) {
+            // 压制任何残留在容器上的满宽模糊/玻璃背景层（如原生毛玻璃或未及时摘除的底栏玻璃），彻底去除底部遮罩
+            if (!objc_getAssociatedObject(cur, &kFloatHairlineSavedAlphaKey)) {
+                objc_setAssociatedObject(cur, &kFloatHairlineSavedAlphaKey, @(cur.alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                [tracked addObject:cur];
+            }
+            if (cur.alpha > 0.001) cur.alpha = 0.0;
+            continue;
+        }
+
         CGSize sz = cur.bounds.size;
-        BOOL fullWidth = (cur == container) || (sz.width >= containerW - 4.0);
-        if (fullWidth && ![cur isKindOfClass:UIControl.class]
+        BOOL widePlate = (cur == container) || containsField || (sz.width >= containerW * 0.70);
+        if (widePlate && ![cur isKindOfClass:UIControl.class]
             && ![cur isKindOfClass:UILabel.class] && ![cur isKindOfClass:UIImageView.class]) {
-            if (cur != container && sz.height > 0.0 && sz.height <= 2.5) {
+            if (!containsField && cur != container && sz.height > 0.0 && sz.height <= 3.0) {
                 if (!objc_getAssociatedObject(cur, &kFloatHairlineSavedAlphaKey)) {
                     objc_setAssociatedObject(cur, &kFloatHairlineSavedAlphaKey, @(cur.alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     [tracked addObject:cur];
@@ -650,12 +710,21 @@ static void DKApplyFloatingInputContainerAppearance(UIView *container, BOOL floa
             for (CALayer *sublayer in cur.layer.sublayers) {
                 if (sublayer.delegate != nil) continue;
                 CGRect lf = sublayer.frame;
-                if (CGRectGetWidth(lf) >= containerW - 8.0 && CGRectGetHeight(lf) > 0.0 && CGRectGetHeight(lf) <= 2.5
-                    && sublayer.opacity > 0.001f) {
-                    DKFloatSavedSublayerOpacity *rec = [DKFloatSavedSublayerOpacity new];
-                    rec.layer = sublayer;
-                    rec.opacity = sublayer.opacity;
-                    [trackedLayers addObject:rec];
+                BOOL isHairlineOrBackdrop = [sublayer isKindOfClass:CAGradientLayer.class]
+                    || (CGRectGetWidth(lf) >= containerW * 0.70
+                        && ((CGRectGetHeight(lf) > 0.0 && CGRectGetHeight(lf) <= 3.0)
+                            || (CGRectGetHeight(lf) >= 36.0 && sublayer.backgroundColor != NULL)));
+                if (isHairlineOrBackdrop && sublayer.opacity > 0.001f) {
+                    BOOL alreadyTracked = NO;
+                    for (DKFloatSavedSublayerOpacity *e in trackedLayers) {
+                        if (e.layer == sublayer) { alreadyTracked = YES; break; }
+                    }
+                    if (!alreadyTracked) {
+                        DKFloatSavedSublayerOpacity *rec = [DKFloatSavedSublayerOpacity new];
+                        rec.layer = sublayer;
+                        rec.opacity = sublayer.opacity;
+                        [trackedLayers addObject:rec];
+                    }
                     sublayer.opacity = 0.0f;
                 }
             }
@@ -667,11 +736,40 @@ static void DKApplyFloatingInputContainerAppearance(UIView *container, BOOL floa
             }
         }
     }
+
+    // 同时扫描宿主评论控制器与内层面板底边 116pt 区域内的全宽水平细线（部分版本分隔线挂在主面板而非输入容器内）
+    AWECommentContainerViewController *ownerController = DKCommentControllerForView(container);
+    if (ownerController.isViewLoaded) {
+        UIViewController *innerVC = DKChildControllerNamed(
+            ownerController, @"AWECommentPanelContainerSwiftImpl.CommentContainerInnerViewController");
+        NSArray<UIView *> *roots = innerVC.isViewLoaded ? @[ ownerController.view, innerVC.view ] : @[ ownerController.view ];
+        for (UIView *panelRoot in roots) {
+            CGFloat prW = CGRectGetWidth(panelRoot.bounds), prH = CGRectGetHeight(panelRoot.bounds);
+            if (prW <= 40.0 || prH <= 120.0) continue;
+            for (UIView *sub in panelRoot.subviews) {
+                if (sub == container || [sub isKindOfClass:UIScrollView.class] || [sub isKindOfClass:UIVisualEffectView.class]) continue;
+                if (sub.subviews.count == 0 && CGRectGetWidth(sub.bounds) >= prW * 0.70
+                    && CGRectGetHeight(sub.bounds) > 0.0 && CGRectGetHeight(sub.bounds) <= 3.0
+                    && CGRectGetMinY(sub.frame) >= prH - 116.0) {
+                    if (!objc_getAssociatedObject(sub, &kFloatHairlineSavedAlphaKey)) {
+                        objc_setAssociatedObject(sub, &kFloatHairlineSavedAlphaKey, @(sub.alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        [tracked addObject:sub];
+                    }
+                    if (sub.alpha > 0.001) sub.alpha = 0.0;
+                }
+            }
+        }
+    }
     if (trackedLayers.count > 0) {
         objc_setAssociatedObject(container, &kFloatTrackedLayersKey, trackedLayers, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
-    // 2. 强化输入框为独立悬浮胶囊形态（正圆胶囊圆角 + 细腻描边 + 非裁剪投影托层）。
+    // 2. 输入框自身化为纯净无遮罩悬浮液态玻璃胶囊（iOS 26+ 由 DKCommentGlass 在 field 内挂载原生交互式 UIGlassEffect）。
+    UIView *existingShadow = objc_getAssociatedObject(container, &kFloatShadowCarrierKey);
+    if (existingShadow) {
+        [existingShadow removeFromSuperview];
+        objc_setAssociatedObject(container, &kFloatShadowCarrierKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     DKFloatSavedFieldState *fieldState = objc_getAssociatedObject(field, &kFloatFieldSavedStateKey);
     if (!fieldState) {
         fieldState = [DKFloatSavedFieldState new];
@@ -688,41 +786,22 @@ static void DKApplyFloatingInputContainerAppearance(UIView *container, BOOL floa
     field.layer.cornerRadius = pillRadius;
     field.layer.cornerCurve = (fh >= 24.0 && fh <= 54.0) ? kCACornerCurveCircular : kCACornerCurveContinuous;
 
-    BOOL dark = DKCommentGlassIsActiveDarkStyle()
-        || (DKInsPageInterfaceStyle(container) == UIUserInterfaceStyleDark);
-    CGFloat scale = MAX(1.0, container.traitCollection.displayScale);
-    field.layer.borderWidth = 1.0 / scale;
-    field.layer.borderColor = (dark ? [UIColor colorWithWhite:1.0 alpha:0.20]
-                                    : [UIColor colorWithWhite:0.0 alpha:0.09]).CGColor;
-
-    BOOL glassConfigured = DKGlassOSAvailable() && DKPrefBool(DKKeyCommentGlass);
-    if (!glassConfigured && (!field.backgroundColor || CGColorGetAlpha(field.backgroundColor.CGColor) < 0.35)) {
-        field.backgroundColor = dark
-            ? [UIColor colorWithRed:0.16 green:0.17 blue:0.20 alpha:1.0]
-            : [UIColor colorWithRed:0.95 green:0.95 blue:0.97 alpha:1.0];
-    }
-
-    UIView *fieldParent = field.superview;
-    if (fieldParent && !CGRectIsEmpty(field.bounds)) {
-        UIView *shadowCarrier = objc_getAssociatedObject(container, &kFloatShadowCarrierKey);
-        if (!shadowCarrier) {
-            shadowCarrier = [[UIView alloc] initWithFrame:field.frame];
-            shadowCarrier.userInteractionEnabled = NO;
-            shadowCarrier.backgroundColor = UIColor.clearColor;
-            objc_setAssociatedObject(container, &kFloatShadowCarrierKey, shadowCarrier, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (DKGlassOSAvailable()) {
+        // 原生 UIGlassEffect 自带光学高光折射边缘，不叠加人为白框或黑色阴影遮罩雾气，保持纯粹通透悬浮感
+        field.layer.borderWidth = 0.0;
+        field.layer.borderColor = nil;
+    } else {
+        BOOL dark = DKCommentGlassIsActiveDarkStyle()
+            || (DKInsPageInterfaceStyle(container) == UIUserInterfaceStyleDark);
+        CGFloat scale = MAX(1.0, container.traitCollection.displayScale);
+        field.layer.borderWidth = 0.6 / scale;
+        field.layer.borderColor = (dark ? [UIColor colorWithWhite:1.0 alpha:0.16]
+                                        : [UIColor colorWithWhite:0.0 alpha:0.08]).CGColor;
+        if (!field.backgroundColor || CGColorGetAlpha(field.backgroundColor.CGColor) < 0.35) {
+            field.backgroundColor = dark
+                ? [UIColor colorWithRed:0.16 green:0.17 blue:0.20 alpha:0.88]
+                : [UIColor colorWithRed:0.95 green:0.95 blue:0.97 alpha:0.88];
         }
-        if (shadowCarrier.superview != fieldParent) {
-            [fieldParent insertSubview:shadowCarrier belowSubview:field];
-        }
-        if (!CGRectEqualToRect(shadowCarrier.frame, field.frame)) {
-            shadowCarrier.frame = field.frame;
-        }
-        shadowCarrier.layer.shadowColor = UIColor.blackColor.CGColor;
-        shadowCarrier.layer.shadowOpacity = dark ? 0.30f : 0.14f;
-        shadowCarrier.layer.shadowRadius = 11.0;
-        shadowCarrier.layer.shadowOffset = CGSizeMake(0.0, 4.0);
-        shadowCarrier.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:shadowCarrier.bounds
-                                                                    cornerRadius:pillRadius].CGPath;
     }
 }
 
@@ -749,7 +828,7 @@ static void DKApplyCommentControllerState(AWECommentContainerViewController *con
     }
     BOOL floating = DKCommentControllerShouldFloat(controller);
     DKAdjustFade(inputView, DKCommentControllerShouldFade(controller) ? 0.0 : 1.0, CGSizeZero);
-    DKCommentGlassRefreshActiveController();
+    DKCommentGlassSyncController(controller);
     DKApplyFloatingInputContainerAppearance(inputView, floating);
     DKCommentGlassRefreshInputCoverage(inputView);
 
@@ -766,7 +845,7 @@ static void DKRestoreCommentControllerState(AWECommentContainerViewController *c
     DKRestoreFloatingInputContainerAppearance(inputView);
     DKRestoreView(inputView);
     DKAdjustFade(inputView, 1.0, CGSizeZero);
-    DKCommentGlassRefreshActiveController();
+    DKCommentGlassSyncController(controller);
     DKCommentGlassRefreshInputCoverage(inputView);
     DKRefreshCommentListsInView(controller.view, YES);
     DKApplyCommentEdgeEffectState(controller, NO);
@@ -790,9 +869,10 @@ static void DKSetCommentEditing(AWECommentContainerViewController *controller, B
 %hook AWECommentContainerViewController
 
 - (void)viewWillAppear:(BOOL)animated {
+    objc_setAssociatedObject(self, &kCommentDismissedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(self, &kCommentVisibleKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     %orig;
     DKSmartCleanCommentDidChange(self, YES);
-    objc_setAssociatedObject(self, &kCommentVisibleKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     DKApplyCommentControllerState(self);
 }
 
@@ -819,6 +899,7 @@ static void DKSetCommentEditing(AWECommentContainerViewController *controller, B
     }
     DKSmartCleanCommentDidChange(self, NO);
 
+    objc_setAssociatedObject(self, &kCommentDismissedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(self, &kCommentVisibleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(self, &kCommentEditingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     DKRestoreCommentControllerState(self);
@@ -907,7 +988,12 @@ static void DKSetCommentEditing(AWECommentContainerViewController *controller, B
     if (DKCommentFloatingBarPrefEnabled()
         || objc_getAssociatedObject(container, &kFloatTrackedViewsKey)
         || objc_getAssociatedObject(container, &kFloatShadowCarrierKey)) {
-        DKApplyFloatingInputContainerAppearance(container, DKCommentFloatingInputBarActiveForContainer(container));
+        BOOL activeFloat = DKCommentFloatingInputBarActiveForContainer(container);
+        if (activeFloat) {
+            AWECommentContainerViewController *owner = DKCommentControllerForView(container);
+            if (owner) DKCommentGlassSyncController(owner);
+        }
+        DKApplyFloatingInputContainerAppearance(container, activeFloat);
     }
 }
 

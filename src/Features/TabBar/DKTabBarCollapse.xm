@@ -551,6 +551,11 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
 }
 
 - (void)observeContactInWindow:(UIWindow *)window event:(UIEvent *)event {
+    // 纵向 UIPanGestureRecognizer 已正式接管且无残留预接触/横拉接触时，O(1) 短路 120~240Hz 触摸采样，省去每帧集合提取与响应者链遍历。
+    if (_feedPan && !_hTouch && !_contact) {
+        if (_contactDriving || _contactDrivingTop) [self endContact];
+        return;
+    }
     [self observeHorizontalWakeInWindow:window event:event];
     if (event.type != UIEventTypeTouches || !window) return;
     NSSet<UITouch *> *windowTouches = [event touchesForWindow:window];

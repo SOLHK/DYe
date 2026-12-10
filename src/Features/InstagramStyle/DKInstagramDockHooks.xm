@@ -186,8 +186,9 @@ static void DKInsDockPublishTopIfChanged(BOOL exact) {
     CGRect capInWin = [gInsDockView convertRect:[gInsDockView layoutCapsuleFrameInSelf] toView:window];
     if (CGRectIsEmpty(capInWin)) return;
     CGFloat top = CGRectGetMinY(capInWin);
-    // 运动期按 1 物理像素（@3x 0.33pt）合并跨视图树进度条/作者卡重排，落位静息帧保持 1e-4 精确对齐，彻底消除上下滚动掉帧卡顿。
-    BOOL same = exact ? (fabs(top - gInsPublishedDockTop) < 1e-4) : (fabs(top - gInsPublishedDockTop) < 0.33);
+    // 运动期按 0.33pt（表格高速滚动叠加时放宽至 0.55pt）合并跨视图树进度条/作者卡重排，落位静息帧保持 1e-4 精确对齐。
+    CGFloat stepQuantum = DKTabBarCollapseHasActiveFeedPan() ? 0.55 : 0.33;
+    BOOL same = exact ? (fabs(top - gInsPublishedDockTop) < 1e-4) : (fabs(top - gInsPublishedDockTop) < stepQuantum);
     if (same) return;
     gInsPublishedDockTop = top;
     DKProgressOffsetRefreshDock();
@@ -900,7 +901,7 @@ CGFloat DKInstagramDockMacroTopInWindow(UIWindow *window) {
         || gInsDockView.isHidden || gInsDockView.alpha <= 0.01) {
         return NAN;
     }
-    if (gInsDouyinBar && (gInsDouyinBar.isHidden || gInsDouyinBar.alpha <= 0.01)) return NAN;
+    if (gInsDouyinBar && (gInsDouyinBar.isHidden || DKSmartCleanChromeIsHidden(gInsDouyinBar))) return NAN;
     CGRect cap = [gInsDockView layoutCapsuleFrameInSelf];
     if (CGRectIsEmpty(cap)) return NAN;
     return CGRectGetMinY([gInsDockView convertRect:cap toView:window]);
@@ -914,7 +915,7 @@ CGRect DKInstagramDockFeedDockFrame(UIViewController *page) {
         || gInsDockView.isHidden || gInsDockView.alpha <= 0.01) {
         return CGRectNull;
     }
-    if (gInsDouyinBar.isHidden || gInsDouyinBar.alpha <= 0.01) return CGRectNull;
+    if (gInsDouyinBar.isHidden || DKSmartCleanChromeIsHidden(gInsDouyinBar)) return CGRectNull;
     CGRect cap = [gInsDockView layoutCapsuleFrameInSelf];
     if (CGRectIsEmpty(cap)) return CGRectNull;
     return [gInsDockView convertRect:cap toView:window];
@@ -1125,16 +1126,20 @@ static void DKInsDockSyncTransitionFallback(AWENormalModeTabBar *bar) {
 }
 
 - (void)setHidden:(BOOL)hidden {
+    BOOL wasHidden = self.isHidden;
     %orig;
     if (!hidden && DKInstagramBottomDockActive() && self == gInsDouyinBar) {
         DKInsDockSuppressNativeViewsInBar(self);
+        if (wasHidden) DKProgressOffsetRequestDockResync();
     }
 }
 
 - (void)setAlpha:(CGFloat)alpha {
+    CGFloat prevAlpha = self.alpha;
     %orig;
     if (alpha > 0.01 && DKInstagramBottomDockActive() && self == gInsDouyinBar) {
         DKInsDockSuppressNativeViewsInBar(self);
+        if (prevAlpha <= 0.01) DKProgressOffsetRequestDockResync();
     }
 }
 
