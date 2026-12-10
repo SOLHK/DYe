@@ -16,6 +16,8 @@
 #import "DKInstagramNoteComposer.h"
 #import "DKInstagramRuntimeBridge.h"
 #import "DKContextSearchRouter.h"
+#import "DKKeys.h"
+#import "DKUtils.h"
 #import "DouyinHeaders.h"
 
 #import <QuartzCore/QuartzCore.h>
@@ -286,6 +288,9 @@ static UIImage *DKInsMsgRenderSearchIcon(void) {
     _titleLabel.textColor = ink;
     _chevronView.tintColor = ink;
     _composeButton.tintColor = ink;
+    BOOL hideCompose = DKPrefBool(DKKeyInsMessagesHideCompose);
+    _composeButton.hidden = hideCompose;
+    _composeButton.userInteractionEnabled = !hideCompose;
     _searchPillButton.backgroundColor = pillBg;
     _searchIconView.tintColor = muted;
     _searchPlaceholderLabel.textColor = muted;

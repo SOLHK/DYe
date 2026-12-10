@@ -150,7 +150,19 @@ static inline double DKSiriaiPanTarget(const DKFeedPanState *pan, double transla
     return endpoint + limit * tanh(stroke / 24.0);
 }
 
-// TikTok 越界跟手渐增阻尼映射：主行程 [0, DKFeedDragStroke] 保持双端 C1 柔顺映射，
+// TikTok 微拉起手即时线性顺应 + 末端零斜率收束曲线（H(0)=0, H(1)=1, H'(0)=0.36, H'(1)=0）：
+// 消除 1..10pt 微微拉动变大时因 smoothstep 初段斜率为 0 导致的“先冻住不动、松手突然变大”跳变感。
+static inline double DKTikTokContinuousDragTarget(double anchorProgress, int direction, double stroke) {
+    double base = isfinite(anchorProgress) ? fmax(0.0, fmin(1.0, anchorProgress)) : 0.0;
+    if (direction == 0 || !isfinite(stroke) || stroke <= 0.0) return base;
+    double endpoint = direction < 0 ? 1.0 : 0.0;
+    double x = fmax(0.0, fmin(1.0, stroke / DKFeedDragStroke));
+    const double m0 = (direction > 0) ? 0.40 : 0.24;
+    double blend = x * (m0 + x * ((3.0 - 2.0 * m0) + x * (m0 - 2.0)));
+    return base + (endpoint - base) * blend;
+}
+
+// TikTok 越界跟手渐增阻尼映射：主行程 [0, DKFeedDragStroke] 保持即时顺应至柔和收束的 C1 单调曲线，
 // 超出展开 (0.0) 或紧凑 (1.0) 边界后通过平滑 tanh 橡胶曲线递进加阻，克制弹性且 C1 无折角。
 static inline double DKTikTokDragTargetWithBoundary(double anchorProgress, int direction, double stroke) {
     double base = isfinite(anchorProgress) ? fmax(0.0, fmin(1.0, anchorProgress)) : 0.0;
@@ -159,7 +171,7 @@ static inline double DKTikTokDragTargetWithBoundary(double anchorProgress, int d
     double limit = direction < 0 ? 0.045 : 0.055;
     if (fabs(endpoint - base) > 1e-6) {
         if (stroke <= DKFeedDragStroke) {
-            return DKFeedContinuousDragTarget(base, direction, stroke);
+            return DKTikTokContinuousDragTarget(base, direction, stroke);
         }
         double excess = stroke - DKFeedDragStroke;
         double scale = 45.0;
@@ -186,11 +198,23 @@ static inline double DKFeedDockTrackingTarget(const DKFeedPanState *pan, int sir
     double stroke = (pan->lastY - pan->trackingAnchorY) * pan->direction;
     double base = pan->anchorProgress;
     if (base > 0.0 && base < 1.0) {
-        // Continue at the current point on the original S-curve. Restarting
-        // smoothstep from zero on every reverse creates a dead spot halfway
-        // through the stroke, precisely where its slope should be highest.
-        double coordinate = 0.5 + sin(asin(2.0 * base - 1.0) / 3.0);
-        stroke += (pan->direction < 0 ? coordinate : 1.0 - coordinate) * fullTravel;
+        // Continue at the current point on the active curve. For SiriAI invert
+        // smoothstep analytically; for TikTok invert DKTikTokContinuousDragTarget
+        // via 4 Newton steps so mid-transition re-grab has zero jump or dead spot.
+        double targetFrac = (pan->direction < 0) ? base : (1.0 - base);
+        double coordinate = 0.5 + sin(asin(2.0 * targetFrac - 1.0) / 3.0);
+        if (!siriai) {
+            const double m0 = (pan->direction > 0) ? 0.40 : 0.24;
+            double x = targetFrac;
+            for (int iter = 0; iter < 5; iter++) {
+                double fx = x * (m0 + x * ((3.0 - 2.0 * m0) + x * (m0 - 2.0))) - targetFrac;
+                double dfx = m0 + x * (2.0 * (3.0 - 2.0 * m0) + 3.0 * x * (m0 - 2.0));
+                if (fabs(dfx) <= 1e-6) break;
+                x = fmax(0.0, fmin(1.0, x - fx / dfx));
+            }
+            coordinate = x;
+        }
+        stroke += coordinate * fullTravel;
         base = 1.0 - endpoint;
         travel = fullTravel;
     }
@@ -497,10 +521,10 @@ static inline DKFeedSpringConfig DKTikTokResolveSpringConfig(int following, int 
     if (following) {
         cfg.omega0 += 1.0 - 0.35 * energy;
     } else if (cancelReturn) {
-        cfg.omega0 += 0.4;
-        cfg.zeta = 0.96;
+        cfg.omega0 += 0.5;
+        cfg.zeta = 0.86;
     } else {
-        cfg.zeta += 0.012 + 0.025 * energy;
+        cfg.zeta = fmax(0.76, cfg.zeta - 0.035 * energy);
     }
     return cfg;
 }
@@ -839,25 +863,48 @@ static inline double DKSiriaiSoftOvertravel(double overtravel) {
     return lineLimit * tanh(overtravel / lineLimit);
 }
 
-// SiriAI 统一材质与短线淡出连续步进（帧率无关）：
+// 判断起手/松手时是否应继续保持「收缩后隐藏短线」已淡出状态：
+// 当底栏/顶栏已处于收缩态且开启了隐藏短线，并且短线正在淡出或已越过可见白线区（> 1.16），
+// 继续上滑切换下一个视频或手指微触抖动时必须锁定隐藏态，绝不允许把短线重新闪出来。
+static inline int DKSiriaiShouldPreserveHiddenLine(int compact, int hidesLine,
+                                                   int currentlyFading, double materialProgress) {
+    if (!compact || !hidesLine) return 0;
+    if (currentlyFading) return 1;
+    return isfinite(materialProgress) && materialProgress > (DKSiriaiWhiteProgress + 1e-4);
+}
+
+// 仅当用户明确产生向展开方向的真实拉动行程（target < 0.92，过滤起手 < 1pt 触控微颤与上滑越界回弹）时，
+// 才解除短线隐藏锁并平滑唤醒胶囊。
+static inline int DKSiriaiDragShouldWakeHiddenLine(double target) {
+    return isfinite(target) && target < 0.92;
+}
+
+// SiriAI 统一材质与短线淡出连续步进（支持可选速度自适应倍率 speedScale）：
 // 1.0 = 纯净原生液态玻璃，1.16 = 通透短线稳定态，1.34 = 短线完全淡出。
-// 反向展开时按实际行程同步退回玻璃，短线已淡出时也按平滑时间速率迅速重新显现，消除断层。
-static inline double DKSiriaiMaterialStep(double currentMaterial, double prevGeometry,
-                                          double geometry, double goal,
-                                          int fadingLine, int reduceMotion, double dt) {
+// 当 fadingLine=1 且仍处于收缩端驻留带（goal >= 0.92 且 geometry >= 0.92）时严格保持 DKSiriaiHiddenProgress，
+// 彻底杜绝开启「收缩后隐藏短线」后上滑切到下一个视频时短线短暂闪出的问题！
+static inline double DKSiriaiMaterialStepScaled(double currentMaterial, double prevGeometry,
+                                                double geometry, double goal,
+                                                int fadingLine, int reduceMotion,
+                                                double dt, double speedScale) {
     double mat = isfinite(currentMaterial) ? fmax(1.0, fmin(DKSiriaiHiddenProgress, currentMaterial)) : 1.0;
-    double expected = (goal >= 0.999 && geometry >= 0.985)
-        ? (fadingLine ? DKSiriaiHiddenProgress : DKSiriaiWhiteProgress)
-        : 1.0;
+    double rateMul = (isfinite(speedScale) && speedScale > 0.2) ? fmax(0.45, fmin(2.20, speedScale)) : 1.0;
+    int stayHidden = fadingLine && isfinite(goal) && isfinite(geometry)
+        && goal >= 0.92 && geometry >= 0.92;
+    double expected = stayHidden
+        ? DKSiriaiHiddenProgress
+        : ((goal >= 0.999 && geometry >= 0.985)
+            ? (fadingLine ? DKSiriaiHiddenProgress : DKSiriaiWhiteProgress)
+            : 1.0);
     if (reduceMotion) return expected;
     if (!isfinite(dt) || dt <= 0.0) return mat;
 
     if (expected > 1.0) {
         if (mat == expected) return mat;
         int inFadeBand = (expected > DKSiriaiWhiteProgress) || (mat > DKSiriaiWhiteProgress);
-        double rate = inFadeBand
+        double rate = (inFadeBand
             ? ((DKSiriaiHiddenProgress - DKSiriaiWhiteProgress) / 0.22)
-            : ((DKSiriaiWhiteProgress - 1.0) / 0.15);
+            : ((DKSiriaiWhiteProgress - 1.0) / 0.15)) * rateMul;
         double diff = expected - mat;
         double step = rate * dt;
         return fabs(diff) <= step ? expected : (mat + copysign(step, diff));
@@ -865,7 +912,14 @@ static inline double DKSiriaiMaterialStep(double currentMaterial, double prevGeo
 
     // 初始下拉先按时间唤醒短线；展开行程加快融合，不在某个几何阈值整帧跳到玻璃。
     double travel = fmax(0.0, DKSiriaiGeometryProgress(prevGeometry) - DKSiriaiGeometryProgress(geometry));
-    return fmax(1.0, mat - (1.38 * dt + 0.62 * travel));
+    return fmax(1.0, mat - (1.38 * rateMul * dt + 0.62 * travel));
+}
+
+static inline double DKSiriaiMaterialStep(double currentMaterial, double prevGeometry,
+                                          double geometry, double goal,
+                                          int fadingLine, int reduceMotion, double dt) {
+    return DKSiriaiMaterialStepScaled(currentMaterial, prevGeometry, geometry, goal,
+                                      fadingLine, reduceMotion, dt, 1.0);
 }
 
 // 短线稳定后的极轻微材质呼吸曲线（4.4s 慢周期，透明度仅向下柔缓呼吸 10%，无缩放、无闪烁、零高频 CPU 依赖）。
@@ -1071,18 +1125,17 @@ static inline DKSiriaiLiquidGeometry DKSiriaiLiquidShape(double capsuleWidth, do
     // 标题宽度不超过列间距的同一缩放比例，长标题在反向展开的半透明阶段也不挤到邻列。
     shape.captionScale = fmin(captionVisualScale, shape.width / capsuleWidth) / shape.iconScale;
 
-    // 4. 短线与原生液态玻璃连续交叉融合（拒绝短线突然闪现或展开空白断层）及轻微拖动光感。
-    double geoWhiteCollapse = 0.42 * DKSiriaiFadeCurve(0.73, 1.0, p);
-    double geoWhiteExpand = 0.42 * (1.0 - DKSiriaiFadeCurve(0.02, 0.37, e));
-    double geoWhite = geoWhiteCollapse + (geoWhiteExpand - geoWhiteCollapse) * b;
-    double matWhite = DKSiriaiSmoothstep(1.0, DKSiriaiWhiteProgress, matP);
-    // On regrab the material clock can still describe a white or faded line
-    // while its geometry is already opening. Confine that residual pigment
-    // and fade to the thin geometry rather than flashing a full-width fill.
-    double lineBand = 1.0 - DKSiriaiSmoothstep(thin + 0.35, thin + 6.5, shape.height);
-    shape.whiteAmount = geoWhite + (1.0 - geoWhite) * matWhite * lineBand;
-    shape.surfaceAlpha = 1.0 - lineBand * DKSiriaiSmoothstep(DKSiriaiWhiteProgress, DKSiriaiHiddenProgress, matP);
-    shape.glassAlpha = shape.surfaceAlpha * (1.0 - DKSiriaiSmoothstep(0.46, 0.99, shape.whiteAmount));
+    // 4. 短线与原生液态玻璃连续交叉融合：将白线显影严格限制在细短线带宽内，
+    // 消除最大化→小横条中段白闪，并保证交叉过渡期 fmax(whiteAmount, glassAlpha) 饱满无黑洞。
+    double lineBand = 1.0 - DKSiriaiSmoothstep(thin + 0.35, thin + 4.8, shape.height);
+    double geoWhiteCollapse = 0.38 * DKSiriaiFadeCurve(0.88, 1.0, p);
+    double geoWhiteExpand = 0.38 * (1.0 - DKSiriaiFadeCurve(0.02, 0.18, e));
+    double geoWhite = (geoWhiteCollapse + (geoWhiteExpand - geoWhiteCollapse) * b) * lineBand;
+    double matWhite = DKSiriaiSmoothstep(1.0, DKSiriaiWhiteProgress, matP) * lineBand;
+    shape.whiteAmount = geoWhite + (1.0 - geoWhite) * matWhite;
+    double hideBand = 1.0 - DKSiriaiSmoothstep(thin + 2.2, thin + 5.6, shape.height);
+    shape.surfaceAlpha = 1.0 - hideBand * DKSiriaiSmoothstep(DKSiriaiWhiteProgress, DKSiriaiHiddenProgress, matP);
+    shape.glassAlpha = shape.surfaceAlpha * (1.0 - DKSiriaiSmoothstep(0.54, 0.99, shape.whiteAmount));
 
     const double pi = 3.14159265358979323846;
     double morphGlow = sin(pi * p) * 0.65 + 0.35 * DKSiriaiSmoothstep(0.65, 1.0, p);

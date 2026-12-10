@@ -187,6 +187,10 @@ static char kDKHeaderCloseBtnHostAlphaKey;
 static char kDKHeaderCloseBtnTransformByUsKey;
 static char kDKHeaderCloseBarShiftedKey;
 static char kDKHeaderSearchShiftedKey;
+static char kDKHeaderCollapsedSegBarKey;
+static char kDKHeaderSegSepHiddenKey;
+static char kDKHeaderCleanTopGrabberKey;
+static char kDKHeaderCloseBarCountHiddenKey;
 
 // 以下状态只在主线程读写。
 static BOOL gDKHeaderInternalWrite;
@@ -203,9 +207,23 @@ static NSHashTable<UIView *> *gDKHeaderInnerViews;
 static void DKHeaderScheduleLayout(DKCommentHeaderState *state);
 
 static const double kDKHeaderInsGrabberTopPad = 16.0;
+static const double kDKHeaderInsCleanTopSpacer = 22.0;
 
-// Instagram风半屏评论区开启顶部居中下拉白条时，为「大家都在搜」与右上角按钮预留 16pt 顶部呼吸区，
-// 避免与白条和大圆角生硬碰撞、也避免下方「评论 xxx / AI 解析」被挤压裁切；关闭白条、全屏或切回原生后自动清零。
+static BOOL DKHeaderSuppressesCountAndTabHeader(void) {
+    return DKPrefBool(DKKeyCommentDisableAIParse) || DKPrefBool(DKKeyCommentDisableCountHeader);
+}
+
+static DKDisplayMode DKHeaderEffectiveAnchorMode(NSString *key) {
+    if (DKPrefBool(DKKeyCommentRemoveAllTopTags)) return DKDisplayModeRemove;
+    if ([key isEqualToString:DKKeyCommentLunaAnchorMode] && DKPrefBool(DKKeyCommentDisableLunaAnchor)) {
+        return DKDisplayModeRemove;
+    }
+    return key ? DKPrefDisplayMode(key) : DKDisplayModeShow;
+}
+
+// Instagram风半屏评论区开启顶部居中下拉白条时，为「大家都在搜」与右上角按钮预留 16pt 顶部呼吸区；
+// 当关闭了 AI 解析或顶部评论数标题且顶部无其它可见业务栏时，自动切换为图五 INS 22pt 顶部白条留白排版，
+// 彻底解决首条评论头像与昵称紧贴面板上边缘的问题。
 static double DKHeaderInsTopPad(void) {
     return (DKInstagramShowsCommentGrabber() && !DKCommentFullPanelOnScreen()) ? kDKHeaderInsGrabberTopPad : 0.0;
 }
@@ -427,6 +445,78 @@ static void DKHeaderSyncInnerChrome(UIView *innerView) {
             [topRightBtns addObject:sub];
         }
     }
+    // 关闭 AI 解析或关闭顶部评论数开关开启时，同步隐藏分页栏、39.5pt 分割细线及单行计数标题，
+    // 并在无顶部业务标签时渲染图五 INS 风格顶部居中短白条与舒适呼吸留白。
+    BOOL hideSegBar = DKHeaderSuppressesCountAndTabHeader();
+    BOOL hasExistingInsGrabber = NO;
+    for (UIView *sub in innerView.subviews) {
+        if ([NSStringFromClass(sub.class) isEqualToString:@"DKInsCommentGrabberView"] && !sub.isHidden) {
+            hasExistingInsGrabber = YES;
+            break;
+        }
+    }
+    UIView *cleanGrabber = objc_getAssociatedObject(innerView, &kDKHeaderCleanTopGrabberKey);
+    BOOL wantCleanGrabber = hideSegBar && !DKCommentFullPanelOnScreen() && !hasExistingInsGrabber;
+    if (wantCleanGrabber) {
+        if (!cleanGrabber) {
+            cleanGrabber = [[UIView alloc] initWithFrame:CGRectZero];
+            cleanGrabber.userInteractionEnabled = NO;
+            cleanGrabber.layer.cornerRadius = 2.0;
+            cleanGrabber.layer.cornerCurve = kCACornerCurveContinuous;
+            objc_setAssociatedObject(innerView, &kDKHeaderCleanTopGrabberKey, cleanGrabber, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        BOOL dark = innerView.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+        cleanGrabber.backgroundColor = [UIColor colorWithWhite:(dark ? 1.0 : 0.16) alpha:(dark ? 0.38 : 0.24)];
+        if (cleanGrabber.superview != innerView) [innerView addSubview:cleanGrabber];
+        else [innerView bringSubviewToFront:cleanGrabber];
+        if (w > 80.0) {
+            CGRect gf = CGRectMake(floor((w - 36.0) * 0.5), 9.0, 36.0, 4.0);
+            if (!CGRectEqualToRect(cleanGrabber.frame, gf)) cleanGrabber.frame = gf;
+        }
+        cleanGrabber.hidden = NO;
+    } else if (cleanGrabber) {
+        cleanGrabber.hidden = YES;
+    }
+
+    for (UIView *sub in innerView.subviews) {
+        CGRect f = sub.frame;
+        BOOL isSegDivider = ([sub isMemberOfClass:UIView.class]
+                             && sub.subviews.count == 0
+                             && f.size.height > 0.0 && f.size.height <= 1.5
+                             && f.origin.y >= 28.0 && f.origin.y <= 58.0
+                             && (w <= 80.0 || f.size.width >= w * 0.75));
+        if (isSegDivider) {
+            if (hideSegBar) {
+                objc_setAssociatedObject(sub, &kDKHeaderSegSepHiddenKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                DKAdjustFade(sub, 0.0, CGSizeZero);
+            } else if ([objc_getAssociatedObject(sub, &kDKHeaderSegSepHiddenKey) boolValue]) {
+                objc_setAssociatedObject(sub, &kDKHeaderSegSepHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                DKAdjustFade(sub, 1.0, CGSizeZero);
+            }
+        } else if (DKHeaderIsKind(sub, @"IESSegmentedControl")) {
+            DKAdjustFade(sub, hideSegBar ? 0.0 : 1.0, CGSizeZero);
+            sub.userInteractionEnabled = !hideSegBar;
+        }
+        // 同时检查内层集合视图上的悬浮分页头 UICollectionReusableView
+        if ([sub isKindOfClass:UICollectionView.class]) {
+            for (UIView *cvSub in sub.subviews) {
+                if (DKHeaderIsKind(cvSub, @"IESSegmentedControl")) {
+                    DKAdjustFade(cvSub, hideSegBar ? 0.0 : 1.0, CGSizeZero);
+                    cvSub.userInteractionEnabled = !hideSegBar;
+                } else {
+                    for (UIView *inner in cvSub.subviews) {
+                        if (DKHeaderIsKind(inner, @"IESSegmentedControl")) {
+                            DKAdjustFade(inner, hideSegBar ? 0.0 : 1.0, CGSizeZero);
+                            inner.userInteractionEnabled = !hideSegBar;
+                            DKAdjustFade(cvSub, hideSegBar ? 0.0 : 1.0, CGSizeZero);
+                            cvSub.userInteractionEnabled = !hideSegBar;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     if (topRightBtns.count == 0) return;
 
     double pad = DKHeaderInsTopPad();
@@ -454,7 +544,27 @@ static void DKHeaderSyncCloseBar(UIView *bar) {
         objc_setAssociatedObject(bar, &kDKHeaderCloseBarShiftedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
-    // 2. 同步旧版位于 CloseBar 内部的按钮，同时同步 41.2+ 直挂在父容器（CommentContainerInnerViewController.view）上的兄弟按钮
+    // 2. 关闭顶部评论数或 AI 解析时，同步隐藏 CommentVCHeaderCloseBar 内居中的「533条评论」文本标签（保留操作按钮按各自开关控制）
+    BOOL hideTopCount = DKHeaderSuppressesCountAndTabHeader();
+    NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:bar];
+    while (q.count > 0) {
+        UIView *cur = q.firstObject;
+        [q removeObjectAtIndex:0];
+        if ([cur isKindOfClass:UIControl.class]) continue;
+        if ([cur isKindOfClass:UILabel.class]) {
+            if (hideTopCount) {
+                objc_setAssociatedObject(cur, &kDKHeaderCloseBarCountHiddenKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                DKAdjustFade(cur, 0.0, CGSizeZero);
+            } else if ([objc_getAssociatedObject(cur, &kDKHeaderCloseBarCountHiddenKey) boolValue]) {
+                objc_setAssociatedObject(cur, &kDKHeaderCloseBarCountHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                DKAdjustFade(cur, 1.0, CGSizeZero);
+            }
+            continue;
+        }
+        if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+    }
+
+    // 3. 同步旧版位于 CloseBar 内部的按钮，同时同步 41.2+ 直挂在父容器（CommentContainerInnerViewController.view）上的兄弟按钮
     NSMutableArray<UIView *> *barCandidates = [NSMutableArray arrayWithCapacity:4];
     DKHeaderCollectCloseBarButtons(bar, 0, barCandidates);
     if (barCandidates.count > 0) {
@@ -472,6 +582,12 @@ void DKCommentHeaderRefreshChrome(void) {
     }
     for (UIView *inner in gDKHeaderInnerViews.allObjects) {
         DKHeaderSyncInnerChrome(inner);
+        for (UIView *sub in inner.subviews) {
+            if ([sub isKindOfClass:UICollectionView.class]) {
+                [((UICollectionView *)sub).collectionViewLayout invalidateLayout];
+                [sub setNeedsLayout];
+            }
+        }
     }
     for (UIView *bar in gDKHeaderCloseBars.allObjects) {
         DKHeaderSyncCloseBar(bar);
@@ -627,9 +743,23 @@ static void DKHeaderApplyLeaf(UIView *leaf, DKDisplayMode mode, BOOL smartHidden
 }
 
 static UIView *DKHeaderRegionCount(UIView *root) {
-    // 原生计数是业务容器的直接子视图；业务分支内部的同类文字仍随业务移除。
+    // 原生计数是业务容器的直接子视图，或在纯计数顶栏（如「533条评论」）中嵌套于 1~3 层轻量容器内。
     for (UIView *child in root.subviews) {
         if (DKHeaderIsKind(child, kDKHeaderCountLabelClass) && !DKHeaderHostHidden(child)) return child;
+    }
+    return nil;
+}
+
+static UIView *DKHeaderFindStandaloneCountLabel(UIView *root, NSUInteger depth) {
+    if (!root || depth > 4 || DKHeaderHostHidden(root)) return nil;
+    if (DKHeaderIsKind(root, kDKHeaderCountLabelClass)) return root;
+    if ([root isKindOfClass:UILabel.class]) {
+        NSString *txt = ((UILabel *)root).text ?: @"";
+        if ([txt containsString:@"评论"]) return root;
+    }
+    for (UIView *sub in root.subviews) {
+        UIView *hit = DKHeaderFindStandaloneCountLabel(sub, depth + 1);
+        if (hit) return hit;
     }
     return nil;
 }
@@ -733,8 +863,25 @@ static double DKHeaderCountRowHeight(DKCommentHeaderState *state) {
 
 #pragma mark - 同步与原生布局更新
 
+// 判断当前评论面板顶部是否存在可见的业务锚点（如未关闭的「大家都在搜」「地点」等）。
+static BOOL DKHeaderStateHasVisibleAnchor(DKCommentHeaderState *state) {
+    if (!state || !state.cell || !state.leaf) return NO;
+    if (state.collapsed || state.mode != DKDisplayModeShow || state.smartHidden) return NO;
+    return !DKHeaderHostHidden(state.leaf);
+}
+
+static double DKHeaderCleanTopSpacerForState(DKCommentHeaderState *state) {
+    if (DKCommentFullPanelOnScreen() || !DKHeaderSuppressesCountAndTabHeader()) return 0.0;
+    if (DKHeaderStateHasVisibleAnchor(state)) return 0.0;
+    return kDKHeaderInsCleanTopSpacer;
+}
+
 static double DKHeaderEffectiveHeight(DKCommentHeaderState *state, double nativeHeight) {
     double base = state.collapsed ? state.retainedHeight : nativeHeight;
+    double cleanSpacer = DKHeaderCleanTopSpacerForState(state);
+    if (state.collapsed && base < 1.0 && cleanSpacer > 0.5) {
+        return cleanSpacer;
+    }
     double pad = DKHeaderInsTopPad();
     if (pad > 0.5) {
         return base + pad;
@@ -798,13 +945,19 @@ static void DKHeaderSync(DKCommentHeaderState *state) {
     UIView *countLabel = nil;
     UIView *leaf = DKHeaderLeaf(state, &key, &countLabel);
     if (removeAll) countLabel = DKHeaderRegionCount(state.cell.contentView);
-    else if (!leaf) countLabel = nil;
+    else if (!leaf) {
+        countLabel = DKHeaderSuppressesCountAndTabHeader()
+            ? DKHeaderFindStandaloneCountLabel(state.cell.contentView, 0) : nil;
+    }
     if (state.leaf != leaf) DKHeaderApplyLeaf(state.leaf, DKDisplayModeShow, NO);
-    if (state.countLabel != countLabel) DKHeaderPinCount(state.countLabel, nil, 0.0);
+    if (state.countLabel != countLabel) {
+        if (state.countLabel) DKAdjustFade(state.countLabel, 1.0, CGSizeZero);
+        DKHeaderPinCount(state.countLabel, nil, 0.0);
+    }
     state.leaf = leaf;
     state.countLabel = countLabel;
     state.key = key;
-    DKDisplayMode mode = removeAll ? DKDisplayModeRemove : key ? DKPrefDisplayMode(key) : DKDisplayModeShow;
+    DKDisplayMode mode = DKHeaderEffectiveAnchorMode(key);
     state.mode = mode;
     NSString *component = DKHeaderSmartComponent(key);
     DKSmartCleanRule rule = { DKSmartCleanVisibilityInherit, 1.0, DKSmartCleanRuleSourceNone, NO };
@@ -822,10 +975,16 @@ static void DKHeaderSync(DKCommentHeaderState *state) {
                                       : DKSmartCleanOutcomeRestored,
                                   NSStringFromClass(leaf.class), key, @"");
     }
+    BOOL hideCountHeader = DKHeaderSuppressesCountAndTabHeader();
+    if (countLabel) {
+        DKAdjustFade(countLabel, hideCountHeader ? 0.0 : 1.0, CGSizeZero);
+    }
     id models = DKHeaderObject(state.section, @"modelsArray");
     BOOL singleItem = [models isKindOfClass:NSArray.class] && [models count] == 1 && [models firstObject] == state.model;
-    double retainedHeight = countLabel ? DKHeaderCountRowHeight(state) : 0.0;
-    BOOL collapsed = (removeAll || leaf) && mode == DKDisplayModeRemove && singleItem && (!countLabel || retainedHeight > 0.0);
+    double retainedHeight = (countLabel && !hideCountHeader) ? DKHeaderCountRowHeight(state) : 0.0;
+    BOOL onlyCountNoBiz = (!leaf && hideCountHeader && singleItem);
+    BOOL collapsed = onlyCountNoBiz
+        || ((removeAll || leaf) && mode == DKDisplayModeRemove && singleItem && (!countLabel || hideCountHeader || retainedHeight > 0.0));
     BOOL changed = state.collapsed != collapsed || (collapsed && state.retainedHeight != retainedHeight);
     state.collapsed = collapsed;
     state.retainedHeight = retainedHeight;
@@ -851,6 +1010,7 @@ static NSUInteger DKHeaderTab(id model) {
 }
 
 static DKDisplayMode DKHeaderTabMode(NSUInteger tab) {
+    if (tab == 16 && DKPrefBool(DKKeyCommentDisableAIParse)) return DKDisplayModeRemove;
     if (tab != NSNotFound && tab != kDKHeaderCommentsTab && DKPrefBool(DKKeyCommentRemoveAllTabs)) return DKDisplayModeRemove;
     NSString *key = DKHeaderTabKey(tab);
     return key ? DKPrefDisplayMode(key) : DKDisplayModeShow;
@@ -908,6 +1068,23 @@ static void DKHeaderMarkTabs(id owner, id section, UIView *view) {
             if (tab == kDKHeaderCommentsTab) matched = YES;
             else if (DKHeaderTabMode(tab) == DKDisplayModeHide) [hidden addIndex:index];
             index++;
+        }
+    }
+    BOOL collapseEntireBar = matched && DKHeaderSuppressesCountAndTabHeader();
+    objc_setAssociatedObject(view, &kDKHeaderCollapsedSegBarKey, collapseEntireBar ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (collapseEntireBar) {
+        DKAdjustFade(view, 0.0, CGSizeZero);
+        view.userInteractionEnabled = NO;
+        if (view.superview && ![view.superview isKindOfClass:UICollectionView.class]) {
+            DKAdjustFade(view.superview, 0.0, CGSizeZero);
+            view.superview.userInteractionEnabled = NO;
+        }
+    } else if (matched) {
+        DKAdjustFade(view, 1.0, CGSizeZero);
+        view.userInteractionEnabled = YES;
+        if (view.superview && ![view.superview isKindOfClass:UICollectionView.class]) {
+            DKAdjustFade(view.superview, 1.0, CGSizeZero);
+            view.superview.userInteractionEnabled = YES;
         }
     }
     objc_setAssociatedObject(view, &kDKHeaderHiddenTabsKey, matched ? [hidden copy] : [NSIndexSet indexSet], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1000,9 +1177,7 @@ NSString *DKCommentHeaderStatus(void) {
     CGSize result = %orig;
     DKCommentHeaderState *state = DKHeaderState(self);
     if (state.model == model) {
-        double pad = DKHeaderInsTopPad();
-        if (state.collapsed) result.height = state.retainedHeight + pad;
-        else if (pad > 0.5) result.height += pad;
+        result.height = DKHeaderEffectiveHeight(state, result.height);
     }
     return result;
 }
@@ -1062,6 +1237,20 @@ NSString *DKCommentHeaderStatus(void) {
 - (void)viewDidLayoutSubviews {
     %orig;
     DKHeaderSyncInnerChrome([(UIViewController *)self viewIfLoaded]);
+}
+- (double)heightForSegmentedControl {
+    if (DKHeaderSuppressesCountAndTabHeader()) {
+        DKCommentHeaderState *state = objc_getAssociatedObject(self, &kDKHeaderStateKey);
+        // 若顶部无 CommentPanelHeaderNewCell（即无业务锚点行也未在 section0 计入 22pt 留白），
+        // 在此处保留 22pt 图五 INS 风格顶部呼吸高度（IESSegmentedControl 与分割线自身已完全透明隐藏），
+        // 确保首条评论头像与昵称始终位于白条下方舒适位置，绝不贴顶！
+        BOOL section0ProvidesSpacer = (state && state.cell != nil);
+        if (!section0ProvidesSpacer && !DKCommentFullPanelOnScreen()) {
+            return kDKHeaderInsCleanTopSpacer;
+        }
+        return 0.0;
+    }
+    return %orig;
 }
 - (UIView *)segmentedControlForSectionController:(id)section {
     UIView *view = %orig;
@@ -1189,6 +1378,11 @@ NSString *DKCommentHeaderStatus(void) {
 %hook IESSegmentedControl
 - (void)layoutSubviews {
     %orig;
+    if ([objc_getAssociatedObject(self, &kDKHeaderCollapsedSegBarKey) boolValue]) {
+        DKAdjustFade(self, 0.0, CGSizeZero);
+        self.userInteractionEnabled = NO;
+        return;
+    }
     DKHeaderFadeTabs(self);
 }
 - (void)updateSelectedItemWithIndex:(NSInteger)index animated:(BOOL)animated {
@@ -1212,6 +1406,48 @@ NSString *DKCommentHeaderStatus(void) {
     DKSettingsRegister(DKKeyCommentRemoveAllTopTags, ^{
         return DKMakeSwitch(DKKeyCommentRemoveAllTopTags, @"移除全部评论区顶部标签",
             @"移除评论区顶部的整个业务标签区域，包含新增的同类标签；保留评论数量和关闭、放大按钮。下方标签项锁定为「移除」，关闭后恢复各项原设置。更改后重新打开评论区生效。");
+    });
+    DKSettingsRegister(DKKeyCommentDisableLunaAnchor, ^{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyCommentDisableLunaAnchor, @"关闭评论区去汽水听",
+            @"一键关闭并移除评论区顶部的「去汽水听」音乐栏位，收拢顶部空白占位。");
+        DKSettingsOnChange(item, ^{
+            for (DKCommentHeaderState *state in gDKHeaderSmartStates.allObjects) {
+                if (state.cell) {
+                    DKHeaderSync(state);
+                    DKHeaderScheduleLayout(state);
+                }
+            }
+            DKCommentHeaderRefreshChrome();
+        });
+        return item;
+    });
+    DKSettingsRegister(DKKeyCommentDisableCountHeader, ^{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyCommentDisableCountHeader, @"关闭评论区顶部评论数",
+            @"关闭评论区顶部的「xxx条评论」标题栏并采用 Instagram 风格顶部白条与舒适留白排版，保留下方完整评论列表。");
+        DKSettingsOnChange(item, ^{
+            for (DKCommentHeaderState *state in gDKHeaderSmartStates.allObjects) {
+                if (state.cell) {
+                    DKHeaderSync(state);
+                    DKHeaderScheduleLayout(state);
+                }
+            }
+            DKCommentHeaderRefreshChrome();
+        });
+        return item;
+    });
+    DKSettingsRegister(DKKeyCommentDisableAIParse, ^{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyCommentDisableAIParse, @"关闭评论区 AI 解析",
+            @"关闭评论区顶部的「AI 解析」分页，同步隐藏旁边的「评论 xxx」分页栏并采用 Instagram 风格顶部间距排版，保留下方评论列表。");
+        DKSettingsOnChange(item, ^{
+            for (DKCommentHeaderState *state in gDKHeaderSmartStates.allObjects) {
+                if (state.cell) {
+                    DKHeaderSync(state);
+                    DKHeaderScheduleLayout(state);
+                }
+            }
+            DKCommentHeaderRefreshChrome();
+        });
+        return item;
     });
     DKSettingsRegister(DKKeyCommentRemoveAllTabs, ^{
         return DKMakeSwitch(DKKeyCommentRemoveAllTabs, @"移除全部评论区分页",

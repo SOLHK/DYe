@@ -11,6 +11,7 @@
 #import "DouyinHeaders.h"
 #import "DKVideoFullscreen.h"
 #import "DKVideoFeedTable.h"
+#import "DKGlassTabBar.h"
 #import "DKSmartClean.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
@@ -869,6 +870,7 @@ static BOOL DKIsLivePreStreamContainer(UIView *view) {
 // 「调用了但位移还算不出来」是同一个 0，分不出该往哪边查。
 static NSUInteger gLiftRuns = 0;
 static NSUInteger gLiftTakeovers = 0;
+static NSHashTable<AWELivePreStream4LayerContainerView *> *gDKActiveLiveContainers = nil;
 
 NSString *DKLiveChromeLiftStats(void) {
     return [NSString stringWithFormat:@"容器布局 跑=%lu 接管=%lu",
@@ -885,7 +887,19 @@ static CGFloat DKLiveChromeLift(UIView *container) {
 
     CGFloat full = CGRectGetHeight(contentView.bounds);
     if (CGRectGetHeight(container.bounds) < full - kDKSignatureTolerance) return 0.0;
-    return full - original.doubleValue;
+    CGFloat baseLift = MAX(0.0, full - original.doubleValue);
+
+    // SiriAI / TikTok 动态底栏收缩变线条时，按当前宏观底栏顶边动态缩减抬升量，让直播标题随底栏自然下移。
+    UIWindow *win = container.window;
+    if (win) {
+        CGFloat macroDockTop = DKGlassTabBarCurrentMacroDockTopInWindow(win);
+        if (isfinite(macroDockTop)) {
+            CGRect viewportInWindow = [contentView convertRect:contentView.bounds toView:win];
+            CGFloat dynamicLift = MAX(0.0, CGRectGetMaxY(viewportInWindow) - macroDockTop);
+            return MIN(baseLift, dynamicLift);
+        }
+    }
+    return baseLift;
 }
 
 // 目标底边在**容器**坐标里的位置。取 identity frame，免得自己叠上去的位移污染判定。
@@ -944,13 +958,13 @@ static void DKApplyLiveControlBoundsLift(UIView *control, CGFloat lift, BOOL wan
         return;
     }
 
-    if (!prevNum || fabs(prevNum.doubleValue - lift) > 0.25) {
+    if (!prevNum || fabs(prevNum.doubleValue - lift) > 0.04) {
         objc_setAssociatedObject(control, &kDKLiveBoundsLiftKey, @(lift), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [gDKManagedVisualViews addObject:control];
         if (!prevNum) gLiftTakeovers++;
     }
     CGRect b = control.bounds;
-    if (fabs(b.origin.y - lift) > 0.25) {
+    if (fabs(b.origin.y - lift) > 0.04) {
         b.origin.y = lift;
         gDKLiveApplyingBounds = YES;
         [CATransaction begin];
@@ -1007,6 +1021,8 @@ static void DKLiveSuspendDecoration(AWELivePreStream4LayerContainerView *contain
 //  - controlContainer 保持 frame & transform 原生不变，与 IESLive / Masonry / setBottomContainerOffset 零冲突。
 static void DKSyncLiveChrome(AWELivePreStream4LayerContainerView *container) {
     if (!container || gLiveChromeSyncing) return;
+    if (!gDKActiveLiveContainers) gDKActiveLiveContainers = [NSHashTable weakObjectsHashTable];
+    [gDKActiveLiveContainers addObject:container];
     gLiveChromeSyncing = YES;
     gLiftRuns++;
 
@@ -1024,7 +1040,11 @@ static void DKSyncLiveChrome(AWELivePreStream4LayerContainerView *container) {
 
     CGFloat lift = DKLiveChromeLift(container);
     if (lift <= kDKSignatureTolerance) {
-        // 容器尚未完成满高布局的瞬态直接保持现态，不来回清零-重抬。
+        // 底栏完全收成细短线（或容器无需抬升）时平滑归零，允许直播标题随短线落到底部。
+        if (container.window && CGRectGetHeight(container.bounds) >= CGRectGetHeight(DKCellContentView(container).bounds) - kDKSignatureTolerance) {
+            DKApplyLiveControlBoundsLift(container.controlContainer, 0.0, NO);
+            DKApplyLiveLift(watermark, 0.0, NO);
+        }
         gLiveChromeSyncing = NO;
         return;
     }
@@ -1034,6 +1054,14 @@ static void DKSyncLiveChrome(AWELivePreStream4LayerContainerView *container) {
     BOOL wmWant = wmManaged || DKLiveWatermarkNeedsLift(watermark, container, lift);
     DKApplyLiveLift(watermark, lift, wmWant);
     gLiveChromeSyncing = NO;
+}
+
+void DKVideoPageChromeRefreshLiveDock(void) {
+    if (!NSThread.isMainThread || gLiveChromeSyncing || !gDKActiveLiveContainers.count) return;
+    for (AWELivePreStream4LayerContainerView *container in gDKActiveLiveContainers.allObjects) {
+        if (!container.window) continue;
+        DKSyncLiveChrome(container);
+    }
 }
 
 static AWELivePreStream4LayerContainerView *DKLiveContainerInController(UIViewController *controller) {

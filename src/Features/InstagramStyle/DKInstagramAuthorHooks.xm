@@ -340,7 +340,10 @@ static BOOL DKInsDismissNativeCommentPanel(UIViewController *commentVC) {
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat w = CGRectGetWidth(self.bounds);
-    _pillView.frame = CGRectMake(floor((w - 38.0) * 0.5), 7.0, 38.0, 4.0);
+    BOOL dark = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+    _pillView.backgroundColor = [UIColor colorWithWhite:(dark ? 1.0 : 0.16) alpha:(dark ? 0.42 : 0.26)];
+    _pillView.layer.shadowOpacity = 0.0f;
+    _pillView.frame = CGRectMake(floor((w - 36.0) * 0.5), 9.0, 36.0, 4.0);
 }
 
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
@@ -1010,18 +1013,16 @@ static void DKInsSyncCardHostVisibility(AWEPlayInteractionViewController *vc,
     }
 }
 
-static void DKInsLayoutAuthorView(AWEPlayInteractionViewController *vc,
-                                  DKInstagramAuthorView *card);
-
-static void DKInsLayoutAuthorView(AWEPlayInteractionViewController *vc,
-                                  DKInstagramAuthorView *card) {
-    if (!vc || !vc.isViewLoaded || !card) return;
+static CGRect DKInsSolveAuthorCardTargetFrame(AWEPlayInteractionViewController *vc,
+                                              DKInstagramAuthorView *card,
+                                              CGFloat explicitDockTop,
+                                              BOOL persistAnchor) {
+    if (!vc || !vc.isViewLoaded || !card) return CGRectNull;
     UIView *root = vc.view;
     CGFloat w = CGRectGetWidth(root.bounds);
     CGFloat h = CGRectGetHeight(root.bounds);
-    if (w <= 40.0 || h <= 80.0) return;
+    if (w <= 40.0 || h <= 80.0) return CGRectNull;
 
-    UIView *leftStack = DKInsAuthorLeftStack(vc);
     UIView *rightStack = DKInsAuthorRightStack(vc);
     UIView *bottomStack = DKInsAuthorBottomStack(vc);
 
@@ -1036,8 +1037,10 @@ static void DKInsLayoutAuthorView(AWEPlayInteractionViewController *vc,
     CGFloat maxW = floor(MAX(180.0, rightEdge - leftX));
 
     // 固定为 Dock 上方两段间距和一条轨道的预算，不读取滑块起播状态。
+    // 放宽上界至 h + 110pt：SiriAI 短线态下 dockTop 可达 ~921pt（> h + 40pt），
+    // 避免新入屏 Cell 首帧误拒有效 dockTop 而跌入高估兜底位置、滑入后产生肉眼可见的“下坠”。
     CGFloat targetBottom = NAN;
-    CGFloat dockTop = DKProgressOffsetAuthorDockTopForPage(vc);
+    CGFloat dockTop = isfinite(explicitDockTop) ? explicitDockTop : DKProgressOffsetAuthorDockTopForPage(vc);
     if (isfinite(dockTop)) targetBottom = dockTop - 2.0 * DKProgressDockGap - 3.0;
     if (DKInstagramShowsRelatedBar() && bottomStack && DKInsStackHasVisibleContent(bottomStack)) {
         CGFloat relatedTop = CGRectGetMinY(DKAdjustLayoutFrame(bottomStack)) + DKAdjustDockTranslation(bottomStack);
@@ -1048,8 +1051,8 @@ static void DKInsLayoutAuthorView(AWEPlayInteractionViewController *vc,
     }
     NSValue *last = objc_getAssociatedObject(card, &kDKInsAuthorProgressAnchorKey);
     CGPoint anchor = last.CGPointValue;
-    if (targetBottom > h * 0.35 && targetBottom <= h + 40.0) {
-        if (!last || anchor.x != h || fabs(anchor.y - targetBottom) > 0.001) {
+    if (targetBottom > h * 0.35 && targetBottom <= h + 110.0) {
+        if (persistAnchor && (!last || anchor.x != h || fabs(anchor.y - targetBottom) > 0.001)) {
             objc_setAssociatedObject(card, &kDKInsAuthorProgressAnchorKey,
                                      [NSValue valueWithCGPoint:CGPointMake(h, targetBottom)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
@@ -1063,11 +1066,41 @@ static void DKInsLayoutAuthorView(AWEPlayInteractionViewController *vc,
     CGFloat scale = MAX(1.0, root.traitCollection.displayScale);
     CGFloat cardH = ceil([card preferredHeightForWidth:maxW]);
     CGFloat bottom = floor(MAX(120.0 + cardH, targetBottom) * scale) / scale;
-    CGRect targetFrame = CGRectMake(leftX, bottom - cardH, maxW, cardH);
+    return CGRectMake(leftX, bottom - cardH, maxW, cardH);
+}
+
+static void DKInsLayoutAuthorView(AWEPlayInteractionViewController *vc,
+                                  DKInstagramAuthorView *card);
+
+static void DKInsLayoutAuthorView(AWEPlayInteractionViewController *vc,
+                                  DKInstagramAuthorView *card) {
+    if (!vc || !vc.isViewLoaded || !card) return;
+    UIView *leftStack = DKInsAuthorLeftStack(vc);
+    CGRect targetFrame = DKInsSolveAuthorCardTargetFrame(vc, card, NAN, YES);
+    if (CGRectIsNull(targetFrame)) return;
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     [UIView performWithoutAnimation:^{
         DKInsSyncCardHostVisibility(vc, card, leftStack);
-        if (!CGRectEqualToRect(card.frame, targetFrame)) card.frame = targetFrame;
+        if (!CGRectEqualToRect(card.frame, targetFrame)) {
+            [card.layer removeAnimationForKey:@"position"];
+            [card.layer removeAnimationForKey:@"bounds"];
+            card.frame = targetFrame;
+        }
     }];
+    [CATransaction commit];
+}
+
+CGFloat DKInstagramAuthorTargetAvatarTopForPage(UIViewController *page, CGFloat dockTop) {
+    if (!DKInstagramAuthorOverlayActive() || ![page isKindOfClass:%c(AWEPlayInteractionViewController)]) return NAN;
+    AWEPlayInteractionViewController *vc = (AWEPlayInteractionViewController *)page;
+    DKInstagramAuthorView *card = objc_getAssociatedObject(vc, &kDKInsAuthorViewKey);
+    if (!card || !vc.isViewLoaded) return NAN;
+    CGRect targetFrame = DKInsSolveAuthorCardTargetFrame(vc, card, dockTop, NO);
+    if (CGRectIsNull(targetFrame)) return NAN;
+    // DKInstagramAuthorView 内圆形头像紧贴视图顶边 (y = 0)，卡片顶边即头像顶边。
+    return CGRectGetMinY(targetFrame);
 }
 
 void DKInstagramAuthorSyncLayoutForPage(UIViewController *page) {

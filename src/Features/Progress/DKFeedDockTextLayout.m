@@ -391,6 +391,7 @@ static CGFloat DKFeedDockRowLift(DKFeedDockTextRow *row, DKFeedDockTextRow *lowe
 @property (nonatomic, weak) UIView *related;
 @property (nonatomic, copy) NSArray<DKFeedDockTextRow *> *rows;
 @property (nonatomic) CGFloat appliedLift;
+@property (nonatomic) CGFloat appliedRightLift;
 @property (nonatomic) CGFloat leftGapCorrection;
 @property (nonatomic) BOOL needsRowPlacement;
 @property (nonatomic) CGFloat rootWidth;
@@ -689,11 +690,26 @@ static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *
     return bottom;
 }
 
+- (CGFloat)rightContentBottomBeforeRightLift:(CGFloat)right {
+    CGFloat bottom = NAN;
+    for (DKFeedDockTextRow *row in _rows) {
+        if (row.laneIndex != 2) continue;
+        CGFloat edge = CGRectGetMaxY(row.drawing) - row.lift + right;
+        bottom = isfinite(bottom) ? MAX(bottom, edge) : edge;
+    }
+    return bottom;
+}
+
 - (void)applyWithLift:(CGFloat)lift {
+    [self applyWithLift:lift rightLift:lift];
+}
+
+- (void)applyWithLift:(CGFloat)lift rightLift:(CGFloat)rightLift {
     _appliedLift = lift;
+    _appliedRightLift = rightLift;
     if (_related.superview == _root) DKAdjustSetDockTranslation(_related, -lift);
     if (_left.superview == _root) DKAdjustSetDockTranslation(_left, -lift + _leftGapCorrection);
-    if (_right.superview == _root) DKAdjustSetDockTranslation(_right, -lift);
+    if (_right.superview == _root) DKAdjustSetDockTranslation(_right, -rightLift);
     if (!_needsRowPlacement) return;
     _needsRowPlacement = NO;
     for (DKFeedDockTextRow *row in _rows) {
@@ -724,18 +740,21 @@ static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *
     _isConservative = NO;
     _rootWidth = 0;
     _appliedLift = 0;
+    _appliedRightLift = 0;
     _needsRowPlacement = NO;
 }
 
 - (NSString *(^)(void))geometryDescriptionSnapshot {
     NSArray<DKFeedDockTextRow *> *rows = _rows;
     CGFloat lift = _appliedLift;
+    CGFloat rightLift = _appliedRightLift;
     CGFloat leftCorr = _leftGapCorrection;
     return ^{
         NSMutableString *text = [NSMutableString string];
         for (DKFeedDockTextRow *row in rows) {
             CGFloat extra = (row.laneIndex == 1) ? leftCorr : 0.0;
-            CGRect rect = CGRectOffset(row.drawing, 0, -row.lift - lift + extra);
+            CGFloat laneLift = (row.laneIndex == 2) ? rightLift : lift;
+            CGRect rect = CGRectOffset(row.drawing, 0, -row.lift - laneLift + extra);
             [text appendFormat:@"\n      %@/%@ xywh=%@ fragments=%lu relativeLift=%.3f",
                 @[@"related", @"left", @"right"][row.laneIndex], NSStringFromClass(row.viewClass),
                 NSStringFromCGRect(rect), (unsigned long)row.fragments.count, row.lift];

@@ -1,4 +1,5 @@
-// 搜索页精简：各区域与输入入口的设置项。
+// 搜索页精简与搜索顶栏液态玻璃设置项。
+#import "DKSearchClean.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
 #import "DKUtils.h"
@@ -29,5 +30,12 @@
         AWESettingItemModel *item = DKMakeChoice(DKKeySearchCameraMode, @"相机入口", @[ @"显示", @"隐藏", @"移除" ]);
         return DKSettingsNeedsRestart(DKSettingsWithInfo(item,
             @"搜索框右侧的相机 / 扫一扫入口。显示：保持抖音原样；隐藏：图标不可见，保留位置与点击；移除：不显示、不可点击，按原生布局收拢。重启抖音后生效。"));
+    });
+    DKSettingsRegister(DKKeySearchBarGlassStyle, ^{
+        AWESettingItemModel *item = DKMakeChoice(DKKeySearchBarGlassStyle, @"搜索返回键与搜索框材质",
+                                                 @[ @"原生", @"液态玻璃", @"模糊玻璃" ]);
+        DKSettingsOnChange(item, ^{ DKSearchTopBarGlassRefresh(); });
+        return DKSettingsWithInfo(item,
+            @"将搜索页左上角返回按钮（<）与顶部搜索框胶囊切换为 iOS 26+ 清透折射「液态玻璃」或磨砂「模糊玻璃」，切回「原生」即时无损恢复。");
     });
 }

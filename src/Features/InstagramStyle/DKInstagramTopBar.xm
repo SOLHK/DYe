@@ -59,9 +59,9 @@ static __weak UIScrollView *gInsTrackedScrollView = nil;
 static __weak UIPanGestureRecognizer *gInsTrackedPan = nil;
 static BOOL gInsRefreshDragging = NO;
 
-// 顶栏 120Hz 显隐弹簧与滚动方向识别状态
+// 顶栏 120Hz 显隐弹簧与翻页识别状态（微上拉/微下提不误显，仅回翻上一视频或左右横拉/微横拉显示）
 static DKInsScrollNavState gInsScrollState = { 0, 0, 0, 0, 0.0, 0.0, -10.0 };
-static DKInsPanNavState gInsPanNavState = { 0, 0, 0.0, 0.0 };
+static DKInsFeedPagingNavState gInsPagingNavState = { 0, 0, 0.0, 0.0, 0.0 };
 static DKInsTopNavTab gInsSelectedTopTab = DKInsTopNavTabReels;
 static BOOL gInsTopHidden = NO;
 static BOOL gInsTopFollowing = NO;
@@ -1161,11 +1161,12 @@ void DKInstagramTopBarHandleFeedPan(UIPanGestureRecognizer *pan, UITableView *ta
     if (gInsTopFollowing) return;
     if (!DKInsScrollViewEligible(table)) return;
 
+    CGFloat pageH = CGRectGetHeight(table.bounds);
     UIGestureRecognizerState state = pan.state;
     if (state == UIGestureRecognizerStateBegan) {
         gInsTrackedPan = pan;
         gInsTrackedScrollView = table;
-        DKInsPanNavReset(&gInsPanNavState);
+        DKInsFeedPagingNavBegin(&gInsPagingNavState, table.contentOffset.y, pageH);
         DKInsScrollNavBeginDrag(&gInsScrollState, table.contentOffset.y);
         return;
     }
@@ -1173,7 +1174,6 @@ void DKInstagramTopBarHandleFeedPan(UIPanGestureRecognizer *pan, UITableView *ta
     if (state == UIGestureRecognizerStateCancelled || state == UIGestureRecognizerStateFailed) {
         if (gInsTrackedPan == pan) {
             gInsTrackedPan = nil;
-            DKInsPanNavReset(&gInsPanNavState);
         }
         return;
     }
@@ -1182,7 +1182,7 @@ void DKInstagramTopBarHandleFeedPan(UIPanGestureRecognizer *pan, UITableView *ta
     if (gInsTrackedPan != pan) {
         gInsTrackedPan = pan;
         gInsTrackedScrollView = table;
-        DKInsPanNavReset(&gInsPanNavState);
+        DKInsFeedPagingNavBegin(&gInsPagingNavState, table.contentOffset.y, pageH);
     }
 
     UIWindow *win = table.window;
@@ -1190,8 +1190,8 @@ void DKInstagramTopBarHandleFeedPan(UIPanGestureRecognizer *pan, UITableView *ta
     CGPoint vel = [pan velocityInView:win ?: table];
     BOOL ended = (state == UIGestureRecognizerStateEnded);
 
-    DKInsScrollNavDecision dec = DKInsPanNavStep(
-        &gInsPanNavState,
+    DKInsScrollNavDecision dec = DKInsFeedPagingNavStep(
+        &gInsPagingNavState,
         gInsTopHidden ? 1 : 0,
         tr.x, tr.y, vel.y,
         table.contentOffset.y,
@@ -1213,13 +1213,13 @@ void DKInstagramTopBarHandleFeedPan(UIPanGestureRecognizer *pan, UITableView *ta
 
     if (ended) {
         gInsTrackedPan = nil;
-        DKInsPanNavReset(&gInsPanNavState);
     }
 }
 
 void DKInstagramTopBarScrollWillBeginDragging(UIScrollView *scrollView) {
     if (!DKInsScrollViewEligible(scrollView)) return;
     gInsTrackedScrollView = scrollView;
+    DKInsFeedPagingNavBegin(&gInsPagingNavState, scrollView.contentOffset.y, CGRectGetHeight(scrollView.bounds));
     DKInsScrollNavBeginDrag(&gInsScrollState, scrollView.contentOffset.y);
 }
 
@@ -1229,24 +1229,25 @@ void DKInstagramTopBarScrollDidScroll(UIScrollView *scrollView) {
         if (!DKInsScrollViewEligible(scrollView)) return;
         gInsTrackedScrollView = scrollView;
     }
-    // 当前正在由原生 Pan 手势实时裁决时，仅同步顶部边界强显，避免与 Pan 裁决重复打架。
     if (gInsTrackedPan && (gInsTrackedPan.state == UIGestureRecognizerStateBegan
                            || gInsTrackedPan.state == UIGestureRecognizerStateChanged)) {
-        if (scrollView.contentOffset.y <= DKInsNavTopBoundaryY && gInsTopHidden) {
-            gInsScrollState.hidden = 0;
-            gInsScrollState.lastCommitTime = CACurrentMediaTime();
-            DKInstagramTopBarSetHiddenWithOmega(NO, YES, 16.0);
-        }
         return;
     }
-    CGFloat velY = [scrollView.panGestureRecognizer velocityInView:scrollView.window].y;
-    DKInsScrollNavDecision dec = DKInsScrollNavStep(
-        &gInsScrollState, scrollView.contentOffset.y, velY,
-        scrollView.isDragging ? 1 : 0, CACurrentMediaTime());
-    if (dec.event == DKInsScrollNavEventHide) {
-        DKInstagramTopBarSetHiddenWithOmega(YES, YES, (CGFloat)dec.springOmega);
-    } else if (dec.event == DKInsScrollNavEventShow) {
-        DKInstagramTopBarSetHiddenWithOmega(NO, YES, (CGFloat)dec.springOmega);
+    CGFloat pageH = CGRectGetHeight(scrollView.bounds);
+    if (pageH < 180.0) pageH = 844.0;
+    CGFloat offsetY = scrollView.contentOffset.y;
+    // 减速分页兜底：仅当列表真实向下一条视频或上一条视频翻过 >= 42% 页高时同步显隐，
+    // 在当前视频微微上拉、微微下提回弹（偏移 < 25% 页高）一律不显示顶栏！
+    if (gInsPagingNavState.active) {
+        double deltaFromStart = offsetY - gInsPagingNavState.startOffsetY;
+        if (!gInsTopHidden && deltaFromStart >= pageH * 0.42) {
+            gInsScrollState.hidden = 1;
+            DKInstagramTopBarSetHiddenWithOmega(YES, YES, 15.5);
+        } else if (gInsTopHidden && gInsPagingNavState.startOffsetY >= pageH * 0.45
+                   && (-deltaFromStart) >= pageH * 0.42) {
+            gInsScrollState.hidden = 0;
+            DKInstagramTopBarSetHiddenWithOmega(NO, YES, 15.5);
+        }
     }
 }
 
@@ -1254,6 +1255,7 @@ void DKInstagramTopBarScrollDidEndDragging(UIScrollView *scrollView, BOOL decele
     if (scrollView != gInsTrackedScrollView) return;
     if (!decelerate) {
         DKInsScrollNavEndDrag(&gInsScrollState);
+        DKInsFeedPagingNavReset(&gInsPagingNavState);
     } else {
         gInsScrollState.tracking = 0;
     }
@@ -1261,11 +1263,15 @@ void DKInstagramTopBarScrollDidEndDragging(UIScrollView *scrollView, BOOL decele
 
 void DKInstagramTopBarScrollDidEndDecelerating(UIScrollView *scrollView) {
     if (scrollView != gInsTrackedScrollView) return;
-    DKInsScrollNavEndDrag(&gInsScrollState);
-    // 停滑时若恰好落在最顶部，强制确保顶栏可见；其余位置严格保持当前显隐状态，绝不闪烁。
-    if (scrollView.contentOffset.y <= DKInsNavTopBoundaryY && gInsTopHidden) {
+    CGFloat pageH = CGRectGetHeight(scrollView.bounds);
+    if (pageH < 180.0) pageH = 844.0;
+    if (gInsPagingNavState.active && gInsTopHidden && gInsPagingNavState.startOffsetY >= pageH * 0.45
+        && (gInsPagingNavState.startOffsetY - scrollView.contentOffset.y) >= pageH * 0.48) {
+        gInsScrollState.hidden = 0;
         DKInstagramTopBarSetHiddenWithOmega(NO, YES, 16.0);
     }
+    DKInsScrollNavEndDrag(&gInsScrollState);
+    DKInsFeedPagingNavReset(&gInsPagingNavState);
 }
 
 #pragma mark - 首页与好友页顶栏同步

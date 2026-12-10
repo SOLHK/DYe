@@ -115,9 +115,12 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL wantDock, BOOL wantTop,
     BOOL dockIsIns = NO;
     if (wantDock) {
         UIView *host = DKCollapseActiveDockView(&dockIsIns);
-        if (host.window == table.window && DKCollapseDockFeedReady(dockIsIns)) {
+        if (host && !host.isHidden && host.window == table.window && DKCollapseDockFeedReady(dockIsIns)) {
+            // 关键修复：SiriAI 收缩到短线或「收缩后隐藏短线」时会主动将 gBar(host).alpha 置为 0.0；
+            // 此处仅检查宿主父容器链（AWENormalModeTabBar 及上层）是否被抖音隐藏，绝不因 host 自身 alpha=0 误判不可用，
+            // 确保顶栏与底栏同时开启 SiriAI 时上下滑动与横拉始终 100% 同步收放、底栏隐藏后随时可滑出！
             BOOL visible = YES;
-            for (UIView *view = host; view; view = view.superview) {
+            for (UIView *view = host.superview; view; view = view.superview) {
                 if (view.isHidden || view.alpha <= 0.01) { visible = NO; break; }
             }
             dockReady = visible;
@@ -126,9 +129,9 @@ static BOOL DKFeedCanTrackTable(UITableView *table, BOOL wantDock, BOOL wantTop,
     BOOL topReady = NO;
     if (wantTop) {
         UIView *top = DKTopBarMotionContainerCurrent();
-        if (top.window == table.window && DKTopBarMotionFeedReady()) {
+        if (top && !top.isHidden && top.window == table.window && DKTopBarMotionFeedReady()) {
             BOOL visible = YES;
-            for (UIView *view = top; view; view = view.superview) {
+            for (UIView *view = top.superview; view; view = view.superview) {
                 if (view.isHidden || view.alpha <= 0.01) { visible = NO; break; }
             }
             topReady = visible;
@@ -395,8 +398,7 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
                 }
 
                 if (dIns) DKInstagramTopBarEndDrag(NO, vel, NO);
-                else if (DKInstagramTopBarContainerCurrent().window == window && DKInstagramTopBarCanHorizontalReveal()
-                         && fabs(dx) >= 12.0 && fabs(dx) > fabs(dy) * 1.9) {
+                else if (DKInstagramTopBarContainerCurrent().window == window && DKInstagramTopBarCanHorizontalReveal()) {
                     DKInstagramTopBarSetHidden(NO, YES);
                 }
             } else {
@@ -430,9 +432,9 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
                     _hDrivingTop = YES;
                     _hTopAnchor = DKTopBarMotionCurrentShown();
                 }
-                // 顶栏横向唤醒要求更明确的水平意图（|dx|>=10 且 |dx|>1.85*|dy|），杜绝单手斜向上滑刷视频时误弹出顶栏。
-                if (DKInstagramTopBarContainerCurrent().window == window && DKInstagramTopBarCanHorizontalReveal()
-                    && fabs(dx) >= 10.0 && fabs(dx) > fabs(dy) * 1.85) {
+                // 顶栏横向唤醒与底栏共用 DKFeedHorizontalWakeStep 的防误触水平裁决（|scrollDeltaY|<2pt 且水平主导），
+                // 使在本视频左右横拉或左右微横拉时都能平滑唤醒「+ · Reels · 好友」。
+                if (DKInstagramTopBarContainerCurrent().window == window && DKInstagramTopBarCanHorizontalReveal()) {
                     DKInstagramTopBarBeginDrag();
                     _hDrivingInsTop = YES;
                     _hInsAnchor = DKInstagramTopBarCurrentHideProgress();
@@ -506,6 +508,37 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
     BOOL releaseDockIns = _contactDockIsIns;
     BOOL releaseTop = _contactDrivingTop;
     CGFloat relVel = _contactVelY * 0.45;
+    BOOL dockTargetCompact = releaseDock ? DKCollapseDockIsCompact(releaseDockIns) : NO;
+    BOOL dockCancel = YES;
+    if (releaseDock && _contactHasPanState && _contact && _contact.phase == UITouchPhaseEnded && _contact.window) {
+        CGPoint pt = [_contact locationInView:_contact.window];
+        CGFloat dx = pt.x - _contactOrigin.x;
+        CGFloat dy = pt.y - _contactOrigin.y;
+        CGFloat shown = DKCollapseDockCurrentShown(releaseDockIns);
+        BOOL siri = (DKTabBarCollapseCurrentSide() == DKTabBarCollapseSideSiriai);
+        DKFeedPanDecision d = DKFeedPanStep(&_contactPanState, dx, dy, _contactVelY, -dy, shown, 1);
+        d = DKFeedDockEndDecision(&_contactPanState, d, shown, siri ? 1 : 0);
+        if (d.action == DKFeedPanActionCommit) {
+            dockTargetCompact = (d.targetCompact != 0);
+            dockCancel = NO;
+            relVel = (CGFloat)d.releaseVelocityY;
+        }
+    }
+    BOOL topTargetCompact = releaseTop ? DKTopBarMotionIsCompact() : NO;
+    BOOL topCancel = YES;
+    if (releaseTop && _contactHasTopPanState && _contact && _contact.phase == UITouchPhaseEnded && _contact.window) {
+        CGPoint pt = [_contact locationInView:_contact.window];
+        CGFloat dx = pt.x - _contactOrigin.x;
+        CGFloat dy = pt.y - _contactOrigin.y;
+        CGFloat shown = DKTopBarMotionCurrentShown();
+        BOOL topSiri = (DKTopBarCollapseResolvedMode() == DKTopBarCollapseModeSiriai);
+        DKFeedPanDecision td = DKFeedPanStep(&_contactTopPanState, dx, dy, _contactVelY, -dy, shown, 1);
+        td = DKFeedDockEndDecision(&_contactTopPanState, td, shown, topSiri ? 1 : 0);
+        if (td.action == DKFeedPanActionCommit) {
+            topTargetCompact = (td.targetCompact != 0);
+            topCancel = NO;
+        }
+    }
     _contactDriving = _contactCaught = _contactDockIsIns = NO;
     _contactHasPanState = NO;
     _contactDrivingTop = _contactTopCaught = NO;
@@ -513,28 +546,52 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
     _contactVelY = 0.0;
     _contact = nil;
     _contactTable = nil;
-    if (releaseDock) DKCollapseDockEndFeedDrag(releaseDockIns, DKCollapseDockIsCompact(releaseDockIns), relVel, YES);
-    if (releaseTop) DKTopBarMotionEndFeedDrag(DKTopBarMotionIsCompact(), relVel, YES);
+    if (releaseDock) DKCollapseDockEndFeedDrag(releaseDockIns, dockTargetCompact, relVel, dockCancel);
+    if (releaseTop) DKTopBarMotionEndFeedDrag(topTargetCompact, relVel, topCancel);
 }
 
 - (void)observeContactInWindow:(UIWindow *)window event:(UIEvent *)event {
     [self observeHorizontalWakeInWindow:window event:event];
+    if (event.type != UIEventTypeTouches || !window) return;
+    NSSet<UITouch *> *windowTouches = [event touchesForWindow:window];
+
+    // 起手预接触捕获：不依赖旁听 UIPanGestureRecognizer，保证视频流 1..10.5pt 微微拉动从第一帧起就有连续过渡！
+    if (!_contact && !_feedPan && !_feedPendingPan && windowTouches.count == 1) {
+        UITouch *cand = windowTouches.anyObject;
+        if (cand.phase == UITouchPhaseBegan && cand.type == UITouchTypeDirect
+            && !DKFeedHorizontalTouchIsExcluded(cand.view, window)) {
+            UITableView *candTable = (UITableView *)DKFeedTableForView(cand.view);
+            BOOL waiting = NO;
+            BOOL activeIsIns = NO;
+            DKCollapseActiveDockView(&activeIsIns);
+            if (candTable && candTable.scrollEnabled
+                && (DKVideoFeedTableIsSelectedRoot(candTable, &waiting) || waiting)
+                && (DKCollapseDockFeedReady(activeIsIns) || DKTopBarMotionFeedReady())) {
+                _contact = cand;
+                _contactTable = candTable;
+                _contactOrigin = [cand locationInView:window];
+                _contactTime = cand.timestamp;
+            }
+        }
+    }
+
     UITouch *touch = _contact;
     if (!touch) {
         if (_contactDriving || _contactDrivingTop) [self endContact];
         return;
     }
-    if (event.type != UIEventTypeTouches || (touch.window != window && _contactTable.window != window)) return;
+    if (touch.window != window && _contactTable.window != window) return;
     UITableView *table = _contactTable;
     BOOL activeIsIns = NO;
     DKCollapseActiveDockView(&activeIsIns);
     BOOL anyReady = DKCollapseDockFeedReady(activeIsIns) || DKTopBarMotionFeedReady();
     if (touch.phase == UITouchPhaseEnded || touch.phase == UITouchPhaseCancelled
-        || table.window != window || [event touchesForWindow:window].count != 1 || !anyReady) {
+        || table.window != window || windowTouches.count != 1 || !anyReady) {
         [self endContact];
         return;
     }
     UIGestureRecognizerState state = table.panGestureRecognizer.state;
+    // 当原生 table.panGestureRecognizer 进入 Began/Changed 时保留 _contact 状态供 handleFeedPan 无缝接管（绝不提前取消复位）！
     if (state == UIGestureRecognizerStateBegan || state == UIGestureRecognizerStateChanged) return;
     if (state != UIGestureRecognizerStatePossible) { [self endContact]; return; }
     if (touch.phase != UITouchPhaseMoved || touch.timestamp <= _contactTime) return;
@@ -542,14 +599,8 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
     CGFloat dx = point.x - _contactOrigin.x, dy = point.y - _contactOrigin.y;
     if (fabs(dx) > 3 && !DKFeedVerticalContact(dx, dy)) { [self endContact]; return; }
     if (!_contactDriving && !_contactDrivingTop && !DKFeedVerticalContact(dx, dy)) return;
-    for (UIGestureRecognizer *gesture in touch.gestureRecognizers) {
-        if (gesture.state == UIGestureRecognizerStateBegan || gesture.state == UIGestureRecognizerStateChanged) {
-            [self endContact];
-            return;
-        }
-    }
     if (!_contactDriving && !_contactDrivingTop) {
-        if (DKDockPhysicsEnabled() && DKCollapseDockFeedReady(activeIsIns)
+        if (DKCollapseDockFeedReady(activeIsIns)
             && DKCollapseDockBeginFeedDrag(activeIsIns, _contactOrigin, &_contactCaught)) {
             _contactDriving = YES;
             _contactDockIsIns = activeIsIns;

@@ -9,6 +9,7 @@
 #import "DKKeys.h"
 #import "DKSettings.h"
 #import "DKTopBarAlpha.h"
+#import "DKTopBarEntrance.h"
 #import "DKTopBarGlass.h"
 #import "DKTopBarMotionController.h"
 
@@ -56,6 +57,7 @@ static AWESettingItemModel *DKTopBarGlassSizeItem(NSString *key, NSString *title
         DKSettingsOnChange(item, ^{
             DKTopBarMotionRefresh();
             DKTopBarGlassRefresh();
+            DKTopBarEntranceRefresh();
         });
         return DKSettingsWithInfo(item,
             @"为顶栏「左圆钮 + 中间频道胶囊 + 右圆钮」启用三体对称液态收缩物理引擎："
@@ -101,6 +103,7 @@ static AWESettingItemModel *DKTopBarGlassSizeItem(NSString *key, NSString *title
         DKSettingsOnChange(item, ^{
             DKTopBarPauseVisibilityRefresh();
             DKInstagramStyleRefresh();
+            DKTopBarEntranceRefresh();
         });
         return item;
     });

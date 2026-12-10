@@ -186,6 +186,8 @@ void DKInstagramAuthorOverlayRefresh(void);
 void DKInstagramAuthorPublishInfoRefresh(void);
 void DKInstagramShareSheetRefresh(void);
 void DKInstagramAuthorSyncLayoutForPage(UIViewController *page);
+/// 返回该交互页在给定 dockTop 下左下角作者卡圆形头像的理论顶边（交互层坐标系，用于对齐右侧最底部按钮）。
+CGFloat DKInstagramAuthorTargetAvatarTopForPage(UIViewController *page, CGFloat dockTop);
 void DKInstagramPlayerControlsRefresh(void);
 void DKInstagramHomeFeedRefresh(void);
 void DKInstagramHomeFeedSetVisible(BOOL visible);
@@ -198,6 +200,8 @@ void DKInstagramProfileSyncNavigation(UIView *container);
 void DKInstagramDockRefresh(void);
 void DKInstagramDockSyncSelection(void);
 CGRect DKInstagramDockFeedDockFrame(UIViewController *page);
+/// 返回当前 INS 底栏纯宏观轮廓顶边（窗口坐标系），供离屏/新入屏页稳定锚定。
+CGFloat DKInstagramDockMacroTopInWindow(UIWindow *window);
 BOOL DKInstagramDockFeedReady(void);
 BOOL DKInstagramDockIsCompact(void);
 BOOL DKInstagramDockMotionBusy(void);

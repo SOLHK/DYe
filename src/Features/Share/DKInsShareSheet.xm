@@ -676,12 +676,48 @@ void DKInstagramShareSheetRefresh(void) {
     layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
     layer.cornerRadius = radius;
     layer.masksToBounds = YES;
-    [layer removeAnimationForKey:@"bounds"];
-    [layer removeAnimationForKey:@"position"];
-    [layer removeAnimationForKey:@"cornerRadius"];
-    [layer removeAnimationForKey:@"mask"];
+    static NSArray<NSString *> *animKeys;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        animKeys = @[ @"bounds", @"bounds.size", @"bounds.origin", @"position",
+                      @"transform", @"cornerRadius", @"mask", @"path", @"sublayerTransform" ];
+    });
+    for (NSString *k in animKeys) {
+        [layer removeAnimationForKey:k];
+    }
 }
 @end
+
+static void DKShareStripAvatarAnimationsRecursively(UIView *root, NSUInteger depth) {
+    if (!root || depth > 5) return;
+    CALayer *layer = root.layer;
+    [layer removeAnimationForKey:@"bounds"];
+    [layer removeAnimationForKey:@"bounds.size"];
+    [layer removeAnimationForKey:@"bounds.origin"];
+    [layer removeAnimationForKey:@"position"];
+    [layer removeAnimationForKey:@"transform"];
+    [layer removeAnimationForKey:@"cornerRadius"];
+    [layer removeAnimationForKey:@"mask"];
+    for (UIView *sub in root.subviews) {
+        DKShareStripAvatarAnimationsRecursively(sub, depth + 1);
+    }
+}
+
+static void DKShareCollectAvatarImageViews(UIView *root, NSUInteger depth, NSMutableArray<UIImageView *> *out) {
+    if (!root || depth > 4) return;
+    for (UIView *sub in root.subviews) {
+        CGFloat sw = CGRectGetWidth(sub.bounds);
+        CGFloat sh = CGRectGetHeight(sub.bounds);
+        // 跳过右下角 12~24pt 的在线绿点/小角标，仅收集主头像图片层
+        if (sw > 0.0 && sw <= 26.0 && sh > 0.0 && sh <= 26.0) continue;
+        if ([sub isKindOfClass:UIImageView.class]) {
+            [out addObject:(UIImageView *)sub];
+        }
+        if (sub.subviews.count > 0) {
+            DKShareCollectAvatarImageViews(sub, depth + 1, out);
+        }
+    }
+}
 
 static DKInsContactGeometry *DKShareRememberContactGeometry(UIView *view) {
     DKInsContactGeometry *geometry = [DKInsContactGeometry new];
@@ -727,37 +763,61 @@ static void DKShareStyleInsContact(UICollectionViewCell *cell) {
     UILabel *name = DKShareContactName(cell);
     Class doubleAvatar = NSClassFromString(@"AWEShareDoubleAvatarViewV2");
     NSMutableArray<DKInsContactGeometry *> *saved = [NSMutableArray array];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     [UIView performWithoutAnimation:^{
         for (UIView *child in cell.contentView.subviews) {
             DKInsContactGeometry *geometry = DKShareRememberContactGeometry(child);
             [saved addObject:geometry];
-            UIView *image = child.subviews.count == 1 ? child.subviews.firstObject : nil;
             CGFloat childWidth = CGRectGetWidth(child.bounds);
             if ([child isKindOfClass:doubleAvatar]) {
                 CGFloat scale = avatarSize / MAX(1.0, childWidth);
                 child.transform = CGAffineTransformScale(child.transform, scale, scale);
                 child.center = CGPointMake(CGRectGetMidX(avatar), CGRectGetMidY(avatar));
+                DKShareStripAvatarAnimationsRecursively(child, 0);
             } else if (child == name) {
                 name.frame = CGRectMake(4.0, CGRectGetMaxY(avatar) + 6.0, width - 8.0, 18.0);
                 name.textAlignment = NSTextAlignmentCenter;
             } else if ([child isKindOfClass:UILabel.class] || [child isKindOfClass:UIStackView.class]) {
                 // Keep the host's secondary content available when the standard layout returns.
                 child.frame = CGRectMake(0.0, CGRectGetHeight(cell.bounds), 0.0, 0.0);
-            } else if (childWidth >= 45.0 && [child isKindOfClass:UIImageView.class]) {
+            } else if (childWidth >= 40.0 && [child isKindOfClass:UIImageView.class]) {
                 child.frame = avatar;
                 [geometry setAvatarClipRadius:avatarSize * 0.5];
-            } else if (childWidth >= 45.0 && [image isKindOfClass:UIImageView.class]) {
-                DKInsContactGeometry *photoGeometry = DKShareRememberContactGeometry(image);
-                [saved addObject:photoGeometry];
-                child.frame = avatar;
-                image.frame = child.bounds;
-                [photoGeometry setAvatarClipRadius:0.0];
-                [geometry setAvatarClipRadius:avatarSize * 0.5];
+                DKShareStripAvatarAnimationsRecursively(child, 0);
+            } else if (childWidth >= 40.0) {
+                // 兼容携带在线状态绿点（如「10分钟在线」）、故事环、火花角标等多子视图头像容器（subviews.count >= 2）：
+                // 同步完成子树布局并移除 bounds.size 过渡动画，彻底根除 48x48 + r=35 先呈现棱形再变圆形的问题！
+                NSMutableArray<UIImageView *> *innerPhotos = [NSMutableArray arrayWithCapacity:2];
+                DKShareCollectAvatarImageViews(child, 0, innerPhotos);
+                if (innerPhotos.count > 0) {
+                    child.frame = avatar;
+                    [child setNeedsLayout];
+                    [child layoutIfNeeded];
+                    for (UIImageView *iv in innerPhotos) {
+                        DKInsContactGeometry *photoGeometry = DKShareRememberContactGeometry(iv);
+                        [saved addObject:photoGeometry];
+                        if (iv.superview == child) {
+                            iv.frame = child.bounds;
+                        } else if (iv.superview && CGRectGetWidth(iv.superview.bounds) >= 36.0) {
+                            DKInsContactGeometry *wrapGeometry = DKShareRememberContactGeometry(iv.superview);
+                            [saved addObject:wrapGeometry];
+                            iv.superview.frame = child.bounds;
+                            iv.frame = iv.superview.bounds;
+                            [wrapGeometry setAvatarClipRadius:avatarSize * 0.5];
+                        }
+                        [photoGeometry setAvatarClipRadius:avatarSize * 0.5];
+                    }
+                    [geometry setAvatarClipRadius:avatarSize * 0.5];
+                    DKShareStripAvatarAnimationsRecursively(child, 0);
+                }
             } else if (childWidth >= 12.0 && childWidth <= 24.0) {
                 child.center = CGPointMake(CGRectGetMaxX(avatar) - 7.0, CGRectGetMaxY(avatar) - 7.0);
+                DKShareStripAvatarAnimationsRecursively(child, 0);
             }
         }
     }];
+    [CATransaction commit];
     objc_setAssociatedObject(cell, &kShareContactGeometryKey, saved, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
@@ -794,6 +854,11 @@ static void DKShareStyleInsContact(UICollectionViewCell *cell) {
 - (void)viewWillAppear:(BOOL)animated {
     objc_setAssociatedObject(self, &kShareAppearedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     %orig;
+    if (DKInstagramStyleEnabled()) {
+        [UIView performWithoutAnimation:^{
+            DKShareSyncInsPanel(self);
+        }];
+    }
 }
 
 - (void)viewDidAppear:(BOOL)animated {
@@ -833,12 +898,29 @@ static void DKShareStyleInsContact(UICollectionViewCell *cell) {
 %end
 %end
 
+static BOOL DKShareCellInInsGrid(UICollectionViewCell *cell) {
+    UIView *v = cell.superview;
+    while (v && ![v isKindOfClass:UICollectionView.class]) v = v.superview;
+    return v && [((UICollectionView *)v).collectionViewLayout isKindOfClass:DKInsShareGrid.class];
+}
+
 %group DKInsShareRecipientCell
 %hook DKInsShareContactCell
 - (void)layoutSubviews {
+    if (DKShareCellInInsGrid(self)) {
+        BOOL prevAnim = [UIView areAnimationsEnabled];
+        [UIView setAnimationsEnabled:NO];
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        DKShareRestoreInsContact(self);
+        %orig;
+        DKShareStyleInsContact(self);
+        [CATransaction commit];
+        [UIView setAnimationsEnabled:prevAnim];
+        return;
+    }
     DKShareRestoreInsContact(self);
     %orig;
-    DKShareStyleInsContact(self);
 }
 - (void)prepareForReuse {
     DKShareRestoreInsContact(self);
@@ -850,9 +932,20 @@ static void DKShareStyleInsContact(UICollectionViewCell *cell) {
 %group DKInsShareRecentCell
 %hook DKInsShareContactCell
 - (void)layoutSubviews {
+    if (DKShareCellInInsGrid(self)) {
+        BOOL prevAnim = [UIView areAnimationsEnabled];
+        [UIView setAnimationsEnabled:NO];
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        DKShareRestoreInsContact(self);
+        %orig;
+        DKShareStyleInsContact(self);
+        [CATransaction commit];
+        [UIView setAnimationsEnabled:prevAnim];
+        return;
+    }
     DKShareRestoreInsContact(self);
     %orig;
-    DKShareStyleInsContact(self);
 }
 - (void)prepareForReuse {
     DKShareRestoreInsContact(self);

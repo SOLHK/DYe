@@ -462,6 +462,115 @@ static inline DKInsScrollNavDecision DKInsPanNavStep(DKInsPanNavState *state,
     return out;
 }
 
+/* === 2c. Instagram 顶栏严格翻页级显隐裁决（微上拉/微下提绝不显示，仅下滑回上一条视频才纵向显示） === */
+
+typedef struct {
+    int active;
+    int committedEvent;        // 本次拖拽已触发的显隐事件
+    double startOffsetY;       // 本次触摸起手时列表所在的基准页 contentOffset.y
+    double pageHeight;         // 视频分页高度（pt，例如 956pt）
+    double lastValidVelY;      // 松手前最近一次有效手指纵向速度（pt/s，上滑 < 0，下滑 > 0）
+} DKInsFeedPagingNavState;
+
+static inline void DKInsFeedPagingNavReset(DKInsFeedPagingNavState *state) {
+    if (!state) return;
+    state->active = 0;
+    state->committedEvent = DKInsScrollNavEventNone;
+    state->startOffsetY = 0.0;
+    state->pageHeight = 0.0;
+    state->lastValidVelY = 0.0;
+}
+
+static inline void DKInsFeedPagingNavBegin(DKInsFeedPagingNavState *state,
+                                           double contentOffsetY,
+                                           double pageHeight) {
+    if (!state) return;
+    double h = (isfinite(pageHeight) && pageHeight > 180.0) ? pageHeight : 844.0;
+    double y = isfinite(contentOffsetY) ? fmax(0.0, contentOffsetY) : 0.0;
+    // 吸附到当前所在视频页基准偏移，防止前一次微回弹残差干扰翻页判定。
+    double snappedPageY = floor((y + h * 0.5) / h) * h;
+    state->active = 1;
+    state->committedEvent = DKInsScrollNavEventNone;
+    state->startOffsetY = snappedPageY;
+    state->pageHeight = h;
+    state->lastValidVelY = 0.0;
+}
+
+// 纵向显隐严格规则：
+// 1. 向上滑浏览下一条视频（dy < 0）：正常平滑收起顶栏；
+// 2. 在当前视频微微上拉或微微下提（无论 10pt..180pt 慢拉回弹还是在首条视频下拉刷新微提）：严禁弹出顶栏！
+// 3. 只有真正下滑翻回上一条视频（存在上一页 startOffsetY >= 0.5*pageHeight，且下拉跨越 >= 44% 页高，
+//    或松手触发分页回翻轻扫 dy >= 38pt 且有效下滑速度 >= 460pt/s / 实际偏移已回跨 >= 36% 页高）才纵向恢复顶栏！
+//    （在当前视频原地唤醒顶栏由左右横拉 / 左右微横拉专属负责。）
+static inline DKInsScrollNavDecision DKInsFeedPagingNavStep(DKInsFeedPagingNavState *state,
+                                                            int currentHidden,
+                                                            double translationX,
+                                                            double translationY,
+                                                            double velocityY,
+                                                            double contentOffsetY,
+                                                            int ended) {
+    DKInsScrollNavDecision out = { DKInsScrollNavEventNone, currentHidden ? 1 : 0, 15.0 };
+    if (!state || !isfinite(translationX) || !isfinite(translationY)) return out;
+    if (!state->active) {
+        DKInsFeedPagingNavBegin(state, contentOffsetY, 844.0);
+    }
+
+    double dx = translationX;
+    double dy = translationY;
+    double vel = isfinite(velocityY) ? velocityY : 0.0;
+    double offsetY = isfinite(contentOffsetY) ? contentOffsetY : state->startOffsetY;
+    double pageH = (state->pageHeight > 180.0) ? state->pageHeight : 844.0;
+
+    if (fabs(vel) > 15.0) {
+        state->lastValidVelY = vel;
+    }
+    double effectiveVel = (fabs(vel) > 15.0) ? vel : state->lastValidVelY;
+
+    double absDx = fabs(dx);
+    double absDy = fabs(dy);
+    if (absDx > 10.0 && absDy < absDx * 0.95) {
+        return out;
+    }
+
+    double speedEnergy = DKSiriaiSmoothstep(220.0, 1150.0, fabs(effectiveVel));
+    double adaptiveOmega = 14.2 + 5.8 * speedEnergy;
+
+    // 向上滑切下一条视频 → 隐藏顶栏
+    if (!currentHidden && state->committedEvent != DKInsScrollNavEventHide
+        && dy < 0.0 && absDy >= absDx * 1.05) {
+        double projected = (-dy) + (ended && effectiveVel < 0.0 ? (-effectiveVel) * 0.055 : 0.0);
+        int dragHide = ((-dy) >= 26.0);
+        int flickHide = ((-dy) >= 10.0 && effectiveVel <= -380.0);
+        int endHide = (ended && (-dy) >= 8.0 && projected >= 26.0 && effectiveVel <= 40.0);
+        if ((dragHide || flickHide || endHide) && (offsetY > DKInsNavTopBoundaryY || (-dy) >= 28.0)) {
+            state->committedEvent = DKInsScrollNavEventHide;
+            out.event = DKInsScrollNavEventHide;
+            out.targetHidden = 1;
+            out.springOmega = adaptiveOmega;
+            return out;
+        }
+    }
+
+    // 向下滑回上一条视频 → 仅在真实触发“回上一页”时显示顶栏，微微上拉/微微下提一律保持隐藏！
+    int hasPreviousVideo = (state->startOffsetY >= pageH * 0.45);
+    if (currentHidden && hasPreviousVideo && state->committedEvent != DKInsScrollNavEventShow) {
+        double pageBackScroll = state->startOffsetY - offsetY;
+        int draggedAcrossHalfPage = (dy >= pageH * 0.44 || pageBackScroll >= pageH * 0.40) && effectiveVel >= -60.0;
+        int endedPageBackCommit = ended && dy >= 36.0 && absDy >= absDx * 1.10
+            && (pageBackScroll >= pageH * 0.34
+                || (effectiveVel >= 420.0 && (dy + effectiveVel * 0.18) >= 145.0));
+        if (draggedAcrossHalfPage || endedPageBackCommit) {
+            state->committedEvent = DKInsScrollNavEventShow;
+            out.event = DKInsScrollNavEventShow;
+            out.targetHidden = 0;
+            out.springOmega = adaptiveOmega;
+            return out;
+        }
+    }
+
+    return out;
+}
+
 /* === 3. Instagram 顶栏显隐姿态解算 === */
 
 typedef struct {

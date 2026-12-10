@@ -48,6 +48,12 @@ static NSString *const DKKeyMediaSaveVideoCodec   = @"DYKillerMediaSaveVideoCode
 // 评论区回复底栏（单选，整数）：0 显示 / 1 隐藏（原位置可点击回复）/ 2 移除（点击交给列表）；后两档列表均铺满。
 static NSString *const DKKeyCommentReplyBottomBarMode = @"DYKillerCommentReplyBottomBarMode";
 static NSString *const DKKeyCommentAIParseMode = @"DYKillerCommentAIParseMode";
+// 评论区 AI 解析独立总开关（正向存值，默认关闭=保留原样；开启关闭 AI 解析后同步隐藏「评论 xxx | AI 解析」顶部分页栏，保留下方评论列表）。
+static NSString *const DKKeyCommentDisableAIParse = @"DYKillerCommentDisableAIParse";
+// 评论区顶部「去汽水听」独立关闭开关（正向存值，默认关闭=保留原样；开启后直接移除并收拢顶部「去汽水听」栏位）。
+static NSString *const DKKeyCommentDisableLunaAnchor = @"DYKillerCommentDisableLunaAnchor";
+// 评论区顶部「xxx条评论」计数标题栏独立关闭开关（正向存值，默认关闭=保留原样；开启后隐藏并收拢单行评论数标题，自动采用 INS 顶部白条留白排版）。
+static NSString *const DKKeyCommentDisableCountHeader = @"DYKillerCommentDisableCountHeader";
 static NSString *const DKKeyCommentSearchAnchorMode = @"DYKillerCommentSearchAnchorMode";
 static NSString *const DKKeyCommentLunaAnchorMode = @"DYKillerCommentLunaAnchorMode";
 static NSString *const DKKeyCommentLocationMode = @"DYKillerCommentLocationMode";
@@ -120,6 +126,8 @@ static NSString *const DKKeyPadHideSpeed    = @"DYKillerPadHideSpeed";
 static NSString *const DKKeyGlassTabBarCollapse = @"DYKillerGlassTabBarCollapse";
 static NSString *const DKKeyGlassTabBarCollapseHideDot = @"DYKillerGlassTabBarCollapseHideDot";
 static NSString *const DKKeySiriaiHideLine = @"DYKillerGlassTabBarSiriaiHideLine";
+// TikTok / SiriAI 动态交互动画速率跟随手指滑动速度与幅度（正向存值，默认关闭）。
+static NSString *const DKKeyDockVelocityAdaptiveSpeed = @"DYKillerDockVelocityAdaptiveSpeed";
 // 悬浮玻璃底栏尺寸（百分比，100 为抖音默认效果）：胶囊等比缩放、胶囊长度、拍摄圆键直径，三者都以底边为锚。
 // 常规范围见 DKAdjustRange.m，开启「扩展所有缩放与位移」后放宽。
 static NSString *const DKKeyGlassTabBarCapsuleHeight = @"DYKillerGlassTabBarCapsuleHeight";
@@ -434,6 +442,8 @@ static NSString *const DKKeyChatInputGlassClear         = @"DYKillerChatInputGla
 // 图文详情页液态玻璃的材质单选（DKMakeGlassChoice）：总开关 + 清透档两个 BOOL，清透档关即系统 Regular。
 static NSString *const DKKeyNoteDetailGlass      = @"DYKillerNoteDetailGlass";
 static NSString *const DKKeyNoteDetailGlassClear = @"DYKillerNoteDetailGlassClear";
+// 搜索页左上角返回键 (<) 与顶部搜索框胶囊外观（单选，整数）：0 原生 / 1 液态玻璃 / 2 模糊玻璃（默认 0）。
+static NSString *const DKKeySearchBarGlassStyle = @"DYKillerSearchBarGlassStyle";
 // 听抖音页液态玻璃
 static NSString *const DKKeyListenFeedGlass      = @"DYKillerListenFeedGlass";
 static NSString *const DKKeyListenFeedGlassClear = @"DYKillerListenFeedGlassClear";
@@ -602,6 +612,14 @@ static NSString *const DKKeyInsHomeTabTarget         = @"DYKillerInsHomeTabTarge
 static NSString *const DKKeyInsHomeFeedImageOnly     = @"DYKillerInsHomeFeedImageOnly";
 // 2.0.7：Instagram风个人主页隐藏头像左上角「打造你的专属空间…」便签气泡（正向存值，默认关闭）。
 static NSString *const DKKeyInsProfileHideNoteBubble = @"DYKillerInsProfileHideNoteBubble";
+// Instagram风个人主页点击名字「公开资料」弹窗外观（单选，整数）：0 原生 / 1 液态玻璃 / 2 模糊玻璃（默认 0）。
+static NSString *const DKKeyInsProfileInfoPopoverStyle = @"DYKillerInsProfileInfoPopoverStyle";
+// Instagram风消息页隐藏右上角新建消息按钮（正向存值，默认关闭）。
+static NSString *const DKKeyInsMessagesHideCompose     = @"DYKillerInsMessagesHideCompose";
+// Instagram风个人主页隐藏头像旁重复名字（正向存值，默认关闭）。
+static NSString *const DKKeyInsProfileHideHeaderName   = @"DYKillerInsProfileHideHeaderName";
+// Instagram风个人主页隐藏关注/发消息右侧推荐加好友按钮 (+👤)（正向存值，默认关闭）。
+static NSString *const DKKeyInsProfileHideAddFriendBtn = @"DYKillerInsProfileHideAddFriendBtn";
 static NSString *const DKKeyInsMessagesUI            = @"DYKillerInsDisableMessagesUI";
 static NSString *const DKKeyInsProfileUI             = @"DYKillerInsDisableProfileUI";
 static NSString *const DKKeyInsLikeAnimation         = @"DYKillerInsDisableLikeAnimation";

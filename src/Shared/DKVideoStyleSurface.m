@@ -193,19 +193,18 @@ UIColor *DKVideoPinkMistSelectedTintColor(BOOL lightBackdrop) {
     _topBevelLayer.locations = @[ @0.0, @0.45, @1.0 ];
     [_clipLayer addSublayer:_topBevelLayer];
 
-    // 4. 外缘无遮罩粉银折光细边（基础珍珠银全周描边 + 左上樱粉弧段高亮，零离屏 mask 合成）
+    // 4. 外缘极柔珍珠雾光微边：去除原先 0.85pt 半截高饱和粉线（避免右侧突兀断线），仅保留 0.5pt 柔和雾感内融微边
     _rimSilverLayer = [CAShapeLayer layer];
     _rimSilverLayer.fillColor = NULL;
-    _rimSilverLayer.lineWidth = 0.75;
+    _rimSilverLayer.lineWidth = 0.5;
     _rimSilverLayer.contentsScale = UIScreen.mainScreen.scale;
     [self addSublayer:_rimSilverLayer];
 
     _rimPinkArcLayer = [CAShapeLayer layer];
     _rimPinkArcLayer.fillColor = NULL;
-    _rimPinkArcLayer.lineWidth = 0.85;
-    _rimPinkArcLayer.lineCap = kCALineCapRound;
-    _rimPinkArcLayer.strokeStart = 0.0;
-    _rimPinkArcLayer.strokeEnd = 0.42;
+    _rimPinkArcLayer.lineWidth = 0.5;
+    _rimPinkArcLayer.hidden = YES;
+    _rimPinkArcLayer.opacity = 0.0f;
     _rimPinkArcLayer.contentsScale = UIScreen.mainScreen.scale;
     [self addSublayer:_rimPinkArcLayer];
 }
@@ -238,8 +237,8 @@ UIColor *DKVideoPinkMistSelectedTintColor(BOOL lightBackdrop) {
             (__bridge id)[UIColor colorWithRed:245.0 / 255.0 green:242.0 / 255.0 blue:246.0 / 255.0 alpha:0.00].CGColor,
             (__bridge id)[UIColor colorWithRed:248.0 / 255.0 green:246.0 / 255.0 blue:252.0 / 255.0 alpha:0.10].CGColor,
         ];
-        _rimSilverLayer.strokeColor = [UIColor colorWithRed:218.0 / 255.0 green:214.0 / 255.0 blue:224.0 / 255.0 alpha:0.50].CGColor;
-        _rimPinkArcLayer.strokeColor = [UIColor colorWithRed:228.0 / 255.0 green:158.0 / 255.0 blue:178.0 / 255.0 alpha:0.78].CGColor;
+        _rimSilverLayer.strokeColor = [UIColor colorWithRed:236.0 / 255.0 green:218.0 / 255.0 blue:226.0 / 255.0 alpha:0.26].CGColor;
+        _rimPinkArcLayer.strokeColor = UIColor.clearColor.CGColor;
     } else {
         // 深色视频画面上的透明粉雾玻璃：高通透液态玻璃折射叠加视频同款左上角樱粉柔光与淡淡珍珠粉雾
         _baseMistLayer.backgroundColor = [UIColor colorWithRed:242.0 / 255.0
@@ -258,8 +257,8 @@ UIColor *DKVideoPinkMistSelectedTintColor(BOOL lightBackdrop) {
             (__bridge id)[UIColor colorWithRed:242.0 / 255.0 green:238.0 / 255.0 blue:246.0 / 255.0 alpha:0.00].CGColor,
             (__bridge id)[UIColor colorWithRed:240.0 / 255.0 green:238.0 / 255.0 blue:248.0 / 255.0 alpha:0.09].CGColor,
         ];
-        _rimSilverLayer.strokeColor = [UIColor colorWithRed:242.0 / 255.0 green:240.0 / 255.0 blue:248.0 / 255.0 alpha:0.40].CGColor;
-        _rimPinkArcLayer.strokeColor = [UIColor colorWithRed:252.0 / 255.0 green:184.0 / 255.0 blue:204.0 / 255.0 alpha:0.80].CGColor;
+        _rimSilverLayer.strokeColor = [UIColor colorWithRed:246.0 / 255.0 green:224.0 / 255.0 blue:234.0 / 255.0 alpha:0.18].CGColor;
+        _rimPinkArcLayer.strokeColor = UIColor.clearColor.CGColor;
     }
     [CATransaction commit];
 }
@@ -360,19 +359,18 @@ UIColor *DKVideoPinkMistSelectedTintColor(BOOL lightBackdrop) {
     _topBevelLayer = [CAGradientLayer layer];
     [_clipLayer addSublayer:_topBevelLayer];
 
-    // 4. 外缘无遮罩粉银液态折光描边（零离屏 mask 合成）
+    // 4. 外缘极细柔雾光泽：彻底取消原先绕到右侧突兀截断的亮粉色硬边线，与系统液态透镜高光自然融合
     _rimSilverLayer = [CAShapeLayer layer];
     _rimSilverLayer.fillColor = NULL;
-    _rimSilverLayer.lineWidth = 0.75;
+    _rimSilverLayer.lineWidth = 0.5;
     _rimSilverLayer.contentsScale = UIScreen.mainScreen.scale;
     [self addSublayer:_rimSilverLayer];
 
     _rimPinkArcLayer = [CAShapeLayer layer];
     _rimPinkArcLayer.fillColor = NULL;
-    _rimPinkArcLayer.lineWidth = 0.85;
-    _rimPinkArcLayer.lineCap = kCALineCapRound;
-    _rimPinkArcLayer.strokeStart = 0.0;
-    _rimPinkArcLayer.strokeEnd = 0.42;
+    _rimPinkArcLayer.lineWidth = 0.5;
+    _rimPinkArcLayer.hidden = YES;
+    _rimPinkArcLayer.opacity = 0.0f;
     _rimPinkArcLayer.contentsScale = UIScreen.mainScreen.scale;
     [self addSublayer:_rimPinkArcLayer];
 }
@@ -418,8 +416,8 @@ UIColor *DKVideoPinkMistSelectedTintColor(BOOL lightBackdrop) {
             (__bridge id)[UIColor colorWithRed:178.0 / 255.0 green:138.0 / 255.0 blue:150.0 / 255.0 alpha:0.09].CGColor,
             (__bridge id)[UIColor colorWithRed:234.0 / 255.0 green:233.0 / 255.0 blue:238.0 / 255.0 alpha:0.00].CGColor,
         ];
-        _rimSilverLayer.strokeColor = [UIColor colorWithRed:218.0 / 255.0 green:214.0 / 255.0 blue:224.0 / 255.0 alpha:0.54].CGColor;
-        _rimPinkArcLayer.strokeColor = [UIColor colorWithRed:228.0 / 255.0 green:158.0 / 255.0 blue:178.0 / 255.0 alpha:0.82].CGColor;
+        _rimSilverLayer.strokeColor = [UIColor colorWithRed:234.0 / 255.0 green:214.0 / 255.0 blue:224.0 / 255.0 alpha:0.24].CGColor;
+        _rimPinkArcLayer.strokeColor = UIColor.clearColor.CGColor;
     } else {
         // 深色玻璃底上的同款樱粉微光胶囊（顶栏与底栏 1:1 共用）：
         // 去掉左上角白斑过曝，呈现清透樱粉晕染 → 右侧通透珍珠玻璃 + 3D 液态折光细边。
@@ -428,10 +426,10 @@ UIColor *DKVideoPinkMistSelectedTintColor(BOOL lightBackdrop) {
                                                           blue:244.0 / 255.0
                                                          alpha:0.16].CGColor;
         _pinkGlowLayer.colors = @[
-            (__bridge id)[UIColor colorWithRed:246.0 / 255.0 green:150.0 / 255.0 blue:178.0 / 255.0 alpha:0.56].CGColor,
-            (__bridge id)[UIColor colorWithRed:242.0 / 255.0 green:168.0 / 255.0 blue:190.0 / 255.0 alpha:0.36].CGColor,
-            (__bridge id)[UIColor colorWithRed:238.0 / 255.0 green:196.0 / 255.0 blue:210.0 / 255.0 alpha:0.15].CGColor,
-            (__bridge id)[UIColor colorWithRed:236.0 / 255.0 green:224.0 / 255.0 blue:232.0 / 255.0 alpha:0.04].CGColor,
+            (__bridge id)[UIColor colorWithRed:244.0 / 255.0 green:160.0 / 255.0 blue:186.0 / 255.0 alpha:0.44].CGColor,
+            (__bridge id)[UIColor colorWithRed:241.0 / 255.0 green:178.0 / 255.0 blue:198.0 / 255.0 alpha:0.26].CGColor,
+            (__bridge id)[UIColor colorWithRed:238.0 / 255.0 green:202.0 / 255.0 blue:214.0 / 255.0 alpha:0.11].CGColor,
+            (__bridge id)[UIColor colorWithRed:236.0 / 255.0 green:226.0 / 255.0 blue:233.0 / 255.0 alpha:0.03].CGColor,
             (__bridge id)[UIColor colorWithRed:240.0 / 255.0 green:236.0 / 255.0 blue:244.0 / 255.0 alpha:0.00].CGColor,
         ];
         _topBevelLayer.startPoint = CGPointMake(0.0, 0.0);
@@ -442,8 +440,8 @@ UIColor *DKVideoPinkMistSelectedTintColor(BOOL lightBackdrop) {
             (__bridge id)[UIColor colorWithRed:245.0 / 255.0 green:242.0 / 255.0 blue:248.0 / 255.0 alpha:0.00].CGColor,
             (__bridge id)[UIColor colorWithRed:238.0 / 255.0 green:236.0 / 255.0 blue:246.0 / 255.0 alpha:0.10].CGColor,
         ];
-        _rimSilverLayer.strokeColor = [UIColor colorWithRed:242.0 / 255.0 green:240.0 / 255.0 blue:248.0 / 255.0 alpha:0.44].CGColor;
-        _rimPinkArcLayer.strokeColor = [UIColor colorWithRed:252.0 / 255.0 green:184.0 / 255.0 blue:204.0 / 255.0 alpha:0.86].CGColor;
+        _rimSilverLayer.strokeColor = [UIColor colorWithRed:246.0 / 255.0 green:222.0 / 255.0 blue:232.0 / 255.0 alpha:0.15].CGColor;
+        _rimPinkArcLayer.strokeColor = UIColor.clearColor.CGColor;
     }
     [CATransaction commit];
 }

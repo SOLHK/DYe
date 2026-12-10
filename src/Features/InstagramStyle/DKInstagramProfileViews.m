@@ -22,6 +22,20 @@ static BOOL DKInsProfileHidesNoteBubble(void) {
     return [[NSUserDefaults standardUserDefaults] boolForKey:@"DYKillerInsProfileHideNoteBubble"];
 }
 
+static BOOL DKInsProfileHidesHeaderName(void) {
+    return [[NSUserDefaults standardUserDefaults] boolForKey:@"DYKillerInsProfileHideHeaderName"];
+}
+
+static BOOL DKInsProfileHidesAddFriendButton(void) {
+    return [[NSUserDefaults standardUserDefaults] boolForKey:@"DYKillerInsProfileHideAddFriendBtn"];
+}
+
+// 0 = 原生（实色卡片），1 = 液态玻璃（清透折射 UIGlassEffectStyleClear），2 = 模糊玻璃（UIGlassEffectStyleRegular / 毛玻璃）。
+static NSInteger DKInsProfileInfoPopoverStyle(void) {
+    NSInteger val = [[NSUserDefaults standardUserDefaults] integerForKey:@"DYKillerInsProfileInfoPopoverStyle"];
+    return (val >= 1 && val <= 2) ? val : 0;
+}
+
 @implementation DKInsProfileSnapshot
 @end
 
@@ -192,9 +206,14 @@ static UIImage *DKInsProfAddPersonIcon(void) {
 @implementation DKInstagramProfileInfoBackground {
     CGFloat _profileArrowOffset;
     UIPopoverArrowDirection _profileArrowDirection;
+    UIVisualEffectView *_glassEffectView;
+    CAShapeLayer *_glassRimLayer;
+    NSInteger _appliedGlassMode;
+    BOOL _appliedDark;
 }
 
 + (Class)layerClass { return CAShapeLayer.class; }
++ (BOOL)wantsDefaultContentAppearance { return NO; }
 + (CGFloat)arrowBase { return 27.0; }
 + (CGFloat)arrowHeight { return 8.0; }
 + (UIEdgeInsets)contentViewInsets { return UIEdgeInsetsMake(4.0, 4.0, 4.0, 4.0); }
@@ -216,6 +235,77 @@ static UIImage *DKInsProfAddPersonIcon(void) {
     if ([self.traitCollection hasDifferentColorAppearanceComparedToTraitCollection:previous]) [self setNeedsLayout];
 }
 
+- (void)configureGlassCardInFrame:(CGRect)frame radius:(CGFloat)radius style:(NSInteger)styleMode dark:(BOOL)dark {
+    if (!_glassEffectView) {
+        _glassEffectView = [[UIVisualEffectView alloc] initWithEffect:nil];
+        _glassEffectView.userInteractionEnabled = NO;
+        _appliedGlassMode = -1;
+        [self addSubview:_glassEffectView];
+    }
+    if (!_glassRimLayer) {
+        _glassRimLayer = [CAShapeLayer layer];
+        _glassRimLayer.fillColor = UIColor.clearColor.CGColor;
+        _glassRimLayer.lineWidth = 0.75;
+        [self.layer addSublayer:_glassRimLayer];
+    }
+    _glassEffectView.hidden = NO;
+    _glassRimLayer.hidden = NO;
+    _glassEffectView.frame = frame;
+
+    BOOL hasNativeLiquidGlass = NO;
+    if (@available(iOS 26.0, *)) {
+        hasNativeLiquidGlass = (NSClassFromString(@"UIGlassEffect") != nil);
+    }
+
+    if (_appliedGlassMode != styleMode || _appliedDark != dark || !_glassEffectView.effect) {
+        _appliedGlassMode = styleMode;
+        _appliedDark = dark;
+        if (@available(iOS 26.0, *)) {
+            if (hasNativeLiquidGlass) {
+                BOOL isClearLiquid = (styleMode == 1);
+                UIGlassEffect *glass = [UIGlassEffect effectWithStyle:isClearLiquid
+                    ? UIGlassEffectStyleClear : UIGlassEffectStyleRegular];
+                if (isClearLiquid) {
+                    glass.tintColor = [UIColor colorWithWhite:(dark ? 0.05 : 1.0) alpha:(dark ? 0.22 : 0.16)];
+                    _glassEffectView.overrideUserInterfaceStyle = UIUserInterfaceStyleUnspecified;
+                } else {
+                    glass.tintColor = nil;
+                    _glassEffectView.overrideUserInterfaceStyle = dark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
+                }
+                glass.interactive = YES;
+                _glassEffectView.effect = glass;
+            }
+        }
+        if (!hasNativeLiquidGlass) {
+            UIBlurEffectStyle blurStyle = (styleMode == 1)
+                ? (dark ? UIBlurEffectStyleSystemUltraThinMaterialDark : UIBlurEffectStyleSystemUltraThinMaterialLight)
+                : (dark ? UIBlurEffectStyleSystemChromeMaterialDark : UIBlurEffectStyleSystemChromeMaterialLight);
+            _glassEffectView.effect = [UIBlurEffect effectWithStyle:blurStyle];
+            _glassEffectView.overrideUserInterfaceStyle = dark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
+        }
+    }
+
+    if (@available(iOS 26.0, *)) {
+        if (hasNativeLiquidGlass) {
+            _glassEffectView.cornerConfiguration =
+                [UICornerConfiguration configurationWithRadius:[UICornerRadius fixedRadius:radius]];
+        } else {
+            _glassEffectView.layer.cornerRadius = radius;
+            _glassEffectView.layer.masksToBounds = YES;
+        }
+    } else {
+        _glassEffectView.layer.cornerRadius = radius;
+        _glassEffectView.layer.masksToBounds = YES;
+    }
+
+    _glassRimLayer.frame = self.bounds;
+    _glassRimLayer.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(frame, 0.375, 0.375)
+                                                     cornerRadius:radius].CGPath;
+    CGFloat rimAlpha = (styleMode == 1) ? (dark ? 0.26 : 0.34) : (dark ? 0.18 : 0.14);
+    _glassRimLayer.strokeColor = [UIColor colorWithWhite:(dark ? 1.0 : (styleMode == 1 ? 1.0 : 0.0))
+                                                   alpha:rimAlpha].CGColor;
+}
+
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGRect frame = CGRectInset(self.bounds, 1.0, 1.0);
@@ -230,6 +320,24 @@ static UIImage *DKInsProfAddPersonIcon(void) {
     CGFloat left = CGRectGetMinX(frame), right = CGRectGetMaxX(frame);
     CGFloat top = CGRectGetMinY(frame), bottom = CGRectGetMaxY(frame);
     CGFloat radius = MIN(28.0, MIN(CGRectGetHeight(frame) * 0.5, CGRectGetWidth(frame) * 0.25));
+    BOOL dark = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+    NSInteger styleMode = DKInsProfileInfoPopoverStyle();
+    CAShapeLayer *shape = (CAShapeLayer *)self.layer;
+
+    if (styleMode == 1 || styleMode == 2) {
+        // 液态玻璃 / 模糊玻璃：严格清除父层 fill 与 shadowOpacity，防止破坏 iOS 26+ UIGlassEffect 实时背景折射采样。
+        shape.path = NULL;
+        shape.fillColor = UIColor.clearColor.CGColor;
+        shape.strokeColor = UIColor.clearColor.CGColor;
+        shape.shadowOpacity = 0.0f;
+        shape.shadowPath = NULL;
+        [self configureGlassCardInFrame:frame radius:radius style:styleMode dark:dark];
+        return;
+    }
+
+    if (_glassEffectView) _glassEffectView.hidden = YES;
+    if (_glassRimLayer) _glassRimLayer.hidden = YES;
+
     CGFloat curve = radius * 0.62;
     CGFloat arrowX = MIN(right - radius - halfBase,
                          MAX(left + radius + halfBase, CGRectGetMidX(frame) + self.arrowOffset));
@@ -271,8 +379,6 @@ static UIImage *DKInsProfAddPersonIcon(void) {
            controlPoint2:CGPointMake(left + radius - curve, top)];
     [path closePath];
 
-    BOOL dark = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
-    CAShapeLayer *shape = (CAShapeLayer *)self.layer;
     shape.path = path.CGPath;
     shape.fillColor = (dark ? DKInsDarkControlColor() : DKInsRGBColor(0xFBFBFC)).CGColor;
     shape.strokeColor = [UIColor colorWithWhite:(dark ? 1.0 : 0.0) alpha:(dark ? 0.20 : 0.14)].CGColor;
@@ -282,7 +388,7 @@ static UIImage *DKInsProfAddPersonIcon(void) {
     shape.shadowColor = UIColor.blackColor.CGColor;
     shape.shadowRadius = 11.0;
     shape.shadowOffset = CGSizeMake(0.0, 3.0);
-    shape.shadowOpacity = dark ? 0.32 : 0.14;
+    shape.shadowOpacity = dark ? 0.32f : 0.14f;
 }
 @end
 
@@ -727,6 +833,17 @@ void DKInstagramPresentProfileInfo(UIView *anchor, UIViewController *presenter, 
         _noteBubble.hidden = wantNoteHidden;
         [self setNeedsLayout];
     }
+    BOOL wantNameHidden = DKInsProfileHidesHeaderName();
+    if (_nameLabel.hidden != wantNameHidden) {
+        _nameLabel.hidden = wantNameHidden;
+        [self setNeedsLayout];
+    }
+    BOOL wantAccHidden = DKInsProfileHidesAddFriendButton();
+    if (_accessoryBtn.hidden != wantAccHidden) {
+        _accessoryBtn.hidden = wantAccHidden;
+        _accessoryBtn.userInteractionEnabled = !wantAccHidden;
+        [self setNeedsLayout];
+    }
 
     // 1:1 复刻图五：篇帖子 / 位粉丝 / 关注
     [_postStatBtn setAttributedTitle:[self statAttrWithNumber:DKInsFormatProfileStat(_snap.postCount) label:@"篇帖子" dark:dark]
@@ -824,10 +941,13 @@ void DKInstagramPresentProfileInfo(UIView *anchor, UIViewController *presenter, 
 
     CGFloat rightX = avX + avSize + 20.0;
     CGFloat rightW = MAX(140.0, w - rightX - 16.0);
+    BOOL hideName = DKInsProfileHidesHeaderName();
+    _nameLabel.hidden = hideName;
     _nameLabel.frame = CGRectMake(rightX, topPad + 2.0, rightW, 20.0);
 
     CGFloat colW = rightW / 3.0;
-    CGFloat statY = topPad + 28.0;
+    // 隐藏头像旁重复名字时，三列帖子/粉丝/关注数据自动相对头像垂直居中对齐，版式紧凑协调。
+    CGFloat statY = hideName ? (topPad + floor((avSize - 44.0) * 0.5)) : (topPad + 28.0);
     _postStatBtn.frame = CGRectMake(rightX, statY, colW, 44.0);
     _followerStatBtn.frame = CGRectMake(rightX + colW, statY, colW, 44.0);
     _followingStatBtn.frame = CGRectMake(rightX + colW * 2.0, statY, colW, 44.0);
@@ -844,11 +964,21 @@ void DKInstagramPresentProfileInfo(UIView *anchor, UIViewController *presenter, 
     }
 
     CGFloat gap = 6.0;
-    CGFloat accW = 34.0;
-    CGFloat btnW = (w - 32.0 - accW - gap * 2.0) * 0.5;
-    _primaryBtn.frame = CGRectMake(16.0, y, btnW, 33.0);
-    _secondaryBtn.frame = CGRectMake(CGRectGetMaxX(_primaryBtn.frame) + gap, y, btnW, 33.0);
-    _accessoryBtn.frame = CGRectMake(CGRectGetMaxX(_secondaryBtn.frame) + gap, y, accW, 33.0);
+    BOOL hideAcc = DKInsProfileHidesAddFriendButton();
+    _accessoryBtn.hidden = hideAcc;
+    _accessoryBtn.userInteractionEnabled = !hideAcc;
+    if (hideAcc) {
+        CGFloat btnW = (w - 32.0 - gap) * 0.5;
+        _primaryBtn.frame = CGRectMake(16.0, y, btnW, 33.0);
+        _secondaryBtn.frame = CGRectMake(CGRectGetMaxX(_primaryBtn.frame) + gap, y, btnW, 33.0);
+        _accessoryBtn.frame = CGRectZero;
+    } else {
+        CGFloat accW = 34.0;
+        CGFloat btnW = (w - 32.0 - accW - gap * 2.0) * 0.5;
+        _primaryBtn.frame = CGRectMake(16.0, y, btnW, 33.0);
+        _secondaryBtn.frame = CGRectMake(CGRectGetMaxX(_primaryBtn.frame) + gap, y, btnW, 33.0);
+        _accessoryBtn.frame = CGRectMake(CGRectGetMaxX(_secondaryBtn.frame) + gap, y, accW, 33.0);
+    }
 }
 
 - (UIView *)avatarAnchor { return _avatarBtn; }

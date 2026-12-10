@@ -353,6 +353,60 @@ static void test_dock_motion_horizontal_expand_integration(void) {
     }
 }
 
+static void test_round2_paging_nav_and_adaptive_speed(void) {
+    // 1. Slight vertical pull-up / pull-down on current video NEVER reveals hidden top bar
+    DKInsFeedPagingNavState pnav;
+    DKInsFeedPagingNavBegin(&pnav, 956.0, 956.0); // on Video 1
+    // Slight pull-down 24pt..140pt (slow tug, snaps back to Video 1) -> must stay hidden!
+    CHECK(DKInsFeedPagingNavStep(&pnav, 1, 0.0, 24.0, 120.0, 932.0, 0).event == DKInsScrollNavEventNone);
+    CHECK(DKInsFeedPagingNavStep(&pnav, 1, 0.0, 95.0, 180.0, 861.0, 0).event == DKInsScrollNavEventNone);
+    CHECK(DKInsFeedPagingNavStep(&pnav, 1, 0.0, 95.0, 80.0, 861.0, 1).event == DKInsScrollNavEventNone);
+    // Slight pull-up -35pt on current video -> must stay hidden!
+    DKInsFeedPagingNavBegin(&pnav, 956.0, 956.0);
+    CHECK(DKInsFeedPagingNavStep(&pnav, 1, 0.0, -35.0, -140.0, 991.0, 1).event == DKInsScrollNavEventNone);
+    // Actual downward swipe back to previous video (Video 1 -> Video 0) -> reveals!
+    DKInsFeedPagingNavBegin(&pnav, 956.0, 956.0);
+    CHECK(DKInsFeedPagingNavStep(&pnav, 1, 0.0, 62.0, 680.0, 894.0, 1).event == DKInsScrollNavEventShow);
+
+    // 2. SiriAI hidden short line NEVER flashes back on consecutive upward video swipes
+    CHECK(DKSiriaiShouldPreserveHiddenLine(1, 1, 1, DKSiriaiHiddenProgress) == 1);
+    CHECK(DKSiriaiDragShouldWakeHiddenLine(0.985) == 0);
+    CHECK(DKSiriaiDragShouldWakeHiddenLine(0.85) == 1);
+    double mat = DKSiriaiHiddenProgress;
+    for (int i = 0; i < 60; i++) {
+        mat = DKSiriaiMaterialStepScaled(mat, 0.992, 0.994, 0.995, 1, 0, 1.0 / 120.0, 1.0);
+        CHECK(fabs(mat - DKSiriaiHiddenProgress) < 1e-6);
+    }
+
+    // 3. Velocity-adaptive animation speed (TikTok & SiriAI): fast swipe settles significantly faster than slow drag
+    for (int siriai = 0; siriai <= 1; siriai++) {
+        DKDockMotion slowM, fastM;
+        DKDockMotionReset(&slowM, siriai, 1.0);
+        DKDockMotionSetVelocityAdaptive(&slowM, 1);
+        DKDockMotionBegin(&slowM, 1.0, 0.0, 0.5);
+        DKDockMotionInput(&slowM, 0.88, 9.0, 95.0, 0.5, 1.00);
+        DKDockMotionInput(&slowM, 0.84, 12.0, 95.0, 0.5, 1.03);
+        DKDockMotionRelease(&slowM, 0.0, 95.0, 0);
+
+        DKDockMotionReset(&fastM, siriai, 1.0);
+        DKDockMotionSetVelocityAdaptive(&fastM, 1);
+        DKDockMotionBegin(&fastM, 1.0, 0.0, 0.5);
+        DKDockMotionInput(&fastM, 0.72, 24.0, 1350.0, 0.5, 1.00);
+        DKDockMotionInput(&fastM, 0.50, 48.0, 1450.0, 0.5, 1.016);
+        DKDockMotionRelease(&fastM, 0.0, 1450.0, 0);
+
+        int slowFramesTo80 = 0, fastFramesTo80 = 0;
+        for (int f = 1; f <= 240; f++) {
+            DKDockFrame sf = DKDockMotionStepTimed(&slowM, 1.0 / 120.0, 1.03 + f / 120.0);
+            if (slowFramesTo80 == 0 && sf.progress <= 0.20) slowFramesTo80 = f;
+            DKDockFrame ff = DKDockMotionStepTimed(&fastM, 1.0 / 120.0, 1.016 + f / 120.0);
+            if (fastFramesTo80 == 0 && ff.progress <= 0.20) fastFramesTo80 = f;
+        }
+        CHECK(fastFramesTo80 > 0 && slowFramesTo80 > 0);
+        CHECK(fastFramesTo80 * 2 < slowFramesTo80);
+    }
+}
+
 int main(void) {
     test_micro_horizontal_drag_both_directions();
     test_full_horizontal_drag_monotonic_target();
@@ -363,6 +417,7 @@ int main(void) {
     test_instagram_pan_nav_gesture_reliability();
     test_instagram_count_formatting();
     test_dock_motion_horizontal_expand_integration();
+    test_round2_paging_nav_and_adaptive_speed();
     printf("PASS instagram_and_horizontal_wake_test (%u checks)\n", gChecks);
     return 0;
 }

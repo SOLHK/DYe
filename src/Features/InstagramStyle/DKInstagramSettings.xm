@@ -9,6 +9,7 @@
 #import "DKInstagramStyle.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
+#import "DKTopBarEntrance.h"
 #import "DKUtils.h"
 
 static AWESettingItemModel *DKInsSubSwitch(NSString *key, NSString *title, NSString *info) {
@@ -49,8 +50,12 @@ static AWESettingItemModel *DKInsSubSwitch(NSString *key, NSString *title, NSStr
     });
 
     DKSettingsRegister(DKKeyInsTopBarAutoHide, ^AWESettingItemModel *{
-        return DKInsSubSwitch(DKKeyInsTopBarAutoHide, @"顶栏方向识别显隐与横拉唤醒",
-            @"向上滑动浏览下一个视频时顶栏平滑上滑淡出；向下滑动回看或回到列表顶部时平滑滑入恢复；左右横拉 / 微横拉同样唤醒顶栏与最小化的 TikTok / SiriAI 底栏。");
+        AWESettingItemModel *item = DKInsSubSwitch(DKKeyInsTopBarAutoHide, @"顶栏方向识别显隐与横拉唤醒",
+            @"向上滑动浏览下一个视频时顶栏平滑上滑淡出；微微上拉或下提不误显，仅下滑翻回上一条视频或在本视频左右横拉 / 微横拉时平滑唤醒。");
+        return DKSettingsOnChange(item, ^{
+            DKInstagramStyleRefresh();
+            DKTopBarEntranceRefresh();
+        });
     });
 
     DKSettingsRegister(DKKeyInsVideoFullscreen, ^AWESettingItemModel *{
@@ -200,9 +205,47 @@ static AWESettingItemModel *DKInsSubSwitch(NSString *key, NSString *title, NSStr
         return item;
     });
 
+    DKSettingsRegister(DKKeyInsProfileHideHeaderName, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyInsProfileHideHeaderName, @"隐藏主页头像旁名字",
+            @"隐藏 Instagram 风格主页头像右侧上方的昵称（顶部导航栏已展示名字），三列作品/粉丝/关注数据自动相对头像垂直居中。");
+        DKSettingsOnChange(item, ^{
+            DKInstagramProfileRefresh();
+        });
+        return item;
+    });
+
+    DKSettingsRegister(DKKeyInsProfileHideAddFriendBtn, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyInsProfileHideAddFriendBtn, @"隐藏主页右侧加好友按钮",
+            @"隐藏 Instagram 风格主页「关注 / 发消息」右侧的方形推荐加好友按钮，双主按钮自动等宽铺满。");
+        DKSettingsOnChange(item, ^{
+            DKInstagramProfileRefresh();
+        });
+        return item;
+    });
+
+    DKSettingsRegister(DKKeyInsProfileInfoPopoverStyle, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeChoice(DKKeyInsProfileInfoPopoverStyle, @"主页名字资料弹窗样式",
+                                                 @[ @"原生", @"液态玻璃", @"模糊玻璃" ]);
+        DKSettingsOnChange(item, ^{
+            DKInstagramProfileRefresh();
+        });
+        return DKSettingsWithInfo(item,
+            @"自定义主页点击顶部名字弹出的「公开资料」卡片外观：「原生」为实色圆角气泡卡片；"
+            @"「液态玻璃」为 iOS 26+ 清透折射液态玻璃；「模糊玻璃」为柔和磨砂毛玻璃，无需重启点击即生效。");
+    });
+
     DKSettingsRegister(DKKeyInsMessagesUI, ^AWESettingItemModel *{
         return DKInsSubSwitch(DKKeyInsMessagesUI, @"Instagram 消息页风格（第三栏）",
             @"在开启 Instagram风 时，将消息页改造为 Instagram Direct 风格（顶部渐进模糊、用户名下拉标题、圆角搜索胶囊、好友动态便签与极简会话列表），关闭后即时还原原生界面。");
+    });
+
+    DKSettingsRegister(DKKeyInsMessagesHideCompose, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyInsMessagesHideCompose, @"隐藏消息页右上角新建按钮",
+            @"在 Instagram 消息页风格下隐藏顶栏右上角的新建会话/发起聊天按钮，无需重启即时生效。");
+        DKSettingsOnChange(item, ^{
+            DKInstagramMessagesRefreshAppearance();
+        });
+        return item;
     });
 
     DKSettingsRegister(DKKeyInsProfileUI, ^AWESettingItemModel *{

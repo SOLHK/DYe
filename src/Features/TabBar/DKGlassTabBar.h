@@ -59,6 +59,8 @@ BOOL DKGlassTabBarFeedIsCovered(UIViewController *page);
 /// TikTok / SiriAI 当前形变轮廓（含拍摄键）的窗口坐标；不属于当前页面时为 CGRectNull。
 /// SiriAI 白线及拍摄键淡出沿用同一帧形变几何，透明度不参与锚点计算。
 CGRect DKGlassTabBarFeedDockFrame(UIViewController *page);
+/// 当前窗口纯宏观 Dock 轮廓顶边（不含 Q 弹微交互），供作者卡兜底锚定与直播预览标题同步使用。
+CGFloat DKGlassTabBarCurrentMacroDockTopInWindow(UIWindow *window);
 /// 尝试开始视频流跟手拖动；底栏尚未就绪时返回 NO。若接手正在播放的动效，*caughtMotion 置 YES。
 BOOL DKGlassTabBarBeginFeedDrag(CGPoint originInWindow, BOOL *caughtMotion);
 void DKGlassTabBarUpdateFeedDragMotion(CGFloat target, CGFloat translationY, CGFloat velocityY,

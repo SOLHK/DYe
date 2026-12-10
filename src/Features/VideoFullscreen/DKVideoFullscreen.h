@@ -79,6 +79,9 @@ NSString *DKRichContentCenterStats(void);
 /// 参数是 AWELivePreStream4LayerContainerView，返回多行文本。供探针核对。
 NSString *DKLiveChromeStats(UIView *container);
 
+/// 动态底栏（SiriAI / TikTok）收缩或展开时，同步刷新在屏直播预览标题的底部让位高度。
+void DKVideoPageChromeRefreshLiveDock(void);
+
 /// 直播预览 HUD 抬升两个同步点各自的首次接管数（容器布局 / 槽位布局）。供探针核对。
 NSString *DKLiveChromeLiftStats(void);
 

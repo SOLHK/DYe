@@ -64,8 +64,9 @@ UITabBarController *DKTabBarControllerForView(UIView *view) {
 }
 
 BOOL DKTabBarHostIsVisibleOnScreen(UIView *host, UIView *bar) {
-    if (!host || !bar || !bar.window || bar.window.windowLevel != UIWindowLevelNormal) return NO;
-    for (UIView *view = host; view; view = view.superview) {
+    if (!host || host.isHidden || !bar || !bar.window || bar.window.windowLevel != UIWindowLevelNormal) return NO;
+    // SiriAI 收缩/隐藏短线期会将 host(gBar).alpha 设为 0，仅校验宿主底栏容器链（host.superview 起）的可见性。
+    for (UIView *view = host.superview; view; view = view.superview) {
         if (view.isHidden || view.alpha <= 0.01) return NO;
     }
     if (bar.isHidden || bar.alpha <= 0.01) return NO;

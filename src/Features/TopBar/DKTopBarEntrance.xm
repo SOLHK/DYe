@@ -23,6 +23,8 @@
 #import "DKSmartCleanPolicy.h"
 #import "DKTopBarAlpha.h"
 #import "DKTopBarGlass.h"
+#import "DKTopBarMotionController.h"
+#import "DKInstagramStyle.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
 #import <objc/runtime.h>
@@ -128,15 +130,26 @@ static void DKEntranceApply(UIView *item) {
     DKEntranceApplyKind(item, kind);
 }
 
+static BOOL DKEntranceShouldSuppressCommentSearchCopy(void) {
+    // 开启顶栏动态收缩隐藏（Siriai交互 / tiktok交互 / 跟随底栏）、INS 顶栏显隐或隐藏右上角搜索、以及默认隐藏顶栏时，
+    // 打开评论区严禁在右上角冒出独立的搜索放大镜副本按钮。
+    return DKTopBarMotionIsActive()
+        || DKInstagramTopBarAutoHideActive()
+        || DKInstagramHidesTopSearch()
+        || DKPrefBool(DKKeyTopBarHideUntilPaused);
+}
+
 static void DKEntranceApplySearchCopy(UIView *copy, BOOL configured) {
     if (![copy isKindOfClass:UIView.class]) return;
     DKTopBarEntranceMode mode = DKEntranceMode(DKTopBarEntranceSearch);
-    DKAdjustFade(copy, mode == DKTopBarEntranceShown ? DKTopBarAlphaFactor() : 0.0, copy.bounds.size);
-    DKTopBarGlassApplySearchCopy(copy, mode == DKTopBarEntranceShown);
+    BOOL collapseHide = DKEntranceShouldSuppressCommentSearchCopy();
+    BOOL allowShow = (mode == DKTopBarEntranceShown) && !collapseHide;
+    DKAdjustFade(copy, allowShow ? DKTopBarAlphaFactor() : 0.0, copy.bounds.size);
+    DKTopBarGlassApplySearchCopy(copy, allowShow);
     // 副本挂在首页根视图，不能从窗口内的响应链把它误判为首页搜索。
-    BOOL smartHide = configured && DKSmartCleanCommentIsActiveInWindow(copy.window)
+    BOOL smartHide = collapseHide || (configured && DKSmartCleanCommentIsActiveInWindow(copy.window)
         && DKSmartCleanRuleForOwnedView(copy, DKSmartCleanSceneComments, @"feed.search").visibility
-            == DKSmartCleanVisibilityHide;
+            == DKSmartCleanVisibilityHide);
     DKEntranceApplySmartAlpha(copy, smartHide);
     DKSmartCleanSetPassthroughForOwner(copy, @"feed.top-bar", smartHide || mode == DKTopBarEntranceRemoved);
     if (configured && copy.window && DKSmartCleanCommentIsActiveInWindow(copy.window)) {

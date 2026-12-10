@@ -43,12 +43,14 @@ NSString *DKFeedDockTextLayoutMetricsSummary(void);
 @property (nonatomic, readonly) BOOL isConservative;
 // The manual appearance offsets remain independent of the automatic 12pt placement.
 - (CGFloat)contentBottomBeforeLeftLift:(CGFloat)left rightLift:(CGFloat)right relatedLift:(CGFloat)related;
+- (CGFloat)rightContentBottomBeforeRightLift:(CGFloat)right;
 - (void)measureInRoot:(UIView *)root left:(UIView *)left right:(UIView *)right related:(UIView *)related;
 - (void)measureInRoot:(UIView *)root left:(UIView *)left right:(UIView *)right related:(UIView *)related
            dirtyLanes:(DKFeedDockLaneMask)dirtyLanes;
 // Zero-TextKit conservative fallback using only this page's own lane/row frames during motion.
 - (void)measureConservativeInRoot:(UIView *)root left:(UIView *)left right:(UIView *)right related:(UIView *)related;
 - (void)applyWithLift:(CGFloat)lift;
+- (void)applyWithLift:(CGFloat)lift rightLift:(CGFloat)rightLift;
 - (void)restore;
 - (NSString *)geometryDescription;
 - (NSString *(^)(void))geometryDescriptionSnapshot;

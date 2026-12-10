@@ -53,9 +53,15 @@ static double gInsDockProgress = 0.0;
 static double gInsDockShellX = 0.0;
 static double gInsDockShellY = 0.0;
 static double gInsDockLastFrame = 0.0;
+static double gInsSiriaiMaterialProgress = 1.0;
+static BOOL gInsSiriaiFadingLine = NO;
+static unsigned long gInsSiriaiFadeGeneration = 0;
+static unsigned long gInsSiriaiFadeSession = 0;
 static CGFloat gInsPublishedDockTop = CGFLOAT_MAX;
 static __weak UIWindow *gInsPublishedDockWindow = nil;
 static BOOL gInsDeferredBarSync = NO;
+static BOOL gInsCachedPhysicsEnabled = YES;
+static BOOL gInsCachedVelocityAdaptive = NO;
 static CADisplayLink *gInsDockDisplayLink = nil;
 static id gInsDockDisplayTarget = nil;
 static UIGestureRecognizer *gInsDirectPan = nil;
@@ -107,6 +113,30 @@ static void DKInsDockInvalidateDisplayLink(void) {
     }
 }
 
+static void DKInsDockStartDisplayLink(void);
+
+static void DKInsDockCancelSiriaiLineFade(void) {
+    gInsSiriaiFadingLine = NO;
+    gInsSiriaiFadeGeneration++;
+}
+
+static void DKInsDockScheduleSiriaiLineFadeIfNeeded(void) {
+    if (!DKInsDockHidesSiriaiLine() || !gInsDockCompact || gInsDockFollowing || gInsDockNativeCover) return;
+    if (gInsSiriaiFadingLine || gInsSiriaiMaterialProgress >= DKSiriaiHiddenProgress - 0.001) return;
+    unsigned long ticket = ++gInsSiriaiFadeGeneration;
+    unsigned long session = gInsSiriaiFadeSession;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (!DKSiriaiCanAcceptFadeTicket(ticket, gInsSiriaiFadeGeneration, session, gInsSiriaiFadeSession,
+                                         gInsDockFollowing ? 1 : 0, DKInsDockHidesSiriaiLine() ? 1 : 0,
+                                         gInsDockCompact ? 1 : 0)) {
+            return;
+        }
+        if (gInsDockNativeCover) return;
+        gInsSiriaiFadingLine = YES;
+        DKInsDockStartDisplayLink();
+    });
+}
+
 static void DKInsDockPublishTopIfChanged(BOOL exact) {
     UIWindow *window = gInsDockView.window;
     if (gInsPublishedDockWindow != window) {
@@ -114,28 +144,30 @@ static void DKInsDockPublishTopIfChanged(BOOL exact) {
         gInsPublishedDockTop = CGFLOAT_MAX;
     }
     if (!window || gInsDockNativeCover || !gInsDockView) return;
-    CGRect capInWin = [gInsDockView convertRect:[gInsDockView capsuleFrameInSelf] toView:window];
+    CGRect capInWin = [gInsDockView convertRect:[gInsDockView layoutCapsuleFrameInSelf] toView:window];
     if (CGRectIsEmpty(capInWin)) return;
     CGFloat top = CGRectGetMinY(capInWin);
-    // 运动途中跳过不足 1 pt 的变化，停稳后精确对齐进度条。
-    BOOL same = exact ? (fabs(top - gInsPublishedDockTop) < 1e-4) : (fabs(top - gInsPublishedDockTop) < 1.0);
+    BOOL same = exact ? (fabs(top - gInsPublishedDockTop) < 1e-4) : (fabs(top - gInsPublishedDockTop) < 0.05);
     if (same) return;
     gInsPublishedDockTop = top;
     DKProgressOffsetRefreshDock();
+    DKVideoPageChromeRefreshLiveDock();
 }
 
 static void DKInsDockApplyFramePose(DKDockFrame frame, BOOL forceSubmit) {
+    static double sSubmittedMat = 1.0;
     gInsDockProgress = frame.progress;
     gInsDockShellX = frame.shellX;
     gInsDockShellY = frame.shellY;
     if (!gInsDockView) return;
-    if (!forceSubmit && gInsHasSubmittedPose && !DKDockVisibleFrameChanged(gInsSubmittedFrame, frame)) {
+    BOOL matChanged = fabs(gInsSiriaiMaterialProgress - sSubmittedMat) > 0.0004;
+    if (!forceSubmit && gInsHasSubmittedPose && !matChanged && !DKDockVisibleFrameChanged(gInsSubmittedFrame, frame)) {
         return;
     }
     gInsSubmittedFrame = frame;
+    sSubmittedMat = gInsSiriaiMaterialProgress;
     BOOL siriai = DKInsDockUsesSiriai();
-    BOOL hideLine = DKInsDockHidesSiriaiLine() && gInsDockCompact && frame.progress >= 0.99;
-    [gInsDockView applyDockFrame:frame siriai:siriai hideLine:hideLine];
+    [gInsDockView applyDockFrame:frame siriai:siriai materialProgress:(siriai ? gInsSiriaiMaterialProgress : 1.0)];
 
     // 记录实际提交的双轴渲染几何，供下一次中断接管通过 presentationLayer 精确插值恢复。
     CGRect cap = [gInsDockView capsuleFrameInSelf];
@@ -267,11 +299,36 @@ static void DKInsDockSyncAppearance(AWENormalModeTabBar *bar, BOOL animated) {
     double dt = DKDockFrameDelta(&gInsDockLastFrame, link.timestamp, link.targetTimestamp);
     double presentationTime = link.targetTimestamp > link.timestamp
         ? link.targetTimestamp : link.timestamp + dt;
-    DKDockMotionSetPhysicsEnabled(&gInsDockMotion, DKDockPhysicsEnabled());
+    double prevGeo = gInsDockProgress;
+    DKDockMotionSetPhysicsEnabled(&gInsDockMotion, gInsCachedPhysicsEnabled ? 1 : 0);
+    DKDockMotionSetVelocityAdaptive(&gInsDockMotion, gInsCachedVelocityAdaptive ? 1 : 0);
     DKDockFrame frame = DKDockMotionStepTimed(&gInsDockMotion, dt, presentationTime);
+    BOOL siriai = DKInsDockUsesSiriai();
+    BOOL matSettled = YES;
+    if (siriai) {
+        double goal = gInsDockFollowing ? gInsDockMotion.macroGoal : (gInsDockCompact ? 1.0 : 0.0);
+        double geom = fmax(0.0, fmin(1.0, frame.progress));
+        BOOL stayHidden = gInsSiriaiFadingLine && goal >= 0.92 && geom >= 0.92;
+        double expected = stayHidden
+            ? DKSiriaiHiddenProgress
+            : ((goal >= 0.999 && geom >= 0.985)
+                ? (gInsSiriaiFadingLine ? DKSiriaiHiddenProgress : DKSiriaiWhiteProgress) : 1.0);
+        double matSpeedScale = gInsDockMotion.velocityAdaptive ? gInsDockMotion.adaptiveRateScale : 1.0;
+        gInsSiriaiMaterialProgress = DKSiriaiMaterialStepScaled(
+            gInsSiriaiMaterialProgress, prevGeo, geom, goal,
+            gInsSiriaiFadingLine ? 1 : 0, UIAccessibilityIsReduceMotionEnabled() ? 1 : 0, dt, matSpeedScale);
+        matSettled = fabs(gInsSiriaiMaterialProgress - expected) <= 0.0005;
+        if (gInsDockCompact && !gInsDockFollowing && geom >= 0.985
+            && !gInsSiriaiFadingLine
+            && fabs(gInsSiriaiMaterialProgress - DKSiriaiWhiteProgress) <= 0.001) {
+            DKInsDockScheduleSiriaiLineFadeIfNeeded();
+        }
+    } else {
+        gInsSiriaiMaterialProgress = 1.0;
+    }
     DKInsDockApplyFramePose(frame, NO);
     // 静止即停算（含持指静止态软暂停），零无效 CPU 消耗。
-    if (frame.settled) {
+    if (frame.settled && matSettled) {
         DKInsDockPauseDisplayLink();
         if (!gInsDockFollowing) {
             if (gInsDeferredBarSync && gInsDouyinBar) {
@@ -443,10 +500,20 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
             DKInsDockReadPresentedPose(&p0, &sx0, &sy0, &caught);
             double gx = 0.5, gy = 0.5;
             DKInsComputeGripInDock(_origin, &gx, &gy);
+            BOOL keepFaded = DKInsDockUsesSiriai()
+                && DKSiriaiShouldPreserveHiddenLine(gInsDockCompact ? 1 : 0, DKInsDockHidesSiriaiLine() ? 1 : 0,
+                                                    gInsSiriaiFadingLine ? 1 : 0, gInsSiriaiMaterialProgress);
+            if (keepFaded) {
+                gInsSiriaiFadingLine = YES;
+            } else {
+                DKInsDockCancelSiriaiLineFade();
+                gInsSiriaiFadeSession++;
+            }
             gInsDockFollowing = YES;
             gInsDirectDragActive = YES;
             _tracking = YES;
             _trackAnchor = caught ? pt : _origin;
+            DKDockMotionSetVelocityAdaptive(&gInsDockMotion, DKPrefBool(DKKeyDockVelocityAdaptiveSpeed) ? 1 : 0);
             DKDockMotionBegin2D(&gInsDockMotion, p0, 0.0, sy0, gx, gy);
             DKInsDockStartDisplayLink();
             DKFeedPanReset(&_pan, gInsDockCompact, caught, DKInstagramDockCurrentShown());
@@ -560,6 +627,18 @@ static void DKInsDockSuppressNativeViewsInBar(AWENormalModeTabBar *bar) {
         // 评论区关闭时抖音会对原生 tabBarButtons 动画写入 alpha=1.0，零尺寸 mask 可保证原生底栏文字/底板 0 帧闪现！
         if (DKAdjustFadeFactor(sub) != 0.0) DKAdjustFade(sub, 0.0, CGSizeZero);
     }
+    NSArray<NSString *> *nativeBgIvars = @[ @"_backgroundView", @"_awe_blurView", @"_skinContainerView", @"_separatorLine" ];
+    for (NSString *ivarKey in nativeBgIvars) {
+        @try {
+            id v = [bar valueForKey:ivarKey];
+            if ([v isKindOfClass:UIView.class] && v != gInsDockView && v != coverRoot) {
+                UIView *bgv = (UIView *)v;
+                [gInsSuppressedNativeViews addObject:bgv];
+                DKTabBarNativeContentSetSuppressed(bgv, YES, YES);
+                if (DKAdjustFadeFactor(bgv) != 0.0) DKAdjustFade(bgv, 0.0, CGSizeZero);
+            }
+        } @catch (__unused NSException *e) {}
+    }
     if (coverRoot) {
         DKTabBarNativeContentSetSuppressed(coverRoot, NO, YES);
         if (DKAdjustFadeFactor(coverRoot) == 0.0) DKAdjustFade(coverRoot, 1.0, CGSizeZero);
@@ -619,6 +698,9 @@ static void DKInsDockTeardown(void) {
     gInsDockProgress = 0.0;
     gInsDockShellX = 0.0;
     gInsDockShellY = 0.0;
+    gInsSiriaiMaterialProgress = 1.0;
+    DKInsDockCancelSiriaiLineFade();
+    gInsSiriaiFadeSession++;
     gInsDockNativeCover = NO;
     gInsHasSubmittedPose = NO;
     gInsPublishedDockTop = CGFLOAT_MAX;
@@ -687,6 +769,7 @@ static void DKInsDockSyncBar(AWENormalModeTabBar *bar) {
     DKInsDockSyncBadgeNow();
     DKInsEnsureDockTraitObserver(bar);
     gInsDockView.tapHapticDisabled = DKPrefBool(DKKeyTabBarDisableHaptic);
+    gInsDockView.hideBadgeWhenCompact = DKPrefBool(DKKeyGlassTabBarCollapseHideDot);
     gInsDockView.dockScaleFactor = DKDockScaleFactor();
     gInsDockView.dockLengthFactor = DKDockLengthFactor();
     gInsDockView.dockHeightFactor = DKDockHeightFactor();
@@ -725,7 +808,10 @@ static void DKInsDockSyncBar(AWENormalModeTabBar *bar) {
         DKDockMotionResetWithStyle(&gInsDockMotion, wantStyle, gInsDockCompact ? 1.0 : 0.0);
         DKInsDockApplyFramePose(gInsDockMotion.frame, YES);
     }
-    if (DKDockMotionSetPhysicsEnabled(&gInsDockMotion, DKDockPhysicsEnabled())) {
+    gInsCachedPhysicsEnabled = DKDockPhysicsEnabled();
+    gInsCachedVelocityAdaptive = DKPrefBool(DKKeyDockVelocityAdaptiveSpeed);
+    DKDockMotionSetVelocityAdaptive(&gInsDockMotion, gInsCachedVelocityAdaptive ? 1 : 0);
+    if (DKDockMotionSetPhysicsEnabled(&gInsDockMotion, gInsCachedPhysicsEnabled ? 1 : 0)) {
         DKInsDockApplyFramePose(gInsDockMotion.frame, YES);
         if (!gInsDockMotion.frame.settled) DKInsDockStartDisplayLink();
     }
@@ -767,6 +853,18 @@ void DKInstagramDockSyncSelection(void) {
     DKInsDockSyncBadgeNow();
 }
 
+CGFloat DKInstagramDockMacroTopInWindow(UIWindow *window) {
+    if (!DKInstagramBottomDockActive() || gInsDockNativeCover
+        || !window || !gInsDockView || gInsDockView.window != window
+        || gInsDockView.isHidden || gInsDockView.alpha <= 0.01) {
+        return NAN;
+    }
+    if (gInsDouyinBar && (gInsDouyinBar.isHidden || gInsDouyinBar.alpha <= 0.01)) return NAN;
+    CGRect cap = [gInsDockView layoutCapsuleFrameInSelf];
+    if (CGRectIsEmpty(cap)) return NAN;
+    return CGRectGetMinY([gInsDockView convertRect:cap toView:window]);
+}
+
 CGRect DKInstagramDockFeedDockFrame(UIViewController *page) {
     UIWindow *window = gInsDouyinBar.window;
     UIView *root = page.viewIfLoaded;
@@ -776,7 +874,7 @@ CGRect DKInstagramDockFeedDockFrame(UIViewController *page) {
         return CGRectNull;
     }
     if (gInsDouyinBar.isHidden || gInsDouyinBar.alpha <= 0.01) return CGRectNull;
-    CGRect cap = [gInsDockView capsuleFrameInSelf];
+    CGRect cap = [gInsDockView layoutCapsuleFrameInSelf];
     if (CGRectIsEmpty(cap)) return CGRectNull;
     return [gInsDockView convertRect:cap toView:window];
 }
@@ -805,7 +903,7 @@ BOOL DKInstagramDockIsCovered(void) {
 
 BOOL DKInstagramDockLineIsHidden(void) {
     return DKInstagramBottomDockActive() && DKInsDockHidesSiriaiLine()
-        && gInsDockCompact && gInsDockProgress >= 0.99;
+        && gInsDockCompact && gInsSiriaiMaterialProgress >= DKSiriaiHiddenProgress - 0.01;
 }
 
 CGFloat DKInstagramDockCurrentShown(void) {
@@ -827,8 +925,20 @@ BOOL DKInstagramDockBeginFeedDrag(CGPoint originInWindow, BOOL *caughtMotion) {
 
     double gx = 0.5, gy = 0.5;
     DKInsComputeGripInDock(originInWindow, &gx, &gy);
+    BOOL keepSiriaiFaded = DKInsDockUsesSiriai()
+        && DKSiriaiShouldPreserveHiddenLine(gInsDockCompact ? 1 : 0, DKInsDockHidesSiriaiLine() ? 1 : 0,
+                                            gInsSiriaiFadingLine ? 1 : 0, gInsSiriaiMaterialProgress);
     gInsDockFollowing = YES;
-    DKDockMotionSetPhysicsEnabled(&gInsDockMotion, DKDockPhysicsEnabled());
+    if (keepSiriaiFaded) {
+        gInsSiriaiFadingLine = YES;
+    } else {
+        DKInsDockCancelSiriaiLineFade();
+        gInsSiriaiFadeSession++;
+    }
+    gInsCachedPhysicsEnabled = DKDockPhysicsEnabled();
+    gInsCachedVelocityAdaptive = DKPrefBool(DKKeyDockVelocityAdaptiveSpeed);
+    DKDockMotionSetPhysicsEnabled(&gInsDockMotion, gInsCachedPhysicsEnabled ? 1 : 0);
+    DKDockMotionSetVelocityAdaptive(&gInsDockMotion, gInsCachedVelocityAdaptive ? 1 : 0);
     DKDockMotionBegin2D(&gInsDockMotion, p0, sx0, sy0, gx, gy);
     DKInsDockStartDisplayLink();
     return YES;
@@ -839,6 +949,10 @@ void DKInstagramDockUpdateFeedDragMotion(CGFloat target, CGFloat translationY, C
     if (!gInsDockFollowing || !DKInstagramDockFeedReady()) return;
     double gx = 0.5, gy = 0.5;
     DKInsComputeGripInDock(CGPointMake(windowX, CGRectGetMidY(gInsDockView.window.bounds)), &gx, &gy);
+    if (DKSiriaiDragShouldWakeHiddenLine(target) && DKInsDockUsesSiriai() && gInsSiriaiFadingLine) {
+        DKInsDockCancelSiriaiLineFade();
+        gInsSiriaiFadeSession++;
+    }
     DKDockMotionInput2D(&gInsDockMotion, target, 0.0, translationY, 0.0, velocityY, gx, gy, timestamp);
     DKInsDockStartDisplayLink();
 }
@@ -849,6 +963,10 @@ void DKInstagramDockUpdateFeedDragMotion2D(CGFloat target, CGFloat translationX,
     if (!gInsDockFollowing || !DKInstagramDockFeedReady()) return;
     double gx = 0.5, gy = 0.5;
     DKInsComputeGripInDock(windowPoint, &gx, &gy);
+    if (DKSiriaiDragShouldWakeHiddenLine(target) && DKInsDockUsesSiriai() && gInsSiriaiFadingLine) {
+        DKInsDockCancelSiriaiLineFade();
+        gInsSiriaiFadeSession++;
+    }
     DKDockMotionInput2D(&gInsDockMotion, target, translationX, translationY,
                         velocityX, velocityY, gx, gy, timestamp);
     DKInsDockStartDisplayLink();
@@ -859,13 +977,26 @@ void DKInstagramDockEndFeedDrag2D(BOOL compact, CGFloat velocityX, CGFloat veloc
     gInsDockFollowing = NO;
     gInsDockCompact = compact;
     double endpoint = compact ? 1.0 : 0.0;
+    BOOL preserveFaded = compact && DKInsDockUsesSiriai() && gInsDockProgress >= 0.92
+        && DKSiriaiShouldPreserveHiddenLine(1, DKInsDockHidesSiriaiLine() ? 1 : 0,
+                                            gInsSiriaiFadingLine ? 1 : 0, gInsSiriaiMaterialProgress);
+    if (preserveFaded) {
+        gInsSiriaiFadingLine = YES;
+        gInsSiriaiFadeGeneration++;
+    } else {
+        DKInsDockCancelSiriaiLineFade();
+        gInsSiriaiFadeSession++;
+    }
     if (!DKInstagramBottomDockActive() || gInsDockNativeCover || UIAccessibilityIsReduceMotionEnabled()) {
         DKInsDockPauseDisplayLink();
+        gInsSiriaiMaterialProgress = (DKInsDockUsesSiriai() && compact)
+            ? (DKInsDockHidesSiriaiLine() ? DKSiriaiHiddenProgress : DKSiriaiWhiteProgress) : 1.0;
         DKDockMotionResetWithStyle(&gInsDockMotion, DKInsDockDesiredPhysicsStyle(), endpoint);
         DKInsDockApplyFramePose(gInsDockMotion.frame, YES);
         return;
     }
     DKDockMotionSetPhysicsEnabled(&gInsDockMotion, DKDockPhysicsEnabled());
+    DKDockMotionSetVelocityAdaptive(&gInsDockMotion, DKPrefBool(DKKeyDockVelocityAdaptiveSpeed) ? 1 : 0);
     DKDockMotionRelease2D(&gInsDockMotion, endpoint, velocityX, velocityY, cancelReturn ? 1 : 0);
     DKInsDockStartDisplayLink();
 }
@@ -879,8 +1010,12 @@ void DKInstagramDockSetCompact(BOOL compact, BOOL animated) {
     gInsDockFollowing = NO;
     gInsDockCompact = compact;
     double endpoint = compact ? 1.0 : 0.0;
+    DKInsDockCancelSiriaiLineFade();
+    gInsSiriaiFadeSession++;
     if (!animated || !DKInstagramDockFeedReady() || UIAccessibilityIsReduceMotionEnabled()) {
         DKInsDockPauseDisplayLink();
+        gInsSiriaiMaterialProgress = (DKInsDockUsesSiriai() && compact)
+            ? (DKInsDockHidesSiriaiLine() ? DKSiriaiHiddenProgress : DKSiriaiWhiteProgress) : 1.0;
         DKDockMotionResetWithStyle(&gInsDockMotion, DKInsDockDesiredPhysicsStyle(), endpoint);
         DKInsDockApplyFramePose(gInsDockMotion.frame, YES);
         return;

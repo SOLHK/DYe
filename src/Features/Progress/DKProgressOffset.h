@@ -30,6 +30,8 @@ void DKProgressOffsetPreparePageBeforeDisplay(UIViewController *page);
 void DKProgressOffsetRegisterSyncObserver(void (^observer)(UIViewController *page));
 /// 返回该交互页对应的 Dock 顶边，使用交互层坐标，不依赖滑块起播状态。
 CGFloat DKProgressOffsetAuthorDockTopForPage(UIViewController *page);
+/// 兜底换算当前窗口纯宏观 Dock 顶边至交互层坐标，防止新入屏 Cell 首帧缺锚。
+CGFloat DKProgressOffsetFallbackAuthorDockTopForView(UIView *rootView);
 /// 紧凑 Dock 下方原生 HUD 范围外的触摸，转给同一页的真实控件。
 UIView *DKProgressOffsetDockHitTest(UIView *bar, CGPoint point, UIEvent *event);
 

@@ -5,8 +5,10 @@
 //
 
 #import "DKGlassTabBar.h"
+#import "DKInstagramStyle.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
+#import "DKTopBarMotionController.h"
 
 static AWESettingItemModel *DKGlassTabBarSizeItem(NSString *key, NSString *title, NSString *message, NSString *info) {
     AWESettingItemModel *item = DKMakeAdjustSlider(key, title, message, ^(__unused NSInteger value) {
@@ -36,6 +38,18 @@ static AWESettingItemModel *DKGlassTabBarSizeItem(NSString *key, NSString *title
     DKSettingsRegister(DKKeySiriaiHideLine, ^AWESettingItemModel *{
         AWESettingItemModel *item = DKMakeSwitch(DKKeySiriaiHideLine, @"收缩后隐藏短线",
             @"Siriai 底栏收缩到短线后，将短线隐藏。原有展开手势仍可使用。");
-        return DKSettingsOnChange(item, ^{ DKGlassTabBarRefresh(); });
+        return DKSettingsOnChange(item, ^{
+            DKGlassTabBarRefresh();
+            DKInstagramDockRefresh();
+        });
+    });
+    DKSettingsRegister(DKKeyDockVelocityAdaptiveSpeed, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyDockVelocityAdaptiveSpeed, @"交互动画速率跟随滑动速度",
+            @"默认关闭；开启后 tiktok交互 与 Siriai交互 的过渡动画速率实时跟随手指滑动速度与幅度调整（快拉动画快，慢划动画慢）。");
+        return DKSettingsOnChange(item, ^{
+            DKGlassTabBarRefresh();
+            DKInstagramDockRefresh();
+            DKTopBarMotionRefresh();
+        });
     });
 }

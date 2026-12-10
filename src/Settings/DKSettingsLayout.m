@@ -163,6 +163,8 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
             ]),
             DKPage(@"评论区精简", @"ic_comment_outlined_20", @[
                 DKSection(@"评论区顶部标签", @[
+                    DKRow(DKKeyCommentDisableLunaAnchor, @"ic_quaver_outlined_20"),
+                    DKRow(DKKeyCommentDisableCountHeader, @"ic_comment_outlined_20"),
                     DKRow(DKKeyCommentRemoveAllTopTags, @"ic_eyeslash_outlined_20"),
                     DKRow(DKKeyCommentSearchAnchorMode, @"ic_videosearch_outlined_20"),
                     DKRow(DKKeyCommentLunaAnchorMode, @"ic_quaver_outlined_20"),
@@ -172,6 +174,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyCommentDramaAnchorMode, @"ic_video_outlined_20"),
                 ]),
                 DKSection(@"评论区分页", @[
+                    DKRow(DKKeyCommentDisableAIParse, @"ic_magic_outlined_20"),
                     DKRow(DKKeyCommentRemoveAllTabs, @"ic_eyeslash_outlined_20"),
                     DKRow(DKKeyCommentAIParseMode, @"ic_magic_outlined_20"),
                     DKRow(DKKeyCommentPlayerDiscussionMode, @"ic_bubbletwo_outlined_20"),
@@ -319,8 +322,12 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyInsHomeFeed, @"ic_module_outlined_20"),
                     DKRow(DKKeyInsHomeFeedImageOnly, @"ic_image_outlined_20"),
                     DKRow(DKKeyInsMessagesUI, @"ic_msg_outlined_20"),
+                    DKRow(DKKeyInsMessagesHideCompose, @"ic_eyeslash_outlined_20"),
                     DKRow(DKKeyInsProfileUI, @"ic_personcircleclean_outlined_20"),
                     DKRow(DKKeyInsProfileHideNoteBubble, @"ic_eyeslash_outlined_20"),
+                    DKRow(DKKeyInsProfileHideHeaderName, @"ic_user_outlined_20"),
+                    DKRow(DKKeyInsProfileHideAddFriendBtn, @"ic_userplus_outlined_20"),
+                    DKRow(DKKeyInsProfileInfoPopoverStyle, @"ic_rectangleportraitmagic_outlined_20"),
                     DKRow(DKKeyInsLikeAnimation, @"ic_msgheart_outlined_20"),
                 ]),
                 DKSectionWithFooter(@"底部五栏导航", @"液态玻璃五栏纯图标导航（Home / Reels / Direct / 上下文搜索 / Profile）。底栏首页按钮可自由选择默认 Instagram 首页或接入抖音原生同城/关注/好友/热点/经验/团购/直播；底栏无底色支持关闭、始终无底色与跟随系统三档切换。", @[
@@ -467,6 +474,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
             DKRow(DKKeyGlassTabBarCollapse, @"ic_squaresplit_outlined_20"),
             DKRow(DKKeySiriaiHideLine, @"ic_squaresplit_outlined_20"),
             DKRow(DKKeyGlassTabBarCollapseHideDot, @"ic_bellslash_outlined"),
+            DKRow(DKKeyDockVelocityAdaptiveSpeed, @"ic_playertime_outlined_20"),
             DKRow(DKKeyGlassTabBarPadPosition, @"ic_squaresplit_outlined_20"),
         ]),
         DKSection(@"音频可视化", @[
@@ -492,6 +500,9 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyChatTopOnlinePosition, @"ic_user_outlined_20"),
                 ]),
             ]),
+        ]),
+        DKSection(@"搜索页", @[
+            DKRow(DKKeySearchBarGlassStyle, @"ic_videosearch_outlined_20"),
         ]),
         DKSection(@"图文详情页", @[
             DKRow(DKKeyNoteDetailGlass, @"ic_image_outlined_20"),
@@ -872,7 +883,11 @@ NSArray<NSString *> *DKSettingsLayoutRequires(NSString *key) {
             DKKeyInsLikeAnimation: @[ DKKeyFeedStyleMode ],
             DKKeyInsDarkPalette: @[ DKKeyFeedStyleMode ],
             DKKeyInsHomeFeedImageOnly: @[ DKKeyFeedStyleMode ],
+            DKKeyInsMessagesHideCompose: @[ DKKeyFeedStyleMode ],
             DKKeyInsProfileHideNoteBubble: @[ DKKeyFeedStyleMode ],
+            DKKeyInsProfileHideHeaderName: @[ DKKeyFeedStyleMode ],
+            DKKeyInsProfileHideAddFriendBtn: @[ DKKeyFeedStyleMode ],
+            DKKeyInsProfileInfoPopoverStyle: @[ DKKeyFeedStyleMode ],
         };
     });
     return (key ? requires[key] : nil) ?: @[];
@@ -884,6 +899,7 @@ NSArray<NSString *> *DKSettingsLayoutRequiresAny(NSString *key) {
     dispatch_once(&once, ^{
         requires = @{
             DKKeyGlassTabBarCollapse: @[ DKKeyGlassTabBar, DKKeyFeedStyleMode ],
+            DKKeyDockVelocityAdaptiveSpeed: @[ DKKeyGlassTabBarCollapse, DKKeyTopBarGlassCollapse ],
             DKKeyPublishTextColors: @[ DKKeyPublishTimeEnabled, DKKeyPublishLocationEnabled ],
             DKKeyPublishInsPosition: @[ DKKeyPublishTimeEnabled, DKKeyPublishLocationEnabled ],
             DKKeyGeoNamesUsername: @[ DKKeyPublishLocationEnabled, DKKeyProfilePublishLocation ],
@@ -983,10 +999,16 @@ NSArray<DKSettingsBlocker *> *DKSettingsLayoutBlockers(NSString *key) {
             DKKeyFilterRecommendedGame, DKKeyFilterRecommendedSocial, DKKeyFilterRecommendedInterest,
             DKKeyFilterRecommendedMicroApp,
         ], 1, @"已由「推荐过滤特殊卡片」统一开启");
+        DKAddMasterBlockers(table, DKKeyCommentDisableLunaAnchor, @[
+            DKKeyCommentLunaAnchorMode,
+        ], 2, @"已由「关闭评论区去汽水听」关闭并收拢");
         DKAddMasterBlockers(table, DKKeyCommentRemoveAllTopTags, @[
             DKKeyCommentSearchAnchorMode, DKKeyCommentLunaAnchorMode, DKKeyCommentLocationMode,
             DKKeyCommentGameAnchorMode, DKKeyCommentSeriesAnchorMode, DKKeyCommentDramaAnchorMode,
         ], 2, @"已由「移除全部评论区顶部标签」统一移除");
+        DKAddMasterBlockers(table, DKKeyCommentDisableAIParse, @[
+            DKKeyCommentAIParseMode,
+        ], 2, @"已由「关闭评论区 AI 解析」关闭并隐藏分页栏");
         DKAddMasterBlockers(table, DKKeyCommentRemoveAllTabs, @[
             DKKeyCommentAIParseMode, DKKeyCommentPlayerDiscussionMode, DKKeyCommentStoreReviewMode,
             DKKeyCommentDramaReviewMode,

@@ -23,6 +23,7 @@
 @property (nonatomic, assign) BOOL lightAppearance;   // NO = 深色液态玻璃黑（视频流），YES = 浅色液态玻璃+深色图标（浅色消息/主页）
 @property (nonatomic, assign) BOOL noBackdrop;        // NO = INS 灰黑底色液态玻璃（默认），YES = TikTok / SiriAI 同款无底色清透液态玻璃
 @property (nonatomic, assign) BOOL tapHapticDisabled; // YES = 关闭底栏点击震动反馈（默认 NO）
+@property (nonatomic, assign) BOOL hideBadgeWhenCompact; // YES = 收缩后隐藏 Direct 未读红点/角标（默认 NO）
 @property (nonatomic, assign) CGFloat dockScaleFactor;  // 整体缩放系数（0.10–2.50，默认 1.0）
 @property (nonatomic, assign) CGFloat dockLengthFactor; // 长度（宽）缩放系数（0.10–2.50，默认 1.0）
 @property (nonatomic, assign) CGFloat dockHeightFactor; // 高度（高）缩放系数（0.10–2.50，默认 1.0）
@@ -47,8 +48,14 @@
 /// 完整物理姿态提交接口：同一帧 DKDockFrame 原子驱动外层玻璃、折射形变、高光、选中胶囊与内部图标。
 - (void)applyDockFrame:(DKDockFrame)frame siriai:(BOOL)siriai hideLine:(BOOL)hideLine;
 
-/// 胶囊当前在自身坐标系中的可见矩形（供进度条净空与触摸命中测试使用）。
+/// 带 SiriAI 连续材质进度（1.0=液态玻璃 → 1.16=短线 → 1.34=淡出）的完整姿态提交接口。
+- (void)applyDockFrame:(DKDockFrame)frame siriai:(BOOL)siriai materialProgress:(double)materialProgress;
+
+/// 胶囊当前在自身坐标系中的可见矩形（含 Q 弹微交互形变，供命中测试与动画中断接管使用）。
 - (CGRect)capsuleFrameInSelf;
+
+/// 纯宏观 [0,1] 布局胶囊矩形（不含 Q 弹 overtravel / shellY，供进度条/作者卡/直播标题稳定锚定）。
+- (CGRect)layoutCapsuleFrameInSelf;
 
 /// 读取当前 Core Animation 实际呈现层的宽度与中心点（用于动画中断无瞬移接管）。
 - (BOOL)readPresentedCapsuleWidth:(CGFloat *)widthOut center:(CGPoint *)centerOut;
