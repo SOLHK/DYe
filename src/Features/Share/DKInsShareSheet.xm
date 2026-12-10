@@ -241,6 +241,7 @@ static NSIndexPath *DKShareGroupPath(UICollectionView *actions) {
 @end
 
 static void DKShareRestoreInsContact(UICollectionViewCell *cell);
+static void DKShareStyleInsContact(UICollectionViewCell *cell);
 
 @implementation DKInsShareState
 - (void)layoutContacts {
@@ -272,7 +273,15 @@ static void DKShareRestoreInsContact(UICollectionViewCell *cell);
     self.group.alpha = groupPath ? 1.0 : 0.45;
 
     CGRect listFrame = CGRectMake(0.0, kShareSearchHeight, width, MAX(0.0, height - kShareSearchHeight));
-    if (!CGRectEqualToRect(self.contacts.frame, listFrame)) self.contacts.frame = listFrame;
+    if (!CGRectEqualToRect(self.contacts.frame, listFrame)) {
+        self.contacts.frame = listFrame;
+        [self.contacts layoutIfNeeded];
+    }
+    for (UICollectionViewCell *visibleCell in self.contacts.visibleCells) {
+        DKShareRestoreInsContact(visibleCell);
+        [visibleCell layoutIfNeeded];
+        DKShareStyleInsContact(visibleCell);
+    }
     const CGFloat inset = 18.0, gap = 8.0;
     CGFloat y = (kShareSearchHeight - kShareControlSide) * 0.5;
     CGFloat groupX = width - inset - kShareControlSide;
@@ -609,13 +618,17 @@ static void DKShareSyncInsPanel(AWESharePanelViewController *panel) {
     [state layoutContacts];
 
     // A late contact list can arrive after the host has already chosen a compact height.
-    if (!state.heightReconciled && container && objc_getAssociatedObject(panel, &kShareAppearedKey)
+    if (!state.heightReconciled && container
         && [container respondsToSelector:@selector(currentKeyboardHeight)] && container.currentKeyboardHeight <= 1.0
         && [container respondsToSelector:@selector(updateContentHeight:keyboardHeight:layoutIfNeed:animateSheetHeight:)]) {
-        state.heightReconciled = YES;
         CGFloat expectedHeight = DKShareInsHeight(panel.view);
-        if (CGRectGetHeight(panel.view.bounds) < expectedHeight - 1.0) {
-            [container updateContentHeight:expectedHeight keyboardHeight:0.0 layoutIfNeed:NO animateSheetHeight:YES];
+        if (CGRectGetHeight(panel.view.bounds) >= expectedHeight - 1.0) {
+            state.heightReconciled = YES;
+        } else if (panel.view.window) {
+            state.heightReconciled = YES;
+            [UIView performWithoutAnimation:^{
+                [container updateContentHeight:expectedHeight keyboardHeight:0.0 layoutIfNeed:NO animateSheetHeight:NO];
+            }];
         }
     }
 }
@@ -628,7 +641,14 @@ static void DKShareScheduleSync(AWESharePanelViewController *panel) {
         AWESharePanelViewController *visible = weakPanel;
         if (!visible) return;
         objc_setAssociatedObject(visible, &kShareSyncQueuedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        if (visible.viewIfLoaded.window) DKShareSyncInsPanel(visible);
+        if (visible.viewIfLoaded.window) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            [UIView performWithoutAnimation:^{
+                DKShareSyncInsPanel(visible);
+            }];
+            [CATransaction commit];
+        }
     });
 }
 
@@ -704,11 +724,11 @@ static void DKShareStripAvatarAnimationsRecursively(UIView *root, NSUInteger dep
 }
 
 static void DKShareCollectAvatarImageViews(UIView *root, NSUInteger depth, NSMutableArray<UIImageView *> *out) {
-    if (!root || depth > 4) return;
+    if (!root || depth > 5) return;
     for (UIView *sub in root.subviews) {
         CGFloat sw = CGRectGetWidth(sub.bounds);
         CGFloat sh = CGRectGetHeight(sub.bounds);
-        // 跳过右下角 12~24pt 的在线绿点/小角标，仅收集主头像图片层
+        // 跳过右下角 12~26pt 的在线绿点/火花小角标，仅收集主头像图片层
         if (sw > 0.0 && sw <= 26.0 && sh > 0.0 && sh <= 26.0) continue;
         if ([sub isKindOfClass:UIImageView.class]) {
             [out addObject:(UIImageView *)sub];
@@ -717,6 +737,19 @@ static void DKShareCollectAvatarImageViews(UIView *root, NSUInteger depth, NSMut
             DKShareCollectAvatarImageViews(sub, depth + 1, out);
         }
     }
+}
+
+static BOOL DKShareViewHasCornerBadgeOutsideCircle(UIView *root) {
+    CGFloat rw = CGRectGetWidth(root.bounds);
+    CGFloat rh = CGRectGetHeight(root.bounds);
+    if (rw <= 26.0 || rh <= 26.0) return NO;
+    for (UIView *sub in root.subviews) {
+        if (sub.hidden || sub.alpha <= 0.01) continue;
+        CGFloat sw = CGRectGetWidth(sub.bounds);
+        CGFloat sh = CGRectGetHeight(sub.bounds);
+        if (sw > 2.0 && sw <= 26.0 && sh > 2.0 && sh <= 26.0) return YES;
+    }
+    return NO;
 }
 
 static DKInsContactGeometry *DKShareRememberContactGeometry(UIView *view) {
@@ -781,34 +814,71 @@ static void DKShareStyleInsContact(UICollectionViewCell *cell) {
             } else if ([child isKindOfClass:UILabel.class] || [child isKindOfClass:UIStackView.class]) {
                 // Keep the host's secondary content available when the standard layout returns.
                 child.frame = CGRectMake(0.0, CGRectGetHeight(cell.bounds), 0.0, 0.0);
-            } else if (childWidth >= 40.0 && [child isKindOfClass:UIImageView.class]) {
-                child.frame = avatar;
-                [geometry setAvatarClipRadius:avatarSize * 0.5];
+            } else if (childWidth >= 36.0 && [child isKindOfClass:UIImageView.class]) {
+                // 保持原生正方形 bounds 不变，直接按自身半边长设正圆 cornerCurve = Circular 并用 transform 等比缩放定位：
+                // 绝不触发或对抗内部 Auto Layout，从数学上根除 48x48 + r=35 先出棱形再变圆的任何可能！
+                CGFloat childHeight = CGRectGetHeight(child.bounds);
+                CGFloat side = MIN(childWidth, childHeight);
+                if (side > 1.0 && fabs(childWidth - childHeight) <= 3.0) {
+                    [geometry setAvatarClipRadius:side * 0.5];
+                    CGFloat scale = avatarSize / side;
+                    child.transform = CGAffineTransformScale(geometry.transform, scale, scale);
+                    child.center = CGPointMake(CGRectGetMidX(avatar), CGRectGetMidY(avatar));
+                } else {
+                    child.bounds = CGRectMake(0.0, 0.0, avatarSize, avatarSize);
+                    child.center = CGPointMake(CGRectGetMidX(avatar), CGRectGetMidY(avatar));
+                    [geometry setAvatarClipRadius:avatarSize * 0.5];
+                }
                 DKShareStripAvatarAnimationsRecursively(child, 0);
-            } else if (childWidth >= 40.0) {
-                // 兼容携带在线状态绿点（如「10分钟在线」）、故事环、火花角标等多子视图头像容器（subviews.count >= 2）：
-                // 同步完成子树布局并移除 bounds.size 过渡动画，彻底根除 48x48 + r=35 先呈现棱形再变圆形的问题！
+            } else if (childWidth >= 36.0) {
+                [child layoutIfNeeded];
                 NSMutableArray<UIImageView *> *innerPhotos = [NSMutableArray arrayWithCapacity:2];
                 DKShareCollectAvatarImageViews(child, 0, innerPhotos);
                 if (innerPhotos.count > 0) {
-                    child.frame = avatar;
-                    [child setNeedsLayout];
-                    [child layoutIfNeeded];
+                    // 每一层头像图与其正方形裁剪包装层均严格按「各自自身 bounds 的半边长」施加 kCACornerCurveCircular 正圆裁切，
+                    // 绝不写入大于自身 bounds 半边长的 35pt 半径，杜绝 Auto Layout 二次重排把 48x48 视图裁成四角棱形！
                     for (UIImageView *iv in innerPhotos) {
-                        DKInsContactGeometry *photoGeometry = DKShareRememberContactGeometry(iv);
-                        [saved addObject:photoGeometry];
-                        if (iv.superview == child) {
-                            iv.frame = child.bounds;
-                        } else if (iv.superview && CGRectGetWidth(iv.superview.bounds) >= 36.0) {
-                            DKInsContactGeometry *wrapGeometry = DKShareRememberContactGeometry(iv.superview);
-                            [saved addObject:wrapGeometry];
-                            iv.superview.frame = child.bounds;
-                            iv.frame = iv.superview.bounds;
-                            [wrapGeometry setAvatarClipRadius:avatarSize * 0.5];
+                        [iv.superview layoutIfNeeded];
+                        CGFloat iw = CGRectGetWidth(iv.bounds);
+                        CGFloat ih = CGRectGetHeight(iv.bounds);
+                        if (iw >= 28.0 && ih >= 28.0) {
+                            DKInsContactGeometry *photoGeometry = DKShareRememberContactGeometry(iv);
+                            [saved addObject:photoGeometry];
+                            [photoGeometry setAvatarClipRadius:MIN(iw, ih) * 0.5];
                         }
-                        [photoGeometry setAvatarClipRadius:avatarSize * 0.5];
+                        for (UIView *anc = iv.superview; anc && anc != child; anc = anc.superview) {
+                            CGFloat aw = CGRectGetWidth(anc.bounds);
+                            CGFloat ah = CGRectGetHeight(anc.bounds);
+                            if (aw >= 28.0 && ah >= 28.0 && fabs(aw - ah) <= 3.0
+                                && !DKShareViewHasCornerBadgeOutsideCircle(anc)) {
+                                DKInsContactGeometry *wrapGeometry = DKShareRememberContactGeometry(anc);
+                                [saved addObject:wrapGeometry];
+                                [wrapGeometry setAvatarClipRadius:MIN(aw, ah) * 0.5];
+                            }
+                        }
                     }
-                    [geometry setAvatarClipRadius:avatarSize * 0.5];
+
+                    CGFloat childHeight = CGRectGetHeight(child.bounds);
+                    if (fabs(childWidth - childHeight) <= 3.0 && childHeight >= 36.0) {
+                        CGFloat side = MIN(childWidth, childHeight);
+                        if (!DKShareViewHasCornerBadgeOutsideCircle(child)) {
+                            [geometry setAvatarClipRadius:side * 0.5];
+                        }
+                        CGFloat scale = avatarSize / side;
+                        child.transform = CGAffineTransformScale(geometry.transform, scale, scale);
+                        child.center = CGPointMake(CGRectGetMidX(avatar), CGRectGetMidY(avatar));
+                    } else {
+                        UIImageView *primaryPhoto = innerPhotos.firstObject;
+                        CGFloat photoSide = MIN(CGRectGetWidth(primaryPhoto.bounds), CGRectGetHeight(primaryPhoto.bounds));
+                        if (photoSide >= 28.0) {
+                            CGPoint photoCenterInChild = [primaryPhoto.superview convertPoint:primaryPhoto.center toView:child];
+                            CGPoint childBoundsMid = CGPointMake(CGRectGetMidX(child.bounds), CGRectGetMidY(child.bounds));
+                            CGFloat scale = avatarSize / photoSide;
+                            child.transform = CGAffineTransformScale(geometry.transform, scale, scale);
+                            child.center = CGPointMake(CGRectGetMidX(avatar) - (photoCenterInChild.x - childBoundsMid.x) * scale,
+                                                       CGRectGetMidY(avatar) - (photoCenterInChild.y - childBoundsMid.y) * scale);
+                        }
+                    }
                     DKShareStripAvatarAnimationsRecursively(child, 0);
                 }
             } else if (childWidth >= 12.0 && childWidth <= 24.0) {
@@ -836,7 +906,12 @@ static void DKShareStyleInsContact(UICollectionViewCell *cell) {
 
 - (void)viewDidLayoutSubviews {
     %orig;
-    DKShareSyncInsPanel(self);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [UIView performWithoutAnimation:^{
+        DKShareSyncInsPanel(self);
+    }];
+    [CATransaction commit];
 }
 
 - (void)contactDidFinishRender:(BOOL)rendered {
@@ -855,9 +930,12 @@ static void DKShareStyleInsContact(UICollectionViewCell *cell) {
     objc_setAssociatedObject(self, &kShareAppearedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     %orig;
     if (DKInstagramStyleEnabled()) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
         [UIView performWithoutAnimation:^{
             DKShareSyncInsPanel(self);
         }];
+        [CATransaction commit];
     }
 }
 

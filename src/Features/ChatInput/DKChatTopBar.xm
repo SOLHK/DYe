@@ -443,7 +443,8 @@ void DKChatTopBarSync(UIView *view) {
         __block CGFloat bottom = 0.0;
         UIView *previousDot = layout.onlineDot;
         UIView *carrier = bar.contentView;
-        [store beginWithClear:DKPrefBool(DKKeyChatInputGlassClear) style:DKChatInputStyle(input)];
+        UIUserInterfaceStyle chatStyle = DKChatPageStyle(host, input);
+        [store beginWithClear:DKPrefBool(DKKeyChatInputGlassClear) style:chatStyle];
         // 同步可能发生在标题视图的布局回调里，内层栈此时尚未排版；先排完导航内待定的布局再读几何。
         // 不放进 performWithoutAnimation：宿主在动画块里排版时，这些变化随宿主动画。
         DKChatTopLayoutPending(carrier);
@@ -475,7 +476,7 @@ void DKChatTopBarSync(UIView *view) {
         DKChatTopAvatarNotchSync(previousDot);
         if (layout.onlineDot != previousDot) DKChatTopAvatarNotchSync(layout.onlineDot);
         DKChatTopApplyExtra(host, MAX(0.0, bottom - CGRectGetHeight(bar.bounds)));
-        DKChatTopBlurSync(bar, DKChatTopTable(host), bottom, DKChatInputStyle(input), DKPrefBool(DKKeyChatTopBlur));
+        DKChatTopBlurSync(bar, DKChatTopTable(host), bottom, chatStyle, DKPrefBool(DKKeyChatTopBlur));
     }
 }
 
@@ -705,6 +706,12 @@ static void DKChatTopPageSync(UIViewController *host) {
     [UIView performWithoutAnimation:^{ DKChatTopBarRefresh(); DKChatTopPageSync(self); }];
 }
 - (void)viewDidLayoutSubviews { %orig; DKChatTopPageSync(self); }
+- (void)awe_themeReload {
+    %orig;
+    DKChatTopPageSync(self);
+    UIViewController *input = DKChatInputController(self);
+    if (input) DKChatInputSync(DKChatInputLayoutForController(input));
+}
 %end
 %end
 

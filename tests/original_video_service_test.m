@@ -45,7 +45,8 @@ static DKOriginalVideoCandidate *nativeCandidate(void) {
     c.videoID = mediaID; c.profile = profile(YES); c.profile.measured = NO;
     return c;
 }
-DKOriginalVideoRequest *DKOriginalFetchPublicLink(NSString *shareURL, void (^completion)(NSData *, NSInteger, NSString *)) {
+DKOriginalVideoRequest *DKOriginalFetchPublicLinkWithQuality(NSString *shareURL, NSString *quality, void (^completion)(NSData *, NSInteger, NSString *)) {
+    (void)quality;
     DKOriginalVideoRequest *token = [DKOriginalVideoRequest new];
     atomic_fetch_add(&apiCount, 1);
     int active = atomic_fetch_add(&activeAPIs, 1) + 1;
@@ -53,13 +54,20 @@ DKOriginalVideoRequest *DKOriginalFetchPublicLink(NSString *shareURL, void (^com
     while (active > maximum && !atomic_compare_exchange_weak(&maximumAPIs, &maximum, active)) {}
     @synchronized ([DKOriginalVideoService class]) { lastPublicLink = [shareURL copy]; }
     NSInteger status = mockStatus;
+    BOOL useSecondFixture = [shareURL hasSuffix:@"7712752008243072291"];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)), dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
         atomic_fetch_sub(&activeAPIs, 1);
         if (token.isCancelled) return;
-        NSData *body = [NSData dataWithContentsOfFile:@"tests/fixtures/original-interface-success.sanitized.json"];
+        NSString *fixturePath = useSecondFixture
+            ? @"tests/fixtures/original-interface-second-success.sanitized.json"
+            : @"tests/fixtures/original-interface-success.sanitized.json";
+        NSData *body = [NSData dataWithContentsOfFile:fixturePath];
         completion(body, status, nil);
     });
     return token;
+}
+DKOriginalVideoRequest *DKOriginalFetchPublicLink(NSString *shareURL, void (^completion)(NSData *, NSInteger, NSString *)) {
+    return DKOriginalFetchPublicLinkWithQuality(shareURL, @"origin", completion);
 }
 DKOriginalVideoRequest *DKOriginalProbeURL(NSURL *URL, BOOL fullFile, void (^completion)(DKVideoQualityProfile *, NSString *)) {
     (void)fullFile;
@@ -95,7 +103,7 @@ static void testDedupAndCache(void) {
     for (NSInteger i = 0; i < 20; ++i) [tokens[i] cancel];
     until(^BOOL{ return completed == 10; }, @"cancelled observers suppressed, remaining observers complete");
     check(atomic_load(&apiCount) - start == 1, @"30 consumers coalesce into one API request");
-    check(atomic_load(&probeCount) - probes == 4, @"three candidate probes plus one shared native probe");
+    check(atomic_load(&probeCount) - probes == 2, @"direct origin candidate probe plus one shared native probe");
     check([lastPublicLink isEqualToString:[@"https://www.douyin.com/video/" stringByAppendingString:awemeID]], @"only sanitized public URL reaches HTTP transport");
     __block BOOL cached = NO;
     resolve(service, awemeID, @[nativeCandidate()], ^(DKOriginalVideoResult *result) { cached = result.cacheHit && result.candidate != nil; });
@@ -147,8 +155,10 @@ static void testCancellationAndPolicy(void) {
     DKOriginalVideoRequest *old = resolve(service, awemeID, @[nativeCandidate()], ^(DKOriginalVideoResult *r) { (void)r; callbacks++; });
     spin(0.01); [old cancel];
     __block BOOL next = NO;
-    resolve(service, @"7712752008243072291", @[nativeCandidate()], ^(DKOriginalVideoResult *r) { next = r.candidate != nil; });
-    until(^BOOL{ return next; }, @"next work resolves after previous consumer cancellation");
+    resolve(service, @"7712752008243072291", @[nativeCandidate()], ^(DKOriginalVideoResult *r) {
+        next = r.candidate != nil && [r.candidate.videoID isEqualToString:mediaID];
+    });
+    until(^BOOL{ return next; }, @"direct zjcdn URL without video_id binds native media URI after verified track probe");
     spin(0.15); check(callbacks == 0, @"late old-work response is suppressed");
     wifiOnly = YES; unmetered = NO; int start = atomic_load(&apiCount); __block BOOL gated = NO;
     resolve(service, awemeID, @[nativeCandidate()], ^(DKOriginalVideoResult *r) { gated = !r.candidate && [r.reason isEqualToString:@"wifi_only_policy"]; });

@@ -1,76 +1,27 @@
 {
-  "code": 0,
-  "msg": "成功",
+  "code": 200,
+  "msg": "解析成功",
   "data": {
-    "video_id": "v0d00fg10000d25f7v7og65itv0df6ng",
-    "play_count": 19925,
-    "play_count_available": true,
-    "video_list": [
-      {
-        "url": "https://t.me/DouYinHook",
-        "level": "播放量: 19,925 · 1.99万"
-      },
-      {
-        "url": "https://v11-weba.douyinvod.com/redacted/redacted/video/tos/redacted/media-1?mime_type=video_mp4",
-        "level": "原画 3840x2160",
-        "fps": "30",
-        "video_size": "89.23 MB · H.265",
-        "size": 89225940
-      },
-      {
-        "url": "https://www.douyin.com/aweme/v1/play/?video_id=v0d00fg10000d25f7v7og65itv0df6ng&is_play_url=1&file_id=redacted-2&sign=redacted&biz_sign=redacted&aid=6383&line=0&source=PackSourceEnum_PUBLISH",
-        "level": "2560x1440",
-        "fps": "30",
-        "video_size": "45.52 MB · H.265",
-        "size": 45521508
-      },
-      {
-        "url": "https://www.douyin.com/aweme/v1/play/?video_id=v0d00fg10000d25f7v7og65itv0df6ng&is_play_url=1&file_id=redacted-3&sign=redacted&biz_sign=redacted&aid=6383&line=0&source=PackSourceEnum_PUBLISH",
-        "level": "1920x1080",
-        "fps": "30",
-        "video_size": "74.95 MB · H.264",
-        "size": 74946323
-      },
-      {
-        "url": "https://v26-cold.douyinvod.com/redacted/redacted/video/tos/redacted/media-4?mime_type=video_mp4",
-        "level": "1280x720",
-        "fps": "30",
-        "video_size": "55.88 MB · H.264",
-        "size": 55879539
-      },
-      {
-        "url": "https://www.douyin.com/aweme/v1/play/?video_id=v0d00fg10000d25f7v7og65itv0df6ng&is_play_url=1&file_id=redacted-5&sign=redacted&biz_sign=redacted&aid=6383&line=0&source=PackSourceEnum_PUBLISH",
-        "level": "1280x720",
-        "fps": "30",
-        "video_size": "24.48 MB · H.265",
-        "size": 24479206
-      },
-      {
-        "url": "https://www.douyin.com/aweme/v1/play/?video_id=v0d00fg10000d25f7v7og65itv0df6ng&is_play_url=1&file_id=redacted-6&sign=redacted&biz_sign=redacted&aid=6383&line=0&source=PackSourceEnum_PUBLISH",
-        "level": "1024x576",
-        "fps": "30",
-        "video_size": "49.08 MB · H.264",
-        "size": 49084800
-      },
-      {
-        "url": "https://www.douyin.com/aweme/v1/play/?video_id=v0d00fg10000d25f7v7og65itv0df6ng&is_play_url=1&file_id=redacted-7&sign=redacted&biz_sign=redacted&aid=6383&line=0&source=PackSourceEnum_PUBLISH",
-        "level": "1024x576",
-        "fps": "30",
-        "video_size": "21.77 MB · H.265",
-        "size": 21773879
-      }
-    ],
-    "media_type": "video",
-    "video_url": "https://v11-weba.douyinvod.com/redacted/redacted/video/tos/redacted/media-1?mime_type=video_mp4",
-    "video": "https://v11-weba.douyinvod.com/redacted/redacted/video/tos/redacted/media-1?mime_type=video_mp4",
-    "url": "https://v11-weba.douyinvod.com/redacted/redacted/video/tos/redacted/media-1?mime_type=video_mp4",
-    "videos": [
-      "https://v11-weba.douyinvod.com/redacted/redacted/video/tos/redacted/media-1?mime_type=video_mp4"
-    ],
-    "cover": "https://p3-pc-sign.douyinpic.com/redacted/cover.jpeg",
-    "pics": "https://p3-pc-sign.douyinpic.com/redacted/cover.jpeg",
+    "author": "测试创作者",
+    "uid": 1585076581,
+    "sign": "原画测试签名",
+    "avatar": "https://p3.douyinpic.com/aweme/100x100/aweme-avatar/redacted-avatar.jpeg",
+    "like": 19925,
+    "height": 2160,
+    "width": 3840,
+    "quality": "origin",
+    "size": 89225940,
+    "time": "2026-12-09 20:15:00",
+    "title": "4K 原画测试样本",
+    "cover": "https://p3-sign.douyinpic.com/tos-cn-i-0813/redacted-cover.jpeg",
     "images": [],
-    "img": [],
-    "image_list": []
+    "url": "https://v5-dy-ov-experiment.zjcdn.com/redacted/6939878b/video/tos/cn/tos-cn-v-0015c001/redacted-origin/?video_id=v0d00fg10000d25f7v7og65itv0df6ng",
+    "music": {
+      "title": "测试创作的原声",
+      "author": "测试创作者",
+      "avatar": "https://p3.douyinpic.com/aweme/100x100/aweme-avatar/redacted-music.jpeg",
+      "url": "https://sf6-cdn-tos.douyinstatic.com/obj/ies-music/redacted-audio.mp3"
+    },
+    "channel": "https://t.me/LxinDev"
   }
 }

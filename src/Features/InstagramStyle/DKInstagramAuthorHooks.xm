@@ -77,7 +77,9 @@ static char kDKInsCommentHeaderViewKey;
 static char kDKInsCommentAddedTopInsetKey;
 static char kDKInsCommentNativeTopInsetKey;
 static char kDKInsCommentApplyingInsetKey;
+static char kDKInsCommentApplyingOffsetKey;
 static char kDKInsCommentScrollHeaderRefKey;
+static char kDKInsCommentScrollOwnerVCKey;
 static char kDKInsCommentCachedLightKey;
 static char kDKInsCommentCachedStyleKey;
 static char kDKInsCommentChromeWidthKey;
@@ -554,6 +556,7 @@ static void DKInsSetScrollTopInsetDelta(UIScrollView *scrollView, CGFloat newDel
         objc_setAssociatedObject(scrollView, &kDKInsCommentAddedTopInsetKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     objc_setAssociatedObject(scrollView, &kDKInsCommentApplyingInsetKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(scrollView, &kDKInsCommentApplyingOffsetKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     @try {
         scrollView.contentInset = inset;
         if (scrollToTopIfNeeded && newDelta > 0.25) {
@@ -563,6 +566,7 @@ static void DKInsSetScrollTopInsetDelta(UIScrollView *scrollView, CGFloat newDel
             }
         }
     } @finally {
+        objc_setAssociatedObject(scrollView, &kDKInsCommentApplyingOffsetKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(scrollView, &kDKInsCommentApplyingInsetKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 }
@@ -574,6 +578,7 @@ static void DKInsDetachCommentCaptionHeader(UIViewController *commentVC) {
     UIScrollView *scroll = session.scrollView;
     if (scroll) {
         objc_setAssociatedObject(scroll, &kDKInsCommentScrollHeaderRefKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(scroll, &kDKInsCommentScrollOwnerVCKey, nil, OBJC_ASSOCIATION_ASSIGN);
         DKInsSetScrollTopInsetDelta(scroll, 0.0, NO);
     }
     [header removeFromSuperview];
@@ -631,7 +636,17 @@ static void DKInsBindFallbackPublishRow(UIView *view, AWEAwemeModel *model) {
 static void DKInsSyncCommentCaptionHeader(UIViewController *commentVC) {
     if (!commentVC || !commentVC.isViewLoaded || !DKInstagramAuthorOverlayActive()) return;
 
+    if (!gInsActiveCommentVCs) gInsActiveCommentVCs = [NSHashTable weakObjectsHashTable];
+    [gInsActiveCommentVCs addObject:commentVC];
+
     DKInsCommentCaptionSession *session = objc_getAssociatedObject(commentVC, &kDKInsCommentSessionKey);
+    if (session && session.awemeID.length) {
+        NSString *curItemID = DKInsCommentVCAwemeID(commentVC);
+        if (curItemID.length && ![curItemID isEqualToString:session.awemeID]) {
+            DKInsDetachCommentCaptionHeader(commentVC);
+            session = nil;
+        }
+    }
     if (!session && gInsPendingCommentSession) {
         CFTimeInterval age = CACurrentMediaTime() - gInsPendingCommentSession.armedAt;
         NSString *vcItemID = DKInsCommentVCAwemeID(commentVC);
@@ -648,11 +663,13 @@ static void DKInsSyncCommentCaptionHeader(UIViewController *commentVC) {
     if (!session || !session.snapshot) return;
 
     UIScrollView *scroll = session.scrollView;
-    if (!scroll || ![scroll isDescendantOfView:commentVC.view] || CGRectGetWidth(scroll.bounds) < 160.0) {
+    if (!scroll || scroll.isHidden || scroll.alpha <= 0.01
+        || ![scroll isDescendantOfView:commentVC.view] || CGRectGetWidth(scroll.bounds) < 160.0) {
         UIScrollView *found = DKInsFindPrimaryCommentScrollView(commentVC.view, 10);
         if (!found) return;
         if (scroll && scroll != found) {
             objc_setAssociatedObject(scroll, &kDKInsCommentScrollHeaderRefKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(scroll, &kDKInsCommentScrollOwnerVCKey, nil, OBJC_ASSOCIATION_ASSIGN);
             DKInsSetScrollTopInsetDelta(scroll, 0.0, NO);
         }
         scroll = found;
@@ -732,6 +749,12 @@ static void DKInsSyncCommentCaptionHeader(UIViewController *commentVC) {
     header.hidden = NO;
     header.alpha = 1.0;
     objc_setAssociatedObject(scroll, &kDKInsCommentScrollHeaderRefKey, header, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    DKInsWeakAuthorOwnerBox *ownerBox = objc_getAssociatedObject(scroll, &kDKInsCommentScrollOwnerVCKey);
+    if (!ownerBox || (UIViewController *)ownerBox.vc != commentVC) {
+        ownerBox = [DKInsWeakAuthorOwnerBox new];
+        ownerBox.vc = (AWEPlayInteractionViewController *)commentVC;
+        objc_setAssociatedObject(scroll, &kDKInsCommentScrollOwnerVCKey, ownerBox, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
 
     CGFloat headerH = ceil([header preferredHeightForWidth:w]);
     CGRect headerFrame = CGRectMake(0.0, -headerH, w, headerH);
@@ -1083,7 +1106,14 @@ static void DKInsLayoutAuthorView(AWEPlayInteractionViewController *vc,
     [CATransaction setDisableActions:YES];
     [UIView performWithoutAnimation:^{
         DKInsSyncCardHostVisibility(vc, card, leftStack);
-        if (!CGRectEqualToRect(card.frame, targetFrame)) {
+        // 120Hz Dock 缩放仅改变作者卡纵向位置（size 不变）时只写 center，彻底避免每帧触发 card.layoutSubviews 与文字 sizeThatFits 重排
+        if (CGSizeEqualToSize(card.bounds.size, targetFrame.size)) {
+            CGPoint targetCenter = CGPointMake(CGRectGetMidX(targetFrame), CGRectGetMidY(targetFrame));
+            if (fabs(card.center.x - targetCenter.x) > 0.005 || fabs(card.center.y - targetCenter.y) > 0.005) {
+                [card.layer removeAnimationForKey:@"position"];
+                card.center = targetCenter;
+            }
+        } else if (!CGRectEqualToRect(card.frame, targetFrame)) {
             [card.layer removeAnimationForKey:@"position"];
             [card.layer removeAnimationForKey:@"bounds"];
             card.frame = targetFrame;
@@ -1375,6 +1405,12 @@ static void DKInsPreMaskStacksBeforeHostUpdate(AWEPlayInteractionViewController 
     DKInsSyncAuthorOverlay(self, NO);
     %orig;
     DKInsSyncAuthorOverlay(self, NO);
+    for (UIViewController *cvc in [gInsActiveCommentVCs.allObjects copy]) {
+        if (!cvc.isViewLoaded || !cvc.view.window) {
+            DKInsDetachCommentCaptionHeader(cvc);
+            DKInsRestoreCommentSheetChrome(cvc);
+        }
+    }
 }
 %end
 %end
@@ -1464,18 +1500,79 @@ static void DKInsPreMaskStacksBeforeHostUpdate(AWEPlayInteractionViewController 
 
 - (void)viewDidDisappear:(BOOL)animated {
     %orig;
-    // 下拉/上推评论列表在半屏 (AFDContainerViewController) 与全屏 (AWECommentFullScreenContainerViewController)
-    // 之间搬移同一个控制器时会触发 viewDidDisappear:，此时视图仍在窗口中，严禁拆卸展开文案头！
+    // 半屏 (AFDContainerViewController) <-> 全屏 (AWECommentFullScreenContainerViewController) 交互拖拽切换期间，
+    // 抖音先 removeFromSuperview 再 addSubview 到新容器，中间瞬态 self.viewIfLoaded.window 为 nil！
+    // 延迟核实面板是否真正关闭退出，严禁在下拉/往回拉搬家瞬态误拆展开文案头。
     if (self.viewIfLoaded.window) return;
-    DKInsDetachCommentCaptionHeader(self);
-    DKInsRestoreCommentSheetChrome(self);
+    __weak UIViewController *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.38 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UIViewController *cvc = weakSelf;
+        if (!cvc) return;
+        if (cvc.viewIfLoaded.window) {
+            DKInsSyncCommentSheetChrome(cvc);
+            DKInsSyncCommentCaptionHeader(cvc);
+            return;
+        }
+        if (!cvc.parentViewController && !cvc.presentingViewController) {
+            DKInsDetachCommentCaptionHeader(cvc);
+            DKInsRestoreCommentSheetChrome(cvc);
+        }
+    });
 }
 
 %end
 %end
 
+static CGPoint DKInsPreserveCaptionHeaderContentOffset(UIScrollView *scroll, CGPoint proposed) {
+    if (!scroll || [objc_getAssociatedObject(scroll, &kDKInsCommentApplyingOffsetKey) boolValue]
+        || [objc_getAssociatedObject(scroll, &kDKInsCommentApplyingInsetKey) boolValue]) {
+        return proposed;
+    }
+    DKInstagramCommentCaptionHeaderView *header = objc_getAssociatedObject(scroll, &kDKInsCommentScrollHeaderRefKey);
+    NSNumber *deltaNum = objc_getAssociatedObject(scroll, &kDKInsCommentAddedTopInsetKey);
+    CGFloat delta = deltaNum.doubleValue;
+    if (!header || header.superview != scroll || delta <= 0.25) return proposed;
+
+    CGFloat topRestY = -scroll.adjustedContentInset.top;
+    if (topRestY >= -0.5) return proposed;
+
+    CGFloat currentY = scroll.contentOffset.y;
+    UIPanGestureRecognizer *pan = scroll.panGestureRecognizer;
+    UIGestureRecognizerState panState = pan.state;
+    BOOL panActive = (panState == UIGestureRecognizerStateBegan || panState == UIGestureRecognizerStateChanged);
+    CGFloat panVelY = panActive ? [pan velocityInView:scroll.window ?: scroll].y : 0.0;
+    CGFloat panTransY = panActive ? [pan translationInView:scroll.window ?: scroll].y : 0.0;
+
+    // 抖音半屏评论面板下拉手势联动器在识别到面板下拽时，会强行把列表 contentOffset 钉死到 CGPointZero (y = 0)，
+    // 导致位于 [-headerH, 0) 负坐标区间的展开文案头被瞬间推到视口上方截断，松手往回拉回半屏后文案彻底不见！
+    if (fabs(proposed.y) <= 0.75) {
+        if (currentY < -1.0) {
+            BOOL abruptClampToZero = (proposed.y - currentY) > 8.0;
+            BOOL pullingSheetDown = (!panActive || panVelY >= -15.0 || panTransY > 0.0);
+            if (abruptClampToZero || pullingSheetDown) {
+                proposed.y = (currentY <= topRestY + 2.0) ? topRestY : currentY;
+                return proposed;
+            }
+        } else if (panActive && panVelY > 35.0 && currentY <= 24.0) {
+            // 用户从评论列表向下拉回顶部时，放行负向 contentOffset 以自然滑出顶部展开文案，禁止被钉死在 0。
+            CGFloat stepDown = fmin(28.0, fmax(4.0, panVelY / 60.0));
+            proposed.y = fmax(topRestY, currentY - stepDown);
+            return proposed;
+        }
+    }
+    return proposed;
+}
+
 %group DKInsCommentListInsetHooks
 %hook AWEListKitMagicCollectionView
+
+- (void)setContentOffset:(CGPoint)contentOffset {
+    %orig(DKInsPreserveCaptionHeaderContentOffset(self, contentOffset));
+}
+
+- (void)setContentOffset:(CGPoint)contentOffset animated:(BOOL)animated {
+    %orig(DKInsPreserveCaptionHeaderContentOffset(self, contentOffset), animated);
+}
 
 - (void)setContentInset:(UIEdgeInsets)contentInset {
     if ([objc_getAssociatedObject(self, &kDKInsCommentApplyingInsetKey) boolValue]) {
@@ -1500,7 +1597,15 @@ static void DKInsPreMaskStacksBeforeHostUpdate(AWEPlayInteractionViewController 
     %orig;
     DKInstagramCommentCaptionHeaderView *header = objc_getAssociatedObject(self, &kDKInsCommentScrollHeaderRefKey);
     if (!header || ![header isKindOfClass:DKInstagramCommentCaptionHeaderView.class]) return;
-    if (header.superview != self) return;
+    if (header.superview != self) {
+        DKInsWeakAuthorOwnerBox *ownerBox = objc_getAssociatedObject(self, &kDKInsCommentScrollOwnerVCKey);
+        UIViewController *ownerCVC = (UIViewController *)ownerBox.vc;
+        if (ownerCVC && objc_getAssociatedObject(ownerCVC, &kDKInsCommentHeaderViewKey) == header) {
+            [self addSubview:header];
+        } else {
+            return;
+        }
+    }
 
     CGFloat w = CGRectGetWidth(self.bounds);
     if (w < 160.0) return;

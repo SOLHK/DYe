@@ -185,7 +185,8 @@ NSString *DKProfileCleanTabsStatus(void) {
 - (NSArray *)tabArray {
     NSArray *tabs = %orig;
     if (![tabs isKindOfClass:NSArray.class] || !tabs.count) return tabs;
-    if (!DKProfileTabHelperMine(self) && !DKInstagramProfileUIActive()) return tabs;
+    // 他人主页首屏按原生分页索引挂载作品控制器。
+    if (!DKProfileTabHelperMine(self)) return tabs;
     return DKProfileTabFilter(self, tabs);
 }
 

@@ -55,6 +55,9 @@ void DKAdjustSetDockTranslation(UIView *view, CGFloat translationY);
 /// 当前实际生效的 Dock 位移。宿主已覆盖 transform 时返回 0。
 CGFloat DKAdjustDockTranslation(UIView *view);
 
+/// 宿主在切页/复用/动画重置元素栈 transform 时，吸收宿主新基线并即时补回已登记的 Dock 位移。
+void DKAdjustReassertDockTranslation(UIView *view);
+
 /// 整个视图按系数（0–1）淡出：挂半透明 mask，不改 alpha / hidden，命中不受影响。
 /// mask 向四周外扩 outset，覆盖超出 bounds 的子视图；系数为 1 时摘掉自己的 mask；宿主自带 mask 时不覆盖。
 void DKAdjustFade(UIView *view, CGFloat factor, CGSize outset);

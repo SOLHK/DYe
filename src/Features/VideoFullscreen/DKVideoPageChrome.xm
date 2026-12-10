@@ -871,6 +871,21 @@ static BOOL DKIsLivePreStreamContainer(UIView *view) {
 static NSUInteger gLiftRuns = 0;
 static NSUInteger gLiftTakeovers = 0;
 static NSHashTable<AWELivePreStream4LayerContainerView *> *gDKActiveLiveContainers = nil;
+static char kDKLiveSavedClipsKey;
+
+static void DKLiveSetTemporaryOverflow(UIView *view, BOOL allowOverflow) {
+    if (!view) return;
+    NSNumber *saved = objc_getAssociatedObject(view, &kDKLiveSavedClipsKey);
+    if (allowOverflow) {
+        if (!saved) {
+            objc_setAssociatedObject(view, &kDKLiveSavedClipsKey, @(view.clipsToBounds), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (view.clipsToBounds) view.clipsToBounds = NO;
+    } else if (saved) {
+        view.clipsToBounds = saved.boolValue;
+        objc_setAssociatedObject(view, &kDKLiveSavedClipsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
 
 NSString *DKLiveChromeLiftStats(void) {
     return [NSString stringWithFormat:@"容器布局 跑=%lu 接管=%lu",
@@ -881,25 +896,46 @@ NSString *DKLiveChromeLiftStats(void) {
 // 容器还没跟着 cell 一起长高时同样返回 0：那一刻 chrome 仍贴着矮容器的底、本来就在原位，
 // 抬了会整体上飞一个底栏。判据按容器坐标量，位移就必须与容器同一轮才自洽。
 static CGFloat DKLiveChromeLift(UIView *container) {
-    NSNumber *original = DKVideoFeedTableOriginalHeight(DKFeedTableForView(container));
+    UIView *table = DKFeedTableForView(container);
+    NSNumber *original = DKVideoFeedTableOriginalHeight(table);
     UIView *contentView = DKCellContentView(container);
     if (!original || !contentView) return 0.0;
 
     CGFloat full = CGRectGetHeight(contentView.bounds);
-    if (CGRectGetHeight(container.bounds) < full - kDKSignatureTolerance) return 0.0;
+    CGFloat containerH = CGRectGetHeight(container.bounds);
+    if (full <= 80.0 || containerH <= 80.0) return 0.0;
     CGFloat baseLift = MAX(0.0, full - original.doubleValue);
 
-    // SiriAI / TikTok 动态底栏收缩变线条时，按当前宏观底栏顶边动态缩减抬升量，让直播标题随底栏自然下移。
-    UIWindow *win = container.window;
+    // SiriAI / TikTok 动态底栏收缩变线条时，必须以静止的 Feed Table 视口底边换算底栏遮挡量：
+    // 新直播 Cell 从屏幕下方滑入途中 contentView 在窗口内 MaxY 远大于视口底边，若用 contentView 会先按 83pt 高位入屏、
+    // 落位瞬间突变为 15pt 造成直播标题自动下跳。
+    CGFloat effectiveLift = baseLift;
+    UIWindow *win = container.window ?: table.window;
     if (win) {
         CGFloat macroDockTop = DKGlassTabBarCurrentMacroDockTopInWindow(win);
         if (isfinite(macroDockTop)) {
-            CGRect viewportInWindow = [contentView convertRect:contentView.bounds toView:win];
+            CGRect viewportInWindow = (table && table.window == win)
+                ? [table convertRect:table.bounds toView:win]
+                : win.bounds;
             CGFloat dynamicLift = MAX(0.0, CGRectGetMaxY(viewportInWindow) - macroDockTop);
-            return MIN(baseLift, dynamicLift);
+            effectiveLift = MIN(baseLift, dynamicLift);
         }
     }
-    return baseLift;
+
+    // 兼容容器初挂仍为原高（如 873pt）、稍后才撑满 956pt 的两阶段布局：
+    // 按恒定目标底边 (full - effectiveLift) 反解 bounds.origin.y，原高阶段得出负向补沉量（如 -68pt），
+    // 撑满后无缝切换为 +15pt，两阶段直播标题屏幕纵坐标严格锁定同一位置。
+    CGFloat desiredBottomInCell = full - effectiveLift;
+    CGFloat containerBottomInCell = containerH;
+    if (container.superview) {
+        CGRect containerFrame = DKIdentityFrameInSuperview(container);
+        CGFloat converted = [container.superview convertPoint:CGPointMake(0.0, CGRectGetMaxY(containerFrame))
+                                                       toView:contentView].y;
+        if (isfinite(converted) && converted > 80.0) {
+            containerBottomInCell = converted;
+        }
+    }
+    return containerBottomInCell - desiredBottomInCell;
 }
 
 // 目标底边在**容器**坐标里的位置。取 identity frame，免得自己叠上去的位移污染判定。
@@ -912,7 +948,8 @@ static CGFloat DKLiveChromeBottom(UIView *view, UIView *container) {
 // 暗水印贴底但留了 8pt 边距，只在它确实落进撑出来的那一段里才抬——它与 chrome 不在同一槽位，
 // 位置由 IESLive 直接排，不跟着控制层走。
 static BOOL DKLiveWatermarkNeedsLift(UIImageView *watermark, UIView *container, CGFloat lift) {
-    if (!watermark || watermark.hidden || lift <= kDKSignatureTolerance) return NO;
+    if (!watermark || watermark.hidden || fabs(lift) <= kDKSignatureTolerance) return NO;
+    if (lift < -kDKSignatureTolerance) return YES;
     return DKLiveChromeBottom(watermark, container)
         > CGRectGetHeight(container.bounds) - lift + kDKSignatureTolerance;
 }
@@ -934,13 +971,15 @@ static void DKApplyLiveLift(UIView *target, CGFloat lift, BOOL wanted) {
 //  - controlContainer.frame 始终保持原生 {{0,0},{w,h}}、transform 始终保持 Identity；
 //  - 彻底根除 transform 非单位矩阵时宿主/AutoLayout/Masonry 写 frame 或重置 transform 导致的 ±83pt 剧烈抖动；
 //  - UIKit hitTest / convertPoint 原生跟随 bounds.origin，点击热区 100% 精准一致。
-static void DKApplyLiveControlBoundsLift(UIView *control, CGFloat lift, BOOL wanted) {
+static void DKApplyLiveControlBoundsLift(UIView *control, UIView *container, CGFloat lift, BOOL wanted) {
     if (!control) return;
     // 清理可能残留的旧 transform 基线，避免双重偏移。
     DKRestoreTransformBaseline(control, &kDKLiveChromeTransformKey);
 
     NSNumber *prevNum = objc_getAssociatedObject(control, &kDKLiveBoundsLiftKey);
-    if (!wanted || lift <= kDKSignatureTolerance) {
+    if (!wanted || fabs(lift) <= kDKSignatureTolerance) {
+        DKLiveSetTemporaryOverflow(control, NO);
+        DKLiveSetTemporaryOverflow(container, NO);
         if (!prevNum) return;
         objc_setAssociatedObject(control, &kDKLiveBoundsLiftKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         CGRect b = control.bounds;
@@ -957,6 +996,10 @@ static void DKApplyLiveControlBoundsLift(UIView *control, CGFloat lift, BOOL wan
         }
         return;
     }
+
+    BOOL needsOverflow = (lift < -kDKSignatureTolerance);
+    DKLiveSetTemporaryOverflow(control, needsOverflow);
+    DKLiveSetTemporaryOverflow(container, needsOverflow);
 
     if (!prevNum || fabs(prevNum.doubleValue - lift) > 0.04) {
         objc_setAssociatedObject(control, &kDKLiveBoundsLiftKey, @(lift), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1031,7 +1074,7 @@ static void DKSyncLiveChrome(AWELivePreStream4LayerContainerView *container) {
     if (!backdropActive) {
         // 仅当真正脱离沉浸作用域（开关关闭或进入未撑高表格）时才还原；离屏复用暂不脱管，避免滑出时闪跳。
         if (container.window || !DKVideoFullscreenOn()) {
-            DKApplyLiveControlBoundsLift(container.controlContainer, 0.0, NO);
+            DKApplyLiveControlBoundsLift(container.controlContainer, container, 0.0, NO);
             DKApplyLiveLift(watermark, 0.0, NO);
         }
         gLiveChromeSyncing = NO;
@@ -1039,17 +1082,17 @@ static void DKSyncLiveChrome(AWELivePreStream4LayerContainerView *container) {
     }
 
     CGFloat lift = DKLiveChromeLift(container);
-    if (lift <= kDKSignatureTolerance) {
-        // 底栏完全收成细短线（或容器无需抬升）时平滑归零，允许直播标题随短线落到底部。
-        if (container.window && CGRectGetHeight(container.bounds) >= CGRectGetHeight(DKCellContentView(container).bounds) - kDKSignatureTolerance) {
-            DKApplyLiveControlBoundsLift(container.controlContainer, 0.0, NO);
+    if (fabs(lift) <= kDKSignatureTolerance) {
+        // 底栏完全收成细短线（且容器已与 Cell 同高无需补沉/抬升）时平滑归零，允许直播标题锁定在底部。
+        if (container.window) {
+            DKApplyLiveControlBoundsLift(container.controlContainer, container, 0.0, NO);
             DKApplyLiveLift(watermark, 0.0, NO);
         }
         gLiveChromeSyncing = NO;
         return;
     }
 
-    DKApplyLiveControlBoundsLift(container.controlContainer, lift, YES);
+    DKApplyLiveControlBoundsLift(container.controlContainer, container, lift, YES);
     BOOL wmManaged = (watermark && objc_getAssociatedObject(watermark, &kDKLiveChromeTransformKey) != nil);
     BOOL wmWant = wmManaged || DKLiveWatermarkNeedsLift(watermark, container, lift);
     DKApplyLiveLift(watermark, lift, wmWant);
@@ -1218,7 +1261,7 @@ NSString *DKLiveChromeStats(UIView *view) {
         NSNumber *liftNum = objc_getAssociatedObject(self, &kDKLiveBoundsLiftKey);
         if (liftNum) {
             CGFloat lift = liftNum.doubleValue;
-            if (lift > kDKSignatureTolerance && fabs(bounds.origin.y - lift) > 0.25) {
+            if (fabs(lift) > kDKSignatureTolerance && fabs(bounds.origin.y - lift) > 0.25) {
                 bounds.origin.y = lift;
             }
         }
@@ -1295,7 +1338,7 @@ void DKVideoPageChromeRefresh(void) {
             if (!DKVideoFeedBackdropActive(view)) {
                 DKRestoreTransformBaseline(view, &kDKKnowledgeTransformKey);
                 DKRestoreTransformBaseline(view, &kDKLiveChromeTransformKey);
-                DKApplyLiveControlBoundsLift(view, 0.0, NO);
+                DKApplyLiveControlBoundsLift(view, view.superview, 0.0, NO);
                 DKRestoreRichOverflow(view);
                 [gDKManagedVisualViews removeObject:view];
             }

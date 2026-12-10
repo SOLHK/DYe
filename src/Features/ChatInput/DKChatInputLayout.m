@@ -11,6 +11,7 @@
 #import "DKKeys.h"
 #import "DKUtils.h"
 #import "DouyinHeaders.h"
+#import <objc/message.h>
 
 const CGFloat kDKChatRowGap = 8.0;
 const CGFloat kDKChatButtonDiameter = 44.0;
@@ -108,10 +109,115 @@ UIWindowScene *DKChatInputScene(UIViewController *input) {
     return nil;
 }
 
-UIUserInterfaceStyle DKChatInputStyle(UIViewController *input) {
-    UIUserInterfaceStyle style = DKChatInputScene(input).traitCollection.userInterfaceStyle;
-    if (!style) style = input.view.traitCollection.userInterfaceStyle;
+static BOOL DKChatExtractColorLuminance(UIColor *color, UITraitCollection *traits, CGFloat *lumOut, CGFloat *alphaOut) {
+    if (!color) return NO;
+    UIColor *resolved = traits ? [color resolvedColorWithTraitCollection:traits] : color;
+    CGFloat r = 0.0, g = 0.0, b = 0.0, a = 0.0;
+    if ([resolved getRed:&r green:&g blue:&b alpha:&a]) {
+        if (lumOut) *lumOut = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        if (alphaOut) *alphaOut = a;
+        return YES;
+    }
+    CGFloat w = 0.0;
+    if ([resolved getWhite:&w alpha:&a]) {
+        if (lumOut) *lumOut = w;
+        if (alphaOut) *alphaOut = a;
+        return YES;
+    }
+    return NO;
+}
+
+static UILabel *DKChatFindVisibleTitleLabel(UIView *root, NSUInteger depth) {
+    if (!root || depth > 5 || root.isHidden || root.alpha <= 0.05) return nil;
+    if ([root isKindOfClass:UILabel.class]) {
+        UILabel *lbl = (UILabel *)root;
+        if (lbl.text.length > 0 && lbl.textColor != nil) return lbl;
+    }
+    for (UIView *sub in root.subviews) {
+        UILabel *hit = DKChatFindVisibleTitleLabel(sub, depth + 1);
+        if (hit) return hit;
+    }
+    return nil;
+}
+
+UIUserInterfaceStyle DKChatPageStyle(UIViewController *host, UIViewController *input) {
+    UIViewController *base = host ?: input.parentViewController;
+    UITraitCollection *traits = (input.viewIfLoaded.traitCollection
+                                 ?: base.viewIfLoaded.traitCollection
+                                 ?: DKChatInputScene(input ?: base).traitCollection);
+
+    // 1. 直接采样私聊宿主页面与消息列表不透明背景明度（经典模式白天私聊底色为深黑 #161823 / #000000）
+    NSMutableArray<UIView *> *bgCandidates = [NSMutableArray arrayWithCapacity:4];
+    if (base.isViewLoaded && base.view) [bgCandidates addObject:base.view];
+    SEL listVCSel = NSSelectorFromString(@"messageListVC");
+    if (base && [base respondsToSelector:listVCSel]) {
+        UIViewController *listVC = ((id (*)(id, SEL))objc_msgSend)(base, listVCSel);
+        if ([listVC isKindOfClass:UIViewController.class] && listVC.isViewLoaded && listVC.view) {
+            [bgCandidates addObject:listVC.view];
+            SEL tvSel = NSSelectorFromString(@"tableView");
+            if ([listVC respondsToSelector:tvSel]) {
+                UIView *tv = ((id (*)(id, SEL))objc_msgSend)(listVC, tvSel);
+                if ([tv isKindOfClass:UIView.class]) [bgCandidates addObject:tv];
+            }
+        }
+    }
+    for (UIView *v in bgCandidates) {
+        CGFloat lum = 0.0, a = 0.0;
+        if (DKChatExtractColorLuminance(v.backgroundColor, traits, &lum, &a) && a >= 0.78) {
+            if (lum < 0.30) return UIUserInterfaceStyleDark;
+            if (lum > 0.62) return UIUserInterfaceStyleLight;
+        }
+    }
+
+    // 2. 采样私聊顶栏昵称或输入框正文字色（经典模式白天文字为亮白，浅色模式为深黑）
+    if (base.isViewLoaded && base.view) {
+        for (UIView *sub in base.view.subviews) {
+            if (!DKChatInputIsKind(sub, @"AWENavigationBar")) continue;
+            UILabel *titleLbl = DKChatFindVisibleTitleLabel(sub, 0);
+            CGFloat lum = 0.0, a = 0.0;
+            if (titleLbl && DKChatExtractColorLuminance(titleLbl.textColor, traits, &lum, &a) && a >= 0.45) {
+                if (lum > 0.62) return UIUserInterfaceStyleDark;
+                if (lum < 0.35) return UIUserInterfaceStyleLight;
+            }
+            break;
+        }
+    }
+    if (input) {
+        id layout = DKChatInputLayoutForController(input);
+        UITextView *tv = DKChatInputObjectIvar(DKChatGrowingTextView(layout), "internalTextView");
+        CGFloat lum = 0.0, a = 0.0;
+        if ([tv isKindOfClass:UITextView.class] && DKChatExtractColorLuminance(tv.textColor, traits, &lum, &a) && a >= 0.45) {
+            if (lum > 0.62) return UIUserInterfaceStyleDark;
+            if (lum < 0.35) return UIUserInterfaceStyleLight;
+        }
+    }
+
+    // 3. 读取抖音内部主题管理器（经典模式固定 !isLightTheme，不随 iOS 白天浅色变化）
+    Class themeMgrCls = NSClassFromString(@"AWEUIThemeManager");
+    if (themeMgrCls) {
+        SEL sharedSel = NSSelectorFromString(@"sharedInstance");
+        SEL lightSel = NSSelectorFromString(@"isLightTheme");
+        if ([themeMgrCls respondsToSelector:sharedSel]) {
+            id mgr = ((id (*)(id, SEL))objc_msgSend)(themeMgrCls, sharedSel);
+            if (mgr && [mgr respondsToSelector:lightSel]) {
+                BOOL isLight = ((BOOL (*)(id, SEL))objc_msgSend)(mgr, lightSel);
+                return isLight ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+            }
+        } else if ([themeMgrCls respondsToSelector:lightSel]) {
+            BOOL isLight = ((BOOL (*)(id, SEL))objc_msgSend)(themeMgrCls, lightSel);
+            return isLight ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+        }
+    }
+
+    // 4. 兜底系统场景外观
+    UIUserInterfaceStyle style = DKChatInputScene(input ?: base).traitCollection.userInterfaceStyle;
+    if (!style && input.isViewLoaded) style = input.view.traitCollection.userInterfaceStyle;
+    if (!style && base.isViewLoaded) style = base.view.traitCollection.userInterfaceStyle;
     return style ?: UIUserInterfaceStyleLight;
+}
+
+UIUserInterfaceStyle DKChatInputStyle(UIViewController *input) {
+    return DKChatPageStyle(input.parentViewController, input);
 }
 
 #pragma mark - 写回原生视图

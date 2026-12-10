@@ -190,10 +190,12 @@ static inline double DKTikTokDragTargetWithBoundary(double anchorProgress, int d
 // callbacks collapse the entire HUD before a third frame was drawn. Retain
 // the native pan arbitration and flick threshold, and shorten the stroke
 // proportionally when regrabbing partway through a transition.
+static const double DKSiriaiAutoHideDelaySeconds = 1.20;
+
 static inline double DKFeedDockTrackingTarget(const DKFeedPanState *pan, int siriai) {
     double endpoint = pan->direction < 0 ? 1.0 : 0.0;
     double remaining = fabs(endpoint - pan->anchorProgress);
-    double fullTravel = siriai ? 118.0 : 76.0;
+    double fullTravel = siriai ? 118.0 : 84.0;
     double travel = DKFeedDragStroke + (fullTravel - DKFeedDragStroke) * remaining;
     double stroke = (pan->lastY - pan->trackingAnchorY) * pan->direction;
     double base = pan->anchorProgress;

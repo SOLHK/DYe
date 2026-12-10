@@ -79,6 +79,9 @@ DKInsDockBackdropMode DKInstagramDockBackdropMode(void);
 /// Instagram 底栏是否处于无底色模式（始终无底色档位）。
 BOOL DKInstagramDockNoBackdropActive(void);
 
+/// 与顶栏 SiriAI 交互细线同帧联动显隐。
+void DKInstagramDockSyncSiriaiLineFade(BOOL fading);
+
 /// Instagram 风格半屏评论区是否显示顶部居中白色下拉短条（默认开启，关闭后隐藏并收紧顶部间距）。
 BOOL DKInstagramShowsCommentGrabber(void);
 

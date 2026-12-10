@@ -337,25 +337,25 @@ static inline DKTikTokDockGeometry DKTikTokDockShapeLiquid(double restCapsuleWid
     double p01 = isfinite(progress) ? fmax(0.0, fmin(1.0, progress)) : 0.0;
     double b = isfinite(expandBlend) ? fmax(0.0, fmin(1.0, expandBlend)) : 0.0;
 
-    // 方向编排差异（与 SiriAI 同理念但完全独立于 SiriAI 的短线语义）：
-    // 展开中段略早舒展胶囊宽度，同时消除上滑专用的起手纵向拉伸脉冲 psi(u) 在展开末段 (u≈0.22) 造成的提前鼓胀，
-    // 使展开至最大化全程单调顺滑舒展，两端 p=0 / p=1 精确归零零跳变。
+    // 双向丝滑液态编排（对齐 SiriAI 灵动顺滑度，同时保持 TikTok 胶囊语义）：
+    // 1. 全程消除基础几何 psi(u) 在 u≈0.22 处造成的 +3.65% 纵向反向鼓包，既解决起手前 25% 顶边停滞后骤降的顿挫感，
+    //    也彻底消除快速上下往复滑动时 directionBlend 正反切换引发的 ±2.3pt 高度呼吸抽搐；
+    // 2. 展开中段横向率先如水滴般舒展（expandBloomX），收起中段纵向柔顺内敛（collapseGlideY），两端 p=0/p=1 精确归零。
     double midWindow = p01 * (1.0 - p01);
-    double expandBloomX = 1.0 + 0.022 * b * (4.0 * midWindow);
+    double expandBloomX = 1.0 + 0.026 * b * (4.0 * midWindow);
+    double collapseGlideY = 1.0 - 0.010 * (1.0 - b) * (4.0 * midWindow);
     double baseScaleY = shape.scaleY;
-    if (b > 1e-6) {
-        double uExp = DKTikTokScaleProgress(DKTikTokSoftOvertravel(progress));
-        if (uExp > 0.0 && uExp < 1.0) {
-            double om = 1.0 - uExp;
-            double om2 = om * om;
-            double om7 = om2 * om2 * om2 * om;
-            double psiExp = (uExp * uExp * om7) / 0.0085100191120089;
-            baseScaleY -= 0.0365 * psiExp * b;
-        }
+    double uCurve = DKTikTokScaleProgress(DKTikTokSoftOvertravel(progress));
+    if (uCurve > 0.0 && uCurve < 1.0) {
+        double om = 1.0 - uCurve;
+        double om2 = om * om;
+        double om7 = om2 * om2 * om2 * om;
+        double psiCancel = (uCurve * uCurve * om7) / 0.0085100191120089;
+        baseScaleY -= 0.0365 * psiCancel;
     }
 
     double finalSx = fmax(0.35, fmin(1.20, shape.scaleX * optics.scaleX * expandBloomX));
-    double finalSy = fmax(0.55, fmin(1.20, baseScaleY * optics.scaleY));
+    double finalSy = fmax(0.55, fmin(1.20, baseScaleY * collapseGlideY * optics.scaleY));
 
     double prevCenterY = shape.capsuleCenterY;
     double newCenterY = prevCenterY + optics.liftY;

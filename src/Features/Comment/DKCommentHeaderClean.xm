@@ -478,15 +478,21 @@ static void DKHeaderSyncInnerChrome(UIView *innerView) {
         cleanGrabber.hidden = YES;
     }
 
+    BOOL hideTopHairline = hideSegBar || DKPrefBool(DKKeyCommentGlass) || DKInstagramStyleEnabled();
     for (UIView *sub in innerView.subviews) {
+        if (sub == cleanGrabber) continue;
+        NSString *subCls = NSStringFromClass(sub.class);
+        if ([subCls isEqualToString:@"DKInsCommentGrabberView"] || [subCls isEqualToString:@"IESSegmentedIndicator"]) {
+            continue;
+        }
         CGRect f = sub.frame;
-        BOOL isSegDivider = ([sub isMemberOfClass:UIView.class]
+        BOOL isTopDivider = (![sub isKindOfClass:UIControl.class]
                              && sub.subviews.count == 0
-                             && f.size.height > 0.0 && f.size.height <= 1.5
-                             && f.origin.y >= 28.0 && f.origin.y <= 58.0
-                             && (w <= 80.0 || f.size.width >= w * 0.75));
-        if (isSegDivider) {
-            if (hideSegBar) {
+                             && f.size.height > 0.0 && f.size.height <= 2.2
+                             && f.origin.y >= -2.0 && f.origin.y <= 76.0
+                             && (w <= 80.0 || f.size.width >= w * 0.58));
+        if (isTopDivider) {
+            if (hideTopHairline) {
                 objc_setAssociatedObject(sub, &kDKHeaderSegSepHiddenKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 DKAdjustFade(sub, 0.0, CGSizeZero);
             } else if ([objc_getAssociatedObject(sub, &kDKHeaderSegSepHiddenKey) boolValue]) {
@@ -497,14 +503,43 @@ static void DKHeaderSyncInnerChrome(UIView *innerView) {
             DKAdjustFade(sub, hideSegBar ? 0.0 : 1.0, CGSizeZero);
             sub.userInteractionEnabled = !hideSegBar;
         }
-        // 同时检查内层集合视图上的悬浮分页头 UICollectionReusableView
+        // 同时检查内层集合视图上的悬浮分页头 UICollectionReusableView 及顶部细分隔线
         if ([sub isKindOfClass:UICollectionView.class]) {
+            CGFloat cvW = CGRectGetWidth(sub.bounds);
             for (UIView *cvSub in sub.subviews) {
+                CGRect cf = cvSub.frame;
+                if (![cvSub isKindOfClass:UIControl.class] && cvSub.subviews.count == 0
+                    && cf.size.height > 0.0 && cf.size.height <= 2.2
+                    && cf.origin.y >= -10.0 && cf.origin.y <= 76.0
+                    && (cvW <= 80.0 || cf.size.width >= cvW * 0.58)) {
+                    if (hideTopHairline) {
+                        objc_setAssociatedObject(cvSub, &kDKHeaderSegSepHiddenKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        DKAdjustFade(cvSub, 0.0, CGSizeZero);
+                    } else if ([objc_getAssociatedObject(cvSub, &kDKHeaderSegSepHiddenKey) boolValue]) {
+                        objc_setAssociatedObject(cvSub, &kDKHeaderSegSepHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        DKAdjustFade(cvSub, 1.0, CGSizeZero);
+                    }
+                    continue;
+                }
                 if (DKHeaderIsKind(cvSub, @"IESSegmentedControl")) {
                     DKAdjustFade(cvSub, hideSegBar ? 0.0 : 1.0, CGSizeZero);
                     cvSub.userInteractionEnabled = !hideSegBar;
                 } else {
                     for (UIView *inner in cvSub.subviews) {
+                        CGRect inf = inner.frame;
+                        if (![inner isKindOfClass:UIControl.class] && inner.subviews.count == 0
+                            && inf.size.height > 0.0 && inf.size.height <= 2.2
+                            && (cvW <= 80.0 || inf.size.width >= cvW * 0.58)
+                            && cf.origin.y <= 76.0) {
+                            if (hideTopHairline) {
+                                objc_setAssociatedObject(inner, &kDKHeaderSegSepHiddenKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                                DKAdjustFade(inner, 0.0, CGSizeZero);
+                            } else if ([objc_getAssociatedObject(inner, &kDKHeaderSegSepHiddenKey) boolValue]) {
+                                objc_setAssociatedObject(inner, &kDKHeaderSegSepHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                                DKAdjustFade(inner, 1.0, CGSizeZero);
+                            }
+                            continue;
+                        }
                         if (DKHeaderIsKind(inner, @"IESSegmentedControl")) {
                             DKAdjustFade(inner, hideSegBar ? 0.0 : 1.0, CGSizeZero);
                             inner.userInteractionEnabled = !hideSegBar;
@@ -544,13 +579,27 @@ static void DKHeaderSyncCloseBar(UIView *bar) {
         objc_setAssociatedObject(bar, &kDKHeaderCloseBarShiftedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
-    // 2. 关闭顶部评论数或 AI 解析时，同步隐藏 CommentVCHeaderCloseBar 内居中的「533条评论」文本标签（保留操作按钮按各自开关控制）
+    // 2. 关闭顶部评论数或 AI 解析时，同步隐藏 CommentVCHeaderCloseBar 内居中的「533条评论」文本标签及底部分隔细线
     BOOL hideTopCount = DKHeaderSuppressesCountAndTabHeader();
+    BOOL hideCloseHairline = hideTopCount || DKPrefBool(DKKeyCommentGlass) || DKInstagramStyleEnabled();
+    CGFloat barW = CGRectGetWidth(bar.bounds);
     NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:bar];
     while (q.count > 0) {
         UIView *cur = q.firstObject;
         [q removeObjectAtIndex:0];
         if ([cur isKindOfClass:UIControl.class]) continue;
+        if (cur != bar && cur.subviews.count == 0
+            && CGRectGetHeight(cur.frame) > 0.0 && CGRectGetHeight(cur.frame) <= 2.2
+            && (barW <= 80.0 || CGRectGetWidth(cur.frame) >= barW * 0.58)) {
+            if (hideCloseHairline) {
+                objc_setAssociatedObject(cur, &kDKHeaderSegSepHiddenKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                DKAdjustFade(cur, 0.0, CGSizeZero);
+            } else if ([objc_getAssociatedObject(cur, &kDKHeaderSegSepHiddenKey) boolValue]) {
+                objc_setAssociatedObject(cur, &kDKHeaderSegSepHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                DKAdjustFade(cur, 1.0, CGSizeZero);
+            }
+            continue;
+        }
         if ([cur isKindOfClass:UILabel.class]) {
             if (hideTopCount) {
                 objc_setAssociatedObject(cur, &kDKHeaderCloseBarCountHiddenKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -993,6 +1042,25 @@ static void DKHeaderSync(DKCommentHeaderState *state) {
         NSHashTable *regions = [NSHashTable weakObjectsHashTable];
         DKHeaderCollectRegions(state.cell.contentView, countLabel, regions);
         DKHeaderRemoveRegions(state, regions);
+    }
+    BOOL hideCellHairline = hideCountHeader || DKPrefBool(DKKeyCommentGlass) || DKInstagramStyleEnabled();
+    CGFloat cellW = CGRectGetWidth(state.cell.bounds);
+    for (UIView *container in @[ state.cell, state.cell.contentView ]) {
+        for (UIView *sub in container.subviews) {
+            if ([sub isKindOfClass:UIControl.class] || sub.subviews.count > 0) continue;
+            NSString *sCls = NSStringFromClass(sub.class);
+            if ([sCls isEqualToString:@"DKInsCommentGrabberView"]) continue;
+            CGRect sf = sub.frame;
+            if (sf.size.height > 0.0 && sf.size.height <= 2.2 && (cellW <= 80.0 || sf.size.width >= cellW * 0.58)) {
+                if (hideCellHairline) {
+                    objc_setAssociatedObject(sub, &kDKHeaderSegSepHiddenKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    DKAdjustFade(sub, 0.0, CGSizeZero);
+                } else if ([objc_getAssociatedObject(sub, &kDKHeaderSegSepHiddenKey) boolValue]) {
+                    objc_setAssociatedObject(sub, &kDKHeaderSegSepHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    DKAdjustFade(sub, 1.0, CGSizeZero);
+                }
+            }
+        }
     }
     gDKHeaderLastState = state;
     DKHeaderApplyInsCellLayout(state);

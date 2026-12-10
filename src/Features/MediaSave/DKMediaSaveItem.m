@@ -18,6 +18,7 @@
     item.paired = @[];
     item.music = @[];
     item.nativeCandidates = @[];
+    item.albumIndex = -1;
     return item;
 }
 @end

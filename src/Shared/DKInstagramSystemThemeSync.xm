@@ -12,9 +12,10 @@
 static char kSavedStyleKey;
 static char kAppliedStyleKey;
 static char kAppliedNativePreferenceKey;
+static BOOL sDKInsThemeSyncing = NO;
 
 void DKInsSyncNativeSystemTheme(UIView *view, BOOL active) {
-    if (!view) return;
+    if (!view || sDKInsThemeSyncing) return;
     NSNumber *applied = objc_getAssociatedObject(view, &kAppliedStyleKey);
     if (!active && !applied) return;
 
@@ -53,7 +54,12 @@ void DKInsSyncNativeSystemTheme(UIView *view, BOOL active) {
     }
 
     if (view.overrideUserInterfaceStyle != style) view.overrideUserInterfaceStyle = style;
-    if ([view respondsToSelector:@selector(awe_themeReloadShouldEnumerateSubviews:canOptimize:)]) {
-        [view awe_themeReloadShouldEnumerateSubviews:YES canOptimize:YES];
+    if (view.window && [view respondsToSelector:@selector(awe_themeReloadShouldEnumerateSubviews:canOptimize:)]) {
+        sDKInsThemeSyncing = YES;
+        @try {
+            [view awe_themeReloadShouldEnumerateSubviews:YES canOptimize:YES];
+        } @finally {
+            sDKInsThemeSyncing = NO;
+        }
     }
 }

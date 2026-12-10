@@ -21,7 +21,7 @@ static void rejects(NSData *wire, NSString *reason) {
     expect(body == nil && error.length > 0 && ![error isEqual:@"stale"], reason);
 }
 static void testValidFrames(void) {
-    NSData *body = utf8(@"{\"code\":0,\"msg\":\"成功\"}");
+    NSData *body = utf8(@"{\"code\":200,\"msg\":\"解析成功\"}");
     NSString *headers = [NSString stringWithFormat:@"Content-Type: application/json; charset=utf-8\r\nContent-Length: %lu", (unsigned long)body.length];
     NSInteger status = -1; NSString *reason = @"stale";
     expect([DKOriginalHTTPBody(response(@"HTTP/1.1 200 OK", headers, body), &status, &reason) isEqual:body] && status == 200 && reason == nil, @"Content-Length is byte count, including UTF8");
@@ -99,6 +99,21 @@ static void testRequestGuardAndCancellation(void) {
     __block BOOL late = NO;
     [token setCancellationHandler:^{ late = YES; }];
     expect(late, @"late-bound underlying work is immediately cancelled");
+
+    NSString *canonical = @"https://www.douyin.com/video/7533111941145840931";
+    NSString *originReq = DKOriginalBuildRequestURLString(canonical, @"origin");
+    expect([originReq isEqualToString:@"https://parse.lxin.us.ci/?url=https%3A%2F%2Fwww.douyin.com%2Fvideo%2F7533111941145840931&quality=origin"],
+           @"origin quality builds exact https://parse.lxin.us.ci/?url=...&quality=origin endpoint");
+    NSString *defaultReq = DKOriginalBuildRequestURLString(canonical, nil);
+    expect([defaultReq isEqualToString:@"https://parse.lxin.us.ci/?url=https%3A%2F%2Fwww.douyin.com%2Fvideo%2F7533111941145840931"],
+           @"nil quality omits quality param for default regular tier");
+    for (NSString *tier in @[@"1080p", @"720p", @"540p", @"480p"]) {
+        NSString *tierReq = DKOriginalBuildRequestURLString(canonical, tier);
+        expect([tierReq hasSuffix:[@"&quality=" stringByAppendingString:tier]], @"explicit quality tier appended");
+    }
+    expect(DKOriginalBuildRequestURLString(canonical, @"invalid") == nil, @"invalid quality rejected before transport");
+    expect(DKOriginalBuildRequestURLString(@"https://www.douyin.com/note/7533111941145840931", @"origin") != nil,
+           @"gallery/LivePhoto note URL builds valid parse.lxin.us.ci request");
 }
 int main(void) {
     @autoreleasepool {

@@ -108,31 +108,31 @@ static inline DKDockStyleParams DKDockParamsForStyle(DKDockPhysicsStyle style) {
         p.elasticY1 = 2.65;
         p.elasticY2 = 0.32;
     } else {
-        // TikTok：响应灵敏、鲜明 Q 弹果冻张力与丝滑惯性回弹
-        p.maxShellX = 11.8;
+        // TikTok：对齐 SiriAI 的丝滑灵动流体阻尼，保留圆润 Q 弹果冻张力且消除快速往复高频颤动
+        p.maxShellX = 11.2;
         p.linearZoneX = 3.0;
-        p.followRatioX = 0.61;
-        p.heldOmegaX = 36.0;
+        p.followRatioX = 0.59;
+        p.heldOmegaX = 35.0;
         p.heldZetaX = 0.96;
-        p.freeOmegaX = 16.0;
-        p.freeZetaX = 0.86;
-        p.coastTauX = 0.048;
-        p.flickGainX = 0.037;
-        p.stretchGainX = 0.062;
-        p.iconLagGainX = 0.46;
-        p.pillLagGainX = 0.36;
-        p.cornerTiltMax = 0.013;
-        p.nearTau = 0.012;
-        p.farTau = 0.042;
-        p.sigmaSq = 0.16;
-        p.macroOmegaBase = 13.2;
-        p.macroZetaBase = 0.73;
-        p.shellHeldW = 34.0;
-        p.shellFreeW = 16.4;
-        p.shellFreeZ = 0.61;
-        p.pullScaleY = 20.5;
-        p.elasticY1 = 3.05;
-        p.elasticY2 = 0.44;
+        p.freeOmegaX = 16.4;
+        p.freeZetaX = 0.88;
+        p.coastTauX = 0.046;
+        p.flickGainX = 0.035;
+        p.stretchGainX = 0.058;
+        p.iconLagGainX = 0.42;
+        p.pillLagGainX = 0.34;
+        p.cornerTiltMax = 0.011;
+        p.nearTau = 0.015;
+        p.farTau = 0.044;
+        p.sigmaSq = 0.18;
+        p.macroOmegaBase = 13.8;
+        p.macroZetaBase = 0.76;
+        p.shellHeldW = 33.5;
+        p.shellFreeW = 17.0;
+        p.shellFreeZ = 0.66;
+        p.pullScaleY = 22.0;
+        p.elasticY1 = 2.90;
+        p.elasticY2 = 0.40;
     }
     return p;
 }

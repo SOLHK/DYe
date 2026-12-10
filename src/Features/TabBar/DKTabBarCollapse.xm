@@ -837,8 +837,14 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
                 _topFeedState = _contactTopPanState;
             } else {
                 BOOL topStartedCompact = DKTopBarMotionIsCompact();
-                DKFeedPanReset(&_topFeedState, topStartedCompact ? 1 : 0, caughtTop ? 1 : 0,
-                               DKTopBarMotionCurrentShown());
+                // 当顶栏与底栏同为 SiriAI 且起始收缩态一致时，共用同一锚点进度以确保上下两根细线显隐时刻 100% 同步
+                if (driveDock && _feedSide == DKTabBarCollapseSideSiriai && _feedTopMode == DKTopBarCollapseModeSiriai
+                    && topStartedCompact == (_feedState.startedCompact != 0)) {
+                    _topFeedState = _feedState;
+                } else {
+                    DKFeedPanReset(&_topFeedState, topStartedCompact ? 1 : 0, caughtTop ? 1 : 0,
+                                   DKTopBarMotionCurrentShown());
+                }
             }
         }
         if (anchorOrigin) {
@@ -895,6 +901,12 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
             topDec = DKFeedDockEndDecision(&_topFeedState, topDec, DKTopBarMotionCurrentShown(),
                                            _feedTopMode == DKTopBarCollapseModeSiriai);
         }
+    }
+
+    if (ended && _feedDrivingDock && _feedDrivingTop
+        && _feedSide == DKTabBarCollapseSideSiriai && _feedTopMode == DKTopBarCollapseModeSiriai
+        && _topFeedState.startedCompact == _feedState.startedCompact) {
+        topDec = dockDec;
     }
 
     if (ended) {
@@ -1079,6 +1091,12 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
             topDec = DKFeedDockEndDecision(&_topFeedState, topDec, DKTopBarMotionCurrentShown(),
                                            _feedTopMode == DKTopBarCollapseModeSiriai);
         }
+    }
+
+    if (ended && _feedDrivingDock && _feedDrivingTop
+        && _feedSide == DKTabBarCollapseSideSiriai && _feedTopMode == DKTopBarCollapseModeSiriai
+        && _topFeedState.startedCompact == _feedState.startedCompact) {
+        topDec = dockDec;
     }
 
     if (ended) {

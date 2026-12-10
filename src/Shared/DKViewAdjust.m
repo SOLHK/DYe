@@ -154,12 +154,18 @@ static BOOL DKAdjustDockTransformsEqual(CGAffineTransform lhs, CGAffineTransform
         && fabs(lhs.tx - rhs.tx) < tolerance && fabs(lhs.ty - rhs.ty) < tolerance;
 }
 
+static BOOL gDKAdjustWritingDockTransform = NO;
+
 static void DKAdjustWriteDockTransform(UIView *view, CGAffineTransform target) {
+    BOOL previous = gDKAdjustWritingDockTransform;
+    gDKAdjustWritingDockTransform = YES;
     if (!UIView.areAnimationsEnabled) {
         view.transform = target;
+        gDKAdjustWritingDockTransform = previous;
         return;
     }
     [UIView performWithoutAnimation:^{ view.transform = target; }];
+    gDKAdjustWritingDockTransform = previous;
 }
 
 static void DKAdjustApplyDockTransform(UIView *view, DKAdjustDockTransformState *state,
@@ -232,6 +238,15 @@ CGFloat DKAdjustDockTranslation(UIView *view) {
     CGAffineTransform current = view.transform;
     if (!DKAdjustDockTransformsEqual(current, state.applied)) return 0.0;
     return current.ty - state.appearance.ty;
+}
+
+void DKAdjustReassertDockTranslation(UIView *view) {
+    if (!view || gDKAdjustWritingDockTransform) return;
+    DKAdjustDockTransformState *state = objc_getAssociatedObject(view, &kDKAdjustDockTransformKey);
+    if (!state || fabs(state.translationY) < 1e-6) return;
+    CGAffineTransform current = view.transform;
+    if (DKAdjustDockTransformsEqual(current, state.applied)) return;
+    DKAdjustApplyDockTransform(view, state, current, current, state.translationY);
 }
 
 void DKAdjustFade(UIView *view, CGFloat factor, CGSize outset) {

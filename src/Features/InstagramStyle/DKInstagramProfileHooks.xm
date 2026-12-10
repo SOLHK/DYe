@@ -29,6 +29,9 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 
+@interface AWERLTabListViewController : UIViewController
+@end
+
 @interface AWEUserHomeViewControllerV2 : UIViewController
 @end
 
@@ -48,6 +51,15 @@
 @end
 
 @interface AWERLSegmentItemView : UIView
+@end
+
+@interface AWERLTabListTopView : UIView
+@end
+
+@interface AWEProfileHeaderMyProfileViewController : UIViewController
+@end
+
+@interface AWEProfileSocialStatisticViewV2 : UIView
 @end
 
 static char kDKInsProfNavOverlayKey;
@@ -71,6 +83,7 @@ static NSMapTable<UIViewController *, UIView *> *gDKInsProfileOwnerNavContainers
 static NSHashTable<AWEProfileNormalBannerView *> *gDKInsProfileBanners = nil;
 static NSHashTable<UIView *> *gDKInsProfileSegmentViews = nil;
 static NSHashTable<UIView *> *gDKInsProfileTabItems = nil;
+static NSHashTable<UIView *> *gDKInsProfileTabTopViews = nil;
 
 #pragma mark - 真实用户信息抽取与原生路由
 
@@ -81,15 +94,51 @@ static id DKInsProfSafeVal(id obj, NSString *key) {
 
 static NSString *DKInsProfFirstURL(id urlModel) {
     if (!urlModel) return nil;
+    NSString *fallback = nil;
     for (NSString *k in @[ @"originURLList", @"URLList", @"urlList" ]) {
         id arr = DKInsProfSafeVal(urlModel, k);
-        if ([arr isKindOfClass:NSArray.class]) {
-            for (id s in (NSArray *)arr) {
-                if ([s isKindOfClass:NSString.class] && [(NSString *)s hasPrefix:@"http"]) return (NSString *)s;
+        if (![arr isKindOfClass:NSArray.class]) continue;
+        for (id s in (NSArray *)arr) {
+            if (![s isKindOfClass:NSString.class] || ![(NSString *)s hasPrefix:@"http"]) continue;
+            NSString *urlStr = (NSString *)s;
+            if (!fallback) fallback = urlStr;
+            NSString *lower = urlStr.lowercaseString;
+            if ([lower containsString:@".jpeg"] || [lower containsString:@".jpg"] || [lower containsString:@".png"]) {
+                return urlStr;
+            }
+            if (![lower containsString:@".webp"] && ![lower containsString:@".heic"] && ![lower containsString:@".avif"]) {
+                return urlStr;
             }
         }
     }
+    return fallback;
+}
+
+static NSString *DKInsProfBestAvatarURLFromUser(id user) {
+    if (!user) return nil;
+    for (NSString *key in @[ @"avatarLarger", @"avatarMedium", @"avatarThumb", @"avatar168FromThumbnail", @"avatar300FromThumbnail" ]) {
+        NSString *u = DKInsProfFirstURL(DKInsProfSafeVal(user, key));
+        if (u.length) return u;
+    }
     return nil;
+}
+
+static NSInteger DKInsProfScoreUserCandidate(id user) {
+    if (!user) return -1;
+    NSInteger score = 1;
+    NSString *nick = DKInsProfSafeVal(user, @"nickname");
+    if ([nick isKindOfClass:NSString.class] && nick.length > 0) score += 4;
+    NSString *sig = DKInsProfSafeVal(user, @"signature");
+    if ([sig isKindOfClass:NSString.class] && sig.length > 0) score += 2;
+    if (DKInsProfBestAvatarURLFromUser(user).length > 0) score += 8;
+    NSArray<NSString *> *countKeys = @[ @"awemeCount", @"followerCount", @"followingCount" ];
+    for (NSString *key in countKeys) {
+        id count = DKInsProfSafeVal(user, key);
+        if ([count respondsToSelector:@selector(longLongValue)] && [count longLongValue] > 0) score += 8;
+    }
+    NSString *uid = DKInsProfSafeVal(user, @"uniqueID") ?: DKInsProfSafeVal(user, @"shortID");
+    if ([uid isKindOfClass:NSString.class] && uid.length > 0 && ![uid isEqualToString:@"0"]) score += 4;
+    return score;
 }
 
 static BOOL DKInsProfVCIsSelf(UIViewController *vc) {
@@ -98,30 +147,83 @@ static BOOL DKInsProfVCIsSelf(UIViewController *vc) {
     return [cls containsString:@"AWEUserHome"];
 }
 
-static id DKInsProfUserForVC(UIViewController *vc) {
-    if (!vc) return nil;
-    NSArray<NSString *> *keys = DKInsProfVCIsSelf(vc) ? @[ @"user", @"userModel", @"currentUser" ]
-                                                      : @[ @"user", @"userModel" ];
-    for (NSString *k in keys) {
-        id u = DKInsProfSafeVal(vc, k);
-        if (u) return u;
+static void DKInsProfConsiderUser(id candidate, id *bestUser, NSInteger *bestScore) {
+    if (!candidate) return;
+    NSInteger s = DKInsProfScoreUserCandidate(candidate);
+    if (s > *bestScore) {
+        *bestScore = s;
+        *bestUser = candidate;
     }
-    id hdr = DKInsProfSafeVal(vc, @"profileHeaderVC") ?: DKInsProfSafeVal(vc, @"headerViewController");
-    if (hdr) {
-        id u = DKInsProfSafeVal(hdr, @"user") ?: DKInsProfSafeVal(DKInsProfSafeVal(hdr, @"context"), @"user");
-        if (u) return u;
+}
+
+static id DKInsProfInvokeObjectGetter(id target, NSString *selName) {
+    if (!target || !selName.length) return nil;
+    SEL sel = NSSelectorFromString(selName);
+    if (![target respondsToSelector:sel]) return nil;
+    NSMethodSignature *sig = [target methodSignatureForSelector:sel];
+    if (!sig || sig.numberOfArguments != 2 || strcmp(sig.methodReturnType, "@") != 0) return nil;
+    @try {
+        return ((id (*)(id, SEL))objc_msgSend)(target, sel);
+    } @catch (__unused NSException *e) {
+        return nil;
     }
-    if (DKInsProfVCIsSelf(vc)) {
+}
+
+static void DKInsProfConsiderHeaderTree(UIViewController *hdr, id *bestUser, NSInteger *bestScore) {
+    if (![hdr isKindOfClass:UIViewController.class]) return;
+    DKInsProfConsiderUser(DKInsProfSafeVal(hdr, @"user"), bestUser, bestScore);
+    DKInsProfConsiderUser(DKInsProfSafeVal(hdr, @"userModel"), bestUser, bestScore);
+    DKInsProfConsiderUser(DKInsProfSafeVal(DKInsProfSafeVal(hdr, @"context"), @"user"), bestUser, bestScore);
+    for (UIViewController *child in hdr.childViewControllers) {
+        DKInsProfConsiderUser(DKInsProfSafeVal(child, @"user"), bestUser, bestScore);
+        DKInsProfConsiderUser(DKInsProfSafeVal(child, @"userModel"), bestUser, bestScore);
+        DKInsProfConsiderUser(DKInsProfSafeVal(DKInsProfSafeVal(child, @"context"), @"user"), bestUser, bestScore);
+    }
+}
+
+static id DKInsProfUserForVCWithHeader(UIViewController *vc, UIViewController *headerVC) {
+    id best = nil;
+    NSInteger bestScore = -1;
+    if (headerVC) {
+        DKInsProfConsiderHeaderTree(headerVC, &best, &bestScore);
+    }
+    if (vc) {
+        NSArray<NSString *> *keys = DKInsProfVCIsSelf(vc) ? @[ @"user", @"userModel", @"currentUser" ]
+                                                          : @[ @"user", @"userModel" ];
+        for (NSString *k in keys) {
+            DKInsProfConsiderUser(DKInsProfSafeVal(vc, k), &best, &bestScore);
+        }
+        for (NSString *ctxKey in @[ @"context", @"profileContext", @"detailContext" ]) {
+            id ctx = DKInsProfSafeVal(vc, ctxKey);
+            if (ctx) {
+                DKInsProfConsiderUser(DKInsProfSafeVal(ctx, @"user"), &best, &bestScore);
+                DKInsProfConsiderUser(DKInsProfSafeVal(ctx, @"userModel"), &best, &bestScore);
+            }
+        }
+        DKInsProfConsiderUser(DKInsProfInvokeObjectGetter(vc, @"getUserModel"), &best, &bestScore);
+        DKInsProfConsiderUser(DKInsProfInvokeObjectGetter(vc, @"userForTabVC"), &best, &bestScore);
+        id tabHelper = DKInsProfSafeVal(vc, @"tabHelper");
+        if (tabHelper) DKInsProfConsiderUser(DKInsProfSafeVal(tabHelper, @"user"), &best, &bestScore);
+        id hdr = DKInsProfSafeVal(vc, @"profileHeaderVC") ?: DKInsProfSafeVal(vc, @"headerViewController");
+        if ([hdr isKindOfClass:UIViewController.class] && hdr != headerVC) {
+            DKInsProfConsiderHeaderTree((UIViewController *)hdr, &best, &bestScore);
+        }
+    }
+    if (!best && vc && DKInsProfVCIsSelf(vc)) {
         @try {
             Class svcCls = NSClassFromString(@"AWEUserService");
             if (svcCls && [svcCls respondsToSelector:NSSelectorFromString(@"sharedService")]) {
                 id svc = ((id (*)(id, SEL))objc_msgSend)(svcCls, NSSelectorFromString(@"sharedService"));
                 id imp = DKInsProfSafeVal(svc, @"serviceImp") ?: svc;
-                return DKInsProfSafeVal(imp, @"currentLoginUser") ?: DKInsProfSafeVal(imp, @"currentUser");
+                best = DKInsProfSafeVal(imp, @"currentLoginUser") ?: DKInsProfSafeVal(imp, @"currentUser");
             }
         } @catch (__unused NSException *e) {}
     }
-    return nil;
+    return best;
+}
+
+static id DKInsProfUserForVC(UIViewController *vc) {
+    return DKInsProfUserForVCWithHeader(vc, nil);
 }
 
 static UIView *DKInsProfFindSubviewByClassNameMaxDepth(UIView *root, NSString *classNameSubstr, NSUInteger maxDepth) {
@@ -187,10 +289,10 @@ static NSString *DKInsExtractDouyinIDFromUser(id user) {
     return nil;
 }
 
-static DKInsProfileSnapshot *DKInsProfBuildSnapshot(UIViewController *vc, UIView *headerRoot) {
+static DKInsProfileSnapshot *DKInsProfBuildSnapshotWithHeader(UIViewController *vc, UIViewController *headerVC, UIView *headerRoot) {
     DKInsProfileSnapshot *snap = [DKInsProfileSnapshot new];
     snap.isSelfProfile = DKInsProfVCIsSelf(vc);
-    id user = DKInsProfUserForVC(vc);
+    id user = DKInsProfUserForVCWithHeader(vc, headerVC);
     if (!user) {
         snap.displayName = snap.isSelfProfile ? @"我的主页" : @"用户";
         snap.handleText = snap.displayName;
@@ -205,14 +307,75 @@ static DKInsProfileSnapshot *DKInsProfBuildSnapshot(UIViewController *vc, UIView
     snap.bioText = ([sig isKindOfClass:NSString.class]) ? [sig stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : @"";
     snap.metaPillText = nil;
 
-    id av = DKInsProfSafeVal(user, @"avatarLarger") ?: DKInsProfSafeVal(user, @"avatarMedium") ?: DKInsProfSafeVal(user, @"avatarThumb");
-    snap.avatarURL = DKInsProfFirstURL(av);
+    snap.avatarURL = DKInsProfBestAvatarURLFromUser(user);
     snap.avatarImage = DKInsProfExtractNativeAvatarImage(headerRoot);
 
     snap.postCount = [DKInsProfSafeVal(user, @"awemeCount") longLongValue];
     snap.followerCount = [DKInsProfSafeVal(user, @"followerCount") longLongValue];
     snap.followingCount = [DKInsProfSafeVal(user, @"followingCount") longLongValue];
     snap.followStatus = [DKInsProfSafeVal(user, @"followStatus") integerValue];
+
+    // 从评论区首次点进他人主页时，入口传入的占位 user 常只有昵称/头像而三项计数为 0，
+    // 待原生 AWEProfileSocialStatisticViewV2 与作品分栏拿到真实计数文本时立即补齐，杜绝停留在 0/0/0。
+    if ((snap.followerCount <= 0 || snap.followingCount <= 0) && headerRoot) {
+        UIView *statView = DKInsProfFindSubviewByClassNameMaxDepth(headerRoot, @"AWEProfileSocialStatisticView", 7);
+        if (statView) {
+            for (UIView *sub in statView.subviews) {
+                if (![sub isKindOfClass:UIControl.class]) continue;
+                NSString *kindText = nil;
+                NSString *numText = nil;
+                for (UIView *child in sub.subviews) {
+                    if (![child isKindOfClass:UILabel.class]) continue;
+                    NSString *t = [((UILabel *)child).text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                    if (!t.length) continue;
+                    if ([t containsString:@"粉丝"] || [t containsString:@"关注"] || [t containsString:@"获赞"]) {
+                        kindText = t;
+                    } else {
+                        numText = t;
+                    }
+                }
+                if (kindText && numText.length) {
+                    NSScanner *sc = [NSScanner scannerWithString:[numText stringByReplacingOccurrencesOfString:@"," withString:@""]];
+                    double val = 0.0;
+                    if ([sc scanDouble:&val] && isfinite(val) && val > 0.0) {
+                        NSString *rest = [[numText substringFromIndex:sc.scanLocation] lowercaseString];
+                        if ([rest containsString:@"亿"]) val *= 100000000.0;
+                        else if ([rest containsString:@"万"] || [rest containsString:@"w"]) val *= 10000.0;
+                        long long parsed = llround(val);
+                        if (parsed > 0) {
+                            if ([kindText containsString:@"粉丝"] && snap.followerCount <= 0) snap.followerCount = parsed;
+                            else if ([kindText containsString:@"关注"] && snap.followingCount <= 0) snap.followingCount = parsed;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (snap.postCount <= 0 && vc.isViewLoaded) {
+        UIView *seg = DKInsProfFindSubviewByClassNameMaxDepth(vc.view, @"AWERLSegmentView", 8);
+        if (seg) {
+            NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:seg];
+            while (q.count > 0 && snap.postCount <= 0) {
+                UIView *cur = q.firstObject;
+                [q removeObjectAtIndex:0];
+                if ([cur isKindOfClass:UILabel.class]) {
+                    NSString *t = [((UILabel *)cur).text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                    if ([t hasPrefix:@"作品"]) {
+                        NSString *tail = [[t substringFromIndex:2] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+                        NSScanner *sc = [NSScanner scannerWithString:[tail stringByReplacingOccurrencesOfString:@"," withString:@""]];
+                        double val = 0.0;
+                        if (tail.length && [sc scanDouble:&val] && isfinite(val) && val > 0.0) {
+                            NSString *rest = [[tail substringFromIndex:sc.scanLocation] lowercaseString];
+                            if ([rest containsString:@"亿"]) val *= 100000000.0;
+                            else if ([rest containsString:@"万"] || [rest containsString:@"w"]) val *= 10000.0;
+                            snap.postCount = llround(val);
+                        }
+                    }
+                }
+                if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+            }
+        }
+    }
     return snap;
 }
 
@@ -538,11 +701,40 @@ static void DKInsProfScrollToPostsSection(UIViewController *ownerVC) {
     }
 }
 
+static BOOL DKInsProfIsOwnerProfileVC(id candidate) {
+    if (![candidate isKindOfClass:UIViewController.class]) return NO;
+    NSString *cls = NSStringFromClass([candidate class]);
+    return [cls containsString:@"AWEUserHomeViewController"] || [cls containsString:@"AWEUserDetailViewController"];
+}
+
 static UIViewController *DKInsProfOwningVCForView(UIView *view) {
     for (UIResponder *r = view; r; r = r.nextResponder) {
-        NSString *cls = NSStringFromClass([r class]);
-        if ([cls containsString:@"AWEUserHomeViewController"] || [cls containsString:@"AWEUserDetailViewController"]) {
+        if (DKInsProfIsOwnerProfileVC(r)) {
             return (UIViewController *)r;
+        }
+        if ([r isKindOfClass:UIViewController.class]) {
+            for (UIViewController *p = ((UIViewController *)r).parentViewController; p; p = p.parentViewController) {
+                if (DKInsProfIsOwnerProfileVC(p)) return p;
+            }
+        }
+    }
+    return nil;
+}
+
+static UIViewController *DKInsProfResolveHeaderOwnerVC(UIViewController *headerVC) {
+    if (!headerVC) return nil;
+    if (headerVC.isViewLoaded) {
+        UIViewController *byView = DKInsProfOwningVCForView(headerVC.view);
+        if (byView) return byView;
+    }
+    for (UIViewController *p = headerVC.parentViewController; p; p = p.parentViewController) {
+        if (DKInsProfIsOwnerProfileVC(p)) return p;
+    }
+    id delegate = DKInsProfSafeVal(headerVC, @"delegate");
+    if (DKInsProfIsOwnerProfileVC(delegate)) return (UIViewController *)delegate;
+    if ([delegate isKindOfClass:UIViewController.class]) {
+        for (UIViewController *p = ((UIViewController *)delegate).parentViewController; p; p = p.parentViewController) {
+            if (DKInsProfIsOwnerProfileVC(p)) return p;
         }
     }
     return nil;
@@ -905,9 +1097,11 @@ static CGFloat DKInsEstimateProfileHeaderHeight(UIViewController *ownerVC, CGFlo
     return ceil(y);
 }
 
+static void DKInsSyncProfileOwnerNavigation(UIViewController *owner);
+
 static void DKInsSyncProfileHeaderVC(AWEProfileHeaderContainerViewController *headerVC) {
     if (!headerVC || !headerVC.isViewLoaded) return;
-    UIViewController *ownerVC = DKInsProfOwningVCForView(headerVC.view) ?: headerVC.parentViewController;
+    UIViewController *ownerVC = DKInsProfResolveHeaderOwnerVC(headerVC);
     if (!ownerVC) return;
 
     if (!gDKInsProfileVCs) gDKInsProfileVCs = [NSHashTable weakObjectsHashTable];
@@ -929,7 +1123,7 @@ static void DKInsSyncProfileHeaderVC(AWEProfileHeaderContainerViewController *he
         return;
     }
 
-    DKInsProfileSnapshot *snap = DKInsProfBuildSnapshot(ownerVC, root);
+    DKInsProfileSnapshot *snap = DKInsProfBuildSnapshotWithHeader(ownerVC, headerVC, root);
     DKInsProfHideNativeSiblings(root, insHeader);
 
     BOOL firstCreate = (insHeader == nil);
@@ -966,6 +1160,7 @@ static void DKInsSyncProfileHeaderVC(AWEProfileHeaderContainerViewController *he
         DKPrefBool(DKKeyInsProfileHideAddFriendBtn) ? 1 : 0,
         (long)DKPrefInteger(DKKeyInsProfileFollowBtnColor),
         noteSig];
+    CGFloat previousHeaderHeight = firstCreate ? 0.0 : [insHeader preferredHeightForWidth:w];
     NSString *prevRenderSig = objc_getAssociatedObject(headerVC, &kDKInsProfHeaderRenderSigKey);
     if (firstCreate || styleChanged || ![renderSig isEqualToString:prevRenderSig]) {
         objc_setAssociatedObject(headerVC, &kDKInsProfHeaderRenderSigKey, renderSig, OBJC_ASSOCIATION_COPY_NONATOMIC);
@@ -980,6 +1175,15 @@ static void DKInsSyncProfileHeaderVC(AWEProfileHeaderContainerViewController *he
     }
     BOOL dark = style == UIUserInterfaceStyleDark;
     DKInsProfSaveAndSetBg(root, DKInsPageBackground(dark));
+    if (!firstCreate && fabs(previousHeaderHeight - headerH) > 0.5) {
+        for (UIViewController *p = headerVC.parentViewController; p; p = p.parentViewController) {
+            SEL updSel = NSSelectorFromString(@"updateHeader");
+            if ([p respondsToSelector:updSel]) {
+                @try { ((void (*)(id, SEL))objc_msgSend)(p, updSel); } @catch (__unused NSException *e) {}
+                break;
+            }
+        }
+    }
 
     if (!firstCreate) return;
 
@@ -1043,7 +1247,7 @@ static void DKInsSyncProfileHeaderVC(AWEProfileHeaderContainerViewController *he
             id curUser = DKInsProfUserForVC(curOwner);
             NSString *uid = [DKInsProfSafeVal(curUser, @"userID") isKindOfClass:NSString.class] ? DKInsProfSafeVal(curUser, @"userID") : nil;
             NSString *sec = [DKInsProfSafeVal(curUser, @"secUserID") isKindOfClass:NSString.class] ? DKInsProfSafeVal(curUser, @"secUserID") : nil;
-            DKInsProfileSnapshot *curSnap = DKInsProfBuildSnapshot(curOwner, weakHeaderVC.viewIfLoaded);
+            DKInsProfileSnapshot *curSnap = DKInsProfBuildSnapshotWithHeader(curOwner, weakHeaderVC, weakHeaderVC.viewIfLoaded);
             if (!DKInsProfTriggerNativeButtonInTree(weakHeaderVC.viewIfLoaded, @[ @"关注", @"Follow" ]) && uid.length) {
                 Class relCls = NSClassFromString(@"AWEConcernRelation");
                 Class ctxCls = NSClassFromString(@"AWEUserRelationContext");
@@ -1406,6 +1610,9 @@ void DKInstagramProfileRefresh(void) {
     for (UIView *seg in gDKInsProfileSegmentViews.allObjects) {
         DKInsSyncProfileSegmentView(seg);
     }
+    for (UIView *topView in gDKInsProfileTabTopViews.allObjects) {
+        [topView setNeedsLayout];
+    }
     for (UIViewController *vc in gDKInsProfileVCs.allObjects) {
         DKInsProfSyncPageBackground(vc);
         DKInsSyncProfileOwnerNavigation(vc);
@@ -1459,8 +1666,51 @@ void DKInstagramProfileRefresh(void) {
 %end
 %end
 
+static void DKInsProfHandleHeaderUserUpdated(AWEProfileHeaderContainerViewController *headerVC) {
+    if (!DKInstagramProfileUIActive()) return;
+    // 配置入口可能互相调用。在原生配置完成后统一提交头部更新。
+    static char pendingUpdateKey;
+    if (objc_getAssociatedObject(headerVC, &pendingUpdateKey)) return;
+    objc_setAssociatedObject(headerVC, &pendingUpdateKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak AWEProfileHeaderContainerViewController *weakHeader = headerVC;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        AWEProfileHeaderContainerViewController *header = weakHeader;
+        if (!header) return;
+        objc_setAssociatedObject(header, &pendingUpdateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!header.viewIfLoaded.window || !DKInstagramProfileUIActive()) return;
+        DKInsSyncProfileHeaderVC(header);
+        UIViewController *owner = DKInsProfResolveHeaderOwnerVC(header);
+        if (owner) DKInsSyncProfileOwnerNavigation(owner);
+    });
+}
+
 %group DKInsProfileHeaderHooks
 %hook AWEProfileHeaderContainerViewController
+
+- (void)configWithUser:(id)user {
+    %orig;
+    DKInsProfHandleHeaderUserUpdated(self);
+}
+
+- (void)configWithUser:(id)user isLogSent:(BOOL)sent {
+    %orig;
+    DKInsProfHandleHeaderUserUpdated(self);
+}
+
+- (void)configWithUser:(id)user isLogSent:(BOOL)sent useCache:(BOOL)cache {
+    %orig;
+    DKInsProfHandleHeaderUserUpdated(self);
+}
+
+- (void)configWithUser:(id)user useCache:(BOOL)cache {
+    %orig;
+    DKInsProfHandleHeaderUserUpdated(self);
+}
+
+- (void)setUser:(id)user {
+    %orig;
+    DKInsProfHandleHeaderUserUpdated(self);
+}
 
 - (void)viewDidLoad {
     %orig;
@@ -1493,7 +1743,7 @@ void DKInstagramProfileRefresh(void) {
 - (double)headerViewHeight {
     double orig = %orig;
     if (!DKInstagramProfileUIActive()) return orig;
-    UIViewController *owner = DKInsProfOwningVCForView(self.viewIfLoaded) ?: self.parentViewController;
+    UIViewController *owner = DKInsProfResolveHeaderOwnerVC(self);
     if (!owner) return orig;
     DKInstagramProfileHeaderView *insHeader = objc_getAssociatedObject(self, &kDKInsProfHeaderOverlayKey);
     CGFloat w = self.isViewLoaded ? CGRectGetWidth(self.view.bounds) : CGRectGetWidth(UIScreen.mainScreen.bounds);
@@ -1608,6 +1858,24 @@ void DKInstagramProfileRefresh(void) {
 %end
 %end
 
+static void DKInsSyncProfileTabListContainers(UIViewController *tabListVC);
+
+static void DKInsProfSyncFirstEntry(UIViewController *detailVC) {
+    if (!detailVC.viewIfLoaded.window || !DKInstagramProfileUIActive()) return;
+    id header = DKInsProfSafeVal(detailVC, @"profileHeaderVC") ?: DKInsProfSafeVal(detailVC, @"headerViewController");
+    if ([header isKindOfClass:NSClassFromString(@"AWEProfileHeaderContainerViewController")]) {
+        DKInsSyncProfileHeaderVC(header);
+    }
+    for (AWEProfileHeaderContainerViewController *candidate in gDKInsProfileHeaders.allObjects) {
+        if (candidate != header && DKInsProfResolveHeaderOwnerVC(candidate) == detailVC) {
+            DKInsSyncProfileHeaderVC(candidate);
+        }
+    }
+    DKInsSyncProfileOwnerNavigation(detailVC);
+    id tabs = DKInsProfSafeVal(detailVC, @"tabListViewController");
+    if ([tabs isKindOfClass:UIViewController.class]) DKInsSyncProfileTabListContainers(tabs);
+}
+
 %group DKInsProfileDetailHooks
 %hook AWEUserDetailViewControllerV2
 
@@ -1676,6 +1944,195 @@ void DKInstagramProfileRefresh(void) {
 %end
 %end
 
+static void DKInsSyncProfileTabListTopView(UIView *topView) {
+    if (!topView) return;
+    UIViewController *owner = DKInsProfOwningVCForView(topView);
+    if (!owner && !objc_getAssociatedObject(topView, &kDKInsProfSavedBgKey)) return;
+    if (!gDKInsProfileTabTopViews) gDKInsProfileTabTopViews = [NSHashTable weakObjectsHashTable];
+    [gDKInsProfileTabTopViews addObject:topView];
+
+    BOOL active = DKInstagramProfileUIActive() && (owner != nil);
+    BOOL dark = DKInsPageInterfaceStyle(topView) == UIUserInterfaceStyleDark;
+    UIColor *bg = DKInsPageBackground(dark);
+    UIView *contentView = [DKInsProfSafeVal(topView, @"contentView") isKindOfClass:UIView.class]
+        ? (UIView *)DKInsProfSafeVal(topView, @"contentView") : nil;
+    UIView *bannerContainer = [DKInsProfSafeVal(topView, @"bannerContainerView") isKindOfClass:UIView.class]
+        ? (UIView *)DKInsProfSafeVal(topView, @"bannerContainerView") : nil;
+
+    if (!active) {
+        if (bannerContainer) {
+            NSNumber *savedAlpha = objc_getAssociatedObject(bannerContainer, &kDKInsProfSavedAlphaKey);
+            if (savedAlpha) {
+                bannerContainer.alpha = savedAlpha.doubleValue;
+                objc_setAssociatedObject(bannerContainer, &kDKInsProfSavedAlphaKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            DKInsProfRestoreHiddenSiblings(bannerContainer, nil);
+            DKInsProfRestoreBg(bannerContainer);
+        }
+        if (contentView) DKInsProfRestoreBg(contentView);
+        for (UIView *sub in topView.subviews) {
+            if ([NSStringFromClass(sub.class) containsString:@"AWERLSegmentView"]) continue;
+            DKInsProfRestoreBg(sub);
+        }
+        DKInsProfRestoreBg(topView);
+        return;
+    }
+
+    // 根除从评论区首次进入他人主页时关注按钮下方出现的 40pt #E2E2E2 浅灰横条（AWERLTabListTopView.bannerContainerView 占位底色）。
+    DKInsProfSaveAndSetBg(topView, bg);
+    if (contentView) DKInsProfSaveAndSetBg(contentView, bg);
+    if (bannerContainer) {
+        DKInsProfSaveAndSetBg(bannerContainer, bg);
+        DKInsProfHideNativeSiblings(bannerContainer, nil);
+        if (bannerContainer.alpha > 0.001 || !objc_getAssociatedObject(bannerContainer, &kDKInsProfSavedAlphaKey)) {
+            objc_setAssociatedObject(bannerContainer, &kDKInsProfSavedAlphaKey, @(bannerContainer.alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (bannerContainer.alpha > 0.001) bannerContainer.alpha = 0.0;
+    }
+    for (UIView *sub in topView.subviews) {
+        if (sub == bannerContainer || sub == contentView) continue;
+        if ([NSStringFromClass(sub.class) containsString:@"AWERLSegmentView"]) continue;
+        DKInsProfSaveAndSetBg(sub, bg);
+    }
+}
+
+static void DKInsSyncProfileTabListContainers(UIViewController *tabListVC) {
+    if (!tabListVC || !tabListVC.isViewLoaded) return;
+    UIViewController *owner = DKInsProfOwningVCForView(tabListVC.view);
+    if (!owner) return;
+    BOOL active = DKInstagramProfileUIActive();
+    BOOL dark = DKInsPageInterfaceStyle(tabListVC.view) == UIUserInterfaceStyleDark;
+    UIColor *bg = DKInsPageBackground(dark);
+    for (NSString *key in @[ @"topView", @"tabListTopView", @"topContainerView", @"topBackgroundView", @"segmentPlaceholderView" ]) {
+        UIView *v = DKInsProfSafeVal(tabListVC, key);
+        if (![v isKindOfClass:UIView.class]) continue;
+        if ([NSStringFromClass(v.class) containsString:@"AWERLTabListTopView"]) {
+            DKInsSyncProfileTabListTopView(v);
+            continue;
+        }
+        if (active) {
+            DKInsProfSaveAndSetBg(v, bg);
+            if ([key isEqualToString:@"segmentPlaceholderView"]) {
+                DKInsProfHideNativeSiblings(v, nil);
+            }
+        } else {
+            if ([key isEqualToString:@"segmentPlaceholderView"]) {
+                DKInsProfRestoreHiddenSiblings(v, nil);
+            }
+            DKInsProfRestoreBg(v);
+        }
+    }
+    UIView *foundTop = DKInsProfFindSubviewByClassNameMaxDepth(tabListVC.view, @"AWERLTabListTopView", 4);
+    if (foundTop) DKInsSyncProfileTabListTopView(foundTop);
+}
+
+%group DKInsProfileTabListHooks
+%hook AWERLTabListViewController
+
+- (void)viewDidLayoutSubviews {
+    %orig;
+    DKInsSyncProfileTabListContainers(self);
+}
+
+- (void)reloadData {
+    %orig;
+    DKInsSyncProfileTabListContainers(self);
+}
+
+- (void)reloadDataWithDefaultIndex:(long long)idx segmentHidden:(BOOL)hidden {
+    %orig;
+    DKInsSyncProfileTabListContainers(self);
+}
+
+%end
+%end
+
+%group DKInsProfileTabTopViewHooks
+%hook AWERLTabListTopView
+
+- (void)layoutSubviews {
+    %orig;
+    if (DKInstagramProfileUIActive() || objc_getAssociatedObject(self, &kDKInsProfSavedBgKey)) {
+        DKInsSyncProfileTabListTopView(self);
+    }
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window && (DKInstagramProfileUIActive() || objc_getAssociatedObject(self, &kDKInsProfSavedBgKey))) {
+        DKInsSyncProfileTabListTopView(self);
+    }
+}
+
+- (void)didAddSubview:(UIView *)subview {
+    %orig;
+    if (DKInstagramProfileUIActive()) {
+        DKInsSyncProfileTabListTopView(self);
+    }
+}
+
+%end
+%end
+
+static AWEProfileHeaderContainerViewController *DKInsProfEnclosingHeaderContainerVC(UIResponder *start) {
+    Class hdrCls = NSClassFromString(@"AWEProfileHeaderContainerViewController");
+    if (!hdrCls) return nil;
+    for (UIResponder *r = start; r; r = r.nextResponder) {
+        if ([r isKindOfClass:hdrCls]) return (AWEProfileHeaderContainerViewController *)r;
+        if ([r isKindOfClass:UIViewController.class]) {
+            for (UIViewController *p = ((UIViewController *)r).parentViewController; p; p = p.parentViewController) {
+                if ([p isKindOfClass:hdrCls]) return (AWEProfileHeaderContainerViewController *)p;
+            }
+        }
+    }
+    return nil;
+}
+
+%group DKInsProfileInnerHeaderChildHooks
+%hook AWEProfileHeaderMyProfileViewController
+
+- (void)configWithContext:(id)ctx user:(id)user useCache:(BOOL)cache {
+    %orig;
+    AWEProfileHeaderContainerViewController *hdr = DKInsProfEnclosingHeaderContainerVC(self);
+    if (hdr) DKInsProfHandleHeaderUserUpdated(hdr);
+}
+
+%end
+%end
+
+%group DKInsProfileSocialStatHooks
+%hook AWEProfileSocialStatisticViewV2
+
+- (void)applyCountTexts:(id)texts {
+    %orig;
+    if (!DKInstagramProfileUIActive()) return;
+    AWEProfileHeaderContainerViewController *hdr = DKInsProfEnclosingHeaderContainerVC(self);
+    if (hdr) DKInsProfHandleHeaderUserUpdated(hdr);
+}
+
+- (void)setupWithItems:(id)items style:(long long)style initialCountTexts:(id)texts skipCountTextRefreshOnReuse:(BOOL)skip {
+    %orig;
+    if (!DKInstagramProfileUIActive()) return;
+    AWEProfileHeaderContainerViewController *hdr = DKInsProfEnclosingHeaderContainerVC(self);
+    if (hdr) DKInsProfHandleHeaderUserUpdated(hdr);
+}
+
+%end
+%end
+
+%group DKInsProfileDetailRefreshUserHooks
+%hook AWEUserDetailViewControllerV2
+
+- (void)p_refreshWithUser:(id)user shouldRefreshTab:(BOOL)refreshTab {
+    %orig;
+    if (!DKInstagramProfileUIActive()) return;
+    DKInsProfSyncOwnerVC(self);
+    DKInsProfSyncFirstEntry(self);
+}
+
+%end
+%end
+
 %group DKInsProfileSegmentHooks
 %hook AWERLSegmentItemView
 
@@ -1683,6 +2140,13 @@ void DKInstagramProfileRefresh(void) {
     %orig;
     if (DKInstagramProfileUIActive() || objc_getAssociatedObject(self, &kDKInsProfTabIconKey)) {
         DKInsSyncProfileSegmentItem(self);
+        if (DKInstagramProfileUIActive()) {
+            UIViewController *owner = DKInsProfOwningVCForView(self);
+            id hdr = owner ? (DKInsProfSafeVal(owner, @"profileHeaderVC") ?: DKInsProfSafeVal(owner, @"headerViewController")) : nil;
+            if ([hdr isKindOfClass:NSClassFromString(@"AWEProfileHeaderContainerViewController")]) {
+                DKInsSyncProfileHeaderVC((AWEProfileHeaderContainerViewController *)hdr);
+            }
+        }
     }
 }
 
@@ -1714,11 +2178,31 @@ void DKInstagramProfileRefresh(void) {
     if (NSClassFromString(@"AWEUserDetailViewControllerV2")) {
         %init(DKInsProfileDetailHooks);
     }
+    if (NSClassFromString(@"AWERLTabListViewController")) {
+        %init(DKInsProfileTabListHooks);
+    }
     if (NSClassFromString(@"AWERLSegmentView")) {
         %init(DKInsProfileSegmentViewHooks);
     }
     if (NSClassFromString(@"AWERLSegmentItemView")) {
         %init(DKInsProfileSegmentHooks);
+    }
+    if (NSClassFromString(@"AWERLTabListTopView")) {
+        %init(DKInsProfileTabTopViewHooks);
+    }
+    Class innerMyHdrCls = NSClassFromString(@"AWEProfileHeaderMyProfileViewController");
+    if (innerMyHdrCls && [innerMyHdrCls instancesRespondToSelector:NSSelectorFromString(@"configWithContext:user:useCache:")]) {
+        %init(DKInsProfileInnerHeaderChildHooks);
+    }
+    Class statV2Cls = NSClassFromString(@"AWEProfileSocialStatisticViewV2");
+    if (statV2Cls
+        && [statV2Cls instancesRespondToSelector:NSSelectorFromString(@"applyCountTexts:")]
+        && [statV2Cls instancesRespondToSelector:NSSelectorFromString(@"setupWithItems:style:initialCountTexts:skipCountTextRefreshOnReuse:")]) {
+        %init(DKInsProfileSocialStatHooks);
+    }
+    Class detailV2Cls = NSClassFromString(@"AWEUserDetailViewControllerV2");
+    if (detailV2Cls && [detailV2Cls instancesRespondToSelector:NSSelectorFromString(@"p_refreshWithUser:shouldRefreshTab:")]) {
+        %init(DKInsProfileDetailRefreshUserHooks);
     }
     [NSNotificationCenter.defaultCenter addObserverForName:DKInstagramSelfNoteDidChangeNotification
                                                     object:nil

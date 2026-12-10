@@ -1230,18 +1230,22 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     CGFloat layMidY = CGRectGetMidY(rest) + layoutDy;
     _layoutCapsuleFrame = CGRectMake(layMidX - layW * 0.5, layMidY - layH * 0.5, layW, layH);
 
-    // 3. 液态玻璃 2D 折射变形矩阵与选中透镜惯性滞后（仅作用于 sublayerTransform，与系统 _UILiquidLensView 和谐叠加）
+    // 3. 液态玻璃纯 2D 仿射弹性变形（去除 m14 非仿射透视与 m12/m21 斜切，避免 iOS 26/27 CABackdropLayer+CASDFLayer 退化到 3D 离屏重光栅化掉帧）
     CATransform3D glass3D = CATransform3DIdentity;
     CGFloat visibleGlass = (CGFloat)DKDockLimit((visH - 8.0) / 18.0, 0.0, 1.0);
     if (!reduceMotion && visibleGlass > 1e-4) {
         DKDockGlassWarp warp = DKDockGlassProject(f, rest.size.width, visH, MAX(0.05, renderSy));
-        glass3D.m11 = (CGFloat)(1.0 + (warp.scaleX - 1.0) * 0.35);
-        glass3D.m14 = (CGFloat)(warp.perspectiveX * 0.72);
-        glass3D.m41 = (CGFloat)warp.offsetX;
-        glass3D.m21 = (CGFloat)DKDockLimit(warp.shearX * 0.70 + f.strainX * 0.012, -0.024, 0.024);
-        glass3D.m22 = (CGFloat)warp.scaleY;
-        glass3D.m12 = (CGFloat)warp.shearY;
-        glass3D.m42 = (CGFloat)warp.offsetY;
+        double sx2D = 1.0 + (warp.scaleX - 1.0) * 0.35;
+        double sy2D = warp.scaleY;
+        double tx2D = warp.offsetX * 0.40;
+        double ty2D = warp.offsetY;
+        if (fabs(sx2D - 1.0) >= 0.0014 || fabs(sy2D - 1.0) >= 0.0014
+            || fabs(tx2D) >= 0.08 || fabs(ty2D) >= 0.08) {
+            glass3D.m11 = (CGFloat)round(sx2D * 1000.0) / 1000.0;
+            glass3D.m22 = (CGFloat)round(sy2D * 1000.0) / 1000.0;
+            glass3D.m41 = (CGFloat)round(tx2D * 20.0) / 20.0;
+            glass3D.m42 = (CGFloat)round(ty2D * 20.0) / 20.0;
+        }
     }
 
     if (_nativeTabBarReady) {

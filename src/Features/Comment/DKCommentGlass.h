@@ -39,6 +39,12 @@ NSUInteger DKCommentGlassRenderOptimizeBlocks(void);
 /// 输入栏显隐改变后，按当前实际覆盖重新同步主面板玻璃。
 void DKCommentGlassRefreshInputCoverage(UIView *container);
 
+/// 当前输入栏容器是否处于「悬浮发评论框」常驻悬浮胶囊形态（实现位于 DKCommentBottomBar.xm）。
+BOOL DKCommentFloatingInputBarActiveForContainer(UIView * _Nullable container);
+
+/// 悬浮发评论框开关或编辑态切换时，立即重同步当前在场评论面板玻璃。
+void DKCommentGlassRefreshActiveController(void);
+
 /// 评论区液态玻璃当前生效的外观样式；未开启玻璃时返回 UIUserInterfaceStyleUnspecified。
 UIUserInterfaceStyle DKCommentGlassEffectiveStyle(void);
 

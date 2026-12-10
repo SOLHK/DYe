@@ -208,6 +208,14 @@ void DKChatInputGlassRestore(id layout) {
     %orig;
     if (self.isViewLoaded) DKChatInputRestore(DKChatInputLayoutForController(self));
 }
+- (void)awe_themeReload {
+    %orig;
+    if (self.isViewLoaded) DKChatInputSync(DKChatInputLayoutForController(self));
+}
+- (void)iesim_themeReload:(id)theme {
+    %orig;
+    if (self.isViewLoaded) DKChatInputSync(DKChatInputLayoutForController(self));
+}
 %end
 // 文字区 inset 的唯一写入点：按钮布局后与高度变化时原生都经这里写，左右换成胶囊内的留白。
 %hook IESIMGrowingTextView

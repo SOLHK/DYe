@@ -1359,6 +1359,8 @@ static NSString *DKGlassBadgeValue(id button) {
 // badgeValue 交给系统渲染即得 iOS 26 悬浮胶囊里的原生红点，badgeColor 留 nil 用系统默认色。
 // 圆键上的系统角标始终隐藏（见 DKGlassPlaceCollapsePlatter），未读红点按设置显示。
 static NSHashTable<UIView *> *gCachedNativeBadges = nil;
+static NSString *gCachedBadgeScanSig = nil;
+static __weak UITabBar *gCachedBadgeBar = nil;
 static CGFloat gLastAppliedBadgeAlpha = -1.0;
 static BOOL gCachedHideDotPref = NO;
 static BOOL gCachedPhysicsEnabled = YES;
@@ -1401,18 +1403,29 @@ static void DKGlassSyncBadges(void) {
     BOOL prefHideDot = gCachedHideDotPref;
     BOOL feedCollapsedNow = gFeedCompact || (DKTabBarCollapseUsesFeedMotion(gHostSide) && gFeedProgress >= 0.55);
     BOOL hideCompactBadge = (feedCollapsedNow || gCollapsed || gCollapseDot != nil) && prefHideDot;
+    BOOL anyItemBadgeMutated = NO;
+    NSMutableString *sig = [NSMutableString stringWithFormat:@"%lu:", (unsigned long)count];
     for (NSUInteger i = 0; i < count; i++) {
         UITabBarItem *item = gBar.items[i];
         NSString *value = DKGlassBadgeValue(gItemButtons[i]);
         unread = unread || value != nil;
         if ((feedCollapsedNow || gCollapsed) && prefHideDot) value = nil;
         NSString *current = item.badgeValue;
-        if (current != value && ![current isEqualToString:value]) item.badgeValue = value;
+        if (current != value && ![current isEqualToString:value]) {
+            item.badgeValue = value;
+            anyItemBadgeMutated = YES;
+        }
+        [sig appendFormat:@"%@|", value ?: @"~"];
     }
     if (gBar) {
-        if (!gCachedNativeBadges) gCachedNativeBadges = [NSHashTable weakObjectsHashTable];
-        else [gCachedNativeBadges removeAllObjects];
-        DKGlassCollectNativeBadgeSubviews(gBar, 0);
+        if (!gCachedNativeBadges || gCachedBadgeBar != gBar || anyItemBadgeMutated || ![sig isEqualToString:gCachedBadgeScanSig]
+            || (unread && gCachedNativeBadges.count == 0)) {
+            if (!gCachedNativeBadges) gCachedNativeBadges = [NSHashTable weakObjectsHashTable];
+            else [gCachedNativeBadges removeAllObjects];
+            DKGlassCollectNativeBadgeSubviews(gBar, 0);
+            gCachedBadgeScanSig = [sig copy];
+            gCachedBadgeBar = gBar;
+        }
         CGFloat badgeAlpha = ((feedCollapsedNow || gCollapsed) && prefHideDot)
             ? (CGFloat)(1.0 - DKSiriaiSmoothstep(0.12, 0.48, gCollapsed ? 1.0 : gFeedProgress))
             : 1.0;
@@ -1560,8 +1573,9 @@ BOOL DKGlassTabBarFeedMotionBusy(void) {
 
 static BOOL DKGlassDeferHostLayout(void) {
     UITableView *table = gPagingFeedTable;
-    return DKGlassFeedMotionDefersLayout() || (table && table.window == gDouyinBar.window &&
-                                               (table.dragging || table.decelerating));
+    return DKGlassFeedMotionDefersLayout()
+        || DKTabBarCollapseHasActiveFeedPan()
+        || (table && table.window == gDouyinBar.window && (table.dragging || table.decelerating));
 }
 
 void DKGlassTabBarSetFeedPaging(UITableView *table, BOOL paging) {
@@ -2109,10 +2123,37 @@ static void DKGlassSyncSiriaiBreath(BOOL eligible, float baseOpacity) {
     DKGlassStopSiriaiBreath();
 }
 
+static NSUInteger gScheduledSiriaiFadeTicket = 0;
+static BOOL gGlassSyncingSiriaiPeer = NO;
+
+static void DKGlassStartFeedDisplayLink(void);
+
+void DKGlassTabBarSyncSiriaiLineFade(BOOL fading) {
+    if (gGlassSyncingSiriaiPeer || gHostSide != DKTabBarCollapseSideSiriai || gNativeCoverActive || !gBar.window) return;
+    if (fading) {
+        if (!gSiriaiHidesLine || !gFeedCompact || gFeedFollowing || gSiriaiFadingLine) return;
+        gSiriaiFadeGeneration++;
+        gScheduledSiriaiFadeTicket = 0;
+        DKGlassStopSiriaiBreath();
+        gSiriaiFadingLine = YES;
+        DKGlassStartFeedDisplayLink();
+    } else {
+        if (!gSiriaiFadingLine && gScheduledSiriaiFadeTicket == 0) return;
+        gSiriaiFadingLine = NO;
+        gSiriaiFadeGeneration++;
+        gScheduledSiriaiFadeTicket = 0;
+        DKGlassStartFeedDisplayLink();
+    }
+}
+
 static void DKGlassScheduleSiriaiFade(void) {
+    if (!gSiriaiHidesLine || !gFeedCompact || gFeedFollowing || gSiriaiFadingLine || gNativeCoverActive) return;
+    if (gScheduledSiriaiFadeTicket != 0 && gScheduledSiriaiFadeTicket == gSiriaiFadeGeneration) return;
     NSUInteger ticket = ++gSiriaiFadeGeneration;
+    gScheduledSiriaiFadeTicket = ticket;
     NSUInteger session = gFeedSessionGeneration;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(DKSiriaiAutoHideDelaySeconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (gScheduledSiriaiFadeTicket == ticket) gScheduledSiriaiFadeTicket = 0;
         if (gHostSide != DKTabBarCollapseSideSiriai || gNativeCoverActive
             || !DKSiriaiCanAcceptFadeTicket(ticket, gSiriaiFadeGeneration, session, gFeedSessionGeneration,
                                             gFeedFollowing ? 1 : 0, gSiriaiHidesLine ? 1 : 0, gFeedCompact ? 1 : 0)) {
@@ -2121,6 +2162,11 @@ static void DKGlassScheduleSiriaiFade(void) {
         DKGlassStopSiriaiBreath();
         gSiriaiFadingLine = YES;
         DKGlassStartFeedDisplayLink();
+        if (!gGlassSyncingSiriaiPeer) {
+            gGlassSyncingSiriaiPeer = YES;
+            DKTopBarMotionSyncSiriaiLineFade(YES);
+            gGlassSyncingSiriaiPeer = NO;
+        }
     });
 }
 
@@ -2224,18 +2270,28 @@ static void DKGlassDeformMaterial(CGRect capsule, CGFloat sx, CGFloat sy) {
     CGFloat xScale = MAX(0.001, sx * gFeedBaseScaleX);
     CGFloat yScale = MAX(0.001, sy * gFeedBaseScaleY);
     CGFloat visible = MIN(1.0, MAX(0.0, (h - 8.0) / 18.0));
+    // 关键性能优化：iOS 26/27 _UITabBarPlatterView 内部含 CABackdropLayer + CASDFLayer，
+    // 一旦 sublayerTransform 带非仿射透视项 m14!=0 或斜切项 m12/m21，RenderServer 每 8.33ms 都会退化为 3D 离屏重采样造成 30~85ms 掉帧！
+    // 此处严格保留纯 2D 仿射缩放与位移（m14=0, m12=0, m21=0）并加亚像素死区，走硬件 2D 合成快路径满帧 120Hz。
     CATransform3D nativeGlass = CATransform3DIdentity;
     DKDockGlassWarp warp = DKDockGlassProject(f, w, h, yScale);
-    nativeGlass.m11 = (CGFloat)warp.scaleX;
-    nativeGlass.m14 = (CGFloat)warp.perspectiveX;
-    nativeGlass.m41 = (CGFloat)warp.offsetX;
-    nativeGlass.m21 = (CGFloat)warp.shearX;
-    nativeGlass.m22 = (CGFloat)warp.scaleY;
-    nativeGlass.m12 = (CGFloat)warp.shearY;
-    nativeGlass.m42 = (CGFloat)warp.offsetY;
+    double sx2D = 1.0 + (warp.scaleX - 1.0) * 0.65;
+    double sy2D = warp.scaleY;
+    double tx2D = warp.offsetX * 0.40;
+    double ty2D = warp.offsetY;
+    BOOL nearIdentity = (fabs(sx2D - 1.0) < 0.0014 && fabs(sy2D - 1.0) < 0.0014
+                         && fabs(tx2D) < 0.08 && fabs(ty2D) < 0.08);
+    if (!nearIdentity) {
+        nativeGlass.m11 = (CGFloat)round(sx2D * 1000.0) / 1000.0;
+        nativeGlass.m22 = (CGFloat)round(sy2D * 1000.0) / 1000.0;
+        nativeGlass.m41 = (CGFloat)round(tx2D * 20.0) / 20.0;
+        nativeGlass.m42 = (CGFloat)round(ty2D * 20.0) / 20.0;
+    }
     DKGlassSetMaterialTransform(&gDockShellPose, gPlatter.layer, nativeGlass);
     if (gDockEdgeShadow && !gDockEdgeShadow.hidden) {
-        gDockEdgeShadow.transform = nativeGlass;
+        if (!CATransform3DEqualToTransform(gDockEdgeShadow.transform, nativeGlass)) {
+            gDockEdgeShadow.transform = nativeGlass;
+        }
     }
     UIView *lens = gDockSelection;
     CGFloat clearanceY = lens ? MAX(0.0, 0.5 * (CGRectGetHeight(gPlatter.bounds) - CGRectGetHeight(lens.bounds)) - 0.5) : 2.5;
@@ -2606,10 +2662,18 @@ static void DKGlassApplyDockOptics(DKTikTokLiquidOptics optics, BOOL lightPage, 
 // icon inertia or line opacity. Compare with the last published position.
 static void DKGlassPublishDockTop(BOOL exact) {
     UIWindow *window = gDouyinBar.window;
-    if (gPublishedDockWindow != window) DKGlassClearPublishedDock();
+    BOOL windowChanged = gPublishedDockWindow != window;
+    if (windowChanged) DKGlassClearPublishedDock();
     if (gNativeCoverActive || !window) return;
     gPublishedDockWindow = window;
-    DKFeedTopChromeApplyDockPose(window, gDouyinBar, gFeedProgress, gDockMotion.frame.shellY);
+    static CGFloat sLastTopChromeProgress = -10.0;
+    static CGFloat sLastTopChromeShellY = -1000.0;
+    if (exact || windowChanged || fabs(gFeedProgress - sLastTopChromeProgress) >= 0.004
+        || fabs((CGFloat)gDockMotion.frame.shellY - sLastTopChromeShellY) >= 0.12) {
+        sLastTopChromeProgress = gFeedProgress;
+        sLastTopChromeShellY = (CGFloat)gDockMotion.frame.shellY;
+        DKFeedTopChromeApplyDockPose(window, gDouyinBar, gFeedProgress, gDockMotion.frame.shellY);
+    }
     CGFloat top = CGRectGetMinY([gDouyinBar convertRect:DKGlassFeedLayoutOutline() toView:window]);
     // 运动过程中以 0.33pt（@3x 1 物理像素）合并跨视图进度条/文案布局广播，静止帧保持 1e-4 精确对齐，彻底消除上下滑动掉帧卡顿。
     BOOL sameTop = exact ? (fabs(top - gPublishedDockTop) < 1e-4) : (fabs(top - gPublishedDockTop) < 0.33);
@@ -2731,10 +2795,14 @@ static void DKGlassApplyFeedMotionExact(CGFloat progress, BOOL exact) {
         }
     }
 
+    // 与 SiriAI / INS Dock 对齐：在宏收缩/展开中段（0.03..0.24）通过 C1 microHandoff 平滑收束微拉伸叠加，
+    // 消除快速上下连滑时宏观缩放与微交互张力互顶造成的果冻抽搐，两端静息与落位瞬间完整释放 Q 弹液态质感。
+    double edgeDist = fmin(geometry, 1.0 - geometry);
+    double microHandoff = 1.0 - DKSiriaiSmoothstep(0.03, 0.24, edgeDist);
     DKTikTokLiquidOptics optics = {0};
     double liveTension = reduceMotion ? 0.0
-        : DKDockLimit(gDockMotion.frame.velocity * 0.14 + gDockMotion.frame.strain * 0.45, -1.0, 1.0);
-    double liveMicro = reduceMotion ? 0.0 : DKDockLimit(gDockMotion.frame.strain * 0.86, -1.0, 1.0);
+        : DKDockLimit((gDockMotion.frame.velocity * 0.11 + gDockMotion.frame.strain * 0.42) * (0.35 + 0.65 * microHandoff), -1.0, 1.0);
+    double liveMicro = reduceMotion ? 0.0 : DKDockLimit(gDockMotion.frame.strain * 0.78 * microHandoff, -1.0, 1.0);
     DKTikTokDockGeometry shape = DKTikTokDockShapeLiquid(
         width, height, gFeedCompactCapsuleWidth, camera, gap, gFeedBaseScaleY, bottomLimit,
         geometry + gFeedOvertravel, liveTension, 0.0, gDockMotion.frame.directionBlend,
@@ -2834,21 +2902,40 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
             CGFloat length = DKGlassSizeFactor(DKKeyGlassTabBarCapsuleLength);
             NSUInteger count = gBar.items.count;
             UIView *host = DKGlassHostView();
-            UIView *platterView = nil;
+            static CGSize sLastMeasuredHostSize = {0.0, 0.0};
+            static NSUInteger sLastMeasuredCount = NSNotFound;
+            static NSUInteger sLastMeasuredRef = NSNotFound;
+            static CGFloat sLastMeasuredLength = -1.0;
+            BOOL canReusePlatter = (gPlatter != nil && gPlatter.window != nil && [gPlatter isDescendantOfView:gBar]
+                                    && gInsetMeasured
+                                    && fabs(sLastMeasuredHostSize.width - size.width) < 0.01
+                                    && fabs(sLastMeasuredHostSize.height - size.height) < 0.01
+                                    && sLastMeasuredCount == count
+                                    && sLastMeasuredRef == reference
+                                    && fabs(sLastMeasuredLength - length) < 0.0005);
+            UIView *platterView = canReusePlatter ? gPlatter : nil;
             Class buttonClass = NSClassFromString(kDKTabButtonClass);
             NSMutableArray<UIView *> *buttons = [NSMutableArray array];
-            for (NSUInteger pass = 0; pass < 2; pass++) {
-                gGeometryTarget = DKGlassCapsuleWidth(count, reference, size.width, length);
-                CGFloat barWidth = gGeometryTarget + 2.0 * gMetrics.inset;
-                CGRect barBounds = host.bounds;
-                if (fabs(CGRectGetWidth(barBounds) - barWidth) > 0.01 || CGRectGetHeight(barBounds) != size.height) {
-                    host.bounds = CGRectMake(0.0, 0.0, barWidth, size.height);
+            if (!canReusePlatter) {
+                for (NSUInteger pass = 0; pass < 2; pass++) {
+                    gGeometryTarget = DKGlassCapsuleWidth(count, reference, size.width, length);
+                    CGFloat barWidth = gGeometryTarget + 2.0 * gMetrics.inset;
+                    CGRect barBounds = host.bounds;
+                    if (fabs(CGRectGetWidth(barBounds) - barWidth) > 0.01 || CGRectGetHeight(barBounds) != size.height) {
+                        host.bounds = CGRectMake(0.0, 0.0, barWidth, size.height);
+                    }
+                    [host layoutIfNeeded];
+                    platterView = DKGlassFindPlatter(gBar);
+                    [buttons removeAllObjects];
+                    DKGlassCollectTabButtons(platterView, buttonClass, buttons);
+                    if (!DKGlassMeasure(platterView, buttons, count, length)) break;
                 }
-                [host layoutIfNeeded];
-                platterView = DKGlassFindPlatter(gBar);
-                [buttons removeAllObjects];
-                DKGlassCollectTabButtons(platterView, buttonClass, buttons);
-                if (!DKGlassMeasure(platterView, buttons, count, length)) break;
+                if (platterView) {
+                    sLastMeasuredHostSize = size;
+                    sLastMeasuredCount = count;
+                    sLastMeasuredRef = reference;
+                    sLastMeasuredLength = length;
+                }
             }
             gGeometryCount = count;
             gGeometryReference = reference;
@@ -2923,7 +3010,7 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
                     }
                 }
                 // 只复用本轮最终量过的按钮；材质切换可能替换内容，需重新读取。
-                if (changedGlass) {
+                if (changedGlass || canReusePlatter) {
                     [buttons removeAllObjects];
                     DKGlassCollectTabButtons(platterView, buttonClass, buttons);
                 }
@@ -3588,7 +3675,13 @@ static void DKGlassFinishFeedMotion(void) {
         double matSpeedScale = gDockMotion.velocityAdaptive ? gDockMotion.adaptiveRateScale : 1.0;
         gSiriaiMaterialProgress = DKSiriaiMaterialStepScaled(
             gSiriaiMaterialProgress, prevGeometry, geometry, goal,
-            gSiriaiFadingLine ? 1 : 0, reduceMotion ? 1 : 0, dt, matSpeedScale);
+            gSiriaiFadingLine ? 1 : 0, reduceMotion ? 1 : 0, dt, gSiriaiFadingLine ? 1.0 : matSpeedScale);
+        // 与顶栏统一在刚抵达细白线态当帧启动隐藏计时器，消除底栏 2D 弹簧尾帧比顶栏慢落定造成的一快一慢
+        if (gSiriaiHidesLine && gFeedCompact && !gFeedFollowing && geometry >= 0.985
+            && !gSiriaiFadingLine
+            && fabs(gSiriaiMaterialProgress - DKSiriaiWhiteProgress) <= 0.001) {
+            DKGlassScheduleSiriaiFade();
+        }
         // 淡出期间保持中断瞬间的呼吸缩放比例单调淡出至 0；非淡出期间平滑回归 1.0，绝不常驻变暗。
         if (reduceMotion) {
             gSiriaiBreathTakeoverScale = 1.0;
@@ -3782,6 +3875,12 @@ void DKGlassTabBarUpdateFeedDragMotion2D(CGFloat target, CGFloat rawTranslationX
     if (DKSiriaiDragShouldWakeHiddenLine(clamped) && siriai && gSiriaiFadingLine) {
         gSiriaiFadingLine = NO;
         gSiriaiFadeGeneration++;
+        gScheduledSiriaiFadeTicket = 0;
+        if (!gGlassSyncingSiriaiPeer) {
+            gGlassSyncingSiriaiPeer = YES;
+            DKTopBarMotionSyncSiriaiLineFade(NO);
+            gGlassSyncingSiriaiPeer = NO;
+        }
     }
     DKGlassStartFeedDisplayLink();
 }
@@ -3823,15 +3922,17 @@ void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated) {
     BOOL compactChanged = (gFeedCompact != compact);
     gFeedCompact = compact;
     gFeedFollowing = NO;
-    if (compactChanged) DKGlassSyncBadges();
 
     if (!animated || !gBar.window || UIAccessibilityIsReduceMotionEnabled()
         || (gFeedProgress == goal && gFeedOvertravel == 0.0
             && gDockMotion.frame.settled && breathSettled
             && fabs(gSiriaiMaterialProgress - expectedMat) <= 1e-5)) {
+        if (compactChanged) DKGlassSyncBadges();
         DKGlassFinishFeedMotion();
         return;
     }
+    // 动画进行中绝不同步改写 UITabBarItem.badgeValue（会触发 UIKit 重建 _UIBadgeView 与整栏 layoutSubviews 卡顿），
+    // 运动帧由 DKGlassApplyCachedBadgeAlpha 纯透明度渐隐渐显，静息帧由 DKGlassFinishFeedMotion 统一落盘。
     DKGlassStartFeedDisplayLink();
 }
 

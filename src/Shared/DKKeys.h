@@ -47,6 +47,8 @@ static NSString *const DKKeyMediaSaveVideoCodec   = @"DYKillerMediaSaveVideoCode
 
 // 评论区回复底栏（单选，整数）：0 显示 / 1 隐藏（原位置可点击回复）/ 2 移除（点击交给列表）；后两档列表均铺满。
 static NSString *const DKKeyCommentReplyBottomBarMode = @"DYKillerCommentReplyBottomBarMode";
+// 评论区悬浮发评论框（开关，默认关闭）：常驻态去除满宽底座与顶部分隔线，保留独立悬浮胶囊发评论框，列表延伸至底部。
+static NSString *const DKKeyCommentFloatingInputBar = @"DYKillerCommentFloatingInputBar";
 static NSString *const DKKeyCommentAIParseMode = @"DYKillerCommentAIParseMode";
 // 评论区 AI 解析独立总开关（正向存值，默认关闭=保留原样；开启关闭 AI 解析后同步隐藏「评论 xxx | AI 解析」顶部分页栏，保留下方评论列表）。
 static NSString *const DKKeyCommentDisableAIParse = @"DYKillerCommentDisableAIParse";

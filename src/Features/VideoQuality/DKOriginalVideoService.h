@@ -1,4 +1,4 @@
-// Shared original-video resolver. Public share links only; no account/session state.
+// Shared original-video & media resolver (https://parse.lxin.us.ci/?url=). Public share links only; no account/session state.
 #import <Foundation/Foundation.h>
 #import "DKVideoQualityLogic.h"
 
@@ -43,9 +43,35 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic) BOOL separateTracks; // native DASH declarations protect quality but are not muxed downloads
 @end
 
+@interface DKOriginalParsedMedia : NSObject <NSCopying>
+@property (nonatomic, copy) NSString *author;
+@property (nonatomic, copy) NSString *uid;
+@property (nonatomic, copy) NSString *signatureText;
+@property (nonatomic, copy, nullable) NSString *avatarURL;
+@property (nonatomic) long long likeCount;
+@property (nonatomic) NSInteger width;
+@property (nonatomic) NSInteger height;
+@property (nonatomic, copy) NSString *quality;
+@property (nonatomic) long long sizeBytes;
+@property (nonatomic, copy) NSString *publishTime;
+@property (nonatomic, copy) NSString *title;
+@property (nonatomic, copy, nullable) NSString *coverURL;
+@property (nonatomic, copy, nullable) NSString *videoURL;
+@property (nonatomic, copy) NSArray<NSString *> *imageURLs;
+@property (nonatomic, copy) NSArray<NSString *> *liveVideoURLs; // aligned with imageURLs; "" when static image
+@property (nonatomic, copy, nullable) NSString *musicTitle;
+@property (nonatomic, copy, nullable) NSString *musicAuthor;
+@property (nonatomic, copy, nullable) NSString *musicAvatarURL;
+@property (nonatomic, copy, nullable) NSString *musicURL;
+@property (nonatomic, copy) NSArray<DKOriginalVideoCandidate *> *videoCandidates;
+@property (nonatomic, readonly) BOOL isGallery;
+@property (nonatomic, readonly) BOOL hasLivePhotos;
+@end
+
 @interface DKOriginalVideoResult : NSObject
 @property (nonatomic, strong, nullable) DKOriginalVideoCandidate *candidate; // nil => retain native highest
 @property (nonatomic, strong, nullable) DKOriginalVideoCandidate *nativeBaseline;
+@property (nonatomic, strong, nullable) DKOriginalParsedMedia *parsedMedia;
 @property (nonatomic, copy) NSString *reason;
 @property (nonatomic) BOOL cacheHit;
 @property (nonatomic) NSTimeInterval elapsed;
@@ -77,8 +103,12 @@ NS_ASSUME_NONNULL_BEGIN
 #ifdef __cplusplus
 extern "C" {
 #endif
-// Only recognized public Douyin share/video URLs. Drops tracking/query/fragment; ID mismatch => nil.
+// Only recognized public Douyin video/note/slides share URLs. Drops tracking/query/fragment; ID mismatch => nil.
 NSString * _Nullable DKOriginalCanonicalShareURL(NSString * _Nullable shareURL, NSString *awemeID);
+// Validates optional quality tier: nil/"" => regular default; origin / 1080p / 720p / 540p / 480p => normalized tier.
+NSString * _Nullable DKOriginalNormalizeQualityParam(NSString * _Nullable quality, BOOL * _Nullable validOut);
+// Builds fixed-origin https://parse.lxin.us.ci/?url=<encoded>[&quality=<tier>] URL; nil if shareURL or quality invalid.
+NSString * _Nullable DKOriginalBuildRequestURLString(NSString *shareURL, NSString * _Nullable quality);
 // Actual remote track metadata (bounded timeout) or local packet integrity scan. Completion off main.
 DKOriginalVideoRequest *DKOriginalProbeURL(NSURL *URL, BOOL fullFile,
     void (^completion)(DKVideoQualityProfile * _Nullable profile, NSString * _Nullable reason));
@@ -91,9 +121,15 @@ NSString *DKVideoQualityDiagnostics(void);
 /// 只读记录/查询最近一次播放器引擎实测观测（按 aweme_id 索引，绝不存签名 URL 或强引用播放器）。
 void DKVideoQualityRecordPlayerObservation(NSString * _Nullable awemeID, NSDictionary *observation);
 NSDictionary * _Nullable DKVideoQualityLastPlayerObservation(NSString * _Nullable awemeID);
-// Validates ONLY the observed {code,msg,data.video_list} schema; does not trust labels as measurements.
+// Validates https://parse.lxin.us.ci/ {code:200,msg,data} schema for video, gallery (图集), LivePhoto (实况图) & music.
+DKOriginalParsedMedia * _Nullable DKOriginalParseMediaResponse(NSData *data, NSInteger status,
+    NSString *awemeID, NSString * _Nullable * _Nullable reason);
 NSArray<DKOriginalVideoCandidate *> *DKOriginalParseResponse(NSData *data, NSInteger status,
     NSString *awemeID, NSString * _Nullable * _Nullable reason);
+// Coalesced gallery / LivePhoto / metadata resolution against https://parse.lxin.us.ci/. Completion on main queue.
+DKOriginalVideoRequest *DKOriginalResolveParsedMedia(NSString *awemeID, NSString *shareURL,
+    NSString * _Nullable quality,
+    void (^completion)(DKOriginalParsedMedia * _Nullable media, NSString * _Nullable reason));
 #ifdef __cplusplus
 }
 #endif

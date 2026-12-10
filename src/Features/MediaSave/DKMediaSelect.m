@@ -344,15 +344,32 @@ DKMediaSaveItem *DKSelectAlbumEntry(NSDictionary *entry) {
 NSArray<DKMediaSaveItem *> *DKSelectAlbumItems(NSDictionary *aweme, BOOL all) {
     NSArray *entries = DKArray(aweme[@"images"]);
     if (!DKSelectAwemeIsAlbum(aweme)) return @[];
+    NSString *awemeID = DKString(aweme[@"awemeID"]);
+    NSString *shareURL = DKString(aweme[@"shareURL"]);
+    BOOL wantOriginal = DKDownloadVideoCodecNormalizeMode(
+        [NSUserDefaults.standardUserDefaults integerForKey:DKKeyMediaSaveVideoCodec]) == DKDownloadVideoCodecOriginalDirect;
     NSMutableArray<DKMediaSaveItem *> *out = [NSMutableArray array];
     if (all) {
-        for (id entry in entries) {
-            DKMediaSaveItem *item = DKSelectAlbumEntry(DKDict(entry));
-            if (item) [out addObject:item];
+        for (NSUInteger idx = 0; idx < entries.count; idx++) {
+            DKMediaSaveItem *item = DKSelectAlbumEntry(DKDict(entries[idx]));
+            if (item) {
+                item.awemeID = awemeID;
+                item.shareURL = shareURL;
+                item.albumIndex = (NSInteger)idx;
+                item.originalRequested = wantOriginal;
+                [out addObject:item];
+            }
         }
     } else {
-        DKMediaSaveItem *item = DKSelectAlbumEntry(DKDict(entries[DKSelectAlbumCurrentIndex(aweme)]));
-        if (item) [out addObject:item];
+        NSUInteger currentIdx = DKSelectAlbumCurrentIndex(aweme);
+        DKMediaSaveItem *item = DKSelectAlbumEntry(DKDict(entries[currentIdx]));
+        if (item) {
+            item.awemeID = awemeID;
+            item.shareURL = shareURL;
+            item.albumIndex = (NSInteger)currentIdx;
+            item.originalRequested = wantOriginal;
+            [out addObject:item];
+        }
     }
     return out;
 }
@@ -367,6 +384,11 @@ DKMediaSaveItem *DKSelectAwemeMain(NSDictionary *aweme) {
         if (cover.count) {
             DKMediaSaveItem *item = [DKMediaSaveItem itemWithKind:DKMediaKindLivePhoto primary:cover];
             item.paired = videos;
+            item.awemeID = DKString(aweme[@"awemeID"]);
+            item.shareURL = DKString(aweme[@"shareURL"]);
+            item.albumIndex = 0;
+            item.originalRequested = DKDownloadVideoCodecNormalizeMode(
+                [NSUserDefaults.standardUserDefaults integerForKey:DKKeyMediaSaveVideoCodec]) == DKDownloadVideoCodecOriginalDirect;
             return item;
         }
     }

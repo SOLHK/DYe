@@ -18,8 +18,14 @@
 #import "DKRelatedBarOffset.h"
 #import "DKSmartClean.h"
 #import "DKUtils.h"
+#import "DKViewAdjust.h"
 
 %hook AWEElementStackView
+
+- (void)setTransform:(CGAffineTransform)transform {
+    %orig(transform);
+    DKAdjustReassertDockTranslation(self);
+}
 
 - (void)layoutSubviews {
     // 行的显隐在布局前落定，栈按最终的可见行排布一次。

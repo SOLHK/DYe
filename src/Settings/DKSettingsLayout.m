@@ -185,6 +185,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyCommentHideFullScreenButton, @"ic_fullscreen_outlined_16"),
                     DKRow(DKKeyCommentHideCloseButton, @"ic_eyeslash_outlined_20"),
                     DKRow(DKKeyCommentReplyBottomBarMode, @"ic_comment_outlined_20"),
+                    DKRow(DKKeyCommentFloatingInputBar, @"ic_comment_outlined_20"),
                     DKRow(DKKeyRemoveCommentSurvey, @"ic_emoji_outlined_20"),
                 ]),
                 DKSection(@"评论区图片", @[
@@ -970,6 +971,7 @@ NSArray<DKSettingsBlocker *> *DKSettingsLayoutBlockers(NSString *key) {
         NSMutableDictionary *table = [NSMutableDictionary dictionary];
         [table addEntriesFromDictionary:@{
             DKKeySearchRemoveRankFooter: @[ DKBlockOn(DKKeySearchRemoveAllRanks, @"已移除全部榜单") ],
+            DKKeyCommentFloatingInputBar: @[ DKBlockNotEqual(DKKeyCommentReplyBottomBarMode, 0, @"需先将「评论区回复底栏」设为「显示」") ],
             DKKeyPlaybackBottomBarTransparent: @[ DKBlockNotEqual(DKKeyPlaybackAllBottomBarsMode, 0, @"已由「全部底栏相关」统一隐藏或移除") ],
             DKKeyFeedMenu: @[ DKBlockOn(DKKeyFeedMenuNoPanel, @"已开启「长按不弹出长按面板」") ],
             DKKeyPlusStyle: @[ DKBlockOn(DKKeyHidePlusButton, removedPlus) ],

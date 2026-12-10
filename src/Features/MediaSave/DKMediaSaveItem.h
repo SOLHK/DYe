@@ -36,6 +36,7 @@ typedef NS_ENUM(NSInteger, DKMediaKind) {
 @property (nonatomic, copy) NSArray<DKMediaCandidate *> *music;
 @property (nonatomic, copy) NSString *awemeID;
 @property (nonatomic, copy) NSString *shareURL;
+@property (nonatomic, assign) NSInteger albumIndex;
 @property (nonatomic, assign) BOOL originalRequested;
 @property (nonatomic, copy) NSArray<DKOriginalVideoCandidate *> *nativeCandidates;
 @property (nonatomic, strong) DKVideoQualityProfile *nativeQualityFloor;

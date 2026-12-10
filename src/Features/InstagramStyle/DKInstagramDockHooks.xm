@@ -23,6 +23,7 @@
 #import "DKTabBarCollapse.h"
 #import "DKTabBarNativeCover.h"
 #import "DKTabBarPagePan.h"
+#import "DKTopBarMotionController.h"
 #import "DKUtils.h"
 #import "DKVideoFullscreen.h"
 #import "DKViewAdjust.h"
@@ -115,17 +116,50 @@ static void DKInsDockInvalidateDisplayLink(void) {
 
 static void DKInsDockStartDisplayLink(void);
 
+static unsigned long gInsScheduledFadeTicket = 0;
+static BOOL gInsSyncingSiriaiPeer = NO;
+
 static void DKInsDockCancelSiriaiLineFade(void) {
+    BOOL wasActive = gInsSiriaiFadingLine || gInsScheduledFadeTicket != 0;
     gInsSiriaiFadingLine = NO;
     gInsSiriaiFadeGeneration++;
+    gInsScheduledFadeTicket = 0;
+    if (wasActive && !gInsSyncingSiriaiPeer) {
+        gInsSyncingSiriaiPeer = YES;
+        DKTopBarMotionSyncSiriaiLineFade(NO);
+        gInsSyncingSiriaiPeer = NO;
+    }
+}
+
+void DKInstagramDockSyncSiriaiLineFade(BOOL fading) {
+    if (gInsSyncingSiriaiPeer || !DKInstagramBottomDockActive() || !DKInsDockUsesSiriai()
+        || gInsDockNativeCover || !gInsDockView.window) {
+        return;
+    }
+    if (fading) {
+        if (!DKInsDockHidesSiriaiLine() || !gInsDockCompact || gInsDockFollowing || gInsSiriaiFadingLine) return;
+        gInsSiriaiFadeGeneration++;
+        gInsScheduledFadeTicket = 0;
+        gInsSiriaiFadingLine = YES;
+        DKInsDockStartDisplayLink();
+    } else {
+        if (!gInsSiriaiFadingLine && gInsScheduledFadeTicket == 0) return;
+        gInsSiriaiFadingLine = NO;
+        gInsSiriaiFadeGeneration++;
+        gInsScheduledFadeTicket = 0;
+        DKInsDockStartDisplayLink();
+    }
 }
 
 static void DKInsDockScheduleSiriaiLineFadeIfNeeded(void) {
     if (!DKInsDockHidesSiriaiLine() || !gInsDockCompact || gInsDockFollowing || gInsDockNativeCover) return;
     if (gInsSiriaiFadingLine || gInsSiriaiMaterialProgress >= DKSiriaiHiddenProgress - 0.001) return;
+    if (gInsScheduledFadeTicket != 0 && gInsScheduledFadeTicket == gInsSiriaiFadeGeneration) return;
     unsigned long ticket = ++gInsSiriaiFadeGeneration;
+    gInsScheduledFadeTicket = ticket;
     unsigned long session = gInsSiriaiFadeSession;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(DKSiriaiAutoHideDelaySeconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (gInsScheduledFadeTicket == ticket) gInsScheduledFadeTicket = 0;
         if (!DKSiriaiCanAcceptFadeTicket(ticket, gInsSiriaiFadeGeneration, session, gInsSiriaiFadeSession,
                                          gInsDockFollowing ? 1 : 0, DKInsDockHidesSiriaiLine() ? 1 : 0,
                                          gInsDockCompact ? 1 : 0)) {
@@ -134,6 +168,11 @@ static void DKInsDockScheduleSiriaiLineFadeIfNeeded(void) {
         if (gInsDockNativeCover) return;
         gInsSiriaiFadingLine = YES;
         DKInsDockStartDisplayLink();
+        if (!gInsSyncingSiriaiPeer) {
+            gInsSyncingSiriaiPeer = YES;
+            DKTopBarMotionSyncSiriaiLineFade(YES);
+            gInsSyncingSiriaiPeer = NO;
+        }
     });
 }
 
@@ -317,7 +356,8 @@ static void DKInsDockSyncAppearance(AWENormalModeTabBar *bar, BOOL animated) {
         double matSpeedScale = gInsDockMotion.velocityAdaptive ? gInsDockMotion.adaptiveRateScale : 1.0;
         gInsSiriaiMaterialProgress = DKSiriaiMaterialStepScaled(
             gInsSiriaiMaterialProgress, prevGeo, geom, goal,
-            gInsSiriaiFadingLine ? 1 : 0, UIAccessibilityIsReduceMotionEnabled() ? 1 : 0, dt, matSpeedScale);
+            gInsSiriaiFadingLine ? 1 : 0, UIAccessibilityIsReduceMotionEnabled() ? 1 : 0, dt,
+            gInsSiriaiFadingLine ? 1.0 : matSpeedScale);
         matSettled = fabs(gInsSiriaiMaterialProgress - expected) <= 0.0005;
         if (gInsDockCompact && !gInsDockFollowing && geom >= 0.985
             && !gInsSiriaiFadingLine

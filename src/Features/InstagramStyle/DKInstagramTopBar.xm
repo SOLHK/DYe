@@ -483,6 +483,8 @@ BOOL DKLeftSwipeProfileDefaultWorksEnabled(void) {
 @property (nonatomic, assign) BOOL showTabs;
 @property (nonatomic, assign) BOOL showNotify;
 @property (nonatomic, assign) BOOL hasUnreadNotify;
+@property (nonatomic, assign) CGFloat refreshRetreatProgress;
+- (void)setRefreshRetreatProgress:(CGFloat)progress animated:(BOOL)animated;
 @end
 
 @implementation DKInsTopNavBarView {
@@ -616,6 +618,67 @@ BOOL DKLeftSwipeProfileDefaultWorksEnabled(void) {
     [self syncModeVisibility];
 }
 
+- (void)applyCenterTabsRefreshPose {
+    CGFloat p = isfinite(_refreshRetreatProgress) ? fmax(0.0, fmin(1.0, _refreshRetreatProgress)) : 0.0;
+    BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled();
+    // 在下拉提示「下拉刷新推荐频道」开始浮现前（p >= 0.42）让中央「Reels / 好友」完全消隐，零重叠；
+    // 同时叠加轻量上浮 (-8.5pt)、微缩 (0.91) 与向心聚拢 (±3.5pt) 的连续跟手动画。
+    CGFloat fadeNorm = fmin(1.0, p / 0.42);
+    CGFloat tabAlpha = pow(1.0 - fadeNorm, 1.55);
+    if (tabAlpha < 0.004) tabAlpha = 0.0;
+    CGFloat t = p * p * (3.0 - 2.0 * p);
+    CGFloat ty = reduceMotion ? 0.0 : (-8.5 * t);
+    CGFloat scale = reduceMotion ? 1.0 : (1.0 - 0.09 * t);
+    CGFloat converge = reduceMotion ? 0.0 : (3.5 * t);
+
+    CGAffineTransform reelsXf = (p <= 0.001 || reduceMotion)
+        ? CGAffineTransformIdentity
+        : CGAffineTransformScale(CGAffineTransformMakeTranslation(converge, ty), scale, scale);
+    CGAffineTransform friendsXf = (p <= 0.001 || reduceMotion)
+        ? CGAffineTransformIdentity
+        : CGAffineTransformScale(CGAffineTransformMakeTranslation(-converge, ty), scale, scale);
+    CGAffineTransform homeXf = (p <= 0.001 || reduceMotion)
+        ? CGAffineTransformIdentity
+        : CGAffineTransformScale(CGAffineTransformMakeTranslation(0.0, ty), scale, scale);
+
+    _reelsButton.alpha = tabAlpha;
+    _friendsButton.alpha = tabAlpha;
+    _homeDropdownButton.alpha = tabAlpha;
+    _reelsButton.transform = reelsXf;
+    _friendsButton.transform = friendsXf;
+    _homeDropdownButton.transform = homeXf;
+    BOOL tabsInteractive = (p < 0.10);
+    _reelsButton.userInteractionEnabled = tabsInteractive;
+    _friendsButton.userInteractionEnabled = tabsInteractive;
+    _homeDropdownButton.userInteractionEnabled = tabsInteractive;
+}
+
+- (void)setRefreshRetreatProgress:(CGFloat)refreshRetreatProgress {
+    [self setRefreshRetreatProgress:refreshRetreatProgress animated:NO];
+}
+
+- (void)setRefreshRetreatProgress:(CGFloat)progress animated:(BOOL)animated {
+    CGFloat clamped = isfinite(progress) ? fmax(0.0, fmin(1.0, progress)) : 0.0;
+    if (fabs(_refreshRetreatProgress - clamped) < 0.002 && !animated) return;
+    _refreshRetreatProgress = clamped;
+    void (^changes)(void) = ^{
+        [self applyCenterTabsRefreshPose];
+    };
+    if (animated && self.window && !UIAccessibilityIsReduceMotionEnabled()) {
+        [UIView animateWithDuration:0.36
+                              delay:0.0
+             usingSpringWithDamping:0.86
+              initialSpringVelocity:0.0
+                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                         animations:changes
+                         completion:nil];
+    } else if (UIView.areAnimationsEnabled) {
+        [UIView performWithoutAnimation:changes];
+    } else {
+        changes();
+    }
+}
+
 - (void)syncModeVisibility {
     BOOL hasHomeTitle = (_showTabs && _homeTitle.length > 0);
     _homeDropdownButton.hidden = !hasHomeTitle;
@@ -678,14 +741,18 @@ BOOL DKLeftSwipeProfileDefaultWorksEnabled(void) {
     CGFloat fW = ceil(friendsSz.width) + 4.0;
     CGFloat groupW = rW + kDKInsTopNavGap + fW;
     CGFloat startX = floor((w - groupW) * 0.5);
-    // 左到右固定顺序：Reels -> 好友
-    _reelsButton.frame = CGRectMake(startX, 0.0, rW, h);
-    _friendsButton.frame = CGRectMake(startX + rW + kDKInsTopNavGap, 0.0, fW, h);
+    // 使用 transform 无关的 bounds + center 排布，确保下拉刷新退避缩放动画期间重排绝不破坏几何。
+    _reelsButton.bounds = CGRectMake(0.0, 0.0, rW, h);
+    _reelsButton.center = CGPointMake(startX + rW * 0.5, midY);
+    _friendsButton.bounds = CGRectMake(0.0, 0.0, fW, h);
+    _friendsButton.center = CGPointMake(startX + rW + kDKInsTopNavGap + fW * 0.5, midY);
 
     if (_homeTitle.length > 0) {
         CGSize hSz = [_homeDropdownButton sizeThatFits:CGSizeMake(MAX(90.0, w - 160.0), h)];
         CGFloat hW = ceil(hSz.width) + 22.0;
-        _homeDropdownButton.frame = CGRectMake(floor((w - hW) * 0.5), 0.0, hW, h);
+        CGFloat homeX = floor((w - hW) * 0.5);
+        _homeDropdownButton.bounds = CGRectMake(0.0, 0.0, hW, h);
+        _homeDropdownButton.center = CGPointMake(homeX + hW * 0.5, midY);
         CGFloat cx = hW - 9.0;
         CGFloat cy = h * 0.5 + 1.0;
         UIBezierPath *chev = [UIBezierPath bezierPath];
@@ -695,6 +762,7 @@ BOOL DKLeftSwipeProfileDefaultWorksEnabled(void) {
         _homeChevronLayer.frame = _homeDropdownButton.bounds;
         _homeChevronLayer.path = chev.CGPath;
     }
+    [self applyCenterTabsRefreshPose];
 }
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
@@ -702,15 +770,17 @@ BOOL DKLeftSwipeProfileDefaultWorksEnabled(void) {
     if (_showPlus && !_plusButton.isHidden && CGRectContainsPoint(CGRectInset(_plusButton.frame, -6.0, -6.0), point)) {
         return _plusButton;
     }
+    BOOL centerInteractive = (_refreshRetreatProgress < 0.10);
     if (_showTabs && _homeTitle.length > 0) {
-        if (!_homeDropdownButton.isHidden && CGRectContainsPoint(CGRectInset(_homeDropdownButton.frame, -6.0, -4.0), point)) {
+        if (centerInteractive && !_homeDropdownButton.isHidden
+            && CGRectContainsPoint(CGRectInset(_homeDropdownButton.frame, -6.0, -4.0), point)) {
             return _homeDropdownButton;
         }
         if (!_notifyButton.isHidden && CGRectContainsPoint(CGRectInset(_notifyButton.frame, -6.0, -6.0), point)) {
             return _notifyButton;
         }
     }
-    if (_showTabs && _homeTitle.length == 0) {
+    if (_showTabs && _homeTitle.length == 0 && centerInteractive) {
         if (CGRectContainsPoint(CGRectInset(_reelsButton.frame, -6.0, -4.0), point)) return _reelsButton;
         if (CGRectContainsPoint(CGRectInset(_friendsButton.frame, -6.0, -4.0), point)) return _friendsButton;
     }
@@ -759,7 +829,13 @@ BOOL DKLeftSwipeProfileDefaultWorksEnabled(void) {
 - (void)handleTabUp:(UIButton *)btn {
     [UIView animateWithDuration:0.22 delay:0.0 usingSpringWithDamping:0.90 initialSpringVelocity:0.0
                         options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
-                     animations:^{ btn.transform = CGAffineTransformIdentity; } completion:nil];
+                     animations:^{
+        if (self->_refreshRetreatProgress > 0.001) {
+            [self applyCenterTabsRefreshPose];
+        } else {
+            btn.transform = CGAffineTransformIdentity;
+        }
+    } completion:nil];
 }
 
 - (void)handleTabTap:(UIButton *)btn {
@@ -1647,11 +1723,35 @@ NSString *DKInstagramStyleStatus(void) {
     }
 }
 
+static CGFloat gInsRefreshAlphaRetreat = 0.0;
+static CGFloat gInsRefreshDragRetreat = 0.0;
+
+static void DKInsSyncPullToRefreshRetreat(AWEFeedContainerViewController *feedVC, BOOL animated) {
+    CGFloat combined = fmax(gInsRefreshAlphaRetreat, gInsRefreshDragRetreat);
+    AWEFeedTopBarContainer *host = feedVC ? feedVC.topBarContainer : nil;
+    if (host) {
+        DKInsTopNavBarView *nav = objc_getAssociatedObject(host, &kDKInsTopNavOverlayKey);
+        if (nav) [nav setRefreshRetreatProgress:combined animated:animated];
+    }
+    for (AWEFeedTopBarContainer *c in gInsContainers.allObjects) {
+        if (c == host) continue;
+        DKInsTopNavBarView *nav = objc_getAssociatedObject(c, &kDKInsTopNavOverlayKey);
+        if (nav) [nav setRefreshRetreatProgress:combined animated:animated];
+    }
+}
+
 - (void)hideFeedTopBarWithTransform:(CGAffineTransform)transform alpha:(double)alpha {
-    if (self.isRefreshDragging && DKInstagramTopBarAutoHideActive()) {
-        gInsRefreshDragging = YES;
-        if (gInsTopHidden || gInsHideProgress > 0.001 || gInsTopFollowing) {
-            DKInstagramTopBarSetHidden(NO, NO);
+    double clampedAlpha = isfinite(alpha) ? fmax(0.0, fmin(1.0, alpha)) : 1.0;
+    if (self.isRefreshDragging || gInsRefreshDragging || clampedAlpha < 0.999) {
+        if (self.isRefreshDragging) {
+            gInsRefreshDragging = YES;
+            if (DKInstagramTopBarAutoHideActive() && (gInsTopHidden || gInsHideProgress > 0.001 || gInsTopFollowing)) {
+                DKInstagramTopBarSetHidden(NO, NO);
+            }
+        }
+        if (self.isRefreshDragging || gInsRefreshDragging) {
+            gInsRefreshAlphaRetreat = (CGFloat)(1.0 - clampedAlpha);
+            DKInsSyncPullToRefreshRetreat(self, NO);
         }
     }
     %orig;
@@ -1659,12 +1759,31 @@ NSString *DKInstagramStyleStatus(void) {
 
 - (void)dragWithProgress:(double)progress {
     %orig;
-    if (progress <= 0.0) gInsRefreshDragging = NO;
+    double p = isfinite(progress) ? progress : 0.0;
+    if (p > 0.001 || self.isRefreshDragging) {
+        gInsRefreshDragging = YES;
+        if (DKInstagramTopBarAutoHideActive() && (gInsTopHidden || gInsHideProgress > 0.001 || gInsTopFollowing)) {
+            DKInstagramTopBarSetHidden(NO, NO);
+        }
+        gInsRefreshDragRetreat = (CGFloat)fmax(0.0, fmin(1.0, (p - 0.04) / 0.52));
+        DKInsSyncPullToRefreshRetreat(self, NO);
+    } else if (p <= 0.001) {
+        BOOL wasRetreated = (gInsRefreshDragging || gInsRefreshDragRetreat > 0.001 || gInsRefreshAlphaRetreat > 0.001);
+        gInsRefreshDragging = NO;
+        gInsRefreshDragRetreat = 0.0;
+        gInsRefreshAlphaRetreat = 0.0;
+        if (wasRetreated) {
+            DKInsSyncPullToRefreshRetreat(self, YES);
+        }
+    }
 }
 
 - (void)showFeedTopBar {
     gInsRefreshDragging = NO;
+    gInsRefreshDragRetreat = 0.0;
+    gInsRefreshAlphaRetreat = 0.0;
     %orig;
+    DKInsSyncPullToRefreshRetreat(self, YES);
     if (DKInstagramTopBarAutoHideActive() && (gInsTopHidden || gInsHideProgress > 0.001)) {
         DKInstagramTopBarSetHidden(NO, YES);
     }

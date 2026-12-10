@@ -468,7 +468,12 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
     }
     if (!_captionButton.isHidden) {
         CGFloat lineH = ceil(_captionLabel.font.lineHeight);
-        [self rebuildSingleLineCaptionForWidth:maxWidth];
+        // rebuildSingleLineCaptionForWidth 内部已针对 (_captionText, maxWidth) 做精确宽度缓存，同宽零重算
+        if (_lastCaptionMeasuredSource != _captionText
+            || !([_lastCaptionMeasuredSource isEqualToString:_captionText])
+            || fabs(_lastCaptionMeasuredWidth - maxWidth) > 0.5) {
+            [self rebuildSingleLineCaptionForWidth:maxWidth];
+        }
         y += kDKInsRowGap + lineH;
     } else {
         _captionTruncated = NO;

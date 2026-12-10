@@ -54,6 +54,8 @@ BOOL DKGlassTabBarFeedMotionBusy(void);
 void DKGlassTabBarSetFeedPaging(UITableView *table, BOOL paging);
 /// SiriAI 短线完全淡出，仅用于记录布局诊断。
 BOOL DKGlassTabBarFeedLineIsHidden(void);
+/// 与顶栏 SiriAI 交互细线同帧联动显隐。
+void DKGlassTabBarSyncSiriaiLineFade(BOOL fading);
 /// 原生底栏正在为同一窗口覆盖动态 Dock。
 BOOL DKGlassTabBarFeedIsCovered(UIViewController *page);
 /// TikTok / SiriAI 当前形变轮廓（含拍摄键）的窗口坐标；不属于当前页面时为 CGRectNull。

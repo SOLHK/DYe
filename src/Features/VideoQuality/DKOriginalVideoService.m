@@ -11,6 +11,7 @@
 @property (nonatomic) BOOL cacheHit;
 @property (nonatomic) BOOL delivered;
 @property (nonatomic) NSUInteger generation;
+@property (nonatomic, strong) DKOriginalParsedMedia *parsedMedia;
 @end
 @implementation DKOriginalSubscriber
 @end
@@ -21,6 +22,7 @@
 @property (nonatomic, strong) NSMutableArray<DKOriginalSubscriber *> *subscribers;
 @property (nonatomic, strong) NSMutableArray<DKOriginalVideoRequest *> *requests;
 @property (nonatomic, strong) NSMutableArray<DKOriginalVideoCandidate *> *verified;
+@property (nonatomic, strong) DKOriginalParsedMedia *parsedMedia;
 @property (nonatomic) BOOL running;
 @property (nonatomic) BOOL completed;
 @property (nonatomic) NSUInteger remaining;
@@ -152,7 +154,7 @@
     }
     sub.delivered = YES;
     DKOriginalVideoResult *result = [DKOriginalVideoResult new];
-    result.candidate = [candidate copy]; result.nativeBaseline = [baseline copy]; result.reason = reason ?: @"native_highest";
+    result.candidate = [candidate copy]; result.nativeBaseline = [baseline copy]; result.parsedMedia = [sub.parsedMedia copy]; result.reason = reason ?: @"native_highest";
     result.cacheHit = sub.cacheHit; result.elapsed = NSDate.date.timeIntervalSince1970 - sub.started;
     [sub.token setCancellationHandler:^{}];
     DKVideoQualityLog(@"resolver_decision", sub.awemeID, @{@"purpose": sub.purpose,
@@ -288,7 +290,7 @@ static DKVideoQualityProfile *DKKnownNativeFloor(DKVideoQualityProfile *actual, 
         if (!profile.measured) { [self deliver:sub candidate:nil baseline:baseline reason:probeReason ?: @"native_probe_unverified"]; return; }
         NSString *rejection = @"no_non_regressing_candidate";
         for (DKOriginalVideoCandidate *candidate in candidates) {
-            if (![expectedID isEqualToString:candidate.videoID]) { rejection = @"media_identity_mismatch"; continue; }
+            if (candidate.videoID.length > 0 && ![expectedID isEqualToString:candidate.videoID]) { rejection = @"media_identity_mismatch"; continue; }
             rejection = DKOriginalQualityRejection(candidate.profile, profile, NO);
             // Protect known higher native declarations even when their CDN redirects
             // to a lower stream, or when a higher native gear uses ByteVC2.
@@ -304,7 +306,25 @@ static DKVideoQualityProfile *DKKnownNativeFloor(DKVideoQualityProfile *actual, 
                 @"third_party": candidate.profile.diagnosticFields, @"reason": rejection ?: @"verified_no_regression"});
             if (!rejection) {
                 if (![self allowed]) { [self deliver:sub candidate:nil baseline:baseline reason:@"wifi_only_policy_changed"]; return; }
-                [self deliver:sub candidate:candidate baseline:baseline reason:@"verified_no_regression"]; return;
+                DKOriginalVideoCandidate *accepted = [candidate copy];
+                if (!accepted.videoID.length) {
+                    accepted.videoID = expectedID;
+                    @synchronized (self.cache) {
+                        NSDictionary *cachedEntry = self.cache[sub.awemeID];
+                        if (cachedEntry && [cachedEntry[@"generation"] unsignedIntegerValue] == sub.generation) {
+                            NSMutableArray<DKOriginalVideoCandidate *> *updatedList = [NSMutableArray array];
+                            for (DKOriginalVideoCandidate *entry in cachedEntry[@"candidates"]) {
+                                DKOriginalVideoCandidate *cloned = [entry copy];
+                                if (!cloned.videoID.length && [cloned.urls isEqual:accepted.urls]) cloned.videoID = expectedID;
+                                [updatedList addObject:cloned];
+                            }
+                            NSMutableDictionary *mutEntry = [cachedEntry mutableCopy];
+                            mutEntry[@"candidates"] = [updatedList copy];
+                            self.cache[sub.awemeID] = [mutEntry copy];
+                        }
+                    }
+                }
+                [self deliver:sub candidate:accepted baseline:baseline reason:@"verified_no_regression"]; return;
             }
         }
         [self deliver:sub candidate:nil baseline:baseline reason:rejection];
@@ -324,7 +344,11 @@ static DKVideoQualityProfile *DKKnownNativeFloor(DKVideoQualityProfile *actual, 
             dispatch_async(self.queue, ^{
                 if (self.works[work.awemeID] != work || work.completed) return;
                 NSString *parseReason = transportReason;
-                NSArray *parsed = body ? DKOriginalParseResponse(body, status, work.awemeID, &parseReason) : @[];
+                DKOriginalParsedMedia *parsedMedia = body ? DKOriginalParseMediaResponse(body, status, work.awemeID, &parseReason) : nil;
+                work.parsedMedia = parsedMedia;
+                for (DKOriginalSubscriber *s in work.subscribers) s.parsedMedia = parsedMedia;
+                NSArray *parsed = parsedMedia ? parsedMedia.videoCandidates : @[];
+                if (parsedMedia && !parsed.count && !parseReason) parseReason = @"interface_not_video";
                 id envelope = body ? [NSJSONSerialization JSONObjectWithData:body options:0 error:NULL] : nil;
                 id apiCode = [envelope isKindOfClass:NSDictionary.class] ? envelope[@"code"] : nil;
                 if (![apiCode isKindOfClass:NSNumber.class]) apiCode = @"unknown";
@@ -391,7 +415,11 @@ static DKVideoQualityProfile *DKKnownNativeFloor(DKVideoQualityProfile *actual, 
             for (NSString *key in self.cache.allKeys) if ([self.cache[key][@"expires"] doubleValue] <= now) [self.cache removeObjectForKey:key];
             if (self.cache.count >= 64) [self.cache removeObjectForKey:self.cache.allKeys.firstObject];
         }
-        if (expires > now && work.generation == [self.awemeGenerations[work.awemeID] unsignedIntegerValue]) self.cache[work.awemeID] = @{@"candidates": [work.verified copy], @"expires": @(expires), @"generation": @(work.generation), @"reason": reason ?: @"verified"};
+        if (expires > now && work.generation == [self.awemeGenerations[work.awemeID] unsignedIntegerValue]) {
+            NSMutableDictionary *entry = [@{@"candidates": [work.verified copy], @"expires": @(expires), @"generation": @(work.generation), @"reason": reason ?: @"verified"} mutableCopy];
+            if (work.parsedMedia) entry[@"parsed_media"] = [work.parsedMedia copy];
+            self.cache[work.awemeID] = [entry copy];
+        }
     }
     for (DKOriginalSubscriber *sub in [work.subscribers copy]) [self selectFor:sub candidates:work.verified reason:reason];
     [work.subscribers removeAllObjects]; [work.requests removeAllObjects];
@@ -414,7 +442,7 @@ static DKVideoQualityProfile *DKKnownNativeFloor(DKVideoQualityProfile *actual, 
         NSDictionary *cached;
         @synchronized (self.cache) { cached = self.cache[sub.awemeID]; }
         if ([cached[@"expires"] doubleValue] > NSDate.date.timeIntervalSince1970 && [cached[@"generation"] unsignedIntegerValue] == sub.generation) {
-            sub.cacheHit = YES; [self selectFor:sub candidates:cached[@"candidates"] reason:cached[@"reason"]]; return;
+            sub.cacheHit = YES; sub.parsedMedia = cached[@"parsed_media"]; [self selectFor:sub candidates:cached[@"candidates"] reason:cached[@"reason"]]; return;
         }
         DKOriginalWork *work = self.works[sub.awemeID];
         if (!work) {
@@ -423,6 +451,7 @@ static DKVideoQualityProfile *DKKnownNativeFloor(DKVideoQualityProfile *actual, 
             self.works[sub.awemeID] = work;
             if ([sub.purpose containsString:@"download"]) [self.pending insertObject:work atIndex:0]; else [self.pending addObject:work];
         } else DKVideoQualityLog(@"request_coalesced", sub.awemeID, @{@"purpose": sub.purpose});
+        sub.parsedMedia = work.parsedMedia;
         [work.subscribers addObject:sub];
         __weak DKOriginalSubscriber *weakSubscriber = sub;
         __weak DKOriginalWork *weakWork = work;
@@ -449,4 +478,58 @@ static DKVideoQualityProfile *DKKnownNativeFloor(DKVideoQualityProfile *actual, 
     });
     return sub.token;
 }
+
+- (DKOriginalVideoRequest *)resolveParsedMediaForAwemeID:(NSString *)awemeID
+                                                shareURL:(NSString *)shareURL
+                                                 quality:(NSString *)quality
+                                              completion:(void (^)(DKOriginalParsedMedia *, NSString *))completion {
+    BOOL qualityValid = NO;
+    NSString *normalizedQuality = DKOriginalNormalizeQualityParam(quality, &qualityValid);
+    if (!qualityValid) {
+        DKOriginalVideoRequest *invalidToken = [DKOriginalVideoRequest new];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!invalidToken.isCancelled) completion(nil, @"invalid_quality_parameter");
+        });
+        return invalidToken;
+    }
+    if ([normalizedQuality isEqualToString:@"origin"]) {
+        // Reuse shared work deduplication and 90s cache for origin media (galleries, LivePhotos, audio & metadata).
+        return [self resolveAwemeID:awemeID shareURL:shareURL nativeCandidates:@[] purpose:@"media_parse"
+                         completion:^(DKOriginalVideoResult *result) {
+            completion(result.parsedMedia, result.parsedMedia ? nil : result.reason);
+        }];
+    }
+    NSString *canonical = DKOriginalCanonicalShareURL(shareURL, awemeID);
+    DKOriginalVideoRequest *outer = [DKOriginalVideoRequest new];
+    if (!canonical.length || ![self allowed]) {
+        NSString *err = !canonical.length ? @"public_share_link_missing" : @"wifi_only_policy";
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!outer.isCancelled) completion(nil, err);
+        });
+        return outer;
+    }
+    DKOriginalVideoRequest *inner = DKOriginalFetchPublicLinkWithQuality(canonical, normalizedQuality, ^(NSData *body, NSInteger status, NSString *transportReason) {
+        if (outer.isCancelled) return;
+        NSString *parseReason = transportReason;
+        DKOriginalParsedMedia *parsed = body ? DKOriginalParseMediaResponse(body, status, awemeID, &parseReason) : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!outer.isCancelled) completion(parsed, parsed ? nil : (parseReason ?: @"api_no_media"));
+        });
+    });
+    [outer setCancellationHandler:^{ [inner cancel]; }];
+    return outer;
+}
+
 @end
+
+DKOriginalVideoRequest *DKOriginalResolveParsedMedia(
+    NSString *awemeID,
+    NSString *shareURL,
+    NSString *quality,
+    void (^completion)(DKOriginalParsedMedia * _Nullable media, NSString * _Nullable reason)
+) {
+    return [[DKOriginalVideoService shared] resolveParsedMediaForAwemeID:awemeID
+                                                                shareURL:shareURL
+                                                                 quality:quality
+                                                              completion:completion];
+}

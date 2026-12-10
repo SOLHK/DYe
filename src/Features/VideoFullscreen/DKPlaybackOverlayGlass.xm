@@ -8,6 +8,7 @@
 #import "DKVideoStyleSurface.h"
 #import "DKViewAdjust.h"
 #import "DouyinHeaders.h"
+#import <objc/message.h>
 #import <objc/runtime.h>
 #import <math.h>
 
@@ -105,10 +106,38 @@ static void DKPlaybackGlassSync(UIView *host, CGRect frame, BOOL enabled, BOOL i
             DKPlaybackOverlayGlassRefresh();
         }];
     }
-    UIUserInterfaceStyle style = scene.traitCollection.userInterfaceStyle;
     BOOL matte = DKGlassTabBarUsesMatte();
     BOOL pinkMist = DKGlassTabBarUsesPinkMistGlass();
     BOOL clear = DKPrefBool(DKKeyGlassTabBarClear) && !matte && !pinkMist;
+    // 抖音「经典模式」将窗口固定在 iOS Light 外观但内部处于深色主题（!isLightTheme），
+    // 且二倍速胶囊与清屏播放控件始终悬浮于深色视频画面、前景固定纯白字与白图标：
+    // 1. 常规模糊玻璃锁定 Dark，彻底消除白天系统浅色模式下长按二倍速胶囊变成刺眼白雾玻璃；
+    // 2. 透明/粉雾玻璃优先读取抖音内部 AWEUIThemeManager 深浅主题，经典模式白天同样保持深色通透玻璃。
+    BOOL douyinDarkTheme = YES;
+    Class themeMgrCls = NSClassFromString(@"AWEUIThemeManager");
+    if (themeMgrCls) {
+        SEL sharedSel = NSSelectorFromString(@"sharedInstance");
+        SEL lightSel = NSSelectorFromString(@"isLightTheme");
+        if ([themeMgrCls respondsToSelector:sharedSel]) {
+            id mgr = ((id (*)(id, SEL))objc_msgSend)(themeMgrCls, sharedSel);
+            if (mgr && [mgr respondsToSelector:lightSel]) {
+                douyinDarkTheme = !((BOOL (*)(id, SEL))objc_msgSend)(mgr, lightSel);
+            }
+        } else if ([themeMgrCls respondsToSelector:lightSel]) {
+            douyinDarkTheme = !((BOOL (*)(id, SEL))objc_msgSend)(themeMgrCls, lightSel);
+        }
+    }
+    UIUserInterfaceStyle style = UIUserInterfaceStyleDark;
+    if (matte) {
+        style = UIUserInterfaceStyleLight;
+    } else if (clear || pinkMist) {
+        if (douyinDarkTheme) {
+            style = UIUserInterfaceStyleDark;
+        } else {
+            UIUserInterfaceStyle sceneStyle = scene.traitCollection.userInterfaceStyle;
+            style = (sceneStyle == UIUserInterfaceStyleLight) ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+        }
+    }
     BOOL fresh = state == nil;
     if (fresh) {
         state = [DKPlaybackGlassState new];
@@ -300,6 +329,10 @@ void DKPlaybackOverlayGlassRefresh(void) {
     if (@available(iOS 26.0, *)) DKSpeedGlassSync(self);
 }
 - (void)didMoveToWindow {
+    %orig;
+    if (@available(iOS 26.0, *)) DKSpeedGlassSync(self);
+}
+- (void)awe_themeReload {
     %orig;
     if (@available(iOS 26.0, *)) DKSpeedGlassSync(self);
 }

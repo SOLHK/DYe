@@ -61,7 +61,10 @@ CGRect DKChatInputFoldedFrame(id layout, CGRect native);
 /// 输入页所在场景：页面进出转场时输入页可能还未进入窗口，沿父控制器取第一个已在窗口中的场景。
 UIWindowScene *DKChatInputScene(UIViewController *input);
 
-/// 当前系统外观（场景优先），玻璃的深浅色与 Clear 染色按它取。
+/// 解析聊天页实际深浅外观（优先匹配聊天页深浅底色、标题/输入框墨色与抖音经典深色模式，兜底系统场景外观）。
+UIUserInterfaceStyle DKChatPageStyle(UIViewController *host, UIViewController *input);
+
+/// 当前聊天输入区玻璃深浅外观（兼容经典模式白天深色聊天背景）。
 UIUserInterfaceStyle DKChatInputStyle(UIViewController *input);
 
 #ifdef __cplusplus
