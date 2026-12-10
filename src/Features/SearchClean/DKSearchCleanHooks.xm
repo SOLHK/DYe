@@ -615,6 +615,9 @@ void DKSearchTopBarGlassRefresh(void) {
 %end
 %end
 
+@interface AWESearchMultilayerViewController : UIViewController
+@end
+
 %group DKSearchDarkTheme
 %hook AWESearchViewController
 - (void)viewDidLoad {
@@ -688,16 +691,16 @@ void DKSearchTopBarGlassRefresh(void) {
 %hook AWESearchMultilayerViewController
 - (void)awesearch_addViewController:(id)child viewControllerLayoutBlock:(id)block needTriggerLifeCycleMethod:(BOOL)trigger {
     %orig;
-    if ([self isKindOfClass:NSClassFromString(@"AWESearchViewController")]) {
-        UIViewController *vc = (UIViewController *)self;
+    UIViewController *vc = (UIViewController *)self;
+    if ([vc isKindOfClass:NSClassFromString(@"AWESearchViewController")]) {
         DKSearchUnifyDarkHeaderForVC(vc);
         DKSearchSyncVCGlass(vc);
     }
 }
 - (void)awesearch_showViewController:(id)child viewControllerLayoutBlock:(id)block withAnimationType:(long long)type completion:(id)comp {
     %orig;
-    if ([self isKindOfClass:NSClassFromString(@"AWESearchViewController")]) {
-        UIViewController *vc = (UIViewController *)self;
+    UIViewController *vc = (UIViewController *)self;
+    if ([vc isKindOfClass:NSClassFromString(@"AWESearchViewController")]) {
         DKSearchUnifyDarkHeaderForVC(vc);
         DKSearchSyncVCGlass(vc);
     }
