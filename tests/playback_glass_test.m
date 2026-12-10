@@ -2,6 +2,7 @@
 #import "DouyinHeaders.h"
 #import "DKRelatedBarBackground.h"
 #import "DKGlassTabBar.h"
+#import "DKInstagramStyle.h"
 #import "DKTabBarCollapse.h"
 #import "DKFeedDockTextLayout.h"
 #import "DKKeys.h"
@@ -81,6 +82,9 @@ BOOL DKInstagramTopBarAutoHideActive(void) { return NO; }
 BOOL DKInstagramVideoFullscreenActive(void) { return NO; }
 BOOL DKInstagramBottomDockActive(void) { return NO; }
 BOOL DKInstagramDockMotionBusy(void) { return NO; }
+BOOL DKInstagramAuthorOverlayActive(void) { return NO; }
+void DKInstagramAuthorSyncLayoutForPage(__unused UIViewController *page) {}
+CGFloat DKInstagramAuthorTargetAvatarTopForPage(__unused UIViewController *page, __unused CGFloat dockTop) { return NAN; }
 
 @interface AWEPlayInteractionLeftElement : NSObject
 @end
@@ -170,6 +174,11 @@ CGRect DKGlassTabBarFeedDockFrame(UIViewController *page) {
         || (page != fixtureDockPage && page != fixtureAdjacentDockPage)
         || !window || fixtureDockVisual.window != window) return CGRectNull;
     return [fixtureDockVisual convertRect:fixtureDockVisual.bounds toView:window];
+}
+CGFloat DKGlassTabBarCurrentMacroDockTopInWindow(UIWindow *window) {
+    if (!glassOn || !fixtureDockEnabled || fixtureDockCovered || !window
+        || fixtureDockVisual.window != window || CGRectIsEmpty(fixtureDockVisual.bounds)) return NAN;
+    return CGRectGetMinY([fixtureDockVisual convertRect:fixtureDockVisual.bounds toView:window]);
 }
 BOOL DKVideoFullscreenOn(void) { return fullscreenOn; }
 Class DKVideoFeedTableClass(void) { return FixtureFeedTable.class; }
