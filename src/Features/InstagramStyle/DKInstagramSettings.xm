@@ -223,6 +223,17 @@ static AWESettingItemModel *DKInsSubSwitch(NSString *key, NSString *title, NSStr
         return item;
     });
 
+    DKSettingsRegister(DKKeyInsProfileFollowBtnColor, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeChoice(DKKeyInsProfileFollowBtnColor, @"主页关注按钮颜色",
+                                                 @[ @"原生", @"红色" ]);
+        DKSettingsOnChange(item, ^{
+            DKInstagramProfileRefresh();
+        });
+        return DKSettingsWithInfo(item,
+            @"自定义 Instagram 风格作者主页未关注时「关注」按钮的配色：「原生」保持 Instagram 蓝色；"
+            @"「红色」使用醒目红色，无需重启即时生效。");
+    });
+
     DKSettingsRegister(DKKeyInsProfileInfoPopoverStyle, ^AWESettingItemModel *{
         AWESettingItemModel *item = DKMakeChoice(DKKeyInsProfileInfoPopoverStyle, @"主页名字资料弹窗样式",
                                                  @[ @"原生", @"液态玻璃", @"模糊玻璃" ]);
@@ -244,6 +255,24 @@ static AWESettingItemModel *DKInsSubSwitch(NSString *key, NSString *title, NSStr
             @"在 Instagram 消息页风格下隐藏顶栏右上角的新建会话/发起聊天按钮，无需重启即时生效。");
         DKSettingsOnChange(item, ^{
             DKInstagramMessagesRefreshAppearance();
+        });
+        return item;
+    });
+
+    DKSettingsRegister(DKKeyInsMessagesHideSectionTitle, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyInsMessagesHideSectionTitle, @"隐藏消息页「消息」标题",
+            @"在 Instagram 消息页风格下隐藏会话列表左上方「消息」文字标题，无需重启即时生效。");
+        DKSettingsOnChange(item, ^{
+            DKInstagramMessagesRefresh();
+        });
+        return item;
+    });
+
+    DKSettingsRegister(DKKeyInsMessagesHideStrangerEntry, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyInsMessagesHideStrangerEntry, @"隐藏消息页「陌生消息」入口",
+            @"在 Instagram 消息页风格下隐藏会话列表右上方「陌生消息」按钮（与「消息」标题同时隐藏时自动收拢上方留白），无需重启即时生效。");
+        DKSettingsOnChange(item, ^{
+            DKInstagramMessagesRefresh();
         });
         return item;
     });

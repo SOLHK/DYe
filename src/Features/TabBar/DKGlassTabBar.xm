@@ -2012,9 +2012,21 @@ static void DKGlassApplyFeedItemsExplicit(CGFloat sx, CGFloat sy, CGFloat glyphS
         UILabel *caption = part.caption;
         BOOL hasCaption = caption && !caption.hidden;
         CALayer *layer = part.buttonLayer;
-        // 仅保持 1:1 视觉等比反向缩放与稳固基线，去除多余图标漂移晃动，贴合原生 Liquid Glass 克制质感。
         CATransform3D contents = CATransform3DMakeScale(safeGlyph / safeSx, safeGlyph / safeSy, 1);
-        contents.m42 = hasCaption ? (iconBaseY * contents.m22) : 0.0;
+        CGFloat baseY = hasCaption ? (iconBaseY * contents.m22) : 0.0;
+        CGFloat weight = 1.0 - 0.45 * MIN(1.0, fabs(part.gripX - gDockMotion.frame.originX));
+        CGFloat lagY = weight * iconMicroFollowY / MAX(0.001, safeSy * gFeedBaseScaleY);
+        CGFloat lagX = weight * (CGFloat)gDockMotion.frame.iconLagX / MAX(0.001, safeSx * gFeedBaseScaleX);
+        CGFloat top = (part.iconMidY - part.iconHalfHeight) * contents.m22 + baseY;
+        CGFloat bottom = (part.iconMidY + part.iconHalfHeight) * contents.m22 + baseY;
+        if (hasCaption && captionAlpha > 0.01) {
+            CGFloat halfText = CGRectGetHeight(caption.bounds) * safeRelScale * 0.5;
+            top = MIN(top, (captionLocalY - halfText) * contents.m22 + baseY);
+            bottom = MAX(bottom, (captionLocalY + halfText) * contents.m22 + baseY);
+        }
+        // 双轴惯性滞后仅写入按钮视觉子层矩阵，UIButton 实际命中边界丝毫不动。
+        contents.m41 = MAX(-4.5, MIN(4.5, lagX));
+        contents.m42 = baseY + DKDockClipContentLag(CGRectGetHeight(layer.bounds), top, bottom, lagY);
         if (layer && (exact ? !CATransform3DEqualToTransform(layer.sublayerTransform, contents)
                             : !DKGlassTransform3DNear(layer.sublayerTransform, contents))) {
             layer.sublayerTransform = contents;
@@ -2199,15 +2211,37 @@ static void DKGlassSetMaterialTransform(DKDockLayerPose *slot, CALayer *layer, C
 }
 
 static void DKGlassDeformMaterial(CGRect capsule, CGFloat sx, CGFloat sy) {
-    (void)capsule;
-    (void)sx;
-    (void)sy;
-    // 保留 iOS 26 原生 UIGlassEffect 与 _UILiquidLensView 纯粹折射，去除人工透视切变与透镜漂移。
-    DKGlassSetMaterialTransform(&gDockShellPose, gPlatter.layer, CATransform3DIdentity);
-    if (gDockEdgeShadow && !gDockEdgeShadow.hidden && !CATransform3DIsIdentity(gDockEdgeShadow.transform)) {
-        gDockEdgeShadow.transform = CATransform3DIdentity;
+    if (UIAccessibilityIsReduceMotionEnabled() || !gCachedPhysicsEnabled || !gPlatter) {
+        DKGlassSetMaterialTransform(&gDockShellPose, gPlatter.layer, CATransform3DIdentity);
+        if (gDockEdgeShadow && !gDockEdgeShadow.hidden && !CATransform3DIsIdentity(gDockEdgeShadow.transform)) {
+            gDockEdgeShadow.transform = CATransform3DIdentity;
+        }
+        DKGlassSetMaterialTransform(&gDockLensPose, gDockLensCarrier, CATransform3DIdentity);
+        return;
     }
-    DKGlassSetMaterialTransform(&gDockLensPose, gDockLensCarrier, CATransform3DIdentity);
+    DKDockFrame f = gDockMotion.frame;
+    CGFloat h = CGRectGetHeight(capsule), w = CGRectGetWidth(gPlatter.bounds);
+    CGFloat xScale = MAX(0.001, sx * gFeedBaseScaleX);
+    CGFloat yScale = MAX(0.001, sy * gFeedBaseScaleY);
+    CGFloat visible = MIN(1.0, MAX(0.0, (h - 8.0) / 18.0));
+    CATransform3D nativeGlass = CATransform3DIdentity;
+    DKDockGlassWarp warp = DKDockGlassProject(f, w, h, yScale);
+    nativeGlass.m11 = (CGFloat)warp.scaleX;
+    nativeGlass.m14 = (CGFloat)warp.perspectiveX;
+    nativeGlass.m41 = (CGFloat)warp.offsetX;
+    nativeGlass.m21 = (CGFloat)warp.shearX;
+    nativeGlass.m22 = (CGFloat)warp.scaleY;
+    nativeGlass.m12 = (CGFloat)warp.shearY;
+    nativeGlass.m42 = (CGFloat)warp.offsetY;
+    DKGlassSetMaterialTransform(&gDockShellPose, gPlatter.layer, nativeGlass);
+    if (gDockEdgeShadow && !gDockEdgeShadow.hidden) {
+        gDockEdgeShadow.transform = nativeGlass;
+    }
+    UIView *lens = gDockSelection;
+    CGFloat clearanceY = lens ? MAX(0.0, 0.5 * (CGRectGetHeight(gPlatter.bounds) - CGRectGetHeight(lens.bounds)) - 0.5) : 2.5;
+    CGFloat lagY = MAX(-clearanceY, MIN(clearanceY, visible * (CGFloat)f.pillLagY / yScale));
+    CGFloat lagX = MAX(-4.0, MIN(4.0, visible * (CGFloat)f.pillLagX / xScale));
+    DKGlassSetMaterialTransform(&gDockLensPose, gDockLensCarrier, CATransform3DMakeTranslation(lagX, lagY, 0.0));
 }
 
 static void DKGlassApplyFeedFrame(CGRect capsule, CGFloat sx, CGFloat sy,
@@ -2577,8 +2611,8 @@ static void DKGlassPublishDockTop(BOOL exact) {
     gPublishedDockWindow = window;
     DKFeedTopChromeApplyDockPose(window, gDouyinBar, gFeedProgress, gDockMotion.frame.shellY);
     CGFloat top = CGRectGetMinY([gDouyinBar convertRect:DKGlassFeedLayoutOutline() toView:window]);
-    // 运动过程中以 0.05pt（< 0.15 物理像素）合并跨视图进度条/文案布局广播，静止帧保持精确对齐，大幅降低 120Hz 主线程布局开销。
-    BOOL sameTop = exact ? (fabs(top - gPublishedDockTop) < 1e-4) : (fabs(top - gPublishedDockTop) < 0.05);
+    // 运动过程中以 0.33pt（@3x 1 物理像素）合并跨视图进度条/文案布局广播，静止帧保持 1e-4 精确对齐，彻底消除上下滑动掉帧卡顿。
+    BOOL sameTop = exact ? (fabs(top - gPublishedDockTop) < 1e-4) : (fabs(top - gPublishedDockTop) < 0.33);
     BOOL publish = !sameTop || (exact && !gPublishedDockExact);
     gPublishedDockExact = exact;
     if (!publish) return;
@@ -2615,12 +2649,12 @@ static void DKGlassApplySiriaiMotion(CGFloat progress, BOOL exact, BOOL material
     DKSiriaiLiquidGeometry shape = DKSiriaiLiquidShape(
         width, height, camera, hasCamera ? kDKPlusKeyGap : 0.0, bottomLimit,
         progress, gSiriaiMaterialProgress, gDockMotion.frame.directionBlend,
-        reduceMotion ? 0.0 : (gDockMotion.frame.strain * 0.28));
-    DKSiriaiLiquidApplyRebound(&shape, reduceMotion ? 0.0 : (gFeedOvertravel * 0.55),
+        reduceMotion ? 0.0 : (gDockMotion.frame.strain * 0.88));
+    DKSiriaiLiquidApplyRebound(&shape, reduceMotion ? 0.0 : gFeedOvertravel,
                                CGRectGetWidth(group), camera, bottomLimit);
     if (shape.width <= 0.0 || shape.height <= 0.0) return;
 
-    double qStrain = reduceMotion ? 0.0 : DKDockLimit(gDockMotion.frame.strain * 0.028, -0.032, 0.032);
+    double qStrain = reduceMotion ? 0.0 : DKDockLimit(gDockMotion.frame.strain * 0.046, -0.052, 0.052);
     CGFloat visW = (CGFloat)(shape.width * (1.0 - qStrain * 0.52));
     CGFloat visH = (CGFloat)(shape.height * (1.0 + qStrain));
     CGRect capsule = CGRectMake(x + shape.centerX - visW * 0.5, y + shape.centerY - visH * 0.5,
@@ -2699,36 +2733,53 @@ static void DKGlassApplyFeedMotionExact(CGFloat progress, BOOL exact) {
 
     DKTikTokLiquidOptics optics = {0};
     double liveTension = reduceMotion ? 0.0
-        : DKDockLimit(gDockMotion.frame.velocity * 0.075, -0.42, 0.42);
+        : DKDockLimit(gDockMotion.frame.velocity * 0.14 + gDockMotion.frame.strain * 0.45, -1.0, 1.0);
+    double liveMicro = reduceMotion ? 0.0 : DKDockLimit(gDockMotion.frame.strain * 0.86, -1.0, 1.0);
     DKTikTokDockGeometry shape = DKTikTokDockShapeLiquid(
         width, height, gFeedCompactCapsuleWidth, camera, gap, gFeedBaseScaleY, bottomLimit,
-        geometry + gFeedOvertravel * 0.55, liveTension, 0.0, gDockMotion.frame.directionBlend,
+        geometry + gFeedOvertravel, liveTension, 0.0, gDockMotion.frame.directionBlend,
         lightPage ? 1 : 0, reduceMotion ? 1 : 0, &optics);
     if (shape.capsuleWidth <= 0.0 || shape.capsuleHeight <= 0.0) return;
-    double qStrain = reduceMotion ? 0.0 : DKDockLimit(gDockMotion.frame.strain * 0.028, -0.032, 0.032);
-    CGFloat visW = (CGFloat)(shape.capsuleWidth * (1.0 - qStrain * 0.52));
-    CGFloat visH = (CGFloat)(shape.capsuleHeight * (1.0 + qStrain));
-    CGFloat visSx = (CGFloat)(shape.scaleX * (1.0 - qStrain * 0.52));
-    CGFloat visSy = (CGFloat)(shape.scaleY * (1.0 + qStrain));
-    CGRect capsule = CGRectMake(x + shape.capsuleCenterX - visW * 0.5,
-                                 y + shape.capsuleCenterY - visH * 0.5,
-                                 visW, visH);
+    CGFloat iconScaleBreath = 1.0;
+    CGFloat iconFollowDelta = 0.0;
+    if (!reduceMotion && fabs(liveMicro) > 1e-4) {
+        DKTikTokLiquidOptics microOpt = DKTikTokEvaluateLiquidOptics(
+            liveMicro, liveTension, geometry,
+            gFeedBaseScaleY, lightPage ? 1 : 0, 0);
+        shape.scaleX *= microOpt.scaleX;
+        shape.scaleY *= microOpt.scaleY;
+        shape.capsuleWidth = width * shape.scaleX;
+        shape.capsuleHeight = height * shape.scaleY;
+        shape.cornerRadius = 0.5 * fmin(shape.capsuleWidth, shape.capsuleHeight);
+        if (hasCamera) {
+            shape.cameraScale *= (0.5 * microOpt.scaleX + 0.5 * microOpt.scaleY);
+            shape.cameraDiameter = camera * shape.cameraScale;
+        }
+        optics.shadowOpacity = fmax(optics.shadowOpacity, microOpt.shadowOpacity);
+        optics.shadowRadius = fmax(optics.shadowRadius, microOpt.shadowRadius);
+        optics.shadowOffsetY = fmax(optics.shadowOffsetY, microOpt.shadowOffsetY);
+        iconScaleBreath = (CGFloat)microOpt.iconScaleDelta;
+        iconFollowDelta = (CGFloat)(microOpt.iconFollowY * 0.55);
+    }
+    CGRect capsule = CGRectMake(x + shape.capsuleCenterX - shape.capsuleWidth * 0.5,
+                                 y + shape.capsuleCenterY - shape.capsuleHeight * 0.5,
+                                 shape.capsuleWidth, shape.capsuleHeight);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     [UIView performWithoutAnimation:^{
         if (gBar && gBar.alpha != 1.0) gBar.alpha = 1.0;
         if (gDockLensCarrier && gDockLensCarrier.opacity != 1.0f) gDockLensCarrier.opacity = 1.0f;
-        DKGlassApplyFeedFrame(capsule, visSx, visSy,
+        DKGlassApplyFeedFrame(capsule, shape.scaleX, shape.scaleY,
                               CGPointMake(x + shape.cameraX, y + shape.cameraY), shape.cameraScale, 1.0, 1.0, exact);
         DKAudioVisualizerSyncDockPose(gDouyinBar, gCapsuleFrame,
                                       CGRectIsEmpty(gFeedCameraFrame) ? CGRectNull : gFeedCameraFrame,
                                       1.0, 1.0);
         if (gPlatter && (exact ? (gPlatter.alpha != 1.0) : (fabs(gPlatter.alpha - 1.0) > 1e-4))) gPlatter.alpha = 1.0;
         DKGlassApplyDockOptics(optics, lightPage, 1.0, exact);
-        DKGlassApplyFeedItemsExplicit(shape.scaleX, shape.scaleY, shape.iconScale,
+        DKGlassApplyFeedItemsExplicit(shape.scaleX, shape.scaleY, shape.iconScale * iconScaleBreath,
                                       shape.iconOffsetY, shape.captionOffsetY,
                                       shape.captionScale, shape.captionAlpha, 1.0,
-                                      0.0, exact);
+                                      (CGFloat)gDockMotion.frame.iconLagY + iconFollowDelta, exact);
         if (gBar && gCachedHideDotPref) {
             CGFloat badgeAlpha = (CGFloat)(1.0 - DKSiriaiSmoothstep(0.12, 0.48, geometry));
             DKGlassApplyCachedBadgeAlpha(badgeAlpha, exact);

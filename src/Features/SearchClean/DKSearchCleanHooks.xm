@@ -14,39 +14,184 @@ static UIColor *DKSearchUnifiedDarkColor(void) {
     return [UIColor colorWithRed:(22.0 / 255.0) green:(24.0 / 255.0) blue:(35.0 / 255.0) alpha:1.0];
 }
 
-static BOOL DKSearchIsDarkAppearance(UIView *view) {
-    if (!view) return NO;
-    return view.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
-}
-
-static BOOL DKSearchColorIsMismatchedDarkHeader(UIColor *color, UITraitCollection *traits) {
+static BOOL DKSearchResolveColorLuminance(UIColor *color, UITraitCollection *traits, CGFloat *alphaOut, CGFloat *lumOut) {
     if (!color) return NO;
     UIColor *resolved = traits ? [color resolvedColorWithTraitCollection:traits] : color;
     CGFloat r = 0, g = 0, b = 0, a = 0;
     if ([resolved getRed:&r green:&g blue:&b alpha:&a]) {
-        if (a < 0.85) return NO;
-        // 仅匹配抖音暗黑搜索顶栏 #1F1F1F（~0.122）附近的深灰底色，不误伤输入框、图标或浅色模式。
-        return (r > 0.09 && r < 0.17 && g > 0.09 && g < 0.17 && b > 0.09 && b < 0.17
-                && fabs(r - g) < 0.02 && fabs(g - b) < 0.02);
+        if (alphaOut) *alphaOut = a;
+        if (lumOut) *lumOut = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        return YES;
     }
     CGFloat w = 0;
     if ([resolved getWhite:&w alpha:&a]) {
-        return (a >= 0.85 && w > 0.09 && w < 0.17);
+        if (alphaOut) *alphaOut = a;
+        if (lumOut) *lumOut = w;
+        return YES;
     }
     return NO;
 }
 
-static void DKSearchUnifyDarkHeaderInView(UIView *root, NSUInteger depth) {
-    if (!root || depth > 5 || !DKSearchIsDarkAppearance(root)) return;
-    UIColor *unified = DKSearchUnifiedDarkColor();
-    UITraitCollection *traits = root.traitCollection;
-    if (DKSearchColorIsMismatchedDarkHeader(root.backgroundColor, traits)) {
+static BOOL DKSearchColorIsOpaqueDark(UIColor *color, UITraitCollection *traits) {
+    CGFloat a = 0, lum = 1.0;
+    if (!DKSearchResolveColorLuminance(color, traits, &a, &lum)) return NO;
+    return a >= 0.85 && lum < 0.24;
+}
+
+static BOOL DKSearchColorIsOpaqueLight(UIColor *color, UITraitCollection *traits) {
+    CGFloat a = 0, lum = 0.0;
+    if (!DKSearchResolveColorLuminance(color, traits, &a, &lum)) return NO;
+    return a >= 0.85 && lum > 0.62;
+}
+
+static BOOL DKSearchDouyinGlobalThemeIsDark(void) {
+    @try {
+        Class cls = NSClassFromString(@"AWEUIThemeManager");
+        if (!cls) return NO;
+        SEL sharedSel = NSSelectorFromString(@"sharedInstance");
+        if ([cls respondsToSelector:sharedSel]) {
+            id mgr = ((id (*)(id, SEL))objc_msgSend)(cls, sharedSel);
+            SEL lightSel = NSSelectorFromString(@"isLightTheme");
+            if (mgr && [mgr respondsToSelector:lightSel]) {
+                return !((BOOL (*)(id, SEL))objc_msgSend)(mgr, lightSel);
+            }
+        }
+        SEL clsLightSel = NSSelectorFromString(@"isLightTheme");
+        if ([cls respondsToSelector:clsLightSel]) {
+            return !((BOOL (*)(id, SEL))objc_msgSend)(cls, clsLightSel);
+        }
+    } @catch (__unused NSException *e) {}
+    return NO;
+}
+
+static id DKSearchObjProperty(id obj, NSString *selName);
+
+static UIViewController *DKSearchOwningSearchVC(UIView *view) {
+    for (UIResponder *r = view; r; r = r.nextResponder) {
+        if ([r isKindOfClass:UIViewController.class]) {
+            NSString *cls = NSStringFromClass(r.class);
+            if ([cls isEqualToString:@"AWESearchViewController"]) {
+                return (UIViewController *)r;
+            }
+        }
+    }
+    return nil;
+}
+
+// 抖音把 UIWindow.overrideUserInterfaceStyle 钉死在浅色，应用内暗黑模式与个人主页搜索均通过自身深色背景渲染，
+// 不能仅凭 view.traitCollection.userInterfaceStyle 判断，必须结合宿主实际深色底板与 AWEUIThemeManager 综合识别。
+static BOOL DKSearchIsDarkAppearanceForVC(UIViewController *vc, UIView *view) {
+    UIView *root = vc.viewIfLoaded ?: view;
+    UITraitCollection *traits = root.traitCollection ?: view.traitCollection;
+    if (root && DKSearchColorIsOpaqueLight(root.backgroundColor, traits)) return NO;
+    if (root && DKSearchColorIsOpaqueDark(root.backgroundColor, traits)) return YES;
+    for (UIView *anc = view; anc; anc = anc.superview) {
+        if (DKSearchColorIsOpaqueLight(anc.backgroundColor, traits)) return NO;
+        if (DKSearchColorIsOpaqueDark(anc.backgroundColor, traits)) return YES;
+        if (anc == root) break;
+    }
+    if (vc) {
+        for (NSString *prop in @[ @"searchMiddleViewController", @"searchResultViewController", @"searchSugViewController" ]) {
+            UIViewController *child = DKSearchObjProperty(vc, prop);
+            if ([child isKindOfClass:UIViewController.class] && child.isViewLoaded) {
+                UIView *cv = child.view;
+                if (DKSearchColorIsOpaqueLight(cv.backgroundColor, cv.traitCollection)) return NO;
+                if (DKSearchColorIsOpaqueDark(cv.backgroundColor, cv.traitCollection)) return YES;
+            }
+        }
+    }
+    if (traits && traits.userInterfaceStyle == UIUserInterfaceStyleDark) return YES;
+    return DKSearchDouyinGlobalThemeIsDark();
+}
+
+static BOOL DKSearchIsDarkAppearance(UIView *view) {
+    if (!view) return NO;
+    return DKSearchIsDarkAppearanceForVC(DKSearchOwningSearchVC(view), view);
+}
+
+static UIColor *DKSearchResolveTargetDarkColor(UIViewController *vc, UIView *fallbackRoot) {
+    if (vc) {
+        for (NSString *prop in @[ @"searchMiddleViewController", @"searchResultViewController", @"searchSugViewController" ]) {
+            UIViewController *child = DKSearchObjProperty(vc, prop);
+            if (![child isKindOfClass:UIViewController.class] || !child.isViewLoaded) continue;
+            UIView *cv = child.view;
+            if (!cv || cv.isHidden || cv.alpha < 0.05) continue;
+            if (DKSearchColorIsOpaqueDark(cv.backgroundColor, cv.traitCollection)) {
+                return [cv.backgroundColor resolvedColorWithTraitCollection:cv.traitCollection] ?: cv.backgroundColor;
+            }
+        }
+        for (UIViewController *child in vc.childViewControllers) {
+            if (!child.isViewLoaded) continue;
+            UIView *cv = child.view;
+            if (!cv || cv.isHidden || cv.alpha < 0.05) continue;
+            if (DKSearchColorIsOpaqueDark(cv.backgroundColor, cv.traitCollection)) {
+                return [cv.backgroundColor resolvedColorWithTraitCollection:cv.traitCollection] ?: cv.backgroundColor;
+            }
+        }
+    }
+    if (fallbackRoot) {
+        for (UIView *sub in fallbackRoot.subviews) {
+            if (sub.isHidden || sub.alpha < 0.05 || CGRectGetMinY(sub.frame) < 60.0 || CGRectGetHeight(sub.frame) < 200.0) continue;
+            if (DKSearchColorIsOpaqueDark(sub.backgroundColor, sub.traitCollection)) {
+                return [sub.backgroundColor resolvedColorWithTraitCollection:sub.traitCollection] ?: sub.backgroundColor;
+            }
+        }
+    }
+    return DKSearchUnifiedDarkColor();
+}
+
+static void DKSearchUnifyDarkSubtree(UIView *node, UIColor *unified, CGFloat pageWidth, NSUInteger depth) {
+    if (!node || depth > 5 || !unified) return;
+    if ([node isKindOfClass:DKGlassFlexView.class]
+        || [node isKindOfClass:UITextField.class]
+        || [node isKindOfClass:UITextView.class]
+        || [node isKindOfClass:UIControl.class]) {
+        return;
+    }
+    NSString *cls = NSStringFromClass(node.class);
+    if ([cls containsString:@"VoiceSearch"] || [cls containsString:@"SearchBar"]) {
+        return;
+    }
+    // 仅统一顶栏与全宽暗色背景容器，绝不覆盖圆角胶囊、搜索输入框底板或功能卡片。
+    BOOL isFullWidthSurface = (pageWidth <= 0.0 || CGRectGetWidth(node.bounds) >= pageWidth * 0.92);
+    if (isFullWidthSurface && node.layer.cornerRadius < 4.0
+        && DKSearchColorIsOpaqueDark(node.backgroundColor, node.traitCollection)) {
+        if (![node.backgroundColor isEqual:unified]) {
+            node.backgroundColor = unified;
+        }
+    }
+    for (UIView *sub in node.subviews) {
+        DKSearchUnifyDarkSubtree(sub, unified, pageWidth, depth + 1);
+    }
+}
+
+static void DKSearchUnifyDarkHeaderForVC(UIViewController *vc) {
+    UIView *root = vc.viewIfLoaded;
+    if (!root || !DKSearchIsDarkAppearanceForVC(vc, root)) return;
+    UIColor *unified = DKSearchResolveTargetDarkColor(vc, root);
+    CGFloat pageW = CGRectGetWidth(root.bounds);
+    if (![root.backgroundColor isEqual:unified] && !DKSearchColorIsOpaqueLight(root.backgroundColor, root.traitCollection)) {
         root.backgroundColor = unified;
     }
-    for (UIView *sub in root.subviews) {
-        if ([sub isKindOfClass:UITextField.class] || [sub isKindOfClass:UITextView.class]) continue;
-        DKSearchUnifyDarkHeaderInView(sub, depth + 1);
+    for (NSString *prop in @[ @"searchBarContainerView", @"topEcomBgView", @"hiverView", @"panbackBlankView" ]) {
+        UIView *v = DKSearchObjProperty(vc, prop);
+        if ([v isKindOfClass:UIView.class] && DKSearchColorIsOpaqueDark(v.backgroundColor, v.traitCollection)) {
+            if (![v.backgroundColor isEqual:unified]) v.backgroundColor = unified;
+        }
     }
+    DKSearchUnifyDarkSubtree(root, unified, pageW, 0);
+}
+
+static void DKSearchUnifyDarkHeaderInView(UIView *root, NSUInteger depth) {
+    if (!root || depth > 5) return;
+    UIViewController *ownerVC = DKSearchOwningSearchVC(root);
+    if (ownerVC) {
+        DKSearchUnifyDarkHeaderForVC(ownerVC);
+        return;
+    }
+    if (!DKSearchIsDarkAppearance(root)) return;
+    UIColor *unified = DKSearchResolveTargetDarkColor(nil, root);
+    DKSearchUnifyDarkSubtree(root, unified, CGRectGetWidth(root.bounds), depth);
 }
 
 #pragma mark - 搜索页左上角返回按钮 (<) 与顶部搜索框胶囊 液态玻璃 / 模糊玻璃
@@ -102,12 +247,14 @@ static void DKSearchConfigureGlassView(DKGlassFlexView *glass, UIView *source, C
                 UIGlassEffect *effect = [UIGlassEffect effectWithStyle:isLiquidClear
                     ? UIGlassEffectStyleClear : UIGlassEffectStyleRegular];
                 if (isLiquidClear) {
-                    effect.tintColor = [UIColor colorWithWhite:(dark ? 0.08 : 1.0) alpha:(dark ? 0.24 : 0.16)];
-                    glass.overrideUserInterfaceStyle = UIUserInterfaceStyleUnspecified;
+                    effect.tintColor = dark
+                        ? [UIColor colorWithRed:18.0 / 255.0 green:20.0 / 255.0 blue:30.0 / 255.0 alpha:0.34]
+                        : [UIColor colorWithWhite:1.0 alpha:0.16];
                 } else {
                     effect.tintColor = nil;
-                    glass.overrideUserInterfaceStyle = dark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
                 }
+                // 强制下发实际暗黑/浅色 trait，防止抖音钉死浅色 window 导致暗黑搜索页出现灰白浅色玻璃胶囊。
+                glass.overrideUserInterfaceStyle = dark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
                 effect.interactive = YES;
                 glass.effect = effect;
                 glass.cornerConfiguration = [UICornerConfiguration capsuleConfiguration];
@@ -473,59 +620,117 @@ void DKSearchTopBarGlassRefresh(void) {
 - (void)viewDidLoad {
     %orig;
     UIViewController *vc = (UIViewController *)self;
-    DKSearchUnifyDarkHeaderInView(vc.viewIfLoaded, 0);
+    DKSearchUnifyDarkHeaderForVC(vc);
     DKSearchSyncVCGlass(vc);
 }
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
     UIViewController *vc = (UIViewController *)self;
-    DKSearchUnifyDarkHeaderInView(vc.viewIfLoaded, 0);
+    DKSearchUnifyDarkHeaderForVC(vc);
+    DKSearchSyncVCGlass(vc);
+}
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    UIViewController *vc = (UIViewController *)self;
+    DKSearchUnifyDarkHeaderForVC(vc);
     DKSearchSyncVCGlass(vc);
 }
 - (void)viewDidLayoutSubviews {
     %orig;
     UIViewController *vc = (UIViewController *)self;
-    DKSearchUnifyDarkHeaderInView(vc.viewIfLoaded, 0);
+    DKSearchUnifyDarkHeaderForVC(vc);
+    DKSearchSyncVCGlass(vc);
+}
+- (void)setTopBarBackgroundViewIfNeed {
+    %orig;
+    UIViewController *vc = (UIViewController *)self;
+    DKSearchUnifyDarkHeaderForVC(vc);
     DKSearchSyncVCGlass(vc);
 }
 - (void)p_updatePageBackgroundColor {
     %orig;
     UIViewController *vc = (UIViewController *)self;
-    DKSearchUnifyDarkHeaderInView(vc.viewIfLoaded, 0);
+    DKSearchUnifyDarkHeaderForVC(vc);
     DKSearchSyncVCGlass(vc);
 }
 - (void)updateSearchTheme {
     %orig;
     UIViewController *vc = (UIViewController *)self;
-    DKSearchUnifyDarkHeaderInView(vc.viewIfLoaded, 0);
+    DKSearchUnifyDarkHeaderForVC(vc);
     DKSearchSyncVCGlass(vc);
 }
-- (void)configSearchTopBarTheme:(id)theme {
+- (void)handleUIThemeChangeNotification:(id)note {
     %orig;
     UIViewController *vc = (UIViewController *)self;
-    DKSearchUnifyDarkHeaderInView(vc.viewIfLoaded, 0);
+    DKSearchUnifyDarkHeaderForVC(vc);
     DKSearchSyncVCGlass(vc);
 }
-- (void)configNewSearchBarAreaWithTheme:(id)theme {
+- (void)configNewSearchTheme:(unsigned long long)theme {
     %orig;
     UIViewController *vc = (UIViewController *)self;
-    DKSearchUnifyDarkHeaderInView(vc.viewIfLoaded, 0);
+    DKSearchUnifyDarkHeaderForVC(vc);
     DKSearchSyncVCGlass(vc);
+}
+- (void)configSearchTopBarTheme:(unsigned long long)theme {
+    %orig;
+    UIViewController *vc = (UIViewController *)self;
+    DKSearchUnifyDarkHeaderForVC(vc);
+    DKSearchSyncVCGlass(vc);
+}
+- (void)configNewSearchBarAreaWithTheme:(unsigned long long)theme {
+    %orig;
+    UIViewController *vc = (UIViewController *)self;
+    DKSearchUnifyDarkHeaderForVC(vc);
+    DKSearchSyncVCGlass(vc);
+}
+%end
+
+%hook AWESearchMultilayerViewController
+- (void)awesearch_addViewController:(id)child viewControllerLayoutBlock:(id)block needTriggerLifeCycleMethod:(BOOL)trigger {
+    %orig;
+    if ([self isKindOfClass:NSClassFromString(@"AWESearchViewController")]) {
+        UIViewController *vc = (UIViewController *)self;
+        DKSearchUnifyDarkHeaderForVC(vc);
+        DKSearchSyncVCGlass(vc);
+    }
+}
+- (void)awesearch_showViewController:(id)child viewControllerLayoutBlock:(id)block withAnimationType:(long long)type completion:(id)comp {
+    %orig;
+    if ([self isKindOfClass:NSClassFromString(@"AWESearchViewController")]) {
+        UIViewController *vc = (UIViewController *)self;
+        DKSearchUnifyDarkHeaderForVC(vc);
+        DKSearchSyncVCGlass(vc);
+    }
 }
 %end
 
 %hook AWESearchMiddleBaseViewController
 - (void)viewDidLoad {
     %orig;
-    DKSearchUnifyDarkHeaderInView(((UIViewController *)self).viewIfLoaded, 0);
+    UIViewController *vc = (UIViewController *)self;
+    DKSearchUnifyDarkHeaderInView(vc.viewIfLoaded, 0);
+    if ([vc.parentViewController isKindOfClass:NSClassFromString(@"AWESearchViewController")]) {
+        DKSearchUnifyDarkHeaderForVC(vc.parentViewController);
+        DKSearchSyncVCGlass(vc.parentViewController);
+    }
 }
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
-    DKSearchUnifyDarkHeaderInView(((UIViewController *)self).viewIfLoaded, 0);
+    UIViewController *vc = (UIViewController *)self;
+    DKSearchUnifyDarkHeaderInView(vc.viewIfLoaded, 0);
+    if ([vc.parentViewController isKindOfClass:NSClassFromString(@"AWESearchViewController")]) {
+        DKSearchUnifyDarkHeaderForVC(vc.parentViewController);
+        DKSearchSyncVCGlass(vc.parentViewController);
+    }
 }
 - (void)viewDidLayoutSubviews {
     %orig;
-    DKSearchUnifyDarkHeaderInView(((UIViewController *)self).viewIfLoaded, 0);
+    UIViewController *vc = (UIViewController *)self;
+    DKSearchUnifyDarkHeaderInView(vc.viewIfLoaded, 0);
+    if ([vc.parentViewController isKindOfClass:NSClassFromString(@"AWESearchViewController")]) {
+        DKSearchUnifyDarkHeaderForVC(vc.parentViewController);
+        DKSearchSyncVCGlass(vc.parentViewController);
+    }
 }
 %end
 %end

@@ -390,6 +390,11 @@ static UIImage *DKInsMsgRenderSearchIcon(void) {
     _titleLbl.textColor = dark ? UIColor.whiteColor : [UIColor colorWithWhite:0.06 alpha:1.0];
     [_strangerBtn setTitleColor:(dark ? DKInsDarkSecondaryInk() : [UIColor colorWithWhite:0.46 alpha:1.0])
                        forState:UIControlStateNormal];
+    BOOL hideTitle = DKPrefBool(DKKeyInsMessagesHideSectionTitle);
+    BOOL hideStranger = DKPrefBool(DKKeyInsMessagesHideStrangerEntry);
+    _titleLbl.hidden = hideTitle;
+    _strangerBtn.hidden = hideStranger;
+    _strangerBtn.userInteractionEnabled = !hideStranger;
 }
 
 - (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
@@ -855,15 +860,23 @@ static void DKInsSyncMessagesTable(AWEIMChatTabTableView *table) {
         }
         DKInsMsgSetScrollExtraTopInset(table, !ancestorHasInset);
 
+        BOOL bothHeaderItemsHidden = DKPrefBool(DKKeyInsMessagesHideSectionTitle)
+            && DKPrefBool(DKKeyInsMessagesHideStrangerEntry);
         UIView *curHeader = table.tableHeaderView;
-        if (!hdr) {
-            hdr = [[DKInsMessagesSectionHeaderView alloc] initWithFrame:CGRectMake(0.0, 0.0, MAX(300.0, CGRectGetWidth(table.bounds)), 36.0)];
-            objc_setAssociatedObject(table, &kDKInsMsgSectionHeaderKey, hdr, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        [hdr refreshTheme];
-        if (!curHeader || (curHeader != hdr && CGRectGetHeight(curHeader.bounds) < 20.0)) {
-            hdr.frame = CGRectMake(0.0, 0.0, MAX(300.0, CGRectGetWidth(table.bounds)), 36.0);
-            table.tableHeaderView = hdr;
+        if (bothHeaderItemsHidden) {
+            if (hdr && curHeader == hdr) {
+                table.tableHeaderView = nil;
+            }
+        } else {
+            if (!hdr) {
+                hdr = [[DKInsMessagesSectionHeaderView alloc] initWithFrame:CGRectMake(0.0, 0.0, MAX(300.0, CGRectGetWidth(table.bounds)), 36.0)];
+                objc_setAssociatedObject(table, &kDKInsMsgSectionHeaderKey, hdr, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            [hdr refreshTheme];
+            if (!curHeader || (curHeader != hdr && CGRectGetHeight(curHeader.bounds) < 20.0)) {
+                hdr.frame = CGRectMake(0.0, 0.0, MAX(300.0, CGRectGetWidth(table.bounds)), 36.0);
+                table.tableHeaderView = hdr;
+            }
         }
     } else {
         DKInsMsgSetScrollExtraTopInset(table, NO);

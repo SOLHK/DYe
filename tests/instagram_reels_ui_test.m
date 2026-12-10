@@ -744,6 +744,33 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     [pHdr removeFromSuperview];
     if (savedPalette) [defaults setObject:savedPalette forKey:DKKeyInsDarkPalette];
     else [defaults removeObjectForKey:DKKeyInsDarkPalette];
+
+    // 验证作者主页未关注「关注」按钮颜色自定义（原生蓝 #4150F7 vs 红色 #FE2C55）
+    id savedFollowColor = [defaults objectForKey:@"DYKillerInsProfileFollowBtnColor"];
+    [defaults removeObjectForKey:@"DYKillerInsProfileFollowBtnColor"];
+    DKInsProfileSnapshot *authorSnap = [DKInsProfileSnapshot new];
+    authorSnap.isSelfProfile = NO;
+    authorSnap.displayName = @"Author";
+    authorSnap.handleText = @"dy_author_01";
+    authorSnap.followStatus = 0;
+    [pHdr applySnapshot:authorSnap];
+    UIButton *followPrimaryBtn = nil;
+    for (UIView *sub in pHdr.subviews) {
+        if ([sub isKindOfClass:UIButton.class]
+            && [[(UIButton *)sub titleForState:UIControlStateNormal] isEqualToString:@"关注"]) {
+            followPrimaryBtn = (UIButton *)sub;
+            break;
+        }
+    }
+    expect(followPrimaryBtn != nil && colorMatchesRGB(followPrimaryBtn.backgroundColor, 0x4150F7),
+           @"Author profile follow button defaults to native Instagram blue");
+    [defaults setInteger:1 forKey:@"DYKillerInsProfileFollowBtnColor"];
+    [pHdr applySnapshot:authorSnap];
+    expect(colorMatchesRGB(followPrimaryBtn.backgroundColor, 0xFE2C55),
+           @"Author profile follow button switches live to red (#FE2C55) when configured");
+    if (savedFollowColor) [defaults setObject:savedFollowColor forKey:@"DYKillerInsProfileFollowBtnColor"];
+    else [defaults removeObjectForKey:@"DYKillerInsProfileFollowBtnColor"];
+
     UIImage *gridTabImg = DKInstagramProfileTabIconForTitle(@"作品", YES, YES);
     UIImage *likeTabImg = DKInstagramProfileTabIconForTitle(@"喜欢", NO, NO);
     expect(gridTabImg.size.width > 16.0 && likeTabImg.size.width > 16.0, @"INS Profile tab icons render cleanly");

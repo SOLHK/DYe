@@ -54,6 +54,6 @@ void DKInsSyncNativeSystemTheme(UIView *view, BOOL active) {
 
     if (view.overrideUserInterfaceStyle != style) view.overrideUserInterfaceStyle = style;
     if ([view respondsToSelector:@selector(awe_themeReloadShouldEnumerateSubviews:canOptimize:)]) {
-        [view awe_themeReloadShouldEnumerateSubviews:YES canOptimize:NO];
+        [view awe_themeReloadShouldEnumerateSubviews:YES canOptimize:YES];
     }
 }

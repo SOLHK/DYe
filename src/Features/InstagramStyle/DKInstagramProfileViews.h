@@ -56,8 +56,11 @@ NS_ASSUME_NONNULL_BEGIN
 extern "C" {
 #endif
 
-void DKInstagramPresentProfileInfo(UIView *anchor, UIViewController *presenter, NSString * _Nullable gender,
-                                   NSString * _Nullable location, NSString * _Nullable workLocation);
+void DKInstagramPresentProfileInfo(UIView *anchor, UIViewController *presenter,
+                                   NSString * _Nullable douyinID,
+                                   NSString * _Nullable gender,
+                                   NSString * _Nullable location,
+                                   NSString * _Nullable workLocation);
 
 /// 绘制 Instagram 主页分栏图标（作品网格 / Reels 影片 / 喜欢红心 / 收藏书签 / 私密锁）。
 UIImage *DKInstagramProfileTabIconForTitle(NSString *title, BOOL selected, BOOL darkTheme);

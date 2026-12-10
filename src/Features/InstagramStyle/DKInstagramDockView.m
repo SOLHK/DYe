@@ -130,6 +130,8 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     __weak UIView *_nativePlatter;
     __weak CALayer *_nativeLensCarrier;
     NSArray<UIView *> *_nativeTabButtons;
+    CGFloat _nativeButtonSlots[16];
+    NSUInteger _nativeButtonSlotCount;
     NSArray<UIView *> *_nativeHighlightViews;
     CGRect _nativePlatterInBar;
     CGRect _lastLaidOutBounds;
@@ -384,14 +386,24 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
         _nativeHighlightViews = [highlights copy];
 
         Class btnCls = NSClassFromString(kDKInsTabButtonClassName);
-        NSMutableArray<UIView *> *collected = [NSMutableArray arrayWithCapacity:5];
+        NSMutableArray<UIView *> *collected = [NSMutableArray arrayWithCapacity:10];
         DKInsDockCollectTabButtons(platter, btnCls, collected);
         _nativeTabButtons = [collected copy];
+        CGFloat platterW = MAX(1.0, CGRectGetWidth(_nativePlatterInBar));
+        CGFloat platterMinX = CGRectGetMinX(_nativePlatterInBar);
+        NSUInteger slotCount = MIN((NSUInteger)16, _nativeTabButtons.count);
+        _nativeButtonSlotCount = slotCount;
+        for (NSUInteger i = 0; i < slotCount; i++) {
+            UIView *btn = _nativeTabButtons[i];
+            CGPoint centerInBar = [btn.superview convertPoint:btn.center toView:_nativeTabBar];
+            _nativeButtonSlots[i] = (CGFloat)DKDockLimit((centerInBar.x - platterMinX) / platterW, 0.0, 1.0);
+        }
         [self applyNativePlatterGlassIfNeeded];
         _nativeTabBarReady = YES;
     } else {
         _nativeHighlightViews = nil;
         _nativeTabBarReady = NO;
+        _nativeButtonSlotCount = 0;
     }
 
     if (_nativeTabBarReady && !_transitionFallback) {
@@ -966,18 +978,32 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
                       iconScale:(CGFloat)iconScale
                       iconAlpha:(CGFloat)iconAlpha
                           frame:(DKDockFrame)f {
-    (void)f;
     CGFloat safeSx = MAX(0.05, sx);
     CGFloat safeSy = MAX(0.05, sy);
     CGFloat safeGlyph = MAX(0.05, iconScale);
     CGFloat counterX = safeGlyph / safeSx;
     CGFloat counterY = safeGlyph / safeSy;
-    CATransform3D counterT = CATransform3DMakeScale(counterX, counterY, 1.0);
+    BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled() || f.physicsDisabled;
 
     if (_nativeTabBarReady && _nativeTabButtons.count > 0) {
-        for (UIView *btn in _nativeTabButtons) {
-            if (!CATransform3DEqualToTransform(btn.layer.sublayerTransform, counterT)) {
-                btn.layer.sublayerTransform = counterT;
+        NSUInteger count = _nativeTabButtons.count;
+        CGFloat invSx = 1.0 / MAX(0.05, safeSx * _nativeBaseScaleX);
+        CGFloat invSy = 1.0 / MAX(0.05, safeSy * _nativeBaseScaleY);
+        for (NSUInteger i = 0; i < count; i++) {
+            UIView *btn = _nativeTabButtons[i];
+            CATransform3D t = CATransform3DMakeScale(counterX, counterY, 1.0);
+            if (!reduceMotion) {
+                double slot01 = (i < _nativeButtonSlotCount)
+                    ? (double)_nativeButtonSlots[i]
+                    : ((count > 1) ? ((double)i / (double)(count - 1)) : 0.5);
+                double distWeight = 1.0 - 0.42 * fabs(slot01 - f.originX);
+                CGFloat ix = (CGFloat)(f.iconLagX * distWeight * invSx);
+                CGFloat iy = (CGFloat)(f.iconLagY * distWeight * invSy);
+                t.m41 = MAX(-5.5, MIN(5.5, ix));
+                t.m42 = MAX(-4.5, MIN(4.5, iy));
+            }
+            if (!CATransform3DEqualToTransform(btn.layer.sublayerTransform, t)) {
+                btn.layer.sublayerTransform = t;
             }
             if (fabs(btn.alpha - iconAlpha) > 0.002) {
                 btn.alpha = iconAlpha;
@@ -986,9 +1012,20 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
         return;
     }
 
-    for (UIButton *btn in _buttons) {
-        if (!CATransform3DEqualToTransform(btn.imageView.layer.sublayerTransform, counterT)) {
-            btn.imageView.layer.sublayerTransform = counterT;
+    NSUInteger btnCount = _buttons.count;
+    for (NSUInteger i = 0; i < btnCount; i++) {
+        UIButton *btn = _buttons[i];
+        CATransform3D iconT = CATransform3DMakeScale(counterX, counterY, 1.0);
+        if (!reduceMotion) {
+            double slot01 = (btnCount > 1) ? ((double)i / (double)(btnCount - 1)) : 0.5;
+            double distWeight = 1.0 - 0.42 * fabs(slot01 - f.originX);
+            CGFloat ix = (CGFloat)(f.iconLagX * distWeight / MAX(0.25, safeSx));
+            CGFloat iy = (CGFloat)(f.iconLagY * distWeight / MAX(0.25, safeSy));
+            iconT.m41 = MAX(-5.5, MIN(5.5, ix));
+            iconT.m42 = MAX(-4.5, MIN(4.5, iy));
+        }
+        if (!CATransform3DEqualToTransform(btn.imageView.layer.sublayerTransform, iconT)) {
+            btn.imageView.layer.sublayerTransform = iconT;
         }
         if (fabs(btn.alpha - iconAlpha) > 0.002) {
             btn.alpha = iconAlpha;
@@ -1075,9 +1112,7 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     }
     _atRestApplied = NO;
 
-    // 1. 平滑交接微交互与宏展开/收缩（彻底根除 0%→25%→50% 顶边反向跳动与突兀缩放感）：
-    //    - 静息端点附近（p≈0 或 p≈1）：保留 100% 细腻 Q 弹微拉/微压与横向弹性果冻；
-    //    - 进入最大化↔最小化宏缩放行程（p∈[0.12, 0.88]）：平滑交权给 C2 连续 iOS 缩放曲线，保证顶边单调顺滑！
+    // 1. 平滑交接微交互与宏展开/收缩（布局包围盒 _layoutCapsuleFrame 与可视锚框 _macroCapsuleFrame 保持单调零倒跳，视觉层完整释放液态物理弹性）：
     BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled() || f.physicsDisabled;
     double edgeDist = fmin(p, 1.0 - p);
     double microHandoff = 1.0 - DKSiriaiSmoothstep(0.025, 0.22, edgeDist);
@@ -1090,11 +1125,6 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     CGFloat layoutSx = 1.0, layoutSy = 1.0, layoutDy = 0.0;
     BOOL dockInteractive = YES;
 
-    // 轻微 Q 弹面积守恒拉伸（仅作用于视觉渲染，绝不传给布局锚点，杜绝作者卡跟着微弹）
-    double qStrain = reduceMotion ? 0.0 : DKDockLimit(f.strain * 0.028 * microHandoff, -0.032, 0.032);
-    CGFloat qScaleY = (CGFloat)(1.0 + qStrain);
-    CGFloat qScaleX = (CGFloat)(1.0 - qStrain * 0.52);
-
     if (_siriaiMode) {
         double matP = isfinite(_siriaiMaterialProgress) ? _siriaiMaterialProgress : 1.0;
         DKSiriaiLiquidGeometry layoutShape = DKSiriaiLiquidShape(
@@ -1104,12 +1134,16 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
         layoutSy = (CGFloat)fmax(0.06, layoutShape.height / MAX(1.0, rest.size.height));
         layoutDy = (CGFloat)(layoutShape.centerY - rest.size.height * 0.5);
 
+        double siriQ = reduceMotion ? 0.0 : DKDockLimit(f.strain * 0.048 * microHandoff, -0.054, 0.054);
+        CGFloat siriQScaleY = (CGFloat)(1.0 + siriQ);
+        CGFloat siriQScaleX = (CGFloat)(1.0 - siriQ * 0.52);
+
         DKSiriaiLiquidGeometry sShape = DKSiriaiLiquidShape(
             rest.size.width, rest.size.height, 0.0, 0.0, bottomLimit,
-            p, matP, f.directionBlend, reduceMotion ? 0.0 : (f.strain * 0.28 * microHandoff));
-        DKSiriaiLiquidApplyRebound(&sShape, reduceMotion ? 0.0 : (overtravel * 0.55), rest.size.width, 0.0, bottomLimit);
-        sx = (CGFloat)fmax(0.14, (sShape.width / MAX(1.0, rest.size.width)) * qScaleX);
-        sy = (CGFloat)fmax(0.06, (sShape.height / MAX(1.0, rest.size.height)) * qScaleY);
+            p, matP, f.directionBlend, reduceMotion ? 0.0 : (f.strain * 0.88 * microHandoff));
+        DKSiriaiLiquidApplyRebound(&sShape, reduceMotion ? 0.0 : overtravel, rest.size.width, 0.0, bottomLimit);
+        sx = (CGFloat)fmax(0.14, (sShape.width / MAX(1.0, rest.size.width)) * siriQScaleX);
+        sy = (CGFloat)fmax(0.06, (sShape.height / MAX(1.0, rest.size.height)) * siriQScaleY);
         CGFloat lateralWeight = (CGFloat)fmax(0.0, 1.0 - p * 0.85);
         CGFloat glassFrac = (CGFloat)fmax(0.0, fmin(1.0, (sShape.height - 4.0) / 16.0));
         dx = (CGFloat)(f.shellX * lateralWeight);
@@ -1137,15 +1171,23 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
         layoutDy = (CGFloat)(layoutShape.capsuleCenterY - rest.size.height * 0.5);
 
         double liveTension = reduceMotion ? 0.0
-            : DKDockLimit(f.velocity * 0.075 * microHandoff, -0.42, 0.42);
+            : DKDockLimit((f.velocity * 0.14 + f.strain * 0.45) * microHandoff, -1.0, 1.0);
+        double liveMicro = reduceMotion ? 0.0 : DKDockLimit(f.strain * 0.88 * microHandoff, -1.0, 1.0);
         DKTikTokLiquidOptics optics = {0};
         DKTikTokDockGeometry shape = DKTikTokDockShapeLiquid(
             rest.size.width, rest.size.height, rest.size.width * 0.81, 0.0, 0.0, 1.0, bottomLimit,
-            p + overtravel * 0.55, liveTension, 0.0, f.directionBlend,
+            rawP, liveTension, 0.0, f.directionBlend,
             _lightAppearance ? 1 : 0, reduceMotion ? 1 : 0, &optics);
-        sx = (CGFloat)fmax(0.72, shape.scaleX * qScaleX);
-        sy = (CGFloat)fmax(0.72, shape.scaleY * qScaleY);
-        iconScale = (CGFloat)fmax(0.76, fmin(1.06, shape.iconScale));
+        sx = (CGFloat)fmax(0.72, shape.scaleX);
+        sy = (CGFloat)fmax(0.72, shape.scaleY);
+        iconScale = (CGFloat)fmax(0.76, fmin(1.08, shape.iconScale));
+        if (!reduceMotion && fabs(liveMicro) > 1e-4) {
+            DKTikTokLiquidOptics microOpt = DKTikTokEvaluateLiquidOptics(
+                liveMicro, liveTension, p, 1.0, _lightAppearance ? 1 : 0, 0);
+            sx *= (CGFloat)microOpt.scaleX;
+            sy *= (CGFloat)microOpt.scaleY;
+            iconScale *= (CGFloat)microOpt.iconScaleDelta;
+        }
         dx = (CGFloat)f.shellX;
         CGFloat macroDy = (CGFloat)(shape.capsuleCenterY - rest.size.height * 0.5);
         CGFloat microDy = (CGFloat)(f.shellY * microHandoff);
@@ -1156,7 +1198,22 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
         _siriaiLineLayer.opacity = 0.0f;
     }
 
-    // 2. 分离视觉包围盒与纯宏观布局包围盒（视觉保留 Q 弹，布局锚点严格单调无抖动）
+    // 1b. 横向推动面积守恒液态弹性（仅作用于实际渲染层 renderSx/renderSy，不抖动胶囊基准顶边）
+    CGFloat renderSx = sx;
+    CGFloat renderSy = sy;
+    if (!reduceMotion && p < 0.78) {
+        double latWeight = fmax(0.0, 1.0 - p * 1.15);
+        double stretchDelta = (f.stretchX > 0.5 ? (f.stretchX - 1.0) : 0.0);
+        double latMag = fmax(fabs(f.strainX) * 0.048, stretchDelta * 0.68);
+        if (latMag > 1e-4) {
+            double latStretch = 1.0 + DKDockLimit(latMag * 0.65 * latWeight, 0.0, 0.045);
+            double latSquashY = 1.0 / sqrt(latStretch);
+            renderSx *= (CGFloat)latStretch;
+            renderSy *= (CGFloat)latSquashY;
+        }
+    }
+
+    // 2. 分离视觉包围盒与纯宏观布局包围盒（排除横向微收窄以锁定水平拉扯时的胶囊顶边，布局锚点严格单调无抖动）
     CGFloat restVisW = (_nativeTabBarReady && CGRectGetWidth(_nativePlatterInBar) > 10.0)
         ? (CGRectGetWidth(_nativePlatterInBar) * _nativeBaseScaleX) : rest.size.width;
     CGFloat restVisH = (_nativeTabBarReady && CGRectGetHeight(_nativePlatterInBar) > 10.0)
@@ -1173,14 +1230,27 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     CGFloat layMidY = CGRectGetMidY(rest) + layoutDy;
     _layoutCapsuleFrame = CGRectMake(layMidX - layW * 0.5, layMidY - layH * 0.5, layW, layH);
 
-    // 3. 纯净缩放与原生玻璃承载（去除整体倾斜、人工透视切变与透镜漂移）
+    // 3. 液态玻璃 2D 折射变形矩阵与选中透镜惯性滞后（仅作用于 sublayerTransform，与系统 _UILiquidLensView 和谐叠加）
+    CATransform3D glass3D = CATransform3DIdentity;
+    CGFloat visibleGlass = (CGFloat)DKDockLimit((visH - 8.0) / 18.0, 0.0, 1.0);
+    if (!reduceMotion && visibleGlass > 1e-4) {
+        DKDockGlassWarp warp = DKDockGlassProject(f, rest.size.width, visH, MAX(0.05, renderSy));
+        glass3D.m11 = (CGFloat)(1.0 + (warp.scaleX - 1.0) * 0.35);
+        glass3D.m14 = (CGFloat)(warp.perspectiveX * 0.72);
+        glass3D.m41 = (CGFloat)warp.offsetX;
+        glass3D.m21 = (CGFloat)DKDockLimit(warp.shearX * 0.70 + f.strainX * 0.012, -0.024, 0.024);
+        glass3D.m22 = (CGFloat)warp.scaleY;
+        glass3D.m12 = (CGFloat)warp.shearY;
+        glass3D.m42 = (CGFloat)warp.offsetY;
+    }
+
     if (_nativeTabBarReady) {
         CGFloat barMidX = CGRectGetMidX(_nativeTabBar.bounds);
         CGFloat barMidY = CGRectGetMidY(_nativeTabBar.bounds);
         CGFloat platterMidX = CGRectGetMidX(_nativePlatterInBar);
         CGFloat platterMidY = CGRectGetMidY(_nativePlatterInBar);
-        CGFloat scaleX = _nativeBaseScaleX * sx;
-        CGFloat scaleY = _nativeBaseScaleY * sy;
+        CGFloat scaleX = _nativeBaseScaleX * renderSx;
+        CGFloat scaleY = _nativeBaseScaleY * renderSy;
         CGPoint barCenter = CGPointMake(capMidX + (barMidX - platterMidX) * scaleX,
                                         capMidY + (barMidY - platterMidY) * scaleY);
         CGAffineTransform barT = CGAffineTransformMakeScale(scaleX, scaleY);
@@ -1212,10 +1282,20 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
             _directBadgeLabel.alpha = badgeAlpha;
         }
 
-        DKInsDockSetMaterialTransform(&_nativeShellPose, _nativePlatter.layer, CATransform3DIdentity);
-        DKInsDockSetMaterialTransform(&_nativeLensPose, _nativeLensCarrier, CATransform3DIdentity);
+        DKInsDockSetMaterialTransform(&_nativeShellPose, _nativePlatter.layer, glass3D);
+        CATransform3D lens3D = CATransform3DIdentity;
+        if (!reduceMotion && visibleGlass > 1e-4 && _nativeLensCarrier) {
+            CGFloat invX = 1.0 / MAX(0.05, scaleX);
+            CGFloat invY = 1.0 / MAX(0.05, scaleY);
+            CGFloat lx = MAX(-4.5, MIN(4.5, visibleGlass * (CGFloat)f.pillLagX * invX));
+            CGFloat ly = MAX(-2.4, MIN(2.4, visibleGlass * (CGFloat)f.pillLagY * invY));
+            if (fabs(lx) > 0.01 || fabs(ly) > 0.01) {
+                lens3D = CATransform3DMakeTranslation(lx, ly, 0.0);
+            }
+        }
+        DKInsDockSetMaterialTransform(&_nativeLensPose, _nativeLensCarrier, lens3D);
     } else {
-        CGAffineTransform xform = CGAffineTransformScale(CGAffineTransformMakeTranslation(dx, dy), sx, sy);
+        CGAffineTransform xform = CGAffineTransformScale(CGAffineTransformMakeTranslation(dx, dy), renderSx, renderSy);
         _capsuleContainer.transform = xform;
         _capsuleContainer.alpha = glassAlpha;
         _capsuleContainer.userInteractionEnabled = dockInteractive;
@@ -1223,16 +1303,24 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
         if (fabs(_directBadgeLabel.alpha - badgeAlpha) > 0.002) {
             _directBadgeLabel.alpha = badgeAlpha;
         }
-        if (!CATransform3DIsIdentity(_glassView.layer.sublayerTransform)) {
-            _glassView.layer.sublayerTransform = CATransform3DIdentity;
+        if (!CATransform3DEqualToTransform(_glassView.layer.sublayerTransform, glass3D)) {
+            _glassView.layer.sublayerTransform = glass3D;
         }
-        if (!CATransform3DIsIdentity(_selectionPill.layer.sublayerTransform)) {
-            _selectionPill.layer.sublayerTransform = CATransform3DIdentity;
+        CATransform3D pill3D = CATransform3DIdentity;
+        if (!reduceMotion && visibleGlass > 1e-4) {
+            CGFloat lx = MAX(-4.5, MIN(4.5, visibleGlass * (CGFloat)f.pillLagX / MAX(0.25, renderSx)));
+            CGFloat ly = MAX(-2.4, MIN(2.4, visibleGlass * (CGFloat)f.pillLagY / MAX(0.25, renderSy)));
+            if (fabs(lx) > 0.01 || fabs(ly) > 0.01) {
+                pill3D = CATransform3DMakeTranslation(lx, ly, 0.0);
+            }
+        }
+        if (!CATransform3DEqualToTransform(_selectionPill.layer.sublayerTransform, pill3D)) {
+            _selectionPill.layer.sublayerTransform = pill3D;
         }
     }
 
-    // 4. 图标 1:1 反向等比防压扁
-    [self applyIconChoreographySX:sx sy:sy iconScale:iconScale iconAlpha:iconAlpha frame:f];
+    // 4. 图标 1:1 反向等比防压扁与双轴惯性滞后
+    [self applyIconChoreographySX:renderSx sy:renderSy iconScale:iconScale iconAlpha:iconAlpha frame:f];
 
     [CATransaction commit];
 }

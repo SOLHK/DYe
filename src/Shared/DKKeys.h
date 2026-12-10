@@ -586,7 +586,7 @@ static NSString *const DKKeyInsShowFollowButton      = @"DYKillerInsDisableShowF
 static NSString *const DKKeyInsShowRelatedBar        = @"DYKillerInsShowRelatedBar";
 // Instagram风半屏评论区顶部居中白色下拉短条（反向存值，未写入默认显示，关闭后隐藏并收紧顶部间距）。
 static NSString *const DKKeyInsCommentGrabber        = @"DYKillerInsDisableCommentGrabber";
-// 全局收藏成功提示条开关（反向存值，未写入默认显示；关闭后原生与 Instagram风均不再弹出「收藏成功 · 去看看」提示）。
+// 全局收藏提示开关（反向存值，未写入默认显示；关闭后原生与 Instagram风均不再弹出「收藏成功 · 去看看」与「取消收藏」提示）。
 static NSString *const DKKeyHideFavoriteSuccessToast = @"DYKillerHideFavoriteSuccessToast";
 // 关注页顶部「N 个直播 ▾」悬浮胶囊开关（正向存值，默认关闭；开启后隐藏该胶囊）。
 static NSString *const DKKeyHideFollowLiveCapsule    = @"DYKillerHideFollowLiveCapsule";
@@ -616,10 +616,16 @@ static NSString *const DKKeyInsProfileHideNoteBubble = @"DYKillerInsProfileHideN
 static NSString *const DKKeyInsProfileInfoPopoverStyle = @"DYKillerInsProfileInfoPopoverStyle";
 // Instagram风消息页隐藏右上角新建消息按钮（正向存值，默认关闭）。
 static NSString *const DKKeyInsMessagesHideCompose     = @"DYKillerInsMessagesHideCompose";
+// Instagram风消息页隐藏列表上方左侧「消息」标题（正向存值，默认关闭）。
+static NSString *const DKKeyInsMessagesHideSectionTitle  = @"DYKillerInsMessagesHideSectionTitle";
+// Instagram风消息页隐藏列表上方右侧「陌生消息」按钮（正向存值，默认关闭）。
+static NSString *const DKKeyInsMessagesHideStrangerEntry = @"DYKillerInsMessagesHideStrangerEntry";
 // Instagram风个人主页隐藏头像旁重复名字（正向存值，默认关闭）。
 static NSString *const DKKeyInsProfileHideHeaderName   = @"DYKillerInsProfileHideHeaderName";
 // Instagram风个人主页隐藏关注/发消息右侧推荐加好友按钮 (+👤)（正向存值，默认关闭）。
 static NSString *const DKKeyInsProfileHideAddFriendBtn = @"DYKillerInsProfileHideAddFriendBtn";
+// Instagram风作者主页未关注时「关注」按钮颜色（单选，整数）：0 原生（INS 蓝）/ 1 红色（抖音红 #FE2C55）。
+static NSString *const DKKeyInsProfileFollowBtnColor   = @"DYKillerInsProfileFollowBtnColor";
 static NSString *const DKKeyInsMessagesUI            = @"DYKillerInsDisableMessagesUI";
 static NSString *const DKKeyInsProfileUI             = @"DYKillerInsDisableProfileUI";
 static NSString *const DKKeyInsLikeAnimation         = @"DYKillerInsDisableLikeAnimation";

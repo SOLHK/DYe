@@ -30,6 +30,12 @@ static BOOL DKInsProfileHidesAddFriendButton(void) {
     return [[NSUserDefaults standardUserDefaults] boolForKey:@"DYKillerInsProfileHideAddFriendBtn"];
 }
 
+// 0 = 原生（Instagram 蓝 #4150F7），1 = 红色（抖音红 #FE2C55）。
+static NSInteger DKInsProfileFollowButtonColorMode(void) {
+    NSInteger val = [[NSUserDefaults standardUserDefaults] integerForKey:@"DYKillerInsProfileFollowBtnColor"];
+    return (val == 1) ? 1 : 0;
+}
+
 // 0 = 原生（实色卡片），1 = 液态玻璃（清透折射 UIGlassEffectStyleClear），2 = 模糊玻璃（UIGlassEffectStyleRegular / 毛玻璃）。
 static NSInteger DKInsProfileInfoPopoverStyle(void) {
     NSInteger val = [[NSUserDefaults standardUserDefaults] integerForKey:@"DYKillerInsProfileInfoPopoverStyle"];
@@ -266,12 +272,11 @@ static UIImage *DKInsProfAddPersonIcon(void) {
                 UIGlassEffect *glass = [UIGlassEffect effectWithStyle:isClearLiquid
                     ? UIGlassEffectStyleClear : UIGlassEffectStyleRegular];
                 if (isClearLiquid) {
-                    glass.tintColor = [UIColor colorWithWhite:(dark ? 0.05 : 1.0) alpha:(dark ? 0.22 : 0.16)];
-                    _glassEffectView.overrideUserInterfaceStyle = UIUserInterfaceStyleUnspecified;
+                    glass.tintColor = [UIColor colorWithWhite:(dark ? 0.05 : 1.0) alpha:(dark ? 0.24 : 0.16)];
                 } else {
                     glass.tintColor = nil;
-                    _glassEffectView.overrideUserInterfaceStyle = dark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
                 }
+                _glassEffectView.overrideUserInterfaceStyle = dark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
                 glass.interactive = YES;
                 _glassEffectView.effect = glass;
             }
@@ -574,7 +579,105 @@ static UIImage *DKInsProfAddPersonIcon(void) {
 
 @end
 
-void DKInstagramPresentProfileInfo(UIView *anchor, UIViewController *presenter, NSString *gender,
+@interface DKInstagramProfileInfoRowView : UIView
+@property (nonatomic, copy) NSString *fieldTitle;
+@property (nonatomic, copy) NSString *copyValue;
+@property (nonatomic, assign) BOOL darkTheme;
+@property (nonatomic, copy) void (^onCopied)(NSString *fieldTitle, NSString *copiedValue);
+- (instancetype)initWithTitle:(NSString *)fieldTitle
+                 displayValue:(NSString *)displayValue
+                    copyValue:(NSString *)copyValue
+                        muted:(UIColor *)muted
+                          ink:(UIColor *)ink
+                         dark:(BOOL)dark;
+@end
+
+@implementation DKInstagramProfileInfoRowView {
+    UILabel *_rowLabel;
+}
+
+- (instancetype)initWithTitle:(NSString *)fieldTitle
+                 displayValue:(NSString *)displayValue
+                    copyValue:(NSString *)copyValue
+                        muted:(UIColor *)muted
+                          ink:(UIColor *)ink
+                         dark:(BOOL)dark {
+    if ((self = [super initWithFrame:CGRectZero])) {
+        _fieldTitle = [fieldTitle copy] ?: @"";
+        _copyValue = [copyValue copy] ?: @"";
+        _darkTheme = dark;
+        self.backgroundColor = UIColor.clearColor;
+        self.layer.cornerRadius = 7.0;
+        if (@available(iOS 13.0, *)) {
+            self.layer.cornerCurve = kCACornerCurveContinuous;
+        }
+        self.isAccessibilityElement = YES;
+        self.accessibilityLabel = [NSString stringWithFormat:@"%@ %@", _fieldTitle, displayValue ?: @""];
+        if (_copyValue.length > 0) {
+            self.accessibilityHint = @"长按复制该项";
+        }
+
+        _rowLabel = [UILabel new];
+        _rowLabel.numberOfLines = 0;
+        _rowLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        UIFont *font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+        NSMutableAttributedString *attr = [NSMutableAttributedString new];
+        [attr appendAttributedString:[[NSAttributedString alloc]
+            initWithString:[NSString stringWithFormat:@"%@  ", _fieldTitle]
+                attributes:@{ NSFontAttributeName: font, NSForegroundColorAttributeName: muted }]];
+        [attr appendAttributedString:[[NSAttributedString alloc]
+            initWithString:(displayValue.length ? displayValue : @"未公开")
+                attributes:@{ NSFontAttributeName: font, NSForegroundColorAttributeName: ink }]];
+        _rowLabel.attributedText = attr;
+        [self addSubview:_rowLabel];
+
+        [NSLayoutConstraint activateConstraints:@[
+            [_rowLabel.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:6.0],
+            [_rowLabel.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-6.0],
+            [_rowLabel.topAnchor constraintEqualToAnchor:self.topAnchor constant:2.5],
+            [_rowLabel.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-2.5],
+        ]];
+
+        UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc]
+            initWithTarget:self action:@selector(handleLongPress:)];
+        lp.minimumPressDuration = 0.36;
+        [self addGestureRecognizer:lp];
+    }
+    return self;
+}
+
+- (void)performCopyNow {
+    if (_copyValue.length == 0) return;
+    UIPasteboard.generalPasteboard.string = _copyValue;
+    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred];
+    if (self.onCopied) {
+        self.onCopied(_fieldTitle, _copyValue);
+    }
+}
+
+- (void)handleLongPress:(UILongPressGestureRecognizer *)gr {
+    if (_copyValue.length == 0) return;
+    if (gr.state == UIGestureRecognizerStateBegan) {
+        UIColor *hl = _darkTheme
+            ? [UIColor colorWithWhite:1.0 alpha:0.14]
+            : [UIColor colorWithWhite:0.0 alpha:0.07];
+        [UIView animateWithDuration:0.12 animations:^{
+            self.backgroundColor = hl;
+        }];
+        [self performCopyNow];
+    } else if (gr.state == UIGestureRecognizerStateEnded
+               || gr.state == UIGestureRecognizerStateCancelled
+               || gr.state == UIGestureRecognizerStateFailed) {
+        [UIView animateWithDuration:0.22 animations:^{
+            self.backgroundColor = UIColor.clearColor;
+        }];
+    }
+}
+
+@end
+
+void DKInstagramPresentProfileInfo(UIView *anchor, UIViewController *presenter,
+                                   NSString *douyinID, NSString *gender,
                                    NSString *location, NSString *workLocation) {
     if (!anchor.window || anchor.window != presenter.viewIfLoaded.window || presenter.presentedViewController) return;
 
@@ -587,47 +690,95 @@ void DKInstagramPresentProfileInfo(UIView *anchor, UIViewController *presenter, 
 
     UIColor *ink = dark ? UIColor.whiteColor : DKInsRGBColor(0x101418);
     UIColor *muted = dark ? DKInsDarkSecondaryInk() : DKInsRGBColor(0x626873);
+
     UILabel *title = [UILabel new];
     title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     title.textColor = ink;
     title.text = @"公开资料";
     title.accessibilityTraits = UIAccessibilityTraitHeader;
+    [title setContentHuggingPriority:UILayoutPriorityDefaultHigh forAxis:UILayoutConstraintAxisHorizontal];
 
-    UILabel *body = [UILabel new];
-    body.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
-    body.numberOfLines = 0;
-    NSMutableAttributedString *rows = [NSMutableAttributedString new];
-    NSArray<NSString *> *labels = @[@"性别", @"IP 属地", @"可见作品发布地"];
-    NSArray<NSString *> *values = @[gender.length ? gender : @"未公开", location.length ? location : @"未公开", workLocation ?: @""];
-    NSUInteger rowCount = workLocation.length && ![workLocation isEqualToString:location] ? 3 : 2;
-    for (NSUInteger index = 0; index < rowCount; ++index) {
-        NSString *label = [NSString stringWithFormat:@"%@%@  ", index ? @"\n" : @"", labels[index]];
-        [rows appendAttributedString:[[NSAttributedString alloc] initWithString:label
-            attributes:@{ NSForegroundColorAttributeName:muted }]];
-        [rows appendAttributedString:[[NSAttributedString alloc] initWithString:values[index]
-            attributes:@{ NSForegroundColorAttributeName:ink }]];
+    UILabel *copiedBadge = [UILabel new];
+    copiedBadge.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
+    copiedBadge.textColor = dark
+        ? [UIColor colorWithRed:0.42 green:0.86 blue:0.56 alpha:1.0]
+        : [UIColor colorWithRed:0.11 green:0.62 blue:0.28 alpha:1.0];
+    copiedBadge.textAlignment = NSTextAlignmentRight;
+    copiedBadge.alpha = 0.0;
+    copiedBadge.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UIView *headerRow = [UIView new];
+    headerRow.translatesAutoresizingMaskIntoConstraints = NO;
+    title.translatesAutoresizingMaskIntoConstraints = NO;
+    [headerRow addSubview:title];
+    [headerRow addSubview:copiedBadge];
+    [NSLayoutConstraint activateConstraints:@[
+        [title.leadingAnchor constraintEqualToAnchor:headerRow.leadingAnchor constant:6.0],
+        [title.topAnchor constraintEqualToAnchor:headerRow.topAnchor],
+        [title.bottomAnchor constraintEqualToAnchor:headerRow.bottomAnchor],
+        [copiedBadge.leadingAnchor constraintGreaterThanOrEqualToAnchor:title.trailingAnchor constant:8.0],
+        [copiedBadge.trailingAnchor constraintEqualToAnchor:headerRow.trailingAnchor constant:-6.0],
+        [copiedBadge.centerYAnchor constraintEqualToAnchor:title.centerYAnchor],
+    ]];
+
+    NSString *cleanID = [douyinID stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSString *cleanGender = [gender stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSString *cleanLoc = [location stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSString *cleanWorkLoc = [workLocation stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+
+    NSMutableArray<UIView *> *arranged = [NSMutableArray arrayWithObject:headerRow];
+    __weak UILabel *weakBadge = copiedBadge;
+    __block NSUInteger copyTicket = 0;
+    void (^notifyCopied)(NSString *, NSString *) = ^(NSString *fieldName, __unused NSString *val) {
+        UILabel *badge = weakBadge;
+        if (!badge) return;
+        NSUInteger ticket = ++copyTicket;
+        badge.text = [NSString stringWithFormat:@"已复制%@", fieldName ?: @""];
+        [UIView animateWithDuration:0.15 animations:^{
+            badge.alpha = 1.0;
+        }];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (copyTicket != ticket || !weakBadge) return;
+            [UIView animateWithDuration:0.25 animations:^{
+                weakBadge.alpha = 0.0;
+            }];
+        });
+    };
+
+    void (^appendRow)(NSString *, NSString *, NSString *) = ^(NSString *lbl, NSString *disp, NSString *copyVal) {
+        DKInstagramProfileInfoRowView *row = [[DKInstagramProfileInfoRowView alloc]
+            initWithTitle:lbl displayValue:disp copyValue:copyVal muted:muted ink:ink dark:dark];
+        row.onCopied = notifyCopied;
+        [arranged addObject:row];
+    };
+
+    NSString *idDisplay = cleanID.length ? cleanID : @"未公开";
+    appendRow(@"抖音号", idDisplay, cleanID.length ? cleanID : nil);
+    NSString *genderDisplay = cleanGender.length ? cleanGender : @"未公开";
+    appendRow(@"性别", genderDisplay, cleanGender.length ? cleanGender : genderDisplay);
+    NSString *locDisplay = cleanLoc.length ? cleanLoc : @"未公开";
+    appendRow(@"IP 属地", locDisplay, cleanLoc.length ? cleanLoc : locDisplay);
+    if (cleanWorkLoc.length && ![cleanWorkLoc isEqualToString:cleanLoc]) {
+        appendRow(@"可见作品发布地", cleanWorkLoc, cleanWorkLoc);
     }
-    NSMutableParagraphStyle *paragraph = [NSMutableParagraphStyle new];
-    paragraph.lineSpacing = 3.0;
-    [rows addAttribute:NSParagraphStyleAttributeName value:paragraph range:NSMakeRange(0, rows.length)];
-    body.attributedText = rows;
 
-    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[title, body]];
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:arranged];
     stack.axis = UILayoutConstraintAxisVertical;
-    stack.spacing = 8.0;
+    stack.spacing = 2.0;
+    [stack setCustomSpacing:6.0 afterView:headerRow];
     stack.translatesAutoresizingMaskIntoConstraints = NO;
     [details.view addSubview:stack];
     [NSLayoutConstraint activateConstraints:@[
-        [stack.leadingAnchor constraintEqualToAnchor:details.view.leadingAnchor constant:18.0],
-        [stack.trailingAnchor constraintEqualToAnchor:details.view.trailingAnchor constant:-18.0],
+        [stack.leadingAnchor constraintEqualToAnchor:details.view.leadingAnchor constant:12.0],
+        [stack.trailingAnchor constraintEqualToAnchor:details.view.trailingAnchor constant:-12.0],
         [stack.topAnchor constraintEqualToAnchor:details.view.topAnchor constant:14.0],
-        [stack.bottomAnchor constraintEqualToAnchor:details.view.bottomAnchor constant:-14.0],
+        [stack.bottomAnchor constraintEqualToAnchor:details.view.bottomAnchor constant:-12.0],
     ]];
-    CGFloat width = MIN(252.0, CGRectGetWidth(anchor.window.bounds) - 28.0);
-    CGSize content = [stack systemLayoutSizeFittingSize:CGSizeMake(width - 36.0, UILayoutFittingCompressedSize.height)
+    CGFloat width = MIN(258.0, CGRectGetWidth(anchor.window.bounds) - 28.0);
+    CGSize content = [stack systemLayoutSizeFittingSize:CGSizeMake(width - 24.0, UILayoutFittingCompressedSize.height)
                            withHorizontalFittingPriority:UILayoutPriorityRequired
                                  verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
-    details.preferredContentSize = CGSizeMake(width, ceil(content.height) + 28.0);
+    details.preferredContentSize = CGSizeMake(width, ceil(content.height) + 26.0);
 
     UIPopoverPresentationController *popover = details.popoverPresentationController;
     popover.delegate = details;
@@ -642,6 +793,7 @@ void DKInstagramPresentProfileInfo(UIView *anchor, UIViewController *presenter, 
 
 @implementation DKInstagramProfileHeaderView {
     DKInsProfileSnapshot *_snap;
+    NSString *_inflightAvatarURL;
     UIImageView *_avatarIV;
     UIView *_avatarPlusBadge;
     CAShapeLayer *_avatarPlusCross;
@@ -777,24 +929,38 @@ void DKInstagramPresentProfileInfo(UIView *anchor, UIViewController *presenter, 
     _avatarPlusBadge.hidden = !snapshot.isSelfProfile;
 
     if (snapshot.avatarImage) {
+        _inflightAvatarURL = nil;
         _avatarIV.image = snapshot.avatarImage;
     } else if (snapshot.avatarURL.length) {
         UIImage *cached = [DKInsProfileAvatarCache() objectForKey:snapshot.avatarURL];
         if (cached) {
+            _inflightAvatarURL = nil;
             _avatarIV.image = cached;
-        } else {
+        } else if (![_inflightAvatarURL isEqualToString:snapshot.avatarURL]) {
             NSURL *u = [NSURL URLWithString:snapshot.avatarURL];
             NSString *urlKey = [snapshot.avatarURL copy];
             if (u) {
+                _inflightAvatarURL = urlKey;
                 __weak typeof(self) weakSelf = self;
                 [[NSURLSession.sharedSession dataTaskWithURL:u completionHandler:^(NSData *d, __unused NSURLResponse *r, NSError *e) {
-                    if (e || d.length == 0) return;
-                    UIImage *im = [UIImage imageWithData:d];
-                    if (!im) return;
-                    [DKInsProfileAvatarCache() setObject:im forKey:urlKey];
+                    UIImage *im = nil;
+                    if (!e && d.length > 0) {
+                        im = [UIImage imageWithData:d];
+                        if (im) {
+                            if (@available(iOS 15.0, *)) {
+                                UIImage *prepared = [im imageByPreparingForDisplay];
+                                if (prepared) im = prepared;
+                            }
+                            [DKInsProfileAvatarCache() setObject:im forKey:urlKey];
+                        }
+                    }
                     dispatch_async(dispatch_get_main_queue(), ^{
                         DKInstagramProfileHeaderView *s = weakSelf;
-                        if (s && [s->_snap.avatarURL isEqualToString:urlKey]) {
+                        if (!s) return;
+                        if ([s->_inflightAvatarURL isEqualToString:urlKey]) {
+                            s->_inflightAvatarURL = nil;
+                        }
+                        if (im && [s->_snap.avatarURL isEqualToString:urlKey]) {
                             s->_avatarIV.image = im;
                         }
                     });
@@ -869,7 +1035,10 @@ void DKInstagramPresentProfileInfo(UIView *anchor, UIViewController *presenter, 
             _primaryBtn.backgroundColor = pillBg;
             [_primaryBtn setTitleColor:ink forState:UIControlStateNormal];
         } else {
-            _primaryBtn.backgroundColor = [UIColor colorWithRed:65.0 / 255.0 green:80.0 / 255.0 blue:247.0 / 255.0 alpha:1.0];
+            BOOL useRed = (DKInsProfileFollowButtonColorMode() == 1);
+            _primaryBtn.backgroundColor = useRed
+                ? [UIColor colorWithRed:254.0 / 255.0 green:44.0 / 255.0 blue:85.0 / 255.0 alpha:1.0]
+                : [UIColor colorWithRed:65.0 / 255.0 green:80.0 / 255.0 blue:247.0 / 255.0 alpha:1.0];
             [_primaryBtn setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
         }
         [_secondaryBtn setTitle:@"发消息" forState:UIControlStateNormal];

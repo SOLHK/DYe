@@ -841,7 +841,14 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
                                DKTopBarMotionCurrentShown());
             }
         }
-        _feedPanOrigin = anchorOrigin ? currentTranslation : CGPointZero;
+        if (anchorOrigin) {
+            _feedPanOrigin = currentTranslation;
+        } else if (state != UIGestureRecognizerStateEnded && fabs(currentTranslation.y) > (DKFeedDeadZone + 2.0)) {
+            CGFloat keepY = copysign(DKFeedDeadZone + 2.0, currentTranslation.y);
+            _feedPanOrigin = CGPointMake(0.0, currentTranslation.y - keepY);
+        } else {
+            _feedPanOrigin = CGPointZero;
+        }
         if (handoffDock || handoffTop) {
             _feedPanOrigin = CGPointMake(currentTranslation.x - (location.x - _contactOrigin.x),
                                          currentTranslation.y - (location.y - _contactOrigin.y));
@@ -1009,7 +1016,14 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
             DKFeedPanReset(&_topFeedState, topStartedCompact ? 1 : 0, caughtTop ? 1 : 0,
                            DKTopBarMotionCurrentShown());
         }
-        _feedPanOrigin = anchorOrigin ? currentTranslation : CGPointZero;
+        if (anchorOrigin) {
+            _feedPanOrigin = currentTranslation;
+        } else if (state != UIGestureRecognizerStateEnded && fabs(currentTranslation.y) > (DKFeedDeadZone + 2.0)) {
+            CGFloat keepY = copysign(DKFeedDeadZone + 2.0, currentTranslation.y);
+            _feedPanOrigin = CGPointMake(0.0, currentTranslation.y - keepY);
+        } else {
+            _feedPanOrigin = CGPointZero;
+        }
     }
 
     if (_feedPan != pan) {

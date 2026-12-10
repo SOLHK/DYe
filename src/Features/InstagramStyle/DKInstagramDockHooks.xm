@@ -147,7 +147,8 @@ static void DKInsDockPublishTopIfChanged(BOOL exact) {
     CGRect capInWin = [gInsDockView convertRect:[gInsDockView layoutCapsuleFrameInSelf] toView:window];
     if (CGRectIsEmpty(capInWin)) return;
     CGFloat top = CGRectGetMinY(capInWin);
-    BOOL same = exact ? (fabs(top - gInsPublishedDockTop) < 1e-4) : (fabs(top - gInsPublishedDockTop) < 0.05);
+    // 运动期按 1 物理像素（@3x 0.33pt）合并跨视图树进度条/作者卡重排，落位静息帧保持 1e-4 精确对齐，彻底消除上下滚动掉帧卡顿。
+    BOOL same = exact ? (fabs(top - gInsPublishedDockTop) < 1e-4) : (fabs(top - gInsPublishedDockTop) < 0.33);
     if (same) return;
     gInsPublishedDockTop = top;
     DKProgressOffsetRefreshDock();

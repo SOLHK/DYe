@@ -338,13 +338,24 @@ static inline DKTikTokDockGeometry DKTikTokDockShapeLiquid(double restCapsuleWid
     double b = isfinite(expandBlend) ? fmax(0.0, fmin(1.0, expandBlend)) : 0.0;
 
     // 方向编排差异（与 SiriAI 同理念但完全独立于 SiriAI 的短线语义）：
-    // 展开中段略早舒展胶囊宽度，收起中段保持内聚紧凑，两端 p=0 / p=1 精确归零零跳变。
+    // 展开中段略早舒展胶囊宽度，同时消除上滑专用的起手纵向拉伸脉冲 psi(u) 在展开末段 (u≈0.22) 造成的提前鼓胀，
+    // 使展开至最大化全程单调顺滑舒展，两端 p=0 / p=1 精确归零零跳变。
     double midWindow = p01 * (1.0 - p01);
     double expandBloomX = 1.0 + 0.022 * b * (4.0 * midWindow);
-    double expandBloomY = 1.0 + 0.010 * b * (4.0 * midWindow);
+    double baseScaleY = shape.scaleY;
+    if (b > 1e-6) {
+        double uExp = DKTikTokScaleProgress(DKTikTokSoftOvertravel(progress));
+        if (uExp > 0.0 && uExp < 1.0) {
+            double om = 1.0 - uExp;
+            double om2 = om * om;
+            double om7 = om2 * om2 * om2 * om;
+            double psiExp = (uExp * uExp * om7) / 0.0085100191120089;
+            baseScaleY -= 0.0365 * psiExp * b;
+        }
+    }
 
     double finalSx = fmax(0.35, fmin(1.20, shape.scaleX * optics.scaleX * expandBloomX));
-    double finalSy = fmax(0.55, fmin(1.20, shape.scaleY * optics.scaleY * expandBloomY));
+    double finalSy = fmax(0.55, fmin(1.20, baseScaleY * optics.scaleY));
 
     double prevCenterY = shape.capsuleCenterY;
     double newCenterY = prevCenterY + optics.liftY;
