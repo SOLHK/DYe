@@ -581,12 +581,12 @@ static UIImage *DKInsProfAddPersonIcon(void) {
 
 @interface DKInstagramProfileInfoRowView : UIView
 @property (nonatomic, copy) NSString *fieldTitle;
-@property (nonatomic, copy) NSString *copyValue;
+@property (nonatomic, copy) NSString *pasteboardText;
 @property (nonatomic, assign) BOOL darkTheme;
 @property (nonatomic, copy) void (^onCopied)(NSString *fieldTitle, NSString *copiedValue);
 - (instancetype)initWithTitle:(NSString *)fieldTitle
                  displayValue:(NSString *)displayValue
-                    copyValue:(NSString *)copyValue
+               pasteboardText:(NSString *)pasteboardText
                         muted:(UIColor *)muted
                           ink:(UIColor *)ink
                          dark:(BOOL)dark;
@@ -598,13 +598,13 @@ static UIImage *DKInsProfAddPersonIcon(void) {
 
 - (instancetype)initWithTitle:(NSString *)fieldTitle
                  displayValue:(NSString *)displayValue
-                    copyValue:(NSString *)copyValue
+               pasteboardText:(NSString *)pasteboardText
                         muted:(UIColor *)muted
                           ink:(UIColor *)ink
                          dark:(BOOL)dark {
     if ((self = [super initWithFrame:CGRectZero])) {
         _fieldTitle = [fieldTitle copy] ?: @"";
-        _copyValue = [copyValue copy] ?: @"";
+        _pasteboardText = [pasteboardText copy] ?: @"";
         _darkTheme = dark;
         self.backgroundColor = UIColor.clearColor;
         self.layer.cornerRadius = 7.0;
@@ -613,7 +613,7 @@ static UIImage *DKInsProfAddPersonIcon(void) {
         }
         self.isAccessibilityElement = YES;
         self.accessibilityLabel = [NSString stringWithFormat:@"%@ %@", _fieldTitle, displayValue ?: @""];
-        if (_copyValue.length > 0) {
+        if (_pasteboardText.length > 0) {
             self.accessibilityHint = @"长按复制该项";
         }
 
@@ -647,16 +647,16 @@ static UIImage *DKInsProfAddPersonIcon(void) {
 }
 
 - (void)performCopyNow {
-    if (_copyValue.length == 0) return;
-    UIPasteboard.generalPasteboard.string = _copyValue;
+    if (_pasteboardText.length == 0) return;
+    UIPasteboard.generalPasteboard.string = _pasteboardText;
     [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred];
     if (self.onCopied) {
-        self.onCopied(_fieldTitle, _copyValue);
+        self.onCopied(_fieldTitle, _pasteboardText);
     }
 }
 
 - (void)handleLongPress:(UILongPressGestureRecognizer *)gr {
-    if (_copyValue.length == 0) return;
+    if (_pasteboardText.length == 0) return;
     if (gr.state == UIGestureRecognizerStateBegan) {
         UIColor *hl = _darkTheme
             ? [UIColor colorWithWhite:1.0 alpha:0.14]
@@ -745,9 +745,9 @@ void DKInstagramPresentProfileInfo(UIView *anchor, UIViewController *presenter,
         });
     };
 
-    void (^appendRow)(NSString *, NSString *, NSString *) = ^(NSString *lbl, NSString *disp, NSString *copyVal) {
+    void (^appendRow)(NSString *, NSString *, NSString *) = ^(NSString *lbl, NSString *disp, NSString *textToCopy) {
         DKInstagramProfileInfoRowView *row = [[DKInstagramProfileInfoRowView alloc]
-            initWithTitle:lbl displayValue:disp copyValue:copyVal muted:muted ink:ink dark:dark];
+            initWithTitle:lbl displayValue:disp pasteboardText:textToCopy muted:muted ink:ink dark:dark];
         row.onCopied = notifyCopied;
         [arranged addObject:row];
     };
