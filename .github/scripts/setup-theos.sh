@@ -23,17 +23,39 @@ if [[ "${sdk_version%%.*}" -lt "${min_ios_sdk}" ]]; then
     exit 1
 fi
 
-brew install ldid make p7zip
+export HOMEBREW_NO_AUTO_UPDATE=1
+export HOMEBREW_NO_INSTALL_CLEANUP=1
+export HOMEBREW_NO_ENV_HINTS=1
+
+if ! command -v gmake >/dev/null 2>&1; then
+    brew install make
+fi
+if ! command -v 7z >/dev/null 2>&1; then
+    brew install p7zip
+fi
+
+local_bin="${HOME}/.local/bin"
+mkdir -p "${local_bin}"
+if ! command -v ldid >/dev/null 2>&1; then
+    ldid_arch="x86_64"
+    if [[ "$(uname -m)" == "arm64" ]]; then
+        ldid_arch="arm64"
+    fi
+    ldid_url="https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_${ldid_arch}"
+    curl --fail --location --retry 5 --retry-all-errors --retry-delay 2 --connect-timeout 20 "${ldid_url}" -o "${local_bin}/ldid"
+    chmod +x "${local_bin}/ldid"
+fi
 
 gnu_make_path="$(brew --prefix make)/libexec/gnubin"
 if [[ -n "${GITHUB_PATH:-}" ]]; then
+    echo "${local_bin}" >> "${GITHUB_PATH}"
     echo "${gnu_make_path}" >> "${GITHUB_PATH}"
 fi
 if [[ -n "${GITHUB_ENV:-}" ]]; then
     echo "THEOS=${theos_dir}" >> "${GITHUB_ENV}"
 fi
 export THEOS="${theos_dir}"
-export PATH="${gnu_make_path}:${PATH}"
+export PATH="${local_bin}:${gnu_make_path}:${PATH}"
 
 if [[ ! -d "${theos_dir}/.git" ]]; then
     rm -rf "${theos_dir}"
@@ -57,6 +79,12 @@ if ! find "${theos_dir}/sdks" -maxdepth 1 -type d -name '*.sdk' | grep -q .; the
     7z x "${archive}" "-o${work_dir}/sdks"
 
     find "${work_dir}/sdks" -maxdepth 2 -type d -name '*.sdk' -exec cp -R {} "${theos_dir}/sdks/" \;
+fi
+
+mkdir -p "${theos_dir}/bin"
+if [[ -x "${local_bin}/ldid" ]]; then
+    cp -f "${local_bin}/ldid" "${theos_dir}/bin/ldid"
+    chmod +x "${theos_dir}/bin/ldid"
 fi
 
 echo "Dye Theos environment is ready at ${theos_dir}."

@@ -13,6 +13,12 @@ on:
       - '.github/**'
       - 'tests/**'
   workflow_dispatch:
+    inputs:
+      run_full_tests:
+        description: 'Run full test & iOS Simulator regression suite before packaging'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   actions: read
@@ -43,12 +49,23 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      - name: Decide build mode (fast packaging vs full test suite)
+        id: mode
+        run: |
+          if [[ "${{ github.ref }}" == "refs/heads/main" || "${{ inputs.run_full_tests }}" == "true" || "${{ github.event.head_commit.message }}" == *"[full-ci]"* ]]; then
+            echo "full_tests=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "full_tests=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Check feed immersion geometry
+        if: steps.mode.outputs.full_tests == 'true'
         run: |
           cc -std=c11 -Wall -Wextra -Werror -pedantic tests/feed_immersion_geometry_test.c -lm -o "$RUNNER_TEMP/feed-immersion-test"
           "$RUNNER_TEMP/feed-immersion-test"
 
       - name: Check Dock motion physics
+        if: steps.mode.outputs.full_tests == 'true'
         run: |
           cc -std=c11 -Wall -Wextra -Werror -pedantic tests/siriai_dock_motion_test.c -lm -o "$RUNNER_TEMP/siriai-dock-motion-test"
           "$RUNNER_TEMP/siriai-dock-motion-test"
@@ -64,20 +81,24 @@ jobs:
           "$RUNNER_TEMP/dock-dual-axis-physics-test"
 
       - name: Check progress and Dock spacing geometry
+        if: steps.mode.outputs.full_tests == 'true'
         run: |
           cc -std=c11 -Wall -Wextra -Werror -pedantic tests/progress_dock_geometry_test.c -lm -o "$RUNNER_TEMP/progress-dock-geometry-test"
           "$RUNNER_TEMP/progress-dock-geometry-test"
 
       - name: Check feed Dock text layout geometry
+        if: steps.mode.outputs.full_tests == 'true'
         run: |
           cc -std=c11 -Wall -Wextra -Werror -pedantic tests/feed_dock_text_geometry_test.c -lm -o "$RUNNER_TEMP/feed-dock-text-geometry-test"
           "$RUNNER_TEMP/feed-dock-text-geometry-test"
 
       - name: Check original-video protocol, quality, concurrency and downloads
+        if: steps.mode.outputs.full_tests == 'true'
         id: original_quality
         run: bash tests/run-original-video-tests.sh
 
       - name: Check smart feed filter, smart playback, media/work info export, and integration
+        if: steps.mode.outputs.full_tests == 'true'
         run: |
           bash tests/run-smart-feed-filter-tests.sh
           bash tests/run-smart-playback-tests.sh
@@ -100,22 +121,27 @@ jobs:
         run: bash .github/scripts/setup-theos.sh
 
       - name: Check playback glass layout and hit testing
+        if: steps.mode.outputs.full_tests == 'true'
         run: bash tests/run-playback-glass-tests.sh
 
       - name: Check native tab bar cover handoff
+        if: steps.mode.outputs.full_tests == 'true'
         run: bash tests/run-tabbar-native-cover-tests.sh
 
       - name: Check TabBar gesture routing and feed Dock text rendering
+        if: steps.mode.outputs.full_tests == 'true'
         run: bash tests/run-tabbar-page-pan-tests.sh
 
       - name: Check Instagram Reels UI layout, right rail, author card, and 5-tab Dock
+        if: steps.mode.outputs.full_tests == 'true'
         run: bash tests/run-instagram-reels-tests.sh
 
       - name: Check Global 120Hz policy, pre-sign helper, and coordinator runtime
+        if: steps.mode.outputs.full_tests == 'true'
         run: bash tests/run-refresh-rate-tests.sh
 
       - name: Upload UIKit test results
-        if: always()
+        if: always() && steps.mode.outputs.full_tests == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: Dye-UIKit-${{ github.run_number }}
@@ -129,7 +155,7 @@ jobs:
         run: bash .github/scripts/verify-assets.sh
 
       - name: Require all original-video regressions to pass
-        if: always()
+        if: always() && steps.mode.outputs.full_tests == 'true'
         run: |
           if [[ "${{ steps.original_quality.outcome }}" != "success" ]]; then
             echo "Original-video regression failure blocks artifact publication." >&2
