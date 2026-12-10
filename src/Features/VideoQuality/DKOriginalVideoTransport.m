@@ -110,7 +110,9 @@ NSString *DKOriginalBuildRequestURLString(NSString *shareURL, NSString *quality)
     NSString *normalizedQuality = DKOriginalNormalizeQualityParam(quality, &qualityValid);
     if (!qualityValid) return nil;
 
-    NSString *encodedShare = [canonical stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.alphanumericCharacterSet];
+    NSCharacterSet *unreserved = [NSCharacterSet characterSetWithCharactersInString:
+        @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"];
+    NSString *encodedShare = [canonical stringByAddingPercentEncodingWithAllowedCharacters:unreserved];
     if (!encodedShare.length) return nil;
 
     NSURLComponents *components = [NSURLComponents new];
