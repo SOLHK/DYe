@@ -185,23 +185,10 @@ static void DKTopStopSiriaiBreath(void) {
 }
 
 static void DKTopSyncSiriaiBreath(BOOL eligible, float baseOpacity) {
-    if (!eligible || !gTopSiriaiLine || baseOpacity <= 0.05f) {
-        DKTopStopSiriaiBreath();
-        return;
-    }
-    if (gTopSiriaiBreathing && [gTopSiriaiLine animationForKey:kDKTopBarSiriaiBreathKey]) return;
-    CABasicAnimation *breath = [CABasicAnimation animationWithKeyPath:@"opacity"];
-    breath.fromValue = @(baseOpacity);
-    breath.toValue = @(baseOpacity * 0.90f);
-    breath.duration = 2.2;
-    breath.autoreverses = YES;
-    breath.repeatCount = HUGE_VALF;
-    breath.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-    breath.beginTime = [gTopSiriaiLine convertTime:CACurrentMediaTime() fromLayer:nil] + 0.35;
-    breath.fillMode = kCAFillModeBackwards;
-    breath.removedOnCompletion = NO;
-    [gTopSiriaiLine addAnimation:breath forKey:kDKTopBarSiriaiBreathKey];
-    gTopSiriaiBreathing = YES;
+    // 与底栏保持一致：静息短线态零常驻 CABasicAnimation，彻底释放空闲播放期 RenderServer 合成负载。
+    (void)eligible;
+    (void)baseOpacity;
+    DKTopStopSiriaiBreath();
 }
 
 #import "DKGlassTabBar.h"

@@ -7,6 +7,7 @@
 
 #import "DKViewAdjust.h"
 
+#import <QuartzCore/QuartzCore.h>
 #import <math.h>
 #import <objc/runtime.h>
 
@@ -157,15 +158,33 @@ static BOOL DKAdjustDockTransformsEqual(CGAffineTransform lhs, CGAffineTransform
 
 static BOOL gDKAdjustWritingDockTransform = NO;
 
+static void DKAdjustStripNonAdditiveTransformAnimations(CALayer *layer) {
+    if (!layer) return;
+    NSArray<NSString *> *keys = [layer.animationKeys copy];
+    for (NSString *key in keys) {
+        CAAnimation *anim = [layer animationForKey:key];
+        if (![anim isKindOfClass:CAPropertyAnimation.class]) continue;
+        CAPropertyAnimation *prop = (CAPropertyAnimation *)anim;
+        if (prop.isAdditive) continue;
+        NSString *kp = prop.keyPath;
+        if ([kp isEqualToString:@"transform"] || [kp hasPrefix:@"transform."]) {
+            [layer removeAnimationForKey:key];
+        }
+    }
+}
+
 static void DKAdjustWriteDockTransform(UIView *view, CGAffineTransform target) {
+    if (!view) return;
     BOOL previous = gDKAdjustWritingDockTransform;
     gDKAdjustWritingDockTransform = YES;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     if (!UIView.areAnimationsEnabled) {
         view.transform = target;
-        gDKAdjustWritingDockTransform = previous;
-        return;
+    } else {
+        [UIView performWithoutAnimation:^{ view.transform = target; }];
     }
-    [UIView performWithoutAnimation:^{ view.transform = target; }];
+    [CATransaction commit];
     gDKAdjustWritingDockTransform = previous;
 }
 
@@ -285,6 +304,7 @@ void DKAdjustEndHostTransformWrite(UIView *view, BOOL hostReturnedToRest) {
     if (hostReturnedToRest) {
         state.hostTempTranslation = CGPointZero;
         DKAdjustApplyDockTransform(view, state, afterHost, cleanBase, state.translationY);
+        DKAdjustStripNonAdditiveTransformAnimations(view.layer);
     } else {
         state.hostTempTranslation = CGPointMake(afterHost.tx - cleanBase.tx, afterHost.ty - cleanBase.ty);
         DKAdjustApplyDockTransform(view, state, afterHost, cleanBase, state.translationY);

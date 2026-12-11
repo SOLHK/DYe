@@ -3,6 +3,8 @@
 #import "DKContentFilter.h"
 #import "DKFeedPagingBridge.h"
 #import "DKSettingsInternal.h"
+#import "DKSettings.h"
+#import "DKKeys.h"
 #import "DKUtils.h"
 #import "DKVideoFeedTable.h"
 #import "DKViewAdjust.h"
@@ -471,6 +473,8 @@ void DKSmartCleanRegisterRefresh(NSString *owner, dispatch_block_t refresh) {
     gSmartCleanRefreshers[owner] = [refresh copy];
 }
 
+static void DKClearButtonRefreshInWindow(UIWindow *window);
+
 static void DKSmartCleanScheduleRefresh(NSString *owner) {
     if (owner) {
         if (!gSmartCleanPendingOwners) gSmartCleanPendingOwners = [NSMutableSet set];
@@ -521,6 +525,108 @@ static BOOL DKSmartCleanPageHasActiveOverlay(DKSmartCleanPageSession *session) {
     }
     return NO;
 }
+
+
+// DYYY-style quick toggle backed by the feed's native clear-screen state.
+@interface AWEFeedTableViewController (DKClearScreen)
+- (void)clearScreen:(BOOL)clear;
+- (BOOL)isClearScreen;
+@end
+
+@interface DKClearScreenButton : UIButton
+@property (nonatomic, weak) AWEFeedTableViewController *feedOwner;
+@property (nonatomic) BOOL enteredByButton;
+- (void)updateTitle;
+@end
+
+static char kDKClearButtonKey;
+
+static AWEFeedTableViewController *DKClearButtonOwner(UIWindow *window) {
+    if (!window) return nil;
+    DKSmartCleanWindowContext *context = [gSmartCleanWindows objectForKey:window];
+    UIViewController *page = context.playback;
+    if (!page || page.viewIfLoaded.window != window || DKSmartCleanCommentIsActiveInWindow(window)
+        || !DKSmartCleanControllerUncovered(page) || !DKSmartCleanControllerSelected(page)) return nil;
+    DKSmartCleanPageSession *session = DKSmartCleanSessionForPage(page, NO);
+    if (session && DKSmartCleanPageHasActiveOverlay(session)) return nil;
+    AWEFeedTableViewController *owner = (id)DKSmartCleanAncestor(page, @"AWEFeedTableViewController");
+    if (owner.viewIfLoaded.window != window || !DKFilterMethod(owner.class, @selector(clearScreen:), "v", @[@"B"])
+        || !DKFilterMethod(owner.class, @selector(isClearScreen), "B", @[])) return nil;
+    return owner;
+}
+
+@implementation DKClearScreenButton
+
+- (void)updateTitle {
+    BOOL cleared = self.feedOwner.isClearScreen;
+    if (!cleared) self.enteredByButton = NO;
+    NSString *title = cleared ? @"恢复" : @"清屏";
+    [self setTitle:title forState:UIControlStateNormal];
+    self.accessibilityLabel = cleared ? @"恢复播放界面" : @"一键清屏";
+}
+
+- (void)toggleClearScreen {
+    AWEFeedTableViewController *owner = DKClearButtonOwner(self.window);
+    if (!owner || owner != self.feedOwner || !DKPrefBool(DKKeyPlaybackClearButton)) return;
+    BOOL clear = !owner.isClearScreen;
+    [owner clearScreen:clear];
+    self.enteredByButton = clear;
+    [self updateTitle];
+    __weak DKClearScreenButton *weakButton = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [weakButton updateTitle];
+    });
+}
+@end
+
+static void DKClearButtonRefreshInWindow(UIWindow *window) {
+    if (!window) return;
+    DKClearScreenButton *button = objc_getAssociatedObject(window, &kDKClearButtonKey);
+    if (!DKPrefBool(DKKeyPlaybackClearButton)) {
+        AWEFeedTableViewController *owner = button.feedOwner;
+        BOOL shouldRestore = button.enteredByButton && owner.isClearScreen;
+        button.enteredByButton = NO;
+        [button removeFromSuperview];
+        if (button) objc_setAssociatedObject(window, &kDKClearButtonKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (shouldRestore) [owner clearScreen:NO];
+        return;
+    }
+
+    AWEFeedTableViewController *owner = DKClearButtonOwner(window);
+    if (!owner) {
+        button.hidden = YES;
+        return;
+    }
+    if (!button) {
+        button = [DKClearScreenButton buttonWithType:UIButtonTypeCustom];
+        button.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.78];
+        [button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+        button.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+        button.layer.cornerRadius = 22;
+        button.translatesAutoresizingMaskIntoConstraints = NO;
+        [button addTarget:button action:@selector(toggleClearScreen) forControlEvents:UIControlEventTouchUpInside];
+        objc_setAssociatedObject(window, &kDKClearButtonKey, button, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (button.superview != owner.viewIfLoaded) {
+        AWEFeedTableViewController *previous = button.feedOwner;
+        BOOL shouldRestore = button.enteredByButton && previous.isClearScreen;
+        button.enteredByButton = NO;
+        [button removeFromSuperview];
+        button.feedOwner = owner;
+        UIView *view = owner.viewIfLoaded;
+        [view addSubview:button];
+        [NSLayoutConstraint activateConstraints:@[
+            [button.leadingAnchor constraintEqualToAnchor:view.safeAreaLayoutGuide.leadingAnchor constant:10],
+            [button.centerYAnchor constraintEqualToAnchor:view.safeAreaLayoutGuide.centerYAnchor],
+            [button.widthAnchor constraintEqualToConstant:44],
+            [button.heightAnchor constraintEqualToConstant:44],
+        ]];
+        if (shouldRestore) [previous clearScreen:NO];
+    }
+    button.hidden = NO;
+    [button updateTitle];
+}
+
 
 static char kDKSmartCleanFeedMoving;
 
@@ -803,6 +909,7 @@ void DKSmartCleanPageDidDisappear(UIViewController *page) {
     if (context.playback == page) {
         [context.outcomes removeAllObjects];
         context.playback = nil;
+        DKClearButtonRefreshInWindow(session.window);
         context.playbackScene = DKSmartCleanSceneUnknown;
         if (context.lastView == page.viewIfLoaded) {
             context.lastView = nil;
@@ -1077,6 +1184,7 @@ void DKSmartCleanPlaybackDidChange(UIViewController *page, BOOL displaying) {
     } else {
         DKSmartCleanPageDidDisappear(page);
     }
+    DKClearButtonRefreshInWindow(root.window);
     if (DKSmartCleanEnabled() && context.playbackScene != previous) DKSmartCleanScheduleRefresh(nil);
 }
 
@@ -1089,6 +1197,7 @@ void DKSmartCleanCommentDidChange(UIViewController *controller, BOOL displaying)
             ?: controller.parentViewController.viewIfLoaded.window;
         DKSmartCleanWindowContext *context = DKSmartCleanContext(window);
         context.comment = controller;
+        DKClearButtonRefreshInWindow(window);
         if (context.playback) {
             DKSmartCleanPageSession *session = DKSmartCleanSessionForPage(context.playback, NO);
             if (session) DKSmartCleanReconcileSession(session);
@@ -1099,6 +1208,7 @@ void DKSmartCleanCommentDidChange(UIViewController *controller, BOOL displaying)
             DKSmartCleanWindowContext *context = [gSmartCleanWindows objectForKey:window];
             if (context.comment != controller) continue;
             context.comment = nil;
+            DKClearButtonRefreshInWindow(window);
             DKSmartCleanFeedOwnerDidSettle(context.feedOwner);
             if (context.playback) {
                 DKSmartCleanPageSession *session = DKSmartCleanSessionForPage(context.playback, NO);
@@ -1385,4 +1495,14 @@ __attribute__((constructor)) static void DKSmartCleanObserveLifecycle(void) {
         gSmartCleanAppInactive = NO;
         DKSmartCleanPlaybackEnvironmentDidChange();
     }];
+}
+
+
+__attribute__((constructor))
+static void DKRegisterClearButtonSetting(void) {
+    DKSettingsRegister(DKKeyPlaybackClearButton, ^AWESettingItemModel *{
+        return DKSettingsOnChange(DKMakeSwitch(DKKeyPlaybackClearButton, @"一键清屏按钮",
+            @"信息流左侧显示浮钮。点一次进入抖音清屏，再点一次恢复。"),
+            ^{ for (UIWindow *window in gSmartCleanWindows.keyEnumerator.allObjects) DKClearButtonRefreshInWindow(window); });
+    });
 }

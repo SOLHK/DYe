@@ -97,6 +97,7 @@ CGFloat DKHUDStatusBarCoverHeight(UIView *hudView);
 
 /// 视频全屏或玻璃底栏开关变化时同步进度线底色，由原生状态机处理还原。
 void DKProgressUnderlineRefresh(void);
+void DKProgressUnderlineLayoutPureContainer(UIView *container);
 
 /// 开关变化时还原不再需要的背景/控件变换；玻璃仍开着时保留根 feed 所需的背景延伸。
 void DKVideoPageChromeRefresh(void);

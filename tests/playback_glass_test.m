@@ -88,6 +88,7 @@ BOOL DKVideoFeedTablePinHUDViewIfNeeded(__unused UIView *view) { return NO; }
 BOOL DKVideoFeedSmoothScrollIsCoastingFlyBy(__unused UITableView *table) { return NO; }
 void DKInstagramAuthorSyncLayoutForPage(__unused UIViewController *page) {}
 void DKInstagramAuthorSyncLayoutForPageWithDockTop(__unused UIViewController *page, __unused CGFloat dockTop) {}
+CGFloat DKInstagramAuthorSyncLiveDockTopForPage(__unused UIViewController *page, __unused CGFloat dockTop) { return NAN; }
 CGFloat DKInstagramAuthorTargetAvatarTopForPage(__unused UIViewController *page, __unused CGFloat dockTop) { return NAN; }
 
 @interface AWEPlayInteractionLeftElement : NSObject
@@ -131,6 +132,8 @@ CGFloat DKInstagramAuthorTargetAvatarTopForPage(__unused UIViewController *page,
 void DKInfoLongPressCopyApplyStack(AWEElementStackView *stack) {}
 void DKPublishInfoApplyStack(UIView *stack) {}
 void DKSettingsRegister(NSString *key, DKSettingItemBuilder builder) {}
+AWESettingItemModel *DKSettingsOnChange(AWESettingItemModel *item, dispatch_block_t onChange) { return item; }
+AWESettingItemModel *DKMakeSwitch(NSString *key, NSString *title, NSString *detail) { return nil; }
 AWESettingItemModel *DKSettingsWithInfo(AWESettingItemModel *item, NSString *info) { return item; }
 AWESettingItemModel *DKMakeAdjustSlider(NSString *key, NSString *title, NSString *message,
                                         void (^change)(NSInteger)) { return nil; }
@@ -148,6 +151,7 @@ id DKFilterObject(id object, SEL selector) {
 BOOL DKFilterBool(id object, SEL selector) {
     return [object respondsToSelector:selector] && ((BOOL (*)(id, SEL))objc_msgSend)(object, selector);
 }
+BOOL DKFilterMethod(Class cls, SEL selector, const char *returnType, NSArray<NSString *> *arguments) { return NO; }
 DKFilterSource DKFilterControllerSource(id controller) { return DKFilterSourceUnknown; }
 NSString *DKFilterControllerReferString(id controller) { return nil; }
 BOOL DKFilterIsLive(id model) { return NO; }
@@ -185,6 +189,8 @@ CGFloat DKGlassTabBarCurrentMacroDockTopInWindow(UIWindow *window) {
     return CGRectGetMinY([fixtureDockVisual convertRect:fixtureDockVisual.bounds toView:window]);
 }
 BOOL DKVideoFullscreenOn(void) { return fullscreenOn; }
+BOOL DKCommentFreezeOn(void) { return NO; }
+CGFloat DKGlassTabBarFallbackMacroDockTopInWindow(__unused UIWindow *window) { return NAN; }
 Class DKVideoFeedTableClass(void) { return FixtureFeedTable.class; }
 UIView *DKFeedTableForView(UIView *view) {
     for (UIView *candidate = view; candidate; candidate = candidate.superview) {

@@ -296,6 +296,12 @@ static NSString *const DKKeyProgressTimeStyle = @"DYKillerProgressTimeStyle";
 // 每项单选，存整数：0 显示 / 1 隐藏（不显示、仍可点击，位置保留）/ 2 移除（不显示、不可点击，按抖音原生排布收拢）。
 static NSString *const DKKeyPlaybackFullscreenMode         = @"DYKillerPlaybackFullscreenMode";
 static NSString *const DKKeyPlaybackDanmakuMode            = @"DYKillerPlaybackDanmakuMode";
+static NSString *const DKKeyPlaybackClearButton = @"DYKillerPlaybackClearButton";
+static NSString *const DKKeyPlaybackRemoveTopicSticker = @"DYKillerPlaybackRemoveTopicSticker";
+static NSString *const DKKeyAutoPlay = @"DYKillerAutoPlay";
+static NSString *const DKKeyAutoPlayLiveIdle = @"DYKillerAutoPlayLiveIdle";
+static NSString *const DKKeyAutoPlayOwned = @"DYKillerAutoPlayOwned";
+
 static NSString *const DKKeyPlaybackHideVideoAIEntrance    = @"DYKillerPlaybackHideVideoAIEntrance";
 // 开关：移除首页双列作品流右下角的 AI 按钮。
 static NSString *const DKKeyDoubleColumnRemoveCopilot      = @"DYKillerDoubleColumnRemoveCopilot";

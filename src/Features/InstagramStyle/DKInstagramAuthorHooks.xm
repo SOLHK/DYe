@@ -44,6 +44,8 @@ static char kDKInsLeftStackMaskKey;
 static char kDKInsBottomStackOwnerVCKey;
 static char kDKInsRelatedBarMaskKey;
 static char kDKInsRelatedCollapsedByUsKey;
+static char kDKInsHostTempHiddenKey;
+static char kDKInsLastLaidOutRootSizeKey;
 
 @interface DKInsWeakAuthorOwnerBox : NSObject
 @property (nonatomic, weak) AWEPlayInteractionViewController *vc;
@@ -859,30 +861,21 @@ static void DKInsOpenExpandedCaptionWithComments(AWEPlayInteractionViewControlle
 }
 
 static UIView *DKInsAuthorLeftStack(AWEPlayInteractionViewController *vc) {
-    if (!vc) return nil;
-    @try {
-        id v = [vc valueForKey:@"leftContainerView"];
-        if ([v isKindOfClass:UIView.class]) return v;
-    } @catch (__unused NSException *e) {}
-    return nil;
+    if (!vc || ![vc respondsToSelector:@selector(leftContainerView)]) return nil;
+    UIView *v = vc.leftContainerView;
+    return [v isKindOfClass:UIView.class] ? v : nil;
 }
 
 static UIView *DKInsAuthorRightStack(AWEPlayInteractionViewController *vc) {
-    if (!vc) return nil;
-    @try {
-        id v = [vc valueForKey:@"rightContainerView"];
-        if ([v isKindOfClass:UIView.class]) return v;
-    } @catch (__unused NSException *e) {}
-    return nil;
+    if (!vc || ![vc respondsToSelector:@selector(rightContainerView)]) return nil;
+    UIView *v = vc.rightContainerView;
+    return [v isKindOfClass:UIView.class] ? v : nil;
 }
 
 static UIView *DKInsAuthorBottomStack(AWEPlayInteractionViewController *vc) {
-    if (!vc) return nil;
-    @try {
-        id v = [vc valueForKey:@"bottomContainerView"];
-        if ([v isKindOfClass:UIView.class]) return v;
-    } @catch (__unused NSException *e) {}
-    return nil;
+    if (!vc || ![vc respondsToSelector:@selector(bottomContainerView)]) return nil;
+    UIView *v = vc.bottomContainerView;
+    return [v isKindOfClass:UIView.class] ? v : nil;
 }
 
 static BOOL DKInsStackHasVisibleContent(UIView *stack) {
@@ -1024,11 +1017,19 @@ static void DKInsSyncCardHostVisibility(AWEPlayInteractionViewController *vc,
     if (!vc || !vc.isViewLoaded || !card) return;
     UIView *root = vc.view;
     BOOL hostHidden = root.isHidden || root.alpha < 0.05;
+    BOOL smartHidden = (leftStack && DKSmartCleanChromeIsHidden(leftStack));
+    BOOL inTempHide = [objc_getAssociatedObject(vc, &kDKInsHostTempHiddenKey) boolValue];
+    // 评论区液态玻璃/视频全屏激活且非全屏评论遮盖、非长按倍速临时隐藏期间，
+    // 忽略抖音关闭半屏评论区时对原生 leftStack 执行的 1~2 帧 alpha 重置闪烁，保持作者卡稳态常亮零闪跳！
+    if (!hostHidden && !smartHidden && !inTempHide
+        && (DKCommentFreezeOn() || DKVideoFullscreenOn())
+        && !DKCommentFullPanelOnScreen()) {
+        if (card.hidden) card.hidden = NO;
+        if (fabs(card.alpha - 1.0) > 0.005) card.alpha = 1.0;
+        return;
+    }
     CGFloat logicalAlpha = leftStack ? DKAdjustLayoutAlpha(leftStack) : 1.0;
     if (leftStack && leftStack.alpha < logicalAlpha) logicalAlpha = leftStack.alpha;
-    // 切换上下视频时抖音复用池可能短暂将未展示完的 leftStack 置为 hidden/alpha=0 一帧；
-    // 仅在宿主主动清屏或根视图不可见时跟随隐藏，避免翻页瞬间整个左下角作者区闪一下！
-    BOOL smartHidden = (leftStack && DKSmartCleanChromeIsHidden(leftStack));
     BOOL leftHidden = smartHidden || (leftStack && leftStack.isHidden && logicalAlpha < 0.01);
     card.hidden = hostHidden || leftHidden;
     CGFloat targetAlpha = (hostHidden || smartHidden) ? 0.0 : (logicalAlpha < 0.01 && !leftStack.isHidden ? 1.0 : MIN(1.0, MAX(0.0, logicalAlpha)));
@@ -1089,7 +1090,7 @@ static CGRect DKInsSolveAuthorCardTargetFrame(AWEPlayInteractionViewController *
 
     CGFloat scale = MAX(1.0, root.traitCollection.displayScale);
     CGFloat cardH = ceil([card preferredHeightForWidth:maxW]);
-    CGFloat bottom = floor(MAX(120.0 + cardH, targetBottom) * scale) / scale;
+    CGFloat bottom = round(MAX(120.0 + cardH, targetBottom) * scale) / scale;
     return CGRectMake(leftX, bottom - cardH, maxW, cardH);
 }
 
@@ -1103,14 +1104,16 @@ static char kDKInsAuthorLastAvatarTopKey;
 static char kDKInsAuthorLastSyncedItemKey;
 static BOOL gDKInsAuthorNotifyingProgress = NO;
 
+@interface AWEPlayInteractionViewController (DKInsAuthorModel)
+- (id)model;
+@end
+
 static NSString *DKInsAuthorItemID(AWEPlayInteractionViewController *vc) {
-    @try {
-        id model = [vc valueForKey:@"model"];
-        id value = [model respondsToSelector:@selector(itemID)] ? [model valueForKey:@"itemID"] : nil;
-        return [value isKindOfClass:NSString.class] ? value : nil;
-    } @catch (__unused NSException *exception) {
-        return nil;
-    }
+    if (!vc || ![vc respondsToSelector:@selector(model)]) return nil;
+    AWEAwemeModel *model = [vc model];
+    if (!model || ![model respondsToSelector:@selector(itemID)]) return nil;
+    NSString *value = [model itemID];
+    return [value isKindOfClass:NSString.class] ? value : nil;
 }
 
 static void DKInsLayoutAuthorView(AWEPlayInteractionViewController *vc,
@@ -1200,6 +1203,46 @@ void DKInstagramAuthorSyncLayoutForPageWithDockTop(UIViewController *page, CGFlo
     AWEPlayInteractionViewController *vc = (AWEPlayInteractionViewController *)page;
     DKInstagramAuthorView *card = objc_getAssociatedObject(vc, &kDKInsAuthorViewKey);
     if (card) DKInsLayoutAuthorViewWithDockTop(vc, card, dockTop, YES);
+}
+
+CGFloat DKInstagramAuthorSyncLiveDockTopForPage(UIViewController *page, CGFloat dockTop) {
+    if (!isfinite(dockTop) || !DKInstagramAuthorOverlayActive()
+        || ![page isKindOfClass:%c(AWEPlayInteractionViewController)]) return NAN;
+    AWEPlayInteractionViewController *vc = (AWEPlayInteractionViewController *)page;
+    if (!vc.isViewLoaded) return NAN;
+    DKInstagramAuthorView *card = objc_getAssociatedObject(vc, &kDKInsAuthorViewKey);
+    if (!card || card.superview != vc.view) return NAN;
+    CGSize cardSize = card.bounds.size;
+    CGFloat rootH = CGRectGetHeight(vc.view.bounds);
+    if (cardSize.width <= 40.0 || cardSize.height <= 10.0 || rootH <= 80.0) {
+        DKInsLayoutAuthorViewWithDockTop(vc, card, dockTop, YES);
+        return CGRectGetHeight(card.bounds) > 10.0 ? CGRectGetMinY(card.frame) : NAN;
+    }
+    CGFloat targetBottom = dockTop - 2.0 * DKProgressDockGap - 3.0;
+    if (DKInstagramShowsRelatedBar()) {
+        UIView *bottomStack = DKInsAuthorBottomStack(vc);
+        if (bottomStack && DKInsStackHasVisibleContent(bottomStack)) {
+            CGFloat relatedTop = CGRectGetMinY(DKAdjustLayoutFrame(bottomStack)) + DKAdjustDockTranslation(bottomStack);
+            if (relatedTop > rootH * 0.4) {
+                targetBottom = MIN(targetBottom, relatedTop - DKProgressDockGap);
+            }
+        }
+    }
+    if (!(targetBottom > rootH * 0.35 && targetBottom <= rootH + 110.0)) return NAN;
+    // 120Hz 连续运动帧保持浮点亚像素平滑中心，不执行 @3x 像素阶梯量化、不触发 preferredHeightForWidth: 文字重测，
+    // 并直接返回同一帧的连续浮点头像顶边供右侧栏「=」1:1 零误差同步跟随。
+    CGFloat clampedBottom = MAX(120.0 + cardSize.height, targetBottom);
+    CGFloat liveAvatarTop = clampedBottom - cardSize.height;
+    CGFloat targetCenterY = clampedBottom - cardSize.height * 0.5;
+    if (fabs(card.center.y - targetCenterY) > 0.0005) {
+        [card.layer removeAnimationForKey:@"position"];
+        card.center = CGPointMake(card.center.x, targetCenterY);
+    }
+    objc_setAssociatedObject(card, &kDKInsAuthorProgressAnchorKey,
+                             [NSValue valueWithCGPoint:CGPointMake(rootH, clampedBottom)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(card, &kDKInsAuthorLastAvatarTopKey,
+                             @(liveAvatarTop), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return liveAvatarTop;
 }
 
 static void DKInsPopulateAuthorView(AWEPlayInteractionViewController *vc, DKInstagramAuthorView *card) {
@@ -1429,6 +1472,7 @@ static void DKInsPreMaskStacksBeforeHostUpdate(AWEPlayInteractionViewController 
 %hook AWEPlayInteractionViewController
 
 - (void)setModel:(id)model {
+    objc_setAssociatedObject(self, &kDKInsHostTempHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     DKInsPreMaskStacksBeforeHostUpdate(self);
     %orig;
     DKInsSyncAuthorOverlay(self, YES);
@@ -1452,6 +1496,23 @@ static void DKInsPreMaskStacksBeforeHostUpdate(AWEPlayInteractionViewController 
 
 - (void)viewDidLayoutSubviews {
     %orig;
+    if (!self.isViewLoaded) return;
+    UIView *root = self.view;
+    if (DKInstagramAuthorOverlayActive()) {
+        DKInstagramAuthorView *card = objc_getAssociatedObject(self, &kDKInsAuthorViewKey);
+        NSValue *prevSizeVal = objc_getAssociatedObject(self, &kDKInsLastLaidOutRootSizeKey);
+        NSString *curID = DKInsAuthorItemID(self);
+        NSString *syncedID = card ? objc_getAssociatedObject(card, &kDKInsAuthorLastSyncedItemKey) : nil;
+        if (card && card.superview == root && card.hasAvatarImage
+            && prevSizeVal && CGSizeEqualToSize(prevSizeVal.CGSizeValue, root.bounds.size)
+            && curID.length > 0 && [curID isEqualToString:syncedID]) {
+            if (root.subviews.lastObject != card) [root bringSubviewToFront:card];
+            DKInsLayoutAuthorView(self, card);
+            return;
+        }
+        objc_setAssociatedObject(self, &kDKInsLastLaidOutRootSizeKey,
+                                 [NSValue valueWithCGSize:root.bounds.size], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     DKInsSyncAuthorOverlay(self, NO);
 }
 
@@ -1475,17 +1536,11 @@ static void DKInsPreMaskStacksBeforeHostUpdate(AWEPlayInteractionViewController 
 %group DKInsCommentDismissHook
 %hook AWEPlayInteractionViewController
 - (void)commentVCDidDismiss {
-    DKInsSyncAuthorOverlay(self, NO);
+    objc_setAssociatedObject(self, &kDKInsHostTempHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    DKInsPreMaskStacksBeforeHostUpdate(self);
     %orig;
     DKInsSyncAuthorOverlay(self, NO);
     DKProgressOffsetRequestPageResync(self);
-    DKProgressOffsetRequestDockResync();
-    __weak AWEPlayInteractionViewController *weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        AWEPlayInteractionViewController *sVC = weakSelf;
-        if (sVC) DKProgressOffsetRequestPageResync(sVC);
-        DKProgressOffsetRequestDockResync();
-    });
     for (UIViewController *cvc in [gInsActiveCommentVCs.allObjects copy]) {
         if (!cvc.isViewLoaded || !cvc.view.window) {
             DKInsDetachCommentCaptionHeader(cvc);
@@ -1517,8 +1572,18 @@ static void DKInsPreMaskStacksBeforeHostUpdate(AWEPlayInteractionViewController 
 %group DKInsAnimateLeftBottomHook
 %hook AWEPlayInteractionViewController
 - (void)animateLeftBottomByXOffset:(double)x yOffset:(double)y alpha:(double)alpha {
+    BOOL tempDisplaced = (alpha < 0.99 || fabs(x) > 0.5 || fabs(y) > 0.5);
+    objc_setAssociatedObject(self, &kDKInsHostTempHiddenKey,
+                             tempDisplaced ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     %orig;
-    DKInsSyncAuthorOverlay(self, NO);
+    if (self.isViewLoaded) {
+        DKInstagramAuthorView *card = objc_getAssociatedObject(self, &kDKInsAuthorViewKey);
+        if (card) {
+            DKInsSyncCardHostVisibility(self, card, DKInsAuthorLeftStack(self));
+        } else {
+            DKInsSyncAuthorOverlay(self, NO);
+        }
+    }
 }
 %end
 %end

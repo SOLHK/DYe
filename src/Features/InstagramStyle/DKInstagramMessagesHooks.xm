@@ -1151,7 +1151,7 @@ static char kDKInsMsgAppliedRowBgKey;
 static char kDKInsMsgRowStyledKey;
 
 static void DKInsMsgSyncRowBackground(UITableViewCell *cell, BOOL active, BOOL dark) {
-    DKInsSyncNativeSystemTheme(cell, active);
+    DKInsSyncNativeSystemThemeWithOptions(cell, active, NO);
     if (!active && !objc_getAssociatedObject(cell, &kDKInsMsgRowStyledKey)) return;
     UIView *content = cell.contentView;
     NSMutableArray<UIView *> *surfaces = [NSMutableArray arrayWithObjects:cell, content, nil];
@@ -1325,10 +1325,23 @@ void DKInstagramMessagesRefreshAppearance(void) {
 
 - (void)awe_themeReload {
     %orig;
-    if (!self.viewIfLoaded.window || !DKInstagramMessagesUIActive()) return;
-    DKInstagramMessagesRefreshAppearance();
-    [self setNeedsStatusBarAppearanceUpdate];
-    DKInstagramDockRefresh();
+    if (DKInsIsNativeSystemThemeSyncing() || !self.viewIfLoaded.window || !DKInstagramMessagesUIActive()) return;
+    static BOOL sDKInsMsgThemePending = NO;
+    if (sDKInsMsgThemePending) return;
+    sDKInsMsgThemePending = YES;
+    __weak AWEIMMessageTabRootViewController *weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        sDKInsMsgThemePending = NO;
+        if (!DKInstagramMessagesUIActive()) return;
+        [UIView performWithoutAnimation:^{
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            DKInstagramMessagesRefreshAppearance();
+            [weakSelf setNeedsStatusBarAppearanceUpdate];
+            DKInstagramDockRefresh();
+            [CATransaction commit];
+        }];
+    });
 }
 
 

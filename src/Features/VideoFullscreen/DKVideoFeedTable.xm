@@ -194,10 +194,27 @@ NSNumber *DKVideoFeedTableOriginalHeight(UIView *table) {
     return original;
 }
 
+static CGFloat DKFeedEffectiveBottomBarHeight(UITableView *table);
+
 static CGFloat DKFeedOriginalHeight(UIView *view) {
     UIView *table = DKFeedTableForView(view);
     if (!DKVideoFeedTableImmersionActive(table)) return 0.0;
-    return DKVideoFeedTableOriginalHeight(table).doubleValue;
+    NSNumber *latched = DKVideoFeedTableOriginalHeight(table);
+    if (latched && latched.doubleValue > 80.0) return latched.doubleValue;
+    // 冷启动防重叠：刚打开抖音时首批预加载视频 Cell 的 HUD 可能在 AWEFeedNodeTableView 完成首次
+    // 873->956pt 撑高写入前即走完 setModel:/viewWillLayoutSubviews；若此时直接返回 0 会导致前几个视频
+    // HUD 保持 956pt 未钉位高度（文案压在底栏后方、玩同款唱片落在 y≈925pt）。按宿主窗口与底栏高度确定性反推原高！
+    if ([table isKindOfClass:UITableView.class]) {
+        UIView *host = table.superview ?: table.window;
+        CGFloat fullH = CGRectGetHeight(host ? host.bounds : table.bounds);
+        if (fullH > 320.0 && CGRectGetWidth(table.bounds) < fullH) {
+            CGFloat barH = DKFeedEffectiveBottomBarHeight((UITableView *)table);
+            if (barH >= 48.0 && barH < fullH * 0.35) {
+                return fullH - barH;
+            }
+        }
+    }
+    return 0.0;
 }
 
 static CGFloat DKFeedEffectiveBottomBarHeight(UITableView *table) {
@@ -570,8 +587,11 @@ static void DKRefreshFeedTable(UITableView *table) {
         }
         [table.superview setNeedsLayout];
     }];
-    if (active) objc_setAssociatedObject(table, &kDKFeedReflowHeightKey,
-        @(CGRectGetHeight(target)), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (active) {
+        objc_setAssociatedObject(table, &kDKFeedReflowHeightKey,
+            @(CGRectGetHeight(target)), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKProgressOffsetRequestDockResync();
+    }
 }
 
 void DKVideoFeedTableRefresh(void) {

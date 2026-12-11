@@ -192,6 +192,12 @@ static NSString *gSignature = nil;
 static __weak AWENormalModeTabBar *gDouyinBar = nil;
 // 原生业务覆盖层接管底栏时，两块自建玻璃一起让位，不改原生按钮或覆盖层的状态。
 static BOOL gNativeCoverActive = NO;
+static UIView *gGlassTransitionSnapshotView = nil;
+static BOOL gGlassTransitionFallbackActive = NO;
+static BOOL gGlassSavedHostHiddenBeforeFallback = NO;
+static BOOL gGlassSavedPlusHiddenBeforeFallback = YES;
+static BOOL gGlassSavedSiriHiddenBeforeFallback = YES;
+static BOOL gGlassCapturingSnapshot = NO;
 static void DKGlassStopSiriaiBreath(void);
 static void DKGlassApplyFeedMotionExact(CGFloat progress, BOOL exact);
 static void DKGlassApplyFeedMotion(CGFloat progress);
@@ -265,6 +271,8 @@ CGFloat DKGlassTabBarCurrentMacroDockTopInWindow(UIWindow *window) {
     }
     return CGRectGetMinY([gDouyinBar convertRect:DKGlassFeedLayoutOutline() toView:window]);
 }
+
+static CGFloat DKGlassSizeFactor(NSString *key);
 
 static void DKGlassClearPublishedDock(void) {
     if (gPublishedDockWindow) DKFeedTopChromeApplyDockPose(gPublishedDockWindow, nil, 0.0, 0.0);
@@ -1734,6 +1742,42 @@ static const DKGlassMetrics kDKGlassFallbackMetrics = {
     kDKTabButtonFallbackWidth, kDKTabButtonFallbackPad, kDKPlatterFallbackHeight, 0.0, kDKPlatterFallbackInset
 };
 static DKGlassMetrics gMetrics = kDKGlassFallbackMetrics;
+
+CGFloat DKGlassTabBarFallbackMacroDockTopInWindow(UIWindow *window) {
+    if (!window) return NAN;
+    if (DKInstagramBottomDockActive()) {
+        return DKInstagramDockFallbackMacroTopInWindow(window);
+    }
+    if (!DKGlassTabBarActive() || gNativeCoverActive) return NAN;
+    if (gDouyinBar && DKSmartCleanChromeIsHidden(gDouyinBar)) return NAN;
+    if (DKTabBarCollapseCurrentSide() == gHostSide
+        && (DKTabBarCollapseUsesFeedMotion(gHostSide) || !gCollapsed)
+        && gDouyinBar && gDouyinBar.window == window
+        && gBar && gBar.window == window
+        && gCapsuleBar == gDouyinBar && !CGRectIsEmpty(gCapsuleFrame)) {
+        return CGRectGetMinY([gDouyinBar convertRect:DKGlassFeedLayoutOutline() toView:window]);
+    }
+    // 冷启动确定性几何回退：无后台刚打开抖音首帧，首批视频 Cell 入屏排版可能早于 AWENormalModeTabBar 首次
+    // layoutSubviews（此时 gBar 或 gCapsuleFrame 尚未生成）。直接按窗口/底栏几何与用户胶囊高度设置推导展开态顶边，
+    // 确保冷启动第 1~3 条视频首帧即精确避让底栏，绝不发生文案与玩同款唱片压进底栏！
+    CGFloat winW = CGRectGetWidth(window.bounds), winH = CGRectGetHeight(window.bounds);
+    if (winW <= 0.0 || winH <= 200.0 || winW >= winH) return NAN;
+    CGFloat barMinY = NAN;
+    if (gDouyinBar && gDouyinBar.window == window && CGRectGetHeight(gDouyinBar.bounds) >= 48.0) {
+        barMinY = CGRectGetMinY([gDouyinBar convertRect:gDouyinBar.bounds toView:window]);
+    }
+    if (!isfinite(barMinY) || barMinY <= 80.0 || barMinY >= winH) {
+        CGFloat safeBottom = window.safeAreaInsets.bottom;
+        if (safeBottom <= 0.0 && winH >= 800.0) safeBottom = 34.0;
+        barMinY = winH - (49.0 + safeBottom);
+    }
+    CGFloat capsuleScaleY = DKGlassSizeFactor(DKKeyGlassTabBarCapsuleHeight) * DKDockScaleFactor() * DKDockHeightFactor();
+    CGFloat baseBottomInBar = gMetrics.top + (gMetrics.height > 10.0 ? gMetrics.height : kDKPlatterFallbackHeight);
+    CGFloat capH = (gMetrics.height > 10.0 ? gMetrics.height : kDKPlatterFallbackHeight) * capsuleScaleY;
+    return barMinY + (baseBottomInBar - capH);
+}
+
+
 // 量这些值时抖音底栏的宽度；宽度变了全部作废，重新量。
 static CGFloat gMetricsBarWidth = 0.0;
 // 最近一次布局的读数，只给探针看。
@@ -2284,17 +2328,18 @@ static void DKGlassDeformMaterial(CGRect capsule, CGFloat sx, CGFloat sy) {
     // 此处严格保留纯 2D 仿射缩放与位移（m14=0, m12=0, m21=0）并加亚像素死区，走硬件 2D 合成快路径满帧 120Hz。
     CATransform3D nativeGlass = CATransform3DIdentity;
     DKDockGlassWarp warp = DKDockGlassProject(f, w, h, yScale);
-    double sx2D = 1.0 + (warp.scaleX - 1.0) * 0.65;
-    double sy2D = warp.scaleY;
-    double tx2D = warp.offsetX * 0.40;
-    double ty2D = warp.offsetY;
-    BOOL nearIdentity = (fabs(sx2D - 1.0) < 0.0014 && fabs(sy2D - 1.0) < 0.0014
-                         && fabs(tx2D) < 0.08 && fabs(ty2D) < 0.08);
-    if (!nearIdentity) {
-        nativeGlass.m11 = (CGFloat)round(sx2D * 1000.0) / 1000.0;
-        nativeGlass.m22 = (CGFloat)round(sy2D * 1000.0) / 1000.0;
-        nativeGlass.m41 = (CGFloat)round(tx2D * 20.0) / 20.0;
-        nativeGlass.m42 = (CGFloat)round(ty2D * 20.0) / 20.0;
+    double dSx = (warp.scaleX - 1.0) * 0.90;
+    double dSy = (warp.scaleY - 1.0) * 1.18;
+    double tx2D = warp.offsetX * 0.62;
+    double ty2D = warp.offsetY * 1.12;
+    double warpMag = fmax(fmax(fabs(dSx), fabs(dSy)) / 0.0010,
+                          fmax(fabs(tx2D), fabs(ty2D)) / 0.038);
+    if (warpMag > 0.12) {
+        double ramp = DKSiriaiSmoothstep(0.12, 1.0, fmin(1.0, warpMag));
+        nativeGlass.m11 = (CGFloat)(1.0 + dSx * ramp);
+        nativeGlass.m22 = (CGFloat)(1.0 + dSy * ramp);
+        nativeGlass.m41 = (CGFloat)(tx2D * ramp);
+        nativeGlass.m42 = (CGFloat)(ty2D * ramp);
     }
     DKGlassSetMaterialTransform(&gDockShellPose, gPlatter.layer, nativeGlass);
     if (gDockEdgeShadow && !gDockEdgeShadow.hidden) {
@@ -2303,9 +2348,9 @@ static void DKGlassDeformMaterial(CGRect capsule, CGFloat sx, CGFloat sy) {
         }
     }
     UIView *lens = gDockSelection;
-    CGFloat clearanceY = lens ? MAX(0.0, 0.5 * (CGRectGetHeight(gPlatter.bounds) - CGRectGetHeight(lens.bounds)) - 0.5) : 2.5;
-    CGFloat lagY = MAX(-clearanceY, MIN(clearanceY, visible * (CGFloat)f.pillLagY / yScale));
-    CGFloat lagX = MAX(-4.0, MIN(4.0, visible * (CGFloat)f.pillLagX / xScale));
+    CGFloat clearanceY = lens ? MAX(0.0, 0.5 * (CGRectGetHeight(gPlatter.bounds) - CGRectGetHeight(lens.bounds)) - 0.35) : 3.2;
+    CGFloat lagY = MAX(-clearanceY, MIN(clearanceY, visible * (CGFloat)(f.pillLagY * 1.24) / yScale));
+    CGFloat lagX = MAX(-4.6, MIN(4.6, visible * (CGFloat)(f.pillLagX * 1.16) / xScale));
     DKGlassSetMaterialTransform(&gDockLensPose, gDockLensCarrier, CATransform3DMakeTranslation(lagX, lagY, 0.0));
 }
 
@@ -2317,8 +2362,8 @@ static void DKGlassApplyFeedFrame(CGRect capsule, CGFloat sx, CGFloat sy,
     CGFloat shiftX = (CGFloat)gDockMotion.frame.shellX * glassFraction;
     capsule.origin.x += shiftX;
     capsule.origin.y += shiftY;
-    cameraCenter.x += shiftX * 0.78;
-    cameraCenter.y += shiftY * 0.72;
+    cameraCenter.x += shiftX * 0.84;
+    cameraCenter.y += shiftY * 0.86;
     CGPoint pivot = CGPointMake(CGRectGetMidX(gFeedCapsuleAtRest), CGRectGetMidY(gFeedCapsuleAtRest));
     CGPoint center = CGPointMake(CGRectGetMidX(capsule) + (gFeedHostAtRest.x - pivot.x) * sx,
                                  CGRectGetMidY(capsule) + (gFeedHostAtRest.y - pivot.y) * sy);
@@ -2677,22 +2722,25 @@ static void DKGlassPublishDockTop(BOOL exact) {
     gPublishedDockWindow = window;
     static CGFloat sLastTopChromeProgress = -10.0;
     static CGFloat sLastTopChromeShellY = -1000.0;
-    if (exact || windowChanged || fabs(gFeedProgress - sLastTopChromeProgress) >= 0.004
-        || fabs((CGFloat)gDockMotion.frame.shellY - sLastTopChromeShellY) >= 0.12) {
+    if (exact || windowChanged || fabs(gFeedProgress - sLastTopChromeProgress) >= 0.0005
+        || fabs((CGFloat)gDockMotion.frame.shellY - sLastTopChromeShellY) >= 0.015) {
         sLastTopChromeProgress = gFeedProgress;
         sLastTopChromeShellY = (CGFloat)gDockMotion.frame.shellY;
         DKFeedTopChromeApplyDockPose(window, gDouyinBar, gFeedProgress, gDockMotion.frame.shellY);
     }
     CGFloat top = CGRectGetMinY([gDouyinBar convertRect:DKGlassFeedLayoutOutline() toView:window]);
-    // 运动过程中以 0.33pt（表格高速滚动叠加时放宽至 0.55pt）合并跨视图进度条/文案布局广播，静止帧保持 1e-4 精确对齐。
-    BOOL pagingBusy = DKTabBarCollapseHasActiveFeedPan() || (gPagingFeedTable && (gPagingFeedTable.dragging || gPagingFeedTable.decelerating));
-    CGFloat stepQuantum = pagingBusy ? 0.55 : 0.33;
+    // 120Hz 亚像素连续联动：运动帧以 0.015pt 粒度走 O(1) 纯浮点平移快路径，消除 0.55pt/0.33pt 阶梯跳变，静止帧精确对齐。
+    const CGFloat stepQuantum = 0.015;
     BOOL sameTop = exact ? (fabs(top - gPublishedDockTop) < 1e-4) : (fabs(top - gPublishedDockTop) < stepQuantum);
     BOOL publish = !sameTop || (exact && !gPublishedDockExact);
     gPublishedDockExact = exact;
     if (!publish) return;
     gPublishedDockTop = top;
-    DKProgressOffsetRefreshDock();
+    if (exact) {
+        DKProgressOffsetRefreshDock();
+    } else {
+        DKProgressOffsetFollowLiveDockTop(window, top, NO);
+    }
     DKVideoPageChromeRefreshLiveDock();
 }
 
@@ -2788,10 +2836,17 @@ static void DKGlassApplyFeedMotionExact(CGFloat progress, BOOL exact) {
     CGFloat bottomLimit = gDouyinBar ? (CGRectGetMaxY(gDouyinBar.bounds) - y) : (height + 16.0);
     BOOL lightPage = gSiriaiFillLight || (gInkStyle == UIUserInterfaceStyleLight);
     BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled() || !gCachedPhysicsEnabled;
+    double anchorP = isfinite(gDockMotion.grabProgress)
+        ? DKDockLimit(gDockMotion.grabProgress, 0.0, 1.0)
+        : (gFeedCompact ? 1.0 : 0.0);
+    BOOL tableScrolling = gPagingFeedTable && (gPagingFeedTable.isDragging || gPagingFeedTable.isDecelerating);
+    double hudGeometry = exact ? geometry
+        : DKTikTokResolveCalmHUDProgress(geometry, anchorP, gDockMotion.macroGoal,
+                                         gDockMotion.held, tableScrolling ? 1 : 0);
     DKTikTokLiquidOptics layoutOptics = {0};
     DKTikTokDockGeometry layoutShape = DKTikTokDockShapeLiquid(
         width, height, gFeedCompactCapsuleWidth, camera, gap, gFeedBaseScaleY, bottomLimit,
-        geometry, 0.0, 0.0, gDockMotion.frame.directionBlend,
+        hudGeometry, 0.0, 0.0, gDockMotion.frame.directionBlend,
         lightPage ? 1 : 0, 1, &layoutOptics);
     if (layoutShape.capsuleWidth > 0.0 && layoutShape.capsuleHeight > 0.0) {
         gLayoutCapsuleFrame = CGRectMake(x + layoutShape.capsuleCenterX - layoutShape.capsuleWidth * 0.5,
@@ -2806,40 +2861,29 @@ static void DKGlassApplyFeedMotionExact(CGFloat progress, BOOL exact) {
         }
     }
 
-    // 与 SiriAI / INS Dock 对齐：在宏收缩/展开中段（0.03..0.24）通过 C1 microHandoff 平滑收束微拉伸叠加，
-    // 消除快速上下连滑时宏观缩放与微交互张力互顶造成的果冻抽搐，两端静息与落位瞬间完整释放 Q 弹液态质感。
-    double edgeDist = fmin(geometry, 1.0 - geometry);
-    double microHandoff = 1.0 - DKSiriaiSmoothstep(0.03, 0.24, edgeDist);
-    DKTikTokLiquidOptics optics = {0};
+    // 底栏本体全量液态物理引擎（解耦静止 HUD 文案/头像）：
+    // · 将 liveMicro 直接送入 DKTikTokDockShapeLiquid，完整激活 optics.liftY 纵向悬浮上浮(-4.75pt)/下压缓冲(+2.41pt)、
+    //   体积守恒纵伸横敛/纵压横展以及快速滑动时的流体动量脉冲，使「上微提、下微拉、快速滑动」真正体现为底栏本身的鲜明 Q 弹物理反馈！
+    double travelFromGrab = fabs(geometry - anchorP);
+    double arrivalCalm = gDockMotion.held ? 1.0
+        : DKSiriaiSmoothstep(0.0, 0.14, fabs(gDockMotion.macroGoal - geometry));
+    double liveMicro = reduceMotion ? 0.0
+        : DKTikTokResolveBodyMicroDrive(gDockMotion.frame.strain,
+                                        gDockMotion.frame.velocity,
+                                        gDockMotion.frame.fingerVelocity,
+                                        travelFromGrab,
+                                        gDockMotion.held);
     double liveTension = reduceMotion ? 0.0
-        : DKDockLimit((gDockMotion.frame.velocity * 0.11 + gDockMotion.frame.strain * 0.42) * (0.35 + 0.65 * microHandoff), -1.0, 1.0);
-    double liveMicro = reduceMotion ? 0.0 : DKDockLimit(gDockMotion.frame.strain * 0.78 * microHandoff, -1.0, 1.0);
+        : DKDockLimit((gDockMotion.frame.velocity * 0.14 + gDockMotion.frame.strain * 0.52)
+                      * (0.28 * arrivalCalm + 0.72), -1.0, 1.0);
+    DKTikTokLiquidOptics optics = {0};
     DKTikTokDockGeometry shape = DKTikTokDockShapeLiquid(
         width, height, gFeedCompactCapsuleWidth, camera, gap, gFeedBaseScaleY, bottomLimit,
-        geometry + gFeedOvertravel, liveTension, 0.0, gDockMotion.frame.directionBlend,
+        geometry + gFeedOvertravel, liveTension, liveMicro, gDockMotion.frame.directionBlend,
         lightPage ? 1 : 0, reduceMotion ? 1 : 0, &optics);
     if (shape.capsuleWidth <= 0.0 || shape.capsuleHeight <= 0.0) return;
     CGFloat iconScaleBreath = 1.0;
-    CGFloat iconFollowDelta = 0.0;
-    if (!reduceMotion && fabs(liveMicro) > 1e-4) {
-        DKTikTokLiquidOptics microOpt = DKTikTokEvaluateLiquidOptics(
-            liveMicro, liveTension, geometry,
-            gFeedBaseScaleY, lightPage ? 1 : 0, 0);
-        shape.scaleX *= microOpt.scaleX;
-        shape.scaleY *= microOpt.scaleY;
-        shape.capsuleWidth = width * shape.scaleX;
-        shape.capsuleHeight = height * shape.scaleY;
-        shape.cornerRadius = 0.5 * fmin(shape.capsuleWidth, shape.capsuleHeight);
-        if (hasCamera) {
-            shape.cameraScale *= (0.5 * microOpt.scaleX + 0.5 * microOpt.scaleY);
-            shape.cameraDiameter = camera * shape.cameraScale;
-        }
-        optics.shadowOpacity = fmax(optics.shadowOpacity, microOpt.shadowOpacity);
-        optics.shadowRadius = fmax(optics.shadowRadius, microOpt.shadowRadius);
-        optics.shadowOffsetY = fmax(optics.shadowOffsetY, microOpt.shadowOffsetY);
-        iconScaleBreath = (CGFloat)microOpt.iconScaleDelta;
-        iconFollowDelta = (CGFloat)(microOpt.iconFollowY * 0.55);
-    }
+    CGFloat iconFollowDelta = (CGFloat)(optics.iconFollowY * 0.35);
     CGRect capsule = CGRectMake(x + shape.capsuleCenterX - shape.capsuleWidth * 0.5,
                                  y + shape.capsuleCenterY - shape.capsuleHeight * 0.5,
                                  shape.capsuleWidth, shape.capsuleHeight);
@@ -3178,6 +3222,9 @@ static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, BOOL restoreNative) 
     gFeedCapsuleAtRest = CGRectZero;
     gFeedCameraAtRest = CGRectZero;
     gFeedDockItems = nil;
+    [gGlassTransitionSnapshotView removeFromSuperview];
+    gGlassTransitionSnapshotView = nil;
+    gGlassTransitionFallbackActive = NO;
     [DKGlassHostView() removeFromSuperview];
     [gPlusKey removeFromSuperview];
     gBarHost.delegate = nil;
@@ -3585,9 +3632,13 @@ static void DKGlassUpdate(AWENormalModeTabBar *douyinBar) API_AVAILABLE(ios(26.0
     UIUserInterfaceStyle pageInk = DKGlassInkStyleFor(buttons, (NSInteger)controller.selectedIndex, gGlassStyle);
     DKGlassApplyInk(DKGlassTabBarUsesMatte() ? UIUserInterfaceStyleLight : pageInk);
     DKGlassSyncItems(controller, buttons);
+    BOOL hadValidCapsuleBeforeLayout = !CGRectIsEmpty(gCapsuleFrame);
     DKGlassSyncNativeCover(douyinBar);
     DKGlassLayoutGlass(douyinBar, DKGlassReferenceCount(buttons));
     if (replacingMode && !DKTabBarCollapseUsesFeedMotion(side)) DKProgressOffsetRefreshDock();
+    if ((!hadValidCapsuleBeforeLayout || !previousBar) && !CGRectIsEmpty(gCapsuleFrame)) {
+        DKProgressOffsetRequestDockResync();
+    }
     DKGlassSetDouyinContentVisible(douyinBar, buttons, NO);
     gFeedLastBarSize = douyinBar.bounds.size;
     // 放在最后：可视化的环绕轮廓要用 DKGlassLayoutGlass 刚算完的胶囊与圆键几何。
@@ -4015,15 +4066,755 @@ UIView *DKGlassTabBarCollapsedHitView(void) {
     return (gCollapsed && !gNativeCoverActive) ? gCollapsePlatter : nil;
 }
 
+#pragma mark - 左滑转场与离屏快照无损镜像（修复原生液态玻璃底栏左滑进主页残缺/黑条）
+
+// iOS 26/27 UITabBar 悬浮胶囊（_UITabBarItemPlatterView + _UILiquidLensView）依赖 CABackdropLayer / CASDFLayer / CAPortalLayer：
+// 在抖音左滑进入作者主页的交互转场快照（awe_snapshotImageView）或跨容器重挂载期间，
+// 1. gPlatter 与右侧拍摄圆键 gPlusKey 的 UIGlassEffect 无法在离屏上下文合成而整块透明消失；
+// 2. _UILiquidLensView 的 DestOutView 仍会挖空当前选中项（如 Tab 0「首页」），而 SelectedContentView(CAPortalLayer) 失效导致「首页」被抹空只剩一圈空透镜残边（图一）。
+//
+// 解决方案：构建纯 Core Animation / UIKit 实视图镜像层 DKGlassTransitionSnapshotView，1:1 复刻当前四栏胶囊（含模糊/清透/柔性粉雾/粉雾玻璃与柔粉微光选中胶囊）、
+// 全部 4 颗栏目图标/标题/未读角标、右侧独立圆形拍摄键（含双色相机叠层）以及圆键收缩态/SiriAI 短线态：
+// · 非导航转场快照（如关闭评论区）：在单次禁动画事务内瞬时垫底截取并立即恢复，零闪烁；
+// · 左滑/右滑 hidesBottomBarWhenPushed 导航转场期间：无缝接管显示直至转场结束，彻底根除底栏残缺与黑底露出。
+
+@interface AWENormalModeTabBar (DKGlassSnapshotHooks)
+- (id)awe_snapshotImageView;
+- (id)awe_snapshotImageViewAfterScreenUpdates:(BOOL)afterUpdates;
+- (id)awe_snapshotImageAfterScreenUpdates:(BOOL)afterUpdates;
+- (id)awe_snapshotImage;
+- (id)awe_snapshotImageOptimize:(BOOL)optimize;
+@end
+
+@interface AWEFakeTabBar : UITabBar
+@property (nonatomic, weak) UITabBar *realBar;
+- (id)awe_snapshotImageView;
+@end
+
+@interface DKGlassTransitionSurfaceView : UIView
+- (void)applyMaterialWithMatte:(BOOL)matte pinkMist:(BOOL)pinkMist clearGlass:(BOOL)clearGlass lightBackdrop:(BOOL)lightBackdrop;
+@end
+
+@implementation DKGlassTransitionSurfaceView {
+    DKVideoMatteBackdropView *_matteView;
+    DKVideoPinkMistGlassView *_pinkMistView;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.userInteractionEnabled = NO;
+        self.clipsToBounds = YES;
+        self.layer.cornerCurve = kCACornerCurveContinuous;
+    }
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    if (_matteView) _matteView.frame = self.bounds;
+    if (_pinkMistView) _pinkMistView.frame = self.bounds;
+}
+
+- (void)applyMaterialWithMatte:(BOOL)matte pinkMist:(BOOL)pinkMist clearGlass:(BOOL)clearGlass lightBackdrop:(BOOL)lightBackdrop {
+    if (matte) {
+        if (!_matteView) {
+            _matteView = [[DKVideoMatteBackdropView alloc] initWithFrame:self.bounds];
+            _matteView.userInteractionEnabled = NO;
+            [self insertSubview:_matteView atIndex:0];
+        }
+        _matteView.hidden = NO;
+        _matteView.frame = self.bounds;
+        if (_pinkMistView) _pinkMistView.hidden = YES;
+        self.backgroundColor = UIColor.clearColor;
+        self.layer.borderWidth = 0.0;
+        self.layer.borderColor = nil;
+        return;
+    }
+    if (_matteView) _matteView.hidden = YES;
+
+    if (pinkMist) {
+        if (!_pinkMistView) {
+            _pinkMistView = [[DKVideoPinkMistGlassView alloc] initWithFrame:self.bounds];
+            _pinkMistView.userInteractionEnabled = NO;
+            [self insertSubview:_pinkMistView atIndex:0];
+        }
+        _pinkMistView.lightBackdrop = lightBackdrop;
+        _pinkMistView.hidden = NO;
+        _pinkMistView.frame = self.bounds;
+        self.backgroundColor = lightBackdrop
+            ? [UIColor colorWithWhite:1.0 alpha:0.56]
+            : [UIColor colorWithRed:134.0 / 255.0 green:134.0 / 255.0 blue:138.0 / 255.0 alpha:0.22];
+        self.layer.borderWidth = 0.0;
+        self.layer.borderColor = nil;
+        return;
+    }
+    if (_pinkMistView) _pinkMistView.hidden = YES;
+
+    if (clearGlass) {
+        self.backgroundColor = lightBackdrop
+            ? [UIColor colorWithWhite:1.0 alpha:0.64]
+            : [UIColor colorWithRed:134.0 / 255.0 green:134.0 / 255.0 blue:138.0 / 255.0 alpha:0.26];
+        self.layer.borderWidth = 0.5;
+        self.layer.borderColor = (lightBackdrop
+            ? [UIColor colorWithWhite:0.0 alpha:0.07]
+            : [UIColor colorWithWhite:1.0 alpha:0.13]).CGColor;
+    } else {
+        // 系统 Regular 模糊玻璃档：暗底呈深色磨砂玻璃，亮底呈浅色磨砂玻璃
+        self.backgroundColor = lightBackdrop
+            ? [UIColor colorWithWhite:1.0 alpha:0.76]
+            : [UIColor colorWithRed:112.0 / 255.0 green:112.0 / 255.0 blue:118.0 / 255.0 alpha:0.34];
+        self.layer.borderWidth = 0.5;
+        self.layer.borderColor = (lightBackdrop
+            ? [UIColor colorWithWhite:0.0 alpha:0.08]
+            : [UIColor colorWithWhite:1.0 alpha:0.15]).CGColor;
+    }
+}
+
+@end
+
+@interface DKGlassTransitionSnapshotView : UIView
+- (void)syncFromLiveTabBar:(AWENormalModeTabBar *)douyinBar;
+@end
+
+@implementation DKGlassTransitionSnapshotView {
+    DKGlassTransitionSurfaceView *_capsuleView;
+    UIView *_selectionPill;
+    DKVideoSelectedPillView *_sakuraPillView;
+    NSMutableArray<UIImageView *> *_itemIcons;
+    NSMutableArray<UILabel *> *_itemCaptions;
+    NSMutableArray<UILabel *> *_itemBadges;
+
+    DKGlassTransitionSurfaceView *_plusView;
+    UIImageView *_plusAccentView;
+    UIImageView *_plusIconView;
+
+    DKGlassTransitionSurfaceView *_collapseView;
+    UIImageView *_collapseIconView;
+    UIView *_collapseDotView;
+
+    UIView *_siriLineView;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.userInteractionEnabled = NO;
+        self.backgroundColor = UIColor.clearColor;
+        self.clipsToBounds = NO;
+
+        _capsuleView = [[DKGlassTransitionSurfaceView alloc] initWithFrame:CGRectZero];
+        [self addSubview:_capsuleView];
+
+        _selectionPill = [[UIView alloc] initWithFrame:CGRectZero];
+        _selectionPill.userInteractionEnabled = NO;
+        _selectionPill.clipsToBounds = YES;
+        _selectionPill.layer.cornerCurve = kCACornerCurveContinuous;
+        [_capsuleView addSubview:_selectionPill];
+
+        _itemIcons = [NSMutableArray arrayWithCapacity:5];
+        _itemCaptions = [NSMutableArray arrayWithCapacity:5];
+        _itemBadges = [NSMutableArray arrayWithCapacity:5];
+
+        _plusView = [[DKGlassTransitionSurfaceView alloc] initWithFrame:CGRectZero];
+        [self addSubview:_plusView];
+
+        _plusAccentView = [[UIImageView alloc] initWithFrame:CGRectZero];
+        _plusAccentView.contentMode = UIViewContentModeScaleAspectFit;
+        [_plusView addSubview:_plusAccentView];
+
+        _plusIconView = [[UIImageView alloc] initWithFrame:CGRectZero];
+        _plusIconView.contentMode = UIViewContentModeScaleAspectFit;
+        [_plusView addSubview:_plusIconView];
+
+        _collapseView = [[DKGlassTransitionSurfaceView alloc] initWithFrame:CGRectZero];
+        _collapseView.hidden = YES;
+        [self addSubview:_collapseView];
+
+        _collapseIconView = [[UIImageView alloc] initWithFrame:CGRectZero];
+        _collapseIconView.contentMode = UIViewContentModeScaleAspectFit;
+        [_collapseView addSubview:_collapseIconView];
+
+        _collapseDotView = [[UIView alloc] initWithFrame:CGRectZero];
+        _collapseDotView.hidden = YES;
+        [_collapseView addSubview:_collapseDotView];
+
+        _siriLineView = [[UIView alloc] initWithFrame:CGRectZero];
+        _siriLineView.userInteractionEnabled = NO;
+        _siriLineView.layer.cornerCurve = kCACornerCurveCircular;
+        _siriLineView.hidden = YES;
+        [self addSubview:_siriLineView];
+    }
+    return self;
+}
+
+- (void)ensureItemPoolCount:(NSUInteger)count {
+    while (_itemIcons.count < count) {
+        UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectZero];
+        iv.contentMode = UIViewContentModeScaleAspectFit;
+        [_capsuleView addSubview:iv];
+        [_itemIcons addObject:iv];
+
+        UILabel *cap = [[UILabel alloc] initWithFrame:CGRectZero];
+        cap.textAlignment = NSTextAlignmentCenter;
+        cap.adjustsFontSizeToFitWidth = YES;
+        cap.minimumScaleFactor = 0.68;
+        cap.lineBreakMode = NSLineBreakByTruncatingTail;
+        [_capsuleView addSubview:cap];
+        [_itemCaptions addObject:cap];
+
+        UILabel *badge = [[UILabel alloc] initWithFrame:CGRectZero];
+        badge.font = [UIFont monospacedDigitSystemFontOfSize:10.5 weight:UIFontWeightBold];
+        badge.textColor = UIColor.whiteColor;
+        badge.backgroundColor = [UIColor colorWithRed:254.0 / 255.0 green:44.0 / 255.0 blue:85.0 / 255.0 alpha:1.0];
+        badge.textAlignment = NSTextAlignmentCenter;
+        badge.layer.masksToBounds = YES;
+        badge.hidden = YES;
+        [_capsuleView addSubview:badge];
+        [_itemBadges addObject:badge];
+    }
+}
+
+- (void)syncFromLiveTabBar:(AWENormalModeTabBar *)douyinBar API_AVAILABLE(ios(26.0)) {
+    if (!douyinBar || !gBar) return;
+    self.frame = douyinBar.bounds;
+
+    BOOL matte = DKGlassTabBarUsesMatte();
+    BOOL pinkMist = DKGlassTabBarUsesPinkMistGlass();
+    BOOL clearGlass = DKGlassTabBarUsesClear();
+    BOOL sakura = DKGlassTabBarUsesSakuraSelected();
+    BOOL lightBackdrop = matte || (gInkStyle == UIUserInterfaceStyleLight);
+
+    // 1. SiriAI 极简短线收缩态
+    if (gHostSide == DKTabBarCollapseSideSiriai && gFeedProgress > 0.86) {
+        _capsuleView.hidden = YES;
+        _plusView.hidden = YES;
+        _collapseView.hidden = YES;
+        if (gSiriaiMinimumFill && gSiriaiMinimumFill.opacity > 0.01f && !gSiriaiHidesLine) {
+            CGRect lineFrame = gSiriaiMinimumFill.frame;
+            _siriLineView.frame = lineFrame;
+            _siriLineView.layer.cornerRadius = gSiriaiMinimumFill.cornerRadius;
+            _siriLineView.layer.backgroundColor = gSiriaiMinimumFill.backgroundColor;
+            _siriLineView.layer.borderColor = gSiriaiMinimumFill.borderColor;
+            _siriLineView.layer.borderWidth = gSiriaiMinimumFill.borderWidth;
+            _siriLineView.alpha = gSiriaiMinimumFill.opacity;
+            _siriLineView.hidden = NO;
+        } else {
+            _siriLineView.hidden = YES;
+        }
+        return;
+    }
+    _siriLineView.hidden = YES;
+
+    // 2. 系统单圆键收缩态（左/中/右圆键收缩）
+    if (gCollapsed && gCollapsePlatter) {
+        _capsuleView.hidden = YES;
+        _plusView.hidden = YES;
+        CGRect colRect = [gCollapsePlatter convertRect:gCollapsePlatter.bounds toView:douyinBar];
+        _collapseView.frame = colRect;
+        _collapseView.layer.cornerRadius = 0.5 * MIN(CGRectGetWidth(colRect), CGRectGetHeight(colRect));
+        [_collapseView applyMaterialWithMatte:matte pinkMist:pinkMist clearGlass:clearGlass lightBackdrop:lightBackdrop];
+        UIImage *selImg = gBar.selectedItem.selectedImage ?: gBar.selectedItem.image;
+        _collapseIconView.image = selImg;
+        CGSize imgSz = selImg ? selImg.size : CGSizeMake(26.0, 26.0);
+        _collapseIconView.frame = CGRectMake((CGRectGetWidth(colRect) - imgSz.width) * 0.5,
+                                             (CGRectGetHeight(colRect) - imgSz.height) * 0.5,
+                                             imgSz.width, imgSz.height);
+        if (gCollapseDot && !gCollapseDot.isHidden && gCollapseDot.superview) {
+            CGRect dotRect = [gCollapseDot convertRect:gCollapseDot.bounds toView:gCollapsePlatter];
+            _collapseDotView.frame = dotRect;
+            _collapseDotView.layer.cornerRadius = 0.5 * CGRectGetHeight(dotRect);
+            _collapseDotView.backgroundColor = gCollapseDot.backgroundColor;
+            _collapseDotView.hidden = NO;
+        } else {
+            _collapseDotView.hidden = YES;
+        }
+        _collapseView.hidden = NO;
+        return;
+    }
+    _collapseView.hidden = YES;
+
+    // 3. 标准展开态 / TikTok 紧凑胶囊态 / SiriAI 过渡胶囊态
+    CGRect capRect = CGRectZero;
+    if (DKTabBarCollapseUsesFeedMotion(gHostSide) && !CGRectIsEmpty(gCapsuleFrame)) {
+        capRect = gCapsuleFrame;
+    } else if (gPlatter && gPlatter.superview) {
+        capRect = [gPlatter convertRect:gPlatter.bounds toView:douyinBar];
+    } else if (!CGRectIsEmpty(gCapsuleFrame)) {
+        capRect = gCapsuleFrame;
+    }
+    if (CGRectIsEmpty(capRect) || CGRectGetWidth(capRect) <= 2.0 || CGRectGetHeight(capRect) <= 2.0) {
+        _capsuleView.hidden = YES;
+        _plusView.hidden = YES;
+        return;
+    }
+
+    _capsuleView.frame = capRect;
+    _capsuleView.layer.cornerRadius = 0.5 * MIN(CGRectGetWidth(capRect), CGRectGetHeight(capRect));
+    [_capsuleView applyMaterialWithMatte:matte pinkMist:pinkMist clearGlass:clearGlass lightBackdrop:lightBackdrop];
+    _capsuleView.alpha = (gPlatter ? gPlatter.alpha : 1.0);
+    _capsuleView.hidden = NO;
+
+    NSArray<UITabBarItem *> *items = gBar.items;
+    NSUInteger count = items.count;
+    [self ensureItemPoolCount:count];
+
+    NSInteger selectedIndex = (gBar.selectedItem && count > 0) ? (NSInteger)[items indexOfObjectIdenticalTo:gBar.selectedItem] : 0;
+    if (selectedIndex < 0 || (NSUInteger)selectedIndex >= count) selectedIndex = 0;
+
+    // 3a. 选中胶囊（优先取实时透镜 gDockSelection 位置，兜底按等分槽位）
+    CGRect pillRect = CGRectZero;
+    if (gDockSelection && gDockSelection.superview && !CGRectIsEmpty(gDockSelection.bounds)) {
+        CGRect selInBar = [gDockSelection convertRect:gDockSelection.bounds toView:douyinBar];
+        pillRect = CGRectOffset(selInBar, -CGRectGetMinX(capRect), -CGRectGetMinY(capRect));
+    }
+    if (CGRectIsEmpty(pillRect) && count > 0) {
+        CGFloat pad = 4.0;
+        CGFloat innerW = MAX(10.0, CGRectGetWidth(capRect) - pad * 2.0);
+        CGFloat slotW = innerW / (CGFloat)count;
+        pillRect = CGRectMake(pad + slotW * (CGFloat)selectedIndex, 4.0, slotW, MAX(10.0, CGRectGetHeight(capRect) - 8.0));
+    }
+    _selectionPill.frame = pillRect;
+    _selectionPill.layer.cornerRadius = 0.5 * MIN(CGRectGetWidth(pillRect), CGRectGetHeight(pillRect));
+    _selectionPill.hidden = (count == 0);
+
+    if (sakura) {
+        if (!_sakuraPillView) {
+            _sakuraPillView = [[DKVideoSelectedPillView alloc] initWithFrame:_selectionPill.bounds];
+            _sakuraPillView.userInteractionEnabled = NO;
+            [_selectionPill addSubview:_sakuraPillView];
+        }
+        _sakuraPillView.lightBackdrop = lightBackdrop;
+        _sakuraPillView.translucentGlass = !matte;
+        _sakuraPillView.frame = _selectionPill.bounds;
+        _sakuraPillView.hidden = NO;
+        _selectionPill.backgroundColor = UIColor.clearColor;
+        _selectionPill.layer.borderWidth = 0.0;
+        _selectionPill.layer.borderColor = nil;
+    } else {
+        if (_sakuraPillView) _sakuraPillView.hidden = YES;
+        _selectionPill.backgroundColor = lightBackdrop
+            ? [UIColor colorWithWhite:0.0 alpha:0.08]
+            : [UIColor colorWithRed:6.0 / 255.0 green:7.0 / 255.0 blue:10.0 / 255.0 alpha:0.58];
+        _selectionPill.layer.borderWidth = 0.5;
+        _selectionPill.layer.borderColor = (lightBackdrop
+            ? [UIColor colorWithWhite:0.0 alpha:0.04]
+            : [UIColor colorWithWhite:1.0 alpha:0.05]).CGColor;
+    }
+
+    // 3b. 收集非动态模式下的实时 _UITabButton 列几何（按 X 去重排序）
+    NSMutableArray<UIView *> *uniqueButtons = nil;
+    if ((!DKTabBarCollapseUsesFeedMotion(gHostSide) || gFeedDockItems.count == 0) && gPlatter) {
+        Class btnCls = NSClassFromString(kDKTabButtonClass);
+        if (btnCls) {
+            NSMutableArray<UIView *> *rawBtns = [NSMutableArray array];
+            DKGlassCollectTabButtons(gPlatter, btnCls, rawBtns);
+            [rawBtns sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
+                CGFloat ax = [gPlatter convertPoint:a.center fromView:a.superview].x;
+                CGFloat bx = [gPlatter convertPoint:b.center fromView:b.superview].x;
+                return ax < bx ? NSOrderedAscending : (ax > bx ? NSOrderedDescending : NSOrderedSame);
+            }];
+            uniqueButtons = [NSMutableArray arrayWithCapacity:count];
+            CGFloat lastX = -CGFLOAT_MAX;
+            for (UIView *b in rawBtns) {
+                CGFloat x = [gPlatter convertPoint:b.center fromView:b.superview].x;
+                if (fabs(x - lastX) > 0.5) {
+                    [uniqueButtons addObject:b];
+                    lastX = x;
+                }
+            }
+            if (gBar.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft
+                && uniqueButtons.count > 1) {
+                NSArray<UIView *> *rev = [[uniqueButtons reverseObjectEnumerator] allObjects];
+                [uniqueButtons setArray:rev];
+            }
+        }
+    }
+
+    CGFloat pad = 4.0;
+    CGFloat slotW = count > 0 ? (MAX(10.0, CGRectGetWidth(capRect) - pad * 2.0) / (CGFloat)count) : CGRectGetWidth(capRect);
+    BOOL hideBadgeCompact = gCachedHideDotPref && DKTabBarCollapseUsesFeedMotion(gHostSide) && gFeedProgress >= 0.48;
+
+    for (NSUInteger i = 0; i < _itemIcons.count; i++) {
+        UIImageView *iconView = _itemIcons[i];
+        UILabel *capLabel = _itemCaptions[i];
+        UILabel *badgeLabel = _itemBadges[i];
+        if (i >= count) {
+            iconView.hidden = YES;
+            capLabel.hidden = YES;
+            badgeLabel.hidden = YES;
+            continue;
+        }
+
+        UITabBarItem *item = items[i];
+        BOOL isSel = ((NSInteger)i == selectedIndex);
+        UIImage *img = isSel ? (item.selectedImage ?: item.image) : (item.image ?: item.selectedImage);
+        iconView.image = img;
+
+        CGRect iconRectInCap = CGRectZero;
+        BOOL hasCaption = NO;
+
+        if (DKTabBarCollapseUsesFeedMotion(gHostSide) && gFeedDockItems.count > 0) {
+            for (DKFeedDockItemView *part in gFeedDockItems) {
+                if (part.itemIndex != i || !part.icon || !part.icon.superview) continue;
+                CGRect rBar = [part.icon convertRect:part.icon.bounds toView:douyinBar];
+                if (!CGRectIsEmpty(rBar)) {
+                    iconRectInCap = CGRectOffset(rBar, -CGRectGetMinX(capRect), -CGRectGetMinY(capRect));
+                }
+                UILabel *liveCap = part.caption;
+                if (liveCap && !liveCap.hidden && liveCap.alpha > 0.01 && liveCap.text.length > 0 && liveCap.superview) {
+                    CGRect cBar = [liveCap convertRect:liveCap.bounds toView:douyinBar];
+                    capLabel.frame = CGRectOffset(cBar, -CGRectGetMinX(capRect), -CGRectGetMinY(capRect));
+                    capLabel.text = liveCap.text;
+                    capLabel.font = liveCap.font;
+                    capLabel.textColor = liveCap.textColor;
+                    capLabel.alpha = liveCap.alpha;
+                    hasCaption = YES;
+                }
+                break;
+            }
+        } else if (i < uniqueButtons.count) {
+            UIView *liveBtn = uniqueButtons[i];
+            UIImageView *liveIcon = (UIImageView *)DKGlassFindKind(liveBtn, UIImageView.class);
+            if (liveIcon && liveIcon.superview && !CGRectIsEmpty(liveIcon.bounds)) {
+                CGRect rBar = [liveIcon convertRect:liveIcon.bounds toView:douyinBar];
+                iconRectInCap = CGRectOffset(rBar, -CGRectGetMinX(capRect), -CGRectGetMinY(capRect));
+            }
+        }
+
+        if (CGRectIsEmpty(iconRectInCap) || CGRectGetWidth(iconRectInCap) <= 1.0) {
+            CGSize sz = img ? img.size : CGSizeMake(24.0, 24.0);
+            CGFloat cx = pad + slotW * ((CGFloat)i + 0.5);
+            CGFloat cy = CGRectGetHeight(capRect) * (hasCaption ? 0.39 : 0.5);
+            iconRectInCap = CGRectMake(cx - sz.width * 0.5, cy - sz.height * 0.5, sz.width, sz.height);
+        }
+
+        iconView.frame = iconRectInCap;
+        iconView.alpha = gFeedHasLastItemState ? gFeedLastItemContentAlpha : 1.0;
+        iconView.hidden = (img == nil);
+        capLabel.hidden = !hasCaption;
+
+        NSString *badgeVal = hideBadgeCompact ? nil : item.badgeValue;
+        if (!badgeVal && !hideBadgeCompact && i < gItemButtons.count) {
+            badgeVal = DKGlassBadgeValue(gItemButtons[i]);
+        }
+        if (badgeVal != nil) {
+            CGFloat slotCenterX = pad + slotW * ((CGFloat)i + 0.5);
+            CGFloat slotCenterY = CGRectGetHeight(capRect) * 0.5;
+            if (badgeVal.length == 0) {
+                CGFloat dot = 8.0;
+                badgeLabel.text = @"";
+                badgeLabel.frame = CGRectMake(slotCenterX + 8.0, slotCenterY - 17.0, dot, dot);
+                badgeLabel.layer.cornerRadius = dot * 0.5;
+            } else {
+                badgeLabel.text = badgeVal;
+                CGSize bsz = [badgeLabel sizeThatFits:CGSizeMake(42.0, 16.0)];
+                CGFloat bh = 16.0;
+                CGFloat bw = MAX(bh, ceil(bsz.width) + 8.0);
+                badgeLabel.frame = CGRectMake(slotCenterX + 5.0, slotCenterY - 19.0, bw, bh);
+                badgeLabel.layer.cornerRadius = bh * 0.5;
+            }
+            badgeLabel.hidden = NO;
+        } else {
+            badgeLabel.hidden = YES;
+        }
+    }
+
+    // 4. 右侧独立圆形拍摄按钮
+    BOOL showPlus = gPlusKey && !gPlusKey.isHidden && gPlusKey.alpha > 0.01 && !gCollapsed;
+    CGRect plusRect = CGRectZero;
+    if (showPlus) {
+        plusRect = (DKTabBarCollapseUsesFeedMotion(gHostSide) && !CGRectIsEmpty(gFeedCameraFrame))
+            ? gFeedCameraFrame : gPlusKey.frame;
+        if (CGRectIsEmpty(plusRect) || CGRectGetWidth(plusRect) <= 2.0) showPlus = NO;
+    }
+    if (showPlus) {
+        _plusView.frame = plusRect;
+        _plusView.layer.cornerRadius = 0.5 * MIN(CGRectGetWidth(plusRect), CGRectGetHeight(plusRect));
+        [_plusView applyMaterialWithMatte:matte pinkMist:pinkMist clearGlass:clearGlass lightBackdrop:lightBackdrop];
+        _plusView.alpha = gPlusKey.alpha;
+        _plusView.hidden = NO;
+
+        CGFloat baseD = MAX(1.0, CGRectGetWidth(gPlusKey.bounds));
+        CGFloat scaleRatio = CGRectGetWidth(plusRect) / baseD;
+        CGSize iconSz = gPlusIcon ? CGSizeMake(CGRectGetWidth(gPlusIcon.bounds) * scaleRatio,
+                                               CGRectGetHeight(gPlusIcon.bounds) * scaleRatio)
+                                  : CGSizeMake(CGRectGetWidth(plusRect) * 0.52, CGRectGetHeight(plusRect) * 0.52);
+        CGRect centeredIcon = CGRectMake((CGRectGetWidth(plusRect) - iconSz.width) * 0.5,
+                                         (CGRectGetHeight(plusRect) - iconSz.height) * 0.5,
+                                         iconSz.width, iconSz.height);
+        if (gPlusAccent && !gPlusAccent.isHidden && gPlusAccent.image) {
+            _plusAccentView.image = gPlusAccent.image;
+            _plusAccentView.frame = centeredIcon;
+            _plusAccentView.hidden = NO;
+        } else {
+            _plusAccentView.hidden = YES;
+        }
+        _plusIconView.image = gPlusIcon.image;
+        _plusIconView.tintColor = gPlusIcon.tintColor;
+        _plusIconView.frame = centeredIcon;
+        _plusIconView.hidden = (gPlusIcon.image == nil);
+    } else {
+        _plusView.hidden = YES;
+    }
+}
+
+@end
+
+static BOOL DKGlassNavCoordinatorHidesBottomBar(UINavigationController *nav) {
+    if (![nav isKindOfClass:UINavigationController.class]) return NO;
+    id<UIViewControllerTransitionCoordinator> tc = nav.transitionCoordinator;
+    if (!tc) return NO;
+    UIViewController *fromVC = [tc viewControllerForKey:UITransitionContextFromViewControllerKey];
+    UIViewController *toVC = [tc viewControllerForKey:UITransitionContextToViewControllerKey];
+    return fromVC.hidesBottomBarWhenPushed || toVC.hidesBottomBarWhenPushed || nav.viewControllers.count > 1;
+}
+
+static BOOL DKGlassBarIsInNavigationTransition(AWENormalModeTabBar *bar) {
+    if (!bar || !bar.superview) return NO;
+    static Class navTransCls = Nil;
+    static Class uiTransCls = Nil;
+    static Class parallaxCls = Nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        navTransCls = NSClassFromString(@"UINavigationTransitionView");
+        uiTransCls = NSClassFromString(@"UITransitionView");
+        parallaxCls = NSClassFromString(@"_UIParallaxDimmingView");
+    });
+    UITabBarController *tbc = DKGlassControllerForView(bar);
+    UIView *tbcView = tbc.isViewLoaded ? tbc.view : nil;
+    NSUInteger depth = 0;
+    for (UIView *node = bar.superview; node && depth < 24; node = node.superview, depth++) {
+        if ((navTransCls && [node isKindOfClass:navTransCls])
+            || (uiTransCls && [node isKindOfClass:uiTransCls] && node != tbcView && (!tbcView || [node isDescendantOfView:tbcView]))
+            || (parallaxCls && [node isKindOfClass:parallaxCls])) {
+            return YES;
+        }
+        if ([node isKindOfClass:UIWindow.class]) break;
+    }
+    if (tbcView && bar.superview != tbcView && (!tbc.tabBar || ![bar isDescendantOfView:tbc.tabBar])) {
+        return YES;
+    }
+    if (bar.window) {
+        CGPoint originInWin = [bar convertPoint:CGPointZero toView:bar.window];
+        if (isfinite(originInWin.x) && fabs(originInWin.x) > 0.5) {
+            return YES;
+        }
+    }
+    UIViewController *selected = tbc.selectedViewController;
+    if ([selected isKindOfClass:UINavigationController.class]
+        && DKGlassNavCoordinatorHidesBottomBar((UINavigationController *)selected)) {
+        return YES;
+    }
+    for (UIResponder *resp = bar.nextResponder; resp; resp = resp.nextResponder) {
+        if ([resp isKindOfClass:UINavigationController.class]
+            && DKGlassNavCoordinatorHidesBottomBar((UINavigationController *)resp)) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static DKGlassTransitionSnapshotView *DKGlassEnsureTransitionSnapshotView(AWENormalModeTabBar *bar) {
+    if (!gGlassTransitionSnapshotView) {
+        gGlassTransitionSnapshotView = [[DKGlassTransitionSnapshotView alloc] initWithFrame:bar.bounds];
+    }
+    if (gGlassTransitionSnapshotView.superview != bar) {
+        [bar addSubview:gGlassTransitionSnapshotView];
+    }
+    return (DKGlassTransitionSnapshotView *)gGlassTransitionSnapshotView;
+}
+
+static void DKGlassObserveActiveTransitionCoordinator(AWENormalModeTabBar *bar);
+
+static void DKGlassSetTransitionFallbackActive(AWENormalModeTabBar *bar, BOOL active) API_AVAILABLE(ios(26.0)) {
+    if (!bar || !gBar) return;
+    UIView *host = DKGlassHostView();
+    if (active) {
+        DKGlassTransitionSnapshotView *snapView = DKGlassEnsureTransitionSnapshotView(bar);
+        if (!gGlassTransitionFallbackActive) {
+            gGlassSavedHostHiddenBeforeFallback = host ? host.isHidden : NO;
+            gGlassSavedPlusHiddenBeforeFallback = gPlusKey ? gPlusKey.isHidden : YES;
+            gGlassSavedSiriHiddenBeforeFallback = gSiriaiMinimumFill ? gSiriaiMinimumFill.isHidden : YES;
+        }
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [UIView performWithoutAnimation:^{
+            if (gGlassTransitionFallbackActive) {
+                if (host) host.hidden = gGlassSavedHostHiddenBeforeFallback;
+                if (gPlusKey) gPlusKey.hidden = gGlassSavedPlusHiddenBeforeFallback;
+            }
+            [snapView syncFromLiveTabBar:bar];
+            snapView.hidden = NO;
+            [bar bringSubviewToFront:snapView];
+            if (host) host.hidden = YES;
+            if (gPlusKey) gPlusKey.hidden = YES;
+            if (gSiriaiMinimumFill) gSiriaiMinimumFill.hidden = YES;
+        }];
+        [CATransaction commit];
+        gGlassTransitionFallbackActive = YES;
+        DKGlassObserveActiveTransitionCoordinator(bar);
+    } else if (gGlassTransitionFallbackActive) {
+        gGlassTransitionFallbackActive = NO;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [UIView performWithoutAnimation:^{
+            if (gGlassTransitionSnapshotView) gGlassTransitionSnapshotView.hidden = YES;
+            if (gSiriaiMinimumFill) gSiriaiMinimumFill.hidden = gGlassSavedSiriHiddenBeforeFallback;
+            if (!gNativeCoverActive) {
+                if (host) host.hidden = gGlassSavedHostHiddenBeforeFallback;
+                if (gPlusKey) gPlusKey.hidden = gGlassSavedPlusHiddenBeforeFallback;
+            }
+        }];
+        [CATransaction commit];
+    }
+}
+
+static void DKGlassSyncTransitionFallback(AWENormalModeTabBar *bar) API_AVAILABLE(ios(26.0)) {
+    if (!bar || bar != gDouyinBar || !gBar || !DKGlassTabBarActive() || gNativeCoverActive) {
+        if (gGlassTransitionFallbackActive && bar == gDouyinBar) {
+            DKGlassSetTransitionFallbackActive(bar, NO);
+        }
+        return;
+    }
+    BOOL want = DKGlassBarIsInNavigationTransition(bar);
+    if (want || gGlassTransitionFallbackActive) {
+        DKGlassSetTransitionFallbackActive(bar, want);
+    }
+}
+
+static void DKGlassObserveActiveTransitionCoordinator(AWENormalModeTabBar *bar) {
+    UITabBarController *tbc = DKGlassControllerForView(bar);
+    UINavigationController *nav = [tbc.selectedViewController isKindOfClass:UINavigationController.class]
+        ? (UINavigationController *)tbc.selectedViewController : nil;
+    id<UIViewControllerTransitionCoordinator> tc = nav.transitionCoordinator;
+    if (!tc) return;
+    static char kDKObservedCoordKey;
+    if (objc_getAssociatedObject(tc, &kDKObservedCoordKey)) return;
+    objc_setAssociatedObject(tc, &kDKObservedCoordKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [tc animateAlongsideTransition:nil completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> ctx) {
+        if (@available(iOS 26.0, *)) {
+            if (gDouyinBar) DKGlassSyncTransitionFallback(gDouyinBar);
+        }
+    }];
+}
+
+static id DKGlassCaptureWithSnapshotFallback(AWENormalModeTabBar *bar,
+                                             id (^captureBlock)(BOOL effectiveUpdates),
+                                             BOOL requestedUpdates) {
+    if (@available(iOS 26.0, *)) {
+        BOOL shouldWrap = NSThread.isMainThread && !gGlassCapturingSnapshot
+            && bar && bar == gDouyinBar && gBar && DKGlassTabBarActive() && !gNativeCoverActive;
+        if (!shouldWrap) {
+            return captureBlock(requestedUpdates);
+        }
+        if (gGlassTransitionFallbackActive || DKGlassBarIsInNavigationTransition(bar)) {
+            DKGlassSetTransitionFallbackActive(bar, YES);
+            [gGlassTransitionSnapshotView layoutIfNeeded];
+            gGlassCapturingSnapshot = YES;
+            @try {
+                return captureBlock(YES);
+            } @finally {
+                gGlassCapturingSnapshot = NO;
+                if (!DKGlassBarIsInNavigationTransition(bar)) DKGlassSetTransitionFallbackActive(bar, NO);
+            }
+        }
+        // 非横向导航转场快照（例如关闭半屏评论区）：单次禁动画事务内垫底截取后立即原位还原，绝不闪屏。
+        UIView *host = DKGlassHostView();
+        BOOL wasHostHidden = host ? host.isHidden : YES;
+        BOOL wasPlusHidden = gPlusKey ? gPlusKey.isHidden : YES;
+        BOOL wasSiriHidden = gSiriaiMinimumFill ? gSiriaiMinimumFill.isHidden : YES;
+        DKGlassTransitionSnapshotView *snapView = DKGlassEnsureTransitionSnapshotView(bar);
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [UIView performWithoutAnimation:^{
+            [snapView syncFromLiveTabBar:bar];
+            snapView.hidden = NO;
+            [bar bringSubviewToFront:snapView];
+            if (host) host.hidden = YES;
+            if (gPlusKey) gPlusKey.hidden = YES;
+            if (gSiriaiMinimumFill) gSiriaiMinimumFill.hidden = YES;
+        }];
+        [CATransaction commit];
+
+        gGlassCapturingSnapshot = YES;
+        @try {
+            return captureBlock(requestedUpdates);
+        } @finally {
+            gGlassCapturingSnapshot = NO;
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            [UIView performWithoutAnimation:^{
+                snapView.hidden = YES;
+                if (host) host.hidden = wasHostHidden;
+                if (gPlusKey) gPlusKey.hidden = wasPlusHidden;
+                if (gSiriaiMinimumFill) gSiriaiMinimumFill.hidden = wasSiriHidden;
+            }];
+            [CATransaction commit];
+        }
+    }
+    return captureBlock(requestedUpdates);
+}
+
 #pragma mark - Hook
 
 %group DKGlassTabBarHooks
 
 %hook AWENormalModeTabBar
 
+- (void)didMoveToSuperview {
+    %orig;
+    if (@available(iOS 26.0, *)) {
+        if (self == gDouyinBar) DKGlassSyncTransitionFallback(self);
+    }
+}
+
+- (void)setFrame:(CGRect)frame {
+    %orig;
+    if (@available(iOS 26.0, *)) {
+        if (self == gDouyinBar && gBar) DKGlassSyncTransitionFallback(self);
+    }
+}
+
+- (void)setCenter:(CGPoint)center {
+    %orig;
+    if (@available(iOS 26.0, *)) {
+        if (self == gDouyinBar && gBar) DKGlassSyncTransitionFallback(self);
+    }
+}
+
+- (void)setTransform:(CGAffineTransform)transform {
+    %orig;
+    if (@available(iOS 26.0, *)) {
+        if (self == gDouyinBar && gBar) DKGlassSyncTransitionFallback(self);
+    }
+}
+
 - (void)layoutSubviews {
     %orig;
-    if (@available(iOS 26.0, *)) DKGlassUpdate(self);
+    if (@available(iOS 26.0, *)) {
+        DKGlassUpdate(self);
+        DKGlassSyncTransitionFallback(self);
+    }
+}
+
+- (UIView *)snapshotViewAfterScreenUpdates:(BOOL)afterUpdates {
+    return (UIView *)DKGlassCaptureWithSnapshotFallback(self, ^id(BOOL effectiveUpdates) {
+        return %orig(effectiveUpdates);
+    }, afterUpdates);
+}
+
+- (UIView *)resizableSnapshotViewFromRect:(CGRect)rect afterScreenUpdates:(BOOL)afterUpdates withCapInsets:(UIEdgeInsets)capInsets {
+    return (UIView *)DKGlassCaptureWithSnapshotFallback(self, ^id(BOOL effectiveUpdates) {
+        return %orig(rect, effectiveUpdates, capInsets);
+    }, afterUpdates);
+}
+
+- (BOOL)drawViewHierarchyInRect:(CGRect)rect afterScreenUpdates:(BOOL)afterUpdates {
+    __block BOOL ok = NO;
+    DKGlassCaptureWithSnapshotFallback(self, ^id(BOOL effectiveUpdates) {
+        ok = %orig(rect, effectiveUpdates);
+        return nil;
+    }, afterUpdates);
+    return ok;
 }
 
 - (void)setHidden:(BOOL)hidden {
@@ -4042,6 +4833,22 @@ UIView *DKGlassTabBarCollapsedHitView(void) {
     }
 }
 
+%end
+
+%hook UINavigationController
+- (void)pushViewController:(UIViewController *)viewController animated:(BOOL)animated {
+    %orig;
+    if (@available(iOS 26.0, *)) {
+        if (gDouyinBar && DKGlassTabBarActive()) DKGlassSyncTransitionFallback(gDouyinBar);
+    }
+}
+- (UIViewController *)popViewControllerAnimated:(BOOL)animated {
+    UIViewController *popped = %orig;
+    if (@available(iOS 26.0, *)) {
+        if (gDouyinBar && DKGlassTabBarActive()) DKGlassSyncTransitionFallback(gDouyinBar);
+    }
+    return popped;
+}
 %end
 
 // 角标变化不一定伴随底栏重新布局（收到推送时就不会），故在抖音写入角标的两个入口上
@@ -4147,6 +4954,63 @@ UIView *DKGlassTabBarCollapsedHitView(void) {
 %end
 %end
 
+%group DKGlassAweSnapshotHooks
+%hook AWENormalModeTabBar
+
+- (id)awe_snapshotImageView {
+    return DKGlassCaptureWithSnapshotFallback(self, ^id(__unused BOOL effectiveUpdates) {
+        return %orig;
+    }, YES);
+}
+
+- (id)awe_snapshotImageViewAfterScreenUpdates:(BOOL)afterUpdates {
+    return DKGlassCaptureWithSnapshotFallback(self, ^id(BOOL effectiveUpdates) {
+        return %orig(effectiveUpdates);
+    }, afterUpdates);
+}
+
+- (id)awe_snapshotImageAfterScreenUpdates:(BOOL)afterUpdates {
+    return DKGlassCaptureWithSnapshotFallback(self, ^id(BOOL effectiveUpdates) {
+        return %orig(effectiveUpdates);
+    }, afterUpdates);
+}
+
+%end
+%end
+
+%group DKGlassAweSnapshotExtraHooks
+%hook AWENormalModeTabBar
+
+- (id)awe_snapshotImage {
+    return DKGlassCaptureWithSnapshotFallback(self, ^id(__unused BOOL effectiveUpdates) {
+        return %orig;
+    }, YES);
+}
+
+- (id)awe_snapshotImageOptimize:(BOOL)optimize {
+    return DKGlassCaptureWithSnapshotFallback(self, ^id(__unused BOOL effectiveUpdates) {
+        return %orig(optimize);
+    }, YES);
+}
+
+%end
+%end
+
+%group DKGlassFakeTabBarSnapshotHooks
+%hook AWEFakeTabBar
+
+- (id)awe_snapshotImageView {
+    UITabBar *real = [self respondsToSelector:@selector(realBar)] ? self.realBar : nil;
+    if (DKGlassTabBarActive() && real && real == (UITabBar *)gDouyinBar
+        && [real respondsToSelector:@selector(awe_snapshotImageView)]) {
+        return [(AWENormalModeTabBar *)real awe_snapshotImageView];
+    }
+    return %orig;
+}
+
+%end
+%end
+
 #pragma mark - 设置项注册
 
 %ctor {
@@ -4236,6 +5100,21 @@ UIView *DKGlassTabBarCollapsedHitView(void) {
             %init(DKGlassSelectionLayerHooks);
         }
         Class barClass = NSClassFromString(@"AWENormalModeTabBar");
+        if (barClass
+            && [barClass instancesRespondToSelector:@selector(awe_snapshotImageView)]
+            && [barClass instancesRespondToSelector:@selector(awe_snapshotImageViewAfterScreenUpdates:)]
+            && [barClass instancesRespondToSelector:@selector(awe_snapshotImageAfterScreenUpdates:)]) {
+            %init(DKGlassAweSnapshotHooks);
+        }
+        if (barClass
+            && [barClass instancesRespondToSelector:@selector(awe_snapshotImage)]
+            && [barClass instancesRespondToSelector:@selector(awe_snapshotImageOptimize:)]) {
+            %init(DKGlassAweSnapshotExtraHooks);
+        }
+        Class fakeBarClass = NSClassFromString(@"AWEFakeTabBar");
+        if (fakeBarClass && [fakeBarClass instancesRespondToSelector:@selector(awe_snapshotImageView)]) {
+            %init(DKGlassFakeTabBarSnapshotHooks);
+        }
         if (class_getInstanceMethod(barClass, NSSelectorFromString(@"isDisplayingCustomCoverView"))
             && class_getInstanceMethod(barClass, NSSelectorFromString(@"updateCustomCoverViewWithModel:"))
             && class_getInstanceMethod(barClass, NSSelectorFromString(@"p_showCustomCoverView:"))

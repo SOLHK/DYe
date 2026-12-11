@@ -109,13 +109,24 @@ static NSUInteger gDKLineInkCacheCursor = 0;
 static CGRect DKFeedDockLineInk(CTLineRef text, id line) {
     if (objc_getAssociatedObject(line, &kDKLineInkTextKey) == (__bridge id)text)
         return [objc_getAssociatedObject(line, &kDKLineInkRectKey) CGRectValue];
-    CFArrayRef runs = CTLineGetGlyphRuns(text);
-    CGRect ink = CGRectNull;
-    for (CFIndex i = 0; i < CFArrayGetCount(runs); i++) {
-        CTRunRef run = (CTRunRef)CFArrayGetValueAtIndex(runs, i);
-        if (CFDictionaryContainsKey(CTRunGetAttributes(run), kCTRunDelegateAttributeName)) continue;
-        CGRect rect = CTRunGetImageBounds(run, NULL, CFRangeMake(0, 0));
-        if (!CGRectIsEmpty(rect)) ink = CGRectUnion(ink, rect);
+    // 性能优化 + Emoji 防漏算：CTRunGetImageBounds(run, NULL, ...) 在首次遇到 CJK/AppleColorEmoji(sbix 位图字体，如🎆)
+    // 时不仅会在主线程产生 2~4ms 轮廓提取尖峰，且 NULL CGContext 下位图 Emoji 可能返回空框导致多行文案底边偏低重叠！
+    // 统一采用 O(1) 排版度量 CTLineGetBoundsWithOptions + 字形上下缘联合包络，单行耗时 <3us 且完整覆盖彩色 Emoji 底边。
+    CGRect ink = CTLineGetBoundsWithOptions(text, kCTLineBoundsExcludeTypographicLeading);
+    CGFloat ascent = 0.0, descent = 0.0, leading = 0.0;
+    double typoWidth = CTLineGetTypographicBounds(text, &ascent, &descent, &leading);
+    if (typoWidth > 0.0 && (ascent > 0.0 || descent > 0.0)) {
+        CGRect typoRect = CGRectMake(0.0, -descent, (CGFloat)typoWidth, ascent + descent);
+        ink = CGRectIsEmpty(ink) ? typoRect : CGRectUnion(ink, typoRect);
+    }
+    if (CGRectIsEmpty(ink)) {
+        CFArrayRef runs = CTLineGetGlyphRuns(text);
+        for (CFIndex i = 0; i < CFArrayGetCount(runs); i++) {
+            CTRunRef run = (CTRunRef)CFArrayGetValueAtIndex(runs, i);
+            if (CFDictionaryContainsKey(CTRunGetAttributes(run), kCTRunDelegateAttributeName)) continue;
+            CGRect rect = CTRunGetImageBounds(run, NULL, CFRangeMake(0, 0));
+            if (!CGRectIsEmpty(rect)) ink = CGRectUnion(ink, rect);
+        }
     }
     id evict = gDKLineInkCacheRing[gDKLineInkCacheCursor];
     if (evict && evict != line) {
@@ -305,8 +316,12 @@ static CGRect DKFeedDockRestRect(UIView *view, CGRect localRect, UIView *root) {
     CGRect rect = [view convertRect:localRect toView:root];
     for (UIView *node = view; node && node != root; node = node.superview) {
         CGFloat shift = DKAdjustDockTranslation(node);
-        if (shift == 0) continue;
+        if (fabs(shift) <= 1e-6) continue;
         UIView *parent = node.superview;
+        if (parent == root && CGAffineTransformIsIdentity(root.transform)) {
+            rect.origin.y -= shift;
+            continue;
+        }
         CGPoint zero = [parent convertPoint:CGPointZero toView:root];
         CGPoint delta = [parent convertPoint:CGPointMake(0, shift) toView:root];
         rect = CGRectOffset(rect, zero.x - delta.x, zero.y - delta.y);

@@ -31,6 +31,7 @@ void DKPlaybackCleanRefresh(void);
 
 /// 输出各项档位与可见元素栈的逐行状态，供调试探针使用。
 NSString *DKPlaybackCleanStatus(void);
+NSString *DKPlaybackTopicStickerStatus(void);
 
 #ifdef __cplusplus
 }

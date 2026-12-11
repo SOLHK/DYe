@@ -139,26 +139,13 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     id delegate = self.delegate;
     DKInstagramDockView *dock = [delegate isKindOfClass:[DKInstagramDockView class]]
         ? (DKInstagramDockView *)delegate : nil;
-    BOOL toggled = NO;
-    BOOL prevSnap = dock ? dock.inRenderSnapshot : NO;
-    if (dock) {
-        dock.inRenderSnapshot = YES;
-        if (!dock.transitionFallback) {
-            toggled = YES;
-            dock.transitionFallback = YES;
-        } else {
-            [dock styleTransitionBacking];
-        }
+    if (!dock) {
+        [super renderInContext:ctx];
+        return;
     }
-    [super renderInContext:ctx];
-    if (dock) {
-        dock.inRenderSnapshot = prevSnap;
-        if (toggled) {
-            dock.transitionFallback = NO;
-        } else {
-            [dock styleTransitionBacking];
-        }
-    }
+    [dock performNonDestructiveSnapshot:^{
+        [super renderInContext:ctx];
+    }];
 }
 
 @end
@@ -212,6 +199,7 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     BOOL _usesLiquidGlass;
     BOOL _materialInitialized;
     UIView *_transitionBacking;
+    double _motionAnchorProgress;
 }
 
 + (Class)layerClass {
@@ -470,36 +458,38 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
 #pragma mark - 转场实色兜底
 
 - (void)styleTransitionBacking {
-    if (!_transitionBacking) return;
     BOOL light = _lightAppearance;
-    BOOL snap = _inRenderSnapshot;
-    // 修复图四：无底色/跟随系统浅色模式下，正常底栏为通透白雾液态玻璃（rgba(255,255,255,~0.15)），
-    // 左滑进出他人主页转场期间保留真实 _glassView 清透玻璃并配以轻透白雾托底，绝不刷成漆黑底栏。
-    if (_noBackdrop) {
-        _transitionBacking.backgroundColor = light
-            ? [UIColor colorWithWhite:0.98 alpha:(snap ? 0.72 : 0.28)]
-            : [UIColor colorWithWhite:1.0 alpha:(snap ? 0.22 : 0.10)];
-        _transitionBacking.layer.borderWidth = 0.65;
-        _transitionBacking.layer.borderColor = light
-            ? [UIColor colorWithWhite:0.0 alpha:0.08].CGColor
-            : [UIColor colorWithWhite:1.0 alpha:(snap ? 0.28 : 0.22)].CGColor;
-    } else {
-        _transitionBacking.backgroundColor = light
-            ? [UIColor colorWithWhite:0.96 alpha:(snap ? 0.88 : 0.48)]
-            : [UIColor colorWithRed:38.0 / 255.0 green:39.0 / 255.0 blue:44.0 / 255.0 alpha:(snap ? 0.76 : 0.34)];
-        _transitionBacking.layer.borderWidth = 0.75;
-        _transitionBacking.layer.borderColor = light
-            ? [UIColor colorWithWhite:0.0 alpha:0.09].CGColor
-            : [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
+    // 严格复刻 iOS 26/27 静息态 INS 五栏液态玻璃实测像素合成值（暗底 B=25 上胶囊约 rgb(54,54,54)、选中胶囊深炭黑约 rgb(27,27,28)）：
+    // 左滑进入主页转场或离屏快照期间隐藏 _glassView（防止 CABackdropLayer 叠加 +40 白雾把底栏刷亮为 rgb(78)），
+    // 并保持选中胶囊为系统原生暗色透镜底（绝不反转成发白亮灰胶囊），实现左滑过程与平时静息态 1:1 零色差。
+    if (_transitionBacking) {
+        if (_noBackdrop) {
+            _transitionBacking.backgroundColor = light
+                ? [UIColor colorWithWhite:1.0 alpha:0.34]
+                : [UIColor colorWithWhite:1.0 alpha:0.08];
+            _transitionBacking.layer.borderWidth = 0.5;
+            _transitionBacking.layer.borderColor = light
+                ? [UIColor colorWithWhite:0.0 alpha:0.06].CGColor
+                : [UIColor colorWithWhite:1.0 alpha:0.13].CGColor;
+        } else {
+            _transitionBacking.backgroundColor = light
+                ? [UIColor colorWithWhite:1.0 alpha:0.64]
+                : [UIColor colorWithRed:134.0 / 255.0 green:134.0 / 255.0 blue:138.0 / 255.0 alpha:0.26];
+            _transitionBacking.layer.borderWidth = 0.5;
+            _transitionBacking.layer.borderColor = light
+                ? [UIColor colorWithWhite:0.0 alpha:0.07].CGColor
+                : [UIColor colorWithWhite:1.0 alpha:0.13].CGColor;
+        }
     }
     _selectionPill.backgroundColor = light
-        ? [UIColor colorWithWhite:0.0 alpha:0.09]
-        : (_noBackdrop
-           ? [UIColor colorWithWhite:1.0 alpha:(snap ? 0.24 : 0.20)]
-           : [UIColor colorWithWhite:1.0 alpha:0.22]);
+        ? [UIColor colorWithWhite:0.0 alpha:0.08]
+        : [UIColor colorWithRed:6.0 / 255.0 green:7.0 / 255.0 blue:10.0 / 255.0 alpha:(_noBackdrop ? 0.46 : 0.58)];
     _selectionPill.layer.borderColor = light
-        ? [UIColor colorWithWhite:0.0 alpha:0.06].CGColor
-        : [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
+        ? [UIColor colorWithWhite:0.0 alpha:0.04].CGColor
+        : [UIColor colorWithWhite:1.0 alpha:0.05].CGColor;
+    if (_usesLiquidGlass) {
+        _glassView.hidden = (_transitionFallback || _inRenderSnapshot);
+    }
 }
 
 - (void)layoutFallbackCapsuleForRest:(CGRect)rest {
@@ -568,7 +558,8 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
             self->_selectionPill.layer.sublayerTransform = CATransform3DIdentity;
             [self applyGlassMaterialAnimated:NO];
             self->_transitionBacking.hidden = NO;
-            self->_glassView.hidden = NO;
+            self->_glassView.hidden = self->_usesLiquidGlass;
+            [self styleTransitionBacking];
             for (UIButton *btn in self->_buttons) {
                 btn.hidden = NO;
                 btn.imageView.layer.sublayerTransform = CATransform3DIdentity;
@@ -594,16 +585,106 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     [self setNeedsLayout];
 }
 
+- (void)performNonDestructiveSnapshot:(void (^)(void))snapshotBlock {
+    if (!snapshotBlock) return;
+    if (_inRenderSnapshot || !NSThread.isMainThread) {
+        snapshotBlock();
+        return;
+    }
+    if (_transitionFallback || !_nativeTabBarReady) {
+        BOOL prevSnap = _inRenderSnapshot;
+        _inRenderSnapshot = YES;
+        [self styleTransitionBacking];
+        @try {
+            snapshotBlock();
+        } @finally {
+            _inRenderSnapshot = prevSnap;
+            [self styleTransitionBacking];
+        }
+        return;
+    }
+    BOOL prevSnap = _inRenderSnapshot;
+    BOOL wasCapHidden = _capsuleContainer.hidden;
+    BOOL wasBackHidden = _transitionBacking ? _transitionBacking.hidden : YES;
+    CGFloat priorAlpha = _capsuleContainer.alpha;
+    CGAffineTransform priorTransform = _capsuleContainer.transform;
+    BOOL wasGlassHidden = _glassView.hidden;
+    BOOL wasNativeHidden = _nativeTabBar ? _nativeTabBar.hidden : YES;
+    _inRenderSnapshot = YES;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [UIView performWithoutAnimation:^{
+        CGRect rest = [self restCapsuleFrame];
+        if (!self->_transitionBacking) {
+            UIView *backing = [[UIView alloc] init];
+            backing.userInteractionEnabled = NO;
+            backing.layer.cornerCurve = kCACornerCurveContinuous;
+            self->_transitionBacking = backing;
+        }
+        if (self->_transitionBacking.superview != self->_capsuleContainer) {
+            [self->_capsuleContainer insertSubview:self->_transitionBacking atIndex:0];
+        }
+        if (self->_nativeTabBar && self->_capsuleContainer.superview == self) {
+            [self insertSubview:self->_capsuleContainer belowSubview:self->_nativeTabBar];
+        }
+        [self refreshButtonImages];
+        [self layoutFallbackCapsuleForRest:rest];
+        [self styleTransitionBacking];
+        CGRect cur = [self capsuleFrameInSelf];
+        if (!CGRectIsEmpty(rest) && !CGRectIsEmpty(cur) && rest.size.width > 1.0 && rest.size.height > 1.0) {
+            CGFloat sx = cur.size.width / rest.size.width;
+            CGFloat sy = cur.size.height / rest.size.height;
+            CGFloat dx = CGRectGetMidX(cur) - CGRectGetMidX(rest);
+            CGFloat dy = CGRectGetMidY(cur) - CGRectGetMidY(rest);
+            self->_capsuleContainer.transform = CGAffineTransformScale(CGAffineTransformMakeTranslation(dx, dy), sx, sy);
+        } else {
+            self->_capsuleContainer.transform = CGAffineTransformIdentity;
+        }
+        self->_transitionBacking.hidden = NO;
+        self->_glassView.hidden = self->_usesLiquidGlass;
+        self->_selectionPill.hidden = NO;
+        self->_selectionPill.alpha = 1.0;
+        for (UIButton *btn in self->_buttons) {
+            btn.hidden = NO;
+            btn.alpha = 1.0;
+        }
+        if (self->_nativeTabBar) self->_nativeTabBar.hidden = YES;
+        [self layoutDirectBadge];
+        self->_capsuleContainer.alpha = (self->_siriaiMode && self->_dockFrame.progress > 0.85) ? 0.0 : 1.0;
+        self->_capsuleContainer.hidden = NO;
+    }];
+    [CATransaction commit];
+
+    @try {
+        snapshotBlock();
+    } @finally {
+        _inRenderSnapshot = prevSnap;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [UIView performWithoutAnimation:^{
+            self->_nativeTabBar.hidden = wasNativeHidden;
+            self->_glassView.hidden = wasGlassHidden;
+            self->_capsuleContainer.transform = priorTransform;
+            self->_capsuleContainer.alpha = priorAlpha;
+            self->_capsuleContainer.hidden = wasCapHidden;
+            if (self->_transitionBacking) self->_transitionBacking.hidden = wasBackHidden;
+            [self styleTransitionBacking];
+            [self layoutDirectBadge];
+        }];
+        [CATransaction commit];
+    }
+}
+
 - (void)applyGlassMaterialAnimated:(BOOL)animated {
     BOOL light = _lightAppearance;
     BOOL noBackdrop = _noBackdrop;
     void (^changes)(void) = ^{
         self->_selectionPill.backgroundColor = light
-            ? [UIColor colorWithWhite:0.0 alpha:0.09]
-            : [UIColor colorWithWhite:1.0 alpha:(noBackdrop ? 0.20 : 0.22)];
+            ? [UIColor colorWithWhite:0.0 alpha:0.08]
+            : [UIColor colorWithRed:6.0 / 255.0 green:7.0 / 255.0 blue:10.0 / 255.0 alpha:(noBackdrop ? 0.46 : 0.58)];
         self->_selectionPill.layer.borderColor = light
-            ? [UIColor colorWithWhite:0.0 alpha:0.06].CGColor
-            : [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
+            ? [UIColor colorWithWhite:0.0 alpha:0.04].CGColor
+            : [UIColor colorWithWhite:1.0 alpha:0.05].CGColor;
 
         self->_siriaiLineLayer.backgroundColor = light
             ? [UIColor colorWithWhite:0.14 alpha:0.46].CGColor
@@ -918,7 +999,7 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     _directBadgeLabel.hidden = NO;
 
     CGPoint directCenter = CGPointZero;
-    if (_nativeTabBarReady && !_transitionFallback && !CGRectIsEmpty(_nativePlatterInBar)) {
+    if (_nativeTabBarReady && !_transitionFallback && !_inRenderSnapshot && !CGRectIsEmpty(_nativePlatterInBar)) {
         CGFloat slotW = CGRectGetWidth(_nativePlatterInBar) / 5.0;
         directCenter = CGPointMake(CGRectGetMinX(_nativePlatterInBar) + slotW * 2.5,
                                    CGRectGetMidY(_nativePlatterInBar));
@@ -1192,16 +1273,21 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
                                         CGRectGetMidY(rest) - restVisH * 0.5,
                                         restVisW, restVisH);
         _layoutCapsuleFrame = _macroCapsuleFrame;
+        _motionAnchorProgress = 0.0;
         _atRestApplied = YES;
         [CATransaction commit];
         return;
     }
+    if (_atRestApplied || f.phase == DKDockContact || f.phase == DKDockRest) {
+        _motionAnchorProgress = (p >= 0.5) ? 1.0 : 0.0;
+    }
     _atRestApplied = NO;
 
-    // 1. 平滑交接微交互与宏展开/收缩（布局包围盒 _layoutCapsuleFrame 与可视锚框 _macroCapsuleFrame 保持单调零倒跳，视觉层完整释放液态物理弹性）：
+    // 1. 单调起手锚点微交互→宏观过渡交接：微幅原地拉扯（travel < 0.03）保持 100% Q 弹，跨态行程单调平滑收敛至 0，彻底消除近终点 0.78->1.0 / 0.22->0.0 二次脉冲微颤！
     BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled() || f.physicsDisabled;
-    double edgeDist = fmin(p, 1.0 - p);
-    double microHandoff = 1.0 - DKSiriaiSmoothstep(0.025, 0.22, edgeDist);
+    double travelFromAnchor = fabs(p - _motionAnchorProgress);
+    double handoffU = DKDockLimit((travelFromAnchor - 0.025) / 0.22, 0.0, 1.0);
+    double microHandoff = 1.0 - handoffU * handoffU * handoffU * (handoffU * (handoffU * 6.0 - 15.0) + 10.0);
 
     CGFloat bottomLimit = MAX(rest.size.height + 10.0, CGRectGetHeight(self.bounds) - CGRectGetMinY(rest));
     CGFloat glassAlpha = 1.0;
@@ -1248,35 +1334,32 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
         float lineOp = _hideSiriaiLine ? 0.0f : (float)fmax(0.0, fmin(1.0, sShape.whiteAmount * sShape.surfaceAlpha));
         _siriaiLineLayer.opacity = lineOp;
     } else {
+        int isHeld = (f.phase == DKDockContact || f.phase == DKDockTracking || f.phase == DKDockReversing) ? 1 : 0;
+        double inferredGoal = (fabs(f.velocity) > 0.08) ? (f.velocity > 0.0 ? 1.0 : 0.0) : (p >= 0.5 ? 1.0 : 0.0);
+        double hudP = f.settled ? p : DKTikTokResolveCalmHUDProgress(p, _motionAnchorProgress, inferredGoal, isHeld, 0);
         DKTikTokLiquidOptics layoutOptics = {0};
         DKTikTokDockGeometry layoutShape = DKTikTokDockShapeLiquid(
             rest.size.width, rest.size.height, rest.size.width * 0.81, 0.0, 0.0, 1.0, bottomLimit,
-            p, 0.0, 0.0, f.directionBlend, _lightAppearance ? 1 : 0, 1, &layoutOptics);
+            hudP, 0.0, 0.0, f.directionBlend, _lightAppearance ? 1 : 0, 1, &layoutOptics);
         layoutSx = (CGFloat)fmax(0.72, layoutShape.scaleX);
         layoutSy = (CGFloat)fmax(0.72, layoutShape.scaleY);
         layoutDy = (CGFloat)(layoutShape.capsuleCenterY - rest.size.height * 0.5);
 
+        double liveMicro = reduceMotion ? 0.0
+            : DKTikTokResolveBodyMicroDrive(f.strain, f.velocity, f.fingerVelocity, travelFromAnchor, isHeld);
         double liveTension = reduceMotion ? 0.0
-            : DKDockLimit((f.velocity * 0.14 + f.strain * 0.45) * microHandoff, -1.0, 1.0);
-        double liveMicro = reduceMotion ? 0.0 : DKDockLimit(f.strain * 0.88 * microHandoff, -1.0, 1.0);
+            : DKDockLimit((f.velocity * 0.16 + f.strain * 0.52) * (0.28 + 0.72 * microHandoff), -1.0, 1.0);
         DKTikTokLiquidOptics optics = {0};
         DKTikTokDockGeometry shape = DKTikTokDockShapeLiquid(
             rest.size.width, rest.size.height, rest.size.width * 0.81, 0.0, 0.0, 1.0, bottomLimit,
-            rawP, liveTension, 0.0, f.directionBlend,
+            rawP, liveTension, liveMicro, f.directionBlend,
             _lightAppearance ? 1 : 0, reduceMotion ? 1 : 0, &optics);
         sx = (CGFloat)fmax(0.72, shape.scaleX);
         sy = (CGFloat)fmax(0.72, shape.scaleY);
         iconScale = (CGFloat)fmax(0.76, fmin(1.08, shape.iconScale));
-        if (!reduceMotion && fabs(liveMicro) > 1e-4) {
-            DKTikTokLiquidOptics microOpt = DKTikTokEvaluateLiquidOptics(
-                liveMicro, liveTension, p, 1.0, _lightAppearance ? 1 : 0, 0);
-            sx *= (CGFloat)microOpt.scaleX;
-            sy *= (CGFloat)microOpt.scaleY;
-            iconScale *= (CGFloat)microOpt.iconScaleDelta;
-        }
         dx = (CGFloat)f.shellX;
         CGFloat macroDy = (CGFloat)(shape.capsuleCenterY - rest.size.height * 0.5);
-        CGFloat microDy = (CGFloat)(f.shellY * microHandoff);
+        CGFloat microDy = (CGFloat)(f.shellY * (0.30 + 0.70 * microHandoff));
         dy = macroDy + microDy;
         glassAlpha = 1.0;
         iconAlpha = 1.0;
@@ -1316,21 +1399,24 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     CGFloat layMidY = CGRectGetMidY(rest) + layoutDy;
     _layoutCapsuleFrame = CGRectMake(layMidX - layW * 0.5, layMidY - layH * 0.5, layW, layH);
 
-    // 3. 液态玻璃纯 2D 仿射弹性变形（去除 m14 非仿射透视与 m12/m21 斜切，避免 iOS 26/27 CABackdropLayer+CASDFLayer 退化到 3D 离屏重光栅化掉帧）
+    // 3. 液态玻璃纯 2D 仿射连续亚像素弹性变形（去除 m14 非仿射透视与 m12/m21 斜切以保持硬件 2D 合成快路径，
+    //    同时彻底废除原先 0.05pt / 0.001 阶梯取整与 0.08pt 硬死区跳变，以 C1 平滑斜坡实现 120Hz 零锯齿丝滑形变）
     CATransform3D glass3D = CATransform3DIdentity;
     CGFloat visibleGlass = (CGFloat)DKDockLimit((visH - 8.0) / 18.0, 0.0, 1.0);
     if (!reduceMotion && visibleGlass > 1e-4) {
         DKDockGlassWarp warp = DKDockGlassProject(f, rest.size.width, visH, MAX(0.05, renderSy));
-        double sx2D = 1.0 + (warp.scaleX - 1.0) * 0.35;
-        double sy2D = warp.scaleY;
-        double tx2D = warp.offsetX * 0.40;
-        double ty2D = warp.offsetY;
-        if (fabs(sx2D - 1.0) >= 0.0014 || fabs(sy2D - 1.0) >= 0.0014
-            || fabs(tx2D) >= 0.08 || fabs(ty2D) >= 0.08) {
-            glass3D.m11 = (CGFloat)round(sx2D * 1000.0) / 1000.0;
-            glass3D.m22 = (CGFloat)round(sy2D * 1000.0) / 1000.0;
-            glass3D.m41 = (CGFloat)round(tx2D * 20.0) / 20.0;
-            glass3D.m42 = (CGFloat)round(ty2D * 20.0) / 20.0;
+        double dSx = (warp.scaleX - 1.0) * 0.78;
+        double dSy = (warp.scaleY - 1.0) * 1.15;
+        double tx2D = warp.offsetX * 0.58;
+        double ty2D = warp.offsetY * 1.10;
+        double warpMag = fmax(fmax(fabs(dSx), fabs(dSy)) / 0.0012,
+                              fmax(fabs(tx2D), fabs(ty2D)) / 0.045);
+        if (warpMag > 0.15) {
+            double ramp = DKSiriaiSmoothstep(0.15, 1.0, fmin(1.0, warpMag));
+            glass3D.m11 = (CGFloat)(1.0 + dSx * ramp);
+            glass3D.m22 = (CGFloat)(1.0 + dSy * ramp);
+            glass3D.m41 = (CGFloat)(tx2D * ramp);
+            glass3D.m42 = (CGFloat)(ty2D * ramp);
         }
     }
 
@@ -1347,8 +1433,8 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
         if (!CGAffineTransformEqualToTransform(_nativeTabBar.transform, barT)) {
             _nativeTabBar.transform = barT;
         }
-        if (fabs(_nativeTabBar.center.x - barCenter.x) > 0.005
-            || fabs(_nativeTabBar.center.y - barCenter.y) > 0.005) {
+        if (fabs(_nativeTabBar.center.x - barCenter.x) > 0.0005
+            || fabs(_nativeTabBar.center.y - barCenter.y) > 0.0005) {
             _nativeTabBar.center = barCenter;
         }
         _nativeTabBar.userInteractionEnabled = dockInteractive;

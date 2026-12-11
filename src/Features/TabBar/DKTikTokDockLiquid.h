@@ -408,4 +408,65 @@ static inline DKTikTokDockGeometry DKTikTokDockShapeLiquid(double restCapsuleWid
     return shape;
 }
 
+
+// TikTok 液态底栏本体驱动信号合成（解耦视觉底栏物理与上方文案 HUD 锚点）：
+// - 将持指应变 strain、手指瞬时速度与松手动量耦合到统一的微形变驱动通道 [-1.05, +1.05]；
+// - 拓宽微幅上提/下拉的弹性保持窗口（travel < 0.08 保持 100%，0.08..0.48 C2 五次平滑交接），
+//   并注入快速上下滑动时的流体冲击脉冲，使「上微提、下微拉、快速滑动」真正表现为底栏自身的悬浮 Q 弹物理形变。
+static inline double DKTikTokResolveBodyMicroDrive(double strain, double macroVelocity,
+                                                   double fingerVelocityY, double travelFromGrab,
+                                                   int held) {
+    double st = isfinite(strain) ? strain : 0.0;
+    double mv = isfinite(macroVelocity) ? macroVelocity : 0.0;
+    double fv = isfinite(fingerVelocityY) ? fingerVelocityY : 0.0;
+    double trv = isfinite(travelFromGrab) ? fabs(travelFromGrab) : 0.0;
+
+    double u = fmax(0.0, fmin(1.0, (trv - 0.075) / 0.40));
+    double handoff = 1.0 - u * u * u * (u * (u * 6.0 - 15.0) + 10.0);
+
+    // 手指上滑 fv < 0 对应正向悬浮拉伸脉冲 (>0)，手指下拉 fv > 0 对应负向缓冲压缩脉冲 (<0)
+    double flickLoad = held
+        ? (0.28 * tanh(-fv / 760.0))
+        : (0.24 * tanh(mv / 4.2));
+    double flickGate = 0.35 + 0.65 * handoff;
+    double combined = st * 1.04 * handoff + flickLoad * flickGate;
+    if (fabs(combined) <= 1e-5) return 0.0;
+    return fmax(-1.00, fmin(1.05, combined));
+}
+
+// TikTok 视频信息流 HUD（左下文案/昵称 + 右侧头像/互动栏 + 进度条）平静跟随滤波器：
+// - 原地微幅上提、微幅下拉或未达提交阈值的取消回弹期间，HUD 锚点 100% 锁定在静息端点（0.0 或 1.0），
+//   杜绝高对比度白色文案与头像随手指微拉上下抽动抢夺视觉焦点；
+// - 仅当底栏真正提交跨态收起/展开时，沿 C2 五次曲线平顺单调过渡至新静息位，两端 0.0 / 1.0 精确对齐零误差。
+static inline double DKTikTokResolveCalmHUDProgress(double rawProgress, double grabProgress,
+                                                    double macroGoal, int held,
+                                                    int tableActivelyScrolling) {
+    double p = isfinite(rawProgress) ? fmax(0.0, fmin(1.0, rawProgress)) : 0.0;
+    double anchor = (isfinite(grabProgress) && grabProgress >= 0.5) ? 1.0 : 0.0;
+    double goal = (isfinite(macroGoal) && macroGoal >= 0.5) ? 1.0 : 0.0;
+    double goalRaw = isfinite(macroGoal) ? fmax(0.0, fmin(1.0, macroGoal)) : p;
+
+    if (held) {
+        double intentSpan = fmax(fabs(goalRaw - anchor), fabs(p - anchor));
+        if (intentSpan <= 0.22) {
+            return anchor;
+        }
+        double u = fmax(0.0, fmin(1.0, (intentSpan - 0.22) / 0.34));
+        double blend = u * u * u * (u * (u * 6.0 - 15.0) + 10.0);
+        return anchor + (p - anchor) * blend;
+    }
+
+    // 松手取消回弹（目标端点与起手端点相同，且当前偏离不超过微交互区间）：全程锁定 HUD 不抖动
+    if (fabs(goal - anchor) < 0.5 && fabs(p - goal) <= 0.26) {
+        return goal;
+    }
+
+    // 快速切视频滚动期间抑制微小过冲折返，直接沿单调 C2 曲线向已提交宏目标平滑收敛
+    if (tableActivelyScrolling) {
+        double dist = fabs(goal - p);
+        if (dist <= 0.015) return goal;
+    }
+    return p;
+}
+
 #endif

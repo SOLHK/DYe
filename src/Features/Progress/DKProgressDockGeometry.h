@@ -28,6 +28,60 @@ static inline double DKProgressDockPageTop(double dockWindowY, double viewportWi
     return dockWindowY - viewportWindowY - rootInCellY + cellBoundsY + rootBoundsY;
 }
 
+// Offscreen / newly reused feed cells initially lay out their 200pt progress
+// container against the full 956pt cell height before HUD pinning shrinks root
+// to 873pt. Detect un-laid-out bottom overhang (+83pt) so we normalize the
+// immediate visual placement and refuse to latch a poisoned nativeTrackBottom
+// that would strand the slider ~83pt too high (above the author avatar).
+static inline int DKProgressDockContainerMatchesRoot(double containerBottomInRoot, double rootHeight) {
+    if (!isfinite(containerBottomInRoot) || !isfinite(rootHeight) || rootHeight <= 80.0) return 0;
+    return containerBottomInRoot >= (rootHeight - 28.0) && containerBottomInRoot <= (rootHeight + 2.0);
+}
+
+static inline double DKProgressDockNormalizeUnlaidOutBottom(double measuredTrackBottom,
+                                                            double containerBottomInRoot,
+                                                            double rootHeight) {
+    if (!isfinite(measuredTrackBottom) || !isfinite(containerBottomInRoot)
+        || !isfinite(rootHeight) || rootHeight <= 80.0) {
+        return measuredTrackBottom;
+    }
+    if (containerBottomInRoot > rootHeight + 2.0) {
+        return measuredTrackBottom - (containerBottomInRoot - rootHeight);
+    }
+    return measuredTrackBottom;
+}
+
+static inline int DKProgressDockNativeBottomPlausible(double nativeTrackBottom, double rootHeight) {
+    if (!isfinite(nativeTrackBottom) || !isfinite(rootHeight) || rootHeight <= 80.0) return 0;
+    return nativeTrackBottom >= (rootHeight - 44.0) && nativeTrackBottom <= (rootHeight + 6.0);
+}
+
+// Detect when left / right / bottom HUD stacks still carry 956pt-era Masonry
+// coordinates after DKVideoGeometry pre-clamped the HUD root view to 873pt.
+static inline int DKProgressDockStackOverhangsRoot(double stackMaxYInRoot, double rootHeight) {
+    if (!isfinite(stackMaxYInRoot) || !isfinite(rootHeight) || rootHeight <= 80.0) return 0;
+    return stackMaxYInRoot > (rootHeight + 2.0);
+}
+
+static inline int DKProgressDockUpperBottomPlausible(double nativeUpperBottom, double rootHeight) {
+    if (isnan(nativeUpperBottom)) return 1;
+    if (!isfinite(nativeUpperBottom) || !isfinite(rootHeight) || rootHeight <= 80.0) return 0;
+    return nativeUpperBottom <= (rootHeight + 6.0);
+}
+
+static inline double DKProgressDockNormalizeUnlaidOutUpperBottom(double nativeUpperBottom,
+                                                                 double maxStackBottomInRoot,
+                                                                 double rootHeight) {
+    if (!isfinite(nativeUpperBottom) || !isfinite(maxStackBottomInRoot)
+        || !isfinite(rootHeight) || rootHeight <= 80.0) {
+        return nativeUpperBottom;
+    }
+    if (maxStackBottomInRoot > rootHeight + 2.0) {
+        return nativeUpperBottom - (maxStackBottomInRoot - rootHeight);
+    }
+    return nativeUpperBottom;
+}
+
 typedef struct {
     int valid;
     int hasUpper;
@@ -86,6 +140,18 @@ static inline DKProgressDockGeometry DKProgressDockSolve(
     }
     out.valid = 1;
     return out;
+}
+
+
+// 硬性底边防重叠护栏：当多行 Emoji 文案（如 AppleColorEmoji 异步排版）、85% 缩放栈或右侧底部「玩同款」音乐碟片
+// 的真实未平移可视底边超出目标安全上限 targetUpperBottom 时，补足精确上抬量，确保任何冷启动或异步重排场景零重叠。
+static inline double DKProgressDockEnforceBottomClearance(double currentLift,
+                                                          double untranslatedVisualBottom,
+                                                          double targetUpperBottom) {
+    if (!isfinite(currentLift)) currentLift = 0.0;
+    if (!isfinite(untranslatedVisualBottom) || !isfinite(targetUpperBottom)) return currentLift;
+    double requiredLift = untranslatedVisualBottom - targetUpperBottom;
+    return requiredLift > currentLift ? requiredLift : currentLift;
 }
 
 #endif

@@ -157,7 +157,7 @@ static inline double DKTikTokContinuousDragTarget(double anchorProgress, int dir
     if (direction == 0 || !isfinite(stroke) || stroke <= 0.0) return base;
     double endpoint = direction < 0 ? 1.0 : 0.0;
     double x = fmax(0.0, fmin(1.0, stroke / DKFeedDragStroke));
-    const double m0 = (direction > 0) ? 0.40 : 0.24;
+    const double m0 = (direction > 0) ? 0.42 : 0.40;
     double blend = x * (m0 + x * ((3.0 - 2.0 * m0) + x * (m0 - 2.0)));
     return base + (endpoint - base) * blend;
 }
@@ -206,7 +206,7 @@ static inline double DKFeedDockTrackingTarget(const DKFeedPanState *pan, int sir
         double targetFrac = (pan->direction < 0) ? base : (1.0 - base);
         double coordinate = 0.5 + sin(asin(2.0 * targetFrac - 1.0) / 3.0);
         if (!siriai) {
-            const double m0 = (pan->direction > 0) ? 0.40 : 0.24;
+            const double m0 = (pan->direction > 0) ? 0.42 : 0.40;
             double x = targetFrac;
             for (int iter = 0; iter < 5; iter++) {
                 double fx = x * (m0 + x * ((3.0 - 2.0 * m0) + x * (m0 - 2.0))) - targetFrac;

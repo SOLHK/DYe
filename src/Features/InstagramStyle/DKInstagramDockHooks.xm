@@ -10,6 +10,7 @@
 #import "DKInstagramStyle.h"
 #import "DKInstagramDockView.h"
 #import "DKInstagramRuntimeBridge.h"
+#import "DKInstagramSystemThemeSync.h"
 #import "DKDockMaterialGeometry.h"
 #import "DKDockMotion.h"
 #import "DKGlassTabBar.h"
@@ -192,14 +193,19 @@ static void DKInsDockPublishTopIfChanged(BOOL exact) {
     CGRect capInWin = [gInsDockView convertRect:[gInsDockView layoutCapsuleFrameInSelf] toView:window];
     if (CGRectIsEmpty(capInWin)) return;
     CGFloat top = CGRectGetMinY(capInWin);
-    // SiriAI / TikTok 120Hz 物理运动期按 0.45pt（上下切视频并发时 0.75pt）合并跨视图树重排，静息落位帧保持 1e-4 精确对齐。
-    CGFloat stepQuantum = DKTabBarCollapseHasActiveFeedPan() ? 0.75 : 0.45;
+    // 120Hz 亚像素连续联动：消除原先 0.75pt/0.45pt 粗量化在 TikTok 8pt 行程内仅跳变 ~10 次造成的肉眼卡顿阶梯感；
+    // 运动帧走 O(1) 纯浮点位移快路径 DKProgressOffsetFollowLiveDockTop（~0.01ms/帧），落位帧走精确对齐。
+    const CGFloat stepQuantum = 0.015;
     BOOL same = exact ? (fabs(top - gInsPublishedDockTop) < 1e-4) : (fabs(top - gInsPublishedDockTop) < stepQuantum);
     BOOL shouldPublish = !same || (exact && !gInsPublishedDockExact);
     gInsPublishedDockExact = exact;
     if (!shouldPublish) return;
     gInsPublishedDockTop = top;
-    DKProgressOffsetRefreshDock();
+    if (exact) {
+        DKProgressOffsetRefreshDock();
+    } else {
+        DKProgressOffsetFollowLiveDockTop(window, top, NO);
+    }
     DKVideoPageChromeRefreshLiveDock();
 }
 
@@ -253,15 +259,20 @@ static void DKInsSchedulePageAppearanceRefresh(void) {
     static BOOL pending = NO;
     if (pending || !DKInstagramStyleEnabled()) return;
     pending = YES;
-    // Apply after Douyin has propagated its new appearance to native pages.
+    // Apply in a single non-animated transaction after Douyin updates its theme state, preventing main-thread animation hitching.
     dispatch_async(dispatch_get_main_queue(), ^{
         pending = NO;
         if (!DKInstagramStyleEnabled()) return;
-        DKInstagramHomeFeedRefreshAppearance();
-        DKInstagramMessagesRefreshAppearance();
-        DKInstagramProfileRefresh();
-        DKInstagramDockRefresh();
-        [DKInsFindActiveTabBarController() setNeedsStatusBarAppearanceUpdate];
+        [UIView performWithoutAnimation:^{
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            DKInstagramHomeFeedRefreshAppearance();
+            DKInstagramMessagesRefreshAppearance();
+            DKInstagramProfileRefresh();
+            DKInstagramDockRefresh();
+            [DKInsFindActiveTabBarController() setNeedsStatusBarAppearanceUpdate];
+            [CATransaction commit];
+        }];
     });
 }
 
@@ -810,7 +821,8 @@ static void DKInsDockSyncBar(AWENormalModeTabBar *bar) {
         };
     }
 
-    if (gInsDockView.superview != bar) {
+    BOOL didAttachDockView = (gInsDockView.superview != bar);
+    if (didAttachDockView) {
         [bar addSubview:gInsDockView];
     }
     if (!CGRectEqualToRect(gInsDockView.frame, bar.bounds)) {
@@ -868,6 +880,9 @@ static void DKInsDockSyncBar(AWENormalModeTabBar *bar) {
         DKInsDockApplyFramePose(gInsDockMotion.frame, YES);
         if (!gInsDockMotion.frame.settled) DKInsDockStartDisplayLink();
     }
+    if (didAttachDockView && bar.window) {
+        DKProgressOffsetRequestDockResync();
+    }
 }
 
 #pragma mark - 对外接口实现（声明于 DKInstagramStyle.h）
@@ -916,6 +931,37 @@ CGFloat DKInstagramDockMacroTopInWindow(UIWindow *window) {
     CGRect cap = [gInsDockView layoutCapsuleFrameInSelf];
     if (CGRectIsEmpty(cap)) return NAN;
     return CGRectGetMinY([gInsDockView convertRect:cap toView:window]);
+}
+
+CGFloat DKInstagramDockFallbackMacroTopInWindow(UIWindow *window) {
+    if (!DKInstagramBottomDockActive() || gInsDockNativeCover || !window) {
+        return NAN;
+    }
+    if (gInsDouyinBar && DKSmartCleanChromeIsHidden(gInsDouyinBar)) return NAN;
+    if (gInsDockView && gInsDockView.window == window && !gInsDockView.isHidden) {
+        CGRect cap = [gInsDockView layoutCapsuleFrameInSelf];
+        if (!CGRectIsEmpty(cap)) {
+            return CGRectGetMinY([gInsDockView convertRect:cap toView:window]);
+        }
+    }
+    // 冷启动首屏确定性胶囊顶边回退：无后台刚进抖音前几条预加载视频在 gInsDockView 完成首轮 layout 前，
+    // 直接按窗口高度与安全区推算 INS 胶囊顶边，彻底杜绝首屏文案/头像与底栏重叠。
+    CGFloat winH = CGRectGetHeight(window.bounds);
+    if (winH < 320.0) return NAN;
+    CGFloat safeBottom = window.safeAreaInsets.bottom;
+    if (safeBottom <= 0.0 && winH >= 800.0) safeBottom = 34.0;
+    CGFloat barH = (gInsDouyinBar && CGRectGetHeight(gInsDouyinBar.bounds) >= 48.0)
+        ? CGRectGetHeight(gInsDouyinBar.bounds)
+        : (49.0 + safeBottom);
+    const CGFloat baseCapH = 62.0;
+    CGFloat baseCapY = (barH > baseCapH + safeBottom + 4.0)
+        ? (barH - safeBottom - baseCapH - 4.0)
+        : MAX(0.0, (barH - baseCapH) * 0.5 - (safeBottom > 0.0 ? 8.0 : 0.0));
+    CGFloat scale = MAX(0.10, MIN(2.50, DKDockScaleFactor()));
+    CGFloat hgtF = MAX(0.10, MIN(2.50, DKDockHeightFactor()));
+    CGFloat capH = MAX(6.0, baseCapH * scale * hgtF);
+    CGFloat capTopInBar = (baseCapY + baseCapH) - capH;
+    return (winH - barH) + capTopInBar;
 }
 
 CGRect DKInstagramDockFeedDockFrame(UIViewController *page) {
@@ -1094,6 +1140,8 @@ void DKInstagramDockReconcileIdle(BOOL hasActivePan) {
 - (id)awe_snapshotImageView;
 - (id)awe_snapshotImageViewAfterScreenUpdates:(BOOL)afterUpdates;
 - (id)awe_snapshotImageAfterScreenUpdates:(BOOL)afterUpdates;
+- (id)awe_snapshotImage;
+- (id)awe_snapshotImageOptimize:(BOOL)optimize;
 @end
 
 static char kDKInsWatchedTransitionCoordKey;
@@ -1178,6 +1226,17 @@ static id DKInsDockCaptureWithFallback(AWENormalModeTabBar *bar, BOOL *forcedScr
     if (!shouldWrap) {
         if (forcedScreenUpdatesOut) *forcedScreenUpdatesOut = requestedUpdates;
         return captureBlock(requestedUpdates);
+    }
+    // 关键修复：仅在真实 push/pop 横向导航转场时才切换 transitionFallback 隐藏 _nativeTabBar；
+    // 关闭评论区/分享面板时的宿主快照走 performNonDestructiveSnapshot: 垫底截图且保持 requestedUpdates，
+    // 绝不隐藏实时 _UILiquidLensView、绝不清空 _lastLaidOutBounds 触发二次双遍重排，彻底消除关闭评论区时底栏闪一下！
+    if (!DKInsBarIsInNavigationTransition(bar)) {
+        if (forcedScreenUpdatesOut) *forcedScreenUpdatesOut = requestedUpdates;
+        __block id snapResult = nil;
+        [gInsDockView performNonDestructiveSnapshot:^{
+            snapResult = captureBlock(requestedUpdates);
+        }];
+        return snapResult;
     }
     gInsDockView.transitionFallback = YES;
     [gInsDockView layoutIfNeeded];
@@ -1368,11 +1427,16 @@ static id DKInsDockCaptureWithFallback(AWENormalModeTabBar *bar, BOOL *forcedScr
     %orig;
     DKInsEnsureDockTraitObserver(self.viewIfLoaded);
     DKInsSchedulePageAppearanceRefresh();
+    if (DKInstagramBottomDockActive()) {
+        DKProgressOffsetRequestDockResync();
+    }
 }
 
 - (void)awe_themeReload {
     %orig;
-    if (self.viewIfLoaded.window) DKInsSchedulePageAppearanceRefresh();
+    if (!DKInsIsNativeSystemThemeSyncing() && self.viewIfLoaded.window) {
+        DKInsSchedulePageAppearanceRefresh();
+    }
 }
 
 - (void)traitCollectionDidChange:(UITraitCollection *)previous {
@@ -1393,6 +1457,11 @@ static id DKInsDockCaptureWithFallback(AWENormalModeTabBar *bar, BOOL *forcedScr
 
 %end
 
+@interface AWEFakeTabBar : UITabBar
+@property (nonatomic, weak) UITabBar *realBar;
+- (id)awe_snapshotImageView;
+@end
+
 %group DKInsDockAweSnapshotHooks
 %hook AWENormalModeTabBar
 
@@ -1412,6 +1481,39 @@ static id DKInsDockCaptureWithFallback(AWENormalModeTabBar *bar, BOOL *forcedScr
     return DKInsDockCaptureWithFallback(self, NULL, ^id(BOOL effectiveUpdates) {
         return %orig(effectiveUpdates);
     }, afterUpdates);
+}
+
+%end
+%end
+
+%group DKInsDockAweSnapshotExtraHooks
+%hook AWENormalModeTabBar
+
+- (id)awe_snapshotImage {
+    return DKInsDockCaptureWithFallback(self, NULL, ^id(__unused BOOL effectiveUpdates) {
+        return %orig;
+    }, YES);
+}
+
+- (id)awe_snapshotImageOptimize:(BOOL)optimize {
+    return DKInsDockCaptureWithFallback(self, NULL, ^id(__unused BOOL effectiveUpdates) {
+        return %orig(optimize);
+    }, YES);
+}
+
+%end
+%end
+
+%group DKInsDockFakeTabBarSnapshotHooks
+%hook AWEFakeTabBar
+
+- (id)awe_snapshotImageView {
+    UITabBar *real = [self respondsToSelector:@selector(realBar)] ? self.realBar : nil;
+    if (DKInstagramBottomDockActive() && real && real == (UITabBar *)gInsDouyinBar
+        && [real respondsToSelector:@selector(awe_snapshotImageView)]) {
+        return [(AWENormalModeTabBar *)real awe_snapshotImageView];
+    }
+    return %orig;
 }
 
 %end
@@ -1441,6 +1543,15 @@ static id DKInsDockCaptureWithFallback(AWENormalModeTabBar *bar, BOOL *forcedScr
         && [barClass instancesRespondToSelector:@selector(awe_snapshotImageViewAfterScreenUpdates:)]
         && [barClass instancesRespondToSelector:@selector(awe_snapshotImageAfterScreenUpdates:)]) {
         %init(DKInsDockAweSnapshotHooks);
+    }
+    if (barClass
+        && [barClass instancesRespondToSelector:@selector(awe_snapshotImage)]
+        && [barClass instancesRespondToSelector:@selector(awe_snapshotImageOptimize:)]) {
+        %init(DKInsDockAweSnapshotExtraHooks);
+    }
+    Class fakeBarClass = NSClassFromString(@"AWEFakeTabBar");
+    if (fakeBarClass && [fakeBarClass instancesRespondToSelector:@selector(awe_snapshotImageView)]) {
+        %init(DKInsDockFakeTabBarSnapshotHooks);
     }
     if (barClass
         && class_getInstanceMethod(barClass, NSSelectorFromString(@"isDisplayingCustomCoverView"))

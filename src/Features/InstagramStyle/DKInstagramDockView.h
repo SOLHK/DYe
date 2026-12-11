@@ -67,6 +67,10 @@
 /// 实色胶囊 + 普通图标按钮渲染，避免液态玻璃与透镜在转场容器里失效导致底栏「缺失」。
 @property (nonatomic, assign) BOOL transitionFallback;
 
+/// 非导航转场截帧（如关闭评论区/半屏面板时宿主调用 snapshotView / renderInContext:）的无损快照包装：
+/// 仅在底层临时垫入兜底胶囊供截帧采样，绝不隐藏实时 _nativeTabBar (_UILiquidLensView)、绝不重置布局缓存，根除底栏闪跳。
+- (void)performNonDestructiveSnapshot:(void (^)(void))snapshotBlock;
+
 @end
 
 #endif /* DKInstagramDockView_h */

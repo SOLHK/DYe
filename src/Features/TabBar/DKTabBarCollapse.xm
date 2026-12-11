@@ -274,7 +274,7 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
     __weak UITouch *_panTouch;
     __weak UITableView *_contactTable;
     CGPoint _contactOrigin;
-    NSTimeInterval _contactTime;
+    NSTimeInterval _contactLastSampleTime;
     CGFloat _contactProgress;
     CGFloat _contactTopProgress;
     CGFloat _contactVelY;
@@ -573,9 +573,10 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
                 && (DKVideoFeedTableIsSelectedRoot(candTable, &waiting) || waiting)
                 && (DKCollapseDockFeedReady(activeIsIns) || DKTopBarMotionFeedReady())) {
                 _contact = cand;
+                _panTouch = cand;
                 _contactTable = candTable;
                 _contactOrigin = [cand locationInView:window];
-                _contactTime = cand.timestamp;
+                _contactLastSampleTime = cand.timestamp;
             }
         }
     }
@@ -599,7 +600,7 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
     // 当原生 table.panGestureRecognizer 进入 Began/Changed 时保留 _contact 状态供 handleFeedPan 无缝接管（绝不提前取消复位）！
     if (state == UIGestureRecognizerStateBegan || state == UIGestureRecognizerStateChanged) return;
     if (state != UIGestureRecognizerStatePossible) { [self endContact]; return; }
-    if (touch.phase != UITouchPhaseMoved || touch.timestamp <= _contactTime) return;
+    if (touch.phase != UITouchPhaseMoved || touch.timestamp <= _contactLastSampleTime) return;
     CGPoint point = [touch locationInView:window];
     CGFloat dx = point.x - _contactOrigin.x, dy = point.y - _contactOrigin.y;
     if (fabs(dx) > 3 && !DKFeedVerticalContact(dx, dy)) { [self endContact]; return; }
@@ -623,12 +624,12 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
         }
         if (!_contactDriving && !_contactDrivingTop) return;
     }
-    NSTimeInterval dt = touch.timestamp - _contactTime;
+    NSTimeInterval dt = touch.timestamp - _contactLastSampleTime;
     CGFloat instVel = (dt > 0.0004)
         ? (CGFloat)DKDockLimit((point.y - [touch previousLocationInView:window].y) / dt, -2500.0, 2500.0)
         : _contactVelY;
     _contactVelY += (instVel - _contactVelY) * (CGFloat)(-expm1(-MAX(0.001, dt) / 0.012));
-    _contactTime = touch.timestamp;
+    _contactLastSampleTime = touch.timestamp;
     // 从 0..10pt 微上提/微下拉起手瞬间同步推进连续进度曲线，并在 UIPanGestureRecognizer 接管时无缝移交状态，
     // 彻底消除前 10pt 进度锁死、跨过 10.5pt 阈值瞬间跳变与方向倒冲的不自然感！
     if (_contactDriving) {
@@ -915,6 +916,14 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
     }
 
     if (ended) {
+        if (_feedDrivingDock && (dockDec.action == DKFeedPanActionUpdate || dockDec.action == DKFeedPanActionCommit)) {
+            DKFeedSubmitPanSample(&_feedState, (DKFeedPanDecision){ .action = DKFeedPanActionUpdate },
+                                  _feedSide, _feedDockIsIns, translation, rawVelY, pan, window, _panTouch);
+        }
+        if (_feedDrivingTop && (topDec.action == DKFeedPanActionUpdate || topDec.action == DKFeedPanActionCommit)) {
+            DKTopFeedSubmitPanSample(&_topFeedState, (DKFeedPanDecision){ .action = DKFeedPanActionUpdate },
+                                     _feedTopMode, translation, rawVelY, pan, window, _panTouch);
+        }
         BOOL dockCancel = (dockDec.action != DKFeedPanActionCommit);
         CGFloat dockVel = dockCancel ? rawVelY : (CGFloat)dockDec.releaseVelocityY;
         BOOL topCancel = (topDec.action != DKFeedPanActionCommit);
@@ -1105,6 +1114,14 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
     }
 
     if (ended) {
+        if (_feedDrivingDock && (dockDec.action == DKFeedPanActionUpdate || dockDec.action == DKFeedPanActionCommit)) {
+            DKFeedSubmitPanSample(&_feedState, (DKFeedPanDecision){ .action = DKFeedPanActionUpdate },
+                                  _feedSide, _feedDockIsIns, translation, rawVelY, pan, window, _panTouch);
+        }
+        if (_feedDrivingTop && (topDec.action == DKFeedPanActionUpdate || topDec.action == DKFeedPanActionCommit)) {
+            DKTopFeedSubmitPanSample(&_topFeedState, (DKFeedPanDecision){ .action = DKFeedPanActionUpdate },
+                                     _feedTopMode, translation, rawVelY, pan, window, _panTouch);
+        }
         BOOL dockCancel = (dockDec.action != DKFeedPanActionCommit);
         CGFloat dockVel = dockCancel ? rawVelY : (CGFloat)dockDec.releaseVelocityY;
         BOOL topCancel = (topDec.action != DKFeedPanActionCommit);
@@ -1220,9 +1237,10 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
         if (table && view == table && table.scrollEnabled
             && (DKCollapseDockFeedReady(dockIsIns) || DKTopBarMotionFeedReady())) {
             _contact = touch;
+            _panTouch = touch;
             _contactTable = table;
             _contactOrigin = locationInWindow;
-            _contactTime = touch.timestamp;
+            _contactLastSampleTime = touch.timestamp;
         }
     }
     if (route != DKTabBarPageTouchRoutePageScroll && route != DKTabBarPageTouchRoutePageBody) {

@@ -63,6 +63,8 @@ BOOL DKGlassTabBarFeedIsCovered(UIViewController *page);
 CGRect DKGlassTabBarFeedDockFrame(UIViewController *page);
 /// 当前窗口纯宏观 Dock 轮廓顶边（不含 Q 弹微交互），供作者卡兜底锚定与直播预览标题同步使用。
 CGFloat DKGlassTabBarCurrentMacroDockTopInWindow(UIWindow *window);
+/// 评论区/半屏弹层退场瞬态兜底读取宏观 Dock 顶边（忽略宿主底栏瞬态 alpha/hidden 渐变，防止控件退场跳闪）。
+CGFloat DKGlassTabBarFallbackMacroDockTopInWindow(UIWindow *window);
 /// 尝试开始视频流跟手拖动；底栏尚未就绪时返回 NO。若接手正在播放的动效，*caughtMotion 置 YES。
 BOOL DKGlassTabBarBeginFeedDrag(CGPoint originInWindow, BOOL *caughtMotion);
 void DKGlassTabBarUpdateFeedDragMotion(CGFloat target, CGFloat translationY, CGFloat velocityY,

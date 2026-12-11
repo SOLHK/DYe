@@ -108,31 +108,31 @@ static inline DKDockStyleParams DKDockParamsForStyle(DKDockPhysicsStyle style) {
         p.elasticY1 = 2.65;
         p.elasticY2 = 0.32;
     } else {
-        // TikTok：对齐 SiriAI 的丝滑灵动流体阻尼，保留圆润 Q 弹果冻张力且消除快速往复高频颤动
+        // TikTok：120Hz 高跟手丝滑流体调校 —— 提升近临界阻尼比与跟手响应带宽，消除松手回弹微颤与起手滞后
         p.maxShellX = 11.2;
         p.linearZoneX = 3.0;
-        p.followRatioX = 0.59;
-        p.heldOmegaX = 35.0;
-        p.heldZetaX = 0.96;
-        p.freeOmegaX = 16.4;
-        p.freeZetaX = 0.88;
+        p.followRatioX = 0.60;
+        p.heldOmegaX = 36.5;
+        p.heldZetaX = 0.97;
+        p.freeOmegaX = 16.6;
+        p.freeZetaX = 0.90;
         p.coastTauX = 0.046;
         p.flickGainX = 0.035;
         p.stretchGainX = 0.058;
         p.iconLagGainX = 0.42;
         p.pillLagGainX = 0.34;
         p.cornerTiltMax = 0.011;
-        p.nearTau = 0.015;
-        p.farTau = 0.044;
+        p.nearTau = 0.013;
+        p.farTau = 0.038;
         p.sigmaSq = 0.18;
-        p.macroOmegaBase = 13.8;
-        p.macroZetaBase = 0.76;
-        p.shellHeldW = 33.5;
-        p.shellFreeW = 17.0;
-        p.shellFreeZ = 0.66;
+        p.macroOmegaBase = 14.8;
+        p.macroZetaBase = 0.86;
+        p.shellHeldW = 36.0;
+        p.shellFreeW = 17.2;
+        p.shellFreeZ = 0.78;
         p.pullScaleY = 22.0;
-        p.elasticY1 = 2.90;
-        p.elasticY2 = 0.40;
+        p.elasticY1 = 2.88;
+        p.elasticY2 = 0.38;
     }
     return p;
 }
@@ -354,7 +354,7 @@ static inline void DKDockTrackProgress(DKDockMotion *m, double dt, double presen
     DKDockAxis *p = &m->progress;
     double target = m->macroGoal;
     m->sampleElapsed += dt;
-    if (m->sampleCount >= 3 && m->inputPeriod > 1.18 * dt) {
+    if (m->sampleCount >= 3 && m->inputPeriod > 1.45 * dt) {
         double now = isfinite(presentationTime) ? presentationTime : m->sampleTime + m->sampleElapsed;
         double measured = DKDockSampleAt(m, now - m->inputPeriod).target;
         target -= DKDockLimit(target - measured, -0.028, 0.028);
@@ -387,7 +387,7 @@ static inline void DKDockTrackProgress(DKDockMotion *m, double dt, double presen
         braking += 480.0 * gain;
     }
     if (gap * p->v < 0) aMax = braking;
-    double tau = m->siriai ? 0.0024 : 0.0019;
+    double tau = m->siriai ? 0.0024 : 0.0034;
     if (m->velocityAdaptive) {
         double liveSpeed = hypot(m->fingerVelocity, m->fingerVelocityX * 0.85);
         double liveTravel = hypot(m->rawY, m->rawX * 0.85);
@@ -569,27 +569,39 @@ static inline void DKDockMotionInput2D(DKDockMotion *m,
 
     double deltaY = translationY - m->rawY;
     double deltaX = translationX - m->rawX;
-    int hasInterval = m->sampleTime > 0.0 && isfinite(sampleTimestamp) && sampleTimestamp > m->sampleTime;
+    int sameTimestamp = (m->sampleTime > 0.0 && isfinite(sampleTimestamp)
+                         && fabs(sampleTimestamp - m->sampleTime) <= 1e-6);
+    int hasInterval = m->sampleTime > 0.0 && isfinite(sampleTimestamp) && sampleTimestamp > m->sampleTime + 1e-6;
     double interval = hasInterval ? (sampleTimestamp - m->sampleTime) : 0.0;
     double dt = hasInterval ? DKDockLimit(interval, 0.001, 0.12) : 1.0 / 120.0;
 
     // Y 轴真实时间戳速度/加速度采样
-    double speedY = (hasInterval && interval >= 0.001 && interval <= 0.12 && fabs(deltaY) > 1e-6)
-        ? (deltaY / dt)
-        : (isfinite(velocityY) ? velocityY : deltaY / dt);
-    speedY = DKDockLimit(speedY, -2500.0, 2500.0);
-    double lastVY = m->fingerVelocity;
-    m->fingerVelocity = DKDockBlend(lastVY, speedY, dt, 0.014);
-    m->fingerAcceleration = DKDockLimit((m->fingerVelocity - lastVY) / dt, -18000.0, 18000.0);
+    if (!sameTimestamp || fabs(deltaY) > 1e-6 || isfinite(velocityY)) {
+        double speedY = (hasInterval && interval >= 0.001 && interval <= 0.12 && fabs(deltaY) > 1e-6)
+            ? (deltaY / dt)
+            : (isfinite(velocityY) ? velocityY : (sameTimestamp ? m->fingerVelocity : deltaY / dt));
+        speedY = DKDockLimit(speedY, -2500.0, 2500.0);
+        double lastVY = m->fingerVelocity;
+        m->fingerVelocity = sameTimestamp ? DKDockBlend(lastVY, speedY, 1.0 / 240.0, 0.014)
+                                          : DKDockBlend(lastVY, speedY, dt, 0.014);
+        if (!sameTimestamp) {
+            m->fingerAcceleration = DKDockLimit((m->fingerVelocity - lastVY) / dt, -18000.0, 18000.0);
+        }
+    }
 
     // X 轴真实时间戳速度/加速度采样（双轴独立保留，斜向手势保留完整 X/Y 分量）
-    double speedX = (hasInterval && interval >= 0.001 && interval <= 0.12 && fabs(deltaX) > 1e-6)
-        ? (deltaX / dt)
-        : (isfinite(velocityX) ? velocityX : deltaX / dt);
-    speedX = DKDockLimit(speedX, -2800.0, 2800.0);
-    double lastVX = m->fingerVelocityX;
-    m->fingerVelocityX = DKDockBlend(lastVX, speedX, dt, 0.014);
-    m->fingerAccelerationX = DKDockLimit((m->fingerVelocityX - lastVX) / dt, -20000.0, 20000.0);
+    if (!sameTimestamp || fabs(deltaX) > 1e-6 || isfinite(velocityX)) {
+        double speedX = (hasInterval && interval >= 0.001 && interval <= 0.12 && fabs(deltaX) > 1e-6)
+            ? (deltaX / dt)
+            : (isfinite(velocityX) ? velocityX : (sameTimestamp ? m->fingerVelocityX : deltaX / dt));
+        speedX = DKDockLimit(speedX, -2800.0, 2800.0);
+        double lastVX = m->fingerVelocityX;
+        m->fingerVelocityX = sameTimestamp ? DKDockBlend(lastVX, speedX, 1.0 / 240.0, 0.014)
+                                           : DKDockBlend(lastVX, speedX, dt, 0.014);
+        if (!sameTimestamp) {
+            m->fingerAccelerationX = DKDockLimit((m->fingerVelocityX - lastVX) / dt, -20000.0, 20000.0);
+        }
+    }
     double combinedInstSpeed = hypot(m->fingerVelocity, m->fingerVelocityX * 0.85);
     if (combinedInstSpeed > m->peakFingerSpeed) {
         m->peakFingerSpeed = combinedInstSpeed;
@@ -633,6 +645,8 @@ static inline void DKDockMotionInput2D(DKDockMotion *m,
         double rawRate = DKDockLimit(change / interval, m->siriai ? -8.0 : -11.0, m->siriai ? 8.0 : 11.0);
         m->targetVelocity = DKDockBlend(m->targetVelocity * 0.78, rawRate, interval, 0.024);
         m->continuousConfidence *= 0.78;
+    } else if (sameTimestamp) {
+        // 同一 UIEvent 时间戳内预接触向 UIPanGestureRecognizer 交接或合并回调：保留已建立的跟手速度与置信度，严禁清零顿挫。
     } else if (!hasInterval || interval > 0.085) {
         m->targetVelocity = 0.0;
         m->continuousConfidence = 0.0;
@@ -867,8 +881,9 @@ static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, 
         m->coastVelocityX *= exp(-h / sp.coastTauX);
 
         double gap = m->macroGoal - m->progress.x;
+        double driveCap = siri ? 1.10 : 1.65;
         double drive = (!m->held && gap * coast < 0.0)
-            ? DKDockLimit(-coast / (siri ? 1150.0 : 920.0), -1.10, 1.10) * fmin(1.0, fabs(gap) * 4.0) : 0.0;
+            ? DKDockLimit(-coast / (siri ? 1150.0 : 680.0), -driveCap, driveCap) * fmin(1.0, fabs(gap) * 3.8) : 0.0;
         if (!m->held) {
             double v = m->progress.v;
             double room = v > 0.0 ? 1.035 - m->progress.x : m->progress.x + 0.045;

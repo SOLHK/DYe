@@ -128,6 +128,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyPlaybackFullscreenMode, @"ic_fullscreen_outlined_16"),
                     DKRow(DKKeyPlaybackDanmakuMode, @"ic_comment_outlined_20"),
                     DKRow(DKKeyPlaybackHideVideoAIEntrance, @"ic_magic_outlined_20"),
+                    DKRow(DKKeyPlaybackRemoveTopicSticker, @"ic_tag_outlined_20"),
                     DKRow(DKKeyDoubleColumnRemoveCopilot, @"ic_magic_outlined_20"),
                     DKRow(DKKeyHideFavoriteSuccessToast, @"ic_star_outlined_20"),
                 ]),
@@ -534,6 +535,9 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
         ]),
         DKSection(@"智能播放与信息", @[
             DKRow(DKSmartPlaybackSettingsKey, @"ic_playertime_outlined_20"),
+            DKRow(DKKeyAutoPlay, @"ic_playerarrow_outlined"),
+            DKRow(DKKeyAutoPlayLiveIdle, @"ic_clock_outlined_20"),
+            DKRow(DKKeyPlaybackClearButton, @"ic_fullscreen_outlined_16"),
             DKRow(DKMediaInfoExportSettingsKey, @"ic_text_outlined_20"),
         ]),
         DKSection(@"视频", @[

@@ -190,6 +190,8 @@ void DKInstagramAuthorPublishInfoRefresh(void);
 void DKInstagramShareSheetRefresh(void);
 void DKInstagramAuthorSyncLayoutForPage(UIViewController *page);
 void DKInstagramAuthorSyncLayoutForPageWithDockTop(UIViewController *page, CGFloat dockTop);
+/// 120Hz 动态 Dock 连续帧轻量亚像素跟随（O(1) 更新作者卡纵向中心，零文字重测、零像素阶梯取整）。
+CGFloat DKInstagramAuthorSyncLiveDockTopForPage(UIViewController *page, CGFloat dockTop);
 void DKInstagramAuthorEnsurePopulatedForPage(UIViewController *page);
 /// 返回该交互页在给定 dockTop 下左下角作者卡圆形头像的理论顶边（交互层坐标系，用于对齐右侧最底部按钮）。
 CGFloat DKInstagramAuthorTargetAvatarTopForPage(UIViewController *page, CGFloat dockTop);
@@ -207,6 +209,8 @@ void DKInstagramDockSyncSelection(void);
 CGRect DKInstagramDockFeedDockFrame(UIViewController *page);
 /// 返回当前 INS 底栏纯宏观轮廓顶边（窗口坐标系），供离屏/新入屏页稳定锚定。
 CGFloat DKInstagramDockMacroTopInWindow(UIWindow *window);
+/// 评论区/弹层关闭动画瞬态兜底读取 INS 底栏宏观顶边（忽略宿主底栏瞬态 alpha/hidden 渐变，严防退场跳闪）。
+CGFloat DKInstagramDockFallbackMacroTopInWindow(UIWindow *window);
 BOOL DKInstagramDockFeedReady(void);
 BOOL DKInstagramDockIsCompact(void);
 BOOL DKInstagramDockMotionBusy(void);

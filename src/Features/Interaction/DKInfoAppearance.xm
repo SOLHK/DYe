@@ -121,7 +121,7 @@ static CGFloat DKInfoScale(DKInfoRowKind kind) {
 
 // 设置的上移量；视频时长显示在进度条上方时至少为它要的让位高度。
 CGFloat DKInfoAppearanceOffset(UIView *stack) {
-    return MAX(DKAdjustValue(DKKeyInfoOffset), DKProgressTimeLift(stack));
+    return DKAdjustValue(DKKeyInfoOffset) + DKProgressTimeLift(stack);
 }
 
 #pragma mark - 内容底边
