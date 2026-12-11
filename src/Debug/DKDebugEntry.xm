@@ -1,15 +1,23 @@
 // 注册设备本地调试开关。窗口观察由调试工具按需装卸。
 #import "DKDebugInspector.h"
+#import "DKDebugSession.h"
 #import "DKAudioProbe.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
+#import "DKUtils.h"
 
 %ctor {
     DKAudioProbeInstallIfEnabled(YES);
+    if (DKPrefBool(DKKeyDebugInspectorEnabled)) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            DKDebugSessionSetEnabled(DKPrefBool(DKKeyDebugInspectorEnabled));
+        });
+    }
     DKSettingsRegister(DKKeyDebugInspectorEnabled, ^AWESettingItemModel *{
         AWESettingItemModel *item = DKMakeSwitch(DKKeyDebugInspectorEnabled, @"调试工具",
-            @"开启后用浮动扳手导出当前页面的日志 ZIP。");
+            @"开启后用浮动扳手导出页面和最近会话的诊断 ZIP。");
         return DKSettingsWithoutBackup(DKSettingsOnChange(item, ^{
+            DKDebugSessionSetEnabled(DKPrefBool(DKKeyDebugInspectorEnabled));
             DKAudioProbePreferenceDidChange();
             DKDebugInspectorRefreshOverlay();
         }));

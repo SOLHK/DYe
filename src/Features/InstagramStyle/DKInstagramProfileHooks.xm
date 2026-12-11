@@ -69,6 +69,10 @@ static char kDKInsProfNavOverlayKey;
 static char kDKInsProfHeaderOverlayKey;
 static char kDKInsProfHeaderRenderSigKey;
 static char kDKInsProfSavedAlphaKey;
+static char kDKInsProfSavedSegFrameKey;
+static char kDKInsProfSavedScrollStateKey;
+static char kDKInsProfSavedSubCenterKey;
+static BOOL gDKInsUpdatingProfileHeader = NO;
 static char kDKInsProfSavedBgKey;
 static char kDKInsProfBannerAlphaKey;
 static char kDKInsProfTabIconKey;
@@ -1178,13 +1182,27 @@ static void DKInsSyncProfileHeaderVC(AWEProfileHeaderContainerViewController *he
     }
     BOOL dark = style == UIUserInterfaceStyleDark;
     DKInsProfSaveAndSetBg(root, DKInsPageBackground(dark));
-    if (!firstCreate && fabs(previousHeaderHeight - headerH) > 0.5) {
-        for (UIViewController *p = headerVC.parentViewController; p; p = p.parentViewController) {
-            SEL updSel = NSSelectorFromString(@"updateHeader");
-            if ([p respondsToSelector:updSel]) {
-                @try { ((void (*)(id, SEL))objc_msgSend)(p, updSel); } @catch (__unused NSException *e) {}
-                break;
+    CGFloat expectedContainerH = navOffset + headerH;
+    BOOL containerMismatch = (CGRectGetHeight(root.bounds) > 20.0
+                              && fabs(CGRectGetHeight(root.bounds) - expectedContainerH) > 0.5);
+    if (!gDKInsUpdatingProfileHeader
+        && ((!firstCreate && fabs(previousHeaderHeight - headerH) > 0.5) || containerMismatch)) {
+        gDKInsUpdatingProfileHeader = YES;
+        @try {
+            for (UIViewController *p = headerVC.parentViewController; p; p = p.parentViewController) {
+                SEL updSel = NSSelectorFromString(@"updateHeader");
+                if ([p respondsToSelector:updSel]) {
+                    @try { ((void (*)(id, SEL))objc_msgSend)(p, updSel); } @catch (__unused NSException *e) {}
+                    break;
+                }
             }
+        } @finally {
+            gDKInsUpdatingProfileHeader = NO;
+        }
+        CGRect refreshedDesired = CGRectMake(0.0, navOffset, CGRectGetWidth(root.bounds),
+                                             MAX(headerH, CGRectGetHeight(root.bounds) - navOffset));
+        if (!CGRectEqualToRect(insHeader.frame, refreshedDesired)) {
+            insHeader.frame = refreshedDesired;
         }
     }
 
@@ -1375,6 +1393,66 @@ static BOOL DKInsSegmentItemIsSelected(UIView *itemView, UILabel *titleLabel, BO
     return NO;
 }
 
+static NSArray<UIView *> *DKInsProfileOrderedItemsInSegment(UIView *segView);
+static void DKInsCenterHiddenSegmentItemAnchors(UIView *itemView, UIView *skipOverlay);
+static void DKInsRestoreHiddenSegmentItemAnchors(UIView *itemView);
+
+static CGFloat DKInsSegmentUnderlineWidthForColumn(CGFloat columnWidth) {
+    if (columnWidth <= 0.0) return 44.0;
+    return MIN(72.0, MAX(42.0, round(columnWidth * 0.44)));
+}
+
+static void DKInsCenterHiddenSegmentItemAnchors(UIView *itemView, UIView *skipOverlay) {
+    if (!itemView) return;
+    CGFloat itemW = CGRectGetWidth(itemView.bounds);
+    if (itemW <= 12.0) return;
+    CGFloat midX = itemW * 0.5;
+    for (UIView *sub in itemView.subviews) {
+        if (sub == skipOverlay) continue;
+        if (!objc_getAssociatedObject(sub, &kDKInsProfSavedSubCenterKey)) {
+            objc_setAssociatedObject(sub, &kDKInsProfSavedSubCenterKey,
+                                     [NSValue valueWithCGPoint:sub.center],
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (fabs(sub.center.x - midX) > 0.25) {
+            sub.center = CGPointMake(midX, sub.center.y);
+        }
+        if (![sub isKindOfClass:UILabel.class] && ![sub isKindOfClass:UIImageView.class] && sub.subviews.count > 0) {
+            CGFloat innerMidX = CGRectGetWidth(sub.bounds) * 0.5;
+            if (innerMidX > 4.0) {
+                for (UIView *grand in sub.subviews) {
+                    if (!objc_getAssociatedObject(grand, &kDKInsProfSavedSubCenterKey)) {
+                        objc_setAssociatedObject(grand, &kDKInsProfSavedSubCenterKey,
+                                                 [NSValue valueWithCGPoint:grand.center],
+                                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    }
+                    if (fabs(grand.center.x - innerMidX) > 0.25) {
+                        grand.center = CGPointMake(innerMidX, grand.center.y);
+                    }
+                }
+            }
+        }
+    }
+}
+
+static void DKInsRestoreHiddenSegmentItemAnchors(UIView *itemView) {
+    if (!itemView) return;
+    for (UIView *sub in itemView.subviews) {
+        NSValue *savedC = objc_getAssociatedObject(sub, &kDKInsProfSavedSubCenterKey);
+        if (savedC) {
+            sub.center = savedC.CGPointValue;
+            objc_setAssociatedObject(sub, &kDKInsProfSavedSubCenterKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        for (UIView *grand in sub.subviews) {
+            NSValue *savedGC = objc_getAssociatedObject(grand, &kDKInsProfSavedSubCenterKey);
+            if (savedGC) {
+                grand.center = savedGC.CGPointValue;
+                objc_setAssociatedObject(grand, &kDKInsProfSavedSubCenterKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+        }
+    }
+}
+
 static void DKInsSyncProfileSegmentView(UIView *segView) {
     if (!segView) return;
     if (!DKInsProfOwningVCForView(segView)) return;
@@ -1399,6 +1477,21 @@ static void DKInsSyncProfileSegmentView(UIView *segView) {
         while (q.count > 0) {
             UIView *cur = q.firstObject;
             [q removeObjectAtIndex:0];
+            NSValue *savedFrame = objc_getAssociatedObject(cur, &kDKInsProfSavedSegFrameKey);
+            if (savedFrame) {
+                cur.frame = savedFrame.CGRectValue;
+                objc_setAssociatedObject(cur, &kDKInsProfSavedSegFrameKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            if ([cur isKindOfClass:UIScrollView.class]) {
+                NSDictionary *scrollSnap = objc_getAssociatedObject(cur, &kDKInsProfSavedScrollStateKey);
+                if (scrollSnap) {
+                    UIScrollView *sv = (UIScrollView *)cur;
+                    sv.contentInset = [scrollSnap[@"inset"] UIEdgeInsetsValue];
+                    sv.contentSize = [scrollSnap[@"size"] CGSizeValue];
+                    sv.scrollEnabled = [scrollSnap[@"scrollEnabled"] boolValue];
+                    objc_setAssociatedObject(cur, &kDKInsProfSavedScrollStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+            }
             if ([NSStringFromClass(cur.class) containsString:@"SegmentItem"]) continue;
             DKInsProfRestoreBg(cur);
             NSNumber *savedA = objc_getAssociatedObject(cur, &kDKInsProfSavedAlphaKey);
@@ -1416,10 +1509,66 @@ static void DKInsSyncProfileSegmentView(UIView *segView) {
     UIColor *ink = dark ? UIColor.whiteColor : [UIColor colorWithWhite:0.06 alpha:1.0];
     DKInsProfSaveAndSetBg(segView, bg);
 
-    // 清除抖音原生深色底条与细线，仅保留透明容器与 SegmentItem
+    CGFloat w = CGRectGetWidth(segView.bounds);
+    CGFloat h = CGRectGetHeight(segView.bounds);
+
+    // 1. 将 1~6 个可见分段项沿全宽均分排布（单栏如他人主页「作品 [▶]」水平居中，多栏等宽对称），
+    //    并同步居中隐藏子标签锚点，确保点击弹出「最新 / 最热」DUXPopover 时三角箭头精确对准 [▶] 图标正中心（修复图六错位）。
+    NSArray<UIView *> *orderedItems = DKInsProfileOrderedItemsInSegment(segView);
+    if (w > 80.0 && h > 16.0 && orderedItems.count >= 1 && orderedItems.count <= 6) {
+        UIView *commonParent = orderedItems.firstObject.superview;
+        if ([commonParent isKindOfClass:UIScrollView.class] && [commonParent isDescendantOfView:segView]) {
+            UIScrollView *sv = (UIScrollView *)commonParent;
+            if (!objc_getAssociatedObject(sv, &kDKInsProfSavedSegFrameKey)) {
+                objc_setAssociatedObject(sv, &kDKInsProfSavedSegFrameKey,
+                                         [NSValue valueWithCGRect:sv.frame],
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            if (!objc_getAssociatedObject(sv, &kDKInsProfSavedScrollStateKey)) {
+                objc_setAssociatedObject(sv, &kDKInsProfSavedScrollStateKey, @{
+                    @"inset": [NSValue valueWithUIEdgeInsets:sv.contentInset],
+                    @"size": [NSValue valueWithCGSize:sv.contentSize],
+                    @"scrollEnabled": @(sv.scrollEnabled),
+                }, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            CGRect targetSVFrame = [segView convertRect:segView.bounds toView:sv.superview];
+            if (!CGRectEqualToRect(sv.frame, targetSVFrame)) sv.frame = targetSVFrame;
+            if (!UIEdgeInsetsEqualToEdgeInsets(sv.contentInset, UIEdgeInsetsZero)) sv.contentInset = UIEdgeInsetsZero;
+            if (!CGPointEqualToPoint(sv.contentOffset, CGPointZero)) sv.contentOffset = CGPointZero;
+            CGSize targetContentSize = CGSizeMake(w, h);
+            if (!CGSizeEqualToSize(sv.contentSize, targetContentSize)) sv.contentSize = targetContentSize;
+            if (sv.scrollEnabled) sv.scrollEnabled = NO;
+        }
+
+        CGFloat colW = w / (CGFloat)orderedItems.count;
+        CGFloat scale = MAX(1.0, segView.traitCollection.displayScale);
+        for (NSUInteger i = 0; i < orderedItems.count; i++) {
+            UIView *item = orderedItems[i];
+            if (!item.superview) continue;
+            if (!objc_getAssociatedObject(item, &kDKInsProfSavedSegFrameKey)) {
+                objc_setAssociatedObject(item, &kDKInsProfSavedSegFrameKey,
+                                         [NSValue valueWithCGRect:item.frame],
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            CGFloat x0 = round((colW * (CGFloat)i) * scale) / scale;
+            CGFloat x1 = (i + 1 == orderedItems.count) ? w : (round((colW * (CGFloat)(i + 1)) * scale) / scale);
+            CGRect inSeg = CGRectMake(x0, 0.0, MAX(24.0, x1 - x0), h);
+            CGRect inParent = [segView convertRect:inSeg toView:item.superview];
+            if (!CGRectEqualToRect(item.frame, inParent)) {
+                item.frame = inParent;
+            }
+            UIImageView *iconOverlay = objc_getAssociatedObject(item, &kDKInsProfTabIconKey);
+            if (iconOverlay && !CGRectEqualToRect(iconOverlay.frame, item.bounds)) {
+                iconOverlay.frame = item.bounds;
+            }
+            DKInsCenterHiddenSegmentItemAnchors(item, iconOverlay);
+        }
+    }
+
+    // 2. 清除抖音原生深色底条与细线，仅保留透明容器与 SegmentItem
     Class itemCls = NSClassFromString(@"AWERLSegmentItemView");
     UIView *selectedItem = nil;
-    UIView *firstItem = nil;
+    UIView *firstItem = orderedItems.firstObject;
     NSMutableArray<UIView *> *q = [NSMutableArray arrayWithArray:segView.subviews];
     while (q.count > 0) {
         UIView *cur = q.firstObject;
@@ -1453,8 +1602,6 @@ static void DKInsSyncProfileSegmentView(UIView *segView) {
     }
     if (hairline.superview != segView) [segView addSubview:hairline];
     hairline.backgroundColor = dark ? [UIColor colorWithWhite:1.0 alpha:0.12] : [UIColor colorWithWhite:0.0 alpha:0.08];
-    CGFloat w = CGRectGetWidth(segView.bounds);
-    CGFloat h = CGRectGetHeight(segView.bounds);
     hairline.frame = CGRectMake(0.0, MAX(0.0, h - 0.5), w, 0.5);
 
     if (!underline) {
@@ -1477,7 +1624,7 @@ static void DKInsSyncProfileSegmentView(UIView *segView) {
         UIView *target = selectedItem ?: firstItem;
         if (target && CGRectGetWidth(target.bounds) > 8.0) {
             CGRect r = [target convertRect:target.bounds toView:segView];
-            CGFloat lineW = MIN(64.0, MAX(38.0, CGRectGetWidth(r) * 0.62));
+            CGFloat lineW = DKInsSegmentUnderlineWidthForColumn(CGRectGetWidth(r));
             underline.frame = CGRectMake(round(CGRectGetMidX(r) - lineW * 0.5), MAX(0.0, h - 2.0), lineW, 2.0);
             underline.hidden = NO;
         } else {
@@ -1501,6 +1648,7 @@ static void DKInsSyncProfileSegmentItem(UIView *itemView) {
         }
         objc_setAssociatedObject(itemView, &kDKInsProfTabSelectedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(itemView, &kDKInsProfTabRenderSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKInsRestoreHiddenSegmentItemAnchors(itemView);
         DKInsProfRestoreHiddenSiblings(itemView, nil);
         DKInsProfRestoreBg(itemView);
         return;
@@ -1537,6 +1685,7 @@ static void DKInsSyncProfileSegmentItem(UIView *itemView) {
     if (!CGRectEqualToRect(iconOverlay.frame, itemView.bounds)) {
         iconOverlay.frame = itemView.bounds;
     }
+    DKInsCenterHiddenSegmentItemAnchors(itemView, iconOverlay);
     NSString *sig = [NSString stringWithFormat:@"%@|%d|%d", title, selected ? 1 : 0, dark ? 1 : 0];
     NSString *prevSig = objc_getAssociatedObject(itemView, &kDKInsProfTabRenderSigKey);
     if (![sig isEqualToString:prevSig] || !iconOverlay.image) {
@@ -1624,8 +1773,8 @@ static void DKInsUpdateProfileSegmentLiveProgress(UIView *segView, NSInteger lef
 
     CGRect lr = [leftView convertRect:leftView.bounds toView:segView];
     CGRect rr = [rightView convertRect:rightView.bounds toView:segView];
-    CGFloat lw = MIN(64.0, MAX(38.0, CGRectGetWidth(lr) * 0.62));
-    CGFloat rw = MIN(64.0, MAX(38.0, CGRectGetWidth(rr) * 0.62));
+    CGFloat lw = DKInsSegmentUnderlineWidthForColumn(CGRectGetWidth(lr));
+    CGFloat rw = DKInsSegmentUnderlineWidthForColumn(CGRectGetWidth(rr));
     CGFloat lineW = lw + (rw - lw) * t;
     CGFloat midX = CGRectGetMidX(lr) + (CGRectGetMidX(rr) - CGRectGetMidX(lr)) * t;
     CGFloat h = CGRectGetHeight(segView.bounds);
@@ -2384,12 +2533,39 @@ static AWEProfileHeaderContainerViewController *DKInsProfEnclosingHeaderContaine
             if (iconOverlay && !CGRectEqualToRect(iconOverlay.frame, self.bounds)) {
                 iconOverlay.frame = self.bounds;
             }
+            DKInsCenterHiddenSegmentItemAnchors(self, iconOverlay);
             return;
         }
         DKInsSyncProfileSegmentItem(self);
     }
 }
 
+%end
+%end
+
+@interface DKInsDUXPopover : UIView
+@property (nonatomic, strong) UIView *target;
+@end
+
+%group DKInsProfilePopoverTargetHooks
+%hook DKInsDUXPopover
+- (void)setTarget:(UIView *)target {
+    if (target && DKInstagramProfileUIActive()) {
+        Class itemCls = NSClassFromString(@"AWERLSegmentItemView");
+        for (UIView *cur = target; cur; cur = cur.superview) {
+            if ((itemCls && [cur isKindOfClass:itemCls]) || [NSStringFromClass(cur.class) containsString:@"AWERLSegmentItemView"]) {
+                UIImageView *iconOverlay = objc_getAssociatedObject(cur, &kDKInsProfTabIconKey);
+                if (iconOverlay && iconOverlay.superview == cur) {
+                    DKInsCenterHiddenSegmentItemAnchors(cur, iconOverlay);
+                    %orig(cur);
+                    return;
+                }
+                break;
+            }
+        }
+    }
+    %orig(target);
+}
 %end
 %end
 
@@ -2441,6 +2617,10 @@ static AWEProfileHeaderContainerViewController *DKInsProfEnclosingHeaderContaine
     }
     if (NSClassFromString(@"AWERLSegmentItemView")) {
         %init(DKInsProfileSegmentHooks);
+    }
+    Class duxPopoverCls = NSClassFromString(@"DUXPopover");
+    if (duxPopoverCls && [duxPopoverCls instancesRespondToSelector:NSSelectorFromString(@"setTarget:")]) {
+        %init(DKInsProfilePopoverTargetHooks, DKInsDUXPopover = duxPopoverCls);
     }
     if (NSClassFromString(@"AWERLTabListTopView")) {
         %init(DKInsProfileTabTopViewHooks);

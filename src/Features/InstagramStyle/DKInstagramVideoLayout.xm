@@ -772,7 +772,7 @@ static UIColor *DKInsBottomColorFromViewOrGradient(UIView *view) {
     if (solid) return solid;
     CAGradientLayer *grad = [view.layer isKindOfClass:CAGradientLayer.class] ? (CAGradientLayer *)view.layer : nil;
     if (!grad) {
-        for (CALayer *sub in view.layer.sublayers) {
+        for (CALayer *sub in [view.layer.sublayers copy]) {
             if (!sub.isHidden && [sub isKindOfClass:CAGradientLayer.class]) {
                 grad = (CAGradientLayer *)sub;
                 break;
@@ -835,8 +835,14 @@ static void DKInsSyncBottomBlurMaskForVideoVC(AWEPlayVideoViewController *vc, BO
     AWEAwemeModel *model = DKInsModelForVideoVC(vc);
     BOOL isImagePost = (model && model.awemeType == 68);
     BOOL blurMaskOn = allowMask && DKInstagramBottomBlurMaskActive();
-
-    DKInsSyncNativeBottomGradientForVideoVC(vc, blurMaskOn && !isImagePost);
+    static char kDKInsEverSuppressedGradKey;
+    if (blurMaskOn && !isImagePost) {
+        objc_setAssociatedObject(vc, &kDKInsEverSuppressedGradKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKInsSyncNativeBottomGradientForVideoVC(vc, YES);
+    } else if (objc_getAssociatedObject(vc, &kDKInsEverSuppressedGradKey)) {
+        objc_setAssociatedObject(vc, &kDKInsEverSuppressedGradKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKInsSyncNativeBottomGradientForVideoVC(vc, NO);
+    }
 
     if (!blurMaskOn || isImagePost || !cellHost || !mergeView
         || mergeView.isHidden || mergeView.alpha < 0.01) {

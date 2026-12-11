@@ -92,6 +92,7 @@ BOOL DKInsTriggerRepostAction(UIViewController *interactionVC);
 @end
 
 DKInsAuthorSnapshot *DKInsReadAuthorSnapshot(UIViewController *interactionVC);
+DKInsAuthorSnapshot *DKInsReadAuthorSnapshotFast(UIViewController *interactionVC, BOOL includeMusicAndViewTree);
 
 /// 打开当前视频的真实原生评论面板（与点击右侧评论图标一致，顶部自动缩小视频，底部弹出评论流）。
 BOOL DKInsOpenCommentPanelForInteractionVC(UIViewController *interactionVC);

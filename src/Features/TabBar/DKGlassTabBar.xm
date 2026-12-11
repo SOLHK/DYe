@@ -1394,6 +1394,7 @@ static void DKGlassRefreshMotionPrefsCache(void) {
     gCachedHideDotPref = DKPrefBool(DKKeyGlassTabBarCollapseHideDot);
     gCachedPhysicsEnabled = DKDockPhysicsEnabled();
     gCachedVelocityAdaptive = DKPrefBool(DKKeyDockVelocityAdaptiveSpeed);
+    gSiriaiHidesLine = DKPrefBool(DKKeySiriaiHideLine);
 }
 
 static void DKGlassSyncBadges(void) {
@@ -2146,14 +2147,22 @@ void DKGlassTabBarSyncSiriaiLineFade(BOOL fading) {
     }
 }
 
+static NSUInteger gScheduledSiriaiFadeSession = 0;
+static NSUInteger gFeedFinishFlushGeneration = 0;
+
 static void DKGlassScheduleSiriaiFade(void) {
+    gSiriaiHidesLine = DKPrefBool(DKKeySiriaiHideLine);
     if (!gSiriaiHidesLine || !gFeedCompact || gFeedFollowing || gSiriaiFadingLine || gNativeCoverActive) return;
-    if (gScheduledSiriaiFadeTicket != 0 && gScheduledSiriaiFadeTicket == gSiriaiFadeGeneration) return;
+    if (gSiriaiMaterialProgress >= DKSiriaiHiddenProgress - 0.001) return;
+    if (gScheduledSiriaiFadeTicket != 0 && gScheduledSiriaiFadeTicket == gSiriaiFadeGeneration
+        && gScheduledSiriaiFadeSession == gFeedSessionGeneration) return;
     NSUInteger ticket = ++gSiriaiFadeGeneration;
-    gScheduledSiriaiFadeTicket = ticket;
     NSUInteger session = gFeedSessionGeneration;
+    gScheduledSiriaiFadeTicket = ticket;
+    gScheduledSiriaiFadeSession = session;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(DKSiriaiAutoHideDelaySeconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (gScheduledSiriaiFadeTicket == ticket) gScheduledSiriaiFadeTicket = 0;
+        gSiriaiHidesLine = DKPrefBool(DKKeySiriaiHideLine);
         if (gHostSide != DKTabBarCollapseSideSiriai || gNativeCoverActive
             || !DKSiriaiCanAcceptFadeTicket(ticket, gSiriaiFadeGeneration, session, gFeedSessionGeneration,
                                             gFeedFollowing ? 1 : 0, gSiriaiHidesLine ? 1 : 0, gFeedCompact ? 1 : 0)) {
@@ -3612,8 +3621,10 @@ static void DKGlassFinishFeedMotion(void) {
     gSiriaiBreathTakeoverScale = 1.0;
     gSiriaiMaterialProgress = (gHostSide == DKTabBarCollapseSideSiriai && gFeedCompact)
         ? DKGlassFeedRestTarget(YES) : 1.0;
+    gSiriaiHidesLine = DKPrefBool(DKKeySiriaiHideLine);
     DKGlassApplyFeedMotionExact(gFeedCompact ? 1.0 : 0.0, YES);
-    NSUInteger session = ++gFeedSessionGeneration;
+    NSUInteger session = gFeedSessionGeneration;
+    NSUInteger flushGen = ++gFeedFinishFlushGeneration;
     if (gHostSide == DKTabBarCollapseSideSiriai) {
         double matWhite = DKSiriaiSmoothstep(1.0, DKSiriaiWhiteProgress, gSiriaiMaterialProgress);
         double surfaceAlpha = 1.0 - DKSiriaiSmoothstep(DKSiriaiWhiteProgress, DKSiriaiHiddenProgress, gSiriaiMaterialProgress);
@@ -3628,9 +3639,9 @@ static void DKGlassFinishFeedMotion(void) {
     } else {
         DKGlassStopSiriaiBreath();
     }
-    // 落定后的角标、可视化与延后布局统一合并到空闲主队列帧；若已切入新会话或用户立刻连滑则跳过，绝不覆盖新状态。
+    // 落定后的角标、可视化与延后布局统一合并到空闲主队列帧；严禁在此处自增 gFeedSessionGeneration 误杀刚排队的隐藏短线计时器。
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (session != gFeedSessionGeneration || !gBar || DKGlassFeedMotionDefersLayout()) return;
+        if (flushGen != gFeedFinishFlushGeneration || session != gFeedSessionGeneration || !gBar || DKGlassFeedMotionDefersLayout()) return;
         if (gFeedMotionDeferredUpdate && gDouyinBar) {
             gFeedMotionDeferredUpdate = NO;
             if (@available(iOS 26.0, *)) DKGlassUpdate(gDouyinBar);
@@ -3829,6 +3840,7 @@ BOOL DKGlassTabBarBeginFeedDrag(CGPoint originInWindow, BOOL *caughtMotion) {
     } else {
         gSiriaiFadingLine = NO;
         gSiriaiFadeGeneration++;
+        gScheduledSiriaiFadeTicket = 0;
     }
     gFeedFollowing = YES;
     gFeedDragTarget = progress;
@@ -3852,6 +3864,9 @@ void DKGlassTabBarReconcileFeedIdle(BOOL hasActivePan) {
             UIAccessibilityIsReduceMotionEnabled() ? 1 : 0,
             gFeedProgress, 0.0, surfaceAlpha, matWhite) != 0;
         DKGlassSyncSiriaiBreath(breathEligible, gSiriaiMinimumFill ? gSiriaiMinimumFill.opacity : 0.0f);
+        if (gSiriaiHidesLine && !gSiriaiFadingLine && gSiriaiMaterialProgress < DKSiriaiHiddenProgress - 0.001) {
+            DKGlassScheduleSiriaiFade();
+        }
     }
 }
 
@@ -3901,12 +3916,14 @@ void DKGlassTabBarEndFeedDrag(BOOL compact, CGFloat velocityY, BOOL cancelReturn
 void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated) {
     if (!DKTabBarCollapseUsesFeedMotion(gHostSide) || !gBar || gNativeCoverActive) return;
     BOOL wasFollowing = gFeedFollowing;
+    gSiriaiHidesLine = DKPrefBool(DKKeySiriaiHideLine);
     if (wasFollowing || !compact) {
         DKGlassStopSiriaiBreath();
         gSiriaiFadingLine = compact && gFeedProgress >= 0.92
             && DKSiriaiShouldPreserveHiddenLine(1, gSiriaiHidesLine ? 1 : 0,
                                                 gSiriaiFadingLine ? 1 : 0, gSiriaiMaterialProgress);
         gSiriaiFadeGeneration++;
+        gScheduledSiriaiFadeTicket = 0;
     }
     CGFloat expectedMat = (gHostSide == DKTabBarCollapseSideSiriai && compact)
         ? DKGlassFeedRestTarget(YES) : 1.0;
@@ -3917,6 +3934,10 @@ void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated) {
         && ((gFeedDisplayLink && !gFeedDisplayLink.paused)
             || (gFeedProgress == goal && gFeedOvertravel == 0.0 && gDockMotion.frame.settled && breathSettled
                 && fabs(gSiriaiMaterialProgress - expectedMat) <= 1e-5))) {
+        if (gHostSide == DKTabBarCollapseSideSiriai && compact && gSiriaiHidesLine && !gSiriaiFadingLine
+            && gSiriaiMaterialProgress < DKSiriaiHiddenProgress - 0.001) {
+            DKGlassScheduleSiriaiFade();
+        }
         return;
     }
     DKDockMotionSetPhysicsEnabled(&gDockMotion, DKDockPhysicsEnabled());

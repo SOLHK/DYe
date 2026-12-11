@@ -86,6 +86,9 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
     CGFloat _captionDotsWidth;
     CGFloat _lastCaptionMeasuredWidth;
     NSString *_lastCaptionMeasuredSource;
+    CGFloat _cachedPreferredWidth;
+    CGFloat _cachedPreferredHeight;
+    BOOL _hasCachedPreferredHeight;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -211,6 +214,7 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
     if (fabs(_hdrExposure - clamped) < 0.02) return;
     _hdrExposure = clamped;
     _lastCaptionMeasuredSource = nil;
+    _hasCachedPreferredHeight = NO;
     [self applyHDRColors];
     [self setNeedsLayout];
 }
@@ -274,6 +278,7 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
         _expanded = NO;
         _lastCaptionMeasuredSource = nil;
         _lastCaptionMeasuredWidth = 0.0;
+        _hasCachedPreferredHeight = NO;
         if (!avatarImage && !(avatarURL.length && [DKInsAvatarImageCache() objectForKey:avatarURL])) {
             _avatarImageView.image = nil;
         }
@@ -298,8 +303,13 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
     if (![_captionText isEqualToString:newCap]) {
         _captionText = [newCap copy];
         _lastCaptionMeasuredSource = nil;
+        _hasCachedPreferredHeight = NO;
     }
-    _captionButton.hidden = (_captionText.length == 0);
+    BOOL hideCap = (_captionText.length == 0);
+    if (_captionButton.hidden != hideCap) {
+        _captionButton.hidden = hideCap;
+        _hasCachedPreferredHeight = NO;
+    }
 
     [self updateFollowStatus:followStatus isSelfAuthor:isSelfAuthor];
 
@@ -345,6 +355,10 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
 
 - (void)dealloc {
     [_avatarTask cancel];
+}
+
+- (BOOL)hasAvatarImage {
+    return _avatarImageView.image != nil;
 }
 
 - (void)updateAvatarImage:(UIImage *)avatarImage {
@@ -462,13 +476,15 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
 }
 
 - (CGFloat)preferredHeightForWidth:(CGFloat)maxWidth {
+    if (_hasCachedPreferredHeight && fabs(_cachedPreferredWidth - maxWidth) <= 0.5) {
+        return _cachedPreferredHeight;
+    }
     CGFloat y = kDKInsAvatarSize; // 第一行高度固定为头像 34pt
     if (!_musicButton.isHidden) {
         y += kDKInsRowGap + 18.0;
     }
     if (!_captionButton.isHidden) {
         CGFloat lineH = ceil(_captionLabel.font.lineHeight);
-        // rebuildSingleLineCaptionForWidth 内部已针对 (_captionText, maxWidth) 做精确宽度缓存，同宽零重算
         if (_lastCaptionMeasuredSource != _captionText
             || !([_lastCaptionMeasuredSource isEqualToString:_captionText])
             || fabs(_lastCaptionMeasuredWidth - maxWidth) > 0.5) {
@@ -478,7 +494,11 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
     } else {
         _captionTruncated = NO;
     }
-    return ceil(y);
+    CGFloat result = ceil(y);
+    _cachedPreferredWidth = maxWidth;
+    _cachedPreferredHeight = result;
+    _hasCachedPreferredHeight = YES;
+    return result;
 }
 
 - (void)setPublishInfoText:(NSAttributedString *)text {

@@ -47,7 +47,7 @@ ifeq ($(GITHUB_REF_NAME),test)
 Dye_CFLAGS += -DDK_TEST_BUILD=1
 endif
 
-Dye_FRAMEWORKS = UIKit Foundation QuartzCore CoreGraphics CoreText Photos PhotosUI ImageIO UniformTypeIdentifiers AudioToolbox AVFAudio AVFoundation CoreMedia CoreVideo MediaToolbox Accelerate Network
+Dye_FRAMEWORKS = UIKit Foundation QuartzCore CoreGraphics CoreText Photos PhotosUI ImageIO UniformTypeIdentifiers AudioToolbox AVFAudio AVFoundation CoreMedia CoreVideo MediaToolbox Accelerate Network MetricKit
 Dye_LDFLAGS += -lz -Wl,-dead_strip -Wl,-x
 Dye_LOGOS_DEFAULT_GENERATOR = internal
 

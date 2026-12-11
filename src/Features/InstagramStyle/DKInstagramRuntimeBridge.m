@@ -2307,6 +2307,10 @@ static NSString *DKInsExtractURLString(id urlModel) {
 }
 
 DKInsAuthorSnapshot *DKInsReadAuthorSnapshot(UIViewController *interactionVC) {
+    return DKInsReadAuthorSnapshotFast(interactionVC, YES);
+}
+
+DKInsAuthorSnapshot *DKInsReadAuthorSnapshotFast(UIViewController *interactionVC, BOOL includeMusicAndViewTree) {
     DKInsAuthorSnapshot *snap = [DKInsAuthorSnapshot new];
     id model = DKInsModelForInteraction(interactionVC);
     snap.model = model;
@@ -2335,7 +2339,9 @@ DKInsAuthorSnapshot *DKInsReadAuthorSnapshot(UIViewController *interactionVC) {
     snap.avatarURL = DKInsExtractURLString(DKInsSafeValue(author, @"avatarThumb"))
         ?: DKInsExtractURLString(DKInsSafeValue(author, @"avatarMedium"))
         ?: DKInsExtractURLString(DKInsSafeValue(author, @"avatarLarger"));
-    snap.liveAvatarImage = DKInsExtractLiveAvatarImage(interactionVC);
+    // 刷视频热路径若模型已给出有效头像 URL 则直接走内存 NSCache/异步解码，免除每帧 12 层视图树反射扫描
+    snap.liveAvatarImage = (includeMusicAndViewTree || !snap.avatarURL.length)
+        ? DKInsExtractLiveAvatarImage(interactionVC) : nil;
 
     BOOL fsFound = NO;
     long long fs = DKInsSafeLongLong(author, @"followStatus", &fsFound);
@@ -2347,34 +2353,36 @@ DKInsAuthorSnapshot *DKInsReadAuthorSnapshot(UIViewController *interactionVC) {
     if (selfFound) isSelf = (sVal != 0);
     snap.isSelfAuthor = isSelf;
 
-    // 真实音乐数据：优先读 model.music，缺失时回落原生 AWEInteractionMusicInfoView
-    id music = DKInsSafeValue(model, @"music");
-    NSString *musicName = DKInsSafeString(music, @"musicName") ?: DKInsSafeString(music, @"title");
-    NSString *musicAuthor = DKInsSafeString(music, @"authorName") ?: DKInsSafeString(music, @"ownerNickname");
-    if (musicName.length && musicAuthor.length && ![musicName containsString:musicAuthor]) {
-        snap.musicTitle = [NSString stringWithFormat:@"%@ · %@", musicAuthor, musicName];
-    } else if (musicName.length) {
-        snap.musicTitle = musicName;
-    } else {
-        Class mCls = NSClassFromString(@"AWEInteractionMusicInfoView");
-        UIView *mView = (mCls && interactionVC.viewIfLoaded)
-            ? DKInsFindViewOfClass(interactionVC.viewIfLoaded, mCls, 12) : nil;
-        UILabel *ml = DKInsSafeValue(mView, @"musicStringLabel");
-        snap.musicTitle = ml.text.length ? ml.text : DKInsSafeString(mView, @"musicLoopString");
-    }
-    snap.musicCoverURL = DKInsExtractURLString(DKInsSafeValue(music, @"coverThumb"))
-        ?: DKInsExtractURLString(DKInsSafeValue(music, @"coverMedium"))
-        ?: DKInsExtractURLString(DKInsSafeValue(music, @"avatarThumb"))
-        ?: snap.avatarURL;
-    if (interactionVC.viewIfLoaded) {
-        Class mcCls = NSClassFromString(@"AWEMusicCoverButton");
-        UIView *mcBtn = mcCls ? DKInsFindViewOfClass(interactionVC.viewIfLoaded, mcCls, 12) : nil;
-        UIImageView *ownerIV = DKInsSafeValue(mcBtn, @"ownerImageView");
-        if ([ownerIV isKindOfClass:UIImageView.class] && ownerIV.image.size.width > 1.0) {
-            snap.liveMusicCoverImage = ownerIV.image;
+    if (includeMusicAndViewTree) {
+        // 真实音乐数据：仅在打开「=」更多菜单或展开详情时读取，刷视频热路径跳过 12 层视图树扫描
+        id music = DKInsSafeValue(model, @"music");
+        NSString *musicName = DKInsSafeString(music, @"musicName") ?: DKInsSafeString(music, @"title");
+        NSString *musicAuthor = DKInsSafeString(music, @"authorName") ?: DKInsSafeString(music, @"ownerNickname");
+        if (musicName.length && musicAuthor.length && ![musicName containsString:musicAuthor]) {
+            snap.musicTitle = [NSString stringWithFormat:@"%@ · %@", musicAuthor, musicName];
+        } else if (musicName.length) {
+            snap.musicTitle = musicName;
+        } else {
+            Class mCls = NSClassFromString(@"AWEInteractionMusicInfoView");
+            UIView *mView = (mCls && interactionVC.viewIfLoaded)
+                ? DKInsFindViewOfClass(interactionVC.viewIfLoaded, mCls, 12) : nil;
+            UILabel *ml = DKInsSafeValue(mView, @"musicStringLabel");
+            snap.musicTitle = ml.text.length ? ml.text : DKInsSafeString(mView, @"musicLoopString");
         }
+        snap.musicCoverURL = DKInsExtractURLString(DKInsSafeValue(music, @"coverThumb"))
+            ?: DKInsExtractURLString(DKInsSafeValue(music, @"coverMedium"))
+            ?: DKInsExtractURLString(DKInsSafeValue(music, @"avatarThumb"))
+            ?: snap.avatarURL;
+        if (interactionVC.viewIfLoaded) {
+            Class mcCls = NSClassFromString(@"AWEMusicCoverButton");
+            UIView *mcBtn = mcCls ? DKInsFindViewOfClass(interactionVC.viewIfLoaded, mcCls, 12) : nil;
+            UIImageView *ownerIV = DKInsSafeValue(mcBtn, @"ownerImageView");
+            if ([ownerIV isKindOfClass:UIImageView.class] && ownerIV.image.size.width > 1.0) {
+                snap.liveMusicCoverImage = ownerIV.image;
+            }
+        }
+        if (!snap.liveMusicCoverImage) snap.liveMusicCoverImage = snap.liveAvatarImage;
     }
-    if (!snap.liveMusicCoverImage) snap.liveMusicCoverImage = snap.liveAvatarImage;
 
     // 真实文案数据：优先读 model.descriptionString / desc，回落原生 AWEPlayInteractionDescriptionLabel
     NSString *desc = DKInsSafeString(model, @"descriptionString")

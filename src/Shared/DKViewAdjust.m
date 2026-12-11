@@ -27,6 +27,7 @@ static char kDKAdjustFadeMaskKey;
 @property (nonatomic) CGAffineTransform appearance;
 @property (nonatomic) CGAffineTransform applied;
 @property (nonatomic) CGFloat translationY;
+@property (nonatomic) CGPoint hostTempTranslation;
 @end
 
 @implementation DKAdjustDockTransformState
@@ -172,8 +173,9 @@ static void DKAdjustApplyDockTransform(UIView *view, DKAdjustDockTransformState 
                                        CGAffineTransform current, CGAffineTransform appearance,
                                        CGFloat translationY) {
     CGAffineTransform target = appearance;
-    // 增加父坐标的位移，缩放与旋转只保留在原生和外观矩阵里。
-    target.ty += translationY;
+    // 增加父坐标的位移与宿主临时偏移（如长按倍速），缩放与旋转只保留在原生和外观矩阵里。
+    target.tx += state.hostTempTranslation.x;
+    target.ty += state.hostTempTranslation.y + translationY;
     if (!DKAdjustDockTransformsEqual(current, target)) DKAdjustWriteDockTransform(view, target);
     state.appearance = appearance;
     state.applied = view.transform;
@@ -217,8 +219,13 @@ void DKAdjustSetDockTranslation(UIView *view, CGFloat translationY) {
     CGAffineTransform current = view.transform;
     BOOL owned = state && DKAdjustDockTransformsEqual(current, state.applied);
     if (translationY == 0.0) {
-        if (owned && !CGAffineTransformEqualToTransform(current, state.appearance)) {
-            DKAdjustWriteDockTransform(view, state.appearance);
+        if (owned) {
+            CGAffineTransform rest = state.appearance;
+            rest.tx += state.hostTempTranslation.x;
+            rest.ty += state.hostTempTranslation.y;
+            if (!CGAffineTransformEqualToTransform(current, rest)) {
+                DKAdjustWriteDockTransform(view, rest);
+            }
         }
         objc_setAssociatedObject(view, &kDKAdjustDockTransformKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
@@ -240,13 +247,48 @@ CGFloat DKAdjustDockTranslation(UIView *view) {
     return current.ty - state.appearance.ty;
 }
 
+static CGAffineTransform DKAdjustExpectedCleanAppearance(UIView *view, DKAdjustDockTransformState *state) {
+    NSValue *appliedValue = objc_getAssociatedObject(view, &kDKAdjustAppliedTransformKey);
+    return appliedValue ? appliedValue.CGAffineTransformValue : state.appearance;
+}
+
 void DKAdjustReassertDockTranslation(UIView *view) {
     if (!view || gDKAdjustWritingDockTransform) return;
     DKAdjustDockTransformState *state = objc_getAssociatedObject(view, &kDKAdjustDockTransformKey);
     if (!state || fabs(state.translationY) < 1e-6) return;
     CGAffineTransform current = view.transform;
     if (DKAdjustDockTransformsEqual(current, state.applied)) return;
-    DKAdjustApplyDockTransform(view, state, current, current, state.translationY);
+    CGAffineTransform cleanBase = DKAdjustExpectedCleanAppearance(view, state);
+    state.hostTempTranslation = CGPointMake(current.tx - cleanBase.tx, current.ty - cleanBase.ty);
+    DKAdjustApplyDockTransform(view, state, current, cleanBase, state.translationY);
+}
+
+void DKAdjustBeginHostTransformWrite(UIView *view) {
+    if (!view || gDKAdjustWritingDockTransform) return;
+    DKAdjustDockTransformState *state = objc_getAssociatedObject(view, &kDKAdjustDockTransformKey);
+    if (!state || fabs(state.translationY) < 1e-6) return;
+    CGAffineTransform current = view.transform;
+    if (DKAdjustDockTransformsEqual(current, state.applied)) {
+        CGAffineTransform hostOnly = state.appearance;
+        hostOnly.tx += state.hostTempTranslation.x;
+        hostOnly.ty += state.hostTempTranslation.y;
+        DKAdjustWriteDockTransform(view, hostOnly);
+    }
+}
+
+void DKAdjustEndHostTransformWrite(UIView *view, BOOL hostReturnedToRest) {
+    if (!view || gDKAdjustWritingDockTransform) return;
+    DKAdjustDockTransformState *state = objc_getAssociatedObject(view, &kDKAdjustDockTransformKey);
+    if (!state) return;
+    CGAffineTransform afterHost = view.transform;
+    CGAffineTransform cleanBase = DKAdjustExpectedCleanAppearance(view, state);
+    if (hostReturnedToRest) {
+        state.hostTempTranslation = CGPointZero;
+        DKAdjustApplyDockTransform(view, state, afterHost, cleanBase, state.translationY);
+    } else {
+        state.hostTempTranslation = CGPointMake(afterHost.tx - cleanBase.tx, afterHost.ty - cleanBase.ty);
+        DKAdjustApplyDockTransform(view, state, afterHost, cleanBase, state.translationY);
+    }
 }
 
 void DKAdjustFade(UIView *view, CGFloat factor, CGSize outset) {

@@ -279,6 +279,7 @@ static DKPlaybackDASHFloor DKQFloorForNativeGear(id gear, id rawItem) {
 }
 
 @interface DKOriginalPlaybackContext : NSObject
+@property (nonatomic, weak) id aweme;
 @property (nonatomic, copy) NSString *awemeID;
 @property (nonatomic, copy) NSString *shareURL;
 @property (nonatomic, copy) NSArray<DKOriginalVideoCandidate *> *nativeCandidates;
@@ -309,21 +310,82 @@ static NSArray<DKOriginalVideoCandidate *> *DKQNativeCandidates(id aweme) {
     } @finally { DKVideoQualityBypassEnd(); }
 }
 
+static Class DKQAWEVideoModelClass(void) {
+    static Class cls = Nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cls = NSClassFromString(@"AWEVideoModel"); });
+    return cls;
+}
+
+static void DKQStartAwemeResolutionWithVideo(id aweme, AWEVideoModel *knownVideo, BOOL allowTrackingDefer);
+
+@interface DKQDeferredPrefetchDrainer : NSObject
+- (void)drain;
+@end
+
+static NSHashTable *gDKQDeferredAwemes = nil;
+static BOOL gDKQDrainScheduled = NO;
+static DKQDeferredPrefetchDrainer *gDKQDrainer = nil;
+
+@implementation DKQDeferredPrefetchDrainer
+- (void)drain {
+    gDKQDrainScheduled = NO;
+    NSArray *batch = gDKQDeferredAwemes.allObjects;
+    [gDKQDeferredAwemes removeAllObjects];
+    for (id item in batch) {
+        DKQStartAwemeResolutionWithVideo(item, nil, NO);
+    }
+}
+@end
+
+static BOOL DKQFastCanSkipResolution(AWEVideoModel *video, id aweme) {
+    @synchronized (video) {
+        DKOriginalPlaybackContext *context = objc_getAssociatedObject(video, &kDKOriginalPlaybackContextKey);
+        if (context.aweme != aweme) return NO;
+        BOOL allowed = DKVideoQualityEffectiveMode() == DKVideoQualityOriginalDirect && context.shareURL.length > 0;
+        if (context.policyAllowed != allowed) return NO;
+        if (context.request) return YES;
+        return context.finished && NSDate.date.timeIntervalSince1970 - context.finishedAt < MAX(1.0, context.retryDelay);
+    }
+}
+
 static void DKQStartAwemeResolution(id aweme) {
+    DKQStartAwemeResolutionWithVideo(aweme, nil, YES);
+}
+
+static void DKQStartAwemeResolutionWithVideo(id aweme, AWEVideoModel *knownVideo, BOOL allowTrackingDefer) {
     if (!aweme || DKVideoQualityConfiguredMode() != DKVideoQualityOriginalDirect) return;
     if (!NSThread.isMainThread) {
         __weak id weakAweme = aweme;
-        dispatch_async(dispatch_get_main_queue(), ^{ DKQStartAwemeResolution(weakAweme); });
+        dispatch_async(dispatch_get_main_queue(), ^{ DKQStartAwemeResolutionWithVideo(weakAweme, nil, YES); });
+        return;
+    }
+    AWEVideoModel *video = knownVideo;
+    if (!video) {
+        DKVideoQualityBypassBegin();
+        video = DKQValue(aweme, @"video");
+        DKVideoQualityBypassEnd();
+    }
+    Class videoCls = DKQAWEVideoModelClass();
+    if (!video || (videoCls && ![video isKindOfClass:videoCls])) return;
+    if (allowTrackingDefer && DKQFastCanSkipResolution(video, aweme)) return;
+    // 120Hz 手指滑动/惯性滚动期间（UITrackingRunLoopMode）推迟启动新视频的网络原画探测与 AVURLAsset 轨道采样，
+    // 滑动停稳切回 NSDefaultRunLoopMode 后立即批量执行，彻底消除切视频时主线程 KVC 反射与解码带宽争抢。
+    if (allowTrackingDefer && [NSRunLoop.currentRunLoop.currentMode isEqualToString:UITrackingRunLoopMode]) {
+        // 宿主的 -hash 可重新读取 video，调用它会递归进入本预取分支。
+        if (!gDKQDeferredAwemes) gDKQDeferredAwemes = DKVideoQualityCreateDeferredAwemeTable();
+        [gDKQDeferredAwemes addObject:aweme];
+        if (!gDKQDrainScheduled) {
+            gDKQDrainScheduled = YES;
+            if (!gDKQDrainer) gDKQDrainer = [DKQDeferredPrefetchDrainer new];
+            [gDKQDrainer performSelector:@selector(drain) withObject:nil afterDelay:0.04 inModes:@[ NSDefaultRunLoopMode ]];
+        }
         return;
     }
     NSString *awemeID = DKVideoQualityAwemeID(aweme);
-    NSString *shareURL = DKVideoQualityPublicShareURL(aweme);
     if (!awemeID.length) return;
+    NSString *shareURL = DKVideoQualityPublicShareURL(aweme);
     BOOL allowed = DKVideoQualityEffectiveMode() == DKVideoQualityOriginalDirect && shareURL.length > 0;
-    DKVideoQualityBypassBegin();
-    AWEVideoModel *video = DKQValue(aweme, @"video");
-    DKVideoQualityBypassEnd();
-    if (![video isKindOfClass:NSClassFromString(@"AWEVideoModel")]) return;
     DKOriginalPlaybackContext *context;
     @synchronized (video) {
         context = objc_getAssociatedObject(video, &kDKOriginalPlaybackContextKey);
@@ -334,13 +396,17 @@ static void DKQStartAwemeResolution(id aweme) {
         BOOL validApprovalCache = liveCache.videoID.length && [liveCache.videoID isEqualToString:context.approvedCandidate.videoID];
         DKPlaybackResolutionState state = {sameIdentity, context.policyAllowed, context.request != nil,
             context.finished, context.approvedCandidate != nil, context.finishedAt, context.retryDelay};
-        if (DKPlaybackResolutionCanReuse(state, allowed, validApprovalCache, NSDate.date.timeIntervalSince1970)) return;
+        if (DKPlaybackResolutionCanReuse(state, allowed, validApprovalCache, NSDate.date.timeIntervalSince1970)) {
+            context.aweme = aweme;
+            return;
+        }
         [context.request cancel];
         NSArray *owners = context.owners.allObjects;
         NSArray *consumers = context.consumers.allObjects;
         context = [DKOriginalPlaybackContext new];
         for (id owner in owners) [context.owners addObject:owner];
         for (id owner in consumers) [context.consumers addObject:owner];
+        context.aweme = aweme;
         context.awemeID = awemeID;
         context.shareURL = shareURL ?: @"";
         context.policyAllowed = allowed;
@@ -527,21 +593,33 @@ static DKResolvedVideoQuality *DKQResolveSelection(AWEVideoModel *video, NSArray
 static void DKQInvalidateVideoSelection(id video) {
     if (!video) return;
     @synchronized (video) {
-        // Native setters are authoritative new model data. Discard the old epoch's bundle and
-        // async approval together; unlike an async resolver callback, they can update signed URLs.
         DKResolvedVideoQuality *resolved = objc_getAssociatedObject(video, &kDKResolvedSelectionKey);
         DKOriginalPlaybackContext *context = objc_getAssociatedObject(video, &kDKOriginalPlaybackContextKey);
         if (!resolved && !context) return;
-        context.generation++;
-        [context.request cancel];
-        context.request = nil;
-        context.approvedCandidate = nil;
-        context.finished = NO;
-        context.finishedAt = 0;
-        context.retryDelay = 0;
-        objc_setAssociatedObject(video, &kDKResolvedSelectionKey, nil, OBJC_ASSOCIATION_RETAIN);
-        DKVideoQualityLog(@"playback_native_model_updated", context.awemeID ?: resolved.awemeID,
-                         @{@"reason": @"native_model_new_epoch", @"player_actual": @"unknown"});
+        NSTimeInterval now = NSDate.date.timeIntervalSince1970;
+        BOOL hasActiveOwner = context && (context.owners.allObjects.count > 0);
+        BOOL recentAttempt = context && ((context.finished && (now - context.finishedAt) < 15.0) || context.request != nil);
+        // 正在播放的视频被抖音周期性刷写 setBitrateModels:/setPlayURL: 时，严禁清零冷却计时引发每秒无限重拉三方 API 与百兆 AVURLAsset 重采样。
+        if (context) {
+            context.generation++;
+            [context.request cancel];
+            context.request = nil;
+            if (hasActiveOwner || recentAttempt) {
+                context.finished = YES;
+                if (context.finishedAt <= 0.0) context.finishedAt = now;
+                context.retryDelay = MAX(context.retryDelay, 15.0);
+            } else {
+                context.approvedCandidate = nil;
+                context.finished = NO;
+                context.finishedAt = 0;
+                context.retryDelay = 0;
+            }
+        }
+        if (!hasActiveOwner) {
+            objc_setAssociatedObject(video, &kDKResolvedSelectionKey, nil, OBJC_ASSOCIATION_RETAIN);
+            DKVideoQualityLog(@"playback_native_model_updated", context.awemeID ?: resolved.awemeID,
+                             @{@"reason": @"native_model_new_epoch", @"player_actual": @"unknown"});
+        }
     }
 }
 
@@ -587,8 +665,8 @@ static void DKQBindAtPrepareBoundary(id vc, id aweme) {
             if (!old.consumers.allObjects.count) DKQCancelVideoRequest(previous);
         }
     }
-    if (![video isKindOfClass:NSClassFromString(@"AWEVideoModel")]) return;
-    DKQStartAwemeResolution(aweme);
+    if (![video isKindOfClass:DKQAWEVideoModelClass()]) return;
+    DKQStartAwemeResolutionWithVideo(aweme, video, NO);
     @synchronized (video) {
         DKOriginalPlaybackContext *context = objc_getAssociatedObject(video, &kDKOriginalPlaybackContextKey);
         if (!context) {
@@ -624,7 +702,11 @@ static NSString *DKQURLString(id value) {
 
 static void DKQObservePlayer(id vc, id player, NSString *event) {
     AWEVideoModel *video = DKQVideoModelForPlayerVC(vc);
-    DKResolvedVideoQuality *selected = objc_getAssociatedObject(video, &kDKResolvedSelectionKey);
+    if (!video) return;
+    DKResolvedVideoQuality *selected = nil;
+    @synchronized (video) {
+        selected = objc_getAssociatedObject(video, &kDKResolvedSelectionKey);
+    }
     if (!selected) return;
     NSMutableDictionary *fields = [@{@"player_actual": @"unknown", @"selected_source": selected.candidate ? @"third_party" : @"native",
                                     @"selected_gear": DKQString(DKQValue(selected.selectedGear, @"gearName")) ?: @"unknown"} mutableCopy];
@@ -702,7 +784,11 @@ static void DKQHandlePlaybackFailure(id vc, id player, id failedURL) {
 %hook AWEAwemeModel
 - (AWEVideoModel *)video {
     AWEVideoModel *video = %orig;
-    if (!DKVideoQualityIsBypassed()) DKQStartAwemeResolution(self);
+    // 仅在主线程触发预解析：后台 MDL / TTVideoEngine 线程高频读取 -video 时做到零关联对象访问、零 block 派发，彻底杜绝多线程竞争闪退。
+    if (video && NSThread.isMainThread && !DKVideoQualityIsBypassed()
+        && DKVideoQualityConfiguredMode() == DKVideoQualityOriginalDirect) {
+        DKQStartAwemeResolutionWithVideo(self, video, YES);
+    }
     return video;
 }
 %end

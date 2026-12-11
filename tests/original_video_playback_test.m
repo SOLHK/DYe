@@ -55,6 +55,40 @@
 @implementation DKTestAwemeIdentity
 @end
 
+@interface DKTestAwemeWithHostHash : NSObject
+@property (nonatomic) NSUInteger hashCalls;
+@property (nonatomic) NSUInteger equalityCalls;
+@end
+
+@implementation DKTestAwemeWithHostHash
+- (NSUInteger)hash {
+    self.hashCalls++;
+    return 17;
+}
+- (BOOL)isEqual:(id)object {
+    self.equalityCalls++;
+    return [object isKindOfClass:DKTestAwemeWithHostHash.class];
+}
+@end
+
+static void TestDeferredAwemeIdentity(void) {
+    NSHashTable *deferred = DKVideoQualityCreateDeferredAwemeTable();
+    __weak DKTestAwemeWithHostHash *expired;
+    @autoreleasepool {
+        DKTestAwemeWithHostHash *first = [DKTestAwemeWithHostHash new];
+        DKTestAwemeWithHostHash *second = [DKTestAwemeWithHostHash new];
+        expired = first;
+        [deferred addObject:first];
+        [deferred addObject:first];
+        [deferred addObject:second];
+        assert(deferred.allObjects.count == 2);
+        assert([deferred containsObject:first] && [deferred containsObject:second]);
+        assert(first.hashCalls == 0 && second.hashCalls == 0);
+        assert(first.equalityCalls == 0 && second.equalityCalls == 0);
+    }
+    assert(expired == nil && deferred.allObjects.count == 0);
+}
+
 static DKOriginalVideoCandidate *Candidate(void) {
     DKOriginalVideoCandidate *candidate = [DKOriginalVideoCandidate new];
     candidate.urls = @[@"https://v.example.invalid/content.mp4?signature=SECRET"];
@@ -90,6 +124,7 @@ static DKTestPlaybackGear *NativeGear(Class URLClass) {
 
 int main(void) {
     @autoreleasepool {
+        TestDeferredAwemeIdentity();
         DKOriginalVideoCandidate *candidate = Candidate();
         DKTestPlaybackGear *native = NativeGear(DKTestPlaybackURL.class);
         NSString *reason = nil;

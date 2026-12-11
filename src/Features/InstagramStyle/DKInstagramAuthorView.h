@@ -28,6 +28,7 @@
 @property (nonatomic, readonly) BOOL captionTruncated;
 @property (nonatomic, readonly, copy) NSString *renderedCaptionText;
 @property (nonatomic, readonly) NSInteger followStatus;
+@property (nonatomic, readonly) BOOL hasAvatarImage;
 /// 控制是否显示「关注 / 已关注」按钮（默认 YES，关闭后即时隐藏，保留头像/昵称/文案）。
 @property (nonatomic) BOOL showFollowButton;
 /// 暗景 HDR 线性曝光倍率（1.0 = SDR，1.68+ = 暗景高亮清晰 HDR 白字，默认 1.48）。

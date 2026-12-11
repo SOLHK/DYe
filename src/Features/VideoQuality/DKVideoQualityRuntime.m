@@ -16,6 +16,36 @@ static _Atomic(bool) gDKUnmeteredWiFi = false;
 static nw_path_monitor_t gDKPathMonitor = nil;
 static dispatch_queue_t gDKPathQueue = nil;
 static _Thread_local int gDKQualityBypassDepth = 0;
+static _Atomic(int) gDKCachedQualityMode = -1;
+static _Atomic(int) gDKCachedWifiOnly = -1;
+static _Atomic(int) gDKCachedCodecMode = -1;
+
+NSHashTable *DKVideoQualityCreateDeferredAwemeTable(void) {
+    return [NSHashTable hashTableWithOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality];
+}
+
+static void DKVideoQualityRefreshCachedPrefs(void) {
+    NSUserDefaults *defs = NSUserDefaults.standardUserDefaults;
+    DKVideoQualityMode qMode = DKVideoQualityNormalizeMode((long long)[defs integerForKey:DKKeyVideoDefaultQuality]);
+    BOOL wifiOnly = [defs boolForKey:DKKeyVideoOriginalWifiOnly];
+    DKDownloadVideoCodecMode cMode = DKDownloadVideoCodecNormalizeMode((long long)[defs integerForKey:DKKeyMediaSaveVideoCodec]);
+    atomic_store_explicit(&gDKCachedQualityMode, (int)qMode, memory_order_relaxed);
+    atomic_store_explicit(&gDKCachedWifiOnly, wifiOnly ? 1 : 0, memory_order_relaxed);
+    atomic_store_explicit(&gDKCachedCodecMode, (int)cMode, memory_order_relaxed);
+}
+
+static void DKVideoQualityEnsurePrefObserver(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        DKVideoQualityRefreshCachedPrefs();
+        [NSNotificationCenter.defaultCenter addObserverForName:NSUserDefaultsDidChangeNotification
+                                                        object:nil
+                                                         queue:nil
+                                                    usingBlock:^(__unused NSNotification *note) {
+            DKVideoQualityRefreshCachedPrefs();
+        }];
+    });
+}
 
 void DKVideoQualityStartNetworkMonitor(void) {
     static dispatch_once_t once;
@@ -44,12 +74,21 @@ BOOL DKVideoQualityIsUnmeteredWiFi(void) {
 }
 
 DKVideoQualityMode DKVideoQualityConfiguredMode(void) {
-    NSInteger raw = [NSUserDefaults.standardUserDefaults integerForKey:DKKeyVideoDefaultQuality];
-    return DKVideoQualityNormalizeMode((long long)raw);
+    int cached = atomic_load_explicit(&gDKCachedQualityMode, memory_order_relaxed);
+    if (cached < 0) {
+        DKVideoQualityEnsurePrefObserver();
+        cached = atomic_load_explicit(&gDKCachedQualityMode, memory_order_relaxed);
+    }
+    return (DKVideoQualityMode)cached;
 }
 
 BOOL DKVideoQualityWifiOnlyEnabled(void) {
-    return [NSUserDefaults.standardUserDefaults boolForKey:DKKeyVideoOriginalWifiOnly];
+    int cached = atomic_load_explicit(&gDKCachedWifiOnly, memory_order_relaxed);
+    if (cached < 0) {
+        DKVideoQualityEnsurePrefObserver();
+        cached = atomic_load_explicit(&gDKCachedWifiOnly, memory_order_relaxed);
+    }
+    return cached != 0;
 }
 
 DKVideoQualityMode DKVideoQualityEffectiveMode(void) {
@@ -61,8 +100,12 @@ DKVideoQualityMode DKVideoQualityEffectiveMode(void) {
 }
 
 DKDownloadVideoCodecMode DKDownloadVideoCodecConfiguredMode(void) {
-    NSInteger raw = [NSUserDefaults.standardUserDefaults integerForKey:DKKeyMediaSaveVideoCodec];
-    return DKDownloadVideoCodecNormalizeMode((long long)raw);
+    int cached = atomic_load_explicit(&gDKCachedCodecMode, memory_order_relaxed);
+    if (cached < 0) {
+        DKVideoQualityEnsurePrefObserver();
+        cached = atomic_load_explicit(&gDKCachedCodecMode, memory_order_relaxed);
+    }
+    return (DKDownloadVideoCodecMode)cached;
 }
 
 void DKVideoQualityBypassBegin(void) {

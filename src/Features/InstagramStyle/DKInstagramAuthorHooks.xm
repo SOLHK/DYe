@@ -1093,18 +1093,38 @@ static CGRect DKInsSolveAuthorCardTargetFrame(AWEPlayInteractionViewController *
     return CGRectMake(leftX, bottom - cardH, maxW, cardH);
 }
 
-static void DKInsLayoutAuthorView(AWEPlayInteractionViewController *vc,
-                                  DKInstagramAuthorView *card);
+static void DKInsLayoutAuthorViewWithDockTop(AWEPlayInteractionViewController *vc,
+                                             DKInstagramAuthorView *card,
+                                             CGFloat explicitDockTop,
+                                             BOOL fromProgressSync);
+static void DKInsSyncAuthorOverlay(AWEPlayInteractionViewController *vc, BOOL reloadData);
 
 static char kDKInsAuthorLastAvatarTopKey;
 static char kDKInsAuthorLastSyncedItemKey;
 static BOOL gDKInsAuthorNotifyingProgress = NO;
 
+static NSString *DKInsAuthorItemID(AWEPlayInteractionViewController *vc) {
+    @try {
+        id model = [vc valueForKey:@"model"];
+        id value = [model respondsToSelector:@selector(itemID)] ? [model valueForKey:@"itemID"] : nil;
+        return [value isKindOfClass:NSString.class] ? value : nil;
+    } @catch (__unused NSException *exception) {
+        return nil;
+    }
+}
+
 static void DKInsLayoutAuthorView(AWEPlayInteractionViewController *vc,
                                   DKInstagramAuthorView *card) {
+    DKInsLayoutAuthorViewWithDockTop(vc, card, NAN, NO);
+}
+
+static void DKInsLayoutAuthorViewWithDockTop(AWEPlayInteractionViewController *vc,
+                                             DKInstagramAuthorView *card,
+                                             CGFloat explicitDockTop,
+                                             BOOL fromProgressSync) {
     if (!vc || !vc.isViewLoaded || !card) return;
     UIView *leftStack = DKInsAuthorLeftStack(vc);
-    CGRect targetFrame = DKInsSolveAuthorCardTargetFrame(vc, card, NAN, YES);
+    CGRect targetFrame = DKInsSolveAuthorCardTargetFrame(vc, card, explicitDockTop, YES);
     if (CGRectIsNull(targetFrame)) return;
 
     [CATransaction begin];
@@ -1128,9 +1148,10 @@ static void DKInsLayoutAuthorView(AWEPlayInteractionViewController *vc,
 
     CGFloat newTop = CGRectGetMinY(targetFrame);
     NSNumber *prevTopNum = objc_getAssociatedObject(card, &kDKInsAuthorLastAvatarTopKey);
-    if (!prevTopNum || fabs(prevTopNum.doubleValue - newTop) > 0.5) {
+    if (!prevTopNum || fabs(prevTopNum.doubleValue - newTop) > 0.25) {
         objc_setAssociatedObject(card, &kDKInsAuthorLastAvatarTopKey, @(newTop), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        if (!gDKInsAuthorNotifyingProgress && vc.view.window) {
+        // 若本次布局已由 DKProgressOffsetSyncDock 同帧传入 dockTop 协同解算，右侧按钮已与 avatarTop 同步对齐，跳过二次回调消除双倍布局开销
+        if (!fromProgressSync && !gDKInsAuthorNotifyingProgress && vc.view.window) {
             gDKInsAuthorNotifyingProgress = YES;
             DKProgressOffsetRequestPageResync(vc);
             gDKInsAuthorNotifyingProgress = NO;
@@ -1138,11 +1159,28 @@ static void DKInsLayoutAuthorView(AWEPlayInteractionViewController *vc,
     }
 }
 
+void DKInstagramAuthorEnsurePopulatedForPage(UIViewController *page) {
+    if (!DKInstagramAuthorOverlayActive() || ![page isKindOfClass:%c(AWEPlayInteractionViewController)]) return;
+    AWEPlayInteractionViewController *vc = (AWEPlayInteractionViewController *)page;
+    if (!vc.isViewLoaded) return;
+    DKInstagramAuthorView *card = objc_getAssociatedObject(vc, &kDKInsAuthorViewKey);
+    NSString *curID = DKInsAuthorItemID(vc);
+    NSString *syncedID = card ? objc_getAssociatedObject(card, &kDKInsAuthorLastSyncedItemKey) : nil;
+    if (!card || (curID.length && ![curID isEqualToString:syncedID]) || (curID.length && ![curID isEqualToString:card.awemeID])) {
+        BOOL prevNotify = gDKInsAuthorNotifyingProgress;
+        gDKInsAuthorNotifyingProgress = YES;
+        DKInsSyncAuthorOverlay(vc, YES);
+        gDKInsAuthorNotifyingProgress = prevNotify;
+    }
+}
+
 CGFloat DKInstagramAuthorTargetAvatarTopForPage(UIViewController *page, CGFloat dockTop) {
     if (!DKInstagramAuthorOverlayActive() || ![page isKindOfClass:%c(AWEPlayInteractionViewController)]) return NAN;
     AWEPlayInteractionViewController *vc = (AWEPlayInteractionViewController *)page;
+    if (!vc.isViewLoaded) return NAN;
+    DKInstagramAuthorEnsurePopulatedForPage(vc);
     DKInstagramAuthorView *card = objc_getAssociatedObject(vc, &kDKInsAuthorViewKey);
-    if (!card || !vc.isViewLoaded) return NAN;
+    if (!card) return NAN;
     CGRect targetFrame = DKInsSolveAuthorCardTargetFrame(vc, card, dockTop, NO);
     if (CGRectIsNull(targetFrame)) return NAN;
     // DKInstagramAuthorView 内圆形头像紧贴视图顶边 (y = 0)，卡片顶边即头像顶边。
@@ -1153,12 +1191,20 @@ void DKInstagramAuthorSyncLayoutForPage(UIViewController *page) {
     if (!DKInstagramAuthorOverlayActive() || ![page isKindOfClass:%c(AWEPlayInteractionViewController)]) return;
     AWEPlayInteractionViewController *vc = (AWEPlayInteractionViewController *)page;
     DKInstagramAuthorView *card = objc_getAssociatedObject(vc, &kDKInsAuthorViewKey);
-    if (card) DKInsLayoutAuthorView(vc, card);
+    CGFloat activeTop = DKProgressOffsetActiveSyncDockTop();
+    if (card) DKInsLayoutAuthorViewWithDockTop(vc, card, activeTop, isfinite(activeTop));
+}
+
+void DKInstagramAuthorSyncLayoutForPageWithDockTop(UIViewController *page, CGFloat dockTop) {
+    if (!DKInstagramAuthorOverlayActive() || ![page isKindOfClass:%c(AWEPlayInteractionViewController)]) return;
+    AWEPlayInteractionViewController *vc = (AWEPlayInteractionViewController *)page;
+    DKInstagramAuthorView *card = objc_getAssociatedObject(vc, &kDKInsAuthorViewKey);
+    if (card) DKInsLayoutAuthorViewWithDockTop(vc, card, dockTop, YES);
 }
 
 static void DKInsPopulateAuthorView(AWEPlayInteractionViewController *vc, DKInstagramAuthorView *card) {
     if (!vc || !card) return;
-    DKInsAuthorSnapshot *snap = DKInsReadAuthorSnapshot(vc);
+    DKInsAuthorSnapshot *snap = DKInsReadAuthorSnapshotFast(vc, NO);
     card.showFollowButton = DKInstagramShowsFollowButton();
     card.hdrExposure = DKInstagramSceneHDRExposureForInteractionVC(vc);
     [card configureWithAwemeID:snap.awemeID
@@ -1272,11 +1318,7 @@ static void DKInsSyncAuthorOverlay(AWEPlayInteractionViewController *vc, BOOL re
         [root bringSubviewToFront:card];
     }
 
-    NSString *curItemID = nil;
-    @try {
-        id m = [vc valueForKey:@"model"];
-        curItemID = [m respondsToSelector:@selector(itemID)] ? [m valueForKey:@"itemID"] : nil;
-    } @catch (__unused NSException *e) {}
+    NSString *curItemID = DKInsAuthorItemID(vc);
     NSString *prevSyncedID = objc_getAssociatedObject(card, &kDKInsAuthorLastSyncedItemKey);
     UITableView *feedTable = (UITableView *)DKFeedTableForView(root);
     BOOL fastScrolling = feedTable && (feedTable.dragging || feedTable.decelerating);
@@ -1288,8 +1330,8 @@ static void DKInsSyncAuthorOverlay(AWEPlayInteractionViewController *vc, BOOL re
             objc_setAssociatedObject(card, &kDKInsAuthorLastSyncedItemKey, curItemID, OBJC_ASSOCIATION_COPY_NONATOMIC);
         }
     } else if (!fastScrolling) {
-        // 晚到的原生头像解码完成后立即补充注入；高速滑动中途跳过整棵子视图树反射扫描以保满帧 120Hz
-        DKInsAuthorSnapshot *snap = DKInsReadAuthorSnapshot(vc);
+        // 头像已就绪时仅走零反射树扫描的轻量模型快照同步关注状态；仅当头像尚空时才回退查找原生头像视图
+        DKInsAuthorSnapshot *snap = DKInsReadAuthorSnapshotFast(vc, !card.hasAvatarImage);
         if (snap.liveAvatarImage) [card updateAvatarImage:snap.liveAvatarImage];
         if (snap.followStatus != card.followStatus) {
             [card updateFollowStatus:snap.followStatus isSelfAuthor:snap.isSelfAuthor];

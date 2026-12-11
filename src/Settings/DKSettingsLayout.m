@@ -186,6 +186,8 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyCommentHideCloseButton, @"ic_eyeslash_outlined_20"),
                     DKRow(DKKeyCommentReplyBottomBarMode, @"ic_comment_outlined_20"),
                     DKRow(DKKeyCommentFloatingInputBar, @"ic_comment_outlined_20"),
+                    DKRow(DKKeyCommentFloatingEditCard, @"ic_comment_outlined_20"),
+                    DKRow(DKKeyCommentInsRedSendButton, @"ic_comment_outlined_20"),
                     DKRow(DKKeyRemoveCommentSurvey, @"ic_emoji_outlined_20"),
                 ]),
                 DKSection(@"评论区图片", @[
@@ -528,6 +530,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
     DKSettingsPage *enhance = DKPage(@"播放与画质", @"ic_video_outlined_20", @[
         DKSection(@"显示与流畅度", @[
             DKRow(DKKeyGlobalHighRefreshRate, @"ic_switch_outlined"),
+            DKRow(DKKeyFeedSmoothContinuousScroll, @"ic_doublearrowup_outlined_20"),
         ]),
         DKSection(@"智能播放与信息", @[
             DKRow(DKSmartPlaybackSettingsKey, @"ic_playertime_outlined_20"),

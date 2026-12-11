@@ -96,6 +96,7 @@ static CGFloat DKProfileBottomExtra(void) {
 @property (nonatomic, strong) UILabel *label;
 @property (nonatomic, strong) UIImageView *icon;
 - (instancetype)initWithSymbol:(NSString *)symbol;
+- (void)arrangeWithIconColumnWidth:(CGFloat)iconColumnWidth textInset:(CGFloat)inset;
 - (void)arrangeWithTextInset:(CGFloat)inset;
 @end
 
@@ -116,10 +117,24 @@ static CGFloat DKProfileBottomExtra(void) {
     }
     return self;
 }
+- (void)arrangeWithIconColumnWidth:(CGFloat)iconColumnWidth textInset:(CGFloat)inset {
+    // 固定按基准字号确定图标尺寸（避免长日期缩字后时钟图标变小），并将图标中轴与下方原生爱心图标严格对齐。
+    CGFloat baseLineH = DKProfileRowHeight();
+    CGFloat rowH = CGRectGetHeight(self.bounds);
+    CGFloat firstLineH = (rowH > 0.0) ? MIN(rowH, baseLineH) : baseLineH;
+    CGFloat edge = round(DKProfileFont().pointSize * 1.15);
+    if (iconColumnWidth > 0.0) {
+        edge = MIN(MAX(edge, 11.0), MAX(11.0, iconColumnWidth));
+    }
+    CGFloat colW = (iconColumnWidth > 0.0) ? iconColumnWidth : edge;
+    CGFloat iconX = round((colW - edge) * 0.5);
+    CGFloat iconY = round((firstLineH - edge) * 0.5);
+    CGFloat safeInset = MAX(colW + 2.0, inset);
+    self.icon.frame = CGRectMake(iconX, iconY, edge, edge);
+    self.label.frame = CGRectMake(safeInset, 0.0, MAX(0.0, CGRectGetWidth(self.bounds) - safeInset), rowH);
+}
 - (void)arrangeWithTextInset:(CGFloat)inset {
-    CGFloat edge = self.label.font.lineHeight;
-    self.icon.frame = CGRectMake(0, 0, edge, edge);
-    self.label.frame = CGRectMake(inset, 0, MAX(0, self.bounds.size.width - inset), self.bounds.size.height);
+    [self arrangeWithIconColumnWidth:0.0 textInset:inset];
 }
 @end
 
@@ -223,11 +238,12 @@ static void DKProfileCoverApply(AWEUserWorkCollectionViewComponentCell *cell) {
     }
     CGFloat between = timeHeight && locationHeight ? gap : 0;
     CGFloat height = timeHeight + locationHeight + between;
+    CGFloat iconColW = CGRectGetWidth(iconRect);
     rows.frame = CGRectMake(iconRect.origin.x, CGRectGetMinY(iconRect) - gap - height, width, height);
     rows.location.frame = CGRectMake(0, 0, width, locationHeight);
     rows.time.frame = CGRectMake(0, locationHeight + between, width, timeHeight);
-    [rows.location arrangeWithTextInset:inset];
-    [rows.time arrangeWithTextInset:inset];
+    [rows.location arrangeWithIconColumnWidth:iconColW textInset:inset];
+    [rows.time arrangeWithIconColumnWidth:iconColW textInset:inset];
     rows.location.hidden = !location.length;
     rows.time.hidden = !time.length;
 }

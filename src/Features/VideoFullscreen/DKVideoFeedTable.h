@@ -39,6 +39,14 @@ void DKVideoFeedTableRefresh(void);
 /// 在详情页的原生行高或分页计算之前准备子表尺寸；未入树时取已加载控制器的高度。
 BOOL DKVideoFeedTablePrepareForController(UIViewController *controller, UITableView *table);
 
+/// 提前将交互层根视图钉回原生 HUD 高度（如 873pt），避免离屏预排按 956pt 测量后入屏下坠。
+BOOL DKVideoFeedTablePinHUDViewIfNeeded(UIView *view);
+
+/// 信息流连续顺滑模式是否正处于跨多条视频高速惯性飞掠中段（距目标落位 > 1.15 屏）。
+BOOL DKVideoFeedSmoothScrollIsCoastingFlyBy(UITableView *table);
+/// 同步已见视频表的顺畅连滑阻尼参数。
+void DKVideoFeedSmoothScrollRefreshTables(void);
+
 /// 详情页建行与分页前准备、三个行高入口的调用及修正统计。
 NSString *DKVideoDetailTableStats(void);
 

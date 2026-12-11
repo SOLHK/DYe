@@ -461,7 +461,7 @@ static UIImage *DKInsProfAddPersonIcon(void) {
         [self addSubview:_secTrailBtn];
 
         _trailBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-        UIEdgeInsets iconInsets = UIEdgeInsetsMake(6.0, 0.0, 0.0, 0.0);
+        UIEdgeInsets iconInsets = UIEdgeInsetsMake(2.0, 0.0, 0.0, 0.0);
         _leadingBtn.imageEdgeInsets = iconInsets;
         _secTrailBtn.imageEdgeInsets = iconInsets;
         _trailBtn.imageEdgeInsets = iconInsets;
@@ -537,13 +537,14 @@ static UIImage *DKInsProfAddPersonIcon(void) {
     CGFloat originY = [self convertPoint:CGPointZero toView:self.window].y;
     CGFloat cover = MAX(0.0, MIN(safeTop, originY));
     _solidBgView.frame = CGRectMake(0.0, -cover, w, h + cover);
-    _leadingBtn.frame = CGRectMake(16.0, barY, 44.0, barH);
-    _trailBtn.frame = CGRectMake(w - 60.0, barY, 44.0, barH);
-    _secTrailBtn.frame = CGRectMake(w - 114.0, barY, 44.0, barH);
+    // 44pt 触控热区内嵌 22pt 图标：x=5 与 w-49 使左右图标视觉外沿精确对齐下方头像与按钮的 16pt 页面边距。
+    _leadingBtn.frame = CGRectMake(5.0, barY, 44.0, barH);
+    _trailBtn.frame = CGRectMake(w - 49.0, barY, 44.0, barH);
+    _secTrailBtn.frame = CGRectMake(w - 97.0, barY, 44.0, barH);
 
-    CGFloat authorTitleX = CGRectGetMaxX(_leadingBtn.frame) + 12.0;
-    CGFloat maxTitleW = _isSelfProfile ? MAX(0.0, w - 244.0)
-                                     : MAX(0.0, CGRectGetMinX(_trailBtn.frame) - authorTitleX - 12.0);
+    CGFloat authorTitleX = CGRectGetMaxX(_leadingBtn.frame) + 6.0;
+    CGFloat maxTitleW = _isSelfProfile ? MAX(0.0, w - 220.0)
+                                     : MAX(0.0, CGRectGetMinX(_trailBtn.frame) - authorTitleX - 10.0);
     CGSize tsz = [_titleLabel sizeThatFits:CGSizeMake(maxTitleW, barH)];
     CGFloat textW = MIN(maxTitleW, ceil(tsz.width));
     CGFloat chevW = _isSelfProfile ? 10.0 : 0.0;
@@ -554,11 +555,11 @@ static UIImage *DKInsProfAddPersonIcon(void) {
     _titleBtn.frame = CGRectMake(titleX, barY, btnW, barH);
 
     CGFloat contentStartX = _isSelfProfile ? floor((btnW - groupW) * 0.5) : 0.0;
-    _titleLabel.frame = CGRectMake(contentStartX, 3.0, textW, barH);
+    _titleLabel.frame = CGRectMake(contentStartX, 1.0, textW, barH);
 
     if (_isSelfProfile) {
         CGFloat cx = contentStartX + textW + gap + 5.0;
-        CGFloat cy = barH * 0.5 + 4.0;
+        CGFloat cy = barH * 0.5 + 1.5;
         UIBezierPath *chev = [UIBezierPath bezierPath];
         [chev moveToPoint:CGPointMake(cx - 4.4, cy - 2.3)];
         [chev addLineToPoint:CGPointMake(cx, cy + 2.3)];

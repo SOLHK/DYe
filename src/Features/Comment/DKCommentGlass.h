@@ -42,6 +42,12 @@ void DKCommentGlassRefreshInputCoverage(UIView *container);
 /// 当前输入栏容器是否处于「悬浮发评论框」常驻悬浮胶囊形态（实现位于 DKCommentBottomBar.xm）。
 BOOL DKCommentFloatingInputBarActiveForContainer(UIView * _Nullable container);
 
+/// 当前输入栏容器是否处于「悬浮评论输入框」（键盘弹起编辑态圆角悬浮卡片，实现位于 DKCommentBottomBar.xm）。
+BOOL DKCommentFloatingEditCardActiveForContainer(UIView * _Nullable container);
+
+/// 计算「悬浮评论输入框」在 CommentInputContainerView 自身坐标系中的圆角卡片矩形（未激活时返回 CGRectNull）。
+CGRect DKCommentFloatingEditCardFrameInContainer(UIView * _Nullable container);
+
 /// 悬浮发评论框开关或编辑态切换时，立即重同步当前在场评论面板玻璃。
 void DKCommentGlassRefreshActiveController(void);
 

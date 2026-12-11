@@ -83,7 +83,11 @@ BOOL DKInstagramVideoFullscreenActive(void) { return NO; }
 BOOL DKInstagramBottomDockActive(void) { return NO; }
 BOOL DKInstagramDockMotionBusy(void) { return NO; }
 BOOL DKInstagramAuthorOverlayActive(void) { return NO; }
+BOOL DKInstagramShowsRelatedBar(void) { return NO; }
+BOOL DKVideoFeedTablePinHUDViewIfNeeded(__unused UIView *view) { return NO; }
+BOOL DKVideoFeedSmoothScrollIsCoastingFlyBy(__unused UITableView *table) { return NO; }
 void DKInstagramAuthorSyncLayoutForPage(__unused UIViewController *page) {}
+void DKInstagramAuthorSyncLayoutForPageWithDockTop(__unused UIViewController *page, __unused CGFloat dockTop) {}
 CGFloat DKInstagramAuthorTargetAvatarTopForPage(__unused UIViewController *page, __unused CGFloat dockTop) { return NAN; }
 
 @interface AWEPlayInteractionLeftElement : NSObject

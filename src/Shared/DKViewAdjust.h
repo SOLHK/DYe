@@ -58,6 +58,12 @@ CGFloat DKAdjustDockTranslation(UIView *view);
 /// 宿主在切页/复用/动画重置元素栈 transform 时，吸收宿主新基线并即时补回已登记的 Dock 位移。
 void DKAdjustReassertDockTranslation(UIView *view);
 
+/// 宿主执行临时位移动画（如长按倍速偏移/显隐）前后成对调用：
+/// 调用前剥离本模块 Dock 位移，让宿主在纯净原坐标下计算；调用后分离记录宿主临时位移并补回 Dock 位移，
+/// 绝不将倍速临时 yOffset 烧入 appearance 基线造成松手后文案永久偏移。
+void DKAdjustBeginHostTransformWrite(UIView *view);
+void DKAdjustEndHostTransformWrite(UIView *view, BOOL hostReturnedToRest);
+
 /// 整个视图按系数（0–1）淡出：挂半透明 mask，不改 alpha / hidden，命中不受影响。
 /// mask 向四周外扩 outset，覆盖超出 bounds 的子视图；系数为 1 时摘掉自己的 mask；宿主自带 mask 时不覆盖。
 void DKAdjustFade(UIView *view, CGFloat factor, CGSize outset);

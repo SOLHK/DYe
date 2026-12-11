@@ -120,7 +120,47 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
 
 @end
 
+@interface DKInstagramDockLayer : CALayer
+@end
+
 @interface DKInstagramDockView () <UITabBarDelegate>
+@property (nonatomic, assign) BOOL inRenderSnapshot;
+- (void)layoutFallbackCapsuleForRest:(CGRect)rest;
+- (void)styleTransitionBacking;
+@end
+
+@implementation DKInstagramDockLayer
+
+- (void)renderInContext:(CGContextRef)ctx {
+    if (!NSThread.isMainThread) {
+        [super renderInContext:ctx];
+        return;
+    }
+    id delegate = self.delegate;
+    DKInstagramDockView *dock = [delegate isKindOfClass:[DKInstagramDockView class]]
+        ? (DKInstagramDockView *)delegate : nil;
+    BOOL toggled = NO;
+    BOOL prevSnap = dock ? dock.inRenderSnapshot : NO;
+    if (dock) {
+        dock.inRenderSnapshot = YES;
+        if (!dock.transitionFallback) {
+            toggled = YES;
+            dock.transitionFallback = YES;
+        } else {
+            [dock styleTransitionBacking];
+        }
+    }
+    [super renderInContext:ctx];
+    if (dock) {
+        dock.inRenderSnapshot = prevSnap;
+        if (toggled) {
+            dock.transitionFallback = NO;
+        } else {
+            [dock styleTransitionBacking];
+        }
+    }
+}
+
 @end
 
 @implementation DKInstagramDockView {
@@ -172,6 +212,10 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     BOOL _usesLiquidGlass;
     BOOL _materialInitialized;
     UIView *_transitionBacking;
+}
+
++ (Class)layerClass {
+    return [DKInstagramDockLayer class];
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -415,7 +459,7 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
         }
     } else {
         if (_capsuleContainer.hidden) _capsuleContainer.hidden = NO;
-        if (!_transitionFallback && !_glassView.effect) [self applyGlassMaterialAnimated:NO];
+        if (!_glassView.effect) [self applyGlassMaterialAnimated:NO];
         if (_transitionFallback && _nativeTabBar && !_nativeTabBar.hidden) _nativeTabBar.hidden = YES;
         if (_directBadgeLabel.superview != _capsuleContainer) {
             [_capsuleContainer addSubview:_directBadgeLabel];
@@ -424,6 +468,76 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
 }
 
 #pragma mark - 转场实色兜底
+
+- (void)styleTransitionBacking {
+    if (!_transitionBacking) return;
+    BOOL light = _lightAppearance;
+    BOOL snap = _inRenderSnapshot;
+    // 修复图四：无底色/跟随系统浅色模式下，正常底栏为通透白雾液态玻璃（rgba(255,255,255,~0.15)），
+    // 左滑进出他人主页转场期间保留真实 _glassView 清透玻璃并配以轻透白雾托底，绝不刷成漆黑底栏。
+    if (_noBackdrop) {
+        _transitionBacking.backgroundColor = light
+            ? [UIColor colorWithWhite:0.98 alpha:(snap ? 0.72 : 0.28)]
+            : [UIColor colorWithWhite:1.0 alpha:(snap ? 0.22 : 0.10)];
+        _transitionBacking.layer.borderWidth = 0.65;
+        _transitionBacking.layer.borderColor = light
+            ? [UIColor colorWithWhite:0.0 alpha:0.08].CGColor
+            : [UIColor colorWithWhite:1.0 alpha:(snap ? 0.28 : 0.22)].CGColor;
+    } else {
+        _transitionBacking.backgroundColor = light
+            ? [UIColor colorWithWhite:0.96 alpha:(snap ? 0.88 : 0.48)]
+            : [UIColor colorWithRed:38.0 / 255.0 green:39.0 / 255.0 blue:44.0 / 255.0 alpha:(snap ? 0.76 : 0.34)];
+        _transitionBacking.layer.borderWidth = 0.75;
+        _transitionBacking.layer.borderColor = light
+            ? [UIColor colorWithWhite:0.0 alpha:0.09].CGColor
+            : [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
+    }
+    _selectionPill.backgroundColor = light
+        ? [UIColor colorWithWhite:0.0 alpha:0.09]
+        : (_noBackdrop
+           ? [UIColor colorWithWhite:1.0 alpha:(snap ? 0.24 : 0.20)]
+           : [UIColor colorWithWhite:1.0 alpha:0.22]);
+    _selectionPill.layer.borderColor = light
+        ? [UIColor colorWithWhite:0.0 alpha:0.06].CGColor
+        : [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
+}
+
+- (void)layoutFallbackCapsuleForRest:(CGRect)rest {
+    if (CGRectIsEmpty(rest)) return;
+    _capsuleContainer.bounds = CGRectMake(0.0, 0.0, rest.size.width, rest.size.height);
+    _capsuleContainer.center = CGPointMake(CGRectGetMidX(rest), CGRectGetMidY(rest));
+    _capsuleContainer.layer.cornerRadius = rest.size.height * 0.5;
+
+    _glassView.frame = _capsuleContainer.bounds;
+    if (_transitionBacking) {
+        _transitionBacking.frame = _capsuleContainer.bounds;
+        _transitionBacking.layer.cornerRadius = rest.size.height * 0.5;
+    }
+    if (!_usesLiquidGlass) {
+        _glassView.layer.cornerRadius = rest.size.height * 0.5;
+        _glassView.layer.masksToBounds = YES;
+        _fallbackTintOverlay.frame = _capsuleContainer.bounds;
+        _topSheenLayer.frame = CGRectMake(0.0, 0.0, rest.size.width, 16.0);
+    }
+
+    CGRect pill = [self pillFrameForTab:_selectedTab inCapsuleSize:rest.size];
+    _selectionPill.transform = CGAffineTransformIdentity;
+    _selectionPill.bounds = CGRectMake(0.0, 0.0, pill.size.width, pill.size.height);
+    _selectionPill.center = CGPointMake(CGRectGetMidX(pill), CGRectGetMidY(pill));
+    _selectionPill.layer.cornerRadius = pill.size.height * 0.5;
+
+    CGFloat pillInset = MIN(kDKInsDockPillInset, MIN(rest.size.width * 0.06, rest.size.height * 0.14));
+    CGFloat innerW = MAX(5.0, rest.size.width - pillInset * 2.0);
+    CGFloat slotW = innerW / 5.0;
+    CGFloat iconPadV = (rest.size.height < 34.0) ? MAX(1.0, rest.size.height * 0.15) : 0.0;
+    CGFloat iconPadH = (slotW < 34.0) ? MAX(1.0, slotW * 0.15) : 0.0;
+    for (NSInteger i = 0; i < (NSInteger)_buttons.count; i++) {
+        UIButton *btn = _buttons[i];
+        btn.transform = CGAffineTransformIdentity;
+        btn.frame = CGRectMake(pillInset + slotW * i, 0.0, slotW, rest.size.height);
+        btn.imageEdgeInsets = UIEdgeInsetsMake(iconPadV, iconPadH, iconPadV, iconPadH);
+    }
+}
 
 - (void)setTransitionFallback:(BOOL)transitionFallback {
     if (_transitionFallback == transitionFallback) return;
@@ -443,41 +557,37 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
                 [self->_capsuleContainer insertSubview:self->_transitionBacking atIndex:0];
             }
             self->_capsuleContainer.transform = CGAffineTransformIdentity;
-            if (!CGRectIsEmpty(rest)) {
-                self->_capsuleContainer.bounds = CGRectMake(0.0, 0.0, rest.size.width, rest.size.height);
-                self->_capsuleContainer.center = CGPointMake(CGRectGetMidX(rest), CGRectGetMidY(rest));
-            }
+            [self refreshButtonImages];
+            [self layoutFallbackCapsuleForRest:rest];
+            [self styleTransitionBacking];
             self->_capsuleContainer.alpha = 1.0;
             self->_capsuleContainer.hidden = NO;
-            self->_capsuleContainer.userInteractionEnabled = NO;
-            CGRect bounds = self->_capsuleContainer.bounds;
-            self->_transitionBacking.frame = bounds;
-            self->_transitionBacking.layer.cornerRadius = CGRectGetHeight(bounds) * 0.5;
-            BOOL light = self->_lightAppearance;
-            self->_transitionBacking.backgroundColor = light
-                ? [UIColor colorWithWhite:0.97 alpha:0.94]
-                : [UIColor colorWithRed:28.0 / 255.0 green:28.0 / 255.0 blue:30.0 / 255.0 alpha:0.92];
-            self->_transitionBacking.layer.borderWidth = 0.5;
-            self->_transitionBacking.layer.borderColor = light
-                ? [UIColor colorWithWhite:0.0 alpha:0.06].CGColor
-                : [UIColor colorWithWhite:1.0 alpha:0.12].CGColor;
+            self->_capsuleContainer.userInteractionEnabled = YES;
+            self->_selectionPill.hidden = NO;
+            self->_selectionPill.alpha = 1.0;
+            self->_selectionPill.layer.sublayerTransform = CATransform3DIdentity;
+            [self applyGlassMaterialAnimated:NO];
             self->_transitionBacking.hidden = NO;
-            self->_glassView.hidden = YES;
+            self->_glassView.hidden = NO;
             for (UIButton *btn in self->_buttons) {
+                btn.hidden = NO;
                 btn.imageView.layer.sublayerTransform = CATransform3DIdentity;
                 btn.alpha = 1.0;
             }
             if (self->_nativeTabBar) self->_nativeTabBar.hidden = YES;
-            if (self->_directBadgeLabel.superview != self->_capsuleContainer) {
-                [self->_capsuleContainer addSubview:self->_directBadgeLabel];
-            }
+            [self layoutDirectBadge];
+            self->_atRestApplied = NO;
+            [self applyCurrentDockPose];
         } else {
             self->_transitionBacking.hidden = YES;
             self->_glassView.hidden = NO;
             self->_capsuleContainer.userInteractionEnabled = YES;
+            [self styleTransitionBacking];
             self->_atRestApplied = NO;
             self->_lastLaidOutBounds = CGRectZero;
             [self syncNativePlatterAndButtons];
+            [self layoutDirectBadge];
+            [self applyCurrentDockPose];
         }
     }];
     [CATransaction commit];
@@ -488,6 +598,21 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     BOOL light = _lightAppearance;
     BOOL noBackdrop = _noBackdrop;
     void (^changes)(void) = ^{
+        self->_selectionPill.backgroundColor = light
+            ? [UIColor colorWithWhite:0.0 alpha:0.09]
+            : [UIColor colorWithWhite:1.0 alpha:(noBackdrop ? 0.20 : 0.22)];
+        self->_selectionPill.layer.borderColor = light
+            ? [UIColor colorWithWhite:0.0 alpha:0.06].CGColor
+            : [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
+
+        self->_siriaiLineLayer.backgroundColor = light
+            ? [UIColor colorWithWhite:0.14 alpha:0.46].CGColor
+            : [UIColor colorWithWhite:1.0 alpha:0.78].CGColor;
+
+        if (self->_transitionBacking) {
+            [self styleTransitionBacking];
+        }
+
         if (self->_nativeTabBar) {
             self->_nativeTabBar.overrideUserInterfaceStyle = light ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
             self->_nativeTabBar.tintColor = light
@@ -499,7 +624,7 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
             [self applyNativePlatterGlassIfNeeded];
         }
 
-        if (self->_nativeTabBarReady || self->_transitionFallback) return;
+        if (self->_nativeTabBarReady && !self->_transitionFallback) return;
 
         if (@available(iOS 26.0, *)) {
             if (self->_usesLiquidGlass) {
@@ -550,17 +675,6 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
                 ];
             }
         }
-
-        self->_selectionPill.backgroundColor = light
-            ? [UIColor colorWithWhite:0.0 alpha:0.08]
-            : [UIColor colorWithWhite:1.0 alpha:0.22];
-        self->_selectionPill.layer.borderColor = light
-            ? [UIColor colorWithWhite:0.0 alpha:0.06].CGColor
-            : [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
-
-        self->_siriaiLineLayer.backgroundColor = light
-            ? [UIColor colorWithWhite:0.14 alpha:0.46].CGColor
-            : [UIColor colorWithWhite:1.0 alpha:0.78].CGColor;
     };
 
     if (animated && _materialInitialized && !UIAccessibilityIsReduceMotionEnabled()) {
@@ -687,14 +801,15 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
 }
 
 - (BOOL)readPresentedCapsuleWidth:(CGFloat *)widthOut center:(CGPoint *)centerOut {
-    UIView *active = _nativeTabBarReady ? _nativeTabBar : _capsuleContainer;
+    BOOL useNative = (_nativeTabBarReady && !_transitionFallback);
+    UIView *active = useNative ? _nativeTabBar : _capsuleContainer;
     CALayer *pres = active.layer.presentationLayer ?: active.layer;
     if (!pres) return NO;
     CGFloat sx = hypot(pres.transform.m11, pres.transform.m12);
     CGFloat sy = hypot(pres.transform.m21, pres.transform.m22);
     if (sx <= 1e-4) sx = 1.0;
     if (sy <= 1e-4) sy = 1.0;
-    if (_nativeTabBarReady && !CGRectIsEmpty(_nativePlatterInBar)) {
+    if (useNative && !CGRectIsEmpty(_nativePlatterInBar)) {
         if (widthOut) *widthOut = CGRectGetWidth(_nativePlatterInBar) * sx;
         if (centerOut) {
             CGFloat dx = CGRectGetMidX(_nativePlatterInBar) - CGRectGetMidX(pres.bounds);
@@ -778,39 +893,9 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
         }
     }
 
-    if (geometryChanged || !_nativeTabBarReady) {
-        // 2. 布局兜底液态胶囊（iOS < 26 或首帧过渡）
-        _capsuleContainer.bounds = CGRectMake(0.0, 0.0, rest.size.width, rest.size.height);
-        _capsuleContainer.center = CGPointMake(CGRectGetMidX(rest), CGRectGetMidY(rest));
-        _capsuleContainer.layer.cornerRadius = rest.size.height * 0.5;
-
-        _glassView.frame = _capsuleContainer.bounds;
-        if (_transitionBacking) {
-            _transitionBacking.frame = _capsuleContainer.bounds;
-            _transitionBacking.layer.cornerRadius = rest.size.height * 0.5;
-        }
-        if (!_usesLiquidGlass) {
-            _glassView.layer.cornerRadius = rest.size.height * 0.5;
-            _glassView.layer.masksToBounds = YES;
-            _fallbackTintOverlay.frame = _capsuleContainer.bounds;
-            _topSheenLayer.frame = CGRectMake(0.0, 0.0, rest.size.width, 16.0);
-        }
-
-        CGRect pill = [self pillFrameForTab:_selectedTab inCapsuleSize:rest.size];
-        _selectionPill.bounds = CGRectMake(0.0, 0.0, pill.size.width, pill.size.height);
-        _selectionPill.center = CGPointMake(CGRectGetMidX(pill), CGRectGetMidY(pill));
-        _selectionPill.layer.cornerRadius = pill.size.height * 0.5;
-
-        CGFloat pillInset = MIN(kDKInsDockPillInset, MIN(rest.size.width * 0.06, rest.size.height * 0.14));
-        CGFloat innerW = MAX(5.0, rest.size.width - pillInset * 2.0);
-        CGFloat slotW = innerW / 5.0;
-        CGFloat iconPadV = (rest.size.height < 34.0) ? MAX(1.0, rest.size.height * 0.15) : 0.0;
-        CGFloat iconPadH = (slotW < 34.0) ? MAX(1.0, slotW * 0.15) : 0.0;
-        for (NSInteger i = 0; i < (NSInteger)_buttons.count; i++) {
-            UIButton *btn = _buttons[i];
-            btn.frame = CGRectMake(pillInset + slotW * i, 0.0, slotW, rest.size.height);
-            btn.imageEdgeInsets = UIEdgeInsetsMake(iconPadV, iconPadH, iconPadV, iconPadH);
-        }
+    if (geometryChanged || !_nativeTabBarReady || _transitionFallback) {
+        // 2. 布局兜底液态胶囊（iOS < 26、首帧过渡或左右滑进出主页转场）
+        [self layoutFallbackCapsuleForRest:rest];
     }
 
     _lastLaidOutBounds = self.bounds;
@@ -833,7 +918,7 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     _directBadgeLabel.hidden = NO;
 
     CGPoint directCenter = CGPointZero;
-    if (_nativeTabBarReady && !CGRectIsEmpty(_nativePlatterInBar)) {
+    if (_nativeTabBarReady && !_transitionFallback && !CGRectIsEmpty(_nativePlatterInBar)) {
         CGFloat slotW = CGRectGetWidth(_nativePlatterInBar) / 5.0;
         directCenter = CGPointMake(CGRectGetMinX(_nativePlatterInBar) + slotW * 2.5,
                                    CGRectGetMidY(_nativePlatterInBar));
@@ -878,8 +963,8 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
         }
     }
 
-    // 原生 iOS 26 UITabBar 就绪时兜底容器已完全隐藏，严禁在每次切栏点击时重绘 5 张 CoreGraphics 图标造成卡顿掉帧！
-    if (!_nativeTabBarReady) {
+    // 原生 iOS 26 UITabBar 就绪且非转场兜底时兜底容器隐藏，避免在每次切栏点击时重绘 5 张图标。
+    if (!_nativeTabBarReady || _transitionFallback) {
         BOOL lightInk = !_lightAppearance;
         for (NSInteger i = 0; i < (NSInteger)_buttons.count; i++) {
             BOOL sel = (i == (NSInteger)_selectedTab);
@@ -891,7 +976,7 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
         }
     }
 
-    if (!changed || _nativeTabBarReady) return;
+    if (!changed || (_nativeTabBarReady && !_transitionFallback)) return;
 
     CGRect targetPill = [self pillFrameForTab:selectedTab inCapsuleSize:_capsuleContainer.bounds.size];
     if (CGRectIsEmpty(targetPill)) return;
@@ -985,7 +1070,7 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     CGFloat counterY = safeGlyph / safeSy;
     BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled() || f.physicsDisabled;
 
-    if (_nativeTabBarReady && _nativeTabButtons.count > 0) {
+    if (_nativeTabBarReady && !_transitionFallback && _nativeTabButtons.count > 0) {
         NSUInteger count = _nativeTabButtons.count;
         CGFloat invSx = 1.0 / MAX(0.05, safeSx * _nativeBaseScaleX);
         CGFloat invSy = 1.0 / MAX(0.05, safeSy * _nativeBaseScaleY);
@@ -1057,8 +1142,9 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
 
+    BOOL useNative = (_nativeTabBarReady && !_transitionFallback);
     if (atRest) {
-        if (_nativeTabBarReady) {
+        if (useNative) {
             CGAffineTransform baseT = (fabs(_nativeBaseScaleX - 1.0) <= 1e-4 && fabs(_nativeBaseScaleY - 1.0) <= 1e-4)
                 ? CGAffineTransformIdentity
                 : CGAffineTransformMakeScale(_nativeBaseScaleX, _nativeBaseScaleY);
@@ -1098,9 +1184,9 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
             }
         }
         _siriaiLineLayer.opacity = 0.0f;
-        CGFloat restVisW = (_nativeTabBarReady && CGRectGetWidth(_nativePlatterInBar) > 10.0)
+        CGFloat restVisW = (useNative && CGRectGetWidth(_nativePlatterInBar) > 10.0)
             ? (CGRectGetWidth(_nativePlatterInBar) * _nativeBaseScaleX) : rest.size.width;
-        CGFloat restVisH = (_nativeTabBarReady && CGRectGetHeight(_nativePlatterInBar) > 10.0)
+        CGFloat restVisH = (useNative && CGRectGetHeight(_nativePlatterInBar) > 10.0)
             ? (CGRectGetHeight(_nativePlatterInBar) * _nativeBaseScaleY) : rest.size.height;
         _macroCapsuleFrame = CGRectMake(CGRectGetMidX(rest) - restVisW * 0.5,
                                         CGRectGetMidY(rest) - restVisH * 0.5,
@@ -1214,9 +1300,9 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     }
 
     // 2. 分离视觉包围盒与纯宏观布局包围盒（排除横向微收窄以锁定水平拉扯时的胶囊顶边，布局锚点严格单调无抖动）
-    CGFloat restVisW = (_nativeTabBarReady && CGRectGetWidth(_nativePlatterInBar) > 10.0)
+    CGFloat restVisW = (useNative && CGRectGetWidth(_nativePlatterInBar) > 10.0)
         ? (CGRectGetWidth(_nativePlatterInBar) * _nativeBaseScaleX) : rest.size.width;
-    CGFloat restVisH = (_nativeTabBarReady && CGRectGetHeight(_nativePlatterInBar) > 10.0)
+    CGFloat restVisH = (useNative && CGRectGetHeight(_nativePlatterInBar) > 10.0)
         ? (CGRectGetHeight(_nativePlatterInBar) * _nativeBaseScaleY) : rest.size.height;
     CGFloat visW = restVisW * sx;
     CGFloat visH = restVisH * sy;
@@ -1248,7 +1334,7 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
         }
     }
 
-    if (_nativeTabBarReady) {
+    if (useNative) {
         CGFloat barMidX = CGRectGetMidX(_nativeTabBar.bounds);
         CGFloat barMidY = CGRectGetMidY(_nativeTabBar.bounds);
         CGFloat platterMidX = CGRectGetMidX(_nativePlatterInBar);
@@ -1339,7 +1425,7 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
         }
         return nil;
     }
-    if (_nativeTabBarReady && _nativeTabBar.userInteractionEnabled) {
+    if (_nativeTabBarReady && !_transitionFallback && _nativeTabBar.userInteractionEnabled) {
         CGRect cap = [self capsuleFrameInSelf];
         if (CGRectContainsPoint(CGRectInset(cap, -6.0, -6.0), point)) {
             CGPoint inBar = [self convertPoint:point toView:_nativeTabBar];

@@ -49,6 +49,10 @@ static NSString *const DKKeyMediaSaveVideoCodec   = @"DYKillerMediaSaveVideoCode
 static NSString *const DKKeyCommentReplyBottomBarMode = @"DYKillerCommentReplyBottomBarMode";
 // 评论区悬浮发评论框（开关，默认关闭）：常驻态去除满宽底座与顶部分隔线，保留独立悬浮胶囊发评论框，列表延伸至底部。
 static NSString *const DKKeyCommentFloatingInputBar = @"DYKillerCommentFloatingInputBar";
+// 评论区悬浮评论输入框（开关，默认关闭）：键盘弹起输入/回复评论时，将输入区与快捷表情栏整合为圆角悬浮卡片。
+static NSString *const DKKeyCommentFloatingEditCard = @"DYKillerCommentFloatingEditCard";
+// Ins 红色发送键：评论输入区发送/发布按钮改为 Instagram 风格红色胶囊白字
+static NSString *const DKKeyCommentInsRedSendButton = @"DYKillerCommentInsRedSendButton";
 static NSString *const DKKeyCommentAIParseMode = @"DYKillerCommentAIParseMode";
 // 评论区 AI 解析独立总开关（正向存值，默认关闭=保留原样；开启关闭 AI 解析后同步隐藏「评论 xxx | AI 解析」顶部分页栏，保留下方评论列表）。
 static NSString *const DKKeyCommentDisableAIParse = @"DYKillerCommentDisableAIParse";
@@ -569,6 +573,8 @@ static NSString *const DKKeyProfileSettingsEntryName = @"DYKillerProfileSettings
 
 // 全局 120Hz（强制高刷）：默认关闭，独立于悬浮玻璃底栏与 iOS 26 玻璃能力门。
 static NSString *const DKKeyGlobalHighRefreshRate = @"DYKillerGlobalHighRefreshRate";
+// 视频上下滑动顺畅（信息流连续惯性滑）：默认关闭；开启后解除单页卡壳限制，猛滑松手可连续顺滑滑过多个视频并自动对齐落位播放。
+static NSString *const DKKeyFeedSmoothContinuousScroll = @"DYKillerFeedSmoothContinuousScroll";
 
 #pragma mark - 功能组：Instagram风
 

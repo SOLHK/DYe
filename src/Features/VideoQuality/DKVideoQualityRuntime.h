@@ -34,6 +34,9 @@ void DKVideoQualityBypassBegin(void);
 void DKVideoQualityBypassEnd(void);
 BOOL DKVideoQualityIsBypassed(void);
 
+/// 延迟预取按模型实例去重，避免调用宿主模型的 hash 或 isEqual:。
+NSHashTable *DKVideoQualityCreateDeferredAwemeTable(void);
+
 /// 从当前作品模型取得作品 ID；与视频流 video_id 分开使用。
 NSString *DKVideoQualityAwemeID(id aweme);
 /// 仅接受模型实际下发的公开分享地址，去除跟踪信息；没有分享证据返回 nil。

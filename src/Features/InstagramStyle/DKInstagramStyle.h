@@ -189,6 +189,8 @@ void DKInstagramAuthorOverlayRefresh(void);
 void DKInstagramAuthorPublishInfoRefresh(void);
 void DKInstagramShareSheetRefresh(void);
 void DKInstagramAuthorSyncLayoutForPage(UIViewController *page);
+void DKInstagramAuthorSyncLayoutForPageWithDockTop(UIViewController *page, CGFloat dockTop);
+void DKInstagramAuthorEnsurePopulatedForPage(UIViewController *page);
 /// 返回该交互页在给定 dockTop 下左下角作者卡圆形头像的理论顶边（交互层坐标系，用于对齐右侧最底部按钮）。
 CGFloat DKInstagramAuthorTargetAvatarTopForPage(UIViewController *page, CGFloat dockTop);
 void DKInstagramPlayerControlsRefresh(void);

@@ -478,19 +478,14 @@ static BOOL DKPinFeedHUDView(UIView *view, BOOL countFallback) {
     return YES;
 }
 
-static void DKPinFeedHUDAndLayoutBeforeDisplay(UIView *view) {
-    if (!DKPinFeedHUDView(view, NO)) return;
-    [UIView performWithoutAnimation:^{
-        [view layoutIfNeeded];
-    }];
+BOOL DKVideoFeedTablePinHUDViewIfNeeded(UIView *view) {
+    return DKPinFeedHUDView(view, NO);
 }
 
 %hook AWEPlayInteractionViewController
 
 - (void)viewWillAppear:(BOOL)animated {
-    DKPinFeedHUDAndLayoutBeforeDisplay(self.viewIfLoaded);
     %orig;
-    DKPinFeedHUDAndLayoutBeforeDisplay(self.viewIfLoaded);
     DKProgressOffsetPreparePageBeforeDisplay(self);
 }
 
@@ -511,9 +506,7 @@ static void DKPinFeedHUDAndLayoutBeforeDisplay(UIView *view) {
 %hook AWEPlayInteractionViewController
 
 - (void)willDisplay {
-    DKPinFeedHUDAndLayoutBeforeDisplay(self.viewIfLoaded);
     %orig;
-    DKPinFeedHUDAndLayoutBeforeDisplay(self.viewIfLoaded);
     DKProgressOffsetPreparePageBeforeDisplay(self);
 }
 

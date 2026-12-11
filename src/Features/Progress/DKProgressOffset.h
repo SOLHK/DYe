@@ -32,6 +32,7 @@ void DKProgressOffsetRequestDockResync(void);
 void DKProgressOffsetRequestPageResync(UIViewController *page);
 /// 注册动态 Dock 文本位姿更新后的观察者（供 Instagram 作者卡等叠加层随左栈同步平移）。
 void DKProgressOffsetRegisterSyncObserver(void (^observer)(UIViewController *page));
+CGFloat DKProgressOffsetActiveSyncDockTop(void);
 /// 返回该交互页对应的 Dock 顶边，使用交互层坐标，不依赖滑块起播状态。
 CGFloat DKProgressOffsetAuthorDockTopForPage(UIViewController *page);
 /// 兜底换算当前窗口纯宏观 Dock 顶边至交互层坐标，防止新入屏 Cell 首帧缺锚。
