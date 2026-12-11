@@ -87,6 +87,7 @@ static BOOL DKFeedSmoothIsManagedFeedTable(UIScrollView *scroll) {
 static BOOL DKFeedSmoothShouldBypassPageSnap(UIScrollView *scroll) {
     if (!NSThread.isMainThread || !DKFeedSmoothContinuousScrollEnabled()) return NO;
     if (!DKFeedSmoothIsManagedFeedTable(scroll)) return NO;
+    if (DKVideoUsesNativeSearchGeometry(scroll, nil)) return NO;
     if (CGRectGetHeight(scroll.bounds) < 200.0 || CGRectGetWidth(scroll.bounds) < 120.0) return NO;
     if (!CGAffineTransformIsIdentity(scroll.transform)) return NO;
     return YES;
@@ -96,6 +97,7 @@ static BOOL DKFeedSmoothScrollActiveForController(AWEFeedTableViewController *co
     if (!NSThread.isMainThread || !DKFeedSmoothContinuousScrollEnabled() || !controller) return NO;
     UITableView *table = controller.tableView;
     if (!table || (scroll && scroll != table) || ![table isKindOfClass:UITableView.class]) return NO;
+    if (DKVideoUsesNativeSearchGeometry(table, controller)) return NO;
     if (CGRectGetHeight(table.bounds) < 200.0 || CGRectGetWidth(table.bounds) < 120.0) return NO;
     if (!CGAffineTransformIsIdentity(table.transform)) return NO;
     return YES;
@@ -103,6 +105,7 @@ static BOOL DKFeedSmoothScrollActiveForController(AWEFeedTableViewController *co
 
 static void DKSyncTableDecelerationMode(UITableView *table, BOOL smoothOn) {
     if (!NSThread.isMainThread || !table) return;
+    if (smoothOn && DKVideoUsesNativeSearchGeometry(table, nil)) smoothOn = NO;
     if (!gDKSmoothManagedTables) gDKSmoothManagedTables = [NSHashTable weakObjectsHashTable];
     [gDKSmoothManagedTables addObject:table];
     DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable(table, YES);
@@ -438,7 +441,8 @@ NSString *DKGlassFeedRowHeightStats(void) {
     BOOL ok = %orig(outOriginY, index);
     if (!NSThread.isMainThread) return ok;
     UITableView *table = self.tableView;
-    if (!table || (!DKGlassFeedHeightActive(table) && !DKVideoFullscreenOn())) return ok;
+    if (!table || !DKVideoFeedTableImmersionActive(table)
+        || (!DKGlassFeedHeightActive(table) && !DKVideoFullscreenOn())) return ok;
     gDKGlassFeedOriginStats.runs++;
     CGFloat trueMinY = 0.0;
     if (index >= 0 && DKFeedGetRowMinY(table, (NSInteger)index, &trueMinY)) {

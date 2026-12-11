@@ -49,6 +49,7 @@ xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" 
     src/Features/PlaybackClean/DKPlaybackCleanRules.m \
     "$build_dir/DKPlaybackClean.mm" "$build_dir/DKPlaybackCatalogHooks.mm" "$build_dir/DKElementRowHiding.mm" src/Features/PlaybackClean/DKPlaybackCatalog.m \
     src/Features/VideoFullscreen/DKFeedCardFit.m \
+    src/Features/VideoFullscreen/DKVideoSearchGeometry.m \
     src/Features/Interaction/DKInteractionIconRules.m \
     src/Features/SmartClean/DKSmartCleanPolicy.m \
     src/Features/SmartClean/DKSmartCleanRuntime.m \

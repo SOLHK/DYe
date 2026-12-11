@@ -60,6 +60,7 @@ static void DKPrepareDetailTable(AWEAwemeDetailTableViewController *controller,
 
 // 仅统一已接管表中的整页行高；原生特殊行、自动尺寸和未就绪尺寸继续使用原返回值。
 static double DKDetailFullPageHeight(UITableView *table, double nativeHeight, BOOL alignTarget) {
+    if (!DKVideoFeedTableImmersionActive(table)) return nativeHeight;
     NSNumber *original = DKVideoFeedTableOriginalHeight(table);
     CGFloat target = CGRectGetHeight(table.bounds);
     if (!original || !isfinite(nativeHeight) || !isfinite(target)

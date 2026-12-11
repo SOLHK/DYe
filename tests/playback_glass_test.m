@@ -2418,7 +2418,35 @@ static void runVideoAIEntranceTests(UIViewController *host) {
     unmountSmartSceneController(page);
 }
 
+@interface AWESearchGeometryFixtureController : UIViewController
+@end
+@implementation AWESearchGeometryFixtureController
+@end
+
+static void runSearchPlaybackGeometryTests(void) {
+    AWESearchGeometryFixtureController *search = [AWESearchGeometryFixtureController new];
+    AWEPlayInteractionViewController *player = [AWEPlayInteractionViewController new];
+    UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:search];
+    [navigation setViewControllers:@[search, player] animated:NO];
+    expect(DKVideoUsesNativeSearchGeometry(player.view, nil),
+           @"a player pushed directly from search keeps the host geometry");
+
+    UIViewController *profile = [UIViewController new];
+    [navigation setViewControllers:@[search, profile, player] animated:NO];
+    expect(!DKVideoUsesNativeSearchGeometry(player.view, player),
+           @"a profile player does not inherit search scope from an older route");
+
+    AWEPlayInteractionViewController *preloaded = [AWEPlayInteractionViewController new];
+    preloaded.referString = @"general_search";
+    expect(DKVideoUsesNativeSearchGeometry(nil, preloaded),
+           @"search provenance protects a player before navigation attaches it");
+    preloaded.referString = @"homepage_hot";
+    expect(!DKVideoUsesNativeSearchGeometry(nil, preloaded),
+           @"a recycled player on the home feed leaves search scope");
+}
+
 static void runTests(UIViewController *host) {
+    runSearchPlaybackGeometryTests();
     runPadSearchGlassTests(host);
     runVideoAIEntranceTests(host);
     UIStackView *scaleStack = [[UIStackView alloc] initWithFrame:CGRectMake(0, 0, 120, 32)];

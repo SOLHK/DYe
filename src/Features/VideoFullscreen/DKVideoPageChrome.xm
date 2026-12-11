@@ -107,7 +107,8 @@ static BOOL DKPinMergeToTarget(UIViewController *merge) {
 // 抖音展开评论区时靠这里把视频缩成小窗。两个开关任一开着，容器都由我们钉着，
 // 缩放只会让玻璃背后只剩黑底、并留下顶部那条黑遮罩，一律压掉。
 - (void)videoDidShrink {
-    if ((!DKVideoFullscreenOn() && !DKCommentFreezeOn()) || DKVideoIsProfileCoverPreview(self.viewIfLoaded)) {
+    if ((!DKVideoFullscreenOn() && !DKCommentFreezeOn()) || DKVideoIsProfileCoverPreview(self.viewIfLoaded)
+        || DKVideoUsesNativeSearchGeometry(self.viewIfLoaded, self)) {
         %orig;
         return;
     }

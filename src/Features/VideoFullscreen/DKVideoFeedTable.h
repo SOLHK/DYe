@@ -30,6 +30,9 @@ NSNumber *DKVideoFeedTableOriginalHeight(UIView *table);
 /// 视频全屏沿用原作用域；仅开玻璃时只接管主底栏根页面的首页 / 朋友表。
 BOOL DKVideoFeedTableImmersionActive(UIView *table);
 
+/// 搜索结果页及从搜索直接打开的详情页由抖音管理视频几何。
+BOOL DKVideoUsesNativeSearchGeometry(UIView *view, UIViewController *owner);
+
 /// 背景是否需要铺到 Cell 底部；仅开玻璃时必须是已经撑高的根 feed 表。
 BOOL DKVideoFeedBackdropActive(UIView *view);
 

@@ -161,7 +161,8 @@ BOOL DKVideoFeedTableIsSelectedRoot(UITableView *table, BOOL *waitingForMount) {
 }
 
 BOOL DKVideoFeedTableImmersionActive(UIView *table) {
-    if (DKVideoFullscreenOn()) return YES;
+    if (!table) return NO;
+    if (DKVideoFullscreenOn()) return !DKVideoUsesNativeSearchGeometry(table, nil);
     return (DKGlassTabBarActive() || DKInstagramBottomDockActive()) && DKRootFeedController(table) != nil;
 }
 
@@ -177,7 +178,7 @@ UIView *DKFeedTableForView(UIView *view) {
 }
 
 BOOL DKVideoFeedBackdropActive(UIView *view) {
-    if (DKVideoFullscreenOn()) return YES;
+    if (DKVideoFullscreenOn()) return !DKVideoUsesNativeSearchGeometry(view, nil);
     UIView *table = DKFeedTableForView(view);
     return DKVideoFeedTableImmersionActive(table)
         && DKVideoFeedTableOriginalHeight(table) != nil;
@@ -204,7 +205,7 @@ static CGFloat DKFeedOriginalHeight(UIView *view) {
     // 冷启动防重叠：刚打开抖音时首批预加载视频 Cell 的 HUD 可能在 AWEFeedNodeTableView 完成首次
     // 873->956pt 撑高写入前即走完 setModel:/viewWillLayoutSubviews；若此时直接返回 0 会导致前几个视频
     // HUD 保持 956pt 未钉位高度（文案压在底栏后方、玩同款唱片落在 y≈925pt）。按宿主窗口与底栏高度确定性反推原高！
-    if ([table isKindOfClass:UITableView.class]) {
+    if ([table isKindOfClass:UITableView.class] && DKRootFeedController(table)) {
         UIView *host = table.superview ?: table.window;
         CGFloat fullH = CGRectGetHeight(host ? host.bounds : table.bounds);
         if (fullH > 320.0 && CGRectGetWidth(table.bounds) < fullH) {
@@ -328,6 +329,7 @@ static BOOL DKVideoFeedTableAdjustCenter(UITableView *table, CGPoint center, CGP
 
 BOOL DKVideoFeedTablePrepareForController(UIViewController *controller, UITableView *table) {
     if (!NSThread.isMainThread || !table) return NO;
+    if (DKVideoUsesNativeSearchGeometry(table, controller)) return NO;
     if (DKRootFeedController(table)) [gSeenFeedTables addObject:table];
     if (!DKVideoFeedTableImmersionActive(table)) return NO;
     Class tableClass = DKVideoFeedTableClass();
@@ -452,6 +454,7 @@ static BOOL DKFeedHUDPinsBothDirections(UIView *view) {
 CGRect DKFeedHUDAdjustFrame(UIView *view, CGRect frame) {
     UIView *table = DKFeedTableForView(view);
     if (!table || !DKVideoFeedTableImmersionActive(table)) return CGRectNull;
+    if (DKVideoUsesNativeSearchGeometry(view, nil)) return CGRectNull;
     if (!DKVideoFullscreenOn() && !DKCommentFreezeOn()
         && (!CGAffineTransformIsIdentity(view.transform)
             || fabs(CGRectGetMinY(frame)) > kDKFeedTolerance)) return CGRectNull;
@@ -472,7 +475,7 @@ CGRect DKFeedHUDAdjustFrame(UIView *view, CGRect frame) {
 }
 
 static BOOL DKPinFeedHUDView(UIView *view, BOOL countFallback) {
-    if (!view) return NO;
+    if (!view || DKVideoUsesNativeSearchGeometry(view, nil)) return NO;
 
     CGFloat original = DKFeedOriginalHeight(view);
     if (original <= 0.0) return NO;

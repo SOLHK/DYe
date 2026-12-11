@@ -113,6 +113,7 @@ static BOOL DKMergeCanCoverScreen(AWEDPlayerViewController_Merge *merge) {
 // 补算在 DKVideoPageChrome.xm 的 willDisplay 里。
 CGRect DKVideoContainerTargetFrame(UIView *view) {
     if (!DKVideoFullscreenOn() && !DKCommentFreezeOn()) return CGRectNull;
+    if (DKVideoUsesNativeSearchGeometry(view, nil)) return CGRectNull;
     if (DKVideoIsProfileCoverPreview(view)) return CGRectNull;
 
     // 作用域只到主窗口：浮层窗口（画中画、横屏播放器）自带一整套 Merge / PlayVideo 层级，
