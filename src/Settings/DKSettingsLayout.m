@@ -542,6 +542,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
             DKRow(DKKeyAutoPlay, @"ic_playerarrow_outlined"),
             DKRow(DKKeyAutoPlayLiveIdle, @"ic_clock_outlined_20"),
             DKRow(DKKeyPlaybackClearButton, @"ic_fullscreen_outlined_16"),
+            DKRow(DKKeyPlaybackClearButtonIcon, @"ic_fullscreen_outlined_16"),
             DKRow(DKMediaInfoExportSettingsKey, @"ic_text_outlined_20"),
         ]),
         DKSection(@"视频", @[

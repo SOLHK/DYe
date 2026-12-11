@@ -1,6 +1,7 @@
 #import "DKSmartClean.h"
 #import "DKSmartCleanPolicy.h"
 #import "DKContentFilter.h"
+#import "DKDebugInspector.h"
 #import "DKFeedPagingBridge.h"
 #import "DKSettingsInternal.h"
 #import "DKSettings.h"
@@ -527,106 +528,216 @@ static BOOL DKSmartCleanPageHasActiveOverlay(DKSmartCleanPageSession *session) {
 }
 
 
-// DYYY-style quick toggle backed by the feed's native clear-screen state.
-@interface AWEFeedTableViewController (DKClearScreen)
-- (void)clearScreen:(BOOL)clear;
-- (BOOL)isClearScreen;
-@end
-
 @interface DKClearScreenButton : UIButton
-@property (nonatomic, weak) AWEFeedTableViewController *feedOwner;
-@property (nonatomic) BOOL enteredByButton;
-- (void)updateTitle;
+@property (nonatomic, weak) UIViewController *page;
+@property (nonatomic, strong) NSHashTable<UIView *> *hiddenControls;
+@property (nonatomic, strong) UIPanGestureRecognizer *drag;
+@property (nonatomic) BOOL cleared;
+@property (nonatomic) BOOL layoutPending;
+- (void)refreshLabel;
+- (void)placeAtSavedPosition;
+- (void)applyToPage:(UIViewController *)page;
 @end
 
 static char kDKClearButtonKey;
+static NSString *const kDKClearPositionX = @"DYKillerClearScreenPositionX";
+static NSString *const kDKClearPositionY = @"DYKillerClearScreenPositionY";
+static NSString *const kDKClearUnlocked = @"DYKillerClearScreenPositionUnlocked";
 
-static AWEFeedTableViewController *DKClearButtonOwner(UIWindow *window) {
-    if (!window) return nil;
-    DKSmartCleanWindowContext *context = [gSmartCleanWindows objectForKey:window];
-    UIViewController *page = context.playback;
+static UIViewController *DKClearButtonPage(UIWindow *window) {
+    UIViewController *page = [gSmartCleanWindows objectForKey:window].playback;
     if (!page || page.viewIfLoaded.window != window || DKSmartCleanCommentIsActiveInWindow(window)
         || !DKSmartCleanControllerUncovered(page) || !DKSmartCleanControllerSelected(page)) return nil;
     DKSmartCleanPageSession *session = DKSmartCleanSessionForPage(page, NO);
     if (session && DKSmartCleanPageHasActiveOverlay(session)) return nil;
-    AWEFeedTableViewController *owner = (id)DKSmartCleanAncestor(page, @"AWEFeedTableViewController");
-    if (owner.viewIfLoaded.window != window || !DKFilterMethod(owner.class, @selector(clearScreen:), "v", @[@"B"])
-        || !DKFilterMethod(owner.class, @selector(isClearScreen), "B", @[])) return nil;
-    return owner;
+    return DKSmartCleanAncestor(page, @"AWEFeedTableViewController") ? page : nil;
+}
+
+static BOOL DKClearScreenIsControl(UIView *view) {
+    static NSSet<NSString *> *names;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        names = [NSSet setWithArray:@[
+            @"AWEElementStackView", @"AWEBaseElementView", @"AWEPlayInteractionDescriptionLabel",
+            @"AWEPlayInteractionFollowPromptView", @"AWEPlayInteractionUserProfileContainerView",
+            @"AWEPlayInteractionMusicView", @"AWEPlayInteractionSearchAnchorView",
+            @"AWEFeedAnchorContainerView", @"AWEFeedStickerContainerView", @"AWEFeedVideoButtonContainerView",
+            @"AWEAwemePlayVideoPauseIcon", @"AWELandscapeFeedEntryView", @"AWEPlayDanmakuInputContainView",
+            @"AWEDanmakuContainerView", @"AWEVideoPlayDanmakuContainerView", @"AWEFeedProgressSlider",
+            @"AWEDPlayerProgressContainerView", @"AWEPlayInteractionProgressContainerView",
+            @"AWEStoryProgressContainerView", @"AWEStoryProgressSlideView", @"AWEDemaciaChapterProgressSlider",
+        ]];
+    });
+    for (Class cls = object_getClass(view); cls && cls != UIView.class; cls = class_getSuperclass(cls)) {
+        if ([names containsObject:NSStringFromClass(cls)]) return YES;
+    }
+    return NO;
+}
+
+static void DKClearScreenHide(UIView *view, NSHashTable<UIView *> *hiddenControls) {
+    if (!view || view.hidden) return;
+    [hiddenControls addObject:view];
+    view.hidden = YES;
+}
+
+static void DKClearScreenHidePlaybackControls(UIView *root, NSHashTable<UIView *> *hiddenControls) {
+    for (UIView *view in root.subviews) {
+        if (view.hidden) continue;
+        if (DKClearScreenIsControl(view)) DKClearScreenHide(view, hiddenControls);
+        else DKClearScreenHidePlaybackControls(view, hiddenControls);
+    }
+}
+
+static CGRect DKClearScreenPositionBounds(UIWindow *window) {
+    return CGRectInset(UIEdgeInsetsInsetRect(window.bounds, window.safeAreaInsets), 22.0, 22.0);
+}
+
+BOOL DKSmartCleanIsQuickClearActiveForPage(UIViewController *page) {
+    if (!page || !NSThread.isMainThread) return NO;
+    UIWindow *window = page.viewIfLoaded.window;
+    DKClearScreenButton *button = objc_getAssociatedObject(window, &kDKClearButtonKey);
+    return button.cleared && button.page == page;
 }
 
 @implementation DKClearScreenButton
 
-- (void)updateTitle {
-    BOOL cleared = self.feedOwner.isClearScreen;
-    if (!cleared) self.enteredByButton = NO;
-    NSString *title = cleared ? @"恢复" : @"清屏";
-    [self setTitle:title forState:UIControlStateNormal];
-    self.accessibilityLabel = cleared ? @"恢复播放界面" : @"一键清屏";
+- (void)refreshLabel {
+    NSInteger style = [NSUserDefaults.standardUserDefaults integerForKey:DKKeyPlaybackClearButtonIcon];
+    NSArray<NSArray<NSString *> *> *icons = @[@[@"eye.slash", @"eye"], @[@"rectangle.dashed", @"rectangle"]];
+    NSString *title = self.cleared ? @"显示" : @"隐藏";
+    NSString *symbol = style >= 1 && style <= (NSInteger)icons.count ? icons[style - 1][self.cleared] : nil;
+    UIImage *image = symbol ? [UIImage systemImageNamed:symbol
+        withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:14 weight:UIImageSymbolWeightMedium]] : nil;
+    [self setImage:image forState:UIControlStateNormal];
+    [self setTitle:image ? nil : title forState:UIControlStateNormal];
+    self.accessibilityLabel = self.cleared ? @"显示播放控件" : @"隐藏播放控件";
+    self.accessibilityHint = self.drag.enabled ? @"长按锁定位置，可直接拖动" : @"长按解锁位置";
+}
+
+- (void)placeAtSavedPosition {
+    CGRect area = DKClearScreenPositionBounds(self.window);
+    if (CGRectIsEmpty(area)) return;
+    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+    NSNumber *x = [prefs objectForKey:kDKClearPositionX];
+    NSNumber *y = [prefs objectForKey:kDKClearPositionY];
+    self.center = CGPointMake(CGRectGetMinX(area) + CGRectGetWidth(area) * (x ? x.doubleValue : 1.0),
+                              y ? CGRectGetMinY(area) + CGRectGetHeight(area) * y.doubleValue : CGRectGetMaxY(area) - 24.0);
+}
+
+- (void)applyToPage:(UIViewController *)page {
+    BOOL pageChanged = self.page != page;
+    if (pageChanged || !self.cleared || !page) {
+        for (UIView *view in self.hiddenControls.allObjects) view.hidden = NO;
+        [self.hiddenControls removeAllObjects];
+    }
+    self.page = page;
+    if (!self.cleared || !page) return;
+
+    UIViewController *cell = DKSmartCleanAncestor(page, @"AWEFeedCellViewController");
+    UIView *root = cell.viewIfLoaded;
+    if (!root || ![page.viewIfLoaded isDescendantOfView:root]) root = page.viewIfLoaded;
+    DKClearScreenHidePlaybackControls(root, self.hiddenControls);
+    AWEFeedContainerViewController *feed = (id)DKSmartCleanAncestor(page, @"AWEFeedContainerViewController");
+    if (feed.topBarContainer.window == self.window) DKClearScreenHide(feed.topBarContainer, self.hiddenControls);
 }
 
 - (void)toggleClearScreen {
-    AWEFeedTableViewController *owner = DKClearButtonOwner(self.window);
-    if (!owner || owner != self.feedOwner || !DKPrefBool(DKKeyPlaybackClearButton)) return;
-    BOOL clear = !owner.isClearScreen;
-    [owner clearScreen:clear];
-    self.enteredByButton = clear;
-    [self updateTitle];
-    __weak DKClearScreenButton *weakButton = self;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [weakButton updateTitle];
-    });
+    if (!self.cleared && !DKClearButtonPage(self.window)) return;
+    self.cleared = !self.cleared;
+    [self applyToPage:DKClearButtonPage(self.window)];
+    [self refreshLabel];
+    DKSmartCleanScheduleRefresh(@"feed.immersive-chrome");
+    DKDebugInspectorUpdateWrench();
 }
+
+- (void)togglePositionLock:(UILongPressGestureRecognizer *)gesture {
+    if (gesture.state != UIGestureRecognizerStateBegan) return;
+    self.drag.enabled = !self.drag.enabled;
+    [NSUserDefaults.standardUserDefaults setBool:self.drag.enabled forKey:kDKClearUnlocked];
+    [self refreshLabel];
+    NSString *message = self.drag.enabled ? @"清屏按钮位置已解锁" : @"清屏按钮位置已锁定";
+    UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, message);
+    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+}
+
+- (void)dragButton:(UIPanGestureRecognizer *)gesture {
+    UIWindow *window = self.window;
+    CGRect area = DKClearScreenPositionBounds(window);
+    if (CGRectIsEmpty(area)) return;
+    CGPoint delta = [gesture translationInView:window];
+    CGPoint center = self.center;
+    center.x = MIN(CGRectGetMaxX(area), MAX(CGRectGetMinX(area), center.x + delta.x));
+    center.y = MIN(CGRectGetMaxY(area), MAX(CGRectGetMinY(area), center.y + delta.y));
+    self.center = center;
+    [gesture setTranslation:CGPointZero inView:window];
+    if (gesture.state == UIGestureRecognizerStateEnded || gesture.state == UIGestureRecognizerStateCancelled) {
+        NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+        [prefs setDouble:(center.x - CGRectGetMinX(area)) / CGRectGetWidth(area) forKey:kDKClearPositionX];
+        [prefs setDouble:(center.y - CGRectGetMinY(area)) / CGRectGetHeight(area) forKey:kDKClearPositionY];
+    }
+}
+
 @end
 
 static void DKClearButtonRefreshInWindow(UIWindow *window) {
     if (!window) return;
     DKClearScreenButton *button = objc_getAssociatedObject(window, &kDKClearButtonKey);
     if (!DKPrefBool(DKKeyPlaybackClearButton)) {
-        AWEFeedTableViewController *owner = button.feedOwner;
-        BOOL shouldRestore = button.enteredByButton && owner.isClearScreen;
-        button.enteredByButton = NO;
+        if (!button) return;
+        [button applyToPage:nil];
         [button removeFromSuperview];
-        if (button) objc_setAssociatedObject(window, &kDKClearButtonKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        if (shouldRestore) [owner clearScreen:NO];
+        objc_setAssociatedObject(window, &kDKClearButtonKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKSmartCleanScheduleRefresh(@"feed.immersive-chrome");
+        DKDebugInspectorUpdateWrench();
         return;
     }
 
-    AWEFeedTableViewController *owner = DKClearButtonOwner(window);
-    if (!owner) {
-        button.hidden = YES;
-        return;
-    }
+    UIViewController *page = DKClearButtonPage(window);
+    if (!page && !button) return;
     if (!button) {
         button = [DKClearScreenButton buttonWithType:UIButtonTypeCustom];
-        button.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.78];
+        button.bounds = CGRectMake(0.0, 0.0, 44.0, 44.0);
+        button.hiddenControls = [NSHashTable weakObjectsHashTable];
         [button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-        button.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
-        button.layer.cornerRadius = 22;
-        button.translatesAutoresizingMaskIntoConstraints = NO;
+        [button setTitleShadowColor:UIColor.blackColor forState:UIControlStateNormal];
+        button.titleLabel.font = [UIFont systemFontOfSize:10.0 weight:UIFontWeightMedium];
+        button.titleLabel.shadowOffset = CGSizeMake(0.0, 0.5);
+        button.tintColor = UIColor.whiteColor;
         [button addTarget:button action:@selector(toggleClearScreen) forControlEvents:UIControlEventTouchUpInside];
+        [button addGestureRecognizer:[[UILongPressGestureRecognizer alloc] initWithTarget:button action:@selector(togglePositionLock:)]];
+        button.drag = [[UIPanGestureRecognizer alloc] initWithTarget:button action:@selector(dragButton:)];
+        button.drag.enabled = [NSUserDefaults.standardUserDefaults boolForKey:kDKClearUnlocked];
+        [button addGestureRecognizer:button.drag];
+        [window addSubview:button];
         objc_setAssociatedObject(window, &kDKClearButtonKey, button, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    if (button.superview != owner.viewIfLoaded) {
-        AWEFeedTableViewController *previous = button.feedOwner;
-        BOOL shouldRestore = button.enteredByButton && previous.isClearScreen;
-        button.enteredByButton = NO;
-        [button removeFromSuperview];
-        button.feedOwner = owner;
-        UIView *view = owner.viewIfLoaded;
-        [view addSubview:button];
-        [NSLayoutConstraint activateConstraints:@[
-            [button.leadingAnchor constraintEqualToAnchor:view.safeAreaLayoutGuide.leadingAnchor constant:10],
-            [button.centerYAnchor constraintEqualToAnchor:view.safeAreaLayoutGuide.centerYAnchor],
-            [button.widthAnchor constraintEqualToConstant:44],
-            [button.heightAnchor constraintEqualToConstant:44],
-        ]];
-        if (shouldRestore) [previous clearScreen:NO];
+    BOOL pageChanged = button.page != page;
+    [button applyToPage:page];
+    button.hidden = page == nil;
+    if (page) {
+        [window bringSubviewToFront:button];
+        if (button.drag.state != UIGestureRecognizerStateChanged) [button placeAtSavedPosition];
+        [button refreshLabel];
     }
-    button.hidden = NO;
-    [button updateTitle];
+    if (pageChanged && button.cleared) {
+        DKSmartCleanScheduleRefresh(@"feed.immersive-chrome");
+        DKDebugInspectorUpdateWrench();
+    }
 }
 
+void DKSmartCleanQuickClearPageDidLayout(UIViewController *page) {
+    DKClearScreenButton *button = objc_getAssociatedObject(page.viewIfLoaded.window, &kDKClearButtonKey);
+    if (!button || button.page != page) return;
+    if (button.drag.state != UIGestureRecognizerStateChanged) [button placeAtSavedPosition];
+    if (!button.cleared || button.layoutPending) return;
+    button.layoutPending = YES;
+    __weak DKClearScreenButton *weakButton = button;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        DKClearScreenButton *current = weakButton;
+        current.layoutPending = NO;
+        if (current.cleared && current.window) [current applyToPage:current.page];
+    });
+}
 
 static char kDKSmartCleanFeedMoving;
 
@@ -863,6 +974,7 @@ void DKSmartCleanPageSetOverlayActive(UIViewController *page, BOOL active) {
     session.overlayActive = active;
     if (active) DKSmartCleanReconcileSession(session);
     else DKSmartCleanPagePlayerEvent(page, nil, NO, NO);
+    DKClearButtonRefreshInWindow(page.viewIfLoaded.window);
 }
 
 void DKSmartCleanPageDidSwitchWork(UIViewController *page, NSString *workID) {
@@ -1500,9 +1612,15 @@ __attribute__((constructor)) static void DKSmartCleanObserveLifecycle(void) {
 
 __attribute__((constructor))
 static void DKRegisterClearButtonSetting(void) {
+    dispatch_block_t refresh = ^{
+        for (UIWindow *window in gSmartCleanWindows.keyEnumerator.allObjects) DKClearButtonRefreshInWindow(window);
+    };
     DKSettingsRegister(DKKeyPlaybackClearButton, ^AWESettingItemModel *{
         return DKSettingsOnChange(DKMakeSwitch(DKKeyPlaybackClearButton, @"一键清屏按钮",
-            @"信息流左侧显示浮钮。点一次进入抖音清屏，再点一次恢复。"),
-            ^{ for (UIWindow *window in gSmartCleanWindows.keyEnumerator.allObjects) DKClearButtonRefreshInWindow(window); });
+            @"默认在信息流右下角。点按显示或隐藏播放控件，保留底部菜单栏。长按可锁定或解锁拖动。"), refresh);
+    });
+    DKSettingsRegister(DKKeyPlaybackClearButtonIcon, ^AWESettingItemModel *{
+        return DKSettingsOnChange(DKMakeChoice(DKKeyPlaybackClearButtonIcon, @"一键清屏按钮样式",
+            @[@"显示 / 隐藏文字", @"眼睛", @"方框"]), refresh);
     });
 }

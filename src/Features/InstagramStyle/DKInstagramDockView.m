@@ -456,7 +456,7 @@ static char kDKInsOwnedGlassEffectSigKey;
         }
     } else {
         if (_capsuleContainer.hidden) _capsuleContainer.hidden = NO;
-        if (!_glassView.effect) [self applyGlassMaterialAnimated:NO];
+        if (!_glassView.effect) [self applyFallbackGlassMaterial];
         if (_transitionFallback && _nativeTabBar && !_nativeTabBar.hidden) _nativeTabBar.hidden = YES;
         if (_directBadgeLabel.superview != _capsuleContainer) {
             [_capsuleContainer addSubview:_directBadgeLabel];
@@ -809,6 +809,60 @@ static char kDKInsOwnedGlassEffectSigKey;
     }
 }
 
+- (void)applyFallbackGlassMaterial {
+    BOOL light = _lightAppearance;
+    BOOL noBackdrop = _noBackdrop;
+    if (@available(iOS 26.0, *)) {
+        if (_usesLiquidGlass) {
+            UIGlassEffect *glass = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
+            if (noBackdrop) {
+                glass.tintColor = nil;
+            } else {
+                glass.tintColor = light
+                    ? [UIColor colorWithWhite:1.0 alpha:0.24]
+                    : [UIColor colorWithRed:10.0 / 255.0 green:10.0 / 255.0 blue:14.0 / 255.0 alpha:0.24];
+            }
+            glass.interactive = YES;
+            _glassView.overrideUserInterfaceStyle = light ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+            _glassView.effect = glass;
+            _capsuleContainer.layer.borderWidth = 0.0;
+            _capsuleContainer.layer.borderColor = nil;
+            _fallbackTintOverlay.hidden = YES;
+            _topSheenLayer.hidden = YES;
+        }
+    }
+    if (!_usesLiquidGlass) {
+        if (noBackdrop) {
+            UIBlurEffectStyle style = light ? UIBlurEffectStyleSystemUltraThinMaterialLight : UIBlurEffectStyleSystemUltraThinMaterialDark;
+            _glassView.effect = [UIBlurEffect effectWithStyle:style];
+            _glassView.overrideUserInterfaceStyle = light ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+            _fallbackTintOverlay.hidden = YES;
+            _capsuleContainer.layer.borderWidth = 0.5;
+            _capsuleContainer.layer.borderColor = light
+                ? [UIColor colorWithWhite:0.0 alpha:0.08].CGColor
+                : [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
+            _topSheenLayer.hidden = YES;
+        } else {
+            UIBlurEffectStyle style = light ? UIBlurEffectStyleSystemThinMaterialLight : UIBlurEffectStyleSystemThinMaterialDark;
+            _glassView.effect = [UIBlurEffect effectWithStyle:style];
+            _glassView.overrideUserInterfaceStyle = light ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+            _fallbackTintOverlay.hidden = NO;
+            _fallbackTintOverlay.backgroundColor = light
+                ? [UIColor colorWithWhite:1.0 alpha:0.24]
+                : [UIColor colorWithRed:12.0 / 255.0 green:12.0 / 255.0 blue:16.0 / 255.0 alpha:0.22];
+            _capsuleContainer.layer.borderWidth = 0.75;
+            _capsuleContainer.layer.borderColor = light
+                ? [UIColor colorWithWhite:0.0 alpha:0.10].CGColor
+                : [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
+            _topSheenLayer.hidden = NO;
+            _topSheenLayer.colors = @[
+                (id)[UIColor colorWithWhite:1.0 alpha:(light ? 0.30 : 0.16)].CGColor,
+                (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
+            ];
+        }
+    }
+}
+
 - (void)applyGlassMaterialAnimated:(BOOL)animated {
     BOOL light = _lightAppearance;
     BOOL noBackdrop = _noBackdrop;
@@ -839,73 +893,16 @@ static char kDKInsOwnedGlassEffectSigKey;
                 ? [UIColor colorWithRed:18.0 / 255.0 green:20.0 / 255.0 blue:26.0 / 255.0 alpha:0.88]
                 : [UIColor colorWithWhite:1.0 alpha:0.96];
             if (styleChanged) {
+                self->_nativeTabBarReady = NO;
                 [self->_nativeTabBar setNeedsLayout];
-                [self->_nativeTabBar layoutIfNeeded];
+                [self setNeedsLayout];
             }
-            [self syncNativePlatterAndButtons];
             [self applyNativePlatterGlassIfNeeded];
-            if (styleChanged) {
-                __weak typeof(self) weakSelf = self;
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    __strong typeof(weakSelf) strongSelf = weakSelf;
-                    if (!strongSelf) return;
-                    [strongSelf syncNativePlatterAndButtons];
-                    [strongSelf applyNativePlatterGlassIfNeeded];
-                });
-            }
         }
 
         if (self->_nativeTabBarReady && !self->_transitionFallback) return;
 
-        if (@available(iOS 26.0, *)) {
-            if (self->_usesLiquidGlass) {
-                UIGlassEffect *glass = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
-                if (noBackdrop) {
-                    glass.tintColor = nil;
-                } else {
-                    glass.tintColor = light
-                        ? [UIColor colorWithWhite:1.0 alpha:0.24]
-                        : [UIColor colorWithRed:10.0 / 255.0 green:10.0 / 255.0 blue:14.0 / 255.0 alpha:0.24];
-                }
-                glass.interactive = YES;
-                self->_glassView.overrideUserInterfaceStyle = light ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
-                self->_glassView.effect = glass;
-                self->_capsuleContainer.layer.borderWidth = 0.0;
-                self->_capsuleContainer.layer.borderColor = nil;
-                self->_fallbackTintOverlay.hidden = YES;
-                self->_topSheenLayer.hidden = YES;
-            }
-        }
-        if (!self->_usesLiquidGlass) {
-            if (noBackdrop) {
-                UIBlurEffectStyle style = light ? UIBlurEffectStyleSystemUltraThinMaterialLight : UIBlurEffectStyleSystemUltraThinMaterialDark;
-                self->_glassView.effect = [UIBlurEffect effectWithStyle:style];
-                self->_glassView.overrideUserInterfaceStyle = light ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
-                self->_fallbackTintOverlay.hidden = YES;
-                self->_capsuleContainer.layer.borderWidth = 0.5;
-                self->_capsuleContainer.layer.borderColor = light
-                    ? [UIColor colorWithWhite:0.0 alpha:0.08].CGColor
-                    : [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
-                self->_topSheenLayer.hidden = YES;
-            } else {
-                UIBlurEffectStyle style = light ? UIBlurEffectStyleSystemThinMaterialLight : UIBlurEffectStyleSystemThinMaterialDark;
-                self->_glassView.effect = [UIBlurEffect effectWithStyle:style];
-                self->_glassView.overrideUserInterfaceStyle = light ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
-                self->_fallbackTintOverlay.hidden = NO;
-                self->_fallbackTintOverlay.backgroundColor = light
-                    ? [UIColor colorWithWhite:1.0 alpha:0.24]
-                    : [UIColor colorWithRed:12.0 / 255.0 green:12.0 / 255.0 blue:16.0 / 255.0 alpha:0.22];
-                self->_capsuleContainer.layer.borderWidth = 0.75;
-                self->_capsuleContainer.layer.borderColor = light
-                    ? [UIColor colorWithWhite:0.0 alpha:0.10].CGColor
-                    : [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
-                self->_topSheenLayer.hidden = NO;
-                self->_topSheenLayer.colors = @[
-                    (id)[UIColor colorWithWhite:1.0 alpha:(light ? 0.30 : 0.16)].CGColor,
-                    (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
-                ];
-            }
-        }
+        [self applyFallbackGlassMaterial];
     };
 
     if (animated && _materialInitialized && !UIAccessibilityIsReduceMotionEnabled()) {

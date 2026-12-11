@@ -10,6 +10,11 @@
 %group DKSmartCleanPageHooks
 %hook AWEPlayInteractionViewController
 
+- (void)viewDidLayoutSubviews {
+    %orig;
+    DKSmartCleanQuickClearPageDidLayout(self);
+}
+
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     DKSmartCleanPageDidAppear(self);

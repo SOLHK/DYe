@@ -475,7 +475,8 @@ static void DKEnsureDebugWindow(void) {
 void DKDebugInspectorUpdateWrench(void) {
     UIButton *wrench = DKDebugController.wrenchButton;
     if (!wrench) return;
-    BOOL hide = DKSmartCleanIsImmersiveCoreActiveForPage(DKSmartCleanActivePlaybackPage());
+    UIViewController *page = DKSmartCleanActivePlaybackPage();
+    BOOL hide = DKSmartCleanIsImmersiveCoreActiveForPage(page) || DKSmartCleanIsQuickClearActiveForPage(page);
     wrench.userInteractionEnabled = !hide;
     wrench.alpha = hide ? 0.0 : 1.0;
 }

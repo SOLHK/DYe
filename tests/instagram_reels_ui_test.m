@@ -24,6 +24,10 @@
 @interface AWEProfileNormalBannerView : UIView @end
 @implementation AWEProfileNormalBannerView @end
 
+@interface DKInstagramDockView (NativePlatterTest)
+- (void)syncNativePlatterAndButtons;
+@end
+
 static NSUInteger gChecks = 0;
 static NSUInteger gDockExpandSpyCalls = 0;
 
@@ -313,6 +317,13 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     }
 
     // 5. 底部五栏深色磨砂玻璃 Dock（Home / Reels / Direct / Search / Profile）
+    DKInstagramDockView *mountingDock = [[DKInstagramDockView alloc] initWithFrame:CGRectMake(0, 873, 440, 83)];
+    [mountingDock setValue:[UITabBar new] forKey:@"nativeTabBar"];
+    UIVisualEffectView *fallback = [mountingDock valueForKey:@"glassView"];
+    fallback.effect = nil;
+    [mountingDock syncNativePlatterAndButtons];
+    expect(fallback.effect != nil, @"a cold Dock without a native platter mounts fallback glass in one pass");
+
     DKInstagramDockView *dock = [[DKInstagramDockView alloc] initWithFrame:CGRectMake(0, 873, 440, 83)];
     __block DKInsBottomTab lastRoutedTab = DKInsBottomTabReels;
     __block NSInteger tabRoutes = 0;

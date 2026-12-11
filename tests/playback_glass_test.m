@@ -134,6 +134,7 @@ void DKPublishInfoApplyStack(UIView *stack) {}
 void DKSettingsRegister(NSString *key, DKSettingItemBuilder builder) {}
 AWESettingItemModel *DKSettingsOnChange(AWESettingItemModel *item, dispatch_block_t onChange) { return item; }
 AWESettingItemModel *DKMakeSwitch(NSString *key, NSString *title, NSString *detail) { return nil; }
+AWESettingItemModel *DKMakeChoice(NSString *key, NSString *title, NSArray<NSString *> *options) { return nil; }
 AWESettingItemModel *DKSettingsWithInfo(AWESettingItemModel *item, NSString *info) { return item; }
 AWESettingItemModel *DKMakeAdjustSlider(NSString *key, NSString *title, NSString *message,
                                         void (^change)(NSInteger)) { return nil; }
@@ -210,6 +211,7 @@ BOOL DKVideoFeedTableImmersionActive(UIView *table) {
     return fullscreenOn || (glassOn && table && table == fixtureImmersiveTable);
 }
 BOOL DKPrefBool(NSString *key) {
+    if ([key isEqual:DKKeyPlaybackClearButton]) return [NSUserDefaults.standardUserDefaults boolForKey:key];
     if ([key isEqual:DKKeyPlaybackBottomBarTransparent]) return transparentOn;
     if ([key isEqual:DKKeyPlaybackHideVideoAIEntrance]) return fixtureHideVideoAIEntrance;
     return YES;
@@ -1747,6 +1749,33 @@ static void runSmartCleanSceneTests(UIViewController *host) {
 
         feed.topBarContainer = [AWEFeedTopBarContainer new];
         [feed.view addSubview:feed.topBarContainer];
+        AWEElementStackView *clearControls = [AWEElementStackView new];
+        AWEElementStackView *alreadyHidden = [AWEElementStackView new];
+        clearControls.alpha = 0.42;
+        alreadyHidden.hidden = YES;
+        [page.view addSubview:clearControls];
+        [page.view addSubview:alreadyHidden];
+        [store setBool:YES forKey:DKKeyPlaybackClearButton];
+        DKSmartCleanPlaybackDidChange(page, YES);
+        UIButton *clearButton = nil;
+        for (UIView *view in host.view.window.subviews) {
+            if ([view isKindOfClass:NSClassFromString(@"DKClearScreenButton")]) clearButton = (UIButton *)view;
+        }
+        expect(clearButton && !clearButton.hidden && [clearButton.currentTitle isEqualToString:@"隐藏"],
+               @"the clear-screen button is a reachable text toggle");
+        [clearButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+        expect(clearControls.hidden && feed.topBarContainer.hidden && !target.hidden
+               && [clearButton.currentTitle isEqualToString:@"显示"],
+               @"clearing hides playback chrome and leaves video content visible");
+        [clearButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+        expect(!clearControls.hidden && near(clearControls.alpha, 0.42) && alreadyHidden.hidden
+               && !feed.topBarContainer.hidden && [clearButton.currentTitle isEqualToString:@"隐藏"],
+               @"restoring shows only the controls owned by the toggle and keeps their original alpha");
+        [store removeObjectForKey:DKKeyPlaybackClearButton];
+        DKSmartCleanPlaybackDidChange(page, YES);
+        [clearControls removeFromSuperview];
+        [alreadyHidden removeFromSuperview];
+
         UIView *search = [UIView new];
         [feed.topBarContainer addSubview:search];
         CGAffineTransform hostTransform = CGAffineTransformMakeTranslation(3, -6);

@@ -153,6 +153,8 @@ static void DKChromeReconcile(UIView *view, BOOL mounting) {
     if (!mounting && DKSmartCleanChromeTransitionPending()) return;
     AWEPlayInteractionViewController *page = (id)DKSmartCleanPlaybackPageInWindow(view.window);
     BOOL hide = DKSmartCleanIsImmersiveCoreActiveForPage(page) && DKChromeBelongsToPage(view, page);
+    if (hide && [view isKindOfClass:%c(AWENormalModeTabBar)]
+        && DKSmartCleanIsQuickClearActiveForPage(page)) hide = NO;
     DKChromeSetHidden(view, hide);
 }
 

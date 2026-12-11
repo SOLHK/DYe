@@ -102,6 +102,8 @@ void DKSmartCleanPageDidAppear(UIViewController *page);
 void DKSmartCleanPageDidDisappear(UIViewController *page);
 UIViewController *DKSmartCleanPlaybackPageInWindow(UIWindow *window);
 UIViewController *DKSmartCleanActivePlaybackPage(void);
+BOOL DKSmartCleanIsQuickClearActiveForPage(UIViewController * _Nullable page);
+void DKSmartCleanQuickClearPageDidLayout(UIViewController *page);
 void DKSmartCleanSetImmersiveDelay(NSTimeInterval seconds);
 
 // Real-outcome telemetry reported strictly by adapters that actually execute apply/restore.
