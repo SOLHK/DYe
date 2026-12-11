@@ -63,10 +63,26 @@ static inline int DKProgressDockStackOverhangsRoot(double stackMaxYInRoot, doubl
     return stackMaxYInRoot > (rootHeight + 2.0);
 }
 
+// Native bottomContainerView (e.g. AWEPlayInteractionSearchAnchorView "相关搜索")
+// legitimately sits 36..44pt below the pinned HUD root (e.g. y=791.67..831.67 in
+// a 791pt root), whereas an un-laid-out 956pt-era overhang sits +83..+123pt low.
+static inline int DKProgressDockRelatedOverhangsRoot(double relatedMaxYInRoot, double rootHeight) {
+    if (!isfinite(relatedMaxYInRoot) || !isfinite(rootHeight) || rootHeight <= 80.0) return 0;
+    return relatedMaxYInRoot > (rootHeight + 54.0);
+}
+
 static inline int DKProgressDockUpperBottomPlausible(double nativeUpperBottom, double rootHeight) {
     if (isnan(nativeUpperBottom)) return 1;
     if (!isfinite(nativeUpperBottom) || !isfinite(rootHeight) || rootHeight <= 80.0) return 0;
     return nativeUpperBottom <= (rootHeight + 6.0);
+}
+
+static inline int DKProgressDockUpperBottomPlausibleWithRelated(double nativeUpperBottom,
+                                                                double rootHeight,
+                                                                int hasRelated) {
+    if (isnan(nativeUpperBottom)) return 1;
+    if (!isfinite(nativeUpperBottom) || !isfinite(rootHeight) || rootHeight <= 80.0) return 0;
+    return nativeUpperBottom <= (rootHeight + (hasRelated ? 52.0 : 6.0));
 }
 
 static inline double DKProgressDockNormalizeUnlaidOutUpperBottom(double nativeUpperBottom,

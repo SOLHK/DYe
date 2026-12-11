@@ -351,6 +351,9 @@ static NSString *const DKKeyPlaybackRelatedVideoMode       = @"DYKillerPlaybackR
 static NSString *const DKKeyPlaybackVideoCollectionMode    = @"DYKillerPlaybackVideoCollectionMode";
 static NSString *const DKKeyPlaybackHotspotMode            = @"DYKillerPlaybackHotspotMode";
 static NSString *const DKKeyPlaybackAppDownloadMode        = @"DYKillerPlaybackAppDownloadMode";
+// 直播预览控制按钮（反向存值，未写入默认显示；开启开关=显示，关闭开关=隐藏）：点击进入直播间按钮、旁侧旋转/横屏按钮。
+static NSString *const DKKeyLiveHideEnterRoomButton        = @"DYKillerLiveHideEnterRoomButton";
+static NSString *const DKKeyLiveHideRotateButton           = @"DYKillerLiveHideRotateButton";
 
 #pragma mark - 功能组：内容过滤
 

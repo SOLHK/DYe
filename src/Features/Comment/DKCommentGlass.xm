@@ -1589,8 +1589,14 @@ static void DKCommentGlassSync(UIViewController *controller) API_AVAILABLE(ios(2
     DKObserveGlassStyle(panel);
     UIUserInterfaceStyle style = DKGlassStyleForView(panel);
 
-    // 本函数可能落在抖音的布局或键盘动画里，隐式动画会让玻璃几何拖在内容后面。
-    // materialize 在几何就位后单独执行，不受这个 CATransaction 影响。
+    // 已挂载的主面板玻璃在键盘弹出/收起动画事务内必须继承 UIView 键盘动画曲线同步伸缩高度，
+    // 禁止被 setDisableActions:YES 瞬时截断成 130pt 导致「弹出键盘跳一下」；首次挂载仍禁隐式动画防初帧拖影。
+    UIView *priorGlass = objc_getAssociatedObject(panel, &kSlotGlassKey);
+    BOOL panelGlassAlreadyMounted = (priorGlass != nil && priorGlass.superview == panel
+                                     && CGRectGetHeight(priorGlass.bounds) > 1.0);
+    BOOL inInheritedAnim = ([UIView inheritedAnimationDuration] > 0.001);
+    BOOL animatePanelHeight = (panelGlassAlreadyMounted && inInheritedAnim);
+
     UIVisualEffectView *panelGlass = nil;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -1610,12 +1616,17 @@ static void DKCommentGlassSync(UIViewController *controller) API_AVAILABLE(ios(2
             DKClearCoverLayers(panel, kDKPanelCoverWalkDepth);
         }
 
-        // 先摆输入栏，再按它实际盖住的那一段给主面板玻璃定高。
+        // 先摆输入栏；若当前不在键盘过渡动画内则同步定高，否则提交事务后随键盘动画曲线平滑定高。
         DKSyncInputGlass(inputContainer);
-        DKSyncPanelGlassHeight();
+        if (!animatePanelHeight) {
+            DKSyncPanelGlassHeight();
+        }
     }
 
     [CATransaction commit];
+    if (panelGlass && animatePanelHeight) {
+        DKSyncPanelGlassHeight();
+    }
 
     // 几何就位后统一更新已存在的材质，再让新玻璃从 nil → effect materialize。
     if (panelGlass) {
@@ -1875,6 +1886,56 @@ static void DKTrackEmoticonBar(UIView *bar) API_AVAILABLE(ios(26.0)) {
 
 %end
 
+@interface DKCommentInputContainerHookTarget : UIView
+@end
+
+static void DKCommentNotifyInputContainerGeometryChanged(UIView *view) {
+    if (!NSThread.isMainThread || !view || !gLastPanelSlot || !gLastPanelSlot.window) return;
+    if (view != gLastInputContainer && ![view isDescendantOfView:gLastPanelSlot.window]) return;
+    if (view != gLastInputContainer) gLastInputContainer = view;
+    if (@available(iOS 26.0, *)) {
+        DKSyncPanelGlassHeight();
+        DKApplyEmoticonBars();
+    }
+}
+
+%group DKCommentInputGeometryHook
+%hook DKCommentInputContainerHookTarget
+- (void)setFrame:(CGRect)frame {
+    CGRect prev = ((UIView *)self).frame;
+    %orig;
+    if (!CGRectEqualToRect(prev, ((UIView *)self).frame)) {
+        DKCommentNotifyInputContainerGeometryChanged(self);
+    }
+}
+- (void)setCenter:(CGPoint)center {
+    CGPoint prev = ((UIView *)self).center;
+    %orig;
+    if (!CGPointEqualToPoint(prev, ((UIView *)self).center)) {
+        DKCommentNotifyInputContainerGeometryChanged(self);
+    }
+}
+- (void)setBounds:(CGRect)bounds {
+    CGRect prev = ((UIView *)self).bounds;
+    %orig;
+    if (!CGRectEqualToRect(prev, ((UIView *)self).bounds)) {
+        DKCommentNotifyInputContainerGeometryChanged(self);
+    }
+}
+- (void)setTransform:(CGAffineTransform)transform {
+    CGAffineTransform prev = ((UIView *)self).transform;
+    %orig;
+    if (!CGAffineTransformEqualToTransform(prev, ((UIView *)self).transform)) {
+        DKCommentNotifyInputContainerGeometryChanged(self);
+    }
+}
+- (void)didMoveToWindow {
+    %orig;
+    if (((UIView *)self).window) DKCommentNotifyInputContainerGeometryChanged(self);
+}
+%end
+%end
+
 #pragma mark - 设置项注册
 
 %ctor {
@@ -1940,5 +2001,27 @@ static void DKTrackEmoticonBar(UIView *bar) API_AVAILABLE(ios(26.0)) {
         if ([abTest respondsToSelector:@selector(enableCommentRenderingOptimize:)]) {
             %init(DKCommentRenderOptimizeHook);
         }
+
+        Class inputContainerCls = NSClassFromString(@"AWECommentInputViewSwiftImpl.CommentInputContainerView")
+            ?: NSClassFromString(@"AWECommentInputContainerView");
+        if (inputContainerCls && [inputContainerCls isSubclassOfClass:UIView.class]) {
+            %init(DKCommentInputGeometryHook, DKCommentInputContainerHookTarget = inputContainerCls);
+        }
+
+        void (^syncOnKeyboardFrame)(NSNotification *) = ^(__unused NSNotification *note) {
+            if (!NSThread.isMainThread || !gLastPanelSlot || !gLastPanelSlot.window) return;
+            if (@available(iOS 26.0, *)) {
+                DKSyncPanelGlassHeight();
+                DKApplyEmoticonBars();
+            }
+        };
+        [NSNotificationCenter.defaultCenter addObserverForName:UIKeyboardWillChangeFrameNotification
+                                                        object:nil
+                                                         queue:NSOperationQueue.mainQueue
+                                                    usingBlock:syncOnKeyboardFrame];
+        [NSNotificationCenter.defaultCenter addObserverForName:UIKeyboardDidChangeFrameNotification
+                                                        object:nil
+                                                         queue:NSOperationQueue.mainQueue
+                                                    usingBlock:syncOnKeyboardFrame];
     }
 }

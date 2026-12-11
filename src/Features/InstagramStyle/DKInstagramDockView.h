@@ -71,6 +71,10 @@
 /// 仅在底层临时垫入兜底胶囊供截帧采样，绝不隐藏实时 _nativeTabBar (_UILiquidLensView)、绝不重置布局缓存，根除底栏闪跳。
 - (void)performNonDestructiveSnapshot:(void (^)(void))snapshotBlock;
 
+/// 生成与当前实时清透液态玻璃完全同材质的转场玻璃副本视图（UIImageView 子类，兼容抖音 _tabbarSnapshotView），
+/// 左滑进入/右滑退出个人主页时实时折射背后视频画面，杜绝底栏变色、发灰或选中胶囊加深。
+- (UIImageView *)makeLiveTransitionReplicaView;
+
 @end
 
 #endif /* DKInstagramDockView_h */

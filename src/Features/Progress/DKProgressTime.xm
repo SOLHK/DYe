@@ -363,9 +363,13 @@ static DKProgressTimeView *DKProgressTimeViewOf(UIView *container) {
     return container ? objc_getAssociatedObject(container, DKProgressTimeViewKey) : nil;
 }
 
-// 按当前设置给容器挂上、刷新或拆掉读数视图；拆掉时让进度条回到抖音的原边距。
+FOUNDATION_EXTERN void DKProgressOffsetRequestDockResync(void);
+
+// 按当前设置给容器挂上、刷新或拆掉读数视图；拆掉或异步首次挂载进度条时联动刷新左右栏让位与 Dock 防撞。
 static void DKProgressTimeSync(UIView *container) {
     DKProgressTimeView *view = DKProgressTimeViewOf(container);
+    BOOL hadView = (view != nil);
+    BOOL wasHidden = view ? view.hidden : YES;
     AWEFeedProgressSlider *slider = DKProgressTimeCurrentStyle() != DKProgressTimeStyleOff
         ? DKProgressTimeSliderIn(container) : nil;
     if (!slider) {
@@ -373,6 +377,11 @@ static void DKProgressTimeSync(UIView *container) {
         [view removeFromSuperview];
         objc_setAssociatedObject(container, DKProgressTimeViewKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (view.slider) DKProgressTimeSyncMargin(view.slider, 0, view.wakeup);
+        if (container.window && DKProgressTimeStyleAbove(DKProgressTimeCurrentStyle())) {
+            DKInteractionAppearanceRefresh();
+            DKInfoAppearanceRefresh();
+            DKProgressOffsetRequestDockResync();
+        }
         return;
     }
     if (!view) {
@@ -387,6 +396,12 @@ static void DKProgressTimeSync(UIView *container) {
     view.frame = container.bounds;
     [view syncVisibility];
     [view refresh];
+    if ((!hadView || wasHidden != view.hidden) && container.window
+        && DKProgressTimeStyleAbove(DKProgressTimeCurrentStyle())) {
+        DKInteractionAppearanceRefresh();
+        DKInfoAppearanceRefresh();
+        DKProgressOffsetRequestDockResync();
+    }
 }
 
 static void DKProgressTimeRefresh(void) {

@@ -343,6 +343,7 @@ static CGRect DKFeedDockClippedRestRect(UIView *view, CGRect localRect, UIView *
 @property (nonatomic) Class viewClass;
 @property (nonatomic, weak) UIView *lane;
 @property (nonatomic) NSUInteger laneIndex;
+@property (nonatomic) NSInteger stackOrderIndex;
 @property (nonatomic) CGRect drawing;
 @property (nonatomic, copy) NSArray<NSValue *> *fragments;
 @property (nonatomic, strong) NSHashTable<UIView *> *seenViews;
@@ -396,6 +397,7 @@ static CGFloat DKFeedDockRowLift(DKFeedDockTextRow *row, DKFeedDockTextRow *lowe
     CGPoint _laneRestOrigin[3];
     BOOL _laneHidden[3];
     NSUInteger _laneViewCount[3];
+    uint64_t _laneGeometrySig[3];
     BOOL _laneValid[3];
 }
 @property (nonatomic, readwrite) CGFloat contentBottom;
@@ -459,11 +461,33 @@ static CGFloat DKFeedDockLeftGapCorrection(NSArray<DKFeedDockTextRow *> *rows,
     return MIN(18.0, gap);
 }
 
+static uint64_t DKFeedDockComputeLaneGeometrySig(NSArray<UIView *> *views) {
+    uint64_t hash = 1469598103934665603ULL;
+    for (UIView *v in views) {
+        if (DKAdjustIsSmartCollapsed(v)) continue;
+        CGFloat untranY = v.center.y - DKAdjustDockTranslation(v);
+        int64_t qy = (int64_t)llround(untranY * 4.0);
+        int64_t qh = (int64_t)llround(CGRectGetHeight(v.bounds) * 4.0);
+        int64_t qw = (int64_t)llround(CGRectGetWidth(v.bounds) * 2.0);
+        uint64_t token = ((uint64_t)(qy & 0xFFFFF) << 24)
+                       ^ ((uint64_t)(qh & 0xFFF) << 12)
+                       ^ (uint64_t)(qw & 0xFFF)
+                       ^ ((uint64_t)v.isHidden << 45);
+        hash ^= token;
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
 static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *rows) {
-    // Resolve bottom-to-top in native row order. The native related bar is the
-    // last row. Its title and action are separate fragments on either side.
+    // Resolve bottom-to-top in native row order. Within the same UIStackView lane,
+    // preserve arrangedSubviews order strictly so a freshly expanded multi-line
+    // caption never sorts below its own timestamp row before stack relayout finishes.
     [rows sortUsingComparator:^NSComparisonResult(DKFeedDockTextRow *a, DKFeedDockTextRow *b) {
         if ((a.laneIndex == 0) != (b.laneIndex == 0)) return a.laneIndex == 0 ? NSOrderedAscending : NSOrderedDescending;
+        if (a.lane != nil && a.lane == b.lane && a.stackOrderIndex != b.stackOrderIndex) {
+            return a.stackOrderIndex > b.stackOrderIndex ? NSOrderedAscending : NSOrderedDescending;
+        }
         CGFloat first = CGRectGetMidY(a.drawing), second = CGRectGetMidY(b.drawing);
         if (first != second) return first > second ? NSOrderedAscending : NSOrderedDescending;
         return [@(a.laneIndex) compare:@(b.laneIndex)];
@@ -473,6 +497,9 @@ static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *
     for (DKFeedDockTextRow *row in rows) {
         CGFloat lift = 0;
         for (DKFeedDockTextRow *lower in placed) {
+            if (row.lane != nil && row.lane == lower.lane && row.stackOrderIndex > lower.stackOrderIndex) {
+                continue;
+            }
             // Preserve native whitespace and line spacing. Add a small clearance
             // only where an independently positioned row can intersect.
             lift = MAX(lift, DKFeedDockRowLift(row, lower, row.lane == lower.lane ? 0 : 2));
@@ -529,16 +556,22 @@ static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *
             _laneValid[laneIndex] = NO;
             continue;
         }
+        if ((dirtyLanes & laneBit) && [lane isKindOfClass:UIStackView.class]
+            && !lane.hidden && CGRectGetWidth(lane.bounds) > 1.0) {
+            [lane layoutIfNeeded];
+        }
         NSArray<UIView *> *views = [lane isKindOfClass:UIStackView.class]
             ? ((UIStackView *)lane).arrangedSubviews : lane.subviews;
         NSUInteger activeViewCount = 0;
         for (UIView *view in views) {
             if (!DKAdjustIsSmartCollapsed(view)) activeViewCount++;
         }
+        uint64_t geomSig = DKFeedDockComputeLaneGeometrySig(views);
         CGPoint restOrigin = DKFeedDockRestRect(lane, lane.bounds, root).origin;
         BOOL canReuse = sameRootAndWidth && !(dirtyLanes & laneBit) && _laneValid[laneIndex]
             && lane == prevLanes[laneIndex] && lane.hidden == _laneHidden[laneIndex]
-            && activeViewCount == _laneViewCount[laneIndex];
+            && activeViewCount == _laneViewCount[laneIndex]
+            && geomSig == _laneGeometrySig[laneIndex];
         if (canReuse) {
             for (DKFeedDockTextRow *prior in previousByLane[laneIndex]) {
                 if (!prior.view || prior.view.superview != lane || DKAdjustIsSmartCollapsed(prior.view)) {
@@ -580,7 +613,9 @@ static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *
                 }
             }
         }
+        NSInteger orderIdx = 0;
         for (UIView *view in views) {
+            NSInteger currentOrder = orderIdx++;
             if (DKAdjustIsSmartCollapsed(view)) continue;
             NSMutableArray<NSValue *> *fragments = [NSMutableArray array];
             DKFeedDockTextRow *prior = [previous objectForKey:view];
@@ -598,6 +633,7 @@ static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *
             row.viewClass = view.class;
             row.lane = lane;
             row.laneIndex = laneIndex;
+            row.stackOrderIndex = currentOrder;
             row.seenViews = seen;
             row.reservesWhenHidden = !hidden || (prior.lane == lane && prior.reservesWhenHidden);
             CGRect drawing = CGRectNull;
@@ -622,6 +658,7 @@ static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *
         _laneRestOrigin[laneIndex] = restOrigin;
         _laneHidden[laneIndex] = lane.hidden;
         _laneViewCount[laneIndex] = activeViewCount;
+        _laneGeometrySig[laneIndex] = geomSig;
         _laneValid[laneIndex] = YES;
     }
     for (UIView *view in previous) {
@@ -662,7 +699,9 @@ static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *
             || DKAdjustLayoutAlpha(lane) <= 0.01 || DKAdjustFadeFactor(lane) <= 0.01) continue;
         NSArray<UIView *> *views = [lane isKindOfClass:UIStackView.class]
             ? ((UIStackView *)lane).arrangedSubviews : lane.subviews;
+        NSInteger orderIdx = 0;
         for (UIView *view in views) {
+            NSInteger currentOrder = orderIdx++;
             if (DKAdjustIsSmartCollapsed(view) || DKAdjustLeafIsHeldHidden(view)) continue;
             if (view.hidden || DKAdjustLayoutAlpha(view) <= 0.01 || DKAdjustFadeFactor(view) <= 0.01) continue;
             if (CGRectIsEmpty(view.bounds)) continue;
@@ -677,6 +716,7 @@ static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *
             row.viewClass = view.class;
             row.lane = lane;
             row.laneIndex = laneIndex;
+            row.stackOrderIndex = currentOrder;
             row.fragments = @[ [NSValue valueWithCGRect:rect] ];
             row.drawing = rect;
             row.reservesWhenHidden = NO;

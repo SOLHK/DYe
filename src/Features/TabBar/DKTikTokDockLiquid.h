@@ -424,12 +424,12 @@ static inline double DKTikTokResolveBodyMicroDrive(double strain, double macroVe
     double u = fmax(0.0, fmin(1.0, (trv - 0.075) / 0.40));
     double handoff = 1.0 - u * u * u * (u * (u * 6.0 - 15.0) + 10.0);
 
-    // 手指上滑 fv < 0 对应正向悬浮拉伸脉冲 (>0)，手指下拉 fv > 0 对应负向缓冲压缩脉冲 (<0)
-    double flickLoad = held
-        ? (0.28 * tanh(-fv / 760.0))
-        : (0.24 * tanh(mv / 4.2));
+    // 手指上滑 fv < 0 对应正向悬浮拉伸脉冲 (>0)，手指下拉 fv > 0 对应负向缓冲压缩脉冲 (<0)；
+    // 松手后 fv 在物理核心按 38ms 指数衰减，双通道连续混合彻底消除松手帧 held 1->0 的阶跃跳动。
+    (void)held;
+    double flickLoad = 0.22 * tanh(-fv / 760.0) + 0.20 * tanh(mv / 4.2);
     double flickGate = 0.35 + 0.65 * handoff;
-    double combined = st * 1.04 * handoff + flickLoad * flickGate;
+    double combined = st * 1.02 * handoff + flickLoad * flickGate;
     if (fabs(combined) <= 1e-5) return 0.0;
     return fmax(-1.00, fmin(1.05, combined));
 }

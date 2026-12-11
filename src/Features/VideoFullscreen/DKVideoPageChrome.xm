@@ -12,6 +12,8 @@
 #import "DKVideoFullscreen.h"
 #import "DKVideoFeedTable.h"
 #import "DKGlassTabBar.h"
+#import "DKKeys.h"
+#import "DKSettings.h"
 #import "DKSmartClean.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
@@ -1063,6 +1065,201 @@ static void DKLiveSuspendDecoration(AWELivePreStream4LayerContainerView *contain
 // 恒定按 (Cell 满高 − 表原高) 抬升控制层（bounds.origin.y）与暗水印（transform）：
 //  - 仅在表实际未撑高或功能关闭时才还原，不在切页/复用瞬态把位移清零再恢复，彻底消除往复跳变；
 //  - controlContainer 保持 frame & transform 原生不变，与 IESLive / Masonry / setBottomContainerOffset 零冲突。
+static char kDKLiveSavedUserInteractionKey;
+static NSHashTable<UIView *> *gDKManagedLiveButtons = nil;
+
+static void DKLiveApplyButtonVisibility(UIView *target, NSString *ownerKey, BOOL show) {
+    if (!target) return;
+    if (!gDKManagedLiveButtons) gDKManagedLiveButtons = [NSHashTable weakObjectsHashTable];
+    if (!show) {
+        [gDKManagedLiveButtons addObject:target];
+        DKAdjustPresentationAlphaForOwner(target, ownerKey, 0.0);
+        if (!objc_getAssociatedObject(target, &kDKLiveSavedUserInteractionKey)) {
+            objc_setAssociatedObject(target, &kDKLiveSavedUserInteractionKey,
+                                     @(target.userInteractionEnabled), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (target.userInteractionEnabled) target.userInteractionEnabled = NO;
+    } else {
+        DKAdjustPresentationAlphaForOwner(target, ownerKey, 1.0);
+        NSNumber *saved = objc_getAssociatedObject(target, &kDKLiveSavedUserInteractionKey);
+        if (saved) {
+            target.userInteractionEnabled = saved.boolValue;
+            objc_setAssociatedObject(target, &kDKLiveSavedUserInteractionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+}
+
+static BOOL DKLiveSubtreeContainsEnterRoomText(UIView *view, NSUInteger depth) {
+    if (!view || depth > 4) return NO;
+    if ([view isKindOfClass:UILabel.class]) {
+        NSString *t = ((UILabel *)view).text ?: ((UILabel *)view).attributedText.string;
+        if (t.length > 0 && ([t containsString:@"进入直播间"] || [t containsString:@"点我进入直播"])) return YES;
+    } else if ([view isKindOfClass:UIButton.class]) {
+        NSString *t = [((UIButton *)view) titleForState:UIControlStateNormal] ?: ((UIButton *)view).titleLabel.text;
+        if (t.length > 0 && ([t containsString:@"进入直播间"] || [t containsString:@"点我进入直播"])) return YES;
+    }
+    NSString *acc = view.accessibilityLabel;
+    if (acc.length > 0 && [acc containsString:@"进入直播间"]) return YES;
+    for (UIView *sub in view.subviews) {
+        if (DKLiveSubtreeContainsEnterRoomText(sub, depth + 1)) return YES;
+    }
+    return NO;
+}
+
+static UIView *DKLiveClimbToPillWrapper(UIView *leaf, UIView *stopContainer) {
+    UIView *best = leaf;
+    for (UIView *cur = leaf.superview; cur && cur != stopContainer; cur = cur.superview) {
+        CGSize sz = cur.bounds.size;
+        if (sz.width >= 60.0 && sz.width <= 340.0 && sz.height >= 20.0 && sz.height <= 82.0) {
+            if (cur.subviews.count >= 2 && [cur isKindOfClass:UIStackView.class]) break;
+            best = cur;
+        } else if (sz.width > 340.0 || sz.height > 96.0) {
+            break;
+        }
+    }
+    return best;
+}
+
+static BOOL DKLiveViewMatchesRotateSemantics(UIView *view) {
+    if (!view) return NO;
+    CGSize sz = view.bounds.size;
+    if (sz.width < 14.0 || sz.width > 110.0 || sz.height < 14.0 || sz.height > 82.0) return NO;
+    if (DKLiveSubtreeContainsEnterRoomText(view, 0)) return NO;
+
+    NSMutableString *probe = [NSMutableString stringWithString:NSStringFromClass(view.class) ?: @""];
+    if (view.accessibilityLabel.length) [probe appendFormat:@" %@", view.accessibilityLabel];
+    if (view.accessibilityIdentifier.length) [probe appendFormat:@" %@", view.accessibilityIdentifier];
+    if ([view isKindOfClass:UIControl.class]) {
+        UIControl *ctrl = (UIControl *)view;
+        for (id target in ctrl.allTargets) {
+            NSArray<NSString *> *actions = [ctrl actionsForTarget:target forControlEvent:UIControlEventTouchUpInside];
+            for (NSString *act in actions) [probe appendFormat:@" %@", act];
+        }
+    }
+    for (UIGestureRecognizer *gr in view.gestureRecognizers) {
+        [probe appendFormat:@" %@", gr.description ?: @""];
+    }
+    NSString *lower = probe.lowercaseString;
+    if ([lower containsString:@"mute"] || [lower containsString:@"audio"] || [lower containsString:@"sound"]
+        || [lower containsString:@"volume"] || [lower containsString:@"danmaku"]
+        || [probe containsString:@"静音"] || [probe containsString:@"声音"] || [probe containsString:@"弹幕"]) {
+        return NO;
+    }
+    return [lower containsString:@"rotate"]
+        || [lower containsString:@"orientation"]
+        || [lower containsString:@"landscape"]
+        || [lower containsString:@"horizontalscreen"]
+        || [lower containsString:@"fullscreen"]
+        || [lower containsString:@"switchscreen"]
+        || [probe containsString:@"旋转"]
+        || [probe containsString:@"横屏"];
+}
+
+static void DKLiveCollectButtonCandidates(UIView *node, UIView *rootContainer, NSUInteger depth,
+                                          NSMutableSet<UIView *> *enterSet,
+                                          NSMutableSet<UIView *> *rotateSet,
+                                          NSMutableArray<UIView *> *compactControls) {
+    if (!node || depth > 11) return;
+    CGSize sz = node.bounds.size;
+    NSString *clsName = NSStringFromClass(node.class) ?: @"";
+    if (sz.width >= 56.0 && sz.width <= 340.0 && sz.height >= 18.0 && sz.height <= 82.0) {
+        if ([clsName containsString:@"EnterRoom"] || [clsName containsString:@"PreStreamEnter"]
+            || [clsName containsString:@"EnterLive"] || [clsName containsString:@"GuideEnter"]
+            || DKLiveSubtreeContainsEnterRoomText(node, 0)) {
+            UIView *pill = DKLiveClimbToPillWrapper(node, rootContainer);
+            [enterSet addObject:pill];
+            return;
+        }
+    }
+    if (DKLiveViewMatchesRotateSemantics(node)) {
+        UIView *wrap = node;
+        if (node.superview && node.superview != rootContainer) {
+            CGSize psz = node.superview.bounds.size;
+            if (psz.width >= 18.0 && psz.width <= 72.0 && psz.height >= 18.0 && psz.height <= 72.0
+                && node.superview.subviews.count <= 2 && !DKLiveSubtreeContainsEnterRoomText(node.superview, 0)) {
+                wrap = node.superview;
+            }
+        }
+        [rotateSet addObject:wrap];
+        return;
+    }
+    if (sz.width >= 18.0 && sz.width <= 64.0 && sz.height >= 18.0 && sz.height <= 64.0
+        && fabs(sz.width - sz.height) <= 18.0
+        && ([node isKindOfClass:UIControl.class] || node.gestureRecognizers.count > 0)
+        && !DKLiveSubtreeContainsEnterRoomText(node, 0)) {
+        [compactControls addObject:node];
+    }
+    for (UIView *sub in node.subviews) {
+        DKLiveCollectButtonCandidates(sub, rootContainer, depth + 1, enterSet, rotateSet, compactControls);
+    }
+}
+
+static void DKLiveSyncPreStreamButtons(UIView *container) {
+    if (!container) return;
+    BOOL hideEnter = DKPrefBool(DKKeyLiveHideEnterRoomButton);
+    BOOL hideRotate = DKPrefBool(DKKeyLiveHideRotateButton);
+    if (!hideEnter && !hideRotate && (!gDKManagedLiveButtons || gDKManagedLiveButtons.count == 0)) {
+        return;
+    }
+
+    NSMutableSet<UIView *> *enterSet = [NSMutableSet set];
+    NSMutableSet<UIView *> *rotateSet = [NSMutableSet set];
+    NSMutableArray<UIView *> *compactControls = [NSMutableArray array];
+    DKLiveCollectButtonCandidates(container, container, 0, enterSet, rotateSet, compactControls);
+
+    if (rotateSet.count == 0 && enterSet.count > 0 && compactControls.count > 0) {
+        for (UIView *enterView in enterSet) {
+            if (!enterView.superview) continue;
+            CGRect er = [enterView convertRect:enterView.bounds toView:container];
+            if (CGRectIsEmpty(er)) continue;
+            for (UIView *cand in compactControls) {
+                if ([cand isDescendantOfView:enterView] || [enterView isDescendantOfView:cand]) continue;
+                CGRect cr = [cand convertRect:cand.bounds toView:container];
+                if (CGRectIsEmpty(cr)) continue;
+                CGFloat dy = fabs(CGRectGetMidY(cr) - CGRectGetMidY(er));
+                CGFloat gapRight = CGRectGetMinX(cr) - CGRectGetMaxX(er);
+                CGFloat gapLeft = CGRectGetMinX(er) - CGRectGetMaxX(cr);
+                BOOL adjacent = (gapRight >= -4.0 && gapRight <= 56.0) || (gapLeft >= -4.0 && gapLeft <= 56.0);
+                if (dy <= 26.0 && adjacent) {
+                    [rotateSet addObject:cand];
+                }
+            }
+        }
+    }
+
+    for (UIView *prev in gDKManagedLiveButtons.allObjects) {
+        if (![prev isDescendantOfView:container]) continue;
+        if (![enterSet containsObject:prev]) DKLiveApplyButtonVisibility(prev, @"live.enter_room", YES);
+        if (![rotateSet containsObject:prev]) DKLiveApplyButtonVisibility(prev, @"live.rotate_btn", YES);
+    }
+    for (UIView *v in enterSet) {
+        DKLiveApplyButtonVisibility(v, @"live.enter_room", !hideEnter);
+    }
+    for (UIView *v in rotateSet) {
+        if ([enterSet containsObject:v]) continue;
+        DKLiveApplyButtonVisibility(v, @"live.rotate_btn", !hideRotate);
+    }
+}
+
+static void DKLiveRefreshPreStreamButtons(void) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ DKLiveRefreshPreStreamButtons(); });
+        return;
+    }
+    for (AWELivePreStream4LayerContainerView *container in gDKActiveLiveContainers.allObjects) {
+        if (container.window) DKLiveSyncPreStreamButtons(container);
+    }
+}
+
+static void DKLiveScheduleDelayedButtonSync(UIView *container) {
+    if (!container) return;
+    __weak UIView *weakContainer = container;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UIView *strongContainer = weakContainer;
+        if (strongContainer && strongContainer.window) DKLiveSyncPreStreamButtons(strongContainer);
+    });
+}
+
 static void DKSyncLiveChrome(AWELivePreStream4LayerContainerView *container) {
     if (!container || gLiveChromeSyncing) return;
     if (!gDKActiveLiveContainers) gDKActiveLiveContainers = [NSHashTable weakObjectsHashTable];
@@ -1078,17 +1275,18 @@ static void DKSyncLiveChrome(AWELivePreStream4LayerContainerView *container) {
             DKApplyLiveControlBoundsLift(container.controlContainer, container, 0.0, NO);
             DKApplyLiveLift(watermark, 0.0, NO);
         }
+        DKLiveSyncPreStreamButtons(container);
         gLiveChromeSyncing = NO;
         return;
     }
 
     CGFloat lift = DKLiveChromeLift(container);
     if (fabs(lift) <= kDKSignatureTolerance) {
-        // 底栏完全收成细短线（且容器已与 Cell 同高无需补沉/抬升）时平滑归零，允许直播标题锁定在底部。
         if (container.window) {
             DKApplyLiveControlBoundsLift(container.controlContainer, container, 0.0, NO);
             DKApplyLiveLift(watermark, 0.0, NO);
         }
+        DKLiveSyncPreStreamButtons(container);
         gLiveChromeSyncing = NO;
         return;
     }
@@ -1097,6 +1295,7 @@ static void DKSyncLiveChrome(AWELivePreStream4LayerContainerView *container) {
     BOOL wmManaged = (watermark && objc_getAssociatedObject(watermark, &kDKLiveChromeTransformKey) != nil);
     BOOL wmWant = wmManaged || DKLiveWatermarkNeedsLift(watermark, container, lift);
     DKApplyLiveLift(watermark, lift, wmWant);
+    DKLiveSyncPreStreamButtons(container);
     gLiveChromeSyncing = NO;
 }
 
@@ -1308,6 +1507,8 @@ NSString *DKLiveChromeStats(UIView *view) {
     AWELivePreStream4LayerContainerView *container = DKLiveContainerInController(self);
     if (container) DKSyncLiveChrome(container);
     DKLiveSuspendDecoration(container, NO);
+    DKLiveSyncPreStreamButtons(container);
+    DKLiveScheduleDelayedButtonSync(container);
 }
 
 - (void)didEndDisplaying {
@@ -1381,6 +1582,22 @@ void DKVideoPageChromeRefresh(void) {
         && [liveVCCls instancesRespondToSelector:@selector(playerUpdateLayout)]) {
         %init(DKLiveControllerChromeHooks);
     }
+
+    DKSettingsRegister(DKKeyLiveHideEnterRoomButton, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeInvertedSwitch(
+            DKKeyLiveHideEnterRoomButton,
+            @"显示点击进入直播间按钮",
+            @"默认开启；关闭后隐藏信息流刷到直播预览画面时的「点击进入直播间」引导按钮。");
+        return DKSettingsOnChange(item, ^{ DKLiveRefreshPreStreamButtons(); });
+    });
+
+    DKSettingsRegister(DKKeyLiveHideRotateButton, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeInvertedSwitch(
+            DKKeyLiveHideRotateButton,
+            @"显示直播间旋转按钮",
+            @"默认开启；关闭后隐藏信息流直播预览画面中「点击进入直播间」旁侧的横屏旋转按钮。");
+        return DKSettingsOnChange(item, ^{ DKLiveRefreshPreStreamButtons(); });
+    });
 }
 
 // 设置项统一注册在 DKVideoGeometry.xm，本文件只提供页面修饰这一套逻辑。

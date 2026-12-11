@@ -44,6 +44,10 @@ static BOOL DKBackdropShouldHide(void) {
 static void DKBackdropApply(AWENormalModeTabBar *bar) {
     if (!bar) return;
     gBackdropBar = bar;
+    BOOL hideNativeBg = DKBackdropShouldHide() || DKGlassTabBarActive();
+    if (hideNativeBg && bar.backgroundColor && CGColorGetAlpha(bar.backgroundColor.CGColor) > 0.001) {
+        bar.backgroundColor = UIColor.clearColor;
+    }
     CGFloat factor = DKBackdropShouldHide() ? 0.0 : 1.0;
     for (NSUInteger i = 0; i < kDKBackdropIvarCount; i++) {
         UIView *view = DKBackdropView(bar, kDKBackdropIvars[i]);

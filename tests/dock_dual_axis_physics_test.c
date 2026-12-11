@@ -373,6 +373,25 @@ int main(void) {
     test_interruption_and_rapid_reversals();
     test_three_styles_are_genuinely_distinct();
     test_60hz_vs_120hz_parity_and_perf();
+
+    {
+        DKDockMotion flick;
+        DKDockMotionResetWithStyle(&flick, DKDockPhysicsStyleTikTok, 0.0);
+        DKDockMotionSetVelocityAdaptive(&flick, 0);
+        DKDockMotionBegin2D(&flick, 0.0, 0.0, 0.0, 0.5, 0.5);
+        DKDockMotionInput2D(&flick, 0.28, 0.0, -18.0, 0.0, -980.0, 0.5, 0.5, 1.008);
+        DKDockMotionStepTimed(&flick, 1.0 / 120.0, 1.008);
+        DKDockMotionRelease2D(&flick, 1.0, 0.0, -980.0, 0);
+        CHECK(flick.progress.v > 1.2);
+        double prevP = flick.frame.progress;
+        for (int k = 1; k <= 90 && !flick.frame.settled; ++k) {
+            DKDockFrame f = DKDockMotionStepTimed(&flick, 1.0 / 120.0, 1.008 + k / 120.0);
+            CHECK(f.progress >= prevP - 0.02);
+            prevP = f.progress;
+        }
+        CHECK(fabs(flick.frame.progress - 1.0) < 1e-3);
+    }
+
     printf("PASS dock_dual_axis_physics_test (%d checks)\n", gChecks);
     return 0;
 }

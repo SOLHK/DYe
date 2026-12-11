@@ -161,6 +161,10 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                 DKSection(@"底部相关栏目", @[
                     DKRow(DKKeyPlaybackBottomBarsPage, @"ic_collection_outlined_20"),
                 ]),
+                DKSectionWithFooter(@"直播预览", @"刷到直播间预览画面时，控制「点击进入直播间」引导按钮及旁侧旋转按钮的显示或隐藏。", @[
+                    DKRow(DKKeyLiveHideEnterRoomButton, @"ic_tv_outlined_20"),
+                    DKRow(DKKeyLiveHideRotateButton, @"ic_fullscreen_outlined_16"),
+                ]),
             ]),
             DKPage(@"评论区精简", @"ic_comment_outlined_20", @[
                 DKSection(@"评论区顶部标签", @[

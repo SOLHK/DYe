@@ -292,6 +292,15 @@ static void DKInsEnsureDockTraitObserver(UIView *refView) {
 
 static BOOL DKInsDetectHostLightPage(AWENormalModeTabBar *bar) {
     if (!bar) return NO;
+    UITabBarController *tbc = DKTabBarControllerForView(bar);
+    UIViewController *selectedVC = tbc.selectedViewController;
+    if ([selectedVC isKindOfClass:UINavigationController.class]) {
+        UINavigationController *nav = (UINavigationController *)selectedVC;
+        // 左滑进入/右滑退出个人主页（在当前分页栈内 push/pop 二级页面）期间，锁定与图五一致的视频清透外观，绝不中途改色。
+        if (nav.viewControllers.count > 1 || nav.transitionCoordinator != nil) {
+            return gInsDockView ? gInsDockView.lightAppearance : NO;
+        }
+    }
     DKInsBottomTab curTab = DKInsCurrentActiveBottomTab();
     if (curTab == DKInsBottomTabReels) return NO;
 
@@ -679,6 +688,9 @@ static void DKInsDockRestoreSuppressedNativeViews(void) {
 
 static void DKInsDockSuppressNativeViewsInBar(AWENormalModeTabBar *bar) {
     if (!bar) return;
+    if (bar.backgroundColor && CGColorGetAlpha(bar.backgroundColor.CGColor) > 0.001) {
+        bar.backgroundColor = UIColor.clearColor;
+    }
     if (!gInsSuppressedNativeViews) gInsSuppressedNativeViews = [NSHashTable weakObjectsHashTable];
     UIView *coverRoot = DKInsDockCustomCoverRootInBar(bar);
     UIView *glassHost = DKGlassBarHostCurrent();
@@ -917,7 +929,8 @@ void DKInstagramDockSyncSelection(void) {
     }
     if (!gInsDockView || !DKInstagramBottomDockActive()) return;
     [gInsDockView setSelectedTab:DKInsCurrentActiveBottomTab() animated:YES];
-    DKInsDockSyncAppearance(gInsDouyinBar, YES);
+    // 进出消息页/个人页切回视频流时立即无延迟对齐清透液态玻璃材质并校验 platter glassEffect，确保底栏恢复图五原样零残留。
+    DKInsDockSyncAppearance(gInsDouyinBar, NO);
     DKInsDockSyncBadgeNow();
 }
 
@@ -1144,140 +1157,43 @@ void DKInstagramDockReconcileIdle(BOOL hasActivePan) {
 - (id)awe_snapshotImageOptimize:(BOOL)optimize;
 @end
 
-static char kDKInsWatchedTransitionCoordKey;
-static void DKInsDockSyncTransitionFallback(AWENormalModeTabBar *bar);
-
-static BOOL DKInsNavCoordinatorHidesBottomBar(UINavigationController *nav) {
-    if (![nav isKindOfClass:UINavigationController.class]) return NO;
-    id<UIViewControllerTransitionCoordinator> tc = nav.transitionCoordinator;
-    if (!tc) return NO;
-    UIViewController *fromVC = [tc viewControllerForKey:UITransitionContextFromViewControllerKey];
-    UIViewController *toVC = [tc viewControllerForKey:UITransitionContextToViewControllerKey];
-    BOOL hidesBar = (fromVC && fromVC.hidesBottomBarWhenPushed)
-        || (toVC && toVC.hidesBottomBarWhenPushed)
-        || (nav.viewControllers.count > 1);
-    if (hidesBar && !objc_getAssociatedObject(tc, &kDKInsWatchedTransitionCoordKey)) {
-        objc_setAssociatedObject(tc, &kDKInsWatchedTransitionCoordKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [tc animateAlongsideTransition:nil completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> context) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (gInsDouyinBar) DKInsDockSyncTransitionFallback(gInsDouyinBar);
-            });
-        }];
+// 左滑进出个人主页及切页全程保持实时清透液态玻璃 _nativeTabBar（永不切换实色灰底 transitionFallback）；
+// 当抖音交互转场请求 _tabbarSnapshotView 时直接返回同材质实时 UIGlassEffect 玻璃副本视图，100% 保持图五原貌。
+static UIView *DKInsDockMakeLiveSnapshotViewIfActive(AWENormalModeTabBar *bar) {
+    if (NSThread.isMainThread && DKInstagramBottomDockActive() && bar && bar == gInsDouyinBar
+        && gInsDockView && !gInsDockNativeCover) {
+        if (gInsDockView.transitionFallback) gInsDockView.transitionFallback = NO;
+        return [gInsDockView makeLiveTransitionReplicaView];
     }
-    return hidesBar;
-}
-
-// 左滑进入与右滑退出个人主页时，抖音 41.5.0 自定义交互转场会对 AWENormalModeTabBar 执行横向位移、
-// 临时换父容器或调用 awe_snapshotImageView* 快照：该状态下 iOS 26 CABackdropLayer+CASDFLayer 无法采样背板，
-// 且 _UILiquidLensView DestOutView 会把最左侧 Home 图标挖空（图二）。全路径即时切换悬浮胶囊兜底并在回正后恢复液态玻璃。
-static BOOL DKInsBarIsInNavigationTransition(UIView *bar) {
-    if (!bar || !bar.superview) return NO;
-    static Class navTransCls, uiTransCls, parallaxCls;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        navTransCls = NSClassFromString(@"UINavigationTransitionView");
-        uiTransCls = NSClassFromString(@"UITransitionView");
-        parallaxCls = NSClassFromString(@"_UIParallaxDimmingView");
-    });
-    UITabBarController *tbc = DKTabBarControllerForView(bar);
-    UIView *tbcView = tbc.isViewLoaded ? tbc.view : nil;
-    NSUInteger depth = 0;
-    for (UIView *node = bar.superview; node && depth < 24; node = node.superview, depth++) {
-        if ((navTransCls && [node isKindOfClass:navTransCls])
-            || (uiTransCls && [node isKindOfClass:uiTransCls] && node != tbcView && (!tbcView || [node isDescendantOfView:tbcView]))
-            || (parallaxCls && [node isKindOfClass:parallaxCls])) {
-            return YES;
-        }
-        if ([node isKindOfClass:UIWindow.class]) break;
-    }
-    if (tbcView && bar.superview != tbcView && (!tbc.tabBar || ![bar isDescendantOfView:tbc.tabBar])) {
-        return YES;
-    }
-    if (bar.window) {
-        CGPoint originInWin = [bar convertPoint:CGPointZero toView:bar.window];
-        if (isfinite(originInWin.x) && fabs(originInWin.x) > 0.5) {
-            return YES;
-        }
-    }
-    UIViewController *selected = tbc.selectedViewController;
-    if ([selected isKindOfClass:UINavigationController.class]
-        && DKInsNavCoordinatorHidesBottomBar((UINavigationController *)selected)) {
-        return YES;
-    }
-    for (UIResponder *resp = bar.nextResponder; resp; resp = resp.nextResponder) {
-        if ([resp isKindOfClass:UINavigationController.class]
-            && DKInsNavCoordinatorHidesBottomBar((UINavigationController *)resp)) {
-            return YES;
-        }
-    }
-    return NO;
-}
-
-static void DKInsDockSyncTransitionFallback(AWENormalModeTabBar *bar) {
-    if (!gInsDockView) return;
-    BOOL want = DKInstagramBottomDockActive() && bar == gInsDouyinBar && DKInsBarIsInNavigationTransition(bar);
-    if (gInsDockView.transitionFallback != want) {
-        gInsDockView.transitionFallback = want;
-    }
+    return nil;
 }
 
 static id DKInsDockCaptureWithFallback(AWENormalModeTabBar *bar, BOOL *forcedScreenUpdatesOut, id (^captureBlock)(BOOL effectiveUpdates), BOOL requestedUpdates) {
-    BOOL shouldWrap = DKInstagramBottomDockActive() && bar == gInsDouyinBar && gInsDockView && !gInsDockView.transitionFallback;
+    if (forcedScreenUpdatesOut) *forcedScreenUpdatesOut = requestedUpdates;
+    BOOL shouldWrap = NSThread.isMainThread && DKInstagramBottomDockActive()
+        && bar == gInsDouyinBar && gInsDockView && !gInsDockNativeCover;
     if (!shouldWrap) {
-        if (forcedScreenUpdatesOut) *forcedScreenUpdatesOut = requestedUpdates;
         return captureBlock(requestedUpdates);
     }
-    // 关键修复：仅在真实 push/pop 横向导航转场时才切换 transitionFallback 隐藏 _nativeTabBar；
-    // 关闭评论区/分享面板时的宿主快照走 performNonDestructiveSnapshot: 垫底截图且保持 requestedUpdates，
-    // 绝不隐藏实时 _UILiquidLensView、绝不清空 _lastLaidOutBounds 触发二次双遍重排，彻底消除关闭评论区时底栏闪一下！
-    if (!DKInsBarIsInNavigationTransition(bar)) {
-        if (forcedScreenUpdatesOut) *forcedScreenUpdatesOut = requestedUpdates;
-        __block id snapResult = nil;
-        [gInsDockView performNonDestructiveSnapshot:^{
-            snapResult = captureBlock(requestedUpdates);
-        }];
-        return snapResult;
-    }
-    gInsDockView.transitionFallback = YES;
-    [gInsDockView layoutIfNeeded];
-    BOOL effectiveUpdates = YES;
-    if (forcedScreenUpdatesOut) *forcedScreenUpdatesOut = effectiveUpdates;
-    id result = captureBlock(effectiveUpdates);
-    if (!DKInsBarIsInNavigationTransition(bar)) {
-        gInsDockView.transitionFallback = NO;
-    }
-    return result;
+    if (gInsDockView.transitionFallback) gInsDockView.transitionFallback = NO;
+    __block id snapResult = nil;
+    [gInsDockView performNonDestructiveSnapshot:^{
+        snapResult = captureBlock(requestedUpdates);
+    }];
+    return snapResult;
 }
 
 %hook AWENormalModeTabBar
 
-- (void)didMoveToSuperview {
-    %orig;
-    if (self == gInsDouyinBar || !gInsDouyinBar) DKInsDockSyncTransitionFallback(self);
-}
-
-- (void)setFrame:(CGRect)frame {
-    %orig;
-    if (self == gInsDouyinBar && gInsDockView) DKInsDockSyncTransitionFallback(self);
-}
-
-- (void)setCenter:(CGPoint)center {
-    %orig;
-    if (self == gInsDouyinBar && gInsDockView) DKInsDockSyncTransitionFallback(self);
-}
-
-- (void)setTransform:(CGAffineTransform)transform {
-    %orig;
-    if (self == gInsDouyinBar && gInsDockView) DKInsDockSyncTransitionFallback(self);
-}
-
 - (void)layoutSubviews {
     %orig;
+    if (gInsDockView && gInsDockView.transitionFallback) gInsDockView.transitionFallback = NO;
     DKInsDockSyncBar(self);
-    DKInsDockSyncTransitionFallback(self);
 }
 
 - (UIView *)snapshotViewAfterScreenUpdates:(BOOL)afterUpdates {
+    UIView *liveReplica = DKInsDockMakeLiveSnapshotViewIfActive(self);
+    if (liveReplica) return liveReplica;
     return (UIView *)DKInsDockCaptureWithFallback(self, NULL, ^id(BOOL effectiveUpdates) {
         return %orig(effectiveUpdates);
     }, afterUpdates);
@@ -1466,12 +1382,16 @@ static id DKInsDockCaptureWithFallback(AWENormalModeTabBar *bar, BOOL *forcedScr
 %hook AWENormalModeTabBar
 
 - (id)awe_snapshotImageView {
+    UIView *liveReplica = DKInsDockMakeLiveSnapshotViewIfActive(self);
+    if (liveReplica) return liveReplica;
     return DKInsDockCaptureWithFallback(self, NULL, ^id(__unused BOOL effectiveUpdates) {
         return %orig;
     }, YES);
 }
 
 - (id)awe_snapshotImageViewAfterScreenUpdates:(BOOL)afterUpdates {
+    UIView *liveReplica = DKInsDockMakeLiveSnapshotViewIfActive(self);
+    if (liveReplica) return liveReplica;
     return DKInsDockCaptureWithFallback(self, NULL, ^id(BOOL effectiveUpdates) {
         return %orig(effectiveUpdates);
     }, afterUpdates);
@@ -1519,21 +1439,7 @@ static id DKInsDockCaptureWithFallback(AWENormalModeTabBar *bar, BOOL *forcedScr
 %end
 %end
 
-%hook UINavigationController
-- (void)pushViewController:(UIViewController *)viewController animated:(BOOL)animated {
-    %orig;
-    if (DKInstagramBottomDockActive() && gInsDouyinBar) {
-        DKInsDockSyncTransitionFallback(gInsDouyinBar);
-    }
-}
-- (UIViewController *)popViewControllerAnimated:(BOOL)animated {
-    UIViewController *popped = %orig;
-    if (DKInstagramBottomDockActive() && gInsDouyinBar) {
-        DKInsDockSyncTransitionFallback(gInsDouyinBar);
-    }
-    return popped;
-}
-%end
+
 
 %ctor {
     %init;

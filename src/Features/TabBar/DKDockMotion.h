@@ -122,14 +122,14 @@ static inline DKDockStyleParams DKDockParamsForStyle(DKDockPhysicsStyle style) {
         p.iconLagGainX = 0.42;
         p.pillLagGainX = 0.34;
         p.cornerTiltMax = 0.011;
-        p.nearTau = 0.013;
-        p.farTau = 0.038;
+        p.nearTau = 0.011;
+        p.farTau = 0.034;
         p.sigmaSq = 0.18;
-        p.macroOmegaBase = 14.8;
-        p.macroZetaBase = 0.86;
-        p.shellHeldW = 36.0;
-        p.shellFreeW = 17.2;
-        p.shellFreeZ = 0.78;
+        p.macroOmegaBase = 16.0;
+        p.macroZetaBase = 0.82;
+        p.shellHeldW = 38.0;
+        p.shellFreeW = 18.4;
+        p.shellFreeZ = 0.74;
         p.pullScaleY = 22.0;
         p.elasticY1 = 2.88;
         p.elasticY2 = 0.38;
@@ -755,6 +755,15 @@ static inline void DKDockMotionRelease2D(DKDockMotion *m, double endpoint,
         }
     } else {
         m->adaptiveRateScale = 1.0;
+        double gap = m->macroGoal - m->progress.x;
+        if (!cancelled && fabs(gap) > 0.06 && fabs(speedY) > 180.0) {
+            double toward = gap > 0.0 ? 1.0 : -1.0;
+            double naturalCarry = DKDockLimit((-speedY * toward) / 420.0, 0.0, m->siriai ? 2.6 : 3.1)
+                                * fmin(1.0, fabs(gap) * 2.0);
+            if (m->progress.v * toward < naturalCarry) {
+                m->progress.v = toward * naturalCarry;
+            }
+        }
     }
     // 快速横推时保留真实释放速度至水平物理轴（严格区别于慢速拖动）
     if (fabs(speedX) > 140.0) {

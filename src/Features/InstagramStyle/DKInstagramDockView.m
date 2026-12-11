@@ -19,6 +19,7 @@
 
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
+#import <objc/runtime.h>
 
 static const CGFloat kDKInsDockHeight = 56.0;
 static const CGFloat kDKInsDockHorizontalInset = 18.0;
@@ -357,11 +358,12 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
 
 #pragma mark - 原生 iOS 26+ UITabBar 液态玻璃与透镜接管
 
+static char kDKInsOwnedGlassEffectSigKey;
+
 - (void)applyNativePlatterGlassIfNeeded {
     if (!_usesLiquidGlass || !_nativePlatter) return;
     if (_platterGlassProbed && !_platterGlassSupported) return;
     NSInteger sig = (_lightAppearance ? 1 : 0) | (_noBackdrop ? 2 : 0);
-    if (_appliedPlatterStyleSig == sig) return;
 
     if (@available(iOS 26.0, *)) {
         id current = nil;
@@ -375,9 +377,15 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
         _platterGlassProbed = YES;
         _platterGlassSupported = YES;
 
+        // 进出消息页切换 overrideUserInterfaceStyle 后，UIKit _UITabBarVisualProviderFloating 会把 glassEffect 重置回 Regular；
+        // 校验当前实例上的自有签名关联对象，被系统覆写时立即重装 Clear 玻璃，确保回到视频页 100% 恢复图五原样。
+        NSNumber *ownedSig = current ? objc_getAssociatedObject(current, &kDKInsOwnedGlassEffectSigKey) : nil;
+        if (_appliedPlatterStyleSig == sig && ownedSig != nil && ownedSig.integerValue == sig) {
+            return;
+        }
+
         UIGlassEffect *glass = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
         if (_noBackdrop) {
-            // 无底色模式（同 TikTok / SiriAI 清透液态玻璃底栏）：不添加任何灰黑/白底染色
             glass.tintColor = nil;
         } else {
             glass.tintColor = _lightAppearance
@@ -385,6 +393,7 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
                 : [UIColor colorWithRed:10.0 / 255.0 green:10.0 / 255.0 blue:14.0 / 255.0 alpha:0.24];
         }
         glass.interactive = [current isKindOfClass:UIGlassEffect.class] ? ((UIGlassEffect *)current).interactive : YES;
+        objc_setAssociatedObject(glass, &kDKInsOwnedGlassEffectSigKey, @(sig), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         @try {
             [_nativePlatter setValue:glass forKey:@"glassEffect"];
             _appliedPlatterStyleSig = sig;
@@ -483,7 +492,7 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     }
     _selectionPill.backgroundColor = light
         ? [UIColor colorWithWhite:0.0 alpha:0.08]
-        : [UIColor colorWithRed:6.0 / 255.0 green:7.0 / 255.0 blue:10.0 / 255.0 alpha:(_noBackdrop ? 0.46 : 0.58)];
+        : [UIColor colorWithRed:14.0 / 255.0 green:15.0 / 255.0 blue:19.0 / 255.0 alpha:(_noBackdrop ? 0.18 : 0.22)];
     _selectionPill.layer.borderColor = light
         ? [UIColor colorWithWhite:0.0 alpha:0.04].CGColor
         : [UIColor colorWithWhite:1.0 alpha:0.05].CGColor;
@@ -585,6 +594,131 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     [self setNeedsLayout];
 }
 
+- (UIImageView *)makeLiveTransitionReplicaView {
+    UIImageView *replica = [[UIImageView alloc] initWithFrame:self.bounds];
+    replica.userInteractionEnabled = NO;
+    replica.backgroundColor = UIColor.clearColor;
+    replica.clipsToBounds = NO;
+
+    if (_siriaiMode && _dockFrame.progress > 0.86) {
+        if (!_siriaiLineLayer.hidden && _siriaiLineLayer.opacity > 0.01f) {
+            UIView *line = [[UIView alloc] initWithFrame:_siriaiLineLayer.frame];
+            line.userInteractionEnabled = NO;
+            line.layer.cornerCurve = kCACornerCurveCircular;
+            line.layer.cornerRadius = _siriaiLineLayer.cornerRadius;
+            line.layer.backgroundColor = _siriaiLineLayer.backgroundColor;
+            line.alpha = _siriaiLineLayer.opacity;
+            [replica addSubview:line];
+        }
+        return replica;
+    }
+
+    CGRect cap = [self capsuleFrameInSelf];
+    if (CGRectIsEmpty(cap) || cap.size.width <= 2.0 || cap.size.height <= 2.0) {
+        cap = [self restCapsuleFrame];
+    }
+    if (CGRectIsEmpty(cap)) return replica;
+
+    CGFloat radius = cap.size.height * 0.5;
+    UIView *capsuleHost = nil;
+    if (@available(iOS 26.0, *)) {
+        if (_usesLiquidGlass) {
+            UIGlassEffect *glass = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
+            if (_noBackdrop) {
+                glass.tintColor = nil;
+            } else {
+                glass.tintColor = _lightAppearance
+                    ? [UIColor colorWithWhite:1.0 alpha:0.24]
+                    : [UIColor colorWithRed:10.0 / 255.0 green:10.0 / 255.0 blue:14.0 / 255.0 alpha:0.24];
+            }
+            glass.interactive = NO;
+            UIVisualEffectView *glassCap = [[UIVisualEffectView alloc] initWithEffect:glass];
+            glassCap.frame = cap;
+            glassCap.overrideUserInterfaceStyle = _lightAppearance ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+            if ([UICornerConfiguration respondsToSelector:@selector(capsuleConfiguration)]) {
+                glassCap.cornerConfiguration = [UICornerConfiguration capsuleConfiguration];
+            } else {
+                glassCap.layer.cornerCurve = kCACornerCurveCircular;
+                glassCap.layer.cornerRadius = radius;
+                glassCap.clipsToBounds = YES;
+            }
+            [replica addSubview:glassCap];
+            capsuleHost = glassCap.contentView;
+        }
+    }
+    if (!capsuleHost) {
+        UIBlurEffectStyle blurStyle = _lightAppearance
+            ? UIBlurEffectStyleSystemUltraThinMaterialLight
+            : UIBlurEffectStyleSystemUltraThinMaterialDark;
+        UIVisualEffectView *blurCap = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:blurStyle]];
+        blurCap.frame = cap;
+        blurCap.layer.cornerCurve = kCACornerCurveCircular;
+        blurCap.layer.cornerRadius = radius;
+        blurCap.clipsToBounds = YES;
+        [replica addSubview:blurCap];
+        capsuleHost = blurCap.contentView;
+    }
+
+    CGRect pill = [self pillFrameForTab:_selectedTab inCapsuleSize:cap.size];
+    UIView *pillView = [[UIView alloc] initWithFrame:pill];
+    pillView.userInteractionEnabled = NO;
+    pillView.layer.cornerCurve = kCACornerCurveCircular;
+    pillView.layer.cornerRadius = pill.size.height * 0.5;
+    pillView.backgroundColor = _lightAppearance
+        ? [UIColor colorWithWhite:0.0 alpha:0.08]
+        : [UIColor colorWithRed:14.0 / 255.0 green:15.0 / 255.0 blue:19.0 / 255.0 alpha:(_noBackdrop ? 0.16 : 0.20)];
+    pillView.layer.borderWidth = 0.5;
+    pillView.layer.borderColor = (_lightAppearance
+        ? [UIColor colorWithWhite:0.0 alpha:0.04]
+        : [UIColor colorWithWhite:1.0 alpha:0.06]).CGColor;
+    [capsuleHost addSubview:pillView];
+
+    [self refreshButtonImages];
+    NSUInteger count = _buttons.count;
+    CGFloat pillInset = MIN(kDKInsDockPillInset, MIN(cap.size.width * 0.06, cap.size.height * 0.14));
+    CGFloat slotW = count > 0 ? (MAX(5.0, cap.size.width - pillInset * 2.0) / (CGFloat)count) : cap.size.width;
+    UIColor *activeTint = _lightAppearance
+        ? [UIColor colorWithRed:18.0 / 255.0 green:20.0 / 255.0 blue:26.0 / 255.0 alpha:1.0]
+        : UIColor.whiteColor;
+    UIColor *inactiveTint = _lightAppearance
+        ? [UIColor colorWithRed:18.0 / 255.0 green:20.0 / 255.0 blue:26.0 / 255.0 alpha:0.88]
+        : [UIColor colorWithWhite:1.0 alpha:0.96];
+
+    for (NSUInteger i = 0; i < count; i++) {
+        UIButton *srcBtn = _buttons[i];
+        BOOL isSel = ((DKInsBottomTab)i == _selectedTab);
+        UIImage *img = nil;
+        if (_nativeTabBar && i < _nativeTabBar.items.count) {
+            UITabBarItem *item = _nativeTabBar.items[i];
+            img = isSel ? (item.selectedImage ?: item.image) : (item.image ?: item.selectedImage);
+        }
+        if (!img) img = [srcBtn imageForState:(isSel ? UIControlStateSelected : UIControlStateNormal)] ?: [srcBtn imageForState:UIControlStateNormal];
+        if (!img) continue;
+        UIImageView *iv = [[UIImageView alloc] initWithImage:img];
+        iv.tintColor = isSel ? activeTint : inactiveTint;
+        iv.contentMode = UIViewContentModeCenter;
+        CGSize sz = img.size;
+        CGFloat cx = pillInset + slotW * ((CGFloat)i + 0.5);
+        CGFloat cy = cap.size.height * 0.5;
+        iv.frame = CGRectMake(cx - sz.width * 0.5, cy - sz.height * 0.5, sz.width, sz.height);
+        [capsuleHost addSubview:iv];
+    }
+
+    if (_directBadgeLabel && !_directBadgeLabel.hidden && _directBadgeLabel.superview) {
+        CGRect badgeInSelf = [_directBadgeLabel.superview convertRect:_directBadgeLabel.frame toView:self];
+        UILabel *badgeCopy = [[UILabel alloc] initWithFrame:CGRectOffset(badgeInSelf, -CGRectGetMinX(cap), -CGRectGetMinY(cap))];
+        badgeCopy.font = _directBadgeLabel.font;
+        badgeCopy.text = _directBadgeLabel.text;
+        badgeCopy.textColor = _directBadgeLabel.textColor;
+        badgeCopy.backgroundColor = _directBadgeLabel.backgroundColor;
+        badgeCopy.textAlignment = NSTextAlignmentCenter;
+        badgeCopy.layer.cornerRadius = _directBadgeLabel.layer.cornerRadius;
+        badgeCopy.layer.masksToBounds = YES;
+        [capsuleHost addSubview:badgeCopy];
+    }
+    return replica;
+}
+
 - (void)performNonDestructiveSnapshot:(void (^)(void))snapshotBlock {
     if (!snapshotBlock) return;
     if (_inRenderSnapshot || !NSThread.isMainThread) {
@@ -681,7 +815,7 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     void (^changes)(void) = ^{
         self->_selectionPill.backgroundColor = light
             ? [UIColor colorWithWhite:0.0 alpha:0.08]
-            : [UIColor colorWithRed:6.0 / 255.0 green:7.0 / 255.0 blue:10.0 / 255.0 alpha:(noBackdrop ? 0.46 : 0.58)];
+            : [UIColor colorWithRed:14.0 / 255.0 green:15.0 / 255.0 blue:19.0 / 255.0 alpha:(noBackdrop ? 0.18 : 0.22)];
         self->_selectionPill.layer.borderColor = light
             ? [UIColor colorWithWhite:0.0 alpha:0.04].CGColor
             : [UIColor colorWithWhite:1.0 alpha:0.05].CGColor;
@@ -695,14 +829,30 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
         }
 
         if (self->_nativeTabBar) {
-            self->_nativeTabBar.overrideUserInterfaceStyle = light ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+            UIUserInterfaceStyle targetStyle = light ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+            BOOL styleChanged = (self->_nativeTabBar.overrideUserInterfaceStyle != targetStyle);
+            self->_nativeTabBar.overrideUserInterfaceStyle = targetStyle;
             self->_nativeTabBar.tintColor = light
                 ? [UIColor colorWithRed:18.0 / 255.0 green:20.0 / 255.0 blue:26.0 / 255.0 alpha:1.0]
                 : UIColor.whiteColor;
             self->_nativeTabBar.unselectedItemTintColor = light
                 ? [UIColor colorWithRed:18.0 / 255.0 green:20.0 / 255.0 blue:26.0 / 255.0 alpha:0.88]
                 : [UIColor colorWithWhite:1.0 alpha:0.96];
+            if (styleChanged) {
+                [self->_nativeTabBar setNeedsLayout];
+                [self->_nativeTabBar layoutIfNeeded];
+            }
+            [self syncNativePlatterAndButtons];
             [self applyNativePlatterGlassIfNeeded];
+            if (styleChanged) {
+                __weak typeof(self) weakSelf = self;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    __strong typeof(weakSelf) strongSelf = weakSelf;
+                    if (!strongSelf) return;
+                    [strongSelf syncNativePlatterAndButtons];
+                    [strongSelf applyNativePlatterGlassIfNeeded];
+                });
+            }
         }
 
         if (self->_nativeTabBarReady && !self->_transitionFallback) return;

@@ -1,6 +1,6 @@
 // 悬浮玻璃底栏 / Instagram 底栏开启时，让推荐流的整页行高与分页原点同已延伸的表高严格一致；
-// 同时提供「上下滑动顺畅（信息流连滑）」无极连续惯性滚动引擎，接管抖音 41.5+ AWEPageSnapController 单视频锁页限制，
-// 实现真正无极自由滑动、跨多视频原生 120Hz 自然惯性滑行与自动预取/起播。
+// 同时提供「上下滑动顺畅（信息流连滑）」无极连续惯性滚动引擎，彻底解除抖音 41.5+ AWEPageSnapController 单视频锁页限制，
+// 实现真正无极悬停、单次挥动顺滑连刷 2~5+ 条视频与原生 120Hz 自由惯性连滑及自动预取/起播。
 
 #import "DouyinHeaders.h"
 #import "DKVideoFeedTable.h"
@@ -12,7 +12,10 @@
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
 #import <string.h>
+#import <objc/message.h>
 #import <objc/runtime.h>
+
+static const UIScrollViewDecelerationRate kDKFeedSteplessDecelerationRate = (UIScrollViewDecelerationRate)0.9990;
 
 struct DKGlassFeedHeightStats {
     BOOL installed;
@@ -28,12 +31,17 @@ static DKGlassFeedHeightStats gDKGlassFeedOriginStats = {};
 
 static NSHashTable<UITableView *> *gDKSmoothManagedTables = nil;
 static Class gDKFeedSafeTableBaseClass = Nil;
+static Class gDKFeedControllerClass = Nil;
+static Class gDKDetailControllerClass = Nil;
 static char kDKFeedSmoothStateKey;
 static BOOL gDKSmoothUpdatingPageSnap = NO;
 
 @interface UIScrollView (DKPageSnapPrivate)
 - (id)perf_pageSnapController;
 - (void)setPerf_pageSnapController:(id)controller;
+- (BOOL)stopDeceleratingIfNecessaryWithTargetContentOffset:(CGPoint *)targetContentOffset;
+- (void)scrollToTargetContentOffset:(CGPoint)offset behavior:(long long)behavior duration:(double)duration interval:(double)interval complete:(id)complete;
+- (void)awe_page_setContentOffset_v2:(CGPoint)offset;
 @end
 
 @interface UITableView (DKScrollEndPrivate)
@@ -43,6 +51,7 @@ static BOOL gDKSmoothUpdatingPageSnap = NO;
 @interface AWEFeedTableViewController (DKFeedSmoothPrefetch)
 - (void)prefetchFeedListIfNeeded:(long long)index;
 - (void)playVideoOnScrollDidEnd;
+- (void)p_registerSmartSlideDecisionStrategyForPageSnapController:(id)snapController;
 @end
 
 @interface DKFeedSmoothScrollState : NSObject
@@ -75,27 +84,44 @@ static BOOL DKFeedSmoothContinuousScrollEnabled(void) {
     return DKPrefBool(DKKeyFeedSmoothContinuousScroll);
 }
 
+static BOOL DKFeedSmoothIsEligibleController(id delegate) {
+    if (!delegate) return NO;
+    if (gDKFeedControllerClass && [delegate isKindOfClass:gDKFeedControllerClass]) return YES;
+    if (gDKDetailControllerClass && [delegate isKindOfClass:gDKDetailControllerClass]) return YES;
+    return NO;
+}
+
 static BOOL DKFeedSmoothIsManagedFeedTable(UIScrollView *scroll) {
     if (!scroll || ![scroll isKindOfClass:UITableView.class]) return NO;
     if ([gDKSmoothManagedTables containsObject:(UITableView *)scroll]) return YES;
+    if (gDKFeedSafeTableBaseClass && [scroll isKindOfClass:gDKFeedSafeTableBaseClass]) return YES;
     id delegate = scroll.delegate;
-    Class controllerClass = NSClassFromString(@"AWEFeedTableViewController");
-    return [delegate isKindOfClass:controllerClass]
+    return DKFeedSmoothIsEligibleController(delegate)
         && [delegate respondsToSelector:@selector(tableView)] && [delegate tableView] == scroll;
 }
 
-static BOOL DKFeedSmoothShouldBypassPageSnap(UIScrollView *scroll) {
+static BOOL DKFeedSmoothShouldBypassPageSnapAllowUnlaidOut(UIScrollView *scroll, BOOL requireSizedBounds) {
     if (!NSThread.isMainThread || !DKFeedSmoothContinuousScrollEnabled()) return NO;
     if (!DKFeedSmoothIsManagedFeedTable(scroll)) return NO;
-    if (DKVideoUsesNativeSearchGeometry(scroll, nil)) return NO;
-    if (CGRectGetHeight(scroll.bounds) < 200.0 || CGRectGetWidth(scroll.bounds) < 120.0) return NO;
+    id delegate = scroll.delegate;
+    UIViewController *vc = [delegate isKindOfClass:UIViewController.class] ? (UIViewController *)delegate : nil;
+    if (DKVideoUsesNativeSearchGeometry(scroll, vc)) return NO;
+    if (CGRectGetHeight(scroll.bounds) < 200.0 || CGRectGetWidth(scroll.bounds) < 120.0) {
+        BOOL waitingForMount = NO;
+        if (requireSizedBounds || !DKVideoFeedTableIsSelectedRoot((UITableView *)scroll, &waitingForMount)) return NO;
+    }
     if (!CGAffineTransformIsIdentity(scroll.transform)) return NO;
     return YES;
 }
 
-static BOOL DKFeedSmoothScrollActiveForController(AWEFeedTableViewController *controller, UIScrollView *scroll) {
+static BOOL DKFeedSmoothShouldBypassPageSnap(UIScrollView *scroll) {
+    return DKFeedSmoothShouldBypassPageSnapAllowUnlaidOut(scroll, YES);
+}
+
+static BOOL DKFeedSmoothScrollActiveForController(UIViewController *controller, UIScrollView *scroll) {
     if (!NSThread.isMainThread || !DKFeedSmoothContinuousScrollEnabled() || !controller) return NO;
-    UITableView *table = controller.tableView;
+    if (![controller respondsToSelector:@selector(tableView)]) return NO;
+    UITableView *table = [(AWEFeedTableViewController *)controller tableView];
     if (!table || (scroll && scroll != table) || ![table isKindOfClass:UITableView.class]) return NO;
     if (DKVideoUsesNativeSearchGeometry(table, controller)) return NO;
     if (CGRectGetHeight(table.bounds) < 200.0 || CGRectGetWidth(table.bounds) < 120.0) return NO;
@@ -103,9 +129,19 @@ static BOOL DKFeedSmoothScrollActiveForController(AWEFeedTableViewController *co
     return YES;
 }
 
+static void DKFeedSetPageSnapInstanceEnabled(id snapController, BOOL enabled) {
+    if (!snapController) return;
+    SEL setEnabledSel = @selector(setEnabled:);
+    if ([snapController respondsToSelector:setEnabledSel]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(snapController, setEnabledSel, enabled);
+    }
+}
+
 static void DKSyncTableDecelerationMode(UITableView *table, BOOL smoothOn) {
     if (!NSThread.isMainThread || !table) return;
-    if (smoothOn && DKVideoUsesNativeSearchGeometry(table, nil)) smoothOn = NO;
+    id delegate = table.delegate;
+    UIViewController *vc = [delegate isKindOfClass:UIViewController.class] ? (UIViewController *)delegate : nil;
+    if (smoothOn && DKVideoUsesNativeSearchGeometry(table, vc)) smoothOn = NO;
     if (!gDKSmoothManagedTables) gDKSmoothManagedTables = [NSHashTable weakObjectsHashTable];
     [gDKSmoothManagedTables addObject:table];
     DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable(table, YES);
@@ -123,19 +159,23 @@ static void DKSyncTableDecelerationMode(UITableView *table, BOOL smoothOn) {
             id currentSnap = [table perf_pageSnapController];
             if (currentSnap) {
                 state.savedPageSnapController = currentSnap;
+                DKFeedSetPageSnapInstanceEnabled(currentSnap, NO);
                 [table setPerf_pageSnapController:nil];
+            } else if (state.savedPageSnapController) {
+                DKFeedSetPageSnapInstanceEnabled(state.savedPageSnapController, NO);
             }
             gDKSmoothUpdatingPageSnap = NO;
         }
         if (table.pagingEnabled) table.pagingEnabled = NO;
-        if (fabs(table.decelerationRate - UIScrollViewDecelerationRateNormal) > 1e-5) {
-            table.decelerationRate = UIScrollViewDecelerationRateNormal;
+        if (fabs(table.decelerationRate - kDKFeedSteplessDecelerationRate) > 1e-5) {
+            table.decelerationRate = kDKFeedSteplessDecelerationRate;
         }
         state.appliedNormalDeceleration = YES;
     } else if (state.appliedNormalDeceleration || state.savedPageSnapController) {
         if (state.appliedNormalDeceleration) {
             table.pagingEnabled = state.originalPagingEnabled;
-            table.decelerationRate = state.originalDecelerationRate;
+            table.decelerationRate = state.originalDecelerationRate > 0.0
+                ? state.originalDecelerationRate : UIScrollViewDecelerationRateFast;
         }
         state.appliedNormalDeceleration = NO;
         state.isMultiRowCoast = NO;
@@ -143,6 +183,7 @@ static void DKSyncTableDecelerationMode(UITableView *table, BOOL smoothOn) {
         if (state.savedPageSnapController
             && [table respondsToSelector:@selector(setPerf_pageSnapController:)]) {
             gDKSmoothUpdatingPageSnap = YES;
+            DKFeedSetPageSnapInstanceEnabled(state.savedPageSnapController, YES);
             [table setPerf_pageSnapController:state.savedPageSnapController];
             state.savedPageSnapController = nil;
             gDKSmoothUpdatingPageSnap = NO;
@@ -161,6 +202,13 @@ void DKVideoFeedSmoothScrollRefreshTables(void) {
     for (UITableView *table in gDKSmoothManagedTables.allObjects) {
         DKSyncTableDecelerationMode(table, smoothOn);
     }
+}
+
+static BOOL DKFeedSmoothIsUserCoastProtected(UITableView *table) {
+    if (!table) return NO;
+    if (table.dragging || table.tracking || table.decelerating) return YES;
+    DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable(table, NO);
+    return (state != nil && CACurrentMediaTime() < state.suppressHostSnapUntil);
 }
 
 BOOL DKVideoFeedSmoothScrollIsCoastingFlyBy(UITableView *table) {
@@ -201,24 +249,54 @@ static BOOL DKFeedGetRowMinY(UITableView *table, NSInteger row, CGFloat *outMinY
 static CGFloat DKFeedClampTargetOffsetY(UITableView *table, CGFloat rawY) {
     UIEdgeInsets inset = table.adjustedContentInset;
     CGFloat minY = -inset.top;
-    CGFloat maxY = MAX(minY, table.contentSize.height - CGRectGetHeight(table.bounds) + inset.bottom);
+    CGFloat contentH = table.contentSize.height;
+    NSInteger rowCount = DKFeedRowCount(table);
+    CGFloat pageH = CGRectGetHeight(table.bounds);
+    if (rowCount > 0 && pageH > 200.0) {
+        contentH = MAX(contentH, (CGFloat)rowCount * pageH);
+    }
+    CGFloat maxY = MAX(minY, contentH - pageH + inset.bottom);
     return MIN(MAX(rawY, minY), maxY);
 }
 
-// 计算 iOS 原生 UIScrollViewDecelerationRateNormal (0.998/ms) 无极自由惯性投影落点：
-// 松手速度为 0 时原地即停（任意位置无极悬停），轻拨顺滑推进，猛划按真实物理阻尼连续飞越 2~10+ 条视频。
 static CGFloat DKFeedComputeSteplessInertialTargetY(UITableView *table, CGFloat velocityY, CGFloat uiKitEntryTargetY) {
     CGFloat currentY = table.contentOffset.y;
-    if (!isfinite(velocityY) || fabs(velocityY) < 0.015) {
+    if (!isfinite(velocityY) || fabs(velocityY) < 0.012) {
         return DKFeedClampTargetOffsetY(table, currentY);
     }
-    const double lnNormal = log((double)UIScrollViewDecelerationRateNormal); // -0.00200200267
-    CGFloat projectedY = currentY + (CGFloat)((double)velocityY / (-lnNormal));
+    const double lnRate = log((double)kDKFeedSteplessDecelerationRate);
+    CGFloat projectedY = currentY + (CGFloat)((double)velocityY / (-lnRate));
     if (isfinite(uiKitEntryTargetY)) {
         if (velocityY > 0.0 && uiKitEntryTargetY > projectedY) projectedY = uiKitEntryTargetY;
         else if (velocityY < 0.0 && uiKitEntryTargetY < projectedY) projectedY = uiKitEntryTargetY;
     }
     return DKFeedClampTargetOffsetY(table, projectedY);
+}
+
+static void DKFeedApplySteplessTargetOnWillEndDragging(UITableView *table,
+                                                       UIViewController *controller,
+                                                       CGPoint velocity,
+                                                       CGPoint *targetContentOffset,
+                                                       CGFloat entryTargetY) {
+    if (!table || !targetContentOffset) return;
+    CGFloat freeTargetY = DKFeedComputeSteplessInertialTargetY(table, velocity.y, entryTargetY);
+    targetContentOffset->y = freeTargetY;
+
+    DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable(table, YES);
+    CGFloat pageH = MAX(320.0, CGRectGetHeight(table.bounds));
+    CGFloat travel = fabs(freeTargetY - table.contentOffset.y);
+    state.coastingTargetY = freeTargetY;
+    state.isMultiRowCoast = (travel > pageH * 1.15);
+    double glideWindow = (fabs(velocity.y) >= 0.012) ? fmin(3.0, fmax(0.45, (double)travel / 900.0 + 0.55)) : 0.18;
+    state.suppressHostSnapUntil = CACurrentMediaTime() + glideWindow;
+
+    NSInteger rowCount = DKFeedRowCount(table);
+    NSInteger projectedRow = DKFeedNearestRowForOffsetY(table, freeTargetY);
+    if (controller && rowCount > 0 && projectedRow >= rowCount - 6
+        && [controller respondsToSelector:@selector(prefetchFeedListIfNeeded:)]) {
+        state.lastPrefetchedRow = projectedRow;
+        [(AWEFeedTableViewController *)controller prefetchFeedListIfNeeded:(long long)projectedRow];
+    }
 }
 
 static BOOL DKGlassFeedHeightActive(UITableView *table) {
@@ -237,8 +315,6 @@ static BOOL DKGlassFeedPrepareHeight(AWEFeedTableViewController *controller,
     return YES;
 }
 
-// 原生入口可能互相调用。每次只按保存的原高与当前表高归一，已经归一的结果不会再次累加。
-// 未接管、评论变换、特殊卡片行高和非有限尺寸均沿用原生结果。
 static double DKGlassFeedHeight(UITableView *table, double nativeHeight,
                                 DKGlassFeedHeightStats *stats) {
     if (!DKGlassFeedHeightActive(table)) return nativeHeight;
@@ -274,20 +350,25 @@ NSString *DKGlassFeedRowHeightStats(void) {
         DKFeedSmoothContinuousScrollEnabled() ? @"开" : @"关"];
 }
 
-// 接管抖音 41.5+ UIScrollView+AWEPageSnap 单页吸附控制器：
-// 开启无极连滑时向 UIScrollView 分页包装层返回 nil，使其自动回落至 UIKit 原生 120Hz 自由惯性滚动；关闭开关后无损恢复原控制器。
 %group DKFeedSmoothPageSnapBypassHooks
 %hook UIScrollView
 
 - (id)perf_pageSnapController {
-    if (NSThread.isMainThread && !gDKSmoothUpdatingPageSnap && DKFeedSmoothShouldBypassPageSnap(self)) return nil;
+    if (NSThread.isMainThread && !gDKSmoothUpdatingPageSnap
+        && DKFeedSmoothShouldBypassPageSnapAllowUnlaidOut(self, NO)) {
+        return nil;
+    }
     return %orig;
 }
 
 - (void)setPerf_pageSnapController:(id)controller {
-    if (NSThread.isMainThread && !gDKSmoothUpdatingPageSnap && DKFeedSmoothShouldBypassPageSnap(self)) {
+    if (NSThread.isMainThread && !gDKSmoothUpdatingPageSnap
+        && DKFeedSmoothShouldBypassPageSnapAllowUnlaidOut(self, NO)) {
         DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable((UITableView *)self, YES);
-        state.savedPageSnapController = controller;
+        if (controller) {
+            state.savedPageSnapController = controller;
+            DKFeedSetPageSnapInstanceEnabled(controller, NO);
+        }
         if (!gDKSmoothManagedTables) gDKSmoothManagedTables = [NSHashTable weakObjectsHashTable];
         [gDKSmoothManagedTables addObject:(UITableView *)self];
         %orig(nil);
@@ -299,15 +380,55 @@ NSString *DKGlassFeedRowHeightStats(void) {
 %end
 %end
 
-// 在信息流底层表类 AWEFeedDataSafeTableView 上锁定无极自由阻尼并作为 _scrollViewWillEndDraggingWithVelocity:targetContentOffset:
-// 的最终写入者，彻底击败一切后置单页钳制与松手拉回动画。
+%group DKFeedSmoothStopDecelHook
+%hook UIScrollView
+- (BOOL)stopDeceleratingIfNecessaryWithTargetContentOffset:(CGPoint *)targetContentOffset {
+    if (NSThread.isMainThread && DKFeedSmoothShouldBypassPageSnap(self)) {
+        return NO;
+    }
+    return %orig(targetContentOffset);
+}
+%end
+%end
+
+%group DKFeedSmoothScrollToTargetHook
+%hook UIScrollView
+- (void)scrollToTargetContentOffset:(CGPoint)offset behavior:(long long)behavior duration:(double)duration interval:(double)interval complete:(id)complete {
+    if (NSThread.isMainThread && DKFeedSmoothShouldBypassPageSnap(self)
+        && DKFeedSmoothIsUserCoastProtected((UITableView *)self)) {
+        return;
+    }
+    %orig(offset, behavior, duration, interval, complete);
+}
+%end
+%end
+
+%group DKFeedSmoothAwePageOffsetHook
+%hook UIScrollView
+- (void)awe_page_setContentOffset_v2:(CGPoint)offset {
+    if (NSThread.isMainThread && DKFeedSmoothShouldBypassPageSnap(self)
+        && DKFeedSmoothIsUserCoastProtected((UITableView *)self)) {
+        return;
+    }
+    %orig(offset);
+}
+%end
+%end
+
 %group DKFeedSmoothTablePhysicsHooks
 %hook AWEFeedDataSafeTableView
 
 - (void)didMoveToWindow {
     %orig;
     if (NSThread.isMainThread && [self window] && DKFeedSmoothIsManagedFeedTable(self)) {
-        DKSyncTableDecelerationMode(self, DKFeedSmoothShouldBypassPageSnap(self));
+        DKSyncTableDecelerationMode(self, DKFeedSmoothShouldBypassPageSnapAllowUnlaidOut(self, NO));
+    }
+}
+
+- (void)setDelegate:(id<UITableViewDelegate>)delegate {
+    %orig(delegate);
+    if (NSThread.isMainThread && DKFeedSmoothIsEligibleController(delegate)) {
+        DKSyncTableDecelerationMode(self, DKFeedSmoothShouldBypassPageSnapAllowUnlaidOut(self, NO));
     }
 }
 
@@ -316,7 +437,8 @@ NSString *DKGlassFeedRowHeightStats(void) {
     if (state && !state.syncingProperties) {
         state.originalPagingEnabled = pagingEnabled;
     }
-    if (state.appliedNormalDeceleration && !state.syncingProperties && pagingEnabled && DKFeedSmoothShouldBypassPageSnap(self)) {
+    if (state.appliedNormalDeceleration && !state.syncingProperties && pagingEnabled
+        && DKFeedSmoothShouldBypassPageSnapAllowUnlaidOut(self, NO)) {
         %orig(NO);
         return;
     }
@@ -325,41 +447,28 @@ NSString *DKGlassFeedRowHeightStats(void) {
 
 - (void)setDecelerationRate:(UIScrollViewDecelerationRate)decelerationRate {
     DKFeedSmoothScrollState *state = NSThread.isMainThread ? DKFeedSmoothStateForTable(self, NO) : nil;
-    if (state && !state.syncingProperties) {
+    if (state && !state.syncingProperties && fabs(decelerationRate - kDKFeedSteplessDecelerationRate) > 1e-5) {
         state.originalDecelerationRate = decelerationRate;
     }
     if (state.appliedNormalDeceleration && !state.syncingProperties
-        && fabs(decelerationRate - UIScrollViewDecelerationRateNormal) > 1e-5
-        && DKFeedSmoothShouldBypassPageSnap(self)) {
-        %orig(UIScrollViewDecelerationRateNormal);
+        && fabs(decelerationRate - kDKFeedSteplessDecelerationRate) > 1e-5
+        && DKFeedSmoothShouldBypassPageSnapAllowUnlaidOut(self, NO)) {
+        %orig(kDKFeedSteplessDecelerationRate);
         return;
     }
     %orig(decelerationRate);
 }
 
-
 - (void)setContentOffset:(CGPoint)contentOffset animated:(BOOL)animated {
-    UITableView *table = self;
-    if (animated && DKFeedSmoothShouldBypassPageSnap(self)) {
-        DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable(self, NO);
-        BOOL userDrivenActive = table.dragging || table.tracking || table.decelerating
-            || (state && CACurrentMediaTime() < state.suppressHostSnapUntil);
-        if (userDrivenActive) {
-            return;
-        }
+    if (animated && DKFeedSmoothShouldBypassPageSnap(self) && DKFeedSmoothIsUserCoastProtected(self)) {
+        return;
     }
     %orig(contentOffset, animated);
 }
 
 - (void)scrollToRowAtIndexPath:(NSIndexPath *)indexPath atScrollPosition:(UITableViewScrollPosition)scrollPosition animated:(BOOL)animated {
-    UITableView *table = self;
-    if (DKFeedSmoothShouldBypassPageSnap(self)) {
-        DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable(self, NO);
-        BOOL userDrivenActive = table.dragging || table.tracking || table.decelerating
-            || (state && CACurrentMediaTime() < state.suppressHostSnapUntil);
-        if (userDrivenActive) {
-            return;
-        }
+    if (DKFeedSmoothShouldBypassPageSnap(self) && DKFeedSmoothIsUserCoastProtected(self)) {
+        return;
     }
     %orig(indexPath, scrollPosition, animated);
 }
@@ -371,23 +480,17 @@ NSString *DKGlassFeedRowHeightStats(void) {
 %hook AWEFeedDataSafeTableView
 
 - (void)_scrollViewWillEndDraggingWithVelocity:(CGPoint)velocity targetContentOffset:(CGPoint *)targetContentOffset {
-    UITableView *table = self;
     BOOL smoothActive = DKFeedSmoothShouldBypassPageSnap(self) && (targetContentOffset != NULL);
     if (smoothActive) {
         DKSyncTableDecelerationMode(self, YES);
     }
-    CGFloat entryTargetY = (targetContentOffset != NULL) ? targetContentOffset->y : table.contentOffset.y;
+    CGFloat entryTargetY = targetContentOffset ? targetContentOffset->y : 0.0;
     %orig(velocity, targetContentOffset);
     if (!smoothActive) return;
 
-    CGFloat freeTargetY = DKFeedComputeSteplessInertialTargetY(self, velocity.y, entryTargetY);
-    targetContentOffset->y = freeTargetY;
-
-    DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable(self, YES);
-    CGFloat pageH = MAX(320.0, CGRectGetHeight(table.bounds));
-    state.coastingTargetY = freeTargetY;
-    state.isMultiRowCoast = (fabs(freeTargetY - table.contentOffset.y) > pageH * 1.25);
-    state.suppressHostSnapUntil = CACurrentMediaTime() + 0.12;
+    id delegate = ((UITableView *)self).delegate;
+    UIViewController *vc = [delegate isKindOfClass:UIViewController.class] ? (UIViewController *)delegate : nil;
+    DKFeedApplySteplessTargetOnWillEndDragging(self, vc, velocity, targetContentOffset, entryTargetY);
 }
 
 %end
@@ -433,7 +536,6 @@ NSString *DKGlassFeedRowHeightStats(void) {
 %end
 %end
 
-// 修复未开启无极连滑时的分页坐标错位：确保 smartSlide 读取的细胞 Y 原点与撑高后真实行高（956pt）严格对齐。
 %group DKGlassFeedSnapPageOrigin
 %hook AWEFeedTableViewController
 
@@ -468,6 +570,21 @@ NSString *DKGlassFeedRowHeightStats(void) {
         return YES;
     }
     return %orig(scrollView, velocity);
+}
+
+%end
+%end
+
+%group DKFeedSmoothSmartSlideStrategyGuard
+%hook AWEFeedTableViewController
+
+- (void)p_registerSmartSlideDecisionStrategyForPageSnapController:(id)snapController {
+    %orig(snapController);
+    if (!NSThread.isMainThread || !self.isViewLoaded) return;
+    UITableView *table = self.tableView;
+    if (DKVideoUsesNativeSearchGeometry(table, self)
+        || !DKFeedSmoothShouldBypassPageSnapAllowUnlaidOut(table, NO)) return;
+    DKSyncTableDecelerationMode(table, YES);
 }
 
 %end
@@ -511,7 +628,7 @@ NSString *DKGlassFeedRowHeightStats(void) {
     NSInteger rowCount = DKFeedRowCount(table);
     if (rowCount <= 0) return;
     NSInteger nearest = DKFeedNearestRowForOffsetY(table, scrollView.contentOffset.y);
-    if (nearest >= rowCount - 4 && [self respondsToSelector:@selector(prefetchFeedListIfNeeded:)]) {
+    if (nearest >= rowCount - 6 && [self respondsToSelector:@selector(prefetchFeedListIfNeeded:)]) {
         DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable(table, YES);
         if (state.lastPrefetchedRow != nearest) {
             state.lastPrefetchedRow = nearest;
@@ -532,28 +649,17 @@ NSString *DKGlassFeedRowHeightStats(void) {
     %orig(scrollView, velocity, targetContentOffset);
     if (!smoothActive || !table) return;
 
-    CGFloat freeTargetY = DKFeedComputeSteplessInertialTargetY(table, velocity.y, entryTargetY);
-    targetContentOffset->y = freeTargetY;
-
-    DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable(table, YES);
-    CGFloat pageH = MAX(320.0, CGRectGetHeight(table.bounds));
-    state.coastingTargetY = freeTargetY;
-    state.isMultiRowCoast = (fabs(freeTargetY - scrollView.contentOffset.y) > pageH * 1.25);
-    state.suppressHostSnapUntil = CACurrentMediaTime() + 0.12;
-
-    NSInteger rowCount = DKFeedRowCount(table);
-    NSInteger projectedRow = DKFeedNearestRowForOffsetY(table, freeTargetY);
-    if (rowCount > 0 && projectedRow >= rowCount - 4 && [self respondsToSelector:@selector(prefetchFeedListIfNeeded:)]) {
-        state.lastPrefetchedRow = projectedRow;
-        [self prefetchFeedListIfNeeded:(long long)projectedRow];
-    }
+    DKFeedApplySteplessTargetOnWillEndDragging(table, self, velocity, targetContentOffset, entryTargetY);
 }
 
 - (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {
     UITableView *table = self.tableView;
     if (!decelerate && scrollView == table) {
         DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable(table, NO);
-        if (state) state.isMultiRowCoast = NO;
+        if (state) {
+            state.isMultiRowCoast = NO;
+            state.suppressHostSnapUntil = 0.0;
+        }
     }
     %orig;
     if (!decelerate && DKFeedSmoothScrollActiveForController(self, scrollView)
@@ -594,32 +700,45 @@ NSString *DKGlassFeedRowHeightStats(void) {
     DKSettingsRegister(DKKeyFeedSmoothContinuousScroll, ^AWESettingItemModel *{
         AWESettingItemModel *item = DKMakeSwitch(DKKeyFeedSmoothContinuousScroll,
             @"上下滑动顺畅（信息流连滑）",
-            @"彻底解除抖音单视频锁页限制并启用无极自由惯性滑动：手指随处可停，轻拨丝滑推进，猛划可按原生惯性连续滑过多个视频并自动预加载与播放。");
+            @"彻底解除抖音单视频锁页限制并启用无极自由惯性滑动：手指随处可停，轻拨丝滑推进，一滑到底可按原生惯性连续刷过多个视频并自动预加载与播放。");
         return DKSettingsOnChange(item, ^{ DKVideoFeedSmoothScrollRefreshTables(); });
     });
 
+    gDKFeedControllerClass = NSClassFromString(@"AWEFeedTableViewController");
+    gDKDetailControllerClass = NSClassFromString(@"AWEAwemeDetailTableViewController");
     gDKFeedSafeTableBaseClass = NSClassFromString(@"AWEFeedDataSafeTableView")
         ?: NSClassFromString(@"AWEFeedTableView");
+
     if ([UIScrollView instancesRespondToSelector:@selector(perf_pageSnapController)]
         && [UIScrollView instancesRespondToSelector:@selector(setPerf_pageSnapController:)]) {
         %init(DKFeedSmoothPageSnapBypassHooks);
     }
+    if ([UIScrollView instancesRespondToSelector:@selector(stopDeceleratingIfNecessaryWithTargetContentOffset:)]) {
+        %init(DKFeedSmoothStopDecelHook);
+    }
+    if ([UIScrollView instancesRespondToSelector:@selector(scrollToTargetContentOffset:behavior:duration:interval:complete:)]) {
+        %init(DKFeedSmoothScrollToTargetHook);
+    }
+    if ([UIScrollView instancesRespondToSelector:@selector(awe_page_setContentOffset_v2:)]) {
+        %init(DKFeedSmoothAwePageOffsetHook);
+    }
+
     if (gDKFeedSafeTableBaseClass && [gDKFeedSafeTableBaseClass isSubclassOfClass:UITableView.class]) {
         %init(DKFeedSmoothTablePhysicsHooks, AWEFeedDataSafeTableView = gDKFeedSafeTableBaseClass);
         Method scrollEnd = class_getInstanceMethod(gDKFeedSafeTableBaseClass,
             @selector(_scrollViewWillEndDraggingWithVelocity:targetContentOffset:));
         if (scrollEnd) {
             NSMethodSignature *sig = [NSMethodSignature signatureWithObjCTypes:method_getTypeEncoding(scrollEnd)];
+            const char *arg2 = sig.numberOfArguments > 2 ? [sig getArgumentTypeAtIndex:2] : NULL;
+            const char *arg3 = sig.numberOfArguments > 3 ? [sig getArgumentTypeAtIndex:3] : NULL;
             if (sig.numberOfArguments == 4 && strcmp(sig.methodReturnType, @encode(void)) == 0
-                && strcmp([sig getArgumentTypeAtIndex:2], @encode(CGPoint)) == 0
-                && strcmp([sig getArgumentTypeAtIndex:3], @encode(CGPoint *)) == 0) {
+                && arg2 && strncmp(arg2, "{CGPoint", 8) == 0 && arg3 && arg3[0] == '^') {
                 %init(DKFeedSmoothPrivateScrollEnd, AWEFeedDataSafeTableView = gDKFeedSafeTableBaseClass);
             }
         }
-
     }
 
-    Class controllerClass = NSClassFromString(@"AWEFeedTableViewController");
+    Class controllerClass = gDKFeedControllerClass;
     if (![controllerClass isSubclassOfClass:UIViewController.class]
         || !class_getInstanceMethod(controllerClass, @selector(tableView))) return;
 
@@ -641,6 +760,9 @@ NSString *DKGlassFeedRowHeightStats(void) {
     }
     if (class_getInstanceMethod(controllerClass, @selector(smartSlidePageSnapShouldSkipWithScrollView:velocity:))) {
         %init(DKFeedSmoothSmartSlideSkip);
+    }
+    if (class_getInstanceMethod(controllerClass, @selector(p_registerSmartSlideDecisionStrategyForPageSnapController:))) {
+        %init(DKFeedSmoothSmartSlideStrategyGuard);
     }
     if (class_getInstanceMethod(controllerClass, @selector(bizDowngradeDecelerationRate))) {
         %init(DKFeedSmoothDecelerationGuard);

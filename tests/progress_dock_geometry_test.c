@@ -470,6 +470,23 @@ int main(void) {
     check_manual_adjustments();
     check_invalid_and_absent_content();
     check_cold_start_overlap_and_calm_hud_physics();
+
+    expect(DKProgressDockRelatedOverhangsRoot(831.67, 791.0) == 0,
+           "native 40pt related search bar below pinned 791pt HUD root is accepted without -40.67pt under-lift");
+    expect(DKProgressDockRelatedOverhangsRoot(914.0, 791.0) == 1,
+           "un-laid-out 874+40pt related bar overhang (> rootH + 54pt) is still detected");
+    expect(DKProgressDockUpperBottomPlausibleWithRelated(831.67, 791.0, 1) == 1
+           && DKProgressDockUpperBottomPlausibleWithRelated(831.67, 791.0, 0) == 0,
+           "upperBottom plausibility distinguishes pages with vs without bottom related search bar");
+    double liftedForRelated = DKProgressDockEnforceBottomClearance(19.0, 831.67, 772.0);
+    expect(close_to(liftedForRelated, 831.67 - 772.0),
+           "bottom clearance lifts related search bar cleanly above floating glass Dock");
+
+    double heldDrive = DKTikTokResolveBodyMicroDrive(0.42, 1.85, -720.0, 0.05, 1);
+    double freeDrive = DKTikTokResolveBodyMicroDrive(0.42, 1.85, -720.0, 0.05, 0);
+    expect(close_to(heldDrive, freeDrive),
+           "TikTok body micro-drive is C0 continuous across finger release with zero step jump");
+
     printf("PASS: %u progress/Dock spacing checks\n", checks);
     return EXIT_SUCCESS;
 }
