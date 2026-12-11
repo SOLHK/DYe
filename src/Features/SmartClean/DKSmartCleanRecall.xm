@@ -1,4 +1,5 @@
 #import "DKSmartClean.h"
+#import "DKSmartPlayback.h"
 #import "DKInstagramPlayerControls.h"
 #import "DKProfileSwipeWorks.h"
 #import "DKTabBarCollapse.h"
@@ -95,6 +96,7 @@
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     DKSmartCleanFeedOwnerDidSettle(self);
+    DKNativeAutoPlayFeedDidAppear(self.tableView);
 }
 - (void)setDidDisplayFeedCell:(id)cell {
     %orig;

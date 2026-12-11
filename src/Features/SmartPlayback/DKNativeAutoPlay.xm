@@ -6,6 +6,7 @@
 #import "DKSettings.h"
 #import "DKUtils.h"
 #import "DKSmartPlayback.h"
+#import "DKVideoFeedTable.h"
 
 @interface HTSServiceCenter : NSObject
 + (instancetype)defaultCenter;
@@ -15,10 +16,6 @@
 @interface AWEFeedModuleService : NSObject                          // iPhone 自动连播统一入口：KMP 路径下写状态并触发组件首次开启事件，否则回落管理器
 - (BOOL)getFeedIphoneAutoPlayState;
 - (void)setFeedIphoneAutoPlayState:(BOOL)enabled;
-@end
-
-@interface AWEFeedKMPAutoPlayComponent : NSObject                   // 推荐流 KMP 自动连播组件：containerDidLoad 订阅首次开启事件
-- (void)containerDidLoad;
 @end
 
 @interface AWEKMPHostSettingsServiceImpl : NSObject                 // KMP 读宿主下发配置的入口，返回 JSON 字符串
@@ -32,6 +29,7 @@ static const NSInteger kDKAutoPlayLiveIdleDefault = 0;
 
 // 本进程是否已向抖音模块服务提交过一次开启（触发 KMP 推荐流组件的首次开启订阅）。
 static BOOL gDKAutoPlayActivated = NO;
+static BOOL gDKAutoPlayFeedAppeared = NO;
 
 static NSArray<NSNumber *> *DKAutoPlayLiveIdleChoices(void) {
     return @[ @10, @3, @5, @15 ];
@@ -64,14 +62,17 @@ static BOOL DKAutoPlayEnabled(void) {
 }
 
 static void DKAutoPlaySync(void) {
-    if (!NSThread.isMainThread) {
-        dispatch_async(dispatch_get_main_queue(), ^{ DKAutoPlaySync(); });
+    if (!gDKAutoPlayFeedAppeared) return;
+    BOOL enabled = DKAutoPlayEnabled();
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    BOOL owned = [defaults boolForKey:DKKeyAutoPlayOwned];
+    if (!enabled && !owned) {
+        gDKAutoPlayActivated = NO;
         return;
     }
     AWEFeedModuleService *service = DKAutoPlayFeedService();
     if (!service) return;
-    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    if (DKAutoPlayEnabled()) {
+    if (enabled) {
         BOOL wasOn = [service getFeedIphoneAutoPlayState];
         if (wasOn && gDKAutoPlayActivated) return;
         if (!wasOn) [defaults setBool:YES forKey:DKKeyAutoPlayOwned];
@@ -80,9 +81,20 @@ static void DKAutoPlaySync(void) {
         return;
     }
     gDKAutoPlayActivated = NO;
-    if (![defaults boolForKey:DKKeyAutoPlayOwned]) return;
     [defaults removeObjectForKey:DKKeyAutoPlayOwned];
     if ([service getFeedIphoneAutoPlayState]) [service setFeedIphoneAutoPlayState:NO];
+}
+
+void DKNativeAutoPlayPreferencesDidChange(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{ DKAutoPlaySync(); });
+}
+
+void DKNativeAutoPlayFeedDidAppear(UITableView *table) {
+    BOOL waitingForMount = NO;
+    if (!DKVideoFeedTableIsSelectedRoot(table, &waitingForMount)) return;
+    // Leave the host's initial layout and feed component loading before contacting its service.
+    gDKAutoPlayFeedAppeared = YES;
+    if (!gDKAutoPlayActivated) DKNativeAutoPlayPreferencesDidChange();
 }
 
 // 下发配置是 JSON 字符串，KMP 首次读取后整进程缓存：开关开时连播总开关置开、直播停留改为所选时长，其余字段照旧。
@@ -101,18 +113,8 @@ static id DKAutoPlayPatchedConfig(id raw) {
 
 - (id)getSettingsDictionaryJSONKey:(NSString *)key isAB:(BOOL)isAB default:(id)fallback {
     id config = %orig;
-    if (!DKAutoPlayEnabled() || ![key isKindOfClass:NSString.class] || ![key isEqualToString:kDKAutoPlayConfigKey]) return config;
+    if (![key isKindOfClass:NSString.class] || ![key isEqualToString:kDKAutoPlayConfigKey] || !DKAutoPlayEnabled()) return config;
     return DKAutoPlayPatchedConfig(config);
-}
-
-%end
-
-// 推荐流连播组件加载完订阅后提交一次开启，确保冷启动首条即可激活。
-%hook AWEFeedKMPAutoPlayComponent
-
-- (void)containerDidLoad {
-    %orig;
-    if (DKAutoPlayEnabled()) DKAutoPlaySync();
 }
 
 %end
@@ -134,23 +136,11 @@ static id DKAutoPlayPatchedConfig(id raw) {
 
 %ctor {
     %init;
-    [NSNotificationCenter.defaultCenter addObserverForName:NSUserDefaultsDidChangeNotification
-        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
-            static BOOL scheduled = NO;
-            if (scheduled || !(gDKAutoPlayActivated || DKAutoPlayEnabled()
-                || [NSUserDefaults.standardUserDefaults boolForKey:DKKeyAutoPlayOwned])) return;
-            scheduled = YES;
-            dispatch_async(dispatch_get_main_queue(), ^{
-                scheduled = NO;
-                DKAutoPlaySync();
-            });
-        }];
-
     DKSettingsRegister(DKKeyAutoPlay, ^AWESettingItemModel *{
         return DKSettingsOnChange(DKMakeSwitch(DKKeyAutoPlay, @"自动连播",
             @"保持抖音原生自动连播。启用 DYe 智能播放控制时，优先使用智能播放。"
             @"长按面板里移除了自动连播入口时同样生效；在长按面板关闭自动连播会同时关闭本开关。"
-            @"关闭本开关时，只撤回由本开关打开的连播，之后完全按抖音原生逻辑。"), ^{ DKAutoPlaySync(); });
+            @"关闭本开关时，只撤回由本开关打开的连播，之后完全按抖音原生逻辑。"), ^{ DKNativeAutoPlayPreferencesDidChange(); });
     });
     DKSettingsRegister(DKKeyAutoPlayLiveIdle, ^AWESettingItemModel *{
         AWESettingItemModel *item = DKMakeChoice(DKKeyAutoPlayLiveIdle, @"直播跳过时长",

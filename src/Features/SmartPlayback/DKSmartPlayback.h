@@ -11,6 +11,8 @@
 #import "DKFeedPagingArbiter.h"
 #import "DKSettingsValue.h"
 
+@class UITableView;
+
 NS_ASSUME_NONNULL_BEGIN
 
 typedef NS_ENUM(NSInteger, DKSmartPlaybackSpeedMemoryMode) {
@@ -170,6 +172,8 @@ NSString *DKSmartPlaybackSceneKey(DKSmartFeedScene scene);
 NSString *DKSmartPlaybackEndBehaviorTitle(DKSmartPlaybackEndBehavior behavior);
 NSString *DKSmartPlaybackDiagnostics(void);
 void DKSmartPlaybackRefreshCurrentPlayer(void);
+void DKNativeAutoPlayPreferencesDidChange(void);
+void DKNativeAutoPlayFeedDidAppear(UITableView * _Nullable table);
 
 #ifdef __cplusplus
 }
