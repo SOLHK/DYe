@@ -333,6 +333,8 @@ static inline double DKDockBlend(double from, double to, double dt, double tau) 
 }
 
 static inline DKDockTargetSample DKDockSampleAt(const DKDockMotion *m, double time) {
+    if (m->sampleCount > 0 && time >= m->samples[m->sampleCount - 1].time)
+        return m->samples[m->sampleCount - 1];
     DKDockTargetSample sampled = m->samples[0];
     for (int i = 1; i < m->sampleCount; ++i) {
         DKDockTargetSample a = m->samples[i - 1], b = m->samples[i];
@@ -395,21 +397,21 @@ static inline void DKDockTrackProgress(DKDockMotion *m, double dt, double presen
         double rateScale = DKDockBlend(m->adaptiveRateScale > 0.2 ? m->adaptiveRateScale : 1.0, targetRate, dt, 0.028);
         m->adaptiveRateScale = rateScale;
         int expanding = (gap < -1e-5);
-        if (rateScale < 1.0) {
-            // 慢划微拉：拉长跟手响应时间常数并降低速度天花板，杜绝一碰就跳格，呈现丝滑慢速形变。
-            double slowBlend = (1.0 - rateScale) / 0.38;
-            tau = (m->siriai ? 0.006 : 0.008) + 0.022 * DKDockLimit(slowBlend, 0.0, 1.0);
-            vMax *= (0.44 + 0.56 * rateScale);
-            aMax *= (0.48 + 0.52 * rateScale);
-        } else {
-            // 快拉快划：适度收紧响应但为展开至最大保留完整平滑帧序列，杜绝单帧“duang”一下跳大。
-            double effRate = expanding ? (1.0 + 0.65 * (rateScale - 1.0)) : rateScale;
-            tau = (expanding ? (m->siriai ? 0.0055 : 0.0065) : (m->siriai ? 0.0024 : 0.0022)) / effRate;
-            double expandCap = m->siriai ? 5.8 : 7.4;
-            vMax = expanding ? fmin(expandCap * effRate, vMax * effRate) : (vMax * effRate);
-            aMax *= (0.82 + 0.38 * effRate);
-            braking *= (0.85 + 0.35 * effRate);
-        }
+        // Crossfade the two responses around normal speed. A hard branch
+        // here changed both the time constant and the braking cap mid-drag.
+        double mix = DKDockLimit((rateScale - 0.90) / 0.20, 0.0, 1.0);
+        mix = mix * mix * (3.0 - 2.0 * mix);
+        double slowTau = (m->siriai ? 0.006 : 0.008)
+                       + 0.022 * DKDockLimit((1.0 - rateScale) / 0.38, 0.0, 1.0);
+        double effRate = expanding ? (1.0 + 0.65 * (rateScale - 1.0)) : rateScale;
+        double fastTau = (expanding ? (m->siriai ? 0.0055 : 0.0065)
+                                    : (m->siriai ? 0.0024 : 0.0022)) / effRate;
+        double expandCap = m->siriai ? 5.8 : 7.4;
+        double fastLimit = (expanding ? fmin(expandCap, vMax) : vMax) * effRate;
+        tau = slowTau + (fastTau - slowTau) * mix;
+        vMax = vMax * (0.44 + 0.56 * rateScale) * (1.0 - mix) + fastLimit * mix;
+        aMax *= (0.48 + 0.52 * rateScale) * (1.0 - mix) + (0.82 + 0.38 * effRate) * mix;
+        braking *= 1.0 + (0.35 * effRate - 0.15) * mix;
     }
     double distance = fabs(gap);
     double brakeRel = 2.0 * distance / (dt + sqrt(dt * dt + 2.0 * distance / braking));

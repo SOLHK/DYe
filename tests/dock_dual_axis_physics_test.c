@@ -365,7 +365,31 @@ static void test_60hz_vs_120hz_parity_and_perf(void) {
            maxDiffX, maxDiffY, maxDiffP, usPerStep);
 }
 
+// With 450pt/s and a long drag the requested adaptive rate is exactly 1.
+// Compare frames converging from opposite sides of that threshold.
+static void test_adaptive_speed_transition(void) {
+    for (int siri = 0; siri <= 1; ++siri) {
+        for (int sign = -1; sign <= 1; sign += 2) {
+            DKDockMotion a;
+            DKDockMotionReset(&a, siri, 0.5);
+            DKDockMotionSetVelocityAdaptive(&a, 1);
+            DKDockMotionBegin(&a, 0.5, 0.0, 0.5);
+            a.macroGoal = 0.5 + sign * 0.012;
+            a.rawY = -sign * 110;
+            a.fingerVelocity = -sign * 450;
+            DKDockMotion b = a;
+            a.adaptiveRateScale = 0.99999;
+            b.adaptiveRateScale = 1.00001;
+            DKDockTrackProgress(&a, 1.0 / 120, 1.0);
+            DKDockTrackProgress(&b, 1.0 / 120, 1.0);
+            CHECK(fabs(a.progress.v - b.progress.v) < 0.001);
+            CHECK(a.progress.v * sign > 0.0);
+        }
+    }
+}
+
 int main(void) {
+    test_adaptive_speed_transition();
     test_rubber_band_continuity_and_bounds();
     test_micro_pull_and_fast_flick_distinction();
     test_touch_positions_symmetry_and_corners();

@@ -4,6 +4,18 @@
 
 #include <math.h>
 
+// UIScrollView delegate velocity is in points/ms. Project from the actual
+// release position, without folding a host-snapped page back into the result.
+static const double kDKFeedSteplessDecelerationRate = 0.999;
+
+static inline double DKFeedFreeTargetY(double offset, double velocity,
+                                      double minY, double maxY) {
+    double travel = isfinite(velocity) && fabs(velocity) >= 0.012
+        ? velocity * kDKFeedSteplessDecelerationRate / (1.0 - kDKFeedSteplessDecelerationRate)
+        : 0.0;
+    return fmax(minY, fmin(offset + travel, maxY));
+}
+
 // A glass bar only owns its bottom reservation. A substantially smaller feed
 // is a native panel/layout transition, not the missing backdrop in 41.1.
 static inline int DKFeedHasBottomBarGap(double height, double containerHeight,

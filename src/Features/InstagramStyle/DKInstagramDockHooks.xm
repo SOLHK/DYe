@@ -221,7 +221,7 @@ static void DKInsDockApplyFramePose(DKDockFrame frame, BOOL forceSubmit) {
     }
     gInsSubmittedFrame = frame;
     sSubmittedMat = gInsSiriaiMaterialProgress;
-    BOOL siriai = DKInsDockUsesSiriai();
+    BOOL siriai = frame.style == DKDockPhysicsStyleSiriai;
     [gInsDockView applyDockFrame:frame siriai:siriai materialProgress:(siriai ? gInsSiriaiMaterialProgress : 1.0)];
 
     // 记录实际提交的双轴渲染几何，供下一次中断接管通过 presentationLayer 精确插值恢复。
@@ -372,7 +372,7 @@ static void DKInsDockSyncAppearance(AWENormalModeTabBar *bar, BOOL animated) {
     DKDockMotionSetPhysicsEnabled(&gInsDockMotion, gInsCachedPhysicsEnabled ? 1 : 0);
     DKDockMotionSetVelocityAdaptive(&gInsDockMotion, gInsCachedVelocityAdaptive ? 1 : 0);
     DKDockFrame frame = DKDockMotionStepTimed(&gInsDockMotion, dt, presentationTime);
-    BOOL siriai = DKInsDockUsesSiriai();
+    BOOL siriai = frame.style == DKDockPhysicsStyleSiriai;
     BOOL matSettled = YES;
     if (siriai) {
         double goal = gInsDockFollowing ? gInsDockMotion.macroGoal : (gInsDockCompact ? 1.0 : 0.0);

@@ -18,6 +18,16 @@ static int close_to(double actual, double expected) {
 }
 
 int main(void) {
+    // 41.5 Reels, 11 rows at 956pt. A hold must not round to a page.
+    expect(close_to(DKFeedFreeTargetY(431.5, 0.005, 0, 9560), 431.5), "hold at fractional offset");
+    expect(close_to(DKFeedFreeTargetY(200, 0.2, 0, 9560), 399.8), "short flick stays within row");
+    expect(close_to(DKFeedFreeTargetY(200, 3, 0, 9560), 3197), "multi-row flick");
+    expect(close_to(DKFeedFreeTargetY(3197, -3, 0, 9560), 200), "reverse flick");
+    expect(close_to(DKFeedFreeTargetY(50, -3, -18, 9560), -18), "respect top inset");
+    expect(close_to(DKFeedFreeTargetY(9000, 2, 0, 9560), 9560), "stop at loaded content");
+    expect(close_to(DKFeedFreeTargetY(0, 2, 0, -500), 0), "short feed");
+    expect(close_to(DKFeedFreeTargetY(43, NAN, 0, 9560), 43), "invalid velocity");
+
     // 41.1 diagnostic capture: a 873pt viewport inside a 956pt root leaves
     // exactly 83pt of the root background beneath the floating glass bar.
     expect(DKFeedHasBottomBarGap(873.0, 956.0, 83.0),
