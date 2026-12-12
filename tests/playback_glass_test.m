@@ -211,7 +211,7 @@ BOOL DKVideoFeedTableImmersionActive(UIView *table) {
     return fullscreenOn || (glassOn && table && table == fixtureImmersiveTable);
 }
 BOOL DKPrefBool(NSString *key) {
-    if ([key isEqual:DKKeyPlaybackClearButton]) return [NSUserDefaults.standardUserDefaults boolForKey:key];
+    if ([key isEqual:DKKeyPlaybackClearButton] || [key isEqual:DKKeyPlaybackClearKeepProgress]) return [NSUserDefaults.standardUserDefaults boolForKey:key];
     if ([key isEqual:DKKeyPlaybackBottomBarTransparent]) return transparentOn;
     if ([key isEqual:DKKeyPlaybackHideVideoAIEntrance]) return fixtureHideVideoAIEntrance;
     return YES;
@@ -1755,6 +1755,9 @@ static void runSmartCleanSceneTests(UIViewController *host) {
         alreadyHidden.hidden = YES;
         [page.view addSubview:clearControls];
         [page.view addSubview:alreadyHidden];
+        AWEDPlayerProgressContainerView *clearProgress = [AWEDPlayerProgressContainerView new];
+        [page.view addSubview:clearProgress];
+        [store removeObjectForKey:DKKeyPlaybackClearKeepProgress];
         [store setBool:YES forKey:DKKeyPlaybackClearButton];
         DKSmartCleanPlaybackDidChange(page, YES);
         UIButton *clearButton = nil;
@@ -1764,13 +1767,27 @@ static void runSmartCleanSceneTests(UIViewController *host) {
         expect(clearButton && !clearButton.hidden && [clearButton.currentTitle isEqualToString:@"隐藏"],
                @"the clear-screen button is a reachable text toggle");
         [clearButton sendActionsForControlEvents:UIControlEventTouchUpInside];
-        expect(clearControls.hidden && feed.topBarContainer.hidden && !target.hidden
+        clearControls.hidden = NO;
+        expect(clearProgress.hidden && clearControls.hidden && feed.topBarContainer.hidden && !target.hidden
                && [clearButton.currentTitle isEqualToString:@"显示"],
                @"clearing hides playback chrome and leaves video content visible");
         [clearButton sendActionsForControlEvents:UIControlEventTouchUpInside];
         expect(!clearControls.hidden && near(clearControls.alpha, 0.42) && alreadyHidden.hidden
                && !feed.topBarContainer.hidden && [clearButton.currentTitle isEqualToString:@"隐藏"],
                @"restoring shows only the controls owned by the toggle and keeps their original alpha");
+        [store setBool:YES forKey:DKKeyPlaybackClearKeepProgress];
+        [clearButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+        expect(!clearProgress.hidden && clearControls.hidden, @"keep progress leaves the slider available");
+        UITableViewCell *incoming = [UITableViewCell new];
+        AWEElementStackView *incomingControls = [AWEElementStackView new];
+        [incoming.contentView addSubview:incomingControls];
+        DKSmartCleanQuickClearCell(owner, incoming, YES);
+        expect(incomingControls.hidden && clearControls.hidden, @"both pages are clear before display");
+        DKSmartCleanQuickClearCell(owner, incoming, NO);
+        expect(!incomingControls.hidden && clearControls.hidden, @"cancelled swipe restores only the retired cell");
+        [clearButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+        [clearProgress removeFromSuperview];
+        [store removeObjectForKey:DKKeyPlaybackClearKeepProgress];
         [store removeObjectForKey:DKKeyPlaybackClearButton];
         DKSmartCleanPlaybackDidChange(page, YES);
         [clearControls removeFromSuperview];

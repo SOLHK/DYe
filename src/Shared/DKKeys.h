@@ -298,6 +298,7 @@ static NSString *const DKKeyProgressTimeStyle = @"DYKillerProgressTimeStyle";
 static NSString *const DKKeyPlaybackFullscreenMode         = @"DYKillerPlaybackFullscreenMode";
 static NSString *const DKKeyPlaybackDanmakuMode            = @"DYKillerPlaybackDanmakuMode";
 static NSString *const DKKeyPlaybackClearButton = @"DYKillerPlaybackClearButton";
+static NSString *const DKKeyPlaybackClearKeepProgress = @"DYKillerPlaybackClearKeepProgress";
 static NSString *const DKKeyPlaybackClearButtonIcon = @"DYKillerPlaybackClearButtonIcon";
 static NSString *const DKKeyPlaybackRemoveTopicSticker = @"DYKillerPlaybackRemoveTopicSticker";
 static NSString *const DKKeyAutoPlay = @"DYKillerAutoPlay";

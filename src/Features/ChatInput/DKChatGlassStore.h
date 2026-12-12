@@ -11,6 +11,13 @@
 #define DKChatGlassStore_h
 
 #import <UIKit/UIKit.h>
+#import "DKGlassFlexView.h"
+
+// 仓库建的玻璃，材质只经 applyEffect: 写入。
+// 抖音在输入区主题重载与 didAddSubview: 时会对子树里的 effect view 调 setEffect: 重设材质，这类写入不生效。
+@interface DKChatGlassView : DKGlassFlexView
+- (void)applyEffect:(UIVisualEffect *)effect;
+@end
 
 /// 玻璃的四角形状。
 typedef NS_ENUM(NSInteger, DKChatGlassShape) {

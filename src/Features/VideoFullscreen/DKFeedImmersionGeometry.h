@@ -64,6 +64,14 @@ static inline int DKSearchViewportCanExpand(double width, double height, double 
         && DKFeedHasBottomBarGap(height, full, barHeight);
 }
 
+// Search can arrive with an already expanded table. In both orders the
+// stationary bar defines the interaction height, never the current player.
+static inline double DKSearchNativePageHeight(double width, double height, double full,
+                                              double barTop, double barHeight) {
+    if (fabs(height - full) > 0.5 && fabs(height - barTop) > 0.5) return 0;
+    return DKSearchViewportCanExpand(width, barTop, full, barTop, barHeight) ? barTop : 0;
+}
+
 // Only full-page rows participate. Automatic dimensions, special cards and
 // incomplete layouts keep the size returned by Douyin.
 static inline double DKFeedImmersiveRowHeight(double nativeHeight,

@@ -998,7 +998,7 @@ static void DKInsSyncVideoControllerLayout(AWEPlayVideoViewController *vc) {
         [gInsVideoControllers addObject:vc];
     }
     BOOL instagram = !profileCover && DKInstagramStyleEnabled();
-    BOOL active = instagram && DKInstagramVideoFullscreenActive();
+    BOOL active = instagram && DKInstagramVideoFullscreenActive() && !DKVideoUsesNativeSearchGeometry(root, vc);
     BOOL isLandscape = instagram && DKInsVideoIsLandscape(vc);
     BOOL landscape = active && isLandscape;
     BOOL wantAmbientBlur = landscape && !DKInstagramBottomBlurMaskActive();
@@ -1090,7 +1090,10 @@ static void DKInsSyncScrimForInteraction(AWEPlayInteractionViewController *vc) {
 
     UIView *root = vc.view;
     DKInsScrimOverlayView *scrim = objc_getAssociatedObject(vc, &kDKInsScrimViewKey);
-    BOOL active = !DKVideoIsProfileCoverPreview(root) && DKInstagramVideoFullscreenActive();
+    // Search already supplies its own player gradients. A second full-screen
+    // scrim on the shorter interaction view creates a seam while paging.
+    BOOL active = !DKVideoIsProfileCoverPreview(root) && DKInstagramVideoFullscreenActive()
+        && !DKVideoUsesNativeSearchGeometry(root, vc);
     BOOL blurMaskOn = DKInstagramBottomBlurMaskActive();
     if (active) {
         if (!scrim) {

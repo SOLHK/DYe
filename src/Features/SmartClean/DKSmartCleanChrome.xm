@@ -1,6 +1,8 @@
 #import "DKSmartCleanChrome.h"
 #import "DKInstagramStyle.h"
 #import "DKSmartClean.h"
+#import "DKKeys.h"
+#import "DKUtils.h"
 #import "DKSmartCleanPolicy.h"
 #import "DKDebugInspector.h"
 #import "DKDockMotion.h"
@@ -153,8 +155,12 @@ static void DKChromeReconcile(UIView *view, BOOL mounting) {
     if (!mounting && DKSmartCleanChromeTransitionPending()) return;
     AWEPlayInteractionViewController *page = (id)DKSmartCleanPlaybackPageInWindow(view.window);
     BOOL hide = DKSmartCleanIsImmersiveCoreActiveForPage(page) && DKChromeBelongsToPage(view, page);
-    if (hide && [view isKindOfClass:%c(AWENormalModeTabBar)]
-        && DKSmartCleanIsQuickClearActiveForPage(page)) hide = NO;
+    if (hide && DKSmartCleanIsQuickClearActiveForPage(page)) {
+        if ([view isKindOfClass:%c(AWENormalModeTabBar)]) hide = NO;
+        if (([view isKindOfClass:%c(AWEDPlayerProgressContainerView)]
+            || [view isKindOfClass:%c(AWEStoryProgressContainerView)])
+            && DKPrefBool(DKKeyPlaybackClearKeepProgress)) hide = NO;
+    }
     DKChromeSetHidden(view, hide);
 }
 
@@ -170,6 +176,10 @@ static void DKChromeMount(UIView *view) {
 }
 
 %hook AWEElementStackView
+- (void)setHidden:(BOOL)hidden {
+    if (!hidden && DKSmartCleanQuickClearOwns(self)) return;
+    %orig;
+}
 - (void)didMoveToWindow { %orig; DKChromeMount(self); }
 - (void)layoutSubviews { %orig; DKChromeReconcile(self, NO); }
 - (void)setAlpha:(CGFloat)value { %orig(DKChromeAlpha(self, value)); }

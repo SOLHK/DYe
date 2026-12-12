@@ -103,6 +103,9 @@ void DKSmartCleanPageDidDisappear(UIViewController *page);
 UIViewController *DKSmartCleanPlaybackPageInWindow(UIWindow *window);
 UIViewController *DKSmartCleanActivePlaybackPage(void);
 BOOL DKSmartCleanIsQuickClearActiveForPage(UIViewController * _Nullable page);
+BOOL DKSmartCleanQuickClearOwns(UIView *view);
+void DKSmartCleanQuickClearFeedDidDisappear(UIViewController *owner);
+void DKSmartCleanQuickClearCell(UIViewController *owner, UITableViewCell *cell, BOOL displaying);
 void DKSmartCleanQuickClearPageDidLayout(UIViewController *page);
 void DKSmartCleanSetImmersiveDelay(NSTimeInterval seconds);
 

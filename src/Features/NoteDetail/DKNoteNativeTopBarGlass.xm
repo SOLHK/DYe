@@ -383,6 +383,9 @@ static UIView *DKNoteGlassCarrier(UIView *bar, DKNoteNativeGlassState *state) {
         }];
         container = state.glassContainer;
     }
+    // The glass group otherwise inherits the search shell's light traits,
+    // including when the actual note and its controls use dark appearance.
+    container.overrideUserInterfaceStyle = DKNotePageStyle(bar);
     container.frame = bar.bounds;
     if (!container.effect && !CGRectIsEmpty(container.bounds)) {
         UIGlassContainerEffect *effect = [UIGlassContainerEffect new];
@@ -476,6 +479,7 @@ static void DKNoteApplyNativeGlass(UIView *bar, DKNoteNativeGlassState *state, D
         UIVisualEffectView *glass = [store placeGlassFor:source in:carrier frame:item.frame shape:DKChatGlassShapeRounded
                                                   radius:kDKNoteTopHeight * 0.5 interactive:NO tint:DKNoteGlassTint(bar)];
         if (!glass) continue;
+        glass.overrideUserInterfaceStyle = state.glassContainer.overrideUserInterfaceStyle;
         if (author || item == backItem || item == searchItem) {
             [hits addObject:[DKNoteGlassHit hitWithRect:item.frame target:source]];
         }
@@ -522,7 +526,8 @@ static void DKNoteScheduleResync(UIView *bar, DKNoteNativeGlassState *state) {
         CGRect backNow = DKNoteNativeFrame(parts.back, strongBar);
         CGRect searchNow = DKNoteNativeFrame(parts.search, strongBar);
         CGRect avatarNow = DKNoteNativeFrame(parts.avatar, strongBar);
-        BOOL stale = CGRectIsNull(current.appliedBackFrame)
+        BOOL stale = current.glassContainer.overrideUserInterfaceStyle != DKNotePageStyle(strongBar)
+            || CGRectIsNull(current.appliedBackFrame)
             || fabs(CGRectGetMidX(avatarNow) - CGRectGetMidX(current.appliedAvatarFrame)) > 0.5
             || fabs(CGRectGetMidY(avatarNow) - CGRectGetMidY(current.appliedAvatarFrame)) > 0.5
             || fabs(CGRectGetMidX(backNow) - CGRectGetMidX(current.appliedBackFrame)) > 0.5

@@ -7,7 +7,7 @@
 //   - 紧接导航栏下方的全宽圆角搜索胶囊（灰阶矢量放大镜 +「搜索」，点击直达原生搜索），位于 Skylight 便签头像行之上；
 //   - Skylight 头像行：仅在本人首格（AWEIMSkylightBizViewModel）上方挂载「痴迷于...」思考便签气泡、文案改为「你的便签」并隐藏绿色加号角标，同时隐藏「状态设置」齿轮格；
 //   - 聊天列表分段头：「消息」（左加粗）+「陌生消息」（右浅灰），移除单元格分隔线并适配深/浅外观；
-//   - 严格限定仅在开启 Instagram风 + 消息页子开关时生效，关闭后即时无损还原所有原生节点与 inset。
+//   - 严格限定仅在开启 Instagram风 + 消息页子开关时生效，关闭后即时无损还原所有原生节点与列表尺寸。
 //
 
 #import "DKInstagramStyle.h"
@@ -47,14 +47,13 @@ static char kDKInsMsgCellIsBizKey;
 static char kDKInsMsgSavedLabelTextKey;
 static char kDKInsMsgSavedLabelColorKey;
 static char kDKInsMsgSavedBadgeAlphaKey;
-static char kDKInsMsgAddedInsetKey;
-static char kDKInsMsgShiftedSkylightKey;
+static char kDKInsMsgViewportKey;
+static char kDKInsMsgFillAlphaKey;
 
 static NSHashTable<AWENavigationBar *> *gDKInsMsgNavBars = nil;
 static NSHashTable<AWEIMChatTabTableView *> *gDKInsMsgTables = nil;
 static NSHashTable<AWEIMSkylightListView *> *gDKInsMsgSkylightLists = nil;
 static NSHashTable<UICollectionViewCell *> *gDKInsMsgSkylightCells = nil;
-static NSHashTable<UIScrollView *> *gDKInsMsgInsetScrolls = nil;
 
 #pragma mark - 辅助工具
 
@@ -427,42 +426,30 @@ static UIImage *DKInsMsgRenderSearchIcon(void) {
 
 @end
 
-#pragma mark - 顶部 Inset 与 Skylight 位置协调
-
-static void DKInsMsgSetScrollExtraTopInset(UIScrollView *sv, BOOL apply) {
-    if (!sv) return;
-    if (!gDKInsMsgInsetScrolls) gDKInsMsgInsetScrolls = [NSHashTable weakObjectsHashTable];
-    [gDKInsMsgInsetScrolls addObject:sv];
-
-    NSNumber *applied = objc_getAssociatedObject(sv, &kDKInsMsgAddedInsetKey);
-    CGFloat curAdded = applied ? applied.doubleValue : 0.0;
-    CGFloat target = apply ? kDKInsMsgSearchStripHeight : 0.0;
-    CGFloat delta = target - curAdded;
-    if (fabs(delta) < 0.5) return;
-
-    UIEdgeInsets inset = sv.contentInset;
-    BOOL atTop = (sv.contentOffset.y <= -inset.top + 4.0);
-    inset.top += delta;
-    sv.contentInset = inset;
-    UIEdgeInsets ind = sv.scrollIndicatorInsets;
-    ind.top += delta;
-    sv.scrollIndicatorInsets = ind;
-    if (atTop) {
-        sv.contentOffset = CGPointMake(sv.contentOffset.x, -inset.top);
+// 41.5 rewrites the table inset to the current Skylight height (0 or 136).
+// Reserve the search strip outside the scrollable area, leaving that inset,
+// the header's negative origin and the user's current offset entirely native.
+static void DKInsMsgLayoutViewport(AWEIMChatTabTableView *table, BOOL active) {
+    UIView *host = table.superview;
+    if (!host || !CGAffineTransformIsIdentity(table.transform)) return;
+    CGRect frame = table.frame;
+    BOOL managed = objc_getAssociatedObject(table, &kDKInsMsgViewportKey) != nil;
+    CGFloat strip = kDKInsMsgSearchStripHeight;
+    if (active) {
+        if (fabs(CGRectGetMinY(frame) - CGRectGetMinY(host.bounds)) > 0.5
+            || CGRectGetHeight(frame) <= strip
+            || fabs(CGRectGetMaxY(frame) - CGRectGetMaxY(host.bounds)) > 0.5) return;
+        frame.origin.y += strip;
+        frame.size.height -= strip;
+        objc_setAssociatedObject(table, &kDKInsMsgViewportKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else {
+        if (!managed) return;
+        objc_setAssociatedObject(table, &kDKInsMsgViewportKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (fabs(CGRectGetMinY(frame) - CGRectGetMinY(host.bounds) - strip) > 0.5) return;
+        frame.origin.y -= strip;
+        frame.size.height += strip;
     }
-    objc_setAssociatedObject(sv, &kDKInsMsgAddedInsetKey,
-                             apply ? @(target) : nil,
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-
-static UIScrollView *DKInsMsgEnclosingScrollViewFor(UIView *view) {
-    UIView *cur = view.superview;
-    for (int depth = 0; cur && depth < 6; depth++, cur = cur.superview) {
-        if ([cur isKindOfClass:UIScrollView.class]) {
-            return (UIScrollView *)cur;
-        }
-    }
-    return nil;
+    table.frame = frame;
 }
 
 static UICollectionView *DKInsMsgSkylightCollectionView(AWEIMSkylightListView *list) {
@@ -873,9 +860,15 @@ static void DKInsSyncSkylightList(AWEIMSkylightListView *list) {
 
     BOOL active = DKInstagramMessagesUIActive();
     UICollectionView *cv = DKInsMsgSkylightCollectionView(list);
-    UIScrollView *hostScroll = DKInsMsgEnclosingScrollViewFor(list);
 
     if (active) {
+        // A reused header can still have the old search-strip offset.
+        CGRect frame = list.frame;
+        if (fabs(frame.origin.y + kDKInsMsgSearchStripHeight) < 0.5
+            && fabs(frame.size.height - CGRectGetHeight(list.superview.bounds)) < 0.5) {
+            frame.origin.y = 0;
+            list.frame = frame;
+        }
         BOOL dark = DKInsPageInterfaceStyle(list) == UIUserInterfaceStyleDark;
         UIColor *bg = DKInsPageBackground(dark);
         if (!objc_getAssociatedObject(list, &kDKInsMsgSavedBgKey)) {
@@ -889,23 +882,6 @@ static void DKInsSyncSkylightList(AWEIMSkylightListView *list) {
             cv.clipsToBounds = NO;
             cv.backgroundColor = UIColor.clearColor;
         }
-        if (hostScroll) {
-            // 如果之前误给子表加了 inset 且 hostScroll 是更外层容器，先卸掉子表 inset 避免双倍留白
-            for (AWEIMChatTabTableView *tbl in gDKInsMsgTables.allObjects) {
-                if (tbl != hostScroll && [tbl isDescendantOfView:hostScroll]) {
-                    DKInsMsgSetScrollExtraTopInset(tbl, NO);
-                }
-            }
-            DKInsMsgSetScrollExtraTopInset(hostScroll, YES);
-            if ([objc_getAssociatedObject(list, &kDKInsMsgShiftedSkylightKey) boolValue]) {
-                list.transform = CGAffineTransformIdentity;
-                objc_setAssociatedObject(list, &kDKInsMsgShiftedSkylightKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            }
-        } else {
-            // Skylight 为静态同级视图：下移 50pt 给上方搜索胶囊腾出空间
-            list.transform = CGAffineTransformMakeTranslation(0.0, kDKInsMsgSearchStripHeight);
-            objc_setAssociatedObject(list, &kDKInsMsgShiftedSkylightKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
         for (UICollectionViewCell *cell in cv.visibleCells) {
             DKInsSyncSkylightCell(cell);
         }
@@ -914,13 +890,6 @@ static void DKInsSyncSkylightList(AWEIMSkylightListView *list) {
         if (savedBg) {
             list.backgroundColor = [savedBg isKindOfClass:UIColor.class] ? (UIColor *)savedBg : nil;
             objc_setAssociatedObject(list, &kDKInsMsgSavedBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        if ([objc_getAssociatedObject(list, &kDKInsMsgShiftedSkylightKey) boolValue]) {
-            list.transform = CGAffineTransformIdentity;
-            objc_setAssociatedObject(list, &kDKInsMsgShiftedSkylightKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        if (hostScroll) {
-            DKInsMsgSetScrollExtraTopInset(hostScroll, NO);
         }
         for (UICollectionViewCell *cell in cv.visibleCells) {
             DKInsMsgRestoreCellDecorations(cell);
@@ -934,6 +903,7 @@ static void DKInsSyncMessagesTable(AWEIMChatTabTableView *table) {
     if (!table) return;
     if (!gDKInsMsgTables) gDKInsMsgTables = [NSHashTable weakObjectsHashTable];
     [gDKInsMsgTables addObject:table];
+    DKInsMsgLayoutViewport(table, DKInstagramMessagesUIActive());
 
     BOOL active = DKInstagramMessagesUIActive();
     DKInsMessagesSectionHeaderView *hdr = objc_getAssociatedObject(table, &kDKInsMsgSectionHeaderKey);
@@ -948,16 +918,6 @@ static void DKInsSyncMessagesTable(AWEIMChatTabTableView *table) {
         if (![table.backgroundColor isEqual:background]) table.backgroundColor = background;
         DKInsMsgSyncAncestorContainerBackgrounds(table.backgroundView ?: table.superview, YES);
         table.separatorStyle = UITableViewCellSeparatorStyleNone;
-
-        // 仅当外层没有已经应用 50pt inset 的滚动容器时，才对 table 自身补足顶部搜索条间距
-        BOOL ancestorHasInset = NO;
-        for (UIView *cur = table.superview; cur; cur = cur.superview) {
-            if ([cur isKindOfClass:UIScrollView.class] && objc_getAssociatedObject(cur, &kDKInsMsgAddedInsetKey)) {
-                ancestorHasInset = YES;
-                break;
-            }
-        }
-        DKInsMsgSetScrollExtraTopInset(table, !ancestorHasInset);
 
         BOOL bothHeaderItemsHidden = DKPrefBool(DKKeyInsMessagesHideSectionTitle)
             && DKPrefBool(DKKeyInsMessagesHideStrangerEntry);
@@ -978,7 +938,6 @@ static void DKInsSyncMessagesTable(AWEIMChatTabTableView *table) {
             }
         }
     } else {
-        DKInsMsgSetScrollExtraTopInset(table, NO);
         if (hdr) {
             if (table.tableHeaderView == hdr) {
                 table.tableHeaderView = nil;
@@ -1027,9 +986,6 @@ void DKInstagramMessagesRefresh(void) {
     }
     if (!DKInstagramMessagesUIActive()) {
         DKInsMsgSyncAncestorContainerBackgrounds(nil, NO);
-        for (UIScrollView *sv in gDKInsMsgInsetScrolls.allObjects) {
-            DKInsMsgSetScrollExtraTopInset(sv, NO);
-        }
     }
     for (UICollectionViewCell *cell in gDKInsMsgSkylightCells.allObjects) {
         DKInsSyncSkylightCell(cell);
@@ -1065,6 +1021,7 @@ void DKInstagramMessagesRefresh(void) {
 %hook AWEIMChatTabTableView
 
 - (void)layoutSubviews {
+    DKInsMsgLayoutViewport(self, DKInstagramMessagesUIActive());
     %orig;
     if (DKInstagramMessagesUIActive() || objc_getAssociatedObject(self, &kDKInsMsgSectionHeaderKey)) {
         DKInsSyncMessagesTable(self);
@@ -1216,6 +1173,21 @@ static void DKInsMsgSyncRowBackground(UITableViewCell *cell, BOOL active, BOOL d
                     }
                 }
             }
+        }
+        // 41.5 repaints the empty, row-sized first sibling after display.
+        // Let the opaque cell show through even if the host writes #161616
+        // again. Keep the translucent pinned-row fill and touch feedback.
+        NSNumber *savedAlpha = objc_getAssociatedObject(view, &kDKInsMsgFillAlphaKey);
+        BOOL suppressFill = active && dark && !nativeDark && !cell.highlighted && !cell.selected
+            && view.superview == content && view == content.subviews.firstObject
+            && object_getClass(view) == UIView.class && !view.subviews.count
+            && target && CGColorGetAlpha(target.CGColor) >= 0.98;
+        if (suppressFill) {
+            if (!savedAlpha) objc_setAssociatedObject(view, &kDKInsMsgFillAlphaKey, @(view.alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (view.alpha != 0.0) view.alpha = 0.0;
+        } else if (savedAlpha) {
+            if (view.alpha == 0.0) view.alpha = savedAlpha.doubleValue;
+            objc_setAssociatedObject(view, &kDKInsMsgFillAlphaKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         if (target) {
             styled = YES;

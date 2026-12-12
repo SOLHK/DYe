@@ -17,6 +17,8 @@ static const NSUInteger kDKFeedAncestorLimit = 16;
 
 static char kDKFeedOriginalHeightKey;
 static char kDKSearchViewportKey;
+static void DKRefreshFeedTable(UITableView *table);
+static void DKPrepareMountedSearchTable(UITableView *table);
 static char kDKPadFeedBottomReserveKey;
 static char kDKFeedReflowHeightKey;
 static NSHashTable<UITableView *> *gStretchedTables = nil;
@@ -435,6 +437,13 @@ static void DKSyncFeedTableLayout(UITableView *table, DKFeedTableLayoutStats *st
 
 %hook AWEAwemeDetailTableViewController
 
+- (void)viewIsAppearing:(BOOL)animated {
+    %orig;
+    // Navigation and the bottom bar are now mounted, before the first frame.
+    if (DKVideoFullscreenOn() && DKVideoUsesNativeSearchGeometry(self.tableView, self))
+        DKPrepareMountedSearchTable(self.tableView);
+}
+
 - (void)viewDidLayoutSubviews {
     if (DKVideoFullscreenOn()) DKSyncFeedTableLayout(self.tableView, &gDetailTableLayoutPreStats);
     %orig;
@@ -538,6 +547,11 @@ BOOL DKVideoFeedTablePinHUDViewIfNeeded(UIView *view) {
 
 static void DKRefreshFeedTable(UITableView *table) {
     if (!table) return;
+    NSNumber *search = objc_getAssociatedObject(table, &kDKSearchViewportKey);
+    if (search && !search.boolValue) {
+        DKPrepareMountedSearchTable(table);
+        return;
+    }
     BOOL active = DKVideoFeedTableImmersionActive(table);
     NSNumber *original = DKVideoFeedTableOriginalHeight(table);
     CGRect target = table.frame;
@@ -599,25 +613,46 @@ static void DKRefreshFeedTable(UITableView *table) {
     }
 }
 
-// The native search controller can ask for row heights during navigation.
-// Wait until its actual bottom bar is mounted, then reflow once outside
-// layout. DKRefreshFeedTable preserves the current row and defers mid-pan.
-void DKVideoPrepareSearchViewport(UITableView *table, CGRect barFrame) {
-    if (!DKVideoFullscreenOn() || ![table isKindOfClass:%c(AWEAwemeDetailTableView)]
-        || !table.window || table.window.windowLevel != UIWindowLevelNormal
-        || objc_getAssociatedObject(table, &kDKSearchViewportKey)
+// Do not turn on frame/row interception while a native swipe is in flight.
+// A queued request must re-read the mounted bar (it may now be editing).
+static void DKPrepareMountedSearchTable(UITableView *table) {
+    if ([objc_getAssociatedObject(table, &kDKSearchViewportKey) boolValue]) return;
+    objc_setAssociatedObject(table, &kDKSearchViewportKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!DKVideoFullscreenOn() || !table.window || table.window.windowLevel != UIWindowLevelNormal
+        || ![table isKindOfClass:%c(AWEAwemeDetailTableView)]
         || !CGAffineTransformIsIdentity(table.transform)
         || fabs(CGRectGetMinY(table.frame)) > kDKFeedTolerance
-        || !DKSearchViewportCanExpand(CGRectGetWidth(table.bounds), CGRectGetHeight(table.bounds),
-            CGRectGetHeight(table.superview.bounds), CGRectGetMinY(barFrame), CGRectGetHeight(barFrame))) return;
-    objc_setAssociatedObject(table, &kDKSearchViewportKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (!table.window || !DKVideoFullscreenOn() || !DKVideoUsesNativeSearchGeometry(table, nil)) {
-            objc_setAssociatedObject(table, &kDKSearchViewportKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        || !DKVideoUsesNativeSearchGeometry(table, nil)) return;
+    UIView *host = table.superview;
+    CGFloat full = CGRectGetHeight(host.bounds);
+    for (UIView *bar in host.subviews) {
+        if (![bar isKindOfClass:%c(AWECommentInputBackgroundView)] || bar.hidden || bar.alpha <= 0.01) continue;
+        CGFloat native = DKSearchNativePageHeight(CGRectGetWidth(table.bounds), CGRectGetHeight(table.bounds),
+            full, CGRectGetMinY(bar.frame), CGRectGetHeight(bar.frame));
+        if (native <= 0) continue;
+        if (DKFeedTableIsActivelyScrolling(table)) {
+            [gSeenFeedTables addObject:table];
+            objc_setAssociatedObject(table, &kDKSearchViewportKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            DKScheduleDeferredIdleFeedRefresh();
             return;
         }
         objc_setAssociatedObject(table, &kDKSearchViewportKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(table, &kDKFeedOriginalHeightKey, @(native), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(table, &kDKPadFeedBottomReserveKey, @(full - native), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [gStretchedTables addObject:table];
         DKRefreshFeedTable(table);
+        return;
+    }
+}
+
+void DKVideoPrepareSearchViewport(UITableView *table, CGRect barFrame) {
+    if (!DKVideoFullscreenOn() || objc_getAssociatedObject(table, &kDKSearchViewportKey)
+        || !DKSearchNativePageHeight(CGRectGetWidth(table.bounds), CGRectGetHeight(table.bounds),
+            CGRectGetHeight(table.superview.bounds), CGRectGetMinY(barFrame), CGRectGetHeight(barFrame))) return;
+    objc_setAssociatedObject(table, &kDKSearchViewportKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSNumber *pending = objc_getAssociatedObject(table, &kDKSearchViewportKey);
+        if (pending && !pending.boolValue) DKPrepareMountedSearchTable(table);
     });
 }
 

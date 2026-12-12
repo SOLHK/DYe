@@ -25,6 +25,12 @@ int main(void) {
     expect(!DKSearchViewportCanExpand(440, 873, 956, 830, 83), "transition frame");
     expect(!DKSearchViewportCanExpand(956, 357, 440, 357, 83), "landscape");
     expect(close_to(DKFeedOffsetAfterResize(1746, 1746, 873, 1912, 956), 1912), "same search item after expansion");
+    expect(close_to(DKSearchNativePageHeight(440, 956, 956, 873, 83), 873), "expanded first, retain HUD height");
+    expect(close_to(DKSearchNativePageHeight(440, 873, 956, 873, 83), 873), "bar first, identical HUD height");
+    expect(close_to(DKSearchNativePageHeight(402, 874, 874, 791, 83), 791), "small expanded search");
+    expect(!DKSearchNativePageHeight(440, 900, 956, 873, 83), "ignore transient table");
+    expect(!DKSearchNativePageHeight(440, 956, 956, 465, 491), "ignore expanded keyboard");
+    expect(close_to(DKFeedOffsetAfterResize(5238, 5238, 873, 5736, 956), 5736), "search capture row six");
     // 41.5 Reels, 11 rows at 956pt. A hold must not round to a page.
     expect(close_to(DKFeedFreeTargetY(431.5, 0.005, 0, 9560), 431.5), "hold at fractional offset");
     expect(close_to(DKFeedFreeTargetY(200, 0.2, 0, 9560), 399.8), "short flick stays within row");

@@ -11,6 +11,7 @@
 #import "DouyinHeaders.h"
 #import "DKVideoFullscreen.h"
 #import "DKVideoFeedTable.h"
+#import "DKChatGlassStore.h"
 #import "DKUtils.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
@@ -71,7 +72,18 @@ static void DKApplyBarBackground(UIView *view, BOOL clear) {
 
 #pragma mark - 底栏移除
 
+static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar);
+
 %hook AWEAwemeDetailTableViewController
+
+- (void)viewIsAppearing:(BOOL)animated {
+    %orig;
+    // Search origin may not be on the navigation stack at didMoveToWindow.
+    for (UIView *view in self.tableView.superview.subviews) {
+        if ([view isKindOfClass:%c(AWECommentInputBackgroundView)])
+            DKApplyDetailBarTransparency((AWECommentInputBackgroundView *)view);
+    }
+}
 
 - (BOOL)canShowFixedBottomBar {
     if (DKShouldHideDetailBottomBar()) return NO;
@@ -199,7 +211,7 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
         && fabs(CGRectGetMaxY(rectInHost) - CGRectGetMaxY(table.superview.bounds)) < 1.0;
     if (resting) DKVideoPrepareSearchViewport(table, rectInHost);
 
-    UIVisualEffectView *glass = objc_getAssociatedObject(bar, &kSearchInputGlassKey);
+    DKChatGlassView *glass = objc_getAssociatedObject(bar, &kSearchInputGlassKey);
     UIView *middle = nil;
     if (resting && (mode == 1 || mode == 2)) {
         Class cls = NSClassFromString(@"AWECommentInputViewSwiftImpl.CommentInputViewMiddleContainer");
@@ -219,17 +231,9 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
         glass = nil;
         if (!visible) return;
     }
+    CGRect rect = CGRectInset(middle.frame, 6.0, 4.0);
     if (!glass) {
-        UIVisualEffect *effect = nil;
-        if (@available(iOS 26.0, *)) {
-            if (mode == 1) {
-                UIGlassEffect *liquid = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
-                liquid.interactive = NO;
-                effect = liquid;
-            }
-        }
-        if (!effect) effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark];
-        glass = [[UIVisualEffectView alloc] initWithEffect:effect];
+        glass = [[DKChatGlassView alloc] initWithFrame:rect];
         glass.tag = mode;
         glass.userInteractionEnabled = NO;
         glass.accessibilityElementsHidden = YES;
@@ -237,12 +241,43 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
         glass.layer.cornerCurve = kCACornerCurveContinuous;
         objc_setAssociatedObject(bar, &kSearchInputGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    // Keep text, image picker, mention and emoji controls in their native hierarchy.
+    // Attach a sized view first. The host can reset effects during insertion
+    // and theme reload. Only applyEffect: controls this view's material.
+    if (!CGRectEqualToRect(glass.frame, rect)) glass.frame = rect;
+    CGFloat radius = CGRectGetHeight(rect) * 0.5;
+    if (glass.layer.cornerRadius != radius) glass.layer.cornerRadius = radius;
     if (glass.superview != middle.superview) [middle.superview insertSubview:glass belowSubview:middle];
-    CGRect rect = CGRectInset(middle.frame, 6.0, 4.0);
-    glass.frame = rect;
-    glass.layer.cornerRadius = CGRectGetHeight(rect) * 0.5;
+    if (!glass.effect) {
+        UIVisualEffect *effect = nil;
+        if (@available(iOS 26.0, *)) {
+            if (mode == 1) {
+                glass.cornerConfiguration = [UICornerConfiguration configurationWithUniformRadius:
+                    [UICornerRadius fixedRadius:radius]];
+                UIGlassEffect *liquid = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
+                liquid.interactive = NO;
+                effect = liquid;
+            }
+        }
+        if (!effect) effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark];
+        [UIView performWithoutAnimation:^{ [glass applyEffect:effect]; }];
+    }
 }
+
+// The Swift row can acquire its final size after its background's layout.
+@interface DKSearchInputMiddle : UIView
+@end
+%group DKSearchInputMiddleHooks
+%hook DKSearchInputMiddle
+- (void)layoutSubviews {
+    %orig;
+    UIView *row = (UIView *)self;
+    UIView *bar = row.superview.superview;
+    if (row.window && [bar isKindOfClass:%c(AWECommentInputBackgroundView)]) {
+        DKApplyDetailBarTransparency((AWECommentInputBackgroundView *)bar);
+    }
+}
+%end
+%end
 
 %hook AWECommentInputBackgroundView
 - (void)didMoveToWindow {
@@ -278,6 +313,10 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
 %ctor {
     gDetailInputs = [NSHashTable weakObjectsHashTable];
     %init;
+    Class middleClass = NSClassFromString(@"AWECommentInputViewSwiftImpl.CommentInputViewMiddleContainer");
+    if (middleClass) {
+        %init(DKSearchInputMiddleHooks, DKSearchInputMiddle = middleClass);
+    }
     Class coordinatorClass = NSClassFromString(@"AWEAwemeDetailBottomBarCoordinator");
     if (class_getInstanceMethod(coordinatorClass, @selector(updateBottomBarBackgroundViewWithBottomBarView:))
         && class_getInstanceMethod(coordinatorClass, @selector(bottomBarBackgroundView))) {

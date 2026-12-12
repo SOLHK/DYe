@@ -96,12 +96,43 @@
 %end
 %end
 
+%group DKQuickClearFeedCells
+%hook AWEFeedTableViewController
+- (void)tableView:(UITableView *)table willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)path {
+    %orig;
+    if (table == self.tableView) DKSmartCleanQuickClearCell(self, cell, YES);
+}
+- (void)tableView:(UITableView *)table didEndDisplayingCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)path {
+    if (table == self.tableView) DKSmartCleanQuickClearCell(self, cell, NO);
+    %orig;
+}
+%end
+%end
+
+%group DKQuickClearLivePreview
+%hook AWELiveNewPreStreamViewController
+- (void)viewDidLayoutSubviews {
+    %orig;
+    DKSmartCleanQuickClearPageDidLayout(self);
+}
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    if ([self.parentViewController isKindOfClass:%c(AWEFeedTableViewController)])
+        DKSmartCleanFeedOwnerDidSettle(self.parentViewController);
+}
+%end
+%end
+
 %group DKSmartCleanFeedLifecycle
 %hook AWEFeedTableViewController
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     DKSmartCleanFeedOwnerDidSettle(self);
     DKNativeAutoPlayFeedDidAppear(self.tableView);
+}
+- (void)viewDidDisappear:(BOOL)animated {
+    DKSmartCleanQuickClearFeedDidDisappear(self);
+    %orig;
 }
 - (void)setDidDisplayFeedCell:(id)cell {
     %orig;
@@ -231,6 +262,13 @@
         %init(DKSmartCleanLeafPlayback);
     }
     Class tableOwner = NSClassFromString(@"AWEFeedTableViewController");
+    if ([tableOwner instancesRespondToSelector:@selector(tableView:willDisplayCell:forRowAtIndexPath:)]
+        && [tableOwner instancesRespondToSelector:@selector(tableView:didEndDisplayingCell:forRowAtIndexPath:)]) {
+        %init(DKQuickClearFeedCells);
+    }
+    if (NSClassFromString(@"AWELiveNewPreStreamViewController")) {
+        %init(DKQuickClearLivePreview);
+    }
     if (DKFilterMethod(tableOwner, NSSelectorFromString(@"setDidDisplayFeedCell:"), "v", @[@"@"])) {
         %init(DKSmartCleanFeedLifecycle);
     }
