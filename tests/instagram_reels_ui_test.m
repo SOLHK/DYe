@@ -493,7 +493,14 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
         DKInsBottomTab tab = (DKInsBottomTab)value.integerValue;
         [dock setSelectedTab:tab animated:NO];
         [dock setLightAppearance:tab != DKInsBottomTabReels animated:NO];
+        CGPoint center = nativeDock.center;
+        UIColor *tint = nativeDock.tintColor;
+        UIView *parent = nativeDock.superview;
         UIImageView *replica = [dock makeLiveTransitionReplicaView];
+        expect(replica.subviews.count == 1 && CGRectEqualToRect(replica.bounds, dock.bounds),
+               @"Snapshot uses the original Dock geometry");
+        expect(parent == nativeDock.superview && !nativeDock.hidden && CGPointEqualToPoint(center, nativeDock.center)
+               && [tint isEqual:nativeDock.tintColor], @"Capture preserves the real Dock and its tint");
         expect(replica && nativeDock.selectedItem.tag == tab, @"Transition retains the selected slot");
         for (UITabBarItem *item in nativeDock.items) {
             BOOL filled = [UIImagePNGRepresentation(item.image) isEqualToData:UIImagePNGRepresentation(item.selectedImage)];
@@ -716,7 +723,15 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     pSnap.postCount = 128;
     pSnap.followerCount = 14200;
     pSnap.followingCount = 320;
+    NSString *plusKey = @"DYKillerInsProfileHideAvatarPlus";
+    id previousPlus = [NSUserDefaults.standardUserDefaults objectForKey:plusKey];
+    [NSUserDefaults.standardUserDefaults setBool:YES forKey:plusKey];
     [pHdr applySnapshot:pSnap];
+    UIView *plusBadge = [pHdr valueForKey:@"avatarPlusBadge"];
+    expect(plusBadge.hidden, @"Own profile badge can be hidden");
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:plusKey];
+    [pHdr applySnapshot:pSnap];
+    expect(!plusBadge.hidden, @"Own profile badge is visible by default");
     [pHdr layoutIfNeeded];
     for (UIView *sub in pHdr.subviews) {
         if ([sub isKindOfClass:UIButton.class]) {
@@ -780,6 +795,8 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     authorSnap.handleText = @"dy_author_01";
     authorSnap.followStatus = 0;
     [pHdr applySnapshot:authorSnap];
+    expect(plusBadge.hidden, @"Other profiles omit the self badge");
+    if (previousPlus) [defaults setObject:previousPlus forKey:plusKey];
     UIButton *followPrimaryBtn = nil;
     for (UIView *sub in pHdr.subviews) {
         if ([sub isKindOfClass:UIButton.class]

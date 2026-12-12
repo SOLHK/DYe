@@ -1410,7 +1410,7 @@ static void DKInsSyncProfileHeaderVC(AWEProfileHeaderContainerViewController *he
     if (styleChanged) insHeader.overrideUserInterfaceStyle = style;
 
     NSString *noteSig = snap.isSelfProfile ? (DKInstagramReadSelfNote() ?: @"") : @"";
-    NSString *renderSig = [NSString stringWithFormat:@"%d|%@|%@|%@|%@|%d|%lld|%lld|%lld|%ld|%ld|%d|%d|%d|%ld|%@",
+    NSString *renderSig = [NSString stringWithFormat:@"%d|%@|%@|%@|%@|%d|%lld|%lld|%lld|%ld|%ld|%d|%d|%d|%d|%ld|%@",
         snap.isSelfProfile ? 1 : 0,
         snap.displayName ?: @"",
         snap.handleText ?: @"",
@@ -1422,6 +1422,7 @@ static void DKInsSyncProfileHeaderVC(AWEProfileHeaderContainerViewController *he
         snap.followingCount,
         (long)snap.followStatus,
         (long)style,
+        DKPrefBool(DKKeyInsProfileHideAvatarPlus) ? 1 : 0,
         DKPrefBool(DKKeyInsProfileHideNoteBubble) ? 1 : 0,
         DKPrefBool(DKKeyInsProfileHideHeaderName) ? 1 : 0,
         DKPrefBool(DKKeyInsProfileHideAddFriendBtn) ? 1 : 0,

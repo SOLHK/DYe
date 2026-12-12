@@ -2,6 +2,7 @@
 #import "DKSmartPlayback.h"
 #import "DKInstagramPlayerControls.h"
 #import "DKProfileSwipeWorks.h"
+#import "DKInteractionAnimations.h"
 #import "DKTabBarCollapse.h"
 #import "DKContentFilter.h"
 #import "DKVideoQualityRuntime.h"
@@ -174,6 +175,7 @@
 %group DKSmartCleanTouchHooks
 %hook UIWindow
 - (void)sendEvent:(UIEvent *)event {
+    DKInteractionObserveTouches(self, event);
     BOOL ended = NO;
     if (event.type == UIEventTypeTouches && DKSmartCleanEnabled()
         && DKSmartCleanTracksWindow(self)) {

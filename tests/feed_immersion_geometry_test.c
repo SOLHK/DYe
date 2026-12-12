@@ -18,6 +18,25 @@ static int close_to(double actual, double expected) {
 }
 
 int main(void) {
+    expect(close_to(DKFeedInteractionScale(0, 874), 1), "resting page unchanged");
+    expect(close_to(DKFeedInteractionScale(874, 874), 1), "offscreen page unchanged");
+    expect(close_to(DKFeedInteractionScale(437, 874), 0.986), "bounded mid page scale");
+    for (int point = 1; point <= 874; point++) {
+        double s = DKFeedInteractionScale(point, 874);
+        expect(s >= 0.986 && s <= 1 && close_to(s, DKFeedInteractionScale(point - 874, 874)),
+               "incoming and outgoing pages match");
+    }
+    expect(DKFeedStalledUpwardFlick(874, 1806, 1748, 4, -62, -820, 0), "recover upward search flick");
+    expect(DKFeedStalledUpwardFlick(956, 60, 0, 0, -62, 0, 0.8), "recover upward feed flick");
+    expect(DKFeedStalledUpwardFlick(874, 1748, 1748, 2, -63, -710, 0), "recognized flick with no displacement");
+    expect(!DKFeedStalledUpwardFlick(874, 1806, 2622, 4, -62, -820, 1), "already advancing");
+    expect(!DKFeedStalledUpwardFlick(874, 1748, 1748, 2, -874, -710, 0), "do not skip a full drag");
+    expect(!DKFeedStalledUpwardFlick(874, 1806, 1748, 4, -62, -80, 0.08), "slow release");
+    expect(!DKFeedStalledUpwardFlick(874, 1806, 1748, 4, -62, 80, 0.9), "reverse before release");
+    expect(!DKFeedStalledUpwardFlick(874, 1806, 1748, 90, -62, -820, 1), "profile swipe");
+    expect(!DKFeedStalledUpwardFlick(874, -52, 0, 0, 52, 820, -0.8), "pull to refresh");
+    expect(!DKFeedStalledUpwardFlick(874, 1806, 1748, 0, -250, -820, 1), "different starting offset");
+    expect(!DKFeedStalledUpwardFlick(874, 1806, 1748, 0, -62, NAN, 1), "invalid input");
     expect(DKSearchViewportCanExpand(440, 873, 956, 873, 83), "mounted search input");
     expect(DKSearchViewportCanExpand(402, 791, 874, 791, 83), "smaller search screen");
     expect(!DKSearchViewportCanExpand(440, 956, 956, 873, 83), "do not expand twice");

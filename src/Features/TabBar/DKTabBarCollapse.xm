@@ -32,6 +32,7 @@
 // 系统圆键档位阈值：上滑累计到这个距离收缩，下滑累计到这个距离展开。
 static const CGFloat kDKCollapseDistance = 48.0;
 static BOOL gDKFirstFeedDragSeen = NO;
+static char kDKFeedHasDragged;
 static NSUInteger gDKColdDisabledHits;
 static BOOL gDKColdScrollRecovered;
 
@@ -749,7 +750,10 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
 }
 
 - (void)handleFeedPan:(UIPanGestureRecognizer *)pan {
-    if (pan.state == UIGestureRecognizerStateBegan) gDKFirstFeedDragSeen = YES;
+    if (pan.state == UIGestureRecognizerStateBegan && !objc_getAssociatedObject(pan.view, &kDKFeedHasDragged)) {
+        gDKFirstFeedDragSeen = YES;
+        objc_setAssociatedObject(pan.view, &kDKFeedHasDragged, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     if ([self ignoreInvalidatedFeedPan:pan]) return;
     UITableView *table = (UITableView *)pan.view;
     // Instagram 顶栏方向显隐直接接入原生视频表 Pan（不依赖是否开启底栏收缩，涵盖快滑/微拉/好友流）。
@@ -1344,9 +1348,10 @@ static void DKTabBarCollapseEnsureFeedPan(AWEFeedTableView *table, BOOL forceRea
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *hit = %orig;
-    // Only repair a disabled cold-start table on an actual feed touch,
-    // before UIKit routes it to the pan. Leave all subsequent locks alone.
-    if (gDKFirstFeedDragSeen || !hit || self.scrollEnabled || event.type != UIEventTypeTouches
+    // A drag in another feed must not disable the first-touch repair on this table.
+    // Once this table has actually scrolled, respect the host's subsequent locks.
+    if (!hit || self.scrollEnabled || event.type != UIEventTypeTouches
+        || objc_getAssociatedObject(self, &kDKFeedHasDragged)
         || !DKInstagramStyleEnabled() || !DKFilterCurrentConfig().removeAds) return hit;
     AWEFeedTableViewController *owner = (id)self.delegate;
     BOOL waiting = NO;

@@ -196,6 +196,13 @@ static AWESettingItemModel *DKInsSubSwitch(NSString *key, NSString *title, NSStr
         return item;
     });
 
+    DKSettingsRegister(DKKeyInsProfileHideAvatarPlus, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyInsProfileHideAvatarPlus, @"隐藏头像加号",
+            @"只隐藏自己主页头像右下角的加号。头像、左上角发布和便签气泡保持原样。");
+        DKSettingsOnChange(item, ^{ DKInstagramProfileRefresh(); });
+        return item;
+    });
+
     DKSettingsRegister(DKKeyInsProfileHideNoteBubble, ^AWESettingItemModel *{
         AWESettingItemModel *item = DKMakeSwitch(DKKeyInsProfileHideNoteBubble, @"隐藏头像便签气泡",
             @"隐藏 Instagram 风格个人主页头像左上角的「打造你的专属空间…」便签气泡，头像与其余信息保持不变。");

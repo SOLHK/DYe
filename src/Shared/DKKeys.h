@@ -588,6 +588,7 @@ static NSString *const DKKeyProfileSettingsEntryName = @"DYKillerProfileSettings
 static NSString *const DKKeyGlobalHighRefreshRate = @"DYKillerGlobalHighRefreshRate";
 // 视频上下滑动顺畅（信息流连续惯性滑）：默认关闭；开启后解除单页卡壳限制，猛滑松手可连续顺滑滑过多个视频并自动对齐落位播放。
 static NSString *const DKKeyFeedSmoothContinuousScroll = @"DYKillerFeedSmoothContinuousScroll";
+static NSString *const DKKeyInteractionAnimations     = @"DYKillerInteractionAnimations";
 
 #pragma mark - 功能组：Instagram风
 
@@ -643,6 +644,7 @@ static NSString *const DKKeyInsMessagesHideSectionTitle  = @"DYKillerInsMessages
 static NSString *const DKKeyInsMessagesHideStrangerEntry = @"DYKillerInsMessagesHideStrangerEntry";
 // Instagram风个人主页隐藏头像旁重复名字（正向存值，默认关闭）。
 static NSString *const DKKeyInsProfileHideHeaderName   = @"DYKillerInsProfileHideHeaderName";
+static NSString *const DKKeyInsProfileHideAvatarPlus   = @"DYKillerInsProfileHideAvatarPlus";
 // Instagram风个人主页隐藏关注/发消息右侧推荐加好友按钮 (+👤)（正向存值，默认关闭）。
 static NSString *const DKKeyInsProfileHideAddFriendBtn = @"DYKillerInsProfileHideAddFriendBtn";
 // Instagram风作者主页未关注时「关注」按钮颜色（单选，整数）：0 原生（INS 蓝）/ 1 红色（抖音红 #FE2C55）。

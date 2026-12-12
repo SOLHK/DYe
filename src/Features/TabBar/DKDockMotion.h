@@ -276,7 +276,8 @@ static inline int DKDockVisibleFrameChanged(DKDockFrame old, DKDockFrame next) {
     double rimPeak = fmax(old.highlight, next.highlight);
     double strainPeak = fmax(fmax(fabs(old.strain), fabs(next.strain)),
                              fmax(fabs(old.strainX), fabs(next.strainX)));
-    return fabs(next.progress - old.progress) > 0.00008
+    return old.physicsDisabled != next.physicsDisabled || old.settled != next.settled
+        || fabs(next.progress - old.progress) > 0.00008
         || fabs(next.shellY - old.shellY) > 0.015
         || fabs(next.shellX - old.shellX) > 0.015
         || fabs(next.strain - old.strain) > 0.003
@@ -356,10 +357,14 @@ static inline void DKDockTrackProgress(DKDockMotion *m, double dt, double presen
     DKDockAxis *p = &m->progress;
     double target = m->macroGoal;
     m->sampleElapsed += dt;
-    if (m->sampleCount >= 3 && m->inputPeriod > 1.45 * dt) {
+    // Fade in resampling as touch packets become sparser than display frames.
+    // Alternating 80/120 Hz must not move the target by a full packet at once.
+    if (m->sampleCount >= 3 && m->inputPeriod > 1.10 * dt) {
+        double mix = DKDockLimit((m->inputPeriod / dt - 1.10) / 0.70, 0.0, 1.0);
+        mix = mix * mix * (3.0 - 2.0 * mix);
         double now = isfinite(presentationTime) ? presentationTime : m->sampleTime + m->sampleElapsed;
         double measured = DKDockSampleAt(m, now - m->inputPeriod).target;
-        target -= DKDockLimit(target - measured, -0.028, 0.028);
+        target -= mix * DKDockLimit(target - measured, -0.028, 0.028);
         if (m->targetDirection > 0) target = fmax(target, m->lastSampledTarget);
         if (m->targetDirection < 0) target = fmin(target, m->lastSampledTarget);
     }
@@ -461,7 +466,9 @@ static inline int DKDockMotionSetPhysicsEnabled(DKDockMotion *m, int enabled) {
     int keepAdaptive = m->velocityAdaptive;
     double goal = DKDockLimit(m->macroGoal, 0.0, 1.0);
     double position = m->frame.progress;
+    double direction = m->frame.directionBlend;
     DKDockMotionResetWithStyle(m, m->style, position);
+    m->directionTarget = m->frame.directionBlend = direction;
     m->velocityAdaptive = keepAdaptive;
     m->frame.physicsDisabled = !enabled;
     m->held = held;
@@ -479,7 +486,11 @@ static inline void DKDockMotionBegin2D(DKDockMotion *m,
                                        double gripY01) {
     if (m->frame.physicsDisabled) {
         double position = isfinite(presentedProgress) ? presentedProgress : m->frame.progress;
+        double direction = m->frame.directionBlend;
+        int adaptive = m->velocityAdaptive;
         DKDockMotionResetWithStyle(m, m->style, position);
+        m->directionTarget = m->frame.directionBlend = direction;
+        m->velocityAdaptive = adaptive;
         m->frame.physicsDisabled = 1;
         m->held = 1;
         m->frame.phase = DKDockTracking;
@@ -723,8 +734,8 @@ static inline void DKDockMotionRelease2D(DKDockMotion *m, double endpoint,
     m->held = 0;
     m->macroGoal = endpoint >= 0.5 ? 1.0 : 0.0;
     if (m->frame.physicsDisabled) {
-        m->frame.phase = DKDockRebounding;
-        m->frame.settled = 0;
+        m->frame.settled = fabs(m->progress.x - m->macroGoal) < 0.00001;
+        m->frame.phase = m->frame.settled ? DKDockRest : DKDockRebounding;
         return;
     }
     double speedY = isfinite(velocityY) ? DKDockLimit(velocityY, -2500.0, 2500.0) : m->fingerVelocity;

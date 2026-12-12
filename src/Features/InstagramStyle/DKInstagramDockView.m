@@ -121,34 +121,7 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
 
 @end
 
-@interface DKInstagramDockLayer : CALayer
-@end
-
 @interface DKInstagramDockView () <UITabBarDelegate>
-@property (nonatomic, assign) BOOL inRenderSnapshot;
-- (void)layoutFallbackCapsuleForRest:(CGRect)rest;
-- (void)styleTransitionBacking;
-@end
-
-@implementation DKInstagramDockLayer
-
-- (void)renderInContext:(CGContextRef)ctx {
-    if (!NSThread.isMainThread) {
-        [super renderInContext:ctx];
-        return;
-    }
-    id delegate = self.delegate;
-    DKInstagramDockView *dock = [delegate isKindOfClass:[DKInstagramDockView class]]
-        ? (DKInstagramDockView *)delegate : nil;
-    if (!dock) {
-        [super renderInContext:ctx];
-        return;
-    }
-    [dock performNonDestructiveSnapshot:^{
-        [super renderInContext:ctx];
-    }];
-}
-
 @end
 
 @implementation DKInstagramDockView {
@@ -199,12 +172,7 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     double _siriaiMaterialProgress;
     BOOL _usesLiquidGlass;
     BOOL _materialInitialized;
-    UIView *_transitionBacking;
     double _motionAnchorProgress;
-}
-
-+ (Class)layerClass {
-    return [DKInstagramDockLayer class];
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -447,7 +415,7 @@ static char kDKInsOwnedGlassEffectSigKey;
         _nativeButtonSlotCount = 0;
     }
 
-    if (_nativeTabBarReady && !_transitionFallback) {
+    if (_nativeTabBarReady) {
         _capsuleContainer.hidden = YES;
         if (_glassView.effect) _glassView.effect = nil;
         if (_nativeTabBar.hidden) _nativeTabBar.hidden = NO;
@@ -457,49 +425,13 @@ static char kDKInsOwnedGlassEffectSigKey;
     } else {
         if (_capsuleContainer.hidden) _capsuleContainer.hidden = NO;
         if (!_glassView.effect) [self applyFallbackGlassMaterial];
-        if (_transitionFallback && _nativeTabBar && !_nativeTabBar.hidden) _nativeTabBar.hidden = YES;
         if (_directBadgeLabel.superview != _capsuleContainer) {
             [_capsuleContainer addSubview:_directBadgeLabel];
         }
     }
 }
 
-#pragma mark - 转场实色兜底
-
-- (void)styleTransitionBacking {
-    BOOL light = _lightAppearance;
-    // 严格复刻 iOS 26/27 静息态 INS 五栏液态玻璃实测像素合成值（暗底 B=25 上胶囊约 rgb(54,54,54)、选中胶囊深炭黑约 rgb(27,27,28)）：
-    // 左滑进入主页转场或离屏快照期间隐藏 _glassView（防止 CABackdropLayer 叠加 +40 白雾把底栏刷亮为 rgb(78)），
-    // 并保持选中胶囊为系统原生暗色透镜底（绝不反转成发白亮灰胶囊），实现左滑过程与平时静息态 1:1 零色差。
-    if (_transitionBacking) {
-        if (_noBackdrop) {
-            _transitionBacking.backgroundColor = light
-                ? [UIColor colorWithWhite:1.0 alpha:0.34]
-                : [UIColor colorWithWhite:1.0 alpha:0.08];
-            _transitionBacking.layer.borderWidth = 0.5;
-            _transitionBacking.layer.borderColor = light
-                ? [UIColor colorWithWhite:0.0 alpha:0.06].CGColor
-                : [UIColor colorWithWhite:1.0 alpha:0.13].CGColor;
-        } else {
-            _transitionBacking.backgroundColor = light
-                ? [UIColor colorWithWhite:1.0 alpha:0.64]
-                : [UIColor colorWithRed:134.0 / 255.0 green:134.0 / 255.0 blue:138.0 / 255.0 alpha:0.26];
-            _transitionBacking.layer.borderWidth = 0.5;
-            _transitionBacking.layer.borderColor = light
-                ? [UIColor colorWithWhite:0.0 alpha:0.07].CGColor
-                : [UIColor colorWithWhite:1.0 alpha:0.13].CGColor;
-        }
-    }
-    _selectionPill.backgroundColor = light
-        ? [UIColor colorWithWhite:0.0 alpha:0.08]
-        : [UIColor colorWithRed:14.0 / 255.0 green:15.0 / 255.0 blue:19.0 / 255.0 alpha:(_noBackdrop ? 0.18 : 0.22)];
-    _selectionPill.layer.borderColor = light
-        ? [UIColor colorWithWhite:0.0 alpha:0.04].CGColor
-        : [UIColor colorWithWhite:1.0 alpha:0.05].CGColor;
-    if (_usesLiquidGlass) {
-        _glassView.hidden = (_transitionFallback || _inRenderSnapshot);
-    }
-}
+#pragma mark - 备用底栏布局
 
 - (void)layoutFallbackCapsuleForRest:(CGRect)rest {
     if (CGRectIsEmpty(rest)) return;
@@ -508,10 +440,6 @@ static char kDKInsOwnedGlassEffectSigKey;
     _capsuleContainer.layer.cornerRadius = rest.size.height * 0.5;
 
     _glassView.frame = _capsuleContainer.bounds;
-    if (_transitionBacking) {
-        _transitionBacking.frame = _capsuleContainer.bounds;
-        _transitionBacking.layer.cornerRadius = rest.size.height * 0.5;
-    }
     if (!_usesLiquidGlass) {
         _glassView.layer.cornerRadius = rest.size.height * 0.5;
         _glassView.layer.masksToBounds = YES;
@@ -538,275 +466,28 @@ static char kDKInsOwnedGlassEffectSigKey;
     }
 }
 
-- (void)setTransitionFallback:(BOOL)transitionFallback {
-    if (_transitionFallback == transitionFallback) return;
-    _transitionFallback = transitionFallback;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    [UIView performWithoutAnimation:^{
-        if (transitionFallback) {
-            CGRect rest = [self restCapsuleFrame];
-            if (!self->_transitionBacking) {
-                UIView *backing = [[UIView alloc] init];
-                backing.userInteractionEnabled = NO;
-                backing.layer.cornerCurve = kCACornerCurveContinuous;
-                self->_transitionBacking = backing;
-            }
-            if (self->_transitionBacking.superview != self->_capsuleContainer) {
-                [self->_capsuleContainer insertSubview:self->_transitionBacking atIndex:0];
-            }
-            self->_capsuleContainer.transform = CGAffineTransformIdentity;
-            [self refreshButtonImages];
-            [self layoutFallbackCapsuleForRest:rest];
-            [self styleTransitionBacking];
-            self->_capsuleContainer.alpha = 1.0;
-            self->_capsuleContainer.hidden = NO;
-            self->_capsuleContainer.userInteractionEnabled = YES;
-            self->_selectionPill.hidden = NO;
-            self->_selectionPill.alpha = 1.0;
-            self->_selectionPill.layer.sublayerTransform = CATransform3DIdentity;
-            [self applyGlassMaterialAnimated:NO];
-            self->_transitionBacking.hidden = NO;
-            self->_glassView.hidden = self->_usesLiquidGlass;
-            [self styleTransitionBacking];
-            for (UIButton *btn in self->_buttons) {
-                btn.hidden = NO;
-                btn.imageView.layer.sublayerTransform = CATransform3DIdentity;
-                btn.alpha = 1.0;
-            }
-            if (self->_nativeTabBar) self->_nativeTabBar.hidden = YES;
-            [self layoutDirectBadge];
-            self->_atRestApplied = NO;
-            [self applyCurrentDockPose];
-        } else {
-            self->_transitionBacking.hidden = YES;
-            self->_glassView.hidden = NO;
-            self->_capsuleContainer.userInteractionEnabled = YES;
-            [self styleTransitionBacking];
-            self->_atRestApplied = NO;
-            self->_lastLaidOutBounds = CGRectZero;
-            [self syncNativePlatterAndButtons];
-            [self layoutDirectBadge];
-            [self applyCurrentDockPose];
-        }
-    }];
-    [CATransaction commit];
-    [self setNeedsLayout];
-}
-
+// 使用当前已合成的一帧。转场不重建玻璃、透镜或图标，也不改动实时视图的层级。
 - (UIImageView *)makeLiveTransitionReplicaView {
+    if (CGRectIsEmpty(self.bounds)) return nil;
+    UIView *snapshot = [self snapshotViewAfterScreenUpdates:NO];
+    if (!snapshot) return nil;
     UIImageView *replica = [[UIImageView alloc] initWithFrame:self.bounds];
-    replica.userInteractionEnabled = NO;
-    replica.backgroundColor = UIColor.clearColor;
-    replica.clipsToBounds = NO;
-
-    if (_siriaiMode && _dockFrame.progress > 0.86) {
-        if (!_siriaiLineLayer.hidden && _siriaiLineLayer.opacity > 0.01f) {
-            UIView *line = [[UIView alloc] initWithFrame:_siriaiLineLayer.frame];
-            line.userInteractionEnabled = NO;
-            line.layer.cornerCurve = kCACornerCurveCircular;
-            line.layer.cornerRadius = _siriaiLineLayer.cornerRadius;
-            line.layer.backgroundColor = _siriaiLineLayer.backgroundColor;
-            line.alpha = _siriaiLineLayer.opacity;
-            [replica addSubview:line];
-        }
-        return replica;
-    }
-
-    CGRect cap = [self capsuleFrameInSelf];
-    if (CGRectIsEmpty(cap) || cap.size.width <= 2.0 || cap.size.height <= 2.0) {
-        cap = [self restCapsuleFrame];
-    }
-    if (CGRectIsEmpty(cap)) return replica;
-
-    CGFloat radius = cap.size.height * 0.5;
-    UIView *capsuleHost = nil;
-    if (@available(iOS 26.0, *)) {
-        if (_usesLiquidGlass) {
-            UIGlassEffect *glass = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
-            if (_noBackdrop) {
-                glass.tintColor = nil;
-            } else {
-                glass.tintColor = _lightAppearance
-                    ? [UIColor colorWithWhite:1.0 alpha:0.24]
-                    : [UIColor colorWithRed:10.0 / 255.0 green:10.0 / 255.0 blue:14.0 / 255.0 alpha:0.24];
-            }
-            glass.interactive = NO;
-            UIVisualEffectView *glassCap = [[UIVisualEffectView alloc] initWithEffect:glass];
-            glassCap.frame = cap;
-            glassCap.overrideUserInterfaceStyle = _lightAppearance ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
-            if ([UICornerConfiguration respondsToSelector:@selector(capsuleConfiguration)]) {
-                glassCap.cornerConfiguration = [UICornerConfiguration capsuleConfiguration];
-            } else {
-                glassCap.layer.cornerCurve = kCACornerCurveCircular;
-                glassCap.layer.cornerRadius = radius;
-                glassCap.clipsToBounds = YES;
-            }
-            [replica addSubview:glassCap];
-            capsuleHost = glassCap.contentView;
-        }
-    }
-    if (!capsuleHost) {
-        UIBlurEffectStyle blurStyle = _lightAppearance
-            ? UIBlurEffectStyleSystemUltraThinMaterialLight
-            : UIBlurEffectStyleSystemUltraThinMaterialDark;
-        UIVisualEffectView *blurCap = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:blurStyle]];
-        blurCap.frame = cap;
-        blurCap.layer.cornerCurve = kCACornerCurveCircular;
-        blurCap.layer.cornerRadius = radius;
-        blurCap.clipsToBounds = YES;
-        [replica addSubview:blurCap];
-        capsuleHost = blurCap.contentView;
-    }
-
-    CGRect pill = [self pillFrameForTab:_selectedTab inCapsuleSize:cap.size];
-    UIView *pillView = [[UIView alloc] initWithFrame:pill];
-    pillView.userInteractionEnabled = NO;
-    pillView.layer.cornerCurve = kCACornerCurveCircular;
-    pillView.layer.cornerRadius = pill.size.height * 0.5;
-    pillView.backgroundColor = _lightAppearance
-        ? [UIColor colorWithWhite:0.0 alpha:0.08]
-        : [UIColor colorWithRed:14.0 / 255.0 green:15.0 / 255.0 blue:19.0 / 255.0 alpha:(_noBackdrop ? 0.16 : 0.20)];
-    pillView.layer.borderWidth = 0.5;
-    pillView.layer.borderColor = (_lightAppearance
-        ? [UIColor colorWithWhite:0.0 alpha:0.04]
-        : [UIColor colorWithWhite:1.0 alpha:0.06]).CGColor;
-    [capsuleHost addSubview:pillView];
-
-    [self refreshButtonImages];
-    NSUInteger count = _buttons.count;
-    CGFloat pillInset = MIN(kDKInsDockPillInset, MIN(cap.size.width * 0.06, cap.size.height * 0.14));
-    CGFloat slotW = count > 0 ? (MAX(5.0, cap.size.width - pillInset * 2.0) / (CGFloat)count) : cap.size.width;
-    UIColor *activeTint = _lightAppearance
-        ? [UIColor colorWithRed:18.0 / 255.0 green:20.0 / 255.0 blue:26.0 / 255.0 alpha:1.0]
-        : UIColor.whiteColor;
-    UIColor *inactiveTint = _lightAppearance
-        ? [UIColor colorWithRed:18.0 / 255.0 green:20.0 / 255.0 blue:26.0 / 255.0 alpha:0.88]
-        : [UIColor colorWithWhite:1.0 alpha:0.96];
-
-    for (NSUInteger i = 0; i < count; i++) {
-        UIButton *srcBtn = _buttons[i];
-        BOOL isSel = ((DKInsBottomTab)i == _selectedTab);
-        UIImage *img = nil;
-        if (_nativeTabBar && i < _nativeTabBar.items.count) {
-            UITabBarItem *item = _nativeTabBar.items[i];
-            img = isSel ? (item.selectedImage ?: item.image) : (item.image ?: item.selectedImage);
-        }
-        if (!img) img = [srcBtn imageForState:(isSel ? UIControlStateSelected : UIControlStateNormal)] ?: [srcBtn imageForState:UIControlStateNormal];
-        if (!img) continue;
-        UIImageView *iv = [[UIImageView alloc] initWithImage:img];
-        iv.tintColor = isSel ? activeTint : inactiveTint;
-        iv.contentMode = UIViewContentModeCenter;
-        CGSize sz = img.size;
-        CGFloat cx = pillInset + slotW * ((CGFloat)i + 0.5);
-        CGFloat cy = cap.size.height * 0.5;
-        iv.frame = CGRectMake(cx - sz.width * 0.5, cy - sz.height * 0.5, sz.width, sz.height);
-        [capsuleHost addSubview:iv];
-    }
-
-    if (_directBadgeLabel && !_directBadgeLabel.hidden && _directBadgeLabel.superview) {
-        CGRect badgeInSelf = [_directBadgeLabel.superview convertRect:_directBadgeLabel.frame toView:self];
-        UILabel *badgeCopy = [[UILabel alloc] initWithFrame:CGRectOffset(badgeInSelf, -CGRectGetMinX(cap), -CGRectGetMinY(cap))];
-        badgeCopy.font = _directBadgeLabel.font;
-        badgeCopy.text = _directBadgeLabel.text;
-        badgeCopy.textColor = _directBadgeLabel.textColor;
-        badgeCopy.backgroundColor = _directBadgeLabel.backgroundColor;
-        badgeCopy.textAlignment = NSTextAlignmentCenter;
-        badgeCopy.layer.cornerRadius = _directBadgeLabel.layer.cornerRadius;
-        badgeCopy.layer.masksToBounds = YES;
-        [capsuleHost addSubview:badgeCopy];
-    }
+    snapshot.frame = replica.bounds;
+    snapshot.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [replica addSubview:snapshot];
     return replica;
 }
 
-- (void)performNonDestructiveSnapshot:(void (^)(void))snapshotBlock {
-    if (!snapshotBlock) return;
-    if (_inRenderSnapshot || !NSThread.isMainThread) {
-        snapshotBlock();
-        return;
-    }
-    if (_transitionFallback || !_nativeTabBarReady) {
-        BOOL prevSnap = _inRenderSnapshot;
-        _inRenderSnapshot = YES;
-        [self styleTransitionBacking];
-        @try {
-            snapshotBlock();
-        } @finally {
-            _inRenderSnapshot = prevSnap;
-            [self styleTransitionBacking];
-        }
-        return;
-    }
-    BOOL prevSnap = _inRenderSnapshot;
-    BOOL wasCapHidden = _capsuleContainer.hidden;
-    BOOL wasBackHidden = _transitionBacking ? _transitionBacking.hidden : YES;
-    CGFloat priorAlpha = _capsuleContainer.alpha;
-    CGAffineTransform priorTransform = _capsuleContainer.transform;
-    BOOL wasGlassHidden = _glassView.hidden;
-    BOOL wasNativeHidden = _nativeTabBar ? _nativeTabBar.hidden : YES;
-    _inRenderSnapshot = YES;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    [UIView performWithoutAnimation:^{
-        CGRect rest = [self restCapsuleFrame];
-        if (!self->_transitionBacking) {
-            UIView *backing = [[UIView alloc] init];
-            backing.userInteractionEnabled = NO;
-            backing.layer.cornerCurve = kCACornerCurveContinuous;
-            self->_transitionBacking = backing;
-        }
-        if (self->_transitionBacking.superview != self->_capsuleContainer) {
-            [self->_capsuleContainer insertSubview:self->_transitionBacking atIndex:0];
-        }
-        if (self->_nativeTabBar && self->_capsuleContainer.superview == self) {
-            [self insertSubview:self->_capsuleContainer belowSubview:self->_nativeTabBar];
-        }
-        [self refreshButtonImages];
-        [self layoutFallbackCapsuleForRest:rest];
-        [self styleTransitionBacking];
-        CGRect cur = [self capsuleFrameInSelf];
-        if (!CGRectIsEmpty(rest) && !CGRectIsEmpty(cur) && rest.size.width > 1.0 && rest.size.height > 1.0) {
-            CGFloat sx = cur.size.width / rest.size.width;
-            CGFloat sy = cur.size.height / rest.size.height;
-            CGFloat dx = CGRectGetMidX(cur) - CGRectGetMidX(rest);
-            CGFloat dy = CGRectGetMidY(cur) - CGRectGetMidY(rest);
-            self->_capsuleContainer.transform = CGAffineTransformScale(CGAffineTransformMakeTranslation(dx, dy), sx, sy);
-        } else {
-            self->_capsuleContainer.transform = CGAffineTransformIdentity;
-        }
-        self->_transitionBacking.hidden = NO;
-        self->_glassView.hidden = self->_usesLiquidGlass;
-        self->_selectionPill.hidden = NO;
-        self->_selectionPill.alpha = 1.0;
-        for (UIButton *btn in self->_buttons) {
-            btn.hidden = NO;
-            btn.alpha = 1.0;
-        }
-        if (self->_nativeTabBar) self->_nativeTabBar.hidden = YES;
-        [self layoutDirectBadge];
-        self->_capsuleContainer.alpha = (self->_siriaiMode && self->_dockFrame.progress > 0.85) ? 0.0 : 1.0;
-        self->_capsuleContainer.hidden = NO;
+- (UIImage *)transitionImage {
+    if (!self.window || CGRectIsEmpty(self.bounds)) return nil;
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
+    format.scale = self.window.windowScene.screen.scale;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithBounds:self.bounds format:format];
+    __block BOOL complete = NO;
+    UIImage *image = [renderer imageWithActions:^(__unused UIGraphicsImageRendererContext *context) {
+        complete = [self drawViewHierarchyInRect:self.bounds afterScreenUpdates:NO];
     }];
-    [CATransaction commit];
-
-    @try {
-        snapshotBlock();
-    } @finally {
-        _inRenderSnapshot = prevSnap;
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        [UIView performWithoutAnimation:^{
-            self->_nativeTabBar.hidden = wasNativeHidden;
-            self->_glassView.hidden = wasGlassHidden;
-            self->_capsuleContainer.transform = priorTransform;
-            self->_capsuleContainer.alpha = priorAlpha;
-            self->_capsuleContainer.hidden = wasCapHidden;
-            if (self->_transitionBacking) self->_transitionBacking.hidden = wasBackHidden;
-            [self styleTransitionBacking];
-            [self layoutDirectBadge];
-        }];
-        [CATransaction commit];
-    }
+    return complete ? image : nil;
 }
 
 - (void)applyFallbackGlassMaterial {
@@ -878,10 +559,6 @@ static char kDKInsOwnedGlassEffectSigKey;
             ? [UIColor colorWithWhite:0.14 alpha:0.46].CGColor
             : [UIColor colorWithWhite:1.0 alpha:0.78].CGColor;
 
-        if (self->_transitionBacking) {
-            [self styleTransitionBacking];
-        }
-
         if (self->_nativeTabBar) {
             UIUserInterfaceStyle targetStyle = light ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
             BOOL styleChanged = (self->_nativeTabBar.overrideUserInterfaceStyle != targetStyle);
@@ -900,7 +577,7 @@ static char kDKInsOwnedGlassEffectSigKey;
             [self applyNativePlatterGlassIfNeeded];
         }
 
-        if (self->_nativeTabBarReady && !self->_transitionFallback) return;
+        if (self->_nativeTabBarReady) return;
 
         [self applyFallbackGlassMaterial];
     };
@@ -1032,7 +709,7 @@ static char kDKInsOwnedGlassEffectSigKey;
 }
 
 - (BOOL)readPresentedCapsuleWidth:(CGFloat *)widthOut center:(CGPoint *)centerOut {
-    BOOL useNative = (_nativeTabBarReady && !_transitionFallback);
+    BOOL useNative = (_nativeTabBarReady);
     UIView *active = useNative ? _nativeTabBar : _capsuleContainer;
     CALayer *pres = active.layer.presentationLayer ?: active.layer;
     if (!pres) return NO;
@@ -1124,7 +801,7 @@ static char kDKInsOwnedGlassEffectSigKey;
         }
     }
 
-    if (geometryChanged || !_nativeTabBarReady || _transitionFallback) {
+    if (geometryChanged || !_nativeTabBarReady) {
         // 2. 布局兜底液态胶囊（iOS < 26、首帧过渡或左右滑进出主页转场）
         [self layoutFallbackCapsuleForRest:rest];
     }
@@ -1149,7 +826,7 @@ static char kDKInsOwnedGlassEffectSigKey;
     _directBadgeLabel.hidden = NO;
 
     CGPoint directCenter = CGPointZero;
-    if (_nativeTabBarReady && !_transitionFallback && !_inRenderSnapshot && !CGRectIsEmpty(_nativePlatterInBar)) {
+    if (_nativeTabBarReady && !CGRectIsEmpty(_nativePlatterInBar)) {
         CGFloat slotW = CGRectGetWidth(_nativePlatterInBar) / 5.0;
         directCenter = CGPointMake(CGRectGetMinX(_nativePlatterInBar) + slotW * 2.5,
                                    CGRectGetMidY(_nativePlatterInBar));
@@ -1196,7 +873,7 @@ static char kDKInsOwnedGlassEffectSigKey;
 
     if (changed) [self refreshButtonImages];
 
-    if (!changed || (_nativeTabBarReady && !_transitionFallback)) return;
+    if (!changed || (_nativeTabBarReady)) return;
 
     CGRect targetPill = [self pillFrameForTab:selectedTab inCapsuleSize:_capsuleContainer.bounds.size];
     if (CGRectIsEmpty(targetPill)) return;
@@ -1205,6 +882,18 @@ static char kDKInsOwnedGlassEffectSigKey;
         // 参考 Liquid Glass (GlassLens) 单一语义切栏：仅透镜高阻尼顺滑滑移并伴随克制光学微胀，去除多余扫光与图标回弹。
         CGPoint targetCenter = CGPointMake(CGRectGetMidX(targetPill), CGRectGetMidY(targetPill));
 
+        UIViewAnimationOptions options = UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction;
+        void (^move)(void) = ^{
+            self->_selectionPill.transform = CGAffineTransformIdentity;
+            self->_selectionPill.bounds = CGRectMake(0.0, 0.0, targetPill.size.width, targetPill.size.height);
+            self->_selectionPill.center = targetCenter;
+            self->_selectionPill.layer.cornerRadius = targetPill.size.height * 0.5;
+        };
+        if (_dockFrame.physicsDisabled) {
+            [UIView animateWithDuration:0.28 delay:0 options:options | UIViewAnimationOptionCurveEaseOut
+                             animations:move completion:nil];
+            return;
+        }
         CAKeyframeAnimation *swell = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
         swell.values = @[ @1.00, @1.06, @1.00 ];
         swell.keyTimes = @[ @0.00, @0.42, @1.00 ];
@@ -1217,13 +906,7 @@ static char kDKInsOwnedGlassEffectSigKey;
         [_selectionPill.layer addAnimation:swell forKey:@"dk.insGlassLensSwell"];
 
         [UIView animateWithDuration:0.28 delay:0.0 usingSpringWithDamping:0.90 initialSpringVelocity:0.20
-                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
-                         animations:^{
-            self->_selectionPill.transform = CGAffineTransformIdentity;
-            self->_selectionPill.bounds = CGRectMake(0.0, 0.0, targetPill.size.width, targetPill.size.height);
-            self->_selectionPill.center = targetCenter;
-            self->_selectionPill.layer.cornerRadius = targetPill.size.height * 0.5;
-        } completion:nil];
+                            options:options animations:move completion:nil];
     } else {
         _selectionPill.transform = CGAffineTransformIdentity;
         _selectionPill.bounds = CGRectMake(0.0, 0.0, targetPill.size.width, targetPill.size.height);
@@ -1266,6 +949,9 @@ static char kDKInsOwnedGlassEffectSigKey;
 }
 
 - (void)applyDockFrame:(DKDockFrame)frame siriai:(BOOL)siriai materialProgress:(double)materialProgress {
+    if (frame.physicsDisabled && !_dockFrame.physicsDisabled) {
+        [_selectionPill.layer removeAnimationForKey:@"dk.insGlassLensSwell"];
+    }
     _dockFrame = frame;
     _siriaiMode = siriai;
     _hideSiriaiLine = NO;
@@ -1290,7 +976,7 @@ static char kDKInsOwnedGlassEffectSigKey;
     CGFloat counterY = safeGlyph / safeSy;
     BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled() || f.physicsDisabled;
 
-    if (_nativeTabBarReady && !_transitionFallback && _nativeTabButtons.count > 0) {
+    if (_nativeTabBarReady && _nativeTabButtons.count > 0) {
         NSUInteger count = _nativeTabButtons.count;
         CGFloat invSx = 1.0 / MAX(0.05, safeSx * _nativeBaseScaleX);
         CGFloat invSy = 1.0 / MAX(0.05, safeSy * _nativeBaseScaleY);
@@ -1362,7 +1048,7 @@ static char kDKInsOwnedGlassEffectSigKey;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
 
-    BOOL useNative = (_nativeTabBarReady && !_transitionFallback);
+    BOOL useNative = (_nativeTabBarReady);
     if (atRest) {
         if (useNative) {
             CGAffineTransform baseT = (fabs(_nativeBaseScaleX - 1.0) <= 1e-4 && fabs(_nativeBaseScaleY - 1.0) <= 1e-4)
@@ -1650,7 +1336,7 @@ static char kDKInsOwnedGlassEffectSigKey;
         }
         return nil;
     }
-    if (_nativeTabBarReady && !_transitionFallback && _nativeTabBar.userInteractionEnabled) {
+    if (_nativeTabBarReady && _nativeTabBar.userInteractionEnabled) {
         CGRect cap = [self capsuleFrameInSelf];
         if (CGRectContainsPoint(CGRectInset(cap, -6.0, -6.0), point)) {
             CGPoint inBar = [self convertPoint:point toView:_nativeTabBar];
@@ -1706,7 +1392,7 @@ static char kDKInsOwnedGlassEffectSigKey;
 #pragma mark - 兜底按钮克制触感按压反馈（iOS < 26）
 
 - (void)handleTabDown:(UIButton *)btn {
-    if (UIAccessibilityIsReduceMotionEnabled()) return;
+    if (UIAccessibilityIsReduceMotionEnabled() || _dockFrame.physicsDisabled) return;
     [UIView animateWithDuration:0.12 delay:0.0 usingSpringWithDamping:0.94 initialSpringVelocity:0.18
                         options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                      animations:^{
@@ -1718,6 +1404,10 @@ static char kDKInsOwnedGlassEffectSigKey;
 }
 
 - (void)handleTabUp:(UIButton *)btn {
+    if (_dockFrame.physicsDisabled) {
+        btn.transform = _selectionPill.transform = CGAffineTransformIdentity;
+        return;
+    }
     [UIView animateWithDuration:0.22 delay:0.0 usingSpringWithDamping:0.94 initialSpringVelocity:0.12
                         options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                      animations:^{

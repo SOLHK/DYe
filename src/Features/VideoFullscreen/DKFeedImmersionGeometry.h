@@ -45,6 +45,28 @@ static inline double DKFeedReleaseTargetY(double offset, double velocity, double
     return fmax(minY, fmin(proposal, maxY));
 }
 
+// Only change a native release which snapped back to the actual starting row.
+// A slow drag, reversal, horizontal swipe and an already advancing target belong to the host.
+static inline int DKFeedStalledUpwardFlick(double page, double offset, double target, double dx, double dy,
+                                          double fingerY, double velocityY) {
+    if (!(page >= 200.0) || !isfinite(offset) || !isfinite(target)
+        || !isfinite(dx) || !isfinite(dy) || !isfinite(fingerY) || !isfinite(velocityY)) return 0;
+    double advance = offset - target;
+    return dy < -fmax(24.0, page * 0.035) && -dy > fabs(dx) * 1.5
+        && fingerY <= 0 && velocityY >= 0 && fmax(-fingerY, velocityY * 1000.0) >= 520.0
+        && advance >= 0 && advance < 0.5 * page
+        && ((advance <= 0.5 && -dy < 0.5 * page) || fabs(advance + dy) <= fmax(18.0, 0.04 * page));
+}
+
+// A smooth, symmetric pulse between full pages. Its slope is zero both at
+// the resting page and when an offscreen cell joins/leaves the viewport.
+static inline double DKFeedInteractionScale(double distance, double height) {
+    if (!(height > 0) || !isfinite(distance) || fabs(distance) >= height) return 1;
+    double t = fabs(distance) / height;
+    double phase = 4 * t * (1 - t);
+    return 1 - 0.014 * phase * phase;
+}
+
 // A glass bar only owns its bottom reservation. A substantially smaller feed
 // is a native panel/layout transition, not the missing backdrop in 41.1.
 static inline int DKFeedHasBottomBarGap(double height, double containerHeight,

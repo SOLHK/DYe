@@ -927,7 +927,8 @@ void DKInstagramPresentProfileInfo(UIView *anchor, UIViewController *presenter,
     _metaLabel.text = snapshot.metaPillText;
     _metaLabel.hidden = (snapshot.metaPillText.length == 0);
     _noteBubble.hidden = !snapshot.isSelfProfile || DKInsProfileHidesNoteBubble();
-    _avatarPlusBadge.hidden = !snapshot.isSelfProfile;
+    _avatarPlusBadge.hidden = !snapshot.isSelfProfile
+        || [NSUserDefaults.standardUserDefaults boolForKey:@"DYKillerInsProfileHideAvatarPlus"];
 
     if (snapshot.avatarImage) {
         _inflightAvatarURL = nil;

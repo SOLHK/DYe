@@ -726,17 +726,15 @@ static void DKInsWalkNativeBottomGradients(UIView *node, UIView *rootView, Class
             BOOL isBottomGrad = (CGRectGetMinY(inRoot) >= rootH * 0.35
                                  && CGRectGetMaxY(inRoot) >= rootH - 48.0
                                  && CGRectGetHeight(inRoot) >= 36.0);
-            if (isBottomGrad) {
-                NSNumber *saved = objc_getAssociatedObject(child, &kDKInsNativeGradOrigHiddenKey);
-                if (suppress) {
-                    if (!saved) {
-                        objc_setAssociatedObject(child, &kDKInsNativeGradOrigHiddenKey, @(child.hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                    }
-                    if (!child.hidden) child.hidden = YES;
-                } else if (saved) {
-                    child.hidden = saved.boolValue;
-                    objc_setAssociatedObject(child, &kDKInsNativeGradOrigHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            NSNumber *saved = objc_getAssociatedObject(child, &kDKInsNativeGradOrigHiddenKey);
+            if (isBottomGrad && suppress) {
+                if (!saved) {
+                    objc_setAssociatedObject(child, &kDKInsNativeGradOrigHiddenKey, @(child.hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 }
+                if (!child.hidden) child.hidden = YES;
+            } else if (saved) {
+                child.hidden = saved.boolValue;
+                objc_setAssociatedObject(child, &kDKInsNativeGradOrigHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
             continue;
         }
@@ -860,15 +858,20 @@ static UIView *DKInsCellHostForVideoVC(AWEPlayVideoViewController *vc, UIView **
 static void DKInsSyncBottomBlurMaskForVideoVC(AWEPlayVideoViewController *vc, BOOL allowMask) {
     if (!vc || !vc.isViewLoaded) return;
     DKInsBottomBlurMaskView *mask = objc_getAssociatedObject(vc, &kDKInsBottomBlurMaskKey);
-    BOOL blurMaskOn = allowMask && DKInstagramBottomBlurMaskActive()
-        && !DKVideoUsesNativeSearchGeometry(vc.viewIfLoaded, vc);
+    BOOL wantsBlur = allowMask && DKInstagramBottomBlurMaskActive();
+    BOOL search = allowMask
+        && [DKFeedTableForView(vc.viewIfLoaded) isKindOfClass:%c(AWEAwemeDetailTableView)]
+        && DKVideoUsesNativeSearchGeometry(vc.viewIfLoaded, vc);
+    BOOL blurMaskOn = wantsBlur && !search;
+    // 搜索详情的透明栏和悬浮栏共用播放器。保留顶部渐变，去掉输入栏背后的原生贴底渐变。
+    BOOL suppressGradient = blurMaskOn || search;
     static char kDKInsEverSuppressedGradKey;
-    if (!blurMaskOn && !mask && !objc_getAssociatedObject(vc, &kDKInsEverSuppressedGradKey)) return;
+    if (!suppressGradient && !mask && !objc_getAssociatedObject(vc, &kDKInsEverSuppressedGradKey)) return;
     UIView *mergeView = nil;
     UIView *cellHost = DKInsCellHostForVideoVC(vc, &mergeView);
     AWEAwemeModel *model = DKInsModelForVideoVC(vc);
     BOOL isImagePost = (model && model.awemeType == 68);
-    if (blurMaskOn && !isImagePost) {
+    if (suppressGradient && !isImagePost) {
         objc_setAssociatedObject(vc, &kDKInsEverSuppressedGradKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         DKInsSyncNativeBottomGradientForVideoVC(vc, YES);
     } else if (objc_getAssociatedObject(vc, &kDKInsEverSuppressedGradKey)) {
@@ -1090,8 +1093,7 @@ static void DKInsSyncScrimForInteraction(AWEPlayInteractionViewController *vc) {
 
     UIView *root = vc.view;
     DKInsScrimOverlayView *scrim = objc_getAssociatedObject(vc, &kDKInsScrimViewKey);
-    // Search already supplies its own player gradients. A second full-screen
-    // scrim on the shorter interaction view creates a seam while paging.
+    // 搜索详情不叠加 Instagram 遮罩。
     BOOL active = !DKVideoIsProfileCoverPreview(root) && DKInstagramVideoFullscreenActive()
         && !DKVideoUsesNativeSearchGeometry(root, vc);
     BOOL blurMaskOn = DKInstagramBottomBlurMaskActive();

@@ -175,6 +175,16 @@ static UIView *DKBarFillView(UIView *root, NSUInteger depth) {
     return nil;
 }
 
+// 协调器刷新主题时还会重新设置整行底板，搜索结果的透明模式同样需要清理。
+static void DKSyncDetailBarSurface(AWEAwemeDetailBottomBarCoordinator *coordinator, BOOL clear) {
+    if ([coordinator respondsToSelector:@selector(bottomBarBackgroundView)]) {
+        DKApplyBarBackground(coordinator.bottomBarBackgroundView, clear);
+    }
+    if ([coordinator respondsToSelector:@selector(awe_basicFrameFillBackgroundView)]) {
+        DKApplyBarBackground([coordinator awe_basicFrameFillBackgroundView], clear);
+    }
+}
+
 static char kSearchInputGlassKey;
 static NSHashTable<AWECommentInputBackgroundView *> *gDetailInputs;
 
@@ -199,10 +209,7 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
     if (fill) DKApplyBarBackground(fill, clear);
     DKApplyBarBackground(bar, clear);
     if ([owner respondsToSelector:@selector(bottomBarCoordinator)]) {
-        AWEAwemeDetailBottomBarCoordinator *coordinator = owner.bottomBarCoordinator;
-        if ([coordinator respondsToSelector:@selector(bottomBarBackgroundView)]) {
-            DKApplyBarBackground(coordinator.bottomBarBackgroundView, clear);
-        }
+        DKSyncDetailBarSurface(owner.bottomBarCoordinator, clear);
     }
     // The editing composer and keyboard have a different layout.
     CGRect rectInHost = search ? [bar convertRect:bar.bounds toView:table.superview] : CGRectZero;
@@ -213,16 +220,34 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
 
     DKChatGlassView *glass = objc_getAssociatedObject(bar, &kSearchInputGlassKey);
     UIView *middle = nil;
-    if (resting && (mode == 1 || mode == 2)) {
-        Class cls = NSClassFromString(@"AWECommentInputViewSwiftImpl.CommentInputViewMiddleContainer");
-        for (UIView *container in bar.subviews) {
-            for (UIView *row in container.subviews) {
-                if ([row isKindOfClass:cls]) { middle = row; break; }
-            }
-            if (middle) break;
+    static Class middleClass;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        middleClass = NSClassFromString(@"AWECommentInputViewSwiftImpl.CommentInputViewMiddleContainer");
+    });
+    for (UIView *container in bar.subviews) {
+        for (UIView *row in container.subviews) {
+            if ([row isKindOfClass:middleClass]) { middle = row; break; }
+        }
+        if (middle) break;
+    }
+    // 40.4 在文字和工具按钮的下面还放有一块整宽底板和一根分隔线。
+    // 只处理常驻栏的装饰，编辑态、按钮和键盘容器沿用原生布局。
+    for (UIView *decoration in middle.subviews) {
+        if (object_getClass(decoration) != UIView.class) continue;
+        CGRect frame = decoration.frame;
+        CGFloat height = CGRectGetHeight(frame);
+        BOOL fullWidth = fabs(CGRectGetWidth(frame) - CGRectGetWidth(middle.bounds)) <= kDKBarTolerance
+            && fabs(CGRectGetMinX(frame)) <= kDKBarTolerance;
+        BOOL divider = height > 0 && height <= 1 && fabs(CGRectGetMaxY(frame) - CGRectGetHeight(middle.bounds)) <= 1;
+        BOOL plate = height >= 24 && height <= CGRectGetHeight(middle.bounds)
+            && fabs(CGRectGetMidY(frame) - CGRectGetMidY(middle.bounds)) <= kDKBarTolerance;
+        BOOL managed = objc_getAssociatedObject(decoration, &kBarOrigBGKey) != nil;
+        if (managed || (resting && fullWidth && (divider || (plate && DKColorIsOpaque(decoration.backgroundColor))))) {
+            DKApplyBarBackground(decoration, resting && fullWidth && (divider || plate));
         }
     }
-    BOOL visible = middle && !middle.hidden && CGRectGetWidth(middle.bounds) > 12
+    BOOL visible = resting && (mode == 1 || mode == 2) && middle && !middle.hidden && CGRectGetWidth(middle.bounds) > 12
         && CGRectGetHeight(middle.bounds) > 8 && CGRectGetHeight(middle.superview.bounds) < 120
         && CGRectGetMaxY(middle.frame) <= CGRectGetHeight(bar.bounds) + kDKBarTolerance;
     if (!visible || glass.tag != mode) {
@@ -300,7 +325,9 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
 
 - (void)updateBottomBarBackgroundViewWithBottomBarView:(UIView *)bottomBarView {
     %orig;
-    DKApplyBarBackground(self.bottomBarBackgroundView, DKVideoFullscreenOn());
+    BOOL search = [bottomBarView isKindOfClass:%c(AWECommentInputBackgroundView)]
+        && DKVideoUsesNativeSearchGeometry(bottomBarView, nil);
+    DKSyncDetailBarSurface(self, DKVideoFullscreenOn() || search);
     if ([bottomBarView isKindOfClass:%c(AWECommentInputBackgroundView)]) [bottomBarView setNeedsLayout];
 }
 

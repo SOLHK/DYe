@@ -735,7 +735,42 @@ static void check_without_physics(void) {
     }
 }
 
+static void check_refresh_handoff(void) {
+    for (int siri = 0; siri <= 1; ++siri) {
+        DKDockMotion m;
+        DKDockMotionReset(&m, siri, 0.0);
+        DKDockMotionBegin(&m, 0, 0, 0.5);
+        for (int n = 1; n <= 8; n++)
+            DKDockMotionInput(&m, n * 0.05, -n * 2.0, -160, 0.5, n / 80.0);
+        DKDockMotion other = m;
+        DKDockTrackProgress(&m, m.inputPeriod / 1.4499, m.sampleTime);
+        DKDockTrackProgress(&other, other.inputPeriod / 1.4501, other.sampleTime);
+        CHECK(fabs(m.lastSampledTarget - other.lastSampledTarget) < 0.0001);
+
+        DKDockMotionReset(&m, siri, 0.0);
+        DKDockMotionBegin(&m, 0, 0, 0.5);
+        DKDockMotionInput2D(&m, 0.75, 10, -36, 160, -500, 0.6, 0.7, 1);
+        DKDockMotionStep(&m, 1.0 / 60);
+        DKDockFrame before = m.frame;
+        CHECK(DKDockMotionSetPhysicsEnabled(&m, 0) && DKDockVisibleFrameChanged(before, m.frame));
+        CHECK(m.frame.directionBlend == before.directionBlend);
+        CHECK(m.frame.shellX == 0 && m.frame.shellY == 0 && m.frame.tiltAngle == 0);
+        DKDockMotionStep(&m, 1.0 / 120);
+        double direction = m.frame.directionBlend;
+        DKDockMotionBegin2D(&m, 0.75, 5, 4, 0.4, 0.6);
+        CHECK(m.frame.directionBlend == direction && m.frame.physicsDisabled);
+        DKDockMotionRelease2D(&m, 0, -2300, -1800, 1);
+        for (int n = 0; n < 90; ++n) {
+            double p = m.frame.progress;
+            DKDockFrame frame = DKDockMotionStep(&m, 1.0 / 120);
+            CHECK(frame.progress <= p && frame.progress >= 0);
+            CHECK(frame.shellX == 0 && frame.shellY == 0 && frame.pillLagX == 0 && frame.pillLagY == 0);
+        }
+    }
+}
+
 int main(int argc, char **argv) {
+    check_refresh_handoff();
     check_without_physics();
     FILE *frames = argc > 1 ? fopen(argv[1], "w") : NULL;
     FILE *summary = argc > 2 ? fopen(argv[2], "w") : NULL;

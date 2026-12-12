@@ -335,6 +335,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyInsMessagesHideSectionTitle, @"ic_eyeslash_outlined_20"),
                     DKRow(DKKeyInsMessagesHideStrangerEntry, @"ic_eyeslash_outlined_20"),
                     DKRow(DKKeyInsProfileUI, @"ic_personcircleclean_outlined_20"),
+                    DKRow(DKKeyInsProfileHideAvatarPlus, @"ic_pluscircle_outlined_20"),
                     DKRow(DKKeyInsProfileHideNoteBubble, @"ic_eyeslash_outlined_20"),
                     DKRow(DKKeyInsProfileHideHeaderName, @"ic_user_outlined_20"),
                     DKRow(DKKeyInsProfileHideAddFriendBtn, @"ic_userplus_outlined_20"),
@@ -537,6 +538,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
     DKSettingsPage *enhance = DKPage(@"播放与画质", @"ic_video_outlined_20", @[
         DKSection(@"显示与流畅度", @[
             DKRow(DKKeyGlobalHighRefreshRate, @"ic_switch_outlined"),
+            DKRow(DKKeyInteractionAnimations, @"ic_switch_outlined"),
             DKRow(DKKeyFeedSmoothContinuousScroll, @"ic_doublearrowup_outlined_20"),
         ]),
         DKSection(@"智能播放与信息", @[
@@ -905,6 +907,7 @@ NSArray<NSString *> *DKSettingsLayoutRequires(NSString *key) {
             DKKeyInsMessagesHideCompose: @[ DKKeyFeedStyleMode ],
             DKKeyInsMessagesHideSectionTitle: @[ DKKeyFeedStyleMode ],
             DKKeyInsMessagesHideStrangerEntry: @[ DKKeyFeedStyleMode ],
+            DKKeyInsProfileHideAvatarPlus: @[ DKKeyFeedStyleMode ],
             DKKeyInsProfileHideNoteBubble: @[ DKKeyFeedStyleMode ],
             DKKeyInsProfileHideHeaderName: @[ DKKeyFeedStyleMode ],
             DKKeyInsProfileHideAddFriendBtn: @[ DKKeyFeedStyleMode ],

@@ -63,17 +63,9 @@
 /// 静止态胶囊在自身坐标系中的基准矩形（用于双轴受力触点归一化）。
 - (CGRect)restCapsuleFrame;
 
-/// 2.0.7：push/pop 转场（宿主底栏被 UIKit 挪进转场视图随页面平移）期间改用不依赖背景采样的
-/// 实色胶囊 + 普通图标按钮渲染，避免液态玻璃与透镜在转场容器里失效导致底栏「缺失」。
-@property (nonatomic, assign) BOOL transitionFallback;
-
-/// 非导航转场截帧（如关闭评论区/半屏面板时宿主调用 snapshotView / renderInContext:）的无损快照包装：
-/// 仅在底层临时垫入兜底胶囊供截帧采样，绝不隐藏实时 _nativeTabBar (_UILiquidLensView)、绝不重置布局缓存，根除底栏闪跳。
-- (void)performNonDestructiveSnapshot:(void (^)(void))snapshotBlock;
-
-/// 生成与当前实时清透液态玻璃完全同材质的转场玻璃副本视图（UIImageView 子类，兼容抖音 _tabbarSnapshotView），
-/// 左滑进入/右滑退出个人主页时实时折射背后视频画面，杜绝底栏变色、发灰或选中胶囊加深。
+/// 视图和位图两种转场接口都取自当前底栏，保留实时选中位置与材质。
 - (UIImageView *)makeLiveTransitionReplicaView;
+- (UIImage *)transitionImage;
 
 @end
 

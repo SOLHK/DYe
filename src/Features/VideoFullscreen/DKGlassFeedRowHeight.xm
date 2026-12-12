@@ -209,6 +209,29 @@ static BOOL DKFeedGetRowMinY(UITableView *table, NSInteger row, CGFloat *outMinY
     return YES;
 }
 
+static void DKFeedRecoverNativeFlick(UITableView *table, CGPoint velocity, CGPoint *target) {
+    if (!target || !NSThread.isMainThread || !table.window || !table.scrollEnabled
+        || !CGAffineTransformIsIdentity(table.transform) || !DKFeedSmoothIsEligibleController(table.delegate)) return;
+    UIPanGestureRecognizer *pan = table.panGestureRecognizer;
+    if (pan.state != UIGestureRecognizerStateEnded && pan.state != UIGestureRecognizerStateChanged) return;
+    CGPoint travel = [pan translationInView:table.window];
+    CGFloat page = CGRectGetHeight(table.bounds);
+    if (!DKFeedStalledUpwardFlick(page, table.contentOffset.y, target->y, travel.x, travel.y,
+                                  [pan velocityInView:table.window].y, velocity.y)) return;
+    UIViewController *owner = (UIViewController *)table.delegate;
+    BOOL waiting = NO;
+    if (owner.transitionCoordinator || owner.presentedViewController || DKCommentFullPanelOnScreen()
+        || (!DKVideoFeedTableIsSelectedRoot(table, &waiting) && !DKVideoUsesNativeSearchGeometry(table, owner))) return;
+    // Respect custom cards, partial pages, end of list, and native inset changes.
+    CGFloat inset = table.adjustedContentInset.top;
+    NSInteger row = DKFeedNearestRowForOffsetY(table, target->y + inset, DKFeedRowCount(table));
+    CGFloat start, next;
+    if (!DKFeedGetRowMinY(table, row, &start) || !DKFeedGetRowMinY(table, row + 1, &next)
+        || fabs(target->y + inset - start) > 1.0 || fabs(next - start - page) > 1.0
+        || next - inset > table.contentSize.height - page + table.adjustedContentInset.bottom + 0.5) return;
+    target->y = next - inset;
+}
+
 static void DKFeedApplySteplessTargetOnWillEndDragging(UITableView *table,
                                                        UIViewController *controller,
                                                        CGPoint velocity, CGFloat proposalY,
@@ -390,6 +413,7 @@ NSString *DKGlassFeedRowHeightStats(void) {
     if (!targetContentOffset || !state.appliedNormalDeceleration || state.resolvingTarget
         || !DKFeedSmoothShouldBypassPageSnap(self)) {
         %orig;
+        if (!state.appliedNormalDeceleration) DKFeedRecoverNativeFlick(self, velocity, targetContentOffset);
         return;
     }
     CGFloat proposalY = targetContentOffset->y;
@@ -510,6 +534,19 @@ NSString *DKGlassFeedRowHeightStats(void) {
 %end
 %end
 
+// 详情页也可能直接分发给代理。已向前翻页的落点不会再被修正。
+%group DKDetailNativeRelease
+%hook AWEAwemeDetailTableViewController
+- (void)scrollViewWillEndDragging:(UIScrollView *)scrollView
+                     withVelocity:(CGPoint)velocity
+              targetContentOffset:(CGPoint *)targetContentOffset {
+    %orig;
+    if (scrollView == self.tableView && !DKFeedSmoothStateForTable(self.tableView, NO).appliedNormalDeceleration)
+        DKFeedRecoverNativeFlick(self.tableView, velocity, targetContentOffset);
+}
+%end
+%end
+
 %group DKFeedSmoothContinuousScrollHooks
 %hook AWEFeedTableViewController
 
@@ -539,6 +576,8 @@ NSString *DKGlassFeedRowHeightStats(void) {
     if (!targetContentOffset || scrollView != table || !state.appliedNormalDeceleration
         || state.resolvingTarget || !DKFeedSmoothScrollActiveForController(self, scrollView)) {
         %orig;
+        if (scrollView == table && !state.appliedNormalDeceleration)
+            DKFeedRecoverNativeFlick(table, velocity, targetContentOffset);
         return;
     }
     // Direct delegate dispatch on hosts without the table-level callback.
@@ -611,6 +650,9 @@ NSString *DKGlassFeedRowHeightStats(void) {
         }
     }
 
+    if ([gDKDetailControllerClass instancesRespondToSelector:@selector(scrollViewWillEndDragging:withVelocity:targetContentOffset:)]) {
+        %init(DKDetailNativeRelease);
+    }
     Class controllerClass = gDKFeedControllerClass;
     if (![controllerClass isSubclassOfClass:UIViewController.class]
         || !class_getInstanceMethod(controllerClass, @selector(tableView))) return;
