@@ -167,8 +167,8 @@ jobs:
         with:
           name: Dye-${{ steps.package.outputs.version }}-${{ github.run_number }}
           path: |
-            packages/*.deb
-            packages/*.dylib
+            packages/Dye_arm64.dylib
+            packages/Dye_arm64e.dylib
 
   publish-test:
     if: github.event_name == 'push' && github.ref == 'refs/heads/test'

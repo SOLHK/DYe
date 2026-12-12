@@ -102,12 +102,12 @@ jobs:
           shopt -s nullglob
 
           mkdir -p packages
-          for file in *.deb *.dylib; do
+          for file in *.dylib; do
             if [ -f "$file" ]; then
               mv "$file" packages/
             fi
           done
-          for file in */*.deb */*.dylib; do
+          for file in */*.dylib; do
             if [ -f "$file" ] && [ "$(dirname "$file")" != packages ]; then
               mv "$file" packages/
             fi

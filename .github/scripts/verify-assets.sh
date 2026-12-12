@@ -10,9 +10,6 @@ if [[ -z "${version}" || -z "${name}" ]]; then
 fi
 
 expected_assets=(
-    "packages/${name}_${version}_arm-rootful.deb"
-    "packages/${name}_${version}_arm64-rootless.deb"
-    "packages/${name}_${version}_arm64e-roothide.deb"
     "packages/${name}_arm64.dylib"
     "packages/${name}_arm64e.dylib"
 )
@@ -27,8 +24,8 @@ done
 
 deb_count=$(find packages -maxdepth 1 -type f -name '*.deb' | wc -l | tr -d ' ')
 dylib_count=$(find packages -maxdepth 1 -type f -name '*.dylib' | wc -l | tr -d ' ')
-if [[ "${deb_count}" != 3 || "${dylib_count}" != 2 ]]; then
-    echo "Expected 3 deb files and 2 dylib files, found ${deb_count} deb and ${dylib_count} dylib." >&2
+if [[ "${deb_count}" != 0 || "${dylib_count}" != 2 ]]; then
+    echo "Expected only 2 self-sign dylibs and no deb files, found ${deb_count} deb and ${dylib_count} dylib." >&2
     find packages -maxdepth 1 -type f -print | sort >&2
     exit 1
 fi

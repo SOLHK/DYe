@@ -105,7 +105,7 @@ UIKit 模拟器回归覆盖按钮对齐、原生点击目标、进度线间距�
 
 ### 构建与验证
 
-GitHub Actions 使用 `macos-26-intel` / iOS 26+ SDK 构建流程，产出 rootful、rootless、roothide 三个 `.deb` 和 `Dye.dylib`。
+GitHub Actions 使用 `macos-26-intel` / iOS 26+ SDK 构建流程，默认只构建和发布两个单架构自签库 `Dye_arm64.dylib` 和 `Dye_arm64e.dylib`。越狱包仅在明确授权后单独构建。
 推送 `main` 或 `test` 后，在仓库 **Actions → build Dye packages** 查看构建结果和下载产物。
 `test` 构建通过后发布 GitHub 预发布版本，使用 `2.0.9` 这样的纯数字版本号。正式版由 `main` 发布并设为 Latest。版本末位达到 9 后向前一位进位，例如 `2.0.9` 的下一版为 `2.1.0`。
 发布标签固定指向实际构建提交，若版本标签或 Release 已存在则拒绝覆盖。
