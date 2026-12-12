@@ -64,7 +64,7 @@ static inline double DKFeedInteractionScale(double distance, double height) {
     if (!(height > 0) || !isfinite(distance) || fabs(distance) >= height) return 1;
     double t = fabs(distance) / height;
     double phase = 4 * t * (1 - t);
-    return 1 - 0.014 * phase * phase;
+    return 1 - 0.065 * phase * phase;
 }
 
 // A glass bar only owns its bottom reservation. A substantially smaller feed

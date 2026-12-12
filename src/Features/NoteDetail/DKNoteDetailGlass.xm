@@ -47,8 +47,11 @@ static CGPoint DKNoteCenter(CGRect rect) {
 
 API_AVAILABLE(ios(26.0))
 static UIVisualEffectView *DKNotePlaceGlass(DKChatGlassStore *store, UIView *source, UIView *bar, CGRect rect, CGPoint origin) {
-    return [store placeGlassFor:source in:bar frame:CGRectOffset(rect, origin.x, origin.y)
-                          shape:DKChatGlassShapeRounded radius:CGRectGetHeight(rect) * 0.5 interactive:NO tint:DKNoteGlassTint(bar)];
+    CGFloat radius = CGRectGetHeight(rect) * 0.5;
+    UIVisualEffectView *glass = [store placeGlassFor:source in:bar frame:CGRectOffset(rect, origin.x, origin.y)
+                          shape:DKChatGlassShapeRounded radius:radius interactive:NO tint:DKGlassTintForStyle(DKNotePageStyle(bar))];
+    DKNoteStyleGlass(glass, bar, radius);
+    return glass;
 }
 
 API_AVAILABLE(ios(26.0))
@@ -289,7 +292,7 @@ static void DKNoteSync(UIView *renderView) {
     }
 }
 
-static void DKNoteRefresh(void) {
+void DKNoteRefresh(void) {
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{ DKNoteRefresh(); });
         return;

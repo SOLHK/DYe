@@ -186,11 +186,50 @@ static void DKSyncDetailBarSurface(AWEAwemeDetailBottomBarCoordinator *coordinat
 }
 
 static char kSearchInputGlassKey;
+static char kSearchInputFrameKey;
 static NSHashTable<AWECommentInputBackgroundView *> *gDetailInputs;
+static const CGFloat kSearchGlassInset = 14.0;
+
+// The Swift row spans the screen. Its placeholder and text view overlap,
+// and the three trailing buttons share one stack. Keep the buttons full size.
+static void DKLayoutSearchInputContents(UIView *middle, BOOL floating) {
+    static Class textClass = NSClassFromString(@"AWECommentInputViewSwiftImpl.CommentInputTextView");
+    CGFloat width = CGRectGetWidth(middle.bounds);
+    CGFloat edge = kSearchGlassInset + 16.0;
+    for (UIView *child in middle.subviews) {
+        BOOL text = [child isKindOfClass:UILabel.class] || [child isKindOfClass:textClass];
+        if (!text && ![child isKindOfClass:%c(AWEElementStackView)]) continue;
+        NSArray<NSValue *> *saved = objc_getAssociatedObject(child, &kSearchInputFrameKey);
+        CGRect current = child.frame;
+        CGRect native = saved && CGRectEqualToRect(current, saved.lastObject.CGRectValue)
+            ? saved.firstObject.CGRectValue : current;
+        CGRect target = native;
+        if (floating && !CGRectIsEmpty(native)) {
+            if (text) {
+                CGFloat shift = MAX(0, edge - CGRectGetMinX(native));
+                if (CGRectGetWidth(native) > 2 * shift) target = CGRectInset(native, shift, 0);
+            } else if (CGRectGetMidX(native) > width * 0.5) {
+                target.origin.x -= MAX(0, CGRectGetMaxX(native) - (width - edge));
+            }
+        }
+        if (CGRectEqualToRect(target, native)) {
+            if (saved) objc_setAssociatedObject(child, &kSearchInputFrameKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        } else if (!CGRectEqualToRect(current, target)) {
+            objc_setAssociatedObject(child, &kSearchInputFrameKey,
+                @[[NSValue valueWithCGRect:native], [NSValue valueWithCGRect:target]], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (!CGRectEqualToRect(current, target)) child.frame = target;
+    }
+}
 
 static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
     if (!bar.window) {
-        [((UIView *)objc_getAssociatedObject(bar, &kSearchInputGlassKey)) removeFromSuperview];
+        UIView *glass = objc_getAssociatedObject(bar, &kSearchInputGlassKey);
+        for (UIView *row in glass.superview.subviews) {
+            if ([row isKindOfClass:NSClassFromString(@"AWECommentInputViewSwiftImpl.CommentInputViewMiddleContainer")])
+                DKLayoutSearchInputContents(row, NO);
+        }
+        [glass removeFromSuperview];
         objc_setAssociatedObject(bar, &kSearchInputGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
     }
@@ -247,16 +286,17 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
             DKApplyBarBackground(decoration, resting && fullWidth && (divider || plate));
         }
     }
-    BOOL visible = resting && (mode == 1 || mode == 2) && middle && !middle.hidden && CGRectGetWidth(middle.bounds) > 12
+    BOOL visible = resting && (mode == 1 || mode == 2) && middle && !middle.hidden && CGRectGetWidth(middle.bounds) > 2 * kSearchGlassInset
         && CGRectGetHeight(middle.bounds) > 8 && CGRectGetHeight(middle.superview.bounds) < 120
         && CGRectGetMaxY(middle.frame) <= CGRectGetHeight(bar.bounds) + kDKBarTolerance;
+    if (visible || glass) DKLayoutSearchInputContents(middle, visible);
     if (!visible || glass.tag != mode) {
         [glass removeFromSuperview];
         objc_setAssociatedObject(bar, &kSearchInputGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         glass = nil;
         if (!visible) return;
     }
-    CGRect rect = CGRectInset(middle.frame, 6.0, 4.0);
+    CGRect rect = CGRectInset(middle.frame, kSearchGlassInset, 4.0);
     if (!glass) {
         glass = [[DKChatGlassView alloc] initWithFrame:rect];
         glass.tag = mode;
@@ -354,9 +394,10 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
         AWESettingItemModel *item = DKMakeChoice(DKKeySearchVideoInputStyle, @"搜索视频底部输入框",
             @[ @"透明", @"悬浮液态玻璃", @"悬浮模糊玻璃" ]);
         DKSettingsOnChange(item, ^{
+            DKVideoFeedTableRefresh();
             for (AWECommentInputBackgroundView *bar in gDetailInputs.allObjects) [bar setNeedsLayout];
         });
-        return DKSettingsWithInfo(item, @"仅用于从搜索结果打开的视频。默认透明，保留原生评论、图片、@ 和表情入口。iOS 26 以下液态玻璃使用模糊效果。");
+        return DKSettingsWithInfo(item, @"仅用于从搜索结果打开的视频。悬浮模式下画面延伸到输入栏下方，无需开启视频全屏。默认透明，保留原生评论、图片、@ 和表情入口。iOS 26 以下液态玻璃使用模糊效果。");
     });
     DKSettingsRegister(DKKeyDetailHideBottomBar, ^AWESettingItemModel *{
         return DKMakeSwitch(DKKeyDetailHideBottomBar, @"作品详情页底栏移除",

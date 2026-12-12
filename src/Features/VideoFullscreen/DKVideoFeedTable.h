@@ -27,8 +27,11 @@ BOOL DKVideoFeedTableIsSelectedRoot(UITableView *table, BOOL *waitingForMount);
 /// 该表撑高前的高度；没被撑高过返回 nil。
 NSNumber *DKVideoFeedTableOriginalHeight(UIView *table);
 
-/// 视频全屏沿用原作用域；仅开玻璃时只接管主底栏根页面的首页 / 朋友表。
+/// 视频全屏、根页面玻璃底栏，或已按常驻输入栏确定尺寸的搜索详情表。
 BOOL DKVideoFeedTableImmersionActive(UIView *table);
+
+/// 只有确认了搜索来源和底栏实际占位且已停止翻页后才为真。
+BOOL DKVideoSearchViewportActive(UIView *table);
 
 /// 底栏挂载后按当前行锚点扩展搜索详情的真实视口，保留原生翻页策略。
 void DKVideoPrepareSearchViewport(UITableView *table, CGRect barFrame);

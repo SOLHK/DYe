@@ -18,6 +18,7 @@
 #import "DKInstagramVariableBlurView.h"
 #import "DKUtils.h"
 #import "DKVideoFeedTable.h"
+#import "DKViewAdjust.h"
 #import "DKVideoFullscreen.h"
 #import "DouyinHeaders.h"
 
@@ -33,6 +34,7 @@ static char kDKInsBottomBlurMaskKey;
 static char kDKInsBottomBlurCoverURLKey;
 static char kDKInsScrimViewKey;
 static char kDKInsCoverURLKey;
+static char kDKSearchGradientKey;
 static char kDKInsNativeGradOrigHiddenKey;
 static char kDKInsSceneExposureKey;
 static char kDKInsPendingExposureKey;
@@ -713,7 +715,7 @@ static void DKInsUpdateSceneExposureForVideoVC(AWEPlayVideoViewController *vc, U
 
 /// 递归静默播放器视图树内所有贴底 AWEGradientView（含第 3 层及更深嵌套的底边渐变，彻底根除 y=873 暗线断层），关闭后无损恢复。
 static void DKInsWalkNativeBottomGradients(UIView *node, UIView *rootView, Class gradCls,
-                                           CGFloat rootH, NSUInteger depth, BOOL suppress) {
+                                           CGFloat rootH, NSUInteger depth, BOOL suppress, CGFloat searchBottom) {
     if (!node || depth > 6) return;
     for (UIView *child in node.subviews) {
         if ([child isKindOfClass:DKInsAmbientBlurView.class]
@@ -726,8 +728,17 @@ static void DKInsWalkNativeBottomGradients(UIView *node, UIView *rootView, Class
             BOOL isBottomGrad = (CGRectGetMinY(inRoot) >= rootH * 0.35
                                  && CGRectGetMaxY(inRoot) >= rootH - 48.0
                                  && CGRectGetHeight(inRoot) >= 36.0);
+            // 41.5 switches between two overlaid gradients by rewriting hidden.
+            // Cover both drawing layers and leave their native visibility alone.
+            BOOL search = searchBottom > 0 && suppress;
+            BOOL mute = search && (isBottomGrad || (CGRectGetMinY(inRoot) >= searchBottom * 0.35
+                && fabs(CGRectGetMaxY(inRoot) - searchBottom) <= 1 && CGRectGetHeight(inRoot) >= 36));
+            if (mute || objc_getAssociatedObject(child, &kDKSearchGradientKey)) {
+                DKAdjustFade(child, mute ? 0 : 1, CGSizeZero);
+                objc_setAssociatedObject(child, &kDKSearchGradientKey, mute ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
             NSNumber *saved = objc_getAssociatedObject(child, &kDKInsNativeGradOrigHiddenKey);
-            if (isBottomGrad && suppress) {
+            if (isBottomGrad && suppress && !search) {
                 if (!saved) {
                     objc_setAssociatedObject(child, &kDKInsNativeGradOrigHiddenKey, @(child.hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 }
@@ -738,17 +749,17 @@ static void DKInsWalkNativeBottomGradients(UIView *node, UIView *rootView, Class
             }
             continue;
         }
-        DKInsWalkNativeBottomGradients(child, rootView, gradCls, rootH, depth + 1, suppress);
+        DKInsWalkNativeBottomGradients(child, rootView, gradCls, rootH, depth + 1, suppress, searchBottom);
     }
 }
 
-static void DKInsSyncNativeBottomGradientForVideoVC(AWEPlayVideoViewController *vc, BOOL suppress) {
+static void DKInsSyncNativeBottomGradientForVideoVC(AWEPlayVideoViewController *vc, BOOL suppress, CGFloat searchBottom) {
     if (!vc || !vc.isViewLoaded) return;
     Class gradCls = NSClassFromString(@"AWEGradientView");
     if (!gradCls) return;
     CGFloat rootH = CGRectGetHeight(vc.view.bounds);
     if (rootH < 200.0) return;
-    DKInsWalkNativeBottomGradients(vc.view, vc.view, gradCls, rootH, 0, suppress);
+    DKInsWalkNativeBottomGradients(vc.view, vc.view, gradCls, rootH, 0, suppress, searchBottom);
 }
 
 /// 判定实际视频画面是否铺到容器底边 y = vidH：
@@ -859,9 +870,9 @@ static void DKInsSyncBottomBlurMaskForVideoVC(AWEPlayVideoViewController *vc, BO
     if (!vc || !vc.isViewLoaded) return;
     DKInsBottomBlurMaskView *mask = objc_getAssociatedObject(vc, &kDKInsBottomBlurMaskKey);
     BOOL wantsBlur = allowMask && DKInstagramBottomBlurMaskActive();
-    BOOL search = allowMask
-        && [DKFeedTableForView(vc.viewIfLoaded) isKindOfClass:%c(AWEAwemeDetailTableView)]
-        && DKVideoUsesNativeSearchGeometry(vc.viewIfLoaded, vc);
+    UIView *ownerTable = DKFeedTableForView(vc.viewIfLoaded);
+    BOOL search = allowMask && [ownerTable isKindOfClass:%c(AWEAwemeDetailTableView)]
+        && (DKVideoSearchViewportActive(ownerTable) || DKVideoUsesNativeSearchGeometry(ownerTable, nil));
     BOOL blurMaskOn = wantsBlur && !search;
     // 搜索详情的透明栏和悬浮栏共用播放器。保留顶部渐变，去掉输入栏背后的原生贴底渐变。
     BOOL suppressGradient = blurMaskOn || search;
@@ -873,10 +884,11 @@ static void DKInsSyncBottomBlurMaskForVideoVC(AWEPlayVideoViewController *vc, BO
     BOOL isImagePost = (model && model.awemeType == 68);
     if (suppressGradient && !isImagePost) {
         objc_setAssociatedObject(vc, &kDKInsEverSuppressedGradKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        DKInsSyncNativeBottomGradientForVideoVC(vc, YES);
+        CGFloat bottom = search ? (DKVideoFeedTableOriginalHeight(ownerTable) ?: @(CGRectGetHeight(ownerTable.bounds))).doubleValue : 0;
+        DKInsSyncNativeBottomGradientForVideoVC(vc, YES, bottom);
     } else if (objc_getAssociatedObject(vc, &kDKInsEverSuppressedGradKey)) {
         objc_setAssociatedObject(vc, &kDKInsEverSuppressedGradKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        DKInsSyncNativeBottomGradientForVideoVC(vc, NO);
+        DKInsSyncNativeBottomGradientForVideoVC(vc, NO, 0);
     }
 
     if (!blurMaskOn || isImagePost || !cellHost || !mergeView

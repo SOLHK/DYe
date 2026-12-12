@@ -112,8 +112,10 @@ static BOOL DKMergeCanCoverScreen(AWEDPlayerViewController_Merge *merge) {
 // 「要不要拉满」是 model 的函数，而 model 可能晚于 frame 写入才绑定；
 // 补算在 DKVideoPageChrome.xm 的 willDisplay 里。
 CGRect DKVideoContainerTargetFrame(UIView *view) {
-    if (!DKVideoFullscreenOn() && !DKCommentFreezeOn()) return CGRectNull;
-    BOOL search = DKVideoUsesNativeSearchGeometry(view, nil);
+    UIView *table = DKFeedTableForView(view);
+    BOOL searchViewport = DKVideoSearchViewportActive(table);
+    if (!searchViewport && !DKVideoFullscreenOn() && !DKCommentFreezeOn()) return CGRectNull;
+    BOOL search = searchViewport || DKVideoUsesNativeSearchGeometry(view, nil);
     if (DKVideoIsProfileCoverPreview(view)) return CGRectNull;
 
     // 作用域只到主窗口：浮层窗口（画中画、横屏播放器）自带一整套 Merge / PlayVideo 层级，
@@ -134,8 +136,7 @@ CGRect DKVideoContainerTargetFrame(UIView *view) {
     if (search) {
         // The table, cell and player share a single viewport. Keep the
         // interaction view at the original height above the input bar.
-        UIView *table = DKFeedTableForView(view);
-        if (!DKVideoFullscreenOn() || !DKVideoFeedTableOriginalHeight(table)
+        if (!searchViewport || !DKVideoFeedTableOriginalHeight(table)
             || !CGAffineTransformIsIdentity(view.transform) || width >= height
             || !DKMergeCanCoverScreen((AWEDPlayerViewController_Merge *)view.nextResponder))
             return CGRectNull;
@@ -145,7 +146,6 @@ CGRect DKVideoContainerTargetFrame(UIView *view) {
     // 开启「底部模糊遮罩」后，视频容器严格保持原生未撑高比例（不放大裁切到底栏背后），
     // 底部区域由 DKInstagramVideoLayout 渲染视频同色系模糊遮罩无缝衔接，无黑边。
     if (DKInstagramBottomBlurMaskActive()) {
-        UIView *table = DKFeedTableForView(view);
         NSNumber *original = table ? DKVideoFeedTableOriginalHeight(table) : nil;
         if (original && original.doubleValue > 100.0 && original.doubleValue < height - kDKGeometryTolerance) {
             return CGRectMake(0.0, 0.0, width, original.doubleValue);

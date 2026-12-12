@@ -233,10 +233,11 @@
 %end
 
 %ctor {
+    // Window touches also drive interaction feedback, independently of the player ABI.
+    %init(DKSmartCleanTouchHooks);
     Class page = NSClassFromString(@"AWEPlayInteractionViewController");
     if (page && DKFilterMethod(page, @selector(setModel:), "v", @[@"@"])) {
         %init(DKSmartCleanPageHooks);
-        %init(DKSmartCleanTouchHooks);
     }
     if (DKFilterMethod(page, NSSelectorFromString(@"onPlayerPause:"), "v", @[@"@"])
         && DKFilterMethod(page, NSSelectorFromString(@"onPlayerStop:"), "v", @[@"@"])

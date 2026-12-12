@@ -76,7 +76,7 @@ static double DKDetailFullPageHeight(UITableView *table, double nativeHeight, BO
 
 static double DKDetailRowHeight(UITableView *table, double nativeHeight,
                                 DKDetailHeightStats *stats) {
-    if (!DKVideoFullscreenOn() || !NSThread.isMainThread) return nativeHeight;
+    if (!NSThread.isMainThread) return nativeHeight;
     stats->runs++;
     double height = DKDetailFullPageHeight(table, nativeHeight, YES);
     if (fabs(nativeHeight - height) > kDKDetailHeightTolerance) stats->changes++;
@@ -113,7 +113,7 @@ NSString *DKVideoDetailTableStats(void) {
 }
 
 - (double)fixedCellHeight {
-    if (!DKVideoFullscreenOn()) return %orig;
+    if (!DKVideoFullscreenOn() && !DKVideoSearchViewportActive(self.tableView)) return %orig;
     UITableView *table = self.tableView;
     DKPrepareDetailTable(self, table);
     double nativeHeight = %orig;
@@ -121,7 +121,7 @@ NSString *DKVideoDetailTableStats(void) {
 }
 
 - (double)cellHeightAtIndex:(long long)index {
-    if (!DKVideoFullscreenOn()) return %orig;
+    if (!DKVideoFullscreenOn() && !DKVideoSearchViewportActive(self.tableView)) return %orig;
     UITableView *table = self.tableView;
     DKPrepareDetailTable(self, table);
     double nativeHeight = %orig;
@@ -129,7 +129,7 @@ NSString *DKVideoDetailTableStats(void) {
 }
 
 - (double)tableView:(UITableView *)table heightForRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (!DKVideoFullscreenOn()) return %orig;
+    if (!DKVideoFullscreenOn() && !DKVideoSearchViewportActive(table)) return %orig;
     DKPrepareDetailTable(self, table);
     double nativeHeight = %orig;
     return DKDetailRowHeight(table, nativeHeight, &gDKDetailRowStats);
@@ -156,7 +156,7 @@ NSString *DKVideoDetailTableStats(void) {
 %hook AWEDetailFeedListContainer
 
 - (double)heightForRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (!DKVideoFullscreenOn()) return %orig;
+    if (!DKVideoFullscreenOn() && !DKVideoSearchViewportActive(self.tableView)) return %orig;
     UITableView *table = self.tableView;
     DKPrepareDetailTable(self.pageInfo.tmp_containerVC, table);
     double nativeHeight = %orig;

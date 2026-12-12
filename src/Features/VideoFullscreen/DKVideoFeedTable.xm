@@ -7,6 +7,8 @@
 #import "DKGlassTabBar.h"
 #import "DKProgressOffset.h"
 #import "DKFeedImmersionGeometry.h"
+#import "DKKeys.h"
+#import "DKUtils.h"
 #import "DouyinHeaders.h"
 #import <objc/runtime.h>
 #import <math.h>
@@ -163,10 +165,19 @@ BOOL DKVideoFeedTableIsSelectedRoot(UITableView *table, BOOL *waitingForMount) {
     return NO;
 }
 
+static BOOL DKSearchWantsViewport(void) {
+    NSInteger mode = DKPrefInteger(DKKeySearchVideoInputStyle);
+    return DKVideoFullscreenOn() || mode == 1 || mode == 2;
+}
+
+BOOL DKVideoSearchViewportActive(UIView *table) {
+    return [objc_getAssociatedObject(table, &kDKSearchViewportKey) boolValue];
+}
+
 BOOL DKVideoFeedTableImmersionActive(UIView *table) {
     if (!table) return NO;
-    if (DKVideoFullscreenOn()) return [objc_getAssociatedObject(table, &kDKSearchViewportKey) boolValue]
-        || !DKVideoUsesNativeSearchGeometry(table, nil);
+    if (DKVideoSearchViewportActive(table)) return YES;
+    if (DKVideoFullscreenOn()) return !DKVideoUsesNativeSearchGeometry(table, nil);
     return (DKGlassTabBarActive() || DKInstagramBottomDockActive()) && DKRootFeedController(table) != nil;
 }
 
@@ -223,6 +234,8 @@ static CGFloat DKFeedOriginalHeight(UIView *view) {
 }
 
 static CGFloat DKFeedEffectiveBottomBarHeight(UITableView *table) {
+    if (DKVideoSearchViewportActive(table))
+        return [objc_getAssociatedObject(table, &kDKPadFeedBottomReserveKey) doubleValue];
     UIView *root = DKRootFeedController(table).viewIfLoaded;
     UIWindow *window = table.window ?: root.window;
     UIView *bar = DKInstagramBottomDockActive()
@@ -440,14 +453,15 @@ static void DKSyncFeedTableLayout(UITableView *table, DKFeedTableLayoutStats *st
 - (void)viewIsAppearing:(BOOL)animated {
     %orig;
     // Navigation and the bottom bar are now mounted, before the first frame.
-    if (DKVideoFullscreenOn() && DKVideoUsesNativeSearchGeometry(self.tableView, self))
+    if (DKSearchWantsViewport() && DKVideoUsesNativeSearchGeometry(self.tableView, self))
         DKPrepareMountedSearchTable(self.tableView);
 }
 
 - (void)viewDidLayoutSubviews {
-    if (DKVideoFullscreenOn()) DKSyncFeedTableLayout(self.tableView, &gDetailTableLayoutPreStats);
+    if (DKVideoFullscreenOn() || DKVideoSearchViewportActive(self.tableView))
+        DKSyncFeedTableLayout(self.tableView, &gDetailTableLayoutPreStats);
     %orig;
-    if (!DKVideoFullscreenOn()) return;
+    if (!DKVideoFullscreenOn() && !DKVideoSearchViewportActive(self.tableView)) return;
     DKSyncFeedTableLayout(self.tableView, &gDetailTableLayoutStats);
 }
 
@@ -552,7 +566,8 @@ static void DKRefreshFeedTable(UITableView *table) {
         DKPrepareMountedSearchTable(table);
         return;
     }
-    BOOL active = DKVideoFeedTableImmersionActive(table);
+    // Keep the old row geometry during a swipe, even when the setting changed.
+    BOOL active = search ? DKSearchWantsViewport() : DKVideoFeedTableImmersionActive(table);
     NSNumber *original = DKVideoFeedTableOriginalHeight(table);
     CGRect target = table.frame;
     if (active) {
@@ -618,7 +633,7 @@ static void DKRefreshFeedTable(UITableView *table) {
 static void DKPrepareMountedSearchTable(UITableView *table) {
     if ([objc_getAssociatedObject(table, &kDKSearchViewportKey) boolValue]) return;
     objc_setAssociatedObject(table, &kDKSearchViewportKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (!DKVideoFullscreenOn() || !table.window || table.window.windowLevel != UIWindowLevelNormal
+    if (!DKSearchWantsViewport() || !table.window || table.window.windowLevel != UIWindowLevelNormal
         || ![table isKindOfClass:%c(AWEAwemeDetailTableView)]
         || !CGAffineTransformIsIdentity(table.transform)
         || fabs(CGRectGetMinY(table.frame)) > kDKFeedTolerance
@@ -646,7 +661,7 @@ static void DKPrepareMountedSearchTable(UITableView *table) {
 }
 
 void DKVideoPrepareSearchViewport(UITableView *table, CGRect barFrame) {
-    if (!DKVideoFullscreenOn() || objc_getAssociatedObject(table, &kDKSearchViewportKey)
+    if (objc_getAssociatedObject(table, &kDKSearchViewportKey) || !DKSearchWantsViewport()
         || !DKSearchNativePageHeight(CGRectGetWidth(table.bounds), CGRectGetHeight(table.bounds),
             CGRectGetHeight(table.superview.bounds), CGRectGetMinY(barFrame), CGRectGetHeight(barFrame))) return;
     objc_setAssociatedObject(table, &kDKSearchViewportKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);

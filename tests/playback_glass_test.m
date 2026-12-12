@@ -190,6 +190,9 @@ CGFloat DKGlassTabBarCurrentMacroDockTopInWindow(UIWindow *window) {
     return CGRectGetMinY([fixtureDockVisual convertRect:fixtureDockVisual.bounds toView:window]);
 }
 BOOL DKVideoFullscreenOn(void) { return fullscreenOn; }
+static __weak UIView *fixtureSearchTable;
+BOOL DKVideoSearchViewportActive(UIView *table) { return table && table == fixtureSearchTable; }
+BOOL DKColorIsOpaqueBlack(UIColor *color) { return [color isEqual:UIColor.blackColor]; }
 BOOL DKCommentFreezeOn(void) { return NO; }
 CGFloat DKGlassTabBarFallbackMacroDockTopInWindow(__unused UIWindow *window) { return NAN; }
 Class DKVideoFeedTableClass(void) { return FixtureFeedTable.class; }
@@ -2573,6 +2576,18 @@ static void runTests(UIViewController *host) {
     fullscreenOn = NO;
     glassOn = YES;
     DKProgressUnderlineRefresh();
+    FixtureFeedTable *searchTable = [[FixtureFeedTable alloc] initWithFrame:CGRectMake(0, 0, 440, 956) style:UITableViewStylePlain];
+    fixtureSearchTable = searchTable;
+    UIView *searchProgress = [[UIView alloc] initWithFrame:CGRectMake(0, 673, 440, 200)];
+    [searchTable addSubview:searchProgress];
+    UIView *backing = [[UIView alloc] initWithFrame:CGRectMake(0, 198.1, 440, 2)];
+    backing.backgroundColor = UIColor.blackColor;
+    [searchProgress addSubview:backing];
+    DKProgressUnderlineLayoutPureContainer(searchProgress);
+    expect([backing.backgroundColor isEqual:UIColor.clearColor], @"search backing clears without a slider or global fullscreen");
+    fixtureSearchTable = nil;
+    DKProgressUnderlineLayoutPureContainer(searchProgress);
+    expect([backing.backgroundColor isEqual:UIColor.blackColor], @"reused progress backing restores outside search");
     [fixtureRoot layoutIfNeeded];
     searchContent.frame = search.bounds;
     [searchContent layoutIfNeeded];

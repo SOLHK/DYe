@@ -1,4 +1,5 @@
 #include "../src/Features/VideoFullscreen/DKFeedImmersionGeometry.h"
+#include "../src/Features/Interaction/DKInteractionMotion.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,12 +19,19 @@ static int close_to(double actual, double expected) {
 }
 
 int main(void) {
+    double pull = DKInteractionPull(40, 18, 0);
+    expect(pull > 0 && pull < 10 && close_to(-pull, DKInteractionPull(40, -18, 0)), "button follows both directions");
+    expect(DKInteractionPull(40, 1000, 980) < 10, "bounded pull on a 40pt button");
+    expect(close_to(DKInteractionPull(206, 18, 0), 0), "wide input stays put inside its bounds");
+    expect(DKInteractionPull(206, 140, 37) > 0, "wide input follows past the edge");
+    expect(DKInteractionStretch(40, 40, pull) > 1.05, "press stretches along the drag");
+    expect(close_to(DKInteractionStretch(40, 40, 0), 1), "release has no residual stretch");
     expect(close_to(DKFeedInteractionScale(0, 874), 1), "resting page unchanged");
     expect(close_to(DKFeedInteractionScale(874, 874), 1), "offscreen page unchanged");
-    expect(close_to(DKFeedInteractionScale(437, 874), 0.986), "bounded mid page scale");
+    expect(close_to(DKFeedInteractionScale(437, 874), 0.935), "bounded mid page scale");
     for (int point = 1; point <= 874; point++) {
         double s = DKFeedInteractionScale(point, 874);
-        expect(s >= 0.986 && s <= 1 && close_to(s, DKFeedInteractionScale(point - 874, 874)),
+        expect(s >= 0.935 && s <= 1 && close_to(s, DKFeedInteractionScale(point - 874, 874)),
                "incoming and outgoing pages match");
     }
     expect(DKFeedStalledUpwardFlick(874, 1806, 1748, 4, -62, -820, 0), "recover upward search flick");
@@ -46,6 +54,8 @@ int main(void) {
     expect(close_to(DKFeedOffsetAfterResize(1746, 1746, 873, 1912, 956), 1912), "same search item after expansion");
     expect(close_to(DKSearchNativePageHeight(440, 956, 956, 873, 83), 873), "expanded first, retain HUD height");
     expect(close_to(DKSearchNativePageHeight(440, 873, 956, 873, 83), 873), "bar first, identical HUD height");
+    expect(close_to(DKFeedOffsetAfterResize(873, 873, 873, 956, 956), 956), "second search result stays selected");
+    expect(close_to(DKFeedOffsetAfterResize(956, 956, 956, 873, 873), 873), "return from floating input without jumping");
     expect(close_to(DKSearchNativePageHeight(402, 874, 874, 791, 83), 791), "small expanded search");
     expect(!DKSearchNativePageHeight(440, 900, 956, 873, 83), "ignore transient table");
     expect(!DKSearchNativePageHeight(440, 956, 956, 465, 491), "ignore expanded keyboard");

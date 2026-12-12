@@ -4,6 +4,8 @@
 //
 
 #import "DKVideoFullscreen.h"
+#import "DKVideoFeedTable.h"
+#import "DKUtils.h"
 #import "DKPlaybackOverlay.h"
 #import "DKInstagramStyle.h"
 #import "DouyinHeaders.h"
@@ -34,13 +36,27 @@ static UIView *DKPureProgressUnderline(UIView *container) {
 void DKProgressUnderlineLayoutPureContainer(UIView *container) {
     if (!NSThread.isMainThread) return;
     UIView *previous = [gDKPureUnderlines objectForKey:container];
+    BOOL search = DKVideoSearchViewportActive(DKFeedTableForView(container));
     UIView *underline = DKPlaybackOverlayIsPureControl(container) ? DKPureProgressUnderline(container) : nil;
+    // In search the stationary HUD can have only a 2pt backing, without a slider.
+    if (search && !underline) {
+        for (UIView *child in container.subviews) {
+            CGRect f = child.frame;
+            if ([child isMemberOfClass:UIView.class] && CGRectGetHeight(f) > 0 && CGRectGetHeight(f) <= 2
+                && fabs(CGRectGetMaxY(f) - CGRectGetHeight(container.bounds)) < 0.5
+                && fabs(CGRectGetWidth(f) - CGRectGetWidth(container.bounds)) < 0.5
+                && (child == previous || DKColorIsOpaqueBlack(child.backgroundColor))) {
+                underline = child;
+                break;
+            }
+        }
+    }
     if (previous != underline) {
         DKAdjustClearBackground(previous, NO);
         if (underline) [gDKPureUnderlines setObject:underline forKey:container];
         else [gDKPureUnderlines removeObjectForKey:container];
     }
-    DKAdjustClearBackground(underline, DKVideoFullscreenOn());
+    DKAdjustClearBackground(underline, search || DKVideoFullscreenOn());
 }
 
 static BOOL DKProgressUnderlineShouldHide(void) {
