@@ -386,6 +386,14 @@ static void test_unflushed_956_stack_overhang_in_873_hud_root(void) {
 }
 
 int main(void) {
+    expect(close_to(DKSearchAuthorBottom(873, 873), 854), "search input height is reserved only once");
+    expect(close_to(DKSearchAuthorBottom(956, 873), 854), "search row bounds limit an oversized HUD");
+    expect(close_to(DKSearchAuthorBottom(790, 873), 771), "smaller HUD keeps its own bottom");
+    expect(DKProgressHoldCaptionOnFade(0, 18, 0), "stationary speed fade");
+    expect(DKProgressHoldCaptionOnFade(0, 6, 0.5), "stationary intermediate fade");
+    expect(!DKProgressHoldCaptionOnFade(0, 0, 1), "release retains native restore");
+    expect(!DKProgressHoldCaptionOnFade(15, 12, 0), "horizontal navigation keeps native translation");
+    expect(!DKProgressHoldCaptionOnFade(0, -20, 0), "upward transitions remain native");
     test_unflushed_956_stack_overhang_in_873_hud_root();
     // The first two targets are the two TikTok endpoints. Include a late
     // 2.063pt native inset change, pixel rounding, and the SiriAI short line.

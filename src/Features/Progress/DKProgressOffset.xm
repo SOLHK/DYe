@@ -565,6 +565,7 @@ static void DKProgressOffsetSyncDock(UIView *root, BOOL entering, BOOL pagingSet
         DKProgressOffsetClearDock(record, root);
         return;
     }
+    if (record.inHostTemporaryOffset && record.managed && record.hasMeasuredGeometry) return;
     // 原生评论会覆盖 Dock、变换交互页。原生转场继续使用当前摆位，返回后从同一进度重新接管。
     BOOL comments = [page respondsToSelector:@selector(isCommentVCShowing)] && [page isCommentVCShowing];
     BOOL temporarilyCovered = comments || DKGlassTabBarFeedIsCovered(page)
@@ -1091,7 +1092,7 @@ void DKProgressOffsetFollowLiveDockTop(UIWindow *window, CGFloat windowDockTop, 
             for (UIView *root in gDKProgressDockRoots) {
                 if (root.window != window || root.hidden || root.alpha <= 0.01) continue;
                 DKProgressDockRecord *record = objc_getAssociatedObject(root, &kDKProgressDockRecordKey);
-                if (!record || !record.managed || !record.hasMeasuredGeometry || record.trackingProgressGesture) continue;
+                if (!record || !record.managed || !record.hasMeasuredGeometry || record.trackingProgressGesture || record.inHostTemporaryOffset) continue;
                 AWEPlayInteractionViewController *page = record.page;
                 if (page.viewIfLoaded != root || !CGAffineTransformIsIdentity(root.transform)) continue;
 
@@ -1243,7 +1244,7 @@ NSUInteger DKProgressOffsetPrewarmIdleNow(NSUInteger maxCount) {
         DKProgressDockRecord *record = objc_getAssociatedObject(root, &kDKProgressDockRecordKey);
         if (!record) continue;
         UITableView *table = record.table;
-        if (table && (table.dragging || table.decelerating)) continue;
+        if (table && (table.tracking || table.dragging || table.decelerating)) continue;
         if (!DKProgressOffsetRootInPrewarmBand(root, record)) continue;
         AWEPlayInteractionViewController *page = record.page;
         if (!DKProgressOffsetPageSupportsOffscreenDock(page, root)) {
@@ -1352,7 +1353,7 @@ NSUInteger DKProgressOffsetPrewarmIdleNow(NSUInteger maxCount) {
 
 static void DKProgressOffsetStopIdlePrewarmObserver(void) {
     if (!gDKProgressIdlePrewarmObserver) return;
-    CFRunLoopRemoveObserver(CFRunLoopGetMain(), gDKProgressIdlePrewarmObserver, kCFRunLoopCommonModes);
+    CFRunLoopRemoveObserver(CFRunLoopGetMain(), gDKProgressIdlePrewarmObserver, kCFRunLoopDefaultMode);
     CFRelease(gDKProgressIdlePrewarmObserver);
     gDKProgressIdlePrewarmObserver = NULL;
 }
@@ -1363,12 +1364,11 @@ static void DKProgressOffsetScheduleIdlePrewarm(void) {
     gDKProgressIdlePrewarmObserver = CFRunLoopObserverCreateWithHandler(
         kCFAllocatorDefault, kCFRunLoopBeforeWaiting, true, 2000000,
         ^(__unused CFRunLoopObserverRef observer, __unused CFRunLoopActivity activity) {
-            if (DKGlassTabBarFeedMotionBusy()) return;
-            NSUInteger warmed = DKProgressOffsetPrewarmIdleNow(2);
-            if (warmed < 2) DKProgressOffsetStopIdlePrewarmObserver();
+            if (DKGlassTabBarFeedMotionBusy() || DKInstagramDockMotionBusy()) return;
+            if (!DKProgressOffsetPrewarmIdleNow(1)) DKProgressOffsetStopIdlePrewarmObserver();
         });
     if (gDKProgressIdlePrewarmObserver) {
-        CFRunLoopAddObserver(CFRunLoopGetMain(), gDKProgressIdlePrewarmObserver, kCFRunLoopCommonModes);
+        CFRunLoopAddObserver(CFRunLoopGetMain(), gDKProgressIdlePrewarmObserver, kCFRunLoopDefaultMode);
     }
 }
 
@@ -2228,6 +2228,8 @@ static void DKProgressOffsetHandlePageContentBind(AWEPlayInteractionViewControll
     UIView *bottom = [self respondsToSelector:@selector(bottomContainerView)] ? self.bottomContainerView : nil;
     BOOL returningToRest = (fabs(x) <= 0.01 && fabs(y) <= 0.01 && alpha >= 0.99);
     DKProgressDockRecord *record = self.isViewLoaded ? objc_getAssociatedObject(self.view, &kDKProgressDockRecordKey) : nil;
+    BOOL holdCaption = DKProgressHoldCaptionOnFade(x, y, alpha)
+        && !([self respondsToSelector:@selector(isCommentVCShowing)] && [self isCommentVCShowing]);
     BOOL wasDisplaced = record && record.inHostTemporaryOffset;
     if (record && !returningToRest) {
         record.inHostTemporaryOffset = YES;
@@ -2235,16 +2237,18 @@ static void DKProgressOffsetHandlePageContentBind(AWEPlayInteractionViewControll
     DKAdjustBeginHostTransformWrite(left);
     DKAdjustBeginHostTransformWrite(right);
     DKAdjustBeginHostTransformWrite(bottom);
-    if (returningToRest && !wasDisplaced && (DKCommentFreezeOn() || DKVideoFullscreenOn())) {
+    if (holdCaption) {
+        %orig(x, 0.0, alpha);
+    } else if (returningToRest && !wasDisplaced && (DKCommentFreezeOn() || DKVideoFullscreenOn())) {
         // 关闭半屏评论区时宿主此前并未发生倍速位移（!wasDisplaced），却会在动画块内调用 (0,0,1)：
         // 直接禁动画执行 %orig，彻底阻止 UIKit 给左侧栏/底部栏挂上 transform/opacity 过渡补间造成闪一下！
         [UIView performWithoutAnimation:^{ %orig; }];
     } else {
         %orig;
     }
-    DKAdjustEndHostTransformWrite(left, returningToRest);
+    DKAdjustEndHostTransformWrite(left, returningToRest || holdCaption);
     DKAdjustEndHostTransformWrite(right, returningToRest);
-    DKAdjustEndHostTransformWrite(bottom, returningToRest);
+    DKAdjustEndHostTransformWrite(bottom, returningToRest || holdCaption);
     if (record) {
         record.inHostTemporaryOffset = !returningToRest;
         if (returningToRest && wasDisplaced && self.view.window && DKProgressDockSpacingActive()) {

@@ -1319,6 +1319,30 @@ static void DKInsSyncProfileNavContainer(UIView *nav) {
     };
 }
 
+// On a search push the native banner can collapse before the compact
+// header has reported its real height. Preserve the list once touched.
+static char kDKSearchProfileEntryKey;
+static char kDKSearchProfilePanKey;
+static void DKInsAlignSearchProfileEntry(UIViewController *owner, UIView *top) {
+    if (!owner || ![objc_getAssociatedObject(owner, &kDKSearchProfileEntryKey) boolValue]
+        || !top.window || ![top.superview isKindOfClass:UICollectionView.class]) return;
+    UIScrollView *list = (UIScrollView *)top.superview;
+    if (list.tracking || list.dragging || list.decelerating) {
+        objc_setAssociatedObject(owner, &kDKSearchProfileEntryKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    UIPanGestureRecognizer *pan = list.panGestureRecognizer;
+    if (pan && !objc_getAssociatedObject(pan, &kDKSearchProfilePanKey)) {
+        [pan addTarget:owner action:@selector(dk_endSearchProfileEntry:)];
+        objc_setAssociatedObject(pan, &kDKSearchProfilePanKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    // The tab list owns both header and segment, e.g. 322 + 40 = 362.
+    // Its negative origin already includes the navigation safe area.
+    CGFloat y = CGRectGetMinY(top.frame);
+    if (y >= 0 || fabs(CGRectGetMaxY(top.frame)) > 0.5 || list.contentOffset.y <= y + 0.5) return;
+    [list setContentOffset:CGPointMake(list.contentOffset.x, y) animated:NO];
+}
+
 static CGFloat DKInsEstimateProfileHeaderHeight(UIViewController *ownerVC, CGFloat width) {
     CGFloat w = MAX(300.0, width);
     BOOL isSelf = DKInsProfVCIsSelf(ownerVC);
@@ -1415,6 +1439,9 @@ static void DKInsSyncProfileHeaderVC(AWEProfileHeaderContainerViewController *he
     CGRect desired = CGRectMake(0.0, navOffset, w, MAX(headerH, CGRectGetHeight(root.bounds) - navOffset));
     if (!CGRectEqualToRect(insHeader.frame, desired)) {
         insHeader.frame = desired;
+    }
+    if ([root.superview isKindOfClass:NSClassFromString(@"AWERLTabListTopView")]) {
+        DKInsAlignSearchProfileEntry(ownerVC, root.superview);
     }
     BOOL dark = style == UIUserInterfaceStyleDark;
     DKInsProfSaveAndSetBg(root, DKInsPageBackground(dark));
@@ -2411,6 +2438,14 @@ static void DKInsProfSyncFirstEntry(UIViewController *detailVC) {
 %group DKInsProfileDetailHooks
 %hook AWEUserDetailViewControllerV2
 
+%new
+- (void)dk_endSearchProfileEntry:(UIPanGestureRecognizer *)pan {
+    if (pan.state != UIGestureRecognizerStateBegan) return;
+    objc_setAssociatedObject(self, &kDKSearchProfileEntryKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [pan removeTarget:self action:@selector(dk_endSearchProfileEntry:)];
+    objc_setAssociatedObject(pan, &kDKSearchProfilePanKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
 - (void)awe_themeReload {
     %orig;
     if (!DKInsIsNativeSystemThemeSyncing() && self.viewIfLoaded.window && DKInstagramProfileUIActive()) {
@@ -2419,6 +2454,13 @@ static void DKInsProfSyncFirstEntry(UIViewController *detailVC) {
 }
 
 - (void)viewWillAppear:(BOOL)animated {
+    if (!objc_getAssociatedObject(self, &kDKSearchProfileEntryKey)) {
+        NSArray *stack = self.navigationController.viewControllers;
+        NSUInteger index = [stack indexOfObjectIdenticalTo:self];
+        BOOL fromSearch = stack && index != NSNotFound && index > 0
+            && [stack[index - 1] isKindOfClass:NSClassFromString(@"AWESearchViewController")];
+        objc_setAssociatedObject(self, &kDKSearchProfileEntryKey, @(fromSearch), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     %orig;
     if (DKInstagramProfileUIActive()) {
         if (!gDKInsProfileVCs) gDKInsProfileVCs = [NSHashTable weakObjectsHashTable];
@@ -2432,7 +2474,16 @@ static void DKInsProfSyncFirstEntry(UIViewController *detailVC) {
     %orig;
     if (DKInstagramProfileUIActive()) {
         DKInsProfSyncOwnerVC(self);
+        if ([objc_getAssociatedObject(self, &kDKSearchProfileEntryKey) boolValue]) {
+            DKInsProfSyncFirstEntry(self);
+            // The user data and its final header height can arrive after appearance.
+        }
     }
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    objc_setAssociatedObject(self, &kDKSearchProfileEntryKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    %orig;
 }
 
 - (void)viewDidLayoutSubviews {
@@ -2585,6 +2636,7 @@ static void DKInsSyncProfileTabListTopView(UIView *topView) {
     [gDKInsProfileTabTopViews addObject:topView];
 
     BOOL active = DKInstagramProfileUIActive() && (owner != nil);
+    if (active) DKInsAlignSearchProfileEntry(owner, topView);
     BOOL dark = DKInsPageInterfaceStyle(topView) == UIUserInterfaceStyleDark;
     UIColor *bg = DKInsPageBackground(dark);
     UIView *contentView = [DKInsProfSafeVal(topView, @"contentView") isKindOfClass:UIView.class]

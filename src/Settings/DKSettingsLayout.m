@@ -514,6 +514,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
         ]),
         DKSection(@"搜索页", @[
             DKRow(DKKeySearchBarGlassStyle, @"ic_videosearch_outlined_20"),
+            DKRow(DKKeySearchVideoInputStyle, @"ic_comment_outlined_20"),
         ]),
         DKSection(@"图文详情页", @[
             DKRow(DKKeyNoteDetailGlass, @"ic_image_outlined_20"),

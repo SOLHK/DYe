@@ -35,6 +35,20 @@ static char kDKNoteScrollerClippingKey;
 }
 @end
 
+// KMP draws its own theme even when the hosting bar inherits light traits.
+UIUserInterfaceStyle DKNotePageStyle(UIView *bar) {
+    for (UIView *page = bar.superview; page && ![page isKindOfClass:UIWindow.class]; page = page.superview) {
+        UIColor *bg = [page.backgroundColor resolvedColorWithTraitCollection:page.traitCollection];
+        if (!bg || CGColorGetAlpha(bg.CGColor) < 0.95) continue;
+        return DKGlassColorIsInk(bg) ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
+    }
+    return bar.traitCollection.userInterfaceStyle;
+}
+
+UIColor *DKNoteGlassTint(UIView *bar) {
+    return DKGlassTintForStyle(DKNotePageStyle(bar));
+}
+
 BOOL DKNoteGlassEnabled(void) {
     return DKGlassOSAvailable() && DKPrefBool(DKKeyNoteDetailGlass);
 }

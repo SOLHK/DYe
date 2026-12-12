@@ -1065,8 +1065,14 @@ static CGRect DKInsSolveAuthorCardTargetFrame(AWEPlayInteractionViewController *
     // 放宽上界至 h + 110pt：SiriAI 短线态下 dockTop 可达 ~921pt（> h + 40pt），
     // 避免新入屏 Cell 首帧误拒有效 dockTop 而跌入高估兜底位置、滑入后产生肉眼可见的“下坠”。
     CGFloat targetBottom = NAN;
-    CGFloat dockTop = isfinite(explicitDockTop) ? explicitDockTop : DKProgressOffsetAuthorDockTopForPage(vc);
-    if (isfinite(dockTop)) targetBottom = dockTop - 2.0 * DKProgressDockGap - 3.0;
+    UIView *detail = DKFeedTableForView(root);
+    if ([detail isKindOfClass:%c(AWEAwemeDetailTableView)] && DKVideoUsesNativeSearchGeometry(root, vc)
+        && CGRectGetHeight(detail.bounds) > 80.0) {
+        targetBottom = DKSearchAuthorBottom(h, CGRectGetHeight(detail.bounds));
+    } else {
+        CGFloat dockTop = isfinite(explicitDockTop) ? explicitDockTop : DKProgressOffsetAuthorDockTopForPage(vc);
+        if (isfinite(dockTop)) targetBottom = dockTop - 2.0 * DKProgressDockGap - 3.0;
+    }
     if (DKInstagramShowsRelatedBar() && bottomStack && DKInsStackHasVisibleContent(bottomStack)) {
         CGFloat relatedTop = CGRectGetMinY(DKAdjustLayoutFrame(bottomStack)) + DKAdjustDockTranslation(bottomStack);
         if (relatedTop > h * 0.4) {

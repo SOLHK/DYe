@@ -280,6 +280,7 @@ static NSString *const DKKeyDoubleTapOpenComment = @"DYKillerDoubleTapOpenCommen
 // 播放页长按左下昵称复制「@昵称」、长按文案复制作品完整文案。
 static NSString *const DKKeyLongPressCopyNickname = @"DYKillerLongPressCopyNickname";
 static NSString *const DKKeyLongPressCopyDescription = @"DYKillerLongPressCopyDescription";
+static NSString *const DKKeySearchVideoInputStyle = @"DYKillerSearchVideoInputStyle";
 static NSString *const DKKeyDetailHideBottomBar = @"DYKillerHideChatVideoBottomBar";
 static NSString *const DKKeyDetailReturnMode = @"DYKillerDetailReturnMode";
 static NSString *const DKKeyDetailSearchMode = @"DYKillerDetailSearchMode";

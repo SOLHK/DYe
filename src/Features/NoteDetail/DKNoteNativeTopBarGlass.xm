@@ -418,7 +418,7 @@ static void DKNoteApplyNativeGlass(UIView *bar, DKNoteNativeGlassState *state, D
     state.middle = middle;
 
     DKChatGlassStore *store = [DKChatGlassStore storeForOwner:bar create:YES];
-    [store beginWithClear:DKPrefBool(DKKeyNoteDetailGlassClear) style:bar.traitCollection.userInterfaceStyle
+    [store beginWithClear:DKPrefBool(DKKeyNoteDetailGlassClear) style:DKNotePageStyle(bar)
        animateSlotChanges:animate];
     [store clearBackingOfView:bar];
     DKAdjustFade(parts.separator, 0.0, CGSizeZero);
@@ -474,7 +474,7 @@ static void DKNoteApplyNativeGlass(UIView *bar, DKNoteNativeGlassState *state, D
     for (DKNoteNativeGlassItem *item in layout) {
         UIView *source = item.source;
         UIVisualEffectView *glass = [store placeGlassFor:source in:carrier frame:item.frame shape:DKChatGlassShapeRounded
-                                                  radius:kDKNoteTopHeight * 0.5 interactive:NO tint:nil];
+                                                  radius:kDKNoteTopHeight * 0.5 interactive:NO tint:DKNoteGlassTint(bar)];
         if (!glass) continue;
         if (author || item == backItem || item == searchItem) {
             [hits addObject:[DKNoteGlassHit hitWithRect:item.frame target:source]];

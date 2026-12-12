@@ -35,6 +35,7 @@ void DKTabBarCollapseAttach(UIView *view);
 void DKTabBarCollapseDetach(void);
 void DKTabBarCollapseResetFeedGesture(void);
 BOOL DKTabBarCollapseHasActiveFeedPan(void);
+NSString *DKFeedFirstDragStats(void);
 /// Feed-body contact can load the glass before UIKit recognizes scrolling.
 /// Called after the host receives its unmodified window event.
 void DKTabBarCollapseObserveContact(UIWindow *window, UIEvent *event);

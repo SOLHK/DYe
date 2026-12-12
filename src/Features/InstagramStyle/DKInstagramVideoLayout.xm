@@ -12,6 +12,7 @@
 //
 
 #import "DKInstagramStyle.h"
+#import "DKInsPortalMirrorView.h"
 #import "DKInstagramHDR.h"
 #import "DKInstagramAuthorView.h"
 #import "DKInstagramVariableBlurView.h"
@@ -257,12 +258,6 @@ static id DKInsVidSafeValue(id obj, NSString *key) {
 @end
 
 #pragma mark - 1b. Instagram 120Hz 实时镜像 + 顶层原生渐进模糊遮罩（彻底根除视频底边硬切分层）
-
-@interface DKInsPortalMirrorView : UIView
-@property (nonatomic, weak) UIView *sourceView;
-@property (nonatomic, readonly) BOOL portalSupported;
-- (void)clearPortal;
-@end
 
 @implementation DKInsPortalMirrorView {
     BOOL _portalSupported;

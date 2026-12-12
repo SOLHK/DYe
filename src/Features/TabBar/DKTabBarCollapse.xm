@@ -5,6 +5,7 @@
 //
 
 #import "DKTabBarCollapse.h"
+#import "DKContentFilter.h"
 #import "DKTabBarAppearance.h"
 #import "DKFeedHorizontalWake.h"
 #import "DKInstagramStyle.h"
@@ -30,6 +31,14 @@
 
 // 系统圆键档位阈值：上滑累计到这个距离收缩，下滑累计到这个距离展开。
 static const CGFloat kDKCollapseDistance = 48.0;
+static BOOL gDKFirstFeedDragSeen = NO;
+static NSUInteger gDKColdDisabledHits;
+static BOOL gDKColdScrollRecovered;
+
+NSString *DKFeedFirstDragStats(void) {
+    return [NSString stringWithFormat:@"首滑已开始=%d 冷启动未启用滚动命中=%lu 恢复滚动=%d",
+        gDKFirstFeedDragSeen, (unsigned long)gDKColdDisabledHits, gDKColdScrollRecovered];
+}
 static const CGFloat kDKExpandDistance = 12.0;
 static const CGFloat kDKFlickProjection = 0.1;
 
@@ -740,6 +749,7 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
 }
 
 - (void)handleFeedPan:(UIPanGestureRecognizer *)pan {
+    if (pan.state == UIGestureRecognizerStateBegan) gDKFirstFeedDragSeen = YES;
     if ([self ignoreInvalidatedFeedPan:pan]) return;
     UITableView *table = (UITableView *)pan.view;
     // Instagram 顶栏方向显隐直接接入原生视频表 Pan（不依赖是否开启底栏收缩，涵盖快滑/微拉/好友流）。
@@ -1305,6 +1315,11 @@ void DKTabBarCollapseObserveContact(UIWindow *window, UIEvent *event) {
 
 static char kDKFeedPanAttachedKey;
 
+@interface AWEFeedTableViewController (DKColdStartScroll)
+- (BOOL)isColdStartPlay;
+- (void)setScrollEnabled:(BOOL)enabled;
+@end
+
 static void DKTabBarCollapseEnsureFeedPan(AWEFeedTableView *table, BOOL forceReattach) {
     UIPanGestureRecognizer *pan = table.panGestureRecognizer;
     if (!pan) return;
@@ -1326,6 +1341,27 @@ static void DKTabBarCollapseEnsureFeedPan(AWEFeedTableView *table, BOOL forceRea
 %group DKTabBarCollapseFeedHooks
 
 %hook AWEFeedTableView
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = %orig;
+    // Only repair a disabled cold-start table on an actual feed touch,
+    // before UIKit routes it to the pan. Leave all subsequent locks alone.
+    if (gDKFirstFeedDragSeen || !hit || self.scrollEnabled || event.type != UIEventTypeTouches
+        || !DKInstagramStyleEnabled() || !DKFilterCurrentConfig().removeAds) return hit;
+    AWEFeedTableViewController *owner = (id)self.delegate;
+    BOOL waiting = NO;
+    if ([owner isKindOfClass:%c(AWEFeedTableViewController)] && owner.tableView == self
+        && [owner respondsToSelector:@selector(isColdStartPlay)] && [owner isColdStartPlay]
+        && [owner respondsToSelector:@selector(setScrollEnabled:)]
+        && self.contentSize.height > CGRectGetHeight(self.bounds) && !self.dragging && !self.decelerating
+        && DKVideoFeedTableIsSelectedRoot(self, &waiting)
+        && !DKFeedHorizontalTouchIsExcluded(hit, self.window)) {
+        gDKColdDisabledHits++;
+        [owner setScrollEnabled:YES];
+        gDKColdScrollRecovered = self.scrollEnabled;
+    }
+    return hit;
+}
 
 - (void)didMoveToWindow {
     %orig;

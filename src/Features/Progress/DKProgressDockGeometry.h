@@ -8,6 +8,17 @@
 // outside the Dock's tightened 6pt top touch margin and preventing high float.
 static const double DKProgressDockGap = 8.0;
 
+// A vertical fade on the playback HUD must not drop its caption toward
+// the speed hint. Horizontal transitions and upward shifts keep their path.
+static inline int DKProgressHoldCaptionOnFade(double x, double y, double alpha) {
+    return fabs(x) <= 0.01 && y > 0.01 && alpha < 0.99;
+}
+
+// A search detail HUD already ends above the native input bar.
+static inline double DKSearchAuthorBottom(double hudHeight, double rowHeight) {
+    return fmin(hudHeight, rowHeight) - 2.0 * DKProgressDockGap - 3.0;
+}
+
 // The host may round its slider or revise its native inset after the first
 // stable layout. Compute an absolute visual correction from its actual edge.
 static inline double DKProgressDockTrackTranslation(double targetBottom, double measuredBottom, double currentTranslation) {

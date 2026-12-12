@@ -18,6 +18,8 @@ extern const CGFloat kDKNoteGlassMergeSpacing;
 extern const CGFloat kDKNoteNamePadding;
 
 BOOL DKNoteGlassEnabled(void);
+UIUserInterfaceStyle DKNotePageStyle(UIView *bar);
+UIColor *DKNoteGlassTint(UIView *bar);
 void DKNoteSetGlassHits(UIView *bar, NSArray<DKNoteGlassHit *> *hits);
 UIView *DKNoteGlassTargetAtPoint(UIView *bar, CGPoint point);
 UIScrollView *DKNoteScrollerForBar(UIView *bar);

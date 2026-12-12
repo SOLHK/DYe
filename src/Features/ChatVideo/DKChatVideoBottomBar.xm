@@ -5,11 +5,13 @@
 //
 //  好友页固定底栏走抖音自身的状态接口；搜索页 / 用户作品页的评论输入栏是另一套，
 //  其显隐由 DKCommentBottomBar 统一接管（同一视图两处各记基线会互相污染），
-//  本文件只负责背景，仅写 backgroundColor/opaque。
+//  本文件只负责背景和材质，保留原生输入框与按钮。
 //
 
 #import "DouyinHeaders.h"
 #import "DKVideoFullscreen.h"
+#import "DKVideoFeedTable.h"
+#import "DKInsPortalMirrorView.h"
 #import "DKUtils.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
@@ -162,19 +164,140 @@ static UIView *DKBarFillView(UIView *root, NSUInteger depth) {
     return nil;
 }
 
-// 移除开关不参与判定：那种情况下整条底栏已被置为不可见，背景是什么已无意义。
-// 全屏收敛成单一开关后不再按页限定：视频在哪一页都铺满，底栏底色就在哪一页都该让开。
+static char kSearchInputGlassKey;
+static char kSearchInputEdgeKey;
+static NSHashTable<AWECommentInputBackgroundView *> *gDetailInputs;
+
+// The search table ends at the slider. Extend only the live player edge
+// under the bar, without changing the native row height or paging origin.
+static void DKSyncSearchInputEdge(UIView *bar, UITableView *table) {
+    UIView *clip = objc_getAssociatedObject(bar, &kSearchInputEdgeKey);
+    DKInsPortalMirrorView *portal = (DKInsPortalMirrorView *)clip.subviews.firstObject;
+    UIView *source = nil;
+    if (table && table.window == bar.window && !CGRectIsEmpty(table.bounds)) {
+        CGPoint center = CGPointMake(CGRectGetMidX(table.bounds), CGRectGetMidY(table.bounds));
+        NSIndexPath *index = [table indexPathForRowAtPoint:center];
+        UITableViewCell *cell = index ? [table cellForRowAtIndexPath:index] : nil;
+        for (UIView *host in cell.contentView.subviews) {
+            for (UIView *child in host.subviews) {
+                if ([child.nextResponder isKindOfClass:%c(AWEDPlayerViewController_Merge)]
+                    && !child.hidden && child.alpha > 0.01) {
+                    source = child;
+                    break;
+                }
+            }
+            if (source) break;
+        }
+    }
+    if (!source && !clip) return;
+    CGRect target = source ? DKVideoContainerTargetFrame(source) : CGRectNull;
+    CGFloat rowH = CGRectGetHeight(table.bounds);
+    if (CGRectIsNull(target) || CGRectGetHeight(target) < rowH + CGRectGetHeight(bar.bounds) - 0.5) {
+        [portal clearPortal];
+        [clip removeFromSuperview];
+        objc_setAssociatedObject(bar, &kSearchInputEdgeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    if (!clip) {
+        portal = [[DKInsPortalMirrorView alloc] initWithFrame:CGRectZero];
+        if (!portal.portalSupported) return;
+        clip = [[UIView alloc] initWithFrame:bar.bounds];
+        clip.userInteractionEnabled = NO;
+        clip.clipsToBounds = YES;
+        [clip addSubview:portal];
+        [bar insertSubview:clip atIndex:0];
+        objc_setAssociatedObject(bar, &kSearchInputEdgeKey, clip, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (!CGRectEqualToRect(source.frame, target)) source.frame = target;
+    clip.frame = bar.bounds;
+    // A straight crop of the same layer, without mirroring, blur or a tint.
+    portal.frame = CGRectOffset(target, 0, -rowH);
+    portal.sourceView = source;
+}
+
 static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
-    BOOL clear = DKVideoFullscreenOn();
+    if (!bar.window) {
+        DKSyncSearchInputEdge(bar, nil);
+        [((UIView *)objc_getAssociatedObject(bar, &kSearchInputGlassKey)) removeFromSuperview];
+        objc_setAssociatedObject(bar, &kSearchInputGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    AWEAwemeDetailTableViewController *owner = nil;
+    for (UIResponder *r = bar.nextResponder; r; r = r.nextResponder) {
+        if ([r isKindOfClass:%c(AWEAwemeDetailTableViewController)]) {
+            owner = (AWEAwemeDetailTableViewController *)r;
+            break;
+        }
+    }
+    UITableView *table = owner.tableView;
+    BOOL search = table && DKVideoUsesNativeSearchGeometry(table, owner);
+    NSInteger mode = search ? DKPrefInteger(DKKeySearchVideoInputStyle) : 0;
+    BOOL clear = DKVideoFullscreenOn() || search;
     UIView *fill = DKBarFillView(bar, 1);
     if (fill) DKApplyBarBackground(fill, clear);
+    DKApplyBarBackground(bar, search);
+    if ([owner respondsToSelector:@selector(bottomBarCoordinator)]) {
+        AWEAwemeDetailBottomBarCoordinator *coordinator = owner.bottomBarCoordinator;
+        if ([coordinator respondsToSelector:@selector(bottomBarBackgroundView)]) {
+            DKApplyBarBackground(coordinator.bottomBarBackgroundView, clear);
+        }
+    }
+    // The editing composer and keyboard have a different layout.
+    CGRect inTable = search ? [bar convertRect:bar.bounds toView:table] : CGRectZero;
+    BOOL resting = search && !DKShouldHideDetailBottomBar()
+        && fabs(CGRectGetMinY(inTable) - CGRectGetMaxY(table.bounds)) < 1.0
+        && CGRectGetHeight(bar.bounds) > 0 && CGRectGetHeight(bar.bounds) < 120;
+    DKSyncSearchInputEdge(bar, resting ? table : nil);
+
+    UIVisualEffectView *glass = objc_getAssociatedObject(bar, &kSearchInputGlassKey);
+    UIView *middle = nil;
+    if (resting && (mode == 1 || mode == 2)) {
+        Class cls = NSClassFromString(@"AWECommentInputViewSwiftImpl.CommentInputViewMiddleContainer");
+        for (UIView *container in bar.subviews) {
+            for (UIView *row in container.subviews) {
+                if ([row isKindOfClass:cls]) { middle = row; break; }
+            }
+            if (middle) break;
+        }
+    }
+    BOOL visible = middle && !middle.hidden && CGRectGetWidth(middle.bounds) > 12 && CGRectGetHeight(middle.bounds) > 8;
+    if (!visible || glass.tag != mode) {
+        [glass removeFromSuperview];
+        objc_setAssociatedObject(bar, &kSearchInputGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        glass = nil;
+        if (!visible) return;
+    }
+    if (!glass) {
+        UIVisualEffect *effect = nil;
+        if (@available(iOS 26.0, *)) {
+            if (mode == 1) {
+                UIGlassEffect *liquid = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
+                liquid.interactive = NO;
+                liquid.tintColor = [UIColor colorWithWhite:0 alpha:0.20];
+                effect = liquid;
+            }
+        }
+        if (!effect) effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark];
+        glass = [[UIVisualEffectView alloc] initWithEffect:effect];
+        glass.tag = mode;
+        glass.userInteractionEnabled = NO;
+        glass.accessibilityElementsHidden = YES;
+        glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+        glass.clipsToBounds = YES;
+        glass.layer.cornerCurve = kCACornerCurveContinuous;
+        objc_setAssociatedObject(bar, &kSearchInputGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    // Keep text, image picker, mention and emoji controls in their native hierarchy.
+    if (glass.superview != middle.superview) [middle.superview insertSubview:glass belowSubview:middle];
+    CGRect rect = CGRectInset(middle.frame, 6.0, 4.0);
+    glass.frame = rect;
+    glass.layer.cornerRadius = CGRectGetHeight(rect) * 0.5;
 }
 
 %hook AWECommentInputBackgroundView
-
-// 该视图布局次数很少，只挂 layoutSubviews 会停在「详情页还没进导航栈、判不出页面」的那一次。
 - (void)didMoveToWindow {
     %orig;
+    if (self.window) [gDetailInputs addObject:self];
     DKApplyDetailBarTransparency(self);
 }
 
@@ -182,12 +305,39 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
     %orig;
     DKApplyDetailBarTransparency(self);
 }
+%end
 
+// Rebind the live edge after cell reuse, even when the input bar keeps
+// the very same frame and UIKit does not request another layout.
+static void DKSearchRefreshVisibleBar(AWEAwemeDetailTableViewController *owner) {
+    for (AWECommentInputBackgroundView *bar in gDetailInputs.allObjects) {
+        if (bar.window && bar.superview == owner.viewIfLoaded) [bar setNeedsLayout];
+    }
+}
+
+%group DKSearchInputPaging
+%hook AWEAwemeDetailTableViewController
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    DKSearchRefreshVisibleBar(self);
+}
+- (void)tableView:(UITableView *)table didDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath {
+    %orig;
+    if (table == self.tableView) DKSearchRefreshVisibleBar(self);
+}
+- (void)scrollViewDidEndDecelerating:(UIScrollView *)scroll {
+    %orig;
+    if (scroll == self.tableView) DKSearchRefreshVisibleBar(self);
+}
+- (void)scrollViewDidEndScrollingAnimation:(UIScrollView *)scroll {
+    %orig;
+    if (scroll == self.tableView) DKSearchRefreshVisibleBar(self);
+}
+%end
 %end
 
 #pragma mark - 协调器整块底色
 
-// 协调器每次按作品更新底栏都经此重写底栏下方整块底色的颜色；视频全屏开启时在写入后清为透明，关闭后还原。
 %group DKDetailBarFillBackgroundHook
 
 %hook AWEAwemeDetailBottomBarCoordinator
@@ -195,6 +345,7 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
 - (void)updateBottomBarBackgroundViewWithBottomBarView:(UIView *)bottomBarView {
     %orig;
     DKApplyBarBackground(self.bottomBarBackgroundView, DKVideoFullscreenOn());
+    if ([bottomBarView isKindOfClass:%c(AWECommentInputBackgroundView)]) [bottomBarView setNeedsLayout];
 }
 
 %end
@@ -204,13 +355,28 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
 #pragma mark - 设置项注册
 
 %ctor {
+    gDetailInputs = [NSHashTable weakObjectsHashTable];
     %init;
+    Class detailClass = NSClassFromString(@"AWEAwemeDetailTableViewController");
+    if ([detailClass instancesRespondToSelector:@selector(tableView:didDisplayCell:forRowAtIndexPath:)]
+        && [detailClass instancesRespondToSelector:@selector(scrollViewDidEndDecelerating:)]
+        && [detailClass instancesRespondToSelector:@selector(scrollViewDidEndScrollingAnimation:)]) {
+        %init(DKSearchInputPaging);
+    }
     Class coordinatorClass = NSClassFromString(@"AWEAwemeDetailBottomBarCoordinator");
     if (class_getInstanceMethod(coordinatorClass, @selector(updateBottomBarBackgroundViewWithBottomBarView:))
         && class_getInstanceMethod(coordinatorClass, @selector(bottomBarBackgroundView))) {
         %init(DKDetailBarFillBackgroundHook);
     }
 
+    DKSettingsRegister(DKKeySearchVideoInputStyle, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeChoice(DKKeySearchVideoInputStyle, @"搜索视频底部输入框",
+            @[ @"透明", @"悬浮液态玻璃", @"悬浮模糊玻璃" ]);
+        DKSettingsOnChange(item, ^{
+            for (AWECommentInputBackgroundView *bar in gDetailInputs.allObjects) [bar setNeedsLayout];
+        });
+        return DKSettingsWithInfo(item, @"仅用于从搜索结果打开的视频。默认透明，保留原生评论、图片、@ 和表情入口。iOS 26 以下液态玻璃使用模糊效果。");
+    });
     DKSettingsRegister(DKKeyDetailHideBottomBar, ^AWESettingItemModel *{
         return DKMakeSwitch(DKKeyDetailHideBottomBar, @"作品详情页底栏移除",
                             @"好友页、搜索页、用户作品页统一隐藏底部输入栏并禁止点击");

@@ -48,7 +48,7 @@ static CGPoint DKNoteCenter(CGRect rect) {
 API_AVAILABLE(ios(26.0))
 static UIVisualEffectView *DKNotePlaceGlass(DKChatGlassStore *store, UIView *source, UIView *bar, CGRect rect, CGPoint origin) {
     return [store placeGlassFor:source in:bar frame:CGRectOffset(rect, origin.x, origin.y)
-                          shape:DKChatGlassShapeRounded radius:CGRectGetHeight(rect) * 0.5 interactive:NO tint:nil];
+                          shape:DKChatGlassShapeRounded radius:CGRectGetHeight(rect) * 0.5 interactive:NO tint:DKNoteGlassTint(bar)];
 }
 
 API_AVAILABLE(ios(26.0))
@@ -278,7 +278,7 @@ static void DKNoteSync(UIView *renderView) {
         }
         DKChatGlassStore *store = [DKChatGlassStore storeForOwner:bar create:YES];
         if (store.syncing) return;
-        [store beginWithClear:DKPrefBool(DKKeyNoteDetailGlassClear) style:bar.traitCollection.userInterfaceStyle];
+        [store beginWithClear:DKPrefBool(DKKeyNoteDetailGlassClear) style:DKNotePageStyle(bar)];
         [store clearBackingOfView:bar];
         if ([bar isKindOfClass:gDKNoteTopBarClass]) {
             DKNoteSyncTopBar(store, bar, renderView, touchView);
