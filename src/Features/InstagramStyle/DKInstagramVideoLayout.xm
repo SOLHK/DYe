@@ -13,6 +13,7 @@
 
 #import "DKInstagramStyle.h"
 #import "DKInstagramHDR.h"
+#import "DKInstagramAuthorView.h"
 #import "DKInstagramVariableBlurView.h"
 #import "DKUtils.h"
 #import "DKVideoFeedTable.h"
@@ -33,6 +34,7 @@ static char kDKInsScrimViewKey;
 static char kDKInsCoverURLKey;
 static char kDKInsNativeGradOrigHiddenKey;
 static char kDKInsSceneExposureKey;
+static char kDKInsPendingExposureKey;
 static char kDKInsVideoLayoutPendingKey;
 
 static NSHashTable<AWEPlayVideoViewController *> *gInsVideoControllers;
@@ -69,14 +71,8 @@ static NSCache<NSString *, NSNumber *> *DKInsSceneLuminanceCache(void) {
     return cache;
 }
 
-/// 极轻量估算视频画面亮度（16×16 采样、重点加权上下文字覆盖区，单次 < 0.05ms 且按 URL 缓存）。
-static CGFloat DKInsEstimateImageLuminance(UIImage *image, NSString *cacheKey) {
-    if (!image || !image.CGImage) return 0.35;
-    NSString *key = cacheKey.length ? cacheKey
-        : [NSString stringWithFormat:@"lum_%p_%.0fx%.0f", image, image.size.width, image.size.height];
-    NSNumber *cached = [DKInsSceneLuminanceCache() objectForKey:key];
-    if (cached) return cached.doubleValue;
-
+// Drawing even a 16x16 thumbnail can trigger full cover decoding.
+static CGFloat DKInsEstimateImageLuminance(CGImageRef image) {
     const size_t side = 16;
     uint8_t rgba[16 * 16 * 4];
     memset(rgba, 0, sizeof(rgba));
@@ -87,7 +83,7 @@ static CGFloat DKInsEstimateImageLuminance(UIImage *image, NSString *cacheKey) {
         CGContextRef ctx = CGBitmapContextCreate(rgba, side, side, 8, side * 4, cs, bi);
         if (ctx) {
             CGContextSetInterpolationQuality(ctx, kCGInterpolationLow);
-            CGContextDrawImage(ctx, CGRectMake(0, 0, side, side), image.CGImage);
+            CGContextDrawImage(ctx, CGRectMake(0, 0, side, side), image);
             CGContextRelease(ctx);
 
             double weightedSum = 0.0;
@@ -114,7 +110,6 @@ static CGFloat DKInsEstimateImageLuminance(UIImage *image, NSString *cacheKey) {
         CGColorSpaceRelease(cs);
     }
 
-    [DKInsSceneLuminanceCache() setObject:@(lum) forKey:key];
     return lum;
 }
 
@@ -660,25 +655,65 @@ static void DKInsPublishGlobalHDRExposure(CGFloat exposure) {
     }
 }
 
-static void DKInsUpdateSceneExposureForVideoVC(AWEPlayVideoViewController *vc, UIImage *cover, NSString *urlStr) {
-    if (!vc) return;
-    BOOL landscape = DKInsVideoIsLandscape(vc);
-    CGFloat exposure = 1.48;
-    if (landscape) {
-        exposure = DKInsHDRExposureForSceneLuminance(0.0, YES);
-    } else if (cover) {
-        CGFloat lum = DKInsEstimateImageLuminance(cover, urlStr);
-        exposure = DKInsHDRExposureForSceneLuminance(lum, NO);
-    } else if (urlStr.length) {
-        NSNumber *cachedLum = [DKInsSceneLuminanceCache() objectForKey:urlStr];
-        if (cachedLum) {
-            exposure = DKInsHDRExposureForSceneLuminance(cachedLum.doubleValue, NO);
-        }
-    }
+static void DKInsApplySceneExposure(AWEPlayVideoViewController *vc, CGFloat exposure) {
     objc_setAssociatedObject(vc, &kDKInsSceneExposureKey, @(exposure), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (vc.viewIfLoaded.window) {
+    UIView *view = vc.viewIfLoaded;
+    UIWindow *window = view.window;
+    if (window && CGRectContainsPoint([view convertRect:view.bounds toView:window],
+                                      CGPointMake(CGRectGetMidX(window.bounds), CGRectGetMidY(window.bounds)))) {
         DKInsPublishGlobalHDRExposure(exposure);
     }
+}
+
+static void DKInsUpdateSceneExposureForVideoVC(AWEPlayVideoViewController *vc, UIImage *cover, NSString *urlStr) {
+    if (!vc) return;
+    if (DKInsVideoIsLandscape(vc)) {
+        objc_setAssociatedObject(vc, &kDKInsPendingExposureKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKInsApplySceneExposure(vc, DKInsHDRExposureForSceneLuminance(0.0, YES));
+        return;
+    }
+
+    AWEAwemeModel *current = DKInsModelForVideoVC(vc);
+    NSString *key = urlStr.length ? [urlStr copy] : (current.itemID.length ? [@"item:" stringByAppendingString:current.itemID] : nil);
+    NSNumber *cached = key ? [DKInsSceneLuminanceCache() objectForKey:key] : nil;
+    DKInsApplySceneExposure(vc, cached ? DKInsHDRExposureForSceneLuminance(cached.doubleValue, NO) : 1.48);
+    NSString *pending = objc_getAssociatedObject(vc, &kDKInsPendingExposureKey);
+    if (pending && ![pending isEqual:key])
+        objc_setAssociatedObject(vc, &kDKInsPendingExposureKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (cached || !current || !key || [key isEqual:pending] || !cover.CGImage) return;
+
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ queue = dispatch_queue_create("com.dye.reels.luminance", DISPATCH_QUEUE_SERIAL); });
+    objc_setAssociatedObject(vc, &kDKInsPendingExposureKey, key, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    __weak AWEPlayVideoViewController *weakVC = vc;
+    __weak AWEAwemeModel *weakModel = current;
+    CGImageRef image = CGImageRetain(cover.CGImage);
+    dispatch_async(queue, ^{
+        CGFloat lum = DKInsEstimateImageLuminance(image);
+        CGImageRelease(image);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            AWEPlayVideoViewController *video = weakVC;
+            if (!video || ![key isEqual:objc_getAssociatedObject(video, &kDKInsPendingExposureKey)]) return;
+            objc_setAssociatedObject(video, &kDKInsPendingExposureKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            AWEAwemeModel *model = weakModel;
+            if (!model || DKInsModelForVideoVC(video) != model || !DKInstagramStyleEnabled()
+                || DKInsVideoIsLandscape(video) || DKVideoIsProfileCoverPreview(video.viewIfLoaded)) return;
+            if (urlStr.length && ![key isEqualToString:DKInsCoverURLForModel(model)]) return;
+            [DKInsSceneLuminanceCache() setObject:@(lum) forKey:key];
+            CGFloat exposure = DKInsHDRExposureForSceneLuminance(lum, NO);
+            DKInsApplySceneExposure(video, exposure);
+            for (AWEPlayInteractionViewController *page in gInsInteractionControllers.allObjects) {
+                if (!page.viewIfLoaded.window || DKInsVidSafeValue(page, @"model") != model) continue;
+                if (DKVideoFeedSmoothScrollIsCoastingFlyBy((UITableView *)DKFeedTableForView(page.viewIfLoaded))) continue;
+                for (UIView *child in page.viewIfLoaded.subviews) {
+                    if ([child isKindOfClass:DKInstagramAuthorView.class])
+                        ((DKInstagramAuthorView *)child).hdrExposure = exposure;
+                }
+                [page.rightContainerView setNeedsLayout];
+            }
+        });
+    });
 }
 
 /// 递归静默播放器视图树内所有贴底 AWEGradientView（含第 3 层及更深嵌套的底边渐变，彻底根除 y=873 暗线断层），关闭后无损恢复。
@@ -964,6 +999,8 @@ static void DKInsSyncVideoControllerLayout(AWEPlayVideoViewController *vc) {
     } else {
         if (!gInsVideoControllers) gInsVideoControllers = [NSHashTable weakObjectsHashTable];
         [gInsVideoControllers addObject:vc];
+    }
+    if (!profileCover && DKInstagramStyleEnabled()) {
         urlStr = DKInsCoverURLForVideoVC(vc);
         liveCover = DKInsExtractCoverImageFromVideoVC(vc);
         if (!liveCover && urlStr.length) liveCover = [DKInsCoverImageCache() objectForKey:urlStr];
@@ -1092,11 +1129,6 @@ CGFloat DKInstagramSceneHDRExposureForInteractionVC(UIViewController *interactio
                 NSNumber *cachedLum = [DKInsSceneLuminanceCache() objectForKey:urlStr];
                 if (cachedLum) {
                     return DKInsHDRExposureForSceneLuminance(cachedLum.doubleValue, NO);
-                }
-                UIImage *cachedImg = [DKInsCoverImageCache() objectForKey:urlStr];
-                if (cachedImg) {
-                    CGFloat lum = DKInsEstimateImageLuminance(cachedImg, urlStr);
-                    return DKInsHDRExposureForSceneLuminance(lum, NO);
                 }
             }
         }

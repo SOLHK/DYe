@@ -16,6 +16,19 @@ static inline double DKFeedFreeTargetY(double offset, double velocity,
     return fmax(minY, fmin(offset + travel, maxY));
 }
 
+// Keep the actual UIKit proposal captured before the host edits it. Rebuilding
+// every landing from velocity discards momentum on successive swipes.
+static inline double DKFeedReleaseTargetY(double offset, double velocity, double proposal,
+                                         double page, double minY, double maxY) {
+    double fallback = DKFeedFreeTargetY(offset, velocity, minY, maxY);
+    if (!isfinite(proposal) || !isfinite(velocity) || fabs(velocity) < 0.012
+        || (proposal - offset) * velocity <= 0.0) return fallback;
+    // A delegate may already have received a forced row boundary.
+    if (page > 0 && fabs(remainder(proposal - minY, page)) < 0.5
+        && fabs(proposal - fallback) > 0.5) return fallback;
+    return fmax(minY, fmin(proposal, maxY));
+}
+
 // A glass bar only owns its bottom reservation. A substantially smaller feed
 // is a native panel/layout transition, not the missing backdrop in 41.1.
 static inline int DKFeedHasBottomBarGap(double height, double containerHeight,

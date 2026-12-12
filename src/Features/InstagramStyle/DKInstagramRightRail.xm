@@ -16,11 +16,11 @@
 #import "DKInstagramMoreSheetView.h"
 #import "DKInstagramRuntimeBridge.h"
 #import "DKInteractionAppearance.h"
-#import "DKProgressOffset.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
 #import "DouyinHeaders.h"
 
+#import <objc/message.h>
 #import <objc/runtime.h>
 #import <math.h>
 
@@ -331,8 +331,8 @@ static DKInsRightRowRole DKInsRoleForRightRow(UIView *row) {
     if (!row || [row isKindOfClass:DKInsRepostRowView.class] || [row isKindOfClass:DKInsMoreRowView.class]) {
         return DKInsRightRowOther;
     }
-    id elem = nil;
-    @try { elem = [row valueForKey:@"element"]; } @catch (__unused NSException *e) {}
+    if (![row respondsToSelector:@selector(element)]) return DKInsRightRowOther;
+    id elem = ((id (*)(id, SEL))objc_msgSend)(row, @selector(element));
     if (!elem) return DKInsRightRowOther;
     NSString *clsName = NSStringFromClass([elem class]);
     if ([clsName containsString:@"LikeElement"]) return DKInsRightRowLike;
@@ -358,20 +358,22 @@ static void DKInsApplyNativeRightRowVisible(UIView *row, BOOL visible) {
     }
 }
 
-static BOOL DKInsIsRightInteractionStack(AWEElementStackView *stack) {
-    if (!stack || !DKPlayInteractionControllerForView(stack)) return NO;
-    BOOL hasLike = NO, hasComment = NO;
-    for (UIView *row in stack.arrangedSubviews) {
-        DKInsRightRowRole role = DKInsRoleForRightRow(row);
-        if (role == DKInsRightRowLike) hasLike = YES;
-        else if (role == DKInsRightRowComment) hasComment = YES;
-    }
-    return hasLike && hasComment;
-}
-
 static void DKInsSyncRightRailStack(AWEElementStackView *stack) {
-    if (!stack || !DKInsIsRightInteractionStack(stack)) return;
-    if ([objc_getAssociatedObject(stack, &kDKInsRightSyncingKey) boolValue]) return;
+    if (!stack || objc_getAssociatedObject(stack, &kDKInsRightSyncingKey)) return;
+    UIViewController *vc = DKPlayInteractionControllerForView(stack);
+    if (!vc) return;
+    UIView *likeRow = nil;
+    UIView *commentRow = nil;
+    UIView *favoriteRow = nil;
+    UIView *shareRow = nil;
+    for (UIView *r in stack.arrangedSubviews) {
+        DKInsRightRowRole role = DKInsRoleForRightRow(r);
+        if (role == DKInsRightRowLike) likeRow = r;
+        else if (role == DKInsRightRowComment) commentRow = r;
+        else if (role == DKInsRightRowFavorite) favoriteRow = r;
+        else if (role == DKInsRightRowShare) shareRow = r;
+    }
+    if (!likeRow || !commentRow) return;
     objc_setAssociatedObject(stack, &kDKInsRightSyncingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     if (!gInsRightStacks) gInsRightStacks = [NSHashTable weakObjectsHashTable];
@@ -380,7 +382,6 @@ static void DKInsSyncRightRailStack(AWEElementStackView *stack) {
     BOOL active = DKInstagramRightIconsActive();
     DKInsRepostRowView *repostRow = objc_getAssociatedObject(stack, &kDKInsRepostRowKey);
     DKInsMoreRowView *moreRow = objc_getAssociatedObject(stack, &kDKInsMoreRowKey);
-    UIViewController *vc = DKPlayInteractionControllerForView(stack);
 
     if (active) {
         // 首次接管记下抖音原生行顺序，供切回「原生」时瞬时精确复原。
@@ -392,18 +393,6 @@ static void DKInsSyncRightRailStack(AWEElementStackView *stack) {
                 }
             }
             objc_setAssociatedObject(stack, &kDKInsRightOrigOrderKey, orig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-
-        UIView *likeRow = nil;
-        UIView *commentRow = nil;
-        UIView *favoriteRow = nil;
-        UIView *shareRow = nil;
-        for (UIView *r in stack.arrangedSubviews) {
-            DKInsRightRowRole role = DKInsRoleForRightRow(r);
-            if (role == DKInsRightRowLike) likeRow = r;
-            else if (role == DKInsRightRowComment) commentRow = r;
-            else if (role == DKInsRightRowFavorite) favoriteRow = r;
-            else if (role == DKInsRightRowShare) shareRow = r;
         }
 
         // 1. 确保 Share 排在 Favorite（Save）之前 → 顺序严格为 Like → Comment → Repost → Share → Save → More(=)
@@ -531,40 +520,29 @@ void DKInstagramRightRailRefresh(void) {
 
 %end
 
+// The stack layout hook applies the rail before native layout and
+// DKElementStackHooks notifies the progress layer afterwards. Avoid doing
+// both twice, and let offscreen model binds share the upcoming display pass.
+static void DKInsPrepareRightRail(AWEPlayInteractionViewController *page, BOOL entering) {
+    if (!DKInstagramRightIconsActive()) return;
+    UIView *right = page.rightContainerView;
+    if (![right isKindOfClass:%c(AWEElementStackView)]) return;
+    [right setNeedsLayout];
+    if (entering || right.window) {
+        [UIView performWithoutAnimation:^{ [right layoutIfNeeded]; }];
+    }
+}
+
 %hook AWEPlayInteractionViewController
 
 - (void)setModel:(id)model {
     %orig;
-    if (!DKInstagramRightIconsActive()) return;
-    UIView *right = self.rightContainerView;
-    if ([right isKindOfClass:%c(AWEElementStackView)]) {
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        [UIView performWithoutAnimation:^{
-            DKInsSyncRightRailStack((AWEElementStackView *)right);
-            [right setNeedsLayout];
-            [right layoutIfNeeded];
-        }];
-        [CATransaction commit];
-        DKProgressOffsetStackDidLayout(right);
-    }
+    DKInsPrepareRightRail(self, NO);
 }
 
 - (void)willDisplay {
     %orig;
-    if (!DKInstagramRightIconsActive()) return;
-    UIView *right = self.rightContainerView;
-    if ([right isKindOfClass:%c(AWEElementStackView)]) {
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        [UIView performWithoutAnimation:^{
-            DKInsSyncRightRailStack((AWEElementStackView *)right);
-            [right setNeedsLayout];
-            [right layoutIfNeeded];
-        }];
-        [CATransaction commit];
-        DKProgressOffsetStackDidLayout(right);
-    }
+    DKInsPrepareRightRail(self, YES);
 }
 
 %end

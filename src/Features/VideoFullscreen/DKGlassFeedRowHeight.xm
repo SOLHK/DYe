@@ -50,7 +50,7 @@ static BOOL gDKSmoothUpdatingPageSnap = NO;
 @property (nonatomic, strong) id savedPageSnapController;
 @property (nonatomic, assign) CGFloat coastingTargetY;
 @property (nonatomic, assign) BOOL resolvingTarget;
-@property (nonatomic, assign) NSInteger lastPrefetchedRow;
+@property (nonatomic, assign) NSInteger prefetchedRowCount;
 @property (nonatomic, assign) BOOL isMultiRowCoast;
 @property (nonatomic, assign) BOOL appliedNormalDeceleration;
 @property (nonatomic, assign) BOOL originalPagingEnabled;
@@ -66,7 +66,6 @@ static DKFeedSmoothScrollState *DKFeedSmoothStateForTable(UITableView *table, BO
     DKFeedSmoothScrollState *state = objc_getAssociatedObject(table, &kDKFeedSmoothStateKey);
     if (!state && create) {
         state = [DKFeedSmoothScrollState new];
-        state.lastPrefetchedRow = -1;
         objc_setAssociatedObject(table, &kDKFeedSmoothStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     return state;
@@ -153,8 +152,6 @@ static void DKSyncTableDecelerationMode(UITableView *table, BOOL smoothOn) {
                 state.savedPageSnapController = currentSnap;
                 DKFeedSetPageSnapInstanceEnabled(currentSnap, NO);
                 [table setPerf_pageSnapController:nil];
-            } else if (state.savedPageSnapController) {
-                DKFeedSetPageSnapInstanceEnabled(state.savedPageSnapController, NO);
             }
             gDKSmoothUpdatingPageSnap = NO;
         }
@@ -237,25 +234,36 @@ static BOOL DKFeedGetRowMinY(UITableView *table, NSInteger row, CGFloat *outMinY
 
 static void DKFeedApplySteplessTargetOnWillEndDragging(UITableView *table,
                                                        UIViewController *controller,
-                                                       CGPoint velocity,
+                                                       CGPoint velocity, CGFloat proposalY,
                                                        CGPoint *targetContentOffset) {
     UIEdgeInsets inset = table.adjustedContentInset;
-    CGFloat maxY = table.contentSize.height - CGRectGetHeight(table.bounds) + inset.bottom;
-    CGFloat freeTargetY = DKFeedFreeTargetY(table.contentOffset.y, velocity.y, -inset.top, maxY);
-    targetContentOffset->y = freeTargetY;
+    CGFloat pageH = CGRectGetHeight(table.bounds);
+    CGFloat maxY = table.contentSize.height - pageH + inset.bottom;
+    CGFloat offset = table.contentOffset.y;
+    CGFloat target = DKFeedReleaseTargetY(offset, velocity.y, proposalY, pageH, -inset.top, maxY);
+    if (targetContentOffset->y != target) targetContentOffset->y = target;
 
     DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable(table, YES);
-    CGFloat pageH = MAX(320.0, CGRectGetHeight(table.bounds));
-    CGFloat travel = fabs(freeTargetY - table.contentOffset.y);
-    state.coastingTargetY = freeTargetY;
-    state.isMultiRowCoast = (travel > pageH * 1.15);
-    NSInteger rowCount = DKFeedRowCount(table);
-    NSInteger projectedRow = DKFeedNearestRowForOffsetY(table, freeTargetY, rowCount);
-    if (controller && rowCount > 0 && projectedRow >= rowCount - 6 && projectedRow != state.lastPrefetchedRow
-        && [controller respondsToSelector:@selector(prefetchFeedListIfNeeded:)]) {
-        state.lastPrefetchedRow = projectedRow;
-        [(AWEFeedTableViewController *)controller prefetchFeedListIfNeeded:(long long)projectedRow];
-    }
+    state.coastingTargetY = target;
+    state.isMultiRowCoast = fabs(target - offset) > pageH * 1.15;
+
+    // Let the host load visible rows. Only anticipate forward landings near
+    // the end, outside the drag-end callback and once per batch per gesture.
+    if (target <= offset || maxY - target > 6.0 * pageH
+        || ![controller respondsToSelector:@selector(prefetchFeedListIfNeeded:)]) return;
+    NSInteger count = DKFeedRowCount(table);
+    if (count <= 0 || state.prefetchedRowCount == count) return;
+    NSInteger row = DKFeedNearestRowForOffsetY(table, target, count);
+    if (row < count - 6) return;
+    state.prefetchedRowCount = count;
+    __weak AWEFeedTableViewController *owner = (AWEFeedTableViewController *)controller;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        AWEFeedTableViewController *vc = owner;
+        if (!vc || !table.window || table.delegate != vc || !state.appliedNormalDeceleration
+            || state.prefetchedRowCount != count || state.coastingTargetY != target
+            || DKFeedRowCount(table) != count) return;
+        [vc prefetchFeedListIfNeeded:(long long)row];
+    });
 }
 
 static BOOL DKGlassFeedHeightActive(UITableView *table) {
@@ -313,11 +321,11 @@ NSString *DKGlassFeedRowHeightStats(void) {
 %hook UIScrollView
 
 - (id)perf_pageSnapController {
-    if (NSThread.isMainThread && !gDKSmoothUpdatingPageSnap
-        && DKFeedSmoothShouldBypassPageSnapAllowUnlaidOut(self, NO)) {
-        return nil;
-    }
-    return %orig;
+    // The host consults this accessor from its scroll accessors. A detached
+    // snap controller needs no preference reads or navigation-stack walk.
+    id snap = %orig;
+    if (!snap || !NSThread.isMainThread || gDKSmoothUpdatingPageSnap) return snap;
+    return DKFeedSmoothShouldBypassPageSnapAllowUnlaidOut(self, NO) ? nil : snap;
 }
 
 - (void)setPerf_pageSnapController:(id)controller {
@@ -412,6 +420,7 @@ NSString *DKGlassFeedRowHeightStats(void) {
         return;
     }
     DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable(self, YES);
+    CGFloat proposalY = targetContentOffset->y;
     state.resolvingTarget = YES;
     %orig;
     state.resolvingTarget = NO;
@@ -419,7 +428,7 @@ NSString *DKGlassFeedRowHeightStats(void) {
     // table has finished applying its own page limit.
     id delegate = ((UITableView *)self).delegate;
     UIViewController *vc = [delegate isKindOfClass:UIViewController.class] ? (UIViewController *)delegate : nil;
-    DKFeedApplySteplessTargetOnWillEndDragging(self, vc, velocity, targetContentOffset);
+    DKFeedApplySteplessTargetOnWillEndDragging(self, vc, velocity, proposalY, targetContentOffset);
 }
 
 %end
@@ -544,28 +553,10 @@ NSString *DKGlassFeedRowHeightStats(void) {
         if (smoothOn) {
             DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable(table, YES);
             state.isMultiRowCoast = NO;
-            state.lastPrefetchedRow = -1;
+            state.prefetchedRowCount = 0;
         }
     }
     %orig;
-}
-
-- (void)scrollViewDidScroll:(UIScrollView *)scrollView {
-    %orig;
-    UITableView *table = self.tableView;
-    if (scrollView != table || (!scrollView.dragging && !scrollView.decelerating)) return;
-    // Route and search eligibility were checked at drag begin.
-    DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable(table, NO);
-    if (!state.appliedNormalDeceleration) return;
-    NSInteger rowCount = DKFeedRowCount(table);
-    if (rowCount <= 0) return;
-    NSInteger nearest = DKFeedNearestRowForOffsetY(table, scrollView.contentOffset.y, rowCount);
-    if (nearest >= rowCount - 6 && [self respondsToSelector:@selector(prefetchFeedListIfNeeded:)]) {
-        if (state.lastPrefetchedRow != nearest) {
-            state.lastPrefetchedRow = nearest;
-            [self prefetchFeedListIfNeeded:(long long)nearest];
-        }
-    }
 }
 
 - (void)scrollViewWillEndDragging:(UIScrollView *)scrollView
@@ -579,10 +570,11 @@ NSString *DKGlassFeedRowHeightStats(void) {
     }
     // Direct delegate dispatch on hosts without the table-level callback.
     state = DKFeedSmoothStateForTable(table, YES);
+    CGFloat proposalY = targetContentOffset->y;
     state.resolvingTarget = YES;
     %orig;
     state.resolvingTarget = NO;
-    DKFeedApplySteplessTargetOnWillEndDragging(table, self, velocity, targetContentOffset);
+    DKFeedApplySteplessTargetOnWillEndDragging(table, self, velocity, proposalY, targetContentOffset);
 }
 
 - (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {

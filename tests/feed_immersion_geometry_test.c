@@ -28,6 +28,18 @@ int main(void) {
     expect(close_to(DKFeedFreeTargetY(0, 2, 0, -500), 0), "short feed");
     expect(close_to(DKFeedFreeTargetY(43, NAN, 0, 9560), 43), "invalid velocity");
 
+    // 41.5.0, 440x956, item 6 of 15. Keep native fractional landings,
+    // even if repeated flicks carry momentum beyond the simple projection.
+    expect(close_to(DKFeedReleaseTargetY(4780, 2, 7296.25, 956, 0, 13384), 7296.25), "carry forward momentum");
+    expect(close_to(DKFeedReleaseTargetY(7296.25, -2, 4932.75, 956, 0, 13384), 4932.75), "reverse native coast");
+    expect(close_to(DKFeedReleaseTargetY(4780, 3, 5736, 956, 0, 13384), 7777), "ignore one-page clamp");
+    expect(close_to(DKFeedReleaseTargetY(4780, -2, 5030, 956, 0, 13384), 2782), "reject stale direction");
+    expect(close_to(DKFeedReleaseTargetY(4780, 2, 4780, 956, 0, 13384), 6778), "reject stalled target");
+    expect(close_to(DKFeedReleaseTargetY(4780, 1, NAN, 956, 0, 13384), 5779), "missing proposal");
+    expect(close_to(DKFeedReleaseTargetY(5050.5, 0, 5736, 956, 0, 13384), 5050.5), "rest without snapping");
+    expect(close_to(DKFeedReleaseTargetY(12000, 3, 15600, 956, 0, 13384), 13384), "tail clamp");
+    expect(close_to(DKFeedReleaseTargetY(80, -2, -330, 956, -18, 13384), -18), "top clamp");
+
     // 41.1 diagnostic capture: a 873pt viewport inside a 956pt root leaves
     // exactly 83pt of the root background beneath the floating glass bar.
     expect(DKFeedHasBottomBarGap(873.0, 956.0, 83.0),

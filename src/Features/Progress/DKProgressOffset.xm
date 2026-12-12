@@ -1027,6 +1027,10 @@ static void DKProgressOffsetRefreshRecords(UITableView *scrollingTable, BOOL set
                 if (!record) continue;
                 if (scrollingTable && record.table != scrollingTable) continue;
                 if (scrollingTable && !settled && !record.deferredDockSync && record.managed) continue;
+                if (!settled && record.table && DKVideoFeedSmoothScrollIsCoastingFlyBy(record.table)) {
+                    record.deferredDockSync = YES;
+                    continue;
+                }
                 if (!root.window || record.page.viewIfLoaded != root) {
                     if (record.managed) DKProgressOffsetClearDock(record, root);
                     record.deferredDockSync = NO;
@@ -1389,7 +1393,7 @@ static void DKProgressOffsetFeedDidScroll(UITableView *table, BOOL settled) {
     if (!settled && DKVideoFeedSmoothScrollIsCoastingFlyBy(table)) return;
     // 先做 O(1) 指针与布尔位短路，绝不在每像素 scrollViewDidScroll: 中无条件调用 convertRect: 遍历窗口矩阵。
     BOOL needsPass = NO;
-    for (UIView *root in gDKProgressDockRoots.allObjects) {
+    for (UIView *root in gDKProgressDockRoots) {
         DKProgressDockRecord *record = objc_getAssociatedObject(root, &kDKProgressDockRecordKey);
         if (!record || record.table != table) continue;
         if (!settled && !record.deferredDockSync) continue;
@@ -1505,6 +1509,14 @@ void DKProgressOffsetStackDidLayout(UIView *stack) {
     if (related && DKInstagramAuthorOverlayActive() && !DKInstagramShowsRelatedBar()) return;
     DKProgressDockRecord *record = DKProgressDockRegister(page);
     if (record.inHostTemporaryOffset && record.hasMeasuredGeometry) return;
+    // Every child layout also notifies its stack. Carry a single dirty
+    // measurement across intermediate cells until the landing enters range.
+    if (DKVideoFeedSmoothScrollIsCoastingFlyBy(record.table)) {
+        record.needsTextMeasurement = YES;
+        record.dirtyLanes = DKFeedDockLaneAll;
+        record.deferredDockSync = YES;
+        return;
+    }
     CGFloat curStackOriginY = DKProgressDockStackOriginY(stack);
     CGFloat prevOriginY = related ? record.measuredRelatedOriginY : (info ? record.measuredLeftOriginY : record.measuredRightOriginY);
     BOOL originChanged = record.hasMeasuredGeometry && fabs(curStackOriginY - prevOriginY) > 0.5;
@@ -2136,6 +2148,10 @@ static void DKProgressOffsetHandlePageContentBind(AWEPlayInteractionViewControll
         record.deferredDockSync = YES;
         record.needsTextMeasurement = YES;
         record.dirtyLanes = DKFeedDockLaneAll;
+    }
+    if (DKVideoFeedSmoothScrollIsCoastingFlyBy(record.table)) {
+        record.deferredDockSync = YES;
+        return;
     }
     // 评论退场或离屏页重新入屏时，重取当前进度并重测原生行位；
     // 若离屏预热已完成且容器/各栈尺寸未变，直接保留 prewarmed 测量缓存（将预热命中率从 0% 提升至接近 100%，消除切页瞬间 TextKit 卡顿）。
