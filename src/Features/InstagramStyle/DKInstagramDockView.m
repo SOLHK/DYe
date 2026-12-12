@@ -985,7 +985,10 @@ static char kDKInsOwnedGlassEffectSigKey;
         [_buttons[i] setImage:(sel ? selectedImg : unselectedImg) forState:UIControlStateNormal];
         if (i < (NSInteger)_nativeItems.count) {
             UITabBarItem *item = _nativeItems[i];
-            if (item.image != unselectedImg) item.image = unselectedImg;
+            // UIKit shows the base platter while its selected-content portal
+            // is detached during push/pop. Both must carry the active glyph.
+            UIImage *base = sel ? selectedImg : unselectedImg;
+            if (item.image != base) item.image = base;
             if (item.selectedImage != selectedImg) item.selectedImage = selectedImg;
         }
     }
@@ -1191,18 +1194,7 @@ static char kDKInsOwnedGlassEffectSigKey;
         }
     }
 
-    // 原生 iOS 26 UITabBar 就绪且非转场兜底时兜底容器隐藏，避免在每次切栏点击时重绘 5 张图标。
-    if (!_nativeTabBarReady || _transitionFallback) {
-        BOOL lightInk = !_lightAppearance;
-        for (NSInteger i = 0; i < (NSInteger)_buttons.count; i++) {
-            BOOL sel = (i == (NSInteger)_selectedTab);
-            UIImage *img = [DKInstagramIconView dockIconImageForKind:(DKInstagramDockIconKind)i
-                                                            selected:sel
-                                                            lightInk:lightInk
-                                                                side:kDKInsDockIconSide];
-            [_buttons[i] setImage:img forState:UIControlStateNormal];
-        }
-    }
+    if (changed) [self refreshButtonImages];
 
     if (!changed || (_nativeTabBarReady && !_transitionFallback)) return;
 
@@ -1694,11 +1686,11 @@ static char kDKInsOwnedGlassEffectSigKey;
     if (tab == DKInsBottomTabSearch) {
         // Search 触发上下文搜索并播放一次透镜按压弹跳，随后柔和恢复到当前驻留栏目（Reels/Home 等）
         NSUInteger ticket = ++_searchRestoreTicket;
-        DKInsBottomTab stayTab = _selectedTab;
+
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (self->_searchRestoreTicket != ticket) return;
-            if ((NSUInteger)stayTab < self->_nativeItems.count) {
-                self->_nativeTabBar.selectedItem = self->_nativeItems[stayTab];
+            if ((NSUInteger)self->_selectedTab < self->_nativeItems.count) {
+                self->_nativeTabBar.selectedItem = self->_nativeItems[self->_selectedTab];
             }
         });
         if (self.onSelectTab) self.onSelectTab(DKInsBottomTabSearch);
@@ -1706,7 +1698,7 @@ static char kDKInsOwnedGlassEffectSigKey;
     }
 
     _searchRestoreTicket++;
-    _selectedTab = tab;
+    [self setSelectedTab:tab animated:YES];
     // 充分尊重 iOS 26+ 原生 _UILiquidLensView 切栏折射，不额外叠加斜向扫光层。
     if (self.onSelectTab) self.onSelectTab(tab);
 }

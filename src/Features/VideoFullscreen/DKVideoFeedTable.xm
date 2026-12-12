@@ -16,6 +16,7 @@ static const CGFloat kDKFeedMinHeightRatio = 0.5;
 static const NSUInteger kDKFeedAncestorLimit = 16;
 
 static char kDKFeedOriginalHeightKey;
+static char kDKSearchViewportKey;
 static char kDKPadFeedBottomReserveKey;
 static char kDKFeedReflowHeightKey;
 static NSHashTable<UITableView *> *gStretchedTables = nil;
@@ -162,7 +163,8 @@ BOOL DKVideoFeedTableIsSelectedRoot(UITableView *table, BOOL *waitingForMount) {
 
 BOOL DKVideoFeedTableImmersionActive(UIView *table) {
     if (!table) return NO;
-    if (DKVideoFullscreenOn()) return !DKVideoUsesNativeSearchGeometry(table, nil);
+    if (DKVideoFullscreenOn()) return [objc_getAssociatedObject(table, &kDKSearchViewportKey) boolValue]
+        || !DKVideoUsesNativeSearchGeometry(table, nil);
     return (DKGlassTabBarActive() || DKInstagramBottomDockActive()) && DKRootFeedController(table) != nil;
 }
 
@@ -454,7 +456,6 @@ static BOOL DKFeedHUDPinsBothDirections(UIView *view) {
 CGRect DKFeedHUDAdjustFrame(UIView *view, CGRect frame) {
     UIView *table = DKFeedTableForView(view);
     if (!table || !DKVideoFeedTableImmersionActive(table)) return CGRectNull;
-    if (DKVideoUsesNativeSearchGeometry(view, nil)) return CGRectNull;
     if (!DKVideoFullscreenOn() && !DKCommentFreezeOn()
         && (!CGAffineTransformIsIdentity(view.transform)
             || fabs(CGRectGetMinY(frame)) > kDKFeedTolerance)) return CGRectNull;
@@ -475,7 +476,7 @@ CGRect DKFeedHUDAdjustFrame(UIView *view, CGRect frame) {
 }
 
 static BOOL DKPinFeedHUDView(UIView *view, BOOL countFallback) {
-    if (!view || DKVideoUsesNativeSearchGeometry(view, nil)) return NO;
+    if (!view) return NO;
 
     CGFloat original = DKFeedOriginalHeight(view);
     if (original <= 0.0) return NO;
@@ -566,6 +567,7 @@ static void DKRefreshFeedTable(UITableView *table) {
         objc_setAssociatedObject(table, &kDKFeedReflowHeightKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         target = table.frame;
         target.size.height = original.doubleValue;
+        objc_setAssociatedObject(table, &kDKSearchViewportKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [gStretchedTables removeObject:table];
     }
 
@@ -595,6 +597,28 @@ static void DKRefreshFeedTable(UITableView *table) {
             @(CGRectGetHeight(target)), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         DKProgressOffsetRequestDockResync();
     }
+}
+
+// The native search controller can ask for row heights during navigation.
+// Wait until its actual bottom bar is mounted, then reflow once outside
+// layout. DKRefreshFeedTable preserves the current row and defers mid-pan.
+void DKVideoPrepareSearchViewport(UITableView *table, CGRect barFrame) {
+    if (!DKVideoFullscreenOn() || ![table isKindOfClass:%c(AWEAwemeDetailTableView)]
+        || !table.window || table.window.windowLevel != UIWindowLevelNormal
+        || objc_getAssociatedObject(table, &kDKSearchViewportKey)
+        || !CGAffineTransformIsIdentity(table.transform)
+        || fabs(CGRectGetMinY(table.frame)) > kDKFeedTolerance
+        || !DKSearchViewportCanExpand(CGRectGetWidth(table.bounds), CGRectGetHeight(table.bounds),
+            CGRectGetHeight(table.superview.bounds), CGRectGetMinY(barFrame), CGRectGetHeight(barFrame))) return;
+    objc_setAssociatedObject(table, &kDKSearchViewportKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!table.window || !DKVideoFullscreenOn() || !DKVideoUsesNativeSearchGeometry(table, nil)) {
+            objc_setAssociatedObject(table, &kDKSearchViewportKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return;
+        }
+        objc_setAssociatedObject(table, &kDKSearchViewportKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKRefreshFeedTable(table);
+    });
 }
 
 void DKVideoFeedTableRefresh(void) {

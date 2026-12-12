@@ -1066,9 +1066,12 @@ static CGRect DKInsSolveAuthorCardTargetFrame(AWEPlayInteractionViewController *
     // 避免新入屏 Cell 首帧误拒有效 dockTop 而跌入高估兜底位置、滑入后产生肉眼可见的“下坠”。
     CGFloat targetBottom = NAN;
     UIView *detail = DKFeedTableForView(root);
-    if ([detail isKindOfClass:%c(AWEAwemeDetailTableView)] && DKVideoUsesNativeSearchGeometry(root, vc)
+    BOOL detailPage = [detail isKindOfClass:%c(AWEAwemeDetailTableView)];
+    NSNumber *original = detailPage ? DKVideoFeedTableOriginalHeight(detail) : nil;
+    CGFloat storyLimit = original ? MIN(h, original.doubleValue) : h;
+    if (detailPage && DKVideoUsesNativeSearchGeometry(root, vc)
         && CGRectGetHeight(detail.bounds) > 80.0) {
-        targetBottom = DKSearchAuthorBottom(h, CGRectGetHeight(detail.bounds));
+        targetBottom = DKSearchAuthorBottom(h, original ? original.doubleValue : CGRectGetHeight(detail.bounds));
     } else {
         CGFloat dockTop = isfinite(explicitDockTop) ? explicitDockTop : DKProgressOffsetAuthorDockTopForPage(vc);
         if (isfinite(dockTop)) targetBottom = dockTop - 2.0 * DKProgressDockGap - 3.0;
@@ -1076,9 +1079,14 @@ static CGRect DKInsSolveAuthorCardTargetFrame(AWEPlayInteractionViewController *
     if (DKInstagramShowsRelatedBar() && bottomStack && DKInsStackHasVisibleContent(bottomStack)) {
         CGFloat relatedTop = CGRectGetMinY(DKAdjustLayoutFrame(bottomStack)) + DKAdjustDockTranslation(bottomStack);
         if (relatedTop > h * 0.4) {
+            storyLimit = MIN(storyLimit, relatedTop);
             CGFloat relatedBottom = relatedTop - DKProgressDockGap;
             targetBottom = isfinite(targetBottom) ? MIN(targetBottom, relatedBottom) : relatedBottom;
         }
+    }
+    if (detailPage) {
+        CGFloat storyBottom = DKDetailStoryAuthorBottom(root, storyLimit, persistAnchor);
+        if (isfinite(storyBottom)) targetBottom = storyBottom;
     }
     NSValue *last = objc_getAssociatedObject(card, &kDKInsAuthorProgressAnchorKey);
     CGPoint anchor = last.CGPointValue;
@@ -1288,6 +1296,8 @@ static void DKInsSyncAuthorOverlay(AWEPlayInteractionViewController *vc, BOOL re
             [gInsSuppressedLeftStacks removeObject:leftStack];
         }
         if (card) {
+            if ([DKFeedTableForView(root) isKindOfClass:%c(AWEAwemeDetailTableView)])
+                DKDetailStoryAuthorBottom(root, NAN, YES);
             DKAdjustSetDockTranslation(card, 0.0);
             [card removeFromSuperview];
             objc_setAssociatedObject(vc, &kDKInsAuthorViewKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);

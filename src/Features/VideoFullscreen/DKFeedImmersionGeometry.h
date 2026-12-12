@@ -55,6 +55,15 @@ static inline int DKFeedHasBottomBarGap(double height, double containerHeight,
         && gap > 0.5 && gap <= barHeight + 0.5;
 }
 
+// The search bar must account for the whole missing strip. Reject transient
+// keyboard frames, landscape and the already expanded viewport.
+static inline int DKSearchViewportCanExpand(double width, double height, double full,
+                                            double barTop, double barHeight) {
+    return width > 0 && width < height && barHeight > 0 && barHeight < 120
+        && fabs(barTop - height) <= 0.5 && fabs(barTop + barHeight - full) <= 0.5
+        && DKFeedHasBottomBarGap(height, full, barHeight);
+}
+
 // Only full-page rows participate. Automatic dimensions, special cards and
 // incomplete layouts keep the size returned by Douyin.
 static inline double DKFeedImmersiveRowHeight(double nativeHeight,

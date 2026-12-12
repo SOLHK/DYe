@@ -11,7 +11,6 @@
 #import "DouyinHeaders.h"
 #import "DKVideoFullscreen.h"
 #import "DKVideoFeedTable.h"
-#import "DKInsPortalMirrorView.h"
 #import "DKUtils.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
@@ -165,59 +164,10 @@ static UIView *DKBarFillView(UIView *root, NSUInteger depth) {
 }
 
 static char kSearchInputGlassKey;
-static char kSearchInputEdgeKey;
 static NSHashTable<AWECommentInputBackgroundView *> *gDetailInputs;
-
-// The search table ends at the slider. Extend only the live player edge
-// under the bar, without changing the native row height or paging origin.
-static void DKSyncSearchInputEdge(UIView *bar, UITableView *table) {
-    UIView *clip = objc_getAssociatedObject(bar, &kSearchInputEdgeKey);
-    DKInsPortalMirrorView *portal = (DKInsPortalMirrorView *)clip.subviews.firstObject;
-    UIView *source = nil;
-    if (table && table.window == bar.window && !CGRectIsEmpty(table.bounds)) {
-        CGPoint center = CGPointMake(CGRectGetMidX(table.bounds), CGRectGetMidY(table.bounds));
-        NSIndexPath *index = [table indexPathForRowAtPoint:center];
-        UITableViewCell *cell = index ? [table cellForRowAtIndexPath:index] : nil;
-        for (UIView *host in cell.contentView.subviews) {
-            for (UIView *child in host.subviews) {
-                if ([child.nextResponder isKindOfClass:%c(AWEDPlayerViewController_Merge)]
-                    && !child.hidden && child.alpha > 0.01) {
-                    source = child;
-                    break;
-                }
-            }
-            if (source) break;
-        }
-    }
-    if (!source && !clip) return;
-    CGRect target = source ? DKVideoContainerTargetFrame(source) : CGRectNull;
-    CGFloat rowH = CGRectGetHeight(table.bounds);
-    if (CGRectIsNull(target) || CGRectGetHeight(target) < rowH + CGRectGetHeight(bar.bounds) - 0.5) {
-        [portal clearPortal];
-        [clip removeFromSuperview];
-        objc_setAssociatedObject(bar, &kSearchInputEdgeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        return;
-    }
-    if (!clip) {
-        portal = [[DKInsPortalMirrorView alloc] initWithFrame:CGRectZero];
-        if (!portal.portalSupported) return;
-        clip = [[UIView alloc] initWithFrame:bar.bounds];
-        clip.userInteractionEnabled = NO;
-        clip.clipsToBounds = YES;
-        [clip addSubview:portal];
-        [bar insertSubview:clip atIndex:0];
-        objc_setAssociatedObject(bar, &kSearchInputEdgeKey, clip, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    if (!CGRectEqualToRect(source.frame, target)) source.frame = target;
-    clip.frame = bar.bounds;
-    // A straight crop of the same layer, without mirroring, blur or a tint.
-    portal.frame = CGRectOffset(target, 0, -rowH);
-    portal.sourceView = source;
-}
 
 static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
     if (!bar.window) {
-        DKSyncSearchInputEdge(bar, nil);
         [((UIView *)objc_getAssociatedObject(bar, &kSearchInputGlassKey)) removeFromSuperview];
         objc_setAssociatedObject(bar, &kSearchInputGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
@@ -235,7 +185,7 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
     BOOL clear = DKVideoFullscreenOn() || search;
     UIView *fill = DKBarFillView(bar, 1);
     if (fill) DKApplyBarBackground(fill, clear);
-    DKApplyBarBackground(bar, search);
+    DKApplyBarBackground(bar, clear);
     if ([owner respondsToSelector:@selector(bottomBarCoordinator)]) {
         AWEAwemeDetailBottomBarCoordinator *coordinator = owner.bottomBarCoordinator;
         if ([coordinator respondsToSelector:@selector(bottomBarBackgroundView)]) {
@@ -243,11 +193,11 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
         }
     }
     // The editing composer and keyboard have a different layout.
-    CGRect inTable = search ? [bar convertRect:bar.bounds toView:table] : CGRectZero;
+    CGRect rectInHost = search ? [bar convertRect:bar.bounds toView:table.superview] : CGRectZero;
     BOOL resting = search && !DKShouldHideDetailBottomBar()
-        && fabs(CGRectGetMinY(inTable) - CGRectGetMaxY(table.bounds)) < 1.0
-        && CGRectGetHeight(bar.bounds) > 0 && CGRectGetHeight(bar.bounds) < 120;
-    DKSyncSearchInputEdge(bar, resting ? table : nil);
+        && CGRectGetHeight(rectInHost) > 0 && CGRectGetHeight(rectInHost) < 120
+        && fabs(CGRectGetMaxY(rectInHost) - CGRectGetMaxY(table.superview.bounds)) < 1.0;
+    if (resting) DKVideoPrepareSearchViewport(table, rectInHost);
 
     UIVisualEffectView *glass = objc_getAssociatedObject(bar, &kSearchInputGlassKey);
     UIView *middle = nil;
@@ -260,7 +210,9 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
             if (middle) break;
         }
     }
-    BOOL visible = middle && !middle.hidden && CGRectGetWidth(middle.bounds) > 12 && CGRectGetHeight(middle.bounds) > 8;
+    BOOL visible = middle && !middle.hidden && CGRectGetWidth(middle.bounds) > 12
+        && CGRectGetHeight(middle.bounds) > 8 && CGRectGetHeight(middle.superview.bounds) < 120
+        && CGRectGetMaxY(middle.frame) <= CGRectGetHeight(bar.bounds) + kDKBarTolerance;
     if (!visible || glass.tag != mode) {
         [glass removeFromSuperview];
         objc_setAssociatedObject(bar, &kSearchInputGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -273,7 +225,6 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
             if (mode == 1) {
                 UIGlassEffect *liquid = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
                 liquid.interactive = NO;
-                liquid.tintColor = [UIColor colorWithWhite:0 alpha:0.20];
                 effect = liquid;
             }
         }
@@ -282,7 +233,6 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
         glass.tag = mode;
         glass.userInteractionEnabled = NO;
         glass.accessibilityElementsHidden = YES;
-        glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
         glass.clipsToBounds = YES;
         glass.layer.cornerCurve = kCACornerCurveContinuous;
         objc_setAssociatedObject(bar, &kSearchInputGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -307,35 +257,6 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
 }
 %end
 
-// Rebind the live edge after cell reuse, even when the input bar keeps
-// the very same frame and UIKit does not request another layout.
-static void DKSearchRefreshVisibleBar(AWEAwemeDetailTableViewController *owner) {
-    for (AWECommentInputBackgroundView *bar in gDetailInputs.allObjects) {
-        if (bar.window && bar.superview == owner.viewIfLoaded) [bar setNeedsLayout];
-    }
-}
-
-%group DKSearchInputPaging
-%hook AWEAwemeDetailTableViewController
-- (void)viewDidAppear:(BOOL)animated {
-    %orig;
-    DKSearchRefreshVisibleBar(self);
-}
-- (void)tableView:(UITableView *)table didDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath {
-    %orig;
-    if (table == self.tableView) DKSearchRefreshVisibleBar(self);
-}
-- (void)scrollViewDidEndDecelerating:(UIScrollView *)scroll {
-    %orig;
-    if (scroll == self.tableView) DKSearchRefreshVisibleBar(self);
-}
-- (void)scrollViewDidEndScrollingAnimation:(UIScrollView *)scroll {
-    %orig;
-    if (scroll == self.tableView) DKSearchRefreshVisibleBar(self);
-}
-%end
-%end
-
 #pragma mark - 协调器整块底色
 
 %group DKDetailBarFillBackgroundHook
@@ -357,12 +278,6 @@ static void DKSearchRefreshVisibleBar(AWEAwemeDetailTableViewController *owner) 
 %ctor {
     gDetailInputs = [NSHashTable weakObjectsHashTable];
     %init;
-    Class detailClass = NSClassFromString(@"AWEAwemeDetailTableViewController");
-    if ([detailClass instancesRespondToSelector:@selector(tableView:didDisplayCell:forRowAtIndexPath:)]
-        && [detailClass instancesRespondToSelector:@selector(scrollViewDidEndDecelerating:)]
-        && [detailClass instancesRespondToSelector:@selector(scrollViewDidEndScrollingAnimation:)]) {
-        %init(DKSearchInputPaging);
-    }
     Class coordinatorClass = NSClassFromString(@"AWEAwemeDetailBottomBarCoordinator");
     if (class_getInstanceMethod(coordinatorClass, @selector(updateBottomBarBackgroundViewWithBottomBarView:))
         && class_getInstanceMethod(coordinatorClass, @selector(bottomBarBackgroundView))) {

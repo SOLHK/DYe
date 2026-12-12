@@ -72,7 +72,8 @@ static BOOL DKMessageListRemoved(DKMessageListItem item) {
 }
 
 static BOOL DKMessageSkylightRowRemoved(void) {
-    return DKMessageListRemoved(DKMessageListItemDaily) && DKMessageListRemoved(DKMessageListItemFriend);
+    return DKPrefBool(DKKeyMessageHideAvatarRow)
+        || (DKMessageListRemoved(DKMessageListItemDaily) && DKMessageListRemoved(DKMessageListItemFriend));
 }
 
 static DKMessageListItem DKMessageSkylightItem(id model) {

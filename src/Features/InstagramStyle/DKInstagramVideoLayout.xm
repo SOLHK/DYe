@@ -860,7 +860,8 @@ static UIView *DKInsCellHostForVideoVC(AWEPlayVideoViewController *vc, UIView **
 static void DKInsSyncBottomBlurMaskForVideoVC(AWEPlayVideoViewController *vc, BOOL allowMask) {
     if (!vc || !vc.isViewLoaded) return;
     DKInsBottomBlurMaskView *mask = objc_getAssociatedObject(vc, &kDKInsBottomBlurMaskKey);
-    BOOL blurMaskOn = allowMask && DKInstagramBottomBlurMaskActive();
+    BOOL blurMaskOn = allowMask && DKInstagramBottomBlurMaskActive()
+        && !DKVideoUsesNativeSearchGeometry(vc.viewIfLoaded, vc);
     static char kDKInsEverSuppressedGradKey;
     if (!blurMaskOn && !mask && !objc_getAssociatedObject(vc, &kDKInsEverSuppressedGradKey)) return;
     UIView *mergeView = nil;

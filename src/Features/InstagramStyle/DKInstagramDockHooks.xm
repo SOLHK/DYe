@@ -290,6 +290,19 @@ static void DKInsEnsureDockTraitObserver(UIView *refView) {
     }
 }
 
+// A push or an interactive pop within the same tab can temporarily
+// detach the feed channel. A genuine tab switch changes the selected VC.
+static DKInsBottomTab DKInsDockResolvedTab(AWENormalModeTabBar *bar) {
+    static __weak UIViewController *lastController;
+    UIViewController *current = DKTabBarControllerForView(bar).selectedViewController;
+    if (!current || (current == lastController && [current isKindOfClass:UINavigationController.class]
+        && (current.transitionCoordinator || ((UINavigationController *)current).viewControllers.count > 1))) {
+        return gInsDockView.selectedTab;
+    }
+    lastController = current;
+    return DKInsCurrentActiveBottomTab();
+}
+
 static BOOL DKInsDetectHostLightPage(AWENormalModeTabBar *bar) {
     if (!bar) return NO;
     UITabBarController *tbc = DKTabBarControllerForView(bar);
@@ -851,7 +864,7 @@ static void DKInsDockSyncBar(AWENormalModeTabBar *bar) {
     gInsDockView.dockLengthFactor = DKDockLengthFactor();
     gInsDockView.dockHeightFactor = DKDockHeightFactor();
     DKInsDockSyncAppearance(bar, NO);
-    if (!DKCommentFullPanelOnScreen()) [gInsDockView setSelectedTab:DKInsCurrentActiveBottomTab() animated:NO];
+    if (!DKCommentFullPanelOnScreen()) [gInsDockView setSelectedTab:DKInsDockResolvedTab(bar) animated:NO];
     DKInsSyncDirectDockPan(bar);
 
     // 关键修复：必须挂载在 UITabBarController.view 而非 bar.window，否则 DKTabBarControllerForView 返回 nil 导致非视频根页滑动与预接触失效！
@@ -928,7 +941,7 @@ void DKInstagramDockSyncSelection(void) {
         return;
     }
     if (!gInsDockView || !DKInstagramBottomDockActive()) return;
-    [gInsDockView setSelectedTab:DKInsCurrentActiveBottomTab() animated:YES];
+    [gInsDockView setSelectedTab:DKInsDockResolvedTab(gInsDouyinBar) animated:YES];
     // 进出消息页/个人页切回视频流时立即无延迟对齐清透液态玻璃材质并校验 platter glassEffect，确保底栏恢复图五原样零残留。
     DKInsDockSyncAppearance(gInsDouyinBar, NO);
     DKInsDockSyncBadgeNow();

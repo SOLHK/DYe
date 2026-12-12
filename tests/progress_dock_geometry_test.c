@@ -386,6 +386,12 @@ static void test_unflushed_956_stack_overhang_in_873_hud_root(void) {
 }
 
 int main(void) {
+    // 8008: 17 segments, 23pt hit area, 3pt visible rail and 10pt lower padding.
+    DKProgressDockGeometry photo = DKProgressDockSolve(823, 3, 873 - (10 - DKProgressDockGap), NAN, 0, 0);
+    expect(photo.valid && close_to(photo.automaticProgressLift, -40), "release hidden related row");
+    expect(close_to(photo.progressTop - DKProgressDockGap, 852), "caption clears photo rail");
+    expect(close_to(810 - photo.automaticProgressLift + 23, 873), "photo hit area ends above input");
+    expect(close_to(DKProgressDockSolve(823, 3, 831, NAN, 0, 0).automaticProgressLift, 0), "visible related row keeps space");
     expect(close_to(DKSearchAuthorBottom(873, 873), 854), "search input height is reserved only once");
     expect(close_to(DKSearchAuthorBottom(956, 873), 854), "search row bounds limit an oversized HUD");
     expect(close_to(DKSearchAuthorBottom(790, 873), 771), "smaller HUD keeps its own bottom");

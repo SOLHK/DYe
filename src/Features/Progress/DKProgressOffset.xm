@@ -1778,6 +1778,28 @@ static void DKStoryIndicatorApply(UIView *view) {
     DKAdjustTransform(view, CGAffineTransformMakeTranslation(0, -DKAdjustValue(DKKeyStoryIndicatorOffset)));
 }
 
+// Detail pages have no feed Dock. A hidden 40pt search suggestion still
+// participates in Masonry, so place the whole hit area from the measured
+// rail, not from the native stack reservation or the current transform.
+CGFloat DKDetailStoryAuthorBottom(UIView *root, CGFloat limit, BOOL apply) {
+    DKProgressDockRecord *record = objc_getAssociatedObject(root, &kDKProgressDockRecordKey);
+    UIView *story = record.storyIndicator;
+    if (apply && !isfinite(limit)) {
+        if (story.superview == root) DKAdjustSetDockTranslation(story, 0);
+        return NAN;
+    }
+    CGRect line = record.storyLine;
+    if (!story || story.superview != root || story.hidden || story.alpha <= 0.01
+        || CGRectIsEmpty(line) || CGRectGetHeight(line) > 6.0) return NAN;
+    CGFloat lowerPadding = CGRectGetMaxY(story.bounds) - CGRectGetMaxY(line);
+    CGFloat nativeBottom = CGRectGetMinY(DKAdjustLayoutFrame(story)) + CGRectGetMaxY(line) - CGRectGetMinY(story.bounds);
+    DKProgressDockGeometry geometry = DKProgressDockSolve(nativeBottom, CGRectGetHeight(line),
+        limit - MAX(0.0, lowerPadding - DKProgressDockGap), NAN, DKAdjustValue(DKKeyStoryIndicatorOffset), 0);
+    if (!geometry.valid) return NAN;
+    if (apply) DKAdjustSetDockTranslation(story, -geometry.automaticProgressLift);
+    return geometry.progressTop - DKProgressDockGap;
+}
+
 static void DKStoryIndicatorUpdate(UIView *view, UIView *bindingCell) {
     AWEPlayInteractionViewController *page = (id)DKPlayInteractionControllerForView(view);
     DKProgressDockRecord *prior = objc_getAssociatedObject(view, &kDKStoryDockOwnerKey);
@@ -1826,12 +1848,20 @@ static void DKStoryIndicatorUpdate(UIView *view, UIView *bindingCell) {
             record.storyCollection = collection;
             if (record.storyWorkID != workID && ![record.storyWorkID isEqual:workID]) record.storyWorkID = workID;
             record.storyLayoutTop = layoutTop;
-            BOOL lostPlacement = NO;
-            if (!changed && record.managed && record.usesStory) {
-                CGFloat desiredBottom = record.dockTop - DKProgressDockGap - DKAdjustValue(DKKeyStoryIndicatorOffset);
-                lostPlacement = fabs(CGRectGetMaxY([view convertRect:line toView:page.viewIfLoaded]) - desiredBottom) > 0.34;
+            if ([record.table isKindOfClass:%c(AWEAwemeDetailTableView)]) {
+                if (DKInstagramAuthorOverlayActive()) {
+                    if (changed || !bindingCell || [bindingCell isKindOfClass:%c(AWEStoryProgressSlideView)]) DKInstagramAuthorSyncLayoutForPage(page);
+                } else {
+                    DKAdjustSetDockTranslation(view, 0);
+                }
+            } else {
+                BOOL lostPlacement = NO;
+                if (!changed && record.managed && record.usesStory) {
+                    CGFloat desiredBottom = record.dockTop - DKProgressDockGap - DKAdjustValue(DKKeyStoryIndicatorOffset);
+                    lostPlacement = fabs(CGRectGetMaxY([view convertRect:line toView:page.viewIfLoaded]) - desiredBottom) > 0.34;
+                }
+                if ((changed || lostPlacement) && !gDKProgressDockRefreshing) DKProgressOffsetScheduleDockRefresh();
             }
-            if ((changed || lostPlacement) && !gDKProgressDockRefreshing) DKProgressOffsetScheduleDockRefresh();
         } else if (record.storyIndicator == indicator && !CGRectIsEmpty(record.storyLine)) {
             record.storyLine = CGRectZero;
             DKAdjustSetDockTranslation(view, 0);
@@ -1859,7 +1889,12 @@ void DKStorySegmentDidBind(UIView *view) {
 }
 
 static void DKStoryIndicatorRefresh(void) {
-    for (UIView *view in gDKStoryIndicators.allObjects) DKStoryIndicatorApply(view);
+    for (UIView *view in gDKStoryIndicators.allObjects) {
+        DKStoryIndicatorApply(view);
+        DKProgressDockRecord *record = objc_getAssociatedObject(view, &kDKStoryDockOwnerKey);
+        if ([record.table isKindOfClass:%c(AWEAwemeDetailTableView)])
+            DKInstagramAuthorSyncLayoutForPage(record.page);
+    }
     DKProgressOffsetRefreshDock();
 }
 

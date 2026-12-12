@@ -230,6 +230,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyMessagePlusMode, @"ic_pluscircle_outlined_20"),
                 ]),
                 DKSection(@"列表顶部", @[
+                    DKRow(DKKeyMessageHideAvatarRow, @"ic_personcircleclean_outlined_20"),
                     DKRow(DKKeyMessageDailyMode, @"ic_clock_outlined_20"),
                     DKRow(DKKeyMessageFriendAvatarMode, @"ic_personcircleclean_outlined_20"),
                     DKRow(DKKeyMessageInteractionMode, @"ic_msgheart_outlined_20"),

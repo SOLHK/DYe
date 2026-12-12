@@ -132,24 +132,14 @@ CGRect DKVideoContainerTargetFrame(UIView *view) {
     if (width <= 0.0 || height <= 0.0) return CGRectNull;
 
     if (search) {
-        // Keep all table, cell and HUD frames native. Only a portrait player
-        // may extend under a mounted search input; the list still clips it.
+        // The table, cell and player share a single viewport. Keep the
+        // interaction view at the original height above the input bar.
         UIView *table = DKFeedTableForView(view);
-        if (![table isKindOfClass:%c(AWEAwemeDetailTableView)] || !window
-            || !DKVideoFullscreenOn() || !CGAffineTransformIsIdentity(view.transform)
-            || fabs(height - CGRectGetHeight(table.bounds)) > kDKGeometryTolerance
-            || width >= height || !DKMergeCanCoverScreen((AWEDPlayerViewController_Merge *)view.nextResponder))
+        if (!DKVideoFullscreenOn() || !DKVideoFeedTableOriginalHeight(table)
+            || !CGAffineTransformIsIdentity(view.transform) || width >= height
+            || !DKMergeCanCoverScreen((AWEDPlayerViewController_Merge *)view.nextResponder))
             return CGRectNull;
-        CGFloat fullHeight = CGRectGetHeight(table.superview.bounds);
-        CGFloat gap = fullHeight - height;
-        if (gap < 1 || gap > 120) return CGRectNull;
-        for (UIView *bar in table.superview.subviews) {
-            if ([bar isKindOfClass:%c(AWECommentInputBackgroundView)] && !bar.hidden
-                && fabs(CGRectGetMinY(bar.frame) - CGRectGetMaxY(table.frame)) <= kDKGeometryTolerance
-                && fabs(CGRectGetHeight(bar.frame) - gap) <= kDKGeometryTolerance)
-                return CGRectMake(0, 0, width, fullHeight);
-        }
-        return CGRectNull;
+        return CGRectMake(0, 0, width, CGRectGetHeight(table.bounds));
     }
 
     // 开启「底部模糊遮罩」后，视频容器严格保持原生未撑高比例（不放大裁切到底栏背后），

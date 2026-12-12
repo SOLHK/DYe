@@ -480,13 +480,28 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
                                                                selected:NO lightInk:NO side:26.0];
             UIImage *darkSelected = [DKInstagramIconView dockIconImageForKind:(DKInstagramDockIconKind)item.tag
                                                                    selected:YES lightInk:NO side:26.0];
-            expect([UIImagePNGRepresentation(item.image) isEqualToData:UIImagePNGRepresentation(darkIcon)]
+            expect([UIImagePNGRepresentation(item.image) isEqualToData:UIImagePNGRepresentation(item == nativeDock.selectedItem ? darkSelected : darkIcon)]
                    && [UIImagePNGRepresentation(item.selectedImage) isEqualToData:UIImagePNGRepresentation(darkSelected)],
                    @"Light dock retains dark ink on both backdrop modes");
         }
     }
     [dock setNoBackdrop:NO animated:NO];
     saveScreenshot(stage, docsDir, @"ins-reels-light-dock.png");
+
+    for (NSNumber *value in @[@(DKInsBottomTabReels), @(DKInsBottomTabDirect), @(DKInsBottomTabReels),
+                              @(DKInsBottomTabProfile), @(DKInsBottomTabReels)]) {
+        DKInsBottomTab tab = (DKInsBottomTab)value.integerValue;
+        [dock setSelectedTab:tab animated:NO];
+        [dock setLightAppearance:tab != DKInsBottomTabReels animated:NO];
+        UIImageView *replica = [dock makeLiveTransitionReplicaView];
+        expect(replica && nativeDock.selectedItem.tag == tab, @"Transition retains the selected slot");
+        for (UITabBarItem *item in nativeDock.items) {
+            BOOL filled = [UIImagePNGRepresentation(item.image) isEqualToData:UIImagePNGRepresentation(item.selectedImage)];
+            expect(filled == (item.tag == tab), @"Only the active glyph stays filled when the lens detaches");
+        }
+    }
+    [dock setSelectedTab:DKInsBottomTabHome animated:NO];
+    [dock setLightAppearance:YES animated:NO];
 
     // 7b2. 验证浅色/磨砂玻璃评论区展开文案头切换黑色高对比文字，避免白字看不清
     DKInstagramCommentCaptionHeaderView *lightHeader = [[DKInstagramCommentCaptionHeaderView alloc] initWithFrame:CGRectMake(0, 0, 440, 140)];

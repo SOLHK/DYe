@@ -445,6 +445,7 @@ static NSString *const DKKeyMessageSlotMode         = @"DYKillerMessageSlotMode"
 static NSString *const DKKeyMessageSearchMode       = @"DYKillerMessageSearchMode";
 static NSString *const DKKeyMessagePlusMode         = @"DYKillerMessagePlusMode";
 // 列表顶部：头像行开头的业务入口、头像行里的好友头像、互动消息会话。
+static NSString *const DKKeyMessageHideAvatarRow    = @"DYKillerMessageHideAvatarRow";
 static NSString *const DKKeyMessageDailyMode        = @"DYKillerMessageDailyMode";
 static NSString *const DKKeyMessageFriendAvatarMode = @"DYKillerMessageFriendAvatarMode";
 static NSString *const DKKeyMessageInteractionMode  = @"DYKillerMessageInteractionMode";

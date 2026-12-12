@@ -15,6 +15,7 @@
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
 #import "DKCommentGlass.h"
+#import "DKVideoFeedTable.h"
 #import "DKGlassGuard.h"
 #import "DKInstagramPalette.h"
 #import "DKInstagramRuntimeBridge.h"
@@ -63,6 +64,7 @@ static const CGFloat kDKEditCardKeyboardGap = 10.0;
 static const CGFloat kDKEditCardFloatLift = 14.0;
 
 static NSHashTable<UIView *> *gEditCardEmoticonBars;
+static __weak UIView *gDetailEditContainer;
 
 @interface DKCommentFloatingInputHost : UIView
 @end
@@ -145,9 +147,9 @@ static NSHashTable<UIView *> *gEditCardEmoticonBars;
             UIGlassEffect *glass = [UIGlassEffect effectWithStyle:
                 clearGlass ? UIGlassEffectStyleClear : UIGlassEffectStyleRegular];
             glass.interactive = NO;
-            glass.tintColor = dark
-                ? [UIColor colorWithRed:0.12 green:0.13 blue:0.16 alpha:(clearGlass ? 0.34 : 0.22)]
-                : [UIColor colorWithWhite:0.98 alpha:(clearGlass ? 0.36 : 0.42)];
+            if (!clearGlass) glass.tintColor = dark
+                ? [UIColor colorWithRed:0.12 green:0.13 blue:0.16 alpha:0.22]
+                : [UIColor colorWithWhite:0.98 alpha:0.42];
             _effectView.overrideUserInterfaceStyle = dark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
             _effectView.effect = glass;
             _tintView.backgroundColor = UIColor.clearColor;
@@ -414,16 +416,29 @@ BOOL DKCommentFloatingInputBarActiveForContainer(UIView *container) {
     return DKCommentControllerShouldFloat(controller);
 }
 
+// Direct replies can be hosted by the detail input controller without
+// ever presenting AWECommentContainerViewController.
+static BOOL DKDetailEditCardEnabled(UIView *container) {
+    if (![container.superview isKindOfClass:%c(AWECommentInputBackgroundView)] || !container.window) return NO;
+    return DKCommentFloatingEditCardPrefEnabled() || DKCommentFloatingBarPrefEnabled()
+        || (DKGlassOSAvailable() && DKPrefBool(DKKeyCommentGlass))
+        || (DKPrefInteger(DKKeySearchVideoInputStyle) == 1 && DKVideoUsesNativeSearchGeometry(container, nil));
+}
+
 BOOL DKCommentFloatingEditCardActiveForContainer(UIView *container) {
-    if (!container || container.hidden || container.alpha < 0.01 || !DKCommentFloatingEditCardPrefEnabled()) return NO;
+    if (!container || container.hidden || container.alpha < 0.01) return NO;
     AWECommentContainerViewController *controller = DKCommentControllerForView(container);
-    if (!controller || !DKCommentControllerIsStandard(controller)) return NO;
+    if (controller) {
+        if (!DKCommentFloatingEditCardPrefEnabled() || !DKCommentControllerIsStandard(controller)) return NO;
+    } else if (!DKDetailEditCardEnabled(container)) return NO;
     if (DKContainsVisibleEmoticonPanel(container, 0)) return NO;
     UIView *kbView = DKCommentFindKeyboardLayoutSubview(container);
     CGFloat kbH = kbView ? CGRectGetHeight(kbView.bounds) : 0.0;
     CGFloat containerH = CGRectGetHeight(container.bounds);
     if (kbH >= 90.0 && containerH >= 170.0) return YES;
-    if (containerH >= 220.0 && DKCommentTreeContainsFirstResponder(container, 0)) return YES;
+    // A detached keyboard can leave just the editor and its tool rows.
+    if ((containerH >= 220.0 || (!controller && containerH > 100.0))
+        && DKCommentTreeContainsFirstResponder(container, 0)) return YES;
     return NO;
 }
 
@@ -431,7 +446,7 @@ static BOOL DKCommentSolveEditCardSpanInContainer(UIView *container, CGFloat *ra
     if (!container) return NO;
     CGFloat containerW = CGRectGetWidth(container.bounds);
     CGFloat containerH = CGRectGetHeight(container.bounds);
-    if (containerW <= 80.0 || containerH <= 160.0) return NO;
+    if (containerW <= 80.0 || containerH <= 100.0) return NO;
 
     UIView *middle = DKCommentFindMiddleContainerSubview(container);
     UIView *kbView = DKCommentFindKeyboardLayoutSubview(container);
@@ -462,7 +477,7 @@ static BOOL DKCommentSolveEditCardSpanInContainer(UIView *container, CGFloat *ra
     if (container.window && gEditCardEmoticonBars.count > 0) {
         CGRect containerInWin = [container convertRect:container.bounds toView:nil];
         for (UIView *bar in gEditCardEmoticonBars.allObjects) {
-            if (!bar.window || bar.hidden || bar.alpha <= 0.01 || CGRectIsEmpty(bar.bounds)) continue;
+            if (bar.window != container.window || bar.hidden || bar.alpha <= 0.01 || CGRectIsEmpty(bar.bounds)) continue;
             UIView *barSuper = bar.superview;
             if (!barSuper) continue;
             CGRect barRestInSuper = DKCommentUnshiftedFrame(bar);
@@ -851,6 +866,7 @@ static UIView *DKFindFloatingInputField(UIView *container) {
         [queue removeObjectAtIndex:0];
         [depths removeObjectAtIndex:0];
 
+        if ([cur isKindOfClass:DKCommentFloatingEditCardView.class]) continue;
         if (cur != container && !cur.hidden && cur.alpha > 0.01
             && ![cur isKindOfClass:UIVisualEffectView.class]
             && ![cur isKindOfClass:UIControl.class]
@@ -1149,6 +1165,13 @@ static BOOL DKCommentEditCardShouldUseDarkStyle(UIView *container, AWECommentCon
 
 static void DKRestoreFloatingEditEmoticonBar(UIView *bar) {
     if (!bar || ![objc_getAssociatedObject(bar, &kEditCardEmoticonManagedKey) boolValue]) return;
+    objc_setAssociatedObject(bar, &kEditCardEmoticonManagedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    for (UIView *sub in bar.subviews) {
+        UIColor *original = objc_getAssociatedObject(sub, &kEditCardSavedBgKey);
+        if (!original) continue;
+        if ([sub.backgroundColor isEqual:UIColor.clearColor]) sub.backgroundColor = original;
+        objc_setAssociatedObject(sub, &kEditCardSavedBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     NSValue *savedT = objc_getAssociatedObject(bar, &kEditCardSavedTransformKey);
     if (savedT) {
         bar.transform = savedT.CGAffineTransformValue;
@@ -1156,12 +1179,11 @@ static void DKRestoreFloatingEditEmoticonBar(UIView *bar) {
     }
     id savedBg = objc_getAssociatedObject(bar, &kEditCardSavedBgKey);
     if (savedBg) {
-        if (!DKPrefBool(DKKeyCommentGlass)) {
+        if (!DKPrefBool(DKKeyCommentGlass) || gDetailEditContainer) {
             bar.backgroundColor = (savedBg == NSNull.null) ? nil : (UIColor *)savedBg;
         }
         objc_setAssociatedObject(bar, &kEditCardSavedBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    objc_setAssociatedObject(bar, &kEditCardEmoticonManagedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 static void DKSyncFloatingEditEmoticonBarsForContainer(UIView *container, BOOL activeCard) {
@@ -1180,7 +1202,7 @@ static void DKSyncFloatingEditEmoticonBarsForContainer(UIView *container, BOOL a
     emojiScale = MIN(1.0, MAX(0.86, emojiScale));
 
     for (UIView *bar in gEditCardEmoticonBars.allObjects) {
-        if (!bar.window || bar.hidden || bar.alpha <= 0.01 || CGRectIsEmpty(bar.bounds) || !bar.superview) {
+        if (bar.window != container.window || bar.hidden || bar.alpha <= 0.01 || CGRectIsEmpty(bar.bounds) || !bar.superview) {
             DKRestoreFloatingEditEmoticonBar(bar);
             continue;
         }
@@ -1247,7 +1269,7 @@ static void DKRestoreFloatingEditCardAppearance(UIView *container) {
         }
         id savedBg = objc_getAssociatedObject(v, &kEditCardSavedBgKey);
         if (savedBg) {
-            if (!DKPrefBool(DKKeyCommentGlass)) {
+            if (!DKPrefBool(DKKeyCommentGlass) || container == gDetailEditContainer) {
                 v.backgroundColor = (savedBg == NSNull.null) ? nil : (UIColor *)savedBg;
             }
             objc_setAssociatedObject(v, &kEditCardSavedBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1279,6 +1301,7 @@ static void DKRestoreFloatingEditCardAppearance(UIView *container) {
     }
     objc_setAssociatedObject(container, &kEditCardTrackedViewsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     DKSyncFloatingEditEmoticonBarsForContainer(container, NO);
+    if (gDetailEditContainer == container) gDetailEditContainer = nil;
 }
 
 static char kNonFloatFieldTrackedViewsKey;
@@ -1574,7 +1597,8 @@ static void DKApplyFloatingEditCardAppearance(UIView *container, BOOL activeCard
     }
     BOOL dark = DKCommentEditCardShouldUseDarkStyle(container, owner);
     BOOL useLiquid = DKGlassOSAvailable();
-    BOOL clearGlass = DKPrefBool(DKKeyCommentGlass) && DKPrefBool(DKKeyCommentGlassClear);
+    if (!owner) gDetailEditContainer = container;
+    BOOL clearGlass = !owner || (DKPrefBool(DKKeyCommentGlass) && DKPrefBool(DKKeyCommentGlassClear));
     [cardView applyCardStyleDark:dark useLiquidGlass:useLiquid clearGlass:clearGlass];
 
     // 1. 清透容器背景、满宽底板与分隔细线，并将输入区主体（middleContainer 及上方附件条）上移 kDKEditCardFloatLift 嵌入圆角卡片。
@@ -1950,11 +1974,16 @@ static void DKSetCommentEditing(AWECommentContainerViewController *controller, B
 %group DKCommentFloatingInputContainerHooks
 %hook DKCommentFloatingInputHost
 
+- (void)didMoveToWindow {
+    %orig;
+    if (!((UIView *)self).window && self == gDetailEditContainer) DKRestoreFloatingEditCardAppearance(self);
+}
+
 - (void)layoutSubviews {
     %orig;
     UIView *container = (UIView *)self;
     BOOL floatPref = DKCommentFloatingBarPrefEnabled();
-    BOOL cardPref = DKCommentFloatingEditCardPrefEnabled();
+    BOOL cardPref = DKCommentFloatingEditCardPrefEnabled() || DKDetailEditCardEnabled(container);
     BOOL nonFloatEditing = !cardPref && DKCommentInputContainerIsExpandedEditing(container);
     if (floatPref || cardPref || nonFloatEditing
         || objc_getAssociatedObject(container, &kFloatTrackedViewsKey)
@@ -1972,7 +2001,7 @@ static void DKSetCommentEditing(AWECommentContainerViewController *controller, B
         objc_setAssociatedObject(container, &kEditCardLastActiveStateKey, @(activeCard), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
         AWECommentContainerViewController *owner = DKCommentControllerForView(container);
-        if (stateChanged && owner) {
+        if (stateChanged && owner && DKCommentInputContainer(owner) == container) {
             // 输入容器在键盘弹起与收起（含上下滑动收键盘）切换瞬间立即全量同步面板玻璃、列表铺满与边缘雾化压制，杜绝残留遮罩。
             DKApplyCommentControllerState(owner);
             return;
@@ -2049,6 +2078,11 @@ static void DKCommentNoteFloatingEditEmoticonBar(UIView *bar) {
     if (!bar) return;
     if (!gEditCardEmoticonBars) gEditCardEmoticonBars = [NSHashTable weakObjectsHashTable];
     [gEditCardEmoticonBars addObject:bar];
+    UIView *detail = gDetailEditContainer;
+    if (detail && detail.window == bar.window && DKCommentFloatingEditCardActiveForContainer(detail)) {
+        DKApplyFloatingEditCardAppearance(detail, YES);
+        return;
+    }
     if (!DKCommentFloatingEditCardPrefEnabled() && ![objc_getAssociatedObject(bar, &kEditCardEmoticonManagedKey) boolValue]) {
         return;
     }

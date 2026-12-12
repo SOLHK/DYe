@@ -24,6 +24,10 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 
+@interface AWEIMChatListViewController : UIViewController
+@property (nonatomic, strong) UITableView *tableView;
+@end
+
 @interface AWEIMChatTabTableView : UITableView
 @end
 
@@ -942,7 +946,7 @@ static void DKInsSyncMessagesTable(AWEIMChatTabTableView *table) {
         }
         UIColor *background = DKInsPageBackground(dark);
         if (![table.backgroundColor isEqual:background]) table.backgroundColor = background;
-        DKInsMsgSyncAncestorContainerBackgrounds(table.superview, YES);
+        DKInsMsgSyncAncestorContainerBackgrounds(table.backgroundView ?: table.superview, YES);
         table.separatorStyle = UITableViewCellSeparatorStyleNone;
 
         // 仅当外层没有已经应用 50pt inset 的滚动容器时，才对 table 自身补足顶部搜索条间距
@@ -1150,6 +1154,19 @@ static char kDKInsMsgRowBgKey;
 static char kDKInsMsgAppliedRowBgKey;
 static char kDKInsMsgRowStyledKey;
 
+// UIKit and the host can insert their own background containers beside
+// contentView or under a swipe wrapper. Follow only row-sized surfaces.
+static void DKInsMsgCollectRowSurfaces(UIView *root, CGSize size, NSMutableArray<UIView *> *surfaces) {
+    for (UIView *view in root.subviews) {
+        if ([view isKindOfClass:UIControl.class] || [view isKindOfClass:UILabel.class]
+            || CGRectGetWidth(view.bounds) < size.width * 0.90
+            || CGRectGetHeight(view.bounds) < size.height - 2.0
+            || CGRectGetHeight(view.bounds) > size.height + 2.0) continue;
+        if (![surfaces containsObject:view]) [surfaces addObject:view];
+        DKInsMsgCollectRowSurfaces(view, size, surfaces);
+    }
+}
+
 static void DKInsMsgSyncRowBackground(UITableViewCell *cell, BOOL active, BOOL dark) {
     DKInsSyncNativeSystemThemeWithOptions(cell, active, NO);
     if (!active && !objc_getAssociatedObject(cell, &kDKInsMsgRowStyledKey)) return;
@@ -1164,12 +1181,7 @@ static void DKInsMsgSyncRowBackground(UITableViewCell *cell, BOOL active, BOOL d
             [surfaces addObject:ccView];
         }
     }
-    for (UIView *subview in content.subviews) {
-        if ([surfaces containsObject:subview]) continue;
-        if (subview.class != UIView.class || fabs(CGRectGetWidth(subview.frame) - CGRectGetWidth(content.bounds)) > 2.0
-            || fabs(CGRectGetHeight(subview.frame) - CGRectGetHeight(content.bounds)) > 2.0) continue;
-        [surfaces addObject:subview];
-    }
+    if (!CGRectIsEmpty(cell.bounds)) DKInsMsgCollectRowSurfaces(cell, cell.bounds.size, surfaces);
 
     BOOL nativeDark = dark && DKInsUsesNativeDarkPalette();
     BOOL styled = NO;
@@ -1177,9 +1189,13 @@ static void DKInsMsgSyncRowBackground(UITableViewCell *cell, BOOL active, BOOL d
         UIColor *current = view.backgroundColor;
         UIColor *previous = objc_getAssociatedObject(view, &kDKInsMsgAppliedRowBgKey);
         BOOL stillApplied = previous && [current isEqual:previous];
-        UIColor *native = stillApplied ? objc_getAssociatedObject(view, &kDKInsMsgRowBgKey) : current;
+        id saved = stillApplied ? objc_getAssociatedObject(view, &kDKInsMsgRowBgKey) : current;
+        UIColor *native = saved == NSNull.null ? nil : (UIColor *)saved;
         UIColor *target = nil;
         if (active) {
+            // Anchor the row to the same opaque palette as its section header,
+            // even for transparent cells over a native #161616 backing.
+            if (dark && !nativeDark && view == cell) target = DKInsPageBackground(YES);
             CGFloat red = 0, green = 0, blue = 0, alpha = 0;
             UIColor *resolved = [native resolvedColorWithTraitCollection:view.traitCollection];
             if ([resolved getRed:&red green:&green blue:&blue alpha:&alpha] && alpha > 0.05) {
@@ -1204,7 +1220,7 @@ static void DKInsMsgSyncRowBackground(UITableViewCell *cell, BOOL active, BOOL d
         if (target) {
             styled = YES;
             if (![current isEqual:target]) {
-                objc_setAssociatedObject(view, &kDKInsMsgRowBgKey, native, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(view, &kDKInsMsgRowBgKey, native ?: (id)NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 objc_setAssociatedObject(view, &kDKInsMsgAppliedRowBgKey, target, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 view.backgroundColor = target;
             }
@@ -1280,6 +1296,11 @@ void DKInstagramMessagesRefreshAppearance(void) {
     return orig;
 }
 
+%end
+%end
+
+%group DKInsMsgCellSetupHooks
+%hook AWEIMChatListCommonCell
 - (void)setupChatBackgroundColorOf:(id)holder {
     %orig;
     if (DKInstagramMessagesUIActive() || objc_getAssociatedObject(self, &kDKInsMsgRowStyledKey)) {
@@ -1287,6 +1308,11 @@ void DKInstagramMessagesRefreshAppearance(void) {
     }
 }
 
+%end
+%end
+
+%group DKInsMsgCellRenderHooks
+%hook AWEIMChatListCommonCell
 - (void)renderWithHolder:(id)holder {
     %orig;
     if (DKInstagramMessagesUIActive() || objc_getAssociatedObject(self, &kDKInsMsgRowStyledKey)) {
@@ -1294,6 +1320,11 @@ void DKInstagramMessagesRefreshAppearance(void) {
     }
 }
 
+%end
+%end
+
+%group DKInsMsgCellThemeHooks
+%hook AWEIMChatListCommonCell
 - (void)onThemeDidChanged {
     %orig;
     if (DKInstagramMessagesUIActive() || objc_getAssociatedObject(self, &kDKInsMsgRowStyledKey)) {
@@ -1301,6 +1332,30 @@ void DKInstagramMessagesRefreshAppearance(void) {
     }
 }
 
+%end
+%end
+
+// The list controller sets its own table backing during theme reloads,
+// after the tab skeleton has already received the Instagram palette.
+%group DKInsMsgListBackground
+%hook AWEIMChatListViewController
+- (void)__setupTableViewBackgroundColor:(id)color {
+    if (DKInstagramMessagesUIActive() && [color isKindOfClass:UIColor.class]) {
+        color = DKInsPageBackground(DKInsPageInterfaceStyle(self.viewIfLoaded) == UIUserInterfaceStyleDark);
+    }
+    %orig(color);
+}
+%end
+%end
+
+%group DKInsMsgListDisplay
+%hook AWEIMChatListViewController
+- (void)tableView:(UITableView *)table willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)path {
+    %orig;
+    if (table == self.tableView && DKInstagramMessagesUIActive()) {
+        DKInsMsgSyncRowBackground(cell, YES, DKInsPageInterfaceStyle(table) == UIUserInterfaceStyleDark);
+    }
+}
 %end
 %end
 
@@ -1368,14 +1423,28 @@ void DKInstagramMessagesRefreshAppearance(void) {
     if (NSClassFromString(@"AWEIMSkylightCommonCell")) {
         %init(DKInsMsgSkylightHooks);
     }
+    Class listClass = NSClassFromString(@"AWEIMChatListViewController");
+    if ([listClass instancesRespondToSelector:NSSelectorFromString(@"__setupTableViewBackgroundColor:")]) {
+        %init(DKInsMsgListBackground);
+    }
+    if ([listClass instancesRespondToSelector:@selector(tableView)]
+        && [listClass instancesRespondToSelector:@selector(tableView:willDisplayCell:forRowAtIndexPath:)]) {
+        %init(DKInsMsgListDisplay);
+    }
     Class chatCellCls = NSClassFromString(@"AWEIMChatListCommonCell");
     if (chatCellCls) {
         %init(DKInsMsgCellHooks);
-        if ([chatCellCls instancesRespondToSelector:NSSelectorFromString(@"chatBackgroundColor")]
-            && [chatCellCls instancesRespondToSelector:NSSelectorFromString(@"setupChatBackgroundColorOf:")]
-            && [chatCellCls instancesRespondToSelector:NSSelectorFromString(@"renderWithHolder:")]
-            && [chatCellCls instancesRespondToSelector:NSSelectorFromString(@"onThemeDidChanged")]) {
+        if ([chatCellCls instancesRespondToSelector:NSSelectorFromString(@"chatBackgroundColor")]) {
             %init(DKInsMsgCellColorHooks);
+        }
+        if ([chatCellCls instancesRespondToSelector:NSSelectorFromString(@"setupChatBackgroundColorOf:")]) {
+            %init(DKInsMsgCellSetupHooks);
+        }
+        if ([chatCellCls instancesRespondToSelector:NSSelectorFromString(@"renderWithHolder:")]) {
+            %init(DKInsMsgCellRenderHooks);
+        }
+        if ([chatCellCls instancesRespondToSelector:NSSelectorFromString(@"onThemeDidChanged")]) {
+            %init(DKInsMsgCellThemeHooks);
         }
     }
     if (NSClassFromString(@"AWEIMMessageTabRootViewController")) {
