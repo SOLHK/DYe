@@ -207,8 +207,8 @@ static UIImage *DKInsRenderBottomBlurStripImage(UIImage *sourceImage, NSString *
 }
 
 static id DKInsVidSafeValue(id obj, NSString *key) {
-    if (!obj || !key.length) return nil;
-    @try { return [obj valueForKey:key]; } @catch (__unused NSException *e) { return nil; }
+    SEL getter = NSSelectorFromString(key);
+    return [obj respondsToSelector:getter] ? ((id (*)(id, SEL))objc_msgSend)(obj, getter) : nil;
 }
 
 #pragma mark - 1. 横屏模糊环境背景视图
@@ -665,9 +665,9 @@ static void DKInsApplySceneExposure(AWEPlayVideoViewController *vc, CGFloat expo
     }
 }
 
-static void DKInsUpdateSceneExposureForVideoVC(AWEPlayVideoViewController *vc, UIImage *cover, NSString *urlStr) {
+static void DKInsUpdateSceneExposureForVideoVC(AWEPlayVideoViewController *vc, UIImage *cover, NSString *urlStr, BOOL landscape) {
     if (!vc) return;
-    if (DKInsVideoIsLandscape(vc)) {
+    if (landscape) {
         objc_setAssociatedObject(vc, &kDKInsPendingExposureKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         DKInsApplySceneExposure(vc, DKInsHDRExposureForSceneLuminance(0.0, YES));
         return;
@@ -865,12 +865,13 @@ static UIView *DKInsCellHostForVideoVC(AWEPlayVideoViewController *vc, UIView **
 static void DKInsSyncBottomBlurMaskForVideoVC(AWEPlayVideoViewController *vc, BOOL allowMask) {
     if (!vc || !vc.isViewLoaded) return;
     DKInsBottomBlurMaskView *mask = objc_getAssociatedObject(vc, &kDKInsBottomBlurMaskKey);
+    BOOL blurMaskOn = allowMask && DKInstagramBottomBlurMaskActive();
+    static char kDKInsEverSuppressedGradKey;
+    if (!blurMaskOn && !mask && !objc_getAssociatedObject(vc, &kDKInsEverSuppressedGradKey)) return;
     UIView *mergeView = nil;
     UIView *cellHost = DKInsCellHostForVideoVC(vc, &mergeView);
     AWEAwemeModel *model = DKInsModelForVideoVC(vc);
     BOOL isImagePost = (model && model.awemeType == 68);
-    BOOL blurMaskOn = allowMask && DKInstagramBottomBlurMaskActive();
-    static char kDKInsEverSuppressedGradKey;
     if (blurMaskOn && !isImagePost) {
         objc_setAssociatedObject(vc, &kDKInsEverSuppressedGradKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         DKInsSyncNativeBottomGradientForVideoVC(vc, YES);
@@ -970,7 +971,7 @@ static void DKInsSyncBottomBlurMaskForVideoVC(AWEPlayVideoViewController *vc, BO
                                 DKInsBottomBlurMaskView *strongMask = weakMask;
                                 if (!strongVC || !strongMask || DKVideoIsProfileCoverPreview(strongVC.viewIfLoaded)) return;
                                 if ([urlStr isEqualToString:objc_getAssociatedObject(strongVC, &kDKInsBottomBlurCoverURLKey)]) {
-                                    DKInsUpdateSceneExposureForVideoVC(strongVC, img, urlStr);
+                                    DKInsUpdateSceneExposureForVideoVC(strongVC, img, urlStr, DKInsVideoIsLandscape(strongVC));
                                     DKInsSyncBottomBlurMaskForVideoVC(strongVC, YES);
                                 }
                             });
@@ -1000,21 +1001,26 @@ static void DKInsSyncVideoControllerLayout(AWEPlayVideoViewController *vc) {
         if (!gInsVideoControllers) gInsVideoControllers = [NSHashTable weakObjectsHashTable];
         [gInsVideoControllers addObject:vc];
     }
-    if (!profileCover && DKInstagramStyleEnabled()) {
-        urlStr = DKInsCoverURLForVideoVC(vc);
-        liveCover = DKInsExtractCoverImageFromVideoVC(vc);
-        if (!liveCover && urlStr.length) liveCover = [DKInsCoverImageCache() objectForKey:urlStr];
-        DKInsUpdateSceneExposureForVideoVC(vc, liveCover, urlStr);
+    BOOL instagram = !profileCover && DKInstagramStyleEnabled();
+    BOOL active = instagram && DKInstagramVideoFullscreenActive();
+    BOOL isLandscape = instagram && DKInsVideoIsLandscape(vc);
+    BOOL landscape = active && isLandscape;
+    BOOL wantAmbientBlur = landscape && !DKInstagramBottomBlurMaskActive();
+    if (instagram) {
+        if (!isLandscape || wantAmbientBlur) {
+            urlStr = DKInsCoverURLForVideoVC(vc);
+            NSString *pending = objc_getAssociatedObject(vc, &kDKInsPendingExposureKey);
+            if (wantAmbientBlur || !urlStr.length || (![urlStr isEqual:pending]
+                && ![DKInsSceneLuminanceCache() objectForKey:urlStr])) {
+                liveCover = DKInsExtractCoverImageFromVideoVC(vc);
+                if (!liveCover && urlStr.length) liveCover = [DKInsCoverImageCache() objectForKey:urlStr];
+            }
+        }
+        DKInsUpdateSceneExposureForVideoVC(vc, liveCover, urlStr, isLandscape);
     }
     DKInsSyncBottomBlurMaskForVideoVC(vc, !profileCover);
 
     DKInsAmbientBlurView *blur = objc_getAssociatedObject(vc, &kDKInsAmbientBlurKey);
-    BOOL active = !profileCover && DKInstagramVideoFullscreenActive();
-    BOOL landscape = active && DKInsVideoIsLandscape(vc);
-    // 开启「底部模糊遮罩」时，横屏 16:9 遵循原生 Instagram Reels 纯黑留白美学（绝不硬贴封面色块），
-    // 同时仍消除抖音原生为「全屏观看」强行上移的 -31pt 偏移，让横屏居中呈现。
-    BOOL wantAmbientBlur = landscape && !DKInstagramBottomBlurMaskActive();
-
     if (landscape) {
         UIView *ttView = DKInsFindTTPlayerViewInVideoVC(vc);
         if (ttView) {

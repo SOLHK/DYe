@@ -16,6 +16,18 @@ static inline double DKFeedFreeTargetY(double offset, double velocity,
     return fmax(minY, fmin(offset + travel, maxY));
 }
 
+// A pan reports finger speed in points/s with the opposite sign. Only
+// recover a multi-page flick when the callback speed has already been cut.
+static inline double DKFeedReleaseVelocity(double velocity, double fingerY, double page) {
+    double pan = -fingerY / 1000.0;
+    if (!isfinite(pan) || !(page > 0) || fabs(pan) < 0.012
+        || fabs(pan) * kDKFeedSteplessDecelerationRate / (1.0 - kDKFeedSteplessDecelerationRate) <= page)
+        return velocity;
+    if (!isfinite(velocity) || velocity == 0 || (velocity * pan > 0 && fabs(pan) > fabs(velocity)))
+        return pan;
+    return velocity;
+}
+
 // Keep the actual UIKit proposal captured before the host edits it. Rebuilding
 // every landing from velocity discards momentum on successive swipes.
 static inline double DKFeedReleaseTargetY(double offset, double velocity, double proposal,
@@ -23,8 +35,12 @@ static inline double DKFeedReleaseTargetY(double offset, double velocity, double
     double fallback = DKFeedFreeTargetY(offset, velocity, minY, maxY);
     if (!isfinite(proposal) || !isfinite(velocity) || fabs(velocity) < 0.012
         || (proposal - offset) * velocity <= 0.0) return fallback;
-    // A delegate may already have received a forced row boundary.
-    if (page > 0 && fabs(remainder(proposal - minY, page)) < 0.5
+    // The host can cap a flick at the old viewport height, or at a
+    // fractional boundary after an inset/row resize. Keep longer momentum.
+    if (page > 0 && fabs(fallback - offset) > page
+        && fabs(proposal - offset) < fabs(fallback - offset)) return fallback;
+    if (page > 0 && fabs(proposal - offset) <= page + 0.5
+        && fabs(remainder(proposal - minY, page)) < 0.5
         && fabs(proposal - fallback) > 0.5) return fallback;
     return fmax(minY, fmin(proposal, maxY));
 }

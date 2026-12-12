@@ -1427,6 +1427,17 @@ static void DKProgressOffsetSyncSinglePageNow(AWEPlayInteractionViewController *
     }
 }
 
+// The same row can enter through viewWillAppear, willDisplay and the
+// table delegate during one swipe. Reuse only a completed, clean layout.
+static BOOL DKProgressCanReuseMovingPage(DKProgressDockRecord *record, UIView *root, NSString *itemID) {
+    return record.managed && record.hasMeasuredGeometry && !record.deferredDockSync
+        && !record.needsTextMeasurement && !record.deferredTextMeasurement
+        && record.dirtyLanes == DKFeedDockLaneNone && !record.inHostTemporaryOffset
+        && itemID.length && [itemID isEqualToString:record.itemID]
+        && CGSizeEqualToSize(root.bounds.size, record.measuredRootSize)
+        && (record.table.dragging || record.table.decelerating);
+}
+
 void DKProgressOffsetPreparePageBeforeDisplay(UIViewController *page) {
     if (!NSThread.isMainThread || gDKProgressDockRefreshing) return;
     if (!page || ![page isKindOfClass:NSClassFromString(@"AWEPlayInteractionViewController")]) return;
@@ -1441,6 +1452,7 @@ void DKProgressOffsetPreparePageBeforeDisplay(UIViewController *page) {
         return;
     }
     NSString *curID = DKProgressDockItemID(interaction);
+    if (DKProgressCanReuseMovingPage(record, root, curID)) return;
     BOOL idChanged = (curID.length && record.itemID.length && ![curID isEqualToString:record.itemID]);
     if (!record.hasMeasuredGeometry || idChanged || record.dirtyLanes != DKFeedDockLaneNone
         || !CGSizeEqualToSize(root.bounds.size, record.measuredRootSize)) {
@@ -2300,6 +2312,8 @@ static void DKProgressOffsetHandlePageContentBind(AWEPlayInteractionViewControll
     for (UIView *root in gDKProgressDockRoots.allObjects) {
         if (![root isDescendantOfView:cell]) continue;
         DKProgressDockRecord *record = objc_getAssociatedObject(root, &kDKProgressDockRecordKey);
+        if (!flyBy && record.table == table && record.page
+            && DKProgressCanReuseMovingPage(record, root, DKProgressDockItemID(record.page))) continue;
         record.table = table;
         record.deferredDockSync = YES;
         if (flyBy) continue;
@@ -2318,9 +2332,7 @@ static void DKProgressOffsetHandlePageContentBind(AWEPlayInteractionViewControll
                     DKProgressOffsetPreplaceOffscreenPage(record.page, record);
                 }];
                 [CATransaction commit];
-                if (DKInstagramAuthorOverlayActive()) {
-                    DKInstagramAuthorSyncLayoutForPage(record.page);
-                }
+                // PreplaceOffscreenPage already synchronizes the author with the measured Dock top.
             }
         }
     }

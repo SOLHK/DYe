@@ -40,6 +40,20 @@ int main(void) {
     expect(close_to(DKFeedReleaseTargetY(12000, 3, 15600, 956, 0, 13384), 13384), "tail clamp");
     expect(close_to(DKFeedReleaseTargetY(80, -2, -330, 956, -18, 13384), -18), "top clamp");
 
+    // 41.5 Reels: 956pt rows, 873pt native viewport, 12 loaded rows.
+    expect(close_to(DKFeedReleaseTargetY(6692, 3, 7565, 956, 0, 10516), 9689), "short native viewport clamp");
+    expect(close_to(DKFeedReleaseTargetY(6692, -3, 5736.75, 956, 0, 10516), 3695), "fractional reverse clamp");
+    expect(close_to(DKFeedReleaseTargetY(6920, 2, 7647.25, 956, 0, 10516), 8918), "re-flick between rows");
+    expect(close_to(DKFeedReleaseTargetY(6692, 0.2, 6870, 956, 0, 10516), 6870), "keep short native drift");
+    expect(close_to(DKFeedReleaseTargetY(6692, 2, 9560, 956, 0, 10516), 9560), "retain longer aligned momentum");
+
+    expect(close_to(DKFeedReleaseVelocity(0.5, -3000, 956), 3), "recover clipped flick");
+    expect(close_to(DKFeedReleaseVelocity(0, 2000, 956), -2), "recover reverse flick");
+    expect(close_to(DKFeedReleaseVelocity(3, -1500, 956), 3), "preserve faster momentum");
+    expect(close_to(DKFeedReleaseVelocity(-2, -3000, 956), -2), "ignore stale opposite pan");
+    expect(close_to(DKFeedReleaseVelocity(0, -400, 956), 0), "no synthetic slow drift");
+    expect(close_to(DKFeedReleaseVelocity(1, NAN, 956), 1), "missing pan speed");
+
     // 41.1 diagnostic capture: a 873pt viewport inside a 956pt root leaves
     // exactly 83pt of the root background beneath the floating glass bar.
     expect(DKFeedHasBottomBarGap(873.0, 956.0, 83.0),

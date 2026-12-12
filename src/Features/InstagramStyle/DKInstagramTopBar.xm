@@ -1233,12 +1233,18 @@ static BOOL DKInsScrollViewEligible(UIScrollView *scrollView) {
 }
 
 void DKInstagramTopBarHandleFeedPan(UIPanGestureRecognizer *pan, UITableView *table) {
-    if (!pan || !table || !DKInstagramTopBarAutoHideActive() || gInsRefreshDragging) return;
-    if (gInsTopFollowing) return;
-    if (!DKInsScrollViewEligible(table)) return;
+    if (!pan || !table || gInsRefreshDragging || gInsTopFollowing) return;
+    UIGestureRecognizerState state = pan.state;
+    // Reuse eligibility only for this gesture on the same mounted table.
+    if (state != UIGestureRecognizerStateBegan && pan == gInsTrackedPan
+        && table == gInsTrackedScrollView) {
+        if (!table.window || !DKInstagramTopBarAutoHideActive()) {
+            gInsTrackedPan = nil;
+            return;
+        }
+    } else if (!DKInsScrollViewEligible(table)) return;
 
     CGFloat pageH = CGRectGetHeight(table.bounds);
-    UIGestureRecognizerState state = pan.state;
     if (state == UIGestureRecognizerStateBegan) {
         gInsTrackedPan = pan;
         gInsTrackedScrollView = table;
@@ -1300,14 +1306,15 @@ void DKInstagramTopBarScrollWillBeginDragging(UIScrollView *scrollView) {
 }
 
 void DKInstagramTopBarScrollDidScroll(UIScrollView *scrollView) {
-    if (!DKInstagramTopBarAutoHideActive() || gInsTopFollowing || gInsRefreshDragging) return;
-    if (scrollView != gInsTrackedScrollView) {
+    if (gInsTopFollowing || gInsRefreshDragging) return;
+    if (scrollView == gInsTrackedScrollView) {
+        if (!gInsPagingNavState.active) return;
+        UIGestureRecognizerState state = gInsTrackedPan.state;
+        if (state == UIGestureRecognizerStateBegan || state == UIGestureRecognizerStateChanged) return;
+        if (!DKInstagramTopBarAutoHideActive()) return;
+    } else {
         if (!DKInsScrollViewEligible(scrollView)) return;
         gInsTrackedScrollView = scrollView;
-    }
-    if (gInsTrackedPan && (gInsTrackedPan.state == UIGestureRecognizerStateBegan
-                           || gInsTrackedPan.state == UIGestureRecognizerStateChanged)) {
-        return;
     }
     CGFloat pageH = CGRectGetHeight(scrollView.bounds);
     if (pageH < 180.0) pageH = 844.0;
