@@ -1,5 +1,11 @@
 # Dye
 
+## 官方频道
+
+[Telegram 频道：Naloiafeed](https://t.me/Naloiafeed)
+
+最新版本和更新内容优先在 Telegram 频道发布，GitHub 仓库将在后续同步更新。
+
 基于 [HierarchThurs/DYKiller](https://github.com/HierarchThurs/DYKiller) 的抖音 UI 增强插件。
 当前已同步上游 [`0.7.4`](https://github.com/HierarchThurs/DYKiller/releases/tag/DYKiller_0.7.4) 的功能修复，保留上游 MIT 许可。上游记录的抖音测试版本为 `41.2.0`。
 
