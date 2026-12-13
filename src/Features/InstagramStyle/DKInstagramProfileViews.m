@@ -326,7 +326,7 @@ static UIImage *DKInsProfAddPersonIcon(void) {
     CGFloat left = CGRectGetMinX(frame), right = CGRectGetMaxX(frame);
     CGFloat top = CGRectGetMinY(frame), bottom = CGRectGetMaxY(frame);
     CGFloat radius = MIN(28.0, MIN(CGRectGetHeight(frame) * 0.5, CGRectGetWidth(frame) * 0.25));
-    BOOL dark = (DKInsPageInterfaceStyle(self) == UIUserInterfaceStyleDark);
+    BOOL dark = (DKInsResolvedViewInterfaceStyle(self) == UIUserInterfaceStyleDark);
     NSInteger styleMode = DKInsProfileInfoPopoverStyle();
     CAShapeLayer *shape = (CAShapeLayer *)self.layer;
 

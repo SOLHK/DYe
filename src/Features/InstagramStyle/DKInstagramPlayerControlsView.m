@@ -6,8 +6,7 @@
 //
 
 #import "DKInstagramPlayerControlsView.h"
-#import "DKInstagramRuntimeBridge.h"
-#import "DKUtils.h"
+#import "DKInstagramPalette.h"
 
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
@@ -71,7 +70,7 @@ static const CGFloat kDKInsPlayMuteGap = 14.0;
 }
 
 - (void)syncGlassAppearance {
-    BOOL dark = (DKInsPageInterfaceStyle(self) == UIUserInterfaceStyleDark);
+    BOOL dark = (DKInsResolvedViewInterfaceStyle(self) == UIUserInterfaceStyleDark);
     NSInteger wantState = dark ? 1 : 0;
     if (_appliedDarkState == wantState && _blurView.effect != nil) return;
     _appliedDarkState = wantState;
@@ -82,7 +81,7 @@ static const CGFloat kDKInsPlayMuteGap = 14.0;
             if (self->_usesLiquidGlass) {
                 UIGlassEffect *glass = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
                 // 浅色模式严格使用无底色通透液态玻璃（tintColor = nil），深色模式使用暗色玻璃染色
-                glass.tintColor = dark ? DKGlassTintForStyle(UIUserInterfaceStyleDark) : nil;
+                glass.tintColor = DKInsClearGlassTintForStyle(style);
                 glass.interactive = YES;
                 self->_blurView.overrideUserInterfaceStyle = style;
                 self->_blurView.effect = glass;

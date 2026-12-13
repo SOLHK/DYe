@@ -29,4 +29,35 @@ static inline UIColor *DKInsDarkSecondaryInk(void) {
     return DKInsRGBColor(DKInsUsesNativeDarkPalette() ? 0xA3A3A3 : 0xA7ADB5);
 }
 
+static inline UIUserInterfaceStyle DKInsResolvedViewInterfaceStyle(UIView *view) {
+    for (UIView *cur = view; cur && ![cur isKindOfClass:UIWindow.class]; cur = cur.superview) {
+        if (cur.overrideUserInterfaceStyle != UIUserInterfaceStyleUnspecified) {
+            return cur.overrideUserInterfaceStyle;
+        }
+    }
+    UIWindowScene *scene = view.window.windowScene;
+    if (!scene) {
+        for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+            if ([s isKindOfClass:UIWindowScene.class]
+                && (s.activationState == UISceneActivationStateForegroundActive
+                    || s.activationState == UISceneActivationStateForegroundInactive)) {
+                scene = (UIWindowScene *)s;
+                break;
+            }
+        }
+    }
+    UIUserInterfaceStyle style = scene ? scene.traitCollection.userInterfaceStyle : UIUserInterfaceStyleUnspecified;
+    if (style == UIUserInterfaceStyleUnspecified && view) {
+        style = view.traitCollection.userInterfaceStyle;
+    }
+    if (style == UIUserInterfaceStyleUnspecified) {
+        style = UIScreen.mainScreen.traitCollection.userInterfaceStyle;
+    }
+    return style == UIUserInterfaceStyleDark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
+}
+
+static inline UIColor *DKInsClearGlassTintForStyle(UIUserInterfaceStyle style) {
+    return style == UIUserInterfaceStyleDark ? [UIColor colorWithWhite:0.0 alpha:0.30] : nil;
+}
+
 #endif

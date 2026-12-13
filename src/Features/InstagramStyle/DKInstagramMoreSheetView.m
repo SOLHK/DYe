@@ -6,7 +6,7 @@
 //
 
 #import "DKInstagramMoreSheetView.h"
-#import "DKInstagramRuntimeBridge.h"
+#import "DKInstagramPalette.h"
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
 
@@ -255,7 +255,7 @@ static __weak DKInstagramMoreSheetView *gActiveMoreSheet = nil;
                                                                         audioSubtitle:audioSubtitle
                                                                            coverImage:coverImage
                                                                              coverURL:coverURL];
-    sheet.overrideUserInterfaceStyle = DKInsPageInterfaceStyle(window);
+    sheet.overrideUserInterfaceStyle = DKInsResolvedViewInterfaceStyle(window);
     if (configure) configure(sheet);
     gActiveMoreSheet = sheet;
     [window addSubview:sheet];
