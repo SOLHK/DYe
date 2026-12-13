@@ -495,6 +495,8 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     [dock setNoBackdrop:NO animated:NO];
     saveScreenshot(stage, docsDir, @"ins-reels-light-dock.png");
 
+    [dock setDirectBadgeValue:@"8"];
+    [dock layoutIfNeeded];
     for (NSNumber *value in @[@(DKInsBottomTabReels), @(DKInsBottomTabDirect), @(DKInsBottomTabReels),
                               @(DKInsBottomTabProfile), @(DKInsBottomTabReels)]) {
         DKInsBottomTab tab = (DKInsBottomTab)value.integerValue;
@@ -506,6 +508,26 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
         UIImageView *replica = [dock makeLiveTransitionReplicaView];
         expect(replica.subviews.count == 1 && CGRectEqualToRect(replica.bounds, dock.bounds),
                @"Snapshot uses the original Dock geometry");
+        UIView *host = replica.subviews.firstObject;
+        NSUInteger iconCount = 0;
+        BOOL allIconsSquare = YES;
+        BOOL hasOffscreenTabBar = NO;
+        UILabel *repBadge = nil;
+        for (UIView *sub in host.subviews) {
+            if ([sub isKindOfClass:UITabBar.class]) hasOffscreenTabBar = YES;
+            if ([sub isKindOfClass:UIImageView.class]) {
+                iconCount++;
+                CGFloat iw = CGRectGetWidth(sub.frame);
+                CGFloat ih = CGRectGetHeight(sub.frame);
+                if (fabs(iw - ih) > 0.25 || ih < 18.0 || ih > 27.0) allIconsSquare = NO;
+            }
+            if ([sub isKindOfClass:UILabel.class]) repBadge = (UILabel *)sub;
+        }
+        expect(!hasOffscreenTabBar && iconCount == 5 && allIconsSquare,
+               @"Transition replica renders five 1:1 non-deformed tab icons without offscreen UITabBar");
+        expect(repBadge != nil && CGRectGetHeight(repBadge.frame) >= 13.0 && CGRectGetHeight(repBadge.frame) <= 18.5
+               && CGRectGetMaxY(repBadge.frame) < CGRectGetMaxY([dock restCapsuleFrame]),
+               @"Transition replica keeps unread badge circular and inside capsule bounds");
         expect(parent == nativeDock.superview && !nativeDock.hidden && CGPointEqualToPoint(center, nativeDock.center)
                && [tint isEqual:nativeDock.tintColor], @"Capture preserves the real Dock and its tint");
         expect(replica && nativeDock.selectedItem.tag == tab, @"Transition retains the selected slot");
@@ -518,6 +540,7 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
             expect(filled == (item.tag == tab), @"Only the active glyph stays filled when the lens detaches");
         }
     }
+    [dock setDirectBadgeValue:nil];
     [dock setSelectedTab:DKInsBottomTabHome animated:NO];
     [dock setLightAppearance:YES animated:NO];
 

@@ -110,35 +110,7 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
 }
 
 static char kDKInsOwnedGlassEffectSigKey;
-
-static UIView *DKInsDockFindSubviewByClassSubstring(UIView *root, NSString *substr, NSUInteger depth) {
-    if (!root || substr.length == 0 || depth > 7) return nil;
-    if ([NSStringFromClass(root.class) containsString:substr]) return root;
-    for (UIView *sub in root.subviews) {
-        UIView *found = DKInsDockFindSubviewByClassSubstring(sub, substr, depth + 1);
-        if (found) return found;
-    }
-    return nil;
-}
-
-static void DKInsDockStripAnimationsRecursively(CALayer *layer, NSUInteger depth) {
-    if (!layer || depth > 8) return;
-    [layer removeAllAnimations];
-    for (CALayer *sub in layer.sublayers) {
-        DKInsDockStripAnimationsRecursively(sub, depth + 1);
-    }
-}
-
-static UIView *DKInsLocatePlatterInTabBar(UITabBar *tabBar) {
-    if (!tabBar) return nil;
-    Class platterCls = NSClassFromString(kDKInsPlatterClassName) ?: NSClassFromString(kDKInsItemPlatterClassName);
-    UIView *platter = platterCls ? DKInsDockFindSubviewOfClass(tabBar, platterCls, 0) : nil;
-    if (!platter) {
-        Class altCls = NSClassFromString(kDKInsItemPlatterClassName);
-        if (altCls && altCls != platterCls) platter = DKInsDockFindSubviewOfClass(tabBar, altCls, 0);
-    }
-    return platter;
-}
+static char kDKInsPlatterAppliedSigKey;
 
 static BOOL DKInsApplyClearGlassToPlatter(UIView *platter,
                                           BOOL clearPlatter,
@@ -157,8 +129,10 @@ static BOOL DKInsApplyClearGlassToPlatter(UIView *platter,
         }
         if (outSupported) *outSupported = YES;
 
+        NSNumber *appliedSig = objc_getAssociatedObject(platter, &kDKInsPlatterAppliedSigKey);
         NSNumber *ownedSig = current ? objc_getAssociatedObject(current, &kDKInsOwnedGlassEffectSigKey) : nil;
-        if (ownedSig != nil && ownedSig.integerValue == sig
+        if (appliedSig != nil && appliedSig.integerValue == sig
+            && ownedSig != nil && ownedSig.integerValue == sig
             && platter.overrideUserInterfaceStyle == platterStyle) {
             return YES;
         }
@@ -184,6 +158,8 @@ static BOOL DKInsApplyClearGlassToPlatter(UIView *platter,
             if (installed && installed != glass) {
                 objc_setAssociatedObject(installed, &kDKInsOwnedGlassEffectSigKey, @(sig), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
+            objc_setAssociatedObject(platter, &kDKInsPlatterAppliedSigKey, @(sig), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [platter setNeedsLayout];
             return YES;
         } @catch (__unused NSException *e) {
             if (outSupported) *outSupported = NO;
@@ -206,21 +182,20 @@ static BOOL DKInsApplyClearGlassToPlatter(UIView *platter,
 
 @end
 
-// 独立只读原生 UITabBar 转场副本：在左滑进入 / 右滑退出他人主页（hidesBottomBarWhenPushed）期间，
-// 直接启用与实时底栏 100% 同源的 UIKit._UITabBarItemPlatterView + _UILiquidLensView + _UITabSelectionView(CABackdropLayer)，
-// 锁定 safeAreaInsets 并在每次 layoutSubviews / didMoveToWindow / trait 变更时幂等重装 Clear 玻璃与静息透镜，
-// 彻底根除手绘 UIVisualEffectView 缺少 CABackdropLayer 压暗造成的选中胶囊变亮灰、边缘变暗、图标微移与角标失真。
-@interface DKInsReplicaTabBar : UITabBar
-@property (nonatomic, assign) UIEdgeInsets lockedSafeAreaInsets;
-@property (nonatomic, assign) BOOL hasLockedSafeAreaInsets;
-@property (nonatomic, copy) void (^onNeedsSync)(void);
+// 独立单宿主转场容器（严格满足 replica.subviews.count == 1 几何契约）：
+// 严禁在离屏/转场快照中新建第二只 UITabBar（iOS 26/27 离屏 UITabBar 无法激活 Clear 玻璃而退回 Regular 磨砂亮灰，
+// 悬浮 VisualProvider 安全区压缩 platter 高度会触发 2.55x 纵向拉伸形变，且 _UILiquidLensView 的 DestOutView 会停在 {0,0} 裁掉首页上半截）。
+// 改用非零尺寸直接挂载 Clear 玻璃的 UIVisualEffectView 外胶囊 + 独立原生 _UITabSelectionView(CABackdropLayer) 选中压暗透镜 +
+// 1:1 实时等比转换的图标与角标，并在入窗/布局/外观变化时同步刷新 CABackdropLayer 色彩矩阵，实现转场全程零形变、零变色。
+@interface DKInsTransitionReplicaHostView : UIView
+@property (nonatomic, strong) UIVisualEffectView *capsuleEffectView;
+@property (nonatomic, strong) UIVisualEffect *desiredEffect;
+@property (nonatomic, strong) UIView *selectionBackdropView;
+@property (nonatomic, assign) UIUserInterfaceStyle targetStyle;
+- (void)syncBackdropNow;
 @end
 
-@implementation DKInsReplicaTabBar
-
-- (UIEdgeInsets)safeAreaInsets {
-    return self.hasLockedSafeAreaInsets ? self.lockedSafeAreaInsets : [super safeAreaInsets];
-}
+@implementation DKInsTransitionReplicaHostView
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     (void)point;
@@ -230,213 +205,48 @@ static BOOL DKInsApplyClearGlassToPlatter(UIView *platter,
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    if (self.onNeedsSync) self.onNeedsSync();
+    [self syncBackdropNow];
 }
 
 - (void)didMoveToWindow {
     [super didMoveToWindow];
-    if (self.onNeedsSync) self.onNeedsSync();
+    [self syncBackdropNow];
 }
 
 - (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
     [super traitCollectionDidChange:previousTraitCollection];
-    if (self.onNeedsSync) self.onNeedsSync();
+    [self syncBackdropNow];
 }
 
-@end
-
-@interface DKInsTransitionReplicaHostView : UIView
-@property (nonatomic, strong) DKInsReplicaTabBar *replicaBar;
-@property (nonatomic, strong) UIView *fallbackCapsuleView;
-@property (nonatomic, assign) CGRect targetCapsuleFrame;
-@property (nonatomic, assign) BOOL clearPlatter;
-@property (nonatomic, assign) BOOL lightAppearance;
-@property (nonatomic, assign) UIUserInterfaceStyle platterStyle;
-@property (nonatomic, assign) NSInteger glassSignature;
-@property (nonatomic, assign) CGFloat barAlpha;
-@property (nonatomic, assign) CGFloat platterAlpha;
-@property (nonatomic, assign) CGFloat lensAlpha;
-@property (nonatomic, assign) CATransform3D platterSublayerTransform;
-@property (nonatomic, assign) CATransform3D lensSublayerTransform;
-@property (nonatomic, assign) BOOL hasLiveLensNormalizedRect;
-@property (nonatomic, assign) CGRect liveLensNormalizedRect;
-@property (nonatomic, copy) NSArray<NSValue *> *buttonSublayerTransforms;
-@property (nonatomic, copy) NSArray<NSNumber *> *buttonAlphas;
-- (void)syncReplicaNow;
-@end
-
-@implementation DKInsTransitionReplicaHostView {
-    BOOL _syncingReplica;
-}
-
-- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    (void)point;
-    (void)event;
-    return nil;
-}
-
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    [self syncReplicaNow];
-}
-
-- (void)didMoveToWindow {
-    [super didMoveToWindow];
-    [self syncReplicaNow];
-}
-
-- (void)syncReplicaNow {
-    if (_syncingReplica) return;
-    if (!_replicaBar) {
-        _fallbackCapsuleView.hidden = NO;
-        return;
-    }
-    _syncingReplica = YES;
+- (void)syncBackdropNow {
     [UIView performWithoutAnimation:^{
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
-        @try {
-            [self->_replicaBar layoutIfNeeded];
-            UIView *platter = DKInsLocatePlatterInTabBar(self->_replicaBar);
-            if (platter && CGRectGetWidth(platter.bounds) > 10.0 && CGRectGetHeight(platter.bounds) > 10.0
-                && !CGRectIsEmpty(self->_targetCapsuleFrame)) {
-                DKInsApplyClearGlassToPlatter(platter,
-                                              self->_clearPlatter,
-                                              self->_platterStyle,
-                                              self->_glassSignature,
-                                              NO,
-                                              NULL);
-
-                UIView *lens = DKInsDockFindSubviewByClassSubstring(platter, @"_UILiquidLensView", 0);
-                if (lens) {
-                    SEL setNoAnimTimerSel = NSSelectorFromString(@"setForceUnliftTimerWithoutAnimations:");
-                    if ([lens respondsToSelector:setNoAnimTimerSel]) {
-                        ((void (*)(id, SEL, BOOL))objc_msgSend)(lens, setNoAnimTimerSel, YES);
-                    }
-                    SEL unliftSel = NSSelectorFromString(@"forceUnliftWithoutAnimations");
-                    if ([lens respondsToSelector:unliftSel]) {
-                        ((void (*)(id, SEL))objc_msgSend)(lens, unliftSel);
-                    }
-                    SEL placementSel = NSSelectorFromString(@"updateGlassPlacementIfNeededWithAnimated:");
-                    if ([lens respondsToSelector:placementSel]) {
-                        ((void (*)(id, SEL, BOOL))objc_msgSend)(lens, placementSel, NO);
-                    }
-                    SEL restingBgSel = NSSelectorFromString(@"updateRestingBackgroundView");
-                    if ([lens respondsToSelector:restingBgSel]) {
-                        ((void (*)(id, SEL))objc_msgSend)(lens, restingBgSel);
-                    }
-                    if (self->_hasLiveLensNormalizedRect) {
-                        CGFloat pw = CGRectGetWidth(platter.bounds);
-                        CGFloat ph = CGRectGetHeight(platter.bounds);
-                        CGRect wantLens = CGRectMake(pw * self->_liveLensNormalizedRect.origin.x,
-                                                     ph * self->_liveLensNormalizedRect.origin.y,
-                                                     pw * self->_liveLensNormalizedRect.size.width,
-                                                     ph * self->_liveLensNormalizedRect.size.height);
-                        if (CGRectIsEmpty(lens.frame)
-                            || fabs(CGRectGetMidX(lens.frame) - CGRectGetMidX(wantLens)) > 0.5
-                            || fabs(CGRectGetWidth(lens.frame) - CGRectGetWidth(wantLens)) > 0.5) {
-                            lens.frame = wantLens;
-                        }
-                    }
-                    [lens layoutIfNeeded];
-                    if (self->_replicaBar.window) {
-                        UIView *portal = DKInsDockFindSubviewByClassSubstring(lens, @"_UIPortalView", 0);
-                        SEL updatePortalSel = NSSelectorFromString(@"_updateSourceLayer");
-                        if (portal && [portal respondsToSelector:updatePortalSel]) {
-                            ((void (*)(id, SEL))objc_msgSend)(portal, updatePortalSel);
-                        }
-                    }
-                }
-
-                UIView *selView = DKInsDockFindSubviewByClassSubstring(platter, kDKInsSelectionViewClassName, 0);
-                if (selView) {
-                    SEL updateBgSel = NSSelectorFromString(@"updateBackground");
-                    if ([selView respondsToSelector:updateBgSel]) {
-                        ((void (*)(id, SEL))objc_msgSend)(selView, updateBgSel);
-                    }
-                }
-
-                CGRect platterInBar = [platter convertRect:platter.bounds toView:self->_replicaBar];
-                if (CGRectGetWidth(platterInBar) > 10.0 && CGRectGetHeight(platterInBar) > 10.0) {
-                    CGFloat sx = MAX(0.05, CGRectGetWidth(self->_targetCapsuleFrame) / CGRectGetWidth(platterInBar));
-                    CGFloat sy = MAX(0.05, CGRectGetHeight(self->_targetCapsuleFrame) / CGRectGetHeight(platterInBar));
-                    CGFloat barMidX = CGRectGetMidX(self->_replicaBar.bounds);
-                    CGFloat barMidY = CGRectGetMidY(self->_replicaBar.bounds);
-                    CGFloat platterMidX = CGRectGetMidX(platterInBar);
-                    CGFloat platterMidY = CGRectGetMidY(platterInBar);
-                    CGAffineTransform barT = (fabs(sx - 1.0) <= 1e-4 && fabs(sy - 1.0) <= 1e-4)
-                        ? CGAffineTransformIdentity
-                        : CGAffineTransformMakeScale(sx, sy);
-                    if (!CGAffineTransformEqualToTransform(self->_replicaBar.transform, barT)) {
-                        self->_replicaBar.transform = barT;
-                    }
-                    CGPoint targetCenter = CGPointMake(CGRectGetMidX(self->_targetCapsuleFrame) + (barMidX - platterMidX) * sx,
-                                                       CGRectGetMidY(self->_targetCapsuleFrame) + (barMidY - platterMidY) * sy);
-                    if (fabs(self->_replicaBar.center.x - targetCenter.x) > 0.0005
-                        || fabs(self->_replicaBar.center.y - targetCenter.y) > 0.0005) {
-                        self->_replicaBar.center = targetCenter;
-                    }
-                }
-
-                if (fabs(self->_replicaBar.alpha - self->_barAlpha) > 0.002) {
-                    self->_replicaBar.alpha = self->_barAlpha;
-                }
-                if (fabs(platter.alpha - self->_platterAlpha) > 0.002) {
-                    platter.alpha = self->_platterAlpha;
-                }
-                if (!CATransform3DEqualToTransform(platter.layer.sublayerTransform, self->_platterSublayerTransform)) {
-                    platter.layer.sublayerTransform = self->_platterSublayerTransform;
-                }
-
-                NSMutableArray<UIView *> *highlights = [NSMutableArray arrayWithCapacity:4];
-                DKInsDockCollectHighlightViews(self->_replicaBar, highlights, 0);
-                for (UIView *hv in highlights) {
-                    if (fabs(hv.alpha - self->_lensAlpha) > 0.002) {
-                        hv.alpha = self->_lensAlpha;
-                    }
-                }
-                UIView *repSel = DKInsDockFindSelectionView(platter, 0);
-                CALayer *repLensCarrier = (repSel.superview && repSel.superview.subviews.count == 1)
-                    ? repSel.superview.layer : repSel.layer;
-                if (repLensCarrier) {
-                    if (fabsf(repLensCarrier.opacity - (float)self->_lensAlpha) > 0.002f) {
-                        repLensCarrier.opacity = (float)self->_lensAlpha;
-                    }
-                    if (!CATransform3DEqualToTransform(repLensCarrier.sublayerTransform, self->_lensSublayerTransform)) {
-                        repLensCarrier.sublayerTransform = self->_lensSublayerTransform;
-                    }
-                }
-
-                Class btnCls = NSClassFromString(kDKInsTabButtonClassName);
-                if (btnCls && self->_buttonSublayerTransforms.count > 0) {
-                    NSMutableArray<UIView *> *repButtons = [NSMutableArray arrayWithCapacity:10];
-                    DKInsDockCollectTabButtons(platter, btnCls, repButtons);
-                    NSUInteger n = MIN(repButtons.count, self->_buttonSublayerTransforms.count);
-                    for (NSUInteger i = 0; i < n; i++) {
-                        UIView *btn = repButtons[i];
-                        CATransform3D t = self->_buttonSublayerTransforms[i].CATransform3DValue;
-                        if (!CATransform3DEqualToTransform(btn.layer.sublayerTransform, t)) {
-                            btn.layer.sublayerTransform = t;
-                        }
-                        if (i < self->_buttonAlphas.count) {
-                            CGFloat a = self->_buttonAlphas[i].doubleValue;
-                            if (fabs(btn.alpha - a) > 0.002) btn.alpha = a;
-                        }
-                    }
-                }
-
-                DKInsDockStripAnimationsRecursively(platter.layer, 0);
-                self->_replicaBar.hidden = NO;
-                self->_fallbackCapsuleView.hidden = YES;
-            } else {
-                self->_replicaBar.hidden = YES;
-                self->_fallbackCapsuleView.hidden = NO;
+        if (self->_capsuleEffectView) {
+            if (self->_capsuleEffectView.overrideUserInterfaceStyle != self->_targetStyle) {
+                self->_capsuleEffectView.overrideUserInterfaceStyle = self->_targetStyle;
             }
-        } @finally {
-            [CATransaction commit];
+            if (self->_desiredEffect && !self->_capsuleEffectView.effect
+                && CGRectGetWidth(self->_capsuleEffectView.bounds) >= 4.0
+                && CGRectGetHeight(self->_capsuleEffectView.bounds) >= 4.0) {
+                self->_capsuleEffectView.effect = self->_desiredEffect;
+            }
         }
+        if (self->_selectionBackdropView) {
+            if (self->_selectionBackdropView.overrideUserInterfaceStyle != self->_targetStyle) {
+                self->_selectionBackdropView.overrideUserInterfaceStyle = self->_targetStyle;
+            }
+            CGFloat ph = CGRectGetHeight(self->_selectionBackdropView.bounds);
+            if (ph >= 2.0) {
+                self->_selectionBackdropView.layer.cornerRadius = ph * 0.5;
+            }
+            SEL updateBgSel = NSSelectorFromString(@"updateBackground");
+            if ([self->_selectionBackdropView respondsToSelector:updateBgSel]) {
+                ((void (*)(id, SEL))objc_msgSend)(self->_selectionBackdropView, updateBgSel);
+            }
+        }
+        [CATransaction commit];
     }];
-    _syncingReplica = NO;
 }
 
 @end
@@ -736,7 +546,13 @@ static BOOL DKInsApplyClearGlassToPlatter(UIView *platter,
     _capsuleContainer.center = CGPointMake(CGRectGetMidX(rest), CGRectGetMidY(rest));
     _capsuleContainer.layer.cornerRadius = rest.size.height * 0.5;
 
+    BOOL wasZeroGlass = (CGRectGetWidth(_glassView.bounds) < 4.0 || CGRectGetHeight(_glassView.bounds) < 4.0);
     _glassView.frame = _capsuleContainer.bounds;
+    if (!_nativeTabBarReady && (wasZeroGlass || !_glassView.effect)
+        && CGRectGetWidth(_glassView.bounds) >= 8.0 && CGRectGetHeight(_glassView.bounds) >= 8.0) {
+        if (wasZeroGlass) _glassView.effect = nil;
+        [self applyFallbackGlassMaterial];
+    }
     if (!_usesLiquidGlass) {
         _glassView.layer.cornerRadius = rest.size.height * 0.5;
         _glassView.layer.masksToBounds = YES;
@@ -775,7 +591,7 @@ static UIView *DKInsFindSelectionViewInPlatter(UIView *root, NSUInteger depth) {
 
 static void DKInsCollectNativeTabButtons(UIView *root, Class btnCls, NSMutableArray<UIView *> *outBtns, NSUInteger depth) {
     if (!root || !btnCls || depth > 6) return;
-    if ([root isKindOfClass:btnCls] && !root.hidden && root.alpha > 0.01 && !CGRectIsEmpty(root.bounds)) {
+    if ([root isKindOfClass:btnCls] && !root.hidden && root.alpha > 0.005 && !CGRectIsEmpty(root.bounds)) {
         [outBtns addObject:root];
         return;
     }
@@ -784,11 +600,13 @@ static void DKInsCollectNativeTabButtons(UIView *root, Class btnCls, NSMutableAr
     }
 }
 
-static NSArray<NSNumber *> *DKInsLiveButtonCentersInCapsule(UIView *platter, CGRect capInSelf, UIView *selfView, NSUInteger expectedCount) {
-    if (!platter || !platter.superview || expectedCount == 0) return nil;
-    Class btnCls = NSClassFromString(@"_UITabButton");
+// _UITabBarItemPlatterView 同时包含 ContentView 与 SelectedContentView 两套共 10 个 _UITabButton；
+// 按转换到 self 后的中心 X 升序归并去重，优先保留带有效 UIImageView 的实例，得到与 5 个栏目严格对应的唯一按钮列。
+static NSArray<UIView *> *DKInsCollectUniqueLiveButtonsInPlatter(UIView *platter, UIView *selfView, NSUInteger expectedCount) {
+    if (!platter || !platter.superview || !selfView || expectedCount == 0) return nil;
+    Class btnCls = NSClassFromString(kDKInsTabButtonClassName);
     if (!btnCls) return nil;
-    NSMutableArray<UIView *> *raw = [NSMutableArray array];
+    NSMutableArray<UIView *> *raw = [NSMutableArray arrayWithCapacity:expectedCount * 2];
     DKInsCollectNativeTabButtons(platter, btnCls, raw, 0);
     if (raw.count < expectedCount) return nil;
     [raw sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
@@ -796,26 +614,76 @@ static NSArray<NSNumber *> *DKInsLiveButtonCentersInCapsule(UIView *platter, CGR
         CGFloat bx = [selfView convertPoint:b.center fromView:b.superview].x;
         return ax < bx ? NSOrderedAscending : (ax > bx ? NSOrderedDescending : NSOrderedSame);
     }];
-    NSMutableArray<NSNumber *> *xs = [NSMutableArray arrayWithCapacity:expectedCount];
+    NSMutableArray<UIView *> *unique = [NSMutableArray arrayWithCapacity:expectedCount];
     CGFloat lastX = -CGFLOAT_MAX;
     for (UIView *b in raw) {
-        CGFloat x = [selfView convertPoint:b.center fromView:b.superview].x - CGRectGetMinX(capInSelf);
+        CGFloat x = [selfView convertPoint:b.center fromView:b.superview].x;
         if (fabs(x - lastX) > 1.0) {
-            [xs addObject:@(x)];
+            [unique addObject:b];
             lastX = x;
+        } else if (unique.count > 0) {
+            UIView *prev = unique.lastObject;
+            UIView *prevIV = DKInsDockFindSubviewOfClass(prev, UIImageView.class, 0);
+            UIView *curIV = DKInsDockFindSubviewOfClass(b, UIImageView.class, 0);
+            if ((!prevIV || CGRectIsEmpty(prevIV.bounds)) && curIV && !CGRectIsEmpty(curIV.bounds)) {
+                unique[unique.count - 1] = b;
+            }
         }
     }
-    return xs.count == expectedCount ? xs : nil;
+    return unique.count == expectedCount ? unique : nil;
+}
+
+static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
+                                             CGRect cap,
+                                             BOOL usesLiquidGlass,
+                                             BOOL nativeReady,
+                                             NSArray<UIView *> *uniqueButtons,
+                                             NSArray<UIButton *> *fallbackButtons,
+                                             NSUInteger idx,
+                                             NSUInteger count,
+                                             CGFloat *outAlpha) {
+    if (outAlpha) *outAlpha = 1.0;
+    if (uniqueButtons && idx < uniqueButtons.count) {
+        UIView *liveBtn = uniqueButtons[idx];
+        if (outAlpha) *outAlpha = liveBtn.alpha;
+        UIImageView *liveIV = (UIImageView *)DKInsDockFindSubviewOfClass(liveBtn, UIImageView.class, 0);
+        if (liveIV && liveIV.superview && !CGRectIsEmpty(liveIV.bounds)) {
+            CGRect r = [liveIV convertRect:liveIV.bounds toView:selfView];
+            if (CGRectGetWidth(r) >= 4.0 && CGRectGetHeight(r) >= 4.0) {
+                return r;
+            }
+        }
+    } else if (!nativeReady && idx < fallbackButtons.count) {
+        UIButton *fb = fallbackButtons[idx];
+        if (outAlpha) *outAlpha = fb.alpha;
+        if (fb.imageView && fb.imageView.superview && !CGRectIsEmpty(fb.imageView.bounds)) {
+            CGRect r = [fb.imageView convertRect:fb.imageView.bounds toView:selfView];
+            if (CGRectGetWidth(r) >= 4.0 && CGRectGetHeight(r) >= 4.0) {
+                return r;
+            }
+        }
+    }
+    CGFloat pillInset = MIN(kDKInsDockPillInset, MIN(cap.size.width * 0.06, cap.size.height * 0.14));
+    CGFloat slotW = count > 0 ? (MAX(5.0, cap.size.width - pillInset * 2.0) / (CGFloat)count) : cap.size.width;
+    CGFloat refPlatterH = usesLiquidGlass ? 62.0 : kDKInsDockHeight;
+    CGFloat iconScale = DKDockLimit(cap.size.height / MAX(1.0, refPlatterH), 0.45, 1.80);
+    CGFloat side = kDKInsDockIconSide * iconScale;
+    CGFloat cx = CGRectGetMinX(cap) + pillInset + slotW * ((CGFloat)idx + 0.5);
+    if (uniqueButtons && idx < uniqueButtons.count) {
+        UIView *liveBtn = uniqueButtons[idx];
+        cx = [selfView convertPoint:liveBtn.center fromView:liveBtn.superview].x;
+    }
+    CGFloat cy = CGRectGetMidY(cap);
+    return CGRectMake(cx - side * 0.5, cy - side * 0.5, side, side);
 }
 
 // 构建独立透明底液态玻璃转场副本：绝不截取 window（防止把二级主页灰白底截成实心灰条），也不改动实时 _nativeTabBar 层级；
-// iOS 26+ 直接在单宿主容器内挂载只读 DKInsReplicaTabBar（真实 _UITabBarItemPlatterView + _UILiquidLensView + _UITabSelectionView），
-// 严格保持 replica.subviews.count == 1 且选中胶囊、边缘高光、图标坐标与缩放未读角标 1:1 零变色对齐。
+// 单宿主容器内采用非零尺寸直装的 UIVisualEffectView(UIGlassEffectStyleClear) 外胶囊 + 独立原生 _UITabSelectionView(CABackdropLayer) 选中透镜 +
+// 1:1 实时等比转换图标与未读角标，严格保持 replica.subviews.count == 1 且消除一切离屏 UITabBar 磨砂发灰、纵向拉伸形变与图标裁切。
 - (UIImageView *)makeLiveTransitionReplicaView {
     if (CGRectIsEmpty(self.bounds)) return nil;
     BOOL clearPlatter = _noBackdrop || _lightAppearance;
     UIUserInterfaceStyle targetStyle = clearPlatter ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
-    NSInteger glassSig = (_lightAppearance ? 1 : 0) | (_noBackdrop ? 2 : 0);
 
     UIImageView *replica = [[UIImageView alloc] initWithFrame:self.bounds];
     replica.userInteractionEnabled = NO;
@@ -843,8 +711,11 @@ static NSArray<NSNumber *> *DKInsLiveButtonCentersInCapsule(UIView *platter, CGR
 
     [self refreshButtonImages];
 
+    BOOL hasLivePlatter = (_nativePlatter && _nativePlatter.superview
+                           && CGRectGetWidth(_nativePlatter.bounds) > 10.0
+                           && CGRectGetHeight(_nativePlatter.bounds) > 10.0);
     CGRect cap = CGRectZero;
-    if (_nativeTabBarReady && _nativePlatter && _nativePlatter.superview && !CGRectIsEmpty(_nativePlatter.bounds)) {
+    if (hasLivePlatter) {
         cap = [_nativePlatter convertRect:_nativePlatter.bounds toView:self];
     }
     if (CGRectIsEmpty(cap) || cap.size.width <= 2.0 || cap.size.height <= 2.0) {
@@ -855,46 +726,31 @@ static NSArray<NSNumber *> *DKInsLiveButtonCentersInCapsule(UIView *platter, CGR
     }
 
     DKInsTransitionReplicaHostView *host = [[DKInsTransitionReplicaHostView alloc] initWithFrame:self.bounds];
+    host.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     host.userInteractionEnabled = NO;
     host.backgroundColor = UIColor.clearColor;
     host.clipsToBounds = NO;
     host.tintAdjustmentMode = UIViewTintAdjustmentModeNormal;
     host.overrideUserInterfaceStyle = targetStyle;
-    host.targetCapsuleFrame = cap;
-    host.clearPlatter = clearPlatter;
-    host.lightAppearance = _lightAppearance;
-    host.platterStyle = targetStyle;
-    host.glassSignature = glassSig;
-    host.barAlpha = _nativeTabBar ? _nativeTabBar.alpha : 1.0;
-    host.platterAlpha = _nativePlatter ? _nativePlatter.alpha : _capsuleContainer.alpha;
-    host.lensAlpha = _nativeLensCarrier ? (CGFloat)_nativeLensCarrier.opacity : host.platterAlpha;
-    host.platterSublayerTransform = _nativePlatter ? _nativePlatter.layer.sublayerTransform : CATransform3DIdentity;
-    host.lensSublayerTransform = _nativeLensCarrier ? _nativeLensCarrier.sublayerTransform : CATransform3DIdentity;
+    host.targetStyle = targetStyle;
     [replica addSubview:host];
 
     if (CGRectIsEmpty(cap)) return replica;
 
-    // 1. 构造兜底胶囊视图（仅在 iOS < 26 或无原生 _UITabBarPlatterView 的离屏环境下显露；
-    //    暗底清透玻璃模式下使用 Even-Odd 镂空遮罩挖除选中槽亮雾并覆以深色透镜底，同样杜绝亮灰块）
-    UIView *fallbackWrap = [[UIView alloc] initWithFrame:self.bounds];
-    fallbackWrap.userInteractionEnabled = NO;
-    fallbackWrap.backgroundColor = UIColor.clearColor;
-    fallbackWrap.clipsToBounds = NO;
+    CGFloat barAlpha = _nativeTabBar ? _nativeTabBar.alpha : 1.0;
+    CGFloat rawPlatterAlpha = _nativePlatter ? _nativePlatter.alpha : _capsuleContainer.alpha;
+    CGFloat platterAlpha = rawPlatterAlpha * barAlpha;
+    CGFloat rawLensAlpha = _nativeLensCarrier ? (CGFloat)_nativeLensCarrier.opacity : rawPlatterAlpha;
+    CGFloat lensAlpha = MIN(platterAlpha, rawLensAlpha * barAlpha);
 
-    CGRect pill = CGRectZero;
-    if (_nativeTabBarReady && _nativePlatter && _nativePlatter.superview) {
-        UIView *liveSel = DKInsFindSelectionViewInPlatter(_nativePlatter, 0);
-        if (liveSel && liveSel.superview && !CGRectIsEmpty(liveSel.bounds)) {
-            CGRect selInSelf = [liveSel convertRect:liveSel.bounds toView:self];
-            pill = CGRectOffset(selInSelf, -CGRectGetMinX(cap), -CGRectGetMinY(cap));
-        }
-    }
-    if (CGRectIsEmpty(pill) || pill.size.width <= 2.0 || pill.size.height <= 2.0) {
-        pill = [self pillFrameForTab:_selectedTab inCapsuleSize:cap.size];
-    }
+    NSUInteger count = _buttons.count;
+    NSArray<UIView *> *uniqueButtons = hasLivePlatter
+        ? DKInsCollectUniqueLiveButtonsInPlatter(_nativePlatter, self, count) : nil;
 
+    // 1. 外层胶囊液态玻璃底板（必须先赋非零 frame 再写 effect，且绝不挂 layer.mask 以完整保留 Clear 液态折射与镜面边缘）
     CGFloat radius = cap.size.height * 0.5;
-    UIVisualEffectView *fallbackEffectView = nil;
+    UIVisualEffectView *capsuleEffectView = nil;
+    UIVisualEffect *desiredEffect = nil;
     if (@available(iOS 26.0, *)) {
         if (_usesLiquidGlass) {
             UIGlassEffect *glass = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
@@ -904,7 +760,9 @@ static NSArray<NSNumber *> *DKInsLiveButtonCentersInCapsule(UIView *platter, CGR
                 glass.tintColor = [UIColor colorWithRed:10.0 / 255.0 green:10.0 / 255.0 blue:14.0 / 255.0 alpha:0.24];
             }
             glass.interactive = NO;
-            UIVisualEffectView *glassCap = [[UIVisualEffectView alloc] initWithEffect:glass];
+            desiredEffect = glass;
+
+            UIVisualEffectView *glassCap = [[UIVisualEffectView alloc] initWithEffect:nil];
             glassCap.frame = cap;
             glassCap.userInteractionEnabled = NO;
             glassCap.overrideUserInterfaceStyle = targetStyle;
@@ -915,64 +773,128 @@ static NSArray<NSNumber *> *DKInsLiveButtonCentersInCapsule(UIView *platter, CGR
                 glassCap.layer.cornerRadius = radius;
                 glassCap.clipsToBounds = YES;
             }
-            [fallbackWrap addSubview:glassCap];
-            fallbackEffectView = glassCap;
+            glassCap.effect = glass;
+            glassCap.alpha = platterAlpha;
+            [host addSubview:glassCap];
+            capsuleEffectView = glassCap;
         }
     }
-    if (!fallbackEffectView) {
+    if (!capsuleEffectView) {
         UIBlurEffectStyle blurStyle = clearPlatter
             ? UIBlurEffectStyleSystemUltraThinMaterialLight
             : UIBlurEffectStyleSystemUltraThinMaterialDark;
-        UIVisualEffectView *blurCap = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:blurStyle]];
+        UIBlurEffect *blur = [UIBlurEffect effectWithStyle:blurStyle];
+        desiredEffect = blur;
+
+        UIVisualEffectView *blurCap = [[UIVisualEffectView alloc] initWithEffect:nil];
         blurCap.frame = cap;
         blurCap.userInteractionEnabled = NO;
         blurCap.overrideUserInterfaceStyle = targetStyle;
         blurCap.layer.cornerCurve = kCACornerCurveCircular;
         blurCap.layer.cornerRadius = radius;
         blurCap.clipsToBounds = YES;
-        [fallbackWrap addSubview:blurCap];
-        fallbackEffectView = blurCap;
+        blurCap.effect = blur;
+        blurCap.alpha = platterAlpha;
+        [host addSubview:blurCap];
+        capsuleEffectView = blurCap;
+    }
+    host.capsuleEffectView = capsuleEffectView;
+    host.desiredEffect = desiredEffect;
+
+    // 2. 选中槽位胶囊：优先读取实时 _UITabSelectionView 精确几何，并挂载独立原生 _UITabSelectionView(CABackdropLayer)
+    //    直接采样外胶囊 Clear 玻璃施加系统级色彩矩阵压暗（黑底视频 RGB(32,32,32)->RGB(0,0,0)，灰底/白底 100% 同步）。
+    CGRect pillInSelf = CGRectZero;
+    NSInteger selIdx = MAX(0, MIN((NSInteger)MAX(1, (NSInteger)count) - 1, (NSInteger)_selectedTab));
+    CGFloat expectedSlotMidX = CGRectGetMinX(cap)
+        + CGRectGetWidth(cap) * (((CGFloat)selIdx + 0.5) / (CGFloat)MAX((NSUInteger)1, count));
+    if (uniqueButtons && (NSUInteger)selIdx < uniqueButtons.count) {
+        UIView *selBtn = uniqueButtons[(NSUInteger)selIdx];
+        expectedSlotMidX = [self convertPoint:selBtn.center fromView:selBtn.superview].x;
+    }
+    if (hasLivePlatter) {
+        UIView *liveSel = DKInsFindSelectionViewInPlatter(_nativePlatter, 0) ?: DKInsDockFindSelectionView(_nativePlatter, 0);
+        if (liveSel && liveSel.superview && !CGRectIsEmpty(liveSel.bounds)) {
+            CGRect livePill = [liveSel convertRect:liveSel.bounds toView:self];
+            if (CGRectGetWidth(livePill) > 4.0 && CGRectGetHeight(livePill) > 4.0) {
+                if (fabs(CGRectGetMidX(livePill) - expectedSlotMidX) <= CGRectGetWidth(cap) * 0.12) {
+                    pillInSelf = livePill;
+                } else {
+                    pillInSelf = CGRectMake(expectedSlotMidX - CGRectGetWidth(livePill) * 0.5,
+                                            CGRectGetMinY(livePill),
+                                            CGRectGetWidth(livePill),
+                                            CGRectGetHeight(livePill));
+                }
+            }
+        }
+    }
+    if (CGRectIsEmpty(pillInSelf) || pillInSelf.size.width <= 2.0 || pillInSelf.size.height <= 2.0) {
+        CGRect pillLocal = [self pillFrameForTab:_selectedTab inCapsuleSize:cap.size];
+        pillInSelf = CGRectOffset(pillLocal, CGRectGetMinX(cap), CGRectGetMinY(cap));
     }
 
-    BOOL punchOutDarkClearPill = (!_lightAppearance && clearPlatter);
-    if (punchOutDarkClearPill && fallbackEffectView) {
-        UIBezierPath *evenOdd = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(0.0, 0.0, cap.size.width, cap.size.height)
-                                                           cornerRadius:radius];
-        [evenOdd appendPath:[UIBezierPath bezierPathWithRoundedRect:pill cornerRadius:pill.size.height * 0.5]];
-        evenOdd.usesEvenOddFillRule = YES;
-        CAShapeLayer *cutoutMask = [CAShapeLayer layer];
-        cutoutMask.frame = CGRectMake(0.0, 0.0, cap.size.width, cap.size.height);
-        cutoutMask.fillRule = kCAFillRuleEvenOdd;
-        cutoutMask.path = evenOdd.CGPath;
-        fallbackEffectView.layer.mask = cutoutMask;
+    BOOL installedNativeSelection = NO;
+    if (@available(iOS 26.0, *)) {
+        Class selCls = _usesLiquidGlass ? NSClassFromString(kDKInsSelectionViewClassName) : Nil;
+        if (selCls) {
+            UIView *selView = nil;
+            @try {
+                selView = [[selCls alloc] initWithFrame:pillInSelf];
+            } @catch (__unused NSException *e) {
+                selView = nil;
+            }
+            if (selView) {
+                selView.userInteractionEnabled = NO;
+                selView.overrideUserInterfaceStyle = targetStyle;
+                if ([selView respondsToSelector:@selector(setCornerConfiguration:)]
+                    && [UICornerConfiguration respondsToSelector:@selector(capsuleConfiguration)]) {
+                    selView.cornerConfiguration = [UICornerConfiguration capsuleConfiguration];
+                }
+                selView.layer.cornerCurve = kCACornerCurveCircular;
+                selView.layer.cornerRadius = pillInSelf.size.height * 0.5;
+                selView.layer.masksToBounds = YES;
+                selView.alpha = lensAlpha;
+                SEL updateBgSel = NSSelectorFromString(@"updateBackground");
+                if ([selView respondsToSelector:updateBgSel]) {
+                    [UIView performWithoutAnimation:^{
+                        ((void (*)(id, SEL))objc_msgSend)(selView, updateBgSel);
+                    }];
+                }
+                BOOL isBackdrop = [NSStringFromClass(selView.layer.class) containsString:@"Backdrop"];
+                if (isBackdrop && (selView.layer.filters.count > 0 || selView.backgroundColor != nil)) {
+                    [host addSubview:selView];
+                    host.selectionBackdropView = selView;
+                    installedNativeSelection = YES;
+                }
+            }
+        }
+    }
+    if (!installedNativeSelection) {
+        UIView *pillView = [[UIView alloc] initWithFrame:pillInSelf];
+        pillView.userInteractionEnabled = NO;
+        pillView.layer.cornerCurve = kCACornerCurveCircular;
+        pillView.layer.cornerRadius = pillInSelf.size.height * 0.5;
+        pillView.backgroundColor = _lightAppearance
+            ? [UIColor colorWithWhite:0.0 alpha:0.065]
+            : (clearPlatter
+                ? [UIColor colorWithWhite:0.0 alpha:0.24]
+                : [UIColor colorWithRed:14.0 / 255.0 green:15.0 / 255.0 blue:19.0 / 255.0 alpha:0.22]);
+        pillView.alpha = lensAlpha;
+        [host addSubview:pillView];
     }
 
-    UIView *overlayHost = [[UIView alloc] initWithFrame:cap];
-    overlayHost.userInteractionEnabled = NO;
-    overlayHost.backgroundColor = UIColor.clearColor;
-    overlayHost.clipsToBounds = NO;
-    [fallbackWrap addSubview:overlayHost];
-
-    UIView *pillView = [[UIView alloc] initWithFrame:pill];
-    pillView.userInteractionEnabled = NO;
-    pillView.layer.cornerCurve = kCACornerCurveCircular;
-    pillView.layer.cornerRadius = pill.size.height * 0.5;
-    pillView.backgroundColor = _lightAppearance
-        ? [UIColor colorWithWhite:0.0 alpha:0.065]
-        : (clearPlatter
-            ? [UIColor colorWithWhite:0.0 alpha:0.28]
-            : [UIColor colorWithRed:14.0 / 255.0 green:15.0 / 255.0 blue:19.0 / 255.0 alpha:0.22]);
-    pillView.layer.borderWidth = 0.5;
-    pillView.layer.borderColor = (_lightAppearance
+    UIView *pillRim = [[UIView alloc] initWithFrame:pillInSelf];
+    pillRim.userInteractionEnabled = NO;
+    pillRim.backgroundColor = UIColor.clearColor;
+    pillRim.layer.cornerCurve = kCACornerCurveCircular;
+    pillRim.layer.cornerRadius = pillInSelf.size.height * 0.5;
+    pillRim.layer.borderWidth = 0.5;
+    pillRim.layer.borderColor = (_lightAppearance
         ? [UIColor colorWithWhite:0.0 alpha:0.04]
-        : [UIColor colorWithWhite:1.0 alpha:(clearPlatter ? 0.03 : 0.055)]).CGColor;
-    [overlayHost addSubview:pillView];
+        : [UIColor colorWithWhite:1.0 alpha:(clearPlatter ? 0.04 : 0.06)]).CGColor;
+    pillRim.alpha = lensAlpha;
+    [host addSubview:pillRim];
 
-    NSUInteger count = _buttons.count;
-    NSArray<NSNumber *> *liveCenters = (_nativeTabBarReady && _nativePlatter)
-        ? DKInsLiveButtonCentersInCapsule(_nativePlatter, cap, self, count) : nil;
-    CGFloat pillInset = MIN(kDKInsDockPillInset, MIN(cap.size.width * 0.06, cap.size.height * 0.14));
-    CGFloat slotW = count > 0 ? (MAX(5.0, cap.size.width - pillInset * 2.0) / (CGFloat)count) : cap.size.width;
+    // 3. 五颗栏目图标：直接转换实时 _UITabButton 内 UIImageView 的等比缩放框（23.48x23.48pt, 1:1 比例，ScaleAspectFit），零尺寸与位置跳变
     UIColor *activeTint = _lightAppearance
         ? [UIColor colorWithRed:18.0 / 255.0 green:20.0 / 255.0 blue:26.0 / 255.0 alpha:1.0]
         : UIColor.whiteColor;
@@ -988,125 +910,46 @@ static NSArray<NSNumber *> *DKInsLiveButtonCentersInCapsule(UIView *platter, CGR
             UITabBarItem *item = _nativeTabBar.items[i];
             img = isSel ? (item.selectedImage ?: item.image) : (item.image ?: item.selectedImage);
         }
-        if (!img) img = [srcBtn imageForState:(isSel ? UIControlStateSelected : UIControlStateNormal)] ?: [srcBtn imageForState:UIControlStateNormal];
+        if (!img) {
+            img = [srcBtn imageForState:(isSel ? UIControlStateSelected : UIControlStateNormal)]
+                ?: [srcBtn imageForState:UIControlStateNormal];
+        }
         if (!img) continue;
+
+        CGFloat btnAlpha = 1.0;
+        CGRect iconInSelf = DKInsResolveTabIconFrameInSelf(self, cap, _usesLiquidGlass, _nativeTabBarReady,
+                                                           uniqueButtons, _buttons, i, count, &btnAlpha);
         UIImageView *iv = [[UIImageView alloc] initWithImage:img];
+        iv.userInteractionEnabled = NO;
         iv.tintColor = isSel ? activeTint : inactiveTint;
-        iv.contentMode = UIViewContentModeCenter;
-        CGSize sz = img.size;
-        CGFloat cx = liveCenters ? liveCenters[i].doubleValue : (pillInset + slotW * ((CGFloat)i + 0.5));
-        CGFloat cy = cap.size.height * 0.5;
-        iv.frame = CGRectMake(cx - sz.width * 0.5, cy - sz.height * 0.5, sz.width, sz.height);
-        [overlayHost addSubview:iv];
+        iv.contentMode = UIViewContentModeScaleAspectFit;
+        iv.frame = iconInSelf;
+        iv.alpha = btnAlpha * barAlpha;
+        [host addSubview:iv];
     }
 
+    // 4. Direct（消息）未读角标：直接按 _directBadgeLabel.bounds 实时转换到 self（15.35x15.35pt 正圆，绝不竖向拉伸溢出）
     if (_directBadgeLabel && !_directBadgeLabel.hidden && _directBadgeLabel.superview) {
-        CGRect badgeInSelf = [_directBadgeLabel.superview convertRect:_directBadgeLabel.frame toView:self];
-        CGFloat badgeScale = CGRectGetHeight(_directBadgeLabel.bounds) > 1.0
-            ? (CGRectGetHeight(badgeInSelf) / CGRectGetHeight(_directBadgeLabel.bounds)) : 1.0;
-        UILabel *badgeCopy = [[UILabel alloc] initWithFrame:CGRectOffset(badgeInSelf, -CGRectGetMinX(cap), -CGRectGetMinY(cap))];
-        badgeCopy.font = [UIFont monospacedDigitSystemFontOfSize:(10.5 * badgeScale) weight:UIFontWeightBold];
-        badgeCopy.text = _directBadgeLabel.text;
-        badgeCopy.textColor = _directBadgeLabel.textColor;
-        badgeCopy.backgroundColor = _directBadgeLabel.backgroundColor;
-        badgeCopy.textAlignment = NSTextAlignmentCenter;
-        badgeCopy.layer.cornerRadius = CGRectGetHeight(badgeInSelf) * 0.5;
-        badgeCopy.layer.masksToBounds = YES;
-        badgeCopy.alpha = _directBadgeLabel.alpha;
-        [overlayHost addSubview:badgeCopy];
+        CGRect badgeInSelf = [_directBadgeLabel convertRect:_directBadgeLabel.bounds toView:self];
+        if (!CGRectIsEmpty(badgeInSelf) && CGRectGetHeight(badgeInSelf) >= 2.0) {
+            CGFloat badgeScale = CGRectGetHeight(_directBadgeLabel.bounds) > 1.0
+                ? (CGRectGetHeight(badgeInSelf) / CGRectGetHeight(_directBadgeLabel.bounds)) : 1.0;
+            UILabel *badgeCopy = [[UILabel alloc] initWithFrame:badgeInSelf];
+            badgeCopy.userInteractionEnabled = NO;
+            badgeCopy.font = [UIFont monospacedDigitSystemFontOfSize:(10.5 * badgeScale) weight:UIFontWeightBold];
+            badgeCopy.text = _directBadgeLabel.text;
+            badgeCopy.textColor = _directBadgeLabel.textColor;
+            badgeCopy.backgroundColor = _directBadgeLabel.backgroundColor;
+            badgeCopy.textAlignment = NSTextAlignmentCenter;
+            badgeCopy.layer.cornerCurve = kCACornerCurveCircular;
+            badgeCopy.layer.cornerRadius = CGRectGetHeight(badgeInSelf) * 0.5;
+            badgeCopy.layer.masksToBounds = YES;
+            badgeCopy.alpha = _directBadgeLabel.alpha * barAlpha;
+            [host addSubview:badgeCopy];
+        }
     }
 
-    host.fallbackCapsuleView = fallbackWrap;
-    [host addSubview:fallbackWrap];
-
-    // 2. iOS 26+ 原生只读 DKInsReplicaTabBar：与实时 Dock 100% 共享系统 _UITabBarItemPlatterView + _UILiquidLensView 渲染管线
-    if (_usesLiquidGlass && _nativeTabBar && _nativeItems.count == 5 && !CGRectIsEmpty(_nativeTabBar.bounds)) {
-        [UIView performWithoutAnimation:^{
-            [CATransaction begin];
-            [CATransaction setDisableActions:YES];
-
-            if (self->_nativePlatter && CGRectGetWidth(self->_nativePlatter.bounds) > 10.0
-                && CGRectGetHeight(self->_nativePlatter.bounds) > 10.0) {
-                UIView *liveLens = DKInsDockFindSubviewByClassSubstring(self->_nativePlatter, @"_UILiquidLensView", 0);
-                if (liveLens && liveLens.superview && !CGRectIsEmpty(liveLens.bounds)) {
-                    CGRect lensInPlatter = [liveLens convertRect:liveLens.bounds toView:self->_nativePlatter];
-                    CGFloat pw = CGRectGetWidth(self->_nativePlatter.bounds);
-                    CGFloat ph = CGRectGetHeight(self->_nativePlatter.bounds);
-                    host.liveLensNormalizedRect = CGRectMake(lensInPlatter.origin.x / pw,
-                                                             lensInPlatter.origin.y / ph,
-                                                             lensInPlatter.size.width / pw,
-                                                             lensInPlatter.size.height / ph);
-                    host.hasLiveLensNormalizedRect = YES;
-                }
-            }
-
-            if (self->_nativeTabButtons.count > 0) {
-                NSMutableArray<NSValue *> *xforms = [NSMutableArray arrayWithCapacity:self->_nativeTabButtons.count];
-                NSMutableArray<NSNumber *> *alphas = [NSMutableArray arrayWithCapacity:self->_nativeTabButtons.count];
-                for (UIView *btn in self->_nativeTabButtons) {
-                    [xforms addObject:[NSValue valueWithCATransform3D:btn.layer.sublayerTransform]];
-                    [alphas addObject:@(btn.alpha)];
-                }
-                host.buttonSublayerTransforms = xforms;
-                host.buttonAlphas = alphas;
-            }
-
-            DKInsReplicaTabBar *repBar = [[DKInsReplicaTabBar alloc] initWithFrame:CGRectZero];
-            repBar.userInteractionEnabled = NO;
-            repBar.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight;
-            repBar.backgroundColor = UIColor.clearColor;
-            repBar.clipsToBounds = NO;
-            repBar.translucent = YES;
-            repBar.tintAdjustmentMode = UIViewTintAdjustmentModeNormal;
-            repBar.itemPositioning = UITabBarItemPositioningFill;
-            repBar.overrideUserInterfaceStyle = targetStyle;
-            repBar.tintColor = self->_nativeTabBar.tintColor;
-            repBar.unselectedItemTintColor = self->_nativeTabBar.unselectedItemTintColor;
-            repBar.lockedSafeAreaInsets = self->_nativeTabBar.window ? self->_nativeTabBar.safeAreaInsets : self.safeAreaInsets;
-            repBar.hasLockedSafeAreaInsets = YES;
-
-            NSMutableArray<UITabBarItem *> *clonedItems = [NSMutableArray arrayWithCapacity:self->_nativeItems.count];
-            for (UITabBarItem *src in self->_nativeItems) {
-                UITabBarItem *item = [[UITabBarItem alloc] initWithTitle:nil image:src.image tag:src.tag];
-                item.selectedImage = src.selectedImage;
-                item.accessibilityLabel = src.accessibilityLabel;
-                item.imageInsets = src.imageInsets;
-                [clonedItems addObject:item];
-            }
-            repBar.items = clonedItems;
-            NSInteger selIdx = MAX(0, MIN((NSInteger)clonedItems.count - 1, (NSInteger)self->_selectedTab));
-            repBar.selectedItem = clonedItems[(NSUInteger)selIdx];
-            repBar.bounds = self->_nativeTabBar.bounds;
-            repBar.center = self->_nativeTabBar.center;
-            repBar.transform = self->_nativeTabBar.transform;
-
-            if (self->_directBadgeLabel && !self->_directBadgeLabel.hidden
-                && self->_directBadgeLabel.superview == self->_nativeTabBar) {
-                UILabel *repBadge = [[UILabel alloc] initWithFrame:self->_directBadgeLabel.frame];
-                repBadge.userInteractionEnabled = NO;
-                repBadge.font = self->_directBadgeLabel.font;
-                repBadge.text = self->_directBadgeLabel.text;
-                repBadge.textColor = self->_directBadgeLabel.textColor;
-                repBadge.backgroundColor = self->_directBadgeLabel.backgroundColor;
-                repBadge.textAlignment = NSTextAlignmentCenter;
-                repBadge.layer.cornerRadius = self->_directBadgeLabel.layer.cornerRadius;
-                repBadge.layer.masksToBounds = YES;
-                repBadge.alpha = self->_directBadgeLabel.alpha;
-                [repBar addSubview:repBadge];
-            }
-
-            __weak DKInsTransitionReplicaHostView *weakHost = host;
-            repBar.onNeedsSync = ^{
-                [weakHost syncReplicaNow];
-            };
-            host.replicaBar = repBar;
-            [host addSubview:repBar];
-            [host syncReplicaNow];
-
-            [CATransaction commit];
-        }];
-    }
-
+    [host syncBackdropNow];
     return replica;
 }
 
@@ -1129,9 +972,11 @@ static NSArray<NSNumber *> *DKInsLiveButtonCentersInCapsule(UIView *platter, CGR
             }
             return;
         }
+        BOOL hasLivePlatter = (self->_nativePlatter && self->_nativePlatter.superview
+                               && CGRectGetWidth(self->_nativePlatter.bounds) > 10.0
+                               && CGRectGetHeight(self->_nativePlatter.bounds) > 10.0);
         CGRect cap = CGRectZero;
-        if (self->_nativeTabBarReady && self->_nativePlatter && self->_nativePlatter.superview
-            && !CGRectIsEmpty(self->_nativePlatter.bounds)) {
+        if (hasLivePlatter) {
             cap = [self->_nativePlatter convertRect:self->_nativePlatter.bounds toView:self];
         }
         if (CGRectIsEmpty(cap) || cap.size.width <= 2.0 || cap.size.height <= 2.0) {
@@ -1141,6 +986,10 @@ static NSArray<NSNumber *> *DKInsLiveButtonCentersInCapsule(UIView *platter, CGR
             cap = [self restCapsuleFrame];
         }
         if (CGRectIsEmpty(cap)) return;
+
+        NSUInteger count = self->_buttons.count;
+        NSArray<UIView *> *uniqueButtons = hasLivePlatter
+            ? DKInsCollectUniqueLiveButtonsInPlatter(self->_nativePlatter, self, count) : nil;
 
         BOOL clearPlatter = self->_noBackdrop || self->_lightAppearance;
         CGFloat radius = cap.size.height * 0.5;
@@ -1161,10 +1010,28 @@ static NSArray<NSNumber *> *DKInsLiveButtonCentersInCapsule(UIView *platter, CGR
         [capPath stroke];
 
         CGRect pill = CGRectZero;
-        if (self->_nativeTabBarReady && self->_nativePlatter && self->_nativePlatter.superview) {
-            UIView *liveSel = DKInsFindSelectionViewInPlatter(self->_nativePlatter, 0);
+        NSInteger selIdx = MAX(0, MIN((NSInteger)MAX(1, (NSInteger)count) - 1, (NSInteger)self->_selectedTab));
+        CGFloat expectedSlotMidX = CGRectGetMinX(cap)
+            + CGRectGetWidth(cap) * (((CGFloat)selIdx + 0.5) / (CGFloat)MAX((NSUInteger)1, count));
+        if (uniqueButtons && (NSUInteger)selIdx < uniqueButtons.count) {
+            UIView *selBtn = uniqueButtons[(NSUInteger)selIdx];
+            expectedSlotMidX = [self convertPoint:selBtn.center fromView:selBtn.superview].x;
+        }
+        if (hasLivePlatter) {
+            UIView *liveSel = DKInsFindSelectionViewInPlatter(self->_nativePlatter, 0)
+                ?: DKInsDockFindSelectionView(self->_nativePlatter, 0);
             if (liveSel && liveSel.superview && !CGRectIsEmpty(liveSel.bounds)) {
-                pill = [liveSel convertRect:liveSel.bounds toView:self];
+                CGRect livePill = [liveSel convertRect:liveSel.bounds toView:self];
+                if (CGRectGetWidth(livePill) > 4.0 && CGRectGetHeight(livePill) > 4.0) {
+                    if (fabs(CGRectGetMidX(livePill) - expectedSlotMidX) <= CGRectGetWidth(cap) * 0.12) {
+                        pill = livePill;
+                    } else {
+                        pill = CGRectMake(expectedSlotMidX - CGRectGetWidth(livePill) * 0.5,
+                                          CGRectGetMinY(livePill),
+                                          CGRectGetWidth(livePill),
+                                          CGRectGetHeight(livePill));
+                    }
+                }
             }
         }
         if (CGRectIsEmpty(pill) || pill.size.width <= 2.0 || pill.size.height <= 2.0) {
@@ -1173,7 +1040,7 @@ static NSArray<NSNumber *> *DKInsLiveButtonCentersInCapsule(UIView *platter, CGR
         }
         UIBezierPath *pillPath = [UIBezierPath bezierPathWithRoundedRect:pill cornerRadius:pill.size.height * 0.5];
         if (!self->_lightAppearance && clearPlatter) {
-            // 挖除选中槽上方的 [32,32,32] 清透白雾并叠一层暗透镜底，使黑底视频上呈纯黑 RGB(0,0,0)，与实时 CABackdropLayer 完全一致
+            // 挖除选中槽上方的清透白雾并叠一层暗透镜底，使黑底视频上呈纯黑 RGB(0,0,0)，与实时 CABackdropLayer 完全一致
             [pillPath fillWithBlendMode:kCGBlendModeDestinationOut alpha:1.0];
             [[UIColor colorWithWhite:0.0 alpha:0.28] setFill];
             [pillPath fill];
@@ -1188,11 +1055,7 @@ static NSArray<NSNumber *> *DKInsLiveButtonCentersInCapsule(UIView *platter, CGR
             [pillPath fill];
         }
 
-        NSUInteger count = self->_buttons.count;
-        NSArray<NSNumber *> *liveCenters = (self->_nativeTabBarReady && self->_nativePlatter)
-            ? DKInsLiveButtonCentersInCapsule(self->_nativePlatter, cap, self, count) : nil;
-        CGFloat pillInset = MIN(kDKInsDockPillInset, MIN(cap.size.width * 0.06, cap.size.height * 0.14));
-        CGFloat slotW = count > 0 ? (MAX(5.0, cap.size.width - pillInset * 2.0) / (CGFloat)count) : cap.size.width;
+        CGFloat barAlpha = self->_nativeTabBar ? self->_nativeTabBar.alpha : 1.0;
         UIColor *activeTint = self->_lightAppearance
             ? [UIColor colorWithRed:18.0 / 255.0 green:20.0 / 255.0 blue:26.0 / 255.0 alpha:1.0]
             : UIColor.whiteColor;
@@ -1217,17 +1080,15 @@ static NSArray<NSNumber *> *DKInsLiveButtonCentersInCapsule(UIView *platter, CGR
                 drawImg = [img imageWithTintColor:(isSel ? activeTint : inactiveTint)
                                     renderingMode:UIImageRenderingModeAlwaysOriginal];
             }
-            CGSize sz = drawImg.size;
-            CGFloat localCX = liveCenters ? liveCenters[i].doubleValue : (pillInset + slotW * ((CGFloat)i + 0.5));
-            CGFloat cx = CGRectGetMinX(cap) + localCX;
-            CGFloat cy = CGRectGetMidY(cap);
-            CGRect dst = CGRectMake(cx - sz.width * 0.5, cy - sz.height * 0.5, sz.width, sz.height);
-            [drawImg drawInRect:dst blendMode:kCGBlendModeNormal alpha:(isSel ? 1.0 : 0.96)];
+            CGFloat btnAlpha = 1.0;
+            CGRect dst = DKInsResolveTabIconFrameInSelf(self, cap, self->_usesLiquidGlass, self->_nativeTabBarReady,
+                                                        uniqueButtons, self->_buttons, i, count, &btnAlpha);
+            [drawImg drawInRect:dst blendMode:kCGBlendModeNormal alpha:(btnAlpha * barAlpha)];
         }
 
         if (self->_directBadgeLabel && !self->_directBadgeLabel.hidden && self->_directBadgeLabel.superview
             && self->_directBadgeLabel.text.length > 0) {
-            CGRect badgeRect = [self->_directBadgeLabel.superview convertRect:self->_directBadgeLabel.frame toView:self];
+            CGRect badgeRect = [self->_directBadgeLabel convertRect:self->_directBadgeLabel.bounds toView:self];
             CGFloat badgeScale = CGRectGetHeight(self->_directBadgeLabel.bounds) > 1.0
                 ? (CGRectGetHeight(badgeRect) / CGRectGetHeight(self->_directBadgeLabel.bounds)) : 1.0;
             UIBezierPath *bp = [UIBezierPath bezierPathWithRoundedRect:badgeRect

@@ -11,7 +11,7 @@ NSArray<NSArray<NSString *> *> *DKChangelogEntries(void) {
     dispatch_once(&once, ^{
         entries = @[
             @[ @"2.5.9",
-               @"• 新增「搜索页 → 搜索页精简 → 输入入口 → 移除AI按钮」开关：支持一键隐藏搜索结果页右下角的 AI 追问悬浮圆钮与底部追问输入条（AWESearchGeneralMultiRoundInputView），同步归零结果流底部多余留白并屏蔽气泡展开与点击，开关切换即时生效无需重启。\n• 根治左滑进入与右滑退出他人个人主页时底部五栏 Dock 栏变色的问题：将转场副本升级为与实时底栏 100% 同源的只读原生 UITabBar 液态玻璃管线（UIKit._UITabBarItemPlatterView + _UILiquidLensView + _UITabSelectionView），锁定安全区几何与静息透镜并按等比容器承载未读角标，同步修正位图/兜底胶囊选中槽镂空压暗逻辑及 AWENormalModeTabBar / AWEFakeTabBar 全量背景层与快照入口拦截，彻底消除选中胶囊由纯黑跳变为亮灰、边缘变暗与图标角标跳变。" ],
+               @"• 新增「搜索页 → 搜索页精简 → 输入入口 → 移除AI按钮」开关：支持一键隐藏搜索结果页右下角的 AI 追问悬浮圆钮与底部追问输入条（AWESearchGeneralMultiRoundInputView），同步归零结果流底部多余留白并屏蔽气泡展开与点击，开关切换即时生效无需重启。\n• 彻底根治左滑进入与右滑退出他人个人主页时底部五栏 Dock 栏变色及形变的问题：移除离屏新建 UITabBar 造成的磨砂发灰、纵向拉伸与首页图标裁切，升级为无遮罩 UIVisualEffectView 清透液态玻璃外胶囊 + 独立原生 _UITabSelectionView 背景压暗透镜 + 1:1 实时等比转换图标与未读角标，并补齐 AWENormalModeTabBar / AWEFakeTabBar 全量背景层抑制与快照入口拦截，深浅色全模式转场零变色、零形变。" ],
             @[ @"2.5.8",
                @"• 修复一键清屏后遇到直播间预览仍闪现被隐藏元素的问题：切页交接期间保留同 Feed 的清屏持有状态不误恢复，递归隐藏预载容器内控件，并同步拦截直播预流元素与生命周期入口（AWEFeedLiveStreamTableViewCell / AWELiveNewPreStreamViewController / AWELivePreStreamView）。\n• 移除详情页直评悬浮输入卡片下方快捷表情栏（AWECommentMiniEmoticonPanelView / AWECommentPublishGuidanceView）在浅色模式下的白色遮罩：打通 UITextEffectsWindow 同场景跨窗匹配并清透内部宽容器、分隔线与紧贴父容器遮罩。\n• 键盘上方快捷表情栏新增左右滑动选择、松手填入输入框与上拉取消交互及液态玻璃动效：滑动时在栏内跟随展示液态玻璃滑块与波浪放大动画，并在窗口顶层悬浮无裁切液态玻璃放大预览气泡；停在对应表情上松手自动填入输入框并触发弹射确认动效，上拉进入取消态自动形变为「松手取消」玻璃胶囊、松手不填入。\n• 修复浅色模式下底部五栏 Dock 栏仍出现黑色底色的问题，并将顶栏液态玻璃在浅色模式下同步升级为无底色清透液态玻璃：修正底栏未单独配置时默认跟随系统无底色逻辑与关注等全屏视频频道下的图标墨色，同时为顶栏外胶囊、两侧圆钮与选中块接入浅色无黑底清透玻璃及系统外观变化实时监听。" ],
             @[ @"2.5.7",

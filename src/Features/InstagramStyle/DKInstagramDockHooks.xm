@@ -1210,6 +1210,22 @@ static DKInstagramDockView *DKInsDockForSnapshot(AWENormalModeTabBar *bar) {
     return gInsDockView;
 }
 
+static UIView *DKInsMakeResizableTransitionSnapshot(DKInstagramDockView *dock, CGRect rect) {
+    if (!dock || CGRectIsEmpty(rect)) return nil;
+    UIImageView *replica = [dock makeLiveTransitionReplicaView];
+    if (!replica) return nil;
+    if (CGRectEqualToRect(rect, dock.bounds)) {
+        return replica;
+    }
+    UIView *slice = [[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, rect.size.width, rect.size.height)];
+    slice.userInteractionEnabled = NO;
+    slice.backgroundColor = UIColor.clearColor;
+    slice.clipsToBounds = NO;
+    replica.frame = CGRectOffset(dock.bounds, -rect.origin.x, -rect.origin.y);
+    [slice addSubview:replica];
+    return slice;
+}
+
 %hook AWENormalModeTabBar
 
 - (void)layoutSubviews {
@@ -1238,10 +1254,7 @@ static DKInstagramDockView *DKInsDockForSnapshot(AWENormalModeTabBar *bar) {
 }
 
 - (UIView *)resizableSnapshotViewFromRect:(CGRect)rect afterScreenUpdates:(BOOL)afterUpdates withCapInsets:(UIEdgeInsets)capInsets {
-    DKInstagramDockView *dock = DKInsDockForSnapshot(self);
-    UIView *snapshot = dock && CGRectEqualToRect(rect, dock.bounds)
-        ? [dock makeLiveTransitionReplicaView]
-        : [dock resizableSnapshotViewFromRect:rect afterScreenUpdates:NO withCapInsets:capInsets];
+    UIView *snapshot = DKInsMakeResizableTransitionSnapshot(DKInsDockForSnapshot(self), rect);
     if (snapshot) return snapshot;
     return %orig;
 }
@@ -1581,10 +1594,7 @@ static AWENormalModeTabBar *DKInsTargetBarForFakeTabBar(AWEFakeTabBar *fakeBar) 
 - (UIView *)resizableSnapshotViewFromRect:(CGRect)rect afterScreenUpdates:(BOOL)afterUpdates withCapInsets:(UIEdgeInsets)capInsets {
     AWENormalModeTabBar *target = DKInsTargetBarForFakeTabBar(self);
     if (target) {
-        DKInstagramDockView *dock = DKInsDockForSnapshot(target);
-        UIView *snapshot = dock && CGRectEqualToRect(rect, dock.bounds)
-            ? [dock makeLiveTransitionReplicaView]
-            : [dock resizableSnapshotViewFromRect:rect afterScreenUpdates:NO withCapInsets:capInsets];
+        UIView *snapshot = DKInsMakeResizableTransitionSnapshot(DKInsDockForSnapshot(target), rect);
         if (snapshot) return snapshot;
     }
     return %orig;
