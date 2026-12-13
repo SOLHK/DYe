@@ -314,7 +314,7 @@ static void DKInsDockSyncAppearance(AWENormalModeTabBar *bar, BOOL animateSelect
     if (!bar || DKCommentFullPanelOnScreen()) return;
     DKInsBottomTab tab = DKInsDockResolvedTab(bar);
     BOOL systemDark = (DKInsPageInterfaceStyle(bar) == UIUserInterfaceStyleDark);
-    DKInsDockBackdrop backdropMode = DKInstagramDockBackdropMode();
+    DKInsDockBackdropMode backdropMode = DKInstagramDockBackdropMode();
     // 严格落实三档无底色配置：
     //  - DKInsDockBackdropAlwaysClear：深浅色均无底色透明液态玻璃；
     //  - DKInsDockBackdropFollowSystem（默认=2）：深色模式暗黑玻璃底，浅色模式无底色透明液态玻璃（修复图四/图五浅色模式底栏发黑）；

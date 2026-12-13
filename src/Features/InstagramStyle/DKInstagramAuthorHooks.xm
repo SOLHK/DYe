@@ -1692,11 +1692,22 @@ static AWEPlayInteractionViewController *DKInsFindInteractionVCFromOwner(id owne
     return nil;
 }
 
+static UIView *DKInsAuthorFindSubviewOfClass(UIView *root, Class cls, NSUInteger maxDepth) {
+    if (!root || !cls) return nil;
+    if ([root isKindOfClass:cls]) return root;
+    if (maxDepth == 0) return nil;
+    for (UIView *sub in root.subviews) {
+        UIView *hit = DKInsAuthorFindSubviewOfClass(sub, cls, maxDepth - 1);
+        if (hit) return hit;
+    }
+    return nil;
+}
+
 static void DKInsClearProfilePicBoundUIDInRoot(UIView *root) {
     if (!root) return;
     Class picCls = NSClassFromString(@"AWEPlayInteractionUserProfilePictureView");
     if (!picCls) return;
-    UIView *picView = DKInsFindViewOfClass(root, picCls, 10);
+    UIView *picView = DKInsAuthorFindSubviewOfClass(root, picCls, 10);
     if (picView) DKInsRecordProfilePictureViewUserID(picView, nil);
 }
 
