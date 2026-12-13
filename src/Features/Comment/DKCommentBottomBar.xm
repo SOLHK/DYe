@@ -15,6 +15,7 @@
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
 #import "DKCommentGlass.h"
+#import "DKCommentEmojiScrub.h"
 #import "DKVideoFeedTable.h"
 #import "DKGlassGuard.h"
 #import "DKInstagramPalette.h"
@@ -57,6 +58,10 @@ static char kEditCardSavedTransformKey;
 static char kEditCardSavedBgKey;
 static char kEditCardSavedClipsKey;
 static char kEditCardEmoticonManagedKey;
+static char kEditCardEmoticonTrackedViewsKey;
+static char kEditCardEmoticonTrackedLayersKey;
+static char kEditCardEmoticonSavedOpaqueKey;
+static char kEditCardEmoticonSavedAlphaKey;
 
 static const CGFloat kDKEditCardSideMargin = 12.0;
 static const CGFloat kDKEditCardCornerRadius = 24.0;
@@ -1158,19 +1163,225 @@ static BOOL DKCommentEditCardShouldUseDarkStyle(UIView *container, AWECommentCon
     return DKInsPageInterfaceStyle(container) == UIUserInterfaceStyleDark;
 }
 
+static BOOL DKCommentWindowsShareScene(UIWindow *a, UIWindow *b) {
+    if (!a || !b) return NO;
+    if (a == b) return YES;
+    return a.windowScene != nil && a.windowScene == b.windowScene;
+}
+
+static UIView *DKFindDetailInputContainerInBackground(UIView *bg) {
+    Class inputCls = DKCommentInputContainerClass();
+    if (!bg || !inputCls) return nil;
+    for (UIView *sub in bg.subviews) {
+        if ([sub isKindOfClass:inputCls]) return sub;
+    }
+    return nil;
+}
+
+UIView *DKCommentActiveDetailEditContainer(void) {
+    UIView *detail = gDetailEditContainer;
+    if (detail && detail.window && DKCommentFloatingEditCardActiveForContainer(detail)) {
+        return detail;
+    }
+    for (UIView *bg in gDetailInputBackgroundViews.allObjects) {
+        if (!bg.window || bg.hidden || bg.alpha <= 0.01) continue;
+        UIView *c = DKFindDetailInputContainerInBackground(bg);
+        if (c && DKCommentFloatingEditCardActiveForContainer(c)) return c;
+    }
+    return nil;
+}
+
+static void DKTrackEmoticonBackdropView(UIView *bar, UIView *target, NSHashTable<UIView *> *tracked) {
+    if (!target || DKCommentEmojiScrubOwnsView(target)) return;
+    [tracked addObject:target];
+    (void)bar;
+}
+
+static void DKClearEmoticonBarLayerBackdrops(UIView *host,
+                                             CGFloat minWidth,
+                                             NSMutableArray<DKFloatSavedSublayerOpacity *> *trackedLayers) {
+    for (CALayer *sublayer in [host.layer.sublayers copy]) {
+        if (sublayer.delegate != nil) continue;
+        CGRect lf = sublayer.frame;
+        BOOL isHairline = CGRectGetWidth(lf) >= minWidth * 0.50 && CGRectGetHeight(lf) > 0.0 && CGRectGetHeight(lf) <= 3.0;
+        BOOL isBackdrop = CGRectGetWidth(lf) >= minWidth * 0.65 && CGRectGetHeight(lf) >= 20.0
+            && (sublayer.backgroundColor != NULL || [sublayer isKindOfClass:CAGradientLayer.class]);
+        if ((isHairline || isBackdrop) && sublayer.opacity > 0.001f) {
+            BOOL exists = NO;
+            for (DKFloatSavedSublayerOpacity *e in trackedLayers) {
+                if (e.layer == sublayer) { exists = YES; break; }
+            }
+            if (!exists) {
+                DKFloatSavedSublayerOpacity *rec = [DKFloatSavedSublayerOpacity new];
+                rec.layer = sublayer;
+                rec.opacity = sublayer.opacity;
+                [trackedLayers addObject:rec];
+            }
+            sublayer.opacity = 0.0f;
+        }
+    }
+}
+
+static void DKClearEmoticonBarMask(UIView *bar) {
+    if (!bar) return;
+    CGFloat barW = CGRectGetWidth(bar.bounds);
+    CGFloat barH = CGRectGetHeight(bar.bounds);
+
+    if (!objc_getAssociatedObject(bar, &kEditCardSavedBgKey)) {
+        objc_setAssociatedObject(bar, &kEditCardSavedBgKey,
+                                 bar.backgroundColor ?: NSNull.null,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (!objc_getAssociatedObject(bar, &kEditCardEmoticonSavedOpaqueKey)) {
+        objc_setAssociatedObject(bar, &kEditCardEmoticonSavedOpaqueKey, @(bar.opaque), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    objc_setAssociatedObject(bar, &kEditCardEmoticonManagedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (bar.backgroundColor && ![bar.backgroundColor isEqual:UIColor.clearColor]) {
+        bar.backgroundColor = UIColor.clearColor;
+    }
+    if (bar.opaque) bar.opaque = NO;
+
+    NSHashTable<UIView *> *tracked = objc_getAssociatedObject(bar, &kEditCardEmoticonTrackedViewsKey);
+    if (!tracked) {
+        tracked = [NSHashTable weakObjectsHashTable];
+        objc_setAssociatedObject(bar, &kEditCardEmoticonTrackedViewsKey, tracked, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    NSMutableArray<DKFloatSavedSublayerOpacity *> *trackedLayers = objc_getAssociatedObject(bar, &kEditCardEmoticonTrackedLayersKey);
+    if (!trackedLayers) {
+        trackedLayers = [NSMutableArray array];
+        objc_setAssociatedObject(bar, &kEditCardEmoticonTrackedLayersKey, trackedLayers, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    DKClearEmoticonBarLayerBackdrops(bar, barW, trackedLayers);
+
+    // Clear opaque white masks/hairlines/backdrops on wide container descendants (e.g., UICollectionView, wrapper UIView)
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithArray:bar.subviews];
+    NSMutableArray<NSNumber *> *depths = [NSMutableArray arrayWithCapacity:queue.count];
+    for (NSUInteger i = 0; i < queue.count; i++) [depths addObject:@(1)];
+    for (NSUInteger idx = 0; idx < queue.count; idx++) {
+        UIView *sub = queue[idx];
+        NSUInteger d = depths[idx].unsignedIntegerValue;
+        if (DKCommentEmojiScrubOwnsView(sub)) continue;
+        if ([sub isKindOfClass:UIVisualEffectView.class]) {
+            if (!objc_getAssociatedObject(sub, &kEditCardEmoticonSavedAlphaKey)) {
+                objc_setAssociatedObject(sub, &kEditCardEmoticonSavedAlphaKey, @(sub.alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                DKTrackEmoticonBackdropView(bar, sub, tracked);
+            }
+            if (sub.alpha > 0.001) sub.alpha = 0.0;
+            continue;
+        }
+        if ([sub isKindOfClass:UIControl.class] || [sub isKindOfClass:UILabel.class]
+            || [sub isKindOfClass:UIImageView.class]) {
+            continue;
+        }
+        CGSize sz = sub.bounds.size;
+        if (sz.height > 0.0 && sz.height <= 3.0 && sz.width >= barW * 0.50) {
+            if (!objc_getAssociatedObject(sub, &kEditCardEmoticonSavedAlphaKey)) {
+                objc_setAssociatedObject(sub, &kEditCardEmoticonSavedAlphaKey, @(sub.alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                DKTrackEmoticonBackdropView(bar, sub, tracked);
+            }
+            if (sub.alpha > 0.001) sub.alpha = 0.0;
+            continue;
+        }
+        if (sz.width >= barW * 0.65) {
+            if (sub.backgroundColor && CGColorGetAlpha(sub.backgroundColor.CGColor) > 0.005) {
+                if (!objc_getAssociatedObject(sub, &kEditCardSavedBgKey)) {
+                    objc_setAssociatedObject(sub, &kEditCardSavedBgKey, sub.backgroundColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    DKTrackEmoticonBackdropView(bar, sub, tracked);
+                }
+                sub.backgroundColor = UIColor.clearColor;
+            }
+            if (sub.opaque) {
+                if (!objc_getAssociatedObject(sub, &kEditCardEmoticonSavedOpaqueKey)) {
+                    objc_setAssociatedObject(sub, &kEditCardEmoticonSavedOpaqueKey, @(sub.opaque), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    DKTrackEmoticonBackdropView(bar, sub, tracked);
+                }
+                sub.opaque = NO;
+            }
+            DKClearEmoticonBarLayerBackdrops(sub, barW, trackedLayers);
+        }
+        if (d < 3) {
+            for (UIView *child in sub.subviews) {
+                [queue addObject:child];
+                [depths addObject:@(d + 1)];
+            }
+        }
+    }
+
+    // Also clear tight-height accessory wrapper superview/sibling backdrops in UITextEffectsWindow
+    UIView *sup = bar.superview;
+    if (sup && ![sup isKindOfClass:UIWindow.class] && CGRectGetHeight(sup.bounds) <= barH + 12.0) {
+        if (sup.backgroundColor && CGColorGetAlpha(sup.backgroundColor.CGColor) > 0.005) {
+            if (!objc_getAssociatedObject(sup, &kEditCardSavedBgKey)) {
+                objc_setAssociatedObject(sup, &kEditCardSavedBgKey, sup.backgroundColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                DKTrackEmoticonBackdropView(bar, sup, tracked);
+            }
+            sup.backgroundColor = UIColor.clearColor;
+        }
+        for (UIView *sib in sup.subviews) {
+            if (sib == bar || DKCommentEmojiScrubOwnsView(sib)) continue;
+            CGSize ssz = sib.bounds.size;
+            if (ssz.width < barW * 0.80 || ssz.height > barH + 12.0) continue;
+            if ([sib isKindOfClass:UIVisualEffectView.class]
+                || (sib.subviews.count == 0 && ![sib isKindOfClass:UIControl.class]
+                    && ![sib isKindOfClass:UILabel.class] && ![sib isKindOfClass:UIImageView.class]
+                    && ssz.height <= 3.0)) {
+                if (!objc_getAssociatedObject(sib, &kEditCardEmoticonSavedAlphaKey)) {
+                    objc_setAssociatedObject(sib, &kEditCardEmoticonSavedAlphaKey, @(sib.alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    DKTrackEmoticonBackdropView(bar, sib, tracked);
+                }
+                if (sib.alpha > 0.001) sib.alpha = 0.0;
+            } else if (sib.subviews.count == 0 && ![sib isKindOfClass:UIControl.class]
+                       && ![sib isKindOfClass:UILabel.class] && ![sib isKindOfClass:UIImageView.class]
+                       && sib.backgroundColor && CGColorGetAlpha(sib.backgroundColor.CGColor) > 0.005) {
+                if (!objc_getAssociatedObject(sib, &kEditCardSavedBgKey)) {
+                    objc_setAssociatedObject(sib, &kEditCardSavedBgKey, sib.backgroundColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    DKTrackEmoticonBackdropView(bar, sib, tracked);
+                }
+                sib.backgroundColor = UIColor.clearColor;
+            }
+        }
+    }
+}
+
 static void DKRestoreFloatingEditEmoticonBar(UIView *bar) {
     if (!bar || ![objc_getAssociatedObject(bar, &kEditCardEmoticonManagedKey) boolValue]) return;
     objc_setAssociatedObject(bar, &kEditCardEmoticonManagedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    for (UIView *sub in bar.subviews) {
-        UIColor *original = objc_getAssociatedObject(sub, &kEditCardSavedBgKey);
-        if (!original) continue;
-        if ([sub.backgroundColor isEqual:UIColor.clearColor]) sub.backgroundColor = original;
-        objc_setAssociatedObject(sub, &kEditCardSavedBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    NSHashTable<UIView *> *tracked = objc_getAssociatedObject(bar, &kEditCardEmoticonTrackedViewsKey);
+    for (UIView *v in tracked.allObjects) {
+        UIColor *original = objc_getAssociatedObject(v, &kEditCardSavedBgKey);
+        if (original) {
+            if ([v.backgroundColor isEqual:UIColor.clearColor]) v.backgroundColor = original;
+            objc_setAssociatedObject(v, &kEditCardSavedBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        NSNumber *origOpaque = objc_getAssociatedObject(v, &kEditCardEmoticonSavedOpaqueKey);
+        if (origOpaque) {
+            v.opaque = origOpaque.boolValue;
+            objc_setAssociatedObject(v, &kEditCardEmoticonSavedOpaqueKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        NSNumber *origAlpha = objc_getAssociatedObject(v, &kEditCardEmoticonSavedAlphaKey);
+        if (origAlpha) {
+            v.alpha = origAlpha.doubleValue;
+            objc_setAssociatedObject(v, &kEditCardEmoticonSavedAlphaKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
     }
+    objc_setAssociatedObject(bar, &kEditCardEmoticonTrackedViewsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    NSArray<DKFloatSavedSublayerOpacity *> *trackedLayers = objc_getAssociatedObject(bar, &kEditCardEmoticonTrackedLayersKey);
+    for (DKFloatSavedSublayerOpacity *entry in trackedLayers) {
+        if (entry.layer) entry.layer.opacity = entry.opacity;
+    }
+    objc_setAssociatedObject(bar, &kEditCardEmoticonTrackedLayersKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
     NSValue *savedT = objc_getAssociatedObject(bar, &kEditCardSavedTransformKey);
     if (savedT) {
         bar.transform = savedT.CGAffineTransformValue;
         objc_setAssociatedObject(bar, &kEditCardSavedTransformKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    NSNumber *savedOpaque = objc_getAssociatedObject(bar, &kEditCardEmoticonSavedOpaqueKey);
+    if (savedOpaque) {
+        bar.opaque = savedOpaque.boolValue;
+        objc_setAssociatedObject(bar, &kEditCardEmoticonSavedOpaqueKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     id savedBg = objc_getAssociatedObject(bar, &kEditCardSavedBgKey);
     if (savedBg) {
@@ -1197,45 +1408,34 @@ static void DKSyncFloatingEditEmoticonBarsForContainer(UIView *container, BOOL a
     emojiScale = MIN(1.0, MAX(0.86, emojiScale));
 
     for (UIView *bar in gEditCardEmoticonBars.allObjects) {
-        if (bar.window != container.window || bar.hidden || bar.alpha <= 0.01 || CGRectIsEmpty(bar.bounds) || !bar.superview) {
+        if (!DKCommentWindowsShareScene(bar.window, container.window)
+            || bar.hidden || bar.alpha <= 0.01 || CGRectIsEmpty(bar.bounds) || !bar.superview) {
             DKRestoreFloatingEditEmoticonBar(bar);
             continue;
         }
+        BOOL sameWindow = (bar.window == container.window);
         CGRect barRestInWin = [bar.superview convertRect:DKCommentUnshiftedFrame(bar) toView:nil];
         CGFloat relTop = CGRectGetMinY(barRestInWin) - CGRectGetMinY(containerInWin);
-        if (CGRectGetHeight(barRestInWin) >= 24.0 && CGRectGetHeight(barRestInWin) <= 68.0
-            && relTop >= rawTop - 4.0 && relTop <= rawBottom + 60.0) {
-            if (!objc_getAssociatedObject(bar, &kEditCardSavedTransformKey)) {
-                objc_setAssociatedObject(bar, &kEditCardSavedTransformKey,
-                                         [NSValue valueWithCGAffineTransform:bar.transform],
-                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            }
-            if (!objc_getAssociatedObject(bar, &kEditCardSavedBgKey)) {
-                objc_setAssociatedObject(bar, &kEditCardSavedBgKey,
-                                         bar.backgroundColor ?: NSNull.null,
-                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            }
-            objc_setAssociatedObject(bar, &kEditCardEmoticonManagedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            if (bar.backgroundColor && ![bar.backgroundColor isEqual:UIColor.clearColor]) {
-                bar.backgroundColor = UIColor.clearColor;
-            }
-            for (UIView *sub in bar.subviews) {
-                if (![sub isKindOfClass:UIControl.class] && ![sub isKindOfClass:UILabel.class]
-                    && ![sub isKindOfClass:UIImageView.class]
-                    && sub.backgroundColor && ![sub.backgroundColor isEqual:UIColor.clearColor]
-                    && CGRectGetWidth(sub.bounds) >= CGRectGetWidth(bar.bounds) * 0.75) {
-                    if (!objc_getAssociatedObject(sub, &kEditCardSavedBgKey)) {
-                        objc_setAssociatedObject(sub, &kEditCardSavedBgKey, sub.backgroundColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                    }
-                    sub.backgroundColor = UIColor.clearColor;
+        CGFloat barH = CGRectGetHeight(barRestInWin);
+        BOOL inVerticalBand = sameWindow
+            ? (barH >= 24.0 && barH <= 68.0 && relTop >= rawTop - 4.0 && relTop <= rawBottom + 60.0)
+            : (barH >= 20.0 && barH <= 76.0 && relTop >= rawTop - 28.0 && relTop <= rawBottom + 110.0);
+
+        if (inVerticalBand) {
+            DKClearEmoticonBarMask(bar);
+            if (sameWindow) {
+                if (!objc_getAssociatedObject(bar, &kEditCardSavedTransformKey)) {
+                    objc_setAssociatedObject(bar, &kEditCardSavedTransformKey,
+                                             [NSValue valueWithCGAffineTransform:bar.transform],
+                                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 }
-            }
-            CGAffineTransform targetT = CGAffineTransformConcat(
-                CGAffineTransformMakeScale(emojiScale, emojiScale),
-                CGAffineTransformMakeTranslation(0.0, -kDKEditCardFloatLift)
-            );
-            if (!CGAffineTransformEqualToTransform(bar.transform, targetT)) {
-                bar.transform = targetT;
+                CGAffineTransform targetT = CGAffineTransformConcat(
+                    CGAffineTransformMakeScale(emojiScale, emojiScale),
+                    CGAffineTransformMakeTranslation(0.0, -kDKEditCardFloatLift)
+                );
+                if (!CGAffineTransformEqualToTransform(bar.transform, targetT)) {
+                    bar.transform = targetT;
+                }
             }
         } else {
             DKRestoreFloatingEditEmoticonBar(bar);
@@ -2078,8 +2278,8 @@ static void DKCommentNoteFloatingEditEmoticonBar(UIView *bar) {
     if (!bar) return;
     if (!gEditCardEmoticonBars) gEditCardEmoticonBars = [NSHashTable weakObjectsHashTable];
     [gEditCardEmoticonBars addObject:bar];
-    UIView *detail = gDetailEditContainer;
-    if (detail && detail.window == bar.window && DKCommentFloatingEditCardActiveForContainer(detail)) {
+    UIView *detail = DKCommentActiveDetailEditContainer();
+    if (detail && DKCommentWindowsShareScene(detail.window, bar.window)) {
         DKApplyFloatingEditCardAppearance(detail, YES);
         return;
     }
@@ -2089,7 +2289,8 @@ static void DKCommentNoteFloatingEditEmoticonBar(UIView *bar) {
     for (AWECommentContainerViewController *c in gActiveCommentControllers.allObjects) {
         if (!c.isViewLoaded || !c.view.window) continue;
         UIView *container = DKCommentInputContainer(c);
-        if (container && DKCommentFloatingEditCardActiveForContainer(container)) {
+        if (container && DKCommentWindowsShareScene(container.window, bar.window)
+            && DKCommentFloatingEditCardActiveForContainer(container)) {
             DKApplyFloatingEditCardAppearance(container, YES);
             return;
         }
@@ -2097,96 +2298,21 @@ static void DKCommentNoteFloatingEditEmoticonBar(UIView *bar) {
     DKRestoreFloatingEditEmoticonBar(bar);
 }
 
-// The keyboard accessory can live in UITextEffectsWindow, outside the
-// composer. Keep its frame, hit targets and the editor's card size intact.
-@interface DKCommentEmojiPan : UIPanGestureRecognizer <UIGestureRecognizerDelegate>
-@property (nonatomic) CGFloat startX;
-@property (nonatomic) CGFloat limitX;
-@end
-
-@implementation DKCommentEmojiPan
-- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)recognizer {
-    CGPoint velocity = [self velocityInView:self.view.window];
-    return fabs(velocity.x) > fabs(velocity.y) * 1.25;
-}
-
-- (void)slide {
-    UIView *bar = self.view;
-    CGRect bounds = bar.bounds;
-    if (self.state == UIGestureRecognizerStateBegan) {
-        _startX = bounds.origin.x;
-        _limitX = 0;
-        for (UIView *item in bar.subviews) {
-            if (!item.hidden) _limitX = MAX(_limitX, CGRectGetMaxX(item.frame) - bounds.size.width);
-        }
-    }
-    if (self.state == UIGestureRecognizerStateChanged || self.state == UIGestureRecognizerStateBegan) {
-        CGFloat x = _startX - [self translationInView:bar.window].x;
-        CGFloat edge = MIN(_limitX, MAX(0, x));
-        CGFloat extra = x - edge;
-        bounds.origin.x = edge + 32 * extra / (64 + fabs(extra));
-        bar.bounds = bounds;
-    } else {
-        CGFloat x = self.state == UIGestureRecognizerStateEnded
-            ? bounds.origin.x - 0.10 * [self velocityInView:bar.window].x : _startX;
-        bounds.origin.x = MIN(_limitX, MAX(0, x));
-        [UIView animateWithDuration:UIAccessibilityIsReduceMotionEnabled() ? 0 : 0.32
-                              delay:0 usingSpringWithDamping:0.83 initialSpringVelocity:0
-                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
-                         animations:^{ bar.bounds = bounds; } completion:nil];
-    }
-}
-@end
-
-static UIScrollView *DKCommentEmojiList(UIView *view, NSUInteger depth) {
-    if (!depth) return nil;
-    for (UIView *child in view.subviews) {
-        if (child.hidden || child.alpha < 0.01) continue;
-        if ([child isKindOfClass:UIScrollView.class] && CGRectGetWidth(child.bounds) > 100)
-            return (UIScrollView *)child;
-        UIScrollView *list = DKCommentEmojiList(child, depth - 1);
-        if (list) return list;
-    }
-    return nil;
-}
-
-static void DKEnableCommentEmojiScroll(UIView *bar) {
-    if (!bar.window || CGRectIsEmpty(bar.bounds)) return;
-    UIScrollView *list = DKCommentEmojiList(bar, 3);
-    DKCommentEmojiPan *pan = nil;
-    for (UIGestureRecognizer *gesture in bar.gestureRecognizers) {
-        if ([gesture isKindOfClass:DKCommentEmojiPan.class]) pan = (DKCommentEmojiPan *)gesture;
-    }
-    if (list) {
-        if (pan) {
-            [bar removeGestureRecognizer:pan];
-            CGRect bounds = bar.bounds;
-            bounds.origin.x = 0;
-            bar.bounds = bounds;
-        }
-        list.scrollEnabled = YES;
-        list.bounces = YES;
-        list.alwaysBounceHorizontal = YES;
-        list.directionalLockEnabled = YES;
-    } else if (!pan) {
-        pan = [[DKCommentEmojiPan alloc] initWithTarget:nil action:nil];
-        [pan addTarget:pan action:@selector(slide)];
-        pan.delegate = pan;
-        pan.maximumNumberOfTouches = 1;
-        [bar addGestureRecognizer:pan];
-    }
-}
-
 %group DKCommentEditCardMiniEmoticonHook
 %hook AWECommentMiniEmoticonPanelView
 - (void)didMoveToWindow {
     %orig;
-    DKCommentNoteFloatingEditEmoticonBar(self);
+    if (self.window) {
+        DKCommentNoteFloatingEditEmoticonBar(self);
+        DKCommentEmojiScrubAttach(self);
+    } else {
+        DKCommentEmojiScrubDetach(self);
+    }
 }
 - (void)layoutSubviews {
     %orig;
     DKCommentNoteFloatingEditEmoticonBar(self);
-    DKEnableCommentEmojiScroll(self);
+    DKCommentEmojiScrubAttach(self);
 }
 - (void)setBackgroundColor:(UIColor *)color {
     if ([objc_getAssociatedObject(self, &kEditCardEmoticonManagedKey) boolValue]

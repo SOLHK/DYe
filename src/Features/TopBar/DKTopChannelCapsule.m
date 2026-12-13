@@ -50,8 +50,9 @@ BOOL DKTopChannelArrowContainsPoint(UIView *arrow, CGPoint point, BOOL *handled)
 
 API_AVAILABLE(ios(26.0))
 static UIGlassEffect *DKTopBarGlassMakeEffect(DKTopBarGlassMaterial material, UIColor *tint, BOOL interactive) {
+    BOOL useClear = material.clear || material.pinkMist || material.tintlessLight;
     UIGlassEffect *effect = [UIGlassEffect effectWithStyle:
-        (material.clear || material.pinkMist) ? UIGlassEffectStyleClear : UIGlassEffectStyleRegular];
+        useClear ? UIGlassEffectStyleClear : UIGlassEffectStyleRegular];
     effect.tintColor = tint;
     effect.interactive = interactive;
     return effect;
@@ -122,7 +123,8 @@ void DKTopBarGlassApplyMaterial(UIVisualEffectView *glass, DKTopBarGlassMaterial
         | (material.matte ? 4 : 0)
         | (material.pinkMist ? 8 : 0)
         | (tint != nil ? 16 : 0)
-        | (material.sakuraPill ? 32 : 0);
+        | (material.sakuraPill ? 32 : 0)
+        | (material.tintlessLight ? 64 : 0);
     NSNumber *installed = objc_getAssociatedObject(glass, &kDKGlassMaterialKey);
     if (installed && installed.integerValue == signature) {
         if (material.matte) DKTopBarSyncMatteBackdrop(glass, YES);
@@ -141,16 +143,21 @@ void DKTopBarGlassApplyMaterial(UIVisualEffectView *glass, DKTopBarGlassMaterial
     DKTopBarSyncPinkMistOverlay(glass, wantPinkOverlay, material.lightContent);
 
     // Clear 与粉雾玻璃对 overrideUserInterfaceStyle 不敏感，靠染色；Regular 靠外观。
+    // 系统浅色模式下无底色清透液态玻璃始终不叠加黑色染色并采用 Light 外观。
     UIColor *resolved = tint;
     if (!resolved) {
         if (material.pinkMist) {
             resolved = DKVideoPinkMistGlassTintColor(material.lightContent);
+        } else if (material.tintlessLight) {
+            resolved = nil;
         } else if (material.clear && !material.lightContent) {
             resolved = DKGlassTintForStyle(UIUserInterfaceStyleDark);
         }
     }
+    UIUserInterfaceStyle targetStyle = (material.lightContent || material.tintlessLight)
+        ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
     void (^changes)(void) = ^{
-        glass.overrideUserInterfaceStyle = material.lightContent ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+        glass.overrideUserInterfaceStyle = targetStyle;
         glass.effect = DKTopBarGlassMakeEffect(material, resolved, interactive);
     };
     if (installed) {
@@ -405,7 +412,11 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
     } else {
         _pill.contentView.backgroundColor = UIColor.clearColor;
         DKTopBarSyncSakuraPill(_pill, NO, NO, NO);
-        UIColor *pillTint = [UIColor colorWithWhite:0.0 alpha:material.lightContent ? kDKPillTintOnLight : kDKPillTintOnDark];
+        UIColor *pillTint = material.tintlessLight
+            ? (material.lightContent
+                ? [UIColor colorWithWhite:0.0 alpha:0.06]
+                : [UIColor colorWithWhite:1.0 alpha:0.16])
+            : [UIColor colorWithWhite:0.0 alpha:material.lightContent ? kDKPillTintOnLight : kDKPillTintOnDark];
         DKTopBarGlassApplyMaterial(_pill, material, pillTint, YES);
     }
     [self applyArrowMaterial];

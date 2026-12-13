@@ -9,6 +9,7 @@
 
 #import "DKInstagramStyle.h"
 #import "DKInstagramPlayerControls.h"
+#import "DKTopBarGlass.h"
 #import "DKInteractionAnimations.h"
 #import "DKInstagramDockView.h"
 #import "DKInstagramRuntimeBridge.h"
@@ -255,6 +256,7 @@ static void DKInsSchedulePageAppearanceRefresh(void) {
             DKInstagramProfileRefresh();
             DKInstagramPlayerControlsRefresh();
             DKInstagramDockRefresh();
+            DKTopBarGlassRefresh();
             [DKInsFindActiveTabBarController() setNeedsStatusBarAppearanceUpdate];
             [CATransaction commit];
         }];
@@ -315,16 +317,12 @@ static void DKInsDockSyncAppearance(AWENormalModeTabBar *bar, BOOL animateSelect
     DKInsBottomTab tab = DKInsDockResolvedTab(bar);
     BOOL systemDark = (DKInsPageInterfaceStyle(bar) == UIUserInterfaceStyleDark);
     DKInsDockBackdropMode backdropMode = DKInstagramDockBackdropMode();
-    // 严格落实三档无底色配置：
-    //  - DKInsDockBackdropAlwaysClear：深浅色均无底色透明液态玻璃；
-    //  - DKInsDockBackdropFollowSystem（默认=2）：深色模式暗黑玻璃底，浅色模式无底色透明液态玻璃（修复图四/图五浅色模式底栏发黑）；
-    //  - DKInsDockBackdropDefault：保持轻微底色。
-    BOOL noBackdrop = (backdropMode == DKInsDockBackdropAlwaysClear)
-        || (backdropMode == DKInsDockBackdropFollowSystem && !systemDark);
+    // 浅色模式下底栏始终保持无黑色底色清透液态玻璃；深色模式下按「始终无底色」或默认暗黑玻璃底渲染。
+    BOOL noBackdrop = !systemDark || (backdropMode == DKInsDockBackdropAlwaysClear);
 
     // 图标墨色与玻璃底板彻底解耦：
-    //  - 浅色模式下的白底根页（消息页图四 / 首页瀑布流 / 我的主页）采用清晰深色图标墨色；
-    //  - Reels 视频流（图五）及全部深色模式页面保持纯白图标；
+    //  - 浅色模式下的白底根页（消息页 / Instagram 首页信息流 / 我的主页）采用清晰深色图标墨色；
+    //  - 全部全屏视频流（推荐 / 关注 / 同城 / 好友 / 直播 / 搜索）及深色模式保持纯白图标；
     //  - 同栏位二级 push/pop 期间锁定当前图标墨色不翻转，杜绝转场闪烁。
     UITabBarController *tbc = DKTabBarControllerForView(bar);
     UIViewController *selVC = tbc.selectedViewController;
@@ -332,7 +330,9 @@ static void DKInsDockSyncAppearance(AWENormalModeTabBar *bar, BOOL animateSelect
                    && (((UINavigationController *)selVC).viewControllers.count > 1 || selVC.transitionCoordinator != nil));
     BOOL wantLightIconInk = gInsDockView.lightAppearance;
     if (!nested) {
-        wantLightIconInk = (!systemDark && tab != DKInsBottomTabReels && tab != DKInsBottomTabSearch);
+        BOOL homeIsLightOverlay = (tab == DKInsBottomTabHome && DKInstagramHomeFeedIsVisible());
+        BOOL onLightRootPage = homeIsLightOverlay || (tab == DKInsBottomTabDirect) || (tab == DKInsBottomTabProfile);
+        wantLightIconInk = (!systemDark && onLightRootPage);
     }
     [gInsDockView setNoBackdrop:noBackdrop animated:NO];
     [gInsDockView setLightAppearance:wantLightIconInk animated:NO];

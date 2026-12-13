@@ -352,13 +352,15 @@ static char kDKInsOwnedGlassEffectSigKey;
         _platterGlassSupported = YES;
 
         // 进出消息页切换 overrideUserInterfaceStyle 后，UIKit _UITabBarVisualProviderFloating 会把 glassEffect 重置回 Regular；
-        // 校验当前实例上的自有签名关联对象，被系统覆写时立即重装 Clear 玻璃，确保回到视频页 100% 恢复图五原样。
+        // 校验当前实例上的自有签名关联对象与 platter 外观，被系统覆写时立即重装 Clear 玻璃。
+        BOOL clearPlatter = _noBackdrop || _lightAppearance;
+        UIUserInterfaceStyle platterStyle = clearPlatter ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
         NSNumber *ownedSig = current ? objc_getAssociatedObject(current, &kDKInsOwnedGlassEffectSigKey) : nil;
-        if (_appliedPlatterStyleSig == sig && ownedSig != nil && ownedSig.integerValue == sig) {
+        if (_appliedPlatterStyleSig == sig && ownedSig != nil && ownedSig.integerValue == sig
+            && _nativePlatter.overrideUserInterfaceStyle == platterStyle) {
             return;
         }
 
-        BOOL clearPlatter = _noBackdrop || _lightAppearance;
         UIGlassEffect *glass = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
         if (clearPlatter) {
             glass.tintColor = nil;
@@ -370,7 +372,6 @@ static char kDKInsOwnedGlassEffectSigKey;
         @try {
             // 无底色模式下强制使用 Light platter 外观，消除 iOS 26+ _UITabBarItemPlatterView / _UITabSelectionView
             // 在 Dark override 下自带的灰黑底色与深黑选中胶囊，同时 AlwaysOriginal 图标颜色由 _lightAppearance 独立驱动！
-            UIUserInterfaceStyle platterStyle = clearPlatter ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
             if (_nativePlatter.overrideUserInterfaceStyle != platterStyle) {
                 _nativePlatter.overrideUserInterfaceStyle = platterStyle;
             }

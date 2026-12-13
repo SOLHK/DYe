@@ -45,6 +45,9 @@ BOOL DKCommentFloatingInputBarActiveForContainer(UIView * _Nullable container);
 /// 当前输入栏容器是否处于「悬浮评论输入框」（键盘弹起编辑态圆角悬浮卡片，实现位于 DKCommentBottomBar.xm）。
 BOOL DKCommentFloatingEditCardActiveForContainer(UIView * _Nullable container);
 
+/// 返回当前处于详情页直评悬浮编辑态的 CommentInputContainerView（无时返回 nil）。
+UIView * _Nullable DKCommentActiveDetailEditContainer(void);
+
 /// 计算「悬浮评论输入框」在 CommentInputContainerView 自身坐标系中的圆角卡片矩形（未激活时返回 CGRectNull）。
 CGRect DKCommentFloatingEditCardFrameInContainer(UIView * _Nullable container);
 

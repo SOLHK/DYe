@@ -17,6 +17,7 @@
 typedef struct {
     BOOL clear;
     BOOL lightContent;  // 文字为深色的浅色页面
+    BOOL tintlessLight; // 系统浅色模式：无黑色底色的清透液态玻璃
     BOOL matte;         // 视频同款柔性粉雾（非液态/非模糊玻璃）
     BOOL pinkMist;      // 视频同款色系粉雾玻璃（透明液态玻璃 + 樱粉微光与珍珠粉雾底色）
     BOOL sakuraPill;    // 视频同款柔粉微光选中色

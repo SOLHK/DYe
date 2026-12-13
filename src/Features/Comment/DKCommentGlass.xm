@@ -1443,13 +1443,21 @@ static void DKSyncFoldRowsIn(UIView *view, Class foldClass, NSUInteger depth) {
 // 没有玻璃的横条。
 static void DKApplyEmoticonBars(void) {
     if (!DKCommentGlassEnabled()) return;
+    UIView *activeCardContainer = nil;
     if (gLastInputContainer && gLastInputContainer.window
         && DKCommentFloatingEditCardActiveForContainer(gLastInputContainer)) {
-        CGRect containerRect = [gLastInputContainer convertRect:gLastInputContainer.bounds toView:nil];
+        activeCardContainer = gLastInputContainer;
+    } else {
+        activeCardContainer = DKCommentActiveDetailEditContainer();
+    }
+    if (activeCardContainer && activeCardContainer.window) {
+        CGRect containerRect = [activeCardContainer convertRect:activeCardContainer.bounds toView:nil];
         for (UIView *bar in gEmoticonBars.allObjects) {
             if (!bar.window) continue;
+            if (bar.window != activeCardContainer.window
+                && (!bar.window.windowScene || bar.window.windowScene != activeCardContainer.window.windowScene)) continue;
             CGRect barRect = [bar convertRect:bar.bounds toView:nil];
-            if (!CGRectIntersectsRect(CGRectInset(containerRect, -4.0, -24.0), barRect)) continue;
+            if (!CGRectIntersectsRect(CGRectInset(containerRect, -4.0, -96.0), barRect)) continue;
             DKClearCoverColor(bar);
         }
         return;

@@ -677,7 +677,7 @@ static DKChatGlassView *DKFindHitChatGlassInView(UIView *root, UIView *coordHost
 static UIView *DKPressTarget(UIView *hit, UIWindow *window, CGPoint point) {
     gPressedSecondaryIcon = nil;
     UIView *candidate = nil;
-    static Class dock, notification, settingSwitch, noteTop, noteBottom, noteNativeTop, noteNativeBottom, input, inlineInputCell, detailInputBg;
+    static Class dock, notification, settingSwitch, noteTop, noteBottom, noteNativeTop, noteNativeBottom, input, inlineInputCell, detailInputBg, miniEmojiBar;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         settingSwitch = NSClassFromString(@"DUXSettingSwitch");
@@ -690,8 +690,10 @@ static UIView *DKPressTarget(UIView *hit, UIWindow *window, CGPoint point) {
         detailInputBg = NSClassFromString(@"AWECommentInputBackgroundView");
         dock = NSClassFromString(@"DKInstagramDockView");
         notification = NSClassFromString(@"AWEInnerPushCommonView");
+        miniEmojiBar = NSClassFromString(@"AWECommentMiniEmoticonPanelView");
     });
     for (UIView *v = hit; v && ![v isKindOfClass:UIWindow.class]; v = v.superview) {
+        if (miniEmojiBar && [v isKindOfClass:miniEmojiBar]) return nil;
         if ([v isKindOfClass:%c(AWESettingsTableViewCell)] && [v respondsToSelector:@selector(itemModel)]
             && [((AWESettingsTableViewCell *)v).itemModel.identifier isEqualToString:DKKeyInteractionAnimations])
             return nil;

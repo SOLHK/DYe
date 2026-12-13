@@ -266,9 +266,31 @@
 @interface IESLiveStackView : UIStackView
 @end
 
+@interface AWELivePreStreamView : UIView
+@end
+
+@interface AWELivePrestreamGuideView : UIView
+@end
+
+@interface AWELiveFeedLabelTagView : UIView
+@end
+
+@interface AWELivingTagView : UIView
+@end
+
+@interface AWEFeedLiveStreamTableViewCell : UITableViewCell
+- (void)prepareForDisplay;
+- (void)willDisplay;
+- (void)didDisplay;
+@end
+
 @interface AWELiveNewPreStreamViewController : UIViewController
 - (void)setBottomContainerOffset:(double)offset;
 - (void)prepareForDisplay;
+- (void)prepareForElementsDisplay;
+- (void)pageWillAppear:(BOOL)animated;
+- (void)deceleratingEndToDisplay;
+- (void)setAllUIElementsHidden:(BOOL)hidden withAnimation:(BOOL)animated;
 - (void)didEndDisplaying;
 - (void)playerUpdateLayout;
 @end

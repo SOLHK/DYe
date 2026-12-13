@@ -17,6 +17,7 @@
 #import "DKGlassGuard.h"
 #import "DKAdjustRange.h"
 #import "DKInstagramStyle.h"
+#import "DKInstagramRuntimeBridge.h"
 #import "DKKeys.h"
 #import "DKSmartCleanChrome.h"
 #import "DKTopBarGlassMetrics.h"
@@ -40,6 +41,21 @@ static const CGFloat kDKTopBarGlassCircleHitOutset = 4.0;
 static const CGFloat kDKTopBarGlassRefreshTipPadding = 16.0;
 
 static NSHashTable<AWEFeedTopBarContainer *> *gDKTopBarGlassContainers;
+static NSHashTable<UIWindowScene *> *gDKTopBarObservedScenes;
+
+static void DKTopBarGlassObserveScene(UIView *refView) {
+    if (@available(iOS 17.0, *)) {
+        UIWindowScene *scene = refView.window.windowScene;
+        if (!scene) return;
+        if (!gDKTopBarObservedScenes) gDKTopBarObservedScenes = [NSHashTable weakObjectsHashTable];
+        if ([gDKTopBarObservedScenes containsObject:scene]) return;
+        [gDKTopBarObservedScenes addObject:scene];
+        [scene registerForTraitChanges:@[ UITraitUserInterfaceStyle.class ]
+                           withHandler:^(__unused UIWindowScene *changed, __unused UITraitCollection *previous) {
+            DKTopBarGlassRefresh();
+        }];
+    }
+}
 
 BOOL DKTopBarGlassEnabled(void) {
     return DKGlassOSAvailable() && DKPrefBool(DKKeyTopBarGlass) && !DKInstagramTopBarLayoutActive();
@@ -189,6 +205,7 @@ static void DKTopBarGlassSync(AWEFeedTopBarContainer *container) API_AVAILABLE(i
 
     if (!gDKTopBarGlassContainers) gDKTopBarGlassContainers = [NSHashTable weakObjectsHashTable];
     [gDKTopBarGlassContainers addObject:container];
+    DKTopBarGlassObserveScene(container);
 
     DKTopChannelCapsule *capsule = DKTopBarGlassCapsule(control);
     if (!capsule) {
@@ -201,9 +218,11 @@ static void DKTopBarGlassSync(AWEFeedTopBarContainer *container) API_AVAILABLE(i
     DKTopBarGlassMetrics metrics = DKTopBarGlassCurrentMetrics(container);
     BOOL pinkMist = DKPrefBool(DKKeyTopBarGlassPinkMist);
     BOOL matte = DKPrefBool(DKKeyTopBarGlassMatte) && !pinkMist;
+    BOOL systemLight = (DKInsPageInterfaceStyle(container) == UIUserInterfaceStyleLight);
     DKTopBarGlassMaterial material = {
         .clear = DKPrefBool(DKKeyTopBarGlassClear) && !matte && !pinkMist,
         .lightContent = control.isLightTheme,
+        .tintlessLight = systemLight && !matte && !pinkMist,
         .matte = matte,
         .pinkMist = pinkMist,
         .sakuraPill = DKPrefInteger(DKKeyTopBarSelectedStyle) == DKVideoSelectedStyleSakuraMist
@@ -316,11 +335,14 @@ void DKTopBarGlassApplySearchCopy(UIView *copy, BOOL visible) {
         }
         CGRect bounds = copy.bounds;
         circle.frame = CGRectMake(CGRectGetMidX(bounds) - diameter / 2.0, CGRectGetMidY(bounds) - diameter / 2.0, diameter, diameter);
+        DKTopBarGlassObserveScene(copy);
         BOOL pinkMist = DKPrefBool(DKKeyTopBarGlassPinkMist);
         BOOL matte = DKPrefBool(DKKeyTopBarGlassMatte) && !pinkMist;
+        BOOL systemLight = (DKInsPageInterfaceStyle(copy) == UIUserInterfaceStyleLight);
         DKTopBarGlassMaterial material = {
             .clear = DKPrefBool(DKKeyTopBarGlassClear) && !matte && !pinkMist,
             .lightContent = NO,
+            .tintlessLight = systemLight && !matte && !pinkMist,
             .matte = matte,
             .pinkMist = pinkMist,
             .sakuraPill = DKPrefInteger(DKKeyTopBarSelectedStyle) == DKVideoSelectedStyleSakuraMist

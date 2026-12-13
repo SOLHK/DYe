@@ -177,11 +177,19 @@ static void DKChromeMount(UIView *view) {
 
 %hook AWEElementStackView
 - (void)setHidden:(BOOL)hidden {
-    if (!hidden && DKSmartCleanQuickClearOwns(self)) return;
+    if (!hidden && DKSmartCleanQuickClearShouldClaimControl(self)) return;
     %orig;
 }
-- (void)didMoveToWindow { %orig; DKChromeMount(self); }
-- (void)layoutSubviews { %orig; DKChromeReconcile(self, NO); }
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window && !self.hidden && DKSmartCleanQuickClearShouldClaimControl(self)) self.hidden = YES;
+    DKChromeMount(self);
+}
+- (void)layoutSubviews {
+    %orig;
+    if (self.window && !self.hidden && DKSmartCleanQuickClearShouldClaimControl(self)) self.hidden = YES;
+    DKChromeReconcile(self, NO);
+}
 - (void)setAlpha:(CGFloat)value { %orig(DKChromeAlpha(self, value)); }
 %end
 
@@ -231,8 +239,64 @@ static void DKChromeMount(UIView *view) {
 - (void)setAlpha:(CGFloat)value { %orig(DKChromeAlpha(self, value)); }
 %end
 
+%group DKQuickClearBaseElement
+%hook AWEBaseElementView
+- (void)setHidden:(BOOL)hidden {
+    if (!hidden && DKSmartCleanQuickClearShouldClaimControl(self)) return;
+    %orig;
+}
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window && !self.hidden && DKSmartCleanQuickClearShouldClaimControl(self)) self.hidden = YES;
+}
+%end
+%end
+
+%group DKQuickClearLiveGuideView
+%hook AWELivePrestreamGuideView
+- (void)setHidden:(BOOL)hidden {
+    if (!hidden && DKSmartCleanQuickClearShouldClaimControl(self)) return;
+    %orig;
+}
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window && !self.hidden && DKSmartCleanQuickClearShouldClaimControl(self)) self.hidden = YES;
+}
+%end
+%end
+
+%group DKQuickClearLiveTagView
+%hook AWELiveFeedLabelTagView
+- (void)setHidden:(BOOL)hidden {
+    if (!hidden && DKSmartCleanQuickClearShouldClaimControl(self)) return;
+    %orig;
+}
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window && !self.hidden && DKSmartCleanQuickClearShouldClaimControl(self)) self.hidden = YES;
+}
+%end
+%end
+
+%group DKQuickClearLivingTagView
+%hook AWELivingTagView
+- (void)setHidden:(BOOL)hidden {
+    if (!hidden && DKSmartCleanQuickClearShouldClaimControl(self)) return;
+    %orig;
+}
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window && !self.hidden && DKSmartCleanQuickClearShouldClaimControl(self)) self.hidden = YES;
+}
+%end
+%end
+
 %ctor {
     %init;
+    if (NSClassFromString(@"AWEBaseElementView")) %init(DKQuickClearBaseElement);
+    if (NSClassFromString(@"AWELivePrestreamGuideView")) %init(DKQuickClearLiveGuideView);
+    if (NSClassFromString(@"AWELiveFeedLabelTagView")) %init(DKQuickClearLiveTagView);
+    if (NSClassFromString(@"AWELivingTagView")) %init(DKQuickClearLivingTagView);
     DKSmartCleanRegisterRefresh(@"feed.immersive-chrome", ^{
         for (UIView *view in sMounted.allObjects) DKChromeReconcile(view, NO);
         DKDebugInspectorUpdateWrench();

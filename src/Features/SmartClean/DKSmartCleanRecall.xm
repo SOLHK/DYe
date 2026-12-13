@@ -100,6 +100,7 @@
 %group DKQuickClearFeedCells
 %hook AWEFeedTableViewController
 - (void)tableView:(UITableView *)table willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)path {
+    if (table == self.tableView) DKSmartCleanQuickClearCell(self, cell, YES);
     %orig;
     if (table == self.tableView) DKSmartCleanQuickClearCell(self, cell, YES);
 }
@@ -112,14 +113,124 @@
 
 %group DKQuickClearLivePreview
 %hook AWELiveNewPreStreamViewController
+- (void)viewWillAppear:(BOOL)animated {
+    DKSmartCleanQuickClearPageDidLayout(self);
+    %orig;
+    DKSmartCleanQuickClearPageDidLayout(self);
+}
 - (void)viewDidLayoutSubviews {
     %orig;
     DKSmartCleanQuickClearPageDidLayout(self);
 }
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
+    DKSmartCleanQuickClearPageDidLayout(self);
     if ([self.parentViewController isKindOfClass:%c(AWEFeedTableViewController)])
         DKSmartCleanFeedOwnerDidSettle(self.parentViewController);
+}
+%end
+%end
+
+%group DKQuickClearLivePrepareDisplay
+%hook AWELiveNewPreStreamViewController
+- (void)prepareForDisplay {
+    %orig;
+    DKSmartCleanQuickClearPageDidLayout(self);
+}
+%end
+%end
+
+%group DKQuickClearLivePrepareElements
+%hook AWELiveNewPreStreamViewController
+- (void)prepareForElementsDisplay {
+    %orig;
+    DKSmartCleanQuickClearPageDidLayout(self);
+}
+%end
+%end
+
+%group DKQuickClearLivePageWillAppear
+%hook AWELiveNewPreStreamViewController
+- (void)pageWillAppear:(BOOL)animated {
+    %orig;
+    DKSmartCleanQuickClearPageDidLayout(self);
+}
+%end
+%end
+
+%group DKQuickClearLiveDecelEnd
+%hook AWELiveNewPreStreamViewController
+- (void)deceleratingEndToDisplay {
+    %orig;
+    DKSmartCleanQuickClearPageDidLayout(self);
+}
+%end
+%end
+
+%group DKQuickClearLiveSetAllElements
+%hook AWELiveNewPreStreamViewController
+- (void)setAllUIElementsHidden:(BOOL)hidden withAnimation:(BOOL)animated {
+    if (!hidden && DKSmartCleanQuickClearIsClearedForPage(self)) {
+        %orig(YES, NO);
+        DKSmartCleanQuickClearPageDidLayout(self);
+        return;
+    }
+    %orig;
+    if (DKSmartCleanQuickClearIsClearedForPage(self)) DKSmartCleanQuickClearPageDidLayout(self);
+}
+%end
+%end
+
+%group DKQuickClearLiveCellHidden
+%hook AWEFeedLiveStreamTableViewCell
+- (void)setHidden:(BOOL)hidden {
+    if (!hidden) DKSmartCleanQuickClearHideViewTree(self.contentView);
+    %orig;
+}
+%end
+%end
+
+%group DKQuickClearLiveCellPrepare
+%hook AWEFeedLiveStreamTableViewCell
+- (void)prepareForDisplay {
+    %orig;
+    DKSmartCleanQuickClearHideViewTree(self.contentView);
+}
+%end
+%end
+
+%group DKQuickClearLiveCellWillDisplay
+%hook AWEFeedLiveStreamTableViewCell
+- (void)willDisplay {
+    DKSmartCleanQuickClearHideViewTree(self.contentView);
+    %orig;
+    DKSmartCleanQuickClearHideViewTree(self.contentView);
+}
+%end
+%end
+
+%group DKQuickClearLiveCellDidDisplay
+%hook AWEFeedLiveStreamTableViewCell
+- (void)didDisplay {
+    %orig;
+    DKSmartCleanQuickClearHideViewTree(self.contentView);
+}
+%end
+%end
+
+%group DKQuickClearLiveStreamView
+%hook AWELivePreStreamView
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window) DKSmartCleanQuickClearHideViewTree(self);
+}
+- (void)didAddSubview:(UIView *)subview {
+    %orig;
+    if (self.window) DKSmartCleanQuickClearHideViewTree(subview);
+}
+- (void)layoutSubviews {
+    %orig;
+    if (self.window) DKSmartCleanQuickClearHideViewTree(self);
 }
 %end
 %end
@@ -269,8 +380,40 @@
         && [tableOwner instancesRespondToSelector:@selector(tableView:didEndDisplayingCell:forRowAtIndexPath:)]) {
         %init(DKQuickClearFeedCells);
     }
-    if (NSClassFromString(@"AWELiveNewPreStreamViewController")) {
+    Class livePreview = NSClassFromString(@"AWELiveNewPreStreamViewController");
+    if (livePreview) {
         %init(DKQuickClearLivePreview);
+        if (DKFilterMethod(livePreview, NSSelectorFromString(@"prepareForDisplay"), "v", @[])) {
+            %init(DKQuickClearLivePrepareDisplay);
+        }
+        if (DKFilterMethod(livePreview, NSSelectorFromString(@"prepareForElementsDisplay"), "v", @[])) {
+            %init(DKQuickClearLivePrepareElements);
+        }
+        if (DKFilterMethod(livePreview, NSSelectorFromString(@"pageWillAppear:"), "v", @[@"B"])) {
+            %init(DKQuickClearLivePageWillAppear);
+        }
+        if (DKFilterMethod(livePreview, NSSelectorFromString(@"deceleratingEndToDisplay"), "v", @[])) {
+            %init(DKQuickClearLiveDecelEnd);
+        }
+        if (DKFilterMethod(livePreview, NSSelectorFromString(@"setAllUIElementsHidden:withAnimation:"), "v", @[@"B", @"B"])) {
+            %init(DKQuickClearLiveSetAllElements);
+        }
+    }
+    Class liveCell = NSClassFromString(@"AWEFeedLiveStreamTableViewCell");
+    if (liveCell) {
+        %init(DKQuickClearLiveCellHidden);
+        if (DKFilterMethod(liveCell, NSSelectorFromString(@"prepareForDisplay"), "v", @[])) {
+            %init(DKQuickClearLiveCellPrepare);
+        }
+        if (DKFilterMethod(liveCell, NSSelectorFromString(@"willDisplay"), "v", @[])) {
+            %init(DKQuickClearLiveCellWillDisplay);
+        }
+        if (DKFilterMethod(liveCell, NSSelectorFromString(@"didDisplay"), "v", @[])) {
+            %init(DKQuickClearLiveCellDidDisplay);
+        }
+    }
+    if (NSClassFromString(@"AWELivePreStreamView")) {
+        %init(DKQuickClearLiveStreamView);
     }
     if (DKFilterMethod(tableOwner, NSSelectorFromString(@"setDidDisplayFeedCell:"), "v", @[@"@"])) {
         %init(DKSmartCleanFeedLifecycle);

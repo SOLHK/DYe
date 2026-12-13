@@ -115,6 +115,9 @@ BOOL DKInstagramBottomBlurMaskActive(void) {
 
 DKInsDockBackdropMode DKInstagramDockBackdropMode(void) {
     if (!DKInstagramStyleEnabled()) return DKInsDockBackdropDefault;
+    if ([NSUserDefaults.standardUserDefaults objectForKey:DKKeyInsDockNoBackdrop] == nil) {
+        return DKInsDockBackdropFollowSystem;
+    }
     NSInteger mode = DKPrefInteger(DKKeyInsDockNoBackdrop);
     if (mode == DKInsDockBackdropAlwaysClear) return DKInsDockBackdropAlwaysClear;
     if (mode == DKInsDockBackdropFollowSystem) return DKInsDockBackdropFollowSystem;
