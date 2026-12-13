@@ -126,8 +126,8 @@ static inline DKFeedSpringConfig DKTikTokMicroSpringConfig(double releaseSpeed) 
     double speed = isfinite(releaseSpeed) ? fabs(releaseSpeed) : 0.0;
     double midBlend = DKSiriaiSmoothstep(140.0, 520.0, speed);
     double highBlend = DKSiriaiSmoothstep(520.0, 1200.0, speed);
-    cfg.omega0 = 11.2 + 2.4 * midBlend + 2.0 * highBlend;
-    cfg.zeta = 0.94 - 0.085 * midBlend - 0.040 * highBlend;
+    cfg.omega0 = 12.2 + 2.2 * midBlend + 1.8 * highBlend;
+    cfg.zeta = 0.96 - 0.045 * midBlend - 0.025 * highBlend;
     return cfg;
 }
 
@@ -209,11 +209,11 @@ static inline void DKTikTokApplyMicroReleaseImpulse(double currentMicro, double 
     if (!isfinite(*microVel)) *microVel = 0.0;
     double pullVel = -panVelocityY; // >0 上提速度，<0 下拉速度
     double speed = fabs(pullVel);
-    double cap = cancelReturn ? 0.90 : 1.75;
+    double cap = cancelReturn ? 0.72 : 1.25;
     *microVel = fmax(-cap, fmin(cap, *microVel));
     if (speed <= 60.0) return;
     double sign = pullVel >= 0.0 ? 1.0 : -1.0;
-    double normalized = fmin(cap, ((speed - 60.0) / 520.0) * (cancelReturn ? 0.42 : 0.72));
+    double normalized = fmin(cap, ((speed - 60.0) / 520.0) * (cancelReturn ? 0.32 : 0.52));
     // 若手指在松手瞬间继续同向推进，平滑叠加惯性；若已反向折返，则顺势助推回位。
     double blended = *microVel + sign * normalized * 0.65;
     *microVel = fmax(-cap, fmin(cap, blended));
@@ -280,12 +280,12 @@ static inline DKTikTokLiquidOptics DKTikTokEvaluateLiquidOptics(double micro, do
 
     double m2 = m * m;
     out.micro = m;
-    // 纵向位移：上提轻盈悬浮至 -4.75pt，下拉沉稳缓冲至 +2.41pt，过零斜率严格 C1 一致（-3.7 pt/unit），克制不发飘。
-    out.liftY = (-3.7 * m - 1.05 * m2) * scaleBase;
-    // 玻璃形变：上提轻微纵伸(+3.6%)/横敛(-1.8%)，下拉纵向压缩(-4.4%)/横向柔展(+2.5%)。
-    out.scaleY = fmax(0.92, fmin(1.06, 1.0 + 0.044 * m - 0.008 * m2));
-    out.scaleX = fmax(0.95, fmin(1.05, 1.0 - 0.024 * m + 0.006 * m2));
-    out.cornerSoftness = fmax(0.96, fmin(1.04, 1.0 + 0.035 * m));
+    // 纵向位移：上提轻盈悬浮至 -4.0pt 以内，下拉沉稳缓冲，过零斜率严格 C1 一致，丝滑克制不发飘。
+    out.liftY = (-3.55 * m - 0.96 * m2) * scaleBase;
+    // 玻璃形变：克制收敛果冻感，保持液态玻璃细腻张力与优雅比例。
+    out.scaleY = fmax(0.94, fmin(1.045, 1.0 + 0.034 * m - 0.005 * m2));
+    out.scaleX = fmax(0.96, fmin(1.04, 1.0 - 0.019 * m + 0.004 * m2));
+    out.cornerSoftness = fmax(0.97, fmin(1.03, 1.0 + 0.026 * m));
 
     // 光感与动态边缘高光：无发白静息遮罩，能量归零即透明。
     double energy = fmin(1.0, hypot(m, 0.35 * tension));

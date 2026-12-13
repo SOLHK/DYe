@@ -51,6 +51,14 @@ int main(void) {
     expect(DKInteractionPull(206, 140, 37) > 0, "wide input follows past the edge");
     expect(DKInteractionStretch(40, 40, pull) > 1.05, "press stretches along the drag");
     expect(close_to(DKInteractionStretch(40, 40, 0), 1), "release has no residual stretch");
+    expect(close_to(DKInteractionTabSwitchOffsetX(1, 1, 440), 0), "same tab produces zero glide");
+    expect(DKInteractionTabSwitchOffsetX(1, 2, 440) > 10 && DKInteractionTabSwitchOffsetX(1, 2, 440) <= 20,
+           "tab switch right glides from right within bounded range");
+    expect(close_to(DKInteractionTabSwitchOffsetX(1, 4, 440), -DKInteractionTabSwitchOffsetX(4, 1, 440)),
+           "tab switch left/right glide is strictly antisymmetric");
+    expect(close_to(DKInteractionReplyUnfoldDelay(0), 0) && DKInteractionReplyUnfoldDelay(3) > DKInteractionReplyUnfoldDelay(1)
+           && close_to(DKInteractionReplyUnfoldDelay(20), DKInteractionReplyUnfoldDelay(6)),
+           "reply unfold stagger is bounded and monotonic");
     expect(close_to(DKFeedInteractionScale(0, 874), 1), "resting page unchanged");
     expect(close_to(DKFeedInteractionScale(874, 874), 1), "offscreen page unchanged");
     expect(close_to(DKFeedInteractionScale(437, 874), 0.935), "bounded mid page scale");

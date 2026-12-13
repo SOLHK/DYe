@@ -63,12 +63,11 @@ void DKNoteStyleGlass(UIVisualEffectView *glass, UIView *bar, CGFloat radius) {
     if (!glass) return;
     UIUserInterfaceStyle style = DKNotePageStyle(bar);
     if (glass.overrideUserInterfaceStyle != style) glass.overrideUserInterfaceStyle = style;
-    // Tint alone cannot suppress white article text refracted through Clear.
-    // Keep the contrast layer inside the capsule, below the real controls.
     UIView *content = glass.contentView;
     content.layer.cornerRadius = radius;
-    content.backgroundColor = style == UIUserInterfaceStyleDark
-        ? [UIColor colorWithWhite:0.04 alpha:0.68] : UIColor.clearColor;
+    if (content.backgroundColor && CGColorGetAlpha(content.backgroundColor.CGColor) > 0.001) {
+        content.backgroundColor = UIColor.clearColor;
+    }
 }
 
 BOOL DKNoteGlassEnabled(void) {

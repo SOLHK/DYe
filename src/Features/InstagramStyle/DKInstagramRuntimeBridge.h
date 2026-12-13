@@ -94,6 +94,12 @@ BOOL DKInsTriggerRepostAction(UIViewController *interactionVC);
 DKInsAuthorSnapshot *DKInsReadAuthorSnapshot(UIViewController *interactionVC);
 DKInsAuthorSnapshot *DKInsReadAuthorSnapshotFast(UIViewController *interactionVC, BOOL includeMusicAndViewTree);
 
+/// 提前绑定/解析复用 Cell 的待展示模型（兼容 Aweme 41.5 configureWithModelDeferringInteraction: 延迟更新链路）。
+void DKInsBindPendingInteractionModel(UIViewController *interactionVC, id model);
+id DKInsEffectiveModelForInteraction(UIViewController *interactionVC);
+void DKInsRecordProfilePictureViewUserID(UIView *picView, NSString *userID);
+NSString *DKInsExtractModelAvatarURL(id model);
+
 /// 打开当前视频的真实原生评论面板（与点击右侧评论图标一致，顶部自动缩小视频，底部弹出评论流）。
 BOOL DKInsOpenCommentPanelForInteractionVC(UIViewController *interactionVC);
 

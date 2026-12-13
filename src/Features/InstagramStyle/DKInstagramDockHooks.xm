@@ -8,6 +8,7 @@
 //
 
 #import "DKInstagramStyle.h"
+#import "DKInteractionAnimations.h"
 #import "DKInstagramDockView.h"
 #import "DKInstagramRuntimeBridge.h"
 #import "DKInstagramSystemThemeSync.h"
@@ -237,24 +238,6 @@ static void DKInsDockApplyFramePose(DKDockFrame frame, BOOL forceSubmit) {
     DKInsDockPublishTopIfChanged(forceSubmit || frame.settled != 0);
 }
 
-// 采样宿主底栏文字明暗：浅色页面自动切换浅色液态玻璃+深墨色图标，视频流保持深色液态玻璃黑。
-static BOOL DKInsHostColorIsDarkInk(UIColor *color, UITraitCollection *traits) {
-    if (!color) return NO;
-    UIColor *resolved = traits ? [color resolvedColorWithTraitCollection:traits] : color;
-    CGFloat r = 0, g = 0, b = 0, a = 0;
-    if ([resolved getRed:&r green:&g blue:&b alpha:&a]) {
-        if (a < 0.25) return NO;
-        CGFloat lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        return lum < 0.45;
-    }
-    CGFloat w = 0;
-    if ([resolved getWhite:&w alpha:&a]) {
-        if (a < 0.25) return NO;
-        return w < 0.45;
-    }
-    return NO;
-}
-
 static void DKInsSchedulePageAppearanceRefresh(void) {
     static BOOL pending = NO;
     if (pending || !DKInstagramStyleEnabled()) return;
@@ -325,61 +308,14 @@ static DKInsBottomTab DKInsDockResolvedTab(AWENormalModeTabBar *bar) {
     return DKInsCurrentActiveBottomTab();
 }
 
-static BOOL DKInsDetectHostLightPage(AWENormalModeTabBar *bar, DKInsBottomTab curTab) {
-    if (curTab == DKInsBottomTabReels || DKInsPageInterfaceStyle(bar) == UIUserInterfaceStyleDark) return NO;
-
-    // 关键优先级：INS 首页信息流 / INS 消息页 / INS 个人主页直接跟随系统深浅色外观，
-    // 绝不被底层仍处于暗色视频流的原生 tabBarButtons 白字误导成白底白图标！
-    if (DKInstagramHomeFeedIsVisible() || (curTab == DKInsBottomTabHome && DKInsIsOnDoubleColumnHome())) {
-        return DKInsPageInterfaceStyle(bar) == UIUserInterfaceStyleLight;
-    }
-    if ((curTab == DKInsBottomTabDirect && DKInstagramMessagesUIActive())
-        || (curTab == DKInsBottomTabProfile && DKInstagramProfileUIActive())) {
-        return DKInsPageInterfaceStyle(bar) == UIUserInterfaceStyleLight;
-    }
-
-    id buttons = nil;
-    @try { buttons = [bar valueForKey:@"tabBarButtons"]; } @catch (__unused NSException *e) {}
-    if ([buttons isKindOfClass:NSArray.class]) {
-        UITraitCollection *traits = bar.traitCollection;
-        for (id btn in (NSArray *)buttons) {
-            if (![btn isKindOfClass:UIView.class]) continue;
-            UIView *v = (UIView *)btn;
-            for (UIView *sub in v.subviews) {
-                for (UIView *leaf in sub.subviews) {
-                    if ([leaf isKindOfClass:UILabel.class]) {
-                        UILabel *lbl = (UILabel *)leaf;
-                        if (lbl.text.length > 0 && lbl.textColor) {
-                            return DKInsHostColorIsDarkInk(lbl.textColor, traits);
-                        }
-                    }
-                }
-                if ([sub isKindOfClass:UILabel.class]) {
-                    UILabel *lbl = (UILabel *)sub;
-                    if (lbl.text.length > 0 && lbl.textColor) {
-                        return DKInsHostColorIsDarkInk(lbl.textColor, traits);
-                    }
-                }
-            }
-        }
-    }
-    return NO;
-}
-
 static void DKInsDockSyncAppearance(AWENormalModeTabBar *bar, BOOL animateSelection) {
     if (!bar || DKCommentFullPanelOnScreen()) return;
     DKInsBottomTab tab = DKInsDockResolvedTab(bar);
-    UIViewController *selected = DKTabBarControllerForView(bar).selectedViewController;
-    BOOL nested = [selected isKindOfClass:UINavigationController.class]
-        && (((UINavigationController *)selected).viewControllers.count > 1 || selected.transitionCoordinator);
-    // 二级页面沿用原来的图标、玻璃和底色，返回根页面后才重新读取外观。
-    if (!nested) {
-        DKInsDockBackdropMode mode = DKInstagramDockBackdropMode();
-        BOOL noBackdrop = mode == DKInsDockBackdropAlwaysClear
-            || (mode == DKInsDockBackdropFollowSystem && DKInsPageInterfaceStyle(bar) == UIUserInterfaceStyleLight);
-        [gInsDockView setLightAppearance:DKInsDetectHostLightPage(bar, tab) animated:NO];
-        [gInsDockView setNoBackdrop:noBackdrop animated:NO];
-    }
+    // 严格锁定图二原本的暗色通透液态玻璃与暗色选中胶囊：
+    // 无论进入/退出他人主页、消息页、我的页或任何其他页面，均保持统一暗色液态玻璃与纯白图标，绝不变色或重建闪烁。
+    BOOL noBackdrop = (DKInstagramDockBackdropMode() == DKInsDockBackdropAlwaysClear);
+    [gInsDockView setLightAppearance:NO animated:NO];
+    [gInsDockView setNoBackdrop:noBackdrop animated:NO];
     [gInsDockView setSelectedTab:tab animated:animateSelection];
 }
 
@@ -716,10 +652,32 @@ static void DKInsDockRestoreSuppressedNativeViews(void) {
     [gInsSuppressedNativeViews removeAllObjects];
 }
 
+static void DKInsDockSuppressFakeTabBarViews(UITabBar *fakeBar) {
+    if (!fakeBar) return;
+    if (fakeBar.backgroundColor && CGColorGetAlpha(fakeBar.backgroundColor.CGColor) > 0.001) {
+        fakeBar.backgroundColor = UIColor.clearColor;
+    }
+    if (!gInsSuppressedNativeViews) gInsSuppressedNativeViews = [NSHashTable weakObjectsHashTable];
+    for (UIView *sub in fakeBar.subviews) {
+        NSString *clsName = NSStringFromClass(sub.class);
+        if ([clsName containsString:@"Platter"]
+            || [clsName containsString:@"BarBackground"]
+            || [clsName containsString:@"TabBarButton"]) {
+            [gInsSuppressedNativeViews addObject:sub];
+            DKTabBarNativeContentSetSuppressed(sub, YES, YES);
+            if (DKAdjustFadeFactor(sub) != 0.0) DKAdjustFade(sub, 0.0, CGSizeZero);
+        }
+    }
+}
+
 static void DKInsDockSuppressNativeViewsInBar(AWENormalModeTabBar *bar) {
     if (!bar) return;
     if (bar.backgroundColor && CGColorGetAlpha(bar.backgroundColor.CGColor) > 0.001) {
         bar.backgroundColor = UIColor.clearColor;
+    }
+    UITabBarController *tbc = DKTabBarControllerForView(bar);
+    if (tbc.tabBar && (UIView *)tbc.tabBar != (UIView *)bar) {
+        DKInsDockSuppressFakeTabBarViews(tbc.tabBar);
     }
     if (!gInsSuppressedNativeViews) gInsSuppressedNativeViews = [NSHashTable weakObjectsHashTable];
     UIView *coverRoot = DKInsDockCustomCoverRootInBar(bar);
@@ -851,6 +809,10 @@ static void DKInsDockSyncBar(AWENormalModeTabBar *bar) {
             DKInsSchedulePageAppearanceRefresh();
         };
         gInsDockView.onSelectTab = ^(DKInsBottomTab tab) {
+            DKInsBottomTab priorTab = DKInsCurrentActiveBottomTab();
+            if (tab != DKInsBottomTabSearch && tab != priorTab) {
+                DKInteractionNotifyBottomTabSwitch((NSInteger)priorTab, (NSInteger)tab);
+            }
             if (tab != DKInsBottomTabReels && tab != DKInsBottomTabHome && gInsDockCompact) {
                 DKInstagramDockSetCompact(NO, YES);
             }
@@ -1384,6 +1346,8 @@ static DKInstagramDockView *DKInsDockForSnapshot(AWENormalModeTabBar *bar) {
 @interface AWEFakeTabBar : UITabBar
 @property (nonatomic, weak) UITabBar *realBar;
 - (id)awe_snapshotImageView;
+- (id)awe_snapshotImageAfterScreenUpdates:(BOOL)afterUpdates;
+- (id)awe_snapshotImage;
 @end
 
 %group DKInsDockAweSnapshotHooks
@@ -1431,9 +1395,25 @@ static DKInstagramDockView *DKInsDockForSnapshot(AWENormalModeTabBar *bar) {
 %group DKInsDockFakeTabBarSnapshotHooks
 %hook AWEFakeTabBar
 
+- (void)layoutSubviews {
+    %orig;
+    if (DKInstagramBottomDockActive()) {
+        DKInsDockSuppressFakeTabBarViews(self);
+    }
+}
+
+- (void)didAddSubview:(UIView *)subview {
+    %orig;
+    if (DKInstagramBottomDockActive()) {
+        DKInsDockSuppressFakeTabBarViews(self);
+    }
+}
+
 - (UIView *)snapshotViewAfterScreenUpdates:(BOOL)afterUpdates {
-    if ([self respondsToSelector:@selector(realBar)] && self.realBar == (UITabBar *)gInsDouyinBar) {
-        UIView *snapshot = [DKInsDockForSnapshot(gInsDouyinBar) makeLiveTransitionReplicaView];
+    UITabBar *real = [self respondsToSelector:@selector(realBar)] ? self.realBar : nil;
+    AWENormalModeTabBar *target = (real == (UITabBar *)gInsDouyinBar || !real) ? gInsDouyinBar : nil;
+    if (target) {
+        UIView *snapshot = [DKInsDockForSnapshot(target) makeLiveTransitionReplicaView];
         if (snapshot) return snapshot;
     }
     return %orig;
@@ -1441,9 +1421,36 @@ static DKInstagramDockView *DKInsDockForSnapshot(AWENormalModeTabBar *bar) {
 
 - (id)awe_snapshotImageView {
     UITabBar *real = [self respondsToSelector:@selector(realBar)] ? self.realBar : nil;
-    if (DKInstagramBottomDockActive() && real && real == (UITabBar *)gInsDouyinBar
-        && [real respondsToSelector:@selector(awe_snapshotImageView)]) {
-        return [(AWENormalModeTabBar *)real awe_snapshotImageView];
+    AWENormalModeTabBar *target = (real == (UITabBar *)gInsDouyinBar || !real) ? gInsDouyinBar : nil;
+    if (DKInstagramBottomDockActive() && target) {
+        UIImageView *snapshot = [DKInsDockForSnapshot(target) makeLiveTransitionReplicaView];
+        if (snapshot) return snapshot;
+    }
+    return %orig;
+}
+
+%end
+%end
+
+%group DKInsDockFakeTabBarSnapshotImageHooks
+%hook AWEFakeTabBar
+
+- (id)awe_snapshotImageAfterScreenUpdates:(BOOL)afterUpdates {
+    UITabBar *real = [self respondsToSelector:@selector(realBar)] ? self.realBar : nil;
+    AWENormalModeTabBar *target = (real == (UITabBar *)gInsDouyinBar || !real) ? gInsDouyinBar : nil;
+    if (DKInstagramBottomDockActive() && target) {
+        UIImage *img = [DKInsDockForSnapshot(target) transitionImage];
+        if (img) return img;
+    }
+    return %orig;
+}
+
+- (id)awe_snapshotImage {
+    UITabBar *real = [self respondsToSelector:@selector(realBar)] ? self.realBar : nil;
+    AWENormalModeTabBar *target = (real == (UITabBar *)gInsDouyinBar || !real) ? gInsDouyinBar : nil;
+    if (DKInstagramBottomDockActive() && target) {
+        UIImage *img = [DKInsDockForSnapshot(target) transitionImage];
+        if (img) return img;
     }
     return %orig;
 }
@@ -1470,6 +1477,10 @@ static DKInstagramDockView *DKInsDockForSnapshot(AWENormalModeTabBar *bar) {
     Class fakeBarClass = NSClassFromString(@"AWEFakeTabBar");
     if (fakeBarClass && [fakeBarClass instancesRespondToSelector:@selector(awe_snapshotImageView)]) {
         %init(DKInsDockFakeTabBarSnapshotHooks);
+        if ([fakeBarClass instancesRespondToSelector:@selector(awe_snapshotImageAfterScreenUpdates:)]
+            && [fakeBarClass instancesRespondToSelector:@selector(awe_snapshotImage)]) {
+            %init(DKInsDockFakeTabBarSnapshotImageHooks);
+        }
     }
     if (barClass
         && class_getInstanceMethod(barClass, NSSelectorFromString(@"isDisplayingCustomCoverView"))

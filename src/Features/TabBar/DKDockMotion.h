@@ -108,31 +108,31 @@ static inline DKDockStyleParams DKDockParamsForStyle(DKDockPhysicsStyle style) {
         p.elasticY1 = 2.65;
         p.elasticY2 = 0.32;
     } else {
-        // TikTok：120Hz 高跟手丝滑流体调校 —— 提升近临界阻尼比与跟手响应带宽，消除松手回弹微颤与起手滞后
+        // TikTok：120Hz 丝滑优雅流体调校 —— 近临界高阻尼顺滑收束，克制果冻感回弹与过度拉伸，兼顾灵动跟手与优雅落位
         p.maxShellX = 11.2;
         p.linearZoneX = 3.0;
         p.followRatioX = 0.60;
         p.heldOmegaX = 36.5;
-        p.heldZetaX = 0.97;
-        p.freeOmegaX = 16.6;
-        p.freeZetaX = 0.90;
-        p.coastTauX = 0.046;
+        p.heldZetaX = 0.98;
+        p.freeOmegaX = 17.2;
+        p.freeZetaX = 0.94;
+        p.coastTauX = 0.045;
         p.flickGainX = 0.035;
-        p.stretchGainX = 0.058;
-        p.iconLagGainX = 0.42;
-        p.pillLagGainX = 0.34;
-        p.cornerTiltMax = 0.011;
+        p.stretchGainX = 0.045;
+        p.iconLagGainX = 0.36;
+        p.pillLagGainX = 0.30;
+        p.cornerTiltMax = 0.009;
         p.nearTau = 0.011;
-        p.farTau = 0.034;
+        p.farTau = 0.032;
         p.sigmaSq = 0.18;
-        p.macroOmegaBase = 16.0;
-        p.macroZetaBase = 0.82;
+        p.macroOmegaBase = 16.4;
+        p.macroZetaBase = 0.91;
         p.shellHeldW = 38.0;
-        p.shellFreeW = 18.4;
-        p.shellFreeZ = 0.74;
+        p.shellFreeW = 18.8;
+        p.shellFreeZ = 0.89;
         p.pullScaleY = 22.0;
-        p.elasticY1 = 2.88;
-        p.elasticY2 = 0.38;
+        p.elasticY1 = 2.48;
+        p.elasticY2 = 0.30;
     }
     return p;
 }

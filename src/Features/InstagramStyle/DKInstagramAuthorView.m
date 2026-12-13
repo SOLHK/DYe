@@ -28,9 +28,60 @@ static NSCache<NSString *, UIImage *> *DKInsAvatarImageCache(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         cache = [[NSCache alloc] init];
-        cache.countLimit = 80;
+        cache.countLimit = 240;
     });
     return cache;
+}
+
+static UIImage *DKInsPrepareDecodedAvatarImage(UIImage *raw) {
+    if (!raw) return nil;
+    if (@available(iOS 15.0, *)) {
+        UIImage *prepared = [raw imageByPreparingForDisplay];
+        if (prepared) return prepared;
+    }
+    return raw;
+}
+
+UIImage *DKInsCachedAvatarImage(NSString *urlString) {
+    if (urlString.length == 0) return nil;
+    return [DKInsAvatarImageCache() objectForKey:urlString];
+}
+
+void DKInsStoreAvatarImage(UIImage *image, NSString *urlString) {
+    if (!image || urlString.length == 0) return;
+    [DKInsAvatarImageCache() setObject:image forKey:urlString];
+}
+
+void DKInsPrewarmAvatarURL(NSString *urlString) {
+    if (urlString.length == 0) return;
+    if ([DKInsAvatarImageCache() objectForKey:urlString]) return;
+    static NSMutableSet<NSString *> *inFlight;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        inFlight = [NSMutableSet set];
+    });
+    @synchronized (inFlight) {
+        if ([inFlight containsObject:urlString]) return;
+        if (inFlight.count > 64) return;
+        [inFlight addObject:urlString];
+    }
+    NSString *urlCopy = [urlString copy];
+    NSURL *url = [NSURL URLWithString:urlCopy];
+    if (!url) {
+        @synchronized (inFlight) { [inFlight removeObject:urlCopy]; }
+        return;
+    }
+    NSURLSessionDataTask *task = [NSURLSession.sharedSession dataTaskWithURL:url
+                                                           completionHandler:^(NSData *data, __unused NSURLResponse *resp, NSError *err) {
+        @synchronized (inFlight) { [inFlight removeObject:urlCopy]; }
+        if (err || data.length == 0) return;
+        UIImage *raw = [UIImage imageWithData:data];
+        UIImage *decoded = DKInsPrepareDecodedAvatarImage(raw);
+        if (decoded) {
+            [DKInsAvatarImageCache() setObject:decoded forKey:urlCopy];
+        }
+    }];
+    [task resume];
 }
 
 static void DKInsApplyTextShadow(CALayer *layer, float opacity) {
@@ -319,11 +370,22 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
     if (avatarImage) {
         [_avatarTask cancel];
         _avatarTask = nil;
+        _avatarURL = [avatarURL copy];
+        if (avatarURL.length) DKInsStoreAvatarImage(avatarImage, avatarURL);
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [_avatarImageView.layer removeAnimationForKey:@"contents"];
         _avatarImageView.image = avatarImage;
+        [CATransaction commit];
     } else if (avatarURL.length) {
         UIImage *cached = [DKInsAvatarImageCache() objectForKey:avatarURL];
         if (cached) {
+            _avatarURL = [avatarURL copy];
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            [_avatarImageView.layer removeAnimationForKey:@"contents"];
             _avatarImageView.image = cached;
+            [CATransaction commit];
         } else if (![avatarURL isEqualToString:_avatarURL]) {
             [_avatarTask cancel];
             _avatarTask = nil;
@@ -335,7 +397,7 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
                 __weak typeof(self) weakSelf = self;
                 _avatarTask = [NSURLSession.sharedSession dataTaskWithURL:url completionHandler:^(NSData *data, __unused NSURLResponse *resp, NSError *err) {
                     if (err || data.length == 0) return;
-                    UIImage *decoded = [UIImage imageWithData:data];
+                    UIImage *decoded = DKInsPrepareDecodedAvatarImage([UIImage imageWithData:data]);
                     if (!decoded) return;
                     [DKInsAvatarImageCache() setObject:decoded forKey:urlCopy];
                     dispatch_async(dispatch_get_main_queue(), ^{
@@ -344,7 +406,11 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
                             || ![strongSelf->_avatarURL isEqualToString:urlCopy]) return;
                         strongSelf->_avatarTask = nil;
                         if (!strongSelf->_avatarImageView.image) {
+                            [CATransaction begin];
+                            [CATransaction setDisableActions:YES];
+                            [strongSelf->_avatarImageView.layer removeAnimationForKey:@"contents"];
                             strongSelf->_avatarImageView.image = decoded;
+                            [CATransaction commit];
                         }
                     });
                 }];
@@ -366,7 +432,12 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
 
 - (void)updateAvatarImage:(UIImage *)avatarImage {
     if (avatarImage && _avatarImageView.image != avatarImage) {
+        if (_avatarURL.length) DKInsStoreAvatarImage(avatarImage, _avatarURL);
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [_avatarImageView.layer removeAnimationForKey:@"contents"];
         _avatarImageView.image = avatarImage;
+        [CATransaction commit];
     }
 }
 

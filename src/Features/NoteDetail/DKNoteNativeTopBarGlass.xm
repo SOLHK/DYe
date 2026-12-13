@@ -477,7 +477,7 @@ static void DKNoteApplyNativeGlass(UIView *bar, DKNoteNativeGlassState *state, D
     for (DKNoteNativeGlassItem *item in layout) {
         UIView *source = item.source;
         UIVisualEffectView *glass = [store placeGlassFor:source in:carrier frame:item.frame shape:DKChatGlassShapeRounded
-                                                  radius:kDKNoteTopHeight * 0.5 interactive:NO tint:DKGlassTintForStyle(state.glassContainer.overrideUserInterfaceStyle)];
+                                                  radius:kDKNoteTopHeight * 0.5 interactive:YES tint:nil];
         if (!glass) continue;
         DKNoteStyleGlass(glass, bar, kDKNoteTopHeight * 0.5);
         if (author || item == backItem || item == searchItem) {

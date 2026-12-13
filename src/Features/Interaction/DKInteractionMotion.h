@@ -22,3 +22,19 @@ static inline double DKInteractionPull(double size, double delta, double outside
 static inline double DKInteractionStretch(double size, double extent, double pull) {
     return 1 + fmin(size <= 72 ? 0.20 : 0.12, 0.5 * fabs(pull) / fmax(extent, 1));
 }
+
+// Directional horizontal glide offset (in points) when switching bottom tabs.
+// Bounded and subtle so content transitions feel fluid and spatial without lurching.
+static inline double DKInteractionTabSwitchOffsetX(int fromSlot, int toSlot, double width) {
+    if (fromSlot == toSlot || !isfinite(width) || width <= 0.0) return 0.0;
+    double step = fabs((double)(toSlot - fromSlot));
+    double mag = fmin(20.0, fmax(11.0, width * 0.034) * (1.0 + 0.12 * fmin(3.0, step - 1.0)));
+    return (toSlot > fromSlot) ? mag : -mag;
+}
+
+// Stagger delay (in seconds) for newly unfolded comment sub-replies (GlassAccordion style).
+static inline double DKInteractionReplyUnfoldDelay(int index) {
+    if (index <= 0) return 0.0;
+    int capped = index > 6 ? 6 : index;
+    return 0.022 * (double)capped;
+}

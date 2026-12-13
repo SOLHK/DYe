@@ -514,7 +514,7 @@ static inline double DKFeedSpringStep(double shown, double target, double *veloc
                                       DKFeedResolveSpringConfig(0, 0, 1000.0, siriai));
 }
 
-// TikTok 跟手保留快速连续换向，松手后按速度增加收束阻尼。
+// TikTok 跟手保留快速连续换向，松手后采用近临界丝滑阻尼优雅落位，避免过度 Q 弹往复。
 static inline DKFeedSpringConfig DKTikTokResolveSpringConfig(int following, int cancelReturn,
                                                              double releaseSpeed) {
     DKFeedSpringConfig cfg = DKFeedResolveSpringConfig(following, cancelReturn, releaseSpeed, 0);
@@ -523,10 +523,10 @@ static inline DKFeedSpringConfig DKTikTokResolveSpringConfig(int following, int 
     if (following) {
         cfg.omega0 += 1.0 - 0.35 * energy;
     } else if (cancelReturn) {
-        cfg.omega0 += 0.5;
-        cfg.zeta = 0.86;
+        cfg.omega0 += 0.8;
+        cfg.zeta = 0.93;
     } else {
-        cfg.zeta = fmax(0.76, cfg.zeta - 0.035 * energy);
+        cfg.zeta = fmax(0.89, fmin(0.96, cfg.zeta + 0.07 - 0.020 * energy));
     }
     return cfg;
 }
@@ -547,8 +547,8 @@ static inline double DKTikTokScaleProgress(double shown) {
 static inline double DKTikTokSoftOvertravel(double rawProgress) {
     if (!isfinite(rawProgress)) return 0.0;
     if (rawProgress >= 0.0 && rawProgress <= 1.0) return rawProgress;
-    const double openLimit = 0.14;
-    const double compactLimit = 0.106;
+    const double openLimit = 0.10;
+    const double compactLimit = 0.082;
     if (rawProgress < 0.0) {
         return -openLimit * tanh((-rawProgress) / openLimit);
     }
@@ -648,8 +648,8 @@ static inline DKTikTokDockGeometry DKTikTokDockShape(double restCapsuleWidth, do
 
     double baseSx = 1.0 + (compactSx - 1.0) * w;
     double baseSy = 1.0 - (1.0 - compactSy) * h + 0.0365 * psi;
-    double sx = fmax(0.35, fmin(1.18, baseSx * (1.0 - 0.010 * tension)));
-    double sy = fmax(0.55, fmin(1.18, baseSy * (1.0 + 0.014 * tension)));
+    double sx = fmax(0.35, fmin(1.18, baseSx * (1.0 - 0.009 * tension)));
+    double sy = fmax(0.55, fmin(1.18, baseSy * (1.0 + 0.012 * tension)));
 
     shape.scaleX = sx;
     shape.scaleY = sy;

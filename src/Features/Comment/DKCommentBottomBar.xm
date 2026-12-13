@@ -146,17 +146,15 @@ static __weak UIView *gDetailEditContainer;
         if (@available(iOS 26.0, *)) {
             UIGlassEffect *glass = [UIGlassEffect effectWithStyle:
                 clearGlass ? UIGlassEffectStyleClear : UIGlassEffectStyleRegular];
-            glass.interactive = NO;
-            if (!clearGlass) glass.tintColor = dark
-                ? [UIColor colorWithRed:0.12 green:0.13 blue:0.16 alpha:0.22]
-                : [UIColor colorWithWhite:0.98 alpha:0.42];
+            glass.interactive = YES;
+            glass.tintColor = clearGlass
+                ? (dark ? DKGlassTintForStyle(UIUserInterfaceStyleDark) : nil)
+                : nil;
             _effectView.overrideUserInterfaceStyle = dark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
             _effectView.effect = glass;
             _tintView.backgroundColor = UIColor.clearColor;
-            _tintView.layer.borderWidth = 0.7 / scale;
-            _tintView.layer.borderColor = (dark
-                ? [UIColor colorWithWhite:1.0 alpha:0.18]
-                : [UIColor colorWithWhite:0.0 alpha:0.08]).CGColor;
+            _tintView.layer.borderWidth = 0.0;
+            _tintView.layer.borderColor = nil;
             return;
         }
     }

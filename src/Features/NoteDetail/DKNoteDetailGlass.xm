@@ -49,7 +49,7 @@ API_AVAILABLE(ios(26.0))
 static UIVisualEffectView *DKNotePlaceGlass(DKChatGlassStore *store, UIView *source, UIView *bar, CGRect rect, CGPoint origin) {
     CGFloat radius = CGRectGetHeight(rect) * 0.5;
     UIVisualEffectView *glass = [store placeGlassFor:source in:bar frame:CGRectOffset(rect, origin.x, origin.y)
-                          shape:DKChatGlassShapeRounded radius:radius interactive:NO tint:DKGlassTintForStyle(DKNotePageStyle(bar))];
+                          shape:DKChatGlassShapeRounded radius:radius interactive:YES tint:nil];
     DKNoteStyleGlass(glass, bar, radius);
     return glass;
 }

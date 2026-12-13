@@ -1128,8 +1128,8 @@ static BOOL gDKInsAuthorNotifyingProgress = NO;
 @end
 
 static NSString *DKInsAuthorItemID(AWEPlayInteractionViewController *vc) {
-    if (!vc || ![vc respondsToSelector:@selector(model)]) return nil;
-    AWEAwemeModel *model = [vc model];
+    if (!vc) return nil;
+    AWEAwemeModel *model = DKInsEffectiveModelForInteraction(vc);
     if (!model || ![model respondsToSelector:@selector(itemID)]) return nil;
     NSString *value = [model itemID];
     return [value isKindOfClass:NSString.class] ? value : nil;
@@ -1395,15 +1395,17 @@ static void DKInsSyncAuthorOverlay(AWEPlayInteractionViewController *vc, BOOL re
             DKInsPopulateAuthorView(vc, card, DKInsReadAuthorSnapshotFast(vc, NO));
         }];
         objc_setAssociatedObject(card, &kDKInsAuthorLastSyncedItemKey, curItemID, OBJC_ASSOCIATION_COPY_NONATOMIC);
-    } else if (!fastScrolling) {
-        // 头像已就绪时仅走零反射树扫描的轻量模型快照同步关注状态；仅当头像尚空时才回退查找原生头像视图
-        DKInsAuthorSnapshot *snap = DKInsReadAuthorSnapshotFast(vc, !card.hasAvatarImage);
-        if (reloadData && sameItem && snap.authorName.length) {
+    } else if (!card.hasAvatarImage || !fastScrolling) {
+        // 即使滚动中若头像尚空也立即同步已就绪的缓存/原生头像，彻底杜绝滑入屏幕后才突变切换头像
+        DKInsAuthorSnapshot *snap = DKInsReadAuthorSnapshotFast(vc, NO);
+        if (reloadData && sameItem && snap.authorName.length && !fastScrolling) {
             [UIView performWithoutAnimation:^{
                 DKInsPopulateAuthorView(vc, card, snap);
             }];
-        } else if (snap.liveAvatarImage) [card updateAvatarImage:snap.liveAvatarImage];
-        if (snap.followStatus != card.followStatus) {
+        } else if (snap.liveAvatarImage && !card.hasAvatarImage) {
+            [card updateAvatarImage:snap.liveAvatarImage];
+        }
+        if (!fastScrolling && snap.followStatus != card.followStatus) {
             [card updateFollowStatus:snap.followStatus isSelfAuthor:snap.isSelfAuthor];
         }
     }
@@ -1500,8 +1502,14 @@ static void DKInsPreMaskStacksBeforeHostUpdate(AWEPlayInteractionViewController 
 
 - (void)setModel:(id)model {
     objc_setAssociatedObject(self, &kDKInsHostTempHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    DKInsBindPendingInteractionModel(self, model);
+    if (model) {
+        NSString *avatarURL = DKInsExtractModelAvatarURL(model);
+        if (avatarURL.length) DKInsPrewarmAvatarURL(avatarURL);
+    }
     DKInsPreMaskStacksBeforeHostUpdate(self);
     %orig;
+    DKInsBindPendingInteractionModel(self, nil);
     DKInsSyncAuthorOverlay(self, YES);
 }
 
@@ -1647,6 +1655,212 @@ static void DKInsPreMaskStacksBeforeHostUpdate(AWEPlayInteractionViewController 
     DKInstagramAuthorOverlayRefresh();
 }
 
+%end
+%end
+
+#pragma mark - 离屏提前绑定与后续视频头像预解码（彻底消除上滑切视频头像切换感）
+
+static AWEPlayInteractionViewController *DKInsFindInteractionVCFromOwner(id owner) {
+    if (!owner) return nil;
+    Class interCls = %c(AWEPlayInteractionViewController);
+    if (!interCls) return nil;
+    if ([owner isKindOfClass:interCls]) return (AWEPlayInteractionViewController *)owner;
+
+    UIViewController *cellVC = nil;
+    if ([owner isKindOfClass:UIViewController.class]) {
+        cellVC = (UIViewController *)owner;
+    } else if ([owner respondsToSelector:@selector(viewController)]) {
+        id candidate = ((id (*)(id, SEL))objc_msgSend)(owner, @selector(viewController));
+        if ([candidate isKindOfClass:UIViewController.class]) cellVC = (UIViewController *)candidate;
+    }
+    if (!cellVC) return nil;
+
+    for (NSString *selName in @[ @"interactionController", @"currentInteractionController", @"playInteractionViewController" ]) {
+        SEL sel = NSSelectorFromString(selName);
+        if ([cellVC respondsToSelector:sel]) {
+            id ic = ((id (*)(id, SEL))objc_msgSend)(cellVC, sel);
+            if ([ic isKindOfClass:interCls]) return (AWEPlayInteractionViewController *)ic;
+        }
+    }
+    for (UIViewController *child in cellVC.childViewControllers) {
+        if ([child isKindOfClass:interCls]) return (AWEPlayInteractionViewController *)child;
+    }
+    return nil;
+}
+
+static void DKInsOffscreenPrebindCellModel(id owner, id model) {
+    if (!NSThread.isMainThread || !DKInstagramAuthorOverlayActive()) return;
+    if (model) {
+        NSString *avatarURL = DKInsExtractModelAvatarURL(model);
+        if (avatarURL.length) DKInsPrewarmAvatarURL(avatarURL);
+    }
+    AWEPlayInteractionViewController *ic = DKInsFindInteractionVCFromOwner(owner);
+    if (!ic) return;
+    DKInsBindPendingInteractionModel(ic, model);
+    if (model && ic.isViewLoaded) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [UIView performWithoutAnimation:^{
+            DKInsSyncAuthorOverlay(ic, YES);
+        }];
+        [CATransaction commit];
+    }
+}
+
+static void DKInsPrewarmUpcomingFeedAvatars(UIViewController *feedTableVC, NSInteger anchorIndex) {
+    if (!feedTableVC || !DKInstagramAuthorOverlayActive()) return;
+    SEL dcSel = @selector(dataController);
+    if (![feedTableVC respondsToSelector:dcSel]) return;
+    id dc = ((id (*)(id, SEL))objc_msgSend)(feedTableVC, dcSel);
+    if (!dc) return;
+
+    NSArray *list = nil;
+    for (NSString *key in @[ @"filteredDataSource", @"dataSource" ]) {
+        SEL s = NSSelectorFromString(key);
+        if ([dc respondsToSelector:s]) {
+            id val = ((id (*)(id, SEL))objc_msgSend)(dc, s);
+            if ([val isKindOfClass:NSArray.class] && [(NSArray *)val count] > 0) {
+                list = (NSArray *)val;
+                break;
+            }
+        }
+    }
+    if (!list.count) return;
+    NSInteger start = MAX(0, anchorIndex - 1);
+    NSInteger end = MIN((NSInteger)list.count - 1, anchorIndex + 8);
+    for (NSInteger idx = start; idx <= end; idx++) {
+        NSString *url = DKInsExtractModelAvatarURL(list[(NSUInteger)idx]);
+        if (url.length) DKInsPrewarmAvatarURL(url);
+    }
+}
+
+static NSString *DKInsExtractUserUID(id user) {
+    if (!user) return nil;
+    for (NSString *selName in @[ @"userID", @"uid" ]) {
+        SEL sel = NSSelectorFromString(selName);
+        if ([user respondsToSelector:sel]) {
+            id val = ((id (*)(id, SEL))objc_msgSend)(user, sel);
+            if ([val isKindOfClass:NSString.class] && [(NSString *)val length] > 0) return (NSString *)val;
+        }
+    }
+    return nil;
+}
+
+static void DKInsSyncAvatarFromProfilePictureView(UIView *picView, id user) {
+    if (!picView) return;
+    NSString *uid = DKInsExtractUserUID(user);
+    DKInsRecordProfilePictureViewUserID(picView, uid);
+    if (!NSThread.isMainThread || !DKInstagramAuthorOverlayActive() || !uid.length) return;
+    UIResponder *r = picView.nextResponder;
+    Class interCls = %c(AWEPlayInteractionViewController);
+    while (r && ![r isKindOfClass:interCls]) r = r.nextResponder;
+    if (!r) return;
+    AWEPlayInteractionViewController *vc = (AWEPlayInteractionViewController *)r;
+    DKInstagramAuthorView *card = objc_getAssociatedObject(vc, &kDKInsAuthorViewKey);
+    if (!card || card.hasAvatarImage) return;
+    DKInsAuthorSnapshot *snap = DKInsReadAuthorSnapshotFast(vc, NO);
+    if (snap.liveAvatarImage && [snap.authorUID isEqualToString:uid]) {
+        [card updateAvatarImage:snap.liveAvatarImage];
+    }
+}
+
+@interface AWEFeedViewCell : UITableViewCell
+- (void)configWithModel:(id)model;
+- (void)configureWithModel:(id)model;
+- (void)configureWithModelDeferringInteraction:(id)model;
+@end
+
+@interface AWEFeedCellViewController : UIViewController
+- (void)configureWithModel:(id)model;
+@end
+
+%group DKInsFeedCellPrebindConfigHooks
+%hook AWEFeedViewCell
+- (void)configWithModel:(id)model {
+    %orig;
+    DKInsOffscreenPrebindCellModel(self, model);
+}
+%end
+%end
+
+%group DKInsFeedCellPrebindConfigureHooks
+%hook AWEFeedViewCell
+- (void)configureWithModel:(id)model {
+    %orig;
+    DKInsOffscreenPrebindCellModel(self, model);
+}
+%end
+%end
+
+%group DKInsFeedCellPrebindDeferHooks
+%hook AWEFeedViewCell
+- (void)configureWithModelDeferringInteraction:(id)model {
+    %orig;
+    DKInsOffscreenPrebindCellModel(self, model);
+}
+%end
+%end
+
+%group DKInsFeedCellReuseHooks
+%hook AWEFeedViewCell
+- (void)prepareForReuse {
+    AWEPlayInteractionViewController *ic = DKInsFindInteractionVCFromOwner(self);
+    if (ic) DKInsBindPendingInteractionModel(ic, nil);
+    %orig;
+}
+%end
+%end
+
+%group DKInsFeedCellVCConfigureHooks
+%hook AWEFeedCellViewController
+- (void)configureWithModel:(id)model {
+    %orig;
+    DKInsOffscreenPrebindCellModel(self, model);
+}
+%end
+%end
+
+%group DKInsFeedAvatarPrewarmHooks
+%hook AWEFeedTableViewController
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    DKInsPrewarmUpcomingFeedAvatars(self, 0);
+}
+- (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (DKInstagramAuthorOverlayActive()) {
+        DKInsPrewarmUpcomingFeedAvatars(self, indexPath ? indexPath.row : 0);
+        AWEPlayInteractionViewController *ic = DKInsFindInteractionVCFromOwner(cell);
+        if (ic && ic.isViewLoaded) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            [UIView performWithoutAnimation:^{
+                DKInsSyncAuthorOverlay(ic, YES);
+            }];
+            [CATransaction commit];
+        }
+    }
+    %orig;
+}
+%end
+%end
+
+%group DKInsProfilePicUserHooks
+%hook AWEPlayInteractionUserProfilePictureView
+- (void)configWithUser:(id)user enterFrom:(id)enterFrom {
+    DKInsRecordProfilePictureViewUserID(self, DKInsExtractUserUID(user));
+    %orig;
+    DKInsSyncAvatarFromProfilePictureView(self, user);
+}
+%end
+%end
+
+%group DKInsProfilePicUserModelHooks
+%hook AWEPlayInteractionUserProfilePictureView
+- (void)configWithUser:(id)user enterFrom:(id)enterFrom awemodel:(id)model {
+    DKInsRecordProfilePictureViewUserID(self, DKInsExtractUserUID(user));
+    %orig;
+    DKInsSyncAvatarFromProfilePictureView(self, user);
+}
 %end
 %end
 
@@ -1841,5 +2055,36 @@ static CGPoint DKInsPreserveCaptionHeaderContentOffset(UIScrollView *scroll, CGP
     }
     if (feedCls && class_getInstanceMethod(feedCls, NSSelectorFromString(@"didFinishFollowUser:status:error:"))) {
         %init(DKInsFollowDidFollowHooks);
+    }
+    if (feedCls && class_getInstanceMethod(feedCls, @selector(tableView:willDisplayCell:forRowAtIndexPath:))) {
+        %init(DKInsFeedAvatarPrewarmHooks);
+    }
+    Class feedCellCls = NSClassFromString(@"AWEFeedViewCell");
+    if (feedCellCls) {
+        if (class_getInstanceMethod(feedCellCls, NSSelectorFromString(@"configWithModel:"))) {
+            %init(DKInsFeedCellPrebindConfigHooks);
+        }
+        if (class_getInstanceMethod(feedCellCls, NSSelectorFromString(@"configureWithModel:"))) {
+            %init(DKInsFeedCellPrebindConfigureHooks);
+        }
+        if (class_getInstanceMethod(feedCellCls, NSSelectorFromString(@"configureWithModelDeferringInteraction:"))) {
+            %init(DKInsFeedCellPrebindDeferHooks);
+        }
+        if (class_getInstanceMethod(feedCellCls, @selector(prepareForReuse))) {
+            %init(DKInsFeedCellReuseHooks);
+        }
+    }
+    Class feedCellVCCls = NSClassFromString(@"AWEFeedCellViewController");
+    if (feedCellVCCls && class_getInstanceMethod(feedCellVCCls, NSSelectorFromString(@"configureWithModel:"))) {
+        %init(DKInsFeedCellVCConfigureHooks);
+    }
+    Class picViewCls = NSClassFromString(@"AWEPlayInteractionUserProfilePictureView");
+    if (picViewCls) {
+        if (class_getInstanceMethod(picViewCls, NSSelectorFromString(@"configWithUser:enterFrom:"))) {
+            %init(DKInsProfilePicUserHooks);
+        }
+        if (class_getInstanceMethod(picViewCls, NSSelectorFromString(@"configWithUser:enterFrom:awemodel:"))) {
+            %init(DKInsProfilePicUserModelHooks);
+        }
     }
 }

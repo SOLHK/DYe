@@ -7,6 +7,7 @@ extern "C" {
 BOOL DKInteractionMotionEnabled(void);
 void DKInteractionSearchMotion(UIView *surface, UIView *button, UIView *panel, BOOL opening);
 void DKInteractionObserveTouches(UIWindow *window, UIEvent *event);
+void DKInteractionNotifyBottomTabSwitch(NSInteger fromSlot, NSInteger toSlot);
 #ifdef __cplusplus
 }
 #endif

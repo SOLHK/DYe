@@ -58,4 +58,16 @@
 
 @end
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+UIImage *DKInsCachedAvatarImage(NSString *urlString);
+void DKInsStoreAvatarImage(UIImage *image, NSString *urlString);
+void DKInsPrewarmAvatarURL(NSString *urlString);
+
+#ifdef __cplusplus
+}
+#endif
+
 #endif /* DKInstagramAuthorView_h */
