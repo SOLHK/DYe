@@ -19,6 +19,7 @@ void DKSearchInstallCameraHooks(void);
 BOOL DKSearchSmartScopeIsActive(UIView *view);
 void DKSearchRefreshSmartFooters(UIView *scope);
 void DKSearchTopBarGlassRefresh(void);
+void DKSearchMultiRoundAIRefresh(void);
 NSDictionary *DKSearchCleanStatus(void);
 
 #ifdef __cplusplus

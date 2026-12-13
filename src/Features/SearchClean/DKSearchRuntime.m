@@ -25,6 +25,7 @@ NSDictionary *DKSearchCleanStatus(void) {
     NSArray *targets = @[
         @[ @"AWESearchMiddleNATabViewComponent", @"filerTabDataModel:", @YES ],
         @[ @"AWEVoiceSearchManager", @"shouldHiddenWithPagePositionType:", @NO ],
+        @[ @"AWESearchGeneralMultiRoundInputView", @"setHidden:", @NO ],
         @[ @"AWESearchRootStateContext", @"allowShowScanButton", @NO ],
         @[ @"AWESearchViewController", @"scanButton", @NO ],
         @[ @"AWESearchTopBarScanElement", @"scanButton", @NO ],
@@ -46,7 +47,7 @@ NSDictionary *DKSearchCleanStatus(void) {
         [hooks addObject:@{ @"class": target[0], @"selector": target[1], @"available": @(method != NULL),
                             @"owned": @(owned), @"image": image.dli_fname ? @(image.dli_fname) : @"" }];
     }
-    return @{ @"hooks": hooks, @"remove_all_ranks": @(DKPrefBool(DKKeySearchRemoveAllRanks)) };
+    return @{ @"hooks": hooks, @"remove_all_ranks": @(DKPrefBool(DKKeySearchRemoveAllRanks)), @"remove_ai_button": @(DKPrefBool(DKKeySearchRemoveAIButton)) };
 }
 
 __attribute__((constructor))

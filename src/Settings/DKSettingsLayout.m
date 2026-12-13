@@ -293,6 +293,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                 ]),
                 DKSection(@"输入入口", @[
                     DKRow(DKKeySearchRemoveVoice, @"ic_eyeslash_outlined_20"),
+                    DKRow(DKKeySearchRemoveAIButton, @"ic_magic_outlined_20"),
                     DKRow(DKKeySearchCameraMode, @"ic_cameralogo_outlined_20"),
                 ]),
             ]),

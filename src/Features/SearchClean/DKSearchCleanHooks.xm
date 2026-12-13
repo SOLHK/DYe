@@ -804,6 +804,233 @@ static void DKSearchQueryChanged(UIViewController *vc, id text) {
 %end
 %end
 
+#pragma mark - 搜索结果页右下角 AI 追问悬浮圆钮与输入条开关
+
+static NSHashTable<UIView *> *gDKSearchMultiRoundAIViews = nil;
+static char kDKSearchAISavedHiddenKey;
+static char kDKSearchAISavedAlphaKey;
+static char kDKSearchAISuppressedKey;
+static BOOL gDKSearchApplyingAIState = NO;
+
+static void DKSearchRegisterMultiRoundAIView(UIView *view) {
+    if (!view) return;
+    if (!gDKSearchMultiRoundAIViews) {
+        gDKSearchMultiRoundAIViews = [NSHashTable weakObjectsHashTable];
+    }
+    [gDKSearchMultiRoundAIViews addObject:view];
+}
+
+static void DKSearchDismissMultiRoundAIActiveState(UIView *view) {
+    if (!view) return;
+    SEL cancelHintSel = NSSelectorFromString(@"cancelFlowerHintAnimation");
+    if ([view respondsToSelector:cancelHintSel]) {
+        ((void (*)(id, SEL))objc_msgSend)(view, cancelHintSel);
+    }
+    SEL cancelExpandSel = NSSelectorFromString(@"cancelFirstRoundExpansion");
+    if ([view respondsToSelector:cancelExpandSel]) {
+        ((void (*)(id, SEL))objc_msgSend)(view, cancelExpandSel);
+    }
+    SEL dismissSel = NSSelectorFromString(@"dismissInput");
+    UIView *textView = DKSearchObjProperty(view, @"inputTextView");
+    if ([textView isKindOfClass:UIView.class] && textView.isFirstResponder) {
+        if ([view respondsToSelector:dismissSel]) {
+            ((void (*)(id, SEL))objc_msgSend)(view, dismissSel);
+        }
+        [view endEditing:YES];
+    }
+}
+
+static void DKSearchSyncMultiRoundAIView(UIView *view) {
+    if (!view) return;
+    DKSearchRegisterMultiRoundAIView(view);
+    BOOL removeAI = DKPrefBool(DKKeySearchRemoveAIButton);
+    BOOL suppressed = [objc_getAssociatedObject(view, &kDKSearchAISuppressedKey) boolValue];
+
+    if (removeAI) {
+        if (!suppressed) {
+            if (!objc_getAssociatedObject(view, &kDKSearchAISavedHiddenKey)) {
+                objc_setAssociatedObject(view, &kDKSearchAISavedHiddenKey, @(view.isHidden),
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            if (!objc_getAssociatedObject(view, &kDKSearchAISavedAlphaKey)) {
+                objc_setAssociatedObject(view, &kDKSearchAISavedAlphaKey, @(view.alpha),
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            objc_setAssociatedObject(view, &kDKSearchAISuppressedKey, @YES,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        DKSearchDismissMultiRoundAIActiveState(view);
+        BOOL prevGuard = gDKSearchApplyingAIState;
+        gDKSearchApplyingAIState = YES;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        if (!view.isHidden) view.hidden = YES;
+        if (view.alpha != 0.0) view.alpha = 0.0;
+        if (view.userInteractionEnabled) view.userInteractionEnabled = NO;
+        [CATransaction commit];
+        gDKSearchApplyingAIState = prevGuard;
+    } else if (suppressed) {
+        NSNumber *savedHidden = objc_getAssociatedObject(view, &kDKSearchAISavedHiddenKey);
+        NSNumber *savedAlpha = objc_getAssociatedObject(view, &kDKSearchAISavedAlphaKey);
+        objc_setAssociatedObject(view, &kDKSearchAISuppressedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(view, &kDKSearchAISavedHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(view, &kDKSearchAISavedAlphaKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+        BOOL prevGuard = gDKSearchApplyingAIState;
+        gDKSearchApplyingAIState = YES;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        view.userInteractionEnabled = YES;
+        view.alpha = savedAlpha ? savedAlpha.doubleValue : 1.0;
+        view.hidden = savedHidden ? savedHidden.boolValue : NO;
+        [CATransaction commit];
+        gDKSearchApplyingAIState = prevGuard;
+        [view setNeedsLayout];
+    }
+}
+
+static void DKSearchCollectMultiRoundAIViewsInTree(UIView *root, Class targetCls, NSUInteger depth) {
+    if (!root || !targetCls || depth > 18) return;
+    if ([root isKindOfClass:targetCls]) {
+        DKSearchRegisterMultiRoundAIView(root);
+        return;
+    }
+    for (UIView *sub in root.subviews) {
+        DKSearchCollectMultiRoundAIViewsInTree(sub, targetCls, depth + 1);
+    }
+}
+
+void DKSearchMultiRoundAIRefresh(void) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ DKSearchMultiRoundAIRefresh(); });
+        return;
+    }
+    Class targetCls = NSClassFromString(@"AWESearchGeneralMultiRoundInputView");
+    if (targetCls) {
+        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+            if (![scene isKindOfClass:UIWindowScene.class]) continue;
+            for (UIWindow *win in ((UIWindowScene *)scene).windows) {
+                DKSearchCollectMultiRoundAIViewsInTree(win, targetCls, 0);
+            }
+        }
+    }
+    for (UIView *view in gDKSearchMultiRoundAIViews.allObjects) {
+        DKSearchSyncMultiRoundAIView(view);
+        [view.superview setNeedsLayout];
+    }
+}
+
+%group DKSearchMultiRoundAI
+%hook DKSearchMultiRoundInputView
+
+- (id)initWithFrame:(CGRect)frame {
+    UIView *v = (UIView *)%orig;
+    if (v) {
+        DKSearchSyncMultiRoundAIView(v);
+    }
+    return v;
+}
+
+- (void)didMoveToSuperview {
+    %orig;
+    DKSearchSyncMultiRoundAIView((UIView *)self);
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    DKSearchSyncMultiRoundAIView((UIView *)self);
+}
+
+- (void)layoutSubviews {
+    %orig;
+    if (DKPrefBool(DKKeySearchRemoveAIButton)) {
+        DKSearchSyncMultiRoundAIView((UIView *)self);
+    }
+}
+
+- (void)setHidden:(BOOL)hidden {
+    if (!gDKSearchApplyingAIState) {
+        objc_setAssociatedObject(self, &kDKSearchAISavedHiddenKey, @(hidden),
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (DKPrefBool(DKKeySearchRemoveAIButton)) {
+        objc_setAssociatedObject(self, &kDKSearchAISuppressedKey, @YES,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        %orig(YES);
+        return;
+    }
+    %orig(hidden);
+}
+
+- (void)setAlpha:(CGFloat)alpha {
+    if (!gDKSearchApplyingAIState) {
+        objc_setAssociatedObject(self, &kDKSearchAISavedAlphaKey, @(alpha),
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (DKPrefBool(DKKeySearchRemoveAIButton)) {
+        objc_setAssociatedObject(self, &kDKSearchAISuppressedKey, @YES,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        %orig(0.0);
+        return;
+    }
+    %orig(alpha);
+}
+
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    if (DKPrefBool(DKKeySearchRemoveAIButton)) return NO;
+    return %orig;
+}
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    if (DKPrefBool(DKKeySearchRemoveAIButton)) return nil;
+    return %orig;
+}
+
+%end
+%end
+
+%group DKSearchMultiRoundAIExtra
+%hook DKSearchMultiRoundInputView
+
+- (void)transitionToStatus:(unsigned long long)status duration:(double)duration options:(unsigned long long)options {
+    %orig;
+    if (DKPrefBool(DKKeySearchRemoveAIButton)) {
+        DKSearchSyncMultiRoundAIView((UIView *)self);
+    }
+}
+
+- (BOOL)showFlowerHintText:(id)text sendEnabled:(BOOL)sendEnabled ownerID:(id)ownerID completion:(id)completion {
+    if (DKPrefBool(DKKeySearchRemoveAIButton)) {
+        DKSearchSyncMultiRoundAIView((UIView *)self);
+        return NO;
+    }
+    return %orig;
+}
+
+%end
+%end
+
+%group DKSearchMultiRoundAICachalot
+%hook DKSearchCachalotVC
+
+- (double)p_contentInsetBottomForMultiRoundInputView:(id)inputView {
+    if (DKPrefBool(DKKeySearchRemoveAIButton)) return 0.0;
+    return %orig;
+}
+
+- (id)p_visibleMultiRoundInputViewForAIRoundHistoryWords {
+    if (DKPrefBool(DKKeySearchRemoveAIButton)) return nil;
+    return %orig;
+}
+
+- (BOOL)p_shouldExpandFirstRoundInputWithModel:(id)model fromHistoryMultiRound:(BOOL)fromHistory {
+    if (DKPrefBool(DKKeySearchRemoveAIButton)) return NO;
+    return %orig;
+}
+
+%end
+%end
+
 %group DKSearchCustomBarGlass
 %hook DKCustomSearchBarView
 - (void)layoutSubviews {
@@ -860,6 +1087,29 @@ void DKSearchInstallNativeHooks(void) {
     if (!customBarGlassInstalled && customBarCls) {
         %init(DKSearchCustomBarGlass, DKCustomSearchBarView=customBarCls);
         customBarGlassInstalled = YES;
+    }
+    static BOOL multiRoundAIInstalled, multiRoundAIExtraInstalled, multiRoundCachalotInstalled;
+    Class multiRoundCls = NSClassFromString(@"AWESearchGeneralMultiRoundInputView");
+    if (!multiRoundAIInstalled && multiRoundCls) {
+        %init(DKSearchMultiRoundAI, DKSearchMultiRoundInputView=multiRoundCls);
+        multiRoundAIInstalled = YES;
+        if (!multiRoundAIExtraInstalled
+            && class_getInstanceMethod(multiRoundCls, @selector(transitionToStatus:duration:options:))
+            && class_getInstanceMethod(multiRoundCls, @selector(showFlowerHintText:sendEnabled:ownerID:completion:))) {
+            %init(DKSearchMultiRoundAIExtra, DKSearchMultiRoundInputView=multiRoundCls);
+            multiRoundAIExtraInstalled = YES;
+        }
+        if (DKPrefBool(DKKeySearchRemoveAIButton)) {
+            DKSearchMultiRoundAIRefresh();
+        }
+    }
+    Class cachalotCls = NSClassFromString(@"AWEGeneralSearchCachalotViewController");
+    if (!multiRoundCachalotInstalled && cachalotCls
+        && class_getInstanceMethod(cachalotCls, @selector(p_contentInsetBottomForMultiRoundInputView:))
+        && class_getInstanceMethod(cachalotCls, @selector(p_visibleMultiRoundInputViewForAIRoundHistoryWords))
+        && class_getInstanceMethod(cachalotCls, @selector(p_shouldExpandFirstRoundInputWithModel:fromHistoryMultiRound:))) {
+        %init(DKSearchMultiRoundAICachalot, DKSearchCachalotVC=cachalotCls);
+        multiRoundCachalotInstalled = YES;
     }
 }
 

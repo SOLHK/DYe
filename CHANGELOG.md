@@ -1,5 +1,10 @@
 # 更新日志
 
+## 2.5.9
+
+- 新增「搜索页 → 搜索页精简 → 输入入口 → 移除AI按钮」开关：支持一键隐藏搜索结果页右下角的 AI 追问悬浮圆钮与底部追问输入条（`AWESearchGeneralMultiRoundInputView`），同步归零结果流底部多余留白并屏蔽气泡展开与点击，开关切换即时生效无需重启。
+- 根治左滑进入与右滑退出他人个人主页时底部五栏 Dock 栏变色的问题：将转场副本升级为与实时底栏 100% 同源的只读原生 `UITabBar` 液态玻璃管线（`UIKit._UITabBarItemPlatterView` + `_UILiquidLensView` + `_UITabSelectionView`），锁定安全区几何与静息透镜并按等比容器承载未读角标，同步修正位图/兜底胶囊选中槽镂空压暗逻辑及 `AWENormalModeTabBar` / `AWEFakeTabBar` 全量背景层与快照入口拦截，彻底消除选中胶囊由纯黑跳变为亮灰、边缘变暗与图标角标跳变。
+
 ## 2.5.8
 
 - 修复一键清屏后遇到直播间预览仍闪现被隐藏元素的问题：切页交接期间保留同 Feed 的清屏持有状态不误恢复，递归隐藏预载容器内控件，并同步拦截直播预流元素与生命周期入口（`AWEFeedLiveStreamTableViewCell` / `AWELiveNewPreStreamViewController` / `AWELivePreStreamView`）。

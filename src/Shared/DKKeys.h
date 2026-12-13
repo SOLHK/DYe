@@ -99,6 +99,7 @@ static NSString *const DKKeySearchRemoveGuess = @"DYKillerSearchRemoveGuess";
 static NSString *const DKKeySearchRemoveAllRanks = @"DYKillerSearchRemoveAllRanks";
 static NSString *const DKKeySearchRemoveRankFooter = @"DYKillerSearchRemoveRankFooter";
 static NSString *const DKKeySearchRemoveVoice = @"DYKillerSearchRemoveVoice";
+static NSString *const DKKeySearchRemoveAIButton = @"DYKillerSearchRemoveAIButton";
 // 相机入口：0 显示 / 1 隐藏（保留位置与点击）/ 2 移除（原生布局收拢）。
 static NSString *const DKKeySearchCameraMode = @"DYKillerSearchCameraMode";
 

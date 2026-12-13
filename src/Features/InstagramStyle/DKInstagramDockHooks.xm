@@ -672,6 +672,15 @@ static void DKInsDockRestoreSuppressedNativeViews(void) {
     [gInsSuppressedNativeViews removeAllObjects];
 }
 
+static UIView *DKInsDirectIvarView(id obj, const char *ivarName) {
+    if (!obj || !ivarName) return nil;
+    Ivar ivar = class_getInstanceVariable(object_getClass(obj), ivarName);
+    const char *type = ivar ? ivar_getTypeEncoding(ivar) : NULL;
+    if (!type || type[0] != '@') return nil;
+    id val = object_getIvar(obj, ivar);
+    return [val isKindOfClass:UIView.class] ? (UIView *)val : nil;
+}
+
 static void DKInsDockSuppressFakeTabBarViews(UITabBar *fakeBar) {
     if (!fakeBar) return;
     if (fakeBar.backgroundColor && CGColorGetAlpha(fakeBar.backgroundColor.CGColor) > 0.001) {
@@ -679,14 +688,9 @@ static void DKInsDockSuppressFakeTabBarViews(UITabBar *fakeBar) {
     }
     if (!gInsSuppressedNativeViews) gInsSuppressedNativeViews = [NSHashTable weakObjectsHashTable];
     for (UIView *sub in fakeBar.subviews) {
-        NSString *clsName = NSStringFromClass(sub.class);
-        if ([clsName containsString:@"Platter"]
-            || [clsName containsString:@"BarBackground"]
-            || [clsName containsString:@"TabBarButton"]) {
-            [gInsSuppressedNativeViews addObject:sub];
-            DKTabBarNativeContentSetSuppressed(sub, YES, YES);
-            if (DKAdjustFadeFactor(sub) != 0.0) DKAdjustFade(sub, 0.0, CGSizeZero);
-        }
+        [gInsSuppressedNativeViews addObject:sub];
+        DKTabBarNativeContentSetSuppressed(sub, YES, YES);
+        if (DKAdjustFadeFactor(sub) != 0.0) DKAdjustFade(sub, 0.0, CGSizeZero);
     }
 }
 
@@ -708,26 +712,42 @@ static void DKInsDockSuppressNativeViewsInBar(AWENormalModeTabBar *bar) {
         [gInsSuppressedNativeViews addObject:sub];
         DKTabBarNativeContentSetSuppressed(sub, YES, YES);
         // 附加模型层 0x0 透明遮罩（与 DKGlassTabBar 同源）：
-        // 评论区关闭时抖音会对原生 tabBarButtons 动画写入 alpha=1.0，零尺寸 mask 可保证原生底栏文字/底板 0 帧闪现！
+        // 评论区关闭及进出个人主页时抖音会对原生底栏元素写 alpha=1.0，零尺寸 mask 可保证原生文字/底板 0 帧闪现！
         if (DKAdjustFadeFactor(sub) != 0.0) DKAdjustFade(sub, 0.0, CGSizeZero);
     }
-    NSArray<NSString *> *nativeBgIvars = @[ @"_backgroundView", @"_awe_blurView", @"_skinContainerView", @"_separatorLine" ];
-    for (NSString *ivarKey in nativeBgIvars) {
-        @try {
-            id v = [bar valueForKey:ivarKey];
-            if ([v isKindOfClass:UIView.class] && v != gInsDockView && v != coverRoot) {
-                UIView *bgv = (UIView *)v;
-                [gInsSuppressedNativeViews addObject:bgv];
-                DKTabBarNativeContentSetSuppressed(bgv, YES, YES);
-                if (DKAdjustFadeFactor(bgv) != 0.0) DKAdjustFade(bgv, 0.0, CGSizeZero);
-            }
-        } @catch (__unused NSException *e) {}
+    static const char *const kNativeBgIvars[] = {
+        "_backgroundView",
+        "_awe_blurView",
+        "_skinContainerView",
+        "_separatorLine",
+        "_darkBackgroundImageView",
+        "_lightBackgroundImageView",
+        "_compactModeBackgroundView",
+    };
+    for (size_t i = 0; i < sizeof(kNativeBgIvars) / sizeof(kNativeBgIvars[0]); i++) {
+        UIView *bgv = DKInsDirectIvarView(bar, kNativeBgIvars[i]);
+        if (bgv && bgv != gInsDockView && bgv != coverRoot) {
+            [gInsSuppressedNativeViews addObject:bgv];
+            DKTabBarNativeContentSetSuppressed(bgv, YES, YES);
+            if (DKAdjustFadeFactor(bgv) != 0.0) DKAdjustFade(bgv, 0.0, CGSizeZero);
+        }
     }
     if (coverRoot) {
         DKTabBarNativeContentSetSuppressed(coverRoot, NO, YES);
         if (DKAdjustFadeFactor(coverRoot) == 0.0) DKAdjustFade(coverRoot, 1.0, CGSizeZero);
         [gInsSuppressedNativeViews removeObject:coverRoot];
     }
+}
+
+static void DKInsDockSuppressNativeViewsNonAnimated(AWENormalModeTabBar *bar) {
+    if (!bar || !DKInstagramBottomDockActive()) return;
+    if (bar != gInsDouyinBar && (!gInsDockView || gInsDockView.superview != bar)) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [UIView performWithoutAnimation:^{
+        DKInsDockSuppressNativeViewsInBar(bar);
+    }];
+    [CATransaction commit];
 }
 
 static void DKInsDockSyncNativeCover(AWENormalModeTabBar *bar) {
@@ -1178,8 +1198,16 @@ void DKInstagramDockReconcileIdle(BOOL hasActivePan) {
 @end
 
 static DKInstagramDockView *DKInsDockForSnapshot(AWENormalModeTabBar *bar) {
-    return NSThread.isMainThread && bar == gInsDouyinBar && gInsDockView.superview == bar
-        && !gInsDockNativeCover && DKInstagramBottomDockActive() ? gInsDockView : nil;
+    if (!NSThread.isMainThread || !bar || !gInsDockView || gInsDockNativeCover || !DKInstagramBottomDockActive()) {
+        return nil;
+    }
+    if (bar != gInsDouyinBar && gInsDockView.superview != bar) {
+        return nil;
+    }
+    if (CGRectIsEmpty([gInsDockView capsuleFrameInSelf])) {
+        [gInsDockView layoutIfNeeded];
+    }
+    return gInsDockView;
 }
 
 %hook AWENormalModeTabBar
@@ -1187,6 +1215,20 @@ static DKInstagramDockView *DKInsDockForSnapshot(AWENormalModeTabBar *bar) {
 - (void)layoutSubviews {
     %orig;
     DKInsDockSyncBar(self);
+}
+
+- (void)setBackgroundColor:(UIColor *)backgroundColor {
+    if (DKInstagramBottomDockActive() && (self == gInsDouyinBar || (gInsDockView && gInsDockView.superview == self))
+        && backgroundColor && CGColorGetAlpha(backgroundColor.CGColor) > 0.001) {
+        %orig(UIColor.clearColor);
+        return;
+    }
+    %orig;
+}
+
+- (void)switchToLightModeWithProgress:(double)progress businessID:(id)businessID {
+    %orig;
+    DKInsDockSuppressNativeViewsNonAnimated(self);
 }
 
 - (UIView *)snapshotViewAfterScreenUpdates:(BOOL)afterUpdates {
@@ -1201,6 +1243,18 @@ static DKInstagramDockView *DKInsDockForSnapshot(AWENormalModeTabBar *bar) {
         ? [dock makeLiveTransitionReplicaView]
         : [dock resizableSnapshotViewFromRect:rect afterScreenUpdates:NO withCapInsets:capInsets];
     if (snapshot) return snapshot;
+    return %orig;
+}
+
+- (BOOL)drawViewHierarchyInRect:(CGRect)rect afterScreenUpdates:(BOOL)afterUpdates {
+    DKInstagramDockView *dock = DKInsDockForSnapshot(self);
+    if (dock) {
+        UIImage *img = [dock transitionImage];
+        if (img) {
+            [img drawInRect:rect];
+            return YES;
+        }
+    }
     return %orig;
 }
 
@@ -1376,9 +1430,53 @@ static DKInstagramDockView *DKInsDockForSnapshot(AWENormalModeTabBar *bar) {
 @interface AWEFakeTabBar : UITabBar
 @property (nonatomic, weak) UITabBar *realBar;
 - (id)awe_snapshotImageView;
+- (id)awe_snapshotImageViewAfterScreenUpdates:(BOOL)afterUpdates;
 - (id)awe_snapshotImageAfterScreenUpdates:(BOOL)afterUpdates;
 - (id)awe_snapshotImage;
+- (id)awe_snapshotImageOptimize:(BOOL)optimize;
 @end
+
+static AWENormalModeTabBar *DKInsTargetBarForFakeTabBar(AWEFakeTabBar *fakeBar) {
+    if (!fakeBar || !gInsDouyinBar) return nil;
+    UITabBar *real = [fakeBar respondsToSelector:@selector(realBar)] ? fakeBar.realBar : nil;
+    if (!real || real == (UITabBar *)gInsDouyinBar
+        || (fakeBar.window && fakeBar.window == gInsDouyinBar.window)) {
+        return gInsDouyinBar;
+    }
+    return nil;
+}
+
+%group DKInsDockLightModeSetupHooks
+%hook AWENormalModeTabBar
+
+- (void)setupWithLightMode:(BOOL)lightMode businessID:(id)businessID {
+    %orig;
+    DKInsDockSuppressNativeViewsNonAnimated(self);
+}
+
+- (void)tabBarBlurView:(id)blurView didSetBackgroundColor:(id)color {
+    %orig;
+    DKInsDockSuppressNativeViewsNonAnimated(self);
+}
+
+%end
+%end
+
+%group DKInsDockHambSkinProgressHooks
+%hook AWENormalModeTabBar
+
+- (void)updateBackgroundImagesByHambLightModeWithProgress:(double)progress {
+    %orig;
+    DKInsDockSuppressNativeViewsNonAnimated(self);
+}
+
+- (void)showBackgroundImagesByHambWithProgress:(double)progress needReloadRenderer:(BOOL)reload {
+    %orig;
+    DKInsDockSuppressNativeViewsNonAnimated(self);
+}
+
+%end
+%end
 
 %group DKInsDockAweSnapshotHooks
 %hook AWENormalModeTabBar
@@ -1439,9 +1537,40 @@ static DKInstagramDockView *DKInsDockForSnapshot(AWENormalModeTabBar *bar) {
     }
 }
 
+- (void)setBackgroundColor:(UIColor *)backgroundColor {
+    if (DKInstagramBottomDockActive() && backgroundColor && CGColorGetAlpha(backgroundColor.CGColor) > 0.001) {
+        %orig(UIColor.clearColor);
+        return;
+    }
+    %orig;
+}
+
+- (void)setHidden:(BOOL)hidden {
+    %orig;
+    if (!hidden && DKInstagramBottomDockActive()) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [UIView performWithoutAnimation:^{
+            DKInsDockSuppressFakeTabBarViews(self);
+        }];
+        [CATransaction commit];
+    }
+}
+
+- (void)setAlpha:(CGFloat)alpha {
+    %orig;
+    if (alpha > 0.01 && DKInstagramBottomDockActive()) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [UIView performWithoutAnimation:^{
+            DKInsDockSuppressFakeTabBarViews(self);
+        }];
+        [CATransaction commit];
+    }
+}
+
 - (UIView *)snapshotViewAfterScreenUpdates:(BOOL)afterUpdates {
-    UITabBar *real = [self respondsToSelector:@selector(realBar)] ? self.realBar : nil;
-    AWENormalModeTabBar *target = (real == (UITabBar *)gInsDouyinBar || !real) ? gInsDouyinBar : nil;
+    AWENormalModeTabBar *target = DKInsTargetBarForFakeTabBar(self);
     if (target) {
         UIView *snapshot = [DKInsDockForSnapshot(target) makeLiveTransitionReplicaView];
         if (snapshot) return snapshot;
@@ -1449,9 +1578,48 @@ static DKInstagramDockView *DKInsDockForSnapshot(AWENormalModeTabBar *bar) {
     return %orig;
 }
 
+- (UIView *)resizableSnapshotViewFromRect:(CGRect)rect afterScreenUpdates:(BOOL)afterUpdates withCapInsets:(UIEdgeInsets)capInsets {
+    AWENormalModeTabBar *target = DKInsTargetBarForFakeTabBar(self);
+    if (target) {
+        DKInstagramDockView *dock = DKInsDockForSnapshot(target);
+        UIView *snapshot = dock && CGRectEqualToRect(rect, dock.bounds)
+            ? [dock makeLiveTransitionReplicaView]
+            : [dock resizableSnapshotViewFromRect:rect afterScreenUpdates:NO withCapInsets:capInsets];
+        if (snapshot) return snapshot;
+    }
+    return %orig;
+}
+
+- (BOOL)drawViewHierarchyInRect:(CGRect)rect afterScreenUpdates:(BOOL)afterUpdates {
+    AWENormalModeTabBar *target = DKInsTargetBarForFakeTabBar(self);
+    if (target) {
+        DKInstagramDockView *dock = DKInsDockForSnapshot(target);
+        UIImage *img = [dock transitionImage];
+        if (img) {
+            [img drawInRect:rect];
+            return YES;
+        }
+    }
+    return %orig;
+}
+
 - (id)awe_snapshotImageView {
-    UITabBar *real = [self respondsToSelector:@selector(realBar)] ? self.realBar : nil;
-    AWENormalModeTabBar *target = (real == (UITabBar *)gInsDouyinBar || !real) ? gInsDouyinBar : nil;
+    AWENormalModeTabBar *target = DKInsTargetBarForFakeTabBar(self);
+    if (DKInstagramBottomDockActive() && target) {
+        UIImageView *snapshot = [DKInsDockForSnapshot(target) makeLiveTransitionReplicaView];
+        if (snapshot) return snapshot;
+    }
+    return %orig;
+}
+
+%end
+%end
+
+%group DKInsDockFakeTabBarSnapshotViewExtraHooks
+%hook AWEFakeTabBar
+
+- (id)awe_snapshotImageViewAfterScreenUpdates:(BOOL)afterUpdates {
+    AWENormalModeTabBar *target = DKInsTargetBarForFakeTabBar(self);
     if (DKInstagramBottomDockActive() && target) {
         UIImageView *snapshot = [DKInsDockForSnapshot(target) makeLiveTransitionReplicaView];
         if (snapshot) return snapshot;
@@ -1466,8 +1634,7 @@ static DKInstagramDockView *DKInsDockForSnapshot(AWENormalModeTabBar *bar) {
 %hook AWEFakeTabBar
 
 - (id)awe_snapshotImageAfterScreenUpdates:(BOOL)afterUpdates {
-    UITabBar *real = [self respondsToSelector:@selector(realBar)] ? self.realBar : nil;
-    AWENormalModeTabBar *target = (real == (UITabBar *)gInsDouyinBar || !real) ? gInsDouyinBar : nil;
+    AWENormalModeTabBar *target = DKInsTargetBarForFakeTabBar(self);
     if (DKInstagramBottomDockActive() && target) {
         UIImage *img = [DKInsDockForSnapshot(target) transitionImage];
         if (img) return img;
@@ -1476,8 +1643,7 @@ static DKInstagramDockView *DKInsDockForSnapshot(AWENormalModeTabBar *bar) {
 }
 
 - (id)awe_snapshotImage {
-    UITabBar *real = [self respondsToSelector:@selector(realBar)] ? self.realBar : nil;
-    AWENormalModeTabBar *target = (real == (UITabBar *)gInsDouyinBar || !real) ? gInsDouyinBar : nil;
+    AWENormalModeTabBar *target = DKInsTargetBarForFakeTabBar(self);
     if (DKInstagramBottomDockActive() && target) {
         UIImage *img = [DKInsDockForSnapshot(target) transitionImage];
         if (img) return img;
@@ -1488,11 +1654,34 @@ static DKInstagramDockView *DKInsDockForSnapshot(AWENormalModeTabBar *bar) {
 %end
 %end
 
+%group DKInsDockFakeTabBarSnapshotOptimizeHooks
+%hook AWEFakeTabBar
 
+- (id)awe_snapshotImageOptimize:(BOOL)optimize {
+    AWENormalModeTabBar *target = DKInsTargetBarForFakeTabBar(self);
+    if (DKInstagramBottomDockActive() && target) {
+        UIImage *img = [DKInsDockForSnapshot(target) transitionImage];
+        if (img) return img;
+    }
+    return %orig;
+}
+
+%end
+%end
 
 %ctor {
     %init;
     Class barClass = NSClassFromString(@"AWENormalModeTabBar");
+    if (barClass
+        && class_getInstanceMethod(barClass, @selector(setupWithLightMode:businessID:))
+        && class_getInstanceMethod(barClass, @selector(tabBarBlurView:didSetBackgroundColor:))) {
+        %init(DKInsDockLightModeSetupHooks);
+    }
+    if (barClass
+        && class_getInstanceMethod(barClass, @selector(updateBackgroundImagesByHambLightModeWithProgress:))
+        && class_getInstanceMethod(barClass, @selector(showBackgroundImagesByHambWithProgress:needReloadRenderer:))) {
+        %init(DKInsDockHambSkinProgressHooks);
+    }
     if (barClass
         && [barClass instancesRespondToSelector:@selector(awe_snapshotImageView)]
         && [barClass instancesRespondToSelector:@selector(awe_snapshotImageViewAfterScreenUpdates:)]
@@ -1507,9 +1696,15 @@ static DKInstagramDockView *DKInsDockForSnapshot(AWENormalModeTabBar *bar) {
     Class fakeBarClass = NSClassFromString(@"AWEFakeTabBar");
     if (fakeBarClass && [fakeBarClass instancesRespondToSelector:@selector(awe_snapshotImageView)]) {
         %init(DKInsDockFakeTabBarSnapshotHooks);
+        if ([fakeBarClass instancesRespondToSelector:@selector(awe_snapshotImageViewAfterScreenUpdates:)]) {
+            %init(DKInsDockFakeTabBarSnapshotViewExtraHooks);
+        }
         if ([fakeBarClass instancesRespondToSelector:@selector(awe_snapshotImageAfterScreenUpdates:)]
             && [fakeBarClass instancesRespondToSelector:@selector(awe_snapshotImage)]) {
             %init(DKInsDockFakeTabBarSnapshotImageHooks);
+        }
+        if ([fakeBarClass instancesRespondToSelector:@selector(awe_snapshotImageOptimize:)]) {
+            %init(DKInsDockFakeTabBarSnapshotOptimizeHooks);
         }
     }
     if (barClass

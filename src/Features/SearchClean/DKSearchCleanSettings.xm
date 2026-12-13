@@ -26,6 +26,11 @@
         return DKSettingsNeedsRestart(DKMakeSwitch(DKKeySearchRemoveVoice, @"移除语音输入",
             @"移除搜索页右下角的语音入口，以及展开键盘后居中放大的语音入口。重启抖音后生效。"));
     });
+    DKSettingsRegister(DKKeySearchRemoveAIButton, ^{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeySearchRemoveAIButton, @"移除AI按钮",
+            @"移除搜索结果页右下角的 AI 追问悬浮圆钮与输入条。开启后立即隐藏且不响应点击，关闭后即时恢复。");
+        return DKSettingsOnChange(item, ^{ DKSearchMultiRoundAIRefresh(); });
+    });
     DKSettingsRegister(DKKeySearchCameraMode, ^{
         AWESettingItemModel *item = DKMakeChoice(DKKeySearchCameraMode, @"相机入口", @[ @"显示", @"隐藏", @"移除" ]);
         return DKSettingsNeedsRestart(DKSettingsWithInfo(item,
