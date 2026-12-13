@@ -1,9 +1,9 @@
 #pragma once
 #include <math.h>
 
-// Small buttons can swell; large list rows should not move their neighbours.
+// Small buttons swell expressively; wide capsules retain perceptible buoyancy; list/grid cards cushion inward.
 static inline double DKInteractionSwell(double width, double height, int listRow) {
-    return listRow ? 0.012 : fmin(0.13, 9.0 / fmax(1, fmax(width, height)));
+    return listRow ? 0.026 : fmin(0.165, fmax(0.068, 10.5 / fmax(1, fmax(width, height))));
 }
 
 static inline int DKInteractionShouldCancel(double width, double height, double dx, double dy, int inList) {
@@ -23,12 +23,11 @@ static inline double DKInteractionStretch(double size, double extent, double pul
     return 1 + fmin(size <= 72 ? 0.20 : 0.12, 0.5 * fabs(pull) / fmax(extent, 1));
 }
 
-// Directional horizontal glide offset (in points) when switching bottom tabs.
-// Bounded and subtle so content transitions feel fluid and spatial without lurching.
+// Directional horizontal glide offset (in points) when switching bottom tabs (GlassTabs spatial flow).
 static inline double DKInteractionTabSwitchOffsetX(int fromSlot, int toSlot, double width) {
     if (fromSlot == toSlot || !isfinite(width) || width <= 0.0) return 0.0;
     double step = fabs((double)(toSlot - fromSlot));
-    double mag = fmin(20.0, fmax(11.0, width * 0.034) * (1.0 + 0.12 * fmin(3.0, step - 1.0)));
+    double mag = fmin(46.0, fmax(28.0, width * 0.078) * (1.0 + 0.14 * fmin(3.0, step - 1.0)));
     return (toSlot > fromSlot) ? mag : -mag;
 }
 

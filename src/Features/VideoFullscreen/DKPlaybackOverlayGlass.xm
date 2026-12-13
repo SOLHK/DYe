@@ -3,6 +3,7 @@
 #import "DKGlassTabBar.h"
 #import "DKGlassGuard.h"
 #import "DKGlassFlexView.h"
+#import "DKInstagramRuntimeBridge.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
 #import "DKUtils.h"
@@ -111,34 +112,18 @@ static void DKPlaybackGlassSync(UIView *host, CGRect frame, BOOL enabled, BOOL i
     BOOL matte = !material && DKGlassTabBarUsesMatte();
     BOOL pinkMist = !material && DKGlassTabBarUsesPinkMistGlass();
     BOOL clear = material == 1 || (!material && DKPrefBool(DKKeyGlassTabBarClear) && !matte && !pinkMist);
-    // 抖音「经典模式」将窗口固定在 iOS Light 外观但内部处于深色主题（!isLightTheme），
-    // 且二倍速胶囊与清屏播放控件始终悬浮于深色视频画面、前景固定纯白字与白图标：
-    // 1. 常规模糊玻璃锁定 Dark，彻底消除白天系统浅色模式下长按二倍速胶囊变成刺眼白雾玻璃；
-    // 2. 透明/粉雾玻璃优先读取抖音内部 AWEUIThemeManager 深浅主题，经典模式白天同样保持深色通透玻璃。
-    BOOL douyinDarkTheme = YES;
-    Class themeMgrCls = NSClassFromString(@"AWEUIThemeManager");
-    if (themeMgrCls) {
-        SEL sharedSel = NSSelectorFromString(@"sharedInstance");
-        SEL lightSel = NSSelectorFromString(@"isLightTheme");
-        if ([themeMgrCls respondsToSelector:sharedSel]) {
-            id mgr = ((id (*)(id, SEL))objc_msgSend)(themeMgrCls, sharedSel);
-            if (mgr && [mgr respondsToSelector:lightSel]) {
-                douyinDarkTheme = !((BOOL (*)(id, SEL))objc_msgSend)(mgr, lightSel);
-            }
-        } else if ([themeMgrCls respondsToSelector:lightSel]) {
-            douyinDarkTheme = !((BOOL (*)(id, SEL))objc_msgSend)(themeMgrCls, lightSel);
-        }
+    // 透明液态玻璃与粉雾玻璃严格跟随当前真实系统/场景深浅色：
+    // 浅色模式为无底色通透液态玻璃（tintColor = nil），深色模式为暗色液态玻璃（DKGlassTintForStyle）。
+    UIUserInterfaceStyle sceneStyle = DKInsPageInterfaceStyle(host);
+    if (sceneStyle == UIUserInterfaceStyleUnspecified && scene) {
+        sceneStyle = scene.traitCollection.userInterfaceStyle;
     }
+    BOOL systemDark = (sceneStyle == UIUserInterfaceStyleDark);
     UIUserInterfaceStyle style = UIUserInterfaceStyleDark;
     if (matte) {
         style = UIUserInterfaceStyleLight;
     } else if (clear || pinkMist) {
-        if (douyinDarkTheme) {
-            style = UIUserInterfaceStyleDark;
-        } else {
-            UIUserInterfaceStyle sceneStyle = scene.traitCollection.userInterfaceStyle;
-            style = (sceneStyle == UIUserInterfaceStyleLight) ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
-        }
+        style = systemDark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
     }
     BOOL fresh = state == nil;
     if (fresh) {
@@ -191,10 +176,15 @@ static void DKPlaybackGlassSync(UIView *host, CGRect frame, BOOL enabled, BOOL i
             state.glass.clipsToBounds = material == 2;
             if (material == 1) {
                 UIGlassEffect *liquid = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
+                liquid.tintColor = (style == UIUserInterfaceStyleDark)
+                    ? DKGlassTintForStyle(UIUserInterfaceStyleDark)
+                    : nil;
                 liquid.interactive = interactive;
                 state.glass.effect = liquid;
             } else if (material == 2) {
-                state.glass.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark];
+                state.glass.effect = [UIBlurEffect effectWithStyle:(style == UIUserInterfaceStyleDark)
+                    ? UIBlurEffectStyleSystemThinMaterialDark
+                    : UIBlurEffectStyleSystemThinMaterialLight];
             } else {
                 state.glass.effect = DKGlassTabBarMakeEffect(style, interactive);
             }

@@ -1155,10 +1155,7 @@ static BOOL DKCommentEditCardShouldUseDarkStyle(UIView *container, AWECommentCon
             return w < 0.45;
         }
     }
-    if (DKInstagramStyleEnabled()) {
-        return DKInsPageInterfaceStyle(container) == UIUserInterfaceStyleDark;
-    }
-    return container.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+    return DKInsPageInterfaceStyle(container) == UIUserInterfaceStyleDark;
 }
 
 static void DKRestoreFloatingEditEmoticonBar(UIView *bar) {

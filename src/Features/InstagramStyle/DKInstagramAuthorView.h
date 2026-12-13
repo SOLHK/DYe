@@ -39,6 +39,17 @@
                   authorName:(NSString *)authorName
                  avatarImage:(UIImage *)avatarImage
                    avatarURL:(NSString *)avatarURL
+                 avatarURLs:(NSArray<NSString *> *)avatarURLs
+                   authorUID:(NSString *)authorUID
+                followStatus:(NSInteger)followStatus
+                isSelfAuthor:(BOOL)isSelfAuthor
+                  musicTitle:(NSString *)musicTitle
+                 captionText:(NSString *)captionText;
+
+- (void)configureWithAwemeID:(NSString *)awemeID
+                  authorName:(NSString *)authorName
+                 avatarImage:(UIImage *)avatarImage
+                   avatarURL:(NSString *)avatarURL
                 followStatus:(NSInteger)followStatus
                 isSelfAuthor:(BOOL)isSelfAuthor
                   musicTitle:(NSString *)musicTitle
@@ -63,8 +74,11 @@ extern "C" {
 #endif
 
 UIImage *DKInsCachedAvatarImage(NSString *urlString);
+UIImage *DKInsCachedAvatarImageForCandidates(NSArray<NSString *> *urlStrings, NSString *authorUID);
 void DKInsStoreAvatarImage(UIImage *image, NSString *urlString);
+void DKInsStoreAvatarImageForCandidates(UIImage *image, NSArray<NSString *> *urlStrings, NSString *authorUID);
 void DKInsPrewarmAvatarURL(NSString *urlString);
+void DKInsPrewarmAvatarURLs(NSArray<NSString *> *urlStrings, NSString *authorUID);
 
 #ifdef __cplusplus
 }

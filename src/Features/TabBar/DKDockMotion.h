@@ -108,31 +108,31 @@ static inline DKDockStyleParams DKDockParamsForStyle(DKDockPhysicsStyle style) {
         p.elasticY1 = 2.65;
         p.elasticY2 = 0.32;
     } else {
-        // TikTok：120Hz 丝滑优雅流体调校 —— 近临界高阻尼顺滑收束，克制果冻感回弹与过度拉伸，兼顾灵动跟手与优雅落位
+        // TikTok：120Hz 丝滑流体调校 —— 顺滑跟手、灵敏连续换向与柔韧单次缓冲落位，消除快速上下滑动生硬刹停感
         p.maxShellX = 11.2;
         p.linearZoneX = 3.0;
         p.followRatioX = 0.60;
         p.heldOmegaX = 36.5;
-        p.heldZetaX = 0.98;
+        p.heldZetaX = 0.96;
         p.freeOmegaX = 17.2;
-        p.freeZetaX = 0.94;
-        p.coastTauX = 0.045;
-        p.flickGainX = 0.035;
-        p.stretchGainX = 0.045;
+        p.freeZetaX = 0.90;
+        p.coastTauX = 0.050;
+        p.flickGainX = 0.036;
+        p.stretchGainX = 0.048;
         p.iconLagGainX = 0.36;
         p.pillLagGainX = 0.30;
         p.cornerTiltMax = 0.009;
         p.nearTau = 0.011;
         p.farTau = 0.032;
         p.sigmaSq = 0.18;
-        p.macroOmegaBase = 16.4;
-        p.macroZetaBase = 0.91;
-        p.shellHeldW = 38.0;
-        p.shellFreeW = 18.8;
-        p.shellFreeZ = 0.89;
+        p.macroOmegaBase = 15.0;
+        p.macroZetaBase = 0.83;
+        p.shellHeldW = 38.5;
+        p.shellFreeW = 17.6;
+        p.shellFreeZ = 0.78;
         p.pullScaleY = 22.0;
-        p.elasticY1 = 2.48;
-        p.elasticY2 = 0.30;
+        p.elasticY1 = 2.54;
+        p.elasticY2 = 0.31;
     }
     return p;
 }
@@ -381,17 +381,17 @@ static inline void DKDockTrackProgress(DKDockMotion *m, double dt, double presen
     double vMax = m->siriai ? 6.3 : 10.25;
     double braking = m->siriai ? 280.0 : 340.0;
     if (m->continuousConfidence > 0.001) {
-        double contCap = m->siriai ? 8.2 : 12.2;
-        vMax = fmax(vMax, fmin(contCap, fabs(m->targetVelocity) + 1.8 * m->continuousConfidence));
-        aMax += m->continuousConfidence * (m->siriai ? 280.0 : 320.0);
-        braking += m->continuousConfidence * (m->siriai ? 300.0 : 340.0);
+        double contCap = m->siriai ? 10.5 : 16.5;
+        vMax = fmax(vMax, fmin(contCap, fabs(m->targetVelocity) + 2.2 * m->continuousConfidence));
+        aMax += m->continuousConfidence * (m->siriai ? 310.0 : 390.0);
+        braking += m->continuousConfidence * (m->siriai ? 330.0 : 420.0);
     }
     double turnAge = m->visualTime - m->lastTurnTime;
-    if (turnAge < 0.050) {
-        double energy = fmin(1.0, fabs(m->fingerAcceleration) / 2500.0);
-        double gain = energy * (1.0 - turnAge / 0.050);
-        aMax += 480.0 * gain;
-        braking += 480.0 * gain;
+    if (turnAge < 0.065) {
+        double energy = fmin(1.0, fmax(fabs(m->fingerAcceleration) / 2200.0, fabs(m->fingerVelocity) / 950.0));
+        double gain = energy * (1.0 - turnAge / 0.065);
+        aMax += 560.0 * gain;
+        braking += 560.0 * gain;
     }
     if (gap * p->v < 0) aMax = braking;
     double tau = m->siriai ? 0.0024 : 0.0034;
@@ -635,23 +635,26 @@ static inline void DKDockMotionInput2D(DKDockMotion *m,
     }
     if (hasInterval && interval >= 1.0 / 240.0 && interval <= 1.0 / 24.0) {
         double rawRate = change / interval;
-        double maxStep = m->siriai ? 0.16 : 0.24;
-        double maxRate = m->siriai ? 9.5 : 13.5;
-        double slopeBound = (m->siriai ? 0.016 : 0.025) * fmax(fabs(deltaY), 0.5) + 0.015;
+        int highSpeedSwipe = (fabs(deltaY) >= 8.0 && fabs(m->fingerVelocity) >= 420.0);
+        double maxStep = highSpeedSwipe ? (m->siriai ? 0.38 : 0.54) : (m->siriai ? 0.16 : 0.24);
+        double maxRate = highSpeedSwipe ? (m->siriai ? 22.0 : 34.0) : (m->siriai ? 9.5 : 13.5);
+        double slopeBound = (m->siriai ? 0.018 : 0.028) * fmax(fabs(deltaY), 0.5) + 0.018;
         int gentleMicroMove = (fabs(change) <= 0.045 && fabs(rawRate) <= 2.4 && m->sampleCount >= 1);
+        int fastSwipeMove = (highSpeedSwipe && fabs(change) <= slopeBound);
         int consistent = fabs(change) <= maxStep && fabs(rawRate) <= maxRate
-            && fabs(change) <= slopeBound && (interval <= 1.0 / 42.0 || m->sampleCount >= 2 || gentleMicroMove);
+            && fabs(change) <= slopeBound
+            && (interval <= 1.0 / 42.0 || m->sampleCount >= 2 || gentleMicroMove || fastSwipeMove);
         if (consistent) {
             if (m->continuousConfidence <= 0.001 || m->targetVelocity * rawRate < 0.0) {
                 m->targetVelocity = rawRate;
             } else {
-                m->targetVelocity = DKDockBlend(m->targetVelocity, rawRate, interval, 0.008);
+                m->targetVelocity = DKDockBlend(m->targetVelocity, rawRate, interval, highSpeedSwipe ? 0.005 : 0.008);
             }
-            m->continuousConfidence = DKDockBlend(m->continuousConfidence, 1.0, interval, 0.014);
+            m->continuousConfidence = DKDockBlend(m->continuousConfidence, 1.0, interval, highSpeedSwipe ? 0.009 : 0.014);
         } else {
             // 轻微触控抖动时柔和衰减而非骤砍 55%，彻底消除微上提/微下拉起手阶段的速度台阶顿挫。
-            m->targetVelocity *= 0.68;
-            m->continuousConfidence *= 0.68;
+            m->targetVelocity *= 0.75;
+            m->continuousConfidence *= 0.75;
         }
     } else if (hasInterval && interval > 1.0 / 24.0 && interval <= 0.085) {
         // 视频流翻页预热偶发 1~2 帧触控合并（42..85ms）时平滑衔接速度，杜绝骤然清零造成的滚动卡顿。

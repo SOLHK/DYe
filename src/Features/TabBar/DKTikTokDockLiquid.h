@@ -126,8 +126,8 @@ static inline DKFeedSpringConfig DKTikTokMicroSpringConfig(double releaseSpeed) 
     double speed = isfinite(releaseSpeed) ? fabs(releaseSpeed) : 0.0;
     double midBlend = DKSiriaiSmoothstep(140.0, 520.0, speed);
     double highBlend = DKSiriaiSmoothstep(520.0, 1200.0, speed);
-    cfg.omega0 = 12.2 + 2.2 * midBlend + 1.8 * highBlend;
-    cfg.zeta = 0.96 - 0.045 * midBlend - 0.025 * highBlend;
+    cfg.omega0 = 12.8 + 2.4 * midBlend + 2.0 * highBlend;
+    cfg.zeta = 0.90 - 0.045 * midBlend - 0.030 * highBlend;
     return cfg;
 }
 

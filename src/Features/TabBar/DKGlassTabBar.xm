@@ -16,6 +16,7 @@
 
 #import "DKGlassTabBar.h"
 #import "DKInstagramStyle.h"
+#import "DKInteractionAnimations.h"
 #import "DKSmartCleanChrome.h"
 #import "DKGlassPadElements.h"
 #import "DKDoubleColumnFeed.h"
@@ -1293,12 +1294,54 @@ static __weak DKGlassFastTapRecognizer *gFastTap;
     [self selectItemAtIndex:index];
 }
 
+static void DKGlassPulseNativeTabButtonAtIndex(NSUInteger index) {
+    if (!gBar || index >= gBar.items.count) return;
+    NSMutableArray<UIView *> *buttons = [NSMutableArray arrayWithCapacity:6];
+    void (^collect)(UIView *, NSUInteger) = nil;
+    __block __weak void (^weakCollect)(UIView *, NSUInteger) = nil;
+    collect = ^(UIView *node, NSUInteger depth) {
+        if (!node || depth == 0 || node.hidden || node.alpha < 0.05) return;
+        NSString *cn = NSStringFromClass(node.class);
+        if ([cn containsString:@"TabButton"] || [cn containsString:@"UITabBarButton"]) {
+            [buttons addObject:node];
+            return;
+        }
+        for (UIView *sub in node.subviews) {
+            void (^fn)(UIView *, NSUInteger) = weakCollect;
+            if (fn) fn(sub, depth - 1);
+        }
+    };
+    weakCollect = collect;
+    collect(gBar, 5);
+    if (buttons.count == 0) return;
+    [buttons sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
+        CGRect ra = [a convertRect:a.bounds toView:gBar];
+        CGRect rb = [b convertRect:b.bounds toView:gBar];
+        return CGRectGetMidX(ra) < CGRectGetMidX(rb) ? NSOrderedAscending : NSOrderedDescending;
+    }];
+    NSUInteger resolved = (gBar.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft && index < buttons.count)
+        ? (buttons.count - 1 - index) : index;
+    if (resolved < buttons.count) {
+        DKInteractionPulseTabGlyph(buttons[resolved]);
+    }
+}
+
 - (void)selectItemAtIndex:(NSUInteger)index {
     if (index >= gBar.items.count) return;
+    NSUInteger priorIndex = (gPendingTabIndex != NSNotFound) ? gPendingTabIndex
+        : (gBar.selectedItem ? [gBar.items indexOfObjectIdenticalTo:gBar.selectedItem] : NSNotFound);
+    if (priorIndex == NSNotFound) {
+        UITabBarController *host = DKGlassControllerForView(gDouyinBar);
+        if (host) priorIndex = [gItemKinds indexOfObject:@(host.selectedIndex)];
+    }
     gPendingTabIndex = index;
     gPendingTabDeadline = CACurrentMediaTime() + 0.42;
     UITabBarItem *item = gBar.items[index];
     if (gBar.selectedItem != item) gBar.selectedItem = item;
+    DKGlassPulseNativeTabButtonAtIndex(index);
+    if (priorIndex != NSNotFound && priorIndex != index) {
+        DKInteractionNotifyBottomTabSwitch((NSInteger)priorIndex, (NSInteger)index);
+    }
     DKGlassSyncFeedCaptionColors();
     if (DKTabBarCollapseUsesFeedMotion(gHostSide) && DKGlassFeedHasNonRestState()) {
         if (gFeedFollowing) DKTabBarCollapseResetFeedGesture();

@@ -6,6 +6,8 @@
 //
 
 #import "DKInstagramPlayerControlsView.h"
+#import "DKInstagramRuntimeBridge.h"
+#import "DKUtils.h"
 
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
@@ -18,15 +20,19 @@ static const CGFloat kDKInsPlayMuteGap = 14.0;
 @property (nonatomic, strong, readonly) UIVisualEffectView *blurView;
 @property (nonatomic, strong, readonly) CALayer *rimLayer;
 @property (nonatomic, assign, readonly) BOOL usesLiquidGlass;
+- (void)syncGlassAppearance;
 @end
 
-@implementation DKInsGlassCircleControl
+@implementation DKInsGlassCircleControl {
+    NSInteger _appliedDarkState; // -1 未初始化, 0 浅色无底色, 1 深色暗底
+}
 
 - (instancetype)initWithDiameter:(CGFloat)diameter {
     if ((self = [super initWithFrame:CGRectMake(0.0, 0.0, diameter, diameter)])) {
         self.backgroundColor = UIColor.clearColor;
         self.clipsToBounds = NO;
         self.exclusiveTouch = YES;
+        _appliedDarkState = -1;
 
         if (@available(iOS 26.0, *)) {
             _usesLiquidGlass = (NSClassFromString(@"UIGlassEffect") != nil);
@@ -38,18 +44,10 @@ static const CGFloat kDKInsPlayMuteGap = 14.0;
         _blurView.userInteractionEnabled = NO;
         if (@available(iOS 26.0, *)) {
             if (_usesLiquidGlass) {
-                UIGlassEffect *glass = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
-                glass.tintColor = [UIColor colorWithRed:12.0 / 255.0 green:12.0 / 255.0 blue:16.0 / 255.0 alpha:0.26];
-                glass.interactive = NO;
-                _blurView.effect = glass;
-                _blurView.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
                 _blurView.cornerConfiguration = [UICornerConfiguration capsuleConfiguration];
             }
         }
         if (!_usesLiquidGlass) {
-            _blurView.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
-            _blurView.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-            _blurView.backgroundColor = [UIColor colorWithWhite:0.06 alpha:0.24];
             _blurView.layer.masksToBounds = YES;
         }
         [self addSubview:_blurView];
@@ -57,10 +55,12 @@ static const CGFloat kDKInsPlayMuteGap = 14.0;
         // 细微边缘描边：采用纯 stroked CAShapeLayer（绝不写父层 shadowOpacity 破坏 UIGlassEffect）
         CAShapeLayer *rim = [CAShapeLayer layer];
         rim.fillColor = UIColor.clearColor.CGColor;
-        rim.strokeColor = [UIColor colorWithWhite:1.0 alpha:_usesLiquidGlass ? 0.24 : 0.30].CGColor;
+        rim.strokeColor = [UIColor colorWithWhite:1.0 alpha:_usesLiquidGlass ? 0.28 : 0.30].CGColor;
         rim.lineWidth = 0.75;
         [self.layer addSublayer:rim];
         _rimLayer = rim;
+
+        [self syncGlassAppearance];
 
         [self addTarget:self action:@selector(handlePressDown)
       forControlEvents:UIControlEventTouchDown | UIControlEventTouchDragEnter];
@@ -68,6 +68,48 @@ static const CGFloat kDKInsPlayMuteGap = 14.0;
       forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel | UIControlEventTouchDragExit];
     }
     return self;
+}
+
+- (void)syncGlassAppearance {
+    BOOL dark = (DKInsPageInterfaceStyle(self) == UIUserInterfaceStyleDark);
+    NSInteger wantState = dark ? 1 : 0;
+    if (_appliedDarkState == wantState && _blurView.effect != nil) return;
+    _appliedDarkState = wantState;
+
+    UIUserInterfaceStyle style = dark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
+    [UIView performWithoutAnimation:^{
+        if (@available(iOS 26.0, *)) {
+            if (self->_usesLiquidGlass) {
+                UIGlassEffect *glass = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
+                // 浅色模式严格使用无底色通透液态玻璃（tintColor = nil），深色模式使用暗色玻璃染色
+                glass.tintColor = dark ? DKGlassTintForStyle(UIUserInterfaceStyleDark) : nil;
+                glass.interactive = YES;
+                self->_blurView.overrideUserInterfaceStyle = style;
+                self->_blurView.effect = glass;
+            }
+        }
+        if (!self->_usesLiquidGlass) {
+            self->_blurView.overrideUserInterfaceStyle = style;
+            self->_blurView.effect = [UIBlurEffect effectWithStyle:dark
+                ? UIBlurEffectStyleSystemUltraThinMaterialDark
+                : UIBlurEffectStyleSystemUltraThinMaterialLight];
+            self->_blurView.backgroundColor = dark
+                ? [UIColor colorWithWhite:0.06 alpha:0.24]
+                : UIColor.clearColor;
+        }
+        ((CAShapeLayer *)self->_rimLayer).strokeColor =
+            [UIColor colorWithWhite:1.0 alpha:(dark ? 0.24 : 0.34)].CGColor;
+    }];
+}
+
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (self.window) [self syncGlassAppearance];
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    [self syncGlassAppearance];
 }
 
 - (void)layoutSubviews {
@@ -84,10 +126,10 @@ static const CGFloat kDKInsPlayMuteGap = 14.0;
 
 - (void)handlePressDown {
     if (UIAccessibilityIsReduceMotionEnabled()) return;
-    [UIView animateWithDuration:0.10 delay:0.0
-                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseOut
+    [UIView animateWithDuration:0.12 delay:0.0 usingSpringWithDamping:0.78 initialSpringVelocity:0.2
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                      animations:^{
-        self.transform = CGAffineTransformMakeScale(0.92, 0.92);
+        self.transform = CGAffineTransformMakeScale(1.12, 1.12);
     } completion:nil];
 }
 
@@ -96,7 +138,7 @@ static const CGFloat kDKInsPlayMuteGap = 14.0;
         self.transform = CGAffineTransformIdentity;
         return;
     }
-    [UIView animateWithDuration:0.24 delay:0.0 usingSpringWithDamping:0.89 initialSpringVelocity:0.0
+    [UIView animateWithDuration:0.32 delay:0.0 usingSpringWithDamping:0.64 initialSpringVelocity:0.4
                         options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                      animations:^{
         self.transform = CGAffineTransformIdentity;
@@ -138,6 +180,10 @@ static const CGFloat kDKInsPlayMuteGap = 14.0;
         _playTriangleLayer.strokeColor = UIColor.whiteColor.CGColor;
         _playTriangleLayer.lineWidth = 2.4;
         _playTriangleLayer.lineJoin = kCALineJoinRound;
+        _playTriangleLayer.shadowColor = UIColor.blackColor.CGColor;
+        _playTriangleLayer.shadowOffset = CGSizeMake(0.0, 1.0);
+        _playTriangleLayer.shadowRadius = 2.2;
+        _playTriangleLayer.shadowOpacity = 0.28f;
         [_playControl.layer addSublayer:_playTriangleLayer];
 
         // 2. 上方较小圆形独立静音按钮
@@ -153,6 +199,10 @@ static const CGFloat kDKInsPlayMuteGap = 14.0;
         _speakerBodyLayer.strokeColor = UIColor.whiteColor.CGColor;
         _speakerBodyLayer.lineWidth = 1.2;
         _speakerBodyLayer.lineJoin = kCALineJoinRound;
+        _speakerBodyLayer.shadowColor = UIColor.blackColor.CGColor;
+        _speakerBodyLayer.shadowOffset = CGSizeMake(0.0, 1.0);
+        _speakerBodyLayer.shadowRadius = 1.8;
+        _speakerBodyLayer.shadowOpacity = 0.28f;
         [_muteControl.layer addSublayer:_speakerBodyLayer];
 
         _speakerWaveLayer = [CAShapeLayer layer];
@@ -368,6 +418,16 @@ static const CGFloat kDKInsPlayMuteGap = 14.0;
 - (void)handleMuteTap {
     [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleSoft] impactOccurred];
     if (self.onTapMute) self.onTapMute();
+}
+
+- (void)refreshAppearance {
+    [_playControl syncGlassAppearance];
+    [_muteControl syncGlassAppearance];
+}
+
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (self.window) [self refreshAppearance];
 }
 
 @end

@@ -1654,21 +1654,48 @@ void DKInsBindPendingInteractionModel(UIViewController *interactionVC, id model)
     box.model = model;
 }
 
+static BOOL DKInsInteractionOwnerHasDeferredUpdate(UIViewController *vc, id *outRegModel) {
+    if (outRegModel) *outRegModel = nil;
+    if (!vc) return NO;
+    BOOL found = NO;
+    long long deferred = DKInsSafeLongLong(vc, @"hasDeferredInteractionUpdate", &found);
+    if (found && deferred != 0) {
+        if (outRegModel) *outRegModel = DKInsSafeValue(vc, @"registerElementModel");
+        return YES;
+    }
+    UIViewController *parent = vc.parentViewController;
+    if (parent && [NSStringFromClass(parent.class) containsString:@"CellViewController"]) {
+        id superCell = DKInsSafeValue(parent, @"superCell");
+        if (superCell) {
+            BOOL cellFound = NO;
+            long long cellDef = DKInsSafeLongLong(superCell, @"hasDeferredInteractionUpdate", &cellFound);
+            if (cellFound && cellDef != 0) {
+                if (outRegModel) {
+                    *outRegModel = DKInsSafeValue(superCell, @"registerElementModel")
+                        ?: DKInsSafeValue(parent, @"model");
+                }
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
 id DKInsEffectiveModelForInteraction(UIViewController *vc) {
     if (!vc) return nil;
     DKInsWeakModelBox *pendingBox = objc_getAssociatedObject(vc, &kDKInsPendingInteractionModelKey);
     if (pendingBox.model) return pendingBox.model;
 
-    BOOL deferredFound = NO;
-    long long deferred = DKInsSafeLongLong(vc, @"hasDeferredInteractionUpdate", &deferredFound);
-    if (deferredFound && deferred != 0) {
-        id regModel = DKInsSafeValue(vc, @"registerElementModel");
-        if (regModel) return regModel;
+    id regModel = nil;
+    if (DKInsInteractionOwnerHasDeferredUpdate(vc, &regModel) && regModel) {
+        return regModel;
     }
 
     UIViewController *parent = vc.parentViewController;
     if (parent && [NSStringFromClass(parent.class) containsString:@"CellViewController"]) {
-        id parentModel = DKInsSafeValue(parent, @"model");
+        id superCell = DKInsSafeValue(parent, @"superCell");
+        id cellRegModel = superCell ? DKInsSafeValue(superCell, @"registerElementModel") : nil;
+        id parentModel = DKInsSafeValue(parent, @"model") ?: cellRegModel;
         if (parentModel) {
             id direct = DKInsSafeValue(vc, @"model");
             if (!direct) return parentModel;
@@ -2329,24 +2356,59 @@ void DKInsRecordProfilePictureViewUserID(UIView *picView, NSString *userID) {
     objc_setAssociatedObject(picView, &kDKInsPicViewBoundUIDKey, userID, OBJC_ASSOCIATION_COPY_NONATOMIC);
 }
 
-static NSString *DKInsExtractURLString(id urlModel) {
-    if (!urlModel) return nil;
-    id list = DKInsSafeValue(urlModel, @"originURLList") ?: DKInsSafeValue(urlModel, @"URLList");
-    if ([list isKindOfClass:NSArray.class]) {
+static void DKInsCollectURLStringsFromModel(id urlModel, NSMutableArray<NSString *> *preferred, NSMutableArray<NSString *> *others) {
+    if (!urlModel) return;
+    NSArray *lists = @[
+        DKInsSafeValue(urlModel, @"URLList") ?: @[],
+        DKInsSafeValue(urlModel, @"originURLList") ?: @[],
+    ];
+    for (id list in lists) {
+        if (![list isKindOfClass:NSArray.class]) continue;
         for (id item in (NSArray *)list) {
-            if ([item isKindOfClass:NSString.class] && [(NSString *)item hasPrefix:@"http"]) return item;
+            if (![item isKindOfClass:NSString.class] || ![(NSString *)item hasPrefix:@"http"]) continue;
+            NSString *s = (NSString *)item;
+            if ([preferred containsObject:s] || [others containsObject:s]) continue;
+            NSString *low = s.lowercaseString;
+            BOOL isCustomCodec = ([low containsString:@".avis"] || [low containsString:@".avif"] || [low containsString:@"awebp"]);
+            if (!isCustomCodec) {
+                [preferred addObject:s];
+            } else {
+                [others addObject:s];
+            }
         }
     }
-    return nil;
 }
 
-NSString *DKInsExtractModelAvatarURL(id model) {
+static NSString *DKInsExtractURLString(id urlModel) {
+    if (!urlModel) return nil;
+    NSMutableArray<NSString *> *preferred = [NSMutableArray arrayWithCapacity:4];
+    NSMutableArray<NSString *> *others = [NSMutableArray arrayWithCapacity:4];
+    DKInsCollectURLStringsFromModel(urlModel, preferred, others);
+    return preferred.firstObject ?: others.firstObject;
+}
+
+NSArray<NSString *> *DKInsExtractModelAvatarURLs(id model) {
+    if (!model) return @[];
+    id author = DKInsSafeValue(model, @"author");
+    if (!author) return @[];
+    NSMutableArray<NSString *> *preferred = [NSMutableArray arrayWithCapacity:6];
+    NSMutableArray<NSString *> *others = [NSMutableArray arrayWithCapacity:6];
+    DKInsCollectURLStringsFromModel(DKInsSafeValue(author, @"avatarThumb"), preferred, others);
+    DKInsCollectURLStringsFromModel(DKInsSafeValue(author, @"avatarMedium"), preferred, others);
+    DKInsCollectURLStringsFromModel(DKInsSafeValue(author, @"avatarLarger"), preferred, others);
+    if (others.count > 0) [preferred addObjectsFromArray:others];
+    return [preferred copy];
+}
+
+NSString *DKInsExtractModelAuthorUID(id model) {
     if (!model) return nil;
     id author = DKInsSafeValue(model, @"author");
     if (!author) return nil;
-    return DKInsExtractURLString(DKInsSafeValue(author, @"avatarThumb"))
-        ?: DKInsExtractURLString(DKInsSafeValue(author, @"avatarMedium"))
-        ?: DKInsExtractURLString(DKInsSafeValue(author, @"avatarLarger"));
+    return DKInsSafeString(author, @"userID") ?: DKInsSafeString(author, @"uid");
+}
+
+NSString *DKInsExtractModelAvatarURL(id model) {
+    return DKInsExtractModelAvatarURLs(model).firstObject;
 }
 
 static UIImage *DKInsExtractLiveAvatarImageForUID(UIViewController *interactionVC, NSString *expectedUID) {
@@ -2361,14 +2423,15 @@ static UIImage *DKInsExtractLiveAvatarImageForUID(UIViewController *interactionV
         if (boundUID.length > 0) {
             if (![boundUID isEqualToString:expectedUID]) return nil;
         } else {
-            BOOL deferredFound = NO;
-            long long deferred = DKInsSafeLongLong(interactionVC, @"hasDeferredInteractionUpdate", &deferredFound);
-            if (deferredFound && deferred != 0) return nil;
+            // 严禁在 Cell 延迟交互更新期或 directModel 尚未绑定（nil）时误取复用残留的上一条视频头像！
+            if (DKInsInteractionOwnerHasDeferredUpdate(interactionVC, NULL)) return nil;
             id directModel = DKInsSafeValue(interactionVC, @"model");
             id directAuthor = DKInsSafeValue(directModel, @"author");
             NSString *directUID = DKInsSafeString(directAuthor, @"userID") ?: DKInsSafeString(directAuthor, @"uid");
-            if (directUID.length > 0 && ![directUID isEqualToString:expectedUID]) return nil;
+            if (directUID.length == 0 || ![directUID isEqualToString:expectedUID]) return nil;
         }
+    } else if (DKInsInteractionOwnerHasDeferredUpdate(interactionVC, NULL)) {
+        return nil;
     }
 
     UIButton *avatarBtn = DKInsSafeValue(picView, @"avatarButton");
@@ -2417,16 +2480,15 @@ DKInsAuthorSnapshot *DKInsReadAuthorSnapshotFast(UIViewController *interactionVC
         }
     }
     snap.authorUID = DKInsSafeString(author, @"userID") ?: DKInsSafeString(author, @"uid");
-    snap.avatarURL = DKInsExtractURLString(DKInsSafeValue(author, @"avatarThumb"))
-        ?: DKInsExtractURLString(DKInsSafeValue(author, @"avatarMedium"))
-        ?: DKInsExtractURLString(DKInsSafeValue(author, @"avatarLarger"));
-    UIImage *cachedAvatar = snap.avatarURL.length ? DKInsCachedAvatarImage(snap.avatarURL) : nil;
+    snap.avatarURLs = DKInsExtractModelAvatarURLs(model);
+    snap.avatarURL = snap.avatarURLs.firstObject;
+    UIImage *cachedAvatar = DKInsCachedAvatarImageForCandidates(snap.avatarURLs, snap.authorUID);
     if (cachedAvatar) {
         snap.liveAvatarImage = cachedAvatar;
     } else {
         snap.liveAvatarImage = DKInsExtractLiveAvatarImageForUID(interactionVC, snap.authorUID);
-        if (snap.liveAvatarImage && snap.avatarURL.length) {
-            DKInsStoreAvatarImage(snap.liveAvatarImage, snap.avatarURL);
+        if (snap.liveAvatarImage) {
+            DKInsStoreAvatarImageForCandidates(snap.liveAvatarImage, snap.avatarURLs, snap.authorUID);
         }
     }
 

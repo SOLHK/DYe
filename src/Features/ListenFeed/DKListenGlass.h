@@ -16,10 +16,26 @@ static inline BOOL DKListenGlassOn(void) {
     return DKGlassOSAvailable() && DKPrefBool(DKKeyListenFeedGlass);
 }
 
-// 听抖音页的文字恒为白色，玻璃固定按深色配置。
+// 听抖音页：开启透明液态玻璃时跟随系统真实深浅色（浅色模式为无底色液态玻璃，深色模式为暗底液态玻璃）；常规磨砂保持深色适配白字。
 API_AVAILABLE(ios(26.0))
 static inline void DKListenGlassBegin(DKChatGlassStore *store) {
-    [store beginWithClear:DKPrefBool(DKKeyListenFeedGlassClear) style:UIUserInterfaceStyleDark];
+    BOOL clear = DKPrefBool(DKKeyListenFeedGlassClear);
+    UIUserInterfaceStyle style = UIUserInterfaceStyleDark;
+    if (clear) {
+        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+            if (![scene isKindOfClass:UIWindowScene.class]) continue;
+            UIWindowScene *ws = (UIWindowScene *)scene;
+            if (ws.activationState == UISceneActivationStateForegroundActive
+                || ws.activationState == UISceneActivationStateForegroundInactive) {
+                UIUserInterfaceStyle s = ws.traitCollection.userInterfaceStyle;
+                if (s != UIUserInterfaceStyleUnspecified) {
+                    style = s;
+                    break;
+                }
+            }
+        }
+    }
+    [store beginWithClear:clear style:style];
 }
 
 #ifdef __cplusplus

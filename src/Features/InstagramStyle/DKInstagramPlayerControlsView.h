@@ -35,6 +35,9 @@
 /// 指定视觉居中区域（适配竖屏、横屏及非标准比例视频画面）。
 - (void)setVideoPresentationRect:(CGRect)rect;
 
+/// 同步当前系统深浅色外观（浅色模式为无底色通透液态玻璃，深色模式为暗色液态玻璃）。
+- (void)refreshAppearance;
+
 @end
 
 #endif /* DKInstagramPlayerControlsView_h */

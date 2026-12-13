@@ -14,6 +14,7 @@
 #import "DKTabBarIconDraw.h"
 
 #import <QuartzCore/QuartzCore.h>
+#import <objc/message.h>
 #import <math.h>
 
 static const CGFloat kDKInsAvatarSize = 34.0;
@@ -28,9 +29,13 @@ static NSCache<NSString *, UIImage *> *DKInsAvatarImageCache(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         cache = [[NSCache alloc] init];
-        cache.countLimit = 240;
+        cache.countLimit = 480;
     });
     return cache;
+}
+
+static NSString *DKInsAvatarUIDCacheKey(NSString *authorUID) {
+    return authorUID.length > 0 ? [@"uid:" stringByAppendingString:authorUID] : nil;
 }
 
 static UIImage *DKInsPrepareDecodedAvatarImage(UIImage *raw) {
@@ -47,41 +52,186 @@ UIImage *DKInsCachedAvatarImage(NSString *urlString) {
     return [DKInsAvatarImageCache() objectForKey:urlString];
 }
 
+UIImage *DKInsCachedAvatarImageForCandidates(NSArray<NSString *> *urlStrings, NSString *authorUID) {
+    NSCache<NSString *, UIImage *> *cache = DKInsAvatarImageCache();
+    for (NSString *u in urlStrings) {
+        if ([u isKindOfClass:NSString.class] && u.length > 0) {
+            UIImage *hit = [cache objectForKey:u];
+            if (hit) return hit;
+        }
+    }
+    NSString *uidKey = DKInsAvatarUIDCacheKey(authorUID);
+    if (uidKey) {
+        UIImage *hit = [cache objectForKey:uidKey];
+        if (hit) return hit;
+    }
+    return nil;
+}
+
 void DKInsStoreAvatarImage(UIImage *image, NSString *urlString) {
     if (!image || urlString.length == 0) return;
     [DKInsAvatarImageCache() setObject:image forKey:urlString];
 }
 
-void DKInsPrewarmAvatarURL(NSString *urlString) {
-    if (urlString.length == 0) return;
-    if ([DKInsAvatarImageCache() objectForKey:urlString]) return;
+void DKInsStoreAvatarImageForCandidates(UIImage *image, NSArray<NSString *> *urlStrings, NSString *authorUID) {
+    if (!image) return;
+    NSCache<NSString *, UIImage *> *cache = DKInsAvatarImageCache();
+    for (NSString *u in urlStrings) {
+        if ([u isKindOfClass:NSString.class] && u.length > 0) {
+            [cache setObject:image forKey:u];
+        }
+    }
+    NSString *uidKey = DKInsAvatarUIDCacheKey(authorUID);
+    if (uidKey) [cache setObject:image forKey:uidKey];
+}
+
+static void DKInsCancelHostImageRequestOnView(UIImageView *iv) {
+    if (!iv) return;
+    SEL bdCancel = NSSelectorFromString(@"bd_cancelImageLoad");
+    if ([iv respondsToSelector:bdCancel]) {
+        ((void (*)(id, SEL))objc_msgSend)(iv, bdCancel);
+    }
+    SEL tsCancel = NSSelectorFromString(@"ts_cancelImageRequest");
+    if ([iv respondsToSelector:tsCancel]) {
+        ((void (*)(id, SEL))objc_msgSend)(iv, tsCancel);
+    }
+}
+
+// 通过抖音原生 BDWebImage 管线加载/预解码头像（原生支持 .avis / .awebp / .heic / .webp 字节自研格式，且内存缓存同步 0ms 命中）
+static BOOL DKInsLoadAvatarViaHostWebImage(UIImageView *targetView,
+                                           NSArray<NSString *> *urlStrings,
+                                           void (^onImage)(UIImage *img)) {
+    if (!targetView || urlStrings.count == 0) return NO;
+    NSMutableArray<NSURL *> *urls = [NSMutableArray arrayWithCapacity:urlStrings.count];
+    for (NSString *s in urlStrings) {
+        if (![s isKindOfClass:NSString.class] || s.length == 0) continue;
+        NSURL *u = [NSURL URLWithString:s];
+        if (u) [urls addObject:u];
+    }
+    if (urls.count == 0) return NO;
+
+    SEL tsArrayCompSel = NSSelectorFromString(@"ts_setImageWithURLArray:placeholder:completion:");
+    if ([targetView respondsToSelector:tsArrayCompSel]) {
+        void (^comp)(UIImage *, NSURL *, NSError *) = ^(UIImage *img, __unused NSURL *fromURL, __unused NSError *err) {
+            UIImage *resolved = img ?: targetView.image;
+            if (resolved && onImage) onImage(resolved);
+        };
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [UIView performWithoutAnimation:^{
+            ((void (*)(id, SEL, id, id, id))objc_msgSend)(targetView, tsArrayCompSel, urls, nil, comp);
+        }];
+        [targetView.layer removeAnimationForKey:@"contents"];
+        [CATransaction commit];
+        if (targetView.image && onImage) onImage(targetView.image);
+        return YES;
+    }
+
+    SEL bdCompSel = NSSelectorFromString(@"bd_setImageWithURL:placeholder:options:completion:");
+    if ([targetView respondsToSelector:bdCompSel]) {
+        void (^comp)(UIImage *, NSURL *, long long, long long, NSError *) =
+            ^(UIImage *img, __unused NSURL *u, __unused long long from, __unused long long stage, __unused NSError *e) {
+            UIImage *resolved = img ?: targetView.image;
+            if (resolved && onImage) onImage(resolved);
+        };
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [UIView performWithoutAnimation:^{
+            ((id (*)(id, SEL, id, id, long long, id))objc_msgSend)(targetView, bdCompSel, urls.firstObject, nil, 0, comp);
+        }];
+        [targetView.layer removeAnimationForKey:@"contents"];
+        [CATransaction commit];
+        if (targetView.image && onImage) onImage(targetView.image);
+        return YES;
+    }
+
+    SEL bdSimpleSel = NSSelectorFromString(@"bd_setImageWithURL:");
+    if ([targetView respondsToSelector:bdSimpleSel]) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [UIView performWithoutAnimation:^{
+            ((id (*)(id, SEL, id))objc_msgSend)(targetView, bdSimpleSel, urls.firstObject);
+        }];
+        [targetView.layer removeAnimationForKey:@"contents"];
+        [CATransaction commit];
+        if (targetView.image && onImage) onImage(targetView.image);
+        return YES;
+    }
+    return NO;
+}
+
+void DKInsPrewarmAvatarURLs(NSArray<NSString *> *urlStrings, NSString *authorUID) {
+    if (urlStrings.count == 0) return;
+    if (DKInsCachedAvatarImageForCandidates(urlStrings, authorUID)) return;
+
+    NSString *primary = urlStrings.firstObject;
+    if (![primary isKindOfClass:NSString.class] || primary.length == 0) return;
+
     static NSMutableSet<NSString *> *inFlight;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         inFlight = [NSMutableSet set];
     });
     @synchronized (inFlight) {
-        if ([inFlight containsObject:urlString]) return;
+        if ([inFlight containsObject:primary]) return;
         if (inFlight.count > 64) return;
-        [inFlight addObject:urlString];
+        [inFlight addObject:primary];
     }
-    NSString *urlCopy = [urlString copy];
-    NSURL *url = [NSURL URLWithString:urlCopy];
+
+    NSArray<NSString *> *urlsCopy = [urlStrings copy];
+    NSString *uidCopy = [authorUID copy];
+
+    if (NSThread.isMainThread) {
+        static NSMutableArray<UIImageView *> *sPrewarmPool;
+        static NSUInteger sCursor = 0;
+        if (!sPrewarmPool) {
+            sPrewarmPool = [NSMutableArray arrayWithCapacity:12];
+            for (NSUInteger i = 0; i < 12; i++) {
+                UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(0, 0, kDKInsAvatarSize, kDKInsAvatarSize)];
+                iv.layer.actions = @{ @"contents": [NSNull null], @"opacity": [NSNull null] };
+                [sPrewarmPool addObject:iv];
+            }
+        }
+        UIImageView *slot = sPrewarmPool[sCursor % sPrewarmPool.count];
+        sCursor++;
+        DKInsCancelHostImageRequestOnView(slot);
+        slot.image = nil;
+        BOOL usedHost = DKInsLoadAvatarViaHostWebImage(slot, urlsCopy, ^(UIImage *img) {
+            @synchronized (inFlight) { [inFlight removeObject:primary]; }
+            if (img) {
+                DKInsStoreAvatarImageForCandidates(img, urlsCopy, uidCopy);
+            }
+        });
+        if (usedHost) {
+            // 超时兜底回收 inFlight 标记，防止极端网络取消长期驻留
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                @synchronized (inFlight) { [inFlight removeObject:primary]; }
+            });
+            return;
+        }
+    }
+
+    NSURL *url = [NSURL URLWithString:primary];
     if (!url) {
-        @synchronized (inFlight) { [inFlight removeObject:urlCopy]; }
+        @synchronized (inFlight) { [inFlight removeObject:primary]; }
         return;
     }
     NSURLSessionDataTask *task = [NSURLSession.sharedSession dataTaskWithURL:url
                                                            completionHandler:^(NSData *data, __unused NSURLResponse *resp, NSError *err) {
-        @synchronized (inFlight) { [inFlight removeObject:urlCopy]; }
+        @synchronized (inFlight) { [inFlight removeObject:primary]; }
         if (err || data.length == 0) return;
         UIImage *raw = [UIImage imageWithData:data];
         UIImage *decoded = DKInsPrepareDecodedAvatarImage(raw);
         if (decoded) {
-            [DKInsAvatarImageCache() setObject:decoded forKey:urlCopy];
+            DKInsStoreAvatarImageForCandidates(decoded, urlsCopy, uidCopy);
         }
     }];
     [task resume];
+}
+
+void DKInsPrewarmAvatarURL(NSString *urlString) {
+    if (urlString.length == 0) return;
+    DKInsPrewarmAvatarURLs(@[ urlString ], nil);
 }
 
 static void DKInsApplyTextShadow(CALayer *layer, float opacity) {
@@ -124,7 +274,9 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
     UILabel *_captionDotsLabel;
 
     NSString *_awemeID;
+    NSString *_authorUID;
     NSString *_avatarURL;
+    NSArray<NSString *> *_avatarURLs;
     NSURLSessionDataTask *_avatarTask;
     NSString *_authorName;
     NSString *_musicTitle;
@@ -150,9 +302,9 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
         _showFollowButton = YES;
         _hdrExposure = 1.48;
 
-        // 1. 圆形头像
+        // 1. 圆形头像（禁用 CALayer 隐式 contents 交叉淡入，杜绝切视频时头像闪变）
         _avatarButton = [UIButton buttonWithType:UIButtonTypeCustom];
-        _avatarButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
+        _avatarButton.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.22];
         _avatarButton.layer.cornerRadius = kDKInsAvatarSize * 0.5;
         _avatarButton.layer.borderWidth = 0.85;
         _avatarButton.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.32].CGColor;
@@ -164,6 +316,11 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
         _avatarImageView.contentMode = UIViewContentModeScaleAspectFill;
         _avatarImageView.clipsToBounds = YES;
         _avatarImageView.userInteractionEnabled = NO;
+        _avatarImageView.layer.actions = @{
+            @"contents": [NSNull null],
+            @"opacity": [NSNull null],
+            @"hidden": [NSNull null],
+        };
         [_avatarButton addSubview:_avatarImageView];
 
         // 2. 作者名
@@ -320,21 +477,65 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
                 isSelfAuthor:(BOOL)isSelfAuthor
                   musicTitle:(NSString *)musicTitle
                  captionText:(NSString *)captionText {
+    NSArray<NSString *> *urls = avatarURL.length ? @[ avatarURL ] : nil;
+    [self configureWithAwemeID:awemeID
+                    authorName:authorName
+                   avatarImage:avatarImage
+                     avatarURL:avatarURL
+                    avatarURLs:urls
+                     authorUID:nil
+                  followStatus:followStatus
+                  isSelfAuthor:isSelfAuthor
+                    musicTitle:musicTitle
+                   captionText:captionText];
+}
+
+- (void)configureWithAwemeID:(NSString *)awemeID
+                  authorName:(NSString *)authorName
+                 avatarImage:(UIImage *)avatarImage
+                   avatarURL:(NSString *)avatarURL
+                  avatarURLs:(NSArray<NSString *> *)avatarURLs
+                   authorUID:(NSString *)authorUID
+                followStatus:(NSInteger)followStatus
+                isSelfAuthor:(BOOL)isSelfAuthor
+                  musicTitle:(NSString *)musicTitle
+                 captionText:(NSString *)captionText {
+    NSMutableArray<NSString *> *candidates = [NSMutableArray arrayWithCapacity:avatarURLs.count + 1];
+    if (avatarURL.length > 0) [candidates addObject:avatarURL];
+    for (NSString *u in avatarURLs) {
+        if ([u isKindOfClass:NSString.class] && u.length > 0 && ![candidates containsObject:u]) {
+            [candidates addObject:u];
+        }
+    }
+    NSString *primaryURL = candidates.firstObject ?: avatarURL;
+    UIImage *cachedHit = avatarImage ?: DKInsCachedAvatarImageForCandidates(candidates, authorUID);
+
     BOOL modelChanged = awemeID.length && ![awemeID isEqualToString:_awemeID];
-    if (modelChanged) {
-        _awemeID = [awemeID copy];
+    BOOL authorChanged = authorUID.length && _authorUID.length && ![authorUID isEqualToString:_authorUID];
+    if (modelChanged || authorChanged) {
+        if (awemeID.length) _awemeID = [awemeID copy];
+        _authorUID = [authorUID copy];
         [_avatarTask cancel];
         _avatarTask = nil;
+        DKInsCancelHostImageRequestOnView(_avatarImageView);
         _avatarURL = nil;
+        _avatarURLs = nil;
         _expanded = NO;
         _lastCaptionMeasuredSource = nil;
         _lastCaptionMeasuredWidth = 0.0;
         _hasCachedPreferredHeight = NO;
-        if (!avatarImage && !(avatarURL.length && [DKInsAvatarImageCache() objectForKey:avatarURL])) {
+        if (!cachedHit && !authorChanged && authorUID.length && [_authorUID isEqualToString:authorUID]) {
+            // 同作者切不同作品保持原头像零闪烁
+        } else if (!cachedHit) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            [_avatarImageView.layer removeAnimationForKey:@"contents"];
             _avatarImageView.image = nil;
+            [CATransaction commit];
         }
-    } else if (!_awemeID && awemeID.length) {
-        _awemeID = [awemeID copy];
+    } else {
+        if (!_awemeID && awemeID.length) _awemeID = [awemeID copy];
+        if (!_authorUID && authorUID.length) _authorUID = [authorUID copy];
     }
 
     // A partial same-item refresh must not blink the name or collapse the
@@ -367,39 +568,59 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
 
     [self updateFollowStatus:followStatus isSelfAuthor:isSelfAuthor];
 
-    if (avatarImage) {
+    if (cachedHit) {
         [_avatarTask cancel];
         _avatarTask = nil;
-        _avatarURL = [avatarURL copy];
-        if (avatarURL.length) DKInsStoreAvatarImage(avatarImage, avatarURL);
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        [_avatarImageView.layer removeAnimationForKey:@"contents"];
-        _avatarImageView.image = avatarImage;
-        [CATransaction commit];
-    } else if (avatarURL.length) {
-        UIImage *cached = [DKInsAvatarImageCache() objectForKey:avatarURL];
-        if (cached) {
-            _avatarURL = [avatarURL copy];
+        DKInsCancelHostImageRequestOnView(_avatarImageView);
+        _avatarURL = [primaryURL copy];
+        _avatarURLs = [candidates copy];
+        DKInsStoreAvatarImageForCandidates(cachedHit, candidates, authorUID);
+        if (_avatarImageView.image != cachedHit) {
             [CATransaction begin];
             [CATransaction setDisableActions:YES];
             [_avatarImageView.layer removeAnimationForKey:@"contents"];
-            _avatarImageView.image = cached;
+            _avatarImageView.image = cachedHit;
             [CATransaction commit];
-        } else if (![avatarURL isEqualToString:_avatarURL]) {
-            [_avatarTask cancel];
-            _avatarTask = nil;
-            _avatarURL = [avatarURL copy];
-            NSString *expectedAweme = _awemeID;
-            NSString *urlCopy = [avatarURL copy];
+        }
+    } else if (candidates.count > 0 && (![primaryURL isEqualToString:_avatarURL] || !_avatarImageView.image)) {
+        [_avatarTask cancel];
+        _avatarTask = nil;
+        DKInsCancelHostImageRequestOnView(_avatarImageView);
+        _avatarURL = [primaryURL copy];
+        _avatarURLs = [candidates copy];
+        NSString *expectedAweme = [_awemeID copy];
+        NSString *expectedUID = [_authorUID copy];
+        NSArray<NSString *> *urlsCopy = [candidates copy];
+        __weak typeof(self) weakSelf = self;
+
+        // 优先走抖音原生 BDWebImage（同步命中内存/磁盘缓存并原生解码 .avis/.awebp/.webp，零延迟无闪烁）
+        BOOL handledByHost = DKInsLoadAvatarViaHostWebImage(_avatarImageView, urlsCopy, ^(UIImage *img) {
+            if (!img) return;
+            DKInsStoreAvatarImageForCandidates(img, urlsCopy, expectedUID);
+            DKInstagramAuthorView *strongSelf = weakSelf;
+            if (!strongSelf) return;
+            if ((expectedAweme.length && ![strongSelf->_awemeID isEqualToString:expectedAweme])
+                || (expectedUID.length && strongSelf->_authorUID.length && ![strongSelf->_authorUID isEqualToString:expectedUID])) {
+                return;
+            }
+            if (strongSelf->_avatarImageView.image != img) {
+                [CATransaction begin];
+                [CATransaction setDisableActions:YES];
+                [strongSelf->_avatarImageView.layer removeAnimationForKey:@"contents"];
+                strongSelf->_avatarImageView.image = img;
+                [CATransaction commit];
+            }
+        });
+
+        if (!handledByHost && primaryURL.length > 0) {
+            NSString *urlCopy = [primaryURL copy];
             NSURL *url = [NSURL URLWithString:urlCopy];
             if (url) {
-                __weak typeof(self) weakSelf = self;
                 _avatarTask = [NSURLSession.sharedSession dataTaskWithURL:url completionHandler:^(NSData *data, __unused NSURLResponse *resp, NSError *err) {
                     if (err || data.length == 0) return;
                     UIImage *decoded = DKInsPrepareDecodedAvatarImage([UIImage imageWithData:data]);
                     if (!decoded) return;
-                    [DKInsAvatarImageCache() setObject:decoded forKey:urlCopy];
+                    DKInsStoreAvatarImageForCandidates(decoded, urlsCopy, expectedUID);
                     dispatch_async(dispatch_get_main_queue(), ^{
                         DKInstagramAuthorView *strongSelf = weakSelf;
                         if (!strongSelf || (expectedAweme.length && ![strongSelf->_awemeID isEqualToString:expectedAweme])
@@ -424,6 +645,7 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
 
 - (void)dealloc {
     [_avatarTask cancel];
+    DKInsCancelHostImageRequestOnView(_avatarImageView);
 }
 
 - (BOOL)hasAvatarImage {
@@ -432,7 +654,9 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
 
 - (void)updateAvatarImage:(UIImage *)avatarImage {
     if (avatarImage && _avatarImageView.image != avatarImage) {
-        if (_avatarURL.length) DKInsStoreAvatarImage(avatarImage, _avatarURL);
+        DKInsStoreAvatarImageForCandidates(avatarImage,
+                                           _avatarURLs ?: (_avatarURL.length ? @[ _avatarURL ] : nil),
+                                           _authorUID);
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         [_avatarImageView.layer removeAnimationForKey:@"contents"];

@@ -1272,6 +1272,8 @@ static void DKInsPopulateAuthorView(AWEPlayInteractionViewController *vc, DKInst
                     authorName:snap.authorName
                    avatarImage:snap.liveAvatarImage
                      avatarURL:snap.avatarURL
+                    avatarURLs:snap.avatarURLs
+                     authorUID:snap.authorUID
                   followStatus:snap.followStatus
                   isSelfAuthor:snap.isSelfAuthor
                     musicTitle:nil
@@ -1502,15 +1504,17 @@ static void DKInsPreMaskStacksBeforeHostUpdate(AWEPlayInteractionViewController 
 
 - (void)setModel:(id)model {
     objc_setAssociatedObject(self, &kDKInsHostTempHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    DKInsBindPendingInteractionModel(self, model);
     if (model) {
-        NSString *avatarURL = DKInsExtractModelAvatarURL(model);
-        if (avatarURL.length) DKInsPrewarmAvatarURL(avatarURL);
+        DKInsBindPendingInteractionModel(self, model);
+        NSArray<NSString *> *avatarURLs = DKInsExtractModelAvatarURLs(model);
+        if (avatarURLs.count) DKInsPrewarmAvatarURLs(avatarURLs, DKInsExtractModelAuthorUID(model));
     }
     DKInsPreMaskStacksBeforeHostUpdate(self);
     %orig;
-    DKInsBindPendingInteractionModel(self, nil);
-    DKInsSyncAuthorOverlay(self, YES);
+    if (model) {
+        DKInsBindPendingInteractionModel(self, nil);
+        DKInsSyncAuthorOverlay(self, YES);
+    }
 }
 
 - (void)willDisplay {
@@ -1688,11 +1692,19 @@ static AWEPlayInteractionViewController *DKInsFindInteractionVCFromOwner(id owne
     return nil;
 }
 
+static void DKInsClearProfilePicBoundUIDInRoot(UIView *root) {
+    if (!root) return;
+    Class picCls = NSClassFromString(@"AWEPlayInteractionUserProfilePictureView");
+    if (!picCls) return;
+    UIView *picView = DKInsFindViewOfClass(root, picCls, 10);
+    if (picView) DKInsRecordProfilePictureViewUserID(picView, nil);
+}
+
 static void DKInsOffscreenPrebindCellModel(id owner, id model) {
     if (!NSThread.isMainThread || !DKInstagramAuthorOverlayActive()) return;
     if (model) {
-        NSString *avatarURL = DKInsExtractModelAvatarURL(model);
-        if (avatarURL.length) DKInsPrewarmAvatarURL(avatarURL);
+        NSArray<NSString *> *avatarURLs = DKInsExtractModelAvatarURLs(model);
+        if (avatarURLs.count) DKInsPrewarmAvatarURLs(avatarURLs, DKInsExtractModelAuthorUID(model));
     }
     AWEPlayInteractionViewController *ic = DKInsFindInteractionVCFromOwner(owner);
     if (!ic) return;
@@ -1707,8 +1719,14 @@ static void DKInsOffscreenPrebindCellModel(id owner, id model) {
     }
 }
 
+static char kDKInsLastPrewarmedRowKey;
+
 static void DKInsPrewarmUpcomingFeedAvatars(UIViewController *feedTableVC, NSInteger anchorIndex) {
     if (!feedTableVC || !DKInstagramAuthorOverlayActive()) return;
+    NSNumber *lastRow = objc_getAssociatedObject(feedTableVC, &kDKInsLastPrewarmedRowKey);
+    if (lastRow && lastRow.integerValue == anchorIndex) return;
+    objc_setAssociatedObject(feedTableVC, &kDKInsLastPrewarmedRowKey, @(anchorIndex), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
     SEL dcSel = @selector(dataController);
     if (![feedTableVC respondsToSelector:dcSel]) return;
     id dc = ((id (*)(id, SEL))objc_msgSend)(feedTableVC, dcSel);
@@ -1726,11 +1744,12 @@ static void DKInsPrewarmUpcomingFeedAvatars(UIViewController *feedTableVC, NSInt
         }
     }
     if (!list.count) return;
-    NSInteger start = MAX(0, anchorIndex - 1);
-    NSInteger end = MIN((NSInteger)list.count - 1, anchorIndex + 8);
+    NSInteger start = MAX(0, anchorIndex - 2);
+    NSInteger end = MIN((NSInteger)list.count - 1, anchorIndex + 10);
     for (NSInteger idx = start; idx <= end; idx++) {
-        NSString *url = DKInsExtractModelAvatarURL(list[(NSUInteger)idx]);
-        if (url.length) DKInsPrewarmAvatarURL(url);
+        id item = list[(NSUInteger)idx];
+        NSArray<NSString *> *urls = DKInsExtractModelAvatarURLs(item);
+        if (urls.count) DKInsPrewarmAvatarURLs(urls, DKInsExtractModelAuthorUID(item));
     }
 }
 
@@ -1805,7 +1824,10 @@ static void DKInsSyncAvatarFromProfilePictureView(UIView *picView, id user) {
 %hook AWEFeedViewCell
 - (void)prepareForReuse {
     AWEPlayInteractionViewController *ic = DKInsFindInteractionVCFromOwner(self);
-    if (ic) DKInsBindPendingInteractionModel(ic, nil);
+    if (ic) {
+        DKInsBindPendingInteractionModel(ic, nil);
+        if (ic.isViewLoaded) DKInsClearProfilePicBoundUIDInRoot(ic.view);
+    }
     %orig;
 }
 %end

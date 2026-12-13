@@ -514,19 +514,22 @@ static inline double DKFeedSpringStep(double shown, double target, double *veloc
                                       DKFeedResolveSpringConfig(0, 0, 1000.0, siriai));
 }
 
-// TikTok 跟手保留快速连续换向，松手后采用近临界丝滑阻尼优雅落位，避免过度 Q 弹往复。
+// TikTok 跟手保持高频低滞后丝滑响应（快速连续上下滑零黏滞、零顿挫），松手后采用柔韧液态缓冲优雅落位。
 static inline DKFeedSpringConfig DKTikTokResolveSpringConfig(int following, int cancelReturn,
                                                              double releaseSpeed) {
     DKFeedSpringConfig cfg = DKFeedResolveSpringConfig(following, cancelReturn, releaseSpeed, 0);
     double speed = isfinite(releaseSpeed) ? fabs(releaseSpeed) : 0.0;
     double energy = DKSiriaiSmoothstep(150.0, 950.0, speed);
     if (following) {
-        cfg.omega0 += 1.0 - 0.35 * energy;
-    } else if (cancelReturn) {
-        cfg.omega0 += 0.8;
+        // 快速上下连滑时保持充沛跟手刚度（23.2 -> 24.8 rad/s），消除高速拖拽下omega骤降带来的沉重迟滞感
+        cfg.omega0 = 23.2 + 1.6 * energy;
         cfg.zeta = 0.93;
+    } else if (cancelReturn) {
+        cfg.omega0 += 1.0;
+        cfg.zeta = 0.90;
     } else {
-        cfg.zeta = fmax(0.89, fmin(0.96, cfg.zeta + 0.07 - 0.020 * energy));
+        cfg.omega0 = 11.2 + 4.0 * energy;
+        cfg.zeta = fmax(0.83, fmin(0.89, 0.89 - 0.055 * energy));
     }
     return cfg;
 }

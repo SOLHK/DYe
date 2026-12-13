@@ -12,6 +12,7 @@
 #import "DKVideoFullscreen.h"
 #import "DKVideoFeedTable.h"
 #import "DKChatGlassStore.h"
+#import "DKInstagramRuntimeBridge.h"
 #import "DKViewAdjust.h"
 #import "DKUtils.h"
 #import "DKKeys.h"
@@ -327,19 +328,51 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
     UIView *host = middle.superview;
     if (glass.superview != host || [host.subviews indexOfObjectIdenticalTo:glass] + 1 != [host.subviews indexOfObjectIdenticalTo:middle])
         [host insertSubview:glass belowSubview:middle];
-    glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    if (!glass.effect) {
+
+    static char kSearchInputStyleSigKey;
+    static NSHashTable<UIWindowScene *> *sObservedScenes;
+    if (@available(iOS 17.0, *)) {
+        UIWindowScene *scene = bar.window.windowScene;
+        if (scene) {
+            if (!sObservedScenes) sObservedScenes = [NSHashTable weakObjectsHashTable];
+            if (![sObservedScenes containsObject:scene]) {
+                [sObservedScenes addObject:scene];
+                [scene registerForTraitChanges:@[ UITraitUserInterfaceStyle.class ]
+                                   withHandler:^(__unused UIWindowScene *changed, __unused UITraitCollection *prev) {
+                    for (AWECommentInputBackgroundView *b in gDetailInputs.allObjects) {
+                        if (b.window) DKApplyDetailBarTransparency(b);
+                    }
+                }];
+            }
+        }
+    }
+
+    BOOL dark = (DKInsPageInterfaceStyle(bar) == UIUserInterfaceStyleDark);
+    UIUserInterfaceStyle targetStyle = dark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
+    if (glass.overrideUserInterfaceStyle != targetStyle) {
+        glass.overrideUserInterfaceStyle = targetStyle;
+    }
+    NSInteger wantSig = (mode * 4) | (dark ? 1 : 0);
+    NSNumber *appliedSig = objc_getAssociatedObject(glass, &kSearchInputStyleSigKey);
+    if (!glass.effect || !appliedSig || appliedSig.integerValue != wantSig) {
+        objc_setAssociatedObject(glass, &kSearchInputStyleSigKey, @(wantSig), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         UIVisualEffect *effect = nil;
         if (@available(iOS 26.0, *)) {
             if (mode == 1) {
                 glass.cornerConfiguration = [UICornerConfiguration configurationWithUniformRadius:
                     [UICornerRadius fixedRadius:radius]];
                 UIGlassEffect *liquid = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
-                liquid.interactive = NO;
+                // 暗色模式下必须施加暗色玻璃染色，避免在高亮视频帧上泛白；浅色模式保持 nil（无底色通透液态玻璃）
+                liquid.tintColor = dark ? DKGlassTintForStyle(UIUserInterfaceStyleDark) : nil;
+                liquid.interactive = YES;
                 effect = liquid;
             }
         }
-        if (!effect) effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark];
+        if (!effect) {
+            effect = [UIBlurEffect effectWithStyle:dark
+                ? UIBlurEffectStyleSystemThinMaterialDark
+                : UIBlurEffectStyleSystemThinMaterialLight];
+        }
         [UIView performWithoutAnimation:^{ [glass applyEffect:effect]; }];
     }
 }

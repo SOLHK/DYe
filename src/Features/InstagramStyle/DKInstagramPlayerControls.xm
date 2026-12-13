@@ -891,6 +891,8 @@ void DKInstagramPlayerControlsRefresh(void) {
         DKInsApplyNativePauseIconHold(icon, holdNativePause);
     }
     for (UIViewController *vc in gDKMountedInteractionVCs.allObjects) {
+        DKInstagramPlayerControlsView *overlay = objc_getAssociatedObject(vc, &kDKInsControlsViewKey);
+        if (overlay) [overlay refreshAppearance];
         if (!DKInsShouldShowControlsOverlay()) {
             DKInsEnsureControlsOverlay(vc);
         } else if (vc.isViewLoaded && vc.view.window) {

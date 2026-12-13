@@ -6,6 +6,7 @@
 //
 
 #import "DKInstagramMoreSheetView.h"
+#import "DKInstagramRuntimeBridge.h"
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
 
@@ -254,6 +255,7 @@ static __weak DKInstagramMoreSheetView *gActiveMoreSheet = nil;
                                                                         audioSubtitle:audioSubtitle
                                                                            coverImage:coverImage
                                                                              coverURL:coverURL];
+    sheet.overrideUserInterfaceStyle = DKInsPageInterfaceStyle(window);
     if (configure) configure(sheet);
     gActiveMoreSheet = sheet;
     [window addSubview:sheet];
@@ -608,41 +610,58 @@ static __weak DKInstagramMoreSheetView *gActiveMoreSheet = nil;
 }
 
 - (void)presentAnimated:(BOOL)animated {
-    CGFloat offY = _sheetHeight + 60.0;
+    [self layoutSheetFrames];
+    CGFloat offY = MAX(180.0, _sheetHeight * 0.42);
     if (!animated || UIAccessibilityIsReduceMotionEnabled()) {
         _backdropView.alpha = 1.0;
         _sheetContainer.transform = CGAffineTransformIdentity;
         return;
     }
     _backdropView.alpha = 0.0;
-    _sheetContainer.transform = CGAffineTransformMakeTranslation(0.0, offY);
+    _sheetContainer.transform = CGAffineTransformScale(CGAffineTransformMakeTranslation(0.0, offY), 0.935, 0.915);
     [UIView animateWithDuration:0.34
                           delay:0.0
-         usingSpringWithDamping:0.92
-          initialSpringVelocity:0.15
+         usingSpringWithDamping:0.76
+          initialSpringVelocity:0.35
                         options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
                      animations:^{
         self->_backdropView.alpha = 1.0;
         self->_sheetContainer.transform = CGAffineTransformIdentity;
     } completion:nil];
+
+    for (NSInteger idx = 0; idx < 3; idx++) {
+        UIView *card = [_sheetContainer viewWithTag:(301 + idx)];
+        if (!card) continue;
+        card.alpha = 0.0;
+        card.transform = CGAffineTransformScale(CGAffineTransformMakeTranslation(0.0, 16.0), 0.94, 0.94);
+        [UIView animateWithDuration:0.32
+                              delay:0.022 * (double)idx
+             usingSpringWithDamping:0.78
+              initialSpringVelocity:0.2
+                            options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
+                         animations:^{
+            card.alpha = 1.0;
+            card.transform = CGAffineTransformIdentity;
+        } completion:nil];
+    }
 }
 
 - (void)dismissAnimated:(BOOL)animated completion:(void (^)(void))completion {
     if (_dismissing) return;
     _dismissing = YES;
     if (gActiveMoreSheet == self) gActiveMoreSheet = nil;
-    CGFloat offY = _sheetHeight + 60.0;
+    CGFloat offY = _sheetHeight + 48.0;
     if (!animated || UIAccessibilityIsReduceMotionEnabled()) {
         [self removeFromSuperview];
         if (completion) completion();
         return;
     }
-    [UIView animateWithDuration:0.24
+    [UIView animateWithDuration:0.20
                           delay:0.0
-                        options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState
+                        options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState
                      animations:^{
         self->_backdropView.alpha = 0.0;
-        self->_sheetContainer.transform = CGAffineTransformMakeTranslation(0.0, offY);
+        self->_sheetContainer.transform = CGAffineTransformScale(CGAffineTransformMakeTranslation(0.0, offY), 0.94, 0.92);
     } completion:^(__unused BOOL finished) {
         [self removeFromSuperview];
         if (completion) completion();

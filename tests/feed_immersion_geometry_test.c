@@ -52,7 +52,7 @@ int main(void) {
     expect(DKInteractionStretch(40, 40, pull) > 1.05, "press stretches along the drag");
     expect(close_to(DKInteractionStretch(40, 40, 0), 1), "release has no residual stretch");
     expect(close_to(DKInteractionTabSwitchOffsetX(1, 1, 440), 0), "same tab produces zero glide");
-    expect(DKInteractionTabSwitchOffsetX(1, 2, 440) > 10 && DKInteractionTabSwitchOffsetX(1, 2, 440) <= 20,
+    expect(DKInteractionTabSwitchOffsetX(1, 2, 440) > 25 && DKInteractionTabSwitchOffsetX(1, 2, 440) <= 46,
            "tab switch right glides from right within bounded range");
     expect(close_to(DKInteractionTabSwitchOffsetX(1, 4, 440), -DKInteractionTabSwitchOffsetX(4, 1, 440)),
            "tab switch left/right glide is strictly antisymmetric");

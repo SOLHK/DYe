@@ -358,18 +358,19 @@ static char kDKInsOwnedGlassEffectSigKey;
             return;
         }
 
+        BOOL clearPlatter = _noBackdrop || _lightAppearance;
         UIGlassEffect *glass = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
-        if (_noBackdrop) {
+        if (clearPlatter) {
             glass.tintColor = nil;
         } else {
-            glass.tintColor = _lightAppearance
-                ? [UIColor colorWithWhite:1.0 alpha:0.24]
-                : [UIColor colorWithRed:10.0 / 255.0 green:10.0 / 255.0 blue:14.0 / 255.0 alpha:0.24];
+            glass.tintColor = [UIColor colorWithRed:10.0 / 255.0 green:10.0 / 255.0 blue:14.0 / 255.0 alpha:0.24];
         }
         glass.interactive = [current isKindOfClass:UIGlassEffect.class] ? ((UIGlassEffect *)current).interactive : YES;
         objc_setAssociatedObject(glass, &kDKInsOwnedGlassEffectSigKey, @(sig), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         @try {
-            UIUserInterfaceStyle platterStyle = _lightAppearance ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+            // 无底色模式下强制使用 Light platter 外观，消除 iOS 26+ _UITabBarItemPlatterView / _UITabSelectionView
+            // 在 Dark override 下自带的灰黑底色与深黑选中胶囊，同时 AlwaysOriginal 图标颜色由 _lightAppearance 独立驱动！
+            UIUserInterfaceStyle platterStyle = clearPlatter ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
             if (_nativePlatter.overrideUserInterfaceStyle != platterStyle) {
                 _nativePlatter.overrideUserInterfaceStyle = platterStyle;
             }
@@ -484,7 +485,8 @@ static char kDKInsOwnedGlassEffectSigKey;
 // 构建独立透明底液态玻璃转场副本：绝不截取 window（防止把二级主页灰白底截成实心灰条），也不改动实时 _nativeTabBar 层级。
 - (UIImageView *)makeLiveTransitionReplicaView {
     if (CGRectIsEmpty(self.bounds)) return nil;
-    UIUserInterfaceStyle targetStyle = _lightAppearance ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+    BOOL clearPlatter = _noBackdrop || _lightAppearance;
+    UIUserInterfaceStyle targetStyle = clearPlatter ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
     UIImageView *replica = [[UIImageView alloc] initWithFrame:self.bounds];
     replica.userInteractionEnabled = NO;
     replica.backgroundColor = UIColor.clearColor;
@@ -519,12 +521,10 @@ static char kDKInsOwnedGlassEffectSigKey;
     if (@available(iOS 26.0, *)) {
         if (_usesLiquidGlass) {
             UIGlassEffect *glass = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
-            if (_noBackdrop) {
+            if (clearPlatter) {
                 glass.tintColor = nil;
             } else {
-                glass.tintColor = _lightAppearance
-                    ? [UIColor colorWithWhite:1.0 alpha:0.24]
-                    : [UIColor colorWithRed:10.0 / 255.0 green:10.0 / 255.0 blue:14.0 / 255.0 alpha:0.24];
+                glass.tintColor = [UIColor colorWithRed:10.0 / 255.0 green:10.0 / 255.0 blue:14.0 / 255.0 alpha:0.24];
             }
             glass.interactive = NO;
             UIVisualEffectView *glassCap = [[UIVisualEffectView alloc] initWithEffect:glass];
@@ -543,7 +543,7 @@ static char kDKInsOwnedGlassEffectSigKey;
         }
     }
     if (!capsuleHost) {
-        UIBlurEffectStyle blurStyle = _lightAppearance
+        UIBlurEffectStyle blurStyle = clearPlatter
             ? UIBlurEffectStyleSystemUltraThinMaterialLight
             : UIBlurEffectStyleSystemUltraThinMaterialDark;
         UIVisualEffectView *blurCap = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:blurStyle]];
@@ -563,12 +563,14 @@ static char kDKInsOwnedGlassEffectSigKey;
     pillView.layer.cornerCurve = kCACornerCurveCircular;
     pillView.layer.cornerRadius = pill.size.height * 0.5;
     pillView.backgroundColor = _lightAppearance
-        ? [UIColor colorWithWhite:0.0 alpha:0.08]
-        : [UIColor colorWithRed:14.0 / 255.0 green:15.0 / 255.0 blue:19.0 / 255.0 alpha:(_noBackdrop ? 0.24 : 0.30)];
+        ? [UIColor colorWithWhite:0.0 alpha:0.07]
+        : (clearPlatter
+            ? [UIColor colorWithWhite:1.0 alpha:0.14]
+            : [UIColor colorWithRed:14.0 / 255.0 green:15.0 / 255.0 blue:19.0 / 255.0 alpha:0.30]);
     pillView.layer.borderWidth = 0.5;
     pillView.layer.borderColor = (_lightAppearance
         ? [UIColor colorWithWhite:0.0 alpha:0.04]
-        : [UIColor colorWithWhite:1.0 alpha:0.06]).CGColor;
+        : [UIColor colorWithWhite:1.0 alpha:(clearPlatter ? 0.14 : 0.06)]).CGColor;
     [capsuleHost addSubview:pillView];
 
     [self refreshButtonImages];
@@ -642,17 +644,18 @@ static char kDKInsOwnedGlassEffectSigKey;
         }
         if (CGRectIsEmpty(cap)) return;
 
+        BOOL clearPlatter = self->_noBackdrop || self->_lightAppearance;
         CGFloat radius = cap.size.height * 0.5;
         UIBezierPath *capPath = [UIBezierPath bezierPathWithRoundedRect:cap cornerRadius:radius];
-        UIColor *capFill = self->_lightAppearance
-            ? [UIColor colorWithWhite:1.0 alpha:(self->_noBackdrop ? 0.34 : 0.62)]
-            : [UIColor colorWithRed:34.0 / 255.0 green:36.0 / 255.0 blue:42.0 / 255.0 alpha:(self->_noBackdrop ? 0.36 : 0.56)];
+        UIColor *capFill = clearPlatter
+            ? [UIColor colorWithWhite:1.0 alpha:0.18]
+            : [UIColor colorWithRed:34.0 / 255.0 green:36.0 / 255.0 blue:42.0 / 255.0 alpha:0.56];
         [capFill setFill];
         [capPath fill];
 
         UIColor *rimStroke = self->_lightAppearance
             ? [UIColor colorWithWhite:0.0 alpha:0.08]
-            : [UIColor colorWithWhite:1.0 alpha:0.16];
+            : [UIColor colorWithWhite:1.0 alpha:0.18];
         [rimStroke setStroke];
         capPath.lineWidth = 0.75;
         [capPath stroke];
@@ -661,8 +664,10 @@ static char kDKInsOwnedGlassEffectSigKey;
         CGRect pill = CGRectOffset(pillLocal, CGRectGetMinX(cap), CGRectGetMinY(cap));
         UIBezierPath *pillPath = [UIBezierPath bezierPathWithRoundedRect:pill cornerRadius:pill.size.height * 0.5];
         UIColor *pillFill = self->_lightAppearance
-            ? [UIColor colorWithWhite:0.0 alpha:0.08]
-            : [UIColor colorWithRed:14.0 / 255.0 green:15.0 / 255.0 blue:19.0 / 255.0 alpha:(self->_noBackdrop ? 0.28 : 0.36)];
+            ? [UIColor colorWithWhite:0.0 alpha:0.07]
+            : (clearPlatter
+                ? [UIColor colorWithWhite:1.0 alpha:0.14]
+                : [UIColor colorWithRed:14.0 / 255.0 green:15.0 / 255.0 blue:19.0 / 255.0 alpha:0.36]);
         [pillFill setFill];
         [pillPath fill];
 
@@ -716,18 +721,18 @@ static char kDKInsOwnedGlassEffectSigKey;
 - (void)applyFallbackGlassMaterial {
     BOOL light = _lightAppearance;
     BOOL noBackdrop = _noBackdrop;
+    BOOL clearPlatter = noBackdrop || light;
+    UIUserInterfaceStyle platterStyle = clearPlatter ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
     if (@available(iOS 26.0, *)) {
         if (_usesLiquidGlass) {
             UIGlassEffect *glass = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
-            if (noBackdrop) {
+            if (clearPlatter) {
                 glass.tintColor = nil;
             } else {
-                glass.tintColor = light
-                    ? [UIColor colorWithWhite:1.0 alpha:0.24]
-                    : [UIColor colorWithRed:10.0 / 255.0 green:10.0 / 255.0 blue:14.0 / 255.0 alpha:0.24];
+                glass.tintColor = [UIColor colorWithRed:10.0 / 255.0 green:10.0 / 255.0 blue:14.0 / 255.0 alpha:0.24];
             }
             glass.interactive = YES;
-            _glassView.overrideUserInterfaceStyle = light ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+            _glassView.overrideUserInterfaceStyle = platterStyle;
             _glassView.effect = glass;
             _capsuleContainer.layer.borderWidth = 0.0;
             _capsuleContainer.layer.borderColor = nil;
@@ -736,31 +741,25 @@ static char kDKInsOwnedGlassEffectSigKey;
         }
     }
     if (!_usesLiquidGlass) {
-        if (noBackdrop) {
-            UIBlurEffectStyle style = light ? UIBlurEffectStyleSystemUltraThinMaterialLight : UIBlurEffectStyleSystemUltraThinMaterialDark;
-            _glassView.effect = [UIBlurEffect effectWithStyle:style];
-            _glassView.overrideUserInterfaceStyle = light ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+        if (clearPlatter) {
+            _glassView.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialLight];
+            _glassView.overrideUserInterfaceStyle = UIUserInterfaceStyleLight;
             _fallbackTintOverlay.hidden = YES;
             _capsuleContainer.layer.borderWidth = 0.5;
             _capsuleContainer.layer.borderColor = light
                 ? [UIColor colorWithWhite:0.0 alpha:0.08].CGColor
-                : [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
+                : [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
             _topSheenLayer.hidden = YES;
         } else {
-            UIBlurEffectStyle style = light ? UIBlurEffectStyleSystemThinMaterialLight : UIBlurEffectStyleSystemThinMaterialDark;
-            _glassView.effect = [UIBlurEffect effectWithStyle:style];
-            _glassView.overrideUserInterfaceStyle = light ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+            _glassView.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark];
+            _glassView.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
             _fallbackTintOverlay.hidden = NO;
-            _fallbackTintOverlay.backgroundColor = light
-                ? [UIColor colorWithWhite:1.0 alpha:0.24]
-                : [UIColor colorWithRed:12.0 / 255.0 green:12.0 / 255.0 blue:16.0 / 255.0 alpha:0.22];
+            _fallbackTintOverlay.backgroundColor = [UIColor colorWithRed:12.0 / 255.0 green:12.0 / 255.0 blue:16.0 / 255.0 alpha:0.22];
             _capsuleContainer.layer.borderWidth = 0.75;
-            _capsuleContainer.layer.borderColor = light
-                ? [UIColor colorWithWhite:0.0 alpha:0.10].CGColor
-                : [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
+            _capsuleContainer.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
             _topSheenLayer.hidden = NO;
             _topSheenLayer.colors = @[
-                (id)[UIColor colorWithWhite:1.0 alpha:(light ? 0.30 : 0.16)].CGColor,
+                (id)[UIColor colorWithWhite:1.0 alpha:0.16].CGColor,
                 (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
             ];
         }
@@ -770,17 +769,20 @@ static char kDKInsOwnedGlassEffectSigKey;
 - (void)applyGlassMaterialAnimated:(BOOL)animated {
     BOOL light = _lightAppearance;
     BOOL noBackdrop = _noBackdrop;
-    UIUserInterfaceStyle targetStyle = light ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+    BOOL clearPlatter = noBackdrop || light;
+    UIUserInterfaceStyle targetStyle = clearPlatter ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
     if (self.overrideUserInterfaceStyle != targetStyle) {
         self.overrideUserInterfaceStyle = targetStyle;
     }
     void (^changes)(void) = ^{
         self->_selectionPill.backgroundColor = light
-            ? [UIColor colorWithWhite:0.0 alpha:0.08]
-            : [UIColor colorWithRed:14.0 / 255.0 green:15.0 / 255.0 blue:19.0 / 255.0 alpha:(noBackdrop ? 0.18 : 0.22)];
+            ? [UIColor colorWithWhite:0.0 alpha:0.07]
+            : (clearPlatter
+                ? [UIColor colorWithWhite:1.0 alpha:0.14]
+                : [UIColor colorWithRed:14.0 / 255.0 green:15.0 / 255.0 blue:19.0 / 255.0 alpha:0.22]);
         self->_selectionPill.layer.borderColor = light
             ? [UIColor colorWithWhite:0.0 alpha:0.04].CGColor
-            : [UIColor colorWithWhite:1.0 alpha:0.05].CGColor;
+            : [UIColor colorWithWhite:1.0 alpha:(clearPlatter ? 0.14 : 0.05)].CGColor;
 
         self->_siriaiLineLayer.backgroundColor = light
             ? [UIColor colorWithWhite:0.14 alpha:0.46].CGColor
@@ -1600,18 +1602,29 @@ static char kDKInsOwnedGlassEffectSigKey;
             if ([sub isKindOfClass:UIImageView.class]) { glyph = sub; break; }
         }
         UIView *target = glyph ?: btn;
-        CASpringAnimation *spring = [CASpringAnimation animationWithKeyPath:@"transform"];
-        spring.additive = YES;
-        spring.fromValue = [NSValue valueWithCATransform3D:CATransform3DMakeScale(0.88, 0.88, 1.0)];
-        spring.toValue = [NSValue valueWithCATransform3D:CATransform3DIdentity];
-        spring.mass = 1.0;
-        spring.stiffness = 23.0 * 23.0;
-        spring.damping = 2.0 * 23.0 * 0.78;
-        spring.duration = MIN(0.45, spring.settlingDuration);
+        [target.layer removeAnimationForKey:@"dye.interaction.dockHover"];
+        CATransform3D p0 = CATransform3DMakeScale(0.80, 0.80, 1.0);
+        p0.m42 = 1.0;
+        CATransform3D p1 = CATransform3DMakeScale(1.24, 1.24, 1.0);
+        p1.m42 = -3.4;
+        CATransform3D p2 = CATransform3DMakeScale(0.96, 0.96, 1.0);
+        p2.m42 = 0.4;
+        CAKeyframeAnimation *drop = [CAKeyframeAnimation animationWithKeyPath:@"transform"];
+        drop.additive = YES;
+        drop.values = @[
+            [NSValue valueWithCATransform3D:p0],
+            [NSValue valueWithCATransform3D:p1],
+            [NSValue valueWithCATransform3D:p2],
+            [NSValue valueWithCATransform3D:CATransform3DIdentity],
+        ];
+        drop.duration = 0.36;
+        CAMediaTimingFunction *soft = [CAMediaTimingFunction functionWithControlPoints:0.25f :0.85f :0.30f :1.0f];
+        CAMediaTimingFunction *decel = [CAMediaTimingFunction functionWithControlPoints:0.22f :1.0f :0.36f :1.0f];
+        drop.timingFunctions = @[ soft, soft, decel ];
         if (@available(iOS 15.0, *)) {
-            spring.preferredFrameRateRange = CAFrameRateRangeMake(80.0f, 120.0f, 120.0f);
+            drop.preferredFrameRateRange = CAFrameRateRangeMake(80.0f, 120.0f, 120.0f);
         }
-        [target.layer addAnimation:spring forKey:@"dk.insTabGlyphPulse"];
+        [target.layer addAnimation:drop forKey:@"dk.insTabGlyphPulse"];
     }
 }
 

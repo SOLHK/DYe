@@ -272,7 +272,8 @@ static UIImage *DKInsProfAddPersonIcon(void) {
                 UIGlassEffect *glass = [UIGlassEffect effectWithStyle:isClearLiquid
                     ? UIGlassEffectStyleClear : UIGlassEffectStyleRegular];
                 if (isClearLiquid) {
-                    glass.tintColor = [UIColor colorWithWhite:(dark ? 0.05 : 1.0) alpha:(dark ? 0.24 : 0.16)];
+                    // 浅色模式严格使用无底色透明液态玻璃（tintColor = nil），暗色模式使用标准暗色液态玻璃染色
+                    glass.tintColor = dark ? [UIColor colorWithWhite:0.0 alpha:0.30] : nil;
                 } else {
                     glass.tintColor = nil;
                 }
@@ -325,7 +326,7 @@ static UIImage *DKInsProfAddPersonIcon(void) {
     CGFloat left = CGRectGetMinX(frame), right = CGRectGetMaxX(frame);
     CGFloat top = CGRectGetMinY(frame), bottom = CGRectGetMaxY(frame);
     CGFloat radius = MIN(28.0, MIN(CGRectGetHeight(frame) * 0.5, CGRectGetWidth(frame) * 0.25));
-    BOOL dark = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+    BOOL dark = (DKInsPageInterfaceStyle(self) == UIUserInterfaceStyleDark);
     NSInteger styleMode = DKInsProfileInfoPopoverStyle();
     CAShapeLayer *shape = (CAShapeLayer *)self.layer;
 

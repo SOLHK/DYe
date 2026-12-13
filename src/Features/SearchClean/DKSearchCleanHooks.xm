@@ -250,7 +250,7 @@ static void DKSearchConfigureGlassView(DKGlassFlexView *glass, UIView *source, C
                 if (isLiquidClear) {
                     effect.tintColor = dark
                         ? [UIColor colorWithRed:18.0 / 255.0 green:20.0 / 255.0 blue:30.0 / 255.0 alpha:0.34]
-                        : [UIColor colorWithWhite:1.0 alpha:0.16];
+                        : nil;
                 } else {
                     effect.tintColor = nil;
                 }

@@ -8,6 +8,7 @@
 //
 
 #import "DKInstagramStyle.h"
+#import "DKInstagramPlayerControls.h"
 #import "DKInteractionAnimations.h"
 #import "DKInstagramDockView.h"
 #import "DKInstagramRuntimeBridge.h"
@@ -252,6 +253,7 @@ static void DKInsSchedulePageAppearanceRefresh(void) {
             DKInstagramHomeFeedRefreshAppearance();
             DKInstagramMessagesRefreshAppearance();
             DKInstagramProfileRefresh();
+            DKInstagramPlayerControlsRefresh();
             DKInstagramDockRefresh();
             [DKInsFindActiveTabBarController() setNeedsStatusBarAppearanceUpdate];
             [CATransaction commit];
@@ -311,11 +313,29 @@ static DKInsBottomTab DKInsDockResolvedTab(AWENormalModeTabBar *bar) {
 static void DKInsDockSyncAppearance(AWENormalModeTabBar *bar, BOOL animateSelection) {
     if (!bar || DKCommentFullPanelOnScreen()) return;
     DKInsBottomTab tab = DKInsDockResolvedTab(bar);
-    // 严格锁定图二原本的暗色通透液态玻璃与暗色选中胶囊：
-    // 无论进入/退出他人主页、消息页、我的页或任何其他页面，均保持统一暗色液态玻璃与纯白图标，绝不变色或重建闪烁。
-    BOOL noBackdrop = (DKInstagramDockBackdropMode() == DKInsDockBackdropAlwaysClear);
-    [gInsDockView setLightAppearance:NO animated:NO];
+    BOOL systemDark = (DKInsPageInterfaceStyle(bar) == UIUserInterfaceStyleDark);
+    DKInsDockBackdrop backdropMode = DKInstagramDockBackdropMode();
+    // 严格落实三档无底色配置：
+    //  - DKInsDockBackdropAlwaysClear：深浅色均无底色透明液态玻璃；
+    //  - DKInsDockBackdropFollowSystem（默认=2）：深色模式暗黑玻璃底，浅色模式无底色透明液态玻璃（修复图四/图五浅色模式底栏发黑）；
+    //  - DKInsDockBackdropDefault：保持轻微底色。
+    BOOL noBackdrop = (backdropMode == DKInsDockBackdropAlwaysClear)
+        || (backdropMode == DKInsDockBackdropFollowSystem && !systemDark);
+
+    // 图标墨色与玻璃底板彻底解耦：
+    //  - 浅色模式下的白底根页（消息页图四 / 首页瀑布流 / 我的主页）采用清晰深色图标墨色；
+    //  - Reels 视频流（图五）及全部深色模式页面保持纯白图标；
+    //  - 同栏位二级 push/pop 期间锁定当前图标墨色不翻转，杜绝转场闪烁。
+    UITabBarController *tbc = DKTabBarControllerForView(bar);
+    UIViewController *selVC = tbc.selectedViewController;
+    BOOL nested = ([selVC isKindOfClass:UINavigationController.class]
+                   && (((UINavigationController *)selVC).viewControllers.count > 1 || selVC.transitionCoordinator != nil));
+    BOOL wantLightIconInk = gInsDockView.lightAppearance;
+    if (!nested) {
+        wantLightIconInk = (!systemDark && tab != DKInsBottomTabReels && tab != DKInsBottomTabSearch);
+    }
     [gInsDockView setNoBackdrop:noBackdrop animated:NO];
+    [gInsDockView setLightAppearance:wantLightIconInk animated:NO];
     [gInsDockView setSelectedTab:tab animated:animateSelection];
 }
 
@@ -810,7 +830,7 @@ static void DKInsDockSyncBar(AWENormalModeTabBar *bar) {
         };
         gInsDockView.onSelectTab = ^(DKInsBottomTab tab) {
             DKInsBottomTab priorTab = DKInsCurrentActiveBottomTab();
-            if (tab != DKInsBottomTabSearch && tab != priorTab) {
+            if (tab != priorTab) {
                 DKInteractionNotifyBottomTabSwitch((NSInteger)priorTab, (NSInteger)tab);
             }
             if (tab != DKInsBottomTabReels && tab != DKInsBottomTabHome && gInsDockCompact) {
