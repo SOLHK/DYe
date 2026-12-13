@@ -133,7 +133,7 @@ static __weak UIView *gDetailEditContainer;
 }
 
 - (void)applyCardStyleDark:(BOOL)dark useLiquidGlass:(BOOL)useLiquidGlass clearGlass:(BOOL)clearGlass {
-    if (_configured && _lastDark == dark && _lastLiquid == useLiquidGlass && _lastClear == clearGlass) return;
+    if (_configured && _effectView.effect && _lastDark == dark && _lastLiquid == useLiquidGlass && _lastClear == clearGlass) return;
     _configured = YES;
     _lastDark = dark;
     _lastLiquid = useLiquidGlass;
@@ -1301,7 +1301,12 @@ static void DKRestoreFloatingEditCardAppearance(UIView *container) {
     }
     objc_setAssociatedObject(container, &kEditCardTrackedViewsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     DKSyncFloatingEditEmoticonBarsForContainer(container, NO);
-    if (gDetailEditContainer == container) gDetailEditContainer = nil;
+    if (gDetailEditContainer == container) {
+        gDetailEditContainer = nil;
+        // The editing card just restored its cached native field background.
+        // Reconcile the stationary capsule in this layout transaction.
+        [container.superview setNeedsLayout];
+    }
 }
 
 static char kNonFloatFieldTrackedViewsKey;
@@ -2097,6 +2102,86 @@ static void DKCommentNoteFloatingEditEmoticonBar(UIView *bar) {
     DKRestoreFloatingEditEmoticonBar(bar);
 }
 
+// The keyboard accessory can live in UITextEffectsWindow, outside the
+// composer. Keep its frame, hit targets and the editor's card size intact.
+@interface DKCommentEmojiPan : UIPanGestureRecognizer <UIGestureRecognizerDelegate>
+@property (nonatomic) CGFloat startX;
+@property (nonatomic) CGFloat limitX;
+@end
+
+@implementation DKCommentEmojiPan
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)recognizer {
+    CGPoint velocity = [self velocityInView:self.view.window];
+    return fabs(velocity.x) > fabs(velocity.y) * 1.25;
+}
+
+- (void)slide {
+    UIView *bar = self.view;
+    CGRect bounds = bar.bounds;
+    if (self.state == UIGestureRecognizerStateBegan) {
+        _startX = bounds.origin.x;
+        _limitX = 0;
+        for (UIView *item in bar.subviews) {
+            if (!item.hidden) _limitX = MAX(_limitX, CGRectGetMaxX(item.frame) - bounds.size.width);
+        }
+    }
+    if (self.state == UIGestureRecognizerStateChanged || self.state == UIGestureRecognizerStateBegan) {
+        CGFloat x = _startX - [self translationInView:bar.window].x;
+        CGFloat edge = MIN(_limitX, MAX(0, x));
+        CGFloat extra = x - edge;
+        bounds.origin.x = edge + 32 * extra / (64 + fabs(extra));
+        bar.bounds = bounds;
+    } else {
+        CGFloat x = self.state == UIGestureRecognizerStateEnded
+            ? bounds.origin.x - 0.10 * [self velocityInView:bar.window].x : _startX;
+        bounds.origin.x = MIN(_limitX, MAX(0, x));
+        [UIView animateWithDuration:UIAccessibilityIsReduceMotionEnabled() ? 0 : 0.32
+                              delay:0 usingSpringWithDamping:0.83 initialSpringVelocity:0
+                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                         animations:^{ bar.bounds = bounds; } completion:nil];
+    }
+}
+@end
+
+static UIScrollView *DKCommentEmojiList(UIView *view, NSUInteger depth) {
+    if (!depth) return nil;
+    for (UIView *child in view.subviews) {
+        if (child.hidden || child.alpha < 0.01) continue;
+        if ([child isKindOfClass:UIScrollView.class] && CGRectGetWidth(child.bounds) > 100)
+            return (UIScrollView *)child;
+        UIScrollView *list = DKCommentEmojiList(child, depth - 1);
+        if (list) return list;
+    }
+    return nil;
+}
+
+static void DKEnableCommentEmojiScroll(UIView *bar) {
+    if (!bar.window || CGRectIsEmpty(bar.bounds)) return;
+    UIScrollView *list = DKCommentEmojiList(bar, 3);
+    DKCommentEmojiPan *pan = nil;
+    for (UIGestureRecognizer *gesture in bar.gestureRecognizers) {
+        if ([gesture isKindOfClass:DKCommentEmojiPan.class]) pan = (DKCommentEmojiPan *)gesture;
+    }
+    if (list) {
+        if (pan) {
+            [bar removeGestureRecognizer:pan];
+            CGRect bounds = bar.bounds;
+            bounds.origin.x = 0;
+            bar.bounds = bounds;
+        }
+        list.scrollEnabled = YES;
+        list.bounces = YES;
+        list.alwaysBounceHorizontal = YES;
+        list.directionalLockEnabled = YES;
+    } else if (!pan) {
+        pan = [[DKCommentEmojiPan alloc] initWithTarget:nil action:nil];
+        [pan addTarget:pan action:@selector(slide)];
+        pan.delegate = pan;
+        pan.maximumNumberOfTouches = 1;
+        [bar addGestureRecognizer:pan];
+    }
+}
+
 %group DKCommentEditCardMiniEmoticonHook
 %hook AWECommentMiniEmoticonPanelView
 - (void)didMoveToWindow {
@@ -2106,6 +2191,7 @@ static void DKCommentNoteFloatingEditEmoticonBar(UIView *bar) {
 - (void)layoutSubviews {
     %orig;
     DKCommentNoteFloatingEditEmoticonBar(self);
+    DKEnableCommentEmojiScroll(self);
 }
 - (void)setBackgroundColor:(UIColor *)color {
     if ([objc_getAssociatedObject(self, &kEditCardEmoticonManagedKey) boolValue]

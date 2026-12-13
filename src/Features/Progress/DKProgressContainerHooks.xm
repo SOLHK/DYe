@@ -14,6 +14,17 @@
 
 %hook AWEDPlayerProgressContainerView
 
+- (void)setFrame:(CGRect)frame {
+    frame.origin.y -= DKProgressHUDOverflow(self, CGRectGetMaxY(frame));
+    %orig(frame);
+}
+
+- (void)setCenter:(CGPoint)center {
+    CGFloat bottom = center.y + (1 - self.layer.anchorPoint.y) * CGRectGetHeight(self.bounds);
+    center.y -= DKProgressHUDOverflow(self, bottom);
+    %orig(center);
+}
+
 - (void)didMoveToWindow {
     %orig;
     DKProgressOffsetLayoutContainer(self);

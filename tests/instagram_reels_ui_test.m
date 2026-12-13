@@ -250,6 +250,13 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     expect(![authorView.renderedCaptionText containsString:@"展开"], @"Single-line caption never renders 展开 text");
     expect(collapsedH <= 64.0, @"Author card omits on-video music bar and keeps compact 2-row height");
     expect(authorView.followStatus == 0, @"Follow starts unfollowed");
+    NSString *priorCaption = authorView.renderedCaptionText;
+    [authorView configureWithAwemeID:authorView.awemeID authorName:@"" avatarImage:nil avatarURL:nil
+                        followStatus:0 isSelfAuthor:NO musicTitle:nil captionText:@""];
+    [authorView layoutIfNeeded];
+    expect([priorCaption isEqualToString:authorView.renderedCaptionText] &&
+           [authorView preferredHeightForWidth:authorW] == collapsedH,
+           @"A partial refresh of the same work keeps its caption and measured height");
 
     // 4b. 回归校验：高 HDR 曝光（模拟纯黑/暗夜背景）下，截断带「 ...」的单行文案在纯黑底上必须真实渲染出高亮白字像素（杜绝 iOS 26/27 多段 attributedText 退化为纯黑文字）
     authorView.hdrExposure = 1.72;
@@ -502,6 +509,10 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
         expect(parent == nativeDock.superview && !nativeDock.hidden && CGPointEqualToPoint(center, nativeDock.center)
                && [tint isEqual:nativeDock.tintColor], @"Capture preserves the real Dock and its tint");
         expect(replica && nativeDock.selectedItem.tag == tab, @"Transition retains the selected slot");
+        stage.tintAdjustmentMode = UIViewTintAdjustmentModeDimmed;
+        expect(nativeDock.tintAdjustmentMode == UIViewTintAdjustmentModeNormal &&
+               [nativeDock.tintColor isEqual:tint], @"Host dimming does not recolor the selected glyph");
+        stage.tintAdjustmentMode = UIViewTintAdjustmentModeAutomatic;
         for (UITabBarItem *item in nativeDock.items) {
             BOOL filled = [UIImagePNGRepresentation(item.image) isEqualToData:UIImagePNGRepresentation(item.selectedImage)];
             expect(filled == (item.tag == tab), @"Only the active glyph stays filled when the lens detaches");

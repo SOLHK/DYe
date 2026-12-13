@@ -1781,6 +1781,16 @@ static void runSmartCleanSceneTests(UIViewController *host) {
         [store setBool:YES forKey:DKKeyPlaybackClearKeepProgress];
         [clearButton sendActionsForControlEvents:UIControlEventTouchUpInside];
         expect(!clearProgress.hidden && clearControls.hidden, @"keep progress leaves the slider available");
+        mountSmartSceneController(comment, host, host.view);
+        DKSmartCleanCommentDidChange(comment, YES);
+        clearControls.hidden = NO;
+        feed.topBarContainer.hidden = NO;
+        expect(clearButton.hidden && clearControls.hidden && feed.topBarContainer.hidden && !clearProgress.hidden,
+               @"The comment sheet hides only the toggle, leaving the cleared feed intact");
+        unmountSmartSceneController(comment);
+        DKSmartCleanCommentDidChange(comment, NO);
+        expect(!clearButton.hidden && clearControls.hidden && feed.topBarContainer.hidden && !clearProgress.hidden,
+               @"First frame after comment dismissal retains quick clear");
         UITableViewCell *incoming = [UITableViewCell new];
         AWEElementStackView *incomingControls = [AWEElementStackView new];
         [incoming.contentView addSubview:incomingControls];
@@ -2578,6 +2588,27 @@ static void runTests(UIViewController *host) {
     DKProgressUnderlineRefresh();
     FixtureFeedTable *searchTable = [[FixtureFeedTable alloc] initWithFrame:CGRectMake(0, 0, 440, 956) style:UITableViewStylePlain];
     fixtureSearchTable = searchTable;
+    FixtureController *seekPage = [FixtureController new];
+    seekPage.view.frame = CGRectMake(0, 0, 440, 873);
+    [searchTable addSubview:seekPage.view];
+    AWEElementStackView *captionStack = [AWEElementStackView new];
+    AWEDPlayerProgressContainerView *seekTrack = [AWEDPlayerProgressContainerView new];
+    [seekPage.view addSubview:captionStack];
+    [seekPage.view addSubview:seekTrack];
+    for (NSUInteger n = 0; n < 3; ++n) {
+        captionStack.frame = CGRectMake(12, 868.667, 325, 87);
+        seekTrack.frame = CGRectMake(0, 756, 440, 200);
+        expect(near(CGRectGetMaxY(captionStack.frame), 872.667) && near(seekTrack.frame.origin.y, 673),
+               @"Full-height post-seek writes do not escape a pinned search HUD");
+        captionStack.center = CGPointMake(captionStack.center.x, 912.167);
+        seekTrack.center = CGPointMake(220, 856);
+        expect(near(CGRectGetMaxY(captionStack.frame), 872.667) && near(seekTrack.frame.origin.y, 673),
+               @"Constraint position updates keep both search anchors");
+    }
+    seekPage.commentShowing = YES;
+    seekTrack.frame = CGRectMake(0, 756, 440, 200);
+    expect(near(seekTrack.frame.origin.y, 756), @"Host owns the comment transition");
+    [seekPage.view removeFromSuperview];
     UIView *searchProgress = [[UIView alloc] initWithFrame:CGRectMake(0, 673, 440, 200)];
     [searchTable addSubview:searchProgress];
     UIView *backing = [[UIView alloc] initWithFrame:CGRectMake(0, 198.1, 440, 2)];

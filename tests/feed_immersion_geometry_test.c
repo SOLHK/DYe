@@ -19,6 +19,31 @@ static int close_to(double actual, double expected) {
 }
 
 int main(void) {
+    // 41.5 search playback, 4343. The HUD is already 873 while its children use 956.
+    double edges[] = {868.6667 + 87, 530.6667 + 425, 756 + 200, 956.6667};
+    for (int i = 0; i < 4; ++i) {
+        double pinned = edges[i] - DKFeedHUDOverflow(edges[i], 873, 956);
+        expect(close_to(pinned, edges[i] - 83), "seek restores the child before presentation");
+        expect(!DKFeedHUDOverflow(pinned, 873, 956), "repeat layout cannot double lift");
+    }
+    expect(close_to(952.1 - DKFeedHUDOverflow(956, 873, 956), 869.1), "slider stays above composer");
+    expect(close_to(DKFeedHUDOverflow(874, 791, 874), 83), "smaller viewport");
+    expect(close_to(DKFeedHUDOverflow(896, 824, 896), 72), "nonstandard reserve");
+    expect(!DKFeedHUDOverflow(956, 956, 956) && !DKFeedHUDOverflow(956, 465, 956), "no reserve or keyboard");
+    expect(!DKFeedHUDOverflow(904, 873, 956) && !DKFeedHUDOverflow(1000, 873, 956), "partial and offscreen controls");
+    expect(DKFeedFirstPageStalled(956, 0, 0, 3, -87, -480, 0), "cold first flick with no table travel");
+    expect(DKFeedFirstPageStalled(956, 36, 0, 5, -211, -110, 0.1), "cold start lost initial travel");
+    expect(DKFeedFirstPageStalled(956, 178, 0, 1, 0, 0, 0), "translation reset before release");
+    expect(!DKFeedFirstPageStalled(956, 60, 956, 1, -70, -720, 1), "no second advance");
+    expect(!DKFeedFirstPageStalled(956, 60, 0, 1, -70, -70, 0), "gentle drag cancels");
+    expect(!DKFeedFirstPageStalled(956, 200, 0, 2, -260, 100, 0), "reverse before release");
+    expect(!DKFeedFirstPageStalled(956, 0, 0, 210, -100, -800, 1), "profile");
+    expect(!DKFeedFirstPageStalled(956, -70, 0, 0, 70, 600, 0), "pull to refresh");
+    expect(!DKFeedFirstPageStalled(956, 873, 956, 0, -220, -800, 1), "later row");
+    expect(DKInteractionSwell(44, 44, 0) > DKInteractionSwell(390, 44, 1), "small control versus row");
+    expect(DKInteractionShouldCancel(360, 52, 2, 10, 1), "scrolling a list releases the row");
+    expect(!DKInteractionShouldCancel(40, 40, 16, 4, 0), "short press pull");
+    expect(DKInteractionShouldCancel(44, 44, -62, 4, 0), "drag far outside cancels");
     double pull = DKInteractionPull(40, 18, 0);
     expect(pull > 0 && pull < 10 && close_to(-pull, DKInteractionPull(40, -18, 0)), "button follows both directions");
     expect(DKInteractionPull(40, 1000, 980) < 10, "bounded pull on a 40pt button");

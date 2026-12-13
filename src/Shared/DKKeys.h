@@ -280,6 +280,8 @@ static NSString *const DKKeyDoubleTapOpenComment = @"DYKillerDoubleTapOpenCommen
 // 播放页长按左下昵称复制「@昵称」、长按文案复制作品完整文案。
 static NSString *const DKKeyLongPressCopyNickname = @"DYKillerLongPressCopyNickname";
 static NSString *const DKKeyLongPressCopyDescription = @"DYKillerLongPressCopyDescription";
+// 清屏播放工具条：0 跟随底栏，1 液态玻璃，2 模糊玻璃。
+static NSString *const DKKeyPureControlsGlassStyle = @"DYKillerPureControlsGlassStyle";
 static NSString *const DKKeySearchVideoInputStyle = @"DYKillerSearchVideoInputStyle";
 static NSString *const DKKeyDetailHideBottomBar = @"DYKillerHideChatVideoBottomBar";
 static NSString *const DKKeyDetailReturnMode = @"DYKillerDetailReturnMode";

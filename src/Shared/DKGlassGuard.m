@@ -31,6 +31,7 @@ static NSSet<NSString *> *DKGlassGatedKeySet(void) {
                DKKeyNoteDetailGlass,
                DKKeyNoteDetailGlassClear,
                DKKeySearchBarGlassStyle,
+               DKKeyPureControlsGlassStyle,
                DKKeyListenFeedGlass,
                DKKeyListenFeedGlassClear,
                DKKeyTopBarGlass,

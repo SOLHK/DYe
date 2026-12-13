@@ -490,6 +490,9 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
             DKRow(DKKeyDockVelocityAdaptiveSpeed, @"ic_playertime_outlined_20"),
             DKRow(DKKeyGlassTabBarPadPosition, @"ic_squaresplit_outlined_20"),
         ]),
+        DKSection(@"清屏播放", @[
+            DKRow(DKKeyPureControlsGlassStyle, @"ic_magic_outlined_20"),
+        ]),
         DKSection(@"音频可视化", @[
             DKRow(DKKeyAudioVizPosition, @"ic_playbackquaver_outlined"),
             DKRow(DKKeyAudioVizStyle, @"ic_squaretriangle_outlined_20"),

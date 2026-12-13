@@ -17,6 +17,9 @@ static __weak UIView *gPressedView;
 static CGPoint gPressOrigin;
 static NSTimeInterval gPressStart;
 static __weak CAGradientLayer *gPressLight;
+static BOOL gPressInList;
+static BOOL gPressSwitch;
+static BOOL gPressDragged;
 static NSString *const DKPressKey = @"dye.interaction.press";
 static NSString *const DKPageKey = @"dye.interaction.page";
 static NSString *const DKInputKey = @"dye.interaction.input";
@@ -54,6 +57,35 @@ static void DKMotionPlay(UIView *view, NSString *key, NSArray<NSValue *> *poses,
     [view.layer addAnimation:animation forKey:key];
 }
 
+BOOL DKInteractionMotionEnabled(void) {
+    return gMotionEnabled;
+}
+
+// Search is driven by editing and empty/nonempty edges, never by each
+// keystroke. Animate the material separately from the text/caret.
+void DKInteractionSearchMotion(UIView *surface, UIView *button, UIView *panel, BOOL opening) {
+    if (!gMotionEnabled) return;
+    NSValue *rest = DKMotionPose(1, 0);
+    if (surface && !surface.hidden) {
+        CATransform3D stretch = CATransform3DMakeScale(opening ? 1.012 : 0.992, opening ? 1.075 : 0.954, 1);
+        DKMotionPlay(surface, DKInputKey, @[rest, [NSValue valueWithCATransform3D:stretch], rest],
+                     opening ? 0.30 : 0.20);
+    }
+    if (button && !button.hidden) {
+        CATransform3D pinch = CATransform3DMakeScale(opening ? 0.62 : 0.84, 0.82, 1);
+        pinch.m41 = (button.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft ? 1 : -1)
+            * (opening ? 8 : 4);
+        DKMotionPlay(button, DKInputKey, @[[NSValue valueWithCATransform3D:pinch], DKMotionPose(1.06, 0), rest],
+                     opening ? 0.25 : 0.20);
+    }
+    if (panel && !panel.hidden && panel.superview) {
+        // Keep the upper edge just under the field as the results unfold.
+        CATransform3D start = CATransform3DMakeScale(0.995, 0.975, 1);
+        start.m42 = -CGRectGetHeight(panel.bounds) * 0.0125;
+        DKMotionPlay(panel, DKPageKey, @[[NSValue valueWithCATransform3D:start], rest], opening ? 0.25 : 0.20);
+    }
+}
+
 static UIView *DKPressTarget(UIView *hit, UIWindow *window, CGPoint point) {
     UIView *candidate = nil;
     static Class dock, notification, settingSwitch, noteTop, noteBottom, input;
@@ -81,10 +113,14 @@ static UIView *DKPressTarget(UIView *hit, UIWindow *window, CGPoint point) {
                     return child;
             }
         }
-        if ([v isKindOfClass:settingSwitch]) candidate = v;
+        if ([v isKindOfClass:settingSwitch] || [v isKindOfClass:UISwitch.class]) {
+            if ([v isKindOfClass:UIControl.class] && !((UIControl *)v).enabled) return nil;
+            candidate = v;
+        }
         // Leave the Dock lens, sliders and text selection to their own tracking.
         if ([v isKindOfClass:UITabBar.class] || [v isKindOfClass:dock]
-            || [v isKindOfClass:UISlider.class]
+            || [v isKindOfClass:UISlider.class] || [v isKindOfClass:%c(AWEFeedProgressSlider)]
+            || [v isKindOfClass:%c(AWEDPlayerProgressContainerView)]
             || [v isKindOfClass:UITextView.class] || [v isKindOfClass:UITextField.class]) return nil;
         if (candidate || CGRectIsEmpty(v.bounds) || CGRectGetHeight(v.bounds) > 156) continue;
         if ([v isKindOfClass:UIControl.class]) {
@@ -134,10 +170,16 @@ static void DKPressSpring(UIView *view, CATransform3D from, CATransform3D to,
 static void DKTrackPress(UIView *view, UIWindow *window, CGPoint point, BOOL began) {
     CGRect frame = [view convertRect:view.bounds toView:window];
     CGFloat w = CGRectGetWidth(frame), h = CGRectGetHeight(frame), size = MAX(w, h);
+    gPressDragged |= hypot(point.x - gPressOrigin.x, point.y - gPressOrigin.y) > 6;
+    if (gPressSwitch) {
+        // UIKit owns the switch track and value. Touch only the knob.
+        if (began) DKPressSpring(view, DKPressPresentation(view), CATransform3DMakeScale(1.14, 1.14, 1), 22, 0.74, YES);
+        return;
+    }
     CGFloat dx = DKInteractionPull(size, point.x - gPressOrigin.x, point.x - MIN(MAX(point.x, CGRectGetMinX(frame)), CGRectGetMaxX(frame)));
     CGFloat dy = DKInteractionPull(size, point.y - gPressOrigin.y, point.y - MIN(MAX(point.y, CGRectGetMinY(frame)), CGRectGetMaxY(frame)));
     CGFloat sx = DKInteractionStretch(size, w, dx), sy = DKInteractionStretch(size, h, dy);
-    CGFloat swell = MIN(0.15, 10 / MAX(1, size));
+    CGFloat swell = DKInteractionSwell(w, h, gPressInList);
     CATransform3D pose = CATransform3DMakeScale((1 + swell) * sx / sqrt(sy), (1 + swell) * sy / sqrt(sx), 1);
     pose.m41 = dx;
     pose.m42 = dy;
@@ -164,7 +206,8 @@ static void DKTrackPress(UIView *view, UIWindow *window, CGPoint point, BOOL beg
 }
 
 static void DKPressPulse(UIView *view, CATransform3D from) {
-    CGFloat swell = MIN(0.19, 13 / MAX(1, CGRectGetWidth(view.bounds)));
+    BOOL row = [view isKindOfClass:UITableViewCell.class] || [view isKindOfClass:UICollectionViewCell.class];
+    CGFloat swell = DKInteractionSwell(CGRectGetWidth(view.bounds), CGRectGetHeight(view.bounds), row);
     DKMotionPlay(view, DKPressKey, @[[NSValue valueWithCATransform3D:from], DKMotionPose(1 + swell, 0),
         DKMotionPose(1 - 0.24 * swell, 0), DKMotionPose(1, 0)], 0.42);
 }
@@ -186,9 +229,7 @@ static void DKReleasePress(BOOL cancelled) {
     CATransform3D from = DKPressPresentation(view);
     [view.layer removeAnimationForKey:DKPressKey];
     if (!gMotionEnabled || !view.window) return;
-    if (!cancelled && ([view isKindOfClass:UISwitch.class] || [view isKindOfClass:NSClassFromString(@"DUXSettingSwitch")]))
-        DKPulseSwitchLens(view);
-    if (!cancelled && held < 0.14) {
+    if (!cancelled && !gPressDragged && held < 0.14) {
         DKPressPulse(view, from);
     } else {
         DKPressSpring(view, from, CATransform3DIdentity, cancelled ? 32 : 2 * M_PI / 0.5,
@@ -209,6 +250,13 @@ void DKInteractionObserveTouches(UIWindow *window, UIEvent *event) {
         CGPoint point = [touch locationInView:window];
         UIView *target = DKPressTarget(touch.view, window, point);
         if (!target) return;
+        gPressSwitch = [target isKindOfClass:UISwitch.class] || [target isKindOfClass:NSClassFromString(@"DUXSettingSwitch")];
+        if (gPressSwitch) {
+            target = DKSwitchLens(target, 5);
+            if (!target) return;
+        }
+        gPressDragged = NO;
+        gPressInList = [target isKindOfClass:UITableViewCell.class] || [target isKindOfClass:UICollectionViewCell.class];
         gPressTouch = touch;
         gPressedView = target;
         gPressOrigin = point;
@@ -227,8 +275,16 @@ void DKInteractionObserveTouches(UIWindow *window, UIEvent *event) {
                 return;
             }
         }
+        CGPoint pt = [touch locationInView:window];
+        CGRect frame = [view convertRect:view.bounds toView:window];
+        if (!gPressSwitch && (DKInteractionShouldCancel(frame.size.width, frame.size.height,
+                pt.x - gPressOrigin.x, pt.y - gPressOrigin.y, gPressInList)
+            || (touch.phase == UITouchPhaseEnded && !CGRectContainsPoint(CGRectInset(frame, -6, -6), pt)))) {
+            DKReleasePress(YES);
+            return;
+        }
         if (touch.phase == UITouchPhaseEnded) DKReleasePress(NO);
-        else if (touch.phase == UITouchPhaseMoved) DKTrackPress(view, window, [touch locationInView:window], NO);
+        else if (touch.phase == UITouchPhaseMoved) DKTrackPress(view, window, pt, NO);
     }
 }
 
@@ -243,21 +299,23 @@ static void DKMotionPage(UIViewController *controller, BOOL entering, BOOL panel
     }
     if (!view) return;
     id<UIViewControllerTransitionCoordinator> transition = controller.transitionCoordinator;
-    if (transition.isInteractive) {
+    [view.layer removeAnimationForKey:DKPageKey];
+    if (transition.initiallyInteractive) {
+        if (!entering) return;
         __weak UIView *weakView = view;
-        [transition notifyWhenInteractionChangesUsingBlock:^(id<UIViewControllerTransitionCoordinatorContext> context) {
-            if (context.isCancelled || !gMotionEnabled) return;
-            DKMotionPlay(weakView, DKPageKey, @[DKMotionPose(1, 0), DKMotionPose(0.964, 6), DKMotionPose(1, 0)],
-                         0.32);
+        [transition animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
+            UIView *landed = weakView;
+            if (context.isCancelled || !landed.window || !gMotionEnabled) return;
+            DKMotionPlay(landed, DKPageKey, @[DKMotionPose(1, 0), DKMotionPose(1.007, 0), DKMotionPose(1, 0)], 0.22);
         }];
         return;
     }
-    double duration = transition.transitionDuration;
-    duration = entering ? MAX(0.44, MIN(0.60, duration + 0.16)) : 0.24;
+    // The host animates the leaving page. A second shrink-and-return on
+    // departure makes the departing surface bounce back into view.
+    if (!entering) return;
     NSValue *rest = DKMotionPose(1, 0);
-    NSArray *poses = entering ? @[DKMotionPose(panel ? 0.91 : 0.94, panel ? 38 : 16), DKMotionPose(1.012, -3), rest]
-                              : @[rest, DKMotionPose(0.946, panel ? 22 : 6), rest];
-    DKMotionPlay(view, DKPageKey, poses, duration);
+    DKMotionPlay(view, DKPageKey, @[DKMotionPose(panel ? 0.968 : 0.986, panel ? 10 : 0),
+        DKMotionPose(panel ? 1.004 : 1.002, 0), rest], panel ? 0.34 : 0.29);
 }
 
 static void DKMotionEditing(NSNotification *note, BOOL editing) {
@@ -275,8 +333,11 @@ static void DKMotionEditing(NSNotification *note, BOOL editing) {
         }
     }
     if (!container) return;
-    DKMotionPlay(container, DKInputKey, @[DKMotionPose(1, 0), DKMotionPose(editing ? 1.035 : 0.96, editing ? -9 : 6),
-                 DKMotionPose(1, 0)], 0.38);
+    UIView *surface = DKCommentGlassCurrentField();
+    if (!surface || ![surface isDescendantOfView:container]) surface = field.superview;
+    if (!surface || CGRectGetHeight(surface.bounds) > 180) return;
+    DKMotionPlay(surface, DKInputKey, @[DKMotionPose(1, 0), DKMotionPose(editing ? 1.013 : 0.991, 0),
+                 DKMotionPose(1, 0)], editing ? 0.28 : 0.20);
 }
 
 %hook AWECommentContainerViewController
@@ -352,6 +413,21 @@ static void DKMotionFinishFeed(void) {
     gMovingTable = nil;
 }
 
+// The HUD and video are siblings. Scaling their common ancestor changes
+// convertRect: while the Dock is measuring the author and progress track.
+static CALayer *DKMotionMediaLayer(UITableViewCell *cell) {
+    for (UIView *root in cell.contentView.subviews) {
+        for (UIView *view in root.subviews) {
+            if ([view.nextResponder isKindOfClass:%c(AWEDPlayerViewController_Merge)]) return view.layer;
+            if (![view.nextResponder isKindOfClass:%c(RichContentContainerViewController)]) continue;
+            for (UIView *content in view.subviews)
+                for (UIView *strip in content.subviews)
+                    if ([strip isKindOfClass:%c(AWEStoryContainerCollectionView)]) return strip.layer;
+        }
+    }
+    return nil;
+}
+
 static void DKMotionScroll(UITableView *table) {
     if (!table.window || (!table.dragging && !table.decelerating)) {
         if (table == gMovingTable) DKMotionFinishFeed();
@@ -374,7 +450,7 @@ static void DKMotionScroll(UITableView *table) {
         if (fabs(CGRectGetHeight(frame) - height) > 1) continue;
         CGFloat delta = CGRectGetMinY(frame) - top;
         NSUInteger slot = delta > 0 ? 1 : 0;
-        layers[slot] = cell.contentView.layer;
+        layers[slot] = DKMotionMediaLayer(cell);
         scales[slot] = DKFeedInteractionScale(delta, height);
     }
     [CATransaction begin];
@@ -435,7 +511,7 @@ static void DKMotionRefresh(void) {
     [NSUserDefaults.standardUserDefaults registerDefaults:@{ DKKeyInteractionAnimations: @NO }];
     DKSettingsRegister(DKKeyInteractionAnimations, ^AWESettingItemModel *{
         AWESettingItemModel *item = DKMakeSwitch(DKKeyInteractionAnimations, @"交互动画",
-            @"按住按钮会放大，拖动时跟手拉伸，松开回弹。为开关、点赞、评论、输入框、主页、消息、聊天、通知与上下刷视频添加动画。默认关闭，系统开启「减弱动态效果」时暂停。");
+            @"按住按钮会放大，拖动时跟手拉伸，松开回弹。为开关、点赞、评论、搜索输入与结果、主页、消息、聊天、通知与上下刷视频添加动画。默认关闭，系统开启「减弱动态效果」时暂停。");
         return DKSettingsOnChange(item, ^{
             DKMotionRefresh();
             if (!gMotionEnabled) return;

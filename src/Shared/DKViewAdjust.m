@@ -29,6 +29,7 @@ static char kDKAdjustFadeMaskKey;
 @property (nonatomic) CGAffineTransform applied;
 @property (nonatomic) CGFloat translationY;
 @property (nonatomic) CGPoint hostTempTranslation;
+@property (nonatomic) BOOL hostWriting;
 @end
 
 @implementation DKAdjustDockTransformState
@@ -274,7 +275,7 @@ static CGAffineTransform DKAdjustExpectedCleanAppearance(UIView *view, DKAdjustD
 void DKAdjustReassertDockTranslation(UIView *view) {
     if (!view || gDKAdjustWritingDockTransform) return;
     DKAdjustDockTransformState *state = objc_getAssociatedObject(view, &kDKAdjustDockTransformKey);
-    if (!state || fabs(state.translationY) < 1e-6) return;
+    if (!state || state.hostWriting || fabs(state.translationY) < 1e-6) return;
     CGAffineTransform current = view.transform;
     if (DKAdjustDockTransformsEqual(current, state.applied)) return;
     CGAffineTransform cleanBase = DKAdjustExpectedCleanAppearance(view, state);
@@ -286,6 +287,9 @@ void DKAdjustBeginHostTransformWrite(UIView *view) {
     if (!view || gDKAdjustWritingDockTransform) return;
     DKAdjustDockTransformState *state = objc_getAssociatedObject(view, &kDKAdjustDockTransformKey);
     if (!state || fabs(state.translationY) < 1e-6) return;
+    // The element stack setTransform: hook must not add the Dock translation
+    // inside this write and then let End capture it as the host's own offset.
+    state.hostWriting = YES;
     CGAffineTransform current = view.transform;
     if (DKAdjustDockTransformsEqual(current, state.applied)) {
         CGAffineTransform hostOnly = state.appearance;
@@ -299,6 +303,7 @@ void DKAdjustEndHostTransformWrite(UIView *view, BOOL hostReturnedToRest) {
     if (!view || gDKAdjustWritingDockTransform) return;
     DKAdjustDockTransformState *state = objc_getAssociatedObject(view, &kDKAdjustDockTransformKey);
     if (!state) return;
+    state.hostWriting = NO;
     CGAffineTransform afterHost = view.transform;
     CGAffineTransform cleanBase = DKAdjustExpectedCleanAppearance(view, state);
     if (hostReturnedToRest) {

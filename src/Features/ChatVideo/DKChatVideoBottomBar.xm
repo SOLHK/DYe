@@ -12,6 +12,7 @@
 #import "DKVideoFullscreen.h"
 #import "DKVideoFeedTable.h"
 #import "DKChatGlassStore.h"
+#import "DKViewAdjust.h"
 #import "DKUtils.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
@@ -186,6 +187,7 @@ static void DKSyncDetailBarSurface(AWEAwemeDetailBottomBarCoordinator *coordinat
 }
 
 static char kSearchInputGlassKey;
+static char kDetailPlateKey;
 static char kSearchInputFrameKey;
 static NSHashTable<AWECommentInputBackgroundView *> *gDetailInputs;
 static const CGFloat kSearchGlassInset = 14.0;
@@ -241,9 +243,11 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
         }
     }
     UITableView *table = owner.tableView;
-    BOOL search = table && DKVideoUsesNativeSearchGeometry(table, owner);
-    NSInteger mode = search ? DKPrefInteger(DKKeySearchVideoInputStyle) : 0;
-    BOOL clear = DKVideoFullscreenOn() || search;
+    BOOL search = table && (DKVideoSearchViewportActive(table) || DKVideoUsesNativeSearchGeometry(table, owner));
+    // The same Swift row also hosts direct replies outside search.
+    NSInteger mode = search ? DKPrefInteger(DKKeySearchVideoInputStyle)
+        : (table && DKPrefBool(DKKeyCommentGlass) ? 1 : 0);
+    BOOL clear = DKVideoFullscreenOn() || search || mode != 0;
     UIView *fill = DKBarFillView(bar, 1);
     if (fill) DKApplyBarBackground(fill, clear);
     DKApplyBarBackground(bar, clear);
@@ -251,11 +255,11 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
         DKSyncDetailBarSurface(owner.bottomBarCoordinator, clear);
     }
     // The editing composer and keyboard have a different layout.
-    CGRect rectInHost = search ? [bar convertRect:bar.bounds toView:table.superview] : CGRectZero;
-    BOOL resting = search && !DKShouldHideDetailBottomBar()
+    CGRect rectInHost = table ? [bar convertRect:bar.bounds toView:table.superview] : CGRectZero;
+    BOOL resting = (search || mode != 0) && !DKShouldHideDetailBottomBar()
         && CGRectGetHeight(rectInHost) > 0 && CGRectGetHeight(rectInHost) < 120
         && fabs(CGRectGetMaxY(rectInHost) - CGRectGetMaxY(table.superview.bounds)) < 1.0;
-    if (resting) DKVideoPrepareSearchViewport(table, rectInHost);
+    if (resting && search) DKVideoPrepareSearchViewport(table, rectInHost);
 
     DKChatGlassView *glass = objc_getAssociatedObject(bar, &kSearchInputGlassKey);
     UIView *middle = nil;
@@ -281,9 +285,18 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
         BOOL divider = height > 0 && height <= 1 && fabs(CGRectGetMaxY(frame) - CGRectGetHeight(middle.bounds)) <= 1;
         BOOL plate = height >= 24 && height <= CGRectGetHeight(middle.bounds)
             && fabs(CGRectGetMidY(frame) - CGRectGetMidY(middle.bounds)) <= kDKBarTolerance;
-        BOOL managed = objc_getAssociatedObject(decoration, &kBarOrigBGKey) != nil;
-        if (managed || (resting && fullWidth && (divider || (plate && DKColorIsOpaque(decoration.backgroundColor))))) {
-            DKApplyBarBackground(decoration, resting && fullWidth && (divider || plate));
+        BOOL managed = objc_getAssociatedObject(decoration, &kDetailPlateKey) != nil;
+        // A theme reload can repaint the native 40pt plate after layout.
+        // Suppress just its drawing, including translucent white and layer fills.
+        BOOL decorationOnly = !decoration.subviews.count && (fullWidth ||
+            (mode && CGRectGetWidth(frame) >= CGRectGetWidth(middle.bounds) * 0.8
+             && fabs(CGRectGetMidX(frame) - CGRectGetMidX(middle.bounds)) <= 1));
+        BOOL suppress = resting && decorationOnly && (divider || plate);
+        if (suppress || managed) {
+            DKApplyBarBackground(decoration, suppress);
+            DKAdjustFade(decoration, suppress ? 0 : 1, decoration.bounds.size);
+            if (suppress != managed) objc_setAssociatedObject(decoration, &kDetailPlateKey,
+                suppress ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
     }
     BOOL visible = resting && (mode == 1 || mode == 2) && middle && !middle.hidden && CGRectGetWidth(middle.bounds) > 2 * kSearchGlassInset
@@ -311,7 +324,10 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
     if (!CGRectEqualToRect(glass.frame, rect)) glass.frame = rect;
     CGFloat radius = CGRectGetHeight(rect) * 0.5;
     if (glass.layer.cornerRadius != radius) glass.layer.cornerRadius = radius;
-    if (glass.superview != middle.superview) [middle.superview insertSubview:glass belowSubview:middle];
+    UIView *host = middle.superview;
+    if (glass.superview != host || [host.subviews indexOfObjectIdenticalTo:glass] + 1 != [host.subviews indexOfObjectIdenticalTo:middle])
+        [host insertSubview:glass belowSubview:middle];
+    glass.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     if (!glass.effect) {
         UIVisualEffect *effect = nil;
         if (@available(iOS 26.0, *)) {
@@ -367,7 +383,8 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
     %orig;
     BOOL search = [bottomBarView isKindOfClass:%c(AWECommentInputBackgroundView)]
         && DKVideoUsesNativeSearchGeometry(bottomBarView, nil);
-    DKSyncDetailBarSurface(self, DKVideoFullscreenOn() || search);
+    DKSyncDetailBarSurface(self, DKVideoFullscreenOn() || search ||
+        ([bottomBarView isKindOfClass:%c(AWECommentInputBackgroundView)] && DKPrefBool(DKKeyCommentGlass)));
     if ([bottomBarView isKindOfClass:%c(AWECommentInputBackgroundView)]) [bottomBarView setNeedsLayout];
 }
 

@@ -1,6 +1,7 @@
 // 搜索中间页：区块配置来源、整块榜单与语音入口。
 #import "DKSearchClean.h"
 #import "DKGlassFlexView.h"
+#import "DKInteractionAnimations.h"
 #import "DKGlassGuard.h"
 #import "DKKeys.h"
 #import "DKUtils.h"
@@ -618,6 +619,68 @@ void DKSearchTopBarGlassRefresh(void) {
 @interface AWESearchMultilayerViewController : UIViewController
 @end
 
+static char kSearchEditing, kSearchHasText;
+
+static UIView *DKSearchMotionView(id vc, NSString *name) {
+    id view = DKSearchObjProperty(vc, name);
+    return [view isKindOfClass:UIView.class] ? view : nil;
+}
+
+static UIView *DKSearchMotionSurface(id vc) {
+    UIView *glass = objc_getAssociatedObject(vc, &kDKSearchCapsuleGlassViewKey);
+    return (glass.window && !glass.hidden) ? glass : DKSearchMotionView(vc, @"searchBar");
+}
+
+// 41.5 dispatches both classic searchBar: and component searchTopBar
+// callbacks. Animate once per state change, including dictation and paste.
+static void DKSearchEditingChanged(UIViewController *vc, BOOL editing) {
+    if (!DKInteractionMotionEnabled() || !vc.viewIfLoaded.window) return;
+    if ([objc_getAssociatedObject(vc, &kSearchEditing) boolValue] == editing) return;
+    objc_setAssociatedObject(vc, &kSearchEditing, @(editing), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (vc.transitionCoordinator.initiallyInteractive) return;
+    DKInteractionSearchMotion(DKSearchMotionSurface(vc), DKSearchMotionView(vc, @"cancelButton"), nil, editing);
+}
+
+static void DKSearchQueryChanged(UIViewController *vc, id text) {
+    if (!DKInteractionMotionEnabled() || !vc.viewIfLoaded.window) return;
+    if (![text isKindOfClass:NSString.class]) text = DKSearchObjProperty(vc, @"latestSearchText");
+    if (![text isKindOfClass:NSString.class]) return;
+    BOOL filled = [(NSString *)text length] > 0;
+    if ([objc_getAssociatedObject(vc, &kSearchHasText) boolValue] == filled) return;
+    objc_setAssociatedObject(vc, &kSearchHasText, @(filled), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    id panel = DKSearchObjProperty(vc, filled ? @"searchSugViewController" : @"searchMiddleViewController");
+    UIView *body = [panel isKindOfClass:UIViewController.class] ? [panel viewIfLoaded] : nil;
+    UIView *button = DKSearchMotionView(vc, filled ? @"clearTextButton" : @"searchButton");
+    DKInteractionSearchMotion(DKSearchMotionSurface(vc), button, body, filled);
+}
+
+%group DKSearchFieldMotion
+%hook AWESearchViewController
+- (void)searchBarTextDidBeginEditing:(id)bar { %orig; DKSearchEditingChanged((id)self, YES); }
+- (void)searchBarTextDidEndEditing:(id)bar { %orig; DKSearchEditingChanged((id)self, NO); }
+- (void)searchBar:(id)bar textDidChange:(id)text { %orig; DKSearchQueryChanged((id)self, text); }
+%end
+%end
+
+%group DKSearchTopMotion
+%hook AWESearchViewController
+- (void)searchTopBarDidBeginEditing:(id)bar { %orig; DKSearchEditingChanged((id)self, YES); }
+- (void)searchTopBarDidEndEditing:(id)bar { %orig; DKSearchEditingChanged((id)self, NO); }
+- (void)searchTopBarTextDidChange:(id)text { %orig; DKSearchQueryChanged((id)self, text); }
+%end
+%end
+
+%group DKSearchResultsMotion
+%hook AWESearchResultViewController
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    UIViewController *vc = (id)self;
+    if (!vc.transitionCoordinator.initiallyInteractive)
+        DKInteractionSearchMotion(nil, nil, vc.viewIfLoaded, YES);
+}
+%end
+%end
+
 %group DKSearchDarkTheme
 %hook AWESearchViewController
 - (void)viewDidLoad {
@@ -631,6 +694,9 @@ void DKSearchTopBarGlassRefresh(void) {
     UIViewController *vc = (UIViewController *)self;
     DKSearchUnifyDarkHeaderForVC(vc);
     DKSearchSyncVCGlass(vc);
+    if (DKInteractionMotionEnabled() && !vc.transitionCoordinator.initiallyInteractive) {
+        DKInteractionSearchMotion(DKSearchMotionSurface(vc), DKSearchMotionView(vc, @"returnButton"), nil, YES);
+    }
 }
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
@@ -770,6 +836,24 @@ void DKSearchInstallNativeHooks(void) {
     if (!darkThemeInstalled && (NSClassFromString(@"AWESearchViewController") || NSClassFromString(@"AWESearchMiddleBaseViewController"))) {
         %init(DKSearchDarkTheme);
         darkThemeInstalled = YES;
+    }
+    static BOOL fieldMotion, topMotion, resultsMotion;
+    Class search = NSClassFromString(@"AWESearchViewController");
+    if (!fieldMotion && class_getInstanceMethod(search, @selector(searchBarTextDidBeginEditing:))
+        && class_getInstanceMethod(search, @selector(searchBarTextDidEndEditing:))
+        && class_getInstanceMethod(search, @selector(searchBar:textDidChange:))) {
+        %init(DKSearchFieldMotion);
+        fieldMotion = YES;
+    }
+    if (!topMotion && class_getInstanceMethod(search, @selector(searchTopBarDidBeginEditing:))
+        && class_getInstanceMethod(search, @selector(searchTopBarDidEndEditing:))
+        && class_getInstanceMethod(search, @selector(searchTopBarTextDidChange:))) {
+        %init(DKSearchTopMotion);
+        topMotion = YES;
+    }
+    if (!resultsMotion && NSClassFromString(@"AWESearchResultViewController")) {
+        %init(DKSearchResultsMotion);
+        resultsMotion = YES;
     }
     static BOOL customBarGlassInstalled;
     Class customBarCls = NSClassFromString(@"AWECustomSearchBar");

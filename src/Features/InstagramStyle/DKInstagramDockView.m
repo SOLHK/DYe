@@ -180,6 +180,7 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
         self.backgroundColor = UIColor.clearColor;
         self.clipsToBounds = NO;
         self.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight;
+        self.tintAdjustmentMode = UIViewTintAdjustmentModeNormal;
         _selectedTab = DKInsBottomTabReels;
         _dockScaleFactor = 1.0;
         _dockLengthFactor = 1.0;
@@ -209,6 +210,7 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
             _nativeTabBar.backgroundColor = UIColor.clearColor;
             _nativeTabBar.clipsToBounds = NO;
             _nativeTabBar.translucent = YES;
+            _nativeTabBar.tintAdjustmentMode = UIViewTintAdjustmentModeNormal;
             _nativeTabBar.itemPositioning = UITabBarItemPositioningFill;
             _nativeTabBar.tintColor = UIColor.whiteColor;
             _nativeTabBar.unselectedItemTintColor = [UIColor colorWithWhite:1.0 alpha:0.96];
@@ -245,6 +247,9 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
                         strongSelf->_atRestApplied = NO;
                         [strongSelf applyCurrentDockPose];
                     }
+                } else {
+                    // A theme reload can replace the effect without rebuilding the platter.
+                    [strongSelf applyNativePlatterGlassIfNeeded];
                 }
             };
             [self addSubview:_nativeTabBar];
@@ -363,7 +368,11 @@ static char kDKInsOwnedGlassEffectSigKey;
         glass.interactive = [current isKindOfClass:UIGlassEffect.class] ? ((UIGlassEffect *)current).interactive : YES;
         objc_setAssociatedObject(glass, &kDKInsOwnedGlassEffectSigKey, @(sig), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         @try {
-            [_nativePlatter setValue:glass forKey:@"glassEffect"];
+            [UIView performWithoutAnimation:^{ [self->_nativePlatter setValue:glass forKey:@"glassEffect"]; }];
+            // UIKit may copy the effect. Tag the installed object as well.
+            id installed = [_nativePlatter valueForKey:@"glassEffect"];
+            if (installed && installed != glass)
+                objc_setAssociatedObject(installed, &kDKInsOwnedGlassEffectSigKey, @(sig), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             _appliedPlatterStyleSig = sig;
         } @catch (__unused NSException *e) {
             _platterGlassSupported = NO;
@@ -381,6 +390,7 @@ static char kDKInsOwnedGlassEffectSigKey;
     }
     if (platter != _nativePlatter) {
         _nativePlatter = platter;
+        _platterGlassProbed = NO;
         _appliedPlatterStyleSig = -1;
         _atRestApplied = NO;
     }
@@ -469,7 +479,15 @@ static char kDKInsOwnedGlassEffectSigKey;
 // 使用当前已合成的一帧。转场不重建玻璃、透镜或图标，也不改动实时视图的层级。
 - (UIImageView *)makeLiveTransitionReplicaView {
     if (CGRectIsEmpty(self.bounds)) return nil;
-    UIView *snapshot = [self snapshotViewAfterScreenUpdates:NO];
+    // A standalone tab-bar snapshot loses the video behind the platter and
+    // the selected lens portal. Capture only the composited source strip.
+    UIWindow *window = self.window;
+    CGRect strip = [self convertRect:self.bounds toView:window];
+    UIView *snapshot = nil;
+    if (window && !_lightAppearance && CGRectContainsRect(CGRectInset(window.bounds, -1, -1), strip)) {
+        snapshot = [window resizableSnapshotViewFromRect:strip afterScreenUpdates:NO withCapInsets:UIEdgeInsetsZero];
+    }
+    if (!snapshot) snapshot = [self snapshotViewAfterScreenUpdates:NO];
     if (!snapshot) return nil;
     UIImageView *replica = [[UIImageView alloc] initWithFrame:self.bounds];
     snapshot.frame = replica.bounds;
@@ -485,7 +503,14 @@ static char kDKInsOwnedGlassEffectSigKey;
     UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithBounds:self.bounds format:format];
     __block BOOL complete = NO;
     UIImage *image = [renderer imageWithActions:^(__unused UIGraphicsImageRendererContext *context) {
-        complete = [self drawViewHierarchyInRect:self.bounds afterScreenUpdates:NO];
+        UIWindow *window = self.window;
+        CGRect strip = [self convertRect:self.bounds toView:window];
+        if (!self->_lightAppearance && CGRectContainsRect(CGRectInset(window.bounds, -1, -1), strip)) {
+            CGRect canvas = CGRectOffset(window.bounds, -strip.origin.x, -strip.origin.y);
+            complete = [window drawViewHierarchyInRect:canvas afterScreenUpdates:NO];
+        } else {
+            complete = [self drawViewHierarchyInRect:self.bounds afterScreenUpdates:NO];
+        }
     }];
     return complete ? image : nil;
 }

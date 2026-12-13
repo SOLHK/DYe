@@ -36,6 +36,7 @@
 #import "DKInstagramStyle.h"
 #import "DKTabBarCollapse.h"
 #import "DKVideoFeedTable.h"
+#import "DKFeedImmersionGeometry.h"
 #import "DKVideoFullscreen.h"
 #import "DKProgressDockGeometry.h"
 #import "DKFeedDockTextLayout.h"
@@ -145,15 +146,6 @@ static CGFloat DKProgressOffsetResolveRightBottomLimitCached(AWEPlayInteractionV
     return limit;
 }
 
-static CGFloat DKProgressOffsetResolveRightBottomLimit(AWEPlayInteractionViewController *page,
-                                                       UIView *root,
-                                                       UIView *unmaskedLeft,
-                                                       CGFloat dockTop,
-                                                       CGFloat baseTarget,
-                                                       CGFloat textLift) {
-    return DKProgressOffsetResolveRightBottomLimitCached(page, root, unmaskedLeft, NO, NAN, dockTop, baseTarget, textLift);
-}
-
 @interface DKProgressDockRecord : NSObject
 @property (nonatomic, weak) AWEPlayInteractionViewController *page;
 @property (nonatomic, weak) UITableView *table;
@@ -199,6 +191,7 @@ static CGFloat DKProgressOffsetResolveRightBottomLimit(AWEPlayInteractionViewCon
 @property (nonatomic) CGFloat progressHeight;
 @property (nonatomic) CGFloat upperBottom;
 @property (nonatomic) CGFloat nativeUpperBottom;
+@property (nonatomic) CGFloat textClearance;
 @property (nonatomic) CGFloat nativeRightBottom;
 @end
 @implementation DKProgressDockRecord
@@ -371,6 +364,32 @@ static DKProgressDockRecord *DKProgressDockRegister(AWEPlayInteractionViewContro
     return record;
 }
 
+CGFloat DKProgressHUDOverflow(UIView *child, CGFloat bottom) {
+    UIView *root = child.superview;
+    CGFloat height = CGRectGetHeight(root.bounds);
+    if (!root || bottom <= height + 1 || ![root.nextResponder isKindOfClass:%c(AWEPlayInteractionViewController)]
+        || !CGAffineTransformIsIdentity(root.transform)) return 0;
+    UIView *table = DKFeedTableForView(root);
+    CGFloat original = DKVideoFeedTableOriginalHeight(table).doubleValue;
+    if (!original || fabs(original - height) > 1 || CGRectGetWidth(root.bounds) >= height) return 0;
+    AWEPlayInteractionViewController *page = (id)root.nextResponder;
+    if ([page respondsToSelector:@selector(isCommentVCShowing)] && page.isCommentVCShowing) return 0;
+    return DKFeedHUDOverflow(bottom, height, CGRectGetHeight(table.bounds));
+}
+
+// Handles constraints committed before attachment or before the HUD was pinned.
+static void DKProgressRepairHUDChildren(AWEPlayInteractionViewController *page) {
+    UIView *root = page.viewIfLoaded;
+    if (!root || !DKVideoSearchViewportActive(DKFeedTableForView(root))) return;
+    for (UIView *view in root.subviews) {
+        if (![view isKindOfClass:%c(AWEElementStackView)] && ![view isKindOfClass:%c(AWEDPlayerProgressContainerView)]) continue;
+        CGFloat correction = DKProgressHUDOverflow(view, CGRectGetMaxY(DKAdjustLayoutFrame(view)));
+        if (correction > 0) {
+            [UIView performWithoutAnimation:^{ view.center = CGPointMake(view.center.x, view.center.y - correction); }];
+        }
+    }
+}
+
 static BOOL DKProgressDockSpacingActive(void) {
     return DKTabBarCollapseUsesFeedMotion(DKTabBarCollapseCurrentSide())
         || DKInstagramBottomDockActive()
@@ -454,6 +473,7 @@ static void DKProgressOffsetClearDock(DKProgressDockRecord *record, UIView *root
     record.progressHeight = 0;
     record.upperBottom = NAN;
     record.nativeUpperBottom = NAN;
+    record.textClearance = 0;
     record.nativeRightBottom = NAN;
     record.dirtyLanes = DKFeedDockLaneAll;
     record.hasMeasuredGeometry = NO;
@@ -558,11 +578,100 @@ static CGFloat DKProgressOffsetMeasureUntranslatedVisibleStackBottom(UIView *roo
     return maxBottom;
 }
 
+// Preloaded, returning and visible cells share the same text clearance.
+// Only the moving Dock path uses the cached result between measurements.
+static void DKProgressApplyMeasuredText(DKProgressDockRecord *record, CGFloat dockTop,
+                                        CGFloat target, CGFloat timeReserve) {
+    AWEPlayInteractionViewController *page = record.page;
+    UIView *root = page.viewIfLoaded;
+    UIView *left = record.leftStack, *right = record.rightStack, *related = record.relatedStack;
+    CGFloat upper = record.nativeUpperBottom;
+    CGFloat textTarget = target - timeReserve;
+    BOOL hasVisibleRelated = (related != nil && !related.hidden && related.alpha > 0.01
+        && CGRectGetHeight(related.bounds) > 1.0);
+    CGFloat textLift = isfinite(upper) ? upper - target : 0;
+    if (!hasVisibleRelated && timeReserve > 0.0 && left && !DKInstagramAuthorOverlayActive()) {
+        CGFloat curLeftAppLift = -(left.transform.ty - DKAdjustDockTranslation(left));
+        CGFloat missingLeftTime = MAX(0.0, timeReserve - MAX(0.0, curLeftAppLift - DKAdjustValue(DKKeyInfoOffset)));
+        textLift += missingLeftTime;
+    }
+    // 防重叠硬护栏：底部「相关搜索」栏、多行文案及「显示视频时长（上方）」读数（0:02 / 4:40）全路径净空保护。
+    // 注意 MeasureUntranslatedVisibleStackBottom 仅扣除了 Dock 平移（已包含 appearance.ty），此处只加回用户手动负向微调，绝不二次相减。
+    if (hasVisibleRelated && isfinite(target)) {
+        CGFloat relatedManual = DKAdjustValue(DKKeyRelatedBarOffset);
+        CGFloat relatedVisualBottom = DKProgressOffsetMeasureUntranslatedVisibleStackBottom(root, related);
+        if (isfinite(relatedVisualBottom) && relatedVisualBottom <= CGRectGetHeight(root.bounds) + 52.0) {
+            textLift = (CGFloat)DKProgressDockEnforceBottomClearance(
+                textLift, relatedVisualBottom + relatedManual, textTarget);
+        }
+    }
+    if (left && !DKInstagramAuthorOverlayActive() && isfinite(textTarget)) {
+        CGFloat leftUserManual = DKAdjustValue(DKKeyInfoOffset);
+        CGFloat leftVisualBottom = DKProgressOffsetMeasureUntranslatedVisibleStackBottom(root, left);
+        if (isfinite(leftVisualBottom) && leftVisualBottom <= CGRectGetHeight(root.bounds) + 6.0) {
+            textLift = (CGFloat)DKProgressDockEnforceBottomClearance(
+                textLift, leftVisualBottom + leftUserManual, textTarget);
+        }
+    }
+    CGFloat rightLift = textLift;
+    if (timeReserve > 0.0 && right) {
+        CGFloat curRightAppLift = -(right.transform.ty - DKAdjustDockTranslation(right));
+        CGFloat missingRightTime = MAX(0.0, timeReserve - MAX(0.0, curRightAppLift - DKAdjustValue(DKKeyInteractionOffset)));
+        rightLift = MAX(rightLift, (isfinite(upper) ? (upper - target) : 0.0) + missingRightTime);
+    }
+    if (right && isfinite(record.nativeRightBottom)) {
+        CGFloat rightLimit = DKProgressOffsetResolveRightBottomLimitCached(
+            page, root, left, record.hasMeasuredNativeAvatarTop, record.measuredNativeAvatarTop, dockTop, textTarget, textLift);
+        if (DKInstagramAuthorOverlayActive()) {
+            rightLift = MAX(rightLift, record.nativeRightBottom - rightLimit);
+        } else if (isfinite(rightLimit) && rightLimit < textTarget) {
+            rightLift = MAX(rightLift, record.nativeRightBottom - rightLimit);
+        }
+    }
+    if (right && isfinite(textTarget)) {
+        CGFloat rightUserManual = DKAdjustValue(DKKeyInteractionOffset);
+        CGFloat rightVisualBottom = DKProgressOffsetMeasureUntranslatedVisibleStackBottom(root, right);
+        if (isfinite(rightVisualBottom) && rightVisualBottom <= CGRectGetHeight(root.bounds) + 6.0) {
+            rightLift = (CGFloat)DKProgressDockEnforceBottomClearance(
+                rightLift, rightVisualBottom + rightUserManual, textTarget);
+        }
+    }
+    // The live Dock path must retain the same time/related-row clearance as
+    // the measured frame, including when a swipe reverses before settling.
+    record.textClearance = isfinite(upper) ? textLift - (upper - target) : 0;
+    record.upperBottom = record.text.contentBottom - textLift;
+    [record.text applyWithLift:textLift rightLift:rightLift];
+}
+
+static void DKProgressPlacePreloadedText(DKProgressDockRecord *record, CGFloat dockTop) {
+    AWEPlayInteractionViewController *page = record.page;
+    BOOL story = record.storyIndicator && record.storyIndicator.superview == page.viewIfLoaded
+        && [record.storyWorkID isEqualToString:record.itemID] && !CGRectIsEmpty(record.storyLine)
+        && !record.storyIndicator.hidden;
+    CGFloat height = story ? CGRectGetHeight(record.storyLine) : 0;
+    if (!story && DKProgressDockPageExpectsVideoTrack(page, NO)) {
+        height = record.progressHeight > 0 && !record.usesStory ? record.progressHeight : gDKLastKnownVideoTrackHeight;
+    }
+    CGFloat target = dockTop - DKProgressDockGap;
+    if (height > 0) target -= height + DKProgressDockGap;
+    CGFloat reserve = !story && height > 0 ? DKProgressTimeLift(record.leftStack ?: record.rightStack) : 0;
+    DKProgressApplyMeasuredText(record, dockTop, target, reserve);
+    if (DKInstagramAuthorOverlayActive()) DKInstagramAuthorSyncLayoutForPageWithDockTop(page, dockTop);
+}
+
 static void DKProgressOffsetSyncDock(UIView *root, BOOL entering, BOOL pagingSettled, DKDockViewport *shared) {
     DKProgressDockRecord *record = objc_getAssociatedObject(root, &kDKProgressDockRecordKey);
     AWEPlayInteractionViewController *page = record.page;
     if (page.viewIfLoaded != root) {
         DKProgressOffsetClearDock(record, root);
+        return;
+    }
+    if (DKVideoSearchViewportActive(record.table)) {
+        // Search has its own stationary input. Never solve against the
+        // selected tab's Dock or schedule a cold-start retry for this page.
+        if (record.managed) DKProgressOffsetClearDock(record, root);
+        record.deferredDockSync = NO;
+        DKProgressRepairHUDChildren(page);
         return;
     }
     if (record.inHostTemporaryOffset && record.managed && record.hasMeasuredGeometry) return;
@@ -891,58 +1000,7 @@ static void DKProgressOffsetSyncDock(UIView *root, BOOL entering, BOOL pagingSet
     }
     CGFloat timeReserve = (!hasStory && (container != nil || record.progressHeight > 0.0))
         ? DKProgressTimeLift(container ?: (left ?: right)) : 0.0;
-    CGFloat textTarget = target - timeReserve;
-    BOOL hasVisibleRelated = (related != nil && !related.hidden && related.alpha > 0.01
-        && CGRectGetHeight(related.bounds) > 1.0);
-    CGFloat textLift = isfinite(upper) ? upper - target : 0;
-    if (!hasVisibleRelated && timeReserve > 0.0 && left && !DKInstagramAuthorOverlayActive()) {
-        CGFloat curLeftAppLift = -(left.transform.ty - DKAdjustDockTranslation(left));
-        CGFloat missingLeftTime = MAX(0.0, timeReserve - MAX(0.0, curLeftAppLift - DKAdjustValue(DKKeyInfoOffset)));
-        textLift += missingLeftTime;
-    }
-    // 防重叠硬护栏：底部「相关搜索」栏、多行文案及「显示视频时长（上方）」读数（0:02 / 4:40）全路径净空保护。
-    // 注意 MeasureUntranslatedVisibleStackBottom 仅扣除了 Dock 平移（已包含 appearance.ty），此处只加回用户手动负向微调，绝不二次相减。
-    if (hasVisibleRelated && isfinite(target)) {
-        CGFloat relatedManual = DKAdjustValue(DKKeyRelatedBarOffset);
-        CGFloat relatedVisualBottom = DKProgressOffsetMeasureUntranslatedVisibleStackBottom(root, related);
-        if (isfinite(relatedVisualBottom) && relatedVisualBottom <= CGRectGetHeight(root.bounds) + 52.0) {
-            textLift = (CGFloat)DKProgressDockEnforceBottomClearance(
-                textLift, relatedVisualBottom + relatedManual, textTarget);
-        }
-    }
-    if (left && !DKInstagramAuthorOverlayActive() && isfinite(textTarget)) {
-        CGFloat leftUserManual = DKAdjustValue(DKKeyInfoOffset);
-        CGFloat leftVisualBottom = DKProgressOffsetMeasureUntranslatedVisibleStackBottom(root, left);
-        if (isfinite(leftVisualBottom) && leftVisualBottom <= CGRectGetHeight(root.bounds) + 6.0) {
-            textLift = (CGFloat)DKProgressDockEnforceBottomClearance(
-                textLift, leftVisualBottom + leftUserManual, textTarget);
-        }
-    }
-    CGFloat rightLift = textLift;
-    if (timeReserve > 0.0 && right) {
-        CGFloat curRightAppLift = -(right.transform.ty - DKAdjustDockTranslation(right));
-        CGFloat missingRightTime = MAX(0.0, timeReserve - MAX(0.0, curRightAppLift - DKAdjustValue(DKKeyInteractionOffset)));
-        rightLift = MAX(rightLift, (isfinite(upper) ? (upper - target) : 0.0) + missingRightTime);
-    }
-    if (right && isfinite(record.nativeRightBottom)) {
-        CGFloat rightLimit = DKProgressOffsetResolveRightBottomLimitCached(
-            page, root, left, record.hasMeasuredNativeAvatarTop, record.measuredNativeAvatarTop, dockTop, textTarget, textLift);
-        if (DKInstagramAuthorOverlayActive()) {
-            rightLift = MAX(rightLift, record.nativeRightBottom - rightLimit);
-        } else if (isfinite(rightLimit) && rightLimit < textTarget) {
-            rightLift = MAX(rightLift, record.nativeRightBottom - rightLimit);
-        }
-    }
-    if (right && isfinite(textTarget)) {
-        CGFloat rightUserManual = DKAdjustValue(DKKeyInteractionOffset);
-        CGFloat rightVisualBottom = DKProgressOffsetMeasureUntranslatedVisibleStackBottom(root, right);
-        if (isfinite(rightVisualBottom) && rightVisualBottom <= CGRectGetHeight(root.bounds) + 6.0) {
-            rightLift = (CGFloat)DKProgressDockEnforceBottomClearance(
-                rightLift, rightVisualBottom + rightUserManual, textTarget);
-        }
-    }
-    record.upperBottom = record.text.contentBottom - textLift;
-    [record.text applyWithLift:textLift rightLift:rightLift];
+    DKProgressApplyMeasuredText(record, dockTop, target, timeReserve);
     DKProgressOffsetNotifySyncObservers(page, dockTop);
     if (page.isDisplaying && !motionBusy) DKProgressDockSample(record);
 }
@@ -1173,7 +1231,7 @@ void DKProgressOffsetFollowLiveDockTop(UIWindow *window, CGFloat windowDockTop, 
                     }
                 }
 
-                CGFloat textLift = isfinite(upper) ? (upper - target) : 0.0;
+                CGFloat textLift = isfinite(upper) ? (upper - target + record.textClearance) : 0.0;
                 CGFloat rightLift = textLift;
                 if (record.rightStack && isfinite(record.nativeRightBottom)) {
                     if (insAuthorActive) {
@@ -1329,21 +1387,7 @@ NSUInteger DKProgressOffsetPrewarmIdleNow(NSUInteger maxCount) {
         }
         CGFloat prewarmDockTop = DKProgressOffsetAuthorDockTopForPage(page);
         if (isfinite(prewarmDockTop)) {
-            CGFloat prewarmTrackH = DKProgressDockPageExpectsVideoTrack(page, NO) ? gDKLastKnownVideoTrackHeight : 0.0;
-            CGFloat prewarmTarget = prewarmDockTop - DKProgressDockGap;
-            if (prewarmTrackH > 0.0) prewarmTarget -= prewarmTrackH + DKProgressDockGap;
-            CGFloat prewarmLift = isfinite(record.nativeUpperBottom) ? (record.nativeUpperBottom - prewarmTarget) : 0.0;
-            CGFloat prewarmRightLift = prewarmLift;
-            if (right && isfinite(record.nativeRightBottom)) {
-                CGFloat prewarmLimit = DKProgressOffsetResolveRightBottomLimit(page, root, left, prewarmDockTop, prewarmTarget, prewarmLift);
-                if (DKInstagramAuthorOverlayActive() || (isfinite(prewarmLimit) && prewarmLimit < prewarmTarget)) {
-                    prewarmRightLift = MAX(prewarmLift, record.nativeRightBottom - prewarmLimit);
-                }
-            }
-            [record.text applyWithLift:prewarmLift rightLift:prewarmRightLift];
-            if (DKInstagramAuthorOverlayActive()) {
-                DKInstagramAuthorSyncLayoutForPageWithDockTop(page, prewarmDockTop);
-            }
+            DKProgressPlacePreloadedText(record, prewarmDockTop);
         }
         DKFeedDockTextLayoutRecordPrewarm(NO);
         warmed++;
@@ -1444,6 +1488,7 @@ void DKProgressOffsetPreparePageBeforeDisplay(UIViewController *page) {
     AWEPlayInteractionViewController *interaction = (AWEPlayInteractionViewController *)page;
     UIView *root = interaction.viewIfLoaded;
     if (!root || !root.window) return;
+    DKProgressRepairHUDChildren(interaction);
     if (!DKProgressDockSpacingActive()) return;
     DKProgressDockRecord *record = DKProgressDockRegister(interaction);
     if (!record) return;
@@ -2119,21 +2164,7 @@ static void DKProgressOffsetPreplaceOffscreenPage(AWEPlayInteractionViewControll
         record.needsTextMeasurement = NO;
         record.deferredTextMeasurement = NO;
     }
-    CGFloat trackH = DKProgressDockPageExpectsVideoTrack(page, NO) ? gDKLastKnownVideoTrackHeight : 0.0;
-    CGFloat target = dockTop - DKProgressDockGap;
-    if (trackH > 0.0) target -= trackH + DKProgressDockGap;
-    CGFloat lift = isfinite(record.nativeUpperBottom) ? (record.nativeUpperBottom - target) : 0.0;
-    CGFloat rightLift = lift;
-    if (right && isfinite(record.nativeRightBottom)) {
-        CGFloat rightLimit = DKProgressOffsetResolveRightBottomLimit(page, root, left, dockTop, target, lift);
-        if (DKInstagramAuthorOverlayActive() || (isfinite(rightLimit) && rightLimit < target)) {
-            rightLift = MAX(lift, record.nativeRightBottom - rightLimit);
-        }
-    }
-    [record.text applyWithLift:lift rightLift:rightLift];
-    if (DKInstagramAuthorOverlayActive()) {
-        DKInstagramAuthorSyncLayoutForPageWithDockTop(page, dockTop);
-    }
+    DKProgressPlacePreloadedText(record, dockTop);
 }
 
 static void DKProgressOffsetHandlePageContentBind(AWEPlayInteractionViewController *page, BOOL forceRemeasure) {
@@ -2188,6 +2219,7 @@ static void DKProgressOffsetHandlePageContentBind(AWEPlayInteractionViewControll
 - (void)viewDidLayoutSubviews {
     %orig;
     if (!NSThread.isMainThread || gDKProgressDockRefreshing) return;
+    DKProgressRepairHUDChildren(self);
     UIView *root = self.viewIfLoaded;
     DKProgressDockRecord *record = root ? objc_getAssociatedObject(root, &kDKProgressDockRecordKey) : nil;
     if (!record && root.window && DKProgressDockSpacingActive()) {
@@ -2323,6 +2355,7 @@ static void DKProgressOffsetHandlePageContentBind(AWEPlayInteractionViewControll
     } else if (gesture.state == UIGestureRecognizerStateEnded || gesture.state == UIGestureRecognizerStateCancelled
                || gesture.state == UIGestureRecognizerStateFailed) {
         DKSmartCleanPageSetProgressSliding(page, NO);
+        if ([page isKindOfClass:%c(AWEPlayInteractionViewController)]) DKProgressRepairHUDChildren((id)page);
         // 等原生拖动状态和手势状态一起退出，即使 Dock 已停帧也完成最后一次对齐。
         DKProgressOffsetScheduleDockRefresh();
     }

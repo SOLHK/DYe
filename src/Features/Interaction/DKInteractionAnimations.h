@@ -4,6 +4,8 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+BOOL DKInteractionMotionEnabled(void);
+void DKInteractionSearchMotion(UIView *surface, UIView *button, UIView *panel, BOOL opening);
 void DKInteractionObserveTouches(UIWindow *window, UIEvent *event);
 #ifdef __cplusplus
 }

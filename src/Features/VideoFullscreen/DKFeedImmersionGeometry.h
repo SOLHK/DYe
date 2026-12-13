@@ -58,6 +58,19 @@ static inline int DKFeedStalledUpwardFlick(double page, double offset, double ta
         && ((advance <= 0.5 && -dy < 0.5 * page) || fabs(advance + dy) <= fmax(18.0, 0.04 * page));
 }
 
+// During startup the first cell can absorb some or all of the finger travel.
+// Only a release back to the recorded first page qualifies. An advancing
+// proposal, a horizontal gesture or a reversal always belongs to the host.
+static inline int DKFeedFirstPageStalled(double page, double offset, double target, double dx, double dy,
+                                         double fingerY, double velocityY) {
+    if (!(page >= 200 && isfinite(page) && isfinite(offset) && fabs(target) <= 1)
+        || offset < -1 || offset > page * 0.85 || !isfinite(dy) || !isfinite(dx)
+        || !isfinite(fingerY) || !isfinite(velocityY) || fingerY > 0 || velocityY < 0) return 0;
+    double distance = fmax(-dy, offset);
+    if (dy > 0 || distance < fmax(24, 0.03 * page) || distance <= fabs(dx) * 1.5) return 0;
+    return distance >= page * 0.16 || fmax(-fingerY, velocityY * 1000) >= 400;
+}
+
 // A smooth, symmetric pulse between full pages. Its slope is zero both at
 // the resting page and when an offscreen cell joins/leaves the viewport.
 static inline double DKFeedInteractionScale(double distance, double height) {
@@ -92,6 +105,14 @@ static inline double DKSearchNativePageHeight(double width, double height, doubl
                                               double barTop, double barHeight) {
     if (fabs(height - full) > 0.5 && fabs(height - barTop) > 0.5) return 0;
     return DKSearchViewportCanExpand(width, barTop, full, barTop, barHeight) ? barTop : 0;
+}
+
+// After a seek the host may lay the HUD children out against the player
+// instead of the pinned interaction view. Preserve their bottom insets.
+static inline double DKFeedHUDOverflow(double bottom, double hud, double full) {
+    double reserve = full - hud;
+    if (!(hud > 200 && reserve >= 32 && reserve < 120 && bottom > hud + 1)) return 0;
+    return bottom >= full - 0.5 * reserve && bottom <= full + 1 ? reserve : 0;
 }
 
 // Only full-page rows participate. Automatic dimensions, special cards and

@@ -14,6 +14,9 @@
 extern "C" {
 #endif
 
+/// 仅修正播放交互层直属子视图误用播放器高度的写入，保留底边间距。
+CGFloat DKProgressHUDOverflow(UIView *child, CGFloat bottom);
+
 /// 进度条容器每轮布局后调用：登记容器并记下进度条的原生底边位置。由进度条容器的统一布局入口调用。
 void DKProgressOffsetLayoutContainer(UIView *container);
 /// 左、右和底部元素栈完成原生布局与外观更新后，合并刷新文字几何。

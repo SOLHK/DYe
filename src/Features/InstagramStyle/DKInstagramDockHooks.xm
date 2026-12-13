@@ -326,7 +326,7 @@ static DKInsBottomTab DKInsDockResolvedTab(AWENormalModeTabBar *bar) {
 }
 
 static BOOL DKInsDetectHostLightPage(AWENormalModeTabBar *bar, DKInsBottomTab curTab) {
-    if (curTab == DKInsBottomTabReels) return NO;
+    if (curTab == DKInsBottomTabReels || DKInsPageInterfaceStyle(bar) == UIUserInterfaceStyleDark) return NO;
 
     // 关键优先级：INS 首页信息流 / INS 消息页 / INS 个人主页直接跟随系统深浅色外观，
     // 绝不被底层仍处于暗色视频流的原生 tabBarButtons 白字误导成白底白图标！
@@ -1214,8 +1214,10 @@ static DKInstagramDockView *DKInsDockForSnapshot(AWENormalModeTabBar *bar) {
 }
 
 - (UIView *)resizableSnapshotViewFromRect:(CGRect)rect afterScreenUpdates:(BOOL)afterUpdates withCapInsets:(UIEdgeInsets)capInsets {
-    UIView *snapshot = [DKInsDockForSnapshot(self) resizableSnapshotViewFromRect:rect
-        afterScreenUpdates:NO withCapInsets:capInsets];
+    DKInstagramDockView *dock = DKInsDockForSnapshot(self);
+    UIView *snapshot = dock && CGRectEqualToRect(rect, dock.bounds)
+        ? [dock makeLiveTransitionReplicaView]
+        : [dock resizableSnapshotViewFromRect:rect afterScreenUpdates:NO withCapInsets:capInsets];
     if (snapshot) return snapshot;
     return %orig;
 }
@@ -1428,6 +1430,14 @@ static DKInstagramDockView *DKInsDockForSnapshot(AWENormalModeTabBar *bar) {
 
 %group DKInsDockFakeTabBarSnapshotHooks
 %hook AWEFakeTabBar
+
+- (UIView *)snapshotViewAfterScreenUpdates:(BOOL)afterUpdates {
+    if ([self respondsToSelector:@selector(realBar)] && self.realBar == (UITabBar *)gInsDouyinBar) {
+        UIView *snapshot = [DKInsDockForSnapshot(gInsDouyinBar) makeLiveTransitionReplicaView];
+        if (snapshot) return snapshot;
+    }
+    return %orig;
+}
 
 - (id)awe_snapshotImageView {
     UITabBar *real = [self respondsToSelector:@selector(realBar)] ? self.realBar : nil;

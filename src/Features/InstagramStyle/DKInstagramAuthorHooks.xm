@@ -1015,24 +1015,29 @@ static void DKInsSyncCardHostVisibility(AWEPlayInteractionViewController *vc,
                                         DKInstagramAuthorView *card,
                                         UIView *leftStack) {
     if (!vc || !vc.isViewLoaded || !card) return;
-    UIView *root = vc.view;
-    BOOL hostHidden = root.isHidden || root.alpha < 0.05;
-    BOOL smartHidden = (leftStack && DKSmartCleanChromeIsHidden(leftStack));
+    // The card already inherits the HUD's visibility. Mirroring the parent's
+    // transient zero opacity into the child can leave a reused card invisible.
+    BOOL smartHidden = leftStack && (DKSmartCleanChromeIsHidden(leftStack) || DKSmartCleanQuickClearOwns(leftStack));
     BOOL inTempHide = [objc_getAssociatedObject(vc, &kDKInsHostTempHiddenKey) boolValue];
     // 评论区液态玻璃/视频全屏激活且非全屏评论遮盖、非长按倍速临时隐藏期间，
     // 忽略抖音关闭半屏评论区时对原生 leftStack 执行的 1~2 帧 alpha 重置闪烁，保持作者卡稳态常亮零闪跳！
-    if (!hostHidden && !smartHidden && !inTempHide
+    if (!smartHidden && !inTempHide
         && (DKCommentFreezeOn() || DKVideoFullscreenOn())
         && !DKCommentFullPanelOnScreen()) {
-        if (card.hidden) card.hidden = NO;
-        if (fabs(card.alpha - 1.0) > 0.005) card.alpha = 1.0;
+        if (card.hidden || fabs(card.alpha - 1.0) > 0.005 || [card.layer animationForKey:@"opacity"]) {
+            [UIView performWithoutAnimation:^{
+                [card.layer removeAnimationForKey:@"opacity"];
+                card.hidden = NO;
+                card.alpha = 1.0;
+            }];
+        }
         return;
     }
     CGFloat logicalAlpha = leftStack ? DKAdjustLayoutAlpha(leftStack) : 1.0;
     if (leftStack && leftStack.alpha < logicalAlpha) logicalAlpha = leftStack.alpha;
     BOOL leftHidden = smartHidden || (leftStack && leftStack.isHidden && logicalAlpha < 0.01);
-    card.hidden = hostHidden || leftHidden;
-    CGFloat targetAlpha = (hostHidden || smartHidden) ? 0.0 : (logicalAlpha < 0.01 && !leftStack.isHidden ? 1.0 : MIN(1.0, MAX(0.0, logicalAlpha)));
+    card.hidden = leftHidden;
+    CGFloat targetAlpha = smartHidden ? 0.0 : (logicalAlpha < 0.01 && !leftStack.isHidden ? 1.0 : MIN(1.0, MAX(0.0, logicalAlpha)));
     if (fabs(card.alpha - targetAlpha) > 0.005) {
         card.alpha = targetAlpha;
     }
@@ -1259,9 +1264,8 @@ CGFloat DKInstagramAuthorSyncLiveDockTopForPage(UIViewController *page, CGFloat 
     return liveAvatarTop;
 }
 
-static void DKInsPopulateAuthorView(AWEPlayInteractionViewController *vc, DKInstagramAuthorView *card) {
-    if (!vc || !card) return;
-    DKInsAuthorSnapshot *snap = DKInsReadAuthorSnapshotFast(vc, NO);
+static void DKInsPopulateAuthorView(AWEPlayInteractionViewController *vc, DKInstagramAuthorView *card,
+                                   DKInsAuthorSnapshot *snap) {
     card.showFollowButton = DKInstagramShowsFollowButton();
     card.hdrExposure = DKInstagramSceneHDRExposureForInteractionVC(vc);
     [card configureWithAwemeID:snap.awemeID
@@ -1381,17 +1385,24 @@ static void DKInsSyncAuthorOverlay(AWEPlayInteractionViewController *vc, BOOL re
     NSString *prevSyncedID = objc_getAssociatedObject(card, &kDKInsAuthorLastSyncedItemKey);
     UITableView *feedTable = (UITableView *)DKFeedTableForView(root);
     BOOL fastScrolling = feedTable && (feedTable.dragging || feedTable.decelerating);
-    BOOL alreadyPopulatedSameItem = !created && curItemID.length > 0 && [curItemID isEqualToString:prevSyncedID];
-
-    if (created || (reloadData && !(fastScrolling && alreadyPopulatedSameItem))) {
-        DKInsPopulateAuthorView(vc, card);
-        if (curItemID.length) {
-            objc_setAssociatedObject(card, &kDKInsAuthorLastSyncedItemKey, curItemID, OBJC_ASSOCIATION_COPY_NONATOMIC);
-        }
+    BOOL sameItem = curItemID.length && [curItemID isEqualToString:prevSyncedID]
+        && [curItemID isEqualToString:card.awemeID];
+    // A transient unbind must not replace measured content with an empty
+    // snapshot. Always refresh before displaying a different item.
+    if (!curItemID.length && prevSyncedID.length && [vc respondsToSelector:@selector(model)] && !vc.model) return;
+    if (created || (curItemID.length && !sameItem) || (!curItemID.length && reloadData && !prevSyncedID)) {
+        [UIView performWithoutAnimation:^{
+            DKInsPopulateAuthorView(vc, card, DKInsReadAuthorSnapshotFast(vc, NO));
+        }];
+        objc_setAssociatedObject(card, &kDKInsAuthorLastSyncedItemKey, curItemID, OBJC_ASSOCIATION_COPY_NONATOMIC);
     } else if (!fastScrolling) {
         // 头像已就绪时仅走零反射树扫描的轻量模型快照同步关注状态；仅当头像尚空时才回退查找原生头像视图
         DKInsAuthorSnapshot *snap = DKInsReadAuthorSnapshotFast(vc, !card.hasAvatarImage);
-        if (snap.liveAvatarImage) [card updateAvatarImage:snap.liveAvatarImage];
+        if (reloadData && sameItem && snap.authorName.length) {
+            [UIView performWithoutAnimation:^{
+                DKInsPopulateAuthorView(vc, card, snap);
+            }];
+        } else if (snap.liveAvatarImage) [card updateAvatarImage:snap.liveAvatarImage];
         if (snap.followStatus != card.followStatus) {
             [card updateFollowStatus:snap.followStatus isSelfAuthor:snap.isSelfAuthor];
         }
@@ -1495,6 +1506,7 @@ static void DKInsPreMaskStacksBeforeHostUpdate(AWEPlayInteractionViewController 
 }
 
 - (void)willDisplay {
+    objc_setAssociatedObject(self, &kDKInsHostTempHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     DKInsPreMaskStacksBeforeHostUpdate(self);
     %orig;
     DKInsSyncAuthorOverlay(self, YES);

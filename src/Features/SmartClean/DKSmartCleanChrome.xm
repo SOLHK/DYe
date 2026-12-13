@@ -186,6 +186,10 @@ static void DKChromeMount(UIView *view) {
 %end
 
 %hook AWEFeedTopBarContainer
+- (void)setHidden:(BOOL)hidden {
+    if (!hidden && DKSmartCleanQuickClearOwns(self)) return;
+    %orig;
+}
 - (void)didMoveToWindow {
     %orig;
     DKChromeMount(self);

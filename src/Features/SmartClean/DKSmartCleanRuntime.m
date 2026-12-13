@@ -766,6 +766,16 @@ static void DKClearButtonRefreshInWindow(UIWindow *window) {
         [window addSubview:button];
         objc_setAssociatedObject(window, &kDKClearButtonKey, button, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    // Comments temporarily cover the player. Keep the cleared controls
+    // owned until the same feed is uncovered, including a cancelled dismissal.
+    DKSmartCleanWindowContext *context = [gSmartCleanWindows objectForKey:window];
+    if (!page && button.cleared && button.page && button.page.viewIfLoaded.window == window
+        && (context.comment || DKFilterBool(button.page, @selector(isCommentVCShowing))
+            || DKFilterBool(button.page, NSSelectorFromString(@"isCommentListShowing")))
+        && DKSmartCleanAncestor(button.page, @"AWEFeedTableViewController") == context.feedOwner) {
+        button.hidden = YES;
+        return;
+    }
     BOOL pageChanged = button.page != page;
     [button applyToPage:page];
     button.hidden = page == nil;

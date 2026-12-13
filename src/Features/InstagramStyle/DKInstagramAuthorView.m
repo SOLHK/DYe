@@ -286,7 +286,9 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
         _awemeID = [awemeID copy];
     }
 
-    _authorName = authorName ?: @"";
+    // A partial same-item refresh must not blink the name or collapse the
+    // caption row while the controller is rebuilding its native elements.
+    if (modelChanged || authorName.length) _authorName = authorName ?: @"";
     if (![_nameLabel.text isEqualToString:_authorName]) {
         _nameLabel.text = _authorName;
     }
@@ -299,7 +301,8 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
     }
     _musicButton.hidden = YES;
 
-    NSString *newCap = captionText ?: @"";
+    NSString *newCap = (!modelChanged && !captionText.length && !authorName.length)
+        ? (_captionText ?: @"") : (captionText ?: @"");
     if (![_captionText isEqualToString:newCap]) {
         _captionText = [newCap copy];
         _lastCaptionMeasuredSource = nil;

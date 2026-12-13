@@ -30,6 +30,8 @@ static Class gDKFeedSafeTableBaseClass = Nil;
 static Class gDKFeedControllerClass = Nil;
 static Class gDKDetailControllerClass = Nil;
 static char kDKFeedSmoothStateKey;
+static char kDKFeedFirstPageDragKey;
+static NSUInteger gFirstPageReleases, gFirstPageRecovered;
 
 @interface UIScrollView (DKPageSnapPrivate)
 - (id)perf_pageSnapController;
@@ -209,26 +211,42 @@ static BOOL DKFeedGetRowMinY(UITableView *table, NSInteger row, CGFloat *outMinY
     return YES;
 }
 
-static void DKFeedRecoverNativeFlick(UITableView *table, CGPoint velocity, CGPoint *target) {
-    if (!target || !NSThread.isMainThread || !table.window || !table.scrollEnabled
-        || !CGAffineTransformIsIdentity(table.transform) || !DKFeedSmoothIsEligibleController(table.delegate)) return;
+typedef struct {
+    CGPoint travel;
+    CGFloat fingerY;
+    CGFloat offset;
+    BOOL active;
+} DKFeedRelease;
+
+// Native callbacks may reset translation/velocity before returning.
+static DKFeedRelease DKFeedReadRelease(UITableView *table) {
     UIPanGestureRecognizer *pan = table.panGestureRecognizer;
-    if (pan.state != UIGestureRecognizerStateEnded && pan.state != UIGestureRecognizerStateChanged) return;
-    CGPoint travel = [pan translationInView:table.window];
+    return { [pan translationInView:table.window], [pan velocityInView:table.window].y, table.contentOffset.y,
+             (BOOL)(pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateChanged) };
+}
+
+static void DKFeedRecoverNativeFlick(UITableView *table, UIViewController *owner, DKFeedRelease release,
+                                     CGPoint velocity, CGPoint *target) {
+    if (!target || !release.active || !NSThread.isMainThread || !table.window || !table.scrollEnabled
+        || !CGAffineTransformIsIdentity(table.transform) || !DKFeedSmoothIsEligibleController(owner)) return;
+    CGPoint travel = release.travel;
     CGFloat page = CGRectGetHeight(table.bounds);
-    if (!DKFeedStalledUpwardFlick(page, table.contentOffset.y, target->y, travel.x, travel.y,
-                                  [pan velocityInView:table.window].y, velocity.y)) return;
-    UIViewController *owner = (UIViewController *)table.delegate;
+    CGFloat inset = table.adjustedContentInset.top;
+    BOOL first = objc_getAssociatedObject(table, &kDKFeedFirstPageDragKey) != nil
+        && DKFeedFirstPageStalled(page, release.offset + inset, target->y + inset, travel.x, travel.y,
+                                  release.fingerY, velocity.y);
+    if (!first && !DKFeedStalledUpwardFlick(page, release.offset, target->y, travel.x, travel.y,
+                                           release.fingerY, velocity.y)) return;
     BOOL waiting = NO;
     if (owner.transitionCoordinator || owner.presentedViewController || DKCommentFullPanelOnScreen()
         || (!DKVideoFeedTableIsSelectedRoot(table, &waiting) && !DKVideoUsesNativeSearchGeometry(table, owner))) return;
     // Respect custom cards, partial pages, end of list, and native inset changes.
-    CGFloat inset = table.adjustedContentInset.top;
     NSInteger row = DKFeedNearestRowForOffsetY(table, target->y + inset, DKFeedRowCount(table));
     CGFloat start, next;
     if (!DKFeedGetRowMinY(table, row, &start) || !DKFeedGetRowMinY(table, row + 1, &next)
         || fabs(target->y + inset - start) > 1.0 || fabs(next - start - page) > 1.0
         || next - inset > table.contentSize.height - page + table.adjustedContentInset.bottom + 0.5) return;
+    if (first && row == 0) gFirstPageRecovered++;
     target->y = next - inset;
 }
 
@@ -300,7 +318,7 @@ NSString *DKGlassFeedRowHeightStats(void) {
         @"玻璃首页行高 固定=%@ 跑=%lu 表准备=%lu 修正=%lu  "
          "表代理=%@ 跑=%lu 表准备=%lu 修正=%lu  "
          "分页=%@ 跑=%lu 表准备=%lu 修正=%lu  "
-         "原点=%@ 跑=%lu 修正=%lu  顺滑无极连滑=%@",
+         "原点=%@ 跑=%lu 修正=%lu  顺滑无极连滑=%@ 首屏松手=%lu 修正=%lu",
         gDKGlassFeedCellStats.installed ? @"已安装" : @"入口缺失",
         (unsigned long)gDKGlassFeedCellStats.runs,
         (unsigned long)gDKGlassFeedCellStats.preparations,
@@ -316,7 +334,8 @@ NSString *DKGlassFeedRowHeightStats(void) {
         gDKGlassFeedOriginStats.installed ? @"已安装" : @"入口缺失",
         (unsigned long)gDKGlassFeedOriginStats.runs,
         (unsigned long)gDKGlassFeedOriginStats.changes,
-        DKFeedSmoothContinuousScrollEnabled() ? @"开" : @"关"];
+        DKFeedSmoothContinuousScrollEnabled() ? @"开" : @"关",
+        (unsigned long)gFirstPageReleases, (unsigned long)gFirstPageRecovered];
 }
 
 // Limit snap interception to the feed table. The original scroll accessor
@@ -412,8 +431,10 @@ NSString *DKGlassFeedRowHeightStats(void) {
     DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable(self, NO);
     if (!targetContentOffset || !state.appliedNormalDeceleration || state.resolvingTarget
         || !DKFeedSmoothShouldBypassPageSnap(self)) {
+        DKFeedRelease release = DKFeedReadRelease(self);
         %orig;
-        if (!state.appliedNormalDeceleration) DKFeedRecoverNativeFlick(self, velocity, targetContentOffset);
+        if (!state.appliedNormalDeceleration)
+            DKFeedRecoverNativeFlick(self, (id)((UITableView *)self).delegate, release, velocity, targetContentOffset);
         return;
     }
     CGFloat proposalY = targetContentOffset->y;
@@ -540,9 +561,10 @@ NSString *DKGlassFeedRowHeightStats(void) {
 - (void)scrollViewWillEndDragging:(UIScrollView *)scrollView
                      withVelocity:(CGPoint)velocity
               targetContentOffset:(CGPoint *)targetContentOffset {
+    DKFeedRelease release = DKFeedReadRelease(self.tableView);
     %orig;
     if (scrollView == self.tableView && !DKFeedSmoothStateForTable(self.tableView, NO).appliedNormalDeceleration)
-        DKFeedRecoverNativeFlick(self.tableView, velocity, targetContentOffset);
+        DKFeedRecoverNativeFlick(self.tableView, self, release, velocity, targetContentOffset);
 }
 %end
 %end
@@ -554,6 +576,13 @@ NSString *DKGlassFeedRowHeightStats(void) {
     UITableView *table = self.tableView;
     if (scrollView && scrollView == table) {
         BOOL smoothOn = DKFeedSmoothScrollActiveForController(self, scrollView);
+        BOOL waiting = NO;
+        BOOL first = !smoothOn && fabs(table.contentOffset.y + table.adjustedContentInset.top) <= 18
+            && ![self isKindOfClass:gDKDetailControllerClass] && DKVideoFeedTableIsSelectedRoot(table, &waiting);
+        objc_setAssociatedObject(table, &kDKFeedFirstPageDragKey, first ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (first && DKFeedRowCount(table) == 1 && [self respondsToSelector:@selector(prefetchFeedListIfNeeded:)]) {
+            [self prefetchFeedListIfNeeded:0];
+        }
         if (!smoothOn && !DKFeedSmoothStateForTable(table, NO)) {
             %orig;
             return;
@@ -575,9 +604,12 @@ NSString *DKGlassFeedRowHeightStats(void) {
     DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable(table, NO);
     if (!targetContentOffset || scrollView != table || !state.appliedNormalDeceleration
         || state.resolvingTarget || !DKFeedSmoothScrollActiveForController(self, scrollView)) {
+        DKFeedRelease release = DKFeedReadRelease(table);
         %orig;
-        if (scrollView == table && !state.appliedNormalDeceleration)
-            DKFeedRecoverNativeFlick(table, velocity, targetContentOffset);
+        if (scrollView == table && !state.appliedNormalDeceleration) {
+            if (objc_getAssociatedObject(table, &kDKFeedFirstPageDragKey)) gFirstPageReleases++;
+            DKFeedRecoverNativeFlick(table, self, release, velocity, targetContentOffset);
+        }
         return;
     }
     // Direct delegate dispatch on hosts without the table-level callback.
