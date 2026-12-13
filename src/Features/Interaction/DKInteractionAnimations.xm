@@ -983,11 +983,12 @@ static void DKMaybeAnimateUnfoldedReplyCell(UICollectionViewCell *cell) {
 %hook DKCommentReplyCellTarget
 - (void)layoutSubviews {
     %orig;
-    DKMaybeAnimateUnfoldedReplyCell(self);
+    DKMaybeAnimateUnfoldedReplyCell((UICollectionViewCell *)self);
 }
 - (void)didMoveToWindow {
     %orig;
-    if (self.window) DKMaybeAnimateUnfoldedReplyCell(self);
+    UICollectionViewCell *cell = (UICollectionViewCell *)self;
+    if (cell.window) DKMaybeAnimateUnfoldedReplyCell(cell);
 }
 %end
 %end
