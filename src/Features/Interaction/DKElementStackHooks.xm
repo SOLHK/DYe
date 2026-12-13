@@ -33,6 +33,15 @@
     %orig(center);
 }
 
+- (void)setBounds:(CGRect)bounds {
+    %orig(bounds);
+    CGFloat bottom = self.center.y + (1.0 - self.layer.anchorPoint.y) * CGRectGetHeight(self.bounds);
+    CGFloat overflow = DKProgressHUDOverflow(self, bottom);
+    if (overflow > 0.0) {
+        self.center = CGPointMake(self.center.x, self.center.y - overflow);
+    }
+}
+
 - (void)setTransform:(CGAffineTransform)transform {
     %orig(transform);
     DKAdjustReassertDockTranslation(self);
@@ -42,6 +51,12 @@
     // 行的显隐在布局前落定，栈按最终的可见行排布一次。
     DKSmartCleanPerformLayoutPass(self, ^{ DKPlaybackCleanApplyStack(self); });
     %orig;
+    CGFloat overflow = DKProgressHUDOverflow(self, CGRectGetMaxY(DKAdjustLayoutFrame(self)));
+    if (overflow > 0.0) {
+        [UIView performWithoutAnimation:^{
+            self.center = CGPointMake(self.center.x, self.center.y - overflow);
+        }];
+    }
     DKSmartCleanPerformLayoutPass(self, ^{
         DKInteractionAppearanceApplyStack(self);
         DKInfoAppearanceApplyStack(self);

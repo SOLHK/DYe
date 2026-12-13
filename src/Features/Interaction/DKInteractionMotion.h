@@ -35,5 +35,13 @@ static inline double DKInteractionTabSwitchOffsetX(int fromSlot, int toSlot, dou
 static inline double DKInteractionReplyUnfoldDelay(int index) {
     if (index <= 0) return 0.0;
     int capped = index > 6 ? 6 : index;
-    return 0.022 * (double)capped;
+    return 0.026 * (double)capped;
+}
+
+// Analytical 99.1% settling duration (ln(110) / (zeta * omega)) for underdamped Liquid Glass springs,
+// clamped generously so soft fluid springs (omega 13.5..16.5, zeta 0.58..0.72) never snap early.
+static inline double DKInteractionSpringSettleDuration(double omega, double zeta) {
+    if (!isfinite(omega) || !isfinite(zeta) || omega <= 0.1 || zeta <= 0.05) return 0.52;
+    double decay = 4.70 / (omega * fmin(1.0, zeta));
+    return fmin(1.12, fmax(0.32, decay));
 }

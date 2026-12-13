@@ -224,7 +224,12 @@ static BOOL DKIsUnderRichContent(UIViewController *controller) {
     return NO;
 }
 
+static NSHashTable<AWEPlayVideoViewController *> *gDKSeenPlayVideoControllers;
+
 static void DKSyncPlayerBackdrop(AWEPlayVideoViewController *controller) {
+    if (!controller) return;
+    if (!gDKSeenPlayVideoControllers) gDKSeenPlayVideoControllers = [NSHashTable weakObjectsHashTable];
+    [gDKSeenPlayVideoControllers addObject:controller];
     if (DKIsUnderRichContent(controller)) return;
     UIView *view = controller.viewIfLoaded;
     BOOL active = !DKVideoIsProfileCoverPreview(view) && DKVideoFeedBackdropActive(view);
@@ -240,6 +245,16 @@ static void DKSyncPlayerBackdrop(AWEPlayVideoViewController *controller) {
 
 // 原生更新会同步转发到显示容器，返回时背景已经落色并挂载。
 - (void)updatePlayerBackgroundViewIfNeededWhenLandscape:(BOOL)landscape fromHomepageHot:(BOOL)fromHomepageHot {
+    %orig;
+    DKSyncPlayerBackdrop(self);
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    DKSyncPlayerBackdrop(self);
+}
+
+- (void)viewDidAppear:(BOOL)animated {
     %orig;
     DKSyncPlayerBackdrop(self);
 }
@@ -480,7 +495,9 @@ static void DKInvalidateRichCollections(UIView *root) {
 // 转场期间集合视图的布局会撤掉贴底压暗的拉伸，转场结束后不一定再布局，这里补一轮。
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
-    if (DKVideoFullscreenOn()) DKInvalidateRichCollections(self.contentListViewController.viewIfLoaded);
+    if (DKVideoFullscreenOn() || DKVideoSearchViewportActive(DKFeedTableForView(self.viewIfLoaded))) {
+        DKInvalidateRichCollections(self.contentListViewController.viewIfLoaded);
+    }
 }
 
 %end
@@ -705,7 +722,8 @@ static void DKRestoreUnusedRichCollectionState(
 static void DKSyncRichCollection(AWEStoryContainerCollectionView *collection) {
     NSArray<UIView *> *media = DKRichContentCenterCollection(collection);
     CGFloat contentHeight = CGRectGetHeight(collection.bounds);
-    CGFloat fullHeight = DKVideoFullscreenOn() ? DKFullCellHeight(collection) : 0.0;
+    BOOL stretchRich = DKVideoFullscreenOn() || DKVideoSearchViewportActive(DKFeedTableForView(collection));
+    CGFloat fullHeight = stretchRich ? DKFullCellHeight(collection) : 0.0;
     if (contentHeight <= 0.0
         || fullHeight <= contentHeight + kDKSignatureTolerance) {
         DKRestoreUnusedRichCollectionState(collection, [NSSet set], [NSSet set]);
@@ -1526,6 +1544,19 @@ NSString *DKLiveChromeStats(UIView *view) {
 %end
 %end
 
+void DKVideoPageChromeSyncSearchBackdrops(UIView *table) {
+    for (AWEPlayVideoViewController *vc in gDKSeenPlayVideoControllers.allObjects) {
+        UIView *v = vc.viewIfLoaded;
+        if (!v || !v.window) continue;
+        if (table && DKFeedTableForView(v) != table) continue;
+        DKSyncPlayerBackdrop(vc);
+        [v setNeedsLayout];
+    }
+    if (table) {
+        DKInvalidateRichCollections(table);
+    }
+}
+
 void DKVideoPageChromeRefresh(void) {
     for (UIViewController *merge in gDKSeenMergeControllers.allObjects) {
         if (DKPinMergeToTarget(merge)) {
@@ -1533,8 +1564,12 @@ void DKVideoPageChromeRefresh(void) {
             [merge.viewIfLoaded layoutIfNeeded];
         }
     }
+    for (AWEPlayVideoViewController *vc in gDKSeenPlayVideoControllers.allObjects) {
+        if (vc.isViewLoaded) DKSyncPlayerBackdrop(vc);
+    }
     for (UIView *view in gDKManagedVisualViews.allObjects) {
-        if (!DKVideoFullscreenOn()) {
+        BOOL stretchActive = DKVideoFullscreenOn() || DKVideoSearchViewportActive(DKFeedTableForView(view));
+        if (!stretchActive) {
             DKRestoreTransformBaseline(view, &kDKRichGradientTransformKey);
             DKRestoreTransformBaseline(view, &kDKVideoGradientTransformKey);
             if (!DKVideoFeedBackdropActive(view)) {

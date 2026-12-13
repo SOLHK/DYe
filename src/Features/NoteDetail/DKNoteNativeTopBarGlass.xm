@@ -2,6 +2,7 @@
 #import "DKGlassGuard.h"
 #import "DKImageOpaque.h"
 #import "DKKeys.h"
+#import "DKNoteBottomBarGeometry.h"
 #import "DKNoteDetailGlassShared.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
@@ -10,6 +11,7 @@
 #import <objc/runtime.h>
 
 @interface DKNoteNativeTopBar : UIView @end
+@interface DKNoteNativeBottomBar : UIView @end
 
 @interface DKNoteRelationButton : UIButton
 @property (nonatomic, strong) id relationItem;
@@ -22,8 +24,12 @@ static Class gDKNoteSegmentedClass;
 static Class gDKNoteSegmentedCellClass;
 static Class gDKNoteIndicatorClass;
 static Class gDKNoteRelationClass;
+static Class gDKNoteNativeBottomBarClass;
+static Class gDKNoteNativeInputClass;
 static NSHashTable<UIView *> *gDKNoteNativeTopBars;
+static NSHashTable<UIView *> *gDKNoteNativeBottomBars;
 static char kDKNoteNativeGlassStateKey;
+static char kDKNoteNativeBottomGlassStateKey;
 
 @interface DKNoteNativeParts : NSObject
 @property (nonatomic, weak) UIImageView *back;
@@ -600,6 +606,268 @@ void DKNoteRefreshNativeTopBars(void) {
     }
 }
 
+#pragma mark - 40.4 原生图文详情底栏（AWEKnowledgeRichContentImpl.FullPageFeedBottomBarView）
+
+@interface DKNoteNativeBottomGlassState : NSObject
+@property (nonatomic, strong) UIVisualEffectView *glassContainer;
+@property (nonatomic, weak) UIView *separator;
+@property (nonatomic, weak) UIView *content;
+@property (nonatomic, weak) UIView *inputView;
+@property (nonatomic, weak) UIStackView *actionsStack;
+@property (nonatomic) CGRect inputGlassFrame;
+@property (nonatomic) CGRect actionsGlassFrame;
+@property (nonatomic) CGRect appliedInputFrame;
+@property (nonatomic) CGRect appliedStackFrame;
+@property (nonatomic) BOOL syncing;
+@property (nonatomic) BOOL resyncPending;
+@end
+
+@implementation DKNoteNativeBottomGlassState
+@end
+
+static DKNoteNativeBottomGlassState *DKNoteNativeBottomState(UIView *bar) {
+    return bar ? objc_getAssociatedObject(bar, &kDKNoteNativeBottomGlassStateKey) : nil;
+}
+
+API_AVAILABLE(ios(26.0))
+static UIView *DKNoteBottomGlassCarrier(UIView *bar, DKNoteNativeBottomGlassState *state) {
+    UIVisualEffectView *container = state.glassContainer;
+    if (!container || container.superview != bar) {
+        [container removeFromSuperview];
+        [UIView performWithoutAnimation:^{
+            UIVisualEffectView *view = [[UIVisualEffectView alloc] initWithEffect:nil];
+            view.frame = bar.bounds;
+            view.userInteractionEnabled = NO;
+            [bar insertSubview:view atIndex:0];
+            state.glassContainer = view;
+        }];
+        container = state.glassContainer;
+    }
+    container.overrideUserInterfaceStyle = DKNotePageStyle(bar);
+    container.frame = bar.bounds;
+    if (!container.effect && !CGRectIsEmpty(container.bounds)) {
+        UIGlassContainerEffect *effect = [UIGlassContainerEffect new];
+        effect.spacing = kDKNoteGlassMergeSpacing;
+        [UIView performWithoutAnimation:^{ container.effect = effect; }];
+    }
+    return container.contentView;
+}
+
+static void DKNoteFindNativeBottomParts(UIView *bar, UIView *glassContainer,
+                                        UIView **outSeparator, UIView **outContent,
+                                        UIView **outInput, UIStackView **outStack) {
+    UIView *separator = nil;
+    UIView *content = nil;
+    UIView *inputView = nil;
+    UIStackView *stackView = nil;
+    for (UIView *child in bar.subviews) {
+        if (child == glassContainer) continue;
+        CGRect frame = DKAdjustLayoutFrame(child);
+        if (!separator && child.subviews.count == 0 && CGRectGetHeight(frame) > 0.0 && CGRectGetHeight(frame) <= 1.2
+            && CGRectGetWidth(frame) >= CGRectGetWidth(bar.bounds) * 0.8) {
+            separator = child;
+            continue;
+        }
+        UIView *foundInput = nil;
+        UIStackView *foundStack = nil;
+        for (UIView *sub in child.subviews) {
+            if (!foundInput && ((gDKNoteNativeInputClass && [sub isKindOfClass:gDKNoteNativeInputClass])
+                || [NSStringFromClass(sub.class) hasSuffix:@"FullPageFeedCommentInputView"])) {
+                foundInput = sub;
+            } else if (!foundStack && [sub isKindOfClass:UIStackView.class]) {
+                foundStack = (UIStackView *)sub;
+            }
+        }
+        if (foundInput && foundStack) {
+            content = child;
+            inputView = foundInput;
+            stackView = foundStack;
+        }
+    }
+    if (outSeparator) *outSeparator = separator;
+    if (outContent) *outContent = content;
+    if (outInput) *outInput = inputView;
+    if (outStack) *outStack = stackView;
+}
+
+API_AVAILABLE(ios(26.0))
+static void DKNoteSyncNativeBottomBar(UIView *bar);
+
+API_AVAILABLE(ios(26.0))
+static void DKNoteScheduleBottomResync(UIView *bar, DKNoteNativeBottomGlassState *state) {
+    if (!bar || !state || state.resyncPending) return;
+    state.resyncPending = YES;
+    __weak UIView *weakBar = bar;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIView *strongBar = weakBar;
+        DKNoteNativeBottomGlassState *current = DKNoteNativeBottomState(strongBar);
+        if (!strongBar || !current) return;
+        current.resyncPending = NO;
+        if (!strongBar.window || !current.inputView || !current.actionsStack) return;
+        CGRect inNow = DKNoteNativeFrame(current.inputView, strongBar);
+        CGRect stNow = DKNoteNativeFrame(current.actionsStack, strongBar);
+        BOOL stale = current.glassContainer.overrideUserInterfaceStyle != DKNotePageStyle(strongBar)
+            || fabs(CGRectGetMidX(inNow) - CGRectGetMidX(current.appliedInputFrame)) > 0.5
+            || fabs(CGRectGetMidY(inNow) - CGRectGetMidY(current.appliedInputFrame)) > 0.5
+            || fabs(CGRectGetWidth(inNow) - CGRectGetWidth(current.appliedInputFrame)) > 0.5
+            || fabs(CGRectGetMidX(stNow) - CGRectGetMidX(current.appliedStackFrame)) > 0.5
+            || fabs(CGRectGetMidY(stNow) - CGRectGetMidY(current.appliedStackFrame)) > 0.5
+            || fabs(CGRectGetWidth(stNow) - CGRectGetWidth(current.appliedStackFrame)) > 0.5;
+        if (stale && !CGRectIsEmpty(inNow) && !CGRectIsEmpty(stNow)) {
+            DKNoteSyncNativeBottomBar(strongBar);
+        }
+    });
+}
+
+API_AVAILABLE(ios(26.0))
+static void DKNoteRestoreNativeBottomBar(UIView *bar, DKNoteNativeBottomGlassState *state) {
+    if (!state) return;
+    [UIView performWithoutAnimation:^{
+        state.syncing = YES;
+        [DKChatGlassStore removeStoreForOwner:bar];
+        [state.glassContainer removeFromSuperview];
+        if (state.separator) DKAdjustFade(state.separator, 1.0, CGSizeZero);
+        if (state.inputView) DKAdjustTransform(state.inputView, CGAffineTransformIdentity);
+        if (state.actionsStack) DKAdjustTransform(state.actionsStack, CGAffineTransformIdentity);
+        DKNoteSetGlassHits(bar, nil);
+        DKNoteSetContentOverflow(bar, NO);
+        objc_setAssociatedObject(bar, &kDKNoteNativeBottomGlassStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }];
+}
+
+API_AVAILABLE(ios(26.0))
+static void DKNoteSyncNativeBottomBar(UIView *bar) {
+    DKNoteNativeBottomGlassState *state = DKNoteNativeBottomState(bar);
+    if (state.syncing) return;
+    if (!DKNoteGlassEnabled() || CGRectGetWidth(bar.bounds) <= 0.0) {
+        DKNoteRestoreNativeBottomBar(bar, state);
+        return;
+    }
+    for (UIView *child in bar.subviews) {
+        if (child == state.glassContainer) continue;
+        [child layoutIfNeeded];
+    }
+    UIView *separator = nil;
+    UIView *content = nil;
+    UIView *inputView = nil;
+    UIStackView *actionsStack = nil;
+    DKNoteFindNativeBottomParts(bar, state.glassContainer, &separator, &content, &inputView, &actionsStack);
+    if (!content || !inputView || !actionsStack) {
+        DKNoteRestoreNativeBottomBar(bar, state);
+        return;
+    }
+    CGRect rawInput = DKNoteNativeFrame(inputView, bar);
+    CGRect rawStack = DKNoteNativeFrame(actionsStack, bar);
+    DKNoteBottomCapsuleLayout layout = DKNoteComputeBottomCapsules(
+        CGRectGetWidth(bar.bounds),
+        CGRectGetMinX(rawInput), CGRectGetMinY(rawInput), CGRectGetWidth(rawInput), CGRectGetHeight(rawInput),
+        CGRectGetMinX(rawStack), CGRectGetMinY(rawStack), CGRectGetWidth(rawStack), CGRectGetHeight(rawStack));
+    if (!layout.valid) {
+        DKNoteScheduleBottomResync(bar, state);
+        return;
+    }
+    if (!state) {
+        state = [DKNoteNativeBottomGlassState new];
+        objc_setAssociatedObject(bar, &kDKNoteNativeBottomGlassStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    state.syncing = YES;
+    if (state.separator && state.separator != separator) DKAdjustFade(state.separator, 1.0, CGSizeZero);
+    if (state.inputView && state.inputView != inputView) DKAdjustTransform(state.inputView, CGAffineTransformIdentity);
+    if (state.actionsStack && state.actionsStack != actionsStack) DKAdjustTransform(state.actionsStack, CGAffineTransformIdentity);
+
+    state.separator = separator;
+    state.content = content;
+    state.inputView = inputView;
+    state.actionsStack = actionsStack;
+    state.appliedInputFrame = rawInput;
+    state.appliedStackFrame = rawStack;
+
+    CGRect inputRect = CGRectMake(layout.inputX, layout.inputY, layout.inputWidth, layout.inputHeight);
+    CGRect actionsRect = CGRectMake(layout.actionsX, layout.actionsY, layout.actionsWidth, layout.actionsHeight);
+    state.inputGlassFrame = inputRect;
+    state.actionsGlassFrame = actionsRect;
+
+    DKChatGlassStore *store = [DKChatGlassStore storeForOwner:bar create:YES];
+    [store beginWithClear:DKPrefBool(DKKeyNoteDetailGlassClear) style:DKNotePageStyle(bar)];
+    [store clearBackingOfView:bar];
+    [store clearBackingOfView:content];
+    [store clearBackingOfView:inputView];
+    if (separator) DKAdjustFade(separator, 0.0, CGSizeZero);
+
+    CGFloat inDx = (CGRectGetMinX(inputRect) + 6.0) - CGRectGetMinX(rawInput);
+    CGFloat inDy = CGRectGetMidY(inputRect) - CGRectGetMidY(rawInput);
+    DKAdjustTransform(inputView, CGAffineTransformMakeTranslation(inDx, inDy));
+
+    CGAffineTransform stackTransform = CGAffineTransformConcat(
+        CGAffineTransformMakeScale(layout.stackScale, layout.stackScale),
+        CGAffineTransformMakeTranslation(layout.stackTx, layout.stackTy));
+    DKAdjustTransform(actionsStack, stackTransform);
+
+    UIView *carrier = DKNoteBottomGlassCarrier(bar, state);
+    CGFloat radius = layout.inputHeight * 0.5;
+    UIVisualEffectView *inGlass = [store placeGlassFor:inputView in:carrier frame:inputRect
+                                                 shape:DKChatGlassShapeRounded radius:radius interactive:YES tint:nil];
+    DKNoteStyleGlass(inGlass, bar, radius);
+    UIVisualEffectView *actGlass = [store placeGlassFor:actionsStack in:carrier frame:actionsRect
+                                                  shape:DKChatGlassShapeRounded radius:radius interactive:YES tint:nil];
+    DKNoteStyleGlass(actGlass, bar, radius);
+
+    NSMutableArray<DKNoteGlassHit *> *hits = [NSMutableArray arrayWithObject:
+        [DKNoteGlassHit hitWithRect:inputRect target:inputView]];
+    NSArray<UIView *> *items = actionsStack.arrangedSubviews.count > 0 ? actionsStack.arrangedSubviews : actionsStack.subviews;
+    NSMutableArray<UIView *> *visibleItems = [NSMutableArray arrayWithCapacity:items.count];
+    for (UIView *item in items) {
+        if (!item.hidden && item.alpha > 0.01) [visibleItems addObject:item];
+    }
+    if (visibleItems.count > 0) {
+        CGFloat segW = CGRectGetWidth(actionsRect) / (CGFloat)visibleItems.count;
+        for (NSUInteger i = 0; i < visibleItems.count; i++) {
+            CGRect seg = CGRectMake(CGRectGetMinX(actionsRect) + segW * (CGFloat)i,
+                                    CGRectGetMinY(actionsRect), segW, CGRectGetHeight(actionsRect));
+            [hits addObject:[DKNoteGlassHit hitWithRect:seg target:visibleItems[i]]];
+        }
+    }
+    DKNoteSetGlassHits(bar, hits);
+    DKNoteSetContentOverflow(bar, YES);
+    [store end];
+    state.syncing = NO;
+    DKNoteScheduleBottomResync(bar, state);
+}
+
+void DKNoteRefreshNativeBottomBars(void) {
+    if (@available(iOS 26.0, *)) {
+        for (UIView *bar in gDKNoteNativeBottomBars.allObjects) DKNoteSyncNativeBottomBar(bar);
+    }
+}
+
+%group DKNoteNativeBottomBarHooks
+%hook DKNoteNativeBottomBar
+- (void)layoutSubviews {
+    %orig;
+    if (!NSThread.isMainThread) return;
+    if (@available(iOS 26.0, *)) {
+        [gDKNoteNativeBottomBars addObject:self];
+        DKNoteSyncNativeBottomBar(self);
+    }
+}
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *result = %orig;
+    if (!NSThread.isMainThread || !DKNoteGlassEnabled()) return result;
+    DKNoteNativeBottomGlassState *state = DKNoteNativeBottomState(self);
+    if (!state || CGRectIsEmpty(state.inputGlassFrame)) return result;
+    BOOL insideGlass = CGRectContainsPoint(state.inputGlassFrame, point)
+        || CGRectContainsPoint(state.actionsGlassFrame, point);
+    if (!insideGlass) {
+        // 胶囊外空白缝隙与底部安全区直接透传给底层评论列表滚动
+        return nil;
+    }
+    if (result && result != self && result != state.content) return result;
+    return DKNoteGlassTargetAtPoint(self, point) ?: result;
+}
+%end
+%end
+
 %group DKNoteNativeTopBarHooks
 %hook DKNoteNativeTopBar
 - (void)layoutSubviews {
@@ -652,17 +920,24 @@ void DKNoteRefreshNativeTopBars(void) {
 %ctor {
     if (!DKGlassOSAvailable()) return;
     gDKNoteNativeTopBarClass = objc_getClass("AWEKnowledgeRichContentImpl.FullPageFeedTopBarView");
-    if (!gDKNoteNativeTopBarClass) return;
-    gDKNoteAuthorClass = objc_getClass("_TtCC27AWEKnowledgeRichContentImpl22FullPageFeedTopBarView19AuthorContainerView");
-    gDKNoteRecommendClass = objc_getClass("_TtCC27AWEKnowledgeRichContentImpl22FullPageFeedTopBarView22RecommendContainerView");
-    gDKNoteSegmentedClass = objc_getClass("IESSegmentedControl");
-    gDKNoteSegmentedCellClass = objc_getClass("IESSegmentedItemCell");
-    gDKNoteIndicatorClass = objc_getClass("IESSegmentedIndicator");
-    Class relationClass = objc_getClass("AWEKnowledgeRichContentImpl.FullPageFeedRelationButton");
-    if (class_getInstanceMethod(relationClass, @selector(setRelationItem:))
-        && class_getInstanceMethod(relationClass, @selector(relationItem))) gDKNoteRelationClass = relationClass;
-    gDKNoteNativeTopBars = [NSHashTable weakObjectsHashTable];
-    %init(DKNoteNativeTopBarHooks, DKNoteNativeTopBar=gDKNoteNativeTopBarClass);
-    DKNoteInstallSegmentedOverflowHooks();
-    if (gDKNoteRelationClass) %init(DKNoteRelationButtonHooks, DKNoteRelationButton=gDKNoteRelationClass);
+    gDKNoteNativeBottomBarClass = objc_getClass("AWEKnowledgeRichContentImpl.FullPageFeedBottomBarView");
+    gDKNoteNativeInputClass = objc_getClass("AWEKnowledgeRichContentImpl.FullPageFeedCommentInputView");
+    if (gDKNoteNativeTopBarClass) {
+        gDKNoteAuthorClass = objc_getClass("_TtCC27AWEKnowledgeRichContentImpl22FullPageFeedTopBarView19AuthorContainerView");
+        gDKNoteRecommendClass = objc_getClass("_TtCC27AWEKnowledgeRichContentImpl22FullPageFeedTopBarView22RecommendContainerView");
+        gDKNoteSegmentedClass = objc_getClass("IESSegmentedControl");
+        gDKNoteSegmentedCellClass = objc_getClass("IESSegmentedItemCell");
+        gDKNoteIndicatorClass = objc_getClass("IESSegmentedIndicator");
+        Class relationClass = objc_getClass("AWEKnowledgeRichContentImpl.FullPageFeedRelationButton");
+        if (class_getInstanceMethod(relationClass, @selector(setRelationItem:))
+            && class_getInstanceMethod(relationClass, @selector(relationItem))) gDKNoteRelationClass = relationClass;
+        gDKNoteNativeTopBars = [NSHashTable weakObjectsHashTable];
+        %init(DKNoteNativeTopBarHooks, DKNoteNativeTopBar=gDKNoteNativeTopBarClass);
+        DKNoteInstallSegmentedOverflowHooks();
+        if (gDKNoteRelationClass) %init(DKNoteRelationButtonHooks, DKNoteRelationButton=gDKNoteRelationClass);
+    }
+    if (gDKNoteNativeBottomBarClass) {
+        gDKNoteNativeBottomBars = [NSHashTable weakObjectsHashTable];
+        %init(DKNoteNativeBottomBarHooks, DKNoteNativeBottomBar=gDKNoteNativeBottomBarClass);
+    }
 }

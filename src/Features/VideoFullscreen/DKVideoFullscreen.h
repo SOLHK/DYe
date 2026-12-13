@@ -102,6 +102,9 @@ void DKProgressUnderlineLayoutPureContainer(UIView *container);
 /// 开关变化时还原不再需要的背景/控件变换；玻璃仍开着时保留根 feed 所需的背景延伸。
 void DKVideoPageChromeRefresh(void);
 
+/// 搜索详情视口激活或输入栏透明化后，立即同步在屏播放器的环境灰底延伸与图文贴底渐变。
+void DKVideoPageChromeSyncSearchBackdrops(UIView *table);
+
 /// 视频全屏有效状态变化（含 Instagram风 子开关切换）后同步刷新底栏背景、页面沉浸与还原回调。
 void DKVideoFullscreenSyncAfterChange(void);
 

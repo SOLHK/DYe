@@ -108,11 +108,13 @@ static inline double DKSearchNativePageHeight(double width, double height, doubl
 }
 
 // After a seek the host may lay the HUD children out against the player
-// instead of the pinned interaction view. Preserve their bottom insets.
+// instead of the pinned interaction view (including stacks with chapter or
+// bottom-anchor insets). Preserve their bottom insets without double-lifting.
 static inline double DKFeedHUDOverflow(double bottom, double hud, double full) {
     double reserve = full - hud;
     if (!(hud > 200 && reserve >= 32 && reserve < 120 && bottom > hud + 1)) return 0;
-    return bottom >= full - 0.5 * reserve && bottom <= full + 1 ? reserve : 0;
+    double threshold = fmax(hud + 10.0, full - 0.82 * reserve);
+    return bottom >= threshold && bottom <= full + 2.0 ? reserve : 0;
 }
 
 // Only full-page rows participate. Automatic dimensions, special cards and

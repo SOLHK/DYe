@@ -75,6 +75,7 @@ static void DKApplyBarBackground(UIView *view, BOOL clear) {
 #pragma mark - 底栏移除
 
 static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar);
+static NSHashTable<AWECommentInputBackgroundView *> *gDetailInputs;
 
 %hook AWEAwemeDetailTableViewController
 
@@ -84,6 +85,11 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar);
     for (UIView *view in self.tableView.superview.subviews) {
         if ([view isKindOfClass:%c(AWECommentInputBackgroundView)])
             DKApplyDetailBarTransparency((AWECommentInputBackgroundView *)view);
+    }
+    for (AWECommentInputBackgroundView *bar in gDetailInputs.allObjects) {
+        if (bar.window && [bar isDescendantOfView:self.viewIfLoaded]) {
+            DKApplyDetailBarTransparency(bar);
+        }
     }
 }
 
@@ -190,7 +196,6 @@ static void DKSyncDetailBarSurface(AWEAwemeDetailBottomBarCoordinator *coordinat
 static char kSearchInputGlassKey;
 static char kDetailPlateKey;
 static char kSearchInputFrameKey;
-static NSHashTable<AWECommentInputBackgroundView *> *gDetailInputs;
 static const CGFloat kSearchGlassInset = 14.0;
 
 // The Swift row spans the screen. Its placeholder and text view overlap,
@@ -248,18 +253,31 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
     // The same Swift row also hosts direct replies outside search.
     NSInteger mode = search ? DKPrefInteger(DKKeySearchVideoInputStyle)
         : (table && DKPrefBool(DKKeyCommentGlass) ? 1 : 0);
-    BOOL clear = DKVideoFullscreenOn() || search || mode != 0;
+    BOOL clear = DKVideoFullscreenOn() || DKVideoSearchViewportActive(table) || mode != 0;
     UIView *fill = DKBarFillView(bar, 1);
     if (fill) DKApplyBarBackground(fill, clear);
     DKApplyBarBackground(bar, clear);
     if ([owner respondsToSelector:@selector(bottomBarCoordinator)]) {
         DKSyncDetailBarSurface(owner.bottomBarCoordinator, clear);
     }
+    if (clear && search && table) {
+        DKVideoPageChromeSyncSearchBackdrops(table);
+    }
     // The editing composer and keyboard have a different layout.
-    CGRect rectInHost = table ? [bar convertRect:bar.bounds toView:table.superview] : CGRectZero;
+    // On Douyin 40.4 the bar sits inside each cell's full-height root view (402x874)
+    // rather than table.superview, so converting to table.superview shifts with contentOffset.
+    UIView *tableHost = table.superview;
+    UIView *barHost = bar.superview;
+    CGFloat fullHostH = CGRectGetHeight(tableHost.bounds);
+    BOOL cellHostedFullHeight = (barHost && tableHost && fullHostH > 200.0
+        && fabs(CGRectGetHeight(barHost.bounds) - fullHostH) <= 1.5);
+    CGRect rectInHost = CGRectZero;
+    if (tableHost) {
+        rectInHost = cellHostedFullHeight ? bar.frame : [bar convertRect:bar.bounds toView:tableHost];
+    }
     BOOL resting = (search || mode != 0) && !DKShouldHideDetailBottomBar()
         && CGRectGetHeight(rectInHost) > 0 && CGRectGetHeight(rectInHost) < 120
-        && fabs(CGRectGetMaxY(rectInHost) - CGRectGetMaxY(table.superview.bounds)) < 1.0;
+        && fabs(CGRectGetMaxY(rectInHost) - fullHostH) < 1.5;
     if (resting && search) DKVideoPrepareSearchViewport(table, rectInHost);
 
     DKChatGlassView *glass = objc_getAssociatedObject(bar, &kSearchInputGlassKey);
@@ -414,10 +432,15 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
 
 - (void)updateBottomBarBackgroundViewWithBottomBarView:(UIView *)bottomBarView {
     %orig;
+    UITableView *table = (UITableView *)DKFeedTableForView(bottomBarView);
     BOOL search = [bottomBarView isKindOfClass:%c(AWECommentInputBackgroundView)]
         && DKVideoUsesNativeSearchGeometry(bottomBarView, nil);
-    DKSyncDetailBarSurface(self, DKVideoFullscreenOn() || search ||
-        ([bottomBarView isKindOfClass:%c(AWECommentInputBackgroundView)] && DKPrefBool(DKKeyCommentGlass)));
+    NSInteger searchMode = search ? DKPrefInteger(DKKeySearchVideoInputStyle) : 0;
+    BOOL shouldClear = DKVideoFullscreenOn() || (table && DKVideoSearchViewportActive(table))
+        || (search && searchMode != 0)
+        || (!search && [bottomBarView isKindOfClass:%c(AWECommentInputBackgroundView)] && DKPrefBool(DKKeyCommentGlass));
+    DKSyncDetailBarSurface(self, shouldClear);
+    if (shouldClear && search && table) DKVideoPageChromeSyncSearchBackdrops(table);
     if ([bottomBarView isKindOfClass:%c(AWECommentInputBackgroundView)]) [bottomBarView setNeedsLayout];
 }
 

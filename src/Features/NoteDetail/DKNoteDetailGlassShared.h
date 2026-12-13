@@ -26,6 +26,7 @@ UIView *DKNoteGlassTargetAtPoint(UIView *bar, CGPoint point);
 UIScrollView *DKNoteScrollerForBar(UIView *bar);
 void DKNoteSetContentOverflow(UIView *bar, BOOL overflow);
 void DKNoteRefreshNativeTopBars(void);
+void DKNoteRefreshNativeBottomBars(void);
 void DKNoteSetSegmentedOverflow(UIView *bar, BOOL enabled);
 void DKNoteInstallSegmentedOverflowHooks(void);
 

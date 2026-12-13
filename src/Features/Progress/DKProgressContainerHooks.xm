@@ -25,6 +25,15 @@
     %orig(center);
 }
 
+- (void)setBounds:(CGRect)bounds {
+    %orig(bounds);
+    CGFloat bottom = self.center.y + (1.0 - self.layer.anchorPoint.y) * CGRectGetHeight(self.bounds);
+    CGFloat overflow = DKProgressHUDOverflow(self, bottom);
+    if (overflow > 0.0) {
+        self.center = CGPointMake(self.center.x, self.center.y - overflow);
+    }
+}
+
 - (void)didMoveToWindow {
     %orig;
     DKProgressOffsetLayoutContainer(self);
@@ -32,6 +41,12 @@
 
 - (void)layoutSubviews {
     %orig;
+    CGFloat overflow = DKProgressHUDOverflow(self, CGRectGetMaxY(self.frame));
+    if (overflow > 0.0) {
+        [UIView performWithoutAnimation:^{
+            self.center = CGPointMake(self.center.x, self.center.y - overflow);
+        }];
+    }
     DKPlaybackOverlayLayoutProgress(self);
     DKProgressUnderlineLayoutPureContainer(self);
     DKProgressTimeLayoutContainer(self);

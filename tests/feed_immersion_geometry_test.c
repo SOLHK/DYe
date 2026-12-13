@@ -1,5 +1,6 @@
 #include "../src/Features/VideoFullscreen/DKFeedImmersionGeometry.h"
 #include "../src/Features/Interaction/DKInteractionMotion.h"
+#include "../src/Features/NoteDetail/DKNoteBottomBarGeometry.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,7 +31,17 @@ int main(void) {
     expect(close_to(DKFeedHUDOverflow(874, 791, 874), 83), "smaller viewport");
     expect(close_to(DKFeedHUDOverflow(896, 824, 896), 72), "nonstandard reserve");
     expect(!DKFeedHUDOverflow(956, 956, 956) && !DKFeedHUDOverflow(956, 465, 956), "no reserve or keyboard");
-    expect(!DKFeedHUDOverflow(904, 873, 956) && !DKFeedHUDOverflow(1000, 873, 956), "partial and offscreen controls");
+    expect(close_to(DKFeedHUDOverflow(904, 873, 956), 83)
+           && !DKFeedHUDOverflow(904 - 83, 873, 956),
+           "chapter or anchor inset stack laid out against 956 still lifts once");
+    expect(close_to(DKFeedHUDOverflow(890, 873, 956), 83)
+           && !DKFeedHUDOverflow(890 - 83, 873, 956),
+           "wider bottom margin stack laid out against 956 lifts cleanly");
+    expect(close_to(DKFeedHUDOverflow(812, 791, 874), 83)
+           && !DKFeedHUDOverflow(812 - 83, 791, 874),
+           "40.4 search detail HUD child laid out against 874 lifts cleanly");
+    expect(!DKFeedHUDOverflow(880, 873, 956) && !DKFeedHUDOverflow(1000, 873, 956),
+           "near-HUD tolerance and offscreen controls stay untouched");
     expect(DKFeedFirstPageStalled(956, 0, 0, 3, -87, -480, 0), "cold first flick with no table travel");
     expect(DKFeedFirstPageStalled(956, 36, 0, 5, -211, -110, 0.1), "cold start lost initial travel");
     expect(DKFeedFirstPageStalled(956, 178, 0, 1, 0, 0, 0), "translation reset before release");
@@ -59,6 +70,30 @@ int main(void) {
     expect(close_to(DKInteractionReplyUnfoldDelay(0), 0) && DKInteractionReplyUnfoldDelay(3) > DKInteractionReplyUnfoldDelay(1)
            && close_to(DKInteractionReplyUnfoldDelay(20), DKInteractionReplyUnfoldDelay(6)),
            "reply unfold stagger is bounded and monotonic");
+    double settlePress = DKInteractionSpringSettleDuration(15.5, 0.58);
+    double settleSheet = DKInteractionSpringSettleDuration(15.8, 0.66);
+    expect(settlePress > 0.48 && settlePress < 0.95 && settleSheet > 0.42 && settleSheet < 0.85,
+           "silky liquid glass springs settle smoothly without premature truncation");
+
+    // 40.4 NoteDetail bottom bar (1797148060: barWidth=402, input={{12, 8.667}, {174, 40}}, stack={{192, 8}, {208, 41}})
+    double widths[] = {375.0, 390.0, 402.0, 440.0};
+    for (int i = 0; i < 4; ++i) {
+        double w = widths[i];
+        double stackW = 208.0;
+        double stackX = w - 2.0 - stackW;
+        double inputW = stackX - 18.0;
+        DKNoteBottomCapsuleLayout layout = DKNoteComputeBottomCapsules(w, 12.0, 8.6667, inputW, 40.0,
+                                                                       stackX, 8.0, stackW, 41.0);
+        expect(layout.valid && close_to(layout.inputHeight, 46.0) && close_to(layout.actionsHeight, 46.0),
+               "40.4 NoteDetail capsules have 46pt height");
+        expect(layout.inputX >= 8.0 - 1e-6
+               && layout.actionsX - (layout.inputX + layout.inputWidth) >= 6.0 - 1e-6
+               && (layout.actionsX + layout.actionsWidth) <= w - 8.0 + 1e-6,
+               "40.4 NoteDetail capsules keep edge and inter-capsule margins across screen widths");
+        expect(layout.stackScale > 0.85 && layout.stackScale <= 1.0
+               && stackW * layout.stackScale <= layout.actionsWidth - 4.0 + 1e-6,
+               "40.4 NoteDetail 4-button stack fits inside right capsule without clipping");
+    }
     expect(close_to(DKFeedInteractionScale(0, 874), 1), "resting page unchanged");
     expect(close_to(DKFeedInteractionScale(874, 874), 1), "offscreen page unchanged");
     expect(close_to(DKFeedInteractionScale(437, 874), 0.935), "bounded mid page scale");

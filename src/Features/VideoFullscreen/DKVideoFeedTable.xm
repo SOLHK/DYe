@@ -193,8 +193,10 @@ UIView *DKFeedTableForView(UIView *view) {
 }
 
 BOOL DKVideoFeedBackdropActive(UIView *view) {
-    if (DKVideoFullscreenOn()) return !DKVideoUsesNativeSearchGeometry(view, nil);
     UIView *table = DKFeedTableForView(view);
+    if (DKVideoSearchViewportActive(table))
+        return DKVideoFeedTableOriginalHeight(table) != nil;
+    if (DKVideoFullscreenOn()) return !DKVideoUsesNativeSearchGeometry(view, nil);
     return DKVideoFeedTableImmersionActive(table)
         && DKVideoFeedTableOriginalHeight(table) != nil;
 }
@@ -628,6 +630,24 @@ static void DKRefreshFeedTable(UITableView *table) {
     }
 }
 
+static UIView *DKFindMountedSearchInputBarInTree(UIView *root, Class barCls, CGFloat full, NSUInteger depth) {
+    if (!root || !barCls || depth > 5) return nil;
+    for (UIView *sub in root.subviews) {
+        if (sub.hidden || sub.alpha <= 0.01) continue;
+        if ([sub isKindOfClass:barCls]) {
+            UIView *barHost = sub.superview;
+            if (barHost && fabs(CGRectGetHeight(barHost.bounds) - full) <= 1.5) {
+                return sub;
+            }
+        }
+        if (depth < 5) {
+            UIView *hit = DKFindMountedSearchInputBarInTree(sub, barCls, full, depth + 1);
+            if (hit) return hit;
+        }
+    }
+    return nil;
+}
+
 // Do not turn on frame/row interception while a native swipe is in flight.
 // A queued request must re-read the mounted bar (it may now be editing).
 static void DKPrepareMountedSearchTable(UITableView *table) {
@@ -640,8 +660,25 @@ static void DKPrepareMountedSearchTable(UITableView *table) {
         || !DKVideoUsesNativeSearchGeometry(table, nil)) return;
     UIView *host = table.superview;
     CGFloat full = CGRectGetHeight(host.bounds);
+    Class barCls = %c(AWECommentInputBackgroundView);
+    NSMutableArray<UIView *> *candidates = [NSMutableArray array];
     for (UIView *bar in host.subviews) {
-        if (![bar isKindOfClass:%c(AWECommentInputBackgroundView)] || bar.hidden || bar.alpha <= 0.01) continue;
+        if ([bar isKindOfClass:barCls] && !bar.hidden && bar.alpha > 0.01) {
+            [candidates addObject:bar];
+        }
+    }
+    // 抖音 40.4 将 AWECommentInputBackgroundView 挂载在每个 Cell 的 AWEAwemeDetailCellViewController.view 内而非 table.superview
+    if (candidates.count == 0) {
+        for (UITableViewCell *cell in table.visibleCells) {
+            UIView *cellBar = DKFindMountedSearchInputBarInTree(cell, barCls, full, 0);
+            if (cellBar) [candidates addObject:cellBar];
+        }
+        if (candidates.count == 0) {
+            UIView *treeBar = DKFindMountedSearchInputBarInTree(table, barCls, full, 0);
+            if (treeBar) [candidates addObject:treeBar];
+        }
+    }
+    for (UIView *bar in candidates) {
         CGFloat native = DKSearchNativePageHeight(CGRectGetWidth(table.bounds), CGRectGetHeight(table.bounds),
             full, CGRectGetMinY(bar.frame), CGRectGetHeight(bar.frame));
         if (native <= 0) continue;
@@ -656,6 +693,8 @@ static void DKPrepareMountedSearchTable(UITableView *table) {
         objc_setAssociatedObject(table, &kDKPadFeedBottomReserveKey, @(full - native), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [gStretchedTables addObject:table];
         DKRefreshFeedTable(table);
+        DKVideoPageChromeRefresh();
+        DKVideoPageChromeSyncSearchBackdrops(table);
         return;
     }
 }

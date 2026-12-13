@@ -380,7 +380,8 @@ CGFloat DKProgressHUDOverflow(UIView *child, CGFloat bottom) {
 // Handles constraints committed before attachment or before the HUD was pinned.
 static void DKProgressRepairHUDChildren(AWEPlayInteractionViewController *page) {
     UIView *root = page.viewIfLoaded;
-    if (!root || !DKVideoSearchViewportActive(DKFeedTableForView(root))) return;
+    UIView *table = DKFeedTableForView(root);
+    if (!root || !table || !DKVideoFeedTableOriginalHeight(table)) return;
     for (UIView *view in root.subviews) {
         if (![view isKindOfClass:%c(AWEElementStackView)] && ![view isKindOfClass:%c(AWEDPlayerProgressContainerView)]) continue;
         CGFloat correction = DKProgressHUDOverflow(view, CGRectGetMaxY(DKAdjustLayoutFrame(view)));
@@ -2352,10 +2353,18 @@ static void DKProgressOffsetHandlePageContentBind(AWEPlayInteractionViewControll
     UIViewController *page = DKPlayInteractionControllerForView(self);
     if (gesture.state == UIGestureRecognizerStateBegan || gesture.state == UIGestureRecognizerStateChanged) {
         DKSmartCleanPageSetProgressSliding(page, YES);
+        if ([page isKindOfClass:%c(AWEPlayInteractionViewController)]) DKProgressRepairHUDChildren((id)page);
     } else if (gesture.state == UIGestureRecognizerStateEnded || gesture.state == UIGestureRecognizerStateCancelled
                || gesture.state == UIGestureRecognizerStateFailed) {
         DKSmartCleanPageSetProgressSliding(page, NO);
-        if ([page isKindOfClass:%c(AWEPlayInteractionViewController)]) DKProgressRepairHUDChildren((id)page);
+        if ([page isKindOfClass:%c(AWEPlayInteractionViewController)]) {
+            DKProgressRepairHUDChildren((id)page);
+            __weak AWEPlayInteractionViewController *weakPage = (id)page;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                AWEPlayInteractionViewController *strongPage = weakPage;
+                if (strongPage) DKProgressRepairHUDChildren(strongPage);
+            });
+        }
         // 等原生拖动状态和手势状态一起退出，即使 Dock 已停帧也完成最后一次对齐。
         DKProgressOffsetScheduleDockRefresh();
     }

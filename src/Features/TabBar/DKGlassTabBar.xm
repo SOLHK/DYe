@@ -333,8 +333,8 @@ static void DKGlassSyncNativeCover(AWENormalModeTabBar *bar) {
                 gHasDockPose = NO;
                 gFeedSessionGeneration++;
                 gSiriaiFadeGeneration++;
-            } else {
-                // 原生覆盖退场时沿同一弹簧从最后一帧展开。
+            } else if (gFeedCompact || fabs(gFeedProgress) > 0.01) {
+                // 仅在原本确实处于收缩态时沿同一弹簧平滑展开；本就处于展开态时零脉冲、零跳动。
                 DKGlassApplyFeedMotion(gFeedProgress);
                 DKGlassTabBarSetFeedCompact(NO, YES);
             }
@@ -3921,16 +3921,19 @@ UIView *DKGlassTabBarCollapsedHitView(void) {
     if (_matteView) _matteView.hidden = YES;
 
     if (@available(iOS 26.0, *)) {
-        UIUserInterfaceStyle effStyle = (gGlassMaterialStyle != UIUserInterfaceStyleUnspecified)
+        UIUserInterfaceStyle barTrait = (gGlassMaterialStyle != UIUserInterfaceStyleUnspecified)
             ? gGlassMaterialStyle
             : (lightBackdrop ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark);
+        UIUserInterfaceStyle glassStyle = (clearGlass || pinkMist)
+            ? ((gGlassStyle != UIUserInterfaceStyleUnspecified) ? gGlassStyle : barTrait)
+            : barTrait;
         if (!_liveGlassView) {
             _liveGlassView = [[UIVisualEffectView alloc] initWithEffect:nil];
             _liveGlassView.userInteractionEnabled = NO;
             [self insertSubview:_liveGlassView atIndex:0];
         }
-        _liveGlassView.overrideUserInterfaceStyle = effStyle;
-        _liveGlassView.effect = DKGlassMakeGlassEffect(effStyle, NO);
+        _liveGlassView.overrideUserInterfaceStyle = barTrait;
+        _liveGlassView.effect = DKGlassMakeGlassEffect(glassStyle, NO);
         if ([UICornerConfiguration respondsToSelector:@selector(capsuleConfiguration)]) {
             _liveGlassView.cornerConfiguration = [UICornerConfiguration capsuleConfiguration];
         }
@@ -4121,11 +4124,10 @@ UIView *DKGlassTabBarCollapsedHitView(void) {
     }
     _collapseView.hidden = YES;
 
-    // 3. 标准展开态 / TikTok 紧凑胶囊态 / SiriAI 过渡胶囊态
+    // 3. 标准展开态 / TikTok 紧凑胶囊态 / SiriAI 过渡胶囊态（优先取实时 gPlatter 屏幕几何以消除快照切换 1pt 跳动）
     CGRect capRect = CGRectZero;
-    if (DKTabBarCollapseUsesFeedMotion(gHostSide) && !CGRectIsEmpty(gCapsuleFrame)) {
-        capRect = gCapsuleFrame;
-    } else if (gPlatter && gPlatter.superview) {
+    if (gPlatter && gPlatter.superview && !gPlatter.hidden && gPlatter.alpha > 0.01
+        && CGRectGetWidth(gPlatter.bounds) > 2.0 && CGRectGetHeight(gPlatter.bounds) > 2.0) {
         capRect = [gPlatter convertRect:gPlatter.bounds toView:douyinBar];
     } else if (!CGRectIsEmpty(gCapsuleFrame)) {
         capRect = gCapsuleFrame;
@@ -4181,8 +4183,8 @@ UIView *DKGlassTabBarCollapsedHitView(void) {
     } else {
         if (_sakuraPillView) _sakuraPillView.hidden = YES;
         _selectionPill.backgroundColor = lightBackdrop
-            ? [UIColor colorWithWhite:0.0 alpha:0.08]
-            : [UIColor colorWithRed:14.0 / 255.0 green:15.0 / 255.0 blue:19.0 / 255.0 alpha:0.20];
+            ? [UIColor colorWithWhite:0.0 alpha:0.065]
+            : [UIColor colorWithWhite:1.0 alpha:(clearGlass ? 0.032 : 0.075)];
         _selectionPill.layer.borderWidth = 0.5;
         _selectionPill.layer.borderColor = (lightBackdrop
             ? [UIColor colorWithWhite:0.0 alpha:0.04]

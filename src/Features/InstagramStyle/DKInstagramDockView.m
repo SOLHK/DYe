@@ -482,6 +482,51 @@ static char kDKInsOwnedGlassEffectSigKey;
     }
 }
 
+static UIView *DKInsFindSelectionViewInPlatter(UIView *root, NSUInteger depth) {
+    if (!root || depth > 5) return nil;
+    if ([NSStringFromClass(root.class) containsString:@"_UITabSelectionView"]) return root;
+    for (UIView *sub in root.subviews) {
+        UIView *hit = DKInsFindSelectionViewInPlatter(sub, depth + 1);
+        if (hit) return hit;
+    }
+    return nil;
+}
+
+static void DKInsCollectNativeTabButtons(UIView *root, Class btnCls, NSMutableArray<UIView *> *outBtns, NSUInteger depth) {
+    if (!root || !btnCls || depth > 6) return;
+    if ([root isKindOfClass:btnCls] && !root.hidden && root.alpha > 0.01 && !CGRectIsEmpty(root.bounds)) {
+        [outBtns addObject:root];
+        return;
+    }
+    for (UIView *sub in root.subviews) {
+        DKInsCollectNativeTabButtons(sub, btnCls, outBtns, depth + 1);
+    }
+}
+
+static NSArray<NSNumber *> *DKInsLiveButtonCentersInCapsule(UIView *platter, CGRect capInSelf, UIView *selfView, NSUInteger expectedCount) {
+    if (!platter || !platter.superview || expectedCount == 0) return nil;
+    Class btnCls = NSClassFromString(@"_UITabButton");
+    if (!btnCls) return nil;
+    NSMutableArray<UIView *> *raw = [NSMutableArray array];
+    DKInsCollectNativeTabButtons(platter, btnCls, raw, 0);
+    if (raw.count < expectedCount) return nil;
+    [raw sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
+        CGFloat ax = [selfView convertPoint:a.center fromView:a.superview].x;
+        CGFloat bx = [selfView convertPoint:b.center fromView:b.superview].x;
+        return ax < bx ? NSOrderedAscending : (ax > bx ? NSOrderedDescending : NSOrderedSame);
+    }];
+    NSMutableArray<NSNumber *> *xs = [NSMutableArray arrayWithCapacity:expectedCount];
+    CGFloat lastX = -CGFLOAT_MAX;
+    for (UIView *b in raw) {
+        CGFloat x = [selfView convertPoint:b.center fromView:b.superview].x - CGRectGetMinX(capInSelf);
+        if (fabs(x - lastX) > 1.0) {
+            [xs addObject:@(x)];
+            lastX = x;
+        }
+    }
+    return xs.count == expectedCount ? xs : nil;
+}
+
 // 构建独立透明底液态玻璃转场副本：绝不截取 window（防止把二级主页灰白底截成实心灰条），也不改动实时 _nativeTabBar 层级。
 - (UIImageView *)makeLiveTransitionReplicaView {
     if (CGRectIsEmpty(self.bounds)) return nil;
@@ -510,7 +555,13 @@ static char kDKInsOwnedGlassEffectSigKey;
         return replica;
     }
 
-    CGRect cap = [self capsuleFrameInSelf];
+    CGRect cap = CGRectZero;
+    if (_nativeTabBarReady && _nativePlatter && _nativePlatter.superview && !CGRectIsEmpty(_nativePlatter.bounds)) {
+        cap = [_nativePlatter convertRect:_nativePlatter.bounds toView:self];
+    }
+    if (CGRectIsEmpty(cap) || cap.size.width <= 2.0 || cap.size.height <= 2.0) {
+        cap = [self capsuleFrameInSelf];
+    }
     if (CGRectIsEmpty(cap) || cap.size.width <= 2.0 || cap.size.height <= 2.0) {
         cap = [self restCapsuleFrame];
     }
@@ -557,24 +608,38 @@ static char kDKInsOwnedGlassEffectSigKey;
         capsuleHost = blurCap.contentView;
     }
 
-    CGRect pill = [self pillFrameForTab:_selectedTab inCapsuleSize:cap.size];
+    CGRect pill = CGRectZero;
+    if (_nativeTabBarReady && _nativePlatter && _nativePlatter.superview) {
+        UIView *liveSel = DKInsFindSelectionViewInPlatter(_nativePlatter, 0);
+        if (liveSel && liveSel.superview && !CGRectIsEmpty(liveSel.bounds)) {
+            CGRect selInSelf = [liveSel convertRect:liveSel.bounds toView:self];
+            pill = CGRectOffset(selInSelf, -CGRectGetMinX(cap), -CGRectGetMinY(cap));
+        }
+    }
+    if (CGRectIsEmpty(pill) || pill.size.width <= 2.0 || pill.size.height <= 2.0) {
+        pill = [self pillFrameForTab:_selectedTab inCapsuleSize:cap.size];
+    }
     UIView *pillView = [[UIView alloc] initWithFrame:pill];
     pillView.userInteractionEnabled = NO;
     pillView.layer.cornerCurve = kCACornerCurveCircular;
     pillView.layer.cornerRadius = pill.size.height * 0.5;
+    // 实时 iOS 26 _UITabSelectionView (_UILiquidLensView) 在暗底清透玻璃下几乎全透（仅微弱折射高光），
+    // 严禁涂 0.14 乳白底色（会导致抖音 41.x 开关评论区切快照时出现 RGB(64,64,64) 亮灰闪烁）！
     pillView.backgroundColor = _lightAppearance
-        ? [UIColor colorWithWhite:0.0 alpha:0.07]
+        ? [UIColor colorWithWhite:0.0 alpha:0.065]
         : (clearPlatter
-            ? [UIColor colorWithWhite:1.0 alpha:0.14]
-            : [UIColor colorWithRed:14.0 / 255.0 green:15.0 / 255.0 blue:19.0 / 255.0 alpha:0.30]);
+            ? [UIColor colorWithWhite:1.0 alpha:0.032]
+            : [UIColor colorWithRed:14.0 / 255.0 green:15.0 / 255.0 blue:19.0 / 255.0 alpha:0.22]);
     pillView.layer.borderWidth = 0.5;
     pillView.layer.borderColor = (_lightAppearance
         ? [UIColor colorWithWhite:0.0 alpha:0.04]
-        : [UIColor colorWithWhite:1.0 alpha:(clearPlatter ? 0.14 : 0.06)]).CGColor;
+        : [UIColor colorWithWhite:1.0 alpha:(clearPlatter ? 0.05 : 0.055)]).CGColor;
     [capsuleHost addSubview:pillView];
 
     [self refreshButtonImages];
     NSUInteger count = _buttons.count;
+    NSArray<NSNumber *> *liveCenters = (_nativeTabBarReady && _nativePlatter)
+        ? DKInsLiveButtonCentersInCapsule(_nativePlatter, cap, self, count) : nil;
     CGFloat pillInset = MIN(kDKInsDockPillInset, MIN(cap.size.width * 0.06, cap.size.height * 0.14));
     CGFloat slotW = count > 0 ? (MAX(5.0, cap.size.width - pillInset * 2.0) / (CGFloat)count) : cap.size.width;
     UIColor *activeTint = _lightAppearance
@@ -598,7 +663,7 @@ static char kDKInsOwnedGlassEffectSigKey;
         iv.tintColor = isSel ? activeTint : inactiveTint;
         iv.contentMode = UIViewContentModeCenter;
         CGSize sz = img.size;
-        CGFloat cx = pillInset + slotW * ((CGFloat)i + 0.5);
+        CGFloat cx = liveCenters ? liveCenters[i].doubleValue : (pillInset + slotW * ((CGFloat)i + 0.5));
         CGFloat cy = cap.size.height * 0.5;
         iv.frame = CGRectMake(cx - sz.width * 0.5, cy - sz.height * 0.5, sz.width, sz.height);
         [capsuleHost addSubview:iv];
@@ -638,7 +703,14 @@ static char kDKInsOwnedGlassEffectSigKey;
             }
             return;
         }
-        CGRect cap = [self capsuleFrameInSelf];
+        CGRect cap = CGRectZero;
+        if (self->_nativeTabBarReady && self->_nativePlatter && self->_nativePlatter.superview
+            && !CGRectIsEmpty(self->_nativePlatter.bounds)) {
+            cap = [self->_nativePlatter convertRect:self->_nativePlatter.bounds toView:self];
+        }
+        if (CGRectIsEmpty(cap) || cap.size.width <= 2.0 || cap.size.height <= 2.0) {
+            cap = [self capsuleFrameInSelf];
+        }
         if (CGRectIsEmpty(cap) || cap.size.width <= 2.0 || cap.size.height <= 2.0) {
             cap = [self restCapsuleFrame];
         }
@@ -647,33 +719,52 @@ static char kDKInsOwnedGlassEffectSigKey;
         BOOL clearPlatter = self->_noBackdrop || self->_lightAppearance;
         CGFloat radius = cap.size.height * 0.5;
         UIBezierPath *capPath = [UIBezierPath bezierPathWithRoundedRect:cap cornerRadius:radius];
-        UIColor *capFill = clearPlatter
-            ? [UIColor colorWithWhite:1.0 alpha:0.18]
-            : [UIColor colorWithRed:34.0 / 255.0 green:36.0 / 255.0 blue:42.0 / 255.0 alpha:0.56];
+        UIColor *capFill = self->_lightAppearance
+            ? [UIColor colorWithWhite:1.0 alpha:0.46]
+            : (clearPlatter
+                ? [UIColor colorWithWhite:1.0 alpha:0.045]
+                : [UIColor colorWithRed:20.0 / 255.0 green:21.0 / 255.0 blue:26.0 / 255.0 alpha:0.34]);
         [capFill setFill];
         [capPath fill];
 
         UIColor *rimStroke = self->_lightAppearance
-            ? [UIColor colorWithWhite:0.0 alpha:0.08]
-            : [UIColor colorWithWhite:1.0 alpha:0.18];
+            ? [UIColor colorWithWhite:0.0 alpha:0.07]
+            : [UIColor colorWithWhite:1.0 alpha:(clearPlatter ? 0.07 : 0.12)];
         [rimStroke setStroke];
-        capPath.lineWidth = 0.75;
+        capPath.lineWidth = 0.6;
         [capPath stroke];
 
-        CGRect pillLocal = [self pillFrameForTab:self->_selectedTab inCapsuleSize:cap.size];
-        CGRect pill = CGRectOffset(pillLocal, CGRectGetMinX(cap), CGRectGetMinY(cap));
+        CGRect pill = CGRectZero;
+        if (self->_nativeTabBarReady && self->_nativePlatter && self->_nativePlatter.superview) {
+            UIView *liveSel = DKInsFindSelectionViewInPlatter(self->_nativePlatter, 0);
+            if (liveSel && liveSel.superview && !CGRectIsEmpty(liveSel.bounds)) {
+                pill = [liveSel convertRect:liveSel.bounds toView:self];
+            }
+        }
+        if (CGRectIsEmpty(pill) || pill.size.width <= 2.0 || pill.size.height <= 2.0) {
+            CGRect pillLocal = [self pillFrameForTab:self->_selectedTab inCapsuleSize:cap.size];
+            pill = CGRectOffset(pillLocal, CGRectGetMinX(cap), CGRectGetMinY(cap));
+        }
         UIBezierPath *pillPath = [UIBezierPath bezierPathWithRoundedRect:pill cornerRadius:pill.size.height * 0.5];
         UIColor *pillFill = self->_lightAppearance
-            ? [UIColor colorWithWhite:0.0 alpha:0.07]
+            ? [UIColor colorWithWhite:0.0 alpha:0.065]
             : (clearPlatter
-                ? [UIColor colorWithWhite:1.0 alpha:0.14]
-                : [UIColor colorWithRed:14.0 / 255.0 green:15.0 / 255.0 blue:19.0 / 255.0 alpha:0.36]);
+                ? [UIColor colorWithWhite:1.0 alpha:0.032]
+                : [UIColor colorWithRed:14.0 / 255.0 green:15.0 / 255.0 blue:19.0 / 255.0 alpha:0.24]);
         [pillFill setFill];
         [pillPath fill];
 
         NSUInteger count = self->_buttons.count;
+        NSArray<NSNumber *> *liveCenters = (self->_nativeTabBarReady && self->_nativePlatter)
+            ? DKInsLiveButtonCentersInCapsule(self->_nativePlatter, cap, self, count) : nil;
         CGFloat pillInset = MIN(kDKInsDockPillInset, MIN(cap.size.width * 0.06, cap.size.height * 0.14));
         CGFloat slotW = count > 0 ? (MAX(5.0, cap.size.width - pillInset * 2.0) / (CGFloat)count) : cap.size.width;
+        UIColor *activeTint = self->_lightAppearance
+            ? [UIColor colorWithRed:18.0 / 255.0 green:20.0 / 255.0 blue:26.0 / 255.0 alpha:1.0]
+            : UIColor.whiteColor;
+        UIColor *inactiveTint = self->_lightAppearance
+            ? [UIColor colorWithRed:18.0 / 255.0 green:20.0 / 255.0 blue:26.0 / 255.0 alpha:0.88]
+            : [UIColor colorWithWhite:1.0 alpha:0.96];
         for (NSUInteger i = 0; i < count; i++) {
             BOOL isSel = ((DKInsBottomTab)i == self->_selectedTab);
             UIImage *img = nil;
@@ -687,11 +778,17 @@ static char kDKInsOwnedGlassEffectSigKey;
                     ?: [srcBtn imageForState:UIControlStateNormal];
             }
             if (!img) continue;
-            CGSize sz = img.size;
-            CGFloat cx = CGRectGetMinX(cap) + pillInset + slotW * ((CGFloat)i + 0.5);
+            UIImage *drawImg = img;
+            if (img.renderingMode == UIImageRenderingModeAlwaysTemplate) {
+                drawImg = [img imageWithTintColor:(isSel ? activeTint : inactiveTint)
+                                    renderingMode:UIImageRenderingModeAlwaysOriginal];
+            }
+            CGSize sz = drawImg.size;
+            CGFloat localCX = liveCenters ? liveCenters[i].doubleValue : (pillInset + slotW * ((CGFloat)i + 0.5));
+            CGFloat cx = CGRectGetMinX(cap) + localCX;
             CGFloat cy = CGRectGetMidY(cap);
             CGRect dst = CGRectMake(cx - sz.width * 0.5, cy - sz.height * 0.5, sz.width, sz.height);
-            [img drawInRect:dst blendMode:kCGBlendModeNormal alpha:(isSel ? 1.0 : 0.96)];
+            [drawImg drawInRect:dst blendMode:kCGBlendModeNormal alpha:(isSel ? 1.0 : 0.96)];
         }
 
         if (self->_directBadgeLabel && !self->_directBadgeLabel.hidden && self->_directBadgeLabel.superview
@@ -776,13 +873,13 @@ static char kDKInsOwnedGlassEffectSigKey;
     }
     void (^changes)(void) = ^{
         self->_selectionPill.backgroundColor = light
-            ? [UIColor colorWithWhite:0.0 alpha:0.07]
+            ? [UIColor colorWithWhite:0.0 alpha:0.065]
             : (clearPlatter
-                ? [UIColor colorWithWhite:1.0 alpha:0.14]
+                ? [UIColor colorWithWhite:1.0 alpha:0.035]
                 : [UIColor colorWithRed:14.0 / 255.0 green:15.0 / 255.0 blue:19.0 / 255.0 alpha:0.22]);
         self->_selectionPill.layer.borderColor = light
             ? [UIColor colorWithWhite:0.0 alpha:0.04].CGColor
-            : [UIColor colorWithWhite:1.0 alpha:(clearPlatter ? 0.14 : 0.05)].CGColor;
+            : [UIColor colorWithWhite:1.0 alpha:(clearPlatter ? 0.055 : 0.05)].CGColor;
 
         self->_siriaiLineLayer.backgroundColor = light
             ? [UIColor colorWithWhite:0.14 alpha:0.46].CGColor

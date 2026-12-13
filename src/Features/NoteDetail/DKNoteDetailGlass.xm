@@ -299,6 +299,7 @@ void DKNoteRefresh(void) {
     }
     for (UIView *renderView in gDKNoteRenderViews.allObjects) DKNoteSync(renderView);
     DKNoteRefreshNativeTopBars();
+    DKNoteRefreshNativeBottomBars();
 }
 
 %group DKNoteBottomBarHitHooks

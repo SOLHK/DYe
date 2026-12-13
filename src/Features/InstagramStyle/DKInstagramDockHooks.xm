@@ -1216,7 +1216,12 @@ static DKInstagramDockView *DKInsDockForSnapshot(AWENormalModeTabBar *bar) {
     BOOL wasHidden = self.isHidden;
     %orig;
     if (!hidden && DKInstagramBottomDockActive() && self == gInsDouyinBar) {
-        DKInsDockSuppressNativeViewsInBar(self);
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [UIView performWithoutAnimation:^{
+            DKInsDockSuppressNativeViewsInBar(self);
+        }];
+        [CATransaction commit];
         if (wasHidden) DKProgressOffsetRequestDockResync();
     }
 }
@@ -1225,7 +1230,12 @@ static DKInstagramDockView *DKInsDockForSnapshot(AWENormalModeTabBar *bar) {
     CGFloat prevAlpha = self.alpha;
     %orig;
     if (alpha > 0.01 && DKInstagramBottomDockActive() && self == gInsDouyinBar) {
-        DKInsDockSuppressNativeViewsInBar(self);
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [UIView performWithoutAnimation:^{
+            DKInsDockSuppressNativeViewsInBar(self);
+        }];
+        [CATransaction commit];
         if (prevAlpha <= 0.01) DKProgressOffsetRequestDockResync();
     }
 }
