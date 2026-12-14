@@ -10,6 +10,8 @@ NSArray<NSArray<NSString *> *> *DKChangelogEntries(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         entries = @[
+            @[ @"2.6.0",
+               @"• 修复左滑进入他人主页时部分作品封面未加载显示纯白块的问题：为作品网格（AWEUserWorkCollectionViewComponentCell）补齐不受滑动手势跟踪模式（UITrackingRunLoopMode）阻塞的即时封面解码与回退渲染链路，并在首帧提供柔和骨架底色与精确头部高度预估，左滑预览与入场全程不再出现空白白格。\n• 修复开启「左滑进入主页默认作品页」后左滑进入带商品橱窗的他人主页仍落入橱窗页的问题：打通他人主页控制器（AWEUserDetailViewControllerV2）与分页列表容器（AWERLTabListViewController）的首屏及异步用户刷新默认索引重定向，精准区分轻点头像/商品与左滑手势并保留主页内手动切换橱窗自由。\n• 修复左滑拉出或进出他人主页时作品视频列表底部出现白色色块的问题：消除他人主页分页容器与作品网格底部的安全区裁剪留白、空白垫片及转场底栏安全区跳变，使视频列表无缝延伸至屏幕底边。" ],
             @[ @"2.5.9",
                @"• 新增「搜索页 → 搜索页精简 → 输入入口 → 移除AI按钮」开关：支持一键隐藏搜索结果页右下角的 AI 追问悬浮圆钮与底部追问输入条（AWESearchGeneralMultiRoundInputView），同步归零结果流底部多余留白并屏蔽气泡展开与点击，开关切换即时生效无需重启。\n• 彻底根治左滑进入与右滑退出他人个人主页时底部五栏 Dock 栏变色及形变的问题：移除离屏新建 UITabBar 造成的磨砂发灰、纵向拉伸与首页图标裁切，升级为无遮罩 UIVisualEffectView 清透液态玻璃外胶囊 + 独立原生 _UITabSelectionView 背景压暗透镜 + 1:1 实时等比转换图标与未读角标，并补齐 AWENormalModeTabBar / AWEFakeTabBar 全量背景层抑制与快照入口拦截，深浅色全模式转场零变色、零形变。" ],
             @[ @"2.5.8",

@@ -744,6 +744,10 @@ static UIViewController *DKInsProfResolveHeaderOwnerVC(UIViewController *headerV
             if (DKInsProfIsOwnerProfileVC(p)) return p;
         }
     }
+    for (NSString *vcKey in @[ @"viewController", @"containerViewController", @"targetViewController", @"hostViewController" ]) {
+        id cand = DKInsProfSafeVal(delegate, vcKey) ?: DKInsProfSafeVal(headerVC, vcKey);
+        if (DKInsProfIsOwnerProfileVC(cand)) return (UIViewController *)cand;
+    }
     return nil;
 }
 
@@ -1343,12 +1347,10 @@ static void DKInsAlignSearchProfileEntry(UIViewController *owner, UIView *top) {
     [list setContentOffset:CGPointMake(list.contentOffset.x, y) animated:NO];
 }
 
-static CGFloat DKInsEstimateProfileHeaderHeight(UIViewController *ownerVC, CGFloat width) {
+static CGFloat DKInsEstimateProfileHeaderHeightForUser(id user, BOOL isSelf, CGFloat width) {
     CGFloat w = MAX(300.0, width);
-    BOOL isSelf = DKInsProfVCIsSelf(ownerVC);
     CGFloat topPad = isSelf ? 38.0 : 12.0;
     CGFloat y = topPad + 82.0 + 18.0;
-    id user = DKInsProfUserForVC(ownerVC);
     NSString *sig = [DKInsProfSafeVal(user, @"signature") isKindOfClass:NSString.class]
         ? [(NSString *)DKInsProfSafeVal(user, @"signature") stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
         : @"";
@@ -1362,6 +1364,10 @@ static CGFloat DKInsEstimateProfileHeaderHeight(UIViewController *ownerVC, CGFlo
     }
     y += 33.0 + 12.0;
     return ceil(y);
+}
+
+static CGFloat DKInsEstimateProfileHeaderHeight(UIViewController *ownerVC, CGFloat width) {
+    return DKInsEstimateProfileHeaderHeightForUser(DKInsProfUserForVC(ownerVC), DKInsProfVCIsSelf(ownerVC), width);
 }
 
 static void DKInsSyncProfileOwnerNavigation(UIViewController *owner);
@@ -2125,6 +2131,8 @@ static void DKInsProfSyncOwnerVC(UIViewController *owner) {
     }
 }
 
+static void DKInsSyncAuthorDetailBottomImmersion(UIViewController *detailVC);
+
 void DKInstagramProfileRefresh(void) {
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{ DKInstagramProfileRefresh(); });
@@ -2156,6 +2164,7 @@ void DKInstagramProfileRefresh(void) {
     for (UIViewController *vc in gDKInsProfileVCs.allObjects) {
         DKInsProfSyncPageBackground(vc, YES);
         DKInsSyncProfileOwnerNavigation(vc);
+        DKInsSyncAuthorDetailBottomImmersion(vc);
         DKInsProfRequestStatusBarUpdate(vc);
     }
     for (AWEProfileHeaderContainerViewController *header in gDKInsProfileHeaders.allObjects) {
@@ -2305,14 +2314,28 @@ static void DKInsProfHandleHeaderUserUpdated(AWEProfileHeaderContainerViewContro
     double orig = %orig;
     if (!DKInstagramProfileUIActive()) return orig;
     UIViewController *owner = DKInsProfResolveHeaderOwnerVC(self);
-    if (!owner) return orig;
+    BOOL isSelf = NO;
+    id user = nil;
+    if (owner) {
+        isSelf = DKInsProfVCIsSelf(owner);
+        user = DKInsProfUserForVCWithHeader(owner, self);
+    } else {
+        id ctx = DKInsProfSafeVal(self, @"context") ?: DKInsProfSafeVal(self, @"profileContext");
+        if (ctx && [ctx respondsToSelector:@selector(isCurrentUser)]) {
+            isSelf = ((BOOL (*)(id, SEL))objc_msgSend)(ctx, @selector(isCurrentUser));
+        }
+        user = DKInsProfSafeVal(self, @"user")
+            ?: DKInsProfSafeVal(self, @"userModel")
+            ?: DKInsProfSafeVal(ctx, @"user");
+        if (!user && !ctx) return orig;
+    }
     DKInstagramProfileHeaderView *insHeader = objc_getAssociatedObject(self, &kDKInsProfHeaderOverlayKey);
     CGFloat w = self.isViewLoaded ? CGRectGetWidth(self.view.bounds) : CGRectGetWidth(UIScreen.mainScreen.bounds);
     if (w < 200.0) w = CGRectGetWidth(UIScreen.mainScreen.bounds);
     CGFloat topSafe = self.isViewLoaded ? self.view.safeAreaInsets.top : 54.0;
     if (topSafe < 20.0 && self.viewIfLoaded.window) topSafe = self.viewIfLoaded.window.safeAreaInsets.top;
     if (topSafe < 20.0) topSafe = 54.0;
-    CGFloat h = insHeader ? [insHeader preferredHeightForWidth:w] : DKInsEstimateProfileHeaderHeight(owner, w);
+    CGFloat h = insHeader ? [insHeader preferredHeightForWidth:w] : DKInsEstimateProfileHeaderHeightForUser(user, isSelf, w);
     return topSafe + 44.0 + h;
 }
 
@@ -2419,6 +2442,312 @@ static void DKInsProfHandleHeaderUserUpdated(AWEProfileHeaderContainerViewContro
 %end
 
 static void DKInsSyncProfileTabListContainers(UIViewController *tabListVC);
+static void DKInsSyncAuthorDetailBottomImmersion(UIViewController *detailVC);
+
+static char kDKInsProfSavedBottomConstKey;
+static char kDKInsProfAppliedSafeBottomKey;
+static char kDKInsProfAddedBottomInsetKey;
+static NSHashTable<NSLayoutConstraint *> *gDKInsModifiedBottomConstraints = nil;
+static NSHashTable<UIView *> *gDKInsClearedBottomFillerViews = nil;
+static BOOL gDKInsImmersionSyncing = NO;
+
+static BOOL DKInsViewHasInteractiveDescendants(UIView *root, int depth) {
+    if (!root || depth > 4 || root.isHidden || root.alpha <= 0.02) return NO;
+    if ([root isKindOfClass:UIControl.class]) return YES;
+    if ([root isKindOfClass:UILabel.class] && [((UILabel *)root).text length] > 0) return YES;
+    for (UIView *sub in root.subviews) {
+        if (DKInsViewHasInteractiveDescendants(sub, depth + 1)) return YES;
+    }
+    return NO;
+}
+
+static BOOL DKInsDetailHasInteractiveBottomBar(UIViewController *detailVC) {
+    UIView *root = detailVC.viewIfLoaded;
+    if (!root) return NO;
+    CGFloat rootH = CGRectGetHeight(root.bounds);
+    CGFloat rootW = CGRectGetWidth(root.bounds);
+    if (rootH < 320.0 || rootW < 180.0) return NO;
+    id tlObj = DKInsProfSafeVal(detailVC, @"tabListViewController");
+    UIView *tlView = [tlObj isKindOfClass:UIViewController.class] ? ((UIViewController *)tlObj).viewIfLoaded : nil;
+    for (UIView *sub in root.subviews) {
+        if (!sub || sub.isHidden || sub.alpha <= 0.02) continue;
+        if (sub == tlView || (tlView && ([sub isDescendantOfView:tlView] || [tlView isDescendantOfView:sub]))) continue;
+        if ([sub isKindOfClass:UIScrollView.class]
+            || [sub isKindOfClass:DKInstagramProfileNavBarView.class]
+            || [NSStringFromClass(sub.class) containsString:@"Navigation"]
+            || [NSStringFromClass(sub.class) containsString:@"Banner"]) {
+            continue;
+        }
+        CGRect f = sub.frame;
+        if (CGRectGetWidth(f) >= rootW * 0.65
+            && CGRectGetHeight(f) >= 36.0 && CGRectGetHeight(f) <= 120.0
+            && CGRectGetMinY(f) >= rootH - 130.0
+            && sub.userInteractionEnabled
+            && DKInsViewHasInteractiveDescendants(sub, 0)) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static BOOL DKInsViewHasVerticalScrollAncestorBeforeRoot(UIView *view, UIView *stopRoot) {
+    for (UIView *anc = view.superview; anc && anc != stopRoot; anc = anc.superview) {
+        if ([anc isKindOfClass:UIScrollView.class]) {
+            UIScrollView *sv = (UIScrollView *)anc;
+            if (!sv.isPagingEnabled) return YES;
+        }
+    }
+    return NO;
+}
+
+static void DKInsClearEmptyBottomSafeAreaFillers(UIView *host, BOOL active) {
+    if (!host) return;
+    CGFloat hostW = CGRectGetWidth(host.bounds);
+    CGFloat hostH = CGRectGetHeight(host.bounds);
+    if (hostW < 180.0 || hostH < 240.0) return;
+    for (UIView *sub in host.subviews) {
+        if (!sub || [sub isKindOfClass:UIScrollView.class]
+            || [sub isKindOfClass:UIControl.class]
+            || [sub isKindOfClass:UIImageView.class]
+            || [sub isKindOfClass:UILabel.class]
+            || sub.subviews.count > 0) {
+            continue;
+        }
+        NSString *cls = NSStringFromClass(sub.class);
+        if ([cls containsString:@"Segment"] || [cls containsString:@"Navigation"]) continue;
+        CGRect f = sub.frame;
+        if (CGRectGetWidth(f) >= hostW * 0.85
+            && CGRectGetHeight(f) >= 1.0 && CGRectGetHeight(f) <= 96.0
+            && fabs(CGRectGetMaxY(f) - hostH) <= 2.0) {
+            if (active) {
+                if (!gDKInsClearedBottomFillerViews) gDKInsClearedBottomFillerViews = [NSHashTable weakObjectsHashTable];
+                [gDKInsClearedBottomFillerViews addObject:sub];
+                DKInsProfSaveAndSetBg(sub, UIColor.clearColor);
+            } else {
+                DKInsProfRestoreBg(sub);
+            }
+        }
+    }
+}
+
+static void DKInsExtendContainerViewToDetailBottom(UIView *view, UIView *detailRoot, CGFloat winSafeBottom, BOOL active) {
+    if (!view || !view.superview || !detailRoot || view == detailRoot) return;
+    if (DKInsViewHasVerticalScrollAncestorBeforeRoot(view, detailRoot)) return;
+    CGFloat detailH = CGRectGetHeight(detailRoot.bounds);
+    if (detailH < 320.0) return;
+
+    // 1. 若父视图通过 Auto Layout 底部常量（如 -34 / -49 / -83）内缩该容器，先无损归零常量
+    for (NSLayoutConstraint *c in view.superview.constraints) {
+        BOOL viewFirst = (c.firstItem == view && (c.secondItem == view.superview || [NSStringFromClass([c.secondItem class]) containsString:@"LayoutGuide"]));
+        BOOL superFirst = (c.secondItem == view && (c.firstItem == view.superview || [NSStringFromClass([c.firstItem class]) containsString:@"LayoutGuide"]));
+        if (!viewFirst && !superFirst) continue;
+        if (c.firstAttribute != NSLayoutAttributeBottom || c.secondAttribute != NSLayoutAttributeBottom) continue;
+
+        NSNumber *saved = objc_getAssociatedObject(c, &kDKInsProfSavedBottomConstKey);
+        if (active) {
+            BOOL shrinksBottom = (viewFirst && c.constant < -0.5 && c.constant >= -100.0)
+                || (superFirst && c.constant > 0.5 && c.constant <= 100.0);
+            if (shrinksBottom && !saved) {
+                saved = @(c.constant);
+                objc_setAssociatedObject(c, &kDKInsProfSavedBottomConstKey, saved, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                if (!gDKInsModifiedBottomConstraints) gDKInsModifiedBottomConstraints = [NSHashTable weakObjectsHashTable];
+                [gDKInsModifiedBottomConstraints addObject:c];
+            }
+            if (saved && fabs(c.constant) > 0.01) {
+                c.constant = 0.0;
+            }
+        } else if (saved) {
+            if (fabs(c.constant - saved.doubleValue) > 0.01) {
+                c.constant = saved.doubleValue;
+            }
+            objc_setAssociatedObject(c, &kDKInsProfSavedBottomConstKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+
+    // 2. 兼容宿主手写 CGRectMake(..., screenH - safeBottom) 的容器与作品网格 UICollectionView，直通铺满至屏幕底边
+    if (active) {
+        CGRect inDetail = [view.superview convertRect:view.frame toView:detailRoot];
+        CGFloat gap = detailH - CGRectGetMaxY(inDetail);
+        if (gap > 0.5 && gap <= 100.0 && CGRectGetHeight(inDetail) > 180.0) {
+            CGRect f = view.frame;
+            f.size.height += gap;
+            view.frame = f;
+            if ([view isKindOfClass:UIScrollView.class]) {
+                UIScrollView *sv = (UIScrollView *)view;
+                if (sv.isPagingEnabled && sv.contentSize.height > 180.0 && sv.contentSize.height < CGRectGetHeight(f) - 0.5) {
+                    sv.contentSize = CGSizeMake(sv.contentSize.width, CGRectGetHeight(f));
+                }
+            }
+            if ([view isKindOfClass:UICollectionView.class]) {
+                [[(UICollectionView *)view collectionViewLayout] invalidateLayout];
+            }
+        }
+    }
+
+    // 3. 纵向作品列表延伸至屏幕底边后补齐底部滚动留白，确保滑到最底部时末行仍可越过 Home Indicator，同时上方视频无缝铺满底边
+    if ([view isKindOfClass:UIScrollView.class] && !((UIScrollView *)view).isPagingEnabled) {
+        UIScrollView *sv = (UIScrollView *)view;
+        NSNumber *addedNum = objc_getAssociatedObject(sv, &kDKInsProfAddedBottomInsetKey);
+        CGFloat prevAdded = addedNum ? addedNum.doubleValue : 0.0;
+        if (active && winSafeBottom > 1.0) {
+            CGRect inDetailNow = [sv.superview convertRect:sv.frame toView:detailRoot];
+            BOOL reachesBottom = (fabs(detailH - CGRectGetMaxY(inDetailNow)) <= 2.0);
+            if (reachesBottom) {
+                CGFloat baseAdjustedBottom = sv.adjustedContentInset.bottom - prevAdded;
+                CGFloat wantAdd = (baseAdjustedBottom < winSafeBottom - 1.0) ? (winSafeBottom - MAX(0.0, baseAdjustedBottom)) : 0.0;
+                if (fabs(wantAdd - prevAdded) > 0.5) {
+                    UIEdgeInsets ins = sv.contentInset;
+                    ins.bottom = MAX(0.0, ins.bottom - prevAdded + wantAdd);
+                    sv.contentInset = ins;
+                    objc_setAssociatedObject(sv, &kDKInsProfAddedBottomInsetKey,
+                                             (wantAdd > 0.1) ? @(wantAdd) : nil,
+                                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+            }
+        } else if (!active && prevAdded > 0.1) {
+            UIEdgeInsets ins = sv.contentInset;
+            ins.bottom = MAX(0.0, ins.bottom - prevAdded);
+            sv.contentInset = ins;
+            objc_setAssociatedObject(sv, &kDKInsProfAddedBottomInsetKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+}
+
+static void DKInsExtendAncestorChainToDetailBottom(UIView *leaf, UIView *detailRoot, CGFloat winSafeBottom, BOOL active) {
+    if (!leaf || !detailRoot || leaf == detailRoot || ![leaf isDescendantOfView:detailRoot]) return;
+    NSMutableArray<UIView *> *chain = [NSMutableArray array];
+    for (UIView *cur = leaf; cur && cur != detailRoot; cur = cur.superview) {
+        [chain insertObject:cur atIndex:0];
+    }
+    for (UIView *node in chain) {
+        DKInsClearEmptyBottomSafeAreaFillers(node, active);
+        DKInsExtendContainerViewToDetailBottom(node, detailRoot, winSafeBottom, active);
+    }
+}
+
+static void DKInsExtendScrollSubtreeToDetailBottom(UIView *node,
+                                                   UIView *detailRoot,
+                                                   CGFloat winSafeBottom,
+                                                   BOOL active,
+                                                   int depth) {
+    if (!node || !detailRoot || depth > 4 || node.isHidden) return;
+    if (node != detailRoot) {
+        DKInsClearEmptyBottomSafeAreaFillers(node, active);
+        DKInsExtendContainerViewToDetailBottom(node, detailRoot, winSafeBottom, active);
+    }
+    if ([node isKindOfClass:UIScrollView.class] && !((UIScrollView *)node).isPagingEnabled) {
+        // 抵达纵向作品网格列表后即止步，不深入 cell 内部视图
+        return;
+    }
+    if (depth == 4) return;
+    for (UIView *sub in node.subviews) {
+        if (!sub || sub.isHidden || CGRectGetHeight(sub.bounds) <= 180.0) continue;
+        DKInsExtendScrollSubtreeToDetailBottom(sub, detailRoot, winSafeBottom, active, depth + 1);
+    }
+}
+
+static void DKInsSyncVCZeroBottomSafeArea(UIViewController *vc, BOOL active) {
+    if (!vc || !vc.isViewLoaded) return;
+    BOOL hadApplied = [objc_getAssociatedObject(vc, &kDKInsProfAppliedSafeBottomKey) boolValue];
+    if (!active && !hadApplied) return;
+    UIEdgeInsets add = vc.additionalSafeAreaInsets;
+    CGFloat sysBottom = vc.view.safeAreaInsets.bottom - add.bottom;
+    CGFloat targetBottom = active ? (-MAX(0.0, sysBottom)) : 0.0;
+    if (fabs(add.bottom - targetBottom) > 0.5) {
+        add.bottom = targetBottom;
+        vc.additionalSafeAreaInsets = add;
+    }
+    objc_setAssociatedObject(vc, &kDKInsProfAppliedSafeBottomKey, active ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+/// 消除左滑进出他人主页时底部 34pt/49pt/83pt 安全区或转场底栏让位导致的视频下方白色色块。
+static void DKInsSyncAuthorDetailBottomImmersion(UIViewController *detailVC) {
+    if (!NSThread.isMainThread || gDKInsImmersionSyncing || !detailVC || !detailVC.isViewLoaded) return;
+    if (DKInsProfVCIsSelf(detailVC) || !DKInsProfIsOwnerProfileVC(detailVC)) return;
+
+    BOOL active = DKInstagramProfileUIActive() && !DKInsDetailHasInteractiveBottomBar(detailVC);
+    UIView *root = detailVC.view;
+    CGFloat winBottom = root.window ? root.window.safeAreaInsets.bottom : 0.0;
+    if (winBottom <= 0.0 && CGRectGetHeight(UIScreen.mainScreen.bounds) >= 800.0) winBottom = 34.0;
+
+    gDKInsImmersionSyncing = YES;
+    @try {
+        // 1. 抑制交互式 push/pop 转场期间宿主解隐 UITabBar 引发的 detailVC safeAreaInsets.bottom 突增（34pt -> 83pt）
+        BOOL hadDetailApplied = [objc_getAssociatedObject(detailVC, &kDKInsProfAppliedSafeBottomKey) boolValue];
+        if (active || hadDetailApplied) {
+            UIEdgeInsets dAdd = detailVC.additionalSafeAreaInsets;
+            CGFloat dSysBottom = root.safeAreaInsets.bottom - dAdd.bottom;
+            CGFloat wantDetailBottom = (active && dSysBottom > winBottom + 0.5) ? (winBottom - dSysBottom) : 0.0;
+            if (fabs(dAdd.bottom - wantDetailBottom) > 0.5) {
+                dAdd.bottom = wantDetailBottom;
+                detailVC.additionalSafeAreaInsets = dAdd;
+            }
+            objc_setAssociatedObject(detailVC, &kDKInsProfAppliedSafeBottomKey,
+                                     (active && fabs(wantDetailBottom) > 0.1) ? @YES : nil,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+
+        DKInsClearEmptyBottomSafeAreaFillers(root, active);
+
+        id tlObj = DKInsProfSafeVal(detailVC, @"tabListViewController");
+        UIViewController *tabListVC = [tlObj isKindOfClass:UIViewController.class] ? (UIViewController *)tlObj : nil;
+        if (!tabListVC) {
+            for (UIViewController *child in detailVC.childViewControllers) {
+                if ([NSStringFromClass(child.class) containsString:@"AWERLTabListViewController"]) {
+                    tabListVC = child;
+                    break;
+                }
+            }
+        }
+        if (tabListVC && tabListVC.isViewLoaded) {
+            // 2. 归零分页容器与子作品页的底部安全区内缩，并贯通中间包装容器至屏幕最底边
+            DKInsSyncVCZeroBottomSafeArea(tabListVC, active);
+            DKInsExtendAncestorChainToDetailBottom(tabListVC.view, root, winBottom, active);
+
+            NSMutableArray<UIViewController *> *pageCandidates = [NSMutableArray arrayWithArray:tabListVC.childViewControllers];
+            id explicitPageVC = DKInsProfSafeVal(tabListVC, @"pageViewController");
+            if ([explicitPageVC isKindOfClass:UIViewController.class] && ![pageCandidates containsObject:explicitPageVC]) {
+                [pageCandidates addObject:(UIViewController *)explicitPageVC];
+            }
+
+            for (UIViewController *pvc in pageCandidates) {
+                if (!pvc.isViewLoaded) continue;
+                DKInsSyncVCZeroBottomSafeArea(pvc, active);
+                DKInsExtendAncestorChainToDetailBottom(pvc.view, root, winBottom, active);
+                DKInsExtendScrollSubtreeToDetailBottom(pvc.view, root, winBottom, active, 0);
+
+                NSMutableArray<UIViewController *> *tabChildren = [NSMutableArray arrayWithArray:pvc.childViewControllers];
+                id selChild = DKInsProfSafeVal(pvc, @"selectedItemViewController");
+                if ([selChild isKindOfClass:UIViewController.class] && ![tabChildren containsObject:selChild]) {
+                    [tabChildren addObject:(UIViewController *)selChild];
+                }
+                id added = DKInsProfSafeVal(pvc, @"addedViewControllers");
+                if ([added isKindOfClass:NSArray.class]) {
+                    for (id item in (NSArray *)added) {
+                        if ([item isKindOfClass:UIViewController.class] && ![tabChildren containsObject:item]) {
+                            [tabChildren addObject:(UIViewController *)item];
+                        }
+                    }
+                } else if ([added isKindOfClass:NSDictionary.class]) {
+                    for (id item in [(NSDictionary *)added allValues]) {
+                        if ([item isKindOfClass:UIViewController.class] && ![tabChildren containsObject:item]) {
+                            [tabChildren addObject:(UIViewController *)item];
+                        }
+                    }
+                }
+
+                for (UIViewController *workVC in tabChildren) {
+                    if (!workVC.isViewLoaded) continue;
+                    DKInsSyncVCZeroBottomSafeArea(workVC, active);
+                    DKInsExtendAncestorChainToDetailBottom(workVC.view, root, winBottom, active);
+                    DKInsExtendScrollSubtreeToDetailBottom(workVC.view, root, winBottom, active, 0);
+                }
+            }
+        }
+    } @finally {
+        gDKInsImmersionSyncing = NO;
+    }
+}
 
 static void DKInsProfSyncFirstEntry(UIViewController *detailVC) {
     if (!detailVC.viewIfLoaded.window || !DKInstagramProfileUIActive()) return;
@@ -2434,6 +2763,8 @@ static void DKInsProfSyncFirstEntry(UIViewController *detailVC) {
     DKInsSyncProfileOwnerNavigation(detailVC);
     id tabs = DKInsProfSafeVal(detailVC, @"tabListViewController");
     if ([tabs isKindOfClass:UIViewController.class]) DKInsSyncProfileTabListContainers(tabs);
+    DKInsSyncAuthorDetailBottomImmersion(detailVC);
+    DKProfileEnsureVisibleWorkCoversInView(detailVC.viewIfLoaded);
 }
 
 %group DKInsProfileDetailHooks
@@ -2454,6 +2785,13 @@ static void DKInsProfSyncFirstEntry(UIViewController *detailVC) {
     }
 }
 
+- (void)viewSafeAreaInsetsDidChange {
+    %orig;
+    if (DKInstagramProfileUIActive() || objc_getAssociatedObject(self, &kDKInsProfAppliedSafeBottomKey)) {
+        DKInsSyncAuthorDetailBottomImmersion(self);
+    }
+}
+
 - (void)viewWillAppear:(BOOL)animated {
     if (!objc_getAssociatedObject(self, &kDKSearchProfileEntryKey)) {
         NSArray *stack = self.navigationController.viewControllers;
@@ -2467,6 +2805,8 @@ static void DKInsProfSyncFirstEntry(UIViewController *detailVC) {
         if (!gDKInsProfileVCs) gDKInsProfileVCs = [NSHashTable weakObjectsHashTable];
         [gDKInsProfileVCs addObject:self];
         DKInsProfSyncPageBackground(self, YES);
+        DKInsSyncAuthorDetailBottomImmersion(self);
+        DKProfileEnsureVisibleWorkCoversInView(self.viewIfLoaded);
         DKInsProfRequestStatusBarUpdate(self);
     }
 }
@@ -2475,6 +2815,8 @@ static void DKInsProfSyncFirstEntry(UIViewController *detailVC) {
     %orig;
     if (DKInstagramProfileUIActive()) {
         DKInsProfSyncOwnerVC(self);
+        DKInsSyncAuthorDetailBottomImmersion(self);
+        DKProfileEnsureVisibleWorkCoversInView(self.viewIfLoaded);
         if ([objc_getAssociatedObject(self, &kDKSearchProfileEntryKey) boolValue]) {
             DKInsProfSyncFirstEntry(self);
             // The user data and its final header height can arrive after appearance.
@@ -2485,12 +2827,18 @@ static void DKInsProfSyncFirstEntry(UIViewController *detailVC) {
 - (void)viewWillDisappear:(BOOL)animated {
     objc_setAssociatedObject(self, &kDKSearchProfileEntryKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     %orig;
+    if (DKInstagramProfileUIActive()) {
+        DKInsSyncAuthorDetailBottomImmersion(self);
+    }
 }
 
 - (void)viewDidLayoutSubviews {
     %orig;
     DKInsProfSyncPageBackground(self, NO);
     DKInsSyncProfileOwnerNavigation(self);
+    if (DKInstagramProfileUIActive() || objc_getAssociatedObject(self, &kDKInsProfAppliedSafeBottomKey)) {
+        DKInsSyncAuthorDetailBottomImmersion(self);
+    }
 }
 
 - (UIStatusBarStyle)preferredStatusBarStyle {
@@ -2711,6 +3059,8 @@ static void DKInsSyncProfileTabListContainers(UIViewController *tabListVC) {
     UIView *foundTop = DKInsProfFindSubviewByClassNameMaxDepth(tabListVC.view, @"AWERLTabListTopView", 4);
     if (foundTop) DKInsSyncProfileTabListTopView(foundTop);
     DKInsProfSyncChildVCSubtree(tabListVC, active, dark, 1);
+    DKInsSyncAuthorDetailBottomImmersion(owner);
+    if (active) DKProfileEnsureVisibleWorkCoversInView(tabListVC.view);
 }
 
 %group DKInsProfileTabListHooks
@@ -2739,9 +3089,13 @@ static void DKInsSyncProfileTabListContainers(UIViewController *tabListVC) {
 
 - (void)pageViewController:(id)pageVC didAddViewController:(UIViewController *)childVC atIndex:(long long)idx {
     %orig;
-    if (!DKInstagramProfileUIActive() || !self.isViewLoaded || !DKInsProfOwningVCForView(self.view)) return;
+    if (!DKInstagramProfileUIActive() || !self.isViewLoaded) return;
+    UIViewController *owner = DKInsProfOwningVCForView(self.view);
+    if (!owner) return;
     BOOL dark = DKInsPageInterfaceStyle(self.view) == UIUserInterfaceStyleDark;
     DKInsProfSyncChildVCSubtree(childVC, YES, dark, 1);
+    DKInsSyncAuthorDetailBottomImmersion(owner);
+    if (childVC.isViewLoaded) DKProfileEnsureVisibleWorkCoversInView(childVC.view);
 }
 
 - (void)pageViewController:(id)pageVC didSelectIndex:(long long)idx hasRedDotWhenSwitched:(BOOL)redDot actionType:(unsigned long long)actionType {
@@ -2752,9 +3106,13 @@ static void DKInsSyncProfileTabListContainers(UIViewController *tabListVC) {
 
 - (void)replaceViewController:(UIViewController *)childVC atIndex:(long long)idx {
     %orig;
-    if (!DKInstagramProfileUIActive() || !self.isViewLoaded || !DKInsProfOwningVCForView(self.view)) return;
+    if (!DKInstagramProfileUIActive() || !self.isViewLoaded) return;
+    UIViewController *owner = DKInsProfOwningVCForView(self.view);
+    if (!owner) return;
     BOOL dark = DKInsPageInterfaceStyle(self.view) == UIUserInterfaceStyleDark;
     DKInsProfSyncChildVCSubtree(childVC, YES, dark, 1);
+    DKInsSyncAuthorDetailBottomImmersion(owner);
+    if (childVC.isViewLoaded) DKProfileEnsureVisibleWorkCoversInView(childVC.view);
 }
 
 %end
@@ -2785,13 +3143,32 @@ static void DKInsSyncProfileTabListContainers(UIViewController *tabListVC) {
     objc_setAssociatedObject(self, &kDKInsProfScrollOwnedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (self.window && DKInsProfScrollIsOwned(self)) {
         DKInsProfSyncOwnedScrollView(self);
+        UIViewController *owner = DKInsProfOwningVCForView(self);
+        if (owner && !DKInsProfVCIsSelf(owner)) {
+            DKInsSyncAuthorDetailBottomImmersion(owner);
+        }
     }
 }
 - (void)layoutSubviews {
     %orig;
     NSNumber *owned = objc_getAssociatedObject(self, &kDKInsProfScrollOwnedKey);
-    if (!owned && self.window && DKInstagramProfileUIActive() && DKInsProfScrollIsOwned(self)) {
+    BOOL isOwned = owned ? owned.boolValue : (self.window && DKInstagramProfileUIActive() && DKInsProfScrollIsOwned(self));
+    if (!owned && isOwned) {
         DKInsProfSyncOwnedScrollView(self);
+    }
+    if (isOwned && !gDKInsImmersionSyncing && !self.isPagingEnabled && self.window
+        && DKInstagramProfileUIActive() && CGRectGetHeight(self.bounds) > 180.0 && self.superview) {
+        UIViewController *owner = DKInsProfOwningVCForView(self);
+        if (owner && !DKInsProfVCIsSelf(owner) && owner.isViewLoaded) {
+            UIView *detailRoot = owner.view;
+            if (!DKInsViewHasVerticalScrollAncestorBeforeRoot(self, detailRoot)) {
+                CGRect inDetail = [self.superview convertRect:self.frame toView:detailRoot];
+                CGFloat gap = CGRectGetHeight(detailRoot.bounds) - CGRectGetMaxY(inDetail);
+                if (gap > 0.5 && gap <= 100.0) {
+                    DKInsSyncAuthorDetailBottomImmersion(owner);
+                }
+            }
+        }
     }
 }
 %end
