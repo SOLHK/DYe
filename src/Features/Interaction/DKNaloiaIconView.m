@@ -256,6 +256,7 @@ static NSValue *DKNaloiaTransformValue(CGFloat tx, CGFloat ty, CGFloat sx, CGFlo
     CFTimeInterval _likeStartTime;
     CFTimeInterval _likeDuration;
     BOOL _likeTargetActive;
+    BOOL _likeAnchoredVSync;
     double _likeColorR, _likeColorG, _likeColorB;
     double _likeFromR, _likeFromG, _likeFromB;
 
@@ -487,11 +488,14 @@ static const CGFloat kDKNaloiaFeedEffectiveViewBox = 60.0;
     [CATransaction commit];
 
     if (pressed) {
-        CABasicAnimation *down = [CABasicAnimation animationWithKeyPath:@"transform"];
+        CASpringAnimation *down = [CASpringAnimation animationWithKeyPath:@"transform"];
         down.fromValue = [NSValue valueWithCATransform3D:current];
         down.toValue = [NSValue valueWithCATransform3D:target];
-        down.duration = 0.11;
-        down.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+        down.mass = 1.0;
+        down.stiffness = 28.0 * 28.0;
+        down.damping = 2.0 * 28.0 * 0.88;
+        CFTimeInterval settle = down.settlingDuration;
+        down.duration = (settle > 0.05 && settle < 0.40) ? settle : 0.18;
         DKNaloiaConfigureHighFPS(down, _pressLayer, 0.0);
         [_pressLayer addAnimation:down forKey:@"dk.naloia.press"];
     } else {
@@ -499,9 +503,10 @@ static const CGFloat kDKNaloiaFeedEffectiveViewBox = 60.0;
         up.fromValue = [NSValue valueWithCATransform3D:current];
         up.toValue = [NSValue valueWithCATransform3D:target];
         up.mass = 1.0;
-        up.stiffness = 420.0;
-        up.damping = 26.0;
-        up.duration = up.settlingDuration;
+        up.stiffness = 21.5 * 21.5;
+        up.damping = 2.0 * 21.5 * 0.74;
+        CFTimeInterval settle = up.settlingDuration;
+        up.duration = (settle > 0.08 && settle < 0.60) ? settle : 0.28;
         DKNaloiaConfigureHighFPS(up, _pressLayer, 0.0);
         [_pressLayer addAnimation:up forKey:@"dk.naloia.press"];
     }
@@ -768,8 +773,8 @@ static const CGFloat kDKNaloiaFeedEffectiveViewBox = 60.0;
     if (_likeDisplayLink) {
         [_likeDisplayLink invalidate];
         _likeDisplayLink = nil;
-        DKRefreshRateResetUIAnimationClock();
     }
+    _likeAnchoredVSync = NO;
 }
 
 - (void)dk_playLikeAnimation:(BOOL)liked {
@@ -782,6 +787,7 @@ static const CGFloat kDKNaloiaFeedEffectiveViewBox = 60.0;
     _likeFromB = _likeColorB;
     _likeDuration = liked ? DKNaloiaLikeOnDuration : DKNaloiaLikeOffDuration;
     _likeStartTime = CACurrentMediaTime();
+    _likeAnchoredVSync = NO;
 
     DKNaloiaDisplayLinkProxy *proxy = [DKNaloiaDisplayLinkProxy new];
     proxy.target = self;
@@ -797,12 +803,18 @@ static const CGFloat kDKNaloiaFeedEffectiveViewBox = 60.0;
         [self stopAnimationsAndRestoreStatic];
         return;
     }
-    if (link.timestamp > 0.0) {
-        DKRefreshRateRecordUIAnimationTimestamp(link.timestamp,
-            DKRefreshRateHardwareMaxFPS(self.window.windowScene.screen));
-    }
     CFTimeInterval now = CACurrentMediaTime();
-    double progress = _likeDuration > 0.0 ? (now - _likeStartTime) / _likeDuration : 1.0;
+    if (link.timestamp > 0.0) {
+        double maxFPS = fmax(60.0, (double)DKRefreshRateHardwareMaxFPS(self.window.windowScene.screen));
+        DKRefreshRateRecordUIAnimationTimestamp(link.timestamp, (int)maxFPS);
+        CFTimeInterval vsyncTime = (link.targetTimestamp > link.timestamp) ? link.targetTimestamp : link.timestamp;
+        if (!_likeAnchoredVSync) {
+            _likeStartTime = vsyncTime - (1.0 / maxFPS);
+            _likeAnchoredVSync = YES;
+        }
+        now = vsyncTime;
+    }
+    double progress = _likeDuration > 0.0 ? fmax(0.0, (now - _likeStartTime) / _likeDuration) : 1.0;
     if (progress >= 1.0) {
         [self dk_stopLikeDisplayLink];
         [CATransaction begin];

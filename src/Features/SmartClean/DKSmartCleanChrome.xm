@@ -35,38 +35,53 @@ void DKFeedTopChromeApplyDockPose(UIWindow *window, UIView *container, CGFloat p
     if (!window) return;
     DKTopChromeBinding *binding = objc_getAssociatedObject(window, &sTopBinding);
     if (!container || container.window != window) {
-        DKAdjustSetDockTranslation(binding.moved, 0);
+        if (binding.moved) DKAdjustSetDockTranslation(binding.moved, 0);
         if (binding) objc_setAssociatedObject(window, &sTopBinding, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
     }
-    UIViewController *page = DKSmartCleanPlaybackPageInWindow(window);
-    if (!binding) {
-        if (!page) return;
-        binding = [DKTopChromeBinding new];
-        objc_setAssociatedObject(window, &sTopBinding, binding, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    if (page && binding.page != page) {
-        binding.page = page;
-        binding.owner = nil;
-        for (UIViewController *vc = page; vc; vc = vc.parentViewController) {
-            if (![vc isKindOfClass:%c(AWEFeedContainerViewController)]) continue;
-            UITabBarController *tabs = DKTabBarControllerForView(container);
-            if (tabs && ![vc.viewIfLoaded isDescendantOfView:tabs.selectedViewController.viewIfLoaded]) break;
-            binding.owner = (AWEFeedContainerViewController *)vc;
-            binding.tabs = tabs;
-            binding.selected = tabs.selectedViewController;
-            break;
+    // O(1) 120Hz 快路径：当顶栏独立动态交互或 INS 自动显隐已接管时直接短路，彻底省去每帧控制器树递归扫描。
+    if (UIAccessibilityIsReduceMotionEnabled()
+        || DKTopBarMotionIsActive()
+        || DKInstagramTopBarAutoHideActive()) {
+        if (binding.moved) {
+            DKAdjustSetDockTranslation(binding.moved, 0);
+            binding.moved = nil;
         }
+        return;
     }
     AWEFeedContainerViewController *owner = binding.owner;
+    BOOL reusable = (binding && binding.page && owner
+                     && owner.topBarContainer.window == window
+                     && binding.tabs
+                     && binding.tabs.selectedViewController == binding.selected);
+    if (!reusable) {
+        UIViewController *page = DKSmartCleanPlaybackPageInWindow(window);
+        if (!binding) {
+            if (!page) return;
+            binding = [DKTopChromeBinding new];
+            objc_setAssociatedObject(window, &sTopBinding, binding, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (page && binding.page != page) {
+            binding.page = page;
+            binding.owner = nil;
+            for (UIViewController *vc = page; vc; vc = vc.parentViewController) {
+                if (![vc isKindOfClass:%c(AWEFeedContainerViewController)]) continue;
+                UITabBarController *tabs = DKTabBarControllerForView(container);
+                if (tabs && ![vc.viewIfLoaded isDescendantOfView:tabs.selectedViewController.viewIfLoaded]) break;
+                binding.owner = (AWEFeedContainerViewController *)vc;
+                binding.tabs = tabs;
+                binding.selected = tabs.selectedViewController;
+                break;
+            }
+        }
+        owner = binding.owner;
+    }
     UIView *top = owner.topBarContainer;
     if (top.window != window || binding.tabs.selectedViewController != binding.selected
-        || owner.isRefreshDragging || UIAccessibilityIsReduceMotionEnabled()
-        || DKTopBarMotionIsActive()
-        || DKInstagramTopBarAutoHideActive()
+        || owner.isRefreshDragging
         || DKSmartCleanCommentIsActiveInWindow(window)) top = nil;
     if (binding.moved != top) {
-        DKAdjustSetDockTranslation(binding.moved, 0);
+        if (binding.moved) DKAdjustSetDockTranslation(binding.moved, 0);
         binding.moved = top;
     }
     if (top) DKAdjustSetDockTranslation(top, DKDockTopBarTranslation(progress, shellY));

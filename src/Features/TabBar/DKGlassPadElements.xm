@@ -651,6 +651,20 @@ void DKGlassPadElementsLayout(UIView *douyinBar, CGRect groupFrame) {
     }
 }
 
+BOOL DKGlassPadElementsOwnsView(UIView *douyinBar, UIView *subview) {
+    if (!DKPadIsPad() || !douyinBar || !subview) return NO;
+    if ([douyinBar respondsToSelector:@selector(leftElementContainerView)]
+        && ((AWENormalModeTabBar *)douyinBar).leftElementContainerView == subview) {
+        return YES;
+    }
+    if ([douyinBar respondsToSelector:@selector(rightElementContainerView)]
+        && ((AWENormalModeTabBar *)douyinBar).rightElementContainerView == subview) {
+        return YES;
+    }
+    NSArray<UIView *> *glasses = objc_getAssociatedObject(douyinBar, &kDKPadGlassViewsKey);
+    return [glasses isKindOfClass:NSArray.class] && [glasses containsObject:subview];
+}
+
 NSString *DKGlassPadElementsStatus(void) {
     if (!DKPadIsPad()) return @"非 iPad，未启用";
     UIView *bar = gPadLastBar;

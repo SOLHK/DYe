@@ -112,6 +112,10 @@ static DKVizMode DKVizCurrentMode(void) {
     return (DKVizMode)position;
 }
 
+BOOL DKAudioVisualizerOwnsView(UIView *view) {
+    return view != nil && view == gHost;
+}
+
 #pragma mark - 轮廓参数化
 
 // 胶囊外轮廓，从【顶部中点】出发顺时针。圆角等于半高时它就是一条标准胶囊线。

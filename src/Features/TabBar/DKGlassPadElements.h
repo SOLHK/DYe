@@ -26,6 +26,9 @@ void DKGlassPadElementsRefreshVisibility(void);
 /// 元素按钮玻璃的当前读数，一句话自述，供调试导出。
 NSString *DKGlassPadElementsStatus(void);
 
+/// 判断底栏子视图是否为 iPad 两侧控制项容器或其挂载的液态玻璃底板。
+BOOL DKGlassPadElementsOwnsView(UIView *douyinBar, UIView *subview);
+
 #ifdef __cplusplus
 }
 #endif

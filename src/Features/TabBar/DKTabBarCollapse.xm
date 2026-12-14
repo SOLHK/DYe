@@ -280,6 +280,8 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
     CGFloat _pageOuterStartOffsetY;
     BOOL _pageTouchAllowed;
     BOOL _feedPendingFromChanged;
+    CGFloat _feedHandoffVelY;
+    BOOL _feedHasHandoffVel;
     __weak UITouch *_contact;
     __weak UITouch *_panTouch;
     __weak UITableView *_contactTable;
@@ -693,6 +695,8 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
     _feedPanOrigin = CGPointZero;
     _feedStartOffsetY = 0;
     _pageOuterStartOffsetY = 0;
+    _feedHandoffVelY = 0.0;
+    _feedHasHandoffVel = NO;
 }
 
 - (BOOL)ignoreInvalidatedFeedPan:(UIPanGestureRecognizer *)pan {
@@ -857,8 +861,10 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
                 _topFeedState = _contactTopPanState;
             } else {
                 BOOL topStartedCompact = DKTopBarMotionIsCompact();
-                // 当顶栏与底栏同为 SiriAI 且起始收缩态一致时，共用同一锚点进度以确保上下两根细线显隐时刻 100% 同步
-                if (driveDock && _feedSide == DKTabBarCollapseSideSiriai && _feedTopMode == DKTopBarCollapseModeSiriai
+                // 当顶栏与底栏同为 TikTok 或同为 SiriAI 且起始收缩态一致时，共用同一锚点进度以确保上下顶底栏收放时刻 100% 同步
+                BOOL coupledPair = (_feedSide == DKTabBarCollapseSideSiriai && _feedTopMode == DKTopBarCollapseModeSiriai)
+                    || (_feedSide == DKTabBarCollapseSideFeed && _feedTopMode == DKTopBarCollapseModeTikTok);
+                if (driveDock && coupledPair
                     && topStartedCompact == (_feedState.startedCompact != 0)) {
                     _topFeedState = _feedState;
                 } else {
@@ -878,6 +884,8 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
         if (handoffDock || handoffTop) {
             _feedPanOrigin = CGPointMake(currentTranslation.x - (location.x - _contactOrigin.x),
                                          currentTranslation.y - (location.y - _contactOrigin.y));
+            _feedHandoffVelY = _contactVelY;
+            _feedHasHandoffVel = (fabs(_contactVelY) > 12.0);
             if (handoffDock) { _contactDriving = NO; _contactHasPanState = NO; }
             if (handoffTop) { _contactDrivingTop = NO; _contactHasTopPanState = NO; }
         }
@@ -901,6 +909,13 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
     translation.x -= _feedPanOrigin.x;
     translation.y -= _feedPanOrigin.y;
     CGFloat rawVelY = [pan velocityInView:window].y;
+    if (_feedHasHandoffVel) {
+        if (!ended && (fabs(rawVelY) < fabs(_feedHandoffVelY) * 0.45 || rawVelY * _feedHandoffVelY < 0.0)) {
+            rawVelY = _feedHandoffVelY * 0.72 + rawVelY * 0.28;
+        }
+        _feedHasHandoffVel = NO;
+        _feedHandoffVelY = 0.0;
+    }
     CGFloat scrollDeltaY = table.contentOffset.y - _feedStartOffsetY;
 
     DKFeedPanDecision dockDec = { DKFeedPanActionNone, _feedState.startedCompact, 0.0, 0.0, 0.0 };
@@ -924,7 +939,8 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
     }
 
     if (ended && _feedDrivingDock && _feedDrivingTop
-        && _feedSide == DKTabBarCollapseSideSiriai && _feedTopMode == DKTopBarCollapseModeSiriai
+        && ((_feedSide == DKTabBarCollapseSideSiriai && _feedTopMode == DKTopBarCollapseModeSiriai)
+            || (_feedSide == DKTabBarCollapseSideFeed && _feedTopMode == DKTopBarCollapseModeTikTok))
         && _topFeedState.startedCompact == _feedState.startedCompact) {
         topDec = dockDec;
     }
@@ -1053,8 +1069,14 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
         }
         if (driveTop) {
             BOOL topStartedCompact = DKTopBarMotionIsCompact();
-            DKFeedPanReset(&_topFeedState, topStartedCompact ? 1 : 0, caughtTop ? 1 : 0,
-                           DKTopBarMotionCurrentShown());
+            BOOL coupledPagePair = (_feedSide == DKTabBarCollapseSideSiriai && _feedTopMode == DKTopBarCollapseModeSiriai)
+                || (_feedSide == DKTabBarCollapseSideFeed && _feedTopMode == DKTopBarCollapseModeTikTok);
+            if (driveDock && coupledPagePair && topStartedCompact == (_feedState.startedCompact != 0)) {
+                _topFeedState = _feedState;
+            } else {
+                DKFeedPanReset(&_topFeedState, topStartedCompact ? 1 : 0, caughtTop ? 1 : 0,
+                               DKTopBarMotionCurrentShown());
+            }
         }
         if (anchorOrigin) {
             _feedPanOrigin = currentTranslation;
@@ -1122,7 +1144,8 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
     }
 
     if (ended && _feedDrivingDock && _feedDrivingTop
-        && _feedSide == DKTabBarCollapseSideSiriai && _feedTopMode == DKTopBarCollapseModeSiriai
+        && ((_feedSide == DKTabBarCollapseSideSiriai && _feedTopMode == DKTopBarCollapseModeSiriai)
+            || (_feedSide == DKTabBarCollapseSideFeed && _feedTopMode == DKTopBarCollapseModeTikTok))
         && _topFeedState.startedCompact == _feedState.startedCompact) {
         topDec = dockDec;
     }

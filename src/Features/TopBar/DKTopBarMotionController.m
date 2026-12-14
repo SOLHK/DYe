@@ -77,6 +77,7 @@ static DKTopBarGeometry gTopLastGeometry = {0};
 
 static CADisplayLink *gTopDisplayLink = nil;
 static id gTopDisplayTarget = nil;
+static __weak UIScreen *gTopConfiguredScreen = nil;
 
 static BOOL gTopDirectDragActive = NO;
 static UIGestureRecognizer *gTopDirectPan = nil;
@@ -160,7 +161,6 @@ static void DKTopPauseDisplayLink(void) {
     BOOL wasRunning = gTopDisplayLink && !gTopDisplayLink.paused;
     if (wasRunning) gTopDisplayLink.paused = YES;
     gTopLastFrameTime = 0.0;
-    if (wasRunning) DKRefreshRateResetUIAnimationClock();
 }
 
 static void DKTopStopSiriaiBreath(void) {
@@ -569,12 +569,19 @@ static void DKTopFinishMotion(void) {
 @end
 
 static void DKTopEnsureDisplayLink(void) {
-    if (gTopDisplayLink) return;
+    UIScreen *screen = gTopContainer.window.windowScene.screen;
+    if (gTopDisplayLink) {
+        if (screen && screen != gTopConfiguredScreen) {
+            DKRefreshRateConfigureDisplayLink(gTopDisplayLink, DKRefreshRateClientTopBar, screen);
+            gTopConfiguredScreen = screen;
+        }
+        return;
+    }
     if (!gTopDisplayTarget) gTopDisplayTarget = [DKTopBarMotionDisplayTarget new];
     gTopDisplayLink = [CADisplayLink displayLinkWithTarget:gTopDisplayTarget selector:@selector(step:)];
     gTopDisplayLink.paused = YES;
-    DKRefreshRateConfigureDisplayLink(gTopDisplayLink, DKRefreshRateClientTopBar,
-                                      gTopContainer.window.windowScene.screen);
+    DKRefreshRateConfigureDisplayLink(gTopDisplayLink, DKRefreshRateClientTopBar, screen);
+    gTopConfiguredScreen = screen;
     [gTopDisplayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
 

@@ -125,11 +125,11 @@ static inline DKDockStyleParams DKDockParamsForStyle(DKDockPhysicsStyle style) {
         p.nearTau = 0.011;
         p.farTau = 0.032;
         p.sigmaSq = 0.18;
-        p.macroOmegaBase = 15.0;
-        p.macroZetaBase = 0.83;
+        p.macroOmegaBase = 14.6;
+        p.macroZetaBase = 0.85;
         p.shellHeldW = 38.5;
-        p.shellFreeW = 17.6;
-        p.shellFreeZ = 0.78;
+        p.shellFreeW = 16.8;
+        p.shellFreeZ = 0.82;
         p.pullScaleY = 22.0;
         p.elasticY1 = 2.54;
         p.elasticY2 = 0.31;
@@ -772,19 +772,23 @@ static inline void DKDockMotionRelease2D(DKDockMotion *m, double endpoint,
     } else {
         m->adaptiveRateScale = 1.0;
         double gap = m->macroGoal - m->progress.x;
-        if (!cancelled && fabs(gap) > 0.06 && fabs(speedY) > 180.0) {
+        if (!cancelled && fabs(gap) > 0.05 && (-speedY * (gap > 0.0 ? 1.0 : -1.0)) > 95.0) {
             double toward = gap > 0.0 ? 1.0 : -1.0;
-            double naturalCarry = DKDockLimit((-speedY * toward) / 420.0, 0.0, m->siriai ? 2.6 : 3.1)
+            double naturalCarry = DKDockLimit((-speedY * toward - 95.0) / 305.0, 0.0, m->siriai ? 2.6 : 3.2)
                                 * fmin(1.0, fabs(gap) * 2.0);
             if (m->progress.v * toward < naturalCarry) {
                 m->progress.v = toward * naturalCarry;
             }
         }
     }
-    // 快速横推时保留真实释放速度至水平物理轴（严格区别于慢速拖动）
+    // 快速横推时按边界剩余弹性空间平滑缓冲释放初速，消除靠近 maxShellX 时的硬撞墙骤停并保持 60/120Hz 严格一致
     if (fabs(speedX) > 140.0) {
         DKDockStyleParams sp = DKDockParamsForStyle(m->style);
-        double injectedV = DKDockLimit(speedX * sp.flickGainX * 4.5, -180.0, 180.0);
+        double xRatio = (m->shellX.x * speedX > 0.0)
+            ? DKDockLimit(fabs(m->shellX.x) / fmax(1.0, sp.maxShellX), 0.0, 1.0)
+            : 0.0;
+        double headroom = 1.0 - 0.58 * xRatio * xRatio;
+        double injectedV = DKDockLimit(speedX * sp.flickGainX * 4.5 * headroom, -180.0, 180.0);
         if (m->shellX.v * injectedV <= 0.0 || fabs(injectedV) > fabs(m->shellX.v)) {
             m->shellX.v = injectedV;
         }

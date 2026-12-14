@@ -552,7 +552,9 @@ static void DKGlassSyncPlatterPinkMistLayer(UIView *platter, BOOL enabled, BOOL 
     }
 }
 
-// 纯 CALayer 挂入 _UITabSelectionView.layer：零 UIView 层级侵入，完整保留 iOS 26 透镜拖选与弹性动画。
+// 纯 CALayer 挂入 _UITabSelectionView.layer：
+// iOS 26/27 液态玻璃底板（!matte）下 _UITabSelectionView.layer 为 CABackdropLayer，CARenderServer 仅执行背景压暗透镜而不合成子层，
+// 故仅在非玻璃柔性粉雾档（matte && sakura）挂载柔粉胶囊子层，确保稳态与左右滑转场副本 100% 同色零跳变。
 static void DKGlassSyncPlatterSelection(UIView *platter, BOOL matte, BOOL sakura, UIUserInterfaceStyle inkStyle) {
     if (!platter) return;
     UIView *selView = DKGlassFindSelectionView(platter, 0);
@@ -562,7 +564,7 @@ static void DKGlassSyncPlatterSelection(UIView *platter, BOOL matte, BOOL sakura
         ? selView.superview.layer : selView.layer;
     if (!selView) return;
     DKVideoSelectedPillLayer *pillLayer = objc_getAssociatedObject(selView, &kDKSelectionSakuraLayerKey);
-    if (!sakura) {
+    if (!matte || !sakura) {
         if (pillLayer) {
             [pillLayer removeFromSuperlayer];
             objc_setAssociatedObject(selView, &kDKSelectionSakuraLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -574,7 +576,7 @@ static void DKGlassSyncPlatterSelection(UIView *platter, BOOL matte, BOOL sakura
         objc_setAssociatedObject(selView, &kDKSelectionSakuraLayerKey, pillLayer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     pillLayer.lightBackdrop = matte || (inkStyle == UIUserInterfaceStyleLight);
-    pillLayer.translucentGlass = !matte;
+    pillLayer.translucentGlass = NO;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     if (pillLayer.superlayer != selView.layer) {
@@ -1641,24 +1643,71 @@ void DKGlassTabBarSetFeedPaging(UITableView *table, BOOL paging) {
 static BOOL gPendingMirror = NO;
 
 // 同栏位二级导航 push/pop（如左滑进入或右滑退出作者个人主页 AWEUserDetailViewControllerV2）期间，
-// 锁定底栏已生效的图标/文字极性，严禁抖音过渡期改写标签颜色引发底栏闪烁变色。
+// 锁定底栏已生效的材质深浅色与图标/文字极性，严禁抖音过渡期改写主题或标签颜色引发底栏闪烁变色；
+// 并在转场完成或取消回到根页后自动在单次无动画事务内重对齐。
+static void DKGlassUpdate(AWENormalModeTabBar *douyinBar) API_AVAILABLE(ios(26.0));
+
+static void DKGlassObserveNestedTransitionCompletion(UITabBarController *controller, AWENormalModeTabBar *bar) {
+    if (!controller || !bar) return;
+    UIViewController *sel = controller.selectedViewController;
+    id<UIViewControllerTransitionCoordinator> transition =
+        sel.transitionCoordinator ?: controller.transitionCoordinator;
+    if (!transition || !transition.isAnimated) return;
+    static __weak id<UIViewControllerTransitionCoordinator> sPendingTransition = nil;
+    if (sPendingTransition == transition) return;
+    sPendingTransition = transition;
+    __weak id<UIViewControllerTransitionCoordinator> current = transition;
+    __weak AWENormalModeTabBar *weakBar = bar;
+    BOOL registered = [transition animateAlongsideTransition:nil completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> ctx) {
+        if (current != sPendingTransition) return;
+        sPendingTransition = nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            AWENormalModeTabBar *strongBar = weakBar;
+            if (!strongBar || strongBar != gDouyinBar || !DKGlassTabBarActive()) return;
+            if (@available(iOS 26.0, *)) {
+                [CATransaction begin];
+                [CATransaction setDisableActions:YES];
+                [UIView performWithoutAnimation:^{
+                    DKGlassUpdate(strongBar);
+                }];
+                [CATransaction commit];
+            }
+        });
+    }];
+    if (!registered) sPendingTransition = nil;
+}
+
 static BOOL DKGlassIsSameTabNestedPushOrPop(UITabBarController *controller) {
-    if (!controller || gInkStyle == UIUserInterfaceStyleUnspecified) return NO;
+    if (!controller) return NO;
     UIViewController *sel = controller.selectedViewController;
     if ([sel isKindOfClass:UINavigationController.class]) {
         UINavigationController *nav = (UINavigationController *)sel;
-        if (nav.viewControllers.count > 1 || nav.transitionCoordinator != nil) return YES;
+        if (nav.viewControllers.count > 1 || nav.transitionCoordinator != nil) {
+            DKGlassObserveNestedTransitionCompletion(controller, gDouyinBar);
+            return YES;
+        }
     }
-    return controller.transitionCoordinator != nil;
+    if (controller.transitionCoordinator != nil) {
+        DKGlassObserveNestedTransitionCompletion(controller, gDouyinBar);
+        return YES;
+    }
+    return NO;
+}
+
+static UIUserInterfaceStyle DKGlassResolvedTargetStyle(UITabBarController *controller, AWENormalModeTabBar *bar) {
+    if (gGlassStyle != UIUserInterfaceStyleUnspecified && DKGlassIsSameTabNestedPushOrPop(controller)) {
+        return gGlassStyle;
+    }
+    return DKPluginInterfaceStyle(bar);
 }
 
 static UIUserInterfaceStyle DKGlassResolvedTargetInkStyle(UITabBarController *controller, NSArray *buttons) {
     if (DKGlassTabBarUsesMatte()) return UIUserInterfaceStyleLight;
-    UIUserInterfaceStyle pluginStyle = DKPluginInterfaceStyle(gDouyinBar);
+    UIUserInterfaceStyle pluginStyle = DKGlassResolvedTargetStyle(controller, gDouyinBar);
     if (!DKGlassTabBarUsesClear() && !DKGlassTabBarUsesPinkMistGlass()) {
         return pluginStyle;
     }
-    if (DKGlassIsSameTabNestedPushOrPop(controller)) {
+    if (gInkStyle != UIUserInterfaceStyleUnspecified && DKGlassIsSameTabNestedPushOrPop(controller)) {
         return gInkStyle;
     }
     return DKGlassInkStyleFor(buttons, (NSInteger)controller.selectedIndex, pluginStyle);
@@ -2948,18 +2997,43 @@ static void DKGlassRestoreSuppressedFakeTabBarViews(void) {
     [gGlassSuppressedFakeViews removeAllObjects];
 }
 
+static UIView *DKGlassDirectIvarView(UIView *owner, const char *ivarName) {
+    if (!owner || !ivarName) return nil;
+    Ivar iv = class_getInstanceVariable(owner.class, ivarName);
+    if (!iv) return nil;
+    const char *enc = ivar_getTypeEncoding(iv);
+    if (!enc || enc[0] != '@') return nil;
+    id val = object_getIvar(owner, iv);
+    return [val isKindOfClass:UIView.class] ? (UIView *)val : nil;
+}
+
+static UIView *DKGlassCustomCoverRootInBar(AWENormalModeTabBar *bar) {
+    if (!bar) return nil;
+    UIView *cover = DKGlassValue(bar, @"customCoverView");
+    if (![cover isKindOfClass:UIView.class] || cover.isHidden || cover.alpha <= 0.01) return nil;
+    UIView *cur = cover;
+    while (cur.superview && cur.superview != bar) {
+        cur = cur.superview;
+    }
+    return (cur.superview == bar) ? cur : nil;
+}
+
 static void DKGlassSetDouyinContentVisible(AWENormalModeTabBar *douyinBar, NSArray *buttons, BOOL visible) {
     NSMapTable<UIView *, NSNumber *> *suppressed = objc_getAssociatedObject(douyinBar, &kDKGlassSuppressedNativeViewsKey);
     if (visible) {
         for (UIView *view in suppressed.keyEnumerator) {
             BOOL button = [[suppressed objectForKey:view] boolValue];
             DKTabBarNativeContentSetSuppressed(view, NO, button);
-            if (button && DKAdjustFadeFactor(view) == 0.0) DKAdjustFade(view, 1.0, CGSizeZero);
+            if (DKAdjustFadeFactor(view) == 0.0) DKAdjustFade(view, 1.0, CGSizeZero);
         }
         objc_setAssociatedObject(douyinBar, &kDKGlassSuppressedNativeViewsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         DKGlassRestoreSuppressedFakeTabBarViews();
     } else {
-        UITabBarController *tbc = douyinBar ? DKGlassControllerForView(douyinBar) : nil;
+        if (!douyinBar) return;
+        if (douyinBar.backgroundColor && CGColorGetAlpha(douyinBar.backgroundColor.CGColor) > 0.001) {
+            douyinBar.backgroundColor = UIColor.clearColor;
+        }
+        UITabBarController *tbc = DKGlassControllerForView(douyinBar);
         if (tbc.tabBar && (UIView *)tbc.tabBar != (UIView *)douyinBar) {
             DKGlassSuppressFakeTabBarViews(tbc.tabBar);
         }
@@ -2967,24 +3041,65 @@ static void DKGlassSetDouyinContentVisible(AWENormalModeTabBar *douyinBar, NSArr
             suppressed = [NSMapTable weakToStrongObjectsMapTable];
             objc_setAssociatedObject(douyinBar, &kDKGlassSuppressedNativeViewsKey, suppressed, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        NSArray *backdrops = @[ DKGlassValue(douyinBar, @"backgroundView") ?: NSNull.null,
-                                DKGlassValue(douyinBar, @"awe_blurView") ?: NSNull.null,
-                                DKGlassValue(douyinBar, @"separatorLine") ?: NSNull.null,
-                                DKGlassValue(douyinBar, @"skinContainerView") ?: NSNull.null,
-                                DKGlassValue(douyinBar, @"darkBackgroundImageView") ?: NSNull.null,
-                                DKGlassValue(douyinBar, @"lightBackgroundImageView") ?: NSNull.null ];
-        for (id backdrop in backdrops) {
-            if (![backdrop isKindOfClass:UIView.class]) continue;
-            [suppressed setObject:@NO forKey:backdrop];
-            DKTabBarNativeContentSetSuppressed(backdrop, YES, NO);
+        UIView *host = DKGlassHostView();
+        UIView *coverRoot = DKGlassCustomCoverRootInBar(douyinBar);
+
+        static const char *const kNativeBgIvars[] = {
+            "_backgroundView",
+            "_awe_blurView",
+            "_skinContainerView",
+            "_separatorLine",
+            "_darkBackgroundImageView",
+            "_lightBackgroundImageView",
+            "_compactModeBackgroundView",
+        };
+        for (size_t i = 0; i < sizeof(kNativeBgIvars) / sizeof(kNativeBgIvars[0]); i++) {
+            UIView *bgv = DKGlassDirectIvarView(douyinBar, kNativeBgIvars[i]);
+            if (bgv && bgv != host && bgv != gPlusKey && bgv != gGlassTransitionSnapshotView && bgv != coverRoot) {
+                if (![suppressed objectForKey:bgv]) [suppressed setObject:@NO forKey:bgv];
+                DKTabBarNativeContentSetSuppressed(bgv, YES, NO);
+                if (DKAdjustFadeFactor(bgv) != 0.0) DKAdjustFade(bgv, 0.0, CGSizeZero);
+            }
         }
+
+        NSArray *fallbackBackdrops = @[ DKGlassValue(douyinBar, @"backgroundView") ?: NSNull.null,
+                                        DKGlassValue(douyinBar, @"awe_blurView") ?: NSNull.null,
+                                        DKGlassValue(douyinBar, @"separatorLine") ?: NSNull.null,
+                                        DKGlassValue(douyinBar, @"skinContainerView") ?: NSNull.null,
+                                        DKGlassValue(douyinBar, @"darkBackgroundImageView") ?: NSNull.null,
+                                        DKGlassValue(douyinBar, @"lightBackgroundImageView") ?: NSNull.null,
+                                        DKGlassValue(douyinBar, @"compactModeBackgroundView") ?: NSNull.null ];
+        for (id backdrop in fallbackBackdrops) {
+            if (![backdrop isKindOfClass:UIView.class]) continue;
+            UIView *bgv = (UIView *)backdrop;
+            if (bgv == host || bgv == gPlusKey || bgv == gGlassTransitionSnapshotView || bgv == coverRoot) continue;
+            if (![suppressed objectForKey:bgv]) [suppressed setObject:@NO forKey:bgv];
+            DKTabBarNativeContentSetSuppressed(bgv, YES, NO);
+            if (DKAdjustFadeFactor(bgv) != 0.0) DKAdjustFade(bgv, 0.0, CGSizeZero);
+        }
+
         for (id button in buttons) {
             if (![button isKindOfClass:UIView.class]) continue;
             UIView *view = button;
             [suppressed setObject:@YES forKey:view];
             DKTabBarNativeContentSetSuppressed(view, YES, YES);
-            // 原生按钮切换首页文字时可能动画 opacity；沿用现有可复位透明遮罩。
             if (DKAdjustFadeFactor(view) != 0.0) DKAdjustFade(view, 0.0, CGSizeZero);
+        }
+
+        // 与 INS 模式（Log 3）严格对齐：压制 AWENormalModeTabBar 下包括抖音自带 _UITabBarItemPlatterView 与过渡背景在内的全部非插件子视图。
+        for (UIView *sub in douyinBar.subviews) {
+            if (sub == host || sub == gPlusKey || sub == gGlassTransitionSnapshotView || sub == coverRoot) continue;
+            if (DKAudioVisualizerOwnsView(sub) || DKGlassPadElementsOwnsView(douyinBar, sub)) continue;
+            if (![suppressed objectForKey:sub]) [suppressed setObject:@YES forKey:sub];
+            BOOL disableHit = [[suppressed objectForKey:sub] boolValue];
+            DKTabBarNativeContentSetSuppressed(sub, YES, disableHit);
+            if (DKAdjustFadeFactor(sub) != 0.0) DKAdjustFade(sub, 0.0, CGSizeZero);
+        }
+
+        if (coverRoot) {
+            DKTabBarNativeContentSetSuppressed(coverRoot, NO, YES);
+            if (DKAdjustFadeFactor(coverRoot) == 0.0) DKAdjustFade(coverRoot, 1.0, CGSizeZero);
+            [suppressed removeObjectForKey:coverRoot];
         }
     }
 
@@ -3459,9 +3574,8 @@ static void DKGlassUpdate(AWENormalModeTabBar *douyinBar) API_AVAILABLE(ios(26.0
     DKTabBarNativeCoverOrder(douyinBar, host, gPlusKey);
 
     DKGlassObserveStyle(douyinBar);
-    // 监听之外再逐帧比对一次：严格遵循全局「跟随系统 / 跟随抖音」选择，冷启动首帧与刚挂上时立即对齐。
-    DKGlassApplyStyle(DKPluginInterfaceStyle(douyinBar));
-    // 取色排在最前：同栏位二级 push/pop 期间锁定极性不翻转，杜绝进出个人主页转场底栏变色。
+    // 监听之外再逐帧比对一次：严格遵循全局「跟随系统 / 跟随抖音」选择，同栏位二级 push/pop 期间同步锁定材质深浅色与图标墨色不翻转。
+    DKGlassApplyStyle(DKGlassResolvedTargetStyle(controller, douyinBar));
     DKGlassApplyInk(DKGlassResolvedTargetInkStyle(controller, buttons));
     DKGlassSyncItems(controller, buttons);
     BOOL hadValidCapsuleBeforeLayout = !CGRectIsEmpty(gCapsuleFrame);
@@ -3631,14 +3745,17 @@ static void DKGlassFinishFeedMotion(void) {
 }
 @end
 
+static __weak UIScreen *gFeedConfiguredScreen = nil;
+
 static void DKGlassPrepareFeedDisplayLink(void) {
     if (gFeedDisplayLink) return;
     gFeedLastFrame = 0.0;
     if (!gFeedSpringTarget) gFeedSpringTarget = [DKFeedDockSpring new];
     gFeedDisplayLink = [CADisplayLink displayLinkWithTarget:gFeedSpringTarget selector:@selector(advance:)];
     gFeedDisplayLink.paused = YES;
-    DKRefreshRateConfigureDisplayLink(gFeedDisplayLink, DKRefreshRateClientDock,
-                                      gDouyinBar.window.windowScene.screen);
+    UIScreen *screen = gDouyinBar.window.windowScene.screen;
+    gFeedConfiguredScreen = screen;
+    DKRefreshRateConfigureDisplayLink(gFeedDisplayLink, DKRefreshRateClientDock, screen);
     [gFeedDisplayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
 
@@ -3646,10 +3763,12 @@ static void DKGlassStartFeedDisplayLink(void) {
     if (gNativeCoverActive) return;
     DKGlassPrepareFeedDisplayLink();
     if (gFeedDisplayLink.paused) {
-        DKRefreshRateConfigureDisplayLink(gFeedDisplayLink, DKRefreshRateClientDock,
-                                          gDouyinBar.window.windowScene.screen);
+        UIScreen *screen = gDouyinBar.window.windowScene.screen;
+        if (screen && screen != gFeedConfiguredScreen) {
+            gFeedConfiguredScreen = screen;
+            DKRefreshRateConfigureDisplayLink(gFeedDisplayLink, DKRefreshRateClientDock, screen);
+        }
         gFeedLastFrame = 0.0;
-        DKRefreshRateResetUIAnimationClock();
         gFeedDisplayLink.paused = NO;
     }
     if (DKGlassFeedMotionDefersLayout()) gFeedWasDeferringLayout = YES;
@@ -3975,7 +4094,7 @@ static void DKGlassSyncReplicaEffectSurface(UIVisualEffectView *vev, UIVisualEff
     if (vev.overrideUserInterfaceStyle != style) {
         vev.overrideUserInterfaceStyle = style;
     }
-    if (desired && !vev.effect && CGRectGetWidth(vev.bounds) >= 4.0 && CGRectGetHeight(vev.bounds) >= 4.0) {
+    if (desired && vev.effect != desired && CGRectGetWidth(vev.bounds) >= 4.0 && CGRectGetHeight(vev.bounds) >= 4.0) {
         vev.effect = desired;
     }
 }
@@ -4048,6 +4167,7 @@ static void DKGlassSyncReplicaEffectSurface(UIVisualEffectView *vev, UIVisualEff
         self.backgroundColor = UIColor.clearColor;
         self.opaque = NO;
         self.clipsToBounds = NO;
+        self.tintAdjustmentMode = UIViewTintAdjustmentModeNormal;
 
         _hostView = [[DKGlassTransitionReplicaHostView alloc] initWithFrame:self.bounds];
         _hostView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -4055,6 +4175,7 @@ static void DKGlassSyncReplicaEffectSurface(UIVisualEffectView *vev, UIVisualEff
         _hostView.backgroundColor = UIColor.clearColor;
         _hostView.opaque = NO;
         _hostView.clipsToBounds = NO;
+        _hostView.tintAdjustmentMode = UIViewTintAdjustmentModeNormal;
         [self addSubview:_hostView];
 
         _itemIcons = [NSMutableArray arrayWithCapacity:5];
@@ -4199,6 +4320,10 @@ static void DKGlassSyncReplicaEffectSurface(UIVisualEffectView *vev, UIVisualEff
         ? gGlassMaterialStyle : DKGlassMaterialStyleFor(pluginStyle);
     UIUserInterfaceStyle glassStyle = (clearGlass || pinkMist) ? pluginStyle : barTrait;
     BOOL lightBackdrop = matte || (gInkStyle == UIUserInterfaceStyleLight);
+    self.tintAdjustmentMode = UIViewTintAdjustmentModeNormal;
+    self.overrideUserInterfaceStyle = barTrait;
+    _hostView.tintAdjustmentMode = UIViewTintAdjustmentModeNormal;
+    _hostView.overrideUserInterfaceStyle = barTrait;
     _hostView.targetStyle = barTrait;
 
     // 1. SiriAI 极简短线收缩态
@@ -4372,7 +4497,7 @@ static void DKGlassSyncReplicaEffectSurface(UIVisualEffectView *vev, UIVisualEff
         if (_fallbackSelectionPill) _fallbackSelectionPill.hidden = YES;
         if (_selectionRimView) _selectionRimView.hidden = YES;
         if (_sakuraPillView) _sakuraPillView.hidden = YES;
-    } else if (sakura) {
+    } else if (matte && sakura) {
         if (_nativeSelectionLens) _nativeSelectionLens.hidden = YES;
         if (_fallbackSelectionPill) _fallbackSelectionPill.hidden = YES;
         if (_selectionRimView) _selectionRimView.hidden = YES;
@@ -4381,8 +4506,8 @@ static void DKGlassSyncReplicaEffectSurface(UIVisualEffectView *vev, UIVisualEff
             _sakuraPillView.userInteractionEnabled = NO;
             [_hostView addSubview:_sakuraPillView];
         }
-        _sakuraPillView.lightBackdrop = lightBackdrop;
-        _sakuraPillView.translucentGlass = !matte;
+        _sakuraPillView.lightBackdrop = YES;
+        _sakuraPillView.translucentGlass = NO;
         _sakuraPillView.frame = pillInHost;
         _sakuraPillView.alpha = lensAlpha;
         _sakuraPillView.hidden = NO;
@@ -4404,6 +4529,8 @@ static void DKGlassSyncReplicaEffectSurface(UIVisualEffectView *vev, UIVisualEff
         _fallbackSelectionPill.hidden = NO;
         [_hostView bringSubviewToFront:_fallbackSelectionPill];
     } else {
+        // 液态玻璃底板（模糊/清透/粉雾玻璃）统一采用原生 _UITabSelectionView(CABackdropLayer + updateBackground) 压暗透镜（对齐 Log 3 INS 模式），
+        // 与实时 DKGlassManagedTabBar 内的 _UILiquidLensView -> _UITabSelectionView 保持 1:1 光学一致，彻底根除进出主页滑动时首页选中胶囊变灰粉/发白！
         if (_sakuraPillView) _sakuraPillView.hidden = YES;
         BOOL useNativeLens = NO;
         Class selCls = NSClassFromString(@"_UITabSelectionView");
@@ -4625,7 +4752,7 @@ static void DKGlassSyncReplicaEffectSurface(UIVisualEffectView *vev, UIVisualEff
                                                       usePinkMist:pinkMist
                                                     lightBackdrop:lightBackdrop
                                                          barTrait:(matte ? UIUserInterfaceStyleLight : barTrait)
-                                                       glassStyle:(matte ? UIUserInterfaceStyleLight : barTrait)
+                                                       glassStyle:(matte ? UIUserInterfaceStyleLight : glassStyle)
                                                             alpha:gPlusKey.alpha];
         _hostView.plusEffectView = _plusGlassView;
 
@@ -4724,30 +4851,74 @@ static UIImage *DKGlassRenderTransitionImageIfActive(AWENormalModeTabBar *bar) {
                 if (gDockSelection && gDockSelection.superview && !CGRectIsEmpty(gDockSelection.bounds)) {
                     CGRect pill = [gDockSelection convertRect:gDockSelection.bounds toView:bar];
                     UIBezierPath *pp = [UIBezierPath bezierPathWithRoundedRect:pill cornerRadius:CGRectGetHeight(pill) * 0.5];
-                    [(darkSurface ? [UIColor colorWithWhite:0.0 alpha:0.22]
-                                  : [UIColor colorWithWhite:0.0 alpha:0.065]) setFill];
+                    if (!matte) {
+                        [pp fillWithBlendMode:kCGBlendModeDestinationOut alpha:1.0];
+                    }
+                    [(matte ? [UIColor colorWithRed:228.0 / 255.0 green:226.0 / 255.0 blue:232.0 / 255.0 alpha:0.92]
+                            : (darkSurface ? [UIColor colorWithWhite:0.0 alpha:0.22]
+                                           : [UIColor colorWithWhite:0.0 alpha:0.065])) setFill];
                     [pp fill];
                 }
                 NSArray<UITabBarItem *> *items = gBar.items;
                 NSInteger selIdx = (gBar.selectedItem && items.count > 0)
                     ? (NSInteger)[items indexOfObjectIdenticalTo:gBar.selectedItem] : 0;
-                for (DKFeedDockItemView *part in gFeedDockItems) {
-                    if (part.itemIndex >= items.count || !part.icon.superview) continue;
-                    UITabBarItem *it = items[part.itemIndex];
-                    BOOL isSel = ((NSInteger)part.itemIndex == selIdx);
-                    UIImage *im = isSel ? (it.selectedImage ?: it.image) : (it.image ?: it.selectedImage);
-                    if (im) [im drawInRect:[part.icon convertRect:part.icon.bounds toView:bar]];
-                    if (part.caption && !part.caption.hidden && part.caption.text.length > 0 && part.caption.superview) {
-                        NSDictionary *attrs = @{
-                            NSFontAttributeName: part.caption.font ?: [UIFont systemFontOfSize:10.0 weight:UIFontWeightSemibold],
-                            NSForegroundColorAttributeName: part.caption.textColor ?: UIColor.whiteColor,
-                        };
-                        CGRect cr = [part.caption convertRect:part.caption.bounds toView:bar];
-                        CGSize tsz = [part.caption.text sizeWithAttributes:attrs];
-                        [part.caption.text drawInRect:CGRectMake(CGRectGetMidX(cr) - tsz.width * 0.5,
-                                                                 CGRectGetMidY(cr) - tsz.height * 0.5,
-                                                                 tsz.width, tsz.height)
-                                       withAttributes:attrs];
+                if (DKTabBarCollapseUsesFeedMotion(gHostSide) && gFeedDockItems.count > 0) {
+                    for (DKFeedDockItemView *part in gFeedDockItems) {
+                        if (part.itemIndex >= items.count || !part.icon.superview) continue;
+                        UITabBarItem *it = items[part.itemIndex];
+                        BOOL isSel = ((NSInteger)part.itemIndex == selIdx);
+                        UIImage *im = isSel ? (it.selectedImage ?: it.image) : (it.image ?: it.selectedImage);
+                        if (im) [im drawInRect:[part.icon convertRect:part.icon.bounds toView:bar]];
+                        if (part.caption && !part.caption.hidden && part.caption.text.length > 0 && part.caption.superview) {
+                            NSDictionary *attrs = @{
+                                NSFontAttributeName: part.caption.font ?: [UIFont systemFontOfSize:10.0 weight:UIFontWeightSemibold],
+                                NSForegroundColorAttributeName: part.caption.textColor ?: UIColor.whiteColor,
+                            };
+                            CGRect cr = [part.caption convertRect:part.caption.bounds toView:bar];
+                            CGSize tsz = [part.caption.text sizeWithAttributes:attrs];
+                            [part.caption.text drawInRect:CGRectMake(CGRectGetMidX(cr) - tsz.width * 0.5,
+                                                                     CGRectGetMidY(cr) - tsz.height * 0.5,
+                                                                     tsz.width, tsz.height)
+                                           withAttributes:attrs];
+                        }
+                    }
+                } else if (gPlatter && items.count > 0) {
+                    Class btnCls = NSClassFromString(kDKTabButtonClass);
+                    NSMutableArray<UIView *> *rawBtns = [NSMutableArray array];
+                    if (btnCls) DKGlassCollectTabButtons(gPlatter, btnCls, rawBtns);
+                    [rawBtns sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
+                        CGFloat ax = [gPlatter convertPoint:a.center fromView:a.superview].x;
+                        CGFloat bx = [gPlatter convertPoint:b.center fromView:b.superview].x;
+                        return ax < bx ? NSOrderedAscending : (ax > bx ? NSOrderedDescending : NSOrderedSame);
+                    }];
+                    NSMutableArray<UIView *> *uniqueBtns = [NSMutableArray arrayWithCapacity:items.count];
+                    CGFloat lastX = -CGFLOAT_MAX;
+                    for (UIView *b in rawBtns) {
+                        CGFloat x = [gPlatter convertPoint:b.center fromView:b.superview].x;
+                        if (fabs(x - lastX) > 0.5) {
+                            [uniqueBtns addObject:b];
+                            lastX = x;
+                        }
+                    }
+                    for (NSUInteger i = 0; i < items.count; i++) {
+                        UITabBarItem *it = items[i];
+                        BOOL isSel = ((NSInteger)i == selIdx);
+                        UIImage *im = isSel ? (it.selectedImage ?: it.image) : (it.image ?: it.selectedImage);
+                        if (!im) continue;
+                        CGRect ir = CGRectZero;
+                        if (i < uniqueBtns.count) {
+                            UIImageView *liveIcon = (UIImageView *)DKGlassFindKind(uniqueBtns[i], UIImageView.class);
+                            if (liveIcon && liveIcon.superview && !CGRectIsEmpty(liveIcon.bounds)) {
+                                ir = [liveIcon convertRect:liveIcon.bounds toView:bar];
+                            }
+                        }
+                        if (CGRectIsEmpty(ir)) {
+                            CGFloat slotW = MAX(10.0, CGRectGetWidth(capRect) - 8.0) / (CGFloat)items.count;
+                            CGFloat cx = CGRectGetMinX(capRect) + 4.0 + slotW * ((CGFloat)i + 0.5);
+                            CGFloat cy = CGRectGetMidY(capRect);
+                            ir = CGRectMake(cx - im.size.width * 0.5, cy - im.size.height * 0.5, im.size.width, im.size.height);
+                        }
+                        [im drawInRect:ir];
                     }
                 }
             }
@@ -4786,7 +4957,7 @@ static UIView *DKGlassMakeResizableTransitionSnapshot(AWENormalModeTabBar *bar, 
     UIView *clip = [[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, CGRectGetWidth(cropRect), CGRectGetHeight(cropRect))];
     clip.userInteractionEnabled = NO;
     clip.backgroundColor = UIColor.clearColor;
-    clip.clipsToBounds = YES;
+    clip.clipsToBounds = NO;
     full.frame = CGRectMake(-CGRectGetMinX(cropRect), -CGRectGetMinY(cropRect),
                             CGRectGetWidth(bar.bounds), CGRectGetHeight(bar.bounds));
     [clip addSubview:full];
@@ -4873,6 +5044,15 @@ static id DKGlassCaptureWithSnapshotFallback(AWENormalModeTabBar *bar,
     if (@available(iOS 26.0, *)) {
         DKGlassUpdate(self);
     }
+}
+
+- (void)setBackgroundColor:(UIColor *)backgroundColor {
+    if (self == gDouyinBar && gBar && DKGlassTabBarActive() && !gNativeCoverActive
+        && backgroundColor && CGColorGetAlpha(backgroundColor.CGColor) > 0.001) {
+        %orig(UIColor.clearColor);
+        return;
+    }
+    %orig;
 }
 
 - (UIView *)snapshotViewAfterScreenUpdates:(BOOL)afterUpdates {
@@ -5087,6 +5267,33 @@ static void DKGlassSuppressNativeBackdropNonAnimated(AWENormalModeTabBar *bar) {
 }
 
 - (void)showBackgroundImagesByHambWithProgress:(double)progress needReloadRenderer:(BOOL)reload {
+    %orig;
+    DKGlassSuppressNativeBackdropNonAnimated(self);
+}
+
+%end
+%end
+
+%group DKGlassLightModeTransitionHooks
+%hook AWENormalModeTabBar
+
+- (void)switchToLightModeWithProgress:(double)progress businessID:(id)businessID {
+    %orig;
+    DKGlassSuppressNativeBackdropNonAnimated(self);
+}
+
+%end
+%end
+
+%group DKGlassCompactLightProgressHooks
+%hook AWENormalModeTabBar
+
+- (void)updateCompactModeViewToLightModeWithProgress:(double)progress {
+    %orig;
+    DKGlassSuppressNativeBackdropNonAnimated(self);
+}
+
+- (void)setBackgroundImagesHidden:(BOOL)hidden {
     %orig;
     DKGlassSuppressNativeBackdropNonAnimated(self);
 }
@@ -5389,6 +5596,15 @@ static void DKGlassSuppressNativeBackdropNonAnimated(AWENormalModeTabBar *bar) {
             && class_getInstanceMethod(barClass, @selector(updateBackgroundImagesByHambLightModeWithProgress:))
             && class_getInstanceMethod(barClass, @selector(showBackgroundImagesByHambWithProgress:needReloadRenderer:))) {
             %init(DKGlassHambSkinProgressHooks);
+        }
+        if (barClass
+            && class_getInstanceMethod(barClass, @selector(switchToLightModeWithProgress:businessID:))) {
+            %init(DKGlassLightModeTransitionHooks);
+        }
+        if (barClass
+            && class_getInstanceMethod(barClass, @selector(updateCompactModeViewToLightModeWithProgress:))
+            && class_getInstanceMethod(barClass, @selector(setBackgroundImagesHidden:))) {
+            %init(DKGlassCompactLightProgressHooks);
         }
         if (barClass
             && [barClass instancesRespondToSelector:@selector(awe_snapshotImageView)]

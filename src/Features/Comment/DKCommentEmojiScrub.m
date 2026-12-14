@@ -557,6 +557,7 @@ static BOOL DKScrubTriggerNativeSelection(UIView *bar, UICollectionView *collect
 @property (nonatomic, assign) BOOL savedBarClips;
 @property (nonatomic, assign) BOOL hadSavedCVClips;
 @property (nonatomic, assign) BOOL savedCVClips;
+@property (nonatomic, assign) CGSize lastLoupeLayoutSize;
 @end
 
 @implementation DKCommentEmojiScrubController
@@ -771,6 +772,7 @@ shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)otherGestureRec
     _slidingPill = nil;
     [_loupeView removeFromSuperview];
     _loupeView = nil;
+    _lastLoupeLayoutSize = CGSizeZero;
 }
 
 #pragma mark - Pan Gesture State Machine
@@ -887,13 +889,17 @@ shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)otherGestureRec
     }
 
     BOOL reduce = UIAccessibilityIsReduceMotionEnabled();
-    CGFloat duration = reduce ? 0.0 : (cancelChanged ? 0.28 : 0.22);
-    CGFloat damping = cancelChanged ? 0.76 : 0.72;
+    CGFloat duration = reduce ? 0.0 : (cancelChanged ? 0.26 : (indexChanged ? 0.20 : 0.14));
+    CGFloat damping = cancelChanged ? 0.78 : (indexChanged ? 0.78 : 0.86);
 
     // Target geometry for sliding in-bar glass pill
     CGRect pillBounds = CGRectMake(0.0, 0.0, 42.0, MIN(36.0, MAX(28.0, barH - 6.0)));
     CGPoint pillCenter = activeItem ? [activeItem.superview convertPoint:activeItem.center toView:bar]
                                     : CGPointMake(pt.x, barH * 0.5);
+    if (activeItem && !_cancelled) {
+        CGFloat dxBar = MIN(10.0, MAX(-10.0, (pt.x - pillCenter.x) * 0.22));
+        pillCenter.x += dxBar;
+    }
     if (activeItem) {
         CGFloat itemW = CGRectGetWidth(activeItem.bounds);
         pillBounds.size.width = MIN(52.0, MAX(38.0, itemW + 8.0));
@@ -902,12 +908,18 @@ shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)otherGestureRec
 
     // Target geometry for floating unclipped magnifier loupe in bar.window
     CGRect barInWin = [bar convertRect:bar.bounds toView:window];
+    CGPoint fingerInWin = [bar convertPoint:pt toView:window];
     CGPoint itemCenterInWin = activeItem ? [activeItem.superview convertPoint:activeItem.center toView:window]
-                                         : [bar convertPoint:pt toView:window];
+                                         : fingerInWin;
+    CGFloat rawLoupeX = itemCenterInWin.x;
+    if (activeItem && !_cancelled) {
+        CGFloat dxWin = MIN(14.0, MAX(-14.0, (fingerInWin.x - itemCenterInWin.x) * 0.28));
+        rawLoupeX += dxWin;
+    }
     CGSize loupeSize = _cancelled ? CGSizeMake(108.0, 36.0) : CGSizeMake(58.0, 58.0);
     CGFloat minX = 12.0 + loupeSize.width * 0.5;
     CGFloat maxX = CGRectGetWidth(window.bounds) - 12.0 - loupeSize.width * 0.5;
-    CGFloat targetLoupeX = MIN(maxX, MAX(minX, itemCenterInWin.x));
+    CGFloat targetLoupeX = MIN(maxX, MAX(minX, rawLoupeX));
     CGFloat targetLoupeY = CGRectGetMinY(barInWin) - (_cancelled ? 34.0 : 38.0) + (CGFloat)rubberOffsetY;
     targetLoupeY = MAX(window.safeAreaInsets.top + loupeSize.height * 0.5 + 8.0, targetLoupeY);
 
@@ -921,6 +933,7 @@ shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)otherGestureRec
         _loupeView.center = CGPointMake(targetLoupeX, CGRectGetMinY(barInWin) - 10.0);
         _loupeView.transform = CGAffineTransformMakeScale(0.54, 0.54);
         [_loupeView layoutIfNeeded];
+        _lastLoupeLayoutSize = loupeSize;
     }
 
     void (^applyPose)(void) = ^{
@@ -969,7 +982,10 @@ shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)otherGestureRec
         self->_loupeView.emojiImageView.alpha = self->_cancelled ? 0.0 : 1.0;
         self->_loupeView.emojiTextLabel.alpha = self->_cancelled ? 0.0 : 1.0;
         self->_loupeView.cancelStack.alpha = self->_cancelled ? 1.0 : 0.0;
-        [self->_loupeView layoutIfNeeded];
+        if (!CGSizeEqualToSize(self->_lastLoupeLayoutSize, loupeSize)) {
+            self->_lastLoupeLayoutSize = loupeSize;
+            [self->_loupeView layoutIfNeeded];
+        }
     };
 
     if (duration <= 0.0) {
