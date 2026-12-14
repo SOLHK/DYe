@@ -4777,6 +4777,8 @@ static UIImage *DKGlassRenderTransitionImageIfActive(AWENormalModeTabBar *bar) {
     return nil;
 }
 
+static UIView *DKGlassMakeLiveTransitionReplicaIfActive(AWENormalModeTabBar *bar);
+
 static UIView *DKGlassMakeResizableTransitionSnapshot(AWENormalModeTabBar *bar, CGRect cropRect) {
     UIView *full = DKGlassMakeLiveTransitionReplicaIfActive(bar);
     if (!full) return nil;
