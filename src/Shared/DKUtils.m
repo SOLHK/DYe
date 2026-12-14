@@ -8,7 +8,10 @@
 #import "DKKeys.h"
 #import "DouyinHeaders.h"
 
+#import <objc/message.h>
 #import <objc/runtime.h>
+
+NSString *const DKPluginAppearanceDidChangeNotification = @"DKPluginAppearanceDidChangeNotification";
 
 BOOL DKPrefBool(NSString *key) {
     if (DKGlassIsGatedKey(key) && !DKGlassOSAvailable()) return NO;
@@ -34,6 +37,78 @@ CGFloat DKPrefFraction(NSString *key, NSInteger defaultPercent) {
 BOOL DKAudioSamplingWanted(void) {
     return DKPrefInteger(DKKeyAudioVizPosition) != 0
         || (DKPrefBool(DKKeyDebugInspectorEnabled) && DKPrefBool(DKKeyDebugAudioProbeEnabled));
+}
+
+#pragma mark - 全局深浅色外观解析
+
+BOOL DKAppearanceFollowsDouyin(void) {
+    return [[NSUserDefaults standardUserDefaults] integerForKey:DKKeyAppearanceFollowMode] == DKAppearanceFollowDouyin;
+}
+
+UIUserInterfaceStyle DKSystemInterfaceStyle(UIView *refView) {
+    UIWindowScene *scene = refView.window.windowScene;
+    if (!scene) {
+        UIWindowScene *inactiveFallback = nil;
+        for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+            if (![s isKindOfClass:UIWindowScene.class]) continue;
+            UIWindowScene *ws = (UIWindowScene *)s;
+            if (ws.activationState == UISceneActivationStateForegroundActive) {
+                scene = ws;
+                break;
+            }
+            if (!inactiveFallback && ws.activationState == UISceneActivationStateForegroundInactive) {
+                inactiveFallback = ws;
+            }
+        }
+        if (!scene) scene = inactiveFallback;
+    }
+    UIUserInterfaceStyle style = scene ? scene.traitCollection.userInterfaceStyle : UIUserInterfaceStyleUnspecified;
+    if (style == UIUserInterfaceStyleUnspecified) {
+        style = UIScreen.mainScreen.traitCollection.userInterfaceStyle;
+    }
+    return style == UIUserInterfaceStyleDark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
+}
+
+UIUserInterfaceStyle DKDouyinInterfaceStyle(UIView *refView) {
+    @try {
+        Class cls = NSClassFromString(@"AWEUIThemeManager");
+        if (cls) {
+            SEL sharedSel = NSSelectorFromString(@"sharedInstance");
+            SEL lightSel = NSSelectorFromString(@"isLightTheme");
+            if ([cls respondsToSelector:sharedSel]) {
+                id mgr = ((id (*)(id, SEL))objc_msgSend)(cls, sharedSel);
+                if (mgr && [mgr respondsToSelector:lightSel]) {
+                    BOOL isLight = ((BOOL (*)(id, SEL))objc_msgSend)(mgr, lightSel);
+                    return isLight ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+                }
+            }
+            if ([cls respondsToSelector:lightSel]) {
+                BOOL isLight = ((BOOL (*)(id, SEL))objc_msgSend)(cls, lightSel);
+                return isLight ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+            }
+        }
+    } @catch (__unused NSException *e) {}
+    return DKSystemInterfaceStyle(refView);
+}
+
+UIUserInterfaceStyle DKPluginInterfaceStyle(UIView *refView) {
+    return DKAppearanceFollowsDouyin() ? DKDouyinInterfaceStyle(refView) : DKSystemInterfaceStyle(refView);
+}
+
+static BOOL gDKAppearanceBroadcastPending = NO;
+
+void DKNotifyPluginAppearanceDidChange(void) {
+    void (^schedule)(void) = ^{
+        if (gDKAppearanceBroadcastPending) return;
+        gDKAppearanceBroadcastPending = YES;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            gDKAppearanceBroadcastPending = NO;
+            [NSNotificationCenter.defaultCenter postNotificationName:DKPluginAppearanceDidChangeNotification
+                                                              object:nil];
+        });
+    };
+    if (NSThread.isMainThread) schedule();
+    else dispatch_async(dispatch_get_main_queue(), schedule);
 }
 
 #pragma mark - 控制器查找

@@ -1140,27 +1140,12 @@ static void DKApplyFloatingInputContainerAppearance(UIView *container, BOOL floa
 #pragma mark - 悬浮评论输入框（键盘弹起圆角卡片，图五形态）
 
 static BOOL DKCommentEditCardShouldUseDarkStyle(UIView *container, AWECommentContainerViewController *controller) {
+    (void)controller;
     if (DKGlassOSAvailable() && DKPrefBool(DKKeyCommentGlass)) {
         UIUserInterfaceStyle gs = DKCommentGlassEffectiveStyle();
         if (gs != UIUserInterfaceStyleUnspecified) return (gs == UIUserInterfaceStyleDark);
     }
-    UIViewController *innerVC = controller ? DKChildControllerNamed(
-        controller, @"AWECommentPanelContainerSwiftImpl.CommentContainerInnerViewController") : nil;
-    UIView *panel = innerVC.isViewLoaded ? innerVC.view : controller.viewIfLoaded;
-    UIColor *bg = panel.backgroundColor;
-    if (bg) {
-        CGFloat r = 0, g = 0, b = 0, a = 0;
-        UITraitCollection *traits = panel.traitCollection ?: container.traitCollection;
-        UIColor *resolved = traits ? [bg resolvedColorWithTraitCollection:traits] : bg;
-        if ([resolved getRed:&r green:&g blue:&b alpha:&a] && a >= 0.40) {
-            return (0.2126 * r + 0.7152 * g + 0.0722 * b) < 0.45;
-        }
-        CGFloat w = 0;
-        if ([resolved getWhite:&w alpha:&a] && a >= 0.40) {
-            return w < 0.45;
-        }
-    }
-    return DKInsPageInterfaceStyle(container) == UIUserInterfaceStyleDark;
+    return DKPluginInterfaceStyle(container) == UIUserInterfaceStyleDark;
 }
 
 static BOOL DKCommentWindowsShareScene(UIWindow *a, UIWindow *b) {

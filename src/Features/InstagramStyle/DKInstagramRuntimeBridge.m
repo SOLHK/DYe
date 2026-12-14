@@ -37,22 +37,7 @@ static NSString *DKInsCurrentSelectedBottomTabID(void);
 static UIWindow *DKInsActiveKeyWindow(void);
 
 UIUserInterfaceStyle DKInsPageInterfaceStyle(UIView *view) {
-    UIWindow *window = view.window ?: DKInsActiveKeyWindow();
-    UIWindowScene *scene = window.windowScene;
-    if (!scene) {
-        for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
-            if ([s isKindOfClass:UIWindowScene.class]
-                && s.activationState == UISceneActivationStateForegroundActive) {
-                scene = (UIWindowScene *)s;
-                break;
-            }
-        }
-    }
-    UIUserInterfaceStyle style = scene ? scene.traitCollection.userInterfaceStyle : UIUserInterfaceStyleUnspecified;
-    if (style == UIUserInterfaceStyleUnspecified) {
-        style = UIScreen.mainScreen.traitCollection.userInterfaceStyle;
-    }
-    return style == UIUserInterfaceStyleDark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
+    return DKPluginInterfaceStyle(view);
 }
 
 @implementation DKInsAuthorSnapshot

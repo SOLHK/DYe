@@ -40,6 +40,7 @@ NSString *DKFeedDockTextLayoutMetricsSummary(void);
 
 @interface DKFeedDockTextLayout : NSObject
 @property (nonatomic, readonly) CGFloat contentBottom;
+@property (nonatomic, readonly) CGFloat leftGapCorrection;
 @property (nonatomic, readonly) BOOL isConservative;
 // The manual appearance offsets remain independent of the automatic 12pt placement.
 - (CGFloat)contentBottomBeforeLeftLift:(CGFloat)left rightLift:(CGFloat)right relatedLift:(CGFloat)related;

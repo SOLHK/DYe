@@ -6,6 +6,7 @@
 
 #import "DKSettingsInternal.h"
 #import "DKSettingsLayout.h"
+#import "DKInstagramSystemThemeSync.h"
 #import "DKKeys.h"
 #import "DKSearchOverlay.h"
 #import "DKSearchReveal.h"
@@ -109,6 +110,9 @@ static UIUserInterfaceStyle DKSettingsStyleFromController(UIViewController *cont
 }
 
 UIUserInterfaceStyle DKSettingsEffectiveInterfaceStyle(UIView *anchor) {
+    if (!DKAppearanceFollowsDouyin()) {
+        return DKPluginInterfaceStyle(anchor ?: gSettingsPresenter.viewIfLoaded);
+    }
     for (UIView *view = anchor; view; view = view.superview) {
         if ([view isKindOfClass:UITableView.class]) {
             UIUserInterfaceStyle style = DKSettingsStyleFromColor(view.backgroundColor, view.traitCollection);
@@ -122,11 +126,7 @@ UIUserInterfaceStyle DKSettingsEffectiveInterfaceStyle(UIView *anchor) {
     }
     UIUserInterfaceStyle style = DKSettingsStyleFromController(gSettingsPresenter);
     if (style != UIUserInterfaceStyleUnspecified) return style;
-    UIWindow *window = anchor.window ?: gSettingsPresenter.viewIfLoaded.window;
-    style = window.windowScene.traitCollection.userInterfaceStyle;
-    if (style == UIUserInterfaceStyleUnspecified) style = window.traitCollection.userInterfaceStyle;
-    if (style == UIUserInterfaceStyleUnspecified) style = anchor.traitCollection.userInterfaceStyle;
-    return style == UIUserInterfaceStyleUnspecified ? UIUserInterfaceStyleLight : style;
+    return DKPluginInterfaceStyle(anchor ?: gSettingsPresenter.viewIfLoaded);
 }
 
 void DKSettingsApplyAppearance(UIViewController *controller, UIViewController *presenter) {
@@ -581,6 +581,9 @@ static AWESettingItemModel *DKOwnItemAtIndexPath(AWESettingBaseViewController *p
     %orig;
     if (!DKPageViewModel(self)) return;
     gSettingsPresenter = self;
+    if (self.isViewLoaded) {
+        DKInsSyncNativeSystemTheme(self.view, !DKAppearanceFollowsDouyin());
+    }
     DKSettingsReloadCurrentPage();
     DKSearchAttach(self);
 }
@@ -683,3 +686,22 @@ static AWESettingItemModel *DKOwnItemAtIndexPath(AWESettingBaseViewController *p
 }
 
 %end
+
+%ctor {
+    [NSNotificationCenter.defaultCenter addObserverForName:DKPluginAppearanceDidChangeNotification
+                                                    object:nil
+                                                     queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(__unused NSNotification *note) {
+        UIViewController *page = gSettingsPresenter;
+        if (!page || !page.isViewLoaded) return;
+        for (UIViewController *vc in page.navigationController.viewControllers ?: @[ page ]) {
+            if (DKPageViewModel(vc) && vc.isViewLoaded) {
+                DKInsSyncNativeSystemTheme(vc.view, !DKAppearanceFollowsDouyin());
+            }
+        }
+        if (page.presentedViewController) {
+            DKSettingsApplyAppearance(page.presentedViewController, page);
+        }
+        DKSettingsReloadCurrentPage();
+    }];
+}

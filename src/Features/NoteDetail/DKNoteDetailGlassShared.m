@@ -49,14 +49,7 @@ UIUserInterfaceStyle DKNotePageStyle(UIView *bar) {
             objc_setAssociatedObject(scene, &observed, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
     }
-    UIUserInterfaceStyle style = scene.traitCollection.userInterfaceStyle;
-    if (style != UIUserInterfaceStyleUnspecified) return style;
-    for (UIView *page = bar.superview; page && ![page isKindOfClass:UIWindow.class]; page = page.superview) {
-        UIColor *bg = [page.backgroundColor resolvedColorWithTraitCollection:page.traitCollection];
-        if (!bg || CGColorGetAlpha(bg.CGColor) < 0.95) continue;
-        return DKGlassColorIsInk(bg) ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
-    }
-    return bar.traitCollection.userInterfaceStyle;
+    return DKPluginInterfaceStyle(bar);
 }
 
 void DKNoteStyleGlass(UIVisualEffectView *glass, UIView *bar, CGFloat radius) {

@@ -4,6 +4,7 @@
 #import "DKGlassFlexView.h"
 #import "DKSettingsInternal.h"
 #import "DKCommentGlass.h"
+#import "DKInstagramStyle.h"
 #import "DKKeys.h"
 #import "DKFeedImmersionGeometry.h"
 #import "DKUtils.h"
@@ -21,6 +22,9 @@ static __weak UITouch *gPressTouch;
 static __weak UIView *gPressedView;
 static __weak UIView *gPressedSecondaryIcon;
 static CGPoint gPressOrigin;
+static CGPoint gTouchBeganWindowPoint;
+static CGPoint gPressLastTrackedPoint;
+static CFTimeInterval gPressLastTrackTime = 0.0;
 static NSTimeInterval gPressStart;
 static __weak CAGradientLayer *gPressLight;
 static BOOL gPressInList;
@@ -46,6 +50,8 @@ static NSHashTable<UIViewController *> *gLiveSheetControllers;
 static CFTimeInterval gLastKeyboardOpenTimestamp = 0.0;
 static CFTimeInterval gLastKeyboardCloseTimestamp = 0.0;
 static __weak UIView *gActiveEditingTextInput;
+static BOOL gComposerSessionOpen = NO;
+static __weak UIView *gComposerOpenSurface = nil;
 
 // Comment reply unfold (GlassAccordion staggered sub-reply reveal) state.
 static __weak UICollectionView *gReplyUnfoldCollection;
@@ -288,22 +294,26 @@ void DKInteractionNotifyBottomTabSwitch(NSInteger fromSlot, NSInteger toSlot) {
     CFTimeInterval stamp = CACurrentMediaTime();
     gPendingTabTimestamp = stamp;
 
-    // Also handle same-VC tab switches (e.g. INS Home <-> Reels inside tab index 0)
-    // on the next main-queue turn if UITabBarController.setSelectedIndex: didn't consume it.
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (!gMotionEnabled || fabs(gPendingTabTimestamp - stamp) > 1e-6) return;
-        if (CACurrentMediaTime() - gLastTabAnimTimestamp < 0.05) return;
-        UIWindow *keyWin = DKActiveForegroundKeyWindow();
-        UIViewController *root = keyWin.rootViewController;
-        UITabBarController *tbc = [root isKindOfClass:UITabBarController.class] ? (UITabBarController *)root : nil;
-        if (!tbc) {
-            for (UIViewController *child in root.childViewControllers) {
-                if ([child isKindOfClass:UITabBarController.class]) { tbc = (UITabBarController *)child; break; }
+    // Only run the next-turn same-VC fallback for INS virtual Home <-> Reels switches (both inside tab index 0).
+    // Real UITabBarController index changes can take >1 runloop turn during lazy tab construction, so firing early
+    // would prematurely animate the outgoing tab and then double-animate when setSelectedIndex: commits.
+    if (DKInstagramBottomDockActive() && fromSlot >= 0 && fromSlot <= 1 && toSlot >= 0 && toSlot <= 1) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!gMotionEnabled || fabs(gPendingTabTimestamp - stamp) > 1e-6) return;
+            gPendingTabTimestamp = 0.0;
+            if (CACurrentMediaTime() - gLastTabAnimTimestamp < 0.05) return;
+            UIWindow *keyWin = DKActiveForegroundKeyWindow();
+            UIViewController *root = keyWin.rootViewController;
+            UITabBarController *tbc = [root isKindOfClass:UITabBarController.class] ? (UITabBarController *)root : nil;
+            if (!tbc) {
+                for (UIViewController *child in root.childViewControllers) {
+                    if ([child isKindOfClass:UITabBarController.class]) { tbc = (UITabBarController *)child; break; }
+                }
             }
-        }
-        UIView *dest = tbc.selectedViewController.viewIfLoaded ?: root.viewIfLoaded;
-        if (dest) DKPlayTabSwitchOnView(dest, dir);
-    });
+            UIView *dest = tbc.selectedViewController.viewIfLoaded ?: root.viewIfLoaded;
+            if (dest) DKPlayTabSwitchOnView(dest, dir);
+        });
+    }
 }
 
 static UITabBar *DKFindTabBarInView(UIView *root, NSUInteger depth) {
@@ -448,7 +458,10 @@ static void DKFinishDockSlideHover(BOOL cancelled) {
         DKSettleDockHoveredButton(hovered);
     }
     if (!cancelled && crossed && startSlot != NSNotFound && endSlot != NSNotFound && startSlot != endSlot) {
-        DKInteractionNotifyBottomTabSwitch(startSlot, endSlot);
+        // Record pending slide direction only; let AWENormalModeTabBarController -setSelectedIndex:
+        // or DKInstagramDockView's committed tab switch trigger the page animation so non-switching drags never misfire early.
+        gPendingTabDirection = (endSlot > startSlot) ? 1 : -1;
+        gPendingTabTimestamp = CACurrentMediaTime();
     }
 }
 
@@ -789,6 +802,13 @@ static UIVisualEffectView *DKFindSpecularGlassHost(UIView *view) {
 }
 
 static void DKTrackPress(UIView *view, UIWindow *window, CGPoint point, BOOL began) {
+    CFTimeInterval now = CACurrentMediaTime();
+    if (!began && hypot(point.x - gPressLastTrackedPoint.x, point.y - gPressLastTrackedPoint.y) < 0.75
+        && (now - gPressLastTrackTime) < 0.007) {
+        return;
+    }
+    gPressLastTrackedPoint = point;
+    gPressLastTrackTime = now;
     CGRect frame = [view convertRect:view.bounds toView:window];
     CGFloat w = CGRectGetWidth(frame), h = CGRectGetHeight(frame), size = MAX(w, h);
     gPressDragged |= hypot(point.x - gPressOrigin.x, point.y - gPressOrigin.y) > 6;
@@ -999,8 +1019,19 @@ static void DKCheckSheetInstantDismissTap(UIWindow *window, UITouch *touch) {
             if (!looksClose && [v isKindOfClass:UIControl.class] && CGRectGetWidth(v.bounds) <= 52.0 && CGRectGetHeight(v.bounds) <= 52.0) {
                 CGRect btnInSurf = [v convertRect:v.bounds toView:surface];
                 if (CGRectGetMinY(btnInSurf) <= 56.0 && CGRectGetMaxX(btnInSurf) >= CGRectGetWidth(surface.bounds) - 64.0) {
-                    // 排除评论搜索放大镜按钮
-                    if (![al containsString:@"搜索"] && ![ai.lowercaseString containsString:@"search"]) {
+                    // 排除评论搜索、全屏放大/展开与排序按钮，避免点击非关闭按钮提前触发收拢动画
+                    NSString *alLow = al.lowercaseString;
+                    NSString *aiLow = ai.lowercaseString;
+                    NSString *cnLow = cn.lowercaseString;
+                    BOOL isNonCloseAction = ([al containsString:@"搜索"] || [al containsString:@"全屏"]
+                        || [al containsString:@"放大"] || [al containsString:@"展开"]
+                        || [al containsString:@"收起"] || [al containsString:@"排序"]
+                        || [alLow containsString:@"search"] || [alLow containsString:@"full"]
+                        || [alLow containsString:@"expand"] || [alLow containsString:@"zoom"]
+                        || [aiLow containsString:@"search"] || [aiLow containsString:@"full"]
+                        || [aiLow containsString:@"expand"] || [aiLow containsString:@"zoom"]
+                        || [cnLow containsString:@"fullscreen"] || [cnLow containsString:@"expand"]);
+                    if (!isNonCloseAction) {
                         looksClose = YES;
                     }
                 }
@@ -1022,10 +1053,21 @@ void DKInteractionObserveTouches(UIWindow *window, UIEvent *event) {
         return;
     }
     UITouch *touch = touches.anyObject;
-    if (touch.phase == UITouchPhaseBegan) {
+    UITouchPhase phase = touch.phase;
+    if (!gPressTouch && !gDockSlideTouch && phase != UITouchPhaseBegan) {
+        if (phase == UITouchPhaseEnded && gLiveSheetControllers.count > 0) {
+            CGPoint endPt = [touch locationInView:window];
+            if (hypot(endPt.x - gTouchBeganWindowPoint.x, endPt.y - gTouchBeganWindowPoint.y) < 14.0) {
+                DKCheckSheetInstantDismissTap(window, touch);
+            }
+        }
+        return;
+    }
+    if (phase == UITouchPhaseBegan) {
         if (gPressTouch) DKReleasePress(YES);
         if (gDockSlideTouch) DKFinishDockSlideHover(YES);
         CGPoint point = [touch locationInView:window];
+        gTouchBeganWindowPoint = point;
 
         UIView *dockContainer = DKResolveDockSlideContainer(touch.view);
         if (dockContainer) {
@@ -1063,9 +1105,11 @@ void DKInteractionObserveTouches(UIWindow *window, UIEvent *event) {
         return;
     }
 
-    if (touch.phase == UITouchPhaseEnded && hypot([touch locationInView:window].x - gPressOrigin.x,
-                                                  [touch locationInView:window].y - gPressOrigin.y) < 14.0) {
-        DKCheckSheetInstantDismissTap(window, touch);
+    if (touch.phase == UITouchPhaseEnded && gLiveSheetControllers.count > 0) {
+        CGPoint endPt = [touch locationInView:window];
+        if (hypot(endPt.x - gTouchBeganWindowPoint.x, endPt.y - gTouchBeganWindowPoint.y) < 14.0) {
+            DKCheckSheetInstantDismissTap(window, touch);
+        }
     }
 
     if (touch == gPressTouch) {
@@ -1203,7 +1247,7 @@ static void DKMotionPage(UIViewController *controller, BOOL entering, DKMotionPa
         controller.transitionCoordinator ?: controller.navigationController.transitionCoordinator;
 
     // Interactive swipe-back or pull-down gesture: follow finger 1:1 with ZERO post-completion delayed bounce!
-    if (transition.initiallyInteractive) {
+    if (transition.initiallyInteractive || transition.isInteractive) {
         return;
     }
 
@@ -1390,6 +1434,8 @@ static void DKAnimateComposerSurfaceOpen(UIView *surface) {
 }
 
 static void DKAnimateComposerCloseAtZeroLatency(UIView *field) {
+    gComposerSessionOpen = NO;
+    gComposerOpenSurface = nil;
     if (!gMotionEnabled) return;
     CFTimeInterval now = CACurrentMediaTime();
     if (now - gLastKeyboardCloseTimestamp < 0.10) return;
@@ -1435,8 +1481,13 @@ static void DKHandleKeyboardWillShow(__unused NSNotification *note) {
     UIWindow *win = DKActiveForegroundKeyWindow();
     UIView *field = gActiveEditingTextInput ?: DKFindFirstResponderInView(win);
     UIView *surface = DKResolveEditingComposerSurface(field);
+    if (gComposerSessionOpen && gComposerOpenSurface && (!surface || surface == gComposerOpenSurface)) {
+        return;
+    }
     if (surface && !surface.hidden && surface.window) {
         gLastKeyboardOpenTimestamp = now;
+        gComposerSessionOpen = YES;
+        gComposerOpenSurface = surface;
         DKAnimateComposerSurfaceOpen(surface);
         return;
     }
@@ -1445,8 +1496,11 @@ static void DKHandleKeyboardWillShow(__unused NSNotification *note) {
         if (!gMotionEnabled || (CACurrentMediaTime() - gLastKeyboardOpenTimestamp) < 0.10) return;
         UIView *lateField = gActiveEditingTextInput ?: DKFindFirstResponderInView(DKActiveForegroundKeyWindow());
         UIView *lateSurface = DKResolveEditingComposerSurface(lateField);
+        if (gComposerSessionOpen && gComposerOpenSurface == lateSurface) return;
         if (lateSurface && !lateSurface.hidden && lateSurface.window) {
             gLastKeyboardOpenTimestamp = CACurrentMediaTime();
+            gComposerSessionOpen = YES;
+            gComposerOpenSurface = lateSurface;
             DKAnimateComposerSurfaceOpen(lateSurface);
         }
     });
@@ -1468,8 +1522,11 @@ static void DKMotionEditing(NSNotification *note, BOOL editing) {
         CFTimeInterval now = CACurrentMediaTime();
         if (now - gLastKeyboardOpenTimestamp < 0.10) return;
         UIView *surface = DKResolveEditingComposerSurface(field);
+        if (gComposerSessionOpen && gComposerOpenSurface == surface) return;
         if (surface && !surface.hidden && surface.window) {
             gLastKeyboardOpenTimestamp = now;
+            gComposerSessionOpen = YES;
+            gComposerOpenSurface = surface;
             DKAnimateComposerSurfaceOpen(surface);
         }
     } else {
@@ -1477,6 +1534,9 @@ static void DKMotionEditing(NSNotification *note, BOOL editing) {
         // 仅当连接外接物理键盘未触发 KeyboardWillHide 时在此同帧兜底。
         if (gMotionEnabled && (CACurrentMediaTime() - gLastKeyboardCloseTimestamp) > 0.35) {
             DKAnimateComposerCloseAtZeroLatency(field);
+        } else {
+            gComposerSessionOpen = NO;
+            gComposerOpenSurface = nil;
         }
         if (gActiveEditingTextInput == field) gActiveEditingTextInput = nil;
     }
@@ -1491,7 +1551,7 @@ static void DKMotionEditing(NSNotification *note, BOOL editing) {
     %orig;
     if (!gMotionEnabled || ![objc_getAssociatedObject(self, &kDKPanelNeedsInnerAttachKey) boolValue]) return;
     NSNumber *openStamp = objc_getAssociatedObject(self, &kDKPanelOpenStampKey);
-    if (!openStamp || (CACurrentMediaTime() - openStamp.doubleValue) > 0.22) {
+    if (!openStamp || (CACurrentMediaTime() - openStamp.doubleValue) > 0.032) {
         objc_setAssociatedObject(self, &kDKPanelNeedsInnerAttachKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
     }

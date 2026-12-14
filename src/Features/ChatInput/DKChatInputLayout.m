@@ -192,28 +192,8 @@ UIUserInterfaceStyle DKChatPageStyle(UIViewController *host, UIViewController *i
         }
     }
 
-    // 3. 读取抖音内部主题管理器（经典模式固定 !isLightTheme，不随 iOS 白天浅色变化）
-    Class themeMgrCls = NSClassFromString(@"AWEUIThemeManager");
-    if (themeMgrCls) {
-        SEL sharedSel = NSSelectorFromString(@"sharedInstance");
-        SEL lightSel = NSSelectorFromString(@"isLightTheme");
-        if ([themeMgrCls respondsToSelector:sharedSel]) {
-            id mgr = ((id (*)(id, SEL))objc_msgSend)(themeMgrCls, sharedSel);
-            if (mgr && [mgr respondsToSelector:lightSel]) {
-                BOOL isLight = ((BOOL (*)(id, SEL))objc_msgSend)(mgr, lightSel);
-                return isLight ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
-            }
-        } else if ([themeMgrCls respondsToSelector:lightSel]) {
-            BOOL isLight = ((BOOL (*)(id, SEL))objc_msgSend)(themeMgrCls, lightSel);
-            return isLight ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
-        }
-    }
-
-    // 4. 兜底系统场景外观
-    UIUserInterfaceStyle style = DKChatInputScene(input ?: base).traitCollection.userInterfaceStyle;
-    if (!style && input.isViewLoaded) style = input.view.traitCollection.userInterfaceStyle;
-    if (!style && base.isViewLoaded) style = base.view.traitCollection.userInterfaceStyle;
-    return style ?: UIUserInterfaceStyleLight;
+    // 3. 全局插件外观策略（跟随系统 / 跟随抖音统一选择）
+    return DKPluginInterfaceStyle(input.viewIfLoaded ?: base.viewIfLoaded);
 }
 
 UIUserInterfaceStyle DKChatInputStyle(UIViewController *input) {

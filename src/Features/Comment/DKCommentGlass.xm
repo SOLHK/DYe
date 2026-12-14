@@ -46,6 +46,7 @@
 #import "DKGlassGuard.h"
 #import "DKInstagramRuntimeBridge.h"
 #import "DKInstagramStyle.h"
+#import "DKInstagramSystemThemeSync.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
 #import "DKUtils.h"
@@ -107,11 +108,14 @@ static char kDarkInkOrigTintKey;        // 暗色反色：UITextView 原 tintCol
 static char kDarkInkOrigPlaceholderColorKey; // 暗色反色：AWEGrowingTextView 原 placeholderColor
 static char kDarkInkImageAnalyzedKey;   // UIImage 单色暗图判定缓存（@(YES/NO)）
 static char kDarkInkImageWhiteKey;      // UIImage 白色反色图缓存
+static char kLightInkImageAnalyzedKey;  // UIImage 单色亮图判定缓存（@(YES/NO)）
+static char kLightInkImageDarkKey;      // UIImage 深色反色图缓存
 
 static char kDarkInkCellStampKey;
 static char kPanelSweptSizeKey;
 static NSUInteger gDarkInkGeneration = 1;
 static BOOL gDarkInkActive = NO;
+static NSInteger gCommentInkMode = 0;   // 0 = 原生，1 = 暗色玻璃反白字，2 = 浅色玻璃反深字
 static BOOL gDarkInkWriting = NO;
 static NSHashTable<UIView *> *gDarkInkViews = nil;
 
@@ -187,25 +191,16 @@ static BOOL DKColorsEqual(UIColor *lhs, UIColor *rhs) {
 
 static BOOL DKCommentGlassUsesClearMaterial(void);
 
-// 2.0.7：非 INS 风格的「模糊玻璃」（Regular）固定走深色磨砂。评论面板永远压在视频上，
-// 浅色模式下跟随场景 trait 会得到一块灰白雾，抖音的灰色昵称/时间/图标在上面几乎读不出来；
-// 深色磨砂配合下方的暗色反色（白字白图标），与旧版 DYKiller 的黑色模糊观感一致。
-// 清透玻璃仍按场景 trait 染色；INS 风格有自己的配色，不受影响。
-static BOOL DKCommentGlassForcesDarkBlur(void) {
-    return !DKCommentGlassUsesClearMaterial() && !DKInstagramStyleEnabled();
-}
-
+// 评论区材质深浅色统一由全局「深浅色外观跟随」（跟随系统 / 跟随抖音）驱动，
+// 清透玻璃与模糊玻璃均一致响应，不再将模糊玻璃硬锁为暗色。
 static UIUserInterfaceStyle DKCommentResolvedStyle(UIUserInterfaceStyle sceneStyle) {
-    if (DKCommentGlassForcesDarkBlur()) return UIUserInterfaceStyleDark;
     return sceneStyle;
 }
 
 static UIUserInterfaceStyle DKGlassStyleForView(UIView *view) {
-    if (DKCommentGlassForcesDarkBlur()) return UIUserInterfaceStyleDark;
-    UIUserInterfaceStyle style = view.window.windowScene.traitCollection.userInterfaceStyle;
+    UIUserInterfaceStyle style = DKPluginInterfaceStyle(view);
     if (style == UIUserInterfaceStyleUnspecified) style = gGlassStyle;
-    if (style == UIUserInterfaceStyleUnspecified) style = view.traitCollection.userInterfaceStyle;
-    return style == UIUserInterfaceStyleUnspecified ? UIUserInterfaceStyleLight : style;
+    return style == UIUserInterfaceStyleDark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
 }
 
 static BOOL DKCommentGlassEnabled(void) {
@@ -338,8 +333,8 @@ static void DKObserveGlassStyle(UIView *host) API_AVAILABLE(ios(26.0)) {
     if (!scene || scene == gObservedScene) return;
     gObservedScene = scene;
     [scene registerForTraitChanges:@[ UITraitUserInterfaceStyle.class ]
-                       withHandler:^(UIWindowScene *changed, __unused UITraitCollection *previous) {
-        DKApplyGlassStyle(changed.traitCollection.userInterfaceStyle, YES);
+                       withHandler:^(__unused UIWindowScene *changed, __unused UITraitCollection *previous) {
+        DKApplyGlassStyle(DKPluginInterfaceStyle(gLastPanelSlot), YES);
     }];
 }
 
@@ -857,15 +852,23 @@ static BOOL DKCommentPanelOriginalIsLight(UIView *slot) {
             return (0.2126 * r + 0.7152 * g + 0.0722 * b) > 0.50;
         }
     }
-    return ref.traitCollection.userInterfaceStyle == UIUserInterfaceStyleLight;
+    return DKDouyinInterfaceStyle(ref) == UIUserInterfaceStyleLight;
 }
 
-static BOOL DKCommentShouldInvertDarkInk(UIView *panelSlot) {
-    if (!DKCommentGlassEnabled()) return NO;
+static NSInteger DKCommentTargetInkMode(UIView *panelSlot) {
+    if (!DKCommentGlassEnabled()) return 0;
     UIView *ref = panelSlot ?: gLastPanelSlot;
-    if (!ref) return NO;
-    if (DKGlassStyleForView(ref) != UIUserInterfaceStyleDark) return NO;
-    return DKCommentPanelOriginalIsLight(ref);
+    if (!ref) return 0;
+    UIUserInterfaceStyle glassStyle = DKGlassStyleForView(ref);
+    UIUserInterfaceStyle douyinStyle = DKDouyinInterfaceStyle(ref);
+    if (glassStyle == UIUserInterfaceStyleDark) {
+        if (douyinStyle == UIUserInterfaceStyleLight || DKCommentPanelOriginalIsLight(ref)) return 1;
+        return 0;
+    }
+    if (glassStyle == UIUserInterfaceStyleLight && douyinStyle == UIUserInterfaceStyleDark) {
+        return 2;
+    }
+    return 0;
 }
 
 static UIColor *DKInvertColorForDarkGlass(UIColor *color) {
@@ -876,6 +879,22 @@ static UIColor *DKInvertColorForDarkGlass(UIColor *color) {
     CGFloat mn = MIN(r, MIN(g, b));
     CGFloat chroma = mx - mn;
     CGFloat sat = (mx > 1e-4) ? (chroma / mx) : 0.0;
+
+    if (gCommentInkMode == 2) {
+        // 浅色玻璃 + 抖音暗色面板：中性白字/浅灰字反色为抖音原生高对比深墨色 #161823
+        if (lum > 0.56 && (chroma < 0.12 || sat < 0.26)) {
+            CGFloat outAlpha = 0.92;
+            if (a >= 0.80) outAlpha = 0.92;
+            else if (a >= 0.48) outAlpha = 0.62;
+            else if (a >= 0.22) outAlpha = 0.44;
+            else outAlpha = MIN(0.36, a + 0.08);
+            return [UIColor colorWithRed:0.086 green:0.094 blue:0.137 alpha:outAlpha];
+        }
+        if (lum > 0.52 && b > r + 0.10 && b > g + 0.05) {
+            return [UIColor colorWithRed:0.016 green:0.286 blue:0.553 alpha:MAX(0.88, a)];
+        }
+        return nil;
+    }
 
     // 1. 中性暗色文字（涵盖抖音浅色主色 #161823、次色、弱色，chroma≈0.05）：反色为高对比通透白字
     if (lum < 0.50 && (chroma < 0.12 || sat < 0.42)) {
@@ -901,6 +920,9 @@ static NSAttributedString *DKInvertAttributedStringForDarkGlass(NSAttributedStri
 
     [attr enumerateAttributesInRange:full options:0
                           usingBlock:^(NSDictionary<NSAttributedStringKey, id> *attrs, NSRange range, __unused BOOL *stop) {
+        if (gCommentInkMode == 2 && (attrs[@"YYTextBackgroundBorder"] != nil || attrs[NSBackgroundColorAttributeName] != nil)) {
+            return;
+        }
         UIColor *srcColor = nil;
         id nsCol = attrs[NSForegroundColorAttributeName];
         if ([nsCol isKindOfClass:UIColor.class]) {
@@ -915,7 +937,9 @@ static NSAttributedString *DKInvertAttributedStringForDarkGlass(NSAttributedStri
         if (srcColor) {
             inv = DKInvertColorForDarkGlass(srcColor);
         } else if (treatMissingAsDark) {
-            inv = [UIColor colorWithWhite:1.0 alpha:0.95];
+            inv = (gCommentInkMode == 2)
+                ? [UIColor colorWithRed:0.086 green:0.094 blue:0.137 alpha:0.92]
+                : [UIColor colorWithWhite:1.0 alpha:0.95];
         }
         if (inv) {
             if (!mut) mut = [attr mutableCopy];
@@ -1080,8 +1104,92 @@ static void DKApplyDarkInkToYYLabel(UIView *view) {
     }
 }
 
+static BOOL DKViewHasColoredPillBackground(UIView *view) {
+    for (NSUInteger i = 0; i < 2 && view; i++, view = view.superview) {
+        if (i == 1 && (CGRectGetWidth(view.bounds) > 96.0 || CGRectGetHeight(view.bounds) > 40.0)) break;
+        UIColor *bg = view.backgroundColor;
+        CGFloat r = 0, g = 0, b = 0, a = 0;
+        if (bg && DKColorExtractRGBA(bg, &r, &g, &b, &a) && a >= 0.50) {
+            CGFloat lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            CGFloat chroma = MAX(r, MAX(g, b)) - MIN(r, MIN(g, b));
+            if (chroma > 0.18 || lum < 0.55) return YES;
+        }
+    }
+    return NO;
+}
+
+static BOOL DKImageIsMonochromeLightIcon(UIImage *image) {
+    if (!image || !image.CGImage) return NO;
+    NSNumber *cached = objc_getAssociatedObject(image, &kLightInkImageAnalyzedKey);
+    if (cached) return cached.boolValue;
+
+    const size_t side = 16;
+    uint8_t rgba[16 * 16 * 4];
+    memset(rgba, 0, sizeof(rgba));
+    BOOL isLightMono = NO;
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    if (cs) {
+        CGBitmapInfo bi = (CGBitmapInfo)(kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+        CGContextRef ctx = CGBitmapContextCreate(rgba, side, side, 8, side * 4, cs, bi);
+        if (ctx) {
+            CGContextSetInterpolationQuality(ctx, kCGInterpolationLow);
+            CGContextDrawImage(ctx, CGRectMake(0, 0, side, side), image.CGImage);
+            CGContextRelease(ctx);
+
+            NSUInteger visible = 0;
+            NSUInteger lightMono = 0;
+            for (size_t i = 0; i < side * side; i++) {
+                double a = rgba[i * 4 + 3] / 255.0;
+                if (a < 0.16) continue;
+                visible++;
+                double r = fmin(1.0, (rgba[i * 4 + 0] / 255.0) / a);
+                double g = fmin(1.0, (rgba[i * 4 + 1] / 255.0) / a);
+                double b = fmin(1.0, (rgba[i * 4 + 2] / 255.0) / a);
+                double lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                double mx = fmax(r, fmax(g, b));
+                double mn = fmin(r, fmin(g, b));
+                double chroma = mx - mn;
+                if (lum > 0.62 && chroma < 0.14) {
+                    lightMono++;
+                }
+            }
+            if (visible >= 4 && ((double)lightMono / (double)visible) >= 0.78) {
+                isLightMono = YES;
+            }
+        }
+        CGColorSpaceRelease(cs);
+    }
+    objc_setAssociatedObject(image, &kLightInkImageAnalyzedKey, @(isLightMono), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return isLightMono;
+}
+
+static UIImage *DKDarkInvertedIconImage(UIImage *orig) {
+    if (!orig) return nil;
+    UIImage *cached = objc_getAssociatedObject(orig, &kLightInkImageDarkKey);
+    if (cached) return cached;
+
+    CGSize sz = orig.size;
+    if (sz.width <= 0.5 || sz.height <= 0.5) return nil;
+    UIGraphicsImageRendererFormat *fmt = UIGraphicsImageRendererFormat.preferredFormat;
+    fmt.opaque = NO;
+    fmt.scale = orig.scale > 0.0 ? orig.scale : UIScreen.mainScreen.scale;
+    UIImage *tmpl = [orig imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    UIImage *darkImg = [[[UIGraphicsImageRenderer alloc] initWithSize:sz format:fmt]
+        imageWithActions:^(__unused UIGraphicsImageRendererContext *ctx) {
+            [[UIColor colorWithRed:0.086 green:0.094 blue:0.137 alpha:0.86] set];
+            [tmpl drawInRect:CGRectMake(0.0, 0.0, sz.width, sz.height)];
+        }];
+    darkImg = [darkImg imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    if (darkImg) {
+        objc_setAssociatedObject(darkImg, &kLightInkImageAnalyzedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(orig, &kLightInkImageDarkKey, darkImg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return darkImg;
+}
+
 static void DKApplyDarkInkToLabel(UILabel *label) {
     if (!label || gDarkInkWriting) return;
+    if (gCommentInkMode == 2 && DKViewHasColoredPillBackground(label)) return;
     UIColor *tc = label.textColor;
     UIColor *invTC = DKInvertColorForDarkGlass(tc);
     NSAttributedString *attr = label.attributedText;
@@ -1123,9 +1231,10 @@ static void DKApplyDarkInkToViewTree(UIView *root, NSUInteger depth) {
         DKApplyDarkInkToYYLabel(root);
     } else if ([root isKindOfClass:UITextView.class]) {
         UITextView *tv = (UITextView *)root;
-        UIColor *invTC = DKInvertColorForDarkGlass(tv.textColor ?: UIColor.blackColor);
+        UIColor *fallbackTC = (gCommentInkMode == 2) ? UIColor.whiteColor : UIColor.blackColor;
+        UIColor *invTC = DKInvertColorForDarkGlass(tv.textColor ?: fallbackTC);
         if (invTC) {
-            objc_setAssociatedObject(tv, &kDarkInkOrigTextColorKey, tv.textColor ?: UIColor.blackColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(tv, &kDarkInkOrigTextColorKey, tv.textColor ?: fallbackTC, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             [gDarkInkViews addObject:tv];
             tv.textColor = invTC;
             NSMutableDictionary *typing = [tv.typingAttributes mutableCopy] ?: [NSMutableDictionary dictionary];
@@ -1135,31 +1244,36 @@ static void DKApplyDarkInkToViewTree(UIView *root, NSUInteger depth) {
         if (DKInvertColorForDarkGlass(tv.tintColor)) {
             objc_setAssociatedObject(tv, &kDarkInkOrigTintKey, tv.tintColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             [gDarkInkViews addObject:tv];
-            tv.tintColor = UIColor.whiteColor;
+            tv.tintColor = (gCommentInkMode == 2)
+                ? [UIColor colorWithRed:0.086 green:0.094 blue:0.137 alpha:0.92]
+                : UIColor.whiteColor;
         }
     } else if ([root isKindOfClass:UIButton.class]) {
         UIButton *btn = (UIButton *)root;
+        BOOL coloredPill = (gCommentInkMode == 2 && DKViewHasColoredPillBackground(btn));
         UIImage *img = [btn imageForState:UIControlStateNormal];
         CGSize bsz = btn.bounds.size;
-        if (img && MAX(img.size.width, img.size.height) <= 30.0 && MAX(bsz.width, bsz.height) <= 56.0) {
+        if (!coloredPill && img && MAX(img.size.width, img.size.height) <= 30.0 && MAX(bsz.width, bsz.height) <= 56.0) {
             if (img.renderingMode == UIImageRenderingModeAlwaysTemplate) {
                 if (DKInvertColorForDarkGlass(btn.tintColor)) {
                     if (!objc_getAssociatedObject(btn, &kDarkInkOrigTintKey)) {
                         objc_setAssociatedObject(btn, &kDarkInkOrigTintKey, btn.tintColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     }
                     [gDarkInkViews addObject:btn];
-                    btn.tintColor = [UIColor colorWithWhite:1.0 alpha:0.86];
+                    btn.tintColor = (gCommentInkMode == 2)
+                        ? [UIColor colorWithRed:0.086 green:0.094 blue:0.137 alpha:0.86]
+                        : [UIColor colorWithWhite:1.0 alpha:0.86];
                 }
-            } else if (DKImageIsMonochromeDarkIcon(img)) {
-                UIImage *whiteImg = DKWhiteInvertedIconImage(img);
-                if (whiteImg) {
+            } else if (gCommentInkMode == 2 ? DKImageIsMonochromeLightIcon(img) : DKImageIsMonochromeDarkIcon(img)) {
+                UIImage *invImg = (gCommentInkMode == 2) ? DKDarkInvertedIconImage(img) : DKWhiteInvertedIconImage(img);
+                if (invImg) {
                     objc_setAssociatedObject(btn, &kDarkInkOrigImageKey, img, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     [gDarkInkViews addObject:btn];
-                    [btn setImage:whiteImg forState:UIControlStateNormal];
+                    [btn setImage:invImg forState:UIControlStateNormal];
                 }
             }
         }
-        UIColor *titleCol = [btn titleColorForState:UIControlStateNormal];
+        UIColor *titleCol = coloredPill ? nil : [btn titleColorForState:UIControlStateNormal];
         UIColor *invTitle = DKInvertColorForDarkGlass(titleCol);
         if (invTitle) {
             objc_setAssociatedObject(btn, &kDarkInkOrigTextColorKey, titleCol, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1190,14 +1304,16 @@ static void DKApplyDarkInkToViewTree(UIView *root, NSUInteger depth) {
                         objc_setAssociatedObject(iv, &kDarkInkOrigTintKey, iv.tintColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     }
                     [gDarkInkViews addObject:iv];
-                    iv.tintColor = [UIColor colorWithWhite:1.0 alpha:0.86];
+                    iv.tintColor = (gCommentInkMode == 2)
+                        ? [UIColor colorWithRed:0.086 green:0.094 blue:0.137 alpha:0.86]
+                        : [UIColor colorWithWhite:1.0 alpha:0.86];
                 }
-            } else if (DKImageIsMonochromeDarkIcon(iv.image)) {
-                UIImage *whiteImg = DKWhiteInvertedIconImage(iv.image);
-                if (whiteImg) {
+            } else if (gCommentInkMode == 2 ? DKImageIsMonochromeLightIcon(iv.image) : DKImageIsMonochromeDarkIcon(iv.image)) {
+                UIImage *invImg = (gCommentInkMode == 2) ? DKDarkInvertedIconImage(iv.image) : DKWhiteInvertedIconImage(iv.image);
+                if (invImg) {
                     objc_setAssociatedObject(iv, &kDarkInkOrigImageKey, iv.image, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     [gDarkInkViews addObject:iv];
-                    iv.image = whiteImg;
+                    iv.image = invImg;
                 }
             }
         }
@@ -1328,6 +1444,7 @@ static void DKRestoreDarkInkForView(UIView *view) {
 
 static void DKRestoreAllDarkInk(void) {
     gDarkInkActive = NO;
+    gCommentInkMode = 0;
     NSArray<UIView *> *views = gDarkInkViews.allObjects;
     [gDarkInkViews removeAllObjects];
     for (UIView *view in views) {
@@ -1338,16 +1455,20 @@ static void DKRestoreAllDarkInk(void) {
 static void DKSyncCommentDarkInkForActivePanel(void) {
     UIView *panel = gLastPanelSlot;
     UIView *input = gLastInputContainer;
-    BOOL shouldInvert = DKCommentShouldInvertDarkInk(panel);
-    if (!shouldInvert) {
-        if (gDarkInkActive || gDarkInkViews.count > 0) {
+    NSInteger wantMode = DKCommentTargetInkMode(panel);
+    if (wantMode == 0) {
+        if (gDarkInkActive || gCommentInkMode != 0 || gDarkInkViews.count > 0) {
             gDarkInkGeneration++;
             DKRestoreAllDarkInk();
         }
         return;
     }
-    BOOL toggledOn = !gDarkInkActive;
-    if (toggledOn) gDarkInkGeneration++;
+    if (gCommentInkMode != 0 && gCommentInkMode != wantMode) {
+        DKRestoreAllDarkInk();
+    }
+    BOOL toggled = (!gDarkInkActive || gCommentInkMode != wantMode);
+    if (toggled) gDarkInkGeneration++;
+    gCommentInkMode = wantMode;
     gDarkInkActive = YES;
     if (panel) DKApplyDarkInkToViewTree(panel, 0);
     if (input) DKApplyDarkInkToViewTree(input, 0);
@@ -1541,6 +1662,9 @@ static void DKMaterializeSlotGlass(UIView *slot, UIViewController *controller) A
 }
 
 static void DKCommentGlassSync(UIViewController *controller) API_AVAILABLE(ios(26.0)) {
+    if (controller.isViewLoaded) {
+        DKInsSyncNativeSystemTheme(controller.view, !DKAppearanceFollowsDouyin());
+    }
     BOOL enabled = DKCommentGlassEnabled();
     BOOL capsuleOnly = !enabled && DKCommentFloatingCapsuleGlassOnlyEnabled();
     if (!enabled && !capsuleOnly && !gEverAttached) return;
@@ -1568,9 +1692,7 @@ static void DKCommentGlassSync(UIViewController *controller) API_AVAILABLE(ios(2
         DKDetachGlass(panel);
         DKDetachGlass(inputContainer);
         DKObserveGlassStyle(panel);
-        UIUserInterfaceStyle capStyle = panel.window.windowScene.traitCollection.userInterfaceStyle;
-        if (capStyle == UIUserInterfaceStyleUnspecified) capStyle = panel.traitCollection.userInterfaceStyle;
-        if (DKInstagramStyleEnabled()) capStyle = DKInsPageInterfaceStyle(panel);
+        UIUserInterfaceStyle capStyle = DKPluginInterfaceStyle(panel);
         gLastPanelSlot = panel;
         gLastController = controller;
         gLastInputContainer = inputContainer;
@@ -1678,6 +1800,9 @@ void DKCommentGlassRefreshActiveController(void) {
 
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
+    if (self.isViewLoaded) {
+        DKInsSyncNativeSystemTheme(self.view, !DKAppearanceFollowsDouyin());
+    }
     DKCommentPadBackdropSync(self);
     if (@available(iOS 26.0, *)) DKCommentGlassSync(self);
 }
@@ -1766,14 +1891,21 @@ static void DKTrackEmoticonBar(UIView *bar) API_AVAILABLE(ios(26.0)) {
 - (void)layoutSubviews {
     %orig;
     if (!DKCommentGlassEnabled()) return;
+    static char kDKFoldCellGeomStampKey;
     Class foldClass = DKFoldDisplayClass();
     BOOL checkInk = (gDarkInkActive && gLastPanelSlot && [self isDescendantOfView:gLastPanelSlot]);
     for (UICollectionViewCell *cell in self.visibleCells) {
+        NSInteger hQuant = (NSInteger)llround(CGRectGetHeight(cell.bounds) * 10.0);
         if (foldClass) {
-            DKSyncFoldRowsIn(cell, foldClass, 0);
+            NSInteger foldStamp = (hQuant << 6) | (NSInteger)(cell.contentView.subviews.count & 0x3F);
+            NSNumber *prevFold = objc_getAssociatedObject(cell, &kDKFoldCellGeomStampKey);
+            if (!prevFold || prevFold.integerValue != foldStamp) {
+                objc_setAssociatedObject(cell, &kDKFoldCellGeomStampKey, @(foldStamp), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                DKSyncFoldRowsIn(cell, foldClass, 0);
+            }
         }
         if (checkInk) {
-            NSInteger wantStamp = (NSInteger)(gDarkInkGeneration * 100000 + llround(CGRectGetHeight(cell.bounds) * 10.0));
+            NSInteger wantStamp = (NSInteger)(gDarkInkGeneration * 100000 + hQuant);
             NSNumber *curStamp = objc_getAssociatedObject(cell, &kDarkInkCellStampKey);
             if (!curStamp || curStamp.integerValue != wantStamp) {
                 objc_setAssociatedObject(cell, &kDarkInkCellStampKey, @(wantStamp), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -2031,5 +2163,18 @@ static void DKCommentNotifyInputContainerGeometryChanged(UIView *view) {
                                                         object:nil
                                                          queue:NSOperationQueue.mainQueue
                                                     usingBlock:syncOnKeyboardFrame];
+        [NSNotificationCenter.defaultCenter addObserverForName:DKPluginAppearanceDidChangeNotification
+                                                        object:nil
+                                                         queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(__unused NSNotification *note) {
+            if (@available(iOS 26.0, *)) {
+                if (gLastController.isViewLoaded) {
+                    DKInsSyncNativeSystemTheme(gLastController.view, !DKAppearanceFollowsDouyin());
+                }
+                DKApplyGlassStyle(DKPluginInterfaceStyle(gLastPanelSlot), YES);
+                DKCommentGlassRefreshActiveController();
+                DKSyncCommentDarkInkForActivePanel();
+            }
+        }];
     }
 }

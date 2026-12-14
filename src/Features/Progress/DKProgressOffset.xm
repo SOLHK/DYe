@@ -610,8 +610,11 @@ static void DKProgressApplyMeasuredText(DKProgressDockRecord *record, CGFloat do
         CGFloat leftUserManual = DKAdjustValue(DKKeyInfoOffset);
         CGFloat leftVisualBottom = DKProgressOffsetMeasureUntranslatedVisibleStackBottom(root, left);
         if (isfinite(leftVisualBottom) && leftVisualBottom <= CGRectGetHeight(root.bounds) + 6.0) {
+            // applyWithLift 对左栈实际写入 (-textLift + leftGapCorrection)，必须将 leftGapCorrection 一并计入底边净空护栏，
+            // 严禁诸如朋友页「私信 xxx」快捷回复胶囊（AFDNewFastReplyView）因正值 gap 补偿被反向下压贴住图片指示器或底栏！
+            CGFloat gapCorr = isfinite(record.text.leftGapCorrection) ? MAX(0.0, record.text.leftGapCorrection) : 0.0;
             textLift = (CGFloat)DKProgressDockEnforceBottomClearance(
-                textLift, leftVisualBottom + leftUserManual, textTarget);
+                textLift, leftVisualBottom + leftUserManual + gapCorr, textTarget);
         }
     }
     CGFloat rightLift = textLift;
@@ -1578,7 +1581,29 @@ void DKProgressOffsetStackDidLayout(UIView *stack) {
     CGFloat curStackOriginY = DKProgressDockStackOriginY(stack);
     CGFloat prevOriginY = related ? record.measuredRelatedOriginY : (info ? record.measuredLeftOriginY : record.measuredRightOriginY);
     BOOL originChanged = record.hasMeasuredGeometry && fabs(curStackOriginY - prevOriginY) > 0.5;
-    if (!originChanged && record.hasMeasuredGeometry && CGSizeEqualToSize(page.viewIfLoaded.bounds.size, record.measuredRootSize)) {
+    static char kDKStackVisibleContentSigKey;
+    NSArray<UIView *> *stackRows = [stack isKindOfClass:UIStackView.class]
+        ? ((UIStackView *)stack).arrangedSubviews : stack.subviews;
+    uint64_t rowSig = 1469598103934665603ULL;
+    for (UIView *r in stackRows) {
+        if (!r || r.hidden || r.alpha <= 0.01 || DKAdjustIsSmartCollapsed(r) || CGRectIsEmpty(r.bounds)) continue;
+        CGFloat subMax = 0.0;
+        for (UIView *s in r.subviews) {
+            if (!s.hidden && s.alpha > 0.01 && !CGRectIsEmpty(s.bounds)) {
+                CGFloat m = CGRectGetMaxY(s.frame) - DKAdjustDockTranslation(s);
+                if (m > subMax) subMax = m;
+            }
+        }
+        uint64_t tok = ((uint64_t)llround(CGRectGetHeight(r.bounds) * 2.0) & 0xFFF)
+                     ^ (((uint64_t)llround(subMax * 2.0) & 0xFFF) << 12);
+        rowSig = (rowSig ^ tok) * 1099511628211ULL;
+    }
+    NSNumber *prevSigNum = objc_getAssociatedObject(stack, &kDKStackVisibleContentSigKey);
+    BOOL contentSigChanged = (prevSigNum == nil || prevSigNum.unsignedLongLongValue != rowSig);
+    objc_setAssociatedObject(stack, &kDKStackVisibleContentSigKey, @(rowSig), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    if (!originChanged && !contentSigChanged && record.hasMeasuredGeometry
+        && CGSizeEqualToSize(page.viewIfLoaded.bounds.size, record.measuredRootSize)) {
         NSString *curID = DKProgressDockItemID(page);
         if ((!curID.length || [curID isEqualToString:record.itemID])) {
             CGFloat prevH = related ? record.measuredRelatedHeight : (info ? record.measuredLeftHeight : record.measuredRightHeight);
@@ -1599,7 +1624,8 @@ void DKProgressOffsetStackDidLayout(UIView *stack) {
     BOOL itemChanged = (itemID.length && record.itemID.length && ![itemID isEqualToString:record.itemID])
         || (record.hasMeasuredGeometry && itemID.length != record.itemID.length);
     CGFloat prevHeight = related ? record.measuredRelatedHeight : (info ? record.measuredLeftHeight : record.measuredRightHeight);
-    BOOL heightChanged = record.hasMeasuredGeometry && (fabs(CGRectGetHeight(stack.bounds) - prevHeight) > 0.5 || originChanged);
+    BOOL heightChanged = record.hasMeasuredGeometry
+        && (fabs(CGRectGetHeight(stack.bounds) - prevHeight) > 0.5 || originChanged || contentSigChanged);
     if (!itemChanged && !heightChanged && DKProgressDockInMotion(record) && record.managed && isfinite(record.nativeUpperBottom)
         && CGSizeEqualToSize(page.viewIfLoaded.bounds.size, record.measuredRootSize)) {
         record.deferredTextMeasurement = YES;

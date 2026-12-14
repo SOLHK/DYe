@@ -124,7 +124,9 @@ void DKTopBarGlassApplyMaterial(UIVisualEffectView *glass, DKTopBarGlassMaterial
         | (material.pinkMist ? 8 : 0)
         | (tint != nil ? 16 : 0)
         | (material.sakuraPill ? 32 : 0)
-        | (material.tintlessLight ? 64 : 0);
+        | (material.tintlessLight ? 64 : 0)
+        | (material.forceDarkInk ? 128 : 0)
+        | (material.forceLightInk ? 256 : 0);
     NSNumber *installed = objc_getAssociatedObject(glass, &kDKGlassMaterialKey);
     if (installed && installed.integerValue == signature) {
         if (material.matte) DKTopBarSyncMatteBackdrop(glass, YES);
@@ -240,9 +242,9 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
 }
 
 - (void)syncChannelLabelInk {
-    BOOL dark = _material.matte;
-    if (!dark && !_appliedMatteInk) return;
-    _appliedMatteInk = dark;
+    NSInteger wantMode = (_material.matte || _material.forceDarkInk) ? 1 : (_material.forceLightInk ? 2 : 0);
+    if (wantMode == 0 && !_appliedMatteInk) return;
+    _appliedMatteInk = (wantMode != 0);
     NSArray<UIView *> *items = [self items];
     NSInteger activeIdx = _mode == DKTopChannelTouchIdle ? (NSInteger)_control.selectedIndex : _hoverIndex;
     [items enumerateObjectsUsingBlock:^(UIView *item, NSUInteger idx, __unused BOOL *stop) {
@@ -254,13 +256,15 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
             if ([v isKindOfClass:UILabel.class]) {
                 UILabel *label = (UILabel *)v;
                 BOOL applied = [objc_getAssociatedObject(label, &kDKTabDarkAppliedKey) boolValue];
-                if (dark) {
+                if (wantMode != 0) {
                     if (!applied) {
                         objc_setAssociatedObject(label, &kDKTabOrigColorKey, label.textColor ?: NSNull.null,
                                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                         objc_setAssociatedObject(label, &kDKTabDarkAppliedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     }
-                    UIColor *ink = DKVideoMatteInkColor(selected);
+                    UIColor *ink = (wantMode == 1)
+                        ? DKVideoMatteInkColor(selected)
+                        : [UIColor colorWithWhite:1.0 alpha:(selected ? 1.0 : 0.65)];
                     if (![label.textColor isEqual:ink]) label.textColor = ink;
                 } else if (applied) {
                     id orig = objc_getAssociatedObject(label, &kDKTabOrigColorKey);
@@ -278,6 +282,8 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
 - (void)invalidate {
     AWEFeedMultiTabSegmentedControl *control = _control;
     _material.matte = NO;
+    _material.forceDarkInk = NO;
+    _material.forceLightInk = NO;
     [self syncChannelLabelInk];
     ((UIScrollView *)_dragGesture.view).delaysContentTouches = _originalDelaysContentTouches;
     [_dragGesture.view removeGestureRecognizer:_dragGesture];
@@ -372,7 +378,8 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
     if (!_arrowCircle) return;
     // 粉雾玻璃沿用视频同款粉雾液态玻璃叠层；普通玻璃不加深色染色以区别于选中块；柔性粉雾下使用深色箭头。
     DKTopBarGlassApplyMaterial(_arrowCircle, _material, _material.pinkMist ? nil : UIColor.clearColor, YES);
-    _arrowIcon.tintColor = (_material.lightContent || _material.matte)
+    BOOL darkArrow = (_material.matte || _material.forceDarkInk || (_material.lightContent && !_material.forceLightInk));
+    _arrowIcon.tintColor = darkArrow
         ? [UIColor colorWithWhite:kDKArrowIconInkWhite alpha:1.0] : UIColor.whiteColor;
 }
 

@@ -711,7 +711,10 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                                                              action:DKSettingsLinkAuthor];
 
     return @[
-        DKSection(@"风格与外观", @[ insStyle, glass, dock, playbackLook ]),
+        DKSection(@"风格与外观", @[
+            DKRow(DKKeyAppearanceFollowMode, @"ic_magic_outlined_20"),
+            insStyle, glass, dock, playbackLook
+        ]),
         DKSection(@"播放与内容", @[ enhance, filter, interface, gestures ]),
         DKSection(@"保存与数据", @[ media, backup, tools ]),
         [[DKSettingsSection alloc] initWithHeader:@"关于" footer:kDKDisclaimer

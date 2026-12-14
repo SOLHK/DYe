@@ -572,13 +572,14 @@ UIColor *DKVideoPinkMistSelectedTintColor(BOOL lightBackdrop) {
 
 #pragma mark - 柔雾白底深色前景无损适配
 
-static void DKVideoApplyInkToView(UIView *view, BOOL enabled, NSUInteger depth) {
+static void DKVideoApplyInkToView(UIView *view, UIColor *ink, NSUInteger depth) {
     if (!view || depth > 8) return;
     if ([view isKindOfClass:DKVideoMatteBackdropView.class]
         || [view isKindOfClass:DKVideoPinkMistGlassView.class]
         || [view isKindOfClass:DKVideoSelectedPillView.class]
         || [view isKindOfClass:UIVisualEffectView.class]) return;
 
+    BOOL enabled = (ink != nil);
     if ([view isKindOfClass:UILabel.class]) {
         UILabel *label = (UILabel *)view;
         BOOL applied = [objc_getAssociatedObject(label, &kDKVideoInkAppliedKey) boolValue];
@@ -588,7 +589,6 @@ static void DKVideoApplyInkToView(UIView *view, BOOL enabled, NSUInteger depth) 
                                          OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 objc_setAssociatedObject(label, &kDKVideoInkAppliedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
-            UIColor *ink = DKVideoMatteInkColor(YES);
             if (![label.textColor isEqual:ink]) label.textColor = ink;
         } else if (applied) {
             id orig = objc_getAssociatedObject(label, &kDKVideoInkOrigTextColorKey);
@@ -609,7 +609,6 @@ static void DKVideoApplyInkToView(UIView *view, BOOL enabled, NSUInteger depth) 
             if (iv.image && iv.image.renderingMode != UIImageRenderingModeAlwaysTemplate) {
                 iv.image = [iv.image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
             }
-            UIColor *ink = DKVideoMatteInkColor(YES);
             if (![iv.tintColor isEqual:ink]) iv.tintColor = ink;
         } else if (applied) {
             UIImage *origImg = objc_getAssociatedObject(iv, &kDKVideoInkOrigImageKey);
@@ -623,10 +622,14 @@ static void DKVideoApplyInkToView(UIView *view, BOOL enabled, NSUInteger depth) 
     }
 
     for (UIView *sub in view.subviews) {
-        DKVideoApplyInkToView(sub, enabled, depth + 1);
+        DKVideoApplyInkToView(sub, ink, depth + 1);
     }
 }
 
+void DKVideoStyleApplyCustomInk(UIView *root, UIColor *inkOrNil) {
+    DKVideoApplyInkToView(root, inkOrNil, 0);
+}
+
 void DKVideoStyleApplyDarkInk(UIView *root, BOOL enabled) {
-    DKVideoApplyInkToView(root, enabled, 0);
+    DKVideoApplyInkToView(root, enabled ? DKVideoMatteInkColor(YES) : nil, 0);
 }

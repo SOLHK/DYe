@@ -564,7 +564,7 @@ void DKAudioVisualizerLayout(UIView *douyinBar) {
 
     // 深浅色是唯一继承不到的东西：抖音把 window.overrideUserInterfaceStyle 钉死浅色，
     // 只有场景那一层是系统直接下发的真值。与 DKGlassApplyStyle 同源。
-    UIUserInterfaceStyle style = douyinBar.window.windowScene.traitCollection.userInterfaceStyle;
+    UIUserInterfaceStyle style = DKPluginInterfaceStyle(douyinBar);
     BOOL styleChanged = style != UIUserInterfaceStyleUnspecified &&
                         gHost.overrideUserInterfaceStyle != style;
     if (styleChanged) gHost.overrideUserInterfaceStyle = style;

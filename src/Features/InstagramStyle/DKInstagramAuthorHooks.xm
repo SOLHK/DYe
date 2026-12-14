@@ -193,8 +193,8 @@ static BOOL DKInsCommentPanelUsesLightAppearance(UIView *commentRoot, UIView *sc
         if (v == commentRoot) break;
     }
 
-    // 3. 兜底：取抖音自身容器的 traitCollection（抖音浅色皮肤把 window override 钉死浅色），不盲从 windowScene
-    return scope.traitCollection.userInterfaceStyle != UIUserInterfaceStyleDark;
+    // 3. 兜底：统一走全局「深浅色外观跟随」（跟随系统 / 跟随抖音）
+    return DKPluginInterfaceStyle(scope) != UIUserInterfaceStyleDark;
 }
 
 static UIView *DKInsCommentInnerPanelView(UIViewController *commentVC) {
@@ -726,7 +726,7 @@ static void DKInsSyncCommentCaptionHeader(UIViewController *commentVC) {
         objc_setAssociatedObject(commentVC, &kDKInsCommentHeaderViewKey, header, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
-    UIUserInterfaceStyle curTraitStyle = commentVC.view.traitCollection.userInterfaceStyle;
+    UIUserInterfaceStyle curTraitStyle = DKPluginInterfaceStyle(commentVC.view);
     NSNumber *cachedLight = objc_getAssociatedObject(commentVC, &kDKInsCommentCachedLightKey);
     NSNumber *cachedStyle = objc_getAssociatedObject(commentVC, &kDKInsCommentCachedStyleKey);
     BOOL isLight = NO;

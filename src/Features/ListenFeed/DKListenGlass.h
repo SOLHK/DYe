@@ -20,21 +20,7 @@ static inline BOOL DKListenGlassOn(void) {
 API_AVAILABLE(ios(26.0))
 static inline void DKListenGlassBegin(DKChatGlassStore *store) {
     BOOL clear = DKPrefBool(DKKeyListenFeedGlassClear);
-    UIUserInterfaceStyle style = UIUserInterfaceStyleDark;
-    if (clear) {
-        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-            if (![scene isKindOfClass:UIWindowScene.class]) continue;
-            UIWindowScene *ws = (UIWindowScene *)scene;
-            if (ws.activationState == UISceneActivationStateForegroundActive
-                || ws.activationState == UISceneActivationStateForegroundInactive) {
-                UIUserInterfaceStyle s = ws.traitCollection.userInterfaceStyle;
-                if (s != UIUserInterfaceStyleUnspecified) {
-                    style = s;
-                    break;
-                }
-            }
-        }
-    }
+    UIUserInterfaceStyle style = clear ? DKPluginInterfaceStyle(nil) : UIUserInterfaceStyleDark;
     [store beginWithClear:clear style:style];
 }
 

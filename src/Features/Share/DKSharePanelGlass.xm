@@ -149,9 +149,8 @@ static BOOL DKShareCGColorIsPlate(CGColorRef color) {
 }
 
 static UIUserInterfaceStyle DKShareStyleForView(UIView *view) {
-    UIUserInterfaceStyle style = view.window.windowScene.traitCollection.userInterfaceStyle;
+    UIUserInterfaceStyle style = DKPluginInterfaceStyle(view);
     if (style == UIUserInterfaceStyleUnspecified) style = gGlassStyle;
-    if (style == UIUserInterfaceStyleUnspecified) style = view.traitCollection.userInterfaceStyle;
     return style == UIUserInterfaceStyleUnspecified ? UIUserInterfaceStyleLight : style;
 }
 
@@ -259,8 +258,9 @@ static void DKShareObserveStyle(UIView *host) API_AVAILABLE(ios(26.0)) {
     if (!scene || scene == gObservedScene) return;
     gObservedScene = scene;
     [scene registerForTraitChanges:@[ UITraitUserInterfaceStyle.class ]
-                       withHandler:^(UIWindowScene *changed, __unused UITraitCollection *previous) {
-        DKShareApplyStyle(changed.traitCollection.userInterfaceStyle, YES);
+                       withHandler:^(__unused UIWindowScene *changed, __unused UITraitCollection *previous) {
+        DKShareApplyStyle(DKPluginInterfaceStyle(nil), YES);
+        DKShareRefreshVisible();
     }];
 }
 
@@ -1721,10 +1721,7 @@ static void DKShareRefreshVisible(void) {
         AWESettingItemModel *item = DKMakeGlassChoice(DKKeySharePanelGlass, DKKeySharePanelGlassClear, @"分享面板液态玻璃", ^{
             void (^refresh)(void) = ^{
                 if (@available(iOS 26.0, *)) {
-                    UIUserInterfaceStyle style = gGlassStyle;
-                    if (style == UIUserInterfaceStyleUnspecified) {
-                        style = UIScreen.mainScreen.traitCollection.userInterfaceStyle;
-                    }
+                    UIUserInterfaceStyle style = DKPluginInterfaceStyle(nil);
                     DKShareApplyStyle(style, YES);
                     DKShareRefreshVisible();
                 }
@@ -1738,5 +1735,14 @@ static void DKShareRefreshVisible(void) {
 
     if (DKGlassOSAvailable()) {
         %init(DKSharePanelGlassHooks);
+        [NSNotificationCenter.defaultCenter addObserverForName:DKPluginAppearanceDidChangeNotification
+                                                        object:nil
+                                                         queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(__unused NSNotification *note) {
+            if (@available(iOS 26.0, *)) {
+                DKShareApplyStyle(DKPluginInterfaceStyle(nil), YES);
+                DKShareRefreshVisible();
+            }
+        }];
     }
 }

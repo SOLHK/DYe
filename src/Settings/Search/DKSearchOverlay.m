@@ -4,6 +4,7 @@
 #import "DKSearchIndex.h"
 #import "DKSearchReveal.h"
 #import "DKSettingsInternal.h"
+#import "DKUtils.h"
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 static const CGFloat kDKSearchPanelMinHeight = 44.0;
@@ -157,6 +158,8 @@ static void DKSearchFadeLater(NSTimeInterval delay, NSTimeInterval duration, voi
                        name:UIKeyboardWillChangeFrameNotification object:nil];
         [center addObserver:self selector:@selector(dkKeyboardWillHide:)
                        name:UIKeyboardWillHideNotification object:nil];
+        [center addObserver:self selector:@selector(dkApplyAppearance)
+                       name:DKPluginAppearanceDidChangeNotification object:nil];
     }
     return self;
 }

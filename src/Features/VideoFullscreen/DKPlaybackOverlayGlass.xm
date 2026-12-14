@@ -115,8 +115,8 @@ static void DKPlaybackGlassSync(UIView *host, CGRect frame, BOOL enabled, BOOL i
     // 透明液态玻璃与粉雾玻璃严格跟随当前真实系统/场景深浅色：
     // 浅色模式为无底色通透液态玻璃（tintColor = nil），深色模式为暗色液态玻璃（DKGlassTintForStyle）。
     UIUserInterfaceStyle sceneStyle = DKInsPageInterfaceStyle(host);
-    if (sceneStyle == UIUserInterfaceStyleUnspecified && scene) {
-        sceneStyle = scene.traitCollection.userInterfaceStyle;
+    if (sceneStyle == UIUserInterfaceStyleUnspecified) {
+        sceneStyle = DKPluginInterfaceStyle(host);
     }
     BOOL systemDark = (sceneStyle == UIUserInterfaceStyleDark);
     UIUserInterfaceStyle style = UIUserInterfaceStyleDark;

@@ -131,22 +131,7 @@ BOOL DKCommentEmojiScrubOwnsView(UIView *view) {
 }
 
 static BOOL DKScrubIsDarkStyle(UIView *refView) {
-    UIWindowScene *scene = refView.window.windowScene;
-    if (!scene) {
-        for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
-            if ([s isKindOfClass:UIWindowScene.class]
-                && (s.activationState == UISceneActivationStateForegroundActive
-                    || s.activationState == UISceneActivationStateForegroundInactive)) {
-                scene = (UIWindowScene *)s;
-                break;
-            }
-        }
-    }
-    UIUserInterfaceStyle s = scene ? scene.traitCollection.userInterfaceStyle : UIUserInterfaceStyleUnspecified;
-    if (s == UIUserInterfaceStyleUnspecified) {
-        s = UIScreen.mainScreen.traitCollection.userInterfaceStyle;
-    }
-    return s == UIUserInterfaceStyleDark;
+    return DKPluginInterfaceStyle(refView) == UIUserInterfaceStyleDark;
 }
 
 static UIVisualEffect *DKScrubGlassEffect(BOOL dark, BOOL cancelled, BOOL isLoupe) {

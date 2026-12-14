@@ -89,9 +89,7 @@ static void DKTipsGlassSync(UIView *host) API_AVAILABLE(ios(26.0)) {
             DKTipsGlassRefresh();
         }];
     }
-    UIUserInterfaceStyle style = scene.traitCollection.userInterfaceStyle;
-    if (style == UIUserInterfaceStyleUnspecified) style = host.traitCollection.userInterfaceStyle;
-    if (style == UIUserInterfaceStyleUnspecified) style = UIUserInterfaceStyleLight;
+    UIUserInterfaceStyle style = DKPluginInterfaceStyle(host);
     BOOL clear = DKPrefBool(DKKeyTipsGlassClear);
     BOOL fresh = state == nil;
     if (fresh) {
@@ -200,5 +198,11 @@ static void DKTipsGlassRefresh(void) {
     });
     if (DKGlassOSAvailable()) {
         %init(DKTipsGlassHooks);
+        [NSNotificationCenter.defaultCenter addObserverForName:DKPluginAppearanceDidChangeNotification
+                                                        object:nil
+                                                         queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(__unused NSNotification *note) {
+            DKTipsGlassRefresh();
+        }];
     }
 }

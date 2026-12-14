@@ -358,6 +358,36 @@ static CGRect DKFeedDockClippedRestRect(UIView *view, CGRect localRect, UIView *
 @implementation DKFeedDockTextRow
 @end
 
+static BOOL DKFeedDockViewHasVisiblePillChrome(UIView *view, UIView *lane) {
+    if (!view || view == lane || [view isKindOfClass:UIStackView.class]
+        || [view isKindOfClass:UIScrollView.class] || [view isKindOfClass:UILabel.class]
+        || [view isKindOfClass:UITextView.class] || [view isKindOfClass:UIImageView.class]) {
+        return NO;
+    }
+    CGSize sz = view.bounds.size;
+    if (!isfinite(sz.width) || !isfinite(sz.height) || sz.width < 28.0 || sz.height < 16.0 || sz.height > 68.0) {
+        return NO;
+    }
+    NSString *clsName = NSStringFromClass(view.class);
+    if ([clsName containsString:@"FastReply"]
+        || [clsName hasPrefix:@"AWEFeedBottomButton"]
+        || [clsName containsString:@"DanmakuInputContain"]) {
+        return YES;
+    }
+    if ([view isKindOfClass:UIVisualEffectView.class] && ((UIVisualEffectView *)view).effect != nil) {
+        return YES;
+    }
+    if (view.layer.cornerRadius >= 4.0) {
+        UIColor *bg = view.backgroundColor;
+        if (bg && CGColorGetAlpha(bg.CGColor) >= 0.08) return YES;
+        if (view.layer.borderWidth >= 0.25 && view.layer.borderColor
+            && CGColorGetAlpha(view.layer.borderColor) >= 0.08) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
 static void DKFeedDockCollect(UIView *view, UIView *root, UIView *lane, BOOL ancestorHidden,
                               NSHashTable<UIView *> *seenViews, NSMutableArray<NSValue *> *fragments) {
     if (DKAdjustLeafIsHeldHidden(view)) return;
@@ -374,6 +404,8 @@ static void DKFeedDockCollect(UIView *view, UIView *root, UIView *lane, BOOL anc
         append(view.bounds);
     } else if ([view respondsToSelector:@selector(dk_dockOpticalBounds)]) {
         append([(id<DKFeedDockOpticalBoundsProviding>)view dk_dockOpticalBounds]);
+    } else if (DKFeedDockViewHasVisiblePillChrome(view, lane)) {
+        append(view.bounds);
     }
     for (UIView *child in view.subviews) DKFeedDockCollect(child, root, lane, hidden, seenViews, fragments);
 }
@@ -409,7 +441,7 @@ static CGFloat DKFeedDockRowLift(DKFeedDockTextRow *row, DKFeedDockTextRow *lowe
 @property (nonatomic, copy) NSArray<DKFeedDockTextRow *> *rows;
 @property (nonatomic) CGFloat appliedLift;
 @property (nonatomic) CGFloat appliedRightLift;
-@property (nonatomic) CGFloat leftGapCorrection;
+@property (nonatomic, readwrite) CGFloat leftGapCorrection;
 @property (nonatomic) BOOL needsRowPlacement;
 @property (nonatomic) CGFloat rootWidth;
 @end
@@ -466,12 +498,23 @@ static uint64_t DKFeedDockComputeLaneGeometrySig(NSArray<UIView *> *views) {
     for (UIView *v in views) {
         if (DKAdjustIsSmartCollapsed(v)) continue;
         CGFloat untranY = v.center.y - DKAdjustDockTranslation(v);
+        CGFloat childMaxY = 0.0;
+        NSUInteger visChildren = 0;
+        for (UIView *sub in v.subviews) {
+            if (sub.hidden || sub.alpha <= 0.01 || CGRectIsEmpty(sub.bounds)) continue;
+            visChildren++;
+            CGFloat my = CGRectGetMaxY(sub.frame) - DKAdjustDockTranslation(sub);
+            if (my > childMaxY) childMaxY = my;
+        }
         int64_t qy = (int64_t)llround(untranY * 4.0);
         int64_t qh = (int64_t)llround(CGRectGetHeight(v.bounds) * 4.0);
         int64_t qw = (int64_t)llround(CGRectGetWidth(v.bounds) * 2.0);
+        int64_t qch = (int64_t)llround(childMaxY * 2.0);
         uint64_t token = ((uint64_t)(qy & 0xFFFFF) << 24)
                        ^ ((uint64_t)(qh & 0xFFF) << 12)
                        ^ (uint64_t)(qw & 0xFFF)
+                       ^ ((uint64_t)(qch & 0x7FF) << 46)
+                       ^ ((uint64_t)(visChildren & 0xF) << 57)
                        ^ ((uint64_t)v.isHidden << 45);
         hash ^= token;
         hash *= 1099511628211ULL;

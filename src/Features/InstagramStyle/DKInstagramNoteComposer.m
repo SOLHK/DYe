@@ -179,7 +179,7 @@ void DKInstagramSaveSelfNote(NSString *noteText) {
 - (instancetype)initWithFrame:(CGRect)frame avatarImage:(UIImage *)avatarImage {
     if ((self = [super initWithFrame:frame])) {
         self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        BOOL dark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+        BOOL dark = (DKInsResolvedViewInterfaceStyle(self) == UIUserInterfaceStyleDark);
 
         _backdrop = [[UIView alloc] initWithFrame:self.bounds];
         _backdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;

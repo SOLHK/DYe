@@ -114,7 +114,12 @@ static void DKTopBarGlassPlaceCircle(AWEHPTopBarCTAItemView *item, CGFloat cente
     if (!CGRectEqualToRect(circle.bounds, bounds)) circle.bounds = bounds;
     if (!CGPointEqualToPoint(circle.center, center)) circle.center = center;
     DKTopBarGlassApplyMaterial(circle, material, nil, YES);
-    DKVideoStyleApplyDarkInk(item.customView, material.matte && !padSearch);
+    UIColor *forcedCircleInk = nil;
+    if (!padSearch) {
+        if (material.matte || material.forceDarkInk) forcedCircleInk = DKVideoMatteInkColor(YES);
+        else if (material.forceLightInk) forcedCircleInk = UIColor.whiteColor;
+    }
+    DKVideoStyleApplyCustomInk(item.customView, forcedCircleInk);
     CGFloat scale = diameter / kDKTopBarGlassBaseHeight;
     DKAdjustTransform(item.customView, CGAffineTransformMakeScale(padSearch ? 1.0 : scale, scale));
 }
@@ -218,14 +223,22 @@ static void DKTopBarGlassSync(AWEFeedTopBarContainer *container) API_AVAILABLE(i
     DKTopBarGlassMetrics metrics = DKTopBarGlassCurrentMetrics(container);
     BOOL pinkMist = DKPrefBool(DKKeyTopBarGlassPinkMist);
     BOOL matte = DKPrefBool(DKKeyTopBarGlassMatte) && !pinkMist;
-    BOOL systemLight = (DKInsPageInterfaceStyle(container) == UIUserInterfaceStyleLight);
+    BOOL clear = DKPrefBool(DKKeyTopBarGlassClear) && !matte && !pinkMist;
+    BOOL pluginLight = (DKPluginInterfaceStyle(container) == UIUserInterfaceStyleLight);
+    // 顶栏玻璃明暗严格遵循全局「跟随系统 / 跟随抖音」选择：
+    // - 当全局外观为暗色（!pluginLight，含「跟随系统」暗色 + 抖音浅色，或「跟随抖音」暗色 + 系统浅色）时，
+    //   顶栏玻璃始终显示暗色（lightContent=NO, tintlessLight=NO），若抖音当前页文字为黑色（control.isLightTheme）则自动切白字保可读；
+    // - 当全局外观为浅色（pluginLight）时，清透玻璃为无底色浅色玻璃、模糊玻璃为浅色磨砂（若遇到抖音白色频道字自动切深色字）。
+    BOOL effectiveLightContent = pluginLight ? (clear ? control.isLightTheme : YES) : NO;
     DKTopBarGlassMaterial material = {
-        .clear = DKPrefBool(DKKeyTopBarGlassClear) && !matte && !pinkMist,
-        .lightContent = control.isLightTheme,
-        .tintlessLight = systemLight && !matte && !pinkMist,
+        .clear = clear,
+        .lightContent = effectiveLightContent,
+        .tintlessLight = pluginLight && !matte && !pinkMist,
         .matte = matte,
         .pinkMist = pinkMist,
-        .sakuraPill = DKPrefInteger(DKKeyTopBarSelectedStyle) == DKVideoSelectedStyleSakuraMist
+        .sakuraPill = DKPrefInteger(DKKeyTopBarSelectedStyle) == DKVideoSelectedStyleSakuraMist,
+        .forceDarkInk = (!matte && pluginLight && !clear && !pinkMist && !control.isLightTheme),
+        .forceLightInk = (!matte && !pluginLight && control.isLightTheme),
     };
 
     // 入口图标靠内边距定位到圆钮中心，其余宽度补给槽位，两侧槽位等宽保持频道条居中。
@@ -338,19 +351,22 @@ void DKTopBarGlassApplySearchCopy(UIView *copy, BOOL visible) {
         DKTopBarGlassObserveScene(copy);
         BOOL pinkMist = DKPrefBool(DKKeyTopBarGlassPinkMist);
         BOOL matte = DKPrefBool(DKKeyTopBarGlassMatte) && !pinkMist;
-        BOOL systemLight = (DKInsPageInterfaceStyle(copy) == UIUserInterfaceStyleLight);
+        BOOL clear = DKPrefBool(DKKeyTopBarGlassClear) && !matte && !pinkMist;
+        BOOL pluginLight = (DKPluginInterfaceStyle(copy) == UIUserInterfaceStyleLight);
         DKTopBarGlassMaterial material = {
-            .clear = DKPrefBool(DKKeyTopBarGlassClear) && !matte && !pinkMist,
-            .lightContent = NO,
-            .tintlessLight = systemLight && !matte && !pinkMist,
+            .clear = clear,
+            .lightContent = pluginLight && !clear && !pinkMist,
+            .tintlessLight = pluginLight && !matte && !pinkMist,
             .matte = matte,
             .pinkMist = pinkMist,
-            .sakuraPill = DKPrefInteger(DKKeyTopBarSelectedStyle) == DKVideoSelectedStyleSakuraMist
+            .sakuraPill = DKPrefInteger(DKKeyTopBarSelectedStyle) == DKVideoSelectedStyleSakuraMist,
+            .forceDarkInk = (!matte && pluginLight && !clear && !pinkMist),
+            .forceLightInk = NO,
         };
         DKTopBarGlassApplyMaterial(circle, material, nil, YES);
         for (UIView *sub in copy.subviews) {
             if (sub != circle) {
-                DKVideoStyleApplyDarkInk(sub, material.matte);
+                DKVideoStyleApplyDarkInk(sub, material.matte || material.forceDarkInk);
                 DKAdjustTransform(sub, CGAffineTransformMakeScale(scale, scale));
             }
         }

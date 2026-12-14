@@ -525,9 +525,7 @@ static CGFloat DKPromptTextHeight(UILabel *label, CGFloat width, CGFloat lineHei
                        animations:^{ self.glyph.image = content.icon; } completion:nil];
     } else self.glyph.image = content.icon;
     [self dk_updateActions];
-    UIUserInterfaceStyle style = window.windowScene.traitCollection.userInterfaceStyle;
-    if (style == UIUserInterfaceStyleUnspecified) style = window.traitCollection.userInterfaceStyle;
-    if (style == UIUserInterfaceStyleUnspecified) style = UIUserInterfaceStyleLight;
+    UIUserInterfaceStyle style = DKPluginInterfaceStyle(window);
     DKPromptMaterial kind = DKPromptMaterialBlur;
     if (DKGlassOSAvailable() && DKPrefBool(DKKeyMediaSaveGlass)) {
         kind = DKPrefBool(DKKeyMediaSaveGlassClear) ? DKPromptMaterialClear : DKPromptMaterialRegular;

@@ -28,6 +28,16 @@ static inline NSString *DKVersionDisplayText(void) {
             DKVersionIsTestingBuild() ? @"测试版" : @"正式版"];
 }
 
+#pragma mark - 功能组：全局深浅色外观跟随
+
+// 全局深浅色外观跟随（单选，整数，全插件唯一入口，作用于评论区、顶栏、底栏、Instagram风、通知、分享及所有插件界面）：
+// 0 跟随系统（默认）/ 1 跟随抖音。
+typedef NS_ENUM(NSInteger, DKAppearanceFollowMode) {
+    DKAppearanceFollowSystem = 0,
+    DKAppearanceFollowDouyin = 1,
+};
+static NSString *const DKKeyAppearanceFollowMode = @"DYKillerAppearanceFollowMode";
+
 #pragma mark - 功能组：视频全屏
 
 // 首页、朋友页、好友聊天页、搜索页、其他用户作品页统一由这一个开关控制。

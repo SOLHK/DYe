@@ -465,7 +465,7 @@ static void DKHeaderSyncInnerChrome(UIView *innerView) {
             cleanGrabber.layer.cornerCurve = kCACornerCurveContinuous;
             objc_setAssociatedObject(innerView, &kDKHeaderCleanTopGrabberKey, cleanGrabber, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        BOOL dark = innerView.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+        BOOL dark = (DKPluginInterfaceStyle(innerView) == UIUserInterfaceStyleDark);
         cleanGrabber.backgroundColor = [UIColor colorWithWhite:(dark ? 1.0 : 0.16) alpha:(dark ? 0.38 : 0.24)];
         if (cleanGrabber.superview != innerView) [innerView addSubview:cleanGrabber];
         else [innerView bringSubviewToFront:cleanGrabber];

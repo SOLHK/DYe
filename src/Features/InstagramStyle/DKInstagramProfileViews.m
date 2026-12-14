@@ -492,7 +492,7 @@ static UIImage *DKInsProfAddPersonIcon(void) {
 }
 
 - (void)refreshTheme {
-    BOOL dark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    BOOL dark = (DKInsResolvedViewInterfaceStyle(self) == UIUserInterfaceStyleDark);
     UIColor *bg = DKInsPageBackground(dark);
     UIColor *ink = dark ? UIColor.whiteColor : [UIColor colorWithWhite:0.06 alpha:1.0];
 
@@ -683,7 +683,7 @@ void DKInstagramPresentProfileInfo(UIView *anchor, UIViewController *presenter,
                                    NSString *location, NSString *workLocation) {
     if (!anchor.window || anchor.window != presenter.viewIfLoaded.window || presenter.presentedViewController) return;
 
-    BOOL dark = anchor.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+    BOOL dark = (DKInsResolvedViewInterfaceStyle(anchor) == UIUserInterfaceStyleDark);
     DKInstagramProfileInfoController *details = [DKInstagramProfileInfoController new];
     details.modalPresentationStyle = UIModalPresentationPopover;
     details.overrideUserInterfaceStyle = dark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
@@ -977,7 +977,7 @@ void DKInstagramPresentProfileInfo(UIView *anchor, UIViewController *presenter,
 }
 
 - (void)refreshThemeAndNote {
-    BOOL dark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    BOOL dark = (DKInsResolvedViewInterfaceStyle(self) == UIUserInterfaceStyleDark);
     UIColor *bg = DKInsPageBackground(dark);
     UIColor *ink = dark ? UIColor.whiteColor : [UIColor colorWithWhite:0.06 alpha:1.0];
     UIColor *subInk = dark ? DKInsDarkSecondaryInk() : [UIColor colorWithWhite:0.46 alpha:1.0];

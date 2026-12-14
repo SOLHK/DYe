@@ -2,8 +2,10 @@
 #define DKInstagramPalette_h
 
 #import <UIKit/UIKit.h>
+#import <objc/message.h>
 
 static NSString *const DKKeyInsDarkPalette = @"DYKillerInsDarkPalette";
+static NSString *const DKKeyInsAppearanceFollowMode = @"DYKillerAppearanceFollowMode";
 
 static inline BOOL DKInsUsesNativeDarkPalette(void) {
     return [NSUserDefaults.standardUserDefaults integerForKey:DKKeyInsDarkPalette] == 1;
@@ -35,13 +37,26 @@ static inline UIUserInterfaceStyle DKInsResolvedViewInterfaceStyle(UIView *view)
             return cur.overrideUserInterfaceStyle;
         }
     }
+    if ([NSUserDefaults.standardUserDefaults integerForKey:DKKeyInsAppearanceFollowMode] == 1) {
+        Class mgrCls = NSClassFromString(@"AWEUIThemeManager");
+        SEL sharedSel = NSSelectorFromString(@"sharedInstance");
+        SEL lightSel = NSSelectorFromString(@"isLightTheme");
+        if (mgrCls && [mgrCls respondsToSelector:sharedSel]) {
+            id mgr = ((id (*)(id, SEL))objc_msgSend)(mgrCls, sharedSel);
+            if (mgr && [mgr respondsToSelector:lightSel]) {
+                BOOL isLight = ((BOOL (*)(id, SEL))objc_msgSend)(mgr, lightSel);
+                return isLight ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+            }
+        }
+    }
     UIWindowScene *scene = view.window.windowScene;
     if (!scene) {
-        for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
-            if ([s isKindOfClass:UIWindowScene.class]
-                && (s.activationState == UISceneActivationStateForegroundActive
-                    || s.activationState == UISceneActivationStateForegroundInactive)) {
-                scene = (UIWindowScene *)s;
+        for (UIScene *candidate in UIApplication.sharedApplication.connectedScenes) {
+            if (![candidate isKindOfClass:UIWindowScene.class]) continue;
+            UIWindowScene *ws = (UIWindowScene *)candidate;
+            if (ws.activationState == UISceneActivationStateForegroundActive
+                || ws.activationState == UISceneActivationStateForegroundInactive) {
+                scene = ws;
                 break;
             }
         }
@@ -49,9 +64,6 @@ static inline UIUserInterfaceStyle DKInsResolvedViewInterfaceStyle(UIView *view)
     UIUserInterfaceStyle style = scene ? scene.traitCollection.userInterfaceStyle : UIUserInterfaceStyleUnspecified;
     if (style == UIUserInterfaceStyleUnspecified && view) {
         style = view.traitCollection.userInterfaceStyle;
-    }
-    if (style == UIUserInterfaceStyleUnspecified) {
-        style = UIScreen.mainScreen.traitCollection.userInterfaceStyle;
     }
     return style == UIUserInterfaceStyleDark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
 }

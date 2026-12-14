@@ -496,7 +496,7 @@ static void DKPadSyncGlass(UIView *bar, NSArray<DKPadSegment *> *segments, DKPad
         [glasses removeLastObject];
     }
 
-    UIUserInterfaceStyle style = bar.window.windowScene.traitCollection.userInterfaceStyle;
+    UIUserInterfaceStyle style = DKPluginInterfaceStyle(bar);
     BOOL matte = DKGlassTabBarUsesMatte();
     BOOL pinkMist = DKGlassTabBarUsesPinkMistGlass();
     BOOL clear = DKPrefBool(DKKeyGlassTabBarClear) && !matte && !pinkMist;

@@ -55,6 +55,9 @@ static UIVisualEffectView *DKFeedShell(UIView *view) {
 
 // 菜单文字色是浅色时菜单是深色外观。
 static UIUserInterfaceStyle DKFeedPanelStyle(UIView *view) {
+    if (!DKAppearanceFollowsDouyin()) {
+        return DKPluginInterfaceStyle(view);
+    }
     UITraitCollection *traits = view.traitCollection ?: UITraitCollection.currentTraitCollection;
     Class config = NSClassFromString(@"AWEModernLongPressPanelUIConfig");
     id color = [config respondsToSelector:@selector(itemTitleColor)]

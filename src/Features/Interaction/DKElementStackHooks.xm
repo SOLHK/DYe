@@ -109,13 +109,35 @@
     }
 }
 
-// 元素在已有行内换内容时（如解除静音后「取消静音」换成音乐组件）行尺寸不变，抖音不重排栈。
+// 元素在已有行内换内容时（如解除静音后「取消静音」换成音乐组件、异步挂载「私信 xxx」快捷回复胶囊）行尺寸不变，抖音不重排栈。
 - (void)didAddSubview:(UIView *)subview {
     %orig;
     UIView *stack = self.superview;
     if ([stack isKindOfClass:%c(AWEElementStackView)]) {
         DKPlaybackCleanRowDidLayout(self);
         [stack setNeedsLayout];
+        DKProgressOffsetStackDidLayout(stack);
+    }
+}
+
+- (void)setHidden:(BOOL)hidden {
+    BOOL changed = (self.isHidden != hidden);
+    %orig;
+    if (!changed) return;
+    UIView *stack = self.superview;
+    if ([stack isKindOfClass:%c(AWEElementStackView)]) {
+        DKProgressOffsetStackDidLayout(stack);
+    }
+}
+
+- (void)setAlpha:(CGFloat)alpha {
+    BOOL wasVisible = (self.alpha > 0.01);
+    %orig;
+    BOOL nowVisible = (self.alpha > 0.01);
+    if (wasVisible == nowVisible) return;
+    UIView *stack = self.superview;
+    if ([stack isKindOfClass:%c(AWEElementStackView)]) {
+        DKProgressOffsetStackDidLayout(stack);
     }
 }
 

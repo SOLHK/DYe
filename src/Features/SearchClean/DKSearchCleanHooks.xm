@@ -375,7 +375,9 @@ static void DKSearchApplyGlassPair(NSObject *ownerKeyObj, UIView *host,
     if (!ownerKeyObj || !host || !searchBar || !searchBar.superview) return;
     NSInteger mode = DKSearchCurrentGlassMode();
     BOOL active = (mode == 1 || mode == 2);
-    BOOL dark = DKSearchIsDarkAppearance(host);
+    BOOL dark = !DKAppearanceFollowsDouyin()
+        ? (DKPluginInterfaceStyle(host) == UIUserInterfaceStyleDark)
+        : DKSearchIsDarkAppearance(host);
 
     DKGlassFlexView *backGlass = objc_getAssociatedObject(ownerKeyObj, &kDKSearchBackGlassViewKey);
     DKGlassFlexView *capGlass = objc_getAssociatedObject(ownerKeyObj, &kDKSearchCapsuleGlassViewKey);
@@ -1115,4 +1117,10 @@ void DKSearchInstallNativeHooks(void) {
 
 %ctor {
     %init(DKSearchSources);
+    [NSNotificationCenter.defaultCenter addObserverForName:DKPluginAppearanceDidChangeNotification
+                                                    object:nil
+                                                     queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(__unused NSNotification *note) {
+        DKSearchTopBarGlassRefresh();
+    }];
 }
