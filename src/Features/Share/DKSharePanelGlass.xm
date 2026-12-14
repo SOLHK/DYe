@@ -253,6 +253,8 @@ static void DKShareApplyStyle(UIUserInterfaceStyle style, BOOL animated) API_AVA
     });
 }
 
+static void DKShareRefreshVisible(void);
+
 static void DKShareObserveStyle(UIView *host) API_AVAILABLE(ios(26.0)) {
     UIWindowScene *scene = host.window.windowScene;
     if (!scene || scene == gObservedScene) return;
