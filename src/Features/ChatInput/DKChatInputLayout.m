@@ -8,10 +8,12 @@
 #import "DKChatInputLayout.h"
 #import "DKChatInput.h"
 #import "DKChatInputGlass.h"
+#import "DKInstagramSystemThemeSync.h"
 #import "DKKeys.h"
 #import "DKUtils.h"
 #import "DouyinHeaders.h"
 #import <objc/message.h>
+#import <objc/runtime.h>
 
 const CGFloat kDKChatRowGap = 8.0;
 const CGFloat kDKChatButtonDiameter = 44.0;
@@ -109,95 +111,419 @@ UIWindowScene *DKChatInputScene(UIViewController *input) {
     return nil;
 }
 
-static BOOL DKChatExtractColorLuminance(UIColor *color, UITraitCollection *traits, CGFloat *lumOut, CGFloat *alphaOut) {
-    if (!color) return NO;
-    UIColor *resolved = traits ? [color resolvedColorWithTraitCollection:traits] : color;
-    CGFloat r = 0.0, g = 0.0, b = 0.0, a = 0.0;
-    if ([resolved getRed:&r green:&g blue:&b alpha:&a]) {
-        if (lumOut) *lumOut = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        if (alphaOut) *alphaOut = a;
-        return YES;
+@interface DKChatWallpaperDimView : UIView
+@end
+@implementation DKChatWallpaperDimView
+@end
+
+static char kDKChatWallpaperDimViewKey;
+static char kDKChatSavedHostBgKey;
+static char kDKChatAppliedHostBgKey;
+static char kDKChatSavedFgColorKey;
+static char kDKChatAppliedFgColorKey;
+static char kDKChatSavedTintColorKey;
+static char kDKChatAppliedTintColorKey;
+static char kDKChatSavedBtnImgKey;
+static char kDKChatAppliedBtnImgKey;
+static char kDKChatIconMonoAnalyzedKey;
+static char kDKChatIconWhiteCacheKey;
+static char kDKChatIconDarkCacheKey;
+
+static BOOL DKChatImageIsMonochrome(UIImage *image, BOOL checkDark) {
+    if (!image || !image.CGImage) return NO;
+    NSNumber *cached = objc_getAssociatedObject(image, &kDKChatIconMonoAnalyzedKey);
+    if (cached) {
+        int code = cached.intValue; // 1 = dark mono, 2 = light mono, 0 = colorful
+        return checkDark ? (code == 1) : (code == 2);
     }
-    CGFloat w = 0.0;
-    if ([resolved getWhite:&w alpha:&a]) {
-        if (lumOut) *lumOut = w;
-        if (alphaOut) *alphaOut = a;
-        return YES;
+    const size_t side = 16;
+    uint8_t rgba[16 * 16 * 4];
+    memset(rgba, 0, sizeof(rgba));
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(rgba, side, side, 8, side * 4, cs,
+                                             kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return NO;
+    CGContextDrawImage(ctx, CGRectMake(0, 0, side, side), image.CGImage);
+    CGContextRelease(ctx);
+
+    NSUInteger opaqueCount = 0, darkNeutral = 0, lightNeutral = 0;
+    for (size_t i = 0; i < side * side; i++) {
+        uint8_t a = rgba[i * 4 + 3];
+        if (a < 28) continue;
+        opaqueCount++;
+        CGFloat af = (CGFloat)a / 255.0;
+        CGFloat r = MIN(1.0, ((CGFloat)rgba[i * 4 + 0] / 255.0) / af);
+        CGFloat g = MIN(1.0, ((CGFloat)rgba[i * 4 + 1] / 255.0) / af);
+        CGFloat b = MIN(1.0, ((CGFloat)rgba[i * 4 + 2] / 255.0) / af);
+        CGFloat mx = MAX(r, MAX(g, b)), mn = MIN(r, MIN(g, b));
+        if ((mx - mn) <= 0.15) {
+            if (mx <= 0.42) darkNeutral++;
+            else if (mn >= 0.65) lightNeutral++;
+        }
     }
-    return NO;
+    int code = 0;
+    if (opaqueCount >= 3) {
+        if (((double)darkNeutral / (double)opaqueCount) >= 0.80) code = 1;
+        else if (((double)lightNeutral / (double)opaqueCount) >= 0.80) code = 2;
+    }
+    objc_setAssociatedObject(image, &kDKChatIconMonoAnalyzedKey, @(code), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return checkDark ? (code == 1) : (code == 2);
 }
 
-static UILabel *DKChatFindVisibleTitleLabel(UIView *root, NSUInteger depth) {
-    if (!root || depth > 5 || root.isHidden || root.alpha <= 0.05) return nil;
-    if ([root isKindOfClass:UILabel.class]) {
-        UILabel *lbl = (UILabel *)root;
-        if (lbl.text.length > 0 && lbl.textColor != nil) return lbl;
+static UIImage *DKChatTintedMonochromeIcon(UIImage *orig, BOOL toWhite) {
+    if (!orig) return nil;
+    const void *cacheKey = toWhite ? &kDKChatIconWhiteCacheKey : &kDKChatIconDarkCacheKey;
+    UIImage *cached = objc_getAssociatedObject(orig, cacheKey);
+    if (cached) return cached;
+    CGSize sz = orig.size;
+    if (sz.width <= 0.5 || sz.height <= 0.5) return nil;
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+    fmt.scale = orig.scale > 0 ? orig.scale : UIScreen.mainScreen.scale;
+    fmt.opaque = NO;
+    UIImage *tmpl = [orig imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    UIColor *fill = toWhite
+        ? [UIColor colorWithWhite:1.0 alpha:0.93]
+        : [UIColor colorWithRed:0.086 green:0.094 blue:0.137 alpha:0.92];
+    UIImage *outImg = [[[UIGraphicsImageRenderer alloc] initWithSize:sz format:fmt]
+        imageWithActions:^(__unused UIGraphicsImageRendererContext *rc) {
+            [fill set];
+            [tmpl drawInRect:CGRectMake(0.0, 0.0, sz.width, sz.height)];
+        }];
+    outImg = [outImg imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    if (outImg) {
+        objc_setAssociatedObject(outImg, &kDKChatIconMonoAnalyzedKey, @(toWhite ? 2 : 1), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(orig, cacheKey, outImg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    for (UIView *sub in root.subviews) {
-        UILabel *hit = DKChatFindVisibleTitleLabel(sub, depth + 1);
-        if (hit) return hit;
+    return outImg;
+}
+
+static UIColor *DKChatMapCapsuleForegroundColor(UIColor *color, UITraitCollection *traits, BOOL dark, BOOL isPlaceholder) {
+    if (![color isKindOfClass:UIColor.class]) return nil;
+    UIColor *resolved = traits ? [color resolvedColorWithTraitCollection:traits] : color;
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    if (![resolved getRed:&r green:&g blue:&b alpha:&a]) {
+        CGFloat w = 0;
+        if (![resolved getWhite:&w alpha:&a]) return nil;
+        r = g = b = w;
+    }
+    if (a < 0.12) return nil;
+    CGFloat mx = MAX(r, MAX(g, b)), mn = MIN(r, MIN(g, b));
+    if ((mx - mn) > 0.16) return nil;
+    CGFloat lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if (dark && lum < 0.50) {
+        if (isPlaceholder || a < 0.65 || lum > 0.24) {
+            return [UIColor colorWithWhite:1.0 alpha:0.56];
+        }
+        return [UIColor colorWithWhite:1.0 alpha:0.95];
+    }
+    if (!dark && lum > 0.58) {
+        CGFloat outA = (isPlaceholder || a < 0.65) ? 0.48 : 0.92;
+        return [UIColor colorWithRed:0.086 green:0.094 blue:0.137 alpha:outA];
     }
     return nil;
 }
 
+static void DKChatSyncCapsuleForegroundTree(UIView *root, BOOL active, BOOL dark, int depth) {
+    if (!root || depth > 8) return;
+    if ([root isKindOfClass:UIVisualEffectView.class]) return;
+    NSString *cls = NSStringFromClass(root.class);
+    // 保留消息列表面板内表情缩略图与在线绿点不动，仅处理顶栏与输入栏胶囊内的前景文字和单色图标
+    if ([cls containsString:@"AWEIMEmoticonPanel"] || [cls containsString:@"AWEIMActiveUserIndicativeView"]
+        || [cls containsString:@"DUXBadge"]) {
+        return;
+    }
+    if (depth > 0 && root.backgroundColor) {
+        CGFloat r = 0, g = 0, b = 0, a = 0;
+        if ([[root.backgroundColor resolvedColorWithTraitCollection:root.traitCollection] getRed:&r green:&g blue:&b alpha:&a]
+            && a >= 0.40 && (MAX(r, MAX(g, b)) - MIN(r, MIN(g, b))) > 0.20) {
+            // 彩色实底发送按钮内部白字保持原生
+            return;
+        }
+    }
+
+    if ([root isKindOfClass:UILabel.class]) {
+        UILabel *lbl = (UILabel *)root;
+        UIColor *cur = lbl.textColor;
+        UIColor *prev = objc_getAssociatedObject(lbl, &kDKChatAppliedFgColorKey);
+        BOOL still = (prev && cur && [cur isEqual:prev]);
+        UIColor *orig = still ? objc_getAssociatedObject(lbl, &kDKChatSavedFgColorKey) : cur;
+        BOOL isPlaceholder = ([cls containsString:@"Placeholder"]
+                              || [lbl.text containsString:@"发消息"]);
+        UIColor *want = active ? DKChatMapCapsuleForegroundColor(orig, lbl.traitCollection, dark, isPlaceholder) : nil;
+        if (want) {
+            if (!cur || ![cur isEqual:want]) {
+                objc_setAssociatedObject(lbl, &kDKChatSavedFgColorKey, orig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(lbl, &kDKChatAppliedFgColorKey, want, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                lbl.textColor = want;
+            }
+        } else if (prev) {
+            if (still && orig) lbl.textColor = orig;
+            objc_setAssociatedObject(lbl, &kDKChatSavedFgColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(lbl, &kDKChatAppliedFgColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
+    }
+
+    if ([root isKindOfClass:UITextView.class]) {
+        UITextView *tv = (UITextView *)root;
+        UIColor *cur = tv.textColor;
+        UIColor *prev = objc_getAssociatedObject(tv, &kDKChatAppliedFgColorKey);
+        BOOL still = (prev && cur && [cur isEqual:prev]);
+        UIColor *orig = still ? objc_getAssociatedObject(tv, &kDKChatSavedFgColorKey) : (cur ?: UIColor.blackColor);
+        UIColor *want = active ? DKChatMapCapsuleForegroundColor(orig, tv.traitCollection, dark, NO) : nil;
+        if (want) {
+            if (!cur || ![cur isEqual:want]) {
+                objc_setAssociatedObject(tv, &kDKChatSavedFgColorKey, orig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(tv, &kDKChatAppliedFgColorKey, want, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                tv.textColor = want;
+                NSMutableDictionary *typing = [tv.typingAttributes mutableCopy] ?: [NSMutableDictionary dictionary];
+                typing[NSForegroundColorAttributeName] = want;
+                tv.typingAttributes = typing;
+            }
+        } else if (prev) {
+            if (still && orig) tv.textColor = orig;
+            objc_setAssociatedObject(tv, &kDKChatSavedFgColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(tv, &kDKChatAppliedFgColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        UIColor *curTint = tv.tintColor;
+        UIColor *prevTint = objc_getAssociatedObject(tv, &kDKChatAppliedTintColorKey);
+        BOOL stillTint = (prevTint && curTint && [curTint isEqual:prevTint]);
+        UIColor *origTint = stillTint ? objc_getAssociatedObject(tv, &kDKChatSavedTintColorKey) : curTint;
+        UIColor *wantTint = active ? DKChatMapCapsuleForegroundColor(origTint, tv.traitCollection, dark, NO) : nil;
+        if (wantTint) {
+            if (!curTint || ![curTint isEqual:wantTint]) {
+                objc_setAssociatedObject(tv, &kDKChatSavedTintColorKey, origTint, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(tv, &kDKChatAppliedTintColorKey, wantTint, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                tv.tintColor = wantTint;
+            }
+        } else if (prevTint) {
+            if (stillTint && origTint) tv.tintColor = origTint;
+            objc_setAssociatedObject(tv, &kDKChatSavedTintColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(tv, &kDKChatAppliedTintColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    } else if ([root isKindOfClass:UIButton.class]) {
+        UIButton *btn = (UIButton *)root;
+        UIImage *curImg = [btn imageForState:UIControlStateNormal];
+        UIImage *prevImg = objc_getAssociatedObject(btn, &kDKChatAppliedBtnImgKey);
+        BOOL stillImg = (prevImg && curImg == prevImg);
+        UIImage *origImg = stillImg ? objc_getAssociatedObject(btn, &kDKChatSavedBtnImgKey) : curImg;
+        UIImage *wantImg = nil;
+        if (active && origImg && MAX(origImg.size.width, origImg.size.height) <= 34.0) {
+            if (origImg.renderingMode == UIImageRenderingModeAlwaysTemplate) {
+                UIColor *wantTint = DKChatMapCapsuleForegroundColor(btn.tintColor, btn.traitCollection, dark, NO);
+                if (wantTint) {
+                    if (!objc_getAssociatedObject(btn, &kDKChatSavedTintColorKey)) {
+                        objc_setAssociatedObject(btn, &kDKChatSavedTintColorKey, btn.tintColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    }
+                    objc_setAssociatedObject(btn, &kDKChatAppliedTintColorKey, wantTint, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    btn.tintColor = wantTint;
+                }
+            } else if (DKChatImageIsMonochrome(origImg, dark)) {
+                wantImg = DKChatTintedMonochromeIcon(origImg, dark);
+            }
+        }
+        if (wantImg) {
+            if (curImg != wantImg) {
+                objc_setAssociatedObject(btn, &kDKChatSavedBtnImgKey, origImg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(btn, &kDKChatAppliedBtnImgKey, wantImg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                [btn setImage:wantImg forState:UIControlStateNormal];
+            }
+        } else if (prevImg) {
+            if (stillImg && origImg) [btn setImage:origImg forState:UIControlStateNormal];
+            objc_setAssociatedObject(btn, &kDKChatSavedBtnImgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(btn, &kDKChatAppliedBtnImgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    } else if ([root isKindOfClass:UIImageView.class]) {
+        UIImageView *iv = (UIImageView *)root;
+        CGSize sz = iv.bounds.size;
+        BOOL isAvatarOrLarge = (iv.layer.cornerRadius >= 10.0 || MAX(sz.width, sz.height) > 32.0);
+        BOOL managedByBtn = ([iv.superview isKindOfClass:UIButton.class]
+                             && [(UIButton *)iv.superview imageForState:UIControlStateNormal] != nil);
+        UIImage *curImg = iv.image;
+        UIImage *prevImg = objc_getAssociatedObject(iv, &kDKChatAppliedBtnImgKey);
+        BOOL stillImg = (prevImg && curImg == prevImg);
+        UIImage *origImg = stillImg ? objc_getAssociatedObject(iv, &kDKChatSavedBtnImgKey) : curImg;
+        UIImage *wantImg = nil;
+        if (active && !isAvatarOrLarge && !managedByBtn && origImg
+            && MAX(origImg.size.width, origImg.size.height) <= 34.0) {
+            if (origImg.renderingMode == UIImageRenderingModeAlwaysTemplate) {
+                UIColor *wantTint = DKChatMapCapsuleForegroundColor(iv.tintColor, iv.traitCollection, dark, NO);
+                if (wantTint) {
+                    if (!objc_getAssociatedObject(iv, &kDKChatSavedTintColorKey)) {
+                        objc_setAssociatedObject(iv, &kDKChatSavedTintColorKey, iv.tintColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    }
+                    objc_setAssociatedObject(iv, &kDKChatAppliedTintColorKey, wantTint, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    iv.tintColor = wantTint;
+                }
+            } else if (DKChatImageIsMonochrome(origImg, dark)) {
+                wantImg = DKChatTintedMonochromeIcon(origImg, dark);
+            }
+        }
+        if (wantImg) {
+            if (curImg != wantImg) {
+                objc_setAssociatedObject(iv, &kDKChatSavedBtnImgKey, origImg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(iv, &kDKChatAppliedBtnImgKey, wantImg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                iv.image = wantImg;
+            }
+        } else if (prevImg) {
+            if (stillImg && origImg) iv.image = origImg;
+            objc_setAssociatedObject(iv, &kDKChatSavedBtnImgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(iv, &kDKChatAppliedBtnImgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
+    }
+
+    SEL phGet = NSSelectorFromString(@"placeholderColor");
+    SEL phSet = NSSelectorFromString(@"setPlaceholderColor:");
+    if ([root respondsToSelector:phGet] && [root respondsToSelector:phSet]) {
+        id curPh = ((id (*)(id, SEL))objc_msgSend)(root, phGet);
+        UIColor *prevPh = objc_getAssociatedObject(root, &kDKChatAppliedFgColorKey);
+        BOOL stillPh = (prevPh && [curPh isKindOfClass:UIColor.class] && [curPh isEqual:prevPh]);
+        UIColor *origPh = stillPh ? objc_getAssociatedObject(root, &kDKChatSavedFgColorKey) : curPh;
+        UIColor *wantPh = (active && [origPh isKindOfClass:UIColor.class])
+            ? DKChatMapCapsuleForegroundColor(origPh, root.traitCollection, dark, YES) : nil;
+        if (wantPh) {
+            if (![curPh isEqual:wantPh]) {
+                objc_setAssociatedObject(root, &kDKChatSavedFgColorKey, origPh, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(root, &kDKChatAppliedFgColorKey, wantPh, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                ((void (*)(id, SEL, id))objc_msgSend)(root, phSet, wantPh);
+            }
+        } else if (prevPh) {
+            if (stillPh && origPh) ((void (*)(id, SEL, id))objc_msgSend)(root, phSet, origPh);
+            objc_setAssociatedObject(root, &kDKChatSavedFgColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(root, &kDKChatAppliedFgColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+
+    for (UIView *sub in root.subviews) {
+        DKChatSyncCapsuleForegroundTree(sub, active, dark, depth + 1);
+    }
+}
+
 UIUserInterfaceStyle DKChatPageStyle(UIViewController *host, UIViewController *input) {
     UIViewController *base = host ?: input.parentViewController;
-    UITraitCollection *traits = (input.viewIfLoaded.traitCollection
-                                 ?: base.viewIfLoaded.traitCollection
-                                 ?: DKChatInputScene(input ?: base).traitCollection);
-
-    // 1. 直接采样私聊宿主页面与消息列表不透明背景明度（经典模式白天私聊底色为深黑 #161823 / #000000）
-    NSMutableArray<UIView *> *bgCandidates = [NSMutableArray arrayWithCapacity:4];
-    if (base.isViewLoaded && base.view) [bgCandidates addObject:base.view];
-    SEL listVCSel = NSSelectorFromString(@"messageListVC");
-    if (base && [base respondsToSelector:listVCSel]) {
-        UIViewController *listVC = ((id (*)(id, SEL))objc_msgSend)(base, listVCSel);
-        if ([listVC isKindOfClass:UIViewController.class] && listVC.isViewLoaded && listVC.view) {
-            [bgCandidates addObject:listVC.view];
-            SEL tvSel = NSSelectorFromString(@"tableView");
-            if ([listVC respondsToSelector:tvSel]) {
-                UIView *tv = ((id (*)(id, SEL))objc_msgSend)(listVC, tvSel);
-                if ([tv isKindOfClass:UIView.class]) [bgCandidates addObject:tv];
-            }
-        }
-    }
-    for (UIView *v in bgCandidates) {
-        CGFloat lum = 0.0, a = 0.0;
-        if (DKChatExtractColorLuminance(v.backgroundColor, traits, &lum, &a) && a >= 0.78) {
-            if (lum < 0.30) return UIUserInterfaceStyleDark;
-            if (lum > 0.62) return UIUserInterfaceStyleLight;
-        }
-    }
-
-    // 2. 采样私聊顶栏昵称或输入框正文字色（经典模式白天文字为亮白，浅色模式为深黑）
-    if (base.isViewLoaded && base.view) {
-        for (UIView *sub in base.view.subviews) {
-            if (!DKChatInputIsKind(sub, @"AWENavigationBar")) continue;
-            UILabel *titleLbl = DKChatFindVisibleTitleLabel(sub, 0);
-            CGFloat lum = 0.0, a = 0.0;
-            if (titleLbl && DKChatExtractColorLuminance(titleLbl.textColor, traits, &lum, &a) && a >= 0.45) {
-                if (lum > 0.62) return UIUserInterfaceStyleDark;
-                if (lum < 0.35) return UIUserInterfaceStyleLight;
-            }
-            break;
-        }
-    }
-    if (input) {
-        id layout = DKChatInputLayoutForController(input);
-        UITextView *tv = DKChatInputObjectIvar(DKChatGrowingTextView(layout), "internalTextView");
-        CGFloat lum = 0.0, a = 0.0;
-        if ([tv isKindOfClass:UITextView.class] && DKChatExtractColorLuminance(tv.textColor, traits, &lum, &a) && a >= 0.45) {
-            if (lum > 0.62) return UIUserInterfaceStyleDark;
-            if (lum < 0.35) return UIUserInterfaceStyleLight;
-        }
-    }
-
-    // 3. 全局插件外观策略（跟随系统 / 跟随抖音统一选择）
     return DKPluginInterfaceStyle(input.viewIfLoaded ?: base.viewIfLoaded);
 }
 
 UIUserInterfaceStyle DKChatInputStyle(UIViewController *input) {
     return DKChatPageStyle(input.parentViewController, input);
+}
+
+void DKChatSyncPageAppearance(UIViewController *host, UIViewController *input) {
+    if (!NSThread.isMainThread) return;
+    UIViewController *base = host ?: input.parentViewController;
+    if (!base || !base.isViewLoaded) return;
+    UIView *hostView = base.view;
+    UIUserInterfaceStyle chatStyle = DKChatPageStyle(base, input);
+    BOOL dark = (chatStyle == UIUserInterfaceStyleDark);
+    BOOL followSystem = !DKAppearanceFollowsDouyin();
+    BOOL glassActive = input ? DKChatInputGlassWanted(input) : YES;
+
+    DKInsSyncNativeSystemThemeWithOptions(hostView, followSystem, NO);
+    if (input.isViewLoaded) {
+        DKInsSyncNativeSystemThemeWithOptions(input.view, followSystem, NO);
+    }
+
+    // 1. 聊天界面底色与自定义壁纸暗色压暗层（修复图五：暗色下聊天壁纸未压暗、背景偏亮刺眼）
+    UIColor *curBg = hostView.backgroundColor;
+    UIColor *prevBg = objc_getAssociatedObject(hostView, &kDKChatAppliedHostBgKey);
+    BOOL stillOursBg = (prevBg && curBg && [curBg isEqual:prevBg]);
+    id savedBgObj = stillOursBg ? objc_getAssociatedObject(hostView, &kDKChatSavedHostBgKey) : curBg;
+    UIColor *origBg = (savedBgObj == NSNull.null) ? nil : (UIColor *)savedBgObj;
+    UIColor *wantHostBg = nil;
+    if (followSystem && dark && [origBg isKindOfClass:UIColor.class]) {
+        CGFloat r = 0, g = 0, b = 0, a = 0;
+        if ([[origBg resolvedColorWithTraitCollection:hostView.traitCollection] getRed:&r green:&g blue:&b alpha:&a]
+            && a >= 0.70 && (0.2126 * r + 0.7152 * g + 0.0722 * b) > 0.55) {
+            wantHostBg = [UIColor colorWithRed:0.078 green:0.082 blue:0.102 alpha:1.0];
+        }
+    }
+    if (wantHostBg) {
+        if (!curBg || ![curBg isEqual:wantHostBg]) {
+            objc_setAssociatedObject(hostView, &kDKChatSavedHostBgKey, origBg ?: (id)NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(hostView, &kDKChatAppliedHostBgKey, wantHostBg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            hostView.backgroundColor = wantHostBg;
+        }
+    } else if (prevBg) {
+        if (stillOursBg) hostView.backgroundColor = origBg;
+        objc_setAssociatedObject(hostView, &kDKChatSavedHostBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(hostView, &kDKChatAppliedHostBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    UIView *listAnchor = nil;
+    SEL listVCSel = NSSelectorFromString(@"messageListVC");
+    if ([base respondsToSelector:listVCSel]) {
+        UIViewController *listVC = ((id (*)(id, SEL))objc_msgSend)(base, listVCSel);
+        if ([listVC isKindOfClass:UIViewController.class] && listVC.isViewLoaded && listVC.view.superview == hostView) {
+            listAnchor = listVC.view;
+        }
+    }
+    if (!listAnchor) {
+        for (UIView *sub in hostView.subviews) {
+            if ([sub isKindOfClass:UIScrollView.class]
+                || [NSStringFromClass(sub.class) containsString:@"MessageList"]
+                || [sub.nextResponder isKindOfClass:NSClassFromString(@"AWEIMMessageListViewController")]) {
+                listAnchor = sub;
+                break;
+            }
+        }
+    }
+
+    DKChatWallpaperDimView *dimView = objc_getAssociatedObject(hostView, &kDKChatWallpaperDimViewKey);
+    BOOL hasNativeWallpaper = NO;
+    BOOL hasNativeDarkDim = NO;
+    for (UIView *sub in hostView.subviews) {
+        if (sub == listAnchor) break;
+        if (sub == dimView || sub.hidden || sub.alpha <= 0.02) continue;
+        if ([sub isKindOfClass:UIImageView.class]
+            || [NSStringFromClass(sub.class) containsString:@"Background"]
+            || sub.subviews.count > 0) {
+            hasNativeWallpaper = YES;
+        }
+        if (sub.backgroundColor) {
+            CGFloat r = 0, g = 0, b = 0, a = 0;
+            if ([[sub.backgroundColor resolvedColorWithTraitCollection:sub.traitCollection] getRed:&r green:&g blue:&b alpha:&a]
+                && a >= 0.18 && a <= 0.85 && (0.2126 * r + 0.7152 * g + 0.0722 * b) < 0.12) {
+                hasNativeDarkDim = YES;
+            }
+        }
+    }
+
+    BOOL needDimOverlay = dark && listAnchor != nil && (hasNativeWallpaper || followSystem) && !hasNativeDarkDim;
+    if (needDimOverlay) {
+        if (!dimView) {
+            dimView = [[DKChatWallpaperDimView alloc] initWithFrame:hostView.bounds];
+            dimView.userInteractionEnabled = NO;
+            dimView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            dimView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.36];
+            objc_setAssociatedObject(hostView, &kDKChatWallpaperDimViewKey, dimView, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (!CGRectEqualToRect(dimView.frame, hostView.bounds)) dimView.frame = hostView.bounds;
+        if (dimView.superview != hostView) {
+            [hostView insertSubview:dimView belowSubview:listAnchor];
+        } else {
+            NSUInteger dimIdx = [hostView.subviews indexOfObjectIdenticalTo:dimView];
+            NSUInteger listIdx = [hostView.subviews indexOfObjectIdenticalTo:listAnchor];
+            if (dimIdx != NSNotFound && listIdx != NSNotFound && dimIdx > listIdx) {
+                [hostView insertSubview:dimView belowSubview:listAnchor];
+            }
+        }
+        if (dimView.hidden) dimView.hidden = NO;
+    } else if (dimView) {
+        dimView.hidden = YES;
+    }
+
+    // 2. 同步顶栏与输入栏液态玻璃胶囊内的前景文字与单色图标深浅极性
+    BOOL adaptCapsules = glassActive || followSystem;
+    for (UIView *sub in hostView.subviews) {
+        if (DKChatInputIsKind(sub, @"AWENavigationBar")) {
+            DKChatSyncCapsuleForegroundTree(sub, adaptCapsules, dark, 0);
+        }
+    }
+    if (input.isViewLoaded) {
+        DKChatSyncCapsuleForegroundTree(input.view, adaptCapsules, dark, 0);
+    }
 }
 
 #pragma mark - 写回原生视图
@@ -248,6 +574,7 @@ void DKChatInputSync(id layout) {
     DKChatApplyRow(layout);
     DKChatApplyTextInsets(layout);
     DKChatInputGlassApply(layout, DKPrefBool(DKKeyChatInputGlassClear), DKChatInputStyle(input));
+    DKChatSyncPageAppearance(input.parentViewController, input);
     gDKChatSyncing = NO;
 }
 
@@ -258,4 +585,6 @@ void DKChatInputRestore(id layout) {
     }
     if (!layout || gDKChatSyncing) return;
     DKChatInputGlassRestore(layout);
+    UIViewController *input = DKChatInputController(layout);
+    if (input) DKChatSyncPageAppearance(input.parentViewController, input);
 }

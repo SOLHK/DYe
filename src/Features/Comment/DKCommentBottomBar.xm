@@ -1428,15 +1428,24 @@ static void DKSyncFloatingEditEmoticonBarsForContainer(UIView *container, BOOL a
     }
 }
 
+static char kEditCardDismissTokenKey;
+
 static void DKRestoreFloatingEditCardAppearance(UIView *container) {
     if (!container) return;
     DKCommentFloatingEditCardView *cardView = objc_getAssociatedObject(container, &kEditCardViewKey);
-    if (cardView) {
+    BOOL animateCardMorphOut = (cardView != nil
+                                && cardView.superview == container
+                                && !cardView.hidden
+                                && cardView.alpha > 0.05
+                                && container.window != nil
+                                && [UIView inheritedAnimationDuration] > 0.01
+                                && !UIAccessibilityIsReduceMotionEnabled());
+    if (cardView && !animateCardMorphOut) {
         [cardView removeFromSuperview];
         objc_setAssociatedObject(container, &kEditCardViewKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     NSNumber *savedContainerClips = objc_getAssociatedObject(container, &kEditCardSavedClipsKey);
-    if (savedContainerClips) {
+    if (savedContainerClips && !animateCardMorphOut) {
         container.clipsToBounds = savedContainerClips.boolValue;
         objc_setAssociatedObject(container, &kEditCardSavedClipsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
@@ -1481,6 +1490,48 @@ static void DKRestoreFloatingEditCardAppearance(UIView *container) {
     }
     objc_setAssociatedObject(container, &kEditCardTrackedViewsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     DKSyncFloatingEditEmoticonBarsForContainer(container, NO);
+
+    if (animateCardMorphOut && cardView) {
+        // 修复图七：关闭输入框时禁止在第 0 帧瞬时拔除悬浮卡片造成白灰闪烁；
+        // 让悬浮卡片跟随 iOS 键盘退场曲线平滑收敛至常驻胶囊位置并柔顺渐隐。
+        UIView *field = DKFindFloatingInputField(container);
+        CGRect targetFrame = (field && field.superview)
+            ? [field convertRect:field.bounds toView:container]
+            : CGRectMake(kDKEditCardSideMargin, 6.0,
+                         MAX(120.0, CGRectGetWidth(container.bounds) - kDKEditCardSideMargin * 2.0), 38.0);
+        NSUInteger nextToken = [objc_getAssociatedObject(cardView, &kEditCardDismissTokenKey) unsignedIntegerValue] + 1;
+        objc_setAssociatedObject(cardView, &kEditCardDismissTokenKey, @(nextToken), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        __weak UIView *weakContainer = container;
+        __weak DKCommentFloatingEditCardView *weakCard = cardView;
+        [UIView animateWithDuration:0.22
+                              delay:0.0
+             usingSpringWithDamping:0.96
+              initialSpringVelocity:0.0
+                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                         animations:^{
+            weakCard.frame = targetFrame;
+            weakCard.alpha = 0.0;
+        } completion:^(__unused BOOL finished) {
+            DKCommentFloatingEditCardView *strongCard = weakCard;
+            UIView *strongContainer = weakContainer;
+            if (!strongCard) return;
+            NSUInteger curToken = [objc_getAssociatedObject(strongCard, &kEditCardDismissTokenKey) unsignedIntegerValue];
+            if (curToken != nextToken) return;
+            [strongCard removeFromSuperview];
+            strongCard.alpha = 1.0;
+            if (strongContainer) {
+                if (objc_getAssociatedObject(strongContainer, &kEditCardViewKey) == strongCard) {
+                    objc_setAssociatedObject(strongContainer, &kEditCardViewKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                NSNumber *clipsAfter = objc_getAssociatedObject(strongContainer, &kEditCardSavedClipsKey);
+                if (clipsAfter) {
+                    strongContainer.clipsToBounds = clipsAfter.boolValue;
+                    objc_setAssociatedObject(strongContainer, &kEditCardSavedClipsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+            }
+        }];
+    }
+
     if (gDetailEditContainer == container) {
         gDetailEditContainer = nil;
         // The editing card just restored its cached native field background.
@@ -1771,7 +1822,12 @@ static void DKApplyFloatingEditCardAppearance(UIView *container, BOOL activeCard
     if (!cardView) {
         cardView = [[DKCommentFloatingEditCardView alloc] initWithFrame:cardFrame];
         objc_setAssociatedObject(container, &kEditCardViewKey, cardView, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else {
+        NSUInteger cancelToken = [objc_getAssociatedObject(cardView, &kEditCardDismissTokenKey) unsignedIntegerValue] + 1;
+        objc_setAssociatedObject(cardView, &kEditCardDismissTokenKey, @(cancelToken), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    if (cardView.hidden) cardView.hidden = NO;
+    if (cardView.alpha < 0.999) cardView.alpha = 1.0;
     if (cardView.superview != container) {
         [container insertSubview:cardView atIndex:0];
     } else if (container.subviews.firstObject != cardView) {

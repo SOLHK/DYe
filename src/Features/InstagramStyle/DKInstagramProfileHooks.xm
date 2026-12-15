@@ -799,7 +799,153 @@ static char kDKInsProfCellSavedBgKey;
 static char kDKInsProfCellAppliedBgKey;
 static char kDKInsProfCellSavedTextKey;
 static char kDKInsProfCellAppliedTextKey;
+static char kDKInsProfSavedGradColorsKey;
+static char kDKInsProfAppliedGradColorsKey;
+static char kDKInsProfSavedGradAlphaKey;
+static char kDKInsProfNativeIconOrigImgKey;
+static char kDKInsProfNativeIconAppliedImgKey;
+static char kDKInsProfNativeIconAnalyzedKey;
+static char kDKInsProfNativeIconDarkCacheKey;
 static NSHashTable<UIScrollView *> *gDKInsProfileScrollViews = nil;
+
+static BOOL DKProfileSurfaceThemeActive(void) {
+    return DKInstagramProfileUIActive() || !DKAppearanceFollowsDouyin();
+}
+
+static UIColor *DKProfileEffectivePageBackground(BOOL dark) {
+    if (!dark) return UIColor.whiteColor;
+    return DKInstagramProfileUIActive() ? DKInsPageBackground(YES) : DKInsRGBColor(0x161616);
+}
+
+static UIColor *DKProfileEffectiveElevatedDarkFill(void) {
+    return DKInstagramProfileUIActive() ? DKInsDarkControlColor() : DKInsRGBColor(0x26262A);
+}
+
+static BOOL DKProfImageIsDarkMonochromeIcon(UIImage *image) {
+    if (!image || !image.CGImage) return NO;
+    NSNumber *cached = objc_getAssociatedObject(image, &kDKInsProfNativeIconAnalyzedKey);
+    if (cached) return cached.boolValue;
+
+    const size_t side = 16;
+    uint8_t rgba[16 * 16 * 4];
+    memset(rgba, 0, sizeof(rgba));
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(rgba, side, side, 8, side * 4, cs,
+                                             kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return NO;
+    CGContextDrawImage(ctx, CGRectMake(0, 0, side, side), image.CGImage);
+    CGContextRelease(ctx);
+
+    NSUInteger opaqueCount = 0;
+    NSUInteger darkNeutralCount = 0;
+    for (size_t i = 0; i < side * side; i++) {
+        uint8_t a = rgba[i * 4 + 3];
+        if (a < 28) continue;
+        opaqueCount++;
+        CGFloat af = (CGFloat)a / 255.0;
+        CGFloat r = MIN(1.0, ((CGFloat)rgba[i * 4 + 0] / 255.0) / af);
+        CGFloat g = MIN(1.0, ((CGFloat)rgba[i * 4 + 1] / 255.0) / af);
+        CGFloat b = MIN(1.0, ((CGFloat)rgba[i * 4 + 2] / 255.0) / af);
+        CGFloat mx = MAX(r, MAX(g, b));
+        CGFloat mn = MIN(r, MIN(g, b));
+        if (mx <= 0.40 && (mx - mn) <= 0.14) darkNeutralCount++;
+    }
+    BOOL isDarkMono = (opaqueCount >= 3 && ((double)darkNeutralCount / (double)opaqueCount) >= 0.80);
+    objc_setAssociatedObject(image, &kDKInsProfNativeIconAnalyzedKey, @(isDarkMono), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return isDarkMono;
+}
+
+static UIImage *DKProfWhiteMonochromeIcon(UIImage *orig) {
+    if (!orig) return nil;
+    UIImage *cached = objc_getAssociatedObject(orig, &kDKInsProfNativeIconDarkCacheKey);
+    if (cached) return cached;
+    CGSize sz = orig.size;
+    if (sz.width <= 0.5 || sz.height <= 0.5) return nil;
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+    fmt.scale = orig.scale > 0 ? orig.scale : UIScreen.mainScreen.scale;
+    fmt.opaque = NO;
+    UIImage *tmpl = [orig imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    UIImage *whiteImg = [[[UIGraphicsImageRenderer alloc] initWithSize:sz format:fmt]
+        imageWithActions:^(__unused UIGraphicsImageRendererContext *rendererContext) {
+            [[UIColor colorWithWhite:1.0 alpha:0.92] set];
+            [tmpl drawInRect:CGRectMake(0.0, 0.0, sz.width, sz.height)];
+        }];
+    whiteImg = [whiteImg imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    if (whiteImg) {
+        objc_setAssociatedObject(whiteImg, &kDKInsProfNativeIconAnalyzedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(orig, &kDKInsProfNativeIconDarkCacheKey, whiteImg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return whiteImg;
+}
+
+static void DKInsProfSyncGradientView(UIView *gradView, BOOL active, BOOL dark, BOOL hideInInsMode) {
+    if (!gradView) return;
+    CALayer *rawLayer = gradView.layer;
+    CAGradientLayer *gradLayer = [rawLayer isKindOfClass:CAGradientLayer.class] ? (CAGradientLayer *)rawLayer : nil;
+    SEL gradLayerSel = NSSelectorFromString(@"gradientLayer");
+    if (!gradLayer && [gradView respondsToSelector:gradLayerSel]) {
+        id gl = ((id (*)(id, SEL))objc_msgSend)(gradView, gradLayerSel);
+        if ([gl isKindOfClass:CAGradientLayer.class]) gradLayer = (CAGradientLayer *)gl;
+    }
+
+    NSNumber *savedAlpha = objc_getAssociatedObject(gradView, &kDKInsProfSavedGradAlphaKey);
+    if (active && hideInInsMode && DKInstagramProfileUIActive()) {
+        if (!savedAlpha) {
+            objc_setAssociatedObject(gradView, &kDKInsProfSavedGradAlphaKey, @(gradView.alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (gradView.alpha > 0.001) gradView.alpha = 0.0;
+    } else if (savedAlpha) {
+        gradView.alpha = savedAlpha.doubleValue;
+        objc_setAssociatedObject(gradView, &kDKInsProfSavedGradAlphaKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    if (!gradLayer) return;
+    NSArray *currentColors = gradLayer.colors;
+    NSArray *appliedColors = objc_getAssociatedObject(gradView, &kDKInsProfAppliedGradColorsKey);
+    BOOL stillOurs = (appliedColors && currentColors && [currentColors isEqualToArray:appliedColors]);
+    NSArray *origColors = stillOurs ? objc_getAssociatedObject(gradView, &kDKInsProfSavedGradColorsKey) : currentColors;
+
+    NSArray *targetColors = nil;
+    if (active && dark && [origColors isKindOfClass:NSArray.class] && origColors.count > 0) {
+        BOOL hasBrightNeutralStop = NO;
+        NSMutableArray *mapped = [NSMutableArray arrayWithCapacity:origColors.count];
+        UIColor *darkBg = DKProfileEffectivePageBackground(YES);
+        CGFloat dr = 0, dg = 0, db = 0, da = 1;
+        [darkBg getRed:&dr green:&dg blue:&db alpha:&da];
+        for (id item in origColors) {
+            if (!item || CFGetTypeID((__bridge CFTypeRef)item) != CGColorGetTypeID()) {
+                [mapped addObject:item];
+                continue;
+            }
+            UIColor *col = [UIColor colorWithCGColor:(__bridge CGColorRef)item];
+            CGFloat r = 0, g = 0, b = 0, a = 0;
+            if ([col getRed:&r green:&g blue:&b alpha:&a]) {
+                CGFloat mx = MAX(r, MAX(g, b)), mn = MIN(r, MIN(g, b));
+                if (mn >= 0.70 && (mx - mn) <= 0.12) {
+                    if (a >= 0.20) hasBrightNeutralStop = YES;
+                    UIColor *rep = [UIColor colorWithRed:dr green:dg blue:db alpha:a];
+                    [mapped addObject:(__bridge id)rep.CGColor];
+                    continue;
+                }
+            }
+            [mapped addObject:item];
+        }
+        if (hasBrightNeutralStop) targetColors = [mapped copy];
+    }
+
+    if (targetColors) {
+        if (!currentColors || ![currentColors isEqualToArray:targetColors]) {
+            objc_setAssociatedObject(gradView, &kDKInsProfSavedGradColorsKey, origColors, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(gradView, &kDKInsProfAppliedGradColorsKey, targetColors, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            gradLayer.colors = targetColors;
+        }
+    } else if (appliedColors) {
+        if (stillOurs && origColors) gradLayer.colors = origColors;
+        objc_setAssociatedObject(gradView, &kDKInsProfSavedGradColorsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(gradView, &kDKInsProfAppliedGradColorsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
 
 static void DKInsProfSyncRowSurfaceView(UIView *view, BOOL active, BOOL dark, BOOL selectedSurface) {
     if (!view) return;
@@ -809,10 +955,13 @@ static void DKInsProfSyncRowSurfaceView(UIView *view, BOOL active, BOOL dark, BO
     UIColor *native = stillApplied ? objc_getAssociatedObject(view, &kDKInsProfCellSavedBgKey) : current;
     if ([native isKindOfClass:NSNull.class]) native = nil;
 
+    BOOL insActive = DKInstagramProfileUIActive();
+    UIColor *pageBg = DKProfileEffectivePageBackground(dark);
+    UIColor *elevatedDark = DKProfileEffectiveElevatedDarkFill();
     UIColor *target = nil;
     if (active && [view isKindOfClass:UIScrollView.class]
         && (!native || [native isEqual:UIColor.clearColor])) {
-        target = DKInsPageBackground(dark);
+        target = pageBg;
     } else if (active && native) {
         CGFloat r = 0, g = 0, b = 0, a = 0;
         UIColor *resolved = [native resolvedColorWithTraitCollection:view.traitCollection];
@@ -820,16 +969,16 @@ static void DKInsProfSyncRowSurfaceView(UIView *view, BOOL active, BOOL dark, BO
             CGFloat lightest = MAX(r, MAX(g, b));
             CGFloat darkest = MIN(r, MIN(g, b));
             if (lightest - darkest <= 0.11) {
-                BOOL nativeDark = dark && DKInsUsesNativeDarkPalette();
+                BOOL nativeDark = dark && (!insActive || DKInsUsesNativeDarkPalette());
                 if (dark && darkest >= 0.70) {
-                    // 修复图二暗色模式下收藏->音乐等子列表行保留 #FFFFFF 白底导致白字隐形、颜色不统一。
-                    UIColor *fill = selectedSurface ? DKInsDarkControlColor() : DKInsPageBackground(YES);
+                    BOOL isPillOrCard = (!insActive && view.layer.cornerRadius >= 3.5 && CGRectGetHeight(view.bounds) <= 84.0);
+                    UIColor *fill = (selectedSurface || isPillOrCard) ? elevatedDark : pageBg;
                     target = (a >= 0.96) ? fill : [fill colorWithAlphaComponent:a];
                 } else if (dark && !nativeDark && lightest <= 0.22) {
-                    UIColor *fill = selectedSurface ? DKInsDarkControlColor() : DKInsPageBackground(YES);
+                    UIColor *fill = selectedSurface ? elevatedDark : pageBg;
                     target = (a >= 0.96) ? fill : [fill colorWithAlphaComponent:a];
                 } else if (!dark && lightest <= 0.22) {
-                    UIColor *fill = selectedSurface ? [UIColor colorWithWhite:0.93 alpha:1.0] : DKInsPageBackground(NO);
+                    UIColor *fill = selectedSurface ? [UIColor colorWithWhite:0.93 alpha:1.0] : pageBg;
                     target = (a >= 0.96) ? fill : [fill colorWithAlphaComponent:a];
                 }
             }
@@ -945,11 +1094,178 @@ static BOOL DKInsProfScrollIsOwned(UIScrollView *scroll) {
     return owned;
 }
 
+static void DKInsProfSyncNativeHeaderDarkSubtree(UIView *root, BOOL active, BOOL dark, int depth) {
+    if (!root || depth > 9) return;
+    NSString *cls = NSStringFromClass(root.class);
+    // 顶部横幅封面（Avatar / BannerBGCover）自带暗色图片遮罩与亮色文案，保持原生视觉不动。
+    if ([cls containsString:@"AWEProfileNormalBannerView"]
+        || [cls containsString:@"AWEProfileAvatarCollectionViewCell"]
+        || [cls containsString:@"AWEProfileHeaderNameAreaSectionCell"]
+        || [cls containsString:@"AWEProfileNavigationPlatform"]) {
+        return;
+    }
+
+    if ([cls containsString:@"AWEGradientView"]) {
+        DKInsProfSyncGradientView(root, active, dark, NO);
+    } else if ([cls containsString:@"AWEProfileHeaderTopCornerBGView"]) {
+        DKInsProfSyncRowSurfaceView(root, active, dark, NO);
+        UIView *colorful = [DKInsProfSafeVal(root, @"colorfulView") isKindOfClass:UIView.class]
+            ? (UIView *)DKInsProfSafeVal(root, @"colorfulView") : nil;
+        if (colorful) DKInsProfSyncRowSurfaceView(colorful, active, dark, NO);
+    } else if ([cls containsString:@"AWEProfileHeaderRemindBannerBGView"]) {
+        DKInsProfSyncRowSurfaceView(root, active, dark, NO);
+        UIView *cv = [DKInsProfSafeVal(root, @"colorView") isKindOfClass:UIView.class]
+            ? (UIView *)DKInsProfSafeVal(root, @"colorView") : nil;
+        if (cv) DKInsProfSyncRowSurfaceView(cv, active, dark, NO);
+    } else if ([cls containsString:@"ComposeView"]) {
+        DKInsSyncNativeSystemThemeWithOptions(root, active, NO);
+    }
+
+    // 分段指示横条（如原生「作品 ▼」下方 88x2 黑色指示条）在暗色下反色为亮白
+    if (root.subviews.count == 0 && CGRectGetHeight(root.bounds) >= 1.2 && CGRectGetHeight(root.bounds) <= 3.5
+        && CGRectGetWidth(root.bounds) >= 16.0 && CGRectGetWidth(root.bounds) <= 140.0) {
+        UIColor *cur = root.backgroundColor;
+        UIColor *prev = objc_getAssociatedObject(root, &kDKInsProfCellAppliedBgKey);
+        BOOL still = (prev && cur && [cur isEqual:prev]);
+        UIColor *orig = still ? objc_getAssociatedObject(root, &kDKInsProfCellSavedBgKey) : cur;
+        if ([orig isKindOfClass:NSNull.class]) orig = nil;
+        UIColor *want = nil;
+        if (active && dark && orig) {
+            CGFloat r = 0, g = 0, b = 0, a = 0;
+            if ([[orig resolvedColorWithTraitCollection:root.traitCollection] getRed:&r green:&g blue:&b alpha:&a] && a >= 0.5) {
+                CGFloat mx = MAX(r, MAX(g, b)), mn = MIN(r, MIN(g, b));
+                if (mx <= 0.30 && (mx - mn) <= 0.11) want = [UIColor colorWithWhite:1.0 alpha:a];
+            }
+        }
+        if (want) {
+            if (!cur || ![cur isEqual:want]) {
+                objc_setAssociatedObject(root, &kDKInsProfCellSavedBgKey, orig ?: [NSNull null], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(root, &kDKInsProfCellAppliedBgKey, want, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                root.backgroundColor = want;
+            }
+        } else if (prev) {
+            if (still) root.backgroundColor = orig;
+            objc_setAssociatedObject(root, &kDKInsProfCellSavedBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(root, &kDKInsProfCellAppliedBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    } else if (![root isKindOfClass:UIImageView.class] && ![root isKindOfClass:UILabel.class]) {
+        // 保留粉色「去发布」等彩色胶囊底色，仅将中性白色/浅灰底板与标签胶囊（编辑主页、广东·深圳、暖心兄弟卡片）转为暗色
+        DKInsProfSyncRowSurfaceView(root, active, dark, NO);
+    }
+
+    if ([root isKindOfClass:UIButton.class]) {
+        UIButton *btn = (UIButton *)root;
+        UIColor *curTitle = [btn titleColorForState:UIControlStateNormal];
+        UIColor *prevTitle = objc_getAssociatedObject(btn, &kDKInsProfCellAppliedTextKey);
+        BOOL stillTitle = (prevTitle && curTitle && [curTitle isEqual:prevTitle]);
+        UIColor *origTitle = stillTitle ? objc_getAssociatedObject(btn, &kDKInsProfCellSavedTextKey) : curTitle;
+        UIColor *wantTitle = nil;
+        if (active && dark && [origTitle isKindOfClass:UIColor.class]) {
+            CGFloat r = 0, g = 0, b = 0, a = 0;
+            if ([[origTitle resolvedColorWithTraitCollection:btn.traitCollection] getRed:&r green:&g blue:&b alpha:&a] && a >= 0.25) {
+                CGFloat mx = MAX(r, MAX(g, b)), mn = MIN(r, MIN(g, b));
+                if (mx <= 0.36 && (mx - mn) <= 0.12) {
+                    wantTitle = (a >= 0.72) ? [UIColor colorWithWhite:1.0 alpha:0.94]
+                                            : [UIColor colorWithWhite:1.0 alpha:0.65];
+                }
+            }
+        }
+        if (wantTitle) {
+            if (!curTitle || ![curTitle isEqual:wantTitle]) {
+                objc_setAssociatedObject(btn, &kDKInsProfCellSavedTextKey, origTitle, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(btn, &kDKInsProfCellAppliedTextKey, wantTitle, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                [btn setTitleColor:wantTitle forState:UIControlStateNormal];
+            }
+        } else if (prevTitle) {
+            if (stillTitle && [origTitle isKindOfClass:UIColor.class]) {
+                [btn setTitleColor:origTitle forState:UIControlStateNormal];
+            }
+            objc_setAssociatedObject(btn, &kDKInsProfCellSavedTextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(btn, &kDKInsProfCellAppliedTextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    } else if ([root isKindOfClass:UILabel.class]
+               || ([cls containsString:@"YYLabel"]
+                   && [root respondsToSelector:@selector(textColor)]
+                   && [root respondsToSelector:@selector(setTextColor:)])) {
+        // 跳过彩色底胶囊内的标签（如粉色「去发布」按钮内文字）
+        BOOL insideColoredChip = NO;
+        for (UIView *anc = root.superview; anc && anc != root.window; anc = anc.superview) {
+            if (anc.layer.cornerRadius >= 3.0 && anc.backgroundColor) {
+                CGFloat r = 0, g = 0, b = 0, a = 0;
+                if ([[anc.backgroundColor resolvedColorWithTraitCollection:anc.traitCollection] getRed:&r green:&g blue:&b alpha:&a]
+                    && a >= 0.10 && (MAX(r, MAX(g, b)) - MIN(r, MIN(g, b))) > 0.18) {
+                    insideColoredChip = YES;
+                    break;
+                }
+            }
+            if (CGRectGetWidth(anc.bounds) > 220.0) break;
+        }
+        if (!insideColoredChip) {
+            UIColor *current = ((UIColor *(*)(id, SEL))objc_msgSend)(root, @selector(textColor));
+            UIColor *previous = objc_getAssociatedObject(root, &kDKInsProfCellAppliedTextKey);
+            BOOL stillApplied = (previous && current && [current isEqual:previous]);
+            UIColor *native = stillApplied ? objc_getAssociatedObject(root, &kDKInsProfCellSavedTextKey) : current;
+            UIColor *target = nil;
+            if (active && dark && [native isKindOfClass:UIColor.class]) {
+                CGFloat r = 0, g = 0, b = 0, a = 0;
+                if ([[native resolvedColorWithTraitCollection:root.traitCollection] getRed:&r green:&g blue:&b alpha:&a] && a >= 0.22) {
+                    CGFloat mx = MAX(r, MAX(g, b)), mn = MIN(r, MIN(g, b));
+                    if (mx <= 0.42 && (mx - mn) <= 0.12) {
+                        target = (a >= 0.72 && mx <= 0.24)
+                            ? [UIColor colorWithWhite:1.0 alpha:0.94]
+                            : [UIColor colorWithWhite:1.0 alpha:0.62];
+                    }
+                }
+            }
+            if (target) {
+                if (!current || ![current isEqual:target]) {
+                    objc_setAssociatedObject(root, &kDKInsProfCellSavedTextKey, native, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    objc_setAssociatedObject(root, &kDKInsProfCellAppliedTextKey, target, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    ((void (*)(id, SEL, UIColor *))objc_msgSend)(root, @selector(setTextColor:), target);
+                }
+            } else if (previous) {
+                if (stillApplied && [native isKindOfClass:UIColor.class]) {
+                    ((void (*)(id, SEL, UIColor *))objc_msgSend)(root, @selector(setTextColor:), native);
+                }
+                objc_setAssociatedObject(root, &kDKInsProfCellSavedTextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(root, &kDKInsProfCellAppliedTextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+        }
+    } else if ([root isKindOfClass:UIImageView.class]) {
+        UIImageView *iv = (UIImageView *)root;
+        CGSize sz = iv.bounds.size;
+        BOOL isSmallIcon = (sz.width > 1.0 && sz.width <= 30.0 && sz.height > 1.0 && sz.height <= 30.0 && iv.layer.cornerRadius < 5.0);
+        UIImage *curImg = iv.image;
+        UIImage *prevImg = objc_getAssociatedObject(iv, &kDKInsProfNativeIconAppliedImgKey);
+        BOOL stillImg = (prevImg && curImg == prevImg);
+        UIImage *origImg = stillImg ? objc_getAssociatedObject(iv, &kDKInsProfNativeIconOrigImgKey) : curImg;
+        UIImage *wantImg = nil;
+        if (active && dark && isSmallIcon && origImg && DKProfImageIsDarkMonochromeIcon(origImg)) {
+            wantImg = DKProfWhiteMonochromeIcon(origImg);
+        }
+        if (wantImg) {
+            if (curImg != wantImg) {
+                objc_setAssociatedObject(iv, &kDKInsProfNativeIconOrigImgKey, origImg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(iv, &kDKInsProfNativeIconAppliedImgKey, wantImg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                iv.image = wantImg;
+            }
+        } else if (prevImg) {
+            if (stillImg && origImg) iv.image = origImg;
+            objc_setAssociatedObject(iv, &kDKInsProfNativeIconOrigImgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(iv, &kDKInsProfNativeIconAppliedImgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+
+    for (UIView *sub in root.subviews) {
+        DKInsProfSyncNativeHeaderDarkSubtree(sub, active, dark, depth + 1);
+    }
+}
+
 static void DKInsProfSyncOwnedScrollView(UIScrollView *scroll) {
     if (!NSThread.isMainThread || !scroll || DKInsIsNativeSystemThemeSyncing()) return;
     BOOL owned = DKInsProfScrollIsOwned(scroll);
     if (!owned && !objc_getAssociatedObject(scroll, &kDKInsProfCellAppliedBgKey)) return;
-    BOOL active = owned && DKInstagramProfileUIActive();
+    BOOL active = owned && DKProfileSurfaceThemeActive();
     BOOL dark = active && (DKInsPageInterfaceStyle(scroll) == UIUserInterfaceStyleDark);
     DKInsSyncNativeSystemThemeWithOptions(scroll, active, NO);
 
@@ -962,10 +1278,34 @@ static void DKInsProfSyncOwnedScrollView(UIScrollView *scroll) {
         }
     } else if ([scroll isKindOfClass:UICollectionView.class]) {
         UICollectionView *cv = (UICollectionView *)scroll;
+        NSString *cvCls = NSStringFromClass(cv.class);
+        if ([cvCls containsString:@"AWEProfileHeaderCollectionView"]
+            || [cvCls containsString:@"AWEProfileHeaderProvidedServiceCollectionView"]) {
+            if (!DKInstagramProfileUIActive()) {
+                DKInsProfSyncNativeHeaderDarkSubtree(cv, active, dark, 0);
+            }
+            return;
+        }
         DKInsProfSyncRowSurfaceView(cv, active, dark, NO);
         if (cv.backgroundView) DKInsProfSyncRowSurfaceView(cv.backgroundView, active, dark, NO);
         CGFloat cvW = CGRectGetWidth(cv.bounds);
+        for (UIView *sub in cv.subviews) {
+            NSString *subCls = NSStringFromClass(sub.class);
+            if ([subCls containsString:@"AWEGradientView"]) {
+                // 根治图三暗色下作品网格顶部 440x160 白色渐变层（AWEDCFeedListViewController._topGradientView）露白块问题！
+                DKInsProfSyncGradientView(sub, active, dark, YES);
+            } else if (!DKInstagramProfileUIActive() && [subCls containsString:@"AWEFeedRefreshFooter"]) {
+                DKInsProfSyncRowLabelsRecursive(sub, active, dark, 0);
+            }
+        }
         for (UICollectionViewCell *cell in cv.visibleCells) {
+            BOOL isWorkCard = [NSStringFromClass(cell.class) containsString:@"AWEUserWorkCollectionViewComponentCell"];
+            if (isWorkCard) {
+                if (!DKInstagramProfileUIActive()) {
+                    DKInsProfSyncNativeHeaderDarkSubtree(cell.contentView ?: cell, active, dark, 1);
+                }
+                continue;
+            }
             BOOL isFullRowListCell = (cvW > 80.0
                 && CGRectGetWidth(cell.bounds) >= cvW * 0.75
                 && CGRectGetHeight(cell.bounds) >= 44.0);
@@ -983,6 +1323,12 @@ static void DKInsProfSyncChildVCSubtree(UIViewController *vc, BOOL active, BOOL 
         UIView *v = vc.view;
         DKInsSyncNativeSystemThemeWithOptions(v, active, NO);
         DKInsProfSyncRowSurfaceView(v, active, dark, NO);
+        UIView *topGrad = [DKInsProfSafeVal(vc, @"topGradientView") isKindOfClass:UIView.class]
+            ? (UIView *)DKInsProfSafeVal(vc, @"topGradientView") : nil;
+        if (topGrad) DKInsProfSyncGradientView(topGrad, active, dark, YES);
+        UIView *wfGrad = [DKInsProfSafeVal(vc, @"waterFallGradientView") isKindOfClass:UIView.class]
+            ? (UIView *)DKInsProfSafeVal(vc, @"waterFallGradientView") : nil;
+        if (wfGrad) DKInsProfSyncGradientView(wfGrad, active, dark, YES);
         if ([v isKindOfClass:UIScrollView.class]) {
             objc_setAssociatedObject(v, &kDKInsProfScrollOwnedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             if (!gDKInsProfileScrollViews) gDKInsProfileScrollViews = [NSHashTable weakObjectsHashTable];
@@ -990,6 +1336,9 @@ static void DKInsProfSyncChildVCSubtree(UIViewController *vc, BOOL active, BOOL 
             DKInsProfSyncOwnedScrollView((UIScrollView *)v);
         }
         for (UIView *sub in v.subviews) {
+            if ([NSStringFromClass(sub.class) containsString:@"AWEGradientView"]) {
+                DKInsProfSyncGradientView(sub, active, dark, YES);
+            }
             if ([sub isKindOfClass:UIScrollView.class]) {
                 objc_setAssociatedObject(sub, &kDKInsProfScrollOwnedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 if (!gDKInsProfileScrollViews) gDKInsProfileScrollViews = [NSHashTable weakObjectsHashTable];
@@ -1024,22 +1373,28 @@ static void DKInsProfSyncChildVCSubtree(UIViewController *vc, BOOL active, BOOL 
 static void DKInsProfSyncPageBackground(UIViewController *controller, BOOL syncChildren) {
     UIView *root = controller.viewIfLoaded;
     if (!root) return;
-    BOOL active = DKInstagramProfileUIActive();
-    DKInsSyncNativeSystemTheme(root, active);
+    BOOL insActive = DKInstagramProfileUIActive();
+    BOOL themeActive = DKProfileSurfaceThemeActive();
+    DKInsSyncNativeSystemTheme(root, themeActive);
     BOOL dark = DKInsPageInterfaceStyle(root) == UIUserInterfaceStyleDark;
-    if (active) {
-        // The transparent works grid shares the same surface on either theme.
-        DKInsProfSaveAndSetBg(root, DKInsPageBackground(dark));
+    if (themeActive) {
+        DKInsProfSaveAndSetBg(root, DKProfileEffectivePageBackground(dark));
     } else {
         DKInsProfRestoreBg(root);
     }
+    if (!insActive) {
+        id hdrObj = DKInsProfSafeVal(controller, @"profileHeaderVC") ?: DKInsProfSafeVal(controller, @"headerViewController");
+        if ([hdrObj isKindOfClass:UIViewController.class] && ((UIViewController *)hdrObj).isViewLoaded) {
+            DKInsProfSyncNativeHeaderDarkSubtree(((UIViewController *)hdrObj).view, themeActive, dark, 0);
+        }
+    }
     if (!syncChildren) return;
     for (UIViewController *child in controller.childViewControllers) {
-        DKInsProfSyncChildVCSubtree(child, active, dark, 1);
+        DKInsProfSyncChildVCSubtree(child, themeActive, dark, 1);
     }
     id tabListVC = DKInsProfSafeVal(controller, @"tabListViewController");
     if ([tabListVC isKindOfClass:UIViewController.class]) {
-        DKInsProfSyncChildVCSubtree((UIViewController *)tabListVC, active, dark, 1);
+        DKInsProfSyncChildVCSubtree((UIViewController *)tabListVC, themeActive, dark, 1);
     }
 }
 
@@ -1391,7 +1746,15 @@ static void DKInsSyncProfileHeaderVC(AWEProfileHeaderContainerViewController *he
         }
         objc_setAssociatedObject(headerVC, &kDKInsProfHeaderRenderSigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         DKInsProfRestoreHiddenSiblings(root, nil);
-        DKInsProfRestoreBg(root);
+        BOOL nativeThemeActive = !DKAppearanceFollowsDouyin();
+        BOOL dark = DKInsPageInterfaceStyle(root) == UIUserInterfaceStyleDark;
+        DKInsSyncNativeSystemTheme(root, nativeThemeActive);
+        if (nativeThemeActive) {
+            DKInsProfSaveAndSetBg(root, DKProfileEffectivePageBackground(dark));
+        } else {
+            DKInsProfRestoreBg(root);
+        }
+        DKInsProfSyncNativeHeaderDarkSubtree(root, nativeThemeActive, dark, 0);
         DKInsProfRequestStatusBarUpdate(ownerVC);
         return;
     }
@@ -1771,6 +2134,9 @@ static void DKInsSyncProfileSegmentView(UIView *segView) {
             }
             if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
         }
+        BOOL nativeThemeActive = !DKAppearanceFollowsDouyin();
+        BOOL dark = DKInsPageInterfaceStyle(segView) == UIUserInterfaceStyleDark;
+        DKInsProfSyncNativeHeaderDarkSubtree(segView, nativeThemeActive, dark, 0);
         return;
     }
 
@@ -2183,12 +2549,12 @@ static void DKInsScheduleProfileThemeRefresh(void) {
     sDKInsProfThemePending = YES;
     dispatch_async(dispatch_get_main_queue(), ^{
         sDKInsProfThemePending = NO;
-        if (!DKInstagramProfileUIActive()) return;
+        if (!DKProfileSurfaceThemeActive()) return;
         [UIView performWithoutAnimation:^{
             [CATransaction begin];
             [CATransaction setDisableActions:YES];
             DKInstagramProfileRefresh();
-            DKInstagramDockRefresh();
+            if (DKInstagramStyleEnabled()) DKInstagramDockRefresh();
             [CATransaction commit];
         }];
     });
@@ -2286,7 +2652,7 @@ static void DKInsProfHandleHeaderUserUpdated(AWEProfileHeaderContainerViewContro
     %orig;
     if (!gDKInsProfileHeaders) gDKInsProfileHeaders = [NSHashTable weakObjectsHashTable];
     [gDKInsProfileHeaders addObject:self];
-    if (DKInstagramProfileUIActive()) {
+    if (DKProfileSurfaceThemeActive()) {
         DKInsSyncProfileHeaderVC(self);
     }
 }
@@ -2295,7 +2661,7 @@ static void DKInsProfHandleHeaderUserUpdated(AWEProfileHeaderContainerViewContro
     %orig;
     if (!gDKInsProfileHeaders) gDKInsProfileHeaders = [NSHashTable weakObjectsHashTable];
     [gDKInsProfileHeaders addObject:self];
-    if (DKInstagramProfileUIActive() || objc_getAssociatedObject(self, &kDKInsProfHeaderOverlayKey)) {
+    if (DKProfileSurfaceThemeActive() || objc_getAssociatedObject(self, &kDKInsProfHeaderOverlayKey)) {
         DKInsSyncProfileHeaderVC(self);
     }
 }
@@ -2305,7 +2671,7 @@ static void DKInsProfHandleHeaderUserUpdated(AWEProfileHeaderContainerViewContro
     // Douyin nests the header inside its works list, below the profile controller.
     if (!gDKInsProfileHeaders) gDKInsProfileHeaders = [NSHashTable weakObjectsHashTable];
     [gDKInsProfileHeaders addObject:self];
-    if (DKInstagramProfileUIActive() || objc_getAssociatedObject(self, &kDKInsProfHeaderOverlayKey)) {
+    if (DKProfileSurfaceThemeActive() || objc_getAssociatedObject(self, &kDKInsProfHeaderOverlayKey)) {
         DKInsSyncProfileHeaderVC(self);
     }
 }
@@ -2399,16 +2765,16 @@ static void DKInsProfHandleHeaderUserUpdated(AWEProfileHeaderContainerViewContro
 
 - (void)awe_themeReload {
     %orig;
-    if (!DKInsIsNativeSystemThemeSyncing() && self.viewIfLoaded.window && DKInstagramProfileUIActive()) {
+    if (!DKInsIsNativeSystemThemeSyncing() && self.viewIfLoaded.window && DKProfileSurfaceThemeActive()) {
         DKInsScheduleProfileThemeRefresh();
     }
 }
 
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
-    if (DKInstagramProfileUIActive()) {
-        if (!gDKInsProfileVCs) gDKInsProfileVCs = [NSHashTable weakObjectsHashTable];
-        [gDKInsProfileVCs addObject:self];
+    if (!gDKInsProfileVCs) gDKInsProfileVCs = [NSHashTable weakObjectsHashTable];
+    [gDKInsProfileVCs addObject:self];
+    if (DKProfileSurfaceThemeActive()) {
         DKInsProfSyncPageBackground(self, YES);
         DKInsProfRequestStatusBarUpdate(self);
     }
@@ -2418,6 +2784,8 @@ static void DKInsProfHandleHeaderUserUpdated(AWEProfileHeaderContainerViewContro
     %orig;
     if (DKInstagramProfileUIActive()) {
         DKInsProfSyncOwnerVC(self);
+    } else if (DKProfileSurfaceThemeActive()) {
+        DKInsProfSyncPageBackground(self, YES);
     }
 }
 
@@ -2428,7 +2796,12 @@ static void DKInsProfHandleHeaderUserUpdated(AWEProfileHeaderContainerViewContro
 }
 
 - (UIStatusBarStyle)preferredStatusBarStyle {
-    if (!DKInstagramProfileUIActive()) return %orig;
+    if (!DKInstagramProfileUIActive()) {
+        if (!DKAppearanceFollowsDouyin() && DKInsPageInterfaceStyle(self.viewIfLoaded) == UIUserInterfaceStyleDark) {
+            return UIStatusBarStyleLightContent;
+        }
+        return %orig;
+    }
     BOOL dark = DKInsPageInterfaceStyle(self.viewIfLoaded) == UIUserInterfaceStyleDark;
     return dark ? UIStatusBarStyleLightContent : UIStatusBarStyleDarkContent;
 }
@@ -2780,7 +3153,7 @@ static void DKInsProfSyncFirstEntry(UIViewController *detailVC) {
 
 - (void)awe_themeReload {
     %orig;
-    if (!DKInsIsNativeSystemThemeSyncing() && self.viewIfLoaded.window && DKInstagramProfileUIActive()) {
+    if (!DKInsIsNativeSystemThemeSyncing() && self.viewIfLoaded.window && DKProfileSurfaceThemeActive()) {
         DKInsScheduleProfileThemeRefresh();
     }
 }
@@ -2801,12 +3174,15 @@ static void DKInsProfSyncFirstEntry(UIViewController *detailVC) {
         objc_setAssociatedObject(self, &kDKSearchProfileEntryKey, @(fromSearch), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     %orig;
+    if (!gDKInsProfileVCs) gDKInsProfileVCs = [NSHashTable weakObjectsHashTable];
+    [gDKInsProfileVCs addObject:self];
     if (DKInstagramProfileUIActive()) {
-        if (!gDKInsProfileVCs) gDKInsProfileVCs = [NSHashTable weakObjectsHashTable];
-        [gDKInsProfileVCs addObject:self];
         DKInsProfSyncPageBackground(self, YES);
         DKInsSyncAuthorDetailBottomImmersion(self);
         DKProfileEnsureVisibleWorkCoversInView(self.viewIfLoaded);
+        DKInsProfRequestStatusBarUpdate(self);
+    } else if (DKProfileSurfaceThemeActive()) {
+        DKInsProfSyncPageBackground(self, YES);
         DKInsProfRequestStatusBarUpdate(self);
     }
 }
@@ -2821,6 +3197,8 @@ static void DKInsProfSyncFirstEntry(UIViewController *detailVC) {
             DKInsProfSyncFirstEntry(self);
             // The user data and its final header height can arrive after appearance.
         }
+    } else if (DKProfileSurfaceThemeActive()) {
+        DKInsProfSyncPageBackground(self, YES);
     }
 }
 
@@ -2842,7 +3220,12 @@ static void DKInsProfSyncFirstEntry(UIViewController *detailVC) {
 }
 
 - (UIStatusBarStyle)preferredStatusBarStyle {
-    if (!DKInstagramProfileUIActive()) return %orig;
+    if (!DKInstagramProfileUIActive()) {
+        if (!DKAppearanceFollowsDouyin() && DKInsPageInterfaceStyle(self.viewIfLoaded) == UIUserInterfaceStyleDark) {
+            return UIStatusBarStyleLightContent;
+        }
+        return %orig;
+    }
     BOOL dark = DKInsPageInterfaceStyle(self.viewIfLoaded) == UIUserInterfaceStyleDark;
     return dark ? UIStatusBarStyleLightContent : UIStatusBarStyleDarkContent;
 }
@@ -2860,14 +3243,14 @@ static void DKInsProfSyncFirstEntry(UIViewController *detailVC) {
 
 - (void)layoutSubviews {
     %orig;
-    if (DKInstagramProfileUIActive() || objc_getAssociatedObject(self, &kDKInsProfSegHairlineKey)) {
+    if (DKProfileSurfaceThemeActive() || objc_getAssociatedObject(self, &kDKInsProfSegHairlineKey)) {
         DKInsSyncProfileSegmentView(self);
     }
 }
 
 - (void)didMoveToWindow {
     %orig;
-    if (self.window && (DKInstagramProfileUIActive() || objc_getAssociatedObject(self, &kDKInsProfSegHairlineKey))) {
+    if (self.window && (DKProfileSurfaceThemeActive() || objc_getAssociatedObject(self, &kDKInsProfSegHairlineKey))) {
         DKInsSyncProfileSegmentView(self);
     }
 }
@@ -3003,12 +3386,19 @@ static void DKInsSyncProfileTabListTopView(UIView *topView) {
             DKInsProfRestoreHiddenSiblings(bannerContainer, nil);
             DKInsProfRestoreBg(bannerContainer);
         }
-        if (contentView) DKInsProfRestoreBg(contentView);
-        for (UIView *sub in topView.subviews) {
-            if ([NSStringFromClass(sub.class) containsString:@"AWERLSegmentView"]) continue;
-            DKInsProfRestoreBg(sub);
+        BOOL nativeThemeActive = (owner != nil) && !DKAppearanceFollowsDouyin();
+        if (nativeThemeActive) {
+            UIColor *nativeBg = DKProfileEffectivePageBackground(dark);
+            DKInsProfSaveAndSetBg(topView, nativeBg);
+            if (contentView) DKInsProfSaveAndSetBg(contentView, nativeBg);
+        } else {
+            if (contentView) DKInsProfRestoreBg(contentView);
+            for (UIView *sub in topView.subviews) {
+                if ([NSStringFromClass(sub.class) containsString:@"AWERLSegmentView"]) continue;
+                DKInsProfRestoreBg(sub);
+            }
+            DKInsProfRestoreBg(topView);
         }
-        DKInsProfRestoreBg(topView);
         return;
     }
 
@@ -3034,9 +3424,10 @@ static void DKInsSyncProfileTabListContainers(UIViewController *tabListVC) {
     if (!tabListVC || !tabListVC.isViewLoaded) return;
     UIViewController *owner = DKInsProfOwningVCForView(tabListVC.view);
     if (!owner) return;
-    BOOL active = DKInstagramProfileUIActive();
+    BOOL insActive = DKInstagramProfileUIActive();
+    BOOL themeActive = DKProfileSurfaceThemeActive();
     BOOL dark = DKInsPageInterfaceStyle(tabListVC.view) == UIUserInterfaceStyleDark;
-    UIColor *bg = DKInsPageBackground(dark);
+    UIColor *bg = DKProfileEffectivePageBackground(dark);
     for (NSString *key in @[ @"topView", @"tabListTopView", @"topContainerView", @"topBackgroundView", @"segmentPlaceholderView" ]) {
         UIView *v = DKInsProfSafeVal(tabListVC, key);
         if (![v isKindOfClass:UIView.class]) continue;
@@ -3044,10 +3435,12 @@ static void DKInsSyncProfileTabListContainers(UIViewController *tabListVC) {
             DKInsSyncProfileTabListTopView(v);
             continue;
         }
-        if (active) {
+        if (themeActive) {
             DKInsProfSaveAndSetBg(v, bg);
-            if ([key isEqualToString:@"segmentPlaceholderView"]) {
+            if (insActive && [key isEqualToString:@"segmentPlaceholderView"]) {
                 DKInsProfHideNativeSiblings(v, nil);
+            } else if ([key isEqualToString:@"segmentPlaceholderView"]) {
+                DKInsProfRestoreHiddenSiblings(v, nil);
             }
         } else {
             if ([key isEqualToString:@"segmentPlaceholderView"]) {
@@ -3058,9 +3451,9 @@ static void DKInsSyncProfileTabListContainers(UIViewController *tabListVC) {
     }
     UIView *foundTop = DKInsProfFindSubviewByClassNameMaxDepth(tabListVC.view, @"AWERLTabListTopView", 4);
     if (foundTop) DKInsSyncProfileTabListTopView(foundTop);
-    DKInsProfSyncChildVCSubtree(tabListVC, active, dark, 1);
+    DKInsProfSyncChildVCSubtree(tabListVC, themeActive, dark, 1);
     DKInsSyncAuthorDetailBottomImmersion(owner);
-    if (active) DKProfileEnsureVisibleWorkCoversInView(tabListVC.view);
+    if (insActive) DKProfileEnsureVisibleWorkCoversInView(tabListVC.view);
 }
 
 %group DKInsProfileTabListHooks
@@ -3089,32 +3482,102 @@ static void DKInsSyncProfileTabListContainers(UIViewController *tabListVC) {
 
 - (void)pageViewController:(id)pageVC didAddViewController:(UIViewController *)childVC atIndex:(long long)idx {
     %orig;
-    if (!DKInstagramProfileUIActive() || !self.isViewLoaded) return;
+    if (!DKProfileSurfaceThemeActive() || !self.isViewLoaded) return;
     UIViewController *owner = DKInsProfOwningVCForView(self.view);
     if (!owner) return;
     BOOL dark = DKInsPageInterfaceStyle(self.view) == UIUserInterfaceStyleDark;
     DKInsProfSyncChildVCSubtree(childVC, YES, dark, 1);
     DKInsSyncAuthorDetailBottomImmersion(owner);
-    if (childVC.isViewLoaded) DKProfileEnsureVisibleWorkCoversInView(childVC.view);
+    if (DKInstagramProfileUIActive() && childVC.isViewLoaded) DKProfileEnsureVisibleWorkCoversInView(childVC.view);
 }
 
 - (void)pageViewController:(id)pageVC didSelectIndex:(long long)idx hasRedDotWhenSwitched:(BOOL)redDot actionType:(unsigned long long)actionType {
     %orig;
-    if (!DKInstagramProfileUIActive() || !self.isViewLoaded || !DKInsProfOwningVCForView(self.view)) return;
+    if (!DKProfileSurfaceThemeActive() || !self.isViewLoaded || !DKInsProfOwningVCForView(self.view)) return;
     DKInsSyncProfileTabListContainers(self);
 }
 
 - (void)replaceViewController:(UIViewController *)childVC atIndex:(long long)idx {
     %orig;
-    if (!DKInstagramProfileUIActive() || !self.isViewLoaded) return;
+    if (!DKProfileSurfaceThemeActive() || !self.isViewLoaded) return;
     UIViewController *owner = DKInsProfOwningVCForView(self.view);
     if (!owner) return;
     BOOL dark = DKInsPageInterfaceStyle(self.view) == UIUserInterfaceStyleDark;
     DKInsProfSyncChildVCSubtree(childVC, YES, dark, 1);
     DKInsSyncAuthorDetailBottomImmersion(owner);
-    if (childVC.isViewLoaded) DKProfileEnsureVisibleWorkCoversInView(childVC.view);
+    if (DKInstagramProfileUIActive() && childVC.isViewLoaded) DKProfileEnsureVisibleWorkCoversInView(childVC.view);
 }
 
+%end
+%end
+
+@interface DKProfDCFeedHookTarget : UIViewController
+@property (nonatomic, readonly) UICollectionView *collectionView;
+@property (nonatomic, strong) UIView *topGradientView;
+- (id)collectionViewBackgroundColor;
+- (id)currentTopGradientViewColor;
+- (id)currentContainerViewBackgroundColor;
+@end
+
+%group DKInsProfileDCFeedColorHooks
+%hook DKProfDCFeedHookTarget
+- (id)collectionViewBackgroundColor {
+    if (DKProfileSurfaceThemeActive() && DKInsProfOwningVCForView(self.viewIfLoaded)) {
+        return DKProfileEffectivePageBackground(DKInsPageInterfaceStyle(self.viewIfLoaded) == UIUserInterfaceStyleDark);
+    }
+    return %orig;
+}
+- (id)currentTopGradientViewColor {
+    if (DKProfileSurfaceThemeActive() && DKInsProfOwningVCForView(self.viewIfLoaded)) {
+        if (DKInstagramProfileUIActive()) return UIColor.clearColor;
+        return DKProfileEffectivePageBackground(DKInsPageInterfaceStyle(self.viewIfLoaded) == UIUserInterfaceStyleDark);
+    }
+    return %orig;
+}
+- (id)currentContainerViewBackgroundColor {
+    if (DKProfileSurfaceThemeActive() && DKInsProfOwningVCForView(self.viewIfLoaded)) {
+        return DKProfileEffectivePageBackground(DKInsPageInterfaceStyle(self.viewIfLoaded) == UIUserInterfaceStyleDark);
+    }
+    return %orig;
+}
+- (void)viewDidLayoutSubviews {
+    %orig;
+    if (!self.isViewLoaded || !DKInsProfOwningVCForView(self.view)) return;
+    BOOL active = DKProfileSurfaceThemeActive();
+    BOOL dark = active && (DKInsPageInterfaceStyle(self.view) == UIUserInterfaceStyleDark);
+    UIView *grad = [DKInsProfSafeVal(self, @"topGradientView") isKindOfClass:UIView.class]
+        ? (UIView *)DKInsProfSafeVal(self, @"topGradientView") : nil;
+    if (grad) DKInsProfSyncGradientView(grad, active, dark, YES);
+}
+%end
+%end
+
+@interface DKProfPostWorkHookTarget : UIViewController
+@property (nonatomic, strong) UIView *waterFallGradientView;
+- (void)updateBackgroundColor;
+@end
+
+%group DKInsProfilePostWorkBgHooks
+%hook DKProfPostWorkHookTarget
+- (void)updateBackgroundColor {
+    %orig;
+    if (!self.isViewLoaded || !DKInsProfOwningVCForView(self.view)) return;
+    BOOL active = DKProfileSurfaceThemeActive();
+    BOOL dark = active && (DKInsPageInterfaceStyle(self.view) == UIUserInterfaceStyleDark);
+    DKInsProfSyncRowSurfaceView(self.view, active, dark, NO);
+    UIView *wfGrad = [DKInsProfSafeVal(self, @"waterFallGradientView") isKindOfClass:UIView.class]
+        ? (UIView *)DKInsProfSafeVal(self, @"waterFallGradientView") : nil;
+    if (wfGrad) DKInsProfSyncGradientView(wfGrad, active, dark, YES);
+}
+- (void)viewDidLayoutSubviews {
+    %orig;
+    if (!self.isViewLoaded || !DKInsProfOwningVCForView(self.view)) return;
+    BOOL active = DKProfileSurfaceThemeActive();
+    BOOL dark = active && (DKInsPageInterfaceStyle(self.view) == UIUserInterfaceStyleDark);
+    UIView *wfGrad = [DKInsProfSafeVal(self, @"waterFallGradientView") isKindOfClass:UIView.class]
+        ? (UIView *)DKInsProfSafeVal(self, @"waterFallGradientView") : nil;
+    if (wfGrad) DKInsProfSyncGradientView(wfGrad, active, dark, YES);
+}
 %end
 %end
 
@@ -3131,7 +3594,7 @@ static void DKInsSyncProfileTabListContainers(UIViewController *tabListVC) {
 - (void)layoutSubviews {
     %orig;
     NSNumber *owned = objc_getAssociatedObject(self, &kDKInsProfScrollOwnedKey);
-    if (!owned && self.window && DKInstagramProfileUIActive() && DKInsProfScrollIsOwned(self)) {
+    if (!owned && self.window && DKProfileSurfaceThemeActive() && DKInsProfScrollIsOwned(self)) {
         DKInsProfSyncOwnedScrollView(self);
     }
 }
@@ -3152,8 +3615,8 @@ static void DKInsSyncProfileTabListContainers(UIViewController *tabListVC) {
 - (void)layoutSubviews {
     %orig;
     NSNumber *owned = objc_getAssociatedObject(self, &kDKInsProfScrollOwnedKey);
-    BOOL isOwned = owned ? owned.boolValue : (self.window && DKInstagramProfileUIActive() && DKInsProfScrollIsOwned(self));
-    if (!owned && isOwned) {
+    BOOL isOwned = owned ? owned.boolValue : (self.window && DKProfileSurfaceThemeActive() && DKInsProfScrollIsOwned(self));
+    if (isOwned && DKProfileSurfaceThemeActive()) {
         DKInsProfSyncOwnedScrollView(self);
     }
     if (isOwned && !gDKInsImmersionSyncing && !self.isPagingEnabled && self.window
@@ -3443,6 +3906,17 @@ static AWEProfileHeaderContainerViewController *DKInsProfEnclosingHeaderContaine
     Class detailV2Cls = NSClassFromString(@"AWEUserDetailViewControllerV2");
     if (detailV2Cls && [detailV2Cls instancesRespondToSelector:NSSelectorFromString(@"p_refreshWithUser:shouldRefreshTab:")]) {
         %init(DKInsProfileDetailRefreshUserHooks);
+    }
+    Class dcFeedCls = NSClassFromString(@"AWEDCFeedListViewController");
+    if (dcFeedCls
+        && [dcFeedCls instancesRespondToSelector:NSSelectorFromString(@"collectionViewBackgroundColor")]
+        && [dcFeedCls instancesRespondToSelector:NSSelectorFromString(@"currentTopGradientViewColor")]
+        && [dcFeedCls instancesRespondToSelector:NSSelectorFromString(@"currentContainerViewBackgroundColor")]) {
+        %init(DKInsProfileDCFeedColorHooks, DKProfDCFeedHookTarget = dcFeedCls);
+    }
+    Class postWorkCls = NSClassFromString(@"AWEPostWorkViewControllerV2");
+    if (postWorkCls && [postWorkCls instancesRespondToSelector:NSSelectorFromString(@"updateBackgroundColor")]) {
+        %init(DKInsProfilePostWorkBgHooks, DKProfPostWorkHookTarget = postWorkCls);
     }
     [NSNotificationCenter.defaultCenter addObserverForName:DKInstagramSelfNoteDidChangeNotification
                                                     object:nil

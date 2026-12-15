@@ -477,6 +477,7 @@ void DKChatTopBarSync(UIView *view) {
         if (layout.onlineDot != previousDot) DKChatTopAvatarNotchSync(layout.onlineDot);
         DKChatTopApplyExtra(host, MAX(0.0, bottom - CGRectGetHeight(bar.bounds)));
         DKChatTopBlurSync(bar, DKChatTopTable(host), bottom, chatStyle, DKPrefBool(DKKeyChatTopBlur));
+        DKChatSyncPageAppearance(host, input);
     }
 }
 
@@ -617,9 +618,11 @@ void DKChatTopBarRefresh(void) {
 }
 
 static void DKChatTopPageSync(UIViewController *host) {
+    UIViewController *input = DKChatInputController(host);
     for (AWEIMMessageListNaviBarComponent *component in gDKChatNaviComponents.allObjects) {
         if (component.context.hostViewController == host) DKChatTopBarSync(component.naviBar);
     }
+    DKChatSyncPageAppearance(host, input);
 }
 
 // 通用导航也被设置页复用，以普通聊天宿主和独立 store 限定处理范围。
@@ -703,7 +706,10 @@ static void DKChatTopPageSync(UIViewController *host) {
 %hook AWEIMMessageBaseViewController
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
-    [UIView performWithoutAnimation:^{ DKChatTopBarRefresh(); DKChatTopPageSync(self); }];
+    [UIView performWithoutAnimation:^{
+        DKChatTopCleanRefresh();
+        DKChatTopPageSync(self);
+    }];
 }
 - (void)viewDidLayoutSubviews { %orig; DKChatTopPageSync(self); }
 - (void)awe_themeReload {
@@ -711,6 +717,13 @@ static void DKChatTopPageSync(UIViewController *host) {
     DKChatTopPageSync(self);
     UIViewController *input = DKChatInputController(self);
     if (input) DKChatInputSync(DKChatInputLayoutForController(input));
+}
+- (UIStatusBarStyle)preferredStatusBarStyle {
+    if (!DKAppearanceFollowsDouyin()) {
+        UIUserInterfaceStyle style = DKChatPageStyle(self, DKChatInputController(self));
+        return (style == UIUserInterfaceStyleDark) ? UIStatusBarStyleLightContent : UIStatusBarStyleDarkContent;
+    }
+    return %orig;
 }
 %end
 %end

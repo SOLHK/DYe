@@ -1710,6 +1710,11 @@ static UIUserInterfaceStyle DKGlassResolvedTargetInkStyle(UITabBarController *co
     if (gInkStyle != UIUserInterfaceStyleUnspecified && DKGlassIsSameTabNestedPushOrPop(controller)) {
         return gInkStyle;
     }
+    // 「跟随系统」且系统为暗色时，全部页面（含原生个人主页与原生消息页）统一为暗色外观，
+    // 不再读取抖音隐藏浅色按钮的黑色标题导致底栏胶囊图标变黑发灰。
+    if (pluginStyle == UIUserInterfaceStyleDark && !DKAppearanceFollowsDouyin()) {
+        return UIUserInterfaceStyleDark;
+    }
     return DKGlassInkStyleFor(buttons, (NSInteger)controller.selectedIndex, pluginStyle);
 }
 

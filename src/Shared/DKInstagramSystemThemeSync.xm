@@ -158,6 +158,7 @@ void DKInsSyncNativeSystemTheme(UIView *view, BOOL active) {
 }
 
 static NSHashTable<UIWindowScene *> *sDKGlobalObservedScenes = nil;
+static BOOL sDKPostingSynthesizedThemeNote = NO;
 
 static void DKObserveGlobalAppearanceScene(UIWindowScene *scene) {
     if (!scene) return;
@@ -176,6 +177,16 @@ static void DKRefreshAllPluginSurfacesForAppearanceChange(void) {
     [UIView performWithoutAnimation:^{
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
+        if (!sDKPostingSynthesizedThemeNote) {
+            sDKPostingSynthesizedThemeNote = YES;
+            @try {
+                [NSNotificationCenter.defaultCenter postNotificationName:@"AWEUIThemeChangeNotification"
+                                                                  object:nil];
+            } @catch (__unused NSException *e) {
+            } @finally {
+                sDKPostingSynthesizedThemeNote = NO;
+            }
+        }
         DKTopBarGlassRefresh();
         DKGlassTabBarRefresh();
         DKCommentGlassRefreshActiveController();
@@ -186,10 +197,10 @@ static void DKRefreshAllPluginSurfacesForAppearanceChange(void) {
         DKListenControlGlassRefresh();
         DKListenPlayerGlassRefresh();
         DKListenFilterListGlassRefresh();
+        DKInstagramMessagesRefreshAppearance();
+        DKInstagramProfileRefresh();
         if (DKInstagramStyleEnabled()) {
             DKInstagramHomeFeedRefreshAppearance();
-            DKInstagramMessagesRefreshAppearance();
-            DKInstagramProfileRefresh();
             DKInstagramPlayerControlsRefresh();
             DKInstagramDockRefresh();
             DKInstagramAuthorOverlayRefresh();
@@ -197,6 +208,33 @@ static void DKRefreshAllPluginSurfacesForAppearanceChange(void) {
         [CATransaction commit];
     }];
 }
+
+@interface DKThemeManagerHookTarget : NSObject
+- (BOOL)isLightTheme;
++ (BOOL)isLightTheme;
+@end
+
+%group DKThemeManagerInstanceFollowHooks
+%hook DKThemeManagerHookTarget
+- (BOOL)isLightTheme {
+    if (!DKBypassDouyinThemeOverride() && !DKAppearanceFollowsDouyin()) {
+        return DKSystemInterfaceStyle(nil) == UIUserInterfaceStyleLight;
+    }
+    return %orig;
+}
+%end
+%end
+
+%group DKThemeManagerClassFollowHooks
+%hook DKThemeManagerHookTarget
++ (BOOL)isLightTheme {
+    if (!DKBypassDouyinThemeOverride() && !DKAppearanceFollowsDouyin()) {
+        return DKSystemInterfaceStyle(nil) == UIUserInterfaceStyleLight;
+    }
+    return %orig;
+}
+%end
+%end
 
 %group DKGlobalAppearanceSyncHooks
 
@@ -258,8 +296,18 @@ static void DKRefreshAllPluginSurfacesForAppearanceChange(void) {
                                                         object:nil
                                                          queue:NSOperationQueue.mainQueue
                                                     usingBlock:^(__unused NSNotification *note) {
+            if (sDKPostingSynthesizedThemeNote) return;
             DKNotifyPluginAppearanceDidChange();
         }];
+    }
+    Class themeMgrCls = NSClassFromString(@"AWEUIThemeManager");
+    if (themeMgrCls) {
+        if ([themeMgrCls instancesRespondToSelector:@selector(isLightTheme)]) {
+            %init(DKThemeManagerInstanceFollowHooks, DKThemeManagerHookTarget = themeMgrCls);
+        }
+        if ([themeMgrCls respondsToSelector:@selector(isLightTheme)]) {
+            %init(DKThemeManagerClassFollowHooks, DKThemeManagerHookTarget = themeMgrCls);
+        }
     }
     %init(DKGlobalAppearanceSyncHooks);
 }

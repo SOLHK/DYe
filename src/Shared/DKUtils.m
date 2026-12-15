@@ -69,7 +69,22 @@ UIUserInterfaceStyle DKSystemInterfaceStyle(UIView *refView) {
     return style == UIUserInterfaceStyleDark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
 }
 
+static __thread int sDKBypassDouyinThemeDepth = 0;
+
+BOOL DKBypassDouyinThemeOverride(void) {
+    return sDKBypassDouyinThemeDepth > 0;
+}
+
+void DKSetBypassDouyinThemeOverride(BOOL bypass) {
+    if (bypass) {
+        sDKBypassDouyinThemeDepth++;
+    } else if (sDKBypassDouyinThemeDepth > 0) {
+        sDKBypassDouyinThemeDepth--;
+    }
+}
+
 UIUserInterfaceStyle DKDouyinInterfaceStyle(UIView *refView) {
+    DKSetBypassDouyinThemeOverride(YES);
     @try {
         Class cls = NSClassFromString(@"AWEUIThemeManager");
         if (cls) {
@@ -87,7 +102,10 @@ UIUserInterfaceStyle DKDouyinInterfaceStyle(UIView *refView) {
                 return isLight ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
             }
         }
-    } @catch (__unused NSException *e) {}
+    } @catch (__unused NSException *e) {
+    } @finally {
+        DKSetBypassDouyinThemeOverride(NO);
+    }
     return DKSystemInterfaceStyle(refView);
 }
 

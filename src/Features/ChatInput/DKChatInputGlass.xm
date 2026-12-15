@@ -110,7 +110,17 @@ static void DKChatApplyRowGlass(DKChatGlassStore *store, id layout) API_AVAILABL
     DKChatInputRowButtons(layout, &left, &right);
     for (UIView *button in [left arrayByAddingObjectsFromArray:right]) {
         UIColor *native = [store clearBackingOfView:button];
-        UIColor *tint = native && CGColorGetAlpha(native.CGColor) > 0.01 ? native : nil;
+        UIColor *tint = nil;
+        if (native) {
+            CGFloat r = 0, g = 0, b = 0, a = 0;
+            UIColor *resolved = [native resolvedColorWithTraitCollection:button.traitCollection];
+            if ([resolved getRed:&r green:&g blue:&b alpha:&a] && a > 0.15) {
+                // 仅保留高饱和度强调色按钮（如红/蓝色发送键）的着色；中性白/灰背景圆钮律用纯净深浅色液态玻璃（修复图五圆钮发白）
+                if ((MAX(r, MAX(g, b)) - MIN(r, MIN(g, b))) > 0.18) {
+                    tint = native;
+                }
+            }
+        }
         CGFloat radius = MIN(CGRectGetWidth(button.bounds), CGRectGetHeight(button.bounds)) * 0.5;
         [store placeGlassFor:button in:button frame:button.bounds shape:DKChatGlassShapeRounded radius:radius
                  interactive:YES tint:tint];

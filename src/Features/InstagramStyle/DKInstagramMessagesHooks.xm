@@ -20,9 +20,21 @@
 #import "DKUtils.h"
 #import "DouyinHeaders.h"
 
+#import <CoreText/CoreText.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
+
+static BOOL DKMessagesThemeActive(void) {
+    return DKInstagramMessagesUIActive() || !DKAppearanceFollowsDouyin();
+}
+
+static UIColor *DKMessagesEffectivePageBackground(BOOL dark) {
+    if (!dark) return UIColor.whiteColor;
+    return DKInstagramMessagesUIActive() ? DKInsPageBackground(YES) : DKInsRGBColor(0x161616);
+}
+
+static void DKInsMsgSyncSubtreeContentColors(UIView *root, BOOL active, BOOL dark, int depth);
 
 @interface AWEIMChatListViewController : UIViewController
 @property (nonatomic, strong) UITableView *tableView;
@@ -786,16 +798,29 @@ static void DKInsSyncMessagesNavBar(AWENavigationBar *bar) {
             objc_setAssociatedObject(bar, &kDKInsMsgSavedClipsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         id savedBg = objc_getAssociatedObject(bar, &kDKInsMsgSavedBgKey);
-        if (savedBg) {
-            bar.backgroundColor = [savedBg isKindOfClass:UIColor.class] ? (UIColor *)savedBg : nil;
-            objc_setAssociatedObject(bar, &kDKInsMsgSavedBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
         for (UIView *sub in bar.subviews) {
             NSNumber *saved = objc_getAssociatedObject(sub, &kDKInsMsgSavedHiddenKey);
             if (saved) {
                 sub.alpha = saved.doubleValue;
                 objc_setAssociatedObject(sub, &kDKInsMsgSavedHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
+        }
+        BOOL nativeThemeActive = !DKAppearanceFollowsDouyin();
+        BOOL dark = DKInsPageInterfaceStyle(bar) == UIUserInterfaceStyleDark;
+        DKInsSyncNativeSystemThemeWithOptions(bar, nativeThemeActive, NO);
+        if (nativeThemeActive) {
+            if (!savedBg) {
+                objc_setAssociatedObject(bar, &kDKInsMsgSavedBgKey,
+                                         bar.backgroundColor ?: [NSNull null], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            bar.backgroundColor = DKMessagesEffectivePageBackground(dark);
+            DKInsMsgSyncSubtreeContentColors(bar, YES, dark, 0);
+        } else {
+            if (savedBg) {
+                bar.backgroundColor = [savedBg isKindOfClass:UIColor.class] ? (UIColor *)savedBg : nil;
+                objc_setAssociatedObject(bar, &kDKInsMsgSavedBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            DKInsMsgSyncSubtreeContentColors(bar, NO, NO, 0);
         }
     }
 }
@@ -821,7 +846,7 @@ static void DKInsMsgSyncAncestorContainerBackgrounds(UIView *seedView, BOOL acti
     }
     if (!seedView) return;
     BOOL dark = DKInsPageInterfaceStyle(seedView) == UIUserInterfaceStyleDark;
-    UIColor *targetBg = DKInsPageBackground(dark);
+    UIColor *targetBg = DKMessagesEffectivePageBackground(dark);
     NSUInteger hops = 0;
     for (UIView *cur = seedView; cur && hops < 14; cur = cur.superview, hops++) {
         NSString *cls = NSStringFromClass(cur.class);
@@ -906,8 +931,9 @@ static void DKInsSyncMessagesTable(AWEIMChatTabTableView *table) {
     DKInsMsgLayoutViewport(table, DKInstagramMessagesUIActive());
 
     BOOL active = DKInstagramMessagesUIActive();
+    BOOL themeActive = DKMessagesThemeActive();
     DKInsMessagesSectionHeaderView *hdr = objc_getAssociatedObject(table, &kDKInsMsgSectionHeaderKey);
-    BOOL dark = active && DKInsPageInterfaceStyle(table) == UIUserInterfaceStyleDark;
+    BOOL dark = themeActive && DKInsPageInterfaceStyle(table) == UIUserInterfaceStyleDark;
 
     if (active) {
         if (!objc_getAssociatedObject(table, &kDKInsMsgTableSavedBgKey)) {
@@ -946,13 +972,23 @@ static void DKInsSyncMessagesTable(AWEIMChatTabTableView *table) {
             }
             objc_setAssociatedObject(table, &kDKInsMsgSectionHeaderKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        id savedBg = objc_getAssociatedObject(table, &kDKInsMsgTableSavedBgKey);
-        if (savedBg) {
-            table.backgroundColor = [savedBg isKindOfClass:UIColor.class] ? (UIColor *)savedBg : nil;
-            objc_setAssociatedObject(table, &kDKInsMsgTableSavedBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (themeActive) {
+            if (!objc_getAssociatedObject(table, &kDKInsMsgTableSavedBgKey)) {
+                objc_setAssociatedObject(table, &kDKInsMsgTableSavedBgKey,
+                                         table.backgroundColor ?: [NSNull null], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            UIColor *background = DKMessagesEffectivePageBackground(dark);
+            if (![table.backgroundColor isEqual:background]) table.backgroundColor = background;
+            DKInsMsgSyncAncestorContainerBackgrounds(table.backgroundView ?: table.superview, YES);
+        } else {
+            id savedBg = objc_getAssociatedObject(table, &kDKInsMsgTableSavedBgKey);
+            if (savedBg) {
+                table.backgroundColor = [savedBg isKindOfClass:UIColor.class] ? (UIColor *)savedBg : nil;
+                objc_setAssociatedObject(table, &kDKInsMsgTableSavedBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
         }
     }
-    for (UITableViewCell *cell in table.visibleCells) DKInsMsgSyncRowBackground(cell, active, dark);
+    for (UITableViewCell *cell in table.visibleCells) DKInsMsgSyncRowBackground(cell, themeActive, dark);
 }
 
 static NSHashTable<UIViewController *> *gDKInsMessageRoots;
@@ -962,9 +998,9 @@ void DKInstagramMessagesRefresh(void) {
         dispatch_async(dispatch_get_main_queue(), ^{ DKInstagramMessagesRefresh(); });
         return;
     }
-    BOOL active = DKInstagramMessagesUIActive();
+    BOOL themeActive = DKMessagesThemeActive();
     for (UIViewController *vc in gDKInsMessageRoots.allObjects) {
-        DKInsSyncNativeSystemTheme(vc.viewIfLoaded, active);
+        DKInsSyncNativeSystemTheme(vc.viewIfLoaded, themeActive);
     }
     for (AWENavigationBar *bar in gDKInsMsgNavBars.allObjects) {
         DKInsSyncMessagesNavBar(bar);
@@ -984,7 +1020,7 @@ void DKInstagramMessagesRefresh(void) {
     for (AWEIMChatTabTableView *tbl in gDKInsMsgTables.allObjects) {
         DKInsSyncMessagesTable(tbl);
     }
-    if (!DKInstagramMessagesUIActive()) {
+    if (!themeActive) {
         DKInsMsgSyncAncestorContainerBackgrounds(nil, NO);
     }
     for (UICollectionViewCell *cell in gDKInsMsgSkylightCells.allObjects) {
@@ -998,7 +1034,9 @@ void DKInstagramMessagesRefresh(void) {
 
 - (void)layoutSubviews {
     %orig;
-    if (DKInstagramMessagesUIActive() || objc_getAssociatedObject(self, &kDKInsMsgNavOverlayKey)) {
+    if (DKMessagesThemeActive()
+        || objc_getAssociatedObject(self, &kDKInsMsgNavOverlayKey)
+        || objc_getAssociatedObject(self, &kDKInsMsgSavedBgKey)) {
         DKInsSyncMessagesNavBar(self);
     }
 }
@@ -1023,7 +1061,9 @@ void DKInstagramMessagesRefresh(void) {
 - (void)layoutSubviews {
     DKInsMsgLayoutViewport(self, DKInstagramMessagesUIActive());
     %orig;
-    if (DKInstagramMessagesUIActive() || objc_getAssociatedObject(self, &kDKInsMsgSectionHeaderKey)) {
+    if (DKMessagesThemeActive()
+        || objc_getAssociatedObject(self, &kDKInsMsgSectionHeaderKey)
+        || objc_getAssociatedObject(self, &kDKInsMsgTableSavedBgKey)) {
         DKInsSyncMessagesTable(self);
     }
 }
@@ -1110,6 +1150,417 @@ void DKInstagramMessagesRefresh(void) {
 static char kDKInsMsgRowBgKey;
 static char kDKInsMsgAppliedRowBgKey;
 static char kDKInsMsgRowStyledKey;
+static char kDKInsMsgSavedTextColKey;
+static char kDKInsMsgAppliedTextColKey;
+static char kDKInsMsgSavedAttrTextKey;
+static char kDKInsMsgAppliedAttrTextKey;
+static char kDKInsMsgSavedYYLayoutKey;
+static char kDKInsMsgAppliedYYLayoutKey;
+static char kDKInsMsgSavedIconImgKey;
+static char kDKInsMsgAppliedIconImgKey;
+static char kDKInsMsgIconAnalyzedKey;
+static char kDKInsMsgIconWhiteCacheKey;
+static BOOL gDKInsMsgWritingText = NO;
+
+static UIColor *DKInsMsgMapForegroundColor(UIColor *color, UITraitCollection *traits, BOOL dark) {
+    if (![color isKindOfClass:UIColor.class]) return nil;
+    UIColor *resolved = traits ? [color resolvedColorWithTraitCollection:traits] : color;
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    if (![resolved getRed:&r green:&g blue:&b alpha:&a]) {
+        CGFloat w = 0;
+        if (![resolved getWhite:&w alpha:&a]) return nil;
+        r = g = b = w;
+    }
+    if (a < 0.12) return nil;
+    CGFloat mx = MAX(r, MAX(g, b)), mn = MIN(r, MIN(g, b));
+    CGFloat chroma = mx - mn;
+    CGFloat lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+
+    if (dark) {
+        // 中性黑/深灰墨色（#161823 主标题、次要预览、时间、标签字）：反色为高对比白/灰白
+        if (lum < 0.48 && chroma <= 0.14) {
+            if (a >= 0.76 && lum < 0.22) {
+                return [UIColor colorWithWhite:1.0 alpha:0.95];
+            }
+            if (DKInstagramMessagesUIActive()) {
+                return [DKInsDarkSecondaryInk() colorWithAlphaComponent:MAX(0.76, MIN(0.92, a + 0.18))];
+            }
+            return [UIColor colorWithWhite:1.0 alpha:(a >= 0.50 ? 0.65 : 0.48)];
+        }
+        // 深蓝 @提及 提亮为清透浅蓝
+        if (lum < 0.46 && b > r + 0.12 && b > g + 0.06) {
+            return [UIColor colorWithRed:0.46 green:0.75 blue:1.0 alpha:MAX(0.88, a)];
+        }
+    } else {
+        // 浅色外观 + 抖音原始暗黑：中性白/浅灰字反色为抖音深墨色 #161823
+        if (lum > 0.56 && chroma <= 0.14) {
+            CGFloat outA = (a >= 0.78) ? 0.94 : (a >= 0.45 ? 0.58 : 0.40);
+            return [UIColor colorWithRed:0.086 green:0.094 blue:0.137 alpha:outA];
+        }
+    }
+    return nil;
+}
+
+static NSAttributedString *DKInsMsgMapAttributedString(NSAttributedString *attr, UITraitCollection *traits, BOOL dark, BOOL treatMissingAsDefault) {
+    if (![attr isKindOfClass:NSAttributedString.class] || attr.length == 0) return nil;
+    __block NSMutableAttributedString *mut = nil;
+    NSString *ctColorKey = (__bridge NSString *)kCTForegroundColorAttributeName;
+    [attr enumerateAttributesInRange:NSMakeRange(0, attr.length) options:0
+                          usingBlock:^(NSDictionary<NSAttributedStringKey, id> *attrs, NSRange range, __unused BOOL *stop) {
+        UIColor *src = nil;
+        id nsCol = attrs[NSForegroundColorAttributeName];
+        if ([nsCol isKindOfClass:UIColor.class]) {
+            src = (UIColor *)nsCol;
+        } else {
+            id ctCol = attrs[ctColorKey];
+            if (ctCol && CFGetTypeID((__bridge CFTypeRef)ctCol) == CGColorGetTypeID()) {
+                src = [UIColor colorWithCGColor:(__bridge CGColorRef)ctCol];
+            }
+        }
+        UIColor *mapped = src ? DKInsMsgMapForegroundColor(src, traits, dark) : nil;
+        if (!mapped && !src && treatMissingAsDefault && dark) {
+            mapped = DKInstagramMessagesUIActive()
+                ? [DKInsDarkSecondaryInk() colorWithAlphaComponent:0.86]
+                : [UIColor colorWithWhite:1.0 alpha:0.65];
+        }
+        if (mapped) {
+            if (!mut) mut = [attr mutableCopy];
+            [mut addAttribute:NSForegroundColorAttributeName value:mapped range:range];
+            [mut addAttribute:ctColorKey value:(__bridge id)mapped.CGColor range:range];
+        }
+    }];
+    return mut ? [mut copy] : nil;
+}
+
+static BOOL DKInsMsgImageIsMonochromeDarkIcon(UIImage *image) {
+    if (!image || !image.CGImage) return NO;
+    NSNumber *cached = objc_getAssociatedObject(image, &kDKInsMsgIconAnalyzedKey);
+    if (cached) return cached.boolValue;
+    const size_t side = 16;
+    uint8_t rgba[16 * 16 * 4];
+    memset(rgba, 0, sizeof(rgba));
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(rgba, side, side, 8, side * 4, cs,
+                                             kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return NO;
+    CGContextDrawImage(ctx, CGRectMake(0, 0, side, side), image.CGImage);
+    CGContextRelease(ctx);
+    NSUInteger opaqueCount = 0, darkNeutral = 0;
+    for (size_t i = 0; i < side * side; i++) {
+        uint8_t a = rgba[i * 4 + 3];
+        if (a < 28) continue;
+        opaqueCount++;
+        CGFloat af = (CGFloat)a / 255.0;
+        CGFloat r = MIN(1.0, ((CGFloat)rgba[i * 4 + 0] / 255.0) / af);
+        CGFloat g = MIN(1.0, ((CGFloat)rgba[i * 4 + 1] / 255.0) / af);
+        CGFloat b = MIN(1.0, ((CGFloat)rgba[i * 4 + 2] / 255.0) / af);
+        CGFloat mx = MAX(r, MAX(g, b)), mn = MIN(r, MIN(g, b));
+        if (mx <= 0.42 && (mx - mn) <= 0.14) darkNeutral++;
+    }
+    BOOL isMono = (opaqueCount >= 3 && ((double)darkNeutral / (double)opaqueCount) >= 0.80);
+    objc_setAssociatedObject(image, &kDKInsMsgIconAnalyzedKey, @(isMono), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return isMono;
+}
+
+static UIImage *DKInsMsgWhiteMonochromeIcon(UIImage *orig) {
+    if (!orig) return nil;
+    UIImage *cached = objc_getAssociatedObject(orig, &kDKInsMsgIconWhiteCacheKey);
+    if (cached) return cached;
+    CGSize sz = orig.size;
+    if (sz.width <= 0.5 || sz.height <= 0.5) return nil;
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
+    fmt.scale = orig.scale > 0 ? orig.scale : UIScreen.mainScreen.scale;
+    fmt.opaque = NO;
+    UIImage *tmpl = [orig imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    UIImage *whiteImg = [[[UIGraphicsImageRenderer alloc] initWithSize:sz format:fmt]
+        imageWithActions:^(__unused UIGraphicsImageRendererContext *rc) {
+            [[UIColor colorWithWhite:1.0 alpha:0.78] set];
+            [tmpl drawInRect:CGRectMake(0.0, 0.0, sz.width, sz.height)];
+        }];
+    whiteImg = [whiteImg imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    if (whiteImg) {
+        objc_setAssociatedObject(whiteImg, &kDKInsMsgIconAnalyzedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(orig, &kDKInsMsgIconWhiteCacheKey, whiteImg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return whiteImg;
+}
+
+static void DKInsMsgSyncYYLabelColors(UIView *yyView, BOOL active, BOOL dark) {
+    if (!yyView || gDKInsMsgWritingText) return;
+    SEL getLayoutSel = NSSelectorFromString(@"textLayout");
+    SEL setLayoutSel = NSSelectorFromString(@"setTextLayout:");
+    SEL getAttrSel = NSSelectorFromString(@"attributedText");
+    SEL setAttrSel = NSSelectorFromString(@"setAttributedText:");
+    SEL getColSel = @selector(textColor);
+    SEL setColSel = @selector(setTextColor:);
+
+    if (!active) {
+        gDKInsMsgWritingText = YES;
+        id origLayout = objc_getAssociatedObject(yyView, &kDKInsMsgSavedYYLayoutKey);
+        id appliedLayout = objc_getAssociatedObject(yyView, &kDKInsMsgAppliedYYLayoutKey);
+        if (origLayout && [yyView respondsToSelector:getLayoutSel] && [yyView respondsToSelector:setLayoutSel]) {
+            id curL = ((id (*)(id, SEL))objc_msgSend)(yyView, getLayoutSel);
+            if (!appliedLayout || curL == appliedLayout) {
+                ((void (*)(id, SEL, id))objc_msgSend)(yyView, setLayoutSel, origLayout);
+            }
+        }
+        objc_setAssociatedObject(yyView, &kDKInsMsgSavedYYLayoutKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(yyView, &kDKInsMsgAppliedYYLayoutKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+        NSAttributedString *origAttr = objc_getAssociatedObject(yyView, &kDKInsMsgSavedAttrTextKey);
+        NSAttributedString *appliedAttr = objc_getAssociatedObject(yyView, &kDKInsMsgAppliedAttrTextKey);
+        if (origAttr && [yyView respondsToSelector:getAttrSel] && [yyView respondsToSelector:setAttrSel]) {
+            id curA = ((id (*)(id, SEL))objc_msgSend)(yyView, getAttrSel);
+            if (!appliedAttr || [curA isEqual:appliedAttr]) {
+                ((void (*)(id, SEL, id))objc_msgSend)(yyView, setAttrSel, origAttr);
+            }
+        }
+        objc_setAssociatedObject(yyView, &kDKInsMsgSavedAttrTextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(yyView, &kDKInsMsgAppliedAttrTextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+        UIColor *origCol = objc_getAssociatedObject(yyView, &kDKInsMsgSavedTextColKey);
+        UIColor *appliedCol = objc_getAssociatedObject(yyView, &kDKInsMsgAppliedTextColKey);
+        if (origCol && [yyView respondsToSelector:getColSel] && [yyView respondsToSelector:setColSel]) {
+            id curC = ((id (*)(id, SEL))objc_msgSend)(yyView, getColSel);
+            if (!appliedCol || [curC isEqual:appliedCol]) {
+                ((void (*)(id, SEL, id))objc_msgSend)(yyView, setColSel, origCol);
+            }
+        }
+        objc_setAssociatedObject(yyView, &kDKInsMsgSavedTextColKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(yyView, &kDKInsMsgAppliedTextColKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        gDKInsMsgWritingText = NO;
+        return;
+    }
+
+    if ([yyView respondsToSelector:getColSel] && [yyView respondsToSelector:setColSel]) {
+        UIColor *curCol = ((UIColor *(*)(id, SEL))objc_msgSend)(yyView, getColSel);
+        UIColor *prevApplied = objc_getAssociatedObject(yyView, &kDKInsMsgAppliedTextColKey);
+        BOOL stillOurs = (prevApplied && curCol && [curCol isEqual:prevApplied]);
+        UIColor *baseCol = stillOurs ? objc_getAssociatedObject(yyView, &kDKInsMsgSavedTextColKey) : curCol;
+        UIColor *wantCol = DKInsMsgMapForegroundColor(baseCol, yyView.traitCollection, dark);
+        if (wantCol && (!curCol || ![curCol isEqual:wantCol])) {
+            objc_setAssociatedObject(yyView, &kDKInsMsgSavedTextColKey, baseCol, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(yyView, &kDKInsMsgAppliedTextColKey, wantCol, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            gDKInsMsgWritingText = YES;
+            ((void (*)(id, SEL, id))objc_msgSend)(yyView, setColSel, wantCol);
+            gDKInsMsgWritingText = NO;
+        }
+    }
+
+    if ([yyView respondsToSelector:getLayoutSel] && [yyView respondsToSelector:setLayoutSel]) {
+        id curLayout = ((id (*)(id, SEL))objc_msgSend)(yyView, getLayoutSel);
+        id prevAppliedLayout = objc_getAssociatedObject(yyView, &kDKInsMsgAppliedYYLayoutKey);
+        if (curLayout && curLayout != prevAppliedLayout) {
+            @try {
+                id srcText = [curLayout valueForKey:@"text"];
+                id container = [curLayout valueForKey:@"container"];
+                Class layoutCls = NSClassFromString(@"YYTextLayout");
+                SEL factorySel = NSSelectorFromString(@"layoutWithContainer:text:");
+                if ([srcText isKindOfClass:NSAttributedString.class] && container && layoutCls && [layoutCls respondsToSelector:factorySel]) {
+                    NSAttributedString *mappedAttr = DKInsMsgMapAttributedString((NSAttributedString *)srcText, yyView.traitCollection, dark, YES);
+                    if (mappedAttr) {
+                        id newLayout = ((id (*)(id, SEL, id, id))objc_msgSend)(layoutCls, factorySel, container, mappedAttr);
+                        if (newLayout) {
+                            objc_setAssociatedObject(yyView, &kDKInsMsgSavedYYLayoutKey, curLayout, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                            objc_setAssociatedObject(yyView, &kDKInsMsgAppliedYYLayoutKey, newLayout, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                            gDKInsMsgWritingText = YES;
+                            ((void (*)(id, SEL, id))objc_msgSend)(yyView, setLayoutSel, newLayout);
+                            gDKInsMsgWritingText = NO;
+                            return;
+                        }
+                    }
+                }
+            } @catch (__unused NSException *e) {
+                gDKInsMsgWritingText = NO;
+            }
+        } else if (curLayout && curLayout == prevAppliedLayout) {
+            return;
+        }
+    }
+
+    if ([yyView respondsToSelector:getAttrSel] && [yyView respondsToSelector:setAttrSel]) {
+        NSAttributedString *curAttr = ((NSAttributedString *(*)(id, SEL))objc_msgSend)(yyView, getAttrSel);
+        NSAttributedString *prevAppliedAttr = objc_getAssociatedObject(yyView, &kDKInsMsgAppliedAttrTextKey);
+        BOOL stillOurs = (prevAppliedAttr && curAttr && [curAttr isEqualToAttributedString:prevAppliedAttr]);
+        NSAttributedString *baseAttr = stillOurs ? objc_getAssociatedObject(yyView, &kDKInsMsgSavedAttrTextKey) : curAttr;
+        NSAttributedString *mapped = DKInsMsgMapAttributedString(baseAttr, yyView.traitCollection, dark, YES);
+        if (mapped && (!curAttr || ![curAttr isEqualToAttributedString:mapped])) {
+            objc_setAssociatedObject(yyView, &kDKInsMsgSavedAttrTextKey, baseAttr, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(yyView, &kDKInsMsgAppliedAttrTextKey, mapped, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            gDKInsMsgWritingText = YES;
+            ((void (*)(id, SEL, id))objc_msgSend)(yyView, setAttrSel, mapped);
+            gDKInsMsgWritingText = NO;
+        }
+    }
+}
+
+static void DKInsMsgSyncSubtreeContentColors(UIView *root, BOOL active, BOOL dark, int depth) {
+    if (!root || depth > 7) return;
+    NSString *cls = NSStringFromClass(root.class);
+    if ([cls isEqualToString:@"DKInsMessagesNavOverlay"]
+        || [cls isEqualToString:@"DKInsMessagesSectionHeaderView"]
+        || [cls isEqualToString:@"DKInstagramNoteBubbleView"]
+        || [cls containsString:@"DUXBadge"]) {
+        return;
+    }
+
+    // 跳过红点/数字未读角标等高饱和度彩色胶囊，同时将「官方」等中性半透明暗灰标签底板提亮为暗色微亮灰底
+    if (depth > 0 && root.backgroundColor) {
+        CGFloat r = 0, g = 0, b = 0, a = 0;
+        UIColor *curBg = root.backgroundColor;
+        UIColor *prevBg = objc_getAssociatedObject(root, &kDKInsMsgAppliedRowBgKey);
+        BOOL stillOursBg = (prevBg && curBg && [curBg isEqual:prevBg]);
+        id savedBgObj = stillOursBg ? objc_getAssociatedObject(root, &kDKInsMsgRowBgKey) : curBg;
+        UIColor *baseBg = (savedBgObj == NSNull.null) ? nil : (UIColor *)savedBgObj;
+        if ([baseBg isKindOfClass:UIColor.class]
+            && [[baseBg resolvedColorWithTraitCollection:root.traitCollection] getRed:&r green:&g blue:&b alpha:&a]
+            && a >= 0.03) {
+            CGFloat mx = MAX(r, MAX(g, b)), mn = MIN(r, MIN(g, b));
+            if ((mx - mn) > 0.18 && a >= 0.35 && CGRectGetWidth(root.bounds) < 120.0) {
+                return;
+            }
+            BOOL isSmallTagPill = (root.layer.cornerRadius >= 2.0
+                && CGRectGetWidth(root.bounds) > 10.0 && CGRectGetWidth(root.bounds) <= 140.0
+                && CGRectGetHeight(root.bounds) >= 12.0 && CGRectGetHeight(root.bounds) <= 28.0);
+            BOOL isHairline = (root.subviews.count == 0
+                && CGRectGetHeight(root.bounds) > 0.1 && CGRectGetHeight(root.bounds) <= 1.5
+                && CGRectGetWidth(root.bounds) >= 120.0);
+            UIColor *wantBg = nil;
+            if (active && dark && (mx - mn) <= 0.12) {
+                if (isSmallTagPill && ((a < 0.35 && mx <= 0.40) || (a >= 0.35 && mn >= 0.78))) {
+                    wantBg = [UIColor colorWithWhite:1.0 alpha:0.13];
+                } else if (isHairline && ((a < 0.35 && mx <= 0.40) || mn >= 0.75)) {
+                    wantBg = [UIColor colorWithWhite:1.0 alpha:0.10];
+                }
+            }
+            if (wantBg) {
+                if (![curBg isEqual:wantBg]) {
+                    objc_setAssociatedObject(root, &kDKInsMsgRowBgKey, baseBg ?: (id)NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    objc_setAssociatedObject(root, &kDKInsMsgAppliedRowBgKey, wantBg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    root.backgroundColor = wantBg;
+                }
+            } else if (prevBg && (isSmallTagPill || isHairline)) {
+                if (stillOursBg) root.backgroundColor = baseBg;
+                objc_setAssociatedObject(root, &kDKInsMsgRowBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(root, &kDKInsMsgAppliedRowBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+        }
+    }
+
+    if ([root isKindOfClass:UILabel.class]) {
+        UILabel *lbl = (UILabel *)root;
+        UIColor *curCol = lbl.textColor;
+        UIColor *prevCol = objc_getAssociatedObject(lbl, &kDKInsMsgAppliedTextColKey);
+        BOOL stillCol = (prevCol && curCol && [curCol isEqual:prevCol]);
+        UIColor *origCol = stillCol ? objc_getAssociatedObject(lbl, &kDKInsMsgSavedTextColKey) : curCol;
+        UIColor *wantCol = active ? DKInsMsgMapForegroundColor(origCol, lbl.traitCollection, dark) : nil;
+        if (wantCol) {
+            if (!curCol || ![curCol isEqual:wantCol]) {
+                objc_setAssociatedObject(lbl, &kDKInsMsgSavedTextColKey, origCol, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(lbl, &kDKInsMsgAppliedTextColKey, wantCol, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                gDKInsMsgWritingText = YES;
+                lbl.textColor = wantCol;
+                gDKInsMsgWritingText = NO;
+            }
+        } else if (prevCol) {
+            if (stillCol && origCol) {
+                gDKInsMsgWritingText = YES;
+                lbl.textColor = origCol;
+                gDKInsMsgWritingText = NO;
+            }
+            objc_setAssociatedObject(lbl, &kDKInsMsgSavedTextColKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(lbl, &kDKInsMsgAppliedTextColKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+
+        NSAttributedString *curAttr = lbl.attributedText;
+        NSAttributedString *prevAttr = objc_getAssociatedObject(lbl, &kDKInsMsgAppliedAttrTextKey);
+        BOOL stillAttr = (prevAttr && curAttr && [curAttr isEqualToAttributedString:prevAttr]);
+        NSAttributedString *origAttr = stillAttr ? objc_getAssociatedObject(lbl, &kDKInsMsgSavedAttrTextKey) : curAttr;
+        NSAttributedString *wantAttr = (active && origAttr.length > 0)
+            ? DKInsMsgMapAttributedString(origAttr, lbl.traitCollection, dark, NO) : nil;
+        if (wantAttr) {
+            if (!curAttr || ![curAttr isEqualToAttributedString:wantAttr]) {
+                objc_setAssociatedObject(lbl, &kDKInsMsgSavedAttrTextKey, origAttr, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(lbl, &kDKInsMsgAppliedAttrTextKey, wantAttr, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                gDKInsMsgWritingText = YES;
+                lbl.attributedText = wantAttr;
+                gDKInsMsgWritingText = NO;
+            }
+        } else if (prevAttr) {
+            if (stillAttr && origAttr && [origAttr.string isEqualToString:(lbl.text ?: @"")]) {
+                gDKInsMsgWritingText = YES;
+                lbl.attributedText = origAttr;
+                gDKInsMsgWritingText = NO;
+            }
+            objc_setAssociatedObject(lbl, &kDKInsMsgSavedAttrTextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(lbl, &kDKInsMsgAppliedAttrTextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
+    }
+
+    if ([cls containsString:@"YYLabel"]) {
+        DKInsMsgSyncYYLabelColors(root, active, dark);
+        return;
+    }
+
+    if ([root isKindOfClass:UIButton.class]) {
+        UIButton *btn = (UIButton *)root;
+        UIImage *curImg = [btn imageForState:UIControlStateNormal];
+        UIImage *prevImg = objc_getAssociatedObject(btn, &kDKInsMsgAppliedIconImgKey);
+        BOOL stillImg = (prevImg && curImg == prevImg);
+        UIImage *origImg = stillImg ? objc_getAssociatedObject(btn, &kDKInsMsgSavedIconImgKey) : curImg;
+        UIImage *wantImg = nil;
+        if (active && dark && origImg
+            && MAX(origImg.size.width, origImg.size.height) <= 30.0
+            && DKInsMsgImageIsMonochromeDarkIcon(origImg)) {
+            wantImg = DKInsMsgWhiteMonochromeIcon(origImg);
+        }
+        if (wantImg) {
+            if (curImg != wantImg) {
+                objc_setAssociatedObject(btn, &kDKInsMsgSavedIconImgKey, origImg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(btn, &kDKInsMsgAppliedIconImgKey, wantImg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                [btn setImage:wantImg forState:UIControlStateNormal];
+            }
+        } else if (prevImg) {
+            if (stillImg && origImg) [btn setImage:origImg forState:UIControlStateNormal];
+            objc_setAssociatedObject(btn, &kDKInsMsgSavedIconImgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(btn, &kDKInsMsgAppliedIconImgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    } else if ([root isKindOfClass:UIImageView.class]) {
+        UIImageView *iv = (UIImageView *)root;
+        CGSize sz = iv.bounds.size;
+        BOOL isAvatarOrThumb = (iv.layer.cornerRadius >= 8.0 || MAX(sz.width, sz.height) > 30.0);
+        BOOL managedByBtn = ([iv.superview isKindOfClass:UIButton.class]
+                             && [(UIButton *)iv.superview imageForState:UIControlStateNormal] != nil);
+        UIImage *curImg = iv.image;
+        UIImage *prevImg = objc_getAssociatedObject(iv, &kDKInsMsgAppliedIconImgKey);
+        BOOL stillImg = (prevImg && curImg == prevImg);
+        UIImage *origImg = stillImg ? objc_getAssociatedObject(iv, &kDKInsMsgSavedIconImgKey) : curImg;
+        UIImage *wantImg = nil;
+        if (active && dark && !isAvatarOrThumb && !managedByBtn && origImg
+            && MAX(origImg.size.width, origImg.size.height) <= 30.0
+            && DKInsMsgImageIsMonochromeDarkIcon(origImg)) {
+            wantImg = DKInsMsgWhiteMonochromeIcon(origImg);
+        }
+        if (wantImg) {
+            if (curImg != wantImg) {
+                objc_setAssociatedObject(iv, &kDKInsMsgSavedIconImgKey, origImg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(iv, &kDKInsMsgAppliedIconImgKey, wantImg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                iv.image = wantImg;
+            }
+        } else if (prevImg) {
+            if (stillImg && origImg) iv.image = origImg;
+            objc_setAssociatedObject(iv, &kDKInsMsgSavedIconImgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(iv, &kDKInsMsgAppliedIconImgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
+    }
+
+    for (UIView *sub in root.subviews) {
+        DKInsMsgSyncSubtreeContentColors(sub, active, dark, depth + 1);
+    }
+}
 
 // UIKit and the host can insert their own background containers beside
 // contentView or under a swipe wrapper. Follow only row-sized surfaces.
@@ -1140,7 +1591,10 @@ static void DKInsMsgSyncRowBackground(UITableViewCell *cell, BOOL active, BOOL d
     }
     if (!CGRectIsEmpty(cell.bounds)) DKInsMsgCollectRowSurfaces(cell, cell.bounds.size, surfaces);
 
-    BOOL nativeDark = dark && DKInsUsesNativeDarkPalette();
+    BOOL insActive = DKInstagramMessagesUIActive();
+    BOOL nativeDark = dark && (!insActive || DKInsUsesNativeDarkPalette());
+    UIColor *pageBg = DKMessagesEffectivePageBackground(dark);
+    UIColor *selectedDarkBg = insActive ? DKInsDarkControlColor() : DKInsRGBColor(0x26262A);
     BOOL styled = NO;
     for (UIView *view in surfaces) {
         UIColor *current = view.backgroundColor;
@@ -1152,7 +1606,7 @@ static void DKInsMsgSyncRowBackground(UITableViewCell *cell, BOOL active, BOOL d
         if (active) {
             // Anchor the row to the same opaque palette as its section header,
             // even for transparent cells over a native #161616 backing.
-            if (dark && !nativeDark && view == cell) target = DKInsPageBackground(YES);
+            if (dark && view == cell && (!nativeDark || !insActive)) target = pageBg;
             CGFloat red = 0, green = 0, blue = 0, alpha = 0;
             UIColor *resolved = [native resolvedColorWithTraitCollection:view.traitCollection];
             if ([resolved getRed:&red green:&green blue:&blue alpha:&alpha] && alpha > 0.05) {
@@ -1165,11 +1619,16 @@ static void DKInsMsgSyncRowBackground(UITableViewCell *cell, BOOL active, BOOL d
                     } else if (dark && !nativeDark && lightest <= 0.22) {
                         // 仅将抖音原生暗黑底色（#161616，lightest≈0.086）替换为 INS 黑色（#0C0F14），
                         // 保留置顶会话的半透明白色微亮层（rgba(1,1,1,0.0588)）自然叠在 #0C0F14 之上。
-                        UIColor *fill = view == cell.selectedBackgroundView ? DKInsDarkControlColor() : DKInsPageBackground(YES);
+                        UIColor *fill = view == cell.selectedBackgroundView ? selectedDarkBg : pageBg;
                         target = [fill colorWithAlphaComponent:alpha];
                     } else if (dark && darkest >= 0.75 && alpha >= 0.50) {
-                        target = nativeDark ? [UIColor colorWithWhite:0.13 alpha:alpha]
-                                            : [DKInsPageBackground(YES) colorWithAlphaComponent:alpha];
+                        UIColor *fill = view == cell.selectedBackgroundView ? selectedDarkBg : pageBg;
+                        // 原生置顶灰底（#F8F8F8）在暗色下转为柔和半透明置顶微亮层
+                        if (darkest < 0.992 && darkest >= 0.92 && view != cell && view != cell.selectedBackgroundView) {
+                            target = [UIColor colorWithWhite:1.0 alpha:0.06];
+                        } else {
+                            target = [fill colorWithAlphaComponent:alpha];
+                        }
                     }
                 }
             }
@@ -1178,7 +1637,7 @@ static void DKInsMsgSyncRowBackground(UITableViewCell *cell, BOOL active, BOOL d
         // Let the opaque cell show through even if the host writes #161616
         // again. Keep the translucent pinned-row fill and touch feedback.
         NSNumber *savedAlpha = objc_getAssociatedObject(view, &kDKInsMsgFillAlphaKey);
-        BOOL suppressFill = active && dark && !nativeDark && !cell.highlighted && !cell.selected
+        BOOL suppressFill = active && dark && !cell.highlighted && !cell.selected
             && view.superview == content && view == content.subviews.firstObject
             && object_getClass(view) == UIView.class && !view.subviews.count
             && target && CGColorGetAlpha(target.CGColor) >= 0.98;
@@ -1202,20 +1661,31 @@ static void DKInsMsgSyncRowBackground(UITableViewCell *cell, BOOL active, BOOL d
             objc_setAssociatedObject(view, &kDKInsMsgAppliedRowBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
     }
+    DKInsMsgSyncSubtreeContentColors(content, active, dark, 0);
+    if (active) styled = YES;
     objc_setAssociatedObject(cell, &kDKInsMsgRowStyledKey, styled ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 void DKInstagramMessagesRefreshAppearance(void) {
-    BOOL active = DKInstagramMessagesUIActive();
-    if (!active) DKInsMsgSyncAncestorContainerBackgrounds(nil, NO);
+    BOOL themeActive = DKMessagesThemeActive();
+    if (!themeActive) DKInsMsgSyncAncestorContainerBackgrounds(nil, NO);
     for (UIViewController *vc in gDKInsMessageRoots.allObjects) {
-        DKInsSyncNativeSystemTheme(vc.viewIfLoaded, active);
-        if (active && vc.isViewLoaded) DKInsMsgSyncAncestorContainerBackgrounds(vc.view, YES);
+        DKInsSyncNativeSystemTheme(vc.viewIfLoaded, themeActive);
+        if (themeActive && vc.isViewLoaded) DKInsMsgSyncAncestorContainerBackgrounds(vc.view, YES);
     }
     for (AWENavigationBar *bar in gDKInsMsgNavBars.allObjects) DKInsSyncMessagesNavBar(bar);
     for (AWEIMSkylightListView *list in gDKInsMsgSkylightLists.allObjects) DKInsSyncSkylightList(list);
     for (UICollectionViewCell *cell in gDKInsMsgSkylightCells.allObjects) DKInsSyncSkylightCell(cell);
     for (AWEIMChatTabTableView *table in gDKInsMsgTables.allObjects) DKInsSyncMessagesTable(table);
+}
+
+static UITableViewCell *DKInsMsgEnclosingChatCell(UIView *view) {
+    Class chatCellCls = NSClassFromString(@"AWEIMChatListCommonCell");
+    if (!chatCellCls) return nil;
+    for (UIView *cur = view.superview; cur && ![cur isKindOfClass:UITableView.class]; cur = cur.superview) {
+        if ([cur isKindOfClass:chatCellCls]) return (UITableViewCell *)cur;
+    }
+    return nil;
 }
 
 %group DKInsMsgCellHooks
@@ -1228,21 +1698,23 @@ void DKInstagramMessagesRefreshAppearance(void) {
 
 - (void)setHighlighted:(BOOL)highlighted animated:(BOOL)animated {
     %orig;
-    if (!highlighted && (DKInstagramMessagesUIActive() || objc_getAssociatedObject(self, &kDKInsMsgRowStyledKey))) {
-        DKInsMsgSyncRowBackground(self, DKInstagramMessagesUIActive(), DKInsPageInterfaceStyle(self) == UIUserInterfaceStyleDark);
+    if (!highlighted && (DKMessagesThemeActive() || objc_getAssociatedObject(self, &kDKInsMsgRowStyledKey))) {
+        DKInsMsgSyncRowBackground(self, DKMessagesThemeActive(), DKInsPageInterfaceStyle(self) == UIUserInterfaceStyleDark);
     }
 }
 
 - (void)setSelected:(BOOL)selected animated:(BOOL)animated {
     %orig;
-    if (!selected && (DKInstagramMessagesUIActive() || objc_getAssociatedObject(self, &kDKInsMsgRowStyledKey))) {
-        DKInsMsgSyncRowBackground(self, DKInstagramMessagesUIActive(), DKInsPageInterfaceStyle(self) == UIUserInterfaceStyleDark);
+    if (!selected && (DKMessagesThemeActive() || objc_getAssociatedObject(self, &kDKInsMsgRowStyledKey))) {
+        DKInsMsgSyncRowBackground(self, DKMessagesThemeActive(), DKInsPageInterfaceStyle(self) == UIUserInterfaceStyleDark);
     }
 }
 
 - (void)layoutSubviews {
     %orig;
-    DKInsMsgSyncRowBackground(self, DKInstagramMessagesUIActive(), DKInsPageInterfaceStyle(self) == UIUserInterfaceStyleDark);
+    if (DKMessagesThemeActive() || objc_getAssociatedObject(self, &kDKInsMsgRowStyledKey)) {
+        DKInsMsgSyncRowBackground(self, DKMessagesThemeActive(), DKInsPageInterfaceStyle(self) == UIUserInterfaceStyleDark);
+    }
 }
 
 %end
@@ -1253,15 +1725,17 @@ void DKInstagramMessagesRefreshAppearance(void) {
 
 - (id)chatBackgroundColor {
     UIColor *orig = %orig;
-    if (!orig || !DKInstagramMessagesUIActive()) return orig;
+    if (!orig || !DKMessagesThemeActive()) return orig;
+    BOOL insActive = DKInstagramMessagesUIActive();
     BOOL dark = DKInsPageInterfaceStyle(self) == UIUserInterfaceStyleDark;
-    if (dark && DKInsUsesNativeDarkPalette()) return orig;
+    if (insActive && dark && DKInsUsesNativeDarkPalette()) return orig;
     CGFloat r = 0, g = 0, b = 0, a = 0;
     UIColor *resolved = [orig resolvedColorWithTraitCollection:self.traitCollection];
     if ([resolved getRed:&r green:&g blue:&b alpha:&a] && a > 0.50) {
         CGFloat mx = MAX(r, MAX(g, b)), mn = MIN(r, MIN(g, b));
         if (mx - mn <= 0.10) {
-            if (dark && mx <= 0.22) return [DKInsPageBackground(YES) colorWithAlphaComponent:a];
+            UIColor *pageBg = DKMessagesEffectivePageBackground(dark);
+            if (dark && (mx <= 0.22 || mn >= 0.78)) return [pageBg colorWithAlphaComponent:a];
             if (!dark && mx <= 0.22) return [UIColor colorWithWhite:1.0 alpha:a];
         }
     }
@@ -1275,8 +1749,8 @@ void DKInstagramMessagesRefreshAppearance(void) {
 %hook AWEIMChatListCommonCell
 - (void)setupChatBackgroundColorOf:(id)holder {
     %orig;
-    if (DKInstagramMessagesUIActive() || objc_getAssociatedObject(self, &kDKInsMsgRowStyledKey)) {
-        DKInsMsgSyncRowBackground(self, DKInstagramMessagesUIActive(), DKInsPageInterfaceStyle(self) == UIUserInterfaceStyleDark);
+    if (DKMessagesThemeActive() || objc_getAssociatedObject(self, &kDKInsMsgRowStyledKey)) {
+        DKInsMsgSyncRowBackground(self, DKMessagesThemeActive(), DKInsPageInterfaceStyle(self) == UIUserInterfaceStyleDark);
     }
 }
 
@@ -1287,8 +1761,8 @@ void DKInstagramMessagesRefreshAppearance(void) {
 %hook AWEIMChatListCommonCell
 - (void)renderWithHolder:(id)holder {
     %orig;
-    if (DKInstagramMessagesUIActive() || objc_getAssociatedObject(self, &kDKInsMsgRowStyledKey)) {
-        DKInsMsgSyncRowBackground(self, DKInstagramMessagesUIActive(), DKInsPageInterfaceStyle(self) == UIUserInterfaceStyleDark);
+    if (DKMessagesThemeActive() || objc_getAssociatedObject(self, &kDKInsMsgRowStyledKey)) {
+        DKInsMsgSyncRowBackground(self, DKMessagesThemeActive(), DKInsPageInterfaceStyle(self) == UIUserInterfaceStyleDark);
     }
 }
 
@@ -1299,11 +1773,40 @@ void DKInstagramMessagesRefreshAppearance(void) {
 %hook AWEIMChatListCommonCell
 - (void)onThemeDidChanged {
     %orig;
-    if (DKInstagramMessagesUIActive() || objc_getAssociatedObject(self, &kDKInsMsgRowStyledKey)) {
-        DKInsMsgSyncRowBackground(self, DKInstagramMessagesUIActive(), DKInsPageInterfaceStyle(self) == UIUserInterfaceStyleDark);
+    if (DKMessagesThemeActive() || objc_getAssociatedObject(self, &kDKInsMsgRowStyledKey)) {
+        DKInsMsgSyncRowBackground(self, DKMessagesThemeActive(), DKInsPageInterfaceStyle(self) == UIUserInterfaceStyleDark);
     }
 }
 
+%end
+%end
+
+@interface DKInsMsgYYLabelHookTarget : UIView
+- (void)setTextLayout:(id)layout;
+- (void)setAttributedText:(NSAttributedString *)attr;
+- (void)setTextColor:(UIColor *)color;
+@end
+
+%group DKInsMsgYYLabelHooks
+%hook DKInsMsgYYLabelHookTarget
+- (void)setTextLayout:(id)layout {
+    %orig;
+    if (!gDKInsMsgWritingText && layout && DKMessagesThemeActive() && DKInsMsgEnclosingChatCell(self)) {
+        DKInsMsgSyncYYLabelColors(self, YES, DKInsPageInterfaceStyle(self) == UIUserInterfaceStyleDark);
+    }
+}
+- (void)setAttributedText:(NSAttributedString *)attr {
+    %orig;
+    if (!gDKInsMsgWritingText && attr.length > 0 && DKMessagesThemeActive() && DKInsMsgEnclosingChatCell(self)) {
+        DKInsMsgSyncYYLabelColors(self, YES, DKInsPageInterfaceStyle(self) == UIUserInterfaceStyleDark);
+    }
+}
+- (void)setTextColor:(UIColor *)color {
+    %orig;
+    if (!gDKInsMsgWritingText && color && DKMessagesThemeActive() && DKInsMsgEnclosingChatCell(self)) {
+        DKInsMsgSyncYYLabelColors(self, YES, DKInsPageInterfaceStyle(self) == UIUserInterfaceStyleDark);
+    }
+}
 %end
 %end
 
@@ -1312,8 +1815,8 @@ void DKInstagramMessagesRefreshAppearance(void) {
 %group DKInsMsgListBackground
 %hook AWEIMChatListViewController
 - (void)__setupTableViewBackgroundColor:(id)color {
-    if (DKInstagramMessagesUIActive() && [color isKindOfClass:UIColor.class]) {
-        color = DKInsPageBackground(DKInsPageInterfaceStyle(self.viewIfLoaded) == UIUserInterfaceStyleDark);
+    if (DKMessagesThemeActive() && [color isKindOfClass:UIColor.class]) {
+        color = DKMessagesEffectivePageBackground(DKInsPageInterfaceStyle(self.viewIfLoaded) == UIUserInterfaceStyleDark);
     }
     %orig(color);
 }
@@ -1324,7 +1827,7 @@ void DKInstagramMessagesRefreshAppearance(void) {
 %hook AWEIMChatListViewController
 - (void)tableView:(UITableView *)table willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)path {
     %orig;
-    if (table == self.tableView && DKInstagramMessagesUIActive()) {
+    if (table == self.tableView && DKMessagesThemeActive()) {
         DKInsMsgSyncRowBackground(cell, YES, DKInsPageInterfaceStyle(table) == UIUserInterfaceStyleDark);
     }
 }
@@ -1338,34 +1841,34 @@ void DKInstagramMessagesRefreshAppearance(void) {
     %orig;
     if (!gDKInsMessageRoots) gDKInsMessageRoots = [NSHashTable weakObjectsHashTable];
     [gDKInsMessageRoots addObject:self];
-    BOOL active = DKInstagramMessagesUIActive();
-    DKInsSyncNativeSystemTheme(self.viewIfLoaded, active);
-    if (active && self.isViewLoaded) DKInsMsgSyncAncestorContainerBackgrounds(self.view, YES);
+    BOOL themeActive = DKMessagesThemeActive();
+    DKInsSyncNativeSystemTheme(self.viewIfLoaded, themeActive);
+    if (themeActive && self.isViewLoaded) DKInsMsgSyncAncestorContainerBackgrounds(self.view, YES);
 }
 
 - (void)viewDidLayoutSubviews {
     %orig;
-    if (DKInstagramMessagesUIActive() && self.isViewLoaded) {
+    if (DKMessagesThemeActive() && self.isViewLoaded) {
         DKInsMsgSyncAncestorContainerBackgrounds(self.view, YES);
     }
 }
 
 - (void)awe_themeReload {
     %orig;
-    if (DKInsIsNativeSystemThemeSyncing() || !self.viewIfLoaded.window || !DKInstagramMessagesUIActive()) return;
+    if (DKInsIsNativeSystemThemeSyncing() || !self.viewIfLoaded.window || !DKMessagesThemeActive()) return;
     static BOOL sDKInsMsgThemePending = NO;
     if (sDKInsMsgThemePending) return;
     sDKInsMsgThemePending = YES;
     __weak AWEIMMessageTabRootViewController *weakSelf = self;
     dispatch_async(dispatch_get_main_queue(), ^{
         sDKInsMsgThemePending = NO;
-        if (!DKInstagramMessagesUIActive()) return;
+        if (!DKMessagesThemeActive()) return;
         [UIView performWithoutAnimation:^{
             [CATransaction begin];
             [CATransaction setDisableActions:YES];
             DKInstagramMessagesRefreshAppearance();
             [weakSelf setNeedsStatusBarAppearanceUpdate];
-            DKInstagramDockRefresh();
+            if (DKInstagramStyleEnabled()) DKInstagramDockRefresh();
             [CATransaction commit];
         }];
     });
@@ -1373,7 +1876,7 @@ void DKInstagramMessagesRefreshAppearance(void) {
 
 
 - (UIStatusBarStyle)preferredStatusBarStyle {
-    if (!DKInstagramMessagesUIActive()) return %orig;
+    if (!DKMessagesThemeActive()) return %orig;
     BOOL dark = DKInsPageInterfaceStyle(self.viewIfLoaded) == UIUserInterfaceStyleDark;
     return dark ? UIStatusBarStyleLightContent : UIStatusBarStyleDarkContent;
 }
@@ -1421,6 +1924,12 @@ void DKInstagramMessagesRefreshAppearance(void) {
     }
     if (NSClassFromString(@"AWEIMMessageTabRootViewController")) {
         %init(DKInsMsgRootVCHooks);
+    }
+    Class msgYYCls = NSClassFromString(@"YYLabel");
+    if (msgYYCls
+        && [msgYYCls instancesRespondToSelector:NSSelectorFromString(@"setTextLayout:")]
+        && [msgYYCls instancesRespondToSelector:NSSelectorFromString(@"setAttributedText:")]) {
+        %init(DKInsMsgYYLabelHooks, DKInsMsgYYLabelHookTarget = msgYYCls);
     }
     [NSNotificationCenter.defaultCenter addObserverForName:DKInstagramSelfNoteDidChangeNotification
                                                     object:nil

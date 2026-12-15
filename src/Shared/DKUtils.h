@@ -41,8 +41,12 @@ BOOL DKAppearanceFollowsDouyin(void);
 /// 读取真实 iOS 系统深浅色外观（穿透抖音锁死为浅色的 UIWindow.overrideUserInterfaceStyle）。
 UIUserInterfaceStyle DKSystemInterfaceStyle(UIView *refView);
 
-/// 读取抖音应用内当前主题深浅色外观（AWEUIThemeManager isLightTheme）。
+/// 读取抖音应用内当前主题深浅色外观（AWEUIThemeManager isLightTheme 原始值）。
 UIUserInterfaceStyle DKDouyinInterfaceStyle(UIView *refView);
+
+/// 内部护栏：读取抖音原始 AWEUIThemeManager 状态时绕过「跟随系统」主题覆写。
+BOOL DKBypassDouyinThemeOverride(void);
+void DKSetBypassDouyinThemeOverride(BOOL bypass);
 
 /// 插件全局统一深浅色外观入口（按「深浅色外观跟随」单选返回系统或抖音深浅色，对全插件所有界面生效）。
 UIUserInterfaceStyle DKPluginInterfaceStyle(UIView *refView);
