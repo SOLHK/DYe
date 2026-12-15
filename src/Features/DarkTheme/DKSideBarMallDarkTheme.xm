@@ -105,7 +105,39 @@ static BOOL DKDarkExtractRGBA(UIColor *color, UITraitCollection *traits,
                               CGFloat *r, CGFloat *g, CGFloat *b, CGFloat *a) {
     if (!color) return NO;
     UIColor *resolved = traits ? [color resolvedColorWithTraitCollection:traits] : color;
-    return DKColorExtractRGBA(resolved, r, g, b, a);
+    CGFloat rr = 0, gg = 0, bb = 0, aa = 0;
+    if ([resolved getRed:&rr green:&gg blue:&bb alpha:&aa]) {
+        if (r) *r = rr;
+        if (g) *g = gg;
+        if (b) *b = bb;
+        if (a) *a = aa;
+        return YES;
+    }
+    CGFloat white = 0;
+    if ([resolved getWhite:&white alpha:&aa]) {
+        if (r) *r = white;
+        if (g) *g = white;
+        if (b) *b = white;
+        if (a) *a = aa;
+        return YES;
+    }
+    CGColorRef cg = resolved.CGColor;
+    if (!cg) return NO;
+    size_t n = CGColorGetNumberOfComponents(cg);
+    const CGFloat *comps = CGColorGetComponents(cg);
+    if (!comps || n < 2) return NO;
+    if (n == 2) {
+        if (r) *r = comps[0];
+        if (g) *g = comps[0];
+        if (b) *b = comps[0];
+        if (a) *a = comps[1];
+        return YES;
+    }
+    if (r) *r = comps[0];
+    if (g) *g = comps[1];
+    if (b) *b = comps[2];
+    if (a) *a = (n >= 4) ? comps[3] : CGColorGetAlpha(cg);
+    return YES;
 }
 
 static inline CGFloat DKDarkLuminance(CGFloat r, CGFloat g, CGFloat b) {
@@ -436,7 +468,7 @@ static UIColor *DKDarkRemapInkColor(UIColor *src, UITraitCollection *traits) {
 
 static NSAttributedString *DKDarkRemapAttributedString(NSAttributedString *attr, UITraitCollection *traits, BOOL *didChangeOut) {
     if (![attr isKindOfClass:NSAttributedString.class] || attr.length == 0) return nil;
-    NSMutableAttributedString *mut = nil;
+    __block NSMutableAttributedString *mut = nil;
     NSRange full = NSMakeRange(0, attr.length);
     for (NSString *attrName in @[ NSForegroundColorAttributeName, @"CTForegroundColor" ]) {
         [attr enumerateAttribute:attrName inRange:full options:0 usingBlock:^(id val, NSRange range, __unused BOOL *stop) {
@@ -666,19 +698,7 @@ static UIImage *DKDarkRemapOutlineIconIfEligible(UIImage *img, BOOL allowDualTon
     if (!cg) return nil;
     size_t w = CGImageGetWidth(cg);
     size_t h = CGImageGetHeight(cg);
-    if (w < 8 || h < 8 || w > 240 || h > 240) {
-        objc_setAssociatedObject(img, &kDKDarkCachedDualToneImageKey, NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        return nil;
-    }
-
-    if (!allowDualToneMediumIcon) {
-        if (DKImageIsMonochromeDarkIcon(img)) {
-            UIImage *whiteMono = DKWhiteInvertedIconImage(img);
-            objc_setAssociatedObject(img, &kDKDarkCachedDualToneImageKey,
-                                     whiteMono ?: (UIImage *)NSNull.null,
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            return whiteMono;
-        }
+    if (w < 6 || h < 6 || w > 240 || h > 240) {
         objc_setAssociatedObject(img, &kDKDarkCachedDualToneImageKey, NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return nil;
     }
@@ -711,6 +731,8 @@ static UIImage *DKDarkRemapOutlineIconIfEligible(UIImage *img, BOOL allowDualTon
     size_t total = w * h;
     size_t transparentCount = 0;
     size_t darkStrokeCount = 0;
+    size_t coloredCount = 0;
+    CGFloat maxNeutralLum = allowDualToneMediumIcon ? 0.44 : 0.64;
     if (cornersTransparent) {
         for (size_t i = 0; i < total; i++) {
             uint8_t a = buf[i * 4 + 3];
@@ -722,7 +744,11 @@ static UIImage *DKDarkRemapOutlineIconIfEligible(UIImage *img, BOOL allowDualTon
             CGFloat r = MIN(1.0, (CGFloat)buf[i * 4 + 0] * invA);
             CGFloat g = MIN(1.0, (CGFloat)buf[i * 4 + 1] * invA);
             CGFloat b = MIN(1.0, (CGFloat)buf[i * 4 + 2] * invA);
-            if (DKDarkChroma(r, g, b) <= 0.17 && DKDarkLuminance(r, g, b) < 0.38) {
+            CGFloat ch = DKDarkChroma(r, g, b);
+            CGFloat lum = DKDarkLuminance(r, g, b);
+            if (ch > 0.18) {
+                coloredCount++;
+            } else if (lum < maxNeutralLum) {
                 darkStrokeCount++;
             }
         }
@@ -730,7 +756,10 @@ static UIImage *DKDarkRemapOutlineIconIfEligible(UIImage *img, BOOL allowDualTon
 
     CGFloat transRatio = (CGFloat)transparentCount / (CGFloat)total;
     CGFloat darkRatio = (CGFloat)darkStrokeCount / (CGFloat)total;
-    if (!cornersTransparent || transRatio < 0.42 || darkRatio < 0.022 || darkRatio > 0.34) {
+    CGFloat minTrans = allowDualToneMediumIcon ? 0.42 : 0.25;
+    CGFloat maxDark = allowDualToneMediumIcon ? 0.34 : 0.62;
+    BOOL rejectForColor = (!allowDualToneMediumIcon && coloredCount > 4);
+    if (!cornersTransparent || rejectForColor || transRatio < minTrans || darkRatio < 0.015 || darkRatio > maxDark) {
         CGContextRelease(ctx);
         CGColorSpaceRelease(cs);
         free(buf);
@@ -747,8 +776,8 @@ static UIImage *DKDarkRemapOutlineIconIfEligible(UIImage *img, BOOL allowDualTon
         CGFloat b = MIN(1.0, (CGFloat)buf[i * 4 + 2] * invA);
         CGFloat chroma = DKDarkChroma(r, g, b);
         CGFloat lum = DKDarkLuminance(r, g, b);
-        if (chroma <= 0.17 && lum < 0.46) {
-            CGFloat targetLum = 0.94 - lum * 0.22;
+        if (chroma <= 0.17 && lum < maxNeutralLum) {
+            CGFloat targetLum = (lum < 0.38) ? (0.94 - lum * 0.20) : 0.68;
             uint8_t outC = (uint8_t)llround(MIN(255.0, MAX(0.0, targetLum * (CGFloat)a)));
             buf[i * 4 + 0] = outC;
             buf[i * 4 + 1] = outC;
