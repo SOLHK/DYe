@@ -3522,31 +3522,35 @@ static void DKInsSyncProfileTabListContainers(UIViewController *tabListVC) {
 %group DKInsProfileDCFeedColorHooks
 %hook DKProfDCFeedHookTarget
 - (id)collectionViewBackgroundColor {
-    if (DKProfileSurfaceThemeActive() && DKInsProfOwningVCForView(self.viewIfLoaded)) {
-        return DKProfileEffectivePageBackground(DKInsPageInterfaceStyle(self.viewIfLoaded) == UIUserInterfaceStyleDark);
+    UIViewController *vc = (UIViewController *)self;
+    if (DKProfileSurfaceThemeActive() && DKInsProfOwningVCForView(vc.viewIfLoaded)) {
+        return DKProfileEffectivePageBackground(DKInsPageInterfaceStyle(vc.viewIfLoaded) == UIUserInterfaceStyleDark);
     }
     return %orig;
 }
 - (id)currentTopGradientViewColor {
-    if (DKProfileSurfaceThemeActive() && DKInsProfOwningVCForView(self.viewIfLoaded)) {
+    UIViewController *vc = (UIViewController *)self;
+    if (DKProfileSurfaceThemeActive() && DKInsProfOwningVCForView(vc.viewIfLoaded)) {
         if (DKInstagramProfileUIActive()) return UIColor.clearColor;
-        return DKProfileEffectivePageBackground(DKInsPageInterfaceStyle(self.viewIfLoaded) == UIUserInterfaceStyleDark);
+        return DKProfileEffectivePageBackground(DKInsPageInterfaceStyle(vc.viewIfLoaded) == UIUserInterfaceStyleDark);
     }
     return %orig;
 }
 - (id)currentContainerViewBackgroundColor {
-    if (DKProfileSurfaceThemeActive() && DKInsProfOwningVCForView(self.viewIfLoaded)) {
-        return DKProfileEffectivePageBackground(DKInsPageInterfaceStyle(self.viewIfLoaded) == UIUserInterfaceStyleDark);
+    UIViewController *vc = (UIViewController *)self;
+    if (DKProfileSurfaceThemeActive() && DKInsProfOwningVCForView(vc.viewIfLoaded)) {
+        return DKProfileEffectivePageBackground(DKInsPageInterfaceStyle(vc.viewIfLoaded) == UIUserInterfaceStyleDark);
     }
     return %orig;
 }
 - (void)viewDidLayoutSubviews {
     %orig;
-    if (!self.isViewLoaded || !DKInsProfOwningVCForView(self.view)) return;
+    UIViewController *vc = (UIViewController *)self;
+    if (!vc.isViewLoaded || !DKInsProfOwningVCForView(vc.view)) return;
     BOOL active = DKProfileSurfaceThemeActive();
-    BOOL dark = active && (DKInsPageInterfaceStyle(self.view) == UIUserInterfaceStyleDark);
-    UIView *grad = [DKInsProfSafeVal(self, @"topGradientView") isKindOfClass:UIView.class]
-        ? (UIView *)DKInsProfSafeVal(self, @"topGradientView") : nil;
+    BOOL dark = active && (DKInsPageInterfaceStyle(vc.view) == UIUserInterfaceStyleDark);
+    UIView *grad = [DKInsProfSafeVal(vc, @"topGradientView") isKindOfClass:UIView.class]
+        ? (UIView *)DKInsProfSafeVal(vc, @"topGradientView") : nil;
     if (grad) DKInsProfSyncGradientView(grad, active, dark, YES);
 }
 %end
@@ -3561,21 +3565,23 @@ static void DKInsSyncProfileTabListContainers(UIViewController *tabListVC) {
 %hook DKProfPostWorkHookTarget
 - (void)updateBackgroundColor {
     %orig;
-    if (!self.isViewLoaded || !DKInsProfOwningVCForView(self.view)) return;
+    UIViewController *vc = (UIViewController *)self;
+    if (!vc.isViewLoaded || !DKInsProfOwningVCForView(vc.view)) return;
     BOOL active = DKProfileSurfaceThemeActive();
-    BOOL dark = active && (DKInsPageInterfaceStyle(self.view) == UIUserInterfaceStyleDark);
-    DKInsProfSyncRowSurfaceView(self.view, active, dark, NO);
-    UIView *wfGrad = [DKInsProfSafeVal(self, @"waterFallGradientView") isKindOfClass:UIView.class]
-        ? (UIView *)DKInsProfSafeVal(self, @"waterFallGradientView") : nil;
+    BOOL dark = active && (DKInsPageInterfaceStyle(vc.view) == UIUserInterfaceStyleDark);
+    DKInsProfSyncRowSurfaceView(vc.view, active, dark, NO);
+    UIView *wfGrad = [DKInsProfSafeVal(vc, @"waterFallGradientView") isKindOfClass:UIView.class]
+        ? (UIView *)DKInsProfSafeVal(vc, @"waterFallGradientView") : nil;
     if (wfGrad) DKInsProfSyncGradientView(wfGrad, active, dark, YES);
 }
 - (void)viewDidLayoutSubviews {
     %orig;
-    if (!self.isViewLoaded || !DKInsProfOwningVCForView(self.view)) return;
+    UIViewController *vc = (UIViewController *)self;
+    if (!vc.isViewLoaded || !DKInsProfOwningVCForView(vc.view)) return;
     BOOL active = DKProfileSurfaceThemeActive();
-    BOOL dark = active && (DKInsPageInterfaceStyle(self.view) == UIUserInterfaceStyleDark);
-    UIView *wfGrad = [DKInsProfSafeVal(self, @"waterFallGradientView") isKindOfClass:UIView.class]
-        ? (UIView *)DKInsProfSafeVal(self, @"waterFallGradientView") : nil;
+    BOOL dark = active && (DKInsPageInterfaceStyle(vc.view) == UIUserInterfaceStyleDark);
+    UIView *wfGrad = [DKInsProfSafeVal(vc, @"waterFallGradientView") isKindOfClass:UIView.class]
+        ? (UIView *)DKInsProfSafeVal(vc, @"waterFallGradientView") : nil;
     if (wfGrad) DKInsProfSyncGradientView(wfGrad, active, dark, YES);
 }
 %end

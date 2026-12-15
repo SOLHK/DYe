@@ -1962,8 +1962,8 @@ static void DKTrackEmoticonBar(UIView *bar) API_AVAILABLE(ios(26.0)) {
 }
 - (void)didMoveToWindow {
     %orig;
-    if (self.window && gDarkInkActive && gLastPanelSlot && [self isDescendantOfView:gLastPanelSlot]) {
-        DKApplyDarkInkToViewTree(self, 0);
+    if (((UIView *)self).window && gDarkInkActive && gLastPanelSlot && [(UIView *)self isDescendantOfView:gLastPanelSlot]) {
+        DKApplyDarkInkToViewTree((UIView *)self, 0);
     }
 }
 %end
