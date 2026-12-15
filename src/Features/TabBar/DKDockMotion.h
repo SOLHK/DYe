@@ -125,11 +125,11 @@ static inline DKDockStyleParams DKDockParamsForStyle(DKDockPhysicsStyle style) {
         p.nearTau = 0.011;
         p.farTau = 0.032;
         p.sigmaSq = 0.18;
-        p.macroOmegaBase = 14.6;
-        p.macroZetaBase = 0.85;
+        p.macroOmegaBase = 15.2;
+        p.macroZetaBase = 0.88;
         p.shellHeldW = 38.5;
-        p.shellFreeW = 16.8;
-        p.shellFreeZ = 0.82;
+        p.shellFreeW = 17.4;
+        p.shellFreeZ = 0.86;
         p.pullScaleY = 22.0;
         p.elasticY1 = 2.54;
         p.elasticY2 = 0.31;
@@ -917,8 +917,9 @@ static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, 
             double v = m->progress.v;
             double room = v > 0.0 ? 1.035 - m->progress.x : m->progress.x + 0.045;
             double braking = v * v / (2.0 * fmax(0.0003, room));
-            double normalLimit = siri ? 77.0 : 105.0;
-            if (braking > normalLimit) {
+            double normalLimit = siri ? 77.0 : 108.0;
+            double hardBrakeThreshold = normalLimit * 1.32;
+            if (braking > hardBrakeThreshold) {
                 double limit = fmin(siri ? 1750.0 : 2000.0, braking);
                 double duration = fmin(h, fabs(v) / limit);
                 double next = v - copysign(limit * duration, v);
@@ -926,8 +927,10 @@ static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, 
                 m->progress.a = (next - v) / h;
                 m->progress.v = next;
             } else {
-                double releaseMaxV = (siri ? 4.4 : 5.6) * rateScale;
-                double adaptAccelLimit = normalLimit * (m->velocityAdaptive ? fmax(0.55, rateScale * 1.15) : 1.0);
+                double releaseMaxV = (siri ? 4.4 : 5.8) * rateScale;
+                double baseAccel = normalLimit * (m->velocityAdaptive ? fmax(0.55, rateScale * 1.15) : 1.0);
+                double smoothBrake = fmax(baseAccel, normalLimit + fmax(0.0, braking - normalLimit * 0.72) * 0.75);
+                double adaptAccelLimit = fmin(siri ? 1750.0 : 2000.0, smoothBrake);
                 if (gap * v > 0.0 && fabs(v) > releaseMaxV) {
                     releaseMaxV = fmin((siri ? 7.8 : 10.5) * fmax(1.0, rateScale), fabs(v));
                 }

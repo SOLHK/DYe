@@ -303,6 +303,7 @@ static BOOL DKInsApplyClearGlassToPlatter(UIView *platter,
     BOOL _usesLiquidGlass;
     BOOL _materialInitialized;
     double _motionAnchorProgress;
+    BOOL _hasExplicitMotionAnchor;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -1570,6 +1571,12 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
     [self applyCurrentDockPose];
 }
 
+- (void)beginMotionWithAnchorProgress:(double)anchorProgress {
+    double clamped = isfinite(anchorProgress) ? fmax(0.0, fmin(1.0, anchorProgress)) : 0.0;
+    _motionAnchorProgress = (clamped >= 0.5) ? 1.0 : 0.0;
+    _hasExplicitMotionAnchor = YES;
+}
+
 - (void)applyDockFrame:(DKDockFrame)frame siriai:(BOOL)siriai materialProgress:(double)materialProgress {
     if (frame.physicsDisabled && !_dockFrame.physicsDisabled) {
         [_selectionPill.layer removeAnimationForKey:@"dk.insGlassLensSwell"];
@@ -1721,11 +1728,16 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
                                         restVisW, restVisH);
         _layoutCapsuleFrame = _macroCapsuleFrame;
         _motionAnchorProgress = 0.0;
+        _hasExplicitMotionAnchor = NO;
         _atRestApplied = YES;
         [CATransaction commit];
         return;
     }
-    if (_atRestApplied || f.phase == DKDockContact || f.phase == DKDockRest) {
+    if (!_hasExplicitMotionAnchor && (_atRestApplied || f.phase == DKDockContact || f.phase == DKDockRest)) {
+        _motionAnchorProgress = (p >= 0.5) ? 1.0 : 0.0;
+    }
+    if (f.settled) {
+        _hasExplicitMotionAnchor = NO;
         _motionAnchorProgress = (p >= 0.5) ? 1.0 : 0.0;
     }
     _atRestApplied = NO;
@@ -1782,8 +1794,11 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
         _siriaiLineLayer.opacity = lineOp;
     } else {
         int isHeld = (f.phase == DKDockContact || f.phase == DKDockTracking || f.phase == DKDockReversing) ? 1 : 0;
-        double inferredGoal = (fabs(f.velocity) > 0.08) ? (f.velocity > 0.0 ? 1.0 : 0.0) : (p >= 0.5 ? 1.0 : 0.0);
-        double hudP = f.settled ? p : DKTikTokResolveCalmHUDProgress(p, _motionAnchorProgress, inferredGoal, isHeld, 0);
+        double explicitGoal = isfinite(_motionMacroGoal) ? fmax(0.0, fmin(1.0, _motionMacroGoal))
+            : ((fabs(f.velocity) > 0.08) ? (f.velocity > 0.0 ? 1.0 : 0.0) : (p >= 0.5 ? 1.0 : 0.0));
+        double hudP = f.settled ? p
+            : DKTikTokResolveCalmHUDProgress(p, _motionAnchorProgress, explicitGoal, isHeld,
+                                             _feedTableActivelyScrolling ? 1 : 0);
         DKTikTokLiquidOptics layoutOptics = {0};
         DKTikTokDockGeometry layoutShape = DKTikTokDockShapeLiquid(
             rest.size.width, rest.size.height, rest.size.width * 0.81, 0.0, 0.0, 1.0, bottomLimit,
@@ -1795,18 +1810,19 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
         double liveMicro = reduceMotion ? 0.0
             : DKTikTokResolveBodyMicroDrive(f.strain, f.velocity, f.fingerVelocity, travelFromAnchor, isHeld);
         double liveTension = reduceMotion ? 0.0
-            : DKDockLimit((f.velocity * 0.16 + f.strain * 0.52) * (0.28 + 0.72 * microHandoff), -1.0, 1.0);
+            : DKDockLimit((f.velocity * 0.14 + f.strain * 0.48) * (0.28 + 0.72 * microHandoff), -1.0, 1.0);
         DKTikTokLiquidOptics optics = {0};
+        // 统一纵向物理预算：避免 optics.liftY + f.shellY + warp.offsetY 三重纵向位移叠加导致快速上下连滑视频时底栏抽动
         DKTikTokDockGeometry shape = DKTikTokDockShapeLiquid(
             rest.size.width, rest.size.height, rest.size.width * 0.81, 0.0, 0.0, 1.0, bottomLimit,
-            rawP, liveTension, liveMicro, f.directionBlend,
+            rawP, liveTension, liveMicro * 0.36, f.directionBlend,
             _lightAppearance ? 1 : 0, reduceMotion ? 1 : 0, &optics);
         sx = (CGFloat)fmax(0.72, shape.scaleX);
         sy = (CGFloat)fmax(0.72, shape.scaleY);
         iconScale = (CGFloat)fmax(0.76, fmin(1.08, shape.iconScale));
         dx = (CGFloat)f.shellX;
         CGFloat macroDy = (CGFloat)(shape.capsuleCenterY - rest.size.height * 0.5);
-        CGFloat microDy = (CGFloat)(f.shellY * (0.30 + 0.70 * microHandoff));
+        CGFloat microDy = (CGFloat)(f.shellY * 0.58 * (0.35 + 0.65 * microHandoff));
         dy = macroDy + microDy;
         glassAlpha = 1.0;
         iconAlpha = 1.0;
@@ -1853,9 +1869,9 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
     if (!reduceMotion && visibleGlass > 1e-4) {
         DKDockGlassWarp warp = DKDockGlassProject(f, rest.size.width, visH, MAX(0.05, renderSy));
         double dSx = (warp.scaleX - 1.0) * 0.78;
-        double dSy = (warp.scaleY - 1.0) * 1.15;
+        double dSy = (warp.scaleY - 1.0) * (_siriaiMode ? 1.15 : 0.82);
         double tx2D = warp.offsetX * 0.58;
-        double ty2D = warp.offsetY * 1.10;
+        double ty2D = warp.offsetY * (_siriaiMode ? 1.05 : 0.24);
         double warpMag = fmax(fmax(fabs(dSx), fabs(dSy)) / 0.0012,
                               fmax(fabs(tx2D), fabs(ty2D)) / 0.045);
         if (warpMag > 0.15) {

@@ -1185,7 +1185,13 @@ void DKProgressOffsetFollowLiveDockTop(UIWindow *window, CGFloat windowDockTop, 
                 }
                 if (!cell) continue;
                 // 关键 120Hz 减负：AWEFeedNodeTableView.awe_cachedCells 会常驻保留 5~6 个离屏 Cell（y=-4864..-62）在 window 内，
-                // 直接按 table 视口裁剪剔除离屏缓存 Cell，仅实时驱动当前在屏页，将每 8.33ms 联动开销降低 85%+ 且零堆分配！
+                // 优先以 O(1) visibleCells 指针判等剔除离屏缓存 Cell（省去每 8.33ms 对 6~8 个离屏 Cell 做 convertRect: 矩阵变换），仅实时驱动当前在屏页！
+                NSArray<UITableViewCell *> *visCells = table.visibleCells;
+                if (visCells.count > 0 && [cell isKindOfClass:UITableViewCell.class]
+                    && ![visCells containsObject:(UITableViewCell *)cell]) {
+                    record.deferredDockSync = YES;
+                    continue;
+                }
                 if (!CGRectIntersectsRect([cell convertRect:cell.bounds toView:table], cachedActiveBand)) {
                     record.deferredDockSync = YES;
                     continue;
@@ -1306,7 +1312,7 @@ NSUInteger DKProgressOffsetPrewarmIdleNow(NSUInteger maxCount) {
         DKProgressDockRecord *record = objc_getAssociatedObject(root, &kDKProgressDockRecordKey);
         if (!record) continue;
         UITableView *table = record.table;
-        if (table && (table.tracking || table.dragging || table.decelerating)) continue;
+        if (table && (table.tracking || table.dragging)) continue;
         if (!DKProgressOffsetRootInPrewarmBand(root, record)) continue;
         AWEPlayInteractionViewController *page = record.page;
         if (!DKProgressOffsetPageSupportsOffscreenDock(page, root)) {
@@ -1401,7 +1407,7 @@ NSUInteger DKProgressOffsetPrewarmIdleNow(NSUInteger maxCount) {
 
 static void DKProgressOffsetStopIdlePrewarmObserver(void) {
     if (!gDKProgressIdlePrewarmObserver) return;
-    CFRunLoopRemoveObserver(CFRunLoopGetMain(), gDKProgressIdlePrewarmObserver, kCFRunLoopDefaultMode);
+    CFRunLoopRemoveObserver(CFRunLoopGetMain(), gDKProgressIdlePrewarmObserver, kCFRunLoopCommonModes);
     CFRelease(gDKProgressIdlePrewarmObserver);
     gDKProgressIdlePrewarmObserver = NULL;
 }
@@ -1416,7 +1422,7 @@ static void DKProgressOffsetScheduleIdlePrewarm(void) {
             if (!DKProgressOffsetPrewarmIdleNow(1)) DKProgressOffsetStopIdlePrewarmObserver();
         });
     if (gDKProgressIdlePrewarmObserver) {
-        CFRunLoopAddObserver(CFRunLoopGetMain(), gDKProgressIdlePrewarmObserver, kCFRunLoopDefaultMode);
+        CFRunLoopAddObserver(CFRunLoopGetMain(), gDKProgressIdlePrewarmObserver, kCFRunLoopCommonModes);
     }
 }
 

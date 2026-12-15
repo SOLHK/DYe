@@ -35,6 +35,9 @@ static BOOL gPressDragged;
 static __weak UITouch *gDockSlideTouch;
 static __weak UIView *gDockSlideContainer;
 static __weak UIView *gDockSlideHoveredButton;
+static NSArray<UIView *> *gDockSlideCachedButtons;
+static CGFloat gDockSlideCachedMidX[8];
+static CGRect gDockSlideCachedHitZone;
 static NSInteger gDockSlideStartSlot = NSNotFound;
 static NSInteger gDockSlideCurrentSlot = NSNotFound;
 static BOOL gDockSlideMovedAcrossSlots = NO;
@@ -76,6 +79,8 @@ static char kDKCachedMediaLayerBoxKey;
 
 @interface DKWeakLayerRefBox : NSObject
 @property (nonatomic, weak) CALayer *layer;
+@property (nonatomic, assign) BOOL searched;
+@property (nonatomic, assign) NSUInteger subviewCountStamp;
 @end
 @implementation DKWeakLayerRefBox
 @end
@@ -88,16 +93,16 @@ static void DKMotionConfigureHighFPS(CAAnimation *animation) {
 }
 
 static CAMediaTimingFunction *DKLiquidDecelCurve(void) {
-    return [CAMediaTimingFunction functionWithControlPoints:0.18f :1.0f :0.32f :1.0f];
+    return [CAMediaTimingFunction functionWithControlPoints:0.16f :1.0f :0.30f :1.0f];
 }
 
 static CAMediaTimingFunction *DKLiquidSoftCurve(void) {
-    return [CAMediaTimingFunction functionWithControlPoints:0.24f :0.88f :0.30f :1.0f];
+    return [CAMediaTimingFunction functionWithControlPoints:0.22f :0.92f :0.28f :1.0f];
 }
 
 static CAMediaTimingFunction *DKLiquidExitCurve(void) {
-    // Cushioned S-deceleration exit (liquidglass.onemorethink.dev fluid ease-out) instead of harsh linear drop
-    return [CAMediaTimingFunction functionWithControlPoints:0.22f :0.94f :0.36f :1.0f];
+    // Cushioned S-deceleration exit (iOS 26 fluid ease-out) instead of harsh linear drop
+    return [CAMediaTimingFunction functionWithControlPoints:0.20f :0.95f :0.32f :1.0f];
 }
 
 static NSValue *DKMotionPose(CGFloat scale, CGFloat y) {
@@ -247,30 +252,34 @@ void DKInteractionPulseTabGlyph(UIView *glyphOrButton) {
 }
 
 // Search is driven by editing and empty/nonempty edges, never by each
-// keystroke. Animate the material separately from the text/caret.
+// keystroke. Animate the material separately from the text/caret with continuous presentation handoff.
 void DKInteractionSearchMotion(UIView *surface, UIView *button, UIView *panel, BOOL opening) {
     if (!gMotionEnabled) return;
-    NSValue *rest = DKMotionPose(1, 0);
     if (surface && !surface.hidden) {
-        CATransform3D stretch = CATransform3DMakeScale(opening ? 1.034 : 0.976, opening ? 1.11 : 0.935, 1);
-        CATransform3D rebound = CATransform3DMakeScale(opening ? 0.990 : 1.008, opening ? 0.985 : 1.012, 1);
-        DKMotionPlayTimed(surface, DKInputKey,
-                          @[rest, [NSValue valueWithCATransform3D:stretch], [NSValue valueWithCATransform3D:rebound], rest],
-                          @[ @0.0, @0.34, @0.72, @1.0 ],
-                          opening ? 0.44 : 0.36);
+        CATransform3D live = DKAdditivePresentationTransform(surface, DKInputKey);
+        [surface.layer removeAnimationForKey:DKInputKey];
+        CATransform3D start = CATransform3DConcat(
+            live,
+            CATransform3DMakeScale(opening ? 0.984 : 1.012, opening ? 0.962 : 1.024, 1.0));
+        DKMotionSpringTransform(surface, DKInputKey, start, CATransform3DIdentity,
+                                opening ? 18.2 : 18.8, 0.86, 0.0, NO);
     }
     if (button && !button.hidden) {
-        CATransform3D pinch = CATransform3DMakeScale(opening ? 0.66 : 0.82, 0.80, 1);
+        CATransform3D liveBtn = DKAdditivePresentationTransform(button, DKInputKey);
+        [button.layer removeAnimationForKey:DKInputKey];
+        CATransform3D pinch = CATransform3DMakeScale(opening ? 0.84 : 0.90, 0.88, 1.0);
         pinch.m41 = (button.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft ? 1 : -1)
-            * (opening ? 15 : 8);
-        DKMotionSpringTransform(button, DKInputKey, pinch, CATransform3DIdentity,
-                                opening ? 16.0 : 16.8, 0.74, 0.0, NO);
+            * (opening ? 10.0 : 6.0);
+        DKMotionSpringTransform(button, DKInputKey, CATransform3DConcat(liveBtn, pinch), CATransform3DIdentity,
+                                opening ? 18.0 : 18.6, 0.85, 0.0, NO);
     }
     if (panel && !panel.hidden && panel.superview) {
-        CATransform3D start = CATransform3DMakeScale(0.952, 0.936, 1);
-        start.m42 = -MIN(24.0, CGRectGetHeight(panel.bounds) * 0.038);
-        DKMotionSpringTransform(panel, DKPageKey, start, CATransform3DIdentity,
-                                opening ? 15.8 : 16.6, 0.76, 0.0, NO);
+        CATransform3D livePanel = DKAdditivePresentationTransform(panel, DKPageKey);
+        [panel.layer removeAnimationForKey:DKPageKey];
+        CATransform3D start = CATransform3DMakeScale(0.988, 0.986, 1.0);
+        start.m42 = -MIN(12.0, CGRectGetHeight(panel.bounds) * 0.020);
+        DKMotionSpringTransform(panel, DKPageKey, CATransform3DConcat(livePanel, start), CATransform3DIdentity,
+                                opening ? 17.8 : 18.4, 0.87, 0.0, NO);
     }
 }
 
@@ -367,48 +376,61 @@ static void DKSettleDockHoveredButton(UIView *btn) {
     if (!glyph) return;
     CATransform3D cur = DKAdditivePresentationTransform(glyph, DKDockHoverKey);
     [glyph.layer removeAnimationForKey:DKDockHoverKey];
-    DKMotionSpringTransform(glyph, DKDockHoverKey, cur, CATransform3DIdentity, 16.2, 0.74, 0.0, NO);
+    DKMotionSpringTransform(glyph, DKDockHoverKey, cur, CATransform3DIdentity, 18.4, 0.85, 0.0, NO);
 }
 
 static void DKUpdateDockSlideHover(UIWindow *window, CGPoint winPt, BOOL began) {
     UIView *container = gDockSlideContainer;
     if (!container || !container.window) return;
-    UITabBar *tabBar = [container isKindOfClass:UITabBar.class]
-        ? (UITabBar *)container
-        : DKFindTabBarInView(container, 4);
 
-    NSMutableArray<UIView *> *buttons = [NSMutableArray arrayWithCapacity:6];
-    if (tabBar) {
-        DKCollectSortedTabButtons(tabBar, buttons, 5);
-    }
-    if (buttons.count == 0) {
-        for (UIView *sub in container.subviews) {
-            for (UIView *b in sub.subviews) {
-                if ([b isKindOfClass:UIButton.class] && !b.hidden) [buttons addObject:b];
+    NSArray<UIView *> *buttons = gDockSlideCachedButtons;
+    if (began || buttons.count < 2) {
+        UITabBar *tabBar = [container isKindOfClass:UITabBar.class]
+            ? (UITabBar *)container
+            : DKFindTabBarInView(container, 4);
+
+        NSMutableArray<UIView *> *collected = [NSMutableArray arrayWithCapacity:6];
+        if (tabBar) {
+            DKCollectSortedTabButtons(tabBar, collected, 5);
+        }
+        if (collected.count == 0) {
+            for (UIView *sub in container.subviews) {
+                for (UIView *b in sub.subviews) {
+                    if ([b isKindOfClass:UIButton.class] && !b.hidden) [collected addObject:b];
+                }
             }
         }
+        if (collected.count < 2) return;
+        if (collected.count > 8) [collected removeObjectsInRange:NSMakeRange(8, collected.count - 8)];
+
+        [collected sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
+            CGRect ra = [a convertRect:a.bounds toView:window];
+            CGRect rb = [b convertRect:b.bounds toView:window];
+            return CGRectGetMidX(ra) < CGRectGetMidX(rb) ? NSOrderedAscending : NSOrderedDescending;
+        }];
+
+        CGRect firstR = [collected.firstObject convertRect:collected.firstObject.bounds toView:window];
+        CGRect lastR = [collected.lastObject convertRect:collected.lastObject.bounds toView:window];
+        CGFloat minX = CGRectGetMinX(firstR) - 10.0;
+        CGFloat maxX = CGRectGetMaxX(lastR) + 10.0;
+        CGFloat minY = MIN(CGRectGetMinY(firstR), CGRectGetMinY(lastR)) - 22.0;
+        CGFloat maxY = MAX(CGRectGetMaxY(firstR), CGRectGetMaxY(lastR)) + 22.0;
+        gDockSlideCachedHitZone = CGRectMake(minX, minY, MAX(1.0, maxX - minX), MAX(1.0, maxY - minY));
+        for (NSUInteger i = 0; i < collected.count; i++) {
+            CGRect r = [collected[i] convertRect:collected[i].bounds toView:window];
+            gDockSlideCachedMidX[i] = CGRectGetMidX(r);
+        }
+        gDockSlideCachedButtons = [collected copy];
+        buttons = gDockSlideCachedButtons;
     }
-    if (buttons.count < 2) return;
 
-    [buttons sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
-        CGRect ra = [a convertRect:a.bounds toView:window];
-        CGRect rb = [b convertRect:b.bounds toView:window];
-        return CGRectGetMidX(ra) < CGRectGetMidX(rb) ? NSOrderedAscending : NSOrderedDescending;
-    }];
-
-    CGRect firstR = [buttons.firstObject convertRect:buttons.firstObject.bounds toView:window];
-    CGRect lastR = [buttons.lastObject convertRect:buttons.lastObject.bounds toView:window];
-    CGFloat minX = CGRectGetMinX(firstR) - 10.0;
-    CGFloat maxX = CGRectGetMaxX(lastR) + 10.0;
-    CGFloat minY = MIN(CGRectGetMinY(firstR), CGRectGetMinY(lastR)) - 22.0;
-    CGFloat maxY = MAX(CGRectGetMaxY(firstR), CGRectGetMaxY(lastR)) + 22.0;
-    if (winPt.x < minX || winPt.x > maxX || winPt.y < minY || winPt.y > maxY) return;
+    if (!CGRectContainsPoint(gDockSlideCachedHitZone, winPt)) return;
 
     NSInteger bestSlot = 0;
     CGFloat bestDist = CGFLOAT_MAX;
-    for (NSInteger i = 0; i < (NSInteger)buttons.count; i++) {
-        CGRect r = [buttons[(NSUInteger)i] convertRect:buttons[(NSUInteger)i].bounds toView:window];
-        CGFloat d = fabs(winPt.x - CGRectGetMidX(r));
+    NSInteger count = MIN(8, (NSInteger)buttons.count);
+    for (NSInteger i = 0; i < count; i++) {
+        CGFloat d = fabs(winPt.x - gDockSlideCachedMidX[i]);
         if (d < bestDist) {
             bestDist = d;
             bestSlot = i;
@@ -424,7 +446,7 @@ static void DKUpdateDockSlideHover(UIWindow *window, CGPoint winPt, BOOL began) 
         UIView *glyph = DKResolveTabGlyphTarget(btn);
         CATransform3D cur = DKAdditivePresentationTransform(glyph, DKDockHoverKey);
         DKMotionSpringTransform(glyph, DKDockHoverKey, cur,
-                                DKMotionTransformXYScale(0.0, -2.6, 1.15, 1.17), 17.2, 0.72, 0.0, YES);
+                                DKMotionTransformXYScale(0.0, -2.2, 1.13, 1.15), 18.4, 0.84, 0.0, YES);
         return;
     }
 
@@ -439,9 +461,9 @@ static void DKUpdateDockSlideHover(UIWindow *window, CGPoint winPt, BOOL began) 
         UIView *glyph = DKResolveTabGlyphTarget(newBtn);
         CATransform3D cur = DKAdditivePresentationTransform(glyph, DKDockHoverKey);
         CATransform3D from = CATransform3DIsIdentity(cur)
-            ? DKMotionTransformXYScale(0.0, 1.0, 0.92, 0.90) : cur;
-        CATransform3D hover = DKMotionTransformXYScale(0.0, -3.2, 1.18, 1.21);
-        DKMotionSpringTransform(glyph, DKDockHoverKey, from, hover, 17.6, 0.70, 0.0, YES);
+            ? DKMotionTransformXYScale(0.0, 0.8, 0.94, 0.93) : cur;
+        CATransform3D hover = DKMotionTransformXYScale(0.0, -2.6, 1.15, 1.17);
+        DKMotionSpringTransform(glyph, DKDockHoverKey, from, hover, 18.8, 0.84, 0.0, YES);
         if (!DKPrefBool(DKKeyTabBarDisableHaptic)) {
             if (!gDockSlideHaptic) gDockSlideHaptic = [[UISelectionFeedbackGenerator alloc] init];
             [gDockSlideHaptic selectionChanged];
@@ -457,6 +479,8 @@ static void DKFinishDockSlideHover(BOOL cancelled) {
     gDockSlideTouch = nil;
     gDockSlideContainer = nil;
     gDockSlideHoveredButton = nil;
+    gDockSlideCachedButtons = nil;
+    gDockSlideCachedHitZone = CGRectZero;
     gDockSlideStartSlot = NSNotFound;
     gDockSlideCurrentSlot = NSNotFound;
     gDockSlideMovedAcrossSlots = NO;
@@ -832,8 +856,8 @@ static void DKTrackPress(UIView *view, UIWindow *window, CGPoint point, BOOL beg
     pose.m41 = gPressInList ? dx * 0.34 : dx * 0.90;
     pose.m42 = gPressInList ? dy * 0.24 : dy * 0.90;
     DKPressSpring(view, DKPressPresentation(view), pose,
-                  began ? 17.4 : MAX(21.5, 2.0 * M_PI / (0.14 + size * 0.00032)),
-                  began ? 0.76 : 0.92, YES);
+                  began ? 18.6 : MAX(22.0, 2.0 * M_PI / (0.13 + size * 0.00030)),
+                  began ? 0.84 : 0.93, YES);
 
     UIVisualEffectView *glassHost = DKFindSpecularGlassHost(view);
     if (!glassHost) return;
@@ -884,22 +908,19 @@ static void DKFadeOutPressLight(CAGradientLayer *light) {
 static void DKPressPulse(UIView *view, CATransform3D from) {
     BOOL row = [view isKindOfClass:UITableViewCell.class] || [view isKindOfClass:UICollectionViewCell.class];
     if (row) {
-        // 列表行（如点击会话进入聊天页、点击搜索卡片）轻柔微弹释放，反馈鲜明自然
-        CATransform3D rowCrest = CATransform3DMakeScale(1.008, 1.008, 1.0);
-        DKMotionPlayTimed(view, DKPressKey, @[
-            [NSValue valueWithCATransform3D:from],
-            [NSValue valueWithCATransform3D:rowCrest],
-            [NSValue valueWithCATransform3D:CATransform3DIdentity],
-        ], @[ @0.0, @0.42, @1.0 ], 0.34);
+        // 列表行与搜索卡片采用连续呈现速度的近临界阻尼回弹，消除生硬关键帧折点
+        CATransform3D startPose = CATransform3DIsIdentity(from)
+            ? CATransform3DMakeScale(0.978, 0.978, 1.0) : from;
+        DKPressSpring(view, startPose, CATransform3DIdentity, 19.2, 0.88, NO);
         return;
     }
-    CGFloat swell = DKInteractionSwell(CGRectGetWidth(view.bounds), CGRectGetHeight(view.bounds), NO) * 1.04;
-    CATransform3D crest = DKMotionTransformXYScale(0.0, -1.3, 1.0 + swell, 1.0 + swell * 1.05);
+    CGFloat swell = DKInteractionSwell(CGRectGetWidth(view.bounds), CGRectGetHeight(view.bounds), NO) * 0.92;
+    CATransform3D crest = DKMotionTransformXYScale(0.0, -0.9, 1.0 + swell, 1.0 + swell * 1.03);
     DKMotionPlayTimed(view, DKPressKey, @[
         [NSValue valueWithCATransform3D:from],
         [NSValue valueWithCATransform3D:crest],
         [NSValue valueWithCATransform3D:CATransform3DIdentity],
-    ], @[ @0.0, @0.36, @1.0 ], 0.40);
+    ], @[ @0.0, @0.34, @1.0 ], 0.34);
 }
 
 static void DKPulseSwitchLens(UIView *control) {
@@ -940,7 +961,7 @@ static void DKReleasePress(BOOL cancelled) {
             ], @[ @0.0, @0.34, @0.72, @1.0 ], 0.44);
         }
         if (DKTriggerSpecialControlRelease(view)) {
-            DKPressSpring(view, from, CATransform3DIdentity, 15.8, 0.74, NO);
+            DKPressSpring(view, from, CATransform3DIdentity, 17.8, 0.84, NO);
             return;
         }
     }
@@ -948,8 +969,8 @@ static void DKReleasePress(BOOL cancelled) {
     if (!cancelled && !gPressDragged && held < 0.24) {
         DKPressPulse(view, from);
     } else {
-        DKPressSpring(view, from, CATransform3DIdentity, cancelled ? 19.2 : 16.2,
-                      cancelled ? 0.90 : 0.76, NO);
+        DKPressSpring(view, from, CATransform3DIdentity, cancelled ? 20.0 : 18.0,
+                      cancelled ? 0.92 : 0.85, NO);
     }
 }
 
@@ -1238,10 +1259,10 @@ static void DKCascadeShareSheetItems(UIView *root, NSUInteger depth, int *counte
         if (sub.hidden || sub.alpha < 0.05) continue;
         if ([sub isKindOfClass:UICollectionViewCell.class]) {
             int idx = (*counter)++;
-            CFTimeInterval delay = 0.018 * (double)idx;
-            CATransform3D start = DKMotionTransformXYScale(0.0, 16.0, 0.89, 0.89);
+            CFTimeInterval delay = 0.015 * (double)idx;
+            CATransform3D start = DKMotionTransformXYScale(0.0, 13.0, 0.92, 0.92);
             DKMotionSpringTransform(sub, @"dye.shareItemCascade", start, CATransform3DIdentity,
-                                    16.2, 0.76, delay, NO);
+                                    17.6, 0.86, delay, NO);
             if (*counter >= 10) return;
             continue;
         }
@@ -1253,10 +1274,10 @@ static void DKApplyCommentSheetOpenSpring(UIViewController *controller, UIView *
     if (!gMotionEnabled || !controller || !surface) return;
     [surface.layer removeAnimationForKey:DKPageKey];
     [surface.layer removeAnimationForKey:DKPageFadeKey];
-    // iOS 18 / iOS 26 Sheet 流体展开弹簧：饱满柔韧的上浮与微张力收束，不改 opacity 彻底杜绝液态玻璃闪白
-    CATransform3D start = DKMotionTransformXYScale(0.0, 42.0, 0.968, 0.952);
+    // iOS 26 Sheet 近临界流体展开弹簧：丝滑连贯无二次回颤，不改 opacity 彻底杜绝液态玻璃闪白
+    CATransform3D start = DKMotionTransformXYScale(0.0, 34.0, 0.978, 0.966);
     DKMotionSpringTransform(surface, DKPageKey, start, CATransform3DIdentity,
-                            15.4, 0.80, 0.0, NO);
+                            17.0, 0.86, 0.0, NO);
 
     UIView *panelInput = DKCommentGlassCurrentField();
     if (!panelInput || ![panelInput isDescendantOfView:surface]) {
@@ -1264,9 +1285,9 @@ static void DKApplyCommentSheetOpenSpring(UIViewController *controller, UIView *
     }
     if (panelInput && !panelInput.hidden) {
         [panelInput.layer removeAnimationForKey:DKInputKey];
-        CATransform3D barStart = DKMotionTransformXYScale(0.0, 22.0, 0.948, 0.912);
+        CATransform3D barStart = DKMotionTransformXYScale(0.0, 16.0, 0.964, 0.936);
         DKMotionSpringTransform(panelInput, DKInputKey, barStart, CATransform3DIdentity,
-                                16.0, 0.78, 0.026, NO);
+                                17.6, 0.86, 0.018, NO);
     }
 }
 
@@ -1326,18 +1347,16 @@ static void DKMotionPage(UIViewController *controller, BOOL entering, DKMotionPa
             }
             return;
         }
-        if (kind == DKMotionPageKindSearchVideoDetail || kind == DKMotionPageKindSearchPage) {
+        if (kind == DKMotionPageKindSearchVideoDetail) {
             if (!DKControllerIsActuallyDismissingOrPopping(controller)) return;
             CATransform3D livePagePose = DKAdditivePresentationTransform(view, DKPageKey);
             [view.layer removeAnimationForKey:DKPageKey];
             CABasicAnimation *popOut = [CABasicAnimation animationWithKeyPath:@"transform"];
             popOut.additive = YES;
             popOut.fromValue = [NSValue valueWithCATransform3D:livePagePose];
-            CATransform3D exitPose = (kind == DKMotionPageKindSearchVideoDetail)
-                ? DKMotionTransformXYScale(0.0, 22.0, 0.954, 0.954)
-                : DKMotionTransformXYScale(0.0, 16.0, 0.972, 0.972);
+            CATransform3D exitPose = DKMotionTransformXYScale(0.0, 16.0, 0.972, 0.972);
             popOut.toValue = [NSValue valueWithCATransform3D:exitPose];
-            popOut.duration = 0.24;
+            popOut.duration = 0.21;
             popOut.timingFunction = DKLiquidExitCurve();
             DKMotionConfigureHighFPS(popOut);
             [view.layer addAnimation:popOut forKey:DKPageKey];
@@ -1364,9 +1383,9 @@ static void DKMotionPage(UIViewController *controller, BOOL entering, DKMotionPa
     if (kind == DKMotionPageKindCommentPanel) {
         DKApplyCommentSheetOpenSpring(controller, view);
     } else if (kind == DKMotionPageKindShareSheet) {
-        CATransform3D start = DKMotionTransformXYScale(0.0, 44.0, 0.964, 0.948);
+        CATransform3D start = DKMotionTransformXYScale(0.0, 34.0, 0.976, 0.962);
         DKMotionSpringTransform(view, DKPageKey, start, CATransform3DIdentity,
-                                15.4, 0.80, 0.0, NO);
+                                17.0, 0.86, 0.0, NO);
         int count = 0;
         DKCascadeShareSheetItems(view, 7, &count);
     } else if (kind == DKMotionPageKindChatConversation) {
@@ -1403,13 +1422,40 @@ static void DKMotionPage(UIViewController *controller, BOOL entering, DKMotionPa
                                     17.8, 0.88, 0.0, NO);
         }
     } else if (kind == DKMotionPageKindSearchVideoDetail) {
-        CATransform3D zoomStart = DKMotionTransformXYScale(0.0, 28.0, 0.942, 0.942);
+        CATransform3D zoomStart = DKMotionTransformXYScale(0.0, 20.0, 0.968, 0.968);
         DKMotionSpringTransform(view, DKPageKey, zoomStart, CATransform3DIdentity,
-                                15.6, 0.80, 0.0, NO);
+                                17.2, 0.87, 0.0, NO);
     } else if (kind == DKMotionPageKindSearchPage) {
-        CATransform3D searchStart = DKMotionTransformXYScale(0.0, 20.0, 0.964, 0.964);
-        DKMotionSpringTransform(view, DKPageKey, searchStart, CATransform3DIdentity,
-                                15.8, 0.81, 0.0, NO);
+        // 进入搜索页：保持外层整页满幅 scale=1.0 不缩边露底，由顶栏搜索框容器与下方榜单主体做柔和错峰纵向流体舒展
+        UIView *topBar = nil;
+        SEL barContSel = NSSelectorFromString(@"searchBarContainerView");
+        if ([controller respondsToSelector:barContSel]) {
+            id raw = ((id (*)(id, SEL))objc_msgSend)(controller, barContSel);
+            if ([raw isKindOfClass:UIView.class]) topBar = (UIView *)raw;
+        }
+        if (!topBar) topBar = DKFindTopNavigationBar(view, 4);
+        if (topBar && !topBar.hidden) {
+            [topBar.layer removeAnimationForKey:@"dye.searchTopEnter"];
+            CATransform3D barStart = DKMotionTransformXYScale(0.0, -7.0, 0.986, 0.986);
+            DKMotionSpringTransform(topBar, @"dye.searchTopEnter", barStart, CATransform3DIdentity,
+                                    18.2, 0.88, 0.0, NO);
+        }
+        UIView *bodyTarget = DKFindPrimaryScrollView(view, 6);
+        if (!bodyTarget) {
+            SEL midSel = NSSelectorFromString(@"searchMiddleViewController");
+            if ([controller respondsToSelector:midSel]) {
+                id midVC = ((id (*)(id, SEL))objc_msgSend)(controller, midSel);
+                if ([midVC isKindOfClass:UIViewController.class] && [(UIViewController *)midVC isViewLoaded]) {
+                    bodyTarget = [(UIViewController *)midVC view];
+                }
+            }
+        }
+        if (bodyTarget && !bodyTarget.hidden && bodyTarget != topBar) {
+            [bodyTarget.layer removeAnimationForKey:@"dye.searchBodyEnter"];
+            CATransform3D bodyStart = DKMotionTransformXYScale(0.0, 13.0, 0.992, 0.992);
+            DKMotionSpringTransform(bodyTarget, @"dye.searchBodyEnter", bodyStart, CATransform3DIdentity,
+                                    17.4, 0.87, 0.010, NO);
+        }
     } else {
         // 常规二级页面（他人主页、图文详情页等）：保持满幅 scale=1.0 不缩边翻页，以轻柔纵向内容落位衔接系统推入
         UIScrollView *primaryScroll = DKFindPrimaryScrollView(view, 6);
@@ -1498,10 +1544,10 @@ static void DKAnimateComposerSurfaceOpen(UIView *surface) {
     CATransform3D livePose = DKAdditivePresentationTransform(surface, DKInputKey);
     [surface.layer removeAnimationForKey:DKInputKey];
     [surface.layer removeAnimationForKey:@"dye.interaction.inputFade"];
-    // 与 iOS 系统键盘同步舒展托举：赋予清晰可感的液态胶囊上浮与横向张力展开，且绝不叠加 opacity 避免液态玻璃离屏闪白
-    CATransform3D openStart = CATransform3DConcat(livePose, DKMotionTransformXYScale(0.0, 24.0, 0.944, 0.896));
+    // 与 iOS 系统键盘同步舒展托举：近临界丝滑弹性无过冲颤动，且绝不叠加 opacity 避免液态玻璃离屏闪白
+    CATransform3D openStart = CATransform3DConcat(livePose, DKMotionTransformXYScale(0.0, 18.0, 0.962, 0.924));
     DKMotionSpringTransform(surface, DKInputKey, openStart, CATransform3DIdentity,
-                            15.8, 0.79, 0.0, NO);
+                            17.4, 0.86, 0.0, NO);
 }
 
 static void DKAnimateComposerCloseAtZeroLatency(UIView *field) {
@@ -1543,9 +1589,9 @@ static void DKAnimateComposerCloseAtZeroLatency(UIView *field) {
     if (targetBar && !targetBar.hidden && targetBar.window) {
         CATransform3D liveBarPose = DKAdditivePresentationTransform(targetBar, DKInputKey);
         [targetBar.layer removeAnimationForKey:DKInputKey];
-        CATransform3D closeStart = CATransform3DConcat(liveBarPose, DKMotionTransformXYScale(0.0, -14.0, 1.016, 1.038));
+        CATransform3D closeStart = CATransform3DConcat(liveBarPose, DKMotionTransformXYScale(0.0, -10.0, 1.010, 1.024));
         DKMotionSpringTransform(targetBar, DKInputKey, closeStart, CATransform3DIdentity,
-                                16.2, 0.81, 0.0, NO);
+                                17.6, 0.87, 0.0, NO);
     }
 }
 
@@ -1704,8 +1750,8 @@ static void DKMotionEditing(NSNotification *note, BOOL editing) {
 @interface DKSearchPageMotionTarget : UIViewController @end
 %group DKMotionSearchPageHooks
 %hook DKSearchPageMotionTarget
-- (void)viewWillAppear:(BOOL)animated { %orig; DKMotionPage(self, YES, DKMotionPageKindSearchPage); }
-- (void)viewWillDisappear:(BOOL)animated { %orig; DKMotionPage(self, NO, DKMotionPageKindSearchPage); }
+- (void)viewWillAppear:(BOOL)animated { %orig; DKMotionPage((UIViewController *)self, YES, DKMotionPageKindSearchPage); }
+- (void)viewWillDisappear:(BOOL)animated { %orig; DKMotionPage((UIViewController *)self, NO, DKMotionPageKindSearchPage); }
 %end
 %end
 
@@ -1798,41 +1844,53 @@ static void DKMaybeAnimateUnfoldedReplyCell(UICollectionViewCell *cell) {
 - (void)didMoveToWindow {
     %orig;
     if (self.window && gMotionEnabled) {
-        CATransform3D start = DKMotionTransformXYScale(0.0, -28.0, 0.89, 0.89);
-        DKMotionSpringTransform(self, DKPageKey, start, CATransform3DIdentity, 15.4, 0.66, 0.0, NO);
+        CATransform3D start = DKMotionTransformXYScale(0.0, -22.0, 0.93, 0.93);
+        DKMotionSpringTransform(self, DKPageKey, start, CATransform3DIdentity, 17.2, 0.84, 0.0, NO);
     }
 }
 %end
 
-// Follow the existing table offset at 120Hz with O(1) cached media layer lookup and smooth finish easing.
+// Follow the existing table offset at 120Hz with O(1) cached media layer lookup,
+// velocity-adaptive fast-flick attenuation, and zero-jump slot/presentation continuity.
 static __weak UITableView *gMovingTable;
 static __weak CALayer *gPageLayers[2];
 static CGFloat gPageScale[2];
+static CGFloat gLastFeedScrollTop = 0.0;
+static CFTimeInterval gLastFeedScrollTime = 0.0;
+static CGFloat gSmoothedFeedSpeed = 0.0;
 
-static void DKMotionSetPageScale(NSUInteger slot, CALayer *layer, CGFloat scale, BOOL smoothReset) {
+static CGFloat DKReadLiveSublayerScale(CALayer *layer, CGFloat fallback) {
+    if (!layer) return fallback;
+    CALayer *pres = layer.presentationLayer;
+    if (pres && [layer animationForKey:@"dye.feedScaleEase"]) {
+        CGFloat s = pres.sublayerTransform.m11;
+        if (isfinite(s) && s > 0.5 && s <= 1.1) return s;
+    }
+    CGFloat m = layer.sublayerTransform.m11;
+    return (isfinite(m) && m > 0.5 && m <= 1.1) ? m : fallback;
+}
+
+static void DKMotionSetPageScale(NSUInteger slot, CALayer *layer, CGFloat targetScale, BOOL smoothReset) {
     CALayer *previous = gPageLayers[slot];
     if (previous && CATransform3DEqualToTransform(previous.sublayerTransform,
-            CATransform3DMakeScale(gPageScale[slot], gPageScale[slot], 1))) {
-        if (previous == layer && fabs(scale - gPageScale[slot]) < 0.00002 && scale != 1) return;
-        if (previous != layer || scale == 1) {
-            CGFloat priorScale = gPageScale[slot];
+            CATransform3DMakeScale(gPageScale[slot], gPageScale[slot], 1.0))) {
+        if (previous == layer && fabs(targetScale - gPageScale[slot]) < 0.00003 && targetScale != 1.0) return;
+        if (previous != layer || targetScale == 1.0) {
+            CGFloat priorScale = DKReadLiveSublayerScale(previous, gPageScale[slot]);
             CATransform3D fromSublayer = CATransform3DMakeScale(priorScale, priorScale, 1.0);
-            CALayer *presPrev = previous.presentationLayer;
-            if (presPrev && [previous animationForKey:@"dye.feedScaleEase"]) {
-                fromSublayer = presPrev.sublayerTransform;
-            }
+            [previous removeAnimationForKey:@"dye.feedScaleEase"];
             previous.sublayerTransform = CATransform3DIdentity;
-            if (smoothReset && gMotionEnabled && fabs(priorScale - 1.0) > 0.002) {
+            if (smoothReset && gMotionEnabled && fabs(priorScale - 1.0) > 0.0015) {
                 CASpringAnimation *ease = [CASpringAnimation animationWithKeyPath:@"sublayerTransform"];
                 ease.fromValue = [NSValue valueWithCATransform3D:fromSublayer];
                 ease.toValue = [NSValue valueWithCATransform3D:CATransform3DIdentity];
                 ease.mass = 1.0;
-                ease.stiffness = 16.8 * 16.8;
-                ease.damping = 2.0 * 16.8 * 0.86;
+                ease.stiffness = 18.4 * 18.4;
+                ease.damping = 2.0 * 18.4 * 0.90;
                 CFTimeInterval settle = ease.settlingDuration;
-                ease.duration = (settle > 0.08 && settle < 0.70)
+                ease.duration = (settle > 0.08 && settle < 0.60)
                     ? settle
-                    : DKInteractionSpringSettleDuration(16.8, 0.86);
+                    : DKInteractionSpringSettleDuration(18.4, 0.90);
                 DKMotionConfigureHighFPS(ease);
                 [previous addAnimation:ease forKey:@"dye.feedScaleEase"];
             }
@@ -1841,56 +1899,72 @@ static void DKMotionSetPageScale(NSUInteger slot, CALayer *layer, CGFloat scale,
         previous = nil;
     }
     gPageLayers[slot] = nil;
-    if (!layer || scale == 1 || (layer != previous && !CATransform3DIsIdentity(layer.sublayerTransform))) return;
+    if (!layer || fabs(targetScale - 1.0) < 0.00015) return;
+    if (layer != previous && !CATransform3DIsIdentity(layer.sublayerTransform)
+        && ![layer animationForKey:@"dye.feedScaleEase"]) {
+        return;
+    }
+    CGFloat appliedScale = targetScale;
+    if (layer == previous) {
+        // 连续帧低通跟随，彻底消除触控抖动引起的亚像素缩放毛刺
+        appliedScale = gPageScale[slot] + (targetScale - gPageScale[slot]) * 0.58;
+    } else if ([layer animationForKey:@"dye.feedScaleEase"]) {
+        // 快速连滑中途再次接管正在回正的播放器图层：从当前呈现层实时缩放平滑衔接，零首帧跳变！
+        CGFloat liveS = DKReadLiveSublayerScale(layer, 1.0);
+        appliedScale = liveS + (targetScale - liveS) * 0.36;
+    }
     [layer removeAnimationForKey:@"dye.feedScaleEase"];
-    layer.sublayerTransform = CATransform3DMakeScale(scale, scale, 1);
+    if (fabs(appliedScale - 1.0) < 0.00015) {
+        layer.sublayerTransform = CATransform3DIdentity;
+        return;
+    }
+    layer.sublayerTransform = CATransform3DMakeScale(appliedScale, appliedScale, 1.0);
     gPageLayers[slot] = layer;
-    gPageScale[slot] = scale;
+    gPageScale[slot] = appliedScale;
 }
 
 static void DKMotionFinishFeed(BOOL smooth) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    DKMotionSetPageScale(0, nil, 1, smooth);
-    DKMotionSetPageScale(1, nil, 1, smooth);
+    DKMotionSetPageScale(0, nil, 1.0, smooth);
+    DKMotionSetPageScale(1, nil, 1.0, smooth);
     [CATransaction commit];
     gMovingTable = nil;
+    gLastFeedScrollTime = 0.0;
+    gSmoothedFeedSpeed = 0.0;
 }
 
-// O(1) cached media layer lookup per cell to keep 120Hz fast vertical swiping completely free of subview walks.
+static CALayer *DKSearchMediaLayerRecursive(UIView *node, Class mergeCls, Class storyCls, NSUInteger depth) {
+    if (!node || depth > 4) return nil;
+    if (mergeCls && [node.nextResponder isKindOfClass:mergeCls]) return node.layer;
+    if (storyCls && [node isKindOfClass:storyCls]) return node.layer;
+    for (UIView *sub in node.subviews) {
+        CALayer *found = DKSearchMediaLayerRecursive(sub, mergeCls, storyCls, depth + 1);
+        if (found) return found;
+    }
+    return nil;
+}
+
+// O(1) cached media layer lookup per cell (supports RichContentNewListViewController nesting and negative caching).
 static CALayer *DKMotionMediaLayer(UITableViewCell *cell) {
     if (!cell) return nil;
+    NSUInteger subCount = cell.contentView.subviews.count;
     DKWeakLayerRefBox *box = objc_getAssociatedObject(cell, &kDKCachedMediaLayerBoxKey);
-    if (box.layer && box.layer.superlayer) return box.layer;
+    if (box) {
+        if (box.layer && box.layer.superlayer) return box.layer;
+        if (box.searched && box.subviewCountStamp == subCount && !box.layer) return nil;
+    }
 
-    CALayer *resolved = nil;
-    for (UIView *root in cell.contentView.subviews) {
-        for (UIView *view in root.subviews) {
-            if ([view.nextResponder isKindOfClass:%c(AWEDPlayerViewController_Merge)]) {
-                resolved = view.layer;
-                break;
-            }
-            if (![view.nextResponder isKindOfClass:%c(RichContentContainerViewController)]) continue;
-            for (UIView *content in view.subviews) {
-                for (UIView *strip in content.subviews) {
-                    if ([strip isKindOfClass:%c(AWEStoryContainerCollectionView)]) {
-                        resolved = strip.layer;
-                        break;
-                    }
-                }
-                if (resolved) break;
-            }
-            if (resolved) break;
-        }
-        if (resolved) break;
+    Class mergeCls = %c(AWEDPlayerViewController_Merge);
+    Class storyCls = %c(AWEStoryContainerCollectionView);
+    CALayer *resolved = DKSearchMediaLayerRecursive(cell.contentView, mergeCls, storyCls, 0);
+    if (!box) {
+        box = [DKWeakLayerRefBox new];
+        objc_setAssociatedObject(cell, &kDKCachedMediaLayerBoxKey, box, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    if (resolved) {
-        if (!box) {
-            box = [DKWeakLayerRefBox new];
-            objc_setAssociatedObject(cell, &kDKCachedMediaLayerBoxKey, box, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        box.layer = resolved;
-    }
+    box.layer = resolved;
+    box.searched = YES;
+    box.subviewCountStamp = subCount;
     return resolved;
 }
 
@@ -1899,32 +1973,64 @@ static void DKMotionScroll(UITableView *table) {
         if (table == gMovingTable) DKMotionFinishFeed(YES);
         return;
     }
+    CFTimeInterval now = CACurrentMediaTime();
+    CGFloat top = table.contentOffset.y + table.adjustedContentInset.top;
     if (table != gMovingTable) {
         if (gMovingTable) DKMotionFinishFeed(NO);
         gMovingTable = table;
+        gLastFeedScrollTop = top;
+        gLastFeedScrollTime = now;
+        gSmoothedFeedSpeed = 0.0;
+    } else if (gLastFeedScrollTime > 0.0) {
+        CFTimeInterval dt = now - gLastFeedScrollTime;
+        if (dt >= 0.002 && dt < 0.25) {
+            CGFloat instSpeed = fabs(top - gLastFeedScrollTop) / (CGFloat)dt;
+            CGFloat alpha = (CGFloat)(1.0 - exp(-dt / 0.028));
+            gSmoothedFeedSpeed += (instSpeed - gSmoothedFeedSpeed) * alpha;
+        }
+        gLastFeedScrollTop = top;
+        gLastFeedScrollTime = now;
     }
     CGFloat height = CGRectGetHeight(table.bounds);
     if (height < 200) {
         DKMotionFinishFeed(NO);
         return;
     }
-    CGFloat top = table.contentOffset.y + table.adjustedContentInset.top;
+    // 慢划保留细腻景深呼吸（约 3.1% 柔和内敛），快速连续上下飞划视频（>1000pt/s）时自动平滑衰减缩放幅度，
+    // 彻底消除高速连刷视频时全屏 4K 画面反复大幅缩胀与黑边呼吸引起的视觉卡顿感！
+    CGFloat speedRatio = gSmoothedFeedSpeed / 1150.0;
+    CGFloat velAtten = 0.48 / (1.0 + speedRatio * speedRatio);
+
     CALayer *layers[2] = {};
-    CGFloat scales[2] = {1, 1};
+    CGFloat scales[2] = {1.0, 1.0};
     for (UITableViewCell *cell in table.visibleCells) {
         CGRect frame = cell.frame;
-        if (fabs(CGRectGetHeight(frame) - height) > 1) continue;
+        if (fabs(CGRectGetHeight(frame) - height) > 1.5) continue;
         CGFloat delta = CGRectGetMinY(frame) - top;
         NSUInteger slot = delta > 0 ? 1 : 0;
         layers[slot] = DKMotionMediaLayer(cell);
-        scales[slot] = DKFeedInteractionScale(delta, height);
+        CGFloat rawS = (CGFloat)DKFeedInteractionScale(delta, height);
+        scales[slot] = 1.0 - (1.0 - rawS) * velAtten;
     }
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    if (gPageLayers[0] && gPageLayers[0] == layers[1]) DKMotionSetPageScale(0, nil, 1, NO);
-    if (gPageLayers[1] && gPageLayers[1] == layers[0]) DKMotionSetPageScale(1, nil, 1, NO);
-    DKMotionSetPageScale(0, layers[0], scales[0], NO);
-    DKMotionSetPageScale(1, layers[1], scales[1], NO);
+    // 跨页交接（delta 过零导致 slot 0 与 slot 1 互换）时无损平移槽位状态，绝不硬重置为 Identity 造成单帧跳变！
+    if (gPageLayers[0] && gPageLayers[0] == layers[1] && gPageLayers[1] == layers[0]) {
+        CALayer *tmpL = gPageLayers[0]; gPageLayers[0] = gPageLayers[1]; gPageLayers[1] = tmpL;
+        CGFloat tmpS = gPageScale[0]; gPageScale[0] = gPageScale[1]; gPageScale[1] = tmpS;
+    } else if (gPageLayers[0] && gPageLayers[0] == layers[1]) {
+        if (gPageLayers[1]) DKMotionSetPageScale(1, nil, 1.0, YES);
+        gPageLayers[1] = gPageLayers[0];
+        gPageScale[1] = gPageScale[0];
+        gPageLayers[0] = nil;
+    } else if (gPageLayers[1] && gPageLayers[1] == layers[0]) {
+        if (gPageLayers[0]) DKMotionSetPageScale(0, nil, 1.0, YES);
+        gPageLayers[0] = gPageLayers[1];
+        gPageScale[0] = gPageScale[1];
+        gPageLayers[1] = nil;
+    }
+    DKMotionSetPageScale(0, layers[0], scales[0], YES);
+    DKMotionSetPageScale(1, layers[1], scales[1], YES);
     [CATransaction commit];
 }
 

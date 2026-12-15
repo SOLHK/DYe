@@ -10,6 +10,7 @@
 #import "DKNoteDetailGlassShared.h"
 #import "DKPlaybackClean.h"
 #import "DKPlaybackOverlay.h"
+#import "DKSearchClean.h"
 #import "DKSettings.h"
 #import "DKTopBarGlass.h"
 #import "DKUtils.h"
@@ -194,6 +195,7 @@ static void DKRefreshAllPluginSurfacesForAppearanceChange(void) {
         DKPlaybackCleanRefresh();
         DKChatInputRefresh();
         DKNoteRefresh();
+        DKSearchAppearanceRefresh();
         DKListenControlGlassRefresh();
         DKListenPlayerGlassRefresh();
         DKListenFilterListGlassRefresh();

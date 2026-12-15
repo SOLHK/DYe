@@ -203,8 +203,10 @@ static void DKInsDockPublishTopIfChanged(BOOL exact) {
     BOOL shouldPublish = !same || (exact && !gInsPublishedDockExact);
     gInsPublishedDockExact = exact;
     if (!shouldPublish) return;
+    CGFloat prevTop = gInsPublishedDockTop;
     gInsPublishedDockTop = top;
-    if (exact) {
+    // 快速连续上滑切视频（底栏已处于紧凑态 top 未变）时，不在切页中途广播全表同步 RefreshDock 重排，改走 O(1) 实时跟随快路径！
+    if (exact && (fabs(top - prevTop) >= 0.02 || !DKTabBarCollapseHasActiveFeedPan())) {
         DKProgressOffsetRefreshDock();
     } else {
         DKProgressOffsetFollowLiveDockTop(window, top, NO);
@@ -225,6 +227,8 @@ static void DKInsDockApplyFramePose(DKDockFrame frame, BOOL forceSubmit) {
     gInsSubmittedFrame = frame;
     sSubmittedMat = gInsSiriaiMaterialProgress;
     BOOL siriai = frame.style == DKDockPhysicsStyleSiriai;
+    gInsDockView.motionMacroGoal = gInsDockFollowing ? gInsDockMotion.macroGoal : (gInsDockCompact ? 1.0 : 0.0);
+    gInsDockView.feedTableActivelyScrolling = gInsDockFollowing || DKTabBarCollapseHasActiveFeedPan();
     [gInsDockView applyDockFrame:frame siriai:siriai materialProgress:(siriai ? gInsSiriaiMaterialProgress : 1.0)];
 
     // 记录实际提交的双轴渲染几何，供下一次中断接管通过 presentationLayer 精确插值恢复。
@@ -572,6 +576,7 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
             gInsDirectDragActive = YES;
             _tracking = YES;
             _trackAnchor = caught ? pt : _origin;
+            [gInsDockView beginMotionWithAnchorProgress:(gInsDockCompact ? 1.0 : 0.0)];
             DKDockMotionSetVelocityAdaptive(&gInsDockMotion, DKPrefBool(DKKeyDockVelocityAdaptiveSpeed) ? 1 : 0);
             DKDockMotionBegin2D(&gInsDockMotion, p0, 0.0, sy0, gx, gy);
             DKInsDockStartDisplayLink();
@@ -1089,6 +1094,7 @@ BOOL DKInstagramDockBeginFeedDrag(CGPoint originInWindow, BOOL *caughtMotion) {
     }
     gInsCachedPhysicsEnabled = DKDockPhysicsEnabled();
     gInsCachedVelocityAdaptive = DKPrefBool(DKKeyDockVelocityAdaptiveSpeed);
+    [gInsDockView beginMotionWithAnchorProgress:(gInsDockCompact ? 1.0 : 0.0)];
     DKDockMotionSetPhysicsEnabled(&gInsDockMotion, gInsCachedPhysicsEnabled ? 1 : 0);
     DKDockMotionSetVelocityAdaptive(&gInsDockMotion, gInsCachedVelocityAdaptive ? 1 : 0);
     DKDockMotionBegin2D(&gInsDockMotion, p0, sx0, sy0, gx, gy);

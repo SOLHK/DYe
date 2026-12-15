@@ -27,6 +27,8 @@
 @property (nonatomic, assign) CGFloat dockScaleFactor;  // 整体缩放系数（0.10–2.50，默认 1.0）
 @property (nonatomic, assign) CGFloat dockLengthFactor; // 长度（宽）缩放系数（0.10–2.50，默认 1.0）
 @property (nonatomic, assign) CGFloat dockHeightFactor; // 高度（高）缩放系数（0.10–2.50，默认 1.0）
+@property (nonatomic, assign) double motionMacroGoal;   // 当前宏观目标端点 [0.0, 1.0]（消除过冲回落期速度变号误判）
+@property (nonatomic, assign) BOOL feedTableActivelyScrolling; // 视频表是否处于活跃滚动中
 @property (nonatomic, copy) void (^onSelectTab)(DKInsBottomTab tab);
 @property (nonatomic, copy) void (^onSystemAppearanceChange)(void);
 
@@ -50,6 +52,9 @@
 
 /// 带 SiriAI 连续材质进度（1.0=液态玻璃 → 1.16=短线 → 1.34=淡出）的完整姿态提交接口。
 - (void)applyDockFrame:(DKDockFrame)frame siriai:(BOOL)siriai materialProgress:(double)materialProgress;
+
+/// 记录新一轮滑动起手锚点进度，保证动画途中快速换向/连滑接管时锚点精确连续。
+- (void)beginMotionWithAnchorProgress:(double)anchorProgress;
 
 /// 胶囊当前在自身坐标系中的可见矩形（含 Q 弹微交互形变，供命中测试与动画中断接管使用）。
 - (CGRect)capsuleFrameInSelf;

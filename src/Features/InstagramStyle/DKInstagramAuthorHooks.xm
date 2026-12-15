@@ -378,7 +378,11 @@ static BOOL DKInsDismissNativeCommentPanel(UIViewController *commentVC) {
         BOOL shouldClose = (pan.state == UIGestureRecognizerStateEnded) && (ty > 70.0 || vy > 460.0);
         if (shouldClose) {
             CGFloat drop = MAX(220.0, CGRectGetHeight(panel.bounds));
-            [UIView animateWithDuration:0.18 delay:0.0 options:UIViewAnimationOptionCurveEaseIn animations:^{
+            CGFloat rem = MAX(24.0, drop - ty);
+            NSTimeInterval dur = MIN(0.22, MAX(0.11, rem / MAX(780.0, vy)));
+            [UIView animateWithDuration:dur delay:0.0
+                                options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState
+                             animations:^{
                 CGAffineTransform t = CGAffineTransformMakeTranslation(0.0, drop);
                 panel.transform = t;
                 if (inputBar && inputBar.superview == vc.viewIfLoaded) inputBar.transform = t;
@@ -388,7 +392,8 @@ static BOOL DKInsDismissNativeCommentPanel(UIViewController *commentVC) {
                 DKInsDismissNativeCommentPanel(vc);
             }];
         } else {
-            [UIView animateWithDuration:0.28 delay:0.0 usingSpringWithDamping:0.92 initialSpringVelocity:0.0
+            CGFloat initVel = (ty > 1.0 && vy < 0.0) ? MIN(6.0, (-vy) / ty) : 0.0;
+            [UIView animateWithDuration:0.30 delay:0.0 usingSpringWithDamping:0.90 initialSpringVelocity:initVel
                                 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
                              animations:^{
                 panel.transform = CGAffineTransformIdentity;

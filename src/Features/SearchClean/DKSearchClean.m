@@ -87,15 +87,60 @@ id DKSearchCleanPageConfig(id config) {
     return hidden.count ? DKSearchHideConfig(config, hidden) : config;
 }
 
+static BOOL DKSearchIsAnySearchLynxURL(NSString *url) {
+    if (![url isKindOfClass:NSString.class] || url.length == 0) return NO;
+    NSString *low = url.lowercaseString;
+    return [low containsString:@"search_transfer"]
+        || [low containsString:@"search_middle"]
+        || [low containsString:@"main_search"]
+        || [low containsString:@"/search"]
+        || [low containsString:@"bundle=search"];
+}
+
+static BOOL DKSearchSyncLynxThemeCarrier(NSMutableDictionary *carrierDict, BOOL dark) {
+    if (![carrierDict isKindOfClass:NSMutableDictionary.class]) return NO;
+    BOOL mutated = NO;
+    NSString *themeStr = dark ? @"dark" : @"light";
+    NSNumber *darkNum = dark ? @1 : @0;
+    for (NSString *strKey in @[ @"appTheme", @"theme", @"ui_theme", @"uiTheme", @"awe_theme", @"color_theme" ]) {
+        id cur = carrierDict[strKey];
+        if ([cur isKindOfClass:NSString.class] && ![(NSString *)cur isEqualToString:themeStr]) {
+            carrierDict[strKey] = themeStr;
+            mutated = YES;
+        }
+    }
+    for (NSString *boolKey in @[ @"isDarkMode", @"enable_dark_mode", @"dark_mode", @"is_dark" ]) {
+        id cur = carrierDict[boolKey];
+        if ([cur isKindOfClass:NSNumber.class] && [(NSNumber *)cur boolValue] != dark) {
+            carrierDict[boolKey] = darkNum;
+            mutated = YES;
+        } else if ([cur isKindOfClass:NSString.class]) {
+            NSString *want = dark ? @"1" : @"0";
+            if (![(NSString *)cur isEqualToString:want] && ![(NSString *)cur isEqualToString:themeStr]) {
+                carrierDict[boolKey] = ([(NSString *)cur isEqualToString:@"true"] || [(NSString *)cur isEqualToString:@"false"])
+                    ? (dark ? @"true" : @"false") : want;
+                mutated = YES;
+            }
+        }
+    }
+    return mutated;
+}
+
 NSDictionary *DKSearchCleanGlobalProps(NSDictionary *props, NSString *url) {
     if (![props isKindOfClass:NSDictionary.class]) return props;
     // 按配置内容识别各形态的中间页卡片；growth 模板路径判据并存。
     BOOL growth = DKSearchTemplateMatches(url, @"search_transfer_growth") ||
                   DKSearchTemplateMatches(props[@"originUrl"], @"search_transfer_growth") ||
                   DKSearchTemplateMatches(props[@"resolvedUrl"], @"search_transfer_growth");
-    if (!growth && !DKSearchIsMiddlePageProps(props)) return props;
-    NSSet *hidden = DKSearchHiddenComponents();
-    if (!hidden.count) return props;
+    BOOL middleProps = growth || DKSearchIsMiddlePageProps(props);
+    BOOL anySearchLynx = middleProps
+        || DKSearchIsAnySearchLynxURL(url)
+        || DKSearchIsAnySearchLynxURL(props[@"originUrl"])
+        || DKSearchIsAnySearchLynxURL(props[@"resolvedUrl"])
+        || DKSearchIsAnySearchLynxURL(props[@"schema"]);
+    BOOL followSystemTheme = !DKAppearanceFollowsDouyin();
+    NSSet *hidden = middleProps ? DKSearchHiddenComponents() : nil;
+    if (!hidden.count && !(anySearchLynx && followSystemTheme)) return props;
 
     NSMutableDictionary *result = [props mutableCopy];
     __block BOOL changed = NO;
@@ -105,19 +150,45 @@ NSDictionary *DKSearchCleanGlobalProps(NSDictionary *props, NSString *url) {
         result[carrier] = values;
         changed = YES;
     };
-    // abParams 来自 AB 全量数据，settings 来自搜索引擎自定义属性，模板按区块分别读取。
-    for (NSString *carrier in @[ @"abParams", @"settings" ]) {
-        id config = DKSearchDictionary(result[carrier])[DKSearchPageConfigKey];
-        id cleaned = DKSearchHideConfig(config, hidden);
-        if (cleaned != config) update(carrier, DKSearchPageConfigKey, cleaned);
+
+    if (anySearchLynx && followSystemTheme) {
+        BOOL dark = (DKSystemInterfaceStyle(nil) == UIUserInterfaceStyleDark);
+        NSString *themeStr = dark ? @"dark" : @"light";
+        if (DKSearchSyncLynxThemeCarrier(result, dark)) changed = YES;
+        if (![result[@"appTheme"] isEqual:themeStr]) {
+            result[@"appTheme"] = themeStr;
+            changed = YES;
+        }
+        if (![result[@"theme"] isEqual:themeStr]) {
+            result[@"theme"] = themeStr;
+            changed = YES;
+        }
+        for (NSString *subKey in @[ @"queryItems", @"globalProps", @"systemInfo" ]) {
+            if ([result[subKey] isKindOfClass:NSDictionary.class]) {
+                NSMutableDictionary *subCopy = [result[subKey] mutableCopy];
+                if (DKSearchSyncLynxThemeCarrier(subCopy, dark)) {
+                    result[subKey] = subCopy;
+                    changed = YES;
+                }
+            }
+        }
     }
-    // force_enable_recom_search=1 时模板跳过 guessSearch 配置直接显示。
-    NSDictionary *experiments = DKSearchDictionary(DKSearchDictionary(result[@"abParams"])[@"search_transfer_experiments"]);
-    id force = experiments[@"force_enable_recom_search"];
-    if ([hidden containsObject:@"guessSearch"] && force && ![force isEqual:@0]) {
-        NSMutableDictionary *copy = [experiments mutableCopy];
-        copy[@"force_enable_recom_search"] = @0;
-        update(@"abParams", @"search_transfer_experiments", copy);
+
+    if (hidden.count) {
+        // abParams 来自 AB 全量数据，settings 来自搜索引擎自定义属性，模板按区块分别读取。
+        for (NSString *carrier in @[ @"abParams", @"settings" ]) {
+            id config = DKSearchDictionary(result[carrier])[DKSearchPageConfigKey];
+            id cleaned = DKSearchHideConfig(config, hidden);
+            if (cleaned != config) update(carrier, DKSearchPageConfigKey, cleaned);
+        }
+        // force_enable_recom_search=1 时模板跳过 guessSearch 配置直接显示。
+        NSDictionary *experiments = DKSearchDictionary(DKSearchDictionary(result[@"abParams"])[@"search_transfer_experiments"]);
+        id force = experiments[@"force_enable_recom_search"];
+        if ([hidden containsObject:@"guessSearch"] && force && ![force isEqual:@0]) {
+            NSMutableDictionary *copy = [experiments mutableCopy];
+            copy[@"force_enable_recom_search"] = @0;
+            update(@"abParams", @"search_transfer_experiments", copy);
+        }
     }
     return changed ? result : props;
 }

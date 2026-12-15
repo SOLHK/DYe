@@ -2596,8 +2596,10 @@ static void DKGlassPublishDockTop(BOOL exact) {
     BOOL publish = !sameTop || (exact && !gPublishedDockExact);
     gPublishedDockExact = exact;
     if (!publish) return;
+    CGFloat prevTop = gPublishedDockTop;
     gPublishedDockTop = top;
-    if (exact) {
+    BOOL tableScrolling = gPagingFeedTable && (gPagingFeedTable.isDragging || gPagingFeedTable.isDecelerating);
+    if (exact && (fabs(top - prevTop) >= 0.02 || !tableScrolling)) {
         DKProgressOffsetRefreshDock();
     } else {
         DKProgressOffsetFollowLiveDockTop(window, top, NO);
