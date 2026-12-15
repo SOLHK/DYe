@@ -417,18 +417,9 @@ static void DKInsRestoreCommentSheetChrome(UIViewController *commentVC) {
         if (!CGAffineTransformIsIdentity(panel.transform)) {
             panel.transform = CGAffineTransformIdentity;
         }
-        if ([objc_getAssociatedObject(panel, &kDKInsCommentCornerAppliedKey) boolValue]) {
-            NSNumber *r = objc_getAssociatedObject(panel, &kDKInsCommentOrigRadiusKey);
-            CALayerCornerCurve curve = objc_getAssociatedObject(panel, &kDKInsCommentOrigCurveKey);
-            NSNumber *mc = objc_getAssociatedObject(panel, &kDKInsCommentOrigMaskedCornersKey);
-            NSNumber *mtb = objc_getAssociatedObject(panel, &kDKInsCommentOrigMasksToBoundsKey);
-            if (r) panel.layer.cornerRadius = r.doubleValue;
-            if ([curve isKindOfClass:NSString.class] && curve.length) panel.layer.cornerCurve = curve;
-            if (mc) panel.layer.maskedCorners = (CACornerMask)mc.unsignedIntegerValue;
-            if (mtb) panel.layer.masksToBounds = mtb.boolValue;
-            objc_setAssociatedObject(panel, &kDKInsCommentCornerAppliedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
+        objc_setAssociatedObject(panel, &kDKInsCommentCornerAppliedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    DKCommentSyncPanelContinuousTopCorners(commentVC);
     UIView *inputBar = DKInsCommentInputContainerView(commentVC);
     if (inputBar && !CGAffineTransformIsIdentity(inputBar.transform)) {
         inputBar.transform = CGAffineTransformIdentity;
@@ -445,24 +436,11 @@ static void DKInsSyncCommentSheetChrome(UIViewController *commentVC) {
     if (!panel) return;
 
     BOOL fullscreen = DKCommentFullPanelOnScreen();
+    DKCommentSyncPanelContinuousTopCorners(commentVC);
     if (!DKInstagramStyleEnabled() || fullscreen) {
         DKInsRestoreCommentSheetChrome(commentVC);
         return;
     }
-
-    if (![objc_getAssociatedObject(panel, &kDKInsCommentCornerAppliedKey) boolValue]) {
-        objc_setAssociatedObject(panel, &kDKInsCommentOrigRadiusKey, @(panel.layer.cornerRadius), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(panel, &kDKInsCommentOrigCurveKey, panel.layer.cornerCurve ?: kCACornerCurveCircular, OBJC_ASSOCIATION_COPY_NONATOMIC);
-        objc_setAssociatedObject(panel, &kDKInsCommentOrigMaskedCornersKey, @((NSUInteger)panel.layer.maskedCorners), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(panel, &kDKInsCommentOrigMasksToBoundsKey, @(panel.layer.masksToBounds), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(panel, &kDKInsCommentCornerAppliedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    if (fabs(panel.layer.cornerRadius - kDKInsCommentSheetCornerRadius) > 0.25) {
-        panel.layer.cornerRadius = kDKInsCommentSheetCornerRadius;
-    }
-    panel.layer.cornerCurve = kCACornerCurveContinuous;
-    panel.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
-    panel.layer.masksToBounds = YES;
 
     if (!DKInstagramShowsCommentGrabber()) {
         DKInsCommentGrabberView *oldGrabber = objc_getAssociatedObject(commentVC, &kDKInsCommentGrabberKey);

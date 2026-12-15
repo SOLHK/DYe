@@ -97,6 +97,16 @@ static BOOL DKSearchIsAnySearchLynxURL(NSString *url) {
         || [low containsString:@"bundle=search"];
 }
 
+static BOOL DKSearchIsAnyMallLynxURL(NSString *url) {
+    if (![url isKindOfClass:NSString.class] || url.length == 0) return NO;
+    NSString *low = url.lowercaseString;
+    return [low containsString:@"iesec"]
+        || [low containsString:@"ecom_mall"]
+        || [low containsString:@"/mall"]
+        || [low containsString:@"mita"]
+        || [low containsString:@"ecom_search"];
+}
+
 static BOOL DKSearchSyncLynxThemeCarrier(NSMutableDictionary *carrierDict, BOOL dark) {
     if (![carrierDict isKindOfClass:NSMutableDictionary.class]) return NO;
     BOOL mutated = NO;
@@ -138,9 +148,15 @@ NSDictionary *DKSearchCleanGlobalProps(NSDictionary *props, NSString *url) {
         || DKSearchIsAnySearchLynxURL(props[@"originUrl"])
         || DKSearchIsAnySearchLynxURL(props[@"resolvedUrl"])
         || DKSearchIsAnySearchLynxURL(props[@"schema"]);
+    BOOL anyMallLynx = DKSearchIsAnyMallLynxURL(url)
+        || DKSearchIsAnyMallLynxURL(props[@"originUrl"])
+        || DKSearchIsAnyMallLynxURL(props[@"resolvedUrl"])
+        || DKSearchIsAnyMallLynxURL(props[@"schema"]);
     BOOL followSystemTheme = !DKAppearanceFollowsDouyin();
+    BOOL wantMallDarkSync = anyMallLynx && (followSystemTheme || DKPluginInterfaceStyle(nil) == UIUserInterfaceStyleDark);
+    BOOL wantThemeSync = (anySearchLynx && followSystemTheme) || wantMallDarkSync;
     NSSet *hidden = middleProps ? DKSearchHiddenComponents() : nil;
-    if (!hidden.count && !(anySearchLynx && followSystemTheme)) return props;
+    if (!hidden.count && !wantThemeSync) return props;
 
     NSMutableDictionary *result = [props mutableCopy];
     __block BOOL changed = NO;
@@ -151,8 +167,8 @@ NSDictionary *DKSearchCleanGlobalProps(NSDictionary *props, NSString *url) {
         changed = YES;
     };
 
-    if (anySearchLynx && followSystemTheme) {
-        BOOL dark = (DKSystemInterfaceStyle(nil) == UIUserInterfaceStyleDark);
+    if (wantThemeSync) {
+        BOOL dark = (DKPluginInterfaceStyle(nil) == UIUserInterfaceStyleDark);
         NSString *themeStr = dark ? @"dark" : @"light";
         if (DKSearchSyncLynxThemeCarrier(result, dark)) changed = YES;
         if (![result[@"appTheme"] isEqual:themeStr]) {

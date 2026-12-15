@@ -1030,12 +1030,55 @@ static void DKPlayImmediateSheetCloseFold(UIViewController *sheetVC) {
     [surface.layer addAnimation:closeAnim forKey:DKPageKey];
 }
 
+static UIView *DKFindFirstResponderInView(UIView *root);
+
+static BOOL DKTreeHasExpandedComposerOrEmoticonPanel(UIView *root, UIView *hit, NSUInteger depth) {
+    if (!root || depth > 5) return NO;
+    for (UIView *sub in root.subviews) {
+        if (sub.hidden || sub.alpha < 0.01) continue;
+        NSString *cls = NSStringFromClass(sub.class);
+        if ([cls containsString:@"CommentInputContainerView"]) {
+            if (CGRectGetHeight(sub.bounds) > 136.0) return YES;
+            if (hit && [hit isDescendantOfView:sub]) return YES;
+            if (DKTreeHasExpandedComposerOrEmoticonPanel(sub, hit, depth + 1)) return YES;
+            continue;
+        }
+        if ([cls containsString:@"AWEIMEmoticonPanelContainerView"] && CGRectGetHeight(sub.bounds) > 60.0) {
+            return YES;
+        }
+        if (depth < 3 && DKTreeHasExpandedComposerOrEmoticonPanel(sub, hit, depth + 1)) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static BOOL DKIsComposerOrKeyboardActiveForSheet(UIWindow *window, UIViewController *sheetVC, UIView *hit) {
+    if (gComposerSessionOpen || gActiveEditingTextInput != nil) return YES;
+    if ((CACurrentMediaTime() - gLastKeyboardCloseTimestamp) < 0.48) return YES;
+    if (DKCommentFloatingEditCardActiveForContainer(DKCommentGlassCurrentInputContainer())) return YES;
+    if (DKCommentActiveDetailEditContainer() != nil) return YES;
+    UIView *fr = DKFindFirstResponderInView(window);
+    if (fr && ([fr conformsToProtocol:@protocol(UITextInput)]
+               || [fr isKindOfClass:UITextView.class]
+               || [fr isKindOfClass:UITextField.class])) {
+        return YES;
+    }
+    if (sheetVC.isViewLoaded && DKTreeHasExpandedComposerOrEmoticonPanel(sheetVC.view, hit, 0)) {
+        return YES;
+    }
+    return NO;
+}
+
 static void DKCheckSheetInstantDismissTap(UIWindow *window, UITouch *touch) {
     if (!gMotionEnabled || !gLiveSheetControllers.count || !window || !touch) return;
     CGPoint pt = [touch locationInView:window];
     UIView *hit = touch.view;
     for (UIViewController *sheetVC in [gLiveSheetControllers.allObjects copy]) {
         if (!sheetVC.isViewLoaded || sheetVC.view.window != window) continue;
+        // 键盘 / 评论输入框 / 表情包面板展开或收起期间，点击面板上方空白遮罩仅退出发评框而不关闭评论面板，
+        // 严禁误触发整块评论面板的 DKPlayImmediateSheetCloseFold 下沉动画（否则 0.25s 后评论区整块延迟回弹跳动）。
+        if (DKIsComposerOrKeyboardActiveForSheet(window, sheetVC, hit)) continue;
         UIView *surface = DKResolveSheetAnimatedSurface(sheetVC);
         if (!DKSheetSurfaceIsOnScreen(surface)) continue;
         CGRect surfInWin = [surface convertRect:surface.bounds toView:window];
@@ -1551,11 +1594,12 @@ static void DKAnimateComposerSurfaceOpen(UIView *surface) {
 }
 
 static void DKAnimateComposerCloseAtZeroLatency(UIView *field) {
+    BOOL hadOpenSession = gComposerSessionOpen;
     gComposerSessionOpen = NO;
     gComposerOpenSurface = nil;
     if (!gMotionEnabled) return;
     CFTimeInterval now = CACurrentMediaTime();
-    if (now - gLastKeyboardCloseTimestamp < 0.10) return;
+    if (now - gLastKeyboardCloseTimestamp < 0.14) return;
     gLastKeyboardCloseTimestamp = now;
 
     UIView *floatingSurface = DKResolveEditingComposerSurface(field);
@@ -1565,33 +1609,26 @@ static void DKAnimateComposerCloseAtZeroLatency(UIView *field) {
         if (win) restingField = DKFindDetailBottomInputBar(win, 8);
     }
 
-    // 1. 评论悬浮编辑卡（DKCommentFloatingEditCardView）：由 DKCommentBottomBar 随键盘弹簧平滑收敛落回胶囊位，
-    // 同时让底部常驻液态玻璃胶囊在承接落位时给出顺应向下动量的轻盈液滴缓冲（t=0 保持静止不反跳、零闪烁！）
+    // 1. 评论悬浮编辑卡（DKCommentFloatingEditCardView）：完全交由 DKCommentBottomBar 在 t=0 同步继承系统键盘曲线平滑收敛回底部常驻胶囊，
+    // 不再对常驻胶囊叠加多关键帧反向弹跳，彻底消除退出发评框时的奇怪抖动。
     if (floatingSurface && [NSStringFromClass(floatingSurface.class) isEqualToString:@"DKCommentFloatingEditCardView"]) {
         [floatingSurface.layer removeAnimationForKey:DKInputKey];
-        if (restingField && !restingField.hidden && restingField.window) {
+        if (restingField) {
             [restingField.layer removeAnimationForKey:DKInputKey];
-            CATransform3D cushion = DKMotionTransformXYScale(0.0, 4.0, 1.016, 0.952);
-            CATransform3D settle = DKMotionTransformXYScale(0.0, -0.8, 0.997, 1.006);
-            DKMotionPlayTimed(restingField, DKInputKey, @[
-                [NSValue valueWithCATransform3D:CATransform3DIdentity],
-                [NSValue valueWithCATransform3D:cushion],
-                [NSValue valueWithCATransform3D:settle],
-                [NSValue valueWithCATransform3D:CATransform3DIdentity],
-            ], @[ @0.0, @0.46, @0.78, @1.0 ], 0.34);
         }
         return;
     }
 
-    // 2. 私聊输入栏及非卡片式输入框随键盘下滑收起：顺应键盘落位赋予柔韧的流体缓冲收束
+    // 2. 私聊输入栏及非卡片式输入框随键盘下滑收起：仅在确有打开会话时赋予顺应下滑方向的临界阻尼（zeta=0.94 无过冲）轻柔落位，绝不向上反跳 -10pt
+    if (!hadOpenSession && !floatingSurface) return;
     UIView *targetBar = (floatingSurface && !floatingSurface.hidden && floatingSurface.window)
         ? floatingSurface : restingField;
     if (targetBar && !targetBar.hidden && targetBar.window) {
         CATransform3D liveBarPose = DKAdditivePresentationTransform(targetBar, DKInputKey);
         [targetBar.layer removeAnimationForKey:DKInputKey];
-        CATransform3D closeStart = CATransform3DConcat(liveBarPose, DKMotionTransformXYScale(0.0, -10.0, 1.010, 1.024));
+        CATransform3D closeStart = CATransform3DConcat(liveBarPose, DKMotionTransformXYScale(0.0, 3.5, 0.994, 0.990));
         DKMotionSpringTransform(targetBar, DKInputKey, closeStart, CATransform3DIdentity,
-                                17.6, 0.87, 0.0, NO);
+                                19.5, 0.94, 0.0, NO);
     }
 }
 
@@ -1652,9 +1689,10 @@ static void DKMotionEditing(NSNotification *note, BOOL editing) {
             DKAnimateComposerSurfaceOpen(surface);
         }
     } else {
-        // 关闭动画统一在 UIKeyboardWillHideNotification 的 t = 0 时刻立即执行，杜绝键盘收完后才延迟闪动；
-        // 仅当连接外接物理键盘未触发 KeyboardWillHide 时在此同帧兜底。
-        if (gMotionEnabled && (CACurrentMediaTime() - gLastKeyboardCloseTimestamp) > 0.35) {
+        // 关闭动画已在 UIKeyboardWillHideNotification 的 t = 0 时刻同步执行（其间已将 gComposerSessionOpen 置 NO）；
+        // 严禁用 0.35s 时间差判据，否则系统键盘 0.38s~0.45s 收完后触发 TextDidEndEditing 会延迟二次弹跳！
+        // 仅当外接物理键盘未触发 KeyboardWillHide（gComposerSessionOpen 仍为 YES）时在此同帧兜底一次。
+        if (gMotionEnabled && gComposerSessionOpen) {
             DKAnimateComposerCloseAtZeroLatency(field);
         } else {
             gComposerSessionOpen = NO;

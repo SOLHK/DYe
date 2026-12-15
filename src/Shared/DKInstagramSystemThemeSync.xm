@@ -11,6 +11,7 @@
 #import "DKPlaybackClean.h"
 #import "DKPlaybackOverlay.h"
 #import "DKSearchClean.h"
+#import "DKSideBarMallDarkTheme.h"
 #import "DKSettings.h"
 #import "DKTopBarGlass.h"
 #import "DKUtils.h"
@@ -196,6 +197,7 @@ static void DKRefreshAllPluginSurfacesForAppearanceChange(void) {
         DKChatInputRefresh();
         DKNoteRefresh();
         DKSearchAppearanceRefresh();
+        DKSideBarMallDarkThemeRefresh();
         DKListenControlGlassRefresh();
         DKListenPlayerGlassRefresh();
         DKListenFilterListGlassRefresh();

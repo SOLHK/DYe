@@ -552,18 +552,89 @@ static UIVisualEffectView *DKMakeGlassShell(DKGlassShape shape) API_AVAILABLE(io
     DKGlassFlexView *glass = [[shellClass alloc] initWithEffect:nil];
     glass.userInteractionEnabled = NO;
     glass.alpha = 1.0;
+    glass.layer.cornerCurve = kCACornerCurveContinuous;
     // 输入框与输入栏都会在常驻态与回复态之间改变尺寸；交给 UIKit 按槽位 bounds 自动跟随。
     glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     return glass;
 }
 
-// 顶部：同心圆角 + 槽位实时半径作下限，保证折射与高光所需的有效圆角。
-// 胶囊：系统 capsuleConfiguration，正方形/扁矩形上都保证有效圆角 > 0。
+static const CGFloat kDKCommentUnifiedContinuousTopRadius = 30.0;
+static char kDKCommentUnifiedCornerAppliedKey;
+
+static void DKApplyContinuousTopCornersToClipView(UIView *view, CGFloat radius) {
+    if (!view) return;
+    CACornerMask topMask = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+    if (fabs(view.layer.cornerRadius - radius) > 0.05) {
+        view.layer.cornerRadius = radius;
+    }
+    if (view.layer.cornerCurve != kCACornerCurveContinuous) {
+        view.layer.cornerCurve = kCACornerCurveContinuous;
+    }
+    if (view.layer.maskedCorners != topMask) {
+        view.layer.maskedCorners = topMask;
+    }
+    if (@available(iOS 26.0, *)) {
+        UICornerRadius *top = [UICornerRadius fixedRadius:radius];
+        UICornerRadius *flat = [UICornerRadius fixedRadius:0.0];
+        view.cornerConfiguration = (radius > 0.0)
+            ? [UICornerConfiguration configurationWithUniformTopRadius:top
+                                                      bottomLeftRadius:flat
+                                                     bottomRightRadius:flat]
+            : [UICornerConfiguration configurationWithUniformRadius:flat];
+    }
+}
+
+void DKCommentSyncPanelContinuousTopCorners(UIViewController *controller) {
+    if (!controller || !controller.isViewLoaded) return;
+    UIView *panel = DKPanelSlot(controller);
+    if (!panel) return;
+
+    BOOL fullscreen = DKCommentFullPanelOnScreen();
+    CGFloat targetRadius = fullscreen ? 0.0 : kDKCommentUnifiedContinuousTopRadius;
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    objc_setAssociatedObject(panel, &kDKCommentUnifiedCornerAppliedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    panel.layer.masksToBounds = YES;
+    DKApplyContinuousTopCornersToClipView(panel, targetRadius);
+
+    // 同步紧贴面板顶边（y <= 1pt）的满宽裁切子容器（如顶部包装容器或顶对齐 UICollectionView），
+    // 确保子层不会以 0pt 直角或 8pt 圆弧切穿 30pt G2 连续曲率玻璃高光边。
+    CGFloat panelW = CGRectGetWidth(panel.bounds);
+    if (panelW > 120.0) {
+        for (UIView *sub in panel.subviews) {
+            if ([sub isKindOfClass:UIVisualEffectView.class]) continue;
+            if (!sub.clipsToBounds && !sub.layer.masksToBounds
+                && ![objc_getAssociatedObject(sub, &kDKCommentUnifiedCornerAppliedKey) boolValue]) {
+                continue;
+            }
+            if (CGRectGetMinY(sub.frame) <= 1.0 && CGRectGetWidth(sub.bounds) >= panelW - 2.0
+                && CGRectGetHeight(sub.bounds) >= 44.0) {
+                objc_setAssociatedObject(sub, &kDKCommentUnifiedCornerAppliedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                DKApplyContinuousTopCornersToClipView(sub, targetRadius);
+            }
+        }
+    }
+
+    if (@available(iOS 26.0, *)) {
+        UIVisualEffectView *panelGlass = objc_getAssociatedObject(panel, &kSlotGlassKey);
+        if ([panelGlass isKindOfClass:UIVisualEffectView.class]) {
+            DKApplyGlassShape(panelGlass, panel, DKGlassShapeTopRounded);
+        }
+    }
+    [CATransaction commit];
+}
+
+// 顶部：半屏评论区（原生模式与 Instagram 风格）统一采用 30pt G2 连续曲率（kCACornerCurveContinuous + UICornerConfiguration），
+// 消除原生模式下 8pt 圆弧宿主硬裁切同心玻璃折射边造成的直角切边，并补齐 INS 模式下玻璃层自身的连续曲率。
+// 胶囊：系统 capsuleConfiguration + 连续曲率，多行展开态为 18pt 连续曲率圆角矩形。
 static void DKApplyGlassShape(UIVisualEffectView *glass, UIView *slot, DKGlassShape shape)
     API_AVAILABLE(ios(26.0)) {
+    glass.layer.cornerCurve = kCACornerCurveContinuous;
     // cornerConfiguration 是 nonnull，且形状会在 BarFlat / BarRounded 之间来回切，
     // 必须显式写回 0 半径，不能留着上一次的圆角。
     if (shape == DKGlassShapeBarFlat) {
+        glass.layer.cornerRadius = 0.0;
         glass.cornerConfiguration =
             [UICornerConfiguration configurationWithUniformRadius:[UICornerRadius fixedRadius:0.0]];
         return;
@@ -575,33 +646,46 @@ static void DKApplyGlassShape(UIVisualEffectView *glass, UIView *slot, DKGlassSh
         CGFloat h = CGRectGetHeight(slot.bounds);
         if (h <= 1.0) h = CGRectGetHeight(glass.bounds);
         CGFloat radius = slot.layer.cornerRadius;
+        glass.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner
+                                  | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
         if (h >= 24.0 && h <= 46.0) {
+            glass.layer.cornerRadius = h * 0.5;
             glass.cornerConfiguration = [UICornerConfiguration capsuleConfiguration];
         } else {
             // Swift 输入框槽位 UIView 默认 layer.cornerRadius == 0，多行展开态 (h=68pt+) 严禁退回 capsuleConfiguration
             CGFloat multiLineRadius = (radius >= 8.0 && radius <= 22.0) ? radius : 18.0;
+            glass.layer.cornerRadius = multiLineRadius;
             glass.cornerConfiguration =
                 [UICornerConfiguration configurationWithUniformRadius:[UICornerRadius fixedRadius:multiLineRadius]];
         }
         return;
     }
 
-    if (shape == DKGlassShapeTopRounded && DKInstagramStyleEnabled() && !DKCommentFullPanelOnScreen()) {
-        UICornerRadius *top = [UICornerRadius fixedRadius:30.0];
-        glass.cornerConfiguration =
-            [UICornerConfiguration configurationWithUniformTopRadius:top
-                                                    bottomLeftRadius:nil
-                                                   bottomRightRadius:nil];
+    if (shape == DKGlassShapeTopRounded) {
+        BOOL fullscreen = DKCommentFullPanelOnScreen();
+        CGFloat topR = fullscreen ? 0.0 : kDKCommentUnifiedContinuousTopRadius;
+        UICornerRadius *top = [UICornerRadius fixedRadius:topR];
+        UICornerRadius *flat = [UICornerRadius fixedRadius:0.0];
+        glass.layer.cornerRadius = topR;
+        glass.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+        glass.cornerConfiguration = fullscreen
+            ? [UICornerConfiguration configurationWithUniformRadius:flat]
+            : [UICornerConfiguration configurationWithUniformTopRadius:top
+                                                      bottomLeftRadius:flat
+                                                     bottomRightRadius:flat];
         return;
     }
 
     CGFloat floor = slot.layer.cornerRadius;
     if (floor <= 0.0) floor = kDKTopRadiusFloor;
-    UICornerRadius *top = [UICornerRadius containerConcentricRadiusWithMinimum:floor];
+    UICornerRadius *top = [UICornerRadius fixedRadius:floor];
+    UICornerRadius *flat = [UICornerRadius fixedRadius:0.0];
+    glass.layer.cornerRadius = floor;
+    glass.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
     glass.cornerConfiguration =
         [UICornerConfiguration configurationWithUniformTopRadius:top
-                                                bottomLeftRadius:nil
-                                               bottomRightRadius:nil];
+                                                bottomLeftRadius:flat
+                                               bottomRightRadius:flat];
 }
 
 // 仅在 effect 仍为 nil 时同步无动画写入材质，首帧即具备完整液态玻璃折射，彻底消除评论区打开与输入框切换时的空白闪烁。
@@ -1686,6 +1770,7 @@ static void DKCommentGlassSync(UIViewController *controller) API_AVAILABLE(ios(2
     if (controller.isViewLoaded) {
         DKInsSyncNativeSystemTheme(controller.view, !DKAppearanceFollowsDouyin());
     }
+    DKCommentSyncPanelContinuousTopCorners(controller);
     BOOL enabled = DKCommentGlassEnabled();
     BOOL capsuleOnly = !enabled && DKCommentFloatingCapsuleGlassOnlyEnabled();
     if (!enabled && !capsuleOnly && !gEverAttached) return;

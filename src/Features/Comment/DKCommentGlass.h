@@ -57,6 +57,9 @@ void DKCommentGlassRefreshActiveController(void);
 /// 指定评论控制器立即同步评论面板与悬浮发评框液态玻璃（避免首次进场 gLastController 尚未登记的空窗口期）。
 void DKCommentGlassSyncController(UIViewController * _Nullable controller);
 
+/// 统一将半屏评论区主面板、内层顶对齐裁切容器与玻璃层顶部左右圆角同步为 30pt G2 连续曲率（全屏态自动归零）。
+void DKCommentSyncPanelContinuousTopCorners(UIViewController * _Nullable controller);
+
 /// 评论区液态玻璃当前生效的外观样式；未开启玻璃时返回 UIUserInterfaceStyleUnspecified。
 UIUserInterfaceStyle DKCommentGlassEffectiveStyle(void);
 

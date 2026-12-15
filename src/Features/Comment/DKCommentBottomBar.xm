@@ -200,6 +200,11 @@ static __weak UIView *gDetailEditContainer;
 static NSHashTable<AWECommentContainerViewController *> *gActiveCommentControllers;
 static id gTextViewBeginEditingObserver;
 static id gTextViewEndEditingObserver;
+static id gKeyboardWillShowObserver;
+static id gKeyboardWillHideObserver;
+static id gKeyboardDidHideObserver;
+static BOOL gCommentKeyboardIsHiding = NO;
+static CFTimeInterval gCommentKeyboardHideTimestamp = 0.0;
 static NSHashTable *gDetailInputBackgroundViews;
 static BOOL gDetailBarFillAvailable;
 // 底栏视图 → 输入控制器 → 详情根视图 → 详情控制器。
@@ -351,9 +356,22 @@ static BOOL DKCommentTreeContainsFirstResponder(UIView *root, NSUInteger depth) 
     return NO;
 }
 
+static BOOL DKCommentKeyboardIsActivelyHiding(void) {
+    if (!gCommentKeyboardIsHiding) return NO;
+    if ((CACurrentMediaTime() - gCommentKeyboardHideTimestamp) > 0.60) {
+        gCommentKeyboardIsHiding = NO;
+        return NO;
+    }
+    return YES;
+}
+
 static BOOL DKCommentInputContainerIsActivelyEditing(AWECommentContainerViewController *controller, UIView *inputContainer) {
     if (!controller || !inputContainer) return NO;
     if (DKContainsVisibleEmoticonPanel(inputContainer, 0)) return YES;
+    if (DKCommentKeyboardIsActivelyHiding()) {
+        objc_setAssociatedObject(controller, &kCommentEditingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return NO;
+    }
     UIView *kbView = DKCommentFindKeyboardLayoutSubview(inputContainer);
     CGFloat kbH = kbView ? CGRectGetHeight(kbView.bounds) : 0.0;
     CGFloat containerH = CGRectGetHeight(inputContainer.bounds);
@@ -435,6 +453,7 @@ BOOL DKCommentFloatingEditCardActiveForContainer(UIView *container) {
         if (!DKCommentFloatingEditCardPrefEnabled() || !DKCommentControllerIsStandard(controller)) return NO;
     } else if (!DKDetailEditCardEnabled(container)) return NO;
     if (DKContainsVisibleEmoticonPanel(container, 0)) return NO;
+    if (DKCommentKeyboardIsActivelyHiding()) return NO;
     UIView *kbView = DKCommentFindKeyboardLayoutSubview(container);
     CGFloat kbH = kbView ? CGRectGetHeight(kbView.bounds) : 0.0;
     CGFloat containerH = CGRectGetHeight(container.bounds);
@@ -1082,7 +1101,7 @@ static void DKApplyFloatingInputContainerAppearance(UIView *container, BOOL floa
     CGFloat fh = CGRectGetHeight(field.bounds);
     CGFloat pillRadius = (fh >= 24.0 && fh <= 54.0) ? (fh * 0.5) : MAX(18.0, fieldState.cornerRadius);
     field.layer.cornerRadius = pillRadius;
-    field.layer.cornerCurve = (fh >= 24.0 && fh <= 54.0) ? kCACornerCurveCircular : kCACornerCurveContinuous;
+    field.layer.cornerCurve = kCACornerCurveContinuous;
 
     if (DKGlassOSAvailable()) {
         // 确保输入框胶囊真实挂上了有效的 UIGlassEffect 玻璃视图；若刚从悬浮编辑卡片退回尚未重挂，立即触发同步并兜底可见半透明材质，绝不允许出现图三全透明隐形状态。
@@ -1492,8 +1511,8 @@ static void DKRestoreFloatingEditCardAppearance(UIView *container) {
     DKSyncFloatingEditEmoticonBarsForContainer(container, NO);
 
     if (animateCardMorphOut && cardView) {
-        // 修复图七：关闭输入框时禁止在第 0 帧瞬时拔除悬浮卡片造成白灰闪烁；
-        // 让悬浮卡片跟随 iOS 键盘退场曲线平滑收敛至常驻胶囊位置并柔顺渐隐。
+        // 关闭输入框时禁止在第 0 帧瞬时拔除悬浮卡片造成白灰闪烁；
+        // 让悬浮卡片在 t = 0 立即跟随系统键盘退场时长与曲线（无弹簧过冲回弹）平滑收敛至常驻胶囊位置并柔顺渐隐。
         UIView *field = DKFindFloatingInputField(container);
         CGRect targetFrame = (field && field.superview)
             ? [field convertRect:field.bounds toView:container]
@@ -1503,11 +1522,13 @@ static void DKRestoreFloatingEditCardAppearance(UIView *container) {
         objc_setAssociatedObject(cardView, &kEditCardDismissTokenKey, @(nextToken), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         __weak UIView *weakContainer = container;
         __weak DKCommentFloatingEditCardView *weakCard = cardView;
-        [UIView animateWithDuration:0.26
+        NSTimeInterval inheritedDur = [UIView inheritedAnimationDuration];
+        NSTimeInterval morphDur = (inheritedDur > 0.05 && inheritedDur <= 0.45) ? inheritedDur : 0.24;
+        [UIView animateWithDuration:morphDur
                               delay:0.0
-             usingSpringWithDamping:0.86
-              initialSpringVelocity:0.0
-                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                            options:UIViewAnimationOptionBeginFromCurrentState
+                                  | UIViewAnimationOptionAllowUserInteraction
+                                  | UIViewAnimationOptionCurveEaseOut
                          animations:^{
             weakCard.frame = targetFrame;
             weakCard.alpha = 0.0;
@@ -2028,6 +2049,7 @@ static void DKApplyCommentControllerState(AWECommentContainerViewController *con
     if (!controller || !controller.isViewLoaded) return;
     if (!gActiveCommentControllers) gActiveCommentControllers = [NSHashTable weakObjectsHashTable];
     [gActiveCommentControllers addObject:controller];
+    DKCommentSyncPanelContinuousTopCorners(controller);
 
     BOOL standard = DKCommentControllerIsStandard(controller);
     DKDisplayMode mode = DKCommentBarMode();
@@ -2479,7 +2501,57 @@ static void DKCommentNoteFloatingEditEmoticonBar(UIView *bar) {
 
         gEditingTextView = textView;
         gEditingController = controller;
+        gCommentKeyboardIsHiding = NO;
         DKSetCommentEditing(controller, YES);
+    }];
+    gKeyboardWillShowObserver = [center addObserverForName:UIKeyboardWillShowNotification
+                                                    object:nil
+                                                     queue:[NSOperationQueue mainQueue]
+                                                usingBlock:^(__unused NSNotification *notification) {
+        gCommentKeyboardIsHiding = NO;
+    }];
+    gKeyboardWillHideObserver = [center addObserverForName:UIKeyboardWillHideNotification
+                                                    object:nil
+                                                     queue:[NSOperationQueue mainQueue]
+                                                usingBlock:^(NSNotification *notification) {
+        // 键盘开始收起的 t = 0 时刻同步切换出编辑态并置于系统键盘动画事务内，
+        // 使悬浮编辑卡片收敛、常驻胶囊显形与评论列表底部延展全程与键盘下滑零延迟同步，彻底消除键盘收完后 0.3s 的延迟弹跳。
+        gCommentKeyboardIsHiding = YES;
+        gCommentKeyboardHideTimestamp = CACurrentMediaTime();
+        gEditingTextView = nil;
+        gEditingController = nil;
+
+        NSTimeInterval dur = [notification.userInfo[UIKeyboardAnimationDurationUserInfoKey] doubleValue];
+        NSUInteger curve = [notification.userInfo[UIKeyboardAnimationCurveUserInfoKey] unsignedIntegerValue];
+        if (dur <= 0.01 || dur > 0.60) dur = 0.25;
+
+        void (^syncExitState)(void) = ^{
+            for (AWECommentContainerViewController *c in gActiveCommentControllers.allObjects) {
+                if (!c.isViewLoaded || !c.view.window) continue;
+                UIView *ic = DKCommentInputContainer(c);
+                if (ic && DKContainsVisibleEmoticonPanel(ic, 0)) continue;
+                objc_setAssociatedObject(c, &kCommentEditingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                DKApplyCommentControllerState(c);
+            }
+            if (gDetailEditContainer && gDetailEditContainer.window) {
+                DKApplyFloatingEditCardAppearance(gDetailEditContainer, NO);
+            }
+        };
+
+        if ([UIView inheritedAnimationDuration] > 0.01) {
+            syncExitState();
+        } else {
+            UIViewAnimationOptions opts = ((UIViewAnimationOptions)(curve & 0x7) << 16)
+                                        | UIViewAnimationOptionBeginFromCurrentState
+                                        | UIViewAnimationOptionAllowUserInteraction;
+            [UIView animateWithDuration:dur delay:0.0 options:opts animations:syncExitState completion:nil];
+        }
+    }];
+    gKeyboardDidHideObserver = [center addObserverForName:UIKeyboardDidHideNotification
+                                                   object:nil
+                                                    queue:[NSOperationQueue mainQueue]
+                                               usingBlock:^(__unused NSNotification *notification) {
+        gCommentKeyboardIsHiding = NO;
     }];
     gTextViewEndEditingObserver = [center addObserverForName:UITextViewTextDidEndEditingNotification
                                                      object:nil

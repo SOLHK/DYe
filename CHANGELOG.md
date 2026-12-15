@@ -1,5 +1,11 @@
 # 更新日志
 
+## 2.6.7
+
+- 修复开启暗色模式时首页左侧抽屉菜单、个人主页右侧抽屉菜单（`AWELeftSideBarViewController` / `AWELeftSideBarNavigationController`）与顶部/底部「商城」频道（`AWEECNewMallViewController` / `IESECMallCoreViewController`）仍停留在亮白/浅粉浅色外观的问题：为侧边抽屉完整适配深色抽屉画布（`#161823`）、分组圆角卡片与顶部功能胶囊（`#222533`）、底部「更多功能」按钮、单色黑线图标与主次白/灰白文字（严格保护小程序彩色图标与橙色通知标）；为商城页接管并隐藏顶层浅粉皮肤背景图与搜索框浅色底图，重塑深色搜索胶囊、金刚区双色线框图标（提亮黑描边并无损保留蓝/红点缀与 3D 彩标）、SliceX 分类栏（`SLIYYLabel`）及双列商品瀑布流卡片底栏与 `LynxTextView` 异步字形（完整保留商品实拍图与红字促销价格），并联动商城与侧边栏顶栏状态栏为亮白文字。
+- 统一原生模式与 Instagram 风格下半屏评论区顶部左右倒角为 `30pt` G2 连续曲率（`kCACornerCurveContinuous` + iOS 26 `UICornerConfiguration`）：彻底消除原生模式下 `8pt` 圆弧父层硬裁切同心液态玻璃折射边造成的生硬切角，同时补齐 Instagram 风格下液态玻璃层（`DKGlassFlexView`）、主面板容器（`CommentContainerInnerViewController`）与顶对齐内层裁切容器的双向连续曲率对齐，并将常驻发评胶囊同步升级为连续曲率圆角（全屏评论态自动平滑归零）。
+- 修复并优化评论区退出发评框时整块评论面板异常下沉回弹及延迟跳动的问题：拦截键盘、评论输入框或表情面板处于展开/收起状态时点击上方遮罩误触发整块评论面板即时收拢动画（`DKPlayImmediateSheetCloseFold`）的缺陷；在 `UIKeyboardWillHideNotification` 的 `t = 0` 时刻于系统键盘动画事务内零延迟同步退出编辑态、柔顺收敛悬浮编辑卡片并衔接列表底部延展，同时消除键盘收完后 `UITextViewTextDidEndEditingNotification` 的延迟二次回弹与常驻胶囊反向弹跳。
+
 ## 2.6.6
 
 - 修复暗色模式下（尤其是「跟随系统」暗色叠加抖音浅色主题时）搜索界面仅顶部返回圆钮与搜索框胶囊变暗、其余整页背景与热榜仍为浅色且键盘为浅色的问题：统一同步搜索主容器（`AWESearchViewController`）、中间页热榜与历史区（`AWESearchMiddleBaseViewController` / Lynx 模板）、联想词与搜索结果页的深色底板（`#161823`）、圆角热榜/历史胶囊与置顶浅蓝渐变条、细分割线、高对比白/灰白文字（含 `UILabel`、`YYLabel` 与 `LynxTextView` 异步字形图层）、单色小图标、亮白状态栏及深色系统键盘，同时完整保留照片封面与「热」「独家」及金银铜榜首彩色标识。
