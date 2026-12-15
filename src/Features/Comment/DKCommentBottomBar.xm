@@ -1503,9 +1503,9 @@ static void DKRestoreFloatingEditCardAppearance(UIView *container) {
         objc_setAssociatedObject(cardView, &kEditCardDismissTokenKey, @(nextToken), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         __weak UIView *weakContainer = container;
         __weak DKCommentFloatingEditCardView *weakCard = cardView;
-        [UIView animateWithDuration:0.22
+        [UIView animateWithDuration:0.26
                               delay:0.0
-             usingSpringWithDamping:0.96
+             usingSpringWithDamping:0.86
               initialSpringVelocity:0.0
                             options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                          animations:^{

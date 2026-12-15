@@ -1099,9 +1099,33 @@ static void DKInsProfSyncNativeHeaderDarkSubtree(UIView *root, BOOL active, BOOL
     NSString *cls = NSStringFromClass(root.class);
     // 顶部横幅封面（Avatar / BannerBGCover）自带暗色图片遮罩与亮色文案，保持原生视觉不动。
     if ([cls containsString:@"AWEProfileNormalBannerView"]
+        || [cls containsString:@"AWEProfileBannerBGCover"]
+        || [cls containsString:@"AWEProfileVideoPreview"]
         || [cls containsString:@"AWEProfileAvatarCollectionViewCell"]
         || [cls containsString:@"AWEProfileHeaderNameAreaSectionCell"]
         || [cls containsString:@"AWEProfileNavigationPlatform"]) {
+        return;
+    }
+
+    // 头部透明承载容器（y=0..501 跨越顶部 0..237 横幅封面区，底部 237..542 由 AWEProfileHeaderTopCornerBGView 承载 #161616 圆角底板）：
+    // 绝不能被 UIScrollView 规则刷成不透明 #161616，否则会在封面下半部盖出深灰色块！
+    BOOL isTransparentHeaderHost = ([cls containsString:@"AWEProfileHeaderContainerView"]
+        || [cls containsString:@"AWEProfileHeaderMyProfileView"]
+        || [cls containsString:@"AWEProfileHeaderOtherProfileView"]
+        || [cls containsString:@"AWEProfileHeaderDetailView"]
+        || [cls containsString:@"AWEProfileHeaderCollectionView"]
+        || [cls containsString:@"AWEProfileHeaderProvidedServiceCollectionView"]
+        || [cls containsString:@"AWEProfileHeaderSeparator"]
+        || [cls containsString:@"AWEProfileHeaderTopCornerSeparator"]
+        || [cls containsString:@"AWEProfileHeaderRemindBannerCell"]);
+    if (isTransparentHeaderHost) {
+        if (objc_getAssociatedObject(root, &kDKInsProfCellAppliedBgKey)) {
+            DKInsProfSyncRowSurfaceView(root, NO, NO, NO);
+        }
+        DKInsProfRestoreBg(root);
+        for (UIView *sub in root.subviews) {
+            DKInsProfSyncNativeHeaderDarkSubtree(sub, active, dark, depth + 1);
+        }
         return;
     }
 
@@ -1277,6 +1301,14 @@ static void DKInsProfSyncOwnedScrollView(UIScrollView *scroll) {
             DKInsProfSyncListCellSurface(cell, cell.contentView, cell.backgroundView, cell.selectedBackgroundView, active, dark);
         }
     } else if ([scroll isKindOfClass:UICollectionView.class]) {
+        for (UIView *anc = scroll; anc; anc = anc.superview) {
+            if ([NSStringFromClass(anc.class) containsString:@"AWEProfileNormalBannerView"]) {
+                if (objc_getAssociatedObject(scroll, &kDKInsProfCellAppliedBgKey)) {
+                    DKInsProfSyncRowSurfaceView(scroll, NO, NO, NO);
+                }
+                return;
+            }
+        }
         UICollectionView *cv = (UICollectionView *)scroll;
         NSString *cvCls = NSStringFromClass(cv.class);
         if ([cvCls containsString:@"AWEProfileHeaderCollectionView"]
@@ -1319,10 +1351,23 @@ static void DKInsProfSyncOwnedScrollView(UIScrollView *scroll) {
 
 static void DKInsProfSyncChildVCSubtree(UIViewController *vc, BOOL active, BOOL dark, int depth) {
     if (!vc || depth > 5) return;
+    NSString *vcCls = NSStringFromClass(vc.class);
+    if ([vcCls containsString:@"AWEProfileVideoPreview"] || [vcCls containsString:@"AWEDPlayer"] || [vcCls containsString:@"AWEPlayVideo"]) {
+        return;
+    }
     if (vc.isViewLoaded) {
         UIView *v = vc.view;
+        NSString *vCls = NSStringFromClass(v.class);
+        BOOL isHeaderOverlayVC = ([vcCls containsString:@"AWEProfileHeader"] || [vCls containsString:@"AWEProfileHeader"]);
         DKInsSyncNativeSystemThemeWithOptions(v, active, NO);
-        DKInsProfSyncRowSurfaceView(v, active, dark, NO);
+        if (isHeaderOverlayVC && !DKInstagramProfileUIActive()) {
+            if (objc_getAssociatedObject(v, &kDKInsProfCellAppliedBgKey)) {
+                DKInsProfSyncRowSurfaceView(v, NO, NO, NO);
+            }
+            DKInsProfRestoreBg(v);
+        } else {
+            DKInsProfSyncRowSurfaceView(v, active, dark, NO);
+        }
         UIView *topGrad = [DKInsProfSafeVal(vc, @"topGradientView") isKindOfClass:UIView.class]
             ? (UIView *)DKInsProfSafeVal(vc, @"topGradientView") : nil;
         if (topGrad) DKInsProfSyncGradientView(topGrad, active, dark, YES);
@@ -1404,10 +1449,18 @@ static BOOL DKInsProfSuppressBanner(AWEProfileNormalBannerView *banner) {
 }
 
 static void DKInsProfRestoreBanner(AWEProfileNormalBannerView *banner) {
+    if (!banner) return;
     NSNumber *alpha = objc_getAssociatedObject(banner, &kDKInsProfBannerAlphaKey);
-    if (!alpha) return;
-    objc_setAssociatedObject(banner, &kDKInsProfBannerAlphaKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    banner.alpha = alpha.doubleValue;
+    NSNumber *sibAlpha = objc_getAssociatedObject(banner, &kDKInsProfSavedAlphaKey);
+    if (alpha || sibAlpha) {
+        double restored = alpha ? alpha.doubleValue : sibAlpha.doubleValue;
+        if (restored <= 0.001) restored = 1.0;
+        objc_setAssociatedObject(banner, &kDKInsProfBannerAlphaKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(banner, &kDKInsProfSavedAlphaKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        banner.alpha = restored;
+    } else if (!DKInstagramProfileUIActive() && !banner.hidden && banner.alpha <= 0.001) {
+        banner.alpha = 1.0;
+    }
     DKInsProfRestoreBg(banner.superview);
 }
 
@@ -1421,7 +1474,10 @@ static void DKInsProfSyncBanner(AWEProfileNormalBannerView *banner) {
     if (!objc_getAssociatedObject(banner, &kDKInsProfBannerAlphaKey)) {
         if (!gDKInsProfileBanners) gDKInsProfileBanners = [NSHashTable weakObjectsHashTable];
         [gDKInsProfileBanners addObject:banner];
-        objc_setAssociatedObject(banner, &kDKInsProfBannerAlphaKey, @(banner.alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        NSNumber *sibAlpha = objc_getAssociatedObject(banner, &kDKInsProfSavedAlphaKey);
+        double origAlpha = sibAlpha ? sibAlpha.doubleValue : banner.alpha;
+        if (origAlpha <= 0.001) origAlpha = 1.0;
+        objc_setAssociatedObject(banner, &kDKInsProfBannerAlphaKey, @(origAlpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (banner.alpha != 0.0) banner.alpha = 0.0;
     BOOL dark = DKInsPageInterfaceStyle(banner) == UIUserInterfaceStyleDark;
@@ -1749,10 +1805,10 @@ static void DKInsSyncProfileHeaderVC(AWEProfileHeaderContainerViewController *he
         BOOL nativeThemeActive = !DKAppearanceFollowsDouyin();
         BOOL dark = DKInsPageInterfaceStyle(root) == UIUserInterfaceStyleDark;
         DKInsSyncNativeSystemTheme(root, nativeThemeActive);
-        if (nativeThemeActive) {
-            DKInsProfSaveAndSetBg(root, DKProfileEffectivePageBackground(dark));
-        } else {
-            DKInsProfRestoreBg(root);
+        // 原生模式下 headerVC.view（y=0..501）覆盖顶部横幅封面区（y=0..237），必须保持透明，由 TopCornerBGView 提供下方 #161616 底板
+        DKInsProfRestoreBg(root);
+        if (objc_getAssociatedObject(root, &kDKInsProfCellAppliedBgKey)) {
+            DKInsProfSyncRowSurfaceView(root, NO, NO, NO);
         }
         DKInsProfSyncNativeHeaderDarkSubtree(root, nativeThemeActive, dark, 0);
         DKInsProfRequestStatusBarUpdate(ownerVC);
@@ -3380,25 +3436,26 @@ static void DKInsSyncProfileTabListTopView(UIView *topView) {
         if (bannerContainer) {
             NSNumber *savedAlpha = objc_getAssociatedObject(bannerContainer, &kDKInsProfSavedAlphaKey);
             if (savedAlpha) {
-                bannerContainer.alpha = savedAlpha.doubleValue;
+                bannerContainer.alpha = savedAlpha.doubleValue > 0.001 ? savedAlpha.doubleValue : 1.0;
                 objc_setAssociatedObject(bannerContainer, &kDKInsProfSavedAlphaKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            } else if (!bannerContainer.hidden && bannerContainer.alpha <= 0.001) {
+                bannerContainer.alpha = 1.0;
             }
             DKInsProfRestoreHiddenSiblings(bannerContainer, nil);
+            for (UIView *sub in bannerContainer.subviews) {
+                if ([NSStringFromClass(sub.class) containsString:@"AWEProfileNormalBannerView"]) {
+                    DKInsProfRestoreBanner((AWEProfileNormalBannerView *)sub);
+                }
+            }
             DKInsProfRestoreBg(bannerContainer);
         }
-        BOOL nativeThemeActive = (owner != nil) && !DKAppearanceFollowsDouyin();
-        if (nativeThemeActive) {
-            UIColor *nativeBg = DKProfileEffectivePageBackground(dark);
-            DKInsProfSaveAndSetBg(topView, nativeBg);
-            if (contentView) DKInsProfSaveAndSetBg(contentView, nativeBg);
-        } else {
-            if (contentView) DKInsProfRestoreBg(contentView);
-            for (UIView *sub in topView.subviews) {
-                if ([NSStringFromClass(sub.class) containsString:@"AWERLSegmentView"]) continue;
-                DKInsProfRestoreBg(sub);
-            }
-            DKInsProfRestoreBg(topView);
+        // 原生模式下 topView 与 contentView（y=0..541）必须恢复透明，避免遮挡 bannerContainer 内的顶部封面图/视频或露灰底
+        if (contentView) DKInsProfRestoreBg(contentView);
+        for (UIView *sub in topView.subviews) {
+            if ([NSStringFromClass(sub.class) containsString:@"AWERLSegmentView"]) continue;
+            DKInsProfRestoreBg(sub);
         }
+        DKInsProfRestoreBg(topView);
         return;
     }
 
@@ -3407,9 +3464,9 @@ static void DKInsSyncProfileTabListTopView(UIView *topView) {
     if (contentView) DKInsProfSaveAndSetBg(contentView, bg);
     if (bannerContainer) {
         DKInsProfSaveAndSetBg(bannerContainer, bg);
-        DKInsProfHideNativeSiblings(bannerContainer, nil);
         if (bannerContainer.alpha > 0.001 || !objc_getAssociatedObject(bannerContainer, &kDKInsProfSavedAlphaKey)) {
-            objc_setAssociatedObject(bannerContainer, &kDKInsProfSavedAlphaKey, @(bannerContainer.alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            double origContainerAlpha = bannerContainer.alpha > 0.001 ? bannerContainer.alpha : 1.0;
+            objc_setAssociatedObject(bannerContainer, &kDKInsProfSavedAlphaKey, @(origContainerAlpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         if (bannerContainer.alpha > 0.001) bannerContainer.alpha = 0.0;
     }
@@ -3435,15 +3492,16 @@ static void DKInsSyncProfileTabListContainers(UIViewController *tabListVC) {
             DKInsSyncProfileTabListTopView(v);
             continue;
         }
-        if (themeActive) {
+        BOOL isSegPlaceholder = [key isEqualToString:@"segmentPlaceholderView"];
+        if (insActive || (themeActive && isSegPlaceholder)) {
             DKInsProfSaveAndSetBg(v, bg);
-            if (insActive && [key isEqualToString:@"segmentPlaceholderView"]) {
+            if (insActive && isSegPlaceholder) {
                 DKInsProfHideNativeSiblings(v, nil);
-            } else if ([key isEqualToString:@"segmentPlaceholderView"]) {
+            } else if (isSegPlaceholder) {
                 DKInsProfRestoreHiddenSiblings(v, nil);
             }
         } else {
-            if ([key isEqualToString:@"segmentPlaceholderView"]) {
+            if (isSegPlaceholder) {
                 DKInsProfRestoreHiddenSiblings(v, nil);
             }
             DKInsProfRestoreBg(v);

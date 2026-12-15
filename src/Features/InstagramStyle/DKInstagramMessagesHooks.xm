@@ -1160,7 +1160,13 @@ static char kDKInsMsgSavedIconImgKey;
 static char kDKInsMsgAppliedIconImgKey;
 static char kDKInsMsgIconAnalyzedKey;
 static char kDKInsMsgIconWhiteCacheKey;
+static char kDKInsMsgSavedAsyncContentsKey;
+static char kDKInsMsgAppliedAsyncContentsKey;
+static char kDKInsMsgAppliedAsyncModeKey;
+static Class sDKInsMsgAsyncDrawableCls = Nil;
 static BOOL gDKInsMsgWritingText = NO;
+static BOOL gDKInsMsgWritingContents = NO;
+static UITableViewCell *DKInsMsgEnclosingChatCell(UIView *view);
 
 static UIColor *DKInsMsgMapForegroundColor(UIColor *color, UITraitCollection *traits, BOOL dark) {
     if (![color isKindOfClass:UIColor.class]) return nil;
@@ -1284,6 +1290,270 @@ static UIImage *DKInsMsgWhiteMonochromeIcon(UIImage *orig) {
         objc_setAssociatedObject(orig, &kDKInsMsgIconWhiteCacheKey, whiteImg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     return whiteImg;
+}
+
+// 抖音 41.x 会话列表（AWEIMChatListCommonCell）的昵称、消息预览、时间戳与「官方」标签字全部由 IESIMAsyncDrawableView
+// 在后台光栅化为透明底 CGImage 写入 layer.contents，不存在 UILabel / YYLabel。
+// 通过保持原始 CoreText alpha 抗锯齿包络的线性色度感知重映射，将深墨色 #161823 字形无损转换为暗色高对比白/灰白，同时完整保留行内彩色 Emoji 与红字提醒。
+static CGImageRef DKInsMsgCreateMappedAsyncCGImage(CGImageRef srcImage, BOOL dark, BOOL insActive) {
+    if (!srcImage) return NULL;
+    size_t w = CGImageGetWidth(srcImage);
+    size_t h = CGImageGetHeight(srcImage);
+    if (w < 2 || h < 2 || w > 2400 || h > 260) return NULL;
+
+    size_t pixelCount = w * h;
+    size_t byteCount = pixelCount * 4;
+    uint8_t *buf = (uint8_t *)calloc(byteCount, 1);
+    if (!buf) return NULL;
+
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    if (!cs) cs = CGColorSpaceCreateDeviceRGB();
+    CGBitmapInfo bmpInfo = (CGBitmapInfo)(kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGContextRef ctx = CGBitmapContextCreate(buf, w, h, 8, w * 4, cs, bmpInfo);
+    if (!ctx) {
+        CGColorSpaceRelease(cs);
+        free(buf);
+        return NULL;
+    }
+    CGContextDrawImage(ctx, CGRectMake(0, 0, (CGFloat)w, (CGFloat)h), srcImage);
+
+    NSUInteger opaqueBgCount = 0;
+    NSUInteger darkNeutralSolid = 0;
+    NSUInteger lightNeutralSolid = 0;
+    NSUInteger darkBlueSolid = 0;
+    uint8_t maxDarkNeutralAlpha = 0;
+    double darkLumSum = 0.0;
+
+    for (size_t i = 0; i < pixelCount; i++) {
+        uint8_t a = buf[i * 4 + 3];
+        if (a >= 242) opaqueBgCount++;
+        if (a < 20) continue;
+        float af = (float)a / 255.0f;
+        float r = fminf(1.0f, ((float)buf[i * 4 + 0] / 255.0f) / af);
+        float g = fminf(1.0f, ((float)buf[i * 4 + 1] / 255.0f) / af);
+        float b = fminf(1.0f, ((float)buf[i * 4 + 2] / 255.0f) / af);
+        float mx = fmaxf(r, fmaxf(g, b));
+        float mn = fminf(r, fminf(g, b));
+        float chroma = mx - mn;
+        float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+
+        if (chroma <= 0.18f) {
+            if (lum < 0.54f) {
+                if (a > maxDarkNeutralAlpha) maxDarkNeutralAlpha = a;
+                if (a >= 52) {
+                    darkNeutralSolid++;
+                    darkLumSum += (double)lum;
+                }
+            } else if (lum > 0.62f && a >= 52) {
+                lightNeutralSolid++;
+            }
+        } else if (lum < 0.52f && b > r + 0.10f && b > g + 0.04f && a >= 48) {
+            darkBlueSolid++;
+            if (a > maxDarkNeutralAlpha) maxDarkNeutralAlpha = a;
+        }
+    }
+
+    // 跳过整张不透明照片/实心图片，仅处理透明底文字/标签位图
+    if (((double)opaqueBgCount / (double)pixelCount) > 0.85) {
+        CGContextRelease(ctx);
+        CGColorSpaceRelease(cs);
+        free(buf);
+        return NULL;
+    }
+
+    if (dark) {
+        NSUInteger darkTotal = darkNeutralSolid + darkBlueSolid;
+        if (darkTotal == 0 || lightNeutralSolid > darkTotal) {
+            CGContextRelease(ctx);
+            CGColorSpaceRelease(cs);
+            free(buf);
+            return NULL;
+        }
+    } else {
+        if (lightNeutralSolid == 0 || darkNeutralSolid >= lightNeutralSolid) {
+            CGContextRelease(ctx);
+            CGColorSpaceRelease(cs);
+            free(buf);
+            return NULL;
+        }
+    }
+
+    uint8_t *origBuf = (uint8_t *)malloc(byteCount);
+    if (!origBuf) {
+        CGContextRelease(ctx);
+        CGColorSpaceRelease(cs);
+        free(buf);
+        return NULL;
+    }
+    memcpy(origBuf, buf, byteCount);
+
+    float peakA = fmaxf(0.20f, (float)maxDarkNeutralAlpha / 255.0f);
+    float avgDarkLum = (darkNeutralSolid > 0) ? (float)(darkLumSum / (double)darkNeutralSolid) : 0.10f;
+    float targetR = 1.0f, targetG = 1.0f, targetB = 1.0f;
+    float alphaGain = 1.0f;
+
+    if (dark) {
+        if (peakA >= 0.84f) {
+            if (avgDarkLum <= 0.24f) {
+                // 主标题（昵称 / 群名，原始 #161823 @ alpha 1.0）：高对比纯净亮白，1:1 保持字体粗细
+                targetR = 1.0f; targetG = 1.0f; targetB = 1.0f;
+                alphaGain = 0.96f;
+            } else {
+                // 全不透明灰字标签（如「官方」#575862）：清晰亮灰白
+                if (insActive) {
+                    targetR = 0.83f; targetG = 0.86f; targetB = 0.90f;
+                } else {
+                    targetR = 0.90f; targetG = 0.90f; targetB = 0.92f;
+                }
+                alphaGain = 0.93f;
+            }
+        } else if (peakA >= 0.45f) {
+            // 消息摘要预览 / 半透明标签字（原始 #161823 @ alpha ≈ 0.55）
+            if (insActive) {
+                targetR = 0.74f; targetG = 0.77f; targetB = 0.82f;
+                alphaGain = fminf(1.60f, 0.88f / peakA);
+            } else {
+                targetR = 1.0f; targetG = 1.0f; targetB = 1.0f;
+                alphaGain = fminf(1.42f, 0.72f / peakA);
+            }
+        } else {
+            // 右上角时间戳（原始 #161823 @ alpha ≈ 0.30..0.38）
+            if (insActive) {
+                targetR = 0.71f; targetG = 0.74f; targetB = 0.79f;
+                alphaGain = fminf(2.20f, 0.74f / peakA);
+            } else {
+                targetR = 1.0f; targetG = 1.0f; targetB = 1.0f;
+                alphaGain = fminf(1.95f, 0.58f / peakA);
+            }
+        }
+    } else {
+        targetR = 0.086f; targetG = 0.094f; targetB = 0.137f;
+        alphaGain = 1.0f;
+    }
+
+    const int dxOff[4] = { -2, 2, 0, 0 };
+    const int dyOff[4] = { 0, 0, -2, 2 };
+
+    for (size_t y = 0; y < h; y++) {
+        for (size_t x = 0; x < w; x++) {
+            size_t idx = (y * w + x) * 4;
+            uint8_t a = origBuf[idx + 3];
+            if (a < 4) continue;
+
+            float af = (float)a / 255.0f;
+            float r = fminf(1.0f, ((float)origBuf[idx + 0] / 255.0f) / af);
+            float g = fminf(1.0f, ((float)origBuf[idx + 1] / 255.0f) / af);
+            float b = fminf(1.0f, ((float)origBuf[idx + 2] / 255.0f) / af);
+            float mx = fmaxf(r, fmaxf(g, b));
+            float mn = fminf(r, fminf(g, b));
+            float chroma = mx - mn;
+            float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+
+            // 保护行内彩色小黄脸 Emoji 内部的深色眼睛/嘴巴描边不被反色
+            if (x >= 2 && x + 2 < w && y >= 2 && y + 2 < h) {
+                int colorfulOrBrightNeighbors = 0;
+                for (int k = 0; k < 4; k++) {
+                    size_t nIdx = ((size_t)((int)y + dyOff[k]) * w + (size_t)((int)x + dxOff[k])) * 4;
+                    uint8_t na = origBuf[nIdx + 3];
+                    if (na >= 180) {
+                        float naf = (float)na / 255.0f;
+                        float nr = fminf(1.0f, ((float)origBuf[nIdx + 0] / 255.0f) / naf);
+                        float ng = fminf(1.0f, ((float)origBuf[nIdx + 1] / 255.0f) / naf);
+                        float nb = fminf(1.0f, ((float)origBuf[nIdx + 2] / 255.0f) / naf);
+                        float nChroma = fmaxf(nr, fmaxf(ng, nb)) - fminf(nr, fminf(ng, nb));
+                        float nLum = 0.2126f * nr + 0.7152f * ng + 0.0722f * nb;
+                        if (nChroma > 0.22f || (dark && nLum > 0.56f)) {
+                            colorfulOrBrightNeighbors++;
+                        }
+                    }
+                }
+                if (colorfulOrBrightNeighbors >= 2) continue;
+            }
+
+            if (dark) {
+                if (chroma <= 0.18f && lum < 0.55f) {
+                    float newAf = fminf(1.0f, af * alphaGain);
+                    float shade = (lum <= 0.24f) ? 1.0f : (1.0f - 0.14f * fminf(1.0f, (lum - 0.24f) / 0.31f));
+                    buf[idx + 0] = (uint8_t)lrintf(fminf(255.0f, targetR * shade * newAf * 255.0f));
+                    buf[idx + 1] = (uint8_t)lrintf(fminf(255.0f, targetG * shade * newAf * 255.0f));
+                    buf[idx + 2] = (uint8_t)lrintf(fminf(255.0f, targetB * shade * newAf * 255.0f));
+                    buf[idx + 3] = (uint8_t)lrintf(fminf(255.0f, newAf * 255.0f));
+                } else if (lum < 0.52f && b > r + 0.10f && b > g + 0.04f) {
+                    // 深蓝色 @提及 提亮为清透浅蓝 #75BFFF
+                    float blueAf = fminf(1.0f, af * fmaxf(1.0f, fminf(1.45f, alphaGain)));
+                    buf[idx + 0] = (uint8_t)lrintf(fminf(255.0f, 0.46f * blueAf * 255.0f));
+                    buf[idx + 1] = (uint8_t)lrintf(fminf(255.0f, 0.75f * blueAf * 255.0f));
+                    buf[idx + 2] = (uint8_t)lrintf(fminf(255.0f, 1.00f * blueAf * 255.0f));
+                    buf[idx + 3] = (uint8_t)lrintf(fminf(255.0f, blueAf * 255.0f));
+                }
+            } else {
+                if (chroma <= 0.18f && lum > 0.56f) {
+                    buf[idx + 0] = (uint8_t)lrintf(fminf(255.0f, targetR * af * 255.0f));
+                    buf[idx + 1] = (uint8_t)lrintf(fminf(255.0f, targetG * af * 255.0f));
+                    buf[idx + 2] = (uint8_t)lrintf(fminf(255.0f, targetB * af * 255.0f));
+                    buf[idx + 3] = a;
+                }
+            }
+        }
+    }
+
+    CGImageRef result = CGBitmapContextCreateImage(ctx);
+    free(origBuf);
+    CGContextRelease(ctx);
+    CGColorSpaceRelease(cs);
+    free(buf);
+    return result;
+}
+
+static void DKInsMsgSyncAsyncDrawableView(UIView *view, BOOL active, BOOL dark) {
+    if (!view || gDKInsMsgWritingContents) return;
+    id curContents = view.layer.contents;
+    id prevApplied = objc_getAssociatedObject(view, &kDKInsMsgAppliedAsyncContentsKey);
+
+    if (!active) {
+        if (prevApplied) {
+            id rawSaved = objc_getAssociatedObject(view, &kDKInsMsgSavedAsyncContentsKey);
+            if (rawSaved && curContents == prevApplied && curContents != rawSaved) {
+                gDKInsMsgWritingContents = YES;
+                [CATransaction begin];
+                [CATransaction setDisableActions:YES];
+                view.layer.contents = rawSaved;
+                [CATransaction commit];
+                gDKInsMsgWritingContents = NO;
+            }
+            objc_setAssociatedObject(view, &kDKInsMsgAppliedAsyncContentsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(view, &kDKInsMsgAppliedAsyncModeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
+    }
+
+    if (!curContents) return;
+    BOOL insActive = DKInstagramMessagesUIActive();
+    NSInteger wantMode = (dark ? 2 : 1) | (insActive ? 4 : 0);
+    NSNumber *prevMode = objc_getAssociatedObject(view, &kDKInsMsgAppliedAsyncModeKey);
+    if (prevApplied && curContents == prevApplied && prevMode && prevMode.integerValue == wantMode) {
+        return;
+    }
+
+    id rawContents = (prevApplied && curContents == prevApplied)
+        ? objc_getAssociatedObject(view, &kDKInsMsgSavedAsyncContentsKey)
+        : curContents;
+    if (!rawContents || CFGetTypeID((__bridge CFTypeRef)rawContents) != CGImageGetTypeID()) return;
+    objc_setAssociatedObject(view, &kDKInsMsgSavedAsyncContentsKey, rawContents, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    CGImageRef mapped = DKInsMsgCreateMappedAsyncCGImage((__bridge CGImageRef)rawContents, dark, insActive);
+    id targetContents = mapped ? (__bridge_transfer id)mapped : rawContents;
+    objc_setAssociatedObject(view, &kDKInsMsgAppliedAsyncContentsKey, targetContents, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(view, &kDKInsMsgAppliedAsyncModeKey, @(wantMode), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    if (curContents != targetContents) {
+        gDKInsMsgWritingContents = YES;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        view.layer.contents = targetContents;
+        [CATransaction commit];
+        gDKInsMsgWritingContents = NO;
+    }
 }
 
 static void DKInsMsgSyncYYLabelColors(UIView *yyView, BOOL active, BOOL dark) {
@@ -1501,6 +1771,11 @@ static void DKInsMsgSyncSubtreeContentColors(UIView *root, BOOL active, BOOL dar
 
     if ([cls containsString:@"YYLabel"]) {
         DKInsMsgSyncYYLabelColors(root, active, dark);
+        return;
+    }
+
+    if (sDKInsMsgAsyncDrawableCls && [root isKindOfClass:sDKInsMsgAsyncDrawableCls]) {
+        DKInsMsgSyncAsyncDrawableView(root, active, dark);
         return;
     }
 
@@ -1781,6 +2056,96 @@ static UITableViewCell *DKInsMsgEnclosingChatCell(UIView *view) {
 %end
 %end
 
+@interface DKInsMsgAsyncDrawableHookTarget : UIView
+- (void)setDrawTask:(id)task;
+- (void)refreshContent;
+@end
+
+%group DKInsMsgAsyncLayerHooks
+%hook CALayer
+- (void)setContents:(id)contents {
+    if (!gDKInsMsgWritingContents && sDKInsMsgAsyncDrawableCls) {
+        id del = self.delegate;
+        if (del && [del isKindOfClass:sDKInsMsgAsyncDrawableCls]) {
+            UIView *view = (UIView *)del;
+            if (!contents) {
+                objc_setAssociatedObject(view, &kDKInsMsgSavedAsyncContentsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(view, &kDKInsMsgAppliedAsyncContentsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(view, &kDKInsMsgAppliedAsyncModeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                %orig(nil);
+                return;
+            }
+            if (CFGetTypeID((__bridge CFTypeRef)contents) == CGImageGetTypeID()) {
+                objc_setAssociatedObject(view, &kDKInsMsgSavedAsyncContentsKey, contents, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(view, &kDKInsMsgAppliedAsyncContentsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(view, &kDKInsMsgAppliedAsyncModeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                if (DKMessagesThemeActive()) {
+                    UITableViewCell *cell = DKInsMsgEnclosingChatCell(view);
+                    if (cell) {
+                        BOOL dark = DKInsPageInterfaceStyle(cell) == UIUserInterfaceStyleDark;
+                        BOOL insActive = DKInstagramMessagesUIActive();
+                        NSInteger mode = (dark ? 2 : 1) | (insActive ? 4 : 0);
+                        CGImageRef mapped = DKInsMsgCreateMappedAsyncCGImage((__bridge CGImageRef)contents, dark, insActive);
+                        id targetObj = mapped ? (__bridge_transfer id)mapped : contents;
+                        objc_setAssociatedObject(view, &kDKInsMsgAppliedAsyncContentsKey, targetObj, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        objc_setAssociatedObject(view, &kDKInsMsgAppliedAsyncModeKey, @(mode), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        %orig(targetObj);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    %orig(contents);
+}
+%end
+%end
+
+%group DKInsMsgAsyncDrawableHooks
+%hook DKInsMsgAsyncDrawableHookTarget
+- (void)setDrawTask:(id)task {
+    %orig;
+    UIView *v = (UIView *)self;
+    if (DKMessagesThemeActive()) {
+        UITableViewCell *cell = DKInsMsgEnclosingChatCell(v);
+        if (cell) DKInsMsgSyncAsyncDrawableView(v, YES, DKInsPageInterfaceStyle(cell) == UIUserInterfaceStyleDark);
+    }
+}
+- (void)refreshContent {
+    %orig;
+    UIView *v = (UIView *)self;
+    if (DKMessagesThemeActive()) {
+        UITableViewCell *cell = DKInsMsgEnclosingChatCell(v);
+        if (cell) DKInsMsgSyncAsyncDrawableView(v, YES, DKInsPageInterfaceStyle(cell) == UIUserInterfaceStyleDark);
+    }
+}
+- (void)didMoveToSuperview {
+    %orig;
+    UIView *v = (UIView *)self;
+    if (v.superview && DKMessagesThemeActive()) {
+        UITableViewCell *cell = DKInsMsgEnclosingChatCell(v);
+        if (cell) DKInsMsgSyncAsyncDrawableView(v, YES, DKInsPageInterfaceStyle(cell) == UIUserInterfaceStyleDark);
+    }
+}
+- (void)didMoveToWindow {
+    %orig;
+    UIView *v = (UIView *)self;
+    if (v.window && DKMessagesThemeActive()) {
+        UITableViewCell *cell = DKInsMsgEnclosingChatCell(v);
+        if (cell) DKInsMsgSyncAsyncDrawableView(v, YES, DKInsPageInterfaceStyle(cell) == UIUserInterfaceStyleDark);
+    }
+}
+- (void)layoutSubviews {
+    %orig;
+    UIView *v = (UIView *)self;
+    if (DKMessagesThemeActive()) {
+        UITableViewCell *cell = DKInsMsgEnclosingChatCell(v);
+        if (cell) DKInsMsgSyncAsyncDrawableView(v, YES, DKInsPageInterfaceStyle(cell) == UIUserInterfaceStyleDark);
+    }
+}
+%end
+%end
+
 @interface DKInsMsgYYLabelHookTarget : UIView
 - (void)setTextLayout:(id)layout;
 - (void)setAttributedText:(NSAttributedString *)attr;
@@ -1930,6 +2295,11 @@ static UITableViewCell *DKInsMsgEnclosingChatCell(UIView *view) {
         && [msgYYCls instancesRespondToSelector:NSSelectorFromString(@"setTextLayout:")]
         && [msgYYCls instancesRespondToSelector:NSSelectorFromString(@"setAttributedText:")]) {
         %init(DKInsMsgYYLabelHooks, DKInsMsgYYLabelHookTarget = msgYYCls);
+    }
+    sDKInsMsgAsyncDrawableCls = NSClassFromString(@"IESIMAsyncDrawableView");
+    if (sDKInsMsgAsyncDrawableCls) {
+        %init(DKInsMsgAsyncLayerHooks);
+        %init(DKInsMsgAsyncDrawableHooks, DKInsMsgAsyncDrawableHookTarget = sDKInsMsgAsyncDrawableCls);
     }
     [NSNotificationCenter.defaultCenter addObserverForName:DKInstagramSelfNoteDidChangeNotification
                                                     object:nil
