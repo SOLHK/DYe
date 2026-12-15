@@ -70,6 +70,14 @@ UIUserInterfaceStyle DKChatInputStyle(UIViewController *input);
 /// 同步聊天详情页暗色背景/壁纸压暗层以及顶栏/底栏液态玻璃胶囊内的前景文字与单色图标极性。
 void DKChatSyncPageAppearance(UIViewController *host, UIViewController *input);
 
+/// 判定聊天消息气泡文本视图是否位于实色暗底气泡（如暗色「小火人」快捷回复深棕气泡）之上。
+BOOL DKChatBubbleHasDarkSolidBacking(UIView *label);
+
+/// 将实色暗底气泡内的 IESIMTextKitLabel / UILabel 深色文字与异步图层重映射为高对比亮白文字（不影响粉色/彩色皮肤与蓝底气泡）。
+void DKChatSyncDarkBubbleLabel(UIView *label, BOOL restoreOnly);
+void DKChatSyncDarkBubbleSubtree(UIView *root, BOOL restoreOnly);
+CGImageRef DKChatCreateWhiteBubbleTextCGImage(CGImageRef srcImage);
+
 #ifdef __cplusplus
 }
 #endif

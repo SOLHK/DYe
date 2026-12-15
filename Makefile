@@ -106,7 +106,7 @@ selfsign-arm64 selfsign-arm64e: selfsign-%:
 ifneq ($(DYKILLER_SELFSIGN_ARCH),)
 after-all:: internal-all
 	@mkdir -p packages
-	@cp "$(THEOS_OBJ_DIR)/$(TWEAK_NAME).dylib" "packages/$(TWEAK_NAME)_$(DYKILLER_SELFSIGN_ARCH).dylib"
+	@cp "$(THEOS_OBJ_DIR)/$(TWEAK_NAME).dylib" "packages/$(TWEAK_NAME)_$(DK_VERSION)_$(DYKILLER_SELFSIGN_ARCH).dylib"
 endif
 
 before-package::

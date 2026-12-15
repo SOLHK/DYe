@@ -63,7 +63,9 @@ else
     git push origin "${source_sha}:refs/tags/${tag}"
 fi
 
-gh release create "$tag" packages/Dye_arm64.dylib packages/Dye_arm64e.dylib \
+gh release create "$tag" \
+    "packages/${name}_${version}_arm64.dylib" \
+    "packages/${name}_${version}_arm64e.dylib" \
     --verify-tag \
     --target "$source_sha" \
     --title "$title" \

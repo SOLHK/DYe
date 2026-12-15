@@ -281,18 +281,17 @@ static void DKPlayTabSwitchOnView(UIView *destView, NSInteger directionSign) {
     CFTimeInterval now = CACurrentMediaTime();
     if (now - gLastTabAnimTimestamp < 0.035) return;
     gLastTabAnimTimestamp = now;
+    (void)directionSign;
 
-    int sign = (directionSign >= 0) ? 1 : -1;
-    // iOS 26 空间跨栏滑移：保持 opacity=1.0 不触发离屏渲染闪白，同时赋予清晰可感的跨栏位移与轻微景深缩放弹性
-    CGFloat width = CGRectGetWidth(destView.bounds);
-    CGFloat dx = DKInteractionTabSwitchOffsetX(0, sign, width > 40.0 ? width : 393.0);
+    // iOS UITabBarController 原位景深聚焦浮现：不施加左右横向平移（彻底告别生硬的左右「翻页」感），
+    // 保持 opacity=1.0 不触发液态玻璃离屏闪白，仅以细腻的原位微景深聚焦与轻柔纵向承托衔接底栏胶囊滑块切换。
     CATransform3D liveTabPose = DKAdditivePresentationTransform(destView, DKTabSwitchKey);
     [destView.layer removeAnimationForKey:DKTabSwitchKey];
     [destView.layer removeAnimationForKey:DKPageFadeKey];
 
-    CATransform3D startPose = CATransform3DConcat(liveTabPose, DKMotionTransformXYScale(dx, 0.0, 0.974, 0.974));
+    CATransform3D startPose = CATransform3DConcat(liveTabPose, DKMotionTransformXYScale(0.0, 7.0, 0.986, 0.986));
     DKMotionSpringTransform(destView, DKTabSwitchKey, startPose, CATransform3DIdentity,
-                            15.6, 0.81, 0.0, NO);
+                            17.6, 0.88, 0.0, NO);
 }
 
 void DKInteractionNotifyBottomTabSwitch(NSInteger fromSlot, NSInteger toSlot) {
@@ -1306,54 +1305,39 @@ static void DKMotionPage(UIViewController *controller, BOOL entering, DKMotionPa
             return;
         }
         if (kind == DKMotionPageKindChatListRoot) {
-            // 点进消息聊天详情页时，底层会话列表按 iOS 景深视差柔和后退下沉（切底栏 Tab 时无 push transition 不触发）
-            if (transition && !transition.initiallyInteractive && !DKControllerIsActuallyDismissingOrPopping(controller)) {
-                CATransform3D liveRootPose = DKAdditivePresentationTransform(view, DKPageKey);
-                [view.layer removeAnimationForKey:DKPageKey];
-                CABasicAnimation *recede = [CABasicAnimation animationWithKeyPath:@"transform"];
-                recede.additive = YES;
-                recede.fromValue = [NSValue valueWithCATransform3D:liveRootPose];
-                recede.toValue = [NSValue valueWithCATransform3D:DKMotionTransformXYScale(-26.0, 0.0, 0.960, 0.960)];
-                recede.duration = 0.26;
-                recede.timingFunction = DKLiquidExitCurve();
-                DKMotionConfigureHighFPS(recede);
-                [view.layer addAnimation:recede forKey:DKPageKey];
+            // 底层会话列表在进入聊天页时不额外叠加缩小边框与横向位移，避免与系统导航栏叠加成卡片翻页感
+            return;
+        }
+        if (kind == DKMotionPageKindChatConversation) {
+            if (!DKControllerIsActuallyDismissingOrPopping(controller)) return;
+            // 退出消息聊天详情页：外层画布完全交由系统 UINavigationController 满幅平滑滑出（不缩小整页露边），仅令底部液态玻璃输入栏顺势柔和轻收
+            UIView *chatInput = DKFindChatBottomInputBar(view, 6);
+            if (chatInput && !chatInput.hidden) {
+                CATransform3D liveBar = DKAdditivePresentationTransform(chatInput, DKInputKey);
+                [chatInput.layer removeAnimationForKey:DKInputKey];
+                CABasicAnimation *barTuck = [CABasicAnimation animationWithKeyPath:@"transform"];
+                barTuck.additive = YES;
+                barTuck.fromValue = [NSValue valueWithCATransform3D:liveBar];
+                barTuck.toValue = [NSValue valueWithCATransform3D:DKMotionTransformXYScale(0.0, 14.0, 0.978, 0.956)];
+                barTuck.duration = 0.20;
+                barTuck.timingFunction = DKLiquidExitCurve();
+                DKMotionConfigureHighFPS(barTuck);
+                [chatInput.layer addAnimation:barTuck forKey:DKInputKey];
             }
             return;
         }
-        if (kind == DKMotionPageKindChatConversation || kind == DKMotionPageKindSearchVideoDetail
-            || kind == DKMotionPageKindSearchPage || kind == DKMotionPageKindStandard) {
+        if (kind == DKMotionPageKindSearchVideoDetail || kind == DKMotionPageKindSearchPage) {
             if (!DKControllerIsActuallyDismissingOrPopping(controller)) return;
             CATransform3D livePagePose = DKAdditivePresentationTransform(view, DKPageKey);
             [view.layer removeAnimationForKey:DKPageKey];
             CABasicAnimation *popOut = [CABasicAnimation animationWithKeyPath:@"transform"];
             popOut.additive = YES;
             popOut.fromValue = [NSValue valueWithCATransform3D:livePagePose];
-            CATransform3D exitPose;
-            if (kind == DKMotionPageKindSearchVideoDetail) {
-                exitPose = DKMotionTransformXYScale(0.0, 24.0, 0.950, 0.950);
-            } else if (kind == DKMotionPageKindSearchPage) {
-                exitPose = DKMotionTransformXYScale(0.0, 18.0, 0.968, 0.968);
-            } else if (kind == DKMotionPageKindChatConversation) {
-                exitPose = DKMotionTransformXYScale(36.0, 0.0, 0.966, 0.966);
-                UIView *chatInput = DKFindChatBottomInputBar(view, 6);
-                if (chatInput && !chatInput.hidden) {
-                    CATransform3D liveBar = DKAdditivePresentationTransform(chatInput, DKInputKey);
-                    [chatInput.layer removeAnimationForKey:DKInputKey];
-                    CABasicAnimation *barTuck = [CABasicAnimation animationWithKeyPath:@"transform"];
-                    barTuck.additive = YES;
-                    barTuck.fromValue = [NSValue valueWithCATransform3D:liveBar];
-                    barTuck.toValue = [NSValue valueWithCATransform3D:DKMotionTransformXYScale(0.0, 16.0, 0.965, 0.945)];
-                    barTuck.duration = 0.22;
-                    barTuck.timingFunction = DKLiquidExitCurve();
-                    DKMotionConfigureHighFPS(barTuck);
-                    [chatInput.layer addAnimation:barTuck forKey:DKInputKey];
-                }
-            } else {
-                exitPose = DKMotionTransformXYScale(30.0, 0.0, 0.968, 0.968);
-            }
+            CATransform3D exitPose = (kind == DKMotionPageKindSearchVideoDetail)
+                ? DKMotionTransformXYScale(0.0, 22.0, 0.954, 0.954)
+                : DKMotionTransformXYScale(0.0, 16.0, 0.972, 0.972);
             popOut.toValue = [NSValue valueWithCATransform3D:exitPose];
-            popOut.duration = 0.25;
+            popOut.duration = 0.24;
             popOut.timingFunction = DKLiquidExitCurve();
             DKMotionConfigureHighFPS(popOut);
             [view.layer addAnimation:popOut forKey:DKPageKey];
@@ -1376,7 +1360,7 @@ static void DKMotionPage(UIViewController *controller, BOOL entering, DKMotionPa
     [view.layer removeAnimationForKey:DKPageKey];
     [view.layer removeAnimationForKey:DKPageFadeKey];
 
-    // 学习 iOS 18 / iOS 26 原生层次化流体弹簧编排（严禁对含液态玻璃的容器叠加 opacity<1 渐变，彻底杜绝闪白，同时保持鲜明可感的丝滑层次弹性）：
+    // 学习 iOS 18 / iOS 26 场景化原生流体编排（严禁对液态玻璃叠加 opacity<1 闪白，且不为全屏导航叠加横向卡片翻页位移）：
     if (kind == DKMotionPageKindCommentPanel) {
         DKApplyCommentSheetOpenSpring(controller, view);
     } else if (kind == DKMotionPageKindShareSheet) {
@@ -1386,37 +1370,37 @@ static void DKMotionPage(UIViewController *controller, BOOL entering, DKMotionPa
         int count = 0;
         DKCascadeShareSheetItems(view, 7, &count);
     } else if (kind == DKMotionPageKindChatConversation) {
-        // 点进消息聊天详情页：主画布景深滑入 + 顶栏、消息气泡流、底部液态玻璃输入栏三级错峰流体视差落位
-        CATransform3D chatStart = DKMotionTransformXYScale(38.0, 0.0, 0.968, 0.968);
-        DKMotionSpringTransform(view, DKPageKey, chatStart, CATransform3DIdentity,
-                                15.2, 0.81, 0.0, NO);
+        // 点进消息聊天详情页：外层全屏推入完全交由系统导航栏满幅衔接（scale=1.0 不缩边、不产生翻页感），
+        // 内部由顶栏胶囊、消息气泡列表与底部液态玻璃输入栏呈现柔和自然的纵向呼吸落位
         UIView *topNav = DKFindTopNavigationBar(view, 4);
         if (topNav && !topNav.hidden) {
             [topNav.layer removeAnimationForKey:@"dye.chatTopBarEnter"];
-            CATransform3D navStart = DKMotionTransformXYScale(0.0, -14.0, 0.968, 0.968);
+            CATransform3D navStart = DKMotionTransformXYScale(0.0, -8.0, 0.984, 0.984);
             DKMotionSpringTransform(topNav, @"dye.chatTopBarEnter", navStart, CATransform3DIdentity,
-                                    16.0, 0.80, 0.015, NO);
+                                    17.6, 0.86, 0.0, NO);
         }
         UIScrollView *msgList = DKFindPrimaryScrollView(view, 6);
         if (msgList && !msgList.hidden) {
             [msgList.layer removeAnimationForKey:@"dye.chatMessagesEnter"];
-            CATransform3D listStart = DKMotionTransformXYScale(14.0, 20.0, 0.972, 0.972);
+            CATransform3D listStart = DKMotionTransformXYScale(0.0, 14.0, 0.992, 0.992);
             DKMotionSpringTransform(msgList, @"dye.chatMessagesEnter", listStart, CATransform3DIdentity,
-                                    15.4, 0.80, 0.020, NO);
+                                    17.0, 0.85, 0.012, NO);
         }
         UIView *chatInput = DKFindChatBottomInputBar(view, 6);
         if (chatInput && !chatInput.hidden) {
             [chatInput.layer removeAnimationForKey:DKInputKey];
-            CATransform3D barStart = DKMotionTransformXYScale(0.0, 26.0, 0.946, 0.908);
+            CATransform3D barStart = DKMotionTransformXYScale(0.0, 20.0, 0.968, 0.936);
             DKMotionSpringTransform(chatInput, DKInputKey, barStart, CATransform3DIdentity,
-                                    15.8, 0.78, 0.030, NO);
+                                    16.8, 0.83, 0.022, NO);
         }
     } else if (kind == DKMotionPageKindChatListRoot) {
-        // 退出消息聊天详情页/子页回到根页：从底层 3D 景深柔和浮升归位
+        // 退出聊天页回到消息列表：不施加横向翻页位移，仅让列表内容做极轻盈的原位聚焦舒展
         if (transition && !transition.initiallyInteractive) {
-            CATransform3D listStart = DKMotionTransformXYScale(-30.0, 0.0, 0.960, 0.960);
-            DKMotionSpringTransform(view, DKPageKey, listStart, CATransform3DIdentity,
-                                    15.2, 0.82, 0.0, NO);
+            UIScrollView *listScroll = DKFindPrimaryScrollView(view, 6);
+            UIView *target = listScroll ?: view;
+            CATransform3D listStart = DKMotionTransformXYScale(0.0, 6.0, 0.992, 0.992);
+            DKMotionSpringTransform(target, DKPageKey, listStart, CATransform3DIdentity,
+                                    17.8, 0.88, 0.0, NO);
         }
     } else if (kind == DKMotionPageKindSearchVideoDetail) {
         CATransform3D zoomStart = DKMotionTransformXYScale(0.0, 28.0, 0.942, 0.942);
@@ -1427,9 +1411,12 @@ static void DKMotionPage(UIViewController *controller, BOOL entering, DKMotionPa
         DKMotionSpringTransform(view, DKPageKey, searchStart, CATransform3DIdentity,
                                 15.8, 0.81, 0.0, NO);
     } else {
-        CATransform3D pageStart = DKMotionTransformXYScale(34.0, 0.0, 0.970, 0.970);
-        DKMotionSpringTransform(view, DKPageKey, pageStart, CATransform3DIdentity,
-                                15.4, 0.81, 0.0, NO);
+        // 常规二级页面（他人主页、图文详情页等）：保持满幅 scale=1.0 不缩边翻页，以轻柔纵向内容落位衔接系统推入
+        UIScrollView *primaryScroll = DKFindPrimaryScrollView(view, 6);
+        UIView *target = primaryScroll ?: view;
+        CATransform3D pageStart = DKMotionTransformXYScale(0.0, 10.0, 1.0, 1.0);
+        DKMotionSpringTransform(target, DKPageKey, pageStart, CATransform3DIdentity,
+                                17.6, 0.88, 0.0, NO);
     }
 }
 

@@ -10,10 +10,25 @@
 
 #import "DKChatInputList.h"
 #import "DKChatInput.h"
+#import "DKChatInputLayout.h"
 #import "DKChatTopBar.h"
 #import "DKGlassGuard.h"
 #import "DouyinHeaders.h"
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
+
+static Class sDKChatTextKitLabelCls = Nil;
+static BOOL gDKChatWritingAsyncLayerContents = NO;
+
+static UIView *DKChatFindTextKitLabelForLayer(CALayer *layer) {
+    if (!layer || !sDKChatTextKitLabelCls) return nil;
+    id del = layer.delegate;
+    if (del && [del isKindOfClass:sDKChatTextKitLabelCls]) return (UIView *)del;
+    CALayer *sup = layer.superlayer;
+    id supDel = sup.delegate;
+    if (supDel && [supDel isKindOfClass:sDKChatTextKitLabelCls]) return (UIView *)supDel;
+    return nil;
+}
 
 // 系统键盘输入形态，键盘弹出时只延伸至输入行下沿。
 static const long long kDKChatInputTypeKeyboard = 1;
@@ -240,9 +255,103 @@ static CGRect DKChatListTipsFrame(UIView *tips, CGRect frame) {
 %end
 %end
 
+@interface DKChatReusableCellHookTarget : UITableViewCell
+- (void)renderWithHolder:(id)holder;
+@end
+
+%group DKChatDarkBubbleCellHooks
+%hook DKChatReusableCellHookTarget
+- (void)prepareForReuse {
+    UITableViewCell *cell = (UITableViewCell *)self;
+    DKChatSyncDarkBubbleSubtree(cell.contentView ?: cell, YES);
+    %orig;
+}
+- (void)renderWithHolder:(id)holder {
+    %orig;
+    UITableViewCell *cell = (UITableViewCell *)self;
+    DKChatSyncDarkBubbleSubtree(cell.contentView ?: cell, NO);
+}
+- (void)layoutSubviews {
+    %orig;
+    UITableViewCell *cell = (UITableViewCell *)self;
+    DKChatSyncDarkBubbleSubtree(cell.contentView ?: cell, NO);
+}
+%end
+%end
+
+@interface DKChatTextKitLabelHookTarget : UIView
+- (void)setAttributedText:(NSAttributedString *)attr;
+- (void)setEngine:(id)engine;
+- (void)textKitEngine:(id)engine didChangeAttributedString:(NSAttributedString *)attr;
+@end
+
+%group DKChatDarkBubbleLabelHooks
+%hook DKChatTextKitLabelHookTarget
+- (void)setAttributedText:(NSAttributedString *)attr {
+    %orig;
+    DKChatSyncDarkBubbleLabel((UIView *)self, NO);
+}
+- (void)setEngine:(id)engine {
+    %orig;
+    DKChatSyncDarkBubbleLabel((UIView *)self, NO);
+}
+- (void)textKitEngine:(id)engine didChangeAttributedString:(NSAttributedString *)attr {
+    %orig;
+    DKChatSyncDarkBubbleLabel((UIView *)self, NO);
+}
+- (void)didMoveToWindow {
+    %orig;
+    UIView *v = (UIView *)self;
+    if (v.window) DKChatSyncDarkBubbleLabel(v, NO);
+}
+- (void)layoutSubviews {
+    %orig;
+    DKChatSyncDarkBubbleLabel((UIView *)self, NO);
+}
+%end
+%end
+
+@interface DKChatTextKitAsyncLayerHookTarget : CALayer
+@end
+
+%group DKChatDarkBubbleAsyncLayerHooks
+%hook DKChatTextKitAsyncLayerHookTarget
+- (void)setContents:(id)contents {
+    if (!gDKChatWritingAsyncLayerContents && contents
+        && CFGetTypeID((__bridge CFTypeRef)contents) == CGImageGetTypeID()) {
+        CALayer *layer = (CALayer *)self;
+        UIView *ownerLabel = DKChatFindTextKitLabelForLayer(layer);
+        if (ownerLabel && DKChatBubbleHasDarkSolidBacking(ownerLabel)) {
+            CGImageRef whiteCG = DKChatCreateWhiteBubbleTextCGImage((__bridge CGImageRef)contents);
+            if (whiteCG) {
+                id whiteObj = (__bridge_transfer id)whiteCG;
+                gDKChatWritingAsyncLayerContents = YES;
+                %orig(whiteObj);
+                gDKChatWritingAsyncLayerContents = NO;
+                return;
+            }
+        }
+    }
+    %orig(contents);
+}
+%end
+%end
+
 %ctor {
     gDKChatListComponents = [NSHashTable weakObjectsHashTable];
     if (DKGlassOSAvailable()) {
         %init(DKChatInputListHooks);
+    }
+    Class reusableCellCls = NSClassFromString(@"AWEIMReusableCommonCell");
+    if (reusableCellCls && [reusableCellCls instancesRespondToSelector:NSSelectorFromString(@"renderWithHolder:")]) {
+        %init(DKChatDarkBubbleCellHooks, DKChatReusableCellHookTarget = reusableCellCls);
+    }
+    sDKChatTextKitLabelCls = NSClassFromString(@"IESIMTextKitLabel");
+    if (sDKChatTextKitLabelCls) {
+        %init(DKChatDarkBubbleLabelHooks, DKChatTextKitLabelHookTarget = sDKChatTextKitLabelCls);
+    }
+    Class asyncLayerCls = NSClassFromString(@"IESIMYYTextAsyncLayer");
+    if (asyncLayerCls) {
+        %init(DKChatDarkBubbleAsyncLayerHooks, DKChatTextKitAsyncLayerHookTarget = asyncLayerCls);
     }
 }

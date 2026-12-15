@@ -10,8 +10,8 @@ if [[ -z "${version}" || -z "${name}" ]]; then
 fi
 
 expected_assets=(
-    "packages/${name}_arm64.dylib"
-    "packages/${name}_arm64e.dylib"
+    "packages/${name}_${version}_arm64.dylib"
+    "packages/${name}_${version}_arm64e.dylib"
 )
 
 for asset in "${expected_assets[@]}"; do
@@ -31,7 +31,7 @@ if [[ "${deb_count}" != 0 || "${dylib_count}" != 2 ]]; then
 fi
 
 for arch in arm64 arm64e; do
-    asset="packages/${name}_${arch}.dylib"
+    asset="packages/${name}_${version}_${arch}.dylib"
     header=$(od -An -N16 -tx1 "${asset}" | tr -d '[:space:]')
     if [[ "${arch}" == arm64 ]]; then subtype=000000; else subtype=020000; fi
     if [[ "${header}" != cffaedfe0c000001"${subtype}"??06000000 ]]; then

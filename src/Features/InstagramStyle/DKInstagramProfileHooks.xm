@@ -1285,6 +1285,39 @@ static void DKInsProfSyncNativeHeaderDarkSubtree(UIView *root, BOOL active, BOOL
     }
 }
 
+static void DKInsProfSuppressNoMoreFooter(UIView *footer) {
+    if (!footer) return;
+    UIScrollView *parentScroll = [footer.superview isKindOfClass:UIScrollView.class] ? (UIScrollView *)footer.superview : nil;
+    BOOL isProfileFooter = (parentScroll && DKInsProfScrollIsOwned(parentScroll))
+        || (DKInsProfOwningVCForView(footer) != nil);
+    if (!isProfileFooter) return;
+
+    SEL hideSel = NSSelectorFromString(@"setHideNoMoreText:");
+    if ([footer respondsToSelector:hideSel]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(footer, hideSel, YES);
+    }
+    UIView *lbl = [DKInsProfSafeVal(footer, @"label") isKindOfClass:UIView.class]
+        ? (UIView *)DKInsProfSafeVal(footer, @"label") : nil;
+    if (lbl) {
+        lbl.hidden = YES;
+        lbl.alpha = 0.0;
+    }
+    UIView *btn = [DKInsProfSafeVal(footer, @"button") isKindOfClass:UIView.class]
+        ? (UIView *)DKInsProfSafeVal(footer, @"button") : nil;
+    if (btn) {
+        btn.hidden = YES;
+        btn.alpha = 0.0;
+    }
+    for (UIView *sub in footer.subviews) {
+        NSString *sCls = NSStringFromClass(sub.class);
+        if ([sCls containsString:@"Loading"]) continue;
+        if ([sub isKindOfClass:UIButton.class] || [sub isKindOfClass:UILabel.class] || [sCls containsString:@"YYLabel"]) {
+            sub.hidden = YES;
+            sub.alpha = 0.0;
+        }
+    }
+}
+
 static void DKInsProfSyncOwnedScrollView(UIScrollView *scroll) {
     if (!NSThread.isMainThread || !scroll || DKInsIsNativeSystemThemeSyncing()) return;
     BOOL owned = DKInsProfScrollIsOwned(scroll);
@@ -1326,8 +1359,9 @@ static void DKInsProfSyncOwnedScrollView(UIScrollView *scroll) {
             if ([subCls containsString:@"AWEGradientView"]) {
                 // 根治图三暗色下作品网格顶部 440x160 白色渐变层（AWEDCFeedListViewController._topGradientView）露白块问题！
                 DKInsProfSyncGradientView(sub, active, dark, YES);
-            } else if (!DKInstagramProfileUIActive() && [subCls containsString:@"AWEFeedRefreshFooter"]) {
-                DKInsProfSyncRowLabelsRecursive(sub, active, dark, 0);
+            } else if ([subCls containsString:@"AWEFeedRefreshFooter"]) {
+                // 移除图四个人主页作品列表底部「暂时没有更多了」提示小字（保留上拉加载 loadingView）
+                DKInsProfSuppressNoMoreFooter(sub);
             }
         }
         for (UICollectionViewCell *cell in cv.visibleCells) {
@@ -3894,6 +3928,39 @@ static AWEProfileHeaderContainerViewController *DKInsProfEnclosingHeaderContaine
 %end
 %end
 
+@interface DKProfRefreshFooterTarget : UIView
+- (void)placeSubviews;
+- (void)p_updateLabel;
+- (void)setState:(long long)state;
+- (void)forceUpdateUI;
+@end
+
+%group DKInsProfileRefreshFooterHooks
+%hook DKProfRefreshFooterTarget
+- (void)placeSubviews {
+    %orig;
+    DKInsProfSuppressNoMoreFooter((UIView *)self);
+}
+- (void)p_updateLabel {
+    %orig;
+    DKInsProfSuppressNoMoreFooter((UIView *)self);
+}
+- (void)setState:(long long)state {
+    %orig;
+    DKInsProfSuppressNoMoreFooter((UIView *)self);
+}
+- (void)forceUpdateUI {
+    %orig;
+    DKInsProfSuppressNoMoreFooter((UIView *)self);
+}
+- (void)didMoveToSuperview {
+    %orig;
+    UIView *v = (UIView *)self;
+    if (v.superview) DKInsProfSuppressNoMoreFooter(v);
+}
+%end
+%end
+
 %ctor {
     %init;
     if (NSClassFromString(@"AWEProfileNavigationPlatformV2DualContainerView")) {
@@ -3981,6 +4048,10 @@ static AWEProfileHeaderContainerViewController *DKInsProfEnclosingHeaderContaine
     Class postWorkCls = NSClassFromString(@"AWEPostWorkViewControllerV2");
     if (postWorkCls && [postWorkCls instancesRespondToSelector:NSSelectorFromString(@"updateBackgroundColor")]) {
         %init(DKInsProfilePostWorkBgHooks, DKProfPostWorkHookTarget = postWorkCls);
+    }
+    Class refreshFooterCls = NSClassFromString(@"AWEFeedRefreshFooter");
+    if (refreshFooterCls && [refreshFooterCls instancesRespondToSelector:NSSelectorFromString(@"placeSubviews")]) {
+        %init(DKInsProfileRefreshFooterHooks, DKProfRefreshFooterTarget = refreshFooterCls);
     }
     [NSNotificationCenter.defaultCenter addObserverForName:DKInstagramSelfNoteDidChangeNotification
                                                     object:nil

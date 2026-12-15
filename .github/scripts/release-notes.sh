@@ -16,8 +16,8 @@ cat > "${notes_file}" <<NOTES
 ## ${name} ${version}
 
 - Commit: \`${release_sha}\`
-- Self-sign arm64: \`${name}_arm64.dylib\`
-- Self-sign arm64e: \`${name}_arm64e.dylib\`
+- Self-sign arm64: \`${name}_${version}_arm64.dylib\`
+- Self-sign arm64e: \`${name}_${version}_arm64e.dylib\`
 NOTES
 
 if [[ -f CHANGELOG.md ]]; then
