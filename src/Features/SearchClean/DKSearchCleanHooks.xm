@@ -2299,14 +2299,15 @@ void DKSearchInstallNativeHooks(void) {
             %init(DKSearchLynxLiveDarkHooks, DKSearchLiveLynxViewTarget = lynxViewCls);
         }
         gDKSearchLynxTextViewCls = NSClassFromString(@"LynxTextView");
-        Class lynxLayerCls = NSClassFromString(@"LynxLayer");
-        if (lynxLayerCls) {
-            %init(DKSearchLynxTextLayerDarkHooks, DKSearchLiveLynxLayerTarget = lynxLayerCls);
-        } else if (gDKSearchLynxTextViewCls && [gDKSearchLynxTextViewCls respondsToSelector:@selector(layerClass)]) {
-            Class textLayerCls = [gDKSearchLynxTextViewCls layerClass];
-            if (textLayerCls && textLayerCls != CALayer.class) {
-                %init(DKSearchLynxTextLayerDarkHooks, DKSearchLiveLynxLayerTarget = textLayerCls);
+        Class targetLynxLayerCls = NSClassFromString(@"LynxLayer");
+        if (!targetLynxLayerCls && gDKSearchLynxTextViewCls && [gDKSearchLynxTextViewCls respondsToSelector:@selector(layerClass)]) {
+            Class candidate = [gDKSearchLynxTextViewCls layerClass];
+            if (candidate && candidate != CALayer.class) {
+                targetLynxLayerCls = candidate;
             }
+        }
+        if (targetLynxLayerCls) {
+            %init(DKSearchLynxTextLayerDarkHooks, DKSearchLiveLynxLayerTarget = targetLynxLayerCls);
         }
         darkThemeInstalled = YES;
     }
