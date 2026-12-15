@@ -68,6 +68,7 @@ static BOOL DKSearchDouyinGlobalThemeIsDark(void) {
 }
 
 static id DKSearchObjProperty(id obj, NSString *selName);
+static NSInteger DKSearchCurrentGlassMode(void);
 
 static UIViewController *DKSearchOwningSearchVC(UIView *view) {
     for (UIResponder *r = view; r; r = r.nextResponder) {
