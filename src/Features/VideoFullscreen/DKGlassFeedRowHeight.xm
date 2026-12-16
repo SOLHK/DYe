@@ -440,7 +440,7 @@ NSString *DKGlassFeedRowHeightStats(void) {
             CGFloat velPtsPerSec = (release.active && fabs(release.fingerY) > 1.0)
                 ? (-release.fingerY)
                 : (velocity.y * 1000.0);
-            DKVideoSwitchSpeedInterceptRelease(self, del, velPtsPerSec, targetContentOffset);
+            DKVideoSwitchSpeedInterceptRelease((UITableView *)self, del, velPtsPerSec, targetContentOffset);
         }
         return;
     }

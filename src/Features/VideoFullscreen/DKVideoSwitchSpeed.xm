@@ -101,6 +101,11 @@ static BOOL DKVideoSwitchIsEligiblePagingTable(UITableView *table, id delegate) 
 @property (nonatomic, assign) BOOL programmaticCall;
 @property (nonatomic, assign) BOOL internalSettingOffset;
 @property (nonatomic, assign) CFTimeInterval lastInterceptStamp;
+- (void)applyTransitionMediaScalesForTable:(UITableView *)table;
+- (void)restoreScaledMediaLayersSmoothly:(BOOL)smooth;
+- (void)stopDisplayLink;
+- (void)onTick:(CADisplayLink *)link;
+- (void)finishAtDestinationImmediately;
 - (void)startTransitionFromY:(CGFloat)startY
                          toY:(CGFloat)destY
                fixedXOffset:(CGFloat)offsetX
@@ -395,6 +400,7 @@ static NSString *DKDescribeVideoSwitchPaceNote(NSInteger cs) {
 @property (nonatomic, weak) UILabel *readoutLabel;
 @property (nonatomic, weak) UISlider *slider;
 @property (nonatomic, copy) void (^commitBlock)(NSInteger nextCS, BOOL reloadPage);
+- (void)applyCentiseconds:(NSInteger)cs updateSlider:(BOOL)updateSlider reloadPage:(BOOL)reloadPage;
 - (void)onSliderChanged:(UISlider *)sender;
 - (void)onStepButtonTapped:(UIButton *)sender;
 @end

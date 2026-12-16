@@ -1210,6 +1210,8 @@ static void DKSearchUnifyDarkHeaderForVC(UIViewController *vc) {
     [vc.navigationController setNeedsStatusBarAppearanceUpdate];
 }
 
+static void DKSearchScheduleCoalescedDarkPass(UIViewController *vc);
+
 static void DKSearchFastHeaderSyncOnPopIfEligible(UIViewController *vc) {
     if (!vc || !vc.isViewLoaded) return;
     NSNumber *alreadyThemed = objc_getAssociatedObject(vc, @selector(dk_searchInitialDarkThemed));
