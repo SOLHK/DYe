@@ -15,6 +15,7 @@
 #import "DKChatInputPendant.h"
 #import "DKChatEmojiTabGlass.h"
 #import "DKGlassFlexView.h"
+#import <QuartzCore/QuartzCore.h>
 #import "DKGlassGuard.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
@@ -198,7 +199,14 @@ void DKChatInputGlassRestore(id layout) {
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
     [UIView performWithoutAnimation:^{
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
         DKChatInputSync(DKChatInputLayoutForController(self));
+        DKChatInputListRefresh();
+        DKChatFloatingGlassRefresh();
+        DKChatEmojiTabGlassRefresh();
+        DKChatInputPendantRefresh();
+        [CATransaction commit];
     }];
 }
 - (void)viewDidLayoutSubviews {

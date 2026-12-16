@@ -79,6 +79,8 @@ jobs:
           "$RUNNER_TEMP/ins-phase1-policies-test"
           cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic tests/dock_dual_axis_physics_test.c -lm -o "$RUNNER_TEMP/dock-dual-axis-physics-test"
           "$RUNNER_TEMP/dock-dual-axis-physics-test"
+          cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic tests/gemini_message_transition_test.c -lm -o "$RUNNER_TEMP/gemini-message-transition-test"
+          "$RUNNER_TEMP/gemini-message-transition-test"
 
       - name: Check progress and Dock spacing geometry
         if: steps.mode.outputs.full_tests == 'true'

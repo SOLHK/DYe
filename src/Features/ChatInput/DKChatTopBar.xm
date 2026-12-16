@@ -7,6 +7,8 @@
 #import "DKChatTopBlur.h"
 #import "DKChatTopCenter.h"
 #import "DKGlassGuard.h"
+#import "DKInstagramSystemThemeSync.h"
+#import <QuartzCore/QuartzCore.h>
 #import "DKImageOpaque.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
@@ -707,8 +709,14 @@ static void DKChatTopPageSync(UIViewController *host) {
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
     [UIView performWithoutAnimation:^{
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        if (self.isViewLoaded && !DKAppearanceFollowsDouyin()) {
+            DKInsSyncNativeSystemTheme(self.view, YES);
+        }
         DKChatTopCleanRefresh();
         DKChatTopPageSync(self);
+        [CATransaction commit];
     }];
 }
 - (void)viewDidLayoutSubviews { %orig; DKChatTopPageSync(self); }

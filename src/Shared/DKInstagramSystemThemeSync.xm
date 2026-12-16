@@ -149,9 +149,25 @@ void DKInsSyncNativeSystemThemeWithOptions(UIView *view, BOOL active, BOOL enume
         [CATransaction commit];
     }
 
-    if (enumerateSubtree && didMutateTheme && view.window
+    if (enumerateSubtree && didMutateTheme
         && [view respondsToSelector:@selector(awe_themeReloadShouldEnumerateSubviews:canOptimize:)]) {
-        DKInsScheduleCoalescedNativeThemeSubtreeReload(view);
+        if (view.window) {
+            DKInsScheduleCoalescedNativeThemeSubtreeReload(view);
+        } else {
+            // 新页面推入（viewWillAppear: 尚未入窗）时同帧静默刷完子树主题色，杜绝转场首帧白/黑闪一下
+            [UIView performWithoutAnimation:^{
+                [CATransaction begin];
+                [CATransaction setDisableActions:YES];
+                BOOL prevSync = sDKInsThemeSyncing;
+                sDKInsThemeSyncing = YES;
+                @try {
+                    [view awe_themeReloadShouldEnumerateSubviews:YES canOptimize:NO];
+                } @finally {
+                    sDKInsThemeSyncing = prevSync;
+                    [CATransaction commit];
+                }
+            }];
+        }
     }
 }
 
