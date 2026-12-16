@@ -388,7 +388,67 @@ static void test_adaptive_speed_transition(void) {
     }
 }
 
+static void test_left_right_swipe_selected_pill_direction(void) {
+    DKDockPhysicsStyle styles[2] = { DKDockPhysicsStyleTikTok, DKDockPhysicsStyleInstagram };
+    for (int s = 0; s < 2; ++s) {
+        // 1. 屏幕左侧上滑（图一场景 originX=0.25, dy<0）：选中胶囊必须向左偏移 (<0)，绝不能反方向向右偏移！
+        DKDockMotion leftUp, rightUp, leftDown, swipeLeft, swipeRight;
+        DKDockMotionResetWithStyle(&leftUp, styles[s], 0.0);
+        DKDockMotionResetWithStyle(&rightUp, styles[s], 0.0);
+        DKDockMotionResetWithStyle(&leftDown, styles[s], 0.0);
+        DKDockMotionResetWithStyle(&swipeLeft, styles[s], 0.0);
+        DKDockMotionResetWithStyle(&swipeRight, styles[s], 0.0);
+
+        DKDockMotionBegin2D(&leftUp, 0.0, 0.0, 0.0, 0.24, 0.5);
+        DKDockMotionBegin2D(&rightUp, 0.0, 0.0, 0.0, 0.76, 0.5);
+        DKDockMotionBegin2D(&leftDown, 0.0, 0.0, 0.0, 0.24, 0.5);
+        DKDockMotionBegin2D(&swipeLeft, 0.0, 0.0, 0.0, 0.50, 0.5);
+        DKDockMotionBegin2D(&swipeRight, 0.0, 0.0, 0.0, 0.50, 0.5);
+
+        double t = 1.0;
+        for (int i = 1; i <= 12; ++i) {
+            t += 1.0 / 120.0;
+            DKDockMotionInput2D(&leftUp, 0.03 * i, 0.0, -2.0 * i, 0.0, -260.0, 0.24, 0.5, t);
+            DKDockMotionInput2D(&rightUp, 0.03 * i, 0.0, -2.0 * i, 0.0, -260.0, 0.76, 0.5, t);
+            DKDockMotionInput2D(&leftDown, 0.0, 0.0, 2.0 * i, 0.0, 260.0, 0.24, 0.5, t);
+            DKDockMotionInput2D(&swipeLeft, 0.0, -2.2 * i, 0.0, -280.0, 0.0, 0.50 - 0.005 * i, 0.5, t);
+            DKDockMotionInput2D(&swipeRight, 0.0, 2.2 * i, 0.0, 280.0, 0.0, 0.50 + 0.005 * i, 0.5, t);
+
+            DKDockFrame fLU = DKDockMotionStepTimed(&leftUp, 1.0 / 120.0, t);
+            DKDockFrame fRU = DKDockMotionStepTimed(&rightUp, 1.0 / 120.0, t);
+            DKDockFrame fLD = DKDockMotionStepTimed(&leftDown, 1.0 / 120.0, t);
+            DKDockFrame fSL = DKDockMotionStepTimed(&swipeLeft, 1.0 / 120.0, t);
+            DKDockFrame fSR = DKDockMotionStepTimed(&swipeRight, 1.0 / 120.0, t);
+
+            // 全程每一帧左滑均严禁出现反向右滞后 (>0)
+            if (i >= 2) {
+                CHECK(fLU.pillLagX < 0.0);
+                CHECK(fRU.pillLagX > 0.0);
+                CHECK(fLD.pillLagX < 0.0);
+                CHECK(fSL.pillLagX < 0.0);
+                CHECK(fSR.pillLagX > 0.0);
+            }
+        }
+
+        double platterShiftLU = DKDockAffinePlatterShiftX(leftUp.frame, 324.0, 54.0);
+        double platterShiftRU = DKDockAffinePlatterShiftX(rightUp.frame, 324.0, 54.0);
+        double platterShiftSL = DKDockAffinePlatterShiftX(swipeLeft.frame, 324.0, 54.0);
+        CHECK(platterShiftLU < -0.15);
+        CHECK(platterShiftRU > 0.15);
+        CHECK(fabs(platterShiftLU + platterShiftRU) < 1e-9);
+        CHECK(platterShiftSL < -0.20);
+
+        // 验证最左端 Tab 0「首页」(frame={{4,4},{94,54}}, platterW=324) 左滑向左贴合外弧且绝不越界
+        double clampedLagTab0 = DKDockClampPillOffsetX(leftUp.frame.pillLagX * 1.18, platterShiftLU,
+                                                       4.0, 98.0, 324.0, 0.65, 4.6);
+        double totalTab0Shift = platterShiftLU + clampedLagTab0;
+        CHECK(totalTab0Shift < -0.90);
+        CHECK(4.0 + totalTab0Shift >= 0.65 - 1e-9);
+    }
+}
+
 int main(void) {
+    test_left_right_swipe_selected_pill_direction();
     test_adaptive_speed_transition();
     test_rubber_band_continuity_and_bounds();
     test_micro_pull_and_fast_flick_distinction();

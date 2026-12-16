@@ -606,7 +606,7 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
     if (d.action == DKFeedPanActionUpdate || d.action == DKFeedPanActionNone) {
         target = DKFeedDirectMacroTarget(&_pan, d, DKInsDockUsesSiriai());
     }
-    DKInstagramDockUpdateFeedDragMotion2D((CGFloat)target, 0.0, dy, 0.0, instVY, pt, t.timestamp);
+    DKInstagramDockUpdateFeedDragMotion2D((CGFloat)target, dx * 0.24, dy, 0.0, instVY, pt, t.timestamp);
 }
 
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {

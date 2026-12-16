@@ -85,6 +85,15 @@ static BOOL DKCollapseDockBeginFeedDrag(BOOL isIns, CGPoint origin, BOOL *caught
                  : DKGlassTabBarBeginFeedDrag(origin, caught);
 }
 
+static void DKCollapseDockUpdateFeedDrag2D(BOOL isIns, CGFloat target, CGFloat translationX, CGFloat translationY,
+                                           CGFloat velocityX, CGFloat velocityY, CGPoint windowPoint, NSTimeInterval timestamp) {
+    if (isIns) {
+        DKInstagramDockUpdateFeedDragMotion2D(target, translationX, translationY, velocityX, velocityY, windowPoint, timestamp);
+    } else {
+        DKGlassTabBarUpdateFeedDragMotion2D(target, translationX, translationY, velocityX, velocityY, windowPoint, timestamp);
+    }
+}
+
 static void DKCollapseDockUpdateFeedDrag(BOOL isIns, CGFloat target, CGFloat translationY,
                                          CGFloat velocityY, CGFloat windowX, NSTimeInterval timestamp) {
     if (isIns) {
@@ -235,7 +244,10 @@ static void DKFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision decis
         && (fabs(translation.x) >= 0.12 || fabs(translation.y) >= 0.12)) return;
     CGFloat target = macro ? DKFeedDockTrackingTarget(state, side == DKTabBarCollapseSideSiriai) : state->anchorProgress;
     NSTimeInterval sampledAt = touch.window == window && touch.timestamp > 0 ? touch.timestamp : CACurrentMediaTime();
-    DKCollapseDockUpdateFeedDrag(dockIsIns, target, translation.y, velocity, [pan locationInView:window].x, sampledAt);
+    CGPoint loc = [pan locationInView:window];
+    CGFloat rawVelX = [pan velocityInView:window].x;
+    DKCollapseDockUpdateFeedDrag2D(dockIsIns, target, translation.x * 0.16, translation.y,
+                                   rawVelX * 0.16, velocity, loc, sampledAt);
 }
 
 static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision decision, DKTopBarCollapseMode mode,
@@ -471,11 +483,8 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
             CGFloat topSyntheticVelY = _hStrokeRate * 0.34;
             if (_hDrivingDock) {
                 CGFloat target = (CGFloat)DKFeedHorizontalWakeTarget(_hDockAnchor, frac);
-                if (_hDockIsIns) {
-                    DKInstagramDockUpdateFeedDragMotion2D(target, dx * 0.22, dockSyntheticY, _hVelX * 0.22, dockSyntheticVelY, point, touch.timestamp);
-                } else {
-                    DKCollapseDockUpdateFeedDrag(_hDockIsIns, target, dockSyntheticY, dockSyntheticVelY, point.x, touch.timestamp);
-                }
+                DKCollapseDockUpdateFeedDrag2D(_hDockIsIns, target, dx * 0.22, dockSyntheticY,
+                                               _hVelX * 0.22, dockSyntheticVelY, point, touch.timestamp);
             }
             if (_hDrivingTop) {
                 CGFloat target = (CGFloat)DKFeedHorizontalWakeTarget(_hTopAnchor, frac);
@@ -654,7 +663,8 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
                 liveTarget = (CGFloat)DKFeedDockTrackingTarget(&_contactPanState, siri ? 1 : 0);
             }
         }
-        DKCollapseDockUpdateFeedDrag(_contactDockIsIns, liveTarget, dy, _contactVelY, point.x, touch.timestamp);
+        DKCollapseDockUpdateFeedDrag2D(_contactDockIsIns, liveTarget, dx * 0.16, dy,
+                                       0.0, _contactVelY, point, touch.timestamp);
     }
     if (_contactDrivingTop) {
         CGFloat liveTopTarget = _contactTopProgress;

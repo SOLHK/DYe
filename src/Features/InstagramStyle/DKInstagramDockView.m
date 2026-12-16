@@ -259,6 +259,7 @@ static BOOL DKInsApplyClearGlassToPlatter(UIView *platter,
     DKInsManagedTabBar *_nativeTabBar;
     NSArray<UITabBarItem *> *_nativeItems;
     __weak UIView *_nativePlatter;
+    __weak UIView *_nativeSelectionView;
     __weak CALayer *_nativeLensCarrier;
     NSArray<UIView *> *_nativeTabButtons;
     CGFloat _nativeButtonSlots[16];
@@ -495,6 +496,7 @@ static BOOL DKInsApplyClearGlassToPlatter(UIView *platter,
     if (platter && CGRectGetWidth(platter.bounds) > 10.0 && CGRectGetHeight(platter.bounds) > 10.0) {
         _nativePlatterInBar = [platter convertRect:platter.bounds toView:_nativeTabBar];
         UIView *selView = DKInsDockFindSelectionView(platter, 0);
+        _nativeSelectionView = selView;
         _nativeLensCarrier = (selView.superview && selView.superview.subviews.count == 1)
             ? selView.superview.layer : selView.layer;
 
@@ -1518,17 +1520,17 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
             return;
         }
         CAKeyframeAnimation *swell = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
-        swell.values = @[ @1.00, @1.06, @1.00 ];
-        swell.keyTimes = @[ @0.00, @0.42, @1.00 ];
-        swell.duration = 0.26;
-        swell.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22f :0.94f :0.32f :1.0f];
+        swell.values = @[ @1.00, @1.045, @1.00 ];
+        swell.keyTimes = @[ @0.00, @0.38, @1.00 ];
+        swell.duration = 0.28;
+        swell.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.18f :0.94f :0.30f :1.0f];
         if (@available(iOS 15.0, *)) {
             swell.preferredFrameRateRange = CAFrameRateRangeMake(80.0f, 120.0f, 120.0f);
         }
         [_selectionPill.layer removeAnimationForKey:@"dk.insGlassLensSwell"];
         [_selectionPill.layer addAnimation:swell forKey:@"dk.insGlassLensSwell"];
 
-        [UIView animateWithDuration:0.28 delay:0.0 usingSpringWithDamping:0.90 initialSpringVelocity:0.20
+        [UIView animateWithDuration:0.30 delay:0.0 usingSpringWithDamping:0.92 initialSpringVelocity:0.26
                             options:options animations:move completion:nil];
     } else {
         _selectionPill.transform = CGAffineTransformIdentity;
@@ -1869,13 +1871,13 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
     if (!reduceMotion && visibleGlass > 1e-4) {
         DKDockGlassWarp warp = DKDockGlassProject(f, rest.size.width, visH, MAX(0.05, renderSy));
         double dSx = (warp.scaleX - 1.0) * 0.78;
-        double dSy = (warp.scaleY - 1.0) * (_siriaiMode ? 1.15 : 0.82);
-        double tx2D = warp.offsetX * 0.58;
-        double ty2D = warp.offsetY * (_siriaiMode ? 1.05 : 0.24);
-        double warpMag = fmax(fmax(fabs(dSx), fabs(dSy)) / 0.0012,
-                              fmax(fabs(tx2D), fabs(ty2D)) / 0.045);
-        if (warpMag > 0.15) {
-            double ramp = DKSiriaiSmoothstep(0.15, 1.0, fmin(1.0, warpMag));
+        double dSy = (warp.scaleY - 1.0) * (_siriaiMode ? 1.15 : 0.84);
+        double tx2D = DKDockAffinePlatterShiftX(f, rest.size.width, visH);
+        double ty2D = warp.offsetY * (_siriaiMode ? 1.05 : 0.28);
+        double warpMag = fmax(fmax(fabs(dSx), fabs(dSy)) / 0.0009,
+                              fmax(fabs(tx2D), fabs(ty2D)) / 0.030);
+        if (warpMag > 0.02) {
+            double ramp = DKSiriaiSmoothstep(0.02, 0.48, fmin(1.0, warpMag));
             glass3D.m11 = (CGFloat)(1.0 + dSx * ramp);
             glass3D.m22 = (CGFloat)(1.0 + dSy * ramp);
             glass3D.m41 = (CGFloat)(tx2D * ramp);
@@ -1926,9 +1928,14 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
         if (!reduceMotion && visibleGlass > 1e-4 && _nativeLensCarrier) {
             CGFloat invX = 1.0 / MAX(0.05, scaleX);
             CGFloat invY = 1.0 / MAX(0.05, scaleY);
-            CGFloat lx = MAX(-4.5, MIN(4.5, visibleGlass * (CGFloat)f.pillLagX * invX));
+            CGRect selRect = (_nativeSelectionView && _nativeSelectionView.superview && _nativePlatter)
+                ? [_nativeSelectionView convertRect:_nativeSelectionView.bounds toView:_nativePlatter] : CGRectZero;
+            double rawLx = visibleGlass * f.pillLagX * 1.16 * invX;
+            CGFloat lx = (CGFloat)DKDockClampPillOffsetX(rawLx, (double)glass3D.m41,
+                                                         CGRectGetMinX(selRect), CGRectGetMaxX(selRect),
+                                                         CGRectGetWidth(_nativePlatter.bounds), 0.65, 4.5);
             CGFloat ly = MAX(-2.4, MIN(2.4, visibleGlass * (CGFloat)f.pillLagY * invY));
-            if (fabs(lx) > 0.01 || fabs(ly) > 0.01) {
+            if (fabs(lx) > 0.001 || fabs(ly) > 0.001) {
                 lens3D = CATransform3DMakeTranslation(lx, ly, 0.0);
             }
         }
@@ -1947,9 +1954,13 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
         }
         CATransform3D pill3D = CATransform3DIdentity;
         if (!reduceMotion && visibleGlass > 1e-4) {
-            CGFloat lx = MAX(-4.5, MIN(4.5, visibleGlass * (CGFloat)f.pillLagX / MAX(0.25, renderSx)));
+            CGRect pillRect = _selectionPill.frame;
+            double rawLx = (double)glass3D.m41 + visibleGlass * f.pillLagX * 1.16 / MAX(0.25, renderSx);
+            CGFloat lx = (CGFloat)DKDockClampPillOffsetX(rawLx, 0.0,
+                                                         CGRectGetMinX(pillRect), CGRectGetMaxX(pillRect),
+                                                         CGRectGetWidth(_capsuleContainer.bounds), 0.65, 4.5);
             CGFloat ly = MAX(-2.4, MIN(2.4, visibleGlass * (CGFloat)f.pillLagY / MAX(0.25, renderSy)));
-            if (fabs(lx) > 0.01 || fabs(ly) > 0.01) {
+            if (fabs(lx) > 0.001 || fabs(ly) > 0.001) {
                 pill3D = CATransform3DMakeTranslation(lx, ly, 0.0);
             }
         }
@@ -2012,13 +2023,22 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
             if ([sub isKindOfClass:UIImageView.class]) { glyph = sub; break; }
         }
         UIView *target = glyph ?: btn;
-        [target.layer removeAnimationForKey:@"dye.interaction.dockHover"];
-        CATransform3D p0 = CATransform3DMakeScale(0.80, 0.80, 1.0);
-        p0.m42 = 1.0;
-        CATransform3D p1 = CATransform3DMakeScale(1.24, 1.24, 1.0);
-        p1.m42 = -3.4;
-        CATransform3D p2 = CATransform3DMakeScale(0.96, 0.96, 1.0);
-        p2.m42 = 0.4;
+        CALayer *layer = target.layer;
+        CALayer *pres = layer.presentationLayer;
+        CATransform3D live = CATransform3DIdentity;
+        if (pres && ([layer animationForKey:@"dye.interaction.dockHover"]
+                     || [layer animationForKey:@"dk.insTabGlyphPulse"])) {
+            live = CATransform3DConcat(pres.transform, CATransform3DInvert(layer.transform));
+        }
+        [layer removeAnimationForKey:@"dye.interaction.dockHover"];
+        [layer removeAnimationForKey:@"dk.insTabGlyphPulse"];
+        CATransform3D p0 = CATransform3DIsIdentity(live)
+            ? CATransform3DMakeScale(0.95, 0.94, 1.0)
+            : live;
+        CATransform3D p1 = CATransform3DMakeScale(1.16, 1.18, 1.0);
+        p1.m42 = -2.5;
+        CATransform3D p2 = CATransform3DMakeScale(0.988, 0.986, 1.0);
+        p2.m42 = 0.18;
         CAKeyframeAnimation *drop = [CAKeyframeAnimation animationWithKeyPath:@"transform"];
         drop.additive = YES;
         drop.values = @[
@@ -2027,14 +2047,16 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
             [NSValue valueWithCATransform3D:p2],
             [NSValue valueWithCATransform3D:CATransform3DIdentity],
         ];
-        drop.duration = 0.36;
-        CAMediaTimingFunction *soft = [CAMediaTimingFunction functionWithControlPoints:0.25f :0.85f :0.30f :1.0f];
-        CAMediaTimingFunction *decel = [CAMediaTimingFunction functionWithControlPoints:0.22f :1.0f :0.36f :1.0f];
-        drop.timingFunctions = @[ soft, soft, decel ];
+        drop.keyTimes = @[ @0.0, @0.32, @0.74, @1.0 ];
+        drop.duration = 0.34;
+        CAMediaTimingFunction *rise = [CAMediaTimingFunction functionWithControlPoints:0.20f :0.90f :0.28f :1.0f];
+        CAMediaTimingFunction *settle = [CAMediaTimingFunction functionWithControlPoints:0.22f :0.96f :0.34f :1.0f];
+        CAMediaTimingFunction *decel = [CAMediaTimingFunction functionWithControlPoints:0.16f :1.0f :0.30f :1.0f];
+        drop.timingFunctions = @[ rise, settle, decel ];
         if (@available(iOS 15.0, *)) {
             drop.preferredFrameRateRange = CAFrameRateRangeMake(80.0f, 120.0f, 120.0f);
         }
-        [target.layer addAnimation:drop forKey:@"dk.insTabGlyphPulse"];
+        [layer addAnimation:drop forKey:@"dk.insTabGlyphPulse"];
     }
 }
 

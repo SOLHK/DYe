@@ -2443,12 +2443,12 @@ static void DKGlassDeformMaterial(CGRect capsule, CGFloat sx, CGFloat sy) {
     DKDockGlassWarp warp = DKDockGlassProject(f, w, h, yScale);
     double dSx = (warp.scaleX - 1.0) * 0.90;
     double dSy = (warp.scaleY - 1.0) * 1.16;
-    double tx2D = warp.offsetX * 0.62;
+    double tx2D = DKDockAffinePlatterShiftX(f, w, h) / xScale;
     double ty2D = warp.offsetY * 1.08;
     double warpMag = fmax(fmax(fabs(dSx), fabs(dSy)) / 0.0008,
                           fmax(fabs(tx2D), fabs(ty2D)) / 0.028);
     if (warpMag > 0.02) {
-        double ramp = DKSiriaiSmoothstep(0.02, 0.48, fmin(1.0, warpMag));
+        double ramp = DKSiriaiSmoothstep(0.02, 0.46, fmin(1.0, warpMag));
         nativeGlass.m11 = (CGFloat)(1.0 + dSx * ramp);
         nativeGlass.m22 = (CGFloat)(1.0 + dSy * ramp);
         nativeGlass.m41 = (CGFloat)(tx2D * ramp);
@@ -2458,7 +2458,11 @@ static void DKGlassDeformMaterial(CGRect capsule, CGFloat sx, CGFloat sy) {
     UIView *lens = gDockSelection;
     CGFloat clearanceY = lens ? MAX(0.0, 0.5 * (CGRectGetHeight(gPlatter.bounds) - CGRectGetHeight(lens.bounds)) - 0.35) : 3.2;
     CGFloat lagY = MAX(-clearanceY, MIN(clearanceY, visible * (CGFloat)(f.pillLagY * 1.20) / yScale));
-    CGFloat lagX = MAX(-4.6, MIN(4.6, visible * (CGFloat)(f.pillLagX * 1.14) / xScale));
+    CGRect lensInPlatter = (lens && lens.superview) ? [lens convertRect:lens.bounds toView:gPlatter] : CGRectZero;
+    double rawLagX = visible * (double)(f.pillLagX * 1.18) / xScale;
+    CGFloat lagX = (CGFloat)DKDockClampPillOffsetX(rawLagX, (double)nativeGlass.m41,
+                                                   CGRectGetMinX(lensInPlatter), CGRectGetMaxX(lensInPlatter),
+                                                   w, 0.65, 4.6);
     DKGlassSetMaterialTransform(&gDockLensPose, gDockLensCarrier, CATransform3DMakeTranslation(lagX, lagY, 0.0));
 }
 
@@ -2727,8 +2731,8 @@ static void DKGlassApplyFeedMotionExact(CGFloat progress, BOOL exact) {
     // · 将 liveMicro 直接送入 DKTikTokDockShapeLiquid，完整激活 optics.liftY 纵向悬浮上浮(-4.75pt)/下压缓冲(+2.41pt)、
     //   体积守恒纵伸横敛/纵压横展以及快速滑动时的流体动量脉冲，使「上微提、下微拉、快速滑动」真正体现为底栏本身的鲜明 Q 弹物理反馈！
     double travelFromGrab = fabs(geometry - anchorP);
-    double arrivalCalm = gDockMotion.held ? 1.0
-        : DKSiriaiSmoothstep(0.0, 0.14, fabs(gDockMotion.macroGoal - geometry));
+    double uTension = DKDockLimit((travelFromGrab - 0.04) / 0.36, 0.0, 1.0);
+    double tensionHandoff = 1.0 - uTension * uTension * uTension * (uTension * (uTension * 6.0 - 15.0) + 10.0);
     double liveMicro = reduceMotion ? 0.0
         : DKTikTokResolveBodyMicroDrive(gDockMotion.frame.strain,
                                         gDockMotion.frame.velocity,
@@ -2736,8 +2740,8 @@ static void DKGlassApplyFeedMotionExact(CGFloat progress, BOOL exact) {
                                         travelFromGrab,
                                         gDockMotion.held);
     double liveTension = reduceMotion ? 0.0
-        : DKDockLimit((gDockMotion.frame.velocity * 0.14 + gDockMotion.frame.strain * 0.52)
-                      * (0.28 * arrivalCalm + 0.72), -1.0, 1.0);
+        : DKDockLimit((gDockMotion.frame.velocity * 0.14 + gDockMotion.frame.strain * 0.50)
+                      * (0.28 + 0.72 * tensionHandoff), -1.0, 1.0);
     DKTikTokLiquidOptics optics = {0};
     DKTikTokDockGeometry shape = DKTikTokDockShapeLiquid(
         width, height, gFeedCompactCapsuleWidth, camera, gap, gFeedBaseScaleY, bottomLimit,
@@ -3429,7 +3433,7 @@ static void DKGlassMakeBar(DKTabBarCollapseSide side, CGRect frame) API_AVAILABL
         self.state = UIGestureRecognizerStateEnded;
     } else if (decision.action == DKFeedPanActionUpdate || decision.action == DKFeedPanActionNone) {
         double target = DKFeedDirectMacroTarget(&_pan, decision, gHostSide == DKTabBarCollapseSideSiriai);
-        DKGlassTabBarUpdateFeedDragMotion2D((CGFloat)target, 0.0, dy, 0.0, instantVelY, point, touch.timestamp);
+        DKGlassTabBarUpdateFeedDragMotion2D((CGFloat)target, dx * 0.24, dy, 0.0, instantVelY, point, touch.timestamp);
     }
 }
 

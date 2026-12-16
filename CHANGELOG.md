@@ -1,5 +1,11 @@
 # 更新日志
 
+## 2.6.9
+
+- 修复原生 TikTok 与 Instagram 风格 TikTok 交互动画下在屏幕左侧滑动或向左滑动时底部胶囊内选中滑块反方向向右偏移的问题：剔除 2D 仿射合成快路径（省略 `m14` 透视项）下残留的 `1D` 射影端点正向补偿位移（`+warp.offsetX`），引入与触控侧向偏置及滑动方向严格同相的有符号仿射微折射（`DKDockAffinePlatterShiftX`）、同频前馈选中胶囊追踪目标以及基于底板真实左右净空的动态同心弧边限幅（`DKDockClampPillOffsetX`），并打通原生与 Instagram 底栏在视频流预接触、斜向滑动、横拉唤醒及底栏直拖下的二维横向分量输入，确保左侧滑动/左滑时选中胶囊顺滑向左贴合外弧、右侧滑动/右滑时镜像向右响应。
+- 深化 TikTok 交互动画的 120Hz 丝滑度与帧率无关连续性：消除原生底栏松手帧（`held 1→0`）纵向张力交接的单帧阶跃，对齐 Instagram 底栏亚像素微形变起势阈值以消除起手死区顿挫，并将视频流上下滑动时的画面景深缩放低通滤波升级为真实 `dt` 指数核与带初速承接的近临界回正弹簧（兼容 60/120/240Hz 变间隔触控采样零毛刺）。
+- 精修打开/关闭评论区、进出消息页与点击底栏进入界面的交互过渡细节（不堆叠多余动画，专注既有过渡曲线的速度连续与层次衔接）：评论区展开在异步挂载内层面板时无损继承在途呈现姿态消除第 2~3 帧归零重跳，并协同评论流与底部发评胶囊初速托举及 `t = 0` 同步轻收；进出消息会话页统一顶栏、消息流与底部液态玻璃输入栏的带初速近临界落位、退场轻收与首帧延迟挂载补齐，并与底栏切页去重防叠振；底栏点击切页无缝承接按压悬停（`DKDockHoverKey`）实时呈现缩放（彻底消除松手瞬间跳回 `0.80x~0.85x` 的单帧闪断），同时保持目标页外层满幅 `scale = 1.0` 无四周露边，以顶栏稳态微落位与主体内容微流向承托自然衔接底栏透镜滑移。
+
 ## 2.6.8
 
 - 修复搜索结果点击进入视频详情页（`AWEAwemeDetailTableViewController` / `AWEAwemeDetailTableView`）后上下滑动切换下一条视频时每页少滑约 `83pt`、连续滑动后界面卡在两条视频各露一半的问题：在搜索视口撑高重排时同步清空详情页首轮按未撑高 `873pt` 建立的 `cellCachedInfoArray` 旧行高缓存与 `currentCellOriginY` 基准，并为详情控制器补齐 `cellHeight`、`contentOffsetYForCellAtIndex:`、`indexForContentOffsetY:`、`AWESmartSlidePageSnapDecisionStrategyDataSource`（`smartSlidePageSnapCellHeightForIndex:`、`smartSlidePageSnapGetPageOriginY:forIndex:`、起手/当前页索引校准）及 `handlePagingWithScrollView:withVelocity:targetContentOffset:` 与 `UITableView` 真实整页行矩形（`956pt`）的严格对齐，同时在注册分页吸附策略与起手拖拽时同步校准连滑物理态，确保单次与连续上下翻页均精准落位整屏且完整保留原生特殊高度卡片布局。

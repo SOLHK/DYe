@@ -1014,10 +1014,17 @@ static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, 
         DKDockAdvanceAxis(&m->icon, iconGoal, siri ? 30.0 : 36.0, 0.82, 85.0, 2400.0, 0.0, h);
         DKDockAdvanceAxis(&m->pill, pillGoal, siri ? 25.0 : 30.0, 0.78, 85.0, 2400.0, 0.0, h);
 
-        iconXGoal = m->shellX.x - sp.iconLagGainX * m->shellX.x;
-        pillXGoal = m->shellX.x + sp.pillLagGainX * f->strainX * 3.4;
-        DKDockAdvanceAxis(&m->iconX, iconXGoal, siri ? 28.0 : 35.0, 0.82, 120.0, 3200.0, 0.0, h);
-        DKDockAdvanceAxis(&m->pillX, pillXGoal, siri ? 24.0 : 30.0, 0.78, 120.0, 3200.0, 0.0, h);
+        double sideLeverX = (f->originX - 0.5) * 2.0;
+        double sSmooth = sqrt(f->strain * f->strain + 0.0016) - 0.04;
+        double verticalResponse = tanh(sSmooth / 0.22);
+        double pillDriveX = m->held ? contactDriveX : freeDriveX;
+        double horizIntent = DKDockLimit(0.55 * tanh(f->strainX / 0.36) + 0.45 * (shellXGoal / fmax(1.0, sp.maxShellX)), -1.0, 1.0);
+        double pillOmegaX = (m->held ? sp.heldOmegaX : sp.freeOmegaX) * boundaryStiffBoost;
+        double pillZetaX = m->held ? sp.heldZetaX : fmax(0.84, sp.freeZetaX);
+        iconXGoal = m->shellX.x - sp.iconLagGainX * m->shellX.x + 0.65 * sideLeverX * verticalResponse;
+        pillXGoal = shellXGoal + sp.pillLagGainX * (5.6 * horizIntent + 10.2 * sideLeverX * verticalResponse);
+        DKDockAdvanceAxis(&m->iconX, iconXGoal, siri ? 28.0 : 35.0, 0.84, 120.0, 3200.0, 0.0, h);
+        DKDockAdvanceAxis(&m->pillX, pillXGoal, pillOmegaX, pillZetaX, 190.0, 4200.0, pillDriveX, h);
 
         f->highlightX = DKDockBlend(f->highlightX, DKDockLimit(f->originX + 0.16 * f->strainX, 0.0, 1.0),
                                     h, siri ? 0.050 : 0.031);
