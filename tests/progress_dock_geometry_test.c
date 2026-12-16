@@ -389,12 +389,12 @@ int main(void) {
     // 8008: 17 segments, 23pt hit area, 3pt visible rail and 10pt lower padding.
     DKProgressDockGeometry photo = DKProgressDockSolve(823, 3, 873 - (10 - DKProgressDockGap), NAN, 0, 0);
     expect(photo.valid && close_to(photo.automaticProgressLift, -40), "release hidden related row");
-    expect(close_to(photo.progressTop - DKProgressDockGap, 852), "caption clears photo rail");
+    expect(close_to(photo.progressTop - DKProgressDockGap, 860 - DKProgressDockGap), "caption clears photo rail");
     expect(close_to(810 - photo.automaticProgressLift + 23, 873), "photo hit area ends above input");
-    expect(close_to(DKProgressDockSolve(823, 3, 831, NAN, 0, 0).automaticProgressLift, 0), "visible related row keeps space");
-    expect(close_to(DKSearchAuthorBottom(873, 873), 854), "search input height is reserved only once");
-    expect(close_to(DKSearchAuthorBottom(956, 873), 854), "search row bounds limit an oversized HUD");
-    expect(close_to(DKSearchAuthorBottom(790, 873), 771), "smaller HUD keeps its own bottom");
+    expect(close_to(DKProgressDockSolve(823, 3, 823 + DKProgressDockGap, NAN, 0, 0).automaticProgressLift, 0), "visible related row keeps space");
+    expect(close_to(DKSearchAuthorBottom(873, 873), 873 - 2.0 * DKProgressDockGap - 3.0), "search input height is reserved only once");
+    expect(close_to(DKSearchAuthorBottom(956, 873), 873 - 2.0 * DKProgressDockGap - 3.0), "search row bounds limit an oversized HUD");
+    expect(close_to(DKSearchAuthorBottom(790, 873), 790 - 2.0 * DKProgressDockGap - 3.0), "smaller HUD keeps its own bottom");
     expect(DKProgressHoldCaptionOnFade(0, 18, 0), "stationary speed fade");
     expect(DKProgressHoldCaptionOnFade(0, 6, 0.5), "stationary intermediate fade");
     expect(!DKProgressHoldCaptionOnFade(0, 0, 1), "release retains native restore");
@@ -474,8 +474,8 @@ int main(void) {
            "valid native HUD progress track bottoms are plausible");
     DKProgressDockGeometry healed = DKProgressDockSolve(normalizedBottom, 2.0, 878.5, 854.0, 0.0, 0.0);
     expect_balanced(healed, 878.5, 2.0);
-    expect(close_to(healed.progressBottom, 870.5) && healed.progressTop > 835.333,
-           "normalized track stays at y=868.5..870.5 below avatar bottom (835.3pt), never above avatar (801.3pt)");
+    expect(close_to(healed.progressBottom, 873.5) && close_to(healed.upperBottom, 866.5) && healed.progressTop > 835.333,
+           "normalized track sits tightly 5pt above 878.5pt INS Dock (871.5..873.5) with caption at 866.5pt");
 
     check_recorded_endpoints();
     check_motion_samples();

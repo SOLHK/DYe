@@ -602,6 +602,9 @@ static NSString *const DKKeyGlobalHighRefreshRate = @"DYKillerGlobalHighRefreshR
 // 视频上下滑动顺畅（信息流连续惯性滑）：默认关闭；开启后解除单页卡壳限制，猛滑松手可连续顺滑滑过多个视频并自动对齐落位播放。
 static NSString *const DKKeyFeedSmoothContinuousScroll = @"DYKillerFeedSmoothContinuousScroll";
 static NSString *const DKKeyInteractionAnimations     = @"DYKillerInteractionAnimations";
+// 自定义切换视频交互动画速度：默认关闭；开启后支持 0.00~3.00 秒（0.01 秒步进，以百分之一秒整数 0..300 存储）自定义上下切视频过渡耗时。
+static NSString *const DKKeyCustomVideoSwitchSpeedEnabled      = @"DYKillerCustomVideoSwitchSpeedEnabled";
+static NSString *const DKKeyCustomVideoSwitchSpeedCentiseconds = @"DYKillerCustomVideoSwitchSpeedCentiseconds";
 
 #pragma mark - 功能组：Instagram风
 

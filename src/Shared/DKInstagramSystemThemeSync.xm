@@ -154,19 +154,24 @@ void DKInsSyncNativeSystemThemeWithOptions(UIView *view, BOOL active, BOOL enume
         if (view.window) {
             DKInsScheduleCoalescedNativeThemeSubtreeReload(view);
         } else {
-            // 新页面推入（viewWillAppear: 尚未入窗）时同帧静默刷完子树主题色，杜绝转场首帧白/黑闪一下
-            [UIView performWithoutAnimation:^{
-                [CATransaction begin];
-                [CATransaction setDisableActions:YES];
-                BOOL prevSync = sDKInsThemeSyncing;
-                sDKInsThemeSyncing = YES;
-                @try {
-                    [view awe_themeReloadShouldEnumerateSubviews:YES canOptimize:NO];
-                } @finally {
-                    sDKInsThemeSyncing = prevSync;
-                    [CATransaction commit];
-                }
-            }];
+            // 仅在首次尚未完成同色系子树枚举的新页面推入时同步刷完，避免已入栈的底层搜索页在详情页 pop 返回（view.window 暂为空）时阻塞首帧
+            static char kDKInsLastOfflineEnumeratedStyleKey;
+            NSNumber *lastOffline = objc_getAssociatedObject(view, &kDKInsLastOfflineEnumeratedStyleKey);
+            if (!lastOffline || lastOffline.integerValue != style) {
+                objc_setAssociatedObject(view, &kDKInsLastOfflineEnumeratedStyleKey, @(style), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                [UIView performWithoutAnimation:^{
+                    [CATransaction begin];
+                    [CATransaction setDisableActions:YES];
+                    BOOL prevSync = sDKInsThemeSyncing;
+                    sDKInsThemeSyncing = YES;
+                    @try {
+                        [view awe_themeReloadShouldEnumerateSubviews:YES canOptimize:NO];
+                    } @finally {
+                        sDKInsThemeSyncing = prevSync;
+                        [CATransaction commit];
+                    }
+                }];
+            }
         }
     }
 }

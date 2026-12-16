@@ -544,6 +544,8 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
             DKRow(DKKeyGlobalHighRefreshRate, @"ic_switch_outlined"),
             DKRow(DKKeyInteractionAnimations, @"ic_switch_outlined"),
             DKRow(DKKeyFeedSmoothContinuousScroll, @"ic_doublearrowup_outlined_20"),
+            DKRow(DKKeyCustomVideoSwitchSpeedEnabled, @"ic_playertime_outlined_20"),
+            DKRow(DKKeyCustomVideoSwitchSpeedCentiseconds, @"ic_clock_outlined_20"),
         ]),
         DKSection(@"智能播放与信息", @[
             DKRow(DKSmartPlaybackSettingsKey, @"ic_playertime_outlined_20"),
@@ -869,6 +871,7 @@ NSArray<NSString *> *DKSettingsLayoutRequires(NSString *key) {
             DKKeyChatTopStreakPosition:  @[ DKKeyChatTopCenter ],
             DKKeyChatTopOnlinePosition:  @[ DKKeyChatTopCenter ],
             DKKeyMinimumLikes:           @[ DKKeyFilterLowLikes ],
+            DKKeyCustomVideoSwitchSpeedCentiseconds: @[ DKKeyCustomVideoSwitchSpeedEnabled ],
             DKKeyProfileSettingsEntryPosition: @[ DKKeyProfileSettingsEntry ],
             DKKeyProfileSettingsEntryName: @[ DKKeyProfileSettingsEntry ],
             DKKeyDanmakuColorMode: @[ DKKeyDanmakuColorEnabled ],
@@ -996,6 +999,7 @@ NSArray<DKSettingsBlocker *> *DKSettingsLayoutBlockers(NSString *key) {
         NSMutableDictionary *table = [NSMutableDictionary dictionary];
         [table addEntriesFromDictionary:@{
             DKKeySearchRemoveRankFooter: @[ DKBlockOn(DKKeySearchRemoveAllRanks, @"已移除全部榜单") ],
+            DKKeyFeedSmoothContinuousScroll: @[ DKBlockOn(DKKeyCustomVideoSwitchSpeedEnabled, @"已开启「自定义切换视频动画速度」") ],
             DKKeyCommentFloatingInputBar: @[ DKBlockNotEqual(DKKeyCommentReplyBottomBarMode, 0, @"需先将「评论区回复底栏」设为「显示」") ],
             DKKeyPlaybackBottomBarTransparent: @[ DKBlockNotEqual(DKKeyPlaybackAllBottomBarsMode, 0, @"已由「全部底栏相关」统一隐藏或移除") ],
             DKKeyFeedMenu: @[ DKBlockOn(DKKeyFeedMenuNoPanel, @"已开启「长按不弹出长按面板」") ],

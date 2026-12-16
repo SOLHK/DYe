@@ -81,6 +81,8 @@ jobs:
           "$RUNNER_TEMP/dock-dual-axis-physics-test"
           cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic tests/gemini_message_transition_test.c -lm -o "$RUNNER_TEMP/gemini-message-transition-test"
           "$RUNNER_TEMP/gemini-message-transition-test"
+          cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic tests/video_switch_speed_math_test.c -lm -o "$RUNNER_TEMP/video-switch-speed-math-test"
+          "$RUNNER_TEMP/video-switch-speed-math-test"
 
       - name: Check progress and Dock spacing geometry
         if: steps.mode.outputs.full_tests == 'true'

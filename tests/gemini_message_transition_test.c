@@ -108,6 +108,32 @@ static void test_interactive_pan_arbitration_and_velocity_handoff(void) {
     double vCancel = DKGeminiPanReleaseInitialVelocity(0.25, -550.0, W, 0);
     // Remaining cancel distance = 0.25 * 440 = 110pt -> 550 / 110 = 5.0/s.
     check_near(vCancel, 5.0, 1e-6, "cancel release velocity matches -vx / traveledPts");
+
+    // 6. Zero-jump 1:1 finger tracking, mid-flight catch/stop, and dynamic velocity spring stepping.
+    check_near(DKGeminiDragCoverage(1.0, 0.0, W), 1.0, 1e-9, "zero threshold jump on gesture start");
+    check_near(DKGeminiDragCoverage(1.0, 110.0, W), 0.75, 1e-6, "1:1 rightward drag from chat");
+    check_near(DKGeminiDragCoverage(0.42, -88.0, W), 0.62, 1e-6, "mid-flight catch at u=0.42 then drag left +0.20");
+    check_near(DKGeminiVelocityUFromPanVelocityX(880.0, W), -2.0, 1e-6, "pixel velocity preserved in du/dt");
+    check_true(DKGeminiShouldFinishToChat(0.85, 0.0, W) == 1, "gentle release near chat returns to chat");
+    check_true(DKGeminiShouldFinishToChat(0.40, 0.0, W) == 0, "gentle release past halfway finishes to list");
+    check_true(DKGeminiShouldFinishToChat(0.35, -400.0, W) == 1, "leftward flick mid-pop reverses back into chat");
+
+    // Fast flick settles significantly faster than gentle zero-velocity release, with zero overshoot.
+    double uFast = 0.50, vFast = -4.5;
+    int framesFast = 0;
+    while (framesFast < 240 && !DKGeminiStepCriticallyDampedSpring(&uFast, &vFast, 0.0, DK_GEMINI_SPRING_OMEGA, 1.0 / 120.0)) {
+        check_true(uFast >= 0.0 && uFast <= 0.500001, "fast flick spring monotonic without overshoot");
+        framesFast++;
+    }
+    double uSlow = 0.50, vSlow = 0.0;
+    int framesSlow = 0;
+    while (framesSlow < 240 && !DKGeminiStepCriticallyDampedSpring(&uSlow, &vSlow, 0.0, DK_GEMINI_SPRING_OMEGA, 1.0 / 120.0)) {
+        check_true(uSlow >= 0.0 && uSlow <= 0.500001, "gentle release spring monotonic without overshoot");
+        framesSlow++;
+    }
+    check_true(framesFast > 0 && framesFast < framesSlow, "fast release settles faster than slow release");
+    check_near(uFast, 0.0, 1e-9, "fast spring snaps cleanly to exact target 0.0");
+    check_near(uSlow, 0.0, 1e-9, "slow spring snaps cleanly to exact target 0.0");
 }
 
 int main(void) {

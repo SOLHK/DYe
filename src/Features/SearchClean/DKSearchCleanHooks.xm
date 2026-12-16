@@ -1205,8 +1205,33 @@ static void DKSearchUnifyDarkHeaderForVC(UIViewController *vc) {
     }
 
     [CATransaction commit];
+    objc_setAssociatedObject(vc, @selector(dk_searchInitialDarkThemed), @(dark), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [vc setNeedsStatusBarAppearanceUpdate];
     [vc.navigationController setNeedsStatusBarAppearanceUpdate];
+}
+
+static void DKSearchFastHeaderSyncOnPopIfEligible(UIViewController *vc) {
+    if (!vc || !vc.isViewLoaded) return;
+    NSNumber *alreadyThemed = objc_getAssociatedObject(vc, @selector(dk_searchInitialDarkThemed));
+    id<UIViewControllerTransitionCoordinator> tc = vc.transitionCoordinator ?: vc.navigationController.transitionCoordinator;
+    if (alreadyThemed && !vc.isMovingToParentViewController && !vc.isBeingPresented && tc != nil) {
+        // 从搜索结果视频/图文详情页手势或按钮返回搜索页时：首帧只做 O(1) 根背景锁定，严禁同步遍历 15 层瀑布流阻塞跟手与首帧动画！
+        if (DKSearchEffectiveDarkForVC(vc, vc.view)) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            DKSearchSetTrackedViewBg(vc.view, DKSearchResolveTargetDarkColor(vc, vc.view));
+            [CATransaction commit];
+        }
+        __weak UIViewController *weakVC = vc;
+        [tc animateAlongsideTransition:nil completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> ctx) {
+            UIViewController *strongVC = weakVC;
+            if (strongVC && strongVC.isViewLoaded && strongVC.view.window) {
+                DKSearchScheduleCoalescedDarkPass(strongVC);
+            }
+        }];
+        return;
+    }
+    DKSearchUnifyDarkHeaderForVC(vc);
 }
 
 static void DKSearchScheduleCoalescedDarkPass(UIViewController *vc) {
@@ -1758,8 +1783,14 @@ static void DKSearchQueryChanged(UIViewController *vc, id text) {
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
     UIViewController *vc = (UIViewController *)self;
+    UIViewController *owner = vc.viewIfLoaded ? DKSearchOwningSearchVC(vc.viewIfLoaded) : nil;
+    id<UIViewControllerTransitionCoordinator> tc = vc.transitionCoordinator ?: vc.navigationController.transitionCoordinator;
+    if (owner && objc_getAssociatedObject(owner, @selector(dk_searchInitialDarkThemed)) && tc != nil) {
+        DKSearchFastHeaderSyncOnPopIfEligible(owner);
+        return;
+    }
     DKSearchUnifyDarkHeaderInView(vc.viewIfLoaded, 0);
-    if (!vc.transitionCoordinator.initiallyInteractive)
+    if (!tc.initiallyInteractive && (vc.isMovingToParentViewController || !tc))
         DKInteractionSearchMotion(nil, nil, vc.viewIfLoaded, YES);
 }
 - (void)viewDidLayoutSubviews {
@@ -1795,7 +1826,7 @@ static void DKSearchQueryChanged(UIViewController *vc, id text) {
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
     UIViewController *vc = (UIViewController *)self;
-    DKSearchUnifyDarkHeaderForVC(vc);
+    DKSearchFastHeaderSyncOnPopIfEligible(vc);
     DKSearchSyncVCGlass(vc);
 }
 - (void)viewDidAppear:(BOOL)animated {
@@ -1809,6 +1840,10 @@ static void DKSearchQueryChanged(UIViewController *vc, id text) {
     %orig;
     UIViewController *vc = (UIViewController *)self;
     DKSearchSyncVCGlass(vc);
+    if (vc.navigationController.transitionCoordinator != nil
+        && objc_getAssociatedObject(vc, @selector(dk_searchInitialDarkThemed))) {
+        return;
+    }
     DKSearchUnifyDarkHeaderForVC(vc);
 }
 - (void)setTopBarBackgroundViewIfNeed {
@@ -1897,11 +1932,12 @@ static void DKSearchQueryChanged(UIViewController *vc, id text) {
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
     UIViewController *vc = (UIViewController *)self;
-    DKSearchUnifyDarkHeaderInView(vc.viewIfLoaded, 0);
     if ([vc.parentViewController isKindOfClass:NSClassFromString(@"AWESearchViewController")]) {
-        DKSearchUnifyDarkHeaderForVC(vc.parentViewController);
+        DKSearchFastHeaderSyncOnPopIfEligible(vc.parentViewController);
         DKSearchSyncVCGlass(vc.parentViewController);
+        return;
     }
+    DKSearchUnifyDarkHeaderInView(vc.viewIfLoaded, 0);
 }
 - (void)viewDidAppear:(BOOL)animated {
     %orig;

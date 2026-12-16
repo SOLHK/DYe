@@ -1622,7 +1622,9 @@ static void DKMotionPage(UIViewController *controller, BOOL entering, DKMotionPa
             return;
         }
         if (kind == DKMotionPageKindSearchVideoDetail) {
-            if (!DKControllerIsActuallyDismissingOrPopping(controller)) return;
+            // 搜索视频/图文详情页由抖音原生过渡代理（transition_navigationProxyDelegate）驱动跟手缩小落回瀑布流卡片，
+            // 有转场协调器时绝不叠加反向 transform 动画抢占返回手势与按钮缩放轨迹！
+            if (!DKControllerIsActuallyDismissingOrPopping(controller) || transition != nil) return;
             CATransform3D livePagePose = DKAdditivePresentationTransform(view, DKPageKey);
             [view.layer removeAnimationForKey:DKPageKey];
             CABasicAnimation *popOut = [CABasicAnimation animationWithKeyPath:@"transform"];
@@ -1976,8 +1978,21 @@ static void DKMotionEditing(NSNotification *note, BOOL editing) {
 @interface AWEFullPageFeedContainerViewController : UIViewController @end
 %group DKMotionNoteDetailPageHooks
 %hook AWEFullPageFeedContainerViewController
-- (void)viewWillAppear:(BOOL)animated { %orig; DKMotionPage(self, YES, DKMotionPageKindStandard); }
-- (void)viewWillDisappear:(BOOL)animated { %orig; DKMotionPage(self, NO, DKMotionPageKindStandard); }
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    if (self.isMovingToParentViewController || self.isBeingPresented) {
+        if (self.navigationController.transitionCoordinator == nil) {
+            DKMotionPage(self, YES, DKMotionPageKindStandard);
+        }
+    }
+}
+- (void)viewWillDisappear:(BOOL)animated {
+    %orig;
+    if ((self.isMovingFromParentViewController || self.isBeingDismissed)
+        && self.navigationController.transitionCoordinator == nil) {
+        DKMotionPage(self, NO, DKMotionPageKindStandard);
+    }
+}
 %end
 %end
 
@@ -2055,8 +2070,20 @@ static void DKMotionEditing(NSNotification *note, BOOL editing) {
 @interface DKSearchPageMotionTarget : UIViewController @end
 %group DKMotionSearchPageHooks
 %hook DKSearchPageMotionTarget
-- (void)viewWillAppear:(BOOL)animated { %orig; DKMotionPage((UIViewController *)self, YES, DKMotionPageKindSearchPage); }
-- (void)viewWillDisappear:(BOOL)animated { %orig; DKMotionPage((UIViewController *)self, NO, DKMotionPageKindSearchPage); }
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    UIViewController *vc = (UIViewController *)self;
+    if (vc.isMovingToParentViewController || vc.isBeingPresented) {
+        DKMotionPage(vc, YES, DKMotionPageKindSearchPage);
+    }
+}
+- (void)viewWillDisappear:(BOOL)animated {
+    %orig;
+    UIViewController *vc = (UIViewController *)self;
+    if (vc.isMovingFromParentViewController || vc.isBeingDismissed) {
+        DKMotionPage(vc, NO, DKMotionPageKindSearchPage);
+    }
+}
 %end
 %end
 
@@ -2422,11 +2449,17 @@ static void DKMotionScroll(UITableView *table) {
 - (void)viewWillAppear:(BOOL)animated {
     DKClearHeldSurfaceAnimations(self);
     %orig;
-    DKMotionPage(self, YES, DKMotionPageKindSearchVideoDetail);
+    if ((self.isMovingToParentViewController || self.isBeingPresented)
+        && self.navigationController.transitionCoordinator == nil) {
+        DKMotionPage(self, YES, DKMotionPageKindSearchVideoDetail);
+    }
 }
 - (void)viewWillDisappear:(BOOL)animated {
     %orig;
-    DKMotionPage(self, NO, DKMotionPageKindSearchVideoDetail);
+    if ((self.isMovingFromParentViewController || self.isBeingDismissed)
+        && self.navigationController.transitionCoordinator == nil) {
+        DKMotionPage(self, NO, DKMotionPageKindSearchVideoDetail);
+    }
 }
 - (void)viewDidDisappear:(BOOL)animated {
     %orig;

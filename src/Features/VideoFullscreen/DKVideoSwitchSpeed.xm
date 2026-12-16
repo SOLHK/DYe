@@ -1,0 +1,753 @@
+#import "DKVideoSwitchSpeed.h"
+#import "DKVideoSwitchSpeedMath.h"
+#import "DKVideoFeedTable.h"
+#import "DKKeys.h"
+#import "DKSettings.h"
+#import "DKUtils.h"
+#import "DouyinHeaders.h"
+#import <QuartzCore/QuartzCore.h>
+#import <objc/message.h>
+#import <objc/runtime.h>
+
+static char kDKVideoSwitchDriverKey;
+static char kDKVideoSwitchMediaLayerBoxKey;
+static char kDKVideoSwitchModalStateKey;
+
+@interface DKVideoSwitchWeakLayerBox : NSObject
+@property (nonatomic, weak) CALayer *layer;
+@property (nonatomic, assign) BOOL searched;
+@property (nonatomic, assign) NSUInteger subviewCountStamp;
+@end
+
+@implementation DKVideoSwitchWeakLayerBox
+@end
+
+static CALayer *DKVideoSwitchFindMediaLayerRecursive(UIView *node, Class mergeCls, Class storyCls, NSUInteger depth) {
+    if (!node || depth > 4) return nil;
+    if (mergeCls && [node.nextResponder isKindOfClass:mergeCls]) return node.layer;
+    if (storyCls && [node isKindOfClass:storyCls]) return node.layer;
+    for (UIView *sub in node.subviews) {
+        CALayer *found = DKVideoSwitchFindMediaLayerRecursive(sub, mergeCls, storyCls, depth + 1);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static CALayer *DKVideoSwitchMediaLayerForCell(UITableViewCell *cell) {
+    if (!cell) return nil;
+    NSUInteger subCount = cell.contentView.subviews.count;
+    DKVideoSwitchWeakLayerBox *box = objc_getAssociatedObject(cell, &kDKVideoSwitchMediaLayerBoxKey);
+    if (box) {
+        if (box.layer && box.layer.superlayer) return box.layer;
+        if (box.searched && box.subviewCountStamp == subCount && !box.layer) return nil;
+    }
+    static Class mergeCls = Nil;
+    static Class storyCls = Nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        mergeCls = NSClassFromString(@"AWEDPlayerViewController_Merge");
+        storyCls = NSClassFromString(@"AWEStoryContainerCollectionView");
+    });
+    CALayer *resolved = DKVideoSwitchFindMediaLayerRecursive(cell.contentView, mergeCls, storyCls, 0);
+    if (!box) {
+        box = [[DKVideoSwitchWeakLayerBox alloc] init];
+        objc_setAssociatedObject(cell, &kDKVideoSwitchMediaLayerBoxKey, box, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    box.layer = resolved;
+    box.searched = YES;
+    box.subviewCountStamp = subCount;
+    return resolved;
+}
+
+BOOL DKCustomVideoSwitchSpeedEnabled(void) {
+    return DKPrefBool(DKKeyCustomVideoSwitchSpeedEnabled);
+}
+
+static NSInteger DKCustomVideoSwitchCentiseconds(void) {
+    id raw = [NSUserDefaults.standardUserDefaults objectForKey:DKKeyCustomVideoSwitchSpeedCentiseconds];
+    long val = [raw respondsToSelector:@selector(integerValue)]
+        ? (long)[raw integerValue]
+        : DK_VIDEO_SWITCH_DEFAULT_CS;
+    return (NSInteger)DKVideoSwitchClampCentiseconds(val);
+}
+
+NSTimeInterval DKCustomVideoSwitchConfiguredDuration(void) {
+    return (NSTimeInterval)DKVideoSwitchSecondsFromCentiseconds((long)DKCustomVideoSwitchCentiseconds());
+}
+
+static BOOL DKVideoSwitchIsEligiblePagingTable(UITableView *table, id delegate) {
+    if (!table || !table.window || !table.scrollEnabled) return NO;
+    if (!CGAffineTransformIsIdentity(table.transform)) return NO;
+    if (CGRectGetHeight(table.bounds) < 240.0 || CGRectGetWidth(table.bounds) < 160.0) return NO;
+    id del = delegate ?: table.delegate;
+    if (!del) return NO;
+    static Class feedVCCls = Nil;
+    static Class detailVCCls = Nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        feedVCCls = NSClassFromString(@"AWEFeedTableViewController");
+        detailVCCls = NSClassFromString(@"AWEAwemeDetailTableViewController");
+    });
+    return (feedVCCls && [del isKindOfClass:feedVCCls])
+        || (detailVCCls && [del isKindOfClass:detailVCCls]);
+}
+
+#pragma mark - 120Hz Smooth Video Switch Transition Driver
+
+@interface DKVideoSwitchTableDriver : NSObject
+@property (nonatomic, weak) UITableView *tableView;
+@property (nonatomic, weak) id capturedDelegate;
+@property (nonatomic, assign) BOOL animating;
+@property (nonatomic, assign) BOOL programmaticCall;
+@property (nonatomic, assign) BOOL internalSettingOffset;
+@property (nonatomic, assign) CFTimeInterval lastInterceptStamp;
+- (void)startTransitionFromY:(CGFloat)startY
+                         toY:(CGFloat)destY
+               fixedXOffset:(CGFloat)offsetX
+             configuredDur:(double)configuredDur
+              effectiveDur:(double)effectiveDur
+              initialSlope:(double)initialSlope
+             isProgrammatic:(BOOL)isProgrammatic
+                   delegate:(id)delegate;
+- (void)cancelActiveTransitionRestoringScale:(BOOL)smoothScale;
+@end
+
+@implementation DKVideoSwitchTableDriver {
+    CADisplayLink *_displayLink;
+    CFTimeInterval _startTime;
+    CGFloat _startY;
+    CGFloat _destY;
+    CGFloat _offsetX;
+    double _configuredDur;
+    double _effectiveDur;
+    double _initialSlope;
+    NSHashTable<CALayer *> *_scaledLayers;
+}
+
+- (instancetype)initWithTableView:(UITableView *)table {
+    self = [super init];
+    if (self) {
+        _tableView = table;
+        _scaledLayers = [NSHashTable weakObjectsHashTable];
+    }
+    return self;
+}
+
+- (void)applyTransitionMediaScalesForTable:(UITableView *)table {
+    if (!table || !table.window) return;
+    CGFloat pageH = CGRectGetHeight(table.bounds);
+    if (pageH < 240.0) return;
+    CGFloat top = table.contentOffset.y + table.adjustedContentInset.top;
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    for (UITableViewCell *cell in table.visibleCells) {
+        if (fabs(CGRectGetHeight(cell.frame) - pageH) > 2.0) continue;
+        CALayer *mediaLayer = DKVideoSwitchMediaLayerForCell(cell);
+        if (!mediaLayer) continue;
+        CGFloat delta = CGRectGetMinY(cell.frame) - top;
+        CGFloat s = (CGFloat)DKVideoSwitchTransitionMediaScale((double)delta, (double)pageH, _configuredDur);
+        [mediaLayer removeAnimationForKey:@"dye.customSwitchScaleEase"];
+        if (fabs(s - 1.0) < 0.0002) {
+            mediaLayer.sublayerTransform = CATransform3DIdentity;
+        } else {
+            mediaLayer.sublayerTransform = CATransform3DMakeScale(s, s, 1.0);
+            [_scaledLayers addObject:mediaLayer];
+        }
+    }
+    [CATransaction commit];
+}
+
+- (void)restoreScaledMediaLayersSmoothly:(BOOL)smooth {
+    if (_scaledLayers.count == 0) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    for (CALayer *layer in _scaledLayers.allObjects) {
+        if (!layer) continue;
+        CGFloat priorS = layer.sublayerTransform.m11;
+        [layer removeAnimationForKey:@"dye.customSwitchScaleEase"];
+        layer.sublayerTransform = CATransform3DIdentity;
+        if (smooth && isfinite(priorS) && priorS > 0.6 && priorS < 0.9985) {
+            CABasicAnimation *ease = [CABasicAnimation animationWithKeyPath:@"sublayerTransform"];
+            ease.fromValue = [NSValue valueWithCATransform3D:CATransform3DMakeScale(priorS, priorS, 1.0)];
+            ease.toValue = [NSValue valueWithCATransform3D:CATransform3DIdentity];
+            ease.duration = 0.16;
+            ease.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22f :1.0f :0.36f :1.0f];
+            [layer addAnimation:ease forKey:@"dye.customSwitchScaleEase"];
+        }
+    }
+    [_scaledLayers removeAllObjects];
+    [CATransaction commit];
+}
+
+- (void)stopDisplayLink {
+    if (_displayLink) {
+        [_displayLink invalidate];
+        _displayLink = nil;
+    }
+}
+
+- (void)cancelActiveTransitionRestoringScale:(BOOL)smoothScale {
+    if (!_animating && !_displayLink) return;
+    _animating = NO;
+    [self stopDisplayLink];
+    [self restoreScaledMediaLayersSmoothly:smoothScale];
+}
+
+- (void)startTransitionFromY:(CGFloat)startY
+                         toY:(CGFloat)destY
+               fixedXOffset:(CGFloat)offsetX
+             configuredDur:(double)configuredDur
+              effectiveDur:(double)effectiveDur
+              initialSlope:(double)initialSlope
+             isProgrammatic:(BOOL)isProgrammatic
+                   delegate:(id)delegate {
+    [self stopDisplayLink];
+    UITableView *table = _tableView;
+    if (!table) return;
+
+    _capturedDelegate = delegate ?: table.delegate;
+    _startY = startY;
+    _destY = destY;
+    _offsetX = offsetX;
+    _configuredDur = configuredDur;
+    _effectiveDur = effectiveDur;
+    _initialSlope = initialSlope;
+    _programmaticCall = isProgrammatic;
+    _animating = YES;
+
+    // 0.00s instant zero-animation switch: snap directly on the immediate next runloop turn after end-dragging returns.
+    if (effectiveDur <= 0.0001) {
+        __weak typeof(self) weakSelf = self;
+        CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
+            [weakSelf finishAtDestinationImmediately];
+        });
+        CFRunLoopWakeUp(CFRunLoopGetMain());
+        return;
+    }
+
+    _startTime = 0.0;
+    _displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(onTick:)];
+    if (@available(iOS 15.0, *)) {
+        _displayLink.preferredFrameRateRange = CAFrameRateRangeMake(80.0f, 120.0f, 120.0f);
+    }
+    [_displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+}
+
+- (void)onTick:(CADisplayLink *)link {
+    UITableView *table = _tableView;
+    if (!_animating || !table || !table.window) {
+        [self cancelActiveTransitionRestoringScale:NO];
+        return;
+    }
+    // Instant finger touch-down interruption: allow catching/stopping/re-swiping mid-transition!
+    UIGestureRecognizerState panState = table.panGestureRecognizer.state;
+    if (table.isTracking || panState == UIGestureRecognizerStateBegan || panState == UIGestureRecognizerStateChanged) {
+        [self cancelActiveTransitionRestoringScale:YES];
+        return;
+    }
+
+    if (_startTime <= 0.0) {
+        _startTime = link.timestamp;
+    }
+    double elapsed = (double)(link.timestamp - _startTime);
+    double u = (_effectiveDur > 0.0001) ? (elapsed / _effectiveDur) : 1.0;
+    if (u >= 1.0) {
+        [self finishAtDestinationImmediately];
+        return;
+    }
+
+    double p = DKVideoSwitchInterpolateProgress(u, _initialSlope);
+    CGFloat nextY = (CGFloat)((double)_startY + ((double)_destY - (double)_startY) * p);
+
+    _internalSettingOffset = YES;
+    [table setContentOffset:CGPointMake(_offsetX, nextY) animated:NO];
+    _internalSettingOffset = NO;
+
+    [self applyTransitionMediaScalesForTable:table];
+}
+
+- (void)finishAtDestinationImmediately {
+    UITableView *table = _tableView;
+    BOOL wasAnimating = _animating;
+    BOOL wasProgrammatic = _programmaticCall;
+    id del = _capturedDelegate ?: table.delegate;
+
+    _animating = NO;
+    [self stopDisplayLink];
+
+    if (!wasAnimating || !table) {
+        [self restoreScaledMediaLayersSmoothly:NO];
+        return;
+    }
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _internalSettingOffset = YES;
+    [table setContentOffset:CGPointMake(_offsetX, _destY) animated:NO];
+    _internalSettingOffset = NO;
+    [CATransaction commit];
+
+    [self restoreScaledMediaLayersSmoothly:(_effectiveDur > 0.02)];
+
+    // Notify Douyin's feed/detail table controller that paging settlement finished so video playback & prefetch commit.
+    if (wasProgrammatic) {
+        if ([del respondsToSelector:@selector(scrollViewDidEndScrollingAnimation:)]) {
+            [del scrollViewDidEndScrollingAnimation:table];
+        } else if ([del respondsToSelector:@selector(scrollViewDidEndDecelerating:)]) {
+            [del scrollViewDidEndDecelerating:table];
+        }
+    } else {
+        if ([del respondsToSelector:@selector(scrollViewDidEndDecelerating:)]) {
+            [del scrollViewDidEndDecelerating:table];
+        }
+    }
+}
+
+- (void)dealloc {
+    [self stopDisplayLink];
+}
+
+@end
+
+static DKVideoSwitchTableDriver *DKVideoSwitchDriverForTable(UITableView *table, BOOL create) {
+    if (!table || ![table isKindOfClass:UITableView.class]) return nil;
+    DKVideoSwitchTableDriver *drv = objc_getAssociatedObject(table, &kDKVideoSwitchDriverKey);
+    if (!drv && create) {
+        drv = [[DKVideoSwitchTableDriver alloc] initWithTableView:table];
+        objc_setAssociatedObject(table, &kDKVideoSwitchDriverKey, drv, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return drv;
+}
+
+BOOL DKVideoSwitchSpeedIsAnimatingTable(UIScrollView *scrollView) {
+    if (![scrollView isKindOfClass:UITableView.class]) return NO;
+    DKVideoSwitchTableDriver *drv = DKVideoSwitchDriverForTable((UITableView *)scrollView, NO);
+    return drv != nil && drv.animating;
+}
+
+void DKVideoSwitchSpeedCancelForTable(UIScrollView *scrollView) {
+    if (![scrollView isKindOfClass:UITableView.class]) return;
+    DKVideoSwitchTableDriver *drv = DKVideoSwitchDriverForTable((UITableView *)scrollView, NO);
+    if (drv) {
+        [drv cancelActiveTransitionRestoringScale:YES];
+    }
+}
+
+BOOL DKVideoSwitchSpeedInterceptRelease(UITableView *table,
+                                        id delegate,
+                                        CGFloat offsetVelocityPtsPerSec,
+                                        CGPoint *targetContentOffset) {
+    if (!NSThread.isMainThread || !targetContentOffset || !DKCustomVideoSwitchSpeedEnabled()) return NO;
+    if (!DKVideoSwitchIsEligiblePagingTable(table, delegate)) return NO;
+
+    DKVideoSwitchTableDriver *drv = DKVideoSwitchDriverForTable(table, YES);
+    CFTimeInterval now = CACurrentMediaTime();
+    // Deduplicate when both table._scrollViewWillEndDragging and delegate.scrollViewWillEndDragging run in same release.
+    if (drv.animating && (now - drv.lastInterceptStamp) < 0.030) {
+        *targetContentOffset = CGPointMake(targetContentOffset->x, table.contentOffset.y);
+        return YES;
+    }
+
+    CGFloat startY = table.contentOffset.y;
+    CGFloat destY = targetContentOffset->y;
+    CGFloat deltaY = destY - startY;
+    if (!isfinite(startY) || !isfinite(destY) || fabs(deltaY) <= 0.5) {
+        return NO;
+    }
+
+    double cfgSec = (double)DKCustomVideoSwitchConfiguredDuration();
+    double pageH = (double)CGRectGetHeight(table.bounds);
+    double effSec = DKVideoSwitchEffectiveDuration(cfgSec, (double)deltaY, pageH);
+    double s0 = DKVideoSwitchInitialNormalizedSlope((double)offsetVelocityPtsPerSec, (double)deltaY, effSec, 1);
+
+    drv.lastInterceptStamp = now;
+    // Halt UIKit's fixed-duration deceleration cleanly at startY so our 120Hz driver owns the full trajectory.
+    *targetContentOffset = CGPointMake(targetContentOffset->x, startY);
+    [drv startTransitionFromY:startY
+                          toY:destY
+                fixedXOffset:targetContentOffset->x
+              configuredDur:cfgSec
+               effectiveDur:effSec
+               initialSlope:s0
+              isProgrammatic:NO
+                    delegate:(delegate ?: table.delegate)];
+    return YES;
+}
+
+#pragma mark - Settings Formatting & 0.01s Precision Editor UI
+
+static NSString *DKFormatVideoSwitchCentiseconds(NSInteger cs) {
+    long clamped = DKVideoSwitchClampCentiseconds((long)cs);
+    return [NSString stringWithFormat:@"%.2f 秒", (double)clamped * 0.01];
+}
+
+static NSString *DKDescribeVideoSwitchPaceNote(NSInteger cs) {
+    long clamped = DKVideoSwitchClampCentiseconds((long)cs);
+    if (clamped == 0) return @"瞬时切换";
+    if (clamped <= 25) return @"极速利落";
+    if (clamped <= 55) return @"流畅自然";
+    if (clamped <= 120) return @"舒缓过渡";
+    return @"超慢速流体过渡";
+}
+
+@interface DKVideoSwitchPrecisionEditorBox : NSObject
+@property (nonatomic, weak) UILabel *readoutLabel;
+@property (nonatomic, weak) UISlider *slider;
+@property (nonatomic, copy) void (^commitBlock)(NSInteger nextCS, BOOL reloadPage);
+- (void)onSliderChanged:(UISlider *)sender;
+- (void)onStepButtonTapped:(UIButton *)sender;
+@end
+
+@implementation DKVideoSwitchPrecisionEditorBox
+
+- (void)applyCentiseconds:(NSInteger)cs updateSlider:(BOOL)updateSlider reloadPage:(BOOL)reloadPage {
+    NSInteger clamped = (NSInteger)DKVideoSwitchClampCentiseconds((long)cs);
+    if (updateSlider && self.slider) {
+        self.slider.value = (float)clamped;
+    }
+    if (self.readoutLabel) {
+        NSString *valStr = DKFormatVideoSwitchCentiseconds(clamped);
+        NSString *noteStr = DKDescribeVideoSwitchPaceNote(clamped);
+        NSMutableAttributedString *attr = [[NSMutableAttributedString alloc] initWithString:valStr attributes:@{
+            NSFontAttributeName: [UIFont monospacedDigitSystemFontOfSize:16.0 weight:UIFontWeightSemibold],
+            NSForegroundColorAttributeName: UIColor.labelColor,
+        }];
+        [attr appendAttributedString:[[NSAttributedString alloc] initWithString:[@" · " stringByAppendingString:noteStr] attributes:@{
+            NSFontAttributeName: [UIFont systemFontOfSize:13.0],
+            NSForegroundColorAttributeName: UIColor.secondaryLabelColor,
+        }]];
+        self.readoutLabel.attributedText = attr;
+    }
+    if (self.commitBlock) {
+        self.commitBlock(clamped, reloadPage);
+    }
+}
+
+- (void)onSliderChanged:(UISlider *)sender {
+    NSInteger next = (NSInteger)lroundf(sender.value);
+    [self applyCentiseconds:next updateSlider:NO reloadPage:NO];
+}
+
+- (void)onStepButtonTapped:(UIButton *)sender {
+    NSInteger delta = sender.tag;
+    NSInteger cur = DKCustomVideoSwitchCentiseconds();
+    NSInteger next = (NSInteger)DKVideoSwitchClampCentiseconds((long)(cur + delta));
+    UISelectionFeedbackGenerator *fb = [[UISelectionFeedbackGenerator alloc] init];
+    [fb selectionChanged];
+    [self applyCentiseconds:next updateSlider:YES reloadPage:NO];
+}
+
+@end
+
+static void DKPresentManualSecondsInput(AWESettingItemModel *item, UIViewController *presenter) {
+    if (!presenter) return;
+    NSInteger cur = DKCustomVideoSwitchCentiseconds();
+    UIAlertController *inputAlert = [UIAlertController alertControllerWithTitle:@"输入切换动画耗时（秒）"
+                                                                        message:@"支持 0 ~ 3 秒，精确到 0.01 秒（例如 0、0.01、0.38、1.25、3.00）。"
+                                                                 preferredStyle:UIAlertControllerStyleAlert];
+    [inputAlert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.keyboardType = UIKeyboardTypeDecimalPad;
+        tf.placeholder = @"0.00 ~ 3.00";
+        tf.text = [NSString stringWithFormat:@"%.2f", (double)cur * 0.01];
+        tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+    [inputAlert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [inputAlert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *act) {
+        NSString *raw = [inputAlert.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        raw = [raw stringByReplacingOccurrencesOfString:@"，" withString:@"."];
+        raw = [raw stringByReplacingOccurrencesOfString:@"," withString:@"."];
+        if (!raw.length) return;
+        NSScanner *scanner = [NSScanner scannerWithString:raw];
+        double parsed = 0.0;
+        if ([scanner scanDouble:&parsed] && isfinite(parsed)) {
+            NSInteger nextCS = (NSInteger)DKVideoSwitchCentisecondsFromSeconds(parsed);
+            [NSUserDefaults.standardUserDefaults setInteger:nextCS forKey:DKKeyCustomVideoSwitchSpeedCentiseconds];
+            item.detail = DKFormatVideoSwitchCentiseconds(nextCS);
+            DKSettingsReloadCurrentPage();
+        }
+    }]];
+    DKSettingsApplyAppearance(inputAlert, presenter);
+    [presenter presentViewController:inputAlert animated:YES completion:nil];
+}
+
+static void DKPresentVideoSwitchPrecisionEditor(AWESettingItemModel *item, UIViewController *presenter) {
+    if (!presenter || !item.isEnable) return;
+    NSInteger initialCS = DKCustomVideoSwitchCentiseconds();
+
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"切换视频动画速度"
+                                                                   message:@"调节下滑到下一个视频或上滑回上一个视频的过渡耗时（0.00 ~ 3.00 秒，步进 0.01 秒）。"
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+
+    UIViewController *contentVC = [[UIViewController alloc] init];
+    contentVC.preferredContentSize = CGSizeMake(260.0, 106.0);
+
+    UILabel *readout = [[UILabel alloc] init];
+    readout.textAlignment = NSTextAlignmentCenter;
+    readout.translatesAutoresizingMaskIntoConstraints = NO;
+    [readout setContentHuggingPriority:UILayoutPriorityDefaultLow - 1 forAxis:UILayoutConstraintAxisHorizontal];
+    [contentVC.view addSubview:readout];
+
+    UISlider *slider = [[UISlider alloc] init];
+    slider.minimumValue = (float)DK_VIDEO_SWITCH_MIN_CS;
+    slider.maximumValue = (float)DK_VIDEO_SWITCH_MAX_CS;
+    slider.value = (float)initialCS;
+    slider.continuous = YES;
+    slider.translatesAutoresizingMaskIntoConstraints = NO;
+    [contentVC.view addSubview:slider];
+
+    UIStackView *stepRow = [[UIStackView alloc] init];
+    stepRow.axis = UILayoutConstraintAxisHorizontal;
+    stepRow.distribution = UIStackViewDistributionFillEqually;
+    stepRow.spacing = 6.0;
+    stepRow.translatesAutoresizingMaskIntoConstraints = NO;
+    [contentVC.view addSubview:stepRow];
+
+    DKVideoSwitchPrecisionEditorBox *editor = [[DKVideoSwitchPrecisionEditorBox alloc] init];
+    editor.readoutLabel = readout;
+    editor.slider = slider;
+    __weak AWESettingItemModel *weakItem = item;
+    editor.commitBlock = ^(NSInteger nextCS, BOOL reloadPage) {
+        [NSUserDefaults.standardUserDefaults setInteger:nextCS forKey:DKKeyCustomVideoSwitchSpeedCentiseconds];
+        weakItem.detail = DKFormatVideoSwitchCentiseconds(nextCS);
+        if (reloadPage) {
+            DKSettingsReloadCurrentPage();
+        }
+    };
+    objc_setAssociatedObject(alert, &kDKVideoSwitchModalStateKey, editor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    NSArray<NSArray *> *steps = @[
+        @[ @"-0.10", @(-10) ],
+        @[ @"-0.01", @(-1) ],
+        @[ @"+0.01", @(1) ],
+        @[ @"+0.10", @(10) ],
+    ];
+    for (NSArray *spec in steps) {
+        UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+        [btn setTitle:spec[0] forState:UIControlStateNormal];
+        btn.titleLabel.font = [UIFont monospacedDigitSystemFontOfSize:13.0 weight:UIFontWeightMedium];
+        btn.backgroundColor = [UIColor.secondarySystemFillColor colorWithAlphaComponent:0.85];
+        btn.layer.cornerRadius = 8.0;
+        btn.layer.cornerCurve = kCACornerCurveContinuous;
+        btn.tag = [spec[1] integerValue];
+        [btn addTarget:editor action:@selector(onStepButtonTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [stepRow addArrangedSubview:btn];
+    }
+
+    [slider addTarget:editor action:@selector(onSliderChanged:) forControlEvents:UIControlEventValueChanged];
+    [editor applyCentiseconds:initialCS updateSlider:YES reloadPage:NO];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [readout.topAnchor constraintEqualToAnchor:contentVC.view.topAnchor constant:4.0],
+        [readout.leadingAnchor constraintEqualToAnchor:contentVC.view.leadingAnchor constant:12.0],
+        [readout.trailingAnchor constraintEqualToAnchor:contentVC.view.trailingAnchor constant:-12.0],
+        [readout.heightAnchor constraintEqualToConstant:22.0],
+
+        [slider.topAnchor constraintEqualToAnchor:readout.bottomAnchor constant:6.0],
+        [slider.leadingAnchor constraintEqualToAnchor:contentVC.view.leadingAnchor constant:14.0],
+        [slider.trailingAnchor constraintEqualToAnchor:contentVC.view.trailingAnchor constant:-14.0],
+        [slider.heightAnchor constraintEqualToConstant:28.0],
+
+        [stepRow.topAnchor constraintEqualToAnchor:slider.bottomAnchor constant:8.0],
+        [stepRow.leadingAnchor constraintEqualToAnchor:contentVC.view.leadingAnchor constant:12.0],
+        [stepRow.trailingAnchor constraintEqualToAnchor:contentVC.view.trailingAnchor constant:-12.0],
+        [stepRow.heightAnchor constraintEqualToConstant:30.0],
+    ]];
+
+    [alert setValue:contentVC forKey:@"contentViewController"];
+
+    __weak UIViewController *weakPresenter = presenter;
+    [alert addAction:[UIAlertAction actionWithTitle:@"手动输入精确秒数" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *act) {
+        DKSettingsReloadCurrentPage();
+        UIViewController *strongPresenter = weakPresenter;
+        AWESettingItemModel *strongItem = weakItem;
+        if (strongPresenter && strongItem) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                DKPresentManualSecondsInput(strongItem, strongPresenter);
+            });
+        }
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"完成" style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *act) {
+        NSInteger finalCS = (NSInteger)lroundf(slider.value);
+        [editor applyCentiseconds:finalCS updateSlider:NO reloadPage:YES];
+    }]];
+
+    UIPopoverPresentationController *pop = alert.popoverPresentationController;
+    if (pop) {
+        pop.sourceView = presenter.view;
+        pop.sourceRect = CGRectMake(CGRectGetMidX(presenter.view.bounds), CGRectGetMidY(presenter.view.bounds), 1.0, 1.0);
+    }
+    DKSettingsApplyAppearance(alert, presenter);
+    [presenter presentViewController:alert animated:YES completion:nil];
+}
+
+#pragma mark - Programmatic Scroll & Delegate Lifecycle Hooks
+
+%group DKVideoSwitchTableHooks
+
+%hook UITableView
+
+- (void)setContentOffset:(CGPoint)contentOffset animated:(BOOL)animated {
+    if (animated && NSThread.isMainThread && DKCustomVideoSwitchSpeedEnabled()
+        && DKVideoSwitchIsEligiblePagingTable(self, self.delegate)) {
+        DKVideoSwitchTableDriver *drv = DKVideoSwitchDriverForTable(self, YES);
+        if (!drv.internalSettingOffset) {
+            CGFloat startY = self.contentOffset.y;
+            CGFloat deltaY = contentOffset.y - startY;
+            if (isfinite(startY) && isfinite(contentOffset.y) && fabs(deltaY) > 12.0) {
+                double cfgSec = (double)DKCustomVideoSwitchConfiguredDuration();
+                double pageH = (double)CGRectGetHeight(self.bounds);
+                double effSec = DKVideoSwitchEffectiveDuration(cfgSec, (double)deltaY, pageH);
+                double s0 = DKVideoSwitchInitialNormalizedSlope(0.0, (double)deltaY, effSec, 0);
+                [drv startTransitionFromY:startY
+                                      toY:contentOffset.y
+                            fixedXOffset:contentOffset.x
+                          configuredDur:cfgSec
+                           effectiveDur:effSec
+                           initialSlope:s0
+                          isProgrammatic:YES
+                                delegate:self.delegate];
+                return;
+            }
+        }
+    }
+    %orig(contentOffset, animated);
+}
+
+- (void)scrollToRowAtIndexPath:(NSIndexPath *)indexPath
+              atScrollPosition:(UITableViewScrollPosition)scrollPosition
+                      animated:(BOOL)animated {
+    if (animated && indexPath && NSThread.isMainThread && DKCustomVideoSwitchSpeedEnabled()
+        && DKVideoSwitchIsEligiblePagingTable(self, self.delegate)
+        && indexPath.section >= 0 && indexPath.section < [self numberOfSections]
+        && indexPath.row >= 0 && indexPath.row < [self numberOfRowsInSection:indexPath.section]) {
+        CGRect rowRect = [self rectForRowAtIndexPath:indexPath];
+        if (!CGRectIsEmpty(rowRect) && isfinite(CGRectGetMinY(rowRect))) {
+            CGFloat destY = CGRectGetMinY(rowRect) - self.adjustedContentInset.top;
+            CGFloat startY = self.contentOffset.y;
+            CGFloat deltaY = destY - startY;
+            if (fabs(deltaY) > 12.0) {
+                DKVideoSwitchTableDriver *drv = DKVideoSwitchDriverForTable(self, YES);
+                double cfgSec = (double)DKCustomVideoSwitchConfiguredDuration();
+                double pageH = (double)CGRectGetHeight(self.bounds);
+                double effSec = DKVideoSwitchEffectiveDuration(cfgSec, (double)deltaY, pageH);
+                double s0 = DKVideoSwitchInitialNormalizedSlope(0.0, (double)deltaY, effSec, 0);
+                [drv startTransitionFromY:startY
+                                      toY:destY
+                            fixedXOffset:self.contentOffset.x
+                          configuredDur:cfgSec
+                           effectiveDur:effSec
+                           initialSlope:s0
+                          isProgrammatic:YES
+                                delegate:self.delegate];
+                return;
+            }
+        }
+    }
+    %orig(indexPath, scrollPosition, animated);
+}
+
+%end
+
+%end
+
+%group DKVideoSwitchFeedControllerHooks
+
+%hook AWEFeedTableViewController
+
+- (void)scrollViewWillBeginDragging:(UIScrollView *)scrollView {
+    if (scrollView == self.tableView) {
+        DKVideoSwitchSpeedCancelForTable(scrollView);
+    }
+    %orig(scrollView);
+}
+
+- (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {
+    // Keep Douyin in coasting state while our custom 120Hz driver glides toward destY so playback does not commit early.
+    if (!decelerate && scrollView == self.tableView && DKVideoSwitchSpeedIsAnimatingTable(scrollView)) {
+        %orig(scrollView, YES);
+        return;
+    }
+    %orig(scrollView, decelerate);
+}
+
+%end
+
+%end
+
+%group DKVideoSwitchDetailControllerHooks
+
+%hook AWEAwemeDetailTableViewController
+
+- (void)scrollViewWillBeginDragging:(UIScrollView *)scrollView {
+    if (scrollView == self.tableView) {
+        DKVideoSwitchSpeedCancelForTable(scrollView);
+    }
+    %orig(scrollView);
+}
+
+- (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {
+    if (!decelerate && scrollView == self.tableView && DKVideoSwitchSpeedIsAnimatingTable(scrollView)) {
+        %orig(scrollView, YES);
+        return;
+    }
+    %orig(scrollView, decelerate);
+}
+
+%end
+
+%end
+
+%ctor {
+    [NSUserDefaults.standardUserDefaults registerDefaults:@{
+        DKKeyCustomVideoSwitchSpeedEnabled: @NO,
+        DKKeyCustomVideoSwitchSpeedCentiseconds: @(DK_VIDEO_SWITCH_DEFAULT_CS),
+    }];
+
+    DKSettingsRegister(DKKeyCustomVideoSwitchSpeedEnabled, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(
+            DKKeyCustomVideoSwitchSpeedEnabled,
+            @"自定义切换视频动画速度",
+            @"默认关闭。开启后可自定义下滑到下一个视频或上滑回上一个视频的过渡动画速度（最短 0.00 秒瞬时切换，最长 3.00 秒，支持 0.01 秒精细调节），调慢时自动叠加 120Hz 速度连续流体减速与景深过渡动画，不生硬卡顿。");
+        return DKSettingsOnChange(item, ^{
+            DKVideoFeedSmoothScrollRefreshTables();
+        });
+    });
+
+    DKSettingsRegister(DKKeyCustomVideoSwitchSpeedCentiseconds, ^AWESettingItemModel *{
+        NSString *detail = DKFormatVideoSwitchCentiseconds(DKCustomVideoSwitchCentiseconds());
+        AWESettingItemModel *item = DKMakeAction(
+            DKKeyCustomVideoSwitchSpeedCentiseconds,
+            @"切换视频动画速度",
+            detail,
+            ^(AWESettingItemModel *tappedItem, UIViewController *presenter) {
+                DKPresentVideoSwitchPrecisionEditor(tappedItem, presenter);
+            });
+        DKSettingsWithInfo(item, @"最短可设 0.00 秒，最长可设 3.00 秒，支持滑条拖动、±0.01 秒步进微调与直接输入数字。");
+        return DKSettingsWithValues(
+            item,
+            @[ [DKSettingsValue integerWithKey:DKKeyCustomVideoSwitchSpeedCentiseconds
+                                       minimum:DK_VIDEO_SWITCH_MIN_CS
+                                       maximum:DK_VIDEO_SWITCH_MAX_CS] ],
+            ^NSString *(NSArray *values, __unused BOOL brief) {
+                NSInteger cs = (values.firstObject == nil || values.firstObject == NSNull.null)
+                    ? (NSInteger)DK_VIDEO_SWITCH_DEFAULT_CS
+                    : [values.firstObject integerValue];
+                return DKFormatVideoSwitchCentiseconds(cs);
+            });
+    });
+
+    %init(DKVideoSwitchTableHooks);
+    Class feedCls = NSClassFromString(@"AWEFeedTableViewController");
+    if (feedCls
+        && class_getInstanceMethod(feedCls, @selector(scrollViewWillBeginDragging:))
+        && class_getInstanceMethod(feedCls, @selector(scrollViewDidEndDragging:willDecelerate:))) {
+        %init(DKVideoSwitchFeedControllerHooks);
+    }
+    Class detailCls = NSClassFromString(@"AWEAwemeDetailTableViewController");
+    if (detailCls
+        && class_getInstanceMethod(detailCls, @selector(scrollViewWillBeginDragging:))
+        && class_getInstanceMethod(detailCls, @selector(scrollViewDidEndDragging:willDecelerate:))) {
+        %init(DKVideoSwitchDetailControllerHooks);
+    }
+}

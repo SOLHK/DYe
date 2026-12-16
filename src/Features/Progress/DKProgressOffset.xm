@@ -544,7 +544,67 @@ static void DKProgressOffsetScheduleColdStartVerify(void) {
     });
 }
 
-// 测量栈内真实可见行（非隐藏、非0尺寸）在 root 下的未平移视觉底边（排除空占位高度，兼容 85% 缩放与多行 Emoji 文案）
+// 递归测量节点内真实可见光学内容（UILabel/YYLabel/UITextView 字形绘制框、有图 UIImageView、带实底/毛玻璃圆角胶囊）
+// 在 root 下的未平移底边，彻底剔除 AWEPlayInteractionDescriptionElement / TimestampElement 底部的 12pt 透明空内边距，
+// 杜绝将透明容器空框计入防重叠护栏导致文案与进度条之间间距被多顶高 12~16pt。
+static CGFloat DKProgressOffsetMeasureNodeOpticalBottomInRoot(UIView *node, UIView *root,
+                                                              CGFloat accumDockTy, NSUInteger depth) {
+    if (!node || !root || depth > 6 || node.hidden || node.alpha <= 0.01
+        || DKAdjustIsSmartCollapsed(node) || DKAdjustFadeFactor(node) <= 0.01
+        || CGRectIsEmpty(node.bounds)) {
+        return NAN;
+    }
+    CGFloat totalTy = accumDockTy + DKAdjustDockTranslation(node);
+
+    CGRect textRect = DKFeedDockTextDrawingRect(node);
+    if (!CGRectIsNull(textRect) && !CGRectIsEmpty(textRect)) {
+        CGRect inRoot = [node convertRect:textRect toView:root];
+        return CGRectGetMaxY(inRoot) - totalTy;
+    }
+
+    if ([node isKindOfClass:UIImageView.class]) {
+        UIImageView *iv = (UIImageView *)node;
+        if (!iv.image) return NAN;
+        CGRect inRoot = [node convertRect:node.bounds toView:root];
+        return CGRectGetMaxY(inRoot) - totalTy;
+    }
+
+    BOOL hasVisibleChrome = [node isKindOfClass:UIVisualEffectView.class];
+    if (!hasVisibleChrome && node.layer.cornerRadius >= 3.5) {
+        if (node.backgroundColor && CGColorGetAlpha(node.backgroundColor.CGColor) > 0.04) {
+            hasVisibleChrome = YES;
+        } else if (node.layer.backgroundColor && CGColorGetAlpha(node.layer.backgroundColor) > 0.04) {
+            hasVisibleChrome = YES;
+        } else if (node.layer.borderWidth > 0.2 && node.layer.borderColor
+                   && CGColorGetAlpha(node.layer.borderColor) > 0.05) {
+            hasVisibleChrome = YES;
+        }
+    }
+
+    CGFloat maxBottom = NAN;
+    if (hasVisibleChrome) {
+        CGRect chromeInRoot = [node convertRect:node.bounds toView:root];
+        maxBottom = CGRectGetMaxY(chromeInRoot) - totalTy;
+    }
+
+    NSArray<UIView *> *children = [node isKindOfClass:UIStackView.class]
+        ? ((UIStackView *)node).arrangedSubviews : node.subviews;
+    for (UIView *child in children) {
+        CGFloat childB = DKProgressOffsetMeasureNodeOpticalBottomInRoot(child, root, totalTy, depth + 1);
+        if (isfinite(childB) && (!isfinite(maxBottom) || childB > maxBottom)) {
+            maxBottom = childB;
+        }
+    }
+
+    // 叶子自绘控件（无子视图且非纯透明 UIView 容器，如自定义进度圆环/音乐碟片视图）兜底取自身边界
+    if (!isfinite(maxBottom) && children.count == 0 && ![node isMemberOfClass:UIView.class]) {
+        CGRect leafInRoot = [node convertRect:node.bounds toView:root];
+        maxBottom = CGRectGetMaxY(leafInRoot) - totalTy;
+    }
+    return maxBottom;
+}
+
+// 测量栈内真实可见行（非隐藏、非0尺寸）在 root 下的未平移视觉底边（排除透明空内边距，兼容 85% 缩放与多行 Emoji 文案）
 static CGFloat DKProgressOffsetMeasureUntranslatedVisibleStackBottom(UIView *root, UIView *stack) {
     if (!root || !stack || stack.superview != root || stack.hidden || stack.alpha <= 0.01) return NAN;
     CGFloat stackTy = DKAdjustDockTranslation(stack);
@@ -552,26 +612,7 @@ static CGFloat DKProgressOffsetMeasureUntranslatedVisibleStackBottom(UIView *roo
         ? ((UIStackView *)stack).arrangedSubviews : stack.subviews;
     CGFloat maxBottom = NAN;
     for (UIView *row in rows) {
-        if (!row || row.hidden || row.alpha <= 0.01 || DKAdjustIsSmartCollapsed(row)
-            || DKAdjustFadeFactor(row) <= 0.01 || CGRectIsEmpty(row.bounds)) {
-            continue;
-        }
-        CGFloat rowTy = DKAdjustDockTranslation(row);
-        // 若行内包含子控件（如 AWEPlayInteractionSingleSongMusicStyleView 44x44 或 UILabel/YYLabel），取真实可见内容底边
-        CGRect rowInRoot = [row convertRect:row.bounds toView:root];
-        CGFloat candidateBottom = CGRectGetMaxY(rowInRoot) - stackTy - rowTy;
-        if (row.subviews.count > 0) {
-            CGFloat subMax = NAN;
-            for (UIView *sub in row.subviews) {
-                if (sub.hidden || sub.alpha <= 0.01 || CGRectIsEmpty(sub.bounds)) continue;
-                CGRect subInRoot = [sub convertRect:sub.bounds toView:root];
-                CGFloat b = CGRectGetMaxY(subInRoot) - stackTy - rowTy - DKAdjustDockTranslation(sub);
-                if (!isfinite(subMax) || b > subMax) subMax = b;
-            }
-            if (isfinite(subMax) && subMax <= candidateBottom + 4.0) {
-                candidateBottom = MIN(candidateBottom, subMax);
-            }
-        }
+        CGFloat candidateBottom = DKProgressOffsetMeasureNodeOpticalBottomInRoot(row, root, stackTy, 0);
         if (isfinite(candidateBottom) && (!isfinite(maxBottom) || candidateBottom > maxBottom)) {
             maxBottom = candidateBottom;
         }

@@ -4,9 +4,9 @@
 
 #include <math.h>
 
-// Keep symmetric breathing room above and below the track while staying
-// outside the Dock's tightened 6pt top touch margin and preventing high float.
-static const double DKProgressDockGap = 8.0;
+// Keep compact symmetric breathing room above and below the track while staying
+// outside the Dock's top touch margin and eliminating excessive caption-to-dock gaps.
+static const double DKProgressDockGap = 5.0;
 
 // A vertical fade on the playback HUD must not drop its caption toward
 // the speed hint. Horizontal transitions and upward shifts keep their path.

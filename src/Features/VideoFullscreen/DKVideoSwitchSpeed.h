@@ -1,0 +1,22 @@
+#pragma once
+#import <UIKit/UIKit.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+BOOL DKCustomVideoSwitchSpeedEnabled(void);
+NSTimeInterval DKCustomVideoSwitchConfiguredDuration(void);
+BOOL DKVideoSwitchSpeedIsAnimatingTable(UIScrollView *scrollView);
+void DKVideoSwitchSpeedCancelForTable(UIScrollView *scrollView);
+
+// Intercepts end-of-drag paging target after native page-snap & flick recovery resolve *targetContentOffset.
+// Returns YES if custom video switch speed took ownership of transitioning table to targetContentOffset->y.
+BOOL DKVideoSwitchSpeedInterceptRelease(UITableView *table,
+                                        id delegate,
+                                        CGFloat offsetVelocityPtsPerSec,
+                                        CGPoint *targetContentOffset);
+
+#ifdef __cplusplus
+}
+#endif

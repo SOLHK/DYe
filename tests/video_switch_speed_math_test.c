@@ -1,0 +1,93 @@
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "../src/Features/VideoFullscreen/DKVideoSwitchSpeedMath.h"
+
+static int gFailures = 0;
+static int gChecks = 0;
+
+static void check_true(int cond, const char *msg) {
+    gChecks++;
+    if (!cond) {
+        fprintf(stderr, "FAIL: %s\n", msg);
+        gFailures++;
+    }
+}
+
+static void check_near(double actual, double expected, double eps, const char *msg) {
+    gChecks++;
+    if (fabs(actual - expected) > eps) {
+        fprintf(stderr, "FAIL: %s (got %.6f, expected %.6f, eps %.6f)\n", msg, actual, expected, eps);
+        gFailures++;
+    }
+}
+
+static void test_centisecond_range_and_001_resolution(void) {
+    check_true(DKVideoSwitchClampCentiseconds(-15) == 0, "clamps below 0 to 0.00s");
+    check_true(DKVideoSwitchClampCentiseconds(420) == 300, "clamps above 300 to 3.00s");
+    check_near(DKVideoSwitchSecondsFromCentiseconds(0), 0.00, 1e-9, "0cs == 0.00s");
+    check_near(DKVideoSwitchSecondsFromCentiseconds(1), 0.01, 1e-9, "1cs == 0.01s");
+    check_near(DKVideoSwitchSecondsFromCentiseconds(137), 1.37, 1e-9, "137cs == 1.37s");
+    check_near(DKVideoSwitchSecondsFromCentiseconds(300), 3.00, 1e-9, "300cs == 3.00s");
+
+    for (long cs = 0; cs <= 300; cs++) {
+        double sec = DKVideoSwitchSecondsFromCentiseconds(cs);
+        long roundtrip = DKVideoSwitchCentisecondsFromSeconds(sec);
+        check_true(roundtrip == cs, "exact 0.01s lossless roundtrip across all 301 steps 0.00..3.00");
+    }
+
+    // Zero duration must produce exact 0.0 effective duration (instant switch).
+    check_near(DKVideoSwitchEffectiveDuration(0.0, 956.0, 956.0), 0.0, 1e-9, "0.00s yields instant 0s effective duration");
+    // Full-page distance preserves exact configured duration up to 3.00s.
+    check_near(DKVideoSwitchEffectiveDuration(3.0, 956.0, 956.0), 3.0, 1e-9, "3.00s full-page preserves 3.00s");
+    check_near(DKVideoSwitchEffectiveDuration(0.01, 956.0, 956.0), 0.01, 1e-9, "0.01s full-page preserves 0.01s");
+}
+
+static void test_c2_quintic_monotonicity_and_smooth_slow_transitions(void) {
+    const double durations[] = { 0.01, 0.18, 0.45, 1.20, 2.50, 3.00 };
+    const double releaseVels[] = { 0.0, 350.0, 1200.0, 2800.0 };
+
+    for (size_t d = 0; d < sizeof(durations) / sizeof(durations[0]); d++) {
+        double dur = durations[d];
+        for (size_t v = 0; v < sizeof(releaseVels) / sizeof(releaseVels[0]); v++) {
+            double s0 = DKVideoSwitchInitialNormalizedSlope(releaseVels[v], 820.0, dur, 1);
+            check_near(DKVideoSwitchInterpolateProgress(0.0, s0), 0.0, 1e-9, "starts at exact 0.0");
+            check_near(DKVideoSwitchInterpolateProgress(1.0, s0), 1.0, 1e-9, "lands at exact 1.0");
+
+            double prev = 0.0;
+            for (int step = 1; step <= 200; step++) {
+                double u = (double)step / 200.0;
+                double p = DKVideoSwitchInterpolateProgress(u, s0);
+                check_true(p >= prev - 1e-12 && p <= 1.0, "strictly monotonic C2 curve without overshoot");
+                prev = p;
+            }
+
+            // Verify smooth C2 landing (tiny tail step near u=1, zero abrupt stop).
+            double p99 = DKVideoSwitchInterpolateProgress(0.99, s0);
+            check_true(p99 > 0.996 && p99 < 1.0, "gentle C2 deceleration into final rest");
+        }
+    }
+
+    // On slow 2.50s transition, mid-time u=0.50 must still have substantial smooth travel remaining (not stalled).
+    double slowS0 = DKVideoSwitchInitialNormalizedSlope(1400.0, 860.0, 2.50, 1);
+    double midP = DKVideoSwitchInterpolateProgress(0.50, slowS0);
+    check_true(midP > 0.52 && midP < 0.78, "slow 2.50s transition glides smoothly across mid-flight without stalling");
+
+    // Companion media depth scale vanishes cleanly at rest endpoints and arches gently mid-transition.
+    check_near(DKVideoSwitchTransitionMediaScale(0.0, 956.0, 1.50), 1.0, 1e-9, "media scale 1.0 at viewport top");
+    check_near(DKVideoSwitchTransitionMediaScale(956.0, 956.0, 1.50), 1.0, 1e-9, "media scale 1.0 at full page offset");
+    double midScale = DKVideoSwitchTransitionMediaScale(478.0, 956.0, 1.50);
+    check_true(midScale > 0.955 && midScale < 0.990, "mid-transition depth scale provides subtle fluid transition");
+}
+
+int main(void) {
+    test_centisecond_range_and_001_resolution();
+    test_c2_quintic_monotonicity_and_smooth_slow_transitions();
+    if (gFailures > 0) {
+        fprintf(stderr, "video_switch_speed_math_test FAILED (%d/%d failed)\n", gFailures, gChecks);
+        return 1;
+    }
+    printf("video_switch_speed_math_test PASSED (%d checks)\n", gChecks);
+    return 0;
+}

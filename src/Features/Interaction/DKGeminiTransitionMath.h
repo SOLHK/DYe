@@ -120,3 +120,68 @@ static inline double DKGeminiPanReleaseInitialVelocity(double progress, double v
     double vNorm = alignedSpeed / remainingPts;
     return vNorm > 18.0 ? 18.0 : vNorm;
 }
+
+// 1:1 zero-threshold-jump finger-locked chat coverage u in [0, 1] from any grab pose uAtGrab.
+// Dragging right (dxSinceGrab > 0) slides chat rightward (reducing u toward 0.0 = Message List);
+// dragging left (dxSinceGrab < 0) pulls chat leftward (increasing u toward 1.0 = Chat Detail).
+static inline double DKGeminiDragCoverage(double uAtGrab, double dxSinceGrab, double width) {
+    double base = DKGeminiClamp01(uAtGrab);
+    if (!isfinite(dxSinceGrab) || !isfinite(width) || width <= 1.0) return base;
+    return DKGeminiClamp01(base - dxSinceGrab / width);
+}
+
+// Converts horizontal finger velocity vx (pt/s, +rightward / -leftward) into coverage velocity du/dt (1/s),
+// preserving exact pixel velocity d(chatTx)/dt = -width * (du/dt) = vx across finger release at any speed.
+static inline double DKGeminiVelocityUFromPanVelocityX(double vx, double width) {
+    if (!isfinite(vx) || !isfinite(width) || width <= 1.0) return 0.0;
+    double vu = -vx / width;
+    if (vu > 18.0) return 18.0;
+    if (vu < -18.0) return -18.0;
+    return vu;
+}
+
+// Unified release endpoint arbitration from any mid-flight or dragged pose u in [0, 1]:
+// returns 1 to settle into Chat Detail (targetU = 1.0), or 0 to settle back to Message List (targetU = 0.0).
+static inline int DKGeminiShouldFinishToChat(double coverageU, double vx, double width) {
+    double popProgress = 1.0 - DKGeminiClamp01(coverageU);
+    return DKGeminiPanShouldCompletePop(popProgress, vx, width) ? 0 : 1;
+}
+
+// Exact closed-form analytical step of the critically-damped oscillator x'' + 2*omega*x' + omega^2*x = 0
+// (where x = u - targetU). Unconditionally stable across 60/80/120/240Hz variable dt, zero overshoot,
+// and exact C1 continuity when released, caught, reversed, sped up, or slowed down mid-flight.
+// Returns 1 when settled at targetU (snapping *ioU = targetU and *ioVelU = 0.0), 0 while still moving.
+static inline int DKGeminiStepCriticallyDampedSpring(double *ioU,
+                                                     double *ioVelU,
+                                                     double targetU,
+                                                     double omega,
+                                                     double dt) {
+    if (!ioU || !ioVelU) return 1;
+    double goal = DKGeminiClamp01(targetU);
+    double u0 = DKGeminiClamp01(*ioU);
+    double v0 = isfinite(*ioVelU) ? *ioVelU : 0.0;
+    double w = (isfinite(omega) && omega > 1.0) ? omega : DK_GEMINI_SPRING_OMEGA;
+    if (!isfinite(dt) || dt <= 0.0) {
+        *ioU = u0;
+        return (fabs(u0 - goal) <= 0.00045 && fabs(v0) <= 0.020) ? 1 : 0;
+    }
+    double stepDt = dt > 0.050 ? 0.050 : (dt < 0.0004 ? 0.0004 : dt);
+    double x0 = u0 - goal;
+    double c2 = v0 + w * x0;
+    double expTerm = exp(-w * stepDt);
+    double xNext = (x0 + c2 * stepDt) * expTerm;
+    double vNext = (v0 - w * c2 * stepDt) * expTerm;
+    double uRaw = goal + xNext;
+    double uNext = DKGeminiClamp01(uRaw);
+    if ((uRaw <= 0.0 && vNext < 0.0) || (uRaw >= 1.0 && vNext > 0.0)) {
+        vNext = 0.0;
+    }
+    if (fabs(uNext - goal) <= 0.00045 && fabs(vNext) <= 0.020) {
+        *ioU = goal;
+        *ioVelU = 0.0;
+        return 1;
+    }
+    *ioU = uNext;
+    *ioVelU = vNext;
+    return 0;
+}

@@ -6,37 +6,22 @@
 #import "DKUtils.h"
 #import "DouyinHeaders.h"
 #import <QuartzCore/QuartzCore.h>
+#import <UIKit/UIGestureRecognizerSubclass.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 
 static NSInteger gGeminiTransitionActiveCount = 0;
+static NSInteger gGeminiBottomBarSuppressedCount = 0;
 static char kDKGeminiInteractiveControllerKey;
-static char kDKGeminiFallbackDelegateInstalledKey;
+static char kDKGeminiNavProxyKey;
 
 @class DKGeminiInteractivePopController;
+@class DKGeminiDirectTransitionDriver;
 
-static void DKGeminiRunHighFPSViewBlock(dispatch_block_t animations) {
-    if (!animations) return;
-    if (@available(iOS 15.0, *)) {
-        static SEL modifySel = NULL;
-        static BOOL canModify = NO;
-        static dispatch_once_t onceToken;
-        dispatch_once(&onceToken, ^{
-            modifySel = NSSelectorFromString(@"_modifyAnimationsWithPreferredFrameRateRange:updateReason:animations:");
-            Method m = class_getClassMethod(UIView.class, modifySel);
-            if (m && method_getNumberOfArguments(m) == 5) {
-                canModify = YES;
-            }
-        });
-        if (canModify) {
-            CAFrameRateRange range = CAFrameRateRangeMake(80.0f, 120.0f, 120.0f);
-            ((void (*)(id, SEL, CAFrameRateRange, unsigned int, dispatch_block_t))objc_msgSend)(
-                UIView.class, modifySel, range, 1048613u, animations);
-            return;
-        }
-    }
-    animations();
-}
+static __weak DKGeminiInteractivePopController *gActiveGeminiInteractor = nil;
+static __weak DKGeminiDirectTransitionDriver *gActiveGeminiDriver = nil;
+
+#pragma mark - Scope & Controller Classification
 
 static BOOL DKIsMessageListRootController(UIViewController *vc) {
     if (!vc) return NO;
@@ -46,6 +31,12 @@ static BOOL DKIsMessageListRootController(UIViewController *vc) {
         rootCls = NSClassFromString(@"AWEIMMessageTabRootViewController");
     });
     return rootCls && [vc isKindOfClass:rootCls];
+}
+
+static BOOL DKIsMessageTabNavigationController(UINavigationController *nav) {
+    if (!nav) return NO;
+    UIViewController *rootVC = nav.viewControllers.firstObject;
+    return DKIsMessageListRootController(rootVC);
 }
 
 static BOOL DKIsMessageChatDetailController(UIViewController *vc) {
@@ -92,11 +83,13 @@ static BOOL DKShouldUseGeminiMessageTransition(UINavigationController *nav,
     if (operation != UINavigationControllerOperationPush && operation != UINavigationControllerOperationPop) {
         return NO;
     }
+    if (!DKIsMessageTabNavigationController(nav)) {
+        return NO;
+    }
     if (DKControllerExcludedFromGeminiTransition(fromVC) || DKControllerExcludedFromGeminiTransition(toVC)) {
         return NO;
     }
-    UIViewController *rootVC = nav.viewControllers.firstObject;
-    BOOL onMessageTabStack = DKIsMessageListRootController(rootVC)
+    BOOL onMessageTabStack = DKIsMessageListRootController(nav.viewControllers.firstObject)
         || DKIsMessageListRootController(fromVC)
         || DKIsMessageListRootController(toVC);
     BOOL involvesChatDetail = DKIsMessageChatDetailController(fromVC)
@@ -113,7 +106,8 @@ BOOL DKGeminiMessageTransitionHandlesController(UIViewController *controller) {
     if (gGeminiTransitionActiveCount > 0) return YES;
     if (DKIsMessageListRootController(controller) || DKIsMessageChatDetailController(controller)) {
         UINavigationController *nav = controller.navigationController;
-        if (nav && (nav.viewControllers.count > 1 || nav.transitionCoordinator != nil)) {
+        if (nav && DKIsMessageTabNavigationController(nav)
+            && (nav.viewControllers.count > 1 || nav.transitionCoordinator != nil)) {
             return YES;
         }
     }
@@ -127,12 +121,40 @@ static CGAffineTransform DKGeminiListRecessedTransform(double coverageU, CGFloat
                                    CGAffineTransformMakeTranslation(tx, 0.0));
 }
 
+#pragma mark - Bottom Dock Discovery & Double-Bar Suppression
+
 static UIView *DKFindFloatingTabBarGroupView(UIView *tabBarSuperview) {
     if (!tabBarSuperview) return nil;
     for (UIView *sub in tabBarSuperview.subviews) {
         NSString *cls = NSStringFromClass(sub.class);
         if ([cls containsString:@"TabContainerView"] || [cls containsString:@"BottomTabBarGroupView"]) {
             return sub;
+        }
+    }
+    return nil;
+}
+
+static UIView *DKFindDouyinNormalModeTabBar(UITabBarController *tbc) {
+    if (!tbc) return nil;
+    SEL aweBarSel = NSSelectorFromString(@"awe_tabBar");
+    if ([tbc respondsToSelector:aweBarSel]) {
+        id candidate = ((id (*)(id, SEL))objc_msgSend)(tbc, aweBarSel);
+        if ([candidate isKindOfClass:UIView.class]) {
+            return (UIView *)candidate;
+        }
+    }
+    if (!tbc.isViewLoaded) return nil;
+    Class normalBarCls = NSClassFromString(@"AWENormalModeTabBar");
+    for (UIView *sub in tbc.view.subviews) {
+        if ((normalBarCls && [sub isKindOfClass:normalBarCls])
+            || [NSStringFromClass(sub.class) containsString:@"AWENormalModeTabBar"]) {
+            return sub;
+        }
+        for (UIView *grand in sub.subviews) {
+            if ((normalBarCls && [grand isKindOfClass:normalBarCls])
+                || [NSStringFromClass(grand.class) containsString:@"AWENormalModeTabBar"]) {
+                return grand;
+            }
         }
     }
     return nil;
@@ -164,16 +186,115 @@ static BOOL DKListViewAlreadyContainsDockReplica(UIView *listView) {
     return NO;
 }
 
+static UIView *DKBuildDockReplicaForListView(UITabBar *realTabBar,
+                                             UIView *aweTabBar,
+                                             UIView *listView) {
+    if (!listView) return nil;
+    UIView *snap = nil;
+    SEL aweSnapSel = NSSelectorFromString(@"awe_snapshotImageViewAfterScreenUpdates:");
+    if (aweTabBar && [aweTabBar respondsToSelector:aweSnapSel]) {
+        snap = ((id (*)(id, SEL, BOOL))objc_msgSend)(aweTabBar, aweSnapSel, NO);
+    }
+    if (!snap && realTabBar && [realTabBar respondsToSelector:aweSnapSel]) {
+        snap = ((id (*)(id, SEL, BOOL))objc_msgSend)(realTabBar, aweSnapSel, NO);
+    }
+    if (!snap && aweTabBar) {
+        BOOL wasLayerHidden = aweTabBar.layer.isHidden;
+        BOOL wasViewHidden = aweTabBar.isHidden;
+        if (wasLayerHidden) aweTabBar.layer.hidden = NO;
+        if (wasViewHidden) aweTabBar.hidden = NO;
+        snap = [aweTabBar snapshotViewAfterScreenUpdates:NO];
+        if (wasViewHidden) aweTabBar.hidden = YES;
+        if (wasLayerHidden) aweTabBar.layer.hidden = YES;
+    }
+    if (!snap && realTabBar) {
+        BOOL wasLayerHidden = realTabBar.layer.isHidden;
+        if (wasLayerHidden) realTabBar.layer.hidden = NO;
+        snap = [realTabBar snapshotViewAfterScreenUpdates:NO];
+        if (wasLayerHidden) realTabBar.layer.hidden = YES;
+    }
+    if (!snap) return nil;
+
+    UIView *metricBar = (aweTabBar && CGRectGetHeight(aweTabBar.bounds) >= 40.0) ? aweTabBar : realTabBar;
+    CGFloat barH = metricBar ? CGRectGetHeight(metricBar.bounds) : 83.0;
+    if (barH < 40.0) barH = 83.0;
+    CGFloat listW = CGRectGetWidth(listView.bounds);
+    CGFloat listH = CGRectGetHeight(listView.bounds);
+    CGRect barFrameInList = CGRectMake(0.0, listH - barH, listW, barH);
+    if (metricBar && metricBar.superview && listView.window && metricBar.window == listView.window) {
+        CGRect converted = [listView convertRect:metricBar.bounds fromView:metricBar];
+        if (isfinite(converted.origin.y) && converted.size.width > 100.0
+            && converted.origin.y >= listH - barH - 40.0
+            && converted.origin.y <= listH) {
+            barFrameInList = CGRectMake(0.0, converted.origin.y, listW, barH);
+        }
+    }
+    snap.frame = barFrameInList;
+    snap.userInteractionEnabled = NO;
+    snap.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleTopMargin;
+    return snap;
+}
+
+static void DKSuppressLiveTabBarsNow(UITabBar *realTabBar, UIView *aweTabBar, UIView *tabGroupView) {
+    if (realTabBar) {
+        [realTabBar.layer removeAnimationForKey:@"opacity"];
+        [realTabBar.layer removeAnimationForKey:@"position"];
+        realTabBar.layer.hidden = YES;
+    }
+    if (aweTabBar) {
+        [aweTabBar.layer removeAnimationForKey:@"opacity"];
+        [aweTabBar.layer removeAnimationForKey:@"position"];
+        aweTabBar.layer.hidden = YES;
+    }
+    if (tabGroupView) {
+        [tabGroupView.layer removeAnimationForKey:@"opacity"];
+        [tabGroupView.layer removeAnimationForKey:@"position"];
+        tabGroupView.layer.hidden = YES;
+    }
+}
+
+#pragma mark - Instant Mid-Flight Catch Pan Gesture Recognizer
+
+@interface DKGeminiDirectTransitionDriver : NSObject <UIViewControllerAnimatedTransitioning, UIViewControllerInteractiveTransitioning, UIGestureRecognizerDelegate>
+@property (nonatomic, assign) UINavigationControllerOperation operation;
+@property (nonatomic, weak) UINavigationController *navigationController;
+@property (nonatomic, weak, nullable) DKGeminiInteractivePopController *interactor;
+@property (nonatomic, assign, readonly) BOOL isSettling;
+@property (nonatomic, assign, readonly) BOOL isFinished;
+- (void)updateInitialPopDragWithDeltaX:(CGFloat)dxSinceStart;
+- (void)endInitialPopDragWithVelocityX:(CGFloat)velX cancelled:(BOOL)cancelled;
+- (BOOL)canCatchTouchInFlight:(UITouch *)touch;
+@end
+
+@interface DKGeminiCatchPanGestureRecognizer : UIPanGestureRecognizer
+@property (nonatomic, weak) DKGeminiDirectTransitionDriver *driver;
+@end
+
+@implementation DKGeminiCatchPanGestureRecognizer
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesBegan:touches withEvent:event];
+    DKGeminiDirectTransitionDriver *drv = self.driver;
+    if (drv && drv.isSettling && !drv.isFinished && self.state == UIGestureRecognizerStatePossible) {
+        UITouch *touch = touches.anyObject;
+        if ([drv canCatchTouchInFlight:touch]) {
+            // Zero-movement instant catch: touching the screen mid-transition stops the card dead under the finger!
+            self.state = UIGestureRecognizerStateBegan;
+        }
+    }
+}
+
+@end
+
 #pragma mark - Interactive Full-Width Horizontal Pop Controller
 
-@interface DKGeminiInteractivePopController : UIPercentDrivenInteractiveTransition <UIGestureRecognizerDelegate>
+@interface DKGeminiInteractivePopController : NSObject <UIGestureRecognizerDelegate>
 @property (nonatomic, weak) UIViewController *attachedViewController;
 @property (nonatomic, strong) UIPanGestureRecognizer *panGesture;
 @property (nonatomic, assign) BOOL interactionInProgress;
 @property (nonatomic, assign) CGPoint touchStartInWindow;
+@property (nonatomic, assign) CGFloat panAnchorX;
 @end
-
-static __weak DKGeminiInteractivePopController *gActiveGeminiInteractor = nil;
 
 @implementation DKGeminiInteractivePopController
 
@@ -184,6 +305,7 @@ static __weak DKGeminiInteractivePopController *gActiveGeminiInteractor = nil;
         _panGesture = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
         _panGesture.delegate = self;
         _panGesture.maximumNumberOfTouches = 1;
+        _panGesture.delaysTouchesBegan = NO;
         if (@available(iOS 13.4, *)) {
             _panGesture.allowedScrollTypesMask = UIScrollTypeMaskAll;
         }
@@ -194,19 +316,19 @@ static __weak DKGeminiInteractivePopController *gActiveGeminiInteractor = nil;
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
     if (gestureRecognizer != _panGesture || !DKInteractionMotionEnabled()) return NO;
+    if (gGeminiTransitionActiveCount > 0) return NO;
     UIViewController *vc = _attachedViewController;
     UINavigationController *nav = vc.navigationController;
-    if (!vc || !nav || nav.topViewController != vc || nav.viewControllers.count <= 1) return NO;
+    if (!vc || !nav || !DKIsMessageTabNavigationController(nav)) return NO;
+    if (nav.topViewController != vc || nav.viewControllers.count <= 1) return NO;
     if (vc.presentedViewController != nil) return NO;
 
     UIWindow *win = vc.view.window;
     CGPoint winPt = win ? [touch locationInView:win] : [touch locationInView:vc.view];
     _touchStartInWindow = winPt;
 
-    // Left bezel edge (<= 30pt) always receives priority.
-    if (winPt.x <= 30.0) return YES;
+    if (winPt.x <= 32.0) return YES;
 
-    // In interior area, yield to sliders, switches, voice-hold record bar, and horizontally-scrollable carousels.
     for (UIView *v = touch.view; v && v != vc.view; v = v.superview) {
         if ([v isKindOfClass:UISlider.class] || [v isKindOfClass:UISwitch.class]) return NO;
         NSString *cls = NSStringFromClass(v.class);
@@ -229,7 +351,8 @@ static __weak DKGeminiInteractivePopController *gActiveGeminiInteractor = nil;
     if (gestureRecognizer != _panGesture || !DKInteractionMotionEnabled()) return NO;
     UIViewController *vc = _attachedViewController;
     UINavigationController *nav = vc.navigationController;
-    if (!vc || !nav || nav.topViewController != vc || nav.viewControllers.count <= 1) return NO;
+    if (!vc || !nav || !DKIsMessageTabNavigationController(nav)) return NO;
+    if (nav.topViewController != vc || nav.viewControllers.count <= 1) return NO;
     if (nav.transitionCoordinator != nil || gGeminiTransitionActiveCount > 0) return NO;
 
     NSArray<UIViewController *> *stack = nav.viewControllers;
@@ -249,13 +372,11 @@ shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)otherGestureRec
     if (gestureRecognizer != _panGesture || !DKInteractionMotionEnabled()) return NO;
     UIViewController *vc = _attachedViewController;
     UINavigationController *nav = vc.navigationController;
-    if (!vc || !nav || nav.topViewController != vc) return NO;
-    // Supersede navigation-level edge/fullscreen pop gestures while on a Gemini-managed chat page so two pop transitions never race.
+    if (!vc || !nav || !DKIsMessageTabNavigationController(nav) || nav.topViewController != vc) return NO;
     if (otherGestureRecognizer == nav.interactivePopGestureRecognizer
         || otherGestureRecognizer.view == nav.view) {
         return YES;
     }
-    // Also preempt vertical table scroll once a clear horizontal rightward swipe begins.
     if ([otherGestureRecognizer.view isKindOfClass:UIScrollView.class]
         && [otherGestureRecognizer isKindOfClass:UIPanGestureRecognizer.class]) {
         UIScrollView *sv = (UIScrollView *)otherGestureRecognizer.view;
@@ -270,27 +391,27 @@ shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)otherGestureRec
     UIViewController *vc = _attachedViewController;
     UIView *hostView = vc.view.window ?: vc.view;
     if (!hostView) return;
-    CGFloat width = MAX(1.0, CGRectGetWidth(hostView.bounds));
     CGPoint trans = [pan translationInView:hostView];
     CGPoint vel = [pan velocityInView:hostView];
-    CGFloat progress = (CGFloat)DKGeminiPanProgress((double)trans.x, (double)width);
 
     switch (pan.state) {
         case UIGestureRecognizerStateBegan: {
             UINavigationController *nav = vc.navigationController;
-            if (!nav || nav.topViewController != vc || nav.viewControllers.count <= 1 || nav.transitionCoordinator) {
+            if (!nav || nav.topViewController != vc || nav.viewControllers.count <= 1
+                || nav.transitionCoordinator || gGeminiTransitionActiveCount > 0) {
                 return;
             }
+            // Anchor initial pan translation so the first frame starts at exact dx = 0.0 (zero recognition snap!).
+            _panAnchorX = trans.x;
             _interactionInProgress = YES;
-            self.completionCurve = UIViewAnimationCurveLinear;
             gActiveGeminiInteractor = self;
             [nav popViewControllerAnimated:YES];
-            [self updateInteractiveTransition:progress];
+            [gActiveGeminiDriver updateInitialPopDragWithDeltaX:0.0];
             break;
         }
         case UIGestureRecognizerStateChanged: {
             if (!_interactionInProgress) return;
-            [self updateInteractiveTransition:progress];
+            [gActiveGeminiDriver updateInitialPopDragWithDeltaX:(trans.x - _panAnchorX)];
             break;
         }
         case UIGestureRecognizerStateEnded:
@@ -298,25 +419,8 @@ shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)otherGestureRec
             if (!_interactionInProgress) return;
             _interactionInProgress = NO;
             if (gActiveGeminiInteractor == self) gActiveGeminiInteractor = nil;
-
-            BOOL cancelledBySystem = (pan.state == UIGestureRecognizerStateCancelled);
-            BOOL shouldComplete = !cancelledBySystem
-                && (DKGeminiPanShouldCompletePop((double)progress, (double)vel.x, (double)width) != 0);
-            CGFloat vNorm = (CGFloat)DKGeminiPanReleaseInitialVelocity((double)progress,
-                                                                       (double)vel.x,
-                                                                       (double)width,
-                                                                       shouldComplete ? 1 : 0);
-            self.timingCurve = [[UISpringTimingParameters alloc]
-                initWithMass:(CGFloat)DK_GEMINI_SPRING_MASS
-                   stiffness:(CGFloat)DK_GEMINI_SPRING_STIFFNESS
-                     damping:(CGFloat)DK_GEMINI_SPRING_DAMPING
-             initialVelocity:CGVectorMake(vNorm, 0.0)];
-            self.completionSpeed = 1.0;
-            if (shouldComplete) {
-                [self finishInteractiveTransition];
-            } else {
-                [self cancelInteractiveTransition];
-            }
+            BOOL cancelled = (pan.state == UIGestureRecognizerStateCancelled);
+            [gActiveGeminiDriver endInitialPopDragWithVelocityX:vel.x cancelled:cancelled];
             break;
         }
         default:
@@ -330,523 +434,751 @@ static void DKAttachGeminiInteractivePopIfNeeded(UIViewController *vc) {
     if (!vc || !vc.isViewLoaded) return;
     if (DKIsMessageListRootController(vc) || DKControllerExcludedFromGeminiTransition(vc)) return;
     UINavigationController *nav = vc.navigationController;
-    if (!nav || nav.viewControllers.firstObject == vc) return;
-    if (!DKIsMessageListRootController(nav.viewControllers.firstObject) && !DKIsMessageChatDetailController(vc)) {
-        return;
-    }
+    if (!nav || !DKIsMessageTabNavigationController(nav) || nav.viewControllers.firstObject == vc) return;
     DKGeminiInteractivePopController *existing = objc_getAssociatedObject(vc, &kDKGeminiInteractiveControllerKey);
     if (existing && existing.panGesture.view == vc.view) return;
     DKGeminiInteractivePopController *controller = [[DKGeminiInteractivePopController alloc] initWithViewController:vc];
     objc_setAssociatedObject(vc, &kDKGeminiInteractiveControllerKey, controller, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-#pragma mark - Gemini iOS Transition Animator
+#pragma mark - 120Hz Direct Finger-Locked & Mid-Flight Catchable Transition Driver
 
-@interface DKGeminiMessageTransitionAnimator : NSObject <UIViewControllerAnimatedTransitioning>
-@property (nonatomic, assign) UINavigationControllerOperation operation;
-@property (nonatomic, weak) UINavigationController *navigationController;
-@property (nonatomic, strong, nullable) DKGeminiInteractivePopController *interactor;
-@property (nonatomic, strong, nullable) UIViewPropertyAnimator *propertyAnimator;
-@end
+@implementation DKGeminiDirectTransitionDriver {
+    id<UIViewControllerContextTransitioning> _transitionContext;
+    BOOL _isPush;
+    BOOL _started;
+    BOOL _isFinished;
+    BOOL _isDragging;
+    BOOL _isSettling;
+    BOOL _managesBottomBar;
 
-@implementation DKGeminiMessageTransitionAnimator
+    CGFloat _width;
+    CGRect _bounds;
+    CGRect _toFinalFrame;
+
+    UIViewController *_fromVC;
+    UIViewController *_toVC;
+    UIView *_fromView;
+    UIView *_toView;
+    UIView *_listView;
+    UIView *_chatView;
+    UIView *_backdropView;
+    UIView *_listScrimView;
+    UIView *_chatShadowView;
+    UIView *_dockReplica;
+
+    UITabBar *_realTabBar;
+    UIView *_aweTabBar;
+    UIView *_tabGroupView;
+
+    CGFloat _savedListRadius;
+    BOOL _savedListMasks;
+    CALayerCornerCurve _savedListCurve;
+    CGFloat _savedChatRadius;
+    BOOL _savedChatMasks;
+    CALayerCornerCurve _savedChatCurve;
+
+    double _currentU;
+    double _velU;
+    double _targetU;
+    double _uAtGrab;
+    CGFloat _catchAnchorX;
+
+    CADisplayLink *_displayLink;
+    CFTimeInterval _lastTickTime;
+    DKGeminiCatchPanGestureRecognizer *_catchPan;
+    id _resignObserver;
+}
+
+- (BOOL)isSettling {
+    return _isSettling;
+}
+
+- (BOOL)isFinished {
+    return _isFinished;
+}
 
 - (NSTimeInterval)transitionDuration:(__unused id<UIViewControllerContextTransitioning>)transitionContext {
     return DK_GEMINI_TRANSITION_DUR;
 }
 
-- (UIViewPropertyAnimator *)buildOrFetchAnimatorForContext:(id<UIViewControllerContextTransitioning>)transitionContext {
-    if (_propertyAnimator) return _propertyAnimator;
+- (BOOL)wantsInteractiveStart {
+    return _interactor != nil && _interactor.interactionInProgress;
+}
+
+- (void)animateTransition:(id<UIViewControllerContextTransitioning>)transitionContext {
+    [self beginTransitionWithContext:transitionContext interactiveMode:NO];
+}
+
+- (void)startInteractiveTransition:(id<UIViewControllerContextTransitioning>)transitionContext {
+    [self beginTransitionWithContext:transitionContext interactiveMode:YES];
+}
+
+- (void)beginTransitionWithContext:(id<UIViewControllerContextTransitioning>)transitionContext
+                   interactiveMode:(BOOL)interactiveMode {
+    if (_started) return;
+    _started = YES;
+    _transitionContext = transitionContext;
 
     UIView *containerView = transitionContext.containerView;
-    UIViewController *fromVC = [transitionContext viewControllerForKey:UITransitionContextFromViewControllerKey];
-    UIViewController *toVC = [transitionContext viewControllerForKey:UITransitionContextToViewControllerKey];
-    UIView *fromView = [transitionContext viewForKey:UITransitionContextFromViewKey] ?: fromVC.view;
-    UIView *toView = [transitionContext viewForKey:UITransitionContextToViewKey] ?: toVC.view;
+    _fromVC = [transitionContext viewControllerForKey:UITransitionContextFromViewControllerKey];
+    _toVC = [transitionContext viewControllerForKey:UITransitionContextToViewControllerKey];
+    _fromView = [transitionContext viewForKey:UITransitionContextFromViewKey] ?: _fromVC.view;
+    _toView = [transitionContext viewForKey:UITransitionContextToViewKey] ?: _toVC.view;
 
-    if (!containerView || !fromVC || !toVC || !fromView || !toView) {
+    if (!containerView || !_fromVC || !_toVC || !_fromView || !_toView) {
+        _isFinished = YES;
         [transitionContext completeTransition:![transitionContext transitionWasCancelled]];
-        return nil;
+        return;
     }
 
-    BOOL isPush = (_operation == UINavigationControllerOperationPush);
-    UIViewController *listVC = isPush ? fromVC : toVC;
-    UIViewController *chatVC = isPush ? toVC : fromVC;
-    UIView *listView = isPush ? fromView : toView;
-    UIView *chatView = isPush ? toView : fromView;
+    _isPush = (_operation == UINavigationControllerOperationPush);
+    UIViewController *listVC = _isPush ? _fromVC : _toVC;
+    UIViewController *chatVC = _isPush ? _toVC : _fromVC;
+    _listView = _isPush ? _fromView : _toView;
+    _chatView = _isPush ? _toView : _fromView;
 
-    CGRect bounds = containerView.bounds;
-    CGFloat width = MAX(1.0, CGRectGetWidth(bounds));
-    CGRect toFinalFrame = [transitionContext finalFrameForViewController:toVC];
-    if (CGRectIsEmpty(toFinalFrame)) toFinalFrame = bounds;
+    _bounds = containerView.bounds;
+    _width = MAX(1.0, CGRectGetWidth(_bounds));
+    _toFinalFrame = [transitionContext finalFrameForViewController:_toVC];
+    if (CGRectIsEmpty(_toFinalFrame)) _toFinalFrame = _bounds;
 
-    CGFloat savedListRadius = listView.layer.cornerRadius;
-    BOOL savedListMasks = listView.layer.masksToBounds;
-    CALayerCornerCurve savedListCurve = listView.layer.cornerCurve;
+    _savedListRadius = _listView.layer.cornerRadius;
+    _savedListMasks = _listView.layer.masksToBounds;
+    _savedListCurve = _listView.layer.cornerCurve;
 
-    CGFloat savedChatRadius = chatView.layer.cornerRadius;
-    BOOL savedChatMasks = chatView.layer.masksToBounds;
-    CALayerCornerCurve savedChatCurve = chatView.layer.cornerCurve;
+    _savedChatRadius = _chatView.layer.cornerRadius;
+    _savedChatMasks = _chatView.layer.masksToBounds;
+    _savedChatCurve = _chatView.layer.cornerCurve;
 
     UITabBarController *tbc = _navigationController.tabBarController ?: listVC.tabBarController;
-    UITabBar *realTabBar = tbc.tabBar;
-    UIView *tabGroupView = DKFindFloatingTabBarGroupView(realTabBar.superview);
-    BOOL managesBottomBar = (!listVC.hidesBottomBarWhenPushed && chatVC.hidesBottomBarWhenPushed && realTabBar != nil);
-
-    __block UIView *backdropView = nil;
-    __block UIView *listScrimView = nil;
-    __block UIView *chatShadowView = nil;
-    __block UIView *dockReplica = nil;
+    _realTabBar = tbc.tabBar;
+    _aweTabBar = DKFindDouyinNormalModeTabBar(tbc);
+    _tabGroupView = DKFindFloatingTabBarGroupView(_realTabBar.superview);
+    _managesBottomBar = (!listVC.hidesBottomBarWhenPushed
+                         && chatVC.hidesBottomBarWhenPushed
+                         && (_realTabBar != nil || _aweTabBar != nil));
 
     gGeminiTransitionActiveCount++;
+    if (_managesBottomBar) {
+        gGeminiBottomBarSuppressedCount++;
+    }
+    gActiveGeminiDriver = self;
 
-    // Zero-flash Frame-0 preparation: lay out destination subtree & material theme synchronously with actions disabled.
     [UIView performWithoutAnimation:^{
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
 
         if (!DKAppearanceFollowsDouyin()) {
-            DKInsSyncNativeSystemTheme(toView, YES);
+            DKInsSyncNativeSystemTheme(_toView, YES);
         }
 
-        listView.transform = CGAffineTransformIdentity;
-        chatView.transform = CGAffineTransformIdentity;
+        _listView.transform = CGAffineTransformIdentity;
+        _chatView.transform = CGAffineTransformIdentity;
 
-        if (isPush) {
-            chatView.frame = toFinalFrame;
+        if (_isPush) {
+            _chatView.frame = _toFinalFrame;
         } else {
-            listView.frame = toFinalFrame;
+            _listView.frame = _toFinalFrame;
         }
 
-        // OLED hardware-bezel black backdrop behind the recessed list card & sliding chat card.
-        backdropView = [[UIView alloc] initWithFrame:bounds];
-        backdropView.userInteractionEnabled = NO;
-        backdropView.backgroundColor = UIColor.blackColor;
-        backdropView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [containerView insertSubview:backdropView atIndex:0];
+        _backdropView = [[UIView alloc] initWithFrame:_bounds];
+        _backdropView.userInteractionEnabled = NO;
+        _backdropView.backgroundColor = UIColor.blackColor;
+        _backdropView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [containerView insertSubview:_backdropView atIndex:0];
 
-        if (listView.superview != containerView) {
-            [containerView insertSubview:listView aboveSubview:backdropView];
+        if (_listView.superview != containerView) {
+            [containerView insertSubview:_listView aboveSubview:_backdropView];
         } else {
-            [containerView sendSubviewToBack:listView];
-            [containerView sendSubviewToBack:backdropView];
+            [containerView sendSubviewToBack:_listView];
+            [containerView sendSubviewToBack:_backdropView];
         }
 
-        // Anchor live Liquid Glass Dock replica inside listView so it scales & recedes cohesively with the Message list,
-        // while suppressing UIKit's crossfadingOutTabBar/crossfadingInTabBar on top of chatView (preventing alpha<1 glass flash).
-        if (managesBottomBar) {
-            if (!DKListViewAlreadyContainsDockReplica(listView)) {
-                UIView *snap = [realTabBar snapshotViewAfterScreenUpdates:NO];
+        if (_managesBottomBar) {
+            if (!DKListViewAlreadyContainsDockReplica(_listView)) {
+                UIView *snap = DKBuildDockReplicaForListView(_realTabBar, _aweTabBar, _listView);
                 if (snap) {
-                    CGFloat barH = CGRectGetHeight(realTabBar.bounds);
-                    if (barH < 40.0) barH = 83.0;
-                    CGRect barFrameInList = CGRectMake(0.0,
-                                                       CGRectGetHeight(listView.bounds) - barH,
-                                                       CGRectGetWidth(listView.bounds),
-                                                       barH);
-                    if (realTabBar.superview && listView.window && realTabBar.window == listView.window) {
-                        CGRect converted = [listView convertRect:realTabBar.bounds fromView:realTabBar];
-                        if (isfinite(converted.origin.y) && converted.size.width > 100.0
-                            && converted.origin.y >= CGRectGetHeight(listView.bounds) - barH - 40.0
-                            && converted.origin.y <= CGRectGetHeight(listView.bounds)) {
-                            barFrameInList = CGRectMake(0.0, converted.origin.y, CGRectGetWidth(listView.bounds), barH);
-                        }
-                    }
-                    snap.frame = barFrameInList;
-                    snap.userInteractionEnabled = NO;
-                    snap.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleTopMargin;
-                    [listView addSubview:snap];
-                    dockReplica = snap;
+                    [_listView addSubview:snap];
+                    _dockReplica = snap;
                 }
             }
-            [realTabBar.layer removeAnimationForKey:@"opacity"];
-            [realTabBar.layer removeAnimationForKey:@"position"];
-            realTabBar.layer.hidden = YES;
-            if (tabGroupView) {
-                [tabGroupView.layer removeAnimationForKey:@"opacity"];
-                [tabGroupView.layer removeAnimationForKey:@"position"];
-                tabGroupView.layer.hidden = YES;
-            }
+            DKSuppressLiveTabBarsNow(_realTabBar, _aweTabBar, _tabGroupView);
         }
 
-        // Independent non-glass dimming scrim sibling over listView (keeps listView.alpha == 1.0 at all times).
-        listScrimView = [[UIView alloc] initWithFrame:listView.frame];
-        listScrimView.userInteractionEnabled = NO;
-        listScrimView.backgroundColor = UIColor.blackColor;
-        listScrimView.layer.cornerCurve = kCACornerCurveContinuous;
-        listScrimView.layer.masksToBounds = YES;
-        [containerView insertSubview:listScrimView aboveSubview:listView];
+        _listScrimView = [[UIView alloc] initWithFrame:_listView.frame];
+        _listScrimView.userInteractionEnabled = NO;
+        _listScrimView.backgroundColor = UIColor.blackColor;
+        _listScrimView.layer.cornerCurve = kCACornerCurveContinuous;
+        _listScrimView.layer.masksToBounds = YES;
+        [containerView insertSubview:_listScrimView aboveSubview:_listView];
 
-        // GPU-accelerated explicit-shadowPath ambient left shadow carrier directly behind chatView.
-        chatShadowView = [[UIView alloc] initWithFrame:chatView.frame];
-        chatShadowView.userInteractionEnabled = NO;
-        chatShadowView.backgroundColor = UIColor.clearColor;
-        chatShadowView.layer.shadowColor = UIColor.blackColor.CGColor;
-        chatShadowView.layer.shadowOffset = CGSizeMake(-8.0, 0.0);
-        chatShadowView.layer.shadowRadius = 22.0;
-        chatShadowView.layer.shadowOpacity = 0.20f;
-        chatShadowView.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:chatShadowView.bounds
-                                                                     cornerRadius:(CGFloat)DK_GEMINI_BEZEL_RADIUS].CGPath;
-        [containerView insertSubview:chatShadowView aboveSubview:listScrimView];
+        _chatShadowView = [[UIView alloc] initWithFrame:_chatView.frame];
+        _chatShadowView.userInteractionEnabled = NO;
+        _chatShadowView.backgroundColor = UIColor.clearColor;
+        _chatShadowView.layer.shadowColor = UIColor.blackColor.CGColor;
+        _chatShadowView.layer.shadowOffset = CGSizeMake(-8.0, 0.0);
+        _chatShadowView.layer.shadowRadius = 22.0;
+        _chatShadowView.layer.shadowOpacity = 0.20f;
+        _chatShadowView.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:_chatShadowView.bounds
+                                                                      cornerRadius:(CGFloat)DK_GEMINI_BEZEL_RADIUS].CGPath;
+        [containerView insertSubview:_chatShadowView aboveSubview:_listScrimView];
 
-        if (chatView.superview != containerView) {
-            [containerView addSubview:chatView];
+        if (_chatView.superview != containerView) {
+            [containerView addSubview:_chatView];
         } else {
-            [containerView bringSubviewToFront:chatView];
+            [containerView bringSubviewToFront:_chatView];
         }
 
-        // Force full layout pass before Frame 0 commits so no child bar/cell flies in from CGRectZero.
-        [toView setNeedsLayout];
-        [toView layoutIfNeeded];
+        [_toView setNeedsLayout];
+        [_toView layoutIfNeeded];
 
-        listView.layer.cornerCurve = kCACornerCurveContinuous;
-        listView.layer.masksToBounds = YES;
-        chatView.layer.cornerCurve = kCACornerCurveContinuous;
-        chatView.layer.cornerRadius = (CGFloat)DK_GEMINI_BEZEL_RADIUS;
-        chatView.layer.masksToBounds = YES;
+        _listView.layer.cornerCurve = kCACornerCurveContinuous;
+        _listView.layer.masksToBounds = YES;
+        _chatView.layer.cornerCurve = kCACornerCurveContinuous;
+        _chatView.layer.cornerRadius = (CGFloat)DK_GEMINI_BEZEL_RADIUS;
+        _chatView.layer.masksToBounds = YES;
 
-        double startU = isPush ? 0.0 : 1.0;
-        CGAffineTransform startListXf = DKGeminiListRecessedTransform(startU, width);
-        CGFloat startListRad = (CGFloat)DKGeminiListCornerRadius(startU);
-        CGFloat startChatTx = (CGFloat)DKGeminiChatTranslationX(startU, (double)width);
-
-        listView.layer.cornerRadius = startListRad;
-        listScrimView.layer.cornerRadius = startListRad;
-        listView.transform = startListXf;
-        listScrimView.transform = startListXf;
-        listScrimView.alpha = (CGFloat)DKGeminiListScrimAlpha(startU);
-
-        CGAffineTransform startChatXf = CGAffineTransformMakeTranslation(startChatTx, 0.0);
-        chatView.transform = startChatXf;
-        chatShadowView.transform = startChatXf;
-        chatShadowView.alpha = isPush ? 0.0 : 1.0;
+        _currentU = _isPush ? 0.0 : 1.0;
+        [self applyPoseForCoverage:_currentU updateContext:NO];
 
         [CATransaction commit];
     }];
 
-    // Re-lock tabBar layer suppression at the end of the current runloop turn in case UIKit's
-    // _startCoordinatedBottomBarUpdateForTransition: runs immediately after animateTransition: returns.
-    if (managesBottomBar) {
-        __weak UITabBar *weakBar = realTabBar;
-        __weak UIView *weakGroup = tabGroupView;
+    if (_managesBottomBar) {
+        __weak UITabBar *weakReal = _realTabBar;
+        __weak UIView *weakAwe = _aweTabBar;
+        __weak UIView *weakGroup = _tabGroupView;
         CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
-            if (gGeminiTransitionActiveCount <= 0) return;
+            if (gGeminiBottomBarSuppressedCount <= 0) return;
             [CATransaction begin];
             [CATransaction setDisableActions:YES];
-            UITabBar *strongBar = weakBar;
-            UIView *strongGroup = weakGroup;
-            if (strongBar) {
-                [strongBar.layer removeAnimationForKey:@"opacity"];
-                strongBar.layer.hidden = YES;
-            }
-            if (strongGroup) {
-                [strongGroup.layer removeAnimationForKey:@"opacity"];
-                strongGroup.layer.hidden = YES;
-            }
+            DKSuppressLiveTabBarsNow(weakReal, weakAwe, weakGroup);
             [CATransaction commit];
         });
         CFRunLoopWakeUp(CFRunLoopGetMain());
     }
 
-    BOOL interactive = transitionContext.isInteractive;
-    id<UITimingCurveProvider> timing = interactive
-        ? (id<UITimingCurveProvider>)[[UICubicTimingParameters alloc] initWithAnimationCurve:UIViewAnimationCurveLinear]
-        : (id<UITimingCurveProvider>)[[UISpringTimingParameters alloc]
-              initWithMass:(CGFloat)DK_GEMINI_SPRING_MASS
-                 stiffness:(CGFloat)DK_GEMINI_SPRING_STIFFNESS
-                   damping:(CGFloat)DK_GEMINI_SPRING_DAMPING
-           initialVelocity:CGVectorMake((CGFloat)DK_GEMINI_TAP_INIT_VEL, 0.0)];
+    // Attach instant catch/stop/scrub gesture onto containerView so the transition can be caught,
+    // frozen, reversed, sped up, or slowed down at ANY millisecond mid-flight!
+    if (interactiveMode) {
+        _catchPan = [[DKGeminiCatchPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleCatchPan:)];
+        _catchPan.driver = self;
+        _catchPan.delegate = self;
+        _catchPan.maximumNumberOfTouches = 1;
+        _catchPan.delaysTouchesBegan = NO;
+        _catchPan.cancelsTouchesInView = YES;
+        if (@available(iOS 13.4, *)) {
+            _catchPan.allowedScrollTypesMask = UIScrollTypeMaskAll;
+        }
+        [containerView addGestureRecognizer:_catchPan];
+    }
 
-    UIViewPropertyAnimator *animator = [[UIViewPropertyAnimator alloc] initWithDuration:DK_GEMINI_TRANSITION_DUR
-                                                                       timingParameters:timing];
-    animator.userInteractionEnabled = NO;
-
-    double targetU = isPush ? 1.0 : 0.0;
-    CGAffineTransform endListXf = DKGeminiListRecessedTransform(targetU, width);
-    CGFloat endListRad = (CGFloat)DKGeminiListCornerRadius(targetU);
-    CGFloat endScrimAlpha = (CGFloat)DKGeminiListScrimAlpha(targetU);
-    CGFloat endChatTx = (CGFloat)DKGeminiChatTranslationX(targetU, (double)width);
-    CGAffineTransform endChatXf = CGAffineTransformMakeTranslation(endChatTx, 0.0);
-    CGFloat endShadowAlpha = isPush ? 1.0 : 0.0;
-
-    [animator addAnimations:^{
-        DKGeminiRunHighFPSViewBlock(^{
-            listView.transform = endListXf;
-            listView.layer.cornerRadius = endListRad;
-            listScrimView.transform = endListXf;
-            listScrimView.layer.cornerRadius = endListRad;
-            listScrimView.alpha = endScrimAlpha;
-
-            chatView.transform = endChatXf;
-            chatShadowView.transform = endChatXf;
-            chatShadowView.alpha = endShadowAlpha;
-        });
+    __weak typeof(self) weakSelf = self;
+    _resignObserver = [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillResignActiveNotification
+                                                                      object:nil
+                                                                       queue:NSOperationQueue.mainQueue
+                                                                  usingBlock:^(__unused NSNotification *note) {
+        [weakSelf forceImmediateSettlement];
     }];
 
-    [animator addCompletion:^(__unused UIViewAnimatingPosition finalPosition) {
-        if (gGeminiTransitionActiveCount > 0) gGeminiTransitionActiveCount--;
-        BOOL cancelled = [transitionContext transitionWasCancelled];
+    BOOL gestureInitiatedPop = (!_isPush && _interactor != nil && _interactor.interactionInProgress);
+    if (gestureInitiatedPop) {
+        _isDragging = YES;
+        _isSettling = NO;
+        _uAtGrab = 1.0;
+        _velU = 0.0;
+        _targetU = 0.0;
+    } else {
+        _isDragging = NO;
+        _isSettling = YES;
+        _targetU = _isPush ? 1.0 : 0.0;
+        _velU = _isPush ? DK_GEMINI_TAP_INIT_VEL : -DK_GEMINI_TAP_INIT_VEL;
+        [self ensureDisplayLinkRunning];
+    }
+}
 
-        [UIView performWithoutAnimation:^{
-            [CATransaction begin];
-            [CATransaction setDisableActions:YES];
+- (void)applyPoseForCoverage:(double)u updateContext:(BOOL)updateContext {
+    double clamped = DKGeminiClamp01(u);
+    _currentU = clamped;
 
-            [backdropView removeFromSuperview];
-            [listScrimView removeFromSuperview];
-            [chatShadowView removeFromSuperview];
-            [dockReplica removeFromSuperview];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
 
-            listView.transform = CGAffineTransformIdentity;
-            listView.layer.cornerRadius = savedListRadius;
-            listView.layer.masksToBounds = savedListMasks;
-            listView.layer.cornerCurve = savedListCurve;
+    if (_managesBottomBar) {
+        DKSuppressLiveTabBarsNow(_realTabBar, _aweTabBar, _tabGroupView);
+    }
 
-            chatView.transform = CGAffineTransformIdentity;
-            chatView.layer.cornerRadius = savedChatRadius;
-            chatView.layer.masksToBounds = savedChatMasks;
-            chatView.layer.cornerCurve = savedChatCurve;
+    CGAffineTransform listXf = DKGeminiListRecessedTransform(clamped, _width);
+    CGFloat listRad = (CGFloat)DKGeminiListCornerRadius(clamped);
+    CGFloat scrimAlpha = (CGFloat)DKGeminiListScrimAlpha(clamped);
+    CGFloat chatTx = (CGFloat)DKGeminiChatTranslationX(clamped, (double)_width);
+    CGAffineTransform chatXf = CGAffineTransformMakeTranslation(chatTx, 0.0);
+    CGFloat shadowAlpha = (CGFloat)(clamped <= 0.002 ? 0.0 : (clamped < 0.12 ? (clamped / 0.12) : 1.0));
 
-            if (cancelled) {
-                if (toView.superview == containerView && toView != fromView) {
-                    [toView removeFromSuperview];
+    _listView.transform = listXf;
+    _listView.layer.cornerRadius = listRad;
+    _listScrimView.transform = listXf;
+    _listScrimView.layer.cornerRadius = listRad;
+    _listScrimView.alpha = scrimAlpha;
+
+    _chatView.transform = chatXf;
+    _chatShadowView.transform = chatXf;
+    _chatShadowView.alpha = shadowAlpha;
+
+    [CATransaction commit];
+
+    if (updateContext && _transitionContext.isInteractive) {
+        CGFloat pct = (CGFloat)(_isPush ? clamped : (1.0 - clamped));
+        if (pct < 0.0005) pct = 0.0005;
+        if (pct > 0.9995) pct = 0.9995;
+        [_transitionContext updateInteractiveTransition:pct];
+    }
+}
+
+#pragma mark - Initial Gesture Pop Input
+
+- (void)updateInitialPopDragWithDeltaX:(CGFloat)dxSinceStart {
+    if (_isFinished || !_isDragging) return;
+    double nextU = DKGeminiDragCoverage(_uAtGrab, (double)dxSinceStart, (double)_width);
+    [self applyPoseForCoverage:nextU updateContext:YES];
+}
+
+- (void)endInitialPopDragWithVelocityX:(CGFloat)velX cancelled:(BOOL)cancelled {
+    if (_isFinished || !_isDragging) return;
+    _isDragging = NO;
+    int finishToChat = cancelled ? 1 : DKGeminiShouldFinishToChat(_currentU, (double)velX, (double)_width);
+    _targetU = finishToChat ? 1.0 : 0.0;
+    _velU = DKGeminiVelocityUFromPanVelocityX((double)velX, (double)_width);
+    _isSettling = YES;
+    [self ensureDisplayLinkRunning];
+}
+
+#pragma mark - Mid-Flight Catch, Stop, Reverse & Speed Control
+
+- (BOOL)canCatchTouchInFlight:(UITouch *)touch {
+    if (!_isSettling || _isFinished || !touch) return NO;
+    // Allow catching at any in-flight pose so the user can freeze, scrub, reverse, speed up, or slow down freely.
+    return (_currentU > 0.008 && _currentU < 0.992);
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
+    if (gestureRecognizer != _catchPan) return YES;
+    return [self canCatchTouchInFlight:touch];
+}
+
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
+    if (gestureRecognizer != _catchPan) return YES;
+    return (_isSettling && !_isFinished);
+}
+
+- (void)handleCatchPan:(DKGeminiCatchPanGestureRecognizer *)pan {
+    if (_isFinished) return;
+    UIView *host = _transitionContext.containerView.window ?: _transitionContext.containerView;
+    if (!host) return;
+    CGPoint trans = [pan translationInView:host];
+    CGPoint vel = [pan velocityInView:host];
+
+    switch (pan.state) {
+        case UIGestureRecognizerStateBegan: {
+            // Stop spring dead in its tracks at the exact current subpixel pose!
+            _isSettling = NO;
+            _isDragging = YES;
+            _velU = 0.0;
+            _uAtGrab = _currentU;
+            _catchAnchorX = trans.x;
+            [self stopDisplayLink];
+            [self applyPoseForCoverage:_currentU updateContext:YES];
+            break;
+        }
+        case UIGestureRecognizerStateChanged: {
+            if (!_isDragging) return;
+            double nextU = DKGeminiDragCoverage(_uAtGrab, (double)(trans.x - _catchAnchorX), (double)_width);
+            [self applyPoseForCoverage:nextU updateContext:YES];
+            break;
+        }
+        case UIGestureRecognizerStateEnded:
+        case UIGestureRecognizerStateCancelled: {
+            if (!_isDragging) return;
+            _isDragging = NO;
+            BOOL sysCancel = (pan.state == UIGestureRecognizerStateCancelled);
+            int finishToChat = sysCancel ? (_isPush ? 0 : 1)
+                                         : DKGeminiShouldFinishToChat(_currentU, (double)vel.x, (double)_width);
+            _targetU = finishToChat ? 1.0 : 0.0;
+            _velU = DKGeminiVelocityUFromPanVelocityX((double)vel.x, (double)_width);
+            _isSettling = YES;
+            [self ensureDisplayLinkRunning];
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+#pragma mark - 120Hz ProMotion Spring Driver & Clean Completion
+
+- (void)ensureDisplayLinkRunning {
+    if (_isFinished) return;
+    _lastTickTime = 0.0;
+    if (!_displayLink) {
+        _displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(onDisplayLinkTick:)];
+        if (@available(iOS 15.0, *)) {
+            _displayLink.preferredFrameRateRange = CAFrameRateRangeMake(80.0f, 120.0f, 120.0f);
+        }
+        [_displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    } else {
+        _displayLink.paused = NO;
+    }
+}
+
+- (void)stopDisplayLink {
+    if (_displayLink) {
+        [_displayLink invalidate];
+        _displayLink = nil;
+    }
+    _lastTickTime = 0.0;
+}
+
+- (void)onDisplayLinkTick:(CADisplayLink *)link {
+    if (_isFinished || _isDragging || !_isSettling) return;
+    if (!_transitionContext.containerView.window) {
+        [self forceImmediateSettlement];
+        return;
+    }
+    CFTimeInterval now = link.timestamp;
+    CFTimeInterval dt = (_lastTickTime > 0.0) ? (now - _lastTickTime) : (1.0 / 120.0);
+    _lastTickTime = now;
+
+    int settled = DKGeminiStepCriticallyDampedSpring(&_currentU, &_velU, _targetU, DK_GEMINI_SPRING_OMEGA, (double)dt);
+    [self applyPoseForCoverage:_currentU updateContext:YES];
+    if (settled) {
+        [self finalizeTransitionAtTarget:_targetU];
+    }
+}
+
+- (void)forceImmediateSettlement {
+    if (_isFinished) return;
+    double goal = _isDragging ? (DKGeminiShouldFinishToChat(_currentU, 0.0, (double)_width) ? 1.0 : 0.0) : _targetU;
+    _isDragging = NO;
+    [self finalizeTransitionAtTarget:goal];
+}
+
+- (void)finalizeTransitionAtTarget:(double)finalU {
+    if (_isFinished) return;
+    _isFinished = YES;
+    _isSettling = NO;
+    _isDragging = NO;
+    [self stopDisplayLink];
+
+    if (_resignObserver) {
+        [NSNotificationCenter.defaultCenter removeObserver:_resignObserver];
+        _resignObserver = nil;
+    }
+    if (_catchPan) {
+        [_catchPan.view removeGestureRecognizer:_catchPan];
+        _catchPan = nil;
+    }
+    if (gActiveGeminiDriver == self) {
+        gActiveGeminiDriver = nil;
+    }
+
+    BOOL landedOnChat = (finalU >= 0.5);
+    BOOL didCancel = _isPush ? !landedOnChat : landedOnChat;
+
+    if (_transitionContext.isInteractive) {
+        if (didCancel) {
+            [_transitionContext cancelInteractiveTransition];
+        } else {
+            [_transitionContext finishInteractiveTransition];
+        }
+    }
+
+    if (gGeminiTransitionActiveCount > 0) gGeminiTransitionActiveCount--;
+    if (_managesBottomBar && gGeminiBottomBarSuppressedCount > 0) gGeminiBottomBarSuppressedCount--;
+
+    [UIView performWithoutAnimation:^{
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+
+        [_backdropView removeFromSuperview];
+        [_listScrimView removeFromSuperview];
+        [_chatShadowView removeFromSuperview];
+        [_dockReplica removeFromSuperview];
+
+        _listView.transform = CGAffineTransformIdentity;
+        _listView.layer.cornerRadius = _savedListRadius;
+        _listView.layer.masksToBounds = _savedListMasks;
+        _listView.layer.cornerCurve = _savedListCurve;
+
+        _chatView.transform = CGAffineTransformIdentity;
+        _chatView.layer.cornerRadius = _savedChatRadius;
+        _chatView.layer.masksToBounds = _savedChatMasks;
+        _chatView.layer.cornerCurve = _savedChatCurve;
+
+        if (didCancel) {
+            if (_toView.superview == _transitionContext.containerView && _toView != _fromView) {
+                [_toView removeFromSuperview];
+            }
+            _fromView.frame = _bounds;
+        } else {
+            _toView.frame = _toFinalFrame;
+        }
+
+        [CATransaction commit];
+    }];
+
+    [_transitionContext completeTransition:!didCancel];
+
+    [UIView performWithoutAnimation:^{
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+
+        UIViewController *finalTop = (!didCancel ? _toVC : _fromVC);
+        BOOL shouldShowBar = !finalTop.hidesBottomBarWhenPushed;
+        if (_managesBottomBar) {
+            if (shouldShowBar) {
+                if (_realTabBar) {
+                    [_realTabBar.layer removeAnimationForKey:@"opacity"];
+                    [_realTabBar.layer removeAnimationForKey:@"position"];
+                    _realTabBar.hidden = NO;
+                    _realTabBar.alpha = 1.0;
+                    _realTabBar.layer.hidden = NO;
                 }
-                fromView.frame = bounds;
+                if (_aweTabBar) {
+                    [_aweTabBar.layer removeAnimationForKey:@"opacity"];
+                    [_aweTabBar.layer removeAnimationForKey:@"position"];
+                    _aweTabBar.hidden = NO;
+                    _aweTabBar.alpha = 1.0;
+                    _aweTabBar.layer.hidden = NO;
+                }
+                if (_tabGroupView) {
+                    _tabGroupView.layer.hidden = _tabGroupView.isHidden;
+                }
+                if (DKInstagramBottomDockActive()) {
+                    DKInstagramDockSyncSelection();
+                }
             } else {
-                toView.frame = toFinalFrame;
-            }
-
-            [CATransaction commit];
-        }];
-
-        [transitionContext completeTransition:!cancelled];
-
-        [UIView performWithoutAnimation:^{
-            [CATransaction begin];
-            [CATransaction setDisableActions:YES];
-            if (realTabBar) {
-                [realTabBar.layer removeAnimationForKey:@"opacity"];
-                [realTabBar.layer removeAnimationForKey:@"position"];
-                UIViewController *finalTop = (!cancelled ? toVC : fromVC);
-                BOOL shouldShowBar = !finalTop.hidesBottomBarWhenPushed;
-                if (managesBottomBar && shouldShowBar) {
-                    realTabBar.hidden = NO;
-                    realTabBar.alpha = 1.0;
-                    realTabBar.layer.hidden = NO;
-                    if (tabGroupView) tabGroupView.layer.hidden = tabGroupView.isHidden;
-                    if (DKInstagramBottomDockActive()) {
-                        DKInstagramDockSyncSelection();
-                    }
-                } else {
-                    realTabBar.layer.hidden = realTabBar.isHidden;
-                    if (tabGroupView) tabGroupView.layer.hidden = tabGroupView.isHidden;
+                if (_realTabBar) {
+                    _realTabBar.hidden = YES;
+                    _realTabBar.layer.hidden = YES;
+                }
+                if (_aweTabBar) {
+                    _aweTabBar.hidden = YES;
+                    _aweTabBar.layer.hidden = YES;
+                }
+                if (_tabGroupView) {
+                    _tabGroupView.layer.hidden = YES;
                 }
             }
-            if (!cancelled && isPush) {
-                DKAttachGeminiInteractivePopIfNeeded(toVC);
-            }
-            [CATransaction commit];
-        }];
+        }
+        if (landedOnChat) {
+            UIViewController *chatDest = _isPush ? _toVC : _fromVC;
+            DKAttachGeminiInteractivePopIfNeeded(chatDest);
+        }
+
+        [CATransaction commit];
     }];
-
-    _propertyAnimator = animator;
-    return animator;
-}
-
-- (id<UIViewImplicitlyAnimating>)interruptibleAnimatorForTransition:(id<UIViewControllerContextTransitioning>)transitionContext {
-    return [self buildOrFetchAnimatorForContext:transitionContext];
-}
-
-- (void)animateTransition:(id<UIViewControllerContextTransitioning>)transitionContext {
-    UIViewPropertyAnimator *animator = [self buildOrFetchAnimatorForContext:transitionContext];
-    if (!animator) return;
-    [animator startAnimation];
 }
 
 - (void)animationEnded:(__unused BOOL)transitionCompleted {
-    _propertyAnimator = nil;
-    _interactor = nil;
+    [self stopDisplayLink];
+    _transitionContext = nil;
 }
 
-@end
-
-#pragma mark - Safe Runtime Navigation Delegate Integration
-
-@interface DKGeminiFallbackNavDelegate : NSObject <UINavigationControllerDelegate>
-+ (instancetype)sharedInstance;
-@end
-
-@implementation DKGeminiFallbackNavDelegate
-+ (instancetype)sharedInstance {
-    static DKGeminiFallbackNavDelegate *inst = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{ inst = [[DKGeminiFallbackNavDelegate alloc] init]; });
-    return inst;
-}
-@end
-
-static NSMutableSet<Class> *gPatchedNavDelegateClasses = nil;
-
-static id<UIViewControllerAnimatedTransitioning> DKGeminiMakeAnimatorIfEligible(
-    UINavigationController *nav,
-    UINavigationControllerOperation operation,
-    UIViewController *fromVC,
-    UIViewController *toVC) {
-    if (!DKShouldUseGeminiMessageTransition(nav, operation, fromVC, toVC)) {
-        return nil;
+- (void)dealloc {
+    [self stopDisplayLink];
+    if (_resignObserver) {
+        [NSNotificationCenter.defaultCenter removeObserver:_resignObserver];
+        _resignObserver = nil;
     }
-    DKGeminiMessageTransitionAnimator *animator = [[DKGeminiMessageTransitionAnimator alloc] init];
-    animator.operation = operation;
-    animator.navigationController = nav;
-    if (operation == UINavigationControllerOperationPop
-        && gActiveGeminiInteractor != nil
-        && gActiveGeminiInteractor.interactionInProgress
-        && gActiveGeminiInteractor.attachedViewController == fromVC) {
-        animator.interactor = gActiveGeminiInteractor;
-    }
-    return animator;
 }
 
-static void DKPatchNavDelegateClassIfNeeded(Class delCls, UINavigationController *nav) {
-    if (!delCls) return;
-    if (!gPatchedNavDelegateClasses) gPatchedNavDelegateClasses = [NSMutableSet set];
-    if ([gPatchedNavDelegateClasses containsObject:delCls]) return;
-    [gPatchedNavDelegateClasses addObject:delCls];
+@end
 
-    SEL animSel = @selector(navigationController:animationControllerForOperation:fromViewController:toViewController:);
-    SEL interSel = @selector(navigationController:interactionControllerForAnimationController:);
+#pragma mark - Per-Instance Message-Only Navigation Delegate Proxy (Zero Global Class Mutation)
 
-    BOOL addedNewSelector = NO;
+@interface DKGeminiNavDelegateProxy : NSObject <UINavigationControllerDelegate>
+@property (nonatomic, strong, nullable) id targetDelegate;
+@property (nonatomic, weak) UINavigationController *ownerNavigationController;
+@end
 
-    Method origAnimMethod = class_getInstanceMethod(delCls, animSel);
-    if (origAnimMethod) {
-        __block IMP origAnimIMP = NULL;
-        id (^animBlock)(id, UINavigationController *, UINavigationControllerOperation, UIViewController *, UIViewController *) =
-            ^id(id slf, UINavigationController *navCtrl, UINavigationControllerOperation op, UIViewController *fromVC, UIViewController *toVC) {
-                id<UIViewControllerAnimatedTransitioning> gemini = DKGeminiMakeAnimatorIfEligible(navCtrl, op, fromVC, toVC);
-                if (gemini) return gemini;
-                if (origAnimIMP) {
-                    return ((id (*)(id, SEL, UINavigationController *, UINavigationControllerOperation, UIViewController *, UIViewController *))origAnimIMP)(
-                        slf, animSel, navCtrl, op, fromVC, toVC);
-                }
-                return nil;
-            };
-        IMP newIMP = imp_implementationWithBlock(animBlock);
-        const char *types = method_getTypeEncoding(origAnimMethod);
-        if (!class_addMethod(delCls, animSel, newIMP, types)) {
-            origAnimIMP = method_setImplementation(origAnimMethod, newIMP);
-        } else {
-            origAnimIMP = method_getImplementation(origAnimMethod);
+@implementation DKGeminiNavDelegateProxy
+
+- (BOOL)respondsToSelector:(SEL)aSelector {
+    if ([super respondsToSelector:aSelector]) return YES;
+    return _targetDelegate != nil && [_targetDelegate respondsToSelector:aSelector];
+}
+
+- (id)forwardingTargetForSelector:(SEL)aSelector {
+    if (_targetDelegate && [_targetDelegate respondsToSelector:aSelector]) {
+        return _targetDelegate;
+    }
+    return [super forwardingTargetForSelector:aSelector];
+}
+
+- (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector {
+    NSMethodSignature *sig = [super methodSignatureForSelector:aSelector];
+    if (!sig && _targetDelegate) {
+        sig = [_targetDelegate methodSignatureForSelector:aSelector];
+    }
+    if (!sig) {
+        sig = [NSMethodSignature signatureWithObjCTypes:"v@:"];
+    }
+    return sig;
+}
+
+- (void)forwardInvocation:(NSInvocation *)anInvocation {
+    if (_targetDelegate && [_targetDelegate respondsToSelector:anInvocation.selector]) {
+        [anInvocation invokeWithTarget:_targetDelegate];
+    }
+}
+
+- (nullable id<UIViewControllerAnimatedTransitioning>)navigationController:(UINavigationController *)navigationController
+                                           animationControllerForOperation:(UINavigationControllerOperation)operation
+                                                        fromViewController:(UIViewController *)fromVC
+                                                          toViewController:(UIViewController *)toVC {
+    if (DKShouldUseGeminiMessageTransition(navigationController, operation, fromVC, toVC)) {
+        DKGeminiDirectTransitionDriver *driver = [[DKGeminiDirectTransitionDriver alloc] init];
+        driver.operation = operation;
+        driver.navigationController = navigationController;
+        if (operation == UINavigationControllerOperationPop
+            && gActiveGeminiInteractor != nil
+            && gActiveGeminiInteractor.interactionInProgress
+            && gActiveGeminiInteractor.attachedViewController == fromVC) {
+            driver.interactor = gActiveGeminiInteractor;
         }
-    } else {
-        id (^animBlock)(id, UINavigationController *, UINavigationControllerOperation, UIViewController *, UIViewController *) =
-            ^id(__unused id slf, UINavigationController *navCtrl, UINavigationControllerOperation op, UIViewController *fromVC, UIViewController *toVC) {
-                return DKGeminiMakeAnimatorIfEligible(navCtrl, op, fromVC, toVC);
-            };
-        IMP newIMP = imp_implementationWithBlock(animBlock);
-        class_addMethod(delCls, animSel, newIMP, "@@:@@q@@");
-        addedNewSelector = YES;
+        return driver;
     }
-
-    Method origInterMethod = class_getInstanceMethod(delCls, interSel);
-    if (origInterMethod) {
-        __block IMP origInterIMP = NULL;
-        id (^interBlock)(id, UINavigationController *, id<UIViewControllerAnimatedTransitioning>) =
-            ^id(id slf, UINavigationController *navCtrl, id<UIViewControllerAnimatedTransitioning> animCtrl) {
-                if ([animCtrl isKindOfClass:DKGeminiMessageTransitionAnimator.class]) {
-                    return ((DKGeminiMessageTransitionAnimator *)animCtrl).interactor;
-                }
-                if (origInterIMP) {
-                    return ((id (*)(id, SEL, UINavigationController *, id<UIViewControllerAnimatedTransitioning>))origInterIMP)(
-                        slf, interSel, navCtrl, animCtrl);
-                }
-                return nil;
-            };
-        IMP newIMP = imp_implementationWithBlock(interBlock);
-        const char *types = method_getTypeEncoding(origInterMethod);
-        if (!class_addMethod(delCls, interSel, newIMP, types)) {
-            origInterIMP = method_setImplementation(origInterMethod, newIMP);
-        } else {
-            origInterIMP = method_getImplementation(origInterMethod);
-        }
-    } else {
-        id (^interBlock)(id, UINavigationController *, id<UIViewControllerAnimatedTransitioning>) =
-            ^id(__unused id slf, __unused UINavigationController *navCtrl, id<UIViewControllerAnimatedTransitioning> animCtrl) {
-                if ([animCtrl isKindOfClass:DKGeminiMessageTransitionAnimator.class]) {
-                    return ((DKGeminiMessageTransitionAnimator *)animCtrl).interactor;
-                }
-                return nil;
-            };
-        IMP newIMP = imp_implementationWithBlock(interBlock);
-        class_addMethod(delCls, interSel, newIMP, "@@:@@@");
-        addedNewSelector = YES;
+    SEL sel = @selector(navigationController:animationControllerForOperation:fromViewController:toViewController:);
+    if (_targetDelegate && [_targetDelegate respondsToSelector:sel]) {
+        return [_targetDelegate navigationController:navigationController
+                     animationControllerForOperation:operation
+                                  fromViewController:fromVC
+                                    toViewController:toVC];
     }
-
-    if (addedNewSelector && nav && nav.delegate) {
-        id cur = nav.delegate;
-        nav.delegate = nil;
-        nav.delegate = cur;
-    }
+    return nil;
 }
+
+- (nullable id<UIViewControllerInteractiveTransitioning>)navigationController:(UINavigationController *)navigationController
+                                  interactionControllerForAnimationController:(id<UIViewControllerAnimatedTransitioning>)animationController {
+    if ([animationController isKindOfClass:DKGeminiDirectTransitionDriver.class]) {
+        return (id<UIViewControllerInteractiveTransitioning>)animationController;
+    }
+    SEL sel = @selector(navigationController:interactionControllerForAnimationController:);
+    if (_targetDelegate && [_targetDelegate respondsToSelector:sel]) {
+        return [_targetDelegate navigationController:navigationController
+         interactionControllerForAnimationController:animationController];
+    }
+    return nil;
+}
+
+@end
 
 static void DKEnsureGeminiNavDelegateForNavigationController(UINavigationController *nav) {
     if (!nav || !NSThread.isMainThread) return;
-    if (!nav.delegate) {
-        if (!objc_getAssociatedObject(nav, &kDKGeminiFallbackDelegateInstalledKey)) {
-            objc_setAssociatedObject(nav, &kDKGeminiFallbackDelegateInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            nav.delegate = [DKGeminiFallbackNavDelegate sharedInstance];
-        }
+    // Strictly isolate to the Message tab's dedicated UINavigationController ONLY;
+    // NEVER touch Home/Search, Friends, or Profile navigation controllers or shared proxy classes!
+    if (!DKIsMessageTabNavigationController(nav)) return;
+
+    id current = nav.delegate;
+    if ([current isKindOfClass:DKGeminiNavDelegateProxy.class]) {
+        return;
     }
-    id currentDelegate = nav.delegate;
-    if (currentDelegate) {
-        DKPatchNavDelegateClassIfNeeded(object_getClass(currentDelegate), nav);
+    DKGeminiNavDelegateProxy *proxy = objc_getAssociatedObject(nav, &kDKGeminiNavProxyKey);
+    if (!proxy) {
+        proxy = [[DKGeminiNavDelegateProxy alloc] init];
+        proxy.ownerNavigationController = nav;
+        objc_setAssociatedObject(nav, &kDKGeminiNavProxyKey, proxy, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (current != proxy) {
+        proxy.targetDelegate = current;
+        nav.delegate = proxy;
     }
 }
 
-#pragma mark - Navigation & Message Controller Hooks
+#pragma mark - Navigation, TabBar Suppression & Message Controller Hooks
 
 %group DKGeminiNavHooks
 
 %hook UINavigationController
 
+- (void)setDelegate:(id<UINavigationControllerDelegate>)delegate {
+    if (delegate && ![delegate isKindOfClass:DKGeminiNavDelegateProxy.class]
+        && DKIsMessageTabNavigationController(self)) {
+        DKGeminiNavDelegateProxy *proxy = objc_getAssociatedObject(self, &kDKGeminiNavProxyKey);
+        if (proxy) {
+            proxy.targetDelegate = delegate;
+            %orig(proxy);
+            return;
+        }
+    }
+    %orig(delegate);
+}
+
 - (void)pushViewController:(UIViewController *)viewController animated:(BOOL)animated {
-    if (animated && DKInteractionMotionEnabled()
-        && (DKIsMessageListRootController(self.viewControllers.firstObject)
-            || DKIsMessageListRootController(self.topViewController)
-            || DKIsMessageChatDetailController(viewController))) {
+    if (animated && DKInteractionMotionEnabled() && DKIsMessageTabNavigationController(self)) {
         DKEnsureGeminiNavDelegateForNavigationController(self);
     }
     %orig(viewController, animated);
-    if (viewController && viewController.isViewLoaded) {
+    if (viewController && viewController.isViewLoaded && DKIsMessageTabNavigationController(self)) {
         DKAttachGeminiInteractivePopIfNeeded(viewController);
     }
 }
 
 - (UIViewController *)popViewControllerAnimated:(BOOL)animated {
-    if (animated && DKInteractionMotionEnabled()
-        && (DKIsMessageListRootController(self.viewControllers.firstObject)
-            || DKIsMessageChatDetailController(self.topViewController))) {
+    if (animated && DKInteractionMotionEnabled() && DKIsMessageTabNavigationController(self)) {
         DKEnsureGeminiNavDelegateForNavigationController(self);
     }
     return %orig(animated);
 }
 
 - (NSArray<__kindof UIViewController *> *)popToViewController:(UIViewController *)viewController animated:(BOOL)animated {
-    if (animated && DKInteractionMotionEnabled()
-        && (DKIsMessageListRootController(self.viewControllers.firstObject)
-            || DKIsMessageListRootController(viewController)
-            || DKIsMessageChatDetailController(self.topViewController))) {
+    if (animated && DKInteractionMotionEnabled() && DKIsMessageTabNavigationController(self)) {
         DKEnsureGeminiNavDelegateForNavigationController(self);
     }
     return %orig(viewController, animated);
 }
 
 - (NSArray<__kindof UIViewController *> *)popToRootViewControllerAnimated:(BOOL)animated {
-    if (animated && DKInteractionMotionEnabled()
-        && (DKIsMessageListRootController(self.viewControllers.firstObject)
-            || DKIsMessageChatDetailController(self.topViewController))) {
+    if (animated && DKInteractionMotionEnabled() && DKIsMessageTabNavigationController(self)) {
         DKEnsureGeminiNavDelegateForNavigationController(self);
     }
     return %orig(animated);
+}
+
+%end
+
+%end
+
+@interface DKGeminiNormalTabBarGuardTarget : UIView
+@end
+
+%group DKGeminiTabBarGuardHooks
+
+%hook DKGeminiNormalTabBarGuardTarget
+
+- (void)setHidden:(BOOL)hidden {
+    %orig(hidden);
+    if (!hidden && gGeminiBottomBarSuppressedCount > 0) {
+        UIView *bar = (UIView *)self;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [bar.layer removeAnimationForKey:@"opacity"];
+        bar.layer.hidden = YES;
+        [CATransaction commit];
+    }
+}
+
+- (void)setAlpha:(CGFloat)alpha {
+    %orig(alpha);
+    if (alpha > 0.01 && gGeminiBottomBarSuppressedCount > 0) {
+        UIView *bar = (UIView *)self;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [bar.layer removeAnimationForKey:@"opacity"];
+        bar.layer.hidden = YES;
+        [CATransaction commit];
+    }
 }
 
 %end
@@ -893,6 +1225,10 @@ static void DKEnsureGeminiNavDelegateForNavigationController(UINavigationControl
 
 %ctor {
     %init(DKGeminiNavHooks);
+    Class normalBarCls = NSClassFromString(@"AWENormalModeTabBar");
+    if (normalBarCls) {
+        %init(DKGeminiTabBarGuardHooks, DKGeminiNormalTabBarGuardTarget = normalBarCls);
+    }
     if (NSClassFromString(@"AWEIMMessageTabRootViewController") || NSClassFromString(@"AWEIMMessageBaseViewController")) {
         %init(DKGeminiMessageLifecycleHooks);
     }
