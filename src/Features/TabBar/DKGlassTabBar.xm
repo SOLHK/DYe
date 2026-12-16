@@ -3001,9 +3001,11 @@ static void DKGlassSuppressFakeTabBarViews(UITabBar *fakeBar) {
 
 static void DKGlassRestoreSuppressedFakeTabBarViews(void) {
     if (!gGlassSuppressedFakeViews || gGlassSuppressedFakeViews.count == 0) return;
-    for (UIView *sub in gGlassSuppressedFakeViews.allObjects) {
-        DKTabBarNativeContentSetSuppressed(sub, NO, YES);
-        if (DKAdjustFadeFactor(sub) == 0.0) DKAdjustFade(sub, 1.0, CGSizeZero);
+    if (!DKInstagramBottomDockActive() && !DKVideoFullscreenOn()) {
+        for (UIView *sub in gGlassSuppressedFakeViews.allObjects) {
+            DKTabBarNativeContentSetSuppressed(sub, NO, YES);
+            if (DKAdjustFadeFactor(sub) == 0.0) DKAdjustFade(sub, 1.0, CGSizeZero);
+        }
     }
     [gGlassSuppressedFakeViews removeAllObjects];
 }

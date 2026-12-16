@@ -3,17 +3,22 @@
 #import "DKInteractionAnimations.h"
 #import "DKInstagramStyle.h"
 #import "DKInstagramSystemThemeSync.h"
+#import "DKTabBarBackdrop.h"
 #import "DKUtils.h"
 #import "DouyinHeaders.h"
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIGestureRecognizerSubclass.h>
+#import <dlfcn.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
+#import <string.h>
 
 static NSInteger gGeminiTransitionActiveCount = 0;
 static NSInteger gGeminiBottomBarSuppressedCount = 0;
 static char kDKGeminiInteractiveControllerKey;
 static char kDKGeminiNavProxyKey;
+static IMP gUIKitNavSetDelegateIMP = NULL;
+static BOOL gAwemeTransitionSwizzledAtLoad = NO;
 
 @class DKGeminiInteractivePopController;
 @class DKGeminiDirectTransitionDriver;
@@ -186,16 +191,30 @@ static BOOL DKListViewAlreadyContainsDockReplica(UIView *listView) {
     return NO;
 }
 
+static BOOL DKIsFakeTabBarView(UIView *view) {
+    if (!view) return NO;
+    static Class fakeCls = Nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        fakeCls = NSClassFromString(@"AWEFakeTabBar");
+    });
+    if (fakeCls && [view isKindOfClass:fakeCls]) return YES;
+    NSString *cls = NSStringFromClass(view.class);
+    return cls && [cls containsString:@"FakeTabBar"];
+}
+
 static UIView *DKBuildDockReplicaForListView(UITabBar *realTabBar,
                                              UIView *aweTabBar,
                                              UIView *listView) {
     if (!listView) return nil;
+    BOOL realIsFake = DKIsFakeTabBarView(realTabBar)
+        || (aweTabBar != nil && (UIView *)realTabBar != aweTabBar);
     UIView *snap = nil;
     SEL aweSnapSel = NSSelectorFromString(@"awe_snapshotImageViewAfterScreenUpdates:");
     if (aweTabBar && [aweTabBar respondsToSelector:aweSnapSel]) {
         snap = ((id (*)(id, SEL, BOOL))objc_msgSend)(aweTabBar, aweSnapSel, NO);
     }
-    if (!snap && realTabBar && [realTabBar respondsToSelector:aweSnapSel]) {
+    if (!snap && realTabBar && !realIsFake && [realTabBar respondsToSelector:aweSnapSel]) {
         snap = ((id (*)(id, SEL, BOOL))objc_msgSend)(realTabBar, aweSnapSel, NO);
     }
     if (!snap && aweTabBar) {
@@ -207,7 +226,7 @@ static UIView *DKBuildDockReplicaForListView(UITabBar *realTabBar,
         if (wasViewHidden) aweTabBar.hidden = YES;
         if (wasLayerHidden) aweTabBar.layer.hidden = YES;
     }
-    if (!snap && realTabBar) {
+    if (!snap && realTabBar && !realIsFake) {
         BOOL wasLayerHidden = realTabBar.layer.isHidden;
         if (wasLayerHidden) realTabBar.layer.hidden = NO;
         snap = [realTabBar snapshotViewAfterScreenUpdates:NO];
@@ -470,6 +489,9 @@ static void DKAttachGeminiInteractivePopIfNeeded(UIViewController *vc) {
     UITabBar *_realTabBar;
     UIView *_aweTabBar;
     UIView *_tabGroupView;
+    BOOL _realTabBarIsFake;
+    BOOL _savedRealTabBarLayerHidden;
+    BOOL _savedTabGroupLayerHidden;
 
     CGFloat _savedListRadius;
     BOOL _savedListMasks;
@@ -555,6 +577,10 @@ static void DKAttachGeminiInteractivePopIfNeeded(UIViewController *vc) {
     _realTabBar = tbc.tabBar;
     _aweTabBar = DKFindDouyinNormalModeTabBar(tbc);
     _tabGroupView = DKFindFloatingTabBarGroupView(_realTabBar.superview);
+    _realTabBarIsFake = DKIsFakeTabBarView(_realTabBar)
+        || (_aweTabBar != nil && (UIView *)_realTabBar != _aweTabBar);
+    _savedRealTabBarLayerHidden = _realTabBar ? _realTabBar.layer.isHidden : YES;
+    _savedTabGroupLayerHidden = _tabGroupView ? _tabGroupView.layer.isHidden : NO;
     _managesBottomBar = (!listVC.hidesBottomBarWhenPushed
                          && chatVC.hidesBottomBarWhenPushed
                          && (_realTabBar != nil || _aweTabBar != nil));
@@ -940,9 +966,15 @@ static void DKAttachGeminiInteractivePopIfNeeded(UIViewController *vc) {
                 if (_realTabBar) {
                     [_realTabBar.layer removeAnimationForKey:@"opacity"];
                     [_realTabBar.layer removeAnimationForKey:@"position"];
-                    _realTabBar.hidden = NO;
-                    _realTabBar.alpha = 1.0;
-                    _realTabBar.layer.hidden = NO;
+                    if (_realTabBarIsFake) {
+                        // AWEFakeTabBar is created hidden on iOS 26/27 and has no Liquid Glass platter backdrop;
+                        // unhiding its layer permanently leaks a misaligned black _UILiquidLensView pill behind AWENormalModeTabBar!
+                        _realTabBar.layer.hidden = YES;
+                    } else {
+                        _realTabBar.hidden = NO;
+                        _realTabBar.alpha = 1.0;
+                        _realTabBar.layer.hidden = _savedRealTabBarLayerHidden;
+                    }
                 }
                 if (_aweTabBar) {
                     [_aweTabBar.layer removeAnimationForKey:@"opacity"];
@@ -952,14 +984,17 @@ static void DKAttachGeminiInteractivePopIfNeeded(UIViewController *vc) {
                     _aweTabBar.layer.hidden = NO;
                 }
                 if (_tabGroupView) {
-                    _tabGroupView.layer.hidden = _tabGroupView.isHidden;
+                    _tabGroupView.layer.hidden = _savedTabGroupLayerHidden;
                 }
                 if (DKInstagramBottomDockActive()) {
                     DKInstagramDockSyncSelection();
                 }
+                DKTabBarBackdropSetNeedsUpdate();
             } else {
                 if (_realTabBar) {
-                    _realTabBar.hidden = YES;
+                    if (!_realTabBarIsFake) {
+                        _realTabBar.hidden = YES;
+                    }
                     _realTabBar.layer.hidden = YES;
                 }
                 if (_aweTabBar) {
@@ -997,29 +1032,92 @@ static void DKAttachGeminiInteractivePopIfNeeded(UIViewController *vc) {
 
 #pragma mark - Per-Instance Message-Only Navigation Delegate Proxy (Zero Global Class Mutation)
 
+static BOOL DKIMPBelongsToImageSubstring(IMP imp, const char *substr) {
+    if (!imp || !substr) return NO;
+    Dl_info info;
+    if (!dladdr((const void *)imp, &info) || !info.dli_fname) return NO;
+    return strstr(info.dli_fname, substr) != NULL;
+}
+
+static void DKCallUIKitDirectSetDelegate(UINavigationController *nav,
+                                         id<UINavigationControllerDelegate> delegate) {
+    if (!nav || !gUIKitNavSetDelegateIMP) return;
+    ((void (*)(id, SEL, id))gUIKitNavSetDelegateIMP)(nav, @selector(setDelegate:), delegate);
+}
+
 @interface DKGeminiNavDelegateProxy : NSObject <UINavigationControllerDelegate>
-@property (nonatomic, strong, nullable) id targetDelegate;
+@property (nonatomic, weak, nullable) id<UINavigationControllerDelegate> targetDelegate;
 @property (nonatomic, weak) UINavigationController *ownerNavigationController;
 @end
 
-@implementation DKGeminiNavDelegateProxy
+@implementation DKGeminiNavDelegateProxy {
+    BOOL _inRespondsQuery;
+    BOOL _inConformsQuery;
+    BOOL _inForwardingTarget;
+    BOOL _inMethodSignature;
+    BOOL _inForwardInvocation;
+    BOOL _inTransitionQuery;
+}
+
+- (void)setTargetDelegate:(id<UINavigationControllerDelegate>)targetDelegate {
+    id candidate = targetDelegate;
+    int hops = 0;
+    while (candidate && [candidate isKindOfClass:DKGeminiNavDelegateProxy.class] && hops < 8) {
+        candidate = ((DKGeminiNavDelegateProxy *)candidate).targetDelegate;
+        hops++;
+    }
+    if (candidate == self || [candidate isKindOfClass:DKGeminiNavDelegateProxy.class]) {
+        _targetDelegate = nil;
+        return;
+    }
+    _targetDelegate = candidate;
+}
 
 - (BOOL)respondsToSelector:(SEL)aSelector {
     if ([super respondsToSelector:aSelector]) return YES;
-    return _targetDelegate != nil && [_targetDelegate respondsToSelector:aSelector];
+    if (_inRespondsQuery) return NO;
+    id target = _targetDelegate;
+    if (!target || target == self) return NO;
+    _inRespondsQuery = YES;
+    BOOL result = [target respondsToSelector:aSelector];
+    _inRespondsQuery = NO;
+    return result;
+}
+
+- (BOOL)conformsToProtocol:(Protocol *)aProtocol {
+    if ([super conformsToProtocol:aProtocol]) return YES;
+    if (_inConformsQuery) return NO;
+    id target = _targetDelegate;
+    if (!target || target == self) return NO;
+    _inConformsQuery = YES;
+    BOOL result = [target conformsToProtocol:aProtocol];
+    _inConformsQuery = NO;
+    return result;
 }
 
 - (id)forwardingTargetForSelector:(SEL)aSelector {
-    if (_targetDelegate && [_targetDelegate respondsToSelector:aSelector]) {
-        return _targetDelegate;
+    if (_inForwardingTarget) return nil;
+    id target = _targetDelegate;
+    if (target && target != self) {
+        _inForwardingTarget = YES;
+        BOOL responds = [target respondsToSelector:aSelector];
+        _inForwardingTarget = NO;
+        if (responds) {
+            return target;
+        }
     }
     return [super forwardingTargetForSelector:aSelector];
 }
 
 - (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector {
     NSMethodSignature *sig = [super methodSignatureForSelector:aSelector];
-    if (!sig && _targetDelegate) {
-        sig = [_targetDelegate methodSignatureForSelector:aSelector];
+    if (!sig && !_inMethodSignature) {
+        id target = _targetDelegate;
+        if (target && target != self) {
+            _inMethodSignature = YES;
+            sig = [target methodSignatureForSelector:aSelector];
+            _inMethodSignature = NO;
+        }
     }
     if (!sig) {
         sig = [NSMethodSignature signatureWithObjCTypes:"v@:"];
@@ -1028,8 +1126,14 @@ static void DKAttachGeminiInteractivePopIfNeeded(UIViewController *vc) {
 }
 
 - (void)forwardInvocation:(NSInvocation *)anInvocation {
-    if (_targetDelegate && [_targetDelegate respondsToSelector:anInvocation.selector]) {
-        [anInvocation invokeWithTarget:_targetDelegate];
+    if (_inForwardInvocation) return;
+    id target = _targetDelegate;
+    if (target && target != self) {
+        _inForwardInvocation = YES;
+        if ([target respondsToSelector:anInvocation.selector]) {
+            [anInvocation invokeWithTarget:target];
+        }
+        _inForwardInvocation = NO;
     }
 }
 
@@ -1049,12 +1153,20 @@ static void DKAttachGeminiInteractivePopIfNeeded(UIViewController *vc) {
         }
         return driver;
     }
+    if (_inTransitionQuery) return nil;
+    id<UINavigationControllerDelegate> target = _targetDelegate;
     SEL sel = @selector(navigationController:animationControllerForOperation:fromViewController:toViewController:);
-    if (_targetDelegate && [_targetDelegate respondsToSelector:sel]) {
-        return [_targetDelegate navigationController:navigationController
-                     animationControllerForOperation:operation
-                                  fromViewController:fromVC
-                                    toViewController:toVC];
+    if (target && target != self) {
+        _inTransitionQuery = YES;
+        id<UIViewControllerAnimatedTransitioning> result = nil;
+        if ([target respondsToSelector:sel]) {
+            result = [target navigationController:navigationController
+                  animationControllerForOperation:operation
+                               fromViewController:fromVC
+                                 toViewController:toVC];
+        }
+        _inTransitionQuery = NO;
+        return result;
     }
     return nil;
 }
@@ -1064,10 +1176,18 @@ static void DKAttachGeminiInteractivePopIfNeeded(UIViewController *vc) {
     if ([animationController isKindOfClass:DKGeminiDirectTransitionDriver.class]) {
         return (id<UIViewControllerInteractiveTransitioning>)animationController;
     }
+    if (_inTransitionQuery) return nil;
+    id<UINavigationControllerDelegate> target = _targetDelegate;
     SEL sel = @selector(navigationController:interactionControllerForAnimationController:);
-    if (_targetDelegate && [_targetDelegate respondsToSelector:sel]) {
-        return [_targetDelegate navigationController:navigationController
-         interactionControllerForAnimationController:animationController];
+    if (target && target != self) {
+        _inTransitionQuery = YES;
+        id<UIViewControllerInteractiveTransitioning> result = nil;
+        if ([target respondsToSelector:sel]) {
+            result = [target navigationController:navigationController
+      interactionControllerForAnimationController:animationController];
+        }
+        _inTransitionQuery = NO;
+        return result;
     }
     return nil;
 }
@@ -1075,7 +1195,7 @@ static void DKAttachGeminiInteractivePopIfNeeded(UIViewController *vc) {
 @end
 
 static void DKEnsureGeminiNavDelegateForNavigationController(UINavigationController *nav) {
-    if (!nav || !NSThread.isMainThread) return;
+    if (!nav || !NSThread.isMainThread || !DKInteractionMotionEnabled()) return;
     // Strictly isolate to the Message tab's dedicated UINavigationController ONLY;
     // NEVER touch Home/Search, Friends, or Profile navigation controllers or shared proxy classes!
     if (!DKIsMessageTabNavigationController(nav)) return;
@@ -1083,6 +1203,15 @@ static void DKEnsureGeminiNavDelegateForNavigationController(UINavigationControl
     id current = nav.delegate;
     if ([current isKindOfClass:DKGeminiNavDelegateProxy.class]) {
         return;
+    }
+    if (!current) {
+        SEL proxySel = NSSelectorFromString(@"transition_navigationProxyDelegate");
+        if ([nav respondsToSelector:proxySel]) {
+            id candidate = ((id (*)(id, SEL))objc_msgSend)(nav, proxySel);
+            if (candidate && ![candidate isKindOfClass:DKGeminiNavDelegateProxy.class]) {
+                current = candidate;
+            }
+        }
     }
     DKGeminiNavDelegateProxy *proxy = objc_getAssociatedObject(nav, &kDKGeminiNavProxyKey);
     if (!proxy) {
@@ -1092,21 +1221,49 @@ static void DKEnsureGeminiNavDelegateForNavigationController(UINavigationControl
     }
     if (current != proxy) {
         proxy.targetDelegate = current;
-        nav.delegate = proxy;
+        // Write directly to UIKitCore's real -[UINavigationController setDelegate:], completely bypassing
+        // AwemeCore's swizzled transition_setDelegate: so AWETransitionManager NEVER wraps our proxy in a cycle.
+        DKCallUIKitDirectSetDelegate(nav, proxy);
     }
 }
 
 #pragma mark - Navigation, TabBar Suppression & Message Controller Hooks
+
+@interface UINavigationController (DKGeminiAwemeTransition)
+- (void)transition_setDelegate:(id<UINavigationControllerDelegate>)delegate;
+@end
 
 %group DKGeminiNavHooks
 
 %hook UINavigationController
 
 - (void)setDelegate:(id<UINavigationControllerDelegate>)delegate {
-    if (delegate && ![delegate isKindOfClass:DKGeminiNavDelegateProxy.class]
-        && DKIsMessageTabNavigationController(self)) {
+    if (!DKIsMessageTabNavigationController(self)) {
+        %orig(delegate);
+        return;
+    }
+    if (gAwemeTransitionSwizzledAtLoad) {
+        // Load Order 2: %orig is AwemeCore's transition_setDelegate:.
+        // NEVER forward DKGeminiNavDelegateProxy into AwemeCore, or AWETransitionManager will form a cycle!
+        if ([delegate isKindOfClass:DKGeminiNavDelegateProxy.class]) {
+            DKCallUIKitDirectSetDelegate(self, delegate);
+            return;
+        }
+        %orig(delegate);
         DKGeminiNavDelegateProxy *proxy = objc_getAssociatedObject(self, &kDKGeminiNavProxyKey);
-        if (proxy) {
+        if (proxy && DKInteractionMotionEnabled()) {
+            id installed = self.delegate;
+            if (installed && installed != proxy) {
+                proxy.targetDelegate = installed;
+                DKCallUIKitDirectSetDelegate(self, proxy);
+            }
+        }
+        return;
+    }
+    // Load Order 1: %orig is UIKitCore's real -[UINavigationController setDelegate:].
+    if (delegate && ![delegate isKindOfClass:DKGeminiNavDelegateProxy.class]) {
+        DKGeminiNavDelegateProxy *proxy = objc_getAssociatedObject(self, &kDKGeminiNavProxyKey);
+        if (proxy && DKInteractionMotionEnabled()) {
             proxy.targetDelegate = delegate;
             %orig(proxy);
             return;
@@ -1144,6 +1301,50 @@ static void DKEnsureGeminiNavDelegateForNavigationController(UINavigationControl
         DKEnsureGeminiNavDelegateForNavigationController(self);
     }
     return %orig(animated);
+}
+
+%end
+
+%end
+
+%group DKGeminiTransitionSetDelegateHooks
+
+%hook UINavigationController
+
+- (void)transition_setDelegate:(id<UINavigationControllerDelegate>)delegate {
+    if (!DKIsMessageTabNavigationController(self)) {
+        %orig(delegate);
+        return;
+    }
+    if (!gAwemeTransitionSwizzledAtLoad) {
+        // Load Order 1: once AwemeCore's +awetransition_install swaps setDelegate: <-> transition_setDelegate:,
+        // this hook becomes the live setDelegate: sitting in front of AwemeCore's transition_setDelegate:.
+        // Intercept DKGeminiNavDelegateProxy BEFORE AwemeCore can ever wrap it inside AWETransitionManager.
+        if ([delegate isKindOfClass:DKGeminiNavDelegateProxy.class]) {
+            DKCallUIKitDirectSetDelegate(self, delegate);
+            return;
+        }
+        %orig(delegate);
+        DKGeminiNavDelegateProxy *proxy = objc_getAssociatedObject(self, &kDKGeminiNavProxyKey);
+        if (proxy && DKInteractionMotionEnabled()) {
+            id installed = self.delegate;
+            if (installed && installed != proxy) {
+                proxy.targetDelegate = installed;
+                DKCallUIKitDirectSetDelegate(self, proxy);
+            }
+        }
+        return;
+    }
+    // Load Order 2: %orig is UIKitCore's real -[UINavigationController setDelegate:].
+    if (delegate && ![delegate isKindOfClass:DKGeminiNavDelegateProxy.class]) {
+        DKGeminiNavDelegateProxy *proxy = objc_getAssociatedObject(self, &kDKGeminiNavProxyKey);
+        if (proxy && DKInteractionMotionEnabled()) {
+            proxy.targetDelegate = delegate;
+            %orig(proxy);
+            return;
+        }
+    }
+    %orig(delegate);
 }
 
 %end
@@ -1224,7 +1425,32 @@ static void DKEnsureGeminiNavDelegateForNavigationController(UINavigationControl
 %end
 
 %ctor {
+    Class navCls = UINavigationController.class;
+    SEL setDelSel = @selector(setDelegate:);
+    SEL transSetDelSel = NSSelectorFromString(@"transition_setDelegate:");
+    Method setDelMethod = class_getInstanceMethod(navCls, setDelSel);
+    Method transSetDelMethod = transSetDelSel ? class_getInstanceMethod(navCls, transSetDelSel) : NULL;
+    IMP setDelIMP = setDelMethod ? method_getImplementation(setDelMethod) : NULL;
+    IMP transSetDelIMP = transSetDelMethod ? method_getImplementation(transSetDelMethod) : NULL;
+
+    if (DKIMPBelongsToImageSubstring(setDelIMP, "UIKit")) {
+        gUIKitNavSetDelegateIMP = setDelIMP;
+        gAwemeTransitionSwizzledAtLoad = NO;
+    } else if (DKIMPBelongsToImageSubstring(transSetDelIMP, "UIKit")) {
+        gUIKitNavSetDelegateIMP = transSetDelIMP;
+        gAwemeTransitionSwizzledAtLoad = YES;
+    } else if (transSetDelIMP && DKIMPBelongsToImageSubstring(setDelIMP, "Aweme")) {
+        gUIKitNavSetDelegateIMP = transSetDelIMP;
+        gAwemeTransitionSwizzledAtLoad = YES;
+    } else {
+        gUIKitNavSetDelegateIMP = setDelIMP;
+        gAwemeTransitionSwizzledAtLoad = NO;
+    }
+
     %init(DKGeminiNavHooks);
+    if (transSetDelMethod) {
+        %init(DKGeminiTransitionSetDelegateHooks);
+    }
     Class normalBarCls = NSClassFromString(@"AWENormalModeTabBar");
     if (normalBarCls) {
         %init(DKGeminiTabBarGuardHooks, DKGeminiNormalTabBarGuardTarget = normalBarCls);
