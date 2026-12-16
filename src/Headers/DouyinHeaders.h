@@ -83,15 +83,27 @@
 @property (nonatomic, strong) AWEAwemeDetailTableView *tableView;
 @property (nonatomic, strong) AWEAwemeDetailBottomBarCoordinator *bottomBarCoordinator;
 @property (nonatomic, copy) NSString *referString;
+@property (nonatomic, strong) NSMutableArray *cellCachedInfoArray;
+@property (nonatomic, assign) long long currentIndex;
+@property (nonatomic, assign) double currentCellOriginY;
+@property (nonatomic, assign) long long indexWhenStartDraggingDetail;
 - (BOOL)canShowFixedBottomBar;
 - (void)setBottomBarHidden:(BOOL)hidden;
 - (NSString *)realReferString;
 - (void)setupDetailTableView;
 - (id)liveCardLayoutController;
+- (double)cellHeight;
 - (double)fixedCellHeight;
 - (double)cellHeightAtIndex:(long long)index;
 - (double)contentOffsetYForCellAtIndex:(long long)index;
+- (double)indexForContentOffsetY:(double)offsetY;
+- (long long)handlePagingWithScrollView:(UIScrollView *)scrollView withVelocity:(CGPoint)velocity targetContentOffset:(CGPoint *)targetContentOffset;
 - (void)adjustTableViewHeightForTargetIndex:(long long)index;
+- (void)p_registerSmartSlideDecisionStrategyForPageSnapController:(id)snapController;
+- (long long)smartSlidePageSnapSourceIndexAtDragBegin;
+- (long long)smartSlidePageSnapCurrentIndex;
+- (double)smartSlidePageSnapCellHeightForIndex:(long long)index;
+- (BOOL)smartSlidePageSnapGetPageOriginY:(double *)outOriginY forIndex:(long long)index;
 @end
 
 @interface AWELivePostWorkLiveCardLayoutController : NSObject

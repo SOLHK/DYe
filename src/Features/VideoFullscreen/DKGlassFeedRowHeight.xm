@@ -556,6 +556,33 @@ NSString *DKGlassFeedRowHeightStats(void) {
 %end
 
 // 详情页也可能直接分发给代理。已向前翻页的落点不会再被修正。
+// 同时在注册分页策略与起手拖拽时重新校准连滑物理态，防止入栈前 referString 未就绪时误摘除搜索详情原生分页吸附器。
+%group DKDetailSmartSlideStrategyGuard
+%hook AWEAwemeDetailTableViewController
+- (void)p_registerSmartSlideDecisionStrategyForPageSnapController:(id)snapController {
+    %orig(snapController);
+    if (!NSThread.isMainThread || !self.isViewLoaded) return;
+    UITableView *table = self.tableView;
+    DKSyncTableDecelerationMode(table, DKFeedSmoothShouldBypassPageSnap(table));
+}
+%end
+%end
+
+%group DKDetailScrollBeginSync
+%hook AWEAwemeDetailTableViewController
+- (void)scrollViewWillBeginDragging:(UIScrollView *)scrollView {
+    UITableView *table = self.tableView;
+    if (scrollView && scrollView == table) {
+        BOOL smoothOn = DKFeedSmoothShouldBypassPageSnap(table);
+        if (smoothOn || DKFeedSmoothStateForTable(table, NO)) {
+            DKSyncTableDecelerationMode(table, smoothOn);
+        }
+    }
+    %orig(scrollView);
+}
+%end
+%end
+
 %group DKDetailNativeRelease
 %hook AWEAwemeDetailTableViewController
 - (void)scrollViewWillEndDragging:(UIScrollView *)scrollView
@@ -682,6 +709,12 @@ NSString *DKGlassFeedRowHeightStats(void) {
         }
     }
 
+    if (class_getInstanceMethod(gDKDetailControllerClass, @selector(p_registerSmartSlideDecisionStrategyForPageSnapController:))) {
+        %init(DKDetailSmartSlideStrategyGuard);
+    }
+    if (class_getInstanceMethod(gDKDetailControllerClass, @selector(scrollViewWillBeginDragging:))) {
+        %init(DKDetailScrollBeginSync);
+    }
     if ([gDKDetailControllerClass instancesRespondToSelector:@selector(scrollViewWillEndDragging:withVelocity:targetContentOffset:)]) {
         %init(DKDetailNativeRelease);
     }

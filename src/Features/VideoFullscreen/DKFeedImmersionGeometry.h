@@ -143,4 +143,39 @@ static inline double DKFeedOffsetAfterResize(double offset,
     return newRowOrigin + (offset - oldRowOrigin) / oldRowHeight * newRowHeight;
 }
 
+// Map a detail scroll offset onto the actual UITableView row rects so page
+// snapping, active-cell handoff and scroll progress never drift by the 83pt
+// bottom-bar reservation cached before search viewport expansion.
+static inline double DKDetailContinuousIndexForOffsetY(double offsetY,
+                                                       int rowCount,
+                                                       int hitRow,
+                                                       double rowMinY,
+                                                       double rowHeight,
+                                                       double firstRowMinY,
+                                                       double firstRowHeight,
+                                                       double lastRowMinY,
+                                                       double lastRowHeight,
+                                                       int clampBounds) {
+    if (!isfinite(offsetY) || rowCount <= 0) return 0.0;
+    if (isfinite(firstRowMinY) && firstRowHeight > 0.5 && offsetY <= firstRowMinY) {
+        if (clampBounds) return 0.0;
+        return (offsetY - firstRowMinY) / firstRowHeight;
+    }
+    if (isfinite(lastRowMinY) && lastRowHeight > 0.5 && offsetY >= lastRowMinY + lastRowHeight) {
+        if (clampBounds) return (double)(rowCount - 1);
+        return (double)(rowCount - 1) + (offsetY - lastRowMinY) / lastRowHeight;
+    }
+    if (hitRow < 0 || hitRow >= rowCount || !isfinite(rowMinY) || !isfinite(rowHeight) || rowHeight <= 0.5) {
+        return 0.0;
+    }
+    double frac = (offsetY - rowMinY) / rowHeight;
+    if (frac < 0.0) frac = 0.0;
+    if (frac > 1.0) frac = 1.0;
+    double result = (double)hitRow + frac;
+    if (clampBounds && result > (double)(rowCount - 1)) {
+        result = (double)(rowCount - 1);
+    }
+    return result;
+}
+
 #endif

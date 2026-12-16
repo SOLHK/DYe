@@ -254,6 +254,31 @@ int main(void) {
     expect(isnan(DKFeedOffsetAfterResize(NAN, 0.0, 873.0, 0.0, 956.0)),
            "nonfinite source offset is not converted into a plausible new row");
 
+    // 41.5.0 search detail regression (capture 1797343520): 29 rows expanded from
+    // 873pt to 956pt behind the 83pt comment bar. Continuous offset-to-index
+    // mapping must track the true 956pt UITableView row geometry (not stale 873pt
+    // cache where row 6 lands 498pt short halfway between two videos and row 12
+    // lands at 10559 = 11*873 + 956 instead of 11472 = 12*956).
+    expect(close_to(DKDetailContinuousIndexForOffsetY(0.0, 29, 0, 0.0, 956.0, 0.0, 956.0, 28.0 * 956.0, 956.0, 1), 0.0),
+           "search detail row 0 start");
+    expect(close_to(DKDetailContinuousIndexForOffsetY(478.0, 29, 0, 0.0, 956.0, 0.0, 956.0, 28.0 * 956.0, 956.0, 1), 0.5),
+           "search detail mid swipe row 0->1");
+    expect(close_to(DKDetailContinuousIndexForOffsetY(956.0, 29, 1, 956.0, 956.0, 0.0, 956.0, 28.0 * 956.0, 956.0, 1), 1.0),
+           "search detail row 1 exact snap");
+    expect(close_to(DKDetailContinuousIndexForOffsetY(5736.0, 29, 6, 5736.0, 956.0, 0.0, 956.0, 28.0 * 956.0, 956.0, 1), 6.0),
+           "search detail row 6 exact snap without 498pt half-page drift");
+    expect(close_to(DKDetailContinuousIndexForOffsetY(11472.0, 29, 12, 11472.0, 956.0, 0.0, 956.0, 28.0 * 956.0, 956.0, 1), 12.0),
+           "search detail row 12 exact snap at 11472");
+    expect(close_to(DKDetailContinuousIndexForOffsetY(-43.0, 29, 0, 0.0, 956.0, 0.0, 956.0, 28.0 * 956.0, 956.0, 1), 0.0),
+           "search detail top bounce clamped when native clamps");
+    expect(close_to(DKDetailContinuousIndexForOffsetY(-478.0, 29, 0, 0.0, 956.0, 0.0, 956.0, 28.0 * 956.0, 956.0, 0), -0.5),
+           "search detail top bounce unclamped when native unclamped");
+    // Mixed-height card (320pt special card at row 1, 956pt video at row 2 starting at 1276pt):
+    expect(close_to(DKDetailContinuousIndexForOffsetY(1116.0, 10, 1, 956.0, 320.0, 0.0, 956.0, 8924.0, 956.0, 1), 1.5),
+           "search detail mixed-height special card midpoint");
+    expect(close_to(DKDetailContinuousIndexForOffsetY(1276.0, 10, 2, 1276.0, 956.0, 0.0, 956.0, 8924.0, 956.0, 1), 2.0),
+           "search detail video row after mixed-height special card");
+
     printf("PASS: %u feed immersion geometry checks\n", checks);
     return EXIT_SUCCESS;
 }

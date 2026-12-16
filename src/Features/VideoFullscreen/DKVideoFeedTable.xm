@@ -463,6 +463,10 @@ static void DKSyncFeedTableLayout(UITableView *table, DKFeedTableLayoutStats *st
     if (DKVideoFullscreenOn() || DKVideoSearchViewportActive(self.tableView))
         DKSyncFeedTableLayout(self.tableView, &gDetailTableLayoutPreStats);
     %orig;
+    if (DKSearchWantsViewport() && !DKVideoSearchViewportActive(self.tableView)
+        && DKVideoUsesNativeSearchGeometry(self.tableView, self)) {
+        DKPrepareMountedSearchTable(self.tableView);
+    }
     if (!DKVideoFullscreenOn() && !DKVideoSearchViewportActive(self.tableView)) return;
     DKSyncFeedTableLayout(self.tableView, &gDetailTableLayoutStats);
 }
@@ -561,6 +565,18 @@ BOOL DKVideoFeedTablePinHUDViewIfNeeded(UIView *view) {
 
 #pragma mark - 还原与空闲安全重排
 
+static AWEAwemeDetailTableViewController *DKDetailOwnerForTable(UITableView *table) {
+    if (!table) return nil;
+    Class detailCls = NSClassFromString(@"AWEAwemeDetailTableViewController");
+    if (!detailCls) return nil;
+    id delegate = table.delegate;
+    if ([delegate isKindOfClass:detailCls]) return (AWEAwemeDetailTableViewController *)delegate;
+    for (UIResponder *r = table.nextResponder; r; r = r.nextResponder) {
+        if ([r isKindOfClass:detailCls]) return (AWEAwemeDetailTableViewController *)r;
+    }
+    return nil;
+}
+
 static void DKRefreshFeedTable(UITableView *table) {
     if (!table) return;
     NSNumber *search = objc_getAssociatedObject(table, &kDKSearchViewportKey);
@@ -602,8 +618,16 @@ static void DKRefreshFeedTable(UITableView *table) {
         [gStretchedTables removeObject:table];
     }
 
+    AWEAwemeDetailTableViewController *detailOwner = DKDetailOwnerForTable(table);
+
     [UIView performWithoutAnimation:^{
         table.frame = target;
+        if ([detailOwner respondsToSelector:@selector(cellCachedInfoArray)]) {
+            id cached = [detailOwner cellCachedInfoArray];
+            if ([cached isKindOfClass:NSMutableArray.class]) {
+                [(NSMutableArray *)cached removeAllObjects];
+            }
+        }
         [table beginUpdates];
         [table endUpdates];
         [table layoutIfNeeded];
@@ -619,6 +643,9 @@ static void DKRefreshFeedTable(UITableView *table) {
             CGPoint nextOffset = CGPointMake(offset.x, MIN(MAX(y, minY), maxY));
             if (fabs(nextOffset.y - table.contentOffset.y) > kDKFeedTolerance) {
                 table.contentOffset = nextOffset;
+            }
+            if ([detailOwner respondsToSelector:@selector(setCurrentCellOriginY:)]) {
+                [detailOwner setCurrentCellOriginY:CGRectGetMinY(newRow)];
             }
         }
         [table.superview setNeedsLayout];
