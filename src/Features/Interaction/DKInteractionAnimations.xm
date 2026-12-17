@@ -1622,23 +1622,9 @@ static void DKMotionPage(UIViewController *controller, BOOL entering, DKMotionPa
             return;
         }
         if (kind == DKMotionPageKindSearchVideoDetail) {
-            // 搜索视频/图文详情页由抖音原生过渡代理（transition_navigationProxyDelegate）驱动跟手缩小落回瀑布流卡片，
-            // 有转场协调器时绝不叠加反向 transform 动画抢占返回手势与按钮缩放轨迹！
-            if (!DKControllerIsActuallyDismissingOrPopping(controller) || transition != nil) return;
-            CATransform3D livePagePose = DKAdditivePresentationTransform(view, DKPageKey);
-            [view.layer removeAnimationForKey:DKPageKey];
-            CABasicAnimation *popOut = [CABasicAnimation animationWithKeyPath:@"transform"];
-            popOut.additive = YES;
-            popOut.fromValue = [NSValue valueWithCATransform3D:livePagePose];
-            CATransform3D exitPose = DKMotionTransformXYScale(0.0, 16.0, 0.972, 0.972);
-            popOut.toValue = [NSValue valueWithCATransform3D:exitPose];
-            popOut.duration = 0.25;
-            popOut.timingFunction = DKLiquidExitCurve();
-            popOut.fillMode = kCAFillModeForwards;
-            popOut.removedOnCompletion = NO;
-            DKMotionConfigureHighFPS(popOut);
-            [view.layer addAnimation:popOut forKey:DKPageKey];
-            DKScheduleHeldAnimationRollbackOnCancel(controller);
+            // 搜索视频/图文详情页由抖音原生缩放过渡代理（transition_navigationProxyDelegate）全程驱动，
+            // 侧滑手势与左上角返回按钮均不得叠加反向 transform 动画抢占轨迹。
+            return;
         }
         return;
     }
@@ -1702,9 +1688,8 @@ static void DKMotionPage(UIViewController *controller, BOOL entering, DKMotionPa
                                                 18.8, 0.91, 1.8, 0.0, NO);
         }
     } else if (kind == DKMotionPageKindSearchVideoDetail) {
-        CATransform3D zoomStart = DKMotionTransformXYScale(0.0, 20.0, 0.968, 0.968);
-        DKMotionSpringTransform(view, DKPageKey, zoomStart, CATransform3DIdentity,
-                                17.2, 0.87, 0.0, NO);
+        // 搜索视频详情页由抖音原生缩放转场接管进入与返回，不叠加额外 zoomStart 抢占手势起点。
+        return;
     } else if (kind == DKMotionPageKindSearchPage) {
         // 进入搜索页：保持外层整页满幅 scale=1.0 不缩边露底，由顶栏搜索框容器与下方榜单主体做柔和错峰纵向流体舒展
         UIView *topBar = nil;

@@ -22,12 +22,13 @@ static char kDKVideoSwitchModalStateKey;
 @implementation DKVideoSwitchWeakLayerBox
 @end
 
-static CALayer *DKVideoSwitchFindMediaLayerRecursive(UIView *node, Class mergeCls, Class storyCls, NSUInteger depth) {
-    if (!node || depth > 4) return nil;
+static CALayer *DKVideoSwitchFindMediaLayerRecursive(UIView *node, Class mergeCls, Class richCls, Class storyCls, NSUInteger depth) {
+    if (!node || depth > 5 || node.isHidden || node.alpha <= 0.01) return nil;
+    if (richCls && [node.nextResponder isKindOfClass:richCls]) return node.layer;
     if (mergeCls && [node.nextResponder isKindOfClass:mergeCls]) return node.layer;
     if (storyCls && [node isKindOfClass:storyCls]) return node.layer;
     for (UIView *sub in node.subviews) {
-        CALayer *found = DKVideoSwitchFindMediaLayerRecursive(sub, mergeCls, storyCls, depth + 1);
+        CALayer *found = DKVideoSwitchFindMediaLayerRecursive(sub, mergeCls, richCls, storyCls, depth + 1);
         if (found) return found;
     }
     return nil;
@@ -38,17 +39,19 @@ static CALayer *DKVideoSwitchMediaLayerForCell(UITableViewCell *cell) {
     NSUInteger subCount = cell.contentView.subviews.count;
     DKVideoSwitchWeakLayerBox *box = objc_getAssociatedObject(cell, &kDKVideoSwitchMediaLayerBoxKey);
     if (box) {
-        if (box.layer && box.layer.superlayer) return box.layer;
+        if (box.layer && box.layer.superlayer && !box.layer.isHidden && box.layer.opacity > 0.01f) return box.layer;
         if (box.searched && box.subviewCountStamp == subCount && !box.layer) return nil;
     }
     static Class mergeCls = Nil;
+    static Class richCls = Nil;
     static Class storyCls = Nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         mergeCls = NSClassFromString(@"AWEDPlayerViewController_Merge");
+        richCls = NSClassFromString(@"RichContentContainerViewController");
         storyCls = NSClassFromString(@"AWEStoryContainerCollectionView");
     });
-    CALayer *resolved = DKVideoSwitchFindMediaLayerRecursive(cell.contentView, mergeCls, storyCls, 0);
+    CALayer *resolved = DKVideoSwitchFindMediaLayerRecursive(cell.contentView, mergeCls, richCls, storyCls, 0);
     if (!box) {
         box = [[DKVideoSwitchWeakLayerBox alloc] init];
         objc_setAssociatedObject(cell, &kDKVideoSwitchMediaLayerBoxKey, box, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -339,6 +342,48 @@ void DKVideoSwitchSpeedCancelForTable(UIScrollView *scrollView) {
     }
 }
 
+static BOOL DKVideoSwitchResolveFallbackTargetY(UITableView *table,
+                                                   CGFloat startY,
+                                                   CGFloat offsetVelocityPtsPerSec,
+                                                   CGFloat *outDestY) {
+    if (!table || !outDestY || [table numberOfSections] <= 0) return NO;
+    NSInteger count = [table numberOfRowsInSection:0];
+    if (count <= 0) return NO;
+    CGFloat pageH = CGRectGetHeight(table.bounds);
+    if (!isfinite(pageH) || pageH < 120.0) return NO;
+    CGFloat insetTop = table.adjustedContentInset.top;
+    CGFloat currentTop = startY + insetTop;
+
+    NSInteger curRow = (NSInteger)llround(currentTop / pageH);
+    NSIndexPath *hit = [table indexPathForRowAtPoint:CGPointMake(CGRectGetMidX(table.bounds), MAX(0.0, currentTop + pageH * 0.5))];
+    if (hit && hit.section == 0 && hit.row >= 0 && hit.row < count) {
+        curRow = hit.row;
+    }
+    if (curRow < 0) curRow = 0;
+    if (curRow >= count) curRow = count - 1;
+
+    CGRect curRect = [table rectForRowAtIndexPath:[NSIndexPath indexPathForRow:curRow inSection:0]];
+    CGFloat curRowY = (!CGRectIsEmpty(curRect) && isfinite(CGRectGetMinY(curRect)))
+        ? (CGRectGetMinY(curRect) - insetTop)
+        : (curRow * pageH - insetTop);
+
+    CGFloat dragDelta = startY - curRowY;
+    NSInteger targetRow = curRow;
+    if (offsetVelocityPtsPerSec > 260.0 || dragDelta > pageH * 0.24) {
+        if (curRow + 1 < count) targetRow = curRow + 1;
+    } else if (offsetVelocityPtsPerSec < -260.0 || dragDelta < -pageH * 0.24) {
+        if (curRow - 1 >= 0) targetRow = curRow - 1;
+    }
+
+    CGRect targetRect = [table rectForRowAtIndexPath:[NSIndexPath indexPathForRow:targetRow inSection:0]];
+    CGFloat destY = (!CGRectIsEmpty(targetRect) && isfinite(CGRectGetMinY(targetRect)))
+        ? (CGRectGetMinY(targetRect) - insetTop)
+        : (targetRow * pageH - insetTop);
+    if (!isfinite(destY) || fabs(destY - startY) <= 0.5) return NO;
+    *outDestY = destY;
+    return YES;
+}
+
 BOOL DKVideoSwitchSpeedInterceptRelease(UITableView *table,
                                         id delegate,
                                         CGFloat offsetVelocityPtsPerSec,
@@ -358,7 +403,12 @@ BOOL DKVideoSwitchSpeedInterceptRelease(UITableView *table,
     CGFloat destY = targetContentOffset->y;
     CGFloat deltaY = destY - startY;
     if (!isfinite(startY) || !isfinite(destY) || fabs(deltaY) <= 0.5) {
-        return NO;
+        // On Douyin 41.5+, AWEPageSnapController may zero *targetContentOffset back to startY.
+        // Fall back to deterministic single-page row resolution so custom speed ALWAYS works.
+        if (!DKVideoSwitchResolveFallbackTargetY(table, startY, offsetVelocityPtsPerSec, &destY)) {
+            return NO;
+        }
+        deltaY = destY - startY;
     }
 
     double cfgSec = (double)DKCustomVideoSwitchConfiguredDuration();

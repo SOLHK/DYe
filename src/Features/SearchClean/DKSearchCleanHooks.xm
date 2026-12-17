@@ -82,6 +82,21 @@ static UIViewController *DKSearchOwningSearchVC(UIView *view) {
     return nil;
 }
 
+static BOOL DKSearchHasActiveNavigationTransition(UIView *view) {
+    for (UIResponder *r = view; r; r = r.nextResponder) {
+        if ([r isKindOfClass:UIViewController.class]) {
+            UIViewController *vc = (UIViewController *)r;
+            if (vc.transitionCoordinator != nil || vc.navigationController.transitionCoordinator != nil) {
+                return YES;
+            }
+            if ([vc isKindOfClass:UINavigationController.class]) {
+                return ((UINavigationController *)vc).transitionCoordinator != nil;
+            }
+        }
+    }
+    return NO;
+}
+
 static BOOL DKSearchViewBelongsToSearchHierarchy(UIView *view) {
     for (UIResponder *r = view; r; r = r.nextResponder) {
         if ([r isKindOfClass:UIViewController.class]) {
@@ -1841,11 +1856,10 @@ static void DKSearchQueryChanged(UIViewController *vc, id text) {
 - (void)viewDidLayoutSubviews {
     %orig;
     UIViewController *vc = (UIViewController *)self;
-    DKSearchSyncVCGlass(vc);
-    if (vc.navigationController.transitionCoordinator != nil
-        && objc_getAssociatedObject(vc, @selector(dk_searchInitialDarkThemed))) {
+    if (vc.navigationController.transitionCoordinator != nil) {
         return;
     }
+    DKSearchSyncVCGlass(vc);
     DKSearchUnifyDarkHeaderForVC(vc);
 }
 - (void)setTopBarBackgroundViewIfNeed {
@@ -1935,10 +1949,15 @@ static void DKSearchQueryChanged(UIViewController *vc, id text) {
     %orig;
     UIViewController *vc = (UIViewController *)self;
     if ([vc.parentViewController isKindOfClass:NSClassFromString(@"AWESearchViewController")]) {
-        DKSearchFastHeaderSyncOnPopIfEligible(vc.parentViewController);
-        DKSearchSyncVCGlass(vc.parentViewController);
+        UIViewController *parent = vc.parentViewController;
+        if (parent.navigationController.transitionCoordinator != nil || vc.transitionCoordinator != nil) {
+            return;
+        }
+        DKSearchFastHeaderSyncOnPopIfEligible(parent);
+        DKSearchSyncVCGlass(parent);
         return;
     }
+    if (vc.navigationController.transitionCoordinator != nil || vc.transitionCoordinator != nil) return;
     DKSearchUnifyDarkHeaderInView(vc.viewIfLoaded, 0);
 }
 - (void)viewDidAppear:(BOOL)animated {
@@ -1952,6 +1971,7 @@ static void DKSearchQueryChanged(UIViewController *vc, id text) {
 - (void)viewDidLayoutSubviews {
     %orig;
     UIViewController *vc = (UIViewController *)self;
+    if (vc.navigationController.transitionCoordinator != nil || vc.transitionCoordinator != nil) return;
     DKSearchUnifyDarkHeaderInView(vc.viewIfLoaded, 0);
     if ([vc.parentViewController isKindOfClass:NSClassFromString(@"AWESearchViewController")]) {
         DKSearchScheduleCoalescedDarkPass(vc.parentViewController);
@@ -1967,6 +1987,7 @@ static void DKSearchQueryChanged(UIViewController *vc, id text) {
     %orig;
     UIView *cell = (UIView *)self;
     if (!cell.window || DKAppearanceFollowsDouyin()) return;
+    if (DKSearchHasActiveNavigationTransition(cell)) return;
     if (!DKSearchViewBelongsToSearchHierarchy(cell)) return;
     if (DKPluginInterfaceStyle(cell) == UIUserInterfaceStyleDark) {
         [CATransaction begin];
@@ -1983,6 +2004,7 @@ static void DKSearchQueryChanged(UIViewController *vc, id text) {
     %orig;
     UIView *cell = (UIView *)self;
     if (!cell.window || DKAppearanceFollowsDouyin()) return;
+    if (DKSearchHasActiveNavigationTransition(cell)) return;
     if (!DKSearchViewBelongsToSearchHierarchy(cell)) return;
     if (DKPluginInterfaceStyle(cell) == UIUserInterfaceStyleDark) {
         [CATransaction begin];
@@ -2007,6 +2029,7 @@ static void DKSearchQueryChanged(UIViewController *vc, id text) {
     %orig;
     UIView *lv = (UIView *)self;
     if (!lv.window || DKAppearanceFollowsDouyin()) return;
+    if (DKSearchHasActiveNavigationTransition(lv)) return;
     if (!DKSearchViewBelongsToSearchHierarchy(lv)) return;
     if (DKPluginInterfaceStyle(lv) == UIUserInterfaceStyleDark) {
         [CATransaction begin];
@@ -2020,6 +2043,7 @@ static void DKSearchQueryChanged(UIViewController *vc, id text) {
     %orig;
     UIView *lv = (UIView *)self;
     if (!subview || !lv.window || DKAppearanceFollowsDouyin()) return;
+    if (DKSearchHasActiveNavigationTransition(lv)) return;
     if (!DKSearchViewBelongsToSearchHierarchy(lv)) return;
     if (DKPluginInterfaceStyle(lv) == UIUserInterfaceStyleDark) {
         [CATransaction begin];

@@ -688,6 +688,9 @@ static UIView *DKInsDirectIvarView(id obj, const char *ivarName) {
 
 static void DKInsDockSuppressFakeTabBarViews(UITabBar *fakeBar) {
     if (!fakeBar) return;
+    if (!fakeBar.layer.isHidden) {
+        fakeBar.layer.hidden = YES;
+    }
     if (fakeBar.backgroundColor && CGColorGetAlpha(fakeBar.backgroundColor.CGColor) > 0.001) {
         fakeBar.backgroundColor = UIColor.clearColor;
     }

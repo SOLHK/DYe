@@ -911,6 +911,14 @@ static void DKAttachGeminiInteractivePopIfNeeded(UIViewController *vc) {
     BOOL landedOnChat = (finalU >= 0.5);
     BOOL didCancel = _isPush ? !landedOnChat : landedOnChat;
 
+    // Crucial exit-flash prevention: when the chat view is going away (!landedOnChat),
+    // hide its layer and remove it from the container BEFORE resetting its transform back to
+    // identity; otherwise CoreAnimation renders one full-screen frame of the chat view on top
+    // of the message list before UIKit removes _fromView inside completeTransition:.
+    BOOL savedChatHidden = _chatView.isHidden;
+    BOOL savedChatLayerHidden = _chatView.layer.isHidden;
+    BOOL hideOutgoingChatBeforeReset = !landedOnChat && (_chatView != nil);
+
     if (_transitionContext.isInteractive) {
         if (didCancel) {
             [_transitionContext cancelInteractiveTransition];
@@ -936,10 +944,18 @@ static void DKAttachGeminiInteractivePopIfNeeded(UIViewController *vc) {
         _listView.layer.masksToBounds = _savedListMasks;
         _listView.layer.cornerCurve = _savedListCurve;
 
-        _chatView.transform = CGAffineTransformIdentity;
-        _chatView.layer.cornerRadius = _savedChatRadius;
-        _chatView.layer.masksToBounds = _savedChatMasks;
-        _chatView.layer.cornerCurve = _savedChatCurve;
+        if (hideOutgoingChatBeforeReset) {
+            _chatView.hidden = YES;
+            _chatView.layer.hidden = YES;
+            if (_chatView.superview == _transitionContext.containerView && _chatView != _listView) {
+                [_chatView removeFromSuperview];
+            }
+        } else {
+            _chatView.transform = CGAffineTransformIdentity;
+            _chatView.layer.cornerRadius = _savedChatRadius;
+            _chatView.layer.masksToBounds = _savedChatMasks;
+            _chatView.layer.cornerCurve = _savedChatCurve;
+        }
 
         if (didCancel) {
             if (_toView.superview == _transitionContext.containerView && _toView != _fromView) {
@@ -954,6 +970,20 @@ static void DKAttachGeminiInteractivePopIfNeeded(UIViewController *vc) {
     }];
 
     [_transitionContext completeTransition:!didCancel];
+
+    if (hideOutgoingChatBeforeReset) {
+        [UIView performWithoutAnimation:^{
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            _chatView.transform = CGAffineTransformIdentity;
+            _chatView.layer.cornerRadius = _savedChatRadius;
+            _chatView.layer.masksToBounds = _savedChatMasks;
+            _chatView.layer.cornerCurve = _savedChatCurve;
+            _chatView.hidden = savedChatHidden;
+            _chatView.layer.hidden = savedChatLayerHidden;
+            [CATransaction commit];
+        }];
+    }
 
     [UIView performWithoutAnimation:^{
         [CATransaction begin];

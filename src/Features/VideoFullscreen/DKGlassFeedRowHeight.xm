@@ -56,6 +56,7 @@ static NSUInteger gFirstPageReleases, gFirstPageRecovered;
 @property (nonatomic, assign) NSInteger prefetchedRowCount;
 @property (nonatomic, assign) BOOL isMultiRowCoast;
 @property (nonatomic, assign) BOOL appliedNormalDeceleration;
+@property (nonatomic, assign) BOOL appliedCustomSwitchBypass;
 @property (nonatomic, assign) BOOL originalPagingEnabled;
 @property (nonatomic, assign) UIScrollViewDecelerationRate originalDecelerationRate;
 @property (nonatomic, assign) BOOL syncingProperties;
@@ -76,6 +77,23 @@ static DKFeedSmoothScrollState *DKFeedSmoothStateForTable(UITableView *table, BO
 
 static BOOL DKFeedSmoothContinuousScrollEnabled(void) {
     return DKPrefBool(DKKeyFeedSmoothContinuousScroll) && !DKCustomVideoSwitchSpeedEnabled();
+}
+
+static BOOL DKFeedCustomSwitchShouldBypassSnap(UIScrollView *scroll) {
+    if (!NSThread.isMainThread || !DKCustomVideoSwitchSpeedEnabled()) return NO;
+    if (!scroll || ![scroll isKindOfClass:gDKFeedSafeTableBaseClass]) return NO;
+    if (!CGAffineTransformIsIdentity(scroll.transform)) return NO;
+    if (CGRectGetHeight(scroll.bounds) < 200.0 || CGRectGetWidth(scroll.bounds) < 120.0) {
+        BOOL waitingForMount = NO;
+        if (!DKVideoFeedTableIsSelectedRoot((UITableView *)scroll, &waitingForMount)) return NO;
+    }
+    id delegate = scroll.delegate;
+    if (delegate) {
+        BOOL eligible = (gDKFeedControllerClass && [delegate isKindOfClass:gDKFeedControllerClass])
+            || (gDKDetailControllerClass && [delegate isKindOfClass:gDKDetailControllerClass]);
+        if (!eligible) return NO;
+    }
+    return YES;
 }
 
 static BOOL DKFeedSmoothIsEligibleController(id delegate) {
@@ -124,13 +142,15 @@ static void DKSyncTableDecelerationMode(UITableView *table, BOOL smoothOn) {
     if (!NSThread.isMainThread || !table) return;
     if (!gDKSmoothManagedTables) gDKSmoothManagedTables = [NSHashTable weakObjectsHashTable];
     if (![gDKSmoothManagedTables containsObject:table]) [gDKSmoothManagedTables addObject:table];
-    DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable(table, smoothOn);
+    BOOL customSwitchOn = (!smoothOn && DKFeedCustomSwitchShouldBypassSnap(table));
+    BOOL needDetachSnap = (smoothOn || customSwitchOn);
+    DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable(table, needDetachSnap);
     if (!state) return;
     if (state.syncingProperties) return;
     state.syncingProperties = YES;
 
     if (smoothOn) {
-        if (!state.appliedNormalDeceleration) {
+        if (!state.appliedNormalDeceleration && !state.appliedCustomSwitchBypass) {
             state.originalPagingEnabled = table.pagingEnabled;
             state.originalDecelerationRate = table.decelerationRate;
         }
@@ -147,8 +167,26 @@ static void DKSyncTableDecelerationMode(UITableView *table, BOOL smoothOn) {
             table.decelerationRate = kDKFeedSteplessDecelerationRate;
         }
         state.appliedNormalDeceleration = YES;
-    } else if (state.appliedNormalDeceleration) {
+        state.appliedCustomSwitchBypass = NO;
+    } else if (customSwitchOn) {
+        if (!state.appliedNormalDeceleration && !state.appliedCustomSwitchBypass) {
+            state.originalPagingEnabled = table.pagingEnabled;
+            state.originalDecelerationRate = table.decelerationRate;
+        }
+        if ([table respondsToSelector:@selector(perf_pageSnapController)]
+            && [table respondsToSelector:@selector(setPerf_pageSnapController:)]) {
+            id currentSnap = [table perf_pageSnapController];
+            if (currentSnap) {
+                DKFeedDetachSnap(state, currentSnap);
+                [table setPerf_pageSnapController:nil];
+            }
+        }
+        if (table.pagingEnabled) table.pagingEnabled = NO;
         state.appliedNormalDeceleration = NO;
+        state.appliedCustomSwitchBypass = YES;
+    } else if (state.appliedNormalDeceleration || state.appliedCustomSwitchBypass) {
+        state.appliedNormalDeceleration = NO;
+        state.appliedCustomSwitchBypass = NO;
         if (state.savedPageSnapController) {
             [table setPerf_pageSnapController:state.savedPageSnapController];
             if (state.snapWasEnabled) {
@@ -346,7 +384,7 @@ NSString *DKGlassFeedRowHeightStats(void) {
 
 - (void)setPerf_pageSnapController:(id)controller {
     DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable(self, NO);
-    if (!state.appliedNormalDeceleration || state.syncingProperties) {
+    if ((!state.appliedNormalDeceleration && !state.appliedCustomSwitchBypass) || state.syncingProperties) {
         %orig(controller);
         return;
     }
@@ -526,7 +564,8 @@ NSString *DKGlassFeedRowHeightStats(void) {
 %hook AWEFeedTableViewController
 
 - (BOOL)smartSlidePageSnapShouldSkipWithScrollView:(UIScrollView *)scrollView velocity:(CGPoint)velocity {
-    if (DKFeedSmoothScrollActiveForController(self, scrollView)) {
+    if (DKFeedSmoothScrollActiveForController(self, scrollView)
+        || DKFeedCustomSwitchShouldBypassSnap(scrollView)) {
         return YES;
     }
     return %orig(scrollView, velocity);
@@ -581,7 +620,7 @@ NSString *DKGlassFeedRowHeightStats(void) {
     UITableView *table = self.tableView;
     if (scrollView && scrollView == table) {
         BOOL smoothOn = DKFeedSmoothShouldBypassPageSnap(table);
-        if (smoothOn || DKFeedSmoothStateForTable(table, NO)) {
+        if (smoothOn || DKCustomVideoSwitchSpeedEnabled() || DKFeedSmoothStateForTable(table, NO)) {
             DKSyncTableDecelerationMode(table, smoothOn);
         }
     }
@@ -622,7 +661,7 @@ NSString *DKGlassFeedRowHeightStats(void) {
         if (first && DKFeedRowCount(table) == 1 && [self respondsToSelector:@selector(prefetchFeedListIfNeeded:)]) {
             [self prefetchFeedListIfNeeded:0];
         }
-        if (!smoothOn && !DKFeedSmoothStateForTable(table, NO)) {
+        if (!smoothOn && !DKCustomVideoSwitchSpeedEnabled() && !DKFeedSmoothStateForTable(table, NO)) {
             %orig;
             return;
         }

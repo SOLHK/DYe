@@ -2988,6 +2988,9 @@ static NSHashTable<UIView *> *gGlassSuppressedFakeViews = nil;
 
 static void DKGlassSuppressFakeTabBarViews(UITabBar *fakeBar) {
     if (!fakeBar || DKInstagramBottomDockActive()) return;
+    if (!fakeBar.layer.isHidden) {
+        fakeBar.layer.hidden = YES;
+    }
     if (fakeBar.backgroundColor && CGColorGetAlpha(fakeBar.backgroundColor.CGColor) > 0.001) {
         fakeBar.backgroundColor = UIColor.clearColor;
     }

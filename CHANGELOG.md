@@ -1,5 +1,12 @@
 # 更新日志
 
+## 2.7.2
+
+- 修复从聊天页退出返回消息列表时画面突然闪回一帧聊天页面的问题：在 `DKGeminiDirectTransitionDriver finalizeTransitionAtTarget:` 结束 pop 事务时，先隐藏并移出退场聊天页图层再重置 `transform = Identity`（并延后至 `completeTransition:` 后恢复），彻底杜绝 CoreAnimation 在离场尾帧把聊天页全屏画回消息列表上方；同步在 `DKInsDockSuppressFakeTabBarViews` 与 `DKGlassSuppressFakeTabBarViews` 永久压制 `AWEFakeTabBar.layer.hidden = YES`，避免底栏黑块残留。
+- 修复「屏蔽视频占用灵动岛」开启后在抖音 41.5+ 上无效的问题：将 `AWEFeedBackgroundPlayManager` 与 `AWEAwemeBackgroundPlayModule` 的全有或全无联合守卫拆分为逐方法独立安装，并新增 `MPNowPlayingInfoCenter`（`setNowPlayingInfo:` / `setPlaybackState:`）动态兜底拦截与冷启动/切换时即时清理（仅放行「听抖音」与音乐播放场景）。
+- 修复「自定义切换视频动画速度」设至 `3.00` 秒及重启后仍沿用原生切换速度的问题：开启自定义速度时同步摘除抖音 41.5+ 的 `perf_pageSnapController`（并在 `didMoveToWindow` / `setDelegate:` / 起手拖拽时校准），杜绝宿主把 `targetContentOffset` 归零导致自定义 120Hz 驱动器跳过；当宿主归零目标偏移时启用确定性单页行落点回退（`DKVideoSwitchResolveFallbackTargetY`），并兼容图文混排容器（`RichContentContainerViewController`）可见媒体层景深过渡。
+- 优化从搜索结果进入视频详情页后侧滑返回手势与左上角返回按钮的跟手度：移除 `DKMotionPageKindSearchVideoDetail` 叠加的 `zoomStart` / `popOut` 反向 `transform` 动画，并在导航转场（`transitionCoordinator != nil`）期间跳过搜索页顶栏/玻璃同步及瀑布流 `UICollectionViewCell` / `UITableViewCell` / `LynxView` 的主线程同步暗色子树重排，消除手势与按钮返回时的抢占和首帧卡顿。
+
 ## 2.7.1
 
 - 修复从搜索结果点击进入视频或图文详情页后触发侧滑返回手势不跟手、点击左上角返回按钮立刻瞬时跳回的问题：移除对抖音全局共享导航过渡代理类（`transition_navigationProxyDelegate`）的方法注入，改为仅挂载于消息栏独立导航栈的实例级透明转发代理（`DKGeminiNavDelegateProxy`），彻底恢复搜索详情页原生缩放跟手返回驱动；同时消除返回搜索页首帧重复同步遍历瀑布流主题子树与反向页面动画抢占，手势与按钮返回全程丝滑跟手落回原卡片。
