@@ -9,6 +9,7 @@ UIViewController *DKVideoSwitchPagingController(UITableView *table, id delegate)
 BOOL DKCustomVideoSwitchSpeedEnabled(void);
 NSTimeInterval DKCustomVideoSwitchConfiguredDuration(void);
 BOOL DKVideoSwitchSpeedIsAnimatingTable(UIScrollView *scrollView);
+BOOL DKVideoSwitchSpeedIsSettlingGesture(UITableView *table);
 void DKVideoSwitchSpeedCancelForTable(UIScrollView *scrollView);
 
 // Intercepts end-of-drag paging target after native page-snap & flick recovery resolve *targetContentOffset.

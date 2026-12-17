@@ -8,6 +8,7 @@
 #import "DKInstagramStyle.h"
 #import "DKKeys.h"
 #import "DKFeedImmersionGeometry.h"
+#import "DKVideoSwitchSpeed.h"
 #import "DKUtils.h"
 #import "DouyinHeaders.h"
 #import <QuartzCore/QuartzCore.h>
@@ -2340,7 +2341,7 @@ static CALayer *DKMotionMediaLayer(UITableViewCell *cell) {
 }
 
 static void DKMotionScroll(UITableView *table) {
-    if (!table.window || (!table.dragging && !table.decelerating)) {
+    if (!table.window || (!table.dragging && !table.decelerating && !DKVideoSwitchSpeedIsSettlingGesture(table))) {
         if (table == gMovingTable) DKMotionFinishFeed(YES);
         return;
     }

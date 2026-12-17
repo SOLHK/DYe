@@ -207,7 +207,8 @@ void DKVideoFeedSmoothScrollRefreshTables(void) {
 static BOOL DKFeedSmoothIsUserCoastProtected(UITableView *table) {
     if (!table) return NO;
     DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable(table, NO);
-    return state.appliedNormalDeceleration && (state.resolvingTarget || table.dragging || table.decelerating);
+    return (state.appliedCustomSwitchBypass && state.resolvingTarget)
+        || (state.appliedNormalDeceleration && (state.resolvingTarget || table.dragging || table.decelerating));
 }
 
 BOOL DKVideoFeedSmoothScrollIsCoastingFlyBy(UITableView *table) {
@@ -465,8 +466,11 @@ NSString *DKGlassFeedRowHeightStats(void) {
     if (!targetContentOffset || !state.appliedNormalDeceleration || state.resolvingTarget
         || !DKFeedSmoothShouldBypassPageSnap(self)) {
         DKFeedRelease release = DKFeedReadRelease(self);
+        BOOL resolveCustom = targetContentOffset && state.appliedCustomSwitchBypass && !state.resolvingTarget;
+        if (resolveCustom) state.resolvingTarget = YES;
         %orig;
-        if (!state.appliedNormalDeceleration) {
+        if (resolveCustom) state.resolvingTarget = NO;
+        if (!state.appliedNormalDeceleration && !state.resolvingTarget) {
             id del = (id)((UITableView *)self).delegate;
             DKFeedRecoverNativeFlick(self, del, release, velocity, targetContentOffset);
             CGFloat velPtsPerSec = (release.active && fabs(release.fingerY) > 1.0)
@@ -630,7 +634,8 @@ NSString *DKGlassFeedRowHeightStats(void) {
               targetContentOffset:(CGPoint *)targetContentOffset {
     DKFeedRelease release = DKFeedReadRelease(self.tableView);
     %orig;
-    if (scrollView == self.tableView && !DKFeedSmoothStateForTable(self.tableView, NO).appliedNormalDeceleration) {
+    DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable(self.tableView, NO);
+    if (scrollView == self.tableView && !state.appliedNormalDeceleration && !state.resolvingTarget) {
         DKFeedRecoverNativeFlick(self.tableView, self, release, velocity, targetContentOffset);
         CGFloat velPtsPerSec = (release.active && fabs(release.fingerY) > 1.0)
             ? (-release.fingerY)
@@ -678,7 +683,7 @@ NSString *DKGlassFeedRowHeightStats(void) {
         || state.resolvingTarget || !DKFeedSmoothScrollActiveForController(self, scrollView)) {
         DKFeedRelease release = DKFeedReadRelease(table);
         %orig;
-        if (scrollView == table && !state.appliedNormalDeceleration) {
+        if (scrollView == table && !state.appliedNormalDeceleration && !state.resolvingTarget) {
             if (objc_getAssociatedObject(table, &kDKFeedFirstPageDragKey)) gFirstPageReleases++;
             DKFeedRecoverNativeFlick(table, self, release, velocity, targetContentOffset);
             CGFloat velPtsPerSec = (release.active && fabs(release.fingerY) > 1.0)

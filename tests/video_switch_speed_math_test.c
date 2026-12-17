@@ -43,6 +43,11 @@ static void test_centisecond_range_and_001_resolution(void) {
     check_near(DKVideoSwitchEffectiveDuration(3.0, 956.0, 956.0), 3.0, 1e-9, "3.00s full-page preserves 3.00s");
     check_near(DKVideoSwitchEffectiveDuration(0.01, 956.0, 956.0), 0.01, 1e-9, "0.01s full-page preserves 0.01s");
     check_near(DKVideoSwitchEffectiveDuration(3.0, 430.0, 956.0), 3.0, 1e-9, "partial release uses selected duration");
+    check_near(DKVideoSwitchReleaseDuration(3.0, 956.0, 956.0), 3.0, 1e-9, "full-page release preserves selected duration");
+    check_near(DKVideoSwitchReleaseDuration(3.0, 478.0, 956.0), 1.50, 1e-9, "half-page release settles in half the selected time");
+    check_near(DKVideoSwitchReleaseDuration(3.0, -47.8, 956.0), 0.15, 1e-9, "short reversed release has a short settle");
+    check_near(DKVideoSwitchReleaseDuration(0.0, 478.0, 956.0), 0.0, 1e-9, "zero selection still snaps immediately");
+    check_near(DKVideoSwitchReleaseDuration(0.01, 10.0, 956.0), 0.01, 1e-9, "nonzero selection retains one centisecond floor");
     check_true(DKVideoSwitchReleaseRow(2, 8, 520, 610, 0, 956) == 3, "mid-row proposal lands on next row");
     check_true(DKVideoSwitchReleaseRow(2, 8, 110, 110, -800, 956) == 1, "reversed flick follows release velocity");
     check_true(DKVideoSwitchReleaseRow(2, 8, 30, 30, 0, 956) == 2, "short drag settles back");

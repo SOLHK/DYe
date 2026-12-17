@@ -33,6 +33,7 @@ static UIView *DKChatFindTextKitLabelForLayer(CALayer *layer) {
 // 系统键盘输入形态，键盘弹出时只延伸至输入行下沿。
 static const long long kDKChatInputTypeKeyboard = 1;
 
+static char kDKChatListBottomEdgeHiddenKey;
 static char kDKChatListExtensionKey;    // 表格上记本模块加上的延伸量
 static char kDKChatListTopExtensionKey;
 static char kDKChatListTopPadKey;
@@ -134,7 +135,21 @@ static void DKChatListCollapse(UIView *container, UITableView *table) {
 
 static void DKChatListExtend(id component, UIView *container, UITableView *table) {
     IESIMInputViewController *input = (id)DKChatInputController(component);
-    if (!DKChatInputGlassWanted(input)) return;
+    BOOL glass = DKChatInputGlassWanted(input);
+    if (@available(iOS 26.0, *)) {
+        // The system bottom edge belongs behind the stock composer. With the
+        // list extended beneath a clear composer it can cover that entire strip.
+        UIScrollEdgeEffect *bottom = table.bottomEdgeEffect;
+        NSNumber *saved = objc_getAssociatedObject(table, &kDKChatListBottomEdgeHiddenKey);
+        if (glass) {
+            if (!saved) objc_setAssociatedObject(table, &kDKChatListBottomEdgeHiddenKey, @(bottom.hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (!bottom.hidden) bottom.hidden = YES;
+        } else if (saved) {
+            bottom.hidden = saved.boolValue;
+            objc_setAssociatedObject(table, &kDKChatListBottomEdgeHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+    if (!glass) return;
     CGFloat top = CGRectGetMinY(container.frame) - CGRectGetMinY(container.superview.bounds);
     if (top > 0.0) {
         objc_setAssociatedObject(table, &kDKChatListTopExtensionKey, @(top), OBJC_ASSOCIATION_RETAIN_NONATOMIC);

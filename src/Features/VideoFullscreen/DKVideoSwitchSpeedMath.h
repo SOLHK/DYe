@@ -52,6 +52,17 @@ static inline double DKVideoSwitchEffectiveDuration(double configuredSeconds,
     return fmin(3.0, fmax(0.01, configuredSeconds));
 }
 
+// The configured time is for a full page. A release already partway
+// through the page only animates the distance the finger has left.
+static inline double DKVideoSwitchReleaseDuration(double configuredSeconds,
+                                                  double remainingDistance,
+                                                  double pageHeight) {
+    double duration = DKVideoSwitchEffectiveDuration(configuredSeconds, remainingDistance, pageHeight);
+    if (duration == 0.0 || !isfinite(pageHeight) || pageHeight <= 0.0) return duration;
+    double fraction = fmin(1.0, fabs(remainingDistance) / pageHeight);
+    return fmin(duration, fmax(0.01, duration * fraction));
+}
+
 static inline double DKVideoSwitchInitialNormalizedSlope(double offsetVelPtsPerSec,
                                                          double deltaY,
                                                          double effectiveDuration,

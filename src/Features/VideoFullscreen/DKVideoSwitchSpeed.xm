@@ -1,6 +1,7 @@
 #import "DKVideoSwitchSpeed.h"
 #import "DKVideoSwitchSpeedMath.h"
 #import "DKVideoFeedTable.h"
+#import "DKInteractionAnimations.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
 #import "DKUtils.h"
@@ -146,7 +147,7 @@ static BOOL DKVideoSwitchIsEligiblePagingTable(UITableView *table, id delegate) 
 }
 
 - (void)applyTransitionMediaScalesForTable:(UITableView *)table {
-    if (!table || !table.window) return;
+    if (!table || !table.window || (!_programmaticCall && DKInteractionMotionEnabled())) return;
     CGFloat pageH = CGRectGetHeight(table.bounds);
     if (pageH < 240.0) return;
     CGFloat top = table.contentOffset.y + table.adjustedContentInset.top;
@@ -341,6 +342,11 @@ BOOL DKVideoSwitchSpeedIsAnimatingTable(UIScrollView *scrollView) {
     return drv != nil && drv.animating;
 }
 
+BOOL DKVideoSwitchSpeedIsSettlingGesture(UITableView *table) {
+    DKVideoSwitchTableDriver *driver = DKVideoSwitchDriverForTable(table, NO);
+    return driver.animating && !driver.programmaticCall;
+}
+
 void DKVideoSwitchSpeedCancelForTable(UIScrollView *scrollView) {
     if (![scrollView isKindOfClass:UITableView.class]) return;
     DKVideoSwitchTableDriver *drv = DKVideoSwitchDriverForTable((UITableView *)scrollView, NO);
@@ -396,7 +402,7 @@ BOOL DKVideoSwitchSpeedInterceptRelease(UITableView *table, id delegate,
 
     double cfgSec = (double)DKCustomVideoSwitchConfiguredDuration();
     double pageH = (double)CGRectGetHeight(table.bounds);
-    double effSec = DKVideoSwitchEffectiveDuration(cfgSec, (double)deltaY, pageH);
+    double effSec = DKVideoSwitchReleaseDuration(cfgSec, (double)deltaY, pageH);
     double s0 = DKVideoSwitchInitialNormalizedSlope((double)offsetVelocityPtsPerSec, (double)deltaY, effSec, 1);
 
     // Halt UIKit's fixed-duration deceleration cleanly at startY so our 120Hz driver owns the full trajectory.
@@ -708,7 +714,7 @@ static void DKPresentVideoSwitchPrecisionEditor(AWESettingItemModel *item, UIVie
 }
 
 - (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {
-    // Keep Douyin in coasting state while our custom 120Hz driver glides toward destY so playback does not commit early.
+    // Keep Douyin in coasting state while the custom driver settles the remaining distance so playback does not commit early.
     if (!decelerate && scrollView == self.tableView && DKVideoSwitchSpeedIsAnimatingTable(scrollView)) {
         %orig(scrollView, YES);
         return;
@@ -758,7 +764,7 @@ static void DKPresentVideoSwitchPrecisionEditor(AWESettingItemModel *item, UIVie
         AWESettingItemModel *item = DKMakeSwitch(
             DKKeyCustomVideoSwitchSpeedEnabled,
             @"自定义切换视频动画速度",
-            @"默认关闭。开启后可自定义下滑到下一个视频或上滑回上一个视频的过渡动画速度（最短 0.00 秒瞬时切换，最长 3.00 秒，支持 0.01 秒精细调节），调慢时自动叠加 120Hz 速度连续流体减速与景深过渡动画，不生硬卡顿。");
+            @"默认关闭。开启后可自定义下滑到下一个视频或上滑回上一个视频的过渡动画速度（最短 0.00 秒瞬时切换，最长 3.00 秒，支持 0.01 秒精细调节），按剩余距离衔接松手后的减速与景深动画。");
         return DKSettingsOnChange(item, ^{
             DKVideoFeedSmoothScrollRefreshTables();
         });

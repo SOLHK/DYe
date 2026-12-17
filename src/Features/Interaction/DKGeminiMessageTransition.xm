@@ -130,13 +130,10 @@ static CGAffineTransform DKGeminiListRecessedTransform(double coverageU, CGFloat
 
 #pragma mark - Bottom Dock Discovery & Double-Bar Suppression
 
-static UIView *DKFindFloatingTabBarGroupView(UIView *tabBarSuperview) {
-    if (!tabBarSuperview) return nil;
-    for (UIView *sub in tabBarSuperview.subviews) {
-        NSString *cls = NSStringFromClass(sub.class);
-        if ([cls containsString:@"TabContainerView"] || [cls containsString:@"BottomTabBarGroupView"]) {
-            return sub;
-        }
+static UIView *DKFindFloatingTabBarGroupView(UITabBar *tabBar) {
+    // On iOS 27 the fake tab bar is inside the group's touch passthrough view.
+    for (UIView *view = tabBar.superview; view; view = view.superview) {
+        if ([NSStringFromClass(view.class) isEqualToString:@"_UIBottomTabBarGroupView"]) return view;
     }
     return nil;
 }
@@ -484,6 +481,7 @@ static void DKAttachGeminiInteractivePopIfNeeded(UIViewController *vc) {
     UIView *_listScrimView;
     UIView *_chatShadowView;
     UIView *_dockReplica;
+    CGPoint _dockAnchorInList;
 
     UITabBar *_realTabBar;
     UIView *_aweTabBar;
@@ -575,7 +573,7 @@ static void DKAttachGeminiInteractivePopIfNeeded(UIViewController *vc) {
     UITabBarController *tbc = _navigationController.tabBarController ?: listVC.tabBarController;
     _realTabBar = tbc.tabBar;
     _aweTabBar = DKFindDouyinNormalModeTabBar(tbc);
-    _tabGroupView = DKFindFloatingTabBarGroupView(_realTabBar.superview);
+    _tabGroupView = DKFindFloatingTabBarGroupView(_realTabBar);
     _realTabBarIsFake = DKIsFakeTabBarView(_realTabBar)
         || (_aweTabBar != nil && (UIView *)_realTabBar != _aweTabBar);
     _savedRealTabBarLayerHidden = _realTabBar ? _realTabBar.layer.isHidden : YES;
@@ -626,7 +624,11 @@ static void DKAttachGeminiInteractivePopIfNeeded(UIViewController *vc) {
                 UIView *snap = objc_getAssociatedObject(listVC, &kDKGeminiListDockSnapshotKey);
                 if (!snap) snap = DKBuildDockReplicaForListView(_realTabBar, _aweTabBar, _listView);
                 if (snap) {
-                    [_listView addSubview:snap];
+                    // Rounded clipping on the list changes the glass compositor's
+                    // backdrop. Keep the dock above the list, under the same scrim.
+                    _dockAnchorInList = snap.center;
+                    snap.center = [_listView convertPoint:_dockAnchorInList toView:containerView];
+                    [containerView insertSubview:snap aboveSubview:_listView];
                     _dockReplica = snap;
                 }
             }
@@ -638,7 +640,7 @@ static void DKAttachGeminiInteractivePopIfNeeded(UIViewController *vc) {
         _listScrimView.backgroundColor = UIColor.blackColor;
         _listScrimView.layer.cornerCurve = kCACornerCurveContinuous;
         _listScrimView.layer.masksToBounds = YES;
-        [containerView insertSubview:_listScrimView aboveSubview:_listView];
+        [containerView insertSubview:_listScrimView aboveSubview:_dockReplica ?: _listView];
 
         _chatShadowView = [[UIView alloc] initWithFrame:_chatView.frame];
         _chatShadowView.userInteractionEnabled = NO;
@@ -747,6 +749,10 @@ static void DKAttachGeminiInteractivePopIfNeeded(UIViewController *vc) {
 
     _listView.transform = listXf;
     _listView.layer.cornerRadius = listRad;
+    if (_dockReplica) {
+        _dockReplica.transform = CGAffineTransformMakeScale(listXf.a, listXf.d);
+        _dockReplica.center = [_listView convertPoint:_dockAnchorInList toView:_dockReplica.superview];
+    }
     _listScrimView.transform = listXf;
     _listScrimView.layer.cornerRadius = listRad;
     _listScrimView.alpha = scrimAlpha;
@@ -1318,11 +1324,11 @@ static void DKEnsureGeminiNavDelegateForNavigationController(UINavigationControl
             && DKShouldUseGeminiMessageTransition(self, UINavigationControllerOperationPush, list, viewController)) {
             UITabBar *real = self.tabBarController.tabBar;
             UIView *bar = DKFindDouyinNormalModeTabBar(self.tabBarController);
-            UIView *group = DKFindFloatingTabBarGroupView(real.superview);
+            UIView *group = DKFindFloatingTabBarGroupView(real);
             // Capture the visible list before the host hides its dock for the chat.
             UIView *snap = DKBuildDockReplicaForListView(real, bar, list.view);
             objc_setAssociatedObject(list, &kDKGeminiListDockSnapshotKey, snap, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            objc_setAssociatedObject(list, &kDKGeminiListGroupHiddenKey, @(group.layer.hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(list, &kDKGeminiListGroupHiddenKey, group ? @(group.layer.hidden) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         DKEnsureGeminiNavDelegateForNavigationController(self);
     }
@@ -1448,6 +1454,20 @@ static void DKEnsureGeminiNavDelegateForNavigationController(UINavigationControl
     if (self.navigationController) {
         DKEnsureGeminiNavDelegateForNavigationController(self.navigationController);
     }
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    if (gGeminiBottomBarSuppressedCount > 0) return;
+    NSNumber *hidden = objc_getAssociatedObject(self, &kDKGeminiListGroupHiddenKey);
+    if (!hidden) return;
+    UIView *group = DKFindFloatingTabBarGroupView(self.tabBarController.tabBar);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    group.layer.hidden = hidden.boolValue;
+    [CATransaction commit];
+    objc_setAssociatedObject(self, &kDKGeminiListGroupHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(self, &kDKGeminiListDockSnapshotKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 %end
