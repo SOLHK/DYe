@@ -29,6 +29,7 @@
 @property (nonatomic, copy, readonly) NSString *audioTitle;
 
 + (instancetype)presentInWindow:(UIWindow *)window
+                          style:(NSInteger)style
                      audioTitle:(NSString *)audioTitle
                   audioSubtitle:(NSString *)audioSubtitle
                      coverImage:(UIImage *)coverImage

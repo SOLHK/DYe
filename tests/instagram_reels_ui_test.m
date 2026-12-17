@@ -672,19 +672,32 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
 
     // 7d. 验证第六键「=」Instagram 三段悬浮圆角操作面板展示、回调与无残留收起
     __block NSInteger sheetMusicHits = 0;
-    DKInstagramMoreSheetView *sheet = [DKInstagramMoreSheetView presentInWindow:window
-                                                                     audioTitle:@"原创音频 · global_tire_supplier"
-                                                                  audioSubtitle:@"音频 · 去听音乐"
-                                                                     coverImage:avatarImg
-                                                                       coverURL:nil
-                                                                      configure:^(DKInstagramMoreSheetView *s) {
-        s.onTapMusic = ^{ sheetMusicHits++; };
-    }];
-    expect(sheet != nil && sheet.superview == window, @"Instagram More sheet mounts in key window");
-    expect(!CGRectIsEmpty(sheet.sheetContainer.bounds), @"Instagram More sheet lays out non-empty container");
-    expect([sheet.audioTitle containsString:@"global_tire_supplier"], @"Sheet preserves audio title");
-    [sheet dismissAnimated:NO completion:sheet.onTapMusic];
-    expect(sheet.superview == nil && sheetMusicHits == 1, @"Sheet dismisses cleanly and fires action callback");
+    for (NSInteger style = 0; style <= 2; style++) {
+        DKInstagramMoreSheetView *sheet = [DKInstagramMoreSheetView presentInWindow:window
+                                                                              style:style
+                                                                         audioTitle:@"原创音频 · global_tire_supplier"
+                                                                      audioSubtitle:@"音频 · 去听音乐"
+                                                                         coverImage:avatarImg
+                                                                           coverURL:nil
+                                                                          configure:^(DKInstagramMoreSheetView *s) {
+            s.onTapMusic = ^{ sheetMusicHits++; };
+        }];
+        expect(sheet != nil && sheet.superview == window, @"Instagram More sheet mounts in key window");
+        expect(!CGRectIsEmpty(sheet.sheetContainer.bounds), @"Instagram More sheet lays out non-empty container");
+        expect([sheet.audioTitle containsString:@"global_tire_supplier"], @"Sheet preserves audio title");
+        UIView *first = sheet.sheetContainer.subviews.firstObject;
+        if (style == 0) {
+            expect(![first isKindOfClass:UIVisualEffectView.class], @"Original sheet keeps its solid backing");
+        } else {
+            UIVisualEffectView *material = (UIVisualEffectView *)first;
+            expect([first isKindOfClass:UIVisualEffectView.class] && !first.userInteractionEnabled &&
+                   CGRectEqualToRect(first.frame, sheet.sheetContainer.bounds), @"Glass covers sheet without intercepting taps");
+            expect([material.effect isKindOfClass:(style == 1 ? UIGlassEffect.class : UIBlurEffect.class)],
+                   @"More menu uses the selected material");
+        }
+        [sheet dismissAnimated:NO completion:sheet.onTapMusic];
+        expect(sheet.superview == nil && sheetMusicHits == style + 1, @"Sheet dismisses cleanly and fires action callback");
+    }
 
     // 7f. 验证新增组件：纯光学渐进模糊视图、渐变红心点赞动画、转发提示条、共享便签与个人主页视图
     DKInstagramVariableBlurView *varBlur = [[DKInstagramVariableBlurView alloc] initWithFrame:CGRectMake(0.0, 0.0, 390.0, 170.0)];

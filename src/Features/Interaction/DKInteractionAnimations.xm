@@ -77,8 +77,6 @@ static NSString *const DKDockHoverKey = @"dye.interaction.dockHover";
 
 static char kDKPanelCloseFoldStampKey;
 static char kDKPanelOpenStampKey;
-static char kDKPanelNeedsInnerAttachKey;
-static char kDKPanelAnimatedSubMaskKey;
 static char kDKChatOpenStampKey;
 static char kDKChatAnimatedMaskKey;
 static char kDKShareCascadeStampKey;
@@ -1129,7 +1127,10 @@ static void DKPlayImmediateSheetCloseFold(UIViewController *sheetVC) {
     CABasicAnimation *closeAnim = [CABasicAnimation animationWithKeyPath:@"transform"];
     closeAnim.additive = YES;
     closeAnim.fromValue = [NSValue valueWithCATransform3D:liveSheetPose];
-    closeAnim.toValue = [NSValue valueWithCATransform3D:DKMotionTransformXYScale(0.0, 26.0, 0.976, 0.962)];
+    BOOL comment = [NSStringFromClass(sheetVC.class) containsString:@"Comment"];
+    closeAnim.toValue = [NSValue valueWithCATransform3D:comment
+        ? DKMotionTransformXYScale(0.0, 10.0, 1.0, 1.0)
+        : DKMotionTransformXYScale(0.0, 26.0, 0.976, 0.962)];
     closeAnim.duration = 0.26;
     closeAnim.timingFunction = DKLiquidExitCurve();
     closeAnim.fillMode = kCAFillModeForwards;
@@ -1137,21 +1138,6 @@ static void DKPlayImmediateSheetCloseFold(UIViewController *sheetVC) {
     DKMotionConfigureHighFPS(closeAnim);
     [surface.layer addAnimation:closeAnim forKey:DKPageKey];
 
-    UIView *panelInput = DKCommentGlassCurrentField();
-    if (panelInput && !panelInput.hidden && [panelInput isDescendantOfView:surface]) {
-        CATransform3D liveInput = DKAdditivePresentationTransform(panelInput, DKInputKey);
-        [panelInput.layer removeAnimationForKey:DKInputKey];
-        CABasicAnimation *inputFold = [CABasicAnimation animationWithKeyPath:@"transform"];
-        inputFold.additive = YES;
-        inputFold.fromValue = [NSValue valueWithCATransform3D:liveInput];
-        inputFold.toValue = [NSValue valueWithCATransform3D:DKMotionTransformXYScale(0.0, 8.0, 0.986, 0.972)];
-        inputFold.duration = 0.22;
-        inputFold.timingFunction = DKLiquidExitCurve();
-        inputFold.fillMode = kCAFillModeForwards;
-        inputFold.removedOnCompletion = NO;
-        DKMotionConfigureHighFPS(inputFold);
-        [panelInput.layer addAnimation:inputFold forKey:DKInputKey];
-    }
     DKScheduleHeldAnimationRollbackOnCancel(sheetVC);
 }
 
@@ -1438,57 +1424,6 @@ static void DKCascadeShareSheetItems(UIView *root, NSUInteger depth, int *counte
     }
 }
 
-static void DKApplyCommentSheetSublayersIfNeeded(UIViewController *controller, UIView *surface) {
-    if (!gMotionEnabled || !controller || !surface) return;
-    NSUInteger mask = [objc_getAssociatedObject(controller, &kDKPanelAnimatedSubMaskKey) unsignedIntegerValue];
-
-    if (!(mask & 1u)) {
-        UIScrollView *commentList = DKFindPrimaryScrollView(surface, 5);
-        if (commentList && !commentList.hidden && CGRectGetHeight(commentList.bounds) > 120.0) {
-            mask |= 1u;
-            CATransform3D liveList = DKAdditivePresentationTransform(commentList, @"dye.commentListOpen");
-            [commentList.layer removeAnimationForKey:@"dye.commentListOpen"];
-            CATransform3D listStart = CATransform3DConcat(liveList,
-                DKMotionTransformXYScale(0.0, 9.0, 1.0, 1.0));
-            DKMotionSpringTransformWithVelocity(commentList, @"dye.commentListOpen", listStart, CATransform3DIdentity,
-                                                18.4, 0.90, 1.8, 0.006, NO);
-        }
-    }
-
-    if (!(mask & 2u)) {
-        UIView *panelInput = DKCommentGlassCurrentField();
-        if (!panelInput || ![panelInput isDescendantOfView:surface]) {
-            panelInput = DKFindChatBottomInputBar(surface, 6) ?: DKFindDetailBottomInputBar(surface, 6);
-        }
-        if (panelInput && !panelInput.hidden && CGRectGetWidth(panelInput.bounds) > 60.0) {
-            mask |= 2u;
-            CATransform3D liveInput = DKAdditivePresentationTransform(panelInput, DKInputKey);
-            [panelInput.layer removeAnimationForKey:DKInputKey];
-            CATransform3D barStart = CATransform3DConcat(liveInput,
-                DKMotionTransformXYScale(0.0, 12.0, 0.974, 0.952));
-            DKMotionSpringTransformWithVelocity(panelInput, DKInputKey, barStart, CATransform3DIdentity,
-                                                18.8, 0.89, 2.0, 0.010, NO);
-        }
-    }
-
-    objc_setAssociatedObject(controller, &kDKPanelAnimatedSubMaskKey, @(mask), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-
-static void DKApplyCommentSheetOpenSpring(UIViewController *controller, UIView *surface, CATransform3D inheritedPose) {
-    if (!gMotionEnabled || !controller || !surface) return;
-    CATransform3D liveSurface = DKAdditivePresentationTransform(surface, DKPageKey);
-    [surface.layer removeAnimationForKey:DKPageKey];
-    [surface.layer removeAnimationForKey:DKPageFadeKey];
-    // iOS 26 Sheet 初速匹配近临界流体展开弹簧：若从外层容器晚 1~2 帧移交内层面板，直接继承在途呈现姿态零顿挫续接，绝不归零重跳
-    CATransform3D baseStart = CATransform3DIsIdentity(inheritedPose)
-        ? DKMotionTransformXYScale(0.0, 28.0, 0.982, 0.972)
-        : inheritedPose;
-    CATransform3D start = CATransform3DConcat(liveSurface, baseStart);
-    DKMotionSpringTransformWithVelocity(surface, DKPageKey, start, CATransform3DIdentity,
-                                        18.4, 0.90, 2.4, 0.0, NO);
-    DKApplyCommentSheetSublayersIfNeeded(controller, surface);
-}
-
 static void DKApplyChatConversationSublayersIfNeeded(UIViewController *controller, UIView *view) {
     if (!gMotionEnabled || !controller || !view) return;
     NSUInteger mask = [objc_getAssociatedObject(controller, &kDKChatAnimatedMaskKey) unsignedIntegerValue];
@@ -1640,10 +1575,6 @@ static void DKMotionPage(UIViewController *controller, BOOL entering, DKMotionPa
         if (openStamp && (now - openStamp.doubleValue) < 0.35) return;
         objc_setAssociatedObject(controller, &kDKPanelOpenStampKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(controller, &kDKPanelCloseFoldStampKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(controller, &kDKPanelAnimatedSubMaskKey, @0u, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(controller, &kDKPanelNeedsInnerAttachKey,
-                                 (view == controller.viewIfLoaded) ? @YES : nil,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
     [view.layer removeAnimationForKey:DKPageKey];
@@ -1651,7 +1582,10 @@ static void DKMotionPage(UIViewController *controller, BOOL entering, DKMotionPa
 
     // 学习 iOS 18 / iOS 26 场景化原生流体编排（严禁对液态玻璃叠加 opacity<1 闪白，且不为全屏导航叠加横向卡片翻页位移）：
     if (kind == DKMotionPageKindCommentPanel) {
-        DKApplyCommentSheetOpenSpring(controller, view, CATransform3DIdentity);
+        // 整个评论层只做一次轻微纵移。列表、头像和输入栏跟随宿主，避免文字缩放和换层重播。
+        CATransform3D start = DKMotionTransformXYScale(0.0, 10.0, 1.0, 1.0);
+        DKMotionSpringTransformWithVelocity(view, DKPageKey, start, CATransform3DIdentity,
+                                            23.0, 1.0, 1.5, 0.0, NO);
     } else if (kind == DKMotionPageKindShareSheet) {
         CATransform3D start = DKMotionTransformXYScale(0.0, 30.0, 0.980, 0.968);
         DKMotionSpringTransformWithVelocity(view, DKPageKey, start, CATransform3DIdentity,
@@ -1934,28 +1868,6 @@ static void DKMotionEditing(NSNotification *note, BOOL editing) {
 - (void)viewWillAppear:(BOOL)animated { DKClearHeldSurfaceAnimations(self); %orig; DKMotionPage(self, YES, DKMotionPageKindCommentPanel); }
 - (void)viewWillDisappear:(BOOL)animated { %orig; DKMotionPage(self, NO, DKMotionPageKindCommentPanel); }
 - (void)viewDidDisappear:(BOOL)animated { %orig; DKClearHeldSurfaceAnimations(self); }
-- (void)viewDidLayoutSubviews {
-    %orig;
-    if (!gMotionEnabled) return;
-    NSNumber *openStamp = objc_getAssociatedObject(self, &kDKPanelOpenStampKey);
-    if (!openStamp || (CACurrentMediaTime() - openStamp.doubleValue) > 0.045) {
-        objc_setAssociatedObject(self, &kDKPanelNeedsInnerAttachKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        return;
-    }
-    UIView *inner = DKResolveSheetAnimatedSurface(self);
-    if ([objc_getAssociatedObject(self, &kDKPanelNeedsInnerAttachKey) boolValue]
-        && inner && inner != self.viewIfLoaded && CGRectGetHeight(inner.bounds) > 120.0) {
-        objc_setAssociatedObject(self, &kDKPanelNeedsInnerAttachKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        CATransform3D inherited = DKAdditivePresentationTransform(self.viewIfLoaded, DKPageKey);
-        [self.viewIfLoaded.layer removeAnimationForKey:DKPageKey];
-        [self.viewIfLoaded.layer removeAnimationForKey:DKPageFadeKey];
-        DKApplyCommentSheetOpenSpring(self, inner, inherited);
-        return;
-    }
-    if (inner && CGRectGetHeight(inner.bounds) > 120.0) {
-        DKApplyCommentSheetSublayersIfNeeded(self, inner);
-    }
-}
 %end
 
 %hook AWECommentFullScreenContainerViewController

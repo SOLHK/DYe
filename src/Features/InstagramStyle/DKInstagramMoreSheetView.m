@@ -227,6 +227,7 @@ static __weak DKInstagramMoreSheetView *gActiveMoreSheet = nil;
 @implementation DKInstagramMoreSheetView {
     UIView *_backdropView;
     UIView *_sheetContainer;
+    UIVisualEffectView *_materialView;
     UIView *_grabberView;
     UIImageView *_coverImageView;
     NSString *_audioTitle;
@@ -241,6 +242,7 @@ static __weak DKInstagramMoreSheetView *gActiveMoreSheet = nil;
 @synthesize audioTitle = _audioTitle;
 
 + (instancetype)presentInWindow:(UIWindow *)window
+                          style:(NSInteger)style
                      audioTitle:(NSString *)audioTitle
                   audioSubtitle:(NSString *)audioSubtitle
                      coverImage:(UIImage *)coverImage
@@ -251,6 +253,7 @@ static __weak DKInstagramMoreSheetView *gActiveMoreSheet = nil;
         [gActiveMoreSheet dismissAnimated:NO completion:nil];
     }
     DKInstagramMoreSheetView *sheet = [[DKInstagramMoreSheetView alloc] initWithFrame:window.bounds
+                                                                                style:style
                                                                            audioTitle:audioTitle
                                                                         audioSubtitle:audioSubtitle
                                                                            coverImage:coverImage
@@ -264,6 +267,7 @@ static __weak DKInstagramMoreSheetView *gActiveMoreSheet = nil;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame
+                        style:(NSInteger)style
                    audioTitle:(NSString *)audioTitle
                 audioSubtitle:(NSString *)audioSubtitle
                    coverImage:(UIImage *)coverImage
@@ -293,6 +297,21 @@ static __weak DKInstagramMoreSheetView *gActiveMoreSheet = nil;
             _sheetContainer.layer.cornerCurve = kCACornerCurveContinuous;
         }
         _sheetContainer.layer.masksToBounds = YES;
+        if (style == 1 || style == 2) {
+            UIVisualEffect *effect = nil;
+            if (@available(iOS 26.0, *)) {
+                if (style == 1) effect = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
+            }
+            if (!effect) effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial];
+            _backdropView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.22];
+            _sheetContainer.backgroundColor = UIColor.clearColor;
+            _materialView = [[UIVisualEffectView alloc] initWithEffect:effect];
+            _materialView.userInteractionEnabled = NO;
+            _materialView.layer.cornerRadius = _sheetContainer.layer.cornerRadius;
+            _materialView.layer.cornerCurve = kCACornerCurveContinuous;
+            _materialView.clipsToBounds = YES;
+            [_sheetContainer addSubview:_materialView];
+        }
         [self addSubview:_sheetContainer];
 
         UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleSheetPan:)];
@@ -317,6 +336,10 @@ static __weak DKInstagramMoreSheetView *gActiveMoreSheet = nil;
     card.backgroundColor = DKInsSheetDynamicColor(
         [UIColor colorWithRed:244.0 / 255.0 green:245.0 / 255.0 blue:247.0 / 255.0 alpha:1.0],
         [UIColor colorWithRed:44.0 / 255.0 green:44.0 / 255.0 blue:46.0 / 255.0 alpha:1.0]);
+    if (_materialView) {
+        card.backgroundColor = DKInsSheetDynamicColor([UIColor colorWithWhite:1.0 alpha:0.54],
+                                                      [UIColor colorWithWhite:0.08 alpha:0.50]);
+    }
     card.layer.cornerRadius = 16.0;
     if (@available(iOS 13.0, *)) {
         card.layer.cornerCurve = kCACornerCurveContinuous;
@@ -573,6 +596,7 @@ static __weak DKInstagramMoreSheetView *gActiveMoreSheet = nil;
     CGFloat sheetX = (boundsW - sheetW) * 0.5;
     CGFloat sheetY = boundsH - bottomMargin - _sheetHeight;
     _sheetContainer.bounds = CGRectMake(0.0, 0.0, sheetW, _sheetHeight);
+    _materialView.frame = _sheetContainer.bounds;
     _sheetContainer.center = CGPointMake(sheetX + sheetW * 0.5, sheetY + _sheetHeight * 0.5);
 }
 

@@ -105,7 +105,7 @@
     UIView *stack = self.superview;
     if ([stack isKindOfClass:%c(AWEElementStackView)]) {
         DKPlaybackCleanRowDidLayout(self);
-        DKProgressOffsetStackDidLayout(stack);
+        DKProgressOffsetRowDidLayout(stack);
     }
 }
 

@@ -8,6 +8,7 @@
 #import "DKInstagramPalette.h"
 #import "DKSettingsLayout.h"
 #import "DKKeys.h"
+#import "DKDrawerClean.h"
 #import "DKMediaWorkInfoExport.h"
 #import "DKPlaybackCatalog.h"
 #import "DKSmartCleanPolicy.h"
@@ -100,9 +101,20 @@ static NSString *const kDKDisclaimer =
     @"并自行承担因使用、修改或分发本项目所产生的一切风险与责任，包括但不限于账户异常、数据丢失、设备损坏及其他直接或间接损失。"
     @"项目作者及贡献者不对上述后果承担任何责任。下载或使用本项目即表示您已阅读并同意本声明。";
 
+static DKSettingsPage *DKDrawerPage(BOOL profile) {
+    NSMutableArray *rows = [NSMutableArray array];
+    for (NSString *title in DKDrawerTitles(profile)) {
+        [rows addObject:DKRow(DKDrawerKey(profile, title), @"ic_eyeslash_outlined_20")];
+    }
+    return DKPage(profile ? @"个人主页右侧栏" : @"首页左侧栏", @"ic_hamburgernut_outlined_20", @[
+        DKSectionWithFooter(@"入口显示", @"关闭对应开关即可隐藏入口。「仅保留设置」不会改动各项选择。", rows),
+    ]);
+}
+
 static NSArray<DKSettingsSection *> *DKBuildMain(void) {
     DKSettingsPage *interface = DKPage(@"界面精简", @"ic_eyeslash_outlined_20", @[
         DKSection(@"智能纯净", @[ DKRow(DKSmartCleanSettingsKey, @"ic_eyeslash_outlined_20") ]),
+        DKSection(@"侧栏精简", @[ DKDrawerPage(NO), DKDrawerPage(YES) ]),
         DKSection(@"首页顶栏", @[
             DKRow(DKKeyTopBarSideBarMode, @"ic_hamburgernut_outlined_20"),
             DKRow(DKKeyBlockSideBarSwipe, @"ic_switch_outlined"),
@@ -267,6 +279,8 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                 ]),
                 DKSection(@"功能区", @[
                     DKRow(DKKeyProfileRemoveServiceArea, @"ic_squaresplit_outlined_20"),
+                    DKRow(DKKeyProfileHidePrivateWorks, @"ic_video_outlined_20"),
+                    DKRow(DKKeyProfileHideMixManager, @"ic_squaresplit_outlined_20"),
                 ]),
                 DKSection(@"内容", @[
                     DKRow(DKKeyProfileGuideBannerMode, @"ic_cameralogo_outlined_20"),
@@ -321,6 +335,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyInsBtnShare, @"ic_airplane_outlined_20"),
                     DKRow(DKKeyInsBtnFavorite, @"ic_star_outlined_20"),
                     DKRow(DKKeyInsBtnMore, @"ic_hamburgernut_outlined_20"),
+                    DKRow(DKKeyInsMoreSheetStyle, @"ic_squaresplit_outlined_20"),
                     DKRow(DKKeyInsRightCleanAvatarMusic, @"ic_eyeslash_outlined_20"),
                     DKRow(DKKeyInsAuthorOverlay, @"ic_user_outlined_20"),
                     DKRow(DKKeyInsShowAuthorAvatar, @"ic_personcircleclean_outlined_20"),
@@ -905,6 +920,7 @@ NSArray<NSString *> *DKSettingsLayoutRequires(NSString *key) {
             DKKeyInsBtnShare: @[ DKKeyFeedStyleMode ],
             DKKeyInsBtnFavorite: @[ DKKeyFeedStyleMode ],
             DKKeyInsBtnMore: @[ DKKeyFeedStyleMode ],
+            DKKeyInsMoreSheetStyle: @[ DKKeyFeedStyleMode ],
             DKKeyInsRightCleanAvatarMusic: @[ DKKeyFeedStyleMode ],
             DKKeyInsAuthorOverlay: @[ DKKeyFeedStyleMode ],
             DKKeyInsShowFollowButton: @[ DKKeyFeedStyleMode ],

@@ -107,6 +107,12 @@ static AWESettingItemModel *DKInsSubSwitch(NSString *key, NSString *title, NSStr
             @"在收藏按钮下方显示 Instagram 风格第六键「=」，点击弹出 Instagram 风格底部菜单（去听音乐 / 拍同款 / 合拍和拼接 / 听抖音 / 保存视频 / 不感兴趣 / 举报）。");
     });
 
+    DKSettingsRegister(DKKeyInsMoreSheetStyle, ^AWESettingItemModel *{
+        return DKSettingsWithInfo(DKMakeChoice(DKKeyInsMoreSheetStyle, @"更多菜单样式",
+                                               @[ @"原生", @"液态玻璃", @"模糊玻璃" ]),
+            @"控制右侧「=」打开的菜单。下次打开时生效。系统不支持液态玻璃时使用模糊玻璃。");
+    });
+
     DKSettingsRegister(DKKeyInsRightCleanAvatarMusic, ^AWESettingItemModel *{
         return DKInsSubSwitch(DKKeyInsRightCleanAvatarMusic, @"精简右侧头像与音乐唱片",
             @"隐藏右侧栏原头像与底部音乐唱片，头像与关注按钮呈现于左下角作者区，音乐与拍同款入口统一收口于右侧「=」菜单。");

@@ -130,13 +130,17 @@ static void DKChatApplyRowGlass(DKChatGlassStore *store, id layout) API_AVAILABL
 
 #pragma mark - 面板
 
-// 面板里按卡片裁剪的那一层。表情面板只裁翻页区：顶部页签自带玻璃，祖先挂 mask 会让玻璃渲染失真。
-static UIView *DKChatPanelClipView(UIView *panel) {
-    if (!DKChatInputIsKind(panel, @"AWEIMEmoticonPanelContainerView")) return panel;
-    for (UIView *child in panel.subviews) {
-        if (DKChatInputIsKind(child, @"AWEIMEmoticonPanelBoxView")) return DKChatInputObjectIvar(child, "_panelCollectionView");
+// 固定的页签行和下方翻页区各自按卡片的实际圆角裁剪。横向滚动不会带动页签行的裁剪路径。
+static void DKChatClipPanel(DKChatGlassStore *store, UIView *panel, UIVisualEffectView *glass) API_AVAILABLE(ios(26.0)) {
+    if (!DKChatInputIsKind(panel, @"AWEIMEmoticonPanelContainerView")) {
+        [store maskView:panel toGlass:glass];
+        return;
     }
-    return nil;
+    for (UIView *box in panel.subviews) {
+        if (!DKChatInputIsKind(box, @"AWEIMEmoticonPanelBoxView")) continue;
+        [store maskView:DKChatInputObjectIvar(box, "_horizontalStackView") toGlass:glass];
+        [store maskView:DKChatInputObjectIvar(box, "_panelCollectionView") toGlass:glass];
+    }
 }
 
 // 面板 frame 保持原生；玻璃卡片挂在面板容器里、左右与底部内缩，面板内容按卡片形状裁剪。
@@ -154,8 +158,7 @@ static void DKChatApplyPanelGlass(DKChatGlassStore *store, id layout) API_AVAILA
         card.size.height -= kDKChatPanelInset;
         UIVisualEffectView *glass = [store placeGlassFor:panel in:panels frame:card shape:DKChatGlassShapeCard
                                                   radius:kDKChatPanelRadius interactive:NO tint:nil];
-        UIView *clip = DKChatPanelClipView(panel);
-        if (glass && clip) [store maskView:clip toGlass:glass];
+        if (glass) DKChatClipPanel(store, panel, glass);
         return;
     }
 }

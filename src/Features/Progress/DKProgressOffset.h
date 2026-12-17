@@ -21,6 +21,8 @@ CGFloat DKProgressHUDOverflow(UIView *child, CGFloat bottom);
 void DKProgressOffsetLayoutContainer(UIView *container);
 /// 左、右和底部元素栈完成原生布局与外观更新后，合并刷新文字几何。
 void DKProgressOffsetStackDidLayout(UIView *stack);
+/// 滑动时合并同一元素栈的子行布局通知，栈自身布局仍同步完成。
+void DKProgressOffsetRowDidLayout(UIView *stack);
 /// TikTok / SiriAI 每帧最终几何提交时同步，失活时恢复自动位移。
 void DKProgressOffsetRefreshDock(void);
 /// TikTok / SiriAI 120Hz 动态运动帧 O(1) 亚像素实时联动快路径（零树扫描、零像素阶梯量化）。

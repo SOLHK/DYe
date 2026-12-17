@@ -17,6 +17,9 @@
 #import "DKInstagramRuntimeBridge.h"
 #import "DKInteractionAppearance.h"
 #import "DKUtils.h"
+#import "DKKeys.h"
+#import "DKVideoFeedTable.h"
+#import "DKVideoSwitchSpeed.h"
 #import "DKViewAdjust.h"
 #import "DouyinHeaders.h"
 
@@ -275,6 +278,7 @@ static NSHashTable<AWEElementStackView *> *gInsRightStacks;
 
     __weak UIViewController *weakVC = vc;
     [DKInstagramMoreSheetView presentInWindow:win
+                                        style:DKPrefInteger(DKKeyInsMoreSheetStyle)
                                    audioTitle:title
                                 audioSubtitle:@"音频 · 去听音乐"
                                    coverImage:snap.liveMusicCoverImage
@@ -360,8 +364,8 @@ static void DKInsApplyNativeRightRowVisible(UIView *row, BOOL visible) {
 
 static void DKInsSyncRightRailStack(AWEElementStackView *stack) {
     if (!stack || objc_getAssociatedObject(stack, &kDKInsRightSyncingKey)) return;
-    UIViewController *vc = DKPlayInteractionControllerForView(stack);
-    if (!vc) return;
+    AWEPlayInteractionViewController *vc = (id)DKPlayInteractionControllerForView(stack);
+    if (!vc || vc.rightContainerView != stack) return;
     UIView *likeRow = nil;
     UIView *commentRow = nil;
     UIView *favoriteRow = nil;
@@ -528,9 +532,13 @@ static void DKInsPrepareRightRail(AWEPlayInteractionViewController *page, BOOL e
     UIView *right = page.rightContainerView;
     if (![right isKindOfClass:%c(AWEElementStackView)]) return;
     [right setNeedsLayout];
-    if (entering || right.window) {
-        [UIView performWithoutAnimation:^{ [right layoutIfNeeded]; }];
+    // 复用时 setModel: 和 willDisplay 常在同一帧。移动中的旧页面只标脏，入屏前仍同步排好。
+    if (!entering) {
+        if (!right.window) return;
+        UITableView *table = (id)DKFeedTableForView(right);
+        if (table.dragging || table.decelerating || DKVideoSwitchSpeedIsAnimatingTable(table)) return;
     }
+    [UIView performWithoutAnimation:^{ [right layoutIfNeeded]; }];
 }
 
 %hook AWEPlayInteractionViewController

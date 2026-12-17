@@ -734,7 +734,14 @@ static void DKInsPublishGlobalHDRExposure(CGFloat exposure) {
 }
 
 static void DKInsApplySceneExposure(AWEPlayVideoViewController *vc, CGFloat exposure) {
-    objc_setAssociatedObject(vc, &kDKInsSceneExposureKey, @(exposure), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    // 同一作品的作者、互动键和更多按钮共享本次亮度结果。换模型时不沿用旧 cell 的曝光。
+    AWEAwemeModel *model = DKInsModelForVideoVC(vc);
+    NSNumber *stored = objc_getAssociatedObject(model, &kDKInsSceneExposureKey);
+    if (!stored || stored.doubleValue != exposure) {
+        stored = @(exposure);
+        if (model) objc_setAssociatedObject(model, &kDKInsSceneExposureKey, stored, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    objc_setAssociatedObject(vc, &kDKInsSceneExposureKey, stored, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     UIView *view = vc.viewIfLoaded;
     UIWindow *window = view.window;
     if (window && CGRectContainsPoint([view convertRect:view.bounds toView:window],
@@ -1198,6 +1205,8 @@ CGFloat DKInstagramSceneHDRExposureForInteractionVC(UIViewController *interactio
             if (DKInsModelIsLandscape(aweme)) {
                 return DKInsHDRExposureForSceneLuminance(0.0, YES);
             }
+            NSNumber *exposure = objc_getAssociatedObject(aweme, &kDKInsSceneExposureKey);
+            if (exposure) return exposure.doubleValue;
             NSString *urlStr = DKInsCoverURLForModel(aweme);
             if (urlStr.length) {
                 NSNumber *cachedLum = [DKInsSceneLuminanceCache() objectForKey:urlStr];

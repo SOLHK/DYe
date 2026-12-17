@@ -536,6 +536,10 @@ static NSString *const DKKeyProfileEditMode          = @"DYKillerProfileEditMode
 // 内容：「记录下幸福瞬间」等发布引导横幅（按所在分区识别）。
 static NSString *const DKKeyProfileGuideBannerMode   = @"DYKillerProfileGuideBannerMode";
 // 功能区（开关）：移除观看历史、全部功能等入口所在的整行，不占位。
+static NSString *const DKKeyHomeDrawerHidePrefix    = @"DYKillerHomeDrawerHide.";
+static NSString *const DKKeyProfileDrawerHidePrefix = @"DYKillerProfileDrawerHide.";
+static NSString *const DKKeyProfileHidePrivateWorks = @"DYKillerProfileHidePrivateWorks";
+static NSString *const DKKeyProfileHideMixManager   = @"DYKillerProfileHideMixManager";
 static NSString *const DKKeyProfileRemoveServiceArea = @"DYKillerProfileRemoveServiceArea";
 // 分页（开关）：开启即移除对应分页。
 static NSString *const DKKeyProfileRemovePostTab      = @"DYKillerProfileRemovePostTab";
@@ -635,6 +639,7 @@ static NSString *const DKKeyInsBtnComment            = @"DYKillerInsDisableBtnCo
 static NSString *const DKKeyInsBtnRepost             = @"DYKillerInsDisableBtnRepost";
 static NSString *const DKKeyInsBtnShare              = @"DYKillerInsDisableBtnShare";
 static NSString *const DKKeyInsBtnFavorite           = @"DYKillerInsDisableBtnFavorite";
+static NSString *const DKKeyInsMoreSheetStyle        = @"DYKillerInsMoreSheetStyle";
 static NSString *const DKKeyInsBtnMore               = @"DYKillerInsDisableBtnMore";
 static NSString *const DKKeyInsBottomDock            = @"DYKillerInsDisableBottomDock";
 // Instagram风底部五栏导航各按钮独立开关（反向存值，未写入默认开启）：首页 / Reels / 消息 / 搜索 / 我的。

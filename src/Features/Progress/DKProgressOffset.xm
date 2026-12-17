@@ -1965,8 +1965,32 @@ void DKProgressOffsetRequestPageResync(UIViewController *page) {
     }
 }
 
+static char kDKPendingRowLayout;
+
+void DKProgressOffsetRowDidLayout(UIView *stack) {
+    if (!NSThread.isMainThread || gDKProgressDockRefreshing) return;
+    UIView *root = stack.superview;
+    if (![root.nextResponder isKindOfClass:%c(AWEPlayInteractionViewController)]) return;
+    if (objc_getAssociatedObject(stack, &kDKPendingRowLayout)) return;
+    DKProgressDockRecord *record = objc_getAssociatedObject(root, &kDKProgressDockRecordKey);
+    if (!record.managed || !record.hasMeasuredGeometry || !DKProgressTableInMotion(record.table)) {
+        DKProgressOffsetStackDidLayout(stack);
+        return;
+    }
+    // 子行可单独重排。保留最后一次几何变化，但不让每个子行都扫描整栈。
+    objc_setAssociatedObject(stack, &kDKPendingRowLayout, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak UIView *weakStack = stack;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIView *current = weakStack;
+        if (!current || !objc_getAssociatedObject(current, &kDKPendingRowLayout)) return;
+        DKProgressOffsetStackDidLayout(current);
+    });
+}
+
 void DKProgressOffsetStackDidLayout(UIView *stack) {
     if (!NSThread.isMainThread || gDKProgressDockRefreshing) return;
+    if (objc_getAssociatedObject(stack, &kDKPendingRowLayout))
+        objc_setAssociatedObject(stack, &kDKPendingRowLayout, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     AWEPlayInteractionViewController *page = (id)DKPlayInteractionControllerForView(stack);
     if (!page || stack.superview != page.viewIfLoaded) return;
     BOOL info = [page respondsToSelector:@selector(leftContainerView)] && page.leftContainerView == stack;
@@ -2007,7 +2031,8 @@ void DKProgressOffsetStackDidLayout(UIView *stack) {
     }
     NSNumber *prevSigNum = objc_getAssociatedObject(stack, &kDKStackVisibleContentSigKey);
     BOOL contentSigChanged = (prevSigNum == nil || prevSigNum.unsignedLongLongValue != rowSig);
-    objc_setAssociatedObject(stack, &kDKStackVisibleContentSigKey, @(rowSig), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (contentSigChanged)
+        objc_setAssociatedObject(stack, &kDKStackVisibleContentSigKey, @(rowSig), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     if (!originChanged && !contentSigChanged && record.hasMeasuredGeometry
         && CGSizeEqualToSize(page.viewIfLoaded.bounds.size, record.measuredRootSize)) {
