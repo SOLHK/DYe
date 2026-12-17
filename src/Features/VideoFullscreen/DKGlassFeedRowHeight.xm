@@ -87,13 +87,7 @@ static BOOL DKFeedCustomSwitchShouldBypassSnap(UIScrollView *scroll) {
         BOOL waitingForMount = NO;
         if (!DKVideoFeedTableIsSelectedRoot((UITableView *)scroll, &waitingForMount)) return NO;
     }
-    id delegate = scroll.delegate;
-    if (delegate) {
-        BOOL eligible = (gDKFeedControllerClass && [delegate isKindOfClass:gDKFeedControllerClass])
-            || (gDKDetailControllerClass && [delegate isKindOfClass:gDKDetailControllerClass]);
-        if (!eligible) return NO;
-    }
-    return YES;
+    return DKVideoSwitchPagingController((UITableView *)scroll, scroll.delegate) != nil;
 }
 
 static BOOL DKFeedSmoothIsEligibleController(id delegate) {
@@ -422,7 +416,7 @@ NSString *DKGlassFeedRowHeightStats(void) {
     if (state && !state.syncingProperties) {
         state.originalPagingEnabled = pagingEnabled;
     }
-    if (state.appliedNormalDeceleration && !state.syncingProperties && pagingEnabled) {
+    if ((state.appliedNormalDeceleration || state.appliedCustomSwitchBypass) && !state.syncingProperties && pagingEnabled) {
         %orig(NO);
         return;
     }

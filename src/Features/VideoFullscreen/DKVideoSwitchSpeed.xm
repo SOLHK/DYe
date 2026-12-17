@@ -78,21 +78,24 @@ NSTimeInterval DKCustomVideoSwitchConfiguredDuration(void) {
     return (NSTimeInterval)DKVideoSwitchSecondsFromCentiseconds((long)DKCustomVideoSwitchCentiseconds());
 }
 
+// FeedNode and detail tables may forward UITableViewDelegate through a proxy.
+UIViewController *DKVideoSwitchPagingController(UITableView *table, id delegate) {
+    if (!table || ![table isKindOfClass:NSClassFromString(@"AWEFeedDataSafeTableView")]) return nil;
+    Class feed = NSClassFromString(@"AWEFeedTableViewController");
+    Class detail = NSClassFromString(@"AWEAwemeDetailTableViewController");
+    if ([delegate isKindOfClass:feed] || [delegate isKindOfClass:detail]) return delegate;
+    for (UIResponder *r = table.nextResponder; r; r = r.nextResponder) {
+        if ([r isKindOfClass:feed] || [r isKindOfClass:detail]) {
+            return [(AWEFeedTableViewController *)r tableView] == table ? (UIViewController *)r : nil;
+        }
+    }
+    return nil;
+}
+
 static BOOL DKVideoSwitchIsEligiblePagingTable(UITableView *table, id delegate) {
-    if (!table || !table.window || !table.scrollEnabled) return NO;
-    if (!CGAffineTransformIsIdentity(table.transform)) return NO;
-    if (CGRectGetHeight(table.bounds) < 240.0 || CGRectGetWidth(table.bounds) < 160.0) return NO;
-    id del = delegate ?: table.delegate;
-    if (!del) return NO;
-    static Class feedVCCls = Nil;
-    static Class detailVCCls = Nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        feedVCCls = NSClassFromString(@"AWEFeedTableViewController");
-        detailVCCls = NSClassFromString(@"AWEAwemeDetailTableViewController");
-    });
-    return (feedVCCls && [del isKindOfClass:feedVCCls])
-        || (detailVCCls && [del isKindOfClass:detailVCCls]);
+    return table.window && table.scrollEnabled && CGAffineTransformIsIdentity(table.transform)
+        && CGRectGetHeight(table.bounds) >= 240 && CGRectGetWidth(table.bounds) >= 160
+        && DKVideoSwitchPagingController(table, delegate) != nil;
 }
 
 #pragma mark - 120Hz Smooth Video Switch Transition Driver
@@ -103,7 +106,7 @@ static BOOL DKVideoSwitchIsEligiblePagingTable(UITableView *table, id delegate) 
 @property (nonatomic, assign) BOOL animating;
 @property (nonatomic, assign) BOOL programmaticCall;
 @property (nonatomic, assign) BOOL internalSettingOffset;
-@property (nonatomic, assign) CFTimeInterval lastInterceptStamp;
+@property (nonatomic, strong) NSIndexPath *dragOrigin;
 - (void)applyTransitionMediaScalesForTable:(UITableView *)table;
 - (void)restoreScaledMediaLayersSmoothly:(BOOL)smooth;
 - (void)stopDisplayLink;
@@ -123,6 +126,7 @@ static BOOL DKVideoSwitchIsEligiblePagingTable(UITableView *table, id delegate) 
 @implementation DKVideoSwitchTableDriver {
     CADisplayLink *_displayLink;
     CFTimeInterval _startTime;
+    BOOL _firstReleaseFrame;
     CGFloat _startY;
     CGFloat _destY;
     CGFloat _offsetX;
@@ -210,6 +214,7 @@ static BOOL DKVideoSwitchIsEligiblePagingTable(UITableView *table, id delegate) 
               initialSlope:(double)initialSlope
              isProgrammatic:(BOOL)isProgrammatic
                    delegate:(id)delegate {
+    if (_animating && _programmaticCall && isProgrammatic && fabs(destY - _destY) <= 0.5) return;
     [self stopDisplayLink];
     UITableView *table = _tableView;
     if (!table) return;
@@ -223,18 +228,21 @@ static BOOL DKVideoSwitchIsEligiblePagingTable(UITableView *table, id delegate) 
     _initialSlope = initialSlope;
     _programmaticCall = isProgrammatic;
     _animating = YES;
+    _firstReleaseFrame = !isProgrammatic;
+    _startTime = CACurrentMediaTime();
 
     // 0.00s instant zero-animation switch: snap directly on the immediate next runloop turn after end-dragging returns.
     if (effectiveDur <= 0.0001) {
+        CFTimeInterval start = _startTime;
         __weak typeof(self) weakSelf = self;
         CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
-            [weakSelf finishAtDestinationImmediately];
+            DKVideoSwitchTableDriver *driver = weakSelf;
+            if (driver && driver.animating && driver->_startTime == start) [driver finishAtDestinationImmediately];
         });
         CFRunLoopWakeUp(CFRunLoopGetMain());
         return;
     }
 
-    _startTime = 0.0;
     _displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(onTick:)];
     if (@available(iOS 15.0, *)) {
         _displayLink.preferredFrameRateRange = CAFrameRateRangeMake(80.0f, 120.0f, 120.0f);
@@ -248,17 +256,15 @@ static BOOL DKVideoSwitchIsEligiblePagingTable(UITableView *table, id delegate) 
         [self cancelActiveTransitionRestoringScale:NO];
         return;
     }
-    // Instant finger touch-down interruption: allow catching/stopping/re-swiping mid-transition!
-    UIGestureRecognizerState panState = table.panGestureRecognizer.state;
-    if (table.isTracking || panState == UIGestureRecognizerStateBegan || panState == UIGestureRecognizerStateChanged) {
-        [self cancelActiveTransitionRestoringScale:YES];
-        return;
+    if (_firstReleaseFrame) {
+        _firstReleaseFrame = NO;
+        if (@available(iOS 17.4, *)) {
+            if (table.decelerating && !table.pagingEnabled) [table stopScrollingAndZooming];
+        }
     }
-
-    if (_startTime <= 0.0) {
-        _startTime = link.timestamp;
-    }
-    double elapsed = (double)(link.timestamp - _startTime);
+    // Only a new drag owns the offset. A tap or the releasing pan can still
+    // report tracking while the page is between rows.
+    double elapsed = MAX(0.0, link.targetTimestamp - _startTime);
     double u = (_effectiveDur > 0.0001) ? (elapsed / _effectiveDur) : 1.0;
     if (u >= 1.0) {
         [self finishAtDestinationImmediately];
@@ -281,10 +287,10 @@ static BOOL DKVideoSwitchIsEligiblePagingTable(UITableView *table, id delegate) 
     BOOL wasProgrammatic = _programmaticCall;
     id del = _capturedDelegate ?: table.delegate;
 
-    _animating = NO;
     [self stopDisplayLink];
 
     if (!wasAnimating || !table) {
+        _animating = NO;
         [self restoreScaledMediaLayersSmoothly:NO];
         return;
     }
@@ -296,6 +302,7 @@ static BOOL DKVideoSwitchIsEligiblePagingTable(UITableView *table, id delegate) 
     _internalSettingOffset = NO;
     [CATransaction commit];
 
+    _animating = NO;
     [self restoreScaledMediaLayersSmoothly:(_effectiveDur > 0.02)];
 
     // Notify Douyin's feed/detail table controller that paging settlement finished so video playback & prefetch commit.
@@ -342,73 +349,49 @@ void DKVideoSwitchSpeedCancelForTable(UIScrollView *scrollView) {
     }
 }
 
-static BOOL DKVideoSwitchResolveFallbackTargetY(UITableView *table,
-                                                   CGFloat startY,
-                                                   CGFloat offsetVelocityPtsPerSec,
-                                                   CGFloat *outDestY) {
-    if (!table || !outDestY || [table numberOfSections] <= 0) return NO;
-    NSInteger count = [table numberOfRowsInSection:0];
-    if (count <= 0) return NO;
-    CGFloat pageH = CGRectGetHeight(table.bounds);
-    if (!isfinite(pageH) || pageH < 120.0) return NO;
-    CGFloat insetTop = table.adjustedContentInset.top;
-    CGFloat currentTop = startY + insetTop;
-
-    NSInteger curRow = (NSInteger)llround(currentTop / pageH);
-    NSIndexPath *hit = [table indexPathForRowAtPoint:CGPointMake(CGRectGetMidX(table.bounds), MAX(0.0, currentTop + pageH * 0.5))];
-    if (hit && hit.section == 0 && hit.row >= 0 && hit.row < count) {
-        curRow = hit.row;
-    }
-    if (curRow < 0) curRow = 0;
-    if (curRow >= count) curRow = count - 1;
-
-    CGRect curRect = [table rectForRowAtIndexPath:[NSIndexPath indexPathForRow:curRow inSection:0]];
-    CGFloat curRowY = (!CGRectIsEmpty(curRect) && isfinite(CGRectGetMinY(curRect)))
-        ? (CGRectGetMinY(curRect) - insetTop)
-        : (curRow * pageH - insetTop);
-
-    CGFloat dragDelta = startY - curRowY;
-    NSInteger targetRow = curRow;
-    if (offsetVelocityPtsPerSec > 260.0 || dragDelta > pageH * 0.24) {
-        if (curRow + 1 < count) targetRow = curRow + 1;
-    } else if (offsetVelocityPtsPerSec < -260.0 || dragDelta < -pageH * 0.24) {
-        if (curRow - 1 >= 0) targetRow = curRow - 1;
-    }
-
-    CGRect targetRect = [table rectForRowAtIndexPath:[NSIndexPath indexPathForRow:targetRow inSection:0]];
-    CGFloat destY = (!CGRectIsEmpty(targetRect) && isfinite(CGRectGetMinY(targetRect)))
-        ? (CGRectGetMinY(targetRect) - insetTop)
-        : (targetRow * pageH - insetTop);
-    if (!isfinite(destY) || fabs(destY - startY) <= 0.5) return NO;
-    *outDestY = destY;
-    return YES;
+static NSIndexPath *DKVideoSwitchRowAtOffset(UITableView *table, CGFloat y) {
+    CGFloat center = y + table.adjustedContentInset.top + CGRectGetHeight(table.bounds) * 0.5;
+    return [table indexPathForRowAtPoint:CGPointMake(CGRectGetMidX(table.bounds), center)];
 }
 
-BOOL DKVideoSwitchSpeedInterceptRelease(UITableView *table,
-                                        id delegate,
-                                        CGFloat offsetVelocityPtsPerSec,
-                                        CGPoint *targetContentOffset) {
+static void DKVideoSwitchBeginDrag(UITableView *table) {
+    DKVideoSwitchSpeedCancelForTable(table);
+    if (!DKCustomVideoSwitchSpeedEnabled()) return;
+    DKVideoSwitchDriverForTable(table, YES).dragOrigin = DKVideoSwitchRowAtOffset(table, table.contentOffset.y);
+}
+
+BOOL DKVideoSwitchSpeedInterceptRelease(UITableView *table, id delegate,
+                                        CGFloat offsetVelocityPtsPerSec, CGPoint *targetContentOffset) {
     if (!NSThread.isMainThread || !targetContentOffset || !DKCustomVideoSwitchSpeedEnabled()) return NO;
     if (!DKVideoSwitchIsEligiblePagingTable(table, delegate)) return NO;
-
     DKVideoSwitchTableDriver *drv = DKVideoSwitchDriverForTable(table, YES);
-    CFTimeInterval now = CACurrentMediaTime();
-    // Deduplicate when both table._scrollViewWillEndDragging and delegate.scrollViewWillEndDragging run in same release.
-    if (drv.animating && (now - drv.lastInterceptStamp) < 0.030) {
-        *targetContentOffset = CGPointMake(targetContentOffset->x, table.contentOffset.y);
+    CGFloat startY = table.contentOffset.y;
+    if (!isfinite(startY)) return NO;
+    if (drv.animating && !drv.programmaticCall) {
+        targetContentOffset->y = startY;
         return YES;
     }
 
-    CGFloat startY = table.contentOffset.y;
-    CGFloat destY = targetContentOffset->y;
+    NSIndexPath *origin = drv.dragOrigin ?: DKVideoSwitchRowAtOffset(table, startY);
+    if (!origin || origin.section >= table.numberOfSections) return NO;
+    NSInteger count = [table numberOfRowsInSection:origin.section];
+    if (origin.row >= count) return NO;
+    CGRect base = [table rectForRowAtIndexPath:origin];
+    if (CGRectIsEmpty(base)) return NO;
+    CGFloat inset = table.adjustedContentInset.top;
+    CGFloat baseY = CGRectGetMinY(base) - inset;
+    NSInteger row = DKVideoSwitchReleaseRow(origin.row, count, startY - baseY,
+                                             targetContentOffset->y - baseY,
+                                             offsetVelocityPtsPerSec, CGRectGetHeight(base));
+    NSIndexPath *path = [NSIndexPath indexPathForRow:row inSection:origin.section];
+    CGRect rect = [table rectForRowAtIndexPath:path];
+    if (CGRectIsEmpty(rect)) return NO;
+    CGFloat maxY = MAX(-inset, table.contentSize.height - CGRectGetHeight(table.bounds) + table.adjustedContentInset.bottom);
+    CGFloat destY = MAX(-inset, MIN(maxY, CGRectGetMinY(rect) - inset));
     CGFloat deltaY = destY - startY;
-    if (!isfinite(startY) || !isfinite(destY) || fabs(deltaY) <= 0.5) {
-        // On Douyin 41.5+, AWEPageSnapController may zero *targetContentOffset back to startY.
-        // Fall back to deterministic single-page row resolution so custom speed ALWAYS works.
-        if (!DKVideoSwitchResolveFallbackTargetY(table, startY, offsetVelocityPtsPerSec, &destY)) {
-            return NO;
-        }
-        deltaY = destY - startY;
+    if (fabs(deltaY) <= 0.5) {
+        targetContentOffset->y = destY;
+        return NO;
     }
 
     double cfgSec = (double)DKCustomVideoSwitchConfiguredDuration();
@@ -416,7 +399,6 @@ BOOL DKVideoSwitchSpeedInterceptRelease(UITableView *table,
     double effSec = DKVideoSwitchEffectiveDuration(cfgSec, (double)deltaY, pageH);
     double s0 = DKVideoSwitchInitialNormalizedSlope((double)offsetVelocityPtsPerSec, (double)deltaY, effSec, 1);
 
-    drv.lastInterceptStamp = now;
     // Halt UIKit's fixed-duration deceleration cleanly at startY so our 120Hz driver owns the full trajectory.
     *targetContentOffset = CGPointMake(targetContentOffset->x, startY);
     [drv startTransitionFromY:startY
@@ -644,6 +626,7 @@ static void DKPresentVideoSwitchPrecisionEditor(AWESettingItemModel *item, UIVie
 %hook UITableView
 
 - (void)setContentOffset:(CGPoint)contentOffset animated:(BOOL)animated {
+    if (animated && DKVideoSwitchSpeedIsAnimatingTable(self) && !DKVideoSwitchDriverForTable(self, NO).programmaticCall) return;
     if (animated && NSThread.isMainThread && DKCustomVideoSwitchSpeedEnabled()
         && DKVideoSwitchIsEligiblePagingTable(self, self.delegate)) {
         DKVideoSwitchTableDriver *drv = DKVideoSwitchDriverForTable(self, YES);
@@ -673,6 +656,7 @@ static void DKPresentVideoSwitchPrecisionEditor(AWESettingItemModel *item, UIVie
 - (void)scrollToRowAtIndexPath:(NSIndexPath *)indexPath
               atScrollPosition:(UITableViewScrollPosition)scrollPosition
                       animated:(BOOL)animated {
+    if (animated && DKVideoSwitchSpeedIsAnimatingTable(self) && !DKVideoSwitchDriverForTable(self, NO).programmaticCall) return;
     if (animated && indexPath && NSThread.isMainThread && DKCustomVideoSwitchSpeedEnabled()
         && DKVideoSwitchIsEligiblePagingTable(self, self.delegate)
         && indexPath.section >= 0 && indexPath.section < [self numberOfSections]
@@ -713,8 +697,13 @@ static void DKPresentVideoSwitchPrecisionEditor(AWESettingItemModel *item, UIVie
 
 - (void)scrollViewWillBeginDragging:(UIScrollView *)scrollView {
     if (scrollView == self.tableView) {
-        DKVideoSwitchSpeedCancelForTable(scrollView);
+        DKVideoSwitchBeginDrag(self.tableView);
     }
+    %orig(scrollView);
+}
+
+- (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
+    if (scrollView == self.tableView && DKVideoSwitchSpeedIsAnimatingTable(scrollView)) return;
     %orig(scrollView);
 }
 
@@ -737,8 +726,13 @@ static void DKPresentVideoSwitchPrecisionEditor(AWESettingItemModel *item, UIVie
 
 - (void)scrollViewWillBeginDragging:(UIScrollView *)scrollView {
     if (scrollView == self.tableView) {
-        DKVideoSwitchSpeedCancelForTable(scrollView);
+        DKVideoSwitchBeginDrag(self.tableView);
     }
+    %orig(scrollView);
+}
+
+- (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
+    if (scrollView == self.tableView && DKVideoSwitchSpeedIsAnimatingTable(scrollView)) return;
     %orig(scrollView);
 }
 
@@ -797,12 +791,14 @@ static void DKPresentVideoSwitchPrecisionEditor(AWESettingItemModel *item, UIVie
     Class feedCls = NSClassFromString(@"AWEFeedTableViewController");
     if (feedCls
         && class_getInstanceMethod(feedCls, @selector(scrollViewWillBeginDragging:))
+        && class_getInstanceMethod(feedCls, @selector(scrollViewDidEndDecelerating:))
         && class_getInstanceMethod(feedCls, @selector(scrollViewDidEndDragging:willDecelerate:))) {
         %init(DKVideoSwitchFeedControllerHooks);
     }
     Class detailCls = NSClassFromString(@"AWEAwemeDetailTableViewController");
     if (detailCls
         && class_getInstanceMethod(detailCls, @selector(scrollViewWillBeginDragging:))
+        && class_getInstanceMethod(detailCls, @selector(scrollViewDidEndDecelerating:))
         && class_getInstanceMethod(detailCls, @selector(scrollViewDidEndDragging:willDecelerate:))) {
         %init(DKVideoSwitchDetailControllerHooks);
     }

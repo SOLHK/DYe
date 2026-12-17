@@ -1,5 +1,12 @@
 # 更新日志
 
+## 2.7.3
+
+- 按拖动起始行和实际行位置结算视频切换。3.00 秒用于松手后的滚动过程，翻页完成时再通知播放器。
+- 聊天退出时沿用消息列表可见时的底栏快照，在恢复真实底栏时移除快照。
+- 搜索详情返回期间推迟结果页主题和顶栏玻璃刷新。
+- 开启屏蔽后，限制视频远程控制资格，允许播放器释放正在播放状态。
+
 ## 2.7.2
 
 - 修复从聊天页退出返回消息列表时画面突然闪回一帧聊天页面的问题：在 `DKGeminiDirectTransitionDriver finalizeTransitionAtTarget:` 结束 pop 事务时，先隐藏并移出退场聊天页图层再重置 `transform = Identity`（并延后至 `completeTransition:` 后恢复），彻底杜绝 CoreAnimation 在离场尾帧把聊天页全屏画回消息列表上方；同步在 `DKInsDockSuppressFakeTabBarViews` 与 `DKGlassSuppressFakeTabBarViews` 永久压制 `AWEFakeTabBar.layer.hidden = YES`，避免底栏黑块残留。

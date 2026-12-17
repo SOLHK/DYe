@@ -6,6 +6,7 @@
 #import "DKKeys.h"
 #import "DKSettings.h"
 #import "DKUtils.h"
+#import <MediaPlayer/MPNowPlayingInfoCenter.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 
@@ -75,21 +76,9 @@ static BOOL DKTrackFeedManagerAndCheckBlock(AWEFeedBackgroundPlayManager *manage
 }
 
 static void DKClearSystemNowPlayingCenter(void) {
-    Class centerCls = NSClassFromString(@"MPNowPlayingInfoCenter");
-    if (!centerCls) return;
-    SEL defaultSel = @selector(defaultCenter);
-    if (![centerCls respondsToSelector:defaultSel]) return;
-    id center = ((id (*)(id, SEL))objc_msgSend)(centerCls, defaultSel);
-    if (!center) return;
-    SEL setInfoSel = NSSelectorFromString(@"setNowPlayingInfo:");
-    if ([center respondsToSelector:setInfoSel]) {
-        ((void (*)(id, SEL, id))objc_msgSend)(center, setInfoSel, nil);
-    }
-    SEL setStateSel = NSSelectorFromString(@"setPlaybackState:");
-    if ([center respondsToSelector:setStateSel]) {
-        // MPNowPlayingPlaybackStateUnknown == 0
-        ((void (*)(id, SEL, NSUInteger))objc_msgSend)(center, setStateSel, 0);
-    }
+    MPNowPlayingInfoCenter *center = MPNowPlayingInfoCenter.defaultCenter;
+    center.nowPlayingInfo = nil;
+    center.playbackState = MPNowPlayingPlaybackStateStopped;
 }
 
 static void DKClearFeedNowPlaying(void) {
@@ -106,8 +95,8 @@ static void DKClearFeedNowPlaying(void) {
     for (AWEFeedBackgroundPlayManager *manager in managers) {
         if ([manager respondsToSelector:@selector(clearNowPlayingInfo)]) [manager clearNowPlayingInfo];
     }
-    DKClearSystemNowPlayingCenter();
     gDKClearingFeedNowPlaying = NO;
+    if (DKShouldBlockSystemNowPlayingWrite()) DKClearSystemNowPlayingCenter();
 }
 
 %group DKFeedNowPlayingManagerPlayback
@@ -164,6 +153,35 @@ static void DKClearFeedNowPlaying(void) {
 %end
 %end
 
+// The 41.5 video player also decides whether to expose transport controls and
+// whether to retain Now Playing on background transitions.
+static BOOL DKBlockVideoRemoteControl(AWEPlayVideoViewController *player) {
+    if (!NSThread.isMainThread || !DKFeedNowPlayingBlocked()) return NO;
+    BOOL video = NO;
+    for (UIViewController *vc = player; vc; vc = vc.parentViewController) {
+        if (DKVCNameIsAudioExperience(NSStringFromClass(vc.class))) return NO;
+        if ([vc isKindOfClass:NSClassFromString(@"AWEFeedTableViewController")]
+            || [vc isKindOfClass:NSClassFromString(@"AWEAwemeDetailTableViewController")]) video = YES;
+    }
+    return video && DKShouldBlockSystemNowPlayingWrite();
+}
+
+%group DKVideoRemoteControlEligibility
+%hook AWEPlayVideoViewController
+- (BOOL)remoteControlActionEnableWithModel:(id)model {
+    return DKBlockVideoRemoteControl(self) ? NO : %orig(model);
+}
+%end
+%end
+
+%group DKVideoNowPlayingResignation
+%hook AWEPlayVideoViewController
+- (BOOL)backgroundPlayForbidResignNowPlaying {
+    return DKBlockVideoRemoteControl(self) ? NO : %orig;
+}
+%end
+%end
+
 @interface DKSystemNowPlayingCenterTarget : NSObject
 - (void)setNowPlayingInfo:(id)info;
 - (void)setPlaybackState:(NSUInteger)state;
@@ -184,8 +202,8 @@ static void DKClearFeedNowPlaying(void) {
 %group DKFeedSystemNowPlayingStateHooks
 %hook DKSystemNowPlayingCenterTarget
 - (void)setPlaybackState:(NSUInteger)state {
-    if (state != 0 && DKShouldBlockSystemNowPlayingWrite()) {
-        %orig(0);
+    if (state != MPNowPlayingPlaybackStateStopped && DKShouldBlockSystemNowPlayingWrite()) {
+        %orig(MPNowPlayingPlaybackStateStopped);
         return;
     }
     %orig(state);
@@ -237,7 +255,15 @@ static void DKClearFeedNowPlaying(void) {
         }
     }
 
-    Class centerCls = NSClassFromString(@"MPNowPlayingInfoCenter");
+    Class player = NSClassFromString(@"AWEPlayVideoViewController");
+    if (class_getInstanceMethod(player, @selector(remoteControlActionEnableWithModel:))) {
+        %init(DKVideoRemoteControlEligibility);
+    }
+    if (class_getInstanceMethod(player, @selector(backgroundPlayForbidResignNowPlaying))) {
+        %init(DKVideoNowPlayingResignation);
+    }
+
+    Class centerCls = MPNowPlayingInfoCenter.class;
     if (centerCls) {
         if (class_getInstanceMethod(centerCls, NSSelectorFromString(@"setNowPlayingInfo:"))) {
             %init(DKFeedSystemNowPlayingInfoHooks, DKSystemNowPlayingCenterTarget = centerCls);

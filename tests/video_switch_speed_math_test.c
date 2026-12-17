@@ -42,6 +42,12 @@ static void test_centisecond_range_and_001_resolution(void) {
     // Full-page distance preserves exact configured duration up to 3.00s.
     check_near(DKVideoSwitchEffectiveDuration(3.0, 956.0, 956.0), 3.0, 1e-9, "3.00s full-page preserves 3.00s");
     check_near(DKVideoSwitchEffectiveDuration(0.01, 956.0, 956.0), 0.01, 1e-9, "0.01s full-page preserves 0.01s");
+    check_near(DKVideoSwitchEffectiveDuration(3.0, 430.0, 956.0), 3.0, 1e-9, "partial release uses selected duration");
+    check_true(DKVideoSwitchReleaseRow(2, 8, 520, 610, 0, 956) == 3, "mid-row proposal lands on next row");
+    check_true(DKVideoSwitchReleaseRow(2, 8, 110, 110, -800, 956) == 1, "reversed flick follows release velocity");
+    check_true(DKVideoSwitchReleaseRow(2, 8, 30, 30, 0, 956) == 2, "short drag settles back");
+    check_true(DKVideoSwitchReleaseRow(7, 8, 80, 1200, 600, 956) == 7, "last page stays in range");
+    check_true(DKVideoSwitchReleaseRow(0, 8, -20, -430, -600, 956) == 0, "first page stays in range");
 }
 
 static void test_c2_quintic_monotonicity_and_smooth_slow_transitions(void) {

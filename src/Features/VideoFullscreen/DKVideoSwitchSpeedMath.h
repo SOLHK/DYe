@@ -32,19 +32,24 @@ static inline long DKVideoSwitchCentisecondsFromSeconds(double seconds) {
     return DKVideoSwitchClampCentiseconds(rounded);
 }
 
+// Start from the row at touch-down, even if the released viewport already straddles two rows.
+static inline long DKVideoSwitchReleaseRow(long origin, long count, double travel,
+                                            double proposedTravel, double velocity, double rowHeight) {
+    long step = 0;
+    if (fabs(velocity) > 260.0) step = velocity > 0.0 ? 1 : -1;
+    else if (fabs(travel) >= rowHeight * 0.24) step = travel > 0.0 ? 1 : -1;
+    else if (fabs(proposedTravel) >= rowHeight * 0.5) step = proposedTravel > 0.0 ? 1 : -1;
+    long row = origin + step;
+    return row < 0 ? 0 : (row >= count ? count - 1 : row);
+}
+
 static inline double DKVideoSwitchEffectiveDuration(double configuredSeconds,
                                                     double remainingDistance,
                                                     double pageHeight) {
+    (void)pageHeight;
     if (!isfinite(configuredSeconds) || configuredSeconds <= 0.0001) return 0.0;
     if (!isfinite(remainingDistance) || fabs(remainingDistance) <= 0.5) return 0.0;
-    double clampedCfg = configuredSeconds > 3.0 ? 3.0 : (configuredSeconds < 0.01 ? 0.01 : configuredSeconds);
-    double h = (isfinite(pageHeight) && pageHeight > 100.0) ? pageHeight : 956.0;
-    double ratio = fabs(remainingDistance) / h;
-    if (ratio >= 0.98) return clampedCfg;
-    double r = ratio < 0.0 ? 0.0 : (ratio > 1.0 ? 1.0 : ratio);
-    double scale = 0.38 + 0.62 * sqrt(r);
-    double eff = clampedCfg * scale;
-    return eff < 0.01 ? 0.01 : eff;
+    return fmin(3.0, fmax(0.01, configuredSeconds));
 }
 
 static inline double DKVideoSwitchInitialNormalizedSlope(double offsetVelPtsPerSec,

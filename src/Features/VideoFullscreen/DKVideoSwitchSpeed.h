@@ -5,6 +5,7 @@
 extern "C" {
 #endif
 
+UIViewController *DKVideoSwitchPagingController(UITableView *table, id delegate);
 BOOL DKCustomVideoSwitchSpeedEnabled(void);
 NSTimeInterval DKCustomVideoSwitchConfiguredDuration(void);
 BOOL DKVideoSwitchSpeedIsAnimatingTable(UIScrollView *scrollView);

@@ -17,6 +17,8 @@ static NSInteger gGeminiTransitionActiveCount = 0;
 static NSInteger gGeminiBottomBarSuppressedCount = 0;
 static char kDKGeminiInteractiveControllerKey;
 static char kDKGeminiNavProxyKey;
+static char kDKGeminiListDockSnapshotKey;
+static char kDKGeminiListGroupHiddenKey;
 static IMP gUIKitNavSetDelegateIMP = NULL;
 static BOOL gAwemeTransitionSwizzledAtLoad = NO;
 
@@ -255,17 +257,17 @@ static UIView *DKBuildDockReplicaForListView(UITabBar *realTabBar,
 }
 
 static void DKSuppressLiveTabBarsNow(UITabBar *realTabBar, UIView *aweTabBar, UIView *tabGroupView) {
-    if (realTabBar) {
+    if (realTabBar && !realTabBar.layer.hidden) {
         [realTabBar.layer removeAnimationForKey:@"opacity"];
         [realTabBar.layer removeAnimationForKey:@"position"];
         realTabBar.layer.hidden = YES;
     }
-    if (aweTabBar) {
+    if (aweTabBar && !aweTabBar.layer.hidden) {
         [aweTabBar.layer removeAnimationForKey:@"opacity"];
         [aweTabBar.layer removeAnimationForKey:@"position"];
         aweTabBar.layer.hidden = YES;
     }
-    if (tabGroupView) {
+    if (tabGroupView && !tabGroupView.layer.hidden) {
         [tabGroupView.layer removeAnimationForKey:@"opacity"];
         [tabGroupView.layer removeAnimationForKey:@"position"];
         tabGroupView.layer.hidden = YES;
@@ -312,7 +314,6 @@ static void DKSuppressLiveTabBarsNow(UITabBar *realTabBar, UIView *aweTabBar, UI
 @property (nonatomic, strong) UIPanGestureRecognizer *panGesture;
 @property (nonatomic, assign) BOOL interactionInProgress;
 @property (nonatomic, assign) CGPoint touchStartInWindow;
-@property (nonatomic, assign) CGFloat panAnchorX;
 @end
 
 @implementation DKGeminiInteractivePopController
@@ -420,17 +421,15 @@ shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)otherGestureRec
                 || nav.transitionCoordinator || gGeminiTransitionActiveCount > 0) {
                 return;
             }
-            // Anchor initial pan translation so the first frame starts at exact dx = 0.0 (zero recognition snap!).
-            _panAnchorX = trans.x;
             _interactionInProgress = YES;
             gActiveGeminiInteractor = self;
             [nav popViewControllerAnimated:YES];
-            [gActiveGeminiDriver updateInitialPopDragWithDeltaX:0.0];
+            [gActiveGeminiDriver updateInitialPopDragWithDeltaX:trans.x];
             break;
         }
         case UIGestureRecognizerStateChanged: {
             if (!_interactionInProgress) return;
-            [gActiveGeminiDriver updateInitialPopDragWithDeltaX:(trans.x - _panAnchorX)];
+            [gActiveGeminiDriver updateInitialPopDragWithDeltaX:trans.x];
             break;
         }
         case UIGestureRecognizerStateEnded:
@@ -580,7 +579,8 @@ static void DKAttachGeminiInteractivePopIfNeeded(UIViewController *vc) {
     _realTabBarIsFake = DKIsFakeTabBarView(_realTabBar)
         || (_aweTabBar != nil && (UIView *)_realTabBar != _aweTabBar);
     _savedRealTabBarLayerHidden = _realTabBar ? _realTabBar.layer.isHidden : YES;
-    _savedTabGroupLayerHidden = _tabGroupView ? _tabGroupView.layer.isHidden : NO;
+    NSNumber *groupHidden = objc_getAssociatedObject(listVC, &kDKGeminiListGroupHiddenKey);
+    _savedTabGroupLayerHidden = groupHidden ? groupHidden.boolValue : _tabGroupView.layer.hidden;
     _managesBottomBar = (!listVC.hidesBottomBarWhenPushed
                          && chatVC.hidesBottomBarWhenPushed
                          && (_realTabBar != nil || _aweTabBar != nil));
@@ -595,7 +595,7 @@ static void DKAttachGeminiInteractivePopIfNeeded(UIViewController *vc) {
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
 
-        if (!DKAppearanceFollowsDouyin()) {
+        if (!DKAppearanceFollowsDouyin() && _isPush) {
             DKInsSyncNativeSystemTheme(_toView, YES);
         }
 
@@ -623,7 +623,8 @@ static void DKAttachGeminiInteractivePopIfNeeded(UIViewController *vc) {
 
         if (_managesBottomBar) {
             if (!DKListViewAlreadyContainsDockReplica(_listView)) {
-                UIView *snap = DKBuildDockReplicaForListView(_realTabBar, _aweTabBar, _listView);
+                UIView *snap = objc_getAssociatedObject(listVC, &kDKGeminiListDockSnapshotKey);
+                if (!snap) snap = DKBuildDockReplicaForListView(_realTabBar, _aweTabBar, _listView);
                 if (snap) {
                     [_listView addSubview:snap];
                     _dockReplica = snap;
@@ -713,6 +714,8 @@ static void DKAttachGeminiInteractivePopIfNeeded(UIViewController *vc) {
         _isDragging = YES;
         _isSettling = NO;
         _uAtGrab = 1.0;
+        CGFloat dx = [_interactor.panGesture translationInView:containerView.window ?: containerView].x;
+        [self updateInitialPopDragWithDeltaX:dx];
         _velU = 0.0;
         _targetU = 0.0;
     } else {
@@ -845,7 +848,7 @@ static void DKAttachGeminiInteractivePopIfNeeded(UIViewController *vc) {
 
 - (void)ensureDisplayLinkRunning {
     if (_isFinished) return;
-    _lastTickTime = 0.0;
+    _lastTickTime = CACurrentMediaTime();
     if (!_displayLink) {
         _displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(onDisplayLinkTick:)];
         if (@available(iOS 15.0, *)) {
@@ -871,7 +874,7 @@ static void DKAttachGeminiInteractivePopIfNeeded(UIViewController *vc) {
         [self forceImmediateSettlement];
         return;
     }
-    CFTimeInterval now = link.timestamp;
+    CFTimeInterval now = link.targetTimestamp;
     CFTimeInterval dt = (_lastTickTime > 0.0) ? (now - _lastTickTime) : (1.0 / 120.0);
     _lastTickTime = now;
 
@@ -927,8 +930,6 @@ static void DKAttachGeminiInteractivePopIfNeeded(UIViewController *vc) {
         }
     }
 
-    if (gGeminiTransitionActiveCount > 0) gGeminiTransitionActiveCount--;
-    if (_managesBottomBar && gGeminiBottomBarSuppressedCount > 0) gGeminiBottomBarSuppressedCount--;
 
     [UIView performWithoutAnimation:^{
         [CATransaction begin];
@@ -937,7 +938,6 @@ static void DKAttachGeminiInteractivePopIfNeeded(UIViewController *vc) {
         [_backdropView removeFromSuperview];
         [_listScrimView removeFromSuperview];
         [_chatShadowView removeFromSuperview];
-        [_dockReplica removeFromSuperview];
 
         _listView.transform = CGAffineTransformIdentity;
         _listView.layer.cornerRadius = _savedListRadius;
@@ -989,6 +989,8 @@ static void DKAttachGeminiInteractivePopIfNeeded(UIViewController *vc) {
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
 
+        if (gGeminiTransitionActiveCount > 0) gGeminiTransitionActiveCount--;
+        if (_managesBottomBar && gGeminiBottomBarSuppressedCount > 0) gGeminiBottomBarSuppressedCount--;
         UIViewController *finalTop = (!didCancel ? _toVC : _fromVC);
         BOOL shouldShowBar = !finalTop.hidesBottomBarWhenPushed;
         if (_managesBottomBar) {
@@ -1035,6 +1037,13 @@ static void DKAttachGeminiInteractivePopIfNeeded(UIViewController *vc) {
                     _tabGroupView.layer.hidden = YES;
                 }
             }
+        }
+        // Exchange the already-composited list dock for the live bar in the same transaction.
+        [_dockReplica removeFromSuperview];
+        if (!landedOnChat) {
+            UIViewController *listVC = _isPush ? _fromVC : _toVC;
+            objc_setAssociatedObject(listVC, &kDKGeminiListDockSnapshotKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(listVC, &kDKGeminiListGroupHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         if (landedOnChat) {
             UIViewController *chatDest = _isPush ? _toVC : _fromVC;
@@ -1304,6 +1313,17 @@ static void DKEnsureGeminiNavDelegateForNavigationController(UINavigationControl
 
 - (void)pushViewController:(UIViewController *)viewController animated:(BOOL)animated {
     if (animated && DKInteractionMotionEnabled() && DKIsMessageTabNavigationController(self)) {
+        UIViewController *list = self.topViewController;
+        if (DKIsMessageListRootController(list) && list.viewIfLoaded.window
+            && DKShouldUseGeminiMessageTransition(self, UINavigationControllerOperationPush, list, viewController)) {
+            UITabBar *real = self.tabBarController.tabBar;
+            UIView *bar = DKFindDouyinNormalModeTabBar(self.tabBarController);
+            UIView *group = DKFindFloatingTabBarGroupView(real.superview);
+            // Capture the visible list before the host hides its dock for the chat.
+            UIView *snap = DKBuildDockReplicaForListView(real, bar, list.view);
+            objc_setAssociatedObject(list, &kDKGeminiListDockSnapshotKey, snap, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(list, &kDKGeminiListGroupHiddenKey, @(group.layer.hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
         DKEnsureGeminiNavDelegateForNavigationController(self);
     }
     %orig(viewController, animated);

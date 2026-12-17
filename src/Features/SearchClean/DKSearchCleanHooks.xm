@@ -97,6 +97,12 @@ static BOOL DKSearchHasActiveNavigationTransition(UIView *view) {
     return NO;
 }
 
+static BOOL DKSearchReturningFromVideo(UIViewController *vc) {
+    id<UIViewControllerTransitionCoordinator> tc = vc.transitionCoordinator ?: vc.navigationController.transitionCoordinator;
+    UIViewController *from = [tc viewControllerForKey:UITransitionContextFromViewControllerKey];
+    return [from isKindOfClass:NSClassFromString(@"AWEAwemeDetailTableViewController")];
+}
+
 static BOOL DKSearchViewBelongsToSearchHierarchy(UIView *view) {
     for (UIResponder *r = view; r; r = r.nextResponder) {
         if ([r isKindOfClass:UIViewController.class]) {
@@ -1148,6 +1154,7 @@ static void DKSearchRestoreThemedArtifacts(void) {
 }
 
 static void DKSearchUnifyDarkHeaderForVC(UIViewController *vc) {
+    if (DKSearchReturningFromVideo(vc)) return;
     if (!vc || !vc.isViewLoaded) return;
     if (!gDKSearchActiveVCs) gDKSearchActiveVCs = [NSHashTable weakObjectsHashTable];
     [gDKSearchActiveVCs addObject:vc];
@@ -1229,25 +1236,9 @@ static void DKSearchScheduleCoalescedDarkPass(UIViewController *vc);
 
 static void DKSearchFastHeaderSyncOnPopIfEligible(UIViewController *vc) {
     if (!vc || !vc.isViewLoaded) return;
-    NSNumber *alreadyThemed = objc_getAssociatedObject(vc, @selector(dk_searchInitialDarkThemed));
-    id<UIViewControllerTransitionCoordinator> tc = vc.transitionCoordinator ?: vc.navigationController.transitionCoordinator;
-    if (alreadyThemed && !vc.isMovingToParentViewController && !vc.isBeingPresented && tc != nil) {
-        // 从搜索结果视频/图文详情页手势或按钮返回搜索页时：首帧只做 O(1) 根背景锁定，严禁同步遍历 15 层瀑布流阻塞跟手与首帧动画！
-        if (DKSearchEffectiveDarkForVC(vc, vc.view)) {
-            [CATransaction begin];
-            [CATransaction setDisableActions:YES];
-            DKSearchSetTrackedViewBg(vc.view, DKSearchResolveTargetDarkColor(vc, vc.view));
-            [CATransaction commit];
-        }
-        __weak UIViewController *weakVC = vc;
-        [tc animateAlongsideTransition:nil completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> ctx) {
-            UIViewController *strongVC = weakVC;
-            if (strongVC && strongVC.isViewLoaded && strongVC.view.window) {
-                DKSearchScheduleCoalescedDarkPass(strongVC);
-            }
-        }];
-        return;
-    }
+    // The list already has its theme. Its appearance callback refreshes after return.
+    if (objc_getAssociatedObject(vc, @selector(dk_searchInitialDarkThemed))
+        && !vc.isMovingToParentViewController && !vc.isBeingPresented) return;
     DKSearchUnifyDarkHeaderForVC(vc);
 }
 
@@ -1272,6 +1263,7 @@ static void DKSearchUnifyDarkHeaderInView(UIView *root, NSUInteger depth) {
         DKSearchUnifyDarkHeaderForVC(ownerVC);
         return;
     }
+    if (DKSearchHasActiveNavigationTransition(root)) return;
     BOOL followSystem = !DKAppearanceFollowsDouyin();
     DKInsSyncNativeSystemThemeWithOptions(root, followSystem, YES);
     BOOL dark = DKSearchEffectiveDarkForVC(nil, root);
@@ -1588,6 +1580,7 @@ static void DKSearchApplyGlassPair(NSObject *ownerKeyObj, UIView *host,
 }
 
 static void DKSearchSyncVCGlass(UIViewController *vc) {
+    if (DKSearchReturningFromVideo(vc)) return;
     if (!vc || !vc.isViewLoaded) return;
     if (!gDKSearchGlassVCs) gDKSearchGlassVCs = [NSHashTable weakObjectsHashTable];
     [gDKSearchGlassVCs addObject:vc];
@@ -1849,7 +1842,6 @@ static void DKSearchQueryChanged(UIViewController *vc, id text) {
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     UIViewController *vc = (UIViewController *)self;
-    DKSearchUnifyDarkHeaderForVC(vc);
     DKSearchSyncVCGlass(vc);
     DKSearchScheduleCoalescedDarkPass(vc);
 }
@@ -2065,7 +2057,7 @@ static void DKSearchQueryChanged(UIViewController *vc, id text) {
         if (del && (!gDKSearchLynxTextViewCls || [del isKindOfClass:gDKSearchLynxTextViewCls])) {
             UIView *view = [del isKindOfClass:UIView.class] ? (UIView *)del : nil;
             if (view && view.window && DKPluginInterfaceStyle(view) == UIUserInterfaceStyleDark
-                && DKSearchViewBelongsToSearchHierarchy(view)
+                && DKSearchViewBelongsToSearchHierarchy(view) && !DKSearchHasActiveNavigationTransition(view)
                 && CFGetTypeID((__bridge CFTypeRef)contents) == CGImageGetTypeID()) {
                 CGImageRef mapped = DKSearchCreateDarkGlyphCGImage((__bridge CGImageRef)contents);
                 if (mapped) {
@@ -2316,6 +2308,7 @@ void DKSearchMultiRoundAIRefresh(void) {
 - (void)layoutSubviews {
     %orig;
     UIView *bar = (UIView *)self;
+    if (DKSearchHasActiveNavigationTransition(bar)) return;
     DKSearchSyncStandaloneSearchBarGlass(bar);
     if (bar.window && DKSearchEffectiveDarkForVC(DKSearchOwningSearchVC(bar), bar)) {
         [CATransaction begin];
@@ -2327,6 +2320,7 @@ void DKSearchMultiRoundAIRefresh(void) {
 - (void)didMoveToWindow {
     %orig;
     UIView *bar = (UIView *)self;
+    if (DKSearchHasActiveNavigationTransition(bar)) return;
     if (bar.window) {
         DKSearchSyncStandaloneSearchBarGlass(bar);
         if (DKSearchEffectiveDarkForVC(DKSearchOwningSearchVC(bar), bar)) {
