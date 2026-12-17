@@ -58,6 +58,7 @@ static NSUInteger reapplyCount;
 static BOOL fixtureDockEnabled;
 static BOOL fixtureDockCovered;
 static BOOL fixtureDockMotionBusy;
+static __weak UIScrollView *fixtureSwitchingTable;
 static BOOL fixtureNativeSliderRoundsY;
 static CGFloat fixtureNativeTrackInset = 1.9;
 static __weak UIViewController *fixtureDockPage;
@@ -85,6 +86,7 @@ BOOL DKInstagramDockMotionBusy(void) { return NO; }
 BOOL DKInstagramAuthorOverlayActive(void) { return NO; }
 BOOL DKInstagramShowsRelatedBar(void) { return NO; }
 BOOL DKVideoFeedTablePinHUDViewIfNeeded(__unused UIView *view) { return NO; }
+BOOL DKVideoSwitchSpeedIsAnimatingTable(UIScrollView *table) { return table && table == fixtureSwitchingTable; }
 BOOL DKVideoFeedSmoothScrollIsCoastingFlyBy(__unused UITableView *table) { return NO; }
 void DKInstagramAuthorSyncLayoutForPage(__unused UIViewController *page) {}
 void DKInstagramAuthorSyncLayoutForPageWithDockTop(__unused UIViewController *page, __unused CGFloat dockTop) {}
@@ -1690,6 +1692,12 @@ static void runLightweightPagingTests(FixtureSmartFeedOwner *owner, FixtureFeedT
     owner.currentInteractionController = next;
     next.isPreload = NO;
     next.isDisplaying = YES;
+    fixtureSwitchingTable = table;
+    DKSmartCleanFeedSetTransitioning(table, NO);
+    DKSmartCleanFeedOwnerDidSettle(owner);
+    expect(DKSmartCleanPlaybackPageInWindow(table.window) == oldPage,
+           @"native deceleration ending during a custom glide must not commit the next page");
+    fixtureSwitchingTable = nil;
     DKSmartCleanFeedSetTransitioning(table, NO);
     expect(oldBadge.hidden && badge.hidden && DKSmartCleanPlaybackPageInWindow(table.window) == next,
            @"committed paging keeps outgoing and incoming row presentation while changing active ownership");

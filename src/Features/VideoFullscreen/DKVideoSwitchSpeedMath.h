@@ -1,17 +1,10 @@
 #pragma once
 #include <math.h>
 
-// Custom vertical video page-switch transition kinematics:
-// - Range: 0 centiseconds (0.00s instant switch) .. 300 centiseconds (3.00s ultra-slow transition),
-//   adjustable in 1-centisecond (0.01s) increments; default when enabled = 45 (0.45s).
-// - Gesture releases use a monotonic-decelerating cubic curve on normalized time u in [0, 1]
-//   with initial normalized slope s0 in [1.50, 2.55]:
-//     p(u)   = 1 - (1 - u)^2 * (1 + (2 - s0)*u)
-//     p'(u)  = (1 - u) * [ s0 + 3*(2 - s0)*u ]
-//     p''(u) = (6 - 4*s0) - 6*(2 - s0)*u <= 0 for all u in [0, 1] when s0 in [1.50, 3.00]
-//   This guarantees ZERO mid-air acceleration after finger lift, ZERO overshoot, exact p'(1) = 0 rest,
-//   and visibly uniform speed matching the user's configured duration across the whole transition.
-// - Programmatic switches (s0 == 0) use the symmetric C2 quintic S-curve 10u^3 - 15u^4 + 6u^5.
+// Gesture releases start at the measured finger velocity. A cubic with
+// slope in [0, 3] never overshoots and lands at zero velocity. Slow lifts
+// ease into motion, fast flicks (slope >= 1.5) decelerate throughout.
+// Programmatic switches use a symmetric quintic from rest.
 
 #define DK_VIDEO_SWITCH_MIN_CS      0L
 #define DK_VIDEO_SWITCH_MAX_CS      300L
@@ -79,39 +72,31 @@ static inline double DKVideoSwitchInitialNormalizedSlope(double offsetVelPtsPerS
     double alignedVel = (deltaY > 0.0) ? offsetVelPtsPerSec : -offsetVelPtsPerSec;
     if (!isfinite(alignedVel) || alignedVel < 0.0) alignedVel = 0.0;
 
-    // Keep s0 in [1.50, 2.55] so p''(u) <= 0 everywhere (never accelerates mid-air after release),
-    // matching brisk finger-release velocity smoothly without sudden braking at lift-off while slower
-    // durations gently settle near 1.50..1.65 so the slow glide stays evenly distributed across the viewport.
+    // A floor on the slope launches even a stationary release at 1.5 pages / duration.
     double maxSlope = 1.50 + 1.05 / (1.0 + (effectiveDuration / 0.55) * (effectiveDuration / 0.55));
-    double minSlope = 1.50;
-    double rawSlope = (alignedVel * effectiveDuration) / fabs(deltaY);
-    if (rawSlope < minSlope) return minSlope;
-    if (rawSlope > maxSlope) return maxSlope;
-    return rawSlope;
+    return fmin(maxSlope, alignedVel * effectiveDuration / fabs(deltaY));
 }
 
-static inline double DKVideoSwitchInterpolateProgress(double normalizedTimeU, double initialSlopeS0) {
-    if (!isfinite(normalizedTimeU) || normalizedTimeU <= 0.0) return 0.0;
-    if (normalizedTimeU >= 1.0) return 1.0;
-    double u = normalizedTimeU;
-    double s0 = isfinite(initialSlopeS0) ? initialSlopeS0 : 1.50;
-    if (s0 < 0.0) s0 = 0.0;
-    if (s0 > 2.55) s0 = 2.55;
-    double p = 0.0;
-    if (s0 >= 1.50) {
-        // Pure monotonic-decelerating cubic ease-out: p(0)=0, p(1)=1, p'(0)=s0, p'(1)=0, p''(u) <= 0 on [0,1].
-        double om = 1.0 - u;
-        p = 1.0 - om * om * (1.0 + (2.0 - s0) * u);
-    } else {
-        double u2 = u * u;
-        double u3 = u2 * u;
-        double u4 = u3 * u;
-        double u5 = u4 * u;
-        p = s0 * u + (10.0 - 6.0 * s0) * u3 + (-15.0 + 8.0 * s0) * u4 + (6.0 - 3.0 * s0) * u5;
-    }
-    if (p <= 0.0) return 0.0;
-    if (p >= 1.0) return 1.0;
-    return p;
+// Follow the presentation clock at normal cadence. A missed frame gets at
+// most 1/8 extra on the next tick. For sustained overload, distribute the
+// backlog beyond four frames over subsequent ticks. Only an actual pause
+// between callbacks can skip to the end, never accumulated recovery time.
+static inline double DKVideoSwitchAdvanceElapsed(double elapsed, double previousWall, double wall,
+                                                  double frameStep, double duration) {
+    if (wall <= previousWall) return elapsed;
+    if (wall >= duration && wall - previousWall >= 0.25) return duration;
+    double backlog = fmax(0.0, previousWall - elapsed - 4.0 * frameStep);
+    double advance = frameStep + (frameStep + backlog) / 8.0;
+    return fmin(duration, fmin(wall, elapsed + advance));
+}
+
+static inline double DKVideoSwitchInterpolateProgress(double u, double initialSlope, int programmatic) {
+    if (!isfinite(u) || u <= 0.0) return 0.0;
+    if (u >= 1.0) return 1.0;
+    if (programmatic) return u * u * u * (10.0 + u * (-15.0 + 6.0 * u));
+    double s0 = isfinite(initialSlope) ? fmin(2.55, fmax(0.0, initialSlope)) : 0.0;
+    double om = 1.0 - u;
+    return 1.0 - om * om * (1.0 + (2.0 - s0) * u);
 }
 
 // Continuous depth-focus breathing scale (1.000 -> 1.0 - maxDrop -> 1.000) strictly locked to

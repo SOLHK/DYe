@@ -361,6 +361,7 @@ static DKProgressDockRecord *DKProgressDockRegister(AWEPlayInteractionViewContro
     UITableView *table = (id)DKFeedTableForView(root);
     if (record.table != table) {
         record.table = table;
+        record.cellView = nil;
         record.deferredDockSync = YES;
     }
     return record;
@@ -1500,11 +1501,23 @@ void DKProgressOffsetRefreshDock(void) {
 }
 
 void DKProgressOffsetFollowLiveDockTop(UIWindow *window, CGFloat windowDockTop, BOOL exact) {
-    if (exact) {
-        DKProgressOffsetRefreshDock();
-        return;
-    }
     if (!NSThread.isMainThread || gDKProgressDockRefreshing || !window || !isfinite(windowDockTop)) return;
+    // The Dock spring can finish while the custom page glide is still moving.
+    // Leave exact measurement to the table's actual completion in that case.
+    if (exact) {
+        for (UIView *root in gDKProgressDockRoots) {
+            if (root.window != window) continue;
+            DKProgressDockRecord *record = objc_getAssociatedObject(root, &kDKProgressDockRecordKey);
+            if (DKProgressTableInMotion(record.table)) {
+                exact = NO;
+                break;
+            }
+        }
+        if (exact) {
+            DKProgressOffsetRefreshDock();
+            return;
+        }
+    }
     if (!gDKProgressDockRoots.count || !DKProgressDockSpacingActive()) return;
     if (CGRectGetWidth(window.bounds) >= CGRectGetHeight(window.bounds)) return;
 
@@ -1554,15 +1567,10 @@ void DKProgressOffsetFollowLiveDockTop(UIWindow *window, CGFloat windowDockTop, 
                     record.cellView = cell;
                 }
                 if (!cell) continue;
-                // 关键 120Hz 减负：AWEFeedNodeTableView.awe_cachedCells 会常驻保留 5~6 个离屏 Cell（y=-4864..-62）在 window 内，
-                // 优先以 O(1) visibleCells 指针判等剔除离屏缓存 Cell（省去每 8.33ms 对 6~8 个离屏 Cell 做 convertRect: 矩阵变换），仅实时驱动当前在屏页！
-                NSArray<UITableViewCell *> *visCells = table.visibleCells;
-                if (visCells.count > 0 && [cell isKindOfClass:UITableViewCell.class]
-                    && ![visCells containsObject:(UITableViewCell *)cell]) {
-                    record.deferredDockSync = YES;
-                    continue;
-                }
-                if (!CGRectIntersectsRect([cell convertRect:cell.bounds toView:table], cachedActiveBand)) {
+                // AWEFeedNodeTableView keeps hidden rows attached to the table.
+                // Direct children already have their frame in table coordinates.
+                if (cell.hidden || !CGRectIntersectsRect(cell.superview == table ? cell.frame
+                        : [cell convertRect:cell.bounds toView:table], cachedActiveBand)) {
                     record.deferredDockSync = YES;
                     continue;
                 }
@@ -1815,6 +1823,7 @@ void DKProgressOffsetFlushDeferredLayout(void) {
 }
 
 static void DKProgressOffsetFeedDidScroll(UITableView *table, BOOL settled) {
+    if (settled && DKVideoSwitchSpeedIsAnimatingTable(table)) return;
     if (settled) DKGlassTabBarSetFeedPaging(table, NO);
     if (!table.window || gDKProgressDockRefreshing || !gDKProgressDockRoots.count) return;
     if (!settled && DKVideoFeedSmoothScrollIsCoastingFlyBy(table)) return;
@@ -1824,6 +1833,8 @@ static void DKProgressOffsetFeedDidScroll(UITableView *table, BOOL settled) {
         DKProgressDockRecord *record = objc_getAssociatedObject(root, &kDKProgressDockRecordKey);
         if (!record || record.table != table) continue;
         if (!settled && !record.deferredDockSync) continue;
+        UIView *cell = record.cellView;
+        if (cell.superview == table && (cell.hidden || !CGRectIntersectsRect(cell.frame, CGRectInset(table.bounds, 0, -32)))) continue;
         if (DKProgressOffsetRootActiveOnScreen(root, record)) {
             needsPass = YES;
             break;
@@ -2847,6 +2858,7 @@ static void DKProgressOffsetHandlePageContentBind(AWEPlayInteractionViewControll
     for (UIView *root in gDKProgressDockRoots.allObjects) {
         if (![root isDescendantOfView:cell]) continue;
         DKProgressDockRecord *record = objc_getAssociatedObject(root, &kDKProgressDockRecordKey);
+        record.cellView = cell;
         if (!flyBy && record.table == table && record.page
             && DKProgressCanReuseMovingPage(record, root, DKProgressDockItemID(record.page))) continue;
         record.table = table;
@@ -2915,6 +2927,7 @@ static void DKProgressOffsetSyncMountedFeedCell(UITableViewCell *cell) {
         if (!root.window || ![root isDescendantOfView:cell]) continue;
         DKProgressDockRecord *record = objc_getAssociatedObject(root, &kDKProgressDockRecordKey);
         if (!record || !record.page) continue;
+        record.cellView = cell;
         if (record.table && DKVideoFeedSmoothScrollIsCoastingFlyBy(record.table)) {
             record.deferredDockSync = YES;
             continue;
@@ -2924,6 +2937,8 @@ static void DKProgressOffsetSyncMountedFeedCell(UITableViewCell *cell) {
                 || !CGSizeEqualToSize(root.bounds.size, record.measuredRootSize)) {
                 DKProgressOffsetSyncSinglePageNow(record.page, YES);
             }
+        } else if (DKProgressTableInMotion(record.table)) {
+            record.deferredDockSync = YES;
         } else if (!record.hasMeasuredGeometry || record.needsTextMeasurement || !record.prewarmed) {
             [CATransaction begin];
             [CATransaction setDisableActions:YES];

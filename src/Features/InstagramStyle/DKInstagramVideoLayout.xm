@@ -33,7 +33,6 @@ static char kDKInsAmbientBlurKey;
 static char kDKInsBottomBlurMaskKey;
 static char kDKInsBottomBlurCoverURLKey;
 static char kDKInsScrimViewKey;
-static char kDKInsCoverURLKey;
 static char kDKSearchGradientKey;
 static char kDKInsNativeGradOrigHiddenKey;
 static char kDKInsSceneExposureKey;
@@ -216,14 +215,47 @@ static id DKInsVidSafeValue(id obj, NSString *key) {
 
 #pragma mark - 1. 横屏模糊环境背景视图
 
+// The ambient layer only displays a static cover. Crop and blur a small
+// bitmap once instead of moving two full-screen backdrop filters per swipe.
+static UIImage *DKInsAmbientImage(UIImage *cover, CGSize size) {
+    if (cover.size.width <= 1.0 || cover.size.height <= 1.0) return nil;
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.scale = 1.0;
+    format.opaque = YES;
+    format.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
+    __block BOOL blurred = NO;
+    UIImage *result = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        CGFloat scale = MAX(size.width / cover.size.width, size.height / cover.size.height);
+        CGFloat w = cover.size.width * scale, h = cover.size.height * scale;
+        [cover drawInRect:CGRectMake((size.width - w) * 0.5, (size.height - h) * 0.5, w, h)];
+        CGContextRef cg = context.CGContext;
+        if (CGBitmapContextGetBitsPerPixel(cg) != 32) return;
+        vImage_Buffer pixels = { CGBitmapContextGetData(cg), CGBitmapContextGetHeight(cg),
+                                 CGBitmapContextGetWidth(cg), CGBitmapContextGetBytesPerRow(cg) };
+        vImage_Buffer temp = pixels;
+        temp.data = malloc(pixels.rowBytes * pixels.height);
+        if (!temp.data) return;
+        vImage_Error err = vImageBoxConvolve_ARGB8888(&pixels, &temp, NULL, 0, 0, 17, 17, NULL, kvImageEdgeExtend);
+        if (err == kvImageNoError) err = vImageBoxConvolve_ARGB8888(&temp, &pixels, NULL, 0, 0, 17, 17, NULL, kvImageEdgeExtend);
+        free(temp.data);
+        blurred = err == kvImageNoError;
+        CGContextSetGrayFillColor(cg, 0.025, 0.68);
+        CGContextFillRect(cg, (CGRect){CGPointZero, size});
+    }];
+    return blurred ? result : nil;
+}
+
 @interface DKInsAmbientBlurView : UIView
-@property (nonatomic, strong, readonly) UIImageView *coverImageView;
-- (void)setCoverImage:(UIImage *)image;
+- (void)updateCover:(UIImage *)cover url:(NSString *)urlString itemID:(NSString *)itemID;
+- (void)clearCover;
 @end
 
 @implementation DKInsAmbientBlurView {
-    UIVisualEffectView *_blurView;
-    UIView *_veilView;
+    NSString *_coverKey;
+    __weak UIImage *_source;
+    NSURLSessionDataTask *_request;
+    NSUInteger _generation;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -231,32 +263,81 @@ static id DKInsVidSafeValue(id obj, NSString *key) {
         self.userInteractionEnabled = NO;
         self.clipsToBounds = YES;
         self.backgroundColor = [UIColor colorWithWhite:0.05 alpha:1.0];
-
-        _coverImageView = [[UIImageView alloc] initWithFrame:self.bounds];
-        _coverImageView.contentMode = UIViewContentModeScaleAspectFill;
-        _coverImageView.clipsToBounds = YES;
-        _coverImageView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [self addSubview:_coverImageView];
-
-        _blurView = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleDark]];
-        _blurView.frame = self.bounds;
-        _blurView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [self addSubview:_blurView];
-
-        _veilView = [[UIView alloc] initWithFrame:self.bounds];
-        _veilView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.24];
-        _veilView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [self addSubview:_veilView];
+        self.layer.contentsGravity = kCAGravityResizeAspectFill;
     }
     return self;
 }
 
-- (void)setCoverImage:(UIImage *)image {
-    if (_coverImageView.image != image) {
-        _coverImageView.image = image;
+- (void)clearCover {
+    ++_generation;
+    [_request cancel];
+    _request = nil;
+    _source = nil;
+    _coverKey = nil;
+    self.layer.contents = nil;
+}
+
+- (void)updateCover:(UIImage *)cover url:(NSString *)urlString itemID:(NSString *)itemID {
+    CGSize bounds = self.bounds.size;
+    if (bounds.width < 1.0 || bounds.height < 1.0) return;
+    CGFloat ratio = 192.0 / MAX(bounds.width, bounds.height);
+    CGSize size = CGSizeMake(MAX(1, round(bounds.width * ratio)), MAX(1, round(bounds.height * ratio)));
+    NSString *identity = urlString.length ? urlString : itemID;
+    NSString *key = identity.length ? [NSString stringWithFormat:@"%.0fx%.0f/%@", size.width, size.height, identity] : nil;
+    BOOL same = key ? [key isEqualToString:_coverKey] : (!_coverKey && cover && cover == _source);
+    if (same && (!cover || _source == cover)) return;
+    if (!same) [self clearCover];
+    if (!cover && !urlString.length) return;
+
+    static NSCache<NSString *, UIImage *> *cache;
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        cache = [NSCache new];
+        cache.countLimit = 24;
+        queue = dispatch_queue_create("com.dye.reels.ambient", DISPATCH_QUEUE_SERIAL);
+    });
+    [_request cancel];
+    _request = nil;
+    _coverKey = key;
+    _source = cover;
+    NSUInteger generation = ++_generation;
+    UIImage *cached = key && !same ? [cache objectForKey:key] : nil;
+    if (cached) {
+        self.layer.contents = (__bridge id)cached.CGImage;
+        return;
+    }
+
+    __weak typeof(self) weakSelf = self;
+    void (^render)(UIImage *) = ^(UIImage *source) {
+        dispatch_async(queue, ^{
+            UIImage *image = DKInsAmbientImage(source, size);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                DKInsAmbientBlurView *view = weakSelf;
+                if (!view || view->_generation != generation) return;
+                view->_request = nil;
+                if (!image) return;
+                if (key) [cache setObject:image forKey:key];
+                view.layer.contents = (__bridge id)image.CGImage;
+            });
+        });
+    };
+    if (cover) {
+        render(cover);
+    } else {
+        NSURL *url = [NSURL URLWithString:urlString];
+        if (!url) return;
+        _request = [NSURLSession.sharedSession dataTaskWithURL:url completionHandler:^(NSData *data, __unused NSURLResponse *response, NSError *error) {
+            if (error.code == NSURLErrorCancelled) return;
+            render(!error && data.length ? [UIImage imageWithData:data] : nil);
+        }];
+        [_request resume];
     }
 }
 
+- (void)dealloc {
+    [_request cancel];
+}
 @end
 
 #pragma mark - 1b. Instagram 120Hz 实时镜像 + 顶层原生渐进模糊遮罩（彻底根除视频底边硬切分层）
@@ -1060,38 +1141,12 @@ static void DKInsSyncVideoControllerLayout(AWEPlayVideoViewController *vc) {
         if (!CGRectEqualToRect(blur.frame, root.bounds)) blur.frame = root.bounds;
         blur.hidden = NO;
 
-        if (liveCover) {
-            [blur setCoverImage:liveCover];
-        } else if (urlStr.length) {
-            NSString *lastURL = objc_getAssociatedObject(vc, &kDKInsCoverURLKey);
-            if (![urlStr isEqualToString:lastURL]) {
-                objc_setAssociatedObject(vc, &kDKInsCoverURLKey, urlStr, OBJC_ASSOCIATION_COPY_NONATOMIC);
-                NSURL *url = [NSURL URLWithString:urlStr];
-                if (url) {
-                    __weak AWEPlayVideoViewController *weakVC = vc;
-                    __weak DKInsAmbientBlurView *weakBlur = blur;
-                    [[NSURLSession.sharedSession dataTaskWithURL:url completionHandler:^(NSData *data, __unused NSURLResponse *r, NSError *e) {
-                        if (e || data.length == 0) return;
-                        UIImage *img = [UIImage imageWithData:data];
-                        if (!img) return;
-                        [DKInsCoverImageCache() setObject:img forKey:urlStr];
-                        dispatch_async(dispatch_get_main_queue(), ^{
-                            AWEPlayVideoViewController *strongVC = weakVC;
-                            DKInsAmbientBlurView *strongBlur = weakBlur;
-                            if (!strongVC || !strongBlur) return;
-                            if ([urlStr isEqualToString:objc_getAssociatedObject(strongVC, &kDKInsCoverURLKey)]) {
-                                [strongBlur setCoverImage:img];
-                            }
-                        });
-                    }] resume];
-                }
-            }
-        }
+        [blur updateCover:liveCover url:urlStr itemID:DKInsModelForVideoVC(vc).itemID];
     } else if (blur) {
+        if (!blur.hidden) [blur clearCover];
         if (!active) {
             [blur removeFromSuperview];
             objc_setAssociatedObject(vc, &kDKInsAmbientBlurKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            objc_setAssociatedObject(vc, &kDKInsCoverURLKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
         } else {
             blur.hidden = YES;
         }

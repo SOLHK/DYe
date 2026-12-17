@@ -23,6 +23,7 @@
 #import "DKKeys.h"
 #import "DKPlaybackClean.h"
 #import "DKProgressOffset.h"
+#import "DKVideoSwitchSpeed.h"
 #import "DKRefreshRateCoordinator.h"
 #import "DKSmartCleanChrome.h"
 #import "DKTabBarRemoval.h"
@@ -1378,7 +1379,7 @@ void DKInstagramTopBarScrollDidScroll(UIScrollView *scrollView) {
 
 void DKInstagramTopBarScrollDidEndDragging(UIScrollView *scrollView, BOOL decelerate) {
     if (scrollView != gInsTrackedScrollView) return;
-    if (!decelerate) {
+    if (!decelerate && !DKVideoSwitchSpeedIsAnimatingTable(scrollView)) {
         DKInsScrollNavEndDrag(&gInsScrollState);
         DKInsFeedPagingNavReset(&gInsPagingNavState);
     } else {
@@ -1387,7 +1388,7 @@ void DKInstagramTopBarScrollDidEndDragging(UIScrollView *scrollView, BOOL decele
 }
 
 void DKInstagramTopBarScrollDidEndDecelerating(UIScrollView *scrollView) {
-    if (scrollView != gInsTrackedScrollView) return;
+    if (scrollView != gInsTrackedScrollView || DKVideoSwitchSpeedIsAnimatingTable(scrollView)) return;
     CGFloat pageH = CGRectGetHeight(scrollView.bounds);
     if (pageH < 180.0) pageH = 844.0;
     if (gInsPagingNavState.active && gInsTopHidden && gInsPagingNavState.startOffsetY >= pageH * 0.45

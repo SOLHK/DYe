@@ -12,6 +12,10 @@ BOOL DKVideoSwitchSpeedIsAnimatingTable(UIScrollView *scrollView);
 BOOL DKVideoSwitchSpeedIsSettlingGesture(UITableView *table);
 void DKVideoSwitchSpeedCancelForTable(UIScrollView *scrollView);
 
+// Called by the feed table hooks after native/continuous paging guards.
+BOOL DKVideoSwitchSpeedInterceptOffset(UITableView *table, CGPoint offset, BOOL animated);
+BOOL DKVideoSwitchSpeedInterceptRow(UITableView *table, NSIndexPath *path);
+
 // Intercepts end-of-drag paging target after native page-snap & flick recovery resolve *targetContentOffset.
 // Returns YES if custom video switch speed took ownership of transitioning table to targetContentOffset->y.
 BOOL DKVideoSwitchSpeedInterceptRelease(UITableView *table,

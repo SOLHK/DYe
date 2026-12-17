@@ -207,11 +207,7 @@ static void DKInsDockPublishTopIfChanged(BOOL exact) {
     gInsPublishedDockTop = top;
     // 快速连续上滑切视频（底栏已处于紧凑态 top 未变）或列表滑动途中，不在 VSync 回调里广播全表同步 RefreshDock 重排，改走 O(1) 实时跟随快路径！
     BOOL motionBusy = gInsDockFollowing || DKTabBarCollapseHasActiveFeedPan();
-    if (exact && !motionBusy && fabs(top - prevTop) >= 0.02) {
-        DKProgressOffsetRefreshDock();
-    } else {
-        DKProgressOffsetFollowLiveDockTop(window, top, NO);
-    }
+    DKProgressOffsetFollowLiveDockTop(window, top, exact && !motionBusy && fabs(top - prevTop) >= 0.02);
     DKVideoPageChromeRefreshLiveDock();
 }
 

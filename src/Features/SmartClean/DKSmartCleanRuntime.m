@@ -8,6 +8,7 @@
 #import "DKKeys.h"
 #import "DKUtils.h"
 #import "DKVideoFeedTable.h"
+#import "DKVideoSwitchSpeed.h"
 #import "DKViewAdjust.h"
 #import "DouyinHeaders.h"
 #import <math.h>
@@ -964,7 +965,8 @@ static DKCleanPhase DKSmartCleanRequestedPhase(DKSmartCleanPageSession *session,
         return DKCleanTemporarilyRevealed;
     UIScrollView *table = DKSmartCleanTableForPage(page);
     NSNumber *moving = objc_getAssociatedObject(table, &kDKSmartCleanFeedMoving);
-    if (session.navigating || (moving ? moving.boolValue : (table.dragging || table.decelerating)))
+    if (session.navigating || DKVideoSwitchSpeedIsAnimatingTable(table)
+        || (moving ? moving.boolValue : (table.dragging || table.decelerating)))
         return DKCleanTransitioning;
     if (!session.playing || context.touching || session.progressSliding
         || DKFilterBool(page, @selector(isSlidingPorgressSlider))
@@ -1120,6 +1122,7 @@ void DKSmartCleanPlayerControllerDidChange(UIViewController *sender, BOOL stoppe
 void DKSmartCleanFeedOwnerDidSettle(UIViewController *owner) {
     if (!NSThread.isMainThread || !DKSmartCleanVisible(owner.viewIfLoaded)
         || !DKSmartCleanControllerSelected(owner) || !DKSmartCleanControllerUncovered(owner)) return;
+    if (DKVideoSwitchSpeedIsAnimatingTable(DKFilterObject(owner, @selector(tableView)))) return;
     if (DKPrefBool(DKKeyPlaybackClearButton)) {
         DKSmartCleanContext(owner.viewIfLoaded.window).feedOwner = owner;
         DKClearButtonRefreshInWindow(owner.viewIfLoaded.window);
@@ -1143,7 +1146,7 @@ void DKSmartCleanWindowSetTouching(UIWindow *window, BOOL touching) {
 }
 
 void DKSmartCleanFeedSetTransitioning(UIScrollView *table, BOOL transitioning) {
-    if (!table) return;
+    if (!table || (!transitioning && DKVideoSwitchSpeedIsAnimatingTable(table))) return;
     objc_setAssociatedObject(table, &kDKSmartCleanFeedMoving, @(transitioning),
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     DKSmartCleanWindowContext *context = [gSmartCleanWindows objectForKey:table.window];
@@ -1220,7 +1223,7 @@ void DKSmartCleanPageDidDisappear(UIViewController *page) {
         // A swipe can clear both native page pointers for one layout pass.
         // The owner remains mounted and will settle on the incoming cell.
         UITableView *table = DKFilterObject(context.feedOwner, @selector(tableView));
-        if (!(table.dragging || table.decelerating || table.tracking)
+        if (!(table.dragging || table.decelerating || table.tracking || DKVideoSwitchSpeedIsAnimatingTable(table))
             || !DKSmartCleanControllerSelected(context.feedOwner)) DKClearButtonRefreshInWindow(session.window);
         context.playbackScene = DKSmartCleanSceneUnknown;
         if (context.lastView == page.viewIfLoaded) {
@@ -1402,7 +1405,7 @@ static void DKSmartCleanResampleWindows(BOOL resetDeadline) {
         DKSmartCleanPageSession *active = DKSmartCleanSessionForPage(context.playback, NO);
         if (resetDeadline && active) DKSmartCleanResetIdle(active);
         UIScrollView *table = DKFilterObject(context.feedOwner, @selector(tableView));
-        if (table && !table.tracking && !table.dragging && !table.decelerating)
+        if (table && !table.tracking && !table.dragging && !table.decelerating && !DKVideoSwitchSpeedIsAnimatingTable(table))
             objc_setAssociatedObject(table, &kDKSmartCleanFeedMoving, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (context.feedOwner) DKSmartCleanFeedOwnerDidSettle(context.feedOwner);
         if (context.playback) DKSmartCleanPageRecheck(context.playback);

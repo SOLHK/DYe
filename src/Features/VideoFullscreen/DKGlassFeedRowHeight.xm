@@ -437,6 +437,11 @@ NSString *DKGlassFeedRowHeightStats(void) {
     %orig(decelerationRate);
 }
 
+- (void)setContentOffset:(CGPoint)contentOffset {
+    if (DKVideoSwitchSpeedInterceptOffset(self, contentOffset, NO)) return;
+    %orig(contentOffset);
+}
+
 - (void)setContentOffset:(CGPoint)contentOffset animated:(BOOL)animated {
     // During the end callbacks the host may align immediately (animated:NO).
     // Outside those callbacks never filter non-animated tracking updates.
@@ -445,6 +450,7 @@ NSString *DKGlassFeedRowHeightStats(void) {
         && fabs(contentOffset.y - ((UITableView *)self).contentOffset.y) > 0.5) {
         return;
     }
+    if (DKVideoSwitchSpeedInterceptOffset(self, contentOffset, animated)) return;
     %orig(contentOffset, animated);
 }
 
@@ -452,6 +458,7 @@ NSString *DKGlassFeedRowHeightStats(void) {
     if (DKFeedSmoothIsUserCoastProtected(self)) {
         return;
     }
+    if (animated && DKVideoSwitchSpeedInterceptRow(self, indexPath)) return;
     %orig(indexPath, scrollPosition, animated);
 }
 
