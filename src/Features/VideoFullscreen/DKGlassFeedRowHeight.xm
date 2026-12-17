@@ -632,15 +632,19 @@ NSString *DKGlassFeedRowHeightStats(void) {
 - (void)scrollViewWillEndDragging:(UIScrollView *)scrollView
                      withVelocity:(CGPoint)velocity
               targetContentOffset:(CGPoint *)targetContentOffset {
-    DKFeedRelease release = DKFeedReadRelease(self.tableView);
+    UITableView *table = self.tableView;
+    DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable(table, NO);
+    DKFeedRelease release = DKFeedReadRelease(table);
+    BOOL resolveCustom = (scrollView == table) && targetContentOffset && state.appliedCustomSwitchBypass && !state.resolvingTarget;
+    if (resolveCustom) state.resolvingTarget = YES;
     %orig;
-    DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable(self.tableView, NO);
-    if (scrollView == self.tableView && !state.appliedNormalDeceleration && !state.resolvingTarget) {
-        DKFeedRecoverNativeFlick(self.tableView, self, release, velocity, targetContentOffset);
+    if (resolveCustom) state.resolvingTarget = NO;
+    if (scrollView == table && !state.appliedNormalDeceleration && !state.resolvingTarget) {
+        DKFeedRecoverNativeFlick(table, self, release, velocity, targetContentOffset);
         CGFloat velPtsPerSec = (release.active && fabs(release.fingerY) > 1.0)
             ? (-release.fingerY)
             : (velocity.y * 1000.0);
-        DKVideoSwitchSpeedInterceptRelease(self.tableView, self, velPtsPerSec, targetContentOffset);
+        DKVideoSwitchSpeedInterceptRelease(table, self, velPtsPerSec, targetContentOffset);
     }
 }
 %end
@@ -682,7 +686,10 @@ NSString *DKGlassFeedRowHeightStats(void) {
     if (!targetContentOffset || scrollView != table || !state.appliedNormalDeceleration
         || state.resolvingTarget || !DKFeedSmoothScrollActiveForController(self, scrollView)) {
         DKFeedRelease release = DKFeedReadRelease(table);
+        BOOL resolveCustom = (scrollView == table) && targetContentOffset && state.appliedCustomSwitchBypass && !state.resolvingTarget;
+        if (resolveCustom) state.resolvingTarget = YES;
         %orig;
+        if (resolveCustom) state.resolvingTarget = NO;
         if (scrollView == table && !state.appliedNormalDeceleration && !state.resolvingTarget) {
             if (objc_getAssociatedObject(table, &kDKFeedFirstPageDragKey)) gFirstPageReleases++;
             DKFeedRecoverNativeFlick(table, self, release, velocity, targetContentOffset);

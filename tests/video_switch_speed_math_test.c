@@ -67,18 +67,27 @@ static void test_c2_quintic_monotonicity_and_smooth_slow_transitions(void) {
             check_near(DKVideoSwitchInterpolateProgress(1.0, s0), 1.0, 1e-9, "lands at exact 1.0");
 
             double prev = 0.0;
+            double prevStep = 1e9;
             for (int step = 1; step <= 200; step++) {
                 double u = (double)step / 200.0;
                 double p = DKVideoSwitchInterpolateProgress(u, s0);
-                check_true(p >= prev - 1e-12 && p <= 1.0, "strictly monotonic C2 curve without overshoot");
+                double dp = p - prev;
+                check_true(p >= prev - 1e-12 && p <= 1.0, "strictly monotonic ease-out curve without overshoot");
+                check_true(dp <= prevStep + 1e-12, "gesture release monotonically decelerates without mid-air acceleration");
+                prevStep = dp;
                 prev = p;
             }
 
-            // Verify smooth C2 landing (tiny tail step near u=1, zero abrupt stop).
+            // Verify smooth deceleration landing (tiny tail step near u=1, zero abrupt stop).
             double p99 = DKVideoSwitchInterpolateProgress(0.99, s0);
-            check_true(p99 > 0.996 && p99 < 1.0, "gentle C2 deceleration into final rest");
+            check_true(p99 > 0.996 && p99 < 1.0, "gentle deceleration into final rest");
         }
     }
+
+    // Programmatic switches (isGestureRelease=0) stay symmetric S-curve with p(0.5) = 0.5.
+    double progS0 = DKVideoSwitchInitialNormalizedSlope(0.0, 956.0, 0.54, 0);
+    check_near(progS0, 0.0, 1e-9, "programmatic switch uses zero initial slope");
+    check_near(DKVideoSwitchInterpolateProgress(0.50, progS0), 0.50, 1e-9, "programmatic S-curve midpoint is 0.5");
 
     // On slow 2.50s transition, mid-time u=0.50 must still have substantial smooth travel remaining (not stalled).
     double slowS0 = DKVideoSwitchInitialNormalizedSlope(1400.0, 860.0, 2.50, 1);
@@ -88,8 +97,13 @@ static void test_c2_quintic_monotonicity_and_smooth_slow_transitions(void) {
     // Companion media depth scale vanishes cleanly at rest endpoints and arches gently mid-transition.
     check_near(DKVideoSwitchTransitionMediaScale(0.0, 956.0, 1.50), 1.0, 1e-9, "media scale 1.0 at viewport top");
     check_near(DKVideoSwitchTransitionMediaScale(956.0, 956.0, 1.50), 1.0, 1e-9, "media scale 1.0 at full page offset");
+    check_near(DKVideoSwitchTransitionMediaScale(478.0, 956.0, 0.00), 1.0, 1e-9, "0.00s instant switch keeps scale 1.0");
     double midScale = DKVideoSwitchTransitionMediaScale(478.0, 956.0, 1.50);
-    check_true(midScale > 0.955 && midScale < 0.990, "mid-transition depth scale provides subtle fluid transition");
+    check_true(midScale > 0.950 && midScale < 0.970, "mid-transition depth scale provides clear fluid transition");
+    double midScale054 = DKVideoSwitchTransitionMediaScale(478.0, 956.0, 0.54);
+    check_true(midScale054 > 0.952 && midScale054 < 0.970, "0.54s mid-transition depth scale is clearly visible and smooth");
+    double nearRest054 = DKVideoSwitchTransitionMediaScale(47.8, 956.0, 0.54);
+    check_true(nearRest054 > 0.998 && nearRest054 < 1.0, "near-arrival scale settles smoothly with zero slope before landing");
 }
 
 int main(void) {

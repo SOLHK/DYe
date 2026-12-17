@@ -9,6 +9,7 @@ void DKInteractionSearchMotion(UIView *surface, UIView *button, UIView *panel, B
 void DKInteractionObserveTouches(UIWindow *window, UIEvent *event);
 void DKInteractionNotifyBottomTabSwitch(NSInteger fromSlot, NSInteger toSlot);
 void DKInteractionPulseTabGlyph(UIView *glyphOrButton);
+void DKInteractionFinishFeedMotionForTable(UITableView *table);
 #ifdef __cplusplus
 }
 #endif

@@ -9,6 +9,7 @@
 #import "DKKeys.h"
 #import "DKFeedImmersionGeometry.h"
 #import "DKVideoSwitchSpeed.h"
+#import "DKVideoSwitchSpeedMath.h"
 #import "DKUtils.h"
 #import "DouyinHeaders.h"
 #import <QuartzCore/QuartzCore.h>
@@ -2002,7 +2003,18 @@ static void DKMotionEditing(NSNotification *note, BOOL editing) {
 %end
 
 %hook AWEIMMessageBaseViewController
-- (void)viewWillAppear:(BOOL)animated { %orig; DKMotionPage(self, YES, DKMotionPageKindChatConversation); }
+- (void)viewWillAppear:(BOOL)animated {
+    if (self.isViewLoaded) {
+        UIView *topNav = DKFindTopNavigationBar(self.view, 4);
+        UIScrollView *msgList = DKFindPrimaryScrollView(self.view, 6);
+        UIView *chatInput = DKFindChatBottomInputBar(self.view, 6);
+        [topNav.layer removeAnimationForKey:@"dye.chatTopBarEnter"];
+        [msgList.layer removeAnimationForKey:@"dye.chatMessagesEnter"];
+        [chatInput.layer removeAnimationForKey:DKInputKey];
+    }
+    %orig;
+    DKMotionPage(self, YES, DKMotionPageKindChatConversation);
+}
 - (void)viewWillDisappear:(BOOL)animated { %orig; DKMotionPage(self, NO, DKMotionPageKindChatConversation); }
 - (void)viewDidDisappear:(BOOL)animated {
     %orig;
@@ -2220,7 +2232,7 @@ static CGFloat DKReadLiveSublayerScale(CALayer *layer, CGFloat fallback) {
     return (isfinite(m) && m > 0.5 && m <= 1.1) ? m : fallback;
 }
 
-static void DKMotionSetPageScale(NSUInteger slot, CALayer *layer, CGFloat targetScale, BOOL smoothReset) {
+static void DKMotionSetPageScale(NSUInteger slot, CALayer *layer, CGFloat targetScale, BOOL smoothReset, BOOL directTrack) {
     CALayer *previous = gPageLayers[slot];
     if (previous && CATransform3DEqualToTransform(previous.sublayerTransform,
             CATransform3DMakeScale(gPageScale[slot], gPageScale[slot], 1.0))) {
@@ -2232,7 +2244,7 @@ static void DKMotionSetPageScale(NSUInteger slot, CALayer *layer, CGFloat target
             [previous removeAnimationForKey:@"dye.feedScaleEase"];
             previous.sublayerTransform = CATransform3DIdentity;
             gPageScaleVel[slot] = 0.0;
-            if (smoothReset && gMotionEnabled && fabs(priorScale - 1.0) > 0.0012) {
+            if (smoothReset && !directTrack && gMotionEnabled && fabs(priorScale - 1.0) > 0.0012) {
                 CASpringAnimation *ease = [CASpringAnimation animationWithKeyPath:@"sublayerTransform"];
                 ease.fromValue = [NSValue valueWithCATransform3D:fromSublayer];
                 ease.toValue = [NSValue valueWithCATransform3D:CATransform3DIdentity];
@@ -2266,7 +2278,14 @@ static void DKMotionSetPageScale(NSUInteger slot, CALayer *layer, CGFloat target
     }
     CFTimeInterval stepDt = MIN(0.05, MAX(0.0015, gLastFeedStepDt));
     CGFloat appliedScale = targetScale;
-    if (layer == previous) {
+    if (directTrack) {
+        if (layer == previous) {
+            CGFloat instScaleVel = (appliedScale - gPageScale[slot]) / (CGFloat)stepDt;
+            gPageScaleVel[slot] = gPageScaleVel[slot] * 0.45 + instScaleVel * 0.55;
+        } else {
+            gPageScaleVel[slot] = 0.0;
+        }
+    } else if (layer == previous) {
         // 真实 dt 帧率无关指数低通跟随（兼容 60/120/240Hz 变间隔触控回调），彻底消除固定 0.58 系数在变间隔帧下的微毛刺
         CGFloat prevS = gPageScale[slot];
         CGFloat alpha = (CGFloat)(1.0 - exp(-stepDt / 0.010));
@@ -2296,8 +2315,8 @@ static void DKMotionSetPageScale(NSUInteger slot, CALayer *layer, CGFloat target
 static void DKMotionFinishFeed(BOOL smooth) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    DKMotionSetPageScale(0, nil, 1.0, smooth);
-    DKMotionSetPageScale(1, nil, 1.0, smooth);
+    DKMotionSetPageScale(0, nil, 1.0, smooth, NO);
+    DKMotionSetPageScale(1, nil, 1.0, smooth, NO);
     [CATransaction commit];
     gMovingTable = nil;
     gLastFeedScrollTime = 0.0;
@@ -2306,30 +2325,37 @@ static void DKMotionFinishFeed(BOOL smooth) {
     gPageScaleVel[0] = gPageScaleVel[1] = 0.0;
 }
 
-static CALayer *DKSearchMediaLayerRecursive(UIView *node, Class mergeCls, Class storyCls, NSUInteger depth) {
-    if (!node || depth > 4) return nil;
+void DKInteractionFinishFeedMotionForTable(UITableView *table) {
+    if (!table || table != gMovingTable) return;
+    DKMotionFinishFeed(NO);
+}
+
+static CALayer *DKSearchMediaLayerRecursive(UIView *node, Class mergeCls, Class richCls, Class storyCls, NSUInteger depth) {
+    if (!node || depth > 5 || node.isHidden || node.alpha <= 0.01) return nil;
+    if (richCls && [node.nextResponder isKindOfClass:richCls]) return node.layer;
     if (mergeCls && [node.nextResponder isKindOfClass:mergeCls]) return node.layer;
     if (storyCls && [node isKindOfClass:storyCls]) return node.layer;
     for (UIView *sub in node.subviews) {
-        CALayer *found = DKSearchMediaLayerRecursive(sub, mergeCls, storyCls, depth + 1);
+        CALayer *found = DKSearchMediaLayerRecursive(sub, mergeCls, richCls, storyCls, depth + 1);
         if (found) return found;
     }
     return nil;
 }
 
-// O(1) cached media layer lookup per cell (supports RichContentNewListViewController nesting and negative caching).
+// O(1) cached media layer lookup per cell (supports RichContentNewListViewController nesting and skips hidden/alpha=0 layers).
 static CALayer *DKMotionMediaLayer(UITableViewCell *cell) {
     if (!cell) return nil;
     NSUInteger subCount = cell.contentView.subviews.count;
     DKWeakLayerRefBox *box = objc_getAssociatedObject(cell, &kDKCachedMediaLayerBoxKey);
     if (box) {
-        if (box.layer && box.layer.superlayer) return box.layer;
-        if (box.searched && box.subviewCountStamp == subCount && !box.layer) return nil;
+        if (box.layer && box.layer.superlayer && !box.layer.isHidden && box.layer.opacity > 0.01f) return box.layer;
+        if (subCount == 0 && box.searched && box.subviewCountStamp == 0 && !box.layer) return nil;
     }
 
     Class mergeCls = %c(AWEDPlayerViewController_Merge);
+    Class richCls = %c(RichContentContainerViewController);
     Class storyCls = %c(AWEStoryContainerCollectionView);
-    CALayer *resolved = DKSearchMediaLayerRecursive(cell.contentView, mergeCls, storyCls, 0);
+    CALayer *resolved = DKSearchMediaLayerRecursive(cell.contentView, mergeCls, richCls, storyCls, 0);
     if (!box) {
         box = [DKWeakLayerRefBox new];
         objc_setAssociatedObject(cell, &kDKCachedMediaLayerBoxKey, box, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -2341,8 +2367,9 @@ static CALayer *DKMotionMediaLayer(UITableViewCell *cell) {
 }
 
 static void DKMotionScroll(UITableView *table) {
-    if (!table.window || (!table.dragging && !table.decelerating && !DKVideoSwitchSpeedIsSettlingGesture(table))) {
-        if (table == gMovingTable) DKMotionFinishFeed(YES);
+    BOOL customSwitchAnim = DKVideoSwitchSpeedIsAnimatingTable(table);
+    if (!table.window || (!table.dragging && !table.decelerating && !customSwitchAnim)) {
+        if (table == gMovingTable) DKMotionFinishFeed(!DKCustomVideoSwitchSpeedEnabled());
         return;
     }
     CFTimeInterval now = CACurrentMediaTime();
@@ -2372,6 +2399,13 @@ static void DKMotionScroll(UITableView *table) {
         DKMotionFinishFeed(NO);
         return;
     }
+
+    // 开启「自定义切换视频动画速度」时，将交互景深缩放与实际页面位移 1:1 同频锁定（不再因滑动速度衰减掉交互动画，
+    // 也不留尾段延迟回正弹簧）：滑动途中同步呈现流畅景深呼吸，落到下一个视频的瞬间精确归位 1.000。
+    BOOL useCustomSwitchScale = DKCustomVideoSwitchSpeedEnabled()
+        && (customSwitchAnim || DKVideoSwitchPagingController(table, table.delegate) != nil);
+    double customCfgDur = useCustomSwitchScale ? (double)DKCustomVideoSwitchConfiguredDuration() : 0.0;
+
     // 慢划保留细腻景深呼吸（约 3.1% 柔和内敛），快速连续上下飞划视频（>1000pt/s）时自动平滑衰减缩放幅度，
     // 彻底消除高速连刷视频时全屏 4K 画面反复大幅缩胀与黑边呼吸引起的视觉卡顿感！
     CGFloat speedRatio = gSmoothedFeedSpeed / 1150.0;
@@ -2385,8 +2419,12 @@ static void DKMotionScroll(UITableView *table) {
         CGFloat delta = CGRectGetMinY(frame) - top;
         NSUInteger slot = delta > 0 ? 1 : 0;
         layers[slot] = DKMotionMediaLayer(cell);
-        CGFloat rawS = (CGFloat)DKFeedInteractionScale(delta, height);
-        scales[slot] = 1.0 - (1.0 - rawS) * velAtten;
+        if (useCustomSwitchScale) {
+            scales[slot] = (CGFloat)DKVideoSwitchTransitionMediaScale((double)delta, (double)height, customCfgDur);
+        } else {
+            CGFloat rawS = (CGFloat)DKFeedInteractionScale(delta, height);
+            scales[slot] = 1.0 - (1.0 - rawS) * velAtten;
+        }
     }
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -2396,22 +2434,22 @@ static void DKMotionScroll(UITableView *table) {
         CGFloat tmpS = gPageScale[0]; gPageScale[0] = gPageScale[1]; gPageScale[1] = tmpS;
         CGFloat tmpV = gPageScaleVel[0]; gPageScaleVel[0] = gPageScaleVel[1]; gPageScaleVel[1] = tmpV;
     } else if (gPageLayers[0] && gPageLayers[0] == layers[1]) {
-        if (gPageLayers[1]) DKMotionSetPageScale(1, nil, 1.0, YES);
+        if (gPageLayers[1]) DKMotionSetPageScale(1, nil, 1.0, !useCustomSwitchScale, useCustomSwitchScale);
         gPageLayers[1] = gPageLayers[0];
         gPageScale[1] = gPageScale[0];
         gPageScaleVel[1] = gPageScaleVel[0];
         gPageLayers[0] = nil;
         gPageScaleVel[0] = 0.0;
     } else if (gPageLayers[1] && gPageLayers[1] == layers[0]) {
-        if (gPageLayers[0]) DKMotionSetPageScale(0, nil, 1.0, YES);
+        if (gPageLayers[0]) DKMotionSetPageScale(0, nil, 1.0, !useCustomSwitchScale, useCustomSwitchScale);
         gPageLayers[0] = gPageLayers[1];
         gPageScale[0] = gPageScale[1];
         gPageScaleVel[0] = gPageScaleVel[1];
         gPageLayers[1] = nil;
         gPageScaleVel[1] = 0.0;
     }
-    DKMotionSetPageScale(0, layers[0], scales[0], YES);
-    DKMotionSetPageScale(1, layers[1], scales[1], YES);
+    DKMotionSetPageScale(0, layers[0], scales[0], !useCustomSwitchScale, useCustomSwitchScale);
+    DKMotionSetPageScale(1, layers[1], scales[1], !useCustomSwitchScale, useCustomSwitchScale);
     [CATransaction commit];
 }
 
@@ -2422,11 +2460,15 @@ static void DKMotionScroll(UITableView *table) {
 }
 - (void)scrollViewDidEndDragging:(UIScrollView *)scroll willDecelerate:(BOOL)coast {
     %orig;
-    if (!coast && scroll == gMovingTable) DKMotionFinishFeed(YES);
+    if (!coast && scroll == gMovingTable && !DKVideoSwitchSpeedIsAnimatingTable(scroll)) {
+        DKMotionFinishFeed(!DKCustomVideoSwitchSpeedEnabled());
+    }
 }
 - (void)scrollViewDidEndDecelerating:(UIScrollView *)scroll {
     %orig;
-    if (scroll == gMovingTable) DKMotionFinishFeed(YES);
+    if (scroll == gMovingTable && !DKVideoSwitchSpeedIsAnimatingTable(scroll)) {
+        DKMotionFinishFeed(!DKCustomVideoSwitchSpeedEnabled());
+    }
 }
 %end
 
@@ -2457,11 +2499,15 @@ static void DKMotionScroll(UITableView *table) {
 }
 - (void)scrollViewDidEndDragging:(UIScrollView *)scroll willDecelerate:(BOOL)coast {
     %orig;
-    if (!coast && scroll == gMovingTable) DKMotionFinishFeed(YES);
+    if (!coast && scroll == gMovingTable && !DKVideoSwitchSpeedIsAnimatingTable(scroll)) {
+        DKMotionFinishFeed(!DKCustomVideoSwitchSpeedEnabled());
+    }
 }
 - (void)scrollViewDidEndDecelerating:(UIScrollView *)scroll {
     %orig;
-    if (scroll == gMovingTable) DKMotionFinishFeed(YES);
+    if (scroll == gMovingTable && !DKVideoSwitchSpeedIsAnimatingTable(scroll)) {
+        DKMotionFinishFeed(!DKCustomVideoSwitchSpeedEnabled());
+    }
 }
 %end
 

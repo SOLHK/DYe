@@ -4,12 +4,14 @@
 // Custom vertical video page-switch transition kinematics:
 // - Range: 0 centiseconds (0.00s instant switch) .. 300 centiseconds (3.00s ultra-slow transition),
 //   adjustable in 1-centisecond (0.01s) increments; default when enabled = 45 (0.45s).
-// - C2-continuous velocity-matched quintic Hermite curve on normalized time u in [0, 1]:
-//     p(u)  = s0*u + (10 - 6*s0)*u^3 + (-15 + 8*s0)*u^4 + (6 - 3*s0)*u^5
-//     p'(u) = (1 - u)^2 * [ s0*(1 + 2*u) + 15*(2 - s0)*u^2 ]
-//   Because (1 - u)^2 >= 0 and the bracket is strictly >= 0 on u in [0, 1] for all s0 in [0.0, 2.45],
-//   p(u) is guaranteed strictly monotonic (ZERO overshoot / bounce), matches finger release velocity at u = 0,
-//   and lands with both zero velocity p'(1) = 0 and zero acceleration p''(1) = 0 at u = 1.
+// - Gesture releases use a monotonic-decelerating cubic curve on normalized time u in [0, 1]
+//   with initial normalized slope s0 in [1.50, 2.35]:
+//     p(u)   = 1 - (1 - u)^2 * (1 + (2 - s0)*u)
+//     p'(u)  = (1 - u) * [ s0 + 3*(2 - s0)*u ]
+//     p''(u) = (6 - 4*s0) - 6*(2 - s0)*u <= 0 for all u in [0, 1] when s0 in [1.50, 3.00]
+//   This guarantees ZERO mid-air acceleration after finger lift, ZERO overshoot, exact p'(1) = 0 rest,
+//   and visibly uniform speed matching the user's configured duration across the whole transition.
+// - Programmatic switches (s0 == 0) use the symmetric C2 quintic S-curve 10u^3 - 15u^4 + 6u^5.
 
 #define DK_VIDEO_SWITCH_MIN_CS      0L
 #define DK_VIDEO_SWITCH_MAX_CS      300L
@@ -72,15 +74,16 @@ static inline double DKVideoSwitchInitialNormalizedSlope(double offsetVelPtsPerS
         return 0.0;
     }
     if (!isfinite(deltaY) || fabs(deltaY) <= 0.5 || !isfinite(effectiveDuration) || effectiveDuration <= 0.0001) {
-        return 1.0;
+        return 1.50;
     }
     double alignedVel = (deltaY > 0.0) ? offsetVelPtsPerSec : -offsetVelPtsPerSec;
     if (!isfinite(alignedVel) || alignedVel < 0.0) alignedVel = 0.0;
 
-    // On slow custom durations (0.6s..3.0s), cap initial normalized slope gently so a fast thumb flick
-    // smoothly decelerates across the full transition curve instead of front-loading 85% in the first 0.2s.
-    double maxSlope = 1.45 + 0.95 / (1.0 + (effectiveDuration / 0.55) * (effectiveDuration / 0.55));
-    double minSlope = (effectiveDuration >= 0.45) ? 0.62 : 0.85;
+    // Keep s0 in [1.50, 1.90] so p''(u) <= 0 everywhere (never accelerates mid-air after release),
+    // while slower durations gently settle near 1.50..1.65 so the slow glide is evenly distributed
+    // across the entire viewport instead of blasting ahead early and stalling at the end.
+    double maxSlope = 1.50 + 0.40 / (1.0 + (effectiveDuration / 0.35) * (effectiveDuration / 0.35));
+    double minSlope = 1.50;
     double rawSlope = (alignedVel * effectiveDuration) / fabs(deltaY);
     if (rawSlope < minSlope) return minSlope;
     if (rawSlope > maxSlope) return maxSlope;
@@ -91,21 +94,29 @@ static inline double DKVideoSwitchInterpolateProgress(double normalizedTimeU, do
     if (!isfinite(normalizedTimeU) || normalizedTimeU <= 0.0) return 0.0;
     if (normalizedTimeU >= 1.0) return 1.0;
     double u = normalizedTimeU;
-    double s0 = isfinite(initialSlopeS0) ? initialSlopeS0 : 1.0;
+    double s0 = isfinite(initialSlopeS0) ? initialSlopeS0 : 1.50;
     if (s0 < 0.0) s0 = 0.0;
-    if (s0 > 2.45) s0 = 2.45;
-    double u2 = u * u;
-    double u3 = u2 * u;
-    double u4 = u3 * u;
-    double u5 = u4 * u;
-    double p = s0 * u + (10.0 - 6.0 * s0) * u3 + (-15.0 + 8.0 * s0) * u4 + (6.0 - 3.0 * s0) * u5;
+    if (s0 > 2.35) s0 = 2.35;
+    double p = 0.0;
+    if (s0 >= 1.50) {
+        // Pure monotonic-decelerating cubic ease-out: p(0)=0, p(1)=1, p'(0)=s0, p'(1)=0, p''(u) <= 0 on [0,1].
+        double om = 1.0 - u;
+        p = 1.0 - om * om * (1.0 + (2.0 - s0) * u);
+    } else {
+        double u2 = u * u;
+        double u3 = u2 * u;
+        double u4 = u3 * u;
+        double u5 = u4 * u;
+        p = s0 * u + (10.0 - 6.0 * s0) * u3 + (-15.0 + 8.0 * s0) * u4 + (6.0 - 3.0 * s0) * u5;
+    }
     if (p <= 0.0) return 0.0;
     if (p >= 1.0) return 1.0;
     return p;
 }
 
-// Subtle depth-focus breathing scale (1.000 -> 1.0 - maxDrop -> 1.000) accompanying slow custom transitions
-// so multi-hundred-millisecond / multi-second transitions feel fluid and dimensional rather than rigid flat pans.
+// Continuous depth-focus breathing scale (1.000 -> 1.0 - maxDrop -> 1.000) strictly locked to
+// live viewport scroll fraction during the transition, vanishing cleanly at both endpoints (0 & 1)
+// so interactive depth plays IN-PHASE while sliding rather than popping in late after arrival.
 static inline double DKVideoSwitchTransitionMediaScale(double cellDeltaFromViewportTop,
                                                        double pageHeight,
                                                        double configuredSeconds) {
@@ -113,10 +124,11 @@ static inline double DKVideoSwitchTransitionMediaScale(double cellDeltaFromViewp
     if (!isfinite(configuredSeconds) || configuredSeconds <= 0.02) return 1.0;
     double frac = fabs(cellDeltaFromViewportTop) / pageHeight;
     if (frac <= 0.001 || frac >= 0.999) return 1.0;
-    // Scale drop gently increases up to 3.6% on slower transitions (>= 0.45s) for silky visual continuity.
+    // Scale drop reaches ~4.0% at 0.54s and ~4.5% on slow transitions (1.5s..3.0s) for clear, fluid depth.
     double durBlend = configuredSeconds / (configuredSeconds + 0.30);
-    double maxDrop = 0.016 + 0.022 * durBlend;
-    // Smooth sine arch peaking at mid-transition (frac = 0.5) and vanishing cleanly to 0 at both endpoints (0 & 1).
-    double arch = sin(3.14159265358979323846 * frac);
+    double maxDrop = 0.026 + 0.022 * durBlend;
+    // C1-smooth sin^2(pi*frac) arch peaking at mid-transition (frac = 0.5) with zero value AND zero slope at 0 & 1.
+    double s = sin(3.14159265358979323846 * frac);
+    double arch = s * s;
     return 1.0 - maxDrop * arch;
 }
