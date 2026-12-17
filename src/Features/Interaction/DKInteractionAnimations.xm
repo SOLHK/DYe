@@ -1669,7 +1669,7 @@ static void DKMotionPage(UIViewController *controller, BOOL entering, DKMotionPa
         if (DKGeminiMessageTransitionInFlight() || DKGeminiMessageTransitionHandlesController(controller)) {
             return;
         }
-        if (CACurrentMediaTime() - gLastTabAnimTimestamp < 0.06) return;
+        if (CACurrentMediaTime() - gLastTabAnimTimestamp < 0.28) return;
         if (transition && !transition.initiallyInteractive) {
             UIView *topNav = DKFindTopNavigationBar(view, 4);
             if (topNav && !topNav.hidden) {
@@ -2221,6 +2221,7 @@ static CGFloat gLastFeedScrollTop = 0.0;
 static CFTimeInterval gLastFeedScrollTime = 0.0;
 static CFTimeInterval gLastFeedStepDt = 1.0 / 120.0;
 static CGFloat gSmoothedFeedSpeed = 0.0;
+static CGFloat gSmoothedVelAtten = 0.48;
 
 static CGFloat DKReadLiveSublayerScale(CALayer *layer, CGFloat fallback) {
     if (!layer) return fallback;
@@ -2245,7 +2246,7 @@ static void DKMotionSetPageScale(NSUInteger slot, CALayer *layer, CGFloat target
             [previous removeAnimationForKey:@"dye.feedScaleEase"];
             previous.sublayerTransform = CATransform3DIdentity;
             gPageScaleVel[slot] = 0.0;
-            if (smoothReset && !directTrack && gMotionEnabled && fabs(priorScale - 1.0) > 0.0012) {
+            if (smoothReset && !directTrack && gMotionEnabled && fabs(priorScale - 1.0) > 0.002) {
                 CASpringAnimation *ease = [CASpringAnimation animationWithKeyPath:@"sublayerTransform"];
                 ease.fromValue = [NSValue valueWithCATransform3D:fromSublayer];
                 ease.toValue = [NSValue valueWithCATransform3D:CATransform3DIdentity];
@@ -2323,6 +2324,7 @@ static void DKMotionFinishFeed(BOOL smooth) {
     gLastFeedScrollTime = 0.0;
     gLastFeedStepDt = 1.0 / 120.0;
     gSmoothedFeedSpeed = 0.0;
+    gSmoothedVelAtten = 0.48;
     gPageScaleVel[0] = gPageScaleVel[1] = 0.0;
 }
 
@@ -2388,6 +2390,7 @@ static void DKMotionScroll(UITableView *table) {
         gLastFeedScrollTime = now;
         gLastFeedStepDt = 1.0 / 120.0;
         gSmoothedFeedSpeed = 0.0;
+        gSmoothedVelAtten = 0.48;
     } else if (gLastFeedScrollTime > 0.0) {
         CFTimeInterval dt = now - gLastFeedScrollTime;
         if (dt >= 0.001 && dt < 0.25) {
@@ -2416,7 +2419,10 @@ static void DKMotionScroll(UITableView *table) {
     // 慢划保留细腻景深呼吸（约 3.1% 柔和内敛），快速连续上下飞划视频（>1000pt/s）时自动平滑衰减缩放幅度，
     // 彻底消除高速连刷视频时全屏 4K 画面反复大幅缩胀与黑边呼吸引起的视觉卡顿感！
     CGFloat speedRatio = gSmoothedFeedSpeed / 1150.0;
-    CGFloat velAtten = 0.48 / (1.0 + speedRatio * speedRatio);
+    CGFloat rawVelAtten = 0.48 / (1.0 + speedRatio * speedRatio);
+    CGFloat attenAlpha = (CGFloat)(1.0 - exp(-MIN(0.05, MAX(0.0015, gLastFeedStepDt)) / 0.032));
+    gSmoothedVelAtten += (rawVelAtten - gSmoothedVelAtten) * attenAlpha;
+    CGFloat velAtten = gSmoothedVelAtten;
 
     CALayer *layers[2] = {};
     CGFloat scales[2] = {1.0, 1.0};
@@ -2436,27 +2442,29 @@ static void DKMotionScroll(UITableView *table) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     // 跨页交接（delta 过零导致 slot 0 与 slot 1 互换）时无损平移槽位状态，绝不硬重置为 Identity 造成单帧跳变！
+    // 原生切页曲线 DKFeedInteractionScale 在端点处本身已满足 C1 零值与零斜率，统一 1:1 实时锁相追踪，
+    // 彻底消除指数低通滞后在落页瞬间触发额外 CASpringAnimation（dye.feedScaleEase）引起的二次微顿感！
     if (gPageLayers[0] && gPageLayers[0] == layers[1] && gPageLayers[1] == layers[0]) {
         CALayer *tmpL = gPageLayers[0]; gPageLayers[0] = gPageLayers[1]; gPageLayers[1] = tmpL;
         CGFloat tmpS = gPageScale[0]; gPageScale[0] = gPageScale[1]; gPageScale[1] = tmpS;
         CGFloat tmpV = gPageScaleVel[0]; gPageScaleVel[0] = gPageScaleVel[1]; gPageScaleVel[1] = tmpV;
     } else if (gPageLayers[0] && gPageLayers[0] == layers[1]) {
-        if (gPageLayers[1]) DKMotionSetPageScale(1, nil, 1.0, !useCustomSwitchScale, useCustomSwitchScale);
+        if (gPageLayers[1]) DKMotionSetPageScale(1, nil, 1.0, NO, YES);
         gPageLayers[1] = gPageLayers[0];
         gPageScale[1] = gPageScale[0];
         gPageScaleVel[1] = gPageScaleVel[0];
         gPageLayers[0] = nil;
         gPageScaleVel[0] = 0.0;
     } else if (gPageLayers[1] && gPageLayers[1] == layers[0]) {
-        if (gPageLayers[0]) DKMotionSetPageScale(0, nil, 1.0, !useCustomSwitchScale, useCustomSwitchScale);
+        if (gPageLayers[0]) DKMotionSetPageScale(0, nil, 1.0, NO, YES);
         gPageLayers[0] = gPageLayers[1];
         gPageScale[0] = gPageScale[1];
         gPageScaleVel[0] = gPageScaleVel[1];
         gPageLayers[1] = nil;
         gPageScaleVel[1] = 0.0;
     }
-    DKMotionSetPageScale(0, layers[0], scales[0], !useCustomSwitchScale, useCustomSwitchScale);
-    DKMotionSetPageScale(1, layers[1], scales[1], !useCustomSwitchScale, useCustomSwitchScale);
+    DKMotionSetPageScale(0, layers[0], scales[0], NO, YES);
+    DKMotionSetPageScale(1, layers[1], scales[1], NO, YES);
     [CATransaction commit];
 }
 

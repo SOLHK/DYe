@@ -117,6 +117,11 @@ static AWESettingItemModel *DKInsSubSwitch(NSString *key, NSString *title, NSStr
             @"视频左下角呈现圆形真实作者头像、用户名与真实关注/取消关注按钮，以及严格单行可点击展开的视频描述（不显示音乐条，音乐与拍同款可从右侧「=」按钮进入）。");
     });
 
+    DKSettingsRegister(DKKeyInsShowAuthorAvatar, ^AWESettingItemModel *{
+        return DKInsSubSwitch(DKKeyInsShowAuthorAvatar, @"显示作者头像",
+            @"在 Instagram 风格左下角作者信息区显示圆形作者头像；关闭后隐藏头像，同时作者名自动与下方文案左齐并收紧行高排版。");
+    });
+
     DKSettingsRegister(DKKeyInsShowFollowButton, ^AWESettingItemModel *{
         return DKInsSubSwitch(DKKeyInsShowFollowButton, @"显示关注按钮",
             @"在 Instagram 风格左下角作者信息区昵称右侧显示「关注 / 已关注」按钮（支持原地关注与取消关注），关闭后隐藏该按钮。");
@@ -139,6 +144,31 @@ static AWESettingItemModel *DKInsSubSwitch(NSString *key, NSString *title, NSStr
     DKSettingsRegister(DKKeyInsBottomDock, ^AWESettingItemModel *{
         return DKInsSubSwitch(DKKeyInsBottomDock, @"底部五栏 Instagram 导航栏",
             @"液态玻璃五栏纯图标导航（Home 原生双列图文 / Reels 推荐视频流 / Direct 消息 / 全局上下文 Search / Profile 个人主页），支持全轴物理引擎、灰半透明选中胶囊与消息角标同步。");
+    });
+
+    DKSettingsRegister(DKKeyInsDockHome, ^AWESettingItemModel *{
+        return DKInsSubSwitch(DKKeyInsDockHome, @"显示首页按钮",
+            @"在 Instagram 底部导航栏显示首页按钮，关闭后隐藏该按钮并自动收窄底栏胶囊。");
+    });
+
+    DKSettingsRegister(DKKeyInsDockReels, ^AWESettingItemModel *{
+        return DKInsSubSwitch(DKKeyInsDockReels, @"显示 Reels 按钮",
+            @"在 Instagram 底部导航栏显示 Reels 推荐视频按钮，关闭后隐藏该按钮并自动收窄底栏胶囊。");
+    });
+
+    DKSettingsRegister(DKKeyInsDockDirect, ^AWESettingItemModel *{
+        return DKInsSubSwitch(DKKeyInsDockDirect, @"显示消息按钮",
+            @"在 Instagram 底部导航栏显示消息（纸飞机）按钮，关闭后隐藏该按钮并自动收窄底栏胶囊。");
+    });
+
+    DKSettingsRegister(DKKeyInsDockSearch, ^AWESettingItemModel *{
+        return DKInsSubSwitch(DKKeyInsDockSearch, @"显示搜索按钮",
+            @"在 Instagram 底部导航栏显示搜索放大镜按钮，关闭后隐藏该按钮并自动收窄底栏胶囊。");
+    });
+
+    DKSettingsRegister(DKKeyInsDockProfile, ^AWESettingItemModel *{
+        return DKInsSubSwitch(DKKeyInsDockProfile, @"显示我的按钮",
+            @"在 Instagram 底部导航栏显示个人主页按钮，关闭后隐藏该按钮并自动收窄底栏胶囊。");
     });
 
     DKSettingsRegister(DKKeyInsDockNoBackdrop, ^AWESettingItemModel *{

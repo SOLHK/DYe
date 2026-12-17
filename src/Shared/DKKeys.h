@@ -619,6 +619,7 @@ static NSString *const DKKeyInsVideoFullscreen       = @"DYKillerInsDisableVideo
 static NSString *const DKKeyInsRightIcons            = @"DYKillerInsDisableRightIcons";
 static NSString *const DKKeyInsRightCleanAvatarMusic = @"DYKillerInsDisableRightCleanAvatarMusic";
 static NSString *const DKKeyInsAuthorOverlay         = @"DYKillerInsDisableAuthorOverlay";
+static NSString *const DKKeyInsShowAuthorAvatar      = @"DYKillerInsDisableAuthorAvatar";
 static NSString *const DKKeyInsShowFollowButton      = @"DYKillerInsDisableShowFollowButton";
 // Instagram风底部相关搜索栏（正向存值，默认关闭，开启后显示抖音原生「相关搜索」栏）。
 static NSString *const DKKeyInsShowRelatedBar        = @"DYKillerInsShowRelatedBar";
@@ -636,6 +637,12 @@ static NSString *const DKKeyInsBtnShare              = @"DYKillerInsDisableBtnSh
 static NSString *const DKKeyInsBtnFavorite           = @"DYKillerInsDisableBtnFavorite";
 static NSString *const DKKeyInsBtnMore               = @"DYKillerInsDisableBtnMore";
 static NSString *const DKKeyInsBottomDock            = @"DYKillerInsDisableBottomDock";
+// Instagram风底部五栏导航各按钮独立开关（反向存值，未写入默认开启）：首页 / Reels / 消息 / 搜索 / 我的。
+static NSString *const DKKeyInsDockHome              = @"DYKillerInsDisableDockHome";
+static NSString *const DKKeyInsDockReels             = @"DYKillerInsDisableDockReels";
+static NSString *const DKKeyInsDockDirect            = @"DYKillerInsDisableDockDirect";
+static NSString *const DKKeyInsDockSearch            = @"DYKillerInsDisableDockSearch";
+static NSString *const DKKeyInsDockProfile           = @"DYKillerInsDisableDockProfile";
 // Instagram风可选底部模糊遮罩（正向存值，默认关闭；开启后保持原生未裁切视频比例，底部叠加视频色模糊遮罩）。
 static NSString *const DKKeyInsBottomBlurMask        = @"DYKillerInsBottomBlurMask";
 // Instagram风底栏无底色（单选，整数）：0 关闭（INS 灰黑底）/ 1 始终无底色（清透）/ 2 跟随系统（深色暗黑底 / 浅色无底色）。

@@ -601,7 +601,14 @@ static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *
         }
         if ((dirtyLanes & laneBit) && [lane isKindOfClass:UIStackView.class]
             && !lane.hidden && CGRectGetWidth(lane.bounds) > 1.0) {
-            [lane layoutIfNeeded];
+            BOOL needsStackLayout = NO;
+            for (UIView *arranged in ((UIStackView *)lane).arrangedSubviews) {
+                if (!arranged.hidden && CGRectIsEmpty(arranged.bounds)) {
+                    needsStackLayout = YES;
+                    break;
+                }
+            }
+            if (needsStackLayout) [lane layoutIfNeeded];
         }
         NSArray<UIView *> *views = [lane isKindOfClass:UIStackView.class]
             ? ((UIStackView *)lane).arrangedSubviews : lane.subviews;

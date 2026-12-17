@@ -168,6 +168,10 @@ BOOL DKInstagramAuthorOverlayActive(void) {
     return DKInstagramStyleEnabled() && !DKPrefBool(DKKeyInsAuthorOverlay);
 }
 
+BOOL DKInstagramShowsAuthorAvatar(void) {
+    return DKInstagramAuthorOverlayActive() && !DKPrefBool(DKKeyInsShowAuthorAvatar);
+}
+
 BOOL DKInstagramShowsFollowButton(void) {
     return DKInstagramAuthorOverlayActive() && !DKPrefBool(DKKeyInsShowFollowButton);
 }
@@ -178,6 +182,29 @@ BOOL DKInstagramShowsRelatedBar(void) {
 
 BOOL DKInstagramBottomDockActive(void) {
     return DKInstagramStyleEnabled() && !DKPrefBool(DKKeyInsBottomDock);
+}
+
+BOOL DKInstagramShowsDockTab(DKInsBottomTab tab) {
+    if (!DKInstagramBottomDockActive()) return NO;
+    switch (tab) {
+        case DKInsBottomTabHome:    return !DKPrefBool(DKKeyInsDockHome);
+        case DKInsBottomTabReels:   return !DKPrefBool(DKKeyInsDockReels);
+        case DKInsBottomTabDirect:  return !DKPrefBool(DKKeyInsDockDirect);
+        case DKInsBottomTabSearch:  return !DKPrefBool(DKKeyInsDockSearch);
+        case DKInsBottomTabProfile: return !DKPrefBool(DKKeyInsDockProfile);
+    }
+    return NO;
+}
+
+NSUInteger DKInstagramDockVisibleTabMask(void) {
+    if (!DKInstagramBottomDockActive()) return 0;
+    NSUInteger mask = 0;
+    if (!DKPrefBool(DKKeyInsDockHome))    mask |= (1U << DKInsBottomTabHome);
+    if (!DKPrefBool(DKKeyInsDockReels))   mask |= (1U << DKInsBottomTabReels);
+    if (!DKPrefBool(DKKeyInsDockDirect))  mask |= (1U << DKInsBottomTabDirect);
+    if (!DKPrefBool(DKKeyInsDockSearch))  mask |= (1U << DKInsBottomTabSearch);
+    if (!DKPrefBool(DKKeyInsDockProfile)) mask |= (1U << DKInsBottomTabProfile);
+    return mask;
 }
 
 DKInsHomeTabTarget DKInstagramHomeTabTarget(void) {
@@ -384,6 +411,12 @@ BOOL DKLeftSwipeProfileDefaultWorksEnabled(void) {
         _unreadDot.backgroundColor = [UIColor colorWithRed:1.0 green:(48.0 / 255.0) blue:(64.0 / 255.0) alpha:1.0].CGColor;
         _unreadDot.cornerRadius = 3.5;
         _unreadDot.hidden = YES;
+        _unreadDot.actions = @{
+            @"position": NSNull.null,
+            @"bounds": NSNull.null,
+            @"hidden": NSNull.null,
+            @"opacity": NSNull.null,
+        };
         [self.layer addSublayer:_unreadDot];
 
         [self updateThemeColors];
@@ -404,7 +437,10 @@ BOOL DKLeftSwipeProfileDefaultWorksEnabled(void) {
 
 - (void)setHasUnread:(BOOL)hasUnread {
     _hasUnread = hasUnread;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     _unreadDot.hidden = !hasUnread;
+    [CATransaction commit];
 }
 
 - (void)updateThemeColors {
@@ -446,9 +482,12 @@ BOOL DKLeftSwipeProfileDefaultWorksEnabled(void) {
          controlPoint1:CGPointMake(cx + 9.8, cy + 1.8)
          controlPoint2:CGPointMake(cx + 5.5, cy + 4.4)];
     [p closePath];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     _heartLayer.frame = self.bounds;
     _heartLayer.path = p.CGPath;
     _unreadDot.frame = CGRectMake(cx + 6.5, cy - 9.5, 7.0, 7.0);
+    [CATransaction commit];
 }
 
 - (void)handleDown {

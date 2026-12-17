@@ -299,6 +299,7 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
         self.backgroundColor = UIColor.clearColor;
         self.clipsToBounds = NO;
         self.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight;
+        _showAvatar = YES;
         _showFollowButton = YES;
         _hdrExposure = 1.48;
 
@@ -675,6 +676,14 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
     [self setNeedsLayout];
 }
 
+- (void)setShowAvatar:(BOOL)showAvatar {
+    if (_showAvatar == showAvatar) return;
+    _showAvatar = showAvatar;
+    _avatarButton.hidden = !showAvatar;
+    _hasCachedPreferredHeight = NO;
+    [self setNeedsLayout];
+}
+
 - (void)setShowFollowButton:(BOOL)showFollowButton {
     if (_showFollowButton == showFollowButton) return;
     _showFollowButton = showFollowButton;
@@ -682,8 +691,18 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
     [self setNeedsLayout];
 }
 
+- (CGFloat)firstRowHeight {
+    if (_showAvatar) return kDKInsAvatarSize;
+    CGFloat nameH = MAX(20.0, ceil(_nameLabel.font.lineHeight) + 2.0);
+    return _followButton.isHidden ? nameH : MAX(26.0, nameH);
+}
+
 - (void)updateFollowAppearance {
-    _followButton.hidden = _isSelfAuthor || !_showFollowButton;
+    BOOL nextHidden = _isSelfAuthor || !_showFollowButton;
+    if (_followButton.hidden != nextHidden) {
+        _followButton.hidden = nextHidden;
+        _hasCachedPreferredHeight = NO;
+    }
     BOOL followed = (_followStatus > 0);
     NSString *title = (_followStatus == 2) ? @"互相关注" : (followed ? @"已关注" : @"关注");
     [_followButton setTitle:title forState:UIControlStateNormal];
@@ -777,9 +796,10 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
     if (_hasCachedPreferredHeight && fabs(_cachedPreferredWidth - maxWidth) <= 0.5) {
         return _cachedPreferredHeight;
     }
-    CGFloat y = kDKInsAvatarSize; // 第一行高度固定为头像 34pt
+    CGFloat rowGap = _showAvatar ? kDKInsRowGap : 5.0;
+    CGFloat y = [self firstRowHeight];
     if (!_musicButton.isHidden) {
-        y += kDKInsRowGap + 18.0;
+        y += rowGap + 18.0;
     }
     if (!_captionButton.isHidden) {
         CGFloat lineH = ceil(_captionLabel.font.lineHeight);
@@ -788,7 +808,7 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
             || fabs(_lastCaptionMeasuredWidth - maxWidth) > 0.5) {
             [self rebuildSingleLineCaptionForWidth:maxWidth];
         }
-        y += kDKInsRowGap + lineH;
+        y += rowGap + lineH;
     } else {
         _captionTruncated = NO;
     }
@@ -815,9 +835,18 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
     CGFloat w = CGRectGetWidth(self.bounds);
     if (w <= 1.0) return;
 
-    // 第一行：[34pt 圆形头像] + 9pt + [作者名] + 8pt + [关注按钮]
-    _avatarButton.frame = CGRectMake(0.0, 0.0, kDKInsAvatarSize, kDKInsAvatarSize);
-    _avatarImageView.frame = _avatarButton.bounds;
+    // 第一行：
+    //  - 显示头像：[34pt 圆形头像] + 9pt + [作者名] + [发布信息] + 8pt + [关注按钮]
+    //  - 隐藏头像：[作者名紧贴 x=0 与下方文案左齐] + [发布信息] + 8pt + [关注按钮]，同步收紧行高与行距
+    CGFloat firstRowH = [self firstRowHeight];
+    CGFloat rowGap = _showAvatar ? kDKInsRowGap : 5.0;
+    _avatarButton.hidden = !_showAvatar;
+    if (_showAvatar) {
+        _avatarButton.frame = CGRectMake(0.0, 0.0, kDKInsAvatarSize, kDKInsAvatarSize);
+        _avatarImageView.frame = _avatarButton.bounds;
+    } else {
+        _avatarButton.frame = CGRectZero;
+    }
 
     CGFloat followW = 0.0;
     CGFloat followH = 26.0;
@@ -825,33 +854,35 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
         CGSize fSize = [_followButton sizeThatFits:CGSizeMake(120.0, followH)];
         followW = MAX(52.0, ceil(fSize.width));
     }
-    CGFloat nameX = CGRectGetMaxX(_avatarButton.frame) + 9.0;
+    CGFloat nameX = _showAvatar ? (kDKInsAvatarSize + 9.0) : 0.0;
     CGFloat availNameW = MAX(40.0, w - nameX - (followW > 0.0 ? (followW + 10.0) : 0.0));
     CGFloat infoW = 0.0;
     if (self.publishInfoText.length && availNameW >= 92.0) {
-        CGFloat desiredW = ceil([_publishInfoLabel sizeThatFits:CGSizeMake(CGFLOAT_MAX, 34.0)].width);
+        CGFloat desiredW = ceil([_publishInfoLabel sizeThatFits:CGSizeMake(CGFLOAT_MAX, firstRowH)].width);
         infoW = MIN(desiredW, availNameW - 52.0);
         availNameW -= infoW + 8.0;
     }
-    CGSize nameSize = [_nameLabel sizeThatFits:CGSizeMake(availNameW, 24.0)];
+    CGFloat nameH = _showAvatar ? 24.0 : MAX(20.0, ceil(_nameLabel.font.lineHeight) + 2.0);
+    CGSize nameSize = [_nameLabel sizeThatFits:CGSizeMake(availNameW, nameH)];
     CGFloat nameW = MIN(availNameW, ceil(nameSize.width));
-    _nameButton.frame = CGRectMake(nameX, (kDKInsAvatarSize - 24.0) * 0.5, nameW, 24.0);
+    _nameButton.frame = CGRectMake(nameX, (firstRowH - nameH) * 0.5, nameW, nameH);
     _nameLabel.frame = _nameButton.bounds;
     _publishInfoLabel.hidden = infoW <= 0.0;
+    CGFloat infoH = _showAvatar ? 30.0 : MIN(firstRowH, 24.0);
     _publishInfoLabel.frame = CGRectMake(CGRectGetMaxX(_nameButton.frame) + 8.0,
-                                         CGRectGetMidY(_nameButton.frame) - 15.0, infoW, 30.0);
+                                         CGRectGetMidY(_nameButton.frame) - infoH * 0.5, infoW, infoH);
 
     if (!_followButton.isHidden) {
         _followButton.frame = CGRectMake(CGRectGetMaxX(_nameButton.frame) + (infoW > 0.0 ? infoW + 8.0 : 0.0) + 8.0,
-                                         (kDKInsAvatarSize - followH) * 0.5,
+                                         (firstRowH - followH) * 0.5,
                                          followW, followH);
     }
 
-    CGFloat y = kDKInsAvatarSize;
+    CGFloat y = firstRowH;
 
     // 第二行：[♪] + 音乐名称
     if (!_musicButton.isHidden) {
-        y += kDKInsRowGap;
+        y += rowGap;
         CGFloat musicH = 18.0;
         _musicButton.frame = CGRectMake(0.0, y, w, musicH);
         _musicNoteLayer.frame = CGRectMake(0.0, (musicH - 13.0) * 0.5, 13.0, 13.0);
@@ -861,7 +892,7 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
 
     // 第三行：严格单行视频文案（超宽行尾由独立纯文本标签显示浅色「 ...」，点击展开完整文案 + 日期 + 评论区）
     if (!_captionButton.isHidden) {
-        y += kDKInsRowGap;
+        y += rowGap;
         CGFloat lineH = ceil(_captionLabel.font.lineHeight);
         [self rebuildSingleLineCaptionForWidth:w];
         _captionButton.frame = CGRectMake(0.0, y, w, lineH);

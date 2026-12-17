@@ -1027,12 +1027,33 @@ static void DKInsSyncCardHostVisibility(AWEPlayInteractionViewController *vc,
     }
 }
 
+static BOOL DKInsAuthorRootInCommentTransition(AWEPlayInteractionViewController *vc, UIView *root) {
+    if (!vc || !root) return NO;
+    if (([vc respondsToSelector:@selector(isCommentVCShowing)] && [vc isCommentVCShowing])
+        || DKCommentFullPanelOnScreen()
+        || !CGAffineTransformIsIdentity(root.transform)) {
+        return YES;
+    }
+    UIView *table = DKFeedTableForView(root);
+    if ([table isKindOfClass:%c(AWEAwemeDetailTableView)]) {
+        NSNumber *original = DKVideoFeedTableOriginalHeight(table);
+        if (original && CGRectGetHeight(root.bounds) < original.doubleValue - 2.0) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
 static CGRect DKInsSolveAuthorCardTargetFrame(AWEPlayInteractionViewController *vc,
                                               DKInstagramAuthorView *card,
                                               CGFloat explicitDockTop,
                                               BOOL persistAnchor) {
     if (!vc || !vc.isViewLoaded || !card) return CGRectNull;
     UIView *root = vc.view;
+    if (DKInsAuthorRootInCommentTransition(vc, root)
+        && card.superview == root && !CGRectIsEmpty(card.frame)) {
+        return card.frame;
+    }
     CGFloat w = CGRectGetWidth(root.bounds);
     CGFloat h = CGRectGetHeight(root.bounds);
     if (w <= 40.0 || h <= 80.0) return CGRectNull;
@@ -1133,7 +1154,19 @@ static void DKInsLayoutAuthorViewWithDockTop(AWEPlayInteractionViewController *v
                                              CGFloat explicitDockTop,
                                              BOOL fromProgressSync) {
     if (!vc || !vc.isViewLoaded || !card) return;
+    UIView *root = vc.view;
     UIView *leftStack = DKInsAuthorLeftStack(vc);
+    if (DKInsAuthorRootInCommentTransition(vc, root)
+        && card.superview == root && !CGRectIsEmpty(card.frame)) {
+        // 评论区打开/关闭过渡或容器瞬态压缩期间锁定作者卡片当前静息几何，彻底杜绝打开跳动与关闭下坠。
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [UIView performWithoutAnimation:^{
+            DKInsSyncCardHostVisibility(vc, card, leftStack);
+        }];
+        [CATransaction commit];
+        return;
+    }
     CGRect targetFrame = DKInsSolveAuthorCardTargetFrame(vc, card, explicitDockTop, YES);
     if (CGRectIsNull(targetFrame)) return;
 
@@ -1254,6 +1287,7 @@ CGFloat DKInstagramAuthorSyncLiveDockTopForPage(UIViewController *page, CGFloat 
 
 static void DKInsPopulateAuthorView(AWEPlayInteractionViewController *vc, DKInstagramAuthorView *card,
                                    DKInsAuthorSnapshot *snap) {
+    card.showAvatar = DKInstagramShowsAuthorAvatar();
     card.showFollowButton = DKInstagramShowsFollowButton();
     card.hdrExposure = DKInstagramSceneHDRExposureForInteractionVC(vc);
     [card configureWithAwemeID:snap.awemeID
@@ -1362,6 +1396,7 @@ static void DKInsSyncAuthorOverlay(AWEPlayInteractionViewController *vc, BOOL re
         created = YES;
     }
 
+    card.showAvatar = DKInstagramShowsAuthorAvatar();
     card.showFollowButton = DKInstagramShowsFollowButton();
 
     if (card.superview != root) {
@@ -1386,14 +1421,14 @@ static void DKInsSyncAuthorOverlay(AWEPlayInteractionViewController *vc, BOOL re
             DKInsPopulateAuthorView(vc, card, DKInsReadAuthorSnapshotFast(vc, NO));
         }];
         objc_setAssociatedObject(card, &kDKInsAuthorLastSyncedItemKey, curItemID, OBJC_ASSOCIATION_COPY_NONATOMIC);
-    } else if (!card.hasAvatarImage || !fastScrolling) {
+    } else if ((card.showAvatar && !card.hasAvatarImage) || !fastScrolling) {
         // 即使滚动中若头像尚空也立即同步已就绪的缓存/原生头像，彻底杜绝滑入屏幕后才突变切换头像
         DKInsAuthorSnapshot *snap = DKInsReadAuthorSnapshotFast(vc, NO);
         if (reloadData && sameItem && snap.authorName.length && !fastScrolling) {
             [UIView performWithoutAnimation:^{
                 DKInsPopulateAuthorView(vc, card, snap);
             }];
-        } else if (snap.liveAvatarImage && !card.hasAvatarImage) {
+        } else if (card.showAvatar && snap.liveAvatarImage && !card.hasAvatarImage) {
             [card updateAvatarImage:snap.liveAvatarImage];
         }
         if (!fastScrolling && snap.followStatus != card.followStatus) {
@@ -1534,7 +1569,7 @@ static void DKInsPreMaskStacksBeforeHostUpdate(AWEPlayInteractionViewController 
         NSValue *prevSizeVal = objc_getAssociatedObject(self, &kDKInsLastLaidOutRootSizeKey);
         NSString *curID = DKInsAuthorItemID(self);
         NSString *syncedID = card ? objc_getAssociatedObject(card, &kDKInsAuthorLastSyncedItemKey) : nil;
-        if (card && card.superview == root && card.hasAvatarImage
+        if (card && card.superview == root && (card.hasAvatarImage || !card.showAvatar)
             && prevSizeVal && CGSizeEqualToSize(prevSizeVal.CGSizeValue, root.bounds.size)
             && curID.length > 0 && [curID isEqualToString:syncedID]) {
             if (root.subviews.lastObject != card) [root bringSubviewToFront:card];

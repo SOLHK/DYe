@@ -56,6 +56,7 @@ static char kDKProgressDockLiftKey;
 static char kDKProgressDockRecordKey;
 static char kDKStoryDockOwnerKey;
 static char kDKProgressTrackReadyKey;
+static char kDKProgressDetailCachedAnchorKey;
 static BOOL gDKProgressDockRefreshing;
 
 struct DKProgressDockLayoutScope {
@@ -747,7 +748,8 @@ static AWECommentInputBackgroundView *DKProgressFindRestingDetailInputBar(UITabl
         UIView *host = hosts[i];
         if (!host) continue;
         for (UIView *sub in host.subviews) {
-            if (![sub isKindOfClass:barCls] || sub.hidden || sub.alpha <= 0.01) continue;
+            if (![sub isKindOfClass:barCls] || sub.hidden || sub.alpha <= 0.01
+                || !CGAffineTransformIsIdentity(sub.transform)) continue;
             CGRect barWin = [sub convertRect:sub.bounds toView:window];
             CGFloat bh = CGRectGetHeight(barWin);
             if (bh < 24.0 || bh >= 120.0) continue;
@@ -775,6 +777,12 @@ CGFloat DKProgressOffsetDetailBottomAnchorTop(UIViewController *page) {
         if ([v isKindOfClass:UITableViewCell.class]) { cell = (UITableViewCell *)v; break; }
     }
 
+    BOOL hideBar = DKPrefBool(DKKeyDetailHideBottomBar);
+    NSInteger inputStyle = DKPrefInteger(DKKeySearchVideoInputStyle);
+    if (hideBar) {
+        objc_setAssociatedObject(table, &kDKProgressDetailCachedAnchorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
     if (window && cell) {
         CGRect vpWin = [table convertRect:table.bounds toView:window];
         if (CGRectGetWidth(vpWin) > 0.0) {
@@ -796,9 +804,31 @@ CGFloat DKProgressOffsetDetailBottomAnchorTop(UIViewController *page) {
                                                         CGRectGetMinY(root.bounds));
                     }
                     if (isfinite(pageTop) && pageTop > rootH * 0.5) {
-                        return MIN(pageTop, rootH + DKDetailProgressGap - 1.5);
+                        CGFloat resolved = MIN(pageTop, rootH + DKDetailProgressGap - 1.5);
+                        BOOL pageCommentOpen = ([page respondsToSelector:@selector(isCommentVCShowing)]
+                                                && [(AWEPlayInteractionViewController *)page isCommentVCShowing]);
+                        if (!hideBar && !pageCommentOpen && !DKCommentFullPanelOnScreen()) {
+                            objc_setAssociatedObject(table, &kDKProgressDetailCachedAnchorKey,
+                                                     @{ @"h": @(rootH), @"a": @(resolved), @"s": @(inputStyle) },
+                                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        }
+                        return resolved;
                     }
                 }
+            }
+        }
+    }
+
+    // 详情页打开/关闭评论区瞬间，底部评论栏与 DKChatGlassView 会短暂隐藏/变换或重建；
+    // 命中同表静息锚点缓存时直接沿用静息底边，杜绝作者区先上跳 4pt、关闭评论后又下坠回位。
+    if (!hideBar) {
+        NSDictionary *cached = objc_getAssociatedObject(table, &kDKProgressDetailCachedAnchorKey);
+        if ([cached isKindOfClass:NSDictionary.class]
+            && [cached[@"s"] integerValue] == inputStyle
+            && fabs([cached[@"h"] doubleValue] - rootH) <= 2.0) {
+            CGFloat cachedAnchor = [cached[@"a"] doubleValue];
+            if (isfinite(cachedAnchor) && cachedAnchor > rootH * 0.5) {
+                return cachedAnchor;
             }
         }
     }
@@ -816,7 +846,7 @@ static void DKProgressOffsetSyncDetailPage(DKProgressDockRecord *record, UIView 
     DKProgressRepairHUDChildren(page);
     if (record.inHostTemporaryOffset && record.managed) return;
     BOOL comments = [page respondsToSelector:@selector(isCommentVCShowing)] && [page isCommentVCShowing];
-    BOOL temporarilyCovered = comments || !CGAffineTransformIsIdentity(root.transform);
+    BOOL temporarilyCovered = comments || DKCommentFullPanelOnScreen() || !CGAffineTransformIsIdentity(root.transform);
     if (temporarilyCovered && root.window) {
         record.deferredDockSync = YES;
         return;
@@ -1199,7 +1229,7 @@ static void DKProgressOffsetSyncDock(UIView *root, BOOL entering, BOOL pagingSet
         record.deferredTextMeasurement = NO;
         CGFloat rootH = CGRectGetHeight(root.bounds);
         CGFloat primaryMaxY = DKProgressDockMaxStackBottomInRoot(root, left, right, nil);
-        if (DKProgressDockStackOverhangsRoot(primaryMaxY, rootH)) {
+        if (!motionBusy && DKProgressDockStackOverhangsRoot(primaryMaxY, rootH)) {
             [root layoutIfNeeded];
             [record.text measureInRoot:root left:left right:right related:related dirtyLanes:DKFeedDockLaneAll];
             primaryMaxY = DKProgressDockMaxStackBottomInRoot(root, left, right, nil);
@@ -1219,13 +1249,17 @@ static void DKProgressOffsetSyncDock(UIView *root, BOOL entering, BOOL pagingSet
             || !DKProgressDockUpperBottomPlausibleWithRelated(rawUpper, rootH, hasRelatedVisible ? 1 : 0)) {
             record.nativeUpperBottom = DKProgressDockNormalizeUnlaidOutUpperBottom(rawUpper, overhangRefY, rootH);
             record.nativeRightBottom = DKProgressDockNormalizeUnlaidOutUpperBottom(rawRight, primaryMaxY, rootH);
+            record.measuredRootSize = root.bounds.size;
             record.measuredNativeAvatarTop = NAN;
             record.hasMeasuredNativeAvatarTop = NO;
             record.hasMeasuredGeometry = NO;
             record.prewarmed = NO;
             record.dirtyLanes = DKFeedDockLaneAll;
             record.needsTextMeasurement = YES;
-            record.deferredDockSync = YES;
+            // 滑动中绝不回置 deferredDockSync=YES，防止每 120Hz scrollViewDidScroll 帧反复触发全量 TextKit 重测造成明显顿挫；
+            // 改为置位 deferredTextMeasurement=YES，等滚动停稳后单次精确收敛。
+            record.deferredTextMeasurement = YES;
+            record.deferredDockSync = !motionBusy;
         } else {
             record.nativeUpperBottom = rawUpper;
             record.nativeRightBottom = rawRight;
@@ -1768,7 +1802,9 @@ void DKProgressOffsetFlushDeferredLayout(void) {
     BOOL hasDeferred = NO;
     for (UIView *root in gDKProgressDockRoots.allObjects) {
         DKProgressDockRecord *record = objc_getAssociatedObject(root, &kDKProgressDockRecordKey);
-        if (record && (record.deferredTextMeasurement || record.text.isConservative)
+        if (!record) continue;
+        if (record.table && DKProgressTableInMotion(record.table)) continue;
+        if ((record.deferredTextMeasurement || record.deferredDockSync || record.text.isConservative)
             && DKProgressOffsetRootActiveOnScreen(root, record)) {
             hasDeferred = YES;
             break;
@@ -2581,20 +2617,48 @@ static void DKProgressOffsetHandlePageContentBind(AWEPlayInteractionViewControll
     if (sameAlreadyMeasured && DKProgressTableInMotion(record.table)) {
         return;
     }
-    if (forceRemeasure || !record.hasMeasuredGeometry || !(itemID.length && [itemID isEqualToString:record.itemID])) {
+    BOOL itemChanged = (itemID.length && record.itemID.length && ![itemID isEqualToString:record.itemID])
+        || (record.hasMeasuredGeometry && itemID.length != record.itemID.length);
+    if (forceRemeasure || !record.hasMeasuredGeometry || itemChanged) {
         record.dirtyLanes = DKFeedDockLaneAll;
         record.needsTextMeasurement = YES;
+        record.prewarmed = NO;
+        if (itemChanged) {
+            record.hasMeasuredGeometry = NO;
+        }
     }
-    if (root.window && (!record.table || DKProgressOffsetRootActiveOnScreen(root, record))) {
+    BOOL activeOnScreen = root.window && (!record.table || DKProgressOffsetRootActiveOnScreen(root, record));
+    if (forceRemeasure) {
+        // setModel: 在列表预取与滑动复用路径中同步触发，此时 AutoLayout 尚未落定；
+        // 离屏或正在滑动时不立即同步 layoutIfNeeded + 全量 TextKit 测量，避免切视频途中卡顿顿挫，
+        // 离屏交由空闲 RunLoop 预热，在屏待 willDisplay / 停稳后单次精确测量。
+        if (!activeOnScreen) {
+            record.deferredDockSync = YES;
+            DKProgressOffsetScheduleIdlePrewarm();
+            return;
+        }
+        if (DKProgressTableInMotion(record.table)) {
+            record.deferredDockSync = YES;
+            record.deferredTextMeasurement = YES;
+            return;
+        }
+        DKProgressOffsetSyncSinglePageNow(page, YES);
+        return;
+    }
+    if (activeOnScreen) {
         DKProgressOffsetSyncSinglePageNow(page, YES);
     } else {
         record.deferredDockSync = YES;
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        [UIView performWithoutAnimation:^{
-            DKProgressOffsetPreplaceOffscreenPage(page, record);
-        }];
-        [CATransaction commit];
+        if (!DKProgressTableInMotion(record.table) && !DKGlassTabBarFeedMotionBusy()) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            [UIView performWithoutAnimation:^{
+                DKProgressOffsetPreplaceOffscreenPage(page, record);
+            }];
+            [CATransaction commit];
+        } else {
+            DKProgressOffsetScheduleIdlePrewarm();
+        }
     }
 }
 
@@ -2660,16 +2724,16 @@ static void DKProgressOffsetHandlePageContentBind(AWEPlayInteractionViewControll
             return;
         }
         record.dirtyLanes = DKFeedDockLaneAll;
+        if (DKProgressDockInMotion(record) && record.managed && isfinite(record.nativeUpperBottom)
+            && CGSizeEqualToSize(root.bounds.size, record.measuredRootSize)) {
+            record.deferredTextMeasurement = YES;
+            return;
+        }
         BOOL uninitialized = !record.managed || !isfinite(record.nativeUpperBottom)
             || !CGSizeEqualToSize(root.bounds.size, record.measuredRootSize);
         if (uninitialized && root.window && DKProgressOffsetRootActiveOnScreen(root, record)) {
             record.needsTextMeasurement = YES;
             DKProgressOffsetSyncSinglePageNow(self, YES);
-            return;
-        }
-        if (DKProgressDockInMotion(record) && record.managed && isfinite(record.nativeUpperBottom)
-            && CGSizeEqualToSize(root.bounds.size, record.measuredRootSize)) {
-            record.deferredTextMeasurement = YES;
             return;
         }
         record.needsTextMeasurement = YES;

@@ -1,5 +1,12 @@
 # 更新日志
 
+## 2.7.7
+
+- 优化上下滑动切换视频的 120Hz 过渡流畅度，消除切页顿挫与掉帧：根除 `DKProgressOffset` 在列表复用绑定（`setModel:`）与悬垂回退路径中反复置位 `deferredDockSync` 引发的逐帧全量 TextKit 重测与 `[root/lane layoutIfNeeded]` 主线程卡顿；将原生与自定义切页速度的画面景深缩放统一为 1:1 实时锁相追踪（平滑速度衰减、消除落页瞬间额外 `CASpringAnimation` 二次微顿）；预热自定义切页速度 `CADisplayLink` 并放宽首帧松手时间钳位与初速斜率上限，消除松手首帧微停顿与高速轻甩刹车感；同步阻止底栏 VSync 落位帧在列表滑行中或顶边未变时广播全表同步重排。
+- 修复作品详情页（`AWEAwemeDetailTableViewController`）打开/关闭评论区时左下角作者信息区跳动与关闭瞬间下坠的问题：开启评论区几何冻结时在竖屏 iPhone 同样启用 HUD 双向钉位（`DKFeedHUDPinsBothDirections`）锁住交互层满高；为详情页底部输入栏锚点（`DKProgressOffsetDetailBottomAnchorTop`）增加同表静息锚点缓存与输入栏变换过滤，防止评论开合瞬间 `AWECommentInputBackgroundView` / `DKChatGlassView` 短暂隐藏或重建引发 4pt 上跳与回落；并在评论区展示、全屏评论或容器瞬态压缩期间锁定 `DKInstagramAuthorView` 静息位姿。
+- 在「Instagram 风格」设置页新增左下角作者头像与底部五栏导航逐项独立开关（默认全部开启，无需重启即时生效）：关闭「显示作者头像」后隐藏圆形头像并优化作者名排版（紧贴左侧与下方文案左齐，同步收紧首行高度与行间距）；底部五栏导航新增首页 / Reels / 消息 / 搜索 / 我的五个独立开关，关闭任意按钮后自动收窄胶囊保持比例协调，全关时自动隐去底栏并释放底部排版空间。
+- 修复消息页未读红点在切栏、底栏收缩/展开与进出消息页时「跳一下」的问题：悬浮液态玻璃底栏（`DKGlassTabBar`）在 TikTok/SiriAI 收缩态保留 `item.badgeValue` 仅以纯透明度淡隐淡显（不再销毁重建 `_UIBarBadgeView`），并将角标写入与立即重排包入无隐式动画事务；Instagram 风格底栏（`DKInstagramDockView`）在深浅色切换且底板仍挂载时不再误重置就绪态，非动画更新 Direct 角标并跟踪真实按钮中心与图标反向缩放滞后；同步禁用顶栏通知红点 `CALayer` 隐式动画、消息列表视口下移隐式动画，并放宽消息页根列表入场去重窗口。
+
 ## 2.7.6
 
 - 修复开启「自定义切换视频动画速度」后在视频信息流上滑必然卡顿/掉帧、下滑偶发卡顿/掉帧的问题：将自定义速度滑行态（`DKVideoSwitchSpeedIsAnimatingTable`）全面纳入进度条/文案布局运动护栏（`DKProgressOffset`）、作者卡快速滚动判断及离屏空闲预热守卫，消除滑行中途触发的同步字形重测、`layoutIfNeeded` 与 `reapplyCurrentStateAppearance` 重排打断；将 `willDisplayCell:` 中批量预解码后续 13 条视频头像的 `BDWebImage` 请求延后至切页停稳后执行并去除同帧重复预热；同时升级自定义速度驱动器为弱代理常驻复用 `CADisplayLink`（接入 `DKRefreshRateCoordinator` 高刷注册）、修正松手首帧跨多帧时间跳变、补齐滑行偏移写入的无隐式动画事务与重入竞争偏移拦截，并缓存分页控制器类与媒体层负向查找结果。

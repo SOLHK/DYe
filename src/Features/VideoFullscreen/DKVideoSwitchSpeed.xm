@@ -152,6 +152,7 @@ static BOOL DKVideoSwitchIsEligiblePagingTable(UITableView *table, id delegate) 
 @property (nonatomic, strong) NSIndexPath *dragOrigin;
 - (void)applyTransitionMediaScalesForTable:(UITableView *)table;
 - (void)restoreScaledMediaLayersSmoothly:(BOOL)smooth;
+- (void)prepareDisplayLinkForTable:(UITableView *)table;
 - (void)pauseDisplayLink;
 - (void)invalidateDisplayLink;
 - (void)onTick:(CADisplayLink *)link;
@@ -268,7 +269,7 @@ static BOOL DKVideoSwitchIsEligiblePagingTable(UITableView *table, id delegate) 
     _configuredScreen = nil;
 }
 
-- (void)ensureAndResumeDisplayLinkForTable:(UITableView *)table {
+- (void)prepareDisplayLinkForTable:(UITableView *)table {
     UIScreen *screen = table.window.windowScene.screen ?: table.window.screen;
     if (!_displayLink) {
         _displayLinkProxy = [[DKVideoSwitchDisplayLinkProxy alloc] init];
@@ -282,6 +283,10 @@ static BOOL DKVideoSwitchIsEligiblePagingTable(UITableView *table, id delegate) 
         DKRefreshRateConfigureDisplayLink(_displayLink, DKRefreshRateClientDock, screen);
         _configuredScreen = screen;
     }
+}
+
+- (void)ensureAndResumeDisplayLinkForTable:(UITableView *)table {
+    [self prepareDisplayLinkForTable:table];
     _displayLink.paused = NO;
 }
 
@@ -353,13 +358,19 @@ static BOOL DKVideoSwitchIsEligiblePagingTable(UITableView *table, id delegate) 
         if (!table || !table.window) [self invalidateDisplayLink];
         return;
     }
+    DKRefreshRateRecordUIAnimationTimestamp(link.timestamp,
+        DKRefreshRateHardwareMaxFPS(table.window.windowScene.screen ?: table.window.screen));
     if (_firstReleaseFrame) {
         _firstReleaseFrame = NO;
         CFTimeInterval frameStep = link.targetTimestamp - link.timestamp;
         if (!isfinite(frameStep) || frameStep < 0.002 || frameStep > 0.025) frameStep = 1.0 / 120.0;
         double rawElapsed = link.targetTimestamp - _startTime;
-        if (!isfinite(rawElapsed) || rawElapsed > frameStep * 1.25) {
+        // Preserve actual release-to-presentation elapsed time within [1.0, 2.5] frames so lift-off never stalls,
+        // while clamping abnormally large stalls so the video never teleports.
+        if (!isfinite(rawElapsed) || rawElapsed < frameStep) {
             _startTime = link.targetTimestamp - frameStep;
+        } else if (rawElapsed > frameStep * 2.5) {
+            _startTime = link.targetTimestamp - frameStep * 2.5;
         }
     }
     if (!_programmaticCall) {
@@ -474,7 +485,9 @@ static NSIndexPath *DKVideoSwitchRowAtOffset(UITableView *table, CGFloat y) {
 static void DKVideoSwitchBeginDrag(UITableView *table) {
     DKVideoSwitchSpeedCancelForTable(table);
     if (!DKCustomVideoSwitchSpeedEnabled()) return;
-    DKVideoSwitchDriverForTable(table, YES).dragOrigin = DKVideoSwitchRowAtOffset(table, table.contentOffset.y);
+    DKVideoSwitchTableDriver *drv = DKVideoSwitchDriverForTable(table, YES);
+    drv.dragOrigin = DKVideoSwitchRowAtOffset(table, table.contentOffset.y);
+    [drv prepareDisplayLinkForTable:table];
 }
 
 BOOL DKVideoSwitchSpeedInterceptRelease(UITableView *table, id delegate,

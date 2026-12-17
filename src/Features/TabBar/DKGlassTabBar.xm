@@ -23,6 +23,7 @@
 #import "DKPlaybackClean.h"
 #import "DKPlaybackOverlay.h"
 #import "DKVideoFullscreen.h"
+#import "DKVideoSwitchSpeed.h"
 #import "DKAudioVisualizer.h"
 #import "DKPlusIcon.h"
 #import "DKTabBarAppearance.h"
@@ -1437,6 +1438,8 @@ static void DKGlassApplyCachedBadgeAlpha(CGFloat badgeAlpha, BOOL force) {
     gLastAppliedBadgeAlpha = badgeAlpha;
     BOOL wantHidden = (badgeAlpha <= 0.01);
     for (UIView *sub in gCachedNativeBadges.allObjects) {
+        [sub.layer removeAnimationForKey:@"position"];
+        [sub.layer removeAnimationForKey:@"bounds"];
         if (fabs(sub.alpha - badgeAlpha) > 0.004) sub.alpha = badgeAlpha;
         if (sub.isHidden != wantHidden) sub.hidden = wantHidden;
     }
@@ -1452,40 +1455,54 @@ static void DKGlassRefreshMotionPrefsCache(void) {
 static void DKGlassSyncBadges(void) {
     DKGlassRefreshMotionPrefsCache();
     NSUInteger count = MIN(gItemButtons.count, gBar.items.count);
-    BOOL unread = NO;
+    __block BOOL unread = NO;
     BOOL prefHideDot = gCachedHideDotPref;
     BOOL feedCollapsedNow = gFeedCompact || (DKTabBarCollapseUsesFeedMotion(gHostSide) && gFeedProgress >= 0.55);
     BOOL hideCompactBadge = (feedCollapsedNow || gCollapsed || gCollapseDot != nil) && prefHideDot;
-    BOOL anyItemBadgeMutated = NO;
+    __block BOOL anyItemBadgeMutated = NO;
     NSMutableString *sig = [NSMutableString stringWithFormat:@"%lu:", (unsigned long)count];
-    for (NSUInteger i = 0; i < count; i++) {
-        UITabBarItem *item = gBar.items[i];
-        NSString *value = DKGlassBadgeValue(gItemButtons[i]);
-        unread = unread || value != nil;
-        if ((feedCollapsedNow || gCollapsed) && prefHideDot) value = nil;
-        NSString *current = item.badgeValue;
-        if (current != value && ![current isEqualToString:value]) {
-            item.badgeValue = value;
-            anyItemBadgeMutated = YES;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [UIView performWithoutAnimation:^{
+        for (NSUInteger i = 0; i < count; i++) {
+            UITabBarItem *item = gBar.items[i];
+            NSString *value = DKGlassBadgeValue(gItemButtons[i]);
+            unread = unread || value != nil;
+            // 仅在 iOS 圆形收缩（gCollapsed）时清空系统 badgeValue；TikTok/SiriAI 收缩态保留 item.badgeValue，
+            // 由 DKGlassApplyCachedBadgeAlpha 纯透明度淡隐淡显，彻底消除切入消息页或展开底栏时重建 _UIBarBadgeView 引起的红点跳动！
+            if (gCollapsed && prefHideDot) value = nil;
+            NSString *current = item.badgeValue;
+            if (current != value && ![current isEqualToString:value]) {
+                item.badgeValue = value;
+                anyItemBadgeMutated = YES;
+            }
+            [sig appendFormat:@"%@|", value ?: @"~"];
         }
-        [sig appendFormat:@"%@|", value ?: @"~"];
-    }
-    if (gBar) {
-        if (!gCachedNativeBadges || gCachedBadgeBar != gBar || anyItemBadgeMutated || ![sig isEqualToString:gCachedBadgeScanSig]
-            || (unread && gCachedNativeBadges.count == 0)) {
-            if (!gCachedNativeBadges) gCachedNativeBadges = [NSHashTable weakObjectsHashTable];
-            else [gCachedNativeBadges removeAllObjects];
-            DKGlassCollectNativeBadgeSubviews(gBar, 0);
-            gCachedBadgeScanSig = [sig copy];
-            gCachedBadgeBar = gBar;
+        if (gBar) {
+            if (anyItemBadgeMutated) {
+                [gBar setNeedsLayout];
+                [gBar layoutIfNeeded];
+            }
+            if (!gCachedNativeBadges || gCachedBadgeBar != gBar || anyItemBadgeMutated || ![sig isEqualToString:gCachedBadgeScanSig]
+                || (unread && gCachedNativeBadges.count == 0)) {
+                if (!gCachedNativeBadges) gCachedNativeBadges = [NSHashTable weakObjectsHashTable];
+                else [gCachedNativeBadges removeAllObjects];
+                DKGlassCollectNativeBadgeSubviews(gBar, 0);
+                gCachedBadgeScanSig = [sig copy];
+                gCachedBadgeBar = gBar;
+            }
+            CGFloat badgeAlpha = 1.0;
+            if (gCollapsed && prefHideDot) {
+                badgeAlpha = 0.0;
+            } else if (DKTabBarCollapseUsesFeedMotion(gHostSide) && prefHideDot) {
+                badgeAlpha = (CGFloat)(1.0 - DKSiriaiSmoothstep(0.12, 0.48, gFeedProgress));
+            }
+            DKGlassApplyCachedBadgeAlpha(badgeAlpha, YES);
         }
-        CGFloat badgeAlpha = ((feedCollapsedNow || gCollapsed) && prefHideDot)
-            ? (CGFloat)(1.0 - DKSiriaiSmoothstep(0.12, 0.48, gCollapsed ? 1.0 : gFeedProgress))
-            : 1.0;
-        DKGlassApplyCachedBadgeAlpha(badgeAlpha, YES);
-    }
-    gCollapseDot.backgroundColor = [UIColor.systemRedColor resolvedColorWithTraitCollection:gBar.traitCollection];
-    gCollapseDot.hidden = !unread || hideCompactBadge;
+        gCollapseDot.backgroundColor = [UIColor.systemRedColor resolvedColorWithTraitCollection:gBar.traitCollection];
+        gCollapseDot.hidden = !unread || hideCompactBadge;
+    }];
+    [CATransaction commit];
 }
 
 #pragma mark - 内容镜像
@@ -1628,7 +1645,8 @@ static BOOL DKGlassDeferHostLayout(void) {
     UITableView *table = gPagingFeedTable;
     return DKGlassFeedMotionDefersLayout()
         || DKTabBarCollapseHasActiveFeedPan()
-        || (table && table.window == gDouyinBar.window && (table.dragging || table.decelerating));
+        || (table && table.window == gDouyinBar.window
+            && (table.dragging || table.decelerating || DKVideoSwitchSpeedIsAnimatingTable(table)));
 }
 
 void DKGlassTabBarSetFeedPaging(UITableView *table, BOOL paging) {
@@ -2602,8 +2620,9 @@ static void DKGlassPublishDockTop(BOOL exact) {
     if (!publish) return;
     CGFloat prevTop = gPublishedDockTop;
     gPublishedDockTop = top;
-    BOOL tableScrolling = gPagingFeedTable && (gPagingFeedTable.isDragging || gPagingFeedTable.isDecelerating);
-    if (exact && (fabs(top - prevTop) >= 0.02 || !tableScrolling)) {
+    BOOL tableScrolling = gPagingFeedTable
+        && (gPagingFeedTable.isDragging || gPagingFeedTable.isDecelerating || DKVideoSwitchSpeedIsAnimatingTable(gPagingFeedTable));
+    if (exact && !tableScrolling && fabs(top - prevTop) >= 0.02) {
         DKProgressOffsetRefreshDock();
     } else {
         DKProgressOffsetFollowLiveDockTop(window, top, NO);
@@ -2677,6 +2696,11 @@ static void DKGlassApplySiriaiMotion(CGFloat progress, BOOL exact, BOOL material
                                       shape.captionOffsetY, shape.captionScale,
                                       shape.captionAlpha, shape.iconAlpha,
                                       gDockMotion.frame.iconLagY * shape.iconAlpha, exact);
+        if (gBar) {
+            CGFloat badgeAlpha = (CGFloat)shape.iconAlpha
+                * (gCachedHideDotPref ? (CGFloat)(1.0 - DKSiriaiSmoothstep(0.12, 0.48, progress)) : 1.0);
+            DKGlassApplyCachedBadgeAlpha(badgeAlpha, exact);
+        }
         DKGlassPublishDockTop(exact);
     }];
     [CATransaction commit];
@@ -2705,7 +2729,8 @@ static void DKGlassApplyFeedMotionExact(CGFloat progress, BOOL exact) {
     double anchorP = isfinite(gDockMotion.grabProgress)
         ? DKDockLimit(gDockMotion.grabProgress, 0.0, 1.0)
         : (gFeedCompact ? 1.0 : 0.0);
-    BOOL tableScrolling = gPagingFeedTable && (gPagingFeedTable.isDragging || gPagingFeedTable.isDecelerating);
+    BOOL tableScrolling = gPagingFeedTable
+        && (gPagingFeedTable.isDragging || gPagingFeedTable.isDecelerating || DKVideoSwitchSpeedIsAnimatingTable(gPagingFeedTable));
     double hudGeometry = exact ? geometry
         : DKTikTokResolveCalmHUDProgress(geometry, anchorP, gDockMotion.macroGoal,
                                          gDockMotion.held, tableScrolling ? 1 : 0);

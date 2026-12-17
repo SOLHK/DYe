@@ -5,7 +5,7 @@
 // - Range: 0 centiseconds (0.00s instant switch) .. 300 centiseconds (3.00s ultra-slow transition),
 //   adjustable in 1-centisecond (0.01s) increments; default when enabled = 45 (0.45s).
 // - Gesture releases use a monotonic-decelerating cubic curve on normalized time u in [0, 1]
-//   with initial normalized slope s0 in [1.50, 2.35]:
+//   with initial normalized slope s0 in [1.50, 2.55]:
 //     p(u)   = 1 - (1 - u)^2 * (1 + (2 - s0)*u)
 //     p'(u)  = (1 - u) * [ s0 + 3*(2 - s0)*u ]
 //     p''(u) = (6 - 4*s0) - 6*(2 - s0)*u <= 0 for all u in [0, 1] when s0 in [1.50, 3.00]
@@ -79,10 +79,10 @@ static inline double DKVideoSwitchInitialNormalizedSlope(double offsetVelPtsPerS
     double alignedVel = (deltaY > 0.0) ? offsetVelPtsPerSec : -offsetVelPtsPerSec;
     if (!isfinite(alignedVel) || alignedVel < 0.0) alignedVel = 0.0;
 
-    // Keep s0 in [1.50, 1.90] so p''(u) <= 0 everywhere (never accelerates mid-air after release),
-    // while slower durations gently settle near 1.50..1.65 so the slow glide is evenly distributed
-    // across the entire viewport instead of blasting ahead early and stalling at the end.
-    double maxSlope = 1.50 + 0.40 / (1.0 + (effectiveDuration / 0.35) * (effectiveDuration / 0.35));
+    // Keep s0 in [1.50, 2.55] so p''(u) <= 0 everywhere (never accelerates mid-air after release),
+    // matching brisk finger-release velocity smoothly without sudden braking at lift-off while slower
+    // durations gently settle near 1.50..1.65 so the slow glide stays evenly distributed across the viewport.
+    double maxSlope = 1.50 + 1.05 / (1.0 + (effectiveDuration / 0.55) * (effectiveDuration / 0.55));
     double minSlope = 1.50;
     double rawSlope = (alignedVel * effectiveDuration) / fabs(deltaY);
     if (rawSlope < minSlope) return minSlope;
@@ -96,7 +96,7 @@ static inline double DKVideoSwitchInterpolateProgress(double normalizedTimeU, do
     double u = normalizedTimeU;
     double s0 = isfinite(initialSlopeS0) ? initialSlopeS0 : 1.50;
     if (s0 < 0.0) s0 = 0.0;
-    if (s0 > 2.35) s0 = 2.35;
+    if (s0 > 2.55) s0 = 2.55;
     double p = 0.0;
     if (s0 >= 1.50) {
         // Pure monotonic-decelerating cubic ease-out: p(0)=0, p(1)=1, p'(0)=s0, p'(1)=0, p''(u) <= 0 on [0,1].

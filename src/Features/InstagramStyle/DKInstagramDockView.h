@@ -20,6 +20,8 @@
 @interface DKInstagramDockView : UIView
 
 @property (nonatomic, readonly) DKInsBottomTab selectedTab;
+/// 5-bit 可见栏目掩码（bit0=Home .. bit4=Profile，默认 0x1F 全部显示；支持任意子集单独开关或全关 0）。
+@property (nonatomic, assign) NSUInteger visibleTabMask;
 @property (nonatomic, assign) BOOL lightAppearance;   // NO = 深色液态玻璃黑（视频流），YES = 浅色液态玻璃+深色图标（浅色消息/主页）
 @property (nonatomic, assign) BOOL noBackdrop;        // NO = INS 灰黑底色液态玻璃（默认），YES = TikTok / SiriAI 同款无底色清透液态玻璃
 @property (nonatomic, assign) BOOL tapHapticDisabled; // YES = 关闭底栏点击震动反馈（默认 NO）

@@ -478,7 +478,11 @@ static void DKSyncFeedTableLayout(UITableView *table, DKFeedTableLayoutStats *st
 #pragma mark - HUD 钉位
 
 static BOOL DKFeedHUDPinsBothDirections(UIView *view) {
-    if (UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPad) return NO;
+    if (UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPad) {
+        if (!DKCommentFreezeOn()) return NO;
+        UIView *table = DKFeedTableForView(view);
+        return table && CGRectGetWidth(table.bounds) < CGRectGetHeight(table.bounds);
+    }
     if (DKCommentFreezeOn()) return YES;
     id owner = view.nextResponder;
     return [owner respondsToSelector:@selector(isCommentVCShowing)] && ![owner isCommentVCShowing];

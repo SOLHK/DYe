@@ -205,8 +205,9 @@ static void DKInsDockPublishTopIfChanged(BOOL exact) {
     if (!shouldPublish) return;
     CGFloat prevTop = gInsPublishedDockTop;
     gInsPublishedDockTop = top;
-    // 快速连续上滑切视频（底栏已处于紧凑态 top 未变）时，不在切页中途广播全表同步 RefreshDock 重排，改走 O(1) 实时跟随快路径！
-    if (exact && (fabs(top - prevTop) >= 0.02 || !DKTabBarCollapseHasActiveFeedPan())) {
+    // 快速连续上滑切视频（底栏已处于紧凑态 top 未变）或列表滑动途中，不在 VSync 回调里广播全表同步 RefreshDock 重排，改走 O(1) 实时跟随快路径！
+    BOOL motionBusy = gInsDockFollowing || DKTabBarCollapseHasActiveFeedPan();
+    if (exact && !motionBusy && fabs(top - prevTop) >= 0.02) {
         DKProgressOffsetRefreshDock();
     } else {
         DKProgressOffsetFollowLiveDockTop(window, top, NO);
@@ -886,6 +887,12 @@ static void DKInsDockSyncBar(AWENormalModeTabBar *bar) {
     DKInsDockSyncNativeCover(bar);
     DKInsDockSyncBadgeNow();
     DKInsEnsureDockTraitObserver(bar);
+    NSUInteger visibleMask = DKInstagramDockVisibleTabMask();
+    BOOL maskChanged = (gInsDockView.visibleTabMask != visibleMask);
+    gInsDockView.visibleTabMask = visibleMask;
+    if (visibleMask == 0) {
+        DKInsDockPauseDisplayLink();
+    }
     gInsDockView.tapHapticDisabled = DKPrefBool(DKKeyTabBarDisableHaptic);
     gInsDockView.hideBadgeWhenCompact = DKPrefBool(DKKeyGlassTabBarCollapseHideDot);
     gInsDockView.dockScaleFactor = DKDockScaleFactor();
@@ -932,7 +939,7 @@ static void DKInsDockSyncBar(AWENormalModeTabBar *bar) {
         DKInsDockApplyFramePose(gInsDockMotion.frame, YES);
         if (!gInsDockMotion.frame.settled) DKInsDockStartDisplayLink();
     }
-    if (didAttachDockView && bar.window) {
+    if ((didAttachDockView || maskChanged) && bar.window) {
         DKProgressOffsetRequestDockResync();
     }
 }
@@ -983,7 +990,7 @@ void DKInstagramDockSyncSelection(void) {
 }
 
 CGFloat DKInstagramDockMacroTopInWindow(UIWindow *window) {
-    if (!DKInstagramBottomDockActive() || gInsDockNativeCover
+    if (!DKInstagramBottomDockActive() || DKInstagramDockVisibleTabMask() == 0 || gInsDockNativeCover
         || !window || !gInsDockView || gInsDockView.window != window
         || gInsDockView.isHidden || gInsDockView.alpha <= 0.01) {
         return NAN;
@@ -995,7 +1002,7 @@ CGFloat DKInstagramDockMacroTopInWindow(UIWindow *window) {
 }
 
 CGFloat DKInstagramDockFallbackMacroTopInWindow(UIWindow *window) {
-    if (!DKInstagramBottomDockActive() || gInsDockNativeCover || !window) {
+    if (!DKInstagramBottomDockActive() || DKInstagramDockVisibleTabMask() == 0 || gInsDockNativeCover || !window) {
         return NAN;
     }
     if (gInsDouyinBar && DKSmartCleanChromeIsHidden(gInsDouyinBar)) return NAN;
@@ -1028,7 +1035,7 @@ CGFloat DKInstagramDockFallbackMacroTopInWindow(UIWindow *window) {
 CGRect DKInstagramDockFeedDockFrame(UIViewController *page) {
     UIWindow *window = gInsDouyinBar.window;
     UIView *root = page.viewIfLoaded;
-    if (!DKInstagramBottomDockActive() || gInsDockNativeCover
+    if (!DKInstagramBottomDockActive() || DKInstagramDockVisibleTabMask() == 0 || gInsDockNativeCover
         || !window || !root || root.window != window || !gInsDockView || gInsDockView.window != window
         || gInsDockView.isHidden || gInsDockView.alpha <= 0.01) {
         return CGRectNull;
@@ -1041,6 +1048,7 @@ CGRect DKInstagramDockFeedDockFrame(UIViewController *page) {
 
 BOOL DKInstagramDockFeedReady(void) {
     return DKInsDockMotionEnabled()
+        && DKInstagramDockVisibleTabMask() != 0
         && gInsDockView != nil
         && gInsDockView.window != nil
         && !gInsDockView.isHidden

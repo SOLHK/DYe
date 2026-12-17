@@ -461,7 +461,12 @@ static void DKInsMsgLayoutViewport(AWEIMChatTabTableView *table, BOOL active) {
         frame.origin.y -= strip;
         frame.size.height += strip;
     }
-    table.frame = frame;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [UIView performWithoutAnimation:^{
+        table.frame = frame;
+    }];
+    [CATransaction commit];
 }
 
 static UICollectionView *DKInsMsgSkylightCollectionView(AWEIMSkylightListView *list) {

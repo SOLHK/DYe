@@ -323,6 +323,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyInsBtnMore, @"ic_hamburgernut_outlined_20"),
                     DKRow(DKKeyInsRightCleanAvatarMusic, @"ic_eyeslash_outlined_20"),
                     DKRow(DKKeyInsAuthorOverlay, @"ic_user_outlined_20"),
+                    DKRow(DKKeyInsShowAuthorAvatar, @"ic_personcircleclean_outlined_20"),
                     DKRow(DKKeyInsShowFollowButton, @"ic_userplus_outlined_20"),
                     DKRow(DKKeyInsShowRelatedBar, @"ic_videosearch_outlined_20"),
                     DKRow(DKKeyInsCommentGrabber, @"ic_comment_outlined_20"),
@@ -344,8 +345,13 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyInsProfileInfoPopoverStyle, @"ic_rectangleportraitmagic_outlined_20"),
                     DKRow(DKKeyInsLikeAnimation, @"ic_msgheart_outlined_20"),
                 ]),
-                DKSectionWithFooter(@"底部五栏导航", @"液态玻璃五栏纯图标导航（Home / Reels / Direct / 上下文搜索 / Profile）。底栏首页按钮可自由选择默认 Instagram 首页或接入抖音原生同城/关注/好友/热点/经验/团购/直播；底栏无底色支持关闭、始终无底色与跟随系统三档切换。", @[
+                DKSectionWithFooter(@"底部五栏导航", @"液态玻璃五栏纯图标导航（Home / Reels / Direct / 上下文搜索 / Profile），五个按钮均支持下方独立关闭并自动收窄胶囊。底栏首页按钮可自由选择默认 Instagram 首页或接入抖音原生同城/关注/好友/热点/经验/团购/直播；底栏无底色支持关闭、始终无底色与跟随系统三档切换。", @[
                     DKRow(DKKeyInsBottomDock, @"ic_module_outlined_20"),
+                    DKRow(DKKeyInsDockHome, @"ic_module_outlined_20"),
+                    DKRow(DKKeyInsDockReels, @"ic_video_outlined_20"),
+                    DKRow(DKKeyInsDockDirect, @"ic_airplane_outlined_20"),
+                    DKRow(DKKeyInsDockSearch, @"ic_videosearch_outlined_20"),
+                    DKRow(DKKeyInsDockProfile, @"ic_personcircleclean_outlined_20"),
                     DKRow(DKKeyInsHomeTabTarget, @"ic_squaresplit_outlined_20"),
                     DKRow(DKKeyInsDockNoBackdrop, @"ic_magic_outlined_20"),
                 ]),
