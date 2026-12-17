@@ -501,6 +501,27 @@ int main(void) {
     expect(close_to(heldDrive, freeDrive),
            "TikTok body micro-drive is C0 continuous across finger release with zero step jump");
 
+    // Detail page (AWEAwemeDetailTableViewController) balanced top & bottom progress spacing:
+    // Glass pill top at 877pt (log2_2001) & native bar top at 873pt, playing (2pt) & paused (4pt).
+    DKProgressDockGeometry detailGlassPlay = DKDetailProgressSolve(871.6, 2.0, 877.0, 858.0, 0.0, 0.0);
+    expect(detailGlassPlay.valid && close_to(877.0 - detailGlassPlay.progressBottom, DKDetailProgressGap)
+           && close_to(detailGlassPlay.progressTop, 867.0)
+           && close_to(DKDetailAuthorBottom(877.0), 858.0)
+           && close_to(detailGlassPlay.progressTop - DKDetailAuthorBottom(877.0), DKDetailProgressGap + 1.0),
+           "detail glass pill gives balanced breathing room above and below playing progress track");
+    DKProgressDockGeometry detailGlassPause = DKDetailProgressSolve(871.6, 4.0, 877.0, 858.0, 0.0, 0.0);
+    expect(detailGlassPause.valid && close_to(877.0 - detailGlassPause.progressBottom, DKDetailProgressGap)
+           && close_to(detailGlassPause.progressTop - DKDetailAuthorBottom(877.0), DKDetailProgressGap - 1.0),
+           "detail glass pill preserves clean top and bottom clearance when paused track expands to 4pt");
+    DKProgressDockGeometry detailNative = DKDetailProgressSolve(871.6, 2.0, 873.0, NAN, 0.0, 0.0);
+    expect(detailNative.valid && close_to(873.0 - detailNative.progressBottom, DKDetailProgressGap)
+           && close_to(detailNative.automaticProgressLift, 871.6 - (873.0 - DKDetailProgressGap))
+           && close_to(DKDetailAuthorBottom(873.0), 873.0 - 2.0 * DKDetailProgressGap - 3.0),
+           "detail native bottom bar lifts track off 1.4pt squeeze with symmetric author clearance");
+    DKProgressDockGeometry detailManual = DKDetailProgressSolve(871.6, 2.0, 877.0, NAN, 6.0, 0.0);
+    expect(detailManual.valid && close_to(detailManual.progressBottom, detailGlassPlay.progressBottom - 6.0),
+           "detail progress spacing preserves independent manual progress offset");
+
     printf("PASS: %u progress/Dock spacing checks\n", checks);
     return EXIT_SUCCESS;
 }

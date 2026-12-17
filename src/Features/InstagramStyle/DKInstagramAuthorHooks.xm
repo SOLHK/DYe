@@ -22,6 +22,7 @@
 #import "DKProgressDockGeometry.h"
 #import "DKProgressOffset.h"
 #import "DKVideoFeedTable.h"
+#import "DKVideoSwitchSpeed.h"
 #import "DKSmartCleanChrome.h"
 #import "DKVideoFullscreen.h"
 #import "DKViewAdjust.h"
@@ -1057,9 +1058,13 @@ static CGRect DKInsSolveAuthorCardTargetFrame(AWEPlayInteractionViewController *
     BOOL detailPage = [detail isKindOfClass:%c(AWEAwemeDetailTableView)];
     NSNumber *original = detailPage ? DKVideoFeedTableOriginalHeight(detail) : nil;
     CGFloat storyLimit = original ? MIN(h, original.doubleValue) : h;
-    if (detailPage && DKVideoUsesNativeSearchGeometry(root, vc)
-        && CGRectGetHeight(detail.bounds) > 80.0) {
-        targetBottom = DKSearchAuthorBottom(h, original ? original.doubleValue : CGRectGetHeight(detail.bounds));
+    if (detailPage) {
+        CGFloat detailAnchor = DKProgressOffsetDetailBottomAnchorTop(vc);
+        if (!isfinite(detailAnchor)) {
+            detailAnchor = original ? MIN(h, original.doubleValue) : h;
+        }
+        storyLimit = MIN(storyLimit, detailAnchor);
+        targetBottom = DKDetailAuthorBottom(detailAnchor);
     } else {
         CGFloat dockTop = isfinite(explicitDockTop) ? explicitDockTop : DKProgressOffsetAuthorDockTopForPage(vc);
         if (isfinite(dockTop)) targetBottom = dockTop - 2.0 * DKProgressDockGap - 3.0;
@@ -1369,7 +1374,8 @@ static void DKInsSyncAuthorOverlay(AWEPlayInteractionViewController *vc, BOOL re
     NSString *curItemID = DKInsAuthorItemID(vc);
     NSString *prevSyncedID = objc_getAssociatedObject(card, &kDKInsAuthorLastSyncedItemKey);
     UITableView *feedTable = (UITableView *)DKFeedTableForView(root);
-    BOOL fastScrolling = feedTable && (feedTable.dragging || feedTable.decelerating);
+    BOOL fastScrolling = feedTable && (feedTable.dragging || feedTable.decelerating
+                                       || DKVideoSwitchSpeedIsAnimatingTable(feedTable));
     BOOL sameItem = curItemID.length && [curItemID isEqualToString:prevSyncedID]
         && [curItemID isEqualToString:card.awemeID];
     // A transient unbind must not replace measured content with an empty
@@ -1489,8 +1495,10 @@ static void DKInsPreMaskStacksBeforeHostUpdate(AWEPlayInteractionViewController 
     objc_setAssociatedObject(self, &kDKInsHostTempHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (model) {
         DKInsBindPendingInteractionModel(self, model);
-        NSArray<NSString *> *avatarURLs = DKInsExtractModelAvatarURLs(model);
-        if (avatarURLs.count) DKInsPrewarmAvatarURLs(avatarURLs, DKInsExtractModelAuthorUID(model));
+        if (!self.isViewLoaded) {
+            NSArray<NSString *> *avatarURLs = DKInsExtractModelAvatarURLs(model);
+            if (avatarURLs.count) DKInsPrewarmAvatarURLs(avatarURLs, DKInsExtractModelAuthorUID(model));
+        }
     }
     DKInsPreMaskStacksBeforeHostUpdate(self);
     %orig;
@@ -1696,11 +1704,11 @@ static void DKInsClearProfilePicBoundUIDInRoot(UIView *root) {
 
 static void DKInsOffscreenPrebindCellModel(id owner, id model) {
     if (!NSThread.isMainThread || !DKInstagramAuthorOverlayActive()) return;
-    if (model) {
+    AWEPlayInteractionViewController *ic = DKInsFindInteractionVCFromOwner(owner);
+    if (model && (!ic || !ic.isViewLoaded)) {
         NSArray<NSString *> *avatarURLs = DKInsExtractModelAvatarURLs(model);
         if (avatarURLs.count) DKInsPrewarmAvatarURLs(avatarURLs, DKInsExtractModelAuthorUID(model));
     }
-    AWEPlayInteractionViewController *ic = DKInsFindInteractionVCFromOwner(owner);
     if (!ic) return;
     DKInsBindPendingInteractionModel(ic, model);
     if (model && ic.isViewLoaded) {
@@ -1714,6 +1722,8 @@ static void DKInsOffscreenPrebindCellModel(id owner, id model) {
 }
 
 static char kDKInsLastPrewarmedRowKey;
+static char kDKInsPendingAvatarPrewarmRowKey;
+static char kDKInsAvatarPrewarmTimerScheduledKey;
 
 static void DKInsPrewarmUpcomingFeedAvatars(UIViewController *feedTableVC, NSInteger anchorIndex) {
     if (!feedTableVC || !DKInstagramAuthorOverlayActive()) return;
@@ -1745,6 +1755,40 @@ static void DKInsPrewarmUpcomingFeedAvatars(UIViewController *feedTableVC, NSInt
         NSArray<NSString *> *urls = DKInsExtractModelAvatarURLs(item);
         if (urls.count) DKInsPrewarmAvatarURLs(urls, DKInsExtractModelAuthorUID(item));
     }
+}
+
+static void DKInsFlushPendingAvatarPrewarm(UIViewController *feedTableVC) {
+    if (!NSThread.isMainThread || !feedTableVC || !DKInstagramAuthorOverlayActive()) return;
+    NSNumber *pendingRow = objc_getAssociatedObject(feedTableVC, &kDKInsPendingAvatarPrewarmRowKey);
+    if (!pendingRow) return;
+    UITableView *table = [feedTableVC respondsToSelector:@selector(tableView)]
+        ? [(AWEFeedTableViewController *)feedTableVC tableView] : nil;
+    if (table && (table.dragging || table.decelerating || DKVideoSwitchSpeedIsAnimatingTable(table))) {
+        return;
+    }
+    objc_setAssociatedObject(feedTableVC, &kDKInsPendingAvatarPrewarmRowKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    DKInsPrewarmUpcomingFeedAvatars(feedTableVC, pendingRow.integerValue);
+}
+
+static void DKInsScheduleUpcomingFeedAvatarsPrewarm(UIViewController *feedTableVC, UITableView *tableView, NSInteger anchorIndex) {
+    if (!feedTableVC || !DKInstagramAuthorOverlayActive()) return;
+    BOOL busy = tableView && (tableView.dragging || tableView.decelerating
+                              || DKVideoSwitchSpeedIsAnimatingTable(tableView));
+    if (!busy) {
+        objc_setAssociatedObject(feedTableVC, &kDKInsPendingAvatarPrewarmRowKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKInsPrewarmUpcomingFeedAvatars(feedTableVC, anchorIndex);
+        return;
+    }
+    objc_setAssociatedObject(feedTableVC, &kDKInsPendingAvatarPrewarmRowKey, @(anchorIndex), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if ([objc_getAssociatedObject(feedTableVC, &kDKInsAvatarPrewarmTimerScheduledKey) boolValue]) return;
+    objc_setAssociatedObject(feedTableVC, &kDKInsAvatarPrewarmTimerScheduledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak UIViewController *weakVC = feedTableVC;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UIViewController *strongVC = weakVC;
+        if (!strongVC) return;
+        objc_setAssociatedObject(strongVC, &kDKInsAvatarPrewarmTimerScheduledKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKInsFlushPendingAvatarPrewarm(strongVC);
+    });
 }
 
 static NSString *DKInsExtractUserUID(id user) {
@@ -1844,7 +1888,7 @@ static void DKInsSyncAvatarFromProfilePictureView(UIView *picView, id user) {
 }
 - (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath {
     if (DKInstagramAuthorOverlayActive()) {
-        DKInsPrewarmUpcomingFeedAvatars(self, indexPath ? indexPath.row : 0);
+        DKInsScheduleUpcomingFeedAvatarsPrewarm(self, tableView, indexPath ? indexPath.row : 0);
         AWEPlayInteractionViewController *ic = DKInsFindInteractionVCFromOwner(cell);
         if (ic && ic.isViewLoaded) {
             [CATransaction begin];
@@ -1856,6 +1900,23 @@ static void DKInsSyncAvatarFromProfilePictureView(UIView *picView, id user) {
         }
     }
     %orig;
+}
+%end
+%end
+
+%group DKInsFeedAvatarPrewarmSettleHooks
+%hook AWEFeedTableViewController
+- (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {
+    %orig;
+    if (!decelerate && scrollView == self.tableView) DKInsFlushPendingAvatarPrewarm(self);
+}
+- (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
+    %orig;
+    if (scrollView == self.tableView) DKInsFlushPendingAvatarPrewarm(self);
+}
+- (void)scrollViewDidEndScrollingAnimation:(UIScrollView *)scrollView {
+    %orig;
+    if (scrollView == self.tableView) DKInsFlushPendingAvatarPrewarm(self);
 }
 %end
 %end
@@ -2074,6 +2135,12 @@ static CGPoint DKInsPreserveCaptionHeaderContentOffset(UIScrollView *scroll, CGP
     }
     if (feedCls && class_getInstanceMethod(feedCls, @selector(tableView:willDisplayCell:forRowAtIndexPath:))) {
         %init(DKInsFeedAvatarPrewarmHooks);
+    }
+    if (feedCls
+        && class_getInstanceMethod(feedCls, @selector(scrollViewDidEndDragging:willDecelerate:))
+        && class_getInstanceMethod(feedCls, @selector(scrollViewDidEndDecelerating:))
+        && class_getInstanceMethod(feedCls, @selector(scrollViewDidEndScrollingAnimation:))) {
+        %init(DKInsFeedAvatarPrewarmSettleHooks);
     }
     Class feedCellCls = NSClassFromString(@"AWEFeedViewCell");
     if (feedCellCls) {

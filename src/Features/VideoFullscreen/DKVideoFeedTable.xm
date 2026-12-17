@@ -2,6 +2,7 @@
 // 同时拦截 setFrame: / setBounds: / setCenter:，杜绝 Auto Layout 绕过 setFrame: 将表高瞬时压回 873pt 造成翻页跳动。
 
 #import "DKVideoFeedTable.h"
+#import "DKVideoSwitchSpeed.h"
 #import "DKVideoFullscreen.h"
 #import "DKInstagramStyle.h"
 #import "DKGlassTabBar.h"
@@ -66,7 +67,8 @@ NSString *DKVideoFeedTableStats(void) {
 
 static BOOL DKFeedTableIsActivelyScrolling(UITableView *table) {
     if (!table) return NO;
-    if (table.isDragging || table.isTracking || table.isDecelerating) return YES;
+    if (table.isDragging || table.isTracking || table.isDecelerating
+        || DKVideoSwitchSpeedIsAnimatingTable(table)) return YES;
     UIGestureRecognizerState panState = table.panGestureRecognizer.state;
     return (panState == UIGestureRecognizerStateBegan || panState == UIGestureRecognizerStateChanged);
 }

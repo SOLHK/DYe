@@ -36,6 +36,7 @@
 #import "DKInstagramStyle.h"
 #import "DKTabBarCollapse.h"
 #import "DKVideoFeedTable.h"
+#import "DKVideoSwitchSpeed.h"
 #import "DKFeedImmersionGeometry.h"
 #import "DKVideoFullscreen.h"
 #import "DKProgressDockGeometry.h"
@@ -391,6 +392,15 @@ static void DKProgressRepairHUDChildren(AWEPlayInteractionViewController *page) 
     }
 }
 
+static BOOL DKProgressTableInMotion(UITableView *table) {
+    return table != nil && (table.dragging || table.decelerating || DKVideoSwitchSpeedIsAnimatingTable(table));
+}
+
+static BOOL DKProgressPageIsDetail(UIView *root, DKProgressDockRecord *record) {
+    UITableView *table = record.table ?: (UITableView *)DKFeedTableForView(root);
+    return [table isKindOfClass:%c(AWEAwemeDetailTableView)];
+}
+
 static BOOL DKProgressDockSpacingActive(void) {
     return DKTabBarCollapseUsesFeedMotion(DKTabBarCollapseCurrentSide())
         || DKInstagramBottomDockActive()
@@ -400,7 +410,7 @@ static BOOL DKProgressDockSpacingActive(void) {
 static BOOL DKProgressDockInMotion(DKProgressDockRecord *record) {
     return DKGlassTabBarFeedMotionBusy()
         || (DKInstagramBottomDockActive() && DKInstagramDockMotionBusy())
-        || record.table.dragging || record.table.decelerating;
+        || DKProgressTableInMotion(record.table);
 }
 
 static CGFloat DKProgressDockStackOriginY(UIView *stack) {
@@ -449,6 +459,9 @@ static UIView *DKProgressDockActiveTrack(UIView *root, NSHashTable<UIView *> *co
 static void DKProgressOffsetClearDock(DKProgressDockRecord *record, UIView *root) {
     if (!record || (!record.managed && !record.prewarmed && !record.text && !record.hasMeasuredGeometry)) return;
     [record.text restore];
+    if (record.leftStack.superview == root) DKAdjustSetDockTranslation(record.leftStack, 0.0);
+    if (record.rightStack.superview == root) DKAdjustSetDockTranslation(record.rightStack, 0.0);
+    if (record.relatedStack.superview == root) DKAdjustSetDockTranslation(record.relatedStack, 0.0);
     if (record.storyIndicator.superview == root) DKAdjustSetDockTranslation(record.storyIndicator, 0);
     if (record.progressContainer.superview == root) DKProgressDockRestoreTrack(record.progressContainer);
     record.trackingProgressGesture = NO;
@@ -704,6 +717,284 @@ static void DKProgressPlacePreloadedText(DKProgressDockRecord *record, CGFloat d
     if (DKInstagramAuthorOverlayActive()) DKInstagramAuthorSyncLayoutForPageWithDockTop(page, dockTop);
 }
 
+static UIView *DKProgressFindVisibleChatGlassInView(UIView *view, NSUInteger depth) {
+    if (!view || depth > 3 || view.hidden || view.alpha <= 0.01) return nil;
+    static Class glassCls;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ glassCls = NSClassFromString(@"DKChatGlassView"); });
+    if (glassCls && [view isKindOfClass:glassCls]) {
+        CGFloat h = CGRectGetHeight(view.bounds);
+        if (h >= 24.0 && h <= 88.0) return view;
+    }
+    for (UIView *sub in view.subviews) {
+        UIView *hit = DKProgressFindVisibleChatGlassInView(sub, depth + 1);
+        if (hit) return hit;
+    }
+    return nil;
+}
+
+static AWECommentInputBackgroundView *DKProgressFindRestingDetailInputBar(UITableView *table,
+                                                                          UITableViewCell *cell,
+                                                                          UIWindow *window,
+                                                                          CGRect vpWin,
+                                                                          BOOL *cellHostedOut) {
+    static Class barCls;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ barCls = NSClassFromString(@"AWECommentInputBackgroundView"); });
+    if (!barCls || !table || !window) return nil;
+    UIView *hosts[3] = { table.superview, cell.contentView, cell };
+    for (NSUInteger i = 0; i < 3; i++) {
+        UIView *host = hosts[i];
+        if (!host) continue;
+        for (UIView *sub in host.subviews) {
+            if (![sub isKindOfClass:barCls] || sub.hidden || sub.alpha <= 0.01) continue;
+            CGRect barWin = [sub convertRect:sub.bounds toView:window];
+            CGFloat bh = CGRectGetHeight(barWin);
+            if (bh < 24.0 || bh >= 120.0) continue;
+            if (i == 0 && fabs(CGRectGetMaxY(barWin) - CGRectGetMaxY(vpWin)) > 2.5) continue;
+            if (i > 0 && fabs(CGRectGetMaxY(sub.frame) - CGRectGetHeight(host.bounds)) > 2.5) continue;
+            if (cellHostedOut) *cellHostedOut = (i > 0);
+            return (AWECommentInputBackgroundView *)sub;
+        }
+    }
+    return nil;
+}
+
+CGFloat DKProgressOffsetDetailBottomAnchorTop(UIViewController *page) {
+    if (!NSThread.isMainThread || !page || !page.isViewLoaded) return NAN;
+    UIView *root = page.view;
+    CGFloat rootH = CGRectGetHeight(root.bounds);
+    if (rootH <= 80.0 || DKPlaybackOverlayIsPureControl(root)) return NAN;
+    UIWindow *window = root.window;
+    if (window && CGRectGetWidth(window.bounds) >= CGRectGetHeight(window.bounds)) return NAN;
+    UITableView *table = (UITableView *)DKFeedTableForView(root);
+    if (!table || ![table isKindOfClass:%c(AWEAwemeDetailTableView)]) return NAN;
+
+    UITableViewCell *cell = nil;
+    for (UIView *v = root.superview; v && v != table; v = v.superview) {
+        if ([v isKindOfClass:UITableViewCell.class]) { cell = (UITableViewCell *)v; break; }
+    }
+
+    if (window && cell) {
+        CGRect vpWin = [table convertRect:table.bounds toView:window];
+        if (CGRectGetWidth(vpWin) > 0.0) {
+            BOOL cellHosted = NO;
+            AWECommentInputBackgroundView *bar = DKProgressFindRestingDetailInputBar(table, cell, window, vpWin, &cellHosted);
+            if (bar) {
+                UIView *glass = DKProgressFindVisibleChatGlassInView(bar, 0);
+                UIView *anchorView = glass ?: bar;
+                CGRect inCell = [root convertRect:root.bounds toView:cell];
+                if (fabs(CGRectGetWidth(inCell) - CGRectGetWidth(root.bounds)) <= 0.5) {
+                    CGFloat pageTop = NAN;
+                    if (cellHosted) {
+                        CGRect anchorInCell = [anchorView convertRect:anchorView.bounds toView:cell];
+                        pageTop = CGRectGetMinY(anchorInCell) - CGRectGetMinY(inCell) + CGRectGetMinY(root.bounds);
+                    } else {
+                        CGRect anchorWin = [anchorView convertRect:anchorView.bounds toView:window];
+                        pageTop = DKProgressDockPageTop(CGRectGetMinY(anchorWin), CGRectGetMinY(vpWin),
+                                                        CGRectGetMinY(inCell), CGRectGetMinY(cell.bounds),
+                                                        CGRectGetMinY(root.bounds));
+                    }
+                    if (isfinite(pageTop) && pageTop > rootH * 0.5) {
+                        return MIN(pageTop, rootH + DKDetailProgressGap - 1.5);
+                    }
+                }
+            }
+        }
+    }
+
+    NSNumber *orig = DKVideoFeedTableOriginalHeight(table);
+    CGFloat base = orig ? MIN(rootH, orig.doubleValue) : rootH;
+    if (window && base >= CGRectGetHeight(window.bounds) - 2.0) {
+        base -= MAX(root.safeAreaInsets.bottom, window.safeAreaInsets.bottom);
+    }
+    return isfinite(base) && base > rootH * 0.5 ? base : NAN;
+}
+
+static void DKProgressOffsetSyncDetailPage(DKProgressDockRecord *record, UIView *root, BOOL pagingSettled) {
+    AWEPlayInteractionViewController *page = record.page;
+    DKProgressRepairHUDChildren(page);
+    if (record.inHostTemporaryOffset && record.managed) return;
+    BOOL comments = [page respondsToSelector:@selector(isCommentVCShowing)] && [page isCommentVCShowing];
+    BOOL temporarilyCovered = comments || !CGAffineTransformIsIdentity(root.transform);
+    if (temporarilyCovered && root.window) {
+        record.deferredDockSync = YES;
+        return;
+    }
+    CGFloat bottomAnchorTop = DKProgressOffsetDetailBottomAnchorTop(page);
+    if (!isfinite(bottomAnchorTop)) {
+        if (record.managed) DKProgressOffsetClearDock(record, root);
+        record.deferredDockSync = NO;
+        return;
+    }
+
+    AWEStoryProgressContainerView *story = record.storyIndicator;
+    BOOL hasStory = story && story.superview == root && !story.hidden && DKAdjustLayoutAlpha(story) > 0.01
+        && !CGRectIsEmpty(story.bounds) && !CGRectIsEmpty(record.storyLine);
+    if (!hasStory) {
+        if (!record.tracks) record.tracks = [NSHashTable weakObjectsHashTable];
+        BOOL hasRootTrack = NO;
+        for (UIView *t in record.tracks.allObjects) {
+            if (t.superview == root) { hasRootTrack = YES; break; }
+        }
+        if (!hasRootTrack) {
+            Class progressCls = NSClassFromString(@"AWEDPlayerProgressContainerView");
+            for (UIView *sub in root.subviews) {
+                if ((progressCls && [sub isKindOfClass:progressCls]) || DKProgressOffsetSliderIn(sub)) {
+                    if (DKProgressOffsetSliderIn(sub)) {
+                        [record.tracks addObject:sub];
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    CGRect track = CGRectNull;
+    NSNumber *applied = nil;
+    CGFloat mountedHeight = 0.0;
+    UIView *container = hasStory ? nil : DKProgressDockActiveTrack(root, record.tracks, &track, &applied, &mountedHeight);
+    UIView *activeContainer = container ?: record.progressContainer;
+    if (DKProgressDockGestureActive(hasStory ? story : DKProgressOffsetSliderIn(activeContainer), root, page)) {
+        if (!record.trackingProgressGesture && !hasStory && activeContainer && fabs(DKAdjustDockTranslation(activeContainer)) > 1e-4) {
+            CGFloat pendingDelta = -DKAdjustDockTranslation(activeContainer);
+            AWEFeedProgressSlider *activeSlider = DKProgressOffsetSliderIn(activeContainer);
+            AWEDProgressCoreContainer *core = DKProgressOffsetCore(activeSlider);
+            AWEArchEventDataController *edc = [core respondsToSelector:@selector(edc)] ? [core edc] : nil;
+            CGFloat committed = [objc_getAssociatedObject(edc, &kDKProgressDockLiftKey) doubleValue];
+            CGRect frozen = [activeSlider convertRect:activeSlider.bounds toView:root];
+            DKProgressDockPlaceTrack(activeContainer, frozen, CGRectGetMaxY(frozen), committed + pendingDelta, YES);
+        }
+        record.trackingProgressGesture = YES;
+        return;
+    }
+    record.trackingProgressGesture = NO;
+
+    NSString *itemID = DKProgressDockItemID(page);
+    BOOL itemChanged = (itemID.length && record.itemID.length && ![itemID isEqualToString:record.itemID])
+        || (record.managed && itemID.length != record.itemID.length);
+    if (itemChanged) {
+        record.inHostTemporaryOffset = NO;
+        if (record.progressContainer.superview == root) DKAdjustSetDockTranslation(record.progressContainer, 0.0);
+        record.progressHeight = 0.0;
+        record.hasNativeTrackBottom = NO;
+        record.anchoredTrackContainer = nil;
+    }
+    if (itemID.length) record.itemID = itemID;
+    else if (itemChanged) record.itemID = nil;
+
+    BOOL motionBusy = !pagingSettled && DKProgressTableInMotion(record.table);
+    CGFloat rootHeight = CGRectGetHeight(root.bounds);
+    record.managed = YES;
+    record.usesStory = hasStory;
+    record.dockTop = bottomAnchorTop;
+    record.measuredRootSize = root.bounds.size;
+    if (record.progressContainer.superview != root) record.progressContainer = nil;
+    if (mountedHeight > 0.5 && mountedHeight <= 16.0) gDKLastKnownVideoTrackHeight = mountedHeight;
+    CGFloat effectiveTrackHeight = mountedHeight;
+    if (effectiveTrackHeight <= 0.0 && DKProgressDockPageExpectsVideoTrack(page, hasStory)) {
+        effectiveTrackHeight = gDKLastKnownVideoTrackHeight;
+    }
+    record.progressHeight = effectiveTrackHeight;
+
+    CGFloat upperCeiling = bottomAnchorTop - DKDetailProgressGap;
+    if (effectiveTrackHeight > 0.0) upperCeiling -= effectiveTrackHeight + DKDetailProgressGap;
+
+    if (!hasStory && container) {
+        CGFloat containerDockTy = DKAdjustDockTranslation(container);
+        CGFloat containerBottomInRoot = CGRectGetMaxY(DKAdjustLayoutFrame(container));
+        BOOL containerAligned = DKProgressDockContainerMatchesRoot(containerBottomInRoot, rootHeight) != 0;
+        BOOL trackAnchorValid = containerAligned
+            && record.hasNativeTrackBottom
+            && record.anchoredTrackContainer == container
+            && fabs(record.anchoredContainerBottom - containerBottomInRoot) < 0.5
+            && DKProgressDockNativeBottomPlausible(record.nativeTrackBottom, rootHeight) != 0;
+        CGFloat effectiveNativeBottom = record.nativeTrackBottom;
+        if (!trackAnchorValid) {
+            CGFloat untranslatedMaxY = CGRectGetMaxY(track) - containerDockTy;
+            CGFloat rawNativeBottom = untranslatedMaxY + applied.doubleValue;
+            effectiveNativeBottom = DKProgressDockNormalizeUnlaidOutBottom(rawNativeBottom, containerBottomInRoot, rootHeight);
+            if (containerAligned && DKProgressDockNativeBottomPlausible(effectiveNativeBottom, rootHeight)) {
+                record.nativeTrackBottom = effectiveNativeBottom;
+                record.anchoredTrackContainer = container;
+                record.anchoredContainerBottom = containerBottomInRoot;
+                record.hasNativeTrackBottom = YES;
+            } else {
+                record.hasNativeTrackBottom = NO;
+                record.anchoredTrackContainer = nil;
+                record.deferredDockSync = YES;
+            }
+        }
+        CGFloat progressLift = DKAdjustValue(DKKeyProgressOffset);
+        DKProgressDockGeometry geometry = DKDetailProgressSolve(
+            effectiveNativeBottom, CGRectGetHeight(track), bottomAnchorTop, NAN, progressLift, 0.0);
+        if (geometry.valid) {
+            if (record.progressContainer != container && record.progressContainer.superview == root) {
+                DKProgressDockRestoreTrack(record.progressContainer);
+            }
+            record.progressContainer = container;
+            record.progressHeight = CGRectGetHeight(track);
+            upperCeiling = geometry.progressTop + progressLift - DKDetailProgressGap;
+            BOOL canCommit = !motionBusy && containerAligned && record.hasNativeTrackBottom;
+            DKProgressDockPlaceTrack(container, track, geometry.progressBottom, geometry.automaticProgressLift, canCommit);
+        }
+    }
+
+    UIView *related = [page respondsToSelector:@selector(bottomContainerView)] ? page.bottomContainerView : nil;
+    UIView *left = [page respondsToSelector:@selector(leftContainerView)] ? page.leftContainerView : nil;
+    if (DKProgressDockInsMasksLeftStack(left)) left = nil;
+    UIView *right = [page respondsToSelector:@selector(rightContainerView)] ? page.rightContainerView : nil;
+    BOOL insAuthor = DKInstagramAuthorOverlayActive();
+    if (insAuthor && !DKInstagramShowsRelatedBar()) related = nil;
+    record.leftStack = left;
+    record.rightStack = right;
+    record.relatedStack = related;
+
+    CGFloat timeReserve = (!hasStory && (container != nil || record.progressHeight > 0.0))
+        ? DKProgressTimeLift(container ?: (left ?: right)) : 0.0;
+    CGFloat contentCeiling = upperCeiling - timeReserve;
+
+    if (related && related.superview == root && !related.hidden && related.alpha > 0.01 && CGRectGetHeight(related.bounds) > 1.0) {
+        CGFloat relVisualBottom = DKProgressOffsetMeasureUntranslatedVisibleStackBottom(root, related);
+        if (isfinite(relVisualBottom) && relVisualBottom <= rootHeight + 52.0) {
+            CGFloat relLift = (CGFloat)DKProgressDockEnforceBottomClearance(
+                0.0, relVisualBottom + DKAdjustValue(DKKeyRelatedBarOffset), contentCeiling);
+            DKAdjustSetDockTranslation(related, -relLift);
+        }
+    }
+    CGFloat observedUpperBottom = insAuthor ? (CGFloat)DKDetailAuthorBottom(bottomAnchorTop) : NAN;
+    if (left && !insAuthor && left.superview == root) {
+        CGFloat leftVisualBottom = DKProgressOffsetMeasureUntranslatedVisibleStackBottom(root, left);
+        if (isfinite(leftVisualBottom) && leftVisualBottom <= rootHeight + 6.0) {
+            CGFloat leftLift = (CGFloat)DKProgressDockEnforceBottomClearance(
+                0.0, leftVisualBottom + DKAdjustValue(DKKeyInfoOffset), contentCeiling);
+            DKAdjustSetDockTranslation(left, -leftLift);
+            observedUpperBottom = leftVisualBottom - leftLift;
+        }
+    }
+    if (right && right.superview == root) {
+        CGFloat rightVisualBottom = DKProgressOffsetMeasureUntranslatedVisibleStackBottom(root, right);
+        if (isfinite(rightVisualBottom) && rightVisualBottom <= rootHeight + 6.0) {
+            CGFloat rightLift = (CGFloat)DKProgressDockEnforceBottomClearance(
+                0.0, rightVisualBottom + DKAdjustValue(DKKeyInteractionOffset), contentCeiling);
+            DKAdjustSetDockTranslation(right, -rightLift);
+        }
+    }
+    record.upperBottom = observedUpperBottom;
+    record.nativeUpperBottom = isfinite(observedUpperBottom) ? observedUpperBottom : contentCeiling;
+    record.measuredLeftHeight = left ? CGRectGetHeight(left.bounds) : 0.0;
+    record.measuredRightHeight = right ? CGRectGetHeight(right.bounds) : 0.0;
+    record.measuredRelatedHeight = related ? CGRectGetHeight(related.bounds) : 0.0;
+    record.measuredLeftOriginY = DKProgressDockStackOriginY(left);
+    record.measuredRightOriginY = DKProgressDockStackOriginY(right);
+    record.measuredRelatedOriginY = DKProgressDockStackOriginY(related);
+    record.hasMeasuredGeometry = YES;
+    record.needsTextMeasurement = NO;
+    record.deferredTextMeasurement = NO;
+    record.dirtyLanes = DKFeedDockLaneNone;
+    DKProgressOffsetNotifySyncObservers(page, NAN);
+}
+
 static void DKProgressOffsetSyncDock(UIView *root, BOOL entering, BOOL pagingSettled, DKDockViewport *shared) {
     DKProgressDockRecord *record = objc_getAssociatedObject(root, &kDKProgressDockRecordKey);
     AWEPlayInteractionViewController *page = record.page;
@@ -711,9 +1002,13 @@ static void DKProgressOffsetSyncDock(UIView *root, BOOL entering, BOOL pagingSet
         DKProgressOffsetClearDock(record, root);
         return;
     }
+    if ([record.table isKindOfClass:%c(AWEAwemeDetailTableView)]) {
+        // Detail pages (search / profile / direct) have their own stationary bottom input bar.
+        // Solve progress & caption spacing directly against that bar without touching the main-tab Dock.
+        DKProgressOffsetSyncDetailPage(record, root, pagingSettled);
+        return;
+    }
     if (DKVideoSearchViewportActive(record.table)) {
-        // Search has its own stationary input. Never solve against the
-        // selected tab's Dock or schedule a cold-start retry for this page.
         if (record.managed) DKProgressOffsetClearDock(record, root);
         record.deferredDockSync = NO;
         DKProgressRepairHUDChildren(page);
@@ -839,7 +1134,7 @@ static void DKProgressOffsetSyncDock(UIView *root, BOOL entering, BOOL pagingSet
     if (!record.text) record.text = [DKFeedDockTextLayout new];
     BOOL motionBusy = DKGlassTabBarFeedMotionBusy()
         || (DKInstagramBottomDockActive() && DKInstagramDockMotionBusy())
-        || (!pagingSettled && (record.table.dragging || record.table.decelerating));
+        || (!pagingSettled && DKProgressTableInMotion(record.table));
     if (!motionBusy && (record.deferredTextMeasurement || record.text.isConservative)) {
         record.needsTextMeasurement = YES;
         if (record.text.isConservative || record.dirtyLanes == DKFeedDockLaneNone) {
@@ -857,7 +1152,7 @@ static void DKProgressOffsetSyncDock(UIView *root, BOOL entering, BOOL pagingSet
         || record.leftStack != left || record.rightStack != right || record.relatedStack != related
         || !CGSizeEqualToSize(record.measuredRootSize, root.bounds.size)
         || !DKProgressDockUpperBottomPlausible(record.nativeUpperBottom, CGRectGetHeight(root.bounds));
-    BOOL rapidTableMotion = !pagingSettled && (record.table.dragging || record.table.decelerating);
+    BOOL rapidTableMotion = !pagingSettled && DKProgressTableInMotion(record.table);
     if (rapidTableMotion && !entering && !structureChanged && !record.needsTextMeasurement
         && record.managed && record.usesStory == hasStory && record.progressContainer == container
         && fabs(record.progressHeight - mountedHeight) < 0.01
@@ -1353,7 +1648,8 @@ NSUInteger DKProgressOffsetPrewarmIdleNow(NSUInteger maxCount) {
         DKProgressDockRecord *record = objc_getAssociatedObject(root, &kDKProgressDockRecordKey);
         if (!record) continue;
         UITableView *table = record.table;
-        if (table && (table.tracking || table.dragging)) continue;
+        if (table && (table.tracking || DKProgressTableInMotion(table))) continue;
+        if ([table isKindOfClass:%c(AWEAwemeDetailTableView)]) continue;
         if (!DKProgressOffsetRootInPrewarmBand(root, record)) continue;
         AWEPlayInteractionViewController *page = record.page;
         if (!DKProgressOffsetPageSupportsOffscreenDock(page, root)) {
@@ -1497,17 +1793,19 @@ static void DKProgressOffsetFeedDidScroll(UITableView *table, BOOL settled) {
             break;
         }
     }
-    if (needsPass && DKProgressDockSpacingActive()) DKProgressOffsetRefreshRecords(table, settled);
-    if (settled) DKProgressOffsetScheduleIdlePrewarm();
+    if (needsPass && (DKProgressDockSpacingActive() || [table isKindOfClass:%c(AWEAwemeDetailTableView)])) {
+        DKProgressOffsetRefreshRecords(table, settled);
+    }
+    if (settled && ![table isKindOfClass:%c(AWEAwemeDetailTableView)]) DKProgressOffsetScheduleIdlePrewarm();
 }
 
 static void DKProgressOffsetSyncSinglePageNow(AWEPlayInteractionViewController *page, BOOL entering) {
     if (!NSThread.isMainThread || gDKProgressDockRefreshing || !page) return;
     UIView *root = page.viewIfLoaded;
     if (!root || !root.window) return;
-    if (!DKProgressDockSpacingActive()) return;
     DKProgressDockRecord *record = DKProgressDockRegister(page);
     if (!record) return;
+    if (!DKProgressDockSpacingActive() && !DKProgressPageIsDetail(root, record)) return;
     DKProgressDockLayoutScope layoutScope;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -1530,7 +1828,7 @@ static BOOL DKProgressCanReuseMovingPage(DKProgressDockRecord *record, UIView *r
         && record.dirtyLanes == DKFeedDockLaneNone && !record.inHostTemporaryOffset
         && itemID.length && [itemID isEqualToString:record.itemID]
         && CGSizeEqualToSize(root.bounds.size, record.measuredRootSize)
-        && (record.table.dragging || record.table.decelerating);
+        && DKProgressTableInMotion(record.table);
 }
 
 void DKProgressOffsetPreparePageBeforeDisplay(UIViewController *page) {
@@ -1540,9 +1838,9 @@ void DKProgressOffsetPreparePageBeforeDisplay(UIViewController *page) {
     UIView *root = interaction.viewIfLoaded;
     if (!root || !root.window) return;
     DKProgressRepairHUDChildren(interaction);
-    if (!DKProgressDockSpacingActive()) return;
     DKProgressDockRecord *record = DKProgressDockRegister(interaction);
     if (!record) return;
+    if (!DKProgressDockSpacingActive() && !DKProgressPageIsDetail(root, record)) return;
     if (record.table && DKVideoFeedSmoothScrollIsCoastingFlyBy(record.table)) {
         record.deferredDockSync = YES;
         return;
@@ -1570,19 +1868,29 @@ static void DKProgressOffsetScheduleDockRefresh(void) {
     });
 }
 
+void DKProgressOffsetScheduleDetailRefresh(void) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ DKProgressOffsetScheduleDetailRefresh(); });
+        return;
+    }
+    DKProgressOffsetScheduleDockRefresh();
+}
+
 void DKProgressOffsetRequestDockResync(void) {
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{ DKProgressOffsetRequestDockResync(); });
         return;
     }
-    if (!DKProgressDockSpacingActive()) return;
+    BOOL hasDetail = NO;
     for (UIView *root in gDKProgressDockRoots.allObjects) {
         DKProgressDockRecord *record = objc_getAssociatedObject(root, &kDKProgressDockRecordKey);
         if (!record) continue;
+        if (DKProgressPageIsDetail(root, record)) hasDetail = YES;
         record.deferredDockSync = YES;
         record.needsTextMeasurement = YES;
         record.dirtyLanes = DKFeedDockLaneAll;
     }
+    if (!DKProgressDockSpacingActive() && !hasDetail) return;
     DKProgressOffsetScheduleDockRefresh();
 }
 
@@ -1591,12 +1899,17 @@ void DKProgressOffsetRequestPageResync(UIViewController *page) {
     if (![page isKindOfClass:NSClassFromString(@"AWEPlayInteractionViewController")]) return;
     AWEPlayInteractionViewController *interaction = (AWEPlayInteractionViewController *)page;
     UIView *root = interaction.viewIfLoaded;
-    if (!root || !root.window || !DKProgressDockSpacingActive()) return;
+    if (!root || !root.window) return;
     DKProgressDockRecord *record = DKProgressDockRegister(interaction);
     if (!record) return;
+    if (!DKProgressDockSpacingActive() && !DKProgressPageIsDetail(root, record)) return;
     if (record.rightStack && !isfinite(record.nativeRightBottom)) {
         record.dirtyLanes = (DKFeedDockLaneMask)(record.dirtyLanes | DKFeedDockLaneRight);
         record.needsTextMeasurement = YES;
+    }
+    if (record.managed && isfinite(record.nativeUpperBottom) && DKProgressTableInMotion(record.table)) {
+        record.deferredDockSync = YES;
+        return;
     }
     if (DKProgressOffsetRootActiveOnScreen(root, record)) {
         DKProgressOffsetSyncSinglePageNow(interaction, NO);
@@ -1793,7 +2106,8 @@ void DKProgressOffsetLayoutContainer(UIView *container) {
             AWEFeedProgressSlider *slider = DKProgressOffsetSliderIn(container);
             if (slider && !CGRectIsEmpty(slider.bounds)) {
                 CGFloat actualBottom = CGRectGetMaxY([slider convertRect:slider.bounds toView:root]);
-                CGFloat expectedBottom = record.dockTop - DKProgressDockGap - DKAdjustValue(DKKeyProgressOffset);
+                CGFloat gap = DKProgressPageIsDetail(root, record) ? DKDetailProgressGap : DKProgressDockGap;
+                CGFloat expectedBottom = record.dockTop - gap - DKAdjustValue(DKKeyProgressOffset);
                 if (fabs(actualBottom - expectedBottom) > 1.5) {
                     containerDrifted = YES;
                 }
@@ -1916,7 +2230,7 @@ CGFloat DKDetailStoryAuthorBottom(UIView *root, CGFloat limit, BOOL apply) {
         limit - MAX(0.0, lowerPadding - DKProgressDockGap), NAN, DKAdjustValue(DKKeyStoryIndicatorOffset), 0);
     if (!geometry.valid) return NAN;
     if (apply) DKAdjustSetDockTranslation(story, -geometry.automaticProgressLift);
-    return geometry.progressTop - DKProgressDockGap;
+    return geometry.progressTop - DKDetailProgressGap;
 }
 
 static void DKStoryIndicatorUpdate(UIView *view, UIView *bindingCell) {
@@ -2086,8 +2400,9 @@ NSString *DKProgressOffsetStatus(void) {
         if (record.managed && record.progressContainer == container) {
             CGRect line = [slider convertRect:slider.bounds toView:root];
             AWEArchEventDataController *edc = [core respondsToSelector:@selector(edc)] ? [core edc] : nil;
+            CGFloat gap = DKProgressPageIsDetail(root, record) ? DKDetailProgressGap : DKProgressDockGap;
             [out appendFormat:@"    动态留白=%.0fpt 自动上移=%.2fpt 上间距=%.2fpt 下间距=%.2fpt\n",
-                DKProgressDockGap, [objc_getAssociatedObject(edc, &kDKProgressDockLiftKey) doubleValue],
+                gap, [objc_getAssociatedObject(edc, &kDKProgressDockLiftKey) doubleValue],
                 CGRectGetMinY(line) - record.upperBottom, record.dockTop - CGRectGetMaxY(line)];
         }
     }
@@ -2152,6 +2467,7 @@ static void DKProgressOffsetPreplaceOffscreenPage(AWEPlayInteractionViewControll
     if (record.table && DKVideoFeedSmoothScrollIsCoastingFlyBy(record.table)) return;
     UIView *root = page.view;
     if (CGRectIsEmpty(root.bounds)) return;
+    if ([record.table isKindOfClass:%c(AWEAwemeDetailTableView)]) return;
     if (!DKProgressOffsetPageSupportsOffscreenDock(page, root)) {
         DKProgressOffsetClearDock(record, root);
         return;
@@ -2247,10 +2563,11 @@ static void DKProgressOffsetHandlePageContentBind(AWEPlayInteractionViewControll
         dispatch_async(dispatch_get_main_queue(), ^{ DKProgressOffsetHandlePageContentBind(weakPage, forceRemeasure); });
         return;
     }
-    if (!page || !page.isViewLoaded || gDKProgressDockRefreshing || !DKProgressDockSpacingActive()) return;
+    if (!page || !page.isViewLoaded || gDKProgressDockRefreshing) return;
     UIView *root = page.view;
     DKProgressDockRecord *record = DKProgressDockRegister(page);
     if (!record) return;
+    if (!DKProgressDockSpacingActive() && !DKProgressPageIsDetail(root, record)) return;
     if (forceRemeasure) record.inHostTemporaryOffset = NO;
     if (record.table && DKVideoFeedSmoothScrollIsCoastingFlyBy(record.table)) {
         record.deferredDockSync = YES;
@@ -2261,7 +2578,7 @@ static void DKProgressOffsetHandlePageContentBind(AWEPlayInteractionViewControll
         && itemID.length > 0 && [itemID isEqualToString:record.itemID]
         && CGSizeEqualToSize(root.bounds.size, record.measuredRootSize)
         && record.dirtyLanes == DKFeedDockLaneNone && !record.needsTextMeasurement;
-    if (sameAlreadyMeasured && record.table && (record.table.dragging || record.table.decelerating)) {
+    if (sameAlreadyMeasured && DKProgressTableInMotion(record.table)) {
         return;
     }
     if (forceRemeasure || !record.hasMeasuredGeometry || !(itemID.length && [itemID isEqualToString:record.itemID])) {
@@ -2296,7 +2613,7 @@ static void DKProgressOffsetHandlePageContentBind(AWEPlayInteractionViewControll
     DKProgressRepairHUDChildren(self);
     UIView *root = self.viewIfLoaded;
     DKProgressDockRecord *record = root ? objc_getAssociatedObject(root, &kDKProgressDockRecordKey) : nil;
-    if (!record && root.window && DKProgressDockSpacingActive()) {
+    if (!record && root.window && (DKProgressDockSpacingActive() || DKProgressPageIsDetail(root, nil))) {
         record = DKProgressDockRegister(self);
         record.deferredDockSync = YES;
         record.needsTextMeasurement = YES;
@@ -2507,6 +2824,23 @@ static void DKProgressOffsetHandlePageContentBind(AWEPlayInteractionViewControll
 %end
 %end
 
+%group DKProgressDetailPagingHooks
+%hook AWEAwemeDetailTableViewController
+- (void)scrollViewDidEndDragging:(UIScrollView *)scroll willDecelerate:(BOOL)decelerate {
+    %orig;
+    if (!decelerate && scroll == self.tableView) DKProgressOffsetFeedDidScroll(self.tableView, YES);
+}
+- (void)scrollViewDidEndDecelerating:(UIScrollView *)scroll {
+    %orig;
+    if (scroll == self.tableView) DKProgressOffsetFeedDidScroll(self.tableView, YES);
+}
+- (void)scrollViewDidEndScrollingAnimation:(UIScrollView *)scroll {
+    %orig;
+    if (scroll == self.tableView) DKProgressOffsetFeedDidScroll(self.tableView, YES);
+}
+%end
+%end
+
 @interface AWEFeedViewCell : UITableViewCell
 @end
 
@@ -2652,6 +2986,12 @@ static void DKProgressOffsetNotifyRelatedAnchorChanged(UIView *anchorView, CGSiz
         && [feed instancesRespondToSelector:@selector(scrollViewDidEndDecelerating:)]
         && [feed instancesRespondToSelector:@selector(scrollViewDidEndScrollingAnimation:)]) {
         %init(DKProgressFeedPagingHooks);
+    }
+    Class detailFeed = NSClassFromString(@"AWEAwemeDetailTableViewController");
+    if ([detailFeed instancesRespondToSelector:@selector(scrollViewDidEndDragging:willDecelerate:)]
+        && [detailFeed instancesRespondToSelector:@selector(scrollViewDidEndDecelerating:)]
+        && [detailFeed instancesRespondToSelector:@selector(scrollViewDidEndScrollingAnimation:)]) {
+        %init(DKProgressDetailPagingHooks);
     }
     Class sliderClass = NSClassFromString(@"AWEFeedProgressSlider");
     if ([sliderClass instancesRespondToSelector:@selector(handleProgressGesture:)]) {

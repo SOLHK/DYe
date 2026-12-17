@@ -11,6 +11,7 @@
 #import "DouyinHeaders.h"
 #import "DKVideoFullscreen.h"
 #import "DKVideoFeedTable.h"
+#import "DKProgressOffset.h"
 #import "DKChatGlassStore.h"
 #import "DKInstagramRuntimeBridge.h"
 #import "DKViewAdjust.h"
@@ -323,12 +324,15 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
         && CGRectGetMaxY(middle.frame) <= CGRectGetHeight(bar.bounds) + kDKBarTolerance;
     if (visible || glass) DKLayoutSearchInputContents(middle, visible);
     if (!visible || glass.tag != mode) {
+        BOOL hadGlass = (glass != nil);
         [glass removeFromSuperview];
         objc_setAssociatedObject(bar, &kSearchInputGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         glass = nil;
+        if (hadGlass) DKProgressOffsetScheduleDetailRefresh();
         if (!visible) return;
     }
     CGRect rect = CGRectInset(middle.frame, kSearchGlassInset, 4.0);
+    BOOL glassChanged = NO;
     if (!glass) {
         glass = [[DKChatGlassView alloc] initWithFrame:rect];
         glass.tag = mode;
@@ -337,15 +341,22 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
         glass.clipsToBounds = YES;
         glass.layer.cornerCurve = kCACornerCurveContinuous;
         objc_setAssociatedObject(bar, &kSearchInputGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        glassChanged = YES;
     }
     // Attach a sized view first. The host can reset effects during insertion
     // and theme reload. Only applyEffect: controls this view's material.
-    if (!CGRectEqualToRect(glass.frame, rect)) glass.frame = rect;
+    if (!CGRectEqualToRect(glass.frame, rect)) {
+        glass.frame = rect;
+        glassChanged = YES;
+    }
     CGFloat radius = CGRectGetHeight(rect) * 0.5;
     if (glass.layer.cornerRadius != radius) glass.layer.cornerRadius = radius;
     UIView *host = middle.superview;
-    if (glass.superview != host || [host.subviews indexOfObjectIdenticalTo:glass] + 1 != [host.subviews indexOfObjectIdenticalTo:middle])
+    if (glass.superview != host || [host.subviews indexOfObjectIdenticalTo:glass] + 1 != [host.subviews indexOfObjectIdenticalTo:middle]) {
         [host insertSubview:glass belowSubview:middle];
+        glassChanged = YES;
+    }
+    if (glassChanged) DKProgressOffsetScheduleDetailRefresh();
 
     static char kSearchInputStyleSigKey;
     static NSHashTable<UIWindowScene *> *sObservedScenes;

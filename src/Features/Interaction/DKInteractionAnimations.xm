@@ -87,6 +87,7 @@ static char kDKCachedMediaLayerBoxKey;
 @property (nonatomic, weak) CALayer *layer;
 @property (nonatomic, assign) BOOL searched;
 @property (nonatomic, assign) NSUInteger subviewCountStamp;
+@property (nonatomic, assign) CFTimeInterval lastMissTime;
 @end
 @implementation DKWeakLayerRefBox
 @end
@@ -2347,9 +2348,14 @@ static CALayer *DKMotionMediaLayer(UITableViewCell *cell) {
     if (!cell) return nil;
     NSUInteger subCount = cell.contentView.subviews.count;
     DKWeakLayerRefBox *box = objc_getAssociatedObject(cell, &kDKCachedMediaLayerBoxKey);
+    CFTimeInterval now = 0.0;
     if (box) {
         if (box.layer && box.layer.superlayer && !box.layer.isHidden && box.layer.opacity > 0.01f) return box.layer;
-        if (subCount == 0 && box.searched && box.subviewCountStamp == 0 && !box.layer) return nil;
+        if (box.searched && !box.layer && box.subviewCountStamp == subCount) {
+            if (subCount == 0) return nil;
+            now = CACurrentMediaTime();
+            if (now - box.lastMissTime < 0.15) return nil;
+        }
     }
 
     Class mergeCls = %c(AWEDPlayerViewController_Merge);
@@ -2363,6 +2369,7 @@ static CALayer *DKMotionMediaLayer(UITableViewCell *cell) {
     box.layer = resolved;
     box.searched = YES;
     box.subviewCountStamp = subCount;
+    box.lastMissTime = resolved ? 0.0 : (now > 0.0 ? now : CACurrentMediaTime());
     return resolved;
 }
 

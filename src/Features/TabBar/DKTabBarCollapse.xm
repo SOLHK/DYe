@@ -21,6 +21,7 @@
 #import "DKSettings.h"
 #import "DKUtils.h"
 #import "DKVideoFeedTable.h"
+#import "DKVideoSwitchSpeed.h"
 #import "DKProgressOffset.h"
 #import "DKTopBarMotionController.h"
 #import "DouyinHeaders.h"
@@ -1392,6 +1393,7 @@ static void DKTabBarCollapseEnsureFeedPan(AWEFeedTableView *table, BOOL forceRea
         && [owner respondsToSelector:@selector(isColdStartPlay)] && [owner isColdStartPlay]
         && [owner respondsToSelector:@selector(setScrollEnabled:)]
         && self.contentSize.height > CGRectGetHeight(self.bounds) && !self.dragging && !self.decelerating
+        && !DKVideoSwitchSpeedIsAnimatingTable(self)
         && DKVideoFeedTableIsSelectedRoot(self, &waiting)
         && !DKFeedHorizontalTouchIsExcluded(hit, self.window)) {
         gDKColdDisabledHits++;

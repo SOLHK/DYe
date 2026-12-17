@@ -128,6 +128,7 @@ static void test_displaylink_classification(void) {
     CHECK(DKRefreshRateClassifyDisplayLink("DKNaloiaDisplayLinkProxy", "tick:") == DKDisplayLinkClassDyeOwned);
     CHECK(DKRefreshRateClassifyDisplayLink("DKAudioVisualizerDriver", "tick:") == DKDisplayLinkClassDyeOwned);
     CHECK(DKRefreshRateClassifyDisplayLink("DKRefreshRateAppLinkProxy", "onAppRefreshTick:") == DKDisplayLinkClassDyeOwned);
+    CHECK(DKRefreshRateClassifyDisplayLink("DKVideoSwitchDisplayLinkProxy", "onTick:") == DKDisplayLinkClassDyeOwned);
 
     // Media / Video / Audio / Camera / Live encoder / Metal excluded
     const char *mediaClasses[] = {
