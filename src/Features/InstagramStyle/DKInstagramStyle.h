@@ -58,6 +58,12 @@ BOOL DKInstagramStyleEnabled(void);
 /// 顶部 Instagram Reels / 好友无框居中 LTR 导航。
 BOOL DKInstagramTopBarLayoutActive(void);
 
+/// 顶部「Reels · 好友」界面是否允许自由左滑/滑出其他不在顶部的页面（默认关闭：仅限在顶部已显示按钮之间左右切换）。
+BOOL DKInstagramTopBarFreeLeftSwipeEnabled(void);
+
+/// 顶部「Reels · 好友」受限横滑模式下是否应阻止最左侧右滑拉出左侧栏。
+BOOL DKInstagramTopBarShouldBlockSideBarSwipe(void);
+
 /// 把发抖音按钮从底栏移到左上角（+ 按钮）。
 BOOL DKInstagramMovesPublishToTopLeft(void);
 
@@ -221,6 +227,7 @@ CGFloat DKInstagramDockFallbackMacroTopInWindow(UIWindow *window);
 BOOL DKInstagramDockFeedReady(void);
 BOOL DKInstagramDockIsCompact(void);
 BOOL DKInstagramDockMotionBusy(void);
+BOOL DKInstagramDockIsDirectDragging(void);
 BOOL DKInstagramDockIsCovered(void);
 BOOL DKInstagramDockLineIsHidden(void);
 CGFloat DKInstagramDockCurrentShown(void);

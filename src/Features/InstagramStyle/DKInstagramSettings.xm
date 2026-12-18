@@ -39,6 +39,15 @@ static AWESettingItemModel *DKInsSubSwitch(NSString *key, NSString *title, NSStr
             @"去除顶栏胶囊、圆钮与下划线，改为严格 LTR 居中「Reels · 好友」切换导航：Reels 进入推荐视频流，好友进入原生朋友视频流。");
     });
 
+    DKSettingsRegister(DKKeyInsTopBarFreeLeftSwipe, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyInsTopBarFreeLeftSwipe, @"允许左滑切出其他页面",
+            @"默认关闭。关闭后在顶部「Reels · 好友」界面仅允许在顶部已显示的按钮之间左右滑动切换（自动适配顶部按钮增减），禁止滑出热点、同城、作者主页或左侧栏等不在顶部栏中的其他页面；开启后恢复原生左滑与自由横滑。");
+        DKSettingsOnChange(item, ^{
+            DKInstagramStyleRefresh();
+        });
+        return item;
+    });
+
     DKSettingsRegister(DKKeyInsTopLeftPublish, ^AWESettingItemModel *{
         return DKInsSubSwitch(DKKeyInsTopLeftPublish, @"发抖音按钮移至左上角 (+)",
             @"将发抖音（拍摄）入口从底部 Dock 移至首页顶栏左上角「+」，不影响中间导航居中，轻点直接打开发布页。");

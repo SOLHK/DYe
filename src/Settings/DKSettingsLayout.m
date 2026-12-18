@@ -322,6 +322,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                 ]),
                 DKSectionWithFooter(@"顶部导航与视频画面", @"顶部采用严格 LTR 居中的「Reels · 好友」真实切换导航与左上角「+」发布入口，支持按滚动方向平滑收起/滑入与横拉唤醒；视频全屏无留白，横屏自动配模糊背景并隐藏「全屏观看」。", @[
                     DKRow(DKKeyInsTopBarLayout, @"ic_squaresplit_outlined_20"),
+                    DKRow(DKKeyInsTopBarFreeLeftSwipe, @"ic_switch_outlined"),
                     DKRow(DKKeyInsTopLeftPublish, @"ic_pluscircle_outlined_20"),
                     DKRow(DKKeyInsHideTopSearch, @"ic_videosearch_outlined_20"),
                     DKRow(DKKeyInsTopBarAutoHide, @"ic_doublearrowup_outlined_20"),
@@ -909,6 +910,7 @@ NSArray<NSString *> *DKSettingsLayoutRequires(NSString *key) {
             DKKeyPublishLocationHexColor: @[ DKKeyPublishLocationColorEnabled ],
             DKKeyPublishLocationGradientColors: @[ DKKeyPublishLocationColorEnabled ],
             DKKeyInsTopBarLayout: @[ DKKeyFeedStyleMode ],
+            DKKeyInsTopBarFreeLeftSwipe: @[ DKKeyFeedStyleMode ],
             DKKeyInsTopLeftPublish: @[ DKKeyFeedStyleMode ],
             DKKeyInsHideTopSearch: @[ DKKeyFeedStyleMode ],
             DKKeyInsTopBarAutoHide: @[ DKKeyFeedStyleMode ],

@@ -10,6 +10,8 @@ NSArray<NSArray<NSString *> *> *DKChangelogEntries(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         entries = @[
+            @[ @"2.8.3",
+               @"• 优化「自定义切换视频动画速度」速率统一性与过渡顺滑度：将手势松手初速斜率收束至全程纯减速平滑带（s0 ∈ [1.70, 2.00]），消除慢抬手半途二次加速与快甩撞墙拖尾，使连续上滑/下滑切视频保持统一丝滑速率；同时修复 AWEFeedDataSafeTableView / AWEFeedTableView 在 setBounds: 校验顺序错误导致 AutoLayout 误杀 Render Server 切页动画并跳帧的问题，并在中止系统原生减速后重绑图层动画时延续已流逝时钟避免二次重启顿挫。\n• 彻底修复他人主页等作品详情页（AWEAwemeDetailTableViewController）滑动视频严重卡顿的问题：为 DKVideoSearchGeometry 增加控制器类与归属路由 O(1) 缓存，为详情页满屏均匀行高引入 O(1) 算术快路径，并在滑动期避免右侧互动栏冗余同步 layoutIfNeeded。\n• 在「Instagram 风格 → 顶部导航与视频画面」新增「允许左滑切出其他页面」开关（默认关闭）：关闭后在顶部「Reels · 好友」界面仅允许在顶部已显示的按钮之间左右滑动切换（自动适配顶部按钮增减，并兼容多图横滑与微横拉唤醒），彻底阻止滑出热点、同城、作者主页或左侧栏等不在顶部栏中的其他页面；开启后恢复原生左滑与自由横滑。\n• 彻底重构 Dock 栏微上提/微下拉物理交互与 120Hz 渲染链路：分离 DKDockMotion 换向窗口与连续位移采样环并采用帧率无关 C1 平滑淡入，根除轻微上下折返时的 sampleCount 清零回跳与加速度尖刺；将液态玻璃 2D 弹性形变收口至顶层单管线 GPU 合成（不再在 120Hz 动画中改写 iOS 26/27 _UITabBarPlatterView.layer.sublayerTransform 触发 UIGlassEffect 重投影掉帧），修正直拖未平滑速度注入、atRest 运动中途误贴合、交互悬停弹簧冲突与 120Hz 高频布局广播风暴，在完整保留交互动画与物理引擎的前提下实现全程丝滑稳定。" ],
             @[ @"2.8.2",
                @"• 重构「自定义切换视频动画速度」全速率（0.00s–3.00s）渲染驱动：单页切页改由 CoreAnimation Render Server（backboardd）原生 120Hz 图层 bounds 动画驱动并自动解锁 ProMotion 高刷门限，彻底隔离抖音主线程视频起播/预加载卡顿，消除 0.5s、3.0s 等任意速率下切页中途「顿一下」与抽帧跳变，落页单事务原子提交零闪烁。\n• 统一手势与程序切页曲线为精确 Hermite 三次贝塞尔（CAMediaTimingFunction(1/3, s0/3, 2/3, 1)），全速率连续无拐点按真实手指初速 1:1 衔接（修复慢抬手 3 倍冲速跳变与超慢速尾段粘滞），并支持滑行中途随时触屏零跳变接手连滑、轻点不拖时平滑落位与后台/离窗安全收口。" ],
             @[ @"2.8.1",

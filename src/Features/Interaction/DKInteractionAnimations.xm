@@ -1368,7 +1368,14 @@ void DKInteractionObserveTouches(UIWindow *window, UIEvent *event) {
         if (touch.phase == UITouchPhaseCancelled || !gDockSlideContainer.window) {
             DKFinishDockSlideHover(YES);
         } else if (touch.phase == UITouchPhaseMoved) {
-            DKUpdateDockSlideHover(window, [touch locationInView:window], NO);
+            CGPoint pt = [touch locationInView:window];
+            CGFloat adx = fabs(pt.x - gTouchBeganWindowPoint.x);
+            CGFloat ady = fabs(pt.y - gTouchBeganWindowPoint.y);
+            if (DKInstagramDockIsDirectDragging() || (ady > 4.0 && ady > adx * 1.15)) {
+                DKFinishDockSlideHover(YES);
+            } else {
+                DKUpdateDockSlideHover(window, pt, NO);
+            }
         } else if (touch.phase == UITouchPhaseEnded) {
             DKFinishDockSlideHover(NO);
         }

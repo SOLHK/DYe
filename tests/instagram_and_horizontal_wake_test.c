@@ -407,6 +407,45 @@ static void test_round2_paging_nav_and_adaptive_speed(void) {
     }
 }
 
+static void test_instagram_topbar_restricted_horizontal_swipe(void) {
+    // 1. Two visible buttons [Reels(0), 好友(1)]:
+    // On Reels (0): swipe left (dx < 0) switches to 好友 (1)
+    CHECK(DKInsTopBarSwipeTargetIndex(0, 2, -64.0, 4.0, -320.0, 1) == 1);
+    CHECK(DKInsTopBarSwipeTargetIndex(0, 2, -28.0, 3.0, -520.0, 1) == 1);
+    // On Reels (0): swipe right (dx > 0) stays blocked at left edge (-1, never slides out 热点/侧栏)
+    CHECK(DKInsTopBarSwipeTargetIndex(0, 2, 72.0, 2.0, 620.0, 1) == -1);
+    CHECK(DKInsTopBarSwipeTargetIndex(0, 2, 120.0, 0.0, 900.0, 0) == -1);
+
+    // On 好友 (1): swipe right (dx > 0) switches back to Reels (0)
+    CHECK(DKInsTopBarSwipeTargetIndex(1, 2, 62.0, -5.0, 280.0, 1) == 0);
+    CHECK(DKInsTopBarSwipeTargetIndex(1, 2, 26.0, 2.0, 480.0, 1) == 0);
+    // On 好友 (1): swipe left (dx < 0) stays blocked at right edge (-1, never slides out author profile)
+    CHECK(DKInsTopBarSwipeTargetIndex(1, 2, -80.0, 2.0, -640.0, 1) == -1);
+    CHECK(DKInsTopBarSwipeTargetIndex(1, 2, -130.0, 0.0, -900.0, 0) == -1);
+
+    // 2. Micro horizontal wake (<= 19pt) must NOT trigger tab switch
+    CHECK(DKInsTopBarSwipeTargetIndex(0, 2, -14.0, 1.0, -480.0, 1) == -1);
+    CHECK(DKInsTopBarSwipeTargetIndex(1, 2, 18.0, 1.0, 500.0, 1) == -1);
+
+    // 3. Reversed drag velocity cancels switch cleanly
+    CHECK(DKInsTopBarSwipeTargetIndex(0, 2, -52.0, 3.0, 260.0, 1) == -1);
+
+    // 4. Vertical / diagonal feed scroll must NOT trigger tab switch
+    CHECK(DKInsTopBarSwipeTargetIndex(0, 2, -45.0, -44.0, -400.0, 1) == -1);
+    CHECK(DKInsTopBarSwipeTargetIndex(0, 2, -70.0, 50.0, -600.0, 1) == -1);
+
+    // 5. Dynamic N-button extensibility:
+    // Single button (tabCount == 1): horizontal switch disabled in both directions
+    CHECK(DKInsTopBarSwipeTargetIndex(0, 1, -72.0, 0.0, -500.0, 1) == -1);
+    CHECK(DKInsTopBarSwipeTargetIndex(0, 1, 72.0, 0.0, 500.0, 1) == -1);
+    // Three buttons (tabCount == 3): middle button (1) can go both left (0) and right (2)
+    CHECK(DKInsTopBarSwipeTargetIndex(1, 3, -60.0, 0.0, -400.0, 1) == 2);
+    CHECK(DKInsTopBarSwipeTargetIndex(1, 3, 60.0, 0.0, 400.0, 1) == 0);
+    // Rightmost of 3 (2) cannot swipe further right
+    CHECK(DKInsTopBarSwipeTargetIndex(2, 3, -60.0, 0.0, -400.0, 1) == -1);
+    CHECK(DKInsTopBarSwipeTargetIndex(2, 3, 60.0, 0.0, 400.0, 1) == 1);
+}
+
 int main(void) {
     test_micro_horizontal_drag_both_directions();
     test_full_horizontal_drag_monotonic_target();
@@ -418,6 +457,7 @@ int main(void) {
     test_instagram_count_formatting();
     test_dock_motion_horizontal_expand_integration();
     test_round2_paging_nav_and_adaptive_speed();
+    test_instagram_topbar_restricted_horizontal_swipe();
     printf("PASS instagram_and_horizontal_wake_test (%u checks)\n", gChecks);
     return 0;
 }

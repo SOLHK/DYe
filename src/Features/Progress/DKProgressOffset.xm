@@ -41,6 +41,7 @@
 #import "DKVideoFullscreen.h"
 #import "DKProgressDockGeometry.h"
 #import "DKFeedDockTextLayout.h"
+#import <QuartzCore/QuartzCore.h>
 #import <math.h>
 
 static const long long DKProgressStateStable = 1;  // 状态机常态
@@ -1560,8 +1561,21 @@ void DKProgressOffsetFollowLiveDockTop(UIWindow *window, CGFloat windowDockTop, 
                 if (!table || table.window != window) continue;
                 if (table != cachedTable) {
                     cachedTable = table;
-                    BOOL waiting = NO;
-                    cachedTableValid = DKVideoFeedTableIsSelectedRoot(table, &waiting);
+                    static __weak UITableView *sLiveRootTable = nil;
+                    static __weak UIWindow *sLiveRootWindow = nil;
+                    static BOOL sLiveRootValid = NO;
+                    static CFTimeInterval sLiveRootAt = 0.0;
+                    CFTimeInterval now = CACurrentMediaTime();
+                    if (table == sLiveRootTable && window == sLiveRootWindow && (now - sLiveRootAt) < 0.10) {
+                        cachedTableValid = sLiveRootValid;
+                    } else {
+                        BOOL waiting = NO;
+                        cachedTableValid = DKVideoFeedTableIsSelectedRoot(table, &waiting);
+                        sLiveRootTable = table;
+                        sLiveRootWindow = window;
+                        sLiveRootValid = cachedTableValid;
+                        sLiveRootAt = now;
+                    }
                     if (cachedTableValid) {
                         cachedViewport = [table convertRect:table.bounds toView:window];
                         cachedActiveBand = CGRectInset(table.bounds, 0.0, -64.0);

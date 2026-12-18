@@ -592,6 +592,39 @@ static inline DKInsTopBarPose DKInsTopBarComputePose(double hideProgress, int re
     return pose;
 }
 
+/* === 3b. Instagram 顶部按钮限定范围横滑裁决（严格仅在顶部已显示按钮间切换，绝不越界滑出其他页面） === */
+
+// 根据当前按钮下标、顶部当前可见按钮总数以及横滑手势的位移/速度，返回目标按钮下标；
+// 若无需切换（按钮数 <= 1、纵向为主、未达切换阈值、或已处左右边界），返回 -1。
+static inline int DKInsTopBarSwipeTargetIndex(int currentIndex,
+                                              int tabCount,
+                                              double dx,
+                                              double dy,
+                                              double velocityX,
+                                              int ended) {
+    if (tabCount <= 1 || currentIndex < 0 || currentIndex >= tabCount) return -1;
+    if (!isfinite(dx) || !isfinite(dy)) return -1;
+    double vx = isfinite(velocityX) ? velocityX : 0.0;
+    double absDx = fabs(dx);
+    double absDy = fabs(dy);
+    if (absDx < 20.0 || absDy > 42.0 || absDx < absDy * 1.35) return -1;
+
+    // 手指向左滑 (dx < 0) → 切到右侧下一个顶部按钮 (+1)；手指向右滑 (dx > 0) → 切到左侧上一个顶部按钮 (-1)。
+    int step = (dx < 0.0) ? 1 : -1;
+    int nextIndex = currentIndex + step;
+    if (nextIndex < 0 || nextIndex >= tabCount) return -1;
+
+    if (!ended) {
+        // 拖拽中仅在非常明确的横向滑程 (>= 88pt) 且未折返时提前响应。
+        if (absDx >= 88.0 && (dx * vx >= -80.0)) return nextIndex;
+        return -1;
+    }
+
+    int dragCommit = (absDx >= 48.0 && (dx * vx >= -120.0));
+    int flickCommit = (absDx >= 24.0 && fabs(vx) >= 360.0 && (dx * vx > 0.0));
+    return (dragCommit || flickCommit) ? nextIndex : -1;
+}
+
 /* === 4. Instagram 互动数字格式化器 === */
 
 // 格式化互动计数，匹配 Instagram Reels 视觉规范（196 / 2,555 / 1.2万 / 18.7万 / 7万 / 1.2亿）。

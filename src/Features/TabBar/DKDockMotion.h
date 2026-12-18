@@ -169,7 +169,7 @@ typedef struct {
     double fingerVelocity, fingerAcceleration, fingerVelocityX, fingerAccelerationX;
     double directionTarget, directionReverseTravel, targetVelocity, continuousConfidence;
     DKDockTargetSample samples[5];
-    int sampleCount, targetDirection, directionDriveSign;
+    int sampleCount, dirSampleCount, targetDirection, directionDriveSign;
     double inputPeriod, sampleElapsed, lastSampledTarget, lastShellGoal, lastShellXGoal;
     double releaseSpeed, releaseSpeedX, coastVelocity, coastVelocityX, releaseStrain;
     double peakFingerSpeed, releaseSpan, adaptiveRateScale;
@@ -359,7 +359,7 @@ static inline void DKDockTrackProgress(DKDockMotion *m, double dt, double presen
     m->sampleElapsed += dt;
     // Fade in resampling as touch packets become sparser than display frames.
     // Alternating 80/120 Hz must not move the target by a full packet at once.
-    if (m->sampleCount >= 3 && m->inputPeriod > 1.10 * dt) {
+    if (m->dirSampleCount >= 3 && m->inputPeriod > 1.10 * dt) {
         double mix = DKDockLimit((m->inputPeriod / dt - 1.10) / 0.70, 0.0, 1.0);
         mix = mix * mix * (3.0 - 2.0 * mix);
         double now = isfinite(presentationTime) ? presentationTime : m->sampleTime + m->sampleElapsed;
@@ -539,7 +539,7 @@ static inline void DKDockMotionBegin2D(DKDockMotion *m,
     m->rawX = m->pullX = m->fingerVelocityX = m->fingerAccelerationX = 0.0;
     m->sampleTime = 0.0;
     m->directionAnchor = 0.0;
-    m->sampleCount = m->targetDirection = 0;
+    m->sampleCount = m->dirSampleCount = m->targetDirection = 0;
     m->sampleElapsed = m->inputPeriod = 0.0;
     m->lastSampledTarget = m->macroGoal;
     m->grabVisualTime = m->visualTime;
@@ -626,24 +626,31 @@ static inline void DKDockMotionInput2D(DKDockMotion *m,
     double change = target - m->macroGoal;
     int direction = change > 0.0 ? 1 : (change < 0.0 ? -1 : 0);
     int reversedDir = (direction && m->targetDirection && direction != m->targetDirection);
-    if (interval > 0.085 || reversedDir) {
+    if (interval > 0.085) {
         m->sampleCount = 0;
+        m->dirSampleCount = 0;
         m->lastSampledTarget = m->progress.x;
         m->targetVelocity = 0.0;
-        if (interval > 0.085) m->continuousConfidence = 0.0;
-        else m->continuousConfidence *= 0.65;
+        m->continuousConfidence = 0.0;
+    } else if (reversedDir) {
+        // Gentle up/down reversal: reset monotonic target window (dirSampleCount) cleanly
+        // while preserving sample ring buffer (sampleCount) so pull/pullX lookback never jumps.
+        m->dirSampleCount = 0;
+        m->lastSampledTarget = m->progress.x;
+        m->targetVelocity = 0.0;
+        m->continuousConfidence *= 0.65;
     }
     if (hasInterval && interval >= 1.0 / 240.0 && interval <= 1.0 / 24.0) {
         double rawRate = change / interval;
-        int highSpeedSwipe = (fabs(deltaY) >= 8.0 && fabs(m->fingerVelocity) >= 420.0);
+        int highSpeedSwipe = (interval <= 1.0 / 48.0 && fabs(deltaY) >= 8.0 && fabs(m->fingerVelocity) >= 420.0);
         double maxStep = highSpeedSwipe ? (m->siriai ? 0.38 : 0.54) : (m->siriai ? 0.16 : 0.24);
         double maxRate = highSpeedSwipe ? (m->siriai ? 22.0 : 34.0) : (m->siriai ? 9.5 : 13.5);
         double slopeBound = (m->siriai ? 0.018 : 0.028) * fmax(fabs(deltaY), 0.5) + 0.018;
-        int gentleMicroMove = (fabs(change) <= 0.045 && fabs(rawRate) <= 2.4 && m->sampleCount >= 1);
+        int gentleMicroMove = (fabs(change) <= 0.045 && fabs(rawRate) <= 2.4 && m->dirSampleCount >= 1);
         int fastSwipeMove = (highSpeedSwipe && fabs(change) <= slopeBound);
         int consistent = fabs(change) <= maxStep && fabs(rawRate) <= maxRate
             && fabs(change) <= slopeBound
-            && (interval <= 1.0 / 42.0 || m->sampleCount >= 2 || gentleMicroMove || fastSwipeMove);
+            && (interval <= 1.0 / 42.0 || m->dirSampleCount >= 2 || gentleMicroMove || fastSwipeMove);
         if (consistent) {
             if (m->continuousConfidence <= 0.001 || m->targetVelocity * rawRate < 0.0) {
                 m->targetVelocity = rawRate;
@@ -682,6 +689,7 @@ static inline void DKDockMotionInput2D(DKDockMotion *m,
             --m->sampleCount;
         }
         m->samples[m->sampleCount++] = (DKDockTargetSample){sampleTimestamp, target, m->pullY, m->pullX};
+        if (m->dirSampleCount < 5) m->dirSampleCount++;
     }
     m->sampleElapsed = 0.0;
     if (isfinite(sampleTimestamp)) m->sampleTime = sampleTimestamp;
@@ -873,11 +881,18 @@ static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, 
         if (m->held) {
             double pull = m->pullY;
             double pullX = m->pullX;
+            // Cadence-invariant C1 smoothstep fade-in over gestureDuration (identical at 30/60/120Hz):
+            // eliminates the sampleCount 1->2 backward jump at touch onset, while preserving sample history
+            // across gentle up/down reversals so micro-oscillations have zero sawtooth or contactDrive spikes.
             if (m->sampleCount >= 2 && m->inputPeriod > 0.0) {
-                double time = displayTime - (steps - step - 1) * h - m->inputPeriod;
-                DKDockTargetSample smp = DKDockSampleAt(m, time);
-                pull -= DKDockLimit(pull - smp.pull, -1.2, 1.2);
-                pullX -= DKDockLimit(pullX - smp.pullX, -2.4, 2.4);
+                double ramp = DKDockLimit((m->gestureDuration - m->inputPeriod) / fmax(0.016, 2.0 * m->inputPeriod), 0.0, 1.0);
+                double pullMix = ramp * ramp * (3.0 - 2.0 * ramp);
+                if (pullMix > 1e-6) {
+                    double time = displayTime - (steps - step - 1) * h - m->inputPeriod;
+                    DKDockTargetSample smp = DKDockSampleAt(m, time);
+                    pull -= pullMix * DKDockLimit(pull - smp.pull, -1.2, 1.2);
+                    pullX -= pullMix * DKDockLimit(pullX - smp.pullX, -2.4, 2.4);
+                }
             }
             // Y 轴非线性接触弹性：拓宽微幅线性顺应区（3.0 -> 4.6pt），使微微上提/下拉全程丝滑连贯不发木
             load = tanh(-pull / sp.pullScaleY);
@@ -885,7 +900,8 @@ static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, 
             double elastic = -sp.elasticY1 * load - sp.elasticY2 * load * load;
             elastic += ((siri ? 0.84 : 0.78) * tanh(pull / 3.0) + 0.24 * tanh(pull / 11.0)) * compliance;
             shellGoal = DKDockLimit((m->grabShell + elastic) * handoff, -5.8, 4.2);
-            contactDrive = DKDockLimit(0.72 * handoff * compliance * (shellGoal - m->lastShellGoal) / h, -38.0, 38.0);
+            double rawDriveY = 0.72 * handoff * compliance * (shellGoal - m->lastShellGoal) / h;
+            contactDrive = DKDockLimit(rawDriveY, -28.0, 28.0);
             m->lastShellGoal = shellGoal;
 
             // X 轴双轴橡皮筋位移（紧跟手指、靠近边界阻力渐增、绝不越界）
@@ -893,7 +909,7 @@ static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, 
             shellXGoal = DKDockRubberBand(rawScaledX, sp.linearZoneX, sp.maxShellX);
             loadX = tanh(shellXGoal / fmax(1.0, sp.maxShellX * 0.62));
             double complianceX = 1.0 - 0.72 * loadX * loadX;
-            contactDriveX = DKDockLimit(0.78 * complianceX * (shellXGoal - m->lastShellXGoal) / h, -90.0, 90.0);
+            contactDriveX = DKDockLimit(0.78 * complianceX * (shellXGoal - m->lastShellXGoal) / h, -72.0, 72.0);
             m->lastShellXGoal = shellXGoal;
         }
 

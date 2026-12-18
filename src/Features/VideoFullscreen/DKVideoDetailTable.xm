@@ -47,6 +47,7 @@ static BOOL gDKDetailIndexProbing = NO;
 
 static Class gDKLiveCardDataLayerClass;
 static char kDKLiveCardTableKey;
+static char kDKDetailLiveCardBoundKey;
 
 static void DKBindLiveCardTable(AWEAwemeDetailTableViewController *controller, UITableView *table) {
     if (!gDKLiveCardDataLayerClass || !table || !NSThread.isMainThread
@@ -65,8 +66,17 @@ static void DKBindLiveCardTable(AWEAwemeDetailTableViewController *controller, U
 
 static void DKPrepareDetailTable(AWEAwemeDetailTableViewController *controller,
                                  UITableView *table) {
-    if (!DKVideoFullscreenOn()) return;
-    DKBindLiveCardTable(controller, table);
+    if (!DKVideoFullscreenOn() || !table) return;
+    if (controller && !objc_getAssociatedObject(controller, &kDKDetailLiveCardBoundKey)) {
+        DKBindLiveCardTable(controller, table);
+        objc_setAssociatedObject(controller, &kDKDetailLiveCardBoundKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    // Fast-path: table is already stretched to superview height with original height latched.
+    if (table.superview
+        && fabs(CGRectGetHeight(table.bounds) - CGRectGetHeight(table.superview.bounds)) <= kDKDetailHeightTolerance
+        && DKVideoFeedTableOriginalHeight(table) != nil) {
+        return;
+    }
     gDKDetailPrepareRuns++;
     if (DKVideoFeedTablePrepareForController(controller, table)) {
         gDKDetailPrepareChanges++;
@@ -111,9 +121,31 @@ static NSInteger DKDetailTableRowCount(UITableView *table) {
     return [table numberOfRowsInSection:0];
 }
 
+// Fast O(1) uniform full-page check: eliminates re-entrant rectForRowAtIndexPath: -> fixedCellHeight
+// / cellHeightAtIndex: / heightForRowAtIndexPath: storms during profile detail scrolling while
+// automatically falling back to UIKit row geometry whenever heterogeneous cards or headers exist.
+static BOOL DKDetailTableHasUniformFullPageRows(UITableView *table, NSInteger count, CGFloat *outPageH) {
+    if (!table || count <= 0 || [table numberOfSections] != 1) return NO;
+    CGFloat pageH = CGRectGetHeight(table.bounds);
+    if (!isfinite(pageH) || pageH <= 80.0) return NO;
+    if (table.tableHeaderView && CGRectGetHeight(table.tableHeaderView.frame) > kDKDetailHeightTolerance) return NO;
+    if (table.tableFooterView && CGRectGetHeight(table.tableFooterView.frame) > kDKDetailHeightTolerance) return NO;
+    CGFloat contentH = table.contentSize.height;
+    if (!isfinite(contentH) || fabs(contentH - (CGFloat)count * pageH) > 1.5) return NO;
+    if (outPageH) *outPageH = pageH;
+    return YES;
+}
+
 static BOOL DKDetailTableGetRowRect(UITableView *table, NSInteger row, CGRect *outRect) {
     NSInteger count = DKDetailTableRowCount(table);
     if (count <= 0 || row < 0 || row >= count) return NO;
+    CGFloat pageH = 0.0;
+    if (DKDetailTableHasUniformFullPageRows(table, count, &pageH)) {
+        if (outRect) {
+            *outRect = CGRectMake(0.0, (CGFloat)row * pageH, CGRectGetWidth(table.bounds), pageH);
+        }
+        return YES;
+    }
     CGRect rect = [table rectForRowAtIndexPath:[NSIndexPath indexPathForRow:row inSection:0]];
     if (CGRectIsEmpty(rect) || !isfinite(CGRectGetMinY(rect)) || !isfinite(CGRectGetHeight(rect))
         || CGRectGetHeight(rect) <= kDKDetailHeightTolerance) {
@@ -126,7 +158,12 @@ static BOOL DKDetailTableGetRowRect(UITableView *table, NSInteger row, CGRect *o
 static NSInteger DKDetailNearestRowForOffsetY(UITableView *table, CGFloat offsetY) {
     NSInteger count = DKDetailTableRowCount(table);
     if (count <= 0) return 0;
-    CGFloat pageH = MAX(1.0, CGRectGetHeight(table.bounds));
+    CGFloat pageH = 0.0;
+    if (DKDetailTableHasUniformFullPageRows(table, count, &pageH)) {
+        NSInteger approx = (NSInteger)llround(offsetY / pageH);
+        return MAX(0, MIN(count - 1, approx));
+    }
+    pageH = MAX(1.0, CGRectGetHeight(table.bounds));
     CGFloat probeY = MAX(0.0, offsetY + pageH * 0.5);
     NSIndexPath *hit = [table indexPathForRowAtPoint:CGPointMake(CGRectGetMidX(table.bounds), probeY)];
     if (hit && hit.section == 0 && hit.row >= 0 && hit.row < count) {
@@ -275,10 +312,17 @@ NSString *DKVideoDetailTableStats(void) {
 
     CGFloat clampedProbeY = MIN(MAX((CGFloat)offsetY, CGRectGetMinY(firstRect) + 0.5),
                                 CGRectGetMaxY(lastRect) - 0.5);
-    NSIndexPath *hit = [table indexPathForRowAtPoint:
-        CGPointMake(CGRectGetMidX(table.bounds), clampedProbeY)];
-    NSInteger hitRow = (hit && hit.section == 0 && hit.row >= 0 && hit.row < count)
-        ? hit.row : DKDetailNearestRowForOffsetY(table, (CGFloat)offsetY);
+    NSInteger hitRow = 0;
+    CGFloat uniformPageH = 0.0;
+    if (DKDetailTableHasUniformFullPageRows(table, count, &uniformPageH)) {
+        hitRow = (NSInteger)floor(clampedProbeY / uniformPageH);
+        hitRow = MAX(0, MIN(count - 1, hitRow));
+    } else {
+        NSIndexPath *hit = [table indexPathForRowAtPoint:
+            CGPointMake(CGRectGetMidX(table.bounds), clampedProbeY)];
+        hitRow = (hit && hit.section == 0 && hit.row >= 0 && hit.row < count)
+            ? hit.row : DKDetailNearestRowForOffsetY(table, (CGFloat)offsetY);
+    }
     CGRect hitRect = CGRectZero;
     if (!DKDetailTableGetRowRect(table, hitRow, &hitRect)) return nativeIndex;
 

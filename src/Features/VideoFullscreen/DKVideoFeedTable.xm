@@ -379,22 +379,27 @@ BOOL DKVideoFeedTablePrepareForController(UIViewController *controller, UITableV
     CGRect adjusted = DKVideoFeedTableAdjustFrame(self, frame);
     if (CGRectIsNull(adjusted)) { %orig; return; }
     gHitTableSetFrame++;
+    if (CGRectEqualToRect(adjusted, self.frame)) return;
     %orig(adjusted);
 }
 
 - (void)setBounds:(CGRect)bounds {
-    if (!CGSizeEqualToSize(bounds.size, self.bounds.size)) {
+    CGRect adjusted = DKVideoFeedTableAdjustBounds(self, bounds);
+    CGRect effective = CGRectIsNull(adjusted) ? bounds : adjusted;
+    if (fabs(effective.size.width - self.bounds.size.width) > kDKFeedTolerance
+        || fabs(effective.size.height - self.bounds.size.height) > kDKFeedTolerance) {
         DKVideoSwitchSpeedHandleBoundsSizeChange(self);
     }
-    CGRect adjusted = DKVideoFeedTableAdjustBounds(self, bounds);
     if (CGRectIsNull(adjusted)) { %orig; return; }
     gHitTableSetFrame++;
+    if (CGRectEqualToRect(adjusted, self.bounds)) return;
     %orig(adjusted);
 }
 
 - (void)setCenter:(CGPoint)center {
     CGPoint adjusted = center;
     if (!DKVideoFeedTableAdjustCenter(self, center, &adjusted)) { %orig; return; }
+    if (CGPointEqualToPoint(adjusted, self.center)) return;
     %orig(adjusted);
 }
 
@@ -406,22 +411,27 @@ BOOL DKVideoFeedTablePrepareForController(UIViewController *controller, UITableV
     CGRect adjusted = DKVideoFeedTableAdjustFrame(self, frame);
     if (CGRectIsNull(adjusted)) { %orig; return; }
     gHitTableSetFrame++;
+    if (CGRectEqualToRect(adjusted, self.frame)) return;
     %orig(adjusted);
 }
 
 - (void)setBounds:(CGRect)bounds {
-    if (!CGSizeEqualToSize(bounds.size, self.bounds.size)) {
+    CGRect adjusted = DKVideoFeedTableAdjustBounds(self, bounds);
+    CGRect effective = CGRectIsNull(adjusted) ? bounds : adjusted;
+    if (fabs(effective.size.width - self.bounds.size.width) > kDKFeedTolerance
+        || fabs(effective.size.height - self.bounds.size.height) > kDKFeedTolerance) {
         DKVideoSwitchSpeedHandleBoundsSizeChange(self);
     }
-    CGRect adjusted = DKVideoFeedTableAdjustBounds(self, bounds);
     if (CGRectIsNull(adjusted)) { %orig; return; }
     gHitTableSetFrame++;
+    if (CGRectEqualToRect(adjusted, self.bounds)) return;
     %orig(adjusted);
 }
 
 - (void)setCenter:(CGPoint)center {
     CGPoint adjusted = center;
     if (!DKVideoFeedTableAdjustCenter(self, center, &adjusted)) { %orig; return; }
+    if (CGPointEqualToPoint(adjusted, self.center)) return;
     %orig(adjusted);
 }
 

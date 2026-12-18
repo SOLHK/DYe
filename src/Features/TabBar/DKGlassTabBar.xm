@@ -3397,11 +3397,9 @@ static void DKGlassMakeBar(DKTabBarCollapseSide side, CGRect frame) API_AVAILABL
 - (void)trackTouch:(UITouch *)touch ended:(BOOL)ended {
     CGPoint point = [touch locationInView:touch.window];
     CGFloat dx = point.x - _origin.x, dy = point.y - _origin.y;
-    CGFloat instantVelY = _velocityY;
     NSTimeInterval dt = touch.timestamp - _lastTime;
     if (dt > 0.0004) {
         CGFloat sampleY = (CGFloat)DKDockLimit((point.y - _lastPoint.y) / dt, -2500.0, 2500.0);
-        instantVelY = sampleY;
         if (!_hasVelocity) {
             _velocityY = sampleY;
             _hasVelocity = YES;
@@ -3466,7 +3464,7 @@ static void DKGlassMakeBar(DKTabBarCollapseSide side, CGRect frame) API_AVAILABL
         self.state = UIGestureRecognizerStateEnded;
     } else if (decision.action == DKFeedPanActionUpdate || decision.action == DKFeedPanActionNone) {
         double target = DKFeedDirectMacroTarget(&_pan, decision, gHostSide == DKTabBarCollapseSideSiriai);
-        DKGlassTabBarUpdateFeedDragMotion2D((CGFloat)target, dx * 0.24, dy, 0.0, instantVelY, point, touch.timestamp);
+        DKGlassTabBarUpdateFeedDragMotion2D((CGFloat)target, dx * 0.24, dy, 0.0, _velocityY, point, touch.timestamp);
     }
 }
 

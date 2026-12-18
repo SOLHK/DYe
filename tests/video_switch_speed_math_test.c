@@ -63,7 +63,7 @@ static void test_release_and_programmatic_curves(void) {
         double dur = durations[d];
         for (size_t v = 0; v < sizeof(releaseVels) / sizeof(releaseVels[0]); v++) {
             double s0 = DKVideoSwitchInitialNormalizedSlope(releaseVels[v], 820.0, dur, 1);
-            check_true(s0 >= 0.45 - 1e-9 && s0 <= 2.80 + 1e-9, "initial slope stays inside monotonic zero-overshoot [0.45, 2.80] domain");
+            check_true(s0 >= 1.70 - 1e-9 && s0 <= 2.00 + 1e-9, "initial slope stays inside unified pure-deceleration [1.70, 2.00] band");
             check_near(DKVideoSwitchInterpolateProgress(0.0, s0, 0), 0.0, 1e-9, "starts at exact 0.0");
             check_near(DKVideoSwitchInterpolateProgress(1.0, s0, 0), 1.0, 1e-9, "lands at exact 1.0");
 
@@ -81,9 +81,7 @@ static void test_release_and_programmatic_curves(void) {
                 double p = DKVideoSwitchInterpolateProgress(u, s0, 0);
                 double dp = p - prev;
                 check_true(p > prev && p <= 1.0 + 1e-12, "strictly monotonic Hermite cubic without overshoot");
-                if (s0 >= 1.5 - 1e-9) {
-                    check_true(dp <= prevStep + 1e-12, "pure deceleration from frame 1 when slope >= 1.5");
-                }
+                check_true(dp <= prevStep + 1e-12, "pure deceleration from frame 1 across every flick speed and duration");
                 // Verify exact identity with CoreAnimation cubic Bezier control points.
                 double bx = 3.0 * om * om * u * (double)c1x + 3.0 * om * u * u * (double)c2x + u * u * u;
                 double by = 3.0 * om * om * u * (double)c1y + 3.0 * om * u * u * (double)c2y + u * u * u;
@@ -101,10 +99,17 @@ static void test_release_and_programmatic_curves(void) {
         }
     }
 
-    // Verify 1:1 release velocity continuity at 0.50s (no 3x launch explosion on 1200 pt/s drag lift).
-    double s050 = DKVideoSwitchInitialNormalizedSlope(1200.0, 820.0, 0.50, 1);
-    double v050 = DKVideoSwitchInterpolateProgress(1e-7, s050, 0) * 820.0 / (0.50 * 1e-7);
-    check_near(v050, 1200.0, 0.05, "0.50s 1200pt/s drag release preserves exact finger velocity without surge");
+    // Verify unified smooth glide consistency across gentle vs brisk releases at 0.50s
+    // (no mid-air acceleration on slow lifts, no brake-wall crawl on fast flicks).
+    double sSlow = DKVideoSwitchInitialNormalizedSlope(200.0, 820.0, 0.50, 1);
+    double sMid = DKVideoSwitchInitialNormalizedSlope(1200.0, 820.0, 0.50, 1);
+    double sFast = DKVideoSwitchInitialNormalizedSlope(4500.0, 820.0, 0.50, 1);
+    check_true(sSlow >= 1.70 && sSlow < sMid && sMid < sFast && sFast <= 2.00,
+               "slope varies gently and monotonically inside unified [1.70, 2.00] band");
+    double pMidSlow = DKVideoSwitchInterpolateProgress(0.50, sSlow, 0);
+    double pMidFast = DKVideoSwitchInterpolateProgress(0.50, sFast, 0);
+    check_true(fabs(pMidFast - pMidSlow) < 0.045,
+               "midpoint progress stays tightly unified across gentle and brisk releases");
 
     // Verify C-infinity continuity across every 0.01s duration step (0.05s..3.00s).
     double prevMid = DKVideoSwitchInterpolateProgress(0.5, DKVideoSwitchInitialNormalizedSlope(1500.0, 820.0, 0.05, 1), 0);
@@ -160,16 +165,12 @@ static void test_bidirectional_release_timing(void) {
     for (int direction = -1; direction <= 1; direction += 2) {
         const double delta = direction * page * 0.75;
         const double duration = DKVideoSwitchReleaseDuration(0.54, delta, page);
-        double tBlend = duration / (duration + 0.85);
-        double minSlope = 0.45 + 0.20 * (1.0 - tBlend);
-        double maxSlope = 2.80 - 0.65 * tBlend;
         for (int speed = 0; speed <= 2400; speed += 600) {
             double slope = DKVideoSwitchInitialNormalizedSlope(speed * direction, delta, duration, 1);
             double startVelocity = DKVideoSwitchInterpolateProgress(1e-7, slope, 0) * delta / (duration * 1e-7);
-            double minSpeed = minSlope * fabs(delta) / duration;
-            double maxSpeed = maxSlope * fabs(delta) / duration;
-            double expectedSpeed = fmin(maxSpeed, fmax((double)speed, minSpeed));
-            check_near(startVelocity, direction * expectedSpeed, 0.05, "release matches finger velocity within smooth cubic bounds");
+            double expectedSpeed = slope * fabs(delta) / duration;
+            check_near(startVelocity, direction * expectedSpeed, 0.05, "release matches unified curve velocity in both directions");
+            check_true(slope >= 1.70 - 1e-9 && slope <= 2.00 + 1e-9, "bidirectional release slope stays in unified band");
         }
         double s = DKVideoSwitchInitialNormalizedSlope(2400 * direction, delta, duration, 1);
         for (int hz = 60; hz <= 120; hz += 60) {

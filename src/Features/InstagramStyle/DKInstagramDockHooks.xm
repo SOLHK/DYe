@@ -196,9 +196,9 @@ static void DKInsDockPublishTopIfChanged(BOOL exact) {
     CGRect capInWin = [gInsDockView convertRect:[gInsDockView layoutCapsuleFrameInSelf] toView:window];
     if (CGRectIsEmpty(capInWin)) return;
     CGFloat top = CGRectGetMinY(capInWin);
-    // 120Hz 亚像素连续联动：消除原先 0.75pt/0.45pt 粗量化在 TikTok 8pt 行程内仅跳变 ~10 次造成的肉眼卡顿阶梯感；
-    // 运动帧走 O(1) 纯浮点位移快路径 DKProgressOffsetFollowLiveDockTop（~0.01ms/帧），落位帧走精确对齐。
-    const CGFloat stepQuantum = 0.015;
+    // 120Hz 流畅联动：0.15pt（半个 @3x 物理像素）消除微上提/微下拉期间每秒 120 次高频无效广播，
+    // 同时落位帧保持 1e-4pt 精确对齐，视觉完全零阶梯且零主线程拥堵。
+    const CGFloat stepQuantum = 0.15;
     BOOL same = exact ? (fabs(top - gInsPublishedDockTop) < 1e-4) : (fabs(top - gInsPublishedDockTop) < stepQuantum);
     BOOL shouldPublish = !same || (exact && !gInsPublishedDockExact);
     gInsPublishedDockExact = exact;
@@ -429,14 +429,19 @@ static void DKInsDockReadPresentedPose(double *progOut, double *sxOut, double *s
     double shellX = gInsDockShellX;
     double shellY = gInsDockShellY;
     if (active && gInsDockView) {
-        CGFloat shownW = 0.0;
-        CGPoint shownC = CGPointZero;
-        if ([gInsDockView readPresentedCapsuleWidth:&shownW center:&shownC]) {
-            DKDisplayedDock2D shown = DKDockReadPresentation2D(
-                gInsPrevDockPose, gInsLastDockPose, shownW, shownC.x, shownC.y);
-            progress = shown.progress;
-            shellX = shown.shellX;
-            shellY = shown.shellY;
+        double segSpan = hypot(gInsLastDockPose.centerX - gInsPrevDockPose.centerX,
+                               gInsLastDockPose.centerY - gInsPrevDockPose.centerY)
+                       + fabs(gInsLastDockPose.width - gInsPrevDockPose.width);
+        if (segSpan >= 0.08) {
+            CGFloat shownW = 0.0;
+            CGPoint shownC = CGPointZero;
+            if ([gInsDockView readPresentedCapsuleWidth:&shownW center:&shownC]) {
+                DKDisplayedDock2D shown = DKDockReadPresentation2D(
+                    gInsPrevDockPose, gInsLastDockPose, shownW, shownC.x, shownC.y);
+                progress = shown.progress;
+                shellX = shown.shellX;
+                shellY = shown.shellY;
+            }
         }
     }
     if (progOut) *progOut = progress;
@@ -470,6 +475,7 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
     CGPoint _trackAnchor;
     CGPoint _lastPoint;
     NSTimeInterval _lastTime;
+    CGFloat _velX;
     CGFloat _velY;
     BOOL _hasVel;
     BOOL _verticalEnabled;
@@ -503,6 +509,7 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
     UITouch *t = touches.anyObject;
     _origin = _trackAnchor = _lastPoint = [t locationInView:t.window];
     _lastTime = t.timestamp;
+    _velX = 0.0;
     _velY = 0.0;
     _hasVel = NO;
     _tracking = NO;
@@ -530,15 +537,17 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
     CGPoint pt = [t locationInView:t.window];
     CGFloat rawDx = pt.x - _origin.x;
     CGFloat rawDy = pt.y - _origin.y;
-    CGFloat instVY = _velY;
     NSTimeInterval dt = t.timestamp - _lastTime;
     if (dt > 0.0004) {
-        instVY = (CGFloat)DKDockLimit((pt.y - _lastPoint.y) / dt, -2500.0, 2500.0);
+        CGFloat instVX = (CGFloat)DKDockLimit((pt.x - _lastPoint.x) / dt, -2800.0, 2800.0);
+        CGFloat instVY = (CGFloat)DKDockLimit((pt.y - _lastPoint.y) / dt, -2500.0, 2500.0);
         if (!_hasVel) {
+            _velX = instVX;
             _velY = instVY;
             _hasVel = YES;
         } else {
             CGFloat alpha = (CGFloat)(-expm1(-dt / 0.014));
+            _velX += (instVX - _velX) * alpha;
             _velY += (instVY - _velY) * alpha;
         }
         _lastPoint = pt;
@@ -608,7 +617,7 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
     if (d.action == DKFeedPanActionUpdate || d.action == DKFeedPanActionNone) {
         target = DKFeedDirectMacroTarget(&_pan, d, DKInsDockUsesSiriai());
     }
-    DKInstagramDockUpdateFeedDragMotion2D((CGFloat)target, dx * 0.24, dy, 0.0, instVY, pt, t.timestamp);
+    DKInstagramDockUpdateFeedDragMotion2D((CGFloat)target, dx * 0.24, dy, _velX * 0.24, _velY, pt, t.timestamp);
 }
 
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
@@ -633,6 +642,7 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
     _tracking = NO;
     gInsDirectDragActive = NO;
     _hasVel = NO;
+    _velX = 0.0;
     _velY = 0.0;
 }
 
@@ -1064,6 +1074,10 @@ BOOL DKInstagramDockMotionBusy(void) {
     if (!DKInstagramBottomDockActive() || !gInsDockMotionInit) return NO;
     return gInsDockFollowing || gInsDirectDragActive
         || (gInsDockDisplayLink && !gInsDockDisplayLink.paused && DKDockMotionDefersLayout(&gInsDockMotion));
+}
+
+BOOL DKInstagramDockIsDirectDragging(void) {
+    return gInsDirectDragActive;
 }
 
 BOOL DKInstagramDockIsCovered(void) {

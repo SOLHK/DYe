@@ -276,27 +276,30 @@ static BOOL DKVideoSwitchIsEligiblePagingTable(UITableView *table, id delegate) 
 
     if (cellsMounted()) return YES;
 
-    // Boundary start (e.g. programmatic scrollToNextVideo): invisibly nudge model contentOffset by 1pt
+    // Boundary start (e.g. programmatic scrollToNextVideo): invisibly nudge model contentOffset by 1..2pt
     // toward destY to mount both cells before attaching CABasicAnimation(from: startY, to: destY).
     CGFloat dir = (destY > startY) ? 1.0 : -1.0;
     CGFloat minY = -inset;
     CGFloat maxY = MAX(minY, contentH - pageH + table.adjustedContentInset.bottom);
-    CGFloat anchorY = MAX(minY, MIN(maxY, startY + dir));
-    if (fabs(anchorY - startY) <= 0.25) return NO;
-
     CGPoint prevOffset = table.contentOffset;
     uint64_t gen = _transitionGeneration;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    _internalExpectedY = anchorY;
-    _internalSettingOffset = YES;
-    table.contentOffset = CGPointMake(offsetX, anchorY);
-    _internalSettingOffset = NO;
-    [table layoutIfNeeded];
-    [CATransaction commit];
+    const CGFloat nudges[2] = { 1.0, 2.0 };
+    for (int i = 0; i < 2; i++) {
+        CGFloat anchorY = MAX(minY, MIN(maxY, startY + dir * nudges[i]));
+        if (fabs(anchorY - startY) <= 0.25) continue;
 
-    if (_transitionGeneration != gen) return NO;
-    if (cellsMounted()) return YES;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        _internalExpectedY = anchorY;
+        _internalSettingOffset = YES;
+        table.contentOffset = CGPointMake(offsetX, anchorY);
+        _internalSettingOffset = NO;
+        [table layoutIfNeeded];
+        [CATransaction commit];
+
+        if (_transitionGeneration != gen) return NO;
+        if (cellsMounted()) return YES;
+    }
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -308,7 +311,7 @@ static BOOL DKVideoSwitchIsEligiblePagingTable(UITableView *table, id delegate) 
     return NO;
 }
 
-- (void)attachBoundsAnimationForTable:(UITableView *)table generation:(uint64_t)gen {
+- (void)attachBoundsAnimationForTable:(UITableView *)table generation:(uint64_t)gen elapsed:(CFTimeInterval)elapsed {
     if (!table) return;
     CGRect bounds = table.bounds;
     CGRect fromBounds = CGRectMake(_offsetX, _startY, bounds.size.width, bounds.size.height);
@@ -327,6 +330,13 @@ static BOOL DKVideoSwitchIsEligiblePagingTable(UITableView *table, id delegate) 
     anim.fromValue = [NSValue valueWithCGRect:fromBounds];
     anim.toValue = [NSValue valueWithCGRect:toBounds];
     anim.duration = _effectiveDur;
+    if (elapsed > 0.002 && _effectiveDur > 0.01) {
+        CFTimeInterval clampedElapsed = MIN(elapsed, _effectiveDur * 0.85);
+        CFTimeInterval layerNow = [table.layer convertTime:CACurrentMediaTime() fromLayer:nil];
+        if (isfinite(layerNow)) {
+            anim.beginTime = layerNow - clampedElapsed;
+        }
+    }
     anim.timingFunction = [CAMediaTimingFunction functionWithControlPoints:c1x :c1y :c2x :c2y];
     anim.fillMode = kCAFillModeForwards;
     anim.removedOnCompletion = NO;
@@ -554,11 +564,11 @@ static BOOL DKVideoSwitchIsEligiblePagingTable(UITableView *table, id delegate) 
         [self updateGlobalTrackingState];
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
-        [self attachBoundsAnimationForTable:table generation:gen];
+        [self attachBoundsAnimationForTable:table generation:gen elapsed:0.0];
         [CATransaction commit];
 
         // Halt UIKit's deceleration on the immediate same runloop turn before CA commits to backboardd;
-        // if stopScrollingAndZooming clears table.layer animations, re-attach in the same transaction.
+        // if stopScrollingAndZooming clears table.layer animations, re-attach preserving elapsed time.
         if (!isProgrammatic) {
             __weak typeof(self) weakSelf = self;
             CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
@@ -570,9 +580,14 @@ static BOOL DKVideoSwitchIsEligiblePagingTable(UITableView *table, id delegate) 
                 DKVideoSwitchStopNativeDecelerationIfNeeded(t);
                 if (driver.animating && driver->_layerAnimating && driver->_transitionGeneration == gen
                     && ![t.layer animationForKey:kDKVideoSwitchBoundsAnimKey]) {
+                    CFTimeInterval elapsed = MAX(0.0, CACurrentMediaTime() - driver->_startTime);
+                    if (elapsed >= driver->_effectiveDur - 0.008) {
+                        [driver finishAtDestinationImmediately];
+                        return;
+                    }
                     [CATransaction begin];
                     [CATransaction setDisableActions:YES];
-                    [driver attachBoundsAnimationForTable:t generation:gen];
+                    [driver attachBoundsAnimationForTable:t generation:gen elapsed:elapsed];
                     [CATransaction commit];
                 }
             });

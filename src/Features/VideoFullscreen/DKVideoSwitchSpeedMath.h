@@ -75,16 +75,16 @@ static inline double DKVideoSwitchInitialNormalizedSlope(double offsetVelPtsPerS
     double alignedVel = (deltaY > 0.0) ? offsetVelPtsPerSec : -offsetVelPtsPerSec;
     if (!isfinite(alignedVel) || alignedVel < 0.0) alignedVel = 0.0;
 
-    // Smooth C-infinity slope envelope across all durations (0.01s..3.00s):
-    // matches actual finger velocity 1:1 without release velocity explosions at 0.3s-0.6s
-    // or braking-wall / tail-stall artifacts at 2.0s-3.0s, strictly within the [0, 3] monotonic cubic domain.
-    double tBlend = effectiveDuration / (effectiveDuration + 0.85);
-    double minSlope = 0.45 + 0.20 * (1.0 - tBlend);
-    double maxSlope = 2.80 - 0.65 * tBlend;
+    // Unified pure-deceleration slope band across all durations (0.01s..3.00s) and flick speeds:
+    // keeps s0 strictly in [1.70, 2.00] (always > 1.50 so p''(u) < 0 everywhere: zero mid-air
+    // acceleration on gentle lifts, zero brake-wall / slow-tail crawl on brisk flicks, and a
+    // consistent silky-smooth glide rate across consecutive up/down video switches).
     double rawSlope = alignedVel * effectiveDuration / fabs(deltaY);
-    if (rawSlope < minSlope) return minSlope;
-    if (rawSlope > maxSlope) return maxSlope;
-    return rawSlope;
+    double baseSlope = 1.85;
+    double s0 = baseSlope + 0.15 * tanh((rawSlope - baseSlope) / 0.90);
+    if (s0 < 1.70) return 1.70;
+    if (s0 > 2.00) return 2.00;
+    return s0;
 }
 
 // Exact CAMediaTimingFunction control points matching DKVideoSwitchInterpolateProgress identically.

@@ -617,6 +617,8 @@ static NSString *const DKKeyCustomVideoSwitchSpeedCentiseconds = @"DYKillerCusto
 static NSString *const DKKeyFeedStyleMode            = @"DYKillerFeedStyleMode";
 // Instagram风子功能开关（反向存值，未写入默认开启，可在「Instagram风」设置页逐项单独开关）。
 static NSString *const DKKeyInsTopBarLayout          = @"DYKillerInsDisableTopBarLayout";
+// 顶部「Reels · 好友」界面允许自由左滑/滑出其他页面（正向存值，默认关闭：仅允许在顶部已显示的按钮之间左右滑动切换）。
+static NSString *const DKKeyInsTopBarFreeLeftSwipe   = @"DYKillerInsTopBarFreeLeftSwipe";
 static NSString *const DKKeyInsTopLeftPublish        = @"DYKillerInsDisableTopLeftPublish";
 static NSString *const DKKeyInsHideTopSearch         = @"DYKillerInsDisableHideTopSearch";
 static NSString *const DKKeyInsTopBarAutoHide        = @"DYKillerInsDisableTopBarAutoHide";

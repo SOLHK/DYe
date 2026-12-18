@@ -1274,10 +1274,12 @@ CGFloat DKInstagramAuthorSyncLiveDockTopForPage(UIViewController *page, CGFloat 
     CGFloat clampedBottom = MAX(120.0 + cardSize.height, targetBottom);
     CGFloat liveAvatarTop = clampedBottom - cardSize.height;
     CGFloat targetCenterY = clampedBottom - cardSize.height * 0.5;
-    if (fabs(card.center.y - targetCenterY) > 0.0005) {
-        [card.layer removeAnimationForKey:@"position"];
-        card.center = CGPointMake(card.center.x, targetCenterY);
+    if (fabs(card.center.y - targetCenterY) <= 0.04
+        && objc_getAssociatedObject(card, &kDKInsAuthorProgressAnchorKey) != nil) {
+        return liveAvatarTop;
     }
+    [card.layer removeAnimationForKey:@"position"];
+    card.center = CGPointMake(card.center.x, targetCenterY);
     objc_setAssociatedObject(card, &kDKInsAuthorProgressAnchorKey,
                              [NSValue valueWithCGPoint:CGPointMake(rootH, clampedBottom)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(card, &kDKInsAuthorLastAvatarTopKey,

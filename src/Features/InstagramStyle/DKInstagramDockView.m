@@ -263,6 +263,8 @@ static BOOL DKInsApplyClearGlassToPlatter(UIView *platter,
     NSUInteger _nativeButtonSlotCount;
     NSArray<UIView *> *_nativeHighlightViews;
     CGRect _nativePlatterInBar;
+    CGRect _cachedNativeSelRectInPlatter;
+    DKInsBottomTab _cachedNativeSelRectTab;
     CGRect _lastLaidOutBounds;
     CGFloat _lastSafeBottom;
     CGFloat _nativeBaseScaleX;
@@ -577,6 +579,9 @@ static BOOL DKInsApplyClearGlassToPlatter(UIView *platter,
         _nativeSelectionView = selView;
         _nativeLensCarrier = (selView.superview && selView.superview.subviews.count == 1)
             ? selView.superview.layer : selView.layer;
+        _cachedNativeSelRectInPlatter = (selView && selView.superview && platter)
+            ? [selView convertRect:selView.bounds toView:platter] : CGRectZero;
+        _cachedNativeSelRectTab = _selectedTab;
 
         NSMutableArray<UIView *> *highlights = [NSMutableArray arrayWithCapacity:4];
         DKInsDockCollectHighlightViews(_nativeTabBar, highlights, 0);
@@ -1776,7 +1781,9 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
                 t.m41 = MAX(-5.5, MIN(5.5, ix));
                 t.m42 = MAX(-4.5, MIN(4.5, iy));
             }
-            if (!CATransform3DEqualToTransform(btn.layer.sublayerTransform, t)) {
+            CATransform3D cur = btn.layer.sublayerTransform;
+            if (fabs(cur.m11 - t.m11) > 1e-4 || fabs(cur.m22 - t.m22) > 1e-4
+                || fabs(cur.m41 - t.m41) > 0.01 || fabs(cur.m42 - t.m42) > 0.01) {
                 btn.layer.sublayerTransform = t;
             }
             if (fabs(btn.alpha - iconAlpha) > 0.002) {
@@ -1846,7 +1853,8 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
     double p = fmax(0.0, fmin(1.0, rawP));
     double overtravel = rawP - p;
 
-    BOOL atRest = (fabs(rawP) <= 0.0004 && fabs(f.shellY) < 0.03 && fabs(f.shellX) < 0.03
+    BOOL atRest = (f.settled != 0
+                   && fabs(rawP) <= 0.0004 && fabs(f.shellY) < 0.03 && fabs(f.shellX) < 0.03
                    && fabs(f.strain) < 0.003 && fabs(f.strainX) < 0.003
                    && fabs((f.stretchX > 0.5 ? f.stretchX : 1.0) - 1.0) < 0.001
                    && fabs(f.tiltAngle) < 0.0004
@@ -2052,42 +2060,45 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
     CGFloat layMidY = CGRectGetMidY(rest) + layoutDy;
     _layoutCapsuleFrame = CGRectMake(layMidX - layW * 0.5, layMidY - layH * 0.5, layW, layH);
 
-    // 3. 液态玻璃纯 2D 仿射连续亚像素弹性变形（去除 m14 非仿射透视与 m12/m21 斜切以保持硬件 2D 合成快路径，
-    //    同时彻底废除原先 0.05pt / 0.001 阶梯取整与 0.08pt 硬死区跳变，以 C1 平滑斜坡实现 120Hz 零锯齿丝滑形变）
-    CATransform3D glass3D = CATransform3DIdentity;
+    // 3. 单管线纯 GPU 2D 弹性合成：
+    //    将弹性拉伸与微折射位移以零死区 C2 连续形式直接合入顶层宿主 transform + center，
+    //    彻底避免在 120Hz 动画期间改写 iOS 26/27 _UITabBarPlatterView.layer.sublayerTransform
+    //    触发 UIGlassEffect/CABackdropLayer 重投影掉帧，同时完整保留物理引擎全部弹性、压扁反补偿与透镜滞后。
     CGFloat visibleGlass = (CGFloat)DKDockLimit((visH - 8.0) / 18.0, 0.0, 1.0);
+    double warpSx = 1.0;
+    double warpSy = 1.0;
+    double warpTx = 0.0;
+    double warpTy = 0.0;
     if (!reduceMotion && visibleGlass > 1e-4) {
         DKDockGlassWarp warp = DKDockGlassProject(f, rest.size.width, visH, MAX(0.05, renderSy));
-        double dSx = (warp.scaleX - 1.0) * 0.78;
-        double dSy = (warp.scaleY - 1.0) * (_siriaiMode ? 1.15 : 0.84);
-        double tx2D = DKDockAffinePlatterShiftX(f, rest.size.width, visH);
-        double ty2D = warp.offsetY * (_siriaiMode ? 1.05 : 0.28);
-        double warpMag = fmax(fmax(fabs(dSx), fabs(dSy)) / 0.0009,
-                              fmax(fabs(tx2D), fabs(ty2D)) / 0.030);
-        if (warpMag > 0.02) {
-            double ramp = DKSiriaiSmoothstep(0.02, 0.48, fmin(1.0, warpMag));
-            glass3D.m11 = (CGFloat)(1.0 + dSx * ramp);
-            glass3D.m22 = (CGFloat)(1.0 + dSy * ramp);
-            glass3D.m41 = (CGFloat)(tx2D * ramp);
-            glass3D.m42 = (CGFloat)(ty2D * ramp);
-        }
+        double dSx = DKDockLimit((warp.scaleX - 1.0) * 0.78, -0.045, 0.045);
+        double dSy = DKDockLimit((warp.scaleY - 1.0) * (_siriaiMode ? 1.10 : 0.80), -0.055, 0.055);
+        warpSx = 1.0 + dSx * (double)visibleGlass;
+        warpSy = 1.0 + dSy * (double)visibleGlass;
+        warpTx = DKDockAffinePlatterShiftX(f, rest.size.width, visH) * (double)visibleGlass;
+        warpTy = DKDockLimit(warp.offsetY * (_siriaiMode ? 0.95 : 0.26) * (double)renderSy, -2.2, 2.2) * (double)visibleGlass;
     }
+
+    CGFloat finalRenderSx = (CGFloat)fmax(0.12, (double)renderSx * warpSx);
+    CGFloat finalRenderSy = (CGFloat)fmax(0.05, (double)renderSy * warpSy);
 
     if (useNative) {
         CGFloat barMidX = CGRectGetMidX(_nativeTabBar.bounds);
         CGFloat barMidY = CGRectGetMidY(_nativeTabBar.bounds);
         CGFloat platterMidX = CGRectGetMidX(_nativePlatterInBar);
         CGFloat platterMidY = CGRectGetMidY(_nativePlatterInBar);
-        CGFloat scaleX = _nativeBaseScaleX * renderSx;
-        CGFloat scaleY = _nativeBaseScaleY * renderSy;
-        CGPoint barCenter = CGPointMake(capMidX + (barMidX - platterMidX) * scaleX,
-                                        capMidY + (barMidY - platterMidY) * scaleY);
+        CGFloat scaleX = _nativeBaseScaleX * finalRenderSx;
+        CGFloat scaleY = _nativeBaseScaleY * finalRenderSy;
+        CGPoint barCenter = CGPointMake(capMidX + (CGFloat)warpTx + (barMidX - platterMidX) * scaleX,
+                                        capMidY + (CGFloat)warpTy + (barMidY - platterMidY) * scaleY);
         CGAffineTransform barT = CGAffineTransformMakeScale(scaleX, scaleY);
-        if (!CGAffineTransformEqualToTransform(_nativeTabBar.transform, barT)) {
+        CGAffineTransform curBarT = _nativeTabBar.transform;
+        if (fabs(curBarT.a - barT.a) > 1e-4 || fabs(curBarT.d - barT.d) > 1e-4
+            || fabs(curBarT.b) > 1e-4 || fabs(curBarT.c) > 1e-4) {
             _nativeTabBar.transform = barT;
         }
-        if (fabs(_nativeTabBar.center.x - barCenter.x) > 0.0005
-            || fabs(_nativeTabBar.center.y - barCenter.y) > 0.0005) {
+        if (fabs(_nativeTabBar.center.x - barCenter.x) > 0.005
+            || fabs(_nativeTabBar.center.y - barCenter.y) > 0.005) {
             _nativeTabBar.center = barCenter;
         }
         _nativeTabBar.userInteractionEnabled = dockInteractive;
@@ -2111,25 +2122,32 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
             _directBadgeLabel.alpha = badgeAlpha;
         }
 
-        DKInsDockSetMaterialTransform(&_nativeShellPose, _nativePlatter.layer, glass3D);
+        // 保持 _nativePlatter.layer.sublayerTransform 为恒等矩阵，彻底消除 UIGlassEffect 重投影卡顿
+        DKInsDockSetMaterialTransform(&_nativeShellPose, nil, CATransform3DIdentity);
         CATransform3D lens3D = CATransform3DIdentity;
         if (!reduceMotion && visibleGlass > 1e-4 && _nativeLensCarrier) {
             CGFloat invX = 1.0 / MAX(0.05, scaleX);
             CGFloat invY = 1.0 / MAX(0.05, scaleY);
-            CGRect selRect = (_nativeSelectionView && _nativeSelectionView.superview && _nativePlatter)
-                ? [_nativeSelectionView convertRect:_nativeSelectionView.bounds toView:_nativePlatter] : CGRectZero;
+            if ((CGRectIsEmpty(_cachedNativeSelRectInPlatter) || _cachedNativeSelRectTab != _selectedTab)
+                && _nativeSelectionView && _nativeSelectionView.superview && _nativePlatter) {
+                _cachedNativeSelRectInPlatter = [_nativeSelectionView convertRect:_nativeSelectionView.bounds toView:_nativePlatter];
+                _cachedNativeSelRectTab = _selectedTab;
+            }
+            CGRect selRect = _cachedNativeSelRectInPlatter;
             double rawLx = visibleGlass * f.pillLagX * 1.16 * invX;
-            CGFloat lx = (CGFloat)DKDockClampPillOffsetX(rawLx, (double)glass3D.m41,
+            CGFloat lx = (CGFloat)DKDockClampPillOffsetX(rawLx, 0.0,
                                                          CGRectGetMinX(selRect), CGRectGetMaxX(selRect),
                                                          CGRectGetWidth(_nativePlatter.bounds), 0.65, 4.5);
             CGFloat ly = MAX(-2.4, MIN(2.4, visibleGlass * (CGFloat)f.pillLagY * invY));
-            if (fabs(lx) > 0.001 || fabs(ly) > 0.001) {
+            if (fabs(lx) > 0.01 || fabs(ly) > 0.01) {
                 lens3D = CATransform3DMakeTranslation(lx, ly, 0.0);
             }
         }
         DKInsDockSetMaterialTransform(&_nativeLensPose, _nativeLensCarrier, lens3D);
     } else {
-        CGAffineTransform xform = CGAffineTransformScale(CGAffineTransformMakeTranslation(dx, dy), renderSx, renderSy);
+        CGAffineTransform xform = CGAffineTransformScale(
+            CGAffineTransformMakeTranslation(dx + (CGFloat)warpTx, dy + (CGFloat)warpTy),
+            finalRenderSx, finalRenderSy);
         _capsuleContainer.transform = xform;
         _capsuleContainer.alpha = glassAlpha;
         _capsuleContainer.userInteractionEnabled = dockInteractive;
@@ -2137,18 +2155,18 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
         if (fabs(_directBadgeLabel.alpha - badgeAlpha) > 0.002) {
             _directBadgeLabel.alpha = badgeAlpha;
         }
-        if (!CATransform3DEqualToTransform(_glassView.layer.sublayerTransform, glass3D)) {
-            _glassView.layer.sublayerTransform = glass3D;
+        if (!CATransform3DIsIdentity(_glassView.layer.sublayerTransform)) {
+            _glassView.layer.sublayerTransform = CATransform3DIdentity;
         }
         CATransform3D pill3D = CATransform3DIdentity;
         if (!reduceMotion && visibleGlass > 1e-4) {
             CGRect pillRect = _selectionPill.frame;
-            double rawLx = (double)glass3D.m41 + visibleGlass * f.pillLagX * 1.16 / MAX(0.25, renderSx);
+            double rawLx = visibleGlass * f.pillLagX * 1.16 / MAX(0.25, finalRenderSx);
             CGFloat lx = (CGFloat)DKDockClampPillOffsetX(rawLx, 0.0,
                                                          CGRectGetMinX(pillRect), CGRectGetMaxX(pillRect),
                                                          CGRectGetWidth(_capsuleContainer.bounds), 0.65, 4.5);
-            CGFloat ly = MAX(-2.4, MIN(2.4, visibleGlass * (CGFloat)f.pillLagY / MAX(0.25, renderSy)));
-            if (fabs(lx) > 0.001 || fabs(ly) > 0.001) {
+            CGFloat ly = MAX(-2.4, MIN(2.4, visibleGlass * (CGFloat)f.pillLagY / MAX(0.25, finalRenderSy)));
+            if (fabs(lx) > 0.01 || fabs(ly) > 0.01) {
                 pill3D = CATransform3DMakeTranslation(lx, ly, 0.0);
             }
         }
@@ -2158,7 +2176,7 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
     }
 
     // 4. 图标 1:1 反向等比防压扁与双轴惯性滞后
-    [self applyIconChoreographySX:renderSx sy:renderSy iconScale:iconScale iconAlpha:iconAlpha frame:f];
+    [self applyIconChoreographySX:finalRenderSx sy:finalRenderSy iconScale:iconScale iconAlpha:iconAlpha frame:f];
 
     [CATransaction commit];
 }

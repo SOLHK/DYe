@@ -531,12 +531,19 @@ static void DKInsPrepareRightRail(AWEPlayInteractionViewController *page, BOOL e
     if (!DKInstagramRightIconsActive()) return;
     UIView *right = page.rightContainerView;
     if (![right isKindOfClass:%c(AWEElementStackView)]) return;
+    UITableView *table = (id)DKFeedTableForView(right);
+    BOOL scrolling = table && (table.dragging || table.decelerating || DKVideoSwitchSpeedIsAnimatingTable(table));
+    // 滑动过程中若右侧栈已完成首轮重排且具有有效尺寸，直接轻量同步显隐而不强推同步 layoutIfNeeded，避免详情页/推荐流翻页掉帧。
+    if (entering && scrolling && !CGRectIsEmpty(right.bounds)
+        && objc_getAssociatedObject(right, &kDKInsRightOrigOrderKey) != nil) {
+        DKInsSyncRightRailStack((AWEElementStackView *)right);
+        return;
+    }
     [right setNeedsLayout];
     // 复用时 setModel: 和 willDisplay 常在同一帧。移动中的旧页面只标脏，入屏前仍同步排好。
     if (!entering) {
         if (!right.window) return;
-        UITableView *table = (id)DKFeedTableForView(right);
-        if (table.dragging || table.decelerating || DKVideoSwitchSpeedIsAnimatingTable(table)) return;
+        if (scrolling) return;
     }
     [UIView performWithoutAnimation:^{ [right layoutIfNeeded]; }];
 }
