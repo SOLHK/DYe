@@ -67,36 +67,48 @@ static inline double DKVideoSwitchInitialNormalizedSlope(double offsetVelPtsPerS
         return 0.0;
     }
     if (!isfinite(deltaY) || fabs(deltaY) <= 0.5 || !isfinite(effectiveDuration) || effectiveDuration <= 0.0001) {
-        return 1.50;
+        return 2.15;
     }
     double alignedVel = (deltaY > 0.0) ? offsetVelPtsPerSec : -offsetVelPtsPerSec;
     if (!isfinite(alignedVel) || alignedVel < 0.0) alignedVel = 0.0;
 
-    // A floor on the slope launches even a stationary release at 1.5 pages / duration.
-    double maxSlope = 1.50 + 1.05 / (1.0 + (effectiveDuration / 0.55) * (effectiveDuration / 0.55));
-    return fmin(maxSlope, alignedVel * effectiveDuration / fabs(deltaY));
+    // Monotonic ease-out floor guarantees immediate launch speed on release with zero mid-air re-acceleration,
+    // while matching fast-flick finger velocity within a smooth C2 landing envelope.
+    double tNorm = effectiveDuration / 0.75;
+    double inv = 1.0 / (1.0 + tNorm * tNorm);
+    double minSlope = 1.82 + 0.48 * inv;
+    double maxSlope = 1.98 + 1.52 * inv;
+    double rawSlope = alignedVel * effectiveDuration / fabs(deltaY);
+    if (rawSlope < minSlope) return minSlope;
+    if (rawSlope > maxSlope) return maxSlope;
+    return rawSlope;
 }
 
-// Follow the presentation clock at normal cadence. A missed frame gets at
-// most 1/8 extra on the next tick. For sustained overload, distribute the
-// backlog beyond four frames over subsequent ticks. Only an actual pause
-// between callbacks can skip to the end, never accumulated recovery time.
+// Follow the presentation clock directly across 60/80/120Hz cadence and 1-2 missed VSyncs so VRR transitions
+// never create 2:1 sawtooth velocity judder, while smoothly amortizing >3-frame main-thread stalls.
 static inline double DKVideoSwitchAdvanceElapsed(double elapsed, double previousWall, double wall,
                                                   double frameStep, double duration) {
     if (wall <= previousWall) return elapsed;
-    if (wall >= duration && wall - previousWall >= 0.25) return duration;
-    double backlog = fmax(0.0, previousWall - elapsed - 4.0 * frameStep);
-    double advance = frameStep + (frameStep + backlog) / 8.0;
-    return fmin(duration, fmin(wall, elapsed + advance));
+    double dt = wall - previousWall;
+    if (wall >= duration && dt >= 0.25) return duration;
+    double step = (isfinite(frameStep) && frameStep > 0.002 && frameStep <= 0.05) ? frameStep : (1.0 / 120.0);
+    double directWindow = step * 3.05;
+    double maxAdvance;
+    if (dt <= directWindow && (previousWall - elapsed) <= step * 0.25) {
+        maxAdvance = dt;
+    } else {
+        double backlog = fmax(0.0, wall - elapsed - step * 2.25);
+        maxAdvance = step * 2.25 + backlog * 0.25;
+    }
+    return fmin(duration, fmin(wall, elapsed + maxAdvance));
 }
 
 static inline double DKVideoSwitchInterpolateProgress(double u, double initialSlope, int programmatic) {
     if (!isfinite(u) || u <= 0.0) return 0.0;
     if (u >= 1.0) return 1.0;
     if (programmatic) return u * u * u * (10.0 + u * (-15.0 + 6.0 * u));
-    double s0 = isfinite(initialSlope) ? fmin(2.55, fmax(0.0, initialSlope)) : 0.0;
-    double om = 1.0 - u;
-    return 1.0 - om * om * (1.0 + (2.0 - s0) * u);
+    double s0 = isfinite(initialSlope) ? fmin(4.20, fmax(1.65, initialSlope)) : 2.15;
+    return 1.0 - pow(1.0 - u, s0);
 }
 
 // Continuous depth-focus breathing scale (1.000 -> 1.0 - maxDrop -> 1.000) strictly locked to

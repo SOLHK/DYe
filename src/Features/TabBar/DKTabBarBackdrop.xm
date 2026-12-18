@@ -148,6 +148,15 @@ NSString *DKTabBarBackdropStatus(void) {
     return out;
 }
 
+static void DKBackdropApplyNonAnimated(AWENormalModeTabBar *bar) {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [UIView performWithoutAnimation:^{
+        DKBackdropApply(bar);
+    }];
+    [CATransaction commit];
+}
+
 %hook AWENormalModeTabBar
 
 - (void)layoutSubviews {
@@ -155,6 +164,26 @@ NSString *DKTabBarBackdropStatus(void) {
     DKBackdropApply(self);
 }
 
+- (void)setBackgroundColor:(UIColor *)backgroundColor {
+    if ((DKBackdropShouldHide() || DKGlassTabBarActive()) && backgroundColor
+        && CGColorGetAlpha(backgroundColor.CGColor) > 0.001) {
+        %orig(UIColor.clearColor);
+        return;
+    }
+    %orig;
+}
+
+%end
+
+%group DKTabBarBackdropLightProgressHooks
+%hook AWENormalModeTabBar
+
+- (void)switchToLightModeWithProgress:(double)progress businessID:(id)businessID {
+    %orig;
+    DKBackdropApplyNonAnimated(self);
+}
+
+%end
 %end
 
 @interface AWEFakeTabBar : UITabBar
@@ -166,14 +195,24 @@ NSString *DKTabBarBackdropStatus(void) {
 - (void)layoutSubviews {
     %orig;
     if (DKBackdropShouldSuppressFakeTabBar()) {
-        DKBackdropSuppressFakeTabBarViews(self);
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [UIView performWithoutAnimation:^{
+            DKBackdropSuppressFakeTabBarViews(self);
+        }];
+        [CATransaction commit];
     }
 }
 
 - (void)didAddSubview:(UIView *)subview {
     %orig;
     if (DKBackdropShouldSuppressFakeTabBar()) {
-        DKBackdropSuppressFakeTabBarViews(self);
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [UIView performWithoutAnimation:^{
+            DKBackdropSuppressFakeTabBarViews(self);
+        }];
+        [CATransaction commit];
     }
 }
 
@@ -214,6 +253,10 @@ NSString *DKTabBarBackdropStatus(void) {
 
 %ctor {
     %init;
+    Class barClass = NSClassFromString(@"AWENormalModeTabBar");
+    if (barClass && class_getInstanceMethod(barClass, @selector(switchToLightModeWithProgress:businessID:))) {
+        %init(DKTabBarBackdropLightProgressHooks);
+    }
     if (NSClassFromString(@"AWEFakeTabBar")) {
         %init(DKTabBarBackdropFakeTabBarHooks);
     }

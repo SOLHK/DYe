@@ -16,6 +16,13 @@ void DKVideoSwitchSpeedCancelForTable(UIScrollView *scrollView);
 BOOL DKVideoSwitchSpeedInterceptOffset(UITableView *table, CGPoint offset, BOOL animated);
 BOOL DKVideoSwitchSpeedInterceptRow(UITableView *table, NSIndexPath *path);
 
+// Previews the resolved paged destination offset before %orig runs so Douyin can pre-warm the target cell at release.
+BOOL DKVideoSwitchSpeedPreviewReleaseTargetY(UITableView *table,
+                                             id delegate,
+                                             CGFloat offsetVelocityPtsPerSec,
+                                             CGFloat proposedTargetY,
+                                             CGFloat *outDestY);
+
 // Intercepts end-of-drag paging target after native page-snap & flick recovery resolve *targetContentOffset.
 // Returns YES if custom video switch speed took ownership of transitioning table to targetContentOffset->y.
 BOOL DKVideoSwitchSpeedInterceptRelease(UITableView *table,

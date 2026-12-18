@@ -465,6 +465,26 @@ NSString *DKGlassFeedRowHeightStats(void) {
 %end
 %end
 
+static BOOL DKFeedPrewarmAndResolveCustomRelease(UITableView *table,
+                                                 id delegate,
+                                                 DKFeedRelease release,
+                                                 CGPoint velocity,
+                                                 CGPoint *targetContentOffset,
+                                                 CGFloat *outVelPtsPerSec) {
+    if (!table || !targetContentOffset) return NO;
+    DKFeedRecoverNativeFlick(table, delegate, release, velocity, targetContentOffset);
+    CGFloat velPtsPerSec = (release.active && fabs(release.fingerY) > 1.0)
+        ? (-release.fingerY)
+        : (velocity.y * 1000.0);
+    if (outVelPtsPerSec) *outVelPtsPerSec = velPtsPerSec;
+    CGFloat destY = 0.0;
+    if (DKVideoSwitchSpeedPreviewReleaseTargetY(table, delegate, velPtsPerSec, targetContentOffset->y, &destY)) {
+        targetContentOffset->y = destY;
+        return YES;
+    }
+    return NO;
+}
+
 %group DKFeedSmoothPrivateScrollEnd
 %hook AWEFeedDataSafeTableView
 
@@ -473,16 +493,24 @@ NSString *DKGlassFeedRowHeightStats(void) {
     if (!targetContentOffset || !state.appliedNormalDeceleration || state.resolvingTarget
         || !DKFeedSmoothShouldBypassPageSnap(self)) {
         DKFeedRelease release = DKFeedReadRelease(self);
+        id del = (id)((UITableView *)self).delegate;
+        BOOL canCustom = !state.appliedNormalDeceleration && !state.resolvingTarget && targetContentOffset != NULL;
+        CGFloat velPtsPerSec = velocity.y * 1000.0;
+        BOOL prewarmed = NO;
+        if (canCustom && DKCustomVideoSwitchSpeedEnabled()) {
+            prewarmed = DKFeedPrewarmAndResolveCustomRelease((UITableView *)self, del, release, velocity, targetContentOffset, &velPtsPerSec);
+        }
         BOOL resolveCustom = targetContentOffset && state.appliedCustomSwitchBypass && !state.resolvingTarget;
         if (resolveCustom) state.resolvingTarget = YES;
         %orig;
         if (resolveCustom) state.resolvingTarget = NO;
-        if (!state.appliedNormalDeceleration && !state.resolvingTarget) {
-            id del = (id)((UITableView *)self).delegate;
-            DKFeedRecoverNativeFlick(self, del, release, velocity, targetContentOffset);
-            CGFloat velPtsPerSec = (release.active && fabs(release.fingerY) > 1.0)
-                ? (-release.fingerY)
-                : (velocity.y * 1000.0);
+        if (canCustom) {
+            if (!prewarmed) {
+                DKFeedRecoverNativeFlick(self, del, release, velocity, targetContentOffset);
+                velPtsPerSec = (release.active && fabs(release.fingerY) > 1.0)
+                    ? (-release.fingerY)
+                    : (velocity.y * 1000.0);
+            }
             DKVideoSwitchSpeedInterceptRelease((UITableView *)self, del, velPtsPerSec, targetContentOffset);
         }
         return;
@@ -642,15 +670,23 @@ NSString *DKGlassFeedRowHeightStats(void) {
     UITableView *table = self.tableView;
     DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable(table, NO);
     DKFeedRelease release = DKFeedReadRelease(table);
+    BOOL canCustom = (scrollView == table) && !state.appliedNormalDeceleration && !state.resolvingTarget && targetContentOffset != NULL;
+    CGFloat velPtsPerSec = velocity.y * 1000.0;
+    BOOL prewarmed = NO;
+    if (canCustom && DKCustomVideoSwitchSpeedEnabled()) {
+        prewarmed = DKFeedPrewarmAndResolveCustomRelease(table, self, release, velocity, targetContentOffset, &velPtsPerSec);
+    }
     BOOL resolveCustom = (scrollView == table) && targetContentOffset && state.appliedCustomSwitchBypass && !state.resolvingTarget;
     if (resolveCustom) state.resolvingTarget = YES;
     %orig;
     if (resolveCustom) state.resolvingTarget = NO;
-    if (scrollView == table && !state.appliedNormalDeceleration && !state.resolvingTarget) {
-        DKFeedRecoverNativeFlick(table, self, release, velocity, targetContentOffset);
-        CGFloat velPtsPerSec = (release.active && fabs(release.fingerY) > 1.0)
-            ? (-release.fingerY)
-            : (velocity.y * 1000.0);
+    if (canCustom) {
+        if (!prewarmed) {
+            DKFeedRecoverNativeFlick(table, self, release, velocity, targetContentOffset);
+            velPtsPerSec = (release.active && fabs(release.fingerY) > 1.0)
+                ? (-release.fingerY)
+                : (velocity.y * 1000.0);
+        }
         DKVideoSwitchSpeedInterceptRelease(table, self, velPtsPerSec, targetContentOffset);
     }
 }
@@ -693,16 +729,24 @@ NSString *DKGlassFeedRowHeightStats(void) {
     if (!targetContentOffset || scrollView != table || !state.appliedNormalDeceleration
         || state.resolvingTarget || !DKFeedSmoothScrollActiveForController(self, scrollView)) {
         DKFeedRelease release = DKFeedReadRelease(table);
+        BOOL canCustom = (scrollView == table) && !state.appliedNormalDeceleration && !state.resolvingTarget && targetContentOffset != NULL;
+        CGFloat velPtsPerSec = velocity.y * 1000.0;
+        BOOL prewarmed = NO;
+        if (canCustom && DKCustomVideoSwitchSpeedEnabled()) {
+            prewarmed = DKFeedPrewarmAndResolveCustomRelease(table, self, release, velocity, targetContentOffset, &velPtsPerSec);
+        }
         BOOL resolveCustom = (scrollView == table) && targetContentOffset && state.appliedCustomSwitchBypass && !state.resolvingTarget;
         if (resolveCustom) state.resolvingTarget = YES;
         %orig;
         if (resolveCustom) state.resolvingTarget = NO;
-        if (scrollView == table && !state.appliedNormalDeceleration && !state.resolvingTarget) {
+        if (canCustom) {
             if (objc_getAssociatedObject(table, &kDKFeedFirstPageDragKey)) gFirstPageReleases++;
-            DKFeedRecoverNativeFlick(table, self, release, velocity, targetContentOffset);
-            CGFloat velPtsPerSec = (release.active && fabs(release.fingerY) > 1.0)
-                ? (-release.fingerY)
-                : (velocity.y * 1000.0);
+            if (!prewarmed) {
+                DKFeedRecoverNativeFlick(table, self, release, velocity, targetContentOffset);
+                velPtsPerSec = (release.active && fabs(release.fingerY) > 1.0)
+                    ? (-release.fingerY)
+                    : (velocity.y * 1000.0);
+            }
             DKVideoSwitchSpeedInterceptRelease(table, self, velPtsPerSec, targetContentOffset);
         }
         return;

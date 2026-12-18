@@ -335,8 +335,13 @@ static void DKInsDockSyncAppearance(AWENormalModeTabBar *bar, BOOL animateSelect
         BOOL onLightRootPage = homeIsLightOverlay || (tab == DKInsBottomTabDirect) || (tab == DKInsBottomTabProfile);
         wantLightIconInk = (!systemDark && onLightRootPage);
     }
-    [gInsDockView setNoBackdrop:noBackdrop animated:NO];
-    [gInsDockView setLightAppearance:wantLightIconInk animated:NO];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [UIView performWithoutAnimation:^{
+        [gInsDockView setNoBackdrop:noBackdrop animated:NO];
+        [gInsDockView setLightAppearance:wantLightIconInk animated:NO];
+    }];
+    [CATransaction commit];
     [gInsDockView setSelectedTab:tab animated:animateSelection];
 }
 
@@ -1445,9 +1450,14 @@ static UIView *DKInsMakeResizableTransitionSnapshot(DKInstagramDockView *dock, C
 - (void)setSelectedIndex:(NSUInteger)selectedIndex {
     %orig;
     if (DKInstagramBottomDockActive()) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            DKInstagramDockSyncSelection();
-        });
+        DKInstagramDockSyncSelection();
+    }
+}
+
+- (void)setSelectedViewController:(UIViewController *)selectedViewController {
+    %orig;
+    if (DKInstagramBottomDockActive()) {
+        DKInstagramDockSyncSelection();
     }
 }
 
@@ -1497,6 +1507,17 @@ static AWENormalModeTabBar *DKInsTargetBarForFakeTabBar(AWEFakeTabBar *fakeBar) 
 }
 
 - (void)showBackgroundImagesByHambWithProgress:(double)progress needReloadRenderer:(BOOL)reload {
+    %orig;
+    DKInsDockSuppressNativeViewsNonAnimated(self);
+}
+
+%end
+%end
+
+%group DKInsDockCompactLightHooks
+%hook AWENormalModeTabBar
+
+- (void)setBackgroundImagesHidden:(BOOL)hidden {
     %orig;
     DKInsDockSuppressNativeViewsNonAnimated(self);
 }
@@ -1704,6 +1725,9 @@ static AWENormalModeTabBar *DKInsTargetBarForFakeTabBar(AWEFakeTabBar *fakeBar) 
         && class_getInstanceMethod(barClass, @selector(updateBackgroundImagesByHambLightModeWithProgress:))
         && class_getInstanceMethod(barClass, @selector(showBackgroundImagesByHambWithProgress:needReloadRenderer:))) {
         %init(DKInsDockHambSkinProgressHooks);
+    }
+    if (barClass && class_getInstanceMethod(barClass, @selector(setBackgroundImagesHidden:))) {
+        %init(DKInsDockCompactLightHooks);
     }
     if (barClass
         && [barClass instancesRespondToSelector:@selector(awe_snapshotImageView)]

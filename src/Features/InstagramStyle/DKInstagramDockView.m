@@ -109,7 +109,6 @@ static void DKInsDockCollectTabButtons(UIView *root, Class buttonCls, NSMutableA
     }
 }
 
-static char kDKInsOwnedGlassEffectSigKey;
 static char kDKInsPlatterAppliedSigKey;
 
 static BOOL DKInsApplyClearGlassToPlatter(UIView *platter,
@@ -130,9 +129,8 @@ static BOOL DKInsApplyClearGlassToPlatter(UIView *platter,
         if (outSupported) *outSupported = YES;
 
         NSNumber *appliedSig = objc_getAssociatedObject(platter, &kDKInsPlatterAppliedSigKey);
-        NSNumber *ownedSig = current ? objc_getAssociatedObject(current, &kDKInsOwnedGlassEffectSigKey) : nil;
         if (appliedSig != nil && appliedSig.integerValue == sig
-            && ownedSig != nil && ownedSig.integerValue == sig
+            && current != nil
             && platter.overrideUserInterfaceStyle == platterStyle) {
             return YES;
         }
@@ -146,22 +144,21 @@ static BOOL DKInsApplyClearGlassToPlatter(UIView *platter,
         glass.interactive = interactive
             ? ([current isKindOfClass:UIGlassEffect.class] ? ((UIGlassEffect *)current).interactive : YES)
             : NO;
-        objc_setAssociatedObject(glass, &kDKInsOwnedGlassEffectSigKey, @(sig), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         @try {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
             if (platter.overrideUserInterfaceStyle != platterStyle) {
                 platter.overrideUserInterfaceStyle = platterStyle;
             }
             [UIView performWithoutAnimation:^{
                 [platter setValue:glass forKey:@"glassEffect"];
             }];
-            id installed = [platter valueForKey:@"glassEffect"];
-            if (installed && installed != glass) {
-                objc_setAssociatedObject(installed, &kDKInsOwnedGlassEffectSigKey, @(sig), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            }
             objc_setAssociatedObject(platter, &kDKInsPlatterAppliedSigKey, @(sig), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             [platter setNeedsLayout];
+            [CATransaction commit];
             return YES;
         } @catch (__unused NSException *e) {
+            [CATransaction commit];
             if (outSupported) *outSupported = NO;
             return NO;
         }
@@ -541,8 +538,8 @@ static BOOL DKInsApplyClearGlassToPlatter(UIView *platter,
 - (void)applyNativePlatterGlassIfNeeded {
     if (!_usesLiquidGlass || !_nativePlatter) return;
     if (_platterGlassProbed && !_platterGlassSupported) return;
-    NSInteger sig = (_lightAppearance ? 1 : 0) | (_noBackdrop ? 2 : 0);
     BOOL clearPlatter = _noBackdrop || _lightAppearance;
+    NSInteger sig = clearPlatter ? 1 : 0;
     UIUserInterfaceStyle platterStyle = clearPlatter ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
     BOOL supported = _platterGlassSupported;
     BOOL applied = DKInsApplyClearGlassToPlatter(_nativePlatter, clearPlatter, platterStyle, sig, YES, &supported);

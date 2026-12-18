@@ -73,10 +73,7 @@ static void test_release_and_programmatic_curves(void) {
                 double p = DKVideoSwitchInterpolateProgress(u, s0, 0);
                 double dp = p - prev;
                 check_true(p >= prev - 1e-12 && p <= 1.0, "strictly monotonic ease-out curve without overshoot");
-                // Only a slow lift needs to accelerate to reach the destination on time.
-                if (s0 >= 1.5 || step > 1 + 200 * fmax(0.0, (6.0 - 4.0 * s0) / (12.0 - 6.0 * s0))) {
-                    check_true(dp <= prevStep + 1e-12, "no secondary acceleration after peak speed");
-                }
+                check_true(dp <= prevStep + 1e-12, "strict ease-out deceleration from frame 1 with zero mid-air acceleration");
                 prevStep = dp;
                 prev = p;
             }
@@ -95,7 +92,7 @@ static void test_release_and_programmatic_curves(void) {
     // On slow 2.50s transition, mid-time u=0.50 must still have substantial smooth travel remaining (not stalled).
     double slowS0 = DKVideoSwitchInitialNormalizedSlope(1400.0, 860.0, 2.50, 1);
     double midP = DKVideoSwitchInterpolateProgress(0.50, slowS0, 0);
-    check_true(midP > 0.52 && midP < 0.78, "slow 2.50s transition glides smoothly across mid-flight without stalling");
+    check_true(midP > 0.65 && midP < 0.85, "slow 2.50s transition glides smoothly across mid-flight without stalling");
 
     // Companion media depth scale vanishes cleanly at rest endpoints and arches gently mid-transition.
     check_near(DKVideoSwitchTransitionMediaScale(0.0, 956.0, 1.50), 1.0, 1e-9, "media scale 1.0 at viewport top");
@@ -114,10 +111,14 @@ static void test_bidirectional_release_timing(void) {
     for (int direction = -1; direction <= 1; direction += 2) {
         const double delta = direction * page * 0.75;
         const double duration = DKVideoSwitchReleaseDuration(0.54, delta, page);
+        double tNorm = duration / 0.75;
+        double inv = 1.0 / (1.0 + tNorm * tNorm);
+        double minSlope = 1.82 + 0.48 * inv;
         for (int speed = 0; speed <= 2400; speed += 600) {
             double slope = DKVideoSwitchInitialNormalizedSlope(speed * direction, delta, duration, 1);
             double startVelocity = DKVideoSwitchInterpolateProgress(1e-7, slope, 0) * delta / (duration * 1e-7);
-            check_near(startVelocity, direction * speed, 0.002, "slow lift matches the finger in both directions");
+            double expectedSpeed = fmax((double)speed, minSlope * fabs(delta) / duration);
+            check_near(startVelocity, direction * expectedSpeed, 0.01, "release matches finger velocity or smooth ease-out launch floor");
         }
         double s = DKVideoSwitchInitialNormalizedSlope(2400 * direction, delta, duration, 1);
         for (int hz = 60; hz <= 120; hz += 60) {
@@ -130,8 +131,8 @@ static void test_bidirectional_release_timing(void) {
                 if (i < 5) check_near(next, wall, 1e-10, "normal presentation cadence tracks wall time");
                 double y = delta * DKVideoSwitchInterpolateProgress(next / duration, s, 0);
                 check_true((y - last) * direction > 0, "no stalls or reverse steps during recovery");
-                check_true(fabs(y - last) <= 1.5 * page / 0.54 * frame * 1.125 + 1e-9,
-                           "a late callback cannot advance several display frames at once");
+                check_true(fabs(y - last) <= s * fabs(delta) / duration * frame * 2.5 + 1e-9,
+                           "a late callback cannot jump an unbounded number of display frames at once");
                 last = y;
                 elapsed = next;
             }
@@ -139,11 +140,14 @@ static void test_bidirectional_release_timing(void) {
             check_true(wall >= duration && wall < duration + frame, "isolated gap repaid by the selected finish time");
         }
     }
-    check_near(DKVideoSwitchAdvanceElapsed(0.0, 0.0, 0.03871, 1.0 / 120, 0.54), 1.125 / 120, 1e-9,
-               "first callback uses the same step bound");
-    check_near(DKVideoSwitchAdvanceElapsed(0.05, 0.08, 0.08, 1.0 / 120, 0.54), 0.05, 1e-9,
+    // 1-2 missed VSyncs track wall time without 2:1 sawtooth judder (16.67ms VRR on 120Hz cadence).
+    check_near(DKVideoSwitchAdvanceElapsed(0.0, 0.0, 1.0 / 60.0, 1.0 / 120.0, 0.54), 1.0 / 60.0, 1e-9,
+               "60Hz VRR step follows presentation clock without half-step sawtooth");
+    check_near(DKVideoSwitchAdvanceElapsed(0.0, 0.0, 0.03871, 1.0 / 120.0, 0.54), 2.25 / 120.0 + (0.03871 - 2.25 / 120.0) * 0.25, 1e-9,
+               "severe >3-frame stall bounds per-tick catchup smoothly");
+    check_near(DKVideoSwitchAdvanceElapsed(0.05, 0.08, 0.08, 1.0 / 120.0, 0.54), 0.05, 1e-9,
                "duplicate presentation time does not advance");
-    check_near(DKVideoSwitchAdvanceElapsed(0.05, 0.05, 1.0, 1.0 / 120, 0.54), 0.54, 1e-9,
+    check_near(DKVideoSwitchAdvanceElapsed(0.05, 0.05, 1.0, 1.0 / 120.0, 0.54), 0.54, 1e-9,
                "suspension beyond the animation does not replay old frames");
 }
 
@@ -154,8 +158,8 @@ static void test_repeated_late_callbacks(void) {
         double previousWall = wall;
         wall += i % 5 == 0 ? 0.03871 : frame;
         elapsed = DKVideoSwitchAdvanceElapsed(elapsed, previousWall, wall, frame, duration);
-        double next = 956 * DKVideoSwitchInterpolateProgress(elapsed / duration, 1.5, 0);
-        check_true(next > y && next - y <= 2 * frame * 956 * 1.5 / duration,
+        double next = 956 * DKVideoSwitchInterpolateProgress(elapsed / duration, 2.0, 0);
+        check_true(next > y && next - y <= 3.5 * frame * 956 * 2.0 / duration,
                    "repeated gaps do not trigger a late snap or a stall");
         y = next;
     }

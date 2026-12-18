@@ -643,7 +643,6 @@ static BOOL DKGlassApplyPlatterGlass(UIView *platter, UIUserInterfaceStyle style
         return YES;
     }
 
-    static char kDKPlatterOwnedGlassSigKey;
     NSInteger targetSig = (pinkMist ? 100 : 0) + (NSInteger)style;
     if (gPlatterGlassProbed && !gPlatterGlassSupported) return NO;
 
@@ -658,8 +657,7 @@ static BOOL DKGlassApplyPlatterGlass(UIView *platter, UIUserInterfaceStyle style
     gPlatterGlassProbed = YES;
     gPlatterGlassSupported = YES;
 
-    NSNumber *ownedSig = current ? objc_getAssociatedObject(current, &kDKPlatterOwnedGlassSigKey) : nil;
-    if (applied && applied.integerValue == targetSig && ownedSig != nil && ownedSig.integerValue == targetSig) {
+    if (applied && applied.integerValue == targetSig && current != nil) {
         return NO;
     }
 
@@ -671,10 +669,15 @@ static BOOL DKGlassApplyPlatterGlass(UIView *platter, UIUserInterfaceStyle style
     BOOL interactive = [current isKindOfClass:UIGlassEffect.class]
         ? ((UIGlassEffect *)current).interactive : YES;
     UIGlassEffect *installed = DKGlassMakeGlassEffect(style, interactive);
-    objc_setAssociatedObject(installed, &kDKPlatterOwnedGlassSigKey, @(targetSig), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     @try {
-        [platter setValue:installed forKey:kDKPlatterGlassKey];
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [UIView performWithoutAnimation:^{
+            [platter setValue:installed forKey:kDKPlatterGlassKey];
+        }];
+        [CATransaction commit];
     } @catch (__unused NSException *exception) {
+        [CATransaction commit];
         gPlatterGlassSupported = NO;
         return NO;
     }

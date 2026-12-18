@@ -11,6 +11,7 @@
 @end
 
 @interface AWELeftSideBarBaseCollectionViewCell : UICollectionViewCell @end
+@interface AWELeftSideBarCollectionReusableView : UICollectionReusableView @end
 
 @interface AWELeftSideBarFunctionContainerView : UIView
 @property (nonatomic, readonly) UICollectionView *collectionView;
@@ -22,6 +23,7 @@ static NSHashTable<AWELeftSideBarViewController *> *gDrawers;
 static NSHashTable<AWELeftSideBarFunctionContainerView *> *gFunctionLists;
 static char kDrawerHidden, kDrawerItems, kDrawerReloadPending, kDrawerSettingsOnly;
 static char kDrawerSections, kDrawerSettingsAlignment, kDrawerProfile;
+static char kDrawerCellRemoved, kDrawerCellOrigClips, kDrawerReusableHidden;
 
 static void DKDrawerResetList(UICollectionView *list) {
     if (!list || (!objc_getAssociatedObject(list, &kDrawerItems) && !objc_getAssociatedObject(list, &kDrawerSections))) return;
@@ -143,12 +145,38 @@ static void DKDrawerAlignSettings(UICollectionViewCell *cell) {
     DKAdjustTransform(cell, CGAffineTransformMakeTranslation(x, centered.boolValue ? 12.0 : 0.0));
 }
 
+static void DKDrawerSetCellRemoved(UICollectionViewCell *cell, BOOL removed) {
+    if (!cell) return;
+    if (removed) {
+        if (!objc_getAssociatedObject(cell, &kDrawerCellOrigClips)) {
+            objc_setAssociatedObject(cell, &kDrawerCellOrigClips, @(cell.clipsToBounds), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        objc_setAssociatedObject(cell, &kDrawerCellRemoved, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        cell.clipsToBounds = YES;
+        cell.contentView.hidden = YES;
+        DKAdjustFade(cell.contentView, 0.0, CGSizeZero);
+        DKAdjustAlpha(cell, 0.0);
+    } else {
+        if (objc_getAssociatedObject(cell, &kDrawerCellRemoved)) {
+            NSNumber *origClips = objc_getAssociatedObject(cell, &kDrawerCellOrigClips);
+            cell.clipsToBounds = origClips ? origClips.boolValue : NO;
+            objc_setAssociatedObject(cell, &kDrawerCellOrigClips, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(cell, &kDrawerCellRemoved, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        cell.contentView.hidden = NO;
+        if (DKAdjustFadeFactor(cell.contentView) < 1.0) {
+            DKAdjustFade(cell.contentView, 1.0, cell.contentView.bounds.size);
+        }
+        DKAdjustAlpha(cell, 1.0);
+    }
+}
+
 static void DKDrawerBind(AWELeftSideBarViewController *vc, UICollectionView *list,
                          UICollectionViewCell *cell, NSIndexPath *path) {
     NSSet *hidden = objc_getAssociatedObject(vc, &kDrawerHidden);
     if (!cell || !path) return;
     if (!hidden.count) {
-        DKAdjustAlpha(cell, 1.0);
+        DKDrawerSetCellRemoved(cell, NO);
         objc_setAssociatedObject(cell, &kDrawerSettingsAlignment, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         DKAdjustTransform(cell, CGAffineTransformIdentity);
         return;
@@ -157,8 +185,10 @@ static void DKDrawerBind(AWELeftSideBarViewController *vc, UICollectionView *lis
     BOOL settings = [title isEqualToString:@"设置"];
     BOOL only = DKDrawerOnlySettings(vc);
     BOOL remove = !settings && (only || title != nil);
-    DKAdjustAlpha(cell, remove ? 0.0 : 1.0);
-    if (settings && (only || [hidden containsObject:@"扫一扫"] || [hidden containsObject:@"天气和城市"])) {
+    DKDrawerSetCellRemoved(cell, remove);
+    BOOL profile = [objc_getAssociatedObject(vc, &kDrawerProfile) boolValue];
+    BOOL topPartnerHidden = profile ? [hidden containsObject:@"扫一扫"] : [hidden containsObject:@"天气和城市"];
+    if (settings && (only || topPartnerHidden)) {
         objc_setAssociatedObject(cell, &kDrawerSettingsAlignment, @(only), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         DKDrawerAlignSettings(cell);
     } else {
@@ -202,7 +232,9 @@ static BOOL DKDrawerEmptySection(UICollectionView *list, NSInteger section) {
     NSSet *hidden = objc_getAssociatedObject(self, &kDrawerHidden);
     if (!hidden.count) return;
     UICollectionView *list = self.collectionView;
-    for (UICollectionViewCell *cell in list.visibleCells) {
+    for (UIView *sub in list.subviews) {
+        if (![sub isKindOfClass:UICollectionViewCell.class]) continue;
+        UICollectionViewCell *cell = (UICollectionViewCell *)sub;
         DKDrawerBind(self, list, cell, [list indexPathForCell:cell]);
     }
 }
@@ -237,6 +269,26 @@ static BOOL DKDrawerEmptySection(UICollectionView *list, NSInteger section) {
     if (DKDrawerEmptySection(list, section)) return CGSizeZero;
     return %orig;
 }
+- (UIEdgeInsets)collectionView:(UICollectionView *)list layout:(UICollectionViewLayout *)layout borderEdgeInsertsForSection:(NSInteger)section {
+    if (DKDrawerEmptySection(list, section)) return UIEdgeInsetsZero;
+    return %orig;
+}
+- (BOOL)collectionView:(UICollectionView *)list hasBorderForSection:(NSInteger)section {
+    if (DKDrawerEmptySection(list, section)) return NO;
+    return %orig;
+}
+- (BOOL)ifCellHeightVisibleForSectionAtIndex:(NSInteger)section {
+    if (DKDrawerEmptySection(self.collectionView, section)) return NO;
+    return %orig;
+}
+- (CGFloat)collectionView:(UICollectionView *)list layout:(UICollectionViewLayout *)layout minimumLineSpacingForSectionAtIndex:(NSInteger)section {
+    if (DKDrawerEmptySection(list, section)) return 0.0;
+    return %orig;
+}
+- (CGFloat)collectionView:(UICollectionView *)list layout:(UICollectionViewLayout *)layout minimumInteritemSpacingForSectionAtIndex:(NSInteger)section {
+    if (DKDrawerEmptySection(list, section)) return 0.0;
+    return %orig;
+}
 %end
 
 %hook AWELeftSideBarFunctionContainerView
@@ -254,7 +306,9 @@ static BOOL DKDrawerEmptySection(UICollectionView *list, NSInteger section) {
     DKAdjustAlpha(self.gradientFooterView, noFooter ? 0.0 : 1.0);
     if (!hidden.count) return;
     UICollectionView *list = self.collectionView;
-    for (UICollectionViewCell *cell in list.visibleCells) {
+    for (UIView *sub in list.subviews) {
+        if (![sub isKindOfClass:UICollectionViewCell.class]) continue;
+        UICollectionViewCell *cell = (UICollectionViewCell *)sub;
         DKDrawerBind(vc, list, cell, [list indexPathForCell:cell]);
     }
 }
@@ -281,19 +335,80 @@ static BOOL DKDrawerEmptySection(UICollectionView *list, NSInteger section) {
     if (DKDrawerEmptySection(list, section)) return CGSizeZero;
     return %orig;
 }
+- (UIEdgeInsets)collectionView:(UICollectionView *)list layout:(UICollectionViewLayout *)layout borderEdgeInsertsForSection:(NSInteger)section {
+    if (DKDrawerEmptySection(list, section)) return UIEdgeInsetsZero;
+    return %orig;
+}
+- (CGFloat)collectionView:(UICollectionView *)list layout:(UICollectionViewLayout *)layout minimumLineSpacingForSectionAtIndex:(NSInteger)section {
+    if (DKDrawerEmptySection(list, section)) return 0.0;
+    return %orig;
+}
+- (CGFloat)collectionView:(UICollectionView *)list layout:(UICollectionViewLayout *)layout minimumInteritemSpacingForSectionAtIndex:(NSInteger)section {
+    if (DKDrawerEmptySection(list, section)) return 0.0;
+    return %orig;
+}
 %end
 
 %hook AWELeftSideBarBaseCollectionViewCell
+- (void)applyLayoutAttributes:(UICollectionViewLayoutAttributes *)layoutAttributes {
+    %orig;
+    if ([objc_getAssociatedObject(self, &kDrawerCellRemoved) boolValue]) {
+        DKDrawerSetCellRemoved(self, YES);
+    } else {
+        DKDrawerAlignSettings(self);
+    }
+}
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    if ([objc_getAssociatedObject(self, &kDrawerCellRemoved) boolValue]) return nil;
+    return %orig;
+}
 - (void)layoutSubviews {
     %orig;
-    DKDrawerAlignSettings(self);
+    if ([objc_getAssociatedObject(self, &kDrawerCellRemoved) boolValue]) {
+        DKDrawerSetCellRemoved(self, YES);
+    } else {
+        DKDrawerAlignSettings(self);
+    }
 }
 - (void)prepareForReuse {
+    DKDrawerSetCellRemoved(self, NO);
     objc_setAssociatedObject(self, &kDrawerSettingsAlignment, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    DKAdjustAlpha(self, 1.0);
     DKAdjustTransform(self, CGAffineTransformIdentity);
     %orig;
 }
+%end
+
+%group DKDrawerReusableHooks
+%hook AWELeftSideBarCollectionReusableView
+- (void)applyLayoutAttributes:(UICollectionViewLayoutAttributes *)attr {
+    %orig;
+    UICollectionView *list = [self.superview isKindOfClass:UICollectionView.class]
+        ? (UICollectionView *)self.superview : nil;
+    BOOL hasRemovals = list && (objc_getAssociatedObject(list, &kDrawerItems) != nil
+                             || objc_getAssociatedObject(list, &kDrawerSections) != nil);
+    BOOL emptySec = (list && attr.indexPath) ? DKDrawerEmptySection(list, attr.indexPath.section) : NO;
+    BOOL emptyDecorSliver = hasRemovals
+        && attr.representedElementCategory == UICollectionElementCategoryDecorationView
+        && CGRectGetHeight(attr.frame) <= 10.5;
+    if (emptySec || emptyDecorSliver) {
+        objc_setAssociatedObject(self, &kDrawerReusableHidden, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        self.hidden = YES;
+        DKAdjustAlpha(self, 0.0);
+    } else if (objc_getAssociatedObject(self, &kDrawerReusableHidden)) {
+        objc_setAssociatedObject(self, &kDrawerReusableHidden, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        self.hidden = NO;
+        DKAdjustAlpha(self, 1.0);
+    }
+}
+- (void)prepareForReuse {
+    if (objc_getAssociatedObject(self, &kDrawerReusableHidden)) {
+        objc_setAssociatedObject(self, &kDrawerReusableHidden, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        self.hidden = NO;
+        DKAdjustAlpha(self, 1.0);
+    }
+    %orig;
+}
+%end
 %end
 
 static void DKDrawerRefresh(void) {
@@ -325,4 +440,7 @@ static void DKDrawerRefresh(void) {
         }
     }
     %init;
+    if (NSClassFromString(@"AWELeftSideBarCollectionReusableView")) {
+        %init(DKDrawerReusableHooks);
+    }
 }

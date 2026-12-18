@@ -171,16 +171,28 @@ static BOOL DKVideoSwitchIsEligiblePagingTable(UITableView *table, id delegate) 
         DKRefreshRateConfigureDisplayLink(_displayLink, DKRefreshRateClientDock, screen);
         _configuredScreen = screen;
         _screenFPS = DKRefreshRateHardwareMaxFPS(screen);
+        if (@available(iOS 15.0, *)) {
+            float lockedFPS = (float)MAX(60, DKRefreshRateTargetFPS((int)_screenFPS));
+            _displayLink.preferredFrameRateRange = CAFrameRateRangeMake(lockedFPS, lockedFPS, lockedFPS);
+        }
         [_displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     } else if (screen && screen != _configuredScreen) {
         DKRefreshRateConfigureDisplayLink(_displayLink, DKRefreshRateClientDock, screen);
         _configuredScreen = screen;
         _screenFPS = DKRefreshRateHardwareMaxFPS(screen);
+        if (@available(iOS 15.0, *)) {
+            float lockedFPS = (float)MAX(60, DKRefreshRateTargetFPS((int)_screenFPS));
+            _displayLink.preferredFrameRateRange = CAFrameRateRangeMake(lockedFPS, lockedFPS, lockedFPS);
+        }
     }
 }
 
 - (void)ensureAndResumeDisplayLinkForTable:(UITableView *)table {
     [self prepareDisplayLinkForTable:table];
+    if (@available(iOS 15.0, *)) {
+        float lockedFPS = (float)MAX(60, DKRefreshRateTargetFPS((int)_screenFPS));
+        _displayLink.preferredFrameRateRange = CAFrameRateRangeMake(lockedFPS, lockedFPS, lockedFPS);
+    }
     _displayLink.paused = NO;
 }
 
@@ -257,9 +269,12 @@ static BOOL DKVideoSwitchIsEligiblePagingTable(UITableView *table, id delegate) 
     DKRefreshRateRecordUIAnimationTimestamp(link.timestamp, _screenFPS);
     CFTimeInterval frameStep = link.targetTimestamp - link.timestamp;
     if (!isfinite(frameStep) || frameStep < 0.002 || frameStep > 0.05) frameStep = 1.0 / _screenFPS;
-    if (_elapsed == 0.0 && !_programmaticCall) {
-        DKVideoSwitchStopNativeDecelerationIfNeeded(table);
-        if (link.targetTimestamp - _startTime < frameStep) _startTime = link.targetTimestamp - frameStep;
+    if (_elapsed == 0.0) {
+        if (!_programmaticCall) DKVideoSwitchStopNativeDecelerationIfNeeded(table);
+        CFTimeInterval firstGap = link.targetTimestamp - _startTime;
+        if (firstGap < frameStep * 0.5 || firstGap > frameStep * 2.2) {
+            _startTime = link.targetTimestamp - frameStep;
+        }
     }
     CFTimeInterval wall = link.targetTimestamp - _startTime;
     if (wall <= _previousWall) return;
@@ -375,6 +390,52 @@ static void DKVideoSwitchBeginDrag(UITableView *table) {
     [drv prepareDisplayLinkForTable:table];
 }
 
+static BOOL DKVideoSwitchResolveReleaseDestination(UITableView *table,
+                                                    DKVideoSwitchTableDriver *drv,
+                                                    CGFloat startY,
+                                                    CGFloat proposedTargetY,
+                                                    CGFloat offsetVelocityPtsPerSec,
+                                                    CGFloat *outDestY) {
+    NSIndexPath *origin = drv.dragOrigin ?: DKVideoSwitchRowAtOffset(table, startY);
+    if (!origin || origin.section >= table.numberOfSections) return NO;
+    NSInteger count = [table numberOfRowsInSection:origin.section];
+    if (origin.row >= count) return NO;
+    CGRect base = [table rectForRowAtIndexPath:origin];
+    if (CGRectIsEmpty(base)) return NO;
+    CGFloat inset = table.adjustedContentInset.top;
+    CGFloat baseY = CGRectGetMinY(base) - inset;
+    NSInteger row = DKVideoSwitchReleaseRow(origin.row, count, startY - baseY,
+                                             proposedTargetY - baseY,
+                                             offsetVelocityPtsPerSec, CGRectGetHeight(base));
+    NSIndexPath *path = [NSIndexPath indexPathForRow:row inSection:origin.section];
+    CGRect rect = [table rectForRowAtIndexPath:path];
+    if (CGRectIsEmpty(rect)) return NO;
+    CGFloat maxY = MAX(-inset, table.contentSize.height - CGRectGetHeight(table.bounds) + table.adjustedContentInset.bottom);
+    CGFloat destY = MAX(-inset, MIN(maxY, CGRectGetMinY(rect) - inset));
+    if (outDestY) *outDestY = destY;
+    return YES;
+}
+
+BOOL DKVideoSwitchSpeedPreviewReleaseTargetY(UITableView *table, id delegate,
+                                             CGFloat offsetVelocityPtsPerSec,
+                                             CGFloat proposedTargetY, CGFloat *outDestY) {
+    if (!NSThread.isMainThread || !outDestY || !DKCustomVideoSwitchSpeedEnabled()) return NO;
+    if (!DKVideoSwitchIsEligiblePagingTable(table, delegate)) return NO;
+    DKVideoSwitchTableDriver *drv = DKVideoSwitchDriverForTable(table, YES);
+    CGFloat startY = table.contentOffset.y;
+    if (!isfinite(startY)) return NO;
+    if (drv.animating && !drv.programmaticCall) {
+        *outDestY = startY;
+        return NO;
+    }
+    CGFloat destY = 0.0;
+    if (!DKVideoSwitchResolveReleaseDestination(table, drv, startY, proposedTargetY, offsetVelocityPtsPerSec, &destY)) {
+        return NO;
+    }
+    *outDestY = destY;
+    return fabs(destY - startY) > 0.5;
+}
+
 BOOL DKVideoSwitchSpeedInterceptRelease(UITableView *table, id delegate,
                                         CGFloat offsetVelocityPtsPerSec, CGPoint *targetContentOffset) {
     if (!NSThread.isMainThread || !targetContentOffset || !DKCustomVideoSwitchSpeedEnabled()) return NO;
@@ -387,22 +448,10 @@ BOOL DKVideoSwitchSpeedInterceptRelease(UITableView *table, id delegate,
         return YES;
     }
 
-    NSIndexPath *origin = drv.dragOrigin ?: DKVideoSwitchRowAtOffset(table, startY);
-    if (!origin || origin.section >= table.numberOfSections) return NO;
-    NSInteger count = [table numberOfRowsInSection:origin.section];
-    if (origin.row >= count) return NO;
-    CGRect base = [table rectForRowAtIndexPath:origin];
-    if (CGRectIsEmpty(base)) return NO;
-    CGFloat inset = table.adjustedContentInset.top;
-    CGFloat baseY = CGRectGetMinY(base) - inset;
-    NSInteger row = DKVideoSwitchReleaseRow(origin.row, count, startY - baseY,
-                                             targetContentOffset->y - baseY,
-                                             offsetVelocityPtsPerSec, CGRectGetHeight(base));
-    NSIndexPath *path = [NSIndexPath indexPathForRow:row inSection:origin.section];
-    CGRect rect = [table rectForRowAtIndexPath:path];
-    if (CGRectIsEmpty(rect)) return NO;
-    CGFloat maxY = MAX(-inset, table.contentSize.height - CGRectGetHeight(table.bounds) + table.adjustedContentInset.bottom);
-    CGFloat destY = MAX(-inset, MIN(maxY, CGRectGetMinY(rect) - inset));
+    CGFloat destY = 0.0;
+    if (!DKVideoSwitchResolveReleaseDestination(table, drv, startY, targetContentOffset->y, offsetVelocityPtsPerSec, &destY)) {
+        return NO;
+    }
     CGFloat deltaY = destY - startY;
     if (fabs(deltaY) <= 0.5) {
         targetContentOffset->y = destY;
