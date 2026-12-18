@@ -1,7 +1,6 @@
 // Scoped system appearance for the native views used by INS pages + global plugin appearance sync.
 #import "DKInstagramSystemThemeSync.h"
 #import "DKChatInput.h"
-#import "DKCommentGlass.h"
 #import "DKGlassTabBar.h"
 #import "DKInstagramRuntimeBridge.h"
 #import "DKInstagramStyle.h"
@@ -46,7 +45,7 @@ static void DKInsScheduleCoalescedNativeThemeSubtreeReload(UIView *view) {
     sDKInsThemeReloadScheduled = YES;
     dispatch_async(dispatch_get_main_queue(), ^{
         sDKInsThemeReloadScheduled = NO;
-        NSArray<UIView *> *candidates = sDKInsPendingThemeReloadViews.allObjects;
+        NSSet<UIView *> *candidates = sDKInsPendingThemeReloadViews.setRepresentation;
         [sDKInsPendingThemeReloadViews removeAllObjects];
         if (candidates.count == 0) return;
 
@@ -185,6 +184,7 @@ static BOOL sDKPostingSynthesizedThemeNote = NO;
 
 static void DKObserveGlobalAppearanceScene(UIWindowScene *scene) {
     if (!scene) return;
+    DKPluginInterfaceStyle(nil);
     if (@available(iOS 17.0, *)) {
         if (!sDKGlobalObservedScenes) sDKGlobalObservedScenes = [NSHashTable weakObjectsHashTable];
         if ([sDKGlobalObservedScenes containsObject:scene]) return;
@@ -212,7 +212,7 @@ static void DKRefreshAllPluginSurfacesForAppearanceChange(void) {
         }
         DKTopBarGlassRefresh();
         DKGlassTabBarRefresh();
-        DKCommentGlassRefreshActiveController();
+        // 评论玻璃由 DKCommentGlass 的外观观察者统一刷新。
         DKPlaybackOverlayRefresh();
         DKPlaybackCleanRefresh();
         DKChatInputRefresh();
@@ -243,7 +243,8 @@ static void DKRefreshAllPluginSurfacesForAppearanceChange(void) {
 %hook DKThemeManagerHookTarget
 - (BOOL)isLightTheme {
     if (!DKBypassDouyinThemeOverride() && !DKAppearanceFollowsDouyin()) {
-        return DKSystemInterfaceStyle(nil) == UIUserInterfaceStyleLight;
+        UIUserInterfaceStyle style = DKSystemInterfaceStyle(nil);
+        if (style != UIUserInterfaceStyleUnspecified) return style == UIUserInterfaceStyleLight;
     }
     return %orig;
 }
@@ -254,7 +255,8 @@ static void DKRefreshAllPluginSurfacesForAppearanceChange(void) {
 %hook DKThemeManagerHookTarget
 + (BOOL)isLightTheme {
     if (!DKBypassDouyinThemeOverride() && !DKAppearanceFollowsDouyin()) {
-        return DKSystemInterfaceStyle(nil) == UIUserInterfaceStyleLight;
+        UIUserInterfaceStyle style = DKSystemInterfaceStyle(nil);
+        if (style != UIUserInterfaceStyleUnspecified) return style == UIUserInterfaceStyleLight;
     }
     return %orig;
 }
@@ -281,7 +283,7 @@ static void DKRefreshAllPluginSurfacesForAppearanceChange(void) {
 }
 - (void)awe_themeReload {
     %orig;
-    DKNotifyPluginAppearanceDidChange();
+    if (!sDKPostingSynthesizedThemeNote) DKNotifyPluginAppearanceDidChange();
 }
 %end
 

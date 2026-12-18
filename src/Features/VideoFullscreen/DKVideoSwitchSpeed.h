@@ -32,7 +32,7 @@ BOOL DKVideoSwitchSpeedInterceptRelease(UITableView *table,
 
 // Touch interruption, detachment, and geometry lifecycle hooks for Render-Server smooth transitions.
 BOOL DKVideoSwitchSpeedHandleTableTouchDown(UITableView *table, UIEvent *event, CGFloat *outDeltaOriginY);
-void DKVideoSwitchSpeedObserveWindowEvent(UIWindow *window, UIEvent *event, BOOL afterOrig);
+void DKVideoSwitchSpeedObserveWindowEvent(UIWindow *window, NSSet<UITouch *> *touches, BOOL afterOrig);
 void DKVideoSwitchSpeedHandleTableDetached(UITableView *table);
 void DKVideoSwitchSpeedHandleBoundsSizeChange(UITableView *table);
 

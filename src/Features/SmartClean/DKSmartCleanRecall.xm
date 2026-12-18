@@ -2,10 +2,6 @@
 #import "DKSmartPlayback.h"
 #import "DKInstagramPlayerControls.h"
 #import "DKPlaybackClean.h"
-#import "DKProfileSwipeWorks.h"
-#import "DKInteractionAnimations.h"
-#import "DKVideoSwitchSpeed.h"
-#import "DKTabBarCollapse.h"
 #import "DKContentFilter.h"
 #import "DKVideoQualityRuntime.h"
 #import "DouyinHeaders.h"
@@ -283,36 +279,6 @@
 %end
 %end
 
-// Observe delivered touch phases without adding a recognizer, changing the hit
-// view, or synthesizing a second action. Let the host finish its tap / pause /
-// like / scroll callbacks before starting a fresh idle interval on finger-up.
-%group DKSmartCleanTouchHooks
-%hook UIWindow
-- (void)sendEvent:(UIEvent *)event {
-    DKVideoSwitchSpeedObserveWindowEvent(self, event, NO);
-    DKInteractionObserveTouches(self, event);
-    BOOL ended = NO;
-    if (event.type == UIEventTypeTouches && DKSmartCleanEnabled()
-        && DKSmartCleanTracksWindow(self)) {
-        BOOL touching = NO, boundary = NO;
-        for (UITouch *touch in [event touchesForWindow:self]) {
-            UITouchPhase phase = touch.phase;
-            BOOL finished = phase == UITouchPhaseEnded || phase == UITouchPhaseCancelled;
-            boundary |= phase == UITouchPhaseBegan || finished;
-            touching |= !finished;
-        }
-        if (boundary && touching) DKSmartCleanWindowSetTouching(self, YES);
-        ended = boundary && !touching;
-    }
-    %orig;
-    if (ended) DKSmartCleanWindowSetTouching(self, NO);
-    DKVideoSwitchSpeedObserveWindowEvent(self, event, YES);
-    DKProfileSwipeObserveWindowEvent(self, event);
-    DKTabBarCollapseObserveContact(self, event);
-}
-%end
-%end
-
 // The feed delegate delivers both dragged and animated scrolling completions.
 %group DKSmartCleanScrollHooks
 %hook AWEFeedTableViewController
@@ -349,8 +315,6 @@
 %end
 
 %ctor {
-    // Window touches also drive interaction feedback, independently of the player ABI.
-    %init(DKSmartCleanTouchHooks);
     Class page = NSClassFromString(@"AWEPlayInteractionViewController");
     if (page && DKFilterMethod(page, @selector(setModel:), "v", @[@"@"])) {
         %init(DKSmartCleanPageHooks);

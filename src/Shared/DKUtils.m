@@ -10,6 +10,7 @@
 
 #import <objc/message.h>
 #import <objc/runtime.h>
+#import <stdatomic.h>
 
 NSString *const DKPluginAppearanceDidChangeNotification = @"DKPluginAppearanceDidChangeNotification";
 
@@ -45,7 +46,12 @@ BOOL DKAppearanceFollowsDouyin(void) {
     return [[NSUserDefaults standardUserDefaults] integerForKey:DKKeyAppearanceFollowMode] == DKAppearanceFollowDouyin;
 }
 
+// Lynx、媒体等后台线程会读取外观。仅由主线程解析 UIKit 场景，后台只读最近的快照。
+static atomic_int gDKSystemStyle = UIUserInterfaceStyleUnspecified;
+static atomic_int gDKDouyinStyle = UIUserInterfaceStyleUnspecified;
+
 UIUserInterfaceStyle DKSystemInterfaceStyle(UIView *refView) {
+    if (!NSThread.isMainThread) return (UIUserInterfaceStyle)atomic_load(&gDKSystemStyle);
     UIWindowScene *scene = refView.window.windowScene;
     if (!scene) {
         UIWindowScene *inactiveFallback = nil;
@@ -66,7 +72,9 @@ UIUserInterfaceStyle DKSystemInterfaceStyle(UIView *refView) {
     if (style == UIUserInterfaceStyleUnspecified) {
         style = UIScreen.mainScreen.traitCollection.userInterfaceStyle;
     }
-    return style == UIUserInterfaceStyleDark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
+    style = style == UIUserInterfaceStyleDark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
+    atomic_store(&gDKSystemStyle, (int)style);
+    return style;
 }
 
 static __thread int sDKBypassDouyinThemeDepth = 0;
@@ -83,7 +91,7 @@ void DKSetBypassDouyinThemeOverride(BOOL bypass) {
     }
 }
 
-UIUserInterfaceStyle DKDouyinInterfaceStyle(UIView *refView) {
+static UIUserInterfaceStyle DKReadDouyinStyle(UIView *refView) {
     DKSetBypassDouyinThemeOverride(YES);
     @try {
         Class cls = NSClassFromString(@"AWEUIThemeManager");
@@ -109,6 +117,13 @@ UIUserInterfaceStyle DKDouyinInterfaceStyle(UIView *refView) {
     return DKSystemInterfaceStyle(refView);
 }
 
+UIUserInterfaceStyle DKDouyinInterfaceStyle(UIView *refView) {
+    if (!NSThread.isMainThread) return (UIUserInterfaceStyle)atomic_load(&gDKDouyinStyle);
+    UIUserInterfaceStyle style = DKReadDouyinStyle(refView);
+    atomic_store(&gDKDouyinStyle, (int)style);
+    return style;
+}
+
 UIUserInterfaceStyle DKPluginInterfaceStyle(UIView *refView) {
     return DKAppearanceFollowsDouyin() ? DKDouyinInterfaceStyle(refView) : DKSystemInterfaceStyle(refView);
 }
@@ -120,9 +135,15 @@ void DKNotifyPluginAppearanceDidChange(void) {
         if (gDKAppearanceBroadcastPending) return;
         gDKAppearanceBroadcastPending = YES;
         dispatch_async(dispatch_get_main_queue(), ^{
-            gDKAppearanceBroadcastPending = NO;
-            [NSNotificationCenter.defaultCenter postNotificationName:DKPluginAppearanceDidChangeNotification
-                                                              object:nil];
+            // 同步观察者触发的 awe_themeReload 属于同一次外观更新，不能再排下一轮。
+            @try {
+                DKSystemInterfaceStyle(nil);
+                if (DKAppearanceFollowsDouyin()) DKDouyinInterfaceStyle(nil);
+                [NSNotificationCenter.defaultCenter postNotificationName:DKPluginAppearanceDidChangeNotification
+                                                                  object:nil];
+            } @finally {
+                gDKAppearanceBroadcastPending = NO;
+            }
         });
     };
     if (NSThread.isMainThread) schedule();

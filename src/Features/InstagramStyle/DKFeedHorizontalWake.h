@@ -592,7 +592,17 @@ static inline DKInsTopBarPose DKInsTopBarComputePose(double hideProgress, int re
     return pose;
 }
 
-/* === 3b. Instagram 顶部按钮限定范围横滑裁决（严格仅在顶部已显示按钮间切换，绝不越界滑出其他页面） === */
+/* === 3b. Instagram 顶部横滑。频道分页始终受限，作者转场单独交给宿主。 === */
+
+static inline int DKInsUseAuthorSwipe(int enabled, double dx, double dy) {
+    return enabled && dx < 0.0 && -dx > fabs(dy);
+}
+
+// 胶囊优先排在好友右边，窄屏换到导航下一行。
+static inline double DKInsDailyBubbleLeft(double width, double tabsRight, double bubbleWidth) {
+    double x = ceil(tabsRight) + 10.0;
+    return x + bubbleWidth <= width - 8.0 ? x : -1.0;
+}
 
 // 根据当前按钮下标、顶部当前可见按钮总数以及横滑手势的位移/速度，返回目标按钮下标；
 // 若无需切换（按钮数 <= 1、纵向为主、未达切换阈值、或已处左右边界），返回 -1。

@@ -1,5 +1,6 @@
 #include <assert.h>
 #include <stdio.h>
+#include "../src/Shared/DKAwemeMedia.h"
 #include "../src/Features/VideoQuality/DKVideoQualityPlaybackState.h"
 
 static DKPlaybackResolutionState pending(double now) {
@@ -8,6 +9,11 @@ static DKPlaybackResolutionState pending(double now) {
 }
 
 int main(void) {
+    assert(DKAwemeIsAlbum(68, 0)); // images may load after the music model
+    assert(DKAwemeIsAlbum(68, 6));
+    assert(DKAwemeIsAlbum(0, 6));
+    assert(!DKAwemeIsAlbum(0, 0));
+    assert(!DKAwemeIsAlbum(51, 0));
     // NWPathMonitor starts unknown. A finished Wi-Fi denial must immediately reopen
     // when the first path update authorizes original-quality networking.
     DKPlaybackResolutionState state = {1, 0, 0, 1, 0, 100, 10};

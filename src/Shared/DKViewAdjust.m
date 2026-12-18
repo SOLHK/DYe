@@ -55,7 +55,7 @@ static void DKAdjustAlphaWithKeys(UIView *view, CGFloat factor, const void *appl
     CGFloat original = DKAdjustReadAlpha(current, applied, base);
 
     if (factor >= 0.9999) {
-        if (applied && base) view.alpha = original;
+        if (applied && base && fabs(current - original) >= 0.005) view.alpha = original;
         if (base) objc_setAssociatedObject(view, baseKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (applied) objc_setAssociatedObject(view, appliedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
@@ -63,6 +63,8 @@ static void DKAdjustAlphaWithKeys(UIView *view, CGFloat factor, const void *appl
 
     CGFloat target = original * factor;
     if (fabs(current - target) >= 0.005) view.alpha = target;
+    else if (applied && base && fabs(target - applied.doubleValue) < 0.005
+             && fabs(original - base.doubleValue) < 0.005) return;
     objc_setAssociatedObject(view, baseKey, @(original), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(view, appliedKey, @(target), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
@@ -90,12 +92,13 @@ void DKAdjustPresentationAlphaForOwner(UIView *view, NSString *owner, CGFloat fa
             owners = [NSMutableDictionary dictionary];
             objc_setAssociatedObject(view, &kDKAdjustPresentationOwnersKey, owners, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        owners[ownerKey] = @(factor);
+        NSNumber *previous = owners[ownerKey];
+        if (!previous || previous.doubleValue != factor) owners[ownerKey] = @(factor);
     }
 
     CGFloat combined = 1.0;
-    for (NSNumber *value in owners.allValues) {
-        combined *= MIN(1.0, MAX(0.0, value.doubleValue));
+    for (NSString *key in owners) {
+        combined *= owners[key].doubleValue;
     }
     DKAdjustAlphaWithKeys(view, combined, &kDKAdjustAppliedPresentationAlphaKey, &kDKAdjustBasePresentationAlphaKey);
 }
@@ -219,6 +222,10 @@ void DKAdjustTransform(UIView *view, CGAffineTransform delta) {
 
     BOOL clear = DKAdjustTransformEqual(delta, CGAffineTransformIdentity);
     CGAffineTransform target = clear ? original : CGAffineTransformConcat(original, delta);
+    if (!clear && appliedValue && baseValue && DKAdjustTransformEqual(appearance, target)
+        && DKAdjustTransformEqual(appliedValue.CGAffineTransformValue, target)
+        && DKAdjustTransformEqual(baseValue.CGAffineTransformValue, original)
+        && (!dock || DKAdjustDockTransformsEqual(current, dock.applied))) return;
     BOOL changed = clear ? (appliedValue && baseValue) : !DKAdjustTransformEqual(appearance, target);
     if (dock) {
         DKAdjustApplyDockTransform(view, dock, current, changed ? target : appearance, dock.translationY);
@@ -324,10 +331,13 @@ void DKAdjustFade(UIView *view, CGFloat factor, CGSize outset) {
     BOOL owned = mask && view.layer.mask == mask;
     if (factor >= 0.9999) {
         if (owned) view.layer.mask = nil;
-        objc_setAssociatedObject(view, &kDKAdjustFadeMaskKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (mask) objc_setAssociatedObject(view, &kDKAdjustFadeMaskKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
     }
     if (view.layer.mask && !owned) return;
+    CGRect frame = CGRectInset(view.bounds, -outset.width, -outset.height);
+    if (owned && CGRectEqualToRect(mask.frame, frame) && mask.backgroundColor
+        && fabs(CGColorGetAlpha(mask.backgroundColor) - factor) < 0.0001) return;
 
     if (!mask) {
         mask = [CALayer layer];
@@ -335,7 +345,7 @@ void DKAdjustFade(UIView *view, CGFloat factor, CGSize outset) {
     }
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    mask.frame = CGRectInset(view.bounds, -outset.width, -outset.height);
+    mask.frame = frame;
     mask.backgroundColor = [UIColor colorWithWhite:1.0 alpha:factor].CGColor;
     if (!owned) view.layer.mask = mask;
     [CATransaction commit];

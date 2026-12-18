@@ -20,6 +20,7 @@ BOOL DKSearchSmartScopeIsActive(UIView *view);
 void DKSearchRefreshSmartFooters(UIView *scope);
 void DKSearchTopBarGlassRefresh(void);
 void DKSearchAppearanceRefresh(void);
+void DKSearchApplyMountedCellTheme(UIView *cell);
 void DKSearchMultiRoundAIRefresh(void);
 NSDictionary *DKSearchCleanStatus(void);
 

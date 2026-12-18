@@ -13,6 +13,16 @@
 #import <string.h>
 
 static _Atomic(bool) gDKUnmeteredWiFi = false;
+static atomic_int gDKPathStatus = -1;
+
+NSString *DKVideoQualityPathStatus(void) {
+    switch (atomic_load_explicit(&gDKPathStatus, memory_order_relaxed)) {
+        case nw_path_status_satisfied: return @"satisfied";
+        case nw_path_status_unsatisfied: return @"unsatisfied";
+        case nw_path_status_satisfiable: return @"satisfiable";
+        default: return @"unknown";
+    }
+}
 static nw_path_monitor_t gDKPathMonitor = nil;
 static dispatch_queue_t gDKPathQueue = nil;
 static _Thread_local int gDKQualityBypassDepth = 0;
@@ -56,7 +66,9 @@ void DKVideoQualityStartNetworkMonitor(void) {
         nw_path_monitor_set_queue(gDKPathMonitor, gDKPathQueue);
         nw_path_monitor_set_update_handler(gDKPathMonitor, ^(nw_path_t path) {
             bool unmeteredWiFi = false;
-            if (path && nw_path_get_status(path) == nw_path_status_satisfied) {
+            int status = path ? (int)nw_path_get_status(path) : -1;
+            atomic_store_explicit(&gDKPathStatus, status, memory_order_relaxed);
+            if (status == nw_path_status_satisfied) {
                 bool onWiFi = nw_path_uses_interface_type(path, nw_interface_type_wifi);
                 bool expensive = nw_path_is_expensive(path);
                 bool constrained = nw_path_is_constrained(path);

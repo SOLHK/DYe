@@ -10,6 +10,7 @@
 //   - iOS < 26 兜底视图同步升级液态水滴伸缩回弹胶囊，全系统一致流畅。
 //
 
+#import "DKRefreshRateCoordinator.h"
 #import "DKInstagramDockView.h"
 #import "DKDockMaterialGeometry.h"
 #import "DKInstagramIconView.h"
@@ -1681,9 +1682,7 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
         swell.keyTimes = @[ @0.00, @0.38, @1.00 ];
         swell.duration = 0.28;
         swell.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.18f :0.94f :0.30f :1.0f];
-        if (@available(iOS 15.0, *)) {
-            swell.preferredFrameRateRange = CAFrameRateRangeMake(80.0f, 120.0f, 120.0f);
-        }
+        DKRefreshRateConfigureAnimation(swell, nil);
         [_selectionPill.layer removeAnimationForKey:@"dk.insGlassLensSwell"];
         [_selectionPill.layer addAnimation:swell forKey:@"dk.insGlassLensSwell"];
 
@@ -2263,9 +2262,7 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
         CAMediaTimingFunction *settle = [CAMediaTimingFunction functionWithControlPoints:0.22f :0.96f :0.34f :1.0f];
         CAMediaTimingFunction *decel = [CAMediaTimingFunction functionWithControlPoints:0.16f :1.0f :0.30f :1.0f];
         drop.timingFunctions = @[ rise, settle, decel ];
-        if (@available(iOS 15.0, *)) {
-            drop.preferredFrameRateRange = CAFrameRateRangeMake(80.0f, 120.0f, 120.0f);
-        }
+        DKRefreshRateConfigureAnimation(drop, nil);
         [layer addAnimation:drop forKey:@"dk.insTabGlyphPulse"];
     }
 }

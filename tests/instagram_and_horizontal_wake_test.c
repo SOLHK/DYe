@@ -447,6 +447,13 @@ static void test_instagram_topbar_restricted_horizontal_swipe(void) {
 }
 
 int main(void) {
+    CHECK(!DKInsUseAuthorSwipe(0, -62, 2));
+    CHECK(DKInsUseAuthorSwipe(1, -62, 2));
+    CHECK(!DKInsUseAuthorSwipe(1, 62, 2));
+    CHECK(!DKInsUseAuthorSwipe(1, -5, 42));
+    CHECK(DKInsDailyBubbleLeft(440, 278, 88) == 288);
+    CHECK(DKInsDailyBubbleLeft(375, 246, 88) == 256);
+    CHECK(DKInsDailyBubbleLeft(320, 218, 88) < 0);
     test_micro_horizontal_drag_both_directions();
     test_full_horizontal_drag_monotonic_target();
     test_fast_micro_flick_and_cancelled_takeover();

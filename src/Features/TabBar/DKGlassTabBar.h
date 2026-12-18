@@ -17,6 +17,10 @@ extern "C" {
 /// 悬浮玻璃底栏是否开启（系统支持且开关打开）。开启时抖音自绘底栏的背景与按钮由玻璃底栏接管。
 BOOL DKGlassTabBarActive(void);
 
+/// 仅包围当前窗口的底栏触摸分发。返回 YES 时由调用者配对结束。
+BOOL DKTabBarHapticBeginTouches(NSSet<UITouch *> *touches);
+void DKTabBarHapticEndScope(void);
+
 /// 底栏与短视频界面按钮是否采用视频同款「柔性粉雾」（非液态玻璃 / 非模糊玻璃，#F5F2F6 哑光雾白）。
 BOOL DKGlassTabBarUsesMatte(void);
 

@@ -1439,9 +1439,9 @@ void DKRefreshRateConfigureAnimation(CAAnimation * _Nullable animation, UIScreen
     if (!animation) return;
     DKRefreshEnsureHooksInstalled();
     if (@available(iOS 15.0, *)) {
-        int hwMax = NSThread.isMainThread
-            ? DKRefreshQueryHardwareMaxFPSOnMain(screen)
-            : (int)DKRefreshRateHardwareMaxFPS(screen);
+        // 同一次互动可能提交多条动画。无指定屏幕时复用协调器在前台/屏幕变化时更新的硬件值。
+        int hwMax = screen ? (int)DKRefreshRateHardwareMaxFPS(screen)
+                           : atomic_load_explicit(&gCachedHardwareMaxFPS, memory_order_acquire);
         if (!DKRefreshRateSupportsHighRefresh(hwMax)) return;
         int targetFPS = DKRefreshRateTargetFPS(hwMax);
         DKRefreshRange r = DKRefreshRateClampRange((float)targetFPS, (float)targetFPS, (float)targetFPS, hwMax);

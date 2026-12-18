@@ -13,6 +13,7 @@
 //       1:1 像素级还原新版 Instagram 底栏五键（含选中/未选中全十态）。
 //
 
+#import "DKRefreshRateCoordinator.h"
 #import "DKInstagramIconView.h"
 #import "DKInstagramHDR.h"
 #import "DKTabBarIconDraw.h"
@@ -144,11 +145,6 @@ static CGRect DKInsGlyphRectInBounds(CGRect bounds) {
     return CGRectMake(x, y, side, side);
 }
 
-static void DKInsConfigureHighFPS(CAAnimation *anim) {
-    if (@available(iOS 15.0, *)) {
-        anim.preferredFrameRateRange = CAFrameRateRangeMake(80.0f, 120.0f, 120.0f);
-    }
-}
 
 @implementation DKInstagramIconView {
     CALayer *_containerLayer;
@@ -335,7 +331,7 @@ static void DKInsConfigureHighFPS(CAAnimation *anim) {
         pop.duration = 0.20;
     }
     pop.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22f :1.0f :0.36f :1.0f];
-    DKInsConfigureHighFPS(pop);
+    DKRefreshRateConfigureAnimation(pop, nil);
     [_containerLayer addAnimation:pop forKey:@"dk.insPop"];
 }
 
@@ -345,6 +341,8 @@ static void DKInsConfigureHighFPS(CAAnimation *anim) {
     CGFloat targetScale = pressed ? 0.90 : 1.0;
     CATransform3D targetT = CATransform3DMakeScale(targetScale, targetScale, 1.0);
     if (UIAccessibilityIsReduceMotionEnabled()) {
+        [_containerLayer removeAnimationForKey:@"dk.insPress"];
+        [_containerLayer removeAnimationForKey:@"dk.insPop"];
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         _containerLayer.transform = CATransform3DIdentity;
@@ -359,7 +357,7 @@ static void DKInsConfigureHighFPS(CAAnimation *anim) {
     spring.stiffness = pressed ? 440.0 : 380.0;
     spring.damping = pressed ? 38.0 : 34.0;
     spring.duration = spring.settlingDuration;
-    DKInsConfigureHighFPS(spring);
+    DKRefreshRateConfigureAnimation(spring, nil);
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];

@@ -14,6 +14,7 @@
 
 #import "DouyinHeaders.h"
 #import "DKFriendClean.h"
+#import "DKInstagramStyle.h"
 #import "DKKeys.h"
 #import "DKSmartClean.h"
 #import "DKUtils.h"
@@ -106,6 +107,7 @@ static BOOL DKFriendEntranceRejectsHit(UIView *entrance, NSString *legacyKey, UI
 }
 
 static void DKFriendBubbleApply(UIView *bubble) {
+    DKInstagramPlaceDailyBubble(bubble);
     DKFriendApplyEntrance(bubble, DKKeyFriendDailyMode, @"friends.daily");
 }
 

@@ -10,6 +10,7 @@
 
 #import "DKSmartPlayback.h"
 #import "DKContentFilter.h"
+#import "DKAwemeMedia.h"
 #import "DKSmartFeedFilterExecution.h"
 #import "DKSmartFeedFilterModel.h"
 #import "DKFeedPagingArbiter.h"
@@ -270,13 +271,6 @@ static BOOL DKPBPerformSeek(AWEPlayVideoViewController *vc, double seconds) {
 
 #pragma mark - 辅助上下文判定
 
-static BOOL DKPBIsPhotoModel(id model) {
-    if (!DKFilterIsClass(model, @"AWEAwemeModel")) return NO;
-    if ([(AWEAwemeModel *)model awemeType] == 68) return YES;
-    id album = DKFilterObject(model, NSSelectorFromString(@"albumImages"));
-    return [album isKindOfClass:NSArray.class] && [(NSArray *)album count] > 0;
-}
-
 static UIViewController *DKPBInteractionControllerForPlayerVC(AWEPlayVideoViewController *vc) {
     UIView *v = vc.viewIfLoaded;
     UIViewController *interaction = v ? DKPlayInteractionControllerForView(v) : nil;
@@ -390,7 +384,7 @@ static BOOL DKPBApplySelectedSpeed(AWEPlayVideoViewController *vc, NSString *wor
     id model = DKFilterObject(vc, @selector(model));
     if (!page || ![workID isEqual:DKVideoQualityAwemeID(model)]
         || ![workID isEqual:DKVideoQualityAwemeID(DKFilterObject(page, @selector(model)))]
-        || DKFilterIsLive(model) || DKPBIsPhotoModel(model) || DKFilterSpecialCard(model, NULL)) return NO;
+        || DKFilterIsLive(model) || DKAwemeIsPhotoPost(model) || DKFilterSpecialCard(model, NULL)) return NO;
     id decoder = DKFilterObject(vc, NSSelectorFromString(@"playerController"));
     if (!decoder) return NO;
     gDKLastSpeedPlayer = vc;
@@ -427,7 +421,7 @@ static void DKPBMaybeResumeProgressForVC(AWEPlayVideoViewController *vc, id mode
     if (!vc || !model) return;
     DKSmartPlaybackEngine *engine = [DKSmartPlaybackEngine shared];
     if (!engine.isProgressMemoryEnabled) return;
-    if (DKFilterIsLive(model) || DKPBIsPhotoModel(model) || DKFilterSpecialCard(model, NULL)) return;
+    if (DKFilterIsLive(model) || DKAwemeIsPhotoPost(model) || DKFilterSpecialCard(model, NULL)) return;
     DKPBRefreshSeekCapability(vc);
     if (!engine.seekCapabilityVerified) return;
 
@@ -637,7 +631,7 @@ static void DKPBObserveHostRate(AWEPlayVideoViewController *vc, double rate, BOO
     UIViewController *interactionVC = DKPBInteractionControllerForPlayerVC(self);
     DKSmartFeedScene scene = interactionVC ? DKFeedPagingSceneForController(interactionVC, model) : DKFeedPagingCurrentScene();
     BOOL isLive = DKFilterIsLive(model);
-    BOOL isPhoto = DKPBIsPhotoModel(model);
+    BOOL isPhoto = DKAwemeIsPhotoPost(model);
     BOOL isSpecial = DKFilterSpecialCard(model, NULL) || DKFilterIsArticle(model);
     DKSmartPlaybackGuardReason guards = DKPBCurrentGuards(interactionVC);
 
@@ -778,7 +772,7 @@ static void DKPBPresentQuickSpeedPicker(id aweme, UIWindow *window) {
 
 static NSArray *DKPBLongPressItems(id aweme, id panel, NSString **signatureOut) {
     DKSmartPlaybackEngine *engine = [DKSmartPlaybackEngine shared];
-    BOOL showSpeed = engine.isQuickSpeedMenuEnabled && !DKFilterIsLive(aweme) && !DKPBIsPhotoModel(aweme);
+    BOOL showSpeed = engine.isQuickSpeedMenuEnabled && !DKFilterIsLive(aweme) && !DKAwemeIsPhotoPost(aweme);
     BOOL showAutoPause = engine.isEnabled && engine.endBehavior == DKSmartPlaybackEndAutoNext;
     if (!showSpeed && !showAutoPause) {
         if (signatureOut) *signatureOut = @"pb0";
@@ -905,7 +899,7 @@ static NSArray *DKPBLongPressItems(id aweme, id panel, NSString **signatureOut) 
         if (!engine.isProgressMemoryEnabled) return;
         UIViewController *vc = slider ? DKPlayInteractionControllerForView(slider) : nil;
         id model = vc ? DKFilterObject(vc, @selector(model)) : DKFeedPagingCurrentAwemeModel();
-        if (DKFilterIsLive(model) || DKPBIsPhotoModel(model)) return;
+        if (DKFilterIsLive(model) || DKAwemeIsPhotoPost(model)) return;
         NSString *awemeID = DKVideoQualityAwemeID(model);
         if (!awemeID.length) return;
         [engine observeProgressForAwemeID:awemeID elapsedSeconds:elapsed totalSeconds:total now:NSDate.date.timeIntervalSince1970];

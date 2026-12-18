@@ -58,10 +58,11 @@ BOOL DKInstagramStyleEnabled(void);
 /// 顶部 Instagram Reels / 好友无框居中 LTR 导航。
 BOOL DKInstagramTopBarLayoutActive(void);
 
-/// 顶部「Reels · 好友」界面是否允许自由左滑/滑出其他不在顶部的页面（默认关闭：仅限在顶部已显示按钮之间左右切换）。
+/// 允许左滑进入作者主页，保留顶部频道的右滑边界。
 BOOL DKInstagramTopBarFreeLeftSwipeEnabled(void);
+void DKInstagramPlaceDailyBubble(UIView *bubble);
 
-/// 顶部「Reels · 好友」受限横滑模式下是否应阻止最左侧右滑拉出左侧栏。
+/// 顶部导航接管横滑时阻止拉出左侧栏。
 BOOL DKInstagramTopBarShouldBlockSideBarSwipe(void);
 
 /// 把发抖音按钮从底栏移到左上角（+ 按钮）。
@@ -141,6 +142,7 @@ BOOL DKInstagramProfileUIActive(void);
 
 /// Instagram 风格渐变红心点赞动画（双击抛物线飞心 + 单击星点微爆）。
 BOOL DKInstagramLikeAnimationActive(void);
+void DKInstagramRecordTap(UIWindow *window, UITouch *touch);
 
 /// 转发本地状态查询/写入与静默原生转发面板触发接口。
 BOOL DKInstagramIsLocallyReposted(NSString *awemeID);

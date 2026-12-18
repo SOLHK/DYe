@@ -3,6 +3,7 @@
 #import <math.h>
 #import <stdlib.h>
 #import "DKFeedHorizontalWake.h"
+#import "DKRefreshRateCoordinator.h"
 #import "DKInstagramAuthorView.h"
 #import "DKInstagramCommentCaptionHeaderView.h"
 #import "DKInstagramDockView.h"
@@ -30,6 +31,14 @@
 
 static NSUInteger gChecks = 0;
 static NSUInteger gDockExpandSpyCalls = 0;
+
+// Standalone UI fixture omits the process-wide display link hooks.
+void DKRefreshRateConfigureAnimation(CAAnimation *animation, UIScreen *screen) {
+    int hw = (int)(screen ?: UIScreen.mainScreen).maximumFramesPerSecond;
+    if (!DKRefreshRateSupportsHighRefresh(hw)) return;
+    float target = (float)DKRefreshRateTargetFPS(hw);
+    animation.preferredFrameRateRange = CAFrameRateRangeMake(target, target, target);
+}
 
 void DKInstagramDockSetCompact(BOOL compact, BOOL animated) {
     (void)animated;

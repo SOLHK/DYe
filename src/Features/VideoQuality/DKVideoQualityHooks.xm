@@ -2,7 +2,7 @@
 // 每个视频在首次预加载读取时发布一个不可变 bundle；异步完成只缓存，绝不重启正在播放的播放器。
 // 请求/选档与引擎实际信息分别记录；没有引擎证据时实际画质保持 unknown。
 
-#import "DouyinHeaders.h"
+#import "DKAwemeMedia.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
 #import "DKVideoQualityLogic.h"
@@ -17,6 +17,7 @@
 static char kDKResolvedSelectionKey;
 static char kDKOriginalPlaybackContextKey;
 static char kDKEngineObservationKey;
+static char kDKPhotoVideoKey;
 
 @interface DKResolvedVideoQuality : NSObject
 @property (nonatomic, assign) DKVideoQualityMode mode;
@@ -301,21 +302,26 @@ static DKPlaybackDASHFloor DKQFloorForNativeGear(id gear, id rawItem) {
 - (void)dealloc { [_request cancel]; }
 @end
 
-// Playback and download share the same unmodified native floor: manual, raw-only,
-// play/h264 and ByteVC2 declarations are retained for regression protection.
-static NSArray<DKOriginalVideoCandidate *> *DKQNativeCandidates(id aweme) {
-    DKVideoQualityBypassBegin();
-    @try {
-        NSDictionary *resolved = DKResolveAweme(aweme);
-        return DKSelectNativeQualityCandidates(resolved[@"video"]);
-    } @finally { DKVideoQualityBypassEnd(); }
-}
-
 static Class DKQAWEVideoModelClass(void) {
     static Class cls = Nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ cls = NSClassFromString(@"AWEVideoModel"); });
     return cls;
+}
+
+// 在模型解析和播放器换绑时确定归属，所有地址、码率与 DASH getter 共用同一结论。
+// 不改写宿主字段。模型换绑回普通视频时清除图文标记，过期回调由 context 身份隔离。
+static BOOL DKQBindPhotoKind(AWEVideoModel *video, BOOL photo) {
+    if (video && (objc_getAssociatedObject(video, &kDKPhotoVideoKey) != nil) != photo) {
+        @synchronized (video) {
+            DKOriginalPlaybackContext *context = objc_getAssociatedObject(video, &kDKOriginalPlaybackContextKey);
+            [context.request cancel];
+            objc_setAssociatedObject(video, &kDKOriginalPlaybackContextKey, nil, OBJC_ASSOCIATION_RETAIN);
+            objc_setAssociatedObject(video, &kDKResolvedSelectionKey, nil, OBJC_ASSOCIATION_RETAIN);
+            objc_setAssociatedObject(video, &kDKPhotoVideoKey, photo ? @YES : nil, OBJC_ASSOCIATION_RETAIN);
+        }
+    }
+    return photo;
 }
 
 static void DKQStartAwemeResolutionWithVideo(id aweme, AWEVideoModel *knownVideo, BOOL allowTrackingDefer);
@@ -371,10 +377,6 @@ static BOOL DKQFastCanSkipResolution(AWEVideoModel *video, id aweme) {
     }
 }
 
-static void DKQStartAwemeResolution(id aweme) {
-    DKQStartAwemeResolutionWithVideo(aweme, nil, YES);
-}
-
 static void DKQStartAwemeResolutionWithVideo(id aweme, AWEVideoModel *knownVideo, BOOL allowTrackingDefer) {
     if (!aweme || DKVideoQualityConfiguredMode() != DKVideoQualityOriginalDirect) return;
     if (!NSThread.isMainThread) {
@@ -390,7 +392,9 @@ static void DKQStartAwemeResolutionWithVideo(id aweme, AWEVideoModel *knownVideo
     }
     Class videoCls = DKQAWEVideoModelClass();
     if (!video || (videoCls && ![video isKindOfClass:videoCls])) return;
+    if (objc_getAssociatedObject(video, &kDKPhotoVideoKey)) return;
     if (allowTrackingDefer && DKQFastCanSkipResolution(video, aweme)) return;
+    if (allowTrackingDefer && DKQBindPhotoKind(video, DKAwemeIsPhotoPost(aweme))) return;
     // 120Hz 手指滑动/惯性滚动期间（UITrackingRunLoopMode）推迟启动新视频的网络原画探测与 AVURLAsset 轨道采样，
     // 滑动停稳切回 NSDefaultRunLoopMode 后立即批量执行，彻底消除切视频时主线程 KVC 反射与解码带宽争抢。
     if (allowTrackingDefer && [NSRunLoop.currentRunLoop.currentMode isEqualToString:UITrackingRunLoopMode]) {
@@ -433,7 +437,7 @@ static void DKQStartAwemeResolutionWithVideo(id aweme, AWEVideoModel *knownVideo
         context.shareURL = shareURL ?: @"";
         context.policyAllowed = allowed;
         context.retryDelay = 10;
-        context.nativeCandidates = DKQNativeCandidates(aweme);
+        context.nativeCandidates = DKSelectNativeQualityCandidates(DKResolveVideo(video));
         context.generation = 1;
         objc_setAssociatedObject(video, &kDKOriginalPlaybackContextKey, context, OBJC_ASSOCIATION_RETAIN);
         if (!allowed) {
@@ -507,6 +511,7 @@ static void DKQStartAwemeResolutionWithVideo(id aweme, AWEVideoModel *knownVideo
 static DKResolvedVideoQuality *DKQResolveSelection(AWEVideoModel *video, NSArray *knownOrigModels, DKVideoQualityMode mode) {
     if (!video || mode == DKVideoQualityFollowDouyin) return nil;
     @synchronized (video) {
+        if (objc_getAssociatedObject(video, &kDKPhotoVideoKey)) return nil;
         DKResolvedVideoQuality *cached = objc_getAssociatedObject(video, &kDKResolvedSelectionKey);
         if (cached && !(cached.candidate && mode != DKVideoQualityOriginalDirect)) {
             return (cached.preserveNativeDASH || cached.passthroughNative) ? nil : cached;
@@ -699,6 +704,13 @@ static void DKQBindAtPrepareBoundary(id vc, id aweme) {
         }
     }
     if (![video isKindOfClass:DKQAWEVideoModelClass()]) return;
+    if (DKQBindPhotoKind(video, DKAwemeIsPhotoPost(aweme))) {
+#if DK_ENABLE_DIAGNOSTICS
+        if (previous != video) DKVideoQualityLog(@"playback_photo_native", DKVideoQualityAwemeID(aweme),
+            @{@"reason": @"album_music_passthrough", @"video_prefetch": @NO});
+#endif
+        return;
+    }
     DKQStartAwemeResolutionWithVideo(aweme, video, NO);
     @synchronized (video) {
         DKOriginalPlaybackContext *context = objc_getAssociatedObject(video, &kDKOriginalPlaybackContextKey);
@@ -768,8 +780,14 @@ static void DKQObservePlayer(id vc, id player, NSString *event) {
     DKVideoQualityLog(event, selected.awemeID, fields);
 }
 
-static void DKQHandlePlaybackFailure(id vc, id player, id failedURL) {
+static void DKQHandlePlaybackFailure(id vc, id player, id failedURL, id error) {
     AWEVideoModel *video = DKQVideoModelForPlayerVC(vc);
+#if DK_ENABLE_DIAGNOSTICS
+    NSError *failure = [error isKindOfClass:NSError.class] ? error : nil;
+    DKVideoQualityLog(@"player_failure", DKVideoQualityAwemeID(DKQValue(vc, @"model")),
+        @{@"error_code": @(failure.code), @"error_domain": failure.domain ?: @"unknown",
+          @"photo": @(objc_getAssociatedObject(video, &kDKPhotoVideoKey) != nil)});
+#endif
     if (!video) return;
     @synchronized (video) {
         DKResolvedVideoQuality *selected = objc_getAssociatedObject(video, &kDKResolvedSelectionKey);
@@ -806,8 +824,20 @@ static void DKQHandlePlaybackFailure(id vc, id player, id failedURL) {
 %group DKOriginalAwemePrefetchHooks
 %hook AWEAwemeModel
 - (id)initWithDictionary:(id)raw error:(NSError **)error {
-    id result = %orig;
-    if (result) DKQStartAwemeResolution(result);
+    DKVideoQualityMode mode = DKVideoQualityConfiguredMode();
+    if (mode == DKVideoQualityFollowDouyin) return %orig;
+    // 宿主构造期间可能先填入 video 再填入图集。等模型完整后才允许选档和预取。
+    id result;
+    BOOL photo = NO;
+    DKVideoQualityBypassBegin();
+    @try {
+        result = %orig;
+        photo = DKAwemeIsPhotoPost(result);
+        if (photo) DKQBindPhotoKind(DKQValue(result, @"video"), YES);
+    } @finally {
+        DKVideoQualityBypassEnd();
+    }
+    if (!photo && mode == DKVideoQualityOriginalDirect) DKQStartAwemeResolutionWithVideo(result, nil, YES);
     return result;
 }
 %end
@@ -817,7 +847,7 @@ static void DKQHandlePlaybackFailure(id vc, id player, id failedURL) {
 %hook AWEAwemeModel
 - (AWEVideoModel *)video {
     AWEVideoModel *video = %orig;
-    // 仅在主线程触发预解析：后台 MDL / TTVideoEngine 线程高频读取 -video 时做到零关联对象访问、零 block 派发，彻底杜绝多线程竞争闪退。
+    // 后台 MDL / TTVideoEngine 的高频读取不派发预取任务。
     if (video && NSThread.isMainThread && !DKVideoQualityIsBypassed()
         && DKVideoQualityConfiguredMode() == DKVideoQualityOriginalDirect) {
         DKQStartAwemeResolutionWithVideo(self, video, YES);
@@ -921,6 +951,7 @@ static void DKQHandlePlaybackFailure(id vc, id player, id failedURL) {
     if (DKVideoQualityIsBypassed() || DKVideoQualityEffectiveMode() == DKVideoQualityFollowDouyin) return orig;
     if (DKQValue(self, @"manualBSModel")) return orig;
     DKResolvedVideoQuality *selected = DKQResolveSelection(DKQVideoModelForPlayerVC(self), nil, DKVideoQualityEffectiveMode());
+    if (!selected) return orig;
     DKVideoQualityLog(@"player_requested_gear", selected.awemeID,
                      @{@"gear": DKQString(DKQValue(selected.selectedGear, @"gearName")) ?: @"unknown",
                        @"source": selected.candidate ? @"third_party" : @"native", @"player_actual": @"unknown"});
@@ -955,10 +986,24 @@ static void DKQHandlePlaybackFailure(id vc, id player, id failedURL) {
 %end
 %end
 
+%group DKVideoNoNetworkEvidence
+%hook AWEPlayVideoViewController
+- (BOOL)shouldShowNoNetToast {
+    BOOL requested = %orig;
+    if (requested) {
+        id model = DKQValue(self, @"model");
+        DKVideoQualityLog(@"native_no_network_decision", DKVideoQualityAwemeID(model),
+            @{@"photo": @(DKAwemeIsPhotoPost(model)), @"path": DKVideoQualityPathStatus()});
+    }
+    return requested;
+}
+%end
+%end
+
 %group DKVideoPlayerFailureURLHooks
 %hook AWEPlayVideoViewController
 - (void)player:(id)player playbackFailedForURL:(id)url error:(id)error {
-    DKQHandlePlaybackFailure(self, player, url);
+    DKQHandlePlaybackFailure(self, player, url, error);
     %orig;
 }
 %end
@@ -967,7 +1012,7 @@ static void DKQHandlePlaybackFailure(id vc, id player, id failedURL) {
 %group DKVideoPlayerFailureHooks
 %hook AWEPlayVideoViewController
 - (void)player:(id)player playbackFailedWithError:(id)error {
-    DKQHandlePlaybackFailure(self, player, nil);
+    DKQHandlePlaybackFailure(self, player, nil, error);
     %orig;
 }
 %end
@@ -1040,6 +1085,10 @@ static char DKMethodReturnTypeChar(Class cls, SEL sel) {
     }
     Class playerVC = NSClassFromString(@"AWEPlayVideoViewController");
     if (!playerVC) return;
+#if DK_ENABLE_DIAGNOSTICS
+    char noNetType = DKMethodReturnTypeChar(playerVC, @selector(shouldShowNoNetToast));
+    if (noNetType == 'B' || noNetType == 'c') { %init(DKVideoNoNetworkEvidence); }
+#endif
     if (DKMethodReturnTypeChar(playerVC, @selector(_bitrateRawDataWithVideoModel:)) == '@') { %init(DKPlayerVCBitrateRawHooks); }
     if (DKMethodReturnTypeChar(playerVC, @selector(selectPlayVideoBSModelWithCurrentBSModel:currentGearType:enableSR:)) == '@') { %init(DKPlayerVCSelectBSModelHooks); }
     if (DKMethodReturnTypeChar(playerVC, @selector(setModel:)) == 'v') { %init(DKVideoPlayerModelHooks); }

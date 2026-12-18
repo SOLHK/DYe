@@ -773,12 +773,8 @@ BOOL DKVideoSwitchSpeedHandleTableTouchDown(UITableView *table, UIEvent *event, 
     return [drv catchLayerAnimationForTouchWithDeltaY:outDeltaOriginY];
 }
 
-void DKVideoSwitchSpeedObserveWindowEvent(UIWindow *window, UIEvent *event, BOOL afterOrig) {
+void DKVideoSwitchSpeedObserveWindowEvent(UIWindow *window, NSSet<UITouch *> *touches, BOOL afterOrig) {
     if (gActiveTrackedDriverCount.load(std::memory_order_relaxed) <= 0) return;
-    if (!NSThread.isMainThread || !window || !event || event.type != UIEventTypeTouches) return;
-    NSSet<UITouch *> *touches = [event touchesForWindow:window];
-    if (touches.count == 0) return;
-
     NSArray<DKVideoSwitchTableDriver *> *snapshot = gTrackedDrivers.allObjects;
     if (snapshot.count == 0) return;
 
@@ -797,16 +793,7 @@ void DKVideoSwitchSpeedObserveWindowEvent(UIWindow *window, UIEvent *event, BOOL
         return;
     }
 
-    BOOL anyActiveTouch = NO;
-    for (UITouch *touch in touches) {
-        UITouchPhase phase = touch.phase;
-        if (phase != UITouchPhaseEnded && phase != UITouchPhaseCancelled) {
-            anyActiveTouch = YES;
-            break;
-        }
-    }
-    if (anyActiveTouch) return;
-
+    // 分发入口仅在最后一指离开时进入此分支。
     for (DKVideoSwitchTableDriver *drv in snapshot) {
         UITableView *table = drv.tableView;
         if (drv.caughtByTouch && table && table.window == window) {

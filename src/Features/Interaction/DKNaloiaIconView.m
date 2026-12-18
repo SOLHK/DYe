@@ -203,9 +203,7 @@ static CGPathRef DKNaloiaCreateDynamicLikePath(const DKNaloiaLikeFrame *frame) {
 
 static void DKNaloiaConfigureHighFPS(CAAnimation *anim, CALayer *targetLayer, CFTimeInterval delay) {
     if (!anim) return;
-    if (@available(iOS 15.0, *)) {
-        anim.preferredFrameRateRange = CAFrameRateRangeMake(80.0f, 120.0f, 120.0f);
-    }
+    DKRefreshRateConfigureAnimation(anim, nil);
     if (delay > 0.0) {
         CFTimeInterval base = targetLayer
             ? [targetLayer convertTime:CACurrentMediaTime() fromLayer:nil]

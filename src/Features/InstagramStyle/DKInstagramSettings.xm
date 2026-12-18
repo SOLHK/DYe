@@ -40,12 +40,8 @@ static AWESettingItemModel *DKInsSubSwitch(NSString *key, NSString *title, NSStr
     });
 
     DKSettingsRegister(DKKeyInsTopBarFreeLeftSwipe, ^AWESettingItemModel *{
-        AWESettingItemModel *item = DKMakeSwitch(DKKeyInsTopBarFreeLeftSwipe, @"允许左滑切出其他页面",
-            @"默认关闭。关闭后在顶部「Reels · 好友」界面仅允许在顶部已显示的按钮之间左右滑动切换（自动适配顶部按钮增减），禁止滑出热点、同城、作者主页或左侧栏等不在顶部栏中的其他页面；开启后恢复原生左滑与自由横滑。");
-        DKSettingsOnChange(item, ^{
-            DKInstagramStyleRefresh();
-        });
-        return item;
+        return DKMakeSwitch(DKKeyInsTopBarFreeLeftSwipe, @"左滑进入作者主页",
+            @"开启后可在 Reels 和好友页左滑进入作者主页。关闭时从 Reels 左滑切到好友。好友页右滑返回 Reels，Reels 右滑停在当前页。图集优先翻图。");
     });
 
     DKSettingsRegister(DKKeyInsTopLeftPublish, ^AWESettingItemModel *{

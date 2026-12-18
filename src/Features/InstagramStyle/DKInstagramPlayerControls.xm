@@ -16,6 +16,7 @@
 #import "DKInstagramStyle.h"
 #import "DKPlayerMutePolicy.h"
 #import "DKContentFilter.h"
+#import "DKAwemeMedia.h"
 #import "DKKeys.h"
 #import "DKSmartClean.h"
 #import "DKSmartCleanChrome.h"
@@ -236,12 +237,7 @@ static DKPlayerContentKind DKInsClassifyContentKind(id model) {
     if (!model) return DKPlayerContentVideo;
     if (DKFilterIsLive(model)) return DKPlayerContentLive;
     if (DKFilterAdModel(model) != DKFilterAdNone) return DKPlayerContentAd;
-    NSNumber *awemeType = DKInsSafeKVC(model, @"awemeType");
-    id albumImages = DKInsSafeKVC(model, @"albumImages");
-    if (([awemeType isKindOfClass:NSNumber.class] && awemeType.integerValue == 68)
-        || ([albumImages isKindOfClass:NSArray.class] && [(NSArray *)albumImages count] > 0)) {
-        return DKPlayerContentPhotoMusic;
-    }
+    if (DKAwemeIsPhotoPost(model)) return DKPlayerContentPhotoMusic;
     if (DKInsSafeKVC(model, @"mixInfo") != nil) return DKPlayerContentCollection;
     return DKPlayerContentVideo;
 }

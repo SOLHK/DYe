@@ -9,6 +9,7 @@
 //
 
 #import "DKSideBarMallDarkTheme.h"
+#import "DKSearchClean.h"
 #import "DKInstagramSystemThemeSync.h"
 #import "DKUtils.h"
 #import "DouyinHeaders.h"
@@ -210,13 +211,19 @@ static BOOL DKDarkIsProfileSubpageController(UIViewController *vc) {
     return NO;
 }
 
-static DKDarkSurfaceScope DKDarkScopeForView(UIView *view, UIViewController **ownerOut) {
+static DKDarkSurfaceScope DKDarkScopeForView(UIView *view, UIViewController **ownerOut, BOOL *searchCell = NULL) {
     if (!view) return DKDarkSurfaceScopeNone;
     for (UIResponder *resp = view; resp; resp = resp.nextResponder) {
         if (![resp isKindOfClass:UIViewController.class]) continue;
         UIViewController *vc = (UIViewController *)resp;
         NSString *cls = NSStringFromClass(vc.class);
-        if ([cls containsString:@"AWESearch"]
+        if ([cls hasPrefix:@"AWESearch"] || [cls hasPrefix:@"AWEGeneralSearch"]) {
+            if (searchCell) *searchCell = YES;
+            return DKDarkSurfaceScopeNone;
+        }
+        if ([cls isEqualToString:@"AWEAwemeDetailTableViewController"]
+            || [cls isEqualToString:@"AWEFeedTableViewController"]
+            || [cls containsString:@"AWESearch"]
             || [cls containsString:@"AWEPostWorkViewController"]
             || [cls containsString:@"AWEUserWork"]
             || [cls containsString:@"AWEProfileHeader"]
@@ -1682,104 +1689,58 @@ void DKSideBarMallDarkThemeRefresh(void) {
 %end
 %end
 
-%group DKDarkSharedCellAndStatusBarHooks
+// 每个复用视图只走一次响应链。搜索列表只在挂载时处理新增内容，
+// 其他三个页面继续在布局后跟进原生样式。普通视频流不查主题、不扫描子树。
+static void DKDarkApplyReusableView(UIView *view, BOOL mounted) {
+    if (!view.window) return;
+    UIViewController *owner = nil;
+    BOOL search = NO;
+    DKDarkSurfaceScope scope = DKDarkScopeForView(view, &owner, &search);
+    if (mounted && search) {
+        DKSearchApplyMountedCellTheme(view);
+        return;
+    }
+    if (scope == DKDarkSurfaceScopeNone || !DKDarkEffectiveForView(view)) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    CGFloat w = (scope == DKDarkSurfaceScopeSideBar && owner.isViewLoaded)
+        ? DKDarkResolveDrawerContainerWidth(owner.view)
+        : CGRectGetWidth(view.window.bounds);
+    DKDarkApplySubtree(view, scope, w, 2);
+    [CATransaction commit];
+}
 
+%group DKDarkSharedCellAndStatusBarHooks
 %hook UICollectionViewCell
 - (void)didMoveToWindow {
     %orig;
-    UIView *cell = (UIView *)self;
-    if (!cell.window || !DKDarkEffectiveForView(cell)) return;
-    UIViewController *owner = nil;
-    DKDarkSurfaceScope scope = DKDarkScopeForView(cell, &owner);
-    if (scope == DKDarkSurfaceScopeNone) return;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    CGFloat w = (scope == DKDarkSurfaceScopeSideBar && owner.isViewLoaded)
-        ? DKDarkResolveDrawerContainerWidth(owner.view)
-        : CGRectGetWidth(cell.window.bounds);
-    DKDarkApplySubtree(cell, scope, w, 2);
-    [CATransaction commit];
+    DKDarkApplyReusableView(self, YES);
 }
 - (void)layoutSubviews {
     %orig;
-    UIView *cell = (UIView *)self;
-    if (!cell.window || !DKDarkEffectiveForView(cell)) return;
-    UIViewController *owner = nil;
-    DKDarkSurfaceScope scope = DKDarkScopeForView(cell, &owner);
-    if (scope == DKDarkSurfaceScopeNone) return;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    CGFloat w = (scope == DKDarkSurfaceScopeSideBar && owner.isViewLoaded)
-        ? DKDarkResolveDrawerContainerWidth(owner.view)
-        : CGRectGetWidth(cell.window.bounds);
-    DKDarkApplySubtree(cell, scope, w, 2);
-    [CATransaction commit];
+    DKDarkApplyReusableView(self, NO);
 }
 %end
 
 %hook UITableViewCell
 - (void)didMoveToWindow {
     %orig;
-    UIView *cell = (UIView *)self;
-    if (!cell.window || !DKDarkEffectiveForView(cell)) return;
-    UIViewController *owner = nil;
-    DKDarkSurfaceScope scope = DKDarkScopeForView(cell, &owner);
-    if (scope == DKDarkSurfaceScopeNone) return;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    CGFloat w = (scope == DKDarkSurfaceScopeSideBar && owner.isViewLoaded)
-        ? DKDarkResolveDrawerContainerWidth(owner.view)
-        : CGRectGetWidth(cell.window.bounds);
-    DKDarkApplySubtree(cell, scope, w, 2);
-    [CATransaction commit];
+    DKDarkApplyReusableView(self, YES);
 }
 - (void)layoutSubviews {
     %orig;
-    UIView *cell = (UIView *)self;
-    if (!cell.window || !DKDarkEffectiveForView(cell)) return;
-    UIViewController *owner = nil;
-    DKDarkSurfaceScope scope = DKDarkScopeForView(cell, &owner);
-    if (scope == DKDarkSurfaceScopeNone) return;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    CGFloat w = (scope == DKDarkSurfaceScopeSideBar && owner.isViewLoaded)
-        ? DKDarkResolveDrawerContainerWidth(owner.view)
-        : CGRectGetWidth(cell.window.bounds);
-    DKDarkApplySubtree(cell, scope, w, 2);
-    [CATransaction commit];
+    DKDarkApplyReusableView(self, NO);
 }
 %end
 
 %hook UICollectionReusableView
 - (void)didMoveToWindow {
     %orig;
-    UIView *rv = (UIView *)self;
-    if (!rv.window || [rv isKindOfClass:UICollectionViewCell.class] || !DKDarkEffectiveForView(rv)) return;
-    UIViewController *owner = nil;
-    DKDarkSurfaceScope scope = DKDarkScopeForView(rv, &owner);
-    if (scope == DKDarkSurfaceScopeNone) return;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    CGFloat w = (scope == DKDarkSurfaceScopeSideBar && owner.isViewLoaded)
-        ? DKDarkResolveDrawerContainerWidth(owner.view)
-        : CGRectGetWidth(rv.window.bounds);
-    DKDarkApplySubtree(rv, scope, w, 2);
-    [CATransaction commit];
+    if (![self isKindOfClass:UICollectionViewCell.class]) DKDarkApplyReusableView(self, YES);
 }
 - (void)layoutSubviews {
     %orig;
-    UIView *rv = (UIView *)self;
-    if (!rv.window || [rv isKindOfClass:UICollectionViewCell.class] || !DKDarkEffectiveForView(rv)) return;
-    UIViewController *owner = nil;
-    DKDarkSurfaceScope scope = DKDarkScopeForView(rv, &owner);
-    if (scope == DKDarkSurfaceScopeNone) return;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    CGFloat w = (scope == DKDarkSurfaceScopeSideBar && owner.isViewLoaded)
-        ? DKDarkResolveDrawerContainerWidth(owner.view)
-        : CGRectGetWidth(rv.window.bounds);
-    DKDarkApplySubtree(rv, scope, w, 2);
-    [CATransaction commit];
+    if (![self isKindOfClass:UICollectionViewCell.class]) DKDarkApplyReusableView(self, NO);
 }
 %end
 
@@ -1842,10 +1803,10 @@ void DKSideBarMallDarkThemeRefresh(void) {
 - (void)layoutSubviews {
     %orig;
     UIView *lv = (UIView *)self;
-    if (!lv.window || !DKDarkEffectiveForView(lv)) return;
+    if (!NSThread.isMainThread || !lv.window) return;
     UIViewController *owner = nil;
     DKDarkSurfaceScope scope = DKDarkScopeForView(lv, &owner);
-    if (scope == DKDarkSurfaceScopeNone) return;
+    if (scope == DKDarkSurfaceScopeNone || !DKDarkEffectiveForView(lv)) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     CGFloat w = (scope == DKDarkSurfaceScopeSideBar && owner.isViewLoaded)
@@ -1857,10 +1818,10 @@ void DKSideBarMallDarkThemeRefresh(void) {
 - (void)didAddSubview:(UIView *)subview {
     %orig(subview);
     UIView *lv = (UIView *)self;
-    if (!subview || !lv.window || !DKDarkEffectiveForView(lv)) return;
+    if (!NSThread.isMainThread || !subview || !lv.window) return;
     UIViewController *owner = nil;
     DKDarkSurfaceScope scope = DKDarkScopeForView(lv, &owner);
-    if (scope == DKDarkSurfaceScopeNone) return;
+    if (scope == DKDarkSurfaceScopeNone || !DKDarkEffectiveForView(lv)) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     CGFloat w = (scope == DKDarkSurfaceScopeSideBar && owner.isViewLoaded)
@@ -1875,14 +1836,14 @@ void DKSideBarMallDarkThemeRefresh(void) {
 %group DKDarkLynxLayerLiveHooks
 %hook DKDarkLiveLynxLayerTarget
 - (void)setContents:(id)contents {
-    if (!gDKDarkWritingLayerContents && contents) {
+    if (NSThread.isMainThread && !gDKDarkWritingLayerContents && contents) {
         CALayer *layer = (CALayer *)self;
         id del = layer.delegate;
         if (del && ((!gDKLynxTextViewCls || [del isKindOfClass:gDKLynxTextViewCls])
                     || [NSStringFromClass([del class]) containsString:@"LynxText"])) {
             UIView *view = [del isKindOfClass:UIView.class] ? (UIView *)del : nil;
-            if (view && view.window && DKDarkEffectiveForView(view)
-                && DKDarkScopeForView(view, NULL) != DKDarkSurfaceScopeNone
+            if (view.window && DKDarkScopeForView(view, NULL) != DKDarkSurfaceScopeNone
+                && DKDarkEffectiveForView(view)
                 && CFGetTypeID((__bridge CFTypeRef)contents) == CGImageGetTypeID()) {
                 id prevOrig = objc_getAssociatedObject(layer, &kDKDarkOrigLayerContentsKey);
                 id prevMapped = objc_getAssociatedObject(layer, &kDKDarkAppliedLayerContentsKey);

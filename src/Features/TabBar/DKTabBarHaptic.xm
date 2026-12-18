@@ -69,7 +69,7 @@ static inline void DKTabBarHapticBeginScope(void) {
     if (until > gTabBarHapticSuppressUntil) gTabBarHapticSuppressUntil = until;
 }
 
-static inline void DKTabBarHapticEndScope(void) {
+void DKTabBarHapticEndScope(void) {
     if (!NSThread.isMainThread) return;
     if (gTabBarHapticScopeDepth > 0) gTabBarHapticScopeDepth--;
     CFTimeInterval until = CACurrentMediaTime() + kDKTabBarHapticTailWindow;
@@ -121,42 +121,28 @@ static BOOL DKMethodMatchesSignature(Class cls, SEL sel, const char *retPrefix,
 
 #pragma mark - 作用域追踪：UIWindow 触摸分发与抖音底栏点击入口
 
-%group DKTabBarHapticBase
-
-%hook UIWindow
-
-- (void)sendEvent:(UIEvent *)event {
-    if (!NSThread.isMainThread || !DKTabBarHapticDisabled()
-        || !event || event.type != UIEventTypeTouches) {
-        %orig;
-        return;
-    }
-
-    BOOL hasTabBarTouch = NO;
+BOOL DKTabBarHapticBeginTouches(NSSet<UITouch *> *touches) {
+    if (!DKTabBarHapticDisabled()) return NO;
+    // 触点归属在按下时确定。连续拖动复用同一触点，避免每帧查找 14 层祖先。
+    static __weak UITouch *lastTouch;
+    static BOOL lastWasTabBar;
     BOOL hasOtherBegan = NO;
-    for (UITouch *touch in event.allTouches) {
-        if (DKViewIsBottomTabBar(touch.view)) {
-            hasTabBarTouch = YES;
-            break;
+    for (UITouch *touch in touches) {
+        if (touch.phase == UITouchPhaseBegan || lastTouch != touch) {
+            lastTouch = touch;
+            lastWasTabBar = DKViewIsBottomTabBar(touch.view);
         }
-        if (touch.phase == UITouchPhaseBegan) {
-            hasOtherBegan = YES;
+        if (lastWasTabBar) {
+            DKTabBarHapticBeginScope();
+            return YES;
         }
+        if (touch.phase == UITouchPhaseBegan) hasOtherBegan = YES;
     }
-
-    if (hasTabBarTouch) {
-        DKTabBarHapticBeginScope();
-        %orig;
-        DKTabBarHapticEndScope();
-        return;
-    }
-    if (hasOtherBegan) {
-        DKTabBarHapticClearWindow();
-    }
-    %orig;
+    if (hasOtherBegan) DKTabBarHapticClearWindow();
+    return NO;
 }
 
-%end
+%group DKTabBarHapticBase
 
 %hook UIImpactFeedbackGenerator
 

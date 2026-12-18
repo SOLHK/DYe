@@ -139,12 +139,9 @@ static BOOL DKSwipeTouchIsOnVideoFeed(UIView *touchView, UIWindow *window) {
     return NO;
 }
 
-void DKProfileSwipeObserveWindowEvent(UIWindow *window, UIEvent *event) {
-    gDKSwipeState.enabled = DKLeftSwipeProfileDefaultWorksEnabled() ? 1 : 0;
-    if (event.type != UIEventTypeTouches || !window) return;
-    NSSet<UITouch *> *all = [event touchesForWindow:window];
-
+void DKProfileSwipeObserveWindowEvent(UIWindow *window, NSSet<UITouch *> *all) {
     if (gDKTrackTouch) {
+        if (gDKTrackTouch.window != window && ![all containsObject:gDKTrackTouch]) return;
         UITouch *t = gDKTrackTouch;
         if (all.count > 1) {
             gDKTrackTouch = nil;
@@ -210,6 +207,8 @@ void DKProfileSwipeObserveWindowEvent(UIWindow *window, UIEvent *event) {
     if (all.count != 1) return;
     UITouch *t = all.anyObject;
     if (t.phase != UITouchPhaseBegan || t.type != UITouchTypeDirect) return;
+    gDKSwipeState.enabled = DKLeftSwipeProfileDefaultWorksEnabled() ? 1 : 0;
+    // 即使未开启默认作品页，底栏仍需识别原生作者转场。
 
     DKProfileEntrySource pendingTap = DKProfileEntrySourceUnknown;
     BOOL insideProfilePager = NO;

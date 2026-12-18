@@ -19,6 +19,7 @@ extern "C" {
 
 /// 启动网络路径监听（幂等，仅初始化一次）。
 void DKVideoQualityStartNetworkMonitor(void);
+NSString *DKVideoQualityPathStatus(void);
 
 /// 当前网络是否为非计费 Wi-Fi（已连接 Wi-Fi 且非 isExpensive、非 isConstrained）。
 BOOL DKVideoQualityIsUnmeteredWiFi(void);

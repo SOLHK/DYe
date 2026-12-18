@@ -270,7 +270,7 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
 - (BOOL)hasActiveFeedPan;
 - (void)handleFeedPan:(UIPanGestureRecognizer *)pan;
 - (void)cancelFeedPan:(UIPanGestureRecognizer *)pan;
-- (void)observeContactInWindow:(UIWindow *)window event:(UIEvent *)event;
+- (void)observeContactInWindow:(UIWindow *)window touches:(NSSet<UITouch *> *)windowTouches;
 @end
 
 @implementation DKTabBarCollapsePanTarget {
@@ -345,13 +345,12 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
     if (dIns) DKInstagramTopBarEndDrag(DKInstagramTopBarIsHidden(), 0.0, YES);
 }
 
-- (void)observeHorizontalWakeInWindow:(UIWindow *)window event:(UIEvent *)event {
-    if (event.type != UIEventTypeTouches || !window) return;
-    NSSet<UITouch *> *allTouches = [event touchesForWindow:window];
+- (void)observeHorizontalWakeInWindow:(UIWindow *)window touches:(NSSet<UITouch *> *)allTouches {
 
     // 1. 正在追踪一次横向唤醒接触。
     if (_hTouch) {
         UITouch *touch = _hTouch;
+        if (touch.window != window && ![allTouches containsObject:touch]) return;
         if (allTouches.count > 1 || _feedDrivingDock || _feedDrivingTop
             || _contactDriving || _contactDrivingTop) {
             [self cancelHorizontalWake];
@@ -572,15 +571,13 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
     if (releaseTop) DKTopBarMotionEndFeedDrag(topTargetCompact, relVel, topCancel);
 }
 
-- (void)observeContactInWindow:(UIWindow *)window event:(UIEvent *)event {
+- (void)observeContactInWindow:(UIWindow *)window touches:(NSSet<UITouch *> *)windowTouches {
     // 纵向 UIPanGestureRecognizer 已正式接管且无残留预接触/横拉接触时，O(1) 短路 120~240Hz 触摸采样，省去每帧集合提取与响应者链遍历。
     if (_feedPan && !_hTouch && !_contact) {
         if (_contactDriving || _contactDrivingTop) [self endContact];
         return;
     }
-    [self observeHorizontalWakeInWindow:window event:event];
-    if (event.type != UIEventTypeTouches || !window) return;
-    NSSet<UITouch *> *windowTouches = [event touchesForWindow:window];
+    [self observeHorizontalWakeInWindow:window touches:windowTouches];
 
     // 起手预接触捕获：不依赖旁听 UIPanGestureRecognizer，保证视频流 1..10.5pt 微微拉动从第一帧起就有连续过渡！
     if (!_contact && !_feedPan && !_feedPendingPan && windowTouches.count == 1) {
@@ -1340,13 +1337,13 @@ BOOL DKTabBarCollapseHasActiveFeedPan(void) {
     return gPanTarget && [gPanTarget hasActiveFeedPan];
 }
 
-void DKTabBarCollapseObserveContact(UIWindow *window, UIEvent *event) {
+void DKTabBarCollapseObserveContact(UIWindow *window, NSSet<UITouch *> *windowTouches) {
     if (!gPanTarget) {
         if (!DKInstagramTopBarAutoHideActive() && !DKGlassTabBarFeedReady()
             && !DKInstagramDockFeedReady() && !DKTopBarMotionFeedReady()) return;
         gPanTarget = [[DKTabBarCollapsePanTarget alloc] init];
     }
-    [gPanTarget observeContactInWindow:window event:event];
+    [gPanTarget observeContactInWindow:window touches:windowTouches];
 }
 
 #pragma mark - Hook

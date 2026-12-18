@@ -1,3 +1,4 @@
+#import "DKRefreshRateCoordinator.h"
 #import "DKGeminiMessageTransition.h"
 #import "DKGeminiTransitionMath.h"
 #import "DKInteractionAnimations.h"
@@ -250,9 +251,7 @@ static void DKGeminiAttachTransitionChoreography(UIViewController *chatVC, BOOL 
             spring.initialVelocity = DK_GEMINI_TAP_INIT_VEL;
             CFTimeInterval settle = spring.settlingDuration;
             spring.duration = (settle > 0.10 && settle < 0.80) ? settle : DK_GEMINI_TRANSITION_DUR;
-            if (@available(iOS 15.0, *)) {
-                spring.preferredFrameRateRange = CAFrameRateRangeMake(80.0f, 120.0f, 120.0f);
-            }
+            DKRefreshRateConfigureAnimation(spring, nil);
             [msgList.layer addAnimation:spring forKey:@"dk.geminiChatArrival"];
         }
     }

@@ -24,6 +24,8 @@
 #import "DKPlaybackClean.h"
 #import "DKProgressOffset.h"
 #import "DKVideoSwitchSpeed.h"
+#import "DKFriendClean.h"
+#import "DKProfileSwipeWorks.h"
 #import "DKRefreshRateCoordinator.h"
 #import "DKSmartCleanChrome.h"
 #import "DKTabBarRemoval.h"
@@ -117,9 +119,7 @@ BOOL DKInstagramTopBarFreeLeftSwipeEnabled(void) {
 }
 
 static BOOL DKInsTopBarSwipeRestrictedActive(void) {
-    return DKInstagramTopBarLayoutActive()
-        && !DKInstagramTopBarFreeLeftSwipeEnabled()
-        && !DKInstagramHomeFeedIsVisible();
+    return DKInstagramTopBarLayoutActive() && !DKInstagramHomeFeedIsVisible();
 }
 
 BOOL DKInstagramTopBarShouldBlockSideBarSwipe(void) {
@@ -377,6 +377,8 @@ BOOL DKLeftSwipeProfileDefaultWorksEnabled(void) {
     if (UIAccessibilityIsReduceMotionEnabled()) {
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
+        [_plusLayer removeAnimationForKey:@"dk.insPlusScale"];
+        [_plusLayer removeAnimationForKey:@"dk.insPlusOpacity"];
         _plusLayer.transform = CATransform3DIdentity;
         _plusLayer.opacity = opacity;
         [CATransaction commit];
@@ -391,17 +393,13 @@ BOOL DKLeftSwipeProfileDefaultWorksEnabled(void) {
     scaleAnim.stiffness = pressed ? 460.0 : 340.0;
     scaleAnim.damping = pressed ? 34.0 : 24.0;
     scaleAnim.duration = scaleAnim.settlingDuration;
-    if (@available(iOS 15.0, *)) {
-        scaleAnim.preferredFrameRateRange = CAFrameRateRangeMake(80.0f, 120.0f, 120.0f);
-    }
+    DKRefreshRateConfigureAnimation(scaleAnim, nil);
 
     CABasicAnimation *opAnim = [CABasicAnimation animationWithKeyPath:@"opacity"];
     opAnim.fromValue = @(_plusLayer.presentationLayer ? _plusLayer.presentationLayer.opacity : _plusLayer.opacity);
     opAnim.toValue = @(opacity);
     opAnim.duration = pressed ? 0.08 : 0.18;
-    if (@available(iOS 15.0, *)) {
-        opAnim.preferredFrameRateRange = CAFrameRateRangeMake(80.0f, 120.0f, 120.0f);
-    }
+    DKRefreshRateConfigureAnimation(opAnim, nil);
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -672,16 +670,19 @@ BOOL DKLeftSwipeProfileDefaultWorksEnabled(void) {
 }
 
 - (void)setShowPlus:(BOOL)showPlus {
+    if (_showPlus == showPlus) return;
     _showPlus = showPlus;
     _plusButton.hidden = !showPlus;
 }
 
 - (void)setShowNotify:(BOOL)showNotify {
+    if (_showNotify == showNotify) return;
     _showNotify = showNotify;
     [self syncModeVisibility];
 }
 
 - (void)setHasUnreadNotify:(BOOL)hasUnreadNotify {
+    if (_hasUnreadNotify == hasUnreadNotify) return;
     _hasUnreadNotify = hasUnreadNotify;
     _notifyButton.hasUnread = hasUnreadNotify;
 }
@@ -696,6 +697,7 @@ BOOL DKLeftSwipeProfileDefaultWorksEnabled(void) {
 }
 
 - (void)setShowTabs:(BOOL)showTabs {
+    if (_showTabs == showTabs) return;
     _showTabs = showTabs;
     [self syncModeVisibility];
 }
@@ -953,80 +955,83 @@ BOOL DKLeftSwipeProfileDefaultWorksEnabled(void) {
 
 @end
 
-#pragma mark - 顶部按钮限定范围横滑控制器（关闭自由左滑后仅允许在顶部已显示按钮间滑动）
+#pragma mark - 好友入口与横滑
 
 static DKInsTopNavBarView *DKInsTopNavBarForWindow(UIWindow *window, BOOL preferFriends) {
+    if (!window) return nil;
     if (preferFriends) {
-        for (UIViewController *afdVC in gInsFriendContainers.allObjects) {
-            UIView *root = afdVC.viewIfLoaded;
-            if (!root || (window && root.window != window)) continue;
+        for (UIViewController *vc in gInsFriendContainers) {
+            UIView *root = vc.viewIfLoaded;
+            if (root.window != window) continue;
             DKInsTopNavBarView *nav = objc_getAssociatedObject(root, &kDKInsFriendNavOverlayKey);
-            if (nav && nav.showTabs && nav.homeTitle.length == 0) return nav;
+            if (nav.showTabs && !nav.homeTitle.length) return nav;
         }
     }
-    for (AWEFeedTopBarContainer *c in gInsContainers.allObjects) {
-        if (window && c.window != window) continue;
+    for (AWEFeedTopBarContainer *c in gInsContainers) {
+        if (c.window != window) continue;
         DKInsTopNavBarView *nav = objc_getAssociatedObject(c, &kDKInsTopNavOverlayKey);
-        if (nav && nav.showTabs && nav.homeTitle.length == 0) return nav;
-    }
-    if (!preferFriends) {
-        for (UIViewController *afdVC in gInsFriendContainers.allObjects) {
-            UIView *root = afdVC.viewIfLoaded;
-            if (!root || (window && root.window != window)) continue;
-            DKInsTopNavBarView *nav = objc_getAssociatedObject(root, &kDKInsFriendNavOverlayKey);
-            if (nav && nav.showTabs && nav.homeTitle.length == 0) return nav;
-        }
+        if (nav.showTabs && !nav.homeTitle.length) return nav;
     }
     return nil;
 }
 
+void DKInstagramPlaceDailyBubble(UIView *bubble) {
+    UIWindow *window = bubble.window;
+    CGAffineTransform offset = CGAffineTransformIdentity;
+    CGFloat width = CGRectGetWidth(bubble.bounds);
+    if (window && width > 0 && DKInstagramTopBarLayoutActive()) {
+        DKInsTopNavBarView *nav = DKInsTopNavBarForWindow(window, YES);
+        // 用中心和 bounds 测量，避免胶囊的上一次位移或按钮按压缩放参与计算。
+        CGPoint center = [bubble.superview convertPoint:bubble.center toView:window];
+        UIButton *friends = nav.friendsButton;
+        CGFloat right = CGRectGetWidth(friends.bounds) > 0
+            ? [nav convertPoint:CGPointMake(CGRectGetMaxX(DKAdjustLayoutFrame(friends)), 0) toView:window].x
+            : CGRectGetMidX(window.bounds) + 60.0;
+        CGFloat available = CGRectGetWidth(window.bounds);
+        if (DKPrefBool(DKKeyDebugInspectorEnabled)) available -= 52.0;
+        CGFloat x = DKInsDailyBubbleLeft(available, right, width);
+        if (x >= 0) offset.tx = x + width * 0.5 - center.x;
+        else offset.ty = 24.0 + CGRectGetHeight(bubble.bounds) * 0.5;
+    }
+    DKAdjustTransform(bubble, offset);
+}
+
 static BOOL DKInsShouldRestrictFeedVC(UIViewController *vc) {
-    if (!vc || !DKInsTopBarSwipeRestrictedActive()) return NO;
-    UIView *v = vc.viewIfLoaded;
-    if (!v || !v.window) return NO;
+    if (!vc.viewIfLoaded.window || !DKInsTopBarSwipeRestrictedActive()) return NO;
     if (vc.presentedViewController && !vc.presentedViewController.isBeingDismissed) return NO;
     return DKInsFeedIsOnReelsChannel();
 }
 
 static BOOL DKInsShouldRestrictFriendsVC(UIViewController *vc) {
-    if (!vc || !DKInsTopBarSwipeRestrictedActive()) return NO;
-    UIView *v = vc.viewIfLoaded;
-    if (!v || !v.window) return NO;
-    if (vc.presentedViewController && !vc.presentedViewController.isBeingDismissed) return NO;
-    return YES;
+    return vc.viewIfLoaded.window && DKInsTopBarSwipeRestrictedActive()
+        && (!vc.presentedViewController || vc.presentedViewController.isBeingDismissed);
 }
 
-static BOOL DKInsShouldRestrictDescendantVC(UIViewController *vc) {
-    if (!vc || !DKInsTopBarSwipeRestrictedActive()) return NO;
-    static Class feedContainerCls = Nil;
-    static Class friendsContainerCls = Nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        feedContainerCls = NSClassFromString(@"AWEFeedContainerViewController");
-        friendsContainerCls = NSClassFromString(@"AFDContainerViewController");
-    });
+// FeedContainer 是 FeedRoot 的子控制器，不能直接与 navigationController.top 比较。
+static BOOL DKInsBlocksNativeTransition(UIViewController *vc, id gesture) {
+    if (!DKInsTopBarSwipeRestrictedActive()) return NO;
+    if (DKInstagramTopBarFreeLeftSwipeEnabled()) {
+        CGPoint delta = CGPointZero;
+        if ([gesture isKindOfClass:UIPanGestureRecognizer.class]) {
+            UIPanGestureRecognizer *pan = gesture;
+            delta = [pan translationInView:pan.view];
+            if (fabs(delta.x) < 1.0) delta = [pan velocityInView:pan.view];
+        }
+        if (DKInsUseAuthorSwipe(YES, delta.x, delta.y)
+            || (CGPointEqualToPoint(delta, CGPointZero) && DKProfileSwipeIsActiveFeedLeftSwipe())) return NO;
+    }
     for (UIViewController *cur = vc; cur; cur = cur.parentViewController) {
-        if (friendsContainerCls && [cur isKindOfClass:friendsContainerCls]) {
-            return DKInsShouldRestrictFriendsVC(cur);
-        }
-        if (feedContainerCls && [cur isKindOfClass:feedContainerCls]) {
-            return DKInsShouldRestrictFeedVC(cur);
-        }
+        if ([cur isKindOfClass:%c(AFDContainerViewController)]) return DKInsShouldRestrictFriendsVC(cur);
+        if ([cur isKindOfClass:%c(AWEFeedContainerViewController)] ||
+            [cur isKindOfClass:%c(AWEFeedRootViewController)]) return DKInsShouldRestrictFeedVC(cur);
     }
     return NO;
 }
 
 static BOOL DKInsShouldRestrictSlidingScrollView(UIScrollView *sv) {
-    if (!sv || !sv.window || !DKInsTopBarSwipeRestrictedActive()) return NO;
-    if (!DKInsFeedIsOnReelsChannel()) return NO;
-    static Class feedContainerCls = Nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        feedContainerCls = NSClassFromString(@"AWEFeedContainerViewController");
-    });
-    if (!feedContainerCls) return YES;
+    if (!sv.window || !DKInsTopBarSwipeRestrictedActive()) return NO;
     for (UIResponder *r = sv.nextResponder; r; r = r.nextResponder) {
-        if ([r isKindOfClass:feedContainerCls]) {
+        if ([r isKindOfClass:%c(AWEFeedContainerViewController)]) {
             return DKInsShouldRestrictFeedVC((UIViewController *)r);
         }
     }
@@ -1083,6 +1088,8 @@ static BOOL DKInsPointHitsExcludedSwipeControl(UIView *rootView, CGPoint pointIn
 
 @implementation DKInsTopBarSwipeHandler {
     BOOL _committed;
+    NSInteger _currentIndex;
+    NSArray<UIButton *> *_buttons;
 }
 
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
@@ -1090,7 +1097,8 @@ static BOOL DKInsPointHitsExcludedSwipeControl(UIView *rootView, CGPoint pointIn
     UIViewController *vc = self.hostVC;
     BOOL eligible = self.isFriendsHost ? DKInsShouldRestrictFriendsVC(vc) : DKInsShouldRestrictFeedVC(vc);
     if (!eligible) return NO;
-    if (vc.navigationController && vc.navigationController.topViewController != vc) return NO;
+    UIViewController *top = vc.navigationController.topViewController;
+    if (top && top != vc && ![vc.viewIfLoaded isDescendantOfView:top.viewIfLoaded]) return NO;
 
     UIPanGestureRecognizer *pan = (UIPanGestureRecognizer *)gestureRecognizer;
     UIView *view = pan.view;
@@ -1098,12 +1106,22 @@ static BOOL DKInsPointHitsExcludedSwipeControl(UIView *rootView, CGPoint pointIn
     CGPoint vel = [pan velocityInView:view];
     if (fabs(vel.x) < 12.0 || fabs(vel.x) < fabs(vel.y) * 1.25) return NO;
 
+    if (DKInsUseAuthorSwipe(DKInstagramTopBarFreeLeftSwipeEnabled(), vel.x, vel.y)) return NO;
     CGPoint loc = [pan locationInView:view];
     if (DKInsPointHitsExcludedSwipeControl(view, loc, vel.x)) return NO;
 
     DKInsTopNavBarView *nav = DKInsTopNavBarForWindow(view.window, self.isFriendsHost);
     NSArray<UIButton *> *buttons = [nav orderedVisibleTabButtons];
-    return buttons.count >= 2;
+    DKInsTopNavTab tab = self.isFriendsHost ? DKInsTopNavTabFriends : DKInsTopNavTabReels;
+    for (NSInteger i = 0; i < (NSInteger)buttons.count; ++i) {
+        if (buttons[i].tag != tab) continue;
+        NSInteger next = i + (vel.x < 0 ? 1 : -1);
+        if (next < 0 || next >= (NSInteger)buttons.count) return NO;
+        _buttons = buttons;
+        _currentIndex = i;
+        return YES;
+    }
+    return NO;
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
@@ -1123,30 +1141,16 @@ static BOOL DKInsPointHitsExcludedSwipeControl(UIView *rootView, CGPoint pointIn
         return;
     }
     if (pan.state == UIGestureRecognizerStateCancelled || pan.state == UIGestureRecognizerStateFailed) {
+        _buttons = nil;
         _committed = NO;
         return;
     }
     if (_committed || (pan.state != UIGestureRecognizerStateChanged && pan.state != UIGestureRecognizerStateEnded)) {
         return;
     }
-    UIViewController *vc = self.hostVC;
-    BOOL eligible = self.isFriendsHost ? DKInsShouldRestrictFriendsVC(vc) : DKInsShouldRestrictFeedVC(vc);
-    if (!eligible || !pan.view.window) return;
-
-    DKInsTopNavBarView *nav = DKInsTopNavBarForWindow(pan.view.window, self.isFriendsHost);
-    NSArray<UIButton *> *buttons = [nav orderedVisibleTabButtons];
-    if (buttons.count < 2) return;
-
-    DKInsTopNavTab curTab = self.isFriendsHost ? DKInsTopNavTabFriends : DKInsTopNavTabReels;
-    NSInteger curIdx = NSNotFound;
-    for (NSUInteger i = 0; i < buttons.count; i++) {
-        if ((DKInsTopNavTab)buttons[i].tag == curTab) {
-            curIdx = (NSInteger)i;
-            break;
-        }
-    }
-    if (curIdx == NSNotFound) curIdx = 0;
-
+    if (!pan.view.window) return;
+    NSArray<UIButton *> *buttons = _buttons;
+    NSInteger curIdx = _currentIndex;
     CGPoint tr = [pan translationInView:pan.view];
     CGPoint vel = [pan velocityInView:pan.view];
     BOOL ended = (pan.state == UIGestureRecognizerStateEnded);
@@ -1155,18 +1159,19 @@ static BOOL DKInsPointHitsExcludedSwipeControl(UIView *rootView, CGPoint pointIn
                                                 ended ? 1 : 0);
     if (targetIdx < 0 || targetIdx >= (int)buttons.count || targetIdx == (int)curIdx) return;
 
-    _committed = YES;
     UIButton *targetBtn = buttons[(NSUInteger)targetIdx];
+    if (targetBtn.hidden || targetBtn.window != pan.view.window || !DKInsTopBarSwipeRestrictedActive()) return;
+    if (DKInsUseAuthorSwipe(DKInstagramTopBarFreeLeftSwipeEnabled(), tr.x, tr.y)) return;
+    _committed = YES;
+    _buttons = nil;
     DKInsTopNavTab targetTab = (DKInsTopNavTab)targetBtn.tag;
     if (!DKPrefBool(DKKeyTabBarDisableHaptic)) {
         [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
     }
     if (targetTab == DKInsTopNavTabReels) {
         DKInsRouteToReels(NO);
-        DKInstagramTopBarSyncSelection(DKInsTopNavTabReels);
     } else if (targetTab == DKInsTopNavTabFriends) {
         DKInsRouteToFriends(NO);
-        DKInstagramTopBarSyncSelection(DKInsTopNavTabFriends);
     } else {
         [targetBtn sendActionsForControlEvents:UIControlEventTouchUpInside];
     }
@@ -1901,6 +1906,7 @@ void DKInstagramStyleRefresh(void) {
         DKTopBarGlassRefresh();
         DKTopBarMotionRefresh();
     }
+    DKFriendCleanTopBarRefresh();
     DKTopBarEntranceRefresh();
     DKTabBarRemovalRefresh();
     if (DKInstagramBottomDockActive()) {
@@ -1931,7 +1937,7 @@ void DKInstagramStyleRefresh(void) {
 
 NSString *DKInstagramStyleStatus(void) {
     return [NSString stringWithFormat:
-        @"风格=%@ · 顶栏Reels/好友=%d 顶栏自由左滑=%d 左上角发布=%d 隐藏搜索=%d 顶栏方向显隐=%d(状态=%@ 进度=%.2f) · "
+        @"风格=%@ · 顶栏Reels/好友=%d 左滑进入作者主页=%d 左上角发布=%d 隐藏搜索=%d 顶栏方向显隐=%d(状态=%@ 进度=%.2f) · "
         @"全屏与横屏模糊=%d 底部模糊遮罩=%d · 右侧五键=%d 精简头像音乐=%d · 作者区=%d · 底部五栏Dock=%d(无底色=%d)\n%@",
         DKInstagramStyleEnabled() ? @"Instagram风" : @"原生",
         DKInstagramTopBarLayoutActive(),
@@ -2237,7 +2243,7 @@ static void DKInsSyncPullToRefreshRetreat(AWEFeedContainerViewController *feedVC
 %group DKInsRestrictSlidingScrollBeginHook
 %hook AWEFeedSlidingScrollView
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gr {
-    if (DKInsShouldRestrictSlidingScrollView(self)) return NO;
+    if (gr == self.panGestureRecognizer && DKInsShouldRestrictSlidingScrollView(self)) return NO;
     return %orig;
 }
 %end
@@ -2255,7 +2261,7 @@ static void DKInsSyncPullToRefreshRetreat(AWEFeedContainerViewController *feedVC
 %group DKInsRestrictFeedContainerLeftSlideHook
 %hook AWEFeedContainerViewController
 - (BOOL)p_canLeftSlideToUserWithPan:(id)pan reason:(void *)reason {
-    if (DKInsShouldRestrictFeedVC(self)) return NO;
+    if (!DKInstagramTopBarFreeLeftSwipeEnabled() && DKInsShouldRestrictFeedVC(self)) return NO;
     return %orig;
 }
 %end
@@ -2264,7 +2270,7 @@ static void DKInsSyncPullToRefreshRetreat(AWEFeedContainerViewController *feedVC
 %group DKInsRestrictFeedContainerCustomSlideHook
 %hook AWEFeedContainerViewController
 - (BOOL)transition_enableCustomSlideDirection:(unsigned long long)dir gestureRecognizer:(id)gr {
-    if (DKInsShouldRestrictFeedVC(self)) return NO;
+    if (DKInsBlocksNativeTransition(self, gr)) return NO;
     return %orig;
 }
 %end
@@ -2273,7 +2279,7 @@ static void DKInsSyncPullToRefreshRetreat(AWEFeedContainerViewController *feedVC
 %group DKInsRestrictFeedContainerDestReasonHook
 %hook AWEFeedContainerViewController
 - (id)transition_destinatedViewControllerForSlideDirection:(unsigned long long)dir gestureRecognizer:(id)gr reason:(void *)reason {
-    if (DKInsShouldRestrictFeedVC(self)) return nil;
+    if (DKInsBlocksNativeTransition(self, gr)) return nil;
     return %orig;
 }
 %end
@@ -2282,7 +2288,7 @@ static void DKInsSyncPullToRefreshRetreat(AWEFeedContainerViewController *feedVC
 %group DKInsRestrictFeedContainerDestHook
 %hook AWEFeedContainerViewController
 - (id)transition_destinatedViewControllerForSlideDirection:(unsigned long long)dir gestureRecognizer:(id)gr {
-    if (DKInsShouldRestrictFeedVC(self)) return nil;
+    if (DKInsBlocksNativeTransition(self, gr)) return nil;
     return %orig;
 }
 %end
@@ -2291,7 +2297,7 @@ static void DKInsSyncPullToRefreshRetreat(AWEFeedContainerViewController *feedVC
 %group DKInsRestrictTableCustomSlideHook
 %hook AWEFeedTableViewController
 - (BOOL)transition_enableCustomSlideDirection:(unsigned long long)dir gestureRecognizer:(id)gr {
-    if (DKInsShouldRestrictDescendantVC(self)) return NO;
+    if (DKInsBlocksNativeTransition(self, gr)) return NO;
     return %orig;
 }
 %end
@@ -2300,7 +2306,7 @@ static void DKInsSyncPullToRefreshRetreat(AWEFeedContainerViewController *feedVC
 %group DKInsRestrictXTabCustomSlideHook
 %hook AWEHPXTabChannelViewController
 - (BOOL)transition_enableCustomSlideDirection:(unsigned long long)dir gestureRecognizer:(id)gr {
-    if (DKInsShouldRestrictDescendantVC(self)) return NO;
+    if (DKInsBlocksNativeTransition(self, gr)) return NO;
     return %orig;
 }
 %end
@@ -2309,7 +2315,7 @@ static void DKInsSyncPullToRefreshRetreat(AWEFeedContainerViewController *feedVC
 %group DKInsRestrictFeedRootCustomSlideHook
 %hook AWEFeedRootViewController
 - (BOOL)transition_enableCustomSlideDirection:(unsigned long long)dir gestureRecognizer:(id)gr {
-    if (DKInsShouldRestrictDescendantVC(self)) return NO;
+    if (DKInsBlocksNativeTransition(self, gr)) return NO;
     return %orig;
 }
 %end
@@ -2318,7 +2324,7 @@ static void DKInsSyncPullToRefreshRetreat(AWEFeedContainerViewController *feedVC
 %group DKInsRestrictFriendsCustomSlideHook
 %hook AFDContainerViewController
 - (BOOL)transition_enableCustomSlideDirection:(unsigned long long)dir gestureRecognizer:(id)gr {
-    if (DKInsShouldRestrictFriendsVC(self)) return NO;
+    if (DKInsBlocksNativeTransition(self, gr)) return NO;
     return %orig;
 }
 %end
