@@ -3,6 +3,7 @@
 #import "DKColorScheme.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
+#import "DKSmartClean.h"
 #import "DKUtils.h"
 
 // 颜色自带不透明度（#AARRGGBB），不再跟随「文案透明度」；样例按默认不透明显示。
@@ -56,15 +57,20 @@ static void DKRegisterPartColors(BOOL location) {
     });
 }
 
+static void DKPublishVisibilityChanged(void) {
+    DKSmartCleanOwnerConfigurationDidChange(@"feed.info");
+    DKPublishInfoRefresh();
+}
+
 %ctor {
     DKSettingsRegister(DKKeyPublishTimeEnabled, ^AWESettingItemModel *{
         return DKSettingsOnChange(DKMakeSwitch(DKKeyPublishTimeEnabled, @"显示具体发布时间",
-            @"在播放页显示作品发布的年月日与时分秒，按设备时区展示。"), ^{ DKPublishInfoRefresh(); });
+            @"在视频和图文下显示作品的年月日与时分秒，在朋友页评论中补充时分。按设备时区展示。"), ^{ DKPublishVisibilityChanged(); });
     });
     DKSettingsRegister(DKKeyPublishLocationEnabled, ^AWESettingItemModel *{
         return DKSettingsOnChange(DKMakeSwitch(DKKeyPublishLocationEnabled, @"显示发布地区",
-            @"根据抖音返回的地区信息显示发布地区，国内尽量显示省市，国外显示可解析的国家与地区。精度以数据为准，网络属地可能与实际所在位置不同。"),
-            ^{ DKPublishInfoRefresh(); });
+            @"根据抖音返回的数据，在视频和图文下显示发布地区，在朋友页评论中显示评论 IP 属地。网络属地可能与实际所在位置不同。"),
+            ^{ DKPublishVisibilityChanged(); });
     });
     DKSettingsRegister(DKKeyPublishInsPosition, ^AWESettingItemModel *{
         return DKPublishRefreshing(DKMakeChoice(DKKeyPublishInsPosition, @"Ins 风格显示位置",

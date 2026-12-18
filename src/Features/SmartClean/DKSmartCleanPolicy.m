@@ -1,4 +1,5 @@
 #import "DKSmartCleanPolicy.h"
+#import "DKKeys.h"
 
 #import <math.h>
 #import <os/lock.h>
@@ -321,6 +322,7 @@ void DKSmartCleanApplyMasterEnabled(id<DKSettingsStore> store, BOOL enabled) {
 @interface DKSmartCleanPolicy : NSObject
 @property (nonatomic) BOOL enabled;
 @property (nonatomic) BOOL automatic;
+@property (nonatomic) BOOL showPhotoPublishInfo;
 @property (nonatomic) DKSmartCleanMode mode;
 @property (nonatomic) DKSmartCleanMode lastActiveMode;
 @property (nonatomic) DKSmartCleanScene manualScene;
@@ -361,7 +363,11 @@ static DKSmartCleanPolicy *DKSmartCleanLoadPolicy(id<DKSettingsStore> store) {
     if (!policy.enabled || policy.mode == DKSmartCleanModeNative) return policy;
 
     // 仅 Custom 模式读取逐场景/逐组件自定义配置；Light / Immersive 使用独立版本化预设，互不污染。
-    if (policy.mode != DKSmartCleanModeCustom) return policy;
+    if (policy.mode != DKSmartCleanModeCustom) {
+        policy.showPhotoPublishInfo = DKSmartCleanInteger([store objectForKey:DKKeyPublishTimeEnabled], 0, 1, 0)
+            || DKSmartCleanInteger([store objectForKey:DKKeyPublishLocationEnabled], 0, 1, 0);
+        return policy;
+    }
 
     NSMutableDictionary<NSNumber *, NSDictionary<NSString *, NSNumber *> *> *visibilityByScene = [NSMutableDictionary dictionary];
     NSMutableDictionary<NSNumber *, NSDictionary<NSString *, NSNumber *> *> *opacityByScene = [NSMutableDictionary dictionary];
@@ -497,6 +503,10 @@ static DKSmartCleanRule DKSmartCleanResolvePolicyForState(DKSmartCleanPolicy *po
         || ![DKSmartCleanComponentsForScene(scene) containsObject:component]) {
         return rule;
     }
+
+    // 图文没有视频的临时显示阶段。预设应保留用户主动开启的发布行，单独定制的隐藏与透明度仍生效。
+    if (scene == DKSmartCleanScenePhoto && policy.showPhotoPublishInfo
+        && [component isEqualToString:@"feed.timestamp"]) return rule;
 
     if (policy.mode == DKSmartCleanModeLight) {
         if (DKSmartCleanLightPresetHides(scene, component)) {

@@ -5234,6 +5234,47 @@ static id DKGlassCaptureWithSnapshotFallback(AWENormalModeTabBar *bar,
 
 %end
 
+// The lifted glass and its punchout move with the native lens, outside
+// the resting selection layer. Leave all other UIKit lenses untouched.
+@interface DKGlassDockLens : UIView
+@end
+
+%group DKGlassDockLensHooks
+%hook DKGlassDockLens
+- (void)setFrame:(CGRect)frame {
+    UIView *lens = (UIView *)self;
+    UIView *platter = lens.superview;
+    if (platter && platter == gPlatter) {
+        CGFloat w = CGRectGetWidth(frame);
+        frame.origin.x = DKDockLensCenterX(CGRectGetMidX(frame), w, CGRectGetWidth(platter.bounds)) - w * 0.5;
+    }
+    %orig(frame);
+}
+
+- (void)setCenter:(CGPoint)center {
+    UIView *lens = (UIView *)self;
+    UIView *platter = lens.superview;
+    if (platter && platter == gPlatter) {
+        CGAffineTransform t = lens.transform;
+        CGFloat width = CGRectGetWidth(CGRectApplyAffineTransform(lens.bounds, t));
+        center.x = DKDockLensCenterX(center.x + t.tx, width, CGRectGetWidth(platter.bounds)) - t.tx;
+    }
+    %orig(center);
+}
+
+- (void)setTransform:(CGAffineTransform)t {
+    UIView *lens = (UIView *)self;
+    UIView *platter = lens.superview;
+    if (platter && platter == gPlatter && !CGAffineTransformIsIdentity(t)) {
+        CGFloat width = CGRectGetWidth(CGRectApplyAffineTransform(lens.bounds, t));
+        CGFloat x = lens.center.x;
+        t.tx = DKDockLensCenterX(x + t.tx, width, CGRectGetWidth(platter.bounds)) - x;
+    }
+    %orig(t);
+}
+%end
+%end
+
 @interface _UITabSelectionView : UIView
 @end
 
@@ -5627,6 +5668,10 @@ static void DKGlassSuppressNativeBackdropNonAnimated(AWENormalModeTabBar *bar) {
             }
         }];
         %init(DKGlassTabBarHooks);
+        Class lensClass = NSClassFromString(@"_UILiquidLensView");
+        if (lensClass && [lensClass isSubclassOfClass:UIView.class]) {
+            %init(DKGlassDockLensHooks, DKGlassDockLens = lensClass);
+        }
         if (NSClassFromString(@"_UITabSelectionView")) {
             %init(DKGlassSelectionLayerHooks);
         }

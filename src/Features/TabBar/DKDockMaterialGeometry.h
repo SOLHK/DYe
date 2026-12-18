@@ -47,6 +47,19 @@ static inline double DKDockAffinePlatterShiftX(DKDockFrame frame, double width, 
     double signedLateral = DKDockLimit(0.88 * horizResponse + 0.84 * sideLever * vertResponse, -1.0, 1.0);
     return visible * signedLateral * fmin(1.45, width * 0.0045);
 }
+// Native selection follows the finger between slots. Only the final 2pt of
+// padding and the overscroll are elastic. The resting inset is 4pt.
+static inline double DKDockLensCenterX(double center, double lensWidth, double platterWidth) {
+    if (!(lensWidth > 0 && platterWidth > lensWidth) || !isfinite(center)) return center;
+    double inset = fmin(2.0, (platterWidth - lensWidth) * 0.5);
+    double edge = lensWidth * 0.5 + inset;
+    double travel = inset + 1.5;
+    if (center < edge) return edge - travel * tanh((edge - center) / travel);
+    if (center > platterWidth - edge)
+        return platterWidth - edge + travel * tanh((center - (platterWidth - edge)) / travel);
+    return center;
+}
+
 
 // 结合选中胶囊在底板内的真实左右净空动态限幅：
 // 即使位于最左端「首页」(minX≈4pt) 或最右端「我」，左滑/左侧滑动依然顺滑向左贴合外胶囊同心弧边（保留 rimMargin 安全边）且绝不越界裁切。

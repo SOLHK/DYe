@@ -34,6 +34,7 @@ static BOOL glassOn = YES;
 static BOOL transparentOn;
 static BOOL fullscreenOn;
 static BOOL fixtureHideVideoAIEntrance;
+static BOOL fixtureHideRecognition;
 static __weak UITableView *fixtureImmersiveTable;
 static NSUInteger fixtureRootSceneChecks;
 static NSUInteger fixtureDockFrameReads;
@@ -219,6 +220,7 @@ BOOL DKPrefBool(NSString *key) {
     if ([key isEqual:DKKeyPlaybackClearButton] || [key isEqual:DKKeyPlaybackClearKeepProgress]) return [NSUserDefaults.standardUserDefaults boolForKey:key];
     if ([key isEqual:DKKeyPlaybackBottomBarTransparent]) return transparentOn;
     if ([key isEqual:DKKeyPlaybackHideVideoAIEntrance]) return fixtureHideVideoAIEntrance;
+    if ([key isEqual:DKKeyPlaybackHidePauseRecognition]) return fixtureHideRecognition;
     return YES;
 }
 DKDisplayMode DKPrefDisplayMode(NSString *key) { return DKDisplayModeShow; }
@@ -1419,6 +1421,27 @@ static void runSmartCleanPolicyTests(void) {
     expect(DKSmartCleanResolveWithStore(store, DKSmartCleanSceneUnknown, @"feed.location").visibility
            == DKSmartCleanVisibilityInherit, @"an unknown scene never receives the feed preset");
 
+    for (NSNumber *mode in @[@(DKSmartCleanModeLight), @(DKSmartCleanModeImmersive)]) {
+        DKSmartCleanApplyModeSelection(store, mode.integerValue);
+        for (int mask = 0; mask < 4; ++mask) {
+            [store setBool:(mask & 1) != 0 forKey:DKKeyPublishTimeEnabled];
+            [store setBool:(mask & 2) != 0 forKey:DKKeyPublishLocationEnabled];
+            DKSmartCleanRule photo = DKSmartCleanResolveWithStore(store, DKSmartCleanScenePhoto, @"feed.timestamp");
+            expect(mask ? (photo.visibility == DKSmartCleanVisibilityInherit && !photo.collapsesLayout)
+                        : (photo.visibility == DKSmartCleanVisibilityHide && photo.collapsesLayout),
+                   @"photo publish options take priority over preset collapse");
+        }
+    }
+    NSString *photoTime = DKSmartCleanVisibilityKey(DKSmartCleanScenePhoto, @"feed.timestamp");
+    DKSmartCleanApplyModeSelection(store, DKSmartCleanModeCustom);
+    [store setInteger:DKSmartCleanVisibilityHide forKey:photoTime];
+    expect(DKSmartCleanResolveWithStore(store, DKSmartCleanScenePhoto, @"feed.timestamp").collapsesLayout,
+           @"explicit custom photo hiding still wins");
+    [store removeObjectForKey:photoTime];
+    [store removeObjectForKey:DKKeyPublishTimeEnabled];
+    [store removeObjectForKey:DKKeyPublishLocationEnabled];
+    DKSmartCleanApplyModeSelection(store, DKSmartCleanModeLight);
+
     // Strict preset vs Custom separation: writing Custom storage NEVER silently cancels Light or Immersive presets!
     NSString *showPromotion = DKSmartCleanVisibilityKey(DKSmartCleanSceneHome, @"feed.promotion");
     [store setInteger:DKSmartCleanVisibilityShow forKey:showPromotion];
@@ -2459,6 +2482,30 @@ static void runVideoAIEntranceTests(UIViewController *host) {
     musicHeight.priority = UILayoutPriorityDefaultHigh;
     musicHeight.active = YES;
     [page.right layoutIfNeeded];
+
+    UIButton *recognition = [UIButton buttonWithType:UIButtonTypeSystem];
+    recognition.frame = CGRectMake(40, 160, 110, 32);
+    [recognition setTitle:@"识别画面" forState:UIControlStateNormal];
+    [page.view addSubview:recognition];
+    DKPlaybackRecognitionSetPaused(page, YES);
+    expect(recognition.alpha == 1 && recognition.userInteractionEnabled, @"native recognition entry is on by default");
+    fixtureHideRecognition = YES;
+    DKPlaybackCleanRefresh();
+    expect(recognition.alpha == 0 && !recognition.userInteractionEnabled && recognition.accessibilityElementsHidden
+           && !ai.hidden && !music.hidden, @"pause setting hides only the recognition tap target");
+    fixtureHideRecognition = NO;
+    DKPlaybackCleanRefresh();
+    expect(recognition.alpha == 1 && recognition.userInteractionEnabled && !recognition.accessibilityElementsHidden,
+           @"enabling the option restores the native button while still paused");
+    [recognition removeFromSuperview];
+    fixtureHideRecognition = YES;
+    DKPlaybackRecognitionDidLayout(page);
+    [page.view addSubview:recognition];
+    DKPlaybackRecognitionDidLayout(page);
+    expect(recognition.alpha == 0, @"a late native insertion follows pause visibility");
+    DKPlaybackRecognitionSetPaused(page, NO);
+    expect(recognition.alpha == 1 && recognition.userInteractionEnabled, @"no suppression survives reuse");
+    fixtureHideRecognition = NO;
 
     CGPoint buttonPoint = CGPointMake(20, 20);
     expect(!ai.hidden && [ai hitTest:buttonPoint withEvent:nil] == aiButton,

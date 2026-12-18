@@ -23,6 +23,12 @@ static AWESettingItemModel *DKCleanSettingItem(NSString *key, NSString *title, N
         return DKSettingsOnChange(item, ^{ DKPlaybackCleanRefresh(); });
     });
 
+    DKSettingsRegister(DKKeyPlaybackHidePauseRecognition, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeInvertedSwitch(DKKeyPlaybackHidePauseRecognition, @"暂停时显示「识别画面」",
+            @"开启时跟随抖音原生显示。关闭后隐藏暂停画面上的识别入口及其点击区域，不影响播放键和右侧 AI 按钮。");
+        return DKSettingsOnChange(item, ^{ DKPlaybackCleanRefresh(); });
+    });
+
     NSArray<NSArray<NSString *> *> *items = @[
         // 播放页元素
         @[ DKKeyPlaybackFullscreenMode, @"全屏观看",

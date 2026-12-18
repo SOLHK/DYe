@@ -194,6 +194,7 @@ static CGFloat DKProgressOffsetResolveRightBottomLimitCached(AWEPlayInteractionV
 @property (nonatomic) CGFloat upperBottom;
 @property (nonatomic) CGFloat nativeUpperBottom;
 @property (nonatomic) CGFloat textClearance;
+@property (nonatomic) CGFloat rightClearance;
 @property (nonatomic) CGFloat nativeRightBottom;
 @end
 @implementation DKProgressDockRecord
@@ -490,6 +491,7 @@ static void DKProgressOffsetClearDock(DKProgressDockRecord *record, UIView *root
     record.upperBottom = NAN;
     record.nativeUpperBottom = NAN;
     record.textClearance = 0;
+    record.rightClearance = 0;
     record.nativeRightBottom = NAN;
     record.dirtyLanes = DKFeedDockLaneAll;
     record.hasMeasuredGeometry = NO;
@@ -699,6 +701,7 @@ static void DKProgressApplyMeasuredText(DKProgressDockRecord *record, CGFloat do
     // The live Dock path must retain the same time/related-row clearance as
     // the measured frame, including when a swipe reverses before settling.
     record.textClearance = isfinite(upper) ? textLift - (upper - target) : 0;
+    record.rightClearance = rightLift - textLift;
     record.upperBottom = record.text.contentBottom - textLift;
     [record.text applyWithLift:textLift rightLift:rightLift];
 }
@@ -1054,6 +1057,11 @@ static void DKProgressOffsetSyncDock(UIView *root, BOOL entering, BOOL pagingSet
         record.deferredDockSync = YES;
         if (record.managed) return;
     }
+    // Pin the incoming HUD before converting Dock coordinates, including
+    // preloaded cells whose interaction root still has the old height.
+    if (!temporarilyCovered && (entering || !record.hasMeasuredGeometry || record.needsTextMeasurement
+                                || !CGSizeEqualToSize(record.measuredRootSize, root.bounds.size)))
+        DKVideoFeedTablePinHUDViewIfNeeded(root);
     CGFloat dockTop = DKProgressDockTop(page, shared);
     BOOL usedColdStartFallback = NO;
     if (!isfinite(dockTop) && root.window && !DKPlaybackOverlayIsPureControl(root)
@@ -1175,14 +1183,18 @@ static void DKProgressOffsetSyncDock(UIView *root, BOOL entering, BOOL pagingSet
     }
     BOOL itemChanged = (itemID.length && record.itemID.length && ![itemID isEqualToString:record.itemID])
         || (record.hasMeasuredGeometry && itemID.length != record.itemID.length);
-    BOOL stackOriginsShifted = record.hasMeasuredGeometry && (
-        fabs(DKProgressDockStackOriginY(left) - record.measuredLeftOriginY) > 0.5
+    BOOL stacksChanged = record.hasMeasuredGeometry && (
+        fabs(CGRectGetHeight(left.bounds) - record.measuredLeftHeight) > 0.5
+        || fabs(CGRectGetHeight(right.bounds) - record.measuredRightHeight) > 0.5
+        || fabs(CGRectGetHeight(related.bounds) - record.measuredRelatedHeight) > 0.5
+        || fabs(DKProgressDockStackOriginY(left) - record.measuredLeftOriginY) > 0.5
         || fabs(DKProgressDockStackOriginY(right) - record.measuredRightOriginY) > 0.5
         || fabs(DKProgressDockStackOriginY(related) - record.measuredRelatedOriginY) > 0.5);
-    BOOL structureChanged = !record.hasMeasuredGeometry || itemChanged || stackOriginsShifted
+    BOOL structureChanged = !record.hasMeasuredGeometry || itemChanged || stacksChanged
         || record.leftStack != left || record.rightStack != right || record.relatedStack != related
         || !CGSizeEqualToSize(record.measuredRootSize, root.bounds.size)
-        || !DKProgressDockUpperBottomPlausible(record.nativeUpperBottom, CGRectGetHeight(root.bounds));
+        || !DKProgressDockUpperBottomPlausibleWithRelated(record.nativeUpperBottom, CGRectGetHeight(root.bounds),
+                                                         related && !related.hidden && CGRectGetHeight(related.bounds) > 1.0);
     BOOL rapidTableMotion = !pagingSettled && DKProgressTableInMotion(record.table);
     if (rapidTableMotion && !entering && !structureChanged && !record.needsTextMeasurement
         && record.managed && record.usesStory == hasStory && record.progressContainer == container
@@ -1208,7 +1220,6 @@ static void DKProgressOffsetSyncDock(UIView *root, BOOL entering, BOOL pagingSet
         }
         if (itemID.length) record.itemID = itemID;
         else if (itemChanged) record.itemID = nil;
-        DKVideoFeedTablePinHUDViewIfNeeded(root);
         if ([right isKindOfClass:UIStackView.class]) {
             UIView *lastRow = ((UIStackView *)right).arrangedSubviews.lastObject;
             if (lastRow && !lastRow.hidden && CGRectIsEmpty(lastRow.bounds)) {
@@ -1620,7 +1631,8 @@ void DKProgressOffsetFollowLiveDockTop(UIWindow *window, CGFloat windowDockTop, 
                 }
 
                 CGFloat textLift = isfinite(upper) ? (upper - target + record.textClearance) : 0.0;
-                CGFloat rightLift = textLift;
+                // Carry the measured right-column clearance through the first live Dock tick.
+                CGFloat rightLift = textLift + (insAuthorActive ? 0 : record.rightClearance);
                 if (record.rightStack && isfinite(record.nativeRightBottom)) {
                     if (insAuthorActive) {
                         CGFloat liveAvatarTop = DKInstagramAuthorSyncLiveDockTopForPage(page, dockTop);
@@ -1635,7 +1647,7 @@ void DKProgressOffsetFollowLiveDockTop(UIWindow *window, CGFloat windowDockTop, 
                             page, root, record.leftStack, record.hasMeasuredNativeAvatarTop,
                             record.measuredNativeAvatarTop, dockTop, target, textLift);
                         if (isfinite(rightLimit) && rightLimit < target) {
-                            rightLift = MAX(textLift, record.nativeRightBottom - rightLimit);
+                            rightLift = MAX(rightLift, record.nativeRightBottom - rightLimit);
                         }
                     }
                 } else if (insAuthorActive) {
@@ -2646,11 +2658,14 @@ static void DKProgressOffsetHandlePageContentBind(AWEPlayInteractionViewControll
         return;
     }
     NSString *itemID = DKProgressDockItemID(page);
-    BOOL sameAlreadyMeasured = !forceRemeasure && (record.managed || record.prewarmed) && record.hasMeasuredGeometry
+    BOOL sameAlreadyMeasured = (record.managed || record.prewarmed) && record.hasMeasuredGeometry
         && itemID.length > 0 && [itemID isEqualToString:record.itemID]
         && CGSizeEqualToSize(root.bounds.size, record.measuredRootSize)
         && record.dirtyLanes == DKFeedDockLaneNone && !record.needsTextMeasurement;
     if (sameAlreadyMeasured && DKProgressTableInMotion(record.table)) {
+        // A repeated setModel: for the visible work must not invalidate both
+        // stacks mid-gesture. Real layout changes are tracked per stack.
+        if (forceRemeasure) record.deferredTextMeasurement = YES;
         return;
     }
     BOOL itemChanged = (itemID.length && record.itemID.length && ![itemID isEqualToString:record.itemID])
@@ -2760,6 +2775,15 @@ static void DKProgressOffsetHandlePageContentBind(AWEPlayInteractionViewControll
             return;
         }
         record.dirtyLanes = DKFeedDockLaneAll;
+        if (!geometryUnchanged && record.managed && record.hasMeasuredGeometry
+            && DKProgressTableInMotion(record.table) && !DKProgressPageIsDetail(root, record)
+            && DKProgressOffsetRootActiveOnScreen(root, record)) {
+            // UIKit can move both stack origins without relaying out either
+            // stack. Resolve the new anchors before the frame is committed.
+            record.needsTextMeasurement = YES;
+            DKProgressOffsetSyncSinglePageNow(self, YES);
+            return;
+        }
         if (DKProgressDockInMotion(record) && record.managed && isfinite(record.nativeUpperBottom)
             && CGSizeEqualToSize(root.bounds.size, record.measuredRootSize)) {
             record.deferredTextMeasurement = YES;
@@ -2786,8 +2810,9 @@ static void DKProgressOffsetHandlePageContentBind(AWEPlayInteractionViewControll
     UIView *bottom = [self respondsToSelector:@selector(bottomContainerView)] ? self.bottomContainerView : nil;
     BOOL returningToRest = (fabs(x) <= 0.01 && fabs(y) <= 0.01 && alpha >= 0.99);
     DKProgressDockRecord *record = self.isViewLoaded ? objc_getAssociatedObject(self.view, &kDKProgressDockRecordKey) : nil;
-    BOOL holdCaption = DKProgressHoldCaptionOnFade(x, y, alpha)
-        && !([self respondsToSelector:@selector(isCommentVCShowing)] && [self isCommentVCShowing]);
+    BOOL comments = [self respondsToSelector:@selector(isCommentVCShowing)] && self.isCommentVCShowing;
+    BOOL holdPaging = record.managed && DKProgressHoldPagingHUD(x, y, DKProgressTableInMotion(record.table), comments);
+    BOOL holdCaption = holdPaging || (DKProgressHoldCaptionOnFade(x, y, alpha) && !comments);
     BOOL wasDisplaced = record && record.inHostTemporaryOffset;
     if (record && !returningToRest) {
         record.inHostTemporaryOffset = YES;
@@ -2805,10 +2830,10 @@ static void DKProgressOffsetHandlePageContentBind(AWEPlayInteractionViewControll
         %orig;
     }
     DKAdjustEndHostTransformWrite(left, returningToRest || holdCaption);
-    DKAdjustEndHostTransformWrite(right, returningToRest);
+    DKAdjustEndHostTransformWrite(right, returningToRest || holdPaging);
     DKAdjustEndHostTransformWrite(bottom, returningToRest || holdCaption);
     if (record) {
-        record.inHostTemporaryOffset = !returningToRest;
+        record.inHostTemporaryOffset = !returningToRest && !holdPaging;
         if (returningToRest && wasDisplaced && self.view.window && DKProgressDockSpacingActive()) {
             // 仅在真正退出长按倍速等宿主临时位移（wasDisplaced==YES）时强制全量重测重同步；
             // 关闭评论区（wasDisplaced==NO）保持现有精确位姿零扰动、零延迟二次跳闪。

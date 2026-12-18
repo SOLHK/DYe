@@ -71,15 +71,6 @@ static inline int DKFeedFirstPageStalled(double page, double offset, double targ
     return distance >= page * 0.16 || fmax(-fingerY, velocityY * 1000) >= 400;
 }
 
-// A smooth, symmetric pulse between full pages. Its slope is zero both at
-// the resting page and when an offscreen cell joins/leaves the viewport.
-static inline double DKFeedInteractionScale(double distance, double height) {
-    if (!(height > 0) || !isfinite(distance) || fabs(distance) >= height) return 1;
-    double t = fabs(distance) / height;
-    double phase = 4 * t * (1 - t);
-    return 1 - 0.065 * phase * phase;
-}
-
 // A glass bar only owns its bottom reservation. A substantially smaller feed
 // is a native panel/layout transition, not the missing backdrop in 41.1.
 static inline int DKFeedHasBottomBarGap(double height, double containerHeight,

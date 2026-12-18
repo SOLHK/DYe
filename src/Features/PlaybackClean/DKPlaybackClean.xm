@@ -356,6 +356,71 @@ void DKPlaybackCleanRestoreSmartStack(AWEElementStackView *stack) {
     DKPlaybackCleanRestoreStackKeepingBadges(stack, NO);
 }
 
+#pragma mark - 暂停时的原生识别入口
+
+static __weak UIViewController *gRecognitionPage;
+static __weak UIView *gRecognitionControl;
+static NSString *const kDKRecognitionOwner = @"playback.pauseRecognition";
+
+// Only inspect the paused cell. A caption or comment that says “识别画面” is not a button.
+static UIView *DKRecognitionButton(UIView *node, UIView *root) {
+    if (node.hidden || [node isKindOfClass:UIScrollView.class]
+        || [node isKindOfClass:%c(AWEElementStackView)]) return nil;
+    NSString *title = nil;
+    if ([node isKindOfClass:UILabel.class]) title = ((UILabel *)node).text;
+    else if ([node isKindOfClass:UIButton.class]) title = ((UIButton *)node).currentTitle;
+    if ([title isEqualToString:@"识别画面"] ||
+        (([node isKindOfClass:UIControl.class] || node.isAccessibilityElement || node.gestureRecognizers.count)
+         && [node.accessibilityLabel isEqualToString:@"识别画面"])) {
+        for (UIView *v = node; v && v != root; v = v.superview) {
+            if (CGRectGetHeight(v.bounds) > 80 || CGRectGetWidth(v.bounds) > 240) break;
+            if ([v isKindOfClass:UIControl.class] || v.gestureRecognizers.count
+                || (v.accessibilityTraits & UIAccessibilityTraitButton)) return v;
+        }
+    }
+    for (UIView *child in node.subviews.reverseObjectEnumerator) {
+        UIView *hit = DKRecognitionButton(child, root);
+        if (hit) return hit;
+    }
+    return nil;
+}
+
+static void DKRecognitionApply(UIView *control) {
+    UIView *old = gRecognitionControl;
+    if (old && old != control) {
+        DKAdjustPresentationAlphaForOwner(old, kDKRecognitionOwner, 1);
+        DKSmartCleanSetPassthroughForOwner(old, kDKRecognitionOwner, NO);
+    }
+    gRecognitionControl = control;
+    if (control) {
+        DKAdjustPresentationAlphaForOwner(control, kDKRecognitionOwner, 0);
+        DKSmartCleanSetPassthroughForOwner(control, kDKRecognitionOwner, YES);
+    }
+}
+
+void DKPlaybackRecognitionDidLayout(UIViewController *page) {
+    if (!page || page != gRecognitionPage) return;
+    UIView *root = page.viewIfLoaded;
+    if (!root.window || !DKPrefBool(DKKeyPlaybackHidePauseRecognition)) {
+        DKRecognitionApply(nil);
+        return;
+    }
+    // A player and its HUD may be siblings in one feed cell.
+    for (UIView *v = root; v && ![v isKindOfClass:UIScrollView.class]; v = v.superview) {
+        if ([v isKindOfClass:UITableViewCell.class]) { root = ((UITableViewCell *)v).contentView; break; }
+    }
+    UIView *control = gRecognitionControl;
+    if (!control || ![control isDescendantOfView:root]) control = DKRecognitionButton(root, root);
+    DKRecognitionApply(control);
+}
+
+void DKPlaybackRecognitionSetPaused(UIViewController *page, BOOL paused) {
+    if (!paused && page != gRecognitionPage) return;
+    if (!paused || page != gRecognitionPage) DKRecognitionApply(nil);
+    gRecognitionPage = paused ? page : nil;
+    if (paused) DKPlaybackRecognitionDidLayout(page);
+}
+
 #pragma mark - 全屏观看
 
 static void DKCleanApplyEntry(UIView *entry) {
@@ -441,6 +506,7 @@ void DKPlaybackCleanRefresh(void) {
         dispatch_async(dispatch_get_main_queue(), ^{ DKPlaybackCleanRefresh(); });
         return;
     }
+    DKPlaybackRecognitionDidLayout(gRecognitionPage);
     for (UIView *entry in gDKCleanEntries.allObjects) DKCleanApplyEntry(entry);
     for (AWEElementStackView *stack in gDKCleanStacks.allObjects) {
         [stack setNeedsLayout];

@@ -1,6 +1,7 @@
 #import "DKSmartClean.h"
 #import "DKSmartPlayback.h"
 #import "DKInstagramPlayerControls.h"
+#import "DKPlaybackClean.h"
 #import "DKProfileSwipeWorks.h"
 #import "DKInteractionAnimations.h"
 #import "DKTabBarCollapse.h"
@@ -14,6 +15,7 @@
 - (void)viewDidLayoutSubviews {
     %orig;
     DKSmartCleanQuickClearPageDidLayout(self);
+    DKPlaybackRecognitionDidLayout(self);
 }
 
 - (void)viewDidAppear:(BOOL)animated {

@@ -246,6 +246,7 @@ static BOOL DKFeedGetRowMinY(UITableView *table, NSInteger row, CGFloat *outMinY
 }
 
 typedef struct {
+    CFTimeInterval releasedAt;
     CGPoint travel;
     CGFloat fingerY;
     CGFloat offset;
@@ -255,7 +256,7 @@ typedef struct {
 // Native callbacks may reset translation/velocity before returning.
 static DKFeedRelease DKFeedReadRelease(UITableView *table) {
     UIPanGestureRecognizer *pan = table.panGestureRecognizer;
-    return { [pan translationInView:table.window], [pan velocityInView:table.window].y, table.contentOffset.y,
+    return { CACurrentMediaTime(), [pan translationInView:table.window], [pan velocityInView:table.window].y, table.contentOffset.y,
              (BOOL)(pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateChanged) };
 }
 
@@ -511,7 +512,7 @@ static BOOL DKFeedPrewarmAndResolveCustomRelease(UITableView *table,
                     ? (-release.fingerY)
                     : (velocity.y * 1000.0);
             }
-            DKVideoSwitchSpeedInterceptRelease((UITableView *)self, del, velPtsPerSec, targetContentOffset);
+            DKVideoSwitchSpeedInterceptRelease((UITableView *)self, del, release.releasedAt, velPtsPerSec, targetContentOffset);
         }
         return;
     }
@@ -687,7 +688,7 @@ static BOOL DKFeedPrewarmAndResolveCustomRelease(UITableView *table,
                 ? (-release.fingerY)
                 : (velocity.y * 1000.0);
         }
-        DKVideoSwitchSpeedInterceptRelease(table, self, velPtsPerSec, targetContentOffset);
+        DKVideoSwitchSpeedInterceptRelease(table, self, release.releasedAt, velPtsPerSec, targetContentOffset);
     }
 }
 %end
@@ -747,7 +748,7 @@ static BOOL DKFeedPrewarmAndResolveCustomRelease(UITableView *table,
                     ? (-release.fingerY)
                     : (velocity.y * 1000.0);
             }
-            DKVideoSwitchSpeedInterceptRelease(table, self, velPtsPerSec, targetContentOffset);
+            DKVideoSwitchSpeedInterceptRelease(table, self, release.releasedAt, velPtsPerSec, targetContentOffset);
         }
         return;
     }

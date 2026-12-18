@@ -18,6 +18,12 @@ static inline int DKProgressHoldCaptionOnFade(double x, double y, double alpha) 
     return fabs(x) <= 0.01 && y > 0.01 && alpha < 0.99;
 }
 
+// A paging cell is already moving with the table. Suppress the host's
+// short vertical HUD offset even on the fully opaque first/last frame.
+static inline int DKProgressHoldPagingHUD(double x, double y, int paging, int comments) {
+    return paging && !comments && fabs(x) <= 0.01 && fabs(y) > 0.01 && fabs(y) <= 20.0;
+}
+
 // A search detail HUD already ends above the native input bar.
 static inline double DKSearchAuthorBottom(double hudHeight, double rowHeight) {
     return fmin(hudHeight, rowHeight) - 2.0 * DKProgressDockGap - 3.0;

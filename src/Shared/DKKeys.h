@@ -319,6 +319,7 @@ static NSString *const DKKeyAutoPlayLiveIdle = @"DYKillerAutoPlayLiveIdle";
 static NSString *const DKKeyAutoPlayOwned = @"DYKillerAutoPlayOwned";
 
 static NSString *const DKKeyPlaybackHideVideoAIEntrance    = @"DYKillerPlaybackHideVideoAIEntrance";
+static NSString *const DKKeyPlaybackHidePauseRecognition   = @"DYKillerPlaybackHidePauseRecognition";
 // 开关：移除首页双列作品流右下角的 AI 按钮。
 static NSString *const DKKeyDoubleColumnRemoveCopilot      = @"DYKillerDoubleColumnRemoveCopilot";
 // 锚点标签：同一种锚点元素，按锚点业务号区分。

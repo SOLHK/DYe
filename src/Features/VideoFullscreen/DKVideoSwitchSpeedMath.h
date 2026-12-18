@@ -93,13 +93,9 @@ static inline double DKVideoSwitchAdvanceElapsed(double elapsed, double previous
     if (wall >= duration && dt >= 0.25) return duration;
     double step = (isfinite(frameStep) && frameStep > 0.002 && frameStep <= 0.05) ? frameStep : (1.0 / 120.0);
     double directWindow = step * 3.05;
-    double maxAdvance;
-    if (dt <= directWindow && (previousWall - elapsed) <= step * 0.25) {
-        maxAdvance = dt;
-    } else {
-        double backlog = fmax(0.0, wall - elapsed - step * 2.25);
-        maxAdvance = step * 2.25 + backlog * 0.25;
-    }
+    if (dt <= directWindow && (previousWall - elapsed) <= step * 0.25) return fmin(duration, wall);
+    double backlog = fmax(0.0, wall - elapsed - step * 2.25);
+    double maxAdvance = step * 2.25 + backlog * 0.25;
     return fmin(duration, fmin(wall, elapsed + maxAdvance));
 }
 
@@ -111,21 +107,13 @@ static inline double DKVideoSwitchInterpolateProgress(double u, double initialSl
     return 1.0 - pow(1.0 - u, s0);
 }
 
-// Continuous depth-focus breathing scale (1.000 -> 1.0 - maxDrop -> 1.000) strictly locked to
-// live viewport scroll fraction during the transition, vanishing cleanly at both endpoints (0 & 1)
-// so interactive depth plays IN-PHASE while sliding rather than popping in late after arrival.
-static inline double DKVideoSwitchTransitionMediaScale(double cellDeltaFromViewportTop,
-                                                       double pageHeight,
-                                                       double configuredSeconds) {
-    if (!isfinite(cellDeltaFromViewportTop) || !isfinite(pageHeight) || pageHeight <= 100.0) return 1.0;
-    if (!isfinite(configuredSeconds) || configuredSeconds <= 0.02) return 1.0;
-    double frac = fabs(cellDeltaFromViewportTop) / pageHeight;
-    if (frac <= 0.001 || frac >= 0.999) return 1.0;
-    // Scale drop reaches ~4.0% at 0.54s and ~4.5% on slow transitions (1.5s..3.0s) for clear, fluid depth.
-    double durBlend = configuredSeconds / (configuredSeconds + 0.30);
-    double maxDrop = 0.026 + 0.022 * durBlend;
-    // C1-smooth sin^2(pi*frac) arch peaking at mid-transition (frac = 0.5) with zero value AND zero slope at 0 & 1.
-    double s = sin(3.14159265358979323846 * frac);
-    double arch = s * s;
-    return 1.0 - maxDrop * arch;
+// Keep the actual release clock through host preloading and late first callbacks.
+// Advance at least half a refresh interval if the first deadline is imminent.
+static inline double DKVideoSwitchFirstWall(double wall, double frameStep) {
+    return fmax(0.5 * frameStep, wall);
+}
+
+// Avoid sending several identical pixel positions while waiting to notify the player.
+static inline int DKVideoSwitchAtDestination(double remaining, double scale) {
+    return fabs(remaining) * fmax(1.0, scale) <= 0.5;
 }

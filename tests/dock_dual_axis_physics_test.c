@@ -447,7 +447,28 @@ static void test_left_right_swipe_selected_pill_direction(void) {
     }
 }
 
+static void test_lifted_tab_lens(void) {
+    const double widths[] = { 218.5, 278, 324 };
+    for (int i = 0; i < 3; ++i) {
+        double w = widths[i], lens = (i == 0 ? 75.5 : 94);
+        double home = 4 + lens / 2;
+        CHECK(DKDockLensCenterX(home, lens, w) == home);
+        CHECK(DKDockLensCenterX(w / 2, lens, w) == w / 2);
+        double last = -1;
+        for (int d = -240; d <= 240; ++d) {
+            double x = home + d * 0.5;
+            double y = DKDockLensCenterX(x, lens, w);
+            CHECK(y >= last && y - lens / 2 >= -1.501 && y + lens / 2 <= w + 1.501);
+            CHECK(fabs(y + DKDockLensCenterX(w - x, lens, w) - w) < 1e-7);
+            last = y;
+        }
+        double lifted = lens * 1.17;
+        CHECK(DKDockLensCenterX(home - 20, lifted, w) - lifted / 2 >= -1.501);
+    }
+}
+
 int main(void) {
+    test_lifted_tab_lens();
     test_left_right_swipe_selected_pill_direction();
     test_adaptive_speed_transition();
     test_rubber_band_continuity_and_bounds();

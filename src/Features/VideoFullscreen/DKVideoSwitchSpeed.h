@@ -27,7 +27,7 @@ BOOL DKVideoSwitchSpeedPreviewReleaseTargetY(UITableView *table,
 // Returns YES if custom video switch speed took ownership of transitioning table to targetContentOffset->y.
 BOOL DKVideoSwitchSpeedInterceptRelease(UITableView *table,
                                         id delegate,
-                                        CGFloat offsetVelocityPtsPerSec,
+                                        CFTimeInterval releasedAt, CGFloat offsetVelocityPtsPerSec,
                                         CGPoint *targetContentOffset);
 
 #ifdef __cplusplus

@@ -94,16 +94,21 @@ static void test_release_and_programmatic_curves(void) {
     double midP = DKVideoSwitchInterpolateProgress(0.50, slowS0, 0);
     check_true(midP > 0.65 && midP < 0.85, "slow 2.50s transition glides smoothly across mid-flight without stalling");
 
-    // Companion media depth scale vanishes cleanly at rest endpoints and arches gently mid-transition.
-    check_near(DKVideoSwitchTransitionMediaScale(0.0, 956.0, 1.50), 1.0, 1e-9, "media scale 1.0 at viewport top");
-    check_near(DKVideoSwitchTransitionMediaScale(956.0, 956.0, 1.50), 1.0, 1e-9, "media scale 1.0 at full page offset");
-    check_near(DKVideoSwitchTransitionMediaScale(478.0, 956.0, 0.00), 1.0, 1e-9, "0.00s instant switch keeps scale 1.0");
-    double midScale = DKVideoSwitchTransitionMediaScale(478.0, 956.0, 1.50);
-    check_true(midScale > 0.950 && midScale < 0.970, "mid-transition depth scale provides clear fluid transition");
-    double midScale054 = DKVideoSwitchTransitionMediaScale(478.0, 956.0, 0.54);
-    check_true(midScale054 > 0.952 && midScale054 < 0.970, "0.54s mid-transition depth scale is clearly visible and smooth");
-    double nearRest054 = DKVideoSwitchTransitionMediaScale(47.8, 956.0, 0.54);
-    check_true(nearRest054 > 0.998 && nearRest054 < 1.0, "near-arrival scale settles smoothly with zero slope before landing");
+}
+
+static void test_release_deadlines(void) {
+    const double frame = 1.0 / 120.0;
+    double delayed = DKVideoSwitchFirstWall(2.8 * frame, frame);
+    check_near(DKVideoSwitchAdvanceElapsed(0, 0, delayed, frame, 0.45), 2.8 * frame, 1e-9,
+               "preload cost is not discarded at first presentation");
+    check_near(DKVideoSwitchFirstWall(0, frame), 0.5 * frame, 1e-9, "imminent deadline starts moving");
+    check_near(DKVideoSwitchAdvanceElapsed(0.039, 0.04, 0.04 + frame, frame, 0.45),
+               0.04 + frame, 1e-9, "repay a subframe remainder on the next frame");
+    for (int sign = -1; sign <= 1; sign += 2) {
+        check_true(DKVideoSwitchAtDestination(sign * 0.15, 3), "subpixel tail settles now");
+        check_true(!DKVideoSwitchAtDestination(sign * 0.2, 3), "visible movement is preserved");
+        check_true(DKVideoSwitchAtDestination(sign * 0.2, 2), "screen scale determines cutoff");
+    }
 }
 
 static void test_bidirectional_release_timing(void) {
@@ -170,6 +175,7 @@ static void test_repeated_late_callbacks(void) {
 int main(void) {
     test_centisecond_range_and_001_resolution();
     test_release_and_programmatic_curves();
+    test_release_deadlines();
     test_bidirectional_release_timing();
     test_repeated_late_callbacks();
     if (gFailures > 0) {

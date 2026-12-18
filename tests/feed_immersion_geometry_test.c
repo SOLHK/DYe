@@ -94,14 +94,6 @@ int main(void) {
                && stackW * layout.stackScale <= layout.actionsWidth - 4.0 + 1e-6,
                "40.4 NoteDetail 4-button stack fits inside right capsule without clipping");
     }
-    expect(close_to(DKFeedInteractionScale(0, 874), 1), "resting page unchanged");
-    expect(close_to(DKFeedInteractionScale(874, 874), 1), "offscreen page unchanged");
-    expect(close_to(DKFeedInteractionScale(437, 874), 0.935), "bounded mid page scale");
-    for (int point = 1; point <= 874; point++) {
-        double s = DKFeedInteractionScale(point, 874);
-        expect(s >= 0.935 && s <= 1 && close_to(s, DKFeedInteractionScale(point - 874, 874)),
-               "incoming and outgoing pages match");
-    }
     expect(DKFeedStalledUpwardFlick(874, 1806, 1748, 4, -62, -820, 0), "recover upward search flick");
     expect(DKFeedStalledUpwardFlick(956, 60, 0, 0, -62, 0, 0.8), "recover upward feed flick");
     expect(DKFeedStalledUpwardFlick(874, 1748, 1748, 2, -63, -710, 0), "recognized flick with no displacement");

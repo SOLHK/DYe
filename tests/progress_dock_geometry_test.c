@@ -395,6 +395,12 @@ int main(void) {
     expect(close_to(DKSearchAuthorBottom(873, 873), 873 - 2.0 * DKProgressDockGap - 3.0), "search input height is reserved only once");
     expect(close_to(DKSearchAuthorBottom(956, 873), 873 - 2.0 * DKProgressDockGap - 3.0), "search row bounds limit an oversized HUD");
     expect(close_to(DKSearchAuthorBottom(790, 873), 790 - 2.0 * DKProgressDockGap - 3.0), "smaller HUD keeps its own bottom");
+    expect(DKProgressHoldPagingHUD(0, 18, 1, 0), "ignore extra opaque HUD shift during forward drag");
+    expect(DKProgressHoldPagingHUD(0, -18, 1, 0), "ignore reverse paging shift");
+    expect(!DKProgressHoldPagingHUD(0, 18, 0, 0), "allow stationary host movement");
+    expect(!DKProgressHoldPagingHUD(0, 18, 1, 1), "comment panel owns its offset");
+    expect(!DKProgressHoldPagingHUD(20, 18, 1, 0), "allow horizontal navigation");
+    expect(!DKProgressHoldPagingHUD(0, -80, 1, 0), "keep larger host transitions");
     expect(DKProgressHoldCaptionOnFade(0, 18, 0), "stationary speed fade");
     expect(DKProgressHoldCaptionOnFade(0, 6, 0.5), "stationary intermediate fade");
     expect(!DKProgressHoldCaptionOnFade(0, 0, 1), "release retains native restore");
