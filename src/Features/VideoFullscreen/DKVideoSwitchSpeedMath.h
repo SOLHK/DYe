@@ -1,10 +1,13 @@
 #pragma once
 #include <math.h>
 
-// Gesture releases start at the measured finger velocity. A cubic with
-// slope in [0, 3] never overshoots and lands at zero velocity. Slow lifts
-// ease into motion, fast flicks (slope >= 1.5) decelerate throughout.
-// Programmatic switches use a symmetric quintic from rest.
+// Unified exact Hermite cubic Bezier curve:
+//   P0=(0,0), P1=(1/3, s0/3), P2=(2/3, 1), P3=(1,1)
+// Because x(s) === s identically, CAMediaTimingFunction(1/3, s0/3, 2/3, 1) on the
+// CoreAnimation Render Server matches p(u) = u * (s0 + u * ((3 - 2*s0) + u * (s0 - 2)))
+// to machine precision. Strictly monotonic with zero overshoot for all s0 in [0, 3],
+// p'(0) = s0, p'(1) = 0; pure deceleration for s0 >= 1.5, smooth catch-up for slow
+// lifts (s0 < 1.5), and symmetric smoothstep S-curve (s0 = 0) for programmatic switches.
 
 #define DK_VIDEO_SWITCH_MIN_CS      0L
 #define DK_VIDEO_SWITCH_MAX_CS      300L
@@ -63,48 +66,64 @@ static inline double DKVideoSwitchInitialNormalizedSlope(double offsetVelPtsPerS
                                                          double effectiveDuration,
                                                          int isGestureRelease) {
     if (!isGestureRelease) {
-        // Programmatic scroll (e.g. auto-play next video): pure symmetric C2 quintic S-curve (p'(0) = 0, p'(1) = 0).
+        // Programmatic scroll (e.g. auto-play next video): symmetric smoothstep S-curve (p'(0) = 0, p'(1) = 0).
         return 0.0;
     }
     if (!isfinite(deltaY) || fabs(deltaY) <= 0.5 || !isfinite(effectiveDuration) || effectiveDuration <= 0.0001) {
-        return 2.15;
+        return 1.50;
     }
     double alignedVel = (deltaY > 0.0) ? offsetVelPtsPerSec : -offsetVelPtsPerSec;
     if (!isfinite(alignedVel) || alignedVel < 0.0) alignedVel = 0.0;
 
-    // Monotonic ease-out floor guarantees immediate launch speed on release with zero mid-air re-acceleration,
-    // while matching fast-flick finger velocity within a smooth C2 landing envelope.
-    double tNorm = effectiveDuration / 0.75;
-    double inv = 1.0 / (1.0 + tNorm * tNorm);
-    double minSlope = 1.82 + 0.48 * inv;
-    double maxSlope = 1.98 + 1.52 * inv;
+    // Smooth C-infinity slope envelope across all durations (0.01s..3.00s):
+    // matches actual finger velocity 1:1 without release velocity explosions at 0.3s-0.6s
+    // or braking-wall / tail-stall artifacts at 2.0s-3.0s, strictly within the [0, 3] monotonic cubic domain.
+    double tBlend = effectiveDuration / (effectiveDuration + 0.85);
+    double minSlope = 0.45 + 0.20 * (1.0 - tBlend);
+    double maxSlope = 2.80 - 0.65 * tBlend;
     double rawSlope = alignedVel * effectiveDuration / fabs(deltaY);
     if (rawSlope < minSlope) return minSlope;
     if (rawSlope > maxSlope) return maxSlope;
     return rawSlope;
 }
 
-// Follow the presentation clock directly across 60/80/120Hz cadence and 1-2 missed VSyncs so VRR transitions
-// never create 2:1 sawtooth velocity judder, while smoothly amortizing >3-frame main-thread stalls.
+// Exact CAMediaTimingFunction control points matching DKVideoSwitchInterpolateProgress identically.
+static inline void DKVideoSwitchBezierControlPoints(double initialSlope,
+                                                    int programmatic,
+                                                    float *c1x, float *c1y,
+                                                    float *c2x, float *c2y) {
+    double s0 = programmatic ? 0.0 : (isfinite(initialSlope) ? fmin(3.0, fmax(0.0, initialSlope)) : 1.5);
+    if (c1x) *c1x = (float)(1.0 / 3.0);
+    if (c1y) *c1y = (float)(s0 / 3.0);
+    if (c2x) *c2x = (float)(2.0 / 3.0);
+    if (c2y) *c2y = 1.0f;
+}
+
+// Fallback CADisplayLink clock advance (used only for rare multi-page jumps or when CA animation is unavailable):
+// follows presentation clock across 60/80/120Hz cadence and single VRR transitions, while gently amortizing
+// >=3-frame main-thread stalls instead of snapping multiple frames at once.
 static inline double DKVideoSwitchAdvanceElapsed(double elapsed, double previousWall, double wall,
                                                   double frameStep, double duration) {
     if (wall <= previousWall) return elapsed;
     double dt = wall - previousWall;
     if (wall >= duration && dt >= 0.25) return duration;
     double step = (isfinite(frameStep) && frameStep > 0.002 && frameStep <= 0.05) ? frameStep : (1.0 / 120.0);
-    double directWindow = step * 3.05;
-    if (dt <= directWindow && (previousWall - elapsed) <= step * 0.25) return fmin(duration, wall);
-    double backlog = fmax(0.0, wall - elapsed - step * 2.25);
-    double maxAdvance = step * 2.25 + backlog * 0.25;
+    double directWindow = step * 2.05;
+    double maxAdvance;
+    if (dt <= directWindow && (previousWall - elapsed) <= step * 0.25) {
+        maxAdvance = wall - elapsed;
+    } else {
+        double backlog = fmax(0.0, wall - elapsed - step * 1.60);
+        maxAdvance = step * 1.60 + backlog * 0.20;
+    }
     return fmin(duration, fmin(wall, elapsed + maxAdvance));
 }
 
 static inline double DKVideoSwitchInterpolateProgress(double u, double initialSlope, int programmatic) {
     if (!isfinite(u) || u <= 0.0) return 0.0;
     if (u >= 1.0) return 1.0;
-    if (programmatic) return u * u * u * (10.0 + u * (-15.0 + 6.0 * u));
-    double s0 = isfinite(initialSlope) ? fmin(4.20, fmax(1.65, initialSlope)) : 2.15;
-    return 1.0 - pow(1.0 - u, s0);
+    double s0 = programmatic ? 0.0 : (isfinite(initialSlope) ? fmin(3.0, fmax(0.0, initialSlope)) : 1.5);
+    return u * (s0 + u * ((3.0 - 2.0 * s0) + u * (s0 - 2.0)));
 }
 
 // Keep the actual release clock through host preloading and late first callbacks.

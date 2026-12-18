@@ -383,6 +383,9 @@ BOOL DKVideoFeedTablePrepareForController(UIViewController *controller, UITableV
 }
 
 - (void)setBounds:(CGRect)bounds {
+    if (!CGSizeEqualToSize(bounds.size, self.bounds.size)) {
+        DKVideoSwitchSpeedHandleBoundsSizeChange(self);
+    }
     CGRect adjusted = DKVideoFeedTableAdjustBounds(self, bounds);
     if (CGRectIsNull(adjusted)) { %orig; return; }
     gHitTableSetFrame++;
@@ -407,6 +410,9 @@ BOOL DKVideoFeedTablePrepareForController(UIViewController *controller, UITableV
 }
 
 - (void)setBounds:(CGRect)bounds {
+    if (!CGSizeEqualToSize(bounds.size, self.bounds.size)) {
+        DKVideoSwitchSpeedHandleBoundsSizeChange(self);
+    }
     CGRect adjusted = DKVideoFeedTableAdjustBounds(self, bounds);
     if (CGRectIsNull(adjusted)) { %orig; return; }
     gHitTableSetFrame++;

@@ -401,9 +401,20 @@ NSString *DKGlassFeedRowHeightStats(void) {
 
 - (void)didMoveToWindow {
     %orig;
-    if (NSThread.isMainThread && [self window]) {
+    if (!NSThread.isMainThread) return;
+    if ([self window]) {
         DKSyncTableDecelerationMode(self, DKFeedSmoothShouldBypassPageSnap(self));
+    } else {
+        DKVideoSwitchSpeedHandleTableDetached(self);
     }
+}
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    CGFloat deltaY = 0.0;
+    if (DKVideoSwitchSpeedHandleTableTouchDown(self, event, &deltaY)) {
+        point.y += deltaY;
+    }
+    return %orig(point, event);
 }
 
 - (void)setDelegate:(id<UITableViewDelegate>)delegate {
@@ -461,6 +472,20 @@ NSString *DKGlassFeedRowHeightStats(void) {
     }
     if (animated && DKVideoSwitchSpeedInterceptRow(self, indexPath)) return;
     %orig(indexPath, scrollPosition, animated);
+}
+
+%end
+%end
+
+%group DKFeedTableTouchInterruptHooks
+%hook AWEFeedTableView
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    CGFloat deltaY = 0.0;
+    if (DKVideoSwitchSpeedHandleTableTouchDown(self, event, &deltaY)) {
+        point.y += deltaY;
+    }
+    return %orig(point, event);
 }
 
 %end
@@ -809,6 +834,11 @@ static BOOL DKFeedPrewarmAndResolveCustomRelease(UITableView *table,
             %init(DKFeedSmoothPageSnapBypassHooks, AWEFeedDataSafeTableView = gDKFeedSafeTableBaseClass);
         }
         %init(DKFeedSmoothTablePhysicsHooks, AWEFeedDataSafeTableView = gDKFeedSafeTableBaseClass);
+        Class feedTableCls = NSClassFromString(@"AWEFeedTableView");
+        if (feedTableCls && feedTableCls != gDKFeedSafeTableBaseClass
+            && [feedTableCls isSubclassOfClass:UITableView.class]) {
+            %init(DKFeedTableTouchInterruptHooks);
+        }
         Method scrollEnd = class_getInstanceMethod(gDKFeedSafeTableBaseClass,
             @selector(_scrollViewWillEndDraggingWithVelocity:targetContentOffset:));
         if (scrollEnd) {

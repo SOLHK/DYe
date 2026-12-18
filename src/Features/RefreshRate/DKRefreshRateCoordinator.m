@@ -1435,6 +1435,29 @@ void DKRefreshRateConfigureDisplayLink(CADisplayLink * _Nullable link,
     DKRefreshWriteRangeDirect(link, r, hwMax);
 }
 
+void DKRefreshRateConfigureAnimation(CAAnimation * _Nullable animation, UIScreen * _Nullable screen) {
+    if (!animation) return;
+    DKRefreshEnsureHooksInstalled();
+    if (@available(iOS 15.0, *)) {
+        int hwMax = NSThread.isMainThread
+            ? DKRefreshQueryHardwareMaxFPSOnMain(screen)
+            : (int)DKRefreshRateHardwareMaxFPS(screen);
+        if (!DKRefreshRateSupportsHighRefresh(hwMax)) return;
+        int targetFPS = DKRefreshRateTargetFPS(hwMax);
+        DKRefreshRange r = DKRefreshRateClampRange((float)targetFPS, (float)targetFPS, (float)targetFPS, hwMax);
+        if (gHasAnimationHFRReason) {
+            if (gOrigSetAnimationHFRReason) {
+                gOrigSetAnimationHFRReason(animation, gHFRSetSEL, kDKHighFrameRateReasonUIKit);
+                atomic_fetch_add_explicit(&gCAAnimHFRAppliedCount, 1, memory_order_relaxed);
+            } else if (gAnimationHFRUsesMsgSend && [animation respondsToSelector:gHFRSetSEL]) {
+                ((void (*)(id, SEL, uint32_t))objc_msgSend)(animation, gHFRSetSEL, kDKHighFrameRateReasonUIKit);
+                atomic_fetch_add_explicit(&gCAAnimHFRAppliedCount, 1, memory_order_relaxed);
+            }
+        }
+        animation.preferredFrameRateRange = CAFrameRateRangeMake(r.minimum, r.maximum, r.preferred);
+    }
+}
+
 void DKRefreshRateRecordUIAnimationTimestamp(CFTimeInterval timestamp, NSInteger expectedFPS) {
     os_unfair_lock_lock(&gRefreshLock);
     DKRefreshRateRingRecord(&gUIObservedRing, timestamp, (int)expectedFPS);

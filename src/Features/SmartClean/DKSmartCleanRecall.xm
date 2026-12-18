@@ -4,6 +4,7 @@
 #import "DKPlaybackClean.h"
 #import "DKProfileSwipeWorks.h"
 #import "DKInteractionAnimations.h"
+#import "DKVideoSwitchSpeed.h"
 #import "DKTabBarCollapse.h"
 #import "DKContentFilter.h"
 #import "DKVideoQualityRuntime.h"
@@ -288,6 +289,7 @@
 %group DKSmartCleanTouchHooks
 %hook UIWindow
 - (void)sendEvent:(UIEvent *)event {
+    DKVideoSwitchSpeedObserveWindowEvent(self, event, NO);
     DKInteractionObserveTouches(self, event);
     BOOL ended = NO;
     if (event.type == UIEventTypeTouches && DKSmartCleanEnabled()
@@ -304,6 +306,7 @@
     }
     %orig;
     if (ended) DKSmartCleanWindowSetTouching(self, NO);
+    DKVideoSwitchSpeedObserveWindowEvent(self, event, YES);
     DKProfileSwipeObserveWindowEvent(self, event);
     DKTabBarCollapseObserveContact(self, event);
 }
