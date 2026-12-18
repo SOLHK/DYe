@@ -422,12 +422,13 @@ static UIView *DKInputFieldSlot(UIView *container) {
 
     UIView *geometryFallback = nil;
     NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:container];
-    NSMutableArray<NSNumber *> *depths = [NSMutableArray arrayWithObject:@0];
-    while (queue.count > 0) {
-        UIView *cur = queue.firstObject;
-        NSUInteger d = depths.firstObject.unsignedIntegerValue;
-        [queue removeObjectAtIndex:0];
-        [depths removeObjectAtIndex:0];
+    NSUInteger d = 0, levelEnd = queue.count;
+    for (NSUInteger cursor = 0; cursor < queue.count; ++cursor) {
+        if (cursor == levelEnd) {
+            ++d;
+            levelEnd = queue.count;
+        }
+        UIView *cur = queue[cursor];
         if (cur != container && !cur.hidden && cur.alpha > 0.01
             && ![cur isKindOfClass:UIVisualEffectView.class]
             && ![cur isKindOfClass:UIControl.class]
@@ -450,12 +451,7 @@ static UIView *DKInputFieldSlot(UIView *container) {
                 }
             }
         }
-        if (d < 4) {
-            for (UIView *sub in cur.subviews) {
-                [queue addObject:sub];
-                [depths addObject:@(d + 1)];
-            }
-        }
+        if (d < 4) [queue addObjectsFromArray:cur.subviews];
     }
     return geometryFallback;
 }
@@ -1898,33 +1894,8 @@ void DKCommentGlassRefreshActiveController(void) {
 
 #pragma mark - Hook
 
-// DKCommentBottomBar.xm 也在这两个方法上挂了一层（底栏抑制），两处分属两个功能、各有各的开关，
-// 本文件这一层还整体受 iOS 26 可用性约束。多层 %hook 会正常串联，两条同时生效。
+// 面板生命周期由 DKCommentBottomBar 统一驱动，玻璃在处理输入栏状态后同步一次。
 %group DKCommentGlassHooks
-
-%hook AWECommentContainerViewController
-
-- (void)viewWillAppear:(BOOL)animated {
-    %orig;
-    if (self.isViewLoaded) {
-        DKInsSyncNativeSystemTheme(self.view, !DKAppearanceFollowsDouyin());
-    }
-    DKCommentPadBackdropSync(self);
-    if (@available(iOS 26.0, *)) DKCommentGlassSync(self);
-}
-
-- (void)viewDidAppear:(BOOL)animated {
-    %orig;
-    DKCommentPadBackdropSync(self);
-}
-
-- (void)viewDidLayoutSubviews {
-    %orig;
-    DKCommentPadBackdropSync(self);
-    if (@available(iOS 26.0, *)) DKCommentGlassSync(self);
-}
-
-%end
 
 %hook UIView
 

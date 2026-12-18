@@ -1,6 +1,7 @@
 // 视频表撑高与 HUD 钉位：首页和详情页共用几何判据。
 // 同时拦截 setFrame: / setBounds: / setCenter:，杜绝 Auto Layout 绕过 setFrame: 将表高瞬时压回 873pt 造成翻页跳动。
 
+#import "DKFeedLifecycle.h"
 #import "DKVideoFeedTable.h"
 #import "DKVideoSwitchSpeed.h"
 #import "DKVideoFullscreen.h"
@@ -526,7 +527,7 @@ CGRect DKFeedHUDAdjustFrame(UIView *view, CGRect frame) {
     return frame;
 }
 
-static BOOL DKPinFeedHUDView(UIView *view, BOOL countFallback) {
+BOOL DKPinFeedHUDView(UIView *view, BOOL countFallback) {
     if (!view) return NO;
 
     CGFloat original = DKFeedOriginalHeight(view);
@@ -553,37 +554,6 @@ static BOOL DKPinFeedHUDView(UIView *view, BOOL countFallback) {
 BOOL DKVideoFeedTablePinHUDViewIfNeeded(UIView *view) {
     return DKPinFeedHUDView(view, NO);
 }
-
-%hook AWEPlayInteractionViewController
-
-- (void)viewWillAppear:(BOOL)animated {
-    %orig;
-    DKProgressOffsetPreparePageBeforeDisplay(self);
-}
-
-- (void)viewWillLayoutSubviews {
-    DKPinFeedHUDView(self.viewIfLoaded, NO);
-    %orig;
-}
-
-- (void)viewDidLayoutSubviews {
-    DKPinFeedHUDView(self.viewIfLoaded, NO);
-    %orig;
-    DKPinFeedHUDView(self.viewIfLoaded, YES);
-}
-
-%end
-
-%group DKFeedInteractionWillDisplayHooks
-%hook AWEPlayInteractionViewController
-
-- (void)willDisplay {
-    %orig;
-    DKProgressOffsetPreparePageBeforeDisplay(self);
-}
-
-%end
-%end
 
 #pragma mark - 还原与空闲安全重排
 
@@ -780,8 +750,4 @@ void DKVideoFeedTableRefresh(void) {
     gSeenFeedTables = [NSHashTable weakObjectsHashTable];
     DKVideoFullscreenRegisterRestore(DKVideoFeedTableRefresh);
     %init;
-    Class interactionClass = NSClassFromString(@"AWEPlayInteractionViewController");
-    if (class_getInstanceMethod(interactionClass, NSSelectorFromString(@"willDisplay"))) {
-        %init(DKFeedInteractionWillDisplayHooks);
-    }
 }

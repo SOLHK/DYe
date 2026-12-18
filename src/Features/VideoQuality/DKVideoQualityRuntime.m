@@ -49,7 +49,7 @@ static void DKVideoQualityEnsurePrefObserver(void) {
     dispatch_once(&once, ^{
         DKVideoQualityRefreshCachedPrefs();
         [NSNotificationCenter.defaultCenter addObserverForName:NSUserDefaultsDidChangeNotification
-                                                        object:nil
+                                                        object:NSUserDefaults.standardUserDefaults
                                                          queue:nil
                                                     usingBlock:^(__unused NSNotification *note) {
             DKVideoQualityRefreshCachedPrefs();

@@ -11,6 +11,7 @@
 //   - 自动估算当前视频封面平均亮度（O(1) 缓存），为顶栏/右侧栏/作者区提供暗景 HDR 曝光倍率。
 //
 
+#import "DKFeedLifecycle.h"
 #import "DKInstagramStyle.h"
 #import "DKInsPortalMirrorView.h"
 #import "DKInstagramHDR.h"
@@ -1160,7 +1161,7 @@ static void DKInsSyncVideoControllerLayout(AWEPlayVideoViewController *vc) {
     }
 }
 
-static void DKInsSyncScrimForInteraction(AWEPlayInteractionViewController *vc) {
+void DKInsSyncScrimForInteraction(AWEPlayInteractionViewController *vc) {
     if (!vc || !vc.isViewLoaded) return;
     if (!gInsInteractionControllers) gInsInteractionControllers = [NSHashTable weakObjectsHashTable];
     [gInsInteractionControllers addObject:vc];
@@ -1168,7 +1169,7 @@ static void DKInsSyncScrimForInteraction(AWEPlayInteractionViewController *vc) {
     UIView *root = vc.view;
     DKInsScrimOverlayView *scrim = objc_getAssociatedObject(vc, &kDKInsScrimViewKey);
     // 搜索详情不叠加 Instagram 遮罩。
-    BOOL active = !DKVideoIsProfileCoverPreview(root) && DKInstagramVideoFullscreenActive()
+    BOOL active = DKInstagramVideoFullscreenActive() && !DKVideoIsProfileCoverPreview(root)
         && !DKVideoUsesNativeSearchGeometry(root, vc);
     BOOL blurMaskOn = DKInstagramBottomBlurMaskActive();
     if (active) {
@@ -1278,40 +1279,6 @@ void DKInstagramVideoLayoutRefresh(void) {
 - (void)updatePlayerBackgroundViewIfNeededWhenLandscape:(BOOL)landscape fromHomepageHot:(BOOL)fromHomepageHot {
     %orig;
     DKInsSyncVideoControllerLayout(self);
-}
-
-%end
-
-%hook AWEPlayInteractionViewController
-
-- (void)viewDidLoad {
-    %orig;
-    DKInsSyncScrimForInteraction(self);
-}
-
-- (void)setModel:(id)model {
-    %orig;
-    DKInsSyncScrimForInteraction(self);
-}
-
-- (void)willDisplay {
-    %orig;
-    DKInsSyncScrimForInteraction(self);
-}
-
-- (void)viewWillAppear:(BOOL)animated {
-    %orig;
-    DKInsSyncScrimForInteraction(self);
-}
-
-- (void)viewDidLayoutSubviews {
-    %orig;
-    DKInsSyncScrimForInteraction(self);
-}
-
-- (void)didDisplay {
-    %orig;
-    DKInsSyncScrimForInteraction(self);
 }
 
 %end

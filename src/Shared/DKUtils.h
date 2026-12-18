@@ -1,6 +1,6 @@
 //
 //  DKUtils.h
-//  跨功能复用的无状态工具：开关读取、子控制器查找、Cell 满高计算。
+//  跨功能复用的工具：开关读取、子控制器查找、Cell 满高计算。
 //
 
 #ifndef DKUtils_h
@@ -19,6 +19,9 @@ typedef NS_ENUM(NSInteger, DKDisplayMode) {
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/// 一批设置写完、调用功能刷新前可立即使旧读数失效。系统通知也会触发失效。
+void DKInvalidatePreferences(void);
 
 /// 读取某开关（NSUserDefaults BOOL）。
 BOOL DKPrefBool(NSString *key);

@@ -15,6 +15,7 @@
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
 #import "DKCommentGlass.h"
+#import "DKCommentPadBackdrop.h"
 #import "DKCommentEmojiScrub.h"
 #import "DKVideoFeedTable.h"
 #import "DKGlassGuard.h"
@@ -881,12 +882,13 @@ static UIView *DKFindFloatingInputField(UIView *container) {
     if (containerW <= 40.0) return nil;
 
     NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:container];
-    NSMutableArray<NSNumber *> *depths = [NSMutableArray arrayWithObject:@0];
-    while (queue.count > 0) {
-        UIView *cur = queue.firstObject;
-        NSUInteger d = depths.firstObject.unsignedIntegerValue;
-        [queue removeObjectAtIndex:0];
-        [depths removeObjectAtIndex:0];
+    NSUInteger d = 0, levelEnd = queue.count;
+    for (NSUInteger cursor = 0; cursor < queue.count; ++cursor) {
+        if (cursor == levelEnd) {
+            ++d;
+            levelEnd = queue.count;
+        }
+        UIView *cur = queue[cursor];
 
         if ([cur isKindOfClass:DKCommentFloatingEditCardView.class]) continue;
         if (cur != container && !cur.hidden && cur.alpha > 0.01
@@ -901,12 +903,7 @@ static UIView *DKFindFloatingInputField(UIView *container) {
                 return cur;
             }
         }
-        if (d < 4) {
-            for (UIView *sub in cur.subviews) {
-                [queue addObject:sub];
-                [depths addObject:@(d + 1)];
-            }
-        }
+        if (d < 4) [queue addObjectsFromArray:cur.subviews];
     }
     return nil;
 }
@@ -983,12 +980,13 @@ static void DKApplyFloatingInputContainerAppearance(UIView *container, BOOL floa
 
     // 1. 彻底清除输入栏容器与主面板底部的整块遮罩底板、满宽毛玻璃层、渐变层以及顶部分隔细线（严禁触碰胶囊 field 及其内部子视图）。
     NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:container];
-    NSMutableArray<NSNumber *> *depths = [NSMutableArray arrayWithObject:@0];
-    while (queue.count > 0) {
-        UIView *cur = queue.firstObject;
-        NSUInteger d = depths.firstObject.unsignedIntegerValue;
-        [queue removeObjectAtIndex:0];
-        [depths removeObjectAtIndex:0];
+    NSUInteger d = 0, levelEnd = queue.count;
+    for (NSUInteger cursor = 0; cursor < queue.count; ++cursor) {
+        if (cursor == levelEnd) {
+            ++d;
+            levelEnd = queue.count;
+        }
+        UIView *cur = queue[cursor];
 
         if (cur == field) continue;
         UIView *shadowCarrier = objc_getAssociatedObject(container, &kFloatShadowCarrierKey);
@@ -1046,12 +1044,7 @@ static void DKApplyFloatingInputContainerAppearance(UIView *container, BOOL floa
                 }
             }
         }
-        if (d < 5) {
-            for (UIView *sub in cur.subviews) {
-                [queue addObject:sub];
-                [depths addObject:@(d + 1)];
-            }
-        }
+        if (d < 5) [queue addObjectsFromArray:cur.subviews];
     }
 
     // 同时扫描宿主评论控制器与内层面板底边 116pt 区域内的全宽水平细线（部分版本分隔线挂在主面板而非输入容器内）
@@ -2049,11 +2042,11 @@ static void DKApplyCommentControllerState(AWECommentContainerViewController *con
     if (!controller || !controller.isViewLoaded) return;
     if (!gActiveCommentControllers) gActiveCommentControllers = [NSHashTable weakObjectsHashTable];
     [gActiveCommentControllers addObject:controller];
-    DKCommentSyncPanelContinuousTopCorners(controller);
+    if (!DKGlassOSAvailable()) DKCommentSyncPanelContinuousTopCorners(controller);
 
     BOOL standard = DKCommentControllerIsStandard(controller);
     DKDisplayMode mode = DKCommentBarMode();
-    BOOL suppress = DKCommentControllerShouldSuppress(controller);
+    BOOL suppress = mode == DKDisplayModeRemove && DKCommentControllerShouldSuppress(controller);
     BOOL trackEditing = standard && (mode != DKDisplayModeShow
         || DKPrefBool(DKKeyCommentFloatingInputBar)
         || DKPrefBool(DKKeyCommentFloatingEditCard));
@@ -2069,7 +2062,8 @@ static void DKApplyCommentControllerState(AWECommentContainerViewController *con
     }
     BOOL floating = DKCommentControllerShouldFloat(controller);
     BOOL editCard = !floating && DKCommentFloatingEditCardActiveForContainer(inputView);
-    DKAdjustFade(inputView, DKCommentControllerShouldFade(controller) ? 0.0 : 1.0, CGSizeZero);
+    BOOL fade = mode == DKDisplayModeHide && DKCommentControllerShouldFade(controller);
+    DKAdjustFade(inputView, fade ? 0.0 : 1.0, CGSizeZero);
     BOOL nonFloatEditing = !floating && !editCard && DKCommentInputContainerIsExpandedEditing(inputView);
     if (editCard) {
         DKApplyFloatingInputContainerAppearance(inputView, NO);
@@ -2089,7 +2083,7 @@ static void DKApplyCommentControllerState(AWECommentContainerViewController *con
 
     BOOL forgetListState = (!standard || (mode == DKDisplayModeShow && !DKPrefBool(DKKeyCommentFloatingInputBar)));
     DKRefreshCommentListsInView(controller.view, forgetListState);
-    DKApplyCommentEdgeEffectState(controller, DKCommentControllerShouldStretchList(controller));
+    DKApplyCommentEdgeEffectState(controller, suppress || fade || floating);
     DKRefreshDetailInputBackgrounds();
 }
 
@@ -2128,16 +2122,19 @@ static void DKSetCommentEditing(AWECommentContainerViewController *controller, B
     objc_setAssociatedObject(self, &kCommentVisibleKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     %orig;
     DKSmartCleanCommentDidChange(self, YES);
+    DKCommentPadBackdropSync(self);
     DKApplyCommentControllerState(self);
 }
 
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     DKSmartCleanCommentDidChange(self, YES);
+    DKCommentPadBackdropSync(self);
 }
 
 - (void)viewDidLayoutSubviews {
     %orig;
+    DKCommentPadBackdropSync(self);
     DKApplyCommentControllerState(self);
 }
 
@@ -2260,8 +2257,10 @@ static void DKSetCommentEditing(AWECommentContainerViewController *controller, B
         NSNumber *prevCardNum = objc_getAssociatedObject(container, &kEditCardLastActiveStateKey);
         BOOL stateChanged = (!prevFloatNum || prevFloatNum.boolValue != activeFloat
                              || !prevCardNum || prevCardNum.boolValue != activeCard);
-        objc_setAssociatedObject(container, &kFloatLastActiveStateKey, @(activeFloat), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(container, &kEditCardLastActiveStateKey, @(activeCard), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (stateChanged) {
+            objc_setAssociatedObject(container, &kFloatLastActiveStateKey, @(activeFloat), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(container, &kEditCardLastActiveStateKey, @(activeCard), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
 
         AWECommentContainerViewController *owner = DKCommentControllerForView(container);
         if (stateChanged && owner && DKCommentInputContainer(owner) == container) {
@@ -2452,7 +2451,6 @@ static void DKCommentNoteFloatingEditEmoticonBar(UIView *bar) {
             for (AWECommentContainerViewController *c in gActiveCommentControllers.allObjects) {
                 if (c.isViewLoaded && c.view.window) DKApplyCommentControllerState(c);
             }
-            DKCommentGlassRefreshActiveController();
         };
         if (NSThread.isMainThread) apply();
         else dispatch_async(dispatch_get_main_queue(), apply);

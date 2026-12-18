@@ -227,9 +227,8 @@ static AWENormalModeTabBar *DKRemovalFindActiveTabBar(void) {
         for (UIWindow *window in ((UIWindowScene *)scene).windows) {
             if (window.hidden || window.alpha <= 0.01) continue;
             NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:window];
-            while (queue.count > 0) {
-                UIView *v = queue.firstObject;
-                [queue removeObjectAtIndex:0];
+            for (NSUInteger cursor = 0; cursor < queue.count; ++cursor) {
+                UIView *v = queue[cursor];
                 if ([v isKindOfClass:barClass]) return (AWENormalModeTabBar *)v;
                 for (UIView *sub in v.subviews) [queue addObject:sub];
             }

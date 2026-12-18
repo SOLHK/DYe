@@ -6,37 +6,6 @@
 #import "DKVideoQualityRuntime.h"
 #import "DouyinHeaders.h"
 
-%group DKSmartCleanPageHooks
-%hook AWEPlayInteractionViewController
-
-- (void)viewDidLayoutSubviews {
-    %orig;
-    DKSmartCleanQuickClearPageDidLayout(self);
-    DKPlaybackRecognitionDidLayout(self);
-}
-
-- (void)viewDidAppear:(BOOL)animated {
-    %orig;
-    DKSmartCleanPageDidAppear(self);
-    DKInsPlayerNotifyPageAppear(self);
-}
-
-- (void)viewWillDisappear:(BOOL)animated {
-    DKSmartCleanPageDidDisappear(self);
-    DKInsPlayerNotifyPageDisappear(self);
-    %orig;
-}
-
-- (void)setModel:(id)model {
-    %orig;
-    DKSmartCleanPageDidSwitchWork(self, DKVideoQualityAwemeID(model));
-    DKInsPlayerNotifyWorkSwitched(self, model);
-    if (self.isDisplaying) DKSmartCleanPlaybackDidChange(self, YES);
-}
-
-%end
-%end
-
 %group DKSmartCleanPlaybackHooks
 %hook AWEPlayInteractionViewController
 - (void)onPlayerPause:(id)player {
@@ -83,16 +52,6 @@
     DKSmartCleanPageSetOverlayActive(self, showed);
 }
 
-%end
-%end
-
-%group DKSmartCleanCellLifecycle
-%hook AWEPlayInteractionViewController
-- (void)didDisplay {
-    %orig;
-    DKSmartCleanPageDidAppear(self);
-    DKInsPlayerNotifyPageAppear(self);
-}
 %end
 %end
 
@@ -279,32 +238,6 @@
 %end
 %end
 
-// The feed delegate delivers both dragged and animated scrolling completions.
-%group DKSmartCleanScrollHooks
-%hook AWEFeedTableViewController
-
-- (void)scrollViewWillBeginDragging:(UIScrollView *)scrollView {
-    DKSmartCleanFeedSetTransitioning(scrollView, YES);
-    %orig;
-}
-
-- (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {
-    %orig;
-    if (!decelerate) DKSmartCleanFeedSetTransitioning(scrollView, NO);
-}
-
-- (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
-    %orig;
-    DKSmartCleanFeedSetTransitioning(scrollView, NO);
-}
-
-- (void)scrollViewDidEndScrollingAnimation:(UIScrollView *)scrollView {
-    %orig;
-    DKSmartCleanFeedSetTransitioning(scrollView, NO);
-}
-%end
-%end
-
 %group DKSmartCleanPanelHooks
 %hook AWEVideoLongPressPanelViewController
 - (void)viewDidDisappear:(BOOL)animated {
@@ -316,9 +249,6 @@
 
 %ctor {
     Class page = NSClassFromString(@"AWEPlayInteractionViewController");
-    if (page && DKFilterMethod(page, @selector(setModel:), "v", @[@"@"])) {
-        %init(DKSmartCleanPageHooks);
-    }
     if (DKFilterMethod(page, NSSelectorFromString(@"onPlayerPause:"), "v", @[@"@"])
         && DKFilterMethod(page, NSSelectorFromString(@"onPlayerStop:"), "v", @[@"@"])
         && DKFilterMethod(page, NSSelectorFromString(@"onPlayerPlay:ifPlay:"), "v", @[@"@", @"B"])) {
@@ -330,9 +260,6 @@
     }
     if (DKFilterMethod(page, NSSelectorFromString(@"setSharePanelShowed:"), "v", @[@"B"])) {
         %init(DKSmartCleanShareHooks);
-    }
-    if (DKFilterMethod(page, NSSelectorFromString(@"didDisplay"), "v", @[])) {
-        %init(DKSmartCleanCellLifecycle);
     }
     Class merge = NSClassFromString(@"AWEDPlayerViewController_Merge");
     if (DKFilterMethod(merge, NSSelectorFromString(@"setPlayerViewController:"), "v", @[@"@"])) {
@@ -386,12 +313,6 @@
     }
     if (DKFilterMethod(tableOwner, NSSelectorFromString(@"setDidDisplayFeedCell:"), "v", @[@"@"])) {
         %init(DKSmartCleanFeedLifecycle);
-    }
-    if (DKFilterMethod(tableOwner, @selector(scrollViewWillBeginDragging:), "v", @[@"@"])
-        && DKFilterMethod(tableOwner, @selector(scrollViewDidEndDragging:willDecelerate:), "v", @[@"@", @"B"])
-        && DKFilterMethod(tableOwner, @selector(scrollViewDidEndDecelerating:), "v", @[@"@"])
-        && DKFilterMethod(tableOwner, @selector(scrollViewDidEndScrollingAnimation:), "v", @[@"@"])) {
-        %init(DKSmartCleanScrollHooks);
     }
     if (NSClassFromString(@"AWEVideoLongPressPanelViewController")) {
         %init(DKSmartCleanPanelHooks);

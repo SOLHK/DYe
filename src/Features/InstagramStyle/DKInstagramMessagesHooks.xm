@@ -105,12 +105,11 @@ static BOOL DKInsMsgIsMessageTabNavBar(AWENavigationBar *bar) {
         }
     }
     NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:bar];
-    while (q.count > 0) {
-        UIView *cur = q.firstObject;
-        [q removeObjectAtIndex:0];
+    for (NSUInteger cursor = 0; cursor < q.count; ++cursor) {
+        UIView *cur = q[cursor];
         NSString *cls = NSStringFromClass(cur.class);
         if ([cls containsString:@"AWEIMMessageTab"]) return YES;
-        if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+        [q addObjectsFromArray:cur.subviews];
     }
     return NO;
 }
@@ -120,9 +119,8 @@ static void DKInsMsgTriggerNativeComposeInNavBar(AWENavigationBar *bar) {
     UIControl *bestCtrl = nil;
     UIView *bestTapView = nil;
     NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:bar];
-    while (q.count > 0) {
-        UIView *cur = q.firstObject;
-        [q removeObjectAtIndex:0];
+    for (NSUInteger cursor = 0; cursor < q.count; ++cursor) {
+        UIView *cur = q[cursor];
         if (cur.tag == 918273) continue;
         NSString *cls = NSStringFromClass(cur.class);
         NSString *a11y = cur.accessibilityLabel ?: @"";
@@ -141,7 +139,7 @@ static void DKInsMsgTriggerNativeComposeInNavBar(AWENavigationBar *bar) {
         if (!bestCtrl && [cur isKindOfClass:UIControl.class] && CGRectGetMidX(cur.frame) > CGRectGetWidth(bar.bounds) * 0.65) {
             bestCtrl = (UIControl *)cur;
         }
-        if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+        [q addObjectsFromArray:cur.subviews];
     }
     if (bestCtrl) {
         [bestCtrl sendActionsForControlEvents:UIControlEventTouchUpInside];
@@ -477,11 +475,10 @@ static UICollectionView *DKInsMsgSkylightCollectionView(AWEIMSkylightListView *l
         if ([cv isKindOfClass:UICollectionView.class]) return cv;
     }
     NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:list];
-    while (q.count > 0) {
-        UIView *cur = q.firstObject;
-        [q removeObjectAtIndex:0];
+    for (NSUInteger cursor = 0; cursor < q.count; ++cursor) {
+        UIView *cur = q[cursor];
         if ([cur isKindOfClass:UICollectionView.class]) return (UICollectionView *)cur;
-        if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+        [q addObjectsFromArray:cur.subviews];
     }
     return nil;
 }
@@ -490,9 +487,8 @@ static UICollectionView *DKInsMsgSkylightCollectionView(AWEIMSkylightListView *l
 
 static BOOL DKInsMsgCellHasSelfLabelText(UIView *root) {
     NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:root];
-    while (q.count > 0) {
-        UIView *cur = q.firstObject;
-        [q removeObjectAtIndex:0];
+    for (NSUInteger cursor = 0; cursor < q.count; ++cursor) {
+        UIView *cur = q[cursor];
         if ([cur isKindOfClass:DKInstagramNoteBubbleView.class]) continue;
         if ([cur isKindOfClass:UILabel.class]) {
             NSString *t = ((UILabel *)cur).text ?: @"";
@@ -500,7 +496,7 @@ static BOOL DKInsMsgCellHasSelfLabelText(UIView *root) {
                 return YES;
             }
         }
-        if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+        [q addObjectsFromArray:cur.subviews];
     }
     return NO;
 }
@@ -527,13 +523,12 @@ static BOOL DKInsSkylightCellIsSelfSlot(UICollectionViewCell *cell) {
             if (CGRectGetMinX(f) < 32.0) {
                 // 排除明确属于好友或状态设置的标签
                 NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:cell.contentView];
-                while (q.count > 0) {
-                    UIView *cur = q.firstObject;
-                    [q removeObjectAtIndex:0];
+                for (NSUInteger cursor = 0; cursor < q.count; ++cursor) {
+                    UIView *cur = q[cursor];
                     if ([cur isKindOfClass:UILabel.class] && [((UILabel *)cur).text containsString:@"状态"]) {
                         return NO;
                     }
-                    if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+                    [q addObjectsFromArray:cur.subviews];
                 }
                 return YES;
             }
@@ -550,9 +545,8 @@ static void DKInsMsgRestoreCellDecorations(UICollectionViewCell *cell) {
         objc_setAssociatedObject(cell, &kDKInsMsgNoteBubbleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:cell.contentView];
-    while (q.count > 0) {
-        UIView *cur = q.firstObject;
-        [q removeObjectAtIndex:0];
+    for (NSUInteger cursor = 0; cursor < q.count; ++cursor) {
+        UIView *cur = q[cursor];
         if ([cur isKindOfClass:UILabel.class]) {
             NSString *origText = objc_getAssociatedObject(cur, &kDKInsMsgSavedLabelTextKey);
             if (origText) {
@@ -575,7 +569,7 @@ static void DKInsMsgRestoreCellDecorations(UICollectionViewCell *cell) {
             cur.backgroundColor = [savedNodeBg isKindOfClass:UIColor.class] ? (UIColor *)savedNodeBg : nil;
             objc_setAssociatedObject(cur, @selector(dk_insMsgSkylightNodeSavedBg), nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+        [q addObjectsFromArray:cur.subviews];
     }
 }
 
@@ -585,9 +579,8 @@ static void DKInsMsgSyncSkylightCellDarkSurfaces(UICollectionViewCell *cell) {
     if (!dark || DKInsUsesNativeDarkPalette()) return;
     UIColor *insBg = DKInsPageBackground(YES);
     NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:cell.contentView];
-    while (q.count > 0) {
-        UIView *cur = q.firstObject;
-        [q removeObjectAtIndex:0];
+    for (NSUInteger cursor = 0; cursor < q.count; ++cursor) {
+        UIView *cur = q[cursor];
         if ([cur isKindOfClass:DKInstagramNoteBubbleView.class]) continue;
         UIColor *bg = cur.backgroundColor;
         if (bg && ![bg isEqual:insBg]) {
@@ -603,7 +596,7 @@ static void DKInsMsgSyncSkylightCellDarkSurfaces(UICollectionViewCell *cell) {
                 }
             }
         }
-        if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+        [q addObjectsFromArray:cur.subviews];
     }
 }
 
@@ -612,9 +605,8 @@ static void DKInsMsgPresentNoteForCell(UICollectionViewCell *cell) {
     UIImage *av = nil;
     CGFloat bestArea = 0.0;
     NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:cell.contentView];
-    while (q.count > 0) {
-        UIView *cur = q.firstObject;
-        [q removeObjectAtIndex:0];
+    for (NSUInteger cursor = 0; cursor < q.count; ++cursor) {
+        UIView *cur = q[cursor];
         if ([cur isKindOfClass:DKInstagramNoteBubbleView.class]) continue;
         if ([cur isKindOfClass:UIImageView.class]) {
             UIImageView *iv = (UIImageView *)cur;
@@ -624,7 +616,7 @@ static void DKInsMsgPresentNoteForCell(UICollectionViewCell *cell) {
                 av = iv.image;
             }
         }
-        if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+        [q addObjectsFromArray:cur.subviews];
     }
     DKInstagramPresentNoteComposer(cell.window, av, ^(__unused NSString *text) {
         DKInstagramMessagesRefresh();
@@ -669,9 +661,8 @@ static void DKInsSyncSkylightCell(UICollectionViewCell *cell) {
     CGFloat bestAvatarSide = 0.0;
     NSMutableArray<UIView *> *allNodes = [NSMutableArray array];
     NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:cell.contentView];
-    while (q.count > 0) {
-        UIView *cur = q.firstObject;
-        [q removeObjectAtIndex:0];
+    for (NSUInteger cursor = 0; cursor < q.count; ++cursor) {
+        UIView *cur = q[cursor];
         if ([cur isKindOfClass:DKInstagramNoteBubbleView.class]) continue;
         [allNodes addObject:cur];
         if ([cur isKindOfClass:UIImageView.class] || [NSStringFromClass(cur.class) containsString:@"Avatar"]) {
@@ -699,7 +690,7 @@ static void DKInsSyncSkylightCell(UICollectionViewCell *cell) {
                 lbl.textColor = dark ? DKInsDarkSecondaryInk() : [UIColor colorWithWhite:0.46 alpha:1.0];
             }
         }
-        if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+        [q addObjectsFromArray:cur.subviews];
     }
 
     if (bestAvatarSide >= 44.0) {

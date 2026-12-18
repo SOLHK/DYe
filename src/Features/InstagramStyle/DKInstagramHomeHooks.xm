@@ -51,9 +51,8 @@ static void DKInsHomePauseUnderlyingReelsPlayers(UIView *root) {
     Class playVCCls = NSClassFromString(@"AWEPlayVideoViewController");
     Class mergeCls = NSClassFromString(@"AWEDPlayerViewController_Merge");
     NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:root];
-    while (q.count > 0) {
-        UIView *cur = q.firstObject;
-        [q removeObjectAtIndex:0];
+    for (NSUInteger cursor = 0; cursor < q.count; ++cursor) {
+        UIView *cur = q[cursor];
         if (cur == gDKInsHomeOverlay) continue;
         UIResponder *r = cur.nextResponder;
         if ((playVCCls && [r isKindOfClass:playVCCls]) || (mergeCls && [r isKindOfClass:mergeCls])) {
@@ -61,7 +60,7 @@ static void DKInsHomePauseUnderlyingReelsPlayers(UIView *root) {
                 @try { [(id)r pause]; } @catch (__unused NSException *e) {}
             }
         }
-        if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+        [q addObjectsFromArray:cur.subviews];
     }
 }
 
@@ -169,9 +168,8 @@ static void DKInsHomeResumeVisibleReelsPlayer(UIView *root) {
     Class mergeCls = NSClassFromString(@"AWEDPlayerViewController_Merge");
     CGRect winRect = root.window.bounds;
     NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:root];
-    while (q.count > 0) {
-        UIView *cur = q.firstObject;
-        [q removeObjectAtIndex:0];
+    for (NSUInteger cursor = 0; cursor < q.count; ++cursor) {
+        UIView *cur = q[cursor];
         if (cur == gDKInsHomeOverlay || cur.isHidden || cur.alpha < 0.02) continue;
         UIResponder *r = cur.nextResponder;
         if ((mergeCls && [r isKindOfClass:mergeCls]) || (playVCCls && [r isKindOfClass:playVCCls])) {
@@ -182,7 +180,7 @@ static void DKInsHomeResumeVisibleReelsPlayer(UIView *root) {
                 return;
             }
         }
-        if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+        [q addObjectsFromArray:cur.subviews];
     }
 }
 

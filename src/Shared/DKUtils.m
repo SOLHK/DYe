@@ -14,14 +14,57 @@
 
 NSString *const DKPluginAppearanceDidChangeNotification = @"DKPluginAppearanceDidChangeNotification";
 
+// 布局、滚动和交互在一帧内反复读取同一批值。只缓存主线程实际使用的标量，
+// BOOL 和整数仍走各自的系统转换，不复制宿主的偏好字典，也不拦截任何写入。
+static atomic_ulong gDKPrefGeneration;
+static unsigned long gDKPrefReadGeneration;
+static NSMutableDictionary<NSString *, NSNumber *> *gDKBoolPrefs, *gDKIntegerPrefs;
+
+void DKInvalidatePreferences(void) {
+    // NSUserDefaults 的通知可能在写入线程上发出，跨线程只传递失效标记。
+    atomic_fetch_add_explicit(&gDKPrefGeneration, 1, memory_order_release);
+}
+
+static void DKPreparePreferenceReads(void) {
+    if (!gDKBoolPrefs) {
+        gDKBoolPrefs = [NSMutableDictionary dictionary];
+        gDKIntegerPrefs = [NSMutableDictionary dictionary];
+        NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+        void (^invalidate)(NSNotification *) = ^(__unused NSNotification *note) {
+            DKInvalidatePreferences();
+        };
+        [center addObserverForName:NSUserDefaultsDidChangeNotification
+                           object:NSUserDefaults.standardUserDefaults queue:nil usingBlock:invalidate];
+        [center addObserverForName:UIApplicationWillEnterForegroundNotification
+                           object:nil queue:nil usingBlock:invalidate];
+    }
+    unsigned long generation = atomic_load_explicit(&gDKPrefGeneration, memory_order_acquire);
+    if (generation == gDKPrefReadGeneration) return;
+    [gDKBoolPrefs removeAllObjects];
+    [gDKIntegerPrefs removeAllObjects];
+    gDKPrefReadGeneration = generation;
+}
+
 BOOL DKPrefBool(NSString *key) {
-    if (DKGlassIsGatedKey(key) && !DKGlassOSAvailable()) return NO;
-    return [[NSUserDefaults standardUserDefaults] boolForKey:key];
+    if (!DKGlassOSAvailable() && DKGlassIsGatedKey(key)) return NO;
+    if (!NSThread.isMainThread) return [NSUserDefaults.standardUserDefaults boolForKey:key];
+    DKPreparePreferenceReads();
+    NSNumber *cached = gDKBoolPrefs[key];
+    if (cached) return cached.boolValue;
+    BOOL value = [NSUserDefaults.standardUserDefaults boolForKey:key];
+    gDKBoolPrefs[key] = @(value);
+    return value;
 }
 
 NSInteger DKPrefInteger(NSString *key) {
-    if (DKGlassIsGatedKey(key) && !DKGlassOSAvailable()) return 0;
-    return [[NSUserDefaults standardUserDefaults] integerForKey:key];
+    if (!DKGlassOSAvailable() && DKGlassIsGatedKey(key)) return 0;
+    if (!NSThread.isMainThread) return [NSUserDefaults.standardUserDefaults integerForKey:key];
+    DKPreparePreferenceReads();
+    NSNumber *cached = gDKIntegerPrefs[key];
+    if (cached) return cached.integerValue;
+    NSInteger value = [NSUserDefaults.standardUserDefaults integerForKey:key];
+    gDKIntegerPrefs[key] = @(value);
+    return value;
 }
 
 DKDisplayMode DKPrefDisplayMode(NSString *key) {
@@ -43,7 +86,7 @@ BOOL DKAudioSamplingWanted(void) {
 #pragma mark - 全局深浅色外观解析
 
 BOOL DKAppearanceFollowsDouyin(void) {
-    return [[NSUserDefaults standardUserDefaults] integerForKey:DKKeyAppearanceFollowMode] == DKAppearanceFollowDouyin;
+    return DKPrefInteger(DKKeyAppearanceFollowMode) == DKAppearanceFollowDouyin;
 }
 
 // Lynx、媒体等后台线程会读取外观。仅由主线程解析 UIKit 场景，后台只读最近的快照。

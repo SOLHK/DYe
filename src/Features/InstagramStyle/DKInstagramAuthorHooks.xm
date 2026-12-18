@@ -12,6 +12,7 @@
 //   - 关闭开关或切回「原生」后彻底移除叠加视图并无损还原原生左栈，零残留约束。
 //
 
+#import "DKFeedLifecycle.h"
 #import "DKInstagramStyle.h"
 #import "DKCommentGlass.h"
 #import "DKCommentHeaderClean.h"
@@ -141,9 +142,8 @@ static BOOL DKInsCommentPanelUsesLightAppearance(UIView *commentRoot, UIView *sc
     UITraitCollection *traits = scope.traitCollection;
     NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:scope];
     NSUInteger visited = 0;
-    while (queue.count > 0 && visited < 220 && (darkInkCount + lightInkCount) < 12) {
-        UIView *cur = queue.firstObject;
-        [queue removeObjectAtIndex:0];
+    for (NSUInteger cursor = 0; cursor < queue.count && visited < 220 && (darkInkCount + lightInkCount) < 12; ++cursor) {
+        UIView *cur = queue[cursor];
         visited++;
         if (!cur || cur.isHidden || cur.alpha < 0.05) continue;
         if ([cur isKindOfClass:DKInstagramCommentCaptionHeaderView.class]) continue;
@@ -235,9 +235,8 @@ static BOOL DKInsDismissNativeCommentPanel(UIViewController *commentVC) {
         NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:root];
         UIView *closeBar = nil;
         NSUInteger visited = 0;
-        while (q.count > 0 && visited < 180) {
-            UIView *cur = q.firstObject;
-            [q removeObjectAtIndex:0];
+        for (NSUInteger cursor = 0; cursor < q.count && visited < 180; ++cursor) {
+            UIView *cur = q[cursor];
             visited++;
             if ([cur isKindOfClass:closeBarCls]) { closeBar = cur; break; }
             for (UIView *s in cur.subviews) [q addObject:s];
@@ -246,9 +245,8 @@ static BOOL DKInsDismissNativeCommentPanel(UIViewController *commentVC) {
             UIButton *bestCloseBtn = nil;
             CGFloat bestMaxX = -1.0;
             NSMutableArray<UIView *> *bq = [NSMutableArray arrayWithObject:closeBar];
-            while (bq.count > 0) {
-                UIView *cur = bq.firstObject;
-                [bq removeObjectAtIndex:0];
+            for (NSUInteger cursor = 0; cursor < bq.count; ++cursor) {
+                UIView *cur = bq[cursor];
                 // 即使开启「隐藏评论区关闭按钮」将 × 隐藏，仍允许顶部下拉白条触发该原生关闭按钮！
                 if ([cur isKindOfClass:UIButton.class]) {
                     UIButton *b = (UIButton *)cur;
@@ -488,12 +486,13 @@ static UIScrollView *DKInsFindPrimaryCommentScrollView(UIView *root, NSUInteger 
     CGFloat bestArea = 0.0;
 
     NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:root];
-    NSMutableArray<NSNumber *> *depths = [NSMutableArray arrayWithObject:@0];
-    while (queue.count > 0) {
-        UIView *cur = queue.firstObject;
-        NSUInteger d = depths.firstObject.unsignedIntegerValue;
-        [queue removeObjectAtIndex:0];
-        [depths removeObjectAtIndex:0];
+    NSUInteger d = 0, levelEnd = queue.count;
+    for (NSUInteger cursor = 0; cursor < queue.count; ++cursor) {
+        if (cursor == levelEnd) {
+            ++d;
+            levelEnd = queue.count;
+        }
+        UIView *cur = queue[cursor];
 
         if ([cur isKindOfClass:UIScrollView.class] && !cur.isHidden && cur.alpha > 0.01) {
             CGSize sz = cur.bounds.size;
@@ -514,12 +513,7 @@ static UIScrollView *DKInsFindPrimaryCommentScrollView(UIView *root, NSUInteger 
                 }
             }
         }
-        if (d < depth) {
-            for (UIView *sub in cur.subviews) {
-                [queue addObject:sub];
-                [depths addObject:@(d + 1)];
-            }
-        }
+        if (d < depth) [queue addObjectsFromArray:cur.subviews];
     }
     return best;
 }
@@ -1126,7 +1120,6 @@ static void DKInsLayoutAuthorViewWithDockTop(AWEPlayInteractionViewController *v
                                              DKInstagramAuthorView *card,
                                              CGFloat explicitDockTop,
                                              BOOL fromProgressSync);
-static void DKInsSyncAuthorOverlay(AWEPlayInteractionViewController *vc, BOOL reloadData);
 
 static char kDKInsAuthorLastAvatarTopKey;
 static char kDKInsAuthorLastSyncedItemKey;
@@ -1305,7 +1298,7 @@ static void DKInsPopulateAuthorView(AWEPlayInteractionViewController *vc, DKInst
     DKInsBindPublishRow(card, snap.model);
 }
 
-static void DKInsSyncAuthorOverlay(AWEPlayInteractionViewController *vc, BOOL reloadData) {
+void DKInsSyncAuthorOverlay(AWEPlayInteractionViewController *vc, BOOL reloadData) {
     if (!vc || !vc.isViewLoaded) return;
     UIView *root = vc.view;
     if (root.window && root.window.windowLevel != UIWindowLevelNormal) return;
@@ -1526,69 +1519,40 @@ static void DKInsPreMaskStacksBeforeHostUpdate(AWEPlayInteractionViewController 
     }
 }
 
-%hook AWEPlayInteractionViewController
-
-- (void)setModel:(id)model {
-    objc_setAssociatedObject(self, &kDKInsHostTempHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+void DKInsPrepareAuthorForBinding(AWEPlayInteractionViewController *page, id model) {
+    objc_setAssociatedObject(page, &kDKInsHostTempHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (model) {
-        DKInsBindPendingInteractionModel(self, model);
-        if (!self.isViewLoaded && DKInstagramAuthorOverlayActive() && DKInstagramShowsAuthorAvatar()) {
+        DKInsBindPendingInteractionModel(page, model);
+        if (!page.isViewLoaded && DKInstagramAuthorOverlayActive() && DKInstagramShowsAuthorAvatar()) {
             NSArray<NSString *> *avatarURLs = DKInsExtractModelAvatarURLs(model);
             if (avatarURLs.count) DKInsPrewarmAvatarURLs(avatarURLs, DKInsExtractModelAuthorUID(model));
         }
     }
-    DKInsPreMaskStacksBeforeHostUpdate(self);
-    %orig;
-    if (model) {
-        DKInsBindPendingInteractionModel(self, nil);
-        DKInsSyncAuthorOverlay(self, YES);
-    }
+    DKInsPreMaskStacksBeforeHostUpdate(page);
 }
 
-- (void)willDisplay {
-    objc_setAssociatedObject(self, &kDKInsHostTempHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    DKInsPreMaskStacksBeforeHostUpdate(self);
-    %orig;
-    DKInsSyncAuthorOverlay(self, YES);
-}
-
-- (void)viewWillAppear:(BOOL)animated {
-    %orig;
-    DKInsSyncAuthorOverlay(self, NO);
-}
-
-- (void)viewDidAppear:(BOOL)animated {
-    %orig;
-    DKInsSyncAuthorOverlay(self, NO);
-}
-
-- (void)viewDidLayoutSubviews {
-    %orig;
-    if (!self.isViewLoaded) return;
-    UIView *root = self.view;
+void DKInsLayoutBoundAuthor(AWEPlayInteractionViewController *page) {
+    if (!page.isViewLoaded) return;
+    UIView *root = page.view;
     if (DKInstagramAuthorOverlayActive()) {
-        DKInstagramAuthorView *card = objc_getAssociatedObject(self, &kDKInsAuthorViewKey);
-        NSValue *prevSizeVal = objc_getAssociatedObject(self, &kDKInsLastLaidOutRootSizeKey);
-        NSString *curID = DKInsAuthorItemID(self);
+        DKInstagramAuthorView *card = objc_getAssociatedObject(page, &kDKInsAuthorViewKey);
+        NSValue *prevSizeVal = objc_getAssociatedObject(page, &kDKInsLastLaidOutRootSizeKey);
+        NSString *curID = DKInsAuthorItemID(page);
         NSString *syncedID = card ? objc_getAssociatedObject(card, &kDKInsAuthorLastSyncedItemKey) : nil;
         if (card && card.superview == root && (card.hasAvatarImage || !card.showAvatar)
             && prevSizeVal && CGSizeEqualToSize(prevSizeVal.CGSizeValue, root.bounds.size)
             && curID.length > 0 && [curID isEqualToString:syncedID]) {
             if (root.subviews.lastObject != card) [root bringSubviewToFront:card];
-            DKInsLayoutAuthorView(self, card);
+            DKInsLayoutAuthorView(page, card);
             return;
         }
-        objc_setAssociatedObject(self, &kDKInsLastLaidOutRootSizeKey,
+        objc_setAssociatedObject(page, &kDKInsLastLaidOutRootSizeKey,
                                  [NSValue valueWithCGSize:root.bounds.size], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    DKInsSyncAuthorOverlay(self, NO);
+    DKInsSyncAuthorOverlay(page, NO);
 }
 
-- (void)didDisplay {
-    %orig;
-    DKInsSyncAuthorOverlay(self, YES);
-}
-
+%hook AWEPlayInteractionViewController
 - (void)updateFollowStatus {
     %orig;
     if (!DKInstagramAuthorOverlayActive()) return;
@@ -1795,7 +1759,7 @@ static void DKInsPrewarmUpcomingFeedAvatars(UIViewController *feedTableVC, NSInt
 
 // Keep the batch of neighbouring avatar requests out of the last paging
 // frame. A new swipe replaces the pending row and takes priority over warming.
-static void DKInsScheduleAvatarPrewarm(AWEFeedTableViewController *owner) {
+void DKInsScheduleAvatarPrewarm(AWEFeedTableViewController *owner) {
     if (!objc_getAssociatedObject(owner, &kDKInsPendingAvatarPrewarmRowKey)
         || objc_getAssociatedObject(owner, &kDKInsAvatarPrewarmTimerScheduledKey)) return;
     objc_setAssociatedObject(owner, &kDKInsAvatarPrewarmTimerScheduledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1933,23 +1897,6 @@ static void DKInsSyncAvatarFromProfilePictureView(UIView *picView, id user) {
         }
     }
     %orig;
-}
-%end
-%end
-
-%group DKInsFeedAvatarPrewarmSettleHooks
-%hook AWEFeedTableViewController
-- (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {
-    %orig;
-    if (!decelerate && scrollView == self.tableView) DKInsScheduleAvatarPrewarm(self);
-}
-- (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
-    %orig;
-    if (scrollView == self.tableView) DKInsScheduleAvatarPrewarm(self);
-}
-- (void)scrollViewDidEndScrollingAnimation:(UIScrollView *)scrollView {
-    %orig;
-    if (scrollView == self.tableView) DKInsScheduleAvatarPrewarm(self);
 }
 %end
 %end
@@ -2168,12 +2115,6 @@ static CGPoint DKInsPreserveCaptionHeaderContentOffset(UIScrollView *scroll, CGP
     }
     if (feedCls && class_getInstanceMethod(feedCls, @selector(tableView:willDisplayCell:forRowAtIndexPath:))) {
         %init(DKInsFeedAvatarPrewarmHooks);
-    }
-    if (feedCls
-        && class_getInstanceMethod(feedCls, @selector(scrollViewDidEndDragging:willDecelerate:))
-        && class_getInstanceMethod(feedCls, @selector(scrollViewDidEndDecelerating:))
-        && class_getInstanceMethod(feedCls, @selector(scrollViewDidEndScrollingAnimation:))) {
-        %init(DKInsFeedAvatarPrewarmSettleHooks);
     }
     Class feedCellCls = NSClassFromString(@"AWEFeedViewCell");
     if (feedCellCls) {

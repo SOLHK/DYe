@@ -150,9 +150,8 @@ static void DKFeedRefreshCards(UIView *root) {
     if (!root) return;
     UIVisualEffectView *shell = DKFeedShell(root);
     NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:root];
-    while (queue.count) {
-        UIView *view = queue.firstObject;
-        [queue removeObjectAtIndex:0];
+    for (NSUInteger cursor = 0; cursor < queue.count; ++cursor) {
+        UIView *view = queue[cursor];
         if (![view isKindOfClass:UITableView.class]) {
             [queue addObjectsFromArray:view.subviews];
             continue;

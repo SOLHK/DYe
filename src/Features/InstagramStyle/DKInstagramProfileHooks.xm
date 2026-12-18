@@ -256,9 +256,8 @@ static UIImage *DKInsProfExtractNativeAvatarImage(UIView *headerRoot) {
         ?: DKInsProfFindSubviewByClassNameMaxDepth(headerRoot, @"AWEUserAvatarView", 4);
     if (!avatarRoot) return nil;
     NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:avatarRoot];
-    while (q.count > 0) {
-        UIView *cur = q.firstObject;
-        [q removeObjectAtIndex:0];
+    for (NSUInteger cursor = 0; cursor < q.count; ++cursor) {
+        UIView *cur = q[cursor];
         if ([cur isKindOfClass:UIImageView.class]) {
             UIImage *im = ((UIImageView *)cur).image;
             if (im && im.size.width >= 36.0 && im.size.height >= 36.0
@@ -266,7 +265,7 @@ static UIImage *DKInsProfExtractNativeAvatarImage(UIView *headerRoot) {
                 return im;
             }
         }
-        if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+        [q addObjectsFromArray:cur.subviews];
     }
     return nil;
 }
@@ -362,9 +361,8 @@ static DKInsProfileSnapshot *DKInsProfBuildSnapshotWithHeader(UIViewController *
         UIView *seg = DKInsProfFindSubviewByClassNameMaxDepth(vc.view, @"AWERLSegmentView", 8);
         if (seg) {
             NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:seg];
-            while (q.count > 0 && snap.postCount <= 0) {
-                UIView *cur = q.firstObject;
-                [q removeObjectAtIndex:0];
+            for (NSUInteger cursor = 0; cursor < q.count && snap.postCount <= 0; ++cursor) {
+                UIView *cur = q[cursor];
                 if ([cur isKindOfClass:UILabel.class]) {
                     NSString *t = [((UILabel *)cur).text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
                     if ([t hasPrefix:@"作品"]) {
@@ -379,7 +377,7 @@ static DKInsProfileSnapshot *DKInsProfBuildSnapshotWithHeader(UIViewController *
                         }
                     }
                 }
-                if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+                [q addObjectsFromArray:cur.subviews];
             }
         }
     }
@@ -428,9 +426,8 @@ static BOOL DKInsProfTriggerNativeButtonInTree(UIView *root, NSArray<NSString *>
     NSMutableArray<UIView *> *controls = [NSMutableArray array];
     NSMutableArray<UIView *> *others = [NSMutableArray array];
     NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:root];
-    while (q.count > 0) {
-        UIView *cur = q.firstObject;
-        [q removeObjectAtIndex:0];
+    for (NSUInteger cursor = 0; cursor < q.count; ++cursor) {
+        UIView *cur = q[cursor];
         if ([cur isKindOfClass:DKInstagramProfileNavBarView.class]
             || [cur isKindOfClass:DKInstagramProfileHeaderView.class]) continue;
 
@@ -455,7 +452,7 @@ static BOOL DKInsProfTriggerNativeButtonInTree(UIView *root, NSArray<NSString *>
                 [others addObject:cur];
             }
         }
-        if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+        [q addObjectsFromArray:cur.subviews];
     }
     for (UIView *c in controls) {
         if (DKInsProfInvokeTapUpward(c)) return YES;
@@ -2074,9 +2071,8 @@ static BOOL DKInsSegmentItemIsSelected(UIView *itemView, UILabel *titleLabel, BO
         UIView *underline = objc_getAssociatedObject(seg, &kDKInsProfSegUnderlineKey);
         CGRect itemInSeg = [itemView convertRect:itemView.bounds toView:seg];
         NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:seg];
-        while (q.count > 0) {
-            UIView *cur = q.firstObject;
-            [q removeObjectAtIndex:0];
+        for (NSUInteger cursor = 0; cursor < q.count; ++cursor) {
+            UIView *cur = q[cursor];
             if (cur == hairline || cur == underline || cur == itemView) continue;
             if ([NSStringFromClass(cur.class) containsString:@"SegmentItem"]) continue;
             CGFloat cw = CGRectGetWidth(cur.bounds);
@@ -2091,7 +2087,7 @@ static BOOL DKInsSegmentItemIsSelected(UIView *itemView, UILabel *titleLabel, BO
                     return NO;
                 }
             }
-            if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+            [q addObjectsFromArray:cur.subviews];
         }
     }
 
@@ -2197,9 +2193,8 @@ static void DKInsSyncProfileSegmentView(UIView *segView) {
         }
         DKInsProfRestoreBg(segView);
         NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:segView];
-        while (q.count > 0) {
-            UIView *cur = q.firstObject;
-            [q removeObjectAtIndex:0];
+        for (NSUInteger cursor = 0; cursor < q.count; ++cursor) {
+            UIView *cur = q[cursor];
             NSValue *savedFrame = objc_getAssociatedObject(cur, &kDKInsProfSavedSegFrameKey);
             if (savedFrame) {
                 cur.frame = savedFrame.CGRectValue;
@@ -2222,7 +2217,7 @@ static void DKInsSyncProfileSegmentView(UIView *segView) {
                 cur.alpha = savedA.doubleValue;
                 objc_setAssociatedObject(cur, &kDKInsProfSavedAlphaKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
-            if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+            [q addObjectsFromArray:cur.subviews];
         }
         BOOL nativeThemeActive = !DKAppearanceFollowsDouyin();
         BOOL dark = DKInsPageInterfaceStyle(segView) == UIUserInterfaceStyleDark;
@@ -2296,9 +2291,8 @@ static void DKInsSyncProfileSegmentView(UIView *segView) {
     UIView *selectedItem = nil;
     UIView *firstItem = orderedItems.firstObject;
     NSMutableArray<UIView *> *q = [NSMutableArray arrayWithArray:segView.subviews];
-    while (q.count > 0) {
-        UIView *cur = q.firstObject;
-        [q removeObjectAtIndex:0];
+    for (NSUInteger cursor = 0; cursor < q.count; ++cursor) {
+        UIView *cur = q[cursor];
         if (cur == hairline || cur == underline) continue;
         if ((itemCls && [cur isKindOfClass:itemCls]) || [NSStringFromClass(cur.class) containsString:@"SegmentItem"]) {
             if (!firstItem) firstItem = cur;
@@ -2318,7 +2312,7 @@ static void DKInsSyncProfileSegmentView(UIView *segView) {
         } else {
             DKInsProfSaveAndSetBg(cur, UIColor.clearColor);
         }
-        if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+        [q addObjectsFromArray:cur.subviews];
     }
 
     if (!hairline) {
@@ -2437,14 +2431,13 @@ static NSArray<UIView *> *DKInsProfileOrderedItemsInSegment(UIView *segView) {
     Class itemCls = NSClassFromString(@"AWERLSegmentItemView");
     NSMutableArray<UIView *> *found = [NSMutableArray array];
     NSMutableArray<UIView *> *q = [NSMutableArray arrayWithArray:segView.subviews];
-    while (q.count > 0) {
-        UIView *cur = q.firstObject;
-        [q removeObjectAtIndex:0];
+    for (NSUInteger cursor = 0; cursor < q.count; ++cursor) {
+        UIView *cur = q[cursor];
         if ((itemCls && [cur isKindOfClass:itemCls]) || [NSStringFromClass(cur.class) containsString:@"SegmentItem"]) {
             if (!cur.hidden && CGRectGetWidth(cur.bounds) > 4.0) [found addObject:cur];
             continue;
         }
-        if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+        [q addObjectsFromArray:cur.subviews];
     }
     [found sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
         CGFloat ax = CGRectGetMinX([a convertRect:a.bounds toView:segView]);

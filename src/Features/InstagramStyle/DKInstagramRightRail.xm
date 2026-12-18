@@ -10,6 +10,7 @@
 //   - 统一使用等宽数字格式（196 / 2,555 / 1.2万 / 18.7万），避免数字变化造成横向抖动。
 //
 
+#import "DKFeedLifecycle.h"
 #import "DKInstagramStyle.h"
 #import "DKInstagramHDR.h"
 #import "DKInstagramIconView.h"
@@ -527,7 +528,7 @@ void DKInstagramRightRailRefresh(void) {
 // The stack layout hook applies the rail before native layout and
 // DKElementStackHooks notifies the progress layer afterwards. Avoid doing
 // both twice, and let offscreen model binds share the upcoming display pass.
-static void DKInsPrepareRightRail(AWEPlayInteractionViewController *page, BOOL entering) {
+void DKInsPrepareRightRail(AWEPlayInteractionViewController *page, BOOL entering) {
     if (!DKInstagramRightIconsActive()) return;
     UIView *right = page.rightContainerView;
     if (![right isKindOfClass:%c(AWEElementStackView)]) return;
@@ -547,20 +548,6 @@ static void DKInsPrepareRightRail(AWEPlayInteractionViewController *page, BOOL e
     }
     [UIView performWithoutAnimation:^{ [right layoutIfNeeded]; }];
 }
-
-%hook AWEPlayInteractionViewController
-
-- (void)setModel:(id)model {
-    %orig;
-    DKInsPrepareRightRail(self, NO);
-}
-
-- (void)willDisplay {
-    %orig;
-    DKInsPrepareRightRail(self, YES);
-}
-
-%end
 
 %group DKInsLongPressDismissHook
 %hook AWELongPressPanelManager

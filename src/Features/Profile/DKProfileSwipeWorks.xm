@@ -414,14 +414,13 @@ static NSArray<UIView *> *DKSwipeOrderedSegmentItems(UIView *segView) {
     }
     NSMutableArray<UIView *> *found = [NSMutableArray array];
     NSMutableArray<UIView *> *q = [NSMutableArray arrayWithArray:segView.subviews];
-    while (q.count > 0) {
-        UIView *cur = q.firstObject;
-        [q removeObjectAtIndex:0];
+    for (NSUInteger cursor = 0; cursor < q.count; ++cursor) {
+        UIView *cur = q[cursor];
         if ([NSStringFromClass(cur.class) containsString:@"SegmentItem"]) {
             if (!cur.isHidden && CGRectGetWidth(cur.bounds) > 4.0) [found addObject:cur];
             continue;
         }
-        if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+        [q addObjectsFromArray:cur.subviews];
     }
     [found sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
         CGFloat ax = CGRectGetMinX([a convertRect:a.bounds toView:segView]);

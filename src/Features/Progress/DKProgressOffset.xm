@@ -18,6 +18,7 @@
 //   - 设置项登记在本文件 %ctor，布局见 DKSettingsLayout.m「外观定制 › 视频播放」。
 //
 
+#import "DKFeedLifecycle.h"
 #import "DKProgressOffset.h"
 #import "DKProgressTime.h"
 #import <objc/runtime.h>
@@ -1848,7 +1849,7 @@ void DKProgressOffsetFlushDeferredLayout(void) {
     else DKProgressOffsetScheduleIdlePrewarm();
 }
 
-static void DKProgressOffsetFeedDidScroll(UITableView *table, BOOL settled) {
+void DKProgressOffsetFeedDidScroll(UITableView *table, BOOL settled) {
     if (settled && DKVideoSwitchSpeedIsAnimatingTable(table)) return;
     if (settled) DKGlassTabBarSetFeedPaging(table, NO);
     if (!table.window || gDKProgressDockRefreshing || !gDKProgressDockRoots.count) return;
@@ -2655,7 +2656,7 @@ static void DKProgressOffsetPreplaceOffscreenPage(AWEPlayInteractionViewControll
     DKProgressPlacePreloadedText(record, dockTop);
 }
 
-static void DKProgressOffsetHandlePageContentBind(AWEPlayInteractionViewController *page, BOOL forceRemeasure) {
+void DKProgressOffsetHandlePageContentBind(AWEPlayInteractionViewController *page, BOOL forceRemeasure) {
     if (!NSThread.isMainThread) {
         __weak AWEPlayInteractionViewController *weakPage = page;
         dispatch_async(dispatch_get_main_queue(), ^{ DKProgressOffsetHandlePageContentBind(weakPage, forceRemeasure); });
@@ -2727,23 +2728,13 @@ static void DKProgressOffsetHandlePageContentBind(AWEPlayInteractionViewControll
     }
 }
 
-%hook AWEPlayInteractionViewController
-- (void)setModel:(id)model {
-    %orig;
-    DKProgressOffsetHandlePageContentBind(self, YES);
-}
-- (void)willDisplay {
-    %orig;
-    DKProgressOffsetHandlePageContentBind(self, NO);
-}
-- (void)viewDidLayoutSubviews {
-    %orig;
+void DKProgressOffsetLayoutPage(AWEPlayInteractionViewController *page) {
     if (!NSThread.isMainThread || gDKProgressDockRefreshing) return;
-    DKProgressRepairHUDChildren(self);
-    UIView *root = self.viewIfLoaded;
+    DKProgressRepairHUDChildren(page);
+    UIView *root = page.viewIfLoaded;
     DKProgressDockRecord *record = root ? objc_getAssociatedObject(root, &kDKProgressDockRecordKey) : nil;
     if (!record && root.window && (DKProgressDockSpacingActive() || DKProgressPageIsDetail(root, nil))) {
-        record = DKProgressDockRegister(self);
+        record = DKProgressDockRegister(page);
         record.deferredDockSync = YES;
         record.needsTextMeasurement = YES;
         record.dirtyLanes = DKFeedDockLaneAll;
@@ -2758,11 +2749,11 @@ static void DKProgressOffsetHandlePageContentBind(AWEPlayInteractionViewControll
         if (record.inHostTemporaryOffset && record.hasMeasuredGeometry) {
             return;
         }
-        UIView *related = [self respondsToSelector:@selector(bottomContainerView)] ? self.bottomContainerView : nil;
-        UIView *left = [self respondsToSelector:@selector(leftContainerView)] ? self.leftContainerView : nil;
+        UIView *related = [page respondsToSelector:@selector(bottomContainerView)] ? page.bottomContainerView : nil;
+        UIView *left = [page respondsToSelector:@selector(leftContainerView)] ? page.leftContainerView : nil;
         if (DKProgressDockInsMasksLeftStack(left)) left = nil;
-        UIView *right = [self respondsToSelector:@selector(rightContainerView)] ? self.rightContainerView : nil;
-        NSString *curID = DKProgressDockItemID(self);
+        UIView *right = [page respondsToSelector:@selector(rightContainerView)] ? page.rightContainerView : nil;
+        NSString *curID = DKProgressDockItemID(page);
         BOOL hasRelNow = (related != nil && !related.hidden && CGRectGetHeight(related.bounds) > 1.0);
         BOOL geometryUnchanged = record.hasMeasuredGeometry
             && isfinite(record.nativeUpperBottom)
@@ -2778,7 +2769,7 @@ static void DKProgressOffsetHandlePageContentBind(AWEPlayInteractionViewControll
             && fabs(DKProgressDockStackOriginY(related) - record.measuredRelatedOriginY) <= 0.5;
         if (geometryUnchanged && record.prewarmed && !record.needsTextMeasurement && record.dirtyLanes == DKFeedDockLaneNone) {
             if (!record.managed && root.window && DKProgressOffsetRootActiveOnScreen(root, record)) {
-                DKProgressOffsetSyncSinglePageNow(self, YES);
+                DKProgressOffsetSyncSinglePageNow(page, YES);
             }
             return;
         }
@@ -2795,7 +2786,7 @@ static void DKProgressOffsetHandlePageContentBind(AWEPlayInteractionViewControll
             // UIKit can move both stack origins without relaying out either
             // stack. Resolve the new anchors before the frame is committed.
             record.needsTextMeasurement = YES;
-            DKProgressOffsetSyncSinglePageNow(self, YES);
+            DKProgressOffsetSyncSinglePageNow(page, YES);
             return;
         }
         if (DKProgressDockInMotion(record) && record.managed && isfinite(record.nativeUpperBottom)
@@ -2807,14 +2798,13 @@ static void DKProgressOffsetHandlePageContentBind(AWEPlayInteractionViewControll
             || !CGSizeEqualToSize(root.bounds.size, record.measuredRootSize);
         if (uninitialized && root.window && DKProgressOffsetRootActiveOnScreen(root, record)) {
             record.needsTextMeasurement = YES;
-            DKProgressOffsetSyncSinglePageNow(self, YES);
+            DKProgressOffsetSyncSinglePageNow(page, YES);
             return;
         }
         record.needsTextMeasurement = YES;
         DKProgressOffsetScheduleDockRefresh();
     }
 }
-%end
 
 %group DKProgressInteractionAnimHooks
 %hook AWEPlayInteractionViewController
@@ -2911,10 +2901,6 @@ static void DKProgressOffsetHandlePageContentBind(AWEPlayInteractionViewControll
 
 %group DKProgressFeedPagingHooks
 %hook AWEFeedTableViewController
-- (void)scrollViewDidScroll:(UIScrollView *)scroll {
-    %orig;
-    if (scroll == self.tableView) DKProgressOffsetFeedDidScroll(self.tableView, NO);
-}
 - (void)tableView:(UITableView *)table willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath {
     %orig;
     if (!NSThread.isMainThread || gDKProgressDockRefreshing || table != self.tableView) return;
@@ -2948,18 +2934,6 @@ static void DKProgressOffsetHandlePageContentBind(AWEPlayInteractionViewControll
         }
     }
     if (!flyBy) DKProgressOffsetFeedDidScroll(table, NO);
-}
-- (void)scrollViewDidEndDragging:(UIScrollView *)scroll willDecelerate:(BOOL)decelerate {
-    %orig;
-    if (!decelerate && scroll == self.tableView) DKProgressOffsetFeedDidScroll(self.tableView, YES);
-}
-- (void)scrollViewDidEndDecelerating:(UIScrollView *)scroll {
-    %orig;
-    if (scroll == self.tableView) DKProgressOffsetFeedDidScroll(self.tableView, YES);
-}
-- (void)scrollViewDidEndScrollingAnimation:(UIScrollView *)scroll {
-    %orig;
-    if (scroll == self.tableView) DKProgressOffsetFeedDidScroll(self.tableView, YES);
 }
 %end
 %end
@@ -3123,11 +3097,7 @@ static void DKProgressOffsetNotifyRelatedAnchorChanged(UIView *anchorView, CGSiz
         %init(DKProgressSearchAnchorHooks);
     }
     Class feed = NSClassFromString(@"AWEFeedTableViewController");
-    if ([feed instancesRespondToSelector:@selector(scrollViewDidScroll:)]
-        && [feed instancesRespondToSelector:@selector(tableView:willDisplayCell:forRowAtIndexPath:)]
-        && [feed instancesRespondToSelector:@selector(scrollViewDidEndDragging:willDecelerate:)]
-        && [feed instancesRespondToSelector:@selector(scrollViewDidEndDecelerating:)]
-        && [feed instancesRespondToSelector:@selector(scrollViewDidEndScrollingAnimation:)]) {
+    if ([feed instancesRespondToSelector:@selector(tableView:willDisplayCell:forRowAtIndexPath:)]) {
         %init(DKProgressFeedPagingHooks);
     }
     Class detailFeed = NSClassFromString(@"AWEAwemeDetailTableViewController");

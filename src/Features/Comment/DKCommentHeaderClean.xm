@@ -584,9 +584,8 @@ static void DKHeaderSyncCloseBar(UIView *bar) {
     BOOL hideCloseHairline = hideTopCount || DKPrefBool(DKKeyCommentGlass) || DKInstagramStyleEnabled();
     CGFloat barW = CGRectGetWidth(bar.bounds);
     NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:bar];
-    while (q.count > 0) {
-        UIView *cur = q.firstObject;
-        [q removeObjectAtIndex:0];
+    for (NSUInteger cursor = 0; cursor < q.count; ++cursor) {
+        UIView *cur = q[cursor];
         if ([cur isKindOfClass:UIControl.class]) continue;
         if (cur != bar && cur.subviews.count == 0
             && CGRectGetHeight(cur.frame) > 0.0 && CGRectGetHeight(cur.frame) <= 2.2
@@ -610,7 +609,7 @@ static void DKHeaderSyncCloseBar(UIView *bar) {
             }
             continue;
         }
-        if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+        [q addObjectsFromArray:cur.subviews];
     }
 
     // 3. 同步旧版位于 CloseBar 内部的按钮，同时同步 41.2+ 直挂在父容器（CommentContainerInnerViewController.view）上的兄弟按钮

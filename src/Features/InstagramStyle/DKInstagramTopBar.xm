@@ -2194,34 +2194,7 @@ static void DKInsSyncPullToRefreshRetreat(AWEFeedContainerViewController *feedVC
 %end
 %end
 
-// 接入 AWEFeedTableViewController 的原生 UIScrollViewDelegate 滚动周期，驱动方向识别状态机（零定时器）。
-%group DKInsFeedScrollHooks
-%hook AWEFeedTableViewController
-
-- (void)scrollViewWillBeginDragging:(UIScrollView *)scrollView {
-    %orig;
-    DKInstagramTopBarScrollWillBeginDragging(scrollView);
-}
-
-- (void)scrollViewDidScroll:(UIScrollView *)scrollView {
-    %orig;
-    DKInstagramTopBarScrollDidScroll(scrollView);
-}
-
-- (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {
-    %orig;
-    DKInstagramTopBarScrollDidEndDragging(scrollView, decelerate);
-}
-
-- (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
-    %orig;
-    DKInstagramTopBarScrollDidEndDecelerating(scrollView);
-}
-
-%end
-%end
-
-// 顶部「Reels · 好友」关闭自由左滑时，拦截首页隐藏频道横向滑出（热点/同城/关注等）与非顶栏左滑。
+// 左滑进入作者主页独立于顶栏的频道边界。
 %group DKInsRestrictSlidingScrollPanHook
 %hook AWEFeedSlidingScrollView
 - (BOOL)slidingScrollViewShouldScrollWithPan:(id)pan reason:(void *)reason {
@@ -2341,7 +2314,6 @@ static void DKInsSyncPullToRefreshRetreat(AWEFeedContainerViewController *feedVC
     }
     Class tableCls = NSClassFromString(@"AWEFeedTableViewController");
     if (tableCls) {
-        %init(DKInsFeedScrollHooks);
         if (class_getInstanceMethod(tableCls, @selector(transition_enableCustomSlideDirection:gestureRecognizer:))) {
             %init(DKInsRestrictTableCustomSlideHook);
         }

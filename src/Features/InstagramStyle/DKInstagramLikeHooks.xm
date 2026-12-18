@@ -42,9 +42,8 @@ static CGPoint DKInsFindLikeButtonCenterInView(UIViewController *vc, UIView *tar
     // 递归寻找右侧栏中的 Like DKInstagramIconView 或原生 AWEFeedVideoButton
     NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:rightStack];
     UIView *fallbackBtn = nil;
-    while (queue.count > 0) {
-        UIView *cur = queue.firstObject;
-        [queue removeObjectAtIndex:0];
+    for (NSUInteger cursor = 0; cursor < queue.count; ++cursor) {
+        UIView *cur = queue[cursor];
         if (cur.isHidden || cur.alpha < 0.02) continue;
         if ([cur isKindOfClass:DKInstagramIconView.class]) {
             DKInstagramIconView *icon = (DKInstagramIconView *)cur;
@@ -55,7 +54,7 @@ static CGPoint DKInsFindLikeButtonCenterInView(UIViewController *vc, UIView *tar
         if (!fallbackBtn && [NSStringFromClass(cur.class) containsString:@"LikeElement"]) {
             fallbackBtn = cur;
         }
-        if (cur.subviews.count > 0) [queue addObjectsFromArray:cur.subviews];
+        [queue addObjectsFromArray:cur.subviews];
     }
     if (fallbackBtn && fallbackBtn.superview) {
         return [fallbackBtn.superview convertPoint:fallbackBtn.center toView:targetView];
@@ -69,14 +68,13 @@ static DKInstagramIconView *DKInsFindLikeIconView(UIViewController *vc) {
     @try { rightStack = [vc valueForKey:@"rightContainerView"]; } @catch (__unused NSException *e) {}
     if (![rightStack isKindOfClass:UIView.class]) return nil;
     NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:rightStack];
-    while (queue.count > 0) {
-        UIView *cur = queue.firstObject;
-        [queue removeObjectAtIndex:0];
+    for (NSUInteger cursor = 0; cursor < queue.count; ++cursor) {
+        UIView *cur = queue[cursor];
         if ([cur isKindOfClass:DKInstagramIconView.class]
             && ((DKInstagramIconView *)cur).kind == DKInstagramIconKindLike) {
             return (DKInstagramIconView *)cur;
         }
-        if (cur.subviews.count > 0) [queue addObjectsFromArray:cur.subviews];
+        [queue addObjectsFromArray:cur.subviews];
     }
     return nil;
 }
