@@ -168,6 +168,7 @@ static UIViewController *DKInsFindChildVCOfClass(UIViewController *root, Class c
 static __weak UIGestureRecognizer *gDKInsSyntheticLocGR = nil;
 static __weak UIView *gDKInsSyntheticLocAnchor = nil;
 static __weak UIGestureRecognizer *gDKInsSyntheticStateBeganGR = nil;
+static __weak UIGestureRecognizer *gDKInsSyntheticStateEndedGR = nil;
 static CGPoint (*gDKOrigGestureLocationInView)(id, SEL, UIView *) = NULL;
 static UIGestureRecognizerState (*gDKOrigGestureState)(id, SEL) = NULL;
 
@@ -185,6 +186,9 @@ static CGPoint DKInsSwizzledGestureLocationInView(UIGestureRecognizer *self, SEL
 static UIGestureRecognizerState DKInsSwizzledGestureState(UIGestureRecognizer *self, SEL _cmd) {
     if (__builtin_expect(gDKInsSyntheticStateBeganGR == self, 0)) {
         return UIGestureRecognizerStateBegan;
+    }
+    if (__builtin_expect(gDKInsSyntheticStateEndedGR == self, 0)) {
+        return UIGestureRecognizerStateEnded;
     }
     return gDKOrigGestureState ? gDKOrigGestureState(self, _cmd) : UIGestureRecognizerStatePossible;
 }
@@ -233,8 +237,12 @@ static BOOL DKInsInvokeSingleTapGestureFiltered(UIGestureRecognizer *gesture,
             if (!sig) continue;
             UIGestureRecognizer *prevGR = gDKInsSyntheticLocGR;
             UIView *prevAnchor = gDKInsSyntheticLocAnchor;
+            UIGestureRecognizer *prevEndedGR = gDKInsSyntheticStateEndedGR;
             gDKInsSyntheticLocGR = gesture;
             gDKInsSyntheticLocAnchor = anchor ?: gesture.view;
+            if (gDKInsSyntheticStateBeganGR != gesture) {
+                gDKInsSyntheticStateEndedGR = gesture;
+            }
             @try {
                 if (sig.numberOfArguments == 2) {
                     ((void (*)(id, SEL))objc_msgSend)(target, action);
@@ -249,6 +257,7 @@ static BOOL DKInsInvokeSingleTapGestureFiltered(UIGestureRecognizer *gesture,
             } @finally {
                 gDKInsSyntheticLocGR = prevGR;
                 gDKInsSyntheticLocAnchor = prevAnchor;
+                gDKInsSyntheticStateEndedGR = prevEndedGR;
             }
             if (invoked && matchedDescOut && !*matchedDescOut) {
                 *matchedDescOut = [NSString stringWithFormat:@"%@.%@",
@@ -273,7 +282,7 @@ BOOL DKInsInvokeNativeTapOnView(UIView *view) {
         }
     }
     for (UIGestureRecognizer *gr in view.gestureRecognizers) {
-        if ([gr isKindOfClass:UITapGestureRecognizer.class]) {
+        if (gr.enabled && [gr isKindOfClass:UITapGestureRecognizer.class]) {
             UITapGestureRecognizer *tap = (UITapGestureRecognizer *)gr;
             if (tap.numberOfTapsRequired <= 1 && DKInsInvokeSingleTapGesture(tap)) {
                 return YES;
@@ -281,6 +290,7 @@ BOOL DKInsInvokeNativeTapOnView(UIView *view) {
         }
     }
     for (UIView *sub in view.subviews) {
+        if (sub.hidden || sub.alpha <= 0.01 || !sub.userInteractionEnabled) continue;
         if ([sub isKindOfClass:UIControl.class]) {
             UIControl *ctrl = (UIControl *)sub;
             if (ctrl.allTargets.count > 0) {
@@ -289,7 +299,7 @@ BOOL DKInsInvokeNativeTapOnView(UIView *view) {
             }
         }
         for (UIGestureRecognizer *gr in sub.gestureRecognizers) {
-            if ([gr isKindOfClass:UITapGestureRecognizer.class]) {
+            if (gr.enabled && [gr isKindOfClass:UITapGestureRecognizer.class]) {
                 UITapGestureRecognizer *tap = (UITapGestureRecognizer *)gr;
                 if (tap.numberOfTapsRequired <= 1 && DKInsInvokeSingleTapGesture(tap)) {
                     return YES;

@@ -1731,7 +1731,7 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
 
 - (void)beginMotionWithAnchorProgress:(double)anchorProgress {
     double clamped = isfinite(anchorProgress) ? fmax(0.0, fmin(1.0, anchorProgress)) : 0.0;
-    _motionAnchorProgress = (clamped >= 0.5) ? 1.0 : 0.0;
+    _motionAnchorProgress = clamped;
     _hasExplicitMotionAnchor = YES;
 }
 
@@ -1996,10 +1996,8 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
         double hudP = f.settled ? p
             : DKTikTokResolveCalmHUDProgress(p, _motionAnchorProgress, explicitGoal, isHeld,
                                              _feedTableActivelyScrolling ? 1 : 0);
-        DKTikTokLiquidOptics layoutOptics = {0};
-        DKTikTokDockGeometry layoutShape = DKTikTokDockShapeLiquid(
-            rest.size.width, rest.size.height, rest.size.width * 0.81, 0.0, 0.0, 1.0, bottomLimit,
-            hudP, 0.0, 0.0, f.directionBlend, _lightAppearance ? 1 : 0, 1, &layoutOptics);
+        DKTikTokDockGeometry layoutShape = DKTikTokDockShape(
+            rest.size.width, rest.size.height, rest.size.width * 0.81, 0.0, 0.0, 1.0, hudP, 0.0);
         layoutSx = (CGFloat)fmax(0.72, layoutShape.scaleX);
         layoutSy = (CGFloat)fmax(0.72, layoutShape.scaleY);
         layoutDy = (CGFloat)(layoutShape.capsuleCenterY - rest.size.height * 0.5);
@@ -2047,11 +2045,9 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
         ? (CGRectGetWidth(_nativePlatterInBar) * _nativeBaseScaleX) : rest.size.width;
     CGFloat restVisH = (useNative && CGRectGetHeight(_nativePlatterInBar) > 10.0)
         ? (CGRectGetHeight(_nativePlatterInBar) * _nativeBaseScaleY) : rest.size.height;
-    CGFloat visW = restVisW * sx;
     CGFloat visH = restVisH * sy;
     CGFloat capMidX = CGRectGetMidX(rest) + dx;
     CGFloat capMidY = CGRectGetMidY(rest) + dy;
-    _macroCapsuleFrame = CGRectMake(capMidX - visW * 0.5, capMidY - visH * 0.5, visW, visH);
 
     CGFloat layW = restVisW * layoutSx;
     CGFloat layH = restVisH * layoutSy;
@@ -2080,6 +2076,11 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
 
     CGFloat finalRenderSx = (CGFloat)fmax(0.12, (double)renderSx * warpSx);
     CGFloat finalRenderSy = (CGFloat)fmax(0.05, (double)renderSy * warpSy);
+    // 与 readPresentedCapsuleWidth:center: 采用相同的形变后坐标，连续快滑时可以直接插值。
+    CGFloat renderedWidth = restVisW * finalRenderSx;
+    CGFloat renderedHeight = restVisH * finalRenderSy;
+    _macroCapsuleFrame = CGRectMake(capMidX + warpTx - renderedWidth * 0.5,
+                                    capMidY + warpTy - renderedHeight * 0.5, renderedWidth, renderedHeight);
 
     if (useNative) {
         CGFloat barMidX = CGRectGetMidX(_nativeTabBar.bounds);
@@ -2100,7 +2101,7 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
             || fabs(_nativeTabBar.center.y - barCenter.y) > 0.005) {
             _nativeTabBar.center = barCenter;
         }
-        _nativeTabBar.userInteractionEnabled = dockInteractive;
+        if (_nativeTabBar.userInteractionEnabled != dockInteractive) _nativeTabBar.userInteractionEnabled = dockInteractive;
         // 同步隐藏原生选区透镜与 DestOutView，并在玻璃完全收成细短线后彻底隐去 _nativeTabBar，消除小横条残余黑块。
         CGFloat barAlpha = (glassAlpha <= 0.004) ? 0.0 : 1.0;
         if (fabs(_nativeTabBar.alpha - barAlpha) > 0.002) {

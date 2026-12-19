@@ -15,6 +15,7 @@
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
 #import "DKCommentGlass.h"
+#import "DKNoteDetailGlassShared.h"
 #import "DKCommentPadBackdrop.h"
 #import "DKCommentEmojiScrub.h"
 #import "DKVideoFeedTable.h"
@@ -70,6 +71,7 @@ static const CGFloat kDKEditCardKeyboardGap = 10.0;
 static const CGFloat kDKEditCardFloatLift = 14.0;
 
 static NSHashTable<UIView *> *gEditCardEmoticonBars;
+static NSHashTable<UIView *> *gNoteDetailInputContainers;
 static __weak UIView *gDetailEditContainer;
 
 @interface DKCommentFloatingInputHost : UIView
@@ -438,10 +440,24 @@ BOOL DKCommentFloatingInputBarActiveForContainer(UIView *container) {
     return DKCommentControllerShouldFloat(controller);
 }
 
-// Direct replies can be hosted by the detail input controller without
-// ever presenting AWECommentContainerViewController.
+static BOOL DKCommentIsNoteDetailContainer(UIView *container) {
+    if (!container) return NO;
+    static Class sFullPageCls = Nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        sFullPageCls = NSClassFromString(@"AWEFullPageFeedContainerViewController");
+    });
+    return sFullPageCls && [container.superview.nextResponder isKindOfClass:sFullPageCls];
+}
+
+// Direct replies can be hosted by the detail input controller or note detail
+// container without ever presenting AWECommentContainerViewController.
 static BOOL DKDetailEditCardEnabled(UIView *container) {
-    if (![container.superview isKindOfClass:%c(AWECommentInputBackgroundView)] || !container.window) return NO;
+    if (!container || !container.window) return NO;
+    if (DKCommentIsNoteDetailContainer(container)) {
+        return DKCommentFloatingEditCardPrefEnabled() || DKCommentFloatingBarPrefEnabled();
+    }
+    if (![container.superview isKindOfClass:%c(AWECommentInputBackgroundView)]) return NO;
     return DKCommentFloatingEditCardPrefEnabled() || DKCommentFloatingBarPrefEnabled()
         || (DKGlassOSAvailable() && DKPrefBool(DKKeyCommentGlass))
         || (DKPrefInteger(DKKeySearchVideoInputStyle) == 1 && DKVideoUsesNativeSearchGeometry(container, nil));
@@ -1156,6 +1172,9 @@ static BOOL DKCommentEditCardShouldUseDarkStyle(UIView *container, AWECommentCon
         UIUserInterfaceStyle gs = DKCommentGlassEffectiveStyle();
         if (gs != UIUserInterfaceStyleUnspecified) return (gs == UIUserInterfaceStyleDark);
     }
+    if (DKCommentIsNoteDetailContainer(container)) {
+        return DKNotePageStyle(container) == UIUserInterfaceStyleDark;
+    }
     return DKPluginInterfaceStyle(container) == UIUserInterfaceStyleDark;
 }
 
@@ -1183,6 +1202,9 @@ UIView *DKCommentActiveDetailEditContainer(void) {
         if (!bg.window || bg.hidden || bg.alpha <= 0.01) continue;
         UIView *c = DKFindDetailInputContainerInBackground(bg);
         if (c && DKCommentFloatingEditCardActiveForContainer(c)) return c;
+    }
+    for (UIView *c in gNoteDetailInputContainers.allObjects) {
+        if (c.window && DKCommentFloatingEditCardActiveForContainer(c)) return c;
     }
     return nil;
 }
@@ -1546,7 +1568,9 @@ static void DKRestoreFloatingEditCardAppearance(UIView *container) {
     }
 
     if (gDetailEditContainer == container) {
-        DKCommentSyncDetailEditorInk(DKCommentFindMiddleContainerSubview(container), NO);
+        BOOL keepNoteDark = DKCommentIsNoteDetailContainer(container)
+            && (DKNotePageStyle(container) == UIUserInterfaceStyleDark);
+        DKCommentSyncDetailEditorInk(DKCommentFindMiddleContainerSubview(container), keepNoteDark);
         gDetailEditContainer = nil;
         // The editing card just restored its cached native field background.
         // Reconcile the stationary capsule in this layout transaction.
@@ -1853,7 +1877,10 @@ static void DKApplyFloatingEditCardAppearance(UIView *container, BOOL activeCard
     BOOL dark = DKCommentEditCardShouldUseDarkStyle(container, owner);
     BOOL useLiquid = DKGlassOSAvailable();
     if (!owner) gDetailEditContainer = container;
-    BOOL clearGlass = !owner || (DKPrefBool(DKKeyCommentGlass) && DKPrefBool(DKKeyCommentGlassClear));
+    BOOL clearGlass = DKCommentIsNoteDetailContainer(container)
+        ? (DKNoteGlassEnabled() ? DKPrefBool(DKKeyNoteDetailGlassClear)
+                                : (DKPrefBool(DKKeyCommentGlass) && DKPrefBool(DKKeyCommentGlassClear)))
+        : (!owner || (DKPrefBool(DKKeyCommentGlass) && DKPrefBool(DKKeyCommentGlassClear)));
     [cardView applyCardStyleDark:dark useLiquidGlass:useLiquid clearGlass:clearGlass];
 
     // 1. 清透容器背景、满宽底板与分隔细线，并将输入区主体（middleContainer 及上方附件条）上移 kDKEditCardFloatLift 嵌入圆角卡片。
@@ -2243,7 +2270,12 @@ static void DKSetCommentEditing(AWECommentContainerViewController *controller, B
 - (void)layoutSubviews {
     %orig;
     UIView *container = (UIView *)self;
-    DKCommentGlassSyncLightInk(container);
+    BOOL isNoteDetail = DKCommentIsNoteDetailContainer(container);
+    if (isNoteDetail) {
+        if (gNoteDetailInputContainers) [gNoteDetailInputContainers addObject:container];
+    } else {
+        DKCommentGlassSyncInk(container);
+    }
     BOOL floatPref = DKCommentFloatingBarPrefEnabled();
     BOOL cardPref = DKCommentFloatingEditCardPrefEnabled() || DKDetailEditCardEnabled(container);
     BOOL nonFloatEditing = !cardPref && DKCommentInputContainerIsExpandedEditing(container);
@@ -2285,6 +2317,9 @@ static void DKSetCommentEditing(AWECommentContainerViewController *controller, B
             DKApplyNonFloatingEditingFieldSpacing(container, !activeFloat && DKCommentInputContainerIsExpandedEditing(container));
         }
     }
+    if (isNoteDetail) {
+        DKNoteSyncEditor(container, DKNotePageStyle(container) == UIUserInterfaceStyleDark);
+    }
     if (DKCommentInsRedSendButtonPrefEnabled() || gStyledSendButtons.count > 0) {
         DKSyncInsRedSendButtonsInContainer(container);
     }
@@ -2302,8 +2337,11 @@ static void DKSetCommentEditing(AWECommentContainerViewController *controller, B
 }
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    UIView *hit = %orig;
     UIView *container = (UIView *)self;
+    if (DKCommentIsNoteDetailContainer(container) && (container.hidden || container.alpha <= 0.01)) {
+        return nil;
+    }
+    UIView *hit = %orig;
     if (!hit || !DKCommentFloatingInputBarActiveForContainer(container)) return hit;
     UIView *field = DKFindFloatingInputField(container);
     if (!field) return hit;
@@ -2342,6 +2380,8 @@ static void DKCommentNoteFloatingEditEmoticonBar(UIView *bar) {
     if (!bar) return;
     if (!gEditCardEmoticonBars) gEditCardEmoticonBars = [NSHashTable weakObjectsHashTable];
     [gEditCardEmoticonBars addObject:bar];
+    UIColor *background = DKNoteEmojiBackground(bar, bar.backgroundColor);
+    if (background != bar.backgroundColor) bar.backgroundColor = background;
     UIView *detail = DKCommentActiveDetailEditContainer();
     if (detail && DKCommentWindowsShareScene(detail.window, bar.window)) {
         DKApplyFloatingEditCardAppearance(detail, YES);
@@ -2370,6 +2410,8 @@ static void DKCommentNoteFloatingEditEmoticonBar(UIView *bar) {
         DKCommentNoteFloatingEditEmoticonBar(self);
         DKCommentEmojiScrubAttach(self);
     } else {
+        UIColor *background = DKNoteEmojiBackground(self, self.backgroundColor);
+        if (background != self.backgroundColor) self.backgroundColor = background;
         DKCommentEmojiScrubDetach(self);
     }
 }
@@ -2385,7 +2427,7 @@ static void DKCommentNoteFloatingEditEmoticonBar(UIView *bar) {
         %orig(UIColor.clearColor);
         return;
     }
-    %orig;
+    %orig(DKNoteEmojiBackground(self, color));
 }
 %end
 %end
@@ -2428,6 +2470,7 @@ static void DKCommentNoteFloatingEditEmoticonBar(UIView *bar) {
 %ctor {
     gDetailInputBackgroundViews = [NSHashTable weakObjectsHashTable];
     gEditCardEmoticonBars = [NSHashTable weakObjectsHashTable];
+    gNoteDetailInputContainers = [NSHashTable weakObjectsHashTable];
     gDetailBarFillAvailable =
         class_getInstanceMethod(NSClassFromString(@"AWEAwemeDetailTableViewController"), @selector(bottomBarCoordinator))
         && class_getInstanceMethod(NSClassFromString(@"AWEAwemeDetailBottomBarCoordinator"),
@@ -2452,6 +2495,12 @@ static void DKCommentNoteFloatingEditEmoticonBar(UIView *bar) {
         void (^apply)(void) = ^{
             for (AWECommentContainerViewController *c in gActiveCommentControllers.allObjects) {
                 if (c.isViewLoaded && c.view.window) DKApplyCommentControllerState(c);
+            }
+            for (UIView *c in gNoteDetailInputContainers.allObjects) {
+                if (c.window) [c setNeedsLayout];
+            }
+            if (gDetailEditContainer && gDetailEditContainer.window) {
+                [gDetailEditContainer setNeedsLayout];
             }
         };
         if (NSThread.isMainThread) apply();
@@ -2497,7 +2546,19 @@ static void DKCommentNoteFloatingEditEmoticonBar(UIView *bar) {
             AWECommentContainerViewController *fallback = DKCommentControllerForView(textView);
             if (fallback && DKCommentControllerIsStandard(fallback)) controller = fallback;
         }
-        if (!controller) return;
+        if (!controller) {
+            Class inputCls = DKCommentInputContainerClass();
+            for (UIView *p = textView.superview; p && inputCls; p = p.superview) {
+                if ([p isKindOfClass:inputCls]) {
+                    if (DKDetailEditCardEnabled(p)) {
+                        gCommentKeyboardIsHiding = NO;
+                        [p setNeedsLayout];
+                    }
+                    break;
+                }
+            }
+            return;
+        }
 
         gEditingTextView = textView;
         gEditingController = controller;
@@ -2534,7 +2595,11 @@ static void DKCommentNoteFloatingEditEmoticonBar(UIView *bar) {
                 DKApplyCommentControllerState(c);
             }
             if (gDetailEditContainer && gDetailEditContainer.window) {
-                DKApplyFloatingEditCardAppearance(gDetailEditContainer, NO);
+                UIView *detail = gDetailEditContainer;
+                DKApplyFloatingEditCardAppearance(detail, NO);
+                if (DKCommentIsNoteDetailContainer(detail)) {
+                    DKNoteSyncEditor(detail, DKNotePageStyle(detail) == UIUserInterfaceStyleDark);
+                }
             }
         };
 

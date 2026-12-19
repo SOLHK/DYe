@@ -446,7 +446,9 @@ static inline double DKTikTokResolveCalmHUDProgress(double rawProgress, double g
                                                     double macroGoal, int held,
                                                     int tableActivelyScrolling) {
     double p = isfinite(rawProgress) ? fmax(0.0, fmin(1.0, rawProgress)) : 0.0;
-    double anchor = (isfinite(grabProgress) && grabProgress >= 0.5) ? 1.0 : 0.0;
+    // 回弹中再次拖动时保留接手位置，避免进度条和作者栏被吸回最近的端点。
+    double anchor = isfinite(grabProgress) ? fmax(0.0, fmin(1.0, grabProgress)) : 0.0;
+    if (anchor > 0.0 && anchor < 1.0) return p;
     double goal = (isfinite(macroGoal) && macroGoal >= 0.5) ? 1.0 : 0.0;
     double goalRaw = isfinite(macroGoal) ? fmax(0.0, fmin(1.0, macroGoal)) : p;
 

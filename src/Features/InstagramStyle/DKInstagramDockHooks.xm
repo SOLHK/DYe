@@ -396,17 +396,20 @@ static void DKInsDockSyncAppearance(AWENormalModeTabBar *bar, BOOL animateSelect
             if (siriai && gInsDockCompact && !gInsSiriaiFadingLine) {
                 DKInsDockScheduleSiriaiLineFadeIfNeeded();
             }
-            if (gInsDeferredBarSync && gInsDouyinBar) {
-                gInsDeferredBarSync = NO;
-                DKInsDockSyncBar(gInsDouyinBar);
-            }
-            DKProgressOffsetFlushDeferredLayout();
+            // 避免在落位帧同步扫描底栏、重排进度条。新一轮拖动接管时继续延后。
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (!gInsDockMotionInit || gInsDockFollowing || !gInsDockMotion.frame.settled
+                    || gInsDockNativeCover || !gInsDockView.window) return;
+                if (gInsDeferredBarSync && gInsDouyinBar) DKInsDockSyncBar(gInsDouyinBar);
+                DKProgressOffsetFlushDeferredLayout();
+            });
         }
     }
 }
 @end
 
 static void DKInsDockStartDisplayLink(void) {
+    if (gInsDockDisplayLink && !gInsDockDisplayLink.paused) return;
     if (!gInsDockView.window || !DKInstagramBottomDockActive() || gInsDockNativeCover) return;
     if (!gInsDockDisplayLink) {
         if (!gInsDockDisplayTarget) gInsDockDisplayTarget = [DKInsDockDisplayTarget new];
@@ -587,11 +590,11 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
             gInsDirectDragActive = YES;
             _tracking = YES;
             _trackAnchor = caught ? pt : _origin;
-            [gInsDockView beginMotionWithAnchorProgress:(gInsDockCompact ? 1.0 : 0.0)];
+            [gInsDockView beginMotionWithAnchorProgress:p0];
             DKDockMotionSetVelocityAdaptive(&gInsDockMotion, DKPrefBool(DKKeyDockVelocityAdaptiveSpeed) ? 1 : 0);
-            DKDockMotionBegin2D(&gInsDockMotion, p0, 0.0, sy0, gx, gy);
+            DKDockMotionBegin2D(&gInsDockMotion, p0, sx0, sy0, gx, gy);
             DKInsDockStartDisplayLink();
-            DKFeedPanReset(&_pan, gInsDockCompact, caught, DKInstagramDockCurrentShown());
+            DKFeedPanReset(&_pan, gInsDockCompact, caught, DKDockLimit(p0, 0.0, 1.0));
         }
         if (_tracking && DKFeedDirectPanClaimsTouch(rawDx, rawDy)) {
             self.state = UIGestureRecognizerStateBegan;
@@ -1120,7 +1123,11 @@ BOOL DKInstagramDockBeginFeedDrag(CGPoint originInWindow, BOOL *caughtMotion) {
     }
     gInsCachedPhysicsEnabled = DKDockPhysicsEnabled();
     gInsCachedVelocityAdaptive = DKPrefBool(DKKeyDockVelocityAdaptiveSpeed);
-    [gInsDockView beginMotionWithAnchorProgress:(gInsDockCompact ? 1.0 : 0.0)];
+    // 中断回弹时，手势判定与弹簧必须从同一帧起步，不能混用上一帧的目标端点。
+    gInsDockProgress = p0;
+    gInsDockShellX = sx0;
+    gInsDockShellY = sy0;
+    [gInsDockView beginMotionWithAnchorProgress:p0];
     DKDockMotionSetPhysicsEnabled(&gInsDockMotion, gInsCachedPhysicsEnabled ? 1 : 0);
     DKDockMotionSetVelocityAdaptive(&gInsDockMotion, gInsCachedVelocityAdaptive ? 1 : 0);
     DKDockMotionBegin2D(&gInsDockMotion, p0, sx0, sy0, gx, gy);
@@ -1130,10 +1137,11 @@ BOOL DKInstagramDockBeginFeedDrag(CGPoint originInWindow, BOOL *caughtMotion) {
 
 void DKInstagramDockUpdateFeedDragMotion(CGFloat target, CGFloat translationY, CGFloat velocityY,
                                          CGFloat windowX, NSTimeInterval timestamp) {
-    if (!gInsDockFollowing || !DKInstagramDockFeedReady()) return;
+    if (!gInsDockFollowing || gInsDockNativeCover || !gInsDockView.window
+        || gInsDockView.hidden || !gInsDockView.visibleTabMask) return;
     double gx = 0.5, gy = 0.5;
     DKInsComputeGripInDock(CGPointMake(windowX, CGRectGetMidY(gInsDockView.window.bounds)), &gx, &gy);
-    if (DKSiriaiDragShouldWakeHiddenLine(target) && DKInsDockUsesSiriai() && gInsSiriaiFadingLine) {
+    if (gInsSiriaiFadingLine && DKSiriaiDragShouldWakeHiddenLine(target) && DKInsDockUsesSiriai()) {
         DKInsDockCancelSiriaiLineFade();
         gInsSiriaiFadeSession++;
     }
@@ -1144,10 +1152,11 @@ void DKInstagramDockUpdateFeedDragMotion(CGFloat target, CGFloat translationY, C
 void DKInstagramDockUpdateFeedDragMotion2D(CGFloat target, CGFloat translationX, CGFloat translationY,
                                            CGFloat velocityX, CGFloat velocityY,
                                            CGPoint windowPoint, NSTimeInterval timestamp) {
-    if (!gInsDockFollowing || !DKInstagramDockFeedReady()) return;
+    if (!gInsDockFollowing || gInsDockNativeCover || !gInsDockView.window
+        || gInsDockView.hidden || !gInsDockView.visibleTabMask) return;
     double gx = 0.5, gy = 0.5;
     DKInsComputeGripInDock(windowPoint, &gx, &gy);
-    if (DKSiriaiDragShouldWakeHiddenLine(target) && DKInsDockUsesSiriai() && gInsSiriaiFadingLine) {
+    if (gInsSiriaiFadingLine && DKSiriaiDragShouldWakeHiddenLine(target) && DKInsDockUsesSiriai()) {
         DKInsDockCancelSiriaiLineFade();
         gInsSiriaiFadeSession++;
     }

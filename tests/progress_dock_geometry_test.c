@@ -199,6 +199,10 @@ static void check_cold_start_overlap_and_calm_hud_physics(void) {
 
     // Meanwhile, HUD progress stays completely locked (0.0 at expanded anchor, 1.0 at compact anchor)
     // during micro-pulls (< 12% travel) and cancelled returns!
+    expect(close_to(DKTikTokResolveCalmHUDProgress(0.18, 0.18, 0.20, 1, 1), 0.18)
+           && close_to(DKTikTokResolveCalmHUDProgress(0.86, 0.84, 0.90, 1, 1), 0.86)
+           && close_to(DKTikTokResolveCalmHUDProgress(0.84, 0.84, 1.0, 0, 1), 0.84),
+           "re-grabbing an in-flight Dock preserves its displayed progress on contact and release");
     expect(close_to(DKTikTokResolveCalmHUDProgress(0.06, 0.0, 0.08, 1, 0), 0.0)
            && close_to(DKTikTokResolveCalmHUDProgress(0.18, 0.0, 0.20, 1, 0), 0.0),
            "HUD stays rock-steady at 0.0 during subtle pull-up / pull-down around expanded Dock");

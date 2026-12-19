@@ -2,6 +2,7 @@
 #import "DKFeedPagingBridge.h"
 #import "DKCommentResponseProbe.h"
 #import "DKCommentGlass.h"
+#import "DKNoteDetailGlassShared.h"
 #import "DKKeys.h"
 #import "DKMediaResolver.h"
 #import "DKMediaSaveRuntime.h"
@@ -247,7 +248,8 @@ NSArray *DKCommentVisibleRowDiagnostics(UIWindow *window, NSDictionary *response
 - (void)layoutSubviews {
     %orig;
     DKCommentLayoutLine(self);
-    DKCommentGlassSyncLightInk(self);
+    DKCommentGlassSyncInk(self);
+    DKNoteSyncCommentRow(self);
 }
 - (void)didMoveToWindow {
     %orig;

@@ -12,6 +12,7 @@
 
 @interface DKNoteNativeTopBar : UIView @end
 @interface DKNoteNativeBottomBar : UIView @end
+@interface DKNoteNativeInputView : UIView @end
 
 @interface DKNoteRelationButton : UIButton
 @property (nonatomic, strong) id relationItem;
@@ -95,6 +96,13 @@ static DKNoteNativeGlassState *DKNoteNativeState(UIView *bar) {
 static UIView *DKNoteNativeBarForView(UIView *view) {
     for (UIView *node = view.superview; node; node = node.superview) {
         if ([node isKindOfClass:gDKNoteNativeTopBarClass]) return node;
+    }
+    return nil;
+}
+
+static UIView *DKNoteNativeBottomBarForView(UIView *view) {
+    for (UIView *node = view.superview; node; node = node.superview) {
+        if (gDKNoteNativeBottomBarClass && [node isKindOfClass:gDKNoteNativeBottomBarClass]) return node;
     }
     return nil;
 }
@@ -597,6 +605,7 @@ static void DKNoteSyncNativeTopBar(UIView *bar) {
         }
     }
     DKNoteApplyNativeGlass(bar, state, parts, middle, changed && inherited);
+    DKNoteAdaptBarInkForDark(bar);
     DKNoteScheduleResync(bar, state);
 }
 
@@ -831,6 +840,7 @@ static void DKNoteSyncNativeBottomBar(UIView *bar) {
     DKNoteSetContentOverflow(bar, YES);
     [store end];
     state.syncing = NO;
+    DKNoteAdaptBarInkForDark(bar);
     DKNoteScheduleBottomResync(bar, state);
 }
 
@@ -852,18 +862,36 @@ void DKNoteRefreshNativeBottomBars(void) {
 }
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *bar = (UIView *)self;
     UIView *result = %orig;
     if (!NSThread.isMainThread || !DKNoteGlassEnabled()) return result;
-    DKNoteNativeBottomGlassState *state = DKNoteNativeBottomState(self);
+    DKNoteNativeBottomGlassState *state = DKNoteNativeBottomState(bar);
     if (!state || CGRectIsEmpty(state.inputGlassFrame)) return result;
-    BOOL insideGlass = CGRectContainsPoint(state.inputGlassFrame, point)
-        || CGRectContainsPoint(state.actionsGlassFrame, point);
-    if (!insideGlass) {
+    if (CGRectContainsPoint(state.inputGlassFrame, point)) {
+        UIView *input = DKNoteGlassTargetAtPoint(bar, point);
+        if (!input) return result;
+        // 直接把触摸交给原生输入入口，保留所有手势识别器、状态机与父视图回调。
+        return (result && [result isDescendantOfView:input]) ? result : input;
+    }
+    if (!CGRectContainsPoint(state.actionsGlassFrame, point)) {
         // 胶囊外空白缝隙与底部安全区直接透传给底层评论列表滚动
         return nil;
     }
-    if (result && result != self && result != state.content) return result;
-    return DKNoteGlassTargetAtPoint(self, point) ?: result;
+    if (result && result != bar && result != state.content) return result;
+    return DKNoteGlassTargetAtPoint(bar, point) ?: result;
+}
+%end
+%end
+
+%group DKNoteNativeInputHooks
+%hook DKNoteNativeInputView
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    if (%orig) return YES;
+    if (!NSThread.isMainThread || !DKNoteGlassEnabled()) return NO;
+    UIView *input = (UIView *)self;
+    UIView *bar = DKNoteNativeBottomBarForView(input);
+    if (!bar) return NO;
+    return DKNoteGlassTargetAtPoint(bar, [input convertPoint:point toView:bar]) == input;
 }
 %end
 %end
@@ -939,5 +967,8 @@ void DKNoteRefreshNativeBottomBars(void) {
     if (gDKNoteNativeBottomBarClass) {
         gDKNoteNativeBottomBars = [NSHashTable weakObjectsHashTable];
         %init(DKNoteNativeBottomBarHooks, DKNoteNativeBottomBar=gDKNoteNativeBottomBarClass);
+        if (gDKNoteNativeInputClass && [gDKNoteNativeInputClass isSubclassOfClass:UIView.class]) {
+            %init(DKNoteNativeInputHooks, DKNoteNativeInputView=gDKNoteNativeInputClass);
+        }
     }
 }
