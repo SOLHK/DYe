@@ -110,9 +110,14 @@ static CGFloat DKCleanFadeFactor(DKDisplayMode mode) {
 // 总开关优先于单项档位；未登记的锚点与底部栏目同样受各自总开关管理。
 static DKDisplayMode DKCleanRowMode(UIView *row) {
     DKDisplayMode mode;
-    if (DKPlaybackCatalogRowMode(row, &mode)) return mode;
+    if (DKPlaybackCatalogRowMode(row, &mode)) {
+        // 特效和模板共用拍同款档位。只覆盖本次显示，不改写原档位。
+        if (mode != DKDisplayModeRemove && DKPrefBool(DKKeyPlaybackHidePauseRecognition)
+            && [DKCleanKeyForRow(row) isEqualToString:DKKeyPlaybackPropEffectMode]) return DKDisplayModeRemove;
+        return mode;
+    }
     NSString *key = DKCleanKeyForRow(row);
-    if ([key isEqualToString:DKKeyPlaybackHideVideoAIEntrance]) {
+    if ([key isEqualToString:DKKeyPlaybackHideVideoAIEntrance] || [key isEqualToString:DKKeyPlaybackHidePauseRecognition]) {
         return DKPrefBool(key) ? DKDisplayModeRemove : DKDisplayModeShow;
     }
     return key ? DKPrefDisplayMode(key) : DKDisplayModeShow;
@@ -367,7 +372,7 @@ void DKPlaybackCleanRestoreSmartStack(AWEElementStackView *stack) {
 static __weak UIViewController *gRecognitionPage;
 static NSHashTable<UIView *> *gRecognitionTags;
 static char kDKPauseTagFrameKey, kDKPauseTagRequestedHiddenKey;
-static __weak UIView *gRecognitionControl;
+static NSHashTable<UIView *> *gRecognitionControls;
 static NSString *const kDKRecognitionOwner = @"playback.pauseRecognition";
 
 // 图集和实况照片的贴纸与播放控件同属一张横滑集合。只查到这张集合或当前作品，不跨外层列表。
@@ -382,7 +387,7 @@ static UIView *DKRecognitionCellRoot(UIViewController *page) {
 }
 
 static BOOL DKRecognitionTitle(NSString *title) {
-    return [title isEqualToString:@"搜同款"] || [title isEqualToString:@"识别画面"];
+    return [title isEqualToString:@"搜同款"] || [title isEqualToString:@"拍同款"] || [title isEqualToString:@"识别画面"];
 }
 
 // 暂停布局和明确的搜同款贴纸可以早于暂停通知。动态商品名只在当前暂停作品内拦截。
@@ -459,11 +464,11 @@ static void DKTrackRecognitionTag(UIView *tag) {
 %end
 %end
 
-// Only inspect the paused cell. A caption or comment that says “识别画面” is not a button.
-static UIView *DKRecognitionButton(UIView *node, UIView *root) {
+// 同一作品可能同时出现多个入口。只接管小型可点击控件，文案和评论不参与匹配。
+static void DKCollectRecognitionButtons(UIView *node, UIView *root, NSMutableSet<UIView *> *buttons) {
     if (node.hidden || [node isKindOfClass:%c(AWESearchFeedTagView)]
         || ([node isKindOfClass:UIScrollView.class] && ![node isKindOfClass:%c(AWEStoryContainerCollectionView)])
-        || [node isKindOfClass:%c(AWEElementStackView)]) return nil;
+        || [node isKindOfClass:%c(AWEElementStackView)]) return;
     NSString *title = nil;
     if ([node isKindOfClass:UILabel.class]) title = ((UILabel *)node).text;
     else if ([node isKindOfClass:UIButton.class]) title = ((UIButton *)node).currentTitle;
@@ -473,24 +478,25 @@ static UIView *DKRecognitionButton(UIView *node, UIView *root) {
         for (UIView *v = node; v && v != root; v = v.superview) {
             if (CGRectGetHeight(v.bounds) > 80 || CGRectGetWidth(v.bounds) > 240) break;
             if ([v isKindOfClass:UIControl.class] || v.gestureRecognizers.count
-                || (v.accessibilityTraits & UIAccessibilityTraitButton)) return v;
+                || (v.accessibilityTraits & UIAccessibilityTraitButton)) {
+                [buttons addObject:v];
+                return;
+            }
         }
     }
-    for (UIView *child in node.subviews.reverseObjectEnumerator) {
-        UIView *hit = DKRecognitionButton(child, root);
-        if (hit) return hit;
-    }
-    return nil;
+    for (UIView *child in node.subviews) DKCollectRecognitionButtons(child, root, buttons);
 }
 
-static void DKRecognitionApply(UIView *control) {
-    UIView *old = gRecognitionControl;
-    if (old && old != control) {
+static void DKRecognitionApply(NSSet<UIView *> *buttons) {
+    for (UIView *old in gRecognitionControls.allObjects) {
+        if ([buttons containsObject:old]) continue;
         DKAdjustPresentationAlphaForOwner(old, kDKRecognitionOwner, 1);
         DKSmartCleanSetPassthroughForOwner(old, kDKRecognitionOwner, NO);
+        [gRecognitionControls removeObject:old];
     }
-    gRecognitionControl = control;
-    if (control) {
+    for (UIView *control in buttons) {
+        if (!gRecognitionControls) gRecognitionControls = [NSHashTable weakObjectsHashTable];
+        [gRecognitionControls addObject:control];
         DKAdjustPresentationAlphaForOwner(control, kDKRecognitionOwner, 0);
         DKSmartCleanSetPassthroughForOwner(control, kDKRecognitionOwner, YES);
     }
@@ -504,11 +510,9 @@ void DKPlaybackRecognitionDidLayout(UIViewController *page) {
         return;
     }
     root = DKRecognitionCellRoot(page);
-    UIView *control = gRecognitionControl;
-    if (!control || ![control isDescendantOfView:root] || !DKRecognitionButton(control, root)) {
-        control = DKRecognitionButton(root, root);
-    }
-    DKRecognitionApply(control);
+    NSMutableSet<UIView *> *buttons = [NSMutableSet set];
+    DKCollectRecognitionButtons(root, root, buttons);
+    DKRecognitionApply(buttons);
 }
 
 void DKPlaybackRecognitionSetPaused(UIViewController *page, BOOL paused) {
@@ -643,9 +647,9 @@ NSString *DKPlaybackCleanStatus(void) {
         if (mode != DKDisplayModeShow) [changed addObject:[NSString stringWithFormat:@"%@=%@", DKCleanShortName(key), DKCleanModeText(mode)]];
     }
     [out appendString:DKPlaybackCatalogStatus()];
-    [out appendFormat:@"暂停识图拦截=%d 暂停页=%d 搜索贴纸=%lu 识别按钮=%d\n",
+    [out appendFormat:@"同款及暂停识图拦截=%d 暂停页=%d 搜索贴纸=%lu 拦截按钮=%lu\n",
         DKPrefBool(DKKeyPlaybackHidePauseRecognition), gRecognitionPage != nil,
-        (unsigned long)gRecognitionTags.count, gRecognitionControl != nil];
+        (unsigned long)gRecognitionTags.count, (unsigned long)gRecognitionControls.count];
     [out appendFormat:@"非默认存值：%@\n", changed.count ? [changed componentsJoinedByString:@" "] : @"无"];
 
     for (UIView *entry in gDKCleanEntries.allObjects) {
@@ -681,6 +685,20 @@ NSString *DKPlaybackCleanStatus(void) {
 }
 
 #pragma mark - Hook
+
+// 播放中原地切换音乐按钮的用途，不一定引发整栈布局。
+@interface AWEPlayInteractionSingleSongMusicStyleView : UIView
+@end
+%hook AWEPlayInteractionSingleSongMusicStyleView
+- (void)updatePlayInteractionTitle:(id)title {
+    %orig;
+    if (DKPrefBool(DKKeyPlaybackHidePauseRecognition)) DKCleanSyncRowOfSubview(self);
+}
+- (void)updatePlayInteractionDecorationHidden:(BOOL)hidden {
+    %orig;
+    if (DKPrefBool(DKKeyPlaybackHidePauseRecognition)) DKCleanSyncRowOfSubview(self);
+}
+%end
 
 %hook AFDRecommendToFriendEntranceLabel
 
@@ -791,7 +809,7 @@ void DKPlaybackCleanRowDidLayout(UIView *row) {
     BOOL applied = objc_getAssociatedObject(row, &kDKCleanSmartHiddenKey) != nil
         || objc_getAssociatedObject(row, &kDKCleanMixedBadgesKey) != nil
         || objc_getAssociatedObject(row, &kDKCleanSmartTagsKey) != nil;
-    if (!enabled && !applied) return;
+    if (!enabled && !applied && !(DKPrefBool(DKKeyPlaybackHidePauseRecognition) && DKCleanIsAnchorRow(row))) return;
     id element = DKCleanRowElement(row);
     if (applied || [element isKindOfClass:%c(AWEPlayInteractionTagsElementV2)] || DKCleanIsTagsElement(element)
         || DKCleanIsAnchorRow(row)) {

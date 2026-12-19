@@ -690,9 +690,16 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
                                                                            coverURL:nil
                                                                           configure:^(DKInstagramMoreSheetView *s) {
             s.onTapMusic = ^{ sheetMusicHits++; };
+            if (style != 1) s.onTapShootSame = ^{};
         }];
         expect(sheet != nil && sheet.superview == window, @"Instagram More sheet mounts in key window");
         expect(!CGRectIsEmpty(sheet.sheetContainer.bounds), @"Instagram More sheet lays out non-empty container");
+        UIView *audioCard = [sheet.sheetContainer viewWithTag:301];
+        UIView *duet = [audioCard viewWithTag:403];
+        expect(([audioCard viewWithTag:402] != nil) == (style != 1), @"shoot action follows the supplied callback");
+        expect([audioCard viewWithTag:401] && duet && CGRectGetMaxY(duet.frame) == CGRectGetHeight(audioCard.bounds)
+               && CGRectGetMinY(duet.frame) == (style == 1 ? 64.5 : 115),
+               @"music and duet stay adjacent when shoot is blocked, with no empty row or divider");
         expect([sheet.audioTitle containsString:@"global_tire_supplier"], @"Sheet preserves audio title");
         UIView *first = sheet.sheetContainer.subviews.firstObject;
         if (style == 0) {

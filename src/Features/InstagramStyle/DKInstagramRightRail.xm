@@ -289,10 +289,12 @@ static NSHashTable<AWEElementStackView *> *gInsRightStacks;
             UIViewController *sVC = weakVC;
             if (sVC) DKInsOpenMusicDetail(sVC);
         };
-        sheet.onTapShootSame = ^{
-            UIViewController *sVC = weakVC;
-            if (sVC) DKInsTriggerShootSame(sVC);
-        };
+        if (!DKPrefBool(DKKeyPlaybackHidePauseRecognition)) {
+            sheet.onTapShootSame = ^{
+                UIViewController *sVC = weakVC;
+                if (sVC) DKInsTriggerShootSame(sVC);
+            };
+        }
         sheet.onTapDuet = ^{
             UIViewController *sVC = weakVC;
             if (sVC) DKInsTriggerDuet(sVC);

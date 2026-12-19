@@ -121,11 +121,27 @@ static NSString *DKCleanTemplateBarKey(id element) {
     return identifier ? map[identifier] : nil;
 }
 
+// 41.6 同一音乐入口会切换唱片、听音乐和拍同款。拍同款的辅助功能标题在图标旁的遮罩上。
+static BOOL DKCleanMusicShowsShootSame(UIView *row) {
+    UIView *music = DKCleanFindView(row, NSClassFromString(@"AWEPlayInteractionSingleSongMusicStyleView"), 2);
+    if (!music || music.hidden) return NO;
+    BOOL shoot = NO;
+    for (UIView *part in music.subviews) {
+        if (part.hidden || part.alpha < 0.01) continue;
+        if (DKCleanIsKind(part, @"AFDCancelMuteAwemeView")) return NO;
+        if ([part.accessibilityLabel isEqualToString:@"拍同款"]
+            || ([part isKindOfClass:UILabel.class] && [((UILabel *)part).text isEqualToString:@"拍同款"])) shoot = YES;
+    }
+    return shoot;
+}
+
 NSString *DKCleanKeyForRow(UIView *row) {
     id element = DKCleanRowElement(row);
     if (!element) return nil;
     if (DKCleanIsKind(element, @"AWEPlayInteractionDanmakuElement")) return DKKeyPlaybackDanmakuMode;
     if (DKCleanIsKind(element, @"AWEPadPlayInteractionAIACLearnElement")) return DKKeyPlaybackHideVideoAIEntrance;
+    if (DKCleanIsKind(element, @"AWEPlayInteractionMusicAiRefactorElement")
+        && DKPrefBool(DKKeyPlaybackHidePauseRecognition) && DKCleanMusicShowsShootSame(row)) return DKKeyPlaybackHidePauseRecognition;
     if (DKCleanIsKind(element, @"AWEPlayInteractionRiskNoticeElement")) return DKKeyPlaybackRiskNoticeMode;
     if (DKCleanIsKind(element, @"AWEPlayInteractionECommerceEntryElement")) return DKKeyPlaybackStoreMode;
     if (DKCleanIsKind(element, @"AWEPlayInteractionMusicInfoAiRefactorElement")

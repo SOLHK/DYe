@@ -113,6 +113,21 @@ CGFloat DKInstagramAuthorTargetAvatarTopForPage(__unused UIViewController *page,
 @end
 @implementation AWEPlayInteractionMusicAiRefactorElement
 @end
+@interface AWEPlayInteractionSingleSongMusicStyleView : UIView
+@property (nonatomic, strong) UIView *decoration;
+- (void)updatePlayInteractionTitle:(id)title;
+- (void)updatePlayInteractionDecorationHidden:(BOOL)hidden;
+@end
+@implementation AWEPlayInteractionSingleSongMusicStyleView
+- (void)updatePlayInteractionTitle:(id)title { self.decoration.accessibilityLabel = title; }
+- (void)updatePlayInteractionDecorationHidden:(BOOL)hidden { self.decoration.hidden = hidden; }
+@end
+@interface AWEPlayInteractionAnchorElement : NSObject @end
+@implementation AWEPlayInteractionAnchorElement @end
+@interface AWEFeedTemplateAnchorViewV2 : UIView
+@property (nonatomic, strong) NSDictionary *templateAnchorInfo;
+@end
+@implementation AWEFeedTemplateAnchorViewV2 @end
 
 @interface FixtureBadgeRow : AWEBaseElementView
 @property(nonatomic, strong) id element;
@@ -2588,21 +2603,53 @@ static void runVideoAIEntranceTests(UIViewController *host) {
     product.hidden = NO;
     expect(product.hidden && ![product hitTest:tap withEvent:nil] && !tag.hidden,
            @"only the paused cell blocks dynamic photo tags, even after native redisplay");
-    expect(same.alpha == 0 && !same.userInteractionEnabled && shoot.alpha == 1 && shoot.userInteractionEnabled,
-           @"the compact search control is blocked without hiding the shoot action");
-    [same setTitle:@"拍同款" forState:UIControlStateNormal];
+    expect(same.alpha == 0 && !same.userInteractionEnabled && shoot.alpha == 0 && !shoot.userInteractionEnabled,
+           @"one preference blocks simultaneous search and shoot buttons");
+    [same setTitle:@"合拍" forState:UIControlStateNormal];
     DKPlaybackRecognitionDidLayout(photoPage);
-    expect(same.alpha == 1 && same.userInteractionEnabled, @"reusing the control for a shoot action restores it");
+    expect(same.alpha == 1 && same.userInteractionEnabled && shoot.alpha == 0,
+           @"reusing one control for duet restores only that control");
     [same setTitle:@"搜同款" forState:UIControlStateNormal];
     DKPlaybackRecognitionDidLayout(photoPage);
     fixtureHideRecognition = NO;
     DKPlaybackCleanRefresh();
-    expect(!product.hidden && [product pointInside:tap withEvent:nil] && same.alpha == 1 && same.userInteractionEnabled,
+    expect(!product.hidden && [product pointInside:tap withEvent:nil] && same.alpha == 1 && same.userInteractionEnabled
+           && shoot.alpha == 1 && shoot.userInteractionEnabled,
            @"switching off restores photo controls and hit targets");
     DKPlaybackRecognitionSetPaused(photoPage, NO);
     [tag removeFromSuperview];
     unmountSmartSceneController(photoPage);
     [photo removeFromSuperview];
+
+    AWEPlayInteractionSingleSongMusicStyleView *style = [AWEPlayInteractionSingleSongMusicStyleView new];
+    style.decoration = [UIView new];
+    [style addSubview:style.decoration];
+    [music addSubview:style];
+    [style updatePlayInteractionTitle:@"拍同款"];
+    FixtureBadgeRow *anchor = [FixtureBadgeRow new];
+    anchor.element = [AWEPlayInteractionAnchorElement new];
+    AWEFeedTemplateAnchorViewV2 *chip = [AWEFeedTemplateAnchorViewV2 new];
+    [anchor addSubview:chip];
+    chip.templateAnchorInfo = @{@"name": @"prop_effect "};
+    expect(!music.hidden && !DKPlaybackCleanRowRemoved(anchor), @"default settings allow the shoot action");
+    fixtureHideRecognition = YES;
+    DKPlaybackCleanRefresh();
+    expect(music.hidden && DKPlaybackCleanRowRemoved(anchor), @"one switch removes the music shoot row and effect tag");
+    chip.templateAnchorInfo = @{@"name": @"prop_template"};
+    expect(DKPlaybackCleanRowRemoved(anchor), @"template shoot action also removed");
+    chip.templateAnchorInfo = @{@"name": @"music_star"};
+    expect(!DKPlaybackCleanRowRemoved(anchor), @"independent music tag preserved");
+    [style updatePlayInteractionDecorationHidden:YES];
+    expect(!music.hidden, @"hidden shoot decoration leaves normal music usable");
+    [style updatePlayInteractionDecorationHidden:NO];
+    expect(music.hidden, @"shoot decoration restored while blocked");
+    [style updatePlayInteractionTitle:@"听抖音"];
+    expect(!music.hidden, @"reuse restores the normal music action during playback");
+    [style updatePlayInteractionTitle:@"拍同款"];
+    fixtureHideRecognition = NO;
+    DKPlaybackCleanRefresh();
+    expect(!music.hidden, @"switch off restores right rail shoot button");
+    [style removeFromSuperview];
 
     CGPoint buttonPoint = CGPointMake(20, 20);
     expect(!ai.hidden && [ai hitTest:buttonPoint withEvent:nil] == aiButton,

@@ -24,8 +24,8 @@ static AWESettingItemModel *DKCleanSettingItem(NSString *key, NSString *title, N
     });
 
     DKSettingsRegister(DKKeyPlaybackHidePauseRecognition, ^AWESettingItemModel *{
-        AWESettingItemModel *item = DKMakeSwitch(DKKeyPlaybackHidePauseRecognition, @"拦截暂停识图与搜同款",
-            @"暂停时拦截「识别画面」、搜同款和画面上的动态搜索标签及点击区域。关闭后恢复原生显示，播放、静音和右侧 AI 按钮不受影响。");
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyPlaybackHidePauseRecognition, @"拦截搜同款与拍同款",
+            @"同时移除「搜同款」「拍同款」和暂停识图入口及点击区域，包括画面贴纸、特效和模板标签、右侧拍同款按钮及 Reels 更多菜单中的拍同款。关闭后按原来的显示设置恢复。");
         return DKSettingsOnChange(item, ^{ DKPlaybackCleanRefresh(); });
     });
 

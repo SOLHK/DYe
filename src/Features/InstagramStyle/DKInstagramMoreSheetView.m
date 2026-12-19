@@ -260,6 +260,9 @@ static __weak DKInstagramMoreSheetView *gActiveMoreSheet = nil;
                                                                              coverURL:coverURL];
     sheet.overrideUserInterfaceStyle = DKInsResolvedViewInterfaceStyle(window);
     if (configure) configure(sheet);
+    [sheet buildGroupedCards];
+    [sheet layoutSheetFrames];
+    [sheet loadCoverImageIfNeeded];
     gActiveMoreSheet = sheet;
     [window addSubview:sheet];
     [sheet presentAnimated:YES];
@@ -323,10 +326,6 @@ static __weak DKInstagramMoreSheetView *gActiveMoreSheet = nil;
             [UIColor colorWithWhite:0.85 alpha:0.35]);
         _grabberView.layer.cornerRadius = 2.0;
         [_sheetContainer addSubview:_grabberView];
-
-        [self buildGroupedCards];
-        [self layoutSheetFrames];
-        [self loadCoverImageIfNeeded];
     }
     return self;
 }
@@ -469,16 +468,18 @@ static __weak DKInstagramMoreSheetView *gActiveMoreSheet = nil;
     card1.tag = 301;
     DKInsSheetRowButton *audioRow = [self makeAudioHeaderRow];
     audioRow.tag = 401;
-    DKInsSheetRowButton *shootRow = [self makeActionRowWithGlyph:DKInsSheetGlyphShootSame title:@"拍同款" destructive:NO
-        actionGetter:^DKInsSheetActionBlock(DKInstagramMoreSheetView *s) { return s.onTapShootSame; }];
-    shootRow.tag = 402;
     DKInsSheetRowButton *duetRow = [self makeActionRowWithGlyph:DKInsSheetGlyphDuet title:@"合拍和拼接" destructive:NO
         actionGetter:^DKInsSheetActionBlock(DKInstagramMoreSheetView *s) { return s.onTapDuet; }];
     duetRow.tag = 403;
     [card1 addSubview:audioRow];
     [card1 addSubview:[self makeHairlineDivider]];
-    [card1 addSubview:shootRow];
-    [card1 addSubview:[self makeHairlineDivider]];
+    if (self.onTapShootSame) {
+        DKInsSheetRowButton *shootRow = [self makeActionRowWithGlyph:DKInsSheetGlyphShootSame title:@"拍同款" destructive:NO
+            actionGetter:^DKInsSheetActionBlock(DKInstagramMoreSheetView *s) { return s.onTapShootSame; }];
+        shootRow.tag = 402;
+        [card1 addSubview:shootRow];
+        [card1 addSubview:[self makeHairlineDivider]];
+    }
     [card1 addSubview:duetRow];
     [_sheetContainer addSubview:card1];
 
@@ -569,8 +570,8 @@ static __weak DKInstagramMoreSheetView *gActiveMoreSheet = nil;
     y += 18.0;
 
     UIView *card1 = [_sheetContainer viewWithTag:301];
-    NSArray<NSNumber *> *h1 = @[ @64.0, @50.0, @50.0 ];
-    CGFloat c1H = 64.0 + 0.5 + 50.0 + 0.5 + 50.0;
+    NSArray<NSNumber *> *h1 = [card1 viewWithTag:402] ? @[ @64.0, @50.0, @50.0 ] : @[ @64.0, @50.0 ];
+    CGFloat c1H = 64.0 + (h1.count - 1) * 50.5;
     card1.frame = CGRectMake(innerPad, y, cardW, c1H);
     [self layoutCard:card1 width:cardW rowHeights:h1];
     y += c1H + 12.0;
