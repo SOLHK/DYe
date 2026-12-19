@@ -9,6 +9,7 @@
 //
 
 #import "DKChatGlassStore.h"
+#import "DKCommentGlass.h"
 #import "DKComposeTouchRemap.h"
 #import "DKGlassGuard.h"
 #import "DKInstagramSystemThemeSync.h"
@@ -19,6 +20,7 @@
 #import "DKViewAdjust.h"
 
 #import <CoreGraphics/CoreGraphics.h>
+#import <CoreText/CoreText.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -429,12 +431,11 @@ static UIColor *DKNoteRemapInkForDark(UIColor *color, CGFloat defaultWhiteAlpha)
         return nil;
     }
 
-    if (sat < 0.35 && lum < 0.52) {
+    // 抖音正文及次级文字的 #161823 饱和度约 0.37，但通道差只有 0.051。
+    if ((maxC - minC < 0.12 || sat < 0.35) && lum < 0.52) {
         CGFloat outAlpha = defaultWhiteAlpha;
-        if (a < 0.46 || lum > 0.38) {
-            outAlpha = MIN(defaultWhiteAlpha, 0.52);
-        } else if (a < 0.78 || lum > 0.22) {
-            outAlpha = MIN(MAX(defaultWhiteAlpha, 0.68), 0.74);
+        if (a < 0.78 || lum > 0.22) {
+            outAlpha = MIN(defaultWhiteAlpha, 0.80);
         }
         return [UIColor colorWithWhite:1.0 alpha:outAlpha];
     }
@@ -443,24 +444,26 @@ static UIColor *DKNoteRemapInkForDark(UIColor *color, CGFloat defaultWhiteAlpha)
 
 static NSAttributedString *DKNoteRemapAttributedStringForDark(NSAttributedString *src, CGFloat defaultWhiteAlpha) {
     if (![src isKindOfClass:NSAttributedString.class] || src.length == 0) return nil;
-    NSMutableAttributedString *mut = [src mutableCopy];
-    NSRange full = NSMakeRange(0, mut.length);
-    __block BOOL changed = NO;
-    UIColor *fallbackWhite = [UIColor colorWithWhite:1.0 alpha:defaultWhiteAlpha];
-    [src enumerateAttributesInRange:full options:0 usingBlock:^(NSDictionary<NSAttributedStringKey, id> *attrs, NSRange range, __unused BOOL *stop) {
-        id fg = attrs[NSForegroundColorAttributeName];
-        if ([fg isKindOfClass:UIColor.class]) {
-            UIColor *mapped = DKNoteRemapInkForDark((UIColor *)fg, defaultWhiteAlpha);
-            if (mapped) {
-                [mut addAttribute:NSForegroundColorAttributeName value:mapped range:range];
-                changed = YES;
-            }
-        } else if (!fg) {
-            [mut addAttribute:NSForegroundColorAttributeName value:fallbackWhite range:range];
-            changed = YES;
+    __block NSMutableAttributedString *mut = nil;
+    NSString *ctKey = (__bridge NSString *)kCTForegroundColorAttributeName;
+    [src enumerateAttributesInRange:NSMakeRange(0, src.length) options:0 usingBlock:^(NSDictionary *attrs, NSRange range, __unused BOOL *stop) {
+        if (attrs[NSAttachmentAttributeName] || attrs[@"YYTextBackgroundBorder"]) return;
+        UIColor *fg = attrs[NSForegroundColorAttributeName];
+        id ct = attrs[ctKey];
+        UIColor *ctColor = nil;
+        if (ct && CFGetTypeID((__bridge CFTypeRef)ct) == CGColorGetTypeID()) {
+            ctColor = [UIColor colorWithCGColor:(__bridge CGColorRef)ct];
         }
+        if (![fg isKindOfClass:UIColor.class]) fg = ctColor;
+        UIColor *mapped = DKNoteRemapInkForDark(fg, defaultWhiteAlpha);
+        // YYText 的绘制层会优先读 Core Text，两个前景属性必须一致。
+        if (!mapped && ctColor && DKNoteRemapInkForDark(ctColor, defaultWhiteAlpha)) mapped = fg;
+        if (!mapped) return;
+        if (!mut) mut = [src mutableCopy];
+        [mut addAttribute:NSForegroundColorAttributeName value:mapped range:range];
+        [mut addAttribute:ctKey value:(__bridge id)mapped.CGColor range:range];
     }];
-    return changed ? mut : nil;
+    return [mut copy];
 }
 
 static void DKNoteRecordThemedView(UIView *view) {
@@ -533,6 +536,22 @@ static UIViewController *DKNoteOwningFullPageContainer(UIView *view) {
     return nil;
 }
 
+// 表情附件在 UITextEffectsWindow，响应链仍指向正在编辑的图文页。
+UIColor *DKNoteEmojiBackground(UIView *bar, UIColor *color) {
+    if (gDKNoteThemeWriting) return color;
+    UIViewController *owner = bar.window ? DKNoteOwningFullPageContainer(bar) : nil;
+    if (!owner || DKNotePageStyle(owner.view) != UIUserInterfaceStyleDark) {
+        UIColor *saved = objc_getAssociatedObject(bar, &kDKNoteOrigBgKey);
+        if (!saved) return color;
+        objc_setAssociatedObject(bar, &kDKNoteOrigBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return [color isEqual:UIColor.clearColor] ? saved : color;
+    }
+    if (!DKNoteIsOpaqueLightColor(color)) return color;
+    objc_setAssociatedObject(bar, &kDKNoteOrigBgKey, color, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    DKNoteRecordThemedView(bar);
+    return UIColor.clearColor;
+}
+
 static void DKNoteApplyDarkInkToLabel(UILabel *label, CGFloat defaultWhiteAlpha) {
     if (!label || gDKNoteThemeWriting) return;
     UIColor *bg = label.backgroundColor;
@@ -546,9 +565,7 @@ static void DKNoteApplyDarkInkToLabel(UILabel *label, CGFloat defaultWhiteAlpha)
     if (attr.length > 0) {
         NSAttributedString *mapped = DKNoteRemapAttributedStringForDark(attr, defaultWhiteAlpha);
         if (mapped) {
-            if (!objc_getAssociatedObject(label, &kDKNoteOrigAttrTextKey)) {
-                objc_setAssociatedObject(label, &kDKNoteOrigAttrTextKey, [attr copy], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            }
+            objc_setAssociatedObject(label, &kDKNoteOrigAttrTextKey, [attr copy], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             DKNoteRecordThemedView(label);
             gDKNoteThemeWriting = YES;
             label.attributedText = mapped;
@@ -604,9 +621,7 @@ static void DKNoteApplyDarkInkToYYLabel(UIView *view, CGFloat defaultWhiteAlpha)
                     if (mapped) {
                         id newLayout = ((id (*)(id, SEL, id, id))objc_msgSend)(sYYLayoutCls, sFactorySel, container, mapped);
                         if (newLayout) {
-                            if (!objc_getAssociatedObject(view, &kDKNoteOrigYYLayoutKey)) {
-                                objc_setAssociatedObject(view, &kDKNoteOrigYYLayoutKey, layout, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                            }
+                            objc_setAssociatedObject(view, &kDKNoteOrigYYLayoutKey, layout, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                             objc_setAssociatedObject(view, &kDKNoteAppliedYYLayoutKey, newLayout, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                             DKNoteRecordThemedView(view);
                             gDKNoteThemeWriting = YES;
@@ -732,7 +747,8 @@ static void DKNoteRestoreAllThemedViews(void) {
         id origLayout = objc_getAssociatedObject(v, &kDKNoteOrigYYLayoutKey);
         if (origLayout) {
             SEL setLayoutSel = NSSelectorFromString(@"setTextLayout:");
-            if ([v respondsToSelector:setLayoutSel]) {
+            if ([v respondsToSelector:setLayoutSel] && [v respondsToSelector:@selector(textLayout)]
+                && ((id (*)(id, SEL))objc_msgSend)(v, @selector(textLayout)) == objc_getAssociatedObject(v, &kDKNoteAppliedYYLayoutKey)) {
                 ((void (*)(id, SEL, id))objc_msgSend)(v, setLayoutSel, origLayout);
             }
             objc_setAssociatedObject(v, &kDKNoteOrigYYLayoutKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -741,7 +757,9 @@ static void DKNoteRestoreAllThemedViews(void) {
         id origAttr = objc_getAssociatedObject(v, &kDKNoteOrigAttrTextKey);
         if ([origAttr isKindOfClass:NSAttributedString.class]) {
             SEL setAttrSel = NSSelectorFromString(@"setAttributedText:");
-            if ([v respondsToSelector:setAttrSel]) {
+            NSAttributedString *current = [v respondsToSelector:@selector(attributedText)]
+                ? ((id (*)(id, SEL))objc_msgSend)(v, @selector(attributedText)) : nil;
+            if ([v respondsToSelector:setAttrSel] && [current.string isEqualToString:[origAttr string]]) {
                 ((void (*)(id, SEL, id))objc_msgSend)(v, setAttrSel, origAttr);
             }
             objc_setAssociatedObject(v, &kDKNoteOrigAttrTextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -884,6 +902,14 @@ static void DKNoteAdaptCellSubtreeForDark(UIView *node, BOOL insideInputCell, in
     }
 }
 
+void DKNoteSyncCommentRow(UIView *row) {
+    if (!row.window || !gDKNoteFullPageControllers.count || gDKNoteThemeWriting) return;
+    UIViewController *owner = DKNoteOwningFullPageContainer(row);
+    if (owner && DKNotePageStyle(owner.view) == UIUserInterfaceStyleDark) {
+        DKNoteAdaptCellSubtreeForDark(row, NO, 0);
+    }
+}
+
 static void DKNoteSyncSingleListElement(UIView *element, BOOL dark) {
     if (!element || !dark) return;
     NSString *cls = NSStringFromClass(element.class);
@@ -960,6 +986,17 @@ static BOOL DKNoteIsInsideCommentInput(UIView *view) {
     return NO;
 }
 
+// 图文直评编辑器直接挂在详情根视图，和评论面板使用不同的控制器。
+void DKNoteSyncEditor(UIView *container, BOOL dark) {
+    for (UIView *child in container.subviews) {
+        if ([child isKindOfClass:NSClassFromString(@"AWECommentInputViewSwiftImpl.CommentInputViewMiddleContainer")]) {
+            DKCommentSyncDetailEditorInk(child, dark);
+        } else if (dark && [child isMemberOfClass:UIView.class] && DKNoteIsOpaqueLightColor(child.backgroundColor)) {
+            DKNoteSetTrackedBackground(child, DKNoteDarkPageColor());
+        }
+    }
+}
+
 static void DKNoteWalkFullPageContainers(UIView *node, BOOL dark, int depth) {
     if (!node || depth > 11) return;
     if ([node isKindOfClass:UIVisualEffectView.class]) return;
@@ -971,14 +1008,7 @@ static void DKNoteWalkFullPageContainers(UIView *node, BOOL dark, int depth) {
     }
 
     if ([cls containsString:@"CommentInputContainerView"]) {
-        if (!dark) return;
-        BOOL hasGlass = NO;
-        for (UIView *sub in node.subviews) {
-            if ([sub isKindOfClass:UIVisualEffectView.class]) { hasGlass = YES; break; }
-        }
-        if (!hasGlass) {
-            DKNoteAdaptCellSubtreeForDark(node, YES, 0);
-        }
+        DKNoteSyncEditor(node, dark);
         return;
     }
 
@@ -1022,6 +1052,11 @@ static void DKNoteSyncFullPageAppearance(UIViewController *containerVC) {
     if (!dark) {
         if (prevDark && prevDark.boolValue) {
             DKNoteRestoreAllThemedViews();
+            for (UIView *child in root.subviews) {
+                if ([child isKindOfClass:NSClassFromString(@"AWECommentInputViewSwiftImpl.CommentInputContainerView")]) {
+                    DKNoteSyncEditor(child, NO);
+                }
+            }
         }
         objc_setAssociatedObject(containerVC, &kDKNoteLastDarkStateKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (prevDark && prevDark.boolValue) {

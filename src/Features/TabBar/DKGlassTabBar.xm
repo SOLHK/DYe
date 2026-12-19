@@ -2737,11 +2737,8 @@ static void DKGlassApplyFeedMotionExact(CGFloat progress, BOOL exact) {
     double hudGeometry = exact ? geometry
         : DKTikTokResolveCalmHUDProgress(geometry, anchorP, gDockMotion.macroGoal,
                                          gDockMotion.held, tableScrolling ? 1 : 0);
-    DKTikTokLiquidOptics layoutOptics = {0};
-    DKTikTokDockGeometry layoutShape = DKTikTokDockShapeLiquid(
-        width, height, gFeedCompactCapsuleWidth, camera, gap, gFeedBaseScaleY, bottomLimit,
-        hudGeometry, 0.0, 0.0, gDockMotion.frame.directionBlend,
-        lightPage ? 1 : 0, 1, &layoutOptics);
+    DKTikTokDockGeometry layoutShape = DKTikTokDockShape(
+        width, height, gFeedCompactCapsuleWidth, camera, gap, gFeedBaseScaleY, hudGeometry, 0.0);
     if (layoutShape.capsuleWidth > 0.0 && layoutShape.capsuleHeight > 0.0) {
         gLayoutCapsuleFrame = CGRectMake(x + layoutShape.capsuleCenterX - layoutShape.capsuleWidth * 0.5,
                                          y + layoutShape.capsuleCenterY - layoutShape.capsuleHeight * 0.5,
@@ -3929,7 +3926,7 @@ void DKGlassTabBarUpdateFeedDragMotion2D(CGFloat target, CGFloat rawTranslationX
     BOOL siriai = gHostSide == DKTabBarCollapseSideSiriai;
     target += gGrabOvertravel * exp(-MAX(0.0, fabs(rawTranslationY) - DKFeedDeadZone) / 8.0);
     CGFloat clamped = MAX(siriai ? -0.040 : -0.08, MIN(siriai ? 1.025 : 1.08, target));
-    if (UIAccessibilityIsReduceMotionEnabled() || !DKDockPhysicsEnabled()) clamped = MAX(0.0, MIN(1.0, clamped));
+    if (UIAccessibilityIsReduceMotionEnabled() || !gCachedPhysicsEnabled) clamped = MAX(0.0, MIN(1.0, clamped));
     gFeedDragTarget = clamped;
     double gx = gGripFraction + (windowPoint.x - gGripWindowX) / MAX(1.0, gGripWidth);
     double gy = gGripFractionY + (windowPoint.y - gGripWindowY) / MAX(1.0, gGripHeight);

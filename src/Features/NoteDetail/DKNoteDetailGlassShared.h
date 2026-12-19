@@ -19,6 +19,9 @@ extern const CGFloat kDKNoteNamePadding;
 
 BOOL DKNoteGlassEnabled(void);
 void DKNoteRefresh(void);
+void DKNoteSyncCommentRow(UIView *row);
+void DKNoteSyncEditor(UIView *container, BOOL dark);
+UIColor *DKNoteEmojiBackground(UIView *bar, UIColor *color);
 UIUserInterfaceStyle DKNotePageStyle(UIView *bar);
 void DKNoteStyleGlass(UIVisualEffectView *glass, UIView *bar, CGFloat radius);
 void DKNoteSetGlassHits(UIView *bar, NSArray<DKNoteGlassHit *> *hits);

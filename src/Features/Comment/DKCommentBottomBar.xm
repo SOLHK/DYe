@@ -15,6 +15,7 @@
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
 #import "DKCommentGlass.h"
+#import "DKNoteDetailGlassShared.h"
 #import "DKCommentPadBackdrop.h"
 #import "DKCommentEmojiScrub.h"
 #import "DKVideoFeedTable.h"
@@ -2243,7 +2244,11 @@ static void DKSetCommentEditing(AWECommentContainerViewController *controller, B
 - (void)layoutSubviews {
     %orig;
     UIView *container = (UIView *)self;
-    DKCommentGlassSyncLightInk(container);
+    if ([container.superview.nextResponder isKindOfClass:NSClassFromString(@"AWEFullPageFeedContainerViewController")]) {
+        DKNoteSyncEditor(container, DKNotePageStyle(container) == UIUserInterfaceStyleDark);
+    } else {
+        DKCommentGlassSyncInk(container);
+    }
     BOOL floatPref = DKCommentFloatingBarPrefEnabled();
     BOOL cardPref = DKCommentFloatingEditCardPrefEnabled() || DKDetailEditCardEnabled(container);
     BOOL nonFloatEditing = !cardPref && DKCommentInputContainerIsExpandedEditing(container);
@@ -2342,6 +2347,8 @@ static void DKCommentNoteFloatingEditEmoticonBar(UIView *bar) {
     if (!bar) return;
     if (!gEditCardEmoticonBars) gEditCardEmoticonBars = [NSHashTable weakObjectsHashTable];
     [gEditCardEmoticonBars addObject:bar];
+    UIColor *background = DKNoteEmojiBackground(bar, bar.backgroundColor);
+    if (background != bar.backgroundColor) bar.backgroundColor = background;
     UIView *detail = DKCommentActiveDetailEditContainer();
     if (detail && DKCommentWindowsShareScene(detail.window, bar.window)) {
         DKApplyFloatingEditCardAppearance(detail, YES);
@@ -2370,6 +2377,8 @@ static void DKCommentNoteFloatingEditEmoticonBar(UIView *bar) {
         DKCommentNoteFloatingEditEmoticonBar(self);
         DKCommentEmojiScrubAttach(self);
     } else {
+        UIColor *background = DKNoteEmojiBackground(self, self.backgroundColor);
+        if (background != self.backgroundColor) self.backgroundColor = background;
         DKCommentEmojiScrubDetach(self);
     }
 }
@@ -2385,7 +2394,7 @@ static void DKCommentNoteFloatingEditEmoticonBar(UIView *bar) {
         %orig(UIColor.clearColor);
         return;
     }
-    %orig;
+    %orig(DKNoteEmojiBackground(self, color));
 }
 %end
 %end

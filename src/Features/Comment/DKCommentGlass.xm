@@ -48,6 +48,7 @@
 #import "DKInstagramStyle.h"
 #import "DKInstagramSystemThemeSync.h"
 #import "DKKeys.h"
+#import "DKNoteDetailGlassShared.h"
 #import "DKSettings.h"
 #import "DKUtils.h"
 #import "DKVideoFullscreen.h"
@@ -921,31 +922,10 @@ static BOOL DKColorExtractRGBA(UIColor *color, CGFloat *rOut, CGFloat *gOut, CGF
     return NO;
 }
 
-static BOOL DKCommentPanelOriginalIsLight(UIView *slot) {
-    UIView *ref = slot ?: gLastPanelSlot;
-    if (!ref) return NO;
-    UIColor *orig = objc_getAssociatedObject(ref, &kSlotOriginalColorKey);
-    if (orig) {
-        CGFloat r = 0, g = 0, b = 0, a = 0;
-        if (DKColorExtractRGBA(orig, &r, &g, &b, &a) && a >= 0.45) {
-            return (0.2126 * r + 0.7152 * g + 0.0722 * b) > 0.50;
-        }
-    }
-    return DKDouyinInterfaceStyle(ref) == UIUserInterfaceStyleLight;
-}
-
 static NSInteger DKCommentTargetInkMode(UIView *panelSlot) {
-    if (!DKCommentGlassEnabled()) return 0;
-    UIView *ref = panelSlot ?: gLastPanelSlot;
-    if (!ref) return 0;
-    UIUserInterfaceStyle glassStyle = DKGlassStyleForView(ref);
-    UIUserInterfaceStyle douyinStyle = DKDouyinInterfaceStyle(ref);
-    if (glassStyle == UIUserInterfaceStyleDark) {
-        if (douyinStyle == UIUserInterfaceStyleLight || DKCommentPanelOriginalIsLight(ref)) return 1;
-        return 0;
-    }
-    // 同为浅色时，视频页仍可能给昵称、时间、回复和点赞数下发白色。
-    return glassStyle == UIUserInterfaceStyleLight ? 2 : 0;
+    if (!DKCommentGlassEnabled() || !panelSlot) return 0;
+    // 同一面板中，宿主会同时下发浅、深两套文字色。以实际玻璃外观为准。
+    return DKGlassStyleForView(panelSlot) == UIUserInterfaceStyleDark ? 1 : 2;
 }
 
 static UIColor *DKInvertColorForDarkGlass(UIColor *color) {
@@ -987,7 +967,22 @@ static UIColor *DKInvertColorForDarkGlass(UIColor *color) {
     return nil;
 }
 
-static NSAttributedString *DKInvertAttributedStringForDarkGlass(NSAttributedString *attr, BOOL treatMissingAsDark) {
+// 昵称、时间、回复、计数和输入提示使用动态色。即使当前解析为低透明度深灰，
+// 宿主在视频上绘制时仍可解析为白色。将这些中性前景固定到面板配色。
+static UIColor *DKCommentLabelInk(UIColor *color, BOOL metadata) {
+    if (metadata) {
+        CGFloat r, g, b, a;
+        if (DKColorExtractRGBA(color, &r, &g, &b, &a) && a > 0.01
+            && MAX(r, MAX(g, b)) - MIN(r, MIN(g, b)) < 0.12) {
+            UIColor *target = gCommentInkMode == 2 ? UIColor.blackColor : UIColor.whiteColor;
+            return [color isEqual:target] ? nil : target;
+        }
+    }
+    return DKInvertColorForDarkGlass(color);
+}
+
+static NSAttributedString *DKInvertAttributedStringForDarkGlass(NSAttributedString *attr, BOOL treatMissingAsDark,
+                                                               BOOL metadata = NO) {
     if (!attr || attr.length == 0) return nil;
     __block NSMutableAttributedString *mut = nil;
     NSRange full = NSMakeRange(0, attr.length);
@@ -995,9 +990,9 @@ static NSAttributedString *DKInvertAttributedStringForDarkGlass(NSAttributedStri
 
     [attr enumerateAttributesInRange:full options:0
                           usingBlock:^(NSDictionary<NSAttributedStringKey, id> *attrs, NSRange range, __unused BOOL *stop) {
-        if (gCommentInkMode == 2 && (attrs[@"YYTextBackgroundBorder"] != nil || attrs[NSBackgroundColorAttributeName] != nil)) {
-            return;
-        }
+        UIColor *background = attrs[NSBackgroundColorAttributeName];
+        if (attrs[@"YYTextBackgroundBorder"] || attrs[NSAttachmentAttributeName]
+            || ([background isKindOfClass:UIColor.class] && CGColorGetAlpha(background.CGColor) > 0.01)) return;
         UIColor *srcColor = nil;
         id nsCol = attrs[NSForegroundColorAttributeName];
         if ([nsCol isKindOfClass:UIColor.class]) {
@@ -1010,7 +1005,12 @@ static NSAttributedString *DKInvertAttributedStringForDarkGlass(NSAttributedStri
         }
         UIColor *inv = nil;
         if (srcColor) {
-            inv = DKInvertColorForDarkGlass(srcColor);
+            inv = DKCommentLabelInk(srcColor, metadata);
+            id ct = attrs[ctColorKey];
+            if (!inv && metadata && ct && CFGetTypeID((__bridge CFTypeRef)ct) == CGColorGetTypeID()
+                && !CGColorEqualToColor((__bridge CGColorRef)ct, srcColor.CGColor)) {
+                inv = DKCommentLabelInk([UIColor colorWithCGColor:(__bridge CGColorRef)ct], YES);
+            }
         } else if (treatMissingAsDark) {
             inv = (gCommentInkMode == 2)
                 ? UIColor.blackColor
@@ -1265,10 +1265,18 @@ static UIImage *DKDarkInvertedIconImage(UIImage *orig) {
 static void DKApplyDarkInkToLabel(UILabel *label) {
     if (!label || gDarkInkWriting) return;
     if (gCommentInkMode == 2 && DKViewHasColoredPillBackground(label)) return;
+    NSString *identifier = label.accessibilityIdentifier;
+    BOOL metadata = [identifier isEqualToString:@"CommentNewCellUserNameView"]
+        || [identifier isEqualToString:@"CommentNewCellReplyUserNameView"]
+        || [identifier isEqualToString:@"CommentNewCellTimeView"]
+        || [identifier isEqualToString:@"CommentNewCellReplyLabel"]
+        || [identifier isEqualToString:@"CommentInputViewTextViewPlaceHolderLabel"]
+        || [identifier isEqualToString:@"CommentInputViewTextViewIntentLabel"]
+        || [label.superview isKindOfClass:NSClassFromString(@"AWECommentPanelListSwiftImpl.ActionView")];
     UIColor *tc = label.textColor;
-    UIColor *invTC = DKInvertColorForDarkGlass(tc);
+    UIColor *invTC = DKCommentLabelInk(tc, metadata);
     NSAttributedString *attr = label.attributedText;
-    NSAttributedString *invAttr = (attr.length > 0) ? DKInvertAttributedStringForDarkGlass(attr, NO) : nil;
+    NSAttributedString *invAttr = DKInvertAttributedStringForDarkGlass(attr, metadata && invTC != nil, metadata);
     // 先写 textColor 再写 attributedText，避免后写 textColor 覆盖多段富文本中的浅蓝链接色（如「去汽水听：歌名」）。
     if (invTC) {
         if (!objc_getAssociatedObject(label, &kDarkInkOrigTextColorKey)) {
@@ -1478,9 +1486,10 @@ static void DKApplyDarkInkToViewTree(UIView *root, NSUInteger depth) {
 }
 
 // 单元格复用和点赞、回复更新不一定改变高度，布局后只刷新刚被宿主重配的局部。
-void DKCommentGlassSyncLightInk(UIView *view) {
-    if (gCommentInkMode != 2 || gDarkInkWriting || !view.window) return;
-    if (view == gLastInputContainer || (gLastPanelSlot && [view isDescendantOfView:gLastPanelSlot])) {
+void DKCommentGlassSyncInk(UIView *view) {
+    if (!gDarkInkActive || gDarkInkWriting || !view.window) return;
+    if ((gLastInputContainer && [view isDescendantOfView:gLastInputContainer])
+        || (gLastPanelSlot && [view isDescendantOfView:gLastPanelSlot])) {
         DKApplyDarkInkToViewTree(view, 0);
     }
 }
@@ -1491,7 +1500,8 @@ static void DKRestoreDarkInkForView(UIView *view) {
     id origLayout = objc_getAssociatedObject(view, &kDarkInkOrigLayoutKey);
     if (origLayout) {
         SEL setLayoutSel = NSSelectorFromString(@"setTextLayout:");
-        if ([view respondsToSelector:setLayoutSel]) {
+        if ([view respondsToSelector:setLayoutSel] && [view respondsToSelector:@selector(textLayout)]
+            && ((id (*)(id, SEL))objc_msgSend)(view, @selector(textLayout)) == objc_getAssociatedObject(view, &kDarkInkAppliedLayoutKey)) {
             ((void (*)(id, SEL, id))objc_msgSend)(view, setLayoutSel, origLayout);
         }
         objc_setAssociatedObject(view, &kDarkInkOrigLayoutKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1903,7 +1913,6 @@ static void DKCommentGlassSync(UIViewController *controller) API_AVAILABLE(ios(2
 
     // 几何就位后统一更新已存在的材质，再让新玻璃从 nil → effect materialize。
     if (panelGlass) {
-        BOOL styleChanged = (style != gGlassStyle);
         DKApplyGlassStyle(style, YES);
         DKMaterializeGlass(panelGlass, controller);
         if (DKViewIsVisible(inputContainer)) {
@@ -1911,9 +1920,6 @@ static void DKCommentGlassSync(UIViewController *controller) API_AVAILABLE(ios(2
             DKMaterializeSlotGlass(DKInputFieldSlot(inputContainer), controller);
         }
         DKApplyEmoticonBars();
-        if (panelGeomChanged || styleChanged) {
-            DKSyncCommentDarkInkForActivePanel();
-        }
     }
 }
 
@@ -2066,8 +2072,57 @@ static void DKTrackEmoticonBar(UIView *bar) API_AVAILABLE(ios(26.0)) {
 %end
 %end
 
-// 暗色玻璃模式实时守护：拦截滚动/复用过程中异步写入的 YYLabel / BaseCellCommentLabel 布局与富文本，
-// 确保每条评论正文零闪烁反色为高对比白字；非暗色反色态零开销放行。
+// 主题刷新和异步点赞可单独重设标签，外层列表的高度和单元格都不会变。
+@interface DKCommentMetadataLabel : UILabel @end
+@interface DKCommentActionView : UIView @end
+@interface DKCommentMiddleView : UIView @end
+
+static void DKSyncCommentMetadata(UIView *view) {
+    if (gDarkInkWriting || !NSThread.isMainThread || !view.window) return;
+    if (gDarkInkActive && gLastPanelSlot && [view isDescendantOfView:gLastPanelSlot]) {
+        DKApplyDarkInkToViewTree(view, 0);
+    } else {
+        DKNoteSyncCommentRow(view);
+    }
+}
+
+%group DKCommentMetadataHook
+%hook DKCommentMetadataLabel
+- (void)setTextColor:(UIColor *)color {
+    %orig;
+    DKSyncCommentMetadata(self);
+}
+- (void)setAttributedText:(NSAttributedString *)text {
+    %orig;
+    DKSyncCommentMetadata(self);
+}
+%end
+%end
+
+%group DKCommentActionHook
+%hook DKCommentActionView
+- (void)layoutSubviews {
+    %orig;
+    DKSyncCommentMetadata(self);
+}
+%end
+%end
+
+%group DKCommentMiddleHook
+%hook DKCommentMiddleView
+- (void)layoutSubviews {
+    %orig;
+    UIView *container = ((UIView *)self).superview;
+    if ([container.superview.nextResponder isKindOfClass:NSClassFromString(@"AWEFullPageFeedContainerViewController")]) {
+        DKCommentSyncDetailEditorInk(self, DKNotePageStyle(container) == UIUserInterfaceStyleDark);
+    } else {
+        DKCommentGlassSyncInk(self);
+    }
+}
+%end
+%end
+
+// 滚动和复用过程中异步写入的 YYLabel / BaseCellCommentLabel 布局与富文本。
 %group DKCommentDarkInkYYHook
 
 %hook DKCommentYYLabel
@@ -2178,7 +2233,7 @@ static void DKTrackEmoticonBar(UIView *bar) API_AVAILABLE(ios(26.0)) {
 
 static void DKCommentNotifyInputContainerGeometryChanged(UIView *view) {
     if (!NSThread.isMainThread || !view || !gLastPanelSlot || !gLastPanelSlot.window) return;
-    if (view != gLastInputContainer && ![view isDescendantOfView:gLastPanelSlot.window]) return;
+    if (view != gLastInputContainer && view.superview != gLastController.viewIfLoaded) return;
     if (view != gLastInputContainer) gLastInputContainer = view;
     if (@available(iOS 26.0, *)) {
         DKSyncPanelGlassHeight();
@@ -2231,6 +2286,19 @@ static void DKCommentNotifyInputContainerGeometryChanged(UIView *view) {
     gFoldMaskedViews = [NSHashTable weakObjectsHashTable];
     gEmoticonBars = [NSHashTable weakObjectsHashTable];
     gDarkInkViews = [NSHashTable weakObjectsHashTable];
+
+    Class labelClass = NSClassFromString(@"AWECommentSwiftBizUI.CommentInteractionBaseLabel");
+    if ([labelClass isSubclassOfClass:UILabel.class]) {
+        %init(DKCommentMetadataHook, DKCommentMetadataLabel=labelClass);
+    }
+    Class actionClass = NSClassFromString(@"AWECommentPanelListSwiftImpl.ActionView");
+    if (actionClass) {
+        %init(DKCommentActionHook, DKCommentActionView=actionClass);
+    }
+    Class middleClass = NSClassFromString(@"AWECommentInputViewSwiftImpl.CommentInputViewMiddleContainer");
+    if (middleClass) {
+        %init(DKCommentMiddleHook, DKCommentMiddleView=middleClass);
+    }
 
     DKSettingsRegister(DKKeyCommentGlass, ^AWESettingItemModel *{
         AWESettingItemModel *item = DKMakeGlassChoice(DKKeyCommentGlass, DKKeyCommentGlassClear, @"评论区液态玻璃", ^{

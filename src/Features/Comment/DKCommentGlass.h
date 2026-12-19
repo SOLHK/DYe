@@ -37,7 +37,7 @@ NSArray<UIView *> *DKCommentGlassCurrentEmoticonBars(void);
 NSUInteger DKCommentGlassRenderOptimizeBlocks(void);
 
 /// 输入栏显隐改变后，按当前实际覆盖重新同步主面板玻璃。
-void DKCommentGlassSyncLightInk(UIView * _Nullable view);
+void DKCommentGlassSyncInk(UIView * _Nullable view);
 void DKCommentGlassRefreshInputCoverage(UIView *container);
 
 /// 当前输入栏容器是否处于「悬浮发评论框」常驻悬浮胶囊形态（实现位于 DKCommentBottomBar.xm）。
