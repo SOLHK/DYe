@@ -989,21 +989,32 @@ static void DKProgressOffsetSyncDetailPage(DKProgressDockRecord *record, UIView 
     CGFloat timeReserve = (!hasStory && (container != nil || record.progressHeight > 0.0))
         ? DKProgressTimeLift(container ?: (left ?: right)) : 0.0;
     CGFloat contentCeiling = upperCeiling - timeReserve;
+    BOOL searchVideo = !hasStory && !insAuthor && !DKPrefBool(DKKeyDetailHideBottomBar)
+        && effectiveTrackHeight > 0 && DKVideoUsesNativeSearchGeometry(root, page);
+    CGFloat captionCeiling = contentCeiling;
 
     if (related && related.superview == root && !related.hidden && related.alpha > 0.01 && CGRectGetHeight(related.bounds) > 1.0) {
         CGFloat relVisualBottom = DKProgressOffsetMeasureUntranslatedVisibleStackBottom(root, related);
         if (isfinite(relVisualBottom) && relVisualBottom <= rootHeight + 52.0) {
-            CGFloat relLift = (CGFloat)DKProgressDockEnforceBottomClearance(
-                0.0, relVisualBottom + DKAdjustValue(DKKeyRelatedBarOffset), contentCeiling);
+            CGFloat manual = DKAdjustValue(DKKeyRelatedBarOffset);
+            CGFloat relLift = searchVideo ? DKSearchDetailLift(relVisualBottom, manual, contentCeiling)
+                : DKProgressDockEnforceBottomClearance(0.0, relVisualBottom + manual, contentCeiling);
             DKAdjustSetDockTranslation(related, -relLift);
+            if (searchVideo) {
+                // 仅为真正可见的合集/相关搜索行留位，隐藏或空行不再占用高度。
+                captionCeiling = MIN(contentCeiling, CGRectGetMinY(related.frame) - DKDetailProgressGap);
+            }
+        } else if (searchVideo) {
+            DKAdjustSetDockTranslation(related, 0);
         }
     }
     CGFloat observedUpperBottom = insAuthor ? (CGFloat)DKDetailAuthorBottom(bottomAnchorTop) : NAN;
     if (left && !insAuthor && left.superview == root) {
         CGFloat leftVisualBottom = DKProgressOffsetMeasureUntranslatedVisibleStackBottom(root, left);
         if (isfinite(leftVisualBottom) && leftVisualBottom <= rootHeight + 6.0) {
-            CGFloat leftLift = (CGFloat)DKProgressDockEnforceBottomClearance(
-                0.0, leftVisualBottom + DKAdjustValue(DKKeyInfoOffset), contentCeiling);
+            CGFloat manual = DKAdjustValue(DKKeyInfoOffset);
+            CGFloat leftLift = searchVideo ? DKSearchDetailLift(leftVisualBottom, manual, captionCeiling)
+                : DKProgressDockEnforceBottomClearance(0.0, leftVisualBottom + manual, contentCeiling);
             DKAdjustSetDockTranslation(left, -leftLift);
             observedUpperBottom = leftVisualBottom - leftLift;
         }

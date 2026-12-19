@@ -36,6 +36,12 @@ static inline double DKDetailAuthorBottom(double bottomAnchorTop) {
     return bottomAnchorTop - 2.0 * DKDetailProgressGap - 3.0;
 }
 
+// 搜索视频的 HUD 已扣除快捷评论栏。正负两个方向都按实际可见底边对齐，
+// 测量值已包含用户的上移量，消掉它再算自动位移。
+static inline double DKSearchDetailLift(double visibleBottom, double manualLift, double ceiling) {
+    return visibleBottom + manualLift - ceiling;
+}
+
 // The host may round its slider or revise its native inset after the first
 // stable layout. Compute an absolute visual correction from its actual edge.
 static inline double DKProgressDockTrackTranslation(double targetBottom, double measuredBottom, double currentTranslation) {

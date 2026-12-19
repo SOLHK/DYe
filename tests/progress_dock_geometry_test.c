@@ -395,6 +395,18 @@ int main(void) {
     expect(close_to(DKSearchAuthorBottom(873, 873), 873 - 2.0 * DKProgressDockGap - 3.0), "search input height is reserved only once");
     expect(close_to(DKSearchAuthorBottom(956, 873), 873 - 2.0 * DKProgressDockGap - 3.0), "search row bounds limit an oversized HUD");
     expect(close_to(DKSearchAuthorBottom(790, 873), 790 - 2.0 * DKProgressDockGap - 3.0), "smaller HUD keeps its own bottom");
+    // 41.6 search detail, 402 x 874. Native HUD height 791, capsule at 795.
+    double searchCeiling = 795 - 2 * DKDetailProgressGap - 2;
+    double captionBottom = 655.67;
+    double captionLift = DKSearchDetailLift(captionBottom, 0, searchCeiling);
+    expect(close_to(captionBottom - captionLift, 777), "close search caption gap above progress");
+    expect(close_to(DKSearchDetailLift(captionBottom - 12, 12, searchCeiling), captionLift),
+           "manual caption lift remains independent");
+    double relatedTop = 668.67 - DKSearchDetailLift(708.67, 0, searchCeiling);
+    expect(close_to(relatedTop, 737) &&
+           close_to(captionBottom - DKSearchDetailLift(captionBottom, 0, relatedTop - DKDetailProgressGap), 729),
+           "visible compilation row stays between caption and progress");
+    expect(close_to(DKSearchDetailLift(781, 0, searchCeiling), 4), "lift overlapping search captions");
     expect(DKProgressHoldPagingHUD(0, 18, 1, 0), "ignore extra opaque HUD shift during forward drag");
     expect(DKProgressHoldPagingHUD(0, -18, 1, 0), "ignore reverse paging shift");
     expect(!DKProgressHoldPagingHUD(0, 18, 0, 0), "allow stationary host movement");

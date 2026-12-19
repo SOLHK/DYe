@@ -3,6 +3,7 @@
 #import "DKInteractionMotion.h"
 #import "DKGeminiMessageTransition.h"
 #import "DKChatGlassStore.h"
+#import "DKChatInput.h"
 #import "DKGlassFlexView.h"
 #import "DKSettingsInternal.h"
 #import "DKCommentGlass.h"
@@ -74,8 +75,6 @@ static NSString *const DKDockHoverKey = @"dye.interaction.dockHover";
 
 static char kDKPanelCloseFoldStampKey;
 static char kDKPanelOpenStampKey;
-static char kDKCommentInputAnimatedStampKey;
-static char kDKCommentListAnimatedStampKey;
 static char kDKChatOpenStampKey;
 static char kDKChatAnimatedMaskKey;
 static char kDKShareCascadeStampKey;
@@ -1101,6 +1100,49 @@ static UIView *DKResolveCommentSiblingInputContainer(UIViewController *controlle
     return nil;
 }
 
+// 长消息首帧约为落位宽度的 97%，高度先到、宽度后到，只有一次回落。
+// 叠加在原生面板/键盘行程上，不改模型位置、透明度和触摸范围。
+static const CFTimeInterval DKMessageRiseDuration = 0.285;
+
+static void DKPlayMessageRise(UIView *view, NSString *key, CFTimeInterval start, CGFloat travel, CGFloat stretch) {
+    CALayer *layer = view.layer;
+    CGFloat height = CGRectGetHeight(view.bounds);
+    if (height <= 0 || [layer animationForKey:key]) return;
+    CGFloat lift = stretch > 0 ? height * (1.0 - layer.anchorPoint.y) * stretch : 5.0;
+    NSValue *(^pose)(CGFloat, CGFloat, CGFloat) = ^NSValue *(CGFloat y, CGFloat sx, CGFloat sy) {
+        return [NSValue valueWithCATransform3D:DKMotionTransformXYScale(0, y, sx, sy)];
+    };
+    CAKeyframeAnimation *rise = [CAKeyframeAnimation animationWithKeyPath:@"transform"];
+    rise.additive = YES;
+    rise.values = @[pose(travel, 0.968, 0.986), pose(travel * 0.085, 0.975, 0.992),
+                    pose(-lift, 0.988, 1 + stretch), pose(-lift * 0.32, 1, 1 + stretch * 0.32),
+                    DKMotionPose(1, 0)];
+    rise.keyTimes = @[@0, @0.18, @0.47, @0.76, @1];
+    rise.timingFunctions = @[
+        [CAMediaTimingFunction functionWithControlPoints:0.24 :0.60 :0.56 :0.93],
+        [CAMediaTimingFunction functionWithControlPoints:0.23 :0.56 :0.48 :1],
+        [CAMediaTimingFunction functionWithControlPoints:0.34 :0 :0.66 :0.60],
+        [CAMediaTimingFunction functionWithControlPoints:0.24 :0.55 :0.46 :1]
+    ];
+    rise.beginTime = [layer convertTime:start fromLayer:nil];
+    rise.duration = DKMessageRiseDuration;
+    DKRefreshRateConfigureAnimation(rise, view.window.screen);
+    [layer addAnimation:rise forKey:key];
+}
+
+static void DKSyncCommentRise(UIViewController *controller, UIView *panel, CFTimeInterval start) {
+    // 首次布局后才挂上的面板、输入栏共用原始时间轴。根视图和子面板不能叠加位移。
+    if (panel != controller.view) [controller.view.layer removeAnimationForKey:DKPageKey];
+    CGFloat height = CGRectGetHeight(panel.bounds);
+    if (height <= 0) return;
+    CGFloat travel = MIN(164.0, height * 0.25);
+    CGFloat stretch = MIN(0.022, 12.0 / height);
+    DKPlayMessageRise(panel, DKPageKey, start, travel, stretch);
+    if (panel == controller.view) return;
+    UIView *input = DKResolveCommentSiblingInputContainer(controller, panel);
+    if (input && !input.hidden) DKPlayMessageRise(input, DKPageKey, start, travel, stretch);
+}
+
 static void DKClearHeldSurfaceAnimations(UIViewController *controller) {
     if (!controller || !controller.isViewLoaded) return;
     UIView *root = controller.view;
@@ -1115,10 +1157,6 @@ static void DKClearHeldSurfaceAnimations(UIViewController *controller) {
     if (siblingInput) {
         [siblingInput.layer removeAnimationForKey:DKPageKey];
         [siblingInput.layer removeAnimationForKey:DKInputKey];
-    }
-    UIScrollView *commentList = surface ? DKFindPrimaryScrollView(surface, 6) : nil;
-    if (commentList) {
-        [commentList.layer removeAnimationForKey:@"dye.commentListCascade"];
     }
     UIView *panelInput = DKCommentGlassCurrentField();
     if (panelInput && [panelInput isDescendantOfView:root]) {
@@ -1392,6 +1430,11 @@ typedef NS_ENUM(NSInteger, DKMotionPageKind) {
 
 static UIView *DKFindChatBottomInputBar(UIView *chatRoot, NSUInteger depth) {
     if (!chatRoot || depth == 0) return nil;
+    if (depth == 6) {
+        id layout = DKChatInputLayoutForController(DKChatInputControllerForPageView(chatRoot));
+        UIView *row = DKChatInputObjectIvar(layout, "_inputBarElementContainer");
+        if (row && !row.hidden && [row isDescendantOfView:chatRoot]) return row;
+    }
     for (UIView *sub in chatRoot.subviews) {
         if (sub.hidden || sub.alpha < 0.05) continue;
         NSString *cls = NSStringFromClass(sub.class);
@@ -1501,9 +1544,7 @@ static void DKApplyChatConversationSublayersIfNeeded(UIViewController *controlle
         UIView *chatInput = DKFindChatBottomInputBar(view, 6);
         if (chatInput && !chatInput.hidden && CGRectGetHeight(chatInput.bounds) >= 28.0) {
             mask |= 4u;
-            CATransform3D barStart = DKMotionStartPose(chatInput, DKInputKey, DKMotionTransformXYScale(0.0, 13.5, 0.978, 0.958));
-            DKMotionSpringTransformWithVelocity(chatInput, DKInputKey, barStart, CATransform3DIdentity,
-                                                18.4, 0.89, 2.0, 0.012, NO);
+            DKPlayMessageRise(chatInput, DKInputKey, CACurrentMediaTime(), 54, 0);
         }
     }
 
@@ -1520,6 +1561,10 @@ static BOOL DKControllerIsActuallyDismissingOrPopping(UIViewController *controll
 
 static void DKMotionPage(UIViewController *controller, BOOL entering, DKMotionPageKind kind) {
     if (!gMotionEnabled || !controller) return;
+    if (!entering && kind == DKMotionPageKindCommentPanel) {
+        // 交互式下拉也要停止补入场动画；同一个控制器紧接着重新打开时从新一轮计时。
+        objc_setAssociatedObject(controller, &kDKPanelOpenStampKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     BOOL isPanel = (kind == DKMotionPageKindCommentPanel || kind == DKMotionPageKindShareSheet);
     if (isPanel && entering) {
         if (!gLiveSheetControllers) gLiveSheetControllers = [NSHashTable weakObjectsHashTable];
@@ -1612,35 +1657,17 @@ static void DKMotionPage(UIViewController *controller, BOOL entering, DKMotionPa
         if (openStamp && (now - openStamp.doubleValue) < 0.35) return;
         objc_setAssociatedObject(controller, &kDKPanelOpenStampKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(controller, &kDKPanelCloseFoldStampKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(controller, &kDKCommentInputAnimatedStampKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(controller, &kDKCommentListAnimatedStampKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (kind == DKMotionPageKindCommentPanel) {
+            DKSyncCommentRise(controller, view, now);
+            return;
+        }
     }
 
     [view.layer removeAnimationForKey:DKPageKey];
     [view.layer removeAnimationForKey:DKPageFadeKey];
 
     // 学习 iOS 18 / iOS 26 场景化原生流体编排（严禁对液态玻璃叠加 opacity<1 闪白，且不为全屏导航叠加横向卡片翻页位移）：
-    if (kind == DKMotionPageKindCommentPanel) {
-        // 满幅流体上滑展开（scale=1.0 零露边/零文字缩放变形）：主体面板、兄弟输入栏与列表同频弹性落位
-        CATransform3D start = DKMotionTransformXYScale(0.0, 88.0, 1.0, 1.0);
-        DKMotionSpringTransformWithVelocity(view, DKPageKey, start, CATransform3DIdentity,
-                                            17.6, 0.86, 2.4, 0.0, NO);
-        UIView *siblingInput = DKResolveCommentSiblingInputContainer(controller, view);
-        if (siblingInput && !siblingInput.hidden) {
-            [siblingInput.layer removeAnimationForKey:DKPageKey];
-            DKMotionSpringTransformWithVelocity(siblingInput, DKPageKey, start, CATransform3DIdentity,
-                                                17.6, 0.86, 2.4, 0.0, NO);
-            objc_setAssociatedObject(controller, &kDKCommentInputAnimatedStampKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        UIScrollView *commentList = DKFindPrimaryScrollView(view, 6);
-        if (commentList && commentList != view && !commentList.hidden) {
-            [commentList.layer removeAnimationForKey:@"dye.commentListCascade"];
-            CATransform3D listStart = DKMotionTransformXYScale(0.0, 22.0, 1.0, 1.0);
-            DKMotionSpringTransformWithVelocity(commentList, @"dye.commentListCascade", listStart, CATransform3DIdentity,
-                                                16.8, 0.89, 1.8, 0.0, NO);
-            objc_setAssociatedObject(controller, &kDKCommentListAnimatedStampKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-    } else if (kind == DKMotionPageKindShareSheet) {
+    if (kind == DKMotionPageKindShareSheet) {
         CATransform3D start = DKMotionTransformXYScale(0.0, 30.0, 0.980, 0.968);
         DKMotionSpringTransformWithVelocity(view, DKPageKey, start, CATransform3DIdentity,
                                             18.2, 0.89, 2.2, 0.0, NO);
@@ -1729,6 +1756,9 @@ static UIView *DKFindFirstResponderInView(UIView *root) {
 
 static UIView *DKResolveEditingComposerSurface(UIView *field) {
     if (!field) return nil;
+    // 原生和 INS 共用输入行。优先选中同时承载文字、玻璃和按钮的父容器。
+    UIView *chatRow = DKChatInputObjectIvar(DKChatInputLayoutForView(field), "_inputBarElementContainer");
+    if (chatRow && [field isDescendantOfView:chatRow]) return chatRow;
     UIView *floatingCard = nil;
     UIView *keyboardLayout = nil;
     UIView *middleContainer = nil;
@@ -1774,13 +1804,13 @@ static UIView *DKResolveEditingComposerSurface(UIView *field) {
     if (keyboardLayout && !keyboardLayout.hidden && CGRectGetHeight(keyboardLayout.bounds) <= 280.0) {
         return keyboardLayout;
     }
-    UIView *glassField = DKCommentGlassCurrentField();
-    if (glassField && !glassField.hidden && (!inputContainer || [glassField isDescendantOfView:inputContainer])) {
-        return glassField;
-    }
     if (chatGrow) {
         return (chatGrow.superview && CGRectGetHeight(chatGrow.superview.bounds) <= 180.0)
             ? chatGrow.superview : chatGrow;
+    }
+    UIView *glassField = DKCommentGlassCurrentField();
+    if (glassField && !glassField.hidden && inputContainer && [glassField isDescendantOfView:inputContainer]) {
+        return glassField;
     }
     if (inputContainer) {
         return (field.superview && CGRectGetHeight(field.superview.bounds) <= 220.0) ? field.superview : nil;
@@ -1791,6 +1821,10 @@ static UIView *DKResolveEditingComposerSurface(UIView *field) {
 static void DKAnimateComposerSurfaceOpen(UIView *surface) {
     if (!surface || surface.hidden || !surface.window) return;
     [surface.layer removeAnimationForKey:@"dye.interaction.inputFade"];
+    if (DKChatInputLayoutForView(surface) || DKChatInputControllerForPageView(surface)) {
+        DKPlayMessageRise(surface, DKInputKey, CACurrentMediaTime(), 54, 0);
+        return;
+    }
     // 与 iOS 系统键盘同步舒展托举：近临界丝滑弹性无过冲颤动，且绝不叠加 opacity 避免液态玻璃离屏闪白
     CATransform3D openStart = DKMotionStartPose(surface, DKInputKey, DKMotionTransformXYScale(0.0, 18.0, 0.962, 0.924));
     DKMotionSpringTransform(surface, DKInputKey, openStart, CATransform3DIdentity,
@@ -1912,34 +1946,8 @@ static void DKSyncLateCommentSubviewsOpen(UIViewController *controller) {
     NSNumber *openStamp = objc_getAssociatedObject(controller, &kDKPanelOpenStampKey);
     if (!openStamp) return;
     CFTimeInterval elapsed = CACurrentMediaTime() - openStamp.doubleValue;
-    if (elapsed < 0.0 || elapsed > 0.045) return;
-
-    UIView *surface = DKResolveSheetAnimatedSurface(controller);
-    if (!surface || surface == controller.view) return;
-    CGFloat progressLeft = MAX(0.25, 1.0 - elapsed / 0.12);
-    if (![surface.layer animationForKey:DKPageKey]) {
-        CATransform3D start = DKMotionTransformXYScale(0.0, 88.0 * progressLeft, 1.0, 1.0);
-        DKMotionSpringTransformWithVelocity(surface, DKPageKey, start, CATransform3DIdentity,
-                                            17.6, 0.86, 2.4, 0.0, NO);
-    }
-    if (!objc_getAssociatedObject(controller, &kDKCommentInputAnimatedStampKey)) {
-        UIView *siblingInput = DKResolveCommentSiblingInputContainer(controller, surface);
-        if (siblingInput && !siblingInput.hidden) {
-            objc_setAssociatedObject(controller, &kDKCommentInputAnimatedStampKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            CATransform3D start = DKMotionTransformXYScale(0.0, 88.0 * progressLeft, 1.0, 1.0);
-            DKMotionSpringTransformWithVelocity(siblingInput, DKPageKey, start, CATransform3DIdentity,
-                                                17.6, 0.86, 2.4, 0.0, NO);
-        }
-    }
-    if (!objc_getAssociatedObject(controller, &kDKCommentListAnimatedStampKey)) {
-        UIScrollView *commentList = DKFindPrimaryScrollView(surface, 6);
-        if (commentList && commentList != surface && !commentList.hidden) {
-            objc_setAssociatedObject(controller, &kDKCommentListAnimatedStampKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            CATransform3D listStart = DKMotionTransformXYScale(0.0, 22.0 * progressLeft, 1.0, 1.0);
-            DKMotionSpringTransformWithVelocity(commentList, @"dye.commentListCascade", listStart, CATransform3DIdentity,
-                                                16.8, 0.89, 1.8, 0.0, NO);
-        }
-    }
+    if (elapsed < 0.0 || elapsed >= DKMessageRiseDuration) return;
+    DKSyncCommentRise(controller, DKResolveSheetAnimatedSurface(controller), openStamp.doubleValue);
 }
 
 %hook AWECommentContainerViewController

@@ -48,6 +48,9 @@ BOOL DKCommentFloatingEditCardActiveForContainer(UIView * _Nullable container);
 /// 返回当前处于详情页直评悬浮编辑态的 CommentInputContainerView（无时返回 nil）。
 UIView * _Nullable DKCommentActiveDetailEditContainer(void);
 
+/// 详情页快捷评论的文字和工具栏位于玻璃的同级容器，退出编辑时单独复原。
+void DKCommentSyncDetailEditorInk(UIView * _Nullable middle, BOOL dark);
+
 /// 计算「悬浮评论输入框」在 CommentInputContainerView 自身坐标系中的圆角卡片矩形（未激活时返回 CGRectNull）。
 CGRect DKCommentFloatingEditCardFrameInContainer(UIView * _Nullable container);
 

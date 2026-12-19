@@ -5,6 +5,7 @@
 #import "DKMediaSaveRuntime.h"
 #import "DKPublishRegion.h"
 #import "DKUtils.h"
+#import <objc/message.h>
 #import <objc/runtime.h>
 
 static char kDKCommentLineKey;
@@ -44,23 +45,67 @@ static NSString *DKCommentClock(id comment) {
     return [NSString stringWithFormat:@"%@ %02ld:%02ld", day, (long)c.hour, (long)c.minute];
 }
 
+// 顶部「朋友」和推荐页共用 AWEFeedTableViewController。面板挂在外层，
+// 用它绑定的播放控制器判断归属，不让预加载页的全局场景覆盖当前来源。
+static BOOL DKCommentOpenedFromFriends(UICollectionViewCell *cell) {
+    UIViewController *panel = DKMediaControllerForResponder(cell, @"AWECommentContainerViewController");
+    UIViewController *page = DKMediaValue(panel, @"interactionViewController");
+    if ([page isKindOfClass:UIViewController.class]) {
+        for (UIViewController *vc = page; vc; vc = vc.parentViewController) {
+            if ([vc isKindOfClass:NSClassFromString(@"AFDFamiliarViewController")]) return YES;
+        }
+    }
+    NSString *refer = DKMediaValue(panel, @"referString");
+    if ([refer isEqual:@"homepage_familiar"]) return YES;
+    if ([page isKindOfClass:UIViewController.class]) {
+        return DKFeedPagingSceneForController(page, nil) == DKSmartFeedSceneFriends;
+    }
+    return DKFeedPagingCurrentScene() == DKSmartFeedSceneFriends;
+}
+
+static NSString *DKCommentRegion(id comment) {
+    // 只取这条评论自身的公开属地，不用视频发布地或账号资料代替。
+    static NSArray<NSString *> *keys;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableOrderedSet *names = [NSMutableOrderedSet orderedSetWithArray:
+            @[@"ipLabel", @"IPLabel", @"ipAttribution", @"ip_label", @"ip_attribution"]];
+        // 使用模型本身的 JSON 映射，兼容属性名和接口字段名不一致的版本。
+        Class cls = NSClassFromString(@"AWECommentModel");
+        SEL mapper = NSSelectorFromString(@"JSONKeyPathsByPropertyKey");
+        if (DKMediaMethod(object_getClass(cls), mapper, "@")) {
+            NSDictionary *map = ((id (*)(id, SEL))objc_msgSend)(cls, mapper);
+            if ([map isKindOfClass:NSDictionary.class]) {
+                for (NSString *name in map) {
+                    if ([map[name] isEqual:@"ip_label"] || [map[name] isEqual:@"ip_attribution"]) [names addObject:name];
+                }
+            }
+        }
+        keys = names.array;
+    });
+    for (NSString *key in keys) {
+        if (![comment respondsToSelector:NSSelectorFromString(key)]) continue;
+        id value = DKMediaValue(comment, key);
+        if ([value isKindOfClass:NSAttributedString.class]) value = [value string];
+        NSString *name = DKPublishRegionName(nil, nil, value, nil, nil);
+        if (name.length) return name;
+    }
+    return nil;
+}
+
 static NSString *DKCommentLineText(id comment, NSString *native) {
     NSRange dot = [native rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"·•"]];
     NSString *time = dot.location == NSNotFound ? native : [native substringToIndex:dot.location];
     NSString *place = dot.location == NSNotFound ? nil : [native substringFromIndex:NSMaxRange(dot)];
+    NSCharacterSet *spaces = NSCharacterSet.whitespaceAndNewlineCharacterSet;
+    place = [place stringByTrimmingCharactersInSet:spaces];
     if (place.length && ([time containsString:@":"] || !DKPrefBool(DKKeyPublishTimeEnabled))) return native;
     if (DKPrefBool(DKKeyPublishTimeEnabled) && ![time containsString:@":"]) {
         time = DKCommentClock(comment) ?: time;
     }
-    NSCharacterSet *spaces = NSCharacterSet.whitespaceAndNewlineCharacterSet;
     time = [time stringByTrimmingCharactersInSet:spaces];
-    place = [place stringByTrimmingCharactersInSet:spaces];
     if (!place.length && DKPrefBool(DKKeyPublishLocationEnabled)) {
-        for (NSString *key in @[@"ipLabel", @"ipAttribution", @"ip_label"]) {
-            if (![comment respondsToSelector:NSSelectorFromString(key)]) continue;
-            place = DKPublishRegionName(nil, nil, DKMediaValue(comment, key), nil, nil);
-            if (place.length) break;
-        }
+        place = DKCommentRegion(comment);
     }
     if (!place.length || [time containsString:place]) return time;
     return time.length ? [NSString stringWithFormat:@"%@ · %@", time, place] : place;
@@ -75,8 +120,8 @@ static void DKCommentRestoreLine(UICollectionViewCell *cell) {
 
 static void DKCommentLayoutLine(UICollectionViewCell *cell) {
     DKCommentLine *line = objc_getAssociatedObject(cell, &kDKCommentLineKey);
-    if (!cell.window || DKFeedPagingCurrentScene() != DKSmartFeedSceneFriends
-        || !(DKPrefBool(DKKeyPublishTimeEnabled) || DKPrefBool(DKKeyPublishLocationEnabled))) {
+    if (!cell.window || !(DKPrefBool(DKKeyPublishTimeEnabled) || DKPrefBool(DKKeyPublishLocationEnabled))
+        || !DKCommentOpenedFromFriends(cell)) {
         if (line) DKCommentRestoreLine(cell);
         return;
     }
@@ -96,6 +141,17 @@ static void DKCommentLayoutLine(UICollectionViewCell *cell) {
     }
     if (!time || time.hidden || CGRectIsEmpty(time.bounds)) return;
     id comment = DKCommentForCell(cell);
+    if (!comment) {
+        // 首次布局时列表可能还没有为 cell 分配 indexPath，读取当前行已绑定的模型。
+        for (NSString *key in @[@"commentModel", @"comment", @"model"]) {
+            if (![cell respondsToSelector:NSSelectorFromString(key)]) continue;
+            id candidate = DKMediaValue(cell, key);
+            if ([candidate isKindOfClass:NSClassFromString(@"AWECommentModel")]) {
+                comment = candidate;
+                break;
+            }
+        }
+    }
     NSAttributedString *original = line.original ?: time.attributedText;
     if (!original && time.text.length) original = [[NSAttributedString alloc] initWithString:time.text];
     NSString *text = comment ? DKCommentLineText(comment, original.string ?: @"") : nil;
@@ -143,7 +199,7 @@ static void DKCommentLayoutLine(UICollectionViewCell *cell) {
 - (void)didMoveToWindow {
     %orig;
     UICollectionViewCell *cell = (UICollectionViewCell *)self;
-    if (cell.window && DKFeedPagingCurrentScene() == DKSmartFeedSceneFriends) [cell setNeedsLayout];
+    if (cell.window && DKCommentOpenedFromFriends(cell)) [cell setNeedsLayout];
     else DKCommentRestoreLine(cell);
 }
 - (void)prepareForReuse {

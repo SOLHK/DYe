@@ -1814,6 +1814,13 @@ static CGFloat DKInsEstimateProfileHeaderHeight(UIViewController *ownerVC, CGFlo
 
 static void DKInsSyncProfileOwnerNavigation(UIViewController *owner);
 
+// 页头随列表滚动，其局部安全区会在下拉时缩小。导航栏和宿主测高共用窗口坐标。
+static CGFloat DKInsProfileHeaderNavOffset(UIView *header, UIViewController *owner) {
+    UIWindow *window = header.window ?: owner.viewIfLoaded.window;
+    CGFloat top = window ? window.safeAreaInsets.top : header.safeAreaInsets.top;
+    return 44.0 + (!window && top < 20.0 ? 54.0 : top);
+}
+
 static void DKInsSyncProfileHeaderVC(AWEProfileHeaderContainerViewController *headerVC) {
     if (!headerVC || !headerVC.isViewLoaded) return;
     UIViewController *ownerVC = DKInsProfResolveHeaderOwnerVC(headerVC);
@@ -1857,9 +1864,7 @@ static void DKInsSyncProfileHeaderVC(AWEProfileHeaderContainerViewController *he
     if (insHeader.superview != root) [root addSubview:insHeader];
     else if (root.subviews.lastObject != insHeader) [root bringSubviewToFront:insHeader];
 
-    CGFloat topSafe = root.safeAreaInsets.top;
-    if (topSafe < 20.0 && root.window) topSafe = root.window.safeAreaInsets.top;
-    CGFloat navOffset = topSafe + 44.0;
+    CGFloat navOffset = DKInsProfileHeaderNavOffset(root, ownerVC);
     CGFloat w = CGRectGetWidth(root.bounds);
     UIUserInterfaceStyle style = DKInsPageInterfaceStyle(root);
     BOOL styleChanged = (insHeader.overrideUserInterfaceStyle != style);
@@ -1897,13 +1902,15 @@ static void DKInsSyncProfileHeaderVC(AWEProfileHeaderContainerViewController *he
     if (!CGRectEqualToRect(insHeader.frame, desired)) {
         insHeader.frame = desired;
     }
-    if ([root.superview isKindOfClass:NSClassFromString(@"AWERLTabListTopView")]) {
-        DKInsAlignSearchProfileEntry(ownerVC, root.superview);
-    }
+    UIView *top = [root.superview isKindOfClass:NSClassFromString(@"AWERLTabListTopView")] ? root.superview : nil;
+    if (top) DKInsAlignSearchProfileEntry(ownerVC, top);
     BOOL dark = style == UIUserInterfaceStyleDark;
     DKInsProfSaveAndSetBg(root, DKInsPageBackground(dark));
     CGFloat expectedContainerH = navOffset + headerH;
-    BOOL containerMismatch = (CGRectGetHeight(root.bounds) > 20.0
+    // 原生回弹期间的临时拉伸不能触发 updateHeader，否则列表会被重置回顶部。
+    UIScrollView *list = [top.superview isKindOfClass:UIScrollView.class] ? (UIScrollView *)top.superview : nil;
+    BOOL overscrolling = list && list.contentOffset.y < -list.adjustedContentInset.top - 0.5;
+    BOOL containerMismatch = (!overscrolling && CGRectGetHeight(root.bounds) > 20.0
                               && fabs(CGRectGetHeight(root.bounds) - expectedContainerH) > 0.5);
     if (!gDKInsUpdatingProfileHeader
         && ((!firstCreate && fabs(previousHeaderHeight - headerH) > 0.5) || containerMismatch)) {
@@ -2781,11 +2788,8 @@ static void DKInsProfHandleHeaderUserUpdated(AWEProfileHeaderContainerViewContro
     DKInstagramProfileHeaderView *insHeader = objc_getAssociatedObject(self, &kDKInsProfHeaderOverlayKey);
     CGFloat w = self.isViewLoaded ? CGRectGetWidth(self.view.bounds) : CGRectGetWidth(UIScreen.mainScreen.bounds);
     if (w < 200.0) w = CGRectGetWidth(UIScreen.mainScreen.bounds);
-    CGFloat topSafe = self.isViewLoaded ? self.view.safeAreaInsets.top : 54.0;
-    if (topSafe < 20.0 && self.viewIfLoaded.window) topSafe = self.viewIfLoaded.window.safeAreaInsets.top;
-    if (topSafe < 20.0) topSafe = 54.0;
     CGFloat h = insHeader ? [insHeader preferredHeightForWidth:w] : DKInsEstimateProfileHeaderHeightForUser(user, isSelf, w);
-    return topSafe + 44.0 + h;
+    return DKInsProfileHeaderNavOffset(self.viewIfLoaded, owner) + h;
 }
 
 %end

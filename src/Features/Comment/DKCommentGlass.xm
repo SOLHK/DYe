@@ -99,6 +99,7 @@ static char kGlassClearModeKey;         // 玻璃：当前 effect 是否按 Clea
 static char kGlassMaterializingKey;     // 玻璃：已排入 materialize，防止重复排队
 static char kFoldMaskedHiddenKey;       // 被折叠条盖住的兄弟：抖音原本的 hidden
 static char kDarkInkOrigTextColorKey;   // 暗色反色：UILabel/UITextView 原 textColor
+static char kDetailEditorInkKey, kDetailTypingColorKey;
 static char kDarkInkOrigAttrTextKey;    // 暗色反色：UILabel/YYLabel 原 attributedText
 static char kDarkInkOrigLayoutKey;      // 暗色反色：YYLabel 原 textLayout
 static char kDarkInkAppliedLayoutKey;   // 暗色反色：YYLabel 已应用的反色 textLayout
@@ -1313,6 +1314,10 @@ static void DKApplyDarkInkToViewTree(UIView *root, NSUInteger depth) {
         UIColor *invTC = DKInvertColorForDarkGlass(tv.textColor ?: fallbackTC);
         if (invTC) {
             objc_setAssociatedObject(tv, &kDarkInkOrigTextColorKey, tv.textColor ?: fallbackTC, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (!objc_getAssociatedObject(tv, &kDetailTypingColorKey)) {
+                objc_setAssociatedObject(tv, &kDetailTypingColorKey, tv.typingAttributes[NSForegroundColorAttributeName] ?: NSNull.null,
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
             [gDarkInkViews addObject:tv];
             tv.textColor = invTC;
             NSMutableDictionary *typing = [tv.typingAttributes mutableCopy] ?: [NSMutableDictionary dictionary];
@@ -1491,7 +1496,17 @@ static void DKRestoreDarkInkForView(UIView *view) {
     UIColor *origTC = objc_getAssociatedObject(view, &kDarkInkOrigTextColorKey);
     if (origTC) {
         if ([view isKindOfClass:UILabel.class]) ((UILabel *)view).textColor = origTC;
-        else if ([view isKindOfClass:UITextView.class]) ((UITextView *)view).textColor = origTC;
+        else if ([view isKindOfClass:UITextView.class]) {
+            UITextView *tv = (UITextView *)view;
+            tv.textColor = origTC;
+            id color = objc_getAssociatedObject(tv, &kDetailTypingColorKey);
+            if (color) {
+                NSMutableDictionary *typing = [tv.typingAttributes mutableCopy];
+                typing[NSForegroundColorAttributeName] = color == NSNull.null ? nil : color;
+                tv.typingAttributes = typing;
+                objc_setAssociatedObject(tv, &kDetailTypingColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+        }
         else if ([view isKindOfClass:UIButton.class]) [(UIButton *)view setTitleColor:origTC forState:UIControlStateNormal];
         else if ([view respondsToSelector:@selector(setTextColor:)]) {
             ((void (*)(id, SEL, id))objc_msgSend)(view, @selector(setTextColor:), origTC);
@@ -1541,6 +1556,28 @@ static void DKRestoreDarkInkForView(UIView *view) {
         objc_setAssociatedObject(view, &kDarkInkOrigImageKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     gDarkInkWriting = NO;
+}
+
+void DKCommentSyncDetailEditorInk(UIView *middle, BOOL dark) {
+    if (!middle || gDarkInkWriting) return;
+    NSHashTable<UIView *> *editor = objc_getAssociatedObject(middle, &kDetailEditorInkKey);
+    if (!dark) {
+        for (UIView *item in editor.allObjects) DKRestoreDarkInkForView(item);
+        objc_setAssociatedObject(middle, &kDetailEditorInkKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    if (!editor) {
+        editor = [NSHashTable weakObjectsHashTable];
+        objc_setAssociatedObject(middle, &kDetailEditorInkKey, editor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    // 复用面板的单色图标和富文本处理，但独立保存快捷评论的颜色，面板关闭不能清掉当前编辑态。
+    NSHashTable<UIView *> *panel = gDarkInkViews;
+    NSInteger mode = gCommentInkMode;
+    gDarkInkViews = editor;
+    gCommentInkMode = 1;
+    DKApplyDarkInkToViewTree(middle, 0);
+    gCommentInkMode = mode;
+    gDarkInkViews = panel;
 }
 
 static void DKRestoreAllDarkInk(void) {
@@ -2286,6 +2323,7 @@ static void DKCommentNotifyInputContainerGeometryChanged(UIView *view) {
                 DKApplyGlassStyle(DKPluginInterfaceStyle(gLastPanelSlot), YES);
                 DKCommentGlassRefreshActiveController();
                 DKSyncCommentDarkInkForActivePanel();
+                [DKCommentActiveDetailEditContainer() setNeedsLayout];
             }
         }];
     }

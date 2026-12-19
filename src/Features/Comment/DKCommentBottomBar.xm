@@ -1152,8 +1152,7 @@ static void DKApplyFloatingInputContainerAppearance(UIView *container, BOOL floa
 #pragma mark - 悬浮评论输入框（键盘弹起圆角卡片，图五形态）
 
 static BOOL DKCommentEditCardShouldUseDarkStyle(UIView *container, AWECommentContainerViewController *controller) {
-    (void)controller;
-    if (DKGlassOSAvailable() && DKPrefBool(DKKeyCommentGlass)) {
+    if (controller && DKGlassOSAvailable() && DKPrefBool(DKKeyCommentGlass)) {
         UIUserInterfaceStyle gs = DKCommentGlassEffectiveStyle();
         if (gs != UIUserInterfaceStyleUnspecified) return (gs == UIUserInterfaceStyleDark);
     }
@@ -1547,6 +1546,7 @@ static void DKRestoreFloatingEditCardAppearance(UIView *container) {
     }
 
     if (gDetailEditContainer == container) {
+        DKCommentSyncDetailEditorInk(DKCommentFindMiddleContainerSubview(container), NO);
         gDetailEditContainer = nil;
         // The editing card just restored its cached native field background.
         // Reconcile the stationary capsule in this layout transaction.
@@ -1860,6 +1860,7 @@ static void DKApplyFloatingEditCardAppearance(UIView *container, BOOL activeCard
     CGFloat containerW = CGRectGetWidth(container.bounds);
     CGFloat containerH = CGRectGetHeight(container.bounds);
     UIView *middle = DKCommentFindMiddleContainerSubview(container);
+    if (!owner) DKCommentSyncDetailEditorInk(middle, dark);
     UIView *kbView = DKCommentFindKeyboardLayoutSubview(container);
     UIView *field = DKFindFloatingInputField(container);
 

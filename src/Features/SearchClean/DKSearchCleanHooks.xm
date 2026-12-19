@@ -50,6 +50,7 @@ static BOOL DKSearchColorIsOpaqueLight(UIColor *color, UITraitCollection *traits
 
 static id DKSearchObjProperty(id obj, NSString *selName);
 static NSInteger DKSearchCurrentGlassMode(void);
+static char kDKSearchAppliedViewBgKey;
 
 static UIViewController *DKSearchOwningSearchVC(UIView *view) {
     for (UIResponder *r = view; r; r = r.nextResponder) {
@@ -89,6 +90,11 @@ static BOOL DKSearchReturningFromVideo(UIViewController *vc) {
 static BOOL DKSearchIsDarkAppearanceForVC(UIViewController *vc, UIView *view) {
     UIView *root = vc.viewIfLoaded ?: view;
     UITraitCollection *traits = root.traitCollection ?: view.traitCollection;
+    // 加载时的白底和上次由插件写入的深色都不能作为宿主切换主题的依据。
+    if (DKAppearanceFollowsDouyin()) {
+        BOOL dark = DKDouyinInterfaceStyle(root) == UIUserInterfaceStyleDark;
+        if (dark || [root.backgroundColor isEqual:objc_getAssociatedObject(root, &kDKSearchAppliedViewBgKey)]) return dark;
+    }
     if (root && DKSearchColorIsOpaqueDark(root.backgroundColor, traits)) return YES;
     if (root && DKSearchColorIsOpaqueLight(root.backgroundColor, traits)) return NO;
     for (UIView *anc = view; anc; anc = anc.superview) {
@@ -167,7 +173,6 @@ static NSHashTable<UIViewController *> *gDKSearchActiveVCs = nil;
 static BOOL gDKSearchThemeMutating = NO;
 
 static char kDKSearchOrigViewBgKey;
-static char kDKSearchAppliedViewBgKey;
 static char kDKSearchOrigLayerBgKey;
 static char kDKSearchAppliedLayerBgKey;
 static char kDKSearchOrigTextColorKey;
@@ -260,7 +265,8 @@ static UIColor *DKSearchRemapInkForDark(UIColor *color, UITraitCollection *trait
     if (b > r + 0.10 && b >= g && sat >= 0.22) {
         return [UIColor colorWithRed:0.45 green:0.74 blue:1.0 alpha:MAX(a, 0.92)];
     }
-    if (sat < 0.32 && lum < 0.56) {
+    // 搜索双列卡片的标题和作者使用 #161823，亮度很低但相对饱和度约为 0.37。
+    if ((sat < 0.32 || maxC - minC < 0.06) && lum < 0.56) {
         CGFloat outAlpha = defaultWhiteAlpha;
         if (a < 0.45 || lum > 0.40) {
             outAlpha = MIN(defaultWhiteAlpha, 0.50);
@@ -308,7 +314,7 @@ static NSAttributedString *DKSearchRemapAttributedForDark(NSAttributedString *sr
 static void DKSearchSetTrackedViewBg(UIView *view, UIColor *targetColor) {
     if (!view || !targetColor) return;
     UIColor *applied = objc_getAssociatedObject(view, &kDKSearchAppliedViewBgKey);
-    if (applied && [view.backgroundColor isEqual:targetColor]) return;
+    if ([view.backgroundColor isEqual:targetColor]) return;
     if (!objc_getAssociatedObject(view, &kDKSearchOrigViewBgKey)
         || (applied && view.backgroundColor && ![view.backgroundColor isEqual:applied])) {
         objc_setAssociatedObject(view, &kDKSearchOrigViewBgKey, view.backgroundColor ?: NSNull.null,
@@ -316,9 +322,9 @@ static void DKSearchSetTrackedViewBg(UIView *view, UIColor *targetColor) {
     }
     objc_setAssociatedObject(view, &kDKSearchAppliedViewBgKey, targetColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     DKSearchTrackThemedView(view);
-    if (![view.backgroundColor isEqual:targetColor]) {
-        view.backgroundColor = targetColor;
-    }
+    BOOL wasLight = DKSearchColorIsOpaqueLight(view.backgroundColor, view.traitCollection);
+    view.backgroundColor = targetColor;
+    if (wasLight) [view.layer removeAnimationForKey:@"backgroundColor"];
 }
 
 static void DKSearchSetTrackedLayerBg(CALayer *layer, UIColor *targetColor) {
@@ -383,7 +389,7 @@ static void DKSearchApplyDarkToIconView(UIImageView *iv, CGFloat whiteAlpha) {
     if (!iv || iv.isHidden || !iv.image) return;
     CGRect b = iv.bounds;
     if (CGRectGetWidth(b) > 34.0 || CGRectGetHeight(b) > 34.0) return;
-    if (CGRectGetWidth(b) >= 22.0 && iv.clipsToBounds && iv.layer.cornerRadius >= 9.0) return;
+    if (iv.clipsToBounds && iv.layer.cornerRadius >= 8.0 && CGRectGetWidth(b) >= 16.0) return;
     NSString *cls = NSStringFromClass(iv.class);
     if ([cls containsString:@"Avatar"] || [cls containsString:@"Cover"]) return;
 
@@ -659,6 +665,24 @@ static void DKSearchSyncTextFieldAppearance(UITextField *tf, BOOL dark) {
     }
 }
 
+// 41.6 顶部 150pt 皮肤、筛选栏和结果列表各有独立背景。全屏浮层内部还会异步绘制渐变。
+static void DKSearchSyncSkin(UIView *host, BOOL dark) {
+    if (dark && DKSearchColorIsOpaqueLight(host.backgroundColor, host.traitCollection))
+        DKSearchSetTrackedViewBg(host, DKSearchUnifiedDarkColor());
+    for (UIView *part in host.subviews) {
+        NSString *cls = NSStringFromClass(part.class);
+        if ([cls isEqualToString:@"AWESearchBackgroundImageView"] ||
+            [cls isEqualToString:@"AWESearchFloatingBackgroundImageView"] ||
+            [cls isEqualToString:@"AWESearchFloatingBackgroundColorView"] ||
+            [cls isEqualToString:@"AWESearchBackgroundGradientView"]) {
+            DKAdjustPresentationAlphaForOwner(part, @"search.result.skin", dark ? 0.0 : 1.0);
+            if (dark) DKSearchTrackThemedView(part);
+        } else if (dark && [cls isEqualToString:@"AWESearchBackgroundColorView"]) {
+            DKSearchSetTrackedViewBg(part, DKSearchUnifiedDarkColor());
+        }
+    }
+}
+
 static void DKSearchApplyDarkSubtree(UIView *node, UIColor *unifiedDark, CGFloat pageWidth,
                                      BOOL insideSearchBar, NSUInteger depth) {
     if (!node || depth > 15) return;
@@ -677,8 +701,11 @@ static void DKSearchApplyDarkSubtree(UIView *node, UIColor *unifiedDark, CGFloat
     BOOL isSearchBarNode = insideSearchBar || [cls containsString:@"SearchBar"];
     // Lynx 在创建时通过 globalProps 接收外观。UI 遍历止于容器，避免重入 JS 生命周期。
     if ([cls containsString:@"LynxView"]) return;
-    if ([cls isEqualToString:@"AWESearchBackgroundImageView"]
-        || [cls isEqualToString:@"AWESearchFloatingBackgroundImageView"]) return;
+    if ([cls isEqualToString:@"AWESearchBackgroundView"] ||
+        [cls isEqualToString:@"AWESearchFloatingBackgroundView"]) {
+        DKSearchSyncSkin(node, YES);
+        return;
+    }
 
     if ([node isKindOfClass:UITextField.class]) {
         DKSearchSyncTextFieldAppearance((UITextField *)node, YES);
@@ -856,6 +883,7 @@ static void DKSearchRestoreThemedArtifacts(void) {
     gDKSearchThemeMutating = YES;
     for (UIView *v in gDKSearchThemedViews.allObjects) {
         if (!v) continue;
+        DKAdjustPresentationAlphaForOwner(v, @"search.result.skin", 1.0);
         id origBg = objc_getAssociatedObject(v, &kDKSearchOrigViewBgKey);
         if (origBg) {
             v.backgroundColor = (origBg == NSNull.null) ? nil : (UIColor *)origBg;
@@ -874,7 +902,9 @@ static void DKSearchRestoreThemedArtifacts(void) {
         id origAttr = objc_getAssociatedObject(v, &kDKSearchOrigAttrTextKey);
         if (origAttr) {
             SEL setAttrSel = NSSelectorFromString(@"setAttributedText:");
-            if ([origAttr isKindOfClass:NSAttributedString.class] && [v respondsToSelector:setAttrSel]) {
+            // 复用后的卡片已经显示另一条内容，切回浅色不能写回上一条标题。
+            if ([origAttr isKindOfClass:NSAttributedString.class] && [v respondsToSelector:setAttrSel]
+                && (![v isKindOfClass:UILabel.class] || [[(UILabel *)v text] isEqualToString:[origAttr string]])) {
                 ((void (*)(id, SEL, id))objc_msgSend)(v, setAttrSel, origAttr);
             }
             objc_setAssociatedObject(v, &kDKSearchOrigAttrTextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -963,24 +993,66 @@ static void DKSearchRestoreThemedArtifacts(void) {
     gDKSearchThemeMutating = NO;
 }
 
-// 41.6 的搜索结果在深色底板之上异步铺了一层浅色皮肤。只处理结果页根视图的两组背景，
-// 保留原始图片、透明度动画与卡片配图。布局阶段不再反复遍历整页。
-static void DKSearchSyncResultBackground(UIViewController *result, BOOL dark) {
-    UIView *root = result.viewIfLoaded;
+// 宿主在加载、切词和回到搜索中间页时重设底色。同步修正当前页的直接背景，
+// 不等下一轮 dispatch_async，也不在布局回调中递归扫描列表和 Lynx。
+static void DKSearchSyncPageBackground(UIViewController *vc) {
+    UIView *root = vc.viewIfLoaded;
+    if (!root || gDKSearchThemeMutating) return;
+    UIViewController *owner = DKSearchOwningSearchVC(root) ?: vc;
+    if (!DKSearchEffectiveDarkForVC(owner, root)) return;
+    UIColor *bg = DKSearchResolveTargetDarkColor(owner, root);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    DKSearchSetTrackedViewBg(root, bg);
+    if (owner != vc) DKSearchSetTrackedViewBg(owner.viewIfLoaded, bg);
+    CGFloat width = CGRectGetWidth(root.bounds);
     for (UIView *host in root.subviews) {
         NSString *name = NSStringFromClass(host.class);
-        if (![name isEqualToString:@"AWESearchBackgroundView"] &&
-            ![name isEqualToString:@"AWESearchFloatingBackgroundView"]) continue;
-        for (UIView *part in host.subviews) {
-            NSString *cls = NSStringFromClass(part.class);
-            if ([cls isEqualToString:@"AWESearchBackgroundImageView"] ||
-                [cls isEqualToString:@"AWESearchFloatingBackgroundImageView"]) {
-                DKAdjustPresentationAlphaForOwner(part, @"search.result.skin", dark ? 0.0 : 1.0);
-            } else if (dark && [cls isEqualToString:@"AWESearchBackgroundColorView"]) {
-                DKSearchSetTrackedViewBg(part, DKSearchUnifiedDarkColor());
+        if ([name isEqualToString:@"AWESearchBackgroundView"] ||
+            [name isEqualToString:@"AWESearchFloatingBackgroundView"]) {
+            DKSearchSyncSkin(host, YES);
+        } else if (CGRectGetWidth(host.bounds) >= width * 0.90 &&
+                   ![host isKindOfClass:UIImageView.class] && DKSearchColorIsOpaqueLight(host.backgroundColor, host.traitCollection)) {
+            DKSearchSetTrackedViewBg(host, bg);
+        }
+        if ([name isEqualToString:@"SearchCachalotView"] || [name isEqualToString:@"AWESeachFullPageLoadingView"]) {
+            for (UIView *part in host.subviews) {
+                if (CGRectGetWidth(part.bounds) >= width * 0.90 && ![part isKindOfClass:UIImageView.class]
+                    && DKSearchColorIsOpaqueLight(part.backgroundColor, part.traitCollection))
+                    DKSearchSetTrackedViewBg(part, bg);
             }
         }
     }
+    [CATransaction commit];
+}
+
+// 搜索中间页把原生双列列表嵌在 LynxViewPager 下方。通过控制器访问原生列表，
+// 不穿透 Lynx 树，也不影响使用同一个 AWEDCFeedListViewController 的个人主页。
+static void DKSearchSyncMiddleCard(UICollectionViewCell *cell, CGFloat width) {
+    UIView *content = cell.contentView;
+    if (DKSearchColorIsOpaqueLight(content.backgroundColor, content.traitCollection)) {
+        DKSearchSetTrackedViewBg(content, [UIColor colorWithWhite:31.0 / 255.0 alpha:1.0]);
+    }
+    DKSearchApplyDarkSubtree(cell, DKSearchUnifiedDarkColor(), width, NO, 1);
+}
+
+static void DKSearchSyncMiddleList(UIViewController *list, BOOL refreshCards) {
+    UIViewController *middle = list.parentViewController;
+    if (![middle isKindOfClass:NSClassFromString(@"AWESearchMiddleFeedViewController")] || !list.isViewLoaded) return;
+    if (gDKSearchThemeMutating || !DKSearchEffectiveDarkForVC(middle.parentViewController ?: middle, list.view)) return;
+    UICollectionView *grid = DKSearchObjProperty(list, @"collectionView");
+    UIColor *bg = DKSearchUnifiedDarkColor();
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    DKSearchSetTrackedViewBg(list.view, bg);
+    // 不透明列表底板覆盖后方的浅色 AWEGradientView，保留封面原图。
+    DKSearchSetTrackedViewBg(grid, bg);
+    if (refreshCards) {
+        for (UICollectionViewCell *cell in grid.visibleCells) {
+            DKSearchSyncMiddleCard(cell, CGRectGetWidth(grid.bounds));
+        }
+    }
+    [CATransaction commit];
 }
 
 static void DKSearchUnifyDarkHeaderForVC(UIViewController *vc) {
@@ -992,13 +1064,6 @@ static void DKSearchUnifyDarkHeaderForVC(UIViewController *vc) {
     UIView *root = vc.view;
     BOOL followSystem = !DKAppearanceFollowsDouyin();
     BOOL dark = DKSearchEffectiveDarkForVC(vc, root);
-    UIViewController *result = DKSearchObjProperty(vc, @"searchResultViewController");
-    if ([result isKindOfClass:UIViewController.class]) DKSearchSyncResultBackground(result, dark);
-    for (UIViewController *child in vc.childViewControllers) {
-        if (child != result && [child isKindOfClass:NSClassFromString(@"AWESearchResultViewController")]) {
-            DKSearchSyncResultBackground(child, dark);
-        }
-    }
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -1056,6 +1121,12 @@ static void DKSearchUnifyDarkHeaderForVC(UIViewController *vc) {
     }
 
     DKSearchApplyDarkSubtree(root, unified, pageW, NO, 0);
+    for (UIViewController *child in vc.childViewControllers) {
+        if (![child isKindOfClass:NSClassFromString(@"AWESearchMiddleFeedViewController")]) continue;
+        for (UIViewController *list in child.childViewControllers) {
+            if ([list isKindOfClass:NSClassFromString(@"AWEDCFeedListViewController")]) DKSearchSyncMiddleList(list, YES);
+        }
+    }
     for (NSString *prop in @[ @"searchMiddleViewController", @"searchResultViewController", @"searchSugViewController" ]) {
         UIViewController *child = DKSearchObjProperty(vc, prop);
         if ([child isKindOfClass:UIViewController.class] && child.isViewLoaded && ![child.view isDescendantOfView:root]) {
@@ -1081,8 +1152,9 @@ static void DKSearchFastHeaderSyncOnPopIfEligible(UIViewController *vc) {
 }
 
 static void DKSearchScheduleCoalescedDarkPass(UIViewController *vc) {
-    if (!vc || gDKSearchThemeMutating || DKInsIsNativeSystemThemeSyncing()
-        || objc_getAssociatedObject(vc, &kDKSearchCoalescedPassKey)) return;
+    if (!vc || gDKSearchThemeMutating || DKInsIsNativeSystemThemeSyncing()) return;
+    DKSearchSyncPageBackground(vc);
+    if (objc_getAssociatedObject(vc, &kDKSearchCoalescedPassKey)) return;
     objc_setAssociatedObject(vc, &kDKSearchCoalescedPassKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak UIViewController *weakVC = vc;
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -1620,6 +1692,7 @@ static void DKSearchQueryChanged(UIViewController *vc, id text) {
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
     UIViewController *vc = (UIViewController *)self;
+    DKSearchSyncPageBackground(vc);
     UIViewController *owner = vc.viewIfLoaded ? DKSearchOwningSearchVC(vc.viewIfLoaded) : nil;
     id<UIViewControllerTransitionCoordinator> tc = vc.transitionCoordinator ?: vc.navigationController.transitionCoordinator;
     if (owner && objc_getAssociatedObject(owner, @selector(dk_searchInitialDarkThemed)) && tc != nil) {
@@ -1632,8 +1705,86 @@ static void DKSearchQueryChanged(UIViewController *vc, id text) {
 }
 - (void)viewDidLayoutSubviews {
     %orig;
-    UIViewController *vc = (UIViewController *)self;
-    DKSearchSyncResultBackground(vc, DKSearchEffectiveDarkForVC(vc, vc.viewIfLoaded));
+    DKSearchSyncPageBackground((id)self);
+}
+%end
+%end
+
+%group DKSearchLoadingBackground
+%hook AWEGeneralSearchCachalotViewController
+- (void)viewDidLayoutSubviews {
+    %orig;
+    DKSearchSyncPageBackground((id)self);
+}
+- (void)p_updateLoadingView {
+    %orig;
+    DKSearchSyncPageBackground((id)self);
+}
+%end
+%end
+
+%group DKSearchMiddleGrid
+%hook AWEDCFeedListViewController
+- (void)viewDidLayoutSubviews {
+    %orig;
+    DKSearchSyncMiddleList((id)self, NO);
+}
+- (void)collectionView:(UICollectionView *)grid willDisplayCell:(UICollectionViewCell *)cell forItemAtIndexPath:(NSIndexPath *)path {
+    %orig;
+    UIViewController *middle = [(UIViewController *)self parentViewController];
+    if (![middle isKindOfClass:NSClassFromString(@"AWESearchMiddleFeedViewController")]) return;
+    if (gDKSearchThemeMutating || !DKSearchEffectiveDarkForVC(middle.parentViewController ?: middle, grid)) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    DKSearchSyncMiddleCard(cell, CGRectGetWidth(grid.bounds));
+    [CATransaction commit];
+}
+%end
+%end
+
+%group DKSearchGridTheme
+%hook AWEDCFeedBaseCell
+- (void)updateColorWithTheme:(long long)theme {
+    %orig;
+    UICollectionViewCell *cell = (id)self;
+    if (!cell.window || gDKSearchThemeMutating ||
+        !DKSearchColorIsOpaqueLight(cell.contentView.backgroundColor, cell.traitCollection)) return;
+    UIViewController *owner = DKSearchOwningSearchVC(cell);
+    if (!owner || !DKSearchEffectiveDarkForVC(owner, cell)) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    DKSearchSyncMiddleCard(cell, CGRectGetWidth(cell.window.bounds));
+    [CATransaction commit];
+}
+%end
+%end
+
+static void DKSearchSyncMountedSkin(UIView *host) {
+    UIViewController *owner = DKSearchOwningSearchVC(host);
+    if (!owner || gDKSearchThemeMutating) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    DKSearchSyncSkin(host, DKSearchEffectiveDarkForVC(owner, host));
+    [CATransaction commit];
+}
+
+%group DKSearchBackgroundSkin
+%hook AWESearchBackgroundView
+- (void)layoutSubviews {
+    %orig;
+    DKSearchSyncMountedSkin((id)self);
+}
+%end
+%hook AWESearchBackgroundColorView
+- (void)updateWithModel:(id)model {
+    %orig;
+    DKSearchSyncMountedSkin([(UIView *)self superview]);
+}
+%end
+%hook AWESearchFloatingBackgroundView
+- (void)layoutSubviews {
+    %orig;
+    DKSearchSyncMountedSkin((id)self);
 }
 %end
 %end
@@ -1675,6 +1826,7 @@ static void DKSearchQueryChanged(UIViewController *vc, id text) {
 - (void)viewDidLayoutSubviews {
     %orig;
     UIViewController *vc = (UIViewController *)self;
+    DKSearchSyncPageBackground(vc);
     if (vc.navigationController.transitionCoordinator != nil) {
         return;
     }
@@ -1722,6 +1874,7 @@ static void DKSearchQueryChanged(UIViewController *vc, id text) {
     %orig;
     UIViewController *vc = (UIViewController *)self;
     if ([vc isKindOfClass:NSClassFromString(@"AWESearchViewController")]) {
+        if ([child isKindOfClass:UIViewController.class]) DKSearchSyncPageBackground(child);
         DKSearchScheduleCoalescedDarkPass(vc);
     }
 }
@@ -1729,6 +1882,7 @@ static void DKSearchQueryChanged(UIViewController *vc, id text) {
     %orig;
     UIViewController *vc = (UIViewController *)self;
     if ([vc isKindOfClass:NSClassFromString(@"AWESearchViewController")]) {
+        if ([child isKindOfClass:UIViewController.class]) DKSearchSyncPageBackground(child);
         DKSearchScheduleCoalescedDarkPass(vc);
     }
 }
@@ -1778,8 +1932,8 @@ static void DKSearchQueryChanged(UIViewController *vc, id text) {
 
 // 与侧栏、商城、收藏共用挂载回调，其他页面不再重复查询响应链。
 void DKSearchApplyMountedCellTheme(UIView *cell) {
-    if (DKAppearanceFollowsDouyin() || DKPluginInterfaceStyle(cell) != UIUserInterfaceStyleDark
-        || DKSearchHasActiveNavigationTransition(cell)) return;
+    if (gDKSearchThemeMutating || DKPluginInterfaceStyle(cell) != UIUserInterfaceStyleDark) return;
+    if ([cell isKindOfClass:NSClassFromString(@"AWEDCFeedBaseCell")]) return; // 双列在 willDisplayCell 读取绑定后的内容。
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     DKSearchApplyDarkSubtree(cell, DKSearchUnifiedDarkColor(), CGRectGetWidth(cell.window.bounds), NO, 1);
@@ -2079,6 +2233,24 @@ void DKSearchInstallNativeHooks(void) {
     if (!resultsMotion && NSClassFromString(@"AWESearchResultViewController")) {
         %init(DKSearchResultsMotion);
         resultsMotion = YES;
+    }
+    static BOOL loadingInstalled, middleGridInstalled, gridThemeInstalled, skinInstalled;
+    if (!loadingInstalled && class_getInstanceMethod(NSClassFromString(@"AWEGeneralSearchCachalotViewController"), @selector(p_updateLoadingView))) {
+        %init(DKSearchLoadingBackground);
+        loadingInstalled = YES;
+    }
+    if (!middleGridInstalled && class_getInstanceMethod(NSClassFromString(@"AWEDCFeedListViewController"), @selector(collectionView:willDisplayCell:forItemAtIndexPath:))) {
+        %init(DKSearchMiddleGrid);
+        middleGridInstalled = YES;
+    }
+    if (!gridThemeInstalled && class_getInstanceMethod(NSClassFromString(@"AWEDCFeedBaseCell"), @selector(updateColorWithTheme:))) {
+        %init(DKSearchGridTheme);
+        gridThemeInstalled = YES;
+    }
+    if (!skinInstalled && NSClassFromString(@"AWESearchBackgroundView") && NSClassFromString(@"AWESearchFloatingBackgroundView")
+        && class_getInstanceMethod(NSClassFromString(@"AWESearchBackgroundColorView"), @selector(updateWithModel:))) {
+        %init(DKSearchBackgroundSkin);
+        skinInstalled = YES;
     }
     static BOOL customBarGlassInstalled;
     Class customBarCls = NSClassFromString(@"AWECustomSearchBar");
