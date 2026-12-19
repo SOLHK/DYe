@@ -409,9 +409,10 @@ static void test_round2_paging_nav_and_adaptive_speed(void) {
 
 static void test_instagram_topbar_restricted_horizontal_swipe(void) {
     // 1. Two visible buttons [Reels(0), 好友(1)]:
-    // On Reels (0): swipe left (dx < 0) switches to 好友 (1)
-    CHECK(DKInsTopBarSwipeTargetIndex(0, 2, -64.0, 4.0, -320.0, 1) == 1);
-    CHECK(DKInsTopBarSwipeTargetIndex(0, 2, -28.0, 3.0, -520.0, 1) == 1);
+    // Reels never selects Friends on left drag, flick or release.
+    CHECK(DKInsTopBarSwipeTargetIndex(0, 2, -64.0, 4.0, -320.0, 1) == -1);
+    CHECK(DKInsTopBarSwipeTargetIndex(0, 2, -28.0, 3.0, -520.0, 1) == -1);
+    CHECK(DKInsTopBarSwipeTargetIndex(0, 2, -120.0, 0.0, -900.0, 0) == -1);
     // On Reels (0): swipe right (dx > 0) stays blocked at left edge (-1, never slides out 热点/侧栏)
     CHECK(DKInsTopBarSwipeTargetIndex(0, 2, 72.0, 2.0, 620.0, 1) == -1);
     CHECK(DKInsTopBarSwipeTargetIndex(0, 2, 120.0, 0.0, 900.0, 0) == -1);
@@ -419,7 +420,7 @@ static void test_instagram_topbar_restricted_horizontal_swipe(void) {
     // On 好友 (1): swipe right (dx > 0) switches back to Reels (0)
     CHECK(DKInsTopBarSwipeTargetIndex(1, 2, 62.0, -5.0, 280.0, 1) == 0);
     CHECK(DKInsTopBarSwipeTargetIndex(1, 2, 26.0, 2.0, 480.0, 1) == 0);
-    // On 好友 (1): swipe left (dx < 0) stays blocked at right edge (-1, never slides out author profile)
+    // On Friends, profile transitions are handled separately from tab switching.
     CHECK(DKInsTopBarSwipeTargetIndex(1, 2, -80.0, 2.0, -640.0, 1) == -1);
     CHECK(DKInsTopBarSwipeTargetIndex(1, 2, -130.0, 0.0, -900.0, 0) == -1);
 
@@ -451,6 +452,8 @@ int main(void) {
     CHECK(DKInsUseAuthorSwipe(1, -62, 2));
     CHECK(!DKInsUseAuthorSwipe(1, 62, 2));
     CHECK(!DKInsUseAuthorSwipe(1, -5, 42));
+    // 41.6 capture: native 88pt bubble at x=176, Friends ends at x=277.
+    CHECK(DKInsDailyBubbleLeft(440, 277, 88) == 287);
     CHECK(DKInsDailyBubbleLeft(440, 278, 88) == 288);
     CHECK(DKInsDailyBubbleLeft(375, 246, 88) == 256);
     CHECK(DKInsDailyBubbleLeft(320, 218, 88) < 0);

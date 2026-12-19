@@ -2243,6 +2243,7 @@ static void DKSetCommentEditing(AWECommentContainerViewController *controller, B
 - (void)layoutSubviews {
     %orig;
     UIView *container = (UIView *)self;
+    DKCommentGlassSyncLightInk(container);
     BOOL floatPref = DKCommentFloatingBarPrefEnabled();
     BOOL cardPref = DKCommentFloatingEditCardPrefEnabled() || DKDetailEditCardEnabled(container);
     BOOL nonFloatEditing = !cardPref && DKCommentInputContainerIsExpandedEditing(container);

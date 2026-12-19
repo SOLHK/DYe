@@ -15,6 +15,7 @@ extern "C" {
 
 /// 给 DYKiller 设置页挂上搜索入口；非本插件的页忽略。
 void DKSearchAttach(UIViewController *page);
+void DKSearchOpen(UIViewController *page);
 
 /// 撤销搜索入口，并撤掉为圆钮预留的底部占位。
 void DKSearchDetach(UIViewController *page);

@@ -90,27 +90,53 @@ static void DKDestructiveIconLayout(AWESettingsTableViewCell *cell) {
     objc_setAssociatedObject(iconView, &kDKTintedIconKey, red, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-#pragma mark - 2.0.7 iOS 27 风格图标底块
+#pragma mark - Dye 星芒与分类图标
 
-// iOS 设置式配色：一级分类各一色，子页里的行继承所属一级分类的颜色，一眼就能分清在哪个大类里。
+// 深蓝到紫罗兰的星空，三颗曲边星芒按 48pt 画布绘制，缩至原生设置行依然清楚。
+UIImage *DKSettingsStarIcon(void) {
+    static UIImage *icon;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(48, 48)];
+        icon = [[renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+            CGContextRef ctx = context.CGContext;
+            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, 48, 48) cornerRadius:13] addClip];
+            CGFloat stops[] = {0.13, 0.15, 0.46, 1, 0.32, 0.29, 0.88, 1, 0.55, 0.50, 1, 1};
+            CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+            CGGradientRef gradient = CGGradientCreateWithColorComponents(space, stops, NULL, 3);
+            CGContextDrawLinearGradient(ctx, gradient, CGPointMake(0, 0), CGPointMake(48, 48), 0);
+            CGGradientRelease(gradient);
+            CGColorSpaceRelease(space);
+            void (^star)(CGFloat, CGFloat, CGFloat, UIColor *) = ^(CGFloat x, CGFloat y, CGFloat r, UIColor *color) {
+                CGContextSaveGState(ctx);
+                CGContextTranslateCTM(ctx, x, y);
+                CGContextScaleCTM(ctx, r * 0.90, r);
+                CGContextMoveToPoint(ctx, 0, -1);
+                for (int i = 0; i < 4; i++) {
+                    CGContextAddCurveToPoint(ctx, 0.16, -0.26, 0.26, -0.16, 1, 0);
+                    CGContextRotateCTM(ctx, M_PI_2);
+                }
+                [color setFill];
+                CGContextFillPath(ctx);
+                CGContextRestoreGState(ctx);
+            };
+            star(20, 26, 17, UIColor.whiteColor);
+            star(34, 13, 7, [UIColor colorWithRed:0.68 green:0.96 blue:1 alpha:1]);
+            star(35, 34, 4.5, UIColor.whiteColor);
+        }] imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    });
+    return icon;
+}
+
+// 同一页面内沿用入口的色系。
 static UIColor *DKCategoryTint(NSInteger index) {
     static NSArray<UIColor *> *palette;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         uint32_t hexes[] = {
-            0xFF2D55, // 粉：风格
-            0x5E5CE6, // 靛：液态玻璃
-            0x0A84FF, // 蓝：底栏
-            0xBF5AF2, // 紫：播放页外观
-            0xFF9F0A, // 橙：播放与画质
-            0x30B0C7, // 青：内容过滤
-            0x34C759, // 绿：界面精简
-            0xFF6482, // 玫：手势
-            0x00C7BE, // 薄荷：媒体保存
-            0x64D2FF, // 天蓝：备份
-            0x8E8E93, // 灰：工具
-            0xFFB340, // 金：版本
-            0xAC8E68, // 棕：作者
+            0x5954CF, 0x147F80, 0x3B6BB3, 0x7A55BB, 0xB25563, 0x416687,
+            0x5651C7, 0x694FC0, 0x4360B4, 0x3E6EAE, 0x426996,
+            0x147F80, 0x247477, 0x187882, 0x55627D, 0x55627D, 0x5651C7, 0x55627D,
         };
         NSMutableArray<UIColor *> *colors = [NSMutableArray array];
         for (size_t i = 0; i < sizeof(hexes) / sizeof(hexes[0]); i++) {
@@ -197,6 +223,23 @@ static BOOL DKIconTileLayout(AWESettingsTableViewCell *cell) {
 }
 
 static void DKIconAppearanceLayout(AWESettingsTableViewCell *cell) {
+    static char nativeIconKey;
+    AWESettingItemModel *item = [cell respondsToSelector:@selector(itemModel)] ? cell.itemModel : nil;
+    UIImageView *image = [cell respondsToSelector:@selector(iconImageView)] ? cell.iconImageView : nil;
+    if ([item.identifier isEqualToString:@"DYKiller"] && [item.title isEqualToString:@"Dye"]) {
+        UIView *tile = objc_getAssociatedObject(cell, &kDKIconTileKey);
+        tile.hidden = YES;
+        if (image.image && image.image != DKSettingsStarIcon()) {
+            objc_setAssociatedObject(image, &nativeIconKey, image.image, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            image.image = DKSettingsStarIcon();
+        }
+        return;
+    }
+    UIImage *native = objc_getAssociatedObject(image, &nativeIconKey);
+    if (native) {
+        if (image.image == DKSettingsStarIcon()) image.image = native;
+        objc_setAssociatedObject(image, &nativeIconKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     if (!DKIconTileLayout(cell)) DKDestructiveIconLayout(cell);
 }
 

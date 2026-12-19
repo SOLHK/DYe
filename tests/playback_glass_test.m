@@ -235,6 +235,14 @@ UIViewController *DKPlayInteractionControllerForView(UIView *view) {
 
 @implementation AWEPlayInteractionViewController
 @end
+@interface AWESearchFeedTagView : UIView
+- (void)updatePauseTagFrame;
+- (void)updateWithModel:(id)model isReverse:(BOOL)reverse;
+@end
+@implementation AWESearchFeedTagView
+- (void)updatePauseTagFrame { self.hidden = NO; }
+- (void)updateWithModel:(id)model isReverse:(BOOL)reverse {}
+@end
 @implementation AWEAwemeModel
 @end
 static NSUInteger fixturePagingCallbacks;
@@ -2498,7 +2506,36 @@ static void runVideoAIEntranceTests(UIViewController *host) {
     expect(recognition.alpha == 1 && recognition.userInteractionEnabled && !recognition.accessibilityElementsHidden,
            @"enabling the option restores the native button while still paused");
     [recognition removeFromSuperview];
+
+    DKPlaybackInstallPauseTagHooks();
+    AWESearchFeedTagView *tag = [[AWESearchFeedTagView alloc] initWithFrame:CGRectMake(213, 403, 98, 44)];
+    UITextField *secure = [[UITextField alloc] initWithFrame:tag.bounds];
+    secure.secureTextEntry = YES;
+    [tag addSubview:secure];
+    [page.view addSubview:tag];
+    CGPoint tap = CGPointMake(40, 22);
+    expect(!tag.hidden && [tag pointInside:tap withEvent:nil], @"native search sticker visible by default");
     fixtureHideRecognition = YES;
+    DKPlaybackCleanRefresh();
+    expect(tag.hidden && ![tag pointInside:tap withEvent:nil], @"block secure search sticker without reading text");
+    AWESearchFeedTagView *late = [[AWESearchFeedTagView alloc] initWithFrame:CGRectMake(194, 468, 152, 44)];
+    [page.view addSubview:late];
+    [late updatePauseTagFrame];
+    late.hidden = NO;
+    expect(late.hidden && ![late hitTest:tap withEvent:nil], @"late pause tag stays hidden after native redisplay");
+    tag.hidden = YES;
+    fixtureHideRecognition = NO;
+    DKPlaybackCleanRefresh();
+    expect(tag.hidden && !late.hidden && [late pointInside:tap withEvent:nil], @"restore last host state per sticker");
+    fixtureHideRecognition = YES;
+    DKPlaybackRecognitionSetPaused(page, NO);
+    [late updatePauseTagFrame];
+    expect(late.hidden, @"pause-specific frame can precede pause notification");
+    [late updateWithModel:nil isReverse:NO];
+    expect(!late.hidden, @"reuse as a non-pause sticker releases suppression");
+    [late removeFromSuperview];
+    [tag removeFromSuperview];
+    DKPlaybackRecognitionSetPaused(page, YES);
     DKPlaybackRecognitionDidLayout(page);
     [page.view addSubview:recognition];
     DKPlaybackRecognitionDidLayout(page);

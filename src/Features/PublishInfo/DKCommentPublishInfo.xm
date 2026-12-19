@@ -1,6 +1,7 @@
 // 朋友分栏评论使用已有时间行。只读当前评论的发布时间与公开属地。
 #import "DKFeedPagingBridge.h"
 #import "DKCommentResponseProbe.h"
+#import "DKCommentGlass.h"
 #import "DKKeys.h"
 #import "DKMediaResolver.h"
 #import "DKMediaSaveRuntime.h"
@@ -246,6 +247,7 @@ NSArray *DKCommentVisibleRowDiagnostics(UIWindow *window, NSDictionary *response
 - (void)layoutSubviews {
     %orig;
     DKCommentLayoutLine(self);
+    DKCommentGlassSyncLightInk(self);
 }
 - (void)didMoveToWindow {
     %orig;

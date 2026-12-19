@@ -1,5 +1,6 @@
 // 搜索中间页：区块配置来源、整块榜单与语音入口。
 #import "DKSearchClean.h"
+#import "DKPlaybackClean.h"
 #import "DKGlassFlexView.h"
 #import "DKInstagramSystemThemeSync.h"
 #import "DKInteractionAnimations.h"
@@ -818,6 +819,7 @@ static void DKSearchApplyDarkSubtree(UIView *node, UIColor *unifiedDark, CGFloat
                                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                         DKSearchTrackThemedLayer(grad);
                         grad.colors = immutStops;
+                        if (fullW && !isCardPill) [grad removeAnimationForKey:@"colors"];
                     }
                 }
             } else if ([targetLayer isKindOfClass:CAShapeLayer.class]) {
@@ -1642,7 +1644,7 @@ static void DKSearchEditingChanged(UIViewController *vc, BOOL editing) {
     if ([objc_getAssociatedObject(vc, &kSearchEditing) boolValue] == editing) return;
     objc_setAssociatedObject(vc, &kSearchEditing, @(editing), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (vc.transitionCoordinator.initiallyInteractive) return;
-    DKInteractionSearchMotion(DKSearchMotionSurface(vc), DKSearchMotionView(vc, @"cancelButton"), nil, editing);
+    DKInteractionSearchMotion(DKSearchMotionSurface(vc), DKSearchMotionView(vc, @"cancelButton"), editing);
 }
 
 static void DKSearchQueryChanged(UIViewController *vc, id text) {
@@ -1652,10 +1654,8 @@ static void DKSearchQueryChanged(UIViewController *vc, id text) {
     BOOL filled = [(NSString *)text length] > 0;
     if ([objc_getAssociatedObject(vc, &kSearchHasText) boolValue] == filled) return;
     objc_setAssociatedObject(vc, &kSearchHasText, @(filled), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    id panel = DKSearchObjProperty(vc, filled ? @"searchSugViewController" : @"searchMiddleViewController");
-    UIView *body = [panel isKindOfClass:UIViewController.class] ? [panel viewIfLoaded] : nil;
     UIView *button = DKSearchMotionView(vc, filled ? @"clearTextButton" : @"searchButton");
-    DKInteractionSearchMotion(DKSearchMotionSurface(vc), button, body, filled);
+    DKInteractionSearchMotion(DKSearchMotionSurface(vc), button, filled);
 }
 
 %group DKSearchFieldMotion
@@ -1671,6 +1671,41 @@ static void DKSearchQueryChanged(UIViewController *vc, id text) {
 - (void)searchTopBarDidBeginEditing:(id)bar { %orig; DKSearchEditingChanged((id)self, YES); }
 - (void)searchTopBarDidEndEditing:(id)bar { %orig; DKSearchEditingChanged((id)self, NO); }
 - (void)searchTopBarTextDidChange:(id)text { %orig; DKSearchQueryChanged((id)self, text); }
+%end
+%end
+
+// 结果页和联想页共用顶部区域，切词时让宿主先撤下上一次搜索的卡片。
+%group DKSearchRepeatResults
+%hook AWEGeneralSearchCachalotViewController
+- (BOOL)p_shouldHidePreviousResultsForRepeatSearchWithEnterFrom:(id)source {
+    return YES;
+}
+%end
+%end
+
+// 41.6 中间页复用顶部 24pt 渐变。切回输入时它早于联想列表出现，不能等下一轮全页换色。
+%group DKSearchMiddleGradient
+%hook AWESearchMiddleFeedViewController
+- (BOOL)p_shouldShowTopGradientDecoration {
+    if (!%orig) return NO;
+    UIViewController *middle = (UIViewController *)self;
+    return !DKSearchEffectiveDarkForVC(middle.parentViewController ?: middle, middle.viewIfLoaded);
+}
+%end
+%end
+
+%group DKSearchSuggestions
+%hook AWESearchViewController
+- (void)showSearchSugViewControllerWithKeyKeyword:(id)keyword {
+    %orig;
+    UIViewController *owner = (UIViewController *)self;
+    id sug = DKSearchObjProperty(owner, @"searchSugViewController");
+    if ([sug isKindOfClass:UIViewController.class]) DKSearchSyncPageBackground(sug);
+    if (DKSearchEffectiveDarkForVC(owner, owner.viewIfLoaded)) {
+        UIView *button = DKSearchMotionView(owner, @"searchButton");
+        if ([button isKindOfClass:UIButton.class]) DKSearchApplyDarkToButton((UIButton *)button, 0.92);
+    }
+}
 %end
 %end
 
@@ -1700,8 +1735,6 @@ static void DKSearchQueryChanged(UIViewController *vc, id text) {
         return;
     }
     DKSearchUnifyDarkHeaderInView(vc.viewIfLoaded, 0);
-    if (!tc.initiallyInteractive && (vc.isMovingToParentViewController || !tc))
-        DKInteractionSearchMotion(nil, nil, vc.viewIfLoaded, YES);
 }
 - (void)viewDidLayoutSubviews {
     %orig;
@@ -2199,6 +2232,7 @@ void DKSearchMultiRoundAIRefresh(void) {
 %end
 
 void DKSearchInstallNativeHooks(void) {
+    DKPlaybackInstallPauseTagHooks();
     static BOOL ranksInstalled, voiceInstalled, darkThemeInstalled;
     Class ranks = NSClassFromString(@"AWESearchMiddleNATabViewComponent");
     if (!ranksInstalled && class_getClassMethod(ranks, @selector(filerTabDataModel:))) {
@@ -2233,6 +2267,21 @@ void DKSearchInstallNativeHooks(void) {
     if (!resultsMotion && NSClassFromString(@"AWESearchResultViewController")) {
         %init(DKSearchResultsMotion);
         resultsMotion = YES;
+    }
+    static BOOL repeatInstalled, suggestionsInstalled, gradientInstalled;
+    if (!gradientInstalled && class_getInstanceMethod(NSClassFromString(@"AWESearchMiddleFeedViewController"),
+                                                     @selector(p_shouldShowTopGradientDecoration))) {
+        %init(DKSearchMiddleGradient);
+        gradientInstalled = YES;
+    }
+    if (!repeatInstalled && class_getInstanceMethod(NSClassFromString(@"AWEGeneralSearchCachalotViewController"),
+                                                   @selector(p_shouldHidePreviousResultsForRepeatSearchWithEnterFrom:))) {
+        %init(DKSearchRepeatResults);
+        repeatInstalled = YES;
+    }
+    if (!suggestionsInstalled && class_getInstanceMethod(search, @selector(showSearchSugViewControllerWithKeyKeyword:))) {
+        %init(DKSearchSuggestions);
+        suggestionsInstalled = YES;
     }
     static BOOL loadingInstalled, middleGridInstalled, gridThemeInstalled, skinInstalled;
     if (!loadingInstalled && class_getInstanceMethod(NSClassFromString(@"AWEGeneralSearchCachalotViewController"), @selector(p_updateLoadingView))) {

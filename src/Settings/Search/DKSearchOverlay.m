@@ -447,6 +447,7 @@ static void DKSearchFadeLater(NSTimeInterval delay, NSTimeInterval duration, voi
         [overlay->_capsuleView dkSetContentAlpha:0.0];
         overlay->_results = @[];
         overlay->_index = nil;
+        overlay.hidden = [DKSearchPagePath(overlay.hostPage) isEqualToArray:@[]];
         overlay->_tableView.entries = overlay->_results;
         overlay->_animating = NO;
         [overlay setNeedsLayout];
@@ -604,9 +605,18 @@ void DKSearchAttach(UIViewController *page) {
     if (!host) return;
     DKSearchOverlayView *overlay = [[DKSearchOverlayView alloc] initWithHostPage:page];
     overlay.frame = host.bounds;
+    overlay.hidden = [DKSearchPagePath(page) isEqualToArray:@[]];
     objc_setAssociatedObject(page, &kDKSearchOverlayKey, overlay, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [host addSubview:overlay];
     [overlay setNeedsLayout];
+}
+
+void DKSearchOpen(UIViewController *page) {
+    DKSearchOverlayView *overlay = objc_getAssociatedObject(page, &kDKSearchOverlayKey);
+    if (!overlay.hidden) return;
+    overlay.hidden = NO;
+    [overlay layoutIfNeeded];
+    [overlay dkExpand];
 }
 
 void DKSearchDetach(UIViewController *page) {
@@ -629,7 +639,7 @@ void DKSearchDetach(UIViewController *page) {
 }
 
 void DKSearchUpdateInsets(UIViewController *page) {
-    if (!page || !objc_getAssociatedObject(page, &kDKSearchOverlayKey)) return;
+    if (!page || !objc_getAssociatedObject(page, &kDKSearchOverlayKey) || [DKSearchPagePath(page) isEqualToArray:@[]]) return;
     UITableView *table = DKSettingsPageTableView(page);
     if (!table) return;
     CGFloat reserved = DKSearchReservedHeight(page.view);

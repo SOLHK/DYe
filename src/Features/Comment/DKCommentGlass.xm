@@ -944,14 +944,15 @@ static NSInteger DKCommentTargetInkMode(UIView *panelSlot) {
         if (douyinStyle == UIUserInterfaceStyleLight || DKCommentPanelOriginalIsLight(ref)) return 1;
         return 0;
     }
-    if (glassStyle == UIUserInterfaceStyleLight && douyinStyle == UIUserInterfaceStyleDark) {
-        return 2;
-    }
-    return 0;
+    // 同为浅色时，视频页仍可能给昵称、时间、回复和点赞数下发白色。
+    return glassStyle == UIUserInterfaceStyleLight ? 2 : 0;
 }
 
 static UIColor *DKInvertColorForDarkGlass(UIColor *color) {
     CGFloat r = 0, g = 0, b = 0, a = 0;
+    if (gCommentInkMode == 2 && gLastPanelSlot) {
+        color = [color resolvedColorWithTraitCollection:gLastPanelSlot.traitCollection];
+    }
     if (!DKColorExtractRGBA(color, &r, &g, &b, &a) || a < 0.04) return nil;
     CGFloat lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
     CGFloat mx = MAX(r, MAX(g, b));
@@ -960,14 +961,9 @@ static UIColor *DKInvertColorForDarkGlass(UIColor *color) {
     CGFloat sat = (mx > 1e-4) ? (chroma / mx) : 0.0;
 
     if (gCommentInkMode == 2) {
-        // 浅色玻璃 + 抖音暗色面板：中性白字/浅灰字反色为抖音原生高对比深墨色 #161823
+        // 只校正白色和浅灰文字，保留原本的黑字、彩色标记和富文本链接。
         if (lum > 0.56 && (chroma < 0.12 || sat < 0.26)) {
-            CGFloat outAlpha = 0.92;
-            if (a >= 0.80) outAlpha = 0.92;
-            else if (a >= 0.48) outAlpha = 0.62;
-            else if (a >= 0.22) outAlpha = 0.44;
-            else outAlpha = MIN(0.36, a + 0.08);
-            return [UIColor colorWithRed:0.086 green:0.094 blue:0.137 alpha:outAlpha];
+            return UIColor.blackColor;
         }
         if (lum > 0.52 && b > r + 0.10 && b > g + 0.05) {
             return [UIColor colorWithRed:0.016 green:0.286 blue:0.553 alpha:MAX(0.88, a)];
@@ -1017,7 +1013,7 @@ static NSAttributedString *DKInvertAttributedStringForDarkGlass(NSAttributedStri
             inv = DKInvertColorForDarkGlass(srcColor);
         } else if (treatMissingAsDark) {
             inv = (gCommentInkMode == 2)
-                ? [UIColor colorWithRed:0.086 green:0.094 blue:0.137 alpha:0.92]
+                ? UIColor.blackColor
                 : [UIColor colorWithWhite:1.0 alpha:0.95];
         }
         if (inv) {
@@ -1379,7 +1375,7 @@ static void DKApplyDarkInkToViewTree(UIView *root, NSUInteger depth) {
             gDarkInkWriting = NO;
         }
         // 右上角放大/关闭胶囊按钮浅暗底色提亮为暗色玻璃微亮底
-        if ([clsName containsString:@"CommentInteractionBaseButton"] && btn.backgroundColor) {
+        if (gCommentInkMode == 1 && [clsName containsString:@"CommentInteractionBaseButton"] && btn.backgroundColor) {
             CGFloat r = 0, g = 0, b = 0, a = 0;
             if (DKColorExtractRGBA(btn.backgroundColor, &r, &g, &b, &a) && a > 0.01 && a < 0.30
                 && (0.2126 * r + 0.7152 * g + 0.0722 * b) < 0.35) {
@@ -1436,7 +1432,7 @@ static void DKApplyDarkInkToViewTree(UIView *root, NSUInteger depth) {
             if (invInd) {
                 objc_setAssociatedObject(root, &kDarkInkOrigBgColorKey, root.backgroundColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 [gDarkInkViews addObject:root];
-                root.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.94];
+                root.backgroundColor = invInd;
             }
         } else if (root.backgroundColor && CGRectGetHeight(root.bounds) > 0.1 && CGRectGetHeight(root.bounds) <= 2.2
                    && CGRectGetWidth(root.bounds) >= 14.0) {
@@ -1464,7 +1460,7 @@ static void DKApplyDarkInkToViewTree(UIView *root, NSUInteger depth) {
                 objc_setAssociatedObject(root, &kDarkInkOrigBgColorKey, root.backgroundColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 [gDarkInkViews addObject:root];
                 root.backgroundColor = UIColor.clearColor;
-            } else if (DKAdjustFadeFactor(root) > 0.01
+            } else if (gCommentInkMode == 1 && DKAdjustFadeFactor(root) > 0.01
                        && DKColorExtractRGBA(root.backgroundColor, &r, &g, &b, &a) && a > 0.02 && a < 0.45
                        && (0.2126 * r + 0.7152 * g + 0.0722 * b) < 0.35) {
                 if (!objc_getAssociatedObject(root, &kDarkInkOrigBgColorKey)) {
@@ -1478,6 +1474,14 @@ static void DKApplyDarkInkToViewTree(UIView *root, NSUInteger depth) {
 
     for (UIView *sub in root.subviews) {
         DKApplyDarkInkToViewTree(sub, depth + 1);
+    }
+}
+
+// 单元格复用和点赞、回复更新不一定改变高度，布局后只刷新刚被宿主重配的局部。
+void DKCommentGlassSyncLightInk(UIView *view) {
+    if (gCommentInkMode != 2 || gDarkInkWriting || !view.window) return;
+    if (view == gLastInputContainer || (gLastPanelSlot && [view isDescendantOfView:gLastPanelSlot])) {
+        DKApplyDarkInkToViewTree(view, 0);
     }
 }
 

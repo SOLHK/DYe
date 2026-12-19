@@ -164,6 +164,16 @@ NSString *DKFriendCleanTopBarStatus(void) {
 
 %hook AWEFamiliarSkylightBubbleView
 
+- (void)setCenter:(CGPoint)center {
+    %orig;
+    if (self.window) DKInstagramPlaceDailyBubble(self);
+}
+
+- (void)setFrame:(CGRect)frame {
+    %orig;
+    if (self.window) DKInstagramPlaceDailyBubble(self);
+}
+
 - (void)setHidden:(BOOL)hidden {
     objc_setAssociatedObject(self, &kDKFriendBubbleRequestedHiddenKey, @(hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     %orig(hidden || DKFriendRemoved(DKKeyFriendDailyMode));

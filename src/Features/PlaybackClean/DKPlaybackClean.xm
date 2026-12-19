@@ -358,13 +358,70 @@ void DKPlaybackCleanRestoreSmartStack(AWEElementStackView *stack) {
 
 #pragma mark - 暂停时的原生识别入口
 
+@interface AWESearchFeedTagView : UIView
+@end
+
 static __weak UIViewController *gRecognitionPage;
+static NSHashTable<UIView *> *gRecognitionTags;
+static char kDKPauseTagFrameKey, kDKPauseTagRequestedHiddenKey;
 static __weak UIView *gRecognitionControl;
 static NSString *const kDKRecognitionOwner = @"playback.pauseRecognition";
 
+// 41.5 / 41.6 的识图和搜同款复用同一贴纸，文字在 secureTextField 内，且可能是商品名。
+// 记录宿主最后一次显隐请求。暂停专用布局和播放器暂停回调可能以任一顺序到达。
+static BOOL DKBlockRecognitionTag(UIView *tag) {
+    if (!tag.window || !DKPrefBool(DKKeyPlaybackHidePauseRecognition)) return NO;
+    UIViewController *page = DKPlayInteractionControllerForView(tag);
+    return page && (page == gRecognitionPage || objc_getAssociatedObject(tag, &kDKPauseTagFrameKey));
+}
+
+static void DKSyncRecognitionTag(UIView *tag) {
+    NSNumber *requested = objc_getAssociatedObject(tag, &kDKPauseTagRequestedHiddenKey);
+    if ((requested != nil) == DKBlockRecognitionTag(tag)) return;
+    tag.hidden = requested ? requested.boolValue : tag.hidden;
+}
+
+%group DKPauseSearchTags
+%hook AWESearchFeedTagView
+
+- (void)setHidden:(BOOL)hidden {
+    BOOL blocked = DKBlockRecognitionTag(self);
+    objc_setAssociatedObject(self, &kDKPauseTagRequestedHiddenKey, blocked ? @(hidden) : nil,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    %orig(blocked || hidden);
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    if (!gRecognitionTags) gRecognitionTags = [NSHashTable weakObjectsHashTable];
+    if (self.window) [gRecognitionTags addObject:self];
+    else [gRecognitionTags removeObject:self];
+    DKSyncRecognitionTag(self);
+}
+
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    if (objc_getAssociatedObject(self, &kDKPauseTagRequestedHiddenKey)) return NO;
+    return %orig;
+}
+
+- (void)updateWithModel:(id)model isReverse:(BOOL)reverse {
+    objc_setAssociatedObject(self, &kDKPauseTagFrameKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    %orig;
+    DKSyncRecognitionTag(self);
+}
+
+- (void)updatePauseTagFrame {
+    objc_setAssociatedObject(self, &kDKPauseTagFrameKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    %orig;
+    DKSyncRecognitionTag(self);
+}
+
+%end
+%end
+
 // Only inspect the paused cell. A caption or comment that says “识别画面” is not a button.
 static UIView *DKRecognitionButton(UIView *node, UIView *root) {
-    if (node.hidden || [node isKindOfClass:UIScrollView.class]
+    if (node.hidden || [node isKindOfClass:%c(AWESearchFeedTagView)] || [node isKindOfClass:UIScrollView.class]
         || [node isKindOfClass:%c(AWEElementStackView)]) return nil;
     NSString *title = nil;
     if ([node isKindOfClass:UILabel.class]) title = ((UILabel *)node).text;
@@ -417,7 +474,9 @@ void DKPlaybackRecognitionDidLayout(UIViewController *page) {
 void DKPlaybackRecognitionSetPaused(UIViewController *page, BOOL paused) {
     if (!paused && page != gRecognitionPage) return;
     if (!paused || page != gRecognitionPage) DKRecognitionApply(nil);
+    BOOL changed = page != gRecognitionPage || !paused;
     gRecognitionPage = paused ? page : nil;
+    if (changed) for (UIView *tag in gRecognitionTags.allObjects) DKSyncRecognitionTag(tag);
     if (paused) DKPlaybackRecognitionDidLayout(page);
 }
 
@@ -506,6 +565,7 @@ void DKPlaybackCleanRefresh(void) {
         dispatch_async(dispatch_get_main_queue(), ^{ DKPlaybackCleanRefresh(); });
         return;
     }
+    for (UIView *tag in gRecognitionTags.allObjects) DKSyncRecognitionTag(tag);
     DKPlaybackRecognitionDidLayout(gRecognitionPage);
     for (UIView *entry in gDKCleanEntries.allObjects) DKCleanApplyEntry(entry);
     for (AWEElementStackView *stack in gDKCleanStacks.allObjects) {
@@ -697,6 +757,16 @@ void DKPlaybackCleanRowDidLayout(UIView *row) {
             DKSmartCleanPerformLayoutPass(row, ^{ DKCleanApplyRow(row, enabled); });
         }
     }
+}
+
+// AWESearchFramework 按需加载，和搜索页共用框架装载通知。
+void DKPlaybackInstallPauseTagHooks(void) {
+    static BOOL installed;
+    Class tag = NSClassFromString(@"AWESearchFeedTagView");
+    if (installed || !class_getInstanceMethod(tag, @selector(updatePauseTagFrame))
+        || !class_getInstanceMethod(tag, @selector(updateWithModel:isReverse:))) return;
+    %init(DKPauseSearchTags);
+    installed = YES;
 }
 
 %ctor {

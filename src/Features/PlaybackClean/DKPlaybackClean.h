@@ -28,6 +28,7 @@ BOOL DKPlaybackCleanRowRemoved(UIView *row);
 
 /// 设置改变后立即刷新当前页面上的元素栈与全屏观看入口。
 void DKPlaybackCleanRefresh(void);
+void DKPlaybackInstallPauseTagHooks(void);
 void DKPlaybackRecognitionSetPaused(UIViewController *page, BOOL paused);
 void DKPlaybackRecognitionDidLayout(UIViewController *page);
 

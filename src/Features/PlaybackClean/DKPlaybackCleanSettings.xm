@@ -24,8 +24,8 @@ static AWESettingItemModel *DKCleanSettingItem(NSString *key, NSString *title, N
     });
 
     DKSettingsRegister(DKKeyPlaybackHidePauseRecognition, ^AWESettingItemModel *{
-        AWESettingItemModel *item = DKMakeInvertedSwitch(DKKeyPlaybackHidePauseRecognition, @"暂停时显示「识别画面」",
-            @"开启时跟随抖音原生显示。关闭后隐藏暂停画面上的识别入口及其点击区域，不影响播放键和右侧 AI 按钮。");
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyPlaybackHidePauseRecognition, @"拦截暂停识图与搜同款",
+            @"暂停时拦截「识别画面」、搜同款和画面上的动态搜索标签及点击区域。关闭后恢复原生显示，播放、静音和右侧 AI 按钮不受影响。");
         return DKSettingsOnChange(item, ^{ DKPlaybackCleanRefresh(); });
     });
 

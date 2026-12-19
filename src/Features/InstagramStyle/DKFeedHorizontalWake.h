@@ -613,6 +613,8 @@ static inline int DKInsTopBarSwipeTargetIndex(int currentIndex,
                                               double velocityX,
                                               int ended) {
     if (tabCount <= 1 || currentIndex < 0 || currentIndex >= tabCount) return -1;
+    // Reels / 好友双栏只接受好友右滑返回，左滑保留给原生作者主页或图集。
+    if (tabCount == 2 && dx < 0.0) return -1;
     if (!isfinite(dx) || !isfinite(dy)) return -1;
     double vx = isfinite(velocityX) ? velocityX : 0.0;
     double absDx = fabs(dx);

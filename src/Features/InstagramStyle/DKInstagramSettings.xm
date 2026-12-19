@@ -55,8 +55,8 @@ static void DKInsRefreshGrabber(void) {
     });
 
     DKSettingsRegister(DKKeyInsTopBarFreeLeftSwipe, ^AWESettingItemModel *{
-        return DKMakeSwitch(DKKeyInsTopBarFreeLeftSwipe, @"左滑进入作者主页",
-            @"开启后可在 Reels 和好友页左滑进入作者主页。关闭时从 Reels 左滑切到好友。好友页右滑返回 Reels，Reels 右滑停在当前页。图集优先翻图。");
+        return DKMakeSwitch(DKKeyInsTopBarFreeLeftSwipe, @"好友页左滑进入作者主页",
+            @"Reels 左滑进入作者主页，轻点顶部「好友」切换频道。开启此项后，在好友页也能左滑进入作者主页。好友页右滑返回 Reels，图集优先翻图。");
     });
 
     DKSettingsRegister(DKKeyInsTopLeftPublish, ^AWESettingItemModel *{
