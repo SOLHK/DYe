@@ -7,6 +7,7 @@
 //
 
 #import "DKDebugInspector.h"
+#import "DKCommentResponseProbe.h"
 #import "DKSmartClean.h"
 #import "DKKeys.h"
 #import "DKUtils.h"
@@ -491,6 +492,9 @@ void DKDebugInspectorRefreshOverlay(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         DKDebugRefreshQueued = NO;
         NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+#if DK_ENABLE_DIAGNOSTICS
+        DKCommentProbeSetEnabled(DKPrefBool(DKKeyDebugInspectorEnabled));
+#endif
         if (!DKPrefBool(DKKeyDebugInspectorEnabled)) {
             for (id observer in DKDebugObservers) [nc removeObserver:observer];
             DKDebugObservers = nil;

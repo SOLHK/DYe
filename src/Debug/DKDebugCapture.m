@@ -7,6 +7,7 @@
 //
 
 #import "DKDebugCapture.h"
+#import "DKCommentResponseProbe.h"
 #import "DKKeys.h"
 #import "DKClassDump.h"
 #import <QuartzCore/QuartzCore.h>
@@ -491,6 +492,9 @@ DKDebugExportContext *DKDebugCaptureContext(UIWindow *targetWindow, CGPoint poin
     context.screenshotPNG = DKScreenshotPNG(targetWindow);
     context.summary = summary;
     context.pageClassNames = pageClasses.allObjects;
+#if DK_ENABLE_DIAGNOSTICS
+    context.commentResponse = DKCommentProbeSnapshot(targetWindow);
+#endif
     context.sourceView = targetWindow;
     context.presenter = DKDebugTopPresenter(targetWindow);
     return context;

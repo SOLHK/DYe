@@ -1,5 +1,6 @@
 // 朋友分栏评论使用已有时间行。只读当前评论的发布时间与公开属地。
 #import "DKFeedPagingBridge.h"
+#import "DKCommentResponseProbe.h"
 #import "DKKeys.h"
 #import "DKMediaResolver.h"
 #import "DKMediaSaveRuntime.h"
@@ -63,7 +64,7 @@ static BOOL DKCommentOpenedFromFriends(UICollectionViewCell *cell) {
     return DKFeedPagingCurrentScene() == DKSmartFeedSceneFriends;
 }
 
-static NSString *DKCommentRegion(id comment) {
+static NSString *DKCommentRegion(id comment, NSString **matchedKey = nullptr) {
     // 只取这条评论自身的公开属地，不用视频发布地或账号资料代替。
     static NSArray<NSString *> *keys;
     static dispatch_once_t once;
@@ -88,7 +89,10 @@ static NSString *DKCommentRegion(id comment) {
         id value = DKMediaValue(comment, key);
         if ([value isKindOfClass:NSAttributedString.class]) value = [value string];
         NSString *name = DKPublishRegionName(nil, nil, value, nil, nil);
-        if (name.length) return name;
+        if (name.length) {
+            if (matchedKey) *matchedKey = key;
+            return name;
+        }
     }
     return nil;
 }
@@ -118,6 +122,18 @@ static void DKCommentRestoreLine(UICollectionViewCell *cell) {
     objc_setAssociatedObject(cell, &kDKCommentLineKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
+static id DKBoundComment(UICollectionViewCell *cell) {
+    id comment = DKCommentForCell(cell);
+    if (comment) return comment;
+    // 首次布局时列表可能还没有为 cell 分配 indexPath，读取当前行已绑定的模型。
+    for (NSString *key in @[@"commentModel", @"comment", @"model"]) {
+        if (![cell respondsToSelector:NSSelectorFromString(key)]) continue;
+        id candidate = DKMediaValue(cell, key);
+        if ([candidate isKindOfClass:NSClassFromString(@"AWECommentModel")]) return candidate;
+    }
+    return nil;
+}
+
 static void DKCommentLayoutLine(UICollectionViewCell *cell) {
     DKCommentLine *line = objc_getAssociatedObject(cell, &kDKCommentLineKey);
     if (!cell.window || !(DKPrefBool(DKKeyPublishTimeEnabled) || DKPrefBool(DKKeyPublishLocationEnabled))
@@ -140,18 +156,7 @@ static void DKCommentLayoutLine(UICollectionViewCell *cell) {
         line = nil;
     }
     if (!time || time.hidden || CGRectIsEmpty(time.bounds)) return;
-    id comment = DKCommentForCell(cell);
-    if (!comment) {
-        // 首次布局时列表可能还没有为 cell 分配 indexPath，读取当前行已绑定的模型。
-        for (NSString *key in @[@"commentModel", @"comment", @"model"]) {
-            if (![cell respondsToSelector:NSSelectorFromString(key)]) continue;
-            id candidate = DKMediaValue(cell, key);
-            if ([candidate isKindOfClass:NSClassFromString(@"AWECommentModel")]) {
-                comment = candidate;
-                break;
-            }
-        }
-    }
+    id comment = DKBoundComment(cell);
     NSAttributedString *original = line.original ?: time.attributedText;
     if (!original && time.text.length) original = [[NSAttributedString alloc] initWithString:time.text];
     NSString *text = comment ? DKCommentLineText(comment, original.string ?: @"") : nil;
@@ -189,6 +194,52 @@ static void DKCommentLayoutLine(UICollectionViewCell *cell) {
     line.placedReply = reply.frame;
 }
 
+#if DK_ENABLE_DIAGNOSTICS
+static NSHashTable<UICollectionViewCell *> *gCommentCells;
+
+// 只在整页导出时读取当前窗口内的评论。网络批次、模型与实际时间行分别取证。
+NSArray *DKCommentVisibleRowDiagnostics(UIWindow *window, NSDictionary *responseRows) {
+    NSMutableArray *rows = [NSMutableArray array];
+    BOOL enabled = DKPrefBool(DKKeyPublishLocationEnabled);
+    for (UICollectionViewCell *cell in gCommentCells.allObjects) {
+        if (!window || cell.window != window || cell.hidden || cell.alpha <= 0.01) continue;
+        CGRect frame = [cell convertRect:cell.bounds toView:window];
+        if (!CGRectIntersectsRect(frame, window.bounds)) continue;
+        id comment = DKBoundComment(cell);
+        NSDictionary *match = nil;
+        for (NSString *key in @[@"commentID", @"commentId", @"cid"]) {
+            if (![comment respondsToSelector:NSSelectorFromString(key)]) continue;
+            id cid = DKMediaValue(comment, key);
+            if ([cid isKindOfClass:NSNumber.class]) cid = [cid stringValue];
+            if ([cid isKindOfClass:NSString.class]) match = responseRows[cid];
+            if (match) break;
+        }
+        UILabel *time = nil;
+        for (UIView *v in cell.contentView.subviews) {
+            if ([v.accessibilityIdentifier isEqualToString:@"CommentNewCellTimeView"] && [v isKindOfClass:UILabel.class]) {
+                time = (UILabel *)v;
+                break;
+            }
+        }
+        NSString *key = nil;
+        NSString *region = comment ? DKCommentRegion(comment, &key) : nil;
+        BOOL friends = DKCommentOpenedFromFriends(cell);
+        BOOL shown = time && !time.hidden && time.alpha > 0.01 && !CGRectIsEmpty(time.bounds);
+        BOOL inLine = region.length && [time.text containsString:region];
+        BOOL clipped = shown && [time sizeThatFits:CGSizeMake(CGFLOAT_MAX, time.bounds.size.height)].width > time.bounds.size.width + 1;
+        NSString *result = !shown ? @"time_view_missing" : inLine ? (clipped ? @"clipped" : @"displayed")
+            : !enabled ? @"location_disabled" : !friends ? @"not_friends" : !comment ? @"model_missing"
+            : !region.length ? @"model_region_missing" : @"region_not_in_line";
+        [rows addObject:@{@"top": @(round(CGRectGetMinY(frame))), @"friends": @(friends),
+                          @"location_enabled": @(enabled), @"response_row": match ?: (id)NSNull.null,
+                          @"model_found": @(comment != nil), @"model_region": @(region.length > 0),
+                          @"model_key": key ?: @"", @"time_view": @(shown), @"result": result}];
+    }
+    [rows sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"top" ascending:YES]]];
+    return rows;
+}
+#endif
+
 @interface DKFriendCommentCell : UICollectionViewCell @end
 %group DKFriendCommentRows
 %hook DKFriendCommentCell
@@ -199,6 +250,10 @@ static void DKCommentLayoutLine(UICollectionViewCell *cell) {
 - (void)didMoveToWindow {
     %orig;
     UICollectionViewCell *cell = (UICollectionViewCell *)self;
+#if DK_ENABLE_DIAGNOSTICS
+    if (cell.window) [gCommentCells addObject:cell];
+    else [gCommentCells removeObject:cell];
+#endif
     if (cell.window && DKCommentOpenedFromFriends(cell)) [cell setNeedsLayout];
     else DKCommentRestoreLine(cell);
 }
@@ -210,6 +265,9 @@ static void DKCommentLayoutLine(UICollectionViewCell *cell) {
 %end
 
 %ctor {
+#if DK_ENABLE_DIAGNOSTICS
+    gCommentCells = [NSHashTable weakObjectsHashTable];
+#endif
     Class cell = NSClassFromString(@"AWECommentPanelListSwiftImpl.CommentNewCell");
     if ([cell isSubclassOfClass:UICollectionViewCell.class]) {
         %init(DKFriendCommentRows, DKFriendCommentCell = cell);
