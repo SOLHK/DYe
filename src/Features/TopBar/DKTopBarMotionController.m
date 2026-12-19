@@ -12,6 +12,7 @@
 
 #import "DKTopBarMotionController.h"
 #import "DKGlassGuard.h"
+#import "DKInstagramStyle.h"
 #import "DKKeys.h"
 #import "DKRefreshRateCoordinator.h"
 #import "DKSmartClean.h"
@@ -65,6 +66,7 @@ static double gTopSubmittedBreath = 1.0;
 static BOOL gTopSiriaiBreathing = NO;
 static BOOL gTopSiriaiHidesLine = NO;
 static BOOL gTopSiriaiFadingLine = NO;
+static BOOL gTopVelocityAdaptiveCached = NO;
 static NSUInteger gTopFadeGen = 0;
 static NSUInteger gTopSessionGen = 0;
 
@@ -75,6 +77,7 @@ static DKTopBarGeometry gTopLastGeometry = {0};
 
 static CADisplayLink *gTopDisplayLink = nil;
 static id gTopDisplayTarget = nil;
+static __weak UIScreen *gTopConfiguredScreen = nil;
 
 static BOOL gTopDirectDragActive = NO;
 static UIGestureRecognizer *gTopDirectPan = nil;
@@ -105,7 +108,7 @@ DKTopBarCollapseMode DKTopBarCollapseResolvedMode(void) {
     DKTopBarCollapseMode raw = DKTopBarCollapseCurrentMode();
     if (raw == DKTopBarCollapseModeOff) return DKTopBarCollapseModeOff;
     int dockSide = (int)DKTabBarCollapseCurrentSide();
-    if (!DKPrefBool(DKKeyGlassTabBar)) dockSide = 0;
+    if (!DKPrefBool(DKKeyGlassTabBar) && !DKInstagramBottomDockActive()) dockSide = 0;
     return DKTopBarResolveEffectiveMode(raw, dockSide);
 }
 
@@ -158,7 +161,6 @@ static void DKTopPauseDisplayLink(void) {
     BOOL wasRunning = gTopDisplayLink && !gTopDisplayLink.paused;
     if (wasRunning) gTopDisplayLink.paused = YES;
     gTopLastFrameTime = 0.0;
-    if (wasRunning) DKRefreshRateResetUIAnimationClock();
 }
 
 static void DKTopStopSiriaiBreath(void) {
@@ -183,32 +185,63 @@ static void DKTopStopSiriaiBreath(void) {
 }
 
 static void DKTopSyncSiriaiBreath(BOOL eligible, float baseOpacity) {
-    if (!eligible || !gTopSiriaiLine || baseOpacity <= 0.05f) {
-        DKTopStopSiriaiBreath();
-        return;
-    }
-    if (gTopSiriaiBreathing && [gTopSiriaiLine animationForKey:kDKTopBarSiriaiBreathKey]) return;
-    CABasicAnimation *breath = [CABasicAnimation animationWithKeyPath:@"opacity"];
-    breath.fromValue = @(baseOpacity);
-    breath.toValue = @(baseOpacity * 0.90f);
-    breath.duration = 2.2;
-    breath.autoreverses = YES;
-    breath.repeatCount = HUGE_VALF;
-    breath.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-    breath.beginTime = [gTopSiriaiLine convertTime:CACurrentMediaTime() fromLayer:nil] + 0.35;
-    breath.fillMode = kCAFillModeBackwards;
-    breath.removedOnCompletion = NO;
-    [gTopSiriaiLine addAnimation:breath forKey:kDKTopBarSiriaiBreathKey];
-    gTopSiriaiBreathing = YES;
+    // 与底栏保持一致：静息短线态零常驻 CABasicAnimation，彻底释放空闲播放期 RenderServer 合成负载。
+    (void)eligible;
+    (void)baseOpacity;
+    DKTopStopSiriaiBreath();
 }
 
+#import "DKGlassTabBar.h"
+#import "DKInstagramStyle.h"
+
 static void DKTopStartDisplayLink(void);
+static NSUInteger gTopScheduledFadeTicket = 0;
+static NSUInteger gTopScheduledFadeSession = 0;
+static BOOL gTopSyncingLinePeer = NO;
+
+static void DKTopNotifyPeerSiriaiLineFade(BOOL fading) {
+    if (gTopSyncingLinePeer) return;
+    gTopSyncingLinePeer = YES;
+    if (DKInstagramBottomDockActive()) {
+        DKInstagramDockSyncSiriaiLineFade(fading);
+    } else {
+        DKGlassTabBarSyncSiriaiLineFade(fading);
+    }
+    gTopSyncingLinePeer = NO;
+}
+
+void DKTopBarMotionSyncSiriaiLineFade(BOOL fading) {
+    if (gTopSyncingLinePeer || gTopActiveMode != DKTopBarCollapseModeSiriai || !gTopContainer.window) return;
+    if (fading) {
+        if (!gTopSiriaiHidesLine || !gTopCompact || gTopFollowing || gTopSiriaiFadingLine) return;
+        gTopFadeGen++;
+        gTopScheduledFadeTicket = 0;
+        DKTopStopSiriaiBreath();
+        gTopSiriaiFadingLine = YES;
+        DKTopStartDisplayLink();
+    } else {
+        if (!gTopSiriaiFadingLine && gTopScheduledFadeTicket == 0) return;
+        gTopSiriaiFadingLine = NO;
+        gTopFadeGen++;
+        gTopScheduledFadeTicket = 0;
+        DKTopStartDisplayLink();
+    }
+}
 
 static void DKTopScheduleSiriaiFade(void) {
+    gTopSiriaiHidesLine = DKTopBarSiriaiShouldHideLine();
+    if (!gTopSiriaiHidesLine || !gTopCompact || gTopFollowing || gTopSiriaiFadingLine) return;
+    if (gTopSiriaiMaterial >= DKSiriaiHiddenProgress - 0.001) return;
+    if (gTopScheduledFadeTicket != 0 && gTopScheduledFadeTicket == gTopFadeGen
+        && gTopScheduledFadeSession == gTopSessionGen) return;
     NSUInteger ticket = ++gTopFadeGen;
     NSUInteger session = gTopSessionGen;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    gTopScheduledFadeTicket = ticket;
+    gTopScheduledFadeSession = session;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(DKSiriaiAutoHideDelaySeconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (gTopScheduledFadeTicket == ticket) gTopScheduledFadeTicket = 0;
         if (gTopActiveMode != DKTopBarCollapseModeSiriai) return;
+        gTopSiriaiHidesLine = DKTopBarSiriaiShouldHideLine();
         if (!DKSiriaiCanAcceptFadeTicket(ticket, gTopFadeGen, session, gTopSessionGen,
                                          gTopFollowing ? 1 : 0, gTopSiriaiHidesLine ? 1 : 0, gTopCompact ? 1 : 0)) {
             return;
@@ -216,6 +249,7 @@ static void DKTopScheduleSiriaiFade(void) {
         DKTopStopSiriaiBreath();
         gTopSiriaiFadingLine = YES;
         DKTopStartDisplayLink();
+        DKTopNotifyPeerSiriaiLineFade(YES);
     });
 }
 
@@ -421,6 +455,7 @@ static void DKTopRestoreAllViewsToRest(void) {
     gTopBreathScale = 1.0;
     gTopSiriaiFadingLine = NO;
     gTopFadeGen++;
+    gTopScheduledFadeTicket = 0;
     gTopSessionGen++;
     DKDockMotionReset(&gTopMotion, gTopActiveMode == DKTopBarCollapseModeSiriai, 0.0);
 }
@@ -436,8 +471,8 @@ static void DKTopFinishMotion(void) {
         ? (gTopSiriaiFadingLine ? DKSiriaiHiddenProgress : DKSiriaiWhiteProgress)
         : 1.0;
     gTopProgress = gTopCompact ? 1.0 : 0.0;
+    gTopSiriaiHidesLine = DKTopBarSiriaiShouldHideLine();
     DKTopApplyGeometry(YES, NO);
-    gTopSessionGen++;
 
     if (siri) {
         double matWhite = DKSiriaiSmoothstep(1.0, DKSiriaiWhiteProgress, gTopSiriaiMaterial);
@@ -477,6 +512,7 @@ static void DKTopFinishMotion(void) {
     if (reduceMotion) DKDockMotionReset(&gTopMotion, siri ? 1 : 0, goal);
 
     double presentTime = (link.targetTimestamp > link.timestamp) ? link.targetTimestamp : (link.timestamp + dt);
+    DKDockMotionSetVelocityAdaptive(&gTopMotion, gTopVelocityAdaptiveCached ? 1 : 0);
     DKDockFrame frame = DKDockMotionStepTimed(&gTopMotion, dt, presentTime);
     double geom = fmin(1.0, fmax(0.0, frame.progress));
     gTopProgress = geom;
@@ -484,12 +520,22 @@ static void DKTopFinishMotion(void) {
 
     double expectedMat = 1.0;
     if (siri) {
-        expectedMat = (goal >= 0.999 && geom >= 0.985)
-            ? (gTopSiriaiFadingLine ? DKSiriaiHiddenProgress : DKSiriaiWhiteProgress)
-            : 1.0;
-        gTopSiriaiMaterial = DKSiriaiMaterialStep(
+        BOOL stayHidden = gTopSiriaiFadingLine && goal >= 0.92 && geom >= 0.92;
+        expectedMat = stayHidden
+            ? DKSiriaiHiddenProgress
+            : ((goal >= 0.999 && geom >= 0.985)
+                ? (gTopSiriaiFadingLine ? DKSiriaiHiddenProgress : DKSiriaiWhiteProgress)
+                : 1.0);
+        double matSpeedScale = gTopMotion.velocityAdaptive ? gTopMotion.adaptiveRateScale : 1.0;
+        gTopSiriaiMaterial = DKSiriaiMaterialStepScaled(
             gTopSiriaiMaterial, prevGeom, geom, goal,
-            gTopSiriaiFadingLine ? 1 : 0, reduceMotion ? 1 : 0, dt);
+            gTopSiriaiFadingLine ? 1 : 0, reduceMotion ? 1 : 0, dt, gTopSiriaiFadingLine ? 1.0 : matSpeedScale);
+        // 与底栏统一在刚进入细白线态（geom>=0.985 & mat≈WhiteProgress）当帧启动倒计时，不再等 7 轴/3 轴弹簧尾部完全归零导致一快一慢
+        if (gTopSiriaiHidesLine && gTopCompact && !gTopFollowing && geom >= 0.985
+            && !gTopSiriaiFadingLine
+            && fabs(gTopSiriaiMaterial - DKSiriaiWhiteProgress) <= 0.001) {
+            DKTopScheduleSiriaiFade();
+        }
         if (reduceMotion) {
             gTopBreathScale = 1.0;
         } else if (!gTopSiriaiFadingLine && fabs(gTopBreathScale - 1.0) > 5e-4) {
@@ -523,12 +569,19 @@ static void DKTopFinishMotion(void) {
 @end
 
 static void DKTopEnsureDisplayLink(void) {
-    if (gTopDisplayLink) return;
+    UIScreen *screen = gTopContainer.window.windowScene.screen;
+    if (gTopDisplayLink) {
+        if (screen && screen != gTopConfiguredScreen) {
+            DKRefreshRateConfigureDisplayLink(gTopDisplayLink, DKRefreshRateClientTopBar, screen);
+            gTopConfiguredScreen = screen;
+        }
+        return;
+    }
     if (!gTopDisplayTarget) gTopDisplayTarget = [DKTopBarMotionDisplayTarget new];
     gTopDisplayLink = [CADisplayLink displayLinkWithTarget:gTopDisplayTarget selector:@selector(step:)];
     gTopDisplayLink.paused = YES;
-    DKRefreshRateConfigureDisplayLink(gTopDisplayLink, DKRefreshRateClientTopBar,
-                                      gTopContainer.window.windowScene.screen);
+    DKRefreshRateConfigureDisplayLink(gTopDisplayLink, DKRefreshRateClientTopBar, screen);
+    gTopConfiguredScreen = screen;
     [gTopDisplayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
 
@@ -789,6 +842,8 @@ void DKTopBarMotionSyncContainer(UIView *container,
         DKDockMotionReset(&gTopMotion, resolved == DKTopBarCollapseModeSiriai ? 1 : 0, 0.0);
     }
 
+    gTopVelocityAdaptiveCached = DKPrefBool(DKKeyDockVelocityAdaptiveSpeed);
+    DKDockMotionSetVelocityAdaptive(&gTopMotion, gTopVelocityAdaptiveCached ? 1 : 0);
     BOOL hideLine = DKTopBarSiriaiShouldHideLine();
     if (hideLine != gTopSiriaiHidesLine) {
         BOOL wasFading = gTopSiriaiFadingLine || gTopSiriaiMaterial > DKSiriaiWhiteProgress;
@@ -869,16 +924,21 @@ BOOL DKTopBarMotionBeginFeedDrag(CGPoint originInWindow, BOOL *caughtMotion) {
     gTopGripWidth = (CGFloat)width;
     gTopGripFraction = (CGFloat)DKDockLimit(grip.x / width, 0.0, 1.0);
 
+    gTopVelocityAdaptiveCached = DKPrefBool(DKKeyDockVelocityAdaptiveSpeed);
+    DKDockMotionSetVelocityAdaptive(&gTopMotion, gTopVelocityAdaptiveCached ? 1 : 0);
     DKDockMotionBegin(&gTopMotion, progress, shellY, gTopGripFraction);
     gTopProgress = (CGFloat)DKDockLimit(progress, 0.0, 1.0);
     gTopGrabOvertravel = gTopOvertravel = (CGFloat)(progress - gTopProgress);
 
     BOOL keepSiriaiFaded = (gTopActiveMode == DKTopBarCollapseModeSiriai)
-        && gTopCompact && gTopSiriaiHidesLine
-        && (gTopSiriaiFadingLine || gTopSiriaiMaterial > DKSiriaiWhiteProgress);
-    if (!keepSiriaiFaded) {
+        && DKSiriaiShouldPreserveHiddenLine(gTopCompact ? 1 : 0, gTopSiriaiHidesLine ? 1 : 0,
+                                            gTopSiriaiFadingLine ? 1 : 0, gTopSiriaiMaterial);
+    if (keepSiriaiFaded) {
+        gTopSiriaiFadingLine = YES;
+    } else {
         gTopSiriaiFadingLine = NO;
         gTopFadeGen++;
+        gTopScheduledFadeTicket = 0;
     }
 
     gTopFollowing = YES;
@@ -899,9 +959,10 @@ void DKTopBarMotionUpdateFeedDrag(CGFloat target, CGFloat rawTranslationY, CGFlo
     DKDockMotionInput(&gTopMotion, clamped, rawTranslationY, velocityY,
                       gTopGripFraction + (windowX - gTopGripWindowX) / fmax(1.0, (double)gTopGripWidth),
                       timestamp);
-    if (clamped < 1.0 && siri && gTopSiriaiFadingLine) {
+    if (DKSiriaiDragShouldWakeHiddenLine(clamped) && siri && gTopSiriaiFadingLine) {
         gTopSiriaiFadingLine = NO;
         gTopFadeGen++;
+        gTopScheduledFadeTicket = 0;
     }
     DKTopStartDisplayLink();
 }
@@ -916,11 +977,14 @@ void DKTopBarMotionSetCompact(BOOL compact, BOOL animated) {
     if (gTopActiveMode == DKTopBarCollapseModeOff || !gTopContainer) return;
     BOOL wasFollowing = gTopFollowing;
     BOOL siri = (gTopActiveMode == DKTopBarCollapseModeSiriai);
+    gTopSiriaiHidesLine = DKTopBarSiriaiShouldHideLine();
     if (wasFollowing || !compact) {
         DKTopStopSiriaiBreath();
-        gTopSiriaiFadingLine = compact && gTopSiriaiHidesLine && gTopProgress >= 0.99
-            && (gTopSiriaiFadingLine || gTopSiriaiMaterial > DKSiriaiWhiteProgress);
+        gTopSiriaiFadingLine = compact && gTopProgress >= 0.92
+            && DKSiriaiShouldPreserveHiddenLine(1, gTopSiriaiHidesLine ? 1 : 0,
+                                                gTopSiriaiFadingLine ? 1 : 0, gTopSiriaiMaterial);
         gTopFadeGen++;
+        gTopScheduledFadeTicket = 0;
     }
     double goal = compact ? 1.0 : 0.0;
     double expectedMat = (siri && compact)
@@ -932,6 +996,10 @@ void DKTopBarMotionSetCompact(BOOL compact, BOOL animated) {
             || (fabs(gTopProgress - goal) <= 1e-5 && fabs(gTopOvertravel) <= 1e-5
                 && gTopMotion.frame.settled && breathSettled
                 && fabs(gTopSiriaiMaterial - expectedMat) <= 1e-5))) {
+        if (siri && compact && gTopSiriaiHidesLine && !gTopSiriaiFadingLine
+            && gTopSiriaiMaterial < DKSiriaiHiddenProgress - 0.001) {
+            DKTopScheduleSiriaiFade();
+        }
         return;
     }
     if (!wasFollowing || gTopMotion.held) DKDockMotionRelease(&gTopMotion, goal, 0.0, 0);
@@ -967,6 +1035,9 @@ void DKTopBarMotionReconcileIdle(BOOL hasActivePan) {
             UIAccessibilityIsReduceMotionEnabled() ? 1 : 0,
             gTopProgress, 0.0, surfaceAlpha, matWhite) != 0;
         DKTopSyncSiriaiBreath(eligible, gTopSiriaiLine ? gTopSiriaiLine.opacity : 0.0f);
+        if (gTopSiriaiHidesLine && !gTopSiriaiFadingLine && gTopSiriaiMaterial < DKSiriaiHiddenProgress - 0.001) {
+            DKTopScheduleSiriaiFade();
+        }
     }
 }
 
@@ -987,6 +1058,10 @@ void DKTopBarMotionRefresh(void) {
     if (gTopContainer) {
         DKTopSyncGesturesOnContainer(gTopContainer, YES);
         DKTopApplyGeometry(YES, NO);
+        if (gTopActiveMode == DKTopBarCollapseModeSiriai && gTopCompact && !gTopFollowing
+            && gTopSiriaiHidesLine && !gTopSiriaiFadingLine) {
+            DKTopScheduleSiriaiFade();
+        }
     }
 }
 

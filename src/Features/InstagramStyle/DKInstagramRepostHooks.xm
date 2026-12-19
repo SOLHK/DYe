@@ -135,15 +135,14 @@ static NSString *DKInsCollectCellDescriptorText(UICollectionViewCell *cell) {
     }
     if (cell.accessibilityLabel.length) [buf appendFormat:@" %@", cell.accessibilityLabel];
     NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:cell.contentView];
-    while (q.count > 0) {
-        UIView *cur = q.firstObject;
-        [q removeObjectAtIndex:0];
+    for (NSUInteger cursor = 0; cursor < q.count; ++cursor) {
+        UIView *cur = q[cursor];
         if ([cur isKindOfClass:UILabel.class]) {
             NSString *t = ((UILabel *)cur).text;
             if (t.length) [buf appendFormat:@" %@", t];
         }
         if (cur.accessibilityLabel.length) [buf appendFormat:@" %@", cur.accessibilityLabel];
-        if (cur.subviews.count > 0) [q addObjectsFromArray:cur.subviews];
+        [q addObjectsFromArray:cur.subviews];
     }
     return buf;
 }
@@ -204,13 +203,12 @@ static BOOL DKInsScanAndTriggerRepostInSharePanel(UIViewController *panelVC) {
 
     NSMutableArray<UICollectionView *> *collections = [NSMutableArray array];
     NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:panelVC.view];
-    while (queue.count > 0) {
-        UIView *cur = queue.firstObject;
-        [queue removeObjectAtIndex:0];
+    for (NSUInteger cursor = 0; cursor < queue.count; ++cursor) {
+        UIView *cur = queue[cursor];
         if ([cur isKindOfClass:UICollectionView.class]) {
             [collections addObject:(UICollectionView *)cur];
         }
-        if (cur.subviews.count > 0) [queue addObjectsFromArray:cur.subviews];
+        [queue addObjectsFromArray:cur.subviews];
     }
 
     UICollectionView *bestCV = nil;

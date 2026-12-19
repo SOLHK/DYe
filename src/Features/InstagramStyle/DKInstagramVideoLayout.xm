@@ -11,11 +11,15 @@
 //   - 自动估算当前视频封面平均亮度（O(1) 缓存），为顶栏/右侧栏/作者区提供暗景 HDR 曝光倍率。
 //
 
+#import "DKFeedLifecycle.h"
 #import "DKInstagramStyle.h"
+#import "DKInsPortalMirrorView.h"
 #import "DKInstagramHDR.h"
+#import "DKInstagramAuthorView.h"
 #import "DKInstagramVariableBlurView.h"
 #import "DKUtils.h"
 #import "DKVideoFeedTable.h"
+#import "DKViewAdjust.h"
 #import "DKVideoFullscreen.h"
 #import "DouyinHeaders.h"
 
@@ -30,9 +34,11 @@ static char kDKInsAmbientBlurKey;
 static char kDKInsBottomBlurMaskKey;
 static char kDKInsBottomBlurCoverURLKey;
 static char kDKInsScrimViewKey;
-static char kDKInsCoverURLKey;
+static char kDKSearchGradientKey;
 static char kDKInsNativeGradOrigHiddenKey;
 static char kDKInsSceneExposureKey;
+static char kDKInsPendingExposureKey;
+static char kDKInsVideoLayoutPendingKey;
 
 static NSHashTable<AWEPlayVideoViewController *> *gInsVideoControllers;
 static NSHashTable<AWEPlayInteractionViewController *> *gInsInteractionControllers;
@@ -68,14 +74,8 @@ static NSCache<NSString *, NSNumber *> *DKInsSceneLuminanceCache(void) {
     return cache;
 }
 
-/// 极轻量估算视频画面亮度（16×16 采样、重点加权上下文字覆盖区，单次 < 0.05ms 且按 URL 缓存）。
-static CGFloat DKInsEstimateImageLuminance(UIImage *image, NSString *cacheKey) {
-    if (!image || !image.CGImage) return 0.35;
-    NSString *key = cacheKey.length ? cacheKey
-        : [NSString stringWithFormat:@"lum_%p_%.0fx%.0f", image, image.size.width, image.size.height];
-    NSNumber *cached = [DKInsSceneLuminanceCache() objectForKey:key];
-    if (cached) return cached.doubleValue;
-
+// Drawing even a 16x16 thumbnail can trigger full cover decoding.
+static CGFloat DKInsEstimateImageLuminance(CGImageRef image) {
     const size_t side = 16;
     uint8_t rgba[16 * 16 * 4];
     memset(rgba, 0, sizeof(rgba));
@@ -86,7 +86,7 @@ static CGFloat DKInsEstimateImageLuminance(UIImage *image, NSString *cacheKey) {
         CGContextRef ctx = CGBitmapContextCreate(rgba, side, side, 8, side * 4, cs, bi);
         if (ctx) {
             CGContextSetInterpolationQuality(ctx, kCGInterpolationLow);
-            CGContextDrawImage(ctx, CGRectMake(0, 0, side, side), image.CGImage);
+            CGContextDrawImage(ctx, CGRectMake(0, 0, side, side), image);
             CGContextRelease(ctx);
 
             double weightedSum = 0.0;
@@ -113,7 +113,6 @@ static CGFloat DKInsEstimateImageLuminance(UIImage *image, NSString *cacheKey) {
         CGColorSpaceRelease(cs);
     }
 
-    [DKInsSceneLuminanceCache() setObject:@(lum) forKey:key];
     return lum;
 }
 
@@ -211,20 +210,53 @@ static UIImage *DKInsRenderBottomBlurStripImage(UIImage *sourceImage, NSString *
 }
 
 static id DKInsVidSafeValue(id obj, NSString *key) {
-    if (!obj || !key.length) return nil;
-    @try { return [obj valueForKey:key]; } @catch (__unused NSException *e) { return nil; }
+    SEL getter = NSSelectorFromString(key);
+    return [obj respondsToSelector:getter] ? ((id (*)(id, SEL))objc_msgSend)(obj, getter) : nil;
 }
 
 #pragma mark - 1. 横屏模糊环境背景视图
 
+// The ambient layer only displays a static cover. Crop and blur a small
+// bitmap once instead of moving two full-screen backdrop filters per swipe.
+static UIImage *DKInsAmbientImage(UIImage *cover, CGSize size) {
+    if (cover.size.width <= 1.0 || cover.size.height <= 1.0) return nil;
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.scale = 1.0;
+    format.opaque = YES;
+    format.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
+    __block BOOL blurred = NO;
+    UIImage *result = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        CGFloat scale = MAX(size.width / cover.size.width, size.height / cover.size.height);
+        CGFloat w = cover.size.width * scale, h = cover.size.height * scale;
+        [cover drawInRect:CGRectMake((size.width - w) * 0.5, (size.height - h) * 0.5, w, h)];
+        CGContextRef cg = context.CGContext;
+        if (CGBitmapContextGetBitsPerPixel(cg) != 32) return;
+        vImage_Buffer pixels = { CGBitmapContextGetData(cg), CGBitmapContextGetHeight(cg),
+                                 CGBitmapContextGetWidth(cg), CGBitmapContextGetBytesPerRow(cg) };
+        vImage_Buffer temp = pixels;
+        temp.data = malloc(pixels.rowBytes * pixels.height);
+        if (!temp.data) return;
+        vImage_Error err = vImageBoxConvolve_ARGB8888(&pixels, &temp, NULL, 0, 0, 17, 17, NULL, kvImageEdgeExtend);
+        if (err == kvImageNoError) err = vImageBoxConvolve_ARGB8888(&temp, &pixels, NULL, 0, 0, 17, 17, NULL, kvImageEdgeExtend);
+        free(temp.data);
+        blurred = err == kvImageNoError;
+        CGContextSetGrayFillColor(cg, 0.025, 0.68);
+        CGContextFillRect(cg, (CGRect){CGPointZero, size});
+    }];
+    return blurred ? result : nil;
+}
+
 @interface DKInsAmbientBlurView : UIView
-@property (nonatomic, strong, readonly) UIImageView *coverImageView;
-- (void)setCoverImage:(UIImage *)image;
+- (void)updateCover:(UIImage *)cover url:(NSString *)urlString itemID:(NSString *)itemID;
+- (void)clearCover;
 @end
 
 @implementation DKInsAmbientBlurView {
-    UIVisualEffectView *_blurView;
-    UIView *_veilView;
+    NSString *_coverKey;
+    __weak UIImage *_source;
+    NSURLSessionDataTask *_request;
+    NSUInteger _generation;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -232,41 +264,84 @@ static id DKInsVidSafeValue(id obj, NSString *key) {
         self.userInteractionEnabled = NO;
         self.clipsToBounds = YES;
         self.backgroundColor = [UIColor colorWithWhite:0.05 alpha:1.0];
-
-        _coverImageView = [[UIImageView alloc] initWithFrame:self.bounds];
-        _coverImageView.contentMode = UIViewContentModeScaleAspectFill;
-        _coverImageView.clipsToBounds = YES;
-        _coverImageView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [self addSubview:_coverImageView];
-
-        _blurView = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleDark]];
-        _blurView.frame = self.bounds;
-        _blurView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [self addSubview:_blurView];
-
-        _veilView = [[UIView alloc] initWithFrame:self.bounds];
-        _veilView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.24];
-        _veilView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [self addSubview:_veilView];
+        self.layer.contentsGravity = kCAGravityResizeAspectFill;
     }
     return self;
 }
 
-- (void)setCoverImage:(UIImage *)image {
-    if (_coverImageView.image != image) {
-        _coverImageView.image = image;
+- (void)clearCover {
+    ++_generation;
+    [_request cancel];
+    _request = nil;
+    _source = nil;
+    _coverKey = nil;
+    self.layer.contents = nil;
+}
+
+- (void)updateCover:(UIImage *)cover url:(NSString *)urlString itemID:(NSString *)itemID {
+    CGSize bounds = self.bounds.size;
+    if (bounds.width < 1.0 || bounds.height < 1.0) return;
+    CGFloat ratio = 192.0 / MAX(bounds.width, bounds.height);
+    CGSize size = CGSizeMake(MAX(1, round(bounds.width * ratio)), MAX(1, round(bounds.height * ratio)));
+    NSString *identity = urlString.length ? urlString : itemID;
+    NSString *key = identity.length ? [NSString stringWithFormat:@"%.0fx%.0f/%@", size.width, size.height, identity] : nil;
+    BOOL same = key ? [key isEqualToString:_coverKey] : (!_coverKey && cover && cover == _source);
+    if (same && (!cover || _source == cover)) return;
+    if (!same) [self clearCover];
+    if (!cover && !urlString.length) return;
+
+    static NSCache<NSString *, UIImage *> *cache;
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        cache = [NSCache new];
+        cache.countLimit = 24;
+        queue = dispatch_queue_create("com.dye.reels.ambient", DISPATCH_QUEUE_SERIAL);
+    });
+    [_request cancel];
+    _request = nil;
+    _coverKey = key;
+    _source = cover;
+    NSUInteger generation = ++_generation;
+    UIImage *cached = key && !same ? [cache objectForKey:key] : nil;
+    if (cached) {
+        self.layer.contents = (__bridge id)cached.CGImage;
+        return;
+    }
+
+    __weak typeof(self) weakSelf = self;
+    void (^render)(UIImage *) = ^(UIImage *source) {
+        dispatch_async(queue, ^{
+            UIImage *image = DKInsAmbientImage(source, size);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                DKInsAmbientBlurView *view = weakSelf;
+                if (!view || view->_generation != generation) return;
+                view->_request = nil;
+                if (!image) return;
+                if (key) [cache setObject:image forKey:key];
+                view.layer.contents = (__bridge id)image.CGImage;
+            });
+        });
+    };
+    if (cover) {
+        render(cover);
+    } else {
+        NSURL *url = [NSURL URLWithString:urlString];
+        if (!url) return;
+        _request = [NSURLSession.sharedSession dataTaskWithURL:url completionHandler:^(NSData *data, __unused NSURLResponse *response, NSError *error) {
+            if (error.code == NSURLErrorCancelled) return;
+            render(!error && data.length ? [UIImage imageWithData:data] : nil);
+        }];
+        [_request resume];
     }
 }
 
+- (void)dealloc {
+    [_request cancel];
+}
 @end
 
 #pragma mark - 1b. Instagram 120Hz 实时镜像 + 顶层原生渐进模糊遮罩（彻底根除视频底边硬切分层）
-
-@interface DKInsPortalMirrorView : UIView
-@property (nonatomic, weak) UIView *sourceView;
-@property (nonatomic, readonly) BOOL portalSupported;
-- (void)clearPortal;
-@end
 
 @implementation DKInsPortalMirrorView {
     BOOL _portalSupported;
@@ -659,30 +734,77 @@ static void DKInsPublishGlobalHDRExposure(CGFloat exposure) {
     }
 }
 
-static void DKInsUpdateSceneExposureForVideoVC(AWEPlayVideoViewController *vc, UIImage *cover, NSString *urlStr) {
-    if (!vc) return;
-    BOOL landscape = DKInsVideoIsLandscape(vc);
-    CGFloat exposure = 1.48;
-    if (landscape) {
-        exposure = DKInsHDRExposureForSceneLuminance(0.0, YES);
-    } else if (cover) {
-        CGFloat lum = DKInsEstimateImageLuminance(cover, urlStr);
-        exposure = DKInsHDRExposureForSceneLuminance(lum, NO);
-    } else if (urlStr.length) {
-        NSNumber *cachedLum = [DKInsSceneLuminanceCache() objectForKey:urlStr];
-        if (cachedLum) {
-            exposure = DKInsHDRExposureForSceneLuminance(cachedLum.doubleValue, NO);
-        }
+static void DKInsApplySceneExposure(AWEPlayVideoViewController *vc, CGFloat exposure) {
+    // 同一作品的作者、互动键和更多按钮共享本次亮度结果。换模型时不沿用旧 cell 的曝光。
+    AWEAwemeModel *model = DKInsModelForVideoVC(vc);
+    NSNumber *stored = objc_getAssociatedObject(model, &kDKInsSceneExposureKey);
+    if (!stored || stored.doubleValue != exposure) {
+        stored = @(exposure);
+        if (model) objc_setAssociatedObject(model, &kDKInsSceneExposureKey, stored, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    objc_setAssociatedObject(vc, &kDKInsSceneExposureKey, @(exposure), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (vc.viewIfLoaded.window) {
+    objc_setAssociatedObject(vc, &kDKInsSceneExposureKey, stored, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    UIView *view = vc.viewIfLoaded;
+    UIWindow *window = view.window;
+    if (window && CGRectContainsPoint([view convertRect:view.bounds toView:window],
+                                      CGPointMake(CGRectGetMidX(window.bounds), CGRectGetMidY(window.bounds)))) {
         DKInsPublishGlobalHDRExposure(exposure);
     }
 }
 
+static void DKInsUpdateSceneExposureForVideoVC(AWEPlayVideoViewController *vc, UIImage *cover, NSString *urlStr, BOOL landscape) {
+    if (!vc) return;
+    if (landscape) {
+        objc_setAssociatedObject(vc, &kDKInsPendingExposureKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKInsApplySceneExposure(vc, DKInsHDRExposureForSceneLuminance(0.0, YES));
+        return;
+    }
+
+    AWEAwemeModel *current = DKInsModelForVideoVC(vc);
+    NSString *key = urlStr.length ? [urlStr copy] : (current.itemID.length ? [@"item:" stringByAppendingString:current.itemID] : nil);
+    NSNumber *cached = key ? [DKInsSceneLuminanceCache() objectForKey:key] : nil;
+    DKInsApplySceneExposure(vc, cached ? DKInsHDRExposureForSceneLuminance(cached.doubleValue, NO) : 1.48);
+    NSString *pending = objc_getAssociatedObject(vc, &kDKInsPendingExposureKey);
+    if (pending && ![pending isEqual:key])
+        objc_setAssociatedObject(vc, &kDKInsPendingExposureKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (cached || !current || !key || [key isEqual:pending] || !cover.CGImage) return;
+
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ queue = dispatch_queue_create("com.dye.reels.luminance", DISPATCH_QUEUE_SERIAL); });
+    objc_setAssociatedObject(vc, &kDKInsPendingExposureKey, key, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    __weak AWEPlayVideoViewController *weakVC = vc;
+    __weak AWEAwemeModel *weakModel = current;
+    CGImageRef image = CGImageRetain(cover.CGImage);
+    dispatch_async(queue, ^{
+        CGFloat lum = DKInsEstimateImageLuminance(image);
+        CGImageRelease(image);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            AWEPlayVideoViewController *video = weakVC;
+            if (!video || ![key isEqual:objc_getAssociatedObject(video, &kDKInsPendingExposureKey)]) return;
+            objc_setAssociatedObject(video, &kDKInsPendingExposureKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            AWEAwemeModel *model = weakModel;
+            if (!model || DKInsModelForVideoVC(video) != model || !DKInstagramStyleEnabled()
+                || DKInsVideoIsLandscape(video) || DKVideoIsProfileCoverPreview(video.viewIfLoaded)) return;
+            if (urlStr.length && ![key isEqualToString:DKInsCoverURLForModel(model)]) return;
+            [DKInsSceneLuminanceCache() setObject:@(lum) forKey:key];
+            CGFloat exposure = DKInsHDRExposureForSceneLuminance(lum, NO);
+            DKInsApplySceneExposure(video, exposure);
+            for (AWEPlayInteractionViewController *page in gInsInteractionControllers.allObjects) {
+                if (!page.viewIfLoaded.window || DKInsVidSafeValue(page, @"model") != model) continue;
+                if (DKVideoFeedSmoothScrollIsCoastingFlyBy((UITableView *)DKFeedTableForView(page.viewIfLoaded))) continue;
+                for (UIView *child in page.viewIfLoaded.subviews) {
+                    if ([child isKindOfClass:DKInstagramAuthorView.class])
+                        ((DKInstagramAuthorView *)child).hdrExposure = exposure;
+                }
+                [page.rightContainerView setNeedsLayout];
+            }
+        });
+    });
+}
+
 /// 递归静默播放器视图树内所有贴底 AWEGradientView（含第 3 层及更深嵌套的底边渐变，彻底根除 y=873 暗线断层），关闭后无损恢复。
 static void DKInsWalkNativeBottomGradients(UIView *node, UIView *rootView, Class gradCls,
-                                           CGFloat rootH, NSUInteger depth, BOOL suppress) {
+                                           CGFloat rootH, NSUInteger depth, BOOL suppress, CGFloat searchBottom) {
     if (!node || depth > 6) return;
     for (UIView *child in node.subviews) {
         if ([child isKindOfClass:DKInsAmbientBlurView.class]
@@ -695,31 +817,38 @@ static void DKInsWalkNativeBottomGradients(UIView *node, UIView *rootView, Class
             BOOL isBottomGrad = (CGRectGetMinY(inRoot) >= rootH * 0.35
                                  && CGRectGetMaxY(inRoot) >= rootH - 48.0
                                  && CGRectGetHeight(inRoot) >= 36.0);
-            if (isBottomGrad) {
-                NSNumber *saved = objc_getAssociatedObject(child, &kDKInsNativeGradOrigHiddenKey);
-                if (suppress) {
-                    if (!saved) {
-                        objc_setAssociatedObject(child, &kDKInsNativeGradOrigHiddenKey, @(child.hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                    }
-                    if (!child.hidden) child.hidden = YES;
-                } else if (saved) {
-                    child.hidden = saved.boolValue;
-                    objc_setAssociatedObject(child, &kDKInsNativeGradOrigHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            // 41.5 switches between two overlaid gradients by rewriting hidden.
+            // Cover both drawing layers and leave their native visibility alone.
+            BOOL search = searchBottom > 0 && suppress;
+            BOOL mute = search && (isBottomGrad || (CGRectGetMinY(inRoot) >= searchBottom * 0.35
+                && fabs(CGRectGetMaxY(inRoot) - searchBottom) <= 1 && CGRectGetHeight(inRoot) >= 36));
+            if (mute || objc_getAssociatedObject(child, &kDKSearchGradientKey)) {
+                DKAdjustFade(child, mute ? 0 : 1, CGSizeZero);
+                objc_setAssociatedObject(child, &kDKSearchGradientKey, mute ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            NSNumber *saved = objc_getAssociatedObject(child, &kDKInsNativeGradOrigHiddenKey);
+            if (isBottomGrad && suppress && !search) {
+                if (!saved) {
+                    objc_setAssociatedObject(child, &kDKInsNativeGradOrigHiddenKey, @(child.hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 }
+                if (!child.hidden) child.hidden = YES;
+            } else if (saved) {
+                child.hidden = saved.boolValue;
+                objc_setAssociatedObject(child, &kDKInsNativeGradOrigHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
             continue;
         }
-        DKInsWalkNativeBottomGradients(child, rootView, gradCls, rootH, depth + 1, suppress);
+        DKInsWalkNativeBottomGradients(child, rootView, gradCls, rootH, depth + 1, suppress, searchBottom);
     }
 }
 
-static void DKInsSyncNativeBottomGradientForVideoVC(AWEPlayVideoViewController *vc, BOOL suppress) {
+static void DKInsSyncNativeBottomGradientForVideoVC(AWEPlayVideoViewController *vc, BOOL suppress, CGFloat searchBottom) {
     if (!vc || !vc.isViewLoaded) return;
     Class gradCls = NSClassFromString(@"AWEGradientView");
     if (!gradCls) return;
     CGFloat rootH = CGRectGetHeight(vc.view.bounds);
     if (rootH < 200.0) return;
-    DKInsWalkNativeBottomGradients(vc.view, vc.view, gradCls, rootH, 0, suppress);
+    DKInsWalkNativeBottomGradients(vc.view, vc.view, gradCls, rootH, 0, suppress, searchBottom);
 }
 
 /// 判定实际视频画面是否铺到容器底边 y = vidH：
@@ -771,7 +900,7 @@ static UIColor *DKInsBottomColorFromViewOrGradient(UIView *view) {
     if (solid) return solid;
     CAGradientLayer *grad = [view.layer isKindOfClass:CAGradientLayer.class] ? (CAGradientLayer *)view.layer : nil;
     if (!grad) {
-        for (CALayer *sub in view.layer.sublayers) {
+        for (CALayer *sub in [view.layer.sublayers copy]) {
             if (!sub.isHidden && [sub isKindOfClass:CAGradientLayer.class]) {
                 grad = (CAGradientLayer *)sub;
                 break;
@@ -829,13 +958,27 @@ static UIView *DKInsCellHostForVideoVC(AWEPlayVideoViewController *vc, UIView **
 static void DKInsSyncBottomBlurMaskForVideoVC(AWEPlayVideoViewController *vc, BOOL allowMask) {
     if (!vc || !vc.isViewLoaded) return;
     DKInsBottomBlurMaskView *mask = objc_getAssociatedObject(vc, &kDKInsBottomBlurMaskKey);
+    BOOL wantsBlur = allowMask && DKInstagramBottomBlurMaskActive();
+    UIView *ownerTable = DKFeedTableForView(vc.viewIfLoaded);
+    BOOL search = allowMask && [ownerTable isKindOfClass:%c(AWEAwemeDetailTableView)]
+        && (DKVideoSearchViewportActive(ownerTable) || DKVideoUsesNativeSearchGeometry(ownerTable, nil));
+    BOOL blurMaskOn = wantsBlur && !search;
+    // 搜索详情的透明栏和悬浮栏共用播放器。保留顶部渐变，去掉输入栏背后的原生贴底渐变。
+    BOOL suppressGradient = blurMaskOn || search;
+    static char kDKInsEverSuppressedGradKey;
+    if (!suppressGradient && !mask && !objc_getAssociatedObject(vc, &kDKInsEverSuppressedGradKey)) return;
     UIView *mergeView = nil;
     UIView *cellHost = DKInsCellHostForVideoVC(vc, &mergeView);
     AWEAwemeModel *model = DKInsModelForVideoVC(vc);
     BOOL isImagePost = (model && model.awemeType == 68);
-    BOOL blurMaskOn = allowMask && DKInstagramBottomBlurMaskActive();
-
-    DKInsSyncNativeBottomGradientForVideoVC(vc, blurMaskOn && !isImagePost);
+    if (suppressGradient && !isImagePost) {
+        objc_setAssociatedObject(vc, &kDKInsEverSuppressedGradKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        CGFloat bottom = search ? (DKVideoFeedTableOriginalHeight(ownerTable) ?: @(CGRectGetHeight(ownerTable.bounds))).doubleValue : 0;
+        DKInsSyncNativeBottomGradientForVideoVC(vc, YES, bottom);
+    } else if (objc_getAssociatedObject(vc, &kDKInsEverSuppressedGradKey)) {
+        objc_setAssociatedObject(vc, &kDKInsEverSuppressedGradKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKInsSyncNativeBottomGradientForVideoVC(vc, NO, 0);
+    }
 
     if (!blurMaskOn || isImagePost || !cellHost || !mergeView
         || mergeView.isHidden || mergeView.alpha < 0.01) {
@@ -928,7 +1071,7 @@ static void DKInsSyncBottomBlurMaskForVideoVC(AWEPlayVideoViewController *vc, BO
                                 DKInsBottomBlurMaskView *strongMask = weakMask;
                                 if (!strongVC || !strongMask || DKVideoIsProfileCoverPreview(strongVC.viewIfLoaded)) return;
                                 if ([urlStr isEqualToString:objc_getAssociatedObject(strongVC, &kDKInsBottomBlurCoverURLKey)]) {
-                                    DKInsUpdateSceneExposureForVideoVC(strongVC, img, urlStr);
+                                    DKInsUpdateSceneExposureForVideoVC(strongVC, img, urlStr, DKInsVideoIsLandscape(strongVC));
                                     DKInsSyncBottomBlurMaskForVideoVC(strongVC, YES);
                                 }
                             });
@@ -957,20 +1100,27 @@ static void DKInsSyncVideoControllerLayout(AWEPlayVideoViewController *vc) {
     } else {
         if (!gInsVideoControllers) gInsVideoControllers = [NSHashTable weakObjectsHashTable];
         [gInsVideoControllers addObject:vc];
-        urlStr = DKInsCoverURLForVideoVC(vc);
-        liveCover = DKInsExtractCoverImageFromVideoVC(vc);
-        if (!liveCover && urlStr.length) liveCover = [DKInsCoverImageCache() objectForKey:urlStr];
-        DKInsUpdateSceneExposureForVideoVC(vc, liveCover, urlStr);
+    }
+    BOOL instagram = !profileCover && DKInstagramStyleEnabled();
+    BOOL active = instagram && DKInstagramVideoFullscreenActive() && !DKVideoUsesNativeSearchGeometry(root, vc);
+    BOOL isLandscape = instagram && DKInsVideoIsLandscape(vc);
+    BOOL landscape = active && isLandscape;
+    BOOL wantAmbientBlur = landscape && !DKInstagramBottomBlurMaskActive();
+    if (instagram) {
+        if (!isLandscape || wantAmbientBlur) {
+            urlStr = DKInsCoverURLForVideoVC(vc);
+            NSString *pending = objc_getAssociatedObject(vc, &kDKInsPendingExposureKey);
+            if (wantAmbientBlur || !urlStr.length || (![urlStr isEqual:pending]
+                && ![DKInsSceneLuminanceCache() objectForKey:urlStr])) {
+                liveCover = DKInsExtractCoverImageFromVideoVC(vc);
+                if (!liveCover && urlStr.length) liveCover = [DKInsCoverImageCache() objectForKey:urlStr];
+            }
+        }
+        DKInsUpdateSceneExposureForVideoVC(vc, liveCover, urlStr, isLandscape);
     }
     DKInsSyncBottomBlurMaskForVideoVC(vc, !profileCover);
 
     DKInsAmbientBlurView *blur = objc_getAssociatedObject(vc, &kDKInsAmbientBlurKey);
-    BOOL active = !profileCover && DKInstagramVideoFullscreenActive();
-    BOOL landscape = active && DKInsVideoIsLandscape(vc);
-    // 开启「底部模糊遮罩」时，横屏 16:9 遵循原生 Instagram Reels 纯黑留白美学（绝不硬贴封面色块），
-    // 同时仍消除抖音原生为「全屏观看」强行上移的 -31pt 偏移，让横屏居中呈现。
-    BOOL wantAmbientBlur = landscape && !DKInstagramBottomBlurMaskActive();
-
     if (landscape) {
         UIView *ttView = DKInsFindTTPlayerViewInVideoVC(vc);
         if (ttView) {
@@ -999,52 +1149,28 @@ static void DKInsSyncVideoControllerLayout(AWEPlayVideoViewController *vc) {
         if (!CGRectEqualToRect(blur.frame, root.bounds)) blur.frame = root.bounds;
         blur.hidden = NO;
 
-        if (liveCover) {
-            [blur setCoverImage:liveCover];
-        } else if (urlStr.length) {
-            NSString *lastURL = objc_getAssociatedObject(vc, &kDKInsCoverURLKey);
-            if (![urlStr isEqualToString:lastURL]) {
-                objc_setAssociatedObject(vc, &kDKInsCoverURLKey, urlStr, OBJC_ASSOCIATION_COPY_NONATOMIC);
-                NSURL *url = [NSURL URLWithString:urlStr];
-                if (url) {
-                    __weak AWEPlayVideoViewController *weakVC = vc;
-                    __weak DKInsAmbientBlurView *weakBlur = blur;
-                    [[NSURLSession.sharedSession dataTaskWithURL:url completionHandler:^(NSData *data, __unused NSURLResponse *r, NSError *e) {
-                        if (e || data.length == 0) return;
-                        UIImage *img = [UIImage imageWithData:data];
-                        if (!img) return;
-                        [DKInsCoverImageCache() setObject:img forKey:urlStr];
-                        dispatch_async(dispatch_get_main_queue(), ^{
-                            AWEPlayVideoViewController *strongVC = weakVC;
-                            DKInsAmbientBlurView *strongBlur = weakBlur;
-                            if (!strongVC || !strongBlur) return;
-                            if ([urlStr isEqualToString:objc_getAssociatedObject(strongVC, &kDKInsCoverURLKey)]) {
-                                [strongBlur setCoverImage:img];
-                            }
-                        });
-                    }] resume];
-                }
-            }
-        }
+        [blur updateCover:liveCover url:urlStr itemID:DKInsModelForVideoVC(vc).itemID];
     } else if (blur) {
+        if (!blur.hidden) [blur clearCover];
         if (!active) {
             [blur removeFromSuperview];
             objc_setAssociatedObject(vc, &kDKInsAmbientBlurKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            objc_setAssociatedObject(vc, &kDKInsCoverURLKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
         } else {
             blur.hidden = YES;
         }
     }
 }
 
-static void DKInsSyncScrimForInteraction(AWEPlayInteractionViewController *vc) {
+void DKInsSyncScrimForInteraction(AWEPlayInteractionViewController *vc) {
     if (!vc || !vc.isViewLoaded) return;
     if (!gInsInteractionControllers) gInsInteractionControllers = [NSHashTable weakObjectsHashTable];
     [gInsInteractionControllers addObject:vc];
 
     UIView *root = vc.view;
     DKInsScrimOverlayView *scrim = objc_getAssociatedObject(vc, &kDKInsScrimViewKey);
-    BOOL active = !DKVideoIsProfileCoverPreview(root) && DKInstagramVideoFullscreenActive();
+    // 搜索详情不叠加 Instagram 遮罩。
+    BOOL active = DKInstagramVideoFullscreenActive() && !DKVideoIsProfileCoverPreview(root)
+        && !DKVideoUsesNativeSearchGeometry(root, vc);
     BOOL blurMaskOn = DKInstagramBottomBlurMaskActive();
     if (active) {
         if (!scrim) {
@@ -1080,16 +1206,13 @@ CGFloat DKInstagramSceneHDRExposureForInteractionVC(UIViewController *interactio
             if (DKInsModelIsLandscape(aweme)) {
                 return DKInsHDRExposureForSceneLuminance(0.0, YES);
             }
+            NSNumber *exposure = objc_getAssociatedObject(aweme, &kDKInsSceneExposureKey);
+            if (exposure) return exposure.doubleValue;
             NSString *urlStr = DKInsCoverURLForModel(aweme);
             if (urlStr.length) {
                 NSNumber *cachedLum = [DKInsSceneLuminanceCache() objectForKey:urlStr];
                 if (cachedLum) {
                     return DKInsHDRExposureForSceneLuminance(cachedLum.doubleValue, NO);
-                }
-                UIImage *cachedImg = [DKInsCoverImageCache() objectForKey:urlStr];
-                if (cachedImg) {
-                    CGFloat lum = DKInsEstimateImageLuminance(cachedImg, urlStr);
-                    return DKInsHDRExposureForSceneLuminance(lum, NO);
                 }
             }
         }
@@ -1142,46 +1265,20 @@ void DKInstagramVideoLayoutRefresh(void) {
 
 - (void)viewDidLayoutSubviews {
     %orig;
-    DKInsSyncVideoControllerLayout(self);
+    if (objc_getAssociatedObject(self, &kDKInsVideoLayoutPendingKey)) return;
+    objc_setAssociatedObject(self, &kDKInsVideoLayoutPendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak AWEPlayVideoViewController *weakVC = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        AWEPlayVideoViewController *vc = weakVC;
+        if (!vc) return;
+        objc_setAssociatedObject(vc, &kDKInsVideoLayoutPendingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKInsSyncVideoControllerLayout(vc);
+    });
 }
 
 - (void)updatePlayerBackgroundViewIfNeededWhenLandscape:(BOOL)landscape fromHomepageHot:(BOOL)fromHomepageHot {
     %orig;
     DKInsSyncVideoControllerLayout(self);
-}
-
-%end
-
-%hook AWEPlayInteractionViewController
-
-- (void)viewDidLoad {
-    %orig;
-    DKInsSyncScrimForInteraction(self);
-}
-
-- (void)setModel:(id)model {
-    %orig;
-    DKInsSyncScrimForInteraction(self);
-}
-
-- (void)willDisplay {
-    %orig;
-    DKInsSyncScrimForInteraction(self);
-}
-
-- (void)viewWillAppear:(BOOL)animated {
-    %orig;
-    DKInsSyncScrimForInteraction(self);
-}
-
-- (void)viewDidLayoutSubviews {
-    %orig;
-    DKInsSyncScrimForInteraction(self);
-}
-
-- (void)didDisplay {
-    %orig;
-    DKInsSyncScrimForInteraction(self);
 }
 
 %end

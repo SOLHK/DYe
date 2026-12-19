@@ -16,10 +16,8 @@ cat > "${notes_file}" <<NOTES
 ## ${name} ${version}
 
 - Commit: \`${release_sha}\`
-- Rootful: \`${name}_${version}_arm-rootful.deb\`
-- Rootless: \`${name}_${version}_arm64-rootless.deb\`
-- Roothide: \`${name}_${version}_arm64e-roothide.deb\`
-- Dylib: \`${name}_${version}.dylib\`
+- Self-sign arm64: \`${name}_${version}_arm64.dylib\`
+- Self-sign arm64e: \`${name}_${version}_arm64e.dylib\`
 NOTES
 
 if [[ -f CHANGELOG.md ]]; then

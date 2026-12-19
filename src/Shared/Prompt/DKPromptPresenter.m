@@ -1,6 +1,7 @@
 #import "DKPromptInternal.h"
 #import "DKPromptQueue.h"
 #import "DKPromptView.h"
+#import "DKUtils.h"
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
 
@@ -66,6 +67,14 @@ static void DKPromptClose(DKPromptSession *session, DKPromptDismissReason reason
                 if (view.onLayout) view.onLayout();
             }];
         }
+        __weak typeof(self) weakSelf = self;
+        [NSNotificationCenter.defaultCenter addObserverForName:DKPluginAppearanceDidChangeNotification
+                                                        object:nil
+                                                         queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(__unused NSNotification *note) {
+            DKPromptWindowObserver *strongSelf = weakSelf;
+            if (strongSelf && strongSelf.onLayout) strongSelf.onLayout();
+        }];
     }
     return self;
 }
@@ -162,7 +171,7 @@ static void DKPromptClose(DKPromptSession *session, DKPromptDismissReason reason
 - (void)refreshGeometry {
     if (self.pumping || !self.view.superview || self.view.hidden) return;
     UIWindow *window = self.view.window;
-    UIUserInterfaceStyle style = window.windowScene.traitCollection.userInterfaceStyle;
+    UIUserInterfaceStyle style = DKPluginInterfaceStyle(window);
     if (CGRectEqualToRect(self.observedBounds, window.bounds)
         && UIEdgeInsetsEqualToEdgeInsets(self.observedInsets, window.safeAreaInsets)
         && self.observedStyle == style) return;
@@ -211,7 +220,7 @@ static void DKPromptClose(DKPromptSession *session, DKPromptDismissReason reason
         BOOL changed = ![self.displayedIdentifier isEqual:session.identifier] || self.displayedContent != session.content
             || !CGRectEqualToRect(self.observedBounds, window.bounds)
             || !UIEdgeInsetsEqualToEdgeInsets(self.observedInsets, window.safeAreaInsets)
-            || self.observedStyle != window.windowScene.traitCollection.userInterfaceStyle;
+            || self.observedStyle != DKPluginInterfaceStyle(window);
         self.displayedIdentifier = session.identifier;
         self.displayedContent = session.content;
         if (changed || self.view.superview != window) {
@@ -245,7 +254,7 @@ static void DKPromptClose(DKPromptSession *session, DKPromptDismissReason reason
 - (void)refreshGeometryAfterPump:(UIWindow *)window {
     self.observedBounds = window.bounds;
     self.observedInsets = window.safeAreaInsets;
-    self.observedStyle = window.windowScene.traitCollection.userInterfaceStyle;
+    self.observedStyle = DKPluginInterfaceStyle(window);
 }
 
 - (void)disconnect {

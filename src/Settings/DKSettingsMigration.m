@@ -31,7 +31,17 @@ static void DKMigrateSwitchesToModes(void) {
     if (changed) [defaults synchronize];
 }
 
+static NSString *const kDKMigratedInteractionAnimationsV255 = @"DYKillerMigratedInteractionAnimationsV255";
+
+static void DKMigrateInteractionAnimationsDefaultOn(void) {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    if ([defaults boolForKey:kDKMigratedInteractionAnimationsV255]) return;
+    [defaults setBool:YES forKey:DKKeyInteractionAnimations];
+    [defaults setBool:YES forKey:kDKMigratedInteractionAnimationsV255];
+}
+
 __attribute__((constructor))
 static void DKSettingsMigrationCtor(void) {
     DKMigrateSwitchesToModes();
+    DKMigrateInteractionAnimationsDefaultOn();
 }

@@ -28,12 +28,26 @@
 @property (nonatomic, readonly) BOOL captionTruncated;
 @property (nonatomic, readonly, copy) NSString *renderedCaptionText;
 @property (nonatomic, readonly) NSInteger followStatus;
+@property (nonatomic, readonly) BOOL hasAvatarImage;
+/// 控制是否显示圆形作者头像（默认 YES，关闭后隐藏头像并优化作者名左齐紧凑排版）。
+@property (nonatomic) BOOL showAvatar;
 /// 控制是否显示「关注 / 已关注」按钮（默认 YES，关闭后即时隐藏，保留头像/昵称/文案）。
 @property (nonatomic) BOOL showFollowButton;
 /// 暗景 HDR 线性曝光倍率（1.0 = SDR，1.68+ = 暗景高亮清晰 HDR 白字，默认 1.48）。
 @property (nonatomic, assign) CGFloat hdrExposure;
 
 /// 绑定当前作品数据（切换作品自动刷新全部字段；同一作品仅更新变更字段）。
+- (void)configureWithAwemeID:(NSString *)awemeID
+                  authorName:(NSString *)authorName
+                 avatarImage:(UIImage *)avatarImage
+                   avatarURL:(NSString *)avatarURL
+                 avatarURLs:(NSArray<NSString *> *)avatarURLs
+                   authorUID:(NSString *)authorUID
+                followStatus:(NSInteger)followStatus
+                isSelfAuthor:(BOOL)isSelfAuthor
+                  musicTitle:(NSString *)musicTitle
+                 captionText:(NSString *)captionText;
+
 - (void)configureWithAwemeID:(NSString *)awemeID
                   authorName:(NSString *)authorName
                  avatarImage:(UIImage *)avatarImage
@@ -56,5 +70,20 @@
 - (CGFloat)preferredHeightForWidth:(CGFloat)maxWidth;
 
 @end
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+UIImage *DKInsCachedAvatarImage(NSString *urlString);
+UIImage *DKInsCachedAvatarImageForCandidates(NSArray<NSString *> *urlStrings, NSString *authorUID);
+void DKInsStoreAvatarImage(UIImage *image, NSString *urlString);
+void DKInsStoreAvatarImageForCandidates(UIImage *image, NSArray<NSString *> *urlStrings, NSString *authorUID);
+void DKInsPrewarmAvatarURL(NSString *urlString);
+void DKInsPrewarmAvatarURLs(NSArray<NSString *> *urlStrings, NSString *authorUID);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* DKInstagramAuthorView_h */

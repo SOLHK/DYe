@@ -33,6 +33,7 @@ NSString *DKProfileCleanNameAreaStatus(void);
 
 /// 分页移除（DKProfileCleanTabs.xm）。
 void DKProfileCleanTabsRefresh(void);
+void DKProfileMixRefresh(void);
 NSString *DKProfileCleanTabsStatus(void);
 
 /// 个人主页 DYKiller 设置入口（设置项在「插件工具」）。刷新可在任意线程调用。

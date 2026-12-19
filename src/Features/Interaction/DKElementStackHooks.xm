@@ -18,13 +18,45 @@
 #import "DKRelatedBarOffset.h"
 #import "DKSmartClean.h"
 #import "DKUtils.h"
+#import "DKViewAdjust.h"
 
 %hook AWEElementStackView
+
+- (void)setFrame:(CGRect)frame {
+    frame.origin.y -= DKProgressHUDOverflow(self, CGRectGetMaxY(frame));
+    %orig(frame);
+}
+
+- (void)setCenter:(CGPoint)center {
+    CGFloat bottom = center.y + (1 - self.layer.anchorPoint.y) * CGRectGetHeight(self.bounds);
+    center.y -= DKProgressHUDOverflow(self, bottom);
+    %orig(center);
+}
+
+- (void)setBounds:(CGRect)bounds {
+    %orig(bounds);
+    CGFloat bottom = self.center.y + (1.0 - self.layer.anchorPoint.y) * CGRectGetHeight(self.bounds);
+    CGFloat overflow = DKProgressHUDOverflow(self, bottom);
+    if (overflow > 0.0) {
+        self.center = CGPointMake(self.center.x, self.center.y - overflow);
+    }
+}
+
+- (void)setTransform:(CGAffineTransform)transform {
+    %orig(transform);
+    DKAdjustReassertDockTranslation(self);
+}
 
 - (void)layoutSubviews {
     // 行的显隐在布局前落定，栈按最终的可见行排布一次。
     DKSmartCleanPerformLayoutPass(self, ^{ DKPlaybackCleanApplyStack(self); });
     %orig;
+    CGFloat overflow = DKProgressHUDOverflow(self, CGRectGetMaxY(DKAdjustLayoutFrame(self)));
+    if (overflow > 0.0) {
+        [UIView performWithoutAnimation:^{
+            self.center = CGPointMake(self.center.x, self.center.y - overflow);
+        }];
+    }
     DKSmartCleanPerformLayoutPass(self, ^{
         DKInteractionAppearanceApplyStack(self);
         DKInfoAppearanceApplyStack(self);
@@ -73,17 +105,39 @@
     UIView *stack = self.superview;
     if ([stack isKindOfClass:%c(AWEElementStackView)]) {
         DKPlaybackCleanRowDidLayout(self);
-        DKProgressOffsetStackDidLayout(stack);
+        DKProgressOffsetRowDidLayout(stack);
     }
 }
 
-// 元素在已有行内换内容时（如解除静音后「取消静音」换成音乐组件）行尺寸不变，抖音不重排栈。
+// 元素在已有行内换内容时（如解除静音后「取消静音」换成音乐组件、异步挂载「私信 xxx」快捷回复胶囊）行尺寸不变，抖音不重排栈。
 - (void)didAddSubview:(UIView *)subview {
     %orig;
     UIView *stack = self.superview;
     if ([stack isKindOfClass:%c(AWEElementStackView)]) {
         DKPlaybackCleanRowDidLayout(self);
         [stack setNeedsLayout];
+        DKProgressOffsetStackDidLayout(stack);
+    }
+}
+
+- (void)setHidden:(BOOL)hidden {
+    BOOL changed = (self.isHidden != hidden);
+    %orig;
+    if (!changed) return;
+    UIView *stack = self.superview;
+    if ([stack isKindOfClass:%c(AWEElementStackView)]) {
+        DKProgressOffsetStackDidLayout(stack);
+    }
+}
+
+- (void)setAlpha:(CGFloat)alpha {
+    BOOL wasVisible = (self.alpha > 0.01);
+    %orig;
+    BOOL nowVisible = (self.alpha > 0.01);
+    if (wasVisible == nowVisible) return;
+    UIView *stack = self.superview;
+    if ([stack isKindOfClass:%c(AWEElementStackView)]) {
+        DKProgressOffsetStackDidLayout(stack);
     }
 }
 

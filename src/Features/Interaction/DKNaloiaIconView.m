@@ -201,8 +201,19 @@ static CGPathRef DKNaloiaCreateDynamicLikePath(const DKNaloiaLikeFrame *frame) {
 
 #pragma mark - 核心动画工具
 
-static CAKeyframeAnimation *DKNaloiaKeyframe(NSString *keyPath, NSArray *values, NSArray<NSNumber *> *times,
-                                             CFTimeInterval duration, CFTimeInterval delay) {
+static void DKNaloiaConfigureHighFPS(CAAnimation *anim, CALayer *targetLayer, CFTimeInterval delay) {
+    if (!anim) return;
+    DKRefreshRateConfigureAnimation(anim, nil);
+    if (delay > 0.0) {
+        CFTimeInterval base = targetLayer
+            ? [targetLayer convertTime:CACurrentMediaTime() fromLayer:nil]
+            : CACurrentMediaTime();
+        anim.beginTime = base + delay;
+    }
+}
+
+static CAKeyframeAnimation *DKNaloiaKeyframe(CALayer *targetLayer, NSString *keyPath, NSArray *values,
+                                             NSArray<NSNumber *> *times, CFTimeInterval duration, CFTimeInterval delay) {
     CAKeyframeAnimation *anim = [CAKeyframeAnimation animationWithKeyPath:keyPath];
     anim.values = values;
     anim.keyTimes = times;
@@ -210,7 +221,7 @@ static CAKeyframeAnimation *DKNaloiaKeyframe(NSString *keyPath, NSArray *values,
     anim.calculationMode = kCAAnimationCubic;
     anim.fillMode = kCAFillModeBackwards;
     anim.removedOnCompletion = YES;
-    if (delay > 0.0) anim.beginTime = CACurrentMediaTime() + delay;
+    DKNaloiaConfigureHighFPS(anim, targetLayer, delay);
     return anim;
 }
 
@@ -243,6 +254,7 @@ static NSValue *DKNaloiaTransformValue(CGFloat tx, CGFloat ty, CGFloat sx, CGFlo
     CFTimeInterval _likeStartTime;
     CFTimeInterval _likeDuration;
     BOOL _likeTargetActive;
+    BOOL _likeAnchoredVSync;
     double _likeColorR, _likeColorG, _likeColorB;
     double _likeFromR, _likeFromG, _likeFromB;
 
@@ -474,20 +486,26 @@ static const CGFloat kDKNaloiaFeedEffectiveViewBox = 60.0;
     [CATransaction commit];
 
     if (pressed) {
-        CABasicAnimation *down = [CABasicAnimation animationWithKeyPath:@"transform"];
+        CASpringAnimation *down = [CASpringAnimation animationWithKeyPath:@"transform"];
         down.fromValue = [NSValue valueWithCATransform3D:current];
         down.toValue = [NSValue valueWithCATransform3D:target];
-        down.duration = 0.11;
-        down.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+        down.mass = 1.0;
+        down.stiffness = 28.0 * 28.0;
+        down.damping = 2.0 * 28.0 * 0.88;
+        CFTimeInterval settle = down.settlingDuration;
+        down.duration = (settle > 0.05 && settle < 0.40) ? settle : 0.18;
+        DKNaloiaConfigureHighFPS(down, _pressLayer, 0.0);
         [_pressLayer addAnimation:down forKey:@"dk.naloia.press"];
     } else {
         CASpringAnimation *up = [CASpringAnimation animationWithKeyPath:@"transform"];
         up.fromValue = [NSValue valueWithCATransform3D:current];
         up.toValue = [NSValue valueWithCATransform3D:target];
         up.mass = 1.0;
-        up.stiffness = 420.0;
-        up.damping = 26.0;
-        up.duration = up.settlingDuration;
+        up.stiffness = 21.5 * 21.5;
+        up.damping = 2.0 * 21.5 * 0.74;
+        CFTimeInterval settle = up.settlingDuration;
+        up.duration = (settle > 0.08 && settle < 0.60) ? settle : 0.28;
+        DKNaloiaConfigureHighFPS(up, _pressLayer, 0.0);
         [_pressLayer addAnimation:up forKey:@"dk.naloia.press"];
     }
 }
@@ -565,7 +583,7 @@ static const CGFloat kDKNaloiaFeedEffectiveViewBox = 60.0;
     color.duration = duration;
     color.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
     color.fillMode = kCAFillModeBackwards;
-    if (delay > 0.0) color.beginTime = CACurrentMediaTime() + delay;
+    DKNaloiaConfigureHighFPS(color, layer, delay);
     [layer addAnimation:color forKey:@"dk.naloia.color"];
 }
 
@@ -579,7 +597,7 @@ static const CGFloat kDKNaloiaFeedEffectiveViewBox = 60.0;
         [self dk_animateLayerColor:_favCompanionLayer toColor:targetColor duration:0.24 delay:0.055];
         [self dk_animateLayerColor:_favDotLayer toColor:targetColor duration:0.22 delay:0.115];
 
-        CAKeyframeAnimation *mainAnim = DKNaloiaKeyframe(@"transform",
+        CAKeyframeAnimation *mainAnim = DKNaloiaKeyframe(_favMainLayer, @"transform",
             @[
                 DKNaloiaTransformValue(0.0, 0.0, 1.00, 1.00,   0.0),
                 DKNaloiaTransformValue(0.0, 0.0, 0.86, 0.86, -10.0),
@@ -592,7 +610,7 @@ static const CGFloat kDKNaloiaFeedEffectiveViewBox = 60.0;
             DKNaloiaFavoriteOnDuration, 0.0);
         [_favMainLayer addAnimation:mainAnim forKey:@"dk.naloia.fav.main"];
 
-        CAKeyframeAnimation *compAnim = DKNaloiaKeyframe(@"transform",
+        CAKeyframeAnimation *compAnim = DKNaloiaKeyframe(_favCompanionLayer, @"transform",
             @[
                 DKNaloiaTransformValue( 0.0,  0.0, 1.00, 1.00,   0.0),
                 DKNaloiaTransformValue( 1.2,  1.2, 0.68, 0.68,   8.0),
@@ -605,7 +623,7 @@ static const CGFloat kDKNaloiaFeedEffectiveViewBox = 60.0;
             DKNaloiaFavoriteOnDuration - 0.055, 0.055);
         [_favCompanionLayer addAnimation:compAnim forKey:@"dk.naloia.fav.comp"];
 
-        CAKeyframeAnimation *dotAnim = DKNaloiaKeyframe(@"transform",
+        CAKeyframeAnimation *dotAnim = DKNaloiaKeyframe(_favDotLayer, @"transform",
             @[
                 DKNaloiaTransformValue( 0.0,  0.0, 1.00, 1.00, 0.0),
                 DKNaloiaTransformValue(-1.0,  1.2, 0.60, 0.60, 0.0),
@@ -623,7 +641,7 @@ static const CGFloat kDKNaloiaFeedEffectiveViewBox = 60.0;
         [self dk_animateLayerColor:_favCompanionLayer toColor:targetColor duration:0.20 delay:0.035];
         [self dk_animateLayerColor:_favDotLayer toColor:targetColor duration:0.18 delay:0.070];
 
-        CAKeyframeAnimation *mainAnim = DKNaloiaKeyframe(@"transform",
+        CAKeyframeAnimation *mainAnim = DKNaloiaKeyframe(_favMainLayer, @"transform",
             @[
                 DKNaloiaTransformValue(0.0, 0.0, 1.00, 1.00,   0.0),
                 DKNaloiaTransformValue(0.0, 0.0, 0.82, 0.82, -13.0),
@@ -634,7 +652,7 @@ static const CGFloat kDKNaloiaFeedEffectiveViewBox = 60.0;
             DKNaloiaFavoriteOffDuration, 0.0);
         [_favMainLayer addAnimation:mainAnim forKey:@"dk.naloia.fav.main"];
 
-        CAKeyframeAnimation *compAnim = DKNaloiaKeyframe(@"transform",
+        CAKeyframeAnimation *compAnim = DKNaloiaKeyframe(_favCompanionLayer, @"transform",
             @[
                 DKNaloiaTransformValue(0.0, 0.0, 1.00, 1.00,  0.0),
                 DKNaloiaTransformValue(2.0, 2.2, 0.72, 0.72, 14.0),
@@ -645,7 +663,7 @@ static const CGFloat kDKNaloiaFeedEffectiveViewBox = 60.0;
             DKNaloiaFavoriteOffDuration - 0.035, 0.035);
         [_favCompanionLayer addAnimation:compAnim forKey:@"dk.naloia.fav.comp"];
 
-        CAKeyframeAnimation *dotAnim = DKNaloiaKeyframe(@"transform",
+        CAKeyframeAnimation *dotAnim = DKNaloiaKeyframe(_favDotLayer, @"transform",
             @[
                 DKNaloiaTransformValue(0.0, 0.0, 1.00, 1.00, 0.0),
                 DKNaloiaTransformValue(-1.8, 2.0, 0.68, 0.68, 0.0),
@@ -664,7 +682,7 @@ static const CGFloat kDKNaloiaFeedEffectiveViewBox = 60.0;
     if (!self.window || UIAccessibilityIsReduceMotionEnabled()) return;
     if (_kind == DKNaloiaIconKindComment && _commentLeftLayer && _commentRightLayer) {
         // 开启（400ms）：左引号率先弹起，右引号延迟 48ms（40~55ms）跟随，轻微位移+弹性形变回弹。
-        CAKeyframeAnimation *leftAnim = DKNaloiaKeyframe(@"transform",
+        CAKeyframeAnimation *leftAnim = DKNaloiaKeyframe(_commentLeftLayer, @"transform",
             @[
                 DKNaloiaTransformValue(0.0,  0.0, 1.00, 1.00,  0.0),
                 DKNaloiaTransformValue(0.0,  2.0, 1.08, 0.90,  2.5),
@@ -677,7 +695,7 @@ static const CGFloat kDKNaloiaFeedEffectiveViewBox = 60.0;
             DKNaloiaCommentOpenDuration - 0.048, 0.0);
         [_commentLeftLayer addAnimation:leftAnim forKey:@"dk.naloia.comment.left"];
 
-        CAKeyframeAnimation *rightAnim = DKNaloiaKeyframe(@"transform",
+        CAKeyframeAnimation *rightAnim = DKNaloiaKeyframe(_commentRightLayer, @"transform",
             @[
                 DKNaloiaTransformValue(0.0,  0.0, 1.00, 1.00,  0.0),
                 DKNaloiaTransformValue(0.0,  2.0, 1.08, 0.90, -2.5),
@@ -691,7 +709,7 @@ static const CGFloat kDKNaloiaFeedEffectiveViewBox = 60.0;
         [_commentRightLayer addAnimation:rightAnim forKey:@"dk.naloia.comment.right"];
     } else if (_kind == DKNaloiaIconKindShare && _sharePlaneLayer) {
         // 开启（450ms）：向左下方蓄力 -> 右上方短距离加速位移 + 轻微旋转与弹性形变 -> 自然回弹原位。
-        CAKeyframeAnimation *openAnim = DKNaloiaKeyframe(@"transform",
+        CAKeyframeAnimation *openAnim = DKNaloiaKeyframe(_sharePlaneLayer, @"transform",
             @[
                 DKNaloiaTransformValue( 0.0,  0.0, 1.00, 1.00,  0.0),
                 DKNaloiaTransformValue(-3.4,  3.0, 0.93, 0.91, -7.5),
@@ -710,7 +728,7 @@ static const CGFloat kDKNaloiaFeedEffectiveViewBox = 60.0;
     if (!self.window || UIAccessibilityIsReduceMotionEnabled()) return;
     if (_kind == DKNaloiaIconKindComment && _commentLeftLayer && _commentRightLayer) {
         // 关闭（300ms）：两引号依次向下轻微收缩并弹性回弹（绑定真实关闭与手势关闭事件）。
-        CAKeyframeAnimation *leftAnim = DKNaloiaKeyframe(@"transform",
+        CAKeyframeAnimation *leftAnim = DKNaloiaKeyframe(_commentLeftLayer, @"transform",
             @[
                 DKNaloiaTransformValue(0.0,  0.0, 1.00, 1.00,  0.0),
                 DKNaloiaTransformValue(0.0,  4.0, 1.06, 0.89,  3.5),
@@ -721,7 +739,7 @@ static const CGFloat kDKNaloiaFeedEffectiveViewBox = 60.0;
             DKNaloiaCommentCloseDuration - 0.044, 0.0);
         [_commentLeftLayer addAnimation:leftAnim forKey:@"dk.naloia.comment.left"];
 
-        CAKeyframeAnimation *rightAnim = DKNaloiaKeyframe(@"transform",
+        CAKeyframeAnimation *rightAnim = DKNaloiaKeyframe(_commentRightLayer, @"transform",
             @[
                 DKNaloiaTransformValue(0.0,  0.0, 1.00, 1.00,  0.0),
                 DKNaloiaTransformValue(0.0,  4.0, 1.06, 0.89, -3.5),
@@ -733,7 +751,7 @@ static const CGFloat kDKNaloiaFeedEffectiveViewBox = 60.0;
         [_commentRightLayer addAnimation:rightAnim forKey:@"dk.naloia.comment.right"];
     } else if (_kind == DKNaloiaIconKindShare && _sharePlaneLayer) {
         // 关闭（350ms）：向左下方轻微回收 -> 反向回弹恢复原位（绑定分享面板真实关闭事件）。
-        CAKeyframeAnimation *closeAnim = DKNaloiaKeyframe(@"transform",
+        CAKeyframeAnimation *closeAnim = DKNaloiaKeyframe(_sharePlaneLayer, @"transform",
             @[
                 DKNaloiaTransformValue( 0.0,  0.0, 1.00, 1.00,  0.0),
                 DKNaloiaTransformValue(-3.6,  3.2, 0.91, 0.91, -6.5),
@@ -753,8 +771,8 @@ static const CGFloat kDKNaloiaFeedEffectiveViewBox = 60.0;
     if (_likeDisplayLink) {
         [_likeDisplayLink invalidate];
         _likeDisplayLink = nil;
-        DKRefreshRateResetUIAnimationClock();
     }
+    _likeAnchoredVSync = NO;
 }
 
 - (void)dk_playLikeAnimation:(BOOL)liked {
@@ -767,6 +785,7 @@ static const CGFloat kDKNaloiaFeedEffectiveViewBox = 60.0;
     _likeFromB = _likeColorB;
     _likeDuration = liked ? DKNaloiaLikeOnDuration : DKNaloiaLikeOffDuration;
     _likeStartTime = CACurrentMediaTime();
+    _likeAnchoredVSync = NO;
 
     DKNaloiaDisplayLinkProxy *proxy = [DKNaloiaDisplayLinkProxy new];
     proxy.target = self;
@@ -782,12 +801,18 @@ static const CGFloat kDKNaloiaFeedEffectiveViewBox = 60.0;
         [self stopAnimationsAndRestoreStatic];
         return;
     }
-    if (link.timestamp > 0.0) {
-        DKRefreshRateRecordUIAnimationTimestamp(link.timestamp,
-            DKRefreshRateHardwareMaxFPS(self.window.windowScene.screen));
-    }
     CFTimeInterval now = CACurrentMediaTime();
-    double progress = _likeDuration > 0.0 ? (now - _likeStartTime) / _likeDuration : 1.0;
+    if (link.timestamp > 0.0) {
+        double maxFPS = fmax(60.0, (double)DKRefreshRateHardwareMaxFPS(self.window.windowScene.screen));
+        DKRefreshRateRecordUIAnimationTimestamp(link.timestamp, (int)maxFPS);
+        CFTimeInterval vsyncTime = (link.targetTimestamp > link.timestamp) ? link.targetTimestamp : link.timestamp;
+        if (!_likeAnchoredVSync) {
+            _likeStartTime = vsyncTime - (1.0 / maxFPS);
+            _likeAnchoredVSync = YES;
+        }
+        now = vsyncTime;
+    }
+    double progress = _likeDuration > 0.0 ? fmax(0.0, (now - _likeStartTime) / _likeDuration) : 1.0;
     if (progress >= 1.0) {
         [self dk_stopLikeDisplayLink];
         [CATransaction begin];

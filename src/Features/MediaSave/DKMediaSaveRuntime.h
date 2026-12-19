@@ -14,6 +14,8 @@ BOOL DKMediaMethod(Class cls, SEL selector, const char *types);
 BOOL DKMediaClassHasPrefix(id object, NSString *prefix);
 // 沿响应链找第一个类名以 prefix 开头的控制器。
 UIViewController *DKMediaControllerForResponder(UIResponder *responder, NSString *prefix);
+// 按当前列表位置取评论，供长按保存和朋友页评论时间行共用。
+id DKCommentForCell(UICollectionViewCell *cell);
 // 从前台窗口根控制器沿 presented 链与子控制器查找类名以 prefix 开头的控制器。
 UIViewController *DKMediaFindController(NSString *prefix);
 // 限定到已知场景；scene 为空时返回 nil。

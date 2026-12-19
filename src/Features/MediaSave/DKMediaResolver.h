@@ -9,6 +9,7 @@ extern "C" {
 #endif
 
 id DKMediaValue(id object, NSString *key);
+NSDictionary *DKResolveVideo(id video);
 NSDictionary *DKResolveAweme(id aweme);
 NSDictionary *DKResolveComment(id comment);
 // 表情地址组：支持 AWEIMStickerModel / AWEIMEmoticonModel / AWEIMGiphyMessage / AWEIMSimilarEmojiDisplayModel。

@@ -6,6 +6,7 @@
 //
 
 #import "DKInstagramRuntimeBridge.h"
+#import "DKInstagramAuthorView.h"
 #import "DKContextSearchRouter.h"
 #import "DKFeedHorizontalWake.h"
 #import "DKInstagramLikeAnimation.h"
@@ -36,22 +37,7 @@ static NSString *DKInsCurrentSelectedBottomTabID(void);
 static UIWindow *DKInsActiveKeyWindow(void);
 
 UIUserInterfaceStyle DKInsPageInterfaceStyle(UIView *view) {
-    UIWindow *window = view.window ?: DKInsActiveKeyWindow();
-    UIWindowScene *scene = window.windowScene;
-    if (!scene) {
-        for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
-            if ([s isKindOfClass:UIWindowScene.class]
-                && s.activationState == UISceneActivationStateForegroundActive) {
-                scene = (UIWindowScene *)s;
-                break;
-            }
-        }
-    }
-    UIUserInterfaceStyle style = scene ? scene.traitCollection.userInterfaceStyle : UIUserInterfaceStyleUnspecified;
-    if (style == UIUserInterfaceStyleUnspecified) {
-        style = UIScreen.mainScreen.traitCollection.userInterfaceStyle;
-    }
-    return style == UIUserInterfaceStyleDark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
+    return DKPluginInterfaceStyle(view);
 }
 
 @implementation DKInsAuthorSnapshot
@@ -1630,11 +1616,88 @@ BOOL DKInsRouteToProfile(void) {
 
 #pragma mark - 作品模型与元素查找
 
-static id DKInsModelForInteraction(UIViewController *vc) {
+@interface DKInsWeakModelBox : NSObject
+@property (nonatomic, weak) id model;
+@end
+@implementation DKInsWeakModelBox
+@end
+
+static char kDKInsPendingInteractionModelKey;
+static char kDKInsPicViewBoundUIDKey;
+
+void DKInsBindPendingInteractionModel(UIViewController *interactionVC, id model) {
+    if (!interactionVC) return;
+    if (!model) {
+        objc_setAssociatedObject(interactionVC, &kDKInsPendingInteractionModelKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    DKInsWeakModelBox *box = objc_getAssociatedObject(interactionVC, &kDKInsPendingInteractionModelKey);
+    if (!box) {
+        box = [DKInsWeakModelBox new];
+        objc_setAssociatedObject(interactionVC, &kDKInsPendingInteractionModelKey, box, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    box.model = model;
+}
+
+static BOOL DKInsInteractionOwnerHasDeferredUpdate(UIViewController *vc, id *outRegModel) {
+    if (outRegModel) *outRegModel = nil;
+    if (!vc) return NO;
+    BOOL found = NO;
+    long long deferred = DKInsSafeLongLong(vc, @"hasDeferredInteractionUpdate", &found);
+    if (found && deferred != 0) {
+        if (outRegModel) *outRegModel = DKInsSafeValue(vc, @"registerElementModel");
+        return YES;
+    }
+    UIViewController *parent = vc.parentViewController;
+    if (parent && [NSStringFromClass(parent.class) containsString:@"CellViewController"]) {
+        id superCell = DKInsSafeValue(parent, @"superCell");
+        if (superCell) {
+            BOOL cellFound = NO;
+            long long cellDef = DKInsSafeLongLong(superCell, @"hasDeferredInteractionUpdate", &cellFound);
+            if (cellFound && cellDef != 0) {
+                if (outRegModel) {
+                    *outRegModel = DKInsSafeValue(superCell, @"registerElementModel")
+                        ?: DKInsSafeValue(parent, @"model");
+                }
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+id DKInsEffectiveModelForInteraction(UIViewController *vc) {
     if (!vc) return nil;
+    DKInsWeakModelBox *pendingBox = objc_getAssociatedObject(vc, &kDKInsPendingInteractionModelKey);
+    if (pendingBox.model) return pendingBox.model;
+
+    id regModel = nil;
+    if (DKInsInteractionOwnerHasDeferredUpdate(vc, &regModel) && regModel) {
+        return regModel;
+    }
+
+    UIViewController *parent = vc.parentViewController;
+    if (parent && [NSStringFromClass(parent.class) containsString:@"CellViewController"]) {
+        id superCell = DKInsSafeValue(parent, @"superCell");
+        id cellRegModel = superCell ? DKInsSafeValue(superCell, @"registerElementModel") : nil;
+        id parentModel = DKInsSafeValue(parent, @"model") ?: cellRegModel;
+        if (parentModel) {
+            id direct = DKInsSafeValue(vc, @"model");
+            if (!direct) return parentModel;
+            NSString *pID = DKInsSafeString(parentModel, @"itemID");
+            NSString *dID = DKInsSafeString(direct, @"itemID");
+            if (pID.length && ![pID isEqualToString:dID]) return parentModel;
+        }
+    }
+
     return DKInsSafeValue(vc, @"model")
+        ?: DKInsSafeValue(vc, @"registerElementModel")
         ?: DKInsSafeValue(vc, @"awemeModel")
         ?: DKInsSafeValue(vc, @"currentModel");
+}
+
+static id DKInsModelForInteraction(UIViewController *vc) {
+    return DKInsEffectiveModelForInteraction(vc);
 }
 
 static id DKInsFindElementInStack(UIView *stackView, NSString *className) {
@@ -2273,12 +2336,89 @@ BOOL DKInsOpenCommentPanelForInteractionVC(UIViewController *interactionVC) {
 
 #pragma mark - 作者信息、真实关注与主页/音乐跳转
 
-static UIImage *DKInsExtractLiveAvatarImage(UIViewController *interactionVC) {
+void DKInsRecordProfilePictureViewUserID(UIView *picView, NSString *userID) {
+    if (!picView) return;
+    objc_setAssociatedObject(picView, &kDKInsPicViewBoundUIDKey, userID, OBJC_ASSOCIATION_COPY_NONATOMIC);
+}
+
+static void DKInsCollectURLStringsFromModel(id urlModel, NSMutableArray<NSString *> *preferred, NSMutableArray<NSString *> *others) {
+    if (!urlModel) return;
+    NSArray *lists = @[
+        DKInsSafeValue(urlModel, @"URLList") ?: @[],
+        DKInsSafeValue(urlModel, @"originURLList") ?: @[],
+    ];
+    for (id list in lists) {
+        if (![list isKindOfClass:NSArray.class]) continue;
+        for (id item in (NSArray *)list) {
+            if (![item isKindOfClass:NSString.class] || ![(NSString *)item hasPrefix:@"http"]) continue;
+            NSString *s = (NSString *)item;
+            if ([preferred containsObject:s] || [others containsObject:s]) continue;
+            NSString *low = s.lowercaseString;
+            BOOL isCustomCodec = ([low containsString:@".avis"] || [low containsString:@".avif"] || [low containsString:@"awebp"]);
+            if (!isCustomCodec) {
+                [preferred addObject:s];
+            } else {
+                [others addObject:s];
+            }
+        }
+    }
+}
+
+static NSString *DKInsExtractURLString(id urlModel) {
+    if (!urlModel) return nil;
+    NSMutableArray<NSString *> *preferred = [NSMutableArray arrayWithCapacity:4];
+    NSMutableArray<NSString *> *others = [NSMutableArray arrayWithCapacity:4];
+    DKInsCollectURLStringsFromModel(urlModel, preferred, others);
+    return preferred.firstObject ?: others.firstObject;
+}
+
+NSArray<NSString *> *DKInsExtractModelAvatarURLs(id model) {
+    if (!model) return @[];
+    id author = DKInsSafeValue(model, @"author");
+    if (!author) return @[];
+    NSMutableArray<NSString *> *preferred = [NSMutableArray arrayWithCapacity:6];
+    NSMutableArray<NSString *> *others = [NSMutableArray arrayWithCapacity:6];
+    DKInsCollectURLStringsFromModel(DKInsSafeValue(author, @"avatarThumb"), preferred, others);
+    DKInsCollectURLStringsFromModel(DKInsSafeValue(author, @"avatarMedium"), preferred, others);
+    DKInsCollectURLStringsFromModel(DKInsSafeValue(author, @"avatarLarger"), preferred, others);
+    if (others.count > 0) [preferred addObjectsFromArray:others];
+    return [preferred copy];
+}
+
+NSString *DKInsExtractModelAuthorUID(id model) {
+    if (!model) return nil;
+    id author = DKInsSafeValue(model, @"author");
+    if (!author) return nil;
+    return DKInsSafeString(author, @"userID") ?: DKInsSafeString(author, @"uid");
+}
+
+NSString *DKInsExtractModelAvatarURL(id model) {
+    return DKInsExtractModelAvatarURLs(model).firstObject;
+}
+
+static UIImage *DKInsExtractLiveAvatarImageForUID(UIViewController *interactionVC, NSString *expectedUID) {
     UIView *root = interactionVC.viewIfLoaded;
     if (!root) return nil;
     Class picCls = NSClassFromString(@"AWEPlayInteractionUserProfilePictureView");
     UIView *picView = picCls ? DKInsFindViewOfClass(root, picCls, 10) : nil;
     if (!picView) return nil;
+
+    if (expectedUID.length > 0) {
+        NSString *boundUID = objc_getAssociatedObject(picView, &kDKInsPicViewBoundUIDKey);
+        if (boundUID.length > 0) {
+            if (![boundUID isEqualToString:expectedUID]) return nil;
+        } else {
+            // 严禁在 Cell 延迟交互更新期或 directModel 尚未绑定（nil）时误取复用残留的上一条视频头像！
+            if (DKInsInteractionOwnerHasDeferredUpdate(interactionVC, NULL)) return nil;
+            id directModel = DKInsSafeValue(interactionVC, @"model");
+            id directAuthor = DKInsSafeValue(directModel, @"author");
+            NSString *directUID = DKInsSafeString(directAuthor, @"userID") ?: DKInsSafeString(directAuthor, @"uid");
+            if (directUID.length == 0 || ![directUID isEqualToString:expectedUID]) return nil;
+        }
+    } else if (DKInsInteractionOwnerHasDeferredUpdate(interactionVC, NULL)) {
+        return nil;
+    }
+
     UIButton *avatarBtn = DKInsSafeValue(picView, @"avatarButton");
     if ([avatarBtn isKindOfClass:UIButton.class]) {
         UIImage *img = [avatarBtn imageForState:UIControlStateNormal]
@@ -2295,18 +2435,11 @@ static UIImage *DKInsExtractLiveAvatarImage(UIViewController *interactionVC) {
     return nil;
 }
 
-static NSString *DKInsExtractURLString(id urlModel) {
-    if (!urlModel) return nil;
-    id list = DKInsSafeValue(urlModel, @"originURLList") ?: DKInsSafeValue(urlModel, @"URLList");
-    if ([list isKindOfClass:NSArray.class]) {
-        for (id item in (NSArray *)list) {
-            if ([item isKindOfClass:NSString.class] && [(NSString *)item hasPrefix:@"http"]) return item;
-        }
-    }
-    return nil;
+DKInsAuthorSnapshot *DKInsReadAuthorSnapshot(UIViewController *interactionVC) {
+    return DKInsReadAuthorSnapshotFast(interactionVC, YES);
 }
 
-DKInsAuthorSnapshot *DKInsReadAuthorSnapshot(UIViewController *interactionVC) {
+DKInsAuthorSnapshot *DKInsReadAuthorSnapshotFast(UIViewController *interactionVC, BOOL includeMusicAndViewTree) {
     DKInsAuthorSnapshot *snap = [DKInsAuthorSnapshot new];
     id model = DKInsModelForInteraction(interactionVC);
     snap.model = model;
@@ -2332,10 +2465,17 @@ DKInsAuthorSnapshot *DKInsReadAuthorSnapshot(UIViewController *interactionVC) {
         }
     }
     snap.authorUID = DKInsSafeString(author, @"userID") ?: DKInsSafeString(author, @"uid");
-    snap.avatarURL = DKInsExtractURLString(DKInsSafeValue(author, @"avatarThumb"))
-        ?: DKInsExtractURLString(DKInsSafeValue(author, @"avatarMedium"))
-        ?: DKInsExtractURLString(DKInsSafeValue(author, @"avatarLarger"));
-    snap.liveAvatarImage = DKInsExtractLiveAvatarImage(interactionVC);
+    snap.avatarURLs = DKInsExtractModelAvatarURLs(model);
+    snap.avatarURL = snap.avatarURLs.firstObject;
+    UIImage *cachedAvatar = DKInsCachedAvatarImageForCandidates(snap.avatarURLs, snap.authorUID);
+    if (cachedAvatar) {
+        snap.liveAvatarImage = cachedAvatar;
+    } else {
+        snap.liveAvatarImage = DKInsExtractLiveAvatarImageForUID(interactionVC, snap.authorUID);
+        if (snap.liveAvatarImage) {
+            DKInsStoreAvatarImageForCandidates(snap.liveAvatarImage, snap.avatarURLs, snap.authorUID);
+        }
+    }
 
     BOOL fsFound = NO;
     long long fs = DKInsSafeLongLong(author, @"followStatus", &fsFound);
@@ -2347,34 +2487,36 @@ DKInsAuthorSnapshot *DKInsReadAuthorSnapshot(UIViewController *interactionVC) {
     if (selfFound) isSelf = (sVal != 0);
     snap.isSelfAuthor = isSelf;
 
-    // 真实音乐数据：优先读 model.music，缺失时回落原生 AWEInteractionMusicInfoView
-    id music = DKInsSafeValue(model, @"music");
-    NSString *musicName = DKInsSafeString(music, @"musicName") ?: DKInsSafeString(music, @"title");
-    NSString *musicAuthor = DKInsSafeString(music, @"authorName") ?: DKInsSafeString(music, @"ownerNickname");
-    if (musicName.length && musicAuthor.length && ![musicName containsString:musicAuthor]) {
-        snap.musicTitle = [NSString stringWithFormat:@"%@ · %@", musicAuthor, musicName];
-    } else if (musicName.length) {
-        snap.musicTitle = musicName;
-    } else {
-        Class mCls = NSClassFromString(@"AWEInteractionMusicInfoView");
-        UIView *mView = (mCls && interactionVC.viewIfLoaded)
-            ? DKInsFindViewOfClass(interactionVC.viewIfLoaded, mCls, 12) : nil;
-        UILabel *ml = DKInsSafeValue(mView, @"musicStringLabel");
-        snap.musicTitle = ml.text.length ? ml.text : DKInsSafeString(mView, @"musicLoopString");
-    }
-    snap.musicCoverURL = DKInsExtractURLString(DKInsSafeValue(music, @"coverThumb"))
-        ?: DKInsExtractURLString(DKInsSafeValue(music, @"coverMedium"))
-        ?: DKInsExtractURLString(DKInsSafeValue(music, @"avatarThumb"))
-        ?: snap.avatarURL;
-    if (interactionVC.viewIfLoaded) {
-        Class mcCls = NSClassFromString(@"AWEMusicCoverButton");
-        UIView *mcBtn = mcCls ? DKInsFindViewOfClass(interactionVC.viewIfLoaded, mcCls, 12) : nil;
-        UIImageView *ownerIV = DKInsSafeValue(mcBtn, @"ownerImageView");
-        if ([ownerIV isKindOfClass:UIImageView.class] && ownerIV.image.size.width > 1.0) {
-            snap.liveMusicCoverImage = ownerIV.image;
+    if (includeMusicAndViewTree) {
+        // 真实音乐数据：仅在打开「=」更多菜单或展开详情时读取，刷视频热路径跳过 12 层视图树扫描
+        id music = DKInsSafeValue(model, @"music");
+        NSString *musicName = DKInsSafeString(music, @"musicName") ?: DKInsSafeString(music, @"title");
+        NSString *musicAuthor = DKInsSafeString(music, @"authorName") ?: DKInsSafeString(music, @"ownerNickname");
+        if (musicName.length && musicAuthor.length && ![musicName containsString:musicAuthor]) {
+            snap.musicTitle = [NSString stringWithFormat:@"%@ · %@", musicAuthor, musicName];
+        } else if (musicName.length) {
+            snap.musicTitle = musicName;
+        } else {
+            Class mCls = NSClassFromString(@"AWEInteractionMusicInfoView");
+            UIView *mView = (mCls && interactionVC.viewIfLoaded)
+                ? DKInsFindViewOfClass(interactionVC.viewIfLoaded, mCls, 12) : nil;
+            UILabel *ml = DKInsSafeValue(mView, @"musicStringLabel");
+            snap.musicTitle = ml.text.length ? ml.text : DKInsSafeString(mView, @"musicLoopString");
         }
+        snap.musicCoverURL = DKInsExtractURLString(DKInsSafeValue(music, @"coverThumb"))
+            ?: DKInsExtractURLString(DKInsSafeValue(music, @"coverMedium"))
+            ?: DKInsExtractURLString(DKInsSafeValue(music, @"avatarThumb"))
+            ?: snap.avatarURL;
+        if (interactionVC.viewIfLoaded) {
+            Class mcCls = NSClassFromString(@"AWEMusicCoverButton");
+            UIView *mcBtn = mcCls ? DKInsFindViewOfClass(interactionVC.viewIfLoaded, mcCls, 12) : nil;
+            UIImageView *ownerIV = DKInsSafeValue(mcBtn, @"ownerImageView");
+            if ([ownerIV isKindOfClass:UIImageView.class] && ownerIV.image.size.width > 1.0) {
+                snap.liveMusicCoverImage = ownerIV.image;
+            }
+        }
+        if (!snap.liveMusicCoverImage) snap.liveMusicCoverImage = snap.liveAvatarImage;
     }
-    if (!snap.liveMusicCoverImage) snap.liveMusicCoverImage = snap.liveAvatarImage;
 
     // 真实文案数据：优先读 model.descriptionString / desc，回落原生 AWEPlayInteractionDescriptionLabel
     NSString *desc = DKInsSafeString(model, @"descriptionString")

@@ -7,6 +7,7 @@
 
 #import "DKViewAdjust.h"
 
+#import <QuartzCore/QuartzCore.h>
 #import <math.h>
 #import <objc/runtime.h>
 
@@ -27,6 +28,8 @@ static char kDKAdjustFadeMaskKey;
 @property (nonatomic) CGAffineTransform appearance;
 @property (nonatomic) CGAffineTransform applied;
 @property (nonatomic) CGFloat translationY;
+@property (nonatomic) CGPoint hostTempTranslation;
+@property (nonatomic) BOOL hostWriting;
 @end
 
 @implementation DKAdjustDockTransformState
@@ -52,7 +55,7 @@ static void DKAdjustAlphaWithKeys(UIView *view, CGFloat factor, const void *appl
     CGFloat original = DKAdjustReadAlpha(current, applied, base);
 
     if (factor >= 0.9999) {
-        if (applied && base) view.alpha = original;
+        if (applied && base && fabs(current - original) >= 0.005) view.alpha = original;
         if (base) objc_setAssociatedObject(view, baseKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         if (applied) objc_setAssociatedObject(view, appliedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
@@ -60,6 +63,8 @@ static void DKAdjustAlphaWithKeys(UIView *view, CGFloat factor, const void *appl
 
     CGFloat target = original * factor;
     if (fabs(current - target) >= 0.005) view.alpha = target;
+    else if (applied && base && fabs(target - applied.doubleValue) < 0.005
+             && fabs(original - base.doubleValue) < 0.005) return;
     objc_setAssociatedObject(view, baseKey, @(original), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(view, appliedKey, @(target), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
@@ -87,12 +92,13 @@ void DKAdjustPresentationAlphaForOwner(UIView *view, NSString *owner, CGFloat fa
             owners = [NSMutableDictionary dictionary];
             objc_setAssociatedObject(view, &kDKAdjustPresentationOwnersKey, owners, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        owners[ownerKey] = @(factor);
+        NSNumber *previous = owners[ownerKey];
+        if (!previous || previous.doubleValue != factor) owners[ownerKey] = @(factor);
     }
 
     CGFloat combined = 1.0;
-    for (NSNumber *value in owners.allValues) {
-        combined *= MIN(1.0, MAX(0.0, value.doubleValue));
+    for (NSString *key in owners) {
+        combined *= owners[key].doubleValue;
     }
     DKAdjustAlphaWithKeys(view, combined, &kDKAdjustAppliedPresentationAlphaKey, &kDKAdjustBasePresentationAlphaKey);
 }
@@ -154,20 +160,45 @@ static BOOL DKAdjustDockTransformsEqual(CGAffineTransform lhs, CGAffineTransform
         && fabs(lhs.tx - rhs.tx) < tolerance && fabs(lhs.ty - rhs.ty) < tolerance;
 }
 
+static BOOL gDKAdjustWritingDockTransform = NO;
+
+static void DKAdjustStripNonAdditiveTransformAnimations(CALayer *layer) {
+    if (!layer) return;
+    NSArray<NSString *> *keys = [layer.animationKeys copy];
+    for (NSString *key in keys) {
+        CAAnimation *anim = [layer animationForKey:key];
+        if (![anim isKindOfClass:CAPropertyAnimation.class]) continue;
+        CAPropertyAnimation *prop = (CAPropertyAnimation *)anim;
+        if (prop.isAdditive) continue;
+        NSString *kp = prop.keyPath;
+        if ([kp isEqualToString:@"transform"] || [kp hasPrefix:@"transform."]) {
+            [layer removeAnimationForKey:key];
+        }
+    }
+}
+
 static void DKAdjustWriteDockTransform(UIView *view, CGAffineTransform target) {
+    if (!view) return;
+    BOOL previous = gDKAdjustWritingDockTransform;
+    gDKAdjustWritingDockTransform = YES;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     if (!UIView.areAnimationsEnabled) {
         view.transform = target;
-        return;
+    } else {
+        [UIView performWithoutAnimation:^{ view.transform = target; }];
     }
-    [UIView performWithoutAnimation:^{ view.transform = target; }];
+    [CATransaction commit];
+    gDKAdjustWritingDockTransform = previous;
 }
 
 static void DKAdjustApplyDockTransform(UIView *view, DKAdjustDockTransformState *state,
                                        CGAffineTransform current, CGAffineTransform appearance,
                                        CGFloat translationY) {
     CGAffineTransform target = appearance;
-    // 增加父坐标的位移，缩放与旋转只保留在原生和外观矩阵里。
-    target.ty += translationY;
+    // 增加父坐标的位移与宿主临时偏移（如长按倍速），缩放与旋转只保留在原生和外观矩阵里。
+    target.tx += state.hostTempTranslation.x;
+    target.ty += state.hostTempTranslation.y + translationY;
     if (!DKAdjustDockTransformsEqual(current, target)) DKAdjustWriteDockTransform(view, target);
     state.appearance = appearance;
     state.applied = view.transform;
@@ -191,6 +222,10 @@ void DKAdjustTransform(UIView *view, CGAffineTransform delta) {
 
     BOOL clear = DKAdjustTransformEqual(delta, CGAffineTransformIdentity);
     CGAffineTransform target = clear ? original : CGAffineTransformConcat(original, delta);
+    if (!clear && appliedValue && baseValue && DKAdjustTransformEqual(appearance, target)
+        && DKAdjustTransformEqual(appliedValue.CGAffineTransformValue, target)
+        && DKAdjustTransformEqual(baseValue.CGAffineTransformValue, original)
+        && (!dock || DKAdjustDockTransformsEqual(current, dock.applied))) return;
     BOOL changed = clear ? (appliedValue && baseValue) : !DKAdjustTransformEqual(appearance, target);
     if (dock) {
         DKAdjustApplyDockTransform(view, dock, current, changed ? target : appearance, dock.translationY);
@@ -211,8 +246,13 @@ void DKAdjustSetDockTranslation(UIView *view, CGFloat translationY) {
     CGAffineTransform current = view.transform;
     BOOL owned = state && DKAdjustDockTransformsEqual(current, state.applied);
     if (translationY == 0.0) {
-        if (owned && !CGAffineTransformEqualToTransform(current, state.appearance)) {
-            DKAdjustWriteDockTransform(view, state.appearance);
+        if (owned) {
+            CGAffineTransform rest = state.appearance;
+            rest.tx += state.hostTempTranslation.x;
+            rest.ty += state.hostTempTranslation.y;
+            if (!CGAffineTransformEqualToTransform(current, rest)) {
+                DKAdjustWriteDockTransform(view, rest);
+            }
         }
         objc_setAssociatedObject(view, &kDKAdjustDockTransformKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
@@ -234,6 +274,55 @@ CGFloat DKAdjustDockTranslation(UIView *view) {
     return current.ty - state.appearance.ty;
 }
 
+static CGAffineTransform DKAdjustExpectedCleanAppearance(UIView *view, DKAdjustDockTransformState *state) {
+    NSValue *appliedValue = objc_getAssociatedObject(view, &kDKAdjustAppliedTransformKey);
+    return appliedValue ? appliedValue.CGAffineTransformValue : state.appearance;
+}
+
+void DKAdjustReassertDockTranslation(UIView *view) {
+    if (!view || gDKAdjustWritingDockTransform) return;
+    DKAdjustDockTransformState *state = objc_getAssociatedObject(view, &kDKAdjustDockTransformKey);
+    if (!state || state.hostWriting || fabs(state.translationY) < 1e-6) return;
+    CGAffineTransform current = view.transform;
+    if (DKAdjustDockTransformsEqual(current, state.applied)) return;
+    CGAffineTransform cleanBase = DKAdjustExpectedCleanAppearance(view, state);
+    state.hostTempTranslation = CGPointMake(current.tx - cleanBase.tx, current.ty - cleanBase.ty);
+    DKAdjustApplyDockTransform(view, state, current, cleanBase, state.translationY);
+}
+
+void DKAdjustBeginHostTransformWrite(UIView *view) {
+    if (!view || gDKAdjustWritingDockTransform) return;
+    DKAdjustDockTransformState *state = objc_getAssociatedObject(view, &kDKAdjustDockTransformKey);
+    if (!state || fabs(state.translationY) < 1e-6) return;
+    // The element stack setTransform: hook must not add the Dock translation
+    // inside this write and then let End capture it as the host's own offset.
+    state.hostWriting = YES;
+    CGAffineTransform current = view.transform;
+    if (DKAdjustDockTransformsEqual(current, state.applied)) {
+        CGAffineTransform hostOnly = state.appearance;
+        hostOnly.tx += state.hostTempTranslation.x;
+        hostOnly.ty += state.hostTempTranslation.y;
+        DKAdjustWriteDockTransform(view, hostOnly);
+    }
+}
+
+void DKAdjustEndHostTransformWrite(UIView *view, BOOL hostReturnedToRest) {
+    if (!view || gDKAdjustWritingDockTransform) return;
+    DKAdjustDockTransformState *state = objc_getAssociatedObject(view, &kDKAdjustDockTransformKey);
+    if (!state) return;
+    state.hostWriting = NO;
+    CGAffineTransform afterHost = view.transform;
+    CGAffineTransform cleanBase = DKAdjustExpectedCleanAppearance(view, state);
+    if (hostReturnedToRest) {
+        state.hostTempTranslation = CGPointZero;
+        DKAdjustApplyDockTransform(view, state, afterHost, cleanBase, state.translationY);
+        DKAdjustStripNonAdditiveTransformAnimations(view.layer);
+    } else {
+        state.hostTempTranslation = CGPointMake(afterHost.tx - cleanBase.tx, afterHost.ty - cleanBase.ty);
+        DKAdjustApplyDockTransform(view, state, afterHost, cleanBase, state.translationY);
+    }
+}
+
 void DKAdjustFade(UIView *view, CGFloat factor, CGSize outset) {
     if (!view) return;
     factor = MIN(1.0, MAX(0.0, factor));
@@ -242,10 +331,13 @@ void DKAdjustFade(UIView *view, CGFloat factor, CGSize outset) {
     BOOL owned = mask && view.layer.mask == mask;
     if (factor >= 0.9999) {
         if (owned) view.layer.mask = nil;
-        objc_setAssociatedObject(view, &kDKAdjustFadeMaskKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (mask) objc_setAssociatedObject(view, &kDKAdjustFadeMaskKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
     }
     if (view.layer.mask && !owned) return;
+    CGRect frame = CGRectInset(view.bounds, -outset.width, -outset.height);
+    if (owned && CGRectEqualToRect(mask.frame, frame) && mask.backgroundColor
+        && fabs(CGColorGetAlpha(mask.backgroundColor) - factor) < 0.0001) return;
 
     if (!mask) {
         mask = [CALayer layer];
@@ -253,7 +345,7 @@ void DKAdjustFade(UIView *view, CGFloat factor, CGSize outset) {
     }
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    mask.frame = CGRectInset(view.bounds, -outset.width, -outset.height);
+    mask.frame = frame;
     mask.backgroundColor = [UIColor colorWithWhite:1.0 alpha:factor].CGColor;
     if (!owned) view.layer.mask = mask;
     [CATransaction commit];

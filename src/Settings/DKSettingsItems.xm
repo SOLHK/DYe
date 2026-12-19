@@ -5,6 +5,7 @@
 //  回调先看 isEnable：灰显项由页面 hook 拦住点击，这里再兜底，锁解除后无需重建回调。
 //
 
+#import "DKUtils.h"
 #import "DKSettingsInternal.h"
 #import "DKAdjustRange.h"
 #import <math.h>
@@ -126,9 +127,8 @@ static AWESettingItemModel *DKMakeItem(NSString *key, NSString *title, NSInteger
 // 当前页列表里显示该项的可见行。
 static UITableViewCell *DKSettingsCellForItem(UIViewController *presenter, AWESettingItemModel *item) {
     NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:presenter.view];
-    while (queue.count) {
-        UIView *view = queue.firstObject;
-        [queue removeObjectAtIndex:0];
+    for (NSUInteger cursor = 0; cursor < queue.count; ++cursor) {
+        UIView *view = queue[cursor];
         if ([view isKindOfClass:UITableView.class]) {
             for (UITableViewCell *cell in ((UITableView *)view).visibleCells) {
                 if (![cell respondsToSelector:@selector(itemModel)]) continue;
@@ -211,6 +211,7 @@ static AWESettingItemModel *DKSwitchItem(NSString *key, NSString *title, NSStrin
         BOOL value = !it.isSwitchOn;
         it.isSwitchOn = value;
         [NSUserDefaults.standardUserDefaults setBool:(value != inverted) forKey:it.identifier];
+        DKInvalidatePreferences();
         DKSettingsValuesChanged();
         DKRunOnChange(it);
     };
@@ -280,6 +281,7 @@ static AWESettingItemModel *DKMakeChoiceItem(NSString *key, NSString *title, NSA
                 dispatch_block_t onChange = DKSettingsItemOnChange(weakItem);
                 dispatch_block_t commit = ^{
                     if (applyCopy) applyCopy((NSInteger)index);
+                    DKInvalidatePreferences();
                     weakItem.detail = name;
                     DKSettingsReloadCurrentPage();
                     if (onChange) onChange();
@@ -333,6 +335,7 @@ static NSString *DKTextCurrent(DKSettingsValue *value) {
 static void DKTextCommit(AWESettingItemModel *item, DKSettingsValue *value, _DKTextPrompt *prompt, id normalized,
                          dispatch_block_t onChange) {
     [value writeValue:normalized toStore:NSUserDefaults.standardUserDefaults];
+    DKInvalidatePreferences();
     item.detail = DKTextCurrent(value) ?: prompt.emptyDetail;
     DKSettingsReloadCurrentPage();
     if (onChange) onChange();

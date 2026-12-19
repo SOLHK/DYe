@@ -102,6 +102,14 @@ void DKSmartCleanPageDidAppear(UIViewController *page);
 void DKSmartCleanPageDidDisappear(UIViewController *page);
 UIViewController *DKSmartCleanPlaybackPageInWindow(UIWindow *window);
 UIViewController *DKSmartCleanActivePlaybackPage(void);
+BOOL DKSmartCleanIsQuickClearActiveForPage(UIViewController * _Nullable page);
+BOOL DKSmartCleanQuickClearOwns(UIView *view);
+BOOL DKSmartCleanQuickClearShouldClaimControl(UIView *view);
+BOOL DKSmartCleanQuickClearIsClearedForPage(UIViewController * _Nullable page);
+void DKSmartCleanQuickClearHideViewTree(UIView *root);
+void DKSmartCleanQuickClearFeedDidDisappear(UIViewController *owner);
+void DKSmartCleanQuickClearCell(UIViewController *owner, UITableViewCell *cell, BOOL displaying);
+void DKSmartCleanQuickClearPageDidLayout(UIViewController *page);
 void DKSmartCleanSetImmersiveDelay(NSTimeInterval seconds);
 
 // Real-outcome telemetry reported strictly by adapters that actually execute apply/restore.

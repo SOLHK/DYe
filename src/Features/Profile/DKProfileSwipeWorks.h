@@ -18,7 +18,7 @@ extern "C" {
 #endif
 
 /// 由既有 UIWindow -sendEvent: 钩子转发触摸事件，识别根视频流上的左滑进入作者主页手势（零重复窗口 Hook）。
-void DKProfileSwipeObserveWindowEvent(UIWindow *window, UIEvent *event);
+void DKProfileSwipeObserveWindowEvent(UIWindow *window, NSSet<UITouch *> *all);
 
 /// 显式标记非左滑进入来源（头像点击、昵称点击、商品链接、手动切换 Tab）。
 void DKProfileSwipeMarkNonSwipeEntry(DKProfileEntrySource source);

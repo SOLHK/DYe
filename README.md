@@ -6,6 +6,13 @@
 
 最新版本和更新内容优先在 Telegram 频道发布，GitHub 仓库将在后续同步更新。
 
+## 下载
+
+Dye 3.0.5 提供 arm64 和 arm64e 两个自签 dylib。[查看发布说明](https://github.com/SOLHK/DYe/releases/tag/Dye_3.0.5)
+
+- [下载 arm64](https://github.com/SOLHK/DYe/releases/download/Dye_3.0.5/Dye_3.0.5_arm64.dylib)
+- [下载 arm64e](https://github.com/SOLHK/DYe/releases/download/Dye_3.0.5/Dye_3.0.5_arm64e.dylib)
+
 基于 [HierarchThurs/DYKiller](https://github.com/HierarchThurs/DYKiller) 的抖音 UI 增强插件。
 当前已同步上游 [`0.7.4`](https://github.com/HierarchThurs/DYKiller/releases/tag/DYKiller_0.7.4) 的功能修复，保留上游 MIT 许可。上游记录的抖音测试版本为 `41.2.0`。
 
@@ -111,7 +118,7 @@ UIKit 模拟器回归覆盖按钮对齐、原生点击目标、进度线间距�
 
 ### 构建与验证
 
-GitHub Actions 使用 `macos-26-intel` / iOS 26+ SDK 构建流程，产出 rootful、rootless、roothide 三个 `.deb` 和 `Dye.dylib`。
+GitHub Actions 使用 `macos-26-intel` / iOS 26+ SDK 构建流程，默认只构建和发布两个带版本号的单架构自签库 `Dye_<版本号>_arm64.dylib` 和 `Dye_<版本号>_arm64e.dylib`。越狱包仅在明确授权后单独构建。
 推送 `main` 或 `test` 后，在仓库 **Actions → build Dye packages** 查看构建结果和下载产物。
 `test` 构建通过后发布 GitHub 预发布版本，使用 `2.0.9` 这样的纯数字版本号。正式版由 `main` 发布并设为 Latest。版本末位达到 9 后向前一位进位，例如 `2.0.9` 的下一版为 `2.1.0`。
 发布标签固定指向实际构建提交，若版本标签或 Release 已存在则拒绝覆盖。

@@ -7,6 +7,7 @@
 //  - 接入播放进度观察器记录已观看作品，并在长按面板提供作者快捷加黑/加白入口。
 //
 
+#import "DKFeedLifecycle.h"
 #import "DKSmartFeedFilterExecution.h"
 #import "DKSmartFeedFilter.h"
 #import "DKSmartFeedFilterModel.h"
@@ -196,7 +197,7 @@ static void DKSmartFeedShowOverlay(UIViewController *vc, NSString *awemeID, NSSt
     };
 }
 
-static void DKSmartFeedEvaluatePresentation(UIViewController *vc, BOOL allowAutoSkip) {
+void DKSmartFeedEvaluatePresentation(UIViewController *vc, BOOL allowAutoSkip) {
     if (!NSThread.isMainThread || !vc) return;
     if (!gDKActiveFilterControllers) gDKActiveFilterControllers = [NSHashTable weakObjectsHashTable];
     [gDKActiveFilterControllers addObject:vc];
@@ -322,39 +323,10 @@ void DKSmartFeedNotifyWorkCompleted(id aweme) {
                                                          now:NSDate.date.timeIntervalSince1970];
 }
 
-#pragma mark - 播放页展示前/展示生命周期 Hook
-
-%group DKSmartFeedWillDisplayHooks
-%hook AWEPlayInteractionViewController
-- (void)willDisplay {
-    %orig;
-    DKSmartFeedEvaluatePresentation(self, NO);
+void DKSmartFeedResetPresentation(UIViewController *page) {
+    objc_setAssociatedObject(page, &kDKRevealedAwemeKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    DKSmartFeedRemoveOverlay(page);
 }
-%end
-%end
-
-%group DKSmartFeedAppearHooks
-%hook AWEPlayInteractionViewController
-- (void)viewDidAppear:(BOOL)animated {
-    %orig;
-    DKSmartFeedEvaluatePresentation(self, YES);
-}
-- (void)viewWillDisappear:(BOOL)animated {
-    [[DKFeedPagingArbiter shared] cancelPendingWithReason:DKFeedPagingStopReasonStaleSession resetConsecutiveSkips:NO];
-    %orig;
-}
-%end
-%end
-
-%group DKSmartFeedSetModelHooks
-%hook AWEPlayInteractionViewController
-- (void)setModel:(id)model {
-    objc_setAssociatedObject(self, &kDKRevealedAwemeKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
-    DKSmartFeedRemoveOverlay(self);
-    %orig;
-}
-%end
-%end
 
 #pragma mark - 长按菜单快捷作者管理
 
@@ -451,20 +423,6 @@ static NSArray *DKSmartFeedLongPressItems(id aweme, id panel, NSString **signatu
 }
 
 %ctor {
-    Class interactionCls = NSClassFromString(@"AWEPlayInteractionViewController");
-    if (interactionCls) {
-        if (DKFilterMethod(interactionCls, @selector(willDisplay), "v", @[])) {
-            %init(DKSmartFeedWillDisplayHooks);
-        }
-        if (DKFilterMethod(interactionCls, @selector(viewDidAppear:), "v", @[@"B"])
-            && DKFilterMethod(interactionCls, @selector(viewWillDisappear:), "v", @[@"B"])) {
-            %init(DKSmartFeedAppearHooks);
-        }
-        if (DKFilterMethod(interactionCls, @selector(setModel:), "v", @[@"@"])) {
-            %init(DKSmartFeedSetModelHooks);
-        }
-    }
-
     DKProgressTimeRegisterObserver(@"smart_feed_watched", ^(UIView *slider, double elapsed, double total) {
         DKSmartFeedFilterEngine *engine = [DKSmartFeedFilterEngine shared];
         if (!engine.isEnabled || !engine.isWatchedFilterEnabled) return;

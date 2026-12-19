@@ -19,6 +19,7 @@ extern "C" {
 
 /// 启动网络路径监听（幂等，仅初始化一次）。
 void DKVideoQualityStartNetworkMonitor(void);
+NSString *DKVideoQualityPathStatus(void);
 
 /// 当前网络是否为非计费 Wi-Fi（已连接 Wi-Fi 且非 isExpensive、非 isConstrained）。
 BOOL DKVideoQualityIsUnmeteredWiFi(void);
@@ -33,6 +34,9 @@ DKDownloadVideoCodecMode DKDownloadVideoCodecConfiguredMode(void);
 void DKVideoQualityBypassBegin(void);
 void DKVideoQualityBypassEnd(void);
 BOOL DKVideoQualityIsBypassed(void);
+
+/// 延迟预取按模型实例去重，避免调用宿主模型的 hash 或 isEqual:。
+NSHashTable *DKVideoQualityCreateDeferredAwemeTable(void);
 
 /// 从当前作品模型取得作品 ID；与视频流 video_id 分开使用。
 NSString *DKVideoQualityAwemeID(id aweme);

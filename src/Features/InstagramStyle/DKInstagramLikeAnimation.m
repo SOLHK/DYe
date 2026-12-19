@@ -5,6 +5,7 @@
 //  Instagram Reels 多段渐变红心矢量动画 + 转发悬浮提示条实现。
 //
 
+#import "DKRefreshRateCoordinator.h"
 #import "DKInstagramLikeAnimation.h"
 
 #import <QuartzCore/QuartzCore.h>
@@ -15,12 +16,6 @@ static NSUInteger gDKInsMiniHeartTiltIndex = 0;
 static CFTimeInterval gDKInsLastDoubleTapStamp = 0.0;
 static NSUInteger gDKInsRapidTapStreak = 0;
 
-static void DKInsConfigureSmoothAnimationFPS(CAAnimation *anim) {
-    if (!anim) return;
-    if (@available(iOS 15.0, *)) {
-        anim.preferredFrameRateRange = CAFrameRateRangeMake(80.0f, 120.0f, 120.0f);
-    }
-}
 
 /// 生成圆润饱满的 Instagram 风格红心矢量路径（按宽略大于高比例绘制于 size 内）。
 static UIBezierPath *DKInsHeartBezierPathInSize(CGSize size) {
@@ -149,7 +144,7 @@ static UIView *DKInsCreateGradientHeartView(CGSize size, BOOL shimmer) {
         shift.toValue = @[ @0.00, @0.46, @0.78, @1.00 ];
         shift.duration = 0.56;
         shift.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-        DKInsConfigureSmoothAnimationFPS(shift);
+        DKRefreshRateConfigureAnimation(shift, nil);
         [grad addAnimation:shift forKey:@"dk.insGradShimmer"];
     }
 
@@ -206,7 +201,7 @@ static void DKInsSpawnLandingHaloInView(UIView *hostView, CGPoint center) {
     rg.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.18f :0.94f :0.32f :1.0f];
     rg.fillMode = kCAFillModeForwards;
     rg.removedOnCompletion = NO;
-    DKInsConfigureSmoothAnimationFPS(rg);
+    DKRefreshRateConfigureAnimation(rg, nil);
     [ring addAnimation:rg forKey:@"dk.insLandHalo"];
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.38 * NSEC_PER_SEC)),
@@ -514,7 +509,7 @@ static DKInsLiquidGlassButtonHandler *DKInsSharedLiquidGlassHandler(void) {
     group.duration = totalDuration;
     group.fillMode = kCAFillModeForwards;
     group.removedOnCompletion = NO;
-    DKInsConfigureSmoothAnimationFPS(group);
+    DKRefreshRateConfigureAnimation(group, nil);
     [heart.layer addAnimation:group forKey:@"dk.insDoubleTapHeart"];
 
     __weak UIView *weakHost = hostView;
@@ -569,7 +564,7 @@ static DKInsLiquidGlassButtonHandler *DKInsSharedLiquidGlassHandler(void) {
     heartGroup.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.20f :0.96f :0.34f :1.0f];
     heartGroup.fillMode = kCAFillModeForwards;
     heartGroup.removedOnCompletion = NO;
-    DKInsConfigureSmoothAnimationFPS(heartGroup);
+    DKRefreshRateConfigureAnimation(heartGroup, nil);
     [miniHeart.layer addAnimation:heartGroup forKey:@"dk.insMiniHeart"];
 
     // 2. 按钮落点轻柔光晕环
@@ -617,7 +612,7 @@ static DKInsLiquidGlassButtonHandler *DKInsSharedLiquidGlassHandler(void) {
         dg.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.20f :0.95f :0.35f :1.0f];
         dg.fillMode = kCAFillModeForwards;
         dg.removedOnCompletion = NO;
-        DKInsConfigureSmoothAnimationFPS(dg);
+        DKRefreshRateConfigureAnimation(dg, nil);
         [dot addAnimation:dg forKey:@"dk.insDot"];
     }
 
@@ -635,7 +630,7 @@ static DKInsLiquidGlassButtonHandler *DKInsSharedLiquidGlassHandler(void) {
     pop.keyTimes = @[ @0.00, @0.28, @0.58, @0.82, @1.00 ];
     pop.duration = 0.34;
     pop.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-    DKInsConfigureSmoothAnimationFPS(pop);
+    DKRefreshRateConfigureAnimation(pop, nil);
     [buttonView.layer removeAnimationForKey:@"dk.insLikeBtnPop"];
     [buttonView.layer addAnimation:pop forKey:@"dk.insLikeBtnPop"];
 }
@@ -655,7 +650,7 @@ static DKInsLiquidGlassButtonHandler *DKInsSharedLiquidGlassHandler(void) {
         pop.duration = 0.24;
     }
     pop.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-    DKInsConfigureSmoothAnimationFPS(pop);
+    DKRefreshRateConfigureAnimation(pop, nil);
     [buttonView.layer removeAnimationForKey:@"dk.insLikeBtnPop"];
     [buttonView.layer addAnimation:pop forKey:@"dk.insLikeBtnPop"];
 
@@ -763,7 +758,7 @@ static DKInsLiquidGlassButtonHandler *DKInsSharedLiquidGlassHandler(void) {
     grp.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.22f :0.92f :0.32f :1.0f];
     grp.fillMode = kCAFillModeForwards;
     grp.removedOnCompletion = NO;
-    DKInsConfigureSmoothAnimationFPS(grp);
+    DKRefreshRateConfigureAnimation(grp, nil);
     [sheen addAnimation:grp forKey:@"dk.insGlassSweep"];
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.46 * NSEC_PER_SEC)),

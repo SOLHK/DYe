@@ -6,6 +6,7 @@
 
 #import "DKSettingsInternal.h"
 #import "DKSettingsLayout.h"
+#import "DKInstagramSystemThemeSync.h"
 #import "DKKeys.h"
 #import "DKSearchOverlay.h"
 #import "DKSearchReveal.h"
@@ -18,7 +19,7 @@ static char kDKViewModelKey;   // 手动创建的设置页把 viewModel 挂在�
 static char kDKPageNoteKey;    // 页面顶部说明文字
 static char kDKPageNoteViewKey; // 承载顶部说明的表头视图
 static char kDKOpenMainPendingKey;
-static char kDKHeroHeaderKey;   // 2.0.7：一级页顶部 iOS 27 风格大标题头图（有值即一级页）
+static char kDKHeroHeaderKey;   // 一级页使用按页面排列的表头
 static char kDKHeroViewKey;
 
 // 顶部说明的排版：左右缩进与抖音分区页脚文字一致（卡片外边距 16 + 文字缩进 16）。
@@ -109,6 +110,9 @@ static UIUserInterfaceStyle DKSettingsStyleFromController(UIViewController *cont
 }
 
 UIUserInterfaceStyle DKSettingsEffectiveInterfaceStyle(UIView *anchor) {
+    if (!DKAppearanceFollowsDouyin()) {
+        return DKPluginInterfaceStyle(anchor ?: gSettingsPresenter.viewIfLoaded);
+    }
     for (UIView *view = anchor; view; view = view.superview) {
         if ([view isKindOfClass:UITableView.class]) {
             UIUserInterfaceStyle style = DKSettingsStyleFromColor(view.backgroundColor, view.traitCollection);
@@ -122,11 +126,7 @@ UIUserInterfaceStyle DKSettingsEffectiveInterfaceStyle(UIView *anchor) {
     }
     UIUserInterfaceStyle style = DKSettingsStyleFromController(gSettingsPresenter);
     if (style != UIUserInterfaceStyleUnspecified) return style;
-    UIWindow *window = anchor.window ?: gSettingsPresenter.viewIfLoaded.window;
-    style = window.windowScene.traitCollection.userInterfaceStyle;
-    if (style == UIUserInterfaceStyleUnspecified) style = window.traitCollection.userInterfaceStyle;
-    if (style == UIUserInterfaceStyleUnspecified) style = anchor.traitCollection.userInterfaceStyle;
-    return style == UIUserInterfaceStyleUnspecified ? UIUserInterfaceStyleLight : style;
+    return DKPluginInterfaceStyle(anchor ?: gSettingsPresenter.viewIfLoaded);
 }
 
 void DKSettingsApplyAppearance(UIViewController *controller, UIViewController *presenter) {
@@ -282,80 +282,89 @@ static void DKLayoutPageNote(UIViewController *page) {
     table.tableHeaderView = header;
 }
 
-#pragma mark - 一级页大标题头图（2.0.7 iOS 27 风格）
+#pragma mark - 一级页
 
-static const CGFloat kDKHeroHeight = 206.0;
-static const NSInteger kDKHeroTileTag = 7301;
-static const NSInteger kDKHeroTitleTag = 7302;
-static const NSInteger kDKHeroSubtitleTag = 7303;
-static const NSInteger kDKHeroVersionTag = 7304;
+static AWESettingItemModel *DKMakePageEntry(DKSettingsPage *spec);
 
 static UIView *DKMakeHeroHeader(UIViewController *page) {
-    UIView *header = [[UIView alloc] initWithFrame:CGRectZero];
-    header.backgroundColor = UIColor.clearColor;
-
-    UIView *tile = [[UIView alloc] init];
-    tile.tag = kDKHeroTileTag;
-    tile.layer.cornerRadius = 17.0;
-    if (@available(iOS 13.0, *)) tile.layer.cornerCurve = kCACornerCurveContinuous;
-    tile.layer.masksToBounds = YES;
-    CAGradientLayer *gradient = [CAGradientLayer layer];
-    gradient.colors = @[
-        (id)[UIColor colorWithRed:1.0 green:0.37 blue:0.54 alpha:1.0].CGColor,
-        (id)[UIColor colorWithRed:0.48 green:0.36 blue:1.0 alpha:1.0].CGColor,
-        (id)[UIColor colorWithRed:0.18 green:0.66 blue:1.0 alpha:1.0].CGColor,
-    ];
-    gradient.startPoint = CGPointMake(0.0, 0.0);
-    gradient.endPoint = CGPointMake(1.0, 1.0);
-    gradient.frame = CGRectMake(0.0, 0.0, 72.0, 72.0);
-    [tile.layer addSublayer:gradient];
-    UIImageSymbolConfiguration *config =
-        [UIImageSymbolConfiguration configurationWithPointSize:30.0 weight:UIImageSymbolWeightSemibold];
-    UIImageView *glyph = [[UIImageView alloc] initWithImage:
-        ([UIImage systemImageNamed:@"sparkles" withConfiguration:config]
-         ?: [UIImage systemImageNamed:@"star.fill" withConfiguration:config])];
-    glyph.tintColor = UIColor.whiteColor;
-    glyph.contentMode = UIViewContentModeCenter;
-    glyph.frame = CGRectMake(0.0, 0.0, 72.0, 72.0);
-    [tile addSubview:glyph];
-    [header addSubview:tile];
-
-    UILabel *title = [[UILabel alloc] init];
-    title.tag = kDKHeroTitleTag;
-    title.text = @"Dye";
-    title.font = [UIFont systemFontOfSize:30.0 weight:UIFontWeightBold];
-    title.textColor = UIColor.labelColor;
-    title.textAlignment = NSTextAlignmentCenter;
-    [header addSubview:title];
-
-    UILabel *subtitle = [[UILabel alloc] init];
-    subtitle.tag = kDKHeroSubtitleTag;
-    subtitle.text = @"抖音界面增强 · 按分类整理，所有开关一目了然";
-    subtitle.font = [UIFont systemFontOfSize:13.0];
-    subtitle.textColor = UIColor.secondaryLabelColor;
-    subtitle.textAlignment = NSTextAlignmentCenter;
-    subtitle.numberOfLines = 1;
-    subtitle.adjustsFontSizeToFitWidth = YES;
-    subtitle.minimumScaleFactor = 0.8;
-    [header addSubview:subtitle];
-
-    UIButton *version = [UIButton buttonWithType:UIButtonTypeSystem];
-    version.tag = kDKHeroVersionTag;
-    NSString *versionTitle = [NSString stringWithFormat:@"版本 %@  ›", DKVersionDisplayText()];
-    [version setTitle:versionTitle forState:UIControlStateNormal];
-    version.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
-    version.tintColor = UIColor.systemBlueColor;
-    version.backgroundColor = [UIColor.systemBlueColor colorWithAlphaComponent:0.12];
-    version.contentEdgeInsets = UIEdgeInsetsMake(6.0, 14.0, 6.0, 14.0);
-    version.layer.cornerRadius = 15.0;
-    if (@available(iOS 13.0, *)) version.layer.cornerCurve = kCACornerCurveContinuous;
-    version.accessibilityHint = @"点击查看本次更新，再次点击版本号查看全部更新日志";
+    UIView *header = [[UIView alloc] init];
     __weak UIViewController *weakPage = page;
+    UIButton *version = [UIButton buttonWithType:UIButtonTypeCustom];
+    [version setImage:DKSettingsStarIcon() forState:UIControlStateNormal];
+    version.accessibilityLabel = [NSString stringWithFormat:@"Dye %@，查看更新", DKVersionDisplayText()];
     [version addAction:[UIAction actionWithHandler:^(__unused UIAction *action) {
-        UIViewController *strongPage = weakPage;
-        if (strongPage.viewIfLoaded) DKSettingsShowVersionCard(strongPage.view);
+        if (weakPage.viewIfLoaded) DKSettingsShowVersionCard(weakPage.view);
     }] forControlEvents:UIControlEventTouchUpInside];
     [header addSubview:version];
+
+    UIButton *search = [UIButton buttonWithType:UIButtonTypeSystem];
+    search.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
+    search.layer.cornerRadius = 16;
+    search.layer.cornerCurve = kCACornerCurveContinuous;
+    search.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+    search.contentEdgeInsets = UIEdgeInsetsMake(0, 16, 0, 12);
+    [search setImage:[UIImage systemImageNamed:@"magnifyingglass"] forState:UIControlStateNormal];
+    [search setTitle:@"  搜索设置" forState:UIControlStateNormal];
+    search.tintColor = UIColor.secondaryLabelColor;
+    search.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightMedium];
+    [search addAction:[UIAction actionWithHandler:^(__unused UIAction *action) {
+        DKSearchOpen(weakPage);
+    }] forControlEvents:UIControlEventTouchUpInside];
+    [header addSubview:search];
+
+    NSDictionary *details = @{
+        @"播放页": @[@"play.rectangle.fill", @"暂停识图 · 画质 · 排版"],
+        @"评论区": @[@"text.bubble.fill", @"输入框 · 玻璃 · 标签"],
+        @"消息与聊天": @[@"paperplane.fill", @"消息列表 · 聊天顶栏"],
+        @"搜索页": @[@"magnifyingglass", @"搜索框 · 历史 · 榜单"],
+        @"好友页": @[@"person.2.fill", @"限时日常 · 私信面板"],
+        @"个人主页": @[@"person.crop.circle", @"头像 · 作品 · 分页"],
+    };
+    UIColor *accent = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *traits) {
+        return traits.userInterfaceStyle == UIUserInterfaceStyleDark
+            ? [UIColor colorWithRed:0.70 green:0.71 blue:1 alpha:1]
+            : [UIColor colorWithRed:0.32 green:0.30 blue:0.77 alpha:1];
+    }];
+    UIImageSymbolConfiguration *weight = [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightMedium];
+    for (DKSettingsPage *spec in DKSettingsLayoutMain().firstObject.rows) {
+        NSArray<NSString *> *detail = details[spec.title];
+        AWESettingItemModel *entry = DKMakePageEntry(spec);
+        UIButton *card = [UIButton buttonWithType:UIButtonTypeSystem];
+        card.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
+        card.layer.cornerRadius = 19;
+        card.layer.cornerCurve = kCACornerCurveContinuous;
+        card.accessibilityLabel = spec.title;
+        card.accessibilityValue = detail.lastObject;
+        card.accessibilityIdentifier = spec.identifier;
+        [card addAction:[UIAction actionWithHandler:^(__unused UIAction *action) {
+            entry.cellTappedBlock();
+        }] forControlEvents:UIControlEventTouchUpInside];
+
+        UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:detail.firstObject withConfiguration:weight]];
+        icon.contentMode = UIViewContentModeScaleAspectFit;
+        icon.tintColor = accent;
+        UILabel *title = [[UILabel alloc] init];
+        title.text = spec.title;
+        title.font = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleBody] scaledFontForFont:
+                      [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold] maximumPointSize:23];
+        title.textColor = UIColor.labelColor;
+        UILabel *hint = [[UILabel alloc] init];
+        hint.text = detail.lastObject;
+        hint.font = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleFootnote] scaledFontForFont:
+                     [UIFont systemFontOfSize:12.5 weight:UIFontWeightRegular] maximumPointSize:18];
+        hint.textColor = UIColor.secondaryLabelColor;
+        icon.tag = 1;
+        title.tag = 2;
+        hint.tag = 3;
+        for (UILabel *label in @[title, hint]) {
+            label.adjustsFontSizeToFitWidth = YES;
+            label.minimumScaleFactor = 0.83;
+        }
+        [card addSubview:icon];
+        [card addSubview:title];
+        [card addSubview:hint];
+        [header addSubview:card];
+    }
     return header;
 }
 
@@ -363,7 +372,7 @@ static void DKLayoutHeroHeader(UIViewController *page) {
     if (!objc_getAssociatedObject(page, &kDKHeroHeaderKey)) return;
     UITableView *table = DKSettingsPageTableView(page);
     CGFloat width = CGRectGetWidth(table.bounds);
-    if (!table || width < 120.0) return;
+    if (width < 120.0) return;
     UIView *header = objc_getAssociatedObject(page, &kDKHeroViewKey);
     if (!header) {
         header = DKMakeHeroHeader(page);
@@ -371,19 +380,26 @@ static void DKLayoutHeroHeader(UIViewController *page) {
     }
     UIUserInterfaceStyle style = DKSettingsEffectiveInterfaceStyle(table);
     if (header.overrideUserInterfaceStyle != style) header.overrideUserInterfaceStyle = style;
-    CGRect frame = CGRectMake(0.0, 0.0, width, kDKHeroHeight);
+    BOOL large = UIContentSizeCategoryCompareToCategory(table.traitCollection.preferredContentSizeCategory,
+                                                      UIContentSizeCategoryExtraExtraLarge) != NSOrderedAscending;
+    NSUInteger columns = (large || width < 350) ? 1 : (width >= 620 ? 3 : 2);
+    CGFloat gap = 10, inset = 16, top = 70, tileHeight = large ? 91 : 78;
+    CGFloat tileWidth = floor((width - 2 * inset - gap * (columns - 1)) / columns);
+    NSArray<UIView *> *controls = header.subviews;
+    NSUInteger rows = (controls.count - 2 + columns - 1) / columns;
+    CGRect frame = CGRectMake(0, 0, width, top + rows * (tileHeight + gap) - gap);
     if (table.tableHeaderView == header && CGRectEqualToRect(header.frame, frame)) return;
-
-    UIView *tile = [header viewWithTag:kDKHeroTileTag];
-    UIView *title = [header viewWithTag:kDKHeroTitleTag];
-    UIView *subtitle = [header viewWithTag:kDKHeroSubtitleTag];
-    UIButton *version = (UIButton *)[header viewWithTag:kDKHeroVersionTag];
-    tile.frame = CGRectMake((width - 72.0) * 0.5, 18.0, 72.0, 72.0);
-    title.frame = CGRectMake(24.0, 98.0, width - 48.0, 36.0);
-    subtitle.frame = CGRectMake(24.0, 136.0, width - 48.0, 18.0);
-    CGSize versionSize = [version sizeThatFits:CGSizeMake(width - 48.0, 30.0)];
-    CGFloat versionW = MIN(width - 48.0, ceil(versionSize.width));
-    version.frame = CGRectMake((width - versionW) * 0.5, 162.0, versionW, 30.0);
+    controls[0].frame = CGRectMake(inset, 8, 48, 48);
+    controls[1].frame = CGRectMake(inset + 48 + gap, 8, width - 2 * inset - 48 - gap, 48);
+    for (NSUInteger i = 0; i < controls.count - 2; i++) {
+        UIView *card = controls[i + 2];
+        CGFloat x = inset + (i % columns) * (tileWidth + gap);
+        CGFloat y = top + (i / columns) * (tileHeight + gap);
+        card.frame = CGRectMake(x, y, tileWidth, tileHeight);
+        [card viewWithTag:1].frame = CGRectMake(14, 15, 22, 21);
+        [card viewWithTag:2].frame = CGRectMake(44, 10, tileWidth - 54, 31);
+        [card viewWithTag:3].frame = CGRectMake(14, tileHeight - (large ? 39 : 33), tileWidth - 24, large ? 26 : 20);
+    }
     header.frame = frame;
     table.tableHeaderView = header;
 }
@@ -487,7 +503,9 @@ static AWESettingSectionModel *DKBuildUnplacedSection(void) {
 }
 
 static AWESettingBaseViewController *DKMakeMainPage(void) {
-    NSMutableArray *sections = [DKBuildSections(DKSettingsLayoutMain()) mutableCopy];
+    NSArray<DKSettingsSection *> *layout = DKSettingsLayoutMain();
+    NSArray *list = [layout subarrayWithRange:NSMakeRange(1, layout.count - 1)];
+    NSMutableArray *sections = [DKBuildSections(list) mutableCopy];
     AWESettingSectionModel *unplaced = DKBuildUnplacedSection();
     if (unplaced) [sections addObject:unplaced];
 
@@ -581,6 +599,9 @@ static AWESettingItemModel *DKOwnItemAtIndexPath(AWESettingBaseViewController *p
     %orig;
     if (!DKPageViewModel(self)) return;
     gSettingsPresenter = self;
+    if (self.isViewLoaded) {
+        DKInsSyncNativeSystemTheme(self.view, !DKAppearanceFollowsDouyin());
+    }
     DKSettingsReloadCurrentPage();
     DKSearchAttach(self);
 }
@@ -660,7 +681,7 @@ static AWESettingItemModel *DKOwnItemAtIndexPath(AWESettingBaseViewController *p
     entry.title = @"Dye";
     entry.detail = DKVersionDisplayText();
     entry.type = 0;
-    entry.svgIconImageName = @"ic_gearsimplify_outlined_20";
+    entry.svgIconImageName = @"ic_star_outlined_20";
     entry.cellType = 26;               // 可点击跳转型 cell
     entry.colorStyle = colorStyle;
     entry.isEnable = YES;
@@ -683,3 +704,22 @@ static AWESettingItemModel *DKOwnItemAtIndexPath(AWESettingBaseViewController *p
 }
 
 %end
+
+%ctor {
+    [NSNotificationCenter.defaultCenter addObserverForName:DKPluginAppearanceDidChangeNotification
+                                                    object:nil
+                                                     queue:NSOperationQueue.mainQueue
+                                                usingBlock:^(__unused NSNotification *note) {
+        UIViewController *page = gSettingsPresenter;
+        if (!page || !page.isViewLoaded) return;
+        for (UIViewController *vc in page.navigationController.viewControllers ?: @[ page ]) {
+            if (DKPageViewModel(vc) && vc.isViewLoaded) {
+                DKInsSyncNativeSystemTheme(vc.view, !DKAppearanceFollowsDouyin());
+            }
+        }
+        if (page.presentedViewController) {
+            DKSettingsApplyAppearance(page.presentedViewController, page);
+        }
+        DKSettingsReloadCurrentPage();
+    }];
+}

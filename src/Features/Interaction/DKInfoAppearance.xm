@@ -25,6 +25,7 @@
 #import "DKSmartCleanPolicy.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
+#import "DKVideoFeedTable.h"
 #import <objc/runtime.h>
 
 typedef NS_ENUM(NSInteger, DKInfoRowKind) {
@@ -121,7 +122,7 @@ static CGFloat DKInfoScale(DKInfoRowKind kind) {
 
 // 设置的上移量；视频时长显示在进度条上方时至少为它要的让位高度。
 CGFloat DKInfoAppearanceOffset(UIView *stack) {
-    return MAX(DKAdjustValue(DKKeyInfoOffset), DKProgressTimeLift(stack));
+    return DKAdjustValue(DKKeyInfoOffset) + DKProgressTimeLift(stack);
 }
 
 #pragma mark - 内容底边
@@ -244,6 +245,34 @@ void DKInfoAppearanceRestoreSmartStack(AWEElementStackView *stack) {
     }
 }
 
+// 搜索详情的空横向推荐行仍被 stack 分配高度。只回收末尾空行，
+// 以布局前的行边界为准，避免复用时叠加缩放和上一次位移。
+static CGFloat DKInfoEmptySearchFooter(AWEElementStackView *stack) {
+    static Class horizontal;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ horizontal = NSClassFromString(@"AWEPlayInteractionVideoHorizontalView"); });
+    if (!horizontal) return 0;
+    for (UIView *row in stack.arrangedSubviews.reverseObjectEnumerator) {
+        if (row.hidden || CGRectIsEmpty(row.bounds)) continue;
+        for (UIView *view in row.subviews) {
+            if (![view isKindOfClass:horizontal]) continue;
+            for (UIView *child in view.subviews) {
+                if (![child isKindOfClass:UICollectionView.class]) continue;
+                UICollectionView *list = (UICollectionView *)child;
+                if (!DKVideoUsesNativeSearchGeometry(stack, nil)) return 0;
+                for (NSInteger section = 0; section < list.numberOfSections; ++section) {
+                    if ([list numberOfItemsInSection:section] > 0) return 0;
+                }
+                CGRect layout = DKAdjustLayoutFrame(row);
+                if (fabs(CGRectGetMaxY(layout) - CGRectGetMaxY(stack.bounds)) > 1) return 0;
+                return CGRectGetHeight(layout);
+            }
+        }
+        break;
+    }
+    return 0;
+}
+
 void DKInfoAppearanceApplyStack(AWEElementStackView *stack) {
     if (!DKInfoIsLeftStack(stack)) {
         DKInfoAppearanceRestoreSmartStack(stack);
@@ -266,7 +295,8 @@ void DKInfoAppearanceApplyStack(AWEElementStackView *stack) {
     DKAdjustStackRows(stack, DKStackEdgeLeft,
                       ^CGFloat(UIView *row) { return nativeScale ? 1.0 : DKInfoScale(DKInfoKindOfRow(row)); },
                       ^CGFloat(UIView *row) { return DKInfoRowContentBottom(row); });
-    DKAdjustTransform(stack, CGAffineTransformMakeTranslation(0, -DKInfoAppearanceOffset(stack)));
+    CGFloat shift = DKInfoEmptySearchFooter(stack) - DKInfoAppearanceOffset(stack);
+    DKAdjustTransform(stack, CGAffineTransformMakeTranslation(0, shift));
 }
 
 void DKInfoAppearanceRefresh(void) {

@@ -11,6 +11,7 @@
 //
 
 #import "DKDebugExport.h"
+#import "DKDebugSession.h"
 #import "DKAudioProbe.h"
 #import "DKClassDump.h"
 #import "DKKeys.h"
@@ -124,21 +125,25 @@ static BOOL DKWriteData(DKExportSink *sink, NSString *relativePath, NSData *data
 }
 
 static BOOL DKWriteString(DKExportSink *sink, NSString *relativePath, NSString *string, BOOL critical) {
-    return DKWriteData(sink, relativePath, [(string ?: @"") dataUsingEncoding:NSUTF8StringEncoding], critical);
+    @autoreleasepool {
+        return DKWriteData(sink, relativePath, [(string ?: @"") dataUsingEncoding:NSUTF8StringEncoding], critical);
+    }
 }
 
 static BOOL DKWriteJSON(DKExportSink *sink, NSString *relativePath, id object, BOOL critical) {
-    NSError *jsonError = nil;
-    NSData *data = [NSJSONSerialization dataWithJSONObject:object ?: @{}
-                                                   options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys
-                                                     error:&jsonError];
-    if (!data) {
-        DKRecordError(sink, relativePath, @"json",
-                      jsonError ?: DKMakeExportError(11, @"JSON 序列化失败", nil), critical);
-        if (critical) sink.criticalFailed = YES;
-        return NO;
+    @autoreleasepool {
+        NSError *jsonError = nil;
+        NSData *data = [NSJSONSerialization dataWithJSONObject:object ?: @{}
+                                                       options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys
+                                                         error:&jsonError];
+        if (!data) {
+            DKRecordError(sink, relativePath, @"json",
+                          jsonError ?: DKMakeExportError(11, @"JSON 序列化失败", nil), critical);
+            if (critical) sink.criticalFailed = YES;
+            return NO;
+        }
+        return DKWriteData(sink, relativePath, data, critical);
     }
-    return DKWriteData(sink, relativePath, data, critical);
 }
 
 static NSString *DKModeName(DKDebugExportMode mode) {
@@ -159,6 +164,7 @@ static NSString *DKReadme(DKDebugExportContext *context, DKDebugExportMode mode)
     [text appendFormat:@"System: %@ %@\n", context.metadata[@"systemName"] ?: @"",
      context.metadata[@"systemVersion"] ?: @""];
     [text appendFormat:@"Mode: %@\n\n", DKModeName(mode)];
+    [text appendString:@"diagnostics/crash-session.json 包含最近会话和系统提供的崩溃报告。前台会话缺少结束回调时只标记为中断，原因需由系统报告确认。\n\n"];
 
     if (mode == DKDebugExportModeAudio) {
         DKAudioProbeCapture *capture = context.audioCapture;
@@ -179,6 +185,9 @@ static NSString *DKReadme(DKDebugExportContext *context, DKDebugExportMode mode)
          capture.actualState ?: @"unknown"];
     } else {
         [text appendString:@"Contents:\n- page/: UI 主线程快照与本页类\n"];
+#if DK_ENABLE_DIAGNOSTICS
+        [text appendString:@"- diagnostics/comment-response.json 记录最近 8 批评论响应与当前可见行。按 batch 和 index 对照，未捕获响应不代表接口未返回。\n"];
+#endif
         [text appendString:@"- probe/tabbar.txt: 液态玻璃底栏现场\n- ui/: 目标窗口截图\n"];
     }
     return text;
@@ -214,6 +223,9 @@ static void DKWritePageFiles(DKExportSink *sink,
     DKWriteJSON(sink, @"page/selected-view.json", context.selectedViewJSON ?: @{}, NO);
     DKWriteString(sink, @"page/view-controllers.txt", context.viewControllersText, NO);
     DKWriteJSON(sink, @"page/layers.json", context.layersJSON ?: @[], NO);
+#if DK_ENABLE_DIAGNOSTICS
+    DKWriteJSON(sink, @"diagnostics/comment-response.json", context.commentResponse ?: @{}, YES);
+#endif
     if (progress) progress(@"导出本页类头文件...");
     DKWritePageClasses(sink, context.pageClassNames ?: @[]);
 }
@@ -278,6 +290,7 @@ DKDebugExportResult *DKDebugCreateExport(DKDebugExportContext *context,
     DKWriteString(sink, @"README.txt", DKReadme(context, mode), mode == DKDebugExportModeAudio);
     DKWriteData(sink, @"ui/screenshot.png", context.screenshotPNG, NO);
     DKWriteString(sink, @"probe/tabbar.txt", context.probeText, NO);
+    DKWriteJSON(sink, @"diagnostics/crash-session.json", DKDebugSessionSnapshot(), NO);
 
     if (mode == DKDebugExportModeAudio) {
         DKWriteAudioFiles(sink, context.audioCapture, progress);

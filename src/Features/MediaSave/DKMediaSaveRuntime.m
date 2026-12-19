@@ -1,5 +1,6 @@
 #import "DKMediaSaveRuntime.h"
 #import "DKMediaLibrary.h"
+#import "DKMediaResolver.h"
 #import "DKPrompt.h"
 #import <objc/runtime.h>
 #import <string.h>
@@ -29,6 +30,22 @@ UIViewController *DKMediaControllerForResponder(UIResponder *responder, NSString
         if ([r isKindOfClass:UIViewController.class] && DKMediaClassHasPrefix(r, prefix)) return (UIViewController *)r;
     }
     return nil;
+}
+
+// cell → 列表 indexPath → CommentViewModel.sectionViewModelsArray[section].modelsArray[item]。
+id DKCommentForCell(UICollectionViewCell *cell) {
+    UICollectionView *list = nil;
+    for (UIView *view = cell.superview; view; view = view.superview) {
+        if ([view isKindOfClass:UICollectionView.class]) { list = (UICollectionView *)view; break; }
+    }
+    NSIndexPath *path = [list indexPathForCell:cell];
+    UIViewController *controller = DKMediaControllerForResponder(cell, @"AWECommentPanelListSwiftImpl.CommentViewController");
+    NSArray *sections = DKMediaValue(DKMediaValue(controller, @"viewModel"), @"sectionViewModelsArray");
+    if (!path || ![sections isKindOfClass:NSArray.class] || (NSUInteger)path.section >= sections.count) return nil;
+    NSArray *models = DKMediaValue(sections[path.section], @"modelsArray");
+    if (![models isKindOfClass:NSArray.class] || (NSUInteger)path.item >= models.count) return nil;
+    id comment = models[path.item];
+    return [comment isKindOfClass:NSClassFromString(@"AWECommentModel")] ? comment : nil;
 }
 
 static UIViewController *DKSearch(UIViewController *controller, NSString *prefix, NSHashTable *visited) {

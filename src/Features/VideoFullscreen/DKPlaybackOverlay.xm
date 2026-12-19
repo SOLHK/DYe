@@ -2,6 +2,9 @@
 #import "DKPlaybackOverlay.h"
 #import "DKVideoFullscreen.h"
 #import "DKGlassTabBar.h"
+#import "DKGlassGuard.h"
+#import "DKKeys.h"
+#import "DKUtils.h"
 #import "DKViewAdjust.h"
 #import <objc/runtime.h>
 
@@ -98,8 +101,9 @@ static void DKSpeedSyncBackdrop(AFDFastSpeedView *view) {
 }
 
 static void DKPureSyncControl(AFDRoundRectangleBoxView *box) {
-    BOOL active = DKPlaybackOverlayActive() && DKPlaybackOverlayIsPureControl(box);
-    if (active) [gDKPureControls addObject:box];
+    BOOL active = (DKPlaybackOverlayActive() || (DKGlassOSAvailable() && DKPrefInteger(DKKeyPureControlsGlassStyle) > 0))
+        && DKPlaybackOverlayIsPureControl(box);
+    [gDKPureControls addObject:box];
     DKAdjustClearBackground(box, active);
     // blurView 不承载按钮内容，透明 mask 保留其原有 hidden / alpha 与布局。
     UIVisualEffectView *blur = box.blurView;

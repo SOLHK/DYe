@@ -18,6 +18,8 @@
 
 #import "DKAudioProbe.h"
 #import "DKAudioHooks.h"
+#import "DKKeys.h"
+#import "DKUtils.h"
 #import <AVFAudio/AVFAudio.h>
 #import <AVFoundation/AVFoundation.h>
 #import <dlfcn.h>
@@ -380,3 +382,9 @@ NSArray<NSDictionary *> *DKAudioHooksCoverageJSON(void) {
 }
 
 %end
+
+%ctor {
+    if (DKPrefBool(DKKeyDebugInspectorEnabled) && DKPrefBool(DKKeyDebugAudioProbeEnabled)) {
+        %init;
+    }
+}

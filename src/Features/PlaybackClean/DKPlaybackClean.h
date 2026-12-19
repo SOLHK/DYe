@@ -28,9 +28,13 @@ BOOL DKPlaybackCleanRowRemoved(UIView *row);
 
 /// 设置改变后立即刷新当前页面上的元素栈与全屏观看入口。
 void DKPlaybackCleanRefresh(void);
+void DKPlaybackInstallPauseTagHooks(void);
+void DKPlaybackRecognitionSetPaused(UIViewController *page, BOOL paused);
+void DKPlaybackRecognitionDidLayout(UIViewController *page);
 
 /// 输出各项档位与可见元素栈的逐行状态，供调试探针使用。
 NSString *DKPlaybackCleanStatus(void);
+NSString *DKPlaybackTopicStickerStatus(void);
 
 #ifdef __cplusplus
 }

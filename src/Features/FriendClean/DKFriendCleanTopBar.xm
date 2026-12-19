@@ -14,6 +14,7 @@
 
 #import "DouyinHeaders.h"
 #import "DKFriendClean.h"
+#import "DKInstagramStyle.h"
 #import "DKKeys.h"
 #import "DKSmartClean.h"
 #import "DKUtils.h"
@@ -106,6 +107,7 @@ static BOOL DKFriendEntranceRejectsHit(UIView *entrance, NSString *legacyKey, UI
 }
 
 static void DKFriendBubbleApply(UIView *bubble) {
+    DKInstagramPlaceDailyBubble(bubble);
     DKFriendApplyEntrance(bubble, DKKeyFriendDailyMode, @"friends.daily");
 }
 
@@ -161,6 +163,16 @@ NSString *DKFriendCleanTopBarStatus(void) {
 %end
 
 %hook AWEFamiliarSkylightBubbleView
+
+- (void)setCenter:(CGPoint)center {
+    %orig;
+    if (self.window) DKInstagramPlaceDailyBubble(self);
+}
+
+- (void)setFrame:(CGRect)frame {
+    %orig;
+    if (self.window) DKInstagramPlaceDailyBubble(self);
+}
 
 - (void)setHidden:(BOOL)hidden {
     objc_setAssociatedObject(self, &kDKFriendBubbleRequestedHiddenKey, @(hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);

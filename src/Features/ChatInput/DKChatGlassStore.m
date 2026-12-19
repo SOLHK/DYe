@@ -35,11 +35,6 @@ static char kDKChatGlassStoreKey;
 @implementation DKChatGlassShadowBacking
 @end
 
-// 仓库建的玻璃，材质只经 applyEffect: 写入。
-// 抖音在输入区主题重载与 didAddSubview: 时会对子树里的 effect view 调 setEffect: 重设材质，这类写入不生效。
-@interface DKChatGlassView : DKGlassFlexView
-- (void)applyEffect:(UIVisualEffect *)effect;
-@end
 @implementation DKChatGlassView
 - (void)setEffect:(UIVisualEffect *)effect {}
 - (void)applyEffect:(UIVisualEffect *)effect {

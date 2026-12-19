@@ -24,6 +24,9 @@ void DKAudioVisualizerLayout(UIView *douyinBar);
 void DKAudioVisualizerSyncDockPose(UIView *douyinBar, CGRect capsule, CGRect plus,
                                    CGFloat capsuleAlpha, CGFloat plusAlpha);
 
+/// 判断底栏子视图是否为音频可视化宿主层（供原生内容压制白名单识别）。
+BOOL DKAudioVisualizerOwnsView(UIView *view);
+
 #ifdef __cplusplus
 }
 #endif

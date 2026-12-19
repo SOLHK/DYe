@@ -15,6 +15,7 @@
 
 #import <CoreFoundation/CoreFoundation.h>
 #import <QuartzCore/QuartzCore.h>
+#import <dlfcn.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <os/lock.h>
@@ -105,6 +106,7 @@ static NSString *gHFRProbeNote = @"未探测";
 static uint32_t (*gOrigGetDisplayLinkHFRReason)(id, SEL) = NULL;
 static void (*gOrigSetDisplayLinkHFRReason)(id, SEL, uint32_t) = NULL;
 static void (*gOrigSetAnimationHFRReason)(id, SEL, uint32_t) = NULL;
+static uint32_t (*gOrigGetAnimationHFRReason)(id, SEL) = NULL;
 
 // 宿主入口 ABI 状态（AWEDisplayLinkDegradeManager / AWEProMotionFPSBooster）。
 static DKHostAdapterStatus gDegradeStatus = DKHostAdapterNotLoaded;
@@ -145,7 +147,14 @@ static float (*gOrigDegradeFPSFloat)(id, SEL) = NULL;
 static SEL gBoosterSingletonSEL = NULL;
 static SEL gBoosterStartSEL = NULL;
 static SEL gBoosterStopSEL = NULL;
+static SEL gBoosterSetupSEL = NULL;
+static SEL gBoosterSetPrefHintSEL = NULL;
+static SEL gBoosterUnsetPrefSEL = NULL;
+static SEL gBoosterScrollSEL = NULL;
+static SEL gBoosterAppearSEL = NULL;
 static BOOL gBoosterIsClassMethod = NO;
+static BOOL gBoosterUsesClassHintABI = NO;
+static BOOL gBoosterSetupDone = NO;
 static char gBoosterArg2Type = 0;
 static char gBoosterArg3Type = 0;
 static uint64_t gBoosterInvokeCount = 0;
@@ -262,22 +271,28 @@ static void DKRefreshWriteRangeDirect(CADisplayLink *link, DKRefreshRange r, int
     if (@available(iOS 15.0, *)) {
         BOOL wantHighRefresh = !DKRefreshRateRangeIsDefault(r)
             && r.maximum > 60.0f && DKRefreshRateSupportsHighRefresh(hwMaxFPS);
-        if (wantHighRefresh && gHasDisplayLinkHFRReason && gOrigSetDisplayLinkHFRReason) {
+        BOOL reasonAlreadySet = wantHighRefresh && gHasDisplayLinkHFRReason
+            && gOrigGetDisplayLinkHFRReason
+            && (gOrigGetDisplayLinkHFRReason(link, gHFRGetSEL) == kDKHighFrameRateReasonUIKit);
+        if (wantHighRefresh && !reasonAlreadySet && gHasDisplayLinkHFRReason && gOrigSetDisplayLinkHFRReason) {
             gOrigSetDisplayLinkHFRReason(link, gHFRSetSEL, kDKHighFrameRateReasonUIKit);
             atomic_fetch_add_explicit(&gDisplayLinkHFRAppliedCount, 1, memory_order_relaxed);
         }
         CAFrameRateRange ca = DKRefreshRateRangeIsDefault(r)
             ? CAFrameRateRangeDefault
             : CAFrameRateRangeMake(r.minimum, r.maximum, r.preferred);
-        if (gOrigSetPreferredFrameRateRange) {
-            gOrigSetPreferredFrameRateRange(link, @selector(setPreferredFrameRateRange:), ca);
-        } else {
-            link.preferredFrameRateRange = ca;
-        }
-        if (wantHighRefresh && gHasDisplayLinkHFRReason && gOrigSetDisplayLinkHFRReason
-            && gOrigGetDisplayLinkHFRReason
-            && gOrigGetDisplayLinkHFRReason(link, gHFRGetSEL) != kDKHighFrameRateReasonUIKit) {
-            gOrigSetDisplayLinkHFRReason(link, gHFRSetSEL, kDKHighFrameRateReasonUIKit);
+        CAFrameRateRange cur = link.preferredFrameRateRange;
+        if (!CAFrameRateRangeIsEqualToRange(cur, ca)) {
+            if (gOrigSetPreferredFrameRateRange) {
+                gOrigSetPreferredFrameRateRange(link, @selector(setPreferredFrameRateRange:), ca);
+            } else {
+                link.preferredFrameRateRange = ca;
+            }
+            if (wantHighRefresh && gHasDisplayLinkHFRReason && gOrigSetDisplayLinkHFRReason
+                && gOrigGetDisplayLinkHFRReason
+                && gOrigGetDisplayLinkHFRReason(link, gHFRGetSEL) != kDKHighFrameRateReasonUIKit) {
+                gOrigSetDisplayLinkHFRReason(link, gHFRSetSEL, kDKHighFrameRateReasonUIKit);
+            }
         }
     } else {
         NSInteger fps = DKRefreshRateRangeIsDefault(r) ? 0 : (NSInteger)lroundf(r.preferred);
@@ -629,6 +644,21 @@ static BOOL DKRefreshIsExcludedMediaLayer(CALayer *layer) {
     return NO;
 }
 
+static double DKRefreshEffectiveAnimationDuration(CAAnimation *anim) {
+    if (!anim) return 0.0;
+    double dur = anim.duration;
+    if (isfinite(dur) && dur > 0.001) return dur;
+    if ([anim isKindOfClass:CASpringAnimation.class]) {
+        double settle = ((CASpringAnimation *)anim).settlingDuration;
+        if (isfinite(settle) && settle > 0.001) return settle;
+    }
+    if (![CATransaction disableActions]) {
+        double txDur = [CATransaction animationDuration];
+        if (isfinite(txDur) && txDur > 0.001) return txDur;
+    }
+    return dur;
+}
+
 static void DKHookLayerAddAnimation(CALayer *self, SEL _cmd, CAAnimation *anim, NSString *key) {
     if (!anim || !atomic_load_explicit(&gCoordinatorActive, memory_order_acquire)) {
         if (gOrigLayerAddAnimation) gOrigLayerAddAnimation(self, _cmd, anim, key);
@@ -636,7 +666,8 @@ static void DKHookLayerAddAnimation(CALayer *self, SEL _cmd, CAAnimation *anim, 
     }
     if (@available(iOS 15.0, *)) {
         BOOL mediaLayer = DKRefreshIsExcludedMediaLayer(self);
-        if (!DKRefreshRateShouldApplyToAnimation(anim.duration, anim.repeatCount, mediaLayer ? 1 : 0)) {
+        double effectiveDuration = DKRefreshEffectiveAnimationDuration(anim);
+        if (!DKRefreshRateShouldApplyToAnimation(effectiveDuration, anim.repeatCount, mediaLayer ? 1 : 0)) {
             atomic_fetch_add_explicit(&gCAAnimSkippedCount, 1, memory_order_relaxed);
             if (gOrigLayerAddAnimation) gOrigLayerAddAnimation(self, _cmd, anim, key);
             return;
@@ -645,6 +676,14 @@ static void DKHookLayerAddAnimation(CALayer *self, SEL _cmd, CAAnimation *anim, 
         int targetFPS = atomic_load_explicit(&gActiveTargetFPS, memory_order_acquire);
         if (DKRefreshRateSupportsHighRefresh(hwMax)) {
             DKRefreshRange r = DKRefreshRateClampRange((float)targetFPS, (float)targetFPS, (float)targetFPS, hwMax);
+            CAFrameRateRange wantRange = CAFrameRateRangeMake(r.minimum, r.maximum, r.preferred);
+            BOOL rangeSatisfied = CAFrameRateRangeIsEqualToRange(anim.preferredFrameRateRange, wantRange);
+            BOOL hfrSatisfied = !gHasAnimationHFRReason
+                || (gOrigGetAnimationHFRReason && gOrigGetAnimationHFRReason(anim, gHFRGetSEL) != 0u);
+            if (rangeSatisfied && hfrSatisfied) {
+                if (gOrigLayerAddAnimation) gOrigLayerAddAnimation(self, _cmd, anim, key);
+                return;
+            }
             CAAnimation *patched = [anim copy];
             if (patched) {
                 if (gHasAnimationHFRReason) {
@@ -656,7 +695,7 @@ static void DKHookLayerAddAnimation(CALayer *self, SEL _cmd, CAAnimation *anim, 
                         atomic_fetch_add_explicit(&gCAAnimHFRAppliedCount, 1, memory_order_relaxed);
                     }
                 }
-                patched.preferredFrameRateRange = CAFrameRateRangeMake(r.minimum, r.maximum, r.preferred);
+                patched.preferredFrameRateRange = wantRange;
                 atomic_fetch_add_explicit(&gCAAnimAppliedCount, 1, memory_order_relaxed);
                 if (gOrigLayerAddAnimation) gOrigLayerAddAnimation(self, _cmd, patched, key);
                 return;
@@ -920,39 +959,109 @@ static void DKRefreshProbeBoosterOnMain(void) {
                                                              NULL, &arg2, &arg3);
     BOOL clsStart = !instStart && DKRefreshVerifyMethod(cls, startSEL, YES, 4, "vBc", "qQiIlLdf", "dfqQiIlL",
                                                         NULL, &arg2, &arg3);
-    if (!instStart && !clsStart) {
-        gBoosterStatus = DKHostAdapterABIMismatch;
-        NSString *sample = DKRefreshSampleSelectors(cls, 8);
-        gBoosterDetail = [NSString stringWithFormat:@"ABI不匹配(singleton=%@ selectors=[%@])",
-                          foundSingleton ? NSStringFromSelector(foundSingleton) : @"无",
-                          sample.length ? sample : @"无"];
+    if (instStart || clsStart) {
+        gBoosterSingletonSEL = instStart ? foundSingleton : NULL;
+        gBoosterStartSEL = startSEL;
+        gBoosterIsClassMethod = clsStart;
+        gBoosterUsesClassHintABI = NO;
+        gBoosterArg2Type = arg2;
+        gBoosterArg3Type = arg3;
+
+        SEL stopCandidates[] = { NSSelectorFromString(@"stopBoost"), NSSelectorFromString(@"endBoost") };
+        for (size_t i = 0; i < sizeof(stopCandidates) / sizeof(stopCandidates[0]); i++) {
+            if (DKRefreshVerifyMethod(cls, stopCandidates[i], clsStart, 2, "vBc", NULL, NULL, NULL, NULL, NULL)) {
+                gBoosterStopSEL = stopCandidates[i];
+                break;
+            }
+        }
+
+        gBoosterStatus = DKHostAdapterVerified;
+        gBoosterDetail = [NSString stringWithFormat:@"已验证(%@startBoostWithFPS:duration:[%c,%c]%@)",
+                          clsStart ? @"+" : @"-", arg2, arg3,
+                          gBoosterStopSEL ? [NSString stringWithFormat:@" / %@", NSStringFromSelector(gBoosterStopSEL)] : @""];
         return;
     }
 
-    gBoosterSingletonSEL = instStart ? foundSingleton : NULL;
-    gBoosterStartSEL = startSEL;
-    gBoosterIsClassMethod = clsStart;
-    gBoosterArg2Type = arg2;
-    gBoosterArg3Type = arg3;
+    // 兼容抖音 41.5+ 类方法 Booster ABI（+setupBooster / +setPreferredFPS:hint: / +unsetPreferredFPS: / +boostFPSForScrolling / +boostFPSForAppearance）
+    SEL setPrefSEL = NSSelectorFromString(@"setPreferredFPS:hint:");
+    SEL unsetPrefSEL = NSSelectorFromString(@"unsetPreferredFPS:");
+    SEL setupSEL = NSSelectorFromString(@"setupBooster");
+    SEL scrollSEL = NSSelectorFromString(@"boostFPSForScrolling");
+    SEL appearSEL = NSSelectorFromString(@"boostFPSForAppearance");
 
-    SEL stopCandidates[] = { NSSelectorFromString(@"stopBoost"), NSSelectorFromString(@"endBoost") };
-    for (size_t i = 0; i < sizeof(stopCandidates) / sizeof(stopCandidates[0]); i++) {
-        if (DKRefreshVerifyMethod(cls, stopCandidates[i], clsStart, 2, "vBc", NULL, NULL, NULL, NULL, NULL)) {
-            gBoosterStopSEL = stopCandidates[i];
-            break;
-        }
+    char pArg2 = 0, pArg3 = 0, uArg2 = 0;
+    BOOL hasSetPref = DKRefreshVerifyMethod(cls, setPrefSEL, YES, 4, "vBc", "qQiIlLdf", "@qQiIlL", NULL, &pArg2, &pArg3);
+    BOOL hasUnsetPref = hasSetPref && DKRefreshVerifyMethod(cls, unsetPrefSEL, YES, 3, "vBc", "@qQiIlL", NULL, NULL, &uArg2, NULL)
+                        && ((pArg3 == '@') == (uArg2 == '@'));
+    BOOL hasScroll = DKRefreshVerifyMethod(cls, scrollSEL, YES, 2, "vBc", NULL, NULL, NULL, NULL, NULL);
+    BOOL hasAppear = DKRefreshVerifyMethod(cls, appearSEL, YES, 2, "vBc", NULL, NULL, NULL, NULL, NULL);
+    BOOL hasSetup = DKRefreshVerifyMethod(cls, setupSEL, YES, 2, "vBc", NULL, NULL, NULL, NULL, NULL);
+
+    if (hasSetPref || hasScroll || hasAppear) {
+        gBoosterIsClassMethod = YES;
+        gBoosterUsesClassHintABI = YES;
+        gBoosterSetupSEL = hasSetup ? setupSEL : NULL;
+        gBoosterSetPrefHintSEL = hasSetPref ? setPrefSEL : NULL;
+        gBoosterUnsetPrefSEL = hasUnsetPref ? unsetPrefSEL : NULL;
+        gBoosterScrollSEL = hasScroll ? scrollSEL : NULL;
+        gBoosterAppearSEL = hasAppear ? appearSEL : NULL;
+        gBoosterArg2Type = pArg2;
+        gBoosterArg3Type = pArg3;
+        gBoosterStatus = DKHostAdapterVerified;
+
+        NSMutableArray<NSString *> *parts = [NSMutableArray array];
+        if (hasSetup) [parts addObject:@"+setupBooster"];
+        if (hasSetPref) [parts addObject:[NSString stringWithFormat:@"+setPreferredFPS:hint:[%c,%c]", pArg2, pArg3]];
+        if (hasScroll) [parts addObject:@"+boostFPSForScrolling"];
+        if (hasAppear) [parts addObject:@"+boostFPSForAppearance"];
+        gBoosterDetail = [NSString stringWithFormat:@"已验证(%@)", [parts componentsJoinedByString:@" / "]];
+        return;
     }
 
-    gBoosterStatus = DKHostAdapterVerified;
-    gBoosterDetail = [NSString stringWithFormat:@"已验证(%@startBoostWithFPS:duration:[%c,%c]%@)",
-                      clsStart ? @"+" : @"-", arg2, arg3,
-                      gBoosterStopSEL ? [NSString stringWithFormat:@" / %@", NSStringFromSelector(gBoosterStopSEL)] : @""];
+    gBoosterStatus = DKHostAdapterABIMismatch;
+    NSString *sample = DKRefreshSampleSelectors(cls, 8);
+    gBoosterDetail = [NSString stringWithFormat:@"ABI不匹配(singleton=%@ selectors=[%@])",
+                      foundSingleton ? NSStringFromSelector(foundSingleton) : @"无",
+                      sample.length ? sample : @"无"];
 }
 
+static NSString *const kDKBoosterHintToken = @"dye.promotion.120hz";
+static const NSInteger kDKBoosterHintInt = 0x445945;
+
 static void DKRefreshInvokeBoosterOnceOnMain(int targetFPS, double duration) {
-    if (gBoosterStatus != DKHostAdapterVerified || !gBoosterStartSEL) return;
+    if (gBoosterStatus != DKHostAdapterVerified) return;
     Class cls = NSClassFromString(@"AWEProMotionFPSBooster");
     if (!cls) return;
+
+    if (gBoosterUsesClassHintABI) {
+        if (gBoosterSetupSEL && !gBoosterSetupDone) {
+            gBoosterSetupDone = YES;
+            ((void (*)(id, SEL))objc_msgSend)((id)cls, gBoosterSetupSEL);
+        }
+        if (gBoosterSetPrefHintSEL) {
+            BOOL fpsFloat = (gBoosterArg2Type == 'd' || gBoosterArg2Type == 'f');
+            BOOL hintObj = (gBoosterArg3Type == '@');
+            if (!fpsFloat && hintObj) {
+                ((void (*)(id, SEL, NSInteger, id))objc_msgSend)((id)cls, gBoosterSetPrefHintSEL, (NSInteger)targetFPS, kDKBoosterHintToken);
+            } else if (fpsFloat && hintObj) {
+                ((void (*)(id, SEL, double, id))objc_msgSend)((id)cls, gBoosterSetPrefHintSEL, (double)targetFPS, kDKBoosterHintToken);
+            } else if (!fpsFloat && !hintObj) {
+                ((void (*)(id, SEL, NSInteger, NSInteger))objc_msgSend)((id)cls, gBoosterSetPrefHintSEL, (NSInteger)targetFPS, kDKBoosterHintInt);
+            } else {
+                ((void (*)(id, SEL, double, NSInteger))objc_msgSend)((id)cls, gBoosterSetPrefHintSEL, (double)targetFPS, kDKBoosterHintInt);
+            }
+        }
+        if (gBoosterScrollSEL) {
+            ((void (*)(id, SEL))objc_msgSend)((id)cls, gBoosterScrollSEL);
+        }
+        if (gBoosterAppearSEL) {
+            ((void (*)(id, SEL))objc_msgSend)((id)cls, gBoosterAppearSEL);
+        }
+        gBoosterInvokeCount++;
+        return;
+    }
+
+    if (!gBoosterStartSEL) return;
     id receiver = gBoosterIsClassMethod
         ? (id)cls
         : (gBoosterSingletonSEL ? ((id (*)(id, SEL))objc_msgSend)(cls, gBoosterSingletonSEL) : nil);
@@ -977,9 +1086,20 @@ static void DKRefreshStopBoosterTimerOnMain(BOOL invokeHostStop) {
         dispatch_source_cancel(gBoosterTimer);
         gBoosterTimer = nil;
     }
-    if (invokeHostStop && gBoosterStatus == DKHostAdapterVerified && gBoosterStopSEL) {
-        Class cls = NSClassFromString(@"AWEProMotionFPSBooster");
-        if (!cls) return;
+    if (!invokeHostStop || gBoosterStatus != DKHostAdapterVerified) return;
+    Class cls = NSClassFromString(@"AWEProMotionFPSBooster");
+    if (!cls) return;
+    if (gBoosterUsesClassHintABI) {
+        if (gBoosterUnsetPrefSEL) {
+            if (gBoosterArg3Type == '@') {
+                ((void (*)(id, SEL, id))objc_msgSend)((id)cls, gBoosterUnsetPrefSEL, kDKBoosterHintToken);
+            } else {
+                ((void (*)(id, SEL, NSInteger))objc_msgSend)((id)cls, gBoosterUnsetPrefSEL, kDKBoosterHintInt);
+            }
+        }
+        return;
+    }
+    if (gBoosterStopSEL) {
         id receiver = gBoosterIsClassMethod
             ? (id)cls
             : (gBoosterSingletonSEL ? ((id (*)(id, SEL))objc_msgSend)(cls, gBoosterSingletonSEL) : nil);
@@ -1315,6 +1435,29 @@ void DKRefreshRateConfigureDisplayLink(CADisplayLink * _Nullable link,
     DKRefreshWriteRangeDirect(link, r, hwMax);
 }
 
+void DKRefreshRateConfigureAnimation(CAAnimation * _Nullable animation, UIScreen * _Nullable screen) {
+    if (!animation) return;
+    DKRefreshEnsureHooksInstalled();
+    if (@available(iOS 15.0, *)) {
+        // 同一次互动可能提交多条动画。无指定屏幕时复用协调器在前台/屏幕变化时更新的硬件值。
+        int hwMax = screen ? (int)DKRefreshRateHardwareMaxFPS(screen)
+                           : atomic_load_explicit(&gCachedHardwareMaxFPS, memory_order_acquire);
+        if (!DKRefreshRateSupportsHighRefresh(hwMax)) return;
+        int targetFPS = DKRefreshRateTargetFPS(hwMax);
+        DKRefreshRange r = DKRefreshRateClampRange((float)targetFPS, (float)targetFPS, (float)targetFPS, hwMax);
+        if (gHasAnimationHFRReason) {
+            if (gOrigSetAnimationHFRReason) {
+                gOrigSetAnimationHFRReason(animation, gHFRSetSEL, kDKHighFrameRateReasonUIKit);
+                atomic_fetch_add_explicit(&gCAAnimHFRAppliedCount, 1, memory_order_relaxed);
+            } else if (gAnimationHFRUsesMsgSend && [animation respondsToSelector:gHFRSetSEL]) {
+                ((void (*)(id, SEL, uint32_t))objc_msgSend)(animation, gHFRSetSEL, kDKHighFrameRateReasonUIKit);
+                atomic_fetch_add_explicit(&gCAAnimHFRAppliedCount, 1, memory_order_relaxed);
+            }
+        }
+        animation.preferredFrameRateRange = CAFrameRateRangeMake(r.minimum, r.maximum, r.preferred);
+    }
+}
+
 void DKRefreshRateRecordUIAnimationTimestamp(CFTimeInterval timestamp, NSInteger expectedFPS) {
     os_unfair_lock_lock(&gRefreshLock);
     DKRefreshRateRingRecord(&gUIObservedRing, timestamp, (int)expectedFPS);
@@ -1428,6 +1571,10 @@ static void DKRefreshEnsureHooksInstalled(void) {
             gHFRGetSEL = NSSelectorFromString(@"highFrameRateReason");
             gHFRSetSEL = NSSelectorFromString(@"setHighFrameRateReason:");
             DKRefreshProbeDisplayLinkHFRClass(CADisplayLink.class);
+            if (DKRefreshVerifyMethod(CAAnimation.class, gHFRGetSEL, NO, 2, "I", NULL, NULL, NULL, NULL, NULL)) {
+                Method animGetM = class_getInstanceMethod(CAAnimation.class, gHFRGetSEL);
+                gOrigGetAnimationHFRReason = (uint32_t (*)(id, SEL))method_getImplementation(animGetM);
+            }
             if ([CAAnimation instancesRespondToSelector:gHFRSetSEL]) {
                 if (DKRefreshVerifyMethod(CAAnimation.class, gHFRSetSEL, NO, 3, "v", "IiQqLl", NULL, NULL, NULL, NULL)) {
                     Method animSetM = class_getInstanceMethod(CAAnimation.class, gHFRSetSEL);
@@ -1460,12 +1607,17 @@ static void DKRefreshEnsureHooksInstalled(void) {
             gOrigBundleInfoDictionary = (NSDictionary * (*)(id, SEL))method_setImplementation(
                 infoDictM, (IMP)DKHookBundleInfoDictionary);
         }
-        struct dk_rebinding rb = {
-            "CFBundleGetValueForInfoDictionaryKey",
-            (void *)DKHookCFBundleGetValueForInfoKey,
-            (void **)&gOrigCFBundleGetValueForInfoKey,
-        };
-        dk_rebind_symbols(&rb, 1);
+        // 早期加载时，镜像的惰性绑定槽可能尚未解析。原函数从系统导出取址，不从槽位回读。
+        gOrigCFBundleGetValueForInfoKey = (CFTypeRef (*)(CFBundleRef, CFStringRef))
+            dlsym(RTLD_DEFAULT, "CFBundleGetValueForInfoDictionaryKey");
+        if (gOrigCFBundleGetValueForInfoKey) {
+            struct dk_rebinding rb = {
+                "CFBundleGetValueForInfoDictionaryKey",
+                (void *)DKHookCFBundleGetValueForInfoKey,
+                NULL,
+            };
+            dk_rebind_symbols(&rb, 1);
+        }
     });
 }
 

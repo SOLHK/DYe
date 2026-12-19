@@ -66,10 +66,8 @@ static NSDictionary *DKRawVideoAddress(id value, BOOL allowEmptyURLs) {
     return address;
 }
 
-static NSDictionary *DKVideo(id video) {
+static NSDictionary *DKReadNativeVideo(id video) {
     if (!video) return nil;
-    // 读取媒体保存候选时绕过默认播放画质 Hook，确保拿到全部原始档位供编码筛选与回退。
-    DKVideoQualityBypassBegin();
     NSMutableDictionary *dict = [NSMutableDictionary dictionary];
     NSMutableArray *gears = [NSMutableArray array];
     NSMutableArray *models = [NSMutableArray array];
@@ -140,8 +138,14 @@ static NSDictionary *DKVideo(id video) {
         }
     }
     if (vid.length) dict[@"vid"] = vid;
-    DKVideoQualityBypassEnd();
     return dict;
+}
+
+// 选档与保存共用原始视频快照。播放路径无需读取图片、配乐及每张实况的 clipVideo。
+NSDictionary *DKResolveVideo(id video) {
+    DKVideoQualityBypassBegin();
+    @try { return DKReadNativeVideo(video); }
+    @finally { DKVideoQualityBypassEnd(); }
 }
 
 NSDictionary *DKResolveAweme(id aweme) {
@@ -155,7 +159,7 @@ NSDictionary *DKResolveAweme(id aweme) {
     if (type) dict[@"type"] = type;
     if (index) dict[@"currentIndex"] = index;
     dict[@"animated"] = @(DKMediaValue(aweme, @"animatedImageVideoInfo") != nil);
-    NSDictionary *video = DKVideo(DKMediaValue(aweme, @"video"));
+    NSDictionary *video = DKResolveVideo(DKMediaValue(aweme, @"video"));
     if (video) dict[@"video"] = video;
     NSDictionary *music = DKURLModel(DKMediaValue(DKMediaValue(aweme, @"music"), @"playURL"));
     if (music) dict[@"music"] = music;
@@ -167,7 +171,7 @@ NSDictionary *DKResolveAweme(id aweme) {
         id clipType = DKMediaValue(image, @"type"), liveType = DKMediaValue(image, @"livePhotoType");
         if (clipType) entry[@"clipType"] = clipType;
         if (liveType) entry[@"livePhotoType"] = liveType;
-        NSDictionary *clip = DKVideo(DKMediaValue(image, @"clipVideo"));
+        NSDictionary *clip = DKResolveVideo(DKMediaValue(image, @"clipVideo"));
         if (clip) entry[@"clip"] = clip;
         [images addObject:entry];
     }

@@ -72,6 +72,9 @@ void DKTopBarMotionEndFeedDrag(BOOL compact, CGFloat velocityY, BOOL cancelRetur
 void DKTopBarMotionSetCompact(BOOL compact, BOOL animated);
 void DKTopBarMotionReconcileIdle(BOOL hasActivePan);
 
+/// 与底栏 SiriAI 交互细线同帧联动显隐（fading=YES 同帧开始淡出，fading=NO 同帧唤醒显影）。
+void DKTopBarMotionSyncSiriaiLineFade(BOOL fading);
+
 /// 设置变更或底栏收缩档位变更时统一刷新顶栏动态交互状态。
 void DKTopBarMotionRefresh(void);
 

@@ -358,13 +358,19 @@ static inline DKTopBarGeometry DKTopBarSiriaiShape(DKTopBarRestMetrics rest,
     double contentAlpha = 1.0 - DKSiriaiSmoothstep(0.14, 0.54, q);
     double pillAlpha = 1.0 - DKSiriaiSmoothstep(0.18, 0.58, q);
 
-    // 液态玻璃 ↔ 通透顶栏细条平滑重叠交接（与底栏 SiriAI 语义一致，展开时无跳变）。
-    double whiteGate = DKSiriaiSmoothstep(0.78, 0.96, p01);
-    double whiteEntry = DKSiriaiSmoothstep(0.84, 1.0, p01);
-    double whiteMat = DKSiriaiSmoothstep(1.0, DKSiriaiWhiteProgress, mat);
-    double whiteAmount = DKDockLimit(whiteGate * (0.55 * whiteEntry + 0.45 * whiteMat), 0.0, 1.0);
-    double glassAlpha = DKDockLimit(1.0 - DKSiriaiSmoothstep(0.86, 1.0, p01) * (0.28 + 0.72 * whiteMat), 0.0, 1.0);
-    double surfaceAlpha = 1.0 - DKSiriaiSmoothstep(DKSiriaiWhiteProgress, DKSiriaiHiddenProgress, mat);
+    // 液态玻璃 ↔ 通透顶栏细条平滑重叠交接：与底栏 DKSiriaiLiquidShape 采用完全一致的进度带宽、方向融合与隐退曲线，
+    // 确保顶栏与底栏 SiriAI 交互细线在同一帧同步显影、同一帧同步隐退，绝不出现一快一慢。
+    double e01 = 1.0 - p01;
+    double b01 = DKDockLimit(frame.directionBlend, 0.0, 1.0);
+    double lineBand = DKSiriaiSmoothstep(0.82, 0.98, p01);
+    double geoWhiteCollapse = 0.38 * DKSiriaiFadeCurve(0.88, 1.0, p01);
+    double geoWhiteExpand = 0.38 * (1.0 - DKSiriaiFadeCurve(0.02, 0.18, e01));
+    double geoWhite = (geoWhiteCollapse + (geoWhiteExpand - geoWhiteCollapse) * b01) * lineBand;
+    double matWhite = DKSiriaiSmoothstep(1.0, DKSiriaiWhiteProgress, mat) * lineBand;
+    double whiteAmount = DKDockLimit(geoWhite + (1.0 - geoWhite) * matWhite, 0.0, 1.0);
+    double hideBand = DKSiriaiSmoothstep(0.85, 0.96, p01);
+    double surfaceAlpha = 1.0 - hideBand * DKSiriaiSmoothstep(DKSiriaiWhiteProgress, DKSiriaiHiddenProgress, mat);
+    double glassAlpha = DKDockLimit(surfaceAlpha * (1.0 - whiteAmount), 0.0, 1.0);
 
     double leftWave = reduceMotion ? 0.0 : DKDockLimit(-0.70 * frame.leftStrain * circleAlpha, -1.4, 1.4);
     double centerWave = reduceMotion ? 0.0 : DKDockLimit(-0.70 * frame.centerStrain * glassFraction, -1.4, 1.4);

@@ -12,6 +12,7 @@
 //   - 关闭开关或切回「原生」后彻底移除叠加视图并无损还原原生左栈，零残留约束。
 //
 
+#import "DKFeedLifecycle.h"
 #import "DKInstagramStyle.h"
 #import "DKCommentGlass.h"
 #import "DKCommentHeaderClean.h"
@@ -21,6 +22,8 @@
 #import "DKInstagramRuntimeBridge.h"
 #import "DKProgressDockGeometry.h"
 #import "DKProgressOffset.h"
+#import "DKVideoFeedTable.h"
+#import "DKVideoSwitchSpeed.h"
 #import "DKSmartCleanChrome.h"
 #import "DKVideoFullscreen.h"
 #import "DKViewAdjust.h"
@@ -43,6 +46,8 @@ static char kDKInsLeftStackMaskKey;
 static char kDKInsBottomStackOwnerVCKey;
 static char kDKInsRelatedBarMaskKey;
 static char kDKInsRelatedCollapsedByUsKey;
+static char kDKInsHostTempHiddenKey;
+static char kDKInsLastLaidOutRootSizeKey;
 
 @interface DKInsWeakAuthorOwnerBox : NSObject
 @property (nonatomic, weak) AWEPlayInteractionViewController *vc;
@@ -77,6 +82,12 @@ static char kDKInsCommentHeaderViewKey;
 static char kDKInsCommentAddedTopInsetKey;
 static char kDKInsCommentNativeTopInsetKey;
 static char kDKInsCommentApplyingInsetKey;
+static char kDKInsCommentApplyingOffsetKey;
+static char kDKInsCommentScrollHeaderRefKey;
+static char kDKInsCommentScrollOwnerVCKey;
+static char kDKInsCommentCachedLightKey;
+static char kDKInsCommentCachedStyleKey;
+static char kDKInsCommentChromeWidthKey;
 static char kDKInsCommentGrabberKey;
 static char kDKInsCommentOrigRadiusKey;
 static char kDKInsCommentOrigCurveKey;
@@ -131,9 +142,8 @@ static BOOL DKInsCommentPanelUsesLightAppearance(UIView *commentRoot, UIView *sc
     UITraitCollection *traits = scope.traitCollection;
     NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:scope];
     NSUInteger visited = 0;
-    while (queue.count > 0 && visited < 220 && (darkInkCount + lightInkCount) < 12) {
-        UIView *cur = queue.firstObject;
-        [queue removeObjectAtIndex:0];
+    for (NSUInteger cursor = 0; cursor < queue.count && visited < 220 && (darkInkCount + lightInkCount) < 12; ++cursor) {
+        UIView *cur = queue[cursor];
         visited++;
         if (!cur || cur.isHidden || cur.alpha < 0.05) continue;
         if ([cur isKindOfClass:DKInstagramCommentCaptionHeaderView.class]) continue;
@@ -184,8 +194,8 @@ static BOOL DKInsCommentPanelUsesLightAppearance(UIView *commentRoot, UIView *sc
         if (v == commentRoot) break;
     }
 
-    // 3. 兜底：取抖音自身容器的 traitCollection（抖音浅色皮肤把 window override 钉死浅色），不盲从 windowScene
-    return scope.traitCollection.userInterfaceStyle != UIUserInterfaceStyleDark;
+    // 3. 兜底：统一走全局「深浅色外观跟随」（跟随系统 / 跟随抖音）
+    return DKPluginInterfaceStyle(scope) != UIUserInterfaceStyleDark;
 }
 
 static UIView *DKInsCommentInnerPanelView(UIViewController *commentVC) {
@@ -225,9 +235,8 @@ static BOOL DKInsDismissNativeCommentPanel(UIViewController *commentVC) {
         NSMutableArray<UIView *> *q = [NSMutableArray arrayWithObject:root];
         UIView *closeBar = nil;
         NSUInteger visited = 0;
-        while (q.count > 0 && visited < 180) {
-            UIView *cur = q.firstObject;
-            [q removeObjectAtIndex:0];
+        for (NSUInteger cursor = 0; cursor < q.count && visited < 180; ++cursor) {
+            UIView *cur = q[cursor];
             visited++;
             if ([cur isKindOfClass:closeBarCls]) { closeBar = cur; break; }
             for (UIView *s in cur.subviews) [q addObject:s];
@@ -236,9 +245,8 @@ static BOOL DKInsDismissNativeCommentPanel(UIViewController *commentVC) {
             UIButton *bestCloseBtn = nil;
             CGFloat bestMaxX = -1.0;
             NSMutableArray<UIView *> *bq = [NSMutableArray arrayWithObject:closeBar];
-            while (bq.count > 0) {
-                UIView *cur = bq.firstObject;
-                [bq removeObjectAtIndex:0];
+            for (NSUInteger cursor = 0; cursor < bq.count; ++cursor) {
+                UIView *cur = bq[cursor];
                 // 即使开启「隐藏评论区关闭按钮」将 × 隐藏，仍允许顶部下拉白条触发该原生关闭按钮！
                 if ([cur isKindOfClass:UIButton.class]) {
                     UIButton *b = (UIButton *)cur;
@@ -336,7 +344,10 @@ static BOOL DKInsDismissNativeCommentPanel(UIViewController *commentVC) {
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat w = CGRectGetWidth(self.bounds);
-    _pillView.frame = CGRectMake(floor((w - 38.0) * 0.5), 7.0, 38.0, 4.0);
+    BOOL dark = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+    _pillView.backgroundColor = [UIColor colorWithWhite:(dark ? 1.0 : 0.16) alpha:(dark ? 0.42 : 0.26)];
+    _pillView.layer.shadowOpacity = 0.0f;
+    _pillView.frame = CGRectMake(floor((w - 36.0) * 0.5), 9.0, 36.0, 4.0);
 }
 
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
@@ -366,7 +377,11 @@ static BOOL DKInsDismissNativeCommentPanel(UIViewController *commentVC) {
         BOOL shouldClose = (pan.state == UIGestureRecognizerStateEnded) && (ty > 70.0 || vy > 460.0);
         if (shouldClose) {
             CGFloat drop = MAX(220.0, CGRectGetHeight(panel.bounds));
-            [UIView animateWithDuration:0.18 delay:0.0 options:UIViewAnimationOptionCurveEaseIn animations:^{
+            CGFloat rem = MAX(24.0, drop - ty);
+            NSTimeInterval dur = MIN(0.22, MAX(0.11, rem / MAX(780.0, vy)));
+            [UIView animateWithDuration:dur delay:0.0
+                                options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState
+                             animations:^{
                 CGAffineTransform t = CGAffineTransformMakeTranslation(0.0, drop);
                 panel.transform = t;
                 if (inputBar && inputBar.superview == vc.viewIfLoaded) inputBar.transform = t;
@@ -376,7 +391,8 @@ static BOOL DKInsDismissNativeCommentPanel(UIViewController *commentVC) {
                 DKInsDismissNativeCommentPanel(vc);
             }];
         } else {
-            [UIView animateWithDuration:0.28 delay:0.0 usingSpringWithDamping:0.92 initialSpringVelocity:0.0
+            CGFloat initVel = (ty > 1.0 && vy < 0.0) ? MIN(6.0, (-vy) / ty) : 0.0;
+            [UIView animateWithDuration:0.30 delay:0.0 usingSpringWithDamping:0.90 initialSpringVelocity:initVel
                                 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
                              animations:^{
                 panel.transform = CGAffineTransformIdentity;
@@ -400,18 +416,9 @@ static void DKInsRestoreCommentSheetChrome(UIViewController *commentVC) {
         if (!CGAffineTransformIsIdentity(panel.transform)) {
             panel.transform = CGAffineTransformIdentity;
         }
-        if ([objc_getAssociatedObject(panel, &kDKInsCommentCornerAppliedKey) boolValue]) {
-            NSNumber *r = objc_getAssociatedObject(panel, &kDKInsCommentOrigRadiusKey);
-            CALayerCornerCurve curve = objc_getAssociatedObject(panel, &kDKInsCommentOrigCurveKey);
-            NSNumber *mc = objc_getAssociatedObject(panel, &kDKInsCommentOrigMaskedCornersKey);
-            NSNumber *mtb = objc_getAssociatedObject(panel, &kDKInsCommentOrigMasksToBoundsKey);
-            if (r) panel.layer.cornerRadius = r.doubleValue;
-            if ([curve isKindOfClass:NSString.class] && curve.length) panel.layer.cornerCurve = curve;
-            if (mc) panel.layer.maskedCorners = (CACornerMask)mc.unsignedIntegerValue;
-            if (mtb) panel.layer.masksToBounds = mtb.boolValue;
-            objc_setAssociatedObject(panel, &kDKInsCommentCornerAppliedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
+        objc_setAssociatedObject(panel, &kDKInsCommentCornerAppliedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    DKCommentSyncPanelContinuousTopCorners(commentVC);
     UIView *inputBar = DKInsCommentInputContainerView(commentVC);
     if (inputBar && !CGAffineTransformIsIdentity(inputBar.transform)) {
         inputBar.transform = CGAffineTransformIdentity;
@@ -428,24 +435,11 @@ static void DKInsSyncCommentSheetChrome(UIViewController *commentVC) {
     if (!panel) return;
 
     BOOL fullscreen = DKCommentFullPanelOnScreen();
+    DKCommentSyncPanelContinuousTopCorners(commentVC);
     if (!DKInstagramStyleEnabled() || fullscreen) {
         DKInsRestoreCommentSheetChrome(commentVC);
         return;
     }
-
-    if (![objc_getAssociatedObject(panel, &kDKInsCommentCornerAppliedKey) boolValue]) {
-        objc_setAssociatedObject(panel, &kDKInsCommentOrigRadiusKey, @(panel.layer.cornerRadius), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(panel, &kDKInsCommentOrigCurveKey, panel.layer.cornerCurve ?: kCACornerCurveCircular, OBJC_ASSOCIATION_COPY_NONATOMIC);
-        objc_setAssociatedObject(panel, &kDKInsCommentOrigMaskedCornersKey, @((NSUInteger)panel.layer.maskedCorners), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(panel, &kDKInsCommentOrigMasksToBoundsKey, @(panel.layer.masksToBounds), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(panel, &kDKInsCommentCornerAppliedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    if (fabs(panel.layer.cornerRadius - kDKInsCommentSheetCornerRadius) > 0.25) {
-        panel.layer.cornerRadius = kDKInsCommentSheetCornerRadius;
-    }
-    panel.layer.cornerCurve = kCACornerCurveContinuous;
-    panel.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
-    panel.layer.masksToBounds = YES;
 
     if (!DKInstagramShowsCommentGrabber()) {
         DKInsCommentGrabberView *oldGrabber = objc_getAssociatedObject(commentVC, &kDKInsCommentGrabberKey);
@@ -470,6 +464,7 @@ static void DKInsSyncCommentSheetChrome(UIViewController *commentVC) {
         [panel bringSubviewToFront:grabber];
     }
     CGFloat panelW = CGRectGetWidth(panel.bounds);
+    BOOL widthChanged = fabs([objc_getAssociatedObject(panel, &kDKInsCommentChromeWidthKey) doubleValue] - panelW) > 0.5;
     if (panelW > 120.0) {
         CGFloat grabW = MIN(132.0, panelW * 0.42);
         CGRect target = CGRectMake(floor((panelW - grabW) * 0.5), 0.0, grabW, 20.0);
@@ -478,7 +473,10 @@ static void DKInsSyncCommentSheetChrome(UIViewController *commentVC) {
         }
     }
     grabber.hidden = NO;
-    DKCommentHeaderRefreshChrome();
+    if (widthChanged) {
+        objc_setAssociatedObject(panel, &kDKInsCommentChromeWidthKey, @(panelW), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKCommentHeaderRefreshChrome();
+    }
 }
 
 static UIScrollView *DKInsFindPrimaryCommentScrollView(UIView *root, NSUInteger depth) {
@@ -488,12 +486,13 @@ static UIScrollView *DKInsFindPrimaryCommentScrollView(UIView *root, NSUInteger 
     CGFloat bestArea = 0.0;
 
     NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:root];
-    NSMutableArray<NSNumber *> *depths = [NSMutableArray arrayWithObject:@0];
-    while (queue.count > 0) {
-        UIView *cur = queue.firstObject;
-        NSUInteger d = depths.firstObject.unsignedIntegerValue;
-        [queue removeObjectAtIndex:0];
-        [depths removeObjectAtIndex:0];
+    NSUInteger d = 0, levelEnd = queue.count;
+    for (NSUInteger cursor = 0; cursor < queue.count; ++cursor) {
+        if (cursor == levelEnd) {
+            ++d;
+            levelEnd = queue.count;
+        }
+        UIView *cur = queue[cursor];
 
         if ([cur isKindOfClass:UIScrollView.class] && !cur.isHidden && cur.alpha > 0.01) {
             CGSize sz = cur.bounds.size;
@@ -514,12 +513,7 @@ static UIScrollView *DKInsFindPrimaryCommentScrollView(UIView *root, NSUInteger 
                 }
             }
         }
-        if (d < depth) {
-            for (UIView *sub in cur.subviews) {
-                [queue addObject:sub];
-                [depths addObject:@(d + 1)];
-            }
-        }
+        if (d < depth) [queue addObjectsFromArray:cur.subviews];
     }
     return best;
 }
@@ -529,10 +523,11 @@ static void DKInsSetScrollTopInsetDelta(UIScrollView *scrollView, CGFloat newDel
     CGFloat oldDelta = [objc_getAssociatedObject(scrollView, &kDKInsCommentAddedTopInsetKey) doubleValue];
     NSNumber *nativeNum = objc_getAssociatedObject(scrollView, &kDKInsCommentNativeTopInsetKey);
     CGFloat nativeTop = nativeNum ? nativeNum.doubleValue : MAX(0.0, scrollView.contentInset.top - oldDelta);
-    if (fabs(oldDelta - newDelta) < 0.25 && !scrollToTopIfNeeded) return;
-
     UIEdgeInsets inset = scrollView.contentInset;
-    inset.top = MAX(0.0, nativeTop + newDelta);
+    CGFloat targetTop = MAX(0.0, nativeTop + newDelta);
+    if (fabs(oldDelta - newDelta) < 0.25 && fabs(inset.top - targetTop) < 0.25
+        && !scrollToTopIfNeeded) return;
+    inset.top = targetTop;
 
     if (newDelta > 0.25) {
         objc_setAssociatedObject(scrollView, &kDKInsCommentNativeTopInsetKey, @(nativeTop), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -542,6 +537,7 @@ static void DKInsSetScrollTopInsetDelta(UIScrollView *scrollView, CGFloat newDel
         objc_setAssociatedObject(scrollView, &kDKInsCommentAddedTopInsetKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     objc_setAssociatedObject(scrollView, &kDKInsCommentApplyingInsetKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(scrollView, &kDKInsCommentApplyingOffsetKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     @try {
         scrollView.contentInset = inset;
         if (scrollToTopIfNeeded && newDelta > 0.25) {
@@ -551,6 +547,7 @@ static void DKInsSetScrollTopInsetDelta(UIScrollView *scrollView, CGFloat newDel
             }
         }
     } @finally {
+        objc_setAssociatedObject(scrollView, &kDKInsCommentApplyingOffsetKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(scrollView, &kDKInsCommentApplyingInsetKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 }
@@ -561,9 +558,13 @@ static void DKInsDetachCommentCaptionHeader(UIViewController *commentVC) {
     DKInstagramCommentCaptionHeaderView *header = objc_getAssociatedObject(commentVC, &kDKInsCommentHeaderViewKey);
     UIScrollView *scroll = session.scrollView;
     if (scroll) {
+        objc_setAssociatedObject(scroll, &kDKInsCommentScrollHeaderRefKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(scroll, &kDKInsCommentScrollOwnerVCKey, nil, OBJC_ASSOCIATION_ASSIGN);
         DKInsSetScrollTopInsetDelta(scroll, 0.0, NO);
     }
     [header removeFromSuperview];
+    objc_setAssociatedObject(commentVC, &kDKInsCommentCachedLightKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(commentVC, &kDKInsCommentCachedStyleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(commentVC, &kDKInsCommentHeaderViewKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(commentVC, &kDKInsCommentSessionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
@@ -616,7 +617,17 @@ static void DKInsBindFallbackPublishRow(UIView *view, AWEAwemeModel *model) {
 static void DKInsSyncCommentCaptionHeader(UIViewController *commentVC) {
     if (!commentVC || !commentVC.isViewLoaded || !DKInstagramAuthorOverlayActive()) return;
 
+    if (!gInsActiveCommentVCs) gInsActiveCommentVCs = [NSHashTable weakObjectsHashTable];
+    [gInsActiveCommentVCs addObject:commentVC];
+
     DKInsCommentCaptionSession *session = objc_getAssociatedObject(commentVC, &kDKInsCommentSessionKey);
+    if (session && session.awemeID.length) {
+        NSString *curItemID = DKInsCommentVCAwemeID(commentVC);
+        if (curItemID.length && ![curItemID isEqualToString:session.awemeID]) {
+            DKInsDetachCommentCaptionHeader(commentVC);
+            session = nil;
+        }
+    }
     if (!session && gInsPendingCommentSession) {
         CFTimeInterval age = CACurrentMediaTime() - gInsPendingCommentSession.armedAt;
         NSString *vcItemID = DKInsCommentVCAwemeID(commentVC);
@@ -633,10 +644,13 @@ static void DKInsSyncCommentCaptionHeader(UIViewController *commentVC) {
     if (!session || !session.snapshot) return;
 
     UIScrollView *scroll = session.scrollView;
-    if (!scroll || scroll.window != commentVC.view.window || CGRectGetWidth(scroll.bounds) < 200.0) {
+    if (!scroll || scroll.isHidden || scroll.alpha <= 0.01
+        || ![scroll isDescendantOfView:commentVC.view] || CGRectGetWidth(scroll.bounds) < 160.0) {
         UIScrollView *found = DKInsFindPrimaryCommentScrollView(commentVC.view, 10);
         if (!found) return;
         if (scroll && scroll != found) {
+            objc_setAssociatedObject(scroll, &kDKInsCommentScrollHeaderRefKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(scroll, &kDKInsCommentScrollOwnerVCKey, nil, OBJC_ASSOCIATION_ASSIGN);
             DKInsSetScrollTopInsetDelta(scroll, 0.0, NO);
         }
         scroll = found;
@@ -690,11 +704,37 @@ static void DKInsSyncCommentCaptionHeader(UIViewController *commentVC) {
         objc_setAssociatedObject(commentVC, &kDKInsCommentHeaderViewKey, header, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
-    header.lightAppearance = DKInsCommentPanelUsesLightAppearance(commentVC.view, scroll);
-    DKInsBindPublishRow(header, session.snapshot.model);
+    UIUserInterfaceStyle curTraitStyle = DKPluginInterfaceStyle(commentVC.view);
+    NSNumber *cachedLight = objc_getAssociatedObject(commentVC, &kDKInsCommentCachedLightKey);
+    NSNumber *cachedStyle = objc_getAssociatedObject(commentVC, &kDKInsCommentCachedStyleKey);
+    BOOL isLight = NO;
+    if (cachedLight && cachedStyle && cachedStyle.integerValue == (NSInteger)curTraitStyle) {
+        isLight = cachedLight.boolValue;
+    } else {
+        isLight = DKInsCommentPanelUsesLightAppearance(commentVC.view, scroll);
+        objc_setAssociatedObject(commentVC, &kDKInsCommentCachedLightKey, @(isLight), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(commentVC, &kDKInsCommentCachedStyleKey, @(curTraitStyle), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    BOOL firstMount = !session.scrolledToHeader;
+    BOOL modelUnbound = (!gInsPublishRows || [gInsPublishRows objectForKey:header] != session.snapshot.model);
+    BOOL appearanceChanged = (header.lightAppearance != isLight);
+    header.lightAppearance = isLight;
+    if (firstMount || modelUnbound || appearanceChanged) {
+        DKInsBindPublishRow(header, session.snapshot.model);
+    }
     header.showFollowButton = DKInstagramShowsFollowButton();
     if (header.superview != scroll) {
         [scroll addSubview:header];
+    }
+    header.hidden = NO;
+    header.alpha = 1.0;
+    objc_setAssociatedObject(scroll, &kDKInsCommentScrollHeaderRefKey, header, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    DKInsWeakAuthorOwnerBox *ownerBox = objc_getAssociatedObject(scroll, &kDKInsCommentScrollOwnerVCKey);
+    if (!ownerBox || (UIViewController *)ownerBox.vc != commentVC) {
+        ownerBox = [DKInsWeakAuthorOwnerBox new];
+        ownerBox.vc = (AWEPlayInteractionViewController *)commentVC;
+        objc_setAssociatedObject(scroll, &kDKInsCommentScrollOwnerVCKey, ownerBox, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
     CGFloat headerH = ceil([header preferredHeightForWidth:w]);
@@ -702,8 +742,10 @@ static void DKInsSyncCommentCaptionHeader(UIViewController *commentVC) {
     if (!CGRectEqualToRect(header.frame, headerFrame)) {
         header.frame = headerFrame;
     }
+    if (scroll.subviews.lastObject != header) {
+        [scroll bringSubviewToFront:header];
+    }
 
-    BOOL firstMount = !session.scrolledToHeader;
     session.mounted = YES;
     session.scrolledToHeader = YES;
     DKInsSetScrollTopInsetDelta(scroll, headerH, firstMount);
@@ -716,9 +758,13 @@ static void DKInsSyncCommentCaptionHeader(UIViewController *commentVC) {
             UIViewController *cvc = weakCVC;
             DKInstagramCommentCaptionHeaderView *h = weakH;
             UIScrollView *s = weakS;
-            if (cvc && h && h.superview) {
-                h.lightAppearance = DKInsCommentPanelUsesLightAppearance(cvc.viewIfLoaded, s);
-                DKInsApplyPublishRow(h, [gInsPublishRows objectForKey:h]);
+            if (cvc && h.superview == s && s && objc_getAssociatedObject(cvc, &kDKInsCommentHeaderViewKey) == h) {
+                BOOL refreshedLight = DKInsCommentPanelUsesLightAppearance(cvc.viewIfLoaded, s);
+                objc_setAssociatedObject(cvc, &kDKInsCommentCachedLightKey, @(refreshedLight), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                if (h.lightAppearance != refreshedLight) {
+                    h.lightAppearance = refreshedLight;
+                    DKInsApplyPublishRow(h, [gInsPublishRows objectForKey:h]);
+                }
             }
         });
     }
@@ -793,30 +839,21 @@ static void DKInsOpenExpandedCaptionWithComments(AWEPlayInteractionViewControlle
 }
 
 static UIView *DKInsAuthorLeftStack(AWEPlayInteractionViewController *vc) {
-    if (!vc) return nil;
-    @try {
-        id v = [vc valueForKey:@"leftContainerView"];
-        if ([v isKindOfClass:UIView.class]) return v;
-    } @catch (__unused NSException *e) {}
-    return nil;
+    if (!vc || ![vc respondsToSelector:@selector(leftContainerView)]) return nil;
+    UIView *v = vc.leftContainerView;
+    return [v isKindOfClass:UIView.class] ? v : nil;
 }
 
 static UIView *DKInsAuthorRightStack(AWEPlayInteractionViewController *vc) {
-    if (!vc) return nil;
-    @try {
-        id v = [vc valueForKey:@"rightContainerView"];
-        if ([v isKindOfClass:UIView.class]) return v;
-    } @catch (__unused NSException *e) {}
-    return nil;
+    if (!vc || ![vc respondsToSelector:@selector(rightContainerView)]) return nil;
+    UIView *v = vc.rightContainerView;
+    return [v isKindOfClass:UIView.class] ? v : nil;
 }
 
 static UIView *DKInsAuthorBottomStack(AWEPlayInteractionViewController *vc) {
-    if (!vc) return nil;
-    @try {
-        id v = [vc valueForKey:@"bottomContainerView"];
-        if ([v isKindOfClass:UIView.class]) return v;
-    } @catch (__unused NSException *e) {}
-    return nil;
+    if (!vc || ![vc respondsToSelector:@selector(bottomContainerView)]) return nil;
+    UIView *v = vc.bottomContainerView;
+    return [v isKindOfClass:UIView.class] ? v : nil;
 }
 
 static BOOL DKInsStackHasVisibleContent(UIView *stack) {
@@ -956,33 +993,65 @@ static void DKInsSyncCardHostVisibility(AWEPlayInteractionViewController *vc,
                                         DKInstagramAuthorView *card,
                                         UIView *leftStack) {
     if (!vc || !vc.isViewLoaded || !card) return;
-    UIView *root = vc.view;
-    BOOL hostHidden = root.isHidden || root.alpha < 0.05;
+    // The card already inherits the HUD's visibility. Mirroring the parent's
+    // transient zero opacity into the child can leave a reused card invisible.
+    BOOL smartHidden = leftStack && (DKSmartCleanChromeIsHidden(leftStack) || DKSmartCleanQuickClearOwns(leftStack));
+    BOOL inTempHide = [objc_getAssociatedObject(vc, &kDKInsHostTempHiddenKey) boolValue];
+    // 评论区液态玻璃/视频全屏激活且非全屏评论遮盖、非长按倍速临时隐藏期间，
+    // 忽略抖音关闭半屏评论区时对原生 leftStack 执行的 1~2 帧 alpha 重置闪烁，保持作者卡稳态常亮零闪跳！
+    if (!smartHidden && !inTempHide
+        && (DKCommentFreezeOn() || DKVideoFullscreenOn())
+        && !DKCommentFullPanelOnScreen()) {
+        if (card.hidden || fabs(card.alpha - 1.0) > 0.005 || [card.layer animationForKey:@"opacity"]) {
+            [UIView performWithoutAnimation:^{
+                [card.layer removeAnimationForKey:@"opacity"];
+                card.hidden = NO;
+                card.alpha = 1.0;
+            }];
+        }
+        return;
+    }
     CGFloat logicalAlpha = leftStack ? DKAdjustLayoutAlpha(leftStack) : 1.0;
     if (leftStack && leftStack.alpha < logicalAlpha) logicalAlpha = leftStack.alpha;
-    // 切换上下视频时抖音复用池可能短暂将未展示完的 leftStack 置为 hidden/alpha=0 一帧；
-    // 仅在宿主主动清屏或根视图不可见时跟随隐藏，避免翻页瞬间整个左下角作者区闪一下！
-    BOOL smartHidden = (leftStack && DKSmartCleanChromeIsHidden(leftStack));
     BOOL leftHidden = smartHidden || (leftStack && leftStack.isHidden && logicalAlpha < 0.01);
-    card.hidden = hostHidden || leftHidden;
-    CGFloat targetAlpha = (hostHidden || smartHidden) ? 0.0 : (logicalAlpha < 0.01 && !leftStack.isHidden ? 1.0 : MIN(1.0, MAX(0.0, logicalAlpha)));
+    card.hidden = leftHidden;
+    CGFloat targetAlpha = smartHidden ? 0.0 : (logicalAlpha < 0.01 && !leftStack.isHidden ? 1.0 : MIN(1.0, MAX(0.0, logicalAlpha)));
     if (fabs(card.alpha - targetAlpha) > 0.005) {
         card.alpha = targetAlpha;
     }
 }
 
-static void DKInsLayoutAuthorView(AWEPlayInteractionViewController *vc,
-                                  DKInstagramAuthorView *card);
+static BOOL DKInsAuthorRootInCommentTransition(AWEPlayInteractionViewController *vc, UIView *root) {
+    if (!vc || !root) return NO;
+    if (([vc respondsToSelector:@selector(isCommentVCShowing)] && [vc isCommentVCShowing])
+        || DKCommentFullPanelOnScreen()
+        || !CGAffineTransformIsIdentity(root.transform)) {
+        return YES;
+    }
+    UIView *table = DKFeedTableForView(root);
+    if ([table isKindOfClass:%c(AWEAwemeDetailTableView)]) {
+        NSNumber *original = DKVideoFeedTableOriginalHeight(table);
+        if (original && CGRectGetHeight(root.bounds) < original.doubleValue - 2.0) {
+            return YES;
+        }
+    }
+    return NO;
+}
 
-static void DKInsLayoutAuthorView(AWEPlayInteractionViewController *vc,
-                                  DKInstagramAuthorView *card) {
-    if (!vc || !vc.isViewLoaded || !card) return;
+static CGRect DKInsSolveAuthorCardTargetFrame(AWEPlayInteractionViewController *vc,
+                                              DKInstagramAuthorView *card,
+                                              CGFloat explicitDockTop,
+                                              BOOL persistAnchor) {
+    if (!vc || !vc.isViewLoaded || !card) return CGRectNull;
     UIView *root = vc.view;
+    if (DKInsAuthorRootInCommentTransition(vc, root)
+        && card.superview == root && !CGRectIsEmpty(card.frame)) {
+        return card.frame;
+    }
     CGFloat w = CGRectGetWidth(root.bounds);
     CGFloat h = CGRectGetHeight(root.bounds);
-    if (w <= 40.0 || h <= 80.0) return;
+    if (w <= 40.0 || h <= 80.0) return CGRectNull;
 
-    UIView *leftStack = DKInsAuthorLeftStack(vc);
     UIView *rightStack = DKInsAuthorRightStack(vc);
     UIView *bottomStack = DKInsAuthorBottomStack(vc);
 
@@ -997,20 +1066,40 @@ static void DKInsLayoutAuthorView(AWEPlayInteractionViewController *vc,
     CGFloat maxW = floor(MAX(180.0, rightEdge - leftX));
 
     // 固定为 Dock 上方两段间距和一条轨道的预算，不读取滑块起播状态。
+    // 放宽上界至 h + 110pt：SiriAI 短线态下 dockTop 可达 ~921pt（> h + 40pt），
+    // 避免新入屏 Cell 首帧误拒有效 dockTop 而跌入高估兜底位置、滑入后产生肉眼可见的“下坠”。
     CGFloat targetBottom = NAN;
-    CGFloat dockTop = DKProgressOffsetAuthorDockTopForPage(vc);
-    if (isfinite(dockTop)) targetBottom = dockTop - 2.0 * DKProgressDockGap - 3.0;
+    UIView *detail = DKFeedTableForView(root);
+    BOOL detailPage = [detail isKindOfClass:%c(AWEAwemeDetailTableView)];
+    NSNumber *original = detailPage ? DKVideoFeedTableOriginalHeight(detail) : nil;
+    CGFloat storyLimit = original ? MIN(h, original.doubleValue) : h;
+    if (detailPage) {
+        CGFloat detailAnchor = DKProgressOffsetDetailBottomAnchorTop(vc);
+        if (!isfinite(detailAnchor)) {
+            detailAnchor = original ? MIN(h, original.doubleValue) : h;
+        }
+        storyLimit = MIN(storyLimit, detailAnchor);
+        targetBottom = DKDetailAuthorBottom(detailAnchor);
+    } else {
+        CGFloat dockTop = isfinite(explicitDockTop) ? explicitDockTop : DKProgressOffsetAuthorDockTopForPage(vc);
+        if (isfinite(dockTop)) targetBottom = dockTop - 2.0 * DKProgressDockGap - 3.0;
+    }
     if (DKInstagramShowsRelatedBar() && bottomStack && DKInsStackHasVisibleContent(bottomStack)) {
         CGFloat relatedTop = CGRectGetMinY(DKAdjustLayoutFrame(bottomStack)) + DKAdjustDockTranslation(bottomStack);
         if (relatedTop > h * 0.4) {
+            storyLimit = MIN(storyLimit, relatedTop);
             CGFloat relatedBottom = relatedTop - DKProgressDockGap;
             targetBottom = isfinite(targetBottom) ? MIN(targetBottom, relatedBottom) : relatedBottom;
         }
     }
+    if (detailPage) {
+        CGFloat storyBottom = DKDetailStoryAuthorBottom(root, storyLimit, persistAnchor);
+        if (isfinite(storyBottom)) targetBottom = storyBottom;
+    }
     NSValue *last = objc_getAssociatedObject(card, &kDKInsAuthorProgressAnchorKey);
     CGPoint anchor = last.CGPointValue;
-    if (targetBottom > h * 0.35 && targetBottom <= h + 40.0) {
-        if (!last || anchor.x != h || fabs(anchor.y - targetBottom) > 0.001) {
+    if (targetBottom > h * 0.35 && targetBottom <= h + 110.0) {
+        if (persistAnchor && (!last || anchor.x != h || fabs(anchor.y - targetBottom) > 0.001)) {
             objc_setAssociatedObject(card, &kDKInsAuthorProgressAnchorKey,
                                      [NSValue valueWithCGPoint:CGPointMake(h, targetBottom)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
@@ -1023,30 +1112,185 @@ static void DKInsLayoutAuthorView(AWEPlayInteractionViewController *vc,
 
     CGFloat scale = MAX(1.0, root.traitCollection.displayScale);
     CGFloat cardH = ceil([card preferredHeightForWidth:maxW]);
-    CGFloat bottom = floor(MAX(120.0 + cardH, targetBottom) * scale) / scale;
-    CGRect targetFrame = CGRectMake(leftX, bottom - cardH, maxW, cardH);
+    CGFloat bottom = round(MAX(120.0 + cardH, targetBottom) * scale) / scale;
+    return CGRectMake(leftX, bottom - cardH, maxW, cardH);
+}
+
+static void DKInsLayoutAuthorViewWithDockTop(AWEPlayInteractionViewController *vc,
+                                             DKInstagramAuthorView *card,
+                                             CGFloat explicitDockTop,
+                                             BOOL fromProgressSync);
+
+static char kDKInsAuthorLastAvatarTopKey;
+static char kDKInsAuthorLastSyncedItemKey;
+static BOOL gDKInsAuthorNotifyingProgress = NO;
+
+@interface AWEPlayInteractionViewController (DKInsAuthorModel)
+- (id)model;
+@end
+
+static NSString *DKInsAuthorItemID(AWEPlayInteractionViewController *vc) {
+    if (!vc) return nil;
+    AWEAwemeModel *model = DKInsEffectiveModelForInteraction(vc);
+    if (!model || ![model respondsToSelector:@selector(itemID)]) return nil;
+    NSString *value = [model itemID];
+    return [value isKindOfClass:NSString.class] ? value : nil;
+}
+
+static void DKInsLayoutAuthorView(AWEPlayInteractionViewController *vc,
+                                  DKInstagramAuthorView *card) {
+    DKInsLayoutAuthorViewWithDockTop(vc, card, NAN, NO);
+}
+
+static void DKInsLayoutAuthorViewWithDockTop(AWEPlayInteractionViewController *vc,
+                                             DKInstagramAuthorView *card,
+                                             CGFloat explicitDockTop,
+                                             BOOL fromProgressSync) {
+    if (!vc || !vc.isViewLoaded || !card) return;
+    UIView *root = vc.view;
+    UIView *leftStack = DKInsAuthorLeftStack(vc);
+    if (DKInsAuthorRootInCommentTransition(vc, root)
+        && card.superview == root && !CGRectIsEmpty(card.frame)) {
+        // 评论区打开/关闭过渡或容器瞬态压缩期间锁定作者卡片当前静息几何，彻底杜绝打开跳动与关闭下坠。
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [UIView performWithoutAnimation:^{
+            DKInsSyncCardHostVisibility(vc, card, leftStack);
+        }];
+        [CATransaction commit];
+        return;
+    }
+    CGRect targetFrame = DKInsSolveAuthorCardTargetFrame(vc, card, explicitDockTop, YES);
+    if (CGRectIsNull(targetFrame)) return;
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     [UIView performWithoutAnimation:^{
         DKInsSyncCardHostVisibility(vc, card, leftStack);
-        if (!CGRectEqualToRect(card.frame, targetFrame)) card.frame = targetFrame;
+        // 120Hz Dock 缩放仅改变作者卡纵向位置（size 不变）时只写 center，彻底避免每帧触发 card.layoutSubviews 与文字 sizeThatFits 重排
+        if (CGSizeEqualToSize(card.bounds.size, targetFrame.size)) {
+            CGPoint targetCenter = CGPointMake(CGRectGetMidX(targetFrame), CGRectGetMidY(targetFrame));
+            if (fabs(card.center.x - targetCenter.x) > 0.005 || fabs(card.center.y - targetCenter.y) > 0.005) {
+                [card.layer removeAnimationForKey:@"position"];
+                card.center = targetCenter;
+            }
+        } else if (!CGRectEqualToRect(card.frame, targetFrame)) {
+            [card.layer removeAnimationForKey:@"position"];
+            [card.layer removeAnimationForKey:@"bounds"];
+            card.frame = targetFrame;
+        }
     }];
+    [CATransaction commit];
+
+    CGFloat newTop = CGRectGetMinY(targetFrame);
+    NSNumber *prevTopNum = objc_getAssociatedObject(card, &kDKInsAuthorLastAvatarTopKey);
+    if (!prevTopNum || fabs(prevTopNum.doubleValue - newTop) > 0.25) {
+        objc_setAssociatedObject(card, &kDKInsAuthorLastAvatarTopKey, @(newTop), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        // 若本次布局已由 DKProgressOffsetSyncDock 同帧传入 dockTop 协同解算，右侧按钮已与 avatarTop 同步对齐，跳过二次回调消除双倍布局开销
+        if (!fromProgressSync && !gDKInsAuthorNotifyingProgress && vc.view.window) {
+            gDKInsAuthorNotifyingProgress = YES;
+            DKProgressOffsetRequestPageResync(vc);
+            gDKInsAuthorNotifyingProgress = NO;
+        }
+    }
+}
+
+void DKInstagramAuthorEnsurePopulatedForPage(UIViewController *page) {
+    if (!DKInstagramAuthorOverlayActive() || ![page isKindOfClass:%c(AWEPlayInteractionViewController)]) return;
+    AWEPlayInteractionViewController *vc = (AWEPlayInteractionViewController *)page;
+    if (!vc.isViewLoaded) return;
+    DKInstagramAuthorView *card = objc_getAssociatedObject(vc, &kDKInsAuthorViewKey);
+    NSString *curID = DKInsAuthorItemID(vc);
+    NSString *syncedID = card ? objc_getAssociatedObject(card, &kDKInsAuthorLastSyncedItemKey) : nil;
+    if (!card || (curID.length && ![curID isEqualToString:syncedID]) || (curID.length && ![curID isEqualToString:card.awemeID])) {
+        BOOL prevNotify = gDKInsAuthorNotifyingProgress;
+        gDKInsAuthorNotifyingProgress = YES;
+        DKInsSyncAuthorOverlay(vc, YES);
+        gDKInsAuthorNotifyingProgress = prevNotify;
+    }
+}
+
+CGFloat DKInstagramAuthorTargetAvatarTopForPage(UIViewController *page, CGFloat dockTop) {
+    if (!DKInstagramAuthorOverlayActive() || ![page isKindOfClass:%c(AWEPlayInteractionViewController)]) return NAN;
+    AWEPlayInteractionViewController *vc = (AWEPlayInteractionViewController *)page;
+    if (!vc.isViewLoaded) return NAN;
+    DKInstagramAuthorEnsurePopulatedForPage(vc);
+    DKInstagramAuthorView *card = objc_getAssociatedObject(vc, &kDKInsAuthorViewKey);
+    if (!card) return NAN;
+    CGRect targetFrame = DKInsSolveAuthorCardTargetFrame(vc, card, dockTop, NO);
+    if (CGRectIsNull(targetFrame)) return NAN;
+    // DKInstagramAuthorView 内圆形头像紧贴视图顶边 (y = 0)，卡片顶边即头像顶边。
+    return CGRectGetMinY(targetFrame);
 }
 
 void DKInstagramAuthorSyncLayoutForPage(UIViewController *page) {
     if (!DKInstagramAuthorOverlayActive() || ![page isKindOfClass:%c(AWEPlayInteractionViewController)]) return;
     AWEPlayInteractionViewController *vc = (AWEPlayInteractionViewController *)page;
     DKInstagramAuthorView *card = objc_getAssociatedObject(vc, &kDKInsAuthorViewKey);
-    if (card) DKInsLayoutAuthorView(vc, card);
+    CGFloat activeTop = DKProgressOffsetActiveSyncDockTop();
+    if (card) DKInsLayoutAuthorViewWithDockTop(vc, card, activeTop, isfinite(activeTop));
 }
 
-static void DKInsPopulateAuthorView(AWEPlayInteractionViewController *vc, DKInstagramAuthorView *card) {
-    if (!vc || !card) return;
-    DKInsAuthorSnapshot *snap = DKInsReadAuthorSnapshot(vc);
+void DKInstagramAuthorSyncLayoutForPageWithDockTop(UIViewController *page, CGFloat dockTop) {
+    if (!DKInstagramAuthorOverlayActive() || ![page isKindOfClass:%c(AWEPlayInteractionViewController)]) return;
+    AWEPlayInteractionViewController *vc = (AWEPlayInteractionViewController *)page;
+    DKInstagramAuthorView *card = objc_getAssociatedObject(vc, &kDKInsAuthorViewKey);
+    if (card) DKInsLayoutAuthorViewWithDockTop(vc, card, dockTop, YES);
+}
+
+CGFloat DKInstagramAuthorSyncLiveDockTopForPage(UIViewController *page, CGFloat dockTop) {
+    if (!isfinite(dockTop) || !DKInstagramAuthorOverlayActive()
+        || ![page isKindOfClass:%c(AWEPlayInteractionViewController)]) return NAN;
+    AWEPlayInteractionViewController *vc = (AWEPlayInteractionViewController *)page;
+    if (!vc.isViewLoaded) return NAN;
+    DKInstagramAuthorView *card = objc_getAssociatedObject(vc, &kDKInsAuthorViewKey);
+    if (!card || card.superview != vc.view) return NAN;
+    CGSize cardSize = card.bounds.size;
+    CGFloat rootH = CGRectGetHeight(vc.view.bounds);
+    if (cardSize.width <= 40.0 || cardSize.height <= 10.0 || rootH <= 80.0) {
+        DKInsLayoutAuthorViewWithDockTop(vc, card, dockTop, YES);
+        return CGRectGetHeight(card.bounds) > 10.0 ? CGRectGetMinY(card.frame) : NAN;
+    }
+    CGFloat targetBottom = dockTop - 2.0 * DKProgressDockGap - 3.0;
+    if (DKInstagramShowsRelatedBar()) {
+        UIView *bottomStack = DKInsAuthorBottomStack(vc);
+        if (bottomStack && DKInsStackHasVisibleContent(bottomStack)) {
+            CGFloat relatedTop = CGRectGetMinY(DKAdjustLayoutFrame(bottomStack)) + DKAdjustDockTranslation(bottomStack);
+            if (relatedTop > rootH * 0.4) {
+                targetBottom = MIN(targetBottom, relatedTop - DKProgressDockGap);
+            }
+        }
+    }
+    if (!(targetBottom > rootH * 0.35 && targetBottom <= rootH + 110.0)) return NAN;
+    // 120Hz 连续运动帧保持浮点亚像素平滑中心，不执行 @3x 像素阶梯量化、不触发 preferredHeightForWidth: 文字重测，
+    // 并直接返回同一帧的连续浮点头像顶边供右侧栏「=」1:1 零误差同步跟随。
+    CGFloat clampedBottom = MAX(120.0 + cardSize.height, targetBottom);
+    CGFloat liveAvatarTop = clampedBottom - cardSize.height;
+    CGFloat targetCenterY = clampedBottom - cardSize.height * 0.5;
+    if (fabs(card.center.y - targetCenterY) <= 0.04
+        && objc_getAssociatedObject(card, &kDKInsAuthorProgressAnchorKey) != nil) {
+        return liveAvatarTop;
+    }
+    [card.layer removeAnimationForKey:@"position"];
+    card.center = CGPointMake(card.center.x, targetCenterY);
+    objc_setAssociatedObject(card, &kDKInsAuthorProgressAnchorKey,
+                             [NSValue valueWithCGPoint:CGPointMake(rootH, clampedBottom)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(card, &kDKInsAuthorLastAvatarTopKey,
+                             @(liveAvatarTop), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return liveAvatarTop;
+}
+
+static void DKInsPopulateAuthorView(AWEPlayInteractionViewController *vc, DKInstagramAuthorView *card,
+                                   DKInsAuthorSnapshot *snap) {
+    card.showAvatar = DKInstagramShowsAuthorAvatar();
     card.showFollowButton = DKInstagramShowsFollowButton();
     card.hdrExposure = DKInstagramSceneHDRExposureForInteractionVC(vc);
     [card configureWithAwemeID:snap.awemeID
                     authorName:snap.authorName
                    avatarImage:snap.liveAvatarImage
                      avatarURL:snap.avatarURL
+                    avatarURLs:snap.avatarURLs
+                     authorUID:snap.authorUID
                   followStatus:snap.followStatus
                   isSelfAuthor:snap.isSelfAuthor
                     musicTitle:nil
@@ -1054,7 +1298,7 @@ static void DKInsPopulateAuthorView(AWEPlayInteractionViewController *vc, DKInst
     DKInsBindPublishRow(card, snap.model);
 }
 
-static void DKInsSyncAuthorOverlay(AWEPlayInteractionViewController *vc, BOOL reloadData) {
+void DKInsSyncAuthorOverlay(AWEPlayInteractionViewController *vc, BOOL reloadData) {
     if (!vc || !vc.isViewLoaded) return;
     UIView *root = vc.view;
     if (root.window && root.window.windowLevel != UIWindowLevelNormal) return;
@@ -1075,6 +1319,8 @@ static void DKInsSyncAuthorOverlay(AWEPlayInteractionViewController *vc, BOOL re
             [gInsSuppressedLeftStacks removeObject:leftStack];
         }
         if (card) {
+            if ([DKFeedTableForView(root) isKindOfClass:%c(AWEAwemeDetailTableView)])
+                DKDetailStoryAuthorBottom(root, NAN, YES);
             DKAdjustSetDockTranslation(card, 0.0);
             [card removeFromSuperview];
             objc_setAssociatedObject(vc, &kDKInsAuthorViewKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1145,6 +1391,7 @@ static void DKInsSyncAuthorOverlay(AWEPlayInteractionViewController *vc, BOOL re
         created = YES;
     }
 
+    card.showAvatar = DKInstagramShowsAuthorAvatar();
     card.showFollowButton = DKInstagramShowsFollowButton();
 
     if (card.superview != root) {
@@ -1154,13 +1401,32 @@ static void DKInsSyncAuthorOverlay(AWEPlayInteractionViewController *vc, BOOL re
         [root bringSubviewToFront:card];
     }
 
-    if (created || reloadData) {
-        DKInsPopulateAuthorView(vc, card);
-    } else {
-        // 晚到的原生头像解码完成后立即补充注入
-        DKInsAuthorSnapshot *snap = DKInsReadAuthorSnapshot(vc);
-        if (snap.liveAvatarImage) [card updateAvatarImage:snap.liveAvatarImage];
-        if (snap.followStatus != card.followStatus) {
+    NSString *curItemID = DKInsAuthorItemID(vc);
+    NSString *prevSyncedID = objc_getAssociatedObject(card, &kDKInsAuthorLastSyncedItemKey);
+    UITableView *feedTable = (UITableView *)DKFeedTableForView(root);
+    BOOL fastScrolling = feedTable && (feedTable.dragging || feedTable.decelerating
+                                       || DKVideoSwitchSpeedIsAnimatingTable(feedTable));
+    BOOL sameItem = curItemID.length && [curItemID isEqualToString:prevSyncedID]
+        && [curItemID isEqualToString:card.awemeID];
+    // A transient unbind must not replace measured content with an empty
+    // snapshot. Always refresh before displaying a different item.
+    if (!curItemID.length && prevSyncedID.length && [vc respondsToSelector:@selector(model)] && !vc.model) return;
+    if (created || (curItemID.length && !sameItem) || (!curItemID.length && reloadData && !prevSyncedID)) {
+        [UIView performWithoutAnimation:^{
+            DKInsPopulateAuthorView(vc, card, DKInsReadAuthorSnapshotFast(vc, NO));
+        }];
+        objc_setAssociatedObject(card, &kDKInsAuthorLastSyncedItemKey, curItemID, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    } else if ((card.showAvatar && !card.hasAvatarImage) || !fastScrolling) {
+        // 即使滚动中若头像尚空也立即同步已就绪的缓存/原生头像，彻底杜绝滑入屏幕后才突变切换头像
+        DKInsAuthorSnapshot *snap = DKInsReadAuthorSnapshotFast(vc, NO);
+        if (reloadData && sameItem && snap.authorName.length && !fastScrolling) {
+            [UIView performWithoutAnimation:^{
+                DKInsPopulateAuthorView(vc, card, snap);
+            }];
+        } else if (card.showAvatar && snap.liveAvatarImage && !card.hasAvatarImage) {
+            [card updateAvatarImage:snap.liveAvatarImage];
+        }
+        if (!fastScrolling && snap.followStatus != card.followStatus) {
             [card updateFollowStatus:snap.followStatus isSelfAuthor:snap.isSelfAuthor];
         }
     }
@@ -1185,6 +1451,8 @@ void DKInstagramAuthorOverlayRefresh(void) {
         [gInsSuppressedBottomStacks removeAllObjects];
     }
     for (AWEPlayInteractionViewController *vc in gInsAuthorVCs.allObjects) {
+        DKInstagramAuthorView *c = objc_getAssociatedObject(vc, &kDKInsAuthorViewKey);
+        if (c) objc_setAssociatedObject(c, &kDKInsAuthorLastSyncedItemKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
         DKInsSyncAuthorOverlay(vc, YES);
     }
     for (UIViewController *cvc in gInsActiveCommentVCs.allObjects) {
@@ -1251,40 +1519,40 @@ static void DKInsPreMaskStacksBeforeHostUpdate(AWEPlayInteractionViewController 
     }
 }
 
+void DKInsPrepareAuthorForBinding(AWEPlayInteractionViewController *page, id model) {
+    objc_setAssociatedObject(page, &kDKInsHostTempHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (model) {
+        DKInsBindPendingInteractionModel(page, model);
+        if (!page.isViewLoaded && DKInstagramAuthorOverlayActive() && DKInstagramShowsAuthorAvatar()) {
+            NSArray<NSString *> *avatarURLs = DKInsExtractModelAvatarURLs(model);
+            if (avatarURLs.count) DKInsPrewarmAvatarURLs(avatarURLs, DKInsExtractModelAuthorUID(model));
+        }
+    }
+    DKInsPreMaskStacksBeforeHostUpdate(page);
+}
+
+void DKInsLayoutBoundAuthor(AWEPlayInteractionViewController *page) {
+    if (!page.isViewLoaded) return;
+    UIView *root = page.view;
+    if (DKInstagramAuthorOverlayActive()) {
+        DKInstagramAuthorView *card = objc_getAssociatedObject(page, &kDKInsAuthorViewKey);
+        NSValue *prevSizeVal = objc_getAssociatedObject(page, &kDKInsLastLaidOutRootSizeKey);
+        NSString *curID = DKInsAuthorItemID(page);
+        NSString *syncedID = card ? objc_getAssociatedObject(card, &kDKInsAuthorLastSyncedItemKey) : nil;
+        if (card && card.superview == root && (card.hasAvatarImage || !card.showAvatar)
+            && prevSizeVal && CGSizeEqualToSize(prevSizeVal.CGSizeValue, root.bounds.size)
+            && curID.length > 0 && [curID isEqualToString:syncedID]) {
+            if (root.subviews.lastObject != card) [root bringSubviewToFront:card];
+            DKInsLayoutAuthorView(page, card);
+            return;
+        }
+        objc_setAssociatedObject(page, &kDKInsLastLaidOutRootSizeKey,
+                                 [NSValue valueWithCGSize:root.bounds.size], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    DKInsSyncAuthorOverlay(page, NO);
+}
+
 %hook AWEPlayInteractionViewController
-
-- (void)setModel:(id)model {
-    DKInsPreMaskStacksBeforeHostUpdate(self);
-    %orig;
-    DKInsSyncAuthorOverlay(self, YES);
-}
-
-- (void)willDisplay {
-    DKInsPreMaskStacksBeforeHostUpdate(self);
-    %orig;
-    DKInsSyncAuthorOverlay(self, YES);
-}
-
-- (void)viewWillAppear:(BOOL)animated {
-    %orig;
-    DKInsSyncAuthorOverlay(self, NO);
-}
-
-- (void)viewDidAppear:(BOOL)animated {
-    %orig;
-    DKInsSyncAuthorOverlay(self, NO);
-}
-
-- (void)viewDidLayoutSubviews {
-    %orig;
-    DKInsSyncAuthorOverlay(self, NO);
-}
-
-- (void)didDisplay {
-    %orig;
-    DKInsSyncAuthorOverlay(self, YES);
-}
-
 - (void)updateFollowStatus {
     %orig;
     if (!DKInstagramAuthorOverlayActive()) return;
@@ -1300,9 +1568,17 @@ static void DKInsPreMaskStacksBeforeHostUpdate(AWEPlayInteractionViewController 
 %group DKInsCommentDismissHook
 %hook AWEPlayInteractionViewController
 - (void)commentVCDidDismiss {
-    DKInsSyncAuthorOverlay(self, NO);
+    objc_setAssociatedObject(self, &kDKInsHostTempHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    DKInsPreMaskStacksBeforeHostUpdate(self);
     %orig;
     DKInsSyncAuthorOverlay(self, NO);
+    DKProgressOffsetRequestPageResync(self);
+    for (UIViewController *cvc in [gInsActiveCommentVCs.allObjects copy]) {
+        if (!cvc.isViewLoaded || !cvc.view.window) {
+            DKInsDetachCommentCaptionHeader(cvc);
+            DKInsRestoreCommentSheetChrome(cvc);
+        }
+    }
 }
 %end
 %end
@@ -1328,8 +1604,18 @@ static void DKInsPreMaskStacksBeforeHostUpdate(AWEPlayInteractionViewController 
 %group DKInsAnimateLeftBottomHook
 %hook AWEPlayInteractionViewController
 - (void)animateLeftBottomByXOffset:(double)x yOffset:(double)y alpha:(double)alpha {
+    BOOL tempDisplaced = (alpha < 0.99 || fabs(x) > 0.5 || fabs(y) > 0.5);
+    objc_setAssociatedObject(self, &kDKInsHostTempHiddenKey,
+                             tempDisplaced ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     %orig;
-    DKInsSyncAuthorOverlay(self, NO);
+    if (self.isViewLoaded) {
+        DKInstagramAuthorView *card = objc_getAssociatedObject(self, &kDKInsAuthorViewKey);
+        if (card) {
+            DKInsSyncCardHostVisibility(self, card, DKInsAuthorLeftStack(self));
+        } else {
+            DKInsSyncAuthorOverlay(self, NO);
+        }
+    }
 }
 %end
 %end
@@ -1368,6 +1654,273 @@ static void DKInsPreMaskStacksBeforeHostUpdate(AWEPlayInteractionViewController 
 %end
 %end
 
+#pragma mark - 离屏提前绑定与后续视频头像预解码（彻底消除上滑切视频头像切换感）
+
+static AWEPlayInteractionViewController *DKInsFindInteractionVCFromOwner(id owner) {
+    if (!owner) return nil;
+    Class interCls = %c(AWEPlayInteractionViewController);
+    if (!interCls) return nil;
+    if ([owner isKindOfClass:interCls]) return (AWEPlayInteractionViewController *)owner;
+
+    UIViewController *cellVC = nil;
+    if ([owner isKindOfClass:UIViewController.class]) {
+        cellVC = (UIViewController *)owner;
+    } else if ([owner respondsToSelector:@selector(viewController)]) {
+        id candidate = ((id (*)(id, SEL))objc_msgSend)(owner, @selector(viewController));
+        if ([candidate isKindOfClass:UIViewController.class]) cellVC = (UIViewController *)candidate;
+    }
+    if (!cellVC) return nil;
+
+    for (NSString *selName in @[ @"interactionController", @"currentInteractionController", @"playInteractionViewController" ]) {
+        SEL sel = NSSelectorFromString(selName);
+        if ([cellVC respondsToSelector:sel]) {
+            id ic = ((id (*)(id, SEL))objc_msgSend)(cellVC, sel);
+            if ([ic isKindOfClass:interCls]) return (AWEPlayInteractionViewController *)ic;
+        }
+    }
+    for (UIViewController *child in cellVC.childViewControllers) {
+        if ([child isKindOfClass:interCls]) return (AWEPlayInteractionViewController *)child;
+    }
+    return nil;
+}
+
+static UIView *DKInsAuthorFindSubviewOfClass(UIView *root, Class cls, NSUInteger maxDepth) {
+    if (!root || !cls) return nil;
+    if ([root isKindOfClass:cls]) return root;
+    if (maxDepth == 0) return nil;
+    for (UIView *sub in root.subviews) {
+        UIView *hit = DKInsAuthorFindSubviewOfClass(sub, cls, maxDepth - 1);
+        if (hit) return hit;
+    }
+    return nil;
+}
+
+static void DKInsClearProfilePicBoundUIDInRoot(UIView *root) {
+    if (!root) return;
+    Class picCls = NSClassFromString(@"AWEPlayInteractionUserProfilePictureView");
+    if (!picCls) return;
+    UIView *picView = DKInsAuthorFindSubviewOfClass(root, picCls, 10);
+    if (picView) DKInsRecordProfilePictureViewUserID(picView, nil);
+}
+
+static void DKInsOffscreenPrebindCellModel(id owner, id model) {
+    if (!NSThread.isMainThread || !DKInstagramAuthorOverlayActive()) return;
+    AWEPlayInteractionViewController *ic = DKInsFindInteractionVCFromOwner(owner);
+    if (model && (!ic || !ic.isViewLoaded) && DKInstagramShowsAuthorAvatar()) {
+        NSArray<NSString *> *avatarURLs = DKInsExtractModelAvatarURLs(model);
+        if (avatarURLs.count) DKInsPrewarmAvatarURLs(avatarURLs, DKInsExtractModelAuthorUID(model));
+    }
+    if (!ic) return;
+    DKInsBindPendingInteractionModel(ic, model);
+    if (model && ic.isViewLoaded) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [UIView performWithoutAnimation:^{
+            DKInsSyncAuthorOverlay(ic, YES);
+        }];
+        [CATransaction commit];
+    }
+}
+
+static char kDKInsLastPrewarmedItemKey;
+static char kDKInsPendingAvatarPrewarmRowKey;
+static char kDKInsAvatarPrewarmTimerScheduledKey;
+
+static void DKInsPrewarmUpcomingFeedAvatars(UIViewController *feedTableVC, NSInteger anchorIndex) {
+    SEL dcSel = @selector(dataController);
+    if (![feedTableVC respondsToSelector:dcSel]) return;
+    id dc = ((id (*)(id, SEL))objc_msgSend)(feedTableVC, dcSel);
+    if (!dc) return;
+
+    NSArray *list = nil;
+    for (NSString *key in @[ @"filteredDataSource", @"dataSource" ]) {
+        SEL s = NSSelectorFromString(key);
+        if ([dc respondsToSelector:s]) {
+            id val = ((id (*)(id, SEL))objc_msgSend)(dc, s);
+            if ([val isKindOfClass:NSArray.class] && [(NSArray *)val count] > 0) {
+                list = (NSArray *)val;
+                break;
+            }
+        }
+    }
+    if (anchorIndex < 0 || anchorIndex >= (NSInteger)list.count) return;
+    id item = list[(NSUInteger)anchorIndex];
+    NSString *itemID = [item isKindOfClass:%c(AWEAwemeModel)] ? [(AWEAwemeModel *)item itemID] : nil;
+    if (itemID.length && [itemID isEqualToString:objc_getAssociatedObject(feedTableVC, &kDKInsLastPrewarmedItemKey)]) return;
+    objc_setAssociatedObject(feedTableVC, &kDKInsLastPrewarmedItemKey, itemID, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    NSInteger start = MAX(0, anchorIndex - 2);
+    NSInteger end = MIN((NSInteger)list.count - 1, anchorIndex + 10);
+    for (NSInteger idx = start; idx <= end; idx++) {
+        id item = list[(NSUInteger)idx];
+        NSArray<NSString *> *urls = DKInsExtractModelAvatarURLs(item);
+        if (urls.count) DKInsPrewarmAvatarURLs(urls, DKInsExtractModelAuthorUID(item));
+    }
+}
+
+// Keep the batch of neighbouring avatar requests out of the last paging
+// frame. A new swipe replaces the pending row and takes priority over warming.
+void DKInsScheduleAvatarPrewarm(AWEFeedTableViewController *owner) {
+    if (!objc_getAssociatedObject(owner, &kDKInsPendingAvatarPrewarmRowKey)
+        || objc_getAssociatedObject(owner, &kDKInsAvatarPrewarmTimerScheduledKey)) return;
+    objc_setAssociatedObject(owner, &kDKInsAvatarPrewarmTimerScheduledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak AWEFeedTableViewController *weakOwner = owner;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        AWEFeedTableViewController *vc = weakOwner;
+        if (!vc) return;
+        objc_setAssociatedObject(vc, &kDKInsAvatarPrewarmTimerScheduledKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        UITableView *table = vc.tableView;
+        if (!table.window || table.tracking || table.dragging || table.decelerating
+            || DKVideoSwitchSpeedIsAnimatingTable(table)) return;
+        NSNumber *row = objc_getAssociatedObject(vc, &kDKInsPendingAvatarPrewarmRowKey);
+        objc_setAssociatedObject(vc, &kDKInsPendingAvatarPrewarmRowKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (row && DKInstagramAuthorOverlayActive() && DKInstagramShowsAuthorAvatar()) {
+            NSIndexPath *current = [table indexPathForRowAtPoint:CGPointMake(CGRectGetMidX(table.bounds), CGRectGetMidY(table.bounds))];
+            DKInsPrewarmUpcomingFeedAvatars(vc, current ? current.row : row.integerValue);
+        }
+    });
+}
+
+static NSString *DKInsExtractUserUID(id user) {
+    if (!user) return nil;
+    for (NSString *selName in @[ @"userID", @"uid" ]) {
+        SEL sel = NSSelectorFromString(selName);
+        if ([user respondsToSelector:sel]) {
+            id val = ((id (*)(id, SEL))objc_msgSend)(user, sel);
+            if ([val isKindOfClass:NSString.class] && [(NSString *)val length] > 0) return (NSString *)val;
+        }
+    }
+    return nil;
+}
+
+static void DKInsSyncAvatarFromProfilePictureView(UIView *picView, id user) {
+    if (!picView) return;
+    NSString *uid = DKInsExtractUserUID(user);
+    DKInsRecordProfilePictureViewUserID(picView, uid);
+    if (!NSThread.isMainThread || !DKInstagramAuthorOverlayActive() || !uid.length) return;
+    UIResponder *r = picView.nextResponder;
+    Class interCls = %c(AWEPlayInteractionViewController);
+    while (r && ![r isKindOfClass:interCls]) r = r.nextResponder;
+    if (!r) return;
+    AWEPlayInteractionViewController *vc = (AWEPlayInteractionViewController *)r;
+    DKInstagramAuthorView *card = objc_getAssociatedObject(vc, &kDKInsAuthorViewKey);
+    if (!card || card.hasAvatarImage) return;
+    DKInsAuthorSnapshot *snap = DKInsReadAuthorSnapshotFast(vc, NO);
+    if (snap.liveAvatarImage && [snap.authorUID isEqualToString:uid]) {
+        [card updateAvatarImage:snap.liveAvatarImage];
+    }
+}
+
+@interface AWEFeedViewCell : UITableViewCell
+- (void)configWithModel:(id)model;
+- (void)configureWithModel:(id)model;
+- (void)configureWithModelDeferringInteraction:(id)model;
+@end
+
+@interface AWEFeedCellViewController : UIViewController
+- (void)configureWithModel:(id)model;
+@end
+
+%group DKInsFeedCellPrebindConfigHooks
+%hook AWEFeedViewCell
+- (void)configWithModel:(id)model {
+    %orig;
+    DKInsOffscreenPrebindCellModel(self, model);
+}
+%end
+%end
+
+%group DKInsFeedCellPrebindConfigureHooks
+%hook AWEFeedViewCell
+- (void)configureWithModel:(id)model {
+    %orig;
+    DKInsOffscreenPrebindCellModel(self, model);
+}
+%end
+%end
+
+%group DKInsFeedCellPrebindDeferHooks
+%hook AWEFeedViewCell
+- (void)configureWithModelDeferringInteraction:(id)model {
+    %orig;
+    DKInsOffscreenPrebindCellModel(self, model);
+}
+%end
+%end
+
+%group DKInsFeedCellReuseHooks
+%hook AWEFeedViewCell
+- (void)prepareForReuse {
+    AWEPlayInteractionViewController *ic = DKInsFindInteractionVCFromOwner(self);
+    if (ic) {
+        DKInsBindPendingInteractionModel(ic, nil);
+        if (ic.isViewLoaded) DKInsClearProfilePicBoundUIDInRoot(ic.view);
+    }
+    %orig;
+}
+%end
+%end
+
+%group DKInsFeedCellVCConfigureHooks
+%hook AWEFeedCellViewController
+- (void)configureWithModel:(id)model {
+    %orig;
+    DKInsOffscreenPrebindCellModel(self, model);
+}
+%end
+%end
+
+%group DKInsFeedAvatarPrewarmHooks
+%hook AWEFeedTableViewController
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    if (DKInstagramAuthorOverlayActive() && DKInstagramShowsAuthorAvatar()) {
+        if (!objc_getAssociatedObject(self, &kDKInsPendingAvatarPrewarmRowKey))
+            objc_setAssociatedObject(self, &kDKInsPendingAvatarPrewarmRowKey, @0, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKInsScheduleAvatarPrewarm(self);
+    }
+}
+- (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell forRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (DKInstagramAuthorOverlayActive()) {
+        if (DKInstagramShowsAuthorAvatar()) {
+            objc_setAssociatedObject(self, &kDKInsPendingAvatarPrewarmRowKey, @(indexPath.row), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (!tableView.dragging && !tableView.decelerating && !DKVideoSwitchSpeedIsAnimatingTable(tableView))
+                DKInsScheduleAvatarPrewarm(self);
+        }
+        AWEPlayInteractionViewController *ic = DKInsFindInteractionVCFromOwner(cell);
+        if (ic && ic.isViewLoaded) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            [UIView performWithoutAnimation:^{
+                DKInsSyncAuthorOverlay(ic, YES);
+            }];
+            [CATransaction commit];
+        }
+    }
+    %orig;
+}
+%end
+%end
+
+%group DKInsProfilePicUserHooks
+%hook AWEPlayInteractionUserProfilePictureView
+- (void)configWithUser:(id)user enterFrom:(id)enterFrom {
+    DKInsRecordProfilePictureViewUserID(self, DKInsExtractUserUID(user));
+    %orig;
+    DKInsSyncAvatarFromProfilePictureView(self, user);
+}
+%end
+%end
+
+%group DKInsProfilePicUserModelHooks
+%hook AWEPlayInteractionUserProfilePictureView
+- (void)configWithUser:(id)user enterFrom:(id)enterFrom awemodel:(id)model {
+    DKInsRecordProfilePictureViewUserID(self, DKInsExtractUserUID(user));
+    %orig;
+    DKInsSyncAvatarFromProfilePictureView(self, user);
+}
+%end
+%end
+
 // 图三/图四：Instagram 评论区 30pt 大倒角 + 顶部下拉关闭小白条 + 列表顶部展开文案与发布日期头
 %group DKInsCommentCaptionHooks
 %hook AWECommentContainerViewController
@@ -1391,16 +1944,81 @@ static void DKInsPreMaskStacksBeforeHostUpdate(AWEPlayInteractionViewController 
 }
 
 - (void)viewDidDisappear:(BOOL)animated {
-    DKInsDetachCommentCaptionHeader(self);
-    DKInsRestoreCommentSheetChrome(self);
     %orig;
+    // 半屏 (AFDContainerViewController) <-> 全屏 (AWECommentFullScreenContainerViewController) 交互拖拽切换期间，
+    // 抖音先 removeFromSuperview 再 addSubview 到新容器，中间瞬态 self.viewIfLoaded.window 为 nil！
+    // 延迟核实面板是否真正关闭退出，严禁在下拉/往回拉搬家瞬态误拆展开文案头。
+    if (self.viewIfLoaded.window) return;
+    DKProgressOffsetRequestDockResync();
+    __weak UIViewController *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.38 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UIViewController *cvc = weakSelf;
+        if (!cvc) return;
+        if (cvc.viewIfLoaded.window) {
+            DKInsSyncCommentSheetChrome(cvc);
+            DKInsSyncCommentCaptionHeader(cvc);
+            return;
+        }
+        if (!cvc.parentViewController && !cvc.presentingViewController) {
+            DKInsDetachCommentCaptionHeader(cvc);
+            DKInsRestoreCommentSheetChrome(cvc);
+        }
+    });
 }
 
 %end
 %end
 
+static CGPoint DKInsPreserveCaptionHeaderContentOffset(UIScrollView *scroll, CGPoint proposed) {
+    if (!scroll || [objc_getAssociatedObject(scroll, &kDKInsCommentApplyingOffsetKey) boolValue]
+        || [objc_getAssociatedObject(scroll, &kDKInsCommentApplyingInsetKey) boolValue]) {
+        return proposed;
+    }
+    DKInstagramCommentCaptionHeaderView *header = objc_getAssociatedObject(scroll, &kDKInsCommentScrollHeaderRefKey);
+    NSNumber *deltaNum = objc_getAssociatedObject(scroll, &kDKInsCommentAddedTopInsetKey);
+    CGFloat delta = deltaNum.doubleValue;
+    if (!header || header.superview != scroll || delta <= 0.25) return proposed;
+
+    CGFloat topRestY = -scroll.adjustedContentInset.top;
+    if (topRestY >= -0.5) return proposed;
+
+    CGFloat currentY = scroll.contentOffset.y;
+    UIPanGestureRecognizer *pan = scroll.panGestureRecognizer;
+    UIGestureRecognizerState panState = pan.state;
+    BOOL panActive = (panState == UIGestureRecognizerStateBegan || panState == UIGestureRecognizerStateChanged);
+    CGFloat panVelY = panActive ? [pan velocityInView:scroll.window ?: scroll].y : 0.0;
+    CGFloat panTransY = panActive ? [pan translationInView:scroll.window ?: scroll].y : 0.0;
+
+    // 抖音半屏评论面板下拉手势联动器在识别到面板下拽时，会强行把列表 contentOffset 钉死到 CGPointZero (y = 0)，
+    // 导致位于 [-headerH, 0) 负坐标区间的展开文案头被瞬间推到视口上方截断，松手往回拉回半屏后文案彻底不见！
+    if (fabs(proposed.y) <= 0.75) {
+        if (currentY < -1.0) {
+            BOOL abruptClampToZero = (proposed.y - currentY) > 8.0;
+            BOOL pullingSheetDown = (!panActive || panVelY >= -15.0 || panTransY > 0.0);
+            if (abruptClampToZero || pullingSheetDown) {
+                proposed.y = (currentY <= topRestY + 2.0) ? topRestY : currentY;
+                return proposed;
+            }
+        } else if (panActive && panVelY > 35.0 && currentY <= 24.0) {
+            // 用户从评论列表向下拉回顶部时，放行负向 contentOffset 以自然滑出顶部展开文案，禁止被钉死在 0。
+            CGFloat stepDown = fmin(28.0, fmax(4.0, panVelY / 60.0));
+            proposed.y = fmax(topRestY, currentY - stepDown);
+            return proposed;
+        }
+    }
+    return proposed;
+}
+
 %group DKInsCommentListInsetHooks
 %hook AWEListKitMagicCollectionView
+
+- (void)setContentOffset:(CGPoint)contentOffset {
+    %orig(DKInsPreserveCaptionHeaderContentOffset(self, contentOffset));
+}
+
+- (void)setContentOffset:(CGPoint)contentOffset animated:(BOOL)animated {
+    %orig(DKInsPreserveCaptionHeaderContentOffset(self, contentOffset), animated);
+}
 
 - (void)setContentInset:(UIEdgeInsets)contentInset {
     if ([objc_getAssociatedObject(self, &kDKInsCommentApplyingInsetKey) boolValue]) {
@@ -1419,6 +2037,41 @@ static void DKInsPreMaskStacksBeforeHostUpdate(AWEPlayInteractionViewController 
         }
     }
     %orig(contentInset);
+}
+
+- (void)layoutSubviews {
+    %orig;
+    DKInstagramCommentCaptionHeaderView *header = objc_getAssociatedObject(self, &kDKInsCommentScrollHeaderRefKey);
+    if (!header || ![header isKindOfClass:DKInstagramCommentCaptionHeaderView.class]) return;
+    if (header.superview != self) {
+        DKInsWeakAuthorOwnerBox *ownerBox = objc_getAssociatedObject(self, &kDKInsCommentScrollOwnerVCKey);
+        UIViewController *ownerCVC = (UIViewController *)ownerBox.vc;
+        if (ownerCVC && objc_getAssociatedObject(ownerCVC, &kDKInsCommentHeaderViewKey) == header) {
+            [self addSubview:header];
+        } else {
+            return;
+        }
+    }
+
+    CGFloat w = CGRectGetWidth(self.bounds);
+    if (w < 160.0) return;
+    CGFloat headerH = ceil([header preferredHeightForWidth:w]);
+    if (headerH <= 1.0) return;
+
+    CGRect targetFrame = CGRectMake(0.0, -headerH, w, headerH);
+    if (!CGRectEqualToRect(header.frame, targetFrame)) {
+        header.frame = targetFrame;
+    }
+    if (header.hidden) header.hidden = NO;
+    if (header.alpha < 0.99) header.alpha = 1.0;
+
+    // 防止 IGListKit 批量刷新、置顶区重排或全屏切换期间将 contentInset.top 清零导致往下拉看评论时文案消失
+    NSNumber *nativeNum = objc_getAssociatedObject(self, &kDKInsCommentNativeTopInsetKey);
+    CGFloat nativeTop = nativeNum ? nativeNum.doubleValue : 0.0;
+    if (self.contentInset.top < nativeTop + headerH - 0.5
+        && ![objc_getAssociatedObject(self, &kDKInsCommentApplyingInsetKey) boolValue]) {
+        DKInsSetScrollTopInsetDelta(self, headerH, NO);
+    }
 }
 
 %end
@@ -1459,5 +2112,36 @@ static void DKInsPreMaskStacksBeforeHostUpdate(AWEPlayInteractionViewController 
     }
     if (feedCls && class_getInstanceMethod(feedCls, NSSelectorFromString(@"didFinishFollowUser:status:error:"))) {
         %init(DKInsFollowDidFollowHooks);
+    }
+    if (feedCls && class_getInstanceMethod(feedCls, @selector(tableView:willDisplayCell:forRowAtIndexPath:))) {
+        %init(DKInsFeedAvatarPrewarmHooks);
+    }
+    Class feedCellCls = NSClassFromString(@"AWEFeedViewCell");
+    if (feedCellCls) {
+        if (class_getInstanceMethod(feedCellCls, NSSelectorFromString(@"configWithModel:"))) {
+            %init(DKInsFeedCellPrebindConfigHooks);
+        }
+        if (class_getInstanceMethod(feedCellCls, NSSelectorFromString(@"configureWithModel:"))) {
+            %init(DKInsFeedCellPrebindConfigureHooks);
+        }
+        if (class_getInstanceMethod(feedCellCls, NSSelectorFromString(@"configureWithModelDeferringInteraction:"))) {
+            %init(DKInsFeedCellPrebindDeferHooks);
+        }
+        if (class_getInstanceMethod(feedCellCls, @selector(prepareForReuse))) {
+            %init(DKInsFeedCellReuseHooks);
+        }
+    }
+    Class feedCellVCCls = NSClassFromString(@"AWEFeedCellViewController");
+    if (feedCellVCCls && class_getInstanceMethod(feedCellVCCls, NSSelectorFromString(@"configureWithModel:"))) {
+        %init(DKInsFeedCellVCConfigureHooks);
+    }
+    Class picViewCls = NSClassFromString(@"AWEPlayInteractionUserProfilePictureView");
+    if (picViewCls) {
+        if (class_getInstanceMethod(picViewCls, NSSelectorFromString(@"configWithUser:enterFrom:"))) {
+            %init(DKInsProfilePicUserHooks);
+        }
+        if (class_getInstanceMethod(picViewCls, NSSelectorFromString(@"configWithUser:enterFrom:awemodel:"))) {
+            %init(DKInsProfilePicUserModelHooks);
+        }
     }
 }

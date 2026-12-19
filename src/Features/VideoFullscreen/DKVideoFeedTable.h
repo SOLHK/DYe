@@ -27,8 +27,17 @@ BOOL DKVideoFeedTableIsSelectedRoot(UITableView *table, BOOL *waitingForMount);
 /// 该表撑高前的高度；没被撑高过返回 nil。
 NSNumber *DKVideoFeedTableOriginalHeight(UIView *table);
 
-/// 视频全屏沿用原作用域；仅开玻璃时只接管主底栏根页面的首页 / 朋友表。
+/// 视频全屏、根页面玻璃底栏，或已按常驻输入栏确定尺寸的搜索详情表。
 BOOL DKVideoFeedTableImmersionActive(UIView *table);
+
+/// 只有确认了搜索来源和底栏实际占位且已停止翻页后才为真。
+BOOL DKVideoSearchViewportActive(UIView *table);
+
+/// 底栏挂载后按当前行锚点扩展搜索详情的真实视口，保留原生翻页策略。
+void DKVideoPrepareSearchViewport(UITableView *table, CGRect barFrame);
+
+/// 是否来自搜索结果，导航初始布局及连滑策略仍归宿主管理。
+BOOL DKVideoUsesNativeSearchGeometry(UIView *view, UIViewController *owner);
 
 /// 背景是否需要铺到 Cell 底部；仅开玻璃时必须是已经撑高的根 feed 表。
 BOOL DKVideoFeedBackdropActive(UIView *view);
@@ -38,6 +47,14 @@ void DKVideoFeedTableRefresh(void);
 
 /// 在详情页的原生行高或分页计算之前准备子表尺寸；未入树时取已加载控制器的高度。
 BOOL DKVideoFeedTablePrepareForController(UIViewController *controller, UITableView *table);
+
+/// 提前将交互层根视图钉回原生 HUD 高度（如 873pt），避免离屏预排按 956pt 测量后入屏下坠。
+BOOL DKVideoFeedTablePinHUDViewIfNeeded(UIView *view);
+
+/// 信息流连续顺滑模式是否正处于跨多条视频高速惯性飞掠中段（距目标落位 > 1.15 屏）。
+BOOL DKVideoFeedSmoothScrollIsCoastingFlyBy(UITableView *table);
+/// 同步已见视频表的顺畅连滑阻尼参数。
+void DKVideoFeedSmoothScrollRefreshTables(void);
 
 /// 详情页建行与分页前准备、三个行高入口的调用及修正统计。
 NSString *DKVideoDetailTableStats(void);

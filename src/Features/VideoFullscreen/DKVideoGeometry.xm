@@ -28,6 +28,7 @@
 #import "DKSettings.h"
 #import "DKUtils.h"
 #import <math.h>
+#import <objc/runtime.h>
 
 // 高/宽达到此阈值才算「比例达标」，可以拉满整屏；低比例竖屏与横屏保持容器自然尺寸。
 static const CGFloat kDKFullscreenMinAspect = 1.70;
@@ -111,7 +112,10 @@ static BOOL DKMergeCanCoverScreen(AWEDPlayerViewController_Merge *merge) {
 // 「要不要拉满」是 model 的函数，而 model 可能晚于 frame 写入才绑定；
 // 补算在 DKVideoPageChrome.xm 的 willDisplay 里。
 CGRect DKVideoContainerTargetFrame(UIView *view) {
-    if (!DKVideoFullscreenOn() && !DKCommentFreezeOn()) return CGRectNull;
+    UIView *table = DKFeedTableForView(view);
+    BOOL searchViewport = DKVideoSearchViewportActive(table);
+    if (!searchViewport && !DKVideoFullscreenOn() && !DKCommentFreezeOn()) return CGRectNull;
+    BOOL search = searchViewport || DKVideoUsesNativeSearchGeometry(view, nil);
     if (DKVideoIsProfileCoverPreview(view)) return CGRectNull;
 
     // 作用域只到主窗口：浮层窗口（画中画、横屏播放器）自带一整套 Merge / PlayVideo 层级，
@@ -129,10 +133,19 @@ CGRect DKVideoContainerTargetFrame(UIView *view) {
     CGFloat height = CGRectGetHeight(parent.bounds);
     if (width <= 0.0 || height <= 0.0) return CGRectNull;
 
+    if (search) {
+        // The table, cell and player share a single viewport. Keep the
+        // interaction view at the original height above the input bar.
+        if (!searchViewport || !DKVideoFeedTableOriginalHeight(table)
+            || !CGAffineTransformIsIdentity(view.transform) || width >= height
+            || !DKMergeCanCoverScreen((AWEDPlayerViewController_Merge *)view.nextResponder))
+            return CGRectNull;
+        return CGRectMake(0, 0, width, CGRectGetHeight(table.bounds));
+    }
+
     // 开启「底部模糊遮罩」后，视频容器严格保持原生未撑高比例（不放大裁切到底栏背后），
     // 底部区域由 DKInstagramVideoLayout 渲染视频同色系模糊遮罩无缝衔接，无黑边。
     if (DKInstagramBottomBlurMaskActive()) {
-        UIView *table = DKFeedTableForView(view);
         NSNumber *original = table ? DKVideoFeedTableOriginalHeight(table) : nil;
         if (original && original.doubleValue > 100.0 && original.doubleValue < height - kDKGeometryTolerance) {
             return CGRectMake(0.0, 0.0, width, original.doubleValue);
@@ -169,9 +182,13 @@ NSString *DKVideoContainerMoveStats(void) {
 // 视频表自己的撑高不走这里：它有类可挂，直接在 DKVideoFeedTable.xm 里拦。
 static CGRect DKAdjustFrame(UIView *view, CGRect frame) {
     UIResponder *owner = view.nextResponder;
-    if (!owner) return CGRectNull;
+    // 全软件 99.9% 的普通子视图 nextResponder 直接等于 superview（UIView 而非控制器）：
+    // 一次指针比较即可 O(1) 短路放行，彻底省去每帧成千上万次 isKindOfClass: 继承链遍历。
+    if (!owner || owner == (UIResponder *)view.superview) return CGRectNull;
 
-    if ([owner isKindOfClass:DKMergeClass()]) {
+    Class ownerCls = object_getClass(owner);
+    Class mergeCls = DKMergeClass();
+    if (ownerCls == mergeCls || (mergeCls && [owner isKindOfClass:mergeCls])) {
         CGRect target = DKVideoContainerTargetFrame(view);
         if (CGRectIsNull(target) || DKRectsClose(frame, target)) return CGRectNull;
         if (fabs(CGRectGetMinX(frame)) > kDKGeometryTolerance
@@ -180,7 +197,8 @@ static CGRect DKAdjustFrame(UIView *view, CGRect frame) {
         }
         return target;
     }
-    if ([owner isKindOfClass:DKPlayInteractionClass()]) {
+    Class interCls = DKPlayInteractionClass();
+    if (ownerCls == interCls || (interCls && [owner isKindOfClass:interCls])) {
         return DKFeedHUDAdjustFrame(view, frame);
     }
     return CGRectNull;

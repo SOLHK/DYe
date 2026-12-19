@@ -35,6 +35,34 @@ static char kDKNoteScrollerClippingKey;
 }
 @end
 
+// Aweme can force its window light while the scene remains dark. Observe
+// the scene itself, since that override also blocks child trait callbacks.
+UIUserInterfaceStyle DKNotePageStyle(UIView *bar) {
+    UIWindowScene *scene = bar.window.windowScene;
+    if (@available(iOS 17.0, *)) {
+        static char observed;
+        if (scene && !objc_getAssociatedObject(scene, &observed)) {
+            [scene registerForTraitChanges:@[UITraitUserInterfaceStyle.class]
+                               withHandler:^(__unused UIWindowScene *changed, __unused UITraitCollection *previous) {
+                DKNoteRefresh();
+            }];
+            objc_setAssociatedObject(scene, &observed, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+    return DKPluginInterfaceStyle(bar);
+}
+
+void DKNoteStyleGlass(UIVisualEffectView *glass, UIView *bar, CGFloat radius) {
+    if (!glass) return;
+    UIUserInterfaceStyle style = DKNotePageStyle(bar);
+    if (glass.overrideUserInterfaceStyle != style) glass.overrideUserInterfaceStyle = style;
+    UIView *content = glass.contentView;
+    content.layer.cornerRadius = radius;
+    if (content.backgroundColor && CGColorGetAlpha(content.backgroundColor.CGColor) > 0.001) {
+        content.backgroundColor = UIColor.clearColor;
+    }
+}
+
 BOOL DKNoteGlassEnabled(void) {
     return DKGlassOSAvailable() && DKPrefBool(DKKeyNoteDetailGlass);
 }

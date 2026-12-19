@@ -18,11 +18,15 @@ extern const CGFloat kDKNoteGlassMergeSpacing;
 extern const CGFloat kDKNoteNamePadding;
 
 BOOL DKNoteGlassEnabled(void);
+void DKNoteRefresh(void);
+UIUserInterfaceStyle DKNotePageStyle(UIView *bar);
+void DKNoteStyleGlass(UIVisualEffectView *glass, UIView *bar, CGFloat radius);
 void DKNoteSetGlassHits(UIView *bar, NSArray<DKNoteGlassHit *> *hits);
 UIView *DKNoteGlassTargetAtPoint(UIView *bar, CGPoint point);
 UIScrollView *DKNoteScrollerForBar(UIView *bar);
 void DKNoteSetContentOverflow(UIView *bar, BOOL overflow);
 void DKNoteRefreshNativeTopBars(void);
+void DKNoteRefreshNativeBottomBars(void);
 void DKNoteSetSegmentedOverflow(UIView *bar, BOOL enabled);
 void DKNoteInstallSegmentedOverflowHooks(void);
 

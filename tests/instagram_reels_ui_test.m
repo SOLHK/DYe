@@ -3,6 +3,7 @@
 #import <math.h>
 #import <stdlib.h>
 #import "DKFeedHorizontalWake.h"
+#import "DKRefreshRateCoordinator.h"
 #import "DKInstagramAuthorView.h"
 #import "DKInstagramCommentCaptionHeaderView.h"
 #import "DKInstagramDockView.h"
@@ -24,8 +25,20 @@
 @interface AWEProfileNormalBannerView : UIView @end
 @implementation AWEProfileNormalBannerView @end
 
+@interface DKInstagramDockView (NativePlatterTest)
+- (void)syncNativePlatterAndButtons;
+@end
+
 static NSUInteger gChecks = 0;
 static NSUInteger gDockExpandSpyCalls = 0;
+
+// Standalone UI fixture omits the process-wide display link hooks.
+void DKRefreshRateConfigureAnimation(CAAnimation *animation, UIScreen *screen) {
+    int hw = (int)(screen ?: UIScreen.mainScreen).maximumFramesPerSecond;
+    if (!DKRefreshRateSupportsHighRefresh(hw)) return;
+    float target = (float)DKRefreshRateTargetFPS(hw);
+    animation.preferredFrameRateRange = CAFrameRateRangeMake(target, target, target);
+}
 
 void DKInstagramDockSetCompact(BOOL compact, BOOL animated) {
     (void)animated;
@@ -246,6 +259,13 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     expect(![authorView.renderedCaptionText containsString:@"展开"], @"Single-line caption never renders 展开 text");
     expect(collapsedH <= 64.0, @"Author card omits on-video music bar and keeps compact 2-row height");
     expect(authorView.followStatus == 0, @"Follow starts unfollowed");
+    NSString *priorCaption = authorView.renderedCaptionText;
+    [authorView configureWithAwemeID:authorView.awemeID authorName:@"" avatarImage:nil avatarURL:nil
+                        followStatus:0 isSelfAuthor:NO musicTitle:nil captionText:@""];
+    [authorView layoutIfNeeded];
+    expect([priorCaption isEqualToString:authorView.renderedCaptionText] &&
+           [authorView preferredHeightForWidth:authorW] == collapsedH,
+           @"A partial refresh of the same work keeps its caption and measured height");
 
     // 4b. 回归校验：高 HDR 曝光（模拟纯黑/暗夜背景）下，截断带「 ...」的单行文案在纯黑底上必须真实渲染出高亮白字像素（杜绝 iOS 26/27 多段 attributedText 退化为纯黑文字）
     authorView.hdrExposure = 1.72;
@@ -313,6 +333,13 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     }
 
     // 5. 底部五栏深色磨砂玻璃 Dock（Home / Reels / Direct / Search / Profile）
+    DKInstagramDockView *mountingDock = [[DKInstagramDockView alloc] initWithFrame:CGRectMake(0, 873, 440, 83)];
+    [mountingDock setValue:[UITabBar new] forKey:@"nativeTabBar"];
+    UIVisualEffectView *fallback = [mountingDock valueForKey:@"glassView"];
+    fallback.effect = nil;
+    [mountingDock syncNativePlatterAndButtons];
+    expect(fallback.effect != nil, @"a cold Dock without a native platter mounts fallback glass in one pass");
+
     DKInstagramDockView *dock = [[DKInstagramDockView alloc] initWithFrame:CGRectMake(0, 873, 440, 83)];
     __block DKInsBottomTab lastRoutedTab = DKInsBottomTabReels;
     __block NSInteger tabRoutes = 0;
@@ -469,13 +496,62 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
                                                                selected:NO lightInk:NO side:26.0];
             UIImage *darkSelected = [DKInstagramIconView dockIconImageForKind:(DKInstagramDockIconKind)item.tag
                                                                    selected:YES lightInk:NO side:26.0];
-            expect([UIImagePNGRepresentation(item.image) isEqualToData:UIImagePNGRepresentation(darkIcon)]
+            expect([UIImagePNGRepresentation(item.image) isEqualToData:UIImagePNGRepresentation(item == nativeDock.selectedItem ? darkSelected : darkIcon)]
                    && [UIImagePNGRepresentation(item.selectedImage) isEqualToData:UIImagePNGRepresentation(darkSelected)],
                    @"Light dock retains dark ink on both backdrop modes");
         }
     }
     [dock setNoBackdrop:NO animated:NO];
     saveScreenshot(stage, docsDir, @"ins-reels-light-dock.png");
+
+    [dock setDirectBadgeValue:@"8"];
+    [dock layoutIfNeeded];
+    for (NSNumber *value in @[@(DKInsBottomTabReels), @(DKInsBottomTabDirect), @(DKInsBottomTabReels),
+                              @(DKInsBottomTabProfile), @(DKInsBottomTabReels)]) {
+        DKInsBottomTab tab = (DKInsBottomTab)value.integerValue;
+        [dock setSelectedTab:tab animated:NO];
+        [dock setLightAppearance:tab != DKInsBottomTabReels animated:NO];
+        CGPoint center = nativeDock.center;
+        UIColor *tint = nativeDock.tintColor;
+        UIView *parent = nativeDock.superview;
+        UIImageView *replica = [dock makeLiveTransitionReplicaView];
+        expect(replica.subviews.count == 1 && CGRectEqualToRect(replica.bounds, dock.bounds),
+               @"Snapshot uses the original Dock geometry");
+        UIView *host = replica.subviews.firstObject;
+        NSUInteger iconCount = 0;
+        BOOL allIconsSquare = YES;
+        BOOL hasOffscreenTabBar = NO;
+        UILabel *repBadge = nil;
+        for (UIView *sub in host.subviews) {
+            if ([sub isKindOfClass:UITabBar.class]) hasOffscreenTabBar = YES;
+            if ([sub isKindOfClass:UIImageView.class]) {
+                iconCount++;
+                CGFloat iw = CGRectGetWidth(sub.frame);
+                CGFloat ih = CGRectGetHeight(sub.frame);
+                if (fabs(iw - ih) > 0.25 || ih < 18.0 || ih > 27.0) allIconsSquare = NO;
+            }
+            if ([sub isKindOfClass:UILabel.class]) repBadge = (UILabel *)sub;
+        }
+        expect(!hasOffscreenTabBar && iconCount == 5 && allIconsSquare,
+               @"Transition replica renders five 1:1 non-deformed tab icons without offscreen UITabBar");
+        expect(repBadge != nil && CGRectGetHeight(repBadge.frame) >= 13.0 && CGRectGetHeight(repBadge.frame) <= 18.5
+               && CGRectGetMaxY(repBadge.frame) < CGRectGetMaxY([dock restCapsuleFrame]),
+               @"Transition replica keeps unread badge circular and inside capsule bounds");
+        expect(parent == nativeDock.superview && !nativeDock.hidden && CGPointEqualToPoint(center, nativeDock.center)
+               && [tint isEqual:nativeDock.tintColor], @"Capture preserves the real Dock and its tint");
+        expect(replica && nativeDock.selectedItem.tag == tab, @"Transition retains the selected slot");
+        stage.tintAdjustmentMode = UIViewTintAdjustmentModeDimmed;
+        expect(nativeDock.tintAdjustmentMode == UIViewTintAdjustmentModeNormal &&
+               [nativeDock.tintColor isEqual:tint], @"Host dimming does not recolor the selected glyph");
+        stage.tintAdjustmentMode = UIViewTintAdjustmentModeAutomatic;
+        for (UITabBarItem *item in nativeDock.items) {
+            BOOL filled = [UIImagePNGRepresentation(item.image) isEqualToData:UIImagePNGRepresentation(item.selectedImage)];
+            expect(filled == (item.tag == tab), @"Only the active glyph stays filled when the lens detaches");
+        }
+    }
+    [dock setDirectBadgeValue:nil];
+    [dock setSelectedTab:DKInsBottomTabHome animated:NO];
+    [dock setLightAppearance:YES animated:NO];
 
     // 7b2. 验证浅色/磨砂玻璃评论区展开文案头切换黑色高对比文字，避免白字看不清
     DKInstagramCommentCaptionHeaderView *lightHeader = [[DKInstagramCommentCaptionHeaderView alloc] initWithFrame:CGRectMake(0, 0, 440, 140)];
@@ -605,19 +681,39 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
 
     // 7d. 验证第六键「=」Instagram 三段悬浮圆角操作面板展示、回调与无残留收起
     __block NSInteger sheetMusicHits = 0;
-    DKInstagramMoreSheetView *sheet = [DKInstagramMoreSheetView presentInWindow:window
-                                                                     audioTitle:@"原创音频 · global_tire_supplier"
-                                                                  audioSubtitle:@"音频 · 去听音乐"
-                                                                     coverImage:avatarImg
-                                                                       coverURL:nil
-                                                                      configure:^(DKInstagramMoreSheetView *s) {
-        s.onTapMusic = ^{ sheetMusicHits++; };
-    }];
-    expect(sheet != nil && sheet.superview == window, @"Instagram More sheet mounts in key window");
-    expect(!CGRectIsEmpty(sheet.sheetContainer.bounds), @"Instagram More sheet lays out non-empty container");
-    expect([sheet.audioTitle containsString:@"global_tire_supplier"], @"Sheet preserves audio title");
-    [sheet dismissAnimated:NO completion:sheet.onTapMusic];
-    expect(sheet.superview == nil && sheetMusicHits == 1, @"Sheet dismisses cleanly and fires action callback");
+    for (NSInteger style = 0; style <= 2; style++) {
+        DKInstagramMoreSheetView *sheet = [DKInstagramMoreSheetView presentInWindow:window
+                                                                              style:style
+                                                                         audioTitle:@"原创音频 · global_tire_supplier"
+                                                                      audioSubtitle:@"音频 · 去听音乐"
+                                                                         coverImage:avatarImg
+                                                                           coverURL:nil
+                                                                          configure:^(DKInstagramMoreSheetView *s) {
+            s.onTapMusic = ^{ sheetMusicHits++; };
+            if (style != 1) s.onTapShootSame = ^{};
+        }];
+        expect(sheet != nil && sheet.superview == window, @"Instagram More sheet mounts in key window");
+        expect(!CGRectIsEmpty(sheet.sheetContainer.bounds), @"Instagram More sheet lays out non-empty container");
+        UIView *audioCard = [sheet.sheetContainer viewWithTag:301];
+        UIView *duet = [audioCard viewWithTag:403];
+        expect(([audioCard viewWithTag:402] != nil) == (style != 1), @"shoot action follows the supplied callback");
+        expect([audioCard viewWithTag:401] && duet && CGRectGetMaxY(duet.frame) == CGRectGetHeight(audioCard.bounds)
+               && CGRectGetMinY(duet.frame) == (style == 1 ? 64.5 : 115),
+               @"music and duet stay adjacent when shoot is blocked, with no empty row or divider");
+        expect([sheet.audioTitle containsString:@"global_tire_supplier"], @"Sheet preserves audio title");
+        UIView *first = sheet.sheetContainer.subviews.firstObject;
+        if (style == 0) {
+            expect(![first isKindOfClass:UIVisualEffectView.class], @"Original sheet keeps its solid backing");
+        } else {
+            UIVisualEffectView *material = (UIVisualEffectView *)first;
+            expect([first isKindOfClass:UIVisualEffectView.class] && !first.userInteractionEnabled &&
+                   CGRectEqualToRect(first.frame, sheet.sheetContainer.bounds), @"Glass covers sheet without intercepting taps");
+            expect([material.effect isKindOfClass:(style == 1 ? UIGlassEffect.class : UIBlurEffect.class)],
+                   @"More menu uses the selected material");
+        }
+        [sheet dismissAnimated:NO completion:sheet.onTapMusic];
+        expect(sheet.superview == nil && sheetMusicHits == style + 1, @"Sheet dismisses cleanly and fires action callback");
+    }
 
     // 7f. 验证新增组件：纯光学渐进模糊视图、渐变红心点赞动画、转发提示条、共享便签与个人主页视图
     DKInstagramVariableBlurView *varBlur = [[DKInstagramVariableBlurView alloc] initWithFrame:CGRectMake(0.0, 0.0, 390.0, 170.0)];
@@ -665,6 +761,19 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     pNav.titleText = @"Steam";
     [pNav layoutIfNeeded];
     expect([pNav.titleText isEqualToString:@"Steam"], @"Profile nav bar shows Douyin nickname");
+    expect(fabs(CGRectGetMidX(pNav.titleAnchor.frame) - CGRectGetMidX(pNav.bounds)) < 1.1,
+           @"Own profile title and account switch affordance stay centered");
+    __block NSUInteger authorInfoTaps = 0;
+    pNav.onTapTitle = ^{ authorInfoTaps++; };
+    pNav.isSelfProfile = NO;
+    [pNav layoutIfNeeded];
+    expect(CGRectGetMinX(pNav.titleAnchor.frame) < 0.25 * CGRectGetWidth(pNav.bounds)
+           && CGRectGetWidth(pNav.titleAnchor.frame) >= 44.0,
+           @"Author profile puts its title next to Back and keeps a tappable target");
+    [(UIButton *)pNav.titleAnchor sendActionsForControlEvents:UIControlEventTouchUpInside];
+    expect(authorInfoTaps == 1, @"Author profile title forwards one public info action");
+    pNav.onTapTitle = nil;
+    pNav.isSelfProfile = YES;
 
     DKInstagramProfileHeaderView *pHdr = [[DKInstagramProfileHeaderView alloc] initWithFrame:CGRectMake(0.0, 0.0, 390.0, 240.0)];
     __block NSInteger postsTapHits = 0;
@@ -677,7 +786,15 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     pSnap.postCount = 128;
     pSnap.followerCount = 14200;
     pSnap.followingCount = 320;
+    NSString *plusKey = @"DYKillerInsProfileHideAvatarPlus";
+    id previousPlus = [NSUserDefaults.standardUserDefaults objectForKey:plusKey];
+    [NSUserDefaults.standardUserDefaults setBool:YES forKey:plusKey];
     [pHdr applySnapshot:pSnap];
+    UIView *plusBadge = [pHdr valueForKey:@"avatarPlusBadge"];
+    expect(plusBadge.hidden, @"Own profile badge can be hidden");
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:plusKey];
+    [pHdr applySnapshot:pSnap];
+    expect(!plusBadge.hidden, @"Own profile badge is visible by default");
     [pHdr layoutIfNeeded];
     for (UIView *sub in pHdr.subviews) {
         if ([sub isKindOfClass:UIButton.class]) {
@@ -731,6 +848,35 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     [pHdr removeFromSuperview];
     if (savedPalette) [defaults setObject:savedPalette forKey:DKKeyInsDarkPalette];
     else [defaults removeObjectForKey:DKKeyInsDarkPalette];
+
+    // 验证作者主页未关注「关注」按钮颜色自定义（原生蓝 #4150F7 vs 红色 #FE2C55）
+    id savedFollowColor = [defaults objectForKey:@"DYKillerInsProfileFollowBtnColor"];
+    [defaults removeObjectForKey:@"DYKillerInsProfileFollowBtnColor"];
+    DKInsProfileSnapshot *authorSnap = [DKInsProfileSnapshot new];
+    authorSnap.isSelfProfile = NO;
+    authorSnap.displayName = @"Author";
+    authorSnap.handleText = @"dy_author_01";
+    authorSnap.followStatus = 0;
+    [pHdr applySnapshot:authorSnap];
+    expect(plusBadge.hidden, @"Other profiles omit the self badge");
+    if (previousPlus) [defaults setObject:previousPlus forKey:plusKey];
+    UIButton *followPrimaryBtn = nil;
+    for (UIView *sub in pHdr.subviews) {
+        if ([sub isKindOfClass:UIButton.class]
+            && [[(UIButton *)sub titleForState:UIControlStateNormal] isEqualToString:@"关注"]) {
+            followPrimaryBtn = (UIButton *)sub;
+            break;
+        }
+    }
+    expect(followPrimaryBtn != nil && colorMatchesRGB(followPrimaryBtn.backgroundColor, 0x4150F7),
+           @"Author profile follow button defaults to native Instagram blue");
+    [defaults setInteger:1 forKey:@"DYKillerInsProfileFollowBtnColor"];
+    [pHdr applySnapshot:authorSnap];
+    expect(colorMatchesRGB(followPrimaryBtn.backgroundColor, 0xFE2C55),
+           @"Author profile follow button switches live to red (#FE2C55) when configured");
+    if (savedFollowColor) [defaults setObject:savedFollowColor forKey:@"DYKillerInsProfileFollowBtnColor"];
+    else [defaults removeObjectForKey:@"DYKillerInsProfileFollowBtnColor"];
+
     UIImage *gridTabImg = DKInstagramProfileTabIconForTitle(@"作品", YES, YES);
     UIImage *likeTabImg = DKInstagramProfileTabIconForTitle(@"喜欢", NO, NO);
     expect(gridTabImg.size.width > 16.0 && likeTabImg.size.width > 16.0, @"INS Profile tab icons render cleanly");

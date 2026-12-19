@@ -1,6 +1,6 @@
 //
 //  DKUtils.h
-//  跨功能复用的无状态工具：开关读取、子控制器查找、Cell 满高计算。
+//  跨功能复用的工具：开关读取、子控制器查找、Cell 满高计算。
 //
 
 #ifndef DKUtils_h
@@ -20,6 +20,9 @@ typedef NS_ENUM(NSInteger, DKDisplayMode) {
 extern "C" {
 #endif
 
+/// 一批设置写完、调用功能刷新前可立即使旧读数失效。系统通知也会触发失效。
+void DKInvalidatePreferences(void);
+
 /// 读取某开关（NSUserDefaults BOOL）。
 BOOL DKPrefBool(NSString *key);
 
@@ -31,6 +34,28 @@ DKDisplayMode DKPrefDisplayMode(NSString *key);
 
 /// 读取 0–100 的百分比设置并换算为 0–1；未设置时取 defaultPercent，越界按边界。
 CGFloat DKPrefFraction(NSString *key, NSInteger defaultPercent);
+
+/// 全局外观变化广播通知（系统深浅色切换、抖音应用内深浅色切换或插件「跟随系统/跟随抖音」切换时在主线程派发）。
+extern NSString *const DKPluginAppearanceDidChangeNotification;
+
+/// 当前插件是否选择「跟随抖音」深浅色外观（NO = 跟随 iOS 系统，YES = 跟随抖音应用内主题）。
+BOOL DKAppearanceFollowsDouyin(void);
+
+/// 读取真实 iOS 系统深浅色外观（穿透抖音锁死为浅色的 UIWindow.overrideUserInterfaceStyle）。
+UIUserInterfaceStyle DKSystemInterfaceStyle(UIView *refView);
+
+/// 读取抖音应用内当前主题深浅色外观（AWEUIThemeManager isLightTheme 原始值）。
+UIUserInterfaceStyle DKDouyinInterfaceStyle(UIView *refView);
+
+/// 内部护栏：读取抖音原始 AWEUIThemeManager 状态时绕过「跟随系统」主题覆写。
+BOOL DKBypassDouyinThemeOverride(void);
+void DKSetBypassDouyinThemeOverride(BOOL bypass);
+
+/// 插件全局统一深浅色外观入口（按「深浅色外观跟随」单选返回系统或抖音深浅色，对全插件所有界面生效）。
+UIUserInterfaceStyle DKPluginInterfaceStyle(UIView *refView);
+
+/// 触发全插件外观实时刷新并广播 DKPluginAppearanceDidChangeNotification。
+void DKNotifyPluginAppearanceDidChange(void);
 
 /// 音频取样包装该不该开：「调试工具」或「音频可视化」任一开着。安装与开关都按这一条判定。
 BOOL DKAudioSamplingWanted(void);

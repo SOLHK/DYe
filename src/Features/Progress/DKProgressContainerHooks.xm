@@ -10,8 +10,29 @@
 #import "DKProgressOffset.h"
 #import "DKProgressTime.h"
 #import "DKPlaybackOverlay.h"
+#import "DKVideoFullscreen.h"
 
 %hook AWEDPlayerProgressContainerView
+
+- (void)setFrame:(CGRect)frame {
+    frame.origin.y -= DKProgressHUDOverflow(self, CGRectGetMaxY(frame));
+    %orig(frame);
+}
+
+- (void)setCenter:(CGPoint)center {
+    CGFloat bottom = center.y + (1 - self.layer.anchorPoint.y) * CGRectGetHeight(self.bounds);
+    center.y -= DKProgressHUDOverflow(self, bottom);
+    %orig(center);
+}
+
+- (void)setBounds:(CGRect)bounds {
+    %orig(bounds);
+    CGFloat bottom = self.center.y + (1.0 - self.layer.anchorPoint.y) * CGRectGetHeight(self.bounds);
+    CGFloat overflow = DKProgressHUDOverflow(self, bottom);
+    if (overflow > 0.0) {
+        self.center = CGPointMake(self.center.x, self.center.y - overflow);
+    }
+}
 
 - (void)didMoveToWindow {
     %orig;
@@ -20,7 +41,14 @@
 
 - (void)layoutSubviews {
     %orig;
+    CGFloat overflow = DKProgressHUDOverflow(self, CGRectGetMaxY(self.frame));
+    if (overflow > 0.0) {
+        [UIView performWithoutAnimation:^{
+            self.center = CGPointMake(self.center.x, self.center.y - overflow);
+        }];
+    }
     DKPlaybackOverlayLayoutProgress(self);
+    DKProgressUnderlineLayoutPureContainer(self);
     DKProgressTimeLayoutContainer(self);
     DKProgressOffsetLayoutContainer(self);
 }

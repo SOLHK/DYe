@@ -2,6 +2,7 @@
 #import "DouyinHeaders.h"
 #import "DKRelatedBarBackground.h"
 #import "DKGlassTabBar.h"
+#import "DKInstagramStyle.h"
 #import "DKTabBarCollapse.h"
 #import "DKFeedDockTextLayout.h"
 #import "DKKeys.h"
@@ -33,6 +34,7 @@ static BOOL glassOn = YES;
 static BOOL transparentOn;
 static BOOL fullscreenOn;
 static BOOL fixtureHideVideoAIEntrance;
+static BOOL fixtureHideRecognition;
 static __weak UITableView *fixtureImmersiveTable;
 static NSUInteger fixtureRootSceneChecks;
 static NSUInteger fixtureDockFrameReads;
@@ -57,6 +59,7 @@ static NSUInteger reapplyCount;
 static BOOL fixtureDockEnabled;
 static BOOL fixtureDockCovered;
 static BOOL fixtureDockMotionBusy;
+static __weak UIScrollView *fixtureSwitchingTable;
 static BOOL fixtureNativeSliderRoundsY;
 static CGFloat fixtureNativeTrackInset = 1.9;
 static __weak UIViewController *fixtureDockPage;
@@ -80,6 +83,16 @@ BOOL DKInstagramCleansRightAvatarMusic(void) { return NO; }
 BOOL DKInstagramTopBarAutoHideActive(void) { return NO; }
 BOOL DKInstagramVideoFullscreenActive(void) { return NO; }
 BOOL DKInstagramBottomDockActive(void) { return NO; }
+BOOL DKInstagramDockMotionBusy(void) { return NO; }
+BOOL DKInstagramAuthorOverlayActive(void) { return NO; }
+BOOL DKInstagramShowsRelatedBar(void) { return NO; }
+BOOL DKVideoFeedTablePinHUDViewIfNeeded(__unused UIView *view) { return NO; }
+BOOL DKVideoSwitchSpeedIsAnimatingTable(UIScrollView *table) { return table && table == fixtureSwitchingTable; }
+BOOL DKVideoFeedSmoothScrollIsCoastingFlyBy(__unused UITableView *table) { return NO; }
+void DKInstagramAuthorSyncLayoutForPage(__unused UIViewController *page) {}
+void DKInstagramAuthorSyncLayoutForPageWithDockTop(__unused UIViewController *page, __unused CGFloat dockTop) {}
+CGFloat DKInstagramAuthorSyncLiveDockTopForPage(__unused UIViewController *page, __unused CGFloat dockTop) { return NAN; }
+CGFloat DKInstagramAuthorTargetAvatarTopForPage(__unused UIViewController *page, __unused CGFloat dockTop) { return NAN; }
 
 @interface AWEPlayInteractionLeftElement : NSObject
 @end
@@ -100,6 +113,21 @@ BOOL DKInstagramBottomDockActive(void) { return NO; }
 @end
 @implementation AWEPlayInteractionMusicAiRefactorElement
 @end
+@interface AWEPlayInteractionSingleSongMusicStyleView : UIView
+@property (nonatomic, strong) UIView *decoration;
+- (void)updatePlayInteractionTitle:(id)title;
+- (void)updatePlayInteractionDecorationHidden:(BOOL)hidden;
+@end
+@implementation AWEPlayInteractionSingleSongMusicStyleView
+- (void)updatePlayInteractionTitle:(id)title { self.decoration.accessibilityLabel = title; }
+- (void)updatePlayInteractionDecorationHidden:(BOOL)hidden { self.decoration.hidden = hidden; }
+@end
+@interface AWEPlayInteractionAnchorElement : NSObject @end
+@implementation AWEPlayInteractionAnchorElement @end
+@interface AWEFeedTemplateAnchorViewV2 : UIView
+@property (nonatomic, strong) NSDictionary *templateAnchorInfo;
+@end
+@implementation AWEFeedTemplateAnchorViewV2 @end
 
 @interface FixtureBadgeRow : AWEBaseElementView
 @property(nonatomic, strong) id element;
@@ -122,6 +150,9 @@ BOOL DKInstagramBottomDockActive(void) { return NO; }
 void DKInfoLongPressCopyApplyStack(AWEElementStackView *stack) {}
 void DKPublishInfoApplyStack(UIView *stack) {}
 void DKSettingsRegister(NSString *key, DKSettingItemBuilder builder) {}
+AWESettingItemModel *DKSettingsOnChange(AWESettingItemModel *item, dispatch_block_t onChange) { return item; }
+AWESettingItemModel *DKMakeSwitch(NSString *key, NSString *title, NSString *detail) { return nil; }
+AWESettingItemModel *DKMakeChoice(NSString *key, NSString *title, NSArray<NSString *> *options) { return nil; }
 AWESettingItemModel *DKSettingsWithInfo(AWESettingItemModel *item, NSString *info) { return item; }
 AWESettingItemModel *DKMakeAdjustSlider(NSString *key, NSString *title, NSString *message,
                                         void (^change)(NSInteger)) { return nil; }
@@ -139,6 +170,7 @@ id DKFilterObject(id object, SEL selector) {
 BOOL DKFilterBool(id object, SEL selector) {
     return [object respondsToSelector:selector] && ((BOOL (*)(id, SEL))objc_msgSend)(object, selector);
 }
+BOOL DKFilterMethod(Class cls, SEL selector, const char *returnType, NSArray<NSString *> *arguments) { return NO; }
 DKFilterSource DKFilterControllerSource(id controller) { return DKFilterSourceUnknown; }
 NSString *DKFilterControllerReferString(id controller) { return nil; }
 BOOL DKFilterIsLive(id model) { return NO; }
@@ -170,7 +202,17 @@ CGRect DKGlassTabBarFeedDockFrame(UIViewController *page) {
         || !window || fixtureDockVisual.window != window) return CGRectNull;
     return [fixtureDockVisual convertRect:fixtureDockVisual.bounds toView:window];
 }
+CGFloat DKGlassTabBarCurrentMacroDockTopInWindow(UIWindow *window) {
+    if (!glassOn || !fixtureDockEnabled || fixtureDockCovered || !window
+        || fixtureDockVisual.window != window || CGRectIsEmpty(fixtureDockVisual.bounds)) return NAN;
+    return CGRectGetMinY([fixtureDockVisual convertRect:fixtureDockVisual.bounds toView:window]);
+}
 BOOL DKVideoFullscreenOn(void) { return fullscreenOn; }
+static __weak UIView *fixtureSearchTable;
+BOOL DKVideoSearchViewportActive(UIView *table) { return table && table == fixtureSearchTable; }
+BOOL DKColorIsOpaqueBlack(UIColor *color) { return [color isEqual:UIColor.blackColor]; }
+BOOL DKCommentFreezeOn(void) { return NO; }
+CGFloat DKGlassTabBarFallbackMacroDockTopInWindow(__unused UIWindow *window) { return NAN; }
 Class DKVideoFeedTableClass(void) { return FixtureFeedTable.class; }
 UIView *DKFeedTableForView(UIView *view) {
     for (UIView *candidate = view; candidate; candidate = candidate.superview) {
@@ -190,8 +232,10 @@ BOOL DKVideoFeedTableImmersionActive(UIView *table) {
     return fullscreenOn || (glassOn && table && table == fixtureImmersiveTable);
 }
 BOOL DKPrefBool(NSString *key) {
+    if ([key isEqual:DKKeyPlaybackClearButton] || [key isEqual:DKKeyPlaybackClearKeepProgress]) return [NSUserDefaults.standardUserDefaults boolForKey:key];
     if ([key isEqual:DKKeyPlaybackBottomBarTransparent]) return transparentOn;
     if ([key isEqual:DKKeyPlaybackHideVideoAIEntrance]) return fixtureHideVideoAIEntrance;
+    if ([key isEqual:DKKeyPlaybackHidePauseRecognition]) return fixtureHideRecognition;
     return YES;
 }
 DKDisplayMode DKPrefDisplayMode(NSString *key) { return DKDisplayModeShow; }
@@ -205,6 +249,21 @@ UIViewController *DKPlayInteractionControllerForView(UIView *view) {
 }
 
 @implementation AWEPlayInteractionViewController
+@end
+@interface ACCStickerContainerView : UIView
+@end
+@implementation ACCStickerContainerView
+@end
+@implementation AWEStoryContainerCollectionView
+@end
+@interface AWESearchFeedTagView : UIView
+@property (nonatomic, strong) UILabel *titleLabel;
+- (void)updatePauseTagFrame;
+- (void)updateWithModel:(id)model isReverse:(BOOL)reverse;
+@end
+@implementation AWESearchFeedTagView
+- (void)updatePauseTagFrame { self.hidden = NO; }
+- (void)updateWithModel:(id)model isReverse:(BOOL)reverse {}
 @end
 @implementation AWEAwemeModel
 @end
@@ -1392,6 +1451,27 @@ static void runSmartCleanPolicyTests(void) {
     expect(DKSmartCleanResolveWithStore(store, DKSmartCleanSceneUnknown, @"feed.location").visibility
            == DKSmartCleanVisibilityInherit, @"an unknown scene never receives the feed preset");
 
+    for (NSNumber *mode in @[@(DKSmartCleanModeLight), @(DKSmartCleanModeImmersive)]) {
+        DKSmartCleanApplyModeSelection(store, mode.integerValue);
+        for (int mask = 0; mask < 4; ++mask) {
+            [store setBool:(mask & 1) != 0 forKey:DKKeyPublishTimeEnabled];
+            [store setBool:(mask & 2) != 0 forKey:DKKeyPublishLocationEnabled];
+            DKSmartCleanRule photo = DKSmartCleanResolveWithStore(store, DKSmartCleanScenePhoto, @"feed.timestamp");
+            expect(mask ? (photo.visibility == DKSmartCleanVisibilityInherit && !photo.collapsesLayout)
+                        : (photo.visibility == DKSmartCleanVisibilityHide && photo.collapsesLayout),
+                   @"photo publish options take priority over preset collapse");
+        }
+    }
+    NSString *photoTime = DKSmartCleanVisibilityKey(DKSmartCleanScenePhoto, @"feed.timestamp");
+    DKSmartCleanApplyModeSelection(store, DKSmartCleanModeCustom);
+    [store setInteger:DKSmartCleanVisibilityHide forKey:photoTime];
+    expect(DKSmartCleanResolveWithStore(store, DKSmartCleanScenePhoto, @"feed.timestamp").collapsesLayout,
+           @"explicit custom photo hiding still wins");
+    [store removeObjectForKey:photoTime];
+    [store removeObjectForKey:DKKeyPublishTimeEnabled];
+    [store removeObjectForKey:DKKeyPublishLocationEnabled];
+    DKSmartCleanApplyModeSelection(store, DKSmartCleanModeLight);
+
     // Strict preset vs Custom separation: writing Custom storage NEVER silently cancels Light or Immersive presets!
     NSString *showPromotion = DKSmartCleanVisibilityKey(DKSmartCleanSceneHome, @"feed.promotion");
     [store setInteger:DKSmartCleanVisibilityShow forKey:showPromotion];
@@ -1665,6 +1745,12 @@ static void runLightweightPagingTests(FixtureSmartFeedOwner *owner, FixtureFeedT
     owner.currentInteractionController = next;
     next.isPreload = NO;
     next.isDisplaying = YES;
+    fixtureSwitchingTable = table;
+    DKSmartCleanFeedSetTransitioning(table, NO);
+    DKSmartCleanFeedOwnerDidSettle(owner);
+    expect(DKSmartCleanPlaybackPageInWindow(table.window) == oldPage,
+           @"native deceleration ending during a custom glide must not commit the next page");
+    fixtureSwitchingTable = nil;
     DKSmartCleanFeedSetTransitioning(table, NO);
     expect(oldBadge.hidden && badge.hidden && DKSmartCleanPlaybackPageInWindow(table.window) == next,
            @"committed paging keeps outgoing and incoming row presentation while changing active ownership");
@@ -1727,6 +1813,60 @@ static void runSmartCleanSceneTests(UIViewController *host) {
 
         feed.topBarContainer = [AWEFeedTopBarContainer new];
         [feed.view addSubview:feed.topBarContainer];
+        AWEElementStackView *clearControls = [AWEElementStackView new];
+        AWEElementStackView *alreadyHidden = [AWEElementStackView new];
+        clearControls.alpha = 0.42;
+        alreadyHidden.hidden = YES;
+        [page.view addSubview:clearControls];
+        [page.view addSubview:alreadyHidden];
+        AWEDPlayerProgressContainerView *clearProgress = [AWEDPlayerProgressContainerView new];
+        [page.view addSubview:clearProgress];
+        [store removeObjectForKey:DKKeyPlaybackClearKeepProgress];
+        [store setBool:YES forKey:DKKeyPlaybackClearButton];
+        DKSmartCleanPlaybackDidChange(page, YES);
+        UIButton *clearButton = nil;
+        for (UIView *view in host.view.window.subviews) {
+            if ([view isKindOfClass:NSClassFromString(@"DKClearScreenButton")]) clearButton = (UIButton *)view;
+        }
+        expect(clearButton && !clearButton.hidden && [clearButton.currentTitle isEqualToString:@"隐藏"],
+               @"the clear-screen button is a reachable text toggle");
+        [clearButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+        clearControls.hidden = NO;
+        expect(clearProgress.hidden && clearControls.hidden && feed.topBarContainer.hidden && !target.hidden
+               && [clearButton.currentTitle isEqualToString:@"显示"],
+               @"clearing hides playback chrome and leaves video content visible");
+        [clearButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+        expect(!clearControls.hidden && near(clearControls.alpha, 0.42) && alreadyHidden.hidden
+               && !feed.topBarContainer.hidden && [clearButton.currentTitle isEqualToString:@"隐藏"],
+               @"restoring shows only the controls owned by the toggle and keeps their original alpha");
+        [store setBool:YES forKey:DKKeyPlaybackClearKeepProgress];
+        [clearButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+        expect(!clearProgress.hidden && clearControls.hidden, @"keep progress leaves the slider available");
+        mountSmartSceneController(comment, host, host.view);
+        DKSmartCleanCommentDidChange(comment, YES);
+        clearControls.hidden = NO;
+        feed.topBarContainer.hidden = NO;
+        expect(clearButton.hidden && clearControls.hidden && feed.topBarContainer.hidden && !clearProgress.hidden,
+               @"The comment sheet hides only the toggle, leaving the cleared feed intact");
+        unmountSmartSceneController(comment);
+        DKSmartCleanCommentDidChange(comment, NO);
+        expect(!clearButton.hidden && clearControls.hidden && feed.topBarContainer.hidden && !clearProgress.hidden,
+               @"First frame after comment dismissal retains quick clear");
+        UITableViewCell *incoming = [UITableViewCell new];
+        AWEElementStackView *incomingControls = [AWEElementStackView new];
+        [incoming.contentView addSubview:incomingControls];
+        DKSmartCleanQuickClearCell(owner, incoming, YES);
+        expect(incomingControls.hidden && clearControls.hidden, @"both pages are clear before display");
+        DKSmartCleanQuickClearCell(owner, incoming, NO);
+        expect(!incomingControls.hidden && clearControls.hidden, @"cancelled swipe restores only the retired cell");
+        [clearButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+        [clearProgress removeFromSuperview];
+        [store removeObjectForKey:DKKeyPlaybackClearKeepProgress];
+        [store removeObjectForKey:DKKeyPlaybackClearButton];
+        DKSmartCleanPlaybackDidChange(page, YES);
+        [clearControls removeFromSuperview];
+        [alreadyHidden removeFromSuperview];
+
         UIView *search = [UIView new];
         [feed.topBarContainer addSubview:search];
         CGAffineTransform hostTransform = CGAffineTransformMakeTranslation(3, -6);
@@ -2373,6 +2513,144 @@ static void runVideoAIEntranceTests(UIViewController *host) {
     musicHeight.active = YES;
     [page.right layoutIfNeeded];
 
+    UIButton *recognition = [UIButton buttonWithType:UIButtonTypeSystem];
+    recognition.frame = CGRectMake(40, 160, 110, 32);
+    [recognition setTitle:@"识别画面" forState:UIControlStateNormal];
+    [page.view addSubview:recognition];
+    DKPlaybackRecognitionSetPaused(page, YES);
+    expect(recognition.alpha == 1 && recognition.userInteractionEnabled, @"native recognition entry is on by default");
+    fixtureHideRecognition = YES;
+    DKPlaybackCleanRefresh();
+    expect(recognition.alpha == 0 && !recognition.userInteractionEnabled && recognition.accessibilityElementsHidden
+           && !ai.hidden && !music.hidden, @"pause setting hides only the recognition tap target");
+    fixtureHideRecognition = NO;
+    DKPlaybackCleanRefresh();
+    expect(recognition.alpha == 1 && recognition.userInteractionEnabled && !recognition.accessibilityElementsHidden,
+           @"enabling the option restores the native button while still paused");
+    [recognition removeFromSuperview];
+
+    DKPlaybackInstallPauseTagHooks();
+    AWESearchFeedTagView *tag = [[AWESearchFeedTagView alloc] initWithFrame:CGRectMake(213, 403, 98, 44)];
+    UITextField *secure = [[UITextField alloc] initWithFrame:tag.bounds];
+    secure.secureTextEntry = YES;
+    [tag addSubview:secure];
+    [page.view addSubview:tag];
+    CGPoint tap = CGPointMake(40, 22);
+    expect(!tag.hidden && [tag pointInside:tap withEvent:nil], @"native search sticker visible by default");
+    fixtureHideRecognition = YES;
+    DKPlaybackCleanRefresh();
+    expect(tag.hidden && ![tag pointInside:tap withEvent:nil], @"block secure search sticker without reading text");
+    AWESearchFeedTagView *late = [[AWESearchFeedTagView alloc] initWithFrame:CGRectMake(194, 468, 152, 44)];
+    [page.view addSubview:late];
+    [late updatePauseTagFrame];
+    late.hidden = NO;
+    expect(late.hidden && ![late hitTest:tap withEvent:nil], @"late pause tag stays hidden after native redisplay");
+    tag.hidden = YES;
+    fixtureHideRecognition = NO;
+    DKPlaybackCleanRefresh();
+    expect(tag.hidden && !late.hidden && [late pointInside:tap withEvent:nil], @"restore last host state per sticker");
+    fixtureHideRecognition = YES;
+    DKPlaybackRecognitionSetPaused(page, NO);
+    [late updatePauseTagFrame];
+    expect(late.hidden, @"pause-specific frame can precede pause notification");
+    [late updateWithModel:nil isReverse:NO];
+    expect(!late.hidden, @"reuse as a non-pause sticker releases suppression");
+    [late removeFromSuperview];
+    [tag removeFromSuperview];
+    DKPlaybackRecognitionSetPaused(page, YES);
+    DKPlaybackRecognitionDidLayout(page);
+    [page.view addSubview:recognition];
+    DKPlaybackRecognitionDidLayout(page);
+    expect(recognition.alpha == 0, @"a late native insertion follows pause visibility");
+    DKPlaybackRecognitionSetPaused(page, NO);
+    expect(recognition.alpha == 1 && recognition.userInteractionEnabled, @"no suppression survives reuse");
+
+    // In a photo post the sticker and the interaction controller are siblings inside the horizontal collection.
+    UITableViewCell *photo = [[UITableViewCell alloc] initWithFrame:host.view.bounds];
+    [host.view addSubview:photo];
+    AWEStoryContainerCollectionView *story = [[AWEStoryContainerCollectionView alloc]
+        initWithFrame:photo.bounds collectionViewLayout:[UICollectionViewFlowLayout new]];
+    [photo.contentView addSubview:story];
+    FixtureController *photoPage = [FixtureController new];
+    mountSmartSceneController(photoPage, host, story);
+    ACCStickerContainerView *stickers = [[ACCStickerContainerView alloc] initWithFrame:photo.bounds];
+    [story addSubview:stickers];
+    AWESearchFeedTagView *product = [[AWESearchFeedTagView alloc] initWithFrame:tag.frame];
+    product.titleLabel = [UILabel new];
+    [stickers addSubview:product];
+    expect(!product.hidden && !DKPlayInteractionControllerForView(product), @"photo sticker has no interaction ancestor");
+    product.titleLabel.text = @"搜同款";
+    [product setNeedsLayout];
+    [product layoutIfNeeded];
+    expect(product.hidden && ![product pointInside:tap withEvent:nil], @"late product title blocks before pause callback");
+    product.titleLabel.text = @"商品名称";
+    [product updateWithModel:nil isReverse:NO];
+    expect(!product.hidden, @"reuse releases the prior product title");
+    [product updatePauseTagFrame];
+    expect(product.hidden, @"photo sticker honors pause-specific layout without an interaction ancestor");
+    [product updateWithModel:nil isReverse:NO];
+    [page.view addSubview:tag];
+    tag.hidden = NO;
+    UIButton *same = [UIButton buttonWithType:UIButtonTypeSystem];
+    same.frame = recognition.frame;
+    [same setTitle:@"搜同款" forState:UIControlStateNormal];
+    [story addSubview:same];
+    UIButton *shoot = [UIButton buttonWithType:UIButtonTypeSystem];
+    shoot.frame = recognition.frame;
+    [shoot setTitle:@"拍同款" forState:UIControlStateNormal];
+    [story addSubview:shoot];
+    DKPlaybackRecognitionSetPaused(photoPage, YES);
+    product.hidden = NO;
+    expect(product.hidden && ![product hitTest:tap withEvent:nil] && !tag.hidden,
+           @"only the paused cell blocks dynamic photo tags, even after native redisplay");
+    expect(same.alpha == 0 && !same.userInteractionEnabled && shoot.alpha == 0 && !shoot.userInteractionEnabled,
+           @"one preference blocks simultaneous search and shoot buttons");
+    [same setTitle:@"合拍" forState:UIControlStateNormal];
+    DKPlaybackRecognitionDidLayout(photoPage);
+    expect(same.alpha == 1 && same.userInteractionEnabled && shoot.alpha == 0,
+           @"reusing one control for duet restores only that control");
+    [same setTitle:@"搜同款" forState:UIControlStateNormal];
+    DKPlaybackRecognitionDidLayout(photoPage);
+    fixtureHideRecognition = NO;
+    DKPlaybackCleanRefresh();
+    expect(!product.hidden && [product pointInside:tap withEvent:nil] && same.alpha == 1 && same.userInteractionEnabled
+           && shoot.alpha == 1 && shoot.userInteractionEnabled,
+           @"switching off restores photo controls and hit targets");
+    DKPlaybackRecognitionSetPaused(photoPage, NO);
+    [tag removeFromSuperview];
+    unmountSmartSceneController(photoPage);
+    [photo removeFromSuperview];
+
+    AWEPlayInteractionSingleSongMusicStyleView *style = [AWEPlayInteractionSingleSongMusicStyleView new];
+    style.decoration = [UIView new];
+    [style addSubview:style.decoration];
+    [music addSubview:style];
+    [style updatePlayInteractionTitle:@"拍同款"];
+    FixtureBadgeRow *anchor = [FixtureBadgeRow new];
+    anchor.element = [AWEPlayInteractionAnchorElement new];
+    AWEFeedTemplateAnchorViewV2 *chip = [AWEFeedTemplateAnchorViewV2 new];
+    [anchor addSubview:chip];
+    chip.templateAnchorInfo = @{@"name": @"prop_effect "};
+    expect(!music.hidden && !DKPlaybackCleanRowRemoved(anchor), @"default settings allow the shoot action");
+    fixtureHideRecognition = YES;
+    DKPlaybackCleanRefresh();
+    expect(music.hidden && DKPlaybackCleanRowRemoved(anchor), @"one switch removes the music shoot row and effect tag");
+    chip.templateAnchorInfo = @{@"name": @"prop_template"};
+    expect(DKPlaybackCleanRowRemoved(anchor), @"template shoot action also removed");
+    chip.templateAnchorInfo = @{@"name": @"music_star"};
+    expect(!DKPlaybackCleanRowRemoved(anchor), @"independent music tag preserved");
+    [style updatePlayInteractionDecorationHidden:YES];
+    expect(!music.hidden, @"hidden shoot decoration leaves normal music usable");
+    [style updatePlayInteractionDecorationHidden:NO];
+    expect(music.hidden, @"shoot decoration restored while blocked");
+    [style updatePlayInteractionTitle:@"听抖音"];
+    expect(!music.hidden, @"reuse restores the normal music action during playback");
+    [style updatePlayInteractionTitle:@"拍同款"];
+    fixtureHideRecognition = NO;
+    DKPlaybackCleanRefresh();
+    expect(!music.hidden, @"switch off restores right rail shoot button");
+    [style removeFromSuperview];
+
     CGPoint buttonPoint = CGPointMake(20, 20);
     expect(!ai.hidden && [ai hitTest:buttonPoint withEvent:nil] == aiButton,
            @"video AI remains visible and tappable by default");
@@ -2398,7 +2676,35 @@ static void runVideoAIEntranceTests(UIViewController *host) {
     unmountSmartSceneController(page);
 }
 
+@interface AWESearchGeometryFixtureController : UIViewController
+@end
+@implementation AWESearchGeometryFixtureController
+@end
+
+static void runSearchPlaybackGeometryTests(void) {
+    AWESearchGeometryFixtureController *search = [AWESearchGeometryFixtureController new];
+    AWEPlayInteractionViewController *player = [AWEPlayInteractionViewController new];
+    UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:search];
+    [navigation setViewControllers:@[search, player] animated:NO];
+    expect(DKVideoUsesNativeSearchGeometry(player.view, nil),
+           @"a player pushed directly from search keeps the host geometry");
+
+    UIViewController *profile = [UIViewController new];
+    [navigation setViewControllers:@[search, profile, player] animated:NO];
+    expect(!DKVideoUsesNativeSearchGeometry(player.view, player),
+           @"a profile player does not inherit search scope from an older route");
+
+    AWEPlayInteractionViewController *preloaded = [AWEPlayInteractionViewController new];
+    preloaded.referString = @"general_search";
+    expect(DKVideoUsesNativeSearchGeometry(nil, preloaded),
+           @"search provenance protects a player before navigation attaches it");
+    preloaded.referString = @"homepage_hot";
+    expect(!DKVideoUsesNativeSearchGeometry(nil, preloaded),
+           @"a recycled player on the home feed leaves search scope");
+}
+
 static void runTests(UIViewController *host) {
+    runSearchPlaybackGeometryTests();
     runPadSearchGlassTests(host);
     runVideoAIEntranceTests(host);
     UIStackView *scaleStack = [[UIStackView alloc] initWithFrame:CGRectMake(0, 0, 120, 32)];
@@ -2479,6 +2785,39 @@ static void runTests(UIViewController *host) {
     fullscreenOn = NO;
     glassOn = YES;
     DKProgressUnderlineRefresh();
+    FixtureFeedTable *searchTable = [[FixtureFeedTable alloc] initWithFrame:CGRectMake(0, 0, 440, 956) style:UITableViewStylePlain];
+    fixtureSearchTable = searchTable;
+    FixtureController *seekPage = [FixtureController new];
+    seekPage.view.frame = CGRectMake(0, 0, 440, 873);
+    [searchTable addSubview:seekPage.view];
+    AWEElementStackView *captionStack = [AWEElementStackView new];
+    AWEDPlayerProgressContainerView *seekTrack = [AWEDPlayerProgressContainerView new];
+    [seekPage.view addSubview:captionStack];
+    [seekPage.view addSubview:seekTrack];
+    for (NSUInteger n = 0; n < 3; ++n) {
+        captionStack.frame = CGRectMake(12, 868.667, 325, 87);
+        seekTrack.frame = CGRectMake(0, 756, 440, 200);
+        expect(near(CGRectGetMaxY(captionStack.frame), 872.667) && near(seekTrack.frame.origin.y, 673),
+               @"Full-height post-seek writes do not escape a pinned search HUD");
+        captionStack.center = CGPointMake(captionStack.center.x, 912.167);
+        seekTrack.center = CGPointMake(220, 856);
+        expect(near(CGRectGetMaxY(captionStack.frame), 872.667) && near(seekTrack.frame.origin.y, 673),
+               @"Constraint position updates keep both search anchors");
+    }
+    seekPage.commentShowing = YES;
+    seekTrack.frame = CGRectMake(0, 756, 440, 200);
+    expect(near(seekTrack.frame.origin.y, 756), @"Host owns the comment transition");
+    [seekPage.view removeFromSuperview];
+    UIView *searchProgress = [[UIView alloc] initWithFrame:CGRectMake(0, 673, 440, 200)];
+    [searchTable addSubview:searchProgress];
+    UIView *backing = [[UIView alloc] initWithFrame:CGRectMake(0, 198.1, 440, 2)];
+    backing.backgroundColor = UIColor.blackColor;
+    [searchProgress addSubview:backing];
+    DKProgressUnderlineLayoutPureContainer(searchProgress);
+    expect([backing.backgroundColor isEqual:UIColor.clearColor], @"search backing clears without a slider or global fullscreen");
+    fixtureSearchTable = nil;
+    DKProgressUnderlineLayoutPureContainer(searchProgress);
+    expect([backing.backgroundColor isEqual:UIColor.blackColor], @"reused progress backing restores outside search");
     [fixtureRoot layoutIfNeeded];
     searchContent.frame = search.bounds;
     [searchContent layoutIfNeeded];

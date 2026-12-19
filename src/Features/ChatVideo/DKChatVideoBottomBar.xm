@@ -5,11 +5,16 @@
 //
 //  好友页固定底栏走抖音自身的状态接口；搜索页 / 用户作品页的评论输入栏是另一套，
 //  其显隐由 DKCommentBottomBar 统一接管（同一视图两处各记基线会互相污染），
-//  本文件只负责背景，仅写 backgroundColor/opaque。
+//  本文件只负责背景和材质，保留原生输入框与按钮。
 //
 
 #import "DouyinHeaders.h"
 #import "DKVideoFullscreen.h"
+#import "DKVideoFeedTable.h"
+#import "DKProgressOffset.h"
+#import "DKChatGlassStore.h"
+#import "DKInstagramRuntimeBridge.h"
+#import "DKViewAdjust.h"
 #import "DKUtils.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
@@ -70,7 +75,24 @@ static void DKApplyBarBackground(UIView *view, BOOL clear) {
 
 #pragma mark - 底栏移除
 
+static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar);
+static NSHashTable<AWECommentInputBackgroundView *> *gDetailInputs;
+
 %hook AWEAwemeDetailTableViewController
+
+- (void)viewIsAppearing:(BOOL)animated {
+    %orig;
+    // Search origin may not be on the navigation stack at didMoveToWindow.
+    for (UIView *view in self.tableView.superview.subviews) {
+        if ([view isKindOfClass:%c(AWECommentInputBackgroundView)])
+            DKApplyDetailBarTransparency((AWECommentInputBackgroundView *)view);
+    }
+    for (AWECommentInputBackgroundView *bar in gDetailInputs.allObjects) {
+        if (bar.window && [bar isDescendantOfView:self.viewIfLoaded]) {
+            DKApplyDetailBarTransparency(bar);
+        }
+    }
+}
 
 - (BOOL)canShowFixedBottomBar {
     if (DKShouldHideDetailBottomBar()) return NO;
@@ -162,19 +184,248 @@ static UIView *DKBarFillView(UIView *root, NSUInteger depth) {
     return nil;
 }
 
-// 移除开关不参与判定：那种情况下整条底栏已被置为不可见，背景是什么已无意义。
-// 全屏收敛成单一开关后不再按页限定：视频在哪一页都铺满，底栏底色就在哪一页都该让开。
-static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
-    BOOL clear = DKVideoFullscreenOn();
-    UIView *fill = DKBarFillView(bar, 1);
-    if (fill) DKApplyBarBackground(fill, clear);
+// 协调器刷新主题时还会重新设置整行底板，搜索结果的透明模式同样需要清理。
+static void DKSyncDetailBarSurface(AWEAwemeDetailBottomBarCoordinator *coordinator, BOOL clear) {
+    if ([coordinator respondsToSelector:@selector(bottomBarBackgroundView)]) {
+        DKApplyBarBackground(coordinator.bottomBarBackgroundView, clear);
+    }
+    if ([coordinator respondsToSelector:@selector(awe_basicFrameFillBackgroundView)]) {
+        DKApplyBarBackground([coordinator awe_basicFrameFillBackgroundView], clear);
+    }
 }
 
-%hook AWECommentInputBackgroundView
+static char kSearchInputGlassKey;
+static char kDetailPlateKey;
+static char kSearchInputFrameKey;
+static const CGFloat kSearchGlassInset = 14.0;
 
-// 该视图布局次数很少，只挂 layoutSubviews 会停在「详情页还没进导航栈、判不出页面」的那一次。
+// The Swift row spans the screen. Its placeholder and text view overlap,
+// and the three trailing buttons share one stack. Keep the buttons full size.
+static void DKLayoutSearchInputContents(UIView *middle, BOOL floating) {
+    static Class textClass = NSClassFromString(@"AWECommentInputViewSwiftImpl.CommentInputTextView");
+    CGFloat width = CGRectGetWidth(middle.bounds);
+    CGFloat edge = kSearchGlassInset + 16.0;
+    for (UIView *child in middle.subviews) {
+        BOOL text = [child isKindOfClass:UILabel.class] || [child isKindOfClass:textClass];
+        if (!text && ![child isKindOfClass:%c(AWEElementStackView)]) continue;
+        NSArray<NSValue *> *saved = objc_getAssociatedObject(child, &kSearchInputFrameKey);
+        CGRect current = child.frame;
+        CGRect native = saved && CGRectEqualToRect(current, saved.lastObject.CGRectValue)
+            ? saved.firstObject.CGRectValue : current;
+        CGRect target = native;
+        if (floating && !CGRectIsEmpty(native)) {
+            if (text) {
+                CGFloat shift = MAX(0, edge - CGRectGetMinX(native));
+                if (CGRectGetWidth(native) > 2 * shift) target = CGRectInset(native, shift, 0);
+            } else if (CGRectGetMidX(native) > width * 0.5) {
+                target.origin.x -= MAX(0, CGRectGetMaxX(native) - (width - edge));
+            }
+        }
+        if (CGRectEqualToRect(target, native)) {
+            if (saved) objc_setAssociatedObject(child, &kSearchInputFrameKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        } else if (!CGRectEqualToRect(current, target)) {
+            objc_setAssociatedObject(child, &kSearchInputFrameKey,
+                @[[NSValue valueWithCGRect:native], [NSValue valueWithCGRect:target]], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (!CGRectEqualToRect(current, target)) child.frame = target;
+    }
+}
+
+static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
+    if (!bar.window) {
+        UIView *glass = objc_getAssociatedObject(bar, &kSearchInputGlassKey);
+        for (UIView *row in glass.superview.subviews) {
+            if ([row isKindOfClass:NSClassFromString(@"AWECommentInputViewSwiftImpl.CommentInputViewMiddleContainer")])
+                DKLayoutSearchInputContents(row, NO);
+        }
+        [glass removeFromSuperview];
+        objc_setAssociatedObject(bar, &kSearchInputGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    AWEAwemeDetailTableViewController *owner = nil;
+    for (UIResponder *r = bar.nextResponder; r; r = r.nextResponder) {
+        if ([r isKindOfClass:%c(AWEAwemeDetailTableViewController)]) {
+            owner = (AWEAwemeDetailTableViewController *)r;
+            break;
+        }
+    }
+    UITableView *table = owner.tableView;
+    BOOL search = table && (DKVideoSearchViewportActive(table) || DKVideoUsesNativeSearchGeometry(table, owner));
+    // The same Swift row also hosts direct replies outside search.
+    NSInteger mode = search ? DKPrefInteger(DKKeySearchVideoInputStyle)
+        : (table && DKPrefBool(DKKeyCommentGlass) ? 1 : 0);
+    BOOL clear = DKVideoFullscreenOn() || DKVideoSearchViewportActive(table) || mode != 0;
+    UIView *fill = DKBarFillView(bar, 1);
+    if (fill) DKApplyBarBackground(fill, clear);
+    DKApplyBarBackground(bar, clear);
+    if ([owner respondsToSelector:@selector(bottomBarCoordinator)]) {
+        DKSyncDetailBarSurface(owner.bottomBarCoordinator, clear);
+    }
+    if (clear && search && table) {
+        DKVideoPageChromeSyncSearchBackdrops(table);
+    }
+    // The editing composer and keyboard have a different layout.
+    // On Douyin 40.4 the bar sits inside each cell's full-height root view (402x874)
+    // rather than table.superview, so converting to table.superview shifts with contentOffset.
+    UIView *tableHost = table.superview;
+    UIView *barHost = bar.superview;
+    CGFloat fullHostH = CGRectGetHeight(tableHost.bounds);
+    BOOL cellHostedFullHeight = (barHost && tableHost && fullHostH > 200.0
+        && fabs(CGRectGetHeight(barHost.bounds) - fullHostH) <= 1.5);
+    CGRect rectInHost = CGRectZero;
+    if (tableHost) {
+        rectInHost = cellHostedFullHeight ? bar.frame : [bar convertRect:bar.bounds toView:tableHost];
+    }
+    BOOL resting = (search || mode != 0) && !DKShouldHideDetailBottomBar()
+        && CGRectGetHeight(rectInHost) > 0 && CGRectGetHeight(rectInHost) < 120
+        && fabs(CGRectGetMaxY(rectInHost) - fullHostH) < 1.5;
+    if (resting && search) DKVideoPrepareSearchViewport(table, rectInHost);
+
+    DKChatGlassView *glass = objc_getAssociatedObject(bar, &kSearchInputGlassKey);
+    UIView *middle = nil;
+    static Class middleClass;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        middleClass = NSClassFromString(@"AWECommentInputViewSwiftImpl.CommentInputViewMiddleContainer");
+    });
+    for (UIView *container in bar.subviews) {
+        for (UIView *row in container.subviews) {
+            if ([row isKindOfClass:middleClass]) { middle = row; break; }
+        }
+        if (middle) break;
+    }
+    // 40.4 在文字和工具按钮的下面还放有一块整宽底板和一根分隔线。
+    // 只处理常驻栏的装饰，编辑态、按钮和键盘容器沿用原生布局。
+    for (UIView *decoration in middle.subviews) {
+        if (object_getClass(decoration) != UIView.class) continue;
+        CGRect frame = decoration.frame;
+        CGFloat height = CGRectGetHeight(frame);
+        BOOL fullWidth = fabs(CGRectGetWidth(frame) - CGRectGetWidth(middle.bounds)) <= kDKBarTolerance
+            && fabs(CGRectGetMinX(frame)) <= kDKBarTolerance;
+        BOOL divider = height > 0 && height <= 1 && fabs(CGRectGetMaxY(frame) - CGRectGetHeight(middle.bounds)) <= 1;
+        BOOL plate = height >= 24 && height <= CGRectGetHeight(middle.bounds)
+            && fabs(CGRectGetMidY(frame) - CGRectGetMidY(middle.bounds)) <= kDKBarTolerance;
+        BOOL managed = objc_getAssociatedObject(decoration, &kDetailPlateKey) != nil;
+        // A theme reload can repaint the native 40pt plate after layout.
+        // Suppress just its drawing, including translucent white and layer fills.
+        BOOL decorationOnly = !decoration.subviews.count && (fullWidth ||
+            (mode && CGRectGetWidth(frame) >= CGRectGetWidth(middle.bounds) * 0.8
+             && fabs(CGRectGetMidX(frame) - CGRectGetMidX(middle.bounds)) <= 1));
+        BOOL suppress = resting && decorationOnly && (divider || plate);
+        if (suppress || managed) {
+            DKApplyBarBackground(decoration, suppress);
+            DKAdjustFade(decoration, suppress ? 0 : 1, decoration.bounds.size);
+            if (suppress != managed) objc_setAssociatedObject(decoration, &kDetailPlateKey,
+                suppress ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+    BOOL visible = resting && (mode == 1 || mode == 2) && middle && !middle.hidden && CGRectGetWidth(middle.bounds) > 2 * kSearchGlassInset
+        && CGRectGetHeight(middle.bounds) > 8 && CGRectGetHeight(middle.superview.bounds) < 120
+        && CGRectGetMaxY(middle.frame) <= CGRectGetHeight(bar.bounds) + kDKBarTolerance;
+    if (visible || glass) DKLayoutSearchInputContents(middle, visible);
+    if (!visible || glass.tag != mode) {
+        BOOL hadGlass = (glass != nil);
+        [glass removeFromSuperview];
+        objc_setAssociatedObject(bar, &kSearchInputGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        glass = nil;
+        if (hadGlass) DKProgressOffsetScheduleDetailRefresh();
+        if (!visible) return;
+    }
+    CGRect rect = CGRectInset(middle.frame, kSearchGlassInset, 4.0);
+    BOOL glassChanged = NO;
+    if (!glass) {
+        glass = [[DKChatGlassView alloc] initWithFrame:rect];
+        glass.tag = mode;
+        glass.userInteractionEnabled = NO;
+        glass.accessibilityElementsHidden = YES;
+        glass.clipsToBounds = YES;
+        glass.layer.cornerCurve = kCACornerCurveContinuous;
+        objc_setAssociatedObject(bar, &kSearchInputGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        glassChanged = YES;
+    }
+    // Attach a sized view first. The host can reset effects during insertion
+    // and theme reload. Only applyEffect: controls this view's material.
+    if (!CGRectEqualToRect(glass.frame, rect)) {
+        glass.frame = rect;
+        glassChanged = YES;
+    }
+    CGFloat radius = CGRectGetHeight(rect) * 0.5;
+    if (glass.layer.cornerRadius != radius) glass.layer.cornerRadius = radius;
+    UIView *host = middle.superview;
+    if (glass.superview != host || [host.subviews indexOfObjectIdenticalTo:glass] + 1 != [host.subviews indexOfObjectIdenticalTo:middle]) {
+        [host insertSubview:glass belowSubview:middle];
+        glassChanged = YES;
+    }
+    if (glassChanged) DKProgressOffsetScheduleDetailRefresh();
+
+    static char kSearchInputStyleSigKey;
+    static NSHashTable<UIWindowScene *> *sObservedScenes;
+    if (@available(iOS 17.0, *)) {
+        UIWindowScene *scene = bar.window.windowScene;
+        if (scene) {
+            if (!sObservedScenes) sObservedScenes = [NSHashTable weakObjectsHashTable];
+            if (![sObservedScenes containsObject:scene]) {
+                [sObservedScenes addObject:scene];
+                [scene registerForTraitChanges:@[ UITraitUserInterfaceStyle.class ]
+                                   withHandler:^(__unused UIWindowScene *changed, __unused UITraitCollection *prev) {
+                    for (AWECommentInputBackgroundView *b in gDetailInputs.allObjects) {
+                        if (b.window) DKApplyDetailBarTransparency(b);
+                    }
+                }];
+            }
+        }
+    }
+
+    BOOL dark = (DKInsPageInterfaceStyle(bar) == UIUserInterfaceStyleDark);
+    UIUserInterfaceStyle targetStyle = dark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
+    if (glass.overrideUserInterfaceStyle != targetStyle) {
+        glass.overrideUserInterfaceStyle = targetStyle;
+    }
+    NSInteger wantSig = (mode * 4) | (dark ? 1 : 0);
+    NSNumber *appliedSig = objc_getAssociatedObject(glass, &kSearchInputStyleSigKey);
+    if (!glass.effect || !appliedSig || appliedSig.integerValue != wantSig) {
+        objc_setAssociatedObject(glass, &kSearchInputStyleSigKey, @(wantSig), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        UIVisualEffect *effect = nil;
+        if (@available(iOS 26.0, *)) {
+            if (mode == 1) {
+                glass.cornerConfiguration = [UICornerConfiguration configurationWithUniformRadius:
+                    [UICornerRadius fixedRadius:radius]];
+                UIGlassEffect *liquid = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
+                // 暗色模式下必须施加暗色玻璃染色，避免在高亮视频帧上泛白；浅色模式保持 nil（无底色通透液态玻璃）
+                liquid.tintColor = dark ? DKGlassTintForStyle(UIUserInterfaceStyleDark) : nil;
+                liquid.interactive = YES;
+                effect = liquid;
+            }
+        }
+        if (!effect) {
+            effect = [UIBlurEffect effectWithStyle:dark
+                ? UIBlurEffectStyleSystemThinMaterialDark
+                : UIBlurEffectStyleSystemThinMaterialLight];
+        }
+        [UIView performWithoutAnimation:^{ [glass applyEffect:effect]; }];
+    }
+}
+
+// The Swift row can acquire its final size after its background's layout.
+@interface DKSearchInputMiddle : UIView
+@end
+%group DKSearchInputMiddleHooks
+%hook DKSearchInputMiddle
+- (void)layoutSubviews {
+    %orig;
+    UIView *row = (UIView *)self;
+    UIView *bar = row.superview.superview;
+    if (row.window && [bar isKindOfClass:%c(AWECommentInputBackgroundView)]) {
+        DKApplyDetailBarTransparency((AWECommentInputBackgroundView *)bar);
+    }
+}
+%end
+%end
+
+%hook AWECommentInputBackgroundView
 - (void)didMoveToWindow {
     %orig;
+    if (self.window) [gDetailInputs addObject:self];
     DKApplyDetailBarTransparency(self);
 }
 
@@ -182,19 +433,26 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
     %orig;
     DKApplyDetailBarTransparency(self);
 }
-
 %end
 
 #pragma mark - 协调器整块底色
 
-// 协调器每次按作品更新底栏都经此重写底栏下方整块底色的颜色；视频全屏开启时在写入后清为透明，关闭后还原。
 %group DKDetailBarFillBackgroundHook
 
 %hook AWEAwemeDetailBottomBarCoordinator
 
 - (void)updateBottomBarBackgroundViewWithBottomBarView:(UIView *)bottomBarView {
     %orig;
-    DKApplyBarBackground(self.bottomBarBackgroundView, DKVideoFullscreenOn());
+    UITableView *table = (UITableView *)DKFeedTableForView(bottomBarView);
+    BOOL search = [bottomBarView isKindOfClass:%c(AWECommentInputBackgroundView)]
+        && DKVideoUsesNativeSearchGeometry(bottomBarView, nil);
+    NSInteger searchMode = search ? DKPrefInteger(DKKeySearchVideoInputStyle) : 0;
+    BOOL shouldClear = DKVideoFullscreenOn() || (table && DKVideoSearchViewportActive(table))
+        || (search && searchMode != 0)
+        || (!search && [bottomBarView isKindOfClass:%c(AWECommentInputBackgroundView)] && DKPrefBool(DKKeyCommentGlass));
+    DKSyncDetailBarSurface(self, shouldClear);
+    if (shouldClear && search && table) DKVideoPageChromeSyncSearchBackdrops(table);
+    if ([bottomBarView isKindOfClass:%c(AWECommentInputBackgroundView)]) [bottomBarView setNeedsLayout];
 }
 
 %end
@@ -204,13 +462,27 @@ static void DKApplyDetailBarTransparency(AWECommentInputBackgroundView *bar) {
 #pragma mark - 设置项注册
 
 %ctor {
+    gDetailInputs = [NSHashTable weakObjectsHashTable];
     %init;
+    Class middleClass = NSClassFromString(@"AWECommentInputViewSwiftImpl.CommentInputViewMiddleContainer");
+    if (middleClass) {
+        %init(DKSearchInputMiddleHooks, DKSearchInputMiddle = middleClass);
+    }
     Class coordinatorClass = NSClassFromString(@"AWEAwemeDetailBottomBarCoordinator");
     if (class_getInstanceMethod(coordinatorClass, @selector(updateBottomBarBackgroundViewWithBottomBarView:))
         && class_getInstanceMethod(coordinatorClass, @selector(bottomBarBackgroundView))) {
         %init(DKDetailBarFillBackgroundHook);
     }
 
+    DKSettingsRegister(DKKeySearchVideoInputStyle, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeChoice(DKKeySearchVideoInputStyle, @"搜索视频底部输入框",
+            @[ @"透明", @"悬浮液态玻璃", @"悬浮模糊玻璃" ]);
+        DKSettingsOnChange(item, ^{
+            DKVideoFeedTableRefresh();
+            for (AWECommentInputBackgroundView *bar in gDetailInputs.allObjects) [bar setNeedsLayout];
+        });
+        return DKSettingsWithInfo(item, @"仅用于从搜索结果打开的视频。悬浮模式下画面延伸到输入栏下方，无需开启视频全屏。默认透明，保留原生评论、图片、@ 和表情入口。iOS 26 以下液态玻璃使用模糊效果。");
+    });
     DKSettingsRegister(DKKeyDetailHideBottomBar, ^AWESettingItemModel *{
         return DKMakeSwitch(DKKeyDetailHideBottomBar, @"作品详情页底栏移除",
                             @"好友页、搜索页、用户作品页统一隐藏底部输入栏并禁止点击");

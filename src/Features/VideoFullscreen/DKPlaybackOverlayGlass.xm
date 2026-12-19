@@ -3,11 +3,14 @@
 #import "DKGlassTabBar.h"
 #import "DKGlassGuard.h"
 #import "DKGlassFlexView.h"
+#import "DKInstagramRuntimeBridge.h"
 #import "DKKeys.h"
+#import "DKSettings.h"
 #import "DKUtils.h"
 #import "DKVideoStyleSurface.h"
 #import "DKViewAdjust.h"
 #import "DouyinHeaders.h"
+#import <objc/message.h>
 #import <objc/runtime.h>
 #import <math.h>
 
@@ -19,6 +22,7 @@
 @property (nonatomic, strong) DKVideoMatteBackdropView *matteBackdrop;
 @property (nonatomic, strong) DKVideoPinkMistGlassView *pinkMistOverlay;
 @property (nonatomic) BOOL originalClips;
+@property (nonatomic) NSInteger material;
 @property (nonatomic) BOOL clear;
 @property (nonatomic) BOOL matte;
 @property (nonatomic) BOOL pinkMist;
@@ -80,7 +84,7 @@ static void DKFeedButtonMatteSync(UIView *host) {
     DKVideoStyleApplyDarkInk(host, YES);
 }
 
-static void DKPlaybackGlassSync(UIView *host, CGRect frame, BOOL enabled, BOOL interactive)
+static void DKPlaybackGlassSync(UIView *host, CGRect frame, BOOL enabled, BOOL interactive, NSInteger material)
     API_AVAILABLE(ios(26.0)) {
     [gDKPlaybackGlassHosts addObject:host];
     DKPlaybackGlassState *state = objc_getAssociatedObject(host, &kDKPlaybackGlassKey);
@@ -105,10 +109,22 @@ static void DKPlaybackGlassSync(UIView *host, CGRect frame, BOOL enabled, BOOL i
             DKPlaybackOverlayGlassRefresh();
         }];
     }
-    UIUserInterfaceStyle style = scene.traitCollection.userInterfaceStyle;
-    BOOL matte = DKGlassTabBarUsesMatte();
-    BOOL pinkMist = DKGlassTabBarUsesPinkMistGlass();
-    BOOL clear = DKPrefBool(DKKeyGlassTabBarClear) && !matte && !pinkMist;
+    BOOL matte = !material && DKGlassTabBarUsesMatte();
+    BOOL pinkMist = !material && DKGlassTabBarUsesPinkMistGlass();
+    BOOL clear = material == 1 || (!material && DKPrefBool(DKKeyGlassTabBarClear) && !matte && !pinkMist);
+    // 透明液态玻璃与粉雾玻璃严格跟随当前真实系统/场景深浅色：
+    // 浅色模式为无底色通透液态玻璃（tintColor = nil），深色模式为暗色液态玻璃（DKGlassTintForStyle）。
+    UIUserInterfaceStyle sceneStyle = DKInsPageInterfaceStyle(host);
+    if (sceneStyle == UIUserInterfaceStyleUnspecified) {
+        sceneStyle = DKPluginInterfaceStyle(host);
+    }
+    BOOL systemDark = (sceneStyle == UIUserInterfaceStyleDark);
+    UIUserInterfaceStyle style = UIUserInterfaceStyleDark;
+    if (matte) {
+        style = UIUserInterfaceStyleLight;
+    } else if (clear || pinkMist) {
+        style = systemDark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
+    }
     BOOL fresh = state == nil;
     if (fresh) {
         state = [DKPlaybackGlassState new];
@@ -149,14 +165,29 @@ static void DKPlaybackGlassSync(UIView *host, CGRect frame, BOOL enabled, BOOL i
             [state.matteBackdrop removeFromSuperview];
             state.matteBackdrop = nil;
         }
-        if (fresh || state.matte || state.pinkMist != pinkMist || state.clear != clear
+        if (fresh || state.material != material || state.matte || state.pinkMist != pinkMist || state.clear != clear
             || state.style != style || state.glass.effect == nil) {
             state.matte = NO;
             state.pinkMist = pinkMist;
             state.clear = clear;
             state.style = style;
             state.glass.overrideUserInterfaceStyle = style;
-            state.glass.effect = DKGlassTabBarMakeEffect(style, interactive);
+            state.material = material;
+            state.glass.clipsToBounds = material == 2;
+            if (material == 1) {
+                UIGlassEffect *liquid = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
+                liquid.tintColor = (style == UIUserInterfaceStyleDark)
+                    ? DKGlassTintForStyle(UIUserInterfaceStyleDark)
+                    : nil;
+                liquid.interactive = interactive;
+                state.glass.effect = liquid;
+            } else if (material == 2) {
+                state.glass.effect = [UIBlurEffect effectWithStyle:(style == UIUserInterfaceStyleDark)
+                    ? UIBlurEffectStyleSystemThinMaterialDark
+                    : UIBlurEffectStyleSystemThinMaterialLight];
+            } else {
+                state.glass.effect = DKGlassTabBarMakeEffect(style, interactive);
+            }
         }
         UIView *content = state.glass.contentView;
         if (pinkMist) {
@@ -175,13 +206,15 @@ static void DKPlaybackGlassSync(UIView *host, CGRect frame, BOOL enabled, BOOL i
 }
 
 static void DKPureGlassSync(AFDRoundRectangleBoxView *box) API_AVAILABLE(ios(26.0)) {
-    BOOL enabled = DKPlaybackGlassEnabled() && DKPlaybackOverlayIsPureControl(box);
+    NSInteger mode = DKPrefInteger(DKKeyPureControlsGlassStyle);
+    BOOL enabled = (mode || DKPlaybackGlassEnabled()) && DKPlaybackOverlayIsPureControl(box);
     // 原生盒子分别为退出单键与暂停 / 倍速双键，正方形自然形成圆形。
-    DKPlaybackGlassSync(box, box.bounds, enabled, YES);
+    DKPlaybackGlassSync(box, box.bounds, enabled, YES, mode);
 }
 
 static void DKPureTransportGlassSync(UIView *toolbar) API_AVAILABLE(ios(26.0)) {
-    BOOL enabled = DKPlaybackGlassEnabled() && DKPlaybackOverlayIsPureControl(toolbar)
+    NSInteger mode = DKPrefInteger(DKKeyPureControlsGlassStyle);
+    BOOL enabled = (mode || DKPlaybackGlassEnabled()) && DKPlaybackOverlayIsPureControl(toolbar)
         && !toolbar.hidden && toolbar.alpha > 0.01;
     CGRect content = CGRectNull;
     CGFloat height = 0.0;
@@ -204,7 +237,7 @@ static void DKPureTransportGlassSync(UIView *toolbar) API_AVAILABLE(ios(26.0)) {
             CGRectInset(content, -height / 2.0, -(height - CGRectGetHeight(content)) / 2.0));
     }
     // 胶囊只提供材质，三个按钮沿用各自的原生按压反馈和触摸路径。
-    DKPlaybackGlassSync(toolbar, frame, enabled, NO);
+    DKPlaybackGlassSync(toolbar, frame, enabled, NO, mode);
 }
 
 // 清屏工具条是清屏页根视图的直属子视图；按钮直接挂在工具条上，或在工具条的原生盒子里。
@@ -245,7 +278,7 @@ static CGRect DKSpeedHintFrame(AFDFastSpeedView *view) {
 
 static void DKSpeedGlassSync(AFDFastSpeedView *view) API_AVAILABLE(ios(26.0)) {
     BOOL enabled = DKPlaybackGlassEnabled();
-    DKPlaybackGlassSync(view, enabled ? DKSpeedHintFrame(view) : CGRectNull, enabled, NO);
+    DKPlaybackGlassSync(view, enabled ? DKSpeedHintFrame(view) : CGRectNull, enabled, NO, 0);
 }
 
 void DKPlaybackOverlayGlassRefresh(void) {
@@ -303,6 +336,10 @@ void DKPlaybackOverlayGlassRefresh(void) {
     %orig;
     if (@available(iOS 26.0, *)) DKSpeedGlassSync(self);
 }
+- (void)awe_themeReload {
+    %orig;
+    if (@available(iOS 26.0, *)) DKSpeedGlassSync(self);
+}
 %end
 
 %hook AWELandscapeFeedEntryView
@@ -332,5 +369,11 @@ void DKPlaybackOverlayGlassRefresh(void) {
     gDKPlaybackGlassHosts = [NSHashTable weakObjectsHashTable];
     gDKFeedMatteButtons = [NSHashTable weakObjectsHashTable];
     gDKPlaybackGlassScenes = [NSHashTable weakObjectsHashTable];
+    DKSettingsRegister(DKKeyPureControlsGlassStyle, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeChoice(DKKeyPureControlsGlassStyle, @"清屏播放控件",
+            @[ @"跟随底栏", @"液态玻璃", @"模糊玻璃" ]);
+        DKSettingsOnChange(item, ^{ DKPlaybackOverlayRefresh(); });
+        return DKSettingsWithInfo(item, @"调整清屏页的退出、播放、暂停和倍速按钮。单独选择材质时无需开启玻璃底栏。");
+    });
     if (DKGlassOSAvailable()) { %init(DKPlaybackGlass); }
 }

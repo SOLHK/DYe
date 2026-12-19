@@ -8,6 +8,7 @@
 #import "DKContentFilter.h"
 #import "DKSmartClean.h"
 #import "DKVideoFeedTable.h"
+#import "DKVideoSwitchSpeed.h"
 #import "DKVideoFullscreen.h"
 #import "DKVideoQualityRuntime.h"
 #import "DouyinHeaders.h"
@@ -223,7 +224,8 @@ BOOL DKFeedPagingHasBlockingUI(UIViewController *interactionVC, NSString **outRe
         if (outReason) *outReason = @"table_unavailable";
         return YES;
     }
-    if (table.isDragging || table.isTracking || table.isDecelerating) {
+    if (table.isDragging || table.isTracking || table.isDecelerating
+        || DKVideoSwitchSpeedIsAnimatingTable(table)) {
         if (outReason) *outReason = @"user_scrolling";
         return YES;
     }

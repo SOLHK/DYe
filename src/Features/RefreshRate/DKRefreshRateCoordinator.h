@@ -12,6 +12,7 @@
 #define DKRefreshRateCoordinator_h
 
 #import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import "DKRefreshRatePolicy.h"
 
 #ifdef __cplusplus
@@ -35,6 +36,9 @@ void DKRefreshRateReconcile(void);
 void DKRefreshRateConfigureDisplayLink(CADisplayLink * _Nullable link,
                                        DKRefreshRateClient client,
                                        UIScreen * _Nullable screen);
+
+/// 供 DYe 自有 CoreAnimation 动画配置 120Hz 刷新率范围与高刷门限解锁（兼容关闭全局 120Hz 场景）。
+void DKRefreshRateConfigureAnimation(CAAnimation * _Nullable animation, UIScreen * _Nullable screen);
 
 /// 供 DYe 真实 UI 动画回调上报实际帧间隔（与 appRequestLink 严格分口径统计）。
 void DKRefreshRateRecordUIAnimationTimestamp(CFTimeInterval timestamp, NSInteger expectedFPS);

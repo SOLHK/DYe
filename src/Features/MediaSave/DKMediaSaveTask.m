@@ -175,6 +175,26 @@ static NSString *DKFileSize(NSURL *file) {
 }
 
 - (void)savePhoto:(DKMediaSaveItem *)item done:(void (^)(NSString *, NSString *))done {
+    BOOL wifiAllowed = !DKVideoQualityWifiOnlyEnabled() || DKVideoQualityIsUnmeteredWiFi();
+    if (item.kind == DKMediaKindImage && item.originalRequested && wifiAllowed && item.awemeID.length && item.shareURL.length) {
+        self.originalRequest = DKOriginalResolveParsedMedia(item.awemeID, item.shareURL, @"origin", ^(DKOriginalParsedMedia *media, __unused NSString *reason) {
+            self.originalRequest = nil;
+            if (self.cancelled || self.finished) return;
+            NSUInteger idx = item.albumIndex >= 0 ? (NSUInteger)item.albumIndex : 0;
+            if (media && idx < media.imageURLs.count && media.imageURLs[idx].length) {
+                DKMediaCandidate *originImg = [DKMediaCandidate candidateWithURLs:@[media.imageURLs[idx]] tag:@"third_party_origin_image"];
+                originImg.source = @"third_party";
+                originImg.awemeID = item.awemeID;
+                NSMutableArray<DKMediaCandidate *> *merged = [NSMutableArray arrayWithObject:originImg];
+                [merged addObjectsFromArray:item.primary ?: @[]];
+                item.primary = merged;
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{ if (!self.finished) self.fetchingIndex = (NSInteger)self.index; });
+            [self downloadPhoto:item preferGIF:NO done:done];
+        });
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{ if (!self.finished) self.fetchingIndex = (NSInteger)self.index; });
     [self downloadPhoto:item preferGIF:item.kind == DKMediaKindAnimated done:done];
 }
 
@@ -382,6 +402,43 @@ static NSString *DKFileSize(NSURL *file) {
 }
 
 - (void)saveLivePhoto:(DKMediaSaveItem *)item done:(void (^)(NSString *, NSString *))done {
+    BOOL wifiAllowed = !DKVideoQualityWifiOnlyEnabled() || DKVideoQualityIsUnmeteredWiFi();
+    if (item.originalRequested && wifiAllowed && item.awemeID.length && item.shareURL.length) {
+        self.originalRequest = DKOriginalResolveParsedMedia(item.awemeID, item.shareURL, @"origin", ^(DKOriginalParsedMedia *media, __unused NSString *reason) {
+            self.originalRequest = nil;
+            if (self.cancelled || self.finished) return;
+            NSUInteger idx = item.albumIndex >= 0 ? (NSUInteger)item.albumIndex : 0;
+            if (media) {
+                if (idx < media.imageURLs.count && media.imageURLs[idx].length) {
+                    DKMediaCandidate *originStill = [DKMediaCandidate candidateWithURLs:@[media.imageURLs[idx]] tag:@"third_party_origin_live_image"];
+                    originStill.source = @"third_party";
+                    originStill.awemeID = item.awemeID;
+                    NSMutableArray<DKMediaCandidate *> *mergedPrimary = [NSMutableArray arrayWithObject:originStill];
+                    [mergedPrimary addObjectsFromArray:item.primary ?: @[]];
+                    item.primary = mergedPrimary;
+                }
+                NSString *liveClip = (idx < media.liveVideoURLs.count && media.liveVideoURLs[idx].length)
+                    ? media.liveVideoURLs[idx]
+                    : ((idx == 0 && media.videoURL.length) ? media.videoURL : nil);
+                if (liveClip.length) {
+                    DKMediaCandidate *originClip = [DKMediaCandidate candidateWithURLs:@[liveClip] tag:@"third_party_origin_live_video"];
+                    originClip.source = @"third_party";
+                    originClip.awemeID = item.awemeID;
+                    NSMutableArray<DKMediaCandidate *> *mergedPaired = [NSMutableArray arrayWithObject:originClip];
+                    [mergedPaired addObjectsFromArray:item.paired ?: @[]];
+                    item.paired = mergedPaired;
+                }
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{ if (!self.finished) self.fetchingIndex = (NSInteger)self.index; });
+            [self performLivePhotoDownload:item done:done];
+        });
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{ if (!self.finished) self.fetchingIndex = (NSInteger)self.index; });
+    [self performLivePhotoDownload:item done:done];
+}
+
+- (void)performLivePhotoDownload:(DKMediaSaveItem *)item done:(void (^)(NSString *, NSString *))done {
     [self.downloader fetch:item.primary accept:DKImageAccept validate:^NSString *(NSURL *file) { return DKImageCheck(file); }
                 completion:^(NSURL *image, DKMediaCandidate *imageCandidate, NSString *u1, NSString *imageError) {
         if (self.cancelled || self.finished) return;

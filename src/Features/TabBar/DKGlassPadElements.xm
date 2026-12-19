@@ -496,7 +496,7 @@ static void DKPadSyncGlass(UIView *bar, NSArray<DKPadSegment *> *segments, DKPad
         [glasses removeLastObject];
     }
 
-    UIUserInterfaceStyle style = bar.window.windowScene.traitCollection.userInterfaceStyle;
+    UIUserInterfaceStyle style = DKPluginInterfaceStyle(bar);
     BOOL matte = DKGlassTabBarUsesMatte();
     BOOL pinkMist = DKGlassTabBarUsesPinkMistGlass();
     BOOL clear = DKPrefBool(DKKeyGlassTabBarClear) && !matte && !pinkMist;
@@ -649,6 +649,20 @@ void DKGlassPadElementsLayout(UIView *douyinBar, CGRect groupFrame) {
         }
         if (anchor) DKPadSyncGlass(douyinBar, segments, band, anchor);
     }
+}
+
+BOOL DKGlassPadElementsOwnsView(UIView *douyinBar, UIView *subview) {
+    if (!DKPadIsPad() || !douyinBar || !subview) return NO;
+    if ([douyinBar respondsToSelector:@selector(leftElementContainerView)]
+        && ((AWENormalModeTabBar *)douyinBar).leftElementContainerView == subview) {
+        return YES;
+    }
+    if ([douyinBar respondsToSelector:@selector(rightElementContainerView)]
+        && ((AWENormalModeTabBar *)douyinBar).rightElementContainerView == subview) {
+        return YES;
+    }
+    NSArray<UIView *> *glasses = objc_getAssociatedObject(douyinBar, &kDKPadGlassViewsKey);
+    return [glasses isKindOfClass:NSArray.class] && [glasses containsObject:subview];
 }
 
 NSString *DKGlassPadElementsStatus(void) {

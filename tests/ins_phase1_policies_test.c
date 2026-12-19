@@ -17,6 +17,7 @@
 #include "../src/Features/InstagramStyle/DKInstagramHomeStartup.h"
 #include "../src/Features/InstagramStyle/DKPlayerMutePolicy.h"
 #include "../src/Features/Profile/DKProfileSwipeWorksPolicy.h"
+#include "../src/Features/Profile/DKProfileMixGeometry.h"
 
 static int gChecks = 0;
 #define CHECK(cond) do { assert(cond); gChecks++; } while (0)
@@ -213,6 +214,13 @@ static void test_home_short_startup_batch(void) {
 }
 
 int main(void) {
+    double gap = DKMixRemainingHeight(440, 440, 60);
+    CHECK(gap == 60);
+    CHECK(DKMixAdjustedY(-356, 0, gap) == -356);
+    CHECK(DKMixAdjustedY(60, 0, gap) == 0);
+    CHECK(fabs(DKMixAdjustedY(256.33, 0, gap) - 196.33) < 0.001);
+    CHECK(DKMixRemainingHeight(440, 440, 0) == 0);
+    CHECK(DKMixRemainingHeight(440, 214, 60) == 0);
     test_context_search_policy();
     test_player_mute_policy();
     test_profile_swipe_works_policy();

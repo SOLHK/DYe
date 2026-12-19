@@ -24,7 +24,7 @@ static const double DKHorizontalWakeDeadZone = 3.0;
 static const double DKHorizontalWakeCommitDistance = 7.0;
 static const double DKHorizontalWakeProjectedCommit = 7.5;
 static const double DKHorizontalWakeFlickProjection = 0.045;
-static const double DKHorizontalWakeFullStroke = 26.0;
+static const double DKHorizontalWakeFullStroke = 52.0; // 拓宽至自然拇指横滑弧长，消除 26pt 骤然弹开感
 static const double DKHorizontalWakeMinRatio = 1.20;
 static const double DKHorizontalWakeVerticalRejectY = 6.0;
 static const double DKHorizontalWakeVerticalRejectRatio = 0.92;
@@ -61,6 +61,22 @@ static inline void DKFeedHorizontalWakeReset(DKFeedHorizontalWakeState *state) {
     state->maxAbsDx = 0.0;
     state->lastAbsDx = 0.0;
     state->lastVelX = 0.0;
+}
+
+// 起手即时柔顺跟手 + 末端零冲击收束的 C1 单调 Hermite 曲线：
+// H(0)=0, H(1)=1, H'(0)=0.64（消除初段死滞后中段猛冲）, H'(1)=0（末端自然贴合最大化）
+static inline double DKHorizontalWakeEaseOutCurve(double stroke, double fullStroke) {
+    if (!isfinite(stroke) || fullStroke <= 0.0 || stroke <= 0.0) return 0.0;
+    double x = fmax(0.0, fmin(1.0, stroke / fullStroke));
+    const double m0 = 0.64;
+    return x * (m0 + x * ((3.0 - 2.0 * m0) + x * (m0 - 2.0)));
+}
+
+static inline double DKHorizontalWakeMapReleaseSpeed(double speed, int cancelled) {
+    double floorSpeed = cancelled ? 260.0 : 180.0;
+    double gentle = floorSpeed + fmin(speed, 180.0) * 0.24;
+    double scaled = gentle + fmax(0.0, speed - 180.0) * 0.42;
+    return fmin(560.0, fmax(floorSpeed, scaled));
 }
 
 static inline double DKFeedHorizontalWakeTarget(double anchorProgress, double expandFraction) {
@@ -113,21 +129,22 @@ static inline DKFeedHorizontalWakeDecision DKFeedHorizontalWakeStep(DKFeedHorizo
 
     double stroke = fmax(0.0, state->maxAbsDx - DKHorizontalWakeDeadZone);
     double liveStroke = fmax(0.0, absDx - DKHorizontalWakeDeadZone);
-    double effectiveStroke = state->active ? fmax(liveStroke, stroke * 0.72) : 0.0;
-    double expandFrac = state->active ? DKSiriaiSmoothstep(0.0, DKHorizontalWakeFullStroke, effectiveStroke) : 0.0;
+    // 双向连续跟手：去除 0.72 硬锁棘轮，使最小化状态下左滑或右滑跟手与微回拉均自然顺滑无跳变
+    double effectiveStroke = state->active ? liveStroke : 0.0;
+    double expandFrac = state->active ? DKHorizontalWakeEaseOutCurve(effectiveStroke, DKHorizontalWakeFullStroke) : 0.0;
     double speed = fabs(velX) > 1e-3 ? fabs(velX) : fabs(state->lastVelX);
 
     if (ended) {
         double projected = state->maxAbsDx + speed * DKHorizontalWakeFlickProjection;
         int clearlyHorizontal = state->active
             || (state->maxAbsDx >= DKHorizontalWakeCommitDistance && absDx > DKHorizontalWakeMinRatio * absDy);
-        if (clearlyHorizontal
+        int reversedBack = (state->active && state->maxAbsDx > 10.0 && absDx < DKHorizontalWakeCommitDistance * 0.65);
+        if (clearlyHorizontal && !reversedBack
             && (state->maxAbsDx >= DKHorizontalWakeCommitDistance || projected >= DKHorizontalWakeProjectedCommit)) {
             out.action = DKHorizontalWakeActionCommit;
             out.expandFraction = 1.0;
             out.horizontalStroke = stroke;
-            double mapped = fmin(920.0, fmax(cancelled ? 260.0 : 180.0, speed * 0.75));
-            out.releaseSpeed = mapped;
+            out.releaseSpeed = DKHorizontalWakeMapReleaseSpeed(speed, cancelled);
             return out;
         }
         out.action = state->active ? DKHorizontalWakeActionCancel : DKHorizontalWakeActionNone;
@@ -140,7 +157,7 @@ static inline DKFeedHorizontalWakeDecision DKFeedHorizontalWakeStep(DKFeedHorizo
         out.action = DKHorizontalWakeActionUpdate;
         out.expandFraction = expandFrac;
         out.horizontalStroke = effectiveStroke;
-        out.releaseSpeed = fmin(920.0, speed * 0.75);
+        out.releaseSpeed = fmin(560.0, speed * 0.52);
     }
     return out;
 }
@@ -445,6 +462,115 @@ static inline DKInsScrollNavDecision DKInsPanNavStep(DKInsPanNavState *state,
     return out;
 }
 
+/* === 2c. Instagram 顶栏严格翻页级显隐裁决（微上拉/微下提绝不显示，仅下滑回上一条视频才纵向显示） === */
+
+typedef struct {
+    int active;
+    int committedEvent;        // 本次拖拽已触发的显隐事件
+    double startOffsetY;       // 本次触摸起手时列表所在的基准页 contentOffset.y
+    double pageHeight;         // 视频分页高度（pt，例如 956pt）
+    double lastValidVelY;      // 松手前最近一次有效手指纵向速度（pt/s，上滑 < 0，下滑 > 0）
+} DKInsFeedPagingNavState;
+
+static inline void DKInsFeedPagingNavReset(DKInsFeedPagingNavState *state) {
+    if (!state) return;
+    state->active = 0;
+    state->committedEvent = DKInsScrollNavEventNone;
+    state->startOffsetY = 0.0;
+    state->pageHeight = 0.0;
+    state->lastValidVelY = 0.0;
+}
+
+static inline void DKInsFeedPagingNavBegin(DKInsFeedPagingNavState *state,
+                                           double contentOffsetY,
+                                           double pageHeight) {
+    if (!state) return;
+    double h = (isfinite(pageHeight) && pageHeight > 180.0) ? pageHeight : 844.0;
+    double y = isfinite(contentOffsetY) ? fmax(0.0, contentOffsetY) : 0.0;
+    // 吸附到当前所在视频页基准偏移，防止前一次微回弹残差干扰翻页判定。
+    double snappedPageY = floor((y + h * 0.5) / h) * h;
+    state->active = 1;
+    state->committedEvent = DKInsScrollNavEventNone;
+    state->startOffsetY = snappedPageY;
+    state->pageHeight = h;
+    state->lastValidVelY = 0.0;
+}
+
+// 纵向显隐严格规则：
+// 1. 向上滑浏览下一条视频（dy < 0）：正常平滑收起顶栏；
+// 2. 在当前视频微微上拉或微微下提（无论 10pt..180pt 慢拉回弹还是在首条视频下拉刷新微提）：严禁弹出顶栏！
+// 3. 只有真正下滑翻回上一条视频（存在上一页 startOffsetY >= 0.5*pageHeight，且下拉跨越 >= 44% 页高，
+//    或松手触发分页回翻轻扫 dy >= 38pt 且有效下滑速度 >= 460pt/s / 实际偏移已回跨 >= 36% 页高）才纵向恢复顶栏！
+//    （在当前视频原地唤醒顶栏由左右横拉 / 左右微横拉专属负责。）
+static inline DKInsScrollNavDecision DKInsFeedPagingNavStep(DKInsFeedPagingNavState *state,
+                                                            int currentHidden,
+                                                            double translationX,
+                                                            double translationY,
+                                                            double velocityY,
+                                                            double contentOffsetY,
+                                                            int ended) {
+    DKInsScrollNavDecision out = { DKInsScrollNavEventNone, currentHidden ? 1 : 0, 15.0 };
+    if (!state || !isfinite(translationX) || !isfinite(translationY)) return out;
+    if (!state->active) {
+        DKInsFeedPagingNavBegin(state, contentOffsetY, 844.0);
+    }
+
+    double dx = translationX;
+    double dy = translationY;
+    double vel = isfinite(velocityY) ? velocityY : 0.0;
+    double offsetY = isfinite(contentOffsetY) ? contentOffsetY : state->startOffsetY;
+    double pageH = (state->pageHeight > 180.0) ? state->pageHeight : 844.0;
+
+    if (fabs(vel) > 15.0) {
+        state->lastValidVelY = vel;
+    }
+    double effectiveVel = (fabs(vel) > 15.0) ? vel : state->lastValidVelY;
+
+    double absDx = fabs(dx);
+    double absDy = fabs(dy);
+    if (absDx > 10.0 && absDy < absDx * 0.95) {
+        return out;
+    }
+
+    double speedEnergy = DKSiriaiSmoothstep(220.0, 1150.0, fabs(effectiveVel));
+    double adaptiveOmega = 14.2 + 5.8 * speedEnergy;
+
+    // 向上滑切下一条视频 → 隐藏顶栏
+    if (!currentHidden && state->committedEvent != DKInsScrollNavEventHide
+        && dy < 0.0 && absDy >= absDx * 1.05) {
+        double projected = (-dy) + (ended && effectiveVel < 0.0 ? (-effectiveVel) * 0.055 : 0.0);
+        int dragHide = ((-dy) >= 26.0);
+        int flickHide = ((-dy) >= 10.0 && effectiveVel <= -380.0);
+        int endHide = (ended && (-dy) >= 8.0 && projected >= 26.0 && effectiveVel <= 40.0);
+        if ((dragHide || flickHide || endHide) && (offsetY > DKInsNavTopBoundaryY || (-dy) >= 28.0)) {
+            state->committedEvent = DKInsScrollNavEventHide;
+            out.event = DKInsScrollNavEventHide;
+            out.targetHidden = 1;
+            out.springOmega = adaptiveOmega;
+            return out;
+        }
+    }
+
+    // 向下滑回上一条视频 → 仅在真实触发“回上一页”时显示顶栏，微微上拉/微微下提一律保持隐藏！
+    int hasPreviousVideo = (state->startOffsetY >= pageH * 0.45);
+    if (currentHidden && hasPreviousVideo && state->committedEvent != DKInsScrollNavEventShow) {
+        double pageBackScroll = state->startOffsetY - offsetY;
+        int draggedAcrossHalfPage = (dy >= pageH * 0.44 || pageBackScroll >= pageH * 0.40) && effectiveVel >= -60.0;
+        int endedPageBackCommit = ended && dy >= 36.0 && absDy >= absDx * 1.10
+            && (pageBackScroll >= pageH * 0.34
+                || (effectiveVel >= 420.0 && (dy + effectiveVel * 0.18) >= 145.0));
+        if (draggedAcrossHalfPage || endedPageBackCommit) {
+            state->committedEvent = DKInsScrollNavEventShow;
+            out.event = DKInsScrollNavEventShow;
+            out.targetHidden = 0;
+            out.springOmega = adaptiveOmega;
+            return out;
+        }
+    }
+
+    return out;
+}
+
 /* === 3. Instagram 顶栏显隐姿态解算 === */
 
 typedef struct {
@@ -464,6 +590,51 @@ static inline DKInsTopBarPose DKInsTopBarComputePose(double hideProgress, int re
     pose.scale = reduceMotion ? 1.0 : (1.0 - 0.03 * slide);
     pose.interactive = (pose.alpha >= 0.25) ? 1 : 0;
     return pose;
+}
+
+/* === 3b. Instagram 顶部横滑。频道分页始终受限，作者转场单独交给宿主。 === */
+
+static inline int DKInsUseAuthorSwipe(int enabled, double dx, double dy) {
+    return enabled && dx < 0.0 && -dx > fabs(dy);
+}
+
+// 胶囊优先排在好友右边，窄屏换到导航下一行。
+static inline double DKInsDailyBubbleLeft(double width, double tabsRight, double bubbleWidth) {
+    double x = ceil(tabsRight) + 10.0;
+    return x + bubbleWidth <= width - 8.0 ? x : -1.0;
+}
+
+// 根据当前按钮下标、顶部当前可见按钮总数以及横滑手势的位移/速度，返回目标按钮下标；
+// 若无需切换（按钮数 <= 1、纵向为主、未达切换阈值、或已处左右边界），返回 -1。
+static inline int DKInsTopBarSwipeTargetIndex(int currentIndex,
+                                              int tabCount,
+                                              double dx,
+                                              double dy,
+                                              double velocityX,
+                                              int ended) {
+    if (tabCount <= 1 || currentIndex < 0 || currentIndex >= tabCount) return -1;
+    // Reels / 好友双栏只接受好友右滑返回，左滑保留给原生作者主页或图集。
+    if (tabCount == 2 && dx < 0.0) return -1;
+    if (!isfinite(dx) || !isfinite(dy)) return -1;
+    double vx = isfinite(velocityX) ? velocityX : 0.0;
+    double absDx = fabs(dx);
+    double absDy = fabs(dy);
+    if (absDx < 20.0 || absDy > 42.0 || absDx < absDy * 1.35) return -1;
+
+    // 手指向左滑 (dx < 0) → 切到右侧下一个顶部按钮 (+1)；手指向右滑 (dx > 0) → 切到左侧上一个顶部按钮 (-1)。
+    int step = (dx < 0.0) ? 1 : -1;
+    int nextIndex = currentIndex + step;
+    if (nextIndex < 0 || nextIndex >= tabCount) return -1;
+
+    if (!ended) {
+        // 拖拽中仅在非常明确的横向滑程 (>= 88pt) 且未折返时提前响应。
+        if (absDx >= 88.0 && (dx * vx >= -80.0)) return nextIndex;
+        return -1;
+    }
+
+    int dragCommit = (absDx >= 48.0 && (dx * vx >= -120.0));
+    int flickCommit = (absDx >= 24.0 && fabs(vx) >= 360.0 && (dx * vx > 0.0));
+    return (dragCommit || flickCommit) ? nextIndex : -1;
 }
 
 /* === 4. Instagram 互动数字格式化器 === */

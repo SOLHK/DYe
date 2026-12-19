@@ -16,10 +16,13 @@
 /// 顶栏材质：支持模糊玻璃 / 清透玻璃 / 柔性粉雾（非玻璃哑光雾白）/ 粉雾玻璃（透明粉雾液态玻璃）以及视频同款樱粉微光选中块。
 typedef struct {
     BOOL clear;
-    BOOL lightContent;  // 文字为深色的浅色页面
-    BOOL matte;         // 视频同款柔性粉雾（非液态/非模糊玻璃）
-    BOOL pinkMist;      // 视频同款色系粉雾玻璃（透明液态玻璃 + 樱粉微光与珍珠粉雾底色）
-    BOOL sakuraPill;    // 视频同款柔粉微光选中色
+    BOOL lightContent;   // 顶栏当前前景是否为深色文字（浅色玻璃底）
+    BOOL tintlessLight;  // 浅色外观模式：无黑色底色的清透液态玻璃
+    BOOL matte;          // 视频同款柔性粉雾（非液态/非模糊玻璃）
+    BOOL pinkMist;       // 视频同款色系粉雾玻璃（透明液态玻璃 + 樱粉微光与珍珠粉雾底色）
+    BOOL sakuraPill;     // 视频同款柔粉微光选中色
+    BOOL forceDarkInk;   // 浅色模糊玻璃遇到抖音白色频道字时强制深色字
+    BOOL forceLightInk;  // 深色玻璃（如跟随系统深色 + 抖音浅色）遇到抖音深色频道字时强制白色字
 } DKTopBarGlassMaterial;
 
 #ifdef __cplusplus

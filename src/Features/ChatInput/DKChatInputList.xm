@@ -3,21 +3,37 @@
 //  DYKiller
 //
 //  原生布局读取当前几何并写回列表容器、表格与 inset。每轮快照计算前撤掉本模块的延伸，
-//  布局后将列表上沿延伸到物理顶部，非键盘态再延伸到底部；inset 与 offset 同步补偿。
+//  布局后将列表上沿延伸到物理顶部，底部延伸到键盘上沿或页面底部；inset 与 offset 同步补偿。
 //  居中头像加高顶部区域时，top inset 再让出加高量。按列表上沿定位的未读提示补回上沿延伸与让位量；
 //  按列表高度定位的底部提示（回到最新 / 新消息）扣掉底部延伸量，上沿伸缩时保持屏幕位置。
 //
 
 #import "DKChatInputList.h"
 #import "DKChatInput.h"
+#import "DKChatInputLayout.h"
 #import "DKChatTopBar.h"
 #import "DKGlassGuard.h"
 #import "DouyinHeaders.h"
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 
-// 系统键盘输入形态，键盘弹出时列表保持原生（止于输入行上沿）。
+static Class sDKChatTextKitLabelCls = Nil;
+static BOOL gDKChatWritingAsyncLayerContents = NO;
+
+static UIView *DKChatFindTextKitLabelForLayer(CALayer *layer) {
+    if (!layer || !sDKChatTextKitLabelCls) return nil;
+    id del = layer.delegate;
+    if (del && [del isKindOfClass:sDKChatTextKitLabelCls]) return (UIView *)del;
+    CALayer *sup = layer.superlayer;
+    id supDel = sup.delegate;
+    if (supDel && [supDel isKindOfClass:sDKChatTextKitLabelCls]) return (UIView *)supDel;
+    return nil;
+}
+
+// 系统键盘输入形态，键盘弹出时只延伸至输入行下沿。
 static const long long kDKChatInputTypeKeyboard = 1;
 
+static char kDKChatListBottomEdgeHiddenKey;
 static char kDKChatListExtensionKey;    // 表格上记本模块加上的延伸量
 static char kDKChatListTopExtensionKey;
 static char kDKChatListTopPadKey;
@@ -35,11 +51,6 @@ static UITableView *DKChatListTable(id component, UIView **container) {
     if (table.superview != list.view || list.view.superview != host.view) return nil;
     *container = list.view;
     return table;
-}
-
-static BOOL DKChatListWanted(id component) {
-    IESIMInputViewController *input = (id)DKChatInputController(component);
-    return DKChatInputGlassWanted(input) && input.currentInputType != kDKChatInputTypeKeyboard;
 }
 
 // 容器、表格高度与底部 inset 同步改变 delta，offset 写回原值（表格 setFrame: 触发的原生贴底会挪动它）。
@@ -123,20 +134,41 @@ static void DKChatListCollapse(UIView *container, UITableView *table) {
 }
 
 static void DKChatListExtend(id component, UIView *container, UITableView *table) {
-    if (DKChatInputGlassWanted(DKChatInputController(component))) {
-        CGFloat top = CGRectGetMinY(container.frame) - CGRectGetMinY(container.superview.bounds);
-        if (top > 0.0) {
-            objc_setAssociatedObject(table, &kDKChatListTopExtensionKey, @(top), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            DKChatListShiftTop(container, table, top);
-        }
-        CGFloat pad = DKChatTopHeaderExtra(((AWEIMComponentBase *)component).context.hostViewController);
-        if (pad > 0.0) {
-            objc_setAssociatedObject(table, &kDKChatListTopPadKey, @(pad), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            DKChatListPadTop(table, pad);
+    IESIMInputViewController *input = (id)DKChatInputController(component);
+    BOOL glass = DKChatInputGlassWanted(input);
+    if (@available(iOS 26.0, *)) {
+        // The system bottom edge belongs behind the stock composer. With the
+        // list extended beneath a clear composer it can cover that entire strip.
+        UIScrollEdgeEffect *bottom = table.bottomEdgeEffect;
+        NSNumber *saved = objc_getAssociatedObject(table, &kDKChatListBottomEdgeHiddenKey);
+        if (glass) {
+            if (!saved) objc_setAssociatedObject(table, &kDKChatListBottomEdgeHiddenKey, @(bottom.hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (!bottom.hidden) bottom.hidden = YES;
+        } else if (saved) {
+            bottom.hidden = saved.boolValue;
+            objc_setAssociatedObject(table, &kDKChatListBottomEdgeHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
     }
-    if (!DKChatListWanted(component)) return;
-    CGFloat extension = CGRectGetMaxY(container.superview.bounds) - CGRectGetMaxY(container.frame);
+    if (!glass) return;
+    CGFloat top = CGRectGetMinY(container.frame) - CGRectGetMinY(container.superview.bounds);
+    if (top > 0.0) {
+        objc_setAssociatedObject(table, &kDKChatListTopExtensionKey, @(top), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKChatListShiftTop(container, table, top);
+    }
+    CGFloat pad = DKChatTopHeaderExtra(((AWEIMComponentBase *)component).context.hostViewController);
+    if (pad > 0.0) {
+        objc_setAssociatedObject(table, &kDKChatListTopPadKey, @(pad), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        DKChatListPadTop(table, pad);
+    }
+    CGFloat bottom = CGRectGetMaxY(container.superview.bounds);
+    if (input.currentInputType == kDKChatInputTypeKeyboard) {
+        // The input VC's root ends at the keyboard; its panel subview
+        // extends below it. Only expose the strip behind the floating row.
+        UIView *row = input.viewIfLoaded;
+        if (row.superview != container.superview) return;
+        bottom = MIN(bottom, CGRectGetMaxY(row.frame));
+    }
+    CGFloat extension = bottom - CGRectGetMaxY(container.frame);
     if (extension < 1.0) return;
     objc_setAssociatedObject(table, &kDKChatListExtensionKey, @(extension), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     DKChatListShift(container, table, extension);
@@ -238,9 +270,103 @@ static CGRect DKChatListTipsFrame(UIView *tips, CGRect frame) {
 %end
 %end
 
+@interface DKChatReusableCellHookTarget : UITableViewCell
+- (void)renderWithHolder:(id)holder;
+@end
+
+%group DKChatDarkBubbleCellHooks
+%hook DKChatReusableCellHookTarget
+- (void)prepareForReuse {
+    UITableViewCell *cell = (UITableViewCell *)self;
+    DKChatSyncDarkBubbleSubtree(cell.contentView ?: cell, YES);
+    %orig;
+}
+- (void)renderWithHolder:(id)holder {
+    %orig;
+    UITableViewCell *cell = (UITableViewCell *)self;
+    DKChatSyncDarkBubbleSubtree(cell.contentView ?: cell, NO);
+}
+- (void)layoutSubviews {
+    %orig;
+    UITableViewCell *cell = (UITableViewCell *)self;
+    DKChatSyncDarkBubbleSubtree(cell.contentView ?: cell, NO);
+}
+%end
+%end
+
+@interface DKChatTextKitLabelHookTarget : UIView
+- (void)setAttributedText:(NSAttributedString *)attr;
+- (void)setEngine:(id)engine;
+- (void)textKitEngine:(id)engine didChangeAttributedString:(NSAttributedString *)attr;
+@end
+
+%group DKChatDarkBubbleLabelHooks
+%hook DKChatTextKitLabelHookTarget
+- (void)setAttributedText:(NSAttributedString *)attr {
+    %orig;
+    DKChatSyncDarkBubbleLabel((UIView *)self, NO);
+}
+- (void)setEngine:(id)engine {
+    %orig;
+    DKChatSyncDarkBubbleLabel((UIView *)self, NO);
+}
+- (void)textKitEngine:(id)engine didChangeAttributedString:(NSAttributedString *)attr {
+    %orig;
+    DKChatSyncDarkBubbleLabel((UIView *)self, NO);
+}
+- (void)didMoveToWindow {
+    %orig;
+    UIView *v = (UIView *)self;
+    if (v.window) DKChatSyncDarkBubbleLabel(v, NO);
+}
+- (void)layoutSubviews {
+    %orig;
+    DKChatSyncDarkBubbleLabel((UIView *)self, NO);
+}
+%end
+%end
+
+@interface DKChatTextKitAsyncLayerHookTarget : CALayer
+@end
+
+%group DKChatDarkBubbleAsyncLayerHooks
+%hook DKChatTextKitAsyncLayerHookTarget
+- (void)setContents:(id)contents {
+    if (!gDKChatWritingAsyncLayerContents && contents
+        && CFGetTypeID((__bridge CFTypeRef)contents) == CGImageGetTypeID()) {
+        CALayer *layer = (CALayer *)self;
+        UIView *ownerLabel = DKChatFindTextKitLabelForLayer(layer);
+        if (ownerLabel && DKChatBubbleHasDarkSolidBacking(ownerLabel)) {
+            CGImageRef whiteCG = DKChatCreateWhiteBubbleTextCGImage((__bridge CGImageRef)contents);
+            if (whiteCG) {
+                id whiteObj = (__bridge_transfer id)whiteCG;
+                gDKChatWritingAsyncLayerContents = YES;
+                %orig(whiteObj);
+                gDKChatWritingAsyncLayerContents = NO;
+                return;
+            }
+        }
+    }
+    %orig(contents);
+}
+%end
+%end
+
 %ctor {
     gDKChatListComponents = [NSHashTable weakObjectsHashTable];
     if (DKGlassOSAvailable()) {
         %init(DKChatInputListHooks);
+    }
+    Class reusableCellCls = NSClassFromString(@"AWEIMReusableCommonCell");
+    if (reusableCellCls && [reusableCellCls instancesRespondToSelector:NSSelectorFromString(@"renderWithHolder:")]) {
+        %init(DKChatDarkBubbleCellHooks, DKChatReusableCellHookTarget = reusableCellCls);
+    }
+    sDKChatTextKitLabelCls = NSClassFromString(@"IESIMTextKitLabel");
+    if (sDKChatTextKitLabelCls) {
+        %init(DKChatDarkBubbleLabelHooks, DKChatTextKitLabelHookTarget = sDKChatTextKitLabelCls);
+    }
+    Class asyncLayerCls = NSClassFromString(@"IESIMYYTextAsyncLayer");
+    if (asyncLayerCls) {
+        %init(DKChatDarkBubbleAsyncLayerHooks, DKChatTextKitAsyncLayerHookTarget = asyncLayerCls);
     }
 }

@@ -46,9 +46,8 @@ static BOOL DKTipsColorOpaque(UIColor *color) {
 }
 
 static UIUserInterfaceStyle DKTipsStyleForView(UIView *view) {
-    UIUserInterfaceStyle style = view.window.windowScene.traitCollection.userInterfaceStyle;
+    UIUserInterfaceStyle style = DKPluginInterfaceStyle(view);
     if (style == UIUserInterfaceStyleUnspecified) style = gGlassStyle;
-    if (style == UIUserInterfaceStyleUnspecified) style = view.traitCollection.userInterfaceStyle;
     return style == UIUserInterfaceStyleUnspecified ? UIUserInterfaceStyleLight : style;
 }
 
@@ -140,8 +139,8 @@ static void DKTipsObserveStyle(UIView *host) API_AVAILABLE(ios(26.0)) {
     if (!scene || scene == gObservedScene) return;
     gObservedScene = scene;
     [scene registerForTraitChanges:@[ UITraitUserInterfaceStyle.class ]
-                       withHandler:^(UIWindowScene *changed, __unused UITraitCollection *previous) {
-        DKTipsApplyStyle(changed.traitCollection.userInterfaceStyle, YES);
+                       withHandler:^(__unused UIWindowScene *changed, __unused UITraitCollection *previous) {
+        DKTipsApplyStyle(DKPluginInterfaceStyle(nil), YES);
     }];
 }
 
@@ -369,5 +368,13 @@ static void DKTipsSync(AWEIMBottomTipsContainerView *container) API_AVAILABLE(io
 
     if (DKGlassOSAvailable()) {
         %init(DKShareTipsGlassHooks);
+        [NSNotificationCenter.defaultCenter addObserverForName:DKPluginAppearanceDidChangeNotification
+                                                        object:nil
+                                                         queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(__unused NSNotification *note) {
+            if (@available(iOS 26.0, *)) {
+                DKTipsApplyStyle(DKPluginInterfaceStyle(nil), YES);
+            }
+        }];
     }
 }

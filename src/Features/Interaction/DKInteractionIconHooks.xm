@@ -1032,7 +1032,7 @@ NSDictionary *DKInteractionIconsStatus(void) {
 - (void)viewWillDisappear:(BOOL)animated {
     %orig;
     id<UIViewControllerTransitionCoordinator> coord = self.transitionCoordinator;
-    if (coord) {
+    if (coord && (coord.initiallyInteractive || coord.isInteractive)) {
         __weak UIViewController *weakSelf = self;
         [coord animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
             UIViewController *strongSelf = weakSelf;
@@ -1040,6 +1040,8 @@ NSDictionary *DKInteractionIconsStatus(void) {
                 DKNotifyCommentPanelClose(strongSelf);
             }
         }];
+    } else if (self.isBeingDismissed || self.isMovingFromParentViewController || self.navigationController.isBeingDismissed) {
+        DKNotifyCommentPanelClose(self);
     }
 }
 
@@ -1062,7 +1064,7 @@ NSDictionary *DKInteractionIconsStatus(void) {
 - (void)viewWillDisappear:(BOOL)animated {
     %orig;
     id<UIViewControllerTransitionCoordinator> coord = self.transitionCoordinator;
-    if (coord) {
+    if (coord && (coord.initiallyInteractive || coord.isInteractive)) {
         __weak UIViewController *weakSelf = self;
         [coord animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
             UIViewController *strongSelf = weakSelf;
@@ -1070,6 +1072,8 @@ NSDictionary *DKInteractionIconsStatus(void) {
                 DKNotifySharePanelClose(strongSelf);
             }
         }];
+    } else if (self.isBeingDismissed || self.isMovingFromParentViewController || self.navigationController.isBeingDismissed) {
+        DKNotifySharePanelClose(self);
     }
 }
 
@@ -1092,7 +1096,7 @@ NSDictionary *DKInteractionIconsStatus(void) {
 - (void)viewWillDisappear:(BOOL)animated {
     %orig;
     id<UIViewControllerTransitionCoordinator> coord = self.transitionCoordinator;
-    if (coord) {
+    if (coord && (coord.initiallyInteractive || coord.isInteractive)) {
         __weak UIViewController *weakSelf = self;
         [coord animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
             UIViewController *strongSelf = weakSelf;
@@ -1100,6 +1104,8 @@ NSDictionary *DKInteractionIconsStatus(void) {
                 DKNotifySharePanelClose(strongSelf);
             }
         }];
+    } else if (self.isBeingDismissed || self.isMovingFromParentViewController || self.navigationController.isBeingDismissed) {
+        DKNotifySharePanelClose(self);
     }
 }
 

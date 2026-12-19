@@ -49,7 +49,7 @@ static CGFloat DKInteractionScale(NSString *key) {
 
 // 设置的上移量；视频时长显示在进度条上方时至少为它要的让位高度。view 为右侧栈或进度条容器。
 CGFloat DKInteractionAppearanceOffset(UIView *view) {
-    return MAX(DKAdjustValue(DKKeyInteractionOffset), DKProgressTimeLift(view));
+    return DKAdjustValue(DKKeyInteractionOffset) + DKProgressTimeLift(view);
 }
 
 static BOOL DKInteractionGeometryActive(UIView *view) {

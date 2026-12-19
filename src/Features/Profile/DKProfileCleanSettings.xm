@@ -85,6 +85,16 @@ static AWESettingItemModel *DKProfileCleanTabItem(NSString *key, NSString *title
         DKSettingsRegister(key, ^AWESettingItemModel *{ return DKProfileCleanChoiceItem(key, title, info); });
     }
 
+    for (NSArray<NSString *> *entry in @[ @[ DKKeyProfileHidePrivateWorks, @"显示私密作品" ],
+                                         @[ DKKeyProfileHideMixManager, @"显示合集管理" ] ]) {
+        NSString *key = entry[0], *title = entry[1];
+        DKSettingsRegister(key, ^AWESettingItemModel *{
+            AWESettingItemModel *item = DKMakeInvertedSwitch(key, title, @"控制作品分页上方的入口，原生和 Instagram 风格共用。");
+            DKSettingsOnChange(item, DKProfileCleanOnMain(DKProfileMixRefresh));
+            return item;
+        });
+    }
+
     NSArray<NSArray<NSString *> *> *tabs = @[
         @[ DKKeyProfileRemovePostTab, @"移除作品", @"作品" ],
         @[ DKKeyProfileRemoveDailyTab, @"移除日常", @"日常" ],

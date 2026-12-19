@@ -44,7 +44,9 @@
 #import "DKCommentPadBackdrop.h"
 #import "DKGlassFlexView.h"
 #import "DKGlassGuard.h"
+#import "DKInstagramRuntimeBridge.h"
 #import "DKInstagramStyle.h"
+#import "DKInstagramSystemThemeSync.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
 #import "DKUtils.h"
@@ -97,6 +99,7 @@ static char kGlassClearModeKey;         // 玻璃：当前 effect 是否按 Clea
 static char kGlassMaterializingKey;     // 玻璃：已排入 materialize，防止重复排队
 static char kFoldMaskedHiddenKey;       // 被折叠条盖住的兄弟：抖音原本的 hidden
 static char kDarkInkOrigTextColorKey;   // 暗色反色：UILabel/UITextView 原 textColor
+static char kDetailEditorInkKey, kDetailTypingColorKey;
 static char kDarkInkOrigAttrTextKey;    // 暗色反色：UILabel/YYLabel 原 attributedText
 static char kDarkInkOrigLayoutKey;      // 暗色反色：YYLabel 原 textLayout
 static char kDarkInkAppliedLayoutKey;   // 暗色反色：YYLabel 已应用的反色 textLayout
@@ -106,8 +109,14 @@ static char kDarkInkOrigTintKey;        // 暗色反色：UITextView 原 tintCol
 static char kDarkInkOrigPlaceholderColorKey; // 暗色反色：AWEGrowingTextView 原 placeholderColor
 static char kDarkInkImageAnalyzedKey;   // UIImage 单色暗图判定缓存（@(YES/NO)）
 static char kDarkInkImageWhiteKey;      // UIImage 白色反色图缓存
+static char kLightInkImageAnalyzedKey;  // UIImage 单色亮图判定缓存（@(YES/NO)）
+static char kLightInkImageDarkKey;      // UIImage 深色反色图缓存
 
+static char kDarkInkCellStampKey;
+static char kPanelSweptSizeKey;
+static NSUInteger gDarkInkGeneration = 1;
 static BOOL gDarkInkActive = NO;
+static NSInteger gCommentInkMode = 0;   // 0 = 原生，1 = 暗色玻璃反白字，2 = 浅色玻璃反深字
 static BOOL gDarkInkWriting = NO;
 static NSHashTable<UIView *> *gDarkInkViews = nil;
 
@@ -183,29 +192,26 @@ static BOOL DKColorsEqual(UIColor *lhs, UIColor *rhs) {
 
 static BOOL DKCommentGlassUsesClearMaterial(void);
 
-// 2.0.7：非 INS 风格的「模糊玻璃」（Regular）固定走深色磨砂。评论面板永远压在视频上，
-// 浅色模式下跟随场景 trait 会得到一块灰白雾，抖音的灰色昵称/时间/图标在上面几乎读不出来；
-// 深色磨砂配合下方的暗色反色（白字白图标），与旧版 DYKiller 的黑色模糊观感一致。
-// 清透玻璃仍按场景 trait 染色；INS 风格有自己的配色，不受影响。
-static BOOL DKCommentGlassForcesDarkBlur(void) {
-    return !DKCommentGlassUsesClearMaterial() && !DKInstagramStyleEnabled();
-}
-
+// 评论区材质深浅色统一由全局「深浅色外观跟随」（跟随系统 / 跟随抖音）驱动，
+// 清透玻璃与模糊玻璃均一致响应，不再将模糊玻璃硬锁为暗色。
 static UIUserInterfaceStyle DKCommentResolvedStyle(UIUserInterfaceStyle sceneStyle) {
-    if (DKCommentGlassForcesDarkBlur()) return UIUserInterfaceStyleDark;
     return sceneStyle;
 }
 
 static UIUserInterfaceStyle DKGlassStyleForView(UIView *view) {
-    if (DKCommentGlassForcesDarkBlur()) return UIUserInterfaceStyleDark;
-    UIUserInterfaceStyle style = view.window.windowScene.traitCollection.userInterfaceStyle;
+    UIUserInterfaceStyle style = DKPluginInterfaceStyle(view);
     if (style == UIUserInterfaceStyleUnspecified) style = gGlassStyle;
-    if (style == UIUserInterfaceStyleUnspecified) style = view.traitCollection.userInterfaceStyle;
-    return style == UIUserInterfaceStyleUnspecified ? UIUserInterfaceStyleLight : style;
+    return style == UIUserInterfaceStyleDark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
 }
 
 static BOOL DKCommentGlassEnabled(void) {
     return DKGlassOSAvailable() && DKPrefBool(DKKeyCommentGlass);
+}
+
+static BOOL DKCommentFloatingCapsuleGlassOnlyEnabled(void) {
+    return DKGlassOSAvailable() && !DKPrefBool(DKKeyCommentGlass)
+        && DKPrefBool(DKKeyCommentFloatingInputBar)
+        && DKPrefDisplayMode(DKKeyCommentReplyBottomBarMode) == DKDisplayModeShow;
 }
 
 UIUserInterfaceStyle DKCommentGlassEffectiveStyle(void) {
@@ -328,8 +334,8 @@ static void DKObserveGlassStyle(UIView *host) API_AVAILABLE(ios(26.0)) {
     if (!scene || scene == gObservedScene) return;
     gObservedScene = scene;
     [scene registerForTraitChanges:@[ UITraitUserInterfaceStyle.class ]
-                       withHandler:^(UIWindowScene *changed, __unused UITraitCollection *previous) {
-        DKApplyGlassStyle(changed.traitCollection.userInterfaceStyle, YES);
+                       withHandler:^(__unused UIWindowScene *changed, __unused UITraitCollection *previous) {
+        DKApplyGlassStyle(DKPluginInterfaceStyle(gLastPanelSlot), YES);
     }];
 }
 
@@ -367,8 +373,27 @@ static UIView *DKInputContainer(UIViewController *controller) {
     return nil;
 }
 
+static BOOL DKColorHasVisibleFill(UIColor *color) {
+    return color && CGColorGetAlpha(color.CGColor) > 0.005;
+}
+
 // 输入栏里只剩一个要单独接管的槽位：输入框那枚圆角胶囊。
-// 整个输入区的底（底色槽、艾特面板、表情面板）由容器那一块玻璃统一垫，见 DKSyncInputGlass。
+// 暗色模式下抖音给输入框胶囊写入半透明底色（如 rgba(1,1,1,0.08)，alpha < 0.99），不能仅凭不透明底色过滤，
+// 否则暗色模式下输入框胶囊漏挂 UIGlassEffect、退化为平面色块。
+static BOOL DKViewContainsTextOrPlaceholder(UIView *root, NSUInteger depth) {
+    if (!root || depth > 4) return NO;
+    if ([root isKindOfClass:UITextView.class]) return YES;
+    if ([root isKindOfClass:UILabel.class]) {
+        NSString *aid = root.accessibilityIdentifier;
+        NSString *txt = ((UILabel *)root).text;
+        if ([aid containsString:@"PlaceHolder"] || txt.length > 0) return YES;
+    }
+    for (UIView *sub in root.subviews) {
+        if (DKViewContainsTextOrPlaceholder(sub, depth + 1)) return YES;
+    }
+    return NO;
+}
+
 static UIView *DKInputFieldSlot(UIView *container) {
     if (!container) return nil;
 
@@ -377,14 +402,59 @@ static UIView *DKInputFieldSlot(UIView *container) {
 
     CGSize size = container.bounds.size;
     for (UIView *candidate in candidates) {
-        // 铺满容器的是底色槽、艾特面板或表情面板，都不是胶囊——它们由容器那块玻璃统一垫。
         CGSize candidateSize = candidate.bounds.size;
         if (fabs(candidateSize.width - size.width) <= kDKSlotSizeTolerance) continue;
-        // 发送键之类的圆角控件也有底色，胶囊本身从来不是控件。
         if ([candidate isKindOfClass:UIControl.class]) continue;
         if (candidate.layer.cornerRadius > 0.0) return candidate;
     }
-    return nil;
+
+    if (size.width <= 40.0) return nil;
+
+    // 退出悬浮编辑卡片回到常驻悬浮发评胶囊时，槽位底色可能已被清为 clearColor：优先校验缓存槽位。
+    UIView *cachedField = gLastFieldSlot;
+    if (cachedField && cachedField != container && !cachedField.hidden && cachedField.alpha > 0.01
+        && [cachedField isDescendantOfView:container]) {
+        CGSize fsz = cachedField.bounds.size;
+        if (fsz.width >= size.width * 0.45 && fabs(fsz.width - size.width) > kDKSlotSizeTolerance
+            && fsz.height >= 26.0 && fsz.height <= 132.0 && cachedField.layer.cornerRadius > 4.0) {
+            return cachedField;
+        }
+    }
+
+    UIView *geometryFallback = nil;
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:container];
+    NSUInteger d = 0, levelEnd = queue.count;
+    for (NSUInteger cursor = 0; cursor < queue.count; ++cursor) {
+        if (cursor == levelEnd) {
+            ++d;
+            levelEnd = queue.count;
+        }
+        UIView *cur = queue[cursor];
+        if (cur != container && !cur.hidden && cur.alpha > 0.01
+            && ![cur isKindOfClass:UIVisualEffectView.class]
+            && ![cur isKindOfClass:UIControl.class]
+            && ![cur isKindOfClass:UILabel.class]
+            && ![cur isKindOfClass:UIImageView.class]
+            && ![NSStringFromClass(cur.class) containsString:@"FloatingEditCard"]) {
+            CGSize csz = cur.bounds.size;
+            BOOL validCapsuleSize = csz.width >= size.width * 0.45
+                && fabs(csz.width - size.width) > kDKSlotSizeTolerance
+                && csz.height >= 26.0 && csz.height <= 132.0
+                && cur.layer.cornerRadius > 4.0;
+            if (validCapsuleSize) {
+                BOOL hasFillOrManaged = objc_getAssociatedObject(cur, &kSlotOriginalColorKey) != nil
+                    || DKColorHasVisibleFill(cur.backgroundColor);
+                if (hasFillOrManaged) {
+                    return cur;
+                }
+                if (!geometryFallback && (cur.layer.cornerRadius >= 12.0 || DKViewContainsTextOrPlaceholder(cur, 0))) {
+                    geometryFallback = cur;
+                }
+            }
+        }
+        if (d < 4) [queue addObjectsFromArray:cur.subviews];
+    }
+    return geometryFallback;
 }
 
 #pragma mark - 玻璃层
@@ -414,6 +484,7 @@ static BOOL DKGlassShapeIsBar(DKGlassShape shape) {
 static void DKSyncPanelGlassHeight(void);
 static void DKClearCoverLayers(UIView *slot, NSUInteger maxDepth);
 static void DKApplyDarkInkToViewTree(UIView *root, NSUInteger depth);
+static void DKApplyGlassShape(UIVisualEffectView *glass, UIView *slot, DKGlassShape shape) API_AVAILABLE(ios(26.0));
 
 // 输入栏那块玻璃。它带 FlexibleWidth|FlexibleHeight，输入栏容器在常驻态与回复态之间
 // 改尺寸（82 ↔ 545）时 UIKit 会跟着改它的 bounds，于是本回调必然被调用一次。
@@ -448,23 +519,119 @@ static void DKApplyDarkInkToViewTree(UIView *root, NSUInteger depth);
 
 // 先以 nil effect 建好视图；挂上视图树并完成几何后再走系统 materialize。
 // 用 DKGlassFlexView 而不是裸 UIVisualEffectView：它多一条触摸源重定向，除此之外行为一致。
+// 输入框那块玻璃：常驻 36pt 高为胶囊，键盘弹起多行编辑涨到 68pt+ 时必须在同一次 layoutSubviews
+// 立即切回 18pt 固定圆角矩形，避免 34pt 半圆弧线切进左上角输入文字与占位语（修复图一）。
+@interface DKCommentFieldGlassView : DKGlassFlexView {
+    CGSize _dkFieldShapeSize;
+}
+@end
+
+@implementation DKCommentFieldGlassView
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGSize size = self.bounds.size;
+    if (self.superview && (fabs(size.width - _dkFieldShapeSize.width) > 0.5
+                           || fabs(size.height - _dkFieldShapeSize.height) > 0.5)) {
+        _dkFieldShapeSize = size;
+        if (@available(iOS 26.0, *)) {
+            DKApplyGlassShape(self, self.superview, DKGlassShapeField);
+        }
+    }
+}
+
+@end
+
 static UIVisualEffectView *DKMakeGlassShell(DKGlassShape shape) API_AVAILABLE(ios(26.0)) {
-    Class shellClass = DKGlassShapeIsBar(shape) ? DKCommentBarGlassView.class : DKGlassFlexView.class;
+    Class shellClass = DKGlassShapeIsBar(shape)
+        ? DKCommentBarGlassView.class
+        : (shape == DKGlassShapeField ? DKCommentFieldGlassView.class : DKGlassFlexView.class);
     DKGlassFlexView *glass = [[shellClass alloc] initWithEffect:nil];
     glass.userInteractionEnabled = NO;
     glass.alpha = 1.0;
+    glass.layer.cornerCurve = kCACornerCurveContinuous;
     // 输入框与输入栏都会在常驻态与回复态之间改变尺寸；交给 UIKit 按槽位 bounds 自动跟随。
     glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     return glass;
 }
 
-// 顶部：同心圆角 + 槽位实时半径作下限，保证折射与高光所需的有效圆角。
-// 胶囊：系统 capsuleConfiguration，正方形/扁矩形上都保证有效圆角 > 0。
+static const CGFloat kDKCommentUnifiedContinuousTopRadius = 30.0;
+static char kDKCommentUnifiedCornerAppliedKey;
+
+static void DKApplyContinuousTopCornersToClipView(UIView *view, CGFloat radius) {
+    if (!view) return;
+    CACornerMask topMask = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+    if (fabs(view.layer.cornerRadius - radius) > 0.05) {
+        view.layer.cornerRadius = radius;
+    }
+    if (view.layer.cornerCurve != kCACornerCurveContinuous) {
+        view.layer.cornerCurve = kCACornerCurveContinuous;
+    }
+    if (view.layer.maskedCorners != topMask) {
+        view.layer.maskedCorners = topMask;
+    }
+    if (@available(iOS 26.0, *)) {
+        UICornerRadius *top = [UICornerRadius fixedRadius:radius];
+        UICornerRadius *flat = [UICornerRadius fixedRadius:0.0];
+        view.cornerConfiguration = (radius > 0.0)
+            ? [UICornerConfiguration configurationWithUniformTopRadius:top
+                                                      bottomLeftRadius:flat
+                                                     bottomRightRadius:flat]
+            : [UICornerConfiguration configurationWithUniformRadius:flat];
+    }
+}
+
+void DKCommentSyncPanelContinuousTopCorners(UIViewController *controller) {
+    if (!controller || !controller.isViewLoaded) return;
+    UIView *panel = DKPanelSlot(controller);
+    if (!panel) return;
+
+    BOOL fullscreen = DKCommentFullPanelOnScreen();
+    CGFloat targetRadius = fullscreen ? 0.0 : kDKCommentUnifiedContinuousTopRadius;
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    objc_setAssociatedObject(panel, &kDKCommentUnifiedCornerAppliedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    panel.layer.masksToBounds = YES;
+    DKApplyContinuousTopCornersToClipView(panel, targetRadius);
+
+    // 同步紧贴面板顶边（y <= 1pt）的满宽裁切子容器（如顶部包装容器或顶对齐 UICollectionView），
+    // 确保子层不会以 0pt 直角或 8pt 圆弧切穿 30pt G2 连续曲率玻璃高光边。
+    CGFloat panelW = CGRectGetWidth(panel.bounds);
+    if (panelW > 120.0) {
+        for (UIView *sub in panel.subviews) {
+            if ([sub isKindOfClass:UIVisualEffectView.class]) continue;
+            if (!sub.clipsToBounds && !sub.layer.masksToBounds
+                && ![objc_getAssociatedObject(sub, &kDKCommentUnifiedCornerAppliedKey) boolValue]) {
+                continue;
+            }
+            if (CGRectGetMinY(sub.frame) <= 1.0 && CGRectGetWidth(sub.bounds) >= panelW - 2.0
+                && CGRectGetHeight(sub.bounds) >= 44.0) {
+                objc_setAssociatedObject(sub, &kDKCommentUnifiedCornerAppliedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                DKApplyContinuousTopCornersToClipView(sub, targetRadius);
+            }
+        }
+    }
+
+    if (@available(iOS 26.0, *)) {
+        UIVisualEffectView *panelGlass = objc_getAssociatedObject(panel, &kSlotGlassKey);
+        if ([panelGlass isKindOfClass:UIVisualEffectView.class]) {
+            DKApplyGlassShape(panelGlass, panel, DKGlassShapeTopRounded);
+        }
+    }
+    [CATransaction commit];
+}
+
+// 顶部：半屏评论区（原生模式与 Instagram 风格）统一采用 30pt G2 连续曲率（kCACornerCurveContinuous + UICornerConfiguration），
+// 消除原生模式下 8pt 圆弧宿主硬裁切同心玻璃折射边造成的直角切边，并补齐 INS 模式下玻璃层自身的连续曲率。
+// 胶囊：系统 capsuleConfiguration + 连续曲率，多行展开态为 18pt 连续曲率圆角矩形。
 static void DKApplyGlassShape(UIVisualEffectView *glass, UIView *slot, DKGlassShape shape)
     API_AVAILABLE(ios(26.0)) {
+    glass.layer.cornerCurve = kCACornerCurveContinuous;
     // cornerConfiguration 是 nonnull，且形状会在 BarFlat / BarRounded 之间来回切，
     // 必须显式写回 0 半径，不能留着上一次的圆角。
     if (shape == DKGlassShapeBarFlat) {
+        glass.layer.cornerRadius = 0.0;
         glass.cornerConfiguration =
             [UICornerConfiguration configurationWithUniformRadius:[UICornerRadius fixedRadius:0.0]];
         return;
@@ -473,39 +640,59 @@ static void DKApplyGlassShape(UIVisualEffectView *glass, UIView *slot, DKGlassSh
     // 观感就是胶囊；加图或多行涨到 124pt 时它是圆角矩形。而文字与图片缩略图是槽位的**兄弟视图**，
     // 画在玻璃上面、不受槽位裁剪，写死 capsule 会把两侧收进 62pt，把它们甩到玻璃外面。
     if (shape == DKGlassShapeField) {
+        CGFloat h = CGRectGetHeight(slot.bounds);
+        if (h <= 1.0) h = CGRectGetHeight(glass.bounds);
         CGFloat radius = slot.layer.cornerRadius;
-        glass.cornerConfiguration = radius > 0.0
-            ? [UICornerConfiguration configurationWithUniformRadius:[UICornerRadius fixedRadius:radius]]
-            : [UICornerConfiguration capsuleConfiguration];
+        glass.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner
+                                  | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+        if (h >= 24.0 && h <= 46.0) {
+            glass.layer.cornerRadius = h * 0.5;
+            glass.cornerConfiguration = [UICornerConfiguration capsuleConfiguration];
+        } else {
+            // Swift 输入框槽位 UIView 默认 layer.cornerRadius == 0，多行展开态 (h=68pt+) 严禁退回 capsuleConfiguration
+            CGFloat multiLineRadius = (radius >= 8.0 && radius <= 22.0) ? radius : 18.0;
+            glass.layer.cornerRadius = multiLineRadius;
+            glass.cornerConfiguration =
+                [UICornerConfiguration configurationWithUniformRadius:[UICornerRadius fixedRadius:multiLineRadius]];
+        }
         return;
     }
 
-    if (shape == DKGlassShapeTopRounded && DKInstagramStyleEnabled() && !DKCommentFullPanelOnScreen()) {
-        UICornerRadius *top = [UICornerRadius fixedRadius:30.0];
-        glass.cornerConfiguration =
-            [UICornerConfiguration configurationWithUniformTopRadius:top
-                                                    bottomLeftRadius:nil
-                                                   bottomRightRadius:nil];
+    if (shape == DKGlassShapeTopRounded) {
+        BOOL fullscreen = DKCommentFullPanelOnScreen();
+        CGFloat topR = fullscreen ? 0.0 : kDKCommentUnifiedContinuousTopRadius;
+        UICornerRadius *top = [UICornerRadius fixedRadius:topR];
+        UICornerRadius *flat = [UICornerRadius fixedRadius:0.0];
+        glass.layer.cornerRadius = topR;
+        glass.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+        glass.cornerConfiguration = fullscreen
+            ? [UICornerConfiguration configurationWithUniformRadius:flat]
+            : [UICornerConfiguration configurationWithUniformTopRadius:top
+                                                      bottomLeftRadius:flat
+                                                     bottomRightRadius:flat];
         return;
     }
 
     CGFloat floor = slot.layer.cornerRadius;
     if (floor <= 0.0) floor = kDKTopRadiusFloor;
-    UICornerRadius *top = [UICornerRadius containerConcentricRadiusWithMinimum:floor];
+    UICornerRadius *top = [UICornerRadius fixedRadius:floor];
+    UICornerRadius *flat = [UICornerRadius fixedRadius:0.0];
+    glass.layer.cornerRadius = floor;
+    glass.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
     glass.cornerConfiguration =
         [UICornerConfiguration configurationWithUniformTopRadius:top
-                                                bottomLeftRadius:nil
-                                               bottomRightRadius:nil];
+                                                bottomLeftRadius:flat
+                                               bottomRightRadius:flat];
 }
 
-// 仅在 effect 仍为 nil 时写入，让系统 materialize 动画跑一次。
-static void DKMaterializeGlass(UIVisualEffectView *glass, UIViewController *controller)
+// 仅在 effect 仍为 nil 时同步无动画写入材质，首帧即具备完整液态玻璃折射，彻底消除评论区打开与输入框切换时的空白闪烁。
+static void DKMaterializeGlass(UIVisualEffectView *glass, __unused UIViewController *controller)
     API_AVAILABLE(ios(26.0)) {
     if (!glass || glass.effect || [objc_getAssociatedObject(glass, &kGlassMaterializingKey) boolValue]) return;
     objc_setAssociatedObject(glass, &kGlassMaterializingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
-    DKRunGlassAnimation(controller, YES, ^{
-        if (!glass.superview || !DKCommentGlassEnabled()) {
+    [UIView performWithoutAnimation:^{
+        if (!glass.superview || (!DKCommentGlassEnabled() && !DKCommentFloatingCapsuleGlassOnlyEnabled())) {
             objc_setAssociatedObject(glass, &kGlassMaterializingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             return;
         }
@@ -516,24 +703,29 @@ static void DKMaterializeGlass(UIVisualEffectView *glass, UIViewController *cont
         glass.overrideUserInterfaceStyle = DKGlassOverrideStyle(clear, style);
         DKInstallGlassEffect(glass, DKMakeCommentGlassEffect(clear, style), clear);
         objc_setAssociatedObject(glass, &kGlassMaterializingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        // 让位判据要求输入栏玻璃已写入 effect，而 effect 是在几何之后才写的（转场协调器那条路
-        // 还会推迟到转场里）。这里补算一次，主面板才不会一直停在满幅、与输入栏叠成一块台阶。
         DKSyncPanelGlassHeight();
-    });
+    }];
 }
 
-// 记下并清掉槽位的不透明底色。返回 NO 表示这个槽位不该接管——它本来就没有底色。
-static BOOL DKClearSlotColor(UIView *slot) {
+// 记下并清掉槽位的底色。输入框胶囊在暗色/浅色下常带半透明灰白填充（alpha 0.05~0.12），允许一并清透以露出纯净液态玻璃。
+static BOOL DKClearSlotColorWithMode(UIView *slot, BOOL allowTranslucent) {
     if (objc_getAssociatedObject(slot, &kSlotOriginalColorKey)) {
-        if (DKColorIsOpaque(slot.backgroundColor)) slot.backgroundColor = UIColor.clearColor;
+        BOOL shouldClear = allowTranslucent ? DKColorHasVisibleFill(slot.backgroundColor)
+                                            : DKColorIsOpaque(slot.backgroundColor);
+        if (shouldClear) slot.backgroundColor = UIColor.clearColor;
         return YES;
     }
     UIColor *current = slot.backgroundColor;
-    if (!DKColorIsOpaque(current)) return NO;
+    BOOL matches = allowTranslucent ? DKColorHasVisibleFill(current) : DKColorIsOpaque(current);
+    if (!matches) return NO;
     objc_setAssociatedObject(slot, &kSlotOriginalColorKey, current, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     slot.backgroundColor = UIColor.clearColor;
     gEverAttached = YES;
     return YES;
+}
+
+static BOOL DKClearSlotColor(UIView *slot) {
+    return DKClearSlotColorWithMode(slot, NO);
 }
 
 // 铺满槽位的不透明容器会盖住垫在最底层的玻璃。只动满幅容器，不动文字/按钮/图片。
@@ -581,7 +773,8 @@ static void DKClearCoverColor(UIView *view) {
 static void DKWalkClearCovers(UIView *view, UIView *slot, NSUInteger depth, NSUInteger maxDepth) {
     if (depth > maxDepth) return;
     for (UIView *sub in view.subviews) {
-        if ([sub isKindOfClass:UIVisualEffectView.class]) continue;
+        if ([sub isKindOfClass:UIVisualEffectView.class]
+            || [NSStringFromClass(sub.class) isEqualToString:@"DKCommentFloatingEditCardView"]) continue;
         if (DKIsCoverCandidate(sub, slot)) DKClearCoverColor(sub);
         if ([sub isKindOfClass:UILabel.class] || [sub isKindOfClass:UIImageView.class]) continue;
         DKWalkClearCovers(sub, slot, depth + 1, maxDepth);
@@ -615,7 +808,7 @@ static UIView *DKAttachGlass(UIView *slot, DKGlassShape shape, BOOL requireOpaqu
     // 退让只在尚未接管时判定；接管之后层级由 DKEnsureBackmost 维持，不能再据此退出。
     if (!glass && [slot.subviews.firstObject isKindOfClass:UIVisualEffectView.class]) return nil;
 
-    BOOL cleared = DKClearSlotColor(slot);
+    BOOL cleared = DKClearSlotColorWithMode(slot, shape == DKGlassShapeField);
     if (requireOpaque && !cleared) return nil;
 
     if (!glass) {
@@ -662,8 +855,9 @@ static BOOL DKInputGlassCoverage(UIView *slot, CGFloat *coverTop) {
 
     CGRect cover = [glass convertRect:glass.bounds toView:slot];
     CGSize size = slot.bounds.size;
-    if (CGRectGetMinX(cover) > 0.5 || CGRectGetMaxX(cover) < size.width - 0.5) return NO;
-    if (CGRectGetMaxY(cover) < size.height - 0.5) return NO;
+    // iOS 26/27 @3x 半屏弹层槽位高度常带亚像素（如 650.1pt vs 输入栏底边 650.0pt），放宽至 1.5pt 消除双层玻璃叠加台阶与 GPU 过绘
+    if (CGRectGetMinX(cover) > 1.5 || CGRectGetMaxX(cover) < size.width - 1.5) return NO;
+    if (CGRectGetMaxY(cover) < size.height - 1.5) return NO;
 
     // 可以是负的：艾特 / 表情面板把输入区顶出主面板之后，容器顶边高过槽位顶边，
     // 等于整个槽位都被盖住。调用方据此把主面板玻璃整块收起来。
@@ -682,7 +876,10 @@ static void DKSyncPanelGlassHeight(void) {
     if (!glass || !DKCommentGlassEnabled()) return;
 
     CGFloat coverTop = 0.0;
-    BOOL covered = DKInputGlassCoverage(slot, &coverTop);
+    BOOL floatingSurface = gLastInputContainer
+        && (DKCommentFloatingInputBarActiveForContainer(gLastInputContainer)
+            || DKCommentFloatingEditCardActiveForContainer(gLastInputContainer));
+    BOOL covered = !floatingSurface && DKInputGlassCoverage(slot, &coverTop);
     // 输入区盖到了槽位顶边之上（艾特 / 表情面板那种形态）：整块收起来。用 hidden 而不是把高度
     // 压成 0——零尺寸的 UIGlassEffect 建不出材质层，之后再撑大也补不回来
     // （见 docs/share-panel-liquid-glass.md 的 beta4 一节）。
@@ -696,7 +893,7 @@ static void DKSyncPanelGlassHeight(void) {
 }
 
 void DKCommentGlassRefreshInputCoverage(UIView *container) {
-    if (container && container == gLastInputContainer) DKSyncPanelGlassHeight();
+    if (container && (container == gLastInputContainer || gLastPanelSlot)) DKSyncPanelGlassHeight();
 }
 
 #pragma mark - 暗色模式浅色评论区反色（系统深色 + 抖音浅色面板）
@@ -734,19 +931,28 @@ static BOOL DKCommentPanelOriginalIsLight(UIView *slot) {
             return (0.2126 * r + 0.7152 * g + 0.0722 * b) > 0.50;
         }
     }
-    return ref.traitCollection.userInterfaceStyle == UIUserInterfaceStyleLight;
+    return DKDouyinInterfaceStyle(ref) == UIUserInterfaceStyleLight;
 }
 
-static BOOL DKCommentShouldInvertDarkInk(UIView *panelSlot) {
-    if (!DKCommentGlassEnabled()) return NO;
+static NSInteger DKCommentTargetInkMode(UIView *panelSlot) {
+    if (!DKCommentGlassEnabled()) return 0;
     UIView *ref = panelSlot ?: gLastPanelSlot;
-    if (!ref) return NO;
-    if (DKGlassStyleForView(ref) != UIUserInterfaceStyleDark) return NO;
-    return DKCommentPanelOriginalIsLight(ref);
+    if (!ref) return 0;
+    UIUserInterfaceStyle glassStyle = DKGlassStyleForView(ref);
+    UIUserInterfaceStyle douyinStyle = DKDouyinInterfaceStyle(ref);
+    if (glassStyle == UIUserInterfaceStyleDark) {
+        if (douyinStyle == UIUserInterfaceStyleLight || DKCommentPanelOriginalIsLight(ref)) return 1;
+        return 0;
+    }
+    // 同为浅色时，视频页仍可能给昵称、时间、回复和点赞数下发白色。
+    return glassStyle == UIUserInterfaceStyleLight ? 2 : 0;
 }
 
 static UIColor *DKInvertColorForDarkGlass(UIColor *color) {
     CGFloat r = 0, g = 0, b = 0, a = 0;
+    if (gCommentInkMode == 2 && gLastPanelSlot) {
+        color = [color resolvedColorWithTraitCollection:gLastPanelSlot.traitCollection];
+    }
     if (!DKColorExtractRGBA(color, &r, &g, &b, &a) || a < 0.04) return nil;
     CGFloat lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
     CGFloat mx = MAX(r, MAX(g, b));
@@ -754,13 +960,24 @@ static UIColor *DKInvertColorForDarkGlass(UIColor *color) {
     CGFloat chroma = mx - mn;
     CGFloat sat = (mx > 1e-4) ? (chroma / mx) : 0.0;
 
-    // 1. 中性暗色文字（涵盖抖音浅色主色 #161823、次色、弱色，chroma≈0.05）：反色为高对比通透白字
+    if (gCommentInkMode == 2) {
+        // 只校正白色和浅灰文字，保留原本的黑字、彩色标记和富文本链接。
+        if (lum > 0.56 && (chroma < 0.12 || sat < 0.26)) {
+            return UIColor.blackColor;
+        }
+        if (lum > 0.52 && b > r + 0.10 && b > g + 0.05) {
+            return [UIColor colorWithRed:0.016 green:0.286 blue:0.553 alpha:MAX(0.88, a)];
+        }
+        return nil;
+    }
+
+    // 1. 中性暗色文字（涵盖抖音浅色主色 #161823、次色、展开N条回复、弱色，chroma≈0.05）：反色为高对比通透白/白灰字
     if (lum < 0.50 && (chroma < 0.12 || sat < 0.42)) {
         CGFloat outAlpha = 0.95;
         if (a >= 0.85) outAlpha = 0.95;
-        else if (a >= 0.50) outAlpha = 0.78;
-        else if (a >= 0.25) outAlpha = 0.58;
-        else outAlpha = MIN(0.50, a + 0.16);
+        else if (a >= 0.50) outAlpha = 0.86;
+        else if (a >= 0.25) outAlpha = 0.68;
+        else outAlpha = MIN(0.56, a + 0.18);
         return [UIColor colorWithWhite:1.0 alpha:outAlpha];
     }
     // 2. 深蓝链接色（如「去汽水听」歌名 #04498D、@提及、#话题）：暗色玻璃上提亮为清透浅蓝
@@ -778,6 +995,9 @@ static NSAttributedString *DKInvertAttributedStringForDarkGlass(NSAttributedStri
 
     [attr enumerateAttributesInRange:full options:0
                           usingBlock:^(NSDictionary<NSAttributedStringKey, id> *attrs, NSRange range, __unused BOOL *stop) {
+        if (gCommentInkMode == 2 && (attrs[@"YYTextBackgroundBorder"] != nil || attrs[NSBackgroundColorAttributeName] != nil)) {
+            return;
+        }
         UIColor *srcColor = nil;
         id nsCol = attrs[NSForegroundColorAttributeName];
         if ([nsCol isKindOfClass:UIColor.class]) {
@@ -792,7 +1012,9 @@ static NSAttributedString *DKInvertAttributedStringForDarkGlass(NSAttributedStri
         if (srcColor) {
             inv = DKInvertColorForDarkGlass(srcColor);
         } else if (treatMissingAsDark) {
-            inv = [UIColor colorWithWhite:1.0 alpha:0.95];
+            inv = (gCommentInkMode == 2)
+                ? UIColor.blackColor
+                : [UIColor colorWithWhite:1.0 alpha:0.95];
         }
         if (inv) {
             if (!mut) mut = [attr mutableCopy];
@@ -957,8 +1179,92 @@ static void DKApplyDarkInkToYYLabel(UIView *view) {
     }
 }
 
+static BOOL DKViewHasColoredPillBackground(UIView *view) {
+    for (NSUInteger i = 0; i < 2 && view; i++, view = view.superview) {
+        if (i == 1 && (CGRectGetWidth(view.bounds) > 96.0 || CGRectGetHeight(view.bounds) > 40.0)) break;
+        UIColor *bg = view.backgroundColor;
+        CGFloat r = 0, g = 0, b = 0, a = 0;
+        if (bg && DKColorExtractRGBA(bg, &r, &g, &b, &a) && a >= 0.50) {
+            CGFloat lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            CGFloat chroma = MAX(r, MAX(g, b)) - MIN(r, MIN(g, b));
+            if (chroma > 0.18 || lum < 0.55) return YES;
+        }
+    }
+    return NO;
+}
+
+static BOOL DKImageIsMonochromeLightIcon(UIImage *image) {
+    if (!image || !image.CGImage) return NO;
+    NSNumber *cached = objc_getAssociatedObject(image, &kLightInkImageAnalyzedKey);
+    if (cached) return cached.boolValue;
+
+    const size_t side = 16;
+    uint8_t rgba[16 * 16 * 4];
+    memset(rgba, 0, sizeof(rgba));
+    BOOL isLightMono = NO;
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    if (cs) {
+        CGBitmapInfo bi = (CGBitmapInfo)(kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+        CGContextRef ctx = CGBitmapContextCreate(rgba, side, side, 8, side * 4, cs, bi);
+        if (ctx) {
+            CGContextSetInterpolationQuality(ctx, kCGInterpolationLow);
+            CGContextDrawImage(ctx, CGRectMake(0, 0, side, side), image.CGImage);
+            CGContextRelease(ctx);
+
+            NSUInteger visible = 0;
+            NSUInteger lightMono = 0;
+            for (size_t i = 0; i < side * side; i++) {
+                double a = rgba[i * 4 + 3] / 255.0;
+                if (a < 0.16) continue;
+                visible++;
+                double r = fmin(1.0, (rgba[i * 4 + 0] / 255.0) / a);
+                double g = fmin(1.0, (rgba[i * 4 + 1] / 255.0) / a);
+                double b = fmin(1.0, (rgba[i * 4 + 2] / 255.0) / a);
+                double lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                double mx = fmax(r, fmax(g, b));
+                double mn = fmin(r, fmin(g, b));
+                double chroma = mx - mn;
+                if (lum > 0.62 && chroma < 0.14) {
+                    lightMono++;
+                }
+            }
+            if (visible >= 4 && ((double)lightMono / (double)visible) >= 0.78) {
+                isLightMono = YES;
+            }
+        }
+        CGColorSpaceRelease(cs);
+    }
+    objc_setAssociatedObject(image, &kLightInkImageAnalyzedKey, @(isLightMono), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return isLightMono;
+}
+
+static UIImage *DKDarkInvertedIconImage(UIImage *orig) {
+    if (!orig) return nil;
+    UIImage *cached = objc_getAssociatedObject(orig, &kLightInkImageDarkKey);
+    if (cached) return cached;
+
+    CGSize sz = orig.size;
+    if (sz.width <= 0.5 || sz.height <= 0.5) return nil;
+    UIGraphicsImageRendererFormat *fmt = UIGraphicsImageRendererFormat.preferredFormat;
+    fmt.opaque = NO;
+    fmt.scale = orig.scale > 0.0 ? orig.scale : UIScreen.mainScreen.scale;
+    UIImage *tmpl = [orig imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    UIImage *darkImg = [[[UIGraphicsImageRenderer alloc] initWithSize:sz format:fmt]
+        imageWithActions:^(__unused UIGraphicsImageRendererContext *ctx) {
+            [[UIColor colorWithRed:0.086 green:0.094 blue:0.137 alpha:0.86] set];
+            [tmpl drawInRect:CGRectMake(0.0, 0.0, sz.width, sz.height)];
+        }];
+    darkImg = [darkImg imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    if (darkImg) {
+        objc_setAssociatedObject(darkImg, &kLightInkImageAnalyzedKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(orig, &kLightInkImageDarkKey, darkImg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return darkImg;
+}
+
 static void DKApplyDarkInkToLabel(UILabel *label) {
     if (!label || gDarkInkWriting) return;
+    if (gCommentInkMode == 2 && DKViewHasColoredPillBackground(label)) return;
     UIColor *tc = label.textColor;
     UIColor *invTC = DKInvertColorForDarkGlass(tc);
     NSAttributedString *attr = label.attributedText;
@@ -988,7 +1294,8 @@ static void DKApplyDarkInkToViewTree(UIView *root, NSUInteger depth) {
     NSString *clsName = NSStringFromClass(root.class);
     // 跳过 INS 自身管理的评论头/下拉白条（它们按外观独立配色）
     if ([clsName isEqualToString:@"DKInstagramCommentCaptionHeaderView"]
-        || [clsName isEqualToString:@"DKInsCommentGrabberView"]) {
+        || [clsName isEqualToString:@"DKInsCommentGrabberView"]
+        || [clsName isEqualToString:@"DKCommentFloatingEditCardView"]) {
         return;
     }
 
@@ -999,9 +1306,14 @@ static void DKApplyDarkInkToViewTree(UIView *root, NSUInteger depth) {
         DKApplyDarkInkToYYLabel(root);
     } else if ([root isKindOfClass:UITextView.class]) {
         UITextView *tv = (UITextView *)root;
-        UIColor *invTC = DKInvertColorForDarkGlass(tv.textColor ?: UIColor.blackColor);
+        UIColor *fallbackTC = (gCommentInkMode == 2) ? UIColor.whiteColor : UIColor.blackColor;
+        UIColor *invTC = DKInvertColorForDarkGlass(tv.textColor ?: fallbackTC);
         if (invTC) {
-            objc_setAssociatedObject(tv, &kDarkInkOrigTextColorKey, tv.textColor ?: UIColor.blackColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(tv, &kDarkInkOrigTextColorKey, tv.textColor ?: fallbackTC, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (!objc_getAssociatedObject(tv, &kDetailTypingColorKey)) {
+                objc_setAssociatedObject(tv, &kDetailTypingColorKey, tv.typingAttributes[NSForegroundColorAttributeName] ?: NSNull.null,
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
             [gDarkInkViews addObject:tv];
             tv.textColor = invTC;
             NSMutableDictionary *typing = [tv.typingAttributes mutableCopy] ?: [NSMutableDictionary dictionary];
@@ -1011,39 +1323,59 @@ static void DKApplyDarkInkToViewTree(UIView *root, NSUInteger depth) {
         if (DKInvertColorForDarkGlass(tv.tintColor)) {
             objc_setAssociatedObject(tv, &kDarkInkOrigTintKey, tv.tintColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             [gDarkInkViews addObject:tv];
-            tv.tintColor = UIColor.whiteColor;
+            tv.tintColor = (gCommentInkMode == 2)
+                ? [UIColor colorWithRed:0.086 green:0.094 blue:0.137 alpha:0.92]
+                : UIColor.whiteColor;
         }
     } else if ([root isKindOfClass:UIButton.class]) {
         UIButton *btn = (UIButton *)root;
+        BOOL coloredPill = (gCommentInkMode == 2 && DKViewHasColoredPillBackground(btn));
         UIImage *img = [btn imageForState:UIControlStateNormal];
         CGSize bsz = btn.bounds.size;
-        if (img && MAX(img.size.width, img.size.height) <= 30.0 && MAX(bsz.width, bsz.height) <= 56.0) {
+        if (!coloredPill && img && MAX(img.size.width, img.size.height) <= 30.0 && MIN(bsz.width, bsz.height) <= 52.0) {
             if (img.renderingMode == UIImageRenderingModeAlwaysTemplate) {
                 if (DKInvertColorForDarkGlass(btn.tintColor)) {
                     if (!objc_getAssociatedObject(btn, &kDarkInkOrigTintKey)) {
                         objc_setAssociatedObject(btn, &kDarkInkOrigTintKey, btn.tintColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     }
                     [gDarkInkViews addObject:btn];
-                    btn.tintColor = [UIColor colorWithWhite:1.0 alpha:0.86];
+                    btn.tintColor = (gCommentInkMode == 2)
+                        ? [UIColor colorWithRed:0.086 green:0.094 blue:0.137 alpha:0.86]
+                        : [UIColor colorWithWhite:1.0 alpha:0.88];
                 }
-            } else if (DKImageIsMonochromeDarkIcon(img)) {
-                UIImage *whiteImg = DKWhiteInvertedIconImage(img);
-                if (whiteImg) {
-                    objc_setAssociatedObject(btn, &kDarkInkOrigImageKey, img, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            } else if (gCommentInkMode == 2 ? DKImageIsMonochromeLightIcon(img) : DKImageIsMonochromeDarkIcon(img)) {
+                UIImage *invImg = (gCommentInkMode == 2) ? DKDarkInvertedIconImage(img) : DKWhiteInvertedIconImage(img);
+                if (invImg) {
+                    if (!objc_getAssociatedObject(btn, &kDarkInkOrigImageKey)) {
+                        objc_setAssociatedObject(btn, &kDarkInkOrigImageKey, img, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    }
                     [gDarkInkViews addObject:btn];
-                    [btn setImage:whiteImg forState:UIControlStateNormal];
+                    [btn setImage:invImg forState:UIControlStateNormal];
                 }
             }
         }
-        UIColor *titleCol = [btn titleColorForState:UIControlStateNormal];
+        UIColor *titleCol = coloredPill ? nil : [btn titleColorForState:UIControlStateNormal];
         UIColor *invTitle = DKInvertColorForDarkGlass(titleCol);
         if (invTitle) {
-            objc_setAssociatedObject(btn, &kDarkInkOrigTextColorKey, titleCol, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (!objc_getAssociatedObject(btn, &kDarkInkOrigTextColorKey)) {
+                objc_setAssociatedObject(btn, &kDarkInkOrigTextColorKey, titleCol, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
             [gDarkInkViews addObject:btn];
             [btn setTitleColor:invTitle forState:UIControlStateNormal];
         }
+        NSAttributedString *btnAttr = coloredPill ? nil : [btn attributedTitleForState:UIControlStateNormal];
+        NSAttributedString *invBtnAttr = (btnAttr.length > 0) ? DKInvertAttributedStringForDarkGlass(btnAttr, NO) : nil;
+        if (invBtnAttr) {
+            if (!objc_getAssociatedObject(btn, &kDarkInkOrigAttrTextKey)) {
+                objc_setAssociatedObject(btn, &kDarkInkOrigAttrTextKey, btnAttr, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            [gDarkInkViews addObject:btn];
+            gDarkInkWriting = YES;
+            [btn setAttributedTitle:invBtnAttr forState:UIControlStateNormal];
+            gDarkInkWriting = NO;
+        }
         // 右上角放大/关闭胶囊按钮浅暗底色提亮为暗色玻璃微亮底
-        if ([clsName containsString:@"CommentInteractionBaseButton"] && btn.backgroundColor) {
+        if (gCommentInkMode == 1 && [clsName containsString:@"CommentInteractionBaseButton"] && btn.backgroundColor) {
             CGFloat r = 0, g = 0, b = 0, a = 0;
             if (DKColorExtractRGBA(btn.backgroundColor, &r, &g, &b, &a) && a > 0.01 && a < 0.30
                 && (0.2126 * r + 0.7152 * g + 0.0722 * b) < 0.35) {
@@ -1066,14 +1398,16 @@ static void DKApplyDarkInkToViewTree(UIView *root, NSUInteger depth) {
                         objc_setAssociatedObject(iv, &kDarkInkOrigTintKey, iv.tintColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     }
                     [gDarkInkViews addObject:iv];
-                    iv.tintColor = [UIColor colorWithWhite:1.0 alpha:0.86];
+                    iv.tintColor = (gCommentInkMode == 2)
+                        ? [UIColor colorWithRed:0.086 green:0.094 blue:0.137 alpha:0.86]
+                        : [UIColor colorWithWhite:1.0 alpha:0.86];
                 }
-            } else if (DKImageIsMonochromeDarkIcon(iv.image)) {
-                UIImage *whiteImg = DKWhiteInvertedIconImage(iv.image);
-                if (whiteImg) {
+            } else if (gCommentInkMode == 2 ? DKImageIsMonochromeLightIcon(iv.image) : DKImageIsMonochromeDarkIcon(iv.image)) {
+                UIImage *invImg = (gCommentInkMode == 2) ? DKDarkInvertedIconImage(iv.image) : DKWhiteInvertedIconImage(iv.image);
+                if (invImg) {
                     objc_setAssociatedObject(iv, &kDarkInkOrigImageKey, iv.image, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     [gDarkInkViews addObject:iv];
-                    iv.image = whiteImg;
+                    iv.image = invImg;
                 }
             }
         }
@@ -1098,22 +1432,56 @@ static void DKApplyDarkInkToViewTree(UIView *root, NSUInteger depth) {
             if (invInd) {
                 objc_setAssociatedObject(root, &kDarkInkOrigBgColorKey, root.backgroundColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 [gDarkInkViews addObject:root];
-                root.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.94];
+                root.backgroundColor = invInd;
             }
-        } else if (root.backgroundColor && CGRectGetHeight(root.bounds) > 0.1 && CGRectGetHeight(root.bounds) <= 1.5
-                   && CGRectGetWidth(root.bounds) >= 30.0) {
+        } else if (root.backgroundColor && CGRectGetHeight(root.bounds) > 0.1 && CGRectGetHeight(root.bounds) <= 2.2
+                   && CGRectGetWidth(root.bounds) >= 14.0) {
+            // 评论面板顶部抓手下方的全宽横穿细线（depth<=4, width>=180, y<=76）在液态玻璃下直接隐藏不提亮，保持抓手区通透干净
+            BOOL isTopHeaderDivider = (depth <= 4 && root.subviews.count == 0
+                                       && CGRectGetWidth(root.bounds) >= 180.0
+                                       && CGRectGetMinY(root.frame) >= -2.0
+                                       && CGRectGetMinY(root.frame) <= 76.0);
+            BOOL isFloatingBottomDivider = NO;
+            if (!isTopHeaderDivider && root.subviews.count == 0 && CGRectGetWidth(root.bounds) >= 180.0
+                && gLastInputContainer
+                && (DKCommentFloatingInputBarActiveForContainer(gLastInputContainer)
+                    || DKCommentFloatingEditCardActiveForContainer(gLastInputContainer))) {
+                if ([root isDescendantOfView:gLastInputContainer]) {
+                    isFloatingBottomDivider = YES;
+                } else if (gLastPanelSlot && [root isDescendantOfView:gLastPanelSlot]) {
+                    CGRect inPanel = [root convertRect:root.bounds toView:gLastPanelSlot];
+                    if (CGRectGetMinY(inPanel) >= CGRectGetHeight(gLastPanelSlot.bounds) - 116.0) {
+                        isFloatingBottomDivider = YES;
+                    }
+                }
+            }
             CGFloat r = 0, g = 0, b = 0, a = 0;
-            if (DKColorExtractRGBA(root.backgroundColor, &r, &g, &b, &a) && a > 0.02 && a < 0.45
-                && (0.2126 * r + 0.7152 * g + 0.0722 * b) < 0.35) {
+            if (isTopHeaderDivider || isFloatingBottomDivider) {
                 objc_setAssociatedObject(root, &kDarkInkOrigBgColorKey, root.backgroundColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 [gDarkInkViews addObject:root];
-                root.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
+                root.backgroundColor = UIColor.clearColor;
+            } else if (gCommentInkMode == 1 && DKAdjustFadeFactor(root) > 0.01
+                       && DKColorExtractRGBA(root.backgroundColor, &r, &g, &b, &a) && a > 0.02 && a < 0.45
+                       && (0.2126 * r + 0.7152 * g + 0.0722 * b) < 0.35) {
+                if (!objc_getAssociatedObject(root, &kDarkInkOrigBgColorKey)) {
+                    objc_setAssociatedObject(root, &kDarkInkOrigBgColorKey, root.backgroundColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                [gDarkInkViews addObject:root];
+                root.backgroundColor = [UIColor colorWithWhite:1.0 alpha:(CGRectGetWidth(root.bounds) <= 40.0 ? 0.30 : 0.16)];
             }
         }
     }
 
     for (UIView *sub in root.subviews) {
         DKApplyDarkInkToViewTree(sub, depth + 1);
+    }
+}
+
+// 单元格复用和点赞、回复更新不一定改变高度，布局后只刷新刚被宿主重配的局部。
+void DKCommentGlassSyncLightInk(UIView *view) {
+    if (gCommentInkMode != 2 || gDarkInkWriting || !view.window) return;
+    if (view == gLastInputContainer || (gLastPanelSlot && [view isDescendantOfView:gLastPanelSlot])) {
+        DKApplyDarkInkToViewTree(view, 0);
     }
 }
 
@@ -1132,7 +1500,17 @@ static void DKRestoreDarkInkForView(UIView *view) {
     UIColor *origTC = objc_getAssociatedObject(view, &kDarkInkOrigTextColorKey);
     if (origTC) {
         if ([view isKindOfClass:UILabel.class]) ((UILabel *)view).textColor = origTC;
-        else if ([view isKindOfClass:UITextView.class]) ((UITextView *)view).textColor = origTC;
+        else if ([view isKindOfClass:UITextView.class]) {
+            UITextView *tv = (UITextView *)view;
+            tv.textColor = origTC;
+            id color = objc_getAssociatedObject(tv, &kDetailTypingColorKey);
+            if (color) {
+                NSMutableDictionary *typing = [tv.typingAttributes mutableCopy];
+                typing[NSForegroundColorAttributeName] = color == NSNull.null ? nil : color;
+                tv.typingAttributes = typing;
+                objc_setAssociatedObject(tv, &kDetailTypingColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+        }
         else if ([view isKindOfClass:UIButton.class]) [(UIButton *)view setTitleColor:origTC forState:UIControlStateNormal];
         else if ([view respondsToSelector:@selector(setTextColor:)]) {
             ((void (*)(id, SEL, id))objc_msgSend)(view, @selector(setTextColor:), origTC);
@@ -1141,7 +1519,13 @@ static void DKRestoreDarkInkForView(UIView *view) {
     }
     NSAttributedString *origAttr = objc_getAssociatedObject(view, &kDarkInkOrigAttrTextKey);
     if (origAttr) {
-        if ([view isKindOfClass:UILabel.class]) {
+        if ([view isKindOfClass:UIButton.class]) {
+            UIButton *btn = (UIButton *)view;
+            NSString *curTitle = [btn attributedTitleForState:UIControlStateNormal].string ?: [btn titleForState:UIControlStateNormal] ?: @"";
+            if ([origAttr.string isEqualToString:curTitle]) {
+                [btn setAttributedTitle:origAttr forState:UIControlStateNormal];
+            }
+        } else if ([view isKindOfClass:UILabel.class]) {
             UILabel *lbl = (UILabel *)view;
             if ([origAttr.string isEqualToString:(lbl.text ?: @"")]) {
                 lbl.attributedText = origAttr;
@@ -1178,8 +1562,31 @@ static void DKRestoreDarkInkForView(UIView *view) {
     gDarkInkWriting = NO;
 }
 
+void DKCommentSyncDetailEditorInk(UIView *middle, BOOL dark) {
+    if (!middle || gDarkInkWriting) return;
+    NSHashTable<UIView *> *editor = objc_getAssociatedObject(middle, &kDetailEditorInkKey);
+    if (!dark) {
+        for (UIView *item in editor.allObjects) DKRestoreDarkInkForView(item);
+        objc_setAssociatedObject(middle, &kDetailEditorInkKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    if (!editor) {
+        editor = [NSHashTable weakObjectsHashTable];
+        objc_setAssociatedObject(middle, &kDetailEditorInkKey, editor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    // 复用面板的单色图标和富文本处理，但独立保存快捷评论的颜色，面板关闭不能清掉当前编辑态。
+    NSHashTable<UIView *> *panel = gDarkInkViews;
+    NSInteger mode = gCommentInkMode;
+    gDarkInkViews = editor;
+    gCommentInkMode = 1;
+    DKApplyDarkInkToViewTree(middle, 0);
+    gCommentInkMode = mode;
+    gDarkInkViews = panel;
+}
+
 static void DKRestoreAllDarkInk(void) {
     gDarkInkActive = NO;
+    gCommentInkMode = 0;
     NSArray<UIView *> *views = gDarkInkViews.allObjects;
     [gDarkInkViews removeAllObjects];
     for (UIView *view in views) {
@@ -1190,13 +1597,20 @@ static void DKRestoreAllDarkInk(void) {
 static void DKSyncCommentDarkInkForActivePanel(void) {
     UIView *panel = gLastPanelSlot;
     UIView *input = gLastInputContainer;
-    BOOL shouldInvert = DKCommentShouldInvertDarkInk(panel);
-    if (!shouldInvert) {
-        if (gDarkInkActive || gDarkInkViews.count > 0) {
+    NSInteger wantMode = DKCommentTargetInkMode(panel);
+    if (wantMode == 0) {
+        if (gDarkInkActive || gCommentInkMode != 0 || gDarkInkViews.count > 0) {
+            gDarkInkGeneration++;
             DKRestoreAllDarkInk();
         }
         return;
     }
+    if (gCommentInkMode != 0 && gCommentInkMode != wantMode) {
+        DKRestoreAllDarkInk();
+    }
+    BOOL toggled = (!gDarkInkActive || gCommentInkMode != wantMode);
+    if (toggled) gDarkInkGeneration++;
+    gCommentInkMode = wantMode;
     gDarkInkActive = YES;
     if (panel) DKApplyDarkInkToViewTree(panel, 0);
     if (input) DKApplyDarkInkToViewTree(input, 0);
@@ -1292,6 +1706,25 @@ static void DKSyncFoldRowsIn(UIView *view, Class foldClass, NSUInteger depth) {
 // 没有玻璃的横条。
 static void DKApplyEmoticonBars(void) {
     if (!DKCommentGlassEnabled()) return;
+    UIView *activeCardContainer = nil;
+    if (gLastInputContainer && gLastInputContainer.window
+        && DKCommentFloatingEditCardActiveForContainer(gLastInputContainer)) {
+        activeCardContainer = gLastInputContainer;
+    } else {
+        activeCardContainer = DKCommentActiveDetailEditContainer();
+    }
+    if (activeCardContainer && activeCardContainer.window) {
+        CGRect containerRect = [activeCardContainer convertRect:activeCardContainer.bounds toView:nil];
+        for (UIView *bar in gEmoticonBars.allObjects) {
+            if (!bar.window) continue;
+            if (bar.window != activeCardContainer.window
+                && (!bar.window.windowScene || bar.window.windowScene != activeCardContainer.window.windowScene)) continue;
+            CGRect barRect = [bar convertRect:bar.bounds toView:nil];
+            if (!CGRectIntersectsRect(CGRectInset(containerRect, -4.0, -96.0), barRect)) continue;
+            DKClearCoverColor(bar);
+        }
+        return;
+    }
     UIVisualEffectView *glass = DKUsableInputGlass();
     if (!glass) return;
 
@@ -1320,31 +1753,48 @@ static void DKSyncInputGlass(UIView *container) API_AVAILABLE(ios(26.0)) {
     // 顶边露在主面板槽位之上时它是压在视频上的自由边，按原生那条盖条给 8pt 圆角；
     // 贴着主面板玻璃时必须平角——给了圆角会在两角露出原始视频。
     UIView *panel = gLastPanelSlot;
-    BOOL freeTopEdge = panel.window == container.window
+    BOOL freeTopEdge = (panel != nil && panel.window != nil && panel.window == container.window)
         && [container convertPoint:CGPointZero toView:panel].y < -0.5;
-    DKGlassShape shape = freeTopEdge ? DKGlassShapeBarRounded : DKGlassShapeBarFlat;
+    BOOL floatingCapsule = DKCommentFloatingInputBarActiveForContainer(container);
+    BOOL floatingEditCard = !floatingCapsule && DKCommentFloatingEditCardActiveForContainer(container);
 
-    UIVisualEffectView *barGlass = (UIVisualEffectView *)DKAttachGlass(container, shape, NO);
-    if (barGlass) {
-        gLastInputContainer = container;
-        // 触摸源取容器自己：工具栏按钮、发送键、艾特头像都在它的子树里。
-        ((DKGlassFlexView *)barGlass).flexSourceView = container;
-        if (!CGRectEqualToRect(barGlass.frame, container.bounds)) {
-            barGlass.frame = container.bounds;
-        }
-        DKEnsureBackmost(container, barGlass);
+    if (floatingCapsule || floatingEditCard) {
+        // 悬浮发评论框 / 悬浮评论输入框：摘除满宽底栏玻璃 DKCommentBarGlassView 并清透容器底色，保留完整主面板背板。
+        DKDetachGlass(container);
+        DKClearSlotColorWithMode(container, YES);
         DKClearCoverLayers(container, kDKInputCoverWalkDepth);
+        gLastInputContainer = container;
+    } else {
+        DKGlassShape shape = freeTopEdge ? DKGlassShapeBarRounded : DKGlassShapeBarFlat;
+        UIVisualEffectView *barGlass = (UIVisualEffectView *)DKAttachGlass(container, shape, NO);
+        if (barGlass) {
+            gLastInputContainer = container;
+            // 触摸源取容器自己：工具栏按钮、发送键、艾特头像都在它的子树里。
+            ((DKGlassFlexView *)barGlass).flexSourceView = container;
+            if (!CGRectEqualToRect(barGlass.frame, container.bounds)) {
+                barGlass.frame = container.bounds;
+            }
+            DKEnsureBackmost(container, barGlass);
+            DKClearCoverLayers(container, kDKInputCoverWalkDepth);
+        }
     }
 
     UIView *field = DKInputFieldSlot(container);
     if (!field) return;
-
-    // 输入框不用 UIGlassContainerEffect：嵌套会被合并成同一形状。
-    UIVisualEffectView *glass = (UIVisualEffectView *)DKAttachGlass(field, DKGlassShapeField, YES);
+    // 始终保持输入框胶囊玻璃常驻预热：展开悬浮编辑卡时仅置 alpha=0 避免嵌套折射，
+    // 键盘收起瞬间零重建、零闪烁平滑显形（修复图七关闭输入框时的材质闪烁）。
+    UIVisualEffectView *glass = (UIVisualEffectView *)DKAttachGlass(field, DKGlassShapeField, NO);
     if (!glass) return;
     gLastFieldSlot = field;
     if (!CGRectEqualToRect(glass.frame, field.bounds)) glass.frame = field.bounds;
     DKEnsureBackmost(field, glass);
+    CGFloat wantFieldGlassAlpha = floatingEditCard ? 0.0 : 1.0;
+    if (fabs(glass.alpha - wantFieldGlassAlpha) > 0.005) {
+        glass.alpha = wantFieldGlassAlpha;
+    }
+    if (floatingEditCard) {
+        DKClearSlotColorWithMode(field, YES);
+    }
 }
 
 static void DKMaterializeSlotGlass(UIView *slot, UIViewController *controller) API_AVAILABLE(ios(26.0)) {
@@ -1354,15 +1804,20 @@ static void DKMaterializeSlotGlass(UIView *slot, UIViewController *controller) A
 }
 
 static void DKCommentGlassSync(UIViewController *controller) API_AVAILABLE(ios(26.0)) {
+    if (controller.isViewLoaded) {
+        DKInsSyncNativeSystemTheme(controller.view, !DKAppearanceFollowsDouyin());
+    }
+    DKCommentSyncPanelContinuousTopCorners(controller);
     BOOL enabled = DKCommentGlassEnabled();
-    if (!enabled && !gEverAttached) return;
+    BOOL capsuleOnly = !enabled && DKCommentFloatingCapsuleGlassOnlyEnabled();
+    if (!enabled && !capsuleOnly && !gEverAttached) return;
 
     UIView *panel = DKPanelSlot(controller);
     if (!panel) return;
 
     UIView *inputContainer = DKInputContainer(controller);
 
-    if (!enabled) {
+    if (!enabled && !capsuleOnly) {
         // 还原一次即收敛：槽位记忆清空后，后续布局只剩几次空查找。
         // 玻璃可能正处在「整块被盖住」的隐藏态，DKDetachGlass 直接把它摘掉，不必先复位。
         DKRestoreAllDarkInk();
@@ -1374,14 +1829,54 @@ static void DKCommentGlassSync(UIViewController *controller) API_AVAILABLE(ios(2
         return;
     }
 
+    if (capsuleOnly) {
+        // 用户未开整块评论面板玻璃、但开启了「悬浮发评论框」：主面板保持原生，发评胶囊单独挂载真正的 iOS 26 液态玻璃。
+        DKRestoreAllDarkInk();
+        DKDetachGlass(panel);
+        DKDetachGlass(inputContainer);
+        DKObserveGlassStyle(panel);
+        UIUserInterfaceStyle capStyle = DKPluginInterfaceStyle(panel);
+        gLastPanelSlot = panel;
+        gLastController = controller;
+        gLastInputContainer = inputContainer;
+        UIView *field = DKCommentFloatingInputBarActiveForContainer(inputContainer)
+            ? DKInputFieldSlot(inputContainer) : nil;
+        if (field && DKViewIsVisible(inputContainer)) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            UIVisualEffectView *fieldGlass = (UIVisualEffectView *)DKAttachGlass(field, DKGlassShapeField, NO);
+            if (fieldGlass) {
+                gLastFieldSlot = field;
+                if (!CGRectEqualToRect(fieldGlass.frame, field.bounds)) fieldGlass.frame = field.bounds;
+                DKEnsureBackmost(field, fieldGlass);
+            }
+            [CATransaction commit];
+            gGlassStyle = (capStyle == UIUserInterfaceStyleUnspecified) ? UIUserInterfaceStyleDark : capStyle;
+            DKMaterializeSlotGlass(field, controller);
+        } else {
+            DKDetachGlass(DKInputFieldSlot(inputContainer));
+        }
+        return;
+    }
+
     DKObserveGlassStyle(panel);
     UIUserInterfaceStyle style = DKGlassStyleForView(panel);
 
-    // 本函数可能落在抖音的布局或键盘动画里，隐式动画会让玻璃几何拖在内容后面。
-    // materialize 在几何就位后单独执行，不受这个 CATransaction 影响。
+    // 已挂载的主面板玻璃在键盘弹出/收起动画事务内必须继承 UIView 键盘动画曲线同步伸缩高度，
+    // 禁止被 setDisableActions:YES 瞬时截断成 130pt 导致「弹出键盘跳一下」；首次挂载仍禁隐式动画防初帧拖影。
+    UIView *priorGlass = objc_getAssociatedObject(panel, &kSlotGlassKey);
+    BOOL panelGlassAlreadyMounted = (priorGlass != nil && priorGlass.superview == panel
+                                     && CGRectGetHeight(priorGlass.bounds) > 1.0);
+    BOOL inInheritedAnim = ([UIView inheritedAnimationDuration] > 0.001);
+    BOOL animatePanelHeight = (panelGlassAlreadyMounted && inInheritedAnim);
+
     UIVisualEffectView *panelGlass = nil;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
+
+    NSValue *lastSweptVal = objc_getAssociatedObject(panel, &kPanelSweptSizeKey);
+    CGSize curPanelSize = panel.bounds.size;
+    BOOL panelGeomChanged = (!lastSweptVal || !CGSizeEqualToSize(lastSweptVal.CGSizeValue, curPanelSize));
 
     panelGlass = (UIVisualEffectView *)DKAttachGlass(panel, DKGlassShapeTopRounded, NO);
     if (panelGlass) {
@@ -1389,17 +1884,26 @@ static void DKCommentGlassSync(UIViewController *controller) API_AVAILABLE(ios(2
         gLastController = controller;
 
         DKEnsureBackmost(panel, panelGlass);
-        DKClearCoverLayers(panel, kDKPanelCoverWalkDepth);
+        if (panelGeomChanged) {
+            objc_setAssociatedObject(panel, &kPanelSweptSizeKey, [NSValue valueWithCGSize:curPanelSize], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            DKClearCoverLayers(panel, kDKPanelCoverWalkDepth);
+        }
 
-        // 先摆输入栏，再按它实际盖住的那一段给主面板玻璃定高。
+        // 先摆输入栏；若当前不在键盘过渡动画内则同步定高，否则提交事务后随键盘动画曲线平滑定高。
         DKSyncInputGlass(inputContainer);
-        DKSyncPanelGlassHeight();
+        if (!animatePanelHeight) {
+            DKSyncPanelGlassHeight();
+        }
     }
 
     [CATransaction commit];
+    if (panelGlass && animatePanelHeight) {
+        DKSyncPanelGlassHeight();
+    }
 
     // 几何就位后统一更新已存在的材质，再让新玻璃从 nil → effect materialize。
     if (panelGlass) {
+        BOOL styleChanged = (style != gGlassStyle);
         DKApplyGlassStyle(style, YES);
         DKMaterializeGlass(panelGlass, controller);
         if (DKViewIsVisible(inputContainer)) {
@@ -1407,43 +1911,41 @@ static void DKCommentGlassSync(UIViewController *controller) API_AVAILABLE(ios(2
             DKMaterializeSlotGlass(DKInputFieldSlot(inputContainer), controller);
         }
         DKApplyEmoticonBars();
-        DKSyncCommentDarkInkForActivePanel();
+        if (panelGeomChanged || styleChanged) {
+            DKSyncCommentDarkInkForActivePanel();
+        }
     }
+}
+
+void DKCommentGlassSyncController(UIViewController *controller) {
+    if (!controller) return;
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ DKCommentGlassSyncController(controller); });
+        return;
+    }
+    if (!controller.isViewLoaded) return;
+    if (@available(iOS 26.0, *)) {
+        DKCommentGlassSync(controller);
+    }
+}
+
+void DKCommentGlassRefreshActiveController(void) {
+    DKCommentGlassSyncController(gLastController);
 }
 
 #pragma mark - Hook
 
-// DKCommentBottomBar.xm 也在这两个方法上挂了一层（底栏抑制），两处分属两个功能、各有各的开关，
-// 本文件这一层还整体受 iOS 26 可用性约束。多层 %hook 会正常串联，两条同时生效。
+// 面板生命周期由 DKCommentBottomBar 统一驱动，玻璃在处理输入栏状态后同步一次。
 %group DKCommentGlassHooks
-
-%hook AWECommentContainerViewController
-
-- (void)viewWillAppear:(BOOL)animated {
-    %orig;
-    DKCommentPadBackdropSync(self);
-    if (@available(iOS 26.0, *)) DKCommentGlassSync(self);
-}
-
-- (void)viewDidAppear:(BOOL)animated {
-    %orig;
-    DKCommentPadBackdropSync(self);
-}
-
-- (void)viewDidLayoutSubviews {
-    %orig;
-    DKCommentPadBackdropSync(self);
-    if (@available(iOS 26.0, *)) DKCommentGlassSync(self);
-}
-
-%end
 
 %hook UIView
 
 - (void)setBackgroundColor:(UIColor *)color {
-    if ((objc_getAssociatedObject(self, &kCoverOriginalColorKey)
-         || objc_getAssociatedObject(self, &kSlotOriginalColorKey))
-        && DKColorIsOpaque(color)) {
+    if (objc_getAssociatedObject(self, &kSlotOriginalColorKey) && DKColorHasVisibleFill(color)) {
+        %orig(UIColor.clearColor);
+        return;
+    }
+    if (objc_getAssociatedObject(self, &kCoverOriginalColorKey) && DKColorIsOpaque(color)) {
         %orig(UIColor.clearColor);
         return;
     }
@@ -1507,19 +2009,61 @@ static void DKTrackEmoticonBar(UIView *bar) API_AVAILABLE(ios(26.0)) {
 - (void)layoutSubviews {
     %orig;
     if (!DKCommentGlassEnabled()) return;
+    static char kDKFoldCellGeomStampKey;
     Class foldClass = DKFoldDisplayClass();
-    if (foldClass) {
-        DKSyncFoldRowsIn(self, foldClass, 0);
+    BOOL checkInk = (gDarkInkActive && gLastPanelSlot && [self isDescendantOfView:gLastPanelSlot]);
+    for (UICollectionViewCell *cell in self.visibleCells) {
+        NSInteger hQuant = (NSInteger)llround(CGRectGetHeight(cell.bounds) * 10.0);
+        if (foldClass) {
+            NSInteger foldStamp = (hQuant << 6) | (NSInteger)(cell.contentView.subviews.count & 0x3F);
+            NSNumber *prevFold = objc_getAssociatedObject(cell, &kDKFoldCellGeomStampKey);
+            if (!prevFold || prevFold.integerValue != foldStamp) {
+                objc_setAssociatedObject(cell, &kDKFoldCellGeomStampKey, @(foldStamp), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                DKSyncFoldRowsIn(cell, foldClass, 0);
+            }
+        }
+        if (checkInk) {
+            NSInteger wantStamp = (NSInteger)(gDarkInkGeneration * 100000 + hQuant);
+            NSNumber *curStamp = objc_getAssociatedObject(cell, &kDarkInkCellStampKey);
+            if (!curStamp || curStamp.integerValue != wantStamp) {
+                objc_setAssociatedObject(cell, &kDarkInkCellStampKey, @(wantStamp), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                DKApplyDarkInkToViewTree(cell, 0);
+            }
+        }
     }
-    if (gDarkInkActive && gLastPanelSlot && [self isDescendantOfView:gLastPanelSlot]) {
-        for (UICollectionViewCell *cell in self.visibleCells) {
-            DKApplyDarkInkToViewTree(cell, 0);
+    if (checkInk) {
+        // 同步扫描可见 Section Footer / Header（如「展开29条回复 ▼」所在的 CommentFooterView SupplementaryView）
+        for (UIView *sub in self.subviews) {
+            if ([sub isKindOfClass:UICollectionViewCell.class] || sub.hidden || sub.alpha < 0.01) continue;
+            if ([sub isKindOfClass:UICollectionReusableView.class]) {
+                DKApplyDarkInkToViewTree(sub, 0);
+            }
         }
     }
 }
 
 %end
 
+%end
+
+@interface DKCommentFooterHookTarget : UICollectionReusableView
+@end
+
+%group DKCommentFooterDarkInkHook
+%hook DKCommentFooterHookTarget
+- (void)layoutSubviews {
+    %orig;
+    if (gDarkInkActive && gLastPanelSlot && [self isDescendantOfView:gLastPanelSlot]) {
+        DKApplyDarkInkToViewTree(self, 0);
+    }
+}
+- (void)didMoveToWindow {
+    %orig;
+    if (((UIView *)self).window && gDarkInkActive && gLastPanelSlot && [(UIView *)self isDescendantOfView:gLastPanelSlot]) {
+        DKApplyDarkInkToViewTree((UIView *)self, 0);
+    }
+}
+%end
 %end
 
 // 暗色玻璃模式实时守护：拦截滚动/复用过程中异步写入的 YYLabel / BaseCellCommentLabel 布局与富文本，
@@ -1629,6 +2173,56 @@ static void DKTrackEmoticonBar(UIView *bar) API_AVAILABLE(ios(26.0)) {
 
 %end
 
+@interface DKCommentInputContainerHookTarget : UIView
+@end
+
+static void DKCommentNotifyInputContainerGeometryChanged(UIView *view) {
+    if (!NSThread.isMainThread || !view || !gLastPanelSlot || !gLastPanelSlot.window) return;
+    if (view != gLastInputContainer && ![view isDescendantOfView:gLastPanelSlot.window]) return;
+    if (view != gLastInputContainer) gLastInputContainer = view;
+    if (@available(iOS 26.0, *)) {
+        DKSyncPanelGlassHeight();
+        DKApplyEmoticonBars();
+    }
+}
+
+%group DKCommentInputGeometryHook
+%hook DKCommentInputContainerHookTarget
+- (void)setFrame:(CGRect)frame {
+    CGRect prev = ((UIView *)self).frame;
+    %orig;
+    if (!CGRectEqualToRect(prev, ((UIView *)self).frame)) {
+        DKCommentNotifyInputContainerGeometryChanged(self);
+    }
+}
+- (void)setCenter:(CGPoint)center {
+    CGPoint prev = ((UIView *)self).center;
+    %orig;
+    if (!CGPointEqualToPoint(prev, ((UIView *)self).center)) {
+        DKCommentNotifyInputContainerGeometryChanged(self);
+    }
+}
+- (void)setBounds:(CGRect)bounds {
+    CGRect prev = ((UIView *)self).bounds;
+    %orig;
+    if (!CGRectEqualToRect(prev, ((UIView *)self).bounds)) {
+        DKCommentNotifyInputContainerGeometryChanged(self);
+    }
+}
+- (void)setTransform:(CGAffineTransform)transform {
+    CGAffineTransform prev = ((UIView *)self).transform;
+    %orig;
+    if (!CGAffineTransformEqualToTransform(prev, ((UIView *)self).transform)) {
+        DKCommentNotifyInputContainerGeometryChanged(self);
+    }
+}
+- (void)didMoveToWindow {
+    %orig;
+    if (((UIView *)self).window) DKCommentNotifyInputContainerGeometryChanged(self);
+}
+%end
+%end
+
 #pragma mark - 设置项注册
 
 %ctor {
@@ -1668,8 +2262,14 @@ static void DKTrackEmoticonBar(UIView *bar) API_AVAILABLE(ios(26.0)) {
             %init(DKCommentGuidanceHook);
         }
 
-        if (NSClassFromString(@"AWEListKitMagicCollectionView") && DKFoldDisplayClass()) {
+        if (NSClassFromString(@"AWEListKitMagicCollectionView")) {
             %init(DKCommentFoldHook);
+        }
+
+        Class footerCls = NSClassFromString(@"AWECommentPanelListSwiftImpl.CommentBaseFooterView")
+            ?: NSClassFromString(@"AWECommentPanelListSwiftImpl.CommentFooterView");
+        if (footerCls) {
+            %init(DKCommentFooterDarkInkHook, DKCommentFooterHookTarget = footerCls);
         }
 
         Class yyLabelCls = NSClassFromString(@"YYLabel");
@@ -1694,5 +2294,41 @@ static void DKTrackEmoticonBar(UIView *bar) API_AVAILABLE(ios(26.0)) {
         if ([abTest respondsToSelector:@selector(enableCommentRenderingOptimize:)]) {
             %init(DKCommentRenderOptimizeHook);
         }
+
+        Class inputContainerCls = NSClassFromString(@"AWECommentInputViewSwiftImpl.CommentInputContainerView")
+            ?: NSClassFromString(@"AWECommentInputContainerView");
+        if (inputContainerCls && [inputContainerCls isSubclassOfClass:UIView.class]) {
+            %init(DKCommentInputGeometryHook, DKCommentInputContainerHookTarget = inputContainerCls);
+        }
+
+        void (^syncOnKeyboardFrame)(NSNotification *) = ^(__unused NSNotification *note) {
+            if (!NSThread.isMainThread || !gLastPanelSlot || !gLastPanelSlot.window) return;
+            if (@available(iOS 26.0, *)) {
+                DKSyncPanelGlassHeight();
+                DKApplyEmoticonBars();
+            }
+        };
+        [NSNotificationCenter.defaultCenter addObserverForName:UIKeyboardWillChangeFrameNotification
+                                                        object:nil
+                                                         queue:NSOperationQueue.mainQueue
+                                                    usingBlock:syncOnKeyboardFrame];
+        [NSNotificationCenter.defaultCenter addObserverForName:UIKeyboardDidChangeFrameNotification
+                                                        object:nil
+                                                         queue:NSOperationQueue.mainQueue
+                                                    usingBlock:syncOnKeyboardFrame];
+        [NSNotificationCenter.defaultCenter addObserverForName:DKPluginAppearanceDidChangeNotification
+                                                        object:nil
+                                                         queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(__unused NSNotification *note) {
+            if (@available(iOS 26.0, *)) {
+                if (gLastController.isViewLoaded) {
+                    DKInsSyncNativeSystemTheme(gLastController.view, !DKAppearanceFollowsDouyin());
+                }
+                DKApplyGlassStyle(DKPluginInterfaceStyle(gLastPanelSlot), YES);
+                DKCommentGlassRefreshActiveController();
+                DKSyncCommentDarkInkForActivePanel();
+                [DKCommentActiveDetailEditContainer() setNeedsLayout];
+            }
+        }];
     }
 }

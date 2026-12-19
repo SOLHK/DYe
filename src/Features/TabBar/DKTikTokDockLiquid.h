@@ -126,8 +126,8 @@ static inline DKFeedSpringConfig DKTikTokMicroSpringConfig(double releaseSpeed) 
     double speed = isfinite(releaseSpeed) ? fabs(releaseSpeed) : 0.0;
     double midBlend = DKSiriaiSmoothstep(140.0, 520.0, speed);
     double highBlend = DKSiriaiSmoothstep(520.0, 1200.0, speed);
-    cfg.omega0 = 11.2 + 2.4 * midBlend + 2.0 * highBlend;
-    cfg.zeta = 0.94 - 0.085 * midBlend - 0.040 * highBlend;
+    cfg.omega0 = 13.4 + 2.4 * midBlend + 1.8 * highBlend;
+    cfg.zeta = 0.91 - 0.035 * midBlend - 0.025 * highBlend;
     return cfg;
 }
 
@@ -209,11 +209,11 @@ static inline void DKTikTokApplyMicroReleaseImpulse(double currentMicro, double 
     if (!isfinite(*microVel)) *microVel = 0.0;
     double pullVel = -panVelocityY; // >0 上提速度，<0 下拉速度
     double speed = fabs(pullVel);
-    double cap = cancelReturn ? 0.90 : 1.75;
+    double cap = cancelReturn ? 0.72 : 1.25;
     *microVel = fmax(-cap, fmin(cap, *microVel));
     if (speed <= 60.0) return;
     double sign = pullVel >= 0.0 ? 1.0 : -1.0;
-    double normalized = fmin(cap, ((speed - 60.0) / 520.0) * (cancelReturn ? 0.42 : 0.72));
+    double normalized = fmin(cap, ((speed - 60.0) / 520.0) * (cancelReturn ? 0.32 : 0.52));
     // 若手指在松手瞬间继续同向推进，平滑叠加惯性；若已反向折返，则顺势助推回位。
     double blended = *microVel + sign * normalized * 0.65;
     *microVel = fmax(-cap, fmin(cap, blended));
@@ -280,12 +280,12 @@ static inline DKTikTokLiquidOptics DKTikTokEvaluateLiquidOptics(double micro, do
 
     double m2 = m * m;
     out.micro = m;
-    // 纵向位移：上提轻盈悬浮至 -4.75pt，下拉沉稳缓冲至 +2.41pt，过零斜率严格 C1 一致（-3.7 pt/unit），克制不发飘。
-    out.liftY = (-3.7 * m - 1.05 * m2) * scaleBase;
-    // 玻璃形变：上提轻微纵伸(+3.6%)/横敛(-1.8%)，下拉纵向压缩(-4.4%)/横向柔展(+2.5%)。
-    out.scaleY = fmax(0.92, fmin(1.06, 1.0 + 0.044 * m - 0.008 * m2));
-    out.scaleX = fmax(0.95, fmin(1.05, 1.0 - 0.024 * m + 0.006 * m2));
-    out.cornerSoftness = fmax(0.96, fmin(1.04, 1.0 + 0.035 * m));
+    // 纵向位移：上提轻盈悬浮至 -4.0pt 以内，下拉沉稳缓冲，过零斜率严格 C1 一致，丝滑克制不发飘。
+    out.liftY = (-3.55 * m - 0.96 * m2) * scaleBase;
+    // 玻璃形变：克制收敛果冻感，保持液态玻璃细腻张力与优雅比例。
+    out.scaleY = fmax(0.94, fmin(1.045, 1.0 + 0.034 * m - 0.005 * m2));
+    out.scaleX = fmax(0.96, fmin(1.04, 1.0 - 0.019 * m + 0.004 * m2));
+    out.cornerSoftness = fmax(0.97, fmin(1.03, 1.0 + 0.026 * m));
 
     // 光感与动态边缘高光：无发白静息遮罩，能量归零即透明。
     double energy = fmin(1.0, hypot(m, 0.35 * tension));
@@ -337,14 +337,25 @@ static inline DKTikTokDockGeometry DKTikTokDockShapeLiquid(double restCapsuleWid
     double p01 = isfinite(progress) ? fmax(0.0, fmin(1.0, progress)) : 0.0;
     double b = isfinite(expandBlend) ? fmax(0.0, fmin(1.0, expandBlend)) : 0.0;
 
-    // 方向编排差异（与 SiriAI 同理念但完全独立于 SiriAI 的短线语义）：
-    // 展开中段略早舒展胶囊宽度，收起中段保持内聚紧凑，两端 p=0 / p=1 精确归零零跳变。
+    // 双向丝滑液态编排（对齐 SiriAI 灵动顺滑度，同时保持 TikTok 胶囊语义）：
+    // 1. 全程消除基础几何 psi(u) 在 u≈0.22 处造成的 +3.65% 纵向反向鼓包，既解决起手前 25% 顶边停滞后骤降的顿挫感，
+    //    也彻底消除快速上下往复滑动时 directionBlend 正反切换引发的 ±2.3pt 高度呼吸抽搐；
+    // 2. 展开中段横向率先如水滴般舒展（expandBloomX），收起中段纵向柔顺内敛（collapseGlideY），两端 p=0/p=1 精确归零。
     double midWindow = p01 * (1.0 - p01);
-    double expandBloomX = 1.0 + 0.022 * b * (4.0 * midWindow);
-    double expandBloomY = 1.0 + 0.010 * b * (4.0 * midWindow);
+    double expandBloomX = 1.0 + 0.026 * b * (4.0 * midWindow);
+    double collapseGlideY = 1.0 - 0.010 * (1.0 - b) * (4.0 * midWindow);
+    double baseScaleY = shape.scaleY;
+    double uCurve = DKTikTokScaleProgress(DKTikTokSoftOvertravel(progress));
+    if (uCurve > 0.0 && uCurve < 1.0) {
+        double om = 1.0 - uCurve;
+        double om2 = om * om;
+        double om7 = om2 * om2 * om2 * om;
+        double psiCancel = (uCurve * uCurve * om7) / 0.0085100191120089;
+        baseScaleY -= 0.0365 * psiCancel;
+    }
 
     double finalSx = fmax(0.35, fmin(1.20, shape.scaleX * optics.scaleX * expandBloomX));
-    double finalSy = fmax(0.55, fmin(1.20, shape.scaleY * optics.scaleY * expandBloomY));
+    double finalSy = fmax(0.55, fmin(1.20, baseScaleY * collapseGlideY * optics.scaleY));
 
     double prevCenterY = shape.capsuleCenterY;
     double newCenterY = prevCenterY + optics.liftY;
@@ -395,6 +406,71 @@ static inline DKTikTokDockGeometry DKTikTokDockShapeLiquid(double restCapsuleWid
     }
     (void)scaleBase;
     return shape;
+}
+
+
+// TikTok 液态底栏本体驱动信号合成（解耦视觉底栏物理与上方文案 HUD 锚点）：
+// - 将持指应变 strain、手指瞬时速度与松手动量耦合到统一的微形变驱动通道 [-1.05, +1.05]；
+// - 拓宽微幅上提/下拉的弹性保持窗口（travel < 0.08 保持 100%，0.08..0.48 C2 五次平滑交接），
+//   并注入快速上下滑动时的流体冲击脉冲，使「上微提、下微拉、快速滑动」真正表现为底栏自身的悬浮 Q 弹物理形变。
+static inline double DKTikTokResolveBodyMicroDrive(double strain, double macroVelocity,
+                                                   double fingerVelocityY, double travelFromGrab,
+                                                   int held) {
+    double st = isfinite(strain) ? strain : 0.0;
+    double mv = isfinite(macroVelocity) ? macroVelocity : 0.0;
+    double fv = isfinite(fingerVelocityY) ? fingerVelocityY : 0.0;
+    double trv = isfinite(travelFromGrab) ? fabs(travelFromGrab) : 0.0;
+
+    double u = fmax(0.0, fmin(1.0, (trv - 0.075) / 0.40));
+    double handoff = 1.0 - u * u * u * (u * (u * 6.0 - 15.0) + 10.0);
+
+    // 连续高速切视频中途再次触屏接管（mv 仍处于宏观运动中）时，按实时宏观速度平滑收敛残余应变增益，
+    // 彻底消除 travelFromGrab 归零瞬间 handoff 0->1 引起的单帧纵向微跳与顿挫感。
+    double inFlightCalm = 1.0 / (1.0 + 0.32 * mv * mv);
+
+    // 手指上滑 fv < 0 对应正向悬浮拉伸脉冲 (>0)，手指下拉 fv > 0 对应负向缓冲压缩脉冲 (<0)；
+    // 松手后 fv 在物理核心按 38ms 指数衰减，双通道连续混合彻底消除松手帧 held 1->0 的阶跃跳动。
+    (void)held;
+    double flickLoad = 0.17 * tanh(-fv / 860.0) + 0.15 * tanh(mv / 4.6);
+    double flickGate = 0.32 + 0.68 * handoff * inFlightCalm;
+    double combined = st * 0.96 * handoff * inFlightCalm + flickLoad * flickGate;
+    if (fabs(combined) <= 1e-5) return 0.0;
+    return fmax(-1.00, fmin(1.05, combined));
+}
+
+// TikTok 视频信息流 HUD（左下文案/昵称 + 右侧头像/互动栏 + 进度条）平静跟随滤波器：
+// - 原地微幅上提、微幅下拉或未达提交阈值的取消回弹期间，HUD 锚点 100% 锁定在静息端点（0.0 或 1.0），
+//   杜绝高对比度白色文案与头像随手指微拉上下抽动抢夺视觉焦点；
+// - 仅当底栏真正提交跨态收起/展开时，沿 C2 五次曲线平顺单调过渡至新静息位，两端 0.0 / 1.0 精确对齐零误差。
+static inline double DKTikTokResolveCalmHUDProgress(double rawProgress, double grabProgress,
+                                                    double macroGoal, int held,
+                                                    int tableActivelyScrolling) {
+    double p = isfinite(rawProgress) ? fmax(0.0, fmin(1.0, rawProgress)) : 0.0;
+    double anchor = (isfinite(grabProgress) && grabProgress >= 0.5) ? 1.0 : 0.0;
+    double goal = (isfinite(macroGoal) && macroGoal >= 0.5) ? 1.0 : 0.0;
+    double goalRaw = isfinite(macroGoal) ? fmax(0.0, fmin(1.0, macroGoal)) : p;
+
+    if (held) {
+        double intentSpan = fmax(fabs(goalRaw - anchor), fabs(p - anchor));
+        if (intentSpan <= 0.22) {
+            return anchor;
+        }
+        double u = fmax(0.0, fmin(1.0, (intentSpan - 0.22) / 0.34));
+        double blend = u * u * u * (u * (u * 6.0 - 15.0) + 10.0);
+        return anchor + (p - anchor) * blend;
+    }
+
+    // 松手取消回弹（目标端点与起手端点相同，且当前偏离不超过微交互区间）：全程锁定 HUD 不抖动
+    if (fabs(goal - anchor) < 0.5 && fabs(p - goal) <= 0.26) {
+        return goal;
+    }
+
+    // 快速切视频滚动期间抑制微小过冲折返，直接沿单调 C2 曲线向已提交宏目标平滑收敛
+    if (tableActivelyScrolling) {
+        double dist = fabs(goal - p);
+        if (dist <= 0.015) return goal;
+    }
+    return p;
 }
 
 #endif

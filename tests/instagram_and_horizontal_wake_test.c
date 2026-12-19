@@ -353,7 +353,110 @@ static void test_dock_motion_horizontal_expand_integration(void) {
     }
 }
 
+static void test_round2_paging_nav_and_adaptive_speed(void) {
+    // 1. Slight vertical pull-up / pull-down on current video NEVER reveals hidden top bar
+    DKInsFeedPagingNavState pnav;
+    DKInsFeedPagingNavBegin(&pnav, 956.0, 956.0); // on Video 1
+    // Slight pull-down 24pt..140pt (slow tug, snaps back to Video 1) -> must stay hidden!
+    CHECK(DKInsFeedPagingNavStep(&pnav, 1, 0.0, 24.0, 120.0, 932.0, 0).event == DKInsScrollNavEventNone);
+    CHECK(DKInsFeedPagingNavStep(&pnav, 1, 0.0, 95.0, 180.0, 861.0, 0).event == DKInsScrollNavEventNone);
+    CHECK(DKInsFeedPagingNavStep(&pnav, 1, 0.0, 95.0, 80.0, 861.0, 1).event == DKInsScrollNavEventNone);
+    // Slight pull-up -35pt on current video -> must stay hidden!
+    DKInsFeedPagingNavBegin(&pnav, 956.0, 956.0);
+    CHECK(DKInsFeedPagingNavStep(&pnav, 1, 0.0, -35.0, -140.0, 991.0, 1).event == DKInsScrollNavEventNone);
+    // Actual downward swipe back to previous video (Video 1 -> Video 0) -> reveals!
+    DKInsFeedPagingNavBegin(&pnav, 956.0, 956.0);
+    CHECK(DKInsFeedPagingNavStep(&pnav, 1, 0.0, 62.0, 680.0, 894.0, 1).event == DKInsScrollNavEventShow);
+
+    // 2. SiriAI hidden short line NEVER flashes back on consecutive upward video swipes
+    CHECK(DKSiriaiShouldPreserveHiddenLine(1, 1, 1, DKSiriaiHiddenProgress) == 1);
+    CHECK(DKSiriaiDragShouldWakeHiddenLine(0.985) == 0);
+    CHECK(DKSiriaiDragShouldWakeHiddenLine(0.85) == 1);
+    double mat = DKSiriaiHiddenProgress;
+    for (int i = 0; i < 60; i++) {
+        mat = DKSiriaiMaterialStepScaled(mat, 0.992, 0.994, 0.995, 1, 0, 1.0 / 120.0, 1.0);
+        CHECK(fabs(mat - DKSiriaiHiddenProgress) < 1e-6);
+    }
+
+    // 3. Velocity-adaptive animation speed (TikTok & SiriAI): fast swipe settles significantly faster than slow drag
+    for (int siriai = 0; siriai <= 1; siriai++) {
+        DKDockMotion slowM, fastM;
+        DKDockMotionReset(&slowM, siriai, 1.0);
+        DKDockMotionSetVelocityAdaptive(&slowM, 1);
+        DKDockMotionBegin(&slowM, 1.0, 0.0, 0.5);
+        DKDockMotionInput(&slowM, 0.88, 9.0, 95.0, 0.5, 1.00);
+        DKDockMotionInput(&slowM, 0.84, 12.0, 95.0, 0.5, 1.03);
+        DKDockMotionRelease(&slowM, 0.0, 95.0, 0);
+
+        DKDockMotionReset(&fastM, siriai, 1.0);
+        DKDockMotionSetVelocityAdaptive(&fastM, 1);
+        DKDockMotionBegin(&fastM, 1.0, 0.0, 0.5);
+        DKDockMotionInput(&fastM, 0.72, 24.0, 1350.0, 0.5, 1.00);
+        DKDockMotionInput(&fastM, 0.50, 48.0, 1450.0, 0.5, 1.016);
+        DKDockMotionRelease(&fastM, 0.0, 1450.0, 0);
+
+        int slowFramesTo80 = 0, fastFramesTo80 = 0;
+        for (int f = 1; f <= 240; f++) {
+            DKDockFrame sf = DKDockMotionStepTimed(&slowM, 1.0 / 120.0, 1.03 + f / 120.0);
+            if (slowFramesTo80 == 0 && sf.progress <= 0.20) slowFramesTo80 = f;
+            DKDockFrame ff = DKDockMotionStepTimed(&fastM, 1.0 / 120.0, 1.016 + f / 120.0);
+            if (fastFramesTo80 == 0 && ff.progress <= 0.20) fastFramesTo80 = f;
+        }
+        CHECK(fastFramesTo80 > 0 && slowFramesTo80 > 0);
+        CHECK(fastFramesTo80 * 2 < slowFramesTo80);
+    }
+}
+
+static void test_instagram_topbar_restricted_horizontal_swipe(void) {
+    // 1. Two visible buttons [Reels(0), 好友(1)]:
+    // Reels never selects Friends on left drag, flick or release.
+    CHECK(DKInsTopBarSwipeTargetIndex(0, 2, -64.0, 4.0, -320.0, 1) == -1);
+    CHECK(DKInsTopBarSwipeTargetIndex(0, 2, -28.0, 3.0, -520.0, 1) == -1);
+    CHECK(DKInsTopBarSwipeTargetIndex(0, 2, -120.0, 0.0, -900.0, 0) == -1);
+    // On Reels (0): swipe right (dx > 0) stays blocked at left edge (-1, never slides out 热点/侧栏)
+    CHECK(DKInsTopBarSwipeTargetIndex(0, 2, 72.0, 2.0, 620.0, 1) == -1);
+    CHECK(DKInsTopBarSwipeTargetIndex(0, 2, 120.0, 0.0, 900.0, 0) == -1);
+
+    // On 好友 (1): swipe right (dx > 0) switches back to Reels (0)
+    CHECK(DKInsTopBarSwipeTargetIndex(1, 2, 62.0, -5.0, 280.0, 1) == 0);
+    CHECK(DKInsTopBarSwipeTargetIndex(1, 2, 26.0, 2.0, 480.0, 1) == 0);
+    // On Friends, profile transitions are handled separately from tab switching.
+    CHECK(DKInsTopBarSwipeTargetIndex(1, 2, -80.0, 2.0, -640.0, 1) == -1);
+    CHECK(DKInsTopBarSwipeTargetIndex(1, 2, -130.0, 0.0, -900.0, 0) == -1);
+
+    // 2. Micro horizontal wake (<= 19pt) must NOT trigger tab switch
+    CHECK(DKInsTopBarSwipeTargetIndex(0, 2, -14.0, 1.0, -480.0, 1) == -1);
+    CHECK(DKInsTopBarSwipeTargetIndex(1, 2, 18.0, 1.0, 500.0, 1) == -1);
+
+    // 3. Reversed drag velocity cancels switch cleanly
+    CHECK(DKInsTopBarSwipeTargetIndex(0, 2, -52.0, 3.0, 260.0, 1) == -1);
+
+    // 4. Vertical / diagonal feed scroll must NOT trigger tab switch
+    CHECK(DKInsTopBarSwipeTargetIndex(0, 2, -45.0, -44.0, -400.0, 1) == -1);
+    CHECK(DKInsTopBarSwipeTargetIndex(0, 2, -70.0, 50.0, -600.0, 1) == -1);
+
+    // 5. Dynamic N-button extensibility:
+    // Single button (tabCount == 1): horizontal switch disabled in both directions
+    CHECK(DKInsTopBarSwipeTargetIndex(0, 1, -72.0, 0.0, -500.0, 1) == -1);
+    CHECK(DKInsTopBarSwipeTargetIndex(0, 1, 72.0, 0.0, 500.0, 1) == -1);
+    // Three buttons (tabCount == 3): middle button (1) can go both left (0) and right (2)
+    CHECK(DKInsTopBarSwipeTargetIndex(1, 3, -60.0, 0.0, -400.0, 1) == 2);
+    CHECK(DKInsTopBarSwipeTargetIndex(1, 3, 60.0, 0.0, 400.0, 1) == 0);
+    // Rightmost of 3 (2) cannot swipe further right
+    CHECK(DKInsTopBarSwipeTargetIndex(2, 3, -60.0, 0.0, -400.0, 1) == -1);
+    CHECK(DKInsTopBarSwipeTargetIndex(2, 3, 60.0, 0.0, 400.0, 1) == 1);
+}
+
 int main(void) {
+    CHECK(!DKInsUseAuthorSwipe(0, -62, 2));
+    CHECK(DKInsUseAuthorSwipe(1, -62, 2));
+    CHECK(!DKInsUseAuthorSwipe(1, 62, 2));
+    CHECK(!DKInsUseAuthorSwipe(1, -5, 42));
+    // 41.6 capture: native 88pt bubble at x=176, Friends ends at x=277.
+    CHECK(DKInsDailyBubbleLeft(440, 277, 88) == 287);
+    CHECK(DKInsDailyBubbleLeft(440, 278, 88) == 288);
+    CHECK(DKInsDailyBubbleLeft(375, 246, 88) == 256);
+    CHECK(DKInsDailyBubbleLeft(320, 218, 88) < 0);
     test_micro_horizontal_drag_both_directions();
     test_full_horizontal_drag_monotonic_target();
     test_fast_micro_flick_and_cancelled_takeover();
@@ -363,6 +466,8 @@ int main(void) {
     test_instagram_pan_nav_gesture_reliability();
     test_instagram_count_formatting();
     test_dock_motion_horizontal_expand_integration();
+    test_round2_paging_nav_and_adaptive_speed();
+    test_instagram_topbar_restricted_horizontal_swipe();
     printf("PASS instagram_and_horizontal_wake_test (%u checks)\n", gChecks);
     return 0;
 }

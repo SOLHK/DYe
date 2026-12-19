@@ -9,13 +9,14 @@
 //
 
 #import "DouyinHeaders.h"
+#import "DKInstagramStyle.h"
 #import "DKKeys.h"
 #import "DKUtils.h"
 
 %hook AWELeftSideBarManager
 
 - (BOOL)canShowLeftSideBarWithPanGesture:(id)identification {
-    if (DKPrefBool(DKKeyBlockSideBarSwipe)) return NO;
+    if (DKPrefBool(DKKeyBlockSideBarSwipe) || DKInstagramTopBarShouldBlockSideBarSwipe()) return NO;
     return %orig;
 }
 

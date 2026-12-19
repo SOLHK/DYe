@@ -37,12 +37,21 @@ esac
 
 bash .github/scripts/verify-assets.sh
 tag="${name}_${version}"
+title="${name} ${version}"
+remote_tag=$(git ls-remote --tags origin "refs/tags/${tag}")
+if [[ "$branch" == test && -n "$remote_tag" ]]; then
+    git fetch --no-tags origin "refs/tags/${tag}"
+    if [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" != "$source_sha" ]]; then
+        tag="${tag}-test-${source_sha:0:7}"
+        title="${title} (test ${source_sha:0:7})"
+        remote_tag=$(git ls-remote --tags origin "refs/tags/${tag}")
+    fi
+fi
 if gh release view "$tag" >/dev/null 2>&1; then
     echo "Release ${tag} already exists; refusing to replace it or its assets." >&2
     exit 1
 fi
 
-remote_tag=$(git ls-remote --tags origin "refs/tags/${tag}")
 if [[ -n "$remote_tag" ]]; then
     git fetch --no-tags origin "refs/tags/${tag}"
     if [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" != "$source_sha" ]]; then
@@ -54,9 +63,11 @@ else
     git push origin "${source_sha}:refs/tags/${tag}"
 fi
 
-gh release create "$tag" packages/*.deb packages/*.dylib \
+gh release create "$tag" \
+    "packages/${name}_${version}_arm64.dylib" \
+    "packages/${name}_${version}_arm64e.dylib" \
     --verify-tag \
     --target "$source_sha" \
-    --title "${name} ${version}" \
+    --title "$title" \
     --notes-file release-notes.md \
     "${release_flags[@]}"

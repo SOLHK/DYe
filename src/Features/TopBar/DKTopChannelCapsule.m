@@ -50,8 +50,9 @@ BOOL DKTopChannelArrowContainsPoint(UIView *arrow, CGPoint point, BOOL *handled)
 
 API_AVAILABLE(ios(26.0))
 static UIGlassEffect *DKTopBarGlassMakeEffect(DKTopBarGlassMaterial material, UIColor *tint, BOOL interactive) {
+    BOOL useClear = material.clear || material.pinkMist || material.tintlessLight;
     UIGlassEffect *effect = [UIGlassEffect effectWithStyle:
-        (material.clear || material.pinkMist) ? UIGlassEffectStyleClear : UIGlassEffectStyleRegular];
+        useClear ? UIGlassEffectStyleClear : UIGlassEffectStyleRegular];
     effect.tintColor = tint;
     effect.interactive = interactive;
     return effect;
@@ -122,7 +123,10 @@ void DKTopBarGlassApplyMaterial(UIVisualEffectView *glass, DKTopBarGlassMaterial
         | (material.matte ? 4 : 0)
         | (material.pinkMist ? 8 : 0)
         | (tint != nil ? 16 : 0)
-        | (material.sakuraPill ? 32 : 0);
+        | (material.sakuraPill ? 32 : 0)
+        | (material.tintlessLight ? 64 : 0)
+        | (material.forceDarkInk ? 128 : 0)
+        | (material.forceLightInk ? 256 : 0);
     NSNumber *installed = objc_getAssociatedObject(glass, &kDKGlassMaterialKey);
     if (installed && installed.integerValue == signature) {
         if (material.matte) DKTopBarSyncMatteBackdrop(glass, YES);
@@ -141,16 +145,21 @@ void DKTopBarGlassApplyMaterial(UIVisualEffectView *glass, DKTopBarGlassMaterial
     DKTopBarSyncPinkMistOverlay(glass, wantPinkOverlay, material.lightContent);
 
     // Clear 与粉雾玻璃对 overrideUserInterfaceStyle 不敏感，靠染色；Regular 靠外观。
+    // 系统浅色模式下无底色清透液态玻璃始终不叠加黑色染色并采用 Light 外观。
     UIColor *resolved = tint;
     if (!resolved) {
         if (material.pinkMist) {
             resolved = DKVideoPinkMistGlassTintColor(material.lightContent);
+        } else if (material.tintlessLight) {
+            resolved = nil;
         } else if (material.clear && !material.lightContent) {
             resolved = DKGlassTintForStyle(UIUserInterfaceStyleDark);
         }
     }
+    UIUserInterfaceStyle targetStyle = (material.lightContent || material.tintlessLight)
+        ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
     void (^changes)(void) = ^{
-        glass.overrideUserInterfaceStyle = material.lightContent ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+        glass.overrideUserInterfaceStyle = targetStyle;
         glass.effect = DKTopBarGlassMakeEffect(material, resolved, interactive);
     };
     if (installed) {
@@ -233,9 +242,9 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
 }
 
 - (void)syncChannelLabelInk {
-    BOOL dark = _material.matte;
-    if (!dark && !_appliedMatteInk) return;
-    _appliedMatteInk = dark;
+    NSInteger wantMode = (_material.matte || _material.forceDarkInk) ? 1 : (_material.forceLightInk ? 2 : 0);
+    if (wantMode == 0 && !_appliedMatteInk) return;
+    _appliedMatteInk = (wantMode != 0);
     NSArray<UIView *> *items = [self items];
     NSInteger activeIdx = _mode == DKTopChannelTouchIdle ? (NSInteger)_control.selectedIndex : _hoverIndex;
     [items enumerateObjectsUsingBlock:^(UIView *item, NSUInteger idx, __unused BOOL *stop) {
@@ -247,13 +256,15 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
             if ([v isKindOfClass:UILabel.class]) {
                 UILabel *label = (UILabel *)v;
                 BOOL applied = [objc_getAssociatedObject(label, &kDKTabDarkAppliedKey) boolValue];
-                if (dark) {
+                if (wantMode != 0) {
                     if (!applied) {
                         objc_setAssociatedObject(label, &kDKTabOrigColorKey, label.textColor ?: NSNull.null,
                                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                         objc_setAssociatedObject(label, &kDKTabDarkAppliedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     }
-                    UIColor *ink = DKVideoMatteInkColor(selected);
+                    UIColor *ink = (wantMode == 1)
+                        ? DKVideoMatteInkColor(selected)
+                        : [UIColor colorWithWhite:1.0 alpha:(selected ? 1.0 : 0.65)];
                     if (![label.textColor isEqual:ink]) label.textColor = ink;
                 } else if (applied) {
                     id orig = objc_getAssociatedObject(label, &kDKTabOrigColorKey);
@@ -271,6 +282,8 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
 - (void)invalidate {
     AWEFeedMultiTabSegmentedControl *control = _control;
     _material.matte = NO;
+    _material.forceDarkInk = NO;
+    _material.forceLightInk = NO;
     [self syncChannelLabelInk];
     ((UIScrollView *)_dragGesture.view).delaysContentTouches = _originalDelaysContentTouches;
     [_dragGesture.view removeGestureRecognizer:_dragGesture];
@@ -365,7 +378,8 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
     if (!_arrowCircle) return;
     // 粉雾玻璃沿用视频同款粉雾液态玻璃叠层；普通玻璃不加深色染色以区别于选中块；柔性粉雾下使用深色箭头。
     DKTopBarGlassApplyMaterial(_arrowCircle, _material, _material.pinkMist ? nil : UIColor.clearColor, YES);
-    _arrowIcon.tintColor = (_material.lightContent || _material.matte)
+    BOOL darkArrow = (_material.matte || _material.forceDarkInk || (_material.lightContent && !_material.forceLightInk));
+    _arrowIcon.tintColor = darkArrow
         ? [UIColor colorWithWhite:kDKArrowIconInkWhite alpha:1.0] : UIColor.whiteColor;
 }
 
@@ -405,7 +419,11 @@ UIVisualEffectView *DKTopBarGlassMakeView(UIView *touchSource) {
     } else {
         _pill.contentView.backgroundColor = UIColor.clearColor;
         DKTopBarSyncSakuraPill(_pill, NO, NO, NO);
-        UIColor *pillTint = [UIColor colorWithWhite:0.0 alpha:material.lightContent ? kDKPillTintOnLight : kDKPillTintOnDark];
+        UIColor *pillTint = material.tintlessLight
+            ? (material.lightContent
+                ? [UIColor colorWithWhite:0.0 alpha:0.06]
+                : [UIColor colorWithWhite:1.0 alpha:0.16])
+            : [UIColor colorWithWhite:0.0 alpha:material.lightContent ? kDKPillTintOnLight : kDKPillTintOnDark];
         DKTopBarGlassApplyMaterial(_pill, material, pillTint, YES);
     }
     [self applyArrowMaterial];

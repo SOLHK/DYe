@@ -12,6 +12,11 @@
 #import "DKSettings.h"
 #import "DKShareSelectionHooks.h"
 #import "DKShareImagePlate.h"
+#import "DKShareMenu.h"
+#import "DKInstagramStyle.h"
+
+static const CGFloat kDKInsShareSheetCornerRadius = 34.0;
+static char kSlotAppliedRadiusKey;
 #import "DKUtils.h"
 
 #import <QuartzCore/QuartzCore.h>
@@ -42,6 +47,7 @@ static char kCloseOriginalConfigKey;
 static char kCloseOriginalImageKey;
 static char kCloseOriginalStyleKey;
 static char kCloseAppliedStyleKey;
+static char kCloseAppliedConfigKey;
 static char kCloseModeKey;
 static char kCloseGlassKey;
 static char kCellImageStateKey;
@@ -143,9 +149,8 @@ static BOOL DKShareCGColorIsPlate(CGColorRef color) {
 }
 
 static UIUserInterfaceStyle DKShareStyleForView(UIView *view) {
-    UIUserInterfaceStyle style = view.window.windowScene.traitCollection.userInterfaceStyle;
+    UIUserInterfaceStyle style = DKPluginInterfaceStyle(view);
     if (style == UIUserInterfaceStyleUnspecified) style = gGlassStyle;
-    if (style == UIUserInterfaceStyleUnspecified) style = view.traitCollection.userInterfaceStyle;
     return style == UIUserInterfaceStyleUnspecified ? UIUserInterfaceStyleLight : style;
 }
 
@@ -248,13 +253,16 @@ static void DKShareApplyStyle(UIUserInterfaceStyle style, BOOL animated) API_AVA
     });
 }
 
+static void DKShareRefreshVisible(void);
+
 static void DKShareObserveStyle(UIView *host) API_AVAILABLE(ios(26.0)) {
     UIWindowScene *scene = host.window.windowScene;
     if (!scene || scene == gObservedScene) return;
     gObservedScene = scene;
     [scene registerForTraitChanges:@[ UITraitUserInterfaceStyle.class ]
-                       withHandler:^(UIWindowScene *changed, __unused UITraitCollection *previous) {
-        DKShareApplyStyle(changed.traitCollection.userInterfaceStyle, YES);
+                       withHandler:^(__unused UIWindowScene *changed, __unused UITraitCollection *previous) {
+        DKShareApplyStyle(DKPluginInterfaceStyle(nil), YES);
+        DKShareRefreshVisible();
     }];
 }
 
@@ -298,7 +306,7 @@ static void DKShareMaterialize(UIVisualEffectView *glass, UIViewController *cont
         return;
     }
     objc_setAssociatedObject(glass, &kGlassMaterializingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    DKShareRunAnimation(controller, YES, ^{
+    DKShareRunAnimation(controller, controller != nil, ^{
         if (!glass.superview || !DKShareEnabled()) {
             objc_setAssociatedObject(glass, &kGlassMaterializingKey,
                                      nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -404,7 +412,7 @@ static AWESharePanelViewController *DKShareContentController(UIViewController *c
     return nil;
 }
 
-static UIButton *DKShareCloseButton(AWESharePanelViewController *controller) {
+UIButton *DKShareCloseButton(AWESharePanelViewController *controller) {
     if (!controller.isViewLoaded) return nil;
     NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:controller.view];
     while (stack.count > 0) {
@@ -448,17 +456,25 @@ static UIVisualEffectView *DKShareAttachPanel(UIView *slot, UIView *shell)
     if (!glass) {
         if ([slot.subviews.firstObject isKindOfClass:UIVisualEffectView.class]) return nil;
         glass = DKShareMakeShell();
-        CGFloat radius = shell.layer.cornerRadius;
-        if (radius <= 0.0) radius = kDKShareRadiusFloor;
-        UICornerRadius *top = [UICornerRadius containerConcentricRadiusWithMinimum:radius];
-        glass.cornerConfiguration =
-            [UICornerConfiguration configurationWithUniformTopRadius:top
-                                                    bottomLeftRadius:nil
-                                                   bottomRightRadius:nil];
         ((DKGlassFlexView *)glass).flexSourceView = slot;
         objc_setAssociatedObject(slot, &kSlotGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [gGlassCarriers addObject:glass];
         gEverAttached = YES;
+    }
+    BOOL insStyle = DKInstagramStyleEnabled();
+    CGFloat radius = insStyle ? kDKInsShareSheetCornerRadius : shell.layer.cornerRadius;
+    if (radius <= 0.0) radius = kDKShareRadiusFloor;
+    CGFloat encodedRadius = insStyle ? -radius : radius;
+    NSNumber *appliedNum = objc_getAssociatedObject(slot, &kSlotAppliedRadiusKey);
+    if (!appliedNum || fabs(appliedNum.doubleValue - encodedRadius) > 0.25) {
+        UICornerRadius *top = insStyle
+            ? [UICornerRadius fixedRadius:kDKInsShareSheetCornerRadius]
+            : [UICornerRadius containerConcentricRadiusWithMinimum:radius];
+        glass.cornerConfiguration =
+            [UICornerConfiguration configurationWithUniformTopRadius:top
+                                                    bottomLeftRadius:nil
+                                                   bottomRightRadius:nil];
+        objc_setAssociatedObject(slot, &kSlotAppliedRadiusKey, @(encodedRadius), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (!CGRectEqualToRect(glass.frame, slot.bounds)) glass.frame = slot.bounds;
     DKShareEnsureBackmost(slot, glass);
@@ -472,6 +488,7 @@ static void DKShareDetachPanel(UIView *slot) {
     slot.backgroundColor = original;
     objc_setAssociatedObject(slot, &kSlotColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(slot, &kSlotGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(slot, &kSlotAppliedRadiusKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 #pragma mark - 关闭键
@@ -516,11 +533,12 @@ static void DKShareRestoreClose(UIButton *button) {
     objc_setAssociatedObject(button, &kCloseOriginalStyleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(button, &kCloseAppliedStyleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(button, &kCloseOriginalConfigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(button, &kCloseAppliedConfigKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(button, &kCloseOriginalImageKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(button, &kCloseModeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-static void DKShareApplyCloseOverlay(UIButton *button, UIViewController *controller)
+static void DKShareApplyCloseOverlay(UIButton *button)
     API_AVAILABLE(ios(26.0)) {
     UIImage *original = objc_getAssociatedObject(button, &kCloseOriginalImageKey);
     if (original) {
@@ -543,11 +561,14 @@ static void DKShareApplyCloseOverlay(UIButton *button, UIViewController *control
     DKSharePlaceGlass(glass, button.frame, host, button);
     objc_setAssociatedObject(button, &kCloseModeKey,
                              @(DKShareCloseModeOverlay), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    DKShareMaterialize(glass, controller);
+    DKShareMaterialize(glass, nil);
 }
 
 static BOOL DKShareApplyCloseOfficial(UIButton *button) API_AVAILABLE(ios(26.0)) {
     if (![UIButtonConfiguration respondsToSelector:@selector(glassButtonConfiguration)]) return NO;
+    UIButtonConfiguration *applied = objc_getAssociatedObject(button, &kCloseAppliedConfigKey);
+    if (applied && button.configuration == applied
+        && [objc_getAssociatedObject(button, &kCloseModeKey) integerValue] == DKShareCloseModeOfficial) return YES;
     DKShareRemoveCloseOverlay(button);
 
     UIImage *original = objc_getAssociatedObject(button, &kCloseOriginalImageKey);
@@ -556,6 +577,7 @@ static BOOL DKShareApplyCloseOfficial(UIButton *button) API_AVAILABLE(ios(26.0))
     config.contentInsets = NSDirectionalEdgeInsetsZero;
     if (original) config.image = DKShareDestainPlate(original);
     button.configuration = config;
+    objc_setAssociatedObject(button, &kCloseAppliedConfigKey, button.configuration, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(button, &kCloseModeKey,
                              @(DKShareCloseModeOfficial), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return YES;
@@ -567,11 +589,7 @@ static void DKShareApplyClose(UIButton *button, UIViewController *controller)
     DKShareRememberClose(button);
     [gCloseButtons addObject:button];
     DKShareApplyCloseStyle(button, DKShareUsesClear(), DKShareStyleForView(controller.view));
-    if (DKShareUsesClear()) {
-        DKShareApplyCloseOverlay(button, controller);
-        return;
-    }
-    if (!DKShareApplyCloseOfficial(button)) DKShareApplyCloseOverlay(button, controller);
+    if (DKShareUsesClear() || !DKShareApplyCloseOfficial(button)) DKShareApplyCloseOverlay(button);
 }
 
 #pragma mark - 第三行圆钮
@@ -1430,13 +1448,12 @@ static void DKShareSync(AWESharePanelContainerViewController *container) API_AVA
     [CATransaction setDisableActions:YES];
     UIVisualEffectView *panel = DKShareAttachPanel(content.view, shell ?: content.view);
     DKShareApplyClose(DKShareCloseButton(content), content);
-    DKShareApplyVisibleCells(content);
     DKShareSyncInput(content);
     [CATransaction commit];
 
     if (panel) {
-        DKShareApplyStyle(style, YES);
-        DKShareMaterialize(panel, content);
+        DKShareApplyStyle(style, NO);
+        DKShareMaterialize(panel, nil);
     }
 }
 
@@ -1445,6 +1462,9 @@ static void DKShareRefreshVisible(void) {
     if (!enabled) DKShareRestoreAll();
     for (AWESharePanelContainerViewController *container in gContainers.allObjects) {
         [container.viewIfLoaded setNeedsLayout];
+        if (enabled) {
+            if (@available(iOS 26.0, *)) DKShareApplyVisibleCells(DKShareContentController(container));
+        }
     }
     for (UIViewController *sheet in gCommentSheets.allObjects) {
         [sheet.viewIfLoaded setNeedsLayout];
@@ -1487,9 +1507,8 @@ static void DKShareRefreshVisible(void) {
     while (parent && ![parent isKindOfClass:%c(AWESharePanelContainerViewController)]) {
         parent = parent.parentViewController;
     }
-    if ([parent isKindOfClass:%c(AWESharePanelContainerViewController)]
-        && @available(iOS 26.0, *)) {
-        DKShareSync((AWESharePanelContainerViewController *)parent);
+    if ([parent isKindOfClass:%c(AWESharePanelContainerViewController)] && DKShareEnabled()) {
+        if (@available(iOS 26.0, *)) DKShareSyncInput(self);
     }
 }
 
@@ -1704,10 +1723,7 @@ static void DKShareRefreshVisible(void) {
         AWESettingItemModel *item = DKMakeGlassChoice(DKKeySharePanelGlass, DKKeySharePanelGlassClear, @"分享面板液态玻璃", ^{
             void (^refresh)(void) = ^{
                 if (@available(iOS 26.0, *)) {
-                    UIUserInterfaceStyle style = gGlassStyle;
-                    if (style == UIUserInterfaceStyleUnspecified) {
-                        style = UIScreen.mainScreen.traitCollection.userInterfaceStyle;
-                    }
+                    UIUserInterfaceStyle style = DKPluginInterfaceStyle(nil);
                     DKShareApplyStyle(style, YES);
                     DKShareRefreshVisible();
                 }
@@ -1721,5 +1737,14 @@ static void DKShareRefreshVisible(void) {
 
     if (DKGlassOSAvailable()) {
         %init(DKSharePanelGlassHooks);
+        [NSNotificationCenter.defaultCenter addObserverForName:DKPluginAppearanceDidChangeNotification
+                                                        object:nil
+                                                         queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(__unused NSNotification *note) {
+            if (@available(iOS 26.0, *)) {
+                DKShareApplyStyle(DKPluginInterfaceStyle(nil), YES);
+                DKShareRefreshVisible();
+            }
+        }];
     }
 }

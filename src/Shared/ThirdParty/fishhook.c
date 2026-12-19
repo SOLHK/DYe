@@ -99,6 +99,12 @@ static void DKPerformRebinding(struct dk_rebindings_entry *entries,
                                uint32_t stringTableSize,
                                uint32_t *indirectTable,
                                uint32_t indirectCount) {
+#if !__has_feature(ptrauth_calls)
+    // The arm64 slice cannot produce a pointer for an arm64e authenticated slot.
+    if (strcmp(section->segname, SEG_AUTH) == 0 ||
+        strcmp(section->segname, SEG_AUTH_CONST) == 0 ||
+        strcmp(section->sectname, "__auth_got") == 0) return;
+#endif
     if (section->reserved1 >= indirectCount) return;
     uint32_t *indices = indirectTable + section->reserved1;
     void **bindings = (void **)((uintptr_t)slide + section->addr);

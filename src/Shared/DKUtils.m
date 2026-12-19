@@ -8,16 +8,63 @@
 #import "DKKeys.h"
 #import "DouyinHeaders.h"
 
+#import <objc/message.h>
 #import <objc/runtime.h>
+#import <stdatomic.h>
+
+NSString *const DKPluginAppearanceDidChangeNotification = @"DKPluginAppearanceDidChangeNotification";
+
+// 布局、滚动和交互在一帧内反复读取同一批值。只缓存主线程实际使用的标量，
+// BOOL 和整数仍走各自的系统转换，不复制宿主的偏好字典，也不拦截任何写入。
+static atomic_ulong gDKPrefGeneration;
+static unsigned long gDKPrefReadGeneration;
+static NSMutableDictionary<NSString *, NSNumber *> *gDKBoolPrefs, *gDKIntegerPrefs;
+
+void DKInvalidatePreferences(void) {
+    // NSUserDefaults 的通知可能在写入线程上发出，跨线程只传递失效标记。
+    atomic_fetch_add_explicit(&gDKPrefGeneration, 1, memory_order_release);
+}
+
+static void DKPreparePreferenceReads(void) {
+    if (!gDKBoolPrefs) {
+        gDKBoolPrefs = [NSMutableDictionary dictionary];
+        gDKIntegerPrefs = [NSMutableDictionary dictionary];
+        NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+        void (^invalidate)(NSNotification *) = ^(__unused NSNotification *note) {
+            DKInvalidatePreferences();
+        };
+        [center addObserverForName:NSUserDefaultsDidChangeNotification
+                           object:NSUserDefaults.standardUserDefaults queue:nil usingBlock:invalidate];
+        [center addObserverForName:UIApplicationWillEnterForegroundNotification
+                           object:nil queue:nil usingBlock:invalidate];
+    }
+    unsigned long generation = atomic_load_explicit(&gDKPrefGeneration, memory_order_acquire);
+    if (generation == gDKPrefReadGeneration) return;
+    [gDKBoolPrefs removeAllObjects];
+    [gDKIntegerPrefs removeAllObjects];
+    gDKPrefReadGeneration = generation;
+}
 
 BOOL DKPrefBool(NSString *key) {
-    if (DKGlassIsGatedKey(key) && !DKGlassOSAvailable()) return NO;
-    return [[NSUserDefaults standardUserDefaults] boolForKey:key];
+    if (!DKGlassOSAvailable() && DKGlassIsGatedKey(key)) return NO;
+    if (!NSThread.isMainThread) return [NSUserDefaults.standardUserDefaults boolForKey:key];
+    DKPreparePreferenceReads();
+    NSNumber *cached = gDKBoolPrefs[key];
+    if (cached) return cached.boolValue;
+    BOOL value = [NSUserDefaults.standardUserDefaults boolForKey:key];
+    gDKBoolPrefs[key] = @(value);
+    return value;
 }
 
 NSInteger DKPrefInteger(NSString *key) {
-    if (DKGlassIsGatedKey(key) && !DKGlassOSAvailable()) return 0;
-    return [[NSUserDefaults standardUserDefaults] integerForKey:key];
+    if (!DKGlassOSAvailable() && DKGlassIsGatedKey(key)) return 0;
+    if (!NSThread.isMainThread) return [NSUserDefaults.standardUserDefaults integerForKey:key];
+    DKPreparePreferenceReads();
+    NSNumber *cached = gDKIntegerPrefs[key];
+    if (cached) return cached.integerValue;
+    NSInteger value = [NSUserDefaults.standardUserDefaults integerForKey:key];
+    gDKIntegerPrefs[key] = @(value);
+    return value;
 }
 
 DKDisplayMode DKPrefDisplayMode(NSString *key) {
@@ -32,7 +79,118 @@ CGFloat DKPrefFraction(NSString *key, NSInteger defaultPercent) {
 }
 
 BOOL DKAudioSamplingWanted(void) {
-    return DKPrefBool(DKKeyDebugInspectorEnabled) || DKPrefInteger(DKKeyAudioVizPosition) != 0;
+    return DKPrefInteger(DKKeyAudioVizPosition) != 0
+        || (DKPrefBool(DKKeyDebugInspectorEnabled) && DKPrefBool(DKKeyDebugAudioProbeEnabled));
+}
+
+#pragma mark - 全局深浅色外观解析
+
+BOOL DKAppearanceFollowsDouyin(void) {
+    return DKPrefInteger(DKKeyAppearanceFollowMode) == DKAppearanceFollowDouyin;
+}
+
+// Lynx、媒体等后台线程会读取外观。仅由主线程解析 UIKit 场景，后台只读最近的快照。
+static atomic_int gDKSystemStyle = UIUserInterfaceStyleUnspecified;
+static atomic_int gDKDouyinStyle = UIUserInterfaceStyleUnspecified;
+
+UIUserInterfaceStyle DKSystemInterfaceStyle(UIView *refView) {
+    if (!NSThread.isMainThread) return (UIUserInterfaceStyle)atomic_load(&gDKSystemStyle);
+    UIWindowScene *scene = refView.window.windowScene;
+    if (!scene) {
+        UIWindowScene *inactiveFallback = nil;
+        for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+            if (![s isKindOfClass:UIWindowScene.class]) continue;
+            UIWindowScene *ws = (UIWindowScene *)s;
+            if (ws.activationState == UISceneActivationStateForegroundActive) {
+                scene = ws;
+                break;
+            }
+            if (!inactiveFallback && ws.activationState == UISceneActivationStateForegroundInactive) {
+                inactiveFallback = ws;
+            }
+        }
+        if (!scene) scene = inactiveFallback;
+    }
+    UIUserInterfaceStyle style = scene ? scene.traitCollection.userInterfaceStyle : UIUserInterfaceStyleUnspecified;
+    if (style == UIUserInterfaceStyleUnspecified) {
+        style = UIScreen.mainScreen.traitCollection.userInterfaceStyle;
+    }
+    style = style == UIUserInterfaceStyleDark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
+    atomic_store(&gDKSystemStyle, (int)style);
+    return style;
+}
+
+static __thread int sDKBypassDouyinThemeDepth = 0;
+
+BOOL DKBypassDouyinThemeOverride(void) {
+    return sDKBypassDouyinThemeDepth > 0;
+}
+
+void DKSetBypassDouyinThemeOverride(BOOL bypass) {
+    if (bypass) {
+        sDKBypassDouyinThemeDepth++;
+    } else if (sDKBypassDouyinThemeDepth > 0) {
+        sDKBypassDouyinThemeDepth--;
+    }
+}
+
+static UIUserInterfaceStyle DKReadDouyinStyle(UIView *refView) {
+    DKSetBypassDouyinThemeOverride(YES);
+    @try {
+        Class cls = NSClassFromString(@"AWEUIThemeManager");
+        if (cls) {
+            SEL sharedSel = NSSelectorFromString(@"sharedInstance");
+            SEL lightSel = NSSelectorFromString(@"isLightTheme");
+            if ([cls respondsToSelector:sharedSel]) {
+                id mgr = ((id (*)(id, SEL))objc_msgSend)(cls, sharedSel);
+                if (mgr && [mgr respondsToSelector:lightSel]) {
+                    BOOL isLight = ((BOOL (*)(id, SEL))objc_msgSend)(mgr, lightSel);
+                    return isLight ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+                }
+            }
+            if ([cls respondsToSelector:lightSel]) {
+                BOOL isLight = ((BOOL (*)(id, SEL))objc_msgSend)(cls, lightSel);
+                return isLight ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+            }
+        }
+    } @catch (__unused NSException *e) {
+    } @finally {
+        DKSetBypassDouyinThemeOverride(NO);
+    }
+    return DKSystemInterfaceStyle(refView);
+}
+
+UIUserInterfaceStyle DKDouyinInterfaceStyle(UIView *refView) {
+    if (!NSThread.isMainThread) return (UIUserInterfaceStyle)atomic_load(&gDKDouyinStyle);
+    UIUserInterfaceStyle style = DKReadDouyinStyle(refView);
+    atomic_store(&gDKDouyinStyle, (int)style);
+    return style;
+}
+
+UIUserInterfaceStyle DKPluginInterfaceStyle(UIView *refView) {
+    return DKAppearanceFollowsDouyin() ? DKDouyinInterfaceStyle(refView) : DKSystemInterfaceStyle(refView);
+}
+
+static BOOL gDKAppearanceBroadcastPending = NO;
+
+void DKNotifyPluginAppearanceDidChange(void) {
+    void (^schedule)(void) = ^{
+        if (gDKAppearanceBroadcastPending) return;
+        gDKAppearanceBroadcastPending = YES;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            // 同步观察者触发的 awe_themeReload 属于同一次外观更新，不能再排下一轮。
+            @try {
+                DKSystemInterfaceStyle(nil);
+                if (DKAppearanceFollowsDouyin()) DKDouyinInterfaceStyle(nil);
+                [NSNotificationCenter.defaultCenter postNotificationName:DKPluginAppearanceDidChangeNotification
+                                                                  object:nil];
+            } @finally {
+                gDKAppearanceBroadcastPending = NO;
+            }
+        });
+    };
+    if (NSThread.isMainThread) schedule();
+    else dispatch_async(dispatch_get_main_queue(), schedule);
 }
 
 #pragma mark - 控制器查找

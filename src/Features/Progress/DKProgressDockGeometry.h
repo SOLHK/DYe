@@ -4,9 +4,43 @@
 
 #include <math.h>
 
-// Keep symmetric breathing room above and below the track while staying
-// outside the Dock's tightened 6pt top touch margin and preventing high float.
-static const double DKProgressDockGap = 8.0;
+// Keep compact symmetric breathing room above and below the track while staying
+// outside the Dock's top touch margin and eliminating excessive caption-to-dock gaps.
+static const double DKProgressDockGap = 5.0;
+
+// Balanced breathing room above and below the video progress track on detail pages
+// (AWEAwemeDetailTableViewController) sitting above the bottom comment input bar.
+static const double DKDetailProgressGap = 8.0;
+
+// A vertical fade on the playback HUD must not drop its caption toward
+// the speed hint. Horizontal transitions and upward shifts keep their path.
+static inline int DKProgressHoldCaptionOnFade(double x, double y, double alpha) {
+    return fabs(x) <= 0.01 && y > 0.01 && alpha < 0.99;
+}
+
+// A paging cell is already moving with the table. Suppress the host's
+// short vertical HUD offset even on the fully opaque first/last frame.
+static inline int DKProgressHoldPagingHUD(double x, double y, int paging, int comments) {
+    return paging && !comments && fabs(x) <= 0.01 && fabs(y) > 0.01 && fabs(y) <= 20.0;
+}
+
+// A search detail HUD already ends above the native input bar.
+static inline double DKSearchAuthorBottom(double hudHeight, double rowHeight) {
+    return fmin(hudHeight, rowHeight) - 2.0 * DKProgressDockGap - 3.0;
+}
+
+// Detail-page author card bottom baseline reserving symmetric DKDetailProgressGap
+// above and below the progress bar (3pt nominal track reserve keeps 2pt normal
+// and 4pt paused/scrubbing tracks evenly balanced without jumping).
+static inline double DKDetailAuthorBottom(double bottomAnchorTop) {
+    return bottomAnchorTop - 2.0 * DKDetailProgressGap - 3.0;
+}
+
+// 搜索视频的 HUD 已扣除快捷评论栏。正负两个方向都按实际可见底边对齐，
+// 测量值已包含用户的上移量，消掉它再算自动位移。
+static inline double DKSearchDetailLift(double visibleBottom, double manualLift, double ceiling) {
+    return visibleBottom + manualLift - ceiling;
+}
 
 // The host may round its slider or revise its native inset after the first
 // stable layout. Compute an absolute visual correction from its actual edge.
@@ -26,6 +60,76 @@ static inline int DKProgressDockSameRailHeight(double collectionHeight, double c
 static inline double DKProgressDockPageTop(double dockWindowY, double viewportWindowY,
                                            double rootInCellY, double cellBoundsY, double rootBoundsY) {
     return dockWindowY - viewportWindowY - rootInCellY + cellBoundsY + rootBoundsY;
+}
+
+// Offscreen / newly reused feed cells initially lay out their 200pt progress
+// container against the full 956pt cell height before HUD pinning shrinks root
+// to 873pt. Detect un-laid-out bottom overhang (+83pt) so we normalize the
+// immediate visual placement and refuse to latch a poisoned nativeTrackBottom
+// that would strand the slider ~83pt too high (above the author avatar).
+static inline int DKProgressDockContainerMatchesRoot(double containerBottomInRoot, double rootHeight) {
+    if (!isfinite(containerBottomInRoot) || !isfinite(rootHeight) || rootHeight <= 80.0) return 0;
+    return containerBottomInRoot >= (rootHeight - 28.0) && containerBottomInRoot <= (rootHeight + 2.0);
+}
+
+static inline double DKProgressDockNormalizeUnlaidOutBottom(double measuredTrackBottom,
+                                                            double containerBottomInRoot,
+                                                            double rootHeight) {
+    if (!isfinite(measuredTrackBottom) || !isfinite(containerBottomInRoot)
+        || !isfinite(rootHeight) || rootHeight <= 80.0) {
+        return measuredTrackBottom;
+    }
+    if (containerBottomInRoot > rootHeight + 2.0) {
+        return measuredTrackBottom - (containerBottomInRoot - rootHeight);
+    }
+    return measuredTrackBottom;
+}
+
+static inline int DKProgressDockNativeBottomPlausible(double nativeTrackBottom, double rootHeight) {
+    if (!isfinite(nativeTrackBottom) || !isfinite(rootHeight) || rootHeight <= 80.0) return 0;
+    return nativeTrackBottom >= (rootHeight - 44.0) && nativeTrackBottom <= (rootHeight + 6.0);
+}
+
+// Detect when left / right / bottom HUD stacks still carry 956pt-era Masonry
+// coordinates after DKVideoGeometry pre-clamped the HUD root view to 873pt.
+static inline int DKProgressDockStackOverhangsRoot(double stackMaxYInRoot, double rootHeight) {
+    if (!isfinite(stackMaxYInRoot) || !isfinite(rootHeight) || rootHeight <= 80.0) return 0;
+    return stackMaxYInRoot > (rootHeight + 2.0);
+}
+
+// Native bottomContainerView (e.g. AWEPlayInteractionSearchAnchorView "相关搜索")
+// legitimately sits 36..44pt below the pinned HUD root (e.g. y=791.67..831.67 in
+// a 791pt root), whereas an un-laid-out 956pt-era overhang sits +83..+123pt low.
+static inline int DKProgressDockRelatedOverhangsRoot(double relatedMaxYInRoot, double rootHeight) {
+    if (!isfinite(relatedMaxYInRoot) || !isfinite(rootHeight) || rootHeight <= 80.0) return 0;
+    return relatedMaxYInRoot > (rootHeight + 54.0);
+}
+
+static inline int DKProgressDockUpperBottomPlausible(double nativeUpperBottom, double rootHeight) {
+    if (isnan(nativeUpperBottom)) return 1;
+    if (!isfinite(nativeUpperBottom) || !isfinite(rootHeight) || rootHeight <= 80.0) return 0;
+    return nativeUpperBottom <= (rootHeight + 6.0);
+}
+
+static inline int DKProgressDockUpperBottomPlausibleWithRelated(double nativeUpperBottom,
+                                                                double rootHeight,
+                                                                int hasRelated) {
+    if (isnan(nativeUpperBottom)) return 1;
+    if (!isfinite(nativeUpperBottom) || !isfinite(rootHeight) || rootHeight <= 80.0) return 0;
+    return nativeUpperBottom <= (rootHeight + (hasRelated ? 52.0 : 6.0));
+}
+
+static inline double DKProgressDockNormalizeUnlaidOutUpperBottom(double nativeUpperBottom,
+                                                                 double maxStackBottomInRoot,
+                                                                 double rootHeight) {
+    if (!isfinite(nativeUpperBottom) || !isfinite(maxStackBottomInRoot)
+        || !isfinite(rootHeight) || rootHeight <= 80.0) {
+        return nativeUpperBottom;
+    }
+    if (maxStackBottomInRoot > rootHeight + 2.0) {
+        return nativeUpperBottom - (maxStackBottomInRoot - rootHeight);
+    }
+    return nativeUpperBottom;
 }
 
 typedef struct {
@@ -55,17 +159,18 @@ typedef struct {
 // Automatic geometry reserves the same gap above and below the actual track.
 // User lifts are applied AFTER that geometry and remain independent: a user
 // can intentionally move just the progress line or just the related content.
-static inline DKProgressDockGeometry DKProgressDockSolve(
+static inline DKProgressDockGeometry DKProgressDockSolveWithGap(
     double nativeProgressBottom, double nativeProgressHeight, double dockTop,
-    double upperContentBottom, double explicitProgressLift, double relatedLift) {
+    double upperContentBottom, double explicitProgressLift, double relatedLift, double gap) {
     DKProgressDockGeometry out = {0};
     if (!isfinite(nativeProgressBottom) || !isfinite(nativeProgressHeight)
         || nativeProgressHeight <= 0.0 || !isfinite(dockTop)
         || !isfinite(explicitProgressLift) || !isfinite(relatedLift)
+        || !isfinite(gap) || gap < 0.0
         || (!isnan(upperContentBottom) && !isfinite(upperContentBottom))) return out;
 
-    double automaticBottom = dockTop - DKProgressDockGap;
-    double automaticUpperBottom = automaticBottom - nativeProgressHeight - DKProgressDockGap;
+    double automaticBottom = dockTop - gap;
+    double automaticUpperBottom = automaticBottom - nativeProgressHeight - gap;
     out.automaticProgressLift = nativeProgressBottom - automaticBottom;
     out.progressLift = out.automaticProgressLift + explicitProgressLift;
     out.progressBottom = automaticBottom - explicitProgressLift;
@@ -86,6 +191,34 @@ static inline DKProgressDockGeometry DKProgressDockSolve(
     }
     out.valid = 1;
     return out;
+}
+
+static inline DKProgressDockGeometry DKProgressDockSolve(
+    double nativeProgressBottom, double nativeProgressHeight, double dockTop,
+    double upperContentBottom, double explicitProgressLift, double relatedLift) {
+    return DKProgressDockSolveWithGap(nativeProgressBottom, nativeProgressHeight, dockTop,
+                                      upperContentBottom, explicitProgressLift, relatedLift,
+                                      DKProgressDockGap);
+}
+
+static inline DKProgressDockGeometry DKDetailProgressSolve(
+    double nativeProgressBottom, double nativeProgressHeight, double bottomAnchorTop,
+    double upperContentBottom, double explicitProgressLift, double relatedLift) {
+    return DKProgressDockSolveWithGap(nativeProgressBottom, nativeProgressHeight, bottomAnchorTop,
+                                      upperContentBottom, explicitProgressLift, relatedLift,
+                                      DKDetailProgressGap);
+}
+
+
+// 硬性底边防重叠护栏：当多行 Emoji 文案（如 AppleColorEmoji 异步排版）、85% 缩放栈或右侧底部「玩同款」音乐碟片
+// 的真实未平移可视底边超出目标安全上限 targetUpperBottom 时，补足精确上抬量，确保任何冷启动或异步重排场景零重叠。
+static inline double DKProgressDockEnforceBottomClearance(double currentLift,
+                                                          double untranslatedVisualBottom,
+                                                          double targetUpperBottom) {
+    if (!isfinite(currentLift)) currentLift = 0.0;
+    if (!isfinite(untranslatedVisualBottom) || !isfinite(targetUpperBottom)) return currentLift;
+    double requiredLift = untranslatedVisualBottom - targetUpperBottom;
+    return requiredLift > currentLift ? requiredLift : currentLift;
 }
 
 #endif

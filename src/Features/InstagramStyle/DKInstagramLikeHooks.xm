@@ -33,10 +33,6 @@ static CGPoint gDKInsLastTapPointInWindow = { 0.0, 0.0 };
 static CFTimeInterval gDKInsLastTapTime = 0.0;
 static CFTimeInterval gDKInsLastHeartFireTime = 0.0;
 
-static BOOL DKInsLikeAnimationEnabled(void) {
-    return DKInstagramStyleEnabled() && DKInstagramLikeAnimationActive();
-}
-
 static CGPoint DKInsFindLikeButtonCenterInView(UIViewController *vc, UIView *targetView) {
     if (!vc || !targetView) return CGPointZero;
     UIView *rightStack = nil;
@@ -46,9 +42,8 @@ static CGPoint DKInsFindLikeButtonCenterInView(UIViewController *vc, UIView *tar
     // 递归寻找右侧栏中的 Like DKInstagramIconView 或原生 AWEFeedVideoButton
     NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:rightStack];
     UIView *fallbackBtn = nil;
-    while (queue.count > 0) {
-        UIView *cur = queue.firstObject;
-        [queue removeObjectAtIndex:0];
+    for (NSUInteger cursor = 0; cursor < queue.count; ++cursor) {
+        UIView *cur = queue[cursor];
         if (cur.isHidden || cur.alpha < 0.02) continue;
         if ([cur isKindOfClass:DKInstagramIconView.class]) {
             DKInstagramIconView *icon = (DKInstagramIconView *)cur;
@@ -59,7 +54,7 @@ static CGPoint DKInsFindLikeButtonCenterInView(UIViewController *vc, UIView *tar
         if (!fallbackBtn && [NSStringFromClass(cur.class) containsString:@"LikeElement"]) {
             fallbackBtn = cur;
         }
-        if (cur.subviews.count > 0) [queue addObjectsFromArray:cur.subviews];
+        [queue addObjectsFromArray:cur.subviews];
     }
     if (fallbackBtn && fallbackBtn.superview) {
         return [fallbackBtn.superview convertPoint:fallbackBtn.center toView:targetView];
@@ -73,20 +68,19 @@ static DKInstagramIconView *DKInsFindLikeIconView(UIViewController *vc) {
     @try { rightStack = [vc valueForKey:@"rightContainerView"]; } @catch (__unused NSException *e) {}
     if (![rightStack isKindOfClass:UIView.class]) return nil;
     NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:rightStack];
-    while (queue.count > 0) {
-        UIView *cur = queue.firstObject;
-        [queue removeObjectAtIndex:0];
+    for (NSUInteger cursor = 0; cursor < queue.count; ++cursor) {
+        UIView *cur = queue[cursor];
         if ([cur isKindOfClass:DKInstagramIconView.class]
             && ((DKInstagramIconView *)cur).kind == DKInstagramIconKindLike) {
             return (DKInstagramIconView *)cur;
         }
-        if (cur.subviews.count > 0) [queue addObjectsFromArray:cur.subviews];
+        [queue addObjectsFromArray:cur.subviews];
     }
     return nil;
 }
 
 static void DKInsTriggerDoubleTapHeartForVC(UIViewController *vc, id eventObj) {
-    if (!DKInsLikeAnimationEnabled()) return;
+    if (!DKInstagramLikeAnimationActive()) return;
     if (DKPrefBool(DKKeyDoubleTapOpenComment)) return;
     if (!vc || !vc.isViewLoaded) return;
 
@@ -134,22 +128,11 @@ static void DKInsTriggerDoubleTapHeartForVC(UIViewController *vc, id eventObj) {
 
 #pragma mark - 触控坐标轻量采集（绝不干扰原生手势与事件分发）
 
-%hook UIWindow
-
-- (void)sendEvent:(UIEvent *)event {
-    if (event.type == UIEventTypeTouches && DKInsLikeAnimationEnabled() && self.windowLevel == UIWindowLevelNormal) {
-        for (UITouch *t in [event touchesForWindow:self]) {
-            if (t.phase == UITouchPhaseBegan || t.phase == UITouchPhaseEnded) {
-                gDKInsLastTapPointInWindow = [t locationInView:self];
-                gDKInsLastTapTime = CACurrentMediaTime();
-                break;
-            }
-        }
-    }
-    %orig;
+void DKInstagramRecordTap(UIWindow *window, UITouch *touch) {
+    if (window.windowLevel != UIWindowLevelNormal || !DKInstagramLikeAnimationActive()) return;
+    gDKInsLastTapPointInWindow = [touch locationInView:window];
+    gDKInsLastTapTime = CACurrentMediaTime();
 }
-
-%end
 
 #pragma mark - 双击点赞触发（严格在 Instagram风 开启且非“双击评论”时生效）
 
@@ -186,13 +169,13 @@ static void DKInsTriggerDoubleTapHeartForVC(UIViewController *vc, id eventObj) {
 %hook AWEPlayInteractionLikeAnimationView
 
 - (void)playDiggAnimationInView:(id)view location:(CGPoint)location image:(id)image {
-    if (DKInsLikeAnimationEnabled()) return;
+    if (DKInstagramLikeAnimationActive()) return;
     %orig;
 }
 
 - (void)didMoveToSuperview {
     %orig;
-    if (DKInsLikeAnimationEnabled() && self.superview) {
+    if (DKInstagramLikeAnimationActive() && self.superview) {
         self.hidden = YES;
         self.alpha = 0.0;
     }
@@ -205,7 +188,7 @@ static void DKInsTriggerDoubleTapHeartForVC(UIViewController *vc, id eventObj) {
 %hook AFDStoryDiverseDiggAnimator
 
 - (void)playDiggAnimationAtLocation:(CGPoint)location inView:(id)view {
-    if (DKInsLikeAnimationEnabled()) return;
+    if (DKInstagramLikeAnimationActive()) return;
     %orig;
 }
 
@@ -216,7 +199,7 @@ static void DKInsTriggerDoubleTapHeartForVC(UIViewController *vc, id eventObj) {
 %hook AWEPlayInteractionLikeViewSubElement
 
 - (void)playDiggAnimationAtLocation:(CGPoint)location {
-    if (DKInsLikeAnimationEnabled()) return;
+    if (DKInstagramLikeAnimationActive()) return;
     %orig;
 }
 
@@ -224,7 +207,6 @@ static void DKInsTriggerDoubleTapHeartForVC(UIViewController *vc, id eventObj) {
 %end
 
 %ctor {
-    %init;
     if (NSClassFromString(@"AWEPlayInteractionViewController")) {
         %init(DKInsDoubleTapFeedHooks);
     }

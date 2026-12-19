@@ -43,6 +43,58 @@
     return c;
 }
 @end
+@implementation DKOriginalParsedMedia
+- (instancetype)init {
+    if ((self = [super init])) {
+        _author = @"";
+        _uid = @"";
+        _signatureText = @"";
+        _quality = @"";
+        _publishTime = @"";
+        _title = @"";
+        _imageURLs = @[];
+        _liveVideoURLs = @[];
+        _videoCandidates = @[];
+    }
+    return self;
+}
+- (id)copyWithZone:(NSZone *)zone {
+    DKOriginalParsedMedia *m = [[[self class] allocWithZone:zone] init];
+    m.author = self.author;
+    m.uid = self.uid;
+    m.signatureText = self.signatureText;
+    m.avatarURL = self.avatarURL;
+    m.likeCount = self.likeCount;
+    m.width = self.width;
+    m.height = self.height;
+    m.quality = self.quality;
+    m.sizeBytes = self.sizeBytes;
+    m.publishTime = self.publishTime;
+    m.title = self.title;
+    m.coverURL = self.coverURL;
+    m.videoURL = self.videoURL;
+    m.imageURLs = self.imageURLs;
+    m.liveVideoURLs = self.liveVideoURLs;
+    m.musicTitle = self.musicTitle;
+    m.musicAuthor = self.musicAuthor;
+    m.musicAvatarURL = self.musicAvatarURL;
+    m.musicURL = self.musicURL;
+    NSMutableArray<DKOriginalVideoCandidate *> *copiedCandidates = [NSMutableArray arrayWithCapacity:self.videoCandidates.count];
+    for (DKOriginalVideoCandidate *c in self.videoCandidates) [copiedCandidates addObject:[c copy]];
+    m.videoCandidates = copiedCandidates;
+    return m;
+}
+- (BOOL)isGallery {
+    return self.imageURLs.count > 0;
+}
+- (BOOL)hasLivePhotos {
+    for (NSString *live in self.liveVideoURLs) {
+        if (live.length > 0) return YES;
+    }
+    return NO;
+}
+@end
+
 @implementation DKOriginalVideoResult
 - (instancetype)init { if ((self = [super init])) _reason = @"pending"; return self; }
 @end

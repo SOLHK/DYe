@@ -58,9 +58,18 @@ static void DKSearchFooterApplyVisibility(UIView *view, BOOL remove, BOOL smartH
 }
 
 static void DKSearchApplyFooter(LynxUI *ui) {
+    if (!NSThread.isMainThread) {
+        __weak LynxUI *weakUI = ui;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            LynxUI *current = weakUI;
+            if (current) DKSearchApplyFooter(current);
+        });
+        return;
+    }
     UIView *view = ui.view;
     UIView *previous = [gDKSearchFooterViews objectForKey:ui];
     BOOL target = [objc_getAssociatedObject(ui, &kDKSearchFooterTarget) boolValue] && DKSearchFooterScope(ui.context.rootView);
+    if (!target) objc_setAssociatedObject(ui, &kDKSearchFooterTarget, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (previous && (previous != view || !target)) DKSearchFooterApplyVisibility(previous, NO, NO);
     if (!target || !view) {
         [gDKSearchFooterViews removeObjectForKey:ui];
@@ -97,19 +106,18 @@ void DKSearchRefreshSmartFooters(UIView *scope) {
 %hook LynxUI
 - (void)setAccessibilityLabel:(NSString *)label requestReset:(BOOL)reset {
     %orig;
-    BOOL target = [label isKindOfClass:NSString.class] && [label hasPrefix:@"查看完整"] &&
-                  DKSearchFooterScope(self.context.rootView);
+    BOOL target = [label isKindOfClass:NSString.class] && [label hasPrefix:@"查看完整"];
+    if (!target && !objc_getAssociatedObject(self, &kDKSearchFooterTarget)) return;
     objc_setAssociatedObject(self, &kDKSearchFooterTarget, target ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (target || [gDKSearchFooterViews objectForKey:self]) DKSearchApplyFooter(self);
+    DKSearchApplyFooter(self);
 }
 - (void)propsDidUpdate {
     %orig;
     if (objc_getAssociatedObject(self, &kDKSearchFooterTarget)) DKSearchApplyFooter(self);
 }
 - (BOOL)shouldHitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    UIView *view = self.view;
-    if ((objc_getAssociatedObject(self, &kDKSearchFooterTarget) && DKSearchRemoveFooter())
-        || objc_getAssociatedObject(view, &kDKSearchFooterSmartHidden)) return NO;
+    if (NSThread.isMainThread && [gDKSearchFooterViews objectForKey:self]
+        && (DKSearchRemoveFooter() || objc_getAssociatedObject(self.view, &kDKSearchFooterSmartHidden))) return NO;
     return %orig;
 }
 %end

@@ -16,6 +16,12 @@ static AWESettingItemModel *DKMessageCleanSettingItem(NSString *key, NSString *t
 }
 
 %ctor {
+    DKSettingsRegister(DKKeyMessageHideAvatarRow, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeInvertedSwitch(DKKeyMessageHideAvatarRow, @"显示顶部头像行",
+            @"关闭后收起限时日常、好友头像和状态设置，消息列表上移。重新开启沿用下方各项设置。");
+        DKSettingsOnChange(item, ^{ DKMessageCleanListRefresh(); });
+        return item;
+    });
     NSArray<NSArray<NSString *> *> *items = @[
         // 顶栏
         @[ DKKeyMessageSideBarMode, @"左侧栏",

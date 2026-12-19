@@ -15,6 +15,7 @@
 #import "DKChatInputPendant.h"
 #import "DKChatEmojiTabGlass.h"
 #import "DKGlassFlexView.h"
+#import <QuartzCore/QuartzCore.h>
 #import "DKGlassGuard.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
@@ -110,7 +111,17 @@ static void DKChatApplyRowGlass(DKChatGlassStore *store, id layout) API_AVAILABL
     DKChatInputRowButtons(layout, &left, &right);
     for (UIView *button in [left arrayByAddingObjectsFromArray:right]) {
         UIColor *native = [store clearBackingOfView:button];
-        UIColor *tint = native && CGColorGetAlpha(native.CGColor) > 0.01 ? native : nil;
+        UIColor *tint = nil;
+        if (native) {
+            CGFloat r = 0, g = 0, b = 0, a = 0;
+            UIColor *resolved = [native resolvedColorWithTraitCollection:button.traitCollection];
+            if ([resolved getRed:&r green:&g blue:&b alpha:&a] && a > 0.15) {
+                // 仅保留高饱和度强调色按钮（如红/蓝色发送键）的着色；中性白/灰背景圆钮律用纯净深浅色液态玻璃（修复图五圆钮发白）
+                if ((MAX(r, MAX(g, b)) - MIN(r, MIN(g, b))) > 0.18) {
+                    tint = native;
+                }
+            }
+        }
         CGFloat radius = MIN(CGRectGetWidth(button.bounds), CGRectGetHeight(button.bounds)) * 0.5;
         [store placeGlassFor:button in:button frame:button.bounds shape:DKChatGlassShapeRounded radius:radius
                  interactive:YES tint:tint];
@@ -119,13 +130,17 @@ static void DKChatApplyRowGlass(DKChatGlassStore *store, id layout) API_AVAILABL
 
 #pragma mark - 面板
 
-// 面板里按卡片裁剪的那一层。表情面板只裁翻页区：顶部页签自带玻璃，祖先挂 mask 会让玻璃渲染失真。
-static UIView *DKChatPanelClipView(UIView *panel) {
-    if (!DKChatInputIsKind(panel, @"AWEIMEmoticonPanelContainerView")) return panel;
-    for (UIView *child in panel.subviews) {
-        if (DKChatInputIsKind(child, @"AWEIMEmoticonPanelBoxView")) return DKChatInputObjectIvar(child, "_panelCollectionView");
+// 固定的页签行和下方翻页区各自按卡片的实际圆角裁剪。横向滚动不会带动页签行的裁剪路径。
+static void DKChatClipPanel(DKChatGlassStore *store, UIView *panel, UIVisualEffectView *glass) API_AVAILABLE(ios(26.0)) {
+    if (!DKChatInputIsKind(panel, @"AWEIMEmoticonPanelContainerView")) {
+        [store maskView:panel toGlass:glass];
+        return;
     }
-    return nil;
+    for (UIView *box in panel.subviews) {
+        if (!DKChatInputIsKind(box, @"AWEIMEmoticonPanelBoxView")) continue;
+        [store maskView:DKChatInputObjectIvar(box, "_horizontalStackView") toGlass:glass];
+        [store maskView:DKChatInputObjectIvar(box, "_panelCollectionView") toGlass:glass];
+    }
 }
 
 // 面板 frame 保持原生；玻璃卡片挂在面板容器里、左右与底部内缩，面板内容按卡片形状裁剪。
@@ -143,8 +158,7 @@ static void DKChatApplyPanelGlass(DKChatGlassStore *store, id layout) API_AVAILA
         card.size.height -= kDKChatPanelInset;
         UIVisualEffectView *glass = [store placeGlassFor:panel in:panels frame:card shape:DKChatGlassShapeCard
                                                   radius:kDKChatPanelRadius interactive:NO tint:nil];
-        UIView *clip = DKChatPanelClipView(panel);
-        if (glass && clip) [store maskView:clip toGlass:glass];
+        if (glass) DKChatClipPanel(store, panel, glass);
         return;
     }
 }
@@ -188,7 +202,14 @@ void DKChatInputGlassRestore(id layout) {
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
     [UIView performWithoutAnimation:^{
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
         DKChatInputSync(DKChatInputLayoutForController(self));
+        DKChatInputListRefresh();
+        DKChatFloatingGlassRefresh();
+        DKChatEmojiTabGlassRefresh();
+        DKChatInputPendantRefresh();
+        [CATransaction commit];
     }];
 }
 - (void)viewDidLayoutSubviews {
@@ -207,6 +228,14 @@ void DKChatInputGlassRestore(id layout) {
 - (void)viewDidDisappear:(BOOL)animated {
     %orig;
     if (self.isViewLoaded) DKChatInputRestore(DKChatInputLayoutForController(self));
+}
+- (void)awe_themeReload {
+    %orig;
+    if (self.isViewLoaded) DKChatInputSync(DKChatInputLayoutForController(self));
+}
+- (void)iesim_themeReload:(id)theme {
+    %orig;
+    if (self.isViewLoaded) DKChatInputSync(DKChatInputLayoutForController(self));
 }
 %end
 // 文字区 inset 的唯一写入点：按钮布局后与高度变化时原生都经这里写，左右换成胶囊内的留白。

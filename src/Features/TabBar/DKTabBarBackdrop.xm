@@ -15,10 +15,12 @@
 #import "DKTabBarBackdrop.h"
 #import "DKGlassTabBar.h"
 #import "DKInstagramStyle.h"
+#import "DKTabBarNativeCover.h"
 #import "DKVideoFullscreen.h"
 #import "DKViewAdjust.h"
 #import "DouyinHeaders.h"
 
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 
 static const char *const kDKBackdropIvars[] = {
@@ -27,7 +29,16 @@ static const char *const kDKBackdropIvars[] = {
 static const NSUInteger kDKBackdropIvarCount = sizeof(kDKBackdropIvars) / sizeof(kDKBackdropIvars[0]);
 
 static __weak AWENormalModeTabBar *gBackdropBar;
+static __weak UITabBar *gBackdropFakeTabBar;
+static NSHashTable<UIView *> *gBackdropSuppressedFakeViews;
 static BOOL gBackdropScheduled;
+
+static UITabBarController *DKBackdropControllerForView(UIView *view) {
+    for (UIResponder *responder = view.nextResponder; responder; responder = responder.nextResponder) {
+        if ([responder isKindOfClass:UITabBarController.class]) return (UITabBarController *)responder;
+    }
+    return nil;
+}
 
 static UIView *DKBackdropView(id object, const char *name) {
     Ivar ivar = class_getInstanceVariable(object_getClass(object), name);
@@ -41,13 +52,60 @@ static BOOL DKBackdropShouldHide(void) {
     return !DKGlassTabBarActive() && (DKVideoFullscreenOn() || DKInstagramBottomDockActive());
 }
 
+static BOOL DKBackdropShouldSuppressFakeTabBar(void) {
+    return !DKGlassTabBarActive() && !DKInstagramBottomDockActive() && DKVideoFullscreenOn();
+}
+
+static void DKBackdropSuppressFakeTabBarViews(UITabBar *fakeBar) {
+    if (!fakeBar || !DKBackdropShouldSuppressFakeTabBar()) return;
+    gBackdropFakeTabBar = fakeBar;
+    if (fakeBar.backgroundColor && CGColorGetAlpha(fakeBar.backgroundColor.CGColor) > 0.001) {
+        fakeBar.backgroundColor = UIColor.clearColor;
+    }
+    if (!fakeBar.layer.isHidden) {
+        fakeBar.layer.hidden = YES;
+    }
+    if (!gBackdropSuppressedFakeViews) {
+        gBackdropSuppressedFakeViews = [NSHashTable weakObjectsHashTable];
+    }
+    for (UIView *sub in fakeBar.subviews) {
+        [gBackdropSuppressedFakeViews addObject:sub];
+        DKTabBarNativeContentSetSuppressed(sub, YES, YES);
+        if (DKAdjustFadeFactor(sub) != 0.0) DKAdjustFade(sub, 0.0, CGSizeZero);
+    }
+}
+
+static void DKBackdropRestoreSuppressedFakeTabBarViews(void) {
+    if (!gBackdropSuppressedFakeViews || gBackdropSuppressedFakeViews.count == 0) return;
+    if (!DKGlassTabBarActive() && !DKInstagramBottomDockActive()) {
+        for (UIView *sub in gBackdropSuppressedFakeViews.allObjects) {
+            DKTabBarNativeContentSetSuppressed(sub, NO, YES);
+            if (DKAdjustFadeFactor(sub) == 0.0) DKAdjustFade(sub, 1.0, CGSizeZero);
+        }
+    }
+    [gBackdropSuppressedFakeViews removeAllObjects];
+}
+
 static void DKBackdropApply(AWENormalModeTabBar *bar) {
     if (!bar) return;
     gBackdropBar = bar;
+    BOOL hideNativeBg = DKBackdropShouldHide() || DKGlassTabBarActive();
+    if (hideNativeBg && bar.backgroundColor && CGColorGetAlpha(bar.backgroundColor.CGColor) > 0.001) {
+        bar.backgroundColor = UIColor.clearColor;
+    }
     CGFloat factor = DKBackdropShouldHide() ? 0.0 : 1.0;
     for (NSUInteger i = 0; i < kDKBackdropIvarCount; i++) {
         UIView *view = DKBackdropView(bar, kDKBackdropIvars[i]);
         DKAdjustFade(view, factor, view.bounds.size);
+    }
+    if (DKBackdropShouldSuppressFakeTabBar()) {
+        UITabBarController *tbc = DKBackdropControllerForView(bar);
+        UITabBar *fakeBar = (tbc.tabBar && (UIView *)tbc.tabBar != (UIView *)bar) ? tbc.tabBar : gBackdropFakeTabBar;
+        if (fakeBar && (UIView *)fakeBar != (UIView *)bar) {
+            DKBackdropSuppressFakeTabBarViews(fakeBar);
+        }
+    } else {
+        DKBackdropRestoreSuppressedFakeTabBarViews();
     }
 }
 
@@ -90,6 +148,15 @@ NSString *DKTabBarBackdropStatus(void) {
     return out;
 }
 
+static void DKBackdropApplyNonAnimated(AWENormalModeTabBar *bar) {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [UIView performWithoutAnimation:^{
+        DKBackdropApply(bar);
+    }];
+    [CATransaction commit];
+}
+
 %hook AWENormalModeTabBar
 
 - (void)layoutSubviews {
@@ -97,4 +164,100 @@ NSString *DKTabBarBackdropStatus(void) {
     DKBackdropApply(self);
 }
 
+- (void)setBackgroundColor:(UIColor *)backgroundColor {
+    if ((DKBackdropShouldHide() || DKGlassTabBarActive()) && backgroundColor
+        && CGColorGetAlpha(backgroundColor.CGColor) > 0.001) {
+        %orig(UIColor.clearColor);
+        return;
+    }
+    %orig;
+}
+
 %end
+
+%group DKTabBarBackdropLightProgressHooks
+%hook AWENormalModeTabBar
+
+- (void)switchToLightModeWithProgress:(double)progress businessID:(id)businessID {
+    %orig;
+    DKBackdropApplyNonAnimated(self);
+}
+
+%end
+%end
+
+@interface AWEFakeTabBar : UITabBar
+@end
+
+%group DKTabBarBackdropFakeTabBarHooks
+%hook AWEFakeTabBar
+
+- (void)layoutSubviews {
+    %orig;
+    if (DKBackdropShouldSuppressFakeTabBar()) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [UIView performWithoutAnimation:^{
+            DKBackdropSuppressFakeTabBarViews(self);
+        }];
+        [CATransaction commit];
+    }
+}
+
+- (void)didAddSubview:(UIView *)subview {
+    %orig;
+    if (DKBackdropShouldSuppressFakeTabBar()) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [UIView performWithoutAnimation:^{
+            DKBackdropSuppressFakeTabBarViews(self);
+        }];
+        [CATransaction commit];
+    }
+}
+
+- (void)setBackgroundColor:(UIColor *)backgroundColor {
+    if (DKBackdropShouldSuppressFakeTabBar() && backgroundColor && CGColorGetAlpha(backgroundColor.CGColor) > 0.001) {
+        %orig(UIColor.clearColor);
+        return;
+    }
+    %orig;
+}
+
+- (void)setHidden:(BOOL)hidden {
+    %orig;
+    if (!hidden && DKBackdropShouldSuppressFakeTabBar()) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [UIView performWithoutAnimation:^{
+            DKBackdropSuppressFakeTabBarViews(self);
+        }];
+        [CATransaction commit];
+    }
+}
+
+- (void)setAlpha:(CGFloat)alpha {
+    %orig;
+    if (alpha > 0.01 && DKBackdropShouldSuppressFakeTabBar()) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [UIView performWithoutAnimation:^{
+            DKBackdropSuppressFakeTabBarViews(self);
+        }];
+        [CATransaction commit];
+    }
+}
+
+%end
+%end
+
+%ctor {
+    %init;
+    Class barClass = NSClassFromString(@"AWENormalModeTabBar");
+    if (barClass && class_getInstanceMethod(barClass, @selector(switchToLightModeWithProgress:businessID:))) {
+        %init(DKTabBarBackdropLightProgressHooks);
+    }
+    if (NSClassFromString(@"AWEFakeTabBar")) {
+        %init(DKTabBarBackdropFakeTabBarHooks);
+    }
+}

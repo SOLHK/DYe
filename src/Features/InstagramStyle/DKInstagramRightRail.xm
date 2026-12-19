@@ -10,6 +10,7 @@
 //   - 统一使用等宽数字格式（196 / 2,555 / 1.2万 / 18.7万），避免数字变化造成横向抖动。
 //
 
+#import "DKFeedLifecycle.h"
 #import "DKInstagramStyle.h"
 #import "DKInstagramHDR.h"
 #import "DKInstagramIconView.h"
@@ -17,9 +18,13 @@
 #import "DKInstagramRuntimeBridge.h"
 #import "DKInteractionAppearance.h"
 #import "DKUtils.h"
+#import "DKKeys.h"
+#import "DKVideoFeedTable.h"
+#import "DKVideoSwitchSpeed.h"
 #import "DKViewAdjust.h"
 #import "DouyinHeaders.h"
 
+#import <objc/message.h>
 #import <objc/runtime.h>
 #import <math.h>
 
@@ -48,6 +53,7 @@ static NSHashTable<AWEElementStackView *> *gInsRightStacks;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
+    if (CGRectIsEmpty(frame)) frame = CGRectMake(0.0, 0.0, 58.0, 67.0);
     if ((self = [super initWithFrame:frame])) {
         self.backgroundColor = UIColor.clearColor;
         self.clipsToBounds = NO;
@@ -80,6 +86,7 @@ static NSHashTable<AWEElementStackView *> *gInsRightStacks;
         _countLabel.layer.shadowRadius = 2.0;
         _countLabel.layer.shadowOpacity = 0.38f;
         [_hitButton addSubview:_countLabel];
+        [self layoutSubviews];
     }
     return self;
 }
@@ -111,6 +118,13 @@ static NSHashTable<AWEElementStackView *> *gInsRightStacks;
     } @catch (__unused NSException *e) {}
 
     BOOL sameModel = (awemeID.length && [awemeID isEqualToString:_lastAwemeID]);
+    if (!animated && sameModel && _countLabel.text.length > 0) {
+        CGFloat hdrExp = DKInstagramSceneHDRExposureForInteractionVC(vc);
+        _iconView.hdrExposure = hdrExp;
+        DKInsSetLayerHDR(_countLabel.layer, hdrExp > 1.02);
+        _countLabel.textColor = DKInsHDRWhiteColor(1.0, hdrExp);
+        return;
+    }
     if (awemeID.length) _lastAwemeID = [awemeID copy];
 
     BOOL active = NO;
@@ -175,11 +189,13 @@ static NSHashTable<AWEElementStackView *> *gInsRightStacks;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
+    if (CGRectIsEmpty(frame)) frame = CGRectMake(0.0, 0.0, 58.0, 34.0);
     if ((self = [super initWithFrame:frame])) {
         self.backgroundColor = UIColor.clearColor;
         self.clipsToBounds = NO;
         self.translatesAutoresizingMaskIntoConstraints = NO;
-        _heightConstraint = [self.heightAnchor constraintEqualToConstant:44.0];
+        // 紧凑 34pt 行高（配合 dk_dockOpticalBounds 字形底边测量），使「=」紧接收藏计数下方并与左下角文案行水平精准对齐
+        _heightConstraint = [self.heightAnchor constraintEqualToConstant:34.0];
         _heightConstraint.priority = UILayoutPriorityRequired - 1;
         _heightConstraint.active = YES;
 
@@ -195,9 +211,38 @@ static NSHashTable<AWEElementStackView *> *gInsRightStacks;
         [self addSubview:_hitButton];
 
         _iconView = [[DKInstagramIconView alloc] initWithKind:DKInstagramIconKindMore];
+        _iconView.userInteractionEnabled = NO;
         [_hitButton addSubview:_iconView];
+        [self layoutSubviews];
     }
     return self;
+}
+
+- (CGSize)intrinsicContentSize {
+    return CGSizeMake(58.0, 34.0);
+}
+
+- (CGRect)dk_dockOpticalBounds {
+    if (_iconView && !CGRectIsEmpty(_iconView.bounds)) {
+        return [_iconView convertRect:[_iconView dk_dockOpticalBounds] toView:self];
+    }
+    CGFloat w = MAX(58.0, CGRectGetWidth(self.bounds));
+    CGFloat h = MAX(34.0, CGRectGetHeight(self.bounds));
+    return CGRectMake(w - 41.0, (h - 11.0) * 0.5, 24.0, 11.0);
+}
+
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    if (self.hidden || self.alpha <= 0.01 || !self.userInteractionEnabled) return NO;
+    return CGRectContainsPoint(CGRectInset(self.bounds, -4.0, -6.0), point);
+}
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    if (![self pointInside:point withEvent:event]) return nil;
+    CGPoint inBtn = [self convertPoint:point toView:_hitButton];
+    if (CGRectContainsPoint(CGRectInset(_hitButton.bounds, -4.0, -4.0), inBtn)) {
+        return _hitButton;
+    }
+    return [super hitTest:point withEvent:event];
 }
 
 - (void)layoutSubviews {
@@ -208,7 +253,7 @@ static NSHashTable<AWEElementStackView *> *gInsRightStacks;
 
     CGFloat btnW = MIN(w, 58.0);
     CGFloat btnX = MAX(0.0, w - btnW);
-    _hitButton.frame = CGRectMake(btnX, 2.0, btnW, MAX(40.0, h - 4.0));
+    _hitButton.frame = CGRectMake(btnX, -5.0, btnW, h + 10.0);
     _iconView.frame = CGRectMake((btnW - 36.0) * 0.5, (CGRectGetHeight(_hitButton.bounds) - 36.0) * 0.5, 36.0, 36.0);
 }
 
@@ -234,6 +279,7 @@ static NSHashTable<AWEElementStackView *> *gInsRightStacks;
 
     __weak UIViewController *weakVC = vc;
     [DKInstagramMoreSheetView presentInWindow:win
+                                        style:DKPrefInteger(DKKeyInsMoreSheetStyle)
                                    audioTitle:title
                                 audioSubtitle:@"音频 · 去听音乐"
                                    coverImage:snap.liveMusicCoverImage
@@ -243,10 +289,12 @@ static NSHashTable<AWEElementStackView *> *gInsRightStacks;
             UIViewController *sVC = weakVC;
             if (sVC) DKInsOpenMusicDetail(sVC);
         };
-        sheet.onTapShootSame = ^{
-            UIViewController *sVC = weakVC;
-            if (sVC) DKInsTriggerShootSame(sVC);
-        };
+        if (!DKPrefBool(DKKeyPlaybackHidePauseRecognition)) {
+            sheet.onTapShootSame = ^{
+                UIViewController *sVC = weakVC;
+                if (sVC) DKInsTriggerShootSame(sVC);
+            };
+        }
         sheet.onTapDuet = ^{
             UIViewController *sVC = weakVC;
             if (sVC) DKInsTriggerDuet(sVC);
@@ -290,8 +338,8 @@ static DKInsRightRowRole DKInsRoleForRightRow(UIView *row) {
     if (!row || [row isKindOfClass:DKInsRepostRowView.class] || [row isKindOfClass:DKInsMoreRowView.class]) {
         return DKInsRightRowOther;
     }
-    id elem = nil;
-    @try { elem = [row valueForKey:@"element"]; } @catch (__unused NSException *e) {}
+    if (![row respondsToSelector:@selector(element)]) return DKInsRightRowOther;
+    id elem = ((id (*)(id, SEL))objc_msgSend)(row, @selector(element));
     if (!elem) return DKInsRightRowOther;
     NSString *clsName = NSStringFromClass([elem class]);
     if ([clsName containsString:@"LikeElement"]) return DKInsRightRowLike;
@@ -317,20 +365,22 @@ static void DKInsApplyNativeRightRowVisible(UIView *row, BOOL visible) {
     }
 }
 
-static BOOL DKInsIsRightInteractionStack(AWEElementStackView *stack) {
-    if (!stack || !DKPlayInteractionControllerForView(stack)) return NO;
-    BOOL hasLike = NO, hasComment = NO;
-    for (UIView *row in stack.arrangedSubviews) {
-        DKInsRightRowRole role = DKInsRoleForRightRow(row);
-        if (role == DKInsRightRowLike) hasLike = YES;
-        else if (role == DKInsRightRowComment) hasComment = YES;
-    }
-    return hasLike && hasComment;
-}
-
 static void DKInsSyncRightRailStack(AWEElementStackView *stack) {
-    if (!stack || !DKInsIsRightInteractionStack(stack)) return;
-    if ([objc_getAssociatedObject(stack, &kDKInsRightSyncingKey) boolValue]) return;
+    if (!stack || objc_getAssociatedObject(stack, &kDKInsRightSyncingKey)) return;
+    AWEPlayInteractionViewController *vc = (id)DKPlayInteractionControllerForView(stack);
+    if (!vc || vc.rightContainerView != stack) return;
+    UIView *likeRow = nil;
+    UIView *commentRow = nil;
+    UIView *favoriteRow = nil;
+    UIView *shareRow = nil;
+    for (UIView *r in stack.arrangedSubviews) {
+        DKInsRightRowRole role = DKInsRoleForRightRow(r);
+        if (role == DKInsRightRowLike) likeRow = r;
+        else if (role == DKInsRightRowComment) commentRow = r;
+        else if (role == DKInsRightRowFavorite) favoriteRow = r;
+        else if (role == DKInsRightRowShare) shareRow = r;
+    }
+    if (!likeRow || !commentRow) return;
     objc_setAssociatedObject(stack, &kDKInsRightSyncingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     if (!gInsRightStacks) gInsRightStacks = [NSHashTable weakObjectsHashTable];
@@ -339,7 +389,6 @@ static void DKInsSyncRightRailStack(AWEElementStackView *stack) {
     BOOL active = DKInstagramRightIconsActive();
     DKInsRepostRowView *repostRow = objc_getAssociatedObject(stack, &kDKInsRepostRowKey);
     DKInsMoreRowView *moreRow = objc_getAssociatedObject(stack, &kDKInsMoreRowKey);
-    UIViewController *vc = DKPlayInteractionControllerForView(stack);
 
     if (active) {
         // 首次接管记下抖音原生行顺序，供切回「原生」时瞬时精确复原。
@@ -351,18 +400,6 @@ static void DKInsSyncRightRailStack(AWEElementStackView *stack) {
                 }
             }
             objc_setAssociatedObject(stack, &kDKInsRightOrigOrderKey, orig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-
-        UIView *likeRow = nil;
-        UIView *commentRow = nil;
-        UIView *favoriteRow = nil;
-        UIView *shareRow = nil;
-        for (UIView *r in stack.arrangedSubviews) {
-            DKInsRightRowRole role = DKInsRoleForRightRow(r);
-            if (role == DKInsRightRowLike) likeRow = r;
-            else if (role == DKInsRightRowComment) commentRow = r;
-            else if (role == DKInsRightRowFavorite) favoriteRow = r;
-            else if (role == DKInsRightRowShare) shareRow = r;
         }
 
         // 1. 确保 Share 排在 Favorite（Save）之前 → 顺序严格为 Like → Comment → Repost → Share → Save → More(=)
@@ -490,39 +527,29 @@ void DKInstagramRightRailRefresh(void) {
 
 %end
 
-%hook AWEPlayInteractionViewController
-
-- (void)setModel:(id)model {
-    %orig;
+// The stack layout hook applies the rail before native layout and
+// DKElementStackHooks notifies the progress layer afterwards. Avoid doing
+// both twice, and let offscreen model binds share the upcoming display pass.
+void DKInsPrepareRightRail(AWEPlayInteractionViewController *page, BOOL entering) {
     if (!DKInstagramRightIconsActive()) return;
-    UIView *right = self.rightContainerView;
-    if ([right isKindOfClass:%c(AWEElementStackView)]) {
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        [UIView performWithoutAnimation:^{
-            DKInsSyncRightRailStack((AWEElementStackView *)right);
-            [right setNeedsLayout];
-        }];
-        [CATransaction commit];
+    UIView *right = page.rightContainerView;
+    if (![right isKindOfClass:%c(AWEElementStackView)]) return;
+    UITableView *table = (id)DKFeedTableForView(right);
+    BOOL scrolling = table && (table.dragging || table.decelerating || DKVideoSwitchSpeedIsAnimatingTable(table));
+    // 滑动过程中若右侧栈已完成首轮重排且具有有效尺寸，直接轻量同步显隐而不强推同步 layoutIfNeeded，避免详情页/推荐流翻页掉帧。
+    if (entering && scrolling && !CGRectIsEmpty(right.bounds)
+        && objc_getAssociatedObject(right, &kDKInsRightOrigOrderKey) != nil) {
+        DKInsSyncRightRailStack((AWEElementStackView *)right);
+        return;
     }
-}
-
-- (void)willDisplay {
-    %orig;
-    if (!DKInstagramRightIconsActive()) return;
-    UIView *right = self.rightContainerView;
-    if ([right isKindOfClass:%c(AWEElementStackView)]) {
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        [UIView performWithoutAnimation:^{
-            DKInsSyncRightRailStack((AWEElementStackView *)right);
-            [right setNeedsLayout];
-        }];
-        [CATransaction commit];
+    [right setNeedsLayout];
+    // 复用时 setModel: 和 willDisplay 常在同一帧。移动中的旧页面只标脏，入屏前仍同步排好。
+    if (!entering) {
+        if (!right.window) return;
+        if (scrolling) return;
     }
+    [UIView performWithoutAnimation:^{ [right layoutIfNeeded]; }];
 }
-
-%end
 
 %group DKInsLongPressDismissHook
 %hook AWELongPressPanelManager

@@ -22,7 +22,7 @@ static BOOL DKProbeHostAllowed(NSURL *url) {
         (url.port && !((url.port.integerValue == 443 && [url.scheme.lowercaseString isEqual:@"https"]) ||
                       (url.port.integerValue == 80 && [url.scheme.lowercaseString isEqual:@"http"])))) return NO;
     NSString *host = url.host.lowercaseString;
-    for (NSString *suffix in @[@"douyinvod.com", @"douyin.com", @"snssdk.com", @"amemv.com", @"bytecdn.cn", @"bytedance.com", @"ixigua.com", @"byteimg.com"])
+    for (NSString *suffix in @[@"douyinvod.com", @"zjcdn.com", @"douyinstatic.com", @"douyinpic.com", @"pstatp.com", @"toutiaovod.com", @"douyin.com", @"snssdk.com", @"amemv.com", @"bytecdn.cn", @"bytedance.com", @"ixigua.com", @"byteimg.com"])
         if ([host isEqualToString:suffix] || [host hasSuffix:[@"." stringByAppendingString:suffix]]) return YES;
     return NO;
 }

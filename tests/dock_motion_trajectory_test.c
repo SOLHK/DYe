@@ -735,7 +735,42 @@ static void check_without_physics(void) {
     }
 }
 
+static void check_refresh_handoff(void) {
+    for (int siri = 0; siri <= 1; ++siri) {
+        DKDockMotion m;
+        DKDockMotionReset(&m, siri, 0.0);
+        DKDockMotionBegin(&m, 0, 0, 0.5);
+        for (int n = 1; n <= 8; n++)
+            DKDockMotionInput(&m, n * 0.05, -n * 2.0, -160, 0.5, n / 80.0);
+        DKDockMotion other = m;
+        DKDockTrackProgress(&m, m.inputPeriod / 1.4499, m.sampleTime);
+        DKDockTrackProgress(&other, other.inputPeriod / 1.4501, other.sampleTime);
+        CHECK(fabs(m.lastSampledTarget - other.lastSampledTarget) < 0.0001);
+
+        DKDockMotionReset(&m, siri, 0.0);
+        DKDockMotionBegin(&m, 0, 0, 0.5);
+        DKDockMotionInput2D(&m, 0.75, 10, -36, 160, -500, 0.6, 0.7, 1);
+        DKDockMotionStep(&m, 1.0 / 60);
+        DKDockFrame before = m.frame;
+        CHECK(DKDockMotionSetPhysicsEnabled(&m, 0) && DKDockVisibleFrameChanged(before, m.frame));
+        CHECK(m.frame.directionBlend == before.directionBlend);
+        CHECK(m.frame.shellX == 0 && m.frame.shellY == 0 && m.frame.tiltAngle == 0);
+        DKDockMotionStep(&m, 1.0 / 120);
+        double direction = m.frame.directionBlend;
+        DKDockMotionBegin2D(&m, 0.75, 5, 4, 0.4, 0.6);
+        CHECK(m.frame.directionBlend == direction && m.frame.physicsDisabled);
+        DKDockMotionRelease2D(&m, 0, -2300, -1800, 1);
+        for (int n = 0; n < 90; ++n) {
+            double p = m.frame.progress;
+            DKDockFrame frame = DKDockMotionStep(&m, 1.0 / 120);
+            CHECK(frame.progress <= p && frame.progress >= 0);
+            CHECK(frame.shellX == 0 && frame.shellY == 0 && frame.pillLagX == 0 && frame.pillLagY == 0);
+        }
+    }
+}
+
 int main(int argc, char **argv) {
+    check_refresh_handoff();
     check_without_physics();
     FILE *frames = argc > 1 ? fopen(argv[1], "w") : NULL;
     FILE *summary = argc > 2 ? fopen(argv[2], "w") : NULL;
@@ -788,6 +823,49 @@ int main(int argc, char **argv) {
     check_first_small_contact();
     check_reverse_then_hold();
     check_visible_settle_and_cadence_switch();
+    // Gentle micro up/down pull oscillation (60Hz & 120Hz, TikTok & SiriAI):
+    // must have zero sampleCount 1->2 backward sawtooth jump, zero reversal acceleration spike,
+    // bounded per-frame shellY delta, and clean elastic settle on release.
+    which = "gentle micro up/down oscillation smoothness";
+    for (int siri = 0; siri <= 1; siri++) {
+        for (int hz = 60; hz <= 120; hz *= 2) {
+            DKDockMotion g;
+            DKDockMotionReset(&g, siri, 0.0);
+            DKDockMotionBegin(&g, 0.0, 0.0, 0.5);
+            double dt = 1.0 / (double)hz;
+            double prevShellY = 0.0;
+            double maxStepShellY = 0.0;
+            double maxSteadyAccel = 0.0;
+            int totalFrames = hz * 2;
+            for (int k = 1; k <= totalFrames; k++) {
+                double t = (double)k * dt;
+                double y = -9.5 * sin(2.0 * 3.14159265358979323846 * 1.35 * t);
+                double vy = -9.5 * 2.0 * 3.14159265358979323846 * 1.35
+                            * cos(2.0 * 3.14159265358979323846 * 1.35 * t);
+                double macro = fmax(0.0, fmin(0.18, -y / 95.0));
+                DKDockMotionInput(&g, macro, y, vy, 0.5, 10.0 + t);
+                DKDockFrame f = DKDockMotionStepTimed(&g, dt, 10.0 + t);
+                double dShell = fabs(f.shellY - prevShellY);
+                if (dShell > maxStepShellY) maxStepShellY = dShell;
+                if (k >= 6 && fabs(f.shellAcceleration) > maxSteadyAccel) {
+                    maxSteadyAccel = fabs(f.shellAcceleration);
+                }
+                CHECK(isfinite(f.shellY) && isfinite(f.strain) && isfinite(f.progress));
+                // First 4 frames of upward pull must move monotonically upward (no frame-2 backward hitch)
+                if (k <= 4 && hz == 120) {
+                    CHECK(f.shellY <= prevShellY + 1e-6);
+                }
+                prevShellY = f.shellY;
+            }
+            CHECK(maxStepShellY < (hz == 120 ? 0.30 : 0.58));
+            CHECK(maxSteadyAccel < (hz == 120 ? 520.0 : 750.0));
+            DKDockMotionRelease(&g, 0.0, 0.0, 1);
+            for (int r = 1; r <= hz * 2 && !g.frame.settled; r++) {
+                DKDockMotionStepTimed(&g, dt, 12.0 + (double)r * dt);
+            }
+            CHECK(g.frame.settled && fabs(g.frame.progress) < 1e-6 && fabs(g.frame.shellY) < 1e-6);
+        }
+    }
     if (frames) {
         fclose(frames);
     }

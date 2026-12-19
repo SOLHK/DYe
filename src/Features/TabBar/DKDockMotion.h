@@ -56,83 +56,83 @@ typedef struct {
 static inline DKDockStyleParams DKDockParamsForStyle(DKDockPhysicsStyle style) {
     DKDockStyleParams p;
     if (style == DKDockPhysicsStyleSiriai) {
-        // SiriAI：平顺克制、近临界阻尼流体收放（参考 Liquid Glass 交互克制原则，消除多余回弹）
+        // SiriAI：液态浮动、明显呼吸感与柔韧回弹（视觉层形变与布局锚点解耦）
         p.maxShellX = 13.4;
         p.linearZoneX = 3.3;
         p.followRatioX = 0.65;
         p.heldOmegaX = 30.0;
-        p.heldZetaX = 0.97;
-        p.freeOmegaX = 11.0;
-        p.freeZetaX = 0.95;
-        p.coastTauX = 0.064;
-        p.flickGainX = 0.040;
-        p.stretchGainX = 0.048;
-        p.iconLagGainX = 0.44;
-        p.pillLagGainX = 0.34;
-        p.cornerTiltMax = 0.008;
+        p.heldZetaX = 0.96;
+        p.freeOmegaX = 11.2;
+        p.freeZetaX = 0.87;
+        p.coastTauX = 0.065;
+        p.flickGainX = 0.041;
+        p.stretchGainX = 0.060;
+        p.iconLagGainX = 0.48;
+        p.pillLagGainX = 0.38;
+        p.cornerTiltMax = 0.011;
         p.nearTau = 0.020;
         p.farTau = 0.064;
         p.sigmaSq = 0.22;
-        p.macroOmegaBase = 12.0;
-        p.macroZetaBase = 0.95;
+        p.macroOmegaBase = 11.8;
+        p.macroZetaBase = 0.74;
         p.shellHeldW = 32.0;
-        p.shellFreeW = 15.4;
-        p.shellFreeZ = 0.95;
-        p.pullScaleY = 26.0;
-        p.elasticY1 = 1.95;
-        p.elasticY2 = 0.22;
+        p.shellFreeW = 15.2;
+        p.shellFreeZ = 0.64;
+        p.pullScaleY = 23.0;
+        p.elasticY1 = 2.85;
+        p.elasticY2 = 0.38;
     } else if (style == DKDockPhysicsStyleInstagram) {
-        // INS：干净利落、近临界阻尼无晃动落位（去 Q 弹，一镜直达）
+        // INS：轻盈灵动、细腻 Q 弹物理回弹
         p.maxShellX = 9.2;
         p.linearZoneX = 2.6;
         p.followRatioX = 0.56;
         p.heldOmegaX = 34.0;
-        p.heldZetaX = 0.97;
-        p.freeOmegaX = 17.2;
-        p.freeZetaX = 0.96;
-        p.coastTauX = 0.044;
-        p.flickGainX = 0.032;
-        p.stretchGainX = 0.040;
-        p.iconLagGainX = 0.34;
-        p.pillLagGainX = 0.28;
-        p.cornerTiltMax = 0.006;
+        p.heldZetaX = 0.96;
+        p.freeOmegaX = 17.0;
+        p.freeZetaX = 0.89;
+        p.coastTauX = 0.045;
+        p.flickGainX = 0.033;
+        p.stretchGainX = 0.052;
+        p.iconLagGainX = 0.38;
+        p.pillLagGainX = 0.32;
+        p.cornerTiltMax = 0.009;
         p.nearTau = 0.015;
         p.farTau = 0.044;
         p.sigmaSq = 0.18;
-        p.macroOmegaBase = 14.6;
-        p.macroZetaBase = 0.97;
+        p.macroOmegaBase = 14.2;
+        p.macroZetaBase = 0.74;
         p.shellHeldW = 34.0;
-        p.shellFreeW = 17.4;
-        p.shellFreeZ = 0.96;
-        p.pullScaleY = 24.5;
-        p.elasticY1 = 1.65;
-        p.elasticY2 = 0.16;
+        p.shellFreeW = 17.2;
+        p.shellFreeZ = 0.64;
+        p.pullScaleY = 21.5;
+        p.elasticY1 = 2.65;
+        p.elasticY2 = 0.32;
     } else {
-        // TikTok：直接跟手、高阻尼干净落位（去除夸张果冻回弹与二次晃动）
-        p.maxShellX = 11.8;
+        // TikTok：120Hz 丝滑流体调校 —— 顺滑跟手、灵敏连续换向与柔韧单次缓冲落位，消除快速上下滑动生硬刹停感
+        p.maxShellX = 11.2;
         p.linearZoneX = 3.0;
-        p.followRatioX = 0.61;
-        p.heldOmegaX = 36.0;
+        p.followRatioX = 0.60;
+        p.heldOmegaX = 36.5;
         p.heldZetaX = 0.96;
-        p.freeOmegaX = 16.2;
-        p.freeZetaX = 0.94;
-        p.coastTauX = 0.048;
+        p.freeOmegaX = 17.2;
+        p.freeZetaX = 0.90;
+        p.coastTauX = 0.050;
         p.flickGainX = 0.036;
-        p.stretchGainX = 0.046;
-        p.iconLagGainX = 0.42;
-        p.pillLagGainX = 0.32;
-        p.cornerTiltMax = 0.008;
-        p.nearTau = 0.012;
-        p.farTau = 0.042;
-        p.sigmaSq = 0.16;
-        p.macroOmegaBase = 14.4;
-        p.macroZetaBase = 0.94;
-        p.shellHeldW = 34.0;
-        p.shellFreeW = 16.8;
-        p.shellFreeZ = 0.94;
+        p.stretchGainX = 0.048;
+        p.iconLagGainX = 0.36;
+        p.pillLagGainX = 0.30;
+        p.cornerTiltMax = 0.009;
+        p.nearTau = 0.011;
+        p.farTau = 0.032;
+        p.sigmaSq = 0.18;
+        p.macroOmegaBase = 15.2;
+        p.macroZetaBase = 0.88;
+        p.shellHeldW = 38.5;
+        p.shellFreeW = 17.4;
+        p.shellFreeZ = 0.86;
         p.pullScaleY = 22.0;
-        p.elasticY1 = 2.15;
-        p.elasticY2 = 0.24;
+        p.elasticY1 = 2.54;
+        p.elasticY2 = 0.31;
     }
     return p;
 }
@@ -169,16 +169,38 @@ typedef struct {
     double fingerVelocity, fingerAcceleration, fingerVelocityX, fingerAccelerationX;
     double directionTarget, directionReverseTravel, targetVelocity, continuousConfidence;
     DKDockTargetSample samples[5];
-    int sampleCount, targetDirection, directionDriveSign;
+    int sampleCount, dirSampleCount, targetDirection, directionDriveSign;
     double inputPeriod, sampleElapsed, lastSampledTarget, lastShellGoal, lastShellXGoal;
     double releaseSpeed, releaseSpeedX, coastVelocity, coastVelocityX, releaseStrain;
+    double peakFingerSpeed, releaseSpan, adaptiveRateScale;
     double visualTime, grabVisualTime, lastInputTime, lastTurnTime, gestureDuration;
     DKDockPhysicsStyle style;
-    int siriai, held, direction;
+    int siriai, held, direction, velocityAdaptive;
 } DKDockMotion;
 
 static inline double DKDockLimit(double value, double low, double high) {
     return fmax(low, fmin(value, high));
+}
+
+// 速度与幅度耦合速率倍率解算器（开启「跟随滑动速度调整动画速率」时对 TikTok 与 SiriAI 同步生效）：
+// - 慢划 / 轻幅拉动（~60..200 pt/s）：速率平滑放缓至 0.62x..0.82x，完整展现细腻液态过渡；
+// - 中速滑动（~420..620 pt/s）：自然 1.0x 基准节奏；
+// - 快拉 / 大幅甩动（~950..1800+ pt/s）：速率平滑提速至 1.18x..1.36x，既利落跟手又完整展现全套液态展开/收起过渡（杜绝 1~2 帧跳大）。
+static inline double DKDockResolveVelocityAdaptiveScale(double fingerSpeedPts, double gestureTravelPts, int siriai) {
+    double spd = isfinite(fingerSpeedPts) ? fabs(fingerSpeedPts) : 0.0;
+    double trv = isfinite(gestureTravelPts) ? fabs(gestureTravelPts) : 0.0;
+    double slowT = DKDockLimit((spd - 65.0) / 360.0, 0.0, 1.0);
+    double slowSmooth = slowT * slowT * (3.0 - 2.0 * slowT);
+    double fastT = DKDockLimit((spd - 480.0) / 1150.0, 0.0, 1.0);
+    double fastSmooth = fastT * fastT * (3.0 - 2.0 * fastT);
+    double ampT = DKDockLimit((trv - 6.0) / (siriai ? 96.0 : 68.0), 0.0, 1.0);
+    double ampSmooth = ampT * ampT * (3.0 - 2.0 * ampT);
+
+    double minRate = siriai ? 0.55 : 0.53;
+    double maxRate = siriai ? 1.44 : 1.50;
+    double base = minRate + (1.0 - minRate) * (0.76 * slowSmooth + 0.24 * ampSmooth);
+    double boosted = base + (maxRate - 1.0) * (0.80 * fastSmooth + 0.20 * fastSmooth * ampSmooth);
+    return DKDockLimit(boosted, minRate, maxRate);
 }
 
 // 统一非线性橡皮筋模型（C1 连续）：
@@ -254,7 +276,8 @@ static inline int DKDockVisibleFrameChanged(DKDockFrame old, DKDockFrame next) {
     double rimPeak = fmax(old.highlight, next.highlight);
     double strainPeak = fmax(fmax(fabs(old.strain), fabs(next.strain)),
                              fmax(fabs(old.strainX), fabs(next.strainX)));
-    return fabs(next.progress - old.progress) > 0.00008
+    return old.physicsDisabled != next.physicsDisabled || old.settled != next.settled
+        || fabs(next.progress - old.progress) > 0.00008
         || fabs(next.shellY - old.shellY) > 0.015
         || fabs(next.shellX - old.shellX) > 0.015
         || fabs(next.strain - old.strain) > 0.003
@@ -311,6 +334,8 @@ static inline double DKDockBlend(double from, double to, double dt, double tau) 
 }
 
 static inline DKDockTargetSample DKDockSampleAt(const DKDockMotion *m, double time) {
+    if (m->sampleCount > 0 && time >= m->samples[m->sampleCount - 1].time)
+        return m->samples[m->sampleCount - 1];
     DKDockTargetSample sampled = m->samples[0];
     for (int i = 1; i < m->sampleCount; ++i) {
         DKDockTargetSample a = m->samples[i - 1], b = m->samples[i];
@@ -332,10 +357,14 @@ static inline void DKDockTrackProgress(DKDockMotion *m, double dt, double presen
     DKDockAxis *p = &m->progress;
     double target = m->macroGoal;
     m->sampleElapsed += dt;
-    if (m->sampleCount >= 3 && m->inputPeriod > 1.18 * dt) {
+    // Fade in resampling as touch packets become sparser than display frames.
+    // Alternating 80/120 Hz must not move the target by a full packet at once.
+    if (m->dirSampleCount >= 3 && m->inputPeriod > 1.10 * dt) {
+        double mix = DKDockLimit((m->inputPeriod / dt - 1.10) / 0.70, 0.0, 1.0);
+        mix = mix * mix * (3.0 - 2.0 * mix);
         double now = isfinite(presentationTime) ? presentationTime : m->sampleTime + m->sampleElapsed;
         double measured = DKDockSampleAt(m, now - m->inputPeriod).target;
-        target -= DKDockLimit(target - measured, -0.028, 0.028);
+        target -= mix * DKDockLimit(target - measured, -0.028, 0.028);
         if (m->targetDirection > 0) target = fmax(target, m->lastSampledTarget);
         if (m->targetDirection < 0) target = fmin(target, m->lastSampledTarget);
     }
@@ -352,23 +381,47 @@ static inline void DKDockTrackProgress(DKDockMotion *m, double dt, double presen
     double vMax = m->siriai ? 6.3 : 10.25;
     double braking = m->siriai ? 280.0 : 340.0;
     if (m->continuousConfidence > 0.001) {
-        double contCap = m->siriai ? 8.2 : 12.2;
-        vMax = fmax(vMax, fmin(contCap, fabs(m->targetVelocity) + 1.8 * m->continuousConfidence));
-        aMax += m->continuousConfidence * (m->siriai ? 280.0 : 320.0);
-        braking += m->continuousConfidence * (m->siriai ? 300.0 : 340.0);
+        double contCap = m->siriai ? 10.5 : 16.5;
+        vMax = fmax(vMax, fmin(contCap, fabs(m->targetVelocity) + 2.2 * m->continuousConfidence));
+        aMax += m->continuousConfidence * (m->siriai ? 310.0 : 390.0);
+        braking += m->continuousConfidence * (m->siriai ? 330.0 : 420.0);
     }
     double turnAge = m->visualTime - m->lastTurnTime;
-    if (turnAge < 0.050) {
-        double energy = fmin(1.0, fabs(m->fingerAcceleration) / 2500.0);
-        double gain = energy * (1.0 - turnAge / 0.050);
-        aMax += 480.0 * gain;
-        braking += 480.0 * gain;
+    if (turnAge < 0.065) {
+        double energy = fmin(1.0, fmax(fabs(m->fingerAcceleration) / 2200.0, fabs(m->fingerVelocity) / 950.0));
+        double gain = energy * (1.0 - turnAge / 0.065);
+        aMax += 560.0 * gain;
+        braking += 560.0 * gain;
     }
     if (gap * p->v < 0) aMax = braking;
+    double tau = m->siriai ? 0.0024 : 0.0034;
+    if (m->velocityAdaptive) {
+        double liveSpeed = hypot(m->fingerVelocity, m->fingerVelocityX * 0.85);
+        double liveTravel = hypot(m->rawY, m->rawX * 0.85);
+        double targetRate = DKDockResolveVelocityAdaptiveScale(liveSpeed, liveTravel, m->siriai);
+        double rateScale = DKDockBlend(m->adaptiveRateScale > 0.2 ? m->adaptiveRateScale : 1.0, targetRate, dt, 0.028);
+        m->adaptiveRateScale = rateScale;
+        int expanding = (gap < -1e-5);
+        // Crossfade the two responses around normal speed. A hard branch
+        // here changed both the time constant and the braking cap mid-drag.
+        double mix = DKDockLimit((rateScale - 0.90) / 0.20, 0.0, 1.0);
+        mix = mix * mix * (3.0 - 2.0 * mix);
+        double slowTau = (m->siriai ? 0.006 : 0.008)
+                       + 0.022 * DKDockLimit((1.0 - rateScale) / 0.38, 0.0, 1.0);
+        double effRate = expanding ? (1.0 + 0.65 * (rateScale - 1.0)) : rateScale;
+        double fastTau = (expanding ? (m->siriai ? 0.0055 : 0.0065)
+                                    : (m->siriai ? 0.0024 : 0.0022)) / effRate;
+        double expandCap = m->siriai ? 5.8 : 7.4;
+        double fastLimit = (expanding ? fmin(expandCap, vMax) : vMax) * effRate;
+        tau = slowTau + (fastTau - slowTau) * mix;
+        vMax = vMax * (0.44 + 0.56 * rateScale) * (1.0 - mix) + fastLimit * mix;
+        aMax *= (0.48 + 0.52 * rateScale) * (1.0 - mix) + (0.82 + 0.38 * effRate) * mix;
+        braking *= 1.0 + (0.35 * effRate - 0.15) * mix;
+    }
     double distance = fabs(gap);
     double brakeRel = 2.0 * distance / (dt + sqrt(dt * dt + 2.0 * distance / braking));
     double limit = fmin(vMax, fabs(vFeed) + brakeRel);
-    double wanted = gap * (-expm1(-dt / (m->siriai ? 0.0024 : 0.0019))) / dt;
+    double wanted = gap * (-expm1(-dt / tau)) / dt;
     wanted = DKDockLimit(wanted, -limit, limit);
     double previous = p->v;
     p->v += DKDockLimit(wanted - p->v, -aMax * dt, aMax * dt);
@@ -382,6 +435,8 @@ static inline void DKDockMotionResetWithStyle(DKDockMotion *m, DKDockPhysicsStyl
     double p = isfinite(progress) ? DKDockLimit(progress, 0.0, 1.0) : 0.0;
     m->style = style;
     m->siriai = (style == DKDockPhysicsStyleSiriai) ? 1 : 0;
+    m->velocityAdaptive = 0;
+    m->adaptiveRateScale = 1.0;
     m->progress.x = m->frame.progress = m->macroGoal = p;
     m->grip = m->frame.originX = m->frame.highlightX = 0.5;
     m->gripY = m->frame.originY = 0.5;
@@ -394,6 +449,12 @@ static inline void DKDockMotionResetWithStyle(DKDockMotion *m, DKDockPhysicsStyl
     m->frame.settled = 1;
 }
 
+static inline void DKDockMotionSetVelocityAdaptive(DKDockMotion *m, int enabled) {
+    if (!m) return;
+    m->velocityAdaptive = enabled ? 1 : 0;
+    if (!m->velocityAdaptive) m->adaptiveRateScale = 1.0;
+}
+
 static inline void DKDockMotionReset(DKDockMotion *m, int siriai, double progress) {
     DKDockMotionResetWithStyle(m, siriai ? DKDockPhysicsStyleSiriai : DKDockPhysicsStyleTikTok, progress);
 }
@@ -402,9 +463,13 @@ static inline void DKDockMotionReset(DKDockMotion *m, int siriai, double progres
 static inline int DKDockMotionSetPhysicsEnabled(DKDockMotion *m, int enabled) {
     if (m->frame.physicsDisabled == !enabled) return 0;
     int held = m->held;
+    int keepAdaptive = m->velocityAdaptive;
     double goal = DKDockLimit(m->macroGoal, 0.0, 1.0);
     double position = m->frame.progress;
+    double direction = m->frame.directionBlend;
     DKDockMotionResetWithStyle(m, m->style, position);
+    m->directionTarget = m->frame.directionBlend = direction;
+    m->velocityAdaptive = keepAdaptive;
     m->frame.physicsDisabled = !enabled;
     m->held = held;
     m->macroGoal = goal;
@@ -421,7 +486,11 @@ static inline void DKDockMotionBegin2D(DKDockMotion *m,
                                        double gripY01) {
     if (m->frame.physicsDisabled) {
         double position = isfinite(presentedProgress) ? presentedProgress : m->frame.progress;
+        double direction = m->frame.directionBlend;
+        int adaptive = m->velocityAdaptive;
         DKDockMotionResetWithStyle(m, m->style, position);
+        m->directionTarget = m->frame.directionBlend = direction;
+        m->velocityAdaptive = adaptive;
         m->frame.physicsDisabled = 1;
         m->held = 1;
         m->frame.phase = DKDockTracking;
@@ -470,7 +539,7 @@ static inline void DKDockMotionBegin2D(DKDockMotion *m,
     m->rawX = m->pullX = m->fingerVelocityX = m->fingerAccelerationX = 0.0;
     m->sampleTime = 0.0;
     m->directionAnchor = 0.0;
-    m->sampleCount = m->targetDirection = 0;
+    m->sampleCount = m->dirSampleCount = m->targetDirection = 0;
     m->sampleElapsed = m->inputPeriod = 0.0;
     m->lastSampledTarget = m->macroGoal;
     m->grabVisualTime = m->visualTime;
@@ -478,6 +547,9 @@ static inline void DKDockMotionBegin2D(DKDockMotion *m,
     m->lastInputTime = m->visualTime;
     m->coastVelocity = 0.0;
     m->coastVelocityX = 0.0;
+    m->peakFingerSpeed = 0.0;
+    m->releaseSpan = 0.0;
+    m->adaptiveRateScale = 1.0;
     m->direction = 0;
     m->lastTurnTime = -1.0;
     m->frame.phase = DKDockContact;
@@ -510,59 +582,95 @@ static inline void DKDockMotionInput2D(DKDockMotion *m,
 
     double deltaY = translationY - m->rawY;
     double deltaX = translationX - m->rawX;
-    int hasInterval = m->sampleTime > 0.0 && isfinite(sampleTimestamp) && sampleTimestamp > m->sampleTime;
+    int sameTimestamp = (m->sampleTime > 0.0 && isfinite(sampleTimestamp)
+                         && fabs(sampleTimestamp - m->sampleTime) <= 1e-6);
+    int hasInterval = m->sampleTime > 0.0 && isfinite(sampleTimestamp) && sampleTimestamp > m->sampleTime + 1e-6;
     double interval = hasInterval ? (sampleTimestamp - m->sampleTime) : 0.0;
     double dt = hasInterval ? DKDockLimit(interval, 0.001, 0.12) : 1.0 / 120.0;
 
     // Y 轴真实时间戳速度/加速度采样
-    double speedY = (hasInterval && interval >= 0.001 && interval <= 0.12 && fabs(deltaY) > 1e-6)
-        ? (deltaY / dt)
-        : (isfinite(velocityY) ? velocityY : deltaY / dt);
-    speedY = DKDockLimit(speedY, -2500.0, 2500.0);
-    double lastVY = m->fingerVelocity;
-    m->fingerVelocity = DKDockBlend(lastVY, speedY, dt, 0.014);
-    m->fingerAcceleration = DKDockLimit((m->fingerVelocity - lastVY) / dt, -18000.0, 18000.0);
+    if (!sameTimestamp || fabs(deltaY) > 1e-6 || isfinite(velocityY)) {
+        double speedY = (hasInterval && interval >= 0.001 && interval <= 0.12 && fabs(deltaY) > 1e-6)
+            ? (deltaY / dt)
+            : (isfinite(velocityY) ? velocityY : (sameTimestamp ? m->fingerVelocity : deltaY / dt));
+        speedY = DKDockLimit(speedY, -2500.0, 2500.0);
+        double lastVY = m->fingerVelocity;
+        m->fingerVelocity = sameTimestamp ? DKDockBlend(lastVY, speedY, 1.0 / 240.0, 0.014)
+                                          : DKDockBlend(lastVY, speedY, dt, 0.014);
+        if (!sameTimestamp) {
+            m->fingerAcceleration = DKDockLimit((m->fingerVelocity - lastVY) / dt, -18000.0, 18000.0);
+        }
+    }
 
     // X 轴真实时间戳速度/加速度采样（双轴独立保留，斜向手势保留完整 X/Y 分量）
-    double speedX = (hasInterval && interval >= 0.001 && interval <= 0.12 && fabs(deltaX) > 1e-6)
-        ? (deltaX / dt)
-        : (isfinite(velocityX) ? velocityX : deltaX / dt);
-    speedX = DKDockLimit(speedX, -2800.0, 2800.0);
-    double lastVX = m->fingerVelocityX;
-    m->fingerVelocityX = DKDockBlend(lastVX, speedX, dt, 0.014);
-    m->fingerAccelerationX = DKDockLimit((m->fingerVelocityX - lastVX) / dt, -20000.0, 20000.0);
+    if (!sameTimestamp || fabs(deltaX) > 1e-6 || isfinite(velocityX)) {
+        double speedX = (hasInterval && interval >= 0.001 && interval <= 0.12 && fabs(deltaX) > 1e-6)
+            ? (deltaX / dt)
+            : (isfinite(velocityX) ? velocityX : (sameTimestamp ? m->fingerVelocityX : deltaX / dt));
+        speedX = DKDockLimit(speedX, -2800.0, 2800.0);
+        double lastVX = m->fingerVelocityX;
+        m->fingerVelocityX = sameTimestamp ? DKDockBlend(lastVX, speedX, 1.0 / 240.0, 0.014)
+                                           : DKDockBlend(lastVX, speedX, dt, 0.014);
+        if (!sameTimestamp) {
+            m->fingerAccelerationX = DKDockLimit((m->fingerVelocityX - lastVX) / dt, -20000.0, 20000.0);
+        }
+    }
+    double combinedInstSpeed = hypot(m->fingerVelocity, m->fingerVelocityX * 0.85);
+    if (combinedInstSpeed > m->peakFingerSpeed) {
+        m->peakFingerSpeed = combinedInstSpeed;
+    } else {
+        m->peakFingerSpeed = DKDockBlend(m->peakFingerSpeed, combinedInstSpeed, dt, 0.085);
+    }
 
     double target = DKDockLimit(macroTarget, -0.06, 1.05);
     double change = target - m->macroGoal;
     int direction = change > 0.0 ? 1 : (change < 0.0 ? -1 : 0);
     int reversedDir = (direction && m->targetDirection && direction != m->targetDirection);
-    if (interval > 1.0 / 20.0 || reversedDir) {
+    if (interval > 0.085) {
         m->sampleCount = 0;
+        m->dirSampleCount = 0;
         m->lastSampledTarget = m->progress.x;
         m->targetVelocity = 0.0;
-        if (interval > 1.0 / 20.0) m->continuousConfidence = 0.0;
-        else m->continuousConfidence *= 0.65;
+        m->continuousConfidence = 0.0;
+    } else if (reversedDir) {
+        // Gentle up/down reversal: reset monotonic target window (dirSampleCount) cleanly
+        // while preserving sample ring buffer (sampleCount) so pull/pullX lookback never jumps.
+        m->dirSampleCount = 0;
+        m->lastSampledTarget = m->progress.x;
+        m->targetVelocity = 0.0;
+        m->continuousConfidence *= 0.65;
     }
     if (hasInterval && interval >= 1.0 / 240.0 && interval <= 1.0 / 24.0) {
         double rawRate = change / interval;
-        double maxStep = m->siriai ? 0.16 : 0.24;
-        double maxRate = m->siriai ? 9.5 : 13.5;
-        double slopeBound = (m->siriai ? 0.016 : 0.025) * fmax(fabs(deltaY), 0.5) + 0.015;
+        int highSpeedSwipe = (interval <= 1.0 / 48.0 && fabs(deltaY) >= 8.0 && fabs(m->fingerVelocity) >= 420.0);
+        double maxStep = highSpeedSwipe ? (m->siriai ? 0.38 : 0.54) : (m->siriai ? 0.16 : 0.24);
+        double maxRate = highSpeedSwipe ? (m->siriai ? 22.0 : 34.0) : (m->siriai ? 9.5 : 13.5);
+        double slopeBound = (m->siriai ? 0.018 : 0.028) * fmax(fabs(deltaY), 0.5) + 0.018;
+        int gentleMicroMove = (fabs(change) <= 0.045 && fabs(rawRate) <= 2.4 && m->dirSampleCount >= 1);
+        int fastSwipeMove = (highSpeedSwipe && fabs(change) <= slopeBound);
         int consistent = fabs(change) <= maxStep && fabs(rawRate) <= maxRate
-            && fabs(change) <= slopeBound && (interval <= 1.0 / 42.0 || m->sampleCount >= 2);
+            && fabs(change) <= slopeBound
+            && (interval <= 1.0 / 42.0 || m->dirSampleCount >= 2 || gentleMicroMove || fastSwipeMove);
         if (consistent) {
             if (m->continuousConfidence <= 0.001 || m->targetVelocity * rawRate < 0.0) {
                 m->targetVelocity = rawRate;
             } else {
-                m->targetVelocity = DKDockBlend(m->targetVelocity, rawRate, interval, 0.008);
+                m->targetVelocity = DKDockBlend(m->targetVelocity, rawRate, interval, highSpeedSwipe ? 0.005 : 0.008);
             }
-            m->continuousConfidence = DKDockBlend(m->continuousConfidence, 1.0, interval, 0.014);
+            m->continuousConfidence = DKDockBlend(m->continuousConfidence, 1.0, interval, highSpeedSwipe ? 0.009 : 0.014);
         } else {
-            // 轻微触控抖动时平滑衰减而非一帧清零，彻底消除微上提/微下拉时的速度台阶顿挫。
-            m->targetVelocity *= 0.45;
-            m->continuousConfidence *= 0.45;
+            // 轻微触控抖动时柔和衰减而非骤砍 55%，彻底消除微上提/微下拉起手阶段的速度台阶顿挫。
+            m->targetVelocity *= 0.75;
+            m->continuousConfidence *= 0.75;
         }
-    } else if (!hasInterval || interval > 1.0 / 20.0) {
+    } else if (hasInterval && interval > 1.0 / 24.0 && interval <= 0.085) {
+        // 视频流翻页预热偶发 1~2 帧触控合并（42..85ms）时平滑衔接速度，杜绝骤然清零造成的滚动卡顿。
+        double rawRate = DKDockLimit(change / interval, m->siriai ? -8.0 : -11.0, m->siriai ? 8.0 : 11.0);
+        m->targetVelocity = DKDockBlend(m->targetVelocity * 0.78, rawRate, interval, 0.024);
+        m->continuousConfidence *= 0.78;
+    } else if (sameTimestamp) {
+        // 同一 UIEvent 时间戳内预接触向 UIPanGestureRecognizer 交接或合并回调：保留已建立的跟手速度与置信度，严禁清零顿挫。
+    } else if (!hasInterval || interval > 0.085) {
         m->targetVelocity = 0.0;
         m->continuousConfidence = 0.0;
     }
@@ -570,9 +678,9 @@ static inline void DKDockMotionInput2D(DKDockMotion *m,
     m->pullY = DKDockLimit(m->pullY + deltaY, -48.0, 48.0);
     m->pullX = DKDockLimit(m->pullX + deltaX, -140.0, 140.0);
 
-    if (interval >= 1.0 / 240.0 && interval <= 1.0 / 24.0) {
-        m->inputPeriod = fmax(interval, m->inputPeriod * exp(-interval / 0.45));
-    } else if (interval > 1.0 / 20.0) m->inputPeriod = 0.0;
+    if (interval >= 1.0 / 240.0 && interval <= 0.085) {
+        m->inputPeriod = fmax(fmin(interval, 1.0 / 24.0), m->inputPeriod * exp(-interval / 0.45));
+    } else if (interval > 0.085) m->inputPeriod = 0.0;
     if (isfinite(sampleTimestamp) && sampleTimestamp > 0.0) {
         if (m->sampleCount && sampleTimestamp == m->samples[m->sampleCount - 1].time)
             --m->sampleCount;
@@ -581,6 +689,7 @@ static inline void DKDockMotionInput2D(DKDockMotion *m,
             --m->sampleCount;
         }
         m->samples[m->sampleCount++] = (DKDockTargetSample){sampleTimestamp, target, m->pullY, m->pullX};
+        if (m->dirSampleCount < 5) m->dirSampleCount++;
     }
     m->sampleElapsed = 0.0;
     if (isfinite(sampleTimestamp)) m->sampleTime = sampleTimestamp;
@@ -636,8 +745,8 @@ static inline void DKDockMotionRelease2D(DKDockMotion *m, double endpoint,
     m->held = 0;
     m->macroGoal = endpoint >= 0.5 ? 1.0 : 0.0;
     if (m->frame.physicsDisabled) {
-        m->frame.phase = DKDockRebounding;
-        m->frame.settled = 0;
+        m->frame.settled = fabs(m->progress.x - m->macroGoal) < 0.00001;
+        m->frame.phase = m->frame.settled ? DKDockRest : DKDockRebounding;
         return;
     }
     double speedY = isfinite(velocityY) ? DKDockLimit(velocityY, -2500.0, 2500.0) : m->fingerVelocity;
@@ -650,10 +759,44 @@ static inline void DKDockMotionRelease2D(DKDockMotion *m, double endpoint,
     m->releaseSpeedX = fabs(speedX);
     m->coastVelocity = speedY;
     m->coastVelocityX = speedX;
-    // 快速横推时保留真实释放速度至水平物理轴（严格区别于慢速拖动）
+    m->releaseSpan = fabs(m->macroGoal - m->progress.x);
+    if (m->velocityAdaptive) {
+        double effSpeed = fmax(hypot(speedY, speedX * 0.85), m->peakFingerSpeed * (cancelled ? 0.45 : 0.82));
+        double effTravel = hypot(m->rawY, m->rawX * 0.85);
+        m->adaptiveRateScale = DKDockResolveVelocityAdaptiveScale(effSpeed, effTravel, m->siriai);
+        // 快拉松手顺向注入克制平滑初速，保证展开/收起完整播放多帧液态过渡动画而非单帧跳变。
+        double gap = m->macroGoal - m->progress.x;
+        if (!cancelled && fabs(gap) > 0.05 && m->adaptiveRateScale > 1.06) {
+            double toward = gap > 0.0 ? 1.0 : -1.0;
+            double maxCarry = (gap < 0.0) ? (m->siriai ? 3.0 : 3.5) : (m->siriai ? 3.4 : 4.2);
+            double carry = DKDockLimit((m->adaptiveRateScale - 1.0) * (m->siriai ? 3.2 : 3.8) * fmin(1.0, fabs(gap) * 1.8), 0.0, maxCarry);
+            if (m->progress.v * toward < carry) {
+                m->progress.v = toward * carry;
+            }
+        } else if (m->adaptiveRateScale < 0.88) {
+            double cap = (m->siriai ? 2.1 : 2.5) * m->adaptiveRateScale;
+            m->progress.v = DKDockLimit(m->progress.v, -cap, cap);
+        }
+    } else {
+        m->adaptiveRateScale = 1.0;
+        double gap = m->macroGoal - m->progress.x;
+        if (!cancelled && fabs(gap) > 0.05 && (-speedY * (gap > 0.0 ? 1.0 : -1.0)) > 95.0) {
+            double toward = gap > 0.0 ? 1.0 : -1.0;
+            double naturalCarry = DKDockLimit((-speedY * toward - 95.0) / 305.0, 0.0, m->siriai ? 2.6 : 3.2)
+                                * fmin(1.0, fabs(gap) * 2.0);
+            if (m->progress.v * toward < naturalCarry) {
+                m->progress.v = toward * naturalCarry;
+            }
+        }
+    }
+    // 快速横推时按边界剩余弹性空间平滑缓冲释放初速，消除靠近 maxShellX 时的硬撞墙骤停并保持 60/120Hz 严格一致
     if (fabs(speedX) > 140.0) {
         DKDockStyleParams sp = DKDockParamsForStyle(m->style);
-        double injectedV = DKDockLimit(speedX * sp.flickGainX * 4.5, -180.0, 180.0);
+        double xRatio = (m->shellX.x * speedX > 0.0)
+            ? DKDockLimit(fabs(m->shellX.x) / fmax(1.0, sp.maxShellX), 0.0, 1.0)
+            : 0.0;
+        double headroom = 1.0 - 0.58 * xRatio * xRatio;
+        double injectedV = DKDockLimit(speedX * sp.flickGainX * 4.5 * headroom, -180.0, 180.0);
         if (m->shellX.v * injectedV <= 0.0 || fabs(injectedV) > fabs(m->shellX.v)) {
             m->shellX.v = injectedV;
         }
@@ -699,7 +842,18 @@ static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, 
     int siri = (m->style == DKDockPhysicsStyleSiriai) ? 1 : 0;
     double speedMix = fmin(m->releaseSpeed / 1150.0, 1.0);
     double macroW = sp.macroOmegaBase + 1.8 * speedMix;
-    double macroZ = sp.macroZetaBase - 0.012 * speedMix;
+    double macroZ = sp.macroZetaBase - 0.016 * speedMix;
+    double rateScale = (m->velocityAdaptive && isfinite(m->adaptiveRateScale) && m->adaptiveRateScale > 0.2)
+        ? m->adaptiveRateScale : 1.0;
+    if (m->velocityAdaptive) {
+        macroW *= rateScale;
+        if (rateScale < 1.0) {
+            // 慢划过渡更柔顺舒展。
+            macroZ = fmin(0.90, macroZ + 0.10 * (1.0 - rateScale));
+        } else {
+            macroZ = fmax(siri ? 0.71 : 0.70, macroZ - 0.020 * (rateScale - 1.0));
+        }
+    }
     if (m->held) DKDockTrackProgress(m, elapsed, presentationTime);
     double displayTime = isfinite(presentationTime) ? presentationTime : m->sampleTime + m->sampleElapsed;
 
@@ -727,19 +881,27 @@ static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, 
         if (m->held) {
             double pull = m->pullY;
             double pullX = m->pullX;
+            // Cadence-invariant C1 smoothstep fade-in over gestureDuration (identical at 30/60/120Hz):
+            // eliminates the sampleCount 1->2 backward jump at touch onset, while preserving sample history
+            // across gentle up/down reversals so micro-oscillations have zero sawtooth or contactDrive spikes.
             if (m->sampleCount >= 2 && m->inputPeriod > 0.0) {
-                double time = displayTime - (steps - step - 1) * h - m->inputPeriod;
-                DKDockTargetSample smp = DKDockSampleAt(m, time);
-                pull -= DKDockLimit(pull - smp.pull, -1.2, 1.2);
-                pullX -= DKDockLimit(pullX - smp.pullX, -2.4, 2.4);
+                double ramp = DKDockLimit((m->gestureDuration - m->inputPeriod) / fmax(0.016, 2.0 * m->inputPeriod), 0.0, 1.0);
+                double pullMix = ramp * ramp * (3.0 - 2.0 * ramp);
+                if (pullMix > 1e-6) {
+                    double time = displayTime - (steps - step - 1) * h - m->inputPeriod;
+                    DKDockTargetSample smp = DKDockSampleAt(m, time);
+                    pull -= pullMix * DKDockLimit(pull - smp.pull, -1.2, 1.2);
+                    pullX -= pullMix * DKDockLimit(pullX - smp.pullX, -2.4, 2.4);
+                }
             }
-            // Y 轴非线性接触弹性
+            // Y 轴非线性接触弹性：拓宽微幅线性顺应区（3.0 -> 4.6pt），使微微上提/下拉全程丝滑连贯不发木
             load = tanh(-pull / sp.pullScaleY);
             double compliance = 1.0 - load * load;
             double elastic = -sp.elasticY1 * load - sp.elasticY2 * load * load;
-            elastic += (siri ? 0.86 : 0.80) * tanh(pull / 3.0) * compliance;
-            shellGoal = DKDockLimit((m->grabShell + elastic) * handoff, -5.3, 3.5);
-            contactDrive = DKDockLimit(0.72 * handoff * compliance * (shellGoal - m->lastShellGoal) / h, -38.0, 38.0);
+            elastic += ((siri ? 0.84 : 0.78) * tanh(pull / 3.0) + 0.24 * tanh(pull / 11.0)) * compliance;
+            shellGoal = DKDockLimit((m->grabShell + elastic) * handoff, -5.8, 4.2);
+            double rawDriveY = 0.72 * handoff * compliance * (shellGoal - m->lastShellGoal) / h;
+            contactDrive = DKDockLimit(rawDriveY, -28.0, 28.0);
             m->lastShellGoal = shellGoal;
 
             // X 轴双轴橡皮筋位移（紧跟手指、靠近边界阻力渐增、绝不越界）
@@ -747,7 +909,7 @@ static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, 
             shellXGoal = DKDockRubberBand(rawScaledX, sp.linearZoneX, sp.maxShellX);
             loadX = tanh(shellXGoal / fmax(1.0, sp.maxShellX * 0.62));
             double complianceX = 1.0 - 0.72 * loadX * loadX;
-            contactDriveX = DKDockLimit(0.78 * complianceX * (shellXGoal - m->lastShellXGoal) / h, -90.0, 90.0);
+            contactDriveX = DKDockLimit(0.78 * complianceX * (shellXGoal - m->lastShellXGoal) / h, -72.0, 72.0);
             m->lastShellXGoal = shellXGoal;
         }
 
@@ -764,14 +926,16 @@ static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, 
         m->coastVelocityX *= exp(-h / sp.coastTauX);
 
         double gap = m->macroGoal - m->progress.x;
+        double driveCap = siri ? 1.10 : 1.65;
         double drive = (!m->held && gap * coast < 0.0)
-            ? DKDockLimit(-coast / (siri ? 1150.0 : 920.0), -1.10, 1.10) * fmin(1.0, fabs(gap) * 4.0) : 0.0;
+            ? DKDockLimit(-coast / (siri ? 1150.0 : 680.0), -driveCap, driveCap) * fmin(1.0, fabs(gap) * 3.8) : 0.0;
         if (!m->held) {
             double v = m->progress.v;
             double room = v > 0.0 ? 1.035 - m->progress.x : m->progress.x + 0.045;
             double braking = v * v / (2.0 * fmax(0.0003, room));
-            double normalLimit = siri ? 77.0 : 105.0;
-            if (braking > normalLimit) {
+            double normalLimit = siri ? 77.0 : 108.0;
+            double hardBrakeThreshold = normalLimit * 1.32;
+            if (braking > hardBrakeThreshold) {
                 double limit = fmin(siri ? 1750.0 : 2000.0, braking);
                 double duration = fmin(h, fabs(v) / limit);
                 double next = v - copysign(limit * duration, v);
@@ -779,19 +943,22 @@ static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, 
                 m->progress.a = (next - v) / h;
                 m->progress.v = next;
             } else {
-                double releaseMaxV = siri ? 4.4 : 6.0;
+                double releaseMaxV = (siri ? 4.4 : 5.8) * rateScale;
+                double baseAccel = normalLimit * (m->velocityAdaptive ? fmax(0.55, rateScale * 1.15) : 1.0);
+                double smoothBrake = fmax(baseAccel, normalLimit + fmax(0.0, braking - normalLimit * 0.72) * 0.75);
+                double adaptAccelLimit = fmin(siri ? 1750.0 : 2000.0, smoothBrake);
                 if (gap * v > 0.0 && fabs(v) > releaseMaxV) {
-                    releaseMaxV = fmin(siri ? 7.8 : 10.5, fabs(v));
+                    releaseMaxV = fmin((siri ? 7.8 : 10.5) * fmax(1.0, rateScale), fabs(v));
                 }
                 DKDockAdvanceAxis(&m->progress, m->macroGoal, macroW, macroZ,
-                                  releaseMaxV, normalLimit, drive, h);
+                                  releaseMaxV, adaptAccelLimit, drive * rateScale, h);
             }
         }
 
-        // Y 轴高阻尼壳体积分（紧跟手指、松手平滑无多余回弹归位）
+        // Y 轴弹性壳体积分（持指期灵动跟手、松手期鲜明单呼吸 Q 弹回正）
         DKDockAdvanceAxis(&m->shell, shellGoal, m->held ? sp.shellHeldW : sp.shellFreeW,
-                          m->held ? 0.98 : sp.shellFreeZ, siri ? 56.0 : 76.0, siri ? 1500.0 : 2100.0,
-                          m->held ? contactDrive : DKDockLimit(coast * m->releaseStrain * 0.015, -12.0, 12.0), h);
+                          m->held ? 0.94 : sp.shellFreeZ, siri ? 56.0 : 76.0, siri ? 1500.0 : 2100.0,
+                          m->held ? contactDrive : DKDockLimit(coast * m->releaseStrain * 0.020, -16.0, 16.0), h);
 
         // X 轴双轴水平弹性积分（松手时靠近边界动态提升回复刚度，保证安全区域内平滑减速回弹）
         double xRatio = fmin(1.0, fabs(m->shellX.x) / fmax(1.0, sp.maxShellX));
@@ -857,16 +1024,23 @@ static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, 
             *corners[c] = DKDockBlend(*corners[c], targetC, h, tauC);
         }
 
-        // 图标与选中胶囊阻尼跟随（高阻尼收敛，无多余振荡）
-        iconGoal = m->shell.x - (siri ? 0.14 : 0.22) * f->strain;
-        pillGoal = m->shell.x + (siri ? 0.14 : 0.20) * f->strain;
-        DKDockAdvanceAxis(&m->icon, iconGoal, siri ? 31.0 : 37.0, 0.95, 85.0, 2400.0, 0.0, h);
-        DKDockAdvanceAxis(&m->pill, pillGoal, siri ? 26.0 : 31.0, 0.94, 85.0, 2400.0, 0.0, h);
+        // 图标与选中胶囊双轴弹性惯性滞后（鲜明悬浮质量感，视觉层解耦、不改变点击热区）
+        iconGoal = m->shell.x - (siri ? 0.24 : 0.34) * f->strain;
+        pillGoal = m->shell.x + (siri ? 0.24 : 0.32) * f->strain;
+        DKDockAdvanceAxis(&m->icon, iconGoal, siri ? 30.0 : 36.0, 0.82, 85.0, 2400.0, 0.0, h);
+        DKDockAdvanceAxis(&m->pill, pillGoal, siri ? 25.0 : 30.0, 0.78, 85.0, 2400.0, 0.0, h);
 
-        iconXGoal = m->shellX.x - sp.iconLagGainX * m->shellX.x;
-        pillXGoal = m->shellX.x + sp.pillLagGainX * f->strainX * 3.2;
-        DKDockAdvanceAxis(&m->iconX, iconXGoal, siri ? 28.0 : 35.0, 0.95, 120.0, 3200.0, 0.0, h);
-        DKDockAdvanceAxis(&m->pillX, pillXGoal, siri ? 24.0 : 30.0, 0.94, 120.0, 3200.0, 0.0, h);
+        double sideLeverX = (f->originX - 0.5) * 2.0;
+        double sSmooth = sqrt(f->strain * f->strain + 0.0016) - 0.04;
+        double verticalResponse = tanh(sSmooth / 0.22);
+        double pillDriveX = m->held ? contactDriveX : freeDriveX;
+        double horizIntent = DKDockLimit(0.55 * tanh(f->strainX / 0.36) + 0.45 * (shellXGoal / fmax(1.0, sp.maxShellX)), -1.0, 1.0);
+        double pillOmegaX = (m->held ? sp.heldOmegaX : sp.freeOmegaX) * boundaryStiffBoost;
+        double pillZetaX = m->held ? sp.heldZetaX : fmax(0.84, sp.freeZetaX);
+        iconXGoal = m->shellX.x - sp.iconLagGainX * m->shellX.x + 0.65 * sideLeverX * verticalResponse;
+        pillXGoal = shellXGoal + sp.pillLagGainX * (5.6 * horizIntent + 10.2 * sideLeverX * verticalResponse);
+        DKDockAdvanceAxis(&m->iconX, iconXGoal, siri ? 28.0 : 35.0, 0.84, 120.0, 3200.0, 0.0, h);
+        DKDockAdvanceAxis(&m->pillX, pillXGoal, pillOmegaX, pillZetaX, 190.0, 4200.0, pillDriveX, h);
 
         f->highlightX = DKDockBlend(f->highlightX, DKDockLimit(f->originX + 0.16 * f->strainX, 0.0, 1.0),
                                     h, siri ? 0.050 : 0.031);
@@ -964,7 +1138,9 @@ static inline DKDockFrame DKDockMotionStepTimed(DKDockMotion *m, double realDt, 
             if (!m->held) {
                 double p = m->macroGoal;
                 DKDockPhysicsStyle keepStyle = m->style;
+                int keepAdaptive = m->velocityAdaptive;
                 DKDockMotionResetWithStyle(m, keepStyle, p);
+                m->velocityAdaptive = keepAdaptive;
                 m->frame.directionBlend = directionGoal;
                 m->directionTarget = directionGoal;
             }

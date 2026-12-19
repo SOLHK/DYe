@@ -9,14 +9,30 @@
 #import "DKInstagramStyle.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
+#import "DKCommentHeaderClean.h"
+#import "DKProgressOffset.h"
 #import "DKUtils.h"
 
-static AWESettingItemModel *DKInsSubSwitch(NSString *key, NSString *title, NSString *info) {
+// 单项改动只刷新拥有该视图的模块。整体切换风格和视频/底栏几何仍需联动。
+static AWESettingItemModel *DKInsSubSwitch(NSString *key, NSString *title, NSString *info,
+                                          void (*refresh)(void) = DKInstagramStyleRefresh) {
     AWESettingItemModel *item = DKMakeInvertedSwitch(key, title, info);
-    DKSettingsOnChange(item, ^{
-        DKInstagramStyleRefresh();
-    });
-    return item;
+    return DKSettingsOnChange(item, ^{ refresh(); });
+}
+
+static void DKInsRefreshRail(void) {
+    DKInstagramRightRailRefresh();
+    DKProgressOffsetRefreshDock();
+}
+
+static void DKInsRefreshAuthor(void) {
+    DKInstagramAuthorOverlayRefresh();
+    DKProgressOffsetRefreshDock();
+}
+
+static void DKInsRefreshGrabber(void) {
+    DKInstagramAuthorOverlayRefresh();
+    DKCommentHeaderRefreshChrome();
 }
 
 %ctor {
@@ -38,6 +54,11 @@ static AWESettingItemModel *DKInsSubSwitch(NSString *key, NSString *title, NSStr
             @"去除顶栏胶囊、圆钮与下划线，改为严格 LTR 居中「Reels · 好友」切换导航：Reels 进入推荐视频流，好友进入原生朋友视频流。");
     });
 
+    DKSettingsRegister(DKKeyInsTopBarFreeLeftSwipe, ^AWESettingItemModel *{
+        return DKMakeSwitch(DKKeyInsTopBarFreeLeftSwipe, @"好友页左滑进入作者主页",
+            @"Reels 左滑进入作者主页，轻点顶部「好友」切换频道。开启此项后，在好友页也能左滑进入作者主页。好友页右滑返回 Reels，图集优先翻图。");
+    });
+
     DKSettingsRegister(DKKeyInsTopLeftPublish, ^AWESettingItemModel *{
         return DKInsSubSwitch(DKKeyInsTopLeftPublish, @"发抖音按钮移至左上角 (+)",
             @"将发抖音（拍摄）入口从底部 Dock 移至首页顶栏左上角「+」，不影响中间导航居中，轻点直接打开发布页。");
@@ -50,7 +71,7 @@ static AWESettingItemModel *DKInsSubSwitch(NSString *key, NSString *title, NSStr
 
     DKSettingsRegister(DKKeyInsTopBarAutoHide, ^AWESettingItemModel *{
         return DKInsSubSwitch(DKKeyInsTopBarAutoHide, @"顶栏方向识别显隐与横拉唤醒",
-            @"向上滑动浏览下一个视频时顶栏平滑上滑淡出；向下滑动回看或回到列表顶部时平滑滑入恢复；左右横拉 / 微横拉同样唤醒顶栏与最小化的 TikTok / SiriAI 底栏。");
+            @"向上滑动浏览下一个视频时顶栏平滑上滑淡出；微微上拉或下提不误显，仅下滑翻回上一条视频或在本视频左右横拉 / 微横拉时平滑唤醒。");
     });
 
     DKSettingsRegister(DKKeyInsVideoFullscreen, ^AWESettingItemModel *{
@@ -74,32 +95,38 @@ static AWESettingItemModel *DKInsSubSwitch(NSString *key, NSString *title, NSStr
 
     DKSettingsRegister(DKKeyInsBtnLike, ^AWESettingItemModel *{
         return DKInsSubSwitch(DKKeyInsBtnLike, @"显示点赞按钮",
-            @"在 Instagram 风格右侧互动栏显示点赞按钮，关闭后隐藏该按钮。");
+            @"在 Instagram 风格右侧互动栏显示点赞按钮，关闭后隐藏该按钮。", DKInsRefreshRail);
     });
 
     DKSettingsRegister(DKKeyInsBtnComment, ^AWESettingItemModel *{
         return DKInsSubSwitch(DKKeyInsBtnComment, @"显示评论按钮",
-            @"在 Instagram 风格右侧互动栏显示评论按钮，关闭后隐藏该按钮。");
+            @"在 Instagram 风格右侧互动栏显示评论按钮，关闭后隐藏该按钮。", DKInsRefreshRail);
     });
 
     DKSettingsRegister(DKKeyInsBtnRepost, ^AWESettingItemModel *{
         return DKInsSubSwitch(DKKeyInsBtnRepost, @"显示转发按钮",
-            @"在 Instagram 风格右侧互动栏显示转发（推荐给朋友）按钮，关闭后隐藏该按钮。");
+            @"在 Instagram 风格右侧互动栏显示转发（推荐给朋友）按钮，关闭后隐藏该按钮。", DKInsRefreshRail);
     });
 
     DKSettingsRegister(DKKeyInsBtnShare, ^AWESettingItemModel *{
         return DKInsSubSwitch(DKKeyInsBtnShare, @"显示分享按钮",
-            @"在 Instagram 风格右侧互动栏显示分享纸飞机按钮，关闭后隐藏该按钮。");
+            @"在 Instagram 风格右侧互动栏显示分享纸飞机按钮，关闭后隐藏该按钮。", DKInsRefreshRail);
     });
 
     DKSettingsRegister(DKKeyInsBtnFavorite, ^AWESettingItemModel *{
         return DKInsSubSwitch(DKKeyInsBtnFavorite, @"显示收藏按钮",
-            @"在 Instagram 风格右侧互动栏显示收藏书签按钮，关闭后隐藏该按钮。");
+            @"在 Instagram 风格右侧互动栏显示收藏书签按钮，关闭后隐藏该按钮。", DKInsRefreshRail);
     });
 
     DKSettingsRegister(DKKeyInsBtnMore, ^AWESettingItemModel *{
         return DKInsSubSwitch(DKKeyInsBtnMore, @"显示更多按钮 (=)",
-            @"在收藏按钮下方显示 Instagram 风格第六键「=」，点击弹出 Instagram 风格底部菜单（去听音乐 / 拍同款 / 合拍和拼接 / 听抖音 / 保存视频 / 不感兴趣 / 举报）。");
+            @"在收藏按钮下方显示 Instagram 风格第六键「=」，点击弹出 Instagram 风格底部菜单（去听音乐 / 拍同款 / 合拍和拼接 / 听抖音 / 保存视频 / 不感兴趣 / 举报）。", DKInsRefreshRail);
+    });
+
+    DKSettingsRegister(DKKeyInsMoreSheetStyle, ^AWESettingItemModel *{
+        return DKSettingsWithInfo(DKMakeChoice(DKKeyInsMoreSheetStyle, @"更多菜单样式",
+                                               @[ @"原生", @"液态玻璃", @"模糊玻璃" ]),
+            @"控制右侧「=」打开的菜单。下次打开时生效。系统不支持液态玻璃时使用模糊玻璃。");
     });
 
     DKSettingsRegister(DKKeyInsRightCleanAvatarMusic, ^AWESettingItemModel *{
@@ -112,9 +139,14 @@ static AWESettingItemModel *DKInsSubSwitch(NSString *key, NSString *title, NSStr
             @"视频左下角呈现圆形真实作者头像、用户名与真实关注/取消关注按钮，以及严格单行可点击展开的视频描述（不显示音乐条，音乐与拍同款可从右侧「=」按钮进入）。");
     });
 
+    DKSettingsRegister(DKKeyInsShowAuthorAvatar, ^AWESettingItemModel *{
+        return DKInsSubSwitch(DKKeyInsShowAuthorAvatar, @"显示作者头像",
+            @"在 Instagram 风格左下角作者信息区显示圆形作者头像；关闭后隐藏头像，同时作者名自动与下方文案左齐并收紧行高排版。", DKInsRefreshAuthor);
+    });
+
     DKSettingsRegister(DKKeyInsShowFollowButton, ^AWESettingItemModel *{
         return DKInsSubSwitch(DKKeyInsShowFollowButton, @"显示关注按钮",
-            @"在 Instagram 风格左下角作者信息区昵称右侧显示「关注 / 已关注」按钮（支持原地关注与取消关注），关闭后隐藏该按钮。");
+            @"在 Instagram 风格左下角作者信息区昵称右侧显示「关注 / 已关注」按钮（支持原地关注与取消关注），关闭后隐藏该按钮。", DKInsRefreshAuthor);
     });
 
     DKSettingsRegister(DKKeyInsShowRelatedBar, ^AWESettingItemModel *{
@@ -128,7 +160,7 @@ static AWESettingItemModel *DKInsSubSwitch(NSString *key, NSString *title, NSStr
 
     DKSettingsRegister(DKKeyInsCommentGrabber, ^AWESettingItemModel *{
         return DKInsSubSwitch(DKKeyInsCommentGrabber, @"显示评论区顶部小白条",
-            @"在 Instagram 风格半屏评论区顶部居中显示可下拉关闭的白色短条；关闭后立即隐藏该短条并收紧顶部留白。");
+            @"在 Instagram 风格半屏评论区顶部居中显示可下拉关闭的白色短条；关闭后立即隐藏该短条并收紧顶部留白。", DKInsRefreshGrabber);
     });
 
     DKSettingsRegister(DKKeyInsBottomDock, ^AWESettingItemModel *{
@@ -136,11 +168,36 @@ static AWESettingItemModel *DKInsSubSwitch(NSString *key, NSString *title, NSStr
             @"液态玻璃五栏纯图标导航（Home 原生双列图文 / Reels 推荐视频流 / Direct 消息 / 全局上下文 Search / Profile 个人主页），支持全轴物理引擎、灰半透明选中胶囊与消息角标同步。");
     });
 
+    DKSettingsRegister(DKKeyInsDockHome, ^AWESettingItemModel *{
+        return DKInsSubSwitch(DKKeyInsDockHome, @"显示首页按钮",
+            @"在 Instagram 底部导航栏显示首页按钮，关闭后隐藏该按钮并自动收窄底栏胶囊。", DKInstagramDockRefresh);
+    });
+
+    DKSettingsRegister(DKKeyInsDockReels, ^AWESettingItemModel *{
+        return DKInsSubSwitch(DKKeyInsDockReels, @"显示 Reels 按钮",
+            @"在 Instagram 底部导航栏显示 Reels 推荐视频按钮，关闭后隐藏该按钮并自动收窄底栏胶囊。", DKInstagramDockRefresh);
+    });
+
+    DKSettingsRegister(DKKeyInsDockDirect, ^AWESettingItemModel *{
+        return DKInsSubSwitch(DKKeyInsDockDirect, @"显示消息按钮",
+            @"在 Instagram 底部导航栏显示消息（纸飞机）按钮，关闭后隐藏该按钮并自动收窄底栏胶囊。", DKInstagramDockRefresh);
+    });
+
+    DKSettingsRegister(DKKeyInsDockSearch, ^AWESettingItemModel *{
+        return DKInsSubSwitch(DKKeyInsDockSearch, @"显示搜索按钮",
+            @"在 Instagram 底部导航栏显示搜索放大镜按钮，关闭后隐藏该按钮并自动收窄底栏胶囊。", DKInstagramDockRefresh);
+    });
+
+    DKSettingsRegister(DKKeyInsDockProfile, ^AWESettingItemModel *{
+        return DKInsSubSwitch(DKKeyInsDockProfile, @"显示我的按钮",
+            @"在 Instagram 底部导航栏显示个人主页按钮，关闭后隐藏该按钮并自动收窄底栏胶囊。", DKInstagramDockRefresh);
+    });
+
     DKSettingsRegister(DKKeyInsDockNoBackdrop, ^AWESettingItemModel *{
         AWESettingItemModel *item = DKMakeChoice(DKKeyInsDockNoBackdrop, @"底栏无底色",
                                                  @[ @"关闭", @"始终无底色", @"跟随系统" ]);
         DKSettingsOnChange(item, ^{
-            DKInstagramStyleRefresh();
+            DKInstagramDockRefresh();
         });
         return DKSettingsWithInfo(item,
             @"配置 Instagram 底部五栏液态玻璃的底色材质：「关闭」使用 INS 默认灰黑底色液态玻璃；"
@@ -150,7 +207,7 @@ static AWESettingItemModel *DKInsSubSwitch(NSString *key, NSString *title, NSStr
 
     DKSettingsRegister(DKKeyInsPlayerControls, ^AWESettingItemModel *{
         return DKInsSubSwitch(DKKeyInsPlayerControls, @"INS 中央玻璃播放按钮",
-            @"将视频暂停提示重构为 Instagram 风格居中圆形半透明玻璃播放按钮，严格跟随真实播放器状态自动显现与缩放淡出，适配横竖屏且不与原生暂停图标叠显。");
+            @"将视频暂停提示重构为 Instagram 风格居中圆形半透明玻璃播放按钮，严格跟随真实播放器状态自动显现与缩放淡出，适配横竖屏且不与原生暂停图标叠显。", DKInstagramPlayerControlsRefresh);
     });
 
     DKSettingsRegister(DKKeyInsDarkPalette, ^AWESettingItemModel *{
@@ -191,6 +248,13 @@ static AWESettingItemModel *DKInsSubSwitch(NSString *key, NSString *title, NSStr
         return item;
     });
 
+    DKSettingsRegister(DKKeyInsProfileHideAvatarPlus, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyInsProfileHideAvatarPlus, @"隐藏头像加号",
+            @"只隐藏自己主页头像右下角的加号。头像、左上角发布和便签气泡保持原样。");
+        DKSettingsOnChange(item, ^{ DKInstagramProfileRefresh(); });
+        return item;
+    });
+
     DKSettingsRegister(DKKeyInsProfileHideNoteBubble, ^AWESettingItemModel *{
         AWESettingItemModel *item = DKMakeSwitch(DKKeyInsProfileHideNoteBubble, @"隐藏头像便签气泡",
             @"隐藏 Instagram 风格个人主页头像左上角的「打造你的专属空间…」便签气泡，头像与其余信息保持不变。");
@@ -200,18 +264,85 @@ static AWESettingItemModel *DKInsSubSwitch(NSString *key, NSString *title, NSStr
         return item;
     });
 
+    DKSettingsRegister(DKKeyInsProfileHideHeaderName, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyInsProfileHideHeaderName, @"隐藏主页头像旁名字",
+            @"隐藏 Instagram 风格主页头像右侧上方的昵称（顶部导航栏已展示名字），三列作品/粉丝/关注数据自动相对头像垂直居中。");
+        DKSettingsOnChange(item, ^{
+            DKInstagramProfileRefresh();
+        });
+        return item;
+    });
+
+    DKSettingsRegister(DKKeyInsProfileHideAddFriendBtn, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyInsProfileHideAddFriendBtn, @"隐藏主页右侧加好友按钮",
+            @"隐藏 Instagram 风格主页「关注 / 发消息」右侧的方形推荐加好友按钮，双主按钮自动等宽铺满。");
+        DKSettingsOnChange(item, ^{
+            DKInstagramProfileRefresh();
+        });
+        return item;
+    });
+
+    DKSettingsRegister(DKKeyInsProfileFollowBtnColor, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeChoice(DKKeyInsProfileFollowBtnColor, @"主页关注按钮颜色",
+                                                 @[ @"原生", @"红色" ]);
+        DKSettingsOnChange(item, ^{
+            DKInstagramProfileRefresh();
+        });
+        return DKSettingsWithInfo(item,
+            @"自定义 Instagram 风格作者主页未关注时「关注」按钮的配色：「原生」保持 Instagram 蓝色；"
+            @"「红色」使用醒目红色，无需重启即时生效。");
+    });
+
+    DKSettingsRegister(DKKeyInsProfileInfoPopoverStyle, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeChoice(DKKeyInsProfileInfoPopoverStyle, @"主页名字资料弹窗样式",
+                                                 @[ @"原生", @"液态玻璃", @"模糊玻璃" ]);
+        DKSettingsOnChange(item, ^{
+            DKInstagramProfileRefresh();
+        });
+        return DKSettingsWithInfo(item,
+            @"自定义主页点击顶部名字弹出的「公开资料」卡片外观：「原生」为实色圆角气泡卡片；"
+            @"「液态玻璃」为 iOS 26+ 清透折射液态玻璃；「模糊玻璃」为柔和磨砂毛玻璃，无需重启点击即生效。");
+    });
+
     DKSettingsRegister(DKKeyInsMessagesUI, ^AWESettingItemModel *{
         return DKInsSubSwitch(DKKeyInsMessagesUI, @"Instagram 消息页风格（第三栏）",
-            @"在开启 Instagram风 时，将消息页改造为 Instagram Direct 风格（顶部渐进模糊、用户名下拉标题、圆角搜索胶囊、好友动态便签与极简会话列表），关闭后即时还原原生界面。");
+            @"在开启 Instagram风 时，将消息页改造为 Instagram Direct 风格（顶部渐进模糊、用户名下拉标题、圆角搜索胶囊、好友动态便签与极简会话列表），关闭后即时还原原生界面。", DKInstagramMessagesRefresh);
+    });
+
+    DKSettingsRegister(DKKeyInsMessagesHideCompose, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyInsMessagesHideCompose, @"隐藏消息页右上角新建按钮",
+            @"在 Instagram 消息页风格下隐藏顶栏右上角的新建会话/发起聊天按钮，无需重启即时生效。");
+        DKSettingsOnChange(item, ^{
+            DKInstagramMessagesRefreshAppearance();
+        });
+        return item;
+    });
+
+    DKSettingsRegister(DKKeyInsMessagesHideSectionTitle, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyInsMessagesHideSectionTitle, @"隐藏消息页「消息」标题",
+            @"在 Instagram 消息页风格下隐藏会话列表左上方「消息」文字标题，无需重启即时生效。");
+        DKSettingsOnChange(item, ^{
+            DKInstagramMessagesRefresh();
+        });
+        return item;
+    });
+
+    DKSettingsRegister(DKKeyInsMessagesHideStrangerEntry, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyInsMessagesHideStrangerEntry, @"隐藏消息页「陌生消息」入口",
+            @"在 Instagram 消息页风格下隐藏会话列表右上方「陌生消息」按钮（与「消息」标题同时隐藏时自动收拢上方留白），无需重启即时生效。");
+        DKSettingsOnChange(item, ^{
+            DKInstagramMessagesRefresh();
+        });
+        return item;
     });
 
     DKSettingsRegister(DKKeyInsProfileUI, ^AWESettingItemModel *{
         return DKInsSubSwitch(DKKeyInsProfileUI, @"Instagram 主页风格（我的与作者）",
-            @"在开启 Instagram风 时，将个人主页与作者主页改造为 Instagram 风格（清洁顶栏、头像与状态便签、三列作品/粉丝/关注数据、双圆角按钮与纯图标作品栏），关闭后即时还原原生界面。");
+            @"在开启 Instagram风 时，将个人主页与作者主页改造为 Instagram 风格（清洁顶栏、头像与状态便签、三列作品/粉丝/关注数据、双圆角按钮与纯图标作品栏），关闭后即时还原原生界面。", DKInstagramProfileRefresh);
     });
 
     DKSettingsRegister(DKKeyInsLikeAnimation, ^AWESettingItemModel *{
-        return DKInsSubSwitch(DKKeyInsLikeAnimation, @"Instagram 渐变红心点赞动画",
+        return DKMakeInvertedSwitch(DKKeyInsLikeAnimation, @"Instagram 渐变红心点赞动画",
             @"双击视频在点击处弹出 Instagram 多段渐变红心并沿丝滑弧线飞入右侧点赞按钮，单击点赞伴随轻盈红心星点动效；仅在开启 Instagram风 时生效。");
     });
 

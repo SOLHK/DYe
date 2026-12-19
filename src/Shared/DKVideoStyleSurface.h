@@ -69,6 +69,9 @@ UIColor *DKVideoPinkMistSelectedTintColor(BOOL lightBackdrop);
 /// 为容器内标签与单色图标应用 / 还原柔性粉雾所需的深色前景（跳过 UIVisualEffectView 内部子树，可无损复位）。
 void DKVideoStyleApplyDarkInk(UIView *root, BOOL enabled);
 
+/// 为容器内标签与单色图标应用指定前景墨色（传 nil 无损复位到宿主原色）。
+void DKVideoStyleApplyCustomInk(UIView *root, UIColor *inkOrNil);
+
 #ifdef __cplusplus
 }
 #endif

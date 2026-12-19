@@ -1,5 +1,6 @@
 #include "../src/Features/Progress/DKProgressDockGeometry.h"
 #include "../src/Features/TabBar/DKSiriaiDockMotion.h"
+#include "../src/Features/TabBar/DKTikTokDockLiquid.h"
 
 #include <float.h>
 #include <stdio.h>
@@ -164,6 +165,52 @@ static void check_manual_adjustments(void) {
            "negative manual adjustments remain idempotent after baseline restoration");
 }
 
+static void check_cold_start_overlap_and_calm_hud_physics(void) {
+    // Regression 1 (图一 8cd23d4d9423b3246462d6afc0ef0bcc.jpg):
+    // Cold-start 440x956 cell with Glass capsule at y=882pt (progress top ~872pt -> ceiling 864pt):
+    // 2-line emoji caption ("#迪士尼烟花🎆 深圳") extending to 889pt and right music disc ("玩同款") at 925pt
+    // must be lifted cleanly to <= 864pt (at least DKProgressDockGap above progressTop/dockTop).
+    double leftLift = DKProgressDockEnforceBottomClearance(0.0, 889.0, 864.0);
+    expect(close_to(leftLift, 25.0) && (889.0 - leftLift) <= 864.0 + 1e-7,
+           "2-line emoji caption overlapping 882pt Dock is lifted above 864pt ceiling");
+    double rightLift = DKProgressDockEnforceBottomClearance(0.0, 925.0, 864.0);
+    expect(close_to(rightLift, 61.0) && (925.0 - rightLift) <= 864.0 + 1e-7,
+           "cold-start 925pt right music disc is lifted above 864pt ceiling");
+    // Already-clear stack (untranslated 872pt with +12pt lift -> 860pt <= 864pt) must not receive extra upward drift.
+    expect(close_to(DKProgressDockEnforceBottomClearance(12.0, 872.0, 864.0), 12.0),
+           "already-cleared HUD stack is untouched and idempotent");
+
+    // Regression 2 (TikTok Dock-centric physical elasticity vs. calm HUD):
+    // Subtle pull-up (+6pt), subtle pull-down (-6pt), and fast flick produce clear physical
+    // liftY + squash/stretch on the Dock body, while HUD progress stays locked at anchor (0.0 or 1.0)!
+    double upMicro = DKTikTokResolveBodyMicroDrive(DKTikTokMicroResponseFromPull(8.0), 0.0, -680.0, 0.02, 1);
+    double dnMicro = DKTikTokResolveBodyMicroDrive(DKTikTokMicroResponseFromPull(-8.0), 0.0, 680.0, 0.0, 1);
+    expect(upMicro > 0.20 && dnMicro < -0.20,
+           "TikTok body micro-drive responds strongly to both pull-up and pull-down with velocity coupling");
+
+    DKTikTokLiquidOptics optUp = {0}, optDn = {0};
+    DKTikTokDockGeometry gRest = DKTikTokDockShapeLiquid(324.0, 62.0, 262.4, 62.0, 12.0, 1.0, 83.0, 0.0, 0.0, 0.0, 0.0, 0, 0, NULL);
+    DKTikTokDockGeometry gUp = DKTikTokDockShapeLiquid(324.0, 62.0, 262.4, 62.0, 12.0, 1.0, 83.0, 0.02, 0.0, upMicro, 0.0, 0, 0, &optUp);
+    DKTikTokDockGeometry gDn = DKTikTokDockShapeLiquid(324.0, 62.0, 262.4, 62.0, 12.0, 1.0, 83.0, 0.0, 0.0, dnMicro, 0.0, 0, 0, &optDn);
+    expect(gUp.capsuleCenterY < gRest.capsuleCenterY - 0.8 && optUp.scaleY > 1.005 && optUp.scaleX < 0.996,
+           "pull-up physically lifts and vertically stretches the Dock capsule");
+    expect(gDn.capsuleCenterY > gRest.capsuleCenterY + 0.6 && optDn.scaleY < 0.994 && optDn.scaleX > 1.004,
+           "pull-down physically cushions and horizontally spreads the Dock capsule");
+
+    // Meanwhile, HUD progress stays completely locked (0.0 at expanded anchor, 1.0 at compact anchor)
+    // during micro-pulls (< 12% travel) and cancelled returns!
+    expect(close_to(DKTikTokResolveCalmHUDProgress(0.06, 0.0, 0.08, 1, 0), 0.0)
+           && close_to(DKTikTokResolveCalmHUDProgress(0.18, 0.0, 0.20, 1, 0), 0.0),
+           "HUD stays rock-steady at 0.0 during subtle pull-up / pull-down around expanded Dock");
+    expect(close_to(DKTikTokResolveCalmHUDProgress(0.84, 1.0, 0.82, 1, 0), 1.0),
+           "HUD stays rock-steady at 1.0 during subtle micro-tugs around compact Dock");
+    expect(close_to(DKTikTokResolveCalmHUDProgress(0.20, 0.0, 0.0, 0, 0), 0.0),
+           "HUD stays calm during cancelled pull-back return while Dock springs back");
+    expect(close_to(DKTikTokResolveCalmHUDProgress(1.0, 0.0, 1.0, 0, 0), 1.0)
+           && close_to(DKTikTokResolveCalmHUDProgress(0.0, 1.0, 0.0, 0, 0), 0.0),
+           "full committed collapse/expand still reaches exact 0.0 and 1.0 HUD endpoints");
+}
+
 static void check_invalid_and_absent_content(void) {
     DKProgressDockGeometry absent = DKProgressDockSolve(871.1, 4.0, 873.0, NAN, 5.0, 8.0);
     expect(absent.valid && !absent.hasUpper, "missing related content does not disable progress spacing");
@@ -308,7 +355,70 @@ static void check_siriai_liquid_progress_spacing(void) {
     }
 }
 
+static void test_unflushed_956_stack_overhang_in_873_hud_root(void) {
+    // Reproduces new_dbg3 cell 0-37: DKVideoGeometry pre-clamped HUD root to 873pt,
+    // while Masonry stacks still carried 956pt-era coordinates (bottom stack 916..956,
+    // nativeUpperBottom = 945.67pt). Without normalization/rejection, textLift spiked
+    // to +82.07pt (ty = -82.1pt).
+    const double rootH = 873.0;
+    const double unflushedStackMaxY = 956.0;
+    const double unflushedUpperBottom = 945.67;
+
+    expect(DKProgressDockStackOverhangsRoot(unflushedStackMaxY, rootH) == 1,
+           "956pt-era stack maxY inside 873pt HUD root is flagged as overhang");
+    expect(DKProgressDockUpperBottomPlausible(unflushedUpperBottom, rootH) == 0,
+           "945.67pt nativeUpperBottom inside 873pt HUD root is rejected as implausible");
+
+    double normalizedUpper = DKProgressDockNormalizeUnlaidOutUpperBottom(
+        unflushedUpperBottom, unflushedStackMaxY, rootH);
+    expect(fabs(normalizedUpper - 862.67) < 1e-6,
+           "unflushed 945.67pt upperBottom normalizes to exact 862.67pt aligned baseline");
+    expect(DKProgressDockUpperBottomPlausible(normalizedUpper, rootH) == 1,
+           "normalized 862.67pt upperBottom is plausible");
+
+    // Once Masonry flushes to 873pt, stackMaxY = 873.0 and overhang clears.
+    expect(DKProgressDockStackOverhangsRoot(873.0, rootH) == 0,
+           "flushed 873pt stack maxY has zero overhang");
+    expect(fabs(DKProgressDockNormalizeUnlaidOutUpperBottom(862.67, 873.0, rootH) - 862.67) < 1e-6,
+           "flushed 862.67pt upperBottom stays unchanged");
+    expect(DKProgressDockUpperBottomPlausible(NAN, rootH) == 1,
+           "NaN upperBottom (no visible content) remains valid");
+}
+
 int main(void) {
+    // 8008: 17 segments, 23pt hit area, 3pt visible rail and 10pt lower padding.
+    DKProgressDockGeometry photo = DKProgressDockSolve(823, 3, 873 - (10 - DKProgressDockGap), NAN, 0, 0);
+    expect(photo.valid && close_to(photo.automaticProgressLift, -40), "release hidden related row");
+    expect(close_to(photo.progressTop - DKProgressDockGap, 860 - DKProgressDockGap), "caption clears photo rail");
+    expect(close_to(810 - photo.automaticProgressLift + 23, 873), "photo hit area ends above input");
+    expect(close_to(DKProgressDockSolve(823, 3, 823 + DKProgressDockGap, NAN, 0, 0).automaticProgressLift, 0), "visible related row keeps space");
+    expect(close_to(DKSearchAuthorBottom(873, 873), 873 - 2.0 * DKProgressDockGap - 3.0), "search input height is reserved only once");
+    expect(close_to(DKSearchAuthorBottom(956, 873), 873 - 2.0 * DKProgressDockGap - 3.0), "search row bounds limit an oversized HUD");
+    expect(close_to(DKSearchAuthorBottom(790, 873), 790 - 2.0 * DKProgressDockGap - 3.0), "smaller HUD keeps its own bottom");
+    // 41.6 search detail, 402 x 874. Native HUD height 791, capsule at 795.
+    double searchCeiling = 795 - 2 * DKDetailProgressGap - 2;
+    double captionBottom = 655.67;
+    double captionLift = DKSearchDetailLift(captionBottom, 0, searchCeiling);
+    expect(close_to(captionBottom - captionLift, 777), "close search caption gap above progress");
+    expect(close_to(DKSearchDetailLift(captionBottom - 12, 12, searchCeiling), captionLift),
+           "manual caption lift remains independent");
+    double relatedTop = 668.67 - DKSearchDetailLift(708.67, 0, searchCeiling);
+    expect(close_to(relatedTop, 737) &&
+           close_to(captionBottom - DKSearchDetailLift(captionBottom, 0, relatedTop - DKDetailProgressGap), 729),
+           "visible compilation row stays between caption and progress");
+    expect(close_to(DKSearchDetailLift(781, 0, searchCeiling), 4), "lift overlapping search captions");
+    expect(DKProgressHoldPagingHUD(0, 18, 1, 0), "ignore extra opaque HUD shift during forward drag");
+    expect(DKProgressHoldPagingHUD(0, -18, 1, 0), "ignore reverse paging shift");
+    expect(!DKProgressHoldPagingHUD(0, 18, 0, 0), "allow stationary host movement");
+    expect(!DKProgressHoldPagingHUD(0, 18, 1, 1), "comment panel owns its offset");
+    expect(!DKProgressHoldPagingHUD(20, 18, 1, 0), "allow horizontal navigation");
+    expect(!DKProgressHoldPagingHUD(0, -80, 1, 0), "keep larger host transitions");
+    expect(DKProgressHoldCaptionOnFade(0, 18, 0), "stationary speed fade");
+    expect(DKProgressHoldCaptionOnFade(0, 6, 0.5), "stationary intermediate fade");
+    expect(!DKProgressHoldCaptionOnFade(0, 0, 1), "release retains native restore");
+    expect(!DKProgressHoldCaptionOnFade(15, 12, 0), "horizontal navigation keeps native translation");
+    expect(!DKProgressHoldCaptionOnFade(0, -20, 0), "upward transitions remain native");
+    test_unflushed_956_stack_overhang_in_873_hud_root();
     // The first two targets are the two TikTok endpoints. Include a late
     // 2.063pt native inset change, pixel rounding, and the SiriAI short line.
     const double tops[] = {873.0, 881.6, 873.0, 942.53, 881.6};
@@ -367,12 +477,69 @@ int main(void) {
         expect(close_to(manual.progressTop, g.progressTop - 4) && close_to(manual.upperBottom, g.upperBottom),
                "photo manual offset does not change caption anchor");
     }
+    // Regression: offscreen/reused cell has containerBottomInRoot=956 before Masonry updates to pinned rootHeight=873.
+    // Unnormalized 951.5pt bottom poisoned nativeTrackBottom by +83pt, placing slider at y=785.5pt above avatar (801pt).
+    expect(!DKProgressDockContainerMatchesRoot(956.0, 873.0),
+           "un-laid-out 956pt container inside pinned 873pt HUD is detected and not latched");
+    expect(DKProgressDockContainerMatchesRoot(873.0, 873.0) && DKProgressDockContainerMatchesRoot(871.0, 873.0),
+           "post-layout container matching pinned 873pt HUD is accepted");
+    double normalizedBottom = DKProgressDockNormalizeUnlaidOutBottom(951.5, 956.0, 873.0);
+    expect(close_to(normalizedBottom, 868.5),
+           "un-laid-out 951.5pt track bottom normalizes to exact 868.5pt post-layout baseline");
+    expect(!DKProgressDockNativeBottomPlausible(951.5, 873.0) && !DKProgressDockNativeBottomPlausible(785.5, 873.0),
+           "poisoned +83pt or avatar-height nativeTrackBottom is rejected");
+    expect(DKProgressDockNativeBottomPlausible(868.5, 873.0) && DKProgressDockNativeBottomPlausible(871.1, 873.0),
+           "valid native HUD progress track bottoms are plausible");
+    DKProgressDockGeometry healed = DKProgressDockSolve(normalizedBottom, 2.0, 878.5, 854.0, 0.0, 0.0);
+    expect_balanced(healed, 878.5, 2.0);
+    expect(close_to(healed.progressBottom, 873.5) && close_to(healed.upperBottom, 866.5) && healed.progressTop > 835.333,
+           "normalized track sits tightly 5pt above 878.5pt INS Dock (871.5..873.5) with caption at 866.5pt");
+
     check_recorded_endpoints();
     check_motion_samples();
     check_tiktok_liquid_progress_spacing();
     check_siriai_liquid_progress_spacing();
     check_manual_adjustments();
     check_invalid_and_absent_content();
+    check_cold_start_overlap_and_calm_hud_physics();
+
+    expect(DKProgressDockRelatedOverhangsRoot(831.67, 791.0) == 0,
+           "native 40pt related search bar below pinned 791pt HUD root is accepted without -40.67pt under-lift");
+    expect(DKProgressDockRelatedOverhangsRoot(914.0, 791.0) == 1,
+           "un-laid-out 874+40pt related bar overhang (> rootH + 54pt) is still detected");
+    expect(DKProgressDockUpperBottomPlausibleWithRelated(831.67, 791.0, 1) == 1
+           && DKProgressDockUpperBottomPlausibleWithRelated(831.67, 791.0, 0) == 0,
+           "upperBottom plausibility distinguishes pages with vs without bottom related search bar");
+    double liftedForRelated = DKProgressDockEnforceBottomClearance(19.0, 831.67, 772.0);
+    expect(close_to(liftedForRelated, 831.67 - 772.0),
+           "bottom clearance lifts related search bar cleanly above floating glass Dock");
+
+    double heldDrive = DKTikTokResolveBodyMicroDrive(0.42, 1.85, -720.0, 0.05, 1);
+    double freeDrive = DKTikTokResolveBodyMicroDrive(0.42, 1.85, -720.0, 0.05, 0);
+    expect(close_to(heldDrive, freeDrive),
+           "TikTok body micro-drive is C0 continuous across finger release with zero step jump");
+
+    // Detail page (AWEAwemeDetailTableViewController) balanced top & bottom progress spacing:
+    // Glass pill top at 877pt (log2_2001) & native bar top at 873pt, playing (2pt) & paused (4pt).
+    DKProgressDockGeometry detailGlassPlay = DKDetailProgressSolve(871.6, 2.0, 877.0, 858.0, 0.0, 0.0);
+    expect(detailGlassPlay.valid && close_to(877.0 - detailGlassPlay.progressBottom, DKDetailProgressGap)
+           && close_to(detailGlassPlay.progressTop, 867.0)
+           && close_to(DKDetailAuthorBottom(877.0), 858.0)
+           && close_to(detailGlassPlay.progressTop - DKDetailAuthorBottom(877.0), DKDetailProgressGap + 1.0),
+           "detail glass pill gives balanced breathing room above and below playing progress track");
+    DKProgressDockGeometry detailGlassPause = DKDetailProgressSolve(871.6, 4.0, 877.0, 858.0, 0.0, 0.0);
+    expect(detailGlassPause.valid && close_to(877.0 - detailGlassPause.progressBottom, DKDetailProgressGap)
+           && close_to(detailGlassPause.progressTop - DKDetailAuthorBottom(877.0), DKDetailProgressGap - 1.0),
+           "detail glass pill preserves clean top and bottom clearance when paused track expands to 4pt");
+    DKProgressDockGeometry detailNative = DKDetailProgressSolve(871.6, 2.0, 873.0, NAN, 0.0, 0.0);
+    expect(detailNative.valid && close_to(873.0 - detailNative.progressBottom, DKDetailProgressGap)
+           && close_to(detailNative.automaticProgressLift, 871.6 - (873.0 - DKDetailProgressGap))
+           && close_to(DKDetailAuthorBottom(873.0), 873.0 - 2.0 * DKDetailProgressGap - 3.0),
+           "detail native bottom bar lifts track off 1.4pt squeeze with symmetric author clearance");
+    DKProgressDockGeometry detailManual = DKDetailProgressSolve(871.6, 2.0, 877.0, NAN, 6.0, 0.0);
+    expect(detailManual.valid && close_to(detailManual.progressBottom, detailGlassPlay.progressBottom - 6.0),
+           "detail progress spacing preserves independent manual progress offset");
+
     printf("PASS: %u progress/Dock spacing checks\n", checks);
     return EXIT_SUCCESS;
 }

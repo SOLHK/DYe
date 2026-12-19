@@ -14,6 +14,9 @@
 extern "C" {
 #endif
 
+/// 设置入口和首页复用同一枚星芒。
+UIImage *DKSettingsStarIcon(void);
+
 #pragma mark - 注册表（DKSettingsMenu.xm）
 
 /// 用已登记的 builder 新建该键的项；未登记返回 nil。

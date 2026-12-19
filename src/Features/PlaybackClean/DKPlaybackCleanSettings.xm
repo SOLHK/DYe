@@ -23,6 +23,12 @@ static AWESettingItemModel *DKCleanSettingItem(NSString *key, NSString *title, N
         return DKSettingsOnChange(item, ^{ DKPlaybackCleanRefresh(); });
     });
 
+    DKSettingsRegister(DKKeyPlaybackHidePauseRecognition, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyPlaybackHidePauseRecognition, @"拦截搜同款与拍同款",
+            @"同时移除「搜同款」「拍同款」和暂停识图入口及点击区域，包括画面贴纸、特效和模板标签、右侧拍同款按钮及 Reels 更多菜单中的拍同款。关闭后按原来的显示设置恢复。");
+        return DKSettingsOnChange(item, ^{ DKPlaybackCleanRefresh(); });
+    });
+
     NSArray<NSArray<NSString *> *> *items = @[
         // 播放页元素
         @[ DKKeyPlaybackFullscreenMode, @"全屏观看",

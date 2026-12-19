@@ -17,6 +17,10 @@ extern "C" {
 /// 悬浮玻璃底栏是否开启（系统支持且开关打开）。开启时抖音自绘底栏的背景与按钮由玻璃底栏接管。
 BOOL DKGlassTabBarActive(void);
 
+/// 仅包围当前窗口的底栏触摸分发。返回 YES 时由调用者配对结束。
+BOOL DKTabBarHapticBeginTouches(NSSet<UITouch *> *touches);
+void DKTabBarHapticEndScope(void);
+
 /// 底栏与短视频界面按钮是否采用视频同款「柔性粉雾」（非液态玻璃 / 非模糊玻璃，#F5F2F6 哑光雾白）。
 BOOL DKGlassTabBarUsesMatte(void);
 
@@ -54,11 +58,17 @@ BOOL DKGlassTabBarFeedMotionBusy(void);
 void DKGlassTabBarSetFeedPaging(UITableView *table, BOOL paging);
 /// SiriAI 短线完全淡出，仅用于记录布局诊断。
 BOOL DKGlassTabBarFeedLineIsHidden(void);
+/// 与顶栏 SiriAI 交互细线同帧联动显隐。
+void DKGlassTabBarSyncSiriaiLineFade(BOOL fading);
 /// 原生底栏正在为同一窗口覆盖动态 Dock。
 BOOL DKGlassTabBarFeedIsCovered(UIViewController *page);
 /// TikTok / SiriAI 当前形变轮廓（含拍摄键）的窗口坐标；不属于当前页面时为 CGRectNull。
 /// SiriAI 白线及拍摄键淡出沿用同一帧形变几何，透明度不参与锚点计算。
 CGRect DKGlassTabBarFeedDockFrame(UIViewController *page);
+/// 当前窗口纯宏观 Dock 轮廓顶边（不含 Q 弹微交互），供作者卡兜底锚定与直播预览标题同步使用。
+CGFloat DKGlassTabBarCurrentMacroDockTopInWindow(UIWindow *window);
+/// 评论区/半屏弹层退场瞬态兜底读取宏观 Dock 顶边（忽略宿主底栏瞬态 alpha/hidden 渐变，防止控件退场跳闪）。
+CGFloat DKGlassTabBarFallbackMacroDockTopInWindow(UIWindow *window);
 /// 尝试开始视频流跟手拖动；底栏尚未就绪时返回 NO。若接手正在播放的动效，*caughtMotion 置 YES。
 BOOL DKGlassTabBarBeginFeedDrag(CGPoint originInWindow, BOOL *caughtMotion);
 void DKGlassTabBarUpdateFeedDragMotion(CGFloat target, CGFloat translationY, CGFloat velocityY,

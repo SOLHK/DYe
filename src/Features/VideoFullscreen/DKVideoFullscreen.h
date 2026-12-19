@@ -79,6 +79,9 @@ NSString *DKRichContentCenterStats(void);
 /// 参数是 AWELivePreStream4LayerContainerView，返回多行文本。供探针核对。
 NSString *DKLiveChromeStats(UIView *container);
 
+/// 动态底栏（SiriAI / TikTok）收缩或展开时，同步刷新在屏直播预览标题的底部让位高度。
+void DKVideoPageChromeRefreshLiveDock(void);
+
 /// 直播预览 HUD 抬升两个同步点各自的首次接管数（容器布局 / 槽位布局）。供探针核对。
 NSString *DKLiveChromeLiftStats(void);
 
@@ -94,9 +97,13 @@ CGFloat DKHUDStatusBarCoverHeight(UIView *hudView);
 
 /// 视频全屏或玻璃底栏开关变化时同步进度线底色，由原生状态机处理还原。
 void DKProgressUnderlineRefresh(void);
+void DKProgressUnderlineLayoutPureContainer(UIView *container);
 
 /// 开关变化时还原不再需要的背景/控件变换；玻璃仍开着时保留根 feed 所需的背景延伸。
 void DKVideoPageChromeRefresh(void);
+
+/// 搜索详情视口激活或输入栏透明化后，立即同步在屏播放器的环境灰底延伸与图文贴底渐变。
+void DKVideoPageChromeSyncSearchBackdrops(UIView *table);
 
 /// 视频全屏有效状态变化（含 Instagram风 子开关切换）后同步刷新底栏背景、页面沉浸与还原回调。
 void DKVideoFullscreenSyncAfterChange(void);

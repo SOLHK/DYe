@@ -11,6 +11,9 @@
 #import "DouyinHeaders.h"
 #import "DKVideoFullscreen.h"
 #import "DKVideoFeedTable.h"
+#import "DKGlassTabBar.h"
+#import "DKKeys.h"
+#import "DKSettings.h"
 #import "DKSmartClean.h"
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
@@ -106,7 +109,8 @@ static BOOL DKPinMergeToTarget(UIViewController *merge) {
 // 抖音展开评论区时靠这里把视频缩成小窗。两个开关任一开着，容器都由我们钉着，
 // 缩放只会让玻璃背后只剩黑底、并留下顶部那条黑遮罩，一律压掉。
 - (void)videoDidShrink {
-    if ((!DKVideoFullscreenOn() && !DKCommentFreezeOn()) || DKVideoIsProfileCoverPreview(self.viewIfLoaded)) {
+    if ((!DKVideoFullscreenOn() && !DKCommentFreezeOn()) || DKVideoIsProfileCoverPreview(self.viewIfLoaded)
+        || DKVideoUsesNativeSearchGeometry(self.viewIfLoaded, self)) {
         %orig;
         return;
     }
@@ -220,7 +224,12 @@ static BOOL DKIsUnderRichContent(UIViewController *controller) {
     return NO;
 }
 
+static NSHashTable<AWEPlayVideoViewController *> *gDKSeenPlayVideoControllers;
+
 static void DKSyncPlayerBackdrop(AWEPlayVideoViewController *controller) {
+    if (!controller) return;
+    if (!gDKSeenPlayVideoControllers) gDKSeenPlayVideoControllers = [NSHashTable weakObjectsHashTable];
+    [gDKSeenPlayVideoControllers addObject:controller];
     if (DKIsUnderRichContent(controller)) return;
     UIView *view = controller.viewIfLoaded;
     BOOL active = !DKVideoIsProfileCoverPreview(view) && DKVideoFeedBackdropActive(view);
@@ -236,6 +245,16 @@ static void DKSyncPlayerBackdrop(AWEPlayVideoViewController *controller) {
 
 // 原生更新会同步转发到显示容器，返回时背景已经落色并挂载。
 - (void)updatePlayerBackgroundViewIfNeededWhenLandscape:(BOOL)landscape fromHomepageHot:(BOOL)fromHomepageHot {
+    %orig;
+    DKSyncPlayerBackdrop(self);
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    DKSyncPlayerBackdrop(self);
+}
+
+- (void)viewDidAppear:(BOOL)animated {
     %orig;
     DKSyncPlayerBackdrop(self);
 }
@@ -476,7 +495,9 @@ static void DKInvalidateRichCollections(UIView *root) {
 // 转场期间集合视图的布局会撤掉贴底压暗的拉伸，转场结束后不一定再布局，这里补一轮。
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
-    if (DKVideoFullscreenOn()) DKInvalidateRichCollections(self.contentListViewController.viewIfLoaded);
+    if (DKVideoFullscreenOn() || DKVideoSearchViewportActive(DKFeedTableForView(self.viewIfLoaded))) {
+        DKInvalidateRichCollections(self.contentListViewController.viewIfLoaded);
+    }
 }
 
 %end
@@ -556,16 +577,6 @@ void DKHUDStatusBarCoverSync(UIViewController *interaction) {
     }
 }
 
-// DKVideoFeedTable.xm 也在同一个方法上挂了一层（HUD 高度的布局后补正），两处分属两个功能、
-// 各自跟着自己的模块走，串联生效，互不依赖。
-%hook AWEPlayInteractionViewController
-
-- (void)viewDidLayoutSubviews {
-    %orig;
-    DKHUDStatusBarCoverSync(self);
-}
-
-%end
 
 #pragma mark - 底部压暗渐变
 
@@ -701,7 +712,8 @@ static void DKRestoreUnusedRichCollectionState(
 static void DKSyncRichCollection(AWEStoryContainerCollectionView *collection) {
     NSArray<UIView *> *media = DKRichContentCenterCollection(collection);
     CGFloat contentHeight = CGRectGetHeight(collection.bounds);
-    CGFloat fullHeight = DKVideoFullscreenOn() ? DKFullCellHeight(collection) : 0.0;
+    BOOL stretchRich = DKVideoFullscreenOn() || DKVideoSearchViewportActive(DKFeedTableForView(collection));
+    CGFloat fullHeight = stretchRich ? DKFullCellHeight(collection) : 0.0;
     if (contentHeight <= 0.0
         || fullHeight <= contentHeight + kDKSignatureTolerance) {
         DKRestoreUnusedRichCollectionState(collection, [NSSet set], [NSSet set]);
@@ -869,6 +881,22 @@ static BOOL DKIsLivePreStreamContainer(UIView *view) {
 // 「调用了但位移还算不出来」是同一个 0，分不出该往哪边查。
 static NSUInteger gLiftRuns = 0;
 static NSUInteger gLiftTakeovers = 0;
+static NSHashTable<AWELivePreStream4LayerContainerView *> *gDKActiveLiveContainers = nil;
+static char kDKLiveSavedClipsKey;
+
+static void DKLiveSetTemporaryOverflow(UIView *view, BOOL allowOverflow) {
+    if (!view) return;
+    NSNumber *saved = objc_getAssociatedObject(view, &kDKLiveSavedClipsKey);
+    if (allowOverflow) {
+        if (!saved) {
+            objc_setAssociatedObject(view, &kDKLiveSavedClipsKey, @(view.clipsToBounds), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (view.clipsToBounds) view.clipsToBounds = NO;
+    } else if (saved) {
+        view.clipsToBounds = saved.boolValue;
+        objc_setAssociatedObject(view, &kDKLiveSavedClipsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
 
 NSString *DKLiveChromeLiftStats(void) {
     return [NSString stringWithFormat:@"容器布局 跑=%lu 接管=%lu",
@@ -879,13 +907,46 @@ NSString *DKLiveChromeLiftStats(void) {
 // 容器还没跟着 cell 一起长高时同样返回 0：那一刻 chrome 仍贴着矮容器的底、本来就在原位，
 // 抬了会整体上飞一个底栏。判据按容器坐标量，位移就必须与容器同一轮才自洽。
 static CGFloat DKLiveChromeLift(UIView *container) {
-    NSNumber *original = DKVideoFeedTableOriginalHeight(DKFeedTableForView(container));
+    UIView *table = DKFeedTableForView(container);
+    NSNumber *original = DKVideoFeedTableOriginalHeight(table);
     UIView *contentView = DKCellContentView(container);
     if (!original || !contentView) return 0.0;
 
     CGFloat full = CGRectGetHeight(contentView.bounds);
-    if (CGRectGetHeight(container.bounds) < full - kDKSignatureTolerance) return 0.0;
-    return full - original.doubleValue;
+    CGFloat containerH = CGRectGetHeight(container.bounds);
+    if (full <= 80.0 || containerH <= 80.0) return 0.0;
+    CGFloat baseLift = MAX(0.0, full - original.doubleValue);
+
+    // SiriAI / TikTok 动态底栏收缩变线条时，必须以静止的 Feed Table 视口底边换算底栏遮挡量：
+    // 新直播 Cell 从屏幕下方滑入途中 contentView 在窗口内 MaxY 远大于视口底边，若用 contentView 会先按 83pt 高位入屏、
+    // 落位瞬间突变为 15pt 造成直播标题自动下跳。
+    CGFloat effectiveLift = baseLift;
+    UIWindow *win = container.window ?: table.window;
+    if (win) {
+        CGFloat macroDockTop = DKGlassTabBarCurrentMacroDockTopInWindow(win);
+        if (isfinite(macroDockTop)) {
+            CGRect viewportInWindow = (table && table.window == win)
+                ? [table convertRect:table.bounds toView:win]
+                : win.bounds;
+            CGFloat dynamicLift = MAX(0.0, CGRectGetMaxY(viewportInWindow) - macroDockTop);
+            effectiveLift = MIN(baseLift, dynamicLift);
+        }
+    }
+
+    // 兼容容器初挂仍为原高（如 873pt）、稍后才撑满 956pt 的两阶段布局：
+    // 按恒定目标底边 (full - effectiveLift) 反解 bounds.origin.y，原高阶段得出负向补沉量（如 -68pt），
+    // 撑满后无缝切换为 +15pt，两阶段直播标题屏幕纵坐标严格锁定同一位置。
+    CGFloat desiredBottomInCell = full - effectiveLift;
+    CGFloat containerBottomInCell = containerH;
+    if (container.superview) {
+        CGRect containerFrame = DKIdentityFrameInSuperview(container);
+        CGFloat converted = [container.superview convertPoint:CGPointMake(0.0, CGRectGetMaxY(containerFrame))
+                                                       toView:contentView].y;
+        if (isfinite(converted) && converted > 80.0) {
+            containerBottomInCell = converted;
+        }
+    }
+    return containerBottomInCell - desiredBottomInCell;
 }
 
 // 目标底边在**容器**坐标里的位置。取 identity frame，免得自己叠上去的位移污染判定。
@@ -898,7 +959,8 @@ static CGFloat DKLiveChromeBottom(UIView *view, UIView *container) {
 // 暗水印贴底但留了 8pt 边距，只在它确实落进撑出来的那一段里才抬——它与 chrome 不在同一槽位，
 // 位置由 IESLive 直接排，不跟着控制层走。
 static BOOL DKLiveWatermarkNeedsLift(UIImageView *watermark, UIView *container, CGFloat lift) {
-    if (!watermark || watermark.hidden || lift <= kDKSignatureTolerance) return NO;
+    if (!watermark || watermark.hidden || fabs(lift) <= kDKSignatureTolerance) return NO;
+    if (lift < -kDKSignatureTolerance) return YES;
     return DKLiveChromeBottom(watermark, container)
         > CGRectGetHeight(container.bounds) - lift + kDKSignatureTolerance;
 }
@@ -920,13 +982,15 @@ static void DKApplyLiveLift(UIView *target, CGFloat lift, BOOL wanted) {
 //  - controlContainer.frame 始终保持原生 {{0,0},{w,h}}、transform 始终保持 Identity；
 //  - 彻底根除 transform 非单位矩阵时宿主/AutoLayout/Masonry 写 frame 或重置 transform 导致的 ±83pt 剧烈抖动；
 //  - UIKit hitTest / convertPoint 原生跟随 bounds.origin，点击热区 100% 精准一致。
-static void DKApplyLiveControlBoundsLift(UIView *control, CGFloat lift, BOOL wanted) {
+static void DKApplyLiveControlBoundsLift(UIView *control, UIView *container, CGFloat lift, BOOL wanted) {
     if (!control) return;
     // 清理可能残留的旧 transform 基线，避免双重偏移。
     DKRestoreTransformBaseline(control, &kDKLiveChromeTransformKey);
 
     NSNumber *prevNum = objc_getAssociatedObject(control, &kDKLiveBoundsLiftKey);
-    if (!wanted || lift <= kDKSignatureTolerance) {
+    if (!wanted || fabs(lift) <= kDKSignatureTolerance) {
+        DKLiveSetTemporaryOverflow(control, NO);
+        DKLiveSetTemporaryOverflow(container, NO);
         if (!prevNum) return;
         objc_setAssociatedObject(control, &kDKLiveBoundsLiftKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         CGRect b = control.bounds;
@@ -944,13 +1008,17 @@ static void DKApplyLiveControlBoundsLift(UIView *control, CGFloat lift, BOOL wan
         return;
     }
 
-    if (!prevNum || fabs(prevNum.doubleValue - lift) > 0.25) {
+    BOOL needsOverflow = (lift < -kDKSignatureTolerance);
+    DKLiveSetTemporaryOverflow(control, needsOverflow);
+    DKLiveSetTemporaryOverflow(container, needsOverflow);
+
+    if (!prevNum || fabs(prevNum.doubleValue - lift) > 0.04) {
         objc_setAssociatedObject(control, &kDKLiveBoundsLiftKey, @(lift), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [gDKManagedVisualViews addObject:control];
         if (!prevNum) gLiftTakeovers++;
     }
     CGRect b = control.bounds;
-    if (fabs(b.origin.y - lift) > 0.25) {
+    if (fabs(b.origin.y - lift) > 0.04) {
         b.origin.y = lift;
         gDKLiveApplyingBounds = YES;
         [CATransaction begin];
@@ -1005,8 +1073,205 @@ static void DKLiveSuspendDecoration(AWELivePreStream4LayerContainerView *contain
 // 恒定按 (Cell 满高 − 表原高) 抬升控制层（bounds.origin.y）与暗水印（transform）：
 //  - 仅在表实际未撑高或功能关闭时才还原，不在切页/复用瞬态把位移清零再恢复，彻底消除往复跳变；
 //  - controlContainer 保持 frame & transform 原生不变，与 IESLive / Masonry / setBottomContainerOffset 零冲突。
+static char kDKLiveSavedUserInteractionKey;
+static NSHashTable<UIView *> *gDKManagedLiveButtons = nil;
+
+static void DKLiveApplyButtonVisibility(UIView *target, NSString *ownerKey, BOOL show) {
+    if (!target) return;
+    if (!gDKManagedLiveButtons) gDKManagedLiveButtons = [NSHashTable weakObjectsHashTable];
+    if (!show) {
+        [gDKManagedLiveButtons addObject:target];
+        DKAdjustPresentationAlphaForOwner(target, ownerKey, 0.0);
+        if (!objc_getAssociatedObject(target, &kDKLiveSavedUserInteractionKey)) {
+            objc_setAssociatedObject(target, &kDKLiveSavedUserInteractionKey,
+                                     @(target.userInteractionEnabled), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (target.userInteractionEnabled) target.userInteractionEnabled = NO;
+    } else {
+        DKAdjustPresentationAlphaForOwner(target, ownerKey, 1.0);
+        NSNumber *saved = objc_getAssociatedObject(target, &kDKLiveSavedUserInteractionKey);
+        if (saved) {
+            target.userInteractionEnabled = saved.boolValue;
+            objc_setAssociatedObject(target, &kDKLiveSavedUserInteractionKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+}
+
+static BOOL DKLiveSubtreeContainsEnterRoomText(UIView *view, NSUInteger depth) {
+    if (!view || depth > 4) return NO;
+    if ([view isKindOfClass:UILabel.class]) {
+        NSString *t = ((UILabel *)view).text ?: ((UILabel *)view).attributedText.string;
+        if (t.length > 0 && ([t containsString:@"进入直播间"] || [t containsString:@"点我进入直播"])) return YES;
+    } else if ([view isKindOfClass:UIButton.class]) {
+        NSString *t = [((UIButton *)view) titleForState:UIControlStateNormal] ?: ((UIButton *)view).titleLabel.text;
+        if (t.length > 0 && ([t containsString:@"进入直播间"] || [t containsString:@"点我进入直播"])) return YES;
+    }
+    NSString *acc = view.accessibilityLabel;
+    if (acc.length > 0 && [acc containsString:@"进入直播间"]) return YES;
+    for (UIView *sub in view.subviews) {
+        if (DKLiveSubtreeContainsEnterRoomText(sub, depth + 1)) return YES;
+    }
+    return NO;
+}
+
+static UIView *DKLiveClimbToPillWrapper(UIView *leaf, UIView *stopContainer) {
+    UIView *best = leaf;
+    for (UIView *cur = leaf.superview; cur && cur != stopContainer; cur = cur.superview) {
+        CGSize sz = cur.bounds.size;
+        if (sz.width >= 60.0 && sz.width <= 340.0 && sz.height >= 20.0 && sz.height <= 82.0) {
+            if (cur.subviews.count >= 2 && [cur isKindOfClass:UIStackView.class]) break;
+            best = cur;
+        } else if (sz.width > 340.0 || sz.height > 96.0) {
+            break;
+        }
+    }
+    return best;
+}
+
+static BOOL DKLiveViewMatchesRotateSemantics(UIView *view) {
+    if (!view) return NO;
+    CGSize sz = view.bounds.size;
+    if (sz.width < 14.0 || sz.width > 110.0 || sz.height < 14.0 || sz.height > 82.0) return NO;
+    if (DKLiveSubtreeContainsEnterRoomText(view, 0)) return NO;
+
+    NSMutableString *probe = [NSMutableString stringWithString:NSStringFromClass(view.class) ?: @""];
+    if (view.accessibilityLabel.length) [probe appendFormat:@" %@", view.accessibilityLabel];
+    if (view.accessibilityIdentifier.length) [probe appendFormat:@" %@", view.accessibilityIdentifier];
+    if ([view isKindOfClass:UIControl.class]) {
+        UIControl *ctrl = (UIControl *)view;
+        for (id target in ctrl.allTargets) {
+            NSArray<NSString *> *actions = [ctrl actionsForTarget:target forControlEvent:UIControlEventTouchUpInside];
+            for (NSString *act in actions) [probe appendFormat:@" %@", act];
+        }
+    }
+    for (UIGestureRecognizer *gr in view.gestureRecognizers) {
+        [probe appendFormat:@" %@", gr.description ?: @""];
+    }
+    NSString *lower = probe.lowercaseString;
+    if ([lower containsString:@"mute"] || [lower containsString:@"audio"] || [lower containsString:@"sound"]
+        || [lower containsString:@"volume"] || [lower containsString:@"danmaku"]
+        || [probe containsString:@"静音"] || [probe containsString:@"声音"] || [probe containsString:@"弹幕"]) {
+        return NO;
+    }
+    return [lower containsString:@"rotate"]
+        || [lower containsString:@"orientation"]
+        || [lower containsString:@"landscape"]
+        || [lower containsString:@"horizontalscreen"]
+        || [lower containsString:@"fullscreen"]
+        || [lower containsString:@"switchscreen"]
+        || [probe containsString:@"旋转"]
+        || [probe containsString:@"横屏"];
+}
+
+static void DKLiveCollectButtonCandidates(UIView *node, UIView *rootContainer, NSUInteger depth,
+                                          NSMutableSet<UIView *> *enterSet,
+                                          NSMutableSet<UIView *> *rotateSet,
+                                          NSMutableArray<UIView *> *compactControls) {
+    if (!node || depth > 11) return;
+    CGSize sz = node.bounds.size;
+    NSString *clsName = NSStringFromClass(node.class) ?: @"";
+    if (sz.width >= 56.0 && sz.width <= 340.0 && sz.height >= 18.0 && sz.height <= 82.0) {
+        if ([clsName containsString:@"EnterRoom"] || [clsName containsString:@"PreStreamEnter"]
+            || [clsName containsString:@"EnterLive"] || [clsName containsString:@"GuideEnter"]
+            || DKLiveSubtreeContainsEnterRoomText(node, 0)) {
+            UIView *pill = DKLiveClimbToPillWrapper(node, rootContainer);
+            [enterSet addObject:pill];
+            return;
+        }
+    }
+    if (DKLiveViewMatchesRotateSemantics(node)) {
+        UIView *wrap = node;
+        if (node.superview && node.superview != rootContainer) {
+            CGSize psz = node.superview.bounds.size;
+            if (psz.width >= 18.0 && psz.width <= 72.0 && psz.height >= 18.0 && psz.height <= 72.0
+                && node.superview.subviews.count <= 2 && !DKLiveSubtreeContainsEnterRoomText(node.superview, 0)) {
+                wrap = node.superview;
+            }
+        }
+        [rotateSet addObject:wrap];
+        return;
+    }
+    if (sz.width >= 18.0 && sz.width <= 64.0 && sz.height >= 18.0 && sz.height <= 64.0
+        && fabs(sz.width - sz.height) <= 18.0
+        && ([node isKindOfClass:UIControl.class] || node.gestureRecognizers.count > 0)
+        && !DKLiveSubtreeContainsEnterRoomText(node, 0)) {
+        [compactControls addObject:node];
+    }
+    for (UIView *sub in node.subviews) {
+        DKLiveCollectButtonCandidates(sub, rootContainer, depth + 1, enterSet, rotateSet, compactControls);
+    }
+}
+
+static void DKLiveSyncPreStreamButtons(UIView *container) {
+    if (!container) return;
+    BOOL hideEnter = DKPrefBool(DKKeyLiveHideEnterRoomButton);
+    BOOL hideRotate = DKPrefBool(DKKeyLiveHideRotateButton);
+    if (!hideEnter && !hideRotate && (!gDKManagedLiveButtons || gDKManagedLiveButtons.count == 0)) {
+        return;
+    }
+
+    NSMutableSet<UIView *> *enterSet = [NSMutableSet set];
+    NSMutableSet<UIView *> *rotateSet = [NSMutableSet set];
+    NSMutableArray<UIView *> *compactControls = [NSMutableArray array];
+    DKLiveCollectButtonCandidates(container, container, 0, enterSet, rotateSet, compactControls);
+
+    if (rotateSet.count == 0 && enterSet.count > 0 && compactControls.count > 0) {
+        for (UIView *enterView in enterSet) {
+            if (!enterView.superview) continue;
+            CGRect er = [enterView convertRect:enterView.bounds toView:container];
+            if (CGRectIsEmpty(er)) continue;
+            for (UIView *cand in compactControls) {
+                if ([cand isDescendantOfView:enterView] || [enterView isDescendantOfView:cand]) continue;
+                CGRect cr = [cand convertRect:cand.bounds toView:container];
+                if (CGRectIsEmpty(cr)) continue;
+                CGFloat dy = fabs(CGRectGetMidY(cr) - CGRectGetMidY(er));
+                CGFloat gapRight = CGRectGetMinX(cr) - CGRectGetMaxX(er);
+                CGFloat gapLeft = CGRectGetMinX(er) - CGRectGetMaxX(cr);
+                BOOL adjacent = (gapRight >= -4.0 && gapRight <= 56.0) || (gapLeft >= -4.0 && gapLeft <= 56.0);
+                if (dy <= 26.0 && adjacent) {
+                    [rotateSet addObject:cand];
+                }
+            }
+        }
+    }
+
+    for (UIView *prev in gDKManagedLiveButtons.allObjects) {
+        if (![prev isDescendantOfView:container]) continue;
+        if (![enterSet containsObject:prev]) DKLiveApplyButtonVisibility(prev, @"live.enter_room", YES);
+        if (![rotateSet containsObject:prev]) DKLiveApplyButtonVisibility(prev, @"live.rotate_btn", YES);
+    }
+    for (UIView *v in enterSet) {
+        DKLiveApplyButtonVisibility(v, @"live.enter_room", !hideEnter);
+    }
+    for (UIView *v in rotateSet) {
+        if ([enterSet containsObject:v]) continue;
+        DKLiveApplyButtonVisibility(v, @"live.rotate_btn", !hideRotate);
+    }
+}
+
+static void DKLiveRefreshPreStreamButtons(void) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ DKLiveRefreshPreStreamButtons(); });
+        return;
+    }
+    for (AWELivePreStream4LayerContainerView *container in gDKActiveLiveContainers.allObjects) {
+        if (container.window) DKLiveSyncPreStreamButtons(container);
+    }
+}
+
+static void DKLiveScheduleDelayedButtonSync(UIView *container) {
+    if (!container) return;
+    __weak UIView *weakContainer = container;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UIView *strongContainer = weakContainer;
+        if (strongContainer && strongContainer.window) DKLiveSyncPreStreamButtons(strongContainer);
+    });
+}
+
 static void DKSyncLiveChrome(AWELivePreStream4LayerContainerView *container) {
     if (!container || gLiveChromeSyncing) return;
+    if (!gDKActiveLiveContainers) gDKActiveLiveContainers = [NSHashTable weakObjectsHashTable];
+    [gDKActiveLiveContainers addObject:container];
     gLiveChromeSyncing = YES;
     gLiftRuns++;
 
@@ -1015,25 +1280,39 @@ static void DKSyncLiveChrome(AWELivePreStream4LayerContainerView *container) {
     if (!backdropActive) {
         // 仅当真正脱离沉浸作用域（开关关闭或进入未撑高表格）时才还原；离屏复用暂不脱管，避免滑出时闪跳。
         if (container.window || !DKVideoFullscreenOn()) {
-            DKApplyLiveControlBoundsLift(container.controlContainer, 0.0, NO);
+            DKApplyLiveControlBoundsLift(container.controlContainer, container, 0.0, NO);
             DKApplyLiveLift(watermark, 0.0, NO);
         }
+        DKLiveSyncPreStreamButtons(container);
         gLiveChromeSyncing = NO;
         return;
     }
 
     CGFloat lift = DKLiveChromeLift(container);
-    if (lift <= kDKSignatureTolerance) {
-        // 容器尚未完成满高布局的瞬态直接保持现态，不来回清零-重抬。
+    if (fabs(lift) <= kDKSignatureTolerance) {
+        if (container.window) {
+            DKApplyLiveControlBoundsLift(container.controlContainer, container, 0.0, NO);
+            DKApplyLiveLift(watermark, 0.0, NO);
+        }
+        DKLiveSyncPreStreamButtons(container);
         gLiveChromeSyncing = NO;
         return;
     }
 
-    DKApplyLiveControlBoundsLift(container.controlContainer, lift, YES);
+    DKApplyLiveControlBoundsLift(container.controlContainer, container, lift, YES);
     BOOL wmManaged = (watermark && objc_getAssociatedObject(watermark, &kDKLiveChromeTransformKey) != nil);
     BOOL wmWant = wmManaged || DKLiveWatermarkNeedsLift(watermark, container, lift);
     DKApplyLiveLift(watermark, lift, wmWant);
+    DKLiveSyncPreStreamButtons(container);
     gLiveChromeSyncing = NO;
+}
+
+void DKVideoPageChromeRefreshLiveDock(void) {
+    if (!NSThread.isMainThread || gLiveChromeSyncing || !gDKActiveLiveContainers.count) return;
+    for (AWELivePreStream4LayerContainerView *container in gDKActiveLiveContainers.allObjects) {
+        if (!container.window) continue;
+        DKSyncLiveChrome(container);
+    }
 }
 
 static AWELivePreStream4LayerContainerView *DKLiveContainerInController(UIViewController *controller) {
@@ -1190,7 +1469,7 @@ NSString *DKLiveChromeStats(UIView *view) {
         NSNumber *liftNum = objc_getAssociatedObject(self, &kDKLiveBoundsLiftKey);
         if (liftNum) {
             CGFloat lift = liftNum.doubleValue;
-            if (lift > kDKSignatureTolerance && fabs(bounds.origin.y - lift) > 0.25) {
+            if (fabs(lift) > kDKSignatureTolerance && fabs(bounds.origin.y - lift) > 0.25) {
                 bounds.origin.y = lift;
             }
         }
@@ -1236,6 +1515,8 @@ NSString *DKLiveChromeStats(UIView *view) {
     AWELivePreStream4LayerContainerView *container = DKLiveContainerInController(self);
     if (container) DKSyncLiveChrome(container);
     DKLiveSuspendDecoration(container, NO);
+    DKLiveSyncPreStreamButtons(container);
+    DKLiveScheduleDelayedButtonSync(container);
 }
 
 - (void)didEndDisplaying {
@@ -1253,6 +1534,19 @@ NSString *DKLiveChromeStats(UIView *view) {
 %end
 %end
 
+void DKVideoPageChromeSyncSearchBackdrops(UIView *table) {
+    for (AWEPlayVideoViewController *vc in gDKSeenPlayVideoControllers.allObjects) {
+        UIView *v = vc.viewIfLoaded;
+        if (!v || !v.window) continue;
+        if (table && DKFeedTableForView(v) != table) continue;
+        DKSyncPlayerBackdrop(vc);
+        [v setNeedsLayout];
+    }
+    if (table) {
+        DKInvalidateRichCollections(table);
+    }
+}
+
 void DKVideoPageChromeRefresh(void) {
     for (UIViewController *merge in gDKSeenMergeControllers.allObjects) {
         if (DKPinMergeToTarget(merge)) {
@@ -1260,14 +1554,18 @@ void DKVideoPageChromeRefresh(void) {
             [merge.viewIfLoaded layoutIfNeeded];
         }
     }
+    for (AWEPlayVideoViewController *vc in gDKSeenPlayVideoControllers.allObjects) {
+        if (vc.isViewLoaded) DKSyncPlayerBackdrop(vc);
+    }
     for (UIView *view in gDKManagedVisualViews.allObjects) {
-        if (!DKVideoFullscreenOn()) {
+        BOOL stretchActive = DKVideoFullscreenOn() || DKVideoSearchViewportActive(DKFeedTableForView(view));
+        if (!stretchActive) {
             DKRestoreTransformBaseline(view, &kDKRichGradientTransformKey);
             DKRestoreTransformBaseline(view, &kDKVideoGradientTransformKey);
             if (!DKVideoFeedBackdropActive(view)) {
                 DKRestoreTransformBaseline(view, &kDKKnowledgeTransformKey);
                 DKRestoreTransformBaseline(view, &kDKLiveChromeTransformKey);
-                DKApplyLiveControlBoundsLift(view, 0.0, NO);
+                DKApplyLiveControlBoundsLift(view, view.superview, 0.0, NO);
                 DKRestoreRichOverflow(view);
                 [gDKManagedVisualViews removeObject:view];
             }
@@ -1309,6 +1607,22 @@ void DKVideoPageChromeRefresh(void) {
         && [liveVCCls instancesRespondToSelector:@selector(playerUpdateLayout)]) {
         %init(DKLiveControllerChromeHooks);
     }
+
+    DKSettingsRegister(DKKeyLiveHideEnterRoomButton, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeInvertedSwitch(
+            DKKeyLiveHideEnterRoomButton,
+            @"显示点击进入直播间按钮",
+            @"默认开启；关闭后隐藏信息流刷到直播预览画面时的「点击进入直播间」引导按钮。");
+        return DKSettingsOnChange(item, ^{ DKLiveRefreshPreStreamButtons(); });
+    });
+
+    DKSettingsRegister(DKKeyLiveHideRotateButton, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeInvertedSwitch(
+            DKKeyLiveHideRotateButton,
+            @"显示直播间旋转按钮",
+            @"默认开启；关闭后隐藏信息流直播预览画面中「点击进入直播间」旁侧的横屏旋转按钮。");
+        return DKSettingsOnChange(item, ^{ DKLiveRefreshPreStreamButtons(); });
+    });
 }
 
 // 设置项统一注册在 DKVideoGeometry.xm，本文件只提供页面修饰这一套逻辑。

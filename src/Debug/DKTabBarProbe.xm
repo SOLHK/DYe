@@ -51,6 +51,7 @@
 #import "DKUtils.h"
 #import "DKFeedCardFit.h"
 #import "DKVideoFeedTable.h"
+#import "DKTabBarCollapse.h"
 #import "DKVideoFullscreen.h"
 #import "DKDebugCapture.h"
 
@@ -1157,6 +1158,7 @@ NSString *DKTabBarProbeReport(void) {
     // 被 push 出来的页面正是最需要看表撑高结论的地方，挡在后面就永远采不到。
     [out appendString:@"\n----- 视频表（撑高验证）-----\n"];
     DKProbeAppendFeed(out);
+    [out appendFormat:@"%@\n", DKFeedFirstDragStats()];
 
     [out appendString:@"\n----- 直播预览 -----\n"];
     DKProbeAppendLivePreview(out);
@@ -1198,6 +1200,7 @@ NSString *DKTabBarProbeReport(void) {
 
     [out appendString:@"\n----- 播放页精简 -----\n"];
     [out appendString:DKPlaybackCleanStatus()];
+    [out appendString:DKPlaybackTopicStickerStatus()];
 
     [out appendString:@"\n----- 朋友页精简 -----\n"];
     [out appendString:DKFriendCleanStatus()];

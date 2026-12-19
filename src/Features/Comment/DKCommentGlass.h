@@ -37,7 +37,32 @@ NSArray<UIView *> *DKCommentGlassCurrentEmoticonBars(void);
 NSUInteger DKCommentGlassRenderOptimizeBlocks(void);
 
 /// 输入栏显隐改变后，按当前实际覆盖重新同步主面板玻璃。
+void DKCommentGlassSyncLightInk(UIView * _Nullable view);
 void DKCommentGlassRefreshInputCoverage(UIView *container);
+
+/// 当前输入栏容器是否处于「悬浮发评论框」常驻悬浮胶囊形态（实现位于 DKCommentBottomBar.xm）。
+BOOL DKCommentFloatingInputBarActiveForContainer(UIView * _Nullable container);
+
+/// 当前输入栏容器是否处于「悬浮评论输入框」（键盘弹起编辑态圆角悬浮卡片，实现位于 DKCommentBottomBar.xm）。
+BOOL DKCommentFloatingEditCardActiveForContainer(UIView * _Nullable container);
+
+/// 返回当前处于详情页直评悬浮编辑态的 CommentInputContainerView（无时返回 nil）。
+UIView * _Nullable DKCommentActiveDetailEditContainer(void);
+
+/// 详情页快捷评论的文字和工具栏位于玻璃的同级容器，退出编辑时单独复原。
+void DKCommentSyncDetailEditorInk(UIView * _Nullable middle, BOOL dark);
+
+/// 计算「悬浮评论输入框」在 CommentInputContainerView 自身坐标系中的圆角卡片矩形（未激活时返回 CGRectNull）。
+CGRect DKCommentFloatingEditCardFrameInContainer(UIView * _Nullable container);
+
+/// 悬浮发评论框开关或编辑态切换时，立即重同步当前在场评论面板玻璃。
+void DKCommentGlassRefreshActiveController(void);
+
+/// 指定评论控制器立即同步评论面板与悬浮发评框液态玻璃（避免首次进场 gLastController 尚未登记的空窗口期）。
+void DKCommentGlassSyncController(UIViewController * _Nullable controller);
+
+/// 统一将半屏评论区主面板、内层顶对齐裁切容器与玻璃层顶部左右圆角同步为 30pt G2 连续曲率（全屏态自动归零）。
+void DKCommentSyncPanelContinuousTopCorners(UIViewController * _Nullable controller);
 
 /// 评论区液态玻璃当前生效的外观样式；未开启玻璃时返回 UIUserInterfaceStyleUnspecified。
 UIUserInterfaceStyle DKCommentGlassEffectiveStyle(void);

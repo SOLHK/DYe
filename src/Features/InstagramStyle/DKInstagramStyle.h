@@ -58,6 +58,13 @@ BOOL DKInstagramStyleEnabled(void);
 /// 顶部 Instagram Reels / 好友无框居中 LTR 导航。
 BOOL DKInstagramTopBarLayoutActive(void);
 
+/// 允许左滑进入作者主页，保留顶部频道的右滑边界。
+BOOL DKInstagramTopBarFreeLeftSwipeEnabled(void);
+void DKInstagramPlaceDailyBubble(UIView *bubble);
+
+/// 顶部导航接管横滑时阻止拉出左侧栏。
+BOOL DKInstagramTopBarShouldBlockSideBarSwipe(void);
+
 /// 把发抖音按钮从底栏移到左上角（+ 按钮）。
 BOOL DKInstagramMovesPublishToTopLeft(void);
 
@@ -79,6 +86,9 @@ DKInsDockBackdropMode DKInstagramDockBackdropMode(void);
 /// Instagram 底栏是否处于无底色模式（始终无底色档位）。
 BOOL DKInstagramDockNoBackdropActive(void);
 
+/// 与顶栏 SiriAI 交互细线同帧联动显隐。
+void DKInstagramDockSyncSiriaiLineFade(BOOL fading);
+
 /// Instagram 风格半屏评论区是否显示顶部居中白色下拉短条（默认开启，关闭后隐藏并收紧顶部间距）。
 BOOL DKInstagramShowsCommentGrabber(void);
 
@@ -99,6 +109,9 @@ BOOL DKInstagramCleansRightAvatarMusic(void);
 /// 底部 Instagram 风格作者信息区（真实头像 + 用户名 + 真实关注/取消关注 + 真实音乐 + 两行可展开文案）。
 BOOL DKInstagramAuthorOverlayActive(void);
 
+/// Instagram 作者信息区内显示作者头像（可在「Instagram风」设置页单独开关，默认开启；关闭后作者名自动左对齐并优化紧凑排版）。
+BOOL DKInstagramShowsAuthorAvatar(void);
+
 /// Instagram 作者信息区内显示「关注」按钮（可在「Instagram风」设置页单独开关，默认开启）。
 BOOL DKInstagramShowsFollowButton(void);
 
@@ -107,6 +120,10 @@ BOOL DKInstagramShowsRelatedBar(void);
 
 /// 底部 Instagram 深色磨砂玻璃五栏导航（Home / Reels / Direct / Search / Profile）。
 BOOL DKInstagramBottomDockActive(void);
+
+/// 底部五栏导航各按钮独立开关（均默认开启）及 5-bit 可见掩码（bit0=Home .. bit4=Profile）。
+BOOL DKInstagramShowsDockTab(DKInsBottomTab tab);
+NSUInteger DKInstagramDockVisibleTabMask(void);
 
 /// Instagram 中央液态玻璃播放按钮与播放器控制升级。
 BOOL DKInstagramPlayerControlsActive(void);
@@ -125,6 +142,7 @@ BOOL DKInstagramProfileUIActive(void);
 
 /// Instagram 风格渐变红心点赞动画（双击抛物线飞心 + 单击星点微爆）。
 BOOL DKInstagramLikeAnimationActive(void);
+void DKInstagramRecordTap(UIWindow *window, UITouch *touch);
 
 /// 转发本地状态查询/写入与静默原生转发面板触发接口。
 BOOL DKInstagramIsLocallyReposted(NSString *awemeID);
@@ -186,6 +204,12 @@ void DKInstagramAuthorOverlayRefresh(void);
 void DKInstagramAuthorPublishInfoRefresh(void);
 void DKInstagramShareSheetRefresh(void);
 void DKInstagramAuthorSyncLayoutForPage(UIViewController *page);
+void DKInstagramAuthorSyncLayoutForPageWithDockTop(UIViewController *page, CGFloat dockTop);
+/// 120Hz 动态 Dock 连续帧轻量亚像素跟随（O(1) 更新作者卡纵向中心，零文字重测、零像素阶梯取整）。
+CGFloat DKInstagramAuthorSyncLiveDockTopForPage(UIViewController *page, CGFloat dockTop);
+void DKInstagramAuthorEnsurePopulatedForPage(UIViewController *page);
+/// 返回该交互页在给定 dockTop 下左下角作者卡圆形头像的理论顶边（交互层坐标系，用于对齐右侧最底部按钮）。
+CGFloat DKInstagramAuthorTargetAvatarTopForPage(UIViewController *page, CGFloat dockTop);
 void DKInstagramPlayerControlsRefresh(void);
 void DKInstagramHomeFeedRefresh(void);
 void DKInstagramHomeFeedSetVisible(BOOL visible);
@@ -194,12 +218,18 @@ void DKInstagramMessagesRefresh(void);
 void DKInstagramMessagesRefreshAppearance(void);
 void DKInstagramHomeFeedRefreshAppearance(void);
 void DKInstagramProfileRefresh(void);
+void DKInstagramProfileSyncNavigation(UIView *container);
 void DKInstagramDockRefresh(void);
 void DKInstagramDockSyncSelection(void);
 CGRect DKInstagramDockFeedDockFrame(UIViewController *page);
+/// 返回当前 INS 底栏纯宏观轮廓顶边（窗口坐标系），供离屏/新入屏页稳定锚定。
+CGFloat DKInstagramDockMacroTopInWindow(UIWindow *window);
+/// 评论区/弹层关闭动画瞬态兜底读取 INS 底栏宏观顶边（忽略宿主底栏瞬态 alpha/hidden 渐变，严防退场跳闪）。
+CGFloat DKInstagramDockFallbackMacroTopInWindow(UIWindow *window);
 BOOL DKInstagramDockFeedReady(void);
 BOOL DKInstagramDockIsCompact(void);
 BOOL DKInstagramDockMotionBusy(void);
+BOOL DKInstagramDockIsDirectDragging(void);
 BOOL DKInstagramDockIsCovered(void);
 BOOL DKInstagramDockLineIsHidden(void);
 CGFloat DKInstagramDockCurrentShown(void);
