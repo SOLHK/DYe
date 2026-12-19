@@ -13,6 +13,8 @@ const CGFloat kDKNoteNamePadding = 12.0;
 
 static char kDKNoteGlassHitsKey;
 static char kDKNoteScrollerClippingKey;
+static char kDKNoteSharedOrigBgKey;
+static char kDKNoteSharedAppliedBgKey;
 
 @interface DKNoteGlassHit ()
 @property (nonatomic) CGRect rect;
@@ -35,6 +37,95 @@ static char kDKNoteScrollerClippingKey;
 }
 @end
 
+id DKNoteTrackedOriginalBackground(UIView *view) {
+    return view ? objc_getAssociatedObject(view, &kDKNoteSharedOrigBgKey) : nil;
+}
+
+UIColor *DKNoteTrackedAppliedBackground(UIView *view) {
+    return view ? objc_getAssociatedObject(view, &kDKNoteSharedAppliedBgKey) : nil;
+}
+
+void DKNoteSetTrackedBackgroundRecord(UIView *view, id originalBg, UIColor *appliedBg) {
+    if (!view) return;
+    objc_setAssociatedObject(view, &kDKNoteSharedOrigBgKey, originalBg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(view, &kDKNoteSharedAppliedBgKey, appliedBg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static BOOL DKNoteColorLuminanceAlpha(UIColor *color, UITraitCollection *traits, CGFloat *lumOut, CGFloat *alphaOut) {
+    if (!color) return NO;
+    UIColor *resolved = traits ? [color resolvedColorWithTraitCollection:traits] : color;
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    if (![resolved getRed:&r green:&g blue:&b alpha:&a]) {
+        CGFloat w = 0;
+        if ([resolved getWhite:&w alpha:&a]) {
+            r = g = b = w;
+        } else {
+            CGColorRef cg = resolved.CGColor;
+            if (!cg) return NO;
+            size_t n = CGColorGetNumberOfComponents(cg);
+            const CGFloat *c = CGColorGetComponents(cg);
+            if (!c || n < 2) return NO;
+            if (n == 2) { r = g = b = c[0]; a = c[1]; }
+            else { r = c[0]; g = c[1]; b = c[2]; a = (n >= 4 ? c[3] : 1.0); }
+        }
+    }
+    if (lumOut) *lumOut = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if (alphaOut) *alphaOut = a;
+    return YES;
+}
+
+// 0 = 透明/未决，1 = 原生深色底板，-1 = 原生浅色底板
+static NSInteger DKNoteClassifyNativeSurface(UIView *view) {
+    if (!view) return 0;
+    id saved = DKNoteTrackedOriginalBackground(view);
+    UIColor *applied = DKNoteTrackedAppliedBackground(view);
+    BOOL stillShowingApplied = (saved != nil && applied != nil && view.backgroundColor != nil
+                                && [view.backgroundColor isEqual:applied]);
+    UIColor *bg = stillShowingApplied ? ((saved == NSNull.null) ? nil : (UIColor *)saved) : view.backgroundColor;
+    CGFloat lum = 0, a = 0;
+    if (!DKNoteColorLuminanceAlpha(bg, view.traitCollection, &lum, &a) || a < 0.82) return 0;
+    if (lum < 0.25) return 1;
+    if (lum >= 0.72) return -1;
+    return 0;
+}
+
+BOOL DKNoteNativeSurfaceIsDark(UIView *view) {
+    if (!view) return NO;
+    static Class sFullPageCls = Nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        sFullPageCls = NSClassFromString(@"AWEFullPageFeedContainerViewController");
+    });
+    if (!sFullPageCls) return NO;
+    UIViewController *owner = nil;
+    for (UIResponder *resp = view; resp; resp = resp.nextResponder) {
+        if ([resp isKindOfClass:sFullPageCls]) {
+            owner = (UIViewController *)resp;
+            break;
+        }
+    }
+    if (!owner || !owner.isViewLoaded) return NO;
+    NSInteger rootKind = DKNoteClassifyNativeSurface(owner.view);
+    if (rootKind != 0) return rootKind > 0;
+    for (UIViewController *child in owner.childViewControllers) {
+        if (!child.isViewLoaded) continue;
+        NSInteger childKind = DKNoteClassifyNativeSurface(child.view);
+        if (childKind != 0) return childKind > 0;
+        for (UIViewController *grand in child.childViewControllers) {
+            if (!grand.isViewLoaded) continue;
+            NSInteger grandKind = DKNoteClassifyNativeSurface(grand.view);
+            if (grandKind != 0) return grandKind > 0;
+            for (UIView *sub in grand.view.subviews) {
+                if ([sub isKindOfClass:UICollectionView.class] && CGRectGetHeight(sub.bounds) > 120.0) {
+                    NSInteger cvKind = DKNoteClassifyNativeSurface(sub);
+                    if (cvKind != 0) return cvKind > 0;
+                }
+            }
+        }
+    }
+    return NO;
+}
+
 // Aweme can force its window light while the scene remains dark. Observe
 // the scene itself, since that override also blocks child trait callbacks.
 UIUserInterfaceStyle DKNotePageStyle(UIView *bar) {
@@ -49,7 +140,10 @@ UIUserInterfaceStyle DKNotePageStyle(UIView *bar) {
             objc_setAssociatedObject(scene, &observed, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
     }
-    return DKPluginInterfaceStyle(bar);
+    UIUserInterfaceStyle pluginStyle = DKPluginInterfaceStyle(bar);
+    if (pluginStyle == UIUserInterfaceStyleDark) return UIUserInterfaceStyleDark;
+    if (DKNoteNativeSurfaceIsDark(bar)) return UIUserInterfaceStyleDark;
+    return pluginStyle;
 }
 
 void DKNoteStyleGlass(UIVisualEffectView *glass, UIView *bar, CGFloat radius) {

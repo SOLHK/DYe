@@ -1,7 +1,6 @@
 #import "DKChatGlassStore.h"
 #import "DKGlassGuard.h"
 #import "DKImageOpaque.h"
-#import "DKInstagramRuntimeBridge.h"
 #import "DKKeys.h"
 #import "DKNoteBottomBarGeometry.h"
 #import "DKNoteDetailGlassShared.h"
@@ -13,6 +12,7 @@
 
 @interface DKNoteNativeTopBar : UIView @end
 @interface DKNoteNativeBottomBar : UIView @end
+@interface DKNoteNativeInputView : UIView @end
 
 @interface DKNoteRelationButton : UIButton
 @property (nonatomic, strong) id relationItem;
@@ -96,6 +96,13 @@ static DKNoteNativeGlassState *DKNoteNativeState(UIView *bar) {
 static UIView *DKNoteNativeBarForView(UIView *view) {
     for (UIView *node = view.superview; node; node = node.superview) {
         if ([node isKindOfClass:gDKNoteNativeTopBarClass]) return node;
+    }
+    return nil;
+}
+
+static UIView *DKNoteNativeBottomBarForView(UIView *view) {
+    for (UIView *node = view.superview; node; node = node.superview) {
+        if (gDKNoteNativeBottomBarClass && [node isKindOfClass:gDKNoteNativeBottomBarClass]) return node;
     }
     return nil;
 }
@@ -598,6 +605,7 @@ static void DKNoteSyncNativeTopBar(UIView *bar) {
         }
     }
     DKNoteApplyNativeGlass(bar, state, parts, middle, changed && inherited);
+    DKNoteAdaptBarInkForDark(bar);
     DKNoteScheduleResync(bar, state);
 }
 
@@ -614,8 +622,6 @@ void DKNoteRefreshNativeTopBars(void) {
 @property (nonatomic, weak) UIView *separator;
 @property (nonatomic, weak) UIView *content;
 @property (nonatomic, weak) UIView *inputView;
-@property (nonatomic, strong) UIControl *inputHit;
-@property (nonatomic, weak) UIView *inputActionView;
 @property (nonatomic, weak) UIStackView *actionsStack;
 @property (nonatomic) CGRect inputGlassFrame;
 @property (nonatomic) CGRect actionsGlassFrame;
@@ -626,25 +632,7 @@ void DKNoteRefreshNativeTopBars(void) {
 @end
 
 @implementation DKNoteNativeBottomGlassState
-
-- (void)openComment:(UIControl *)sender {
-    UIView *input = self.inputView;
-    UIView *target = self.inputActionView;
-    if (!input.window || input.window != sender.window || input.hidden || input.alpha <= 0.01
-        || !input.userInteractionEnabled || ![target isDescendantOfView:input]) return;
-    DKInsInvokeNativeTapOnView(target);
-}
 @end
-
-// FullPageFeedCommentInputView 只负责展示，真正的编辑器是详情根视图的兄弟层。
-// 用胶囊的完整点击区触发输入入口自身的单击动作，手指移出时由 UIControl 取消。
-static BOOL DKNoteHasInputTap(UIView *view) {
-    for (UIGestureRecognizer *gesture in view.gestureRecognizers) {
-        if (gesture.enabled && [gesture isKindOfClass:UITapGestureRecognizer.class]
-            && ((UITapGestureRecognizer *)gesture).numberOfTapsRequired == 1) return YES;
-    }
-    return NO;
-}
 
 static DKNoteNativeBottomGlassState *DKNoteNativeBottomState(UIView *bar) {
     return bar ? objc_getAssociatedObject(bar, &kDKNoteNativeBottomGlassStateKey) : nil;
@@ -747,7 +735,6 @@ static void DKNoteRestoreNativeBottomBar(UIView *bar, DKNoteNativeBottomGlassSta
         state.syncing = YES;
         [DKChatGlassStore removeStoreForOwner:bar];
         [state.glassContainer removeFromSuperview];
-        [state.inputHit removeFromSuperview];
         if (state.separator) DKAdjustFade(state.separator, 1.0, CGSizeZero);
         if (state.inputView) DKAdjustTransform(state.inputView, CGAffineTransformIdentity);
         if (state.actionsStack) DKAdjustTransform(state.actionsStack, CGAffineTransformIdentity);
@@ -808,14 +795,6 @@ static void DKNoteSyncNativeBottomBar(UIView *bar) {
     CGRect actionsRect = CGRectMake(layout.actionsX, layout.actionsY, layout.actionsWidth, layout.actionsHeight);
     state.inputGlassFrame = inputRect;
     state.actionsGlassFrame = actionsRect;
-    if (!state.inputHit) {
-        UIControl *hit = [UIControl new];
-        hit.isAccessibilityElement = NO;
-        [hit addTarget:state action:@selector(openComment:) forControlEvents:UIControlEventTouchUpInside];
-        [bar insertSubview:hit belowSubview:content];
-        state.inputHit = hit;
-    }
-    state.inputHit.frame = inputRect;
 
     DKChatGlassStore *store = [DKChatGlassStore storeForOwner:bar create:YES];
     [store beginWithClear:DKPrefBool(DKKeyNoteDetailGlassClear) style:DKNotePageStyle(bar)];
@@ -861,6 +840,7 @@ static void DKNoteSyncNativeBottomBar(UIView *bar) {
     DKNoteSetContentOverflow(bar, YES);
     [store end];
     state.syncing = NO;
+    DKNoteAdaptBarInkForDark(bar);
     DKNoteScheduleBottomResync(bar, state);
 }
 
@@ -882,32 +862,36 @@ void DKNoteRefreshNativeBottomBars(void) {
 }
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *bar = (UIView *)self;
     UIView *result = %orig;
     if (!NSThread.isMainThread || !DKNoteGlassEnabled()) return result;
-    DKNoteNativeBottomGlassState *state = DKNoteNativeBottomState(self);
+    DKNoteNativeBottomGlassState *state = DKNoteNativeBottomState(bar);
     if (!state || CGRectIsEmpty(state.inputGlassFrame)) return result;
     if (CGRectContainsPoint(state.inputGlassFrame, point)) {
-        UIView *input = DKNoteGlassTargetAtPoint(self, point);
+        UIView *input = DKNoteGlassTargetAtPoint(bar, point);
         if (!input) return result;
-        if ([input isKindOfClass:UIControl.class] && ((UIControl *)input).allTargets.count) return input;
-        UIView *target = DKNoteHasInputTap(input) ? input : nil;
-        if (!target) {
-            for (UIView *child in input.subviews) {
-                if (child.hidden || child.alpha <= 0.01 || !DKNoteHasInputTap(child)) continue;
-                target = child;
-                break;
-            }
-        }
-        if (!target) return [result isDescendantOfView:input] ? result : input;
-        state.inputActionView = target;
-        return state.inputHit;
+        // 直接把触摸交给原生输入入口，保留所有手势识别器、状态机与父视图回调。
+        return (result && [result isDescendantOfView:input]) ? result : input;
     }
     if (!CGRectContainsPoint(state.actionsGlassFrame, point)) {
         // 胶囊外空白缝隙与底部安全区直接透传给底层评论列表滚动
         return nil;
     }
-    if (result && result != self && result != state.content) return result;
-    return DKNoteGlassTargetAtPoint(self, point) ?: result;
+    if (result && result != bar && result != state.content) return result;
+    return DKNoteGlassTargetAtPoint(bar, point) ?: result;
+}
+%end
+%end
+
+%group DKNoteNativeInputHooks
+%hook DKNoteNativeInputView
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    if (%orig) return YES;
+    if (!NSThread.isMainThread || !DKNoteGlassEnabled()) return NO;
+    UIView *input = (UIView *)self;
+    UIView *bar = DKNoteNativeBottomBarForView(input);
+    if (!bar) return NO;
+    return DKNoteGlassTargetAtPoint(bar, [input convertPoint:point toView:bar]) == input;
 }
 %end
 %end
@@ -983,5 +967,8 @@ void DKNoteRefreshNativeBottomBars(void) {
     if (gDKNoteNativeBottomBarClass) {
         gDKNoteNativeBottomBars = [NSHashTable weakObjectsHashTable];
         %init(DKNoteNativeBottomBarHooks, DKNoteNativeBottomBar=gDKNoteNativeBottomBarClass);
+        if (gDKNoteNativeInputClass && [gDKNoteNativeInputClass isSubclassOfClass:UIView.class]) {
+            %init(DKNoteNativeInputHooks, DKNoteNativeInputView=gDKNoteNativeInputClass);
+        }
     }
 }

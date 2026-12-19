@@ -2088,6 +2088,10 @@ static void DKSyncCommentMetadata(UIView *view) {
 
 %group DKCommentMetadataHook
 %hook DKCommentMetadataLabel
+- (void)setText:(NSString *)text {
+    %orig;
+    DKSyncCommentMetadata(self);
+}
 - (void)setTextColor:(UIColor *)color {
     %orig;
     DKSyncCommentMetadata(self);
