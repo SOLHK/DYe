@@ -359,6 +359,9 @@ void DKPlaybackCleanRestoreSmartStack(AWEElementStackView *stack) {
 #pragma mark - 暂停时的原生识别入口
 
 @interface AWESearchFeedTagView : UIView
+@property (nonatomic, readonly) UILabel *titleLabel;
+@end
+@interface ACCStickerContainerView : UIView
 @end
 
 static __weak UIViewController *gRecognitionPage;
@@ -367,19 +370,54 @@ static char kDKPauseTagFrameKey, kDKPauseTagRequestedHiddenKey;
 static __weak UIView *gRecognitionControl;
 static NSString *const kDKRecognitionOwner = @"playback.pauseRecognition";
 
-// 41.5 / 41.6 的识图和搜同款复用同一贴纸，文字在 secureTextField 内，且可能是商品名。
-// 记录宿主最后一次显隐请求。暂停专用布局和播放器暂停回调可能以任一顺序到达。
+// 图集和实况照片的贴纸与播放控件同属一张横滑集合。只查到这张集合或当前作品，不跨外层列表。
+static UIView *DKRecognitionCellRoot(UIViewController *page) {
+    UIView *root = page.viewIfLoaded;
+    for (UIView *v = root; v; v = v.superview) {
+        if ([v isKindOfClass:%c(AWEStoryContainerCollectionView)]) return v;
+        if ([v isKindOfClass:UITableViewCell.class]) return ((UITableViewCell *)v).contentView;
+        if ([v isKindOfClass:UIScrollView.class]) break;
+    }
+    return root;
+}
+
+static BOOL DKRecognitionTitle(NSString *title) {
+    return [title isEqualToString:@"搜同款"] || [title isEqualToString:@"识别画面"];
+}
+
+// 暂停布局和明确的搜同款贴纸可以早于暂停通知。动态商品名只在当前暂停作品内拦截。
 static BOOL DKBlockRecognitionTag(UIView *tag) {
     if (!tag.window || !DKPrefBool(DKKeyPlaybackHidePauseRecognition)) return NO;
-    UIViewController *page = DKPlayInteractionControllerForView(tag);
-    return page && (page == gRecognitionPage || objc_getAssociatedObject(tag, &kDKPauseTagFrameKey));
+    if (objc_getAssociatedObject(tag, &kDKPauseTagFrameKey)) return YES;
+    UIViewController *page = gRecognitionPage;
+    if (page && [tag isDescendantOfView:DKRecognitionCellRoot(page)]) return YES;
+    return DKRecognitionTitle(tag.accessibilityLabel)
+        || ([tag respondsToSelector:@selector(titleLabel)] && DKRecognitionTitle(((AWESearchFeedTagView *)tag).titleLabel.text));
 }
 
 static void DKSyncRecognitionTag(UIView *tag) {
     NSNumber *requested = objc_getAssociatedObject(tag, &kDKPauseTagRequestedHiddenKey);
-    if ((requested != nil) == DKBlockRecognitionTag(tag)) return;
+    BOOL block = DKBlockRecognitionTag(tag);
+    if (block == (requested != nil) && (!block || tag.hidden)) return;
     tag.hidden = requested ? requested.boolValue : tag.hidden;
 }
+
+static void DKTrackRecognitionTag(UIView *tag) {
+    if (!gRecognitionTags) gRecognitionTags = [NSHashTable weakObjectsHashTable];
+    if (tag.window) [gRecognitionTags addObject:tag];
+    else [gRecognitionTags removeObject:tag];
+    DKSyncRecognitionTag(tag);
+}
+
+// 搜索框架按需装入，主队列收到加载通知前，首个贴纸就可能已经加入容器。
+%hook ACCStickerContainerView
+- (void)didAddSubview:(UIView *)view {
+    %orig;
+    if (![view isKindOfClass:%c(AWESearchFeedTagView)]) return;
+    DKPlaybackInstallPauseTagHooks();
+    DKTrackRecognitionTag(view);
+}
+%end
 
 %group DKPauseSearchTags
 %hook AWESearchFeedTagView
@@ -393,9 +431,11 @@ static void DKSyncRecognitionTag(UIView *tag) {
 
 - (void)didMoveToWindow {
     %orig;
-    if (!gRecognitionTags) gRecognitionTags = [NSHashTable weakObjectsHashTable];
-    if (self.window) [gRecognitionTags addObject:self];
-    else [gRecognitionTags removeObject:self];
+    DKTrackRecognitionTag(self);
+}
+
+- (void)layoutSubviews {
+    %orig;
     DKSyncRecognitionTag(self);
 }
 
@@ -421,14 +461,15 @@ static void DKSyncRecognitionTag(UIView *tag) {
 
 // Only inspect the paused cell. A caption or comment that says “识别画面” is not a button.
 static UIView *DKRecognitionButton(UIView *node, UIView *root) {
-    if (node.hidden || [node isKindOfClass:%c(AWESearchFeedTagView)] || [node isKindOfClass:UIScrollView.class]
+    if (node.hidden || [node isKindOfClass:%c(AWESearchFeedTagView)]
+        || ([node isKindOfClass:UIScrollView.class] && ![node isKindOfClass:%c(AWEStoryContainerCollectionView)])
         || [node isKindOfClass:%c(AWEElementStackView)]) return nil;
     NSString *title = nil;
     if ([node isKindOfClass:UILabel.class]) title = ((UILabel *)node).text;
     else if ([node isKindOfClass:UIButton.class]) title = ((UIButton *)node).currentTitle;
-    if ([title isEqualToString:@"识别画面"] ||
+    if (DKRecognitionTitle(title) ||
         (([node isKindOfClass:UIControl.class] || node.isAccessibilityElement || node.gestureRecognizers.count)
-         && [node.accessibilityLabel isEqualToString:@"识别画面"])) {
+         && DKRecognitionTitle(node.accessibilityLabel))) {
         for (UIView *v = node; v && v != root; v = v.superview) {
             if (CGRectGetHeight(v.bounds) > 80 || CGRectGetWidth(v.bounds) > 240) break;
             if ([v isKindOfClass:UIControl.class] || v.gestureRecognizers.count
@@ -462,12 +503,11 @@ void DKPlaybackRecognitionDidLayout(UIViewController *page) {
         DKRecognitionApply(nil);
         return;
     }
-    // A player and its HUD may be siblings in one feed cell.
-    for (UIView *v = root; v && ![v isKindOfClass:UIScrollView.class]; v = v.superview) {
-        if ([v isKindOfClass:UITableViewCell.class]) { root = ((UITableViewCell *)v).contentView; break; }
-    }
+    root = DKRecognitionCellRoot(page);
     UIView *control = gRecognitionControl;
-    if (!control || ![control isDescendantOfView:root]) control = DKRecognitionButton(root, root);
+    if (!control || ![control isDescendantOfView:root] || !DKRecognitionButton(control, root)) {
+        control = DKRecognitionButton(root, root);
+    }
     DKRecognitionApply(control);
 }
 
@@ -603,6 +643,9 @@ NSString *DKPlaybackCleanStatus(void) {
         if (mode != DKDisplayModeShow) [changed addObject:[NSString stringWithFormat:@"%@=%@", DKCleanShortName(key), DKCleanModeText(mode)]];
     }
     [out appendString:DKPlaybackCatalogStatus()];
+    [out appendFormat:@"暂停识图拦截=%d 暂停页=%d 搜索贴纸=%lu 识别按钮=%d\n",
+        DKPrefBool(DKKeyPlaybackHidePauseRecognition), gRecognitionPage != nil,
+        (unsigned long)gRecognitionTags.count, gRecognitionControl != nil];
     [out appendFormat:@"非默认存值：%@\n", changed.count ? [changed componentsJoinedByString:@" "] : @"无"];
 
     for (UIView *entry in gDKCleanEntries.allObjects) {

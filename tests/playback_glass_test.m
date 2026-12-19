@@ -235,7 +235,14 @@ UIViewController *DKPlayInteractionControllerForView(UIView *view) {
 
 @implementation AWEPlayInteractionViewController
 @end
+@interface ACCStickerContainerView : UIView
+@end
+@implementation ACCStickerContainerView
+@end
+@implementation AWEStoryContainerCollectionView
+@end
 @interface AWESearchFeedTagView : UIView
+@property (nonatomic, strong) UILabel *titleLabel;
 - (void)updatePauseTagFrame;
 - (void)updateWithModel:(id)model isReverse:(BOOL)reverse;
 @end
@@ -2542,7 +2549,60 @@ static void runVideoAIEntranceTests(UIViewController *host) {
     expect(recognition.alpha == 0, @"a late native insertion follows pause visibility");
     DKPlaybackRecognitionSetPaused(page, NO);
     expect(recognition.alpha == 1 && recognition.userInteractionEnabled, @"no suppression survives reuse");
+
+    // In a photo post the sticker and the interaction controller are siblings inside the horizontal collection.
+    UITableViewCell *photo = [[UITableViewCell alloc] initWithFrame:host.view.bounds];
+    [host.view addSubview:photo];
+    AWEStoryContainerCollectionView *story = [[AWEStoryContainerCollectionView alloc]
+        initWithFrame:photo.bounds collectionViewLayout:[UICollectionViewFlowLayout new]];
+    [photo.contentView addSubview:story];
+    FixtureController *photoPage = [FixtureController new];
+    mountSmartSceneController(photoPage, host, story);
+    ACCStickerContainerView *stickers = [[ACCStickerContainerView alloc] initWithFrame:photo.bounds];
+    [story addSubview:stickers];
+    AWESearchFeedTagView *product = [[AWESearchFeedTagView alloc] initWithFrame:tag.frame];
+    product.titleLabel = [UILabel new];
+    [stickers addSubview:product];
+    expect(!product.hidden && !DKPlayInteractionControllerForView(product), @"photo sticker has no interaction ancestor");
+    product.titleLabel.text = @"搜同款";
+    [product setNeedsLayout];
+    [product layoutIfNeeded];
+    expect(product.hidden && ![product pointInside:tap withEvent:nil], @"late product title blocks before pause callback");
+    product.titleLabel.text = @"商品名称";
+    [product updateWithModel:nil isReverse:NO];
+    expect(!product.hidden, @"reuse releases the prior product title");
+    [product updatePauseTagFrame];
+    expect(product.hidden, @"photo sticker honors pause-specific layout without an interaction ancestor");
+    [product updateWithModel:nil isReverse:NO];
+    [page.view addSubview:tag];
+    tag.hidden = NO;
+    UIButton *same = [UIButton buttonWithType:UIButtonTypeSystem];
+    same.frame = recognition.frame;
+    [same setTitle:@"搜同款" forState:UIControlStateNormal];
+    [story addSubview:same];
+    UIButton *shoot = [UIButton buttonWithType:UIButtonTypeSystem];
+    shoot.frame = recognition.frame;
+    [shoot setTitle:@"拍同款" forState:UIControlStateNormal];
+    [story addSubview:shoot];
+    DKPlaybackRecognitionSetPaused(photoPage, YES);
+    product.hidden = NO;
+    expect(product.hidden && ![product hitTest:tap withEvent:nil] && !tag.hidden,
+           @"only the paused cell blocks dynamic photo tags, even after native redisplay");
+    expect(same.alpha == 0 && !same.userInteractionEnabled && shoot.alpha == 1 && shoot.userInteractionEnabled,
+           @"the compact search control is blocked without hiding the shoot action");
+    [same setTitle:@"拍同款" forState:UIControlStateNormal];
+    DKPlaybackRecognitionDidLayout(photoPage);
+    expect(same.alpha == 1 && same.userInteractionEnabled, @"reusing the control for a shoot action restores it");
+    [same setTitle:@"搜同款" forState:UIControlStateNormal];
+    DKPlaybackRecognitionDidLayout(photoPage);
     fixtureHideRecognition = NO;
+    DKPlaybackCleanRefresh();
+    expect(!product.hidden && [product pointInside:tap withEvent:nil] && same.alpha == 1 && same.userInteractionEnabled,
+           @"switching off restores photo controls and hit targets");
+    DKPlaybackRecognitionSetPaused(photoPage, NO);
+    [tag removeFromSuperview];
+    unmountSmartSceneController(photoPage);
+    [photo removeFromSuperview];
 
     CGPoint buttonPoint = CGPointMake(20, 20);
     expect(!ai.hidden && [ai hitTest:buttonPoint withEvent:nil] == aiButton,
