@@ -1379,18 +1379,7 @@ static void DKRestoreFloatingEditEmoticonBar(UIView *bar) {
     if (!bar || ![objc_getAssociatedObject(bar, &kEditCardEmoticonManagedKey) boolValue]) return;
     objc_setAssociatedObject(bar, &kEditCardEmoticonManagedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     DKCommentFloatingEditCardView *plate = objc_getAssociatedObject(bar, &kEditAccessoryCard);
-    NSTimeInterval duration = [UIView inheritedAnimationDuration];
-    if (plate.window && DKCommentKeyboardIsActivelyHiding() && duration > 0 && !UIAccessibilityIsReduceMotionEnabled()) {
-        __weak UIView *weakBar = bar;
-        [UIView animateWithDuration:duration delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
-            animations:^{ plate.alpha = 0; } completion:^(BOOL finished) {
-                UIView *host = weakBar;
-                if (!host || !finished || objc_getAssociatedObject(host, &kEditCardEmoticonManagedKey)
-                    || objc_getAssociatedObject(host, &kEditAccessoryCard) != plate) return;
-                [plate removeFromSuperview];
-                objc_setAssociatedObject(host, &kEditAccessoryCard, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            }];
-    } else {
+    if (plate) {
         [plate removeFromSuperview];
         objc_setAssociatedObject(bar, &kEditAccessoryCard, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
@@ -1450,16 +1439,15 @@ static void DKSyncFloatingEditEmoticonBarsForContainer(UIView *container, BOOL a
             continue;
         }
         DKClearEmoticonBarMask(bar);
+        // 快捷表情栏保持独立清透布局，不叠加液态玻璃、模糊背景或半透明胶囊底板。
         DKCommentFloatingEditCardView *plate = objc_getAssociatedObject(bar, &kEditAccessoryCard);
-        if (!plate) {
-            plate = [[DKCommentFloatingEditCardView alloc] initWithFrame:CGRectZero];
-            objc_setAssociatedObject(bar, &kEditAccessoryCard, plate, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            [bar insertSubview:plate atIndex:0];
+        if (plate) {
+            [plate removeFromSuperview];
+            objc_setAssociatedObject(bar, &kEditAccessoryCard, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        if (plate.alpha != 1) plate.alpha = 1;
-        CGRect frame = CGRectInset(bar.bounds, kDKEditCardSideMargin, 0);
-        if (!CGRectEqualToRect(plate.frame, frame)) plate.frame = frame;
-        [plate applyCardStyleDark:dark useLiquidGlass:liquid clearGlass:clear];
+        (void)dark;
+        (void)liquid;
+        (void)clear;
     }
 }
 
@@ -1869,7 +1857,9 @@ static void DKApplyFloatingEditCardAppearance(UIView *container, BOOL activeCard
     } else {
         NSUInteger cancelToken = [objc_getAssociatedObject(cardView, &kEditCardDismissTokenKey) unsignedIntegerValue] + 1;
         objc_setAssociatedObject(cardView, &kEditCardDismissTokenKey, @(cancelToken), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [cardView.layer removeAllAnimations];
     }
+    cardView.userInteractionEnabled = NO;
     if (cardView.hidden) cardView.hidden = NO;
     if (cardView.alpha < 0.999) cardView.alpha = 1.0;
     if (cardView.superview != container) {
@@ -2349,22 +2339,39 @@ static void DKSetCommentEditing(AWECommentContainerViewController *controller, B
     }
     UIView *hit = %orig;
     BOOL floating = DKCommentFloatingInputBarActiveForContainer(container);
-    if ((!floating && !DKCommentFloatingEditCardActiveForContainer(container))
+    BOOL activeCard = !floating && DKCommentFloatingEditCardActiveForContainer(container);
+    if ((!floating && !activeCard)
         || container.hidden || container.alpha <= 0.01 || !container.userInteractionEnabled) return hit;
-    // 工具按钮、选区和已命中的编辑器仍然交给宿主。
+    // 工具按钮、编辑器及任何挂有原生手势的命中节点一律交还宿主，避免劫持常驻胶囊的展开手势或误触发 UITextView 编辑菜单。
     for (UIView *node = hit; node && node != container; node = node.superview) {
-        if ([node isKindOfClass:UIControl.class] || [node isKindOfClass:UITextView.class]) return hit;
+        if ([node isKindOfClass:UIControl.class]
+            || [node isKindOfClass:UITextView.class]
+            || node.gestureRecognizers.count > 0) {
+            return hit;
+        }
     }
     UIView *field = DKFindFloatingInputField(container);
     if (!field) return hit;
     CGRect capsule = CGRectInset([field convertRect:field.bounds toView:container], -8.0, -4.0);
     if (!CGRectContainsPoint(capsule, point)) return floating ? nil : hit;
 
-    // 41.6 的胶囊底板与 CommentInputTextView 是兄弟节点。空白处点到底板时，
-    // 把触摸交给原生输入框，保留它的回复对象、手势、光标定位和键盘生命周期。
+    // 常驻收起态下命中胶囊内部（或原生命中有效子视图）直接返回 hit，保留宿主原生点击展开与二次打开链路；
+    // 仅当原生未命中（命中边缘扩展区或空白底板）时先交还给 field，绝不强行重定向到已持有 First Responder 的 UITextView。
+    if (floating) {
+        if (hit && hit != container && [hit isDescendantOfView:field]) return hit;
+        CGPoint inField = [field convertPoint:point fromView:container];
+        if (CGRectContainsPoint(field.bounds, inField)) {
+            UIView *fieldHit = [field hitTest:inField withEvent:event];
+            if (fieldHit) return fieldHit;
+        }
+        return hit ?: field;
+    }
+
+    // 展开编辑卡片态：点在胶囊空白区域时，仅在编辑器未处于编辑菜单态且未直接命中时转发给原生输入框定位光标。
     UIView *text = nil;
     DKFindCommentTextAndPlaceholderInTree(DKCommentFindMiddleContainerSubview(container), 0, &text, nullptr);
-    if (!text || CGRectIsEmpty(text.bounds) || [hit isDescendantOfView:text]) return hit;
+    if (!text || text.hidden || !text.userInteractionEnabled || CGRectIsEmpty(text.bounds) || [hit isDescendantOfView:text]) return hit;
+    if (text.isFirstResponder) return hit;
     CGPoint local = [text convertPoint:point fromView:container];
     if (!CGRectContainsPoint(text.bounds, local)) {
         local = CGPointMake(CGRectGetMidX(text.bounds), CGRectGetMidY(text.bounds));
@@ -2598,6 +2605,18 @@ static void DKCommentNoteFloatingEditEmoticonBar(UIView *bar) {
                                                     object:nil
                                                      queue:[NSOperationQueue mainQueue]
                                                 usingBlock:^(NSNotification *notification) {
+        // 切换至表情面板时系统键盘会收起但输入仍处于活跃编辑态，不可清空编辑态标记或触发收拢。
+        BOOL switchingToEmoticon = NO;
+        for (AWECommentContainerViewController *c in gActiveCommentControllers.allObjects) {
+            if (!c.isViewLoaded || !c.view.window) continue;
+            UIView *ic = DKCommentInputContainer(c);
+            if (ic && DKContainsVisibleEmoticonPanel(ic, 0)) {
+                switchingToEmoticon = YES;
+                break;
+            }
+        }
+        if (switchingToEmoticon) return;
+
         // 键盘开始收起的 t = 0 时刻同步切换出编辑态并置于系统键盘动画事务内，
         // 使悬浮编辑卡片收敛、常驻胶囊显形与评论列表底部延展全程与键盘下滑零延迟同步，彻底消除键盘收完后 0.3s 的延迟弹跳。
         gCommentKeyboardIsHiding = YES;
@@ -2639,10 +2658,21 @@ static void DKCommentNoteFloatingEditEmoticonBar(UIView *bar) {
                                                    object:nil
                                                     queue:[NSOperationQueue mainQueue]
                                                usingBlock:^(__unused NSNotification *notification) {
-        if (!gCommentKeyboardIsHiding) return;
+        BOOL wasHiding = gCommentKeyboardIsHiding;
         gCommentKeyboardIsHiding = NO;
         for (AWECommentContainerViewController *controller in gActiveCommentControllers.allObjects) {
-            if (controller.viewIfLoaded.window) DKApplyCommentControllerState(controller);
+            if (!controller.viewIfLoaded.window) continue;
+            UIView *ic = DKCommentInputContainer(controller);
+            // 键盘完全收起且已退回常驻态（无表情面板展开、容器高度 <= 136pt）时，若内部 UITextView 仍残留
+            // First Responder，及时释放以避免下次点击被系统误判为已聚焦而仅弹出「粘贴/自动填充」菜单。
+            if (ic && !DKContainsVisibleEmoticonPanel(ic, 0) && CGRectGetHeight(ic.bounds) <= 136.0) {
+                UIView *text = nil;
+                DKFindCommentTextAndPlaceholderInTree(DKCommentFindMiddleContainerSubview(ic), 0, &text, nullptr);
+                if (text && text.isFirstResponder) {
+                    [text resignFirstResponder];
+                }
+            }
+            if (wasHiding) DKApplyCommentControllerState(controller);
         }
     }];
     gTextViewEndEditingObserver = [center addObserverForName:UITextViewTextDidEndEditingNotification
@@ -2673,7 +2703,9 @@ static void DKCommentNoteFloatingEditEmoticonBar(UIView *bar) {
             if (!strongCtrl) return;
             if (gEditingTextView && gEditingTextView.isFirstResponder && gEditingController == strongCtrl) return;
             UIView *inputContainer = DKCommentInputContainer(strongCtrl);
-            if (inputContainer && DKCommentTreeContainsFirstResponder(inputContainer, 0)) return;
+            if (inputContainer && (DKCommentTreeContainsFirstResponder(inputContainer, 0)
+                                   || DKContainsVisibleEmoticonPanel(inputContainer, 0)
+                                   || CGRectGetHeight(inputContainer.bounds) > 136.0)) return;
             DKSetCommentEditing(strongCtrl, NO);
         });
     }];

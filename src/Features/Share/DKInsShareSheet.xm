@@ -835,8 +835,58 @@ static DKInsContactGeometry *DKShareRememberContactGeometry(UIView *view) {
     return geometry;
 }
 
+static char kShareInsInkOrigColorKey;
+static char kShareInsInkAppliedColorKey;
+
+static void DKShareInsSyncDarkInkInView(UIView *view, BOOL dark, NSUInteger depth) {
+    if (!view || depth > 8) return;
+    if ([view isKindOfClass:UIVisualEffectView.class]) return;
+    if ([view isKindOfClass:UILabel.class]) {
+        UILabel *label = (UILabel *)view;
+        if (!dark) {
+            UIColor *orig = objc_getAssociatedObject(label, &kShareInsInkOrigColorKey);
+            if (orig) {
+                label.textColor = orig;
+                objc_setAssociatedObject(label, &kShareInsInkOrigColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(label, &kShareInsInkAppliedColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            return;
+        }
+        UIColor *cur = label.textColor;
+        UIColor *applied = objc_getAssociatedObject(label, &kShareInsInkAppliedColorKey);
+        if (cur && (!applied || ![cur isEqual:applied])) {
+            UIColor *resolved = [cur resolvedColorWithTraitCollection:label.traitCollection];
+            CGFloat r = 0, g = 0, b = 0, a = 0;
+            BOOL ok = [resolved getRed:&r green:&g blue:&b alpha:&a];
+            if (!ok) {
+                CGFloat w = 0;
+                ok = [resolved getWhite:&w alpha:&a];
+                r = g = b = w;
+            }
+            if (ok && a > 0.05) {
+                CGFloat chroma = MAX(r, MAX(g, b)) - MIN(r, MIN(g, b));
+                CGFloat lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                // 严格保留彩色副标题（如火花 1236 橙色），仅提亮深色中性文字
+                if (chroma <= 0.16 && lum < 0.48) {
+                    UIColor *mapped = (lum < 0.28)
+                        ? [UIColor colorWithWhite:1.0 alpha:MAX(a, 0.94)]
+                        : [UIColor colorWithWhite:1.0 alpha:MAX(a * 0.85, 0.68)];
+                    if (!objc_getAssociatedObject(label, &kShareInsInkOrigColorKey)) {
+                        objc_setAssociatedObject(label, &kShareInsInkOrigColorKey, cur, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    }
+                    objc_setAssociatedObject(label, &kShareInsInkAppliedColorKey, mapped, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    label.textColor = mapped;
+                }
+            }
+        }
+        return;
+    }
+    for (UIView *sub in view.subviews) DKShareInsSyncDarkInkInView(sub, dark, depth + 1);
+}
+
 static void DKShareRestoreInsContact(UICollectionViewCell *cell) {
     if (!cell) return;
+    DKShareInsSyncDarkInkInView(cell.contentView, NO, 0);
     DKShareDetachBoundsWatchers(cell);
     NSArray<DKInsContactGeometry *> *saved = objc_getAssociatedObject(cell, &kShareContactGeometryKey);
     if (!saved) return;
@@ -1039,6 +1089,7 @@ static void DKShareStyleInsContact(UICollectionViewCell *cell) {
         }
     }];
     [CATransaction commit];
+    DKShareInsSyncDarkInkInView(cell.contentView, DKInsPageInterfaceStyle(cell) == UIUserInterfaceStyleDark, 0);
     objc_setAssociatedObject(cell, &kShareRestylingCellKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(cell, &kShareContactGeometryKey, saved, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (watchers.count > 0) {

@@ -73,7 +73,7 @@ static BOOL DKCommentOpenedFromFriends(UICollectionViewCell *cell) {
     return DKFeedPagingCurrentScene() == DKSmartFeedSceneFriends;
 }
 
-// 只映射评论自身公开的 IP 属地。普通 city、POI、用户主页和作品均不构成证据。
+// 只映射评论自身公开的 IP 属地及同省城市码；不伪造城市、不跨省替换。
 static NSDictionary *DKCommentIPKeys(void) {
     static NSDictionary *keys;
     static dispatch_once_t once;
@@ -84,7 +84,10 @@ static NSDictionary *DKCommentIPKeys(void) {
             @"ip_location": [@[@"ipLocation", @"ip_location"] mutableCopy],
             @"ip_province": [@[@"ipProvince", @"ip_province"] mutableCopy],
             @"ip_city": [@[@"ipCity", @"ip_city"] mutableCopy],
-            @"ip_city_code": [@[@"ipCityCode", @"ip_city_code"] mutableCopy]
+            @"ip_city_code": [@[@"ipCityCode", @"ip_city_code"] mutableCopy],
+            @"city_code": [@[@"cityCode", @"city_code"] mutableCopy],
+            @"city": [@[@"city"] mutableCopy],
+            @"region": [@[@"region"] mutableCopy]
         } mutableCopy];
         Class cls = NSClassFromString(@"AWECommentModel");
         SEL mapper = NSSelectorFromString(@"JSONKeyPathsByPropertyKey");
@@ -129,10 +132,27 @@ static void DKCommentIPField(NSMutableDictionary *fields, NSString *field, id va
         if (code) fields[@"code"] = code;
         value = value[@"label"] ?: value[@"text"];
     }
+    if ([field isEqual:@"region"]) {
+        if ([value isKindOfClass:NSString.class] && ((NSString *)value).length > 0) {
+            fields[@"region"] = value;
+        }
+        return;
+    }
     if ([field isEqual:@"ip_city_code"] || [field isEqual:@"ip_city"]) {
         NSString *code = DKCommentCityCode(value);
         if (code) { fields[@"code"] = code; return; }
         if ([field isEqual:@"ip_city_code"]) return;
+    }
+    if ([field isEqual:@"city_code"] || [field isEqual:@"city"]) {
+        NSString *code = DKCommentCityCode(value);
+        if (code) {
+            if (!fields[@"candidate_code"]) fields[@"candidate_code"] = code;
+            return;
+        }
+        if ([field isEqual:@"city_code"]) return;
+        NSString *candCity = DKCommentPlaceText(value);
+        if (candCity && !fields[@"candidate_city"]) fields[@"candidate_city"] = candCity;
+        return;
     }
     NSString *text = DKCommentPlaceText(value);
     if (!text) return;
@@ -183,7 +203,7 @@ static NSString *DKCommentRegion(id comment, NSString *native, NSString **matche
     NSDictionary *raw = objc_getAssociatedObject(comment, &kDKCommentLocationKey);
     NSMutableDictionary *fields = raw.mutableCopy ?: [NSMutableDictionary dictionary];
     NSDictionary *keys = DKCommentIPKeys();
-    for (NSString *field in @[@"ip_label", @"ip_attribution", @"ip_location", @"ip_province", @"ip_city", @"ip_city_code"]) {
+    for (NSString *field in @[@"ip_label", @"ip_attribution", @"ip_location", @"ip_province", @"ip_city", @"ip_city_code", @"city_code", @"city", @"region"]) {
         for (NSString *key in keys[field]) {
             if (![comment respondsToSelector:NSSelectorFromString(key)]) continue;
             id value = DKMediaValue(comment, key);
@@ -195,26 +215,68 @@ static NSString *DKCommentRegion(id comment, NSString *native, NSString **matche
     NSString *label = DKCommentNormalizePlace(fields[@"label"]);
     NSString *place = native.length ? native : (label ?: fields[@"province"]);
     NSString *prefix = DKCommentShortRegion(place);
-    if (matchedKey && fields.count) *matchedKey = fields[@"code"] ? @"ip_city_code" : @"ip_label";
+    if (matchedKey && fields.count) *matchedKey = (fields[@"code"] ?: fields[@"candidate_code"]) ? @"ip_city_code" : @"ip_label";
     if (prefix.length && [label hasPrefix:[prefix stringByAppendingString:@" "]]) return label;
-    NSString *code = fields[@"code"];
-    NSString *city = DKCommentShortRegion(fields[@"city"]);
+
+    NSString *country = fields[@"region"];
+    NSString *account = [NSUserDefaults.standardUserDefaults stringForKey:DKKeyGeoNamesUsername];
+    NSString *city = DKCommentShortRegion(fields[@"city"] ?: fields[@"candidate_city"]);
     NSString *province = DKCommentShortRegion(fields[@"province"]);
-    if (code.length) {
-        NSString *resolved = DKPublishRegionChinaName(code);
+
+    // 优先使用评论自身 ip_city_code，其次使用与评论省份严格一致的 city_code/city，统一复用 DKPublishRegion 模块解析省市。
+    for (NSString *codeKey in @[@"code", @"candidate_code"]) {
+        NSString *code = fields[codeKey];
+        if (!code.length) continue;
+        NSString *resolved = DKPublishRegionName(code, country, place, account, ^(__unused NSString *identifier) {
+            DKCommentPublishInfoRefresh();
+        });
+        if (!resolved.length || [resolved isEqualToString:@"中国"]) continue;
         NSArray *parts = [resolved componentsSeparatedByString:@" "];
-        if (province.length && ![province isEqual:parts.firstObject]) return place;
-        if (city.length && parts.count > 1 && ![city isEqual:parts.lastObject]) return place;
-        if (prefix.length && ![prefix isEqual:parts.firstObject] && ![prefix isEqual:parts.lastObject]) return place;
+        if (province.length && ![province isEqual:parts.firstObject]) continue;
+        if (city.length && parts.count > 1 && ![city isEqual:parts.lastObject]) continue;
+        // 若已有原生省份，仅允许同省补全城市，绝不跨省替换或降级
+        if (prefix.length && ![prefix isEqual:parts.firstObject] && ![prefix isEqual:parts.lastObject]) continue;
         if (parts.count > 1 || (!place.length && !city.length)) return resolved;
-        province = parts.firstObject;
+        if (!province.length) province = parts.firstObject;
     }
+
     if (province.length && [prefix isEqual:city]) prefix = province;
     if (!province.length) province = prefix;
     if (prefix.length && ![prefix isEqual:province]) return place;
-    if (city.length && province.length && ![city isEqual:province] && place.length <= province.length + 1)
-        return [NSString stringWithFormat:@"%@ %@", province, city];
-    return place ?: city;
+    if (city.length && province.length && ![city isEqual:province] && place.length <= province.length + 1) {
+        NSString *combined = DKCommentNormalizePlace([NSString stringWithFormat:@"%@ %@", province, city]);
+        if (combined.length) return combined;
+    }
+    if (place.length) return place;
+
+    // 好友页等入口若宿主未在评论行本身下发 ip_label，则回退读取评论作者公开的 ipAttribution（仅限公开属地字段，不伪造城市）。
+    id author = [comment respondsToSelector:@selector(user)] ? DKMediaValue(comment, @"user") : nil;
+    NSString *profileLabel = nil;
+    NSString *profileCode = nil;
+    if (author) {
+        for (NSString *k in @[@"ipAttribution", @"ipLabel", @"ip_attribution", @"ip_label"]) {
+            if (![author respondsToSelector:NSSelectorFromString(k)]) continue;
+            profileLabel = DKCommentPlaceText(DKMediaValue(author, k));
+            if (profileLabel.length) break;
+        }
+        for (NSString *k in @[@"ipCityCode", @"ip_city_code"]) {
+            if (![author respondsToSelector:NSSelectorFromString(k)]) continue;
+            profileCode = DKCommentCityCode(DKMediaValue(author, k));
+            if (profileCode.length) break;
+        }
+    }
+    if (!profileLabel.length) profileLabel = fields[@"profile_ip"];
+    if (!profileCode.length) profileCode = fields[@"profile_ip_city_code"];
+    if (profileCode.length || profileLabel.length) {
+        NSString *resolved = DKPublishRegionName(profileCode, country, profileLabel, account, ^(__unused NSString *identifier) {
+            DKCommentPublishInfoRefresh();
+        });
+        if (resolved.length && ![resolved isEqualToString:@"中国"]) {
+            if (matchedKey) *matchedKey = @"user.ipAttribution";
+            return DKCommentNormalizePlace(resolved);
+        }
+    }
+    return city;
 }
 
 static NSString *DKCommentLineText(id comment, NSString *native, BOOL friends) {
@@ -252,33 +314,103 @@ static id DKCommentFromItem(id item) {
     if (!item) return nil;
     Class cls = NSClassFromString(@"AWECommentModel");
     if ([item isKindOfClass:cls]) return item;
-    for (NSString *key in @[@"commentModel", @"comment", @"model"]) {
+    for (NSString *key in @[@"commentModel", @"comment", @"model", @"data", @"commentData"]) {
         id value = DKCommentObject(item, key);
         if ([value isKindOfClass:cls]) return value;
     }
     return nil;
 }
 
+static id DKCommentLookupInController(UIViewController *vc, UICollectionView *list, NSIndexPath *path) {
+    if (!vc || !list || !path) return nil;
+    id vm = DKCommentObject(vc, @"viewModel");
+    NSArray *sections = DKCommentObject(vc, @"sectionViewModels")
+        ?: DKCommentObject(vm, @"sectionViewModelsArray")
+        ?: DKCommentObject(vm, @"sectionViewModels")
+        ?: DKCommentObject(list.dataSource, @"sectionViewModels");
+    if ([sections isKindOfClass:NSArray.class] && (NSUInteger)path.section < sections.count) {
+        id section = sections[path.section];
+        NSArray *items = DKCommentObject(section, @"modelsArray")
+            ?: DKCommentObject(section, @"itemViewModels")
+            ?: DKCommentObject(section, @"models");
+        if ([items isKindOfClass:NSArray.class] && (NSUInteger)path.item < items.count) {
+            id found = DKCommentFromItem(items[path.item]);
+            if (found) return found;
+        }
+        if ([list numberOfItemsInSection:path.section] == 1) {
+            id found = DKCommentFromItem(section);
+            if (found) return found;
+        }
+    }
+    id dataCtrl = DKCommentObject(vc, @"dataController") ?: DKCommentObject(vm, @"dataController");
+    NSArray *ds = DKCommentObject(dataCtrl, @"dataSource");
+    if ([ds isKindOfClass:NSArray.class] && (NSUInteger)path.item < ds.count) {
+        id found = DKCommentFromItem(ds[path.item]);
+        if (found) return found;
+    }
+    return nil;
+}
+
 static id DKBoundComment(UICollectionViewCell *cell) {
-    // 以行本身为准。图文整页的 section 包含头部和分隔项，不能借用其他评论面板的下标。
+    // 以行本身为准；覆盖一级评论、二级回复、图文页、好友页、关注页与个人主页作品详情等全部评论入口。
     id direct = DKCommentFromItem(cell) ?: DKCommentFromItem(DKCommentObject(cell, @"viewModel"));
     if (direct) return direct;
     UIViewController *full = DKMediaControllerForResponder(cell, @"AWEKnowledgeRichContentImpl.FullPageFeedListViewController");
-    if (!full) return DKCommentForCell(cell);
     UIView *parent = cell.superview;
     while (parent && ![parent isKindOfClass:UICollectionView.class]) parent = parent.superview;
     UICollectionView *list = (UICollectionView *)parent;
     NSIndexPath *path = [list indexPathForCell:cell];
+    if (full) {
+        return DKCommentLookupInController(full, list, path);
+    }
+    id std = DKCommentForCell(cell);
+    if (std) return std;
     if (!path) return nil;
-    id vm = DKCommentObject(full, @"viewModel");
-    NSArray *sections = DKCommentObject(full, @"sectionViewModels") ?: DKCommentObject(vm, @"sectionViewModelsArray")
-        ?: DKCommentObject(list.dataSource, @"sectionViewModels");
-    if (![sections isKindOfClass:NSArray.class] || sections.count != list.numberOfSections || path.section >= sections.count) return nil;
-    id section = sections[path.section];
-    NSArray *items = DKCommentObject(section, @"modelsArray") ?: DKCommentObject(section, @"itemViewModels");
-    if ([items isKindOfClass:NSArray.class] && items.count == [list numberOfItemsInSection:path.section] && path.item < items.count)
-        return DKCommentFromItem(items[path.item]);
-    return [list numberOfItemsInSection:path.section] == 1 ? DKCommentFromItem(section) : nil;
+    for (UIResponder *r = cell.nextResponder; r; r = r.nextResponder) {
+        if (![r isKindOfClass:UIViewController.class]) continue;
+        NSString *cls = NSStringFromClass(r.class);
+        if ([cls containsString:@"Comment"] || [cls containsString:@"Familiar"]) {
+            id found = DKCommentLookupInController((UIViewController *)r, list, path);
+            if (found) return found;
+        }
+    }
+    return nil;
+}
+
+static void DKCommentFindRowViews(UIView *root, UIView *coordSpace, NSUInteger depth,
+                                  UILabel **timeOut, UIView **replyOut, CGFloat *rightOut) {
+    if (!root || depth > 4) return;
+    for (UIView *v in root.subviews) {
+        NSString *key = v.accessibilityIdentifier;
+        if (key.length) {
+            if (!*timeOut && [v isKindOfClass:UILabel.class]
+                && ([key isEqualToString:@"CommentNewCellTimeView"]
+                    || [key isEqualToString:@"CommentSubCellTimeView"]
+                    || [key isEqualToString:@"CommentCellTimeView"]
+                    || ([key containsString:@"Comment"] && ([key containsString:@"TimeView"] || [key containsString:@"TimeLabel"])))) {
+                *timeOut = (UILabel *)v;
+                continue;
+            }
+            if (!*replyOut
+                && ([key isEqualToString:@"CommentNewCellReplyLabel"]
+                    || [key isEqualToString:@"CommentSubCellReplyLabel"]
+                    || ([key containsString:@"Comment"] && [key containsString:@"ReplyLabel"]))) {
+                *replyOut = v;
+                continue;
+            }
+            if (!v.hidden && ([key isEqualToString:@"CommentCellLikeButton"]
+                              || [key isEqualToString:@"CommentNewCellDislikeButton"]
+                              || [key containsString:@"LikeButton"]
+                              || [key containsString:@"DislikeButton"])) {
+                CGRect r = [v convertRect:v.bounds toView:coordSpace];
+                *rightOut = MIN(*rightOut, CGRectGetMinX(r) - 8);
+                continue;
+            }
+        }
+        if (depth < 4 && v.subviews.count > 0 && ![v isKindOfClass:UILabel.class]) {
+            DKCommentFindRowViews(v, coordSpace, depth + 1, timeOut, replyOut, rightOut);
+        }
+    }
 }
 
 static void DKCommentLayoutLine(UICollectionViewCell *cell) {
@@ -292,13 +424,7 @@ static void DKCommentLayoutLine(UICollectionViewCell *cell) {
     UILabel *time = nil;
     UIView *reply = nil;
     CGFloat right = CGRectGetWidth(cell.contentView.bounds) - 12;
-    for (UIView *v in cell.contentView.subviews) {
-        NSString *key = v.accessibilityIdentifier;
-        if ([key isEqualToString:@"CommentNewCellTimeView"] && [v isKindOfClass:UILabel.class]) time = (UILabel *)v;
-        else if ([key isEqualToString:@"CommentNewCellReplyLabel"]) reply = v;
-        else if (!v.hidden && ([key isEqualToString:@"CommentCellLikeButton"] || [key isEqualToString:@"CommentNewCellDislikeButton"]))
-            right = MIN(right, CGRectGetMinX(v.frame) - 8);
-    }
+    DKCommentFindRowViews(cell.contentView, cell.contentView, 0, &time, &reply, &right);
     if (line && (line.timeLabel != time || line.reply != reply || ![time.text isEqualToString:line.displayed])) {
         DKCommentRestoreLine(cell);
         line = nil;
@@ -361,7 +487,15 @@ static void DKCommentLayoutLine(UICollectionViewCell *cell) {
             }
         }
     }
-    if (needed > available) { DKCommentRestoreLine(cell); return; }
+    if (needed > available) {
+        if (available > CGRectGetWidth(tf) + 12.0) {
+            needed = available;
+            time.lineBreakMode = NSLineBreakByTruncatingTail;
+        } else {
+            DKCommentRestoreLine(cell);
+            return;
+        }
+    }
     if (![time.text isEqualToString:text]) {
         time.attributedText = [[NSAttributedString alloc] initWithString:text attributes:attributes];
     }
@@ -394,12 +528,8 @@ NSArray *DKCommentVisibleRowDiagnostics(UIWindow *window, NSDictionary *response
             if (match) break;
         }
         UILabel *time = nil;
-        for (UIView *v in cell.contentView.subviews) {
-            if ([v.accessibilityIdentifier isEqualToString:@"CommentNewCellTimeView"] && [v isKindOfClass:UILabel.class]) {
-                time = (UILabel *)v;
-                break;
-            }
-        }
+        UIView *reply = nil;
+        DKCommentFindRowViews(cell.contentView, &time, &reply, 0);
         NSString *key = nil;
         BOOL friends = DKCommentOpenedFromFriends(cell);
         NSString *region = comment && enabled ? DKCommentRegion(comment, nil, &key) : nil;
@@ -419,53 +549,102 @@ NSArray *DKCommentVisibleRowDiagnostics(UIWindow *window, NSDictionary *response
 }
 #endif
 
-@interface DKFriendCommentCell : UICollectionViewCell @end
-%group DKFriendCommentRows
-%hook DKFriendCommentCell
+static BOOL DKIsUnifiedCommentCell(UICollectionViewCell *cell) {
+    if (!cell) return NO;
+    static CFMutableSetRef sPositiveClasses;
+    static CFMutableSetRef sNegativeClasses;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        sPositiveClasses = CFSetCreateMutable(kCFAllocatorDefault, 16, NULL);
+        sNegativeClasses = CFSetCreateMutable(kCFAllocatorDefault, 64, NULL);
+    });
+    Class cls = cell.class;
+    if (CFSetContainsValue(sPositiveClasses, (__bridge const void *)cls)) return YES;
+    if (CFSetContainsValue(sNegativeClasses, (__bridge const void *)cls)) return NO;
+    NSString *name = NSStringFromClass(cls);
+    BOOL match = ([name containsString:@"Comment"] && [name containsString:@"Cell"]
+                  && ![name containsString:@"LongPress"]
+                  && ![name containsString:@"MediaFeed"]
+                  && ![name containsString:@"Emoticon"]
+                  && ![name containsString:@"Sticker"]
+                  && ![name containsString:@"Survey"]);
+    CFSetAddValue(match ? sPositiveClasses : sNegativeClasses, (__bridge const void *)cls);
+    return match;
+}
+
+%group DKUnifiedCommentCells
+%hook UICollectionViewCell
 - (void)layoutSubviews {
     %orig;
+    if (!DKIsUnifiedCommentCell(self)) return;
     DKCommentLayoutLine(self);
     DKCommentGlassSyncInk(self);
     DKNoteSyncCommentRow(self);
 }
 - (void)didMoveToWindow {
     %orig;
-    UICollectionViewCell *cell = (UICollectionViewCell *)self;
-    if (cell.window) [gCommentCells addObject:cell];
-    else [gCommentCells removeObject:cell];
-    if (cell.window && (DKPrefBool(DKKeyPublishLocationEnabled) || DKCommentOpenedFromFriends(cell))) [cell setNeedsLayout];
-    else DKCommentRestoreLine(cell);
+    if (!DKIsUnifiedCommentCell(self)) return;
+    if (self.window) [gCommentCells addObject:self];
+    else [gCommentCells removeObject:self];
+    if (self.window && (DKPrefBool(DKKeyPublishLocationEnabled) || DKCommentOpenedFromFriends(self))) [self setNeedsLayout];
+    else DKCommentRestoreLine(self);
 }
 - (void)prepareForReuse {
-    DKCommentRestoreLine(self);
+    if (DKIsUnifiedCommentCell(self)) DKCommentRestoreLine(self);
     %orig;
 }
 %end
 %end
 
-// 有些版本在建模时不保留结构化属地。只随模型保存属地字段，不保存响应或用户标识。
+static void DKCommentCaptureRawLocation(id comment, NSDictionary *raw) {
+    if (!comment || ![raw isKindOfClass:NSDictionary.class]) return;
+    NSMutableDictionary *fields = [objc_getAssociatedObject(comment, &kDKCommentLocationKey) mutableCopy] ?: [NSMutableDictionary dictionary];
+    for (NSString *name in @[@"ip_label", @"ip_attribution", @"ip_location", @"ip_province", @"ip_city", @"ip_city_code", @"city_code", @"city", @"region"]) {
+        if (raw[name]) DKCommentIPField(fields, name, raw[name]);
+    }
+    if ([raw[@"user"] isKindOfClass:NSDictionary.class]) {
+        NSDictionary *u = raw[@"user"];
+        NSString *pIp = DKCommentPlaceText(u[@"ip_attribution"] ?: u[@"ip_label"]);
+        NSString *pCode = DKCommentCityCode(u[@"ip_city_code"]);
+        if (pIp.length) fields[@"profile_ip"] = pIp;
+        if (pCode.length) fields[@"profile_ip_city_code"] = pCode;
+    }
+    if (fields.count) objc_setAssociatedObject(comment, &kDKCommentLocationKey, [fields copy], OBJC_ASSOCIATION_COPY_NONATOMIC);
+}
+
+// 有些版本在建模时不保留结构化属地。始终随模型保存轻量属地字段，显示时再按开关判定。
 %group DKCommentLocationModel
 %hook AWECommentModel
 - (id)initWithDictionary:(id)raw error:(NSError **)error {
     id comment = %orig;
-    if (!comment || ![raw isKindOfClass:NSDictionary.class] || !DKPrefBool(DKKeyPublishLocationEnabled)) return comment;
-    NSMutableDictionary *fields = [NSMutableDictionary dictionary];
-    for (NSString *name in @[@"ip_label", @"ip_attribution", @"ip_location", @"ip_province", @"ip_city", @"ip_city_code"]) {
-        if (raw[name]) DKCommentIPField(fields, name, raw[name]);
-    }
-    if (fields.count) objc_setAssociatedObject(comment, &kDKCommentLocationKey, fields, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    DKCommentCaptureRawLocation(comment, raw);
     return comment;
+}
+%end
+%end
+
+@interface DKCommentYYModelTarget : NSObject
+- (BOOL)yy_modelSetWithDictionary:(NSDictionary *)dic;
+@end
+
+%group DKCommentYYLocationModel
+%hook DKCommentYYModelTarget
+- (BOOL)yy_modelSetWithDictionary:(NSDictionary *)dic {
+    BOOL ok = %orig;
+    if (ok) DKCommentCaptureRawLocation(self, dic);
+    return ok;
 }
 %end
 %end
 
 %ctor {
     gCommentCells = [NSHashTable weakObjectsHashTable];
-    if (DKMediaMethod(NSClassFromString(@"AWECommentModel"), @selector(initWithDictionary:error:), "@@^")) {
+    Class modelCls = NSClassFromString(@"AWECommentModel");
+    if (DKMediaMethod(modelCls, @selector(initWithDictionary:error:), "@@^")) {
         %init(DKCommentLocationModel);
     }
-    Class cell = NSClassFromString(@"AWECommentPanelListSwiftImpl.CommentNewCell");
-    if ([cell isSubclassOfClass:UICollectionViewCell.class]) {
-        %init(DKFriendCommentRows, DKFriendCommentCell = cell);
+    if (modelCls && class_getInstanceMethod(modelCls, @selector(yy_modelSetWithDictionary:))) {
+        %init(DKCommentYYLocationModel, DKCommentYYModelTarget = modelCls);
     }
+    %init(DKUnifiedCommentCells);
 }
