@@ -25,6 +25,8 @@
 #import "DKProgressOffset.h"
 #import "DKSettings.h"
 #import "DKSmartCleanPolicy.h"
+#import "DKFeedPagingBridge.h"
+#import "DKQuickClearIcon.h"
 #import "DKSmartCleanChrome.h"
 #import "DKTopBarGlassPadSearch.h"
 #import "DKContentFilter.h"
@@ -135,6 +137,8 @@ CGFloat DKInstagramAuthorTargetAvatarTopForPage(__unused UIViewController *page,
 @implementation FixtureBadgeRow
 @end
 
+@implementation AWEAwemeDetailTableViewController
+@end
 @implementation AWEFeedTopBarContainer
 @end
 @interface AWEFeedContainerViewController ()
@@ -150,9 +154,17 @@ CGFloat DKInstagramAuthorTargetAvatarTopForPage(__unused UIViewController *page,
 void DKInfoLongPressCopyApplyStack(AWEElementStackView *stack) {}
 void DKPublishInfoApplyStack(UIView *stack) {}
 void DKSettingsRegister(NSString *key, DKSettingItemBuilder builder) {}
+AWESettingItemModel *DKQuickClearIconSetting(dispatch_block_t refresh) { return nil; }
+UIImage *DKQuickClearCustomIcon(dispatch_block_t ready) { return nil; }
 AWESettingItemModel *DKSettingsOnChange(AWESettingItemModel *item, dispatch_block_t onChange) { return item; }
 AWESettingItemModel *DKMakeSwitch(NSString *key, NSString *title, NSString *detail) { return nil; }
 AWESettingItemModel *DKMakeChoice(NSString *key, NSString *title, NSArray<NSString *> *options) { return nil; }
+AWESettingItemModel *DKMakeUnitSlider(NSString *key, NSString *title, NSString *message,
+                                      NSInteger minimum, NSInteger maximum, NSInteger initial,
+                                      NSString *unit, void (^change)(NSInteger)) { return nil; }
+DKSmartFeedScene DKFeedPagingSceneForController(UIViewController *controller, id model) {
+    return DKSmartFeedSceneDetail;
+}
 AWESettingItemModel *DKSettingsWithInfo(AWESettingItemModel *item, NSString *info) { return item; }
 AWESettingItemModel *DKMakeAdjustSlider(NSString *key, NSString *title, NSString *message,
                                         void (^change)(NSInteger)) { return nil; }
@@ -232,7 +244,7 @@ BOOL DKVideoFeedTableImmersionActive(UIView *table) {
     return fullscreenOn || (glassOn && table && table == fixtureImmersiveTable);
 }
 BOOL DKPrefBool(NSString *key) {
-    if ([key isEqual:DKKeyPlaybackClearButton] || [key isEqual:DKKeyPlaybackClearKeepProgress]) return [NSUserDefaults.standardUserDefaults boolForKey:key];
+    if ([key hasPrefix:@"DYKillerPlaybackClear"]) return [NSUserDefaults.standardUserDefaults boolForKey:key];
     if ([key isEqual:DKKeyPlaybackBottomBarTransparent]) return transparentOn;
     if ([key isEqual:DKKeyPlaybackHideVideoAIEntrance]) return fixtureHideVideoAIEntrance;
     if ([key isEqual:DKKeyPlaybackHidePauseRecognition]) return fixtureHideRecognition;
@@ -1821,8 +1833,9 @@ static void runSmartCleanSceneTests(UIViewController *host) {
         [page.view addSubview:alreadyHidden];
         AWEDPlayerProgressContainerView *clearProgress = [AWEDPlayerProgressContainerView new];
         [page.view addSubview:clearProgress];
-        [store removeObjectForKey:DKKeyPlaybackClearKeepProgress];
+        [store setBool:YES forKey:DKKeyPlaybackClearRemoveProgress];
         [store setBool:YES forKey:DKKeyPlaybackClearButton];
+        [store setInteger:32 forKey:DKKeyPlaybackClearButtonSize];
         DKSmartCleanPlaybackDidChange(page, YES);
         UIButton *clearButton = nil;
         for (UIView *view in host.view.window.subviews) {
@@ -1839,7 +1852,20 @@ static void runSmartCleanSceneTests(UIViewController *host) {
         expect(!clearControls.hidden && near(clearControls.alpha, 0.42) && alreadyHidden.hidden
                && !feed.topBarContainer.hidden && [clearButton.currentTitle isEqualToString:@"隐藏"],
                @"restoring shows only the controls owned by the toggle and keeps their original alpha");
-        [store setBool:YES forKey:DKKeyPlaybackClearKeepProgress];
+        expect(near(clearButton.bounds.size.width, 32) && [clearButton pointInside:CGPointMake(-4, 16) withEvent:nil],
+               @"small clear buttons keep a 44 point hit region");
+        [store setBool:NO forKey:DKKeyPlaybackClearRemoveProgress];
+        [store setBool:YES forKey:DKKeyPlaybackClearHideProgress];
+        [store setBool:YES forKey:DKKeyPlaybackClearHideButton];
+        [clearButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+        expect(!clearProgress.hidden && clearProgress.userInteractionEnabled && clearProgress.alpha > 0.01
+               && [clearProgress.layer animationForKey:@"DYe.quickClear.progress"] && !clearButton.hidden
+               && !clearButton.currentTitle.length && !clearButton.currentImage, @"invisible controls keep native touch targets");
+        [clearButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+        expect(![clearProgress.layer animationForKey:@"DYe.quickClear.progress"] &&
+               [clearButton.currentTitle isEqualToString:@"隐藏"], @"a second tap restores the progress and button");
+        [store setBool:NO forKey:DKKeyPlaybackClearHideProgress];
+        [store setBool:NO forKey:DKKeyPlaybackClearHideButton];
         [clearButton sendActionsForControlEvents:UIControlEventTouchUpInside];
         expect(!clearProgress.hidden && clearControls.hidden, @"keep progress leaves the slider available");
         mountSmartSceneController(comment, host, host.view);
@@ -1860,8 +1886,37 @@ static void runSmartCleanSceneTests(UIViewController *host) {
         DKSmartCleanQuickClearCell(owner, incoming, NO);
         expect(!incomingControls.hidden && clearControls.hidden, @"cancelled swipe restores only the retired cell");
         [clearButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+        AWEAwemeDetailTableViewController *profile = [AWEAwemeDetailTableViewController new];
+        mountSmartSceneController(profile, host, host.view);
+        FixtureController *detailPage = [FixtureController new];
+        mountSmartSceneController(detailPage, profile, profile.view);
+        detailPage.isDisplaying = YES;
+        detailPage.model = model;
+        AWEElementStackView *detailControls = [AWEElementStackView new];
+        [detailPage.view addSubview:detailControls];
+        AWEStoryProgressContainerView *story = [AWEStoryProgressContainerView new];
+        [detailPage.view addSubview:story];
+        profile.referString = @"general_search";
+        DKSmartCleanPlaybackDidChange(detailPage, YES);
+        expect(clearButton.hidden, @"an unrelated search result does not adopt profile quick clear");
+        profile.referString = @"others_homepage";
+        DKSmartCleanPlaybackDidChange(detailPage, YES);
+        expect(!clearButton.hidden && !detailControls.hidden, @"another user's work starts with a reachable button");
+        [store setBool:YES forKey:DKKeyPlaybackClearHideSlider];
+        [clearButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+        expect(detailControls.hidden && story.hidden && !clearControls.hidden && !feed.topBarContainer.hidden,
+               @"profile quick clear hides its own controls and slider without touching the background feed");
+        DKSmartCleanQuickClearFeedDidDisappear(profile);
+        expect(!detailControls.hidden && !story.hidden && clearButton.hidden, @"leaving a profile restores its controls");
+        DKSmartCleanPageDidDisappear(detailPage);
+        unmountSmartSceneController(detailPage);
+        unmountSmartSceneController(profile);
+        [store removeObjectForKey:DKKeyPlaybackClearHideSlider];
         [clearProgress removeFromSuperview];
-        [store removeObjectForKey:DKKeyPlaybackClearKeepProgress];
+        [store removeObjectForKey:DKKeyPlaybackClearRemoveProgress];
+        [store removeObjectForKey:DKKeyPlaybackClearHideProgress];
+        [store removeObjectForKey:DKKeyPlaybackClearHideButton];
+        [store removeObjectForKey:DKKeyPlaybackClearButtonSize];
         [store removeObjectForKey:DKKeyPlaybackClearButton];
         DKSmartCleanPlaybackDidChange(page, YES);
         [clearControls removeFromSuperview];

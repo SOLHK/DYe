@@ -5,6 +5,9 @@
 #import "DKUtils.h"
 
 %ctor {
+    // 老版两个不同入口同名。未单独设置搜索页时沿用双列页的选择，显式选择始终优先。
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    [defaults registerDefaults:@{DKKeySearchRemoveAIButton: @([defaults boolForKey:DKKeyDoubleColumnRemoveCopilot])}];
     DKSettingsRegister(DKKeySearchRemoveHistory, ^{
         return DKSettingsNeedsRestart(DKMakeSwitch(DKKeySearchRemoveHistory, @"移除历史搜索区域",
             @"移除搜索页的历史记录区域，保留已存储的搜索历史。重启抖音后生效。"));
@@ -27,8 +30,8 @@
             @"移除搜索页右下角的语音入口，以及展开键盘后居中放大的语音入口。重启抖音后生效。"));
     });
     DKSettingsRegister(DKKeySearchRemoveAIButton, ^{
-        AWESettingItemModel *item = DKMakeSwitch(DKKeySearchRemoveAIButton, @"移除AI按钮",
-            @"移除搜索结果页右下角的 AI 追问悬浮圆钮与输入条。开启后立即隐藏且不响应点击，关闭后即时恢复。");
+        AWESettingItemModel *item = DKMakeInvertedSwitch(DKKeySearchRemoveAIButton, @"显示搜索 AI 追问按钮",
+            @"关闭后隐藏右下角「继续追问」、悬浮圆钮和输入条，保留搜索结果中的 AI 内容。");
         return DKSettingsOnChange(item, ^{ DKSearchMultiRoundAIRefresh(); });
     });
     DKSettingsRegister(DKKeySearchCameraMode, ^{

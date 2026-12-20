@@ -170,11 +170,11 @@ static void DKChromeReconcile(UIView *view, BOOL mounting) {
     if (!mounting && DKSmartCleanChromeTransitionPending()) return;
     AWEPlayInteractionViewController *page = (id)DKSmartCleanPlaybackPageInWindow(view.window);
     BOOL hide = DKSmartCleanIsImmersiveCoreActiveForPage(page) && DKChromeBelongsToPage(view, page);
-    if (hide && DKSmartCleanIsQuickClearActiveForPage(page)) {
-        if ([view isKindOfClass:%c(AWENormalModeTabBar)]) hide = NO;
-        if (([view isKindOfClass:%c(AWEDPlayerProgressContainerView)]
-            || [view isKindOfClass:%c(AWEStoryProgressContainerView)])
-            && DKPrefBool(DKKeyPlaybackClearKeepProgress)) hide = NO;
+    if (DKSmartCleanIsQuickClearActiveForPage(page) && DKChromeBelongsToPage(view, page)) {
+        if ([view isKindOfClass:%c(AWENormalModeTabBar)]) hide = DKPrefBool(DKKeyPlaybackClearHideBottom);
+        // 进度由清屏逻辑分别接管，沉浸模式不能把可拖动的透明进度条置为 alpha=0。
+        if ([view isKindOfClass:%c(AWEDPlayerProgressContainerView)]
+            || [view isKindOfClass:%c(AWEStoryProgressContainerView)]) hide = NO;
     }
     DKChromeSetHidden(view, hide);
 }
@@ -254,6 +254,21 @@ static void DKChromeMount(UIView *view) {
 - (void)setAlpha:(CGFloat)value { %orig(DKChromeAlpha(self, value)); }
 %end
 
+// 长按倍速提示在清屏之后才挂载，不会出现在首次清屏的控件树里。
+%group DKQuickClearSpeed
+%hook AFDFastSpeedView
+- (void)didMoveToWindow {
+    %orig;
+    UIView *view = (UIView *)self;
+    if (view.window && !view.hidden && DKSmartCleanQuickClearShouldClaimControl(view)) view.hidden = YES;
+}
+- (void)setHidden:(BOOL)hidden {
+    if (!hidden && DKSmartCleanQuickClearShouldClaimControl((UIView *)self)) { %orig(YES); return; }
+    %orig;
+}
+%end
+%end
+
 %group DKQuickClearBaseElement
 %hook AWEBaseElementView
 - (void)setHidden:(BOOL)hidden {
@@ -308,6 +323,7 @@ static void DKChromeMount(UIView *view) {
 
 %ctor {
     %init;
+    if (NSClassFromString(@"AFDFastSpeedView")) %init(DKQuickClearSpeed);
     if (NSClassFromString(@"AWEBaseElementView")) %init(DKQuickClearBaseElement);
     if (NSClassFromString(@"AWELivePrestreamGuideView")) %init(DKQuickClearLiveGuideView);
     if (NSClassFromString(@"AWELiveFeedLabelTagView")) %init(DKQuickClearLiveTagView);

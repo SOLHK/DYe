@@ -759,12 +759,13 @@ static BOOL DKIsCoverCandidate(UIView *view, UIView *slot) {
     return CGRectGetHeight(view.bounds) >= kDKCoverMinHeight;
 }
 
-static void DKClearCoverColor(UIView *view) {
+static void DKClearCoverColor(UIView *view, BOOL includeTranslucent = NO) {
+    BOOL clear = includeTranslucent ? DKColorHasVisibleFill(view.backgroundColor) : DKColorIsOpaque(view.backgroundColor);
+    if (!clear) return;
     if (objc_getAssociatedObject(view, &kCoverOriginalColorKey)) {
-        if (DKColorIsOpaque(view.backgroundColor)) view.backgroundColor = UIColor.clearColor;
+        view.backgroundColor = UIColor.clearColor;
         return;
     }
-    if (!DKColorIsOpaque(view.backgroundColor)) return;
     objc_setAssociatedObject(view, &kCoverOriginalColorKey,
                              view.backgroundColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [gClearedCovers addObject:view];
@@ -1262,11 +1263,18 @@ static UIImage *DKDarkInvertedIconImage(UIImage *orig) {
     return darkImg;
 }
 
+// 回复页脚按钮的动态色在导出时解析为深灰，在播放器上绘制却可变白。
+static BOOL DKCommentReplyFooterButton(UIView *button) {
+    return [button isKindOfClass:UIButton.class] &&
+        [button.superview isKindOfClass:NSClassFromString(@"AWECommentPanelListSwiftImpl.CommentBaseFooterView")];
+}
+
 static void DKApplyDarkInkToLabel(UILabel *label) {
     if (!label || gDarkInkWriting) return;
     if (gCommentInkMode == 2 && DKViewHasColoredPillBackground(label)) return;
     NSString *identifier = label.accessibilityIdentifier;
-    BOOL metadata = [identifier isEqualToString:@"CommentNewCellUserNameView"]
+    BOOL metadata = DKCommentReplyFooterButton(label.superview)
+        || [identifier isEqualToString:@"CommentNewCellUserNameView"]
         || [identifier isEqualToString:@"CommentNewCellReplyUserNameView"]
         || [identifier isEqualToString:@"CommentNewCellTimeView"]
         || [identifier isEqualToString:@"CommentNewCellReplyLabel"]
@@ -1363,7 +1371,8 @@ static void DKApplyDarkInkToViewTree(UIView *root, NSUInteger depth) {
             }
         }
         UIColor *titleCol = coloredPill ? nil : [btn titleColorForState:UIControlStateNormal];
-        UIColor *invTitle = DKInvertColorForDarkGlass(titleCol);
+        BOOL footer = DKCommentReplyFooterButton(btn);
+        UIColor *invTitle = DKCommentLabelInk(titleCol, footer);
         if (invTitle) {
             if (!objc_getAssociatedObject(btn, &kDarkInkOrigTextColorKey)) {
                 objc_setAssociatedObject(btn, &kDarkInkOrigTextColorKey, titleCol, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1372,9 +1381,10 @@ static void DKApplyDarkInkToViewTree(UIView *root, NSUInteger depth) {
             [btn setTitleColor:invTitle forState:UIControlStateNormal];
         }
         NSAttributedString *btnAttr = coloredPill ? nil : [btn attributedTitleForState:UIControlStateNormal];
-        NSAttributedString *invBtnAttr = (btnAttr.length > 0) ? DKInvertAttributedStringForDarkGlass(btnAttr, NO) : nil;
+        NSAttributedString *invBtnAttr = (btnAttr.length > 0) ? DKInvertAttributedStringForDarkGlass(btnAttr, footer, footer) : nil;
         if (invBtnAttr) {
-            if (!objc_getAssociatedObject(btn, &kDarkInkOrigAttrTextKey)) {
+            NSAttributedString *saved = objc_getAssociatedObject(btn, &kDarkInkOrigAttrTextKey);
+            if (!saved || ![saved.string isEqualToString:btnAttr.string]) {
                 objc_setAssociatedObject(btn, &kDarkInkOrigAttrTextKey, btnAttr, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
             [gDarkInkViews addObject:btn];
@@ -1623,6 +1633,21 @@ static void DKSyncCommentDarkInkForActivePanel(void) {
     gCommentInkMode = wantMode;
     gDarkInkActive = YES;
     if (panel) DKApplyDarkInkToViewTree(panel, 0);
+    // 只清理评论控制器或底栏内贴底的提示底板。列表、关闭按钮和评论内容保留原交互。
+    if (panel.window && input && DKCommentFloatingInputBarActiveForContainer(input)) {
+        for (UIView *host in @[gLastController.viewIfLoaded ?: panel, panel, input]) {
+            for (UIView *bar in host.subviews) {
+                if (bar == input || bar == panel || bar.hidden || [bar isKindOfClass:UIScrollView.class]
+                    || [bar isKindOfClass:UIControl.class] || [bar isKindOfClass:UIImageView.class]) continue;
+                CGFloat h = CGRectGetHeight(bar.bounds);
+                if (h < 24 || h > 68 || CGRectGetWidth(bar.bounds) < CGRectGetWidth(panel.bounds) - 1) continue;
+                CGRect frame = [bar convertRect:bar.bounds toView:panel.window];
+                if (fabs(CGRectGetMaxY(frame) - CGRectGetHeight(panel.window.bounds)) > 1) continue;
+                DKClearCoverColor(bar, YES);
+                if (host == gLastController.viewIfLoaded) DKApplyDarkInkToViewTree(bar, 0);
+            }
+        }
+    }
     if (input) DKApplyDarkInkToViewTree(input, 0);
 }
 
@@ -1732,6 +1757,20 @@ static void DKApplyEmoticonBars(void) {
             CGRect barRect = [bar convertRect:bar.bounds toView:nil];
             if (!CGRectIntersectsRect(CGRectInset(containerRect, -4.0, -96.0), barRect)) continue;
             DKClearCoverColor(bar);
+        }
+        return;
+    }
+    // 收键盘后悬浮胶囊已摘掉满宽玻璃，底部提示的背板是评论面板本身。
+    if (DKCommentFloatingInputBarActiveForContainer(gLastInputContainer) && gLastPanelSlot.window) {
+        UIWindow *window = gLastPanelSlot.window;
+        for (UIView *bar in gEmoticonBars.allObjects) {
+            if (!bar.window || bar.window.windowScene != window.windowScene) continue;
+            CGRect rect = [window convertRect:[bar convertRect:bar.bounds toView:bar.window] fromWindow:bar.window];
+            if (CGRectGetMaxY(rect) >= CGRectGetHeight(window.bounds) - 1 &&
+                CGRectGetMinY(rect) >= CGRectGetHeight(window.bounds) - 68) {
+                DKClearCoverColor(bar, YES);
+                DKApplyDarkInkToViewTree(bar, 0);
+            }
         }
         return;
     }

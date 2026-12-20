@@ -1,4 +1,5 @@
-// 朋友分栏评论使用已有时间行。只读当前评论的发布时间与公开属地。
+// 在原生时间行补充评论公开属地。朋友分栏可另行显示具体时间。
+#import "DKPublishInfo.h"
 #import "DKFeedPagingBridge.h"
 #import "DKCommentResponseProbe.h"
 #import "DKCommentGlass.h"
@@ -11,7 +12,12 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 
-static char kDKCommentLineKey;
+static char kDKCommentLineKey, kDKCommentLocationKey;
+static NSHashTable<UICollectionViewCell *> *gCommentCells;
+
+void DKCommentPublishInfoRefresh(void) {
+    for (UICollectionViewCell *cell in gCommentCells.allObjects) [cell setNeedsLayout];
+}
 
 @interface DKCommentLine : NSObject
 @property (nonatomic, weak) UILabel *timeLabel;
@@ -66,7 +72,7 @@ static BOOL DKCommentOpenedFromFriends(UICollectionViewCell *cell) {
     return DKFeedPagingCurrentScene() == DKSmartFeedSceneFriends;
 }
 
-static NSString *DKCommentRegion(id comment, NSString **matchedKey = nullptr) {
+static NSString *DKCommentAttribution(id comment, NSString **matchedKey) {
     // 只取这条评论自身的公开属地，不用视频发布地或账号资料代替。
     static NSArray<NSString *> *keys;
     static dispatch_once_t once;
@@ -99,22 +105,67 @@ static NSString *DKCommentRegion(id comment, NSString **matchedKey = nullptr) {
     return nil;
 }
 
-static NSString *DKCommentLineText(id comment, NSString *native) {
+// 仅从本行模型或它的初始化字典取字段。视频作者、作品地点和用户自选城市都不参与解析。
+static NSString *DKCommentField(id source, NSArray<NSString *> *names, NSString **key = nullptr) {
+    for (NSString *name in names) {
+        id value = nil;
+        if ([source isKindOfClass:NSDictionary.class]) value = source[name];
+        else if ([source respondsToSelector:NSSelectorFromString(name)]) value = DKMediaValue(source, name);
+        if ([value isKindOfClass:NSNumber.class]) value = [value stringValue];
+        if (![value isKindOfClass:NSString.class]) continue;
+        NSString *text = [value stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (!text.length || [text isEqualToString:@"0"]) continue;
+        if (key) *key = name;
+        return text;
+    }
+    return nil;
+}
+
+static NSString *DKCommentRegion(id comment, NSString *native, BOOL friends, NSString **matchedKey = nullptr) {
+    NSDictionary *raw = objc_getAssociatedObject(comment, &kDKCommentLocationKey);
+    NSString *label = DKCommentAttribution(comment, matchedKey) ?: DKCommentField(raw, @[@"ip_label", @"ip_attribution"], matchedKey);
+    NSString *codeKey = nil;
+    NSString *code = DKCommentField(comment, @[@"ipCityCode", @"cityCode", @"city"], &codeKey)
+        ?: DKCommentField(raw, @[@"ip_city_code", @"city_code", @"city"], &codeKey);
+    NSString *country = DKCommentField(comment, @[@"region"]) ?: raw[@"region"];
+    NSString *place = native.length ? native : label;
+    if (native.length && label.length > native.length && [label hasPrefix:native]) place = label;
+    if (code.length) {
+        NSString *account = [NSUserDefaults.standardUserDefaults stringForKey:DKKeyGeoNamesUsername];
+        NSString *resolved = DKPublishRegionName(code, country, place, account, ^(NSString *identifier) {
+            DKCommentPublishInfoRefresh();
+        });
+        // 只有省名时可用同省的城市码补全，不能把更具体的原生属地降级或跨省替换。
+        if (resolved.length && ![resolved isEqualToString:@"中国"] && (!place.length || [resolved hasPrefix:place] ||
+            ([place hasSuffix:@"省"] && [resolved hasPrefix:[place substringToIndex:place.length - 1]]))) {
+            if (matchedKey) *matchedKey = codeKey;
+            return resolved;
+        }
+    }
+    if (place.length || !friends) return place;
+    id author = [comment respondsToSelector:@selector(user)] ? DKMediaValue(comment, @"user") : nil;
+    NSString *profile = DKCommentField(author, @[@"ipAttribution", @"ipLabel"]) ?: raw[@"profile_ip"];
+    NSString *ipCode = DKCommentField(author, @[@"ipCityCode"]) ?: raw[@"profile_ip_city_code"];
+    NSString *region = DKPublishRegionName(ipCode, nil, profile, nil, nil);
+    if (!region.length) return nil;
+    if (matchedKey) *matchedKey = @"user.ipAttribution";
+    return [@"主页 " stringByAppendingString:region];
+}
+
+static NSString *DKCommentLineText(id comment, NSString *native, BOOL friends) {
     NSRange dot = [native rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"·•"]];
     NSString *time = dot.location == NSNotFound ? native : [native substringToIndex:dot.location];
     NSString *place = dot.location == NSNotFound ? nil : [native substringFromIndex:NSMaxRange(dot)];
     NSCharacterSet *spaces = NSCharacterSet.whitespaceAndNewlineCharacterSet;
     place = [place stringByTrimmingCharactersInSet:spaces];
-    if (place.length && ([time containsString:@":"] || !DKPrefBool(DKKeyPublishTimeEnabled))) return native;
-    if (DKPrefBool(DKKeyPublishTimeEnabled) && ![time containsString:@":"]) {
+    NSString *oldTime = time;
+    if (friends && DKPrefBool(DKKeyPublishTimeEnabled) && ![time containsString:@":"])
         time = DKCommentClock(comment) ?: time;
-    }
+    NSString *region = DKPrefBool(DKKeyPublishLocationEnabled) ? DKCommentRegion(comment, place, friends) : place;
+    if ([time isEqualToString:oldTime] && (place == region || [place isEqualToString:region])) return native;
     time = [time stringByTrimmingCharactersInSet:spaces];
-    if (!place.length && DKPrefBool(DKKeyPublishLocationEnabled)) {
-        place = DKCommentRegion(comment);
-    }
-    if (!place.length || [time containsString:place]) return time;
-    return time.length ? [NSString stringWithFormat:@"%@ · %@", time, place] : place;
+    if (!region.length || [time containsString:region]) return time;
+    return time.length ? [NSString stringWithFormat:@"%@ · %@", time, region] : region;
 }
 
 static void DKCommentRestoreLine(UICollectionViewCell *cell) {
@@ -138,8 +189,9 @@ static id DKBoundComment(UICollectionViewCell *cell) {
 
 static void DKCommentLayoutLine(UICollectionViewCell *cell) {
     DKCommentLine *line = objc_getAssociatedObject(cell, &kDKCommentLineKey);
-    if (!cell.window || !(DKPrefBool(DKKeyPublishTimeEnabled) || DKPrefBool(DKKeyPublishLocationEnabled))
-        || !DKCommentOpenedFromFriends(cell)) {
+    BOOL location = DKPrefBool(DKKeyPublishLocationEnabled);
+    BOOL friends = cell.window && (location || DKPrefBool(DKKeyPublishTimeEnabled)) && DKCommentOpenedFromFriends(cell);
+    if (!cell.window || !(location || friends)) {
         if (line) DKCommentRestoreLine(cell);
         return;
     }
@@ -161,7 +213,7 @@ static void DKCommentLayoutLine(UICollectionViewCell *cell) {
     id comment = DKBoundComment(cell);
     NSAttributedString *original = line.original ?: time.attributedText;
     if (!original && time.text.length) original = [[NSAttributedString alloc] initWithString:time.text];
-    NSString *text = comment ? DKCommentLineText(comment, original.string ?: @"") : nil;
+    NSString *text = comment ? DKCommentLineText(comment, original.string ?: @"", friends) : nil;
     if (!text.length || [original.string isEqualToString:text]) {
         if (line) DKCommentRestoreLine(cell);
         return;
@@ -178,17 +230,44 @@ static void DKCommentLayoutLine(UICollectionViewCell *cell) {
     CGRect tf = line.originalTime, rf = line.originalReply;
     BOOL hasReply = reply && !reply.hidden && !CGRectIsEmpty(rf);
     CGFloat gap = hasReply ? MAX(8, CGRectGetMinX(rf) - CGRectGetMaxX(tf)) : 0;
+    // 自己的图片评论还会出现「分享」等行内操作，不能将「回复」推到它们上面。
+    if (hasReply) {
+        for (UIView *v in cell.contentView.subviews) {
+            if (v == time || v == reply || v.hidden || v.alpha <= 0.01 || CGRectIsEmpty(v.frame)) continue;
+            if (CGRectGetMinX(v.frame) >= CGRectGetMaxX(tf) && CGRectGetMinY(v.frame) < CGRectGetMaxY(tf)
+                && CGRectGetMaxY(v.frame) > CGRectGetMinY(tf)) right = MIN(right, CGRectGetMinX(v.frame) - 6);
+        }
+    }
     CGFloat available = right - CGRectGetMinX(tf) - (hasReply ? CGRectGetWidth(rf) + gap : 0);
     if (available < CGRectGetWidth(tf)) {
         DKCommentRestoreLine(cell);
         return;
     }
-    if (![time.text isEqualToString:text]) {
-        NSDictionary *attributes = original.length ? [original attributesAtIndex:0 effectiveRange:NULL] : nil;
-        time.attributedText = [[NSAttributedString alloc] initWithString:text attributes:attributes];
-        line.displayed = text;
+    // 先测量再改 UILabel。窄行若需缩短，避免每次布局来回写入两种文字。
+    NSDictionary *attributes = original.length ? [original attributesAtIndex:0 effectiveRange:NULL] : nil;
+    if (!attributes[NSFontAttributeName]) {
+        NSMutableDictionary *withFont = [attributes mutableCopy] ?: [NSMutableDictionary dictionary];
+        withFont[NSFontAttributeName] = time.font;
+        attributes = withFont;
     }
-    tf.size.width = MIN(available, MAX(CGRectGetWidth(tf), ceil([time sizeThatFits:CGSizeMake(CGFLOAT_MAX, tf.size.height)].width)));
+    CGFloat needed = ceil([text sizeWithAttributes:attributes].width);
+    if (needed > available && friends && DKPrefBool(DKKeyPublishTimeEnabled)) {
+        NSRange start = [text rangeOfString:@" · "];
+        if (start.location != NSNotFound) {
+            NSString *nativeTime = [original.string componentsSeparatedByString:@"·"].firstObject;
+            NSString *shorter = [nativeTime stringByAppendingString:[text substringFromIndex:start.location]];
+            if (shorter.length < text.length) {
+                text = shorter;
+                needed = ceil([text sizeWithAttributes:attributes].width);
+            }
+        }
+    }
+    if (needed > available) { DKCommentRestoreLine(cell); return; }
+    if (![time.text isEqualToString:text]) {
+        time.attributedText = [[NSAttributedString alloc] initWithString:text attributes:attributes];
+    }
+    line.displayed = text;
+    tf.size.width = MAX(CGRectGetWidth(tf), needed);
     if (hasReply) rf.origin.x = CGRectGetMaxX(tf) + gap;
     if (!CGRectEqualToRect(time.frame, tf)) time.frame = tf;
     if (hasReply && !CGRectEqualToRect(reply.frame, rf)) reply.frame = rf;
@@ -197,7 +276,6 @@ static void DKCommentLayoutLine(UICollectionViewCell *cell) {
 }
 
 #if DK_ENABLE_DIAGNOSTICS
-static NSHashTable<UICollectionViewCell *> *gCommentCells;
 
 // 只在整页导出时读取当前窗口内的评论。网络批次、模型与实际时间行分别取证。
 NSArray *DKCommentVisibleRowDiagnostics(UIWindow *window, NSDictionary *responseRows) {
@@ -224,13 +302,13 @@ NSArray *DKCommentVisibleRowDiagnostics(UIWindow *window, NSDictionary *response
             }
         }
         NSString *key = nil;
-        NSString *region = comment ? DKCommentRegion(comment, &key) : nil;
         BOOL friends = DKCommentOpenedFromFriends(cell);
+        NSString *region = comment && enabled ? DKCommentRegion(comment, nil, friends, &key) : nil;
         BOOL shown = time && !time.hidden && time.alpha > 0.01 && !CGRectIsEmpty(time.bounds);
         BOOL inLine = region.length && [time.text containsString:region];
         BOOL clipped = shown && [time sizeThatFits:CGSizeMake(CGFLOAT_MAX, time.bounds.size.height)].width > time.bounds.size.width + 1;
         NSString *result = !shown ? @"time_view_missing" : inLine ? (clipped ? @"clipped" : @"displayed")
-            : !enabled ? @"location_disabled" : !friends ? @"not_friends" : !comment ? @"model_missing"
+            : !enabled ? @"location_disabled" : !comment ? @"model_missing"
             : !region.length ? @"model_region_missing" : @"region_not_in_line";
         [rows addObject:@{@"top": @(round(CGRectGetMinY(frame))), @"friends": @(friends),
                           @"location_enabled": @(enabled), @"response_row": match ?: (id)NSNull.null,
@@ -254,11 +332,9 @@ NSArray *DKCommentVisibleRowDiagnostics(UIWindow *window, NSDictionary *response
 - (void)didMoveToWindow {
     %orig;
     UICollectionViewCell *cell = (UICollectionViewCell *)self;
-#if DK_ENABLE_DIAGNOSTICS
     if (cell.window) [gCommentCells addObject:cell];
     else [gCommentCells removeObject:cell];
-#endif
-    if (cell.window && DKCommentOpenedFromFriends(cell)) [cell setNeedsLayout];
+    if (cell.window && (DKPrefBool(DKKeyPublishLocationEnabled) || DKCommentOpenedFromFriends(cell))) [cell setNeedsLayout];
     else DKCommentRestoreLine(cell);
 }
 - (void)prepareForReuse {
@@ -268,10 +344,32 @@ NSArray *DKCommentVisibleRowDiagnostics(UIWindow *window, NSDictionary *response
 %end
 %end
 
+// 有些版本在建模时不保留 city 字段。只随模型保存属地字段，不保存响应或用户标识。
+%group DKCommentLocationModel
+%hook AWECommentModel
+- (id)initWithDictionary:(id)raw error:(NSError **)error {
+    id comment = %orig;
+    if (!comment || ![raw isKindOfClass:NSDictionary.class] || !DKPrefBool(DKKeyPublishLocationEnabled)) return comment;
+    NSMutableDictionary *fields = [NSMutableDictionary dictionary];
+    for (NSString *name in @[@"ip_city_code", @"city_code", @"city", @"region", @"ip_label", @"ip_attribution"]) {
+        id value = raw[name];
+        if ([value isKindOfClass:NSString.class] || [value isKindOfClass:NSNumber.class]) fields[name] = value;
+    }
+    if ([raw[@"user"] isKindOfClass:NSDictionary.class]) {
+        fields[@"profile_ip"] = DKCommentField(raw[@"user"], @[@"ip_attribution", @"ip_label"]);
+        fields[@"profile_ip_city_code"] = DKCommentField(raw[@"user"], @[@"ip_city_code"]);
+    }
+    if (fields.count) objc_setAssociatedObject(comment, &kDKCommentLocationKey, fields, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    return comment;
+}
+%end
+%end
+
 %ctor {
-#if DK_ENABLE_DIAGNOSTICS
     gCommentCells = [NSHashTable weakObjectsHashTable];
-#endif
+    if (DKMediaMethod(NSClassFromString(@"AWECommentModel"), @selector(initWithDictionary:error:), "@@^")) {
+        %init(DKCommentLocationModel);
+    }
     Class cell = NSClassFromString(@"AWECommentPanelListSwiftImpl.CommentNewCell");
     if ([cell isSubclassOfClass:UICollectionViewCell.class]) {
         %init(DKFriendCommentRows, DKFriendCommentCell = cell);

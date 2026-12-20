@@ -367,10 +367,20 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
             DKRow(DKSmartPlaybackSettingsKey, @"ic_playertime_outlined_20"),
             DKRow(DKKeyAutoPlay, @"ic_playerarrow_outlined"),
             DKRow(DKKeyAutoPlayLiveIdle, @"ic_clock_outlined_20"),
-            DKRow(DKKeyPlaybackClearButton, @"ic_fullscreen_outlined_16"),
-            DKRow(DKKeyPlaybackClearKeepProgress, @"ic_playertime_outlined_20"),
-            DKRow(DKKeyPlaybackClearButtonIcon, @"ic_fullscreen_outlined_16"),
             DKRow(DKMediaInfoExportSettingsKey, @"ic_text_outlined_20"),
+        ]),
+        DKSection(@"一键清屏", @[
+            DKRow(DKKeyPlaybackClearButton, @"ic_fullscreen_outlined_16"),
+            DKRow(DKKeyPlaybackClearButtonSize, @"ic_doublearrowup_outlined_20"),
+            DKRow(DKKeyPlaybackClearButtonIcon, @"ic_fullscreen_outlined_16"),
+            DKRow(DKKeyPlaybackClearHideDanmaku, @"ic_eyeslash_outlined_20"),
+            DKRow(DKKeyPlaybackClearRemoveProgress, @"ic_eyeslash_outlined_20"),
+            DKRow(DKKeyPlaybackClearHideProgress, @"ic_eyeslash_outlined_20"),
+            DKRow(DKKeyPlaybackClearHideSlider, @"ic_eyeslash_outlined_20"),
+            DKRow(DKKeyPlaybackClearHideChapter, @"ic_eyeslash_outlined_20"),
+            DKRow(DKKeyPlaybackClearHideBottom, @"ic_eyeslash_outlined_20"),
+            DKRow(DKKeyPlaybackClearHideSpeed, @"ic_eyeslash_outlined_20"),
+            DKRow(DKKeyPlaybackClearHideButton, @"ic_eyeslash_outlined_20"),
         ]),
         DKSection(@"视频", @[
             DKRow(DKKeyVideoFullscreen, @"ic_fullscreen_outlined_16"),
@@ -388,6 +398,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                         DKRow(DKKeyPublishInsPosition, @"ic_clock_outlined_20"),
                 ]),
                 DKSectionWithFooter(@"主页作品", @"主页三列封面在点赞上方显示时间与地区；双列卡片把时间与地区并成两行，与点赞数同一行。", @[
+                    DKRow(DKKeyProfileHideRelativeTime, @"ic_clock_outlined_20"),
                     DKRow(DKKeyProfilePublishTime, @"ic_clock_outlined_20"),
                     DKRow(DKKeyProfilePublishLocation, @"ic_location_outlined_20"),
                 ]),
@@ -1026,6 +1037,7 @@ NSArray<DKSettingsBlocker *> *DKSettingsLayoutBlockers(NSString *key) {
         NSString *removedPlus = @"拍摄按钮已在「移除底栏项目」中移除";
         NSMutableDictionary *table = [NSMutableDictionary dictionary];
         [table addEntriesFromDictionary:@{
+            DKKeyPlaybackClearHideProgress: @[ DKBlockOn(DKKeyPlaybackClearRemoveProgress, @"已开启「清屏移除进度」，关闭后可保留拖动") ],
             DKKeySearchRemoveRankFooter: @[ DKBlockOn(DKKeySearchRemoveAllRanks, @"已移除全部榜单") ],
             DKKeyFeedSmoothContinuousScroll: @[ DKBlockOn(DKKeyCustomVideoSwitchSpeedEnabled, @"已开启「自定义切换视频动画速度」") ],
             DKKeyCommentFloatingInputBar: @[ DKBlockNotEqual(DKKeyCommentReplyBottomBarMode, 0, @"需先将「评论区回复底栏」设为「显示」") ],

@@ -193,6 +193,16 @@
 %end
 %end
 
+// 详情表可在 profile 返回后继续缓存。离场时恢复本页持有的控件。
+%group DKQuickClearDetailLifecycle
+%hook AWEAwemeDetailTableViewController
+- (void)viewDidDisappear:(BOOL)animated {
+    DKSmartCleanQuickClearFeedDidDisappear(self);
+    %orig;
+}
+%end
+%end
+
 %group DKSmartCleanFeedLifecycle
 %hook AWEFeedTableViewController
 - (void)viewDidAppear:(BOOL)animated {
@@ -270,6 +280,9 @@
         && DKFilterMethod(video, NSSelectorFromString(@"setIsReadyForDisplay:"), "v", @[@"B"])
         && DKFilterMethod(video, NSSelectorFromString(@"setIsPlayerInStall:"), "v", @[@"B"])) {
         %init(DKSmartCleanLeafPlayback);
+    }
+    if (NSClassFromString(@"AWEAwemeDetailTableViewController")) {
+        %init(DKQuickClearDetailLifecycle);
     }
     Class tableOwner = NSClassFromString(@"AWEFeedTableViewController");
     if ([tableOwner instancesRespondToSelector:@selector(tableView:willDisplayCell:forRowAtIndexPath:)]
