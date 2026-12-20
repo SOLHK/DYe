@@ -8,6 +8,7 @@
 #import "DKKeys.h"
 #import "DKShareMenu.h"
 #import "DKUtils.h"
+#import "DKSheetGeometry.h"
 
 @interface AWESharePanelViewController (DKInsShareLayout)
 @property (nonatomic, readonly) UIStackView *containerStackView;
@@ -65,11 +66,20 @@ static void DKShareApplyLargeTopCorner(UIView *view, NSMutableArray<DKInsSavedLa
         objc_setAssociatedObject(view, &kShareCornerSavedKey, snap, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (![savedList containsObject:snap]) [savedList addObject:snap];
-    if (fabs(view.layer.cornerRadius - kDKInsShareTopCornerRadius) > 0.25) {
-        view.layer.cornerRadius = kDKInsShareTopCornerRadius;
+    BOOL floating = DKPrefBool(DKKeySharePanelFloatingSheet);
+    CGFloat radius = floating
+        ? DKSheetRadius(view.bounds.size.width > 0 ? view.bounds.size.width : 420.0,
+                        view.bounds.size.height > 0 ? view.bounds.size.height : 560.0,
+                        DKSheetSide(view.window ? view.window.bounds.size.width : 440.0),
+                        view.window ? view.window.safeAreaInsets.bottom : 34.0)
+        : kDKInsShareTopCornerRadius;
+    if (fabs(view.layer.cornerRadius - radius) > 0.25) {
+        view.layer.cornerRadius = radius;
     }
     view.layer.cornerCurve = kCACornerCurveContinuous;
-    view.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+    view.layer.maskedCorners = floating
+        ? (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner)
+        : (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner);
     view.layer.masksToBounds = YES;
 }
 
@@ -603,6 +613,13 @@ static void DKShareSyncInsPanel(AWESharePanelViewController *panel) {
     if (container) objc_setAssociatedObject(container, &kShareContainerKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     // 图一 1:1 大弧度连续平滑倒角（34pt）：统一约束面板与宿主 DUXVisualEffectView 顶边载体
     DKShareApplyLargeTopCorner(panel.view, state.savedCorners);
+    if (state.tint) {
+        BOOL floating = DKPrefBool(DKKeySharePanelFloatingSheet);
+        state.tint.layer.cornerRadius = panel.view.layer.cornerRadius;
+        state.tint.layer.maskedCorners = floating
+            ? (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner)
+            : (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner);
+    }
     UIView *containerRoot = container.viewIfLoaded;
     for (UIView *cur = panel.view.superview; containerRoot && cur && cur != containerRoot; cur = cur.superview) {
         if ([cur isKindOfClass:UIVisualEffectView.class] || cur.layer.cornerRadius > 0.5 || cur.superview == containerRoot) {

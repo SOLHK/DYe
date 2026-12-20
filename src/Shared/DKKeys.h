@@ -98,6 +98,8 @@ static NSString *const DKKeyCommentFloatingSheet = @"DYKillerCommentFloatingShee
 // 材质单选（DKMakeGlassChoice）：总开关 + 清透档两个 BOOL，清透档关即系统 Regular。
 static NSString *const DKKeySharePanelGlass      = @"DYKillerSharePanelGlass";
 static NSString *const DKKeySharePanelGlassClear = @"DYKillerSharePanelGlassClear";
+// 分享面板悬浮边距（开关，默认关闭）：开启后分享面板左右与底部保留与评论区一致的悬浮留白，四角采用连续曲率大圆角。
+static NSString *const DKKeySharePanelFloatingSheet = @"DYKillerSharePanelFloatingSheet";
 // 分享面板精简：入口、累计功能目录、前缀 + shareType 的独立移除开关。
 static NSString *const DKKeyShareMenu            = @"DYKillerShareMenu";
 static NSString *const DKKeyShareMenuCatalog     = @"DYKillerShareMenuCatalog";

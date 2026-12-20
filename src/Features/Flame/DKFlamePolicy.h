@@ -28,6 +28,26 @@ static inline bool DKFlameConfirmed(bool response, bool error, bool accepted, in
     return response && !error && accepted && serverID > 0 && account > 0 && sender == account;
 }
 
+static inline bool DKFlameReceiptStatusAccepted(bool hasStatus, bool isNumeric, int64_t statusCode) {
+    if (!hasStatus) return true;
+    return isNumeric && (statusCode == 0 || statusCode == 200);
+}
+
+static inline bool DKFlameReceiptConfirmed(bool hasResponse, bool hasError, bool accepted, int64_t serverID,
+                                           int64_t account, int64_t sender, bool isOurRequest, bool statusSent) {
+    if (!hasResponse || hasError || !accepted || account <= 0) return false;
+    if (sender > 0 && sender != account) return false;
+    if (sender <= 0 && !isOurRequest) return false;
+    return serverID > 0 || (isOurRequest && statusSent);
+}
+
+// Keeping a Douyin streak requires an outgoing message from the current user today.
+// A message received from the peer today (e.g. sticker/text) does not satisfy the user's side.
+static inline bool DKFlameTodayNeedsSend(bool hasLastDate, bool lastIsBeforeToday, bool lastIsFromOwner) {
+    if (!hasLastDate) return false;
+    return lastIsBeforeToday || !lastIsFromOwner;
+}
+
 enum {
     kDKFlameDefaultTextMessageType = 7
 };

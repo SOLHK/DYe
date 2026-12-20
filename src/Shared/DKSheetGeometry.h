@@ -14,6 +14,13 @@ static inline double DKMenuRestY(double height, double panel, double safe, doubl
 static inline double DKSheetBottom(double height, double safe) {
     return height - fmax(10., safe * .5);
 }
+static inline double DKShareSheetRestY(double height, double panelY, double panelH, double safeBottom, double safeTop) {
+    double gap = fmax(10., safeBottom * .5);
+    if (fabs((panelY + panelH) - height) <= 2.0 && panelH < height - safeTop - gap) {
+        return fmax(safeTop + 8., panelY - gap);
+    }
+    return panelY;
+}
 // The field and the action stack may retain the full-screen coordinates
 // independently of their already resized Swift container.
 static inline double DKSheetFieldWidth(double width, double margin) {

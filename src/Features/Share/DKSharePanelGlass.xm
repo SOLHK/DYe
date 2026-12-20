@@ -14,6 +14,7 @@
 #import "DKShareImagePlate.h"
 #import "DKShareMenu.h"
 #import "DKInstagramStyle.h"
+#import "DKSheetGeometry.h"
 
 static const CGFloat kDKInsShareSheetCornerRadius = 34.0;
 static char kSlotAppliedRadiusKey;
@@ -80,6 +81,9 @@ static char kCommentMaskOpaqueKey;
 static char kCardGlassKey;
 static char kCardDividerKey;
 static char kCardDividerHiddenKey;
+static char kDKShareShellFloatingManagedKey;
+static char kDKShareShellFloatingAppliedKey;
+static char kDKShareShellFloatingBusyKey;
 
 @interface DKShareCircleImageState : NSObject
 @property (nonatomic, strong) UIImage *nativeImage;
@@ -99,6 +103,7 @@ static NSHashTable<UIButton *> *gCloseButtons;
 static NSHashTable<UIViewController *> *gCommentSheets;
 static NSHashTable<UICollectionViewCell *> *gCardCells;
 static NSHashTable<UIView *> *gSendButtons;
+static NSHashTable<UIVisualEffectView *> *gShareManagedShells;
 static BOOL gEverAttached = NO;
 static __weak UIWindowScene *gObservedScene = nil;
 static UIUserInterfaceStyle gGlassStyle = UIUserInterfaceStyleUnspecified;
@@ -117,6 +122,10 @@ static BOOL DKShareEnabled(void) {
 
 static BOOL DKShareUsesClear(void) {
     return DKGlassOSAvailable() && DKPrefBool(DKKeySharePanelGlassClear);
+}
+
+static BOOL DKShareFloatingSheetEnabled(void) {
+    return DKPrefBool(DKKeySharePanelFloatingSheet);
 }
 
 static BOOL DKShareColorOpaque(UIColor *color) {
@@ -463,19 +472,35 @@ static UIVisualEffectView *DKShareAttachPanel(UIView *slot, UIView *shell)
         [gGlassCarriers addObject:glass];
         gEverAttached = YES;
     }
+    BOOL floating = DKShareFloatingSheetEnabled();
     BOOL insStyle = DKInstagramStyleEnabled();
-    CGFloat radius = insStyle ? kDKInsShareSheetCornerRadius : shell.layer.cornerRadius;
+    CGFloat radius = floating
+        ? DKSheetRadius(slot.bounds.size.width > 0 ? slot.bounds.size.width : shell.bounds.size.width,
+                        slot.bounds.size.height > 0 ? slot.bounds.size.height : shell.bounds.size.height,
+                        DKSheetSide(shell.superview ? shell.superview.bounds.size.width : slot.window.bounds.size.width),
+                        slot.window.safeAreaInsets.bottom)
+        : (insStyle ? kDKInsShareSheetCornerRadius : shell.layer.cornerRadius);
     if (radius <= 0.0) radius = kDKShareRadiusFloor;
-    CGFloat encodedRadius = insStyle ? -radius : radius;
+    CGFloat encodedRadius = floating ? (1000.0 + radius) : (insStyle ? -radius : radius);
     NSNumber *appliedNum = objc_getAssociatedObject(slot, &kSlotAppliedRadiusKey);
     if (!appliedNum || fabs(appliedNum.doubleValue - encodedRadius) > 0.25) {
-        UICornerRadius *top = insStyle
-            ? [UICornerRadius fixedRadius:kDKInsShareSheetCornerRadius]
-            : [UICornerRadius containerConcentricRadiusWithMinimum:radius];
-        glass.cornerConfiguration =
-            [UICornerConfiguration configurationWithUniformTopRadius:top
-                                                    bottomLeftRadius:nil
-                                                   bottomRightRadius:nil];
+        if (floating) {
+            glass.layer.cornerCurve = kCACornerCurveContinuous;
+            glass.layer.cornerRadius = radius;
+            glass.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner
+                                      | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+            glass.cornerConfiguration =
+                [UICornerConfiguration configurationWithUniformRadius:[UICornerRadius fixedRadius:radius]];
+        } else {
+            UICornerRadius *top = insStyle
+                ? [UICornerRadius fixedRadius:kDKInsShareSheetCornerRadius]
+                : [UICornerRadius containerConcentricRadiusWithMinimum:radius];
+            glass.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+            glass.cornerConfiguration =
+                [UICornerConfiguration configurationWithUniformTopRadius:top
+                                                        bottomLeftRadius:nil
+                                                       bottomRightRadius:nil];
+        }
         objc_setAssociatedObject(slot, &kSlotAppliedRadiusKey, @(encodedRadius), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (!CGRectEqualToRect(glass.frame, slot.bounds)) glass.frame = slot.bounds;
@@ -1851,19 +1876,120 @@ static void DKShareRefreshVisible(void) {
     }
 }
 
+#pragma mark - 分离式悬浮边距
+
+static CGRect DKShareAdjustedShellFrame(UIVisualEffectView *shell, CGRect rawFrame) {
+    if (!shell || !DKShareFloatingSheetEnabled()) return rawFrame;
+    if (!objc_getAssociatedObject(shell, &kDKShareShellFloatingManagedKey)) return rawFrame;
+    UIView *sv = shell.superview;
+    if (!sv) return rawFrame;
+    CGFloat width = sv.bounds.size.width, height = sv.bounds.size.height;
+    if (width < 280.0 || rawFrame.size.height <= 80.0) return rawFrame;
+    if (rawFrame.origin.y <= 1.0 && rawFrame.size.height >= height - 2.0) return rawFrame;
+    CGFloat side = DKSheetSide(width);
+    UIEdgeInsets safe = sv.window.safeAreaInsets;
+    CGRect adjusted = rawFrame;
+    adjusted.origin.x = CGRectGetMinX(sv.bounds) + side;
+    adjusted.size.width = width - 2.0 * side;
+    adjusted.origin.y = CGRectGetMinY(sv.bounds)
+        + DKShareSheetRestY(height, rawFrame.origin.y - CGRectGetMinY(sv.bounds), rawFrame.size.height, safe.bottom, safe.top);
+    return adjusted;
+}
+
+static void DKShareApplyFloatingCorners(UIVisualEffectView *shell, UIView *contentView, BOOL floating) {
+    if (!shell) return;
+    CGFloat svW = shell.superview ? shell.superview.bounds.size.width : shell.window.bounds.size.width;
+    CGFloat radius = floating
+        ? DKSheetRadius(shell.bounds.size.width, shell.bounds.size.height, DKSheetSide(svW), shell.window.safeAreaInsets.bottom)
+        : (DKInstagramStyleEnabled() ? kDKInsShareSheetCornerRadius : kDKShareRadiusFloor);
+    CACornerMask mask = floating
+        ? (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner)
+        : (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner);
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    NSArray<UIView *> *targets = contentView ? @[shell, shell.contentView, contentView] : @[shell, shell.contentView];
+    for (UIView *v in targets) {
+        v.layer.masksToBounds = YES;
+        v.layer.cornerRadius = radius;
+        v.layer.cornerCurve = kCACornerCurveContinuous;
+        v.layer.maskedCorners = mask;
+    }
+    if (@available(iOS 26.0, *)) {
+        UICornerRadius *r = [UICornerRadius fixedRadius:radius];
+        UICornerRadius *flat = [UICornerRadius fixedRadius:0.0];
+        UICornerConfiguration *cfg = floating
+            ? [UICornerConfiguration configurationWithUniformRadius:r]
+            : [UICornerConfiguration configurationWithUniformTopRadius:r
+                                                      bottomLeftRadius:flat
+                                                     bottomRightRadius:flat];
+        shell.cornerConfiguration = cfg;
+        if (contentView) {
+            contentView.cornerConfiguration = cfg;
+            UIVisualEffectView *glass = objc_getAssociatedObject(contentView, &kSlotGlassKey);
+            if ([glass isKindOfClass:UIVisualEffectView.class]) {
+                glass.layer.cornerRadius = radius;
+                glass.layer.cornerCurve = kCACornerCurveContinuous;
+                glass.layer.maskedCorners = mask;
+                glass.cornerConfiguration = cfg;
+                objc_setAssociatedObject(contentView, &kSlotAppliedRadiusKey,
+                                         @(floating ? (1000.0 + radius) : (DKInstagramStyleEnabled() ? -radius : radius)),
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+        }
+    }
+    [CATransaction commit];
+}
+
+static void DKShareSyncFloatingShell(AWESharePanelContainerViewController *container) {
+    if (!container || !container.isViewLoaded) return;
+    UIView *rawShell = DKShareEffectView(container);
+    if (![rawShell isKindOfClass:UIVisualEffectView.class]) return;
+    UIVisualEffectView *shell = (UIVisualEffectView *)rawShell;
+    objc_setAssociatedObject(shell, &kDKShareShellFloatingManagedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [gShareManagedShells addObject:shell];
+
+    BOOL floating = DKShareFloatingSheetEnabled();
+    UIView *sv = shell.superview;
+    if (!sv || sv.bounds.size.width < 280.0) return;
+    if (objc_getAssociatedObject(shell, &kDKShareShellFloatingBusyKey)) return;
+    objc_setAssociatedObject(shell, &kDKShareShellFloatingBusyKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    NSValue *native = objc_getAssociatedObject(shell, &kDKShareShellFloatingAppliedKey);
+    if (floating) {
+        CGRect raw = native ? native.CGRectValue : shell.frame;
+        if (!native || fabs(raw.size.width - sv.bounds.size.width) > 1.0) raw = shell.frame;
+        CGRect want = DKShareAdjustedShellFrame(shell, raw);
+        if (!CGRectEqualToRect(want, shell.frame)) {
+            objc_setAssociatedObject(shell, &kDKShareShellFloatingAppliedKey,
+                                     [NSValue valueWithCGRect:raw], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            shell.frame = want;
+        }
+    } else if (native) {
+        objc_setAssociatedObject(shell, &kDKShareShellFloatingAppliedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        shell.frame = native.CGRectValue;
+    }
+    objc_setAssociatedObject(shell, &kDKShareShellFloatingBusyKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    AWESharePanelViewController *content = DKShareContentController(container);
+    DKShareApplyFloatingCorners(shell, content.isViewLoaded ? content.view : nil, floating);
+}
+
 #pragma mark - Hook
 
-%group DKSharePanelGlassHooks
+%group DKSharePanelFloatingHooks
 
 %hook AWESharePanelContainerViewController
 
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
+    DKShareSyncFloatingShell(self);
     if (@available(iOS 26.0, *)) DKShareSync(self);
 }
 
 - (void)viewDidLayoutSubviews {
     %orig;
+    DKShareSyncFloatingShell(self);
     if (@available(iOS 26.0, *)) DKShareSync(self);
 }
 
@@ -1874,6 +2000,49 @@ static void DKShareRefreshVisible(void) {
 }
 
 %end
+
+%hook UIVisualEffectView
+
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    if (objc_getAssociatedObject(self, &kDKShareShellFloatingManagedKey) && DKShareFloatingSheetEnabled()
+        && !DKSheetHit(point.x, point.y, self.bounds.size.width, self.bounds.size.height, self.layer.cornerRadius)) {
+        return NO;
+    }
+    return %orig;
+}
+
+- (void)setFrame:(CGRect)frame {
+    if (objc_getAssociatedObject(self, &kDKShareShellFloatingManagedKey)
+        && !objc_getAssociatedObject(self, &kDKShareShellFloatingBusyKey)
+        && DKShareFloatingSheetEnabled()
+        && CGAffineTransformIsIdentity(self.transform)) {
+        NSValue *stored = objc_getAssociatedObject(self, &kDKShareShellFloatingAppliedKey);
+        if (stored && CGRectEqualToRect(frame, self.frame)) frame = stored.CGRectValue;
+        else objc_setAssociatedObject(self, &kDKShareShellFloatingAppliedKey,
+                                      [NSValue valueWithCGRect:frame], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        frame = DKShareAdjustedShellFrame(self, frame);
+    }
+    %orig(frame);
+}
+
+- (void)setCenter:(CGPoint)center {
+    if (objc_getAssociatedObject(self, &kDKShareShellFloatingManagedKey)
+        && !objc_getAssociatedObject(self, &kDKShareShellFloatingBusyKey)
+        && DKShareFloatingSheetEnabled()) {
+        UIView *sv = self.superview;
+        if (sv && sv.bounds.size.width >= 280.0 && self.bounds.size.height > 80.0
+            && !(self.bounds.size.height >= sv.bounds.size.height - 2.0)) {
+            center.x = CGRectGetMidX(sv.bounds);
+        }
+    }
+    %orig(center);
+}
+
+%end
+
+%end
+
+%group DKSharePanelGlassHooks
 
 %hook AWESharePanelViewController
 
@@ -2097,6 +2266,7 @@ static void DKShareRefreshVisible(void) {
     gCommentSheets = [NSHashTable weakObjectsHashTable];
     gCardCells = [NSHashTable weakObjectsHashTable];
     gSendButtons = [NSHashTable weakObjectsHashTable];
+    gShareManagedShells = [NSHashTable weakObjectsHashTable];
 
     DKSettingsRegister(DKKeySharePanelGlass, ^AWESettingItemModel *{
         AWESettingItemModel *item = DKMakeGlassChoice(DKKeySharePanelGlass, DKKeySharePanelGlassClear, @"分享面板液态玻璃", ^{
@@ -2113,6 +2283,25 @@ static void DKShareRefreshVisible(void) {
         return DKSettingsWithInfo(item,
             @"分享面板、分享评论面板与分享成功提示的材质：关闭时保持抖音原生样式；模糊玻璃使用系统 Regular；清透玻璃显示更多背后视频细节。");
     });
+
+    DKSettingsRegister(DKKeySharePanelFloatingSheet, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeySharePanelFloatingSheet, @"分享面板悬浮边距",
+            @"开启后，分享面板左右与底部保留与评论区一致的悬浮留白，四角采用连续曲率大圆角。");
+        return DKSettingsOnChange(item, ^{
+            for (UIVisualEffectView *shell in gShareManagedShells.allObjects) {
+                UIResponder *resp = shell.nextResponder;
+                while (resp && ![resp isKindOfClass:%c(AWESharePanelContainerViewController)]) {
+                    resp = resp.nextResponder;
+                }
+                if ([resp isKindOfClass:%c(AWESharePanelContainerViewController)]) {
+                    DKShareSyncFloatingShell((AWESharePanelContainerViewController *)resp);
+                }
+            }
+            DKShareRefreshVisible();
+        });
+    });
+
+    %init(DKSharePanelFloatingHooks);
 
     if (DKGlassOSAvailable()) {
         %init(DKSharePanelGlassHooks);

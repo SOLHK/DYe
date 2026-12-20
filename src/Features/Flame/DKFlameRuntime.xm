@@ -551,7 +551,8 @@ static void DKControlNotice(NSString *message) {
             (!self.manual && ![state[@"enabled"] boolValue])) {
             [self stop:@"账号或设置已变化，已停止。"]; return;
         }
-        if (DKRecord(state, self.day, peer)) {
+        NSString *existing = DKRecord(state, self.day, peer);
+        if (existing && !(self.manual && [existing isEqual:@"失败"])) {
             [self skipPeer:@"已有今日记录，未重复发送。"];
             return;
         }
@@ -571,12 +572,10 @@ static void DKControlNotice(NSString *message) {
             [self skipPeer:@"无法确认今日互动状态。"]; return;
         }
         BOOL idle = [date compare:[NSCalendar.currentCalendar startOfDayForDate:NSDate.date]] == NSOrderedAscending;
-        DKIMCount(idle ? @"interaction_idle" : @"interaction_today");
-        if (!idle) {
-            BOOL outgoing = [DKUID(DKRead(last, @"sender")) isEqual:owner] && [DKRead(last, @"serverMessageID") longLongValue] > 0;
-            if (!outgoing) {
-                [self skipPeer:@"今天已有消息，请在单聊核对是否还要发送。"]; return;
-            }
+        BOOL lastFromOwner = [DKUID(DKFirst(last, @[@"sender", @"senderID", @"senderUid", @"fromUid"])) isEqual:owner];
+        BOOL needsSend = DKFlameTodayNeedsSend(YES, idle, lastFromOwner);
+        DKIMCount(idle ? @"interaction_idle" : lastFromOwner ? @"interaction_today_owner" : @"interaction_today_peer");
+        if (!needsSend) {
             if (!DKMark(owner, self.day, peer, @"今日已互动")) { [self stop:@"记录保存失败，已停止。"]; return; }
             [self changed];
             [self skipPeer:@"今日已互动。"];
@@ -606,7 +605,8 @@ static void DKControlNotice(NSString *message) {
         ((void (*)(id, SEL, id))objc_msgSend)(model, setID, request);
         NSString *current = self.account;
         if (!DKFlameMaySend(owner.longLongValue, current.longLongValue, peer.longLongValue,
-                            [state[@"peers"] containsObject:peer], live, chat != nil, DKRecord(DKLoad(owner), self.day, peer) != nil, idle)
+                            [state[@"peers"] containsObject:peer], live, chat != nil,
+                            existing != nil && !(self.manual && [existing isEqual:@"失败"]), needsSend)
             || ![self.day isEqual:DKDay()] || !DKMark(owner, self.day, peer, @"待确认")) {
             [self stop:@"账号或记录不符，已停止。"]; return;
         }
@@ -663,17 +663,64 @@ static void DKControlNotice(NSString *message) {
         }
         if (!account) return;
         if (!ours && self.formats[account]) return;
-        id status = DKFirst(response, @[@"statusCode", @"status_code"]);
-        BOOL accepted = !status || ([status isKindOfClass:NSNumber.class] && [status integerValue] == 0);
-        BOOL confirmed = DKFlameConfirmed(response && response != NSNull.null, error != nil, accepted,
-            [DKRead(message, @"serverMessageID") longLongValue], account.longLongValue, DKUID(DKRead(message, @"sender")).longLongValue);
+        id status = DKFirst(response, @[@"statusCode", @"status_code", @"status", @"code"]);
+        BOOL hasStatus = status != nil && status != NSNull.null;
+        BOOL isNumeric = NO;
+        long long statusCode = 0;
+        if ([status isKindOfClass:NSNumber.class]) {
+            isNumeric = YES;
+            statusCode = [status longLongValue];
+        } else if ([status isKindOfClass:NSString.class]) {
+            NSString *trimmed = [(NSString *)status stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            if (trimmed.length) {
+                NSScanner *scanner = [NSScanner scannerWithString:trimmed];
+                isNumeric = [scanner scanLongLong:&statusCode] && scanner.isAtEnd;
+            }
+        }
+        BOOL accepted = DKFlameReceiptStatusAccepted(hasStatus, isNumeric, statusCode);
+        long long serverID = [DKFirst(message, @[@"serverMessageID", @"serverMessageId", @"svrMessageId", @"server_message_id"]) longLongValue];
+        if (serverID <= 0) {
+            serverID = [DKFirst(response, @[@"serverMessageId", @"serverMessageID", @"server_message_id", @"messageId", @"msgId"]) longLongValue];
+        }
+        long long msgSender = DKUID(DKFirst(message, @[@"sender", @"senderID", @"senderUid", @"fromUid"])).longLongValue;
+        id msgStatus = DKFirst(message, @[@"status", @"sendStatus", @"messageStatus"]);
+        BOOL statusSent = [msgStatus isKindOfClass:NSNumber.class] && ([msgStatus integerValue] == 2 || [msgStatus integerValue] == 5);
+        BOOL confirmed = DKFlameReceiptConfirmed(response && response != NSNull.null, error != nil, accepted,
+            serverID, account.longLongValue, msgSender, ours, statusSent);
         if (ours) DKIMCount(error ? @"receipt_failed" : confirmed ? @"receipt_verified" : @"receipt_uncertain");
         if (ours) {
             if (error) {
                 DKMark(account, self.day, self.peer, @"失败");
                 [self stop:@"抖音未接受消息，已停止。请在原生会话检查提示。"]; return;
             }
-            if (!confirmed) { [self stop:@"原生回执状态不明，已停止。"]; return; }
+            if (!confirmed) {
+                // First callback (e.g. didReceiveResponse: before didReceiveAsyncResponse:) may arrive before
+                // serverMessageID is populated on the message object. Wait for a follow-up callback or DB sync.
+                NSString *token = self.request;
+                NSString *pendingOwner = self.owner;
+                NSString *pendingPeer = self.peer;
+                id pendingSender = self.pendingSender;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    if (![self.request isEqual:token] || ![self.owner isEqual:pendingOwner] || ![self.peer isEqual:pendingPeer]) return;
+                    @try {
+                        id chatObj = DKDirectChat(DKManagerForSender(pendingSender, pendingOwner), pendingSender, pendingOwner, pendingPeer);
+                        id lastMsg = DKRead(chatObj, @"lastMessage");
+                        NSString *lastMid = DKString(DKRead(lastMsg, @"identifier"));
+                        long long lastSvrID = [DKFirst(lastMsg, @[@"serverMessageID", @"serverMessageId", @"svrMessageId", @"server_message_id"]) longLongValue];
+                        BOOL sameMsg = lastMid.length && [lastMid isEqual:token];
+                        BOOL byOwner = [DKUID(DKFirst(lastMsg, @[@"sender", @"senderID", @"senderUid", @"fromUid"])) isEqual:pendingOwner];
+                        if (sameMsg && (lastSvrID > 0 || byOwner)) {
+                            DKIMCount(@"receipt_verified_db");
+                            if (!DKMark(pendingOwner, self.day, pendingPeer, @"今日已发送")) { [self stop:@"回执保存失败，已停止。"]; return; }
+                            self.sent++;
+                            self.request = nil;
+                            [self changed];
+                            dispatch_async(dispatch_get_main_queue(), ^{ [self next]; });
+                        }
+                    } @catch (__unused NSException *e) {}
+                });
+                return;
+            }
             if (!DKMark(account, self.day, self.peer, @"今日已发送")) { [self stop:@"回执保存失败，已停止。"]; return; }
             self.sent++;
             self.request = nil;

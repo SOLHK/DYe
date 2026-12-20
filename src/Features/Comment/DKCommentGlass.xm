@@ -618,7 +618,7 @@ static void DKApplyContinuousBottomCornersToView(UIView *view, CGFloat radius) {
 
 // Keep UIKit's unmodified geometry separate from the last frame we applied.
 // The host measures the next page from the previous panel width on scroll.
-static char kDKSheetFrames, kDKSheetClips, kDKSheetBusy;
+static char kDKSheetFrames, kDKSheetClips, kDKSheetBusy, kDKSheetManagedPanelKey;
 static CGRect DKSheetSource(UIView *view) {
     NSArray *pair = objc_getAssociatedObject(view, &kDKSheetFrames);
     return pair && CGRectEqualToRect([pair[1] CGRectValue], view.frame) ? [pair[0] CGRectValue] : view.frame;
@@ -640,6 +640,23 @@ static void DKSheetFrame(UIView *view, CGRect frame, BOOL apply) {
         frame = [saved[0] CGRectValue];
     }
     if (!CGRectEqualToRect(current, frame)) view.frame = frame;
+}
+
+static CGRect DKCommentClampedFloatingPanelFrame(UIView *panel, CGRect rawFrame) {
+    UIView *sv = panel.superview;
+    if (!sv || rawFrame.size.height <= 0.0) return rawFrame;
+    CGFloat width = sv.bounds.size.width;
+    if (width < 280.0 || DKCommentFullPanelOnScreen()) return rawFrame;
+    if (rawFrame.origin.y <= 1.0 && rawFrame.size.height >= sv.bounds.size.height - 2.0) return rawFrame;
+    CGFloat side = DKSheetSide(width);
+    CGFloat safe = sv.window.safeAreaInsets.bottom;
+    CGFloat bottom = CGRectGetMinY(sv.bounds) + DKSheetBottom(sv.bounds.size.height, safe);
+    CGFloat travel = MAX(0.0, CGRectGetMaxY(rawFrame) - CGRectGetMaxY(sv.bounds));
+    CGRect adjusted = rawFrame;
+    adjusted.origin.x = CGRectGetMinX(sv.bounds) + side;
+    adjusted.size.width = width - 2.0 * side;
+    adjusted.size.height = MAX(0.0, bottom + travel - CGRectGetMinY(adjusted));
+    return adjusted;
 }
 
 // Swift's resting composer uses screen-width slots even when its parent is narrower.
@@ -753,6 +770,7 @@ void DKCommentSyncPanelContinuousTopCorners(UIViewController *controller) {
     BOOL fullscreen = DKCommentFullPanelOnScreen();
     UIView *sv = panel.superview;
     if (!sv || objc_getAssociatedObject(panel, &kDKSheetBusy)) return;
+    objc_setAssociatedObject(panel, &kDKSheetManagedPanelKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(panel, &kDKSheetBusy, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     gLastController = controller;
     gLastPanelSlot = panel;
@@ -2298,6 +2316,48 @@ void DKCommentGlassRefreshActiveController(void) {
 
 #pragma mark - Hook
 
+%group DKCommentFloatingSheetHooks
+
+%hook UIView
+
+- (void)setFrame:(CGRect)frame {
+    if (objc_getAssociatedObject(self, &kDKSheetManagedPanelKey)
+        && !objc_getAssociatedObject(self, &kDKSheetBusy)
+        && DKPrefBool(DKKeyCommentFloatingSheet)
+        && CGAffineTransformIsIdentity(self.transform)) {
+        CGRect clamped = DKCommentClampedFloatingPanelFrame(self, frame);
+        if (!CGRectEqualToRect(clamped, frame)) {
+            NSArray *saved = objc_getAssociatedObject(self, &kDKSheetFrames);
+            NSValue *native = saved ? saved[0] : [NSValue valueWithCGRect:frame];
+            objc_setAssociatedObject(self, &kDKSheetFrames,
+                                     @[native, [NSValue valueWithCGRect:clamped]],
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            frame = clamped;
+        }
+    }
+    %orig(frame);
+}
+
+- (void)setCenter:(CGPoint)center {
+    if (objc_getAssociatedObject(self, &kDKSheetManagedPanelKey)
+        && !objc_getAssociatedObject(self, &kDKSheetBusy)
+        && DKPrefBool(DKKeyCommentFloatingSheet)
+        && !DKCommentFullPanelOnScreen()) {
+        UIView *sv = self.superview;
+        CGFloat width = sv.bounds.size.width;
+        if (sv && width >= 280.0 && self.bounds.size.height > 0.0
+            && !(self.bounds.size.height >= sv.bounds.size.height - 2.0
+                 && center.y <= sv.bounds.size.height * 0.5 + 2.0)) {
+            center.x = CGRectGetMidX(sv.bounds);
+        }
+    }
+    %orig(center);
+}
+
+%end
+
+%end
+
 // 面板生命周期由 DKCommentBottomBar 统一驱动，玻璃在处理输入栏状态后同步一次。
 %group DKCommentGlassHooks
 
@@ -2695,6 +2755,8 @@ static void DKCommentNotifyInputContainerGeometryChanged(UIView *view) {
             DKCommentGlassRefreshActiveController();
         });
     });
+
+    %init(DKCommentFloatingSheetHooks);
 
     if (DKGlassOSAvailable()) {
         %init(DKCommentGlassHooks);
