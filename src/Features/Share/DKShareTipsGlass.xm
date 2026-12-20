@@ -2,47 +2,43 @@
 //  DKShareTipsGlass.xm
 //  分享成功提示液态玻璃：把「已私信给 xxx」那张白卡片换成系统液态玻璃。
 //  头像不接管；黑系文字按材质与系统深浅改色，彩色文字不动。
-//  与分享面板共用材质设置（DYKillerSharePanelGlass / DYKillerSharePanelGlassClear）。
+//  提示独立开关，沿用分享面板的清透材质偏好。
 //
 
 #import "DouyinHeaders.h"
 #import "DKGlassFlexView.h"
 #import "DKGlassGuard.h"
 #import "DKKeys.h"
+#import "DKSettings.h"
 #import "DKUtils.h"
 
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 
 static const NSTimeInterval kDKTipsGlassAnimation = 0.25;
-static const CGFloat kDKTipsRadiusFloor = 12.0;
 
 static char kFillColorKey;
 static char kFillOpaqueKey;
 static char kSlotGlassKey;
 static char kShareViewKey;
+static char kTipsHiddenKey;
 static char kGlassClearKey;
 static char kGlassStyleKey;
 static char kGlassMaterializingKey;
 
 static NSHashTable *gGlassCarriers;
 static NSHashTable<AWEIMBottomTipsContainerView *> *gContainers;
-static BOOL gEverAttached = NO;
 static __weak UIWindowScene *gObservedScene = nil;
 static UIUserInterfaceStyle gGlassStyle = UIUserInterfaceStyleUnspecified;
 
 #pragma mark - 开关与材质
 
 static BOOL DKTipsEnabled(void) {
-    return DKGlassOSAvailable() && DKPrefBool(DKKeySharePanelGlass);
+    return DKGlassOSAvailable() && !DKPrefBool(DKKeyHideShareSuccessTip);
 }
 
 static BOOL DKTipsUsesClear(void) {
     return DKGlassOSAvailable() && DKPrefBool(DKKeySharePanelGlassClear);
-}
-
-static BOOL DKTipsColorOpaque(UIColor *color) {
-    return color && CGColorGetAlpha(color.CGColor) >= 0.99;
 }
 
 static UIUserInterfaceStyle DKTipsStyleForView(UIView *view) {
@@ -220,7 +216,7 @@ static AWEIMBottomTipsContainerView *DKTipsContainerOf(UIView *view) {
 
 // 不透明底清成透明时必须一并清 opaque，否则该区域的渲染结果未定义。
 static void DKTipsClearFill(UIView *view) {
-    if (!view || !DKTipsColorOpaque(view.backgroundColor)) return;
+    if (!view.backgroundColor || CGColorGetAlpha(view.backgroundColor.CGColor) <= 0.0) return;
     if (!objc_getAssociatedObject(view, &kFillColorKey)) {
         objc_setAssociatedObject(view, &kFillColorKey,
                                  view.backgroundColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -229,7 +225,6 @@ static void DKTipsClearFill(UIView *view) {
     }
     view.backgroundColor = UIColor.clearColor;
     view.opaque = NO;
-    gEverAttached = YES;
 }
 
 static void DKTipsRestoreFill(UIView *view) {
@@ -244,24 +239,11 @@ static void DKTipsRestoreFill(UIView *view) {
 
 #pragma mark - 卡片
 
-static UICornerConfiguration *DKTipsCornerConfig(UIView *container, UIView *shareView)
-    API_AVAILABLE(ios(26.0)) {
-    CGFloat radius = container.layer.cornerRadius;
-    if (radius <= 0.0) radius = shareView.layer.cornerRadius;
-    if (radius <= 0.0) radius = kDKTipsRadiusFloor;
-    return [UICornerConfiguration configurationWithUniformRadius:[UICornerRadius fixedRadius:radius]];
-}
-
 static UIVisualEffectView *DKTipsAttachCard(AWEIMBottomTipsContainerView *container,
                                             UIView *shareView)
     API_AVAILABLE(ios(26.0)) {
     DKTipsClearFill(container);
     DKTipsClearFill(shareView);
-    if (!objc_getAssociatedObject(container, &kFillColorKey)
-        && !objc_getAssociatedObject(shareView, &kFillColorKey)) {
-        return nil;
-    }
-
     UIVisualEffectView *glass = objc_getAssociatedObject(container, &kSlotGlassKey);
     if (!glass) {
         if ([container.subviews.firstObject isKindOfClass:UIVisualEffectView.class]) return nil;
@@ -269,18 +251,19 @@ static UIVisualEffectView *DKTipsAttachCard(AWEIMBottomTipsContainerView *contai
         ((DKGlassFlexView *)glass).flexSourceView = container;
         objc_setAssociatedObject(container, &kSlotGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [gGlassCarriers addObject:glass];
-        gEverAttached = YES;
+        glass.cornerConfiguration = [UICornerConfiguration capsuleConfiguration];
     }
-    glass.cornerConfiguration = DKTipsCornerConfig(container, shareView);
     DKTipsPlaceGlass(glass, container);
     return glass;
 }
 
 static void DKTipsDetachCard(AWEIMBottomTipsContainerView *container, UIView *shareView) {
     UIView *glass = objc_getAssociatedObject(container, &kSlotGlassKey);
-    [gGlassCarriers removeObject:glass];
-    [glass removeFromSuperview];
-    objc_setAssociatedObject(container, &kSlotGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (glass) {
+        [gGlassCarriers removeObject:glass];
+        [glass removeFromSuperview];
+        objc_setAssociatedObject(container, &kSlotGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     DKTipsRestoreFill(container);
     DKTipsRestoreFill(shareView);
 }
@@ -289,28 +272,40 @@ static void DKTipsDetachCard(AWEIMBottomTipsContainerView *container, UIView *sh
 
 static void DKTipsRestore(AWEIMBottomTipsContainerView *container) {
     if (!container) return;
-    UIView *shareView = objc_getAssociatedObject(container, &kShareViewKey)
-        ?: DKTipsShareViewIn(container);
+    UIView *shareView = objc_getAssociatedObject(container, &kShareViewKey);
+    if (objc_getAssociatedObject(container, &kTipsHiddenKey)) {
+        container.hidden = NO;
+        objc_setAssociatedObject(container, &kTipsHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     DKGlassRestoreInkText(shareView);
     DKTipsDetachCard(container, shareView);
     objc_setAssociatedObject(container, &kShareViewKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [gContainers removeObject:container];
 }
 
-static void DKTipsSync(AWEIMBottomTipsContainerView *container) API_AVAILABLE(ios(26.0)) {
+static void DKTipsSync(AWEIMBottomTipsContainerView *container) {
     if (!container) return;
-    BOOL enabled = DKTipsEnabled();
-    if (!enabled && !gEverAttached) return;
-    if (!enabled) {
-        DKTipsRestore(container);
+    UIView *shareView = DKTipsShareViewIn(container);
+    UIView *previous = objc_getAssociatedObject(container, &kShareViewKey);
+    if (previous && previous != shareView) DKTipsRestore(container);
+    if (!shareView) return;
+    if (previous != shareView) {
+        [gContainers addObject:container];
+        objc_setAssociatedObject(container, &kShareViewKey, shareView, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    // 保留宿主的 show、计时和清理流程，隐藏整条提示以避免透明区域拦截触摸。
+    if (DKPrefBool(DKKeyHideShareSuccessTip)) {
+        if (!container.hidden) {
+            objc_setAssociatedObject(container, &kTipsHiddenKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            container.hidden = YES;
+        }
         return;
     }
-
-    UIView *shareView = DKTipsShareViewIn(container);
-    if (!shareView) return;
-
-    [gContainers addObject:container];
-    objc_setAssociatedObject(container, &kShareViewKey, shareView, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (objc_getAssociatedObject(container, &kTipsHiddenKey)) {
+        objc_setAssociatedObject(container, &kTipsHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        container.hidden = NO;
+    }
+    if (!DKGlassOSAvailable() || !container.window) return;
     DKTipsObserveStyle(container);
 
     UIUserInterfaceStyle style = DKTipsStyleForView(container);
@@ -336,12 +331,25 @@ static void DKTipsSync(AWEIMBottomTipsContainerView *container) API_AVAILABLE(io
 
 - (void)show {
     %orig;
-    if (@available(iOS 26.0, *)) DKTipsSync(self);
+    DKTipsSync(self);
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window) DKTipsSync(self);
+    else if (objc_getAssociatedObject(self, &kShareViewKey)) DKTipsRestore(self);
+}
+
+- (void)setContentView:(UIView *)content {
+    UIView *previous = objc_getAssociatedObject(self, &kShareViewKey);
+    if (previous && content != previous) DKTipsRestore(self);
+    %orig;
+    if ([content isKindOfClass:%c(AWEIMBottomShareTipsView)]) DKTipsSync(self);
 }
 
 - (void)layoutSubviews {
     %orig;
-    if (@available(iOS 26.0, *)) DKTipsSync(self);
+    DKTipsSync(self);
 }
 
 %end
@@ -350,12 +358,12 @@ static void DKTipsSync(AWEIMBottomTipsContainerView *container) API_AVAILABLE(io
 
 - (void)layoutSubviews {
     %orig;
-    if (@available(iOS 26.0, *)) DKTipsSync(DKTipsContainerOf(self));
+    DKTipsSync(DKTipsContainerOf(self));
 }
 
 - (void)updateTipsLabelWithText:(id)text {
     %orig;
-    if (@available(iOS 26.0, *)) DKTipsSync(DKTipsContainerOf(self));
+    DKTipsSync(DKTipsContainerOf(self));
 }
 
 %end
@@ -366,8 +374,15 @@ static void DKTipsSync(AWEIMBottomTipsContainerView *container) API_AVAILABLE(io
     gGlassCarriers = [NSHashTable weakObjectsHashTable];
     gContainers = [NSHashTable weakObjectsHashTable];
 
+    DKSettingsRegister(DKKeyHideShareSuccessTip, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeInvertedSwitch(DKKeyHideShareSuccessTip, @"显示私信分享成功提示",
+            @"关闭后不显示「已私信给… / 捎句话」提示，不影响发送和其他通知。");
+        return DKSettingsOnChange(item, ^{
+            for (AWEIMBottomTipsContainerView *container in gContainers.allObjects) DKTipsSync(container);
+        });
+    });
+    %init(DKShareTipsGlassHooks);
     if (DKGlassOSAvailable()) {
-        %init(DKShareTipsGlassHooks);
         [NSNotificationCenter.defaultCenter addObserverForName:DKPluginAppearanceDidChangeNotification
                                                         object:nil
                                                          queue:NSOperationQueue.mainQueue

@@ -352,6 +352,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
         DKSection(@"分享面板", @[
             DKRow(DKKeySharePanelGlass, @"ic_share_outlined"),
             DKRow(DKKeySharePanelFloatingSheet, @"ic_share_outlined"),
+            DKRow(DKKeyHideShareSuccessTip, @"ic_share_outlined"),
         ]),
         DKSection(@"图文详情页", @[
             DKRow(DKKeyNoteDetailGlass, @"ic_image_outlined_20"),

@@ -3,5 +3,7 @@
 set -euo pipefail
 
 # The two Theos targets share .theos and must run sequentially.
-make selfsign-arm64 FINALPACKAGE=1
-make selfsign-arm64e FINALPACKAGE=1
+for arch in arm64 arm64e; do
+    echo "Building Dye ${arch} with $(command -v make)"
+    make "selfsign-${arch}" FINALPACKAGE=1
+done

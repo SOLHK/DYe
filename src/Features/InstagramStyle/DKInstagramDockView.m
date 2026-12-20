@@ -296,10 +296,10 @@ static void DKInsApplyButtonPose(UIView *button, UILabel *cachedCaption, CATrans
                                                        top * t.m22, bottom * t.m22, t.m42);
         CALayer *capLayer = caption.layer;
         float capOp = (float)pose.alpha;
-        BOOL hideCap = (capOp <= 0.002f);
-        if (capLayer.hidden != hideCap) capLayer.hidden = hideCap;
-        if (fabsf(capLayer.opacity - capOp) > 0.002f) capLayer.opacity = capOp;
-        if (!hideCap) {
+        // 收起后仅让图层透明，避免边界反复跨过阈值时切换 hidden、重新布局原生按钮。
+        if (capOp <= 0.002f) capOp = 0.0f;
+        if (capLayer.opacity != capOp) capLayer.opacity = capOp;
+        if (capOp > 0.0f) {
             CATransform3D ct = CATransform3DIdentity;
             ct.m11 = pose.scale;
             ct.m22 = pose.scale;
@@ -456,7 +456,7 @@ static void DKInsApplyButtonPose(UIView *button, UILabel *cachedCaption, CATrans
                         strongSelf->_atRestApplied = NO;
                         [strongSelf applyCurrentDockPose];
                     }
-                } else {
+                } else if (strongSelf->_dockFrame.settled || !strongSelf->_platterGlassProbed) {
                     // A theme reload can replace the effect without rebuilding the platter.
                     [strongSelf applyNativePlatterGlassIfNeeded];
                 }
@@ -1712,6 +1712,7 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
                 CGFloat barMidY = CGRectGetMidY(_nativeTabBar.bounds);
                 _nativeHostAtRest = CGPointMake(CGRectGetMidX(rest) + (barMidX - platterMidX) * _nativeBaseScaleX,
                                                 CGRectGetMidY(rest) + (barMidY - platterMidY) * _nativeBaseScaleY);
+                _nativeTabBar.center = _nativeHostAtRest;
             }
         } @finally {
             [CATransaction commit];
@@ -2224,7 +2225,7 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
     _layoutCapsuleFrame = CGRectMake(layMidX - layW * 0.5, layMidY - layH * 0.5, layW, layH);
 
     // 3. 单管线纯 GPU 2D 弹性合成：
-    //    将弹性拉伸与微折射位移以零死区 C2 连续形式直接合入顶层宿主 transform + center，
+    //    将弹性拉伸与微折射位移合入顶层宿主的仿射变换，
     //    彻底避免在 120Hz 动画期间改写 iOS 26/27 _UITabBarPlatterView.layer.sublayerTransform
     //    触发 UIGlassEffect/CABackdropLayer 重投影掉帧，同时完整保留物理引擎全部弹性、压扁反补偿与透镜滞后。
     CGFloat visibleGlass = (CGFloat)DKDockLimit((visH - 8.0) / 18.0, 0.0, 1.0);
@@ -2259,15 +2260,16 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
         CGFloat scaleY = _nativeBaseScaleY * finalRenderSy;
         CGPoint barCenter = CGPointMake(capMidX + (CGFloat)warpTx + (barMidX - platterMidX) * scaleX,
                                         capMidY + (CGFloat)warpTy + (barMidY - platterMidY) * scaleY);
-        CGAffineTransform barT = CGAffineTransformMakeScale(scaleX, scaleY);
-        CGAffineTransform curBarT = _nativeTabBar.transform;
+        // 保持原生 UITabBar 的布局中心固定。位移和缩放同一次提交，接管时读回同一组变换。
+        CALayer *barLayer = _nativeTabBar.layer;
+        CGPoint position = barLayer.position;
+        CGAffineTransform barT = CGAffineTransformMake(scaleX, 0, 0, scaleY,
+                                                       barCenter.x - position.x, barCenter.y - position.y);
+        CGAffineTransform curBarT = barLayer.affineTransform;
         if (fabs(curBarT.a - barT.a) > 1e-4 || fabs(curBarT.d - barT.d) > 1e-4
-            || fabs(curBarT.b) > 1e-4 || fabs(curBarT.c) > 1e-4) {
-            _nativeTabBar.transform = barT;
-        }
-        if (fabs(_nativeTabBar.center.x - barCenter.x) > 0.005
-            || fabs(_nativeTabBar.center.y - barCenter.y) > 0.005) {
-            _nativeTabBar.center = barCenter;
+            || fabs(curBarT.b) > 1e-4 || fabs(curBarT.c) > 1e-4
+            || fabs(curBarT.tx - barT.tx) > 0.005 || fabs(curBarT.ty - barT.ty) > 0.005) {
+            barLayer.affineTransform = barT;
         }
         if (_nativeTabBar.userInteractionEnabled != dockInteractive) _nativeTabBar.userInteractionEnabled = dockInteractive;
         // 同步隐藏原生选区透镜与 DestOutView，并在玻璃完全收成细短线后彻底隐去 _nativeTabBar，消除小横条残余黑块。

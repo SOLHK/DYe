@@ -267,6 +267,15 @@ static inline double DKDockFrameDelta(double *previous, double timestamp, double
     return fmin(dt, fmax(1.0 / 30.0, 2.0 * fallback));
 }
 
+// 手势预测使用下一次呈现时间，积分也应跨相邻的呈现时间。变频时上一帧的间隔可能不同。
+static inline double DKDockPresentationDelta(double *previous, double timestamp, double target) {
+    if (!(target > timestamp)) target = timestamp + 1.0 / 120.0;
+    if (target <= *previous) return 0.0;
+    double dt = target - (*previous > 0.0 ? *previous : timestamp);
+    *previous = target;
+    return fmin(dt, 1.0 / 30.0);
+}
+
 // Compare against the last pose actually submitted to CA. Accumulated small
 // movements eventually cross the threshold; a velocity-only decay or an
 // endpoint-invisible directionBlend change does not repaint every layer.

@@ -29,6 +29,8 @@ jobs:
     # Keep the iOS 26 SDK/simulator required by the glass tab bar. The standard Intel
     # image has the same SDK generation and avoids confirmed arm64 runner capacity failures.
     runs-on: macos-26-intel
+    # Limit the whole fast job, including runner failures before make emits output.
+    timeout-minutes: ${{ github.ref == 'refs/heads/test' && inputs.run_full_tests != true && !contains(github.event.head_commit.message, '[full-ci]') && 15 || 360 }}
     outputs:
       version: ${{ steps.package.outputs.version }}
     env:
@@ -51,8 +53,10 @@ jobs:
 
       - name: Decide build mode (fast packaging vs full test suite)
         id: mode
+        env:
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
-          if [[ "${{ github.ref }}" == "refs/heads/main" || "${{ inputs.run_full_tests }}" == "true" || "${{ github.event.head_commit.message }}" == *"[full-ci]"* ]]; then
+          if [[ "${{ github.ref }}" == "refs/heads/main" || "${{ inputs.run_full_tests }}" == "true" || "$COMMIT_MESSAGE" == *"[full-ci]"* ]]; then
             echo "full_tests=true" >> "$GITHUB_OUTPUT"
           else
             echo "full_tests=false" >> "$GITHUB_OUTPUT"

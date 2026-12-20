@@ -2599,22 +2599,36 @@ static void DKSyncCommentMetadata(UIView *view) {
 
 %end
 
-// 艾特面板（点工具栏「@」拉起）的底色**唯一**来自 obtainPanelColor：39.9.0 反汇编实测本类内
-// 5 处引用，5 处的返回值都直接进 setBackgroundColor:（横排头像的 collection view、headerView、
-// 搜索结果表、两个 footer 与出错页），没有一处当文字色用。
-//
-// 从取色口返回透明，等于抖音无论什么时候画、画在哪个视图、画几次，拿到的都是透明色——
-// 不存在「我们扫完它才画」的时序洞，也不用为没见过的形态（搜索结果 / 加载 / 出错）补扫描。
-// 与 enableCommentRenderingOptimize: 同一种手法：只改纯取色方法的返回值，不吞有副作用的调用。
+// 悬浮编辑卡和一体式悬浮面板会摘下整条输入栏玻璃。@ 列表首次取色时还没有 window。
+static BOOL DKCommentSearchUsesGlass(void) {
+    return DKCommentGlassEnabled() || DKPrefBool(DKKeyCommentFloatingEditCard);
+}
+
 %group DKCommentSearchPanelHook
 
 %hook AWECommentSearchViewController
 
 - (id)obtainPanelColor {
-    // 判据只问「输入区玻璃此刻在不在屏」，**不问自己在不在那棵树里**：这几个取色点是懒加载
-    // getter，第一次调用时 view 还没挂进输入容器，用层级判定会在冷启动首次原样返回白色，
-    // 正是要修的那个洞。艾特面板只为评论输入而生，输入区玻璃亮着时它就是被我们垫着的那块。
-    return DKCommentGlassEnabled() && DKUsableInputGlass() ? UIColor.clearColor : %orig;
+    return DKCommentSearchUsesGlass() ? UIColor.clearColor : %orig;
+}
+%end
+%end
+
+%group DKCommentSearchLayoutHook
+%hook AWECommentSearchViewController
+
+- (void)viewDidLayoutSubviews {
+    %orig;
+    UIView *panel = self.viewIfLoaded;
+    if (!panel || !DKCommentSearchUsesGlass()) return;
+    // 横排头像列表可比悬浮编辑卡更宽，按 @ 面板自身宽度处理复用后的满幅底板。
+    DKClearCoverColor(panel, YES);
+    DKClearCoverLayers(panel, kDKInputCoverWalkDepth);
+    if (gDarkInkActive) {
+        DKApplyDarkInkToViewTree(panel, 0);
+    } else {
+        DKGlassApplyInkText(panel, DKCommentGlassUsesClearMaterial(), DKGlassStyleForView(panel));
+    }
 }
 
 %end
@@ -2783,6 +2797,9 @@ static void DKCommentNotifyInputContainerGeometryChanged(UIView *view) {
         }
 
         Class searchPanel = NSClassFromString(@"AWECommentSearchViewController");
+        if (searchPanel) {
+            %init(DKCommentSearchLayoutHook);
+        }
         if ([searchPanel instancesRespondToSelector:@selector(obtainPanelColor)]) {
             %init(DKCommentSearchPanelHook);
         }

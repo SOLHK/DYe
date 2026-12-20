@@ -346,6 +346,13 @@ static void check_sparse_touch_delivery(void) {
     CHECK(fabs(DKDockFrameDelta(&last, 10.010, 10.005) - .010) < 1e-8);
     CHECK(fabs(DKDockFrameDelta(&last, 10.007, 10.015) - .008) < 1e-8);
     CHECK(last == 10.010);
+    double presented = 0.0;
+    double tick = 1.0 / 120.0;
+    CHECK(fabs(DKDockPresentationDelta(&presented, 10, 10 + tick) - tick) < 1e-8);
+    CHECK(fabs(DKDockPresentationDelta(&presented, 10 + tick, 10 + 3 * tick) - 2 * tick) < 1e-8);
+    CHECK(DKDockPresentationDelta(&presented, 10 + 2 * tick, 10 + 3 * tick) == 0.0);
+    CHECK(fabs(DKDockPresentationDelta(&presented, 10 + 3 * tick, 10 + 4 * tick) - tick) < 1e-8);
+    CHECK(DKDockPresentationDelta(&presented, 10.2, 10.2 + tick) <= 1.0 / 30);
     for (int hz = 60; hz <= 120; hz *= 2) {
         double period = 1.0 / hz;
         for (int siri = 0; siri <= 1; ++siri) {

@@ -1001,6 +1001,42 @@ static void DKSearchRestoreThemedArtifacts(void) {
     gDKSearchThemeMutating = NO;
 }
 
+// 综合结果的加载层、列表和列表 backgroundView 可在控制器布局后分别换色。
+// 只处理这些底板，不遍历可见 cell，也不把透明的加载层变成遮住结果的实色层。
+static void DKSearchSyncCanvas(UIView *view, UIColor *bg, BOOL opaque) {
+    if (!view || [view isKindOfClass:UIImageView.class]) return;
+    UIColor *color = view.backgroundColor;
+    if (opaque || DKSearchColorIsOpaqueLight(color, view.traitCollection)) {
+        DKSearchSetTrackedViewBg(view, bg);
+    }
+    CGColorRef fill = view.layer.backgroundColor;
+    if (fill && DKSearchColorIsOpaqueLight([UIColor colorWithCGColor:fill], view.traitCollection)) {
+        DKSearchSetTrackedLayerBg(view.layer, bg);
+        [view.layer removeAnimationForKey:@"backgroundColor"];
+    }
+}
+
+static void DKSearchSyncResultSurface(UIView *surface, UIColor *bg) {
+    BOOL list = [surface isKindOfClass:UICollectionView.class];
+    BOOL pager = [surface isKindOfClass:NSClassFromString(@"AWESearchSlidingScrollView")];
+    DKSearchSyncCanvas(surface, bg, list || pager || [surface isKindOfClass:NSClassFromString(@"SearchCachalotView")]);
+    if (pager) return;
+    if (list) {
+        DKSearchSyncCanvas(((UICollectionView *)surface).backgroundView, bg, NO);
+        return;
+    }
+    CGFloat width = CGRectGetWidth(surface.bounds);
+    for (UIView *part in surface.subviews) {
+        if ([part isKindOfClass:UICollectionView.class] && [part isKindOfClass:NSClassFromString(@"CachalotCollectionView")]) {
+            DKSearchSyncCanvas(part, bg, YES);
+            DKSearchSyncCanvas(((UICollectionView *)part).backgroundView, bg, NO);
+        } else if (width > 0 && CGRectGetWidth(part.bounds) >= width * 0.9 &&
+                   ![part isKindOfClass:UIControl.class] && ![part isKindOfClass:UILabel.class]) {
+            DKSearchSyncCanvas(part, bg, NO);
+        }
+    }
+}
+
 // 宿主在加载、切词和回到搜索中间页时重设底色。同步修正当前页的直接背景，
 // 不等下一轮 dispatch_async，也不在布局回调中递归扫描列表和 Lynx。
 static void DKSearchSyncPageBackground(UIViewController *vc) {
@@ -1011,7 +1047,7 @@ static void DKSearchSyncPageBackground(UIViewController *vc) {
     UIColor *bg = DKSearchUnifiedDarkColor();
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    DKSearchSetTrackedViewBg(root, bg);
+    DKSearchSyncCanvas(root, bg, YES);
     if (owner != vc) DKSearchSetTrackedViewBg(owner.viewIfLoaded, bg);
     CGFloat width = CGRectGetWidth(root.bounds);
     for (UIView *host in root.subviews) {
@@ -1025,13 +1061,9 @@ static void DKSearchSyncPageBackground(UIViewController *vc) {
                     DKSearchColorIsOpaqueDark(host.backgroundColor, host.traitCollection))) {
             DKSearchSetTrackedViewBg(host, bg);
         }
-        if ([name isEqualToString:@"SearchCachalotView"] || [name isEqualToString:@"AWESeachFullPageLoadingView"]) {
-            for (UIView *part in host.subviews) {
-                if (CGRectGetWidth(part.bounds) >= width * 0.90 && ![part isKindOfClass:UIImageView.class]
-                    && (DKSearchColorIsOpaqueLight(part.backgroundColor, part.traitCollection) ||
-                        DKSearchColorIsOpaqueDark(part.backgroundColor, part.traitCollection)))
-                    DKSearchSetTrackedViewBg(part, bg);
-            }
+        if ([name isEqualToString:@"SearchCachalotView"] || [name isEqualToString:@"AWESeachFullPageLoadingView"] ||
+            [name isEqualToString:@"AWESearchFullPageLoadingView"]) {
+            DKSearchSyncResultSurface(host, bg);
         }
     }
     [CATransaction commit];
@@ -1757,13 +1789,107 @@ static void DKSearchQueryChanged(UIViewController *vc, id text) {
 
 %group DKSearchLoadingBackground
 %hook AWEGeneralSearchCachalotViewController
+- (void)viewDidLoad {
+    %orig;
+    DKSearchSyncPageBackground((id)self);
+}
 - (void)viewDidLayoutSubviews {
     %orig;
     DKSearchSyncPageBackground((id)self);
 }
+%end
+%end
+
+%group DKSearchLoadingUpdate
+%hook AWEGeneralSearchCachalotViewController
 - (void)p_updateLoadingView {
     %orig;
     DKSearchSyncPageBackground((id)self);
+}
+%end
+%end
+
+// 首次挂窗时同步已有底色。
+static void DKSearchSyncMountedCanvas(UIView *surface) {
+    if (gDKSearchThemeMutating || !surface.window) return;
+    UIViewController *owner = DKSearchOwningSearchVC(surface);
+    if (!owner || !DKSearchEffectiveDarkForVC(owner, surface)) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    DKSearchSyncResultSurface(surface, DKSearchUnifiedDarkColor());
+    [CATransaction commit];
+}
+
+// 切词时，宿主可能在布局之后直接给列表、滚动容器或加载层写白底。
+// 在原 setter 前替换颜色，保留最新的宿主值供浅色还原，不递归触发 setter。
+static UIColor *DKSearchCanvasColor(UIView *surface, UIColor *color) {
+    if (gDKSearchThemeMutating || !surface.window || !DKSearchColorIsOpaqueLight(color, surface.traitCollection))
+        return color;
+    UIViewController *owner = DKSearchOwningSearchVC(surface);
+    if (!owner || !DKSearchEffectiveDarkForVC(owner, surface)) return color;
+    UIColor *bg = DKSearchUnifiedDarkColor();
+    objc_setAssociatedObject(surface, &kDKSearchOrigViewBgKey, color, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(surface, &kDKSearchAppliedViewBgKey, bg, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    DKSearchTrackThemedView(surface);
+    return bg;
+}
+
+%group DKSearchResultPager
+%hook AWESearchSlidingScrollView
+- (void)didMoveToWindow {
+    %orig;
+    DKSearchSyncMountedCanvas((UIView *)self);
+}
+- (void)setBackgroundColor:(UIColor *)color {
+    %orig(DKSearchCanvasColor((UIView *)self, color));
+}
+%end
+%end
+
+%group DKSearchResultCanvas
+%hook SearchCachalotView
+- (void)didMoveToWindow {
+    %orig;
+    DKSearchSyncMountedCanvas((id)self);
+}
+- (void)setBackgroundColor:(UIColor *)color {
+    %orig(DKSearchCanvasColor((UIView *)self, color));
+}
+%end
+%end
+
+%group DKSearchResultList
+%hook CachalotCollectionView
+- (void)didMoveToWindow {
+    %orig;
+    if ([[(UIView *)self superview] isKindOfClass:%c(SearchCachalotView)]) DKSearchSyncMountedCanvas((id)self);
+}
+- (void)setBackgroundColor:(UIColor *)color {
+    UIView *list = (UIView *)self;
+    if ([list.superview isKindOfClass:%c(SearchCachalotView)]) color = DKSearchCanvasColor(list, color);
+    %orig(color);
+}
+- (void)setBackgroundView:(UIView *)background {
+    %orig;
+    if (background && [[(UIView *)self superview] isKindOfClass:%c(SearchCachalotView)])
+        DKSearchSyncMountedCanvas((id)self);
+}
+%end
+%end
+
+@interface DKSearchLoadingCanvasTarget : UIView @end
+%group DKSearchLoadingCanvas
+%hook DKSearchLoadingCanvasTarget
+- (void)didMoveToWindow {
+    %orig;
+    DKSearchSyncMountedCanvas(self);
+}
+- (void)layoutSubviews {
+    %orig;
+    DKSearchSyncMountedCanvas(self);
+}
+- (void)setBackgroundColor:(UIColor *)color {
+    %orig(DKSearchCanvasColor((UIView *)self, color));
 }
 %end
 %end
@@ -2412,9 +2538,32 @@ void DKSearchInstallNativeHooks(void) {
         suggestionsInstalled = YES;
     }
     static BOOL loadingInstalled, middleGridInstalled, gridThemeInstalled, skinInstalled;
-    if (!loadingInstalled && class_getInstanceMethod(NSClassFromString(@"AWEGeneralSearchCachalotViewController"), @selector(p_updateLoadingView))) {
+    static BOOL resultPagerInstalled, resultCanvasInstalled, resultListInstalled, loadingCanvasInstalled;
+    Class results = NSClassFromString(@"AWEGeneralSearchCachalotViewController");
+    if (!loadingInstalled && results) {
         %init(DKSearchLoadingBackground);
+        if (class_getInstanceMethod(results, @selector(p_updateLoadingView))) {
+            %init(DKSearchLoadingUpdate);
+        }
         loadingInstalled = YES;
+    }
+    if (!resultPagerInstalled && NSClassFromString(@"AWESearchSlidingScrollView")) {
+        %init(DKSearchResultPager);
+        resultPagerInstalled = YES;
+    }
+    if (!resultCanvasInstalled && NSClassFromString(@"SearchCachalotView")) {
+        %init(DKSearchResultCanvas);
+        resultCanvasInstalled = YES;
+    }
+    if (!resultListInstalled && resultCanvasInstalled &&
+        [NSClassFromString(@"CachalotCollectionView") isSubclassOfClass:UICollectionView.class]) {
+        %init(DKSearchResultList);
+        resultListInstalled = YES;
+    }
+    Class loadingCanvas = NSClassFromString(@"AWESeachFullPageLoadingView") ?: NSClassFromString(@"AWESearchFullPageLoadingView");
+    if (!loadingCanvasInstalled && loadingCanvas) {
+        %init(DKSearchLoadingCanvas, DKSearchLoadingCanvasTarget = loadingCanvas);
+        loadingCanvasInstalled = YES;
     }
     if (!middleGridInstalled && class_getInstanceMethod(NSClassFromString(@"AWEDCFeedListViewController"), @selector(collectionView:willDisplayCell:forItemAtIndexPath:))) {
         %init(DKSearchMiddleGrid);

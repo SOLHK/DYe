@@ -359,9 +359,9 @@ static void DKInsDockSyncAppearance(AWENormalModeTabBar *bar, BOOL animateSelect
     }
     DKRefreshRateRecordUIAnimationTimestamp(link.timestamp,
         DKRefreshRateHardwareMaxFPS(gInsDockView.window.windowScene.screen));
-    double dt = DKDockFrameDelta(&gInsDockLastFrame, link.timestamp, link.targetTimestamp);
-    double presentationTime = link.targetTimestamp > link.timestamp
-        ? link.targetTimestamp : link.timestamp + dt;
+    double dt = DKDockPresentationDelta(&gInsDockLastFrame, link.timestamp, link.targetTimestamp);
+    if (dt <= 0) return;
+    double presentationTime = gInsDockLastFrame;
     double prevGeo = gInsDockProgress;
     DKDockMotionSetPhysicsEnabled(&gInsDockMotion, gInsCachedPhysicsEnabled ? 1 : 0);
     DKDockMotionSetVelocityAdaptive(&gInsDockMotion, gInsCachedVelocityAdaptive ? 1 : 0);
