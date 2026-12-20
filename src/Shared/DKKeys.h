@@ -208,6 +208,7 @@ static NSString *const DKKeyInteractionShareIcon = @"DYKillerInteractionShareIco
 // 透明度：0–100，默认 100；缩放：常规 50–100，默认 100；
 // 显示方式：0 显示 / 1 隐藏（不显示、仍可点击）/ 2 移除（不显示、不可点击，所在行收拢）。
 // 缩放与上移的范围登记在 DKAdjustRange.m，开启「扩展所有缩放与位移」后放宽。
+static NSString *const DKKeyRightRailSeparateGlass = @"DYKillerRightRailSeparateGlass";
 static NSString *const DKKeyRightRailGlass = @"DYKillerRightRailGlass";
 static NSString *const DKKeyInteractionIconAlpha  = @"DYKillerInteractionIconAlpha";
 static NSString *const DKKeyInteractionLabelAlpha = @"DYKillerInteractionLabelAlpha";

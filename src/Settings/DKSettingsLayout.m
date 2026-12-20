@@ -255,9 +255,12 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                 ]),
             ]),
             DKPage(@"互动按钮", @"ic_squaresplit_outlined_20", @[
+                DKSection(@"液态玻璃", @[
+                    DKRow(DKKeyRightRailGlass, @"ic_module_outlined_20"),
+                    DKRow(DKKeyRightRailSeparateGlass, @"ic_squaresplit_outlined_20"),
+                ]),
                 DKSection(@"透明度", @[
                     DKRow(DKKeyInteractionIconAlpha, @"ic_module_outlined_20"),
-                    DKRow(DKKeyRightRailGlass, @"ic_module_outlined_20"),
                     DKRow(DKKeyInteractionLabelAlpha, @"ic_text_outlined_20"),
                     DKRow(DKKeyAvatarAlpha, @"ic_user_outlined_20"),
                     DKRow(DKKeyMusicAlpha, @"ic_quaver_outlined_20"),
@@ -908,6 +911,7 @@ NSArray<NSString *> *DKSettingsLayoutRequires(NSString *key) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         requires = @{
+            DKKeyRightRailSeparateGlass: @[ DKKeyRightRailGlass ],
             DKKeyTopBarSelectedStyle:    @[ DKKeyTopBarGlass ],
             DKKeyTopBarGlassHeight:      @[ DKKeyTopBarGlass ],
             DKKeyTopBarGlassLength:      @[ DKKeyTopBarGlass ],

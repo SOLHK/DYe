@@ -1524,6 +1524,8 @@ void DKProgressOffsetRefreshDock(void) {
     }
 }
 
+static void DKProgressOffsetScheduleDockRefresh(void);
+
 void DKProgressOffsetFollowLiveDockTop(UIWindow *window, CGFloat windowDockTop, BOOL exact) {
     if (!NSThread.isMainThread || gDKProgressDockRefreshing || !window || !isfinite(windowDockTop)) return;
     // The Dock spring can finish while the custom page glide is still moving.
@@ -1537,10 +1539,9 @@ void DKProgressOffsetFollowLiveDockTop(UIWindow *window, CGFloat windowDockTop, 
                 break;
             }
         }
-        if (exact) {
-            DKProgressOffsetRefreshDock();
-            return;
-        }
+        // Use cached geometry even on the last display-link tick. Merge the
+        // final measurement with pending host layout after this callback.
+        if (exact) DKProgressOffsetScheduleDockRefresh();
     }
     if (!gDKProgressDockRoots.count || !DKProgressDockSpacingActive()) return;
     if (CGRectGetWidth(window.bounds) >= CGRectGetHeight(window.bounds)) return;
@@ -1559,9 +1560,17 @@ void DKProgressOffsetFollowLiveDockTop(UIWindow *window, CGFloat windowDockTop, 
             CGFloat storyManual = DKAdjustValue(DKKeyStoryIndicatorOffset);
 
             for (UIView *root in gDKProgressDockRoots) {
-                if (root.window != window || root.hidden || root.alpha <= 0.01) continue;
                 DKProgressDockRecord *record = objc_getAssociatedObject(root, &kDKProgressDockRecordKey);
                 if (!record || !record.managed || !record.hasMeasuredGeometry || record.trackingProgressGesture || record.inHostTemporaryOffset) continue;
+                // Reject the host's attached preload cells before walking up
+                // their hierarchy or converting any root coordinates.
+                UIView *cell = record.cellView;
+                if (cell && cachedTable && cell.superview == cachedTable && record.table == cachedTable &&
+                    cachedTableValid && (cell.hidden || !CGRectIntersectsRect(cell.frame, cachedActiveBand))) {
+                    record.deferredDockSync = YES;
+                    continue;
+                }
+                if (root.window != window || root.hidden || root.alpha <= 0.01) continue;
                 AWEPlayInteractionViewController *page = record.page;
                 if (page.viewIfLoaded != root || !CGAffineTransformIsIdentity(root.transform)) continue;
 
@@ -1595,7 +1604,6 @@ void DKProgressOffsetFollowLiveDockTop(UIWindow *window, CGFloat windowDockTop, 
                 }
                 if (!cachedTableValid || CGRectGetWidth(cachedViewport) <= 0.0) continue;
 
-                UIView *cell = record.cellView;
                 if (!cell || ![root isDescendantOfView:cell]) {
                     cell = nil;
                     for (UIView *v = root.superview; v && v != table; v = v.superview) {

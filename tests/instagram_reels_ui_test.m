@@ -52,6 +52,16 @@ static void expect(BOOL condition, NSString *message) {
     }
 }
 
+static UILabel *dockCaption(UIView *root, NSString *text) {
+    if ([root isKindOfClass:UILabel.class] && [root.accessibilityIdentifier isEqual:@"DYe.InsDock.Caption"]
+        && [((UILabel *)root).text isEqual:text]) return (UILabel *)root;
+    for (UIView *v in root.subviews) {
+        UILabel *label = dockCaption(v, text);
+        if (label) return label;
+    }
+    return nil;
+}
+
 static BOOL colorMatchesRGB(UIColor *color, NSUInteger rgb) {
     CGFloat red = 0, green = 0, blue = 0, alpha = 0;
     if (![color getRed:&red green:&green blue:&blue alpha:&alpha]) return NO;
@@ -495,6 +505,33 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
         if ([child isKindOfClass:UITabBar.class]) { nativeDock = (UITabBar *)child; break; }
     }
     expect(nativeDock.items.count == 5, @"Light dock renders all five native tabs");
+    dock.visibleTabMask = 0x1e;
+    [dock setSelectedTab:DKInsBottomTabReels animated:NO];
+    [dock configureLabels:YES language:1 selectedRed:YES];
+    [dock layoutIfNeeded];
+    [nativeDock layoutIfNeeded];
+    for (NSNumber *mode in @[@NO, @YES]) {
+        [dock applyCollapseProgress:0.0 siriai:mode.boolValue shellY:0.];
+        UILabel *title = dockCaption(nativeDock, @"Videos");
+        expect(title && title.alpha == 1. && !title.userInteractionEnabled && !title.isAccessibilityElement,
+               @"Four visible items have independent, noninteractive captions");
+        expect(dockCaption(nativeDock, @"Messages") && !dockCaption(nativeDock, @"Home"),
+               @"Caption columns honor the hidden Home tab");
+        [dock applyCollapseProgress:.19 siriai:mode.boolValue shellY:0.];
+        CGFloat partial = title.alpha;
+        expect(partial > 0. && partial < 1., @"Text fades before the icons disappear");
+        [dock applyCollapseProgress:1. siriai:mode.boolValue shellY:0.];
+        expect(title.alpha == 0., @"No text remains on the minimized Dock");
+        [dock applyCollapseProgress:.19 siriai:mode.boolValue shellY:0.];
+        expect(fabs(title.alpha - partial) < .001, @"Interactive reversal restores the same intermediate caption");
+        [dock applyCollapseProgress:0. siriai:mode.boolValue shellY:0.];
+        expect(title.alpha == 1., @"Expanded Dock restores text");
+    }
+    [dock configureLabels:NO language:0 selectedRed:NO];
+    dock.visibleTabMask = 0x1f;
+    [dock setSelectedTab:DKInsBottomTabHome animated:NO];
+    [dock layoutIfNeeded];
+    expect(!dockCaption(nativeDock, @"Videos"), @"Icon-only mode removes the dynamic labels");
     for (NSNumber *clearBackdrop in @[ @NO, @YES ]) {
         [dock setNoBackdrop:clearBackdrop.boolValue animated:NO];
         for (UITabBarItem *item in nativeDock.items) {

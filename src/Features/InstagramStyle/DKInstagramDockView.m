@@ -253,6 +253,40 @@ static BOOL DKInsApplyClearGlassToPlatter(UIView *platter,
 @interface DKInstagramDockView () <UITabBarDelegate>
 @end
 
+// Native feed and INS share DKTikTokDockShapeLiquid / DKSiriaiLiquidShape.
+// Move only the visual contents; the buttons keep their original hit areas.
+typedef struct {
+    CGFloat iconY, captionY, scale, alpha;
+} DKInsCaptionPose;
+static char kInsCaption;
+
+static void DKInsApplyButtonPose(UIView *button, CATransform3D t, CGFloat alpha,
+                                 DKInsCaptionPose pose, BOOL showLabels) {
+    UILabel *caption = showLabels ? objc_getAssociatedObject(button, &kInsCaption) : nil;
+    if (alpha == 0. && button.alpha == 0.) return;
+    if (caption) {
+        CGFloat y = pose.captionY - pose.iconY;
+        CGFloat halfText = CGRectGetHeight(caption.bounds) * pose.scale * .5;
+        CGFloat top = pose.iconY - 11., bottom = pose.iconY + 11.;
+        if (pose.alpha > .01) {
+            top = MIN(top, pose.captionY - halfText);
+            bottom = MAX(bottom, pose.captionY + halfText);
+        }
+        t.m42 = pose.iconY * t.m22 + DKDockClipContentLag(button.bounds.size.height,
+                                                       top * t.m22, bottom * t.m22, t.m42);
+        if (caption.alpha != pose.alpha) caption.alpha = pose.alpha;
+        if (pose.alpha > 0.) {
+            CGAffineTransform text = CGAffineTransformMake(pose.scale, 0., 0., pose.scale, 0., y);
+            if (!CGAffineTransformEqualToTransform(caption.transform, text)) caption.transform = text;
+        }
+    }
+    CATransform3D cur = button.layer.sublayerTransform;
+    if (fabs(cur.m11 - t.m11) > 1e-4 || fabs(cur.m22 - t.m22) > 1e-4 ||
+        fabs(cur.m41 - t.m41) > .01 || fabs(cur.m42 - t.m42) > .01 ||
+        (CATransform3DIsIdentity(t) && !CATransform3DIsIdentity(cur))) button.layer.sublayerTransform = t;
+    if (button.alpha != alpha) button.alpha = alpha;
+}
+
 @implementation DKInstagramDockView {
     // iOS 26+ 原生 UITabBar 载体（提供 100% 系统级 _UILiquidLensView 液态玻璃点击放大透镜与跨栏滑选）
     DKInsManagedTabBar *_nativeTabBar;
@@ -376,7 +410,8 @@ static BOOL DKInsApplyClearGlassToPlatter(UIView *platter,
                 BOOL needsDiscovery = (!strongSelf->_nativeTabBarReady
                                        || !strongSelf->_nativePlatter
                                        || strongSelf->_nativePlatter.superview == nil
-                                       || strongSelf->_nativeTabButtons.count == 0);
+                                       || !strongSelf->_nativeTabButtons.firstObject.superview
+                                       || !strongSelf->_nativeTabButtons.lastObject.superview);
                 if (needsDiscovery) {
                     BOOL wasReady = strongSelf->_nativeTabBarReady;
                     [strongSelf syncNativePlatterAndButtons];
@@ -605,6 +640,8 @@ static BOOL DKInsApplyClearGlassToPlatter(UIView *platter,
             CGPoint centerInBar = [btn.superview convertPoint:btn.center toView:_nativeTabBar];
             _nativeButtonSlots[i] = (CGFloat)DKDockLimit((centerInBar.x - platterMinX) / platterW, 0.0, 1.0);
         }
+        [self syncCaptions];
+        _atRestApplied = NO;
         [self applyNativePlatterGlassIfNeeded];
         _nativeTabBarReady = YES;
     } else {
@@ -809,8 +846,6 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
         [replica addSubview:lineWrap];
         return replica;
     }
-
-    [self refreshButtonImages];
 
     BOOL hasLivePlatter = (_nativePlatter && _nativePlatter.superview
                            && CGRectGetWidth(_nativePlatter.bounds) > 10.0
@@ -1034,6 +1069,18 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
         iv.frame = iconInSelf;
         iv.alpha = btnAlpha * barAlpha;
         [host addSubview:iv];
+        UIView *button = slot < uniqueButtons.count ? uniqueButtons[slot] : srcBtn;
+        UILabel *label = objc_getAssociatedObject(button, &kInsCaption);
+        if (label.alpha > .001) {
+            CGRect r = [label convertRect:label.bounds toView:self];
+            UILabel *copy = [[UILabel alloc] initWithFrame:r];
+            copy.textAlignment = NSTextAlignmentCenter;
+            copy.font = [label.font fontWithSize:label.font.pointSize * r.size.height / MAX(1., label.bounds.size.height)];
+            copy.text = label.text;
+            copy.textColor = label.textColor;
+            copy.alpha = label.alpha * iv.alpha;
+            [host addSubview:copy];
+        }
     }
 
     // 4. Direct（消息）未读角标：直接按 _directBadgeLabel.bounds 实时转换到 self（15.35x15.35pt 正圆，绝不竖向拉伸溢出）
@@ -1068,7 +1115,6 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
     CGFloat screenScale = self.window.windowScene.screen.scale;
     format.scale = screenScale > 0.0 ? screenScale : UIScreen.mainScreen.scale;
     UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithBounds:self.bounds format:format];
-    [self refreshButtonImages];
     return [renderer imageWithActions:^(__unused UIGraphicsImageRendererContext *context) {
         if (self->_siriaiMode && self->_dockFrame.progress > 0.86) {
             if (!self->_siriaiLineLayer.hidden && self->_siriaiLineLayer.opacity > 0.01f && self->_siriaiLineLayer.backgroundColor) {
@@ -1199,6 +1245,18 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
             CGRect dst = DKInsResolveTabIconFrameInSelf(self, cap, self->_usesLiquidGlass, self->_nativeTabBarReady,
                                                         uniqueButtons, srcBtn, slot, count, &btnAlpha);
             [drawImg drawInRect:dst blendMode:kCGBlendModeNormal alpha:(btnAlpha * barAlpha)];
+            UIView *button = slot < uniqueButtons.count ? uniqueButtons[slot] : srcBtn;
+            UILabel *label = objc_getAssociatedObject(button, &kInsCaption);
+            if (label.alpha > .001) {
+                CGRect r = [label convertRect:label.bounds toView:self];
+                CGContextSaveGState(context.CGContext);
+                CGContextSetAlpha(context.CGContext, btnAlpha * barAlpha * label.alpha);
+                CGContextTranslateCTM(context.CGContext, r.origin.x, r.origin.y);
+                CGContextScaleCTM(context.CGContext, r.size.width / label.bounds.size.width,
+                                  r.size.height / label.bounds.size.height);
+                [label drawTextInRect:label.bounds];
+                CGContextRestoreGState(context.CGContext);
+            }
         }
 
         if (self->_directBadgeLabel && !self->_directBadgeLabel.hidden && self->_directBadgeLabel.superview
@@ -1399,48 +1457,69 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
     [self setNeedsLayout];
 }
 
-// Keep icon and caption in the same native item image. The live lens, motion
-// mirrors and fallback buttons all consume that image without extra hit views.
-- (UIImage *)itemImage:(UIImage *)icon tab:(NSInteger)tab selected:(BOOL)selected {
-    BOOL red = _selectedRed && selected;
-    if (!red && !_showLabels) return icon;
-    UIColor *ink = red ? [UIColor colorWithRed:1. green:44./255. blue:85./255. alpha:1.]
+- (void)syncCaptionForButton:(UIView *)button tab:(NSInteger)tab pitch:(CGFloat)pitch {
+    UILabel *label = objc_getAssociatedObject(button, &kInsCaption);
+    if (!_showLabels || tab == NSNotFound) {
+        if (label) {
+            [label removeFromSuperview];
+            objc_setAssociatedObject(button, &kInsCaption, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
+    }
+    if (!label) {
+        label = [UILabel new];
+        label.textAlignment = NSTextAlignmentCenter;
+        label.userInteractionEnabled = NO;
+        label.isAccessibilityElement = NO;
+        label.accessibilityIdentifier = @"DYe.InsDock.Caption";
+        label.adjustsFontSizeToFitWidth = YES;
+        label.minimumScaleFactor = .68;
+        objc_setAssociatedObject(button, &kInsCaption, label, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (label.superview != button) [button addSubview:label];
+    CGFloat limit = MAX(24., MIN(72., MIN(pitch, button.bounds.size.width) - 6.));
+    label.text = [NSString stringWithUTF8String:DKDockCaption(_labelLanguage, tab)];
+    label.font = DKDockCaptionFont(label.text, limit);
+    label.textColor = _selectedRed && tab == _selectedTab
+        ? [UIColor colorWithRed:1. green:44./255. blue:85./255. alpha:1.]
         : (_lightAppearance ? [UIColor colorWithWhite:.08 alpha:.96] : UIColor.whiteColor);
-    if (red) icon = [icon imageWithTintColor:ink renderingMode:UIImageRenderingModeAlwaysOriginal];
-    if (!_showLabels) return icon;
-    NSString *text = [NSString stringWithUTF8String:DKDockCaption(_labelLanguage, tab)];
-    CGFloat width = self.bounds.size.width;
-    CGFloat slot = [self baseCapsuleWidthForBarWidth:width] / MAX(1., (CGFloat)_visibleTabs.count);
-    CGFloat limit = width > 0 ? MAX(24., MIN(64., slot - 8.)) : 52.;
-    NSMutableParagraphStyle *p = [NSMutableParagraphStyle new];
-    p.alignment = NSTextAlignmentCenter;
-    p.lineBreakMode = NSLineBreakByTruncatingTail;
-    NSDictionary *attrs = @{NSFontAttributeName:DKDockCaptionFont(text, limit),
-                            NSForegroundColorAttributeName:ink, NSParagraphStyleAttributeName:p};
-    CGSize sz = [text sizeWithAttributes:attrs];
-    CGFloat w = MAX(22., MIN(limit, ceil(sz.width)));
-    CGSize size = CGSizeMake(w, 24. + ceil(sz.height));
-    UIImage *image = [[[UIGraphicsImageRenderer alloc] initWithSize:size] imageWithActions:^(__unused UIGraphicsImageRendererContext *ctx) {
-        [icon drawInRect:CGRectMake((w - 22.) * .5, 0, 22., 22.)];
-        [text drawInRect:CGRectMake(0, 24., w, ceil(sz.height)) withAttributes:attrs];
-    }];
-    return [image imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    label.bounds = CGRectMake(0, 0, limit, ceil(label.font.lineHeight));
+    label.center = CGPointMake(CGRectGetMidX(button.bounds), CGRectGetMidY(button.bounds));
+}
+
+- (void)syncCaptions {
+    // Both the selected and unselected native mirrors use the visible column,
+    // not the original five-tab index. Do all label measurement outside vsync.
+    NSUInteger count = _visibleTabs.count;
+    if (!count) return;
+    CGFloat pitch = CGRectGetWidth(_nativePlatterInBar) / count;
+    for (NSUInteger i = 0; i < _nativeButtonSlotCount; i++) {
+        NSUInteger slot = MIN(count - 1, (NSUInteger)floor(_nativeButtonSlots[i] * count));
+        [self syncCaptionForButton:_nativeTabButtons[i] tab:_visibleTabs[slot].integerValue pitch:pitch];
+    }
+    for (NSUInteger i = 0; i < _buttons.count; i++) {
+        UIButton *button = _buttons[i];
+        [self syncCaptionForButton:button tab:button.hidden ? NSNotFound : (NSInteger)i pitch:button.bounds.size.width];
+    }
 }
 
 - (void)refreshButtonImages {
     BOOL lightInk = !_lightAppearance;
+    CGFloat side = _showLabels ? 22. : kDKInsDockIconSide;
     for (NSInteger i = 0; i < (NSInteger)_buttons.count; i++) {
         BOOL sel = (i == (NSInteger)_selectedTab);
         UIImage *unselectedImg = [DKInstagramIconView dockIconImageForKind:(DKInstagramDockIconKind)i
                                                                   selected:NO
                                                                   lightInk:lightInk
-                                                                      side:kDKInsDockIconSide];
+                                                                      side:side];
         UIImage *selectedImg = [DKInstagramIconView dockIconImageForKind:(DKInstagramDockIconKind)i
                                                                 selected:YES
                                                                 lightInk:lightInk
-                                                                    side:kDKInsDockIconSide];
-        selectedImg = [self itemImage:selectedImg tab:i selected:YES];
-        unselectedImg = [self itemImage:unselectedImg tab:i selected:NO];
+                                                                    side:side];
+        if (_selectedRed) {
+            UIColor *red = [UIColor colorWithRed:1. green:44./255. blue:85./255. alpha:1.];
+            selectedImg = [selectedImg imageWithTintColor:red renderingMode:UIImageRenderingModeAlwaysOriginal];
+        }
         NSString *label = [NSString stringWithUTF8String:DKDockCaption(_showLabels ? _labelLanguage : 0, i)];
         if (!_showLabels && i == DKInsBottomTabReels) label = @"Reels";
         _buttons[i].accessibilityLabel = label;
@@ -1455,6 +1534,9 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
             if (item.selectedImage != selectedImg) item.selectedImage = selectedImg;
         }
     }
+    [self syncCaptions];
+    _atRestApplied = NO;
+    if (!CGRectIsEmpty(_lastLaidOutBounds)) [self applyCurrentDockPose];
 }
 
 - (CGRect)restCapsuleFrame {
@@ -1543,7 +1625,6 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
                             || fabs(_lastSafeBottom - safeBottom) > 0.25);
 
     // 1. 仅在容器几何真正变化或底板未就绪时才执行原生 UITabBar 两遍实测，避免高频重排造成点击/滑动掉帧！
-    if (geometryChanged && _showLabels) [self refreshButtonImages];
     if (_nativeTabBar && (geometryChanged || !_nativeTabBarReady || !_nativePlatter || _nativePlatter.superview == nil)) {
         _syncingNativeLayout = YES;
         [CATransaction begin];
@@ -1603,6 +1684,7 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
     if (geometryChanged || !_nativeTabBarReady) {
         // 2. 布局兜底液态胶囊（iOS < 26、首帧过渡或左右滑进出主页转场）
         [self layoutFallbackCapsuleForRest:rest];
+        if (!_nativeTabBarReady) [self syncCaptions];
     }
 
     _lastLaidOutBounds = self.bounds;
@@ -1790,11 +1872,21 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
     if (frame.physicsDisabled && !_dockFrame.physicsDisabled) {
         [_selectionPill.layer removeAnimationForKey:@"dk.insGlassLensSwell"];
     }
+    BOOL lineOnly = siriai && _siriaiMode && !_hideSiriaiLine &&
+        frame.settled && _dockFrame.settled && frame.progress == 1. && _dockFrame.progress == 1. &&
+        _siriaiMaterialProgress >= DKSiriaiWhiteProgress && materialProgress >= DKSiriaiWhiteProgress;
     _dockFrame = frame;
     _siriaiMode = siriai;
     _hideSiriaiLine = NO;
     _siriaiMaterialProgress = isfinite(materialProgress)
         ? fmax(1.0, fmin(DKSiriaiHiddenProgress, materialProgress)) : 1.0;
+    if (lineOnly) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        _siriaiLineLayer.opacity = 1. - DKSiriaiSmoothstep(DKSiriaiWhiteProgress, DKSiriaiHiddenProgress, _siriaiMaterialProgress);
+        [CATransaction commit];
+        return;
+    }
     [self applyCurrentDockPose];
 }
 
@@ -1806,14 +1898,14 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
                              sy:(CGFloat)sy
                       iconScale:(CGFloat)iconScale
                       iconAlpha:(CGFloat)iconAlpha
+                        caption:(DKInsCaptionPose)caption
+                   reduceMotion:(BOOL)reduceMotion
                           frame:(DKDockFrame)f {
     CGFloat safeSx = MAX(0.05, sx);
     CGFloat safeSy = MAX(0.05, sy);
     CGFloat safeGlyph = MAX(0.05, iconScale);
     CGFloat counterX = safeGlyph / safeSx;
     CGFloat counterY = safeGlyph / safeSy;
-    BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled() || f.physicsDisabled;
-
     if (_nativeTabBarReady && _nativeTabButtons.count > 0) {
         NSUInteger count = _nativeTabButtons.count;
         CGFloat invSx = 1.0 / MAX(0.05, safeSx * _nativeBaseScaleX);
@@ -1831,14 +1923,7 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
                 t.m41 = MAX(-5.5, MIN(5.5, ix));
                 t.m42 = MAX(-4.5, MIN(4.5, iy));
             }
-            CATransform3D cur = btn.layer.sublayerTransform;
-            if (fabs(cur.m11 - t.m11) > 1e-4 || fabs(cur.m22 - t.m22) > 1e-4
-                || fabs(cur.m41 - t.m41) > 0.01 || fabs(cur.m42 - t.m42) > 0.01) {
-                btn.layer.sublayerTransform = t;
-            }
-            if (fabs(btn.alpha - iconAlpha) > 0.002) {
-                btn.alpha = iconAlpha;
-            }
+            DKInsApplyButtonPose(btn, t, iconAlpha, caption, _showLabels);
         }
         NSInteger directSlot = [self visibleSlotIndexForTab:DKInsBottomTabDirect];
         if (_directBadgeLabel && !_directBadgeLabel.hidden && directSlot != NSNotFound && _visibleTabs.count > 0) {
@@ -1870,12 +1955,7 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
             iconT.m41 = MAX(-5.5, MIN(5.5, ix));
             iconT.m42 = MAX(-4.5, MIN(4.5, iy));
         }
-        if (!CATransform3DEqualToTransform(btn.imageView.layer.sublayerTransform, iconT)) {
-            btn.imageView.layer.sublayerTransform = iconT;
-        }
-        if (fabs(btn.alpha - iconAlpha) > 0.002) {
-            btn.alpha = iconAlpha;
-        }
+        DKInsApplyButtonPose(btn, iconT, iconAlpha, caption, _showLabels);
     }
     NSInteger directSlot = [self visibleSlotIndexForTab:DKInsBottomTabDirect];
     if (_directBadgeLabel && !_directBadgeLabel.hidden && directSlot != NSNotFound && _visibleTabs.count > 0) {
@@ -1920,6 +2000,7 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
     [CATransaction setDisableActions:YES];
 
     BOOL useNative = (_nativeTabBarReady);
+    DKInsCaptionPose caption = {-6.8, 13.2, 1., 1.};
     if (atRest) {
         if (useNative) {
             CGAffineTransform baseT = (fabs(_nativeBaseScaleX - 1.0) <= 1e-4 && fabs(_nativeBaseScaleY - 1.0) <= 1e-4)
@@ -1945,12 +2026,8 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
             }
             DKInsDockSetMaterialTransform(&_nativeShellPose, nil, CATransform3DIdentity);
             DKInsDockSetMaterialTransform(&_nativeLensPose, nil, CATransform3DIdentity);
-            for (UIView *btn in _nativeTabButtons) {
-                if (!CATransform3DIsIdentity(btn.layer.sublayerTransform)) {
-                    btn.layer.sublayerTransform = CATransform3DIdentity;
-                }
-                if (btn.alpha != 1.0) btn.alpha = 1.0;
-            }
+            for (UIView *btn in _nativeTabButtons)
+                DKInsApplyButtonPose(btn, CATransform3DIdentity, 1., caption, _showLabels);
         } else {
             _capsuleContainer.transform = CGAffineTransformIdentity;
             _capsuleContainer.alpha = 1.0;
@@ -1961,10 +2038,8 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
             if (!CATransform3DIsIdentity(_directBadgeLabel.layer.transform)) {
                 _directBadgeLabel.layer.transform = CATransform3DIdentity;
             }
-            for (UIButton *btn in _buttons) {
-                btn.imageView.layer.sublayerTransform = CATransform3DIdentity;
-                if (btn.alpha != 1.0) btn.alpha = 1.0;
-            }
+            for (UIButton *btn in _buttons)
+                DKInsApplyButtonPose(btn, CATransform3DIdentity, 1., caption, _showLabels);
         }
         _siriaiLineLayer.opacity = 0.0f;
         CGFloat restVisW = (useNative && CGRectGetWidth(_nativePlatterInBar) > 10.0)
@@ -2017,9 +2092,8 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
         CGFloat siriQScaleY = (CGFloat)(1.0 + siriQ);
         CGFloat siriQScaleX = (CGFloat)(1.0 - siriQ * 0.52);
 
-        DKSiriaiLiquidGeometry sShape = DKSiriaiLiquidShape(
-            rest.size.width, rest.size.height, 0.0, 0.0, bottomLimit,
-            p, matP, f.directionBlend, reduceMotion ? 0.0 : (f.strain * 0.88 * microHandoff));
+        // Tension changes only luminousSheen, which INS does not draw.
+        DKSiriaiLiquidGeometry sShape = layoutShape;
         DKSiriaiLiquidApplyRebound(&sShape, reduceMotion ? 0.0 : overtravel, rest.size.width, 0.0, bottomLimit);
         sx = (CGFloat)fmax(0.14, (sShape.width / MAX(1.0, rest.size.width)) * siriQScaleX);
         sy = (CGFloat)fmax(0.06, (sShape.height / MAX(1.0, rest.size.height)) * siriQScaleY);
@@ -2030,16 +2104,20 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
         glassAlpha = (CGFloat)fmax(0.0, fmin(1.0, sShape.glassAlpha));
         iconAlpha = (CGFloat)fmax(0.0, fmin(1.0, sShape.iconAlpha));
         iconScale = (CGFloat)fmax(0.55, fmin(1.10, sShape.iconScale));
+        caption = (DKInsCaptionPose){sShape.iconOffsetY, sShape.captionOffsetY, sShape.captionScale, sShape.captionAlpha};
         dockInteractive = (p < 0.55);
 
         CGFloat lineW = (CGFloat)fmax(64.0, sShape.width);
         CGFloat lineH = (CGFloat)fmax(3.5, fmin(5.0, sShape.height));
-        _siriaiLineLayer.bounds = CGRectMake(0.0, 0.0, lineW, lineH);
-        _siriaiLineLayer.position = CGPointMake(CGRectGetMidX(rest) + dx * 0.35,
-                                                CGRectGetMinY(rest) + (CGFloat)sShape.centerY);
-        _siriaiLineLayer.cornerRadius = lineH * 0.5;
-        float lineOp = _hideSiriaiLine ? 0.0f : (float)fmax(0.0, fmin(1.0, sShape.whiteAmount * sShape.surfaceAlpha));
-        _siriaiLineLayer.opacity = lineOp;
+        float lineOp = _hideSiriaiLine ? 0.f : (float)(sShape.whiteAmount * sShape.surfaceAlpha);
+        if (lineOp > 0.f || f.settled) {
+            CGRect bounds = CGRectMake(0., 0., lineW, lineH);
+            CGPoint center = CGPointMake(CGRectGetMidX(rest) + dx * .35, CGRectGetMinY(rest) + sShape.centerY);
+            if (!CGRectEqualToRect(_siriaiLineLayer.bounds, bounds)) _siriaiLineLayer.bounds = bounds;
+            if (!CGPointEqualToPoint(_siriaiLineLayer.position, center)) _siriaiLineLayer.position = center;
+            if (_siriaiLineLayer.cornerRadius != lineH * .5) _siriaiLineLayer.cornerRadius = lineH * .5;
+        }
+        if (_siriaiLineLayer.opacity != lineOp) _siriaiLineLayer.opacity = lineOp;
     } else {
         int isHeld = (f.phase == DKDockContact || f.phase == DKDockTracking || f.phase == DKDockReversing) ? 1 : 0;
         double explicitGoal = isfinite(_motionMacroGoal) ? fmax(0.0, fmin(1.0, _motionMacroGoal))
@@ -2066,6 +2144,7 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
         sx = (CGFloat)fmax(0.72, shape.scaleX);
         sy = (CGFloat)fmax(0.72, shape.scaleY);
         iconScale = (CGFloat)fmax(0.76, fmin(1.08, shape.iconScale));
+        caption = (DKInsCaptionPose){shape.iconOffsetY, shape.captionOffsetY, shape.captionScale, shape.captionAlpha};
         dx = (CGFloat)f.shellX;
         CGFloat macroDy = (CGFloat)(shape.capsuleCenterY - rest.size.height * 0.5);
         CGFloat microDy = (CGFloat)(f.shellY * 0.58 * (0.35 + 0.65 * microHandoff));
@@ -2073,7 +2152,7 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
         glassAlpha = 1.0;
         iconAlpha = 1.0;
         dockInteractive = YES;
-        _siriaiLineLayer.opacity = 0.0f;
+        if (_siriaiLineLayer.opacity != 0.f) _siriaiLineLayer.opacity = 0.f;
     }
 
     // 1b. 横向推动面积守恒液态弹性（仅作用于实际渲染层 renderSx/renderSy，不抖动胶囊基准顶边）
@@ -2227,7 +2306,8 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
     }
 
     // 4. 图标 1:1 反向等比防压扁与双轴惯性滞后
-    [self applyIconChoreographySX:finalRenderSx sy:finalRenderSy iconScale:iconScale iconAlpha:iconAlpha frame:f];
+    [self applyIconChoreographySX:finalRenderSx sy:finalRenderSy iconScale:iconScale iconAlpha:iconAlpha
+                         caption:caption reduceMotion:reduceMotion frame:f];
 
     [CATransaction commit];
 }

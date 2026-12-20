@@ -34,6 +34,10 @@ static AWESettingItemModel *DKInteractionDisplayItem(NSString *key, NSString *ti
         return DKSettingsOnChange(DKMakeSwitch(DKKeyRightRailGlass, @"右侧互动栏液态玻璃",
             @"为当前显示的互动按钮添加纵向玻璃背景，保留原图标和点击动作。"), ^{ DKInteractionAppearanceRefresh(); });
     });
+    DKSettingsRegister(DKKeyRightRailSeparateGlass, ^AWESettingItemModel *{
+        return DKSettingsOnChange(DKMakeSwitch(DKKeyRightRailSeparateGlass, @"每个按钮独立液态玻璃",
+            @"为每个可见按钮和下方数字单独铺一块玻璃。关闭后恢复连体样式。"), ^{ DKInteractionAppearanceRefresh(); });
+    });
     DKSettingsRegister(DKKeyInteractionIconAlpha, ^AWESettingItemModel *{
         return DKInteractionAlphaItem(DKKeyInteractionIconAlpha, @"互动按钮图标透明度",
                                       @"调整点赞、评论、收藏、分享等互动按钮图标的透明度。设置值会乘在抖音当前透明度上。");

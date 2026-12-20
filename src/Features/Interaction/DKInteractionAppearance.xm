@@ -364,7 +364,9 @@ void DKInteractionAppearanceRestoreSmartStack(AWEElementStackView *stack) {
 
 // A non-arranged subview keeps the host's hit testing, row order and animations intact.
 static void DKSyncRailGlass(AWEElementStackView *stack, NSArray *buttons, NSArray *custom) {
-    UIVisualEffectView *plate = objc_getAssociatedObject(stack, &kDKRailPlate);
+    NSMutableArray<UIVisualEffectView *> *plates = objc_getAssociatedObject(stack, &kDKRailPlate);
+    BOOL separate = buttons && DKPrefBool(DKKeyRightRailSeparateGlass);
+    NSMutableArray<NSValue *> *rows = separate ? [NSMutableArray array] : nil;
     CGRect span = CGRectNull;
     if (buttons && DKPrefBool(DKKeyRightRailGlass) && DKPrefDisplayMode(DKKeyInteractionDisplay) == DKDisplayModeShow
         && (DKInteractionAlpha(DKKeyInteractionIconAlpha) > .01 || DKInteractionAlpha(DKKeyInteractionLabelAlpha) > .01)) {
@@ -374,36 +376,58 @@ static void DKSyncRailGlass(AWEElementStackView *stack, NSArray *buttons, NSArra
             if (v != stack || CGRectIsEmpty(view.bounds)) continue;
             CGRect r = [view convertRect:view.bounds toView:stack];
             if ([custom containsObject:view]) {
-                CGFloat cx = CGRectIsNull(span) ? CGRectGetMidX(r) : CGRectGetMidX(span);
-                r.origin.x = cx - 20.;
-                r.size.width = 40.;
+                UIView *hit = DKInteractionValue(view, @"hitButton");
+                if (separate && hit.superview == view && !CGRectIsEmpty(hit.bounds)) {
+                    // Ignore the extra touch padding of the compact More row.
+                    CGRect button = [hit convertRect:hit.bounds toView:stack];
+                    r = CGRectIntersection(r, button);
+                    if (CGRectIsEmpty(r)) continue;
+                } else {
+                    CGFloat cx = CGRectIsNull(span) ? CGRectGetMaxX(r) - MIN(r.size.width, 58.) * .5 : CGRectGetMidX(span);
+                    r.origin.x = cx - 20.;
+                    r.size.width = 40.;
+                }
             }
+            if (separate) [rows addObject:[NSValue valueWithCGRect:r]];
             span = CGRectUnion(span, r);
         }
     }
-    if (CGRectIsNull(span)) {
-        [plate removeFromSuperview];
-        if (plate) objc_setAssociatedObject(stack, &kDKRailPlate, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSUInteger count = CGRectIsNull(span) ? 0 : separate ? rows.count : 1;
+    while (plates.count > count) {
+        [plates.lastObject removeFromSuperview];
+        [plates removeLastObject];
+    }
+    if (!count) {
+        if (plates) objc_setAssociatedObject(stack, &kDKRailPlate, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
     }
-    if (!plate) {
-        UIVisualEffect *effect;
-        if (@available(iOS 26.0, *)) effect = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
-        else effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark];
-        plate = [[UIVisualEffectView alloc] initWithEffect:effect];
-        plate.userInteractionEnabled = NO;
-        plate.accessibilityElementsHidden = YES;
-        plate.clipsToBounds = YES;
-        plate.layer.cornerCurve = kCACornerCurveContinuous;
-        if (@available(iOS 26.0, *)) plate.cornerConfiguration = [UICornerConfiguration capsuleConfiguration];
-        objc_setAssociatedObject(stack, &kDKRailPlate, plate, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!plates) {
+        plates = [NSMutableArray arrayWithCapacity:count];
+        objc_setAssociatedObject(stack, &kDKRailPlate, plates, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    if (plate.superview != stack) [stack insertSubview:plate atIndex:0];
-    else if (stack.subviews.firstObject != plate) [stack sendSubviewToBack:plate];
     CGFloat width = MIN(span.size.width, MAX(0., 2 * (CGRectGetMaxX(stack.bounds) - CGRectGetMidX(span)) - 6.));
-    CGRect frame = CGRectMake(CGRectGetMidX(span) - width * .5, span.origin.y - 6, width, span.size.height + 12);
-    if (!CGRectEqualToRect(plate.frame, frame)) plate.frame = frame;
-    plate.layer.cornerRadius = MIN(frame.size.width, frame.size.height) * .5;
+    for (NSUInteger i = 0; i < count; i++) {
+        if (i >= plates.count) {
+            UIVisualEffect *effect;
+            if (@available(iOS 26.0, *)) effect = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
+            else effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark];
+            UIVisualEffectView *plate = [[UIVisualEffectView alloc] initWithEffect:effect];
+            plate.userInteractionEnabled = NO;
+            plate.accessibilityElementsHidden = YES;
+            plate.clipsToBounds = YES;
+            plate.layer.cornerCurve = kCACornerCurveContinuous;
+            if (@available(iOS 26.0, *)) plate.cornerConfiguration = [UICornerConfiguration capsuleConfiguration];
+            [plates addObject:plate];
+        }
+        UIVisualEffectView *plate = plates[i];
+        if (plate.superview != stack || stack.subviews[i] != plate) [stack insertSubview:plate atIndex:i];
+        CGRect row = separate ? rows[i].CGRectValue : span;
+        CGFloat pad = separate ? MIN(2., row.size.height * .04) : 6.;
+        CGRect frame = CGRectMake(CGRectGetMidX(row) - width * .5, row.origin.y - pad, width, row.size.height + 2. * pad);
+        if (!CGRectEqualToRect(plate.frame, frame)) plate.frame = frame;
+        CGFloat radius = MIN(frame.size.width, frame.size.height) * .5;
+        if (plate.layer.cornerRadius != radius) plate.layer.cornerRadius = radius;
+    }
 }
 
 void DKInteractionAppearanceApplyStack(AWEElementStackView *stack) {

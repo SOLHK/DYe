@@ -1,3 +1,4 @@
+#import "DKInstagramVariableBlurView.h"
 #import "DKSheetGeometry.h"
 //
 //  DKCommentGlass.xm
@@ -617,7 +618,7 @@ static void DKApplyContinuousBottomCornersToView(UIView *view, CGFloat radius) {
 
 // Keep UIKit's unmodified geometry separate from the last frame we applied.
 // The host measures the next page from the previous panel width on scroll.
-static char kDKSheetFrames, kDKSheetMask, kDKSheetBusy;
+static char kDKSheetFrames, kDKSheetClips, kDKSheetBusy;
 static CGRect DKSheetSource(UIView *view) {
     NSArray *pair = objc_getAssociatedObject(view, &kDKSheetFrames);
     return pair && CGRectEqualToRect([pair[1] CGRectValue], view.frame) ? [pair[0] CGRectValue] : view.frame;
@@ -646,20 +647,35 @@ static void DKSheetRestingControls(UIView *input, BOOL active) {
     for (UIView *middle in input.subviews) {
         if (![NSStringFromClass(middle.class) hasSuffix:@"CommentInputViewMiddleContainer"]) continue;
         CGFloat width = input.bounds.size.width;
-        CGFloat source = DKSheetSource(middle).size.width;
+        UIView *field = nil, *actions = nil, *editor = nil;
+        Class wrapper = NSClassFromString(@"AWECommentInputViewSwiftImpl.CommentInputTextView");
         for (UIView *part in middle.subviews) {
             CGRect r = DKSheetSource(part);
             if (!active) { DKSheetFrame(part, r, NO); continue; }
-            if (source <= width + .5 || CGRectIsEmpty(r)) continue;
-            CGFloat delta = source - width;
-            if ([part isKindOfClass:UILabel.class] || [part isKindOfClass:UITextView.class]) {
-                r.size.width = MAX(0., r.size.width - delta);
-            } else if (r.size.width > source * .75) {
-                r.size.width -= delta;
-            } else if (CGRectGetMidX(r) > source * .60) {
-                r.origin.x -= delta;
-            } else continue;
-            DKSheetFrame(part, r, YES);
+            if (CGRectIsEmpty(r) || part.hidden) continue;
+            if ([part isKindOfClass:wrapper] || [part isKindOfClass:UITextView.class]) editor = part;
+            else if ([part isKindOfClass:NSClassFromString(@"AWEElementStackView")] && CGRectGetMidX(r) > width * .5)
+                actions = part;
+            else if (part.class == UIView.class && r.size.width > width * .75 && r.origin.x > 0)
+                field = part;
+        }
+        if (field) {
+            CGRect r = DKSheetSource(field);
+            r.size.width = DKSheetFieldWidth(width, r.origin.x);
+            DKSheetFrame(field, r, YES);
+        }
+        CGFloat textInset = editor ? CGRectGetMinX(DKSheetSource(editor)) : 0.;
+        if (actions && textInset > 0.) {
+            CGRect r = DKSheetSource(actions);
+            r.origin.x = DKSheetActionX(width, textInset, r.size.width);
+            DKSheetFrame(actions, r, YES);
+            for (UIView *part in middle.subviews) {
+                if (part != editor && ![part isKindOfClass:UILabel.class]) continue;
+                CGRect text = DKSheetSource(part);
+                if (CGRectIsEmpty(text)) continue;
+                text.size.width = MAX(0., r.origin.x - 8. - text.origin.x);
+                DKSheetFrame(part, text, YES);
+            }
         }
         CGRect f = middle.frame;
         f.origin.x = 0;
@@ -680,25 +696,52 @@ BOOL DKCommentSheetAcceptsPoint(UIView *view, CGPoint point) {
     return DKSheetHit(local.x, local.y, panel.bounds.size.width, panel.bounds.size.height, panel.layer.cornerRadius);
 }
 
-static void DKSheetClipList(UIView *panel, UIView *input, BOOL docked) {
+// The nested pager starts below the 22pt grabber in 41.6. Let rows scroll
+// behind it and the composer. The outer sheet still clips its rounded edges.
+void DKCommentSyncListClipping(UIView *list, UIViewController *controller) {
+    if (!controller) return;
+    UIView *panel = DKPanelSlot(controller);
+    if (!panel || ![list isDescendantOfView:panel]) return;
+    BOOL floating = objc_getAssociatedObject(panel, &kDKSheetFrames) != nil;
+    for (UIView *v = list; v && v != panel && v.superview != panel; v = v.superview) {
+        if (v != list && ![v isKindOfClass:NSClassFromString(@"AWEListKitTabContentCollectionView")]) continue;
+        BOOL managed = objc_getAssociatedObject(v, &kDKSheetClips) != nil;
+        if (floating && fabs(v.bounds.size.width - panel.bounds.size.width) < 1.) {
+            if (v.clipsToBounds) {
+                objc_setAssociatedObject(v, &kDKSheetClips, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                v.clipsToBounds = NO;
+            }
+        } else if (managed) {
+            v.clipsToBounds = YES;
+            objc_setAssociatedObject(v, &kDKSheetClips, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+}
+
+// Keep the grabber above the transition. No color wash or second glass.
+static void DKSheetTopTransition(UIView *panel, BOOL active) {
+    static char key;
+    DKInstagramVariableBlurView *blur = objc_getAssociatedObject(panel, &key);
+    if (!active) {
+        [blur removeFromSuperview];
+        if (blur) objc_setAssociatedObject(panel, &key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
     for (UIView *list in panel.subviews) {
         if (![list isKindOfClass:UICollectionView.class]) continue;
-        CALayer *mask = objc_getAssociatedObject(list, &kDKSheetMask);
-        if (!docked || input.hidden || input.alpha < .01) {
-            if (mask && list.layer.mask == mask) list.layer.mask = nil;
-            continue;
+        if (!blur) {
+            blur = [[DKInstagramVariableBlurView alloc] initWithFrame:CGRectZero];
+            blur.direction = DKInstagramBlurDirectionTopToBottom;
+            blur.blurRadius = 24. * .05;
+            blur.rampSpan = 1.;
+            blur.accessibilityElementsHidden = YES;
+            objc_setAssociatedObject(panel, &key, blur, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        if (list.layer.mask && list.layer.mask != mask) continue;
-        if (!mask) {
-            mask = [CALayer layer];
-            mask.backgroundColor = UIColor.blackColor.CGColor;
-            objc_setAssociatedObject(list, &kDKSheetMask, mask, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        CGRect viewport = list.bounds;
-        CGFloat top = CGRectGetMinY([input convertRect:input.bounds toView:list]);
-        viewport.size.height = MAX(0., MIN(viewport.size.height, top - CGRectGetMinY(viewport)));
-        mask.frame = viewport;
-        if (list.layer.mask != mask) list.layer.mask = mask;
+        CGRect frame = CGRectMake(0., 0., panel.bounds.size.width, 26.);
+        if (!CGRectEqualToRect(blur.frame, frame)) blur.frame = frame;
+        if (blur.superview != panel || [panel.subviews indexOfObject:blur] < [panel.subviews indexOfObject:list])
+            [panel insertSubview:blur aboveSubview:list];
+        break;
     }
 }
 
@@ -773,7 +816,7 @@ void DKCommentSyncPanelContinuousTopCorners(UIViewController *controller) {
     }
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    if (floating || wasFloating) DKSheetClipList(panel, input, docked);
+    DKSheetTopTransition(panel, floating);
     objc_setAssociatedObject(panel, &kDKSheetBusy, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(panel, &kDKCommentUnifiedCornerAppliedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     panel.layer.masksToBounds = YES;
@@ -2031,7 +2074,7 @@ static void DKApplyEmoticonBars(void) {
     } else {
         activeCardContainer = DKCommentActiveDetailEditContainer();
     }
-    // 编辑时附件的独立玻璃和清底由 DKCommentBottomBar 统一管理。
+    // 编辑时快捷表情栏由 DKCommentBottomBar 清底，不添加材质。
     if (activeCardContainer.window) return;
     // 收键盘后悬浮胶囊已摘掉满宽玻璃，底部提示的背板是评论面板本身。
     if (DKCommentFloatingInputBarActiveForContainer(gLastInputContainer) && gLastPanelSlot.window) {
@@ -2402,6 +2445,11 @@ static void DKSyncCommentMetadata(UIView *view) {
 - (void)layoutSubviews {
     %orig;
     UIView *container = ((UIView *)self).superview;
+    // Swift lays its children out again after the input container's layout.
+    if (objc_getAssociatedObject(container, &kDKCommentInputFloatingAppliedKey) &&
+        container.bounds.size.height <= 136. && !DKCommentFloatingEditCardActiveForContainer(container)) {
+        DKSheetRestingControls(container, YES);
+    }
     if ([container.superview.nextResponder isKindOfClass:NSClassFromString(@"AWEFullPageFeedContainerViewController")]) {
         DKCommentSyncDetailEditorInk(self, DKNotePageStyle(container) == UIUserInterfaceStyleDark);
     } else {

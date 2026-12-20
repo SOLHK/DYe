@@ -64,6 +64,7 @@ void DKCommentGlassSyncController(UIViewController * _Nullable controller);
 
 /// 统一同步主面板、内容与玻璃层的连续曲率圆角，全屏恢复满宽。
 void DKCommentSyncPanelContinuousTopCorners(UIViewController * _Nullable controller);
+void DKCommentSyncListClipping(UIView *list, UIViewController *controller);
 BOOL DKCommentSheetAcceptsPoint(UIView *view, CGPoint point);
 
 /// 评论区液态玻璃当前生效的外观样式；未开启玻璃时返回 UIUserInterfaceStyleUnspecified。

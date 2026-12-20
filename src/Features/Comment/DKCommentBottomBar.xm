@@ -60,7 +60,7 @@ static char kEditCardTrackedViewsKey;
 static char kEditCardSavedTransformKey;
 static char kEditCardSavedBgKey;
 static char kEditCardSavedClipsKey;
-static char kEditCardEmoticonManagedKey, kEditAccessoryCard;
+static char kEditCardEmoticonManagedKey;
 static char kEditCardEmoticonTrackedViewsKey;
 static char kEditCardEmoticonTrackedLayersKey;
 static char kEditCardEmoticonSavedOpaqueKey;
@@ -653,6 +653,7 @@ static void DKApplyCommentListState(AWEListKitMagicCollectionView *collectionVie
     BOOL fill = DKCommentControllerShouldFill(controller);
     BOOL floating = !fill && DKCommentControllerShouldFloat(controller);
     BOOL stretch = fill || floating;
+    DKCommentSyncListClipping(collectionView, controller);
 
     NSValue *nativeContentValue = objc_getAssociatedObject(collectionView, &kListNativeContentInsetKey);
     NSValue *nativeIndicatorValue = objc_getAssociatedObject(collectionView, &kListNativeIndicatorInsetKey);
@@ -1348,12 +1349,6 @@ static void DKClearEmoticonBarMask(UIView *bar) {
 static void DKRestoreFloatingEditEmoticonBar(UIView *bar) {
     if (!bar || ![objc_getAssociatedObject(bar, &kEditCardEmoticonManagedKey) boolValue]) return;
     objc_setAssociatedObject(bar, &kEditCardEmoticonManagedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    DKCommentFloatingEditCardView *plate = objc_getAssociatedObject(bar, &kEditAccessoryCard);
-    if (plate) {
-        [plate removeFromSuperview];
-        objc_setAssociatedObject(bar, &kEditAccessoryCard, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-
     NSHashTable<UIView *> *tracked = objc_getAssociatedObject(bar, &kEditCardEmoticonTrackedViewsKey);
     for (UIView *v in tracked.allObjects) {
         UIColor *original = objc_getAssociatedObject(v, &kEditCardSavedBgKey);
@@ -1392,8 +1387,7 @@ static void DKRestoreFloatingEditEmoticonBar(UIView *bar) {
     }
 }
 
-static void DKSyncFloatingEditEmoticonBarsForContainer(UIView *container, BOOL active, CGFloat bottom,
-                                                        BOOL dark, BOOL liquid, BOOL clear) {
+static void DKSyncFloatingEditEmoticonBarsForContainer(UIView *container, BOOL active, CGFloat bottom) {
     for (UIView *bar in gEditCardEmoticonBars.allObjects) {
         if (bar.window && container.window && !DKCommentWindowsShareScene(bar.window, container.window)) continue;
         if (!active || !bar.window || !bar.superview || bar.hidden || bar.alpha <= 0.01 || CGRectIsEmpty(bar.bounds)) {
@@ -1407,17 +1401,6 @@ static void DKSyncFloatingEditEmoticonBarsForContainer(UIView *container, BOOL a
             continue;
         }
         DKClearEmoticonBarMask(bar);
-        // 快捷表情栏保持独立清透布局，不叠加液态玻璃、模糊背景或半透明胶囊底板。
-        DKCommentFloatingEditCardView *plate = objc_getAssociatedObject(bar, &kEditAccessoryCard);
-        if (!plate) {
-            plate = [[DKCommentFloatingEditCardView alloc] initWithFrame:bar.bounds];
-            plate.userInteractionEnabled = NO;
-            objc_setAssociatedObject(bar, &kEditAccessoryCard, plate, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        if (plate.superview != bar) [bar insertSubview:plate atIndex:0];
-        plate.frame = CGRectInset(bar.bounds, 4., 0.);
-        [plate applyCardStyleDark:dark useLiquidGlass:liquid clearGlass:clear];
-
     }
 }
 
@@ -1482,7 +1465,7 @@ static void DKRestoreFloatingEditCardAppearance(UIView *container) {
         }
     }
     objc_setAssociatedObject(container, &kEditCardTrackedViewsKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    DKSyncFloatingEditEmoticonBarsForContainer(container, NO, 0, NO, NO, NO);
+    DKSyncFloatingEditEmoticonBarsForContainer(container, NO, 0);
 
     if (animateCardMorphOut && cardView) {
         // 关闭输入框时禁止在第 0 帧瞬时拔除悬浮卡片造成白灰闪烁；
@@ -2027,7 +2010,7 @@ static void DKApplyFloatingEditCardAppearance(UIView *container, BOOL activeCard
     }
     (void)sendShiftedMinX;
 
-    DKSyncFloatingEditEmoticonBarsForContainer(container, YES, rawBottom, dark, useLiquid, clearGlass);
+    DKSyncFloatingEditEmoticonBarsForContainer(container, YES, rawBottom);
 }
 
 #pragma mark - 评论控制器状态

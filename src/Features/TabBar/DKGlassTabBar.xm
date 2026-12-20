@@ -2631,11 +2631,7 @@ static void DKGlassPublishDockTop(BOOL exact) {
     gPublishedDockTop = top;
     BOOL tableScrolling = gPagingFeedTable
         && (gPagingFeedTable.isDragging || gPagingFeedTable.isDecelerating || DKVideoSwitchSpeedIsAnimatingTable(gPagingFeedTable));
-    if (exact && !tableScrolling && fabs(top - prevTop) >= 0.02) {
-        DKProgressOffsetRefreshDock();
-    } else {
-        DKProgressOffsetFollowLiveDockTop(window, top, NO);
-    }
+    DKProgressOffsetFollowLiveDockTop(window, top, exact && !tableScrolling && fabs(top - prevTop) >= 0.02);
     DKVideoPageChromeRefreshLiveDock();
 }
 
@@ -2650,8 +2646,9 @@ static void DKGlassApplySiriaiMotion(CGFloat progress, BOOL exact, BOOL material
     BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled() || !gCachedPhysicsEnabled;
     DKSiriaiLiquidGeometry layoutShape = DKSiriaiLiquidShape(
         width, height, camera, hasCamera ? kDKPlusKeyGap : 0.0, bottomLimit,
-        progress, gSiriaiMaterialProgress, gDockMotion.frame.directionBlend, 0.0);
-    if (layoutShape.width > 0.0 && layoutShape.height > 0.0) {
+        progress, gSiriaiMaterialProgress, gDockMotion.frame.directionBlend,
+        reduceMotion ? 0.0 : (gDockMotion.frame.strain * 0.88));
+    if (!materialOnly && layoutShape.width > 0.0 && layoutShape.height > 0.0) {
         gLayoutCapsuleFrame = CGRectMake(x + layoutShape.centerX - layoutShape.width * 0.5,
                                          y + layoutShape.centerY - layoutShape.height * 0.5,
                                          layoutShape.width, layoutShape.height);
@@ -2664,10 +2661,8 @@ static void DKGlassApplySiriaiMotion(CGFloat progress, BOOL exact, BOOL material
         }
     }
 
-    DKSiriaiLiquidGeometry shape = DKSiriaiLiquidShape(
-        width, height, camera, hasCamera ? kDKPlusKeyGap : 0.0, bottomLimit,
-        progress, gSiriaiMaterialProgress, gDockMotion.frame.directionBlend,
-        reduceMotion ? 0.0 : (gDockMotion.frame.strain * 0.88));
+    // Only the sheen depends on strain. Reuse the measured shape before rebound.
+    DKSiriaiLiquidGeometry shape = layoutShape;
     DKSiriaiLiquidApplyRebound(&shape, reduceMotion ? 0.0 : gFeedOvertravel,
                                CGRectGetWidth(group), camera, bottomLimit);
     if (shape.width <= 0.0 || shape.height <= 0.0) return;
