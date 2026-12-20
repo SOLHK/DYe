@@ -353,6 +353,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
         ]),
         DKSection(@"长按菜单", @[
             DKRow(DKKeyFeedMenuGlass, @"ic_squaresplit_outlined_20"),
+            DKRow(DKKeyFeedMenuFloatingSheet, @"ic_squaresplit_outlined_20"),
         ]),
         DKSection(@"应用内通知", @[
             DKRow(DKKeyInnerNotiGlass, @"ic_msg_outlined_20"),
@@ -603,6 +604,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
     DKSettingsPage *comments = DKPage(@"评论区", @"ic_comment_outlined_20", @[
         DKSection(@"外观与输入框", @[
             DKRow(DKKeyCommentGlass, @"ic_comment_outlined_20"),
+            DKRow(DKKeyCommentFloatingSheet, @"ic_comment_outlined_20"),
             DKRow(DKKeyCommentReplyBottomBarMode, @"ic_comment_outlined_20"),
             DKRow(DKKeyCommentFloatingInputBar, @"ic_comment_outlined_20"),
             DKRow(DKKeyCommentFloatingEditCard, @"ic_comment_outlined_20"),

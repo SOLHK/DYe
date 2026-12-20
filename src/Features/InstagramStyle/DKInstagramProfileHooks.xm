@@ -1968,11 +1968,36 @@ static void DKInsSyncProfileHeaderVC(AWEProfileHeaderContainerViewController *he
         [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
         UIViewController *curOwner = weakOwner;
         BOOL isSelfNow = DKInsProfVCIsSelf(curOwner);
-        if (!isSelfNow && DKInstagramProfileUIActive()) {
-            DKInsShowPublicProfile(curOwner, weakInsHeader.avatarAnchor);
-            return;
+        UIView *searchRoot = weakHeaderVC.viewIfLoaded ?: curOwner.viewIfLoaded;
+        BOOL triggered = NO;
+        if (searchRoot) {
+            NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:searchRoot];
+            for (NSUInteger idx = 0; idx < queue.count && idx < 400; ++idx) {
+                UIView *cur = queue[idx];
+                if ([cur isKindOfClass:DKInstagramProfileNavBarView.class]
+                    || [cur isKindOfClass:DKInstagramProfileHeaderView.class]) continue;
+                NSString *cls = NSStringFromClass(cur.class);
+                if ([cls containsString:@"AWEProfileAvatarCollectionViewCell"]) {
+                    UIView *avatarBox = DKInsProfSafeVal(cur, @"avatarContainerView");
+                    if ([avatarBox isKindOfClass:UIView.class] && DKInsInvokeNativeTapOnView(avatarBox)) {
+                        triggered = YES;
+                        break;
+                    }
+                    id tapGR = DKInsProfSafeVal(cur, @"tapGesture");
+                    UIView *tapView = [tapGR isKindOfClass:UIGestureRecognizer.class] ? ((UIGestureRecognizer *)tapGR).view : nil;
+                    if (tapView && DKInsInvokeNativeTapOnView(tapView)) {
+                        triggered = YES;
+                        break;
+                    }
+                    if (DKInsInvokeNativeTapOnView(cur)) {
+                        triggered = YES;
+                        break;
+                    }
+                }
+                if (cur.subviews.count > 0) [queue addObjectsFromArray:cur.subviews];
+            }
         }
-        if (!DKInsProfTriggerNativeButtonInTree(weakHeaderVC.viewIfLoaded, @[ @"头像", @"Avatar", @"发日常" ])) {
+        if (!triggered && !DKInsProfTriggerNativeButtonInTree(weakHeaderVC.viewIfLoaded, @[ @"头像", @"Avatar", @"发日常" ])) {
             if (isSelfNow) DKInsRouteTriggerPublish();
         }
     };

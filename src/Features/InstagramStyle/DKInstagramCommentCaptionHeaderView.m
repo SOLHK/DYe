@@ -4,6 +4,7 @@
 //
 
 #import "DKInstagramCommentCaptionHeaderView.h"
+#import "DKInstagramAuthorView.h"
 
 #import <QuartzCore/QuartzCore.h>
 
@@ -26,6 +27,10 @@ static const CGFloat kDKCapTextLeft = kDKCapPadLeft + kDKCapAvatarSide + kDKCapA
     UIView *_bottomSeparator;
 
     NSString *_loadedAvatarURL;
+    NSArray<NSString *> *_avatarURLs;
+    NSString *_authorUID;
+    BOOL _hasRealAvatar;
+    NSUInteger _avatarLoadToken;
     NSString *_authorName;
     NSString *_captionText;
     NSString *_publishDateText;
@@ -339,6 +344,20 @@ static const CGFloat kDKCapTextLeft = kDKCapPadLeft + kDKCapAvatarSide + kDKCapA
     return img;
 }
 
+- (BOOL)hasRealAvatar {
+    return _hasRealAvatar;
+}
+
+- (void)updateAvatarImage:(UIImage *)avatarImage {
+    if (!avatarImage || DKInsImageIsSolidOrBlankPlaceholder(avatarImage)) return;
+    _avatarView.image = avatarImage;
+    _hasRealAvatar = YES;
+    DKInsStoreAvatarImageForCandidates(avatarImage, _avatarURLs, _authorUID);
+    if (_loadedAvatarURL.length > 0) {
+        [[self.class avatarCache] setObject:avatarImage forKey:_loadedAvatarURL];
+    }
+}
+
 - (void)configureWithAuthorName:(NSString *)authorName
                     avatarImage:(UIImage *)avatarImage
                       avatarURL:(NSString *)avatarURL
@@ -346,9 +365,40 @@ static const CGFloat kDKCapTextLeft = kDKCapPadLeft + kDKCapAvatarSide + kDKCapA
                    isSelfAuthor:(BOOL)isSelfAuthor
                     captionText:(NSString *)captionText
                 publishDateText:(NSString *)publishDateText {
+    [self configureWithAuthorName:authorName
+                      avatarImage:avatarImage
+                        avatarURL:avatarURL
+                       avatarURLs:(avatarURL.length > 0 ? @[ avatarURL ] : nil)
+                        authorUID:nil
+                     followStatus:followStatus
+                     isSelfAuthor:isSelfAuthor
+                      captionText:captionText
+                  publishDateText:publishDateText];
+}
+
+- (void)configureWithAuthorName:(NSString *)authorName
+                    avatarImage:(UIImage *)avatarImage
+                      avatarURL:(NSString *)avatarURL
+                     avatarURLs:(NSArray<NSString *> *)avatarURLs
+                      authorUID:(NSString *)authorUID
+                   followStatus:(NSInteger)followStatus
+                   isSelfAuthor:(BOOL)isSelfAuthor
+                    captionText:(NSString *)captionText
+                publishDateText:(NSString *)publishDateText {
     _authorName = [authorName copy] ?: @"";
+    _authorUID = [authorUID copy];
     _followStatus = followStatus;
     _isSelfAuthor = isSelfAuthor;
+
+    NSMutableArray<NSString *> *candidates = [NSMutableArray arrayWithCapacity:avatarURLs.count + 1];
+    if (avatarURL.length > 0) [candidates addObject:avatarURL];
+    for (NSString *u in avatarURLs) {
+        if ([u isKindOfClass:NSString.class] && u.length > 0 && ![candidates containsObject:u]) {
+            [candidates addObject:u];
+        }
+    }
+    _avatarURLs = [candidates copy];
+    NSString *primaryURL = candidates.firstObject ?: avatarURL;
 
     NSString *newCaption = [captionText copy] ?: @"";
     if (![_captionText isEqualToString:newCaption]) {
@@ -364,22 +414,59 @@ static const CGFloat kDKCapTextLeft = kDKCapPadLeft + kDKCapAvatarSide + kDKCapA
 
     _nameLabel.text = _authorName;
 
-    if (avatarImage) {
-        _avatarView.image = avatarImage;
-        if (avatarURL.length > 0) {
-            [[self.class avatarCache] setObject:avatarImage forKey:avatarURL];
-            _loadedAvatarURL = [avatarURL copy];
+    UIImage *validAvatar = (avatarImage && !DKInsImageIsSolidOrBlankPlaceholder(avatarImage)) ? avatarImage : nil;
+    if (!validAvatar) {
+        validAvatar = DKInsCachedAvatarImageForCandidates(candidates, authorUID);
+    }
+    if (!validAvatar && primaryURL.length > 0) {
+        UIImage *localHit = [[self.class avatarCache] objectForKey:primaryURL];
+        if (localHit && !DKInsImageIsSolidOrBlankPlaceholder(localHit)) {
+            validAvatar = localHit;
         }
-    } else if (avatarURL.length > 0) {
-        UIImage *cached = [[self.class avatarCache] objectForKey:avatarURL];
-        if (cached) {
-            _avatarView.image = cached;
-            _loadedAvatarURL = [avatarURL copy];
+    }
+
+    _avatarLoadToken++;
+    DKInsCancelHostImageRequestOnView(_avatarView);
+    if (validAvatar) {
+        _avatarView.image = validAvatar;
+        _hasRealAvatar = YES;
+        DKInsStoreAvatarImageForCandidates(validAvatar, candidates, authorUID);
+        if (primaryURL.length > 0) {
+            [[self.class avatarCache] setObject:validAvatar forKey:primaryURL];
+            _loadedAvatarURL = [primaryURL copy];
+        }
+    } else if (candidates.count > 0) {
+        _hasRealAvatar = NO;
+        _avatarView.image = [self.class defaultAvatarPlaceholder];
+        _loadedAvatarURL = [primaryURL copy];
+        NSUInteger token = _avatarLoadToken;
+        NSArray<NSString *> *urlsCopy = [candidates copy];
+        NSString *uidCopy = [authorUID copy];
+        __weak typeof(self) weakSelf = self;
+
+        BOOL handledByHost = DKInsLoadAvatarViaHostWebImage(_avatarView, urlsCopy, ^(UIImage *img) {
+            if (!img || DKInsImageIsSolidOrBlankPlaceholder(img)) return;
+            DKInsStoreAvatarImageForCandidates(img, urlsCopy, uidCopy);
+            if (primaryURL.length > 0) [[DKInstagramCommentCaptionHeaderView avatarCache] setObject:img forKey:primaryURL];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) strongSelf = weakSelf;
+                if (!strongSelf || strongSelf->_avatarLoadToken != token) return;
+                strongSelf->_avatarView.image = img;
+                strongSelf->_hasRealAvatar = YES;
+            });
+        });
+        if (!handledByHost) {
+            [self loadAvatarFallbackFromCandidates:urlsCopy index:0 token:token authorUID:uidCopy];
         } else {
-            _avatarView.image = [self.class defaultAvatarPlaceholder];
-            [self loadAvatarAsyncFromURL:avatarURL];
+            // 若 BDWebImage 异步失败未回填，在短延迟后走 NSURLSession 候选回退兜底。
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) strongSelf = weakSelf;
+                if (!strongSelf || strongSelf->_avatarLoadToken != token || strongSelf->_hasRealAvatar) return;
+                [strongSelf loadAvatarFallbackFromCandidates:urlsCopy index:0 token:token authorUID:uidCopy];
+            });
         }
     } else {
+        _hasRealAvatar = NO;
         _avatarView.image = [self.class defaultAvatarPlaceholder];
     }
 
@@ -389,25 +476,38 @@ static const CGFloat kDKCapTextLeft = kDKCapPadLeft + kDKCapAvatarSide + kDKCapA
     [self setNeedsLayout];
 }
 
-- (void)loadAvatarAsyncFromURL:(NSString *)urlString {
-    if (!urlString.length || [_loadedAvatarURL isEqualToString:urlString]) return;
-    _loadedAvatarURL = [urlString copy];
+- (void)loadAvatarFallbackFromCandidates:(NSArray<NSString *> *)urls
+                                   index:(NSUInteger)idx
+                                   token:(NSUInteger)token
+                               authorUID:(NSString *)authorUID {
+    if (idx >= urls.count || _avatarLoadToken != token || _hasRealAvatar) return;
+    NSString *urlString = urls[idx];
     NSURL *url = [NSURL URLWithString:urlString];
-    if (!url) return;
+    if (!url) {
+        [self loadAvatarFallbackFromCandidates:urls index:(idx + 1) token:token authorUID:authorUID];
+        return;
+    }
 
     __weak typeof(self) weakSelf = self;
-    NSString *expected = [urlString copy];
     NSURLSessionDataTask *task = [NSURLSession.sharedSession dataTaskWithURL:url
                                                            completionHandler:^(NSData *data, __unused NSURLResponse *resp, NSError *err) {
-        if (err || !data.length) return;
-        UIImage *decoded = [UIImage imageWithData:data];
-        if (!decoded) return;
-        [[DKInstagramCommentCaptionHeaderView avatarCache] setObject:decoded forKey:expected];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            __strong typeof(weakSelf) strongSelf = weakSelf;
-            if (!strongSelf || ![strongSelf->_loadedAvatarURL isEqualToString:expected]) return;
-            strongSelf->_avatarView.image = decoded;
-        });
+        UIImage *decoded = (!err && data.length > 0) ? [UIImage imageWithData:data] : nil;
+        if (decoded && !DKInsImageIsSolidOrBlankPlaceholder(decoded)) {
+            DKInsStoreAvatarImageForCandidates(decoded, urls, authorUID);
+            [[DKInstagramCommentCaptionHeaderView avatarCache] setObject:decoded forKey:urlString];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) strongSelf = weakSelf;
+                if (!strongSelf || strongSelf->_avatarLoadToken != token) return;
+                strongSelf->_avatarView.image = decoded;
+                strongSelf->_hasRealAvatar = YES;
+            });
+        } else {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) strongSelf = weakSelf;
+                if (!strongSelf || strongSelf->_avatarLoadToken != token || strongSelf->_hasRealAvatar) return;
+                [strongSelf loadAvatarFallbackFromCandidates:urls index:(idx + 1) token:token authorUID:authorUID];
+            });
+        }
     }];
     [task resume];
 }

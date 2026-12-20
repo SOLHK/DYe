@@ -558,29 +558,88 @@ static UIVisualEffectView *DKMakeGlassShell(DKGlassShape shape) API_AVAILABLE(io
 }
 
 static const CGFloat kDKCommentUnifiedContinuousTopRadius = 30.0;
+static const CGFloat kDKCommentFloatingSideInset = 10.0;
+static const CGFloat kDKCommentFloatingBottomInset = 10.0;
 static char kDKCommentUnifiedCornerAppliedKey;
+static char kDKCommentFloatingInsetAppliedKey;
+static char kDKCommentInputFloatingAppliedKey;
 
-static void DKApplyContinuousTopCornersToClipView(UIView *view, CGFloat radius) {
+static BOOL DKCommentFloatingSheetActive(void) {
+    return DKPrefBool(DKKeyCommentFloatingSheet) && !DKCommentFullPanelOnScreen();
+}
+
+static void DKApplyContinuousCornersToClipView(UIView *view, CGFloat radius, BOOL allCorners) {
     if (!view) return;
-    CACornerMask topMask = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+    CACornerMask mask = allCorners
+        ? (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner)
+        : (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner);
     if (fabs(view.layer.cornerRadius - radius) > 0.05) {
         view.layer.cornerRadius = radius;
     }
     if (view.layer.cornerCurve != kCACornerCurveContinuous) {
         view.layer.cornerCurve = kCACornerCurveContinuous;
     }
-    if (view.layer.maskedCorners != topMask) {
-        view.layer.maskedCorners = topMask;
+    if (view.layer.maskedCorners != mask) {
+        view.layer.maskedCorners = mask;
     }
     if (@available(iOS 26.0, *)) {
-        UICornerRadius *top = [UICornerRadius fixedRadius:radius];
+        UICornerRadius *r = [UICornerRadius fixedRadius:radius];
+        UICornerRadius *flat = [UICornerRadius fixedRadius:0.0];
+        if (radius <= 0.0) {
+            view.cornerConfiguration = [UICornerConfiguration configurationWithUniformRadius:flat];
+        } else if (allCorners) {
+            view.cornerConfiguration = [UICornerConfiguration configurationWithUniformRadius:r];
+        } else {
+            view.cornerConfiguration = [UICornerConfiguration configurationWithUniformTopRadius:r
+                                                                               bottomLeftRadius:flat
+                                                                              bottomRightRadius:flat];
+        }
+    }
+}
+
+static void DKApplyContinuousBottomCornersToView(UIView *view, CGFloat radius) {
+    if (!view) return;
+    CACornerMask botMask = kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+    view.layer.masksToBounds = (radius > 0.0);
+    if (fabs(view.layer.cornerRadius - radius) > 0.05) {
+        view.layer.cornerRadius = radius;
+    }
+    if (view.layer.cornerCurve != kCACornerCurveContinuous) {
+        view.layer.cornerCurve = kCACornerCurveContinuous;
+    }
+    if (view.layer.maskedCorners != botMask) {
+        view.layer.maskedCorners = botMask;
+    }
+    if (@available(iOS 26.0, *)) {
+        UICornerRadius *r = [UICornerRadius fixedRadius:radius];
         UICornerRadius *flat = [UICornerRadius fixedRadius:0.0];
         view.cornerConfiguration = (radius > 0.0)
-            ? [UICornerConfiguration configurationWithUniformTopRadius:top
-                                                      bottomLeftRadius:flat
-                                                     bottomRightRadius:flat]
+            ? [UICornerConfiguration configurationWithUniformTopRadius:flat
+                                                      bottomLeftRadius:r
+                                                     bottomRightRadius:r]
             : [UICornerConfiguration configurationWithUniformRadius:flat];
     }
+}
+
+static CGRect DKCommentAdjustedFloatingInputFrame(UIView *inputContainer, CGRect rawFrame) {
+    if (!inputContainer || !DKCommentFloatingSheetActive()) return rawFrame;
+    UIView *sv = inputContainer.superview;
+    if (!sv) return rawFrame;
+    CGFloat superW = CGRectGetWidth(sv.bounds);
+    CGFloat superH = CGRectGetHeight(sv.bounds);
+    if (superW < 280.0 || CGRectGetWidth(rawFrame) < superW - 24.0) return rawFrame;
+    // 仅在底栏停靠于面板底部（键盘未弹起）时同步左右悬浮留白。
+    if (superH > 200.0 && CGRectGetMaxY(rawFrame) < superH - 24.0) return rawFrame;
+
+    CGFloat targetW = MIN(420.0, superW - kDKCommentFloatingSideInset * 2.0);
+    CGFloat targetX = floor((superW - targetW) * 0.5);
+    CGRect adjusted = rawFrame;
+    adjusted.origin.x = targetX;
+    adjusted.size.width = targetW;
+    if (superH > 200.0 && CGRectGetMaxY(rawFrame) >= superH - 1.5 && CGRectGetHeight(rawFrame) >= 64.0) {
+        adjusted.size.height = rawFrame.size.height - kDKCommentFloatingBottomInset;
+    }
+    return adjusted;
 }
 
 void DKCommentSyncPanelContinuousTopCorners(UIViewController *controller) {
@@ -589,13 +648,74 @@ void DKCommentSyncPanelContinuousTopCorners(UIViewController *controller) {
     if (!panel) return;
 
     BOOL fullscreen = DKCommentFullPanelOnScreen();
+    BOOL floating = DKPrefBool(DKKeyCommentFloatingSheet) && !fullscreen;
     CGFloat targetRadius = fullscreen ? 0.0 : kDKCommentUnifiedContinuousTopRadius;
+
+    UIView *sv = panel.superview;
+    if (sv && CGRectGetWidth(sv.bounds) >= 280.0) {
+        CGFloat superW = CGRectGetWidth(sv.bounds);
+        CGFloat superH = CGRectGetHeight(sv.bounds);
+        CGRect f = panel.frame;
+        if (floating) {
+            CGFloat targetW = MIN(420.0, superW - kDKCommentFloatingSideInset * 2.0);
+            CGFloat targetX = floor((superW - targetW) * 0.5);
+            CGRect next = f;
+            next.origin.x = targetX;
+            next.size.width = targetW;
+            if (superH > 200.0 && CGRectGetMaxY(next) >= superH - 1.5
+                && CGRectGetHeight(next) > 120.0 && CGRectGetHeight(next) < superH - 40.0) {
+                next.size.height = MAX(120.0, superH - next.origin.y - kDKCommentFloatingBottomInset);
+            }
+            if (!CGRectEqualToRect(f, next)) {
+                panel.frame = next;
+            }
+            objc_setAssociatedObject(panel, &kDKCommentFloatingInsetAppliedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        } else if ([objc_getAssociatedObject(panel, &kDKCommentFloatingInsetAppliedKey) boolValue]) {
+            CGRect restored = f;
+            restored.origin.x = 0.0;
+            restored.size.width = superW;
+            if (superH > 200.0 && fabs(CGRectGetMaxY(f) - (superH - kDKCommentFloatingBottomInset)) <= 2.5) {
+                restored.size.height = MAX(120.0, superH - restored.origin.y);
+            }
+            if (!CGRectEqualToRect(f, restored)) {
+                panel.frame = restored;
+            }
+            objc_setAssociatedObject(panel, &kDKCommentFloatingInsetAppliedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+
+    UIView *inputContainer = DKInputContainer(controller);
+    if (inputContainer && inputContainer.superview && CGRectGetWidth(inputContainer.superview.bounds) >= 280.0) {
+        CGFloat superW = CGRectGetWidth(inputContainer.superview.bounds);
+        CGFloat superH = CGRectGetHeight(inputContainer.superview.bounds);
+        CGRect inf = inputContainer.frame;
+        if (floating && (superH <= 200.0 || CGRectGetMaxY(inf) >= superH - 24.0)) {
+            CGRect want = DKCommentAdjustedFloatingInputFrame(inputContainer, inf);
+            if (!CGRectEqualToRect(inf, want)) {
+                inputContainer.frame = want;
+            }
+            DKApplyContinuousBottomCornersToView(inputContainer, targetRadius);
+            objc_setAssociatedObject(inputContainer, &kDKCommentInputFloatingAppliedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        } else if ([objc_getAssociatedObject(inputContainer, &kDKCommentInputFloatingAppliedKey) boolValue]) {
+            CGRect restored = inf;
+            restored.origin.x = 0.0;
+            restored.size.width = superW;
+            if (superH > 200.0 && fabs(CGRectGetMaxY(inf) - (superH - kDKCommentFloatingBottomInset)) <= 2.5) {
+                restored.size.height = MAX(48.0, superH - restored.origin.y);
+            }
+            if (!CGRectEqualToRect(inf, restored)) {
+                inputContainer.frame = restored;
+            }
+            DKApplyContinuousBottomCornersToView(inputContainer, 0.0);
+            objc_setAssociatedObject(inputContainer, &kDKCommentInputFloatingAppliedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     objc_setAssociatedObject(panel, &kDKCommentUnifiedCornerAppliedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     panel.layer.masksToBounds = YES;
-    DKApplyContinuousTopCornersToClipView(panel, targetRadius);
+    DKApplyContinuousCornersToClipView(panel, targetRadius, floating);
 
     // 同步紧贴面板顶边（y <= 1pt）的满宽裁切子容器（如顶部包装容器或顶对齐 UICollectionView），
     // 确保子层不会以 0pt 直角或 8pt 圆弧切穿 30pt G2 连续曲率玻璃高光边。
@@ -610,7 +730,7 @@ void DKCommentSyncPanelContinuousTopCorners(UIViewController *controller) {
             if (CGRectGetMinY(sub.frame) <= 1.0 && CGRectGetWidth(sub.bounds) >= panelW - 2.0
                 && CGRectGetHeight(sub.bounds) >= 44.0) {
                 objc_setAssociatedObject(sub, &kDKCommentUnifiedCornerAppliedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                DKApplyContinuousTopCornersToClipView(sub, targetRadius);
+                DKApplyContinuousCornersToClipView(sub, targetRadius, floating);
             }
         }
     }
@@ -662,16 +782,23 @@ static void DKApplyGlassShape(UIVisualEffectView *glass, UIView *slot, DKGlassSh
 
     if (shape == DKGlassShapeTopRounded) {
         BOOL fullscreen = DKCommentFullPanelOnScreen();
+        BOOL floating = DKPrefBool(DKKeyCommentFloatingSheet) && !fullscreen;
         CGFloat topR = fullscreen ? 0.0 : kDKCommentUnifiedContinuousTopRadius;
         UICornerRadius *top = [UICornerRadius fixedRadius:topR];
         UICornerRadius *flat = [UICornerRadius fixedRadius:0.0];
         glass.layer.cornerRadius = topR;
-        glass.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
-        glass.cornerConfiguration = fullscreen
-            ? [UICornerConfiguration configurationWithUniformRadius:flat]
-            : [UICornerConfiguration configurationWithUniformTopRadius:top
-                                                      bottomLeftRadius:flat
-                                                     bottomRightRadius:flat];
+        glass.layer.maskedCorners = floating
+            ? (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner)
+            : (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner);
+        if (fullscreen) {
+            glass.cornerConfiguration = [UICornerConfiguration configurationWithUniformRadius:flat];
+        } else if (floating) {
+            glass.cornerConfiguration = [UICornerConfiguration configurationWithUniformRadius:top];
+        } else {
+            glass.cornerConfiguration = [UICornerConfiguration configurationWithUniformTopRadius:top
+                                                                                bottomLeftRadius:flat
+                                                                               bottomRightRadius:flat];
+        }
         return;
     }
 
@@ -2343,9 +2470,13 @@ static void DKCommentNotifyInputContainerGeometryChanged(UIView *view) {
 %group DKCommentInputGeometryHook
 %hook DKCommentInputContainerHookTarget
 - (void)setFrame:(CGRect)frame {
-    CGRect prev = ((UIView *)self).frame;
-    %orig;
-    if (!CGRectEqualToRect(prev, ((UIView *)self).frame)) {
+    UIView *selfView = (UIView *)self;
+    if (DKCommentFloatingSheetActive()) {
+        frame = DKCommentAdjustedFloatingInputFrame(selfView, frame);
+    }
+    CGRect prev = selfView.frame;
+    %orig(frame);
+    if (!CGRectEqualToRect(prev, selfView.frame)) {
         DKCommentNotifyInputContainerGeometryChanged(self);
     }
 }
@@ -2424,6 +2555,17 @@ static void DKCommentNotifyInputContainerGeometryChanged(UIView *view) {
         });
         return DKSettingsWithInfo(item,
             @"评论面板与输入框的材质：关闭时保持抖音原生样式；模糊玻璃使用系统 Regular；清透玻璃显示更多背后视频细节。");
+    });
+
+    DKSettingsRegister(DKKeyCommentFloatingSheet, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyCommentFloatingSheet, @"评论区悬浮边距",
+            @"开启后，半屏评论区左右保留与 INS 更多菜单一致的悬浮留白，四角采用连续曲率大圆角（全屏展开时自动恢复满宽）。");
+        return DKSettingsOnChange(item, ^{
+            if (gLastController) {
+                DKCommentSyncPanelContinuousTopCorners(gLastController);
+            }
+            DKCommentGlassRefreshActiveController();
+        });
     });
 
     if (DKGlassOSAvailable()) {

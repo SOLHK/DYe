@@ -25,24 +25,41 @@
 #import <objc/runtime.h>
 
 static NSString *const kDKFeedShellClass = @"DUXVisualEffectView";
-static const CGFloat kDKFeedShellRadiusFloor = 20.0;
+static const CGFloat kDKFeedShellContinuousRadius = 30.0;
+static const CGFloat kDKFeedFloatingSideInset = 10.0;
+static const CGFloat kDKFeedFloatingBottomGap = 10.0;
 
 static char kDKShellEffectKey;     // 外壳原 effect（NSNull 表示原本就是 nil）
 static char kDKShellGlassKey;      // 外壳上挂的玻璃
 static char kDKShellPlateKey;      // 外壳里被隐藏的面板底色视图
 static char kDKGlassStateKey;      // 玻璃当前材质「清透|外观」
 static char kDKGlassEffectKey;     // 玻璃当前 effect；其它写入换回它
-static char kDKThemeFollowKey;     // 该视图的深色主题偏好已改为跟随全局主题
+static char kDKThemeFollowKey;     // 目标主题偏好：@(UIUserInterfaceStyleDark / Light)
+static char kDKThemeOrigPrefKey;   // 接管前原 awe_hasPreferredTheme
+static char kDKThemeOrigOverrideKey; // 接管前原 overrideUserInterfaceStyle
+static char kDKShellFloatingManagedKey; // 标记为长按/弹幕外壳，支持悬浮边距与 30pt 连续曲率圆角
+static char kDKShellFloatingAppliedKey; // 标记外壳当前已被悬浮缩进
+static char kDKFeedInkOrigColorKey;     // 暗色文字修正：UILabel 原 textColor
+static char kDKFeedInkOrigAttrKey;      // 暗色文字修正：UILabel 原 attributedText
+static char kDKFeedInkOrigImageKey;     // 暗色图标修正：UIImageView/UIButton 原图
+static char kDKFeedInkOrigTintKey;      // 暗色图标修正：UIImageView/UIButton 原 tintColor
+static char kDKFeedInkOrigBtnTitleKey;  // 暗色文字修正：UIButton 原 titleColor
+static char kDKFeedInkImgMonoDarkKey;   // UIImage 暗色单色图标判定缓存
 static char kDKContentBackgroundKey;
 static char kDKCardFillKey;
 static char kDKShellCardsKey;
 static char kDKSettingsThemeKey;
 
 static NSHashTable<UIVisualEffectView *> *gShells;
+static NSHashTable<UIVisualEffectView *> *gManagedShells;
 static NSString *gLastStatus = @"未接管";
 
 static BOOL DKFeedGlassEnabled(void) {
     return DKGlassOSAvailable() && DKPrefBool(DKKeyFeedMenuGlass);
+}
+
+static BOOL DKFeedFloatingSheetEnabled(void) {
+    return DKPrefBool(DKKeyFeedMenuFloatingSheet);
 }
 
 static UIVisualEffectView *DKFeedShell(UIView *view) {
@@ -89,20 +106,301 @@ static BOOL DKFeedCanFollowTheme(UIView *view) {
         && [view respondsToSelector:@selector(awe_preferDarkTheme)];
 }
 
-static void DKFeedFollowTheme(UIView *view) {
-    if (!DKFeedCanFollowTheme(view)) return;
-    if (!objc_getAssociatedObject(view, &kDKThemeFollowKey)) {
-        objc_setAssociatedObject(view, &kDKThemeFollowKey, @([view awe_hasPreferredTheme]), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+static void DKFeedFollowTheme(UIView *view, UIUserInterfaceStyle style) {
+    if (!view) return;
+    if (!objc_getAssociatedObject(view, &kDKThemeOrigOverrideKey)) {
+        objc_setAssociatedObject(view, &kDKThemeOrigOverrideKey, @(view.overrideUserInterfaceStyle), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    if ([view awe_hasPreferredTheme]) [view awe_cancelPreferredTheme];
+    objc_setAssociatedObject(view, &kDKThemeFollowKey, @(style), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (view.overrideUserInterfaceStyle != style) {
+        view.overrideUserInterfaceStyle = style;
+    }
+    if (!DKFeedCanFollowTheme(view)) return;
+    if (!objc_getAssociatedObject(view, &kDKThemeOrigPrefKey)) {
+        objc_setAssociatedObject(view, &kDKThemeOrigPrefKey, @([view awe_hasPreferredTheme]), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (style == UIUserInterfaceStyleDark) {
+        if (![view awe_hasPreferredTheme]) [view awe_preferDarkTheme];
+    } else {
+        if ([view awe_hasPreferredTheme]) [view awe_cancelPreferredTheme];
+    }
 }
 
-// 恢复接管前已有的深色偏好。
+// 恢复接管前已有的深色偏好与 overrideUserInterfaceStyle。
 static void DKFeedRestoreTheme(UIView *view) {
-    NSNumber *preferred = objc_getAssociatedObject(view, &kDKThemeFollowKey);
-    if (!view || !preferred) return;
+    if (!view) return;
+    NSNumber *origOverride = objc_getAssociatedObject(view, &kDKThemeOrigOverrideKey);
+    if (origOverride) {
+        view.overrideUserInterfaceStyle = (UIUserInterfaceStyle)origOverride.integerValue;
+        objc_setAssociatedObject(view, &kDKThemeOrigOverrideKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     objc_setAssociatedObject(view, &kDKThemeFollowKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (preferred.boolValue) [view awe_preferDarkTheme];
+    NSNumber *preferred = objc_getAssociatedObject(view, &kDKThemeOrigPrefKey);
+    if (!preferred) return;
+    objc_setAssociatedObject(view, &kDKThemeOrigPrefKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (DKFeedCanFollowTheme(view)) {
+        if (preferred.boolValue) [view awe_preferDarkTheme];
+        else if ([view awe_hasPreferredTheme]) [view awe_cancelPreferredTheme];
+    }
+}
+
+static BOOL DKFeedColorIsDarkNeutral(UIColor *color, UITraitCollection *traits, CGFloat *outAlpha) {
+    if (!color) return NO;
+    UIColor *resolved = traits ? [color resolvedColorWithTraitCollection:traits] : color;
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    if (![resolved getRed:&r green:&g blue:&b alpha:&a]) {
+        CGFloat w = 0;
+        if (![resolved getWhite:&w alpha:&a]) return NO;
+        r = g = b = w;
+    }
+    if (outAlpha) *outAlpha = a;
+    if (a <= 0.05) return NO;
+    CGFloat maxC = MAX(r, MAX(g, b));
+    CGFloat minC = MIN(r, MIN(g, b));
+    CGFloat chroma = maxC - minC;
+    CGFloat lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    return chroma < 0.16 && lum < 0.55;
+}
+
+static BOOL DKFeedImageIsDarkMonochrome(UIImage *image) {
+    if (!image) return NO;
+    if (image.renderingMode == UIImageRenderingModeAlwaysTemplate) return YES;
+    NSNumber *cached = objc_getAssociatedObject(image, &kDKFeedInkImgMonoDarkKey);
+    if (cached) return cached.boolValue;
+    CGImageRef cg = image.CGImage;
+    if (!cg) {
+        objc_setAssociatedObject(image, &kDKFeedInkImgMonoDarkKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return NO;
+    }
+    const int dim = 8;
+    uint8_t buf[dim * dim * 4];
+    memset(buf, 0, sizeof(buf));
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(buf, dim, dim, 8, dim * 4, cs,
+                                             kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return NO;
+    CGContextDrawImage(ctx, CGRectMake(0, 0, dim, dim), cg);
+    CGContextRelease(ctx);
+
+    int sampled = 0;
+    double sumLum = 0.0;
+    double maxChroma = 0.0;
+    for (int i = 0; i < dim * dim; i++) {
+        uint8_t a = buf[i * 4 + 3];
+        if (a < 28) continue;
+        double r = MIN(1.0, (double)buf[i * 4 + 0] / (double)a);
+        double g = MIN(1.0, (double)buf[i * 4 + 1] / (double)a);
+        double b = MIN(1.0, (double)buf[i * 4 + 2] / (double)a);
+        double c = MAX(r, MAX(g, b)) - MIN(r, MIN(g, b));
+        if (c > maxChroma) maxChroma = c;
+        sumLum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        sampled++;
+    }
+    BOOL isDarkMono = (sampled >= 2 && maxChroma < 0.18 && (sumLum / (double)sampled) < 0.52);
+    objc_setAssociatedObject(image, &kDKFeedInkImgMonoDarkKey, @(isDarkMono), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return isDarkMono;
+}
+
+static void DKFeedSyncDarkInk(UIView *root, BOOL dark) {
+    if (!root) return;
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:root];
+    for (NSUInteger i = 0; i < queue.count && i < 600; ++i) {
+        UIView *v = queue[i];
+        if ([v isKindOfClass:UISwitch.class] || [v isKindOfClass:UISlider.class]
+            || [v isKindOfClass:DKGlassFlexView.class]) {
+            continue;
+        }
+        if ([v isKindOfClass:UILabel.class]) {
+            UILabel *lbl = (UILabel *)v;
+            if (dark) {
+                UITraitCollection *traits = lbl.traitCollection ?: UITraitCollection.currentTraitCollection;
+                NSAttributedString *attr = lbl.attributedText;
+                if (attr.length > 0) {
+                    __block BOOL needsAttrFix = NO;
+                    NSMutableAttributedString *mut = [attr mutableCopy];
+                    [attr enumerateAttribute:NSForegroundColorAttributeName
+                                     inRange:NSMakeRange(0, attr.length)
+                                     options:0
+                                  usingBlock:^(id val, NSRange range, __unused BOOL *stop) {
+                        CGFloat a = 1.0;
+                        if ([val isKindOfClass:UIColor.class] && DKFeedColorIsDarkNeutral((UIColor *)val, traits, &a)) {
+                            UIColor *white = [UIColor colorWithWhite:1.0 alpha:(a >= 0.85 ? 0.94 : MAX(0.68, a))];
+                            [mut addAttribute:NSForegroundColorAttributeName value:white range:range];
+                            needsAttrFix = YES;
+                        }
+                    }];
+                    if (needsAttrFix) {
+                        if (!objc_getAssociatedObject(lbl, &kDKFeedInkOrigAttrKey)) {
+                            objc_setAssociatedObject(lbl, &kDKFeedInkOrigAttrKey, attr, OBJC_ASSOCIATION_COPY_NONATOMIC);
+                        }
+                        lbl.attributedText = mut;
+                    }
+                }
+                CGFloat a = 1.0;
+                if (DKFeedColorIsDarkNeutral(lbl.textColor, traits, &a)) {
+                    if (!objc_getAssociatedObject(lbl, &kDKFeedInkOrigColorKey)) {
+                        objc_setAssociatedObject(lbl, &kDKFeedInkOrigColorKey, lbl.textColor ?: (id)NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    }
+                    lbl.textColor = [UIColor colorWithWhite:1.0 alpha:(a >= 0.85 ? 0.94 : MAX(0.68, a))];
+                }
+            } else {
+                NSAttributedString *origAttr = objc_getAssociatedObject(lbl, &kDKFeedInkOrigAttrKey);
+                if (origAttr) {
+                    lbl.attributedText = origAttr;
+                    objc_setAssociatedObject(lbl, &kDKFeedInkOrigAttrKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                id origColor = objc_getAssociatedObject(lbl, &kDKFeedInkOrigColorKey);
+                if (origColor) {
+                    lbl.textColor = (origColor == NSNull.null) ? nil : (UIColor *)origColor;
+                    objc_setAssociatedObject(lbl, &kDKFeedInkOrigColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+            }
+        } else if ([v isKindOfClass:UIImageView.class]) {
+            UIImageView *iv = (UIImageView *)v;
+            CGSize sz = iv.bounds.size;
+            BOOL isIconSize = (sz.width >= 8.0 && sz.width <= 38.0 && sz.height >= 8.0 && sz.height <= 38.0);
+            if (dark) {
+                UIImage *img = iv.image;
+                if (isIconSize && img && DKFeedImageIsDarkMonochrome(img)) {
+                    if (!objc_getAssociatedObject(iv, &kDKFeedInkOrigImageKey)) {
+                        objc_setAssociatedObject(iv, &kDKFeedInkOrigImageKey, img, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        objc_setAssociatedObject(iv, &kDKFeedInkOrigTintKey, iv.tintColor ?: (id)NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    }
+                    if (img.renderingMode != UIImageRenderingModeAlwaysTemplate) {
+                        iv.image = [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+                    }
+                    iv.tintColor = [UIColor colorWithWhite:1.0 alpha:0.92];
+                }
+            } else {
+                UIImage *origImg = objc_getAssociatedObject(iv, &kDKFeedInkOrigImageKey);
+                if (origImg) {
+                    iv.image = origImg;
+                    objc_setAssociatedObject(iv, &kDKFeedInkOrigImageKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                id origTint = objc_getAssociatedObject(iv, &kDKFeedInkOrigTintKey);
+                if (origTint) {
+                    iv.tintColor = (origTint == NSNull.null) ? nil : (UIColor *)origTint;
+                    objc_setAssociatedObject(iv, &kDKFeedInkOrigTintKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+            }
+        } else if ([v isKindOfClass:UIButton.class]) {
+            UIButton *btn = (UIButton *)v;
+            if (dark) {
+                UIColor *tc = [btn titleColorForState:UIControlStateNormal];
+                CGFloat a = 1.0;
+                if (DKFeedColorIsDarkNeutral(tc, btn.traitCollection, &a)) {
+                    if (!objc_getAssociatedObject(btn, &kDKFeedInkOrigBtnTitleKey)) {
+                        objc_setAssociatedObject(btn, &kDKFeedInkOrigBtnTitleKey, tc ?: (id)NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    }
+                    [btn setTitleColor:[UIColor colorWithWhite:1.0 alpha:(a >= 0.85 ? 0.94 : MAX(0.68, a))]
+                              forState:UIControlStateNormal];
+                }
+            } else {
+                id origTC = objc_getAssociatedObject(btn, &kDKFeedInkOrigBtnTitleKey);
+                if (origTC) {
+                    [btn setTitleColor:(origTC == NSNull.null ? nil : (UIColor *)origTC) forState:UIControlStateNormal];
+                    objc_setAssociatedObject(btn, &kDKFeedInkOrigBtnTitleKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+            }
+        }
+        if (v.subviews.count > 0) [queue addObjectsFromArray:v.subviews];
+    }
+}
+
+static void DKFeedApplyShellCorners(UIVisualEffectView *shell, BOOL floating) {
+    if (!shell) return;
+    CGFloat radius = kDKFeedShellContinuousRadius;
+    CACornerMask mask = floating
+        ? (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner)
+        : (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner);
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    shell.layer.masksToBounds = YES;
+    shell.layer.cornerRadius = radius;
+    shell.layer.cornerCurve = kCACornerCurveContinuous;
+    shell.layer.maskedCorners = mask;
+
+    shell.contentView.layer.masksToBounds = YES;
+    shell.contentView.layer.cornerRadius = radius;
+    shell.contentView.layer.cornerCurve = kCACornerCurveContinuous;
+    shell.contentView.layer.maskedCorners = mask;
+
+    if (@available(iOS 26.0, *)) {
+        UICornerRadius *r = [UICornerRadius fixedRadius:radius];
+        UICornerRadius *flat = [UICornerRadius fixedRadius:0.0];
+        UICornerConfiguration *cfg = floating
+            ? [UICornerConfiguration configurationWithUniformRadius:r]
+            : [UICornerConfiguration configurationWithUniformTopRadius:r
+                                                      bottomLeftRadius:flat
+                                                     bottomRightRadius:flat];
+        shell.cornerConfiguration = cfg;
+        UIVisualEffectView *glass = objc_getAssociatedObject(shell, &kDKShellGlassKey);
+        if ([glass isKindOfClass:UIVisualEffectView.class]) {
+            glass.layer.cornerRadius = radius;
+            glass.layer.cornerCurve = kCACornerCurveContinuous;
+            glass.layer.maskedCorners = mask;
+            glass.cornerConfiguration = cfg;
+        }
+    }
+    [CATransaction commit];
+}
+
+static CGRect DKFeedAdjustedShellFrame(UIVisualEffectView *shell, CGRect rawFrame) {
+    if (!shell || !DKFeedFloatingSheetEnabled()) return rawFrame;
+    if (!objc_getAssociatedObject(shell, &kDKShellFloatingManagedKey)) return rawFrame;
+    UIView *sv = shell.superview;
+    if (!sv) return rawFrame;
+    CGFloat superW = CGRectGetWidth(sv.bounds);
+    CGFloat superH = CGRectGetHeight(sv.bounds);
+    if (superW < 280.0 || CGRectGetWidth(rawFrame) < superW - 24.0) return rawFrame;
+
+    CGFloat targetW = MIN(420.0, superW - kDKFeedFloatingSideInset * 2.0);
+    CGFloat targetX = floor((superW - targetW) * 0.5);
+    CGRect adjusted = rawFrame;
+    adjusted.origin.x = targetX;
+    adjusted.size.width = targetW;
+    if (superH > 200.0 && CGRectGetMaxY(rawFrame) >= superH - 2.0
+        && CGRectGetHeight(rawFrame) > 80.0 && CGRectGetHeight(rawFrame) < superH - 40.0) {
+        adjusted.origin.y = MAX(24.0, rawFrame.origin.y - kDKFeedFloatingBottomGap);
+    }
+    return adjusted;
+}
+
+static void DKFeedSyncShellGeometry(UIVisualEffectView *shell) {
+    if (!shell) return;
+    objc_setAssociatedObject(shell, &kDKShellFloatingManagedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [gManagedShells addObject:shell];
+
+    BOOL floating = DKFeedFloatingSheetEnabled();
+    DKFeedApplyShellCorners(shell, floating);
+
+    UIView *sv = shell.superview;
+    if (!sv) return;
+    CGFloat superW = CGRectGetWidth(sv.bounds);
+    CGFloat superH = CGRectGetHeight(sv.bounds);
+    if (superW < 280.0) return;
+
+    CGRect cur = shell.frame;
+    if (floating) {
+        CGRect want = DKFeedAdjustedShellFrame(shell, cur);
+        if (!CGRectEqualToRect(cur, want)) {
+            shell.frame = want;
+        }
+        objc_setAssociatedObject(shell, &kDKShellFloatingAppliedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if ([objc_getAssociatedObject(shell, &kDKShellFloatingAppliedKey) boolValue]) {
+        CGRect restored = cur;
+        restored.origin.x = 0.0;
+        restored.size.width = superW;
+        if (superH > 200.0 && fabs(CGRectGetMaxY(cur) - (superH - kDKFeedFloatingBottomGap)) <= 2.5) {
+            restored.origin.y = superH - restored.size.height;
+        }
+        if (!CGRectEqualToRect(cur, restored)) {
+            shell.frame = restored;
+        }
+        objc_setAssociatedObject(shell, &kDKShellFloatingAppliedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
 }
 
 static BOOL DKFeedInGlassShell(UIView *view) {
@@ -149,6 +447,8 @@ static void DKFeedRefreshCards(UIView *root) {
     Class cellClass = NSClassFromString(@"AWELongPressPanelSettingCell");
     if (!root) return;
     UIVisualEffectView *shell = DKFeedShell(root);
+    BOOL darkInk = DKFeedGlassEnabled() && shell && objc_getAssociatedObject(shell, &kDKShellGlassKey)
+        && (DKFeedPanelStyle(root) == UIUserInterfaceStyleDark);
     NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:root];
     for (NSUInteger cursor = 0; cursor < queue.count; ++cursor) {
         UIView *view = queue[cursor];
@@ -158,6 +458,7 @@ static void DKFeedRefreshCards(UIView *root) {
         }
         for (UITableViewCell *cell in ((UITableView *)view).visibleCells) {
             DKFeedClearCardFill(cell.backgroundView, shell);
+            if (darkInk) DKFeedSyncDarkInk(cell, YES);
             if (![cell isKindOfClass:cellClass]) continue;
             AWELongPressPanelSettingCell *row = (AWELongPressPanelSettingCell *)cell;
             UIView *card = row.sectionBackgroundView;
@@ -170,6 +471,7 @@ static void DKFeedRefreshCards(UIView *root) {
 static void DKFeedRestoreShell(UIVisualEffectView *shell) {
     id original = objc_getAssociatedObject(shell, &kDKShellEffectKey);
     if (!original) return;
+    DKFeedSyncDarkInk(shell.contentView, NO);
     UIView *glass = objc_getAssociatedObject(shell, &kDKShellGlassKey);
     [glass removeFromSuperview];
     objc_setAssociatedObject(shell, &kDKShellGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -185,6 +487,7 @@ static void DKFeedRestoreShell(UIVisualEffectView *shell) {
     plate.hidden = NO;
     objc_setAssociatedObject(shell, &kDKShellPlateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     DKFeedRestoreTheme(shell.contentView);
+    DKFeedRestoreTheme(shell);
     DKFeedRestoreTheme(shell.superview);
     shell.effect = original == NSNull.null ? nil : original;
     DKFeedRefreshCards(shell.contentView);
@@ -211,14 +514,10 @@ static void DKFeedApplyGlass(UIVisualEffectView *shell, UIView *anchor, BOOL fol
         glass = [[DKGlassFlexView alloc] initWithEffect:nil];
         glass.userInteractionEnabled = NO;
         glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        CGFloat radius = MAX(shell.layer.cornerRadius, kDKFeedShellRadiusFloor);
-        UICornerRadius *top = [UICornerRadius containerConcentricRadiusWithMinimum:radius];
-        glass.cornerConfiguration = [UICornerConfiguration configurationWithUniformTopRadius:top
-                                                                            bottomLeftRadius:nil
-                                                                           bottomRightRadius:nil];
         glass.flexSourceView = host;
         objc_setAssociatedObject(shell, &kDKShellGlassKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    DKFeedApplyShellCorners(shell, DKFeedFloatingSheetEnabled());
     if (!CGRectEqualToRect(glass.frame, host.bounds)) glass.frame = host.bounds;
     if (host.subviews.firstObject != glass) [host insertSubview:glass atIndex:0];
 
@@ -228,11 +527,14 @@ static void DKFeedApplyGlass(UIVisualEffectView *shell, UIView *anchor, BOOL fol
         if (!plate.hidden) plate.hidden = YES;
     }
     if (followTheme) {
-        DKFeedFollowTheme(shell.superview);
-        DKFeedFollowTheme(host);
+        DKFeedFollowTheme(shell.superview, style);
+        DKFeedFollowTheme(shell, style);
+        DKFeedFollowTheme(host, style);
+        DKFeedFollowTheme(anchor, style);
     }
     DKFeedContentBackground(anchor, YES);
     DKFeedRefreshCards(anchor);
+    DKFeedSyncDarkInk(anchor, style == UIUserInterfaceStyleDark);
 
     UIUserInterfaceStyle override = clear ? UIUserInterfaceStyleUnspecified : style;
     if (glass.overrideUserInterfaceStyle != override) glass.overrideUserInterfaceStyle = override;
@@ -260,6 +562,7 @@ static void DKFeedSyncGlass(UIViewController *panel) {
     if (!panel.isViewLoaded) return;
     UIVisualEffectView *shell = DKFeedShell(panel.view);
     if (!shell) return;
+    DKFeedSyncShellGeometry(shell);
     if (!DKFeedGlassEnabled()) {
         DKFeedContentBackground(panel.view, NO);
         DKFeedRestoreShell(shell);
@@ -342,9 +645,23 @@ NSString *DKFeedMenuGlassStatus(void) {
     return UIColor.clearColor;
 }
 
+- (void)layoutSubviews {
+    %orig;
+    if (DKFeedGlassEnabled() && DKFeedInGlassShell(self)) {
+        DKFeedSyncDarkInk(self, DKFeedPanelStyle(self) == UIUserInterfaceStyleDark);
+    }
+}
+
 %end
 
 %hook UIVisualEffectView
+
+- (void)setFrame:(CGRect)frame {
+    if (objc_getAssociatedObject(self, &kDKShellFloatingManagedKey) && DKFeedFloatingSheetEnabled()) {
+        frame = DKFeedAdjustedShellFrame(self, frame);
+    }
+    %orig(frame);
+}
 
 // 玻璃上的其它 effect 写入换回当前材质；接管中的外壳再被写回模糊时，记为新的原 effect，外壳保持无 effect。
 - (void)setEffect:(UIVisualEffect *)effect {
@@ -371,9 +688,10 @@ NSString *DKFeedMenuGlassStatus(void) {
 
 %hook UIView
 
-// 接管中的弹层与外壳 contentView 再被设深色偏好时，保持跟随全局主题。
+// 仅在需要浅色模式时拦截深色偏好；深色模式下允许原生保持深色偏好，确保文字与图标为白色。
 - (void)awe_preferDarkTheme {
-    if (objc_getAssociatedObject(self, &kDKThemeFollowKey) && DKFeedGlassEnabled()) {
+    NSNumber *targetStyle = objc_getAssociatedObject(self, &kDKThemeFollowKey);
+    if (targetStyle && targetStyle.integerValue == UIUserInterfaceStyleLight && DKFeedGlassEnabled()) {
         if ([self awe_hasPreferredTheme]) [self awe_cancelPreferredTheme];
         return;
     }
@@ -386,16 +704,26 @@ NSString *DKFeedMenuGlassStatus(void) {
 
 %ctor {
     gShells = [NSHashTable weakObjectsHashTable];
+    gManagedShells = [NSHashTable weakObjectsHashTable];
     DKSettingsRegister(DKKeyFeedMenuGlass, ^AWESettingItemModel *{
         AWESettingItemModel *item = DKMakeGlassChoice(DKKeyFeedMenuGlass, DKKeyFeedMenuGlassClear, @"长按菜单液态玻璃", nil);
         return DKSettingsWithInfo(item,
             @"视频与图文长按菜单及弹幕设置的材质：关闭时保持抖音原生样式；模糊玻璃使用系统 Regular；清透玻璃显示更多背后视频细节。"
-            @"开启后菜单文字与图标跟随抖音的深浅色：浅色模式为黑色，深色模式为白色。"
+            @"开启后菜单文字与图标跟随当前深浅色：浅色模式为黑色，深色模式为白色。"
             @"下次打开长按菜单时生效。评论的长按菜单跟随「分享面板液态玻璃」。");
     });
-    if (!DKGlassOSAvailable()) return;
+    DKSettingsRegister(DKKeyFeedMenuFloatingSheet, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyFeedMenuFloatingSheet, @"长按菜单悬浮边距",
+            @"开启后，长按菜单左右保留与 INS 更多菜单一致的悬浮留白，并采用四角连续曲率大圆角。");
+        return DKSettingsOnChange(item, ^{
+            for (UIVisualEffectView *shell in gManagedShells.allObjects) {
+                DKFeedSyncShellGeometry(shell);
+            }
+        });
+    });
     %init(DKFeedMenuGlassHooks);
-    if ([UIView instancesRespondToSelector:@selector(awe_preferDarkTheme)]
+    if (DKGlassOSAvailable()
+        && [UIView instancesRespondToSelector:@selector(awe_preferDarkTheme)]
         && [UIView instancesRespondToSelector:@selector(awe_cancelPreferredTheme)]
         && [UIView instancesRespondToSelector:@selector(awe_hasPreferredTheme)]) {
         %init(DKFeedMenuThemeHooks);

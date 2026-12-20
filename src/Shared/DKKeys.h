@@ -90,6 +90,8 @@ static NSString *const DKKeyCommentMediaCleanBottomBar = @"DYKillerCommentMediaC
 // 材质单选（DKMakeGlassChoice）：总开关 + 清透档两个 BOOL，清透档关即系统 Regular。
 static NSString *const DKKeyCommentGlass         = @"DYKillerCommentGlass";
 static NSString *const DKKeyCommentGlassClear    = @"DYKillerCommentGlassClear";
+// 评论区悬浮边距（开关，默认关闭）：开启后半屏评论面板左右保留悬浮留白，四角采用连续曲率大圆角。
+static NSString *const DKKeyCommentFloatingSheet = @"DYKillerCommentFloatingSheet";
 
 #pragma mark - 功能组：分享
 
@@ -533,6 +535,8 @@ static NSString *const DKKeyCommentMenu           = @"DYKillerCommentMenu";
 // 作品长按菜单的材质单选（DKMakeGlassChoice）：总开关 + 清透档两个 BOOL，清透档关即系统 Regular。
 static NSString *const DKKeyFeedMenuGlass         = @"DYKillerFeedMenuGlass";
 static NSString *const DKKeyFeedMenuGlassClear    = @"DYKillerFeedMenuGlassClear";
+// 作品长按菜单悬浮边距（开关，默认关闭）：开启后长按面板左右保留悬浮留白，四角采用连续曲率大圆角。
+static NSString *const DKKeyFeedMenuFloatingSheet = @"DYKillerFeedMenuFloatingSheet";
 // 复制评论时去掉开头的「@用户名: 」，只复制评论内容。
 static NSString *const DKKeyCommentCopyWithoutName = @"DYKillerCommentCopyWithoutName";
 

@@ -26,6 +26,17 @@
 @property (nonatomic, readonly, copy) NSString *captionText;
 @property (nonatomic, readonly, copy) NSString *publishDateText;
 @property (nonatomic, readonly) NSInteger followStatus;
+@property (nonatomic, readonly) BOOL hasRealAvatar;
+
+- (void)configureWithAuthorName:(NSString *)authorName
+                    avatarImage:(UIImage *)avatarImage
+                      avatarURL:(NSString *)avatarURL
+                     avatarURLs:(NSArray<NSString *> *)avatarURLs
+                      authorUID:(NSString *)authorUID
+                   followStatus:(NSInteger)followStatus
+                   isSelfAuthor:(BOOL)isSelfAuthor
+                    captionText:(NSString *)captionText
+                publishDateText:(NSString *)publishDateText;
 
 - (void)configureWithAuthorName:(NSString *)authorName
                     avatarImage:(UIImage *)avatarImage
@@ -34,6 +45,8 @@
                    isSelfAuthor:(BOOL)isSelfAuthor
                     captionText:(NSString *)captionText
                 publishDateText:(NSString *)publishDateText;
+
+- (void)updateAvatarImage:(UIImage *)avatarImage;
 
 - (void)updateFollowStatus:(NSInteger)followStatus isSelfAuthor:(BOOL)isSelfAuthor;
 

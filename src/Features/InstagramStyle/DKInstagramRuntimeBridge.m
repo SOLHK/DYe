@@ -2434,11 +2434,11 @@ static UIImage *DKInsExtractLiveAvatarImageForUID(UIViewController *interactionV
         UIImage *img = [avatarBtn imageForState:UIControlStateNormal]
             ?: [avatarBtn backgroundImageForState:UIControlStateNormal]
             ?: avatarBtn.imageView.image;
-        if (img && img.size.width > 1.0) return img;
+        if (img && img.size.width > 1.0 && !DKInsImageIsSolidOrBlankPlaceholder(img)) return img;
         for (UIView *sub in avatarBtn.subviews) {
             if ([sub isKindOfClass:UIImageView.class]) {
                 UIImage *si = ((UIImageView *)sub).image;
-                if (si && si.size.width > 1.0) return si;
+                if (si && si.size.width > 1.0 && !DKInsImageIsSolidOrBlankPlaceholder(si)) return si;
             }
         }
     }

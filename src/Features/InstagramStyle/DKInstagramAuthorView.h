@@ -73,10 +73,15 @@
 extern "C" {
 #endif
 
+BOOL DKInsImageIsSolidOrBlankPlaceholder(UIImage *image);
 UIImage *DKInsCachedAvatarImage(NSString *urlString);
 UIImage *DKInsCachedAvatarImageForCandidates(NSArray<NSString *> *urlStrings, NSString *authorUID);
 void DKInsStoreAvatarImage(UIImage *image, NSString *urlString);
 void DKInsStoreAvatarImageForCandidates(UIImage *image, NSArray<NSString *> *urlStrings, NSString *authorUID);
+void DKInsCancelHostImageRequestOnView(UIImageView *iv);
+BOOL DKInsLoadAvatarViaHostWebImage(UIImageView *targetView,
+                                    NSArray<NSString *> *urlStrings,
+                                    void (^onImage)(UIImage *img));
 void DKInsPrewarmAvatarURL(NSString *urlString);
 void DKInsPrewarmAvatarURLs(NSArray<NSString *> *urlStrings, NSString *authorUID);
 
