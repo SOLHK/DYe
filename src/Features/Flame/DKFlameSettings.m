@@ -164,7 +164,7 @@
     };
     if (!manual && !control && !self.enabled.on && !unknown.count) { commit(); return; }
     NSString *when = self.enabled.on ? [NSString stringWithFormat:@"每天 %02ld:%02ld，已过时间则前台补执行。", (long)c.hour, (long)c.minute] : @"定时发送保持关闭。";
-    NSString *details = [NSString stringWithFormat:@"%@\n已选 %lu 人，今日已互动或已有记录的好友将跳过。\n%@\n\n发送文字\n%@", when, (unsigned long)peers.count, [names componentsJoinedByString:@"、"], text];
+    NSString *details = [NSString stringWithFormat:@"%@\n已选 %lu 人，触发后无论最后一条消息是谁发送都会执行续火花。\n%@\n\n发送文字\n%@", when, (unsigned long)peers.count, [names componentsJoinedByString:@"、"], text];
     if (unknown.count) details = [details stringByAppendingString:@"\n\n请核对标记为待核对的好友。确认后也会向他们发送续火花私信。"];
     if (control) details = [details stringByAppendingString:@"\n\n专属链接可以触发这份名单的发送，请勿分享。"];
     NSString *title = control ? @"保存并复制控制中心链接？" : manual ? @"保存设置并立即续火花？" : self.enabled.on ? @"启用定时发送？" : @"保存所选好友？";
@@ -184,7 +184,7 @@
     return [NSString stringWithFormat:@"互关好友 · %lu", (unsigned long)self.filtered.count];
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 0) return @"保存后生效。首次保存后，需通过一次正常文字私信确认格式。仅在抖音前台执行，每人每天最多一次。待确认和失败均不自动重试。已发送表示收到私信回执，火花状态以抖音为准。";
+    if (section == 0) return @"保存后生效。无论最后一条消息是谁发的，手动触发或到达每日定时都会执行续火花。仅在抖音前台执行，已发送表示收到私信回执，火花状态以抖音为准。";
     return section == 1 ? self.hint : nil;
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)p {

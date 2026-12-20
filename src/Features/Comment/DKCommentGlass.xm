@@ -650,12 +650,12 @@ static CGRect DKCommentClampedFloatingPanelFrame(UIView *panel, CGRect rawFrame)
     if (rawFrame.origin.y <= 1.0 && rawFrame.size.height >= sv.bounds.size.height - 2.0) return rawFrame;
     CGFloat side = DKSheetSide(width);
     CGFloat safe = sv.window.safeAreaInsets.bottom;
-    CGFloat bottom = CGRectGetMinY(sv.bounds) + DKSheetBottom(sv.bounds.size.height, safe);
-    CGFloat travel = MAX(0.0, CGRectGetMaxY(rawFrame) - CGRectGetMaxY(sv.bounds));
     CGRect adjusted = rawFrame;
     adjusted.origin.x = CGRectGetMinX(sv.bounds) + side;
     adjusted.size.width = width - 2.0 * side;
-    adjusted.size.height = MAX(0.0, bottom + travel - CGRectGetMinY(adjusted));
+    adjusted.size.height = DKCommentFloatingHeight(CGRectGetMinY(sv.bounds), sv.bounds.size.height, safe,
+                                                   rawFrame.origin.y, rawFrame.size.height,
+                                                   rawFrame.size.width >= width - 2.0);
     return adjusted;
 }
 
@@ -780,12 +780,12 @@ void DKCommentSyncPanelContinuousTopCorners(UIViewController *controller) {
     CGFloat safe = sv.window.safeAreaInsets.bottom;
     BOOL floating = DKPrefBool(DKKeyCommentFloatingSheet) && !fullscreen && width >= 280 && panel.frame.size.height > 0;
     CGRect frame = DKSheetSource(panel);
-    CGFloat bottom = CGRectGetMinY(sv.bounds) + DKSheetBottom(sv.bounds.size.height, safe);
-    // Follow the native top edge during expansion. Do not pin a sheet being dismissed off screen.
-    CGFloat travel = MAX(0., CGRectGetMaxY(frame) - CGRectGetMaxY(sv.bounds));
+    // 展开时跟随原生顶边；关闭/下拉时保持悬浮高度，绝不把底边钉在屏幕上造成黏滞。
+    frame.size.height = DKCommentFloatingHeight(CGRectGetMinY(sv.bounds), sv.bounds.size.height, safe,
+                                                frame.origin.y, frame.size.height,
+                                                frame.size.width >= width - 2.0);
     frame.origin.x = CGRectGetMinX(sv.bounds) + side;
     frame.size.width = width - 2. * side;
-    frame.size.height = MAX(0., bottom + travel - CGRectGetMinY(frame));
     BOOL wasFloating = objc_getAssociatedObject(panel, &kDKSheetFrames) != nil;
     DKSheetFrame(panel, frame, floating);
     if (wasFloating && !floating && fabs(panel.frame.size.width - frame.size.width) < .5) {

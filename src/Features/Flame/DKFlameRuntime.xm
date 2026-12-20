@@ -552,8 +552,10 @@ static void DKControlNotice(NSString *message) {
             [self stop:@"账号或设置已变化，已停止。"]; return;
         }
         NSString *existing = DKRecord(state, self.day, peer);
-        if (existing && !(self.manual && [existing isEqual:@"失败"])) {
-            [self skipPeer:@"已有今日记录，未重复发送。"];
+        BOOL existingSentOrPending = [existing isEqual:@"已发送"] || [existing isEqual:@"待确认"];
+        BOOL skipExisting = DKFlameShouldSkipExisting(self.manual, existing != nil, existingSentOrPending);
+        if (skipExisting) {
+            [self skipPeer:@"今日定时已发送，未重复发送。"];
             return;
         }
         NSDictionary *row = DKFriends(owner, peer).firstObject;
@@ -566,21 +568,7 @@ static void DKControlNotice(NSString *message) {
         if (!chat) { DKIMCount(@"direct_chat_unverified"); [self skipPeer:@"请先打开对应的单聊。"]; return; }
         id last = DKRead(chat, @"lastMessage");
         if (last && !self.formats[owner]) [self learnTextTypeFromObject:last account:owner];
-        NSDate *date = DKRead(last, @"serverCreatedAt") ?: DKRead(last, @"createdAt");
-        if (![date isKindOfClass:NSDate.class] || date.timeIntervalSince1970 <= 0 || date.timeIntervalSinceNow > 0) {
-            DKIMCount(@"interaction_unknown");
-            [self skipPeer:@"无法确认今日互动状态。"]; return;
-        }
-        BOOL idle = [date compare:[NSCalendar.currentCalendar startOfDayForDate:NSDate.date]] == NSOrderedAscending;
-        BOOL lastFromOwner = [DKUID(DKFirst(last, @[@"sender", @"senderID", @"senderUid", @"fromUid"])) isEqual:owner];
-        BOOL needsSend = DKFlameTodayNeedsSend(YES, idle, lastFromOwner);
-        DKIMCount(idle ? @"interaction_idle" : lastFromOwner ? @"interaction_today_owner" : @"interaction_today_peer");
-        if (!needsSend) {
-            if (!DKMark(owner, self.day, peer, @"今日已互动")) { [self stop:@"记录保存失败，已停止。"]; return; }
-            [self changed];
-            [self skipPeer:@"今日已互动。"];
-            return;
-        }
+        BOOL needsSend = DKFlameTodayNeedsSend(last != nil, YES, NO);
         NSNumber *type = self.formats[owner] ?: state[@"textType"];
         Class cls = NSClassFromString(@"IESIMSendMessageModel");
         SEL init = NSSelectorFromString(@"initWithConversationId:");
@@ -606,7 +594,7 @@ static void DKControlNotice(NSString *message) {
         NSString *current = self.account;
         if (!DKFlameMaySend(owner.longLongValue, current.longLongValue, peer.longLongValue,
                             [state[@"peers"] containsObject:peer], live, chat != nil,
-                            existing != nil && !(self.manual && [existing isEqual:@"失败"]), needsSend)
+                            skipExisting, needsSend)
             || ![self.day isEqual:DKDay()] || !DKMark(owner, self.day, peer, @"待确认")) {
             [self stop:@"账号或记录不符，已停止。"]; return;
         }
@@ -632,14 +620,6 @@ static void DKControlNotice(NSString *message) {
         self.fromControl = NO;
         return;
     }
-    if (manual) {
-        NSMutableDictionary *state = DKLoad(account);
-        if ([state[@"enabled"] boolValue]) {
-            // One confirmed manual batch also consumes today's scheduled opportunity.
-            state[@"attempt"] = DKDay();
-            if (!DKStore(state)) { [self stop:@"本地记录不可写，已停止。"]; return; }
-        }
-    }
     self.sent = self.skipped = 0;
     self.skipReason = nil;
     self.owner = account;
@@ -647,7 +627,7 @@ static void DKControlNotice(NSString *message) {
     self.text = text;
     self.manual = manual;
     self.queue = [peers mutableCopy];
-    self.notice = @"正在逐一核对今日互动和原生回执";
+    self.notice = @"正在逐一发送续火花私信并核对回执";
     [self next];
 }
 

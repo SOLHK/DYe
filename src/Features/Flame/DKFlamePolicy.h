@@ -41,11 +41,18 @@ static inline bool DKFlameReceiptConfirmed(bool hasResponse, bool hasError, bool
     return serverID > 0 || (isOurRequest && statusSent);
 }
 
-// Keeping a Douyin streak requires an outgoing message from the current user today.
-// A message received from the peer today (e.g. sticker/text) does not satisfy the user's side.
+// Always execute auto-flame regardless of who sent the last message or when it was sent.
 static inline bool DKFlameTodayNeedsSend(bool hasLastDate, bool lastIsBeforeToday, bool lastIsFromOwner) {
-    if (!hasLastDate) return false;
-    return lastIsBeforeToday || !lastIsFromOwner;
+    (void)hasLastDate;
+    (void)lastIsBeforeToday;
+    (void)lastIsFromOwner;
+    return true;
+}
+
+// Manual triggers always run; scheduled triggers only skip peers already sent/pending today.
+static inline bool DKFlameShouldSkipExisting(bool manual, bool hasExisting, bool existingIsSentOrPending) {
+    if (manual) return false;
+    return hasExisting && existingIsSentOrPending;
 }
 
 enum {

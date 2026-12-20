@@ -1941,6 +1941,150 @@ static void DKShareApplyFloatingCorners(UIVisualEffectView *shell, UIView *conte
     [CATransaction commit];
 }
 
+static void DKShareAlignHorizontalCollectionView(UICollectionView *cv, CGFloat targetW) {
+    if (!cv || targetW < 220.0) return;
+    cv.clipsToBounds = YES;
+    UICollectionViewFlowLayout *flow = [cv.collectionViewLayout isKindOfClass:UICollectionViewFlowLayout.class]
+        ? (UICollectionViewFlowLayout *)cv.collectionViewLayout : nil;
+    CGFloat itemW = 0.0;
+    for (UICollectionViewCell *cell in cv.visibleCells) {
+        CGFloat cw = CGRectGetWidth(cell.bounds);
+        if (cw >= 36.0 && cw <= 120.0) { itemW = cw; break; }
+    }
+    if (itemW <= 0.0 && flow && flow.itemSize.width >= 36.0 && flow.itemSize.width <= 120.0) {
+        itemW = flow.itemSize.width;
+    }
+    if (itemW <= 0.0) itemW = 68.0;
+
+    CGFloat nativeGap = (flow && flow.minimumLineSpacing >= 4.0 && flow.minimumLineSpacing <= 24.0)
+        ? flow.minimumLineSpacing : 6.0;
+    DKShareRowLayout row = DKShareHorizontalRowLayout(targetW, itemW, 12.0, nativeGap);
+    if (flow && fabs(flow.minimumLineSpacing - row.spacing) > 0.5) {
+        flow.minimumLineSpacing = row.spacing;
+        [flow invalidateLayout];
+        [cv layoutIfNeeded];
+    }
+
+    CGFloat frameX = row.frameX;
+    CGFloat frameW = row.frameWidth;
+    NSArray<UICollectionViewCell *> *cells = [cv.visibleCells sortedArrayUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
+        CGFloat ax = CGRectGetMinX(a.frame), bx = CGRectGetMinX(b.frame);
+        if (ax < bx) return NSOrderedAscending;
+        if (ax > bx) return NSOrderedDescending;
+        return NSOrderedSame;
+    }];
+    if (cells.count >= 2) {
+        CGFloat stride = CGRectGetMinX(cells[1].frame) - CGRectGetMinX(cells[0].frame);
+        if (stride >= itemW + 2.0 && stride <= itemW + 32.0) {
+            CGFloat actualGap = stride - itemW;
+            if (fabs(actualGap - row.spacing) > 1.0) {
+                int count = row.visibleCount;
+                CGFloat used = count * itemW + (count - 1) * actualGap;
+                while (count > 1 && used > targetW - 8.0) {
+                    count--;
+                    used = count * itemW + (count - 1) * actualGap;
+                }
+                frameW = used;
+                frameX = floor((targetW - used) * 0.5);
+            }
+        }
+    }
+
+    CGRect cf = cv.frame;
+    CGRect targetFrame = CGRectMake(frameX, cf.origin.y, frameW, cf.size.height);
+    if (fabs(cf.origin.x - targetFrame.origin.x) > 0.5 || fabs(cf.size.width - targetFrame.size.width) > 0.5) {
+        cv.frame = targetFrame;
+    }
+    CGFloat oldLeft = cv.contentInset.left;
+    if (fabs(oldLeft) > 0.5 || fabs(cv.contentInset.right) > 0.5) {
+        UIEdgeInsets ins = cv.contentInset;
+        ins.left = 0.0;
+        ins.right = 0.0;
+        cv.contentInset = ins;
+        if (!cv.isDragging && !cv.isDecelerating && fabs(cv.contentOffset.x + oldLeft) < 2.0) {
+            cv.contentOffset = CGPointMake(0.0, cv.contentOffset.y);
+        }
+    }
+}
+
+static void DKShareConstrainFloatingSubtree(UIView *root, CGFloat targetW, NSUInteger depth) {
+    if (!root || depth > 5 || targetW < 220.0) return;
+    for (UIView *sub in root.subviews) {
+        if (sub.hidden) continue;
+        if ([sub isKindOfClass:UICollectionView.class]) {
+            UICollectionView *cv = (UICollectionView *)sub;
+            BOOL isFlowHoriz = ([cv.collectionViewLayout isKindOfClass:UICollectionViewFlowLayout.class]
+                && ((UICollectionViewFlowLayout *)cv.collectionViewLayout).scrollDirection == UICollectionViewScrollDirectionHorizontal);
+            BOOL looksHoriz = isFlowHoriz
+                || (![NSStringFromClass(cv.collectionViewLayout.class) containsString:@"DKInsShareGrid"]
+                    && cv.bounds.size.height > 0.0 && cv.bounds.size.height <= 170.0
+                    && cv.contentSize.width > cv.bounds.size.width + 1.0
+                    && cv.contentSize.height <= cv.bounds.size.height + 2.0);
+            if (looksHoriz) {
+                DKShareAlignHorizontalCollectionView(cv, targetW);
+            } else {
+                cv.clipsToBounds = YES;
+                CGRect f = cv.frame;
+                if (f.size.width > targetW + 0.5) {
+                    f.origin.x = 0.0;
+                    f.size.width = targetW;
+                    cv.frame = f;
+                    [cv.collectionViewLayout invalidateLayout];
+                }
+            }
+            continue;
+        }
+        CGRect f = sub.frame;
+        if (f.size.width > targetW + 0.5 && f.origin.x <= 2.0) {
+            f.origin.x = 0.0;
+            f.size.width = targetW;
+            sub.frame = f;
+        }
+        DKShareConstrainFloatingSubtree(sub, targetW, depth + 1);
+    }
+}
+
+static void DKShareSyncFloatingInnerLayout(UIVisualEffectView *shell, AWESharePanelViewController *content, BOOL floating) {
+    if (!shell || !floating) return;
+    CGFloat targetW = shell.bounds.size.width;
+    if (targetW < 220.0) return;
+    shell.clipsToBounds = YES;
+    shell.contentView.clipsToBounds = YES;
+    for (UIView *sub in shell.contentView.subviews) {
+        CGRect f = sub.frame;
+        if (f.size.width > targetW + 0.5 && f.origin.x <= 2.0) {
+            f.origin.x = 0.0;
+            f.size.width = targetW;
+            sub.frame = f;
+            sub.clipsToBounds = YES;
+        }
+    }
+    if (!content || !content.isViewLoaded) return;
+    UIView *cvRoot = content.view;
+    CGRect cf = cvRoot.frame;
+    if (cf.size.width > targetW + 0.5 && cf.origin.x <= 2.0) {
+        cf.origin.x = 0.0;
+        cf.size.width = targetW;
+        cvRoot.frame = cf;
+    }
+    cvRoot.clipsToBounds = YES;
+    [cvRoot setNeedsLayout];
+    [cvRoot layoutIfNeeded];
+
+    DKShareConstrainFloatingSubtree(cvRoot, targetW, 0);
+
+    UIButton *closeBtn = DKShareCloseButton(content);
+    if (closeBtn && !closeBtn.hidden && closeBtn.superview && [closeBtn isDescendantOfView:cvRoot]) {
+        CGFloat parentW = closeBtn.superview.bounds.size.width;
+        CGFloat limitW = parentW > 0.0 ? MIN(parentW, targetW) : targetW;
+        CGRect bf = closeBtn.frame;
+        if (CGRectGetMaxX(bf) > limitW - 12.0) {
+            bf.origin.x = MAX(0.0, limitW - 14.0 - bf.size.width);
+            closeBtn.frame = bf;
+        }
+    }
+}
+
 static void DKShareSyncFloatingShell(AWESharePanelContainerViewController *container) {
     if (!container || !container.isViewLoaded) return;
     UIView *rawShell = DKShareEffectView(container);
@@ -1972,6 +2116,7 @@ static void DKShareSyncFloatingShell(AWESharePanelContainerViewController *conta
     objc_setAssociatedObject(shell, &kDKShareShellFloatingBusyKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     AWESharePanelViewController *content = DKShareContentController(container);
+    DKShareSyncFloatingInnerLayout(shell, content, floating);
     DKShareApplyFloatingCorners(shell, content.isViewLoaded ? content.view : nil, floating);
 }
 
@@ -2052,9 +2197,17 @@ static void DKShareSyncFloatingShell(AWESharePanelContainerViewController *conta
     while (parent && ![parent isKindOfClass:%c(AWESharePanelContainerViewController)]) {
         parent = parent.parentViewController;
     }
-    if ([parent isKindOfClass:%c(AWESharePanelContainerViewController)] && DKShareEnabled()) {
-        if (@available(iOS 26.0, *)) DKShareSyncInput(self);
-        DKShareSyncPanelInk(parent.viewIfLoaded ?: self.view, DKShareStyleForView(self.view), 0);
+    if ([parent isKindOfClass:%c(AWESharePanelContainerViewController)]) {
+        if (DKShareFloatingSheetEnabled()) {
+            UIView *rawShell = DKShareEffectView((AWESharePanelContainerViewController *)parent);
+            if ([rawShell isKindOfClass:UIVisualEffectView.class]) {
+                DKShareSyncFloatingInnerLayout((UIVisualEffectView *)rawShell, self, YES);
+            }
+        }
+        if (DKShareEnabled()) {
+            if (@available(iOS 26.0, *)) DKShareSyncInput(self);
+            DKShareSyncPanelInk(parent.viewIfLoaded ?: self.view, DKShareStyleForView(self.view), 0);
+        }
     }
 }
 

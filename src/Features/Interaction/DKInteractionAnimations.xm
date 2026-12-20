@@ -1092,36 +1092,63 @@ static UIView *DKResolveCommentSiblingInputContainer(UIViewController *controlle
     return nil;
 }
 
-// 先从底部弹出，再展至全宽，越过落点后只回落一次。面板以底边为支点，避免回弹时露底。
+// 先从底部弹出，再展至全宽，越过落点后只回落一次。分离式评论区使用更鲜明的 ChatGPT 风格上冲回弹。
 static const CFTimeInterval DKMessageRiseDuration = 0.30;
+static const CFTimeInterval DKCommentBounceDuration = 0.38;
 
-static void DKPlayMessageRise(UIView *view, NSString *key, CFTimeInterval start, CGFloat travel, CGFloat stretch) {
+static void DKPlayMessageRiseEx(UIView *view, NSString *key, CFTimeInterval start, CGFloat travel,
+                                CGFloat stretch, CGFloat explicitLift, CFTimeInterval duration, BOOL detachedBounce) {
     CALayer *layer = view.layer;
     if (CGRectIsEmpty(view.bounds)) return;
-    CGFloat lift = stretch > 0 ? CGRectGetHeight(view.bounds) * (1 - layer.anchorPoint.y) * stretch : 7.0;
-    CATransform3D initial = DKMotionStartPose(view, key, DKMotionTransformXYScale(0, travel, 0.968, 1));
+    CGFloat lift = explicitLift > 0.0
+        ? explicitLift
+        : (stretch > 0 ? CGRectGetHeight(view.bounds) * (1 - layer.anchorPoint.y) * stretch : 7.0);
+    CGFloat startScaleX = detachedBounce ? 0.948 : 0.968;
+    CGFloat startScaleY = detachedBounce ? 0.985 : 1.0;
+    CATransform3D initial = DKMotionStartPose(view, key, DKMotionTransformXYScale(0, travel, startScaleX, startScaleY));
     CGFloat widthDelta = 1 - initial.m11;
     CAKeyframeAnimation *rise = [CAKeyframeAnimation animationWithKeyPath:@"transform"];
     rise.additive = YES;
-    rise.values = @[
-        [NSValue valueWithCATransform3D:initial],
-        [NSValue valueWithCATransform3D:DKMotionTransformXYScale(0, initial.m42 * 0.24, 1 - widthDelta * 0.48, 1)],
-        [NSValue valueWithCATransform3D:DKMotionTransformXYScale(0, -lift, 1 - widthDelta * 0.10, 1 + stretch)],
-        [NSValue valueWithCATransform3D:DKMotionTransformXYScale(0, -lift * 0.25, 1, 1 + stretch * 0.25)],
-        DKMotionPose(1, 0)
-    ];
-    rise.keyTimes = @[@0, @0.31, @0.56, @0.78, @1];
-    rise.timingFunctions = @[
-        [CAMediaTimingFunction functionWithControlPoints:0.22 :0.36 :0.60 :0.75],
-        [CAMediaTimingFunction functionWithControlPoints:0.28 :0.39 :0.52 :1],
-        [CAMediaTimingFunction functionWithControlPoints:0.32 :0 :0.64 :0.64],
-        [CAMediaTimingFunction functionWithControlPoints:0.20 :0.60 :0.50 :1]
-    ];
+    if (detachedBounce) {
+        rise.values = @[
+            [NSValue valueWithCATransform3D:initial],
+            [NSValue valueWithCATransform3D:DKMotionTransformXYScale(0, initial.m42 * 0.20, 1 - widthDelta * 0.32, 1 + stretch * 0.55)],
+            [NSValue valueWithCATransform3D:DKMotionTransformXYScale(0, -lift, 1.006, 1 + stretch)],
+            [NSValue valueWithCATransform3D:DKMotionTransformXYScale(0, -lift * 0.22, 1.001, 1 + stretch * 0.22)],
+            DKMotionPose(1, 0)
+        ];
+        rise.keyTimes = @[@0, @0.28, @0.54, @0.78, @1];
+        rise.timingFunctions = @[
+            [CAMediaTimingFunction functionWithControlPoints:0.16 :0.84 :0.44 :1.0],
+            [CAMediaTimingFunction functionWithControlPoints:0.22 :0.61 :0.36 :1.0],
+            [CAMediaTimingFunction functionWithControlPoints:0.42 :0.0  :0.58 :1.0],
+            [CAMediaTimingFunction functionWithControlPoints:0.22 :0.68 :0.36 :1.0]
+        ];
+    } else {
+        rise.values = @[
+            [NSValue valueWithCATransform3D:initial],
+            [NSValue valueWithCATransform3D:DKMotionTransformXYScale(0, initial.m42 * 0.24, 1 - widthDelta * 0.48, 1)],
+            [NSValue valueWithCATransform3D:DKMotionTransformXYScale(0, -lift, 1 - widthDelta * 0.10, 1 + stretch)],
+            [NSValue valueWithCATransform3D:DKMotionTransformXYScale(0, -lift * 0.25, 1, 1 + stretch * 0.25)],
+            DKMotionPose(1, 0)
+        ];
+        rise.keyTimes = @[@0, @0.31, @0.56, @0.78, @1];
+        rise.timingFunctions = @[
+            [CAMediaTimingFunction functionWithControlPoints:0.22 :0.36 :0.60 :0.75],
+            [CAMediaTimingFunction functionWithControlPoints:0.28 :0.39 :0.52 :1],
+            [CAMediaTimingFunction functionWithControlPoints:0.32 :0 :0.64 :0.64],
+            [CAMediaTimingFunction functionWithControlPoints:0.20 :0.60 :0.50 :1]
+        ];
+    }
     // 首帧由 Core Animation 提交时统一起算，避免构建评论列表消耗入场时间。
     if (start > 0) rise.beginTime = [layer convertTime:start fromLayer:nil];
-    rise.duration = DKMessageRiseDuration;
+    rise.duration = duration;
     DKRefreshRateConfigureAnimation(rise, view.window.screen);
     [layer addAnimation:rise forKey:key];
+}
+
+static void DKPlayMessageRise(UIView *view, NSString *key, CFTimeInterval start, CGFloat travel, CGFloat stretch) {
+    DKPlayMessageRiseEx(view, key, start, travel, stretch, 0.0, DKMessageRiseDuration, NO);
 }
 
 static void DKSyncCommentRise(UIViewController *controller, UIView *panel) {
@@ -1130,18 +1157,19 @@ static void DKSyncCommentRise(UIViewController *controller, UIView *panel) {
     CAAnimation *running = [panel.layer animationForKey:DKPageKey];
     if (stamp.doubleValue > 0 && !running) return;
     CGFloat height = CGRectGetHeight(panel.bounds);
-    CGFloat travel = MIN(184.0, height * 0.30);
-    CGFloat stretch = MIN(0.026, 14.0 / height);
+    CGFloat travel = MIN(220.0, height * 0.34);
+    CGFloat stretch = MIN(0.022, 14.0 / height);
+    CGFloat lift = MIN(26.0, MAX(18.0, height * 0.036));
     if (stamp.doubleValue == 0) {
         objc_setAssociatedObject(controller, &kDKPanelOpenStampKey, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        if (!running) DKPlayMessageRise(panel, DKPageKey, 0, travel, stretch);
+        if (!running) DKPlayMessageRiseEx(panel, DKPageKey, 0, travel, stretch, lift, DKCommentBounceDuration, YES);
     }
     if (panel == controller.view) return;
     UIView *input = DKResolveCommentSiblingInputContainer(controller, panel);
     if (!input.window || input.hidden || [input.layer animationForKey:DKPageKey]) return;
     [input.layer removeAnimationForKey:DKInputKey];
     CFTimeInterval start = running.beginTime > 0 ? [panel.layer convertTime:running.beginTime toLayer:nil] : 0;
-    DKPlayMessageRise(input, DKPageKey, start, travel, stretch);
+    DKPlayMessageRiseEx(input, DKPageKey, start, travel, stretch, lift, DKCommentBounceDuration, YES);
 }
 
 static void DKClearHeldSurfaceAnimations(UIViewController *controller) {
@@ -1188,37 +1216,23 @@ static void DKPlayImmediateSheetCloseFold(UIViewController *sheetVC) {
 
     objc_setAssociatedObject(sheetVC, &kDKPanelCloseFoldStampKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     BOOL comment = [NSStringFromClass(sheetVC.class) containsString:@"Comment"];
+    if (comment) {
+        // 评论区关闭完全交还宿主原生位移/手势，仅立即清理残留入场动画，避免叠加 kCAFillModeForwards 减速位移产生滞留黏滞感。
+        DKClearHeldSurfaceAnimations(sheetVC);
+        return;
+    }
     CATransform3D liveSheetPose = DKMotionStartPose(surface, DKPageKey, CATransform3DIdentity);
-    // 半屏面板同频收拢下沉：保持终态直至离场（kCAFillModeForwards），评论主体与兄弟输入栏满宽 scale=1.0 同步退场
+    // 非评论半屏面板收拢下沉：保持终态直至离场（kCAFillModeForwards）
     CABasicAnimation *closeAnim = [CABasicAnimation animationWithKeyPath:@"transform"];
     closeAnim.additive = YES;
     closeAnim.fromValue = [NSValue valueWithCATransform3D:liveSheetPose];
-    closeAnim.toValue = [NSValue valueWithCATransform3D:comment
-        ? DKMotionTransformXYScale(0.0, 96.0, 1.0, 1.0)
-        : DKMotionTransformXYScale(0.0, 26.0, 0.976, 0.962)];
-    closeAnim.duration = comment ? 0.25 : 0.26;
+    closeAnim.toValue = [NSValue valueWithCATransform3D:DKMotionTransformXYScale(0.0, 26.0, 0.976, 0.962)];
+    closeAnim.duration = 0.26;
     closeAnim.timingFunction = DKLiquidExitCurve();
     closeAnim.fillMode = kCAFillModeForwards;
     closeAnim.removedOnCompletion = NO;
     DKRefreshRateConfigureAnimation(closeAnim, nil);
     [surface.layer addAnimation:closeAnim forKey:DKPageKey];
-
-    if (comment) {
-        UIView *siblingInput = DKResolveCommentSiblingInputContainer(sheetVC, surface);
-        if (siblingInput && !siblingInput.hidden) {
-            CATransform3D liveInputPose = DKMotionStartPose(siblingInput, DKPageKey, CATransform3DIdentity);
-            CABasicAnimation *inputClose = [CABasicAnimation animationWithKeyPath:@"transform"];
-            inputClose.additive = YES;
-            inputClose.fromValue = [NSValue valueWithCATransform3D:liveInputPose];
-            inputClose.toValue = [NSValue valueWithCATransform3D:DKMotionTransformXYScale(0.0, 96.0, 1.0, 1.0)];
-            inputClose.duration = 0.25;
-            inputClose.timingFunction = DKLiquidExitCurve();
-            inputClose.fillMode = kCAFillModeForwards;
-            inputClose.removedOnCompletion = NO;
-            DKRefreshRateConfigureAnimation(inputClose, nil);
-            [siblingInput.layer addAnimation:inputClose forKey:DKPageKey];
-        }
-    }
 
     DKScheduleHeldAnimationRollbackOnCancel(sheetVC);
 }
@@ -1588,6 +1602,10 @@ static void DKMotionPage(UIViewController *controller, BOOL entering, DKMotionPa
 
     if (!entering) {
         if (isPanel) {
+            if (kind == DKMotionPageKindCommentPanel) {
+                DKClearHeldSurfaceAnimations(controller);
+                return;
+            }
             // Only play close fold if the panel is STILL on-screen right now (t = 0), NEVER after it slid off-screen!
             if (!DKControllerIsActuallyDismissingOrPopping(controller) && !transition) return;
             DKPlayImmediateSheetCloseFold(controller);

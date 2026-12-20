@@ -15,11 +15,67 @@ static inline double DKSheetBottom(double height, double safe) {
     return height - fmax(10., safe * .5);
 }
 static inline double DKShareSheetRestY(double height, double panelY, double panelH, double safeBottom, double safeTop) {
-    double gap = fmax(10., safeBottom * .5);
+    double gap = fmax(16., safeBottom + 4.);
     if (fabs((panelY + panelH) - height) <= 2.0 && panelH < height - safeTop - gap) {
         return fmax(safeTop + 8., panelY - gap);
     }
     return panelY;
+}
+static inline double DKCommentFloatingHeight(double svMinY, double svHeight, double safeBottom,
+                                             double rawY, double rawH, int isFullWidth) {
+    if (rawH <= 0.) return 0.;
+    if (!isFullWidth) return rawH;
+    double svMaxY = svMinY + svHeight;
+    double bottom = svMinY + DKSheetBottom(svHeight, safeBottom);
+    double rawMaxY = rawY + rawH;
+    if (fabs(rawMaxY - svMaxY) <= 2.0) {
+        return fmax(0., bottom - rawY);
+    }
+    if (rawMaxY > svMaxY + 2.0) {
+        return fmax(0., rawH - (svMaxY - bottom));
+    }
+    return rawH;
+}
+typedef struct {
+    double frameX;
+    double frameWidth;
+    double spacing;
+    int visibleCount;
+} DKShareRowLayout;
+static inline DKShareRowLayout DKShareHorizontalRowLayout(double containerWidth, double itemWidth,
+                                                          double minSideInset, double minGap) {
+    DKShareRowLayout out = { 0., containerWidth, minGap, 1 };
+    if (containerWidth <= 0. || itemWidth <= 0.) return out;
+    double avail = containerWidth - 2. * minSideInset;
+    if (avail < itemWidth) {
+        out.frameX = 0.;
+        out.frameWidth = containerWidth;
+        out.spacing = minGap;
+        out.visibleCount = 1;
+        return out;
+    }
+    int count = (int)floor((avail + minGap) / (itemWidth + minGap));
+    if (count < 1) count = 1;
+    out.visibleCount = count;
+    if (count == 1) {
+        out.frameWidth = itemWidth;
+        out.frameX = (containerWidth - itemWidth) * .5;
+        out.spacing = minGap;
+        return out;
+    }
+    double gap = (avail - count * itemWidth) / (double)(count - 1);
+    if (gap < minGap) gap = minGap;
+    if (gap > 20.) {
+        gap = 20.;
+        double used = count * itemWidth + (count - 1) * gap;
+        out.frameWidth = used;
+        out.frameX = (containerWidth - used) * .5;
+    } else {
+        out.frameX = minSideInset;
+        out.frameWidth = avail;
+    }
+    out.spacing = gap;
+    return out;
 }
 // The field and the action stack may retain the full-screen coordinates
 // independently of their already resized Swift container.
