@@ -19,8 +19,10 @@ static const CGFloat kDKInsShareSheetCornerRadius = 34.0;
 static char kSlotAppliedRadiusKey;
 #import "DKUtils.h"
 
+#import <CoreText/CoreText.h>
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
+#import <objc/message.h>
 #import <objc/runtime.h>
 
 static NSString *const kDKShareEffectClass = @"DUXVisualEffectView";
@@ -628,9 +630,9 @@ static UIColor *DKShareRemapDarkInk(UIColor *src, UITraitCollection *traits) {
     CGFloat chroma = MAX(r, MAX(g, b)) - MIN(r, MIN(g, b));
     CGFloat lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
     // 严格保留彩色文字（如火花 1236 橙色、状态标识、选中态）与已足够明亮的文字
-    if (chroma > 0.16 || lum >= 0.48) return nil;
-    if (lum < 0.28) return [UIColor colorWithWhite:1.0 alpha:MAX(a, 0.94)];
-    return [UIColor colorWithWhite:1.0 alpha:MAX(a * 0.85, 0.68)];
+    if (chroma > 0.16 || lum >= 0.58) return nil;
+    if (lum < 0.30) return [UIColor colorWithWhite:1.0 alpha:MAX(a, 0.94)];
+    return [UIColor colorWithWhite:1.0 alpha:MAX(a * 0.85, 0.70)];
 }
 
 static NSAttributedString *DKShareRemapDarkAttrString(NSAttributedString *attr, UITraitCollection *traits, BOOL *changedOut) {
@@ -644,6 +646,24 @@ static NSAttributedString *DKShareRemapDarkAttrString(NSAttributedString *attr, 
         UIColor *mapped = DKShareRemapDarkInk(col, traits);
         if (mapped) {
             if (!mut) mut = [attr mutableCopy];
+            [mut addAttribute:NSForegroundColorAttributeName value:mapped range:range];
+        }
+    }];
+    NSString *ctFgKey = (__bridge NSString *)kCTForegroundColorAttributeName;
+    [attr enumerateAttribute:ctFgKey inRange:full options:0
+                  usingBlock:^(id val, NSRange range, __unused BOOL *stop) {
+        if (!val) return;
+        UIColor *col = nil;
+        if ([val isKindOfClass:UIColor.class]) {
+            col = (UIColor *)val;
+        } else if (CFGetTypeID((__bridge CFTypeRef)val) == CGColorGetTypeID()) {
+            col = [UIColor colorWithCGColor:(__bridge CGColorRef)val];
+        }
+        if (!col) return;
+        UIColor *mapped = DKShareRemapDarkInk(col, traits);
+        if (mapped) {
+            if (!mut) mut = [attr mutableCopy];
+            [mut addAttribute:ctFgKey value:(__bridge id)mapped.CGColor range:range];
             [mut addAttribute:NSForegroundColorAttributeName value:mapped range:range];
         }
     }];
@@ -759,6 +779,19 @@ static void DKShareRestoreInkSubtree(UIView *view, NSUInteger depth) {
             objc_setAssociatedObject(label, &kShareInkOrigAttrTextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             objc_setAssociatedObject(label, &kShareInkAppliedAttrTextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
+    } else if ([NSStringFromClass(view.class) containsString:@"YYLabel"]) {
+        UIColor *origCol = objc_getAssociatedObject(view, &kShareInkOrigTextColKey);
+        if (origCol && [view respondsToSelector:@selector(setTextColor:)]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(view, @selector(setTextColor:), origCol);
+            objc_setAssociatedObject(view, &kShareInkOrigTextColKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(view, &kShareInkAppliedTextColKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        NSAttributedString *origAttr = objc_getAssociatedObject(view, &kShareInkOrigAttrTextKey);
+        if (origAttr && [view respondsToSelector:@selector(setAttributedText:)]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(view, @selector(setAttributedText:), origAttr);
+            objc_setAssociatedObject(view, &kShareInkOrigAttrTextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(view, &kShareInkAppliedAttrTextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
     } else if ([view isKindOfClass:UIButton.class]) {
         UIButton *btn = (UIButton *)view;
         UIColor *origBtn = objc_getAssociatedObject(btn, &kShareInkOrigBtnColKey);
@@ -793,7 +826,7 @@ static void DKShareSyncPanelInk(UIView *view, UIUserInterfaceStyle style, NSUInt
         DKShareRestoreInkSubtree(view, depth);
         return;
     }
-    if ([view isKindOfClass:UIVisualEffectView.class]) return;
+    if ([view isKindOfClass:DKGlassFlexView.class]) return;
     NSString *cls = NSStringFromClass(view.class);
     if ([cls hasPrefix:@"DK"]) return;
 
@@ -809,6 +842,7 @@ static void DKShareSyncPanelInk(UIView *view, UIUserInterfaceStyle style, NSUInt
                     objc_setAssociatedObject(label, &kShareInkOrigTextColKey, curCol, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 }
                 objc_setAssociatedObject(label, &kShareInkAppliedTextColKey, mapped, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(label, &kShareInkAppliedAttrTextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 label.textColor = mapped;
             }
         }
@@ -823,6 +857,39 @@ static void DKShareSyncPanelInk(UIView *view, UIUserInterfaceStyle style, NSUInt
                 }
                 objc_setAssociatedObject(label, &kShareInkAppliedAttrTextKey, [mappedAttr copy], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 label.attributedText = mappedAttr;
+            }
+        }
+        return;
+    }
+    if ([cls containsString:@"YYLabel"]
+        && [view respondsToSelector:@selector(attributedText)]
+        && [view respondsToSelector:@selector(setAttributedText:)]) {
+        if ([view respondsToSelector:@selector(textColor)] && [view respondsToSelector:@selector(setTextColor:)]) {
+            UIColor *curCol = ((id (*)(id, SEL))objc_msgSend)(view, @selector(textColor));
+            UIColor *appliedCol = objc_getAssociatedObject(view, &kShareInkAppliedTextColKey);
+            if ([curCol isKindOfClass:UIColor.class] && (!appliedCol || ![curCol isEqual:appliedCol])) {
+                UIColor *mapped = DKShareRemapDarkInk(curCol, traits);
+                if (mapped) {
+                    if (!objc_getAssociatedObject(view, &kShareInkOrigTextColKey)) {
+                        objc_setAssociatedObject(view, &kShareInkOrigTextColKey, curCol, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    }
+                    objc_setAssociatedObject(view, &kShareInkAppliedTextColKey, mapped, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    ((void (*)(id, SEL, id))objc_msgSend)(view, @selector(setTextColor:), mapped);
+                }
+            }
+        }
+        NSAttributedString *curAttr = ((id (*)(id, SEL))objc_msgSend)(view, @selector(attributedText));
+        NSAttributedString *appliedAttr = objc_getAssociatedObject(view, &kShareInkAppliedAttrTextKey);
+        if ([curAttr isKindOfClass:NSAttributedString.class] && curAttr.length > 0
+            && (!appliedAttr || ![curAttr isEqualToAttributedString:appliedAttr])) {
+            BOOL changed = NO;
+            NSAttributedString *mappedAttr = DKShareRemapDarkAttrString(curAttr, traits, &changed);
+            if (changed && mappedAttr) {
+                if (!objc_getAssociatedObject(view, &kShareInkOrigAttrTextKey)) {
+                    objc_setAssociatedObject(view, &kShareInkOrigAttrTextKey, [curAttr copy], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                objc_setAssociatedObject(view, &kShareInkAppliedAttrTextKey, [mappedAttr copy], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                ((void (*)(id, SEL, id))objc_msgSend)(view, @selector(setAttributedText:), mappedAttr);
             }
         }
         return;
@@ -1708,6 +1775,9 @@ static void DKShareRestoreAll(void) {
     for (UIImageView *imageView in gCircleImages.allObjects) DKShareRestoreCircleImage(imageView);
     for (AWESharePanelFunctionCell *cell in gCells.allObjects) DKShareRestoreCell(cell);
     for (AWESharePanelContainerViewController *container in gContainers.allObjects) {
+        if (container.isViewLoaded) {
+            DKShareRestoreInkSubtree(container.view, 0);
+        }
         AWESharePanelViewController *content = DKShareContentController(container);
         if (content.isViewLoaded) {
             DKShareRestoreInkSubtree(content.view, 0);
@@ -1746,7 +1816,7 @@ static void DKShareSync(AWESharePanelContainerViewController *container) API_AVA
     UIVisualEffectView *panel = DKShareAttachPanel(content.view, shell ?: content.view);
     DKShareApplyClose(DKShareCloseButton(content), content);
     DKShareSyncInput(content);
-    DKShareSyncPanelInk(content.view, style, 0);
+    DKShareSyncPanelInk(container.view, style, 0);
     [CATransaction commit];
 
     if (panel) {
@@ -1763,7 +1833,7 @@ static void DKShareRefreshVisible(void) {
         if (enabled) {
             AWESharePanelViewController *content = DKShareContentController(container);
             if (content.isViewLoaded) {
-                DKShareSyncPanelInk(content.view, DKShareStyleForView(content.view), 0);
+                DKShareSyncPanelInk(container.viewIfLoaded ?: content.view, DKShareStyleForView(content.view), 0);
             }
             if (@available(iOS 26.0, *)) DKShareApplyVisibleCells(content);
         }
@@ -1815,6 +1885,7 @@ static void DKShareRefreshVisible(void) {
     }
     if ([parent isKindOfClass:%c(AWESharePanelContainerViewController)] && DKShareEnabled()) {
         if (@available(iOS 26.0, *)) DKShareSyncInput(self);
+        DKShareSyncPanelInk(parent.viewIfLoaded ?: self.view, DKShareStyleForView(self.view), 0);
     }
 }
 

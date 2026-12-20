@@ -8,6 +8,8 @@
 #import "DKInstagramPalette.h"
 #import "DKHDRControls.h"
 #import "DKInstagramStyle.h"
+#import "DKSearchClean.h"
+#import "DKSideBarMallDarkTheme.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
 #import "DKCommentHeaderClean.h"
@@ -222,9 +224,11 @@ static void DKInsRefreshGrabber(void) {
             DKInstagramHomeFeedRefreshAppearance();
             DKInstagramMessagesRefreshAppearance();
             DKInstagramProfileRefresh();
+            DKSearchAppearanceRefresh();
+            DKSideBarMallDarkThemeRefresh();
         });
         return DKSettingsWithInfo(item,
-            @"抖音开启深色模式时应用到 Instagram 风格的首页、消息和个人主页。默认使用 INS 暗黑，可切回抖音原生暗黑。");
+            @"抖音开启深色模式时应用到 Instagram 风格的首页、消息、个人主页、搜索、侧栏与设置页。默认使用 INS 暗黑，可切回抖音原生暗黑。");
     });
 
     DKSettingsRegister(DKKeyInsHomeFeed, ^AWESettingItemModel *{

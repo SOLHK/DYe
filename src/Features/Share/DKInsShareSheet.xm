@@ -1,4 +1,6 @@
+#import <CoreText/CoreText.h>
 #import <UIKit/UIKit.h>
+#import <objc/message.h>
 #import <objc/runtime.h>
 #import "DouyinHeaders.h"
 #import "DKInstagramStyle.h"
@@ -27,6 +29,8 @@
 
 @interface DKInsShareContactCell : UICollectionViewCell
 @end
+
+static void DKShareInsSyncDarkInkInView(UIView *view, BOOL dark, NSUInteger depth);
 
 static const CGFloat kShareSearchHeight = 56.0;
 static const CGFloat kShareControlSide = 44.0;
@@ -647,6 +651,8 @@ static void DKShareSyncInsPanel(AWESharePanelViewController *panel) {
         [state.contacts layoutIfNeeded];
     }
     [state layoutContacts];
+    DKShareInsSyncDarkInkInView(container.viewIfLoaded ?: panel.view,
+                                DKInsPageInterfaceStyle(panel.view) == UIUserInterfaceStyleDark, 0);
 }
 
 static void DKShareScheduleSync(AWESharePanelViewController *panel) {
@@ -837,10 +843,68 @@ static DKInsContactGeometry *DKShareRememberContactGeometry(UIView *view) {
 
 static char kShareInsInkOrigColorKey;
 static char kShareInsInkAppliedColorKey;
+static char kShareInsInkOrigAttrKey;
+static char kShareInsInkAppliedAttrKey;
+
+static UIColor *DKShareInsRemapDarkInk(UIColor *cur, UITraitCollection *traits) {
+    if (!cur) return nil;
+    UIColor *resolved = traits ? [cur resolvedColorWithTraitCollection:traits] : cur;
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    BOOL ok = [resolved getRed:&r green:&g blue:&b alpha:&a];
+    if (!ok) {
+        CGFloat w = 0;
+        ok = [resolved getWhite:&w alpha:&a];
+        r = g = b = w;
+    }
+    if (!ok || a <= 0.05) return nil;
+    CGFloat chroma = MAX(r, MAX(g, b)) - MIN(r, MIN(g, b));
+    CGFloat lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    // 严格保留彩色副标题（如火花 1236 橙色），仅提亮深色中性文字
+    if (chroma > 0.16 || lum >= 0.58) return nil;
+    if (lum < 0.30) return [UIColor colorWithWhite:1.0 alpha:MAX(a, 0.94)];
+    return [UIColor colorWithWhite:1.0 alpha:MAX(a * 0.85, 0.70)];
+}
+
+static NSAttributedString *DKShareInsRemapDarkAttr(NSAttributedString *attr, UITraitCollection *traits, BOOL *changedOut) {
+    if (![attr isKindOfClass:NSAttributedString.class] || attr.length == 0) return nil;
+    __block NSMutableAttributedString *mut = nil;
+    NSRange full = NSMakeRange(0, attr.length);
+    [attr enumerateAttribute:NSForegroundColorAttributeName inRange:full options:0
+                  usingBlock:^(id val, NSRange range, __unused BOOL *stop) {
+        UIColor *col = [val isKindOfClass:UIColor.class] ? (UIColor *)val : nil;
+        if (!col) return;
+        UIColor *mapped = DKShareInsRemapDarkInk(col, traits);
+        if (mapped) {
+            if (!mut) mut = [attr mutableCopy];
+            [mut addAttribute:NSForegroundColorAttributeName value:mapped range:range];
+        }
+    }];
+    NSString *ctFgKey = (__bridge NSString *)kCTForegroundColorAttributeName;
+    [attr enumerateAttribute:ctFgKey inRange:full options:0
+                  usingBlock:^(id val, NSRange range, __unused BOOL *stop) {
+        if (!val) return;
+        UIColor *col = nil;
+        if ([val isKindOfClass:UIColor.class]) {
+            col = (UIColor *)val;
+        } else if (CFGetTypeID((__bridge CFTypeRef)val) == CGColorGetTypeID()) {
+            col = [UIColor colorWithCGColor:(__bridge CGColorRef)val];
+        }
+        if (!col) return;
+        UIColor *mapped = DKShareInsRemapDarkInk(col, traits);
+        if (mapped) {
+            if (!mut) mut = [attr mutableCopy];
+            [mut addAttribute:ctFgKey value:(__bridge id)mapped.CGColor range:range];
+            [mut addAttribute:NSForegroundColorAttributeName value:mapped range:range];
+        }
+    }];
+    if (changedOut) *changedOut = (mut != nil);
+    return mut;
+}
 
 static void DKShareInsSyncDarkInkInView(UIView *view, BOOL dark, NSUInteger depth) {
-    if (!view || depth > 8) return;
-    if ([view isKindOfClass:UIVisualEffectView.class]) return;
+    if (!view || depth > 14) return;
+    NSString *cls = NSStringFromClass(view.class);
+    if ([cls isEqualToString:@"DKGlassFlexView"]) return;
     if ([view isKindOfClass:UILabel.class]) {
         UILabel *label = (UILabel *)view;
         if (!dark) {
@@ -850,33 +914,88 @@ static void DKShareInsSyncDarkInkInView(UIView *view, BOOL dark, NSUInteger dept
                 objc_setAssociatedObject(label, &kShareInsInkOrigColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 objc_setAssociatedObject(label, &kShareInsInkAppliedColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
+            NSAttributedString *origAttr = objc_getAssociatedObject(label, &kShareInsInkOrigAttrKey);
+            if (origAttr) {
+                label.attributedText = origAttr;
+                objc_setAssociatedObject(label, &kShareInsInkOrigAttrKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(label, &kShareInsInkAppliedAttrKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
             return;
         }
+        UITraitCollection *traits = label.traitCollection;
         UIColor *cur = label.textColor;
         UIColor *applied = objc_getAssociatedObject(label, &kShareInsInkAppliedColorKey);
         if (cur && (!applied || ![cur isEqual:applied])) {
-            UIColor *resolved = [cur resolvedColorWithTraitCollection:label.traitCollection];
-            CGFloat r = 0, g = 0, b = 0, a = 0;
-            BOOL ok = [resolved getRed:&r green:&g blue:&b alpha:&a];
-            if (!ok) {
-                CGFloat w = 0;
-                ok = [resolved getWhite:&w alpha:&a];
-                r = g = b = w;
-            }
-            if (ok && a > 0.05) {
-                CGFloat chroma = MAX(r, MAX(g, b)) - MIN(r, MIN(g, b));
-                CGFloat lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-                // 严格保留彩色副标题（如火花 1236 橙色），仅提亮深色中性文字
-                if (chroma <= 0.16 && lum < 0.48) {
-                    UIColor *mapped = (lum < 0.28)
-                        ? [UIColor colorWithWhite:1.0 alpha:MAX(a, 0.94)]
-                        : [UIColor colorWithWhite:1.0 alpha:MAX(a * 0.85, 0.68)];
-                    if (!objc_getAssociatedObject(label, &kShareInsInkOrigColorKey)) {
-                        objc_setAssociatedObject(label, &kShareInsInkOrigColorKey, cur, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                    }
-                    objc_setAssociatedObject(label, &kShareInsInkAppliedColorKey, mapped, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                    label.textColor = mapped;
+            UIColor *mapped = DKShareInsRemapDarkInk(cur, traits);
+            if (mapped) {
+                if (!objc_getAssociatedObject(label, &kShareInsInkOrigColorKey)) {
+                    objc_setAssociatedObject(label, &kShareInsInkOrigColorKey, cur, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 }
+                objc_setAssociatedObject(label, &kShareInsInkAppliedColorKey, mapped, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(label, &kShareInsInkAppliedAttrKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                label.textColor = mapped;
+            }
+        }
+        NSAttributedString *curAttr = label.attributedText;
+        NSAttributedString *appliedAttr = objc_getAssociatedObject(label, &kShareInsInkAppliedAttrKey);
+        if (curAttr.length > 0 && (!appliedAttr || ![curAttr isEqualToAttributedString:appliedAttr])) {
+            BOOL changed = NO;
+            NSAttributedString *mappedAttr = DKShareInsRemapDarkAttr(curAttr, traits, &changed);
+            if (changed && mappedAttr) {
+                if (!objc_getAssociatedObject(label, &kShareInsInkOrigAttrKey)) {
+                    objc_setAssociatedObject(label, &kShareInsInkOrigAttrKey, [curAttr copy], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                objc_setAssociatedObject(label, &kShareInsInkAppliedAttrKey, [mappedAttr copy], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                label.attributedText = mappedAttr;
+            }
+        }
+        return;
+    }
+    if ([cls containsString:@"YYLabel"]
+        && [view respondsToSelector:@selector(attributedText)]
+        && [view respondsToSelector:@selector(setAttributedText:)]) {
+        if (!dark) {
+            UIColor *orig = objc_getAssociatedObject(view, &kShareInsInkOrigColorKey);
+            if (orig && [view respondsToSelector:@selector(setTextColor:)]) {
+                ((void (*)(id, SEL, id))objc_msgSend)(view, @selector(setTextColor:), orig);
+                objc_setAssociatedObject(view, &kShareInsInkOrigColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(view, &kShareInsInkAppliedColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            NSAttributedString *origAttr = objc_getAssociatedObject(view, &kShareInsInkOrigAttrKey);
+            if (origAttr) {
+                ((void (*)(id, SEL, id))objc_msgSend)(view, @selector(setAttributedText:), origAttr);
+                objc_setAssociatedObject(view, &kShareInsInkOrigAttrKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(view, &kShareInsInkAppliedAttrKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            return;
+        }
+        UITraitCollection *traits = view.traitCollection;
+        if ([view respondsToSelector:@selector(textColor)] && [view respondsToSelector:@selector(setTextColor:)]) {
+            UIColor *cur = ((id (*)(id, SEL))objc_msgSend)(view, @selector(textColor));
+            UIColor *applied = objc_getAssociatedObject(view, &kShareInsInkAppliedColorKey);
+            if ([cur isKindOfClass:UIColor.class] && (!applied || ![cur isEqual:applied])) {
+                UIColor *mapped = DKShareInsRemapDarkInk(cur, traits);
+                if (mapped) {
+                    if (!objc_getAssociatedObject(view, &kShareInsInkOrigColorKey)) {
+                        objc_setAssociatedObject(view, &kShareInsInkOrigColorKey, cur, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    }
+                    objc_setAssociatedObject(view, &kShareInsInkAppliedColorKey, mapped, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    ((void (*)(id, SEL, id))objc_msgSend)(view, @selector(setTextColor:), mapped);
+                }
+            }
+        }
+        NSAttributedString *curAttr = ((id (*)(id, SEL))objc_msgSend)(view, @selector(attributedText));
+        NSAttributedString *appliedAttr = objc_getAssociatedObject(view, &kShareInsInkAppliedAttrKey);
+        if ([curAttr isKindOfClass:NSAttributedString.class] && curAttr.length > 0
+            && (!appliedAttr || ![curAttr isEqualToAttributedString:appliedAttr])) {
+            BOOL changed = NO;
+            NSAttributedString *mappedAttr = DKShareInsRemapDarkAttr(curAttr, traits, &changed);
+            if (changed && mappedAttr) {
+                if (!objc_getAssociatedObject(view, &kShareInsInkOrigAttrKey)) {
+                    objc_setAssociatedObject(view, &kShareInsInkOrigAttrKey, [curAttr copy], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                objc_setAssociatedObject(view, &kShareInsInkAppliedAttrKey, [mappedAttr copy], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                ((void (*)(id, SEL, id))objc_msgSend)(view, @selector(setAttributedText:), mappedAttr);
             }
         }
         return;

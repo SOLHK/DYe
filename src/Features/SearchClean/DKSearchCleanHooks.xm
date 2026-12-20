@@ -2,6 +2,8 @@
 #import "DKSearchClean.h"
 #import "DKPlaybackClean.h"
 #import "DKGlassFlexView.h"
+#import "DKInstagramPalette.h"
+#import "DKInstagramStyle.h"
 #import "DKInstagramSystemThemeSync.h"
 #import "DKInteractionAnimations.h"
 #import "DKGlassGuard.h"
@@ -16,6 +18,9 @@
 #import <math.h>
 
 static UIColor *DKSearchUnifiedDarkColor(void) {
+    if (DKInstagramStyleEnabled() && !DKInsUsesNativeDarkPalette()) {
+        return DKInsPageBackground(YES);
+    }
     // 41.6 原生 AI 卡片与双列 Compose 卡片均为 #1F1F1F。让页面底板跟随它们。
     return [UIColor colorWithWhite:31.0 / 255.0 alpha:1.0];
 }
@@ -1004,10 +1009,13 @@ static void DKSearchSyncPageBackground(UIViewController *vc) {
 // 不穿透 Lynx 树，也不影响使用同一个 AWEDCFeedListViewController 的个人主页。
 static void DKSearchSyncMiddleCard(UICollectionViewCell *cell, CGFloat width) {
     UIView *content = cell.contentView;
-    if (DKSearchColorIsOpaqueLight(content.backgroundColor, content.traitCollection)) {
-        DKSearchSetTrackedViewBg(content, [UIColor colorWithWhite:31.0 / 255.0 alpha:1.0]);
+    UIColor *bg = DKSearchUnifiedDarkColor();
+    if (DKSearchColorIsOpaqueLight(content.backgroundColor, content.traitCollection)
+        || (DKInstagramStyleEnabled() && !DKInsUsesNativeDarkPalette()
+            && DKSearchColorIsOpaqueDark(content.backgroundColor, content.traitCollection))) {
+        DKSearchSetTrackedViewBg(content, bg);
     }
-    DKSearchApplyDarkSubtree(cell, DKSearchUnifiedDarkColor(), width, NO, 1);
+    DKSearchApplyDarkSubtree(cell, bg, width, NO, 1);
 }
 
 static void DKSearchSyncMiddleList(UIViewController *list, BOOL refreshCards) {
