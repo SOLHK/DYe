@@ -1,5 +1,10 @@
 # 更新日志
 
+## 3.1.9
+
+- 修复开启悬浮分享面板后点击视频分享按钮立即闪退的问题：消除 `AWESharePanelViewController -viewDidLayoutSubviews` 回调中同步调用 `[cvRoot setNeedsLayout]` / `[cvRoot layoutIfNeeded]` 引发的布局无限递归栈溢出，增加重入守卫并保留悬浮面板内部对齐与宽度约束。
+- 修复暗色模式下搜索结果页整页呈现大片白底、文字难以辨认的问题：适配抖音 41.6 搜索卡片容器（`AWESearchCachalotGeneralCardContainerView`）的 `qualityStyleBackgroundView` 白色圆角底图与 `aiCardBGView` / `cardView` 浅色底板，在暗色模式下自动隐藏浅色底图并统一深色底板，切回浅色时无损还原。
+
 ## 3.1.8
 
 - 修复关闭评论区时面板滞留黏滞的问题：修正悬浮评论面板下拉与退场时的高度计算（不再将底边钉死在屏幕底部），并移除评论区关闭时叠加的残留减速下沉动画，恢复干脆顺滑的原生关窗手势与退场。

@@ -658,6 +658,30 @@ static void DKSearchSyncSkin(UIView *host, BOOL dark) {
     }
 }
 
+// 41.6 搜索结果卡片容器（AWESearchCachalotGeneralCardContainerView）通过 UIImageView
+// qualityStyleBackgroundView 绘制纯白圆角底图；暗色下压隐该浅色底图并统一卡片底板，浅色无损还原。
+static void DKSearchSyncCachalotCardContainer(UIView *card, BOOL dark) {
+    if (!card) return;
+    UIView *qbg = DKSearchObjProperty(card, @"qualityStyleBackgroundView");
+    if ([qbg isKindOfClass:UIView.class]) {
+        DKAdjustPresentationAlphaForOwner(qbg, @"search.result.skin", dark ? 0.0 : 1.0);
+        if (dark) DKSearchTrackThemedView(qbg);
+    }
+    if (!dark) return;
+    UIColor *unified = DKSearchUnifiedDarkColor();
+    UIView *aiBg = DKSearchObjProperty(card, @"aiCardBGView");
+    if ([aiBg isKindOfClass:UIView.class] && aiBg.backgroundColor &&
+        (DKSearchColorIsOpaqueLight(aiBg.backgroundColor, aiBg.traitCollection) ||
+         DKSearchColorIsOpaqueDark(aiBg.backgroundColor, aiBg.traitCollection))) {
+        DKSearchSetTrackedViewBg(aiBg, unified);
+    }
+    UIView *cardView = DKSearchObjProperty(card, @"cardView");
+    if ([cardView isKindOfClass:UIView.class] && cardView.backgroundColor &&
+        DKSearchColorIsOpaqueLight(cardView.backgroundColor, cardView.traitCollection)) {
+        DKSearchSetTrackedViewBg(cardView, unified);
+    }
+}
+
 static void DKSearchApplyDarkSubtree(UIView *node, UIColor *unifiedDark, CGFloat pageWidth,
                                      BOOL insideSearchBar, NSUInteger depth) {
     if (!node || depth > 15) return;
@@ -680,6 +704,9 @@ static void DKSearchApplyDarkSubtree(UIView *node, UIColor *unifiedDark, CGFloat
         [cls isEqualToString:@"AWESearchFloatingBackgroundView"]) {
         DKSearchSyncSkin(node, YES);
         return;
+    }
+    if ([cls isEqualToString:@"AWESearchCachalotGeneralCardContainerView"]) {
+        DKSearchSyncCachalotCardContainer(node, YES);
     }
 
     if ([node isKindOfClass:UITextField.class]) {
@@ -1837,6 +1864,51 @@ static void DKSearchSyncFold(UIView *fold) {
 %end
 %end
 
+static void DKSearchSyncMountedCachalotCard(UIView *card) {
+    if (!card || gDKSearchThemeMutating) return;
+    UIViewController *owner = DKSearchOwningSearchVC(card);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    DKSearchSyncCachalotCardContainer(card, DKSearchEffectiveDarkForVC(owner, card));
+    [CATransaction commit];
+}
+
+%group DKSearchCachalotCardSkin
+%hook AWESearchCachalotGeneralCardContainerView
+- (void)layoutSubviews {
+    %orig;
+    DKSearchSyncMountedCachalotCard((UIView *)self);
+}
+%end
+%end
+
+%group DKSearchCachalotCardQualityBg
+%hook AWESearchCachalotGeneralCardContainerView
+- (void)qualityStyleBackground {
+    %orig;
+    DKSearchSyncMountedCachalotCard((UIView *)self);
+}
+%end
+%end
+
+%group DKSearchCachalotCardRectBg
+%hook AWESearchCachalotGeneralCardContainerView
+- (void)rectangleBackground {
+    %orig;
+    DKSearchSyncMountedCachalotCard((UIView *)self);
+}
+%end
+%end
+
+%group DKSearchCachalotCardThemeChange
+%hook AWESearchCachalotGeneralCardContainerView
+- (void)themeDidChange:(id)arg0 {
+    %orig;
+    DKSearchSyncMountedCachalotCard((UIView *)self);
+}
+%end
+%end
+
 %group DKSearchBackgroundSkin
 %hook AWESearchBackgroundView
 - (void)layoutSubviews {
@@ -2352,6 +2424,21 @@ void DKSearchInstallNativeHooks(void) {
         && class_getInstanceMethod(NSClassFromString(@"AWESearchBackgroundColorView"), @selector(updateWithModel:))) {
         %init(DKSearchBackgroundSkin);
         skinInstalled = YES;
+    }
+    static BOOL cachalotCardSkinInstalled;
+    Class cachalotCardCls = NSClassFromString(@"AWESearchCachalotGeneralCardContainerView");
+    if (!cachalotCardSkinInstalled && cachalotCardCls) {
+        %init(DKSearchCachalotCardSkin);
+        if (class_getInstanceMethod(cachalotCardCls, @selector(qualityStyleBackground))) {
+            %init(DKSearchCachalotCardQualityBg);
+        }
+        if (class_getInstanceMethod(cachalotCardCls, @selector(rectangleBackground))) {
+            %init(DKSearchCachalotCardRectBg);
+        }
+        if (class_getInstanceMethod(cachalotCardCls, @selector(themeDidChange:))) {
+            %init(DKSearchCachalotCardThemeChange);
+        }
+        cachalotCardSkinInstalled = YES;
     }
     static BOOL customBarGlassInstalled;
     Class customBarCls = NSClassFromString(@"AWECustomSearchBar");

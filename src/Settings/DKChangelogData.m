@@ -10,6 +10,8 @@ NSArray<NSArray<NSString *> *> *DKChangelogEntries(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         entries = @[
+            @[ @"3.1.9",
+               @"• 修复开启悬浮分享面板后点击视频分享按钮立即闪退的问题：消除 AWESharePanelViewController -viewDidLayoutSubviews 回调中同步调用 [cvRoot setNeedsLayout] / [cvRoot layoutIfNeeded] 引发的布局无限递归栈溢出，增加重入守卫并保留悬浮面板内部对齐与宽度约束。\n• 修复暗色模式下搜索结果页整页呈现大片白底、文字难以辨认的问题：适配抖音 41.6 搜索卡片容器（AWESearchCachalotGeneralCardContainerView）的 qualityStyleBackgroundView 白色圆角底图与 aiCardBGView / cardView 浅色底板，在暗色模式下自动隐藏浅色底图并统一深色底板，切回浅色时无损还原。" ],
             @[ @"3.1.8",
                @"• 修复关闭评论区时面板滞留黏滞的问题：修正悬浮评论面板下拉与退场时的高度计算（不再将底边钉死在屏幕底部），并移除评论区关闭时叠加的残留减速下沉动画，恢复干脆顺滑的原生关窗手势与退场。\n• 优化分离式评论区打开时的弹跳交互动画：参考 ChatGPT 消息弹出曲线，放大上冲回弹幅度（18–26pt）并同步评论主体与底部输入栏锁步运动，入场起势更干脆、回弹更显眼且单次柔和落稳。\n• 修复悬浮分享面板（INS 网格样式与原生横排样式）右侧错位与底部被手机黑边遮挡的问题：同步收缩内部容器与关闭按钮宽度至悬浮面板宽度，整体上移悬浮分享面板避开底部安全区黑边，并按完整图标数裁齐横向列表视口（超出项完整隐藏且支持流畅左滑露出）。\n• 调整自动续火花发送逻辑：无论最后一条消息是谁发的、何时发的，只要手动触发续火花或到达设定的每日定时均直接执行发送，且手动触发不再抵消当日定时任务。" ],
             @[ @"3.1.7",
