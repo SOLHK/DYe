@@ -529,7 +529,8 @@ NSArray *DKCommentVisibleRowDiagnostics(UIWindow *window, NSDictionary *response
         }
         UILabel *time = nil;
         UIView *reply = nil;
-        DKCommentFindRowViews(cell.contentView, &time, &reply, 0);
+        CGFloat right = CGRectGetWidth(cell.contentView.bounds) - 12;
+        DKCommentFindRowViews(cell.contentView, cell.contentView, 0, &time, &reply, &right);
         NSString *key = nil;
         BOOL friends = DKCommentOpenedFromFriends(cell);
         NSString *region = comment && enabled ? DKCommentRegion(comment, nil, &key) : nil;

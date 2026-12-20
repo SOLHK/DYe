@@ -730,7 +730,7 @@ static UIImage *DKShareInvertMonochromeIconIfEligible(UIImage *img) {
     if (!outCG) return img;
     UIImage *mapped = [UIImage imageWithCGImage:outCG scale:img.scale orientation:img.imageOrientation];
     CGImageRelease(outCG);
-    objc_setAssociatedObject(img, &kShareInkCachedMonoImgKey, mapped ?: (UIImage *)NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(img, &kShareInkCachedMonoImgKey, (id)mapped ?: (id)NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return mapped ?: img;
 }
 
@@ -851,7 +851,7 @@ static void DKShareSyncPanelInk(UIView *view, UIUserInterfaceStyle style, NSUInt
                 UIColor *mappedTint = DKShareRemapDarkInk(iv.tintColor, traits);
                 if (mappedTint) {
                     if (!objc_getAssociatedObject(iv, &kShareInkOrigTintKey)) {
-                        objc_setAssociatedObject(iv, &kShareInkOrigTintKey, iv.tintColor ?: NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        objc_setAssociatedObject(iv, &kShareInkOrigTintKey, (id)iv.tintColor ?: (id)NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     }
                     iv.tintColor = mappedTint;
                 }
@@ -1770,7 +1770,7 @@ static void DKShareRefreshVisible(void) {
     }
     for (UIImageView *imageView in gCircleImages.allObjects) {
         if (!enabled) continue;
-        DKShareAdaptCircleIcon(imageView, DKShareStyleForView(imageView));
+        DKShareTrackCircleImage(imageView);
     }
     for (UIViewController *sheet in gCommentSheets.allObjects) {
         [sheet.viewIfLoaded setNeedsLayout];
