@@ -754,12 +754,14 @@ BOOL DKMessageSecondaryController(UIViewController *vc) {
     NSString *name = NSStringFromClass(vc.class);
     return [name isEqualToString:@"AWEIMFoldBoxViewController"]
         || [name hasPrefix:@"AWENotificationContainer"]
+        || [name hasPrefix:@"AWEIMFansAndInteract"]
+        || [name containsString:@"InteractionNotice"]
         || [name hasPrefix:@"AWEIMStrangerBox"]
         || [name hasPrefix:@"AWEIMGroupList"];
 }
 
 static BOOL DKMessageHasInteractionTabs(UIView *node, NSUInteger depth) {
-    if (depth > 5 || node.hidden) return NO;
+    if (depth > 10 || node.hidden) return NO;
     if ([node isKindOfClass:UILabel.class]) {
         NSString *text = [(UILabel *)node text];
         return [text isEqualToString:@"互动消息"] || [text isEqualToString:@"新关注我的"];
@@ -1984,7 +1986,7 @@ static void DKInsMsgSyncRowBackground(UITableViewCell *cell, BOOL active, BOOL d
 
 // 只处理二级页实际拥有的中性底板。复用时以最近一次原生赋色为准。
 static void DKMessageSecondarySurfaces(UIView *v, BOOL active, BOOL dark, NSUInteger depth) {
-    if (!v || depth > 9 || [v isKindOfClass:UIVisualEffectView.class] || [v isKindOfClass:UIImageView.class]
+    if (!v || depth > 14 || [v isKindOfClass:UIVisualEffectView.class] || [v isKindOfClass:UIImageView.class]
         || [v isKindOfClass:UILabel.class] || [v isKindOfClass:UIControl.class]
         || [v isKindOfClass:NSClassFromString(@"AWEIMChatListCommonCell")]) return;
     UIColor *applied = objc_getAssociatedObject(v, &kMsgAppliedBackground);
@@ -2373,6 +2375,8 @@ static UITableViewCell *DKInsMsgEnclosingChatCell(UIView *view) {
 
 @interface DKSecondaryFoldPage : UIViewController @end
 @interface DKSecondaryNoticePage : UIViewController @end
+@interface DKSecondaryFansInteractPage : UIViewController @end
+@interface DKSecondaryInteractTabPage : UIViewController @end
 %group DKSecondaryFold
 %hook DKSecondaryFoldPage
 - (void)viewWillAppear:(BOOL)animated {
@@ -2401,6 +2405,34 @@ static UITableViewCell *DKInsMsgEnclosingChatCell(UIView *view) {
 }
 %end
 %end
+%group DKSecondaryFansInteract
+%hook DKSecondaryFansInteractPage
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    DKSyncMessageSecondary((UIViewController *)self);
+}
+- (void)viewDidLayoutSubviews {
+    %orig;
+    DKSyncMessageSecondary((UIViewController *)self);
+}
+- (UIStatusBarStyle)preferredStatusBarStyle {
+    if (DKInsPageInterfaceStyle(((UIViewController *)self).viewIfLoaded) == UIUserInterfaceStyleDark) return UIStatusBarStyleLightContent;
+    return DKMessagesThemeActive() ? UIStatusBarStyleDarkContent : %orig;
+}
+%end
+%end
+%group DKSecondaryInteractTab
+%hook DKSecondaryInteractTabPage
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    DKSyncMessageSecondary((UIViewController *)self);
+}
+- (void)viewDidLayoutSubviews {
+    %orig;
+    DKSyncMessageSecondary((UIViewController *)self);
+}
+%end
+%end
 
 %ctor {
     %init;
@@ -2411,6 +2443,14 @@ static UITableViewCell *DKInsMsgEnclosingChatCell(UIView *view) {
     Class notice = NSClassFromString(@"AWENotificationContainerViewController");
     if ([notice isSubclassOfClass:UIViewController.class]) {
         %init(DKSecondaryNotice, DKSecondaryNoticePage=notice);
+    }
+    Class fansInteract = NSClassFromString(@"AWEIMFansAndInteractMergeViewController");
+    if ([fansInteract isSubclassOfClass:UIViewController.class]) {
+        %init(DKSecondaryFansInteract, DKSecondaryFansInteractPage=fansInteract);
+    }
+    Class interactTab = NSClassFromString(@"InteractionNoticeTabListContainerViewController");
+    if ([interactTab isSubclassOfClass:UIViewController.class]) {
+        %init(DKSecondaryInteractTab, DKSecondaryInteractTabPage=interactTab);
     }
     if (NSClassFromString(@"AWEIMChatTabTableView")) {
         %init(DKInsMsgTableHooks);

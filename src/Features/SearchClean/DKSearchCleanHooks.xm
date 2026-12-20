@@ -717,7 +717,8 @@ static void DKSearchApplyDarkSubtree(UIView *node, UIColor *unifiedDark, CGFloat
         UIColor *viewBg = node.backgroundColor;
         if (viewBg) {
             if (DKSearchColorIsOpaqueDark(viewBg, node.traitCollection)
-                && node.layer.cornerRadius < 4.0
+                && (node.layer.cornerRadius < 4.0
+                    || (node.layer.cornerRadius <= 16.0 && CGRectGetHeight(node.bounds) >= 60.0))
                 && (pageWidth <= 0.0 || CGRectGetWidth(node.bounds) >= pageWidth * 0.90)) {
                 if (![viewBg isEqual:unifiedDark]) DKSearchSetTrackedViewBg(node, unifiedDark);
             } else {

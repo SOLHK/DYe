@@ -27,7 +27,10 @@
 @interface DKInsShareContacts : UIView
 @end
 
-@interface DKInsShareContactCell : UICollectionViewCell
+@interface DKInsShareRecipientCellTarget : UICollectionViewCell
+@end
+
+@interface DKInsShareRecentCellTarget : UICollectionViewCell
 @end
 
 static void DKShareInsSyncDarkInkInView(UIView *view, BOOL dark, NSUInteger depth);
@@ -1360,58 +1363,58 @@ static BOOL DKShareCellInInsGrid(UICollectionViewCell *cell) {
 }
 
 %group DKInsShareRecipientCell
-%hook DKInsShareContactCell
+%hook DKInsShareRecipientCellTarget
 - (void)applyLayoutAttributes:(UICollectionViewLayoutAttributes *)layoutAttributes {
     %orig;
-    if (DKShareCellInInsGrid(self)) [self setNeedsLayout];
+    if (DKShareCellInInsGrid((UICollectionViewCell *)self)) [(UICollectionViewCell *)self setNeedsLayout];
 }
 - (void)layoutSubviews {
-    if (DKShareCellInInsGrid(self)) {
+    if (DKShareCellInInsGrid((UICollectionViewCell *)self)) {
         BOOL prevAnim = [UIView areAnimationsEnabled];
         [UIView setAnimationsEnabled:NO];
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
-        DKShareRestoreInsContact(self);
+        DKShareRestoreInsContact((UICollectionViewCell *)self);
         %orig;
-        DKShareStyleInsContact(self);
+        DKShareStyleInsContact((UICollectionViewCell *)self);
         [CATransaction commit];
         [UIView setAnimationsEnabled:prevAnim];
         return;
     }
-    DKShareRestoreInsContact(self);
+    DKShareRestoreInsContact((UICollectionViewCell *)self);
     %orig;
 }
 - (void)prepareForReuse {
-    DKShareRestoreInsContact(self);
+    DKShareRestoreInsContact((UICollectionViewCell *)self);
     %orig;
 }
 %end
 %end
 
 %group DKInsShareRecentCell
-%hook DKInsShareContactCell
+%hook DKInsShareRecentCellTarget
 - (void)applyLayoutAttributes:(UICollectionViewLayoutAttributes *)layoutAttributes {
     %orig;
-    if (DKShareCellInInsGrid(self)) [self setNeedsLayout];
+    if (DKShareCellInInsGrid((UICollectionViewCell *)self)) [(UICollectionViewCell *)self setNeedsLayout];
 }
 - (void)layoutSubviews {
-    if (DKShareCellInInsGrid(self)) {
+    if (DKShareCellInInsGrid((UICollectionViewCell *)self)) {
         BOOL prevAnim = [UIView areAnimationsEnabled];
         [UIView setAnimationsEnabled:NO];
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
-        DKShareRestoreInsContact(self);
+        DKShareRestoreInsContact((UICollectionViewCell *)self);
         %orig;
-        DKShareStyleInsContact(self);
+        DKShareStyleInsContact((UICollectionViewCell *)self);
         [CATransaction commit];
         [UIView setAnimationsEnabled:prevAnim];
         return;
     }
-    DKShareRestoreInsContact(self);
+    DKShareRestoreInsContact((UICollectionViewCell *)self);
     %orig;
 }
 - (void)prepareForReuse {
-    DKShareRestoreInsContact(self);
+    DKShareRestoreInsContact((UICollectionViewCell *)self);
     %orig;
 }
 %end
@@ -1423,6 +1426,6 @@ static BOOL DKShareCellInInsGrid(UICollectionViewCell *cell) {
     gShareRecentCellClass = NSClassFromString(@"AWEIMShareImpl.ShareContactListRecentShareCell");
     %init(DKInsShareSheet);
     if (gShareContactWrapperClass) { %init(DKInsShareWrapper, DKInsShareContacts = gShareContactWrapperClass); }
-    if (gShareRecipientCellClass) { %init(DKInsShareRecipientCell, DKInsShareContactCell = gShareRecipientCellClass); }
-    if (gShareRecentCellClass) { %init(DKInsShareRecentCell, DKInsShareContactCell = gShareRecentCellClass); }
+    if (gShareRecipientCellClass) { %init(DKInsShareRecipientCell, DKInsShareRecipientCellTarget = gShareRecipientCellClass); }
+    if (gShareRecentCellClass) { %init(DKInsShareRecentCell, DKInsShareRecentCellTarget = gShareRecentCellClass); }
 }

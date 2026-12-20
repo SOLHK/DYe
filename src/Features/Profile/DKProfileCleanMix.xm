@@ -48,6 +48,13 @@ static NSHashTable<AWEProfileMixCollectionViewCell *> *gMixCells;
 
 static id DKMixSectionAt(AWEBaseListViewController *vc, NSInteger index) {
     NSArray *models = [vc respondsToSelector:@selector(sectionViewModels)] ? vc.sectionViewModels : nil;
+    if (![models isKindOfClass:NSArray.class] || models.count == 0) {
+        @try {
+            id vmModels = [vc valueForKeyPath:@"viewModel.sectionViewModels"];
+            if ([vmModels isKindOfClass:NSArray.class]) models = vmModels;
+        } @catch (__unused NSException *e) {
+        }
+    }
     return [models isKindOfClass:NSArray.class] && (NSUInteger)index < models.count ? models[index] : nil;
 }
 
@@ -194,7 +201,7 @@ static void DKMixSync(UICollectionView *mix) {
         if (empty && [oldPath isEqual:mixPath]) {
             AWEBaseListViewController *vc = DKMixEnclosingController(list, %c(AWEBaseListViewController));
             DKMixSection *binding = objc_getAssociatedObject(vc, &kDKMixEmptyPath);
-            if (binding.model == DKMixSectionAt(vc, mixPath.section)) return;
+            if (binding && binding.list == list && (!binding.model || binding.model == DKMixSectionAt(vc, mixPath.section))) return;
         }
         DKMixBindSection(list, empty ? mixPath : nil);
         if (empty) [gCollapsedWorkLists addObject:list];
@@ -251,8 +258,8 @@ void DKProfileMixRefresh(void) {
 }
 + (CGSize)itemSizeWithCollectionView:(UICollectionView *)list mixDataSource:(id)source {
     CGSize size = %orig;
-    if (source ? objc_getAssociatedObject(source, &kDKMixEmpty) != nil
-               : (list && objc_getAssociatedObject(list, &kDKMixEmptyPath))) {
+    if ((source && objc_getAssociatedObject(source, &kDKMixEmpty) != nil)
+        || (list && objc_getAssociatedObject(list, &kDKMixEmptyPath) != nil)) {
         size.height = 0;
     }
     return size;
@@ -285,7 +292,14 @@ static BOOL DKMixIsCollapsedSectionInListVC(AWEBaseListViewController *vc, NSInt
     if (!binding || binding.path.section != section) return NO;
     UICollectionView *list = binding.list;
     id model = binding.model;
-    if (!list || !model || model != DKMixSectionAt(vc, section) || section >= list.numberOfSections) return NO;
+    if (!list || section >= list.numberOfSections) return NO;
+    if (model) {
+        if (model != DKMixSectionAt(vc, section)) return NO;
+    } else {
+        if (binding.path.item >= [list numberOfItemsInSection:section]) return NO;
+        UICollectionViewCell *cell = [list cellForItemAtIndexPath:binding.path];
+        if (cell && ![cell isKindOfClass:%c(AWEProfileMixCollectionViewCell)]) return NO;
+    }
     return DKMixTargetsItem(binding.path.item, itemOrNegOne, [list numberOfItemsInSection:section]);
 }
 

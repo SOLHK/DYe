@@ -16,12 +16,100 @@
 #import "DKChatEmojiTabGlass.h"
 #import "DKGlassFlexView.h"
 #import <QuartzCore/QuartzCore.h>
+#import <objc/runtime.h>
 #import "DKGlassGuard.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
 #import "DouyinHeaders.h"
 
 static NSHashTable<UIWindowScene *> *gDKChatGlassScenes;
+static char kDKChatRowIconTrackedKey, kDKChatRowIconOrigTintKey, kDKChatRowIconOrigImageKey, kDKChatRowButtonOrigTintKey;
+
+static void DKChatRestoreRowButtonIconsForLayout(id layout) {
+    NSHashTable<UIView *> *tracked = layout ? objc_getAssociatedObject(layout, &kDKChatRowIconTrackedKey) : nil;
+    if (!tracked) return;
+    for (UIView *node in tracked.allObjects) {
+        id origBtnTint = objc_getAssociatedObject(node, &kDKChatRowButtonOrigTintKey);
+        if (origBtnTint) {
+            node.tintColor = (origBtnTint == NSNull.null) ? nil : (UIColor *)origBtnTint;
+            objc_setAssociatedObject(node, &kDKChatRowButtonOrigTintKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        id origTint = objc_getAssociatedObject(node, &kDKChatRowIconOrigTintKey);
+        if (origTint) {
+            node.tintColor = (origTint == NSNull.null) ? nil : (UIColor *)origTint;
+            objc_setAssociatedObject(node, &kDKChatRowIconOrigTintKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if ([node isKindOfClass:UIImageView.class]) {
+            UIImage *origImg = objc_getAssociatedObject(node, &kDKChatRowIconOrigImageKey);
+            if (origImg) {
+                ((UIImageView *)node).image = origImg;
+                objc_setAssociatedObject(node, &kDKChatRowIconOrigImageKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+        }
+    }
+    [tracked removeAllObjects];
+}
+
+static void DKChatApplyDarkInkToRowButtonSubtree(UIView *node, NSHashTable<UIView *> *tracked, BOOL dark, NSUInteger depth) {
+    if (!node || depth > 5 || [node isKindOfClass:DKGlassFlexView.class] || [node isKindOfClass:UIVisualEffectView.class]) return;
+    if ([node isKindOfClass:UIImageView.class]) {
+        UIImageView *iv = (UIImageView *)node;
+        if (dark) {
+            if (!objc_getAssociatedObject(iv, &kDKChatRowIconOrigTintKey)) {
+                objc_setAssociatedObject(iv, &kDKChatRowIconOrigTintKey, iv.tintColor ?: NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            UIImage *img = iv.image;
+            if (img && img.renderingMode != UIImageRenderingModeAlwaysTemplate) {
+                if (!objc_getAssociatedObject(iv, &kDKChatRowIconOrigImageKey)) {
+                    objc_setAssociatedObject(iv, &kDKChatRowIconOrigImageKey, img, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                iv.image = [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+            }
+            UIColor *whiteInk = [UIColor colorWithWhite:1.0 alpha:0.92];
+            if (![iv.tintColor isEqual:whiteInk]) iv.tintColor = whiteInk;
+            [tracked addObject:iv];
+        } else {
+            id origTint = objc_getAssociatedObject(iv, &kDKChatRowIconOrigTintKey);
+            if (origTint) {
+                iv.tintColor = (origTint == NSNull.null) ? nil : (UIColor *)origTint;
+                objc_setAssociatedObject(iv, &kDKChatRowIconOrigTintKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            UIImage *origImg = objc_getAssociatedObject(iv, &kDKChatRowIconOrigImageKey);
+            if (origImg) {
+                iv.image = origImg;
+                objc_setAssociatedObject(iv, &kDKChatRowIconOrigImageKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+        }
+        return;
+    }
+    for (UIView *child in node.subviews) {
+        DKChatApplyDarkInkToRowButtonSubtree(child, tracked, dark, depth + 1);
+    }
+}
+
+static void DKChatSyncRowButtonIconInk(id layout, UIView *button, BOOL dark) {
+    if (!layout || !button) return;
+    NSHashTable<UIView *> *tracked = objc_getAssociatedObject(layout, &kDKChatRowIconTrackedKey);
+    if (!tracked && dark) {
+        tracked = [NSHashTable weakObjectsHashTable];
+        objc_setAssociatedObject(layout, &kDKChatRowIconTrackedKey, tracked, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (dark) {
+        if (!objc_getAssociatedObject(button, &kDKChatRowButtonOrigTintKey)) {
+            objc_setAssociatedObject(button, &kDKChatRowButtonOrigTintKey, button.tintColor ?: NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        UIColor *whiteInk = [UIColor colorWithWhite:1.0 alpha:0.92];
+        if (![button.tintColor isEqual:whiteInk]) button.tintColor = whiteInk;
+        [tracked addObject:button];
+    } else {
+        id origBtnTint = objc_getAssociatedObject(button, &kDKChatRowButtonOrigTintKey);
+        if (origBtnTint) {
+            button.tintColor = (origBtnTint == NSNull.null) ? nil : (UIColor *)origBtnTint;
+            objc_setAssociatedObject(button, &kDKChatRowButtonOrigTintKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+    DKChatApplyDarkInkToRowButtonSubtree(button, tracked, dark, 0);
+}
 
 static BOOL DKChatShown(UIView *view, UIView *root) {
     if (!view || !root || ![view isDescendantOfView:root]) return NO;
@@ -86,7 +174,7 @@ static void DKChatPanelCellSync(UIView *cell) {
 #pragma mark - 输入行
 
 // 文字 / 语音胶囊一块玻璃，左右圆钮各一块；原生不透明底色的按钮（发送键）改用该色着色的玻璃。
-static void DKChatApplyRowGlass(DKChatGlassStore *store, id layout) API_AVAILABLE(ios(26.0)) {
+static void DKChatApplyRowGlass(DKChatGlassStore *store, id layout, UIUserInterfaceStyle style) API_AVAILABLE(ios(26.0)) {
     UIView *elements = DKChatInputObjectIvar(layout, "_inputBarElementContainer");
     DKChatRowFrames frames;
     if (!DKChatInputRowFrames(layout, &frames)) return;
@@ -125,6 +213,7 @@ static void DKChatApplyRowGlass(DKChatGlassStore *store, id layout) API_AVAILABL
         CGFloat radius = MIN(CGRectGetWidth(button.bounds), CGRectGetHeight(button.bounds)) * 0.5;
         [store placeGlassFor:button in:button frame:button.bounds shape:DKChatGlassShapeRounded radius:radius
                  interactive:YES tint:tint];
+        DKChatSyncRowButtonIconInk(layout, button, (tint == nil && style == UIUserInterfaceStyleDark));
     }
 }
 
@@ -184,13 +273,14 @@ void DKChatInputGlassApply(id layout, BOOL clear, UIUserInterfaceStyle style) {
             [store clearBackingOfView:DKChatInputObjectIvar(layout, name.UTF8String)];
         }
         DKChatClearNativeBlur(store, input);
-        DKChatApplyRowGlass(store, layout);
+        DKChatApplyRowGlass(store, layout, style);
         DKChatApplyPanelGlass(store, layout);
         [store end];
     }
 }
 
 void DKChatInputGlassRestore(id layout) {
+    DKChatRestoreRowButtonIconsForLayout(layout);
     if (@available(iOS 26.0, *)) [DKChatGlassStore removeStoreForOwner:layout];
 }
 
