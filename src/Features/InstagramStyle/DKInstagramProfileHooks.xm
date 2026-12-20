@@ -1093,14 +1093,63 @@ static BOOL DKInsProfScrollIsOwned(UIScrollView *scroll) {
     return owned;
 }
 
+// 顶部横幅与头像在网络图片加载前（例如从评论 @ 提及点进他人主页的前 ~0.2s）会露出浅灰/纯白占位底色，
+// 在暗色模式下仅替换中性亮色占位底板，不触碰已加载图片与文案。
+static void DKInsProfSyncPlaceholderSurface(UIView *root, BOOL active, BOOL dark, int depth) {
+    if (!root || depth > 4) return;
+    UIColor *cur = root.backgroundColor;
+    UIColor *prev = objc_getAssociatedObject(root, &kDKInsProfCellAppliedBgKey);
+    BOOL still = (prev && cur && [cur isEqual:prev]);
+    UIColor *orig = still ? objc_getAssociatedObject(root, &kDKInsProfCellSavedBgKey) : cur;
+    if ([orig isKindOfClass:NSNull.class]) orig = nil;
+
+    UIColor *want = nil;
+    if (active && dark) {
+        if (orig) {
+            CGFloat r = 0, g = 0, b = 0, a = 0;
+            if ([[orig resolvedColorWithTraitCollection:root.traitCollection] getRed:&r green:&g blue:&b alpha:&a] && a >= 0.45) {
+                CGFloat lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                CGFloat mx = MAX(r, MAX(g, b)), mn = MIN(r, MIN(g, b));
+                if (lum >= 0.68 && (mx - mn) <= 0.14) {
+                    want = [UIColor colorWithRed:0.11 green:0.11 blue:0.12 alpha:a];
+                }
+            }
+        } else if (depth == 0) {
+            NSString *cls = NSStringFromClass(root.class);
+            if ([cls containsString:@"AWEProfileNormalBannerView"] || [cls containsString:@"AWEProfileBannerBGCover"]) {
+                want = [UIColor colorWithRed:0.11 green:0.11 blue:0.12 alpha:1.0];
+            }
+        }
+    }
+    if (want) {
+        if (!cur || ![cur isEqual:want]) {
+            objc_setAssociatedObject(root, &kDKInsProfCellSavedBgKey, orig ?: [NSNull null], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(root, &kDKInsProfCellAppliedBgKey, want, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            root.backgroundColor = want;
+        }
+    } else if (prev) {
+        if (still) root.backgroundColor = orig;
+        objc_setAssociatedObject(root, &kDKInsProfCellSavedBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(root, &kDKInsProfCellAppliedBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    for (UIView *sub in root.subviews) {
+        if ([sub isKindOfClass:UILabel.class] || [sub isKindOfClass:UIButton.class]) continue;
+        DKInsProfSyncPlaceholderSurface(sub, active, dark, depth + 1);
+    }
+}
+
 static void DKInsProfSyncNativeHeaderDarkSubtree(UIView *root, BOOL active, BOOL dark, int depth) {
     if (!root || depth > 9) return;
     NSString *cls = NSStringFromClass(root.class);
-    // 顶部横幅封面（Avatar / BannerBGCover）自带暗色图片遮罩与亮色文案，保持原生视觉不动。
+    // 顶部横幅封面（Avatar / BannerBGCover）自带暗色图片遮罩与亮色文案，保持原生视觉不动，
+    // 但暗色下压暗加载前的中性浅色占位底色，消除从 @ 提及点进他人主页时的短暂白闪。
     if ([cls containsString:@"AWEProfileNormalBannerView"]
         || [cls containsString:@"AWEProfileBannerBGCover"]
-        || [cls containsString:@"AWEProfileVideoPreview"]
-        || [cls containsString:@"AWEProfileAvatarCollectionViewCell"]
+        || [cls containsString:@"AWEProfileAvatarCollectionViewCell"]) {
+        DKInsProfSyncPlaceholderSurface(root, active, dark, 0);
+        return;
+    }
+    if ([cls containsString:@"AWEProfileVideoPreview"]
         || [cls containsString:@"AWEProfileHeaderNameAreaSectionCell"]
         || [cls containsString:@"AWEProfileNavigationPlatform"]) {
         return;
@@ -1500,6 +1549,9 @@ static void DKInsProfRestoreBanner(AWEProfileNormalBannerView *banner) {
 static void DKInsProfSyncBanner(AWEProfileNormalBannerView *banner) {
     if (!DKInsProfSuppressBanner(banner)) {
         DKInsProfRestoreBanner(banner);
+        BOOL themeActive = DKProfileSurfaceThemeActive();
+        BOOL dark = themeActive && (DKInsPageInterfaceStyle(banner) == UIUserInterfaceStyleDark);
+        DKInsProfSyncPlaceholderSurface(banner, themeActive, dark, 0);
         return;
     }
 
@@ -3312,6 +3364,16 @@ static void DKInsProfSyncFirstEntry(UIViewController *detailVC) {
     %orig;
     if (DKInstagramProfileUIActive() || objc_getAssociatedObject(self, &kDKInsProfAppliedSafeBottomKey)) {
         DKInsSyncAuthorDetailBottomImmersion(self);
+    }
+}
+
+- (void)viewDidLoad {
+    %orig;
+    if (!gDKInsProfileVCs) gDKInsProfileVCs = [NSHashTable weakObjectsHashTable];
+    [gDKInsProfileVCs addObject:self];
+    if (DKProfileSurfaceThemeActive()) {
+        DKInsProfSyncPageBackground(self, YES);
+        DKInsProfRequestStatusBarUpdate(self);
     }
 }
 

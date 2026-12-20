@@ -30,6 +30,13 @@ int main(void) {
     /* 6th item starts strictly past frameWidth (396 + 14 = 410 > 396) so 0pt peeks in */
     assert(r420.visibleCount * (68.0 + r420.spacing) > r420.frameWidth + 1.0);
 
+    /* 3.2.0: 18pt horizontal breathing room inside 420pt floating panel still fits 5 x 68pt items cleanly */
+    DKShareRowLayout r420_18 = DKShareHorizontalRowLayout(420.0, 68.0, 18.0, 6.0);
+    assert(r420_18.visibleCount == 5);
+    assert(fabs(r420_18.frameX - 18.0) < 0.001);
+    assert(fabs(r420_18.frameWidth - 384.0) < 0.001);
+    assert(fabs(r420_18.spacing - 11.0) < 0.001);
+
     /* Smaller iPhone (393pt screen -> 373pt floating panel) */
     DKShareRowLayout r373 = DKShareHorizontalRowLayout(373.0, 68.0, 12.0, 6.0);
     assert(r373.visibleCount == 4);

@@ -26,6 +26,7 @@ typedef NS_ENUM(NSInteger, DKDarkSurfaceScope) {
     DKDarkSurfaceScopeProfileSubpage = 3,
     DKDarkSurfaceScopeMessage = 4,
     DKDarkSurfaceScopeSettings = 5,
+    DKDarkSurfaceScopeSearchLynx = 6,
 };
 
 static NSHashTable<UIViewController *> *gDKDarkActiveSideBarVCs = nil;
@@ -125,6 +126,16 @@ static UIColor *DKMallWarmPromoCardDarkColor(void) {
 static UIColor *DKProfileSubpageCanvasDarkColor(void) {
     if (DKDarkUsesInsPalette()) return DKInsPageBackground(YES);
     return [UIColor colorWithRed:0.067 green:0.071 blue:0.090 alpha:1.0]; // #111217（对齐个人主页暗色底板）
+}
+
+static UIColor *DKSearchLynxCanvasDarkColor(void) {
+    if (DKDarkUsesInsPalette()) return DKInsPageBackground(YES);
+    return [UIColor colorWithWhite:31.0 / 255.0 alpha:1.0]; // #1F1F1F（对齐搜索结果页暗色底板）
+}
+
+static UIColor *DKSearchLynxCardDarkColor(void) {
+    if (DKDarkUsesInsPalette()) return DKInsRGBColor(0x1C1C1E);
+    return [UIColor colorWithWhite:40.0 / 255.0 alpha:1.0]; // #28282A（搜索卡片内部嵌套浅灰胶囊/输入框）
 }
 
 static UIColor *DKProfileSubpageCardDarkColor(void) {
@@ -227,15 +238,27 @@ static BOOL DKDarkIsProfileSubpageController(UIViewController *vc) {
     if (!vc) return NO;
     NSString *cls = NSStringFromClass(vc.class);
     if (!cls) return NO;
-    // 个人主页「足迹/本地生活」（AWEProfileLynxViewController）与「收藏」（AWEFavoriteV2ViewController_New 及商品/音乐/团购/地点子页）
+    // 排除作品流、播放器与设置页（设置页由 DKDarkSurfaceScopeSettings 接管）
+    if ([cls containsString:@"AwemeViewController"]
+        || [cls containsString:@"PostWork"]
+        || [cls containsString:@"PlayerViewController"]
+        || [cls containsString:@"PlayVideoViewController"]
+        || [cls containsString:@"Setting"]) {
+        return NO;
+    }
+    // 个人主页「足迹/本地生活」（AWEProfileLynxViewController）、「收藏」（AWEFavorite*）与「主页访客」（*Visitor*）
     if ([cls isEqualToString:@"AWEProfileLynxViewController"]
         || [cls containsString:@"ProfileLynxViewController"]
         || [cls isEqualToString:@"AWEFavoriteV2ViewController_New"]
-        || [cls hasPrefix:@"AWEFavorite"]) {
-        // 收藏下的「视频」双列/三列封面流保持作品原样不重绘封面网格
-        if ([cls containsString:@"AwemeViewController"] || [cls containsString:@"PostWork"]) {
-            return NO;
-        }
+        || [cls hasPrefix:@"AWEFavorite"]
+        || (([cls hasPrefix:@"AWE"] || [cls hasPrefix:@"BD"] || [cls hasPrefix:@"IES"])
+            && ([cls containsString:@"Visitor"] || [cls containsString:@"ProfileGuest"]))) {
+        return YES;
+    }
+    NSString *title = vc.navigationItem.title ?: vc.title;
+    if (title.length > 0 && ([title isEqualToString:@"主页访客"]
+                             || [title isEqualToString:@"最近访客"]
+                             || [title isEqualToString:@"访客"])) {
         return YES;
     }
     return NO;
@@ -266,6 +289,33 @@ static BOOL DKDarkIsSettingsController(UIViewController *vc) {
     return NO;
 }
 
+static BOOL DKDarkIsInsideSearchLynxView(UIView *view) {
+    if (!view) return NO;
+    BOOL foundLynx = NO;
+    UIView *cur = view;
+    for (int i = 0; i < 16 && cur; i++, cur = cur.superview) {
+        UIResponder *nr = cur.nextResponder;
+        if ([nr isKindOfClass:UIViewController.class]) {
+            NSString *vcCls = NSStringFromClass(nr.class);
+            if ([vcCls containsString:@"PlayerViewController"] || [vcCls containsString:@"PlayVideoViewController"]) {
+                return NO;
+            }
+        }
+        NSString *c = NSStringFromClass(cur.class);
+        if ([c containsString:@"VideoPlayer"] || [c containsString:@"TTVideoEngine"]) {
+            return NO;
+        }
+        if ([c containsString:@"LynxView"]
+            || [c containsString:@"LynxText"]
+            || [c containsString:@"BDXLynx"]
+            || [c containsString:@"SearchDynamicContainerView"]
+            || [c containsString:@"AnnieXContainerCardView"]) {
+            foundLynx = YES;
+        }
+    }
+    return foundLynx;
+}
+
 static DKDarkSurfaceScope DKDarkScopeForView(UIView *view, UIViewController **ownerOut, BOOL *searchCell = NULL) {
     if (!view) return DKDarkSurfaceScopeNone;
     for (UIResponder *resp = view; resp; resp = resp.nextResponder) {
@@ -274,6 +324,10 @@ static DKDarkSurfaceScope DKDarkScopeForView(UIView *view, UIViewController **ow
         NSString *cls = NSStringFromClass(vc.class);
         if ([cls hasPrefix:@"AWESearch"] || [cls hasPrefix:@"AWEGeneralSearch"]) {
             if (searchCell) *searchCell = YES;
+            if (DKDarkIsInsideSearchLynxView(view)) {
+                if (ownerOut) *ownerOut = vc;
+                return DKDarkSurfaceScopeSearchLynx;
+            }
             return DKDarkSurfaceScopeNone;
         }
         if ([cls isEqualToString:@"AWEAwemeDetailTableViewController"]
@@ -1071,6 +1125,9 @@ static void DKDarkThemeLayerBackdrops(UIView *ownerView, CALayer *layer, DKDarkS
                     target = isFullCanvas ? DKProfileSubpageCanvasDarkColor() : DKProfileSubpageCardDarkColor();
                 } else if (scope == DKDarkSurfaceScopeSettings) {
                     target = isFullCanvas ? DKSettingsCanvasDarkColor() : DKSettingsCardDarkColor();
+                } else if (scope == DKDarkSurfaceScopeSearchLynx) {
+                    BOOL isInnerPill = (layer.cornerRadius >= 4.0 && CGRectGetWidth(layer.bounds) < containerW - 24.0);
+                    target = isInnerPill ? DKSearchLynxCardDarkColor() : DKSearchLynxCanvasDarkColor();
                 } else {
                     target = (isLightSurface && ch >= 0.05) ? DKMallWarmPromoCardDarkColor()
                            : (isFullCanvas ? DKMallCanvasDarkColor() : DKMallCardDarkColor());
@@ -1098,14 +1155,14 @@ static void DKDarkThemeLayerBackdrops(UIView *ownerView, CALayer *layer, DKDarkS
             }
         }
     } else if (!isLynxTextOwner
-               && scope == DKDarkSurfaceScopeProfileSubpage
+               && (scope == DKDarkSurfaceScopeProfileSubpage || scope == DKDarkSurfaceScopeSearchLynx)
                && layer.contents
                && ![ownerView isKindOfClass:UIImageView.class]
                && ([ownerCls containsString:@"Lynx"] || [NSStringFromClass(layer.class) containsString:@"Lynx"])
                && CGRectGetWidth(layer.bounds) >= 160.0
                && CGRectGetHeight(layer.bounds) >= 22.0
                && CGRectGetHeight(layer.bounds) <= 180.0) {
-        // 足迹页「吃喝玩乐分享计划」等 Lynx <view> 线性浅白渐变位图背景（非 <image> 照片、非文字图层）压暗为深色卡片
+        // 足迹页与搜索 Lynx 卡片中的 <view> 线性浅白渐变位图背景（非 <image> 照片、非文字图层）压暗为深色卡片
         id curContents = layer.contents;
         id appliedContents = objc_getAssociatedObject(layer, &kDKDarkAppliedLayerContentsKey);
         if (curContents != appliedContents && CFGetTypeID((__bridge CFTypeRef)curContents) == CGImageGetTypeID()) {
@@ -1119,7 +1176,11 @@ static void DKDarkThemeLayerBackdrops(UIView *ownerView, CALayer *layer, DKDarkS
                 layer.contents = nil;
                 gDKDarkWritingLayerContents = NO;
                 BOOL isFull = (CGRectGetWidth(layer.bounds) >= containerW - 6.0 && layer.cornerRadius < 3.5);
-                DKDarkSetLayerBg(layer, isFull ? DKProfileSubpageCanvasDarkColor() : DKProfileSubpageCardDarkColor());
+                if (scope == DKDarkSurfaceScopeSearchLynx) {
+                    DKDarkSetLayerBg(layer, isFull ? DKSearchLynxCanvasDarkColor() : DKSearchLynxCardDarkColor());
+                } else {
+                    DKDarkSetLayerBg(layer, isFull ? DKProfileSubpageCanvasDarkColor() : DKProfileSubpageCardDarkColor());
+                }
             }
         }
     }
@@ -1131,9 +1192,18 @@ static void DKDarkThemeLayerBackdrops(UIView *ownerView, CALayer *layer, DKDarkS
 }
 
 static void DKDarkApplySubtree(UIView *view, DKDarkSurfaceScope scope, CGFloat containerW, NSUInteger depth) {
-    if (!view || depth > 22 || DKDarkShouldSkipViewSubtree(view)) return;
+    if (!view || depth > 24 || DKDarkShouldSkipViewSubtree(view)) return;
     if (scope == DKDarkSurfaceScopeProfileSubpage &&
         [view isKindOfClass:NSClassFromString(@"AWEProfileBaseHeaderCell")]) return;
+    if (scope == DKDarkSurfaceScopeSearchLynx) {
+        UIResponder *nr = view.nextResponder;
+        if ([nr isKindOfClass:UIViewController.class]) {
+            NSString *vcCls = NSStringFromClass(nr.class);
+            if ([vcCls containsString:@"PlayerViewController"] || [vcCls containsString:@"PlayVideoViewController"]) {
+                return;
+            }
+        }
+    }
 
     NSString *cls = NSStringFromClass(view.class);
     CGSize sz = view.bounds.size;
@@ -1294,6 +1364,9 @@ static void DKDarkApplySubtree(UIView *view, DKDarkSurfaceScope scope, CGFloat c
                         isFullBleedCanvas = NO;
                     }
                     DKDarkSetViewBg(view, isFullBleedCanvas ? DKSettingsCanvasDarkColor() : DKSettingsCardDarkColor());
+                } else if (scope == DKDarkSurfaceScopeSearchLynx) {
+                    BOOL isInnerPill = (cr >= 4.0 && containerW > 200.0 && sz.width > 24.0 && sz.width < containerW - 24.0 && sz.height <= 120.0);
+                    DKDarkSetViewBg(view, isInnerPill ? DKSearchLynxCardDarkColor() : DKSearchLynxCanvasDarkColor());
                 }
             }
         }
@@ -1371,7 +1444,8 @@ static void DKDarkApplySubtree(UIView *view, DKDarkSurfaceScope scope, CGFloat c
         }
     } else if ([view isKindOfClass:UILabel.class]
                || [view isKindOfClass:UITextView.class]
-               || [cls containsString:@"YYLabel"]) {
+               || [cls containsString:@"YYLabel"]
+               || [cls containsString:@"LynxLabel"]) {
         DKDarkApplyToTextViewOrLabel(view);
     }
 
@@ -1511,6 +1585,32 @@ static void DKDarkSyncProfileSubpageVC(UIViewController *vc) {
             }
         }
     }
+    UINavigationBar *navBar = vc.navigationController.navigationBar;
+    if (navBar && !navBar.hidden && vc.navigationController.topViewController == vc) {
+        if (navBar.overrideUserInterfaceStyle != UIUserInterfaceStyleDark) {
+            if (!objc_getAssociatedObject(navBar, &kDKDarkOrigOverrideStyleKey)) {
+                objc_setAssociatedObject(navBar, &kDKDarkOrigOverrideStyleKey,
+                                         @(navBar.overrideUserInterfaceStyle),
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                DKDarkTrackView(navBar);
+            }
+            navBar.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+        }
+        DKDarkApplySubtree(navBar, DKDarkSurfaceScopeProfileSubpage, pageW, 1);
+    }
+    [CATransaction commit];
+
+    [vc setNeedsStatusBarAppearanceUpdate];
+    [vc.navigationController setNeedsStatusBarAppearanceUpdate];
+}
+
+extern "C" void DKSideBarMallDarkThemeSyncSearchLynxView(UIView *lynxView) {
+    if (!lynxView || !NSThread.isMainThread || !DKDarkEffectiveForView(lynxView)) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    CGFloat w = lynxView.window ? CGRectGetWidth(lynxView.window.bounds) : CGRectGetWidth(lynxView.bounds);
+    if (w < 200.0) w = 390.0;
+    DKDarkApplySubtree(lynxView, DKDarkSurfaceScopeSearchLynx, w, 1);
     [CATransaction commit];
 }
 
@@ -2039,6 +2139,31 @@ static void DKDarkApplyReusableView(UIView *view, BOOL mounted) {
     UIViewController *vc = (UIViewController *)self;
     if (DKSideBarMallShouldForceLightStatusBarInWindow(vc.viewIfLoaded.window)) {
         return nil;
+    }
+    return %orig;
+}
+%end
+
+%hook UIViewController
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    UIViewController *vc = (UIViewController *)self;
+    if (DKDarkIsProfileSubpageController(vc)) {
+        DKDarkSyncProfileSubpageVC(vc);
+    }
+}
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    UIViewController *vc = (UIViewController *)self;
+    if (DKDarkIsProfileSubpageController(vc)) {
+        DKDarkSyncProfileSubpageVC(vc);
+        DKDarkScheduleCoalescedSync(vc, DKDarkSurfaceScopeProfileSubpage);
+    }
+}
+- (UIStatusBarStyle)preferredStatusBarStyle {
+    UIViewController *vc = (UIViewController *)self;
+    if (DKDarkIsProfileSubpageController(vc) && DKDarkEffectiveForView(vc.viewIfLoaded)) {
+        return UIStatusBarStyleLightContent;
     }
     return %orig;
 }

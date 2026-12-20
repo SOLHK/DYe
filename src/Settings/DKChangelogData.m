@@ -10,6 +10,8 @@ NSArray<NSArray<NSString *> *> *DKChangelogEntries(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         entries = @[
+            @[ @"3.2.0",
+               @"• 优化悬浮分享面板（「分享给」展开态与紧凑态）内部排版与边距：将横向联系人栏与底部功能栏的左右安全留白提升至 18pt，清零原生 sectionInset 并校正初始滚动偏移，消除左侧「最近分享」头像裁切与图标贴边；同时将右上角关闭按钮向内收拢（右/上留白避开大圆角弧度）。\n• 屏蔽个人主页功能区下方点击会跳转热点的空白提醒横幅：在 AWEProfileHeaderSectionProviderManager 分区过滤中直接移除 RemindBanner / HotSpot 等头部提醒横幅分区，并对 AWEProfileHeaderRemindBannerCell 补充兜底隐藏与点击拦截。\n• 修复「主页访客」页面在暗色模式下仍保持亮白底色的问题：将访客列表控制器纳入个人主页子页暗色适配范围，同步导航栏、亮白状态栏、列表底板、文字与按钮对比度。\n• 修复在暗色模式下从评论区 @ 提及点进他人主页时顶部横幅与头像短暂闪白/灰（约 0.2 秒）的问题：在 AWEUserDetailViewControllerV2 -viewDidLoad 提前同步页面暗色底板，并压暗横幅封面与头像容器在网络图加载前的中性浅色占位底色。\n• 修复暗色模式下搜索结果页内嵌 Lynx 动态卡片（「热点讨论」「相关热点」「社会榜 TOP」等）出现大块白底与文字发黑看不清的问题：将搜索页内嵌 Lynx 卡片接入暗色 Lynx 视图与 LynxLayer 位图字形反色引擎，并补齐 BDXLynxLabel 文本适配与内嵌视频画布保护。" ],
             @[ @"3.1.9",
                @"• 修复开启悬浮分享面板后点击视频分享按钮立即闪退的问题：消除 AWESharePanelViewController -viewDidLayoutSubviews 回调中同步调用 [cvRoot setNeedsLayout] / [cvRoot layoutIfNeeded] 引发的布局无限递归栈溢出，增加重入守卫并保留悬浮面板内部对齐与宽度约束。\n• 修复暗色模式下搜索结果页整页呈现大片白底、文字难以辨认的问题：适配抖音 41.6 搜索卡片容器（AWESearchCachalotGeneralCardContainerView）的 qualityStyleBackgroundView 白色圆角底图与 aiCardBGView / cardView 浅色底板，在暗色模式下自动隐藏浅色底图并统一深色底板，切回浅色时无损还原。" ],
             @[ @"3.1.8",

@@ -1960,11 +1960,25 @@ static void DKShareAlignHorizontalCollectionView(UICollectionView *cv, CGFloat t
 
     CGFloat nativeGap = (flow && flow.minimumLineSpacing >= 4.0 && flow.minimumLineSpacing <= 24.0)
         ? flow.minimumLineSpacing : 6.0;
-    DKShareRowLayout row = DKShareHorizontalRowLayout(targetW, itemW, 12.0, nativeGap);
-    if (flow && fabs(flow.minimumLineSpacing - row.spacing) > 0.5) {
-        flow.minimumLineSpacing = row.spacing;
-        [flow invalidateLayout];
-        if (!fromLayoutPass) [cv layoutIfNeeded];
+    const CGFloat minSideInset = 18.0;
+    DKShareRowLayout row = DKShareHorizontalRowLayout(targetW, itemW, minSideInset, nativeGap);
+    if (flow) {
+        BOOL needInvalidate = NO;
+        if (fabs(flow.minimumLineSpacing - row.spacing) > 0.5) {
+            flow.minimumLineSpacing = row.spacing;
+            needInvalidate = YES;
+        }
+        if (fabs(flow.sectionInset.left) > 0.5 || fabs(flow.sectionInset.right) > 0.5) {
+            UIEdgeInsets si = flow.sectionInset;
+            si.left = 0.0;
+            si.right = 0.0;
+            flow.sectionInset = si;
+            needInvalidate = YES;
+        }
+        if (needInvalidate) {
+            [flow invalidateLayout];
+            if (!fromLayoutPass) [cv layoutIfNeeded];
+        }
     }
 
     CGFloat frameX = row.frameX;
@@ -1981,8 +1995,9 @@ static void DKShareAlignHorizontalCollectionView(UICollectionView *cv, CGFloat t
             CGFloat actualGap = stride - itemW;
             if (fabs(actualGap - row.spacing) > 1.0) {
                 int count = row.visibleCount;
+                CGFloat maxUsableW = MAX(itemW, targetW - 2.0 * minSideInset);
                 CGFloat used = count * itemW + (count - 1) * actualGap;
-                while (count > 1 && used > targetW - 8.0) {
+                while (count > 1 && used > maxUsableW) {
                     count--;
                     used = count * itemW + (count - 1) * actualGap;
                 }
@@ -1990,6 +2005,10 @@ static void DKShareAlignHorizontalCollectionView(UICollectionView *cv, CGFloat t
                 frameX = floor((targetW - used) * 0.5);
             }
         }
+    }
+    if (frameX < minSideInset && targetW >= itemW + 2.0 * minSideInset) {
+        frameX = minSideInset;
+        frameW = MIN(frameW, targetW - 2.0 * minSideInset);
     }
 
     CGRect cf = cv.frame;
@@ -2003,9 +2022,10 @@ static void DKShareAlignHorizontalCollectionView(UICollectionView *cv, CGFloat t
         ins.left = 0.0;
         ins.right = 0.0;
         cv.contentInset = ins;
-        if (!cv.isDragging && !cv.isDecelerating && fabs(cv.contentOffset.x + oldLeft) < 2.0) {
-            cv.contentOffset = CGPointMake(0.0, cv.contentOffset.y);
-        }
+    }
+    if (!cv.isDragging && !cv.isDecelerating
+        && (fabs(cv.contentOffset.x + oldLeft) < 2.0 || (cv.contentOffset.x > 0.5 && cv.contentOffset.x < 24.0))) {
+        cv.contentOffset = CGPointMake(0.0, cv.contentOffset.y);
     }
 }
 
@@ -2088,8 +2108,16 @@ static void DKShareSyncFloatingInnerLayout(UIVisualEffectView *shell, AWESharePa
         CGFloat parentW = closeBtn.superview.bounds.size.width;
         CGFloat limitW = parentW > 0.0 ? MIN(parentW, targetW) : targetW;
         CGRect bf = closeBtn.frame;
-        if (CGRectGetMaxX(bf) > limitW - 12.0) {
-            bf.origin.x = MAX(0.0, limitW - 14.0 - bf.size.width);
+        BOOL moved = NO;
+        if (CGRectGetMaxX(bf) > limitW - 20.0) {
+            bf.origin.x = MAX(0.0, limitW - 20.0 - bf.size.width);
+            moved = YES;
+        }
+        if (bf.origin.y < 14.0 && CGRectGetHeight(closeBtn.superview.bounds) >= bf.size.height + 24.0) {
+            bf.origin.y = 14.0;
+            moved = YES;
+        }
+        if (moved) {
             closeBtn.frame = bf;
         }
     }

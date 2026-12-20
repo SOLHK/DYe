@@ -1,5 +1,6 @@
 // 搜索中间页：区块配置来源、整块榜单与语音入口。
 #import "DKSearchClean.h"
+#import "DKSideBarMallDarkTheme.h"
 #import "DKPlaybackClean.h"
 #import "DKGlassFlexView.h"
 #import "DKInstagramPalette.h"
@@ -698,8 +699,11 @@ static void DKSearchApplyDarkSubtree(UIView *node, UIColor *unifiedDark, CGFloat
 
     NSString *cls = NSStringFromClass(node.class);
     BOOL isSearchBarNode = insideSearchBar || [cls containsString:@"SearchBar"];
-    // Lynx 在创建时通过 globalProps 接收外观。UI 遍历止于容器，避免重入 JS 生命周期。
-    if ([cls containsString:@"LynxView"]) return;
+    // 搜索页内嵌 Lynx 动态卡片（热点讨论、相关热点、社会榜等）交由暗色 Lynx 引擎处理背景与位图字形反色。
+    if ([cls containsString:@"LynxView"]) {
+        DKSideBarMallDarkThemeSyncSearchLynxView(node);
+        return;
+    }
     if ([cls isEqualToString:@"AWESearchBackgroundView"] ||
         [cls isEqualToString:@"AWESearchFloatingBackgroundView"]) {
         DKSearchSyncSkin(node, YES);
