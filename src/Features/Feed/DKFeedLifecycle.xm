@@ -1,5 +1,6 @@
 // 同一宿主事件只有一个展示入口。不会吞掉原生调用，分页驱动仍独立处理减速和中断。
 #import "DKFeedLifecycle.h"
+#import "DKHDRControls.h"
 #import "DKContentFilter.h"
 #import "DKFeedPagingArbiter.h"
 #import "DKInstagramPlayerControls.h"
@@ -15,6 +16,7 @@
 %group DKFeedModel
 %hook AWEPlayInteractionViewController
 - (void)setModel:(id)model {
+    DKHDREnd(self);
     DKInsPrepareAuthorForBinding(self, model);
     DKSmartFeedResetPresentation(self);
     @try {
@@ -28,7 +30,10 @@
     DKProgressOffsetHandlePageContentBind(self, YES);
     DKSmartCleanPageDidSwitchWork(self, DKVideoQualityAwemeID(model));
     DKInsPlayerNotifyWorkSwitched(self, model);
-    if (self.isDisplaying) DKSmartCleanPlaybackDidChange(self, YES);
+    if (self.isDisplaying) {
+        DKSmartCleanPlaybackDidChange(self, YES);
+        if (model) DKHDRAppear(self);
+    }
 }
 %end
 %end
@@ -51,6 +56,7 @@
 static void DKFeedPageVisible(AWEPlayInteractionViewController *page) {
     DKSmartCleanPageDidAppear(page);
     DKInsPlayerNotifyPageAppear(page);
+    DKHDRAppear(page);
 }
 
 %group DKFeedDidDisplay
@@ -83,6 +89,7 @@ static void DKFeedPageVisible(AWEPlayInteractionViewController *page) {
     DKFeedPageVisible(self);
 }
 - (void)viewWillDisappear:(BOOL)animated {
+    DKHDREnd(self);
     DKSmartCleanPageDidDisappear(self);
     DKInsPlayerNotifyPageDisappear(self);
     [[DKFeedPagingArbiter shared] cancelPendingWithReason:DKFeedPagingStopReasonStaleSession resetConsecutiveSkips:NO];

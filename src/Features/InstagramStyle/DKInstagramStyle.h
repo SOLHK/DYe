@@ -196,9 +196,6 @@ void DKInstagramTopBarHandleFeedPan(UIPanGestureRecognizer *pan, UITableView *ta
 #pragma mark - 子模块刷新入口（供总刷新串联，无需重启实时生效）
 
 void DKInstagramVideoLayoutRefresh(void);
-void DKInstagramTopBarSyncHDR(void);
-CGFloat DKInstagramSceneHDRExposureForInteractionVC(UIViewController *interactionVC);
-CGFloat DKInstagramCurrentGlobalHDRExposure(void);
 void DKInstagramRightRailRefresh(void);
 void DKInstagramAuthorOverlayRefresh(void);
 void DKInstagramAuthorPublishInfoRefresh(void);
@@ -216,6 +213,9 @@ void DKInstagramHomeFeedSetVisible(BOOL visible);
 BOOL DKInstagramHomeFeedIsVisible(void);
 void DKInstagramMessagesRefresh(void);
 void DKInstagramMessagesRefreshAppearance(void);
+BOOL DKMessageSecondaryController(UIViewController *vc);
+void DKMessageSecondaryRow(UIView *row);
+BOOL DKMessageSecondaryLightStatus(UIWindow *window);
 void DKInstagramHomeFeedRefreshAppearance(void);
 void DKInstagramProfileRefresh(void);
 void DKInstagramProfileSyncNavigation(UIView *container);

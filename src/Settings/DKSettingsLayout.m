@@ -385,6 +385,19 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
         DKSection(@"视频", @[
             DKRow(DKKeyVideoFullscreen, @"ic_fullscreen_outlined_16"),
             DKRow(DKKeyVideoDefaultQuality, @"ic_video_outlined_20"),
+            DKPage(@"自适应 HDR 控件增强", @"ic_video_outlined_20", @[
+                DKSectionWithFooter(@"自动亮度补偿", @"iOS 26 及以上，视频实际以 HDR 播放且屏幕有亮度余量时生效。关闭后保留下方选择。", @[
+                    DKRow(DKKeyHDRMaster, @"ic_switch_outlined"),
+                ]),
+                DKSection(@"增强范围", @[
+                    DKRow(DKKeyHDRActions, @"ic_msgheart_outlined_20"),
+                    DKRow(DKKeyHDRCounts, @"ic_text_outlined_20"),
+                    DKRow(DKKeyHDRInfo, @"ic_video_outlined_20"),
+                    DKRow(DKKeyHDRFollow, @"ic_userplus_outlined_20"),
+                    DKRow(DKKeyHDRProgress, @"ic_playertime_outlined_20"),
+                    DKRow(DKKeyHDRTop, @"ic_magic_outlined_20"),
+                ]),
+            ]),
             DKRow(DKKeyVideoOriginalWifiOnly, @"ic_switch_outlined"),
             DKRow(DKKeyProgressAlwaysVisible, @"ic_playertime_outlined_20"),
             DKRow(DKKeyProgressPlayedOnly, @"ic_playerarrow_outlined"),

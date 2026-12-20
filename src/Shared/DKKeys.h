@@ -252,6 +252,15 @@ static NSString *const DKKeyDanmakuGradientColors = @"DYKillerDanmakuGradientCol
 
 #pragma mark - 功能组：发布时间与地区
 
+// 独立于外观和交互风格的 HDR 控件补偿
+static NSString *const DKKeyHDRMaster = @"DYKillerHDRMaster";
+static NSString *const DKKeyHDRActions = @"DYKillerHDRActions";
+static NSString *const DKKeyHDRCounts = @"DYKillerHDRCounts";
+static NSString *const DKKeyHDRInfo = @"DYKillerHDRInfo";
+static NSString *const DKKeyHDRFollow = @"DYKillerHDRFollow";
+static NSString *const DKKeyHDRProgress = @"DYKillerHDRProgress";
+static NSString *const DKKeyHDRTop = @"DYKillerHDRTop";
+
 // 主页作品信息，与播放页的开关独立。
 static NSString *const DKKeyProfileHideRelativeTime = @"DYKillerProfileHideRelativeTime";
 static NSString *const DKKeyProfilePublishTime = @"DYKillerProfileShowPublishTime";

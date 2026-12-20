@@ -745,7 +745,42 @@ static void DKInsSyncSkylightCell(UICollectionViewCell *cell) {
 
 #pragma mark - 顶栏、列表、Skylight 同步与无损还原
 
+static NSHashTable<UIViewController *> *gMessageSecondary;
+static char kMsgSecondary, kMsgNativeBackground, kMsgAppliedBackground, kMsgSeparator;
+static void DKSyncMessageSecondary(UIViewController *vc);
+
+BOOL DKMessageSecondaryController(UIViewController *vc) {
+    if (objc_getAssociatedObject(vc, &kMsgSecondary)) return YES;
+    NSString *name = NSStringFromClass(vc.class);
+    return [name isEqualToString:@"AWEIMFoldBoxViewController"]
+        || [name hasPrefix:@"AWENotificationContainer"]
+        || [name hasPrefix:@"AWEIMStrangerBox"]
+        || [name hasPrefix:@"AWEIMGroupList"];
+}
+
+static BOOL DKMessageHasInteractionTabs(UIView *node, NSUInteger depth) {
+    if (depth > 5 || node.hidden) return NO;
+    if ([node isKindOfClass:UILabel.class]) {
+        NSString *text = [(UILabel *)node text];
+        return [text isEqualToString:@"互动消息"] || [text isEqualToString:@"新关注我的"];
+    }
+    for (UIView *child in node.subviews) {
+        if (DKMessageHasInteractionTabs(child, depth + 1)) return YES;
+    }
+    return NO;
+}
+
 static void DKInsSyncMessagesNavBar(AWENavigationBar *bar) {
+    UIViewController *owner = nil;
+    for (UIResponder *r = bar.nextResponder; r; r = r.nextResponder) {
+        if ([r isKindOfClass:UIViewController.class]) { owner = (UIViewController *)r; break; }
+    }
+    if (owner && (DKMessageSecondaryController(owner) ||
+        ([NSStringFromClass(owner.class) hasPrefix:@"AWE"] && DKMessageHasInteractionTabs(bar, 0)))) {
+        if (!objc_getAssociatedObject(owner, &kMsgSecondary)) DKSyncMessageSecondary(owner);
+        DKMessageSecondaryRow(bar);
+        return;
+    }
     if (!bar || !DKInsMsgIsMessageTabNavBar(bar)) return;
     if (!gDKInsMsgNavBars) gDKInsMsgNavBars = [NSHashTable weakObjectsHashTable];
     [gDKInsMsgNavBars addObject:bar];
@@ -924,9 +959,17 @@ static void DKInsSyncMessagesTable(AWEIMChatTabTableView *table) {
     if (!table) return;
     if (!gDKInsMsgTables) gDKInsMsgTables = [NSHashTable weakObjectsHashTable];
     [gDKInsMsgTables addObject:table];
-    DKInsMsgLayoutViewport(table, DKInstagramMessagesUIActive());
-
-    BOOL active = DKInstagramMessagesUIActive();
+    // 折叠群聊也使用 AWEIMChatTabTableView，但没有消息首页的搜索区或分组标题。
+    BOOL active = NO;
+    for (UIResponder *r = table.nextResponder; r; r = r.nextResponder) {
+        if (![r isKindOfClass:UIViewController.class]) continue;
+        if (DKMessageSecondaryController((UIViewController *)r)) break;
+        if ([NSStringFromClass(r.class) hasPrefix:@"AWEIMMessageTab"]) {
+            active = DKInstagramMessagesUIActive();
+            break;
+        }
+    }
+    DKInsMsgLayoutViewport(table, active);
     BOOL themeActive = DKMessagesThemeActive();
     DKInsMessagesSectionHeaderView *hdr = objc_getAssociatedObject(table, &kDKInsMsgSectionHeaderKey);
     BOOL dark = themeActive && DKInsPageInterfaceStyle(table) == UIUserInterfaceStyleDark;
@@ -995,6 +1038,7 @@ void DKInstagramMessagesRefresh(void) {
         return;
     }
     BOOL themeActive = DKMessagesThemeActive();
+    for (UIViewController *page in gMessageSecondary.allObjects) DKSyncMessageSecondary(page);
     for (UIViewController *vc in gDKInsMessageRoots.allObjects) {
         DKInsSyncNativeSystemTheme(vc.viewIfLoaded, themeActive);
     }
@@ -1030,7 +1074,7 @@ void DKInstagramMessagesRefresh(void) {
 
 - (void)layoutSubviews {
     %orig;
-    if (DKMessagesThemeActive()
+    if (DKMessagesThemeActive() || gMessageSecondary.count || DKInsPageInterfaceStyle(self) == UIUserInterfaceStyleDark
         || objc_getAssociatedObject(self, &kDKInsMsgNavOverlayKey)
         || objc_getAssociatedObject(self, &kDKInsMsgSavedBgKey)) {
         DKInsSyncMessagesNavBar(self);
@@ -1663,6 +1707,7 @@ static void DKInsMsgSyncYYLabelColors(UIView *yyView, BOOL active, BOOL dark) {
 
 static void DKInsMsgSyncSubtreeContentColors(UIView *root, BOOL active, BOOL dark, int depth) {
     if (!root || depth > 7) return;
+    if (depth && [root isKindOfClass:NSClassFromString(@"AWEIMChatListCommonCell")]) return;
     NSString *cls = NSStringFromClass(root.class);
     if ([cls isEqualToString:@"DKInsMessagesNavOverlay"]
         || [cls isEqualToString:@"DKInsMessagesSectionHeaderView"]
@@ -1937,9 +1982,90 @@ static void DKInsMsgSyncRowBackground(UITableViewCell *cell, BOOL active, BOOL d
     objc_setAssociatedObject(cell, &kDKInsMsgRowStyledKey, styled ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
+// 只处理二级页实际拥有的中性底板。复用时以最近一次原生赋色为准。
+static void DKMessageSecondarySurfaces(UIView *v, BOOL active, BOOL dark, NSUInteger depth) {
+    if (!v || depth > 9 || [v isKindOfClass:UIVisualEffectView.class] || [v isKindOfClass:UIImageView.class]
+        || [v isKindOfClass:UILabel.class] || [v isKindOfClass:UIControl.class]
+        || [v isKindOfClass:NSClassFromString(@"AWEIMChatListCommonCell")]) return;
+    UIColor *applied = objc_getAssociatedObject(v, &kMsgAppliedBackground);
+    BOOL owned = applied && [applied isEqual:v.backgroundColor];
+    id saved = owned ? objc_getAssociatedObject(v, &kMsgNativeBackground) : v.backgroundColor;
+    UIColor *original = saved == NSNull.null ? nil : saved;
+    CGFloat r,g,b,a;
+    BOOL neutral = [[original resolvedColorWithTraitCollection:v.traitCollection] getRed:&r green:&g blue:&b alpha:&a]
+        && a > 0.65 && MAX(r,MAX(g,b))-MIN(r,MIN(g,b)) < 0.14;
+    BOOL surface = depth == 0 || [v isKindOfClass:NSClassFromString(@"AWENavigationBar")] || [v isKindOfClass:UITableView.class]
+        || [v isKindOfClass:UICollectionView.class] || (neutral && v.layer.cornerRadius < 2 && CGRectGetHeight(v.bounds) > 2);
+    if (active && surface) {
+        UIColor *color = DKMessagesEffectivePageBackground(dark);
+        if (![v.backgroundColor isEqual:color]) {
+            objc_setAssociatedObject(v, &kMsgNativeBackground, original ?: NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(v, &kMsgAppliedBackground, color, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            v.backgroundColor = color;
+        }
+    } else if (applied) {
+        if (owned) v.backgroundColor = original;
+        objc_setAssociatedObject(v, &kMsgAppliedBackground, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(v, &kMsgNativeBackground, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if ([v isKindOfClass:UITableView.class]) {
+        UITableView *table = (UITableView *)v;
+        id old = objc_getAssociatedObject(table, &kMsgSeparator);
+        if (active) {
+            if (!old) objc_setAssociatedObject(table, &kMsgSeparator, table.separatorColor ?: NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            UIColor *line = [UIColor colorWithWhite:dark ? 1 : 0 alpha:0.12];
+            if (![table.separatorColor isEqual:line]) table.separatorColor = line;
+        } else if (old) {
+            table.separatorColor = old == NSNull.null ? nil : old;
+            objc_setAssociatedObject(table, &kMsgSeparator, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+    for (UIView *child in v.subviews) DKMessageSecondarySurfaces(child, active, dark, depth + 1);
+}
+
+void DKMessageSecondaryRow(UIView *row) {
+    if (DKInsIsNativeSystemThemeSyncing() || [row isKindOfClass:NSClassFromString(@"AWEIMChatListCommonCell")]) return;
+    BOOL dark = DKInsPageInterfaceStyle(row) == UIUserInterfaceStyleDark;
+    BOOL active = DKMessagesThemeActive() || dark;
+    DKMessageSecondarySurfaces(row, active, dark, 0);
+    DKInsMsgSyncSubtreeContentColors(row, active, dark, 0);
+}
+
+static void DKSyncMessageSecondary(UIViewController *vc) {
+    UIView *root = vc.viewIfLoaded;
+    if (!root || DKInsIsNativeSystemThemeSyncing()) return;
+    if (!gMessageSecondary) gMessageSecondary = [NSHashTable weakObjectsHashTable];
+    [gMessageSecondary addObject:vc];
+    BOOL dark = DKInsPageInterfaceStyle(root) == UIUserInterfaceStyleDark;
+    BOOL active = DKMessagesThemeActive() || dark;
+    NSNumber *style = @(active ? (dark ? 2 : 1) : 0);
+    BOOL changed = ![style isEqual:objc_getAssociatedObject(vc, &kMsgSecondary)];
+    objc_setAssociatedObject(vc, &kMsgSecondary, style, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    DKInsSyncNativeSystemThemeWithOptions(root, active, NO);
+    DKMessageSecondarySurfaces(root, active, dark, 0);
+    for (UIView *child in root.subviews) DKInsMsgSyncSubtreeContentColors(child, active, dark, 0);
+    if (changed) [vc setNeedsStatusBarAppearanceUpdate];
+}
+
+BOOL DKMessageSecondaryLightStatus(UIWindow *window) {
+    for (UIViewController *vc in gMessageSecondary) {
+        if (vc.viewIfLoaded.window != window || vc.presentedViewController) continue;
+        BOOL visible = YES;
+        for (UIView *v = vc.viewIfLoaded; v; v = v.superview) {
+            if (v.hidden || v.alpha <= 0.01) { visible = NO; break; }
+        }
+        if (!visible || !CGRectIntersectsRect(window.bounds, [vc.viewIfLoaded convertRect:vc.viewIfLoaded.bounds toView:window])) continue;
+        UINavigationController *nav = vc.navigationController;
+        if (nav && nav.topViewController != vc) continue;
+        if (DKInsPageInterfaceStyle(vc.viewIfLoaded) == UIUserInterfaceStyleDark) return YES;
+    }
+    return NO;
+}
+
 void DKInstagramMessagesRefreshAppearance(void) {
     BOOL themeActive = DKMessagesThemeActive();
     if (!themeActive) DKInsMsgSyncAncestorContainerBackgrounds(nil, NO);
+    for (UIViewController *page in gMessageSecondary.allObjects) DKSyncMessageSecondary(page);
     for (UIViewController *vc in gDKInsMessageRoots.allObjects) {
         DKInsSyncNativeSystemTheme(vc.viewIfLoaded, themeActive);
         if (themeActive && vc.isViewLoaded) DKInsMsgSyncAncestorContainerBackgrounds(vc.view, YES);
@@ -2245,8 +2371,47 @@ static UITableViewCell *DKInsMsgEnclosingChatCell(UIView *view) {
 %end
 %end
 
+@interface DKSecondaryFoldPage : UIViewController @end
+@interface DKSecondaryNoticePage : UIViewController @end
+%group DKSecondaryFold
+%hook DKSecondaryFoldPage
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    DKSyncMessageSecondary(self);
+}
+- (UIStatusBarStyle)preferredStatusBarStyle {
+    if (DKInsPageInterfaceStyle(((UIViewController *)self).viewIfLoaded) == UIUserInterfaceStyleDark) return UIStatusBarStyleLightContent;
+    return DKMessagesThemeActive() ? UIStatusBarStyleDarkContent : %orig;
+}
+%end
+%end
+%group DKSecondaryNotice
+%hook DKSecondaryNoticePage
+- (void)viewWillAppear:(BOOL)animated {
+    %orig;
+    DKSyncMessageSecondary(self);
+}
+- (void)viewDidLayoutSubviews {
+    %orig;
+    DKSyncMessageSecondary(self);
+}
+- (UIStatusBarStyle)preferredStatusBarStyle {
+    if (DKInsPageInterfaceStyle(((UIViewController *)self).viewIfLoaded) == UIUserInterfaceStyleDark) return UIStatusBarStyleLightContent;
+    return DKMessagesThemeActive() ? UIStatusBarStyleDarkContent : %orig;
+}
+%end
+%end
+
 %ctor {
     %init;
+    Class fold = NSClassFromString(@"AWEIMFoldBoxViewController");
+    if ([fold isSubclassOfClass:UIViewController.class]) {
+        %init(DKSecondaryFold, DKSecondaryFoldPage=fold);
+    }
+    Class notice = NSClassFromString(@"AWENotificationContainerViewController");
+    if ([notice isSubclassOfClass:UIViewController.class]) {
+        %init(DKSecondaryNotice, DKSecondaryNoticePage=notice);
+    }
     if (NSClassFromString(@"AWEIMChatTabTableView")) {
         %init(DKInsMsgTableHooks);
     }

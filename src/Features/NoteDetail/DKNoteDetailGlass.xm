@@ -880,6 +880,10 @@ static void DKNoteSyncCommentInputViewAppearance(UIView *inputView, BOOL dark) {
 static void DKNoteAdaptCellSubtreeForDark(UIView *node, BOOL insideInputCell, int depth) {
     if (!node || depth > 9) return;
     if ([node isKindOfClass:UIVisualEffectView.class]) return;
+    if ([node isKindOfClass:NSClassFromString(@"AWECommentAudioContentView")]) {
+        [node setNeedsLayout];
+        return;
+    }
     if (gDKNoteAlbumSliderClass && [node isKindOfClass:gDKNoteAlbumSliderClass]) return;
     if (gDKNoteKMPArticleHostClass && [node isKindOfClass:gDKNoteKMPArticleHostClass]) return;
 

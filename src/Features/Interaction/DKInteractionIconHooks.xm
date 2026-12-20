@@ -9,7 +9,7 @@
 //
 
 #import "DKInteractionIcons.h"
-#import "DKInstagramHDR.h"
+#import "DKHDRControls.h"
 #import "DKInstagramIconView.h"
 #import "DKInstagramLikeAnimation.h"
 #import "DKInstagramRuntimeBridge.h"
@@ -263,7 +263,6 @@ static void DKIconRestoreInsLabel(DKInteractionIconState *state) {
     if (label && state.insOrigLabelFont) {
         label.font = state.insOrigLabelFont;
         if (state.insOrigLabelColor) label.textColor = state.insOrigLabelColor;
-        DKInsSetLayerHDR(label.layer, NO);
         label.layer.shadowOpacity = state.insOrigLabelShadowOpacity;
         label.layer.shadowRadius = state.insOrigLabelShadowRadius;
         label.layer.shadowOffset = state.insOrigLabelShadowOffset;
@@ -533,8 +532,6 @@ static void DKIconApplyInstagram(AWEFeedVideoButton *button, DKInteractionIconSt
     CGFloat alpha = DKIconDesiredAlpha();
     if (fabs(iconView.alpha - alpha) > 0.001) iconView.alpha = alpha;
 
-    CGFloat hdrExp = DKInstagramSceneHDRExposureForInteractionVC(DKPlayInteractionControllerForView(button));
-    iconView.hdrExposure = hdrExp;
 
     UILabel *countLabel = DKIconButtonCountLabel(button);
     if (countLabel) {
@@ -549,8 +546,9 @@ static void DKIconApplyInstagram(AWEFeedVideoButton *button, DKInteractionIconSt
         }
         UIFont *insNumFont = [UIFont monospacedDigitSystemFontOfSize:12.5 weight:UIFontWeightSemibold];
         if (![countLabel.font isEqual:insNumFont]) countLabel.font = insNumFont;
-        DKInsSetLayerHDR(countLabel.layer, hdrExp > 1.02);
-        countLabel.textColor = DKInsHDRWhiteColor(1.0, hdrExp);
+        UIColor *base = countLabel.textColor;
+        if (@available(iOS 26.0, *)) base = base.standardDynamicRangeColor;
+        if (![base isEqual:UIColor.whiteColor]) countLabel.textColor = UIColor.whiteColor;
         if (fabsf(countLabel.layer.shadowOpacity - 0.38f) > 0.005f) {
             countLabel.layer.shadowColor = UIColor.blackColor.CGColor;
             countLabel.layer.shadowOffset = CGSizeMake(0.0, 1.0);
@@ -901,8 +899,10 @@ static void DKNotifySharePanelClose(UIViewController *controller) {
 
 void DKInteractionIconsRefresh(void) {
     if (!NSThread.isMainThread) { dispatch_async(dispatch_get_main_queue(), ^{ DKInteractionIconsRefresh(); }); return; }
+    DKHDRRestoreColors();
     DKInteractionIconAssetsReload();
     for (AWEFeedVideoButton *button in gDKIconButtons.allObjects) DKIconApply(button);
+    DKHDRRebind();
 }
 
 NSDictionary *DKInteractionIconsStatus(void) {

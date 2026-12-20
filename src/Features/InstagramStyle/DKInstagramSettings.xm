@@ -6,6 +6,7 @@
 //
 
 #import "DKInstagramPalette.h"
+#import "DKHDRControls.h"
 #import "DKInstagramStyle.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
@@ -17,7 +18,11 @@
 static AWESettingItemModel *DKInsSubSwitch(NSString *key, NSString *title, NSString *info,
                                           void (*refresh)(void) = DKInstagramStyleRefresh) {
     AWESettingItemModel *item = DKMakeInvertedSwitch(key, title, info);
-    return DKSettingsOnChange(item, ^{ refresh(); });
+    return DKSettingsOnChange(item, ^{
+        DKHDRRestoreColors();
+        refresh();
+        DKHDRRebind();
+    });
 }
 
 static void DKInsRefreshRail(void) {

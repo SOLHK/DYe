@@ -10,6 +10,7 @@
 
 #import "DKSideBarMallDarkTheme.h"
 #import "DKSearchClean.h"
+#import "DKInstagramStyle.h"
 #import "DKInstagramSystemThemeSync.h"
 #import "DKUtils.h"
 #import "DouyinHeaders.h"
@@ -22,6 +23,7 @@ typedef NS_ENUM(NSInteger, DKDarkSurfaceScope) {
     DKDarkSurfaceScopeSideBar = 1,
     DKDarkSurfaceScopeMall = 2,
     DKDarkSurfaceScopeProfileSubpage = 3,
+    DKDarkSurfaceScopeMessage = 4,
 };
 
 static NSHashTable<UIViewController *> *gDKDarkActiveSideBarVCs = nil;
@@ -231,6 +233,10 @@ static DKDarkSurfaceScope DKDarkScopeForView(UIView *view, UIViewController **ow
             || [cls containsString:@"PlayVideoViewController"]
             || [cls containsString:@"FavoriteAweme"]) {
             return DKDarkSurfaceScopeNone;
+        }
+        if (DKMessageSecondaryController(vc)) {
+            if (ownerOut) *ownerOut = vc;
+            return DKDarkSurfaceScopeMessage;
         }
         if (DKDarkIsSideBarController(vc)) {
             if (ownerOut) *ownerOut = vc;
@@ -1048,6 +1054,8 @@ static void DKDarkThemeLayerBackdrops(UIView *ownerView, CALayer *layer, DKDarkS
 
 static void DKDarkApplySubtree(UIView *view, DKDarkSurfaceScope scope, CGFloat containerW, NSUInteger depth) {
     if (!view || depth > 22 || DKDarkShouldSkipViewSubtree(view)) return;
+    if (scope == DKDarkSurfaceScopeProfileSubpage &&
+        [view isKindOfClass:NSClassFromString(@"AWEProfileBaseHeaderCell")]) return;
 
     NSString *cls = NSStringFromClass(view.class);
     CGSize sz = view.bounds.size;
@@ -1405,6 +1413,7 @@ BOOL DKSideBarMallShouldForceLightStatusBarInWindow(UIWindow *window) {
         }
     }
     if (!win || !DKDarkEffectiveForView(win)) return NO;
+    if (DKMessageSecondaryLightStatus(win)) return YES;
 
     for (UIViewController *mallVC in gDKDarkActiveMallVCs.allObjects) {
         if (mallVC.isViewLoaded && DKDarkViewIsVisiblyOnScreenInWindow(mallVC.view, win)) {
@@ -1698,6 +1707,10 @@ static void DKDarkApplyReusableView(UIView *view, BOOL mounted) {
     DKDarkSurfaceScope scope = DKDarkScopeForView(view, &owner, &search);
     if (mounted && search) {
         DKSearchApplyMountedCellTheme(view);
+        return;
+    }
+    if (scope == DKDarkSurfaceScopeMessage) {
+        DKMessageSecondaryRow(view);
         return;
     }
     if (scope == DKDarkSurfaceScopeNone || !DKDarkEffectiveForView(view)) return;

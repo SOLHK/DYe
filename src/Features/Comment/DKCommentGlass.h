@@ -31,6 +31,7 @@ UIView *DKCommentGlassCurrentInputContainer(void);
 /// UITextEffectsWindow 里），离屏的也在其中，按 window 自行过滤。
 /// 它们靠透出输入栏那块玻璃取得同档观感，探针据此核对底色清了没有、玻璃在不在它们背后。
 NSArray<UIView *> *DKCommentGlassCurrentEmoticonBars(void);
+void DKCommentGlassTrackAccessory(UIView *bar);
 
 /// 本次会话拦下「不透明绘制优化」网关的次数。恒为 0 说明抖音没走这个网关——
 /// 那就要靠探针的「残留面板底色」判断面板有没有被刷上底色。

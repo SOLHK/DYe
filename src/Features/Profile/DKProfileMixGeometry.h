@@ -1,10 +1,11 @@
 #pragma once
 
-// Only compact the full-width slot whose entries were all classified as removed.
-static inline double DKMixRemainingHeight(double listWidth, double slotWidth, double slotHeight) {
-    return listWidth > 0 && slotWidth >= listWidth - 1 && slotHeight > 0 ? slotHeight : 0;
+// 仅移除已确认的入口。分区中还有其他项目时保留它们的间距。
+static inline int DKMixTargetsItem(long slot, long item, long count) {
+    return slot >= 0 && slot < count && (item < 0 ? count == 1 : item == slot);
 }
 
-static inline double DKMixAdjustedY(double y, double slotY, double height) {
-    return y >= slotY + height - 0.5 ? y - height : y;
+// 按固定区域的实际前沿限制分类栏，宽度来自原生布局。
+static inline double DKProfileCategoryWidth(double x, double nativeWidth, double fixedX) {
+    return fixedX > x && fixedX < x + nativeWidth ? fixedX - x : nativeWidth;
 }

@@ -1284,7 +1284,6 @@ static void DKInsPopulateAuthorView(AWEPlayInteractionViewController *vc, DKInst
                                    DKInsAuthorSnapshot *snap) {
     card.showAvatar = DKInstagramShowsAuthorAvatar();
     card.showFollowButton = DKInstagramShowsFollowButton();
-    card.hdrExposure = DKInstagramSceneHDRExposureForInteractionVC(vc);
     [card configureWithAwemeID:snap.awemeID
                     authorName:snap.authorName
                    avatarImage:snap.liveAvatarImage

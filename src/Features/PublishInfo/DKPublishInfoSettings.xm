@@ -70,7 +70,7 @@ static void DKPublishVisibilityChanged(void) {
     });
     DKSettingsRegister(DKKeyPublishLocationEnabled, ^AWESettingItemModel *{
         return DKSettingsOnChange(DKMakeSwitch(DKKeyPublishLocationEnabled, @"显示发布地区",
-            @"视频、图文及评论使用抖音返回的属地，提供城市码时显示到市。朋友页缺少评论属地时，标注评论者公开的主页 IP 属地。"),
+            @"视频、图文和评论显示公开属地。评论仅使用该条评论的属地，有可靠城市信息时显示省市。"),
             ^{ DKPublishVisibilityChanged(); });
     });
     DKSettingsRegister(DKKeyPublishInsPosition, ^AWESettingItemModel *{

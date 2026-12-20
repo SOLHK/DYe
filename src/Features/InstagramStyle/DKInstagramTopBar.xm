@@ -12,7 +12,7 @@
 
 #import "DKInstagramStyle.h"
 #import "DKCommentHeaderClean.h"
-#import "DKInstagramHDR.h"
+#import "DKHDRControls.h"
 #import "DKInstagramRuntimeBridge.h"
 #import "DKDockMotion.h"
 #import "DKDoubleColumnFeed.h"
@@ -291,7 +291,6 @@ BOOL DKLeftSwipeProfileDefaultWorksEnabled(void) {
 
 @interface DKInsTopPlusButton : UIButton
 @property (nonatomic, assign) BOOL lightTheme;
-@property (nonatomic, assign) CGFloat hdrExposure;
 @end
 
 @implementation DKInsTopPlusButton {
@@ -321,7 +320,6 @@ BOOL DKLeftSwipeProfileDefaultWorksEnabled(void) {
         [self addTarget:self action:@selector(handleTouchUpInside)
        forControlEvents:UIControlEventTouchUpInside];
 
-        _hdrExposure = 1.48;
         [self updateAppearance];
     }
     return self;
@@ -349,22 +347,16 @@ BOOL DKLeftSwipeProfileDefaultWorksEnabled(void) {
     [self updateAppearance];
 }
 
-- (void)setHdrExposure:(CGFloat)hdrExposure {
-    CGFloat clamped = isfinite(hdrExposure) ? fmax(1.0, fmin(2.0, hdrExposure)) : 1.0;
-    if (fabs(_hdrExposure - clamped) < 0.02) return;
-    _hdrExposure = clamped;
-    [self updateAppearance];
+- (void)dk_visitHDRControls:(DKHDRVisitor)visit {
+    visit(self, _plusLayer, DKHDRTop);
 }
 
 - (void)updateAppearance {
-    BOOL hdrOn = (!_lightTheme && _hdrExposure > 1.02);
     UIColor *ink = _lightTheme
         ? [UIColor colorWithRed:22.0 / 255.0 green:24.0 / 255.0 blue:35.0 / 255.0 alpha:1.0]
-        : DKInsHDRWhiteColor(1.0, _hdrExposure);
+        : UIColor.whiteColor;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    DKInsSetLayerHDR(self.layer, hdrOn);
-    DKInsSetLayerHDR(_plusLayer, hdrOn);
     _plusLayer.strokeColor = ink.CGColor;
     _plusLayer.shadowOpacity = _lightTheme ? 0.0f : 0.40f;
     [CATransaction commit];
@@ -479,6 +471,10 @@ BOOL DKLeftSwipeProfileDefaultWorksEnabled(void) {
     [CATransaction commit];
 }
 
+- (void)dk_visitHDRControls:(DKHDRVisitor)visit {
+    visit(self, _heartLayer, DKHDRTop);
+}
+
 - (void)updateThemeColors {
     UIColor *ink = _lightTheme
         ? [UIColor colorWithRed:22.0 / 255.0 green:24.0 / 255.0 blue:35.0 / 255.0 alpha:1.0]
@@ -556,7 +552,6 @@ BOOL DKLeftSwipeProfileDefaultWorksEnabled(void) {
 @property (nonatomic, copy) NSString *homeTitle; // 非空时居中展示 Instagram Home 标题+下拉入口，为空时展示「Reels · 好友」
 @property (nonatomic, assign) DKInsTopNavTab selectedTab;
 @property (nonatomic, assign) BOOL lightTheme;
-@property (nonatomic, assign) CGFloat hdrExposure;
 @property (nonatomic, assign) BOOL showPlus;
 @property (nonatomic, assign) BOOL showTabs;
 @property (nonatomic, assign) BOOL showNotify;
@@ -619,7 +614,6 @@ BOOL DKLeftSwipeProfileDefaultWorksEnabled(void) {
         [_homeDropdownButton.layer addSublayer:_homeChevronLayer];
 
         _selectedTab = DKInsTopNavTabReels;
-        _hdrExposure = 1.48;
         _showPlus = YES;
         _showTabs = YES;
         [self updateTabTypography];
@@ -649,6 +643,7 @@ BOOL DKLeftSwipeProfileDefaultWorksEnabled(void) {
     if (_selectedTab == selectedTab) return;
     _selectedTab = selectedTab;
     [self updateTabTypography];
+    DKHDRRebind();
     [self setNeedsLayout];
 }
 
@@ -660,12 +655,13 @@ BOOL DKLeftSwipeProfileDefaultWorksEnabled(void) {
     [self updateTabTypography];
 }
 
-- (void)setHdrExposure:(CGFloat)hdrExposure {
-    CGFloat clamped = isfinite(hdrExposure) ? fmax(1.0, fmin(2.0, hdrExposure)) : 1.0;
-    if (fabs(_hdrExposure - clamped) < 0.02) return;
-    _hdrExposure = clamped;
-    _plusButton.hdrExposure = clamped;
-    [self updateTabTypography];
+- (void)dk_visitHDRControls:(DKHDRVisitor)visit {
+    visit(_reelsButton, nil, DKHDRTop);
+    visit(_friendsButton, nil, DKHDRTop);
+    visit(_homeDropdownButton, nil, DKHDRTop);
+    visit(_homeDropdownButton, _homeChevronLayer, DKHDRTop);
+    [_plusButton dk_visitHDRControls:visit];
+    [_notifyButton dk_visitHDRControls:visit];
 }
 
 - (void)setShowPlus:(BOOL)showPlus {
@@ -773,19 +769,13 @@ BOOL DKLeftSwipeProfileDefaultWorksEnabled(void) {
 - (void)updateTabTypography {
     UIFont *selectedFont = [UIFont systemFontOfSize:19.5 weight:UIFontWeightBold];
     UIFont *normalFont = [UIFont systemFontOfSize:19.5 weight:UIFontWeightSemibold];
-    BOOL hdrOn = (!_lightTheme && _hdrExposure > 1.02);
     UIColor *activeColor = _lightTheme
         ? [UIColor colorWithRed:22.0 / 255.0 green:24.0 / 255.0 blue:35.0 / 255.0 alpha:1.0]
-        : DKInsHDRWhiteColor(1.0, _hdrExposure);
+        : UIColor.whiteColor;
     UIColor *mutedColor = _lightTheme
         ? [UIColor colorWithRed:22.0 / 255.0 green:24.0 / 255.0 blue:35.0 / 255.0 alpha:0.46]
-        : DKInsHDRWhiteColor(0.58, fmax(1.0, _hdrExposure * 0.86));
+        : [UIColor colorWithWhite:1.0 alpha:0.58];
 
-    DKInsSetLayerHDR(self.layer, hdrOn);
-    DKInsSetLayerHDR(_reelsButton.titleLabel.layer, hdrOn);
-    DKInsSetLayerHDR(_friendsButton.titleLabel.layer, hdrOn);
-    DKInsSetLayerHDR(_homeDropdownButton.titleLabel.layer, hdrOn);
-    DKInsSetLayerHDR(_homeChevronLayer, hdrOn);
 
     BOOL reelsActive = (_selectedTab == DKInsTopNavTabReels);
     _reelsButton.titleLabel.font = reelsActive ? selectedFont : normalFont;
@@ -1759,7 +1749,6 @@ static void DKInsSyncHomeTopBar(AWEFeedTopBarContainer *container) {
         nav.showNotify = !onReels;
         nav.hasUnreadNotify = (DKInsDirectUnreadBadgeValue() != nil);
         nav.lightTheme = control ? control.isLightTheme : NO;
-        nav.hdrExposure = DKInstagramCurrentGlobalHDRExposure();
         nav.hidden = NO;
     } else if (nav) {
         DKAdjustPresentationAlphaForOwner(nav, kDKInsTopAlphaOwner, 1.0);
@@ -1831,7 +1820,6 @@ static void DKInsSyncFriendsTopBar(UIViewController *afdVC) {
         nav.showTabs = wantLayout;
         nav.selectedTab = DKInsTopNavTabFriends;
         nav.lightTheme = NO;
-        nav.hdrExposure = DKInstagramCurrentGlobalHDRExposure();
         nav.hidden = NO;
         DKInsApplyPoseToHost(root, DKInstagramTopBarAutoHideActive() ? gInsHideProgress : 0.0,
                              !DKInstagramTopBarAutoHideActive());
@@ -1853,28 +1841,12 @@ static void DKInsSyncFriendsTopBar(UIViewController *afdVC) {
     DKInsEnsureFriendsReturnGesture(afdVC);
 }
 
-void DKInstagramTopBarSyncHDR(void) {
-    if (!NSThread.isMainThread) {
-        dispatch_async(dispatch_get_main_queue(), ^{ DKInstagramTopBarSyncHDR(); });
-        return;
-    }
-    CGFloat exposure = DKInstagramCurrentGlobalHDRExposure();
-    for (AWEFeedTopBarContainer *container in gInsContainers.allObjects) {
-        DKInsTopNavBarView *nav = objc_getAssociatedObject(container, &kDKInsTopNavOverlayKey);
-        if (nav) nav.hdrExposure = exposure;
-    }
-    for (UIViewController *afdVC in gInsFriendContainers.allObjects) {
-        UIView *root = afdVC.viewIfLoaded;
-        DKInsTopNavBarView *nav = root ? objc_getAssociatedObject(root, &kDKInsFriendNavOverlayKey) : nil;
-        if (nav) nav.hdrExposure = exposure;
-    }
-}
-
 void DKInstagramStyleRefresh(void) {
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{ DKInstagramStyleRefresh(); });
         return;
     }
+    DKHDRRestoreColors();
     BOOL wantInsTop = DKInstagramTopBarLayoutActive();
     if (wantInsTop) {
         DKTopBarGlassRefresh();
@@ -1919,6 +1891,7 @@ void DKInstagramStyleRefresh(void) {
     DKInstagramProfileRefresh();
     DKCommentHeaderRefreshChrome();
     DKProgressOffsetRefreshDock();
+    DKHDRRebind();
 }
 
 NSString *DKInstagramStyleStatus(void) {

@@ -41,6 +41,7 @@
 
 #import "DouyinHeaders.h"
 #import "DKCommentGlass.h"
+#import "DKMediaSaveRuntime.h"
 #import "DKCommentPadBackdrop.h"
 #import "DKGlassFlexView.h"
 #import "DKGlassGuard.h"
@@ -1304,8 +1305,101 @@ static void DKApplyDarkInkToLabel(UILabel *label) {
     }
 }
 
+// 两条波形的 mask、游标位置、状态图切换和播放时钟均由宿主管理。
+@interface DKAudioShape : UIView
+@property(nonatomic, strong) UIColor *fillColor, *strokeColor;
+@end
+@interface DKAudioState : UIView
+@property(nonatomic, readonly) UIImageView *imageView;
+@end
+@interface DKCommentAudio : UIView
+@property(nonatomic, readonly) DKAudioShape *backPathView, *forePathView;
+@property(nonatomic, readonly) DKAudioState *stateView;
+@property(nonatomic, readonly) UILabel *timeLabel;
+@property(nonatomic, readonly) CAGradientLayer *cursorLayer;
+@end
+static Class gAudioClass;
+static char kAudioBase, kAudioTinted, kAudioTint;
+static void DKAudioWave(DKAudioShape *path, UIColor *ink) {
+    CAShapeLayer *layer = [path.layer isKindOfClass:CAShapeLayer.class] ? (CAShapeLayer *)path.layer : nil;
+    if ([path respondsToSelector:@selector(fillColor)] && [path respondsToSelector:@selector(setFillColor:)]) {
+        CGColorRef fill = layer.fillColor ?: path.fillColor.CGColor;
+        if (fill && CGColorGetAlpha(fill) > 0 && !CGColorEqualToColor(fill, ink.CGColor)) path.fillColor = ink;
+    }
+    if ([path respondsToSelector:@selector(strokeColor)] && [path respondsToSelector:@selector(setStrokeColor:)]) {
+        CGColorRef stroke = layer.strokeColor ?: path.strokeColor.CGColor;
+        if (stroke && CGColorGetAlpha(stroke) > 0 && !CGColorEqualToColor(stroke, ink.CGColor)) path.strokeColor = ink;
+    }
+}
+
+static void DKAudioAppearance(DKCommentAudio *audio) {
+    if (!audio.window) return;
+    UIView *row = audio.superview;
+    while (row && ![row isKindOfClass:UICollectionViewCell.class] && ![row isKindOfClass:UITableViewCell.class]) row = row.superview;
+    if (!row) return;
+    BOOL glass = gLastPanelSlot && [audio isDescendantOfView:gLastPanelSlot] && DKCommentGlassEnabled();
+    UIUserInterfaceStyle style = glass ? DKGlassStyleForView(gLastPanelSlot) : DKNotePageStyle(audio);
+    if (style == UIUserInterfaceStyleUnspecified) return;
+    BOOL dark = style == UIUserInterfaceStyleDark;
+    UIColor *base = dark ? UIColor.whiteColor : [UIColor colorWithWhite:0.08 alpha:1];
+    UIColor *bg = [base colorWithAlphaComponent:dark ? 0.12 : 0.07];
+    UIColor *idle = [base colorWithAlphaComponent:dark ? 0.62 : 0.65];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (![audio.backgroundColor isEqual:bg]) audio.backgroundColor = bg;
+    if (![audio.timeLabel.textColor isEqual:base]) audio.timeLabel.textColor = base;
+    DKAudioWave(audio.backPathView, idle);
+    DKAudioWave(audio.forePathView, base);
+    if ([audio respondsToSelector:@selector(cursorLayer)]) {
+        CAGradientLayer *cursor = audio.cursorLayer;
+        if ([cursor isKindOfClass:CAGradientLayer.class] && cursor.colors.count > 0) {
+            NSMutableArray *colors = [NSMutableArray arrayWithCapacity:cursor.colors.count];
+            for (id value in cursor.colors) {
+                CGFloat a = CGColorGetAlpha((__bridge CGColorRef)value);
+                [colors addObject:(__bridge id)[base colorWithAlphaComponent:a].CGColor];
+            }
+            if (![colors isEqual:cursor.colors]) cursor.colors = colors;
+        }
+    }
+    UIImageView *icon = [audio.stateView respondsToSelector:@selector(imageView)] ? audio.stateView.imageView : nil;
+    UIImage *current = icon.image;
+    if (current && !current.images.count && !icon.isAnimating) {
+        UIImage *last = objc_getAssociatedObject(icon, &kAudioTinted);
+        if (last != current || ![base isEqual:objc_getAssociatedObject(icon, &kAudioTint)]) {
+            UIImage *source = last == current ? objc_getAssociatedObject(icon, &kAudioBase) : current;
+            UIImage *colored = [source imageWithTintColor:base renderingMode:UIImageRenderingModeAlwaysOriginal];
+            objc_setAssociatedObject(icon, &kAudioBase, source, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(icon, &kAudioTinted, colored, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(icon, &kAudioTint, base, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            icon.image = colored;
+        }
+    }
+    [CATransaction commit];
+}
+
+%group DKCommentAudioHooks
+%hook DKCommentAudio
+- (void)layoutSubviews {
+    %orig;
+    DKAudioAppearance(self);
+}
+- (void)updateCommentAudioContentViewState:(unsigned long long)state {
+    %orig;
+    DKAudioAppearance(self);
+}
+- (void)onCommentUIThemeChange {
+    %orig;
+    DKAudioAppearance(self);
+}
+%end
+%end
+
 static void DKApplyDarkInkToViewTree(UIView *root, NSUInteger depth) {
     if (!root || depth > 14) return;
+    if (gAudioClass && [root isKindOfClass:gAudioClass]) {
+        DKAudioAppearance((DKCommentAudio *)root);
+        return;
+    }
     if ([root isKindOfClass:UIVisualEffectView.class]) return;
     NSString *clsName = NSStringFromClass(root.class);
     // 跳过 INS 自身管理的评论头/下拉白条（它们按外观独立配色）
@@ -1748,18 +1842,8 @@ static void DKApplyEmoticonBars(void) {
     } else {
         activeCardContainer = DKCommentActiveDetailEditContainer();
     }
-    if (activeCardContainer && activeCardContainer.window) {
-        CGRect containerRect = [activeCardContainer convertRect:activeCardContainer.bounds toView:nil];
-        for (UIView *bar in gEmoticonBars.allObjects) {
-            if (!bar.window) continue;
-            if (bar.window != activeCardContainer.window
-                && (!bar.window.windowScene || bar.window.windowScene != activeCardContainer.window.windowScene)) continue;
-            CGRect barRect = [bar convertRect:bar.bounds toView:nil];
-            if (!CGRectIntersectsRect(CGRectInset(containerRect, -4.0, -96.0), barRect)) continue;
-            DKClearCoverColor(bar);
-        }
-        return;
-    }
+    // 编辑时附件的独立玻璃和清底由 DKCommentBottomBar 统一管理。
+    if (activeCardContainer.window) return;
     // 收键盘后悬浮胶囊已摘掉满宽玻璃，底部提示的背板是评论面板本身。
     if (DKCommentFloatingInputBarActiveForContainer(gLastInputContainer) && gLastPanelSlot.window) {
         UIWindow *window = gLastPanelSlot.window;
@@ -2005,7 +2089,7 @@ void DKCommentGlassRefreshActiveController(void) {
 // 挂钩。玻璃可能比它们后到，所以 DKCommentGlassSync 末尾也补一次（弱集合记住在场的每一块）。
 //
 // 只在功能开启时处理：关闭时的还原会把底色写回，发布引导栏的写入钩子不能再触发同步。
-static void DKTrackEmoticonBar(UIView *bar) API_AVAILABLE(ios(26.0)) {
+void DKCommentGlassTrackAccessory(UIView *bar) {
     if (!DKCommentGlassEnabled()) return;
     [gEmoticonBars addObject:bar];
     DKApplyEmoticonBars();
@@ -2013,40 +2097,12 @@ static void DKTrackEmoticonBar(UIView *bar) API_AVAILABLE(ios(26.0)) {
     // 常驻态挪上来那一下没走评论控制器的布局回调（「移除评论区底栏」开着时常驻态整条被压成
     // alpha 0，那之前也没机会挂）。这是回复态确定会走到的时机，补一次同步；
     // 玻璃就位后本判据即不成立，不会反复进来。
-    if (!DKUsableInputGlass() && gLastController) DKCommentGlassSync(gLastController);
+    if (@available(iOS 26.0, *)) {
+        if (!DKUsableInputGlass() && gLastController && !DKCommentFloatingEditCardActiveForContainer(gLastInputContainer))
+            DKCommentGlassSync(gLastController);
+    }
 }
 
-%group DKCommentEmoticonHook
-
-%hook AWECommentMiniEmoticonPanelView
-
-- (void)layoutSubviews {
-    %orig;
-    if (@available(iOS 26.0, *)) DKTrackEmoticonBar(self);
-}
-
-%end
-
-%end
-
-// 发布引导栏的白底在每次键盘弹出 / 收起时由输入区写入，晚于它自己的布局（40.8.0 方法追踪），
-// 所以在写入点接管：写入后按同一判据清掉。清过之后的不透明写入由 UIView 钩子直接改写为透明。
-%group DKCommentGuidanceHook
-
-%hook AWECommentPublishGuidanceView
-
-- (void)setBackgroundColor:(UIColor *)color {
-    %orig;
-    if (@available(iOS 26.0, *)) DKTrackEmoticonBar(self);
-}
-
-%end
-
-%end
-
-// 折叠提示条的收敛必须在布局落定之后算（判据是矩形包含），而折叠这件事本身就会把 Cell 从
-// 86 压到 58、**必然触发列表重新布局**——触发条件与要修的现象是同一件事，不存在错过。
-// 复用、滚动、缩放全屏半屏走的也是这一条；收敛幂等，来回切自愈。
 %group DKCommentFoldHook
 
 %hook AWEListKitMagicCollectionView
@@ -2330,6 +2386,16 @@ static void DKCommentNotifyInputContainerGeometryChanged(UIView *view) {
     gEmoticonBars = [NSHashTable weakObjectsHashTable];
     gDarkInkViews = [NSHashTable weakObjectsHashTable];
 
+    Class audio = NSClassFromString(@"AWECommentAudioContentView");
+    if ([audio isSubclassOfClass:UIView.class] && DKMediaMethod(audio, @selector(backPathView), "@")
+        && DKMediaMethod(audio, @selector(forePathView), "@") && DKMediaMethod(audio, @selector(stateView), "@")
+        && DKMediaMethod(audio, @selector(timeLabel), "@")
+        && DKMediaMethod(audio, @selector(updateCommentAudioContentViewState:), "vQ")
+        && DKMediaMethod(audio, @selector(onCommentUIThemeChange), "v")) {
+        gAudioClass = audio;
+        %init(DKCommentAudioHooks, DKCommentAudio=audio);
+    }
+
     Class labelClass = NSClassFromString(@"AWECommentSwiftBizUI.CommentInteractionBaseLabel");
     if ([labelClass isSubclassOfClass:UILabel.class]) {
         %init(DKCommentMetadataHook, DKCommentMetadataLabel=labelClass);
@@ -2362,16 +2428,6 @@ static void DKCommentNotifyInputContainerGeometryChanged(UIView *view) {
 
     if (DKGlassOSAvailable()) {
         %init(DKCommentGlassHooks);
-
-        if (NSClassFromString(@"AWECommentMiniEmoticonPanelView")) {
-            %init(DKCommentEmoticonHook);
-        }
-
-        // 引导栏没有自己的 setBackgroundColor:，钩子在其上新增覆写并转调 UIView 的实现；
-        // 放在 DKCommentGlassHooks 之后初始化，转调的是已带改写规则的 UIView 实现。
-        if (NSClassFromString(@"AWECommentPublishGuidanceView")) {
-            %init(DKCommentGuidanceHook);
-        }
 
         if (NSClassFromString(@"AWEListKitMagicCollectionView")) {
             %init(DKCommentFoldHook);

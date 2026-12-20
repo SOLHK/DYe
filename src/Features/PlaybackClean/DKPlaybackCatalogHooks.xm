@@ -1,6 +1,7 @@
 // Let UIKit lay the incoming stacks out together before display. Their existing
 // layout hook applies visibility, registers rows and restores the related-bar background.
 #import "DKPlaybackClean.h"
+#import "DKHDRControls.h"
 #import "DKInfoAppearance.h"
 #import "DKInteractionAppearance.h"
 #import "DKSmartCleanPolicy.h"
@@ -9,6 +10,7 @@
 %hook AWEPlayInteractionViewController
 - (void)setIsDisplaying:(BOOL)displaying {
     BOOL changed = self.isDisplaying != displaying;
+    if (changed && !displaying) DKHDREnd(self);
     %orig;
     DKSmartCleanPlaybackDidChange(self, displaying);
     if (!changed) {

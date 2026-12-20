@@ -20,6 +20,7 @@
 #import "DKInstagramNoteComposer.h"
 #import "DKInstagramRuntimeBridge.h"
 #import "DKInstagramStyle.h"
+#import "DKProfileMixGeometry.h"
 #import "DKContextSearchRouter.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
@@ -65,6 +66,7 @@
 @interface AWEProfileSocialStatisticViewV2 : UIView
 @end
 
+static NSHashTable<UICollectionViewCell *> *gCategoryHeaders;
 static char kDKInsProfNavOverlayKey;
 static char kDKInsProfHeaderOverlayKey;
 static char kDKInsProfHeaderRenderSigKey;
@@ -1776,8 +1778,10 @@ static void DKInsAlignProfileEntry(UIViewController *owner, UIView *top) {
         objc_setAssociatedObject(owner, &kDKProfileEntryKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
     }
+    BOOL home = DKInsProfVCIsSelf(owner);
+    if (home && fabs(list.contentOffset.y + list.adjustedContentInset.top) > 0.5) return;
     UIPanGestureRecognizer *pan = list.panGestureRecognizer;
-    if (pan && !objc_getAssociatedObject(pan, &kDKProfilePanKey)) {
+    if (!home && pan && !objc_getAssociatedObject(pan, &kDKProfilePanKey)) {
         [pan addTarget:owner action:@selector(dk_endProfileEntry:)];
         objc_setAssociatedObject(pan, &kDKProfilePanKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
@@ -2623,6 +2627,7 @@ void DKInstagramProfileRefresh(void) {
             DKProfileCleanTabsRefresh();
         }
     }
+    for (UICollectionViewCell *cell in gCategoryHeaders.allObjects) [cell setNeedsLayout];
     for (UIView *nav in gDKInsProfileNavViews.allObjects) {
         DKInsSyncProfileNavContainer(nav);
     }
@@ -2879,10 +2884,15 @@ static void DKInsProfHandleHeaderUserUpdated(AWEProfileHeaderContainerViewContro
 }
 
 - (void)viewWillAppear:(BOOL)animated {
+    if (!objc_getAssociatedObject(self, &kDKProfileEntryKey)) {
+        objc_setAssociatedObject(self, &kDKProfileEntryKey, @(DKInstagramProfileUIActive()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
     %orig;
     if (!gDKInsProfileVCs) gDKInsProfileVCs = [NSHashTable weakObjectsHashTable];
     [gDKInsProfileVCs addObject:self];
-    if (DKProfileSurfaceThemeActive()) {
+    if ([objc_getAssociatedObject(self, &kDKProfileEntryKey) boolValue]) {
+        DKInsProfSyncOwnerVC(self);
+    } else if (DKProfileSurfaceThemeActive()) {
         DKInsProfSyncPageBackground(self, YES);
         DKInsProfRequestStatusBarUpdate(self);
     }
@@ -2890,6 +2900,7 @@ static void DKInsProfHandleHeaderUserUpdated(AWEProfileHeaderContainerViewContro
 
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
+    objc_setAssociatedObject(self, &kDKProfileEntryKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (DKInstagramProfileUIActive()) {
         DKInsProfSyncOwnerVC(self);
     } else if (DKProfileSurfaceThemeActive()) {
@@ -2899,6 +2910,12 @@ static void DKInsProfHandleHeaderUserUpdated(AWEProfileHeaderContainerViewContro
 
 - (void)viewDidLayoutSubviews {
     %orig;
+    // 首屏在宿主确定 safe area、绑定 header 后提交，不等转场结束。
+    if ([objc_getAssociatedObject(self, &kDKProfileEntryKey) boolValue] && !gDKInsUpdatingProfileHeader) {
+        id header = DKInsProfInvokeObjectGetter(self, @"profileHeaderVC");
+        if ([header isKindOfClass:NSClassFromString(@"AWEProfileHeaderContainerViewController")])
+            DKInsSyncProfileHeaderVC(header);
+    }
     DKInsProfSyncPageBackground(self, NO);
     DKInsSyncProfileOwnerNavigation(self);
 }
@@ -3694,6 +3711,81 @@ static void DKInsSyncProfileTabListContainers(UIViewController *tabListVC) {
 %end
 %end
 
+// 收藏和喜欢共用此分类栏，固定区由宿主随内容和字号重新测量。
+static char kCategoryFrame, kCategoryPlaced, kCategoryClips, kCategoryGradient, kCategoryInset;
+
+static void DKInsProfileCategoryLayout(UICollectionViewCell *cell, BOOL enabled) {
+    UICollectionView *list = DKInsProfInvokeObjectGetter(cell, @"collectionView");
+    UIView *fixed = DKInsProfInvokeObjectGetter(cell, @"rightFixedAreaView");
+    if (![list isKindOfClass:UICollectionView.class]) return;
+    NSValue *saved = objc_getAssociatedObject(list, &kCategoryFrame);
+    NSValue *placed = objc_getAssociatedObject(list, &kCategoryPlaced);
+    CGRect native = placed && CGRectEqualToRect(placed.CGRectValue, list.frame) ? saved.CGRectValue : list.frame;
+    BOOL active = enabled && [fixed isKindOfClass:UIView.class] && fixed.superview == list.superview
+        && !fixed.hidden && fixed.alpha > 0.01 && !CGRectIsEmpty(fixed.bounds);
+    CGRect target = native;
+    CGFloat width = active ? DKProfileCategoryWidth(CGRectGetMinX(native), CGRectGetWidth(native), CGRectGetMinX(fixed.frame))
+                           : CGRectGetWidth(native);
+    if (list.translatesAutoresizingMaskIntoConstraints) target.size.width = width;
+    // 使用约束的版本保留宿主宽度，补足末项滚出固定区所需的右边距。
+    NSArray *prior = objc_getAssociatedObject(list, &kCategoryInset);
+    UIEdgeInsets inset = list.contentInset;
+    CGFloat base = prior && fabs(inset.right - [prior.lastObject doubleValue]) < 0.01 ? [prior.firstObject doubleValue] : inset.right;
+    CGFloat reserve = list.translatesAutoresizingMaskIntoConstraints ? 0 : CGRectGetWidth(native) - width;
+    CGFloat right = reserve > 0 ? MAX(base, reserve) : base;
+    if (reserve > 0 || prior) {
+        objc_setAssociatedObject(list, &kCategoryInset, reserve > 0 ? @[@(base), @(right)] : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (fabs(inset.right - right) > 0.01) { inset.right = right; list.contentInset = inset; }
+    }
+    BOOL narrow = target.size.width < native.size.width;
+    if (narrow && !saved) {
+        objc_setAssociatedObject(list, &kCategoryClips, @(list.clipsToBounds), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (narrow || saved) {
+        list.clipsToBounds = narrow || [objc_getAssociatedObject(list, &kCategoryClips) boolValue];
+        objc_setAssociatedObject(list, &kCategoryFrame, narrow ? [NSValue valueWithCGRect:native] : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(list, &kCategoryPlaced, narrow ? [NSValue valueWithCGRect:target] : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!CGRectEqualToRect(list.frame, target)) list.frame = target;
+    }
+    BOOL dark = DKInsPageInterfaceStyle(cell) == UIUserInterfaceStyleDark;
+    if (![fixed isKindOfClass:UIView.class]) return;
+    UIView *bg = DKInsProfInvokeObjectGetter(fixed, @"bgView");
+    UIView *fade = DKInsProfInvokeObjectGetter(fixed, @"leftGradientView");
+    UIColor *surface = DKProfileEffectivePageBackground(dark);
+    for (UIView *part in @[bg ?: NSNull.null, fade ?: NSNull.null]) {
+        if (![part isKindOfClass:UIView.class]) continue;
+        if (active) DKInsProfSaveAndSetBg(part, surface);
+        else DKInsProfRestoreBg(part);
+    }
+    CAGradientLayer *gradient = DKInsProfInvokeObjectGetter(fixed, @"gradientLayer");
+    if ([gradient isKindOfClass:CAGradientLayer.class]) {
+        NSNumber *old = objc_getAssociatedObject(gradient, &kCategoryGradient);
+        if (narrow && !old) objc_setAssociatedObject(gradient, &kCategoryGradient, @(gradient.hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (narrow) gradient.hidden = YES;
+        else if (old) {
+            gradient.hidden = old.boolValue;
+            objc_setAssociatedObject(gradient, &kCategoryGradient, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+}
+
+@interface DKInsCategoryHeader : UICollectionViewCell @end
+%group DKInsCategoryHooks
+%hook DKInsCategoryHeader
+- (void)layoutSubviews {
+    %orig;
+    BOOL active = ((UIView *)self).window && DKProfileSurfaceThemeActive() && DKInsProfOwningVCForView(self);
+    if (active) [gCategoryHeaders addObject:self];
+    DKInsProfileCategoryLayout(self, active);
+}
+- (void)prepareForReuse {
+    DKInsProfileCategoryLayout(self, NO);
+    [gCategoryHeaders removeObject:self];
+    %orig;
+}
+%end
+%end
+
 %group DKInsProfileListDarkSurfaceHooks
 
 %hook UITableView
@@ -4011,6 +4103,11 @@ static AWEProfileHeaderContainerViewController *DKInsProfEnclosingHeaderContaine
         }
     }
     %init(DKInsProfileListDarkSurfaceHooks);
+    Class category = NSClassFromString(@"AWEProfileBaseHeaderCell");
+    if ([category isSubclassOfClass:UICollectionViewCell.class] && [category instancesRespondToSelector:@selector(rightFixedAreaView)]) {
+        gCategoryHeaders = [NSHashTable weakObjectsHashTable];
+        %init(DKInsCategoryHooks, DKInsCategoryHeader = category);
+    }
     Class segViewCls = NSClassFromString(@"AWERLSegmentView");
     if (segViewCls) {
         %init(DKInsProfileSegmentViewHooks);
