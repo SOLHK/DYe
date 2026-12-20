@@ -377,6 +377,7 @@
 #pragma mark - 评论区功能组用到的类
 
 @interface AWECommentContainerViewController : UIViewController
+- (void)dismissWithAnimated:(BOOL)animated;
 @end
 
 // 评论图片大图页。主集合视图按 item 分页，底部输入栏是其根视图的独立子层。

@@ -2092,7 +2092,50 @@ static void DKSetCommentEditing(AWECommentContainerViewController *controller, B
     DKApplyCommentControllerState(controller);
 }
 
+@interface DKCommentBackdropSwipe : UISwipeGestureRecognizer <UIGestureRecognizerDelegate>
+@property (nonatomic, weak) AWECommentContainerViewController *commentController;
+- (instancetype)initWithCommentController:(AWECommentContainerViewController *)controller;
+@end
+
+@implementation DKCommentBackdropSwipe
+
+- (instancetype)initWithCommentController:(AWECommentContainerViewController *)controller {
+    if ((self = [super initWithTarget:nil action:NULL])) {
+        self.commentController = controller;
+        self.direction = UISwipeGestureRecognizerDirectionRight;
+        self.delegate = self;
+        [self addTarget:self action:@selector(dismissComment)];
+    }
+    return self;
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
+    AWECommentContainerViewController *controller = self.commentController;
+    UIView *panel = DKChildControllerNamed(controller,
+        @"AWECommentPanelContainerSwiftImpl.CommentContainerInnerViewController").viewIfLoaded;
+    if (!panel.window || DKViewIsDescendantOfView(touch.view, panel)) return NO;
+    UIView *input = DKCommentInputContainer(controller);
+    return !DKViewIsDescendantOfView(touch.view, input) || !DKCommentInputContainerIsExpandedEditing(input);
+}
+
+- (void)dismissComment {
+    AWECommentContainerViewController *controller = self.commentController;
+    if (self.state == UIGestureRecognizerStateRecognized && controller.viewIfLoaded.window && !controller.isBeingDismissed) {
+        [controller dismissWithAnimated:YES];
+    }
+}
+
+@end
+
 %hook AWECommentContainerViewController
+
+- (void)viewDidLoad {
+    %orig;
+    if ([self respondsToSelector:@selector(dismissWithAnimated:)]) {
+        // 外层评论容器覆盖上方视频和悬浮留白，面板内部继续由原生手势处理。
+        [self.view addGestureRecognizer:[[DKCommentBackdropSwipe alloc] initWithCommentController:self]];
+    }
+}
 
 - (void)viewWillAppear:(BOOL)animated {
     objc_setAssociatedObject(self, &kCommentDismissedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
