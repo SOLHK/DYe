@@ -260,10 +260,30 @@ typedef struct {
 } DKInsCaptionPose;
 static char kInsCaption;
 
-static void DKInsApplyButtonPose(UIView *button, CATransform3D t, CGFloat alpha,
+static BOOL gInsCachedReduceMotion = NO;
+static BOOL gInsReduceMotionInitialized = NO;
+static inline BOOL DKInsReduceMotionEnabled(void) {
+    if (!gInsReduceMotionInitialized) {
+        gInsReduceMotionInitialized = YES;
+        gInsCachedReduceMotion = UIAccessibilityIsReduceMotionEnabled();
+        [NSNotificationCenter.defaultCenter addObserverForName:UIAccessibilityReduceMotionStatusDidChangeNotification
+                                                        object:nil
+                                                         queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(__unused NSNotification *note) {
+            gInsCachedReduceMotion = UIAccessibilityIsReduceMotionEnabled();
+        }];
+    }
+    return gInsCachedReduceMotion;
+}
+
+// Pure CALayer hot-path update: avoids UIView transform/alpha setters inside iOS 26/27
+// _UITabButton / _UILiquidLensView subtrees that trigger layout invalidation at 120Hz.
+static void DKInsApplyButtonPose(UIView *button, UILabel *cachedCaption, CATransform3D t, CGFloat alpha,
                                  DKInsCaptionPose pose, BOOL showLabels) {
-    UILabel *caption = showLabels ? objc_getAssociatedObject(button, &kInsCaption) : nil;
-    if (alpha == 0. && button.alpha == 0.) return;
+    CALayer *btnLayer = button.layer;
+    float targetBtnOpacity = (float)alpha;
+    if (targetBtnOpacity <= 0.001f && btnLayer.opacity <= 0.001f) return;
+    UILabel *caption = showLabels ? cachedCaption : nil;
     if (caption) {
         CGFloat y = pose.captionY - pose.iconY;
         CGFloat halfText = CGRectGetHeight(caption.bounds) * pose.scale * .5;
@@ -274,17 +294,28 @@ static void DKInsApplyButtonPose(UIView *button, CATransform3D t, CGFloat alpha,
         }
         t.m42 = pose.iconY * t.m22 + DKDockClipContentLag(button.bounds.size.height,
                                                        top * t.m22, bottom * t.m22, t.m42);
-        if (caption.alpha != pose.alpha) caption.alpha = pose.alpha;
-        if (pose.alpha > 0.) {
-            CGAffineTransform text = CGAffineTransformMake(pose.scale, 0., 0., pose.scale, 0., y);
-            if (!CGAffineTransformEqualToTransform(caption.transform, text)) caption.transform = text;
+        CALayer *capLayer = caption.layer;
+        float capOp = (float)pose.alpha;
+        BOOL hideCap = (capOp <= 0.002f);
+        if (capLayer.hidden != hideCap) capLayer.hidden = hideCap;
+        if (fabsf(capLayer.opacity - capOp) > 0.002f) capLayer.opacity = capOp;
+        if (!hideCap) {
+            CATransform3D ct = CATransform3DIdentity;
+            ct.m11 = pose.scale;
+            ct.m22 = pose.scale;
+            ct.m42 = y;
+            CATransform3D curC = capLayer.transform;
+            if (fabs(curC.m11 - ct.m11) > 1e-4 || fabs(curC.m22 - ct.m22) > 1e-4 ||
+                fabs(curC.m42 - ct.m42) > 0.01) {
+                capLayer.transform = ct;
+            }
         }
     }
-    CATransform3D cur = button.layer.sublayerTransform;
+    CATransform3D cur = btnLayer.sublayerTransform;
     if (fabs(cur.m11 - t.m11) > 1e-4 || fabs(cur.m22 - t.m22) > 1e-4 ||
         fabs(cur.m41 - t.m41) > .01 || fabs(cur.m42 - t.m42) > .01 ||
-        (CATransform3DIsIdentity(t) && !CATransform3DIsIdentity(cur))) button.layer.sublayerTransform = t;
-    if (button.alpha != alpha) button.alpha = alpha;
+        (CATransform3DIsIdentity(t) && !CATransform3DIsIdentity(cur))) btnLayer.sublayerTransform = t;
+    if (fabsf(btnLayer.opacity - targetBtnOpacity) > 0.002f) btnLayer.opacity = targetBtnOpacity;
 }
 
 @implementation DKInstagramDockView {
@@ -295,6 +326,8 @@ static void DKInsApplyButtonPose(UIView *button, CATransform3D t, CGFloat alpha,
     __weak UIView *_nativeSelectionView;
     __weak CALayer *_nativeLensCarrier;
     NSArray<UIView *> *_nativeTabButtons;
+    __weak UILabel *_nativeButtonCaptions[16];
+    __weak UILabel *_fallbackButtonCaptions[8];
     CGFloat _nativeButtonSlots[16];
     NSUInteger _nativeButtonSlotCount;
     NSArray<UIView *> *_nativeHighlightViews;
@@ -1380,7 +1413,7 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
         [self applyFallbackGlassMaterial];
     };
 
-    if (animated && _materialInitialized && !UIAccessibilityIsReduceMotionEnabled()) {
+    if (animated && _materialInitialized && !DKInsReduceMotionEnabled()) {
         [UIView animateWithDuration:0.22 animations:changes];
     } else {
         changes();
@@ -1490,16 +1523,21 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
 - (void)syncCaptions {
     // Both the selected and unselected native mirrors use the visible column,
     // not the original five-tab index. Do all label measurement outside vsync.
+    for (NSUInteger i = 0; i < 16; i++) _nativeButtonCaptions[i] = nil;
+    for (NSUInteger i = 0; i < 8; i++) _fallbackButtonCaptions[i] = nil;
     NSUInteger count = _visibleTabs.count;
     if (!count) return;
     CGFloat pitch = CGRectGetWidth(_nativePlatterInBar) / count;
-    for (NSUInteger i = 0; i < _nativeButtonSlotCount; i++) {
+    for (NSUInteger i = 0; i < _nativeButtonSlotCount && i < 16; i++) {
         NSUInteger slot = MIN(count - 1, (NSUInteger)floor(_nativeButtonSlots[i] * count));
-        [self syncCaptionForButton:_nativeTabButtons[i] tab:_visibleTabs[slot].integerValue pitch:pitch];
+        UIView *btn = _nativeTabButtons[i];
+        [self syncCaptionForButton:btn tab:_visibleTabs[slot].integerValue pitch:pitch];
+        _nativeButtonCaptions[i] = _showLabels ? objc_getAssociatedObject(btn, &kInsCaption) : nil;
     }
-    for (NSUInteger i = 0; i < _buttons.count; i++) {
+    for (NSUInteger i = 0; i < _buttons.count && i < 8; i++) {
         UIButton *button = _buttons[i];
         [self syncCaptionForButton:button tab:button.hidden ? NSNotFound : (NSInteger)i pitch:button.bounds.size.width];
+        _fallbackButtonCaptions[i] = (_showLabels && !button.hidden) ? objc_getAssociatedObject(button, &kInsCaption) : nil;
     }
 }
 
@@ -1794,7 +1832,7 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
     }
     _selectionPill.hidden = NO;
 
-    if (animated && !UIAccessibilityIsReduceMotionEnabled()) {
+    if (animated && !DKInsReduceMotionEnabled()) {
         // 参考 Liquid Glass (GlassLens) 单一语义切栏：仅透镜高阻尼顺滑滑移并伴随克制光学微胀，去除多余扫光与图标回弹。
         CGPoint targetCenter = CGPointMake(CGRectGetMidX(targetPill), CGRectGetMidY(targetPill));
 
@@ -1923,7 +1961,7 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
                 t.m41 = MAX(-5.5, MIN(5.5, ix));
                 t.m42 = MAX(-4.5, MIN(4.5, iy));
             }
-            DKInsApplyButtonPose(btn, t, iconAlpha, caption, _showLabels);
+            DKInsApplyButtonPose(btn, i < 16 ? _nativeButtonCaptions[i] : nil, t, iconAlpha, caption, _showLabels);
         }
         NSInteger directSlot = [self visibleSlotIndexForTab:DKInsBottomTabDirect];
         if (_directBadgeLabel && !_directBadgeLabel.hidden && directSlot != NSNotFound && _visibleTabs.count > 0) {
@@ -1955,7 +1993,7 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
             iconT.m41 = MAX(-5.5, MIN(5.5, ix));
             iconT.m42 = MAX(-4.5, MIN(4.5, iy));
         }
-        DKInsApplyButtonPose(btn, iconT, iconAlpha, caption, _showLabels);
+        DKInsApplyButtonPose(btn, i < 8 ? _fallbackButtonCaptions[i] : nil, iconT, iconAlpha, caption, _showLabels);
     }
     NSInteger directSlot = [self visibleSlotIndexForTab:DKInsBottomTabDirect];
     if (_directBadgeLabel && !_directBadgeLabel.hidden && directSlot != NSNotFound && _visibleTabs.count > 0) {
@@ -2026,8 +2064,8 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
             }
             DKInsDockSetMaterialTransform(&_nativeShellPose, nil, CATransform3DIdentity);
             DKInsDockSetMaterialTransform(&_nativeLensPose, nil, CATransform3DIdentity);
-            for (UIView *btn in _nativeTabButtons)
-                DKInsApplyButtonPose(btn, CATransform3DIdentity, 1., caption, _showLabels);
+            for (NSUInteger i = 0; i < _nativeTabButtons.count; i++)
+                DKInsApplyButtonPose(_nativeTabButtons[i], i < 16 ? _nativeButtonCaptions[i] : nil, CATransform3DIdentity, 1., caption, _showLabels);
         } else {
             _capsuleContainer.transform = CGAffineTransformIdentity;
             _capsuleContainer.alpha = 1.0;
@@ -2038,8 +2076,8 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
             if (!CATransform3DIsIdentity(_directBadgeLabel.layer.transform)) {
                 _directBadgeLabel.layer.transform = CATransform3DIdentity;
             }
-            for (UIButton *btn in _buttons)
-                DKInsApplyButtonPose(btn, CATransform3DIdentity, 1., caption, _showLabels);
+            for (NSUInteger i = 0; i < _buttons.count; i++)
+                DKInsApplyButtonPose(_buttons[i], i < 8 ? _fallbackButtonCaptions[i] : nil, CATransform3DIdentity, 1., caption, _showLabels);
         }
         _siriaiLineLayer.opacity = 0.0f;
         CGFloat restVisW = (useNative && CGRectGetWidth(_nativePlatterInBar) > 10.0)
@@ -2066,7 +2104,7 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
     _atRestApplied = NO;
 
     // 1. 单调起手锚点微交互→宏观过渡交接：微幅原地拉扯（travel < 0.03）保持 100% Q 弹，跨态行程单调平滑收敛至 0，彻底消除近终点 0.78->1.0 / 0.22->0.0 二次脉冲微颤！
-    BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled() || f.physicsDisabled;
+    BOOL reduceMotion = DKInsReduceMotionEnabled() || f.physicsDisabled;
     double travelFromAnchor = fabs(p - _motionAnchorProgress);
     double handoffU = DKDockLimit((travelFromAnchor - 0.025) / 0.22, 0.0, 1.0);
     double microHandoff = 1.0 - handoffU * handoffU * handoffU * (handoffU * (handoffU * 6.0 - 15.0) + 10.0);
@@ -2349,7 +2387,7 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
 #pragma mark - UITabBarDelegate（iOS 26+ 原生液态玻璃透镜点击触发）
 
 - (void)pulseNativeTabGlyphAtSlot:(DKInsBottomTab)tab {
-    if (UIAccessibilityIsReduceMotionEnabled() || _dockFrame.physicsDisabled || _nativeTabButtons.count == 0) return;
+    if (DKInsReduceMotionEnabled() || _dockFrame.physicsDisabled || _nativeTabButtons.count == 0) return;
     NSInteger slotIdx = [self visibleSlotIndexForTab:tab];
     if (slotIdx == NSNotFound || _visibleTabs.count == 0) return;
     CGFloat visCount = (CGFloat)_visibleTabs.count;
@@ -2433,7 +2471,7 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
 #pragma mark - 兜底按钮克制触感按压反馈（iOS < 26）
 
 - (void)handleTabDown:(UIButton *)btn {
-    if (UIAccessibilityIsReduceMotionEnabled() || _dockFrame.physicsDisabled) return;
+    if (DKInsReduceMotionEnabled() || _dockFrame.physicsDisabled) return;
     [UIView animateWithDuration:0.12 delay:0.0 usingSpringWithDamping:0.94 initialSpringVelocity:0.18
                         options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                      animations:^{

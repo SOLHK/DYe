@@ -36,7 +36,7 @@ static AWESettingItemModel *DKInteractionDisplayItem(NSString *key, NSString *ti
     });
     DKSettingsRegister(DKKeyRightRailSeparateGlass, ^AWESettingItemModel *{
         return DKSettingsOnChange(DKMakeSwitch(DKKeyRightRailSeparateGlass, @"每个按钮独立液态玻璃",
-            @"为每个可见按钮和下方数字单独铺一块玻璃。关闭后恢复连体样式。"), ^{ DKInteractionAppearanceRefresh(); });
+            @"仅为每个可见按钮图标单独铺圆形玻璃，数字独立显示在下方并拉开间距。关闭后恢复连体样式。"), ^{ DKInteractionAppearanceRefresh(); });
     });
     DKSettingsRegister(DKKeyInteractionIconAlpha, ^AWESettingItemModel *{
         return DKInteractionAlphaItem(DKKeyInteractionIconAlpha, @"互动按钮图标透明度",

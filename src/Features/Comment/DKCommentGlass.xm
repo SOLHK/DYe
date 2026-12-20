@@ -755,6 +755,7 @@ void DKCommentSyncPanelContinuousTopCorners(UIViewController *controller) {
     if (!sv || objc_getAssociatedObject(panel, &kDKSheetBusy)) return;
     objc_setAssociatedObject(panel, &kDKSheetBusy, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     gLastController = controller;
+    gLastPanelSlot = panel;
     UIView *input = DKInputContainer(controller);
     CGFloat width = sv.bounds.size.width;
     CGFloat side = DKSheetSide(width);
@@ -2338,10 +2339,29 @@ void DKCommentGlassTrackAccessory(UIView *bar) {
 
 %group DKCommentFoldHook
 
+static inline void DKCommentKeepFloatingPanelCentered(void) {
+    if (!DKPrefBool(DKKeyCommentFloatingSheet) || !gLastController || !gLastPanelSlot) return;
+    UIView *sv = gLastPanelSlot.superview;
+    if (!sv || objc_getAssociatedObject(gLastPanelSlot, &kDKSheetBusy)) return;
+    CGFloat width = sv.bounds.size.width;
+    if (width < 280.0 || DKCommentFullPanelOnScreen()) return;
+    CGFloat wantX = CGRectGetMinX(sv.bounds) + DKSheetSide(width);
+    CGFloat wantW = width - 2.0 * DKSheetSide(width);
+    if (fabs(gLastPanelSlot.frame.origin.x - wantX) > 0.25 || fabs(gLastPanelSlot.frame.size.width - wantW) > 0.5) {
+        DKCommentSyncPanelContinuousTopCorners(gLastController);
+    }
+}
+
 %hook AWEListKitMagicCollectionView
+
+- (void)setContentOffset:(CGPoint)contentOffset {
+    %orig(contentOffset);
+    DKCommentKeepFloatingPanelCentered();
+}
 
 - (void)layoutSubviews {
     %orig;
+    DKCommentKeepFloatingPanelCentered();
     if (!DKCommentGlassEnabled()) return;
     static char kDKFoldCellGeomStampKey;
     Class foldClass = DKFoldDisplayClass();

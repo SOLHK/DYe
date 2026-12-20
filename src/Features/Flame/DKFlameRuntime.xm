@@ -302,12 +302,22 @@ static id DKDirectChat(id manager, id sender, NSString *account, NSString *peer)
         if ([rows isKindOfClass:NSArray.class]) chat = [rows firstObject];
         if ([rows isKindOfClass:NSDictionary.class]) chat = rows[cid];
     }
+    SEL inst = NSSelectorFromString(@"instanceWithRootObject:identifier:");
+    if (!chat && DKMediaMethod(object_getClass(conversation), inst, "@@@")) {
+        chat = ((id (*)(id, SEL, id, id))objc_msgSend)(conversation, inst, root, cid);
+    }
     if (![chat isKindOfClass:conversation] || ![DKRead(chat, @"identifier") isEqual:cid] ||
         ![DKRead(chat, @"is1to1Chat") boolValue] || [DKRead(chat, @"isGroupChat") boolValue] ||
         ![DKRead(chat, @"isCurrentUserAParticipant") boolValue]) return nil;
     NSDictionary *map = DKRead(chat, @"participantsMap");
-    if (![map isKindOfClass:NSDictionary.class] || !(map[account] || map[@(account.longLongValue)]) ||
-        !(map[peer] || map[@(peer.longLongValue)])) return nil;
+    BOOL hasMap = [map isKindOfClass:NSDictionary.class] && map.count > 0;
+    BOOL hasAccount = hasMap && (map[account] || map[@(account.longLongValue)]);
+    BOOL hasPeer = hasMap && (map[peer] || map[@(peer.longLongValue)]);
+    NSArray<NSString *> *cidParts = [cid componentsSeparatedByCharactersInSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet];
+    BOOL cidHasAccount = [cidParts containsObject:account];
+    BOOL cidHasPeer = [cidParts containsObject:peer];
+    if (!DKFlameDirectParticipantsValid(hasMap, hasAccount, hasPeer, YES, cidHasAccount, cidHasPeer)) return nil;
+    if (!hasMap) DKIMCount(@"direct_chat_cid_fallback");
     DKIMCount(@"direct_chat_verified");
     return chat;
 }
@@ -361,6 +371,37 @@ static void DKControlNotice(NSString *message) {
     return self.formats[account] != nil || [DKLoad(account)[@"textType"] longLongValue] > 0;
 }
 #endif
+
+- (void)learnTextTypeFromObject:(id)obj account:(NSString *)account {
+    if (!obj || !account.length) return;
+    id content = DKRead(obj, @"content") ?: DKRead(obj, @"messageContentDict");
+    NSNumber *type = DKRead(obj, @"messageType");
+    if ([content isKindOfClass:NSDictionary.class] && DKString(content[@"text"]).length &&
+        !content[@"image"] && !content[@"video"] && !content[@"sticker"] && !content[@"aweme"] &&
+        [type isKindOfClass:NSNumber.class] && type.longLongValue > 0) {
+        self.formats[account] = type;
+        NSURL *url = DKStoreURL(account);
+        if (url && [NSFileManager.defaultManager fileExistsAtPath:url.path]) {
+            NSMutableDictionary *state = DKLoad(account);
+            if (state && ![state[@"textType"] isEqual:type]) {
+                state[@"textType"] = type;
+                DKStore(state);
+            }
+        }
+    }
+}
+
+- (void)observeOutgoingModel:(id)model {
+    if (!model) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @try {
+            NSString *account = self.account;
+            if (account && !self.formats[account]) {
+                [self learnTextTypeFromObject:model account:account];
+            }
+        } @catch (__unused NSException *exception) {}
+    });
+}
 - (BOOL)busy { return self.queue != nil; }
 
 - (NSString *)account {
@@ -447,10 +488,7 @@ static void DKControlNotice(NSString *message) {
     }
     if (!DKSenderForAccount(account)) return;
     self.pendingControl = nil;
-    if (!self.formats[account] && [state[@"textType"] longLongValue] <= 0) {
-        DKControlNotice(@"请先正常发送一条文字私信，收到回执后再使用续火花。");
-        return;
-    }
+    // Fall back to standard Douyin plain-text messageType when not yet observed.
     self.fromControl = YES;
     DKIMCount(@"control_started");
     DKControlNotice(@"正在核对已保存的好友与今日互动。");
@@ -472,9 +510,10 @@ static void DKControlNotice(NSString *message) {
 }
 
 - (void)stop:(NSString *)message {
-    if (self.fromControl) {
+    if (self.fromControl || self.manual) {
         DKControlNotice(message);
         self.fromControl = NO;
+        self.manual = NO;
     }
     self.notice = message;
     self.request = nil;
@@ -525,6 +564,7 @@ static void DKControlNotice(NSString *message) {
         id chat = DKDirectChat(DKManagerForSender(sender, owner), sender, owner, peer);
         if (!chat) { DKIMCount(@"direct_chat_unverified"); [self skipPeer:@"请先打开对应的单聊。"]; return; }
         id last = DKRead(chat, @"lastMessage");
+        if (last && !self.formats[owner]) [self learnTextTypeFromObject:last account:owner];
         NSDate *date = DKRead(last, @"serverCreatedAt") ?: DKRead(last, @"createdAt");
         if (![date isKindOfClass:NSDate.class] || date.timeIntervalSince1970 <= 0 || date.timeIntervalSinceNow > 0) {
             DKIMCount(@"interaction_unknown");
@@ -553,7 +593,10 @@ static void DKControlNotice(NSString *message) {
             !DKMediaMethod(cls, setType, "vq") || !DKMediaMethod(cls, setContent, "v@") || !DKMediaMethod(cls, setID, "v@")) {
             [self stop:@"当前版本的发送或回执接口不匹配，未发送。"]; return;
         }
-        if (type.longLongValue <= 0) { DKIMCount(@"text_format_missing"); [self stop:@"尚未确认文字格式，请先正常发送一条私信文字。"]; return; }
+        if (type.longLongValue <= 0) {
+            type = @(kDKFlameDefaultTextMessageType);
+            DKIMCount(@"text_format_default_used");
+        }
         NSString *cid = DKRead(chat, @"identifier");
         id model = [[cls alloc] initWithConversationId:cid];
         if (!model) { [self stop:@"无法创建原生文字消息，已停止。"]; return; }
@@ -619,7 +662,7 @@ static void DKControlNotice(NSString *message) {
             [self stop:@"回执与账号或会话不匹配，已停止。"]; return;
         }
         if (!account) return;
-        if (!ours && (![NSFileManager.defaultManager fileExistsAtPath:DKStoreURL(account).path] || self.formats[account])) return;
+        if (!ours && self.formats[account]) return;
         id status = DKFirst(response, @[@"statusCode", @"status_code"]);
         BOOL accepted = !status || ([status isKindOfClass:NSNumber.class] && [status integerValue] == 0);
         BOOL confirmed = DKFlameConfirmed(response && response != NSNull.null, error != nil, accepted,
@@ -641,18 +684,7 @@ static void DKControlNotice(NSString *message) {
         // Learn the type only from an acknowledged native plain-text message.
         // Message bodies and friend names never enter storage or diagnostics.
         if (!confirmed) return;
-        id content = DKRead(message, @"content");
-        NSNumber *type = DKRead(message, @"messageType");
-        if ([content isKindOfClass:NSDictionary.class] && DKString(content[@"text"]).length &&
-            !content[@"image"] && !content[@"video"] && !content[@"sticker"] && !content[@"aweme"] &&
-            [type isKindOfClass:NSNumber.class] && type.longLongValue > 0) {
-            self.formats[account] = type;
-            NSMutableDictionary *state = DKLoad(account);
-            if (![state[@"textType"] isEqual:type]) {
-                state[@"textType"] = type;
-                DKStore(state);
-            }
-        }
+        [self learnTextTypeFromObject:message account:account];
     } @catch (__unused NSException *exception) {
         if (self.busy) [self stop:@"无法读取发送回执，已停止。"];
     }
@@ -753,11 +785,11 @@ static void DKReceipt(id sender, id message, id chat, id response, id error) {
 %end
 %end
 
-#if DK_ENABLE_DIAGNOSTICS
 %group DKFlameSendObservation
 %hook IESIMMessageSender
 - (id)sendMessage:(id)model {
     DKIMCount(@"send_called");
+    [DKFlameRuntime.shared observeOutgoingModel:model];
     id value = %orig;
     DKIMCount(value ? @"send_returned" : @"send_returned_nil");
     return value;
@@ -769,11 +801,11 @@ static void DKReceipt(id sender, id message, id chat, id response, id error) {
 %hook IESIMMessageSender
 - (void)asyncSendMessage:(id)model completion:(id)completion {
     DKIMCount(@"async_send_called");
+    [DKFlameRuntime.shared observeOutgoingModel:model];
     %orig;
 }
 %end
 %end
-#endif
 
 %ctor {
     gManagersByRoot = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality
@@ -781,14 +813,12 @@ static void DKReceipt(id sender, id message, id chat, id response, id error) {
     gSenders = [NSHashTable weakObjectsHashTable];
     Class manager = NSClassFromString(@"TIMXOConversationManager");
     Class sender = NSClassFromString(@"IESIMMessageSender");
-#if DK_ENABLE_DIAGNOSTICS
     if (DKMediaMethod(sender, @selector(sendMessage:), "@@")) {
         %init(DKFlameSendObservation);
     }
     if (DKMediaMethod(sender, @selector(asyncSendMessage:completion:), "v@@")) {
         %init(DKFlameAsyncObservation);
     }
-#endif
     if (DKMediaMethod(NSClassFromString(@"AWEIMUserDBManager"), @selector(init), "@")) {
         %init(DKFlameContactsHook);
     }

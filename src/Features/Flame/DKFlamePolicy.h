@@ -27,3 +27,20 @@ static inline bool DKFlameConfirmed(bool response, bool error, bool accepted, in
                                     int64_t account, int64_t sender) {
     return response && !error && accepted && serverID > 0 && account > 0 && sender == account;
 }
+
+enum {
+    kDKFlameDefaultTextMessageType = 7
+};
+
+// On newer Douyin builds (e.g. 41.6+), a cached or locally fetched 1-to-1
+// TIMXOConversation often has an unexpanded/empty participantsMap until the
+// chat VC opens. When participantsMap is populated, both UIDs must be present;
+// when empty/missing, accept only if currentUser is a participant and the 1-to-1
+// conversation identifier encodes both account and peer UIDs.
+static inline bool DKFlameDirectParticipantsValid(bool hasParticipantsMap, bool hasAccount, bool hasPeer,
+                                                  bool isCurrentUserParticipant, bool cidHasAccount, bool cidHasPeer) {
+    if (hasParticipantsMap) {
+        return hasAccount && hasPeer;
+    }
+    return isCurrentUserParticipant && cidHasAccount && cidHasPeer;
+}

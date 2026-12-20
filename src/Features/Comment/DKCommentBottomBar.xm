@@ -2137,6 +2137,18 @@ static void DKSetCommentEditing(AWECommentContainerViewController *controller, B
 
 %end
 
+
+%group DKCommentContainerScrollHook
+%hook AWECommentContainerViewController
+- (void)containerScrollViewDidScroll:(id)scrollView {
+    %orig;
+    if (DKPrefBool(DKKeyCommentFloatingSheet)) {
+        DKCommentSyncPanelContinuousTopCorners((UIViewController *)self);
+    }
+}
+%end
+%end
+
 %hook AWEListKitMagicCollectionView
 
 - (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
@@ -2461,6 +2473,9 @@ static void DKCommentNoteFloatingEditEmoticonBar(UIView *bar) {
 %end
 
 %ctor {
+    if (class_getInstanceMethod(NSClassFromString(@"AWECommentContainerViewController"), @selector(containerScrollViewDidScroll:))) {
+        %init(DKCommentContainerScrollHook);
+    }
     gDetailInputBackgroundViews = [NSHashTable weakObjectsHashTable];
     gEditCardEmoticonBars = [NSHashTable weakObjectsHashTable];
     gNoteDetailInputContainers = [NSHashTable weakObjectsHashTable];

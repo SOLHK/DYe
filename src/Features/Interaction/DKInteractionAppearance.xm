@@ -281,13 +281,42 @@ static UILabel *DKInteractionButtonLabel(AWEFeedVideoButton *button) {
     return nil;
 }
 
+static UIView *DKInteractionButtonIconHost(AWEFeedVideoButton *button) {
+    Class containerCls = NSClassFromString(@"AWEFeedVideoButtonContainerView");
+    if (containerCls) {
+        for (UIView *subview in button.subviews) {
+            if ([subview isKindOfClass:containerCls] && !subview.hidden && !CGRectIsEmpty(subview.bounds)) {
+                return subview;
+            }
+        }
+    }
+    return DKInteractionButtonImage(button);
+}
+
+static BOOL DKInteractionSeparateGlassActive(void) {
+    return DKPrefBool(DKKeyRightRailGlass)
+        && DKPrefBool(DKKeyRightRailSeparateGlass)
+        && DKPrefDisplayMode(DKKeyInteractionDisplay) == DKDisplayModeShow
+        && (DKInteractionAlpha(DKKeyInteractionIconAlpha) > .01 || DKInteractionAlpha(DKKeyInteractionLabelAlpha) > .01);
+}
+
 static void DKInteractionApplyButton(AWEFeedVideoButton *button) {
     if (!button) return;
     DKDisplayMode display = DKPrefDisplayMode(DKKeyInteractionDisplay);
     CGFloat visibleFactor = display == DKDisplayModeShow ? DKInteractionAlpha(DKKeyInteractionIconAlpha) : 0.0;
     CGFloat labelFactor = display == DKDisplayModeShow ? DKInteractionAlpha(DKKeyInteractionLabelAlpha) : 0.0;
-    DKAdjustAlpha(DKInteractionButtonImage(button), visibleFactor);
-    DKAdjustAlpha(DKInteractionButtonLabel(button), labelFactor);
+    UIImageView *img = DKInteractionButtonImage(button);
+    UILabel *lbl = DKInteractionButtonLabel(button);
+    DKAdjustAlpha(img, visibleFactor);
+    DKAdjustAlpha(lbl, labelFactor);
+    BOOL separate = DKInteractionSeparateGlassActive();
+    UIView *iconHost = DKInteractionButtonIconHost(button);
+    if (iconHost) {
+        DKAdjustTransform(iconHost, separate ? CGAffineTransformMakeTranslation(0.0, -2.0) : CGAffineTransformIdentity);
+    }
+    if (lbl) {
+        DKAdjustTransform(lbl, separate ? CGAffineTransformMakeTranslation(0.0, 4.0) : CGAffineTransformIdentity);
+    }
     DKInteractionAppearanceApplySmartButton(button);
 }
 
@@ -363,33 +392,49 @@ void DKInteractionAppearanceRestoreSmartStack(AWEElementStackView *stack) {
 }
 
 // A non-arranged subview keeps the host's hit testing, row order and animations intact.
+// In separate mode, each glass backdrop is a clean circle behind the icon only, leaving
+// the count label outside below it with generous vertical breathing room.
 static void DKSyncRailGlass(AWEElementStackView *stack, NSArray *buttons, NSArray *custom) {
     NSMutableArray<UIVisualEffectView *> *plates = objc_getAssociatedObject(stack, &kDKRailPlate);
     BOOL separate = buttons && DKPrefBool(DKKeyRightRailSeparateGlass);
     NSMutableArray<NSValue *> *rows = separate ? [NSMutableArray array] : nil;
     CGRect span = CGRectNull;
+    CGFloat interactionScale = DKInteractionScale(DKKeyInteractionScale);
     if (buttons && DKPrefBool(DKKeyRightRailGlass) && DKPrefDisplayMode(DKKeyInteractionDisplay) == DKDisplayModeShow
         && (DKInteractionAlpha(DKKeyInteractionIconAlpha) > .01 || DKInteractionAlpha(DKKeyInteractionLabelAlpha) > .01)) {
         for (UIView *view in [buttons arrayByAddingObjectsFromArray:custom]) {
             UIView *v = view;
             while (v && v != stack && !v.hidden && v.alpha > .01 && ![gDKInteractionSmartHiddenViews containsObject:v]) v = v.superview;
             if (v != stack || CGRectIsEmpty(view.bounds)) continue;
-            CGRect r = [view convertRect:view.bounds toView:stack];
-            if ([custom containsObject:view]) {
-                UIView *hit = DKInteractionValue(view, @"hitButton");
-                if (separate && hit.superview == view && !CGRectIsEmpty(hit.bounds)) {
-                    // Ignore the extra touch padding of the compact More row.
-                    CGRect button = [hit convertRect:hit.bounds toView:stack];
-                    r = CGRectIntersection(r, button);
-                    if (CGRectIsEmpty(r)) continue;
+            BOOL isCustom = [custom containsObject:view];
+            CGRect r;
+            if (separate) {
+                UIView *iconTarget = nil;
+                if (isCustom) {
+                    id iv = DKInteractionValue(view, @"iconView");
+                    if ([iv isKindOfClass:UIView.class] && !((UIView *)iv).hidden && !CGRectIsEmpty(((UIView *)iv).bounds)) {
+                        iconTarget = (UIView *)iv;
+                    } else {
+                        id hit = DKInteractionValue(view, @"hitButton");
+                        if ([hit isKindOfClass:UIView.class] && !CGRectIsEmpty(((UIView *)hit).bounds)) iconTarget = (UIView *)hit;
+                    }
                 } else {
+                    iconTarget = DKInteractionButtonImage((AWEFeedVideoButton *)view) ?: DKInteractionButtonIconHost((AWEFeedVideoButton *)view);
+                }
+                if (!iconTarget || CGRectIsEmpty(iconTarget.bounds)) iconTarget = view;
+                r = [iconTarget convertRect:iconTarget.bounds toView:stack];
+                if (CGRectIsEmpty(r)) continue;
+                [rows addObject:[NSValue valueWithCGRect:r]];
+                span = CGRectUnion(span, r);
+            } else {
+                r = [view convertRect:view.bounds toView:stack];
+                if (isCustom) {
                     CGFloat cx = CGRectIsNull(span) ? CGRectGetMaxX(r) - MIN(r.size.width, 58.) * .5 : CGRectGetMidX(span);
                     r.origin.x = cx - 20.;
                     r.size.width = 40.;
                 }
+                span = CGRectUnion(span, r);
             }
-            if (separate) [rows addObject:[NSValue valueWithCGRect:r]];
-            span = CGRectUnion(span, r);
         }
     }
     NSUInteger count = CGRectIsNull(span) ? 0 : separate ? rows.count : 1;
@@ -405,7 +450,8 @@ static void DKSyncRailGlass(AWEElementStackView *stack, NSArray *buttons, NSArra
         plates = [NSMutableArray arrayWithCapacity:count];
         objc_setAssociatedObject(stack, &kDKRailPlate, plates, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    CGFloat width = MIN(span.size.width, MAX(0., 2 * (CGRectGetMaxX(stack.bounds) - CGRectGetMidX(span)) - 6.));
+    CGFloat maxX = CGRectGetMaxX(stack.bounds);
+    CGFloat connectedWidth = MIN(span.size.width, MAX(0., 2. * (maxX - CGRectGetMidX(span)) - 6.));
     for (NSUInteger i = 0; i < count; i++) {
         if (i >= plates.count) {
             UIVisualEffect *effect;
@@ -421,11 +467,23 @@ static void DKSyncRailGlass(AWEElementStackView *stack, NSArray *buttons, NSArra
         }
         UIVisualEffectView *plate = plates[i];
         if (plate.superview != stack || stack.subviews[i] != plate) [stack insertSubview:plate atIndex:i];
-        CGRect row = separate ? rows[i].CGRectValue : span;
-        CGFloat pad = separate ? MIN(2., row.size.height * .04) : 6.;
-        CGRect frame = CGRectMake(CGRectGetMidX(row) - width * .5, row.origin.y - pad, width, row.size.height + 2. * pad);
+        CGRect frame;
+        if (separate) {
+            CGRect iconRect = rows[i].CGRectValue;
+            CGFloat cx = CGRectGetMidX(iconRect);
+            CGFloat cy = CGRectGetMidY(iconRect);
+            CGFloat maxDiameter = MAX(32.0, 2.0 * (maxX - cx) - 6.0);
+            CGFloat iconMax = MAX(iconRect.size.width, iconRect.size.height);
+            CGFloat targetDiameter = MAX(44.0 * interactionScale, iconMax + 8.0);
+            CGFloat d = MIN(targetDiameter, maxDiameter);
+            frame = CGRectMake(cx - d * 0.5, cy - d * 0.5, d, d);
+        } else {
+            CGFloat pad = 6.0;
+            frame = CGRectMake(CGRectGetMidX(span) - connectedWidth * 0.5, span.origin.y - pad,
+                               connectedWidth, span.size.height + 2.0 * pad);
+        }
         if (!CGRectEqualToRect(plate.frame, frame)) plate.frame = frame;
-        CGFloat radius = MIN(frame.size.width, frame.size.height) * .5;
+        CGFloat radius = MIN(frame.size.width, frame.size.height) * 0.5;
         if (plate.layer.cornerRadius != radius) plate.layer.cornerRadius = radius;
     }
 }
@@ -474,6 +532,23 @@ void DKInteractionAppearanceApplyStack(AWEElementStackView *stack) {
     DKAdjustStackRows(stack, DKStackEdgeRight,
                       ^CGFloat(UIView *row) { return nativeScale ? 1.0 : DKInteractionRowScale(row); },
                       ^CGFloat(UIView *row) { return DKInteractionRowContentBottom(row); });
+    if (DKInteractionSeparateGlassActive()) {
+        // 拉开独立圆形液态玻璃按钮之间的纵向间距（底行锚定不动，上方行依次上提）。
+        CGFloat extraGap = 7.0 * DKInteractionScale(DKKeyInteractionScale);
+        CGFloat extraShift = 0.0;
+        BOOL seenBottom = NO;
+        for (UIView *row in stack.arrangedSubviews.reverseObjectEnumerator) {
+            if (row.hidden) continue;
+            if (seenBottom) {
+                extraShift -= extraGap;
+                CGAffineTransform t = row.transform;
+                t.ty += extraShift;
+                DKAdjustTransform(row, t);
+            } else {
+                seenBottom = YES;
+            }
+        }
+    }
     // 上移整栈：栈的 bounds 随之上移，命中范围与显示一致；父视图不裁剪且高度覆盖上移范围。
     DKAdjustTransform(stack, CGAffineTransformMakeTranslation(0, -DKInteractionAppearanceOffset(stack)));
     DKSyncRailGlass(stack, buttons, customRows);
