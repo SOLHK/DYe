@@ -1,3 +1,4 @@
+#import "DKSheetGeometry.h"
 //
 //  DKCommentGlass.xm
 //  用 iOS 26 系统液态玻璃替换评论面板与输入框的不透明底色。
@@ -558,15 +559,8 @@ static UIVisualEffectView *DKMakeGlassShell(DKGlassShape shape) API_AVAILABLE(io
 }
 
 static const CGFloat kDKCommentUnifiedContinuousTopRadius = 30.0;
-static const CGFloat kDKCommentFloatingSideInset = 10.0;
-static const CGFloat kDKCommentFloatingBottomInset = 10.0;
 static char kDKCommentUnifiedCornerAppliedKey;
-static char kDKCommentFloatingInsetAppliedKey;
 static char kDKCommentInputFloatingAppliedKey;
-
-static BOOL DKCommentFloatingSheetActive(void) {
-    return DKPrefBool(DKKeyCommentFloatingSheet) && !DKCommentFullPanelOnScreen();
-}
 
 static void DKApplyContinuousCornersToClipView(UIView *view, CGFloat radius, BOOL allCorners) {
     if (!view) return;
@@ -621,25 +615,91 @@ static void DKApplyContinuousBottomCornersToView(UIView *view, CGFloat radius) {
     }
 }
 
-static CGRect DKCommentAdjustedFloatingInputFrame(UIView *inputContainer, CGRect rawFrame) {
-    if (!inputContainer || !DKCommentFloatingSheetActive()) return rawFrame;
-    UIView *sv = inputContainer.superview;
-    if (!sv) return rawFrame;
-    CGFloat superW = CGRectGetWidth(sv.bounds);
-    CGFloat superH = CGRectGetHeight(sv.bounds);
-    if (superW < 280.0 || CGRectGetWidth(rawFrame) < superW - 24.0) return rawFrame;
-    // 仅在底栏停靠于面板底部（键盘未弹起）时同步左右悬浮留白。
-    if (superH > 200.0 && CGRectGetMaxY(rawFrame) < superH - 24.0) return rawFrame;
+// Keep UIKit's unmodified geometry separate from the last frame we applied.
+// The host measures the next page from the previous panel width on scroll.
+static char kDKSheetFrames, kDKSheetMask, kDKSheetBusy;
+static CGRect DKSheetSource(UIView *view) {
+    NSArray *pair = objc_getAssociatedObject(view, &kDKSheetFrames);
+    return pair && CGRectEqualToRect([pair[1] CGRectValue], view.frame) ? [pair[0] CGRectValue] : view.frame;
+}
 
-    CGFloat targetW = MIN(420.0, superW - kDKCommentFloatingSideInset * 2.0);
-    CGFloat targetX = floor((superW - targetW) * 0.5);
-    CGRect adjusted = rawFrame;
-    adjusted.origin.x = targetX;
-    adjusted.size.width = targetW;
-    if (superH > 200.0 && CGRectGetMaxY(rawFrame) >= superH - 1.5 && CGRectGetHeight(rawFrame) >= 64.0) {
-        adjusted.size.height = rawFrame.size.height - kDKCommentFloatingBottomInset;
+static void DKSheetFrame(UIView *view, CGRect frame, BOOL apply) {
+    if (!view) return;
+    NSArray *saved = objc_getAssociatedObject(view, &kDKSheetFrames);
+    CGRect current = view.frame;
+    BOOL ours = saved && CGRectEqualToRect([saved[1] CGRectValue], current);
+    if (apply) {
+        if (ours && CGRectEqualToRect(frame, current)) return;
+        NSValue *native = ours ? saved[0] : [NSValue valueWithCGRect:current];
+        objc_setAssociatedObject(view, &kDKSheetFrames, @[native, [NSValue valueWithCGRect:frame]], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else {
+        if (!saved) return;
+        objc_setAssociatedObject(view, &kDKSheetFrames, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!ours) return;
+        frame = [saved[0] CGRectValue];
     }
-    return adjusted;
+    if (!CGRectEqualToRect(current, frame)) view.frame = frame;
+}
+
+// Swift's resting composer uses screen-width slots even when its parent is narrower.
+static void DKSheetRestingControls(UIView *input, BOOL active) {
+    for (UIView *middle in input.subviews) {
+        if (![NSStringFromClass(middle.class) hasSuffix:@"CommentInputViewMiddleContainer"]) continue;
+        CGFloat width = input.bounds.size.width;
+        CGFloat source = DKSheetSource(middle).size.width;
+        for (UIView *part in middle.subviews) {
+            CGRect r = DKSheetSource(part);
+            if (!active) { DKSheetFrame(part, r, NO); continue; }
+            if (source <= width + .5 || CGRectIsEmpty(r)) continue;
+            CGFloat delta = source - width;
+            if ([part isKindOfClass:UILabel.class] || [part isKindOfClass:UITextView.class]) {
+                r.size.width = MAX(0., r.size.width - delta);
+            } else if (r.size.width > source * .75) {
+                r.size.width -= delta;
+            } else if (CGRectGetMidX(r) > source * .60) {
+                r.origin.x -= delta;
+            } else continue;
+            DKSheetFrame(part, r, YES);
+        }
+        CGRect f = middle.frame;
+        f.origin.x = 0;
+        f.size.width = width;
+        DKSheetFrame(middle, f, active);
+    }
+}
+
+BOOL DKCommentSheetAcceptsPoint(UIView *view, CGPoint point) {
+    UIView *panel = DKPanelSlot(gLastController);
+    if (!panel || !objc_getAssociatedObject(panel, &kDKSheetFrames)) return YES;
+    UIView *input = DKInputContainer(gLastController);
+    if (view != input && ![view isDescendantOfView:panel]) return YES;
+    CGPoint local = [view convertPoint:point toView:panel];
+    if (view == input && !objc_getAssociatedObject(input, &kDKCommentInputFloatingAppliedKey)) return YES;
+    if (view != input && objc_getAssociatedObject(input, &kDKCommentInputFloatingAppliedKey) &&
+        !input.hidden && input.alpha > .01 && local.y >= [input convertPoint:CGPointZero toView:panel].y) return NO;
+    return DKSheetHit(local.x, local.y, panel.bounds.size.width, panel.bounds.size.height, panel.layer.cornerRadius);
+}
+
+static void DKSheetClipList(UIView *panel, UIView *input, BOOL docked) {
+    for (UIView *list in panel.subviews) {
+        if (![list isKindOfClass:UICollectionView.class]) continue;
+        CALayer *mask = objc_getAssociatedObject(list, &kDKSheetMask);
+        if (!docked || input.hidden || input.alpha < .01) {
+            if (mask && list.layer.mask == mask) list.layer.mask = nil;
+            continue;
+        }
+        if (list.layer.mask && list.layer.mask != mask) continue;
+        if (!mask) {
+            mask = [CALayer layer];
+            mask.backgroundColor = UIColor.blackColor.CGColor;
+            objc_setAssociatedObject(list, &kDKSheetMask, mask, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        CGRect viewport = list.bounds;
+        CGFloat top = CGRectGetMinY([input convertRect:input.bounds toView:list]);
+        viewport.size.height = MAX(0., MIN(viewport.size.height, top - CGRectGetMinY(viewport)));
+        mask.frame = viewport;
+        if (list.layer.mask != mask) list.layer.mask = mask;
+    }
 }
 
 void DKCommentSyncPanelContinuousTopCorners(UIViewController *controller) {
@@ -648,71 +708,73 @@ void DKCommentSyncPanelContinuousTopCorners(UIViewController *controller) {
     if (!panel) return;
 
     BOOL fullscreen = DKCommentFullPanelOnScreen();
-    BOOL floating = DKPrefBool(DKKeyCommentFloatingSheet) && !fullscreen;
-    CGFloat targetRadius = fullscreen ? 0.0 : kDKCommentUnifiedContinuousTopRadius;
-
     UIView *sv = panel.superview;
-    if (sv && CGRectGetWidth(sv.bounds) >= 280.0) {
-        CGFloat superW = CGRectGetWidth(sv.bounds);
-        CGFloat superH = CGRectGetHeight(sv.bounds);
-        CGRect f = panel.frame;
-        if (floating) {
-            CGFloat targetW = MIN(420.0, superW - kDKCommentFloatingSideInset * 2.0);
-            CGFloat targetX = floor((superW - targetW) * 0.5);
-            CGRect next = f;
-            next.origin.x = targetX;
-            next.size.width = targetW;
-            if (superH > 200.0 && CGRectGetMaxY(next) >= superH - 1.5
-                && CGRectGetHeight(next) > 120.0 && CGRectGetHeight(next) < superH - 40.0) {
-                next.size.height = MAX(120.0, superH - next.origin.y - kDKCommentFloatingBottomInset);
+    if (!sv || objc_getAssociatedObject(panel, &kDKSheetBusy)) return;
+    objc_setAssociatedObject(panel, &kDKSheetBusy, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    gLastController = controller;
+    UIView *input = DKInputContainer(controller);
+    CGFloat width = sv.bounds.size.width;
+    CGFloat side = DKSheetSide(width);
+    CGFloat safe = sv.window.safeAreaInsets.bottom;
+    BOOL floating = DKPrefBool(DKKeyCommentFloatingSheet) && !fullscreen && width >= 280 && panel.frame.size.height > 0;
+    CGRect frame = DKSheetSource(panel);
+    CGFloat bottom = CGRectGetMinY(sv.bounds) + DKSheetBottom(sv.bounds.size.height, safe);
+    // Follow the native top edge during expansion. Do not pin a sheet being dismissed off screen.
+    CGFloat travel = MAX(0., CGRectGetMaxY(frame) - CGRectGetMaxY(sv.bounds));
+    frame.origin.x = CGRectGetMinX(sv.bounds) + side;
+    frame.size.width = width - 2. * side;
+    frame.size.height = MAX(0., bottom + travel - CGRectGetMinY(frame));
+    BOOL wasFloating = objc_getAssociatedObject(panel, &kDKSheetFrames) != nil;
+    DKSheetFrame(panel, frame, floating);
+    if (wasFloating && !floating && fabs(panel.frame.size.width - frame.size.width) < .5) {
+        // Width-dependent host measurements made while floating cannot be restored verbatim.
+        CGRect raw = panel.frame;
+        raw.origin.x = CGRectGetMinX(sv.bounds);
+        raw.size.width = width;
+        raw.size.height = MAX(0., CGRectGetMaxY(sv.bounds) - raw.origin.y);
+        panel.frame = raw;
+    }
+    CGFloat targetRadius = fullscreen ? 0. : floating
+        ? DKSheetRadius(frame.size.width, frame.size.height, side, safe) : kDKCommentUnifiedContinuousTopRadius;
+    BOOL editing = input && (input.bounds.size.height > 136 || DKCommentFloatingEditCardActiveForContainer(input));
+    BOOL docked = floating && input && input.superview == sv && !editing;
+    if (input && input.superview == sv && (floating || objc_getAssociatedObject(input, &kDKSheetFrames))) {
+        CGRect bar = input.frame;
+        if (docked) {
+            bar.origin.x = frame.origin.x;
+            bar.size.width = frame.size.width;
+            bar.origin.y = CGRectGetMaxY(frame) - bar.size.height;
+        } else if (floating) {
+            bar.origin.x = CGRectGetMinX(sv.bounds);
+            bar.size.width = width;
+            bar.origin.y = CGRectGetMaxY(sv.bounds) - bar.size.height;
+        }
+        DKSheetFrame(input, bar, floating);
+        if (wasFloating && !floating) {
+            CGRect native = input.frame;
+            native.origin.x = CGRectGetMinX(sv.bounds);
+            native.size.width = width;
+            native.origin.y = CGRectGetMaxY(sv.bounds) - native.size.height;
+            if (!CGRectEqualToRect(native, input.frame)) input.frame = native;
+        }
+        DKSheetRestingControls(input, docked);
+        if (docked) {
+            if (!objc_getAssociatedObject(input, &kDKCommentInputFloatingAppliedKey))
+                objc_setAssociatedObject(input, &kDKCommentInputFloatingAppliedKey, @(input.clipsToBounds), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            DKApplyContinuousBottomCornersToView(input, targetRadius);
+        } else {
+            NSNumber *clips = objc_getAssociatedObject(input, &kDKCommentInputFloatingAppliedKey);
+            if (clips) {
+                DKApplyContinuousBottomCornersToView(input, 0.);
+                input.clipsToBounds = clips.boolValue;
             }
-            if (!CGRectEqualToRect(f, next)) {
-                panel.frame = next;
-            }
-            objc_setAssociatedObject(panel, &kDKCommentFloatingInsetAppliedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        } else if ([objc_getAssociatedObject(panel, &kDKCommentFloatingInsetAppliedKey) boolValue]) {
-            CGRect restored = f;
-            restored.origin.x = 0.0;
-            restored.size.width = superW;
-            if (superH > 200.0 && fabs(CGRectGetMaxY(f) - (superH - kDKCommentFloatingBottomInset)) <= 2.5) {
-                restored.size.height = MAX(120.0, superH - restored.origin.y);
-            }
-            if (!CGRectEqualToRect(f, restored)) {
-                panel.frame = restored;
-            }
-            objc_setAssociatedObject(panel, &kDKCommentFloatingInsetAppliedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(input, &kDKCommentInputFloatingAppliedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
     }
-
-    UIView *inputContainer = DKInputContainer(controller);
-    if (inputContainer && inputContainer.superview && CGRectGetWidth(inputContainer.superview.bounds) >= 280.0) {
-        CGFloat superW = CGRectGetWidth(inputContainer.superview.bounds);
-        CGFloat superH = CGRectGetHeight(inputContainer.superview.bounds);
-        CGRect inf = inputContainer.frame;
-        if (floating && (superH <= 200.0 || CGRectGetMaxY(inf) >= superH - 24.0)) {
-            CGRect want = DKCommentAdjustedFloatingInputFrame(inputContainer, inf);
-            if (!CGRectEqualToRect(inf, want)) {
-                inputContainer.frame = want;
-            }
-            DKApplyContinuousBottomCornersToView(inputContainer, targetRadius);
-            objc_setAssociatedObject(inputContainer, &kDKCommentInputFloatingAppliedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        } else if ([objc_getAssociatedObject(inputContainer, &kDKCommentInputFloatingAppliedKey) boolValue]) {
-            CGRect restored = inf;
-            restored.origin.x = 0.0;
-            restored.size.width = superW;
-            if (superH > 200.0 && fabs(CGRectGetMaxY(inf) - (superH - kDKCommentFloatingBottomInset)) <= 2.5) {
-                restored.size.height = MAX(48.0, superH - restored.origin.y);
-            }
-            if (!CGRectEqualToRect(inf, restored)) {
-                inputContainer.frame = restored;
-            }
-            DKApplyContinuousBottomCornersToView(inputContainer, 0.0);
-            objc_setAssociatedObject(inputContainer, &kDKCommentInputFloatingAppliedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-    }
-
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
+    if (floating || wasFloating) DKSheetClipList(panel, input, docked);
+    objc_setAssociatedObject(panel, &kDKSheetBusy, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(panel, &kDKCommentUnifiedCornerAppliedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     panel.layer.masksToBounds = YES;
     DKApplyContinuousCornersToClipView(panel, targetRadius, floating);
@@ -783,7 +845,7 @@ static void DKApplyGlassShape(UIVisualEffectView *glass, UIView *slot, DKGlassSh
     if (shape == DKGlassShapeTopRounded) {
         BOOL fullscreen = DKCommentFullPanelOnScreen();
         BOOL floating = DKPrefBool(DKKeyCommentFloatingSheet) && !fullscreen;
-        CGFloat topR = fullscreen ? 0.0 : kDKCommentUnifiedContinuousTopRadius;
+        CGFloat topR = fullscreen ? 0.0 : floating ? slot.layer.cornerRadius : kDKCommentUnifiedContinuousTopRadius;
         UICornerRadius *top = [UICornerRadius fixedRadius:topR];
         UICornerRadius *flat = [UICornerRadius fixedRadius:0.0];
         glass.layer.cornerRadius = topR;
@@ -1009,7 +1071,7 @@ static void DKSyncPanelGlassHeight(void) {
     BOOL floatingSurface = gLastInputContainer
         && (DKCommentFloatingInputBarActiveForContainer(gLastInputContainer)
             || DKCommentFloatingEditCardActiveForContainer(gLastInputContainer));
-    BOOL covered = !floatingSurface && DKInputGlassCoverage(slot, &coverTop);
+    BOOL covered = !DKPrefBool(DKKeyCommentFloatingSheet) && !floatingSurface && DKInputGlassCoverage(slot, &coverTop);
     // 输入区盖到了槽位顶边之上（艾特 / 表情面板那种形态）：整块收起来。用 hidden 而不是把高度
     // 压成 0——零尺寸的 UIGlassEffect 建不出材质层，之后再撑大也补不回来
     // （见 docs/share-panel-liquid-glass.md 的 beta4 一节）。
@@ -2018,7 +2080,8 @@ static void DKSyncInputGlass(UIView *container) API_AVAILABLE(ios(26.0)) {
     BOOL floatingCapsule = DKCommentFloatingInputBarActiveForContainer(container);
     BOOL floatingEditCard = !floatingCapsule && DKCommentFloatingEditCardActiveForContainer(container);
 
-    if (floatingCapsule || floatingEditCard) {
+    BOOL unifiedSheet = objc_getAssociatedObject(container, &kDKCommentInputFloatingAppliedKey) != nil;
+    if (floatingCapsule || floatingEditCard || unifiedSheet) {
         // 悬浮发评论框 / 悬浮评论输入框：摘除满宽底栏玻璃 DKCommentBarGlassView 并清透容器底色，保留完整主面板背板。
         DKDetachGlass(container);
         DKClearSlotColorWithMode(container, YES);
@@ -2471,9 +2534,6 @@ static void DKCommentNotifyInputContainerGeometryChanged(UIView *view) {
 %hook DKCommentInputContainerHookTarget
 - (void)setFrame:(CGRect)frame {
     UIView *selfView = (UIView *)self;
-    if (DKCommentFloatingSheetActive()) {
-        frame = DKCommentAdjustedFloatingInputFrame(selfView, frame);
-    }
     CGRect prev = selfView.frame;
     %orig(frame);
     if (!CGRectEqualToRect(prev, selfView.frame)) {

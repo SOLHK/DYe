@@ -1,3 +1,4 @@
+#import "DKDockLabels.h"
 //
 //  DKGlassTabBar.xm
 //  自建 UITabBar（4 个 tab 的玻璃胶囊）+ 右侧独立玻璃圆键（拍摄），顶替抖音自绘底栏。
@@ -846,6 +847,7 @@ static UIColor *DKGlassItemInk(BOOL selected, DKGlassSelectedInk component) {
 
 static DKTabBarStyle DKGlassItemStyle(void) {
     DKTabBarStyle style = DKTabBarCurrentStyle();
+    if ([NSUserDefaults.standardUserDefaults objectForKey:DKKeyDockShowText]) return style;
     if ((style == DKTabBarStyleIcon && (gSelectedInk & DKGlassSelectedInkTitle))
         || (style == DKTabBarStyleDefault && (gSelectedInk & DKGlassSelectedInkIcon))) return DKTabBarStyleIconText;
     return style;
@@ -1033,17 +1035,19 @@ static UIImage *DKGlassTitleImage(NSString *title, UIColor *color) {
 
 // 「图标+文字」：图标在上、10pt 文字在下合成一张图，交给系统当图标居中；文字宽度同样受邻项间距限制。
 static UIImage *DKGlassIconCaptionImage(UIImage *icon, NSString *title, UIColor *color) {
+    CGFloat pitch = CGRectGetWidth(gBar.bounds) / MAX(1., (CGFloat)gItemButtons.count);
+    CGFloat limit = MIN(kDKTitleMaxWidth, pitch > 24. ? pitch - 6. : kDKTitleMaxWidth);
     NSMutableParagraphStyle *paragraph = [[NSMutableParagraphStyle alloc] init];
     paragraph.alignment = NSTextAlignmentCenter;
     paragraph.lineBreakMode = NSLineBreakByTruncatingTail;
     NSDictionary *attributes = @{
-        NSFontAttributeName: [UIFont systemFontOfSize:kDKItemCaptionFontSize weight:UIFontWeightSemibold],
+        NSFontAttributeName: DKDockCaptionFont(title, limit),
         NSForegroundColorAttributeName: color,
         NSParagraphStyleAttributeName: paragraph
     };
     CGSize textSize = [title sizeWithAttributes:attributes];
     CGFloat side = kDKItemIconTextSide;
-    CGFloat width = ceil(MAX(side, MIN(textSize.width, kDKTitleMaxWidth)));
+    CGFloat width = ceil(MAX(side, MIN(textSize.width, limit)));
     CGFloat textHeight = ceil(textSize.height);
     CGSize size = CGSizeMake(width, side + kDKItemIconTextGap + textHeight);
 
@@ -1562,6 +1566,7 @@ static BOOL DKGlassSyncItems(UITabBarController *controller, NSArray *buttons) {
     NSMutableArray *tabIDs = [NSMutableArray array];
     // 底栏样式进签名：换样式即重建 items、重新出图。
     NSMutableString *signature = [NSMutableString stringWithFormat:@"style%ld|", (long)DKTabBarCurrentStyle()];
+    if (DKPrefBool(DKKeyDockShowText)) [signature appendFormat:@"%@|%.0f|", UIApplication.sharedApplication.preferredContentSizeCategory, gBar.bounds.size.width];
     UIView *plus = nil;
 
     for (id button in buttons) {
@@ -1575,10 +1580,10 @@ static BOOL DKGlassSyncItems(UITabBarController *controller, NSArray *buttons) {
         }
 
         NSString *title = DKGlassButtonTitle(button);
-        if (title.length == 0) continue;
-
         NSInteger kind = [DKGlassValue(button, @"validIndex") integerValue];
         NSString *tabID = DKTabBarButtonTabID(button);
+        if (DKPrefBool(DKKeyDockShowText)) title = DKNativeDockCaption(tabID, DKPrefInteger(DKKeyDockLanguage), title);
+        if (title.length == 0) continue;
         [titles addObject:title];
         [kinds addObject:@(kind)];
         [mirrored addObject:button];
@@ -2158,6 +2163,7 @@ static void DKGlassPrepareFeedItems(UIView *platter, NSMutableArray<UIView *> *b
             if (minPitch < CGFLOAT_MAX) {
                 maxCaptionWidth = MIN(maxCaptionWidth, minPitch - 6.0);
             }
+            if (captionWanted) caption.font = DKDockCaptionFont(caption.text, maxCaptionWidth);
             CGRect bounds = CGRectMake(0, 0, MAX(24.0, maxCaptionWidth),
                                        ceil(caption.font.lineHeight));
             CGPoint center = CGPointMake(CGRectGetMidX(button.bounds), CGRectGetMidY(button.bounds));

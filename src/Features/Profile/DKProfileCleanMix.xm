@@ -110,8 +110,73 @@ static void DKMixApplyCellCollapsed(AWEProfileMixCollectionViewCell *mixCell, UI
     }
 }
 
-// 让 ListKit 自己测量、缓存和命中作品。不要改写布局属性或 contentSize。
+// 41.6 also caches waterfall attributes above the ListKit size callback. Only
+// compensate a verified leading mix cell still occupying space in that cache.
+static char kDKMixMeasuring;
+@interface DKWorkLayout : UICollectionViewLayout @end
+
+static CGFloat DKMixReservedHeight(UICollectionViewLayout *layout) {
+    UICollectionView *list = layout.collectionView;
+    NSIndexPath *path = objc_getAssociatedObject(list, &kDKMixEmptyPath);
+    if (!path || objc_getAssociatedObject(layout, &kDKMixMeasuring)) return 0;
+    if (path.section >= list.numberOfSections || path.item >= [list numberOfItemsInSection:path.section]) return 0;
+    objc_setAssociatedObject(layout, &kDKMixMeasuring, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    UICollectionViewLayoutAttributes *item = [layout layoutAttributesForItemAtIndexPath:path];
+    objc_setAssociatedObject(layout, &kDKMixMeasuring, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return item ? DKMixLeadingReservation(item.frame.origin.y, item.frame.size.height) : 0;
+}
+
+static UICollectionViewLayoutAttributes *DKMixAdjustedItem(UICollectionViewLayoutAttributes *item,
+                                                           NSIndexPath *path, CGFloat delta) {
+    if (!item || delta <= 0) return item;
+    BOOL mix = item.representedElementCategory == UICollectionElementCategoryCell && [item.indexPath isEqual:path];
+    CGRect frame = item.frame;
+    if (!mix && CGRectGetMinY(frame) < delta - .5) return item;
+    UICollectionViewLayoutAttributes *copy = [item copy];
+    if (mix) frame.size.height = 0;
+    else frame.origin.y -= delta;
+    copy.frame = frame;
+    return copy;
+}
+
+%group DKMixWorkLayout
+%hook DKWorkLayout
+- (NSArray *)layoutAttributesForElementsInRect:(CGRect)rect {
+    CGFloat delta = DKMixReservedHeight(self);
+    if (delta <= 0) return %orig;
+    rect.size.height += delta;
+    objc_setAssociatedObject(self, &kDKMixMeasuring, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSArray *native = %orig(rect);
+    objc_setAssociatedObject(self, &kDKMixMeasuring, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSIndexPath *path = objc_getAssociatedObject(((UICollectionViewLayout *)self).collectionView, &kDKMixEmptyPath);
+    NSMutableArray *items = [NSMutableArray arrayWithCapacity:native.count];
+    for (UICollectionViewLayoutAttributes *item in native) [items addObject:DKMixAdjustedItem(item, path, delta)];
+    return items;
+}
+- (UICollectionViewLayoutAttributes *)layoutAttributesForItemAtIndexPath:(NSIndexPath *)indexPath {
+    UICollectionViewLayoutAttributes *item = %orig;
+    return DKMixAdjustedItem(item, objc_getAssociatedObject(((UICollectionViewLayout *)self).collectionView, &kDKMixEmptyPath), DKMixReservedHeight(self));
+}
+- (CGSize)collectionViewContentSize {
+    CGSize size = %orig;
+    size.height = MAX(0., size.height - DKMixReservedHeight(self));
+    return size;
+}
+%end
+%end
+
+static void DKMixAttachWorkLayout(UICollectionView *list) {
+    Class layout = list.collectionViewLayout.class;
+    if (!layout || layout == UICollectionViewLayout.class) return;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        %init(DKMixWorkLayout, DKWorkLayout = layout);
+    });
+}
+
+// 优先让 ListKit 重新测量，只有外层布局仍返回占位时才校正。
 static void DKMixBindSection(UICollectionView *list, NSIndexPath *path) {
+    if (path) DKMixAttachWorkLayout(list);
     AWEBaseListViewController *vc = DKMixEnclosingController(list, %c(AWEBaseListViewController));
     DKMixSection *binding = nil;
     if (path && vc) {
@@ -323,6 +388,15 @@ static BOOL DKMixIsCollapsedSectionInListVC(AWEBaseListViewController *vc, NSInt
 
 %group DKMixDCFeedReload
 %hook AWEDCFeedListViewController
+- (void)collectionView:(UICollectionView *)list willDisplayCell:(UICollectionViewCell *)cell forItemAtIndexPath:(NSIndexPath *)path {
+    NSIndexPath *old = objc_getAssociatedObject(list, &kDKMixEmptyPath);
+    if (old && [old isEqual:path] && ![cell isKindOfClass:%c(AWEProfileMixCollectionViewCell)]) {
+        DKMixBindSection(list, nil);
+        [gCollapsedWorkLists removeObject:list];
+        DKMixScheduleOuterRelayout(list);
+    }
+    %orig;
+}
 - (void)listWillReloadDataWithCollectionView:(UICollectionView *)list {
     if (objc_getAssociatedObject(list, &kDKMixEmptyPath)) {
         DKMixBindSection(list, nil);

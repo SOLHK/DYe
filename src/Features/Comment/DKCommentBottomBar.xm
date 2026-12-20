@@ -1,3 +1,4 @@
+#import "DKSheetGeometry.h"
 //
 //  DKCommentBottomBar.xm
 //  功能：标准竖屏评论面板常驻输入栏的显示 / 隐藏 / 移除，回复编辑期间恢复原生输入界面。
@@ -528,10 +529,11 @@ static BOOL DKCommentSolveEditCardSpanInContainer(UIView *container, CGFloat *ra
         if (!DKCommentWindowsShareScene(bar.window, container.window) || bar.hidden || bar.alpha <= 0.01) continue;
         CGRect rect = DKCommentAccessoryRect(bar, container);
         CGFloat height = CGRectGetHeight(rect), top = CGRectGetMinY(rect);
-        if (height < 24.0 || height > 68.0 || top < rawBottom - height - 1.0 || top > rawBottom + 60.0) continue;
+        if (height < 24.0 || height > 68.0 || top < rawBottom - height - 1.0
+            || top > containerH || CGRectGetMaxY(rect) > containerH + 1.) continue;
         // 键盘窗口和输入区各自保持原生事件坐标。卡片截止于附件上沿之前。
-        rawBottom = MIN(rawBottom, top);
-        lift = MAX(lift, CGRectGetMaxY(middleRest) - rawBottom + kDKEditCardFloatLift);
+        rawBottom = top;
+        lift = DKEditorLift(CGRectGetMaxY(middleRest), top);
         break;
     }
     if (liftOut) *liftOut = lift;
@@ -1340,39 +1342,7 @@ static void DKClearEmoticonBarMask(UIView *bar) {
     }
 
     // Also clear tight-height accessory wrapper superview/sibling backdrops in UITextEffectsWindow
-    UIView *sup = bar.superview;
-    if (sup && ![sup isKindOfClass:UIWindow.class] && CGRectGetHeight(sup.bounds) <= barH + 12.0) {
-        if (sup.backgroundColor && CGColorGetAlpha(sup.backgroundColor.CGColor) > 0.005) {
-            if (!objc_getAssociatedObject(sup, &kEditCardSavedBgKey)) {
-                objc_setAssociatedObject(sup, &kEditCardSavedBgKey, sup.backgroundColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                DKTrackEmoticonBackdropView(bar, sup, tracked);
-            }
-            sup.backgroundColor = UIColor.clearColor;
-        }
-        for (UIView *sib in sup.subviews) {
-            if (sib == bar || DKCommentEmojiScrubOwnsView(sib)) continue;
-            CGSize ssz = sib.bounds.size;
-            if (ssz.width < barW * 0.80 || ssz.height > barH + 12.0) continue;
-            if ([sib isKindOfClass:UIVisualEffectView.class]
-                || (sib.subviews.count == 0 && ![sib isKindOfClass:UIControl.class]
-                    && ![sib isKindOfClass:UILabel.class] && ![sib isKindOfClass:UIImageView.class]
-                    && ssz.height <= 3.0)) {
-                if (!objc_getAssociatedObject(sib, &kEditCardEmoticonSavedAlphaKey)) {
-                    objc_setAssociatedObject(sib, &kEditCardEmoticonSavedAlphaKey, @(sib.alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                    DKTrackEmoticonBackdropView(bar, sib, tracked);
-                }
-                if (sib.alpha > 0.001) sib.alpha = 0.0;
-            } else if (sib.subviews.count == 0 && ![sib isKindOfClass:UIControl.class]
-                       && ![sib isKindOfClass:UILabel.class] && ![sib isKindOfClass:UIImageView.class]
-                       && sib.backgroundColor && CGColorGetAlpha(sib.backgroundColor.CGColor) > 0.005) {
-                if (!objc_getAssociatedObject(sib, &kEditCardSavedBgKey)) {
-                    objc_setAssociatedObject(sib, &kEditCardSavedBgKey, sib.backgroundColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                    DKTrackEmoticonBackdropView(bar, sib, tracked);
-                }
-                sib.backgroundColor = UIColor.clearColor;
-            }
-        }
-    }
+    // Only the app-owned accessory is styled. Its keyboard host and siblings belong to UIKit.
 }
 
 static void DKRestoreFloatingEditEmoticonBar(UIView *bar) {
@@ -1417,9 +1387,7 @@ static void DKRestoreFloatingEditEmoticonBar(UIView *bar) {
     }
     id savedBg = objc_getAssociatedObject(bar, &kEditCardSavedBgKey);
     if (savedBg) {
-        if (!DKPrefBool(DKKeyCommentGlass) || gDetailEditContainer) {
-            bar.backgroundColor = (savedBg == NSNull.null) ? nil : (UIColor *)savedBg;
-        }
+        bar.backgroundColor = (savedBg == NSNull.null) ? nil : (UIColor *)savedBg;
         objc_setAssociatedObject(bar, &kEditCardSavedBgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 }
@@ -1441,13 +1409,15 @@ static void DKSyncFloatingEditEmoticonBarsForContainer(UIView *container, BOOL a
         DKClearEmoticonBarMask(bar);
         // 快捷表情栏保持独立清透布局，不叠加液态玻璃、模糊背景或半透明胶囊底板。
         DKCommentFloatingEditCardView *plate = objc_getAssociatedObject(bar, &kEditAccessoryCard);
-        if (plate) {
-            [plate removeFromSuperview];
-            objc_setAssociatedObject(bar, &kEditAccessoryCard, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!plate) {
+            plate = [[DKCommentFloatingEditCardView alloc] initWithFrame:bar.bounds];
+            plate.userInteractionEnabled = NO;
+            objc_setAssociatedObject(bar, &kEditAccessoryCard, plate, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        (void)dark;
-        (void)liquid;
-        (void)clear;
+        if (plate.superview != bar) [bar insertSubview:plate atIndex:0];
+        plate.frame = CGRectInset(bar.bounds, 4., 0.);
+        [plate applyCardStyleDark:dark useLiquidGlass:liquid clearGlass:clear];
+
     }
 }
 
@@ -1857,7 +1827,7 @@ static void DKApplyFloatingEditCardAppearance(UIView *container, BOOL activeCard
     } else {
         NSUInteger cancelToken = [objc_getAssociatedObject(cardView, &kEditCardDismissTokenKey) unsignedIntegerValue] + 1;
         objc_setAssociatedObject(cardView, &kEditCardDismissTokenKey, @(cancelToken), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [cardView.layer removeAllAnimations];
+        if (cardView.alpha < .999) [cardView.layer removeAllAnimations];
     }
     cardView.userInteractionEnabled = NO;
     if (cardView.hidden) cardView.hidden = NO;
@@ -2186,6 +2156,11 @@ static void DKSetCommentEditing(AWECommentContainerViewController *controller, B
 
 %hook AWEListKitMagicCollectionView
 
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    if (DKPrefBool(DKKeyCommentFloatingSheet) && !DKCommentSheetAcceptsPoint(self, point)) return NO;
+    return %orig;
+}
+
 // 抖音按「底部要留出输入栏」把列表高度算矮了一个底栏，contentInset 改不到 frame。
 // 在尺寸落地的汇聚点补回：改传入值不会和父视图互相追赶，也不触发布局环。
 - (void)setFrame:(CGRect)frame {
@@ -2266,6 +2241,10 @@ static void DKSetCommentEditing(AWECommentContainerViewController *controller, B
 - (void)layoutSubviews {
     %orig;
     UIView *container = (UIView *)self;
+    if (DKPrefBool(DKKeyCommentFloatingSheet)) {
+        AWECommentContainerViewController *owner = DKCommentControllerForView(container);
+        if (owner && DKCommentInputContainer(owner) == container) DKCommentSyncPanelContinuousTopCorners(owner);
+    }
     BOOL isNoteDetail = DKCommentIsNoteDetailContainer(container);
     if (isNoteDetail) {
         if (gNoteDetailInputContainers) [gNoteDetailInputContainers addObject:container];
@@ -2323,6 +2302,7 @@ static void DKSetCommentEditing(AWECommentContainerViewController *controller, B
 
 - (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *container = (UIView *)self;
+    if (DKPrefBool(DKKeyCommentFloatingSheet) && !DKCommentSheetAcceptsPoint(container, point)) return NO;
     if (DKCommentFloatingEditCardActiveForContainer(container)) {
         CGRect cardRect = DKCommentFloatingEditCardFrameInContainer(container);
         if (!CGRectIsNull(cardRect) && CGRectContainsPoint(CGRectInset(cardRect, -4.0, -4.0), point)) {

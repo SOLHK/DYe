@@ -9,3 +9,7 @@ static inline int DKMixTargetsItem(long slot, long item, long count) {
 static inline double DKProfileCategoryWidth(double x, double nativeWidth, double fixedX) {
     return fixedX > x && fixedX < x + nativeWidth ? fixedX - x : nativeWidth;
 }
+
+static inline double DKMixLeadingReservation(double top, double height) {
+    return top >= -0.5 && top <= 0.5 && height > 0.5 ? height : 0.;
+}

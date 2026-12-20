@@ -29,6 +29,7 @@
 @property (nonatomic, copy) NSString *probeText;
 #if DK_ENABLE_DIAGNOSTICS
 @property (nonatomic, copy) NSDictionary *commentResponse;
+@property (nonatomic, copy) NSDictionary *imService;
 #endif
 /// 音频专项模式的五秒采样产物；普通页面/全类导出时为 nil。
 @property (nonatomic, strong) DKAudioProbeCapture *audioCapture;

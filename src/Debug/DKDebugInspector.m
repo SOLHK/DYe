@@ -1,3 +1,4 @@
+#import "DKIMServiceProbe.h"
 //
 //  DKDebugInspector.m
 //  DYKiller
@@ -310,22 +311,57 @@ static void DKEnsureDebugWindow(void) {
     [self clampWrenchButton];
 }
 
+static BOOL DKPrivateFlamePanelVisible(void) {
+    UIViewController *vc = DKDebugTargetWindow().rootViewController;
+    for (; vc; vc = vc.presentedViewController) {
+        UIViewController *top = [vc isKindOfClass:UINavigationController.class] ? [(UINavigationController *)vc topViewController] : vc;
+        if ([top isKindOfClass:NSClassFromString(@"DKFlamePanel")]) return YES;
+    }
+    return NO;
+}
+
+#if DK_ENABLE_DIAGNOSTICS
+- (void)exportIMService {
+    NSData *data = [NSJSONSerialization dataWithJSONObject:DKIMServiceSnapshot() options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys error:nil];
+    NSURL *dir = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
+    NSURL *file = [dir URLByAppendingPathComponent:@"im-service.json"];
+    if (!data || ![NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil] ||
+        ![data writeToURL:file atomically:YES]) {
+        DKPresentError(self, @"无法生成私信服务诊断");
+        return;
+    }
+    UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[file] applicationActivities:nil];
+    share.popoverPresentationController.sourceView = self.wrenchButton;
+    share.popoverPresentationController.sourceRect = self.wrenchButton.bounds;
+    share.completionWithItemsHandler = ^(UIActivityType type, BOOL completed, NSArray *items, NSError *error) {
+        [NSFileManager.defaultManager removeItemAtURL:dir error:nil];
+    };
+    [self presentViewController:share animated:YES completion:nil];
+}
+#endif
+
 - (void)showDebugMenu {
     if (!DKPrefBool(DKKeyDebugInspectorEnabled)) return;
 
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Dye Debug"
                                                                    message:nil
                                                             preferredStyle:UIAlertControllerStyleActionSheet];
-    [alert addAction:[UIAlertAction actionWithTitle:@"导出本页 zip"
-                                              style:UIAlertActionStyleDefault
-                                            handler:^(__unused UIAlertAction *action) {
-        [self exportWholePage];
-    }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"导出音频专项 zip"
-                                              style:UIAlertActionStyleDefault
-                                            handler:^(__unused UIAlertAction *action) {
-        [self showAudioStateMenu];
-    }]];
+#if DK_ENABLE_DIAGNOSTICS
+    [alert addAction:[UIAlertAction actionWithTitle:@"导出私信服务诊断" style:UIAlertActionStyleDefault
+        handler:^(__unused UIAlertAction *action) { [self exportIMService]; }]];
+#endif
+    if (!DKPrivateFlamePanelVisible()) {
+        [alert addAction:[UIAlertAction actionWithTitle:@"导出本页 zip"
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(__unused UIAlertAction *action) {
+            [self exportWholePage];
+        }]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"导出音频专项 zip"
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(__unused UIAlertAction *action) {
+            [self showAudioStateMenu];
+        }]];
+    }
     [alert addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
     if (alert.popoverPresentationController) {
         alert.popoverPresentationController.sourceView = self.wrenchButton;
@@ -431,6 +467,11 @@ static void DKEnsureDebugWindow(void) {
         DKSetProgress(progressAlert, @"采样完成：冻结底栏几何与截图...");
 
         NSDictionary *glassTarget = DKAudioRuntimeGlassTarget();
+        if (DKPrivateFlamePanelVisible()) {
+            DKDebugExportBusy = NO;
+            [progressAlert dismissViewControllerAnimated:YES completion:nil];
+            return;
+        }
         DKDebugExportContext *context = DKDebugCaptureMetadataContext(targetWindow);
         context.presenter = self;
         context.sourceView = self.wrenchButton;
@@ -494,6 +535,7 @@ void DKDebugInspectorRefreshOverlay(void) {
         NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
 #if DK_ENABLE_DIAGNOSTICS
         DKCommentProbeSetEnabled(DKPrefBool(DKKeyDebugInspectorEnabled));
+        DKIMProbeSetEnabled(DKPrefBool(DKKeyDebugInspectorEnabled));
 #endif
         if (!DKPrefBool(DKKeyDebugInspectorEnabled)) {
             for (id observer in DKDebugObservers) [nc removeObserver:observer];

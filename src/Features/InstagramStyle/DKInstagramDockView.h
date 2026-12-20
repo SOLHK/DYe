@@ -38,6 +38,7 @@
 - (void)setSelectedTab:(DKInsBottomTab)selectedTab animated:(BOOL)animated;
 
 /// 切换深色/浅色液态玻璃外观（animated=YES 时平滑过渡玻璃染色与图标极性）。
+- (void)configureLabels:(BOOL)show language:(NSInteger)language selectedRed:(BOOL)red;
 - (void)setLightAppearance:(BOOL)lightAppearance animated:(BOOL)animated;
 
 /// 切换 INS 灰黑底 vs TikTok/SiriAI 无底色清透液态玻璃。

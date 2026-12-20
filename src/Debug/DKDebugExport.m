@@ -186,6 +186,7 @@ static NSString *DKReadme(DKDebugExportContext *context, DKDebugExportMode mode)
     } else {
         [text appendString:@"Contents:\n- page/: UI 主线程快照与本页类\n"];
 #if DK_ENABLE_DIAGNOSTICS
+        [text appendString:@"- diagnostics/im-service.json 记录私信服务可用状态、接口签名和调试开启期间的汇总计数，不包含消息、账号或好友信息。\n"];
         [text appendString:@"- diagnostics/comment-response.json 记录最近 8 批评论响应与当前可见行。按 batch 和 index 对照，未捕获响应不代表接口未返回。\n"];
 #endif
         [text appendString:@"- probe/tabbar.txt: 液态玻璃底栏现场\n- ui/: 目标窗口截图\n"];
@@ -225,6 +226,7 @@ static void DKWritePageFiles(DKExportSink *sink,
     DKWriteJSON(sink, @"page/layers.json", context.layersJSON ?: @[], NO);
 #if DK_ENABLE_DIAGNOSTICS
     DKWriteJSON(sink, @"diagnostics/comment-response.json", context.commentResponse ?: @{}, YES);
+    DKWriteJSON(sink, @"diagnostics/im-service.json", context.imService ?: @{}, YES);
 #endif
     if (progress) progress(@"导出本页类头文件...");
     DKWritePageClasses(sink, context.pageClassNames ?: @[]);

@@ -170,6 +170,8 @@ static NSString *const DKKeyBottomBar           = @"DYKillerBottomBar";
 #pragma mark - 功能组：外观定制
 
 // 底栏样式（单选，整数）：0 默认 / 1 单图标 / 2 图标+文字，作用于首页、朋友或商城、消息、我。
+static NSString *const DKKeyDockShowText = @"DYKillerDockShowText";
+static NSString *const DKKeyDockLanguage = @"DYKillerDockLanguage";
 static NSString *const DKKeyTabBarStyle = @"DYKillerTabBarStyle";
 // 底栏分页图标样式：每项一个整数键，前缀 + 抖音 tabID；0 为 Dye 默认图标，其余为可选图标样式。
 static NSString *const DKKeyTabIconPrefix       = @"DYKillerTabBarIconStyle.";
@@ -206,10 +208,12 @@ static NSString *const DKKeyInteractionShareIcon = @"DYKillerInteractionShareIco
 // 透明度：0–100，默认 100；缩放：常规 50–100，默认 100；
 // 显示方式：0 显示 / 1 隐藏（不显示、仍可点击）/ 2 移除（不显示、不可点击，所在行收拢）。
 // 缩放与上移的范围登记在 DKAdjustRange.m，开启「扩展所有缩放与位移」后放宽。
+static NSString *const DKKeyRightRailGlass = @"DYKillerRightRailGlass";
 static NSString *const DKKeyInteractionIconAlpha  = @"DYKillerInteractionIconAlpha";
 static NSString *const DKKeyInteractionLabelAlpha = @"DYKillerInteractionLabelAlpha";
 static NSString *const DKKeyAvatarAlpha           = @"DYKillerAvatarAlpha";
 static NSString *const DKKeyMusicAlpha            = @"DYKillerMusicAlpha";
+static NSString *const DKKeyFlameSettings = @"DYKillerFlameSettings";
 static NSString *const DKKeyInteractionScale      = @"DYKillerInteractionScale";
 static NSString *const DKKeyAvatarScale            = @"DYKillerAvatarScale";
 static NSString *const DKKeyMusicScale             = @"DYKillerMusicScale";
@@ -668,6 +672,7 @@ static NSString *const DKKeyInsBtnShare              = @"DYKillerInsDisableBtnSh
 static NSString *const DKKeyInsBtnFavorite           = @"DYKillerInsDisableBtnFavorite";
 static NSString *const DKKeyInsMoreSheetStyle        = @"DYKillerInsMoreSheetStyle";
 static NSString *const DKKeyInsBtnMore               = @"DYKillerInsDisableBtnMore";
+static NSString *const DKKeyInsDockRed = @"DYKillerInsDockRed";
 static NSString *const DKKeyInsBottomDock            = @"DYKillerInsDisableBottomDock";
 // Instagram风底部五栏导航各按钮独立开关（反向存值，未写入默认开启）：首页 / Reels / 消息 / 搜索 / 我的。
 static NSString *const DKKeyInsDockHome              = @"DYKillerInsDisableDockHome";

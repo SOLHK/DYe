@@ -175,6 +175,10 @@ static void DKInsRefreshGrabber(void) {
             @"液态玻璃五栏纯图标导航（Home 原生双列图文 / Reels 推荐视频流 / Direct 消息 / 全局上下文 Search / Profile 个人主页），支持全轴物理引擎、灰半透明选中胶囊与消息角标同步。");
     });
 
+    DKSettingsRegister(DKKeyInsDockRed, ^AWESettingItemModel *{
+        return DKSettingsOnChange(DKMakeSwitch(DKKeyInsDockRed, @"红色选中图标",
+            @"选中的图标和底栏文字使用抖音红，其他按钮沿用当前配色。"), ^{ DKInstagramDockRefresh(); });
+    });
     DKSettingsRegister(DKKeyInsDockHome, ^AWESettingItemModel *{
         return DKInsSubSwitch(DKKeyInsDockHome, @"显示首页按钮",
             @"在 Instagram 底部导航栏显示首页按钮，关闭后隐藏该按钮并自动收窄底栏胶囊。", DKInstagramDockRefresh);

@@ -1,0 +1,636 @@
+#import "DKIMServiceProbe.h"
+// Native service names and message model contract checked against Rxsume/DYxs.
+// Independent adapter. MIT acknowledgement and terms in THIRD_PARTY_NOTICES.md.
+#import "DKFlameRuntime.h"
+#import "DKFlamePolicy.h"
+#import "DKMediaSaveRuntime.h"
+#import "DKMediaResolver.h"
+#import <objc/message.h>
+#import <objc/runtime.h>
+
+@interface NSObject (DKFlameInitializer)
+- (instancetype)initWithConversationId:(NSString *)cid;
+@end
+
+static __weak id gManager, gSender, gContacts;
+static BOOL gReceiptInstalled;
+static NSString *const kChange = @"DYeFlameStatusChanged";
+
+#if DK_ENABLE_DIAGNOSTICS
+// Only compile-time event keys and numeric counters cross into debug export.
+// Never enqueue a request, conversation, contact, body or error object.
+@interface DKFlameRuntime (Probe)
+- (BOOL)hasTextFormat:(NSString *)account;
+@end
+static NSMutableDictionary<NSString *, NSNumber *> *gIMCounters;
+void DKIMProbeSetEnabled(BOOL enabled) {
+    @synchronized (DKFlameRuntime.class) {
+        if (!enabled) gIMCounters = nil;
+        else if (!gIMCounters) gIMCounters = [NSMutableDictionary dictionary];
+    }
+}
+static void DKIMCount(NSString *key) {
+    @synchronized (DKFlameRuntime.class) {
+        if (gIMCounters) gIMCounters[key] = @([gIMCounters[key] unsignedIntegerValue] + 1);
+    }
+}
+#else
+#define DKIMCount(key) ((void)0)
+#endif
+
+static id DKRead(id obj, NSString *key) {
+    if ([obj isKindOfClass:NSDictionary.class]) return obj[key] == NSNull.null ? nil : obj[key];
+    return [obj respondsToSelector:NSSelectorFromString(key)] ? DKMediaValue(obj, key) : nil;
+}
+
+static id DKFirst(id obj, NSArray *keys) {
+    for (NSString *key in keys) {
+        id value = DKRead(obj, key);
+        if (value && (![value isKindOfClass:NSString.class] || [value length])) return value;
+    }
+    return nil;
+}
+
+static NSString *DKString(id obj) {
+    return [obj isKindOfClass:NSString.class] ? obj : nil;
+}
+
+static NSString *DKUID(id value) {
+    NSString *uid = [value isKindOfClass:NSNumber.class] ? [value stringValue] : DKString(value);
+    return uid.longLongValue > 0 && [@(uid.longLongValue).stringValue isEqual:uid] ? uid : nil;
+}
+
+static id DKSingleton(NSString *name, NSString *method) {
+    Class cls = NSClassFromString(name);
+    SEL sel = NSSelectorFromString(method);
+    return DKMediaMethod(object_getClass(cls), sel, "@") ? ((id (*)(id, SEL))objc_msgSend)(cls, sel) : nil;
+}
+
+static id DKContacts(void) {
+    id center = DKSingleton(@"HTSServiceCenter", @"defaultCenter");
+    Class db = NSClassFromString(@"AWEIMUserDBManager");
+    SEL get = NSSelectorFromString(@"getService:");
+    id service = nil;
+    if (db && (DKMediaMethod([center class], get, "@#") || DKMediaMethod([center class], get, "@@")))
+        service = ((id (*)(id, SEL, Class))objc_msgSend)(center, get, db);
+    return service ?: DKRead(DKSingleton(@"AWEIMContactDataManager", @"sharedInstance"), @"userManager") ?: gContacts;
+}
+
+static NSString *DKAccountForDB(id db) {
+    NSString *uid = DKUID(DKRead(db, @"currentDataBaseUid"));
+    if (!uid) return nil;
+    id service = DKSingleton(@"AWEUserService", @"sharedService");
+    id login = DKFirst(DKRead(service, @"serviceImp") ?: service, @[@"currentLoginUser", @"currentUser"]);
+    NSString *active = DKUID(DKFirst(login, @[@"userID", @"uid", @"userId"]));
+    if (service && ![active isEqual:uid]) {
+        DKIMCount(active ? @"login_db_mismatch" : @"login_user_unavailable");
+        return nil;
+    }
+    return uid;
+}
+
+#if DK_ENABLE_DIAGNOSTICS
+NSDictionary *DKIMServiceSnapshot(void) {
+    NSDictionary *events;
+    @synchronized (DKFlameRuntime.class) { events = [gIMCounters copy]; }
+    if (!events) return @{@"enabled":@NO};
+    Class sc = NSClassFromString(@"IESIMMessageSender");
+    Class cm = NSClassFromString(@"TIMXOConversationManager");
+    Class model = NSClassFromString(@"IESIMSendMessageModel");
+    Class contact = NSClassFromString(@"AWEIMUserDBManager");
+    BOOL ready = NO, login = NO, sameRoot = NO, failed = NO, typeKnown = NO;
+    @try {
+        id db = DKContacts();
+        ready = db != nil;
+        if (db) contact = [db class];
+        NSString *account = DKAccountForDB(db);
+        login = account.length > 0;
+        typeKnown = account && [DKFlameRuntime.shared hasTextFormat:account];
+        id root = DKRead(gSender, @"sdkRoot");
+        sameRoot = root && root == DKRead(gManager, @"r");
+    } @catch (__unused NSException *exception) { failed = YES; }
+    return @{@"schema":@"dye.im-service.v1", @"version":DK_VERSION, @"enabled":@YES,
+        @"services":@{@"contacts":@(ready), @"account_valid":@(login), @"conversation_manager":@(gManager != nil),
+                      @"sender":@(gSender != nil), @"same_root":@(sameRoot), @"probe_error":@(failed),
+                      @"text_format_known":@(typeKnown), @"receipt_hook":@(gReceiptInstalled)},
+        @"signatures":@{
+            @"contacts_mutual":@(DKMediaMethod(contact, @selector(fetchFriendUsersWithLimits:readScene:), "@qq")),
+            @"contacts_local":@(DKMediaMethod(contact, @selector(localContactListWithReadScene:), "@q")),
+            @"conversation_id":@(DKMediaMethod(cm, @selector(conversationIDFor1to1ChatWithOtherUserID:inbox:), "@qi")),
+            @"existing_chat":@(DKMediaMethod(cm, @selector(conversationExitsInDB:), "B@")),
+            @"peer_check":@(DKMediaMethod(cm, @selector(otherUserIDFor1to1ChatWithConversationID:), "q@")),
+            @"chat_cache":@(DKMediaMethod(object_getClass(NSClassFromString(@"TIMXOConversation")), @selector(cachedInstanceWithRootObject:identifier:), "@@@")),
+            @"chat_list":@(DKMediaMethod(cm, @selector(fetchConversationsWithIdentifiers:), "@@")),
+            @"text_model":@(DKMediaMethod(model, @selector(initWithConversationId:), "@@") &&
+                            DKMediaMethod(model, @selector(setMessageType:), "vq") &&
+                            DKMediaMethod(model, @selector(setMessageContentDict:), "v@") &&
+                            DKMediaMethod(model, @selector(setPreferMessageId:), "v@")),
+            @"send":@(DKMediaMethod(sc, @selector(sendMessage:), "@@")),
+            @"async_send":@(DKMediaMethod(sc, @selector(asyncSendMessage:completion:), "v@@")),
+            @"response":@(DKMediaMethod(sc, @selector(message:inConversation:didReceiveResponse:error:), "v@@@@")),
+            @"async_response":@(DKMediaMethod(sc, @selector(message:inConversation:didReceiveAsyncResponse:error:), "v@@@@"))
+        }, @"events":events};
+}
+#endif
+
+static NSString *DKDay(void) {
+    NSDateComponents *c = [NSCalendar.currentCalendar components:NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay fromDate:NSDate.date];
+    return [NSString stringWithFormat:@"%04ld-%02ld-%02ld", (long)c.year, (long)c.month, (long)c.day];
+}
+
+static NSURL *DKStoreURL(NSString *account) {
+    if (!DKUID(account)) return nil;
+    NSURL *base = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
+    return [[base URLByAppendingPathComponent:@"DYeLocalFlame" isDirectory:YES]
+            URLByAppendingPathComponent:[account stringByAppendingPathExtension:@"plist"]];
+}
+
+static NSMutableDictionary *DKLoad(NSString *account) {
+    NSURL *url = DKStoreURL(account);
+    if (!url) return nil;
+    if (![NSFileManager.defaultManager fileExistsAtPath:url.path])
+        return [@{@"account":account, @"enabled":@NO, @"peers":@[], @"text":@"🔥", @"minute":@1200} mutableCopy];
+    NSMutableDictionary *state = [NSMutableDictionary dictionaryWithContentsOfURL:url];
+    if (![state[@"account"] isEqual:account] || ![state[@"peers"] isKindOfClass:NSArray.class] ||
+        !DKString(state[@"text"]) || ![state[@"minute"] isKindOfClass:NSNumber.class] ||
+        (state[@"records"] && ![state[@"records"] isKindOfClass:NSDictionary.class])) return nil;
+    return state;
+}
+
+static BOOL DKStore(NSDictionary *state) {
+    NSURL *file = DKStoreURL(state[@"account"]);
+    NSURL *dir = file.URLByDeletingLastPathComponent;
+    if (!file || ![NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil] ||
+        ![dir setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil]) return NO;
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:state format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+    return [data writeToURL:file options:NSDataWritingAtomic | NSDataWritingFileProtectionComplete error:nil];
+}
+
+static NSString *DKRecord(NSDictionary *state, NSString *day, NSString *uid) {
+    return state[@"records"][[NSString stringWithFormat:@"%@/%@", day, uid]];
+}
+
+static BOOL DKMark(NSString *account, NSString *day, NSString *uid, NSString *status) {
+    NSMutableDictionary *state = DKLoad(account);
+    NSMutableDictionary *history = [state[@"records"] mutableCopy] ?: [NSMutableDictionary dictionary];
+    history[[NSString stringWithFormat:@"%@/%@", day, uid]] = status;
+    state[@"records"] = history;
+    return state && DKStore(state);
+}
+
+static NSArray *DKFriends(NSString *account) {
+    DKIMCount(@"friends_read");
+    id db = DKContacts();
+    if (![DKAccountForDB(db) isEqual:account]) return nil;
+    SEL fetch = NSSelectorFromString(@"fetchFriendUsersWithLimits:readScene:");
+    SEL local = NSSelectorFromString(@"localContactListWithReadScene:");
+    BOOL mutualOnly = DKMediaMethod([db class], fetch, "@qq");
+    id rows = nil;
+    if (mutualOnly) rows = ((id (*)(id, SEL, long long, long long))objc_msgSend)(db, fetch, 10000, 0);
+    else if (DKMediaMethod([db class], local, "@q")) rows = ((id (*)(id, SEL, long long))objc_msgSend)(db, local, 0);
+    if ([rows isKindOfClass:NSDictionary.class]) rows = DKFirst(rows, @[@"friends", @"users", @"userList", @"data"]);
+    if (![rows isKindOfClass:NSArray.class]) { DKIMCount(@"contacts_unreadable"); return nil; }
+    DKIMCount(mutualOnly ? @"mutual_list" : @"local_list");
+    BOOL hasFlag = NO, hasDays = NO, hasInfo = NO;
+    NSMutableArray *result = [NSMutableArray array];
+    NSMutableSet *seen = [NSMutableSet set];
+    for (id row in rows) {
+        id user = DKFirst(row, @[@"user", @"userModel", @"imUser", @"userInfo"]) ?: row;
+        NSString *uid = DKUID(DKFirst(user, @[@"userID", @"uid", @"userId", @"user_id"]));
+        if (!uid || [uid isEqual:account] || [seen containsObject:uid]) continue;
+        id friendFlag = DKFirst(user, @[@"isMutualFollow", @"isFriend"]);
+        id follow = DKFirst(user, @[@"followStatus", @"follow_status"]);
+        id follower = DKFirst(user, @[@"followerStatus", @"follower_status"]);
+        BOOL mutual = friendFlag ? [friendFlag boolValue] : follow ? [follow integerValue] == 2 ||
+            ([follow integerValue] == 1 && [follower integerValue] == 1) : mutualOnly;
+        id info = DKFirst(row, @[@"streakInfo", @"flameInfo"]) ?: DKFirst(user, @[@"streakInfo", @"flameInfo"]);
+        NSArray *dayKeys = @[@"flameDays", @"streakDays", @"streakCount"];
+        NSInteger days = [DKFirst(row, dayKeys) ?: DKFirst(user, dayKeys) ?: DKFirst(info, @[@"days", @"streakDays", @"streakCount"]) integerValue];
+        NSArray *activeKeys = @[@"hasFlame", @"isFlameFriend"];
+        id flag = DKFirst(row, activeKeys) ?: DKFirst(user, activeKeys) ?: DKFirst(info, activeKeys);
+        hasFlag |= flag != nil;
+        hasDays |= days > 0;
+        hasInfo |= info != nil;
+        if (!DKFlameFriend(mutual, flag ? [flag boolValue] : -1, days)) continue;
+        [seen addObject:uid];
+        NSString *name = DKString(DKFirst(user, @[@"nickname", @"nickName", @"displayName", @"name"]));
+        NSArray *notes = @[@"alias", @"remarkName", @"remark"];
+        NSString *remark = DKString(DKFirst(user, notes) ?: DKFirst(row, notes));
+        id picture = DKFirst(user, @[@"avatarThumb", @"avatarSmall", @"avatarURL", @"avatarMedium"]);
+        id urls = DKFirst(picture, @[@"originURLList", @"urlList", @"url_list"]) ?: picture;
+        NSString *url = DKString([urls isKindOfClass:NSArray.class] ? [urls firstObject] : urls);
+        if (!name.length && !remark.length) continue;
+        [result addObject:@{@"id":uid, @"name":name ?: @"", @"remark":remark ?: @"", @"days":@(MAX(days,0)),
+                            @"avatar":[url hasPrefix:@"https://"] ? url : @""}];
+    }
+    if (hasFlag) DKIMCount(@"flame_flag_seen");
+    if (hasDays) DKIMCount(@"positive_days_seen");
+    if (hasInfo) DKIMCount(@"streak_info_seen");
+    DKIMCount(result.count ? @"flame_filter_matched" : @"flame_filter_empty");
+    return [DKAccountForDB(db) isEqual:account] ? result : nil;
+}
+
+// Require a real local one-to-one conversation on the same IM root as the
+// sender. This lookup cannot create a conversation or mark messages as read.
+static id DKDirectChat(id manager, id sender, NSString *account, NSString *peer) {
+    id root = DKRead(sender, @"sdkRoot");
+    if (!root || root != DKRead(manager, @"r")) { DKIMCount(@"root_not_ready"); return nil; }
+    SEL getID = NSSelectorFromString(@"conversationIDFor1to1ChatWithOtherUserID:inbox:");
+    SEL exists = NSSelectorFromString(@"conversationExitsInDB:");
+    SEL other = NSSelectorFromString(@"otherUserIDFor1to1ChatWithConversationID:");
+    Class cls = [manager class];
+    if (!DKMediaMethod(cls, getID, "@qi") || !DKMediaMethod(cls, exists, "B@") || !DKMediaMethod(cls, other, "q@")) return nil;
+    NSString *cid = DKString(((id (*)(id, SEL, long long, int))objc_msgSend)(manager, getID, peer.longLongValue, 0));
+    if (!cid.length || !((BOOL (*)(id, SEL, id))objc_msgSend)(manager, exists, cid) ||
+        ((long long (*)(id, SEL, id))objc_msgSend)(manager, other, cid) != peer.longLongValue) return nil;
+    DKIMCount(@"existing_peer_verified");
+    Class conversation = NSClassFromString(@"TIMXOConversation");
+    SEL cached = NSSelectorFromString(@"cachedInstanceWithRootObject:identifier:");
+    id chat = nil;
+    if (DKMediaMethod(object_getClass(conversation), cached, "@@@"))
+        chat = ((id (*)(id, SEL, id, id))objc_msgSend)(conversation, cached, root, cid);
+    SEL fetch = NSSelectorFromString(@"fetchConversationsWithIdentifiers:");
+    if (!chat && DKMediaMethod(cls, fetch, "@@")) {
+        id rows = ((id (*)(id, SEL, id))objc_msgSend)(manager, fetch, @[cid]);
+        if ([rows isKindOfClass:NSArray.class]) chat = [rows firstObject];
+        if ([rows isKindOfClass:NSDictionary.class]) chat = rows[cid];
+    }
+    if (![chat isKindOfClass:conversation] || ![DKRead(chat, @"identifier") isEqual:cid] ||
+        ![DKRead(chat, @"is1to1Chat") boolValue] || [DKRead(chat, @"isGroupChat") boolValue] ||
+        ![DKRead(chat, @"isCurrentUserAParticipant") boolValue]) return nil;
+    NSDictionary *map = DKRead(chat, @"participantsMap");
+    if (![map isKindOfClass:NSDictionary.class] || !(map[account] || map[@(account.longLongValue)]) ||
+        !(map[peer] || map[@(peer.longLongValue)])) return nil;
+    DKIMCount(@"direct_chat_verified");
+    return chat;
+}
+
+@interface DKFlameRuntime ()
+@property(nonatomic, copy, readwrite) NSString *notice;
+@property(nonatomic, strong) NSTimer *timer;
+@property(nonatomic, strong) NSMutableArray *queue;
+@property(nonatomic, copy) NSString *owner, *day, *text, *request, *cid, *peer;
+@property(nonatomic) BOOL manual;
+@property(nonatomic, weak) id pendingSender;
+@property(nonatomic, strong) NSMutableDictionary *formats;
+@end
+
+@implementation DKFlameRuntime
++ (instancetype)shared {
+    static DKFlameRuntime *runtime;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        runtime = [DKFlameRuntime new];
+        runtime.formats = [NSMutableDictionary dictionary];
+    });
+    return runtime;
+}
+
+#if DK_ENABLE_DIAGNOSTICS
+- (BOOL)hasTextFormat:(NSString *)account {
+    return self.formats[account] != nil || [DKLoad(account)[@"textType"] longLongValue] > 0;
+}
+#endif
+- (BOOL)busy { return self.queue != nil; }
+
+- (NSString *)account {
+    @try { return DKAccountForDB(DKContacts()); }
+    @catch (__unused NSException *error) { return nil; }
+}
+
+- (NSArray *)friendsFor:(NSString *)account {
+    @try { return DKFriends(account); }
+    @catch (__unused NSException *error) { return nil; }
+}
+
+- (NSDictionary *)settingsFor:(NSString *)account {
+    return [account isEqual:self.account] ? DKLoad(account) : nil;
+}
+
+- (BOOL)save:(NSDictionary *)settings account:(NSString *)account {
+    NSMutableDictionary *state = [[self settingsFor:account] mutableCopy];
+    if (!state) return NO;
+    for (NSString *key in @[@"text", @"enabled", @"peers", @"minute"]) state[key] = settings[key];
+    if (self.formats[account]) state[@"textType"] = self.formats[account];
+    if (![state[@"enabled"] boolValue]) [state removeObjectForKey:@"attempt"];
+    if (!DKStore(state)) return NO;
+    if (self.busy && ![state[@"enabled"] boolValue]) [self.queue removeAllObjects];
+    dispatch_async(dispatch_get_main_queue(), ^{ [self schedule]; });
+    return YES;
+}
+
+- (NSString *)status:(NSString *)uid account:(NSString *)account {
+    return DKRecord(DKLoad(account), DKDay(), uid) ?: @"待发送";
+}
+
+- (void)changed {
+    [NSNotificationCenter.defaultCenter postNotificationName:kChange object:self];
+}
+
+- (void)stop:(NSString *)message {
+    self.notice = message;
+    self.request = nil;
+    self.queue = nil;
+    self.peer = nil;
+    self.text = nil;
+    self.cid = nil;
+    self.owner = nil;
+    [self changed];
+}
+
+- (void)next {
+    if (!self.busy || self.request) return;
+    if (!self.queue.count) { [self stop:@"本次检查已结束，请查看各好友状态。"]; return; }
+    NSString *peer = self.queue.firstObject;
+    [self.queue removeObjectAtIndex:0];
+    NSString *owner = self.owner;
+    if (![self.day isEqual:DKDay()] || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
+        [self stop:@"日期或前台状态发生变化，已停止。"]; return;
+    }
+    @try {
+        NSDictionary *state = [self settingsFor:owner];
+        if (!state || ![state[@"text"] isEqual:self.text] || ![state[@"peers"] containsObject:peer] ||
+            (!self.manual && ![state[@"enabled"] boolValue])) {
+            [self stop:@"账号或设置已变化，已停止。"]; return;
+        }
+        if (DKRecord(state, self.day, peer)) {
+            dispatch_async(dispatch_get_main_queue(), ^{ [self next]; });
+            return;
+        }
+        BOOL live = NO;
+        for (NSDictionary *row in DKFriends(owner)) if ([row[@"id"] isEqual:peer]) { live = YES; break; }
+        if (!live) { [self stop:@"好友或火花状态无法确认，请刷新列表。"]; return; }
+        id sender = gSender;
+        id chat = DKDirectChat(gManager, sender, owner, peer);
+        if (!chat) { DKIMCount(@"direct_chat_unverified"); [self stop:@"未能核实已有单聊或当前账号，请先打开对应的单聊。"]; return; }
+        id last = DKRead(chat, @"lastMessage");
+        NSDate *date = DKRead(last, @"serverCreatedAt") ?: DKRead(last, @"createdAt");
+        if (![date isKindOfClass:NSDate.class] || date.timeIntervalSince1970 <= 0 || date.timeIntervalSinceNow > 0) {
+            DKIMCount(@"interaction_unknown");
+            [self stop:@"无法确认今日互动状态，已停止。"]; return;
+        }
+        BOOL idle = [date compare:[NSCalendar.currentCalendar startOfDayForDate:NSDate.date]] == NSOrderedAscending;
+        DKIMCount(idle ? @"interaction_idle" : @"interaction_today");
+        if (!idle) {
+            BOOL outgoing = [DKUID(DKRead(last, @"sender")) isEqual:owner] && [DKRead(last, @"serverMessageID") longLongValue] > 0;
+            if (!outgoing) {
+                DKMark(owner, self.day, peer, @"待确认");
+                [self stop:@"今天已有消息，无法确认是否仍需发送，已停止。"]; return;
+            }
+            if (!DKMark(owner, self.day, peer, @"今日已互动")) { [self stop:@"记录保存失败，已停止。"]; return; }
+            [self changed];
+            dispatch_async(dispatch_get_main_queue(), ^{ [self next]; });
+            return;
+        }
+        NSNumber *type = self.formats[owner] ?: state[@"textType"];
+        Class cls = NSClassFromString(@"IESIMSendMessageModel");
+        SEL init = NSSelectorFromString(@"initWithConversationId:");
+        SEL send = NSSelectorFromString(@"sendMessage:");
+        SEL setType = NSSelectorFromString(@"setMessageType:");
+        SEL setContent = NSSelectorFromString(@"setMessageContentDict:");
+        SEL setID = NSSelectorFromString(@"setPreferMessageId:");
+        if (!gReceiptInstalled || !DKMediaMethod([sender class], send, "@@") || !DKMediaMethod(cls, init, "@@") ||
+            !DKMediaMethod(cls, setType, "vq") || !DKMediaMethod(cls, setContent, "v@") || !DKMediaMethod(cls, setID, "v@")) {
+            [self stop:@"当前版本的发送或回执接口不匹配，未发送。"]; return;
+        }
+        if (type.longLongValue <= 0) { DKIMCount(@"text_format_missing"); [self stop:@"尚未确认文字格式，请先正常发送一条私信文字。"]; return; }
+        NSString *cid = DKRead(chat, @"identifier");
+        id model = [[cls alloc] initWithConversationId:cid];
+        if (!model) { [self stop:@"无法创建原生文字消息，已停止。"]; return; }
+        NSString *request = NSUUID.UUID.UUIDString;
+        ((void (*)(id, SEL, long long))objc_msgSend)(model, setType, type.longLongValue);
+        ((void (*)(id, SEL, id))objc_msgSend)(model, setContent, @{@"text":self.text});
+        ((void (*)(id, SEL, id))objc_msgSend)(model, setID, request);
+        NSString *current = self.account;
+        if (!DKFlameMaySend(owner.longLongValue, current.longLongValue, peer.longLongValue,
+                            [state[@"peers"] containsObject:peer], live, chat != nil, DKRecord(DKLoad(owner), self.day, peer) != nil, idle)
+            || ![self.day isEqual:DKDay()] || !DKMark(owner, self.day, peer, @"待确认")) {
+            [self stop:@"账号或记录不符，已停止。"]; return;
+        }
+        self.pendingSender = sender;
+        self.cid = cid;
+        self.peer = peer;
+        self.request = request;
+        id outgoing = ((id (*)(id, SEL, id))objc_msgSend)(sender, send, model);
+        NSString *identifier = DKString(DKRead(outgoing, @"identifier"));
+        if (identifier.length) self.request = identifier;
+        NSString *token = self.request;
+        [self changed];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            if ([self.request isEqual:token]) { DKIMCount(@"receipt_timeout"); [self stop:@"未收到可确认的回执，今日不再重复发送。"]; }
+        });
+    } @catch (__unused NSException *error) {
+        [self stop:@"原生服务异常，已停止。请在会话中核对结果。"];
+    }
+}
+
+- (void)start:(NSArray *)peers account:(NSString *)account text:(NSString *)text manual:(BOOL)manual {
+    if (self.busy || !peers.count || !text.length || ![account isEqual:self.account]) return;
+    if (manual) {
+        NSMutableDictionary *state = DKLoad(account);
+        if ([state[@"enabled"] boolValue]) {
+            // One confirmed manual batch also consumes today's scheduled opportunity.
+            state[@"attempt"] = DKDay();
+            if (!DKStore(state)) { [self stop:@"本地记录不可写，已停止。"]; return; }
+        }
+    }
+    self.owner = account;
+    self.day = DKDay();
+    self.text = text;
+    self.manual = manual;
+    self.queue = [peers mutableCopy];
+    self.notice = @"正在逐一核对今日互动和原生回执";
+    [self next];
+}
+
+- (void)receipt:(id)message conversation:(id)conversation response:(id)response error:(id)error sender:(id)sender {
+    @try {
+        NSString *account = self.account;
+        NSString *mid = DKString(DKRead(message, @"identifier"));
+        NSString *cid = DKString(conversation) ?: DKString(DKRead(conversation, @"identifier"));
+        BOOL ours = self.request && [self.request isEqual:mid];
+        if (ours && (![self.owner isEqual:account] || ![self.cid isEqual:cid] || sender != self.pendingSender)) {
+            DKIMCount(@"receipt_mismatch");
+            [self stop:@"回执与账号或会话不匹配，已停止。"]; return;
+        }
+        if (!account) return;
+        if (!ours && (![NSFileManager.defaultManager fileExistsAtPath:DKStoreURL(account).path] || self.formats[account])) return;
+        id status = DKFirst(response, @[@"statusCode", @"status_code"]);
+        BOOL accepted = !status || ([status isKindOfClass:NSNumber.class] && [status integerValue] == 0);
+        BOOL confirmed = DKFlameConfirmed(response && response != NSNull.null, error != nil, accepted,
+            [DKRead(message, @"serverMessageID") longLongValue], account.longLongValue, DKUID(DKRead(message, @"sender")).longLongValue);
+        if (ours) DKIMCount(error ? @"receipt_failed" : confirmed ? @"receipt_verified" : @"receipt_uncertain");
+        if (ours) {
+            if (error) {
+                DKMark(account, self.day, self.peer, @"失败");
+                [self stop:@"抖音未接受消息，已停止。请在原生会话检查提示。"]; return;
+            }
+            if (!confirmed) { [self stop:@"原生回执状态不明，已停止。"]; return; }
+            if (!DKMark(account, self.day, self.peer, @"今日已发送")) { [self stop:@"回执保存失败，已停止。"]; return; }
+            self.request = nil;
+            [self changed];
+            dispatch_async(dispatch_get_main_queue(), ^{ [self next]; });
+            return;
+        }
+        // Learn the type only from an acknowledged native plain-text message.
+        // Message bodies and friend names never enter storage or diagnostics.
+        if (!confirmed) return;
+        id content = DKRead(message, @"content");
+        NSNumber *type = DKRead(message, @"messageType");
+        if ([content isKindOfClass:NSDictionary.class] && DKString(content[@"text"]).length &&
+            !content[@"image"] && !content[@"video"] && !content[@"sticker"] && !content[@"aweme"] &&
+            [type isKindOfClass:NSNumber.class] && type.longLongValue > 0) {
+            self.formats[account] = type;
+            NSMutableDictionary *state = DKLoad(account);
+            if (![state[@"textType"] isEqual:type]) {
+                state[@"textType"] = type;
+                DKStore(state);
+            }
+        }
+    } @catch (__unused NSException *exception) {
+        if (self.busy) [self stop:@"无法读取发送回执，已停止。"];
+    }
+}
+
+- (void)schedule {
+    [self.timer invalidate];
+    self.timer = nil;
+    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+    NSString *account = self.account;
+    NSMutableDictionary *state = DKLoad(account);
+    if (![state[@"enabled"] boolValue] || ![state[@"peers"] count]) return;
+    NSInteger minute = [state[@"minute"] integerValue];
+    NSCalendar *cal = NSCalendar.currentCalendar;
+    NSDate *now = NSDate.date;
+    NSDateComponents *c = [cal components:NSCalendarUnitHour | NSCalendarUnitMinute fromDate:now];
+    NSString *day = DKDay();
+    if (DKFlameDue([state[@"enabled"] boolValue], (int)minute, (int)(c.hour * 60 + c.minute), [state[@"attempt"] isEqual:day]) && !self.busy) {
+        state[@"attempt"] = day;
+        if (!DKStore(state)) { [self stop:@"本地记录不可写，已停止。"]; return; }
+        [self start:state[@"peers"] account:account text:state[@"text"] manual:NO];
+    }
+    NSDate *next = [cal nextDateAfterDate:now matchingHour:minute / 60 minute:minute % 60 second:0 options:NSCalendarMatchNextTime];
+    if (next) {
+        self.timer = [NSTimer scheduledTimerWithTimeInterval:MAX(1., next.timeIntervalSinceNow) repeats:NO block:^(__unused NSTimer *timer) {
+            [[DKFlameRuntime shared] schedule];
+        }];
+    }
+}
+@end
+
+static void DKReceipt(id sender, id message, id chat, id response, id error) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        gSender = sender;
+        [[DKFlameRuntime shared] receipt:message conversation:chat response:response error:error sender:sender];
+    });
+}
+
+%group DKFlameContactsHook
+%hook AWEIMUserDBManager
+- (id)init {
+    id contacts = %orig;
+    dispatch_async(dispatch_get_main_queue(), ^{ gContacts = contacts; });
+    return contacts;
+}
+%end
+%end
+
+%group DKFlameManagerHook
+%hook TIMXOConversationManager
+- (id)initWithRootObject:(id)root {
+    id manager = %orig;
+    dispatch_async(dispatch_get_main_queue(), ^{ gManager = manager; });
+    return manager;
+}
+%end
+%end
+
+%group DKFlameSenderHook
+%hook IESIMMessageSender
+- (id)init {
+    id sender = %orig;
+    dispatch_async(dispatch_get_main_queue(), ^{ gSender = sender; });
+    return sender;
+}
+%end
+%end
+
+%group DKFlameResponseHook
+%hook IESIMMessageSender
+- (void)message:(id)message inConversation:(id)chat didReceiveResponse:(id)response error:(id)error {
+    %orig;
+    DKIMCount(error ? @"native_receipt_error" : response ? @"native_receipt_response" : @"native_receipt_empty");
+    DKReceipt(self, message, chat, response, error);
+}
+%end
+%end
+%group DKFlameAsyncResponseHook
+%hook IESIMMessageSender
+- (void)message:(id)message inConversation:(id)chat didReceiveAsyncResponse:(id)response error:(id)error {
+    %orig;
+    DKIMCount(error ? @"native_receipt_error" : response ? @"native_receipt_response" : @"native_receipt_empty");
+    DKReceipt(self, message, chat, response, error);
+}
+%end
+%end
+
+#if DK_ENABLE_DIAGNOSTICS
+%group DKFlameSendObservation
+%hook IESIMMessageSender
+- (id)sendMessage:(id)model {
+    DKIMCount(@"send_called");
+    id value = %orig;
+    DKIMCount(value ? @"send_returned" : @"send_returned_nil");
+    return value;
+}
+%end
+%end
+
+%group DKFlameAsyncObservation
+%hook IESIMMessageSender
+- (void)asyncSendMessage:(id)model completion:(id)completion {
+    DKIMCount(@"async_send_called");
+    %orig;
+}
+%end
+%end
+#endif
+
+%ctor {
+    Class manager = NSClassFromString(@"TIMXOConversationManager");
+    Class sender = NSClassFromString(@"IESIMMessageSender");
+#if DK_ENABLE_DIAGNOSTICS
+    if (DKMediaMethod(sender, @selector(sendMessage:), "@@")) {
+        %init(DKFlameSendObservation);
+    }
+    if (DKMediaMethod(sender, @selector(asyncSendMessage:completion:), "v@@")) {
+        %init(DKFlameAsyncObservation);
+    }
+#endif
+    if (DKMediaMethod(NSClassFromString(@"AWEIMUserDBManager"), @selector(init), "@")) {
+        %init(DKFlameContactsHook);
+    }
+    if (DKMediaMethod(manager, @selector(initWithRootObject:), "@@")) {
+        %init(DKFlameManagerHook);
+    }
+    if (DKMediaMethod(sender, @selector(init), "@")) {
+        %init(DKFlameSenderHook);
+    }
+    if (DKMediaMethod(sender, @selector(message:inConversation:didReceiveResponse:error:), "v@@@@")) {
+        %init(DKFlameResponseHook);
+        gReceiptInstalled = YES;
+    }
+    if (DKMediaMethod(sender, @selector(message:inConversation:didReceiveAsyncResponse:error:), "v@@@@")) {
+        %init(DKFlameAsyncResponseHook);
+        gReceiptInstalled = YES;
+    }
+    [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationWillResignActiveNotification object:nil
+        queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) {
+            DKFlameRuntime *runtime = DKFlameRuntime.shared;
+            if (runtime.busy) [runtime.queue removeAllObjects];
+        }];
+    for (NSString *name in @[UIApplicationDidBecomeActiveNotification, UIApplicationSignificantTimeChangeNotification]) {
+        [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue
+            usingBlock:^(__unused NSNotification *note) { [[DKFlameRuntime shared] schedule]; }];
+    }
+}

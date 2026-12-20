@@ -185,6 +185,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                 ]),
                 DKSectionWithFooter(@"底部五栏导航", @"液态玻璃五栏纯图标导航（Home / Reels / Direct / 上下文搜索 / Profile），五个按钮均支持下方独立关闭并自动收窄胶囊。底栏首页按钮可自由选择默认 Instagram 首页或接入抖音原生同城/关注/好友/热点/经验/团购/直播；底栏无底色支持关闭、始终无底色与跟随系统三档切换。", @[
                     DKRow(DKKeyInsBottomDock, @"ic_module_outlined_20"),
+                    DKRow(DKKeyInsDockRed, @"ic_msgheart_outlined_20"),
                     DKRow(DKKeyInsDockHome, @"ic_module_outlined_20"),
                     DKRow(DKKeyInsDockReels, @"ic_video_outlined_20"),
                     DKRow(DKKeyInsDockDirect, @"ic_airplane_outlined_20"),
@@ -210,6 +211,8 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
         DKSection(@"底栏图标", @[
             DKRow(DKKeyBottomBar, @"ic_module_outlined_20"),
             DKRow(DKKeyTabBarStyle, @"ic_module_outlined_20"),
+            DKRow(DKKeyDockShowText, @"ic_module_outlined_20"),
+            DKRow(DKKeyDockLanguage, @"ic_squaresplit_outlined_20"),
             DKPage(@"底栏图标样式", @"ic_squaresplit_outlined_20", @[
                 DKSectionWithFooter(@"各分页图标", @"切换底栏各分页显示的图标（单图标、图标+文字及动态收缩模式均生效），左侧实时预览当前选中样式。", @[
                     DKRow(DKKeyTabIconHome, @"ic_module_outlined_20"),
@@ -254,6 +257,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
             DKPage(@"互动按钮", @"ic_squaresplit_outlined_20", @[
                 DKSection(@"透明度", @[
                     DKRow(DKKeyInteractionIconAlpha, @"ic_module_outlined_20"),
+                    DKRow(DKKeyRightRailGlass, @"ic_module_outlined_20"),
                     DKRow(DKKeyInteractionLabelAlpha, @"ic_text_outlined_20"),
                     DKRow(DKKeyAvatarAlpha, @"ic_user_outlined_20"),
                     DKRow(DKKeyMusicAlpha, @"ic_quaver_outlined_20"),
@@ -644,6 +648,9 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
     ]);
 
     DKSettingsPage *messages = DKPage(@"消息与聊天", @"ic_msg_outlined_20", @[
+        DKSection(@"自动续火花", @[
+            DKRow(DKKeyFlameSettings, @"ic_fire_outlined_20"),
+        ]),
         DKSection(@"聊天外观", @[
             DKRow(DKKeyChatInputGlass, @"ic_msg_outlined_20"),
             DKNotedPage(@"聊天页顶栏自定义", @"ic_rectangleportraitmagic_outlined_20", DKKeyChatTopCustomPage,
@@ -959,6 +966,7 @@ NSArray<NSString *> *DKSettingsLayoutRequires(NSString *key) {
             DKKeyInsShowRelatedBar: @[ DKKeyFeedStyleMode ],
             DKKeyInsCommentGrabber: @[ DKKeyFeedStyleMode ],
             DKKeyInsBottomDock: @[ DKKeyFeedStyleMode ],
+            DKKeyInsDockRed: @[ DKKeyFeedStyleMode ],
             DKKeyInsHomeTabTarget: @[ DKKeyFeedStyleMode ],
             DKKeyInsDockNoBackdrop: @[ DKKeyFeedStyleMode ],
             DKKeyInsPlayerControls: @[ DKKeyFeedStyleMode ],

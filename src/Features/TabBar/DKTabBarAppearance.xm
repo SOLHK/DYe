@@ -1,3 +1,4 @@
+#import "DKDockLabels.h"
 //
 //  DKTabBarAppearance.xm
 //  功能：外观定制 —— 底栏文字、原生底栏的图标模式、原生拍摄按钮。
@@ -63,6 +64,8 @@ static id DKAppearanceValue(id object, NSString *key) {
 
 DKTabBarStyle DKTabBarCurrentStyle(void) {
     NSInteger value = DKPrefInteger(DKKeyTabBarStyle);
+    if (DKPrefBool(DKKeyDockShowText)) return DKTabBarStyleIconText;
+    if ([NSUserDefaults.standardUserDefaults objectForKey:DKKeyDockShowText]) return DKTabBarStyleIcon;
     return value >= DKTabBarStyleDefault && value <= DKTabBarStyleIconText ? (DKTabBarStyle)value : DKTabBarStyleDefault;
 }
 
@@ -258,6 +261,11 @@ static void DKApplyIconOverlay(UIView *button) {
     overlay.titleLabel.hidden = !withText;
     if (withText) {
         NSString *title = [source isKindOfClass:UILabel.class] ? source.text : nil;
+        if (DKPrefBool(DKKeyDockShowText)) title = DKNativeDockCaption(tabID, DKPrefInteger(DKKeyDockLanguage), title);
+        overlay.titleLabel.adjustsFontSizeToFitWidth = YES;
+        overlay.titleLabel.minimumScaleFactor = .65;
+        overlay.titleLabel.font = DKDockCaptionFont(title, bounds.size.width - 4.);
+        overlay.accessibilityLabel = title;
         if (![overlay.titleLabel.text isEqualToString:title]) overlay.titleLabel.text = title;
         if (![overlay.titleLabel.textColor isEqual:color]) overlay.titleLabel.textColor = color;
         DKSetFrame(overlay.titleLabel, CGRectMake(0, top + side + kDKIconTextGap, CGRectGetWidth(bounds), kDKIconTextLineHeight));

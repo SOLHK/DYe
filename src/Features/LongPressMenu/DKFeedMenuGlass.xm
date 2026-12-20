@@ -1,3 +1,4 @@
+#import "DKSheetGeometry.h"
 //
 //  DKFeedMenuGlass.xm
 //  长按菜单：作品长按菜单液态玻璃 —— 面板外壳的模糊换成一层 Regular / Clear 玻璃。
@@ -26,8 +27,7 @@
 
 static NSString *const kDKFeedShellClass = @"DUXVisualEffectView";
 static const CGFloat kDKFeedShellContinuousRadius = 30.0;
-static const CGFloat kDKFeedFloatingSideInset = 10.0;
-static const CGFloat kDKFeedFloatingBottomGap = 10.0;
+
 
 static char kDKShellEffectKey;     // 外壳原 effect（NSNull 表示原本就是 nil）
 static char kDKShellGlassKey;      // 外壳上挂的玻璃
@@ -37,7 +37,7 @@ static char kDKGlassEffectKey;     // 玻璃当前 effect；其它写入换回�
 static char kDKThemeFollowKey;     // 目标主题偏好：@(UIUserInterfaceStyleDark / Light)
 static char kDKThemeOrigPrefKey;   // 接管前原 awe_hasPreferredTheme
 static char kDKThemeOrigOverrideKey; // 接管前原 overrideUserInterfaceStyle
-static char kDKShellFloatingManagedKey; // 标记为长按/弹幕外壳，支持悬浮边距与 30pt 连续曲率圆角
+static char kDKShellFloatingManagedKey; // 标记为长按/弹幕外壳，支持悬浮边距与 连续曲率圆角
 static char kDKShellFloatingAppliedKey; // 标记外壳当前已被悬浮缩进
 static char kDKFeedInkOrigColorKey;     // 暗色文字修正：UILabel 原 textColor
 static char kDKFeedInkOrigAttrKey;      // 暗色文字修正：UILabel 原 attributedText
@@ -310,7 +310,8 @@ static void DKFeedSyncDarkInk(UIView *root, BOOL dark) {
 
 static void DKFeedApplyShellCorners(UIVisualEffectView *shell, BOOL floating) {
     if (!shell) return;
-    CGFloat radius = kDKFeedShellContinuousRadius;
+    CGFloat radius = floating ? DKSheetRadius(shell.bounds.size.width, shell.bounds.size.height,
+        DKSheetSide(shell.superview.bounds.size.width), shell.window.safeAreaInsets.bottom) : kDKFeedShellContinuousRadius;
     CACornerMask mask = floating
         ? (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner)
         : (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner);
@@ -352,18 +353,16 @@ static CGRect DKFeedAdjustedShellFrame(UIVisualEffectView *shell, CGRect rawFram
     if (!objc_getAssociatedObject(shell, &kDKShellFloatingManagedKey)) return rawFrame;
     UIView *sv = shell.superview;
     if (!sv) return rawFrame;
-    CGFloat superW = CGRectGetWidth(sv.bounds);
-    CGFloat superH = CGRectGetHeight(sv.bounds);
-    if (superW < 280.0 || CGRectGetWidth(rawFrame) < superW - 24.0) return rawFrame;
-
-    CGFloat targetW = MIN(420.0, superW - kDKFeedFloatingSideInset * 2.0);
-    CGFloat targetX = floor((superW - targetW) * 0.5);
+    CGFloat width = sv.bounds.size.width, height = sv.bounds.size.height;
+    if (width < 280 || rawFrame.size.height <= 80) return rawFrame;
+    CGFloat side = DKSheetSide(width);
+    UIEdgeInsets safe = sv.window.safeAreaInsets;
     CGRect adjusted = rawFrame;
-    adjusted.origin.x = targetX;
-    adjusted.size.width = targetW;
-    if (superH > 200.0 && CGRectGetMaxY(rawFrame) >= superH - 2.0
-        && CGRectGetHeight(rawFrame) > 80.0 && CGRectGetHeight(rawFrame) < superH - 40.0) {
-        adjusted.origin.y = MAX(24.0, rawFrame.origin.y - kDKFeedFloatingBottomGap);
+    adjusted.origin.x = CGRectGetMinX(sv.bounds) + side;
+    adjusted.size.width = width - 2 * side;
+    CGFloat bottom = CGRectGetMaxY(sv.bounds);
+    if (fabs(CGRectGetMaxY(rawFrame) - bottom) <= 2.0 && rawFrame.size.height < height - safe.top) {
+        adjusted.origin.y = CGRectGetMinY(sv.bounds) + DKMenuRestY(height, rawFrame.size.height, safe.bottom, safe.top);
     }
     return adjusted;
 }
@@ -374,33 +373,19 @@ static void DKFeedSyncShellGeometry(UIVisualEffectView *shell) {
     [gManagedShells addObject:shell];
 
     BOOL floating = DKFeedFloatingSheetEnabled();
-    DKFeedApplyShellCorners(shell, floating);
-
     UIView *sv = shell.superview;
-    if (!sv) return;
-    CGFloat superW = CGRectGetWidth(sv.bounds);
-    CGFloat superH = CGRectGetHeight(sv.bounds);
-    if (superW < 280.0) return;
-
-    CGRect cur = shell.frame;
+    if (!sv || sv.bounds.size.width < 280.) return;
+    NSValue *native = objc_getAssociatedObject(shell, &kDKShellFloatingAppliedKey);
     if (floating) {
-        CGRect want = DKFeedAdjustedShellFrame(shell, cur);
-        if (!CGRectEqualToRect(cur, want)) {
-            shell.frame = want;
-        }
-        objc_setAssociatedObject(shell, &kDKShellFloatingAppliedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    } else if ([objc_getAssociatedObject(shell, &kDKShellFloatingAppliedKey) boolValue]) {
-        CGRect restored = cur;
-        restored.origin.x = 0.0;
-        restored.size.width = superW;
-        if (superH > 200.0 && fabs(CGRectGetMaxY(cur) - (superH - kDKFeedFloatingBottomGap)) <= 2.5) {
-            restored.origin.y = superH - restored.size.height;
-        }
-        if (!CGRectEqualToRect(cur, restored)) {
-            shell.frame = restored;
-        }
+        CGRect raw = native ? native.CGRectValue : shell.frame;
+        if (!native || fabs(raw.size.width - sv.bounds.size.width) > 1) raw = shell.frame;
+        CGRect want = DKFeedAdjustedShellFrame(shell, raw);
+        if (!CGRectEqualToRect(want, shell.frame)) shell.frame = raw;
+    } else if (native) {
         objc_setAssociatedObject(shell, &kDKShellFloatingAppliedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        shell.frame = native.CGRectValue;
     }
+    DKFeedApplyShellCorners(shell, floating);
 }
 
 static BOOL DKFeedInGlassShell(UIView *view) {
@@ -656,8 +641,17 @@ NSString *DKFeedMenuGlassStatus(void) {
 
 %hook UIVisualEffectView
 
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    if (objc_getAssociatedObject(self, &kDKShellFloatingManagedKey) && DKFeedFloatingSheetEnabled() &&
+        !DKSheetHit(point.x, point.y, self.bounds.size.width, self.bounds.size.height, self.layer.cornerRadius)) return NO;
+    return %orig;
+}
+
 - (void)setFrame:(CGRect)frame {
     if (objc_getAssociatedObject(self, &kDKShellFloatingManagedKey) && DKFeedFloatingSheetEnabled()) {
+        NSValue *stored = objc_getAssociatedObject(self, &kDKShellFloatingAppliedKey);
+        if (stored && CGRectEqualToRect(frame, self.frame)) frame = stored.CGRectValue;
+        else objc_setAssociatedObject(self, &kDKShellFloatingAppliedKey, [NSValue valueWithCGRect:frame], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         frame = DKFeedAdjustedShellFrame(self, frame);
     }
     %orig(frame);

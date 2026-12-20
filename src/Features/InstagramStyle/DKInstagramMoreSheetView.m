@@ -495,8 +495,10 @@ static __weak DKInstagramMoreSheetView *gActiveMoreSheet = nil;
     DKInsSheetRowButton *playRow = [self makeActionRowWithGlyph:DKInsSheetGlyphPlayback title:@"播放与更多选项" destructive:NO
         actionGetter:^DKInsSheetActionBlock(DKInstagramMoreSheetView *s) { return s.onTapMoreNative; }];
     playRow.tag = 406;
-    [card2 addSubview:listenRow];
-    [card2 addSubview:[self makeHairlineDivider]];
+    if (self.onTapListenDouyin) {
+        [card2 addSubview:listenRow];
+        [card2 addSubview:[self makeHairlineDivider]];
+    }
     [card2 addSubview:saveRow];
     [card2 addSubview:[self makeHairlineDivider]];
     [card2 addSubview:playRow];
@@ -577,8 +579,8 @@ static __weak DKInstagramMoreSheetView *gActiveMoreSheet = nil;
     y += c1H + 12.0;
 
     UIView *card2 = [_sheetContainer viewWithTag:302];
-    NSArray<NSNumber *> *h2 = @[ @50.0, @50.0, @50.0 ];
-    CGFloat c2H = 50.0 + 0.5 + 50.0 + 0.5 + 50.0;
+    NSArray<NSNumber *> *h2 = self.onTapListenDouyin ? @[ @50.0, @50.0, @50.0 ] : @[ @50.0, @50.0 ];
+    CGFloat c2H = h2.count * 50.5 - .5;
     card2.frame = CGRectMake(innerPad, y, cardW, c2H);
     [self layoutCard:card2 width:cardW rowHeights:h2];
     y += c2H + 12.0;

@@ -1,3 +1,4 @@
+#import "DKIMServiceProbe.h"
 //
 //  DKDebugCapture.m
 //  DYKiller
@@ -494,6 +495,7 @@ DKDebugExportContext *DKDebugCaptureContext(UIWindow *targetWindow, CGPoint poin
     context.pageClassNames = pageClasses.allObjects;
 #if DK_ENABLE_DIAGNOSTICS
     context.commentResponse = DKCommentProbeSnapshot(targetWindow);
+    context.imService = DKIMServiceSnapshot();
 #endif
     context.sourceView = targetWindow;
     context.presenter = DKDebugTopPresenter(targetWindow);

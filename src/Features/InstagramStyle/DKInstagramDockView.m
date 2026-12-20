@@ -1,3 +1,4 @@
+#import "DKDockLabels.h"
 //
 //  DKInstagramDockView.m
 //  DYKiller / Dye
@@ -294,6 +295,9 @@ static BOOL DKInsApplyClearGlassToPlatter(UIView *platter,
     CALayer *_siriaiLineLayer;
 
     DKInsBottomTab _selectedTab;
+    BOOL _showLabels, _selectedRed;
+    NSInteger _labelLanguage;
+    UIContentSizeCategory _labelCategory;
     NSUInteger _visibleTabMask;
     NSArray<NSNumber *> *_visibleTabs;
     NSString *_badgeValue;
@@ -1383,6 +1387,46 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
     }
 }
 
+- (void)configureLabels:(BOOL)show language:(NSInteger)language selectedRed:(BOOL)red {
+    UIContentSizeCategory category = self.traitCollection.preferredContentSizeCategory;
+    if (_showLabels == show && _labelLanguage == language && _selectedRed == red &&
+        [_labelCategory isEqualToString:category]) return;
+    _showLabels = show;
+    _selectedRed = red;
+    _labelLanguage = language;
+    _labelCategory = category;
+    [self refreshButtonImages];
+    [self setNeedsLayout];
+}
+
+// Keep icon and caption in the same native item image. The live lens, motion
+// mirrors and fallback buttons all consume that image without extra hit views.
+- (UIImage *)itemImage:(UIImage *)icon tab:(NSInteger)tab selected:(BOOL)selected {
+    BOOL red = _selectedRed && selected;
+    if (!red && !_showLabels) return icon;
+    UIColor *ink = red ? [UIColor colorWithRed:1. green:44./255. blue:85./255. alpha:1.]
+        : (_lightAppearance ? [UIColor colorWithWhite:.08 alpha:.96] : UIColor.whiteColor);
+    if (red) icon = [icon imageWithTintColor:ink renderingMode:UIImageRenderingModeAlwaysOriginal];
+    if (!_showLabels) return icon;
+    NSString *text = [NSString stringWithUTF8String:DKDockCaption(_labelLanguage, tab)];
+    CGFloat width = self.bounds.size.width;
+    CGFloat slot = [self baseCapsuleWidthForBarWidth:width] / MAX(1., (CGFloat)_visibleTabs.count);
+    CGFloat limit = width > 0 ? MAX(24., MIN(64., slot - 8.)) : 52.;
+    NSMutableParagraphStyle *p = [NSMutableParagraphStyle new];
+    p.alignment = NSTextAlignmentCenter;
+    p.lineBreakMode = NSLineBreakByTruncatingTail;
+    NSDictionary *attrs = @{NSFontAttributeName:DKDockCaptionFont(text, limit),
+                            NSForegroundColorAttributeName:ink, NSParagraphStyleAttributeName:p};
+    CGSize sz = [text sizeWithAttributes:attrs];
+    CGFloat w = MAX(22., MIN(limit, ceil(sz.width)));
+    CGSize size = CGSizeMake(w, 24. + ceil(sz.height));
+    UIImage *image = [[[UIGraphicsImageRenderer alloc] initWithSize:size] imageWithActions:^(__unused UIGraphicsImageRendererContext *ctx) {
+        [icon drawInRect:CGRectMake((w - 22.) * .5, 0, 22., 22.)];
+        [text drawInRect:CGRectMake(0, 24., w, ceil(sz.height)) withAttributes:attrs];
+    }];
+    return [image imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+}
+
 - (void)refreshButtonImages {
     BOOL lightInk = !_lightAppearance;
     for (NSInteger i = 0; i < (NSInteger)_buttons.count; i++) {
@@ -1395,9 +1439,15 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
                                                                 selected:YES
                                                                 lightInk:lightInk
                                                                     side:kDKInsDockIconSide];
+        selectedImg = [self itemImage:selectedImg tab:i selected:YES];
+        unselectedImg = [self itemImage:unselectedImg tab:i selected:NO];
+        NSString *label = [NSString stringWithUTF8String:DKDockCaption(_showLabels ? _labelLanguage : 0, i)];
+        if (!_showLabels && i == DKInsBottomTabReels) label = @"Reels";
+        _buttons[i].accessibilityLabel = label;
         [_buttons[i] setImage:(sel ? selectedImg : unselectedImg) forState:UIControlStateNormal];
         if (i < (NSInteger)_nativeItems.count) {
             UITabBarItem *item = _nativeItems[i];
+            item.accessibilityLabel = label;
             // UIKit shows the base platter while its selected-content portal
             // is detached during push/pop. Both must carry the active glyph.
             UIImage *base = sel ? selectedImg : unselectedImg;
@@ -1493,6 +1543,7 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
                             || fabs(_lastSafeBottom - safeBottom) > 0.25);
 
     // 1. 仅在容器几何真正变化或底板未就绪时才执行原生 UITabBar 两遍实测，避免高频重排造成点击/滑动掉帧！
+    if (geometryChanged && _showLabels) [self refreshButtonImages];
     if (_nativeTabBar && (geometryChanged || !_nativeTabBarReady || !_nativePlatter || _nativePlatter.superview == nil)) {
         _syncingNativeLayout = YES;
         [CATransaction begin];

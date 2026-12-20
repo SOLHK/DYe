@@ -1,3 +1,7 @@
+#import "DKInstagramRuntimeBridge.h"
+#import "DKElementRowHiding.h"
+#import "DKMediaSaveRuntime.h"
+#import <objc/runtime.h>
 //
 //  DKInteractionAppearance.xm
 //  DYKiller
@@ -114,6 +118,57 @@ static BOOL DKInteractionContainsVisibleClass(UIView *view, NSString *className)
 
 // 听音乐组件：AWEMusicCoverButton 的父视图，覆盖听抖音、拍同款、音乐详情唱片、玩同款等样式。
 // 容器内若同时展示「取消静音」按钮，跳过该容器以免误伤取消静音入口。
+static char kDKListenBinding, kDKRailPlate;
+
+// The native listen view also owns an AWEMusicCoverButton. A cover alone
+// (record, template or shoot-same) does not establish listen eligibility.
+static BOOL DKListenSurface(UIView *view) {
+    if (DKInteractionIsClass(view, @"AWEPlayInteractionListenFeedView")) return YES;
+    if (!DKInteractionIsClass(view, @"AWEPlayInteractionSingleSongMusicStyleView")) return NO;
+    for (UIView *child in view.subviews) {
+        if (child.hidden || child.alpha < .01) continue;
+        if ([child.accessibilityLabel isEqualToString:@"听抖音"] ||
+            ([child isKindOfClass:UILabel.class] && [((UILabel *)child).text isEqualToString:@"听抖音"])) return YES;
+    }
+    return NO;
+}
+
+UIView *DKActiveListenEntry(UIViewController *page) {
+    AWEPlayInteractionViewController *vc = (id)page;
+    if (![vc respondsToSelector:@selector(rightContainerView)] || !vc.viewIfLoaded.window) return nil;
+    id model = DKInsEffectiveModelForInteraction(page);
+    if (!model) return nil;
+    NSMutableArray *covers = [NSMutableArray array];
+    DKInteractionCollectViews(vc.rightContainerView, @"AWEMusicCoverButton", covers);
+    for (UIControl *cover in covers) {
+        UIView *entry = cover.superview;
+        if (!DKListenSurface(entry) || entry.hidden || cover.hidden || !cover.enabled || !cover.window) continue;
+        NSHashTable *bound = objc_getAssociatedObject(entry, &kDKListenBinding);
+        if (bound && ![bound containsObject:model]) continue;
+        if ((cover.allControlEvents & UIControlEventTouchUpInside) && cover.allTargets.count) return cover;
+        for (UIGestureRecognizer *tap in entry.gestureRecognizers)
+            if ([tap isKindOfClass:UITapGestureRecognizer.class] && tap.enabled) return entry;
+    }
+    return nil;
+}
+
+%group DKListenBinding
+%hook AWEPlayInteractionListenFeedView
+- (void)updateLayoutWithModel:(id)model context:(id)context {
+    %orig;
+    NSHashTable *bound = [NSHashTable hashTableWithOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality];
+    if (model) [bound addObject:model];
+    objc_setAssociatedObject(self, &kDKListenBinding, bound, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    UIView *row = self.superview;
+    while (row && ![row isKindOfClass:%c(AWEBaseElementView)]) row = row.superview;
+    if (row) {
+        DKElementRowSync(row);
+        [row.superview setNeedsLayout];
+    }
+}
+%end
+%end
+
 static void DKInteractionCollectMusic(UIView *stack, NSMutableArray<UIView *> *result) {
     NSMutableArray<UIView *> *covers = [NSMutableArray array];
     DKInteractionCollectViews(stack, @"AWEMusicCoverButton", covers);
@@ -140,7 +195,7 @@ static void DKInteractionCollectClickTargets(UIView *stack, NSMutableArray<UIVie
     if (DKPrefDisplayMode(DKKeyAvatarDisplay) != DKDisplayModeRemove && !DKInstagramCleansRightAvatarMusic()) {
         DKInteractionCollectViews(stack, @"AWEPlayInteractionUserProfileContainerView", result);
     }
-    if (DKPrefDisplayMode(DKKeyMusicDisplay) != DKDisplayModeRemove && !DKInstagramCleansRightAvatarMusic()) {
+    if (DKPrefDisplayMode(DKKeyMusicDisplay) != DKDisplayModeRemove) {
         DKInteractionCollectMusic(stack, result);
     }
 }
@@ -307,8 +362,53 @@ void DKInteractionAppearanceRestoreSmartStack(AWEElementStackView *stack) {
     }
 }
 
+// A non-arranged subview keeps the host's hit testing, row order and animations intact.
+static void DKSyncRailGlass(AWEElementStackView *stack, NSArray *buttons, NSArray *custom) {
+    UIVisualEffectView *plate = objc_getAssociatedObject(stack, &kDKRailPlate);
+    CGRect span = CGRectNull;
+    if (buttons && DKPrefBool(DKKeyRightRailGlass) && DKPrefDisplayMode(DKKeyInteractionDisplay) == DKDisplayModeShow
+        && (DKInteractionAlpha(DKKeyInteractionIconAlpha) > .01 || DKInteractionAlpha(DKKeyInteractionLabelAlpha) > .01)) {
+        for (UIView *view in [buttons arrayByAddingObjectsFromArray:custom]) {
+            UIView *v = view;
+            while (v && v != stack && !v.hidden && v.alpha > .01 && ![gDKInteractionSmartHiddenViews containsObject:v]) v = v.superview;
+            if (v != stack || CGRectIsEmpty(view.bounds)) continue;
+            CGRect r = [view convertRect:view.bounds toView:stack];
+            if ([custom containsObject:view]) {
+                CGFloat cx = CGRectIsNull(span) ? CGRectGetMidX(r) : CGRectGetMidX(span);
+                r.origin.x = cx - 20.;
+                r.size.width = 40.;
+            }
+            span = CGRectUnion(span, r);
+        }
+    }
+    if (CGRectIsNull(span)) {
+        [plate removeFromSuperview];
+        if (plate) objc_setAssociatedObject(stack, &kDKRailPlate, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    if (!plate) {
+        UIVisualEffect *effect;
+        if (@available(iOS 26.0, *)) effect = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
+        else effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark];
+        plate = [[UIVisualEffectView alloc] initWithEffect:effect];
+        plate.userInteractionEnabled = NO;
+        plate.accessibilityElementsHidden = YES;
+        plate.clipsToBounds = YES;
+        plate.layer.cornerCurve = kCACornerCurveContinuous;
+        if (@available(iOS 26.0, *)) plate.cornerConfiguration = [UICornerConfiguration capsuleConfiguration];
+        objc_setAssociatedObject(stack, &kDKRailPlate, plate, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (plate.superview != stack) [stack insertSubview:plate atIndex:0];
+    else if (stack.subviews.firstObject != plate) [stack sendSubviewToBack:plate];
+    CGFloat width = MIN(span.size.width, MAX(0., 2 * (CGRectGetMaxX(stack.bounds) - CGRectGetMidX(span)) - 6.));
+    CGRect frame = CGRectMake(CGRectGetMidX(span) - width * .5, span.origin.y - 6, width, span.size.height + 12);
+    if (!CGRectEqualToRect(plate.frame, frame)) plate.frame = frame;
+    plate.layer.cornerRadius = MIN(frame.size.width, frame.size.height) * .5;
+}
+
 void DKInteractionAppearanceApplyStack(AWEElementStackView *stack) {
     if (!DKInteractionIsRightStack(stack)) {
+        DKSyncRailGlass(stack, nil, nil);
         DKInteractionAppearanceRestoreSmartStack(stack);
         return;
     }
@@ -352,6 +452,7 @@ void DKInteractionAppearanceApplyStack(AWEElementStackView *stack) {
                       ^CGFloat(UIView *row) { return DKInteractionRowContentBottom(row); });
     // 上移整栈：栈的 bounds 随之上移，命中范围与显示一致；父视图不裁剪且高度覆盖上移范围。
     DKAdjustTransform(stack, CGAffineTransformMakeTranslation(0, -DKInteractionAppearanceOffset(stack)));
+    DKSyncRailGlass(stack, buttons, customRows);
 }
 
 #pragma mark - 移除
@@ -371,7 +472,13 @@ BOOL DKInteractionRowRemoved(UIView *row) {
                     || DKInteractionIsClass(row, @"DKInsRepostRowView")
                     || DKInteractionIsClass(row, @"DKInsMoreRowView"))) return YES;
     if (avatar && DKInteractionContainsClass(row, @"AWEPlayInteractionUserProfileContainerView")) return YES;
-    return music && DKInteractionContainsClass(row, @"AWEMusicCoverButton");
+    if (!music || !DKInteractionContainsClass(row, @"AWEMusicCoverButton")) return NO;
+    if (insClean && DKPrefDisplayMode(DKKeyMusicDisplay) != DKDisplayModeRemove) {
+        NSMutableArray *views = [NSMutableArray array];
+        DKInteractionCollectMusic(row, views);
+        for (UIView *view in views) if (DKListenSurface(view) && !view.hidden) return NO;
+    }
+    return YES;
 }
 
 #pragma mark - 命中让位
@@ -480,5 +587,8 @@ __attribute__((constructor)) static void DKInteractionRegisterSmartRefresh(void)
 }
 
 %ctor {
+    if (DKMediaMethod(NSClassFromString(@"AWEPlayInteractionListenFeedView"), @selector(updateLayoutWithModel:context:), "v@@")) {
+        %init(DKListenBinding);
+    }
     %init;
 }

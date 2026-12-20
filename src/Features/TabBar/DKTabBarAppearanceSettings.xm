@@ -1,3 +1,4 @@
+#import "DKUtils.h"
 //
 //  DKTabBarAppearanceSettings.xm
 //  功能：外观定制 —— 底栏样式、各分页图标样式（含行图标实时预览）、拍摄按钮与五项底栏文字的设置项。
@@ -82,9 +83,32 @@ static void DKTabIconSettingsCellApply(AWESettingsTableViewCell *cell) {
         [defaults setInteger:DKPlusStyleCustom forKey:DKKeyPlusStyle];
     }
 
+    void (^refreshCaptions)(void) = ^{
+        DKTabBarAppearanceRefresh();
+        DKInstagramDockRefresh();
+    };
+    DKSettingsRegister(DKKeyDockShowText, ^AWESettingItemModel *{
+        return DKSettingsOnChange(DKMakeSwitch(DKKeyDockShowText, @"显示底栏文字",
+            @"在图标下显示对应的名称，适用于普通、玻璃和 Instagram 底栏。"), refreshCaptions);
+    });
+    DKSettingsRegister(DKKeyDockLanguage, ^AWESettingItemModel *{
+        return DKSettingsOnChange(DKMakeChoice(DKKeyDockLanguage, @"底栏文字语言",
+            @[@"简体中文", @"English", @"Français", @"Deutsch", @"Русский", @"日本語"]), refreshCaptions);
+    });
+    [NSNotificationCenter.defaultCenter addObserverForName:UIContentSizeCategoryDidChangeNotification object:nil
+        queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) { refreshCaptions(); }];
+
     DKSettingsRegister(DKKeyTabBarStyle, ^AWESettingItemModel *{
-        AWESettingItemModel *item = DKMakeChoice(DKKeyTabBarStyle, @"底栏样式", @[ @"默认", @"单图标", @"图标 + 文字" ]);
-        DKSettingsOnChange(item, ^{ DKTabBarAppearanceRefresh(); });
+        AWESettingItemModel *item = DKMakeChoiceConfirm(DKKeyTabBarStyle, @"底栏样式",
+            @[ @"默认", @"单图标", @"图标 + 文字" ],
+            ^(__unused NSInteger index, __unused UIViewController *presenter, dispatch_block_t commit) {
+                // Only an explicit style selection should override the new switch, never a backup restore.
+                [NSUserDefaults.standardUserDefaults removeObjectForKey:DKKeyDockShowText];
+                DKInvalidatePreferences();
+                commit();
+                DKSettingsReloadCurrentPage();
+            });
+        DKSettingsOnChange(item, refreshCaptions);
         return DKSettingsWithInfo(item,
             @"首页、朋友或商城、消息、我四项的显示方式：默认为抖音原样文字；单图标只显示图标；图标 + 文字在图标下方显示一行小字。"
             @"悬浮玻璃底栏与抖音原生底栏都生效。");

@@ -1,0 +1,26 @@
+#pragma once
+#include <math.h>
+
+static inline double DKSheetSide(double width) {
+    return fmax(10., (width - 420.) * .5);
+}
+static inline double DKSheetRadius(double width, double height, double inset, double safe) {
+    double radius = 34. + fmin(safe, 40.) * .25 + fmin(inset, 16.) * .25;
+    return fmin(fmin(width, height) * .5, radius);
+}
+static inline double DKMenuRestY(double height, double panel, double safe, double top) {
+    return fmax(top, height - panel - fmax(14., safe + 4.));
+}
+static inline double DKSheetBottom(double height, double safe) {
+    return height - fmax(10., safe * .5);
+}
+static inline double DKEditorLift(double middleBottom, double accessoryTop) {
+    return middleBottom - accessoryTop + 14.;
+}
+
+// Continuous corners are slightly fuller than a circular quarter arc.
+static inline int DKSheetHit(double x, double y, double w, double h, double r) {
+    if (x < 0 || y < 0 || x > w || y > h) return 0;
+    double dx = r - fmin(x, w - x), dy = r - fmin(y, h - y);
+    return dx <= 0 || dy <= 0 || pow(dx/r, 2.4) + pow(dy/r, 2.4) <= 1.;
+}

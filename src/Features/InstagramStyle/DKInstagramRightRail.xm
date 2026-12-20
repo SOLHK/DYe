@@ -292,10 +292,13 @@ static NSHashTable<AWEElementStackView *> *gInsRightStacks;
             UIViewController *sVC = weakVC;
             if (sVC) DKInsTriggerDuet(sVC);
         };
-        sheet.onTapListenDouyin = ^{
-            UIViewController *sVC = weakVC;
-            if (sVC) DKInsTriggerListenDouyin(sVC);
-        };
+        if (DKActiveListenEntry(vc)) {
+            __weak id work = DKInsEffectiveModelForInteraction(vc);
+            sheet.onTapListenDouyin = ^{
+                UIViewController *sVC = weakVC;
+                if (sVC && work && work == DKInsEffectiveModelForInteraction(sVC)) DKInsTriggerListenDouyin(sVC);
+            };
+        }
         sheet.onTapSaveMedia = ^{
             UIViewController *sVC = weakVC;
             if (sVC) DKInsTriggerSaveMedia(sVC);
