@@ -116,3 +116,10 @@ static inline int DKCommentDismissPan(double dx, double dy, int sideGap) {
     double travel = sideGap ? fabs(dx) : dx;
     return travel >= 24. && travel > fabs(dy) * 1.5;
 }
+
+// Only convert the host's full-width resting bar. Preserve native travel and keyboard frames.
+static inline int DKCommentRestingBarRequest(double width, double bottom, double barWidth,
+                                             double barHeight, double barBottom) {
+    return width >= 280. && fabs(barWidth - width) < .5 && barHeight > 0. && barHeight <= 136.
+        && fabs(barBottom - bottom) <= 2.;
+}

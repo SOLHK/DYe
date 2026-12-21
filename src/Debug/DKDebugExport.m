@@ -167,7 +167,8 @@ static NSString *DKReadme(DKDebugExportContext *context, DKDebugExportMode mode)
     [text appendFormat:@"System: %@ %@\n", context.metadata[@"systemName"] ?: @"",
      context.metadata[@"systemVersion"] ?: @""];
     [text appendFormat:@"Mode: %@\n\n", DKModeName(mode)];
-    [text appendString:@"diagnostics/crash-session.json 包含最近会话和系统提供的崩溃报告。前台会话缺少结束回调时只标记为中断，原因需由系统报告确认。\n\n"];
+    [text appendString:@"diagnostics/crash-session.json 包含最近会话和系统提供的崩溃报告。前台会话缺少结束回调时只标记为中断，原因需由系统报告确认。\n"];
+    [text appendString:@"会话中的 mainThreadStalls 记录前台主线程响应延迟达到 1.5 秒的事件，以及自上次响应以来评论布局、输入栏改写和面板外滑动关闭的次数。recoveryObserved 为 false 时 delayMs 仅为已观测的下限。\n\n"];
 
     if (mode == DKDebugExportModeAudio) {
         DKAudioProbeCapture *capture = context.audioCapture;

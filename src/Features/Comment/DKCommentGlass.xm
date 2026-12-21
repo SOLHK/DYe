@@ -43,6 +43,7 @@
 
 #import "DouyinHeaders.h"
 #import "DKCommentGlass.h"
+#import "DKDebugSession.h"
 #import "DKMediaSaveRuntime.h"
 #import "DKCommentPadBackdrop.h"
 #import "DKGlassFlexView.h"
@@ -619,6 +620,10 @@ static void DKApplyContinuousBottomCornersToView(UIView *view, CGFloat radius) {
 // Keep UIKit's unmodified geometry separate from the last frame we applied.
 // The host measures the next page from the previous panel width on scroll.
 static char kDKSheetFrames, kDKSheetClips, kDKSheetBusy, kDKSheetManagedPanelKey;
+BOOL DKCommentSheetSizingInput(UIView *container) {
+    return objc_getAssociatedObject(container, &kDKSheetBusy) != nil;
+}
+
 static CGRect DKSheetSource(UIView *view) {
     NSArray *pair = objc_getAssociatedObject(view, &kDKSheetFrames);
     return pair && CGRectEqualToRect([pair[1] CGRectValue], view.frame) ? [pair[0] CGRectValue] : view.frame;
@@ -762,6 +767,10 @@ static void DKSheetTopTransition(UIView *panel, BOOL active) {
     }
 }
 
+static CGRect DKSheetDockedBar(CGRect panel, CGFloat height) {
+    return CGRectMake(panel.origin.x, CGRectGetMaxY(panel) - height, panel.size.width, height);
+}
+
 void DKCommentSyncPanelContinuousTopCorners(UIViewController *controller) {
     if (!controller || !controller.isViewLoaded) return;
     UIView *panel = DKPanelSlot(controller);
@@ -770,15 +779,24 @@ void DKCommentSyncPanelContinuousTopCorners(UIViewController *controller) {
     BOOL fullscreen = DKCommentFullPanelOnScreen();
     UIView *sv = panel.superview;
     if (!sv || objc_getAssociatedObject(panel, &kDKSheetBusy)) return;
+    UIView *input = DKInputContainer(controller);
+    CGFloat width = sv.bounds.size.width;
+    BOOL floating = DKPrefBool(DKKeyCommentFloatingSheet) && !fullscreen && width >= 280 && panel.bounds.size.height > 0;
+    BOOL wasFloating = objc_getAssociatedObject(panel, &kDKSheetFrames) != nil;
+    // 关闭动画会先把模型层放到屏幕外，再同步 layoutIfNeeded。不要把退场目标拉回静止位置。
+    if (floating && wasFloating) {
+        CGFloat bottom = CGRectGetMaxY(sv.bounds);
+        if (controller.isBeingDismissed || controller.isMovingFromParentViewController ||
+            !CGAffineTransformIsIdentity(panel.transform) || CGRectGetMinY(panel.frame) >= bottom) return;
+        if (objc_getAssociatedObject(input, &kDKCommentInputFloatingAppliedKey) &&
+            (!CGAffineTransformIsIdentity(input.transform) || CGRectGetMinY(input.frame) >= bottom)) return;
+    }
     objc_setAssociatedObject(panel, &kDKSheetManagedPanelKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(panel, &kDKSheetBusy, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     gLastController = controller;
     gLastPanelSlot = panel;
-    UIView *input = DKInputContainer(controller);
-    CGFloat width = sv.bounds.size.width;
     CGFloat side = DKSheetSide(width);
     CGFloat safe = sv.window.safeAreaInsets.bottom;
-    BOOL floating = DKPrefBool(DKKeyCommentFloatingSheet) && !fullscreen && width >= 280 && panel.frame.size.height > 0;
     CGRect frame = DKSheetSource(panel);
     // 展开时跟随原生顶边；关闭/下拉时保持悬浮高度，绝不把底边钉在屏幕上造成黏滞。
     frame.size.height = DKCommentFloatingHeight(CGRectGetMinY(sv.bounds), sv.bounds.size.height, safe,
@@ -786,7 +804,6 @@ void DKCommentSyncPanelContinuousTopCorners(UIViewController *controller) {
                                                 frame.size.width >= width - 2.0);
     frame.origin.x = CGRectGetMinX(sv.bounds) + side;
     frame.size.width = width - 2. * side;
-    BOOL wasFloating = objc_getAssociatedObject(panel, &kDKSheetFrames) != nil;
     DKSheetFrame(panel, frame, floating);
     if (wasFloating && !floating && fabs(panel.frame.size.width - frame.size.width) < .5) {
         // Width-dependent host measurements made while floating cannot be restored verbatim.
@@ -801,16 +818,17 @@ void DKCommentSyncPanelContinuousTopCorners(UIViewController *controller) {
     BOOL editing = input && (input.bounds.size.height > 136 || DKCommentFloatingEditCardActiveForContainer(input));
     BOOL docked = floating && input && input.superview == sv && !editing;
     if (input && input.superview == sv && (floating || objc_getAssociatedObject(input, &kDKSheetFrames))) {
+        // setFrame: 可同步进入输入容器及中间层 layoutSubviews，外层统一完成一次子控件排版。
+        objc_setAssociatedObject(input, &kDKSheetBusy, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         CGRect bar = input.frame;
         if (docked) {
-            bar.origin.x = frame.origin.x;
-            bar.size.width = frame.size.width;
-            bar.origin.y = CGRectGetMaxY(frame) - bar.size.height;
+            bar = DKSheetDockedBar(frame, bar.size.height);
         } else if (floating) {
             bar.origin.x = CGRectGetMinX(sv.bounds);
             bar.size.width = width;
             bar.origin.y = CGRectGetMaxY(sv.bounds) - bar.size.height;
         }
+        if (floating && !CGRectEqualToRect(input.frame, bar)) DKDebugCountCommentInputWrite();
         DKSheetFrame(input, bar, floating);
         if (wasFloating && !floating) {
             CGRect native = input.frame;
@@ -832,6 +850,7 @@ void DKCommentSyncPanelContinuousTopCorners(UIViewController *controller) {
             }
             objc_setAssociatedObject(input, &kDKCommentInputFloatingAppliedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
+        objc_setAssociatedObject(input, &kDKSheetBusy, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -2327,10 +2346,9 @@ void DKCommentGlassRefreshActiveController(void) {
         && CGAffineTransformIsIdentity(self.transform)) {
         CGRect clamped = DKCommentClampedFloatingPanelFrame(self, frame);
         if (!CGRectEqualToRect(clamped, frame)) {
-            NSArray *saved = objc_getAssociatedObject(self, &kDKSheetFrames);
-            NSValue *native = saved ? saved[0] : [NSValue valueWithCGRect:frame];
+            // 原生每次移动都产生新的源坐标。保留旧值会让下一次布局撤销这次移动。
             objc_setAssociatedObject(self, &kDKSheetFrames,
-                                     @[native, [NSValue valueWithCGRect:clamped]],
+                                     @[[NSValue valueWithCGRect:frame], [NSValue valueWithCGRect:clamped]],
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             frame = clamped;
         }
@@ -2527,7 +2545,8 @@ static void DKSyncCommentMetadata(UIView *view) {
     UIView *container = ((UIView *)self).superview;
     // Swift lays its children out again after the input container's layout.
     if (objc_getAssociatedObject(container, &kDKCommentInputFloatingAppliedKey) &&
-        container.bounds.size.height <= 136. && !DKCommentFloatingEditCardActiveForContainer(container)) {
+        !DKCommentSheetSizingInput(container) && container.bounds.size.height <= 136. &&
+        !DKCommentFloatingEditCardActiveForContainer(container)) {
         DKSheetRestingControls(container, YES);
     }
     if ([container.superview.nextResponder isKindOfClass:NSClassFromString(@"AWEFullPageFeedContainerViewController")]) {
@@ -2677,6 +2696,20 @@ static void DKCommentNotifyInputContainerGeometryChanged(UIView *view) {
 - (void)setFrame:(CGRect)frame {
     UIView *selfView = (UIView *)self;
     CGRect prev = selfView.frame;
+    // 在宿主写回满宽常驻栏时直接换算，避免先撑到满宽、再由父布局缩回的循环。
+    if (objc_getAssociatedObject(selfView, &kDKCommentInputFloatingAppliedKey) && !DKCommentSheetSizingInput(selfView)) {
+        UIView *root = selfView.superview;
+        UIView *panel = gLastPanelSlot;
+        CGRect bounds = root.bounds;
+        if (panel && panel.superview == root && CGAffineTransformIsIdentity(selfView.transform) &&
+            CGAffineTransformIsIdentity(panel.transform) && CGRectGetMinY(panel.frame) < CGRectGetMaxY(bounds) &&
+            DKCommentRestingBarRequest(bounds.size.width, CGRectGetMaxY(bounds), frame.size.width,
+                                        frame.size.height, CGRectGetMaxY(frame)) &&
+            fabs(CGRectGetMinX(frame) - CGRectGetMinX(bounds)) < .5 &&
+            DKPrefBool(DKKeyCommentFloatingSheet) && !DKCommentFullPanelOnScreen()) {
+            frame = DKSheetDockedBar(panel.frame, frame.size.height);
+        }
+    }
     %orig(frame);
     if (!CGRectEqualToRect(prev, selfView.frame)) {
         DKCommentNotifyInputContainerGeometryChanged(self);

@@ -16,6 +16,7 @@
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
 #import "DKCommentGlass.h"
+#import "DKDebugSession.h"
 #import "DKNoteDetailGlassShared.h"
 #import "DKCommentPadBackdrop.h"
 #import "DKCommentEmojiScrub.h"
@@ -2148,6 +2149,7 @@ static char kCommentBackdropPanKey;
     CGPoint delta = [self translationInView:self.view];
     if (DKCommentDismissPan(delta.x, delta.y, self.sideGap) &&
         controller.viewIfLoaded.window == self.view && !controller.isBeingDismissed) {
+        DKDebugCountCommentBackdropDismiss();
         [controller dismissWithAnimated:YES];
     }
 }
@@ -2180,6 +2182,7 @@ static char kCommentBackdropPanKey;
 }
 
 - (void)viewDidLayoutSubviews {
+    DKDebugCountCommentLayout();
     %orig;
     DKCommentPadBackdropSync(self);
     DKApplyCommentControllerState(self);
@@ -2308,6 +2311,7 @@ static char kCommentBackdropPanKey;
 - (void)layoutSubviews {
     %orig;
     UIView *container = (UIView *)self;
+    if (DKCommentSheetSizingInput(container)) return;
     if (DKPrefBool(DKKeyCommentFloatingSheet)) {
         AWECommentContainerViewController *owner = DKCommentControllerForView(container);
         if (owner && DKCommentInputContainer(owner) == container) DKCommentSyncPanelContinuousTopCorners(owner);
