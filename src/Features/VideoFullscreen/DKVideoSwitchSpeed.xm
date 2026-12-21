@@ -841,7 +841,8 @@ static BOOL DKVideoSwitchResolveReleaseDestination(UITableView *table,
                                                     CGFloat startY,
                                                     CGFloat proposedTargetY,
                                                     CGFloat offsetVelocityPtsPerSec,
-                                                    CGFloat *outDestY) {
+                                                    CGFloat *outDestY,
+                                                    BOOL *outSameRow) {
     NSIndexPath *origin = drv.dragOrigin ?: DKVideoSwitchRowAtOffset(table, startY);
     if (!origin || origin.section >= table.numberOfSections) return NO;
     NSInteger count = [table numberOfRowsInSection:origin.section];
@@ -859,6 +860,7 @@ static BOOL DKVideoSwitchResolveReleaseDestination(UITableView *table,
     CGFloat maxY = MAX(-inset, table.contentSize.height - CGRectGetHeight(table.bounds) + table.adjustedContentInset.bottom);
     CGFloat destY = MAX(-inset, MIN(maxY, CGRectGetMinY(rect) - inset));
     if (outDestY) *outDestY = destY;
+    if (outSameRow) *outSameRow = row == origin.row;
     return YES;
 }
 
@@ -875,7 +877,7 @@ BOOL DKVideoSwitchSpeedPreviewReleaseTargetY(UITableView *table, id delegate,
         return NO;
     }
     CGFloat destY = 0.0;
-    if (!DKVideoSwitchResolveReleaseDestination(table, drv, startY, proposedTargetY, offsetVelocityPtsPerSec, &destY)) {
+    if (!DKVideoSwitchResolveReleaseDestination(table, drv, startY, proposedTargetY, offsetVelocityPtsPerSec, &destY, NULL)) {
         return NO;
     }
     *outDestY = destY;
@@ -896,11 +898,15 @@ BOOL DKVideoSwitchSpeedInterceptRelease(UITableView *table, id delegate,
     }
 
     CGFloat destY = 0.0;
-    if (!DKVideoSwitchResolveReleaseDestination(table, drv, startY, targetContentOffset->y, offsetVelocityPtsPerSec, &destY)) {
+    BOOL sameRow = NO;
+    if (!DKVideoSwitchResolveReleaseDestination(table, drv, startY, targetContentOffset->y, offsetVelocityPtsPerSec, &destY, &sameRow)) {
         return NO;
     }
     CGFloat deltaY = destY - startY;
-    if (fabs(deltaY) <= 0.5) {
+    // 搜索详情取消翻页时只交给 UIKit 一次真实行落点。短距离 bounds 动画
+    // 会先于原生减速结束，移除动画后又露出尚未归位的滚动位置。
+    if (fabs(deltaY) <= 0.5 || (sameRow && (DKVideoSearchViewportActive(table)
+        || DKVideoUsesNativeSearchGeometry(table, nil)))) {
         targetContentOffset->y = destY;
         return NO;
     }

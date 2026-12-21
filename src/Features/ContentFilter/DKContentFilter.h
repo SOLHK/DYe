@@ -101,7 +101,7 @@ BOOL DKFilterIsArticle(id model);
 BOOL DKFilterIsMerchantNote(id model);
 DKFilterInsertDecision DKFilterSpecialCardInsert(id businessID, id model, DKFilterConfig config);
 DKFilterAdReason DKFilterAdModel(id model);
-DKFilterAdReason DKFilterAdRaw(id raw);
+void DKFilterRememberAdFields(id model, id raw);
 id DKFilterApplyArray(id array, DKFilterConfig config, DKFilterSource source,
                      DKFilterStage stage, DKFilterCounts *counts);
 

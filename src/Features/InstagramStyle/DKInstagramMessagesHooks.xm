@@ -1101,9 +1101,11 @@ void DKInstagramMessagesRefresh(void) {
 %hook AWEIMChatTabTableView
 
 - (void)layoutSubviews {
-    DKInsMsgLayoutViewport(self, DKInstagramMessagesUIActive());
+    // 折叠群聊复用同一张表。只在原生布局后按所属页面决定是否预留搜索栏，
+    // 避免转场时每轮先缩短 50pt，再被二级页还原。
     %orig;
     if (DKMessagesThemeActive()
+        || objc_getAssociatedObject(self, &kDKInsMsgViewportKey)
         || objc_getAssociatedObject(self, &kDKInsMsgSectionHeaderKey)
         || objc_getAssociatedObject(self, &kDKInsMsgTableSavedBgKey)) {
         DKInsSyncMessagesTable(self);

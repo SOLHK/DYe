@@ -197,19 +197,22 @@ static void DKMixScheduleOuterRelayout(UICollectionView *list) {
     dispatch_async(dispatch_get_main_queue(), ^{
         UICollectionView *current = weakList;
         if (!current || objc_getAssociatedObject(current, &kDKMixRelayoutPending) != request) return;
-        objc_setAssociatedObject(current, &kDKMixRelayoutPending, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [UIView performWithoutAnimation:^{
             AWEDCFeedListViewController *dcVC = DKMixEnclosingController(current, %c(AWEDCFeedListViewController));
             if (dcVC && [dcVC respondsToSelector:@selector(clearSectionViewModelsHeight)]) {
+                // 双列列表已经负责分区高度。再调父级 updateLayout 会重建作品格，
+                // 同时清掉刚绑定的折叠状态，下一轮布局又会请求刷新。
                 [dcVC clearSectionViewModelsHeight];
-            }
-            AWEUserWorkViewController *workVC = DKMixEnclosingController(current, %c(AWEUserWorkViewController));
-            if (workVC && [workVC respondsToSelector:@selector(updateLayout)]) {
-                [workVC updateLayout];
+            } else {
+                AWEUserWorkViewController *workVC = DKMixEnclosingController(current, %c(AWEUserWorkViewController));
+                if ([workVC respondsToSelector:@selector(updateLayout)]) [workVC updateLayout];
             }
             [current.collectionViewLayout invalidateLayout];
             [current setNeedsLayout];
         }];
+        if (objc_getAssociatedObject(current, &kDKMixRelayoutPending) == request) {
+            objc_setAssociatedObject(current, &kDKMixRelayoutPending, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
     });
 }
 
@@ -271,6 +274,8 @@ static void DKMixSync(UICollectionView *mix) {
         DKMixBindSection(list, empty ? mixPath : nil);
         if (empty) [gCollapsedWorkLists addObject:list];
         else [gCollapsedWorkLists removeObject:list];
+        // 重绑时若合集已经零高，保留新的分区身份即可，避免反复刷新首格封面。
+        if (empty && CGRectGetHeight(mixCell.bounds) <= 0.5) return;
         DKMixScheduleOuterRelayout(list);
     }
 }
