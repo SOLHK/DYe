@@ -59,6 +59,7 @@ static void DKRegisterPartColors(BOOL location) {
 
 static void DKPublishVisibilityChanged(void) {
     DKSmartCleanOwnerConfigurationDidChange(@"feed.info");
+    DKCommentPublishInfoRefresh();
     DKPublishInfoRefresh();
 }
 
@@ -69,7 +70,7 @@ static void DKPublishVisibilityChanged(void) {
     });
     DKSettingsRegister(DKKeyPublishLocationEnabled, ^AWESettingItemModel *{
         return DKSettingsOnChange(DKMakeSwitch(DKKeyPublishLocationEnabled, @"显示发布地区",
-            @"根据抖音返回的数据，在视频和图文下显示发布地区，在朋友页评论中显示评论 IP 属地。网络属地可能与实际所在位置不同。"),
+            @"视频、图文和评论显示公开属地。评论仅使用该条评论的属地，有可靠城市信息时显示省市。"),
             ^{ DKPublishVisibilityChanged(); });
     });
     DKSettingsRegister(DKKeyPublishInsPosition, ^AWESettingItemModel *{
@@ -84,7 +85,7 @@ static void DKPublishVisibilityChanged(void) {
             @"填写 GeoNames 用户名，用于解析国外详细地区。留空时使用已有国家或属地信息。", @"未填写", @"清空账号");
         return DKSettingsOnChange(DKSettingsWithInfo(item,
             @"填写 GeoNames 用户名以解析国外详细地区，播放页与主页共用。需开启播放页或主页的发布地区显示。"),
-            ^{ DKPublishInfoRefresh(); DKProfilePublishInfoRefresh(); });
+            ^{ DKPublishInfoRefresh(); DKProfilePublishInfoRefresh(); DKCommentPublishInfoRefresh(); });
     });
     DKSettingsRegister(DKKeyGeoNamesRegister, ^AWESettingItemModel *{
         return DKSettingsWithInfo(DKMakeWebLink(DKKeyGeoNamesRegister, @"注册 GeoNames 账号", @"https://www.geonames.org/login"),

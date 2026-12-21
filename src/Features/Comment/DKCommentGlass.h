@@ -31,6 +31,7 @@ UIView *DKCommentGlassCurrentInputContainer(void);
 /// UITextEffectsWindow 里），离屏的也在其中，按 window 自行过滤。
 /// 它们靠透出输入栏那块玻璃取得同档观感，探针据此核对底色清了没有、玻璃在不在它们背后。
 NSArray<UIView *> *DKCommentGlassCurrentEmoticonBars(void);
+void DKCommentGlassTrackAccessory(UIView *bar);
 
 /// 本次会话拦下「不透明绘制优化」网关的次数。恒为 0 说明抖音没走这个网关——
 /// 那就要靠探针的「残留面板底色」判断面板有没有被刷上底色。
@@ -61,8 +62,11 @@ void DKCommentGlassRefreshActiveController(void);
 /// 指定评论控制器立即同步评论面板与悬浮发评框液态玻璃（避免首次进场 gLastController 尚未登记的空窗口期）。
 void DKCommentGlassSyncController(UIViewController * _Nullable controller);
 
-/// 统一将半屏评论区主面板、内层顶对齐裁切容器与玻璃层顶部左右圆角同步为 30pt G2 连续曲率（全屏态自动归零）。
+/// 统一同步主面板、内容与玻璃层的连续曲率圆角，全屏恢复满宽。
 void DKCommentSyncPanelContinuousTopCorners(UIViewController * _Nullable controller);
+BOOL DKCommentSheetSizingInput(UIView *container);
+void DKCommentSyncListClipping(UIView *list, UIViewController *controller);
+BOOL DKCommentSheetAcceptsPoint(UIView *view, CGPoint point);
 
 /// 评论区液态玻璃当前生效的外观样式；未开启玻璃时返回 UIUserInterfaceStyleUnspecified。
 UIUserInterfaceStyle DKCommentGlassEffectiveStyle(void);

@@ -1,4 +1,6 @@
+#import <CoreText/CoreText.h>
 #import <UIKit/UIKit.h>
+#import <objc/message.h>
 #import <objc/runtime.h>
 #import "DouyinHeaders.h"
 #import "DKInstagramStyle.h"
@@ -6,6 +8,7 @@
 #import "DKKeys.h"
 #import "DKShareMenu.h"
 #import "DKUtils.h"
+#import "DKSheetGeometry.h"
 
 @interface AWESharePanelViewController (DKInsShareLayout)
 @property (nonatomic, readonly) UIStackView *containerStackView;
@@ -25,10 +28,16 @@
 @interface DKInsShareContacts : UIView
 @end
 
-@interface DKInsShareContactCell : UICollectionViewCell
+@interface DKInsShareRecipientCellTarget : UICollectionViewCell
 @end
 
+@interface DKInsShareRecentCellTarget : UICollectionViewCell
+@end
+
+static void DKShareInsSyncDarkInkInView(UIView *view, BOOL dark, NSUInteger depth);
+
 static const CGFloat kShareSearchHeight = 56.0;
+static const CGFloat kShareSide = 18.0;
 static const CGFloat kShareControlSide = 44.0;
 static const CGFloat kShareContactHeight = 114.0;
 static const CGFloat kDKInsShareTopCornerRadius = 34.0;
@@ -58,11 +67,20 @@ static void DKShareApplyLargeTopCorner(UIView *view, NSMutableArray<DKInsSavedLa
         objc_setAssociatedObject(view, &kShareCornerSavedKey, snap, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (![savedList containsObject:snap]) [savedList addObject:snap];
-    if (fabs(view.layer.cornerRadius - kDKInsShareTopCornerRadius) > 0.25) {
-        view.layer.cornerRadius = kDKInsShareTopCornerRadius;
+    BOOL floating = DKPrefBool(DKKeySharePanelFloatingSheet);
+    CGFloat radius = floating
+        ? DKSheetRadius(view.bounds.size.width > 0 ? view.bounds.size.width : 420.0,
+                        view.bounds.size.height > 0 ? view.bounds.size.height : 560.0,
+                        DKSheetSide(view.window ? view.window.bounds.size.width : 440.0),
+                        view.window ? view.window.safeAreaInsets.bottom : 34.0)
+        : kDKInsShareTopCornerRadius;
+    if (fabs(view.layer.cornerRadius - radius) > 0.25) {
+        view.layer.cornerRadius = radius;
     }
     view.layer.cornerCurve = kCACornerCurveContinuous;
-    view.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+    view.layer.maskedCorners = floating
+        ? (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner)
+        : (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner);
     view.layer.masksToBounds = YES;
 }
 
@@ -97,7 +115,7 @@ static Class gShareContactWrapperClass, gShareRecipientCellClass, gShareRecentCe
 - (void)prepareLayout {
     [super prepareLayout];
     UICollectionView *list = self.collectionView;
-    _columnWidth = MAX(0.0, (CGRectGetWidth(list.bounds) - 24.0) / 3.0);
+    _columnWidth = MAX(0.0, (CGRectGetWidth(list.bounds) - 2 * kShareSide) / 3.0);
     BOOL filtering = self.query.length != 0;
     NSInteger sectionCount = list.numberOfSections;
     NSMutableArray<NSNumber *> *ends = [NSMutableArray arrayWithCapacity:sectionCount];
@@ -134,7 +152,7 @@ static Class gShareContactWrapperClass, gShareRecipientCellClass, gShareRecentCe
 - (UICollectionViewLayoutAttributes *)attributesForPath:(NSIndexPath *)path gridIndex:(NSInteger)index {
     UICollectionViewLayoutAttributes *attributes = [UICollectionViewLayoutAttributes layoutAttributesForCellWithIndexPath:path];
     if (index < 0) attributes.hidden = YES;
-    else attributes.frame = CGRectMake(12.0 + _columnWidth * (index % 3), 6.0 + kShareContactHeight * (index / 3),
+    else attributes.frame = CGRectMake(kShareSide + _columnWidth * (index % 3), 6.0 + kShareContactHeight * (index / 3),
                                        _columnWidth, kShareContactHeight);
     return attributes;
 }
@@ -213,6 +231,10 @@ static NSIndexPath *DKShareGroupPath(UICollectionView *actions) {
 @property (nonatomic, weak) UIView *actionSlot;
 @property (nonatomic, weak) UICollectionView *contacts;
 @property (nonatomic, weak) UICollectionView *actions;
+@property (nonatomic, weak) UIStackView *actionStack;
+@property (nonatomic) UIEdgeInsets originalMargins;
+@property (nonatomic) BOOL originalRelativeMargins;
+@property (nonatomic) CGFloat originalSpacing;
 @property (nonatomic, strong) DKInsShareGrid *grid;
 @property (nonatomic, strong) UICollectionViewLayout *nativeLayout;
 @property (nonatomic, copy) NSArray<NSLayoutConstraint *> *nativeHeights;
@@ -237,6 +259,7 @@ static NSIndexPath *DKShareGroupPath(UICollectionView *actions) {
 - (void)layoutContacts;
 - (void)syncCloseButtonIn:(AWESharePanelViewController *)panel;
 - (void)invalidateNames;
+- (void)restoreActions;
 - (void)restore;
 @end
 
@@ -284,14 +307,14 @@ static void DKShareStyleInsContact(UICollectionViewCell *cell);
         [visibleCell layoutIfNeeded];
         DKShareStyleInsContact(visibleCell);
     }
-    const CGFloat inset = 18.0, gap = 8.0;
+    const CGFloat inset = kShareSide, gap = 8.0;
     CGFloat y = (kShareSearchHeight - kShareControlSide) * 0.5;
     CGFloat groupX = width - inset - kShareControlSide;
     CGRect searchFrame = CGRectMake(inset, y, MAX(0.0, groupX - gap - inset), kShareControlSide);
     CGRect groupFrame = CGRectMake(groupX, y, kShareControlSide, kShareControlSide);
     if (!CGRectEqualToRect(self.search.frame, searchFrame)) self.search.frame = searchFrame;
     if (!CGRectEqualToRect(self.group.frame, groupFrame)) self.group.frame = groupFrame;
-    self.empty.frame = CGRectMake(18.0, kShareSearchHeight + 16.0, MAX(0.0, width - 36.0), 30.0);
+    self.empty.frame = CGRectMake(inset, kShareSearchHeight + 16.0, MAX(0.0, width - 2 * inset), 30.0);
 }
 
 - (void)syncCloseButtonIn:(AWESharePanelViewController *)panel {
@@ -366,7 +389,20 @@ static void DKShareStyleInsContact(UICollectionViewCell *cell);
     [delegate collectionView:list didSelectItemAtIndexPath:path];
 }
 
+- (void)restoreActions {
+    UIStackView *stack = self.actionStack;
+    if (!stack) return;
+    stack.layoutMarginsRelativeArrangement = self.originalRelativeMargins;
+    stack.layoutMargins = self.originalMargins;
+    UICollectionViewLayout *layout = self.actions.collectionViewLayout;
+    if ([layout isKindOfClass:UICollectionViewFlowLayout.class]) {
+        ((UICollectionViewFlowLayout *)layout).minimumLineSpacing = self.originalSpacing;
+    }
+    self.actionStack = nil;
+}
+
 - (void)restore {
+    [self restoreActions];
     [self syncCloseButtonIn:nil];
     [self.search resignFirstResponder];
     [self.search removeFromSuperview];
@@ -426,6 +462,7 @@ static UICollectionView *DKShareFindContacts(UIView *view) {
 
 static void DKShareBindActions(DKInsShareState *state, UIStackView *stack) {
     if ([state.actions isDescendantOfView:stack] && !state.actionSlot.hidden) return;
+    [state restoreActions];
     state.actions = nil;
     state.actionSlot = nil;
     [state.divider removeFromSuperview];
@@ -439,6 +476,38 @@ static void DKShareBindActions(DKInsShareState *state, UIStackView *stack) {
             [slot addSubview:state.divider];
             return;
         }
+    }
+}
+
+// 功能栏是内层 UIStackView 的 arrangedSubview，直接改列表 frame 会被下一次布局覆盖。
+static void DKShareAlignInsActions(DKInsShareState *state) {
+    UICollectionView *list = state.actions;
+    UIStackView *stack = (UIStackView *)list.superview;
+    if (state.actionStack != stack) [state restoreActions];
+    if (![stack isKindOfClass:UIStackView.class] || ![stack.arrangedSubviews containsObject:list]) return;
+    AWESharePanelFunctionCell *cell = (AWESharePanelFunctionCell *)list.visibleCells.firstObject;
+    if (![cell isKindOfClass:%c(AWESharePanelFunctionCell)] || !cell.imageView.superview) return;
+    CGFloat item = CGRectGetWidth(cell.bounds);
+    CGFloat icon = CGRectGetWidth(cell.imageView.bounds);
+    CGFloat width = CGRectGetWidth(stack.bounds);
+    if (icon <= 0 || item < icon || width < 2 * item) return;
+    UICollectionViewFlowLayout *flow = [list.collectionViewLayout isKindOfClass:UICollectionViewFlowLayout.class]
+        ? (UICollectionViewFlowLayout *)list.collectionViewLayout : nil;
+    if (!state.actionStack) {
+        state.actionStack = stack;
+        state.originalMargins = stack.layoutMargins;
+        state.originalRelativeMargins = stack.layoutMarginsRelativeArrangement;
+        state.originalSpacing = flow.minimumLineSpacing;
+    }
+    CGFloat leading = CGRectGetMinX([state.search convertRect:state.search.bounds toView:stack]);
+    CGFloat iconInset = CGRectGetMinX([cell.imageView convertRect:cell.imageView.bounds toView:cell]);
+    DKShareRowLayout row = DKShareActionRow(width, item, leading, iconInset);
+    UIEdgeInsets margins = state.originalRelativeMargins ? state.originalMargins : UIEdgeInsetsZero;
+    margins.left = margins.right = row.frameX;
+    if (!UIEdgeInsetsEqualToEdgeInsets(stack.layoutMargins, margins)) stack.layoutMargins = margins;
+    if (!stack.layoutMarginsRelativeArrangement) stack.layoutMarginsRelativeArrangement = YES;
+    if (flow && fabs(flow.minimumLineSpacing - row.spacing) > .01) {
+        flow.minimumLineSpacing = row.spacing;
     }
 }
 
@@ -596,6 +665,13 @@ static void DKShareSyncInsPanel(AWESharePanelViewController *panel) {
     if (container) objc_setAssociatedObject(container, &kShareContainerKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     // 图一 1:1 大弧度连续平滑倒角（34pt）：统一约束面板与宿主 DUXVisualEffectView 顶边载体
     DKShareApplyLargeTopCorner(panel.view, state.savedCorners);
+    if (state.tint) {
+        BOOL floating = DKPrefBool(DKKeySharePanelFloatingSheet);
+        state.tint.layer.cornerRadius = panel.view.layer.cornerRadius;
+        state.tint.layer.maskedCorners = floating
+            ? (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner)
+            : (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner);
+    }
     UIView *containerRoot = container.viewIfLoaded;
     for (UIView *cur = panel.view.superview; containerRoot && cur && cur != containerRoot; cur = cur.superview) {
         if ([cur isKindOfClass:UIVisualEffectView.class] || cur.layer.cornerRadius > 0.5 || cur.superview == containerRoot) {
@@ -641,12 +717,15 @@ static void DKShareSyncInsPanel(AWESharePanelViewController *panel) {
     CGFloat titleWidth = CGRectGetWidth(state.grabber.superview.bounds);
     state.grabber.frame = CGRectMake(round((titleWidth - 32.0) * 0.5), 7.0, 32.0, 4.0);
     CGFloat lineWidth = CGRectGetWidth(state.actionSlot.bounds);
-    state.divider.frame = CGRectMake(18.0, 3.0, MAX(0.0, lineWidth - 36.0), 1.0 / MAX(1.0, panel.view.traitCollection.displayScale));
+    state.divider.frame = CGRectMake(kShareSide, 3.0, MAX(0.0, lineWidth - 2 * kShareSide), 1.0 / MAX(1.0, panel.view.traitCollection.displayScale));
     if (firstLayout) {
         [state.grid invalidateLayout];
         [state.contacts layoutIfNeeded];
     }
     [state layoutContacts];
+    DKShareAlignInsActions(state);
+    DKShareInsSyncDarkInkInView(container.viewIfLoaded ?: panel.view,
+                                DKInsPageInterfaceStyle(panel.view) == UIUserInterfaceStyleDark, 0);
 }
 
 static void DKShareScheduleSync(AWESharePanelViewController *panel) {
@@ -835,8 +914,171 @@ static DKInsContactGeometry *DKShareRememberContactGeometry(UIView *view) {
     return geometry;
 }
 
+static char kShareInsInkOrigColorKey;
+static char kShareInsInkAppliedColorKey;
+static char kShareInsInkOrigAttrKey;
+static char kShareInsInkAppliedAttrKey;
+
+static UIColor *DKShareInsRemapDarkInk(UIColor *cur, UITraitCollection *traits) {
+    if (!cur) return nil;
+    UIColor *resolved = traits ? [cur resolvedColorWithTraitCollection:traits] : cur;
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    BOOL ok = [resolved getRed:&r green:&g blue:&b alpha:&a];
+    if (!ok) {
+        CGFloat w = 0;
+        ok = [resolved getWhite:&w alpha:&a];
+        r = g = b = w;
+    }
+    if (!ok || a <= 0.05) return nil;
+    CGFloat chroma = MAX(r, MAX(g, b)) - MIN(r, MIN(g, b));
+    CGFloat lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    // 严格保留彩色副标题（如火花 1236 橙色），仅提亮深色中性文字
+    if (chroma > 0.16 || lum >= 0.58) return nil;
+    if (lum < 0.30) return [UIColor colorWithWhite:1.0 alpha:MAX(a, 0.94)];
+    return [UIColor colorWithWhite:1.0 alpha:MAX(a * 0.85, 0.70)];
+}
+
+static NSAttributedString *DKShareInsRemapDarkAttr(NSAttributedString *attr, UITraitCollection *traits, BOOL *changedOut) {
+    if (![attr isKindOfClass:NSAttributedString.class] || attr.length == 0) return nil;
+    __block NSMutableAttributedString *mut = nil;
+    NSRange full = NSMakeRange(0, attr.length);
+    [attr enumerateAttribute:NSForegroundColorAttributeName inRange:full options:0
+                  usingBlock:^(id val, NSRange range, __unused BOOL *stop) {
+        UIColor *col = [val isKindOfClass:UIColor.class] ? (UIColor *)val : nil;
+        if (!col) return;
+        UIColor *mapped = DKShareInsRemapDarkInk(col, traits);
+        if (mapped) {
+            if (!mut) mut = [attr mutableCopy];
+            [mut addAttribute:NSForegroundColorAttributeName value:mapped range:range];
+        }
+    }];
+    NSString *ctFgKey = (__bridge NSString *)kCTForegroundColorAttributeName;
+    [attr enumerateAttribute:ctFgKey inRange:full options:0
+                  usingBlock:^(id val, NSRange range, __unused BOOL *stop) {
+        if (!val) return;
+        UIColor *col = nil;
+        if ([val isKindOfClass:UIColor.class]) {
+            col = (UIColor *)val;
+        } else if (CFGetTypeID((__bridge CFTypeRef)val) == CGColorGetTypeID()) {
+            col = [UIColor colorWithCGColor:(__bridge CGColorRef)val];
+        }
+        if (!col) return;
+        UIColor *mapped = DKShareInsRemapDarkInk(col, traits);
+        if (mapped) {
+            if (!mut) mut = [attr mutableCopy];
+            [mut addAttribute:ctFgKey value:(__bridge id)mapped.CGColor range:range];
+            [mut addAttribute:NSForegroundColorAttributeName value:mapped range:range];
+        }
+    }];
+    if (changedOut) *changedOut = (mut != nil);
+    return mut;
+}
+
+static void DKShareInsSyncDarkInkInView(UIView *view, BOOL dark, NSUInteger depth) {
+    if (!view || depth > 14) return;
+    NSString *cls = NSStringFromClass(view.class);
+    if ([cls isEqualToString:@"DKGlassFlexView"]) return;
+    if ([view isKindOfClass:UILabel.class]) {
+        UILabel *label = (UILabel *)view;
+        if (!dark) {
+            UIColor *orig = objc_getAssociatedObject(label, &kShareInsInkOrigColorKey);
+            if (orig) {
+                label.textColor = orig;
+                objc_setAssociatedObject(label, &kShareInsInkOrigColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(label, &kShareInsInkAppliedColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            NSAttributedString *origAttr = objc_getAssociatedObject(label, &kShareInsInkOrigAttrKey);
+            if (origAttr) {
+                label.attributedText = origAttr;
+                objc_setAssociatedObject(label, &kShareInsInkOrigAttrKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(label, &kShareInsInkAppliedAttrKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            return;
+        }
+        UITraitCollection *traits = label.traitCollection;
+        UIColor *cur = label.textColor;
+        UIColor *applied = objc_getAssociatedObject(label, &kShareInsInkAppliedColorKey);
+        if (cur && (!applied || ![cur isEqual:applied])) {
+            UIColor *mapped = DKShareInsRemapDarkInk(cur, traits);
+            if (mapped) {
+                if (!objc_getAssociatedObject(label, &kShareInsInkOrigColorKey)) {
+                    objc_setAssociatedObject(label, &kShareInsInkOrigColorKey, cur, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                objc_setAssociatedObject(label, &kShareInsInkAppliedColorKey, mapped, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(label, &kShareInsInkAppliedAttrKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                label.textColor = mapped;
+            }
+        }
+        NSAttributedString *curAttr = label.attributedText;
+        NSAttributedString *appliedAttr = objc_getAssociatedObject(label, &kShareInsInkAppliedAttrKey);
+        if (curAttr.length > 0 && (!appliedAttr || ![curAttr isEqualToAttributedString:appliedAttr])) {
+            BOOL changed = NO;
+            NSAttributedString *mappedAttr = DKShareInsRemapDarkAttr(curAttr, traits, &changed);
+            if (changed && mappedAttr) {
+                if (!objc_getAssociatedObject(label, &kShareInsInkOrigAttrKey)) {
+                    objc_setAssociatedObject(label, &kShareInsInkOrigAttrKey, [curAttr copy], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                objc_setAssociatedObject(label, &kShareInsInkAppliedAttrKey, [mappedAttr copy], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                label.attributedText = mappedAttr;
+            }
+        }
+        return;
+    }
+    if ([cls containsString:@"YYLabel"]
+        && [view respondsToSelector:@selector(attributedText)]
+        && [view respondsToSelector:@selector(setAttributedText:)]) {
+        if (!dark) {
+            UIColor *orig = objc_getAssociatedObject(view, &kShareInsInkOrigColorKey);
+            if (orig && [view respondsToSelector:@selector(setTextColor:)]) {
+                ((void (*)(id, SEL, id))objc_msgSend)(view, @selector(setTextColor:), orig);
+                objc_setAssociatedObject(view, &kShareInsInkOrigColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(view, &kShareInsInkAppliedColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            NSAttributedString *origAttr = objc_getAssociatedObject(view, &kShareInsInkOrigAttrKey);
+            if (origAttr) {
+                ((void (*)(id, SEL, id))objc_msgSend)(view, @selector(setAttributedText:), origAttr);
+                objc_setAssociatedObject(view, &kShareInsInkOrigAttrKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(view, &kShareInsInkAppliedAttrKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            return;
+        }
+        UITraitCollection *traits = view.traitCollection;
+        if ([view respondsToSelector:@selector(textColor)] && [view respondsToSelector:@selector(setTextColor:)]) {
+            UIColor *cur = ((id (*)(id, SEL))objc_msgSend)(view, @selector(textColor));
+            UIColor *applied = objc_getAssociatedObject(view, &kShareInsInkAppliedColorKey);
+            if ([cur isKindOfClass:UIColor.class] && (!applied || ![cur isEqual:applied])) {
+                UIColor *mapped = DKShareInsRemapDarkInk(cur, traits);
+                if (mapped) {
+                    if (!objc_getAssociatedObject(view, &kShareInsInkOrigColorKey)) {
+                        objc_setAssociatedObject(view, &kShareInsInkOrigColorKey, cur, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    }
+                    objc_setAssociatedObject(view, &kShareInsInkAppliedColorKey, mapped, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    ((void (*)(id, SEL, id))objc_msgSend)(view, @selector(setTextColor:), mapped);
+                }
+            }
+        }
+        NSAttributedString *curAttr = ((id (*)(id, SEL))objc_msgSend)(view, @selector(attributedText));
+        NSAttributedString *appliedAttr = objc_getAssociatedObject(view, &kShareInsInkAppliedAttrKey);
+        if ([curAttr isKindOfClass:NSAttributedString.class] && curAttr.length > 0
+            && (!appliedAttr || ![curAttr isEqualToAttributedString:appliedAttr])) {
+            BOOL changed = NO;
+            NSAttributedString *mappedAttr = DKShareInsRemapDarkAttr(curAttr, traits, &changed);
+            if (changed && mappedAttr) {
+                if (!objc_getAssociatedObject(view, &kShareInsInkOrigAttrKey)) {
+                    objc_setAssociatedObject(view, &kShareInsInkOrigAttrKey, [curAttr copy], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                objc_setAssociatedObject(view, &kShareInsInkAppliedAttrKey, [mappedAttr copy], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                ((void (*)(id, SEL, id))objc_msgSend)(view, @selector(setAttributedText:), mappedAttr);
+            }
+        }
+        return;
+    }
+    for (UIView *sub in view.subviews) DKShareInsSyncDarkInkInView(sub, dark, depth + 1);
+}
+
 static void DKShareRestoreInsContact(UICollectionViewCell *cell) {
     if (!cell) return;
+    DKShareInsSyncDarkInkInView(cell.contentView, NO, 0);
     DKShareDetachBoundsWatchers(cell);
     NSArray<DKInsContactGeometry *> *saved = objc_getAssociatedObject(cell, &kShareContactGeometryKey);
     if (!saved) return;
@@ -1039,6 +1281,7 @@ static void DKShareStyleInsContact(UICollectionViewCell *cell) {
         }
     }];
     [CATransaction commit];
+    DKShareInsSyncDarkInkInView(cell.contentView, DKInsPageInterfaceStyle(cell) == UIUserInterfaceStyleDark, 0);
     objc_setAssociatedObject(cell, &kShareRestylingCellKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(cell, &kShareContactGeometryKey, saved, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (watchers.count > 0) {
@@ -1190,58 +1433,58 @@ static BOOL DKShareCellInInsGrid(UICollectionViewCell *cell) {
 }
 
 %group DKInsShareRecipientCell
-%hook DKInsShareContactCell
+%hook DKInsShareRecipientCellTarget
 - (void)applyLayoutAttributes:(UICollectionViewLayoutAttributes *)layoutAttributes {
     %orig;
-    if (DKShareCellInInsGrid(self)) [self setNeedsLayout];
+    if (DKShareCellInInsGrid((UICollectionViewCell *)self)) [(UICollectionViewCell *)self setNeedsLayout];
 }
 - (void)layoutSubviews {
-    if (DKShareCellInInsGrid(self)) {
+    if (DKShareCellInInsGrid((UICollectionViewCell *)self)) {
         BOOL prevAnim = [UIView areAnimationsEnabled];
         [UIView setAnimationsEnabled:NO];
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
-        DKShareRestoreInsContact(self);
+        DKShareRestoreInsContact((UICollectionViewCell *)self);
         %orig;
-        DKShareStyleInsContact(self);
+        DKShareStyleInsContact((UICollectionViewCell *)self);
         [CATransaction commit];
         [UIView setAnimationsEnabled:prevAnim];
         return;
     }
-    DKShareRestoreInsContact(self);
+    DKShareRestoreInsContact((UICollectionViewCell *)self);
     %orig;
 }
 - (void)prepareForReuse {
-    DKShareRestoreInsContact(self);
+    DKShareRestoreInsContact((UICollectionViewCell *)self);
     %orig;
 }
 %end
 %end
 
 %group DKInsShareRecentCell
-%hook DKInsShareContactCell
+%hook DKInsShareRecentCellTarget
 - (void)applyLayoutAttributes:(UICollectionViewLayoutAttributes *)layoutAttributes {
     %orig;
-    if (DKShareCellInInsGrid(self)) [self setNeedsLayout];
+    if (DKShareCellInInsGrid((UICollectionViewCell *)self)) [(UICollectionViewCell *)self setNeedsLayout];
 }
 - (void)layoutSubviews {
-    if (DKShareCellInInsGrid(self)) {
+    if (DKShareCellInInsGrid((UICollectionViewCell *)self)) {
         BOOL prevAnim = [UIView areAnimationsEnabled];
         [UIView setAnimationsEnabled:NO];
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
-        DKShareRestoreInsContact(self);
+        DKShareRestoreInsContact((UICollectionViewCell *)self);
         %orig;
-        DKShareStyleInsContact(self);
+        DKShareStyleInsContact((UICollectionViewCell *)self);
         [CATransaction commit];
         [UIView setAnimationsEnabled:prevAnim];
         return;
     }
-    DKShareRestoreInsContact(self);
+    DKShareRestoreInsContact((UICollectionViewCell *)self);
     %orig;
 }
 - (void)prepareForReuse {
-    DKShareRestoreInsContact(self);
+    DKShareRestoreInsContact((UICollectionViewCell *)self);
     %orig;
 }
 %end
@@ -1253,6 +1496,6 @@ static BOOL DKShareCellInInsGrid(UICollectionViewCell *cell) {
     gShareRecentCellClass = NSClassFromString(@"AWEIMShareImpl.ShareContactListRecentShareCell");
     %init(DKInsShareSheet);
     if (gShareContactWrapperClass) { %init(DKInsShareWrapper, DKInsShareContacts = gShareContactWrapperClass); }
-    if (gShareRecipientCellClass) { %init(DKInsShareRecipientCell, DKInsShareContactCell = gShareRecipientCellClass); }
-    if (gShareRecentCellClass) { %init(DKInsShareRecentCell, DKInsShareContactCell = gShareRecentCellClass); }
+    if (gShareRecipientCellClass) { %init(DKInsShareRecipientCell, DKInsShareRecipientCellTarget = gShareRecipientCellClass); }
+    if (gShareRecentCellClass) { %init(DKInsShareRecentCell, DKInsShareRecentCellTarget = gShareRecentCellClass); }
 }

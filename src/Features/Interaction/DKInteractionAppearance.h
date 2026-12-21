@@ -29,6 +29,7 @@ CGFloat DKInteractionAppearanceOffset(UIView *stack);
 
 /// 右侧栈的行是否因显示方式为「移除」而收拢：行内是互动按钮、头像或听音乐组件且对应项为移除。
 BOOL DKInteractionRowRemoved(UIView *row);
+UIView *DKActiveListenEntry(UIViewController *page);
 
 /// 设置改变后立即刷新当前页面上的播放交互层。
 void DKInteractionAppearanceRefresh(void);

@@ -1,3 +1,7 @@
+#import "DKInstagramRuntimeBridge.h"
+#import "DKElementRowHiding.h"
+#import "DKMediaSaveRuntime.h"
+#import <objc/runtime.h>
 //
 //  DKInteractionAppearance.xm
 //  DYKiller
@@ -114,6 +118,57 @@ static BOOL DKInteractionContainsVisibleClass(UIView *view, NSString *className)
 
 // 听音乐组件：AWEMusicCoverButton 的父视图，覆盖听抖音、拍同款、音乐详情唱片、玩同款等样式。
 // 容器内若同时展示「取消静音」按钮，跳过该容器以免误伤取消静音入口。
+static char kDKListenBinding, kDKRailPlate;
+
+// The native listen view also owns an AWEMusicCoverButton. A cover alone
+// (record, template or shoot-same) does not establish listen eligibility.
+static BOOL DKListenSurface(UIView *view) {
+    if (DKInteractionIsClass(view, @"AWEPlayInteractionListenFeedView")) return YES;
+    if (!DKInteractionIsClass(view, @"AWEPlayInteractionSingleSongMusicStyleView")) return NO;
+    for (UIView *child in view.subviews) {
+        if (child.hidden || child.alpha < .01) continue;
+        if ([child.accessibilityLabel isEqualToString:@"听抖音"] ||
+            ([child isKindOfClass:UILabel.class] && [((UILabel *)child).text isEqualToString:@"听抖音"])) return YES;
+    }
+    return NO;
+}
+
+UIView *DKActiveListenEntry(UIViewController *page) {
+    AWEPlayInteractionViewController *vc = (id)page;
+    if (![vc respondsToSelector:@selector(rightContainerView)] || !vc.viewIfLoaded.window) return nil;
+    id model = DKInsEffectiveModelForInteraction(page);
+    if (!model) return nil;
+    NSMutableArray *covers = [NSMutableArray array];
+    DKInteractionCollectViews(vc.rightContainerView, @"AWEMusicCoverButton", covers);
+    for (UIControl *cover in covers) {
+        UIView *entry = cover.superview;
+        if (!DKListenSurface(entry) || entry.hidden || cover.hidden || !cover.enabled || !cover.window) continue;
+        NSHashTable *bound = objc_getAssociatedObject(entry, &kDKListenBinding);
+        if (bound && ![bound containsObject:model]) continue;
+        if ((cover.allControlEvents & UIControlEventTouchUpInside) && cover.allTargets.count) return cover;
+        for (UIGestureRecognizer *tap in entry.gestureRecognizers)
+            if ([tap isKindOfClass:UITapGestureRecognizer.class] && tap.enabled) return entry;
+    }
+    return nil;
+}
+
+%group DKListenBinding
+%hook AWEPlayInteractionListenFeedView
+- (void)updateLayoutWithModel:(id)model context:(id)context {
+    %orig;
+    NSHashTable *bound = [NSHashTable hashTableWithOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality];
+    if (model) [bound addObject:model];
+    objc_setAssociatedObject(self, &kDKListenBinding, bound, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    UIView *row = self.superview;
+    while (row && ![row isKindOfClass:%c(AWEBaseElementView)]) row = row.superview;
+    if (row) {
+        DKElementRowSync(row);
+        [row.superview setNeedsLayout];
+    }
+}
+%end
+%end
+
 static void DKInteractionCollectMusic(UIView *stack, NSMutableArray<UIView *> *result) {
     NSMutableArray<UIView *> *covers = [NSMutableArray array];
     DKInteractionCollectViews(stack, @"AWEMusicCoverButton", covers);
@@ -140,7 +195,7 @@ static void DKInteractionCollectClickTargets(UIView *stack, NSMutableArray<UIVie
     if (DKPrefDisplayMode(DKKeyAvatarDisplay) != DKDisplayModeRemove && !DKInstagramCleansRightAvatarMusic()) {
         DKInteractionCollectViews(stack, @"AWEPlayInteractionUserProfileContainerView", result);
     }
-    if (DKPrefDisplayMode(DKKeyMusicDisplay) != DKDisplayModeRemove && !DKInstagramCleansRightAvatarMusic()) {
+    if (DKPrefDisplayMode(DKKeyMusicDisplay) != DKDisplayModeRemove) {
         DKInteractionCollectMusic(stack, result);
     }
 }
@@ -226,13 +281,42 @@ static UILabel *DKInteractionButtonLabel(AWEFeedVideoButton *button) {
     return nil;
 }
 
+static UIView *DKInteractionButtonIconHost(AWEFeedVideoButton *button) {
+    Class containerCls = NSClassFromString(@"AWEFeedVideoButtonContainerView");
+    if (containerCls) {
+        for (UIView *subview in button.subviews) {
+            if ([subview isKindOfClass:containerCls] && !subview.hidden && !CGRectIsEmpty(subview.bounds)) {
+                return subview;
+            }
+        }
+    }
+    return DKInteractionButtonImage(button);
+}
+
+static BOOL DKInteractionSeparateGlassActive(void) {
+    return DKPrefBool(DKKeyRightRailGlass)
+        && DKPrefBool(DKKeyRightRailSeparateGlass)
+        && DKPrefDisplayMode(DKKeyInteractionDisplay) == DKDisplayModeShow
+        && (DKInteractionAlpha(DKKeyInteractionIconAlpha) > .01 || DKInteractionAlpha(DKKeyInteractionLabelAlpha) > .01);
+}
+
 static void DKInteractionApplyButton(AWEFeedVideoButton *button) {
     if (!button) return;
     DKDisplayMode display = DKPrefDisplayMode(DKKeyInteractionDisplay);
     CGFloat visibleFactor = display == DKDisplayModeShow ? DKInteractionAlpha(DKKeyInteractionIconAlpha) : 0.0;
     CGFloat labelFactor = display == DKDisplayModeShow ? DKInteractionAlpha(DKKeyInteractionLabelAlpha) : 0.0;
-    DKAdjustAlpha(DKInteractionButtonImage(button), visibleFactor);
-    DKAdjustAlpha(DKInteractionButtonLabel(button), labelFactor);
+    UIImageView *img = DKInteractionButtonImage(button);
+    UILabel *lbl = DKInteractionButtonLabel(button);
+    DKAdjustAlpha(img, visibleFactor);
+    DKAdjustAlpha(lbl, labelFactor);
+    BOOL separate = DKInteractionSeparateGlassActive();
+    UIView *iconHost = DKInteractionButtonIconHost(button);
+    if (iconHost) {
+        DKAdjustTransform(iconHost, separate ? CGAffineTransformMakeTranslation(0.0, -2.0) : CGAffineTransformIdentity);
+    }
+    if (lbl) {
+        DKAdjustTransform(lbl, separate ? CGAffineTransformMakeTranslation(0.0, 4.0) : CGAffineTransformIdentity);
+    }
     DKInteractionAppearanceApplySmartButton(button);
 }
 
@@ -307,8 +391,106 @@ void DKInteractionAppearanceRestoreSmartStack(AWEElementStackView *stack) {
     }
 }
 
+// A non-arranged subview keeps the host's hit testing, row order and animations intact.
+// In separate mode, each glass backdrop is a clean circle behind the icon only, leaving
+// the count label outside below it with generous vertical breathing room.
+static void DKSyncRailGlass(AWEElementStackView *stack, NSArray *buttons, NSArray *custom) {
+    NSMutableArray<UIVisualEffectView *> *plates = objc_getAssociatedObject(stack, &kDKRailPlate);
+    BOOL separate = buttons && DKPrefBool(DKKeyRightRailSeparateGlass);
+    NSMutableArray<NSValue *> *rows = separate ? [NSMutableArray array] : nil;
+    CGRect span = CGRectNull;
+    CGFloat interactionScale = DKInteractionScale(DKKeyInteractionScale);
+    if (buttons && DKPrefBool(DKKeyRightRailGlass) && DKPrefDisplayMode(DKKeyInteractionDisplay) == DKDisplayModeShow
+        && (DKInteractionAlpha(DKKeyInteractionIconAlpha) > .01 || DKInteractionAlpha(DKKeyInteractionLabelAlpha) > .01)) {
+        for (UIView *view in [buttons arrayByAddingObjectsFromArray:custom]) {
+            UIView *v = view;
+            while (v && v != stack && !v.hidden && v.alpha > .01 && ![gDKInteractionSmartHiddenViews containsObject:v]) v = v.superview;
+            if (v != stack || CGRectIsEmpty(view.bounds)) continue;
+            BOOL isCustom = [custom containsObject:view];
+            CGRect r;
+            if (separate) {
+                UIView *iconTarget = nil;
+                if (isCustom) {
+                    id iv = DKInteractionValue(view, @"iconView");
+                    if ([iv isKindOfClass:UIView.class] && !((UIView *)iv).hidden && !CGRectIsEmpty(((UIView *)iv).bounds)) {
+                        iconTarget = (UIView *)iv;
+                    } else {
+                        id hit = DKInteractionValue(view, @"hitButton");
+                        if ([hit isKindOfClass:UIView.class] && !CGRectIsEmpty(((UIView *)hit).bounds)) iconTarget = (UIView *)hit;
+                    }
+                } else {
+                    iconTarget = DKInteractionButtonImage((AWEFeedVideoButton *)view) ?: DKInteractionButtonIconHost((AWEFeedVideoButton *)view);
+                }
+                if (!iconTarget || CGRectIsEmpty(iconTarget.bounds)) iconTarget = view;
+                r = [iconTarget convertRect:iconTarget.bounds toView:stack];
+                if (CGRectIsEmpty(r)) continue;
+                [rows addObject:[NSValue valueWithCGRect:r]];
+                span = CGRectUnion(span, r);
+            } else {
+                r = [view convertRect:view.bounds toView:stack];
+                if (isCustom) {
+                    CGFloat cx = CGRectIsNull(span) ? CGRectGetMaxX(r) - MIN(r.size.width, 58.) * .5 : CGRectGetMidX(span);
+                    r.origin.x = cx - 20.;
+                    r.size.width = 40.;
+                }
+                span = CGRectUnion(span, r);
+            }
+        }
+    }
+    NSUInteger count = CGRectIsNull(span) ? 0 : separate ? rows.count : 1;
+    while (plates.count > count) {
+        [plates.lastObject removeFromSuperview];
+        [plates removeLastObject];
+    }
+    if (!count) {
+        if (plates) objc_setAssociatedObject(stack, &kDKRailPlate, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    if (!plates) {
+        plates = [NSMutableArray arrayWithCapacity:count];
+        objc_setAssociatedObject(stack, &kDKRailPlate, plates, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    CGFloat maxX = CGRectGetMaxX(stack.bounds);
+    CGFloat connectedWidth = MIN(span.size.width, MAX(0., 2. * (maxX - CGRectGetMidX(span)) - 6.));
+    for (NSUInteger i = 0; i < count; i++) {
+        if (i >= plates.count) {
+            UIVisualEffect *effect;
+            if (@available(iOS 26.0, *)) effect = [UIGlassEffect effectWithStyle:UIGlassEffectStyleClear];
+            else effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark];
+            UIVisualEffectView *plate = [[UIVisualEffectView alloc] initWithEffect:effect];
+            plate.userInteractionEnabled = NO;
+            plate.accessibilityElementsHidden = YES;
+            plate.clipsToBounds = YES;
+            plate.layer.cornerCurve = kCACornerCurveContinuous;
+            if (@available(iOS 26.0, *)) plate.cornerConfiguration = [UICornerConfiguration capsuleConfiguration];
+            [plates addObject:plate];
+        }
+        UIVisualEffectView *plate = plates[i];
+        if (plate.superview != stack || stack.subviews[i] != plate) [stack insertSubview:plate atIndex:i];
+        CGRect frame;
+        if (separate) {
+            CGRect iconRect = rows[i].CGRectValue;
+            CGFloat cx = CGRectGetMidX(iconRect);
+            CGFloat cy = CGRectGetMidY(iconRect);
+            CGFloat maxDiameter = MAX(32.0, 2.0 * (maxX - cx) - 6.0);
+            CGFloat iconMax = MAX(iconRect.size.width, iconRect.size.height);
+            CGFloat targetDiameter = MAX(44.0 * interactionScale, iconMax + 8.0);
+            CGFloat d = MIN(targetDiameter, maxDiameter);
+            frame = CGRectMake(cx - d * 0.5, cy - d * 0.5, d, d);
+        } else {
+            CGFloat pad = 6.0;
+            frame = CGRectMake(CGRectGetMidX(span) - connectedWidth * 0.5, span.origin.y - pad,
+                               connectedWidth, span.size.height + 2.0 * pad);
+        }
+        if (!CGRectEqualToRect(plate.frame, frame)) plate.frame = frame;
+        CGFloat radius = MIN(frame.size.width, frame.size.height) * 0.5;
+        if (plate.layer.cornerRadius != radius) plate.layer.cornerRadius = radius;
+    }
+}
+
 void DKInteractionAppearanceApplyStack(AWEElementStackView *stack) {
     if (!DKInteractionIsRightStack(stack)) {
+        DKSyncRailGlass(stack, nil, nil);
         DKInteractionAppearanceRestoreSmartStack(stack);
         return;
     }
@@ -350,8 +532,26 @@ void DKInteractionAppearanceApplyStack(AWEElementStackView *stack) {
     DKAdjustStackRows(stack, DKStackEdgeRight,
                       ^CGFloat(UIView *row) { return nativeScale ? 1.0 : DKInteractionRowScale(row); },
                       ^CGFloat(UIView *row) { return DKInteractionRowContentBottom(row); });
+    if (DKInteractionSeparateGlassActive()) {
+        // 拉开独立圆形液态玻璃按钮之间的纵向间距（底行锚定不动，上方行依次上提）。
+        CGFloat extraGap = 7.0 * DKInteractionScale(DKKeyInteractionScale);
+        CGFloat extraShift = 0.0;
+        BOOL seenBottom = NO;
+        for (UIView *row in stack.arrangedSubviews.reverseObjectEnumerator) {
+            if (row.hidden) continue;
+            if (seenBottom) {
+                extraShift -= extraGap;
+                CGAffineTransform t = row.transform;
+                t.ty += extraShift;
+                DKAdjustTransform(row, t);
+            } else {
+                seenBottom = YES;
+            }
+        }
+    }
     // 上移整栈：栈的 bounds 随之上移，命中范围与显示一致；父视图不裁剪且高度覆盖上移范围。
     DKAdjustTransform(stack, CGAffineTransformMakeTranslation(0, -DKInteractionAppearanceOffset(stack)));
+    DKSyncRailGlass(stack, buttons, customRows);
 }
 
 #pragma mark - 移除
@@ -371,7 +571,13 @@ BOOL DKInteractionRowRemoved(UIView *row) {
                     || DKInteractionIsClass(row, @"DKInsRepostRowView")
                     || DKInteractionIsClass(row, @"DKInsMoreRowView"))) return YES;
     if (avatar && DKInteractionContainsClass(row, @"AWEPlayInteractionUserProfileContainerView")) return YES;
-    return music && DKInteractionContainsClass(row, @"AWEMusicCoverButton");
+    if (!music || !DKInteractionContainsClass(row, @"AWEMusicCoverButton")) return NO;
+    if (insClean && DKPrefDisplayMode(DKKeyMusicDisplay) != DKDisplayModeRemove) {
+        NSMutableArray *views = [NSMutableArray array];
+        DKInteractionCollectMusic(row, views);
+        for (UIView *view in views) if (DKListenSurface(view) && !view.hidden) return NO;
+    }
+    return YES;
 }
 
 #pragma mark - 命中让位
@@ -480,5 +686,8 @@ __attribute__((constructor)) static void DKInteractionRegisterSmartRefresh(void)
 }
 
 %ctor {
+    if (DKMediaMethod(NSClassFromString(@"AWEPlayInteractionListenFeedView"), @selector(updateLayoutWithModel:context:), "v@@")) {
+        %init(DKListenBinding);
+    }
     %init;
 }

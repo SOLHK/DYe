@@ -37,8 +37,8 @@ endif
 include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = Dye
-Dye_FILES = $(shell find src $(Dye_SOURCE_EXCLUSIONS) -type f \( -name '*.m' -o -name '*.mm' -o -name '*.x' -o -name '*.xm' -o -name '*.c' -o -name '*.cc' -o -name '*.cpp' \) -print | sort)
-Dye_INCLUDE_DIRS = $(shell find src -type d | sort)
+Dye_FILES := $(shell find src $(Dye_SOURCE_EXCLUSIONS) -type f \( -name '*.m' -o -name '*.mm' -o -name '*.x' -o -name '*.xm' -o -name '*.c' -o -name '*.cc' -o -name '*.cpp' \) -print | sort)
+Dye_INCLUDE_DIRS := $(shell find src -type d | sort)
 Dye_CFLAGS = -fobjc-arc -w -Os -fvisibility=hidden -ffunction-sections -fdata-sections \
 	-fmodules-cache-path=$(CURDIR)/debug/details/cache/module-cache \
 	$(addprefix -I,$(Dye_INCLUDE_DIRS)) -DDK_VERSION=@\"$(DK_VERSION)\" -DDK_ENABLE_DIAGNOSTICS=$(Dye_ENABLE_DIAGNOSTICS)

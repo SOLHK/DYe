@@ -16,6 +16,7 @@ extern "C" {
 
 /// 设置变化后重写已显示的信息行；任意线程可调。
 void DKPublishInfoRefresh(void);
+void DKCommentPublishInfoRefresh(void);
 
 /// 交互层元素栈排布后调用：按最终几何重算已接管行的标签宽度。主线程。
 void DKPublishInfoApplyStack(UIView *stack);

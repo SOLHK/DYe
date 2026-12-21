@@ -206,6 +206,27 @@ static NSArray<UIView *> *DKChatTopSources(NSArray<UIView *> *items, UIView **in
     return sources;
 }
 
+// 标题信息栈内真实可见文字/图标的包围盒（carrier 坐标），剔除原生头衔左侧 8pt 头像留白与隐藏子栈，使名称在玻璃胶囊中严格居中。
+static void DKChatTopCollectInfoLeaves(UIView *node, UIView *carrier, CGRect *rect) {
+    if (!DKChatTopVisible(node)) return;
+    if ([node isKindOfClass:UILabel.class] || [node isKindOfClass:UIImageView.class]
+        || [node isKindOfClass:UIButton.class] || node.subviews.count == 0) {
+        CGRect r = [node convertRect:node.bounds toView:carrier];
+        if (!CGRectIsEmpty(r)) *rect = CGRectIsNull(*rect) ? r : CGRectUnion(*rect, r);
+        return;
+    }
+    for (UIView *child in node.subviews) {
+        DKChatTopCollectInfoLeaves(child, carrier, rect);
+    }
+}
+
+static CGRect DKChatTopInfoContentRect(UIView *info, UIView *carrier) {
+    CGRect rect = CGRectNull;
+    DKChatTopCollectInfoLeaves(info, carrier, &rect);
+    if (!CGRectIsNull(rect) && !CGRectIsEmpty(rect)) return rect;
+    return [info convertRect:info.bounds toView:carrier];
+}
+
 // 返回、头像、信息胶囊从左排起，通话与菜单贴右；信息胶囊在剩余宽度内收放，短标题留下的空间在它与右侧之间。
 static CGFloat DKChatTopDefaultLayout(DKChatTopLayout *layout, AWENavigationBar *bar, UIView *carrier) {
     CGRect row = carrier.bounds;
@@ -216,7 +237,8 @@ static CGFloat DKChatTopDefaultLayout(DKChatTopLayout *layout, AWENavigationBar 
     NSMutableArray<NSNumber *> *widths = [NSMutableArray array];
     CGFloat fixed = 0.0;
     for (UIView *source in DKChatTopSources(DKChatTopItems(bar), &information)) {
-        CGRect content = DKChatTopContentRect(source, carrier);
+        CGRect content = (source == information) ? DKChatTopInfoContentRect(source, carrier)
+                                                 : DKChatTopContentRect(source, carrier);
         if (CGRectIsNull(content) || CGRectIsEmpty(content)) continue;
         CGFloat width = source == information ? MAX(height, CGRectGetWidth(content) + kDKChatTopGap * 2.0)
                                               : DKChatTopButtonWidth(source, content, height);

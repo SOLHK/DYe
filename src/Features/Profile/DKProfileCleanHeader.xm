@@ -36,15 +36,21 @@ static BOOL DKProfileHeaderRemoved(NSString *key) {
     return DKPrefDisplayMode(key) == DKDisplayModeRemove;
 }
 
+static BOOL DKProfileHeaderIsHotSpotOrRemindBannerSection(id section) {
+    NSString *cls = NSStringFromClass([section class]);
+    if (!cls.length) return NO;
+    return [cls containsString:@"RemindBanner"]
+        || [cls containsString:@"HotSpotBanner"]
+        || ([cls containsString:@"ProfileHeader"] && [cls containsString:@"HotSpot"])
+        || ([cls containsString:@"ProfileHeader"] && [cls containsString:@"OperateBanner"])
+        || ([cls containsString:@"ProfileHeader"] && [cls containsString:@"ActivityBanner"]);
+}
+
 static NSArray *DKProfileHeaderFilterSections(NSArray *sections) {
     BOOL editRemoved = DKProfileHeaderRemoved(DKKeyProfileEditMode);
     BOOL statsRemoved = editRemoved && DKProfileHeaderRemoved(DKKeyProfileStatsMode);
     BOOL bannerRemoved = DKProfileHeaderRemoved(DKKeyProfileGuideBannerMode);
     BOOL serviceRemoved = DKPrefBool(DKKeyProfileRemoveServiceArea);
-    if (!editRemoved && !bannerRemoved && !serviceRemoved) {
-        if (NSThread.isMainThread) gDKProfileHeaderLastFilter = nil;
-        return sections;
-    }
 
     Class edit = %c(AWEProfileHeaderHomeShortcutSectionViewModel);
     Class stats = %c(AWEProfileHeaderSocialStatisticSectionViewModelV2);
@@ -53,7 +59,8 @@ static NSArray *DKProfileHeaderFilterSections(NSArray *sections) {
     NSMutableArray *kept = [NSMutableArray arrayWithCapacity:sections.count];
     NSMutableArray<NSString *> *dropped = [NSMutableArray array];
     for (id section in sections) {
-        BOOL drop = (editRemoved && edit && [section isKindOfClass:edit])
+        BOOL drop = DKProfileHeaderIsHotSpotOrRemindBannerSection(section)
+            || (editRemoved && edit && [section isKindOfClass:edit])
             || (statsRemoved && stats && [section isKindOfClass:stats])
             || (bannerRemoved && banner && [section isKindOfClass:banner])
             || (serviceRemoved && service && [section isKindOfClass:service]);
@@ -61,8 +68,10 @@ static NSArray *DKProfileHeaderFilterSections(NSArray *sections) {
         else [kept addObject:section];
     }
     if (NSThread.isMainThread) {
-        gDKProfileHeaderLastFilter = [NSString stringWithFormat:@"%lu 个分区，去掉 [%@]", (unsigned long)sections.count,
-                                      [dropped componentsJoinedByString:@", "]];
+        gDKProfileHeaderLastFilter = dropped.count
+            ? [NSString stringWithFormat:@"%lu 个分区，去掉 [%@]", (unsigned long)sections.count,
+               [dropped componentsJoinedByString:@", "]]
+            : nil;
     }
     return dropped.count ? kept : sections;
 }
@@ -172,3 +181,29 @@ NSString *DKProfileCleanHeaderStatus(void) {
 }
 
 %end
+
+%group DKProfileHeaderRemindBannerHooks
+%hook DKProfileHeaderRemindBannerCellTarget
+
+- (void)layoutSubviews {
+    %orig;
+    UIView *cell = (UIView *)self;
+    cell.hidden = YES;
+    cell.alpha = 0.0;
+    cell.userInteractionEnabled = NO;
+}
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    return nil;
+}
+
+%end
+%end
+
+%ctor {
+    %init;
+    Class remindCellCls = NSClassFromString(@"AWEProfileHeaderRemindBannerCell");
+    if (remindCellCls) {
+        %init(DKProfileHeaderRemindBannerHooks, DKProfileHeaderRemindBannerCellTarget = remindCellCls);
+    }
+}

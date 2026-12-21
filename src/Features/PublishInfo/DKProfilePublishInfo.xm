@@ -6,6 +6,7 @@
 #import "DKKeys.h"
 #import "DKSettings.h"
 #import "DKUtils.h"
+#import "DKViewAdjust.h"
 #import <ImageIO/ImageIO.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
@@ -927,6 +928,36 @@ void DKProfileEnsureVisibleWorkCoversInView(UIView *profileView) {
     }
 }
 
+// 41.6 的相对时间角标与置顶、刚刚看过共用封面，不能隐藏整个封面或所有诊断标签。
+static NSHashTable<UIView *> *gRelativeTimeBadges;
+
+static void DKProfileSyncRelativeTime(UIView *badge) {
+    NSString *title = nil;
+    for (UIView *child in badge.subviews) {
+        if ([child isKindOfClass:UILabel.class]) { title = ((UILabel *)child).text; break; }
+    }
+    BOOL relative = [title hasSuffix:@"小时前"] || [title hasSuffix:@"分钟前"]
+        || [title hasSuffix:@"秒前"] || [title hasSuffix:@"天前"] || [title isEqualToString:@"刚刚"];
+    DKAdjustPresentationAlphaForOwner(badge, @"profile.relativeTime",
+        relative && DKPrefBool(DKKeyProfileHideRelativeTime) ? 0 : 1);
+}
+
+%group DKProfileTimeBadge
+%hook AWEUserWorkCellDiagnoseView
+- (void)didMoveToWindow {
+    %orig;
+    UIView *badge = (UIView *)self;
+    if (badge.window) [gRelativeTimeBadges addObject:badge];
+    else [gRelativeTimeBadges removeObject:badge];
+    DKProfileSyncRelativeTime(badge);
+}
+- (void)layoutSubviews {
+    %orig;
+    DKProfileSyncRelativeTime((UIView *)self);
+}
+%end
+%end
+
 %hook AWEUserWorkCollectionViewComponentCell
 - (void)configWithViewModel:(AWEUserWorkCellViewModel *)vm {
     %orig;
@@ -964,6 +995,17 @@ void DKProfileEnsureVisibleWorkCoversInView(UIView *profileView) {
 %end
 
 %ctor {
+    %init;
+    if (NSClassFromString(@"AWEUserWorkCellDiagnoseView")) {
+        gRelativeTimeBadges = [NSHashTable weakObjectsHashTable];
+        %init(DKProfileTimeBadge);
+    }
+    DKSettingsRegister(DKKeyProfileHideRelativeTime, ^AWESettingItemModel *{
+        return DKSettingsOnChange(DKMakeSwitch(DKKeyProfileHideRelativeTime, @"隐藏作品封面相对时间",
+            @"关闭封面左上角的「几小时前」等提示，保留置顶和下方的完整发布时间。"), ^{
+            for (UIView *badge in gRelativeTimeBadges.allObjects) DKProfileSyncRelativeTime(badge);
+        });
+    });
     DKSettingsRegister(DKKeyProfilePublishTime, ^AWESettingItemModel *{
         return DKSettingsOnChange(DKMakeSwitch(DKKeyProfilePublishTime, @"显示作品发布时间",
             @"主页三列封面在点赞上方显示完整年月日与时分秒；双列卡片替换原生日期。按设备时区显示。"),

@@ -185,6 +185,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                 ]),
                 DKSectionWithFooter(@"底部五栏导航", @"液态玻璃五栏纯图标导航（Home / Reels / Direct / 上下文搜索 / Profile），五个按钮均支持下方独立关闭并自动收窄胶囊。底栏首页按钮可自由选择默认 Instagram 首页或接入抖音原生同城/关注/好友/热点/经验/团购/直播；底栏无底色支持关闭、始终无底色与跟随系统三档切换。", @[
                     DKRow(DKKeyInsBottomDock, @"ic_module_outlined_20"),
+                    DKRow(DKKeyInsDockRed, @"ic_msgheart_outlined_20"),
                     DKRow(DKKeyInsDockHome, @"ic_module_outlined_20"),
                     DKRow(DKKeyInsDockReels, @"ic_video_outlined_20"),
                     DKRow(DKKeyInsDockDirect, @"ic_airplane_outlined_20"),
@@ -210,6 +211,8 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
         DKSection(@"底栏图标", @[
             DKRow(DKKeyBottomBar, @"ic_module_outlined_20"),
             DKRow(DKKeyTabBarStyle, @"ic_module_outlined_20"),
+            DKRow(DKKeyDockShowText, @"ic_module_outlined_20"),
+            DKRow(DKKeyDockLanguage, @"ic_squaresplit_outlined_20"),
             DKPage(@"底栏图标样式", @"ic_squaresplit_outlined_20", @[
                 DKSectionWithFooter(@"各分页图标", @"切换底栏各分页显示的图标（单图标、图标+文字及动态收缩模式均生效），左侧实时预览当前选中样式。", @[
                     DKRow(DKKeyTabIconHome, @"ic_module_outlined_20"),
@@ -252,6 +255,10 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                 ]),
             ]),
             DKPage(@"互动按钮", @"ic_squaresplit_outlined_20", @[
+                DKSection(@"液态玻璃", @[
+                    DKRow(DKKeyRightRailGlass, @"ic_module_outlined_20"),
+                    DKRow(DKKeyRightRailSeparateGlass, @"ic_squaresplit_outlined_20"),
+                ]),
                 DKSection(@"透明度", @[
                     DKRow(DKKeyInteractionIconAlpha, @"ic_module_outlined_20"),
                     DKRow(DKKeyInteractionLabelAlpha, @"ic_text_outlined_20"),
@@ -344,6 +351,8 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
         ]),
         DKSection(@"分享面板", @[
             DKRow(DKKeySharePanelGlass, @"ic_share_outlined"),
+            DKRow(DKKeySharePanelFloatingSheet, @"ic_share_outlined"),
+            DKRow(DKKeyHideShareSuccessTip, @"ic_share_outlined"),
         ]),
         DKSection(@"图文详情页", @[
             DKRow(DKKeyNoteDetailGlass, @"ic_image_outlined_20"),
@@ -353,6 +362,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
         ]),
         DKSection(@"长按菜单", @[
             DKRow(DKKeyFeedMenuGlass, @"ic_squaresplit_outlined_20"),
+            DKRow(DKKeyFeedMenuFloatingSheet, @"ic_squaresplit_outlined_20"),
         ]),
         DKSection(@"应用内通知", @[
             DKRow(DKKeyInnerNotiGlass, @"ic_msg_outlined_20"),
@@ -367,14 +377,37 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
             DKRow(DKSmartPlaybackSettingsKey, @"ic_playertime_outlined_20"),
             DKRow(DKKeyAutoPlay, @"ic_playerarrow_outlined"),
             DKRow(DKKeyAutoPlayLiveIdle, @"ic_clock_outlined_20"),
-            DKRow(DKKeyPlaybackClearButton, @"ic_fullscreen_outlined_16"),
-            DKRow(DKKeyPlaybackClearKeepProgress, @"ic_playertime_outlined_20"),
-            DKRow(DKKeyPlaybackClearButtonIcon, @"ic_fullscreen_outlined_16"),
             DKRow(DKMediaInfoExportSettingsKey, @"ic_text_outlined_20"),
+        ]),
+        DKSection(@"一键清屏", @[
+            DKRow(DKKeyPlaybackClearButton, @"ic_fullscreen_outlined_16"),
+            DKRow(DKKeyPlaybackClearButtonSize, @"ic_doublearrowup_outlined_20"),
+            DKRow(DKKeyPlaybackClearButtonIcon, @"ic_fullscreen_outlined_16"),
+            DKRow(DKKeyPlaybackClearHideDanmaku, @"ic_eyeslash_outlined_20"),
+            DKRow(DKKeyPlaybackClearRemoveProgress, @"ic_eyeslash_outlined_20"),
+            DKRow(DKKeyPlaybackClearHideProgress, @"ic_eyeslash_outlined_20"),
+            DKRow(DKKeyPlaybackClearHideSlider, @"ic_eyeslash_outlined_20"),
+            DKRow(DKKeyPlaybackClearHideChapter, @"ic_eyeslash_outlined_20"),
+            DKRow(DKKeyPlaybackClearHideBottom, @"ic_eyeslash_outlined_20"),
+            DKRow(DKKeyPlaybackClearHideSpeed, @"ic_eyeslash_outlined_20"),
+            DKRow(DKKeyPlaybackClearHideButton, @"ic_eyeslash_outlined_20"),
         ]),
         DKSection(@"视频", @[
             DKRow(DKKeyVideoFullscreen, @"ic_fullscreen_outlined_16"),
             DKRow(DKKeyVideoDefaultQuality, @"ic_video_outlined_20"),
+            DKPage(@"自适应 HDR 控件增强", @"ic_video_outlined_20", @[
+                DKSectionWithFooter(@"自动亮度补偿", @"iOS 26 及以上，视频实际以 HDR 播放且屏幕有亮度余量时生效。关闭后保留下方选择。", @[
+                    DKRow(DKKeyHDRMaster, @"ic_switch_outlined"),
+                ]),
+                DKSection(@"增强范围", @[
+                    DKRow(DKKeyHDRActions, @"ic_msgheart_outlined_20"),
+                    DKRow(DKKeyHDRCounts, @"ic_text_outlined_20"),
+                    DKRow(DKKeyHDRInfo, @"ic_video_outlined_20"),
+                    DKRow(DKKeyHDRFollow, @"ic_userplus_outlined_20"),
+                    DKRow(DKKeyHDRProgress, @"ic_playertime_outlined_20"),
+                    DKRow(DKKeyHDRTop, @"ic_magic_outlined_20"),
+                ]),
+            ]),
             DKRow(DKKeyVideoOriginalWifiOnly, @"ic_switch_outlined"),
             DKRow(DKKeyProgressAlwaysVisible, @"ic_playertime_outlined_20"),
             DKRow(DKKeyProgressPlayedOnly, @"ic_playerarrow_outlined"),
@@ -388,6 +421,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                         DKRow(DKKeyPublishInsPosition, @"ic_clock_outlined_20"),
                 ]),
                 DKSectionWithFooter(@"主页作品", @"主页三列封面在点赞上方显示时间与地区；双列卡片把时间与地区并成两行，与点赞数同一行。", @[
+                    DKRow(DKKeyProfileHideRelativeTime, @"ic_clock_outlined_20"),
                     DKRow(DKKeyProfilePublishTime, @"ic_clock_outlined_20"),
                     DKRow(DKKeyProfilePublishLocation, @"ic_location_outlined_20"),
                 ]),
@@ -579,6 +613,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
     DKSettingsPage *comments = DKPage(@"评论区", @"ic_comment_outlined_20", @[
         DKSection(@"外观与输入框", @[
             DKRow(DKKeyCommentGlass, @"ic_comment_outlined_20"),
+            DKRow(DKKeyCommentFloatingSheet, @"ic_comment_outlined_20"),
             DKRow(DKKeyCommentReplyBottomBarMode, @"ic_comment_outlined_20"),
             DKRow(DKKeyCommentFloatingInputBar, @"ic_comment_outlined_20"),
             DKRow(DKKeyCommentFloatingEditCard, @"ic_comment_outlined_20"),
@@ -618,6 +653,9 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
     ]);
 
     DKSettingsPage *messages = DKPage(@"消息与聊天", @"ic_msg_outlined_20", @[
+        DKSection(@"自动续火花", @[
+            DKRow(DKKeyFlameSettings, @"ic_fire_outlined_20"),
+        ]),
         DKSection(@"聊天外观", @[
             DKRow(DKKeyChatInputGlass, @"ic_msg_outlined_20"),
             DKNotedPage(@"聊天页顶栏自定义", @"ic_rectangleportraitmagic_outlined_20", DKKeyChatTopCustomPage,
@@ -875,6 +913,7 @@ NSArray<NSString *> *DKSettingsLayoutRequires(NSString *key) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         requires = @{
+            DKKeyRightRailSeparateGlass: @[ DKKeyRightRailGlass ],
             DKKeyTopBarSelectedStyle:    @[ DKKeyTopBarGlass ],
             DKKeyTopBarGlassHeight:      @[ DKKeyTopBarGlass ],
             DKKeyTopBarGlassLength:      @[ DKKeyTopBarGlass ],
@@ -933,6 +972,7 @@ NSArray<NSString *> *DKSettingsLayoutRequires(NSString *key) {
             DKKeyInsShowRelatedBar: @[ DKKeyFeedStyleMode ],
             DKKeyInsCommentGrabber: @[ DKKeyFeedStyleMode ],
             DKKeyInsBottomDock: @[ DKKeyFeedStyleMode ],
+            DKKeyInsDockRed: @[ DKKeyFeedStyleMode ],
             DKKeyInsHomeTabTarget: @[ DKKeyFeedStyleMode ],
             DKKeyInsDockNoBackdrop: @[ DKKeyFeedStyleMode ],
             DKKeyInsPlayerControls: @[ DKKeyFeedStyleMode ],
@@ -1026,6 +1066,7 @@ NSArray<DKSettingsBlocker *> *DKSettingsLayoutBlockers(NSString *key) {
         NSString *removedPlus = @"拍摄按钮已在「移除底栏项目」中移除";
         NSMutableDictionary *table = [NSMutableDictionary dictionary];
         [table addEntriesFromDictionary:@{
+            DKKeyPlaybackClearHideProgress: @[ DKBlockOn(DKKeyPlaybackClearRemoveProgress, @"已开启「清屏移除进度」，关闭后可保留拖动") ],
             DKKeySearchRemoveRankFooter: @[ DKBlockOn(DKKeySearchRemoveAllRanks, @"已移除全部榜单") ],
             DKKeyFeedSmoothContinuousScroll: @[ DKBlockOn(DKKeyCustomVideoSwitchSpeedEnabled, @"已开启「自定义切换视频动画速度」") ],
             DKKeyCommentFloatingInputBar: @[ DKBlockNotEqual(DKKeyCommentReplyBottomBarMode, 0, @"需先将「评论区回复底栏」设为「显示」") ],

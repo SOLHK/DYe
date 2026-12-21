@@ -7,6 +7,7 @@
 
 #import "DKInstagramMoreSheetView.h"
 #import "DKInstagramPalette.h"
+#import "DKSheetEntrance.h"
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
 
@@ -235,6 +236,7 @@ static __weak DKInstagramMoreSheetView *gActiveMoreSheet = nil;
     NSString *_coverURL;
     UIImage *_coverImage;
     BOOL _dismissing;
+    CGFloat _dragStartY;
     CGFloat _sheetHeight;
 }
 
@@ -261,7 +263,6 @@ static __weak DKInstagramMoreSheetView *gActiveMoreSheet = nil;
     sheet.overrideUserInterfaceStyle = DKInsResolvedViewInterfaceStyle(window);
     if (configure) configure(sheet);
     [sheet buildGroupedCards];
-    [sheet layoutSheetFrames];
     [sheet loadCoverImageIfNeeded];
     gActiveMoreSheet = sheet;
     [window addSubview:sheet];
@@ -495,8 +496,10 @@ static __weak DKInstagramMoreSheetView *gActiveMoreSheet = nil;
     DKInsSheetRowButton *playRow = [self makeActionRowWithGlyph:DKInsSheetGlyphPlayback title:@"播放与更多选项" destructive:NO
         actionGetter:^DKInsSheetActionBlock(DKInstagramMoreSheetView *s) { return s.onTapMoreNative; }];
     playRow.tag = 406;
-    [card2 addSubview:listenRow];
-    [card2 addSubview:[self makeHairlineDivider]];
+    if (self.onTapListenDouyin) {
+        [card2 addSubview:listenRow];
+        [card2 addSubview:[self makeHairlineDivider]];
+    }
     [card2 addSubview:saveRow];
     [card2 addSubview:[self makeHairlineDivider]];
     [card2 addSubview:playRow];
@@ -577,8 +580,8 @@ static __weak DKInstagramMoreSheetView *gActiveMoreSheet = nil;
     y += c1H + 12.0;
 
     UIView *card2 = [_sheetContainer viewWithTag:302];
-    NSArray<NSNumber *> *h2 = @[ @50.0, @50.0, @50.0 ];
-    CGFloat c2H = 50.0 + 0.5 + 50.0 + 0.5 + 50.0;
+    NSArray<NSNumber *> *h2 = self.onTapListenDouyin ? @[ @50.0, @50.0, @50.0 ] : @[ @50.0, @50.0 ];
+    CGFloat c2H = h2.count * 50.5 - .5;
     card2.frame = CGRectMake(innerPad, y, cardW, c2H);
     [self layoutCard:card2 width:cardW rowHeights:h2];
     y += c2H + 12.0;
@@ -636,44 +639,32 @@ static __weak DKInstagramMoreSheetView *gActiveMoreSheet = nil;
 
 - (void)presentAnimated:(BOOL)animated {
     [self layoutSheetFrames];
-    CGFloat offY = MAX(180.0, _sheetHeight * 0.42);
     if (!animated || UIAccessibilityIsReduceMotionEnabled()) {
         _backdropView.alpha = 1.0;
         _sheetContainer.transform = CGAffineTransformIdentity;
         return;
     }
     _backdropView.alpha = 0.0;
-    _sheetContainer.transform = CGAffineTransformScale(CGAffineTransformMakeTranslation(0.0, offY), 0.935, 0.915);
-    [UIView animateWithDuration:0.34
-                          delay:0.0
-         usingSpringWithDamping:0.76
-          initialSpringVelocity:0.35
-                        options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
-                     animations:^{
-        self->_backdropView.alpha = 1.0;
-        self->_sheetContainer.transform = CGAffineTransformIdentity;
-    } completion:nil];
+    DKPlaySheetRise(_sheetContainer, @"dye.more.rise", _sheetHeight, CGPointZero, 0);
+    [UIView animateWithDuration:0.18 delay:0.0
+                        options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState |
+                                UIViewAnimationOptionCurveEaseOut
+                     animations:^{ self->_backdropView.alpha = 1.0; } completion:nil];
+}
 
-    for (NSInteger idx = 0; idx < 3; idx++) {
-        UIView *card = [_sheetContainer viewWithTag:(301 + idx)];
-        if (!card) continue;
-        card.alpha = 0.0;
-        card.transform = CGAffineTransformScale(CGAffineTransformMakeTranslation(0.0, 16.0), 0.94, 0.94);
-        [UIView animateWithDuration:0.32
-                              delay:0.022 * (double)idx
-             usingSpringWithDamping:0.78
-              initialSpringVelocity:0.2
-                            options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
-                         animations:^{
-            card.alpha = 1.0;
-            card.transform = CGAffineTransformIdentity;
-        } completion:nil];
-    }
+// 迅速下拉或点按关闭时，从屏幕上正显示的位置交接，避免先跳到终点再下移。
+- (void)takeOverRise {
+    CALayer *layer = _sheetContainer.layer;
+    if (![layer animationForKey:@"dye.more.rise"]) return;
+    CALayer *shown = layer.presentationLayer;
+    if (shown) _sheetContainer.transform = shown.affineTransform;
+    [layer removeAnimationForKey:@"dye.more.rise"];
 }
 
 - (void)dismissAnimated:(BOOL)animated completion:(void (^)(void))completion {
     if (_dismissing) return;
     _dismissing = YES;
+    [self takeOverRise];
     if (gActiveMoreSheet == self) gActiveMoreSheet = nil;
     CGFloat offY = _sheetHeight + 48.0;
     if (!animated || UIAccessibilityIsReduceMotionEnabled()) {
@@ -700,9 +691,14 @@ static __weak DKInstagramMoreSheetView *gActiveMoreSheet = nil;
 - (void)handleSheetPan:(UIPanGestureRecognizer *)pan {
     CGPoint trans = [pan translationInView:self];
     CGPoint vel = [pan velocityInView:self];
-    if (pan.state == UIGestureRecognizerStateChanged) {
-        CGFloat ty = trans.y >= 0.0 ? trans.y : (trans.y * 0.16);
-        _sheetContainer.transform = CGAffineTransformMakeTranslation(0.0, ty);
+    if (pan.state == UIGestureRecognizerStateBegan) {
+        [self takeOverRise];
+        _dragStartY = _sheetContainer.transform.ty;
+    } else if (pan.state == UIGestureRecognizerStateChanged) {
+        CGFloat ty = _dragStartY + (trans.y >= 0.0 ? trans.y : (trans.y * 0.16));
+        CGAffineTransform pose = _sheetContainer.transform;
+        pose.ty = ty;
+        _sheetContainer.transform = pose;
         CGFloat frac = MAX(0.0, MIN(1.0, ty / MAX(120.0, _sheetHeight)));
         _backdropView.alpha = 1.0 - frac * 0.75;
     } else if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {

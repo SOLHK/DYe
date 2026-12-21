@@ -210,6 +210,12 @@ static void check_cold_start_overlap_and_calm_hud_physics(void) {
            "HUD stays rock-steady at 1.0 during subtle micro-tugs around compact Dock");
     expect(close_to(DKTikTokResolveCalmHUDProgress(0.20, 0.0, 0.0, 0, 0), 0.0),
            "HUD stays calm during cancelled pull-back return while Dock springs back");
+    for (int anchor = 0; anchor <= 1; ++anchor) {
+        double sign = anchor ? -1.0 : 1.0;
+        double before = DKTikTokResolveCalmHUDProgress(anchor + sign * .2601, anchor, anchor, 0, 1);
+        double after = DKTikTokResolveCalmHUDProgress(anchor + sign * .2599, anchor, anchor, 0, 1);
+        expect(fabs(before - after) < .001, "cancelled drag returns without a HUD step at 26 percent");
+    }
     expect(close_to(DKTikTokResolveCalmHUDProgress(1.0, 0.0, 1.0, 0, 0), 1.0)
            && close_to(DKTikTokResolveCalmHUDProgress(0.0, 1.0, 0.0, 0, 0), 0.0),
            "full committed collapse/expand still reaches exact 0.0 and 1.0 HUD endpoints");

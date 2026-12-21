@@ -14,13 +14,16 @@
 #import "DKShareImagePlate.h"
 #import "DKShareMenu.h"
 #import "DKInstagramStyle.h"
+#import "DKSheetGeometry.h"
 
 static const CGFloat kDKInsShareSheetCornerRadius = 34.0;
 static char kSlotAppliedRadiusKey;
 #import "DKUtils.h"
 
+#import <CoreText/CoreText.h>
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
+#import <objc/message.h>
 #import <objc/runtime.h>
 
 static NSString *const kDKShareEffectClass = @"DUXVisualEffectView";
@@ -78,6 +81,9 @@ static char kCommentMaskOpaqueKey;
 static char kCardGlassKey;
 static char kCardDividerKey;
 static char kCardDividerHiddenKey;
+static char kDKShareShellFloatingManagedKey;
+static char kDKShareShellFloatingAppliedKey;
+static char kDKShareShellFloatingBusyKey;
 
 @interface DKShareCircleImageState : NSObject
 @property (nonatomic, strong) UIImage *nativeImage;
@@ -97,6 +103,7 @@ static NSHashTable<UIButton *> *gCloseButtons;
 static NSHashTable<UIViewController *> *gCommentSheets;
 static NSHashTable<UICollectionViewCell *> *gCardCells;
 static NSHashTable<UIView *> *gSendButtons;
+static NSHashTable<UIVisualEffectView *> *gShareManagedShells;
 static BOOL gEverAttached = NO;
 static __weak UIWindowScene *gObservedScene = nil;
 static UIUserInterfaceStyle gGlassStyle = UIUserInterfaceStyleUnspecified;
@@ -115,6 +122,10 @@ static BOOL DKShareEnabled(void) {
 
 static BOOL DKShareUsesClear(void) {
     return DKGlassOSAvailable() && DKPrefBool(DKKeySharePanelGlassClear);
+}
+
+static BOOL DKShareFloatingSheetEnabled(void) {
+    return DKPrefBool(DKKeySharePanelFloatingSheet);
 }
 
 static BOOL DKShareColorOpaque(UIColor *color) {
@@ -461,19 +472,35 @@ static UIVisualEffectView *DKShareAttachPanel(UIView *slot, UIView *shell)
         [gGlassCarriers addObject:glass];
         gEverAttached = YES;
     }
+    BOOL floating = DKShareFloatingSheetEnabled();
     BOOL insStyle = DKInstagramStyleEnabled();
-    CGFloat radius = insStyle ? kDKInsShareSheetCornerRadius : shell.layer.cornerRadius;
+    CGFloat radius = floating
+        ? DKSheetRadius(slot.bounds.size.width > 0 ? slot.bounds.size.width : shell.bounds.size.width,
+                        slot.bounds.size.height > 0 ? slot.bounds.size.height : shell.bounds.size.height,
+                        DKSheetSide(shell.superview ? shell.superview.bounds.size.width : slot.window.bounds.size.width),
+                        slot.window.safeAreaInsets.bottom)
+        : (insStyle ? kDKInsShareSheetCornerRadius : shell.layer.cornerRadius);
     if (radius <= 0.0) radius = kDKShareRadiusFloor;
-    CGFloat encodedRadius = insStyle ? -radius : radius;
+    CGFloat encodedRadius = floating ? (1000.0 + radius) : (insStyle ? -radius : radius);
     NSNumber *appliedNum = objc_getAssociatedObject(slot, &kSlotAppliedRadiusKey);
     if (!appliedNum || fabs(appliedNum.doubleValue - encodedRadius) > 0.25) {
-        UICornerRadius *top = insStyle
-            ? [UICornerRadius fixedRadius:kDKInsShareSheetCornerRadius]
-            : [UICornerRadius containerConcentricRadiusWithMinimum:radius];
-        glass.cornerConfiguration =
-            [UICornerConfiguration configurationWithUniformTopRadius:top
-                                                    bottomLeftRadius:nil
-                                                   bottomRightRadius:nil];
+        if (floating) {
+            glass.layer.cornerCurve = kCACornerCurveContinuous;
+            glass.layer.cornerRadius = radius;
+            glass.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner
+                                      | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+            glass.cornerConfiguration =
+                [UICornerConfiguration configurationWithUniformRadius:[UICornerRadius fixedRadius:radius]];
+        } else {
+            UICornerRadius *top = insStyle
+                ? [UICornerRadius fixedRadius:kDKInsShareSheetCornerRadius]
+                : [UICornerRadius containerConcentricRadiusWithMinimum:radius];
+            glass.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
+            glass.cornerConfiguration =
+                [UICornerConfiguration configurationWithUniformTopRadius:top
+                                                        bottomLeftRadius:nil
+                                                       bottomRightRadius:nil];
+        }
         objc_setAssociatedObject(slot, &kSlotAppliedRadiusKey, @(encodedRadius), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (!CGRectEqualToRect(glass.frame, slot.bounds)) glass.frame = slot.bounds;
@@ -592,14 +619,372 @@ static void DKShareApplyClose(UIButton *button, UIViewController *controller)
     if (DKShareUsesClear() || !DKShareApplyCloseOfficial(button)) DKShareApplyCloseOverlay(button);
 }
 
+#pragma mark - 暗色模式文字与单色图标自适应
+
+static char kShareInkOrigTextColKey;
+static char kShareInkAppliedTextColKey;
+static char kShareInkOrigAttrTextKey;
+static char kShareInkAppliedAttrTextKey;
+static char kShareInkOrigBtnColKey;
+static char kShareInkAppliedBtnColKey;
+static char kShareInkOrigImgKey;
+static char kShareInkAppliedImgKey;
+static char kShareInkOrigTintKey;
+static char kShareInkCachedMonoImgKey;
+
+static BOOL DKShareExtractRGBA(UIColor *color, UITraitCollection *traits,
+                               CGFloat *r, CGFloat *g, CGFloat *b, CGFloat *a) {
+    if (!color) return NO;
+    UIColor *resolved = traits ? [color resolvedColorWithTraitCollection:traits] : color;
+    CGFloat rr = 0, gg = 0, bb = 0, aa = 0;
+    if ([resolved getRed:&rr green:&gg blue:&bb alpha:&aa]) {
+        if (r) *r = rr; if (g) *g = gg; if (b) *b = bb; if (a) *a = aa;
+        return YES;
+    }
+    CGFloat w = 0;
+    if ([resolved getWhite:&w alpha:&aa]) {
+        if (r) *r = w; if (g) *g = w; if (b) *b = w; if (a) *a = aa;
+        return YES;
+    }
+    return NO;
+}
+
+static UIColor *DKShareRemapDarkInk(UIColor *src, UITraitCollection *traits) {
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    if (!DKShareExtractRGBA(src, traits, &r, &g, &b, &a) || a < 0.05) return nil;
+    CGFloat chroma = MAX(r, MAX(g, b)) - MIN(r, MIN(g, b));
+    CGFloat lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    // 严格保留彩色文字（如火花 1236 橙色、状态标识、选中态）与已足够明亮的文字
+    if (chroma > 0.16 || lum >= 0.58) return nil;
+    if (lum < 0.30) return [UIColor colorWithWhite:1.0 alpha:MAX(a, 0.94)];
+    return [UIColor colorWithWhite:1.0 alpha:MAX(a * 0.85, 0.70)];
+}
+
+static NSAttributedString *DKShareRemapDarkAttrString(NSAttributedString *attr, UITraitCollection *traits, BOOL *changedOut) {
+    if (![attr isKindOfClass:NSAttributedString.class] || attr.length == 0) return nil;
+    __block NSMutableAttributedString *mut = nil;
+    NSRange full = NSMakeRange(0, attr.length);
+    [attr enumerateAttribute:NSForegroundColorAttributeName inRange:full options:0
+                  usingBlock:^(id val, NSRange range, __unused BOOL *stop) {
+        UIColor *col = [val isKindOfClass:UIColor.class] ? (UIColor *)val : nil;
+        if (!col) return;
+        UIColor *mapped = DKShareRemapDarkInk(col, traits);
+        if (mapped) {
+            if (!mut) mut = [attr mutableCopy];
+            [mut addAttribute:NSForegroundColorAttributeName value:mapped range:range];
+        }
+    }];
+    NSString *ctFgKey = (__bridge NSString *)kCTForegroundColorAttributeName;
+    [attr enumerateAttribute:ctFgKey inRange:full options:0
+                  usingBlock:^(id val, NSRange range, __unused BOOL *stop) {
+        if (!val) return;
+        UIColor *col = nil;
+        if ([val isKindOfClass:UIColor.class]) {
+            col = (UIColor *)val;
+        } else if (CFGetTypeID((__bridge CFTypeRef)val) == CGColorGetTypeID()) {
+            col = [UIColor colorWithCGColor:(__bridge CGColorRef)val];
+        }
+        if (!col) return;
+        UIColor *mapped = DKShareRemapDarkInk(col, traits);
+        if (mapped) {
+            if (!mut) mut = [attr mutableCopy];
+            [mut addAttribute:ctFgKey value:(__bridge id)mapped.CGColor range:range];
+            [mut addAttribute:NSForegroundColorAttributeName value:mapped range:range];
+        }
+    }];
+    if (changedOut) *changedOut = (mut != nil);
+    return mut;
+}
+
+// 仅对透明底的单色深色线稿/矢量图标提亮；任何彩色功能图标（如转发到日常、绿色点赞推荐、头像）直接原样返回。
+static UIImage *DKShareInvertMonochromeIconIfEligible(UIImage *img) {
+    if (!img || !img.CGImage || img.images.count > 0) return img;
+    id cached = objc_getAssociatedObject(img, &kShareInkCachedMonoImgKey);
+    if (cached) return (cached == NSNull.null) ? img : (UIImage *)cached;
+
+    CGImageRef cg = img.CGImage;
+    size_t srcW = CGImageGetWidth(cg);
+    size_t srcH = CGImageGetHeight(cg);
+    if (srcW < 8 || srcH < 8 || srcW > 256 || srcH > 256) {
+        objc_setAssociatedObject(img, &kShareInkCachedMonoImgKey, NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return img;
+    }
+    size_t w = MIN(srcW, (size_t)96);
+    size_t h = MIN(srcH, (size_t)96);
+    size_t bpr = w * 4;
+    uint8_t *buf = (uint8_t *)calloc(h, bpr);
+    if (!buf) return img;
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(buf, w, h, 8, bpr, cs,
+                                             (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    if (!ctx) {
+        CGColorSpaceRelease(cs);
+        free(buf);
+        return img;
+    }
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), cg);
+
+    size_t total = w * h;
+    size_t transparentCount = 0;
+    size_t darkNeutralCount = 0;
+    size_t coloredCount = 0;
+    for (size_t i = 0; i < total; i++) {
+        uint8_t a = buf[i * 4 + 3];
+        if (a < 16) { transparentCount++; continue; }
+        CGFloat invA = 1.0 / (CGFloat)a;
+        CGFloat r = MIN(1.0, (CGFloat)buf[i * 4 + 0] * invA);
+        CGFloat g = MIN(1.0, (CGFloat)buf[i * 4 + 1] * invA);
+        CGFloat b = MIN(1.0, (CGFloat)buf[i * 4 + 2] * invA);
+        CGFloat chroma = MAX(r, MAX(g, b)) - MIN(r, MIN(g, b));
+        CGFloat lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        if (chroma > 0.16) coloredCount++;
+        else if (lum < 0.48) darkNeutralCount++;
+    }
+    CGFloat transRatio = (CGFloat)transparentCount / (CGFloat)total;
+    CGFloat darkRatio = (CGFloat)darkNeutralCount / (CGFloat)total;
+    if (coloredCount > 6 || transRatio < 0.18 || darkRatio < 0.015) {
+        CGContextRelease(ctx);
+        CGColorSpaceRelease(cs);
+        free(buf);
+        objc_setAssociatedObject(img, &kShareInkCachedMonoImgKey, NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return img;
+    }
+
+    for (size_t i = 0; i < total; i++) {
+        uint8_t a = buf[i * 4 + 3];
+        if (a < 8) continue;
+        CGFloat invA = 1.0 / (CGFloat)a;
+        CGFloat r = MIN(1.0, (CGFloat)buf[i * 4 + 0] * invA);
+        CGFloat g = MIN(1.0, (CGFloat)buf[i * 4 + 1] * invA);
+        CGFloat b = MIN(1.0, (CGFloat)buf[i * 4 + 2] * invA);
+        CGFloat chroma = MAX(r, MAX(g, b)) - MIN(r, MIN(g, b));
+        CGFloat lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        if (chroma <= 0.16 && lum < 0.48) {
+            CGFloat targetLum = (lum < 0.30) ? 0.94 : 0.74;
+            uint8_t outC = (uint8_t)llround(MIN(255.0, MAX(0.0, targetLum * (CGFloat)a)));
+            buf[i * 4 + 0] = outC;
+            buf[i * 4 + 1] = outC;
+            buf[i * 4 + 2] = outC;
+        }
+    }
+    CGImageRef outCG = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    CGColorSpaceRelease(cs);
+    free(buf);
+    if (!outCG) return img;
+    UIImage *mapped = [UIImage imageWithCGImage:outCG scale:img.scale orientation:img.imageOrientation];
+    CGImageRelease(outCG);
+    objc_setAssociatedObject(img, &kShareInkCachedMonoImgKey, (id)mapped ?: (id)NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return mapped ?: img;
+}
+
+static UIImage *DKShareAdaptCircleIcon(UIImage *image, UIView *refView) {
+    UIImage *destained = DKShareDestainPlate(image);
+    if (!destained) return nil;
+    if (DKShareStyleForView(refView) == UIUserInterfaceStyleDark) {
+        return DKShareInvertMonochromeIconIfEligible(destained);
+    }
+    return destained;
+}
+
+static void DKShareRestoreInkSubtree(UIView *view, NSUInteger depth) {
+    if (!view || depth > 14) return;
+    if ([view isKindOfClass:UILabel.class]) {
+        UILabel *label = (UILabel *)view;
+        UIColor *origCol = objc_getAssociatedObject(label, &kShareInkOrigTextColKey);
+        if (origCol) {
+            label.textColor = origCol;
+            objc_setAssociatedObject(label, &kShareInkOrigTextColKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(label, &kShareInkAppliedTextColKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        NSAttributedString *origAttr = objc_getAssociatedObject(label, &kShareInkOrigAttrTextKey);
+        if (origAttr) {
+            label.attributedText = origAttr;
+            objc_setAssociatedObject(label, &kShareInkOrigAttrTextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(label, &kShareInkAppliedAttrTextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    } else if ([NSStringFromClass(view.class) containsString:@"YYLabel"]) {
+        UIColor *origCol = objc_getAssociatedObject(view, &kShareInkOrigTextColKey);
+        if (origCol && [view respondsToSelector:@selector(setTextColor:)]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(view, @selector(setTextColor:), origCol);
+            objc_setAssociatedObject(view, &kShareInkOrigTextColKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(view, &kShareInkAppliedTextColKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        NSAttributedString *origAttr = objc_getAssociatedObject(view, &kShareInkOrigAttrTextKey);
+        if (origAttr && [view respondsToSelector:@selector(setAttributedText:)]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(view, @selector(setAttributedText:), origAttr);
+            objc_setAssociatedObject(view, &kShareInkOrigAttrTextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(view, &kShareInkAppliedAttrTextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    } else if ([view isKindOfClass:UIButton.class]) {
+        UIButton *btn = (UIButton *)view;
+        UIColor *origBtn = objc_getAssociatedObject(btn, &kShareInkOrigBtnColKey);
+        if (origBtn) {
+            [btn setTitleColor:origBtn forState:UIControlStateNormal];
+            objc_setAssociatedObject(btn, &kShareInkOrigBtnColKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(btn, &kShareInkAppliedBtnColKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    } else if ([view isKindOfClass:UIImageView.class]) {
+        UIImageView *iv = (UIImageView *)view;
+        UIImage *origImg = objc_getAssociatedObject(iv, &kShareInkOrigImgKey);
+        UIImage *appliedImg = objc_getAssociatedObject(iv, &kShareInkAppliedImgKey);
+        if (origImg && iv.image == appliedImg) {
+            iv.image = origImg;
+        }
+        if (origImg || appliedImg) {
+            objc_setAssociatedObject(iv, &kShareInkOrigImgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(iv, &kShareInkAppliedImgKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        id origTint = objc_getAssociatedObject(iv, &kShareInkOrigTintKey);
+        if (origTint) {
+            iv.tintColor = (origTint == NSNull.null) ? nil : (UIColor *)origTint;
+            objc_setAssociatedObject(iv, &kShareInkOrigTintKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+    for (UIView *sub in view.subviews) DKShareRestoreInkSubtree(sub, depth + 1);
+}
+
+static void DKShareSyncPanelInk(UIView *view, UIUserInterfaceStyle style, NSUInteger depth) {
+    if (!view || depth > 14) return;
+    if (style != UIUserInterfaceStyleDark) {
+        DKShareRestoreInkSubtree(view, depth);
+        return;
+    }
+    if ([view isKindOfClass:DKGlassFlexView.class]) return;
+    NSString *cls = NSStringFromClass(view.class);
+    if ([cls hasPrefix:@"DK"]) return;
+
+    UITraitCollection *traits = view.traitCollection;
+    if ([view isKindOfClass:UILabel.class]) {
+        UILabel *label = (UILabel *)view;
+        UIColor *curCol = label.textColor;
+        UIColor *appliedCol = objc_getAssociatedObject(label, &kShareInkAppliedTextColKey);
+        if (curCol && (!appliedCol || ![curCol isEqual:appliedCol])) {
+            UIColor *mapped = DKShareRemapDarkInk(curCol, traits);
+            if (mapped) {
+                if (!objc_getAssociatedObject(label, &kShareInkOrigTextColKey)) {
+                    objc_setAssociatedObject(label, &kShareInkOrigTextColKey, curCol, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                objc_setAssociatedObject(label, &kShareInkAppliedTextColKey, mapped, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                objc_setAssociatedObject(label, &kShareInkAppliedAttrTextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                label.textColor = mapped;
+            }
+        }
+        NSAttributedString *curAttr = label.attributedText;
+        NSAttributedString *appliedAttr = objc_getAssociatedObject(label, &kShareInkAppliedAttrTextKey);
+        if (curAttr.length > 0 && (!appliedAttr || ![curAttr isEqualToAttributedString:appliedAttr])) {
+            BOOL changed = NO;
+            NSAttributedString *mappedAttr = DKShareRemapDarkAttrString(curAttr, traits, &changed);
+            if (changed && mappedAttr) {
+                if (!objc_getAssociatedObject(label, &kShareInkOrigAttrTextKey)) {
+                    objc_setAssociatedObject(label, &kShareInkOrigAttrTextKey, [curAttr copy], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                objc_setAssociatedObject(label, &kShareInkAppliedAttrTextKey, [mappedAttr copy], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                label.attributedText = mappedAttr;
+            }
+        }
+        return;
+    }
+    if ([cls containsString:@"YYLabel"]
+        && [view respondsToSelector:@selector(attributedText)]
+        && [view respondsToSelector:@selector(setAttributedText:)]) {
+        if ([view respondsToSelector:@selector(textColor)] && [view respondsToSelector:@selector(setTextColor:)]) {
+            UIColor *curCol = ((id (*)(id, SEL))objc_msgSend)(view, @selector(textColor));
+            UIColor *appliedCol = objc_getAssociatedObject(view, &kShareInkAppliedTextColKey);
+            if ([curCol isKindOfClass:UIColor.class] && (!appliedCol || ![curCol isEqual:appliedCol])) {
+                UIColor *mapped = DKShareRemapDarkInk(curCol, traits);
+                if (mapped) {
+                    if (!objc_getAssociatedObject(view, &kShareInkOrigTextColKey)) {
+                        objc_setAssociatedObject(view, &kShareInkOrigTextColKey, curCol, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    }
+                    objc_setAssociatedObject(view, &kShareInkAppliedTextColKey, mapped, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    ((void (*)(id, SEL, id))objc_msgSend)(view, @selector(setTextColor:), mapped);
+                }
+            }
+        }
+        NSAttributedString *curAttr = ((id (*)(id, SEL))objc_msgSend)(view, @selector(attributedText));
+        NSAttributedString *appliedAttr = objc_getAssociatedObject(view, &kShareInkAppliedAttrTextKey);
+        if ([curAttr isKindOfClass:NSAttributedString.class] && curAttr.length > 0
+            && (!appliedAttr || ![curAttr isEqualToAttributedString:appliedAttr])) {
+            BOOL changed = NO;
+            NSAttributedString *mappedAttr = DKShareRemapDarkAttrString(curAttr, traits, &changed);
+            if (changed && mappedAttr) {
+                if (!objc_getAssociatedObject(view, &kShareInkOrigAttrTextKey)) {
+                    objc_setAssociatedObject(view, &kShareInkOrigAttrTextKey, [curAttr copy], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                objc_setAssociatedObject(view, &kShareInkAppliedAttrTextKey, [mappedAttr copy], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                ((void (*)(id, SEL, id))objc_msgSend)(view, @selector(setAttributedText:), mappedAttr);
+            }
+        }
+        return;
+    }
+    if ([view isKindOfClass:UIButton.class]) {
+        UIButton *btn = (UIButton *)view;
+        UIColor *titleCol = [btn titleColorForState:UIControlStateNormal];
+        UIColor *appliedBtn = objc_getAssociatedObject(btn, &kShareInkAppliedBtnColKey);
+        if (titleCol && (!appliedBtn || ![titleCol isEqual:appliedBtn])) {
+            UIColor *mapped = DKShareRemapDarkInk(titleCol, traits);
+            if (mapped) {
+                if (!objc_getAssociatedObject(btn, &kShareInkOrigBtnColKey)) {
+                    objc_setAssociatedObject(btn, &kShareInkOrigBtnColKey, titleCol, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                objc_setAssociatedObject(btn, &kShareInkAppliedBtnColKey, mapped, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                [btn setTitleColor:mapped forState:UIControlStateNormal];
+            }
+        }
+    } else if ([view isKindOfClass:UIImageView.class] && !objc_getAssociatedObject(view, &kCellImageStateKey)) {
+        UIImageView *iv = (UIImageView *)view;
+        CGFloat maxDim = MAX(CGRectGetWidth(iv.bounds), CGRectGetHeight(iv.bounds));
+        if (maxDim <= 1.0 && iv.image) maxDim = MAX(iv.image.size.width, iv.image.size.height);
+        // 严格排除联系人圆形头像（>=40pt 或高圆角）
+        if (iv.image && maxDim > 0.0 && maxDim <= 36.0 && iv.layer.cornerRadius < 12.0) {
+            if (iv.image.renderingMode == UIImageRenderingModeAlwaysTemplate) {
+                UIColor *mappedTint = DKShareRemapDarkInk(iv.tintColor, traits);
+                if (mappedTint) {
+                    if (!objc_getAssociatedObject(iv, &kShareInkOrigTintKey)) {
+                        objc_setAssociatedObject(iv, &kShareInkOrigTintKey, (id)iv.tintColor ?: (id)NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    }
+                    iv.tintColor = mappedTint;
+                }
+            } else {
+                UIImage *appliedImg = objc_getAssociatedObject(iv, &kShareInkAppliedImgKey);
+                if (iv.image != appliedImg) {
+                    UIImage *mapped = DKShareInvertMonochromeIconIfEligible(iv.image);
+                    if (mapped && mapped != iv.image) {
+                        if (!objc_getAssociatedObject(iv, &kShareInkOrigImgKey)) {
+                            objc_setAssociatedObject(iv, &kShareInkOrigImgKey, iv.image, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        }
+                        objc_setAssociatedObject(iv, &kShareInkAppliedImgKey, mapped, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        iv.image = mapped;
+                    }
+                }
+            }
+        }
+        return;
+    }
+    for (UIView *sub in view.subviews) {
+        DKShareSyncPanelInk(sub, style, depth + 1);
+    }
+}
+
 #pragma mark - 第三行圆钮
 
 // 在加载图片前登记主圆槽；异步图片与主题底色统一在写入点处理。
 static void DKShareTrackCircleImage(UIImageView *imageView) {
-    if (!imageView || objc_getAssociatedObject(imageView, &kCellImageStateKey)) return;
+    if (!imageView) return;
+    DKShareCircleImageState *existing = objc_getAssociatedObject(imageView, &kCellImageStateKey);
+    if (existing) {
+        UIImage *adapted = DKShareAdaptCircleIcon(existing.nativeImage, imageView);
+        if (adapted != existing.installedImage) {
+            existing.installedImage = adapted;
+            if (imageView.image != adapted) imageView.image = adapted;
+        }
+        return;
+    }
     DKShareCircleImageState *state = [DKShareCircleImageState new];
     state.nativeImage = imageView.image;
-    state.installedImage = DKShareDestainPlate(state.nativeImage);
+    state.installedImage = DKShareAdaptCircleIcon(state.nativeImage, imageView);
     state.nativeColor = imageView.backgroundColor;
     state.installedColor = DKShareColorOpaque(state.nativeColor) ? UIColor.clearColor : state.nativeColor;
     if (imageView.image != state.installedImage) imageView.image = state.installedImage;
@@ -623,6 +1008,7 @@ static void DKShareRestoreCircleImage(UIImageView *imageView) {
 
 static void DKShareRestoreCell(AWESharePanelFunctionCell *cell) {
     DKShareRestoreCircleImage(cell.imageView);
+    DKShareRestoreInkSubtree(cell.contentView, 0);
     UIView *glass = objc_getAssociatedObject(cell, &kCellGlassKey);
     [glass removeFromSuperview];
     [gGlassCarriers removeObject:glass];
@@ -634,6 +1020,7 @@ static void DKShareApplyCell(AWESharePanelFunctionCell *cell) API_AVAILABLE(ios(
     UIImageView *imageView = cell.imageView;
     if (!imageView) return;
     DKShareTrackCircleImage(imageView);
+    DKShareSyncPanelInk(cell.contentView, DKShareStyleForView(cell), 0);
     if (objc_getAssociatedObject(cell, &kCellGlassKey)) return;
 
     UIView *host = imageView.superview;
@@ -1395,6 +1782,7 @@ NSString *DKShareSelectionDiagnostics(void) {
 static void DKShareRestoreController(AWESharePanelContainerViewController *container) {
     AWESharePanelViewController *content = DKShareContentController(container);
     if (content.isViewLoaded) {
+        DKShareRestoreInkSubtree(content.view, 0);
         DKShareRestoreInput(content);
         DKShareRestoreClose(DKShareCloseButton(content));
         DKShareDetachPanel(content.view);
@@ -1412,8 +1800,12 @@ static void DKShareRestoreAll(void) {
     for (UIImageView *imageView in gCircleImages.allObjects) DKShareRestoreCircleImage(imageView);
     for (AWESharePanelFunctionCell *cell in gCells.allObjects) DKShareRestoreCell(cell);
     for (AWESharePanelContainerViewController *container in gContainers.allObjects) {
+        if (container.isViewLoaded) {
+            DKShareRestoreInkSubtree(container.view, 0);
+        }
         AWESharePanelViewController *content = DKShareContentController(container);
         if (content.isViewLoaded) {
+            DKShareRestoreInkSubtree(content.view, 0);
             DKShareRestoreInput(content);
             DKShareRestoreClose(DKShareCloseButton(content));
             DKShareDetachPanel(content.view);
@@ -1449,6 +1841,7 @@ static void DKShareSync(AWESharePanelContainerViewController *container) API_AVA
     UIVisualEffectView *panel = DKShareAttachPanel(content.view, shell ?: content.view);
     DKShareApplyClose(DKShareCloseButton(content), content);
     DKShareSyncInput(content);
+    DKShareSyncPanelInk(container.view, style, 0);
     [CATransaction commit];
 
     if (panel) {
@@ -1463,8 +1856,16 @@ static void DKShareRefreshVisible(void) {
     for (AWESharePanelContainerViewController *container in gContainers.allObjects) {
         [container.viewIfLoaded setNeedsLayout];
         if (enabled) {
-            if (@available(iOS 26.0, *)) DKShareApplyVisibleCells(DKShareContentController(container));
+            AWESharePanelViewController *content = DKShareContentController(container);
+            if (content.isViewLoaded) {
+                DKShareSyncPanelInk(container.viewIfLoaded ?: content.view, DKShareStyleForView(content.view), 0);
+            }
+            if (@available(iOS 26.0, *)) DKShareApplyVisibleCells(content);
         }
+    }
+    for (UIImageView *imageView in gCircleImages.allObjects) {
+        if (!enabled) continue;
+        DKShareTrackCircleImage(imageView);
     }
     for (UIViewController *sheet in gCommentSheets.allObjects) {
         [sheet.viewIfLoaded setNeedsLayout];
@@ -1475,19 +1876,308 @@ static void DKShareRefreshVisible(void) {
     }
 }
 
+#pragma mark - 分离式悬浮边距
+
+static CGRect DKShareAdjustedShellFrame(UIVisualEffectView *shell, CGRect rawFrame) {
+    if (!shell || !DKShareFloatingSheetEnabled()) return rawFrame;
+    if (!objc_getAssociatedObject(shell, &kDKShareShellFloatingManagedKey)) return rawFrame;
+    UIView *sv = shell.superview;
+    if (!sv) return rawFrame;
+    CGFloat width = sv.bounds.size.width, height = sv.bounds.size.height;
+    if (width < 280.0 || rawFrame.size.height <= 80.0) return rawFrame;
+    if (rawFrame.origin.y <= 1.0 && rawFrame.size.height >= height - 2.0) return rawFrame;
+    CGFloat side = DKSheetSide(width);
+    UIEdgeInsets safe = sv.window.safeAreaInsets;
+    CGRect adjusted = rawFrame;
+    adjusted.origin.x = CGRectGetMinX(sv.bounds) + side;
+    adjusted.size.width = width - 2.0 * side;
+    adjusted.origin.y = CGRectGetMinY(sv.bounds)
+        + DKShareSheetRestY(height, rawFrame.origin.y - CGRectGetMinY(sv.bounds), rawFrame.size.height, safe.bottom, safe.top);
+    return adjusted;
+}
+
+static void DKShareApplyFloatingCorners(UIVisualEffectView *shell, UIView *contentView, BOOL floating) {
+    if (!shell) return;
+    CGFloat svW = shell.superview ? shell.superview.bounds.size.width : shell.window.bounds.size.width;
+    CGFloat radius = floating
+        ? DKSheetRadius(shell.bounds.size.width, shell.bounds.size.height, DKSheetSide(svW), shell.window.safeAreaInsets.bottom)
+        : (DKInstagramStyleEnabled() ? kDKInsShareSheetCornerRadius : kDKShareRadiusFloor);
+    CACornerMask mask = floating
+        ? (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner)
+        : (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner);
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    NSArray<UIView *> *targets = contentView ? @[shell, shell.contentView, contentView] : @[shell, shell.contentView];
+    for (UIView *v in targets) {
+        v.layer.masksToBounds = YES;
+        v.layer.cornerRadius = radius;
+        v.layer.cornerCurve = kCACornerCurveContinuous;
+        v.layer.maskedCorners = mask;
+    }
+    if (@available(iOS 26.0, *)) {
+        UICornerRadius *r = [UICornerRadius fixedRadius:radius];
+        UICornerRadius *flat = [UICornerRadius fixedRadius:0.0];
+        UICornerConfiguration *cfg = floating
+            ? [UICornerConfiguration configurationWithUniformRadius:r]
+            : [UICornerConfiguration configurationWithUniformTopRadius:r
+                                                      bottomLeftRadius:flat
+                                                     bottomRightRadius:flat];
+        shell.cornerConfiguration = cfg;
+        if (contentView) {
+            contentView.cornerConfiguration = cfg;
+            UIVisualEffectView *glass = objc_getAssociatedObject(contentView, &kSlotGlassKey);
+            if ([glass isKindOfClass:UIVisualEffectView.class]) {
+                glass.layer.cornerRadius = radius;
+                glass.layer.cornerCurve = kCACornerCurveContinuous;
+                glass.layer.maskedCorners = mask;
+                glass.cornerConfiguration = cfg;
+                objc_setAssociatedObject(contentView, &kSlotAppliedRadiusKey,
+                                         @(floating ? (1000.0 + radius) : (DKInstagramStyleEnabled() ? -radius : radius)),
+                                         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+        }
+    }
+    [CATransaction commit];
+}
+
+static BOOL gDKShareSyncingInnerLayout = NO;
+
+static void DKShareAlignHorizontalCollectionView(UICollectionView *cv, CGFloat targetW, BOOL fromLayoutPass) {
+    if (!cv || targetW < 220.0) return;
+    cv.clipsToBounds = YES;
+    // INS 三列联系人面板按搜索框 / 圆钮的实际边界设置栈边距，避免两个布局相互重置。
+    if (DKInstagramStyleEnabled() && [cv.superview isKindOfClass:UIStackView.class] &&
+        ((UIStackView *)cv.superview).layoutMarginsRelativeArrangement &&
+        [cv.visibleCells.firstObject isKindOfClass:%c(AWESharePanelFunctionCell)]) return;
+    UICollectionViewFlowLayout *flow = [cv.collectionViewLayout isKindOfClass:UICollectionViewFlowLayout.class]
+        ? (UICollectionViewFlowLayout *)cv.collectionViewLayout : nil;
+    CGFloat itemW = 0.0;
+    for (UICollectionViewCell *cell in cv.visibleCells) {
+        CGFloat cw = CGRectGetWidth(cell.bounds);
+        if (cw >= 36.0 && cw <= 120.0) { itemW = cw; break; }
+    }
+    if (itemW <= 0.0 && flow && flow.itemSize.width >= 36.0 && flow.itemSize.width <= 120.0) {
+        itemW = flow.itemSize.width;
+    }
+    if (itemW <= 0.0) itemW = 68.0;
+
+    CGFloat nativeGap = (flow && flow.minimumLineSpacing >= 4.0 && flow.minimumLineSpacing <= 24.0)
+        ? flow.minimumLineSpacing : 6.0;
+    const CGFloat minSideInset = 18.0;
+    DKShareRowLayout row = DKShareHorizontalRowLayout(targetW, itemW, minSideInset, nativeGap);
+    if (flow) {
+        BOOL needInvalidate = NO;
+        if (fabs(flow.minimumLineSpacing - row.spacing) > 0.5) {
+            flow.minimumLineSpacing = row.spacing;
+            needInvalidate = YES;
+        }
+        if (fabs(flow.sectionInset.left) > 0.5 || fabs(flow.sectionInset.right) > 0.5) {
+            UIEdgeInsets si = flow.sectionInset;
+            si.left = 0.0;
+            si.right = 0.0;
+            flow.sectionInset = si;
+            needInvalidate = YES;
+        }
+        if (needInvalidate) {
+            [flow invalidateLayout];
+            if (!fromLayoutPass) [cv layoutIfNeeded];
+        }
+    }
+
+    CGFloat frameX = row.frameX;
+    CGFloat frameW = row.frameWidth;
+    NSArray<UICollectionViewCell *> *cells = [cv.visibleCells sortedArrayUsingComparator:^NSComparisonResult(UIView *a, UIView *b) {
+        CGFloat ax = CGRectGetMinX(a.frame), bx = CGRectGetMinX(b.frame);
+        if (ax < bx) return NSOrderedAscending;
+        if (ax > bx) return NSOrderedDescending;
+        return NSOrderedSame;
+    }];
+    if (cells.count >= 2) {
+        CGFloat stride = CGRectGetMinX(cells[1].frame) - CGRectGetMinX(cells[0].frame);
+        if (stride >= itemW + 2.0 && stride <= itemW + 32.0) {
+            CGFloat actualGap = stride - itemW;
+            if (fabs(actualGap - row.spacing) > 1.0) {
+                int count = row.visibleCount;
+                CGFloat maxUsableW = MAX(itemW, targetW - 2.0 * minSideInset);
+                CGFloat used = count * itemW + (count - 1) * actualGap;
+                while (count > 1 && used > maxUsableW) {
+                    count--;
+                    used = count * itemW + (count - 1) * actualGap;
+                }
+                frameW = used;
+                frameX = floor((targetW - used) * 0.5);
+            }
+        }
+    }
+    if (frameX < minSideInset && targetW >= itemW + 2.0 * minSideInset) {
+        frameX = minSideInset;
+        frameW = MIN(frameW, targetW - 2.0 * minSideInset);
+    }
+
+    CGRect cf = cv.frame;
+    CGRect targetFrame = CGRectMake(frameX, cf.origin.y, frameW, cf.size.height);
+    if (fabs(cf.origin.x - targetFrame.origin.x) > 0.5 || fabs(cf.size.width - targetFrame.size.width) > 0.5) {
+        cv.frame = targetFrame;
+    }
+    CGFloat oldLeft = cv.contentInset.left;
+    if (fabs(oldLeft) > 0.5 || fabs(cv.contentInset.right) > 0.5) {
+        UIEdgeInsets ins = cv.contentInset;
+        ins.left = 0.0;
+        ins.right = 0.0;
+        cv.contentInset = ins;
+    }
+    if (!cv.isDragging && !cv.isDecelerating
+        && (fabs(cv.contentOffset.x + oldLeft) < 2.0 || (cv.contentOffset.x > 0.5 && cv.contentOffset.x < 24.0))) {
+        cv.contentOffset = CGPointMake(0.0, cv.contentOffset.y);
+    }
+}
+
+static void DKShareConstrainFloatingSubtree(UIView *root, CGFloat targetW, NSUInteger depth, BOOL fromLayoutPass) {
+    if (!root || depth > 5 || targetW < 220.0) return;
+    for (UIView *sub in root.subviews) {
+        if (sub.hidden) continue;
+        if ([sub isKindOfClass:UICollectionView.class]) {
+            UICollectionView *cv = (UICollectionView *)sub;
+            BOOL isFlowHoriz = ([cv.collectionViewLayout isKindOfClass:UICollectionViewFlowLayout.class]
+                && ((UICollectionViewFlowLayout *)cv.collectionViewLayout).scrollDirection == UICollectionViewScrollDirectionHorizontal);
+            BOOL looksHoriz = isFlowHoriz
+                || (![NSStringFromClass(cv.collectionViewLayout.class) containsString:@"DKInsShareGrid"]
+                    && cv.bounds.size.height > 0.0 && cv.bounds.size.height <= 170.0
+                    && cv.contentSize.width > cv.bounds.size.width + 1.0
+                    && cv.contentSize.height <= cv.bounds.size.height + 2.0);
+            if (looksHoriz) {
+                DKShareAlignHorizontalCollectionView(cv, targetW, fromLayoutPass);
+            } else {
+                cv.clipsToBounds = YES;
+                CGRect f = cv.frame;
+                if (f.size.width > targetW + 0.5) {
+                    f.origin.x = 0.0;
+                    f.size.width = targetW;
+                    cv.frame = f;
+                    [cv.collectionViewLayout invalidateLayout];
+                }
+            }
+            continue;
+        }
+        CGRect f = sub.frame;
+        if (f.size.width > targetW + 0.5 && f.origin.x <= 2.0) {
+            f.origin.x = 0.0;
+            f.size.width = targetW;
+            sub.frame = f;
+        }
+        DKShareConstrainFloatingSubtree(sub, targetW, depth + 1, fromLayoutPass);
+    }
+}
+
+static void DKShareSyncFloatingInnerLayout(UIVisualEffectView *shell, AWESharePanelViewController *content, BOOL floating, BOOL fromLayoutPass) {
+    if (!shell || !floating || gDKShareSyncingInnerLayout) return;
+    CGFloat targetW = shell.bounds.size.width;
+    if (targetW < 220.0) return;
+    gDKShareSyncingInnerLayout = YES;
+    shell.clipsToBounds = YES;
+    shell.contentView.clipsToBounds = YES;
+    for (UIView *sub in shell.contentView.subviews) {
+        CGRect f = sub.frame;
+        if (f.size.width > targetW + 0.5 && f.origin.x <= 2.0) {
+            f.origin.x = 0.0;
+            f.size.width = targetW;
+            sub.frame = f;
+            sub.clipsToBounds = YES;
+        }
+    }
+    if (!content || !content.isViewLoaded) {
+        gDKShareSyncingInnerLayout = NO;
+        return;
+    }
+    UIView *cvRoot = content.view;
+    CGRect cf = cvRoot.frame;
+    BOOL rootWidthChanged = NO;
+    if (cf.size.width > targetW + 0.5 && cf.origin.x <= 2.0) {
+        cf.origin.x = 0.0;
+        cf.size.width = targetW;
+        cvRoot.frame = cf;
+        rootWidthChanged = YES;
+    }
+    cvRoot.clipsToBounds = YES;
+    if (rootWidthChanged && !fromLayoutPass) {
+        [cvRoot setNeedsLayout];
+        [cvRoot layoutIfNeeded];
+    }
+
+    DKShareConstrainFloatingSubtree(cvRoot, targetW, 0, fromLayoutPass);
+
+    UIButton *closeBtn = DKShareCloseButton(content);
+    if (closeBtn && !closeBtn.hidden && closeBtn.superview && [closeBtn isDescendantOfView:cvRoot]) {
+        CGFloat parentW = closeBtn.superview.bounds.size.width;
+        CGFloat limitW = parentW > 0.0 ? MIN(parentW, targetW) : targetW;
+        CGRect bf = closeBtn.frame;
+        BOOL moved = NO;
+        if (CGRectGetMaxX(bf) > limitW - 20.0) {
+            bf.origin.x = MAX(0.0, limitW - 20.0 - bf.size.width);
+            moved = YES;
+        }
+        if (bf.origin.y < 14.0 && CGRectGetHeight(closeBtn.superview.bounds) >= bf.size.height + 24.0) {
+            bf.origin.y = 14.0;
+            moved = YES;
+        }
+        if (moved) {
+            closeBtn.frame = bf;
+        }
+    }
+    gDKShareSyncingInnerLayout = NO;
+}
+
+static void DKShareSyncFloatingShell(AWESharePanelContainerViewController *container) {
+    if (!container || !container.isViewLoaded) return;
+    UIView *rawShell = DKShareEffectView(container);
+    if (![rawShell isKindOfClass:UIVisualEffectView.class]) return;
+    UIVisualEffectView *shell = (UIVisualEffectView *)rawShell;
+    objc_setAssociatedObject(shell, &kDKShareShellFloatingManagedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [gShareManagedShells addObject:shell];
+
+    BOOL floating = DKShareFloatingSheetEnabled();
+    UIView *sv = shell.superview;
+    if (!sv || sv.bounds.size.width < 280.0) return;
+    if (objc_getAssociatedObject(shell, &kDKShareShellFloatingBusyKey)) return;
+    objc_setAssociatedObject(shell, &kDKShareShellFloatingBusyKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    NSValue *native = objc_getAssociatedObject(shell, &kDKShareShellFloatingAppliedKey);
+    if (floating) {
+        CGRect raw = native ? native.CGRectValue : shell.frame;
+        if (!native || fabs(raw.size.width - sv.bounds.size.width) > 1.0) raw = shell.frame;
+        CGRect want = DKShareAdjustedShellFrame(shell, raw);
+        if (!CGRectEqualToRect(want, shell.frame)) {
+            objc_setAssociatedObject(shell, &kDKShareShellFloatingAppliedKey,
+                                     [NSValue valueWithCGRect:raw], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            shell.frame = want;
+        }
+    } else if (native) {
+        objc_setAssociatedObject(shell, &kDKShareShellFloatingAppliedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        shell.frame = native.CGRectValue;
+    }
+    objc_setAssociatedObject(shell, &kDKShareShellFloatingBusyKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    AWESharePanelViewController *content = DKShareContentController(container);
+    DKShareSyncFloatingInnerLayout(shell, content, floating, NO);
+    DKShareApplyFloatingCorners(shell, content.isViewLoaded ? content.view : nil, floating);
+}
+
 #pragma mark - Hook
 
-%group DKSharePanelGlassHooks
+%group DKSharePanelFloatingHooks
 
 %hook AWESharePanelContainerViewController
 
 - (void)viewWillAppear:(BOOL)animated {
     %orig;
+    DKShareSyncFloatingShell(self);
     if (@available(iOS 26.0, *)) DKShareSync(self);
 }
 
 - (void)viewDidLayoutSubviews {
     %orig;
+    DKShareSyncFloatingShell(self);
     if (@available(iOS 26.0, *)) DKShareSync(self);
 }
 
@@ -1499,6 +2189,49 @@ static void DKShareRefreshVisible(void) {
 
 %end
 
+%hook UIVisualEffectView
+
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    if (objc_getAssociatedObject(self, &kDKShareShellFloatingManagedKey) && DKShareFloatingSheetEnabled()
+        && !DKSheetHit(point.x, point.y, self.bounds.size.width, self.bounds.size.height, self.layer.cornerRadius)) {
+        return NO;
+    }
+    return %orig;
+}
+
+- (void)setFrame:(CGRect)frame {
+    if (objc_getAssociatedObject(self, &kDKShareShellFloatingManagedKey)
+        && !objc_getAssociatedObject(self, &kDKShareShellFloatingBusyKey)
+        && DKShareFloatingSheetEnabled()
+        && CGAffineTransformIsIdentity(self.transform)) {
+        NSValue *stored = objc_getAssociatedObject(self, &kDKShareShellFloatingAppliedKey);
+        if (stored && CGRectEqualToRect(frame, self.frame)) frame = stored.CGRectValue;
+        else objc_setAssociatedObject(self, &kDKShareShellFloatingAppliedKey,
+                                      [NSValue valueWithCGRect:frame], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        frame = DKShareAdjustedShellFrame(self, frame);
+    }
+    %orig(frame);
+}
+
+- (void)setCenter:(CGPoint)center {
+    if (objc_getAssociatedObject(self, &kDKShareShellFloatingManagedKey)
+        && !objc_getAssociatedObject(self, &kDKShareShellFloatingBusyKey)
+        && DKShareFloatingSheetEnabled()) {
+        UIView *sv = self.superview;
+        if (sv && sv.bounds.size.width >= 280.0 && self.bounds.size.height > 80.0
+            && !(self.bounds.size.height >= sv.bounds.size.height - 2.0)) {
+            center.x = CGRectGetMidX(sv.bounds);
+        }
+    }
+    %orig(center);
+}
+
+%end
+
+%end
+
+%group DKSharePanelGlassHooks
+
 %hook AWESharePanelViewController
 
 - (void)viewDidLayoutSubviews {
@@ -1507,8 +2240,17 @@ static void DKShareRefreshVisible(void) {
     while (parent && ![parent isKindOfClass:%c(AWESharePanelContainerViewController)]) {
         parent = parent.parentViewController;
     }
-    if ([parent isKindOfClass:%c(AWESharePanelContainerViewController)] && DKShareEnabled()) {
-        if (@available(iOS 26.0, *)) DKShareSyncInput(self);
+    if ([parent isKindOfClass:%c(AWESharePanelContainerViewController)]) {
+        if (DKShareFloatingSheetEnabled()) {
+            UIView *rawShell = DKShareEffectView((AWESharePanelContainerViewController *)parent);
+            if ([rawShell isKindOfClass:UIVisualEffectView.class]) {
+                DKShareSyncFloatingInnerLayout((UIVisualEffectView *)rawShell, self, YES, YES);
+            }
+        }
+        if (DKShareEnabled()) {
+            if (@available(iOS 26.0, *)) DKShareSyncInput(self);
+            DKShareSyncPanelInk(parent.viewIfLoaded ?: self.view, DKShareStyleForView(self.view), 0);
+        }
     }
 }
 
@@ -1568,9 +2310,11 @@ static void DKShareRefreshVisible(void) {
 - (void)setImage:(UIImage *)image {
     DKShareCircleImageState *state = objc_getAssociatedObject(self, &kCellImageStateKey);
     if (state && DKShareEnabled()) {
-        state.nativeImage = image;
-        image = DKShareDestainPlate(image);
-        state.installedImage = image;
+        if (image != state.installedImage) {
+            state.nativeImage = image;
+            image = DKShareAdaptCircleIcon(image, self);
+            state.installedImage = image;
+        }
     }
     %orig(image);
 }
@@ -1718,6 +2462,7 @@ static void DKShareRefreshVisible(void) {
     gCommentSheets = [NSHashTable weakObjectsHashTable];
     gCardCells = [NSHashTable weakObjectsHashTable];
     gSendButtons = [NSHashTable weakObjectsHashTable];
+    gShareManagedShells = [NSHashTable weakObjectsHashTable];
 
     DKSettingsRegister(DKKeySharePanelGlass, ^AWESettingItemModel *{
         AWESettingItemModel *item = DKMakeGlassChoice(DKKeySharePanelGlass, DKKeySharePanelGlassClear, @"分享面板液态玻璃", ^{
@@ -1734,6 +2479,25 @@ static void DKShareRefreshVisible(void) {
         return DKSettingsWithInfo(item,
             @"分享面板、分享评论面板与分享成功提示的材质：关闭时保持抖音原生样式；模糊玻璃使用系统 Regular；清透玻璃显示更多背后视频细节。");
     });
+
+    DKSettingsRegister(DKKeySharePanelFloatingSheet, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeSwitch(DKKeySharePanelFloatingSheet, @"分享面板悬浮边距",
+            @"开启后，分享面板左右与底部保留与评论区一致的悬浮留白，四角采用连续曲率大圆角。");
+        return DKSettingsOnChange(item, ^{
+            for (UIVisualEffectView *shell in gShareManagedShells.allObjects) {
+                UIResponder *resp = shell.nextResponder;
+                while (resp && ![resp isKindOfClass:%c(AWESharePanelContainerViewController)]) {
+                    resp = resp.nextResponder;
+                }
+                if ([resp isKindOfClass:%c(AWESharePanelContainerViewController)]) {
+                    DKShareSyncFloatingShell((AWESharePanelContainerViewController *)resp);
+                }
+            }
+            DKShareRefreshVisible();
+        });
+    });
+
+    %init(DKSharePanelFloatingHooks);
 
     if (DKGlassOSAvailable()) {
         %init(DKSharePanelGlassHooks);

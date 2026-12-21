@@ -109,11 +109,14 @@ static BOOL DKWriteData(DKExportSink *sink, NSString *relativePath, NSData *data
     NSString *path = [sink.rootDir stringByAppendingPathComponent:relativePath];
     NSError *writeError = nil;
     NSString *directory = path.stringByDeletingLastPathComponent;
-    BOOL ok = data && [NSFileManager.defaultManager createDirectoryAtPath:directory
+    BOOL sameDirectory = [directory isEqualToString:sink.files.lastObject.stringByDeletingLastPathComponent];
+    BOOL ok = data && (sameDirectory || [NSFileManager.defaultManager createDirectoryAtPath:directory
                                               withIntermediateDirectories:YES
                                                                attributes:nil
-                                                                    error:&writeError];
-    if (ok) ok = [data writeToFile:path options:NSDataWritingAtomic error:&writeError];
+                                                                    error:&writeError]);
+    // 类头文件只在临时目录内顺序写入，写完才会加入 ZIP 清单。
+    NSDataWritingOptions options = [relativePath hasPrefix:@"page/classes/"] ? 0 : NSDataWritingAtomic;
+    if (ok) ok = [data writeToFile:path options:options error:&writeError];
     if (ok) {
         [sink.files addObject:path];
         return YES;
@@ -164,7 +167,8 @@ static NSString *DKReadme(DKDebugExportContext *context, DKDebugExportMode mode)
     [text appendFormat:@"System: %@ %@\n", context.metadata[@"systemName"] ?: @"",
      context.metadata[@"systemVersion"] ?: @""];
     [text appendFormat:@"Mode: %@\n\n", DKModeName(mode)];
-    [text appendString:@"diagnostics/crash-session.json 包含最近会话和系统提供的崩溃报告。前台会话缺少结束回调时只标记为中断，原因需由系统报告确认。\n\n"];
+    [text appendString:@"diagnostics/crash-session.json 包含最近会话和系统提供的崩溃报告。前台会话缺少结束回调时只标记为中断，原因需由系统报告确认。\n"];
+    [text appendString:@"会话中的 mainThreadStalls 记录前台主线程响应延迟达到 1.5 秒的事件，以及自上次响应以来评论布局、输入栏改写和面板外滑动关闭的次数。recoveryObserved 为 false 时 delayMs 仅为已观测的下限。\n\n"];
 
     if (mode == DKDebugExportModeAudio) {
         DKAudioProbeCapture *capture = context.audioCapture;
@@ -186,6 +190,7 @@ static NSString *DKReadme(DKDebugExportContext *context, DKDebugExportMode mode)
     } else {
         [text appendString:@"Contents:\n- page/: UI 主线程快照与本页类\n"];
 #if DK_ENABLE_DIAGNOSTICS
+        [text appendString:@"- diagnostics/im-service.json 记录私信服务可用状态、接口签名和调试开启期间的汇总计数，不包含消息、账号或好友信息。\n"];
         [text appendString:@"- diagnostics/comment-response.json 记录最近 8 批评论响应与当前可见行。按 batch 和 index 对照，未捕获响应不代表接口未返回。\n"];
 #endif
         [text appendString:@"- probe/tabbar.txt: 液态玻璃底栏现场\n- ui/: 目标窗口截图\n"];
@@ -195,11 +200,11 @@ static NSString *DKReadme(DKDebugExportContext *context, DKDebugExportMode mode)
 
 #pragma mark - 页面内容
 
-static void DKWritePageClasses(DKExportSink *sink, NSArray<NSString *> *classNames) {
-    for (NSString *name in [classNames sortedArrayUsingSelector:@selector(compare:)]) {
+static void DKWritePageClasses(DKExportSink *sink, NSDictionary<NSString *, Class> *classes) {
+    for (NSString *name in [classes.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
         @autoreleasepool {
             @try {
-                Class cls = NSClassFromString(name);
+                Class cls = classes[name];
                 NSString *header = cls ? DKClassDumpHeaderForClass(cls) : nil;
                 if (!header.length) continue;
                 NSString *relative = [@"page/classes" stringByAppendingPathComponent:
@@ -225,9 +230,10 @@ static void DKWritePageFiles(DKExportSink *sink,
     DKWriteJSON(sink, @"page/layers.json", context.layersJSON ?: @[], NO);
 #if DK_ENABLE_DIAGNOSTICS
     DKWriteJSON(sink, @"diagnostics/comment-response.json", context.commentResponse ?: @{}, YES);
+    DKWriteJSON(sink, @"diagnostics/im-service.json", context.imService ?: @{}, YES);
 #endif
     if (progress) progress(@"导出本页类头文件...");
-    DKWritePageClasses(sink, context.pageClassNames ?: @[]);
+    DKWritePageClasses(sink, context.pageClasses ?: @{});
 }
 
 #pragma mark - 音频内容
@@ -288,7 +294,8 @@ DKDebugExportResult *DKDebugCreateExport(DKDebugExportContext *context,
 
     DKExportSink *sink = [[DKExportSink alloc] initWithRootDir:rootDir];
     DKWriteString(sink, @"README.txt", DKReadme(context, mode), mode == DKDebugExportModeAudio);
-    DKWriteData(sink, @"ui/screenshot.png", context.screenshotPNG, NO);
+    // 主线程仅绘制快照，PNG 编码与其余文件一起在导出队列完成。
+    DKWriteData(sink, @"ui/screenshot.png", context.screenshot ? UIImagePNGRepresentation(context.screenshot) : nil, NO);
     DKWriteString(sink, @"probe/tabbar.txt", context.probeText, NO);
     DKWriteJSON(sink, @"diagnostics/crash-session.json", DKDebugSessionSnapshot(), NO);
 

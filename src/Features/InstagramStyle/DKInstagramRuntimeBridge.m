@@ -1,3 +1,4 @@
+#import "DKInteractionAppearance.h"
 //
 //  DKInstagramRuntimeBridge.m
 //  DYKiller / Dye
@@ -2434,11 +2435,11 @@ static UIImage *DKInsExtractLiveAvatarImageForUID(UIViewController *interactionV
         UIImage *img = [avatarBtn imageForState:UIControlStateNormal]
             ?: [avatarBtn backgroundImageForState:UIControlStateNormal]
             ?: avatarBtn.imageView.image;
-        if (img && img.size.width > 1.0) return img;
+        if (img && img.size.width > 1.0 && !DKInsImageIsSolidOrBlankPlaceholder(img)) return img;
         for (UIView *sub in avatarBtn.subviews) {
             if ([sub isKindOfClass:UIImageView.class]) {
                 UIImage *si = ((UIImageView *)sub).image;
-                if (si && si.size.width > 1.0) return si;
+                if (si && si.size.width > 1.0 && !DKInsImageIsSolidOrBlankPlaceholder(si)) return si;
             }
         }
     }
@@ -3648,19 +3649,10 @@ BOOL DKInsTriggerDuet(UIViewController *interactionVC) {
 
 BOOL DKInsTriggerListenDouyin(UIViewController *interactionVC) {
     if (!interactionVC) return NO;
-    UIView *root = interactionVC.viewIfLoaded;
-    Class listenCls = NSClassFromString(@"AWEPlayInteractionListenFeedView");
-    UIView *listenView = (listenCls && root) ? DKInsFindViewOfClass(root, listenCls, 12) : nil;
-    if (listenView && DKInsInvokeNativeTapOnView(listenView)) {
-        gInsLastMoreSheetMethod = @"listenDouyin(view.tap)";
-        return YES;
-    }
-    return DKInsTriggerHeadlessLongPressAction(interactionVC,
-                                               @[ @"bg_play", @"listen_video", @"listen_feed", @"listen_douyin" ],
-                                               @[ @"听抖音", @"后台播放" ],
-                                               @[ @"bgplay", @"backgroundplay", @"listenfeed", @"listenvideo", @"listendouyin" ],
-                                               @"当前作品暂不支持听抖音",
-                                               NULL);
+    UIView *entry = DKActiveListenEntry(interactionVC);
+    if (!entry || !DKInsInvokeNativeTapOnView(entry)) return NO;
+    gInsLastMoreSheetMethod = @"listenDouyin(view.tap)";
+    return YES;
 }
 
 BOOL DKInsTriggerSaveMedia(UIViewController *interactionVC) {

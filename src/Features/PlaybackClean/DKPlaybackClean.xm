@@ -692,11 +692,13 @@ NSString *DKPlaybackCleanStatus(void) {
 %hook AWEPlayInteractionSingleSongMusicStyleView
 - (void)updatePlayInteractionTitle:(id)title {
     %orig;
-    if (DKPrefBool(DKKeyPlaybackHidePauseRecognition)) DKCleanSyncRowOfSubview(self);
+    DKCleanSyncRowOfSubview(self);
+    [self.superview.superview setNeedsLayout];
 }
 - (void)updatePlayInteractionDecorationHidden:(BOOL)hidden {
     %orig;
-    if (DKPrefBool(DKKeyPlaybackHidePauseRecognition)) DKCleanSyncRowOfSubview(self);
+    DKCleanSyncRowOfSubview(self);
+    [self.superview.superview setNeedsLayout];
 }
 %end
 

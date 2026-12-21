@@ -206,7 +206,7 @@ static void DKInsDockPublishTopIfChanged(BOOL exact) {
     CGFloat prevTop = gInsPublishedDockTop;
     gInsPublishedDockTop = top;
     // 快速连续上滑切视频（底栏已处于紧凑态 top 未变）或列表滑动途中，不在 VSync 回调里广播全表同步 RefreshDock 重排，改走 O(1) 实时跟随快路径！
-    BOOL motionBusy = gInsDockFollowing || DKTabBarCollapseHasActiveFeedPan();
+    BOOL motionBusy = gInsDockView.feedTableActivelyScrolling;
     DKProgressOffsetFollowLiveDockTop(window, top, exact && !motionBusy && fabs(top - prevTop) >= 0.02);
     DKVideoPageChromeRefreshLiveDock();
 }
@@ -217,7 +217,9 @@ static void DKInsDockApplyFramePose(DKDockFrame frame, BOOL forceSubmit) {
     gInsDockShellX = frame.shellX;
     gInsDockShellY = frame.shellY;
     if (!gInsDockView) return;
-    BOOL matChanged = fabs(gInsSiriaiMaterialProgress - sSubmittedMat) > 0.0004;
+    BOOL matChanged = fabs(gInsSiriaiMaterialProgress - sSubmittedMat) > 0.0004
+        || (sSubmittedMat != gInsSiriaiMaterialProgress &&
+            (gInsSiriaiMaterialProgress == DKSiriaiWhiteProgress || gInsSiriaiMaterialProgress == DKSiriaiHiddenProgress));
     if (!forceSubmit && gInsHasSubmittedPose && !matChanged && !DKDockVisibleFrameChanged(gInsSubmittedFrame, frame)) {
         return;
     }
@@ -357,9 +359,9 @@ static void DKInsDockSyncAppearance(AWENormalModeTabBar *bar, BOOL animateSelect
     }
     DKRefreshRateRecordUIAnimationTimestamp(link.timestamp,
         DKRefreshRateHardwareMaxFPS(gInsDockView.window.windowScene.screen));
-    double dt = DKDockFrameDelta(&gInsDockLastFrame, link.timestamp, link.targetTimestamp);
-    double presentationTime = link.targetTimestamp > link.timestamp
-        ? link.targetTimestamp : link.timestamp + dt;
+    double dt = DKDockPresentationDelta(&gInsDockLastFrame, link.timestamp, link.targetTimestamp);
+    if (dt <= 0) return;
+    double presentationTime = gInsDockLastFrame;
     double prevGeo = gInsDockProgress;
     DKDockMotionSetPhysicsEnabled(&gInsDockMotion, gInsCachedPhysicsEnabled ? 1 : 0);
     DKDockMotionSetVelocityAdaptive(&gInsDockMotion, gInsCachedVelocityAdaptive ? 1 : 0);
@@ -858,8 +860,9 @@ static void DKInsDockSyncBar(AWENormalModeTabBar *bar) {
 
     if (gInsDockView && gInsDockView.superview == bar && CGRectEqualToRect(gInsDockView.frame, bar.bounds)
         && DKInstagramDockMotionBusy()) {
-        // 120Hz 交互运动进行中跳过宿主高频非必要布局重建，避免微上提/下拉帧间隔抖动。
-        DKInsDockSuppressNativeViewsInBar(bar);
+        // Existing views retain their suppression mask. didAddSubview and
+        // appearance changes already suppress replacements synchronously.
+        if (!gInsDeferredBarSync) DKInsDockSuppressNativeViewsInBar(bar);
         gInsDeferredBarSync = YES;
         return;
     }
@@ -904,6 +907,8 @@ static void DKInsDockSyncBar(AWENormalModeTabBar *bar) {
     NSUInteger visibleMask = DKInstagramDockVisibleTabMask();
     BOOL maskChanged = (gInsDockView.visibleTabMask != visibleMask);
     gInsDockView.visibleTabMask = visibleMask;
+    [gInsDockView configureLabels:DKPrefBool(DKKeyDockShowText) language:DKPrefInteger(DKKeyDockLanguage)
+                    selectedRed:DKPrefBool(DKKeyInsDockRed)];
     if (visibleMask == 0) {
         DKInsDockPauseDisplayLink();
     }

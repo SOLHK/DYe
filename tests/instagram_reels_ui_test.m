@@ -7,7 +7,7 @@
 #import "DKInstagramAuthorView.h"
 #import "DKInstagramCommentCaptionHeaderView.h"
 #import "DKInstagramDockView.h"
-#import "DKInstagramHDR.h"
+#import "DKHDRControls.h"
 #import "DKInstagramIconView.h"
 #import "DKInstagramLikeAnimation.h"
 #import "DKInstagramMoreSheetView.h"
@@ -50,6 +50,16 @@ static void expect(BOOL condition, NSString *message) {
     if (!condition) {
         @throw [NSException exceptionWithName:@"InsReelsRegression" reason:message userInfo:nil];
     }
+}
+
+static UILabel *dockCaption(UIView *root, NSString *text) {
+    if ([root isKindOfClass:UILabel.class] && [root.accessibilityIdentifier isEqual:@"DYe.InsDock.Caption"]
+        && [((UILabel *)root).text isEqual:text]) return (UILabel *)root;
+    for (UIView *v in root.subviews) {
+        UILabel *label = dockCaption(v, text);
+        if (label) return label;
+    }
+    return nil;
 }
 
 static BOOL colorMatchesRGB(UIColor *color, NSUInteger rgb) {
@@ -268,7 +278,13 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
            @"A partial refresh of the same work keeps its caption and measured height");
 
     // 4b. 回归校验：高 HDR 曝光（模拟纯黑/暗夜背景）下，截断带「 ...」的单行文案在纯黑底上必须真实渲染出高亮白字像素（杜绝 iOS 26/27 多段 attributedText 退化为纯黑文字）
-    authorView.hdrExposure = 1.72;
+    NSMapTable *nativeInks = [NSMapTable weakToStrongObjectsMapTable];
+    [(id<DKHDRElements>)authorView dk_visitHDRControls:^(UIView *view, __unused CALayer *layer, DKHDRRole role) {
+        if (role != DKHDRInfo || ![view isKindOfClass:UILabel.class]) return;
+        UILabel *label = (UILabel *)view;
+        [nativeInks setObject:label.textColor forKey:label];
+        label.textColor = DKHDRColor(label.textColor, 1.72, NO);
+    }];
     [authorView layoutIfNeeded];
     {
         CGSize capSz = authorView.bounds.size;
@@ -303,7 +319,7 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
             }
         }
         free(buf);
-        authorView.hdrExposure = 1.48;
+        for (UILabel *label in nativeInks) label.textColor = [nativeInks objectForKey:label];
         [authorView layoutIfNeeded];
         expect(brightCapPixels >= 20,
                [NSString stringWithFormat:@"Truncated HDR caption must render crisp white pixels on black backdrop (got %lu)",
@@ -489,6 +505,33 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
         if ([child isKindOfClass:UITabBar.class]) { nativeDock = (UITabBar *)child; break; }
     }
     expect(nativeDock.items.count == 5, @"Light dock renders all five native tabs");
+    dock.visibleTabMask = 0x1e;
+    [dock setSelectedTab:DKInsBottomTabReels animated:NO];
+    [dock configureLabels:YES language:1 selectedRed:YES];
+    [dock layoutIfNeeded];
+    [nativeDock layoutIfNeeded];
+    for (NSNumber *mode in @[@NO, @YES]) {
+        [dock applyCollapseProgress:0.0 siriai:mode.boolValue shellY:0.];
+        UILabel *title = dockCaption(nativeDock, @"Videos");
+        expect(title && title.alpha == 1. && !title.userInteractionEnabled && !title.isAccessibilityElement,
+               @"Four visible items have independent, noninteractive captions");
+        expect(dockCaption(nativeDock, @"Messages") && !dockCaption(nativeDock, @"Home"),
+               @"Caption columns honor the hidden Home tab");
+        [dock applyCollapseProgress:.19 siriai:mode.boolValue shellY:0.];
+        CGFloat partial = title.alpha;
+        expect(partial > 0. && partial < 1., @"Text fades before the icons disappear");
+        [dock applyCollapseProgress:1. siriai:mode.boolValue shellY:0.];
+        expect(title.alpha == 0., @"No text remains on the minimized Dock");
+        [dock applyCollapseProgress:.19 siriai:mode.boolValue shellY:0.];
+        expect(fabs(title.alpha - partial) < .001, @"Interactive reversal restores the same intermediate caption");
+        [dock applyCollapseProgress:0. siriai:mode.boolValue shellY:0.];
+        expect(title.alpha == 1., @"Expanded Dock restores text");
+    }
+    [dock configureLabels:NO language:0 selectedRed:NO];
+    dock.visibleTabMask = 0x1f;
+    [dock setSelectedTab:DKInsBottomTabHome animated:NO];
+    [dock layoutIfNeeded];
+    expect(!dockCaption(nativeDock, @"Videos"), @"Icon-only mode removes the dynamic labels");
     for (NSNumber *clearBackdrop in @[ @NO, @YES ]) {
         [dock setNoBackdrop:clearBackdrop.boolValue animated:NO];
         for (UITabBarItem *item in nativeDock.items) {
@@ -652,16 +695,18 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     expect(peakAfterRelease > microHoriz.shellX + 1.0 && mh.frame.settled == 1,
            @"Strong horizontal flick preserves inertia overshoot and settles cleanly to rest");
 
-    // 7d2. 验证暗景/横屏黑底 HDR 文字与图标曝光自适应（暗景高曝光清晰，亮景温和不刺眼）
-    CGFloat darkExp = DKInsHDRExposureForSceneLuminance(0.12, NO);
-    CGFloat landscapeExp = DKInsHDRExposureForSceneLuminance(0.50, YES);
-    CGFloat brightExp = DKInsHDRExposureForSceneLuminance(0.75, NO);
-    expect(darkExp >= 1.65 && landscapeExp >= 1.68 && brightExp <= 1.20 && darkExp > brightExp + 0.4,
-           @"Dark scene and landscape black bars boost HDR exposure while bright scenes stay restrained");
-    authorView.hdrExposure = darkExp;
-    iconViews[0].hdrExposure = darkExp;
-    expect(fabs(authorView.hdrExposure - darkExp) < 0.01 && fabs(iconViews[0].hdrExposure - darkExp) < 0.01,
-           @"Author card and right rail icons apply adaptive HDR exposure cleanly");
+    // 7d2. SDR、HDR 降级和未选中文字。
+    CGFloat factor = DKHDRAutoExposure(1, 1, 1, 1, 2.0);
+    expect(factor > 1 && DKHDRAutoExposure(1, 1, 0, 1, 2.0) == 1 &&
+           DKHDRAutoExposure(1, 1, 1, 0, 2.0) == 1, @"Only actual HDR output qualifies");
+    UIColor *muted = DKHDRColor([UIColor colorWithWhite:1 alpha:0.58], factor, NO);
+    expect(fabs(CGColorGetAlpha(muted.CGColor)-0.58)<0.001 && DKHDRColor(muted,factor,NO)==muted,
+           @"Muted tab preserves alpha and already exposed ink is left alone");
+    __block NSUInteger glyphs = 0;
+    [(id<DKHDRElements>)iconViews[0] dk_visitHDRControls:^(__unused UIView *v, CALayer *layer, DKHDRRole role) {
+        if (role == DKHDRActions && [layer isKindOfClass:CAShapeLayer.class]) glyphs++;
+    }];
+    expect(glyphs && nativeInks.count >= 2, @"The icon and author expose only their foreground targets");
 
     // 7e. 验证兜底暗色展开文案浮层可正常弹出并无残留移除
     UIView *fallbackCaptionSheet = [DKInstagramCommentCaptionHeaderView presentFallbackSheetInWindow:window

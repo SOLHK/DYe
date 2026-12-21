@@ -10,11 +10,12 @@
 //
 
 #import "DKInstagramAuthorView.h"
-#import "DKInstagramHDR.h"
+#import "DKHDRControls.h"
 #import "DKTabBarIconDraw.h"
 
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
+#import <objc/runtime.h>
 #import <math.h>
 
 static const CGFloat kDKInsAvatarSize = 34.0;
@@ -68,13 +69,65 @@ UIImage *DKInsCachedAvatarImageForCandidates(NSArray<NSString *> *urlStrings, NS
     return nil;
 }
 
+static char kDKInsAvatarBlankCheckKey;
+
+BOOL DKInsImageIsSolidOrBlankPlaceholder(UIImage *image) {
+    if (!image) return YES;
+    if (image.size.width < 2.0 || image.size.height < 2.0) return YES;
+    NSNumber *cached = objc_getAssociatedObject(image, &kDKInsAvatarBlankCheckKey);
+    if (cached) return cached.boolValue;
+
+    CGImageRef cg = image.CGImage;
+    if (!cg) {
+        objc_setAssociatedObject(image, &kDKInsAvatarBlankCheckKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return NO;
+    }
+
+    const int dim = 8;
+    uint8_t buf[dim * dim * 4];
+    memset(buf, 0, sizeof(buf));
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(buf, dim, dim, 8, dim * 4, cs,
+                                             kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(cs);
+    if (!ctx) {
+        objc_setAssociatedObject(image, &kDKInsAvatarBlankCheckKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return NO;
+    }
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationLow);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, dim, dim), cg);
+    CGContextRelease(ctx);
+
+    int opaqueCount = 0;
+    uint8_t minR = 255, maxR = 0, minG = 255, maxG = 0, minB = 255, maxB = 0;
+    for (int i = 0; i < dim * dim; i++) {
+        uint8_t a = buf[i * 4 + 3];
+        if (a <= 16) continue;
+        opaqueCount++;
+        uint8_t r = (uint8_t)MIN(255, ((int)buf[i * 4 + 0] * 255) / (int)a);
+        uint8_t g = (uint8_t)MIN(255, ((int)buf[i * 4 + 1] * 255) / (int)a);
+        uint8_t b = (uint8_t)MIN(255, ((int)buf[i * 4 + 2] * 255) / (int)a);
+        if (r < minR) minR = r;
+        if (r > maxR) maxR = r;
+        if (g < minG) minG = g;
+        if (g > maxG) maxG = g;
+        if (b < minB) minB = b;
+        if (b > maxB) maxB = b;
+    }
+
+    int range = MAX((int)maxR - (int)minR, MAX((int)maxG - (int)minG, (int)maxB - (int)minB));
+    BOOL isBlank = (opaqueCount < 8) || (range <= 6);
+    objc_setAssociatedObject(image, &kDKInsAvatarBlankCheckKey, @(isBlank), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return isBlank;
+}
+
 void DKInsStoreAvatarImage(UIImage *image, NSString *urlString) {
-    if (!image || urlString.length == 0) return;
+    if (!image || urlString.length == 0 || DKInsImageIsSolidOrBlankPlaceholder(image)) return;
     [DKInsAvatarImageCache() setObject:image forKey:urlString];
 }
 
 void DKInsStoreAvatarImageForCandidates(UIImage *image, NSArray<NSString *> *urlStrings, NSString *authorUID) {
-    if (!image) return;
+    if (!image || DKInsImageIsSolidOrBlankPlaceholder(image)) return;
     NSCache<NSString *, UIImage *> *cache = DKInsAvatarImageCache();
     for (NSString *u in urlStrings) {
         if ([u isKindOfClass:NSString.class] && u.length > 0) {
@@ -85,7 +138,7 @@ void DKInsStoreAvatarImageForCandidates(UIImage *image, NSArray<NSString *> *url
     if (uidKey) [cache setObject:image forKey:uidKey];
 }
 
-static void DKInsCancelHostImageRequestOnView(UIImageView *iv) {
+void DKInsCancelHostImageRequestOnView(UIImageView *iv) {
     if (!iv) return;
     SEL bdCancel = NSSelectorFromString(@"bd_cancelImageLoad");
     if ([iv respondsToSelector:bdCancel]) {
@@ -98,9 +151,9 @@ static void DKInsCancelHostImageRequestOnView(UIImageView *iv) {
 }
 
 // 通过抖音原生 BDWebImage 管线加载/预解码头像（原生支持 .avis / .awebp / .heic / .webp 字节自研格式，且内存缓存同步 0ms 命中）
-static BOOL DKInsLoadAvatarViaHostWebImage(UIImageView *targetView,
-                                           NSArray<NSString *> *urlStrings,
-                                           void (^onImage)(UIImage *img)) {
+BOOL DKInsLoadAvatarViaHostWebImage(UIImageView *targetView,
+                                    NSArray<NSString *> *urlStrings,
+                                    void (^onImage)(UIImage *img)) {
     if (!targetView || urlStrings.count == 0) return NO;
     NSMutableArray<NSURL *> *urls = [NSMutableArray arrayWithCapacity:urlStrings.count];
     for (NSString *s in urlStrings) {
@@ -114,7 +167,7 @@ static BOOL DKInsLoadAvatarViaHostWebImage(UIImageView *targetView,
     if ([targetView respondsToSelector:tsArrayCompSel]) {
         void (^comp)(UIImage *, NSURL *, NSError *) = ^(UIImage *img, __unused NSURL *fromURL, __unused NSError *err) {
             UIImage *resolved = img ?: targetView.image;
-            if (resolved && onImage) onImage(resolved);
+            if (resolved && !DKInsImageIsSolidOrBlankPlaceholder(resolved) && onImage) onImage(resolved);
         };
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
@@ -123,7 +176,7 @@ static BOOL DKInsLoadAvatarViaHostWebImage(UIImageView *targetView,
         }];
         [targetView.layer removeAnimationForKey:@"contents"];
         [CATransaction commit];
-        if (targetView.image && onImage) onImage(targetView.image);
+        if (targetView.image && !DKInsImageIsSolidOrBlankPlaceholder(targetView.image) && onImage) onImage(targetView.image);
         return YES;
     }
 
@@ -132,7 +185,7 @@ static BOOL DKInsLoadAvatarViaHostWebImage(UIImageView *targetView,
         void (^comp)(UIImage *, NSURL *, long long, long long, NSError *) =
             ^(UIImage *img, __unused NSURL *u, __unused long long from, __unused long long stage, __unused NSError *e) {
             UIImage *resolved = img ?: targetView.image;
-            if (resolved && onImage) onImage(resolved);
+            if (resolved && !DKInsImageIsSolidOrBlankPlaceholder(resolved) && onImage) onImage(resolved);
         };
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
@@ -141,7 +194,7 @@ static BOOL DKInsLoadAvatarViaHostWebImage(UIImageView *targetView,
         }];
         [targetView.layer removeAnimationForKey:@"contents"];
         [CATransaction commit];
-        if (targetView.image && onImage) onImage(targetView.image);
+        if (targetView.image && !DKInsImageIsSolidOrBlankPlaceholder(targetView.image) && onImage) onImage(targetView.image);
         return YES;
     }
 
@@ -154,7 +207,7 @@ static BOOL DKInsLoadAvatarViaHostWebImage(UIImageView *targetView,
         }];
         [targetView.layer removeAnimationForKey:@"contents"];
         [CATransaction commit];
-        if (targetView.image && onImage) onImage(targetView.image);
+        if (targetView.image && !DKInsImageIsSolidOrBlankPlaceholder(targetView.image) && onImage) onImage(targetView.image);
         return YES;
     }
     return NO;
@@ -301,7 +354,6 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
         self.semanticContentAttribute = UISemanticContentAttributeForceLeftToRight;
         _showAvatar = YES;
         _showFollowButton = YES;
-        _hdrExposure = 1.48;
 
         // 1. 圆形头像（禁用 CALayer 隐式 contents 交叉淡入，杜绝切视频时头像闪变）
         _avatarButton = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -413,43 +465,25 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
 
         [self rebuildMusicGlyph];
         [self updateFollowAppearance];
-        [self applyHDRColors];
+        [self applyBaseColors];
     }
     return self;
 }
 
-- (void)setHdrExposure:(CGFloat)hdrExposure {
-    CGFloat clamped = isfinite(hdrExposure) ? fmax(1.0, fmin(2.0, hdrExposure)) : 1.0;
-    if (fabs(_hdrExposure - clamped) < 0.02) return;
-    _hdrExposure = clamped;
-    _lastCaptionMeasuredSource = nil;
-    _hasCachedPreferredHeight = NO;
-    [self applyHDRColors];
-    [self setNeedsLayout];
+- (void)dk_visitHDRControls:(DKHDRVisitor)visit {
+    visit(_nameLabel, nil, DKHDRInfo);
+    visit(_captionLabel, nil, DKHDRInfo);
+    visit(_captionDotsLabel, nil, DKHDRInfo);
+    visit(_followButton, nil, DKHDRFollow);
 }
 
-- (void)applyHDRColors {
-    BOOL hdrOn = (_hdrExposure > 1.02);
-    CGFloat exposure = _hdrExposure;
-    UIColor *whiteHDR = DKInsHDRWhiteColor(1.0, exposure);
-    UIColor *musicHDR = DKInsHDRWhiteColor(0.92, exposure);
-    UIColor *captionHDR = DKInsHDRWhiteColor(0.95, exposure);
-    UIColor *dotsHDR = DKInsHDRWhiteColor(0.72, fmax(1.0, exposure * 0.88));
-
-    DKInsSetLayerHDR(self.layer, hdrOn);
-    DKInsSetLayerHDR(_nameLabel.layer, hdrOn);
-    DKInsSetLayerHDR(_musicLabel.layer, hdrOn);
-    DKInsSetLayerHDR(_musicNoteLayer, hdrOn);
-    DKInsSetLayerHDR(_captionLabel.layer, hdrOn);
-    DKInsSetLayerHDR(_captionDotsLabel.layer, hdrOn);
-    DKInsSetLayerHDR(_followButton.titleLabel.layer, hdrOn);
-
-    _nameLabel.textColor = whiteHDR;
-    _musicLabel.textColor = musicHDR;
-    _musicNoteLayer.fillColor = whiteHDR.CGColor;
-    _captionLabel.textColor = captionHDR;
-    _captionDotsLabel.textColor = dotsHDR;
-    [_followButton setTitleColor:whiteHDR forState:UIControlStateNormal];
+- (void)applyBaseColors {
+    _nameLabel.textColor = UIColor.whiteColor;
+    _musicLabel.textColor = [UIColor colorWithWhite:1 alpha:0.92];
+    _musicNoteLayer.fillColor = UIColor.whiteColor.CGColor;
+    _captionLabel.textColor = [UIColor colorWithWhite:1 alpha:0.95];
+    _captionDotsLabel.textColor = [UIColor colorWithWhite:1 alpha:0.72];
+    [_followButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
 }
 
 - (NSString *)renderedCaptionText {
@@ -509,7 +543,8 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
         }
     }
     NSString *primaryURL = candidates.firstObject ?: avatarURL;
-    UIImage *cachedHit = avatarImage ?: DKInsCachedAvatarImageForCandidates(candidates, authorUID);
+    UIImage *validInput = (avatarImage && !DKInsImageIsSolidOrBlankPlaceholder(avatarImage)) ? avatarImage : nil;
+    UIImage *cachedHit = validInput ?: DKInsCachedAvatarImageForCandidates(candidates, authorUID);
 
     BOOL modelChanged = awemeID.length && ![awemeID isEqualToString:_awemeID];
     BOOL authorChanged = authorUID.length && _authorUID.length && ![authorUID isEqualToString:_authorUID];
@@ -654,7 +689,7 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
 }
 
 - (void)updateAvatarImage:(UIImage *)avatarImage {
-    if (avatarImage && _avatarImageView.image != avatarImage) {
+    if (avatarImage && !DKInsImageIsSolidOrBlankPlaceholder(avatarImage) && _avatarImageView.image != avatarImage) {
         DKInsStoreAvatarImageForCandidates(avatarImage,
                                            _avatarURLs ?: (_avatarURL.length ? @[ _avatarURL ] : nil),
                                            _authorUID);
@@ -706,7 +741,7 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
     BOOL followed = (_followStatus > 0);
     NSString *title = (_followStatus == 2) ? @"互相关注" : (followed ? @"已关注" : @"关注");
     [_followButton setTitle:title forState:UIControlStateNormal];
-    [_followButton setTitleColor:DKInsHDRWhiteColor(1.0, _hdrExposure) forState:UIControlStateNormal];
+    [_followButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
     if (followed) {
         _followButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
         _followButton.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.38].CGColor;

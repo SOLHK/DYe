@@ -22,13 +22,14 @@
 @property (nonatomic, strong) NSDictionary *selectedViewJSON;
 @property (nonatomic, copy) NSString *viewControllersText;
 @property (nonatomic, strong) NSArray *layersJSON;
-@property (nonatomic, strong) NSData *screenshotPNG;
+@property (nonatomic, strong) UIImage *screenshot;
 @property (nonatomic, copy) NSString *summary;
-@property (nonatomic, strong) NSArray<NSString *> *pageClassNames;
+@property (nonatomic, copy) NSDictionary<NSString *, Class> *pageClasses;
 /// 主线程生成的探针文本（probe/tabbar.txt）；后台导出只落盘，不再读 UIKit。
 @property (nonatomic, copy) NSString *probeText;
 #if DK_ENABLE_DIAGNOSTICS
 @property (nonatomic, copy) NSDictionary *commentResponse;
+@property (nonatomic, copy) NSDictionary *imService;
 #endif
 /// 音频专项模式的五秒采样产物；普通页面/全类导出时为 nil。
 @property (nonatomic, strong) DKAudioProbeCapture *audioCapture;

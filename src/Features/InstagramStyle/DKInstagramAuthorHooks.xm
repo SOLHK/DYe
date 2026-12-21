@@ -668,6 +668,8 @@ static void DKInsSyncCommentCaptionHeader(UIViewController *commentVC) {
         [header configureWithAuthorName:snap.authorName
                             avatarImage:snap.liveAvatarImage
                               avatarURL:snap.avatarURL
+                             avatarURLs:snap.avatarURLs
+                              authorUID:snap.authorUID
                            followStatus:snap.followStatus
                            isSelfAuthor:snap.isSelfAuthor
                             captionText:snap.captionText
@@ -702,6 +704,10 @@ static void DKInsSyncCommentCaptionHeader(UIViewController *commentVC) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.85 * NSEC_PER_SEC)), dispatch_get_main_queue(), resync);
         };
         objc_setAssociatedObject(commentVC, &kDKInsCommentHeaderViewKey, header, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if (!header.hasRealAvatar) {
+        DKInsAuthorSnapshot *snap = session.snapshot;
+        UIImage *hit = DKInsCachedAvatarImageForCandidates(snap.avatarURLs, snap.authorUID);
+        if (hit) [header updateAvatarImage:hit];
     }
 
     UIUserInterfaceStyle curTraitStyle = DKPluginInterfaceStyle(commentVC.view);
@@ -1284,7 +1290,6 @@ static void DKInsPopulateAuthorView(AWEPlayInteractionViewController *vc, DKInst
                                    DKInsAuthorSnapshot *snap) {
     card.showAvatar = DKInstagramShowsAuthorAvatar();
     card.showFollowButton = DKInstagramShowsFollowButton();
-    card.hdrExposure = DKInstagramSceneHDRExposureForInteractionVC(vc);
     [card configureWithAwemeID:snap.awemeID
                     authorName:snap.authorName
                    avatarImage:snap.liveAvatarImage

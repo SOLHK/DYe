@@ -452,19 +452,15 @@ static inline double DKTikTokResolveCalmHUDProgress(double rawProgress, double g
     double goal = (isfinite(macroGoal) && macroGoal >= 0.5) ? 1.0 : 0.0;
     double goalRaw = isfinite(macroGoal) ? fmax(0.0, fmin(1.0, macroGoal)) : p;
 
-    if (held) {
-        double intentSpan = fmax(fabs(goalRaw - anchor), fabs(p - anchor));
+    // 取消拖动时延续持指曲线，避免在 0.26 处突然吸回端点。
+    if (held || fabs(goal - anchor) < 0.5) {
+        double intentSpan = held ? fmax(fabs(goalRaw - anchor), fabs(p - anchor)) : fabs(p - anchor);
         if (intentSpan <= 0.22) {
             return anchor;
         }
         double u = fmax(0.0, fmin(1.0, (intentSpan - 0.22) / 0.34));
         double blend = u * u * u * (u * (u * 6.0 - 15.0) + 10.0);
         return anchor + (p - anchor) * blend;
-    }
-
-    // 松手取消回弹（目标端点与起手端点相同，且当前偏离不超过微交互区间）：全程锁定 HUD 不抖动
-    if (fabs(goal - anchor) < 0.5 && fabs(p - goal) <= 0.26) {
-        return goal;
     }
 
     // 快速切视频滚动期间抑制微小过冲折返，直接沿单调 C2 曲线向已提交宏目标平滑收敛

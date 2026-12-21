@@ -15,7 +15,7 @@
 static NSHashTable<AWEDCFeedCopilotController *> *gDKCopilotControllers;
 
 NSString *DKDoubleColumnCopilotStatus(void) {
-    NSMutableString *out = [NSMutableString stringWithFormat:@"移除AI按钮=%@\n", DKPrefBool(DKKeyDoubleColumnRemoveCopilot) ? @"开" : @"关"];
+    NSMutableString *out = [NSMutableString stringWithFormat:@"移除首页双列 AI 按钮=%@\n", DKPrefBool(DKKeyDoubleColumnRemoveCopilot) ? @"开" : @"关"];
     NSArray<AWEDCFeedCopilotController *> *controllers = gDKCopilotControllers.allObjects;
     for (AWEDCFeedCopilotController *controller in controllers) {
         [out appendFormat:@"  控制器 %p invisible=%d state=%lu\n", controller,
@@ -41,7 +41,7 @@ NSString *DKDoubleColumnCopilotStatus(void) {
 
 %ctor {
     DKSettingsRegister(DKKeyDoubleColumnRemoveCopilot, ^AWESettingItemModel *{
-        AWESettingItemModel *item = DKMakeSwitch(DKKeyDoubleColumnRemoveCopilot, @"移除AI按钮",
+        AWESettingItemModel *item = DKMakeSwitch(DKKeyDoubleColumnRemoveCopilot, @"移除首页双列 AI 按钮",
             @"点击首页后的双列作品流右下角的 AI 按钮。开启后不显示、不响应点击，关闭后立即恢复。");
         return DKSettingsOnChange(item, ^{
             for (AWEDCFeedCopilotController *controller in gDKCopilotControllers.allObjects) {

@@ -290,6 +290,8 @@ static id DKInsCreateVariableBlurCAFilter(CGFloat radius, CGImageRef maskCGImage
             : (t <= (1.0 - _rampSpan) ? 1.0 : fmax(0.0, fmin(1.0, (1.0 - t) / fmax(0.20, (double)_rampSpan))));
         double s = u * u * u * (u * (u * 6.0 - 15.0) + 10.0);
         double a = (s > 0.0) ? pow(s, _curveExponent) : 0.0;
+        // The standard material has a fixed radius. Cap its mix for a subtle sheet edge.
+        if (_blurRadius < 2.) a *= _blurRadius / 24.;
         [colors addObject:(id)[UIColor colorWithWhite:1.0 alpha:(CGFloat)a].CGColor];
         [locs addObject:@(t)];
     }

@@ -22,6 +22,9 @@ void DKSideBarMallDarkThemeRefresh(void);
 /// 当前窗口是否存在处于暗色模式且在屏可见的商城页或全屏侧边抽屉（供宿主顶层控制器同步亮白状态栏）。
 BOOL DKSideBarMallShouldForceLightStatusBarInWindow(UIWindow * _Nullable window);
 
+/// 同步搜索结果页内嵌 Lynx 动态卡片（热点讨论、相关热点、社会榜等）的暗色背景与文字反色。
+void DKSideBarMallDarkThemeSyncSearchLynxView(UIView * _Nullable lynxView);
+
 #ifdef __cplusplus
 }
 #endif

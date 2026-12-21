@@ -154,8 +154,8 @@ NSDictionary *DKSearchCleanGlobalProps(NSDictionary *props, NSString *url) {
         || DKSearchIsAnyMallLynxURL(props[@"schema"]);
     BOOL followSystemTheme = !DKAppearanceFollowsDouyin();
     UIUserInterfaceStyle style = (anySearchLynx || anyMallLynx) ? DKPluginInterfaceStyle(nil) : UIUserInterfaceStyleUnspecified;
-    BOOL wantMallDarkSync = anyMallLynx && (followSystemTheme || style == UIUserInterfaceStyleDark);
-    BOOL wantThemeSync = style != UIUserInterfaceStyleUnspecified && ((anySearchLynx && followSystemTheme) || wantMallDarkSync);
+    BOOL wantThemeSync = style != UIUserInterfaceStyleUnspecified && (anySearchLynx || anyMallLynx)
+        && (followSystemTheme || style == UIUserInterfaceStyleDark);
     NSSet *hidden = middleProps ? DKSearchHiddenComponents() : nil;
     if (!hidden.count && !wantThemeSync) return props;
 
@@ -207,5 +207,5 @@ NSDictionary *DKSearchCleanGlobalProps(NSDictionary *props, NSString *url) {
             update(@"abParams", @"search_transfer_experiments", copy);
         }
     }
-    return changed ? result : props;
+    return changed ? [result copy] : props;
 }

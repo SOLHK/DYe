@@ -129,6 +129,8 @@ static BOOL DKCleanMusicShowsShootSame(UIView *row) {
     for (UIView *part in music.subviews) {
         if (part.hidden || part.alpha < 0.01) continue;
         if (DKCleanIsKind(part, @"AFDCancelMuteAwemeView")) return NO;
+        if ([part.accessibilityLabel isEqualToString:@"听抖音"] ||
+            ([part isKindOfClass:UILabel.class] && [((UILabel *)part).text isEqualToString:@"听抖音"])) return NO;
         if ([part.accessibilityLabel isEqualToString:@"拍同款"]
             || ([part isKindOfClass:UILabel.class] && [((UILabel *)part).text isEqualToString:@"拍同款"])) shoot = YES;
     }

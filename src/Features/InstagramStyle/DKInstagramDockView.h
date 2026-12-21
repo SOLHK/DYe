@@ -2,9 +2,8 @@
 //  DKInstagramDockView.h
 //  DYKiller / Dye
 //
-//  Instagram Reels 风格底部液态玻璃五栏纯图标导航栏（Home / Reels / Direct / Search / Profile）：
-//  - 严格 LTR 均匀分布，仅显示矢量图标，不显示中文文字；
-//  - 默认选中 Reels，灰色半透明液态胶囊高亮滑动切换（无抖音红色高亮）；
+//  Instagram Reels 风格底栏支持独立图标、可选多语言标题及选中红色。
+//  - 标题与图标分离，随 TikTok / SiriAI 动画进度独立缩放、淡出和恢复。
 //  - 接入统一双轴物理核心（DKDockFrame）：支持左右微拉、快速横推、斜向拖动、边角受力形变、
 //    无遮罩动态边缘高光同步、选中胶囊与图标双轴滞后（视觉与点击区严格分离）；
 //  - 原生兼容 TikTok / SiriAI 动态收缩、短线隐藏与动画中断无瞬移接管。
@@ -38,6 +37,7 @@
 - (void)setSelectedTab:(DKInsBottomTab)selectedTab animated:(BOOL)animated;
 
 /// 切换深色/浅色液态玻璃外观（animated=YES 时平滑过渡玻璃染色与图标极性）。
+- (void)configureLabels:(BOOL)show language:(NSInteger)language selectedRed:(BOOL)red;
 - (void)setLightAppearance:(BOOL)lightAppearance animated:(BOOL)animated;
 
 /// 切换 INS 灰黑底 vs TikTok/SiriAI 无底色清透液态玻璃。

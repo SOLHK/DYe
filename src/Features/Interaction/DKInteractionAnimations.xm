@@ -1,6 +1,7 @@
 #import "DKRefreshRateCoordinator.h"
 #import "DKInteractionAnimations.h"
 #import "DKInteractionMotion.h"
+#import "DKSheetEntrance.h"
 #import "DKGeminiMessageTransition.h"
 #import "DKChatGlassStore.h"
 #import "DKChatInput.h"
@@ -77,7 +78,6 @@ static char kDKPanelCloseFoldStampKey;
 static char kDKPanelOpenStampKey;
 static char kDKChatOpenStampKey;
 static char kDKChatAnimatedMaskKey;
-static char kDKShareCascadeStampKey;
 
 
 static CAMediaTimingFunction *DKLiquidDecelCurve(void) {
@@ -1050,6 +1050,13 @@ static UIView *DKResolveSheetAnimatedSurface(UIViewController *controller) {
             @"AWECommentPanelContainerSwiftImpl.CommentContainerInnerViewController");
         if (inner.viewIfLoaded.superview) return inner.view;
     }
+    if ([cls containsString:@"SharePanel"]) {
+        // 和悬浮布局使用同一个承载层，不选中旁边的遮罩或底部工具条。
+        Class shell = NSClassFromString(@"DUXVisualEffectView");
+        for (UIView *sub in root.subviews) {
+            if ([sub isKindOfClass:shell]) return sub;
+        }
+    }
     if ([cls containsString:@"SharePanel"] || [cls containsString:@"DUXContentSheet"]) {
         for (UIView *sub in root.subviews) {
             if (!sub.hidden && CGRectGetHeight(sub.bounds) > 120.0
@@ -1092,14 +1099,13 @@ static UIView *DKResolveCommentSiblingInputContainer(UIViewController *controlle
     return nil;
 }
 
-// 先从底部弹出，再展至全宽，越过落点后只回落一次。面板以底边为支点，避免回弹时露底。
+// 键盘和聊天输入栏使用原来的短程动画。
 static const CFTimeInterval DKMessageRiseDuration = 0.30;
-
 static void DKPlayMessageRise(UIView *view, NSString *key, CFTimeInterval start, CGFloat travel, CGFloat stretch) {
     CALayer *layer = view.layer;
     if (CGRectIsEmpty(view.bounds)) return;
     CGFloat lift = stretch > 0 ? CGRectGetHeight(view.bounds) * (1 - layer.anchorPoint.y) * stretch : 7.0;
-    CATransform3D initial = DKMotionStartPose(view, key, DKMotionTransformXYScale(0, travel, 0.968, 1));
+    CATransform3D initial = DKMotionStartPose(view, key, DKMotionTransformXYScale(0, travel, 0.968, 1.0));
     CGFloat widthDelta = 1 - initial.m11;
     CAKeyframeAnimation *rise = [CAKeyframeAnimation animationWithKeyPath:@"transform"];
     rise.additive = YES;
@@ -1117,31 +1123,31 @@ static void DKPlayMessageRise(UIView *view, NSString *key, CFTimeInterval start,
         [CAMediaTimingFunction functionWithControlPoints:0.32 :0 :0.64 :0.64],
         [CAMediaTimingFunction functionWithControlPoints:0.20 :0.60 :0.50 :1]
     ];
-    // 首帧由 Core Animation 提交时统一起算，避免构建评论列表消耗入场时间。
     if (start > 0) rise.beginTime = [layer convertTime:start fromLayer:nil];
     rise.duration = DKMessageRiseDuration;
     DKRefreshRateConfigureAnimation(rise, view.window.screen);
     [layer addAnimation:rise forKey:key];
 }
 
-static void DKSyncCommentRise(UIViewController *controller, UIView *panel) {
+static void DKSyncSheetRise(UIViewController *controller, UIView *panel) {
     NSNumber *stamp = objc_getAssociatedObject(controller, &kDKPanelOpenStampKey);
-    if (!stamp || !panel.window || panel.hidden || CGRectIsEmpty(panel.bounds)) return;
+    if (!stamp || panel.hidden || CGRectIsEmpty(panel.bounds)) return;
     CAAnimation *running = [panel.layer animationForKey:DKPageKey];
     if (stamp.doubleValue > 0 && !running) return;
     CGFloat height = CGRectGetHeight(panel.bounds);
-    CGFloat travel = MIN(184.0, height * 0.30);
-    CGFloat stretch = MIN(0.026, 14.0 / height);
     if (stamp.doubleValue == 0) {
         objc_setAssociatedObject(controller, &kDKPanelOpenStampKey, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        if (!running) DKPlayMessageRise(panel, DKPageKey, 0, travel, stretch);
+        if (!running) DKPlaySheetRise(panel, DKPageKey, height, CGPointZero, 0);
     }
-    if (panel == controller.view) return;
+    if (panel == controller.view || [controller isKindOfClass:%c(AWESharePanelContainerViewController)]) return;
     UIView *input = DKResolveCommentSiblingInputContainer(controller, panel);
-    if (!input.window || input.hidden || [input.layer animationForKey:DKPageKey]) return;
+    if (!input.superview || input.hidden || [input.layer animationForKey:DKPageKey]) return;
     [input.layer removeAnimationForKey:DKInputKey];
-    CFTimeInterval start = running.beginTime > 0 ? [panel.layer convertTime:running.beginTime toLayer:nil] : 0;
-    DKPlayMessageRise(input, DKPageKey, start, travel, stretch);
+    CGPoint center = [input convertPoint:CGPointMake(CGRectGetMidX(input.bounds), CGRectGetMidY(input.bounds)) toView:panel];
+    CGPoint offset = CGPointMake(center.x - CGRectGetMidX(panel.bounds), center.y - CGRectGetMidY(panel.bounds));
+    // 同一提交从零起跑。输入栏晚挂载时按面板的已用时间接入，不能再从起点弹一次。
+    CFTimeInterval start = running.beginTime > 0 ? [panel.layer convertTime:running.beginTime toLayer:nil] : stamp.doubleValue;
+    DKPlaySheetRise(input, DKPageKey, height, offset, start);
 }
 
 static void DKClearHeldSurfaceAnimations(UIViewController *controller) {
@@ -1188,37 +1194,23 @@ static void DKPlayImmediateSheetCloseFold(UIViewController *sheetVC) {
 
     objc_setAssociatedObject(sheetVC, &kDKPanelCloseFoldStampKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     BOOL comment = [NSStringFromClass(sheetVC.class) containsString:@"Comment"];
+    if (comment) {
+        // 评论区关闭完全交还宿主原生位移/手势，仅立即清理残留入场动画，避免叠加 kCAFillModeForwards 减速位移产生滞留黏滞感。
+        DKClearHeldSurfaceAnimations(sheetVC);
+        return;
+    }
     CATransform3D liveSheetPose = DKMotionStartPose(surface, DKPageKey, CATransform3DIdentity);
-    // 半屏面板同频收拢下沉：保持终态直至离场（kCAFillModeForwards），评论主体与兄弟输入栏满宽 scale=1.0 同步退场
+    // 非评论半屏面板收拢下沉：保持终态直至离场（kCAFillModeForwards）
     CABasicAnimation *closeAnim = [CABasicAnimation animationWithKeyPath:@"transform"];
     closeAnim.additive = YES;
     closeAnim.fromValue = [NSValue valueWithCATransform3D:liveSheetPose];
-    closeAnim.toValue = [NSValue valueWithCATransform3D:comment
-        ? DKMotionTransformXYScale(0.0, 96.0, 1.0, 1.0)
-        : DKMotionTransformXYScale(0.0, 26.0, 0.976, 0.962)];
-    closeAnim.duration = comment ? 0.25 : 0.26;
+    closeAnim.toValue = [NSValue valueWithCATransform3D:DKMotionTransformXYScale(0.0, 26.0, 0.976, 0.962)];
+    closeAnim.duration = 0.26;
     closeAnim.timingFunction = DKLiquidExitCurve();
     closeAnim.fillMode = kCAFillModeForwards;
     closeAnim.removedOnCompletion = NO;
     DKRefreshRateConfigureAnimation(closeAnim, nil);
     [surface.layer addAnimation:closeAnim forKey:DKPageKey];
-
-    if (comment) {
-        UIView *siblingInput = DKResolveCommentSiblingInputContainer(sheetVC, surface);
-        if (siblingInput && !siblingInput.hidden) {
-            CATransform3D liveInputPose = DKMotionStartPose(siblingInput, DKPageKey, CATransform3DIdentity);
-            CABasicAnimation *inputClose = [CABasicAnimation animationWithKeyPath:@"transform"];
-            inputClose.additive = YES;
-            inputClose.fromValue = [NSValue valueWithCATransform3D:liveInputPose];
-            inputClose.toValue = [NSValue valueWithCATransform3D:DKMotionTransformXYScale(0.0, 96.0, 1.0, 1.0)];
-            inputClose.duration = 0.25;
-            inputClose.timingFunction = DKLiquidExitCurve();
-            inputClose.fillMode = kCAFillModeForwards;
-            inputClose.removedOnCompletion = NO;
-            DKRefreshRateConfigureAnimation(inputClose, nil);
-            [siblingInput.layer addAnimation:inputClose forKey:DKPageKey];
-        }
-    }
 
     DKScheduleHeldAnimationRollbackOnCancel(sheetVC);
 }
@@ -1565,7 +1557,9 @@ static void DKMotionPage(UIViewController *controller, BOOL entering, DKMotionPa
     if (!entering && kind == DKMotionPageKindChatConversation) {
         objc_setAssociatedObject(controller, &kDKChatOpenStampKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    if (!entering && kind == DKMotionPageKindCommentPanel) {
+    BOOL risePanel = kind == DKMotionPageKindCommentPanel ||
+        (kind == DKMotionPageKindShareSheet && [controller isKindOfClass:%c(AWESharePanelContainerViewController)]);
+    if (!entering && risePanel) {
         // 交互式下拉也要停止补入场动画；同一个控制器紧接着重新打开时从新一轮计时。
         objc_setAssociatedObject(controller, &kDKPanelOpenStampKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
@@ -1576,7 +1570,7 @@ static void DKMotionPage(UIViewController *controller, BOOL entering, DKMotionPa
     }
 
     UIView *view = isPanel ? DKResolveSheetAnimatedSurface(controller) : controller.viewIfLoaded;
-    if (!view && !(entering && kind == DKMotionPageKindCommentPanel)) return;
+    if (!view && !(entering && risePanel)) return;
 
     id<UIViewControllerTransitionCoordinator> transition =
         controller.transitionCoordinator ?: controller.navigationController.transitionCoordinator;
@@ -1588,6 +1582,10 @@ static void DKMotionPage(UIViewController *controller, BOOL entering, DKMotionPa
 
     if (!entering) {
         if (isPanel) {
+            if (kind == DKMotionPageKindCommentPanel) {
+                DKClearHeldSurfaceAnimations(controller);
+                return;
+            }
             // Only play close fold if the panel is STILL on-screen right now (t = 0), NEVER after it slid off-screen!
             if (!DKControllerIsActuallyDismissingOrPopping(controller) && !transition) return;
             DKPlayImmediateSheetCloseFold(controller);
@@ -1658,13 +1656,13 @@ static void DKMotionPage(UIViewController *controller, BOOL entering, DKMotionPa
     if (isPanel) {
         NSNumber *openStamp = objc_getAssociatedObject(controller, &kDKPanelOpenStampKey);
         CFTimeInterval now = CACurrentMediaTime();
-        if (openStamp && (now - openStamp.doubleValue) < 0.35) return;
+        if (openStamp && (risePanel || (now - openStamp.doubleValue) < 0.35)) return;
         // 0 表示等待挂入窗口，只有真正挂上动画后才开始计时。
         objc_setAssociatedObject(controller, &kDKPanelOpenStampKey,
-                                 kind == DKMotionPageKindCommentPanel ? @0 : @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                                 risePanel ? @0 : @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(controller, &kDKPanelCloseFoldStampKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        if (kind == DKMotionPageKindCommentPanel) {
-            if (view && view != controller.view) DKSyncCommentRise(controller, view);
+        if (risePanel) {
+            if (view && view != controller.view) DKSyncSheetRise(controller, view);
             return;
         }
     }
@@ -1879,28 +1877,33 @@ static void DKMotionEditing(NSNotification *note, BOOL editing) {
 
 #pragma mark - ViewController & TabBar Hooks
 
-static void DKSyncLateCommentSubviewsOpen(UIViewController *controller, BOOL appeared = NO) {
+static void DKSyncLateSheetOpen(UIViewController *controller, BOOL appeared = NO) {
     if (!gMotionEnabled || !controller || !controller.isViewLoaded) return;
     if (objc_getAssociatedObject(controller, &kDKPanelCloseFoldStampKey)) return;
     NSNumber *openStamp = objc_getAssociatedObject(controller, &kDKPanelOpenStampKey);
     if (!openStamp) return;
-    if (openStamp.doubleValue > 0 && CACurrentMediaTime() - openStamp.doubleValue >= DKMessageRiseDuration) return;
+    if (openStamp.doubleValue > 0 && ([controller isKindOfClass:%c(AWESharePanelContainerViewController)] ||
+        CACurrentMediaTime() - openStamp.doubleValue >= DKSheetRiseDuration)) return;
     UIView *panel = DKResolveSheetAnimatedSurface(controller);
-    if (panel != controller.view || appeared) DKSyncCommentRise(controller, panel);
+    if (openStamp.doubleValue == 0 && appeared) {
+        objc_setAssociatedObject(controller, &kDKPanelOpenStampKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
+    if (panel != controller.view || panel.window) DKSyncSheetRise(controller, panel);
 }
 
 %hook AWECommentContainerViewController
 - (void)viewWillAppear:(BOOL)animated { DKClearHeldSurfaceAnimations(self); %orig; DKMotionPage(self, YES, DKMotionPageKindCommentPanel); }
-- (void)viewDidAppear:(BOOL)animated { %orig; DKSyncLateCommentSubviewsOpen(self, YES); }
-- (void)viewDidLayoutSubviews { %orig; DKSyncLateCommentSubviewsOpen(self); }
+- (void)viewDidAppear:(BOOL)animated { %orig; DKSyncLateSheetOpen(self, YES); }
+- (void)viewDidLayoutSubviews { %orig; DKSyncLateSheetOpen(self); }
 - (void)viewWillDisappear:(BOOL)animated { %orig; DKMotionPage(self, NO, DKMotionPageKindCommentPanel); }
 - (void)viewDidDisappear:(BOOL)animated { %orig; DKClearHeldSurfaceAnimations(self); }
 %end
 
 %hook AWECommentFullScreenContainerViewController
 - (void)viewWillAppear:(BOOL)animated { DKClearHeldSurfaceAnimations(self); %orig; DKMotionPage(self, YES, DKMotionPageKindCommentPanel); }
-- (void)viewDidAppear:(BOOL)animated { %orig; DKSyncLateCommentSubviewsOpen(self, YES); }
-- (void)viewDidLayoutSubviews { %orig; DKSyncLateCommentSubviewsOpen(self); }
+- (void)viewDidAppear:(BOOL)animated { %orig; DKSyncLateSheetOpen(self, YES); }
+- (void)viewDidLayoutSubviews { %orig; DKSyncLateSheetOpen(self); }
 - (void)viewWillDisappear:(BOOL)animated { %orig; DKMotionPage(self, NO, DKMotionPageKindCommentPanel); }
 - (void)viewDidDisappear:(BOOL)animated { %orig; DKClearHeldSurfaceAnimations(self); }
 %end
@@ -1982,22 +1985,14 @@ static void DKSyncLateCommentSubviewsOpen(UIViewController *controller, BOOL app
 }
 %end
 
-// 分享视频面板与长按评论/更多操作弹层（t = 0 液态玻璃展开与即时收拢 + 图标阶梯涌现）
+// 分享面板整体弹出，长按菜单继续保留原有交互。
 %group DKMotionSharePanelHooks
 %hook AWESharePanelContainerViewController
 - (void)viewWillAppear:(BOOL)animated { DKClearHeldSurfaceAnimations(self); %orig; DKMotionPage(self, YES, DKMotionPageKindShareSheet); }
 - (void)viewWillDisappear:(BOOL)animated { %orig; DKMotionPage(self, NO, DKMotionPageKindShareSheet); }
 - (void)viewDidDisappear:(BOOL)animated { %orig; DKClearHeldSurfaceAnimations(self); }
-- (void)viewDidAppear:(BOOL)animated {
-    %orig;
-    if (!gMotionEnabled || !self.isViewLoaded) return;
-    NSNumber *cascaded = objc_getAssociatedObject(self, &kDKShareCascadeStampKey);
-    CFTimeInterval now = CACurrentMediaTime();
-    if (cascaded && (now - cascaded.doubleValue) < 0.6) return;
-    objc_setAssociatedObject(self, &kDKShareCascadeStampKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    int count = 0;
-    DKCascadeShareSheetItems(self.view, 7, &count);
-}
+- (void)viewDidLayoutSubviews { %orig; DKSyncLateSheetOpen(self); }
+- (void)viewDidAppear:(BOOL)animated { %orig; DKSyncLateSheetOpen(self, YES); }
 %end
 
 %hook DUXContentSheet

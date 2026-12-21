@@ -1,6 +1,8 @@
 #import "DKDebugSession.h"
 #import <MetricKit/MetricKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
+#import <stdatomic.h>
 #import <unistd.h>
 
 static const NSUInteger DKSessionHistoryLimit = 4;
@@ -33,15 +35,91 @@ static BOOL DKWriteSessionJSON(NSString *name, id object) {
                    options:NSDataWritingAtomic | NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication error:NULL];
 }
 
+static void DKSaveSession(void) {
+    gSessionSaved = DKWriteSessionJSON(@"sessions.json", @{
+        @"current": gCurrentSession,
+        @"previous": gPreviousSessions ?: @[],
+    });
+}
+
 static void DKRecordSessionPhase(NSString *phase) {
     NSMutableDictionary *record = [gCurrentSession mutableCopy];
     record[@"phase"] = phase;
     record[@"lastSeenAt"] = @(NSDate.date.timeIntervalSince1970);
     gCurrentSession = [record copy];
-    gSessionSaved = DKWriteSessionJSON(@"sessions.json", @{
-        @"current": gCurrentSession,
-        @"previous": gPreviousSessions ?: @[],
+    DKSaveSession();
+}
+
+// 只有三个计数器跨队列读取。主线程阻塞期间不向它追加探测任务，也不等待它返回才落盘。
+static atomic_bool gMonitoring;
+static atomic_uint gCommentLayouts, gCommentInputWrites, gCommentDismissals;
+void DKDebugCountCommentLayout(void) { if (gMonitoring) gCommentLayouts++; }
+void DKDebugCountCommentInputWrite(void) { if (gMonitoring) gCommentInputWrites++; }
+void DKDebugCountCommentBackdropDismiss(void) { if (gMonitoring) gCommentDismissals++; }
+
+static dispatch_source_t gHeartbeat;
+static CFTimeInterval gPing;
+static const CFTimeInterval DKStallThreshold = 1.5;
+static BOOL gStallRecorded;
+static unsigned gLastLayouts, gLastWrites, gLastDismissals;
+
+static void DKMarkResponsive(void) {
+    gPing = 0;
+    gStallRecorded = NO;
+    gLastLayouts = gCommentLayouts;
+    gLastWrites = gCommentInputWrites;
+    gLastDismissals = gCommentDismissals;
+}
+
+static void DKRecordStall(CFTimeInterval elapsed, BOOL recovered) {
+    NSMutableArray *stalls = [gCurrentSession[@"mainThreadStalls"] mutableCopy] ?: [NSMutableArray array];
+    NSDictionary *event = @{
+        @"pingAt": @(NSDate.date.timeIntervalSince1970 - elapsed),
+        @"delayMs": @(llround(elapsed * 1000.)),
+        @"recoveryObserved": @(recovered),
+        @"commentLayouts": @(gCommentLayouts - gLastLayouts),
+        @"commentInputFrameWrites": @(gCommentInputWrites - gLastWrites),
+        @"commentBackdropDismissals": @(gCommentDismissals - gLastDismissals),
+    };
+    if (gStallRecorded) [stalls removeLastObject];
+    [stalls addObject:event];
+    if (stalls.count > DKSessionHistoryLimit) [stalls removeObjectAtIndex:0];
+    NSMutableDictionary *session = [gCurrentSession mutableCopy];
+    session[@"mainThreadStalls"] = stalls;
+    gCurrentSession = [session copy];
+    DKSaveSession();
+    gStallRecorded = YES;
+}
+
+// 仅在前台且开启调试时运行。所有探测状态及会话写入都在 DKSessionQueue 上串行处理。
+static void DKSetHeartbeat(BOOL active) {
+    if (active == (gHeartbeat != nil)) return;
+    gMonitoring = active;
+    DKMarkResponsive();
+    if (!active) {
+        dispatch_source_cancel(gHeartbeat);
+        gHeartbeat = nil;
+        return;
+    }
+    gHeartbeat = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, DKSessionQueue());
+    dispatch_source_set_timer(gHeartbeat, DISPATCH_TIME_NOW, NSEC_PER_SEC / 2, NSEC_PER_SEC / 20);
+    dispatch_source_set_event_handler(gHeartbeat, ^{
+        CFTimeInterval now = CACurrentMediaTime();
+        if (gPing) {
+            if (!gStallRecorded && now - gPing >= DKStallThreshold) DKRecordStall(now - gPing, NO);
+            return;
+        }
+        gPing = now;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            CFTimeInterval elapsed = CACurrentMediaTime() - now;
+            dispatch_async(DKSessionQueue(), ^{
+                if (gPing != now) return;
+                if (elapsed >= DKStallThreshold) DKRecordStall(elapsed, YES);
+                DKMarkResponsive();
+            });
+        });
     });
+    dispatch_resume(gHeartbeat);
 }
 
 @interface DKCrashDiagnosticSubscriber : NSObject <MXMetricManagerSubscriber>
@@ -106,6 +184,7 @@ void DKDebugSessionSetEnabled(BOOL enabled) {
         if (gSessionEnabled == enabled) return;
         gSessionEnabled = enabled;
         if (!enabled) {
+            DKSetHeartbeat(NO);
             DKRecordSessionPhase(@"recording_disabled");
             return;
         }
@@ -144,6 +223,7 @@ void DKDebugSessionSetEnabled(BOOL enabled) {
         }
         DKRecordSessionPhase(state == UIApplicationStateActive ? @"foreground" :
             (state == UIApplicationStateBackground ? @"background" : @"starting"));
+        DKSetHeartbeat(state == UIApplicationStateActive);
     });
     if (!enabled) {
         if (gCrashSubscriber) [MXMetricManager.sharedManager removeSubscriber:gCrashSubscriber];
@@ -164,6 +244,7 @@ void DKDebugSessionSetEnabled(BOOL enabled) {
         NSDictionary<NSString *, NSString *> *phases = @{
             UIApplicationWillEnterForegroundNotification: @"foreground",
             UIApplicationDidBecomeActiveNotification: @"foreground",
+            UIApplicationWillResignActiveNotification: @"inactive",
             UIApplicationDidEnterBackgroundNotification: @"background",
             UIApplicationWillTerminateNotification: @"terminated",
         };
@@ -171,7 +252,9 @@ void DKDebugSessionSetEnabled(BOOL enabled) {
             NSString *phase = phases[notification];
             [NSNotificationCenter.defaultCenter addObserverForName:notification object:nil queue:nil usingBlock:^(__unused NSNotification *event) {
                 dispatch_sync(DKSessionQueue(), ^{
-                    if (gSessionEnabled && ![gCurrentSession[@"phase"] isEqual:phase]) DKRecordSessionPhase(phase);
+                    if (!gSessionEnabled) return;
+                    DKSetHeartbeat([notification isEqualToString:UIApplicationDidBecomeActiveNotification]);
+                    if (![gCurrentSession[@"phase"] isEqual:phase]) DKRecordSessionPhase(phase);
                 });
             }];
         }
