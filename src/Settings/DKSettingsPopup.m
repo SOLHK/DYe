@@ -232,6 +232,8 @@ static UIImageView *DKSymbol(NSString *name, NSString *fallback, CGFloat size, U
     link.backgroundColor = self.wellColor;
     link.layer.cornerRadius = 12.0;
     link.translatesAutoresizingMaskIntoConstraints = NO;
+    link.isAccessibilityElement = YES;
+    link.accessibilityTraits = UIAccessibilityTraitLink;
     link.accessibilityLabel = [NSString stringWithFormat:@"%@，%@", title, subtitle];
     [link addTarget:self action:@selector(dk_openLink:) forControlEvents:UIControlEventTouchUpInside];
 
@@ -259,6 +261,7 @@ static UIImageView *DKSymbol(NSString *name, NSString *fallback, CGFloat size, U
         [icon.centerXAnchor constraintEqualToAnchor:badge.centerXAnchor],
         [icon.centerYAnchor constraintEqualToAnchor:badge.centerYAnchor],
         [name.leadingAnchor constraintEqualToAnchor:badge.trailingAnchor constant:12.0],
+        [name.trailingAnchor constraintLessThanOrEqualToAnchor:arrow.leadingAnchor constant:-8.0],
         [name.bottomAnchor constraintEqualToAnchor:link.centerYAnchor constant:1.0],
         [detail.leadingAnchor constraintEqualToAnchor:name.leadingAnchor],
         [detail.topAnchor constraintEqualToAnchor:name.bottomAnchor constant:1.0],
@@ -289,11 +292,29 @@ static UIImageView *DKSymbol(NSString *name, NSString *fallback, CGFloat size, U
     UILabel *name = DKLabel(kDKAuthorName, [UIFont systemFontOfSize:19.0 weight:UIFontWeightSemibold], text);
     UILabel *role = DKLabel(kDKAuthorRole, [UIFont systemFontOfSize:13.0], sub);
 
-    // 仓库行与 Telegram 行。
     DKSettingsPressRow *repo = [self dk_linkRowWithSymbol:@"chevron.left.forwardslash.chevron.right" fallback:@"link"
                                                     title:kDKAuthorHandle subtitle:kDKRepoTitle url:kDKRepoURL];
     DKSettingsPressRow *telegram = [self dk_linkRowWithSymbol:@"paperplane" fallback:@"link"
                                                         title:kDKTelegramName subtitle:kDKTelegramTitle url:kDKTelegramURL];
+    DKSettingsPressRow *website = [self dk_linkRowWithSymbol:@"globe" fallback:@"link"
+        title:@"官方网站" subtitle:@"naloia.com" url:@"https://naloia.com/"];
+    DKSettingsPressRow *wechat = [self dk_linkRowWithSymbol:@"cup.and.saucer" fallback:@"link"
+        title:@"请作者喝咖啡 · 微信" subtitle:@"查看微信赞赏码" url:@"https://naloia.com/images/wechat-reward.jpg"];
+    DKSettingsPressRow *alipay = [self dk_linkRowWithSymbol:@"cup.and.saucer" fallback:@"link"
+        title:@"请作者喝咖啡 · 支付宝" subtitle:@"打开支付宝收款链接" url:@"https://qr.alipay.com/fkx15746koeaejfjaavko8f"];
+    UILabel *note = DKLabel(@"插件免费使用，赞赏完全自愿。", [UIFont systemFontOfSize:13.0], sub);
+    note.numberOfLines = 0;
+
+    UIStackView *links = [[UIStackView alloc] initWithArrangedSubviews:@[ website, wechat, alipay, repo, telegram, note ]];
+    links.axis = UILayoutConstraintAxisVertical;
+    links.spacing = 8.0;
+    links.translatesAutoresizingMaskIntoConstraints = NO;
+    UIScrollView *scroll = [[UIScrollView alloc] init];
+    scroll.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    [scroll addSubview:links];
+    NSLayoutConstraint *fitLinks = [scroll.heightAnchor constraintEqualToAnchor:links.heightAnchor];
+    fitLinks.priority = UILayoutPriorityDefaultHigh;
 
     UIView *separator = [[UIView alloc] init];
     separator.backgroundColor = line;
@@ -306,7 +327,7 @@ static UIImageView *DKSymbol(NSString *name, NSString *fallback, CGFloat size, U
     close.translatesAutoresizingMaskIntoConstraints = NO;
     [close addTarget:self action:@selector(dk_close) forControlEvents:UIControlEventTouchUpInside];
 
-    for (UIView *view in @[ name, role, repo, telegram, separator, close ]) [self addSubview:view];
+    for (UIView *view in @[ name, role, scroll, separator, close ]) [self addSubview:view];
 
     [NSLayoutConstraint activateConstraints:@[
         [self.widthAnchor constraintEqualToConstant:300.0],
@@ -315,14 +336,17 @@ static UIImageView *DKSymbol(NSString *name, NSString *fallback, CGFloat size, U
         [role.topAnchor constraintEqualToAnchor:name.bottomAnchor constant:2.0],
         [role.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
 
-        [repo.topAnchor constraintEqualToAnchor:role.bottomAnchor constant:20.0],
-        [repo.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:16.0],
-        [repo.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-16.0],
-        [telegram.topAnchor constraintEqualToAnchor:repo.bottomAnchor constant:20.0],
-        [telegram.leadingAnchor constraintEqualToAnchor:repo.leadingAnchor],
-        [telegram.trailingAnchor constraintEqualToAnchor:repo.trailingAnchor],
+        [scroll.topAnchor constraintEqualToAnchor:role.bottomAnchor constant:16.0],
+        [scroll.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:16.0],
+        [scroll.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-16.0],
+        [links.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor],
+        [links.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor],
+        [links.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor],
+        [links.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor],
+        [links.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor],
+        fitLinks,
 
-        [separator.topAnchor constraintEqualToAnchor:telegram.bottomAnchor constant:20.0],
+        [separator.topAnchor constraintEqualToAnchor:scroll.bottomAnchor constant:12.0],
         [separator.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
         [separator.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
         [separator.heightAnchor constraintEqualToConstant:1.0 / UIScreen.mainScreen.scale],
@@ -354,7 +378,9 @@ void DKSettingsShowAuthorCard(UIView *host) {
     [popup addSubview:card];
     [NSLayoutConstraint activateConstraints:@[
         [card.centerXAnchor constraintEqualToAnchor:popup.centerXAnchor],
-        [card.centerYAnchor constraintEqualToAnchor:popup.centerYAnchor],
+        [card.centerYAnchor constraintEqualToAnchor:popup.safeAreaLayoutGuide.centerYAnchor],
+        [card.topAnchor constraintGreaterThanOrEqualToAnchor:popup.safeAreaLayoutGuide.topAnchor constant:8.0],
+        [card.bottomAnchor constraintLessThanOrEqualToAnchor:popup.safeAreaLayoutGuide.bottomAnchor constant:-8.0],
     ]];
     [popup layoutIfNeeded];
     popup.content = card;
