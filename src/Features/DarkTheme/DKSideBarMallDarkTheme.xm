@@ -555,7 +555,9 @@ static void DKDarkRestoreAllTrackedArtifacts(void) {
             objc_setAssociatedObject(iv, &kDKDarkOrigTintKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         if (objc_getAssociatedObject(v, &kDKDarkLynxSyncedKey)) {
-            DKDarkSetLynxThemeIfPossible(v, NO);
+            if (DKDarkScopeForView(v, NULL) != DKDarkSurfaceScopeSearchLynx) {
+                DKDarkSetLynxThemeIfPossible(v, NO);
+            }
             objc_setAssociatedObject(v, &kDKDarkLynxSyncedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
         id origSep = objc_getAssociatedObject(v, &kDKDarkOrigSeparatorColKey);
@@ -1029,6 +1031,30 @@ static BOOL DKDarkIsOpaqueLightNeutralGradientBitmap(CGImageRef cg) {
     return YES;
 }
 
+// 41.6 热榜的 432×384 圆角底板包着横向视频列表，深色渐变绘制在底板自身，
+// 与视频、封面和字幕分层。仅处理这一级，保留横滑内容和视频上的蒙层。
+static void DKDarkSyncSearchVideoListBackdrop(UIView *video, CGFloat containerW) {
+    UIView *card = video.superview;
+    BOOL inList = NO;
+    for (int i = 0; card && i < 8; i++, card = card.superview) {
+        NSString *name = NSStringFromClass(card.class);
+        if ([name isEqualToString:@"LynxListContainerView"]) inList = YES;
+        if (!inList) continue;
+        if (containerW <= 0 || CGRectGetWidth(card.bounds) < containerW * 0.9) return;
+        if (card.layer.cornerRadius <= 0 || ![name isEqualToString:@"UILynxView"]) continue;
+        CALayer *layer = card.layer;
+        DKDarkSetViewBg(card, DKSearchLynxCanvasDarkColor());
+        id contents = layer.contents;
+        if (contents && CFGetTypeID((__bridge CFTypeRef)contents) == CGImageGetTypeID()) {
+            objc_setAssociatedObject(layer, &kDKDarkOrigLayerContentsKey, contents, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(layer, &kDKDarkAppliedLayerContentsKey, NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            DKDarkTrackLayer(layer);
+            layer.contents = nil;
+        }
+        return;
+    }
+}
+
 static void DKDarkThemeLayerBackdrops(UIView *ownerView, CALayer *layer, DKDarkSurfaceScope scope,
                                       CGFloat containerW, NSUInteger depth) {
     if (!layer || depth > 4) return;
@@ -1222,9 +1248,16 @@ static void DKDarkApplySubtree(UIView *view, DKDarkSurfaceScope scope, CGFloat c
         }
     }
 
-    // LynxView / UILynxView 注入实时 dark globalProps
-    if ([cls isEqualToString:@"LynxView"] || [cls containsString:@"BDXLynxView"] || [cls isEqualToString:@"UILynxView"]) {
+    // 搜索卡片正在并行构建 Lynx 模板。只在 BDX 参数读取阶段提供主题，
+    // 布局、挂载和列表复用期间不能向已启动的渲染器回写全量 globalProps。
+    if (scope != DKDarkSurfaceScopeSearchLynx &&
+        ([cls isEqualToString:@"LynxView"] || [cls containsString:@"BDXLynxView"] || [cls isEqualToString:@"UILynxView"])) {
         DKDarkSetLynxThemeIfPossible(view, YES);
+    }
+
+    if (scope == DKDarkSurfaceScopeSearchLynx && [cls isEqualToString:@"AWESearchVideoView"]) {
+        DKDarkSyncSearchVideoListBackdrop(view, containerW);
+        return;
     }
 
     // 1. 商城页顶层亮粉皮肤背景（IESECMallBackgroundView / IESECMallGradientBackgroundView）

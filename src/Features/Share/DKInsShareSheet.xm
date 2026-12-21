@@ -37,6 +37,7 @@
 static void DKShareInsSyncDarkInkInView(UIView *view, BOOL dark, NSUInteger depth);
 
 static const CGFloat kShareSearchHeight = 56.0;
+static const CGFloat kShareSide = 18.0;
 static const CGFloat kShareControlSide = 44.0;
 static const CGFloat kShareContactHeight = 114.0;
 static const CGFloat kDKInsShareTopCornerRadius = 34.0;
@@ -114,7 +115,7 @@ static Class gShareContactWrapperClass, gShareRecipientCellClass, gShareRecentCe
 - (void)prepareLayout {
     [super prepareLayout];
     UICollectionView *list = self.collectionView;
-    _columnWidth = MAX(0.0, (CGRectGetWidth(list.bounds) - 24.0) / 3.0);
+    _columnWidth = MAX(0.0, (CGRectGetWidth(list.bounds) - 2 * kShareSide) / 3.0);
     BOOL filtering = self.query.length != 0;
     NSInteger sectionCount = list.numberOfSections;
     NSMutableArray<NSNumber *> *ends = [NSMutableArray arrayWithCapacity:sectionCount];
@@ -151,7 +152,7 @@ static Class gShareContactWrapperClass, gShareRecipientCellClass, gShareRecentCe
 - (UICollectionViewLayoutAttributes *)attributesForPath:(NSIndexPath *)path gridIndex:(NSInteger)index {
     UICollectionViewLayoutAttributes *attributes = [UICollectionViewLayoutAttributes layoutAttributesForCellWithIndexPath:path];
     if (index < 0) attributes.hidden = YES;
-    else attributes.frame = CGRectMake(12.0 + _columnWidth * (index % 3), 6.0 + kShareContactHeight * (index / 3),
+    else attributes.frame = CGRectMake(kShareSide + _columnWidth * (index % 3), 6.0 + kShareContactHeight * (index / 3),
                                        _columnWidth, kShareContactHeight);
     return attributes;
 }
@@ -230,6 +231,10 @@ static NSIndexPath *DKShareGroupPath(UICollectionView *actions) {
 @property (nonatomic, weak) UIView *actionSlot;
 @property (nonatomic, weak) UICollectionView *contacts;
 @property (nonatomic, weak) UICollectionView *actions;
+@property (nonatomic, weak) UIStackView *actionStack;
+@property (nonatomic) UIEdgeInsets originalMargins;
+@property (nonatomic) BOOL originalRelativeMargins;
+@property (nonatomic) CGFloat originalSpacing;
 @property (nonatomic, strong) DKInsShareGrid *grid;
 @property (nonatomic, strong) UICollectionViewLayout *nativeLayout;
 @property (nonatomic, copy) NSArray<NSLayoutConstraint *> *nativeHeights;
@@ -254,6 +259,7 @@ static NSIndexPath *DKShareGroupPath(UICollectionView *actions) {
 - (void)layoutContacts;
 - (void)syncCloseButtonIn:(AWESharePanelViewController *)panel;
 - (void)invalidateNames;
+- (void)restoreActions;
 - (void)restore;
 @end
 
@@ -301,14 +307,14 @@ static void DKShareStyleInsContact(UICollectionViewCell *cell);
         [visibleCell layoutIfNeeded];
         DKShareStyleInsContact(visibleCell);
     }
-    const CGFloat inset = 18.0, gap = 8.0;
+    const CGFloat inset = kShareSide, gap = 8.0;
     CGFloat y = (kShareSearchHeight - kShareControlSide) * 0.5;
     CGFloat groupX = width - inset - kShareControlSide;
     CGRect searchFrame = CGRectMake(inset, y, MAX(0.0, groupX - gap - inset), kShareControlSide);
     CGRect groupFrame = CGRectMake(groupX, y, kShareControlSide, kShareControlSide);
     if (!CGRectEqualToRect(self.search.frame, searchFrame)) self.search.frame = searchFrame;
     if (!CGRectEqualToRect(self.group.frame, groupFrame)) self.group.frame = groupFrame;
-    self.empty.frame = CGRectMake(18.0, kShareSearchHeight + 16.0, MAX(0.0, width - 36.0), 30.0);
+    self.empty.frame = CGRectMake(inset, kShareSearchHeight + 16.0, MAX(0.0, width - 2 * inset), 30.0);
 }
 
 - (void)syncCloseButtonIn:(AWESharePanelViewController *)panel {
@@ -383,7 +389,20 @@ static void DKShareStyleInsContact(UICollectionViewCell *cell);
     [delegate collectionView:list didSelectItemAtIndexPath:path];
 }
 
+- (void)restoreActions {
+    UIStackView *stack = self.actionStack;
+    if (!stack) return;
+    stack.layoutMarginsRelativeArrangement = self.originalRelativeMargins;
+    stack.layoutMargins = self.originalMargins;
+    UICollectionViewLayout *layout = self.actions.collectionViewLayout;
+    if ([layout isKindOfClass:UICollectionViewFlowLayout.class]) {
+        ((UICollectionViewFlowLayout *)layout).minimumLineSpacing = self.originalSpacing;
+    }
+    self.actionStack = nil;
+}
+
 - (void)restore {
+    [self restoreActions];
     [self syncCloseButtonIn:nil];
     [self.search resignFirstResponder];
     [self.search removeFromSuperview];
@@ -443,6 +462,7 @@ static UICollectionView *DKShareFindContacts(UIView *view) {
 
 static void DKShareBindActions(DKInsShareState *state, UIStackView *stack) {
     if ([state.actions isDescendantOfView:stack] && !state.actionSlot.hidden) return;
+    [state restoreActions];
     state.actions = nil;
     state.actionSlot = nil;
     [state.divider removeFromSuperview];
@@ -456,6 +476,38 @@ static void DKShareBindActions(DKInsShareState *state, UIStackView *stack) {
             [slot addSubview:state.divider];
             return;
         }
+    }
+}
+
+// 功能栏是内层 UIStackView 的 arrangedSubview，直接改列表 frame 会被下一次布局覆盖。
+static void DKShareAlignInsActions(DKInsShareState *state) {
+    UICollectionView *list = state.actions;
+    UIStackView *stack = (UIStackView *)list.superview;
+    if (state.actionStack != stack) [state restoreActions];
+    if (![stack isKindOfClass:UIStackView.class] || ![stack.arrangedSubviews containsObject:list]) return;
+    AWESharePanelFunctionCell *cell = (AWESharePanelFunctionCell *)list.visibleCells.firstObject;
+    if (![cell isKindOfClass:%c(AWESharePanelFunctionCell)] || !cell.imageView.superview) return;
+    CGFloat item = CGRectGetWidth(cell.bounds);
+    CGFloat icon = CGRectGetWidth(cell.imageView.bounds);
+    CGFloat width = CGRectGetWidth(stack.bounds);
+    if (icon <= 0 || item < icon || width < 2 * item) return;
+    UICollectionViewFlowLayout *flow = [list.collectionViewLayout isKindOfClass:UICollectionViewFlowLayout.class]
+        ? (UICollectionViewFlowLayout *)list.collectionViewLayout : nil;
+    if (!state.actionStack) {
+        state.actionStack = stack;
+        state.originalMargins = stack.layoutMargins;
+        state.originalRelativeMargins = stack.layoutMarginsRelativeArrangement;
+        state.originalSpacing = flow.minimumLineSpacing;
+    }
+    CGFloat leading = CGRectGetMinX([state.search convertRect:state.search.bounds toView:stack]);
+    CGFloat iconInset = CGRectGetMinX([cell.imageView convertRect:cell.imageView.bounds toView:cell]);
+    DKShareRowLayout row = DKShareActionRow(width, item, leading, iconInset);
+    UIEdgeInsets margins = state.originalRelativeMargins ? state.originalMargins : UIEdgeInsetsZero;
+    margins.left = margins.right = row.frameX;
+    if (!UIEdgeInsetsEqualToEdgeInsets(stack.layoutMargins, margins)) stack.layoutMargins = margins;
+    if (!stack.layoutMarginsRelativeArrangement) stack.layoutMarginsRelativeArrangement = YES;
+    if (flow && fabs(flow.minimumLineSpacing - row.spacing) > .01) {
+        flow.minimumLineSpacing = row.spacing;
     }
 }
 
@@ -665,12 +717,13 @@ static void DKShareSyncInsPanel(AWESharePanelViewController *panel) {
     CGFloat titleWidth = CGRectGetWidth(state.grabber.superview.bounds);
     state.grabber.frame = CGRectMake(round((titleWidth - 32.0) * 0.5), 7.0, 32.0, 4.0);
     CGFloat lineWidth = CGRectGetWidth(state.actionSlot.bounds);
-    state.divider.frame = CGRectMake(18.0, 3.0, MAX(0.0, lineWidth - 36.0), 1.0 / MAX(1.0, panel.view.traitCollection.displayScale));
+    state.divider.frame = CGRectMake(kShareSide, 3.0, MAX(0.0, lineWidth - 2 * kShareSide), 1.0 / MAX(1.0, panel.view.traitCollection.displayScale));
     if (firstLayout) {
         [state.grid invalidateLayout];
         [state.contacts layoutIfNeeded];
     }
     [state layoutContacts];
+    DKShareAlignInsActions(state);
     DKShareInsSyncDarkInkInView(container.viewIfLoaded ?: panel.view,
                                 DKInsPageInterfaceStyle(panel.view) == UIUserInterfaceStyleDark, 0);
 }

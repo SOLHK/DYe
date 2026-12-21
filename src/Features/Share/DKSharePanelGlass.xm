@@ -1946,6 +1946,10 @@ static BOOL gDKShareSyncingInnerLayout = NO;
 static void DKShareAlignHorizontalCollectionView(UICollectionView *cv, CGFloat targetW, BOOL fromLayoutPass) {
     if (!cv || targetW < 220.0) return;
     cv.clipsToBounds = YES;
+    // INS 三列联系人面板按搜索框 / 圆钮的实际边界设置栈边距，避免两个布局相互重置。
+    if (DKInstagramStyleEnabled() && [cv.superview isKindOfClass:UIStackView.class] &&
+        ((UIStackView *)cv.superview).layoutMarginsRelativeArrangement &&
+        [cv.visibleCells.firstObject isKindOfClass:%c(AWESharePanelFunctionCell)]) return;
     UICollectionViewFlowLayout *flow = [cv.collectionViewLayout isKindOfClass:UICollectionViewFlowLayout.class]
         ? (UICollectionViewFlowLayout *)cv.collectionViewLayout : nil;
     CGFloat itemW = 0.0;

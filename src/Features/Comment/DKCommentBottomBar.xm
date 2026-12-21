@@ -2092,17 +2092,21 @@ static void DKSetCommentEditing(AWECommentContainerViewController *controller, B
     DKApplyCommentControllerState(controller);
 }
 
-@interface DKCommentBackdropSwipe : UISwipeGestureRecognizer <UIGestureRecognizerDelegate>
+static char kCommentBackdropPanKey;
+
+@interface DKCommentBackdropPan : UIPanGestureRecognizer <UIGestureRecognizerDelegate>
 @property (nonatomic, weak) AWECommentContainerViewController *commentController;
+@property (nonatomic) BOOL sideGap;
 - (instancetype)initWithCommentController:(AWECommentContainerViewController *)controller;
 @end
 
-@implementation DKCommentBackdropSwipe
+@implementation DKCommentBackdropPan
 
 - (instancetype)initWithCommentController:(AWECommentContainerViewController *)controller {
     if ((self = [super initWithTarget:nil action:NULL])) {
         self.commentController = controller;
-        self.direction = UISwipeGestureRecognizerDirectionRight;
+        self.maximumNumberOfTouches = 1;
+        self.cancelsTouchesInView = NO;
         self.delegate = self;
         [self addTarget:self action:@selector(dismissComment)];
     }
@@ -2111,31 +2115,45 @@ static void DKSetCommentEditing(AWECommentContainerViewController *controller, B
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
     AWECommentContainerViewController *controller = self.commentController;
+    UIView *root = controller.viewIfLoaded;
+    if (root.window != self.view || root.hidden || root.alpha < .01 || controller.presentedViewController) return NO;
     UIView *panel = DKChildControllerNamed(controller,
         @"AWECommentPanelContainerSwiftImpl.CommentContainerInnerViewController").viewIfLoaded;
-    if (!panel.window || DKViewIsDescendantOfView(touch.view, panel)) return NO;
+    if (!panel.window || panel.hidden || panel.alpha < .01) return NO;
+    // 只看按下那一刻的真实边界。缝隙可能命中底下的视频，滑动后手指也会进入评论列表。
+    CGPoint start = [touch locationInView:panel];
+    self.sideGap = DKPrefBool(DKKeyCommentFloatingSheet) && panel.bounds.size.width < root.bounds.size.width &&
+        CGRectContainsPoint(root.bounds, [touch locationInView:root]) &&
+        DKCommentSideGap(start.x - CGRectGetMinX(panel.bounds), start.y - CGRectGetMinY(panel.bounds),
+                         panel.bounds.size.width, panel.bounds.size.height, panel.layer.cornerRadius);
+    BOOL above = start.y < CGRectGetMinY(panel.bounds) && DKViewIsDescendantOfView(touch.view, root);
+    if (!self.sideGap && !above) return NO;
     UIView *input = DKCommentInputContainer(controller);
-    return !DKViewIsDescendantOfView(touch.view, input) || !DKCommentInputContainerIsExpandedEditing(input);
+    return !DKViewIsDescendantOfView(touch.view, input) && !DKCommentInputContainerIsExpandedEditing(input);
+}
+
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
+    CGPoint delta = [self translationInView:self.view];
+    return (self.sideGap ? fabs(delta.x) : delta.x) > fabs(delta.y) * 1.5;
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+        shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    return YES;
 }
 
 - (void)dismissComment {
+    if (self.state != UIGestureRecognizerStateEnded) return;
     AWECommentContainerViewController *controller = self.commentController;
-    if (self.state == UIGestureRecognizerStateRecognized && controller.viewIfLoaded.window && !controller.isBeingDismissed) {
+    CGPoint delta = [self translationInView:self.view];
+    if (DKCommentDismissPan(delta.x, delta.y, self.sideGap) &&
+        controller.viewIfLoaded.window == self.view && !controller.isBeingDismissed) {
         [controller dismissWithAnimated:YES];
     }
 }
-
 @end
 
 %hook AWECommentContainerViewController
-
-- (void)viewDidLoad {
-    %orig;
-    if ([self respondsToSelector:@selector(dismissWithAnimated:)]) {
-        // 外层评论容器覆盖上方视频和悬浮留白，面板内部继续由原生手势处理。
-        [self.view addGestureRecognizer:[[DKCommentBackdropSwipe alloc] initWithCommentController:self]];
-    }
-}
 
 - (void)viewWillAppear:(BOOL)animated {
     objc_setAssociatedObject(self, &kCommentDismissedKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -2148,6 +2166,15 @@ static void DKSetCommentEditing(AWECommentContainerViewController *controller, B
 
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
+    UIWindow *window = self.viewIfLoaded.window;
+    if (window && [self respondsToSelector:@selector(dismissWithAnimated:)]) {
+        DKCommentBackdropPan *pan = objc_getAssociatedObject(self, &kCommentBackdropPanKey);
+        if (!pan) {
+            pan = [[DKCommentBackdropPan alloc] initWithCommentController:self];
+            objc_setAssociatedObject(self, &kCommentBackdropPanKey, pan, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (pan.view != window) [window addGestureRecognizer:pan];
+    }
     DKSmartCleanCommentDidChange(self, YES);
     DKCommentPadBackdropSync(self);
 }
@@ -2164,6 +2191,8 @@ static void DKSetCommentEditing(AWECommentContainerViewController *controller, B
 // 判据取「view 还在不在窗口里」：搬家时它立刻回到层级，真关闭时才为 nil。
 - (void)viewDidDisappear:(BOOL)animated {
     %orig;
+    DKCommentBackdropPan *pan = objc_getAssociatedObject(self, &kCommentBackdropPanKey);
+    [pan.view removeGestureRecognizer:pan];
     UIWindow *window = self.viewIfLoaded.window;
     if (window) {
         if (!DKSmartCleanCommentIsActiveInWindow(window)) DKSmartCleanCommentDidChange(self, NO);

@@ -271,10 +271,10 @@ static NSMutableDictionary *DKBaseViewInfo(UIView *view, NSUInteger depth) {
     return info;
 }
 
-static void DKCollectClassAndSupers(Class cls, NSMutableSet<NSString *> *names);
+static void DKCollectClassAndSupers(Class cls, NSMutableDictionary<NSString *, Class> *names);
 
 static NSDictionary *DKViewTreeJSON(UIView *view, NSUInteger depth, NSMutableArray *layers,
-                                    NSMutableString *text, NSMutableSet<NSString *> *classes) {
+                                    NSMutableString *text, NSMutableDictionary<NSString *, Class> *classes) {
     @autoreleasepool {
         NSMutableDictionary *info = DKBaseViewInfo(view, depth);
         [layers addObject:@{
@@ -363,8 +363,8 @@ static void DKAppendVCText(UIViewController *vc, NSUInteger depth, NSMutableStri
 // 按 windowLevel 从低到高逐个画，截图才等于用户真正看到的画面。
 // 只画 key 窗口会漏掉浮层：抖音的内嵌画中画 AWEDPlayerPiPWindow 在 windowLevel 2000，
 // 它铺满全屏时导出截图却一切正常，排查会整整绕一轮。
-static NSData *DKScreenshotPNG(UIWindow *targetWindow) {
-    if (!targetWindow) return NSData.data;
+static UIImage *DKScreenshot(UIWindow *targetWindow) {
+    if (!targetWindow) return nil;
 
     NSArray<UIWindow *> *windows =
         [DKDebugActiveWindows() sortedArrayUsingComparator:^NSComparisonResult(UIWindow *a, UIWindow *b) {
@@ -374,13 +374,13 @@ static NSData *DKScreenshotPNG(UIWindow *targetWindow) {
     if (windows.count == 0) windows = @[ targetWindow ];
 
     CGSize size = targetWindow.bounds.size;
-    if (size.width <= 0.0 || size.height <= 0.0) return NSData.data;
+    if (size.width <= 0.0 || size.height <= 0.0) return nil;
     UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
     format.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
     format.opaque = YES;
     format.scale = targetWindow.traitCollection.displayScale;
     UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
-    return [renderer PNGDataWithActions:^(UIGraphicsImageRendererContext *context) {
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
         for (UIWindow *window in windows) {
             BOOL drew = [window drawViewHierarchyInRect:window.bounds afterScreenUpdates:NO];
             if (!drew) [window.layer renderInContext:context.CGContext];
@@ -391,17 +391,19 @@ static NSData *DKScreenshotPNG(UIWindow *targetWindow) {
 #pragma mark - 页面类收集
 
 // 收集一个类及其整条继承链的类名：跳过运行时生成子类噪声，但继续上溯 → 自动收到真实基类。
-static void DKCollectClassAndSupers(Class cls, NSMutableSet<NSString *> *names) {
+static void DKCollectClassAndSupers(Class cls, NSMutableDictionary<NSString *, Class> *names) {
     for (int i = 0; cls && i < 50; i++) {
         if (!DKClassIsSafe(cls)) break;
         NSString *name = NSStringFromClass(cls);
-        if (name.length && !DKClassNameIsRuntimeGenerated(name)) [names addObject:name];
+        // 已收录的父类也已遍历过它的整条继承链。保留 Class，后台不再解析 Swift 类名。
+        if (names[name]) break;
+        if (name.length && !DKClassNameIsRuntimeGenerated(name)) names[name] = cls;
         cls = class_getSuperclass(cls);
     }
 }
 
 // 递归收集 VC 树（child + presented）里每个 VC 及其已加载 view 的类（含继承链）。
-static void DKCollectPageClassesFromVC(UIViewController *vc, NSMutableSet<NSString *> *names, NSHashTable *seen) {
+static void DKCollectPageClassesFromVC(UIViewController *vc, NSMutableDictionary<NSString *, Class> *names, NSHashTable *seen) {
     if (!vc || [seen containsObject:vc]) return;
     [seen addObject:vc];
     DKCollectClassAndSupers(object_getClass(vc), names);
@@ -433,7 +435,7 @@ static NSDictionary *DKDebugMetadata(UIWindow *targetWindow, CGPoint point) {
 DKDebugExportContext *DKDebugCaptureMetadataContext(UIWindow *targetWindow) {
     DKDebugExportContext *context = [DKDebugExportContext new];
     context.metadata = DKDebugMetadata(targetWindow, CGPointZero);
-    context.screenshotPNG = DKScreenshotPNG(targetWindow);
+    context.screenshot = DKScreenshot(targetWindow);
     context.sourceView = targetWindow;
     context.presenter = DKDebugTopPresenter(targetWindow);
     return context;
@@ -448,7 +450,7 @@ DKDebugExportContext *DKDebugCaptureContext(UIWindow *targetWindow, CGPoint poin
     NSMutableString *treeText = [NSMutableString string];
     NSMutableString *vcText = [NSMutableString string];
     NSHashTable *seenVCs = [NSHashTable weakObjectsHashTable];
-    NSMutableSet<NSString *> *pageClasses = [NSMutableSet set];
+    NSMutableDictionary<NSString *, Class> *pageClasses = [NSMutableDictionary dictionary];
     NSHashTable *seenClassVCs = [NSHashTable weakObjectsHashTable];
 
     for (UIWindow *window in windows) {
@@ -490,9 +492,9 @@ DKDebugExportContext *DKDebugCaptureContext(UIWindow *targetWindow, CGPoint poin
     context.selectedViewJSON = selected;
     context.viewControllersText = vcText;
     context.layersJSON = layersJSON;
-    context.screenshotPNG = DKScreenshotPNG(targetWindow);
+    context.screenshot = DKScreenshot(targetWindow);
     context.summary = summary;
-    context.pageClassNames = pageClasses.allObjects;
+    context.pageClasses = pageClasses;
 #if DK_ENABLE_DIAGNOSTICS
     context.commentResponse = DKCommentProbeSnapshot(targetWindow);
     context.imService = DKIMServiceSnapshot();

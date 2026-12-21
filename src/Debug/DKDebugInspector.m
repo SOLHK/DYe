@@ -143,55 +143,41 @@ static NSDictionary *DKAudioStampedMediaSnapshot(double plannedSecond) {
     return snapshot;
 }
 
-static void DKCreateExportInBackground(DKDebugExportContext *context,
-                                       DKDebugExportMode mode,
-                                       UIAlertController *progressAlert) {
-    UIViewController *presenter = context.presenter ?: DKDebugController;
-    if (!presenter) {
-        DKDebugExportBusy = NO;
-        return;
-    }
+// 页面导出期间只占用扳手。调试窗口有模态控制器时会吞掉整屏触摸。
+static void DKStartPageExport(DKDebugExportContext *context, DKDebugOverlayViewController *presenter) {
+    DKDebugExportBusy = YES;
+    context.probeText = DKTabBarProbeReport() ?: @"";
+    UIButton *button = presenter.wrenchButton;
+    button.enabled = NO;
+    button.imageView.hidden = YES;
+    button.accessibilityValue = @"正在导出本页";
+    UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+    spinner.color = UIColor.whiteColor;
+    spinner.center = CGPointMake(CGRectGetMidX(button.bounds), CGRectGetMidY(button.bounds));
+    spinner.userInteractionEnabled = NO;
+    [button addSubview:spinner];
+    [spinner startAnimating];
 
-    UIView *sourceView = context.sourceView;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         NSError *exportError = nil;
         DKDebugExportResult *result;
         @autoreleasepool {
-            result = DKDebugCreateExport(context, mode, ^(NSString *text) {
-                DKSetProgress(progressAlert, text);
-            }, &exportError);
+            result = DKDebugCreateExport(context, DKDebugExportModePage, nil, &exportError);
         }
         dispatch_async(dispatch_get_main_queue(), ^{
             DKDebugExportBusy = NO;
-            [progressAlert dismissViewControllerAnimated:YES completion:^{
-                if (result) {
-                    DKShareExport(result, presenter, sourceView ?: presenter.view);
-                } else {
-                    DKPresentError(presenter, DKExportErrorMessage(exportError, @"没有生成 ZIP 文件"));
-                }
-            }];
+            [spinner removeFromSuperview];
+            button.imageView.hidden = NO;
+            button.enabled = YES;
+            button.accessibilityValue = nil;
+            if (presenter != DKDebugController || !presenter.viewIfLoaded.window) {
+                if (result) DKDebugCleanupExport(result);
+                return;
+            }
+            if (result) DKShareExport(result, presenter, button);
+            else DKPresentError(presenter, DKExportErrorMessage(exportError, @"没有生成 ZIP 文件"));
         });
     });
-}
-
-static void DKStartExport(DKDebugExportContext *context, DKDebugExportMode mode) {
-    UIViewController *presenter = context.presenter ?: DKDebugController;
-    if (!presenter) return;
-    if (DKDebugExportBusy) {
-        DKPresentError(presenter, @"已有调试采集或导出正在进行");
-        return;
-    }
-    DKDebugExportBusy = YES;
-
-    // 探针读 UIKit，必须在主线程生成后塞进上下文；后台任务只做序列化与压缩。
-    context.probeText = DKTabBarProbeReport() ?: @"";
-
-    UIAlertController *progressAlert = [UIAlertController alertControllerWithTitle:@"Dye"
-                                                                           message:@"准备导出..."
-                                                                    preferredStyle:UIAlertControllerStyleAlert];
-    [presenter presentViewController:progressAlert animated:YES completion:^{
-        DKCreateExportInBackground(context, mode, progressAlert);
-    }];
 }
 
 static UIWindowScene *DKDebugForegroundScene(void) {
@@ -384,9 +370,7 @@ static BOOL DKPrivateFlamePanelVisible(void) {
     // 调试浮层始终置顶、无需选元素：直接快照整页（selectedView=nil 即整窗）。
     @autoreleasepool {
         DKDebugExportContext *context = DKDebugCaptureContext(targetWindow, CGPointZero, nil);
-        context.presenter = self;
-        context.sourceView = self.wrenchButton;
-        DKStartExport(context, DKDebugExportModePage);
+        DKStartPageExport(context, self);
     }
 }
 

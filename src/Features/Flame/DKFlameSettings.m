@@ -9,6 +9,9 @@
 @property(nonatomic, strong) NSMutableSet *chosen;
 @property(nonatomic, copy) NSArray<NSDictionary *> *friends, *filtered;
 @property(nonatomic, strong) UISearchBar *search;
+@property(nonatomic, strong) UIView *listHeader;
+@property(nonatomic, strong) UISegmentedControl *page, *filter;
+@property(nonatomic, strong) UIBarButtonItem *send, *batch, *reload;
 @property(nonatomic, strong) UISwitch *enabled;
 @property(nonatomic, strong) UIDatePicker *time;
 @property(nonatomic, copy) NSString *hint;
@@ -29,7 +32,36 @@
     self.search.delegate = self;
     self.search.searchBarStyle = UISearchBarStyleMinimal;
     self.search.searchTextField.textColor = UIColor.labelColor;
-    self.tableView.tableHeaderView = self.search;
+    self.page = [[UISegmentedControl alloc] initWithItems:@[@"火花好友", @"发送设置"]];
+    self.page.selectedSegmentIndex = 0;
+    [self.page addTarget:self action:@selector(changePage) forControlEvents:UIControlEventValueChanged];
+    self.navigationItem.titleView = self.page;
+    self.listHeader = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.tableView.bounds.size.width, 100)];
+    self.search.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    [self.listHeader addSubview:self.search];
+    self.filter = [[UISegmentedControl alloc] initWithItems:@[@"全部", @"已选", @"有火花"]];
+    self.filter.selectedSegmentIndex = 0;
+    self.filter.frame = CGRectMake(16, 58, self.listHeader.bounds.size.width - 32, 36);
+    self.filter.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    [self.filter addTarget:self action:@selector(filterChanged) forControlEvents:UIControlEventValueChanged];
+    [self.listHeader addSubview:self.filter];
+    self.tableView.tableHeaderView = self.listHeader;
+    self.tableView.estimatedRowHeight = 62;
+    self.tableView.rowHeight = UITableViewAutomaticDimension;
+
+    self.reload = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemRefresh target:self action:@selector(refresh)];
+    self.reload.accessibilityLabel = @"刷新好友列表";
+    __weak typeof(self) weakSelf = self;
+    UIAction *all = [UIAction actionWithTitle:@"选中列表中已确认的火花好友" image:[UIImage systemImageNamed:@"flame"]
+                                  identifier:nil handler:^(__unused UIAction *a) { [weakSelf selectConfirmed]; }];
+    UIAction *clear = [UIAction actionWithTitle:@"清空全部已选" image:[UIImage systemImageNamed:@"minus.circle"]
+                                    identifier:nil handler:^(__unused UIAction *a) { [weakSelf clearSelection]; }];
+    clear.attributes = UIMenuElementAttributesDestructive;
+    self.batch = [[UIBarButtonItem alloc] initWithTitle:@"批量选择" menu:[UIMenu menuWithChildren:@[all, clear]]];
+    self.send = [[UIBarButtonItem alloc] initWithTitle:@"立即续火花" style:UIBarButtonItemStyleDone target:self action:@selector(sendNow)];
+    self.send.accessibilityHint = @"核对名单和文字，确认后发送";
+    self.toolbarItems = @[self.reload, self.batch,
+        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil], self.send];
     self.tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
     self.enabled = [UISwitch new];
     self.enabled.accessibilityLabel = @"自动续火花";
@@ -61,6 +93,7 @@
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    [self.navigationController setToolbarHidden:self.page.selectedSegmentIndex == 1 animated:NO];
     [self syncAppearance:nil];
 }
 
@@ -83,15 +116,15 @@
     self.navigationItem.rightBarButtonItem.enabled = NO;
     self.enabled.enabled = NO;
     self.hint = @"当前账号无法确认。请进入消息页后重新打开。";
-    [self.tableView reloadData];
+    [self updateList];
     return NO;
 }
 
 - (void)statusChanged:(NSNotification *)notification {
     if (![self valid]) return;
-    self.hint = DKFlameRuntime.shared.notice;
+    if (self.friends.count) self.hint = DKFlameRuntime.shared.notice;
     self.records = [DKFlameRuntime.shared todayRecordsFor:self.owner];
-    [self.tableView reloadData];
+    [self updateList];
 }
 
 - (void)refresh {
@@ -101,21 +134,65 @@
     if (!self.friends) self.hint = @"暂时无法读取互关好友，请进入消息页后刷新。";
     else if (!self.friends.count) self.hint = @"未找到可选的互关好友，请先进入消息页后刷新。";
     else {
-        self.hint = DKFlameRuntime.shared.notice ?: @"未返回火花状态的互关好友需逐个勾选。请确认对方有火花且已建立单聊。";
+        self.hint = DKFlameRuntime.shared.notice;
         [self.chosen intersectSet:[NSSet setWithArray:[self.friends valueForKey:@"id"]]];
     }
-    [self searchBar:self.search textDidChange:self.search.text];
+    [self updateList];
 }
 
-- (void)searchBar:(UISearchBar *)searchBar textDidChange:(NSString *)text {
-    self.filtered = !text.length ? self.friends : [self.friends filteredArrayUsingPredicate:
-        [NSPredicate predicateWithBlock:^BOOL(NSDictionary *row, NSDictionary *bindings) {
-            return [row[@"name"] localizedCaseInsensitiveContainsString:text] ||
-                   [row[@"remark"] localizedCaseInsensitiveContainsString:text];
-        }]];
+- (void)changePage {
+    [self.view endEditing:YES];
+    BOOL settings = self.page.selectedSegmentIndex == 1;
+    self.tableView.tableHeaderView = settings ? nil : self.listHeader;
+    [self.navigationController setToolbarHidden:settings animated:NO];
+    [self filterChanged];
+}
+
+- (void)updateList {
+    NSInteger scope = self.filter.selectedSegmentIndex;
+    NSString *query = [self.search.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    self.filtered = [self.friends filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSDictionary *row, NSDictionary *bindings) {
+        if (scope == 1 && ![self.chosen containsObject:row[@"id"]]) return NO;
+        if (scope == 2 && ![row[@"confirmed"] boolValue]) return NO;
+        return !query.length || [row[@"name"] localizedCaseInsensitiveContainsString:query] ||
+               [row[@"remark"] localizedCaseInsensitiveContainsString:query];
+    }]];
+    [self.filter setTitle:[NSString stringWithFormat:@"全部 %lu", (unsigned long)self.friends.count] forSegmentAtIndex:0];
+    [self.filter setTitle:[NSString stringWithFormat:@"已选 %lu", (unsigned long)self.chosen.count] forSegmentAtIndex:1];
+    self.send.title = [NSString stringWithFormat:@"立即续火花 (%lu)", (unsigned long)self.chosen.count];
+    self.send.enabled = self.chosen.count && self.friends.count && !DKFlameRuntime.shared.busy;
+    self.batch.enabled = self.friends.count > 0;
+    self.reload.enabled = self.navigationItem.rightBarButtonItem.enabled;
     [self.tableView reloadData];
 }
 
+- (void)filterChanged {
+    [self updateList];
+    [self.tableView setContentOffset:CGPointMake(0, -self.tableView.adjustedContentInset.top) animated:NO];
+}
+
+- (void)searchBar:(UISearchBar *)searchBar textDidChange:(NSString *)text { [self filterChanged]; }
+- (void)searchBarSearchButtonClicked:(UISearchBar *)searchBar { [searchBar resignFirstResponder]; }
+
+- (void)selectConfirmed {
+    if (![self valid]) return;
+    BOOL found = NO;
+    for (NSDictionary *row in self.filtered) {
+        if (![row[@"confirmed"] boolValue]) continue;
+        [self.chosen addObject:row[@"id"]];
+        found = YES;
+    }
+    if (!found) [self message:@"列表中没有已确认的火花好友。状态待核对的好友请逐个勾选。"];
+    [self updateList];
+}
+
+- (void)clearSelection {
+    if (![self valid]) return;
+    [self.chosen removeAllObjects];
+    [self updateList];
+}
+
+- (void)sendNow { [self confirm:YES control:NO]; }
 - (void)save { [self confirm:NO control:NO]; }
 
 - (void)copyControl {
@@ -174,34 +251,57 @@
     [self presentViewController:alert animated:YES completion:nil];
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 3; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return self.page.selectedSegmentIndex == 1 ? 2 : 1;
+}
+
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return section == 0 ? (self.controlEnabled ? 6 : 5) : section == 1 ? 3 : self.filtered.count;
+    if (self.page.selectedSegmentIndex == 0) return self.filtered.count;
+    return section == 0 ? 3 : (self.controlEnabled ? 2 : 1);
 }
+
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    if (section == 0) return @"发送设置";
-    if (section == 1) return [NSString stringWithFormat:@"已选 %lu 人", (unsigned long)self.chosen.count];
-    return [NSString stringWithFormat:@"互关好友 · %lu", (unsigned long)self.filtered.count];
+    if (self.page.selectedSegmentIndex == 1) return section == 0 ? @"定时与内容" : @"控制中心";
+    if (!self.friends.count) return self.hint;
+    if (!self.filtered.count) {
+        if (self.search.text.length) return @"没有匹配的好友";
+        return self.filter.selectedSegmentIndex == 1 ? @"还没有选择好友" : @"暂无已确认的火花好友";
+    }
+    if (self.hint.length) return self.hint;
+    if (!self.enabled.on) return @"定时已关 · 可手动续火花";
+    NSDateComponents *c = [NSCalendar.currentCalendar components:NSCalendarUnitHour | NSCalendarUnitMinute fromDate:self.time.date];
+    return [NSString stringWithFormat:@"每天 %02ld:%02ld · 抖音在前台时执行", (long)c.hour, (long)c.minute];
 }
+
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 0) return @"保存后生效。无论最后一条消息是谁发的，手动触发或到达每日定时都会执行续火花。仅在抖音前台执行，已发送表示收到私信回执，火花状态以抖音为准。";
-    return section == 1 ? self.hint : nil;
+    if (self.page.selectedSegmentIndex == 0) {
+        return self.friends.count ? @"待核对的好友请确认已有火花和单聊后逐个勾选。已发送仅代表收到私信回执。" : nil;
+    }
+    return section == 0 ? @"保存后生效。仅在抖音前台执行，错过时间会在当天补发。无论最后一条消息是谁发的，都会按设置发送。"
+                        : @"通过快捷指令向已保存的好友续火花。更改名单或文字后，请重新复制链接。";
 }
+
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)p {
-    if (p.section < 2) {
-        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
-        cell.textLabel.text = p.section == 0 ? @[@"自动续火花", @"续火花文字", @"每日发送时间", @"立即续火花", self.controlEnabled ? @"复制控制中心链接" : @"添加到控制中心", @"停用控制中心链接"][p.row]
-            : @[@"刷新好友列表", @"全选已确认的火花好友", @"取消全选"][p.row];
+    if (self.page.selectedSegmentIndex == 1) {
+        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
         cell.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
-        cell.textLabel.textColor = UIColor.labelColor;
         cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
-        if (p.section == 0 && p.row == 0) cell.accessoryView = self.enabled;
-        else if (p.section == 0 && p.row == 2) cell.accessoryView = self.time;
-        else if (p.section == 0 && p.row == 1) {
-            cell.detailTextLabel.text = self.text;
-            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        if (p.section == 0) {
+            cell.textLabel.text = @[@"自动续火花", @"每日发送时间", @"发送文字"][p.row];
+            cell.imageView.image = [UIImage systemImageNamed:@[@"flame.fill", @"clock", @"text.bubble"][p.row]];
+            cell.imageView.tintColor = UIColor.systemOrangeColor;
+            if (p.row == 0) cell.accessoryView = self.enabled;
+            else if (p.row == 1) cell.accessoryView = self.time;
+            else {
+                cell.detailTextLabel.text = self.text;
+                cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            }
+            if (p.row != 2) cell.selectionStyle = UITableViewCellSelectionStyleNone;
         } else {
-            cell.textLabel.textColor = p.section == 0 && p.row == 5 ? UIColor.systemRedColor : UIColor.systemBlueColor;
+            cell.textLabel.text = p.row ? @"停用控制中心链接" : self.controlEnabled ? @"复制控制中心链接" : @"添加到控制中心";
+            cell.textLabel.textColor = p.row ? UIColor.systemRedColor : self.view.tintColor;
+            cell.imageView.image = [UIImage systemImageNamed:p.row ? @"minus.circle" : @"link"];
+            cell.imageView.tintColor = cell.textLabel.textColor;
             cell.accessibilityTraits = UIAccessibilityTraitButton;
         }
         return cell;
@@ -213,14 +313,19 @@
     cell.textLabel.textColor = UIColor.labelColor;
     cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
     cell.textLabel.text = [row[@"remark"] length] ? [NSString stringWithFormat:@"%@ · %@", row[@"remark"], row[@"name"]] : row[@"name"];
-    NSString *days = [row[@"days"] integerValue] ? [NSString stringWithFormat:@"%@ 天", row[@"days"]] : @"天数未返回";
-    NSString *status = self.records[row[@"id"]] ?: @"待发送";
+    NSString *days = [row[@"days"] integerValue] ? [NSString stringWithFormat:@"🔥 %@ 天", row[@"days"]] : @"已有火花";
     BOOL selected = [self.chosen containsObject:row[@"id"]];
-    if (!selected && [status isEqual:@"待发送"]) status = @"未选择";
-    cell.detailTextLabel.text = [row[@"confirmed"] boolValue]
-        ? [NSString stringWithFormat:@"🔥 %@ · %@", days, status]
-        : [NSString stringWithFormat:@"火花状态未返回 · %@", status];
-    cell.accessoryType = selected ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+    NSString *status = self.records[row[@"id"]] ?: (selected ? @"待发送" : nil);
+    NSString *detail = [row[@"confirmed"] boolValue] ? days : @"火花待核对";
+    cell.detailTextLabel.text = status.length ? [NSString stringWithFormat:@"%@ · %@", detail, status] : detail;
+    UIImageView *check = (UIImageView *)cell.accessoryView;
+    if (!check) {
+        check = [[UIImageView alloc] initWithFrame:CGRectMake(0, 0, 24, 24)];
+        check.contentMode = UIViewContentModeScaleAspectFit;
+        cell.accessoryView = check;
+    }
+    check.image = [UIImage systemImageNamed:selected ? @"checkmark.circle.fill" : @"circle"];
+    check.tintColor = selected ? UIColor.systemOrangeColor : UIColor.tertiaryLabelColor;
     cell.accessibilityTraits = UIAccessibilityTraitButton | (selected ? UIAccessibilityTraitSelected : 0);
     DKInsCancelHostImageRequestOnView(cell.imageView);
     cell.imageView.image = [UIImage systemImageNamed:@"person.crop.circle"];
@@ -234,7 +339,7 @@
         DKInsLoadAvatarViaHostWebImage(cell.imageView, @[row[@"avatar"]], ^(UIImage *img) {
             DKFlamePanel *panel = weakSelf;
             NSIndexPath *index = [panel.tableView indexPathForCell:weakCell];
-            if (!img || !index || index.section != 2 || index.row >= panel.filtered.count || panel.filtered[index.row] != row) return;
+            if (!img || !index || panel.page.selectedSegmentIndex != 0 || index.row >= panel.filtered.count || panel.filtered[index.row] != row) return;
             UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(36, 36)];
             weakCell.imageView.image = [r imageWithActions:^(__unused UIGraphicsImageRendererContext *context) {
                 [img drawInRect:CGRectMake(0,0,36,36)];
@@ -248,25 +353,17 @@
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)p {
     [tableView deselectRowAtIndexPath:p animated:YES];
     if (![self valid]) return;
-    if (p.section == 2) {
+    if (self.page.selectedSegmentIndex == 0) {
         NSString *uid = self.filtered[p.row][@"id"];
         if ([self.chosen containsObject:uid]) [self.chosen removeObject:uid]; else [self.chosen addObject:uid];
+        [self updateList];
     } else if (p.section == 1) {
-        if (p.row == 0) { [self refresh]; return; }
-        if (p.row == 1) {
-            NSUInteger count = 0;
-            for (NSDictionary *row in self.filtered) {
-                if ([row[@"confirmed"] boolValue]) { [self.chosen addObject:row[@"id"]]; count++; }
-            }
-            if (!count) [self message:@"当前列表没有已确认的火花好友，请按实际情况逐个勾选。"];
-        } else [self.chosen removeAllObjects];
-    } else if (p.row == 5) {
+        if (p.row == 0) { [self confirm:NO control:YES]; return; }
         if (![DKFlameRuntime.shared revokeControlFor:self.owner]) { [self message:@"未能停用链接。"]; return; }
         self.controlEnabled = NO;
         self.hint = @"已停用控制中心链接。";
-    } else if (p.row == 3 || p.row == 4) {
-        [self confirm:p.row == 3 control:p.row == 4]; return;
-    } else if (p.row == 1) {
+        [tableView reloadData];
+    } else if (p.row == 2) {
         UIAlertController *a = [UIAlertController alertControllerWithTitle:@"续火花文字" message:nil preferredStyle:UIAlertControllerStyleAlert];
         [a addTextFieldWithConfigurationHandler:^(UITextField *f) { f.text = self.text; }];
         [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
@@ -278,13 +375,12 @@
         [self presentViewController:a animated:YES completion:nil];
         return;
     }
-    [tableView reloadData];
 }
 @end
 
 __attribute__((constructor)) static void DKRegisterFlames(void) {
     DKSettingsRegister(DKKeyFlameSettings, ^AWESettingItemModel *{
-        AWESettingItemModel *row = DKMakeAction(DKKeyFlameSettings, @"自动续火花", @"火花好友、发送文字与时间",
+        AWESettingItemModel *row = DKMakeAction(DKKeyFlameSettings, @"自动续火花", @"选择好友、立即续火花和定时发送",
             ^(__unused AWESettingItemModel *item, UIViewController *presenter) {
                 DKFlamePanel *panel = [[DKFlamePanel alloc] initWithStyle:UITableViewStyleInsetGrouped];
                 UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:panel];

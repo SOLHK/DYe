@@ -109,11 +109,14 @@ static BOOL DKWriteData(DKExportSink *sink, NSString *relativePath, NSData *data
     NSString *path = [sink.rootDir stringByAppendingPathComponent:relativePath];
     NSError *writeError = nil;
     NSString *directory = path.stringByDeletingLastPathComponent;
-    BOOL ok = data && [NSFileManager.defaultManager createDirectoryAtPath:directory
+    BOOL sameDirectory = [directory isEqualToString:sink.files.lastObject.stringByDeletingLastPathComponent];
+    BOOL ok = data && (sameDirectory || [NSFileManager.defaultManager createDirectoryAtPath:directory
                                               withIntermediateDirectories:YES
                                                                attributes:nil
-                                                                    error:&writeError];
-    if (ok) ok = [data writeToFile:path options:NSDataWritingAtomic error:&writeError];
+                                                                    error:&writeError]);
+    // 类头文件只在临时目录内顺序写入，写完才会加入 ZIP 清单。
+    NSDataWritingOptions options = [relativePath hasPrefix:@"page/classes/"] ? 0 : NSDataWritingAtomic;
+    if (ok) ok = [data writeToFile:path options:options error:&writeError];
     if (ok) {
         [sink.files addObject:path];
         return YES;
@@ -196,11 +199,11 @@ static NSString *DKReadme(DKDebugExportContext *context, DKDebugExportMode mode)
 
 #pragma mark - 页面内容
 
-static void DKWritePageClasses(DKExportSink *sink, NSArray<NSString *> *classNames) {
-    for (NSString *name in [classNames sortedArrayUsingSelector:@selector(compare:)]) {
+static void DKWritePageClasses(DKExportSink *sink, NSDictionary<NSString *, Class> *classes) {
+    for (NSString *name in [classes.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
         @autoreleasepool {
             @try {
-                Class cls = NSClassFromString(name);
+                Class cls = classes[name];
                 NSString *header = cls ? DKClassDumpHeaderForClass(cls) : nil;
                 if (!header.length) continue;
                 NSString *relative = [@"page/classes" stringByAppendingPathComponent:
@@ -229,7 +232,7 @@ static void DKWritePageFiles(DKExportSink *sink,
     DKWriteJSON(sink, @"diagnostics/im-service.json", context.imService ?: @{}, YES);
 #endif
     if (progress) progress(@"导出本页类头文件...");
-    DKWritePageClasses(sink, context.pageClassNames ?: @[]);
+    DKWritePageClasses(sink, context.pageClasses ?: @{});
 }
 
 #pragma mark - 音频内容
@@ -290,7 +293,8 @@ DKDebugExportResult *DKDebugCreateExport(DKDebugExportContext *context,
 
     DKExportSink *sink = [[DKExportSink alloc] initWithRootDir:rootDir];
     DKWriteString(sink, @"README.txt", DKReadme(context, mode), mode == DKDebugExportModeAudio);
-    DKWriteData(sink, @"ui/screenshot.png", context.screenshotPNG, NO);
+    // 主线程仅绘制快照，PNG 编码与其余文件一起在导出队列完成。
+    DKWriteData(sink, @"ui/screenshot.png", context.screenshot ? UIImagePNGRepresentation(context.screenshot) : nil, NO);
     DKWriteString(sink, @"probe/tabbar.txt", context.probeText, NO);
     DKWriteJSON(sink, @"diagnostics/crash-session.json", DKDebugSessionSnapshot(), NO);
 

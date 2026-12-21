@@ -77,6 +77,18 @@ static inline DKShareRowLayout DKShareHorizontalRowLayout(double containerWidth,
     out.spacing = gap;
     return out;
 }
+// The circle is inset inside its cell. Align the circle itself to the field
+// and distribute whole cells between the two stack margins.
+static inline DKShareRowLayout DKShareActionRow(double width, double item, double fieldX, double iconX) {
+    double side = fmax(0., fieldX - iconX);
+    DKShareRowLayout row = DKShareHorizontalRowLayout(width, item, side, 6.);
+    row.frameX = side;
+    row.frameWidth = width - 2. * side;
+    if (row.visibleCount > 1) {
+        row.spacing = (row.frameWidth - row.visibleCount * item) / (row.visibleCount - 1);
+    }
+    return row;
+}
 // The field and the action stack may retain the full-screen coordinates
 // independently of their already resized Swift container.
 static inline double DKSheetFieldWidth(double width, double margin) {
@@ -94,4 +106,13 @@ static inline int DKSheetHit(double x, double y, double w, double h, double r) {
     if (x < 0 || y < 0 || x > w || y > h) return 0;
     double dx = r - fmin(x, w - x), dy = r - fmin(y, h - y);
     return dx <= 0 || dy <= 0 || pow(dx/r, 2.4) + pow(dy/r, 2.4) <= 1.;
+}
+
+// Coordinates are local to the inner comment sheet, measured at touch-down.
+static inline int DKCommentSideGap(double x, double y, double width, double height, double radius) {
+    return width > 0. && y >= 0. && y < height && (x >= width || !DKSheetHit(x, y, width, height, radius));
+}
+static inline int DKCommentDismissPan(double dx, double dy, int sideGap) {
+    double travel = sideGap ? fabs(dx) : dx;
+    return travel >= 24. && travel > fabs(dy) * 1.5;
 }
