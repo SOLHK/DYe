@@ -1,6 +1,7 @@
 #import "DKHDRTargets.h"
 #import "DKKeys.h"
 #import "DKMediaSaveRuntime.h"
+#import <AVFoundation/AVFoundation.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <Metal/MTLPixelFormat.h>
 #import <objc/message.h>
@@ -48,10 +49,25 @@ static UIViewController *DKVideoChild(UIViewController *owner, NSInteger depth) 
     return nil;
 }
 
-static BOOL DKMetalOutput(UIViewController *video, UIWindow *window) API_AVAILABLE(ios(26.0)) {
+// 41.6 的 TTSampleBufferDisplayLayerView 自身是普通 CALayer，视频由 displayLayer 子层输出。
+// 这里只检查输出是否活跃，HDR 仍由同一作品的播放器确认。
+static BOOL DKSampleBufferOutput(UIView *view) API_AVAILABLE(ios(26.0)) {
+    AVSampleBufferDisplayLayer *layer = DKObject(view, @selector(displayLayer));
+    if (![layer isKindOfClass:AVSampleBufferDisplayLayer.class] || layer.superlayer != view.layer ||
+        layer.hidden || layer.opacity <= 0.01 || CGRectIsEmpty(layer.bounds)) return NO;
+    AVSampleBufferVideoRenderer *renderer = layer.sampleBufferRenderer;
+    return DKHDRSampleBufferActive(layer.readyForDisplay, renderer.status == AVQueuedSampleBufferRenderingStatusRendering,
+                                   renderer.requiresFlushToResumeDecoding);
+}
+
+static BOOL DKVideoOutput(UIViewController *video, UIWindow *window) API_AVAILABLE(ios(26.0)) {
     for (UIView *player in video.viewIfLoaded.subviews) {
         if (![player isKindOfClass:NSClassFromString(@"TTPlayerView")] || !DKOnscreen(player, window)) continue;
         for (UIView *view in player.subviews) {
+            if ([view isKindOfClass:NSClassFromString(@"TTSampleBufferDisplayLayerView")]) {
+                if (DKOnscreen(view, window) && DKSampleBufferOutput(view)) return YES;
+                continue;
+            }
             if (![view isKindOfClass:NSClassFromString(@"TTMetalViewVP")] || !DKOnscreen(view, window)) continue;
             CAMetalLayer *layer = (CAMetalLayer *)view.layer;
             if (![layer isKindOfClass:CAMetalLayer.class] || !layer.device || !layer.wantsExtendedDynamicRangeContent ||
@@ -67,9 +83,9 @@ static BOOL DKMetalOutput(UIViewController *video, UIWindow *window) API_AVAILAB
                 case MTLPixelFormatBGR10A2Unorm: break;
                 default: continue;
             }
-            return CGColorSpaceIsHDR(layer.colorspace) || CGColorSpaceIsPQBased(layer.colorspace)
+            if (CGColorSpaceIsHDR(layer.colorspace) || CGColorSpaceIsPQBased(layer.colorspace)
                 || CGColorSpaceIsHLGBased(layer.colorspace)
-                || (CGColorSpaceUsesExtendedRange(layer.colorspace) && layer.EDRMetadata != nil);
+                || (CGColorSpaceUsesExtendedRange(layer.colorspace) && layer.EDRMetadata != nil)) return YES;
         }
     }
     return NO;
@@ -90,7 +106,7 @@ static CGFloat DKCurrentExposure(UIViewController *page) {
         UIViewController *video = DKVideoChild(page.parentViewController, 0);
         BOOL playingHDR = DKSameVideo(sModel, DKObject(video, @selector(model))) && DKFlag(video, @selector(isPlaying))
             && DKFlag(video, @selector(awe_isCurrentVideoHDR));
-        return DKHDRAutoExposure(sMask != 0, visible, playingHDR, playingHDR && DKMetalOutput(video, window),
+        return DKHDRAutoExposure(sMask != 0, visible, playingHDR, playingHDR && DKVideoOutput(video, window),
                                  window.screen.currentEDRHeadroom);
     }
     return 1;

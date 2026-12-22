@@ -6,7 +6,7 @@ int main(void) {
     unsigned checks = 0;
     for (unsigned mask = 0; mask < 64; ++mask) {
         for (unsigned i = 0; i < DKHDRCount; ++i) {
-            assert(DKHDREnabledForRole(mask, (DKHDRRole)i) == ((mask >> i) & 1u));
+            assert(DKHDREnabledForRole(mask, (DKHDRRole)i) == ((mask & (1u << i)) != 0));
             ++checks;
         }
         for (unsigned state = 0; state < 16; ++state) {
@@ -15,6 +15,15 @@ int main(void) {
             ++checks;
         }
     }
+    // A visible sample-buffer view can still be awaiting its first frame or a decoder flush.
+    assert(!DKHDRSampleBufferActive(0, 1, 0));
+    assert(!DKHDRSampleBufferActive(1, 0, 0));
+    assert(!DKHDRSampleBufferActive(1, 1, 1));
+    int active = DKHDRSampleBufferActive(1, 1, 0);
+    assert(DKHDRAutoExposure(1, 1, 1, active, 2.0) > 1.0);
+    assert(DKHDRAutoExposure(1, 1, 0, active, 2.0) == 1.0);
+    checks += 5;
+
     const double invalid[] = {NAN, -INFINITY, INFINITY, 0.0, 1.0, -1.0};
     for (unsigned i = 0; i < sizeof invalid / sizeof *invalid; ++i) {
         assert(DKHDRAutoExposure(1,1,1,1,invalid[i]) == 1.0);
