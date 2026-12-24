@@ -27,6 +27,7 @@
 #import "DKTabBarCollapse.h"
 #import "DKTabBarNativeCover.h"
 #import "DKTabBarPagePan.h"
+#import "DKTikTokSpring.h"
 #import "DKTopBarMotionController.h"
 #import "DKUtils.h"
 #import "DKVideoFullscreen.h"
@@ -45,12 +46,16 @@ static NSHashTable<UIView *> *gInsSuppressedNativeViews = nil;
 static BOOL gInsDockNativeCover = NO;
 static BOOL gInsBadgeSyncScheduled = NO;
 
-// 统一双轴 120Hz 物理状态（INS / TikTok / SiriAI 共享内核、独立调校参数）
+// 统一双轴 120Hz 物理状态（INS / SiriAI 共用，TikTok 模式直连 RenderServer 硬件 CASpringAnimation）
 static DKDockMotion gInsDockMotion;
 static DKDockFrame gInsSubmittedFrame;
 static BOOL gInsHasSubmittedPose = NO;
 static DKDisplayedDock2D gInsPrevDockPose, gInsLastDockPose;
 static BOOL gInsDockMotionInit = NO;
+static DKTikTokSpringState gInsTikTokSpring;
+static BOOL gInsTikTokSpringInit = NO;
+static BOOL gInsTikTokPoseApplied = NO;
+static NSUInteger gInsTikTokSettleGen = 0;
 static BOOL gInsDockCompact = NO;
 static BOOL gInsDockFollowing = NO;
 static BOOL gInsDirectDragActive = NO;
@@ -78,6 +83,10 @@ static BOOL DKInsDockMotionEnabled(void) {
         && DKTabBarCollapseUsesFeedMotion(DKTabBarCollapseCurrentSide());
 }
 
+static BOOL DKInsDockUsesTikTok(void) {
+    return DKTabBarCollapseCurrentSide() == DKTabBarCollapseSideFeed;
+}
+
 static BOOL DKInsDockUsesSiriai(void) {
     return DKTabBarCollapseCurrentSide() == DKTabBarCollapseSideSiriai;
 }
@@ -89,7 +98,7 @@ static BOOL DKInsDockHidesSiriaiLine(void) {
 static DKDockPhysicsStyle DKInsDockDesiredPhysicsStyle(void) {
     // 严格按用户所选交互档位匹配物理引擎：
     //  - SiriAI 收缩档：SiriAI 呼吸浮动物理；
-    //  - TikTok 收缩档：TikTok Q 弹丝滑物理（与原生玻璃底栏 TikTok 交互共享更强物理内核）；
+    //  - TikTok 收缩档：TikTok 硬件弹簧物理（1:1 对齐真实 TikTok iOS 26 丝滑收缩展开）；
     //  - 未开启收缩时：INS 轻盈 Q 弹物理。
     DKTabBarCollapseSide side = DKTabBarCollapseCurrentSide();
     if (side == DKTabBarCollapseSideSiriai) return DKDockPhysicsStyleSiriai;
@@ -101,6 +110,12 @@ static void DKInsDockEnsureMotionInit(void) {
     if (gInsDockMotionInit) return;
     gInsDockMotionInit = YES;
     DKDockMotionResetWithStyle(&gInsDockMotion, DKInsDockDesiredPhysicsStyle(), 0.0);
+}
+
+static void DKInsDockEnsureTikTokInit(void) {
+    if (gInsTikTokSpringInit) return;
+    gInsTikTokSpringInit = YES;
+    DKTikTokSpringReset(&gInsTikTokSpring, gInsDockCompact ? 1 : 0);
 }
 
 static void DKInsDockPauseDisplayLink(void) {
@@ -476,6 +491,7 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
 
 @implementation DKInsDirectDockPan {
     DKFeedPanState _pan;
+    DKTikTokScrollTrigger _ttTrigger;
     CGPoint _origin;
     CGPoint _trackAnchor;
     CGPoint _lastPoint;
@@ -484,6 +500,7 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
     CGFloat _velY;
     BOOL _hasVel;
     BOOL _verticalEnabled;
+    BOOL _ttMode;
     BOOL _tracking;
 }
 
@@ -519,12 +536,25 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
     _hasVel = NO;
     _tracking = NO;
     _verticalEnabled = DKInsDockMotionEnabled();
+    _ttMode = _verticalEnabled && DKInsDockUsesTikTok();
+    DKTikTokScrollTriggerReset(&_ttTrigger);
 }
 
 - (void)finishTrackingCancelled:(BOOL)cancelled {
     if (!_tracking) return;
     _tracking = NO;
     gInsDirectDragActive = NO;
+    if (_ttMode) {
+        if (!cancelled) {
+            DKTikTokScrollTriggerResult res = DKTikTokScrollTriggerStep(
+                &_ttTrigger, _lastPoint.x - _trackAnchor.x, _lastPoint.y, _velY, 0.0, 1);
+            if (res.shouldTrigger) {
+                DKInstagramDockTriggerTikTokCompact(res.targetCompact != 0, (CGFloat)res.speedPts, YES);
+            }
+        }
+        DKTikTokScrollTriggerReset(&_ttTrigger);
+        return;
+    }
     if (!_verticalEnabled) {
         DKInstagramDockEndFeedDrag2D(gInsDockCompact, 0.0, _velY, YES);
         return;
@@ -573,30 +603,37 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
         }
         if (!_tracking) {
             if (!DKTikTokDirectPanShouldEngage(rawDx, rawDy)) return;
-            BOOL caught = NO;
-            DKInsDockEnsureMotionInit();
-            double p0 = 0.0, sx0 = 0.0, sy0 = 0.0;
-            DKInsDockReadPresentedPose(&p0, &sx0, &sy0, &caught);
-            double gx = 0.5, gy = 0.5;
-            DKInsComputeGripInDock(_origin, &gx, &gy);
-            BOOL keepFaded = DKInsDockUsesSiriai()
-                && DKSiriaiShouldPreserveHiddenLine(gInsDockCompact ? 1 : 0, DKInsDockHidesSiriaiLine() ? 1 : 0,
-                                                    gInsSiriaiFadingLine ? 1 : 0, gInsSiriaiMaterialProgress);
-            if (keepFaded) {
-                gInsSiriaiFadingLine = YES;
+            if (_ttMode) {
+                gInsDirectDragActive = YES;
+                _tracking = YES;
+                _trackAnchor = _origin;
+                DKTikTokScrollTriggerBegin(&_ttTrigger, gInsDockCompact ? 1 : 0, _origin.y);
             } else {
-                DKInsDockCancelSiriaiLineFade();
-                gInsSiriaiFadeSession++;
+                BOOL caught = NO;
+                DKInsDockEnsureMotionInit();
+                double p0 = 0.0, sx0 = 0.0, sy0 = 0.0;
+                DKInsDockReadPresentedPose(&p0, &sx0, &sy0, &caught);
+                double gx = 0.5, gy = 0.5;
+                DKInsComputeGripInDock(_origin, &gx, &gy);
+                BOOL keepFaded = DKInsDockUsesSiriai()
+                    && DKSiriaiShouldPreserveHiddenLine(gInsDockCompact ? 1 : 0, DKInsDockHidesSiriaiLine() ? 1 : 0,
+                                                        gInsSiriaiFadingLine ? 1 : 0, gInsSiriaiMaterialProgress);
+                if (keepFaded) {
+                    gInsSiriaiFadingLine = YES;
+                } else {
+                    DKInsDockCancelSiriaiLineFade();
+                    gInsSiriaiFadeSession++;
+                }
+                gInsDockFollowing = YES;
+                gInsDirectDragActive = YES;
+                _tracking = YES;
+                _trackAnchor = caught ? pt : _origin;
+                [gInsDockView beginMotionWithAnchorProgress:p0];
+                DKDockMotionSetVelocityAdaptive(&gInsDockMotion, DKPrefBool(DKKeyDockVelocityAdaptiveSpeed) ? 1 : 0);
+                DKDockMotionBegin2D(&gInsDockMotion, p0, sx0, sy0, gx, gy);
+                DKInsDockStartDisplayLink();
+                DKFeedPanReset(&_pan, gInsDockCompact, caught, DKDockLimit(p0, 0.0, 1.0));
             }
-            gInsDockFollowing = YES;
-            gInsDirectDragActive = YES;
-            _tracking = YES;
-            _trackAnchor = caught ? pt : _origin;
-            [gInsDockView beginMotionWithAnchorProgress:p0];
-            DKDockMotionSetVelocityAdaptive(&gInsDockMotion, DKPrefBool(DKKeyDockVelocityAdaptiveSpeed) ? 1 : 0);
-            DKDockMotionBegin2D(&gInsDockMotion, p0, sx0, sy0, gx, gy);
-            DKInsDockStartDisplayLink();
-            DKFeedPanReset(&_pan, gInsDockCompact, caught, DKDockLimit(p0, 0.0, 1.0));
         }
         if (_tracking && DKFeedDirectPanClaimsTouch(rawDx, rawDy)) {
             self.state = UIGestureRecognizerStateBegan;
@@ -612,6 +649,15 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
     if (ended) {
         [self finishTrackingCancelled:NO];
         self.state = UIGestureRecognizerStateEnded;
+        return;
+    }
+
+    if (_ttMode) {
+        DKTikTokScrollTriggerResult res = DKTikTokScrollTriggerStep(
+            &_ttTrigger, pt.x - _trackAnchor.x, pt.y, _velY, 0.0, 0);
+        if (res.shouldTrigger) {
+            DKInstagramDockTriggerTikTokCompact(res.targetCompact != 0, (CGFloat)res.speedPts, YES);
+        }
         return;
     }
 
@@ -645,7 +691,9 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
 - (void)reset {
     [super reset];
     _tracking = NO;
+    _ttMode = NO;
     gInsDirectDragActive = NO;
+    DKTikTokScrollTriggerReset(&_ttTrigger);
     _hasVel = NO;
     _velX = 0.0;
     _velY = 0.0;
@@ -797,6 +845,10 @@ static void DKInsDockSyncNativeCover(AWENormalModeTabBar *bar) {
         if (active) {
             gInsDockFollowing = NO;
             DKInsDockPauseDisplayLink();
+            gInsTikTokSettleGen++;
+            gInsTikTokPoseApplied = NO;
+            DKTikTokSpringReset(&gInsTikTokSpring, gInsDockCompact ? 1 : 0);
+            [gInsDockView clearTikTokSpringAnimations];
             DKDockMotionResetWithStyle(&gInsDockMotion, DKInsDockDesiredPhysicsStyle(), gInsDockProgress);
         } else if (gInsDockCompact || fabs(gInsDockProgress) > 0.01) {
             // 仅在原本确实处于收缩态时平滑展开；若本来就是展开态则零重置、零闪烁！
@@ -830,6 +882,10 @@ static void DKInsDockTeardown(void) {
     gInsSiriaiMaterialProgress = 1.0;
     DKInsDockCancelSiriaiLineFade();
     gInsSiriaiFadeSession++;
+    gInsTikTokSettleGen++;
+    gInsTikTokSpringInit = NO;
+    gInsTikTokPoseApplied = NO;
+    DKTikTokSpringReset(&gInsTikTokSpring, 0);
     gInsDockNativeCover = NO;
     gInsHasSubmittedPose = NO;
     gInsPublishedDockTop = CGFLOAT_MAX;
@@ -840,6 +896,7 @@ static void DKInsDockTeardown(void) {
         DKDockMotionResetWithStyle(&gInsDockMotion, DKInsDockDesiredPhysicsStyle(), 0.0);
     }
     if (gInsDockView) {
+        [gInsDockView clearTikTokSpringAnimations];
         [gInsDockView removeFromSuperview];
         gInsDockView = nil;
     }
@@ -931,6 +988,7 @@ static void DKInsDockSyncBar(AWENormalModeTabBar *bar) {
     if (!DKInsDockMotionEnabled()) {
         BOOL hasResidualMotion = gInsDockCompact
             || gInsDockFollowing
+            || gInsTikTokPoseApplied
             || fabs(gInsDockProgress) > 0.001
             || fabs(gInsDockShellX) > 0.01
             || fabs(gInsDockShellY) > 0.01
@@ -940,21 +998,42 @@ static void DKInsDockSyncBar(AWENormalModeTabBar *bar) {
             gInsDockFollowing = NO;
             gInsDirectDragActive = NO;
             gInsDockCompact = NO;
+            gInsTikTokSettleGen++;
+            gInsTikTokPoseApplied = NO;
+            DKTikTokSpringReset(&gInsTikTokSpring, 0);
+            [gInsDockView clearTikTokSpringAnimations];
             DKDockMotionResetWithStyle(&gInsDockMotion, wantStyle, 0.0);
             DKInsDockApplyFramePose(gInsDockMotion.frame, YES);
         } else if (gInsDockMotion.style != wantStyle) {
             DKDockMotionResetWithStyle(&gInsDockMotion, wantStyle, 0.0);
         }
-    } else if (gInsDockMotion.style != wantStyle) {
-        DKInsDockPauseDisplayLink();
-        gInsDockFollowing = NO;
-        DKDockMotionResetWithStyle(&gInsDockMotion, wantStyle, gInsDockCompact ? 1.0 : 0.0);
-        DKInsDockApplyFramePose(gInsDockMotion.frame, YES);
+    } else if (DKInsDockUsesTikTok()) {
+        DKInsDockEnsureTikTokInit();
+        if (gInsDockMotion.style != wantStyle || !gInsTikTokPoseApplied) {
+            DKInsDockPauseDisplayLink();
+            gInsDockFollowing = NO;
+            DKDockMotionResetWithStyle(&gInsDockMotion, wantStyle, gInsDockCompact ? 1.0 : 0.0);
+            DKTikTokSpringReset(&gInsTikTokSpring, gInsDockCompact ? 1 : 0);
+            DKInstagramDockTriggerTikTokCompact(gInsDockCompact, 0.0, NO);
+        }
+    } else {
+        if (gInsTikTokPoseApplied) {
+            gInsTikTokSettleGen++;
+            gInsTikTokPoseApplied = NO;
+            [gInsDockView clearTikTokSpringAnimations];
+        }
+        if (gInsDockMotion.style != wantStyle) {
+            DKInsDockPauseDisplayLink();
+            gInsDockFollowing = NO;
+            DKDockMotionResetWithStyle(&gInsDockMotion, wantStyle, gInsDockCompact ? 1.0 : 0.0);
+            DKInsDockApplyFramePose(gInsDockMotion.frame, YES);
+        }
     }
     gInsCachedPhysicsEnabled = DKDockPhysicsEnabled();
     gInsCachedVelocityAdaptive = DKPrefBool(DKKeyDockVelocityAdaptiveSpeed);
     DKDockMotionSetVelocityAdaptive(&gInsDockMotion, gInsCachedVelocityAdaptive ? 1 : 0);
-    if (DKDockMotionSetPhysicsEnabled(&gInsDockMotion, gInsCachedPhysicsEnabled ? 1 : 0)) {
+    if (!DKInsDockUsesTikTok()
+        && DKDockMotionSetPhysicsEnabled(&gInsDockMotion, gInsCachedPhysicsEnabled ? 1 : 0)) {
         DKInsDockApplyFramePose(gInsDockMotion.frame, YES);
         if (!gInsDockMotion.frame.settled) DKInsDockStartDisplayLink();
     }
@@ -984,7 +1063,8 @@ void DKInstagramDockRefresh(void) {
     if (bar) {
         // 设置更新不能等到一次拖动或回弹结束，先清掉物理分量，保留收放进度。
         gInsCachedPhysicsEnabled = DKDockPhysicsEnabled();
-        if (gInsDockMotionInit && DKDockMotionSetPhysicsEnabled(&gInsDockMotion, gInsCachedPhysicsEnabled)) {
+        if (!DKInsDockUsesTikTok() && gInsDockMotionInit
+            && DKDockMotionSetPhysicsEnabled(&gInsDockMotion, gInsCachedPhysicsEnabled)) {
             if (!gInsCachedPhysicsEnabled && gInsDirectDragActive) {
                 DKInstagramDockEndFeedDrag2D(gInsDockCompact, 0, 0, YES);
             }
@@ -1079,7 +1159,12 @@ BOOL DKInstagramDockIsCompact(void) {
 }
 
 BOOL DKInstagramDockMotionBusy(void) {
-    if (!DKInstagramBottomDockActive() || !gInsDockMotionInit) return NO;
+    if (!DKInstagramBottomDockActive()) return NO;
+    if (DKInsDockUsesTikTok()) {
+        return gInsDirectDragActive
+            || (gInsTikTokSpringInit && DKTikTokSpringIsAnimating(&gInsTikTokSpring, CACurrentMediaTime()));
+    }
+    if (!gInsDockMotionInit) return NO;
     return gInsDockFollowing || gInsDirectDragActive
         || (gInsDockDisplayLink && !gInsDockDisplayLink.paused && DKDockMotionDefersLayout(&gInsDockMotion));
 }
@@ -1098,11 +1183,95 @@ BOOL DKInstagramDockLineIsHidden(void) {
 }
 
 CGFloat DKInstagramDockCurrentShown(void) {
+    if (DKInsDockUsesTikTok() && gInsTikTokSpringInit) {
+        double p = gInsDockCompact ? 1.0 : 0.0;
+        DKTikTokSpringEval(&gInsTikTokSpring, CACurrentMediaTime(), &p, NULL);
+        return (CGFloat)DKTikTokClamp(p, 0.0, 1.0);
+    }
     return (CGFloat)fmax(0.0, fmin(1.0, gInsDockProgress));
 }
 
 UIView *DKInstagramDockViewCurrent(void) {
     return gInsDockView;
+}
+
+void DKInstagramDockTriggerTikTokCompact(BOOL compact, CGFloat swipeSpeedY, BOOL animated) {
+    if (!DKInstagramBottomDockActive() || gInsDockNativeCover || !gInsDockView) return;
+    DKInsDockEnsureMotionInit();
+    DKInsDockEnsureTikTokInit();
+    DKInsDockPauseDisplayLink();
+    gInsDockFollowing = NO;
+    DKInsDockCancelSiriaiLineFade();
+    gInsSiriaiFadeSession++;
+    gInsSiriaiMaterialProgress = 1.0;
+
+    gInsCachedVelocityAdaptive = DKPrefBool(DKKeyDockVelocityAdaptiveSpeed);
+    BOOL canAnimate = animated && gInsDockView.window != nil && !gInsDockView.isHidden
+        && !UIAccessibilityIsReduceMotionEnabled();
+
+    DKTikTokSpringAnimPlan plan = {0};
+    double now = CACurrentMediaTime();
+    int launched = DKTikTokSpringRetarget(&gInsTikTokSpring, compact ? 1 : 0, now,
+                                          fabs((double)swipeSpeedY),
+                                          gInsCachedVelocityAdaptive ? 1 : 0,
+                                          canAnimate ? 1 : 0, &plan);
+    if (!launched && canAnimate && gInsTikTokPoseApplied) {
+        return;
+    }
+
+    gInsDockCompact = compact;
+    gInsDockProgress = compact ? 1.0 : 0.0;
+    gInsDockShellX = 0.0;
+    gInsDockShellY = 0.0;
+    gInsHasSubmittedPose = NO;
+    gInsTikTokPoseApplied = YES;
+
+    [gInsDockView applyTikTokSpringCompact:compact
+                              fromProgress:plan.fromProgress
+                           initialVelocity:plan.initialVelocity
+                                    omega0:plan.omega0
+                                      zeta:plan.zeta
+                                  duration:plan.duration
+                                  animated:(plan.needsAnimation != 0)];
+
+    DKDockMotionResetWithStyle(&gInsDockMotion, DKDockPhysicsStyleTikTok, gInsDockProgress);
+
+    UIWindow *window = gInsDockView.window;
+    if (window) {
+        CGRect capInWin = [gInsDockView convertRect:[gInsDockView layoutCapsuleFrameInSelf] toView:window];
+        if (!CGRectIsEmpty(capInWin)) {
+            CGFloat targetTop = CGRectGetMinY(capInWin);
+            if (gInsPublishedDockWindow != window || fabs(targetTop - gInsPublishedDockTop) >= 0.01) {
+                gInsPublishedDockWindow = window;
+                gInsPublishedDockTop = targetTop;
+                gInsPublishedDockExact = YES;
+                DKProgressOffsetFollowLiveDockTopWithSpring(
+                    window, targetTop, plan.needsAnimation != 0,
+                    plan.omega0, plan.zeta, plan.initialVelocity, plan.duration);
+                DKVideoPageChromeRefreshLiveDock();
+            }
+        }
+    }
+
+    NSUInteger gen = ++gInsTikTokSettleGen;
+    if (plan.needsAnimation) {
+        double waitSec = DKTikTokClamp(plan.duration + 0.03, 0.45, 0.96);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(waitSec * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (gInsTikTokSettleGen != gen) return;
+            if (!DKInstagramBottomDockActive() || !DKInsDockUsesTikTok() || gInsDockNativeCover || !gInsDockView.window) return;
+            if (DKTikTokSpringIsAnimating(&gInsTikTokSpring, CACurrentMediaTime())) return;
+            gInsTikTokSpring.animating = 0;
+            if (gInsDeferredBarSync && gInsDouyinBar) DKInsDockSyncBar(gInsDouyinBar);
+            DKProgressOffsetFlushDeferredLayout();
+        });
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (gInsTikTokSettleGen != gen) return;
+            if (!DKInstagramBottomDockActive() || gInsDockNativeCover || !gInsDockView.window) return;
+            if (gInsDeferredBarSync && gInsDouyinBar) DKInsDockSyncBar(gInsDouyinBar);
+            DKProgressOffsetFlushDeferredLayout();
+        });
+    }
 }
 
 BOOL DKInstagramDockBeginFeedDrag(CGPoint originInWindow, BOOL *caughtMotion) {
@@ -1204,6 +1373,10 @@ void DKInstagramDockEndFeedDrag(BOOL compact, CGFloat velocityY, BOOL cancelRetu
 }
 
 void DKInstagramDockSetCompact(BOOL compact, BOOL animated) {
+    if (DKInsDockUsesTikTok()) {
+        DKInstagramDockTriggerTikTokCompact(compact, 0.0, animated);
+        return;
+    }
     DKInsDockEnsureMotionInit();
     gInsDockFollowing = NO;
     gInsDockCompact = compact;

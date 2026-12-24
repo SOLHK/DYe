@@ -27,6 +27,10 @@ void DKProgressOffsetRowDidLayout(UIView *stack);
 void DKProgressOffsetRefreshDock(void);
 /// TikTok / SiriAI 120Hz 动态运动帧 O(1) 亚像素实时联动快路径（零树扫描、零像素阶梯量化）。
 void DKProgressOffsetFollowLiveDockTop(UIWindow *window, CGFloat windowDockTop, BOOL exact);
+/// TikTok RenderServer 弹簧联动：单次更新可见页进度条/文案/作者卡并附加同频硬件 CASpringAnimation。
+void DKProgressOffsetFollowLiveDockTopWithSpring(UIWindow *window, CGFloat windowDockTop,
+                                                 BOOL animated, CGFloat omega0, CGFloat zeta,
+                                                 CGFloat initialVelocity, CGFloat duration);
 /// 动态 Dock 可见主体落定（不再延后布局维护）时立即补齐延后的精确测量并调度相邻预热。
 void DKProgressOffsetFlushDeferredLayout(void);
 /// 空闲预热相邻离屏作品页的文字测量（测试与空闲主循环共用）。

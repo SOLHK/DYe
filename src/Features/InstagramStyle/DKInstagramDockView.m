@@ -18,11 +18,37 @@
 #import "DKInstagramLikeAnimation.h"
 #import "DKSiriaiDockMotion.h"
 #import "DKTikTokDockLiquid.h"
+#import "DKTikTokSpring.h"
 
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
+
+static NSString *const kDKInsTikTokBarAnimKey = @"DYe.tt.bar";
+static NSString *const kDKInsTikTokBtnAnimKey = @"DYe.tt.btn";
+static NSString *const kDKInsTikTokCapOpAnimKey = @"DYe.tt.capOp";
+static NSString *const kDKInsTikTokCapTfAnimKey = @"DYe.tt.capTf";
+static NSString *const kDKInsTikTokBadgeTfAnimKey = @"DYe.tt.badgeTf";
+static NSString *const kDKInsTikTokBadgeOpAnimKey = @"DYe.tt.badgeOp";
+
+static CASpringAnimation *DKInsMakeTikTokSpring(NSString *keyPath, id fromValue, id toValue,
+                                                double omega0, double zeta,
+                                                double initialVelocity, double duration,
+                                                UIScreen *screen) {
+    CASpringAnimation *anim = [CASpringAnimation animationWithKeyPath:keyPath];
+    anim.mass = 1.0;
+    anim.stiffness = (CGFloat)(omega0 * omega0);
+    anim.damping = (CGFloat)(2.0 * zeta * omega0);
+    anim.initialVelocity = (CGFloat)initialVelocity;
+    anim.fromValue = fromValue;
+    anim.toValue = toValue;
+    anim.duration = MAX(duration, anim.settlingDuration);
+    anim.fillMode = kCAFillModeBackwards;
+    anim.removedOnCompletion = YES;
+    DKRefreshRateConfigureAnimation(anim, screen);
+    return anim;
+}
 
 static const CGFloat kDKInsDockHeight = 56.0;
 static const CGFloat kDKInsDockHorizontalInset = 18.0;
@@ -378,6 +404,8 @@ static void DKInsApplyButtonPose(UIView *button, UILabel *cachedCaption, CATrans
     BOOL _materialInitialized;
     double _motionAnchorProgress;
     BOOL _hasExplicitMotionAnchor;
+    BOOL _tikTokSpringOwned;
+    BOOL _tikTokCompactState;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -452,9 +480,23 @@ static void DKInsApplyButtonPose(UIView *button, UILabel *cachedCaption, CATrans
                         strongSelf->_atRestApplied = NO;
                         strongSelf->_lastLaidOutBounds = CGRectZero;
                         [strongSelf setNeedsLayout];
+                    } else if (strongSelf->_tikTokSpringOwned) {
+                        double p = strongSelf->_tikTokCompactState ? 1.0 : 0.0;
+                        [strongSelf applyTikTokSpringCompact:strongSelf->_tikTokCompactState
+                                                fromProgress:p
+                                             initialVelocity:0.0
+                                                      omega0:kDKTikTokSpringOmega0
+                                                        zeta:kDKTikTokSpringZeta
+                                                    duration:0.0
+                                                    animated:NO];
                     } else {
                         strongSelf->_atRestApplied = NO;
                         [strongSelf applyCurrentDockPose];
+                    }
+                } else if (strongSelf->_tikTokSpringOwned) {
+                    if (![strongSelf->_nativeTabBar.layer animationForKey:kDKInsTikTokBarAnimKey]
+                        || !strongSelf->_platterGlassProbed) {
+                        [strongSelf applyNativePlatterGlassIfNeeded];
                     }
                 } else if (strongSelf->_dockFrame.settled || !strongSelf->_platterGlassProbed) {
                     // A theme reload can replace the effect without rebuilding the platter.
@@ -1574,6 +1616,20 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
     }
     [self syncCaptions];
     _atRestApplied = NO;
+    if (_tikTokSpringOwned) {
+        CALayer *hostLayer = _nativeTabBarReady ? _nativeTabBar.layer : _capsuleContainer.layer;
+        if (!CGRectIsEmpty(_lastLaidOutBounds) && ![hostLayer animationForKey:kDKInsTikTokBarAnimKey]) {
+            double p = _tikTokCompactState ? 1.0 : 0.0;
+            [self applyTikTokSpringCompact:_tikTokCompactState
+                              fromProgress:p
+                           initialVelocity:0.0
+                                    omega0:kDKTikTokSpringOmega0
+                                      zeta:kDKTikTokSpringZeta
+                                  duration:0.0
+                                  animated:NO];
+        }
+        return;
+    }
     if (!CGRectIsEmpty(_lastLaidOutBounds)) [self applyCurrentDockPose];
 }
 
@@ -1735,6 +1791,20 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
         _macroCapsuleFrame = rest;
         _layoutCapsuleFrame = rest;
     }
+    if (_tikTokSpringOwned) {
+        CALayer *hostLayer = _nativeTabBarReady ? _nativeTabBar.layer : _capsuleContainer.layer;
+        if (geometryChanged || ![hostLayer animationForKey:kDKInsTikTokBarAnimKey]) {
+            double p = _tikTokCompactState ? 1.0 : 0.0;
+            [self applyTikTokSpringCompact:_tikTokCompactState
+                              fromProgress:p
+                           initialVelocity:0.0
+                                    omega0:kDKTikTokSpringOmega0
+                                      zeta:kDKTikTokSpringZeta
+                                  duration:0.0
+                                  animated:NO];
+        }
+        return;
+    }
     [self applyCurrentDockPose];
 }
 
@@ -1868,10 +1938,35 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
     }
 }
 
+- (void)syncDirectBadgeForTikTokState {
+    if (!_directBadgeLabel || _directBadgeLabel.hidden) return;
+    CGRect rest = [self restCapsuleFrame];
+    if (CGRectIsEmpty(rest)) return;
+    double p = _tikTokCompactState ? 1.0 : 0.0;
+    DKTikTokNativePose pose = DKTikTokSolveNativePose(
+        p, rest.size.width, rest.size.height, rest.size.width * kDKTikTokCompactScaleX,
+        0.0, 0.0, _showLabels ? 1 : 0, _hideBadgeWhenCompact ? 1 : 0);
+    CALayer *badgeLayer = _directBadgeLabel.layer;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (![badgeLayer animationForKey:kDKInsTikTokBadgeTfAnimKey]) {
+        CATransform3D badgeT = CATransform3DMakeScale((CGFloat)pose.iconCounterX, (CGFloat)pose.iconCounterY, 1.0);
+        badgeLayer.transform = badgeT;
+    }
+    if (![badgeLayer animationForKey:kDKInsTikTokBadgeOpAnimKey]) {
+        badgeLayer.opacity = (float)pose.badgeAlpha;
+    }
+    [CATransaction commit];
+}
+
 - (void)setHideBadgeWhenCompact:(BOOL)hideBadgeWhenCompact {
     if (_hideBadgeWhenCompact == hideBadgeWhenCompact) return;
     _hideBadgeWhenCompact = hideBadgeWhenCompact;
     _atRestApplied = NO;
+    if (_tikTokSpringOwned) {
+        [self syncDirectBadgeForTikTokState];
+        return;
+    }
     [self applyCurrentDockPose];
 }
 
@@ -1880,7 +1975,262 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
     _badgeValue = [badgeValue copy];
     [self layoutDirectBadge];
     _atRestApplied = NO;
+    if (_tikTokSpringOwned) {
+        [self syncDirectBadgeForTikTokState];
+        return;
+    }
     [self applyCurrentDockPose];
+}
+
+- (void)clearTikTokSpringAnimations {
+    _tikTokSpringOwned = NO;
+    [_nativeTabBar.layer removeAnimationForKey:kDKInsTikTokBarAnimKey];
+    [_capsuleContainer.layer removeAnimationForKey:kDKInsTikTokBarAnimKey];
+    for (NSUInteger i = 0; i < _nativeTabButtons.count; i++) {
+        [_nativeTabButtons[i].layer removeAnimationForKey:kDKInsTikTokBtnAnimKey];
+        if (i < 16 && _nativeButtonCaptions[i]) {
+            [_nativeButtonCaptions[i].layer removeAnimationForKey:kDKInsTikTokCapOpAnimKey];
+            [_nativeButtonCaptions[i].layer removeAnimationForKey:kDKInsTikTokCapTfAnimKey];
+        }
+    }
+    for (NSUInteger i = 0; i < _buttons.count; i++) {
+        [_buttons[i].layer removeAnimationForKey:kDKInsTikTokBtnAnimKey];
+        if (i < 8 && _fallbackButtonCaptions[i]) {
+            [_fallbackButtonCaptions[i].layer removeAnimationForKey:kDKInsTikTokCapOpAnimKey];
+            [_fallbackButtonCaptions[i].layer removeAnimationForKey:kDKInsTikTokCapTfAnimKey];
+        }
+    }
+    if (_directBadgeLabel) {
+        [_directBadgeLabel.layer removeAnimationForKey:kDKInsTikTokBadgeTfAnimKey];
+        [_directBadgeLabel.layer removeAnimationForKey:kDKInsTikTokBadgeOpAnimKey];
+    }
+}
+
+- (void)applyTikTokSpringCompact:(BOOL)compact
+                    fromProgress:(double)fromProgress
+                 initialVelocity:(double)initialVelocity
+                          omega0:(double)omega0
+                            zeta:(double)zeta
+                        duration:(double)duration
+                        animated:(BOOL)animated {
+    CGRect rest = [self restCapsuleFrame];
+    if (CGRectIsEmpty(rest)) return;
+
+    double toP = compact ? 1.0 : 0.0;
+    double fromP = isfinite(fromProgress) ? DKTikTokClamp(fromProgress, -0.10, 1.10) : toP;
+    BOOL useNative = _nativeTabBarReady;
+    BOOL doAnim = animated && !DKInsReduceMotionEnabled() && self.window != nil && omega0 > 1.0 && duration > 0.01;
+
+    DKTikTokNativePose fromPose = DKTikTokSolveNativePose(
+        fromP, rest.size.width, rest.size.height, rest.size.width * kDKTikTokCompactScaleX,
+        0.0, 0.0, _showLabels ? 1 : 0, _hideBadgeWhenCompact ? 1 : 0);
+    DKTikTokNativePose toPose = DKTikTokSolveNativePose(
+        toP, rest.size.width, rest.size.height, rest.size.width * kDKTikTokCompactScaleX,
+        0.0, 0.0, _showLabels ? 1 : 0, _hideBadgeWhenCompact ? 1 : 0);
+
+    CGFloat restVisW = (useNative && CGRectGetWidth(_nativePlatterInBar) > 10.0)
+        ? (CGRectGetWidth(_nativePlatterInBar) * _nativeBaseScaleX) : rest.size.width;
+    CGFloat restVisH = (useNative && CGRectGetHeight(_nativePlatterInBar) > 10.0)
+        ? (CGRectGetHeight(_nativePlatterInBar) * _nativeBaseScaleY) : rest.size.height;
+    CGFloat targetW = restVisW * (CGFloat)toPose.scaleX;
+    CGFloat targetH = restVisH * (CGFloat)toPose.scaleY;
+    CGFloat midX = CGRectGetMidX(rest);
+    CGFloat midY = CGRectGetMidY(rest);
+    CGRect targetCap = CGRectMake(midX - targetW * 0.5, midY - targetH * 0.5, targetW, targetH);
+
+    _layoutCapsuleFrame = targetCap;
+    _macroCapsuleFrame = targetCap;
+    _siriaiMode = NO;
+    _tikTokSpringOwned = YES;
+    _tikTokCompactState = compact;
+    _atRestApplied = NO;
+    _dockFrame.progress = toP;
+    _dockFrame.settled = 1;
+    _dockFrame.shellX = 0.0;
+    _dockFrame.shellY = 0.0;
+
+    UIScreen *screen = self.window.windowScene.screen;
+
+    CATransform3D fromBtnT = CATransform3DMakeScale((CGFloat)fromPose.iconCounterX, (CGFloat)fromPose.iconCounterY, 1.0);
+    fromBtnT.m42 = (CGFloat)fromPose.iconOffsetY;
+    CATransform3D toBtnT = CATransform3DMakeScale((CGFloat)toPose.iconCounterX, (CGFloat)toPose.iconCounterY, 1.0);
+    toBtnT.m42 = (CGFloat)toPose.iconOffsetY;
+    CATransform3D fromCapT = CATransform3DMakeScale((CGFloat)fromPose.captionScale, (CGFloat)fromPose.captionScale, 1.0);
+    fromCapT.m42 = (CGFloat)fromPose.captionLocalY;
+    CATransform3D toCapT = CATransform3DMakeScale((CGFloat)toPose.captionScale, (CGFloat)toPose.captionScale, 1.0);
+    toCapT.m42 = (CGFloat)toPose.captionLocalY;
+    float fromCapOp = (float)fromPose.captionAlpha;
+    float toCapOp = (float)toPose.captionAlpha;
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+
+    if (_siriaiLineLayer.opacity != 0.0f) _siriaiLineLayer.opacity = 0.0f;
+
+    if (useNative) {
+        CALayer *barLayer = _nativeTabBar.layer;
+        if (!_nativeTabBar.userInteractionEnabled) _nativeTabBar.userInteractionEnabled = YES;
+        if (barLayer.opacity != 1.0f) barLayer.opacity = 1.0f;
+        if (_nativePlatter && _nativePlatter.layer.opacity != 1.0f) _nativePlatter.layer.opacity = 1.0f;
+        for (UIView *hv in _nativeHighlightViews) {
+            if (hv.layer.opacity != 1.0f) hv.layer.opacity = 1.0f;
+        }
+        if (_nativeLensCarrier && _nativeLensCarrier.opacity != 1.0f) _nativeLensCarrier.opacity = 1.0f;
+        // 严禁改写 _nativePlatter / _nativeLensCarrier 的 sublayerTransform，避免 iOS 26 UIGlassEffect 重投影卡顿
+        DKInsDockSetMaterialTransform(&_nativeShellPose, nil, CATransform3DIdentity);
+        DKInsDockSetMaterialTransform(&_nativeLensPose, nil, CATransform3DIdentity);
+
+        CGPoint pos = barLayer.position;
+        if (fabs(pos.x - _nativeHostAtRest.x) > 0.005 || fabs(pos.y - _nativeHostAtRest.y) > 0.005) {
+            barLayer.position = _nativeHostAtRest;
+            pos = _nativeHostAtRest;
+        }
+        CGFloat barMidX = CGRectGetMidX(_nativeTabBar.bounds);
+        CGFloat barMidY = CGRectGetMidY(_nativeTabBar.bounds);
+        CGFloat platterMidX = CGRectGetMidX(_nativePlatterInBar);
+        CGFloat platterMidY = CGRectGetMidY(_nativePlatterInBar);
+
+        CGFloat fromSx = _nativeBaseScaleX * (CGFloat)fromPose.scaleX;
+        CGFloat fromSy = _nativeBaseScaleY * (CGFloat)fromPose.scaleY;
+        CGPoint fromBarC = CGPointMake(midX + (barMidX - platterMidX) * fromSx,
+                                       midY + (barMidY - platterMidY) * fromSy);
+        CATransform3D fromBarT = CATransform3DMakeAffineTransform(
+            CGAffineTransformMake(fromSx, 0.0, 0.0, fromSy, fromBarC.x - pos.x, fromBarC.y - pos.y));
+
+        CGFloat toSx = _nativeBaseScaleX * (CGFloat)toPose.scaleX;
+        CGFloat toSy = _nativeBaseScaleY * (CGFloat)toPose.scaleY;
+        CGPoint toBarC = CGPointMake(midX + (barMidX - platterMidX) * toSx,
+                                     midY + (barMidY - platterMidY) * toSy);
+        CATransform3D toBarT = CATransform3DMakeAffineTransform(
+            CGAffineTransformMake(toSx, 0.0, 0.0, toSy, toBarC.x - pos.x, toBarC.y - pos.y));
+
+        [barLayer removeAnimationForKey:kDKInsTikTokBarAnimKey];
+        barLayer.transform = toBarT;
+        if (doAnim) {
+            CASpringAnimation *barAnim = DKInsMakeTikTokSpring(
+                @"transform", [NSValue valueWithCATransform3D:fromBarT], [NSValue valueWithCATransform3D:toBarT],
+                omega0, zeta, initialVelocity, duration, screen);
+            [barLayer addAnimation:barAnim forKey:kDKInsTikTokBarAnimKey];
+        }
+
+        NSUInteger count = _nativeTabButtons.count;
+        for (NSUInteger i = 0; i < count; i++) {
+            CALayer *btnLayer = _nativeTabButtons[i].layer;
+            if (btnLayer.opacity != 1.0f) btnLayer.opacity = 1.0f;
+            [btnLayer removeAnimationForKey:kDKInsTikTokBtnAnimKey];
+            btnLayer.sublayerTransform = toBtnT;
+            if (doAnim) {
+                CASpringAnimation *btnAnim = DKInsMakeTikTokSpring(
+                    @"sublayerTransform", [NSValue valueWithCATransform3D:fromBtnT], [NSValue valueWithCATransform3D:toBtnT],
+                    omega0, zeta, initialVelocity, duration, screen);
+                [btnLayer addAnimation:btnAnim forKey:kDKInsTikTokBtnAnimKey];
+            }
+            UILabel *cap = (_showLabels && i < 16) ? _nativeButtonCaptions[i] : nil;
+            if (cap) {
+                CALayer *capLayer = cap.layer;
+                [capLayer removeAnimationForKey:kDKInsTikTokCapOpAnimKey];
+                [capLayer removeAnimationForKey:kDKInsTikTokCapTfAnimKey];
+                capLayer.opacity = toCapOp;
+                capLayer.transform = toCapT;
+                if (doAnim) {
+                    if (fabsf(fromCapOp - toCapOp) > 0.001f) {
+                        CASpringAnimation *opAnim = DKInsMakeTikTokSpring(
+                            @"opacity", @(fromCapOp), @(toCapOp),
+                            omega0, zeta, initialVelocity, duration, screen);
+                        [capLayer addAnimation:opAnim forKey:kDKInsTikTokCapOpAnimKey];
+                    }
+                    CASpringAnimation *tfAnim = DKInsMakeTikTokSpring(
+                        @"transform", [NSValue valueWithCATransform3D:fromCapT], [NSValue valueWithCATransform3D:toCapT],
+                        omega0, zeta, initialVelocity, duration, screen);
+                    [capLayer addAnimation:tfAnim forKey:kDKInsTikTokCapTfAnimKey];
+                }
+            }
+        }
+    } else {
+        CALayer *capLayerHost = _capsuleContainer.layer;
+        if (!_capsuleContainer.userInteractionEnabled) _capsuleContainer.userInteractionEnabled = YES;
+        if (capLayerHost.opacity != 1.0f) capLayerHost.opacity = 1.0f;
+        if (!CATransform3DIsIdentity(_glassView.layer.sublayerTransform)) {
+            _glassView.layer.sublayerTransform = CATransform3DIdentity;
+        }
+        if (!CATransform3DIsIdentity(_selectionPill.layer.sublayerTransform)) {
+            _selectionPill.layer.sublayerTransform = CATransform3DIdentity;
+        }
+        CGPoint restCenter = CGPointMake(midX, midY);
+        if (fabs(capLayerHost.position.x - restCenter.x) > 0.005 || fabs(capLayerHost.position.y - restCenter.y) > 0.005) {
+            capLayerHost.position = restCenter;
+        }
+        CATransform3D fromHostT = CATransform3DMakeScale((CGFloat)fromPose.scaleX, (CGFloat)fromPose.scaleY, 1.0);
+        CATransform3D toHostT = CATransform3DMakeScale((CGFloat)toPose.scaleX, (CGFloat)toPose.scaleY, 1.0);
+        [capLayerHost removeAnimationForKey:kDKInsTikTokBarAnimKey];
+        capLayerHost.transform = toHostT;
+        if (doAnim) {
+            CASpringAnimation *hostAnim = DKInsMakeTikTokSpring(
+                @"transform", [NSValue valueWithCATransform3D:fromHostT], [NSValue valueWithCATransform3D:toHostT],
+                omega0, zeta, initialVelocity, duration, screen);
+            [capLayerHost addAnimation:hostAnim forKey:kDKInsTikTokBarAnimKey];
+        }
+
+        NSUInteger btnCount = _buttons.count;
+        for (NSUInteger i = 0; i < btnCount; i++) {
+            CALayer *btnLayer = _buttons[i].layer;
+            if (btnLayer.opacity != 1.0f) btnLayer.opacity = 1.0f;
+            [btnLayer removeAnimationForKey:kDKInsTikTokBtnAnimKey];
+            btnLayer.sublayerTransform = toBtnT;
+            if (doAnim) {
+                CASpringAnimation *btnAnim = DKInsMakeTikTokSpring(
+                    @"sublayerTransform", [NSValue valueWithCATransform3D:fromBtnT], [NSValue valueWithCATransform3D:toBtnT],
+                    omega0, zeta, initialVelocity, duration, screen);
+                [btnLayer addAnimation:btnAnim forKey:kDKInsTikTokBtnAnimKey];
+            }
+            UILabel *cap = (_showLabels && i < 8) ? _fallbackButtonCaptions[i] : nil;
+            if (cap) {
+                CALayer *capLayer = cap.layer;
+                [capLayer removeAnimationForKey:kDKInsTikTokCapOpAnimKey];
+                [capLayer removeAnimationForKey:kDKInsTikTokCapTfAnimKey];
+                capLayer.opacity = toCapOp;
+                capLayer.transform = toCapT;
+                if (doAnim) {
+                    if (fabsf(fromCapOp - toCapOp) > 0.001f) {
+                        CASpringAnimation *opAnim = DKInsMakeTikTokSpring(
+                            @"opacity", @(fromCapOp), @(toCapOp),
+                            omega0, zeta, initialVelocity, duration, screen);
+                        [capLayer addAnimation:opAnim forKey:kDKInsTikTokCapOpAnimKey];
+                    }
+                    CASpringAnimation *tfAnim = DKInsMakeTikTokSpring(
+                        @"transform", [NSValue valueWithCATransform3D:fromCapT], [NSValue valueWithCATransform3D:toCapT],
+                        omega0, zeta, initialVelocity, duration, screen);
+                    [capLayer addAnimation:tfAnim forKey:kDKInsTikTokCapTfAnimKey];
+                }
+            }
+        }
+    }
+
+    if (_directBadgeLabel && !_directBadgeLabel.hidden) {
+        CALayer *badgeLayer = _directBadgeLabel.layer;
+        CATransform3D fromBadgeT = CATransform3DMakeScale((CGFloat)fromPose.iconCounterX, (CGFloat)fromPose.iconCounterY, 1.0);
+        CATransform3D toBadgeT = CATransform3DMakeScale((CGFloat)toPose.iconCounterX, (CGFloat)toPose.iconCounterY, 1.0);
+        float fromBadgeOp = (float)fromPose.badgeAlpha;
+        float toBadgeOp = (float)toPose.badgeAlpha;
+        [badgeLayer removeAnimationForKey:kDKInsTikTokBadgeTfAnimKey];
+        [badgeLayer removeAnimationForKey:kDKInsTikTokBadgeOpAnimKey];
+        badgeLayer.transform = toBadgeT;
+        badgeLayer.opacity = toBadgeOp;
+        if (doAnim) {
+            CASpringAnimation *bTfAnim = DKInsMakeTikTokSpring(
+                @"transform", [NSValue valueWithCATransform3D:fromBadgeT], [NSValue valueWithCATransform3D:toBadgeT],
+                omega0, zeta, initialVelocity, duration, screen);
+            [badgeLayer addAnimation:bTfAnim forKey:kDKInsTikTokBadgeTfAnimKey];
+            if (fabsf(fromBadgeOp - toBadgeOp) > 0.001f) {
+                CASpringAnimation *bOpAnim = DKInsMakeTikTokSpring(
+                    @"opacity", @(fromBadgeOp), @(toBadgeOp),
+                    omega0, zeta, initialVelocity, duration, screen);
+                [badgeLayer addAnimation:bOpAnim forKey:kDKInsTikTokBadgeOpAnimKey];
+            }
+        }
+    }
+
+    [CATransaction commit];
 }
 
 - (void)applyCollapseProgress:(CGFloat)progress siriai:(BOOL)siriai shellY:(CGFloat)shellY {
@@ -2014,6 +2364,9 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
 }
 
 - (void)applyCurrentDockPose {
+    if (_tikTokSpringOwned) {
+        [self clearTikTokSpringAnimations];
+    }
     CGRect rest = [self restCapsuleFrame];
     if (CGRectIsEmpty(rest)) return;
 
@@ -2052,14 +2405,14 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
                 || fabs(_nativeTabBar.center.y - _nativeHostAtRest.y) > 0.005) {
                 _nativeTabBar.center = _nativeHostAtRest;
             }
-            if (_nativeTabBar.alpha != 1.0) _nativeTabBar.alpha = 1.0;
+            if (_nativeTabBar.layer.opacity != 1.0f) _nativeTabBar.layer.opacity = 1.0f;
             if (!_nativeTabBar.userInteractionEnabled) _nativeTabBar.userInteractionEnabled = YES;
-            if (_nativePlatter && _nativePlatter.alpha != 1.0) _nativePlatter.alpha = 1.0;
+            if (_nativePlatter && _nativePlatter.layer.opacity != 1.0f) _nativePlatter.layer.opacity = 1.0f;
             for (UIView *hv in _nativeHighlightViews) {
-                if (hv.alpha != 1.0) hv.alpha = 1.0;
+                if (hv.layer.opacity != 1.0f) hv.layer.opacity = 1.0f;
             }
             if (_nativeLensCarrier && _nativeLensCarrier.opacity != 1.0f) _nativeLensCarrier.opacity = 1.0f;
-            if (_directBadgeLabel.alpha != 1.0) _directBadgeLabel.alpha = 1.0;
+            if (_directBadgeLabel.layer.opacity != 1.0f) _directBadgeLabel.layer.opacity = 1.0f;
             if (!CATransform3DIsIdentity(_directBadgeLabel.layer.transform)) {
                 _directBadgeLabel.layer.transform = CATransform3DIdentity;
             }
@@ -2069,11 +2422,11 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
                 DKInsApplyButtonPose(_nativeTabButtons[i], i < 16 ? _nativeButtonCaptions[i] : nil, CATransform3DIdentity, 1., caption, _showLabels);
         } else {
             _capsuleContainer.transform = CGAffineTransformIdentity;
-            _capsuleContainer.alpha = 1.0;
+            _capsuleContainer.layer.opacity = 1.0f;
             _capsuleContainer.userInteractionEnabled = YES;
             _glassView.layer.sublayerTransform = CATransform3DIdentity;
             _selectionPill.layer.sublayerTransform = CATransform3DIdentity;
-            if (_directBadgeLabel.alpha != 1.0) _directBadgeLabel.alpha = 1.0;
+            if (_directBadgeLabel.layer.opacity != 1.0f) _directBadgeLabel.layer.opacity = 1.0f;
             if (!CATransform3DIsIdentity(_directBadgeLabel.layer.transform)) {
                 _directBadgeLabel.layer.transform = CATransform3DIdentity;
             }
@@ -2273,29 +2626,30 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
         }
         if (_nativeTabBar.userInteractionEnabled != dockInteractive) _nativeTabBar.userInteractionEnabled = dockInteractive;
         // 同步隐藏原生选区透镜与 DestOutView，并在玻璃完全收成细短线后彻底隐去 _nativeTabBar，消除小横条残余黑块。
-        CGFloat barAlpha = (glassAlpha <= 0.004) ? 0.0 : 1.0;
-        if (fabs(_nativeTabBar.alpha - barAlpha) > 0.002) {
-            _nativeTabBar.alpha = barAlpha;
+        float barOp = (glassAlpha <= 0.004) ? 0.0f : 1.0f;
+        if (fabsf(barLayer.opacity - barOp) > 0.002f) {
+            barLayer.opacity = barOp;
         }
-        if (_nativePlatter && fabs(_nativePlatter.alpha - glassAlpha) > 0.002) {
-            _nativePlatter.alpha = glassAlpha;
+        float platterOp = (float)glassAlpha;
+        if (_nativePlatter && fabsf(_nativePlatter.layer.opacity - platterOp) > 0.002f) {
+            _nativePlatter.layer.opacity = platterOp;
         }
-        CGFloat lensAlpha = MIN(glassAlpha, iconAlpha);
+        float lensOp = (float)MIN(glassAlpha, iconAlpha);
         for (UIView *hv in _nativeHighlightViews) {
-            if (fabs(hv.alpha - lensAlpha) > 0.002) hv.alpha = lensAlpha;
+            if (fabsf(hv.layer.opacity - lensOp) > 0.002f) hv.layer.opacity = lensOp;
         }
-        if (_nativeLensCarrier && fabsf(_nativeLensCarrier.opacity - (float)lensAlpha) > 0.002f) {
-            _nativeLensCarrier.opacity = (float)lensAlpha;
+        if (_nativeLensCarrier && fabsf(_nativeLensCarrier.opacity - lensOp) > 0.002f) {
+            _nativeLensCarrier.opacity = lensOp;
         }
-        CGFloat badgeAlpha = iconAlpha * (_hideBadgeWhenCompact ? (CGFloat)(1.0 - DKSiriaiSmoothstep(0.12, 0.48, p)) : 1.0);
-        if (fabs(_directBadgeLabel.alpha - badgeAlpha) > 0.002) {
-            _directBadgeLabel.alpha = badgeAlpha;
+        float badgeOp = (float)(iconAlpha * (_hideBadgeWhenCompact ? (CGFloat)(1.0 - DKSiriaiSmoothstep(0.12, 0.48, p)) : 1.0));
+        if (fabsf(_directBadgeLabel.layer.opacity - badgeOp) > 0.002f) {
+            _directBadgeLabel.layer.opacity = badgeOp;
         }
 
-        // 保持 _nativePlatter.layer.sublayerTransform 为恒等矩阵，彻底消除 UIGlassEffect 重投影卡顿
+        // 保持 _nativePlatter.layer.sublayerTransform 为恒等矩阵，非 SiriAI 模式下同样不改写 _nativeLensCarrier.sublayerTransform，彻底消除 UIGlassEffect 重投影卡顿
         DKInsDockSetMaterialTransform(&_nativeShellPose, nil, CATransform3DIdentity);
         CATransform3D lens3D = CATransform3DIdentity;
-        if (!reduceMotion && visibleGlass > 1e-4 && _nativeLensCarrier) {
+        if (_siriaiMode && !reduceMotion && visibleGlass > 1e-4 && _nativeLensCarrier) {
             CGFloat invX = 1.0 / MAX(0.05, scaleX);
             CGFloat invY = 1.0 / MAX(0.05, scaleY);
             if ((CGRectIsEmpty(_cachedNativeSelRectInPlatter) || _cachedNativeSelRectTab != _selectedTab)
@@ -2313,17 +2667,21 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
                 lens3D = CATransform3DMakeTranslation(lx, ly, 0.0);
             }
         }
-        DKInsDockSetMaterialTransform(&_nativeLensPose, _nativeLensCarrier, lens3D);
+        DKInsDockSetMaterialTransform(&_nativeLensPose, _siriaiMode ? _nativeLensCarrier : nil, lens3D);
     } else {
         CGAffineTransform xform = CGAffineTransformScale(
             CGAffineTransformMakeTranslation(dx + (CGFloat)warpTx, dy + (CGFloat)warpTy),
             finalRenderSx, finalRenderSy);
-        _capsuleContainer.transform = xform;
-        _capsuleContainer.alpha = glassAlpha;
-        _capsuleContainer.userInteractionEnabled = dockInteractive;
-        CGFloat badgeAlpha = iconAlpha * (_hideBadgeWhenCompact ? (CGFloat)(1.0 - DKSiriaiSmoothstep(0.12, 0.48, p)) : 1.0);
-        if (fabs(_directBadgeLabel.alpha - badgeAlpha) > 0.002) {
-            _directBadgeLabel.alpha = badgeAlpha;
+        _capsuleContainer.layer.affineTransform = xform;
+        if (fabsf(_capsuleContainer.layer.opacity - (float)glassAlpha) > 0.002f) {
+            _capsuleContainer.layer.opacity = (float)glassAlpha;
+        }
+        if (_capsuleContainer.userInteractionEnabled != dockInteractive) {
+            _capsuleContainer.userInteractionEnabled = dockInteractive;
+        }
+        float badgeOp = (float)(iconAlpha * (_hideBadgeWhenCompact ? (CGFloat)(1.0 - DKSiriaiSmoothstep(0.12, 0.48, p)) : 1.0));
+        if (fabsf(_directBadgeLabel.layer.opacity - badgeOp) > 0.002f) {
+            _directBadgeLabel.layer.opacity = badgeOp;
         }
         if (!CATransform3DIsIdentity(_glassView.layer.sublayerTransform)) {
             _glassView.layer.sublayerTransform = CATransform3DIdentity;

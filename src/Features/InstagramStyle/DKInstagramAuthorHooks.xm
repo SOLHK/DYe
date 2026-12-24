@@ -22,6 +22,7 @@
 #import "DKInstagramRuntimeBridge.h"
 #import "DKProgressDockGeometry.h"
 #import "DKProgressOffset.h"
+#import "DKRefreshRateCoordinator.h"
 #import "DKVideoFeedTable.h"
 #import "DKVideoSwitchSpeed.h"
 #import "DKSmartCleanChrome.h"
@@ -1244,7 +1245,9 @@ void DKInstagramAuthorSyncLayoutForPageWithDockTop(UIViewController *page, CGFlo
     if (card) DKInsLayoutAuthorViewWithDockTop(vc, card, dockTop, YES);
 }
 
-CGFloat DKInstagramAuthorSyncLiveDockTopForPage(UIViewController *page, CGFloat dockTop) {
+CGFloat DKInstagramAuthorSyncLiveDockTopAnimatedForPage(UIViewController *page, CGFloat dockTop,
+                                                        BOOL animated, CGFloat omega0, CGFloat zeta,
+                                                        CGFloat initialVelocity, CGFloat duration) {
     if (!isfinite(dockTop) || !DKInstagramAuthorOverlayActive()
         || ![page isKindOfClass:%c(AWEPlayInteractionViewController)]) return NAN;
     AWEPlayInteractionViewController *vc = (AWEPlayInteractionViewController *)page;
@@ -1273,17 +1276,42 @@ CGFloat DKInstagramAuthorSyncLiveDockTopForPage(UIViewController *page, CGFloat 
     CGFloat clampedBottom = MAX(120.0 + cardSize.height, targetBottom);
     CGFloat liveAvatarTop = clampedBottom - cardSize.height;
     CGFloat targetCenterY = clampedBottom - cardSize.height * 0.5;
+    CALayer *cardLayer = card.layer;
+    CGFloat startY = (animated && [cardLayer animationForKey:@"DYe.tt.hudDock"] && cardLayer.presentationLayer)
+        ? cardLayer.presentationLayer.position.y
+        : card.center.y;
     if (fabs(card.center.y - targetCenterY) <= 0.04
+        && fabs(startY - targetCenterY) <= 0.04
         && objc_getAssociatedObject(card, &kDKInsAuthorProgressAnchorKey) != nil) {
         return liveAvatarTop;
     }
-    [card.layer removeAnimationForKey:@"position"];
+    [cardLayer removeAnimationForKey:@"position"];
+    [cardLayer removeAnimationForKey:@"DYe.tt.hudDock"];
     card.center = CGPointMake(card.center.x, targetCenterY);
+    if (animated && card.window && !UIAccessibilityIsReduceMotionEnabled()
+        && fabs(startY - targetCenterY) > 0.05 && omega0 > 1.0) {
+        CASpringAnimation *spring = [CASpringAnimation animationWithKeyPath:@"position.y"];
+        spring.additive = YES;
+        spring.mass = 1.0;
+        spring.stiffness = omega0 * omega0;
+        spring.damping = 2.0 * zeta * omega0;
+        spring.initialVelocity = initialVelocity;
+        spring.fromValue = @(startY - targetCenterY);
+        spring.toValue = @0.0;
+        spring.duration = MAX(duration, spring.settlingDuration);
+        spring.fillMode = kCAFillModeBackwards;
+        DKRefreshRateConfigureAnimation(spring, card.window.windowScene.screen);
+        [cardLayer addAnimation:spring forKey:@"DYe.tt.hudDock"];
+    }
     objc_setAssociatedObject(card, &kDKInsAuthorProgressAnchorKey,
                              [NSValue valueWithCGPoint:CGPointMake(rootH, clampedBottom)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(card, &kDKInsAuthorLastAvatarTopKey,
                              @(liveAvatarTop), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return liveAvatarTop;
+}
+
+CGFloat DKInstagramAuthorSyncLiveDockTopForPage(UIViewController *page, CGFloat dockTop) {
+    return DKInstagramAuthorSyncLiveDockTopAnimatedForPage(page, dockTop, NO, 0.0, 0.0, 0.0, 0.0);
 }
 
 static void DKInsPopulateAuthorView(AWEPlayInteractionViewController *vc, DKInstagramAuthorView *card,
