@@ -10,6 +10,7 @@
 #define DKInstagramIconView_h
 
 #import <UIKit/UIKit.h>
+#import "DKHDRControls.h"
 
 typedef NS_ENUM(NSInteger, DKInstagramIconKind) {
     DKInstagramIconKindNone = 0,
@@ -29,7 +30,7 @@ typedef NS_ENUM(NSInteger, DKInstagramDockIconKind) {
     DKInstagramDockIconProfile = 4,
 };
 
-@interface DKInstagramIconView : UIView
+@interface DKInstagramIconView : UIView <DKHDRElements>
 
 @property (nonatomic, readonly) DKInstagramIconKind kind;
 @property (nonatomic, readonly) BOOL active;
