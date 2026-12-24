@@ -20,4 +20,5 @@
             return DKSettingsOnChange(DKMakeSwitch(row[0], row[1], row[2]), ^{ DKHDROptionsChanged(); });
         });
     }
+    dispatch_async(dispatch_get_main_queue(), ^{ DKHDROptionsChanged(); });
 }

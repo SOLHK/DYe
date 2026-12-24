@@ -81,6 +81,13 @@ void DKGlassTabBarEndFeedDrag2D(BOOL compact, CGFloat velocityX, CGFloat velocit
 void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated);
 /// TikTok 交互 RenderServer 原生弹簧触发（中途反向无缝保速接管，零 CADisplayLink 逐帧开销）。
 void DKGlassTabBarTriggerTikTokCompact(BOOL compact, CGFloat swipeSpeedY, BOOL animated);
+/// TikTok 交互无极跟手追踪与松手多速度段 GPU RenderServer 弹簧交接（微提/微拉/慢滑/快滑全连续）。
+BOOL DKGlassTabBarBeginTikTokDrag(CGFloat startY);
+void DKGlassTabBarUpdateTikTokDrag(CGFloat dx, CGFloat y, CGFloat velocityY,
+                                   CGFloat scrollDeltaY, NSTimeInterval timestamp);
+void DKGlassTabBarUpdateTikTokHorizontalWake(CGFloat expandFraction, CGFloat strokePts,
+                                             CGFloat speedPts, NSTimeInterval timestamp);
+void DKGlassTabBarEndTikTokDrag(CGFloat velocityY, NSInteger forcedCompact, BOOL forcedCancel);
 /// 应用回到前台后校准空闲态，清理后台挂起残留的陈旧跟手标志或帧时间戳。
 void DKGlassTabBarReconcileFeedIdle(BOOL hasActivePan);
 BOOL DKGlassTabBarFeedAllowsHit(UIView *bar, CGPoint point);

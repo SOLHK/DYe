@@ -129,6 +129,37 @@ static void DKCollapseDockTriggerTikTok(BOOL isIns, BOOL compact, CGFloat speedY
     }
 }
 
+static BOOL DKCollapseDockBeginTikTokDrag(BOOL isIns, CGFloat startY) {
+    return isIns ? DKInstagramDockBeginTikTokDrag(startY)
+                 : DKGlassTabBarBeginTikTokDrag(startY);
+}
+
+static void DKCollapseDockUpdateTikTokDrag(BOOL isIns, CGFloat dx, CGFloat y, CGFloat velocityY,
+                                           CGFloat scrollDeltaY, NSTimeInterval timestamp) {
+    if (isIns) {
+        DKInstagramDockUpdateTikTokDrag(dx, y, velocityY, scrollDeltaY, timestamp);
+    } else {
+        DKGlassTabBarUpdateTikTokDrag(dx, y, velocityY, scrollDeltaY, timestamp);
+    }
+}
+
+static void DKCollapseDockUpdateTikTokHorizontalWake(BOOL isIns, CGFloat expandFraction, CGFloat strokePts,
+                                                     CGFloat speedPts, NSTimeInterval timestamp) {
+    if (isIns) {
+        DKInstagramDockUpdateTikTokHorizontalWake(expandFraction, strokePts, speedPts, timestamp);
+    } else {
+        DKGlassTabBarUpdateTikTokHorizontalWake(expandFraction, strokePts, speedPts, timestamp);
+    }
+}
+
+static void DKCollapseDockEndTikTokDrag(BOOL isIns, CGFloat velocityY, NSInteger forcedCompact, BOOL forcedCancel) {
+    if (isIns) {
+        DKInstagramDockEndTikTokDrag(velocityY, forcedCompact, forcedCancel);
+    } else {
+        DKGlassTabBarEndTikTokDrag(velocityY, forcedCompact, forcedCancel);
+    }
+}
+
 #pragma mark - 上下滑判定
 
 static BOOL DKFeedCanTrackTable(UITableView *table, BOOL wantDock, BOOL wantTop,
@@ -317,9 +348,8 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
     BOOL _contactHasPanState, _contactHasTopPanState;
     BOOL _contactDriving, _contactCaught, _contactDockIsIns;
     BOOL _contactDrivingTop, _contactTopCaught;
-    DKTikTokScrollTrigger _ttContactTrigger;
+    BOOL _ttContactDriving;
     BOOL _ttContactDockIsIns;
-    DKTikTokScrollTrigger _ttFeedTrigger;
     BOOL _ttFeedUsesTikTok;
     // 横向拉动 / 微横拉唤醒状态（TikTok / SiriAI 底栏与顶栏 + Instagram 顶栏统一驱动）
     __weak UITouch *_hTouch;
@@ -334,10 +364,10 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
     CGFloat _hStartOffsetY;
     DKFeedHorizontalWakeState _hState;
     BOOL _hDrivingDock;
+    BOOL _hDrivingDockTT;
     BOOL _hDockIsIns;
     BOOL _hDrivingTop;
     BOOL _hDrivingInsTop;
-    BOOL _hTikTokTriggered;
     CGFloat _hDockAnchor;
     CGFloat _hTopAnchor;
     CGFloat _hInsAnchor;
@@ -345,15 +375,17 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
 
 - (void)cancelHorizontalWake {
     BOOL dDock = _hDrivingDock;
+    BOOL dDockTT = _hDrivingDockTT;
     BOOL dDockIns = _hDockIsIns;
     BOOL dTop = _hDrivingTop;
     BOOL dIns = _hDrivingInsTop;
     _hTouch = nil;
     _hTable = nil;
-    _hDrivingDock = _hDockIsIns = _hDrivingTop = _hDrivingInsTop = _hTikTokTriggered = NO;
+    _hDrivingDock = _hDrivingDockTT = _hDockIsIns = _hDrivingTop = _hDrivingInsTop = NO;
     _hHasVel = NO;
     _hVelX = 0.0;
     DKFeedHorizontalWakeReset(&_hState);
+    if (dDockTT) DKCollapseDockEndTikTokDrag(dDockIns, 0.0, DKCollapseDockIsCompact(dDockIns) ? 1 : 0, YES);
     if (dDock) DKCollapseDockEndFeedDrag(dDockIns, DKCollapseDockIsCompact(dDockIns), 0.0, YES);
     if (dTop) DKTopBarMotionEndFeedDrag(DKTopBarMotionIsCompact(), 0.0, YES);
     if (dIns) DKInstagramTopBarEndDrag(DKInstagramTopBarIsHidden(), 0.0, YES);
@@ -366,7 +398,7 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
         UITouch *touch = _hTouch;
         if (touch.window != window && ![allTouches containsObject:touch]) return;
         if (allTouches.count > 1 || _feedDrivingDock || _feedDrivingTop
-            || _contactDriving || _contactDrivingTop || _ttContactTrigger.active) {
+            || _contactDriving || _contactDrivingTop || _ttContactDriving) {
             [self cancelHorizontalWake];
             return;
         }
@@ -398,10 +430,10 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
 
         if (ended) {
             BOOL dDock = _hDrivingDock;
+            BOOL dDockTT = _hDrivingDockTT;
             BOOL dDockIns = _hDockIsIns;
             BOOL dTop = _hDrivingTop;
             BOOL dIns = _hDrivingInsTop;
-            BOOL alreadyTT = _hTikTokTriggered;
             // 仅在明确的大幅/高速左滑切入作者主页转场（dx < -54pt 或高速横甩）时才退让，
             // 确保最小化状态下轻微左滑或右滑（8..50pt）都能自然、无中断地唤醒底栏至最大化！
             BOOL profileLeftSwipeTakeover = cancelled
@@ -409,7 +441,7 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
                 && DKProfileSwipeIsActiveFeedLeftSwipe();
             _hTouch = nil;
             _hTable = nil;
-            _hDrivingDock = _hDockIsIns = _hDrivingTop = _hDrivingInsTop = _hTikTokTriggered = NO;
+            _hDrivingDock = _hDrivingDockTT = _hDockIsIns = _hDrivingTop = _hDrivingInsTop = NO;
             _hHasVel = NO;
             CGFloat endVelX = _hVelX;
             _hVelX = 0.0;
@@ -421,9 +453,11 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
                 // 负向纵向速度（向上舒展）与胶囊展开方向同向，消除原先正速度向下猛压再上弹的突兀折返感
                 CGFloat vel = (CGFloat)hDec.releaseSpeed;
                 CGFloat expandVelY = -vel * 0.52;
-                if (dDock) {
+                if (dDockTT) {
+                    DKCollapseDockEndTikTokDrag(dDockIns, fabs(vel) * 0.65, 0, NO);
+                } else if (dDock) {
                     DKCollapseDockEndFeedDrag(dDockIns, NO, expandVelY, NO);
-                } else if (!alreadyTT) {
+                } else {
                     BOOL activeIsIns = NO;
                     UIView *activeDock = DKCollapseActiveDockView(&activeIsIns);
                     if (activeDock.window == window && DKCollapseDockFeedReady(activeIsIns)
@@ -446,6 +480,7 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
                     DKInstagramTopBarSetHidden(NO, YES);
                 }
             } else {
+                if (dDockTT) DKCollapseDockEndTikTokDrag(dDockIns, 0.0, 1, YES);
                 if (dDock) DKCollapseDockEndFeedDrag(dDockIns, YES, 0.0, YES);
                 if (dTop) DKTopBarMotionEndFeedDrag(YES, 0.0, YES);
                 if (dIns) DKInstagramTopBarEndDrag(YES, 0.0, YES);
@@ -462,26 +497,23 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
             BOOL dockUsesTT = (DKTabBarCollapseCurrentSide() == DKTabBarCollapseSideFeed);
             BOOL activeIsIns = NO;
             UIView *activeDock = DKCollapseActiveDockView(&activeIsIns);
-            BOOL canDockTT = dockUsesTT && activeDock.window == window
-                && DKCollapseDockFeedReady(activeIsIns) && DKCollapseDockIsCompact(activeIsIns);
 
-            if (canDockTT && !_hTikTokTriggered) {
-                if (_contact == touch) [self endContact];
-                if (hDec.horizontalStroke >= 10.0 && (dx > 0.0 || !DKProfileSwipeIsActiveFeedLeftSwipe())) {
-                    _hTikTokTriggered = YES;
-                    DKCollapseDockTriggerTikTok(activeIsIns, NO, fabs(_hVelX), YES);
-                }
-            }
-
-            if (!_hDrivingDock && !_hDrivingTop && !_hDrivingInsTop) {
+            if (!_hDrivingDock && !_hDrivingDockTT && !_hDrivingTop && !_hDrivingInsTop) {
                 if (_contact == touch) [self endContact];
                 BOOL caught = NO;
-                if (!dockUsesTT && activeDock.window == window && DKCollapseDockFeedReady(activeIsIns)
-                    && DKCollapseDockIsCompact(activeIsIns)
-                    && DKCollapseDockBeginFeedDrag(activeIsIns, _hOrigin, &caught)) {
-                    _hDrivingDock = YES;
-                    _hDockIsIns = activeIsIns;
-                    _hDockAnchor = DKCollapseDockCurrentShown(activeIsIns);
+                if (activeDock.window == window && DKCollapseDockFeedReady(activeIsIns)
+                    && DKCollapseDockIsCompact(activeIsIns)) {
+                    if (dockUsesTT) {
+                        if ((dx > 0.0 || !DKProfileSwipeIsActiveFeedLeftSwipe())
+                            && DKCollapseDockBeginTikTokDrag(activeIsIns, _hOrigin.y)) {
+                            _hDrivingDockTT = YES;
+                            _hDockIsIns = activeIsIns;
+                        }
+                    } else if (DKCollapseDockBeginFeedDrag(activeIsIns, _hOrigin, &caught)) {
+                        _hDrivingDock = YES;
+                        _hDockIsIns = activeIsIns;
+                        _hDockAnchor = DKCollapseDockCurrentShown(activeIsIns);
+                    }
                 }
                 if (DKTopBarMotionContainerCurrent().window == window && DKTopBarMotionFeedReady() && DKTopBarMotionIsCompact()
                     && DKTopBarMotionBeginFeedDrag(_hOrigin, &caught)) {
@@ -495,7 +527,7 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
                     _hDrivingInsTop = YES;
                     _hInsAnchor = DKInstagramTopBarCurrentHideProgress();
                 }
-                if (!_hDrivingDock && !_hDrivingTop && !_hDrivingInsTop && !canDockTT) {
+                if (!_hDrivingDock && !_hDrivingDockTT && !_hDrivingTop && !_hDrivingInsTop) {
                     _hTouch = nil;
                     _hTable = nil;
                     return;
@@ -513,6 +545,10 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
             CGFloat dockSyntheticVelY = -_hStrokeRate * 0.34;
             CGFloat topSyntheticY = curStroke * 0.34;
             CGFloat topSyntheticVelY = _hStrokeRate * 0.34;
+            if (_hDrivingDockTT) {
+                DKCollapseDockUpdateTikTokHorizontalWake(_hDockIsIns, (CGFloat)frac, curStroke,
+                                                         fabs(_hVelX), touch.timestamp);
+            }
             if (_hDrivingDock) {
                 CGFloat target = (CGFloat)DKFeedHorizontalWakeTarget(_hDockAnchor, frac);
                 DKCollapseDockUpdateFeedDrag2D(_hDockIsIns, target, dx * 0.22, dockSyntheticY,
@@ -551,7 +587,7 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
     _hLastStroke = 0.0;
     _hStrokeRate = 0.0;
     _hHasVel = NO;
-    _hTikTokTriggered = NO;
+    _hDrivingDockTT = NO;
     _hTable = (UITableView *)DKFeedTableForView(touch.view);
     _hStartOffsetY = (_hTable && _hTable.window == window) ? _hTable.contentOffset.y : 0.0;
     DKFeedHorizontalWakeReset(&_hState);
@@ -561,26 +597,24 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
     BOOL releaseDock = _contactDriving;
     BOOL releaseDockIns = _contactDockIsIns;
     BOOL releaseTop = _contactDrivingTop;
-    BOOL releaseTT = _ttContactTrigger.active;
+    BOOL releaseTT = _ttContactDriving;
     BOOL releaseTTIns = _ttContactDockIsIns;
+    BOOL contactEnded = (_contact && _contact.phase == UITouchPhaseEnded && _contact.window != nil);
+    CGFloat rawContactVelY = _contactVelY;
     CGFloat relVel = _contactVelY * 0.45;
 
-    if (releaseTT && _contact && _contact.phase == UITouchPhaseEnded && _contact.window) {
+    if (releaseTT && contactEnded) {
         CGPoint pt = [_contact locationInView:_contact.window];
         CGFloat dx = pt.x - _contactOrigin.x;
         CGFloat dy = pt.y - _contactOrigin.y;
-        DKTikTokScrollTriggerResult res = DKTikTokScrollTriggerStep(
-            &_ttContactTrigger, dx, dy, _contactVelY, -dy, 1);
-        if (res.shouldTrigger) {
-            DKCollapseDockTriggerTikTok(releaseTTIns, res.targetCompact != 0, (CGFloat)res.speedPts, YES);
-        }
+        DKCollapseDockUpdateTikTokDrag(releaseTTIns, dx, dy, rawContactVelY, -dy, _contact.timestamp);
     }
-    DKTikTokScrollTriggerReset(&_ttContactTrigger);
+    _ttContactDriving = NO;
     _ttContactDockIsIns = NO;
 
     BOOL dockTargetCompact = releaseDock ? DKCollapseDockIsCompact(releaseDockIns) : NO;
     BOOL dockCancel = YES;
-    if (releaseDock && _contactHasPanState && _contact && _contact.phase == UITouchPhaseEnded && _contact.window) {
+    if (releaseDock && _contactHasPanState && contactEnded) {
         CGPoint pt = [_contact locationInView:_contact.window];
         CGFloat dx = pt.x - _contactOrigin.x;
         CGFloat dy = pt.y - _contactOrigin.y;
@@ -596,7 +630,7 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
     }
     BOOL topTargetCompact = releaseTop ? DKTopBarMotionIsCompact() : NO;
     BOOL topCancel = YES;
-    if (releaseTop && _contactHasTopPanState && _contact && _contact.phase == UITouchPhaseEnded && _contact.window) {
+    if (releaseTop && _contactHasTopPanState && contactEnded) {
         CGPoint pt = [_contact locationInView:_contact.window];
         CGFloat dx = pt.x - _contactOrigin.x;
         CGFloat dy = pt.y - _contactOrigin.y;
@@ -616,6 +650,11 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
     _contactVelY = 0.0;
     _contact = nil;
     _contactTable = nil;
+    if (releaseTT) {
+        DKCollapseDockEndTikTokDrag(releaseTTIns, contactEnded ? rawContactVelY : 0.0,
+                                    contactEnded ? -1 : (DKCollapseDockIsCompact(releaseTTIns) ? 1 : 0),
+                                    !contactEnded);
+    }
     if (releaseDock) DKCollapseDockEndFeedDrag(releaseDockIns, dockTargetCompact, relVel, dockCancel);
     if (releaseTop) DKTopBarMotionEndFeedDrag(topTargetCompact, relVel, topCancel);
 }
@@ -623,7 +662,7 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
 - (void)observeContactInWindow:(UIWindow *)window touches:(NSSet<UITouch *> *)windowTouches {
     // 纵向 UIPanGestureRecognizer 已正式接管且无残留预接触/横拉接触时，O(1) 短路 120~240Hz 触摸采样，省去每帧集合提取与响应者链遍历。
     if (_feedPan && !_hTouch && !_contact) {
-        if (_contactDriving || _contactDrivingTop || _ttContactTrigger.active) [self endContact];
+        if (_contactDriving || _contactDrivingTop || _ttContactDriving) [self endContact];
         return;
     }
     [self observeHorizontalWakeInWindow:window touches:windowTouches];
@@ -651,7 +690,7 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
 
     UITouch *touch = _contact;
     if (!touch) {
-        if (_contactDriving || _contactDrivingTop || _ttContactTrigger.active) [self endContact];
+        if (_contactDriving || _contactDrivingTop || _ttContactDriving) [self endContact];
         return;
     }
     if (touch.window != window && _contactTable.window != window) return;
@@ -672,14 +711,16 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
     CGPoint point = [touch locationInView:window];
     CGFloat dx = point.x - _contactOrigin.x, dy = point.y - _contactOrigin.y;
     if (fabs(dx) > 3 && !DKFeedVerticalContact(dx, dy)) { [self endContact]; return; }
-    BOOL anyContactActive = _contactDriving || _contactDrivingTop || _ttContactTrigger.active;
+    BOOL anyContactActive = _contactDriving || _contactDrivingTop || _ttContactDriving;
     if (!anyContactActive && !DKFeedVerticalContact(dx, dy)) return;
     if (!anyContactActive) {
         BOOL dockUsesTT = (DKTabBarCollapseCurrentSide() == DKTabBarCollapseSideFeed);
         if (DKCollapseDockFeedReady(activeIsIns)) {
             if (dockUsesTT) {
-                DKTikTokScrollTriggerBegin(&_ttContactTrigger, DKCollapseDockIsCompact(activeIsIns) ? 1 : 0, 0.0);
-                _ttContactDockIsIns = activeIsIns;
+                if (DKCollapseDockBeginTikTokDrag(activeIsIns, 0.0)) {
+                    _ttContactDriving = YES;
+                    _ttContactDockIsIns = activeIsIns;
+                }
             } else if (DKCollapseDockBeginFeedDrag(activeIsIns, _contactOrigin, &_contactCaught)) {
                 _contactDriving = YES;
                 _contactDockIsIns = activeIsIns;
@@ -696,7 +737,7 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
                            _contactTopCaught ? 1 : 0, _contactTopProgress);
             _contactHasTopPanState = YES;
         }
-        if (!_contactDriving && !_contactDrivingTop && !_ttContactTrigger.active) return;
+        if (!_contactDriving && !_contactDrivingTop && !_ttContactDriving) return;
     }
     NSTimeInterval dt = touch.timestamp - _contactLastSampleTime;
     CGFloat instVel = (dt > 0.0004)
@@ -705,12 +746,8 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
     _contactVelY += (instVel - _contactVelY) * (CGFloat)(-expm1(-MAX(0.001, dt) / 0.012));
     _contactLastSampleTime = touch.timestamp;
 
-    if (_ttContactTrigger.active) {
-        DKTikTokScrollTriggerResult res = DKTikTokScrollTriggerStep(
-            &_ttContactTrigger, dx, dy, _contactVelY, -dy, 0);
-        if (res.shouldTrigger) {
-            DKCollapseDockTriggerTikTok(_ttContactDockIsIns, res.targetCompact != 0, (CGFloat)res.speedPts, YES);
-        }
+    if (_ttContactDriving) {
+        DKCollapseDockUpdateTikTokDrag(_ttContactDockIsIns, dx, dy, _contactVelY, -dy, touch.timestamp);
     }
     if (_contactDriving) {
         CGFloat liveTarget = _contactProgress;
@@ -760,7 +797,6 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
     _feedDockIsIns = NO;
     _feedDrivingTop = NO;
     _ttFeedUsesTikTok = NO;
-    DKTikTokScrollTriggerReset(&_ttFeedTrigger);
     _feedState = (DKFeedPanState){0};
     _topFeedState = (DKFeedPanState){0};
     _feedPanOrigin = CGPointZero;
@@ -778,8 +814,8 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
 }
 
 - (BOOL)hasActiveFeedPan {
-    if ((_contactDriving || _contactDrivingTop || _ttContactTrigger.active) && _contact) return YES;
-    if ((_hDrivingDock || _hDrivingTop || _hDrivingInsTop) && _hTouch) return YES;
+    if ((_contactDriving || _contactDrivingTop || _ttContactDriving) && _contact) return YES;
+    if ((_hDrivingDock || _hDrivingDockTT || _hDrivingTop || _hDrivingInsTop) && _hTouch) return YES;
     UIPanGestureRecognizer *pan = _feedPan;
     if (!pan) return NO;
     UIGestureRecognizerState state = pan.state;
@@ -787,8 +823,8 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
 }
 
 - (void)reconcileStaleFeedPan {
-    if ((_contactDriving || _contactDrivingTop || _ttContactTrigger.active) && !_contact) [self endContact];
-    if ((_hDrivingDock || _hDrivingTop || _hDrivingInsTop) && !_hTouch) [self cancelHorizontalWake];
+    if ((_contactDriving || _contactDrivingTop || _ttContactDriving) && !_contact) [self endContact];
+    if ((_hDrivingDock || _hDrivingDockTT || _hDrivingTop || _hDrivingInsTop) && !_hTouch) [self cancelHorizontalWake];
     UIPanGestureRecognizer *active = _feedPan;
     if (active) {
         UIGestureRecognizerState state = active.state;
@@ -813,7 +849,15 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
     BOOL wasTT = _ttFeedUsesTikTok;
     BOOL driveTop = _feedDrivingTop;
     [self resetFeedGesture];
-    if (driveDock && !wasTT) DKCollapseDockEndFeedDrag(dockIsIns, dockCompact, dockVel, dockCancel);
+    if (driveDock) {
+        if (wasTT) {
+            DKCollapseDockEndTikTokDrag(dockIsIns, dockCancel ? 0.0 : dockVel,
+                                        dockCancel ? (DKCollapseDockIsCompact(dockIsIns) ? 1 : 0) : -1,
+                                        dockCancel);
+        } else {
+            DKCollapseDockEndFeedDrag(dockIsIns, dockCompact, dockVel, dockCancel);
+        }
+    }
     if (driveTop) DKTopBarMotionEndFeedDrag(topCompact, topVel, topCancel);
 }
 
@@ -886,7 +930,7 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
         // 起手时页面或玻璃尚未挂好，可由同一原生拖动的 Changed/Ended 接续；接手正在运行的弹簧时不断帧。
         [self cancelHorizontalWake];
         BOOL dockUsesTT = (side == DKTabBarCollapseSideFeed);
-        BOOL handoffTT = dockReady && dockUsesTT && _ttContactTrigger.active && _ttContactDockIsIns == dockIsIns && _contactTable == table;
+        BOOL handoffTT = dockReady && dockUsesTT && _ttContactDriving && _ttContactDockIsIns == dockIsIns && _contactTable == table;
         BOOL handoffDock = dockReady && !dockUsesTT && _contactDriving && _contactDockIsIns == dockIsIns && _contactTable == table;
         BOOL handoffTop = topReady && _contactDrivingTop && _contactTable == table;
         if (!handoffTT && !handoffDock && !handoffTop) [self endContact];
@@ -898,9 +942,13 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
         origin.x -= currentTranslation.x;
         origin.y -= currentTranslation.y;
 
-        BOOL driveDock = dockUsesTT ? dockReady : handoffDock;
-        if (dockReady && !dockUsesTT && !handoffDock) {
-            driveDock = DKCollapseDockBeginFeedDrag(dockIsIns, origin, &caughtDock);
+        BOOL driveDock = NO;
+        if (dockReady) {
+            if (dockUsesTT) {
+                driveDock = handoffTT ? YES : DKCollapseDockBeginTikTokDrag(dockIsIns, 0.0);
+            } else {
+                driveDock = handoffDock ? YES : DKCollapseDockBeginFeedDrag(dockIsIns, origin, &caughtDock);
+            }
         }
         BOOL driveTop = handoffTop;
         if (topReady && !handoffTop) {
@@ -925,11 +973,8 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
             if (!dockIsIns) DKGlassTabBarSetFeedPaging(table, YES);
             if (_ttFeedUsesTikTok) {
                 if (handoffTT) {
-                    _ttFeedTrigger = _ttContactTrigger;
-                    DKTikTokScrollTriggerReset(&_ttContactTrigger);
+                    _ttContactDriving = NO;
                     _ttContactDockIsIns = NO;
-                } else {
-                    DKTikTokScrollTriggerBegin(&_ttFeedTrigger, DKCollapseDockIsCompact(dockIsIns) ? 1 : 0, 0.0);
                 }
             } else if (handoffDock && _contactHasPanState) {
                 _feedState = _contactPanState;
@@ -999,15 +1044,14 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
         _feedHandoffVelY = 0.0;
     }
     CGFloat scrollDeltaY = table.contentOffset.y - _feedStartOffsetY;
+    NSTimeInterval sampleTime = (_panTouch.window == window && _panTouch.timestamp > 0)
+        ? _panTouch.timestamp : CACurrentMediaTime();
 
     DKFeedPanDecision dockDec = { DKFeedPanActionNone, _feedState.startedCompact, 0.0, 0.0, 0.0 };
     if (_feedDrivingDock) {
         if (_ttFeedUsesTikTok) {
-            DKTikTokScrollTriggerResult ttRes = DKTikTokScrollTriggerStep(
-                &_ttFeedTrigger, translation.x, translation.y, rawVelY, scrollDeltaY, ended ? 1 : 0);
-            if (ttRes.shouldTrigger) {
-                DKCollapseDockTriggerTikTok(_feedDockIsIns, ttRes.targetCompact != 0, (CGFloat)ttRes.speedPts, YES);
-            }
+            DKCollapseDockUpdateTikTokDrag(_feedDockIsIns, translation.x, translation.y,
+                                           rawVelY, scrollDeltaY, sampleTime);
         } else {
             CGFloat dockShown = DKCollapseDockCurrentShown(_feedDockIsIns);
             dockDec = DKFeedPanStep(&_feedState, translation.x, translation.y, rawVelY, scrollDeltaY,
@@ -1044,8 +1088,8 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
             DKTopFeedSubmitPanSample(&_topFeedState, (DKFeedPanDecision){ .action = DKFeedPanActionUpdate },
                                      _feedTopMode, translation, rawVelY, pan, window, _panTouch);
         }
-        BOOL dockCancel = (dockDec.action != DKFeedPanActionCommit);
-        CGFloat dockVel = dockCancel ? rawVelY : (CGFloat)dockDec.releaseVelocityY;
+        BOOL dockCancel = _ttFeedUsesTikTok ? NO : (dockDec.action != DKFeedPanActionCommit);
+        CGFloat dockVel = _ttFeedUsesTikTok ? rawVelY : (dockCancel ? rawVelY : (CGFloat)dockDec.releaseVelocityY);
         BOOL topCancel = (topDec.action != DKFeedPanActionCommit);
         CGFloat topVel = topCancel ? rawVelY : (CGFloat)topDec.releaseVelocityY;
         [self finishFeedPanDockCompact:(dockDec.targetCompact != 0) dockCancel:dockCancel dockVelocity:dockVel
@@ -1136,7 +1180,7 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
         origin.x -= currentTranslation.x;
         origin.y -= currentTranslation.y;
         BOOL driveDock = dockUsesTT
-            ? DKCollapseDockFeedReady(dockIsIns)
+            ? DKCollapseDockBeginTikTokDrag(dockIsIns, 0.0)
             : DKCollapseDockBeginFeedDrag(dockIsIns, origin, &caughtDock);
         BOOL driveTop = (topMode != DKTopBarCollapseModeOff)
             && DKTopBarMotionContainerCurrent().window == window
@@ -1156,14 +1200,10 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
         _feedDockIsIns = dockIsIns;
         _feedDrivingTop = driveTop;
         _ttFeedUsesTikTok = (driveDock && dockUsesTT);
-        if (driveDock) {
+        if (driveDock && !_ttFeedUsesTikTok) {
             BOOL startedCompact = DKCollapseDockIsCompact(dockIsIns);
-            if (_ttFeedUsesTikTok) {
-                DKTikTokScrollTriggerBegin(&_ttFeedTrigger, startedCompact ? 1 : 0, 0.0);
-            } else {
-                DKFeedPanReset(&_feedState, startedCompact ? 1 : 0, caughtDock ? 1 : 0,
-                               DKCollapseDockCurrentShown(dockIsIns));
-            }
+            DKFeedPanReset(&_feedState, startedCompact ? 1 : 0, caughtDock ? 1 : 0,
+                           DKCollapseDockCurrentShown(dockIsIns));
         }
         if (driveTop) {
             BOOL topStartedCompact = DKTopBarMotionIsCompact();
@@ -1219,15 +1259,14 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
         CGFloat outerDelta = outer.contentOffset.y - _pageOuterStartOffsetY;
         if (fabs(outerDelta) > fabs(scrollDeltaY)) scrollDeltaY = outerDelta;
     }
+    NSTimeInterval sampleTime = (_panTouch.window == window && _panTouch.timestamp > 0)
+        ? _panTouch.timestamp : CACurrentMediaTime();
 
     DKFeedPanDecision dockDec = { DKFeedPanActionNone, _feedState.startedCompact, 0.0, 0.0, 0.0 };
     if (_feedDrivingDock) {
         if (_ttFeedUsesTikTok) {
-            DKTikTokScrollTriggerResult ttRes = DKTikTokScrollTriggerStep(
-                &_ttFeedTrigger, translation.x, translation.y, rawVelY, scrollDeltaY, ended ? 1 : 0);
-            if (ttRes.shouldTrigger) {
-                DKCollapseDockTriggerTikTok(_feedDockIsIns, ttRes.targetCompact != 0, (CGFloat)ttRes.speedPts, YES);
-            }
+            DKCollapseDockUpdateTikTokDrag(_feedDockIsIns, translation.x, translation.y,
+                                           rawVelY, scrollDeltaY, sampleTime);
         } else {
             CGFloat dockShown = DKCollapseDockCurrentShown(_feedDockIsIns);
             dockDec = DKFeedPanStep(&_feedState, translation.x, translation.y, rawVelY, scrollDeltaY,
@@ -1264,8 +1303,8 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
             DKTopFeedSubmitPanSample(&_topFeedState, (DKFeedPanDecision){ .action = DKFeedPanActionUpdate },
                                      _feedTopMode, translation, rawVelY, pan, window, _panTouch);
         }
-        BOOL dockCancel = (dockDec.action != DKFeedPanActionCommit);
-        CGFloat dockVel = dockCancel ? rawVelY : (CGFloat)dockDec.releaseVelocityY;
+        BOOL dockCancel = _ttFeedUsesTikTok ? NO : (dockDec.action != DKFeedPanActionCommit);
+        CGFloat dockVel = _ttFeedUsesTikTok ? rawVelY : (dockCancel ? rawVelY : (CGFloat)dockDec.releaseVelocityY);
         BOOL topCancel = (topDec.action != DKFeedPanActionCommit);
         CGFloat topVel = topCancel ? rawVelY : (CGFloat)topDec.releaseVelocityY;
         [self finishFeedPanDockCompact:(dockDec.targetCompact != 0) dockCancel:dockCancel dockVelocity:dockVel

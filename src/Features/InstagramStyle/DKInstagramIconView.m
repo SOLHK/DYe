@@ -248,7 +248,8 @@ static CGRect DKInsGlyphRectInBounds(CGRect bounds) {
 
 - (void)dk_visitHDRControls:(DKHDRVisitor)visit {
     if (_kind == DKInstagramIconKindLike || _kind == DKInstagramIconKindFavorite ||
-        _kind == DKInstagramIconKindShare || _kind == DKInstagramIconKindComment) {
+        _kind == DKInstagramIconKindShare || _kind == DKInstagramIconKindComment ||
+        _kind == DKInstagramIconKindRepost || _kind == DKInstagramIconKindMore) {
         visit(self, _primaryLayer, DKHDRActions);
         visit(self, _detailLayer, DKHDRActions);
     }

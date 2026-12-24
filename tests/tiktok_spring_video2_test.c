@@ -352,11 +352,193 @@ static void test_scroll_trigger_and_instant_reversals(void) {
     expect_cond(tr.active == 0 && tr.triggered == 0, "Reset clears trigger state");
 }
 
+static void test_stepless_interactive_tracking_and_micro_tugs(void) {
+    const double restW = 368.0, restH = 56.0;
+    const double compactW = restW * kDKTikTokCompactScaleX;
+    DKTikTokSpringState sp;
+    DKTikTokInteractiveDrag drag;
+    DKTikTokInteractiveSample s;
+    DKTikTokInteractiveRelease rel;
+
+    // 1. Stepless continuous adjustment ("无极调节"): 0.0 -> 0.25 -> 0.50 -> 0.75 -> 1.0 -> 0.40 -> 0.0
+    DKTikTokSpringReset(&sp, 0);
+    DKTikTokInteractiveBegin(&drag, &sp, 10.0, 0.0);
+    double prevP = 0.0;
+    double t = 10.0;
+    for (int i = 1; i <= 90; i++) {
+        t += 1.0 / 120.0;
+        double y = -(double)i * 0.85; // ~102 pt/s slow stepless upward drag
+        s = DKTikTokInteractiveStep(&drag, 0.0, y, -102.0, -y, t);
+        expect_cond(s.shouldUpdate == 1, "Zero-deadzone stepless step updates immediately");
+        expect_cond(s.progress >= prevP - 1e-6, "Slow upward drag progresses monotonically toward compact");
+        prevP = s.progress;
+    }
+    expect_cond(prevP >= 0.90 && prevP <= 1.05, "76.5pt slow drag smoothly reaches full compact");
+
+    // Reverse smoothly halfway back without lifting finger
+    double midP = prevP;
+    for (int i = 1; i <= 45; i++) {
+        t += 1.0 / 120.0;
+        double y = -76.5 + (double)i * 0.95; // slow downward reversal
+        s = DKTikTokInteractiveStep(&drag, 0.0, y, 114.0, -y, t);
+        expect_cond(s.shouldUpdate == 1, "Stepless reverse tracking stays active");
+    }
+    expect_cond(s.progress > 0.20 && s.progress < 0.75 && s.progress < midP,
+                "Stepless reverse holds arbitrary intermediate progress");
+
+    // 2. Micro-lift ("微微提") from expanded: immediate buoyant lift + calm HUD + soft cancel return
+    DKTikTokSpringReset(&sp, 0);
+    DKTikTokInteractiveBegin(&drag, &sp, 20.0, 0.0);
+    t = 20.0;
+    for (int i = 1; i <= 10; i++) {
+        t += 1.0 / 120.0;
+        double y = -(double)i * 0.6; // total -6pt micro-lift
+        s = DKTikTokInteractiveStep(&drag, 0.0, y, -72.0, -y, t);
+    }
+    expect_cond(s.shouldUpdate == 1 && s.progress > 0.03 && s.progress < 0.14,
+                "6pt micro-lift yields gentle stepless progress");
+    expect_cond(s.micro > 0.10, "6pt micro-lift produces positive buoyant micro deformation");
+    expect_near(s.hudProgress, 0.0, 1e-6, "Pure micro-lift keeps bottom HUD calm at anchor");
+
+    DKTikTokNativePose liftPose = DKTikTokSolveInteractivePose(s.progress, s.micro, restW, restH, compactW, 0.0, 0.0, 1, 1);
+    expect_cond(liftPose.liftY < -0.30, "Micro-lift floats capsule slightly upward (negative liftY)");
+    expect_near(liftPose.scaleX * liftPose.iconCounterX, liftPose.scaleY * liftPose.iconCounterY, 1e-6,
+                "Micro-lift preserves exact 1:1 icon aspect ratio");
+
+    rel = DKTikTokInteractiveEnd(&drag, &sp, t + 0.008, -40.0, -1, 0, 0, 1);
+    expect_cond(rel.targetCompact == 0 && rel.cancelReturn == 1, "6pt micro-lift cancels back to expanded");
+    expect_cond(rel.plan.needsAnimation == 1 && rel.plan.fromMicro > 0.10,
+                "Micro-lift cancel hands live micro pose to RenderServer spring");
+    expect_cond(rel.plan.omega0 >= 12.5 && rel.plan.omega0 <= 16.0 && rel.plan.zeta >= 0.81,
+                "Micro-lift cancel uses soft cushioned spring (distinct from fast swipe)");
+
+    // 3. Micro-pull ("微微拉") downward at expanded boundary: elastic cushion + soft bounce back
+    DKTikTokSpringReset(&sp, 0);
+    DKTikTokInteractiveBegin(&drag, &sp, 30.0, 0.0);
+    t = 30.0;
+    for (int i = 1; i <= 12; i++) {
+        t += 1.0 / 120.0;
+        double y = (double)i * 0.8; // +9.6pt downward boundary pull
+        s = DKTikTokInteractiveStep(&drag, 0.0, y, 96.0, -y, t);
+    }
+    expect_cond(s.progress < -0.005 && s.progress >= -0.06, "Downward micro-pull gives subtle bounded rubber-band");
+    expect_cond(s.micro < -0.15, "Downward micro-pull produces negative cushion micro deformation");
+    DKTikTokNativePose pullPose = DKTikTokSolveInteractivePose(s.progress, s.micro, restW, restH, compactW, 0.0, 0.0, 1, 1);
+    expect_cond(pullPose.liftY > 0.30, "Downward micro-pull cushions capsule downward (positive liftY)");
+    rel = DKTikTokInteractiveEnd(&drag, &sp, t + 0.008, 60.0, -1, 0, 0, 1);
+    expect_cond(rel.targetCompact == 0 && rel.cancelReturn == 1 && rel.plan.needsAnimation == 1,
+                "Downward boundary micro-pull settles softly back to expanded");
+
+    // 4. Multi-regime velocity spectrum: slow drag vs medium vs fast Video 2 flick (NOT one speed for all!)
+    double wSlow = 0, zSlow = 0, wMid = 0, zMid = 0, wFast = 0, zFast = 0;
+    DKTikTokResolveReleaseSpring(70.0, 0, 0.45, 0, &wSlow, &zSlow);
+    DKTikTokResolveReleaseSpring(460.0, 0, 0.45, 0, &wMid, &zMid);
+    DKTikTokResolveReleaseSpring(1350.0, 0, 0.45, 0, &wFast, &zFast);
+    expect_cond(wSlow < wMid && wMid < wFast, "Release spring omega increases smoothly from slow -> medium -> fast");
+    expect_cond(zSlow > zMid && zMid > zFast, "Release spring damping transitions from velvety slow -> Video 2 bouncy fast");
+    expect_near(zFast, kDKTikTokSpringZeta, 1e-9, "Fast release preserves calibrated Video 2 zeta (0.73)");
+
+    // Compare actual slow drag commit vs fast Video 2 flick commit end-to-end
+    DKTikTokSpringReset(&sp, 0);
+    DKTikTokInteractiveBegin(&drag, &sp, 40.0, 0.0);
+    t = 40.0;
+    for (int i = 1; i <= 40; i++) {
+        t += 1.0 / 120.0;
+        double y = -(double)i * 0.7; // 28pt slow drag (~84 pt/s) -> past 0.28 commit threshold
+        DKTikTokInteractiveStep(&drag, 0.0, y, -84.0, -y, t);
+    }
+    DKTikTokInteractiveRelease relSlow = DKTikTokInteractiveEnd(&drag, &sp, t + 0.008, -80.0, -1, 0, 0, 1);
+    expect_cond(relSlow.targetCompact == 1 && relSlow.cancelReturn == 0, "Slow drag past threshold commits compact");
+
+    DKTikTokSpringReset(&sp, 0);
+    DKTikTokInteractiveBegin(&drag, &sp, 50.0, 0.0);
+    t = 50.0;
+    for (int i = 1; i <= 3; i++) {
+        t += 1.0 / 120.0;
+        double y = -(double)i * 11.0; // 33pt rapid flick (~1320 pt/s)
+        s = DKTikTokInteractiveStep(&drag, 0.0, y, -1320.0, -y, t);
+    }
+    expect_cond(s.progress >= 0.55, "Fast swipe tightens stroke to ~46pt for tight Video 2 finger follow");
+    DKTikTokInteractiveRelease relFast = DKTikTokInteractiveEnd(&drag, &sp, t + 0.008, -1400.0, -1, 0, 0, 1);
+    expect_cond(relFast.targetCompact == 1 && relFast.cancelReturn == 0, "Fast flick commits compact");
+    expect_cond(relFast.plan.omega0 > relSlow.plan.omega0 + 5.0 && relFast.plan.zeta < relSlow.plan.zeta - 0.08,
+                "Fast flick uses crisp Video 2 spring while slow drag uses velvety slow spring");
+    expect_cond(isfinite(relFast.plan.initialVelocity) && fabs(relFast.plan.initialVelocity) <= 12.0,
+                "Fast flick CA initialVelocity carries bounded momentum");
+
+    // 5. Pause-and-lift decay: fast drag followed by 220ms finger pause settles softly without false flick
+    DKTikTokSpringReset(&sp, 0);
+    DKTikTokInteractiveBegin(&drag, &sp, 60.0, 0.0);
+    t = 60.0;
+    for (int i = 1; i <= 3; i++) {
+        t += 1.0 / 120.0;
+        double y = -(double)i * 8.0; // 24pt quick move up (~960 pt/s)
+        DKTikTokInteractiveStep(&drag, 0.0, y, -960.0, -y, t);
+    }
+    DKTikTokInteractiveRelease relPaused = DKTikTokInteractiveEnd(&drag, &sp, t + 0.22, 0.0, -1, 0, 0, 1);
+    expect_cond(relPaused.plan.omega0 < 14.0 && relPaused.plan.zeta > 0.83,
+                "Pause-and-lift decays stale fast velocity and settles with calm slow spring");
+
+    // 6. Mid-flight GPU spring catch (C1 continuity): grab running spring mid-air without snap
+    DKTikTokSpringReset(&sp, 0);
+    DKTikTokSpringAnimPlan flightPlan;
+    DKTikTokSpringRetarget(&sp, 1, 70.0, 900.0, 0, 1, &flightPlan);
+    double liveP = 0.0, liveV = 0.0;
+    DKTikTokSpringEval(&sp, 70.08, &liveP, &liveV);
+    DKTikTokInteractiveBegin(&drag, &sp, 70.08, 0.0);
+    expect_cond(drag.caughtMotion == 1, "Mid-air grab marks caughtMotion");
+    expect_near(drag.visualProgress, liveP, 1e-6, "Mid-air grab catches exact live spring position");
+    expect_cond(sp.animating == 0, "Mid-air grab cleanly pauses analytical spring until release");
+
+    // 7. Rapid Video 2 back-and-forth wiggle oscillation stays tightly glued and bounded
+    DKTikTokSpringReset(&sp, 0);
+    DKTikTokInteractiveBegin(&drag, &sp, 80.0, 0.0);
+    t = 80.0;
+    double curY = 0.0;
+    for (int cycle = 0; cycle < 6; cycle++) {
+        double dir = (cycle % 2 == 0) ? -1.0 : 1.0;
+        for (int step = 0; step < 8; step++) {
+            t += 1.0 / 120.0;
+            curY += dir * 8.0; // ~960 pt/s rapid alternating wiggle
+            s = DKTikTokInteractiveStep(&drag, 0.0, curY, dir * 960.0, -curY, t);
+            expect_cond(isfinite(s.progress) && s.progress >= -0.10 && s.progress <= 1.10,
+                        "Rapid wiggle progress stays strictly bounded");
+            expect_cond(isfinite(s.micro) && s.micro >= -1.0 && s.micro <= 1.0,
+                        "Rapid wiggle micro stays strictly bounded");
+        }
+        if (cycle % 2 == 0) {
+            expect_cond(s.progress > 0.70, "Upward wiggle phase swiftly tracks toward compact");
+        } else {
+            expect_cond(s.progress < 0.30, "Downward wiggle phase swiftly tracks back toward expanded");
+        }
+    }
+    rel = DKTikTokInteractiveEnd(&drag, &sp, t + 0.008, 800.0, -1, 0, 0, 1);
+    expect_cond(rel.targetCompact == 0 && isfinite(rel.plan.initialVelocity), "Wiggle release resolves cleanly");
+
+    // 8. Stepless horizontal wake smoothly expands compact (1.0) -> expanded (0.0)
+    DKTikTokSpringReset(&sp, 1);
+    DKTikTokInteractiveBegin(&drag, &sp, 90.0, 0.0);
+    t = 90.0;
+    double lastHP = 1.0;
+    for (int i = 1; i <= 10; i++) {
+        t += 1.0 / 120.0;
+        double frac = (double)i / 10.0;
+        s = DKTikTokInteractiveHorizontalStep(&drag, frac, frac * 52.0, 320.0, t);
+        expect_cond(s.shouldUpdate == 1 && s.progress <= lastHP + 1e-6,
+                    "Horizontal wake expands compact dock steplessly toward 0.0");
+        lastHP = s.progress;
+    }
+    expect_cond(lastHP < 0.35, "Full horizontal wake drag tracks strongly toward expanded");
+    rel = DKTikTokInteractiveEnd(&drag, &sp, t + 0.008, 320.0, 0, 0, 0, 1);
+    expect_cond(rel.targetCompact == 0 && rel.cancelReturn == 0, "Horizontal wake commits expanded cleanly");
+}
+
 int main(void) {
     test_video2_spring_calibration_and_symmetry();
     test_midflight_reversals_c1_continuity();
     test_video2_native_pose_geometry();
     test_scroll_trigger_and_instant_reversals();
+    test_stepless_interactive_tracking_and_micro_tugs();
     printf("PASS tiktok_spring_video2_test (%d checks)\n", g_checks);
     return 0;
 }

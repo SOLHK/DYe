@@ -10,6 +10,7 @@
 #import "DKDoubleColumnFeed.h"
 #import "DKDoubleTapComment.h"
 #import "DKFeedPagingBridge.h"
+#import "DKHDRControls.h"
 #import "DKMediaSaveDiagnostics.h"
 #import "DKOriginalVideoService.h"
 #import "DKSmartClean.h"
@@ -1222,6 +1223,9 @@ NSString *DKTabBarProbeReport(void) {
 
     [out appendString:@"\n----- Instagram风 -----\n"];
     [out appendString:DKInstagramStyleStatus()];
+
+    [out appendString:@"\n----- HDR 控件增强 -----\n"];
+    [out appendString:DKHDRDiagnosticSummary()];
 
     [out appendString:@"\n----- 双列作品流 -----\n"];
     [out appendString:DKDoubleColumnImmersionStatus()];
