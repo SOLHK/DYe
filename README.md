@@ -151,9 +151,11 @@ cc -std=c11 -Wall -Wextra -Werror -pedantic tests/feed_immersion_geometry_test.c
 
 ## 开源协议
 
-本项目基于 [MIT License](LICENSE) 开源。
+上游代码及已按 MIT 授权的材料继续适用 [MIT License](LICENSE)。
 
 Copyright (c) 2026 Hierarch
+
+Copyright (c) 2026 SOLHK。由 SOLHK 有权授权且明确标注适用 [SOLHK Personal Use License 1.0](LICENSE-SOLHK.md) 的原创内容，按该自定义许可证处理。未经书面授权不得复制受保护的原创内容并发布复刻版、二次分发或商用。上游 MIT 条款、第三方许可及此前已取得的授权均不受影响。
 
 
 > 上游发布频道 https://t.me/DYKiller
