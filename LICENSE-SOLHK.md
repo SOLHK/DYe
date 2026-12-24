@@ -28,7 +28,7 @@ Copyright (c) 2026 SOLHK. All rights reserved except as expressly granted below.
 
 除本许可证明确授予的权利外，SOLHK 保留其有权保留的其他权利。任何第三方材料、已依据其他有效许可授予的权利、以及此前合法取得的授权，均不因本许可证而被撤销、限制或替代。如有冲突，相关材料原先适用的许可优先。
 
-如需获得商业使用、二次开发发布或再分发的额外授权，请通过 SOLHK 的 GitHub 主页联系权利人：https://github.com/SOLHK 。仅取得公开源码或官方免费安装包，不代表获得本条款未授予的权利。
+如需获得商业使用、二次开发发布或再分发的额外授权，请通过联系邮箱 sysfrs@gmail.com 向 SOLHK 申请书面授权，或访问 GitHub 主页：https://github.com/SOLHK 。仅取得公开源码或官方免费安装包，不代表获得本条款未授予的权利。
 
 ## 5. 免责声明 / Disclaimer
 
