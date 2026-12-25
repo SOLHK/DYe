@@ -67,6 +67,20 @@ static NSString *const kDKGlassTikTokCapOpAnimKey = @"DYe.tt.capOp";
 static NSString *const kDKGlassTikTokCapTfAnimKey = @"DYe.tt.capTf";
 static NSString *const kDKGlassTikTokBadgeOpAnimKey = @"DYe.tt.badgeOp";
 
+static CAKeyframeAnimation *DKGlassMakeTikTokKeyframe(NSString *keyPath,
+                                                      NSArray *values,
+                                                      double duration,
+                                                      UIScreen *screen) {
+    CAKeyframeAnimation *anim = [CAKeyframeAnimation animationWithKeyPath:keyPath];
+    anim.values = values;
+    anim.duration = MAX(1.0 / 60.0, duration);
+    anim.calculationMode = kCAAnimationLinear;
+    anim.fillMode = kCAFillModeBackwards;
+    anim.removedOnCompletion = YES;
+    DKRefreshRateConfigureAnimation(anim, screen);
+    return anim;
+}
+
 static CASpringAnimation *DKGlassMakeTikTokSpring(NSString *keyPath, id fromValue, id toValue,
                                                   double omega0, double zeta,
                                                   double initialVelocity, double duration,
