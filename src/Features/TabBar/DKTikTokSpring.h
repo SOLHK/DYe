@@ -136,8 +136,13 @@ typedef enum {
     DKTabBarMotionEngineLiveGesture = 1,
     DKTabBarMotionEngineNativeSpring = 2,
     DKTabBarMotionEngineDisplayLink = 3,
-    DKTabBarMotionEngineAppleNative = 4,
+    DKTabBarMotionEngineAppleNative = 4
 } DKTabBarMotionEngine;
+
+static inline double DKTikTokClamp(double v, double lo, double hi) {
+    if (!isfinite(v)) return lo;
+    return v < lo ? lo : (v > hi ? hi : v);
+}
 
 // Computes a bounded unitless spring initialVelocity compatible with both
 // UISpringTimingParameters.initialVelocity (CGVector) and CASpringAnimation.initialVelocity.
@@ -152,11 +157,6 @@ static inline double DKTikTokResolveSpringInitialVelocity(const DKTikTokSpringSt
         return DKTikTokClamp(-s->deformV0 / s->deform0, -10.0, 10.0);
     }
     return DKTikTokClamp(fallbackVel, -10.0, 10.0);
-}
-
-static inline double DKTikTokClamp(double v, double lo, double hi) {
-    if (!isfinite(v)) return lo;
-    return v < lo ? lo : (v > hi ? hi : v);
 }
 
 static inline double DKTikTokSmoothstep(double edge0, double edge1, double x) {

@@ -399,8 +399,8 @@ static void test_scroll_trigger_pretension_and_rebound(void) {
     vs.x0 = 0.0; vs.goal = 1.0; vs.v0 = 50.0;
     expect_near(DKTikTokResolveSpringInitialVelocity(&vs, 0.0), 14.0, 1e-9,
                 "Extreme velocity clamps safely at +14.0");
-    expect_cond(DKTabBarMotionEngineNone == 0 && DKTabBarMotionEngineTikTokNative != DKTabBarMotionEngineSiriaiDisplayLink
-                && DKTabBarMotionEngineAppleNative != DKTabBarMotionEngineTikTokNative,
+    expect_cond(DKTabBarMotionEngineNone == 0 && DKTabBarMotionEngineNativeSpring != DKTabBarMotionEngineDisplayLink
+                && DKTabBarMotionEngineAppleNative != DKTabBarMotionEngineNativeSpring,
                 "Motion engine ownership enum distinguishes all interaction modes");
 }
 
