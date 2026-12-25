@@ -475,56 +475,42 @@ static void DKInsApplyButtonPose(UIView *button, UILabel *cachedCaption, CATrans
             _nativeTabBar.onDidLayout = ^{
                 DKInstagramDockView *strongSelf = weakSelf;
                 if (!strongSelf || strongSelf->_syncingNativeLayout) return;
-                BOOL needsDiscovery = (!strongSelf->_nativeTabBarReady
-                                       || !strongSelf->_nativePlatter
-                                       || strongSelf->_nativePlatter.superview == nil
-                                       || !strongSelf->_nativeTabButtons.firstObject.superview
-                                       || !strongSelf->_nativeTabButtons.lastObject.superview);
-                if (needsDiscovery) {
-                    BOOL wasReady = strongSelf->_nativeTabBarReady;
-                    [strongSelf syncNativePlatterAndButtons];
-                    if (strongSelf->_nativeTabBarReady && !wasReady) {
-                        strongSelf->_atRestApplied = NO;
-                        strongSelf->_lastLaidOutBounds = CGRectZero;
-                        [strongSelf setNeedsLayout];
-                    } else if (strongSelf->_tikTokSpringOwned) {
-                        [strongSelf applyTikTokContinuousPoseProgress:strongSelf->_dockFrame.progress
-                                                             velocity:0.0
-                                                               deform:0.0
-                                                                 flex:0.0];
-                    } else {
-                        strongSelf->_atRestApplied = NO;
-                        [strongSelf applyCurrentDockPose];
-                    }
-                } else if (strongSelf->_tikTokSpringOwned) {
-                    BOOL running = (strongSelf->_tikTokBarAnimator != nil
-                                    && strongSelf->_tikTokBarAnimator.state == UIViewAnimatingStateActive)
-                        || ([strongSelf->_nativeTabBar.layer animationForKey:kDKInsTikTokBarAnimKey] != nil);
-                    if (!running || !strongSelf->_platterGlassProbed) {
-                        [strongSelf applyNativePlatterGlassIfNeeded];
-                    }
-                    if (!running) {
-                        [strongSelf applyTikTokContinuousPoseProgress:strongSelf->_dockFrame.progress
-                                                             velocity:0.0
-                                                               deform:0.0
-                                                                 flex:0.0];
-                    }
-                } else if (strongSelf->_dockFrame.settled || !strongSelf->_platterGlassProbed) {
-                    [strongSelf applyNativePlatterGlassIfNeeded];
-                    if (strongSelf->_showLabels && strongSelf->_dockFrame.settled) {
-                        BOOL needsPose = NO;
-                        for (NSUInteger i = 0; i < strongSelf->_nativeTabButtons.count && i < 16; i++) {
-                            UILabel *cap = strongSelf->_nativeButtonCaptions[i];
-                            if (cap && fabs(cap.layer.transform.m42) < 1.0) {
-                                needsPose = YES;
-                                break;
-                            }
-                        }
-                        if (needsPose) {
+                strongSelf->_syncingNativeLayout = YES;
+                @try {
+                    // 仅在底板尚未建立或被系统重建时才重扫子树，杜绝点击切栏 _UILiquidLensView 动画期间的布局重入与崩溃。
+                    BOOL needsDiscovery = (!strongSelf->_nativeTabBarReady
+                                           || !strongSelf->_nativePlatter
+                                           || strongSelf->_nativePlatter.superview == nil
+                                           || !strongSelf->_nativeTabButtons.firstObject.superview
+                                           || !strongSelf->_nativeTabButtons.lastObject.superview);
+                    if (needsDiscovery) {
+                        BOOL wasReady = strongSelf->_nativeTabBarReady;
+                        [strongSelf syncNativePlatterAndButtons];
+                        if (strongSelf->_nativeTabBarReady && !wasReady) {
+                            strongSelf->_atRestApplied = NO;
+                            strongSelf->_lastLaidOutBounds = CGRectZero;
+                            [strongSelf setNeedsLayout];
+                        } else if (strongSelf->_tikTokSpringOwned) {
+                            [strongSelf applyTikTokContinuousPoseProgress:strongSelf->_dockFrame.progress
+                                                                 velocity:0.0
+                                                                   deform:0.0
+                                                                     flex:0.0];
+                        } else {
                             strongSelf->_atRestApplied = NO;
                             [strongSelf applyCurrentDockPose];
                         }
+                    } else if (strongSelf->_tikTokSpringOwned) {
+                        BOOL running = (strongSelf->_tikTokBarAnimator != nil
+                                        && strongSelf->_tikTokBarAnimator.state == UIViewAnimatingStateActive)
+                            || ([strongSelf->_nativeTabBar.layer animationForKey:kDKInsTikTokBarAnimKey] != nil);
+                        if (!running || !strongSelf->_platterGlassProbed) {
+                            [strongSelf applyNativePlatterGlassIfNeeded];
+                        }
+                    } else if (strongSelf->_dockFrame.settled || !strongSelf->_platterGlassProbed) {
+                        [strongSelf applyNativePlatterGlassIfNeeded];
                     }
+                } @finally {
+                    strongSelf->_syncingNativeLayout = NO;
                 }
             };
             [self addSubview:_nativeTabBar];
@@ -2175,15 +2161,17 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
         CGFloat sy = _nativeBaseScaleY * (CGFloat)pose.scaleY;
         CGPoint barC = CGPointMake(midX + (barMidX - platterMidX) * sx,
                                    midY + (CGFloat)pose.liftY + (barMidY - platterMidY) * sy);
-        barLayer.transform = CATransform3DMakeAffineTransform(
-            CGAffineTransformMake(sx, 0.0, 0.0, sy, barC.x - pos.x, barC.y - pos.y));
+        if (isfinite(sx) && isfinite(sy) && isfinite(barC.x) && isfinite(barC.y)
+            && isfinite(pos.x) && isfinite(pos.y)) {
+            barLayer.transform = CATransform3DMakeAffineTransform(
+                CGAffineTransformMake(sx, 0.0, 0.0, sy, barC.x - pos.x, barC.y - pos.y));
+        }
         for (NSUInteger i = 0; i < _nativeTabButtons.count; i++) {
             CALayer *btnLayer = _nativeTabButtons[i].layer;
             if (btnLayer.opacity != 1.0f) btnLayer.opacity = 1.0f;
             btnLayer.sublayerTransform = btnT;
             UILabel *cap = (_showLabels && i < 16) ? _nativeButtonCaptions[i] : nil;
             if (cap) {
-                if (cap.hidden) cap.hidden = NO;
                 cap.layer.opacity = capOp;
                 cap.layer.transform = capT;
             }
@@ -2205,7 +2193,6 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
             btnLayer.sublayerTransform = btnT;
             UILabel *cap = (_showLabels && i < 8) ? _fallbackButtonCaptions[i] : nil;
             if (cap) {
-                if (cap.hidden) cap.hidden = NO;
                 cap.layer.opacity = capOp;
                 cap.layer.transform = capT;
             }
@@ -3119,8 +3106,9 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
 }
 
 - (void)tabBar:(UITabBar *)tabBar didSelectItem:(UITabBarItem *)item {
-    if (tabBar != _nativeTabBar) return;
+    if (tabBar != _nativeTabBar || !item) return;
     DKInsBottomTab tab = (DKInsBottomTab)item.tag;
+    if (tab < DKInsBottomTabHome || tab > DKInsBottomTabProfile) return;
     if (!_tapHapticDisabled) {
         [_tapFeedback impactOccurred];
     }

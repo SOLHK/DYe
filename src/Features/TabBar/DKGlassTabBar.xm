@@ -154,7 +154,7 @@ static BOOL gHasDockPose;
 static __weak UIView *gDockSelection;
 static __weak CALayer *gDockLensCarrier;
 static CGFloat gGripWindowX, gGripWindowY, gGripFraction, gGripFractionY, gGripWidth, gGripHeight, gGrabOvertravel;
-static UIPanGestureRecognizer *gDockDirectPan = nil;
+static UIGestureRecognizer *gDockDirectPan = nil;
 static BOOL gDockDirectDragActive = NO;
 static BOOL gFeedHasLastItemState = NO;
 static CGFloat gFeedLastItemSx = 1.0;
@@ -3446,7 +3446,7 @@ static void DKGlassMakeBar(DKTabBarCollapseSide side, CGRect frame) API_AVAILABL
 
 // Observe the real touch in window coordinates so a sub-point pull can reach the
 // next display frame without waiting for UIKit's normal pan threshold.
-@interface DKGlassDirectDockPan : UIPanGestureRecognizer <UIGestureRecognizerDelegate>
+@interface DKGlassDirectDockPan : UIGestureRecognizer <UIGestureRecognizerDelegate>
 @end
 
 @implementation DKGlassDirectDockPan {
@@ -3468,14 +3468,6 @@ static void DKGlassMakeBar(DKTabBarCollapseSide side, CGRect frame) API_AVAILABL
     BOOL inPlus = gPlusKey && !gPlusKey.hidden && gPlusKey.userInteractionEnabled && !CGRectIsEmpty(gFeedCameraFrame)
         && CGRectContainsPoint(CGRectInset(gFeedCameraFrame, -6.0, -8.0), point);
     return inBar || inPlus;
-}
-
-- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
-    if (!DKGlassTabBarFeedReady() || DKTabBarCollapseHasActiveFeedPan()) return NO;
-    UIWindow *win = self.view.window;
-    if (!win) return NO;
-    CGPoint t = [self translationInView:win];
-    return fabs(t.y) > fabs(t.x) * 1.15;
 }
 
 - (BOOL)canBePreventedByGestureRecognizer:(UIGestureRecognizer *)other { return NO; }
@@ -3610,35 +3602,8 @@ static void DKGlassMakeBar(DKTabBarCollapseSide side, CGRect frame) API_AVAILABL
 }
 
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    UITouch *touch = touches.anyObject;
-    if (touch && self.state == UIGestureRecognizerStatePossible) {
-        CGPoint point = [touch locationInView:touch.window];
-        CGFloat dx = point.x - _origin.x, dy = point.y - _origin.y;
-        if (fabs(dx) >= 2.4 && fabs(dx) >= fabs(dy) * 1.15) {
-            if (gDockDirectDragActive) {
-                if (_ttMode) {
-                    DKGlassTabBarEndTikTokDrag(0.0, gFeedCompact ? 1 : 0, YES);
-                } else {
-                    DKGlassTabBarEndFeedDrag2D(_pan.startedCompact, 0.0, 0.0, YES);
-                }
-                gDockDirectDragActive = NO;
-            }
-            self.state = UIGestureRecognizerStateFailed;
-            return;
-        }
-    }
     [super touchesMoved:touches withEvent:event];
-    if (self.state == UIGestureRecognizerStateBegan || self.state == UIGestureRecognizerStateChanged) {
-        UIWindow *win = touch.window ?: self.view.window;
-        if (win) {
-            CGFloat panVy = [self velocityInView:win].y;
-            if (isfinite(panVy) && fabs(panVy) > 1.0) {
-                _velocityY = (CGFloat)DKDockLimit(panVy, -2500.0, 2500.0);
-                _hasVelocity = YES;
-            }
-        }
-    }
-    [self trackTouch:touch ended:NO];
+    [self trackTouch:touches.anyObject ended:NO];
 }
 
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
@@ -4192,8 +4157,11 @@ static void DKGlassApplyTikTokContinuousPose(double progress, double velocity, d
     CGFloat barSy = gFeedBaseScaleY * (CGFloat)pose.scaleY;
     CGPoint barC = CGPointMake(x + (CGFloat)pose.capsuleCenterX + (gFeedHostAtRest.x - pivot.x) * (CGFloat)pose.scaleX,
                                pivot.y + (CGFloat)pose.liftY + (gFeedHostAtRest.y - pivot.y) * (CGFloat)pose.scaleY);
-    barLayer.transform = CATransform3DMakeAffineTransform(
-        CGAffineTransformMake(barSx, 0.0, 0.0, barSy, barC.x - barPos.x, barC.y - barPos.y));
+    if (isfinite(barSx) && isfinite(barSy) && isfinite(barC.x) && isfinite(barC.y)
+        && isfinite(barPos.x) && isfinite(barPos.y)) {
+        barLayer.transform = CATransform3DMakeAffineTransform(
+            CGAffineTransformMake(barSx, 0.0, 0.0, barSy, barC.x - barPos.x, barC.y - barPos.y));
+    }
 
     if (hasCamera) {
         CALayer *plusLayer = gPlusKey.layer;

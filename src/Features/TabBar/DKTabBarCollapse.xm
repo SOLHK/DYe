@@ -1613,6 +1613,7 @@ static void DKTabBarCollapseEnsureFeedPan(AWEFeedTableView *table, BOOL forceRea
     NSInteger savedSide = [defaults integerForKey:DKKeyGlassTabBarCollapse];
     if (savedSide < DKTabBarCollapseSideOff || savedSide > DKTabBarCollapseSideSiriai) {
         [defaults setInteger:DKTabBarCollapseSideOff forKey:DKKeyGlassTabBarCollapse];
+        DKInvalidatePreferences();
     }
 
     DKSettingsRegister(DKKeyGlassTabBarCollapse, ^AWESettingItemModel *{

@@ -307,7 +307,15 @@
 %group DKSmartCleanLongPressManagerHooks
 %hook AWELongPressPanelManager
 - (void)dismissWithAnimation:(BOOL)animated completion:(id)completion {
-    void (^origCompletion)(void) = [completion copy];
+    static Class blockCls;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ blockCls = NSClassFromString(@"NSBlock"); });
+    if (completion && (!blockCls || ![completion isKindOfClass:blockCls])) {
+        %orig(animated, completion);
+        DKSmartCleanPlaybackEnvironmentDidChange();
+        return;
+    }
+    void (^origCompletion)(void) = completion ? [completion copy] : nil;
     void (^wrapped)(void) = ^{
         if (origCompletion) origCompletion();
         DKSmartCleanPlaybackEnvironmentDidChange();
@@ -394,20 +402,29 @@
     if (NSClassFromString(@"AWEVideoLongPressPanelViewController")) {
         %init(DKSmartCleanPanelHooks);
     }
-    if (NSClassFromString(@"AWEModernLongPressPanelTableViewController")) {
-        %init(DKSmartCleanModernLongPressPanelHooks);
-    }
-    if (NSClassFromString(@"AWELongPressPanelTableViewController")) {
+    Class modernPanel = NSClassFromString(@"AWEModernLongPressPanelTableViewController");
+    Class tablePanel = NSClassFromString(@"AWELongPressPanelTableViewController");
+    if (tablePanel && DKFilterMethod(tablePanel, @selector(viewDidDisappear:), "v", @[@"B"])) {
         %init(DKSmartCleanTableLongPressPanelHooks);
     }
-    if (NSClassFromString(@"DUXContentSheet")) {
+    if (modernPanel
+        && (!tablePanel || ![modernPanel isSubclassOfClass:tablePanel])
+        && DKFilterMethod(modernPanel, @selector(viewDidDisappear:), "v", @[@"B"])) {
+        %init(DKSmartCleanModernLongPressPanelHooks);
+    }
+    Class contentSheet = NSClassFromString(@"DUXContentSheet");
+    if (contentSheet && DKFilterMethod(contentSheet, @selector(viewDidDisappear:), "v", @[@"B"])) {
         %init(DKSmartCleanContentSheetHooks);
     }
-    if (NSClassFromString(@"AWESharePanelContainerViewController")) {
+    Class sharePanel = NSClassFromString(@"AWESharePanelContainerViewController");
+    if (sharePanel && DKFilterMethod(sharePanel, @selector(viewDidDisappear:), "v", @[@"B"])) {
         %init(DKSmartCleanSharePanelHooks);
     }
     Class longPressMgr = NSClassFromString(@"AWELongPressPanelManager");
-    if (longPressMgr && class_getInstanceMethod(longPressMgr, NSSelectorFromString(@"dismissWithAnimation:completion:"))) {
+    SEL dismissSel = NSSelectorFromString(@"dismissWithAnimation:completion:");
+    if (longPressMgr
+        && (DKFilterMethod(longPressMgr, dismissSel, "v", @[@"B", @"@?"])
+            || DKFilterMethod(longPressMgr, dismissSel, "v", @[@"B", @"@"]))) {
         %init(DKSmartCleanLongPressManagerHooks);
     }
 }

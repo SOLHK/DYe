@@ -83,7 +83,7 @@ static UIViewPropertyAnimator *gTopTikTokAnimator = nil;
 static NSUInteger gTopTikTokAnimGen = 0;
 
 static BOOL gTopDirectDragActive = NO;
-static UIPanGestureRecognizer *gTopDirectPan = nil;
+static UIGestureRecognizer *gTopDirectPan = nil;
 static UITapGestureRecognizer *gTopSiriaiTap = nil;
 
 static BOOL DKTopBarMotionSupported(void) {
@@ -728,7 +728,7 @@ static void DKTopStartDisplayLink(void) {
 
 #pragma mark - 顶栏直接上下拖动与 SiriAI 细条点击展开
 
-@interface DKTopBarDirectPanRecognizer : UIPanGestureRecognizer <UIGestureRecognizerDelegate>
+@interface DKTopBarDirectPanRecognizer : UIGestureRecognizer <UIGestureRecognizerDelegate>
 @end
 
 @implementation DKTopBarDirectPanRecognizer {
@@ -746,14 +746,6 @@ static void DKTopStartDisplayLink(void) {
         if (DKTopChannelCapsule.dragging) return NO;
     }
     return gesture.view == gTopContainer && gesture.view.window != nil;
-}
-
-- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
-    if (!DKTopBarMotionFeedReady() || DKTabBarCollapseHasActiveFeedPan()) return NO;
-    UIWindow *win = self.view.window;
-    if (!win) return NO;
-    CGPoint t = [self translationInView:win];
-    return fabs(t.y) > fabs(t.x) * 1.15;
 }
 
 - (BOOL)canBePreventedByGestureRecognizer:(UIGestureRecognizer *)other {
@@ -854,31 +846,8 @@ static void DKTopStartDisplayLink(void) {
 }
 
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
-    UITouch *touch = touches.anyObject;
-    if (touch && self.state == UIGestureRecognizerStatePossible) {
-        CGPoint pt = [touch locationInView:touch.window];
-        CGFloat dx = pt.x - _origin.x, dy = pt.y - _origin.y;
-        if (fabs(dx) > 3.0 && fabs(dy) <= 1.35 * fabs(dx)) {
-            if (gTopDirectDragActive) {
-                DKTopBarMotionEndFeedDrag(_pan.startedCompact != 0, 0.0, YES);
-                gTopDirectDragActive = NO;
-            }
-            self.state = UIGestureRecognizerStateFailed;
-            return;
-        }
-    }
     [super touchesMoved:touches withEvent:event];
-    if (self.state == UIGestureRecognizerStateBegan || self.state == UIGestureRecognizerStateChanged) {
-        UIWindow *win = touch.window ?: self.view.window;
-        if (win) {
-            CGFloat panVy = [self velocityInView:win].y;
-            if (isfinite(panVy) && fabs(panVy) > 1.0) {
-                _velocityY = (CGFloat)DKDockLimit(panVy, -2500.0, 2500.0);
-                _hasVelocity = YES;
-            }
-        }
-    }
-    [self trackTouch:touch ended:NO];
+    [self trackTouch:touches.anyObject ended:NO];
 }
 
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {

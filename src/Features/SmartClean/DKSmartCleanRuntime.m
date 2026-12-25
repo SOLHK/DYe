@@ -599,8 +599,8 @@ static UIViewController *DKClearButtonPage(UIWindow *window) {
                 DKSmartCleanIsKind(source, @"AWEProfileBaseContainerViewController")) ? page : nil;
     }
     if (!page && context.feedOwner) {
-        UIViewController *current = DKFilterObject(context.feedOwner, NSSelectorFromString(@"currentInteractionController"));
-        if (current) page = current;
+        id current = DKFilterObject(context.feedOwner, NSSelectorFromString(@"currentInteractionController"));
+        if ([current isKindOfClass:UIViewController.class]) page = (UIViewController *)current;
     }
     // The feed's live preview has no AWEPlayInteractionViewController.
     // Only accept the actual displayed feed cell, never a live room or preload.
@@ -923,7 +923,7 @@ BOOL DKSmartCleanIsQuickClearActiveForPage(UIViewController *page) {
 @end
 
 static BOOL DKClearWindowHasModalOverlayView(UIWindow *window) {
-    if (!window) return NO;
+    if (![window isKindOfClass:UIWindow.class]) return NO;
     static NSArray<NSString *> *overlayClasses;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -949,7 +949,7 @@ static BOOL DKClearWindowHasModalOverlayView(UIWindow *window) {
 }
 
 static BOOL DKClearFeedHasTransientOverlay(UIWindow *window, UIViewController *owner, UIViewController *page) {
-    if (!window || !owner) return NO;
+    if (![window isKindOfClass:UIWindow.class] || ![owner isKindOfClass:UIViewController.class]) return NO;
     if (!DKSmartCleanControllerSelected(owner)) return NO;
     DKSmartCleanWindowContext *context = [gSmartCleanWindows objectForKey:window];
     DKSmartCleanPageSession *session = page ? DKSmartCleanSessionForPage(page, NO) : nil;
