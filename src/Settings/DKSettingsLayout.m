@@ -158,6 +158,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyInsBtnShare, @"ic_airplane_outlined_20"),
                     DKRow(DKKeyInsBtnFavorite, @"ic_star_outlined_20"),
                     DKRow(DKKeyInsBtnMore, @"ic_hamburgernut_outlined_20"),
+                    DKRow(DKKeyRightListenButton, @"ic_playbackquaver_outlined"),
                     DKRow(DKKeyInsMoreSheetStyle, @"ic_squaresplit_outlined_20"),
                     DKRow(DKKeyInsRightCleanAvatarMusic, @"ic_eyeslash_outlined_20"),
                     DKRow(DKKeyInsAuthorOverlay, @"ic_user_outlined_20"),

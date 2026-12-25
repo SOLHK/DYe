@@ -1,5 +1,16 @@
 # 更新日志
 
+## 3.3.3
+
+- 修复一键清屏状态下长按进入视频菜单并退出后清屏失效与清屏按钮消失的问题：
+  - 将长按面板（`AWEVideoLongPressPanelViewController` / `AWEModernLongPressPanelTableViewController` / `AWELongPressPanelTableViewController` / `DUXContentSheet` / `AWELongPressPanelManager`）、分享面板及模态遮盖统一纳入瞬态覆盖保护，覆盖期间仅暂隐清屏按钮而不释放已清屏控件与清屏状态；
+  - 解除 `DKSmartCleanPlaybackEnvironmentDidChange` 对「智能纯净」开关的绑定，在单独开启「一键清屏按钮」时退出长按菜单或切换倍速后自动恢复清屏按钮与清屏效果，仅在再次轻点清屏按钮或真正离开视频流后复原控件。
+- 重构 TikTok 交互为严格方向跟手与缩放/文字双无极连续液态动画（同时覆盖 INS 风格底栏与原生悬浮玻璃底栏）：
+  - 改为窗口坐标增量追踪 + 零欠账边界橡皮筋形变（参考 Liquid Glass 解析弹簧物理模型），彻底根除快速上下滑动时偶发反向放大/缩小与松手反向甩动问题；
+  - 胶囊宽/高、图标缩放居中与底栏文字透明度/缩放/纵向收拢全面升级为无极连续调制（`p ∈ [0, 1]` 全段平滑变化，告别两档跳变），保持图标全程 1:1 等比不压扁与松手顺滑液态弹性收束，静止即自动暂停时钟。
+- 修复「Apple 原生交互」在滚动时无收缩/展开效果的问题：同时为悬浮玻璃底栏与 Instagram 风格底栏接入 iOS 26+ 原生 `UITabBarController(tabBarMinimizeBehavior = OnScrollDown)` 托管宿主与滚动监听，上滑原生收缩为左下角液态玻璃圆键、下滑或轻点圆键原生展开。
+- 新增右侧互动栏「显示听抖音按钮」独立开关（位于「Instagram 风格 › 右侧六键与作者信息区」，默认开启）：关闭后立即隐藏右侧「听抖音」按钮并自动收拢占位（原生风格与 Instagram 风格均生效，不影响更多菜单内的听抖音入口）。
+
 ## 3.3.2
 
 - TikTok 交互全面融合苹果公开原生动画框架（同时覆盖原生悬浮玻璃底栏、INS 风格底栏与顶栏）：接入 `UIPanGestureRecognizer`、`UIViewPropertyAnimator`、`UISpringTimingParameters` 与 `CASpringAnimation`，严格保持动画属性与驱动权互斥（TikTok 模式完全暂停 `CADisplayLink`，View 层形变与文字透明度交由可中断 `UIViewPropertyAnimator` + `UISpringTimingParameters`，子层 `sublayerTransform` 与原生角标透明度交由同频 `CASpringAnimation`），完整保留速度自适应、跟手微提/下拉与液态形变、自然弹簧收束、中途无缝反向打断、左右横拉唤醒、顶底栏与文案/进度条联动及 60Hz/120Hz/ProMotion 动态刷新率适配。

@@ -5,6 +5,7 @@
 #import "DKContentFilter.h"
 #import "DKVideoQualityRuntime.h"
 #import "DouyinHeaders.h"
+#import <objc/runtime.h>
 
 %group DKSmartCleanPlaybackHooks
 %hook AWEPlayInteractionViewController
@@ -50,6 +51,16 @@
 - (void)setSharePanelShowed:(BOOL)showed {
     %orig;
     DKSmartCleanPageSetOverlayActive(self, showed);
+}
+
+%end
+%end
+
+%group DKSmartCleanLongPressFlagHooks
+%hook AWEPlayInteractionViewController
+- (void)setIsLongPressPanelShowing:(BOOL)showing {
+    %orig;
+    DKSmartCleanPageSetOverlayActive(self, showing);
 }
 
 %end
@@ -257,6 +268,56 @@
 %end
 %end
 
+%group DKSmartCleanModernLongPressPanelHooks
+%hook AWEModernLongPressPanelTableViewController
+- (void)viewDidDisappear:(BOOL)animated {
+    %orig;
+    DKSmartCleanPlaybackEnvironmentDidChange();
+}
+%end
+%end
+
+%group DKSmartCleanTableLongPressPanelHooks
+%hook AWELongPressPanelTableViewController
+- (void)viewDidDisappear:(BOOL)animated {
+    %orig;
+    DKSmartCleanPlaybackEnvironmentDidChange();
+}
+%end
+%end
+
+%group DKSmartCleanContentSheetHooks
+%hook DUXContentSheet
+- (void)viewDidDisappear:(BOOL)animated {
+    %orig;
+    DKSmartCleanPlaybackEnvironmentDidChange();
+}
+%end
+%end
+
+%group DKSmartCleanSharePanelHooks
+%hook AWESharePanelContainerViewController
+- (void)viewDidDisappear:(BOOL)animated {
+    %orig;
+    DKSmartCleanPlaybackEnvironmentDidChange();
+}
+%end
+%end
+
+%group DKSmartCleanLongPressManagerHooks
+%hook AWELongPressPanelManager
+- (void)dismissWithAnimation:(BOOL)animated completion:(id)completion {
+    void (^origCompletion)(void) = [completion copy];
+    void (^wrapped)(void) = ^{
+        if (origCompletion) origCompletion();
+        DKSmartCleanPlaybackEnvironmentDidChange();
+    };
+    %orig(animated, wrapped);
+    DKSmartCleanPlaybackEnvironmentDidChange();
+}
+%end
+%end
+
 %ctor {
     Class page = NSClassFromString(@"AWEPlayInteractionViewController");
     if (DKFilterMethod(page, NSSelectorFromString(@"onPlayerPause:"), "v", @[@"@"])
@@ -270,6 +331,9 @@
     }
     if (DKFilterMethod(page, NSSelectorFromString(@"setSharePanelShowed:"), "v", @[@"B"])) {
         %init(DKSmartCleanShareHooks);
+    }
+    if (DKFilterMethod(page, NSSelectorFromString(@"setIsLongPressPanelShowing:"), "v", @[@"B"])) {
+        %init(DKSmartCleanLongPressFlagHooks);
     }
     Class merge = NSClassFromString(@"AWEDPlayerViewController_Merge");
     if (DKFilterMethod(merge, NSSelectorFromString(@"setPlayerViewController:"), "v", @[@"@"])) {
@@ -329,5 +393,21 @@
     }
     if (NSClassFromString(@"AWEVideoLongPressPanelViewController")) {
         %init(DKSmartCleanPanelHooks);
+    }
+    if (NSClassFromString(@"AWEModernLongPressPanelTableViewController")) {
+        %init(DKSmartCleanModernLongPressPanelHooks);
+    }
+    if (NSClassFromString(@"AWELongPressPanelTableViewController")) {
+        %init(DKSmartCleanTableLongPressPanelHooks);
+    }
+    if (NSClassFromString(@"DUXContentSheet")) {
+        %init(DKSmartCleanContentSheetHooks);
+    }
+    if (NSClassFromString(@"AWESharePanelContainerViewController")) {
+        %init(DKSmartCleanSharePanelHooks);
+    }
+    Class longPressMgr = NSClassFromString(@"AWELongPressPanelManager");
+    if (longPressMgr && class_getInstanceMethod(longPressMgr, NSSelectorFromString(@"dismissWithAnimation:completion:"))) {
+        %init(DKSmartCleanLongPressManagerHooks);
     }
 }

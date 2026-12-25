@@ -33,6 +33,9 @@ void DKTabBarAppleNativeAssociateScrollView(UIScrollView *scrollView);
 /// 模式切换或页面切换时统一刷新（进入时绑定，离开时完整还原）。
 void DKTabBarAppleNativeRefresh(void);
 
+/// 触发托管 iOS 26 UITabBarController 的原生滚动收缩或展开（INS 底栏与悬浮玻璃底栏通用）。
+void DKTabBarAppleNativeSetMinimized(BOOL minimized);
+
 /// 只读诊断信息（包含宿主架构与公开 API 生效/限制详情）。
 NSString *DKTabBarAppleNativeStatus(void);
 

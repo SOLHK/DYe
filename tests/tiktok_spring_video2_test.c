@@ -404,12 +404,103 @@ static void test_scroll_trigger_pretension_and_rebound(void) {
                 "Motion engine ownership enum distinguishes all interaction modes");
 }
 
+static void test_continuous_stepless_direction_and_captions(void) {
+    DKTikTokContinuousState st;
+    DKTikTokContinuousReset(&st, 0);
+
+    // 1. Stepless continuous upward drag shrinks monotonically across intermediate positions.
+    DKTikTokContinuousBeginDrag(&st, 400.0);
+    double prevTarget = 0.0;
+    for (int step = 1; step <= 10; step++) {
+        double y = 400.0 - (double)step * 10.0; // drag UP 10pt per step
+        DKTikTokContinuousUpdateDrag(&st, 0.0, y, -200.0);
+        expect_cond(st.targetProgress > prevTarget + 0.05,
+                    "Continuous upward drag strictly increases targetProgress");
+        prevTarget = st.targetProgress;
+    }
+    expect_cond(st.targetProgress > 0.80 && st.targetProgress < 0.92,
+                "100pt upward drag sits at intermediate stepless target ~0.86");
+
+    // 2. Stepless continuous captions and capsule dimensions vary smoothly (NOT 2 discrete steps).
+    const double restW = 292.0, restH = 62.0, compactW = restW * kDKTikTokCompactScaleX;
+    double prevSX = 2.0, prevSY = 2.0, prevCapA = 2.0, prevCapS = 2.0;
+    double samplePs[] = {0.0, 0.15, 0.30, 0.45, 0.60, 0.75, 0.90, 1.0};
+    for (size_t i = 0; i < sizeof(samplePs) / sizeof(samplePs[0]); i++) {
+        DKTikTokNativePose pose = DKTikTokSolveContinuousPose(
+            samplePs[i], 0.0, 0.0, 0.0, restW, restH, compactW, 56.0, 12.0, 1, 1);
+        expect_cond(pose.scaleX < prevSX, "Capsule scaleX shrinks strictly monotonically");
+        expect_cond(pose.scaleY < prevSY, "Capsule scaleY shrinks strictly monotonically");
+        if (samplePs[i] <= 0.85) {
+            expect_cond(pose.captionAlpha < prevCapA, "Caption alpha fades strictly monotonically");
+            expect_cond(pose.captionScale < prevCapS, "Caption scale shrinks strictly monotonically");
+        }
+        expect_near(pose.scaleX * pose.iconCounterX, pose.scaleY * pose.iconCounterY, 1e-6,
+                    "Continuous pose preserves exact 1:1 icon aspect ratio");
+        prevSX = pose.scaleX;
+        prevSY = pose.scaleY;
+        prevCapA = pose.captionAlpha;
+        prevCapS = pose.captionScale;
+    }
+    DKTikTokNativePose midPose = DKTikTokSolveContinuousPose(0.45, 0.0, 0.0, 0.0, restW, restH, compactW, 56.0, 12.0, 1, 1);
+    expect_cond(midPose.captionAlpha > 0.30 && midPose.captionAlpha < 0.55,
+                "Caption stays steplessly visible at midpoint p=0.45");
+    expect_cond(midPose.captionScale > 0.75 && midPose.captionScale < 0.90,
+                "Caption scales steplessly at midpoint p=0.45");
+
+    // 3. Over-pull 250pt UP then reverse DOWN 6pt immediately expands with ZERO reversal debt.
+    DKTikTokContinuousReset(&st, 0);
+    DKTikTokContinuousBeginDrag(&st, 500.0);
+    DKTikTokContinuousUpdateDrag(&st, 0.0, 250.0, -900.0);
+    expect_near(st.targetProgress, 1.0, 1e-9, "Over-pull UP clamps targetProgress at 1.0");
+    expect_cond(st.targetDeform > 0.1, "Over-pull UP feeds positive rubber-band squish");
+    DKTikTokContinuousUpdateDrag(&st, 0.0, 256.0, 120.0);
+    expect_cond(st.targetProgress < 0.96, "Immediate 6pt downward reversal lowers targetProgress with zero debt");
+
+    // 4. Rapid alternating up/down drag with spring steps NEVER inverts direction.
+    DKTikTokContinuousReset(&st, 0);
+    DKTikTokContinuousBeginDrag(&st, 400.0);
+    for (int f = 0; f < 10; f++) {
+        DKTikTokContinuousUpdateDrag(&st, 0.0, 400.0 - (double)(f + 1) * 12.0, -720.0);
+        DKTikTokContinuousStep(&st, 1.0 / 60.0);
+    }
+    double pPeak = st.progress;
+    expect_cond(pPeak > 0.50, "Upward drag shrinks live progress");
+    // Reverse downward: live progress must turn around and decrease promptly.
+    for (int f = 0; f < 10; f++) {
+        DKTikTokContinuousUpdateDrag(&st, 0.0, 280.0 + (double)(f + 1) * 12.0, 720.0);
+        DKTikTokContinuousStep(&st, 1.0 / 60.0);
+    }
+    expect_cond(st.progress < pPeak - 0.30, "Downward reversal expands live progress without inversion");
+
+    // 5. Release with opposing thumb-lift jitter NEVER launches backwards.
+    DKTikTokContinuousReset(&st, 0);
+    DKTikTokContinuousBeginDrag(&st, 400.0);
+    DKTikTokContinuousUpdateDrag(&st, 0.0, 310.0, -400.0); // ~0.78 compact
+    for (int f = 0; f < 6; f++) DKTikTokContinuousStep(&st, 1.0 / 60.0);
+    double pAtRelease = st.progress;
+    int committed = DKTikTokContinuousEndDrag(&st, 110.0, 0, -1, 0); // small downward lift jitter
+    expect_cond(committed == 1, "Release at 0.78 with small jitter still commits compact");
+    expect_cond(st.velocity >= 0.0, "Release velocity never kicks backward opposite to goal");
+    for (int f = 0; f < 120; f++) {
+        DKTikTokContinuousStep(&st, 1.0 / 60.0);
+        expect_cond(st.progress >= pAtRelease - 0.01, "Settle trajectory never moves away from committed compact goal");
+    }
+    expect_cond(st.active == 0 && fabs(st.progress - 1.0) < 1e-4, "Continuous spring settles cleanly and pauses");
+
+    // 6. Direction-faithful rubber-band liftY sign (pull UP -> negative Y; pull DOWN -> positive Y).
+    DKTikTokNativePose upSquish = DKTikTokSolveContinuousPose(1.0, 0.0, 0.5, 0.0, restW, restH, compactW, 0.0, 0.0, 1, 0);
+    DKTikTokNativePose downSwell = DKTikTokSolveContinuousPose(0.0, 0.0, -0.5, 0.0, restW, restH, compactW, 0.0, 0.0, 1, 0);
+    expect_cond(upSquish.liftY < -0.3, "Upward boundary squish lifts upward (negative UIKit Y)");
+    expect_cond(downSwell.liftY > 0.3, "Downward boundary swell cushions downward (positive UIKit Y)");
+}
+
 int main(void) {
     test_video2_spring_calibration_and_symmetry();
     test_video2_seg4_empirical_fit();
     test_mid_flight_retarget_c1_and_rapid_wiggles();
     test_liquid_pose_geometry_and_stagger();
     test_scroll_trigger_pretension_and_rebound();
+    test_continuous_stepless_direction_and_captions();
     printf("PASS: tiktok_spring_video2_test (%d checks)\n", g_checks);
     return 0;
 }

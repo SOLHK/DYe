@@ -32,6 +32,10 @@ static inline BOOL DKTabBarCollapseUsesAppleNative(DKTabBarCollapseSide side) {
     return side == DKTabBarCollapseSideAppleNative;
 }
 
+static inline BOOL DKTabBarCollapseUsesNativeHostMinimize(DKTabBarCollapseSide side) {
+    return DKTabBarCollapseUsesCircleMinimize(side) || DKTabBarCollapseUsesAppleNative(side);
+}
+
 #ifdef __cplusplus
 extern "C" {
 #endif

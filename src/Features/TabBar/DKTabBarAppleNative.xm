@@ -255,6 +255,15 @@ void DKTabBarAppleNativeRefresh(void) {
     }
 }
 
+void DKTabBarAppleNativeSetMinimized(BOOL minimized) {
+    if (!NSThread.isMainThread || !DKTabBarAppleNativeActive()) return;
+    if (DKInstagramBottomDockActive()) {
+        DKInstagramDockSetAppleNativeMinimized(minimized);
+    } else if (DKGlassTabBarActive()) {
+        DKGlassTabBarSetCollapsed(minimized);
+    }
+}
+
 static id DKAppleNativeSafeKVC(id obj, NSString *key) {
     if (!obj || !key.length) return nil;
     @try {
@@ -278,15 +287,17 @@ NSString *DKTabBarAppleNativeStatus(void) {
     NSNumber *decoupled = DKAppleNativeSafeKVC(tbc, @"tabBarDecoupleEnabled");
     UIView *aweBar = DKAppleNativeSafeKVC(tbc, @"awe_tabBar");
     BOOL usingCustomDock = DKInstagramBottomDockActive() || DKGlassTabBarActive();
-    BOOL hostBlocked = (decoupled && decoupled.boolValue)
-        || (nativeBar && nativeBar.isHidden)
-        || (aweBar && (UIView *)nativeBar != aweBar)
-        || usingCustomDock;
+    BOOL managedHostReady = DKInstagramBottomDockActive()
+        ? (DKInstagramDockCollapsePlatter() != nil)
+        : (DKGlassTabBarCollapsePlatter() != nil);
+    BOOL managedMinimized = DKInstagramBottomDockActive()
+        ? (DKInstagramDockCollapsedHitView() != nil)
+        : (DKGlassTabBarCollapsedHitView() != nil);
 
     return [NSString stringWithFormat:
             @"Apple原生交互: available=%d active=%d behavior=%ld(OnScrollDown=2) "
             @"tbc=%@ nativeTabBar=%@(hidden=%d) decoupled=%@ aweBar=%@ "
-            @"scrollView=%@ vcChain=%lu customDock=%d hostLimitation=%@",
+            @"scrollView=%@ vcChain=%lu customDock=%d managedHostReady=%d minimized=%d",
             avail ? 1 : 0,
             active ? 1 : 0,
             (long)behaviorVal,
@@ -298,8 +309,8 @@ NSString *DKTabBarAppleNativeStatus(void) {
             gAppleNativeScrollView ? NSStringFromClass(gAppleNativeScrollView.class) : @"(nil)",
             (unsigned long)gAppleNativeChainCount,
             usingCustomDock ? 1 : 0,
-            hostBlocked ? @"宿主底栏已解耦(AWEFakeTabBar隐藏,可见底栏为独立AWENormalModeTabBar/子视图托管,UIKit公开API仅能驱动UITabBarController.tabBar,未使用自研动画伪装)"
-                        : @"无"];
+            managedHostReady ? 1 : 0,
+            managedMinimized ? 1 : 0];
 }
 
 #pragma mark - 非动画公开容器关联 Hooks
@@ -318,6 +329,7 @@ NSString *DKTabBarAppleNativeStatus(void) {
 - (void)setSelectedIndex:(NSUInteger)selectedIndex {
     %orig;
     if (DKTabBarAppleNativeActive()) {
+        DKTabBarAppleNativeSetMinimized(NO);
         DKTabBarAppleNativeSyncController((UITabBarController *)self);
     }
 }
@@ -325,6 +337,7 @@ NSString *DKTabBarAppleNativeStatus(void) {
 - (void)setSelectedViewController:(__kindof UIViewController *)selectedViewController {
     %orig;
     if (DKTabBarAppleNativeActive()) {
+        DKTabBarAppleNativeSetMinimized(NO);
         DKTabBarAppleNativeSyncController((UITabBarController *)self);
     }
 }

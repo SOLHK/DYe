@@ -598,6 +598,10 @@ static UIViewController *DKClearButtonPage(UIWindow *window) {
         return (DKSmartCleanIsKind(source, @"AWEUserHomeViewControllerV2") ||
                 DKSmartCleanIsKind(source, @"AWEProfileBaseContainerViewController")) ? page : nil;
     }
+    if (!page && context.feedOwner) {
+        UIViewController *current = DKFilterObject(context.feedOwner, NSSelectorFromString(@"currentInteractionController"));
+        if (current) page = current;
+    }
     // The feed's live preview has no AWEPlayInteractionViewController.
     // Only accept the actual displayed feed cell, never a live room or preload.
     UITableViewCell *cell = DKFilterObject(context.feedOwner, NSSelectorFromString(@"didDisplayFeedCell"));
@@ -918,6 +922,56 @@ BOOL DKSmartCleanIsQuickClearActiveForPage(UIViewController *page) {
 
 @end
 
+static BOOL DKClearWindowHasModalOverlayView(UIWindow *window) {
+    if (!window) return NO;
+    static NSArray<NSString *> *overlayClasses;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        overlayClasses = @[
+            @"DUXContentSheet",
+            @"AWEVideoLongPressPanelViewController",
+            @"AWEModernLongPressPanelTableViewController",
+            @"AWELongPressPanelTableViewController",
+            @"AWESharePanelContainerViewController",
+            @"DKInstagramMoreSheetView",
+        ];
+    });
+    for (UIView *sub in window.subviews) {
+        if (sub.hidden || sub.alpha <= 0.01) continue;
+        UIViewController *vc = DKSmartCleanOwningController(sub);
+        for (NSString *name in overlayClasses) {
+            Class cls = NSClassFromString(name);
+            if (!cls) continue;
+            if ([sub isKindOfClass:cls] || [vc isKindOfClass:cls]) return YES;
+        }
+    }
+    return NO;
+}
+
+static BOOL DKClearFeedHasTransientOverlay(UIWindow *window, UIViewController *owner, UIViewController *page) {
+    if (!window || !owner) return NO;
+    if (!DKSmartCleanControllerSelected(owner)) return NO;
+    DKSmartCleanWindowContext *context = [gSmartCleanWindows objectForKey:window];
+    DKSmartCleanPageSession *session = page ? DKSmartCleanSessionForPage(page, NO) : nil;
+    if (context.comment
+        || DKSmartCleanCommentIsActiveInWindow(window)
+        || DKFilterBool(page, @selector(isCommentVCShowing))
+        || DKFilterBool(page, NSSelectorFromString(@"isCommentListShowing"))
+        || DKFilterBool(page, NSSelectorFromString(@"sharePanelShowed"))
+        || DKFilterBool(page, NSSelectorFromString(@"isLongPressPanelShowing"))
+        || session.overlayActive) {
+        return owner.viewIfLoaded.window == window || !DKSmartCleanControllerUncovered(owner);
+    }
+    if (!DKSmartCleanControllerUncovered(owner)
+        || (page && !DKSmartCleanControllerUncovered(page))) {
+        return YES;
+    }
+    UIViewController *rootPresented = window.rootViewController.presentedViewController;
+    if (rootPresented && !rootPresented.isBeingDismissed) return YES;
+    if (owner.viewIfLoaded.window == window && DKClearWindowHasModalOverlayView(window)) return YES;
+    return NO;
+}
+
 static void DKClearButtonRefreshInWindow(UIWindow *window) {
     if (!window) return;
     DKClearScreenButton *button = objc_getAssociatedObject(window, &kDKClearButtonKey);
@@ -949,15 +1003,15 @@ static void DKClearButtonRefreshInWindow(UIWindow *window) {
         [window addSubview:button];
         objc_setAssociatedObject(window, &kDKClearButtonKey, button, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
-    // Comments temporarily cover the player. Keep the cleared controls
-    // owned until the same feed is uncovered, including a cancelled dismissal.
+    // Comments, long-press menus, share sheets, and transient modals temporarily
+    // cover the player. Keep the cleared controls and cleared state owned until
+    // the same feed is uncovered — only an explicit clear-button tap or real feed
+    // exit should restore controls.
     DKSmartCleanWindowContext *context = [gSmartCleanWindows objectForKey:window];
     UIViewController *activeOwner = button.feedOwner ?: DKClearOwner(button.page);
-    if (!page && button.cleared && activeOwner && (activeOwner == context.feedOwner
+    if (!page && button.cleared && activeOwner && (!context.feedOwner || activeOwner == context.feedOwner
         || DKSmartCleanIsKind(activeOwner, @"AWEAwemeDetailTableViewController"))) {
-        if ((context.comment || DKFilterBool(button.page, @selector(isCommentVCShowing))
-             || DKFilterBool(button.page, NSSelectorFromString(@"isCommentListShowing")))
-            && activeOwner.viewIfLoaded.window == window) {
+        if (DKClearFeedHasTransientOverlay(window, activeOwner, button.page)) {
             button.hidden = YES;
             return;
         }
@@ -974,7 +1028,8 @@ static void DKClearButtonRefreshInWindow(UIWindow *window) {
             return;
         }
     }
-    BOOL refreshChrome = button.page != page && button.cleared;
+    BOOL wasHidden = button.hidden;
+    BOOL refreshChrome = button.cleared && (button.page != page || (wasHidden && page != nil));
     [button applyToPage:page];
     button.hidden = page == nil;
     if (page) {
@@ -1055,6 +1110,11 @@ void DKSmartCleanQuickClearFeedDidDisappear(UIViewController *owner) {
     }
     UIViewController *activeOwner = button.feedOwner ?: DKClearOwner(button.page);
     if (activeOwner != owner) return;
+    UIWindow *window = button.window ?: owner.viewIfLoaded.window;
+    if (button.cleared && DKClearFeedHasTransientOverlay(window, owner, button.page)) {
+        button.hidden = YES;
+        return;
+    }
     [button applyToPage:nil];
     button.hidden = YES;
     DKSmartCleanScheduleRefresh(@"feed.immersive-chrome");
@@ -1327,6 +1387,9 @@ void DKSmartCleanPageSetOverlayActive(UIViewController *page, BOOL active) {
     if (active) DKSmartCleanReconcileSession(session);
     else DKSmartCleanPagePlayerEvent(page, nil, NO, NO);
     DKClearButtonRefreshInWindow(page.viewIfLoaded.window);
+    if (!active && DKPrefBool(DKKeyPlaybackClearButton)) {
+        DKSmartCleanPlaybackEnvironmentDidChange();
+    }
 }
 
 void DKSmartCleanPageDidSwitchWork(UIViewController *page, NSString *workID) {
@@ -1571,8 +1634,46 @@ static void DKSmartCleanResampleWindows(BOOL resetDeadline) {
     }
 }
 
+static void DKSmartCleanRefreshQuickClearWindows(void) {
+    if (!NSThread.isMainThread) return;
+    NSMutableSet<UIWindow *> *windows = [NSMutableSet set];
+    for (UIWindow *window in gSmartCleanWindows.keyEnumerator.allObjects) {
+        if (window) [windows addObject:window];
+    }
+    if (gSmartCleanLastWindow) [windows addObject:gSmartCleanLastWindow];
+    for (UIWindow *window in windows) {
+        DKSmartCleanWindowContext *context = [gSmartCleanWindows objectForKey:window];
+        DKClearScreenButton *button = objc_getAssociatedObject(window, &kDKClearButtonKey);
+        UIViewController *owner = context.feedOwner ?: button.feedOwner;
+        if (owner && !context.playback
+            && DKSmartCleanVisible(owner.viewIfLoaded)
+            && DKSmartCleanControllerSelected(owner)
+            && DKSmartCleanControllerUncovered(owner)) {
+            DKSmartCleanFeedOwnerDidSettle(owner);
+        }
+        DKClearButtonRefreshInWindow(window);
+    }
+}
+
 void DKSmartCleanPlaybackEnvironmentDidChange(void) {
-    if (NSThread.isMainThread && DKSmartCleanEnabled()) DKSmartCleanResampleWindows(NO);
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ DKSmartCleanPlaybackEnvironmentDidChange(); });
+        return;
+    }
+    if (DKSmartCleanEnabled()) DKSmartCleanResampleWindows(NO);
+    if (DKPrefBool(DKKeyPlaybackClearButton)) {
+        DKSmartCleanRefreshQuickClearWindows();
+        // Modal dismissal (e.g. DUXContentSheet / long-press panel) may still
+        // hold presentedViewController or overlay views on the current tick.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            DKSmartCleanRefreshQuickClearWindows();
+            if (DKSmartCleanEnabled()) DKSmartCleanResampleWindows(NO);
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            DKSmartCleanRefreshQuickClearWindows();
+        });
+    }
 }
 
 void DKSmartCleanOwnerConfigurationDidChange(NSString *owner) {
