@@ -531,6 +531,79 @@ static void test_stepless_interactive_tracking_and_micro_tugs(void) {
     expect_cond(lastHP < 0.35, "Full horizontal wake drag tracks strongly toward expanded");
     rel = DKTikTokInteractiveEnd(&drag, &sp, t + 0.008, 320.0, 0, 0, 0, 1);
     expect_cond(rel.targetCompact == 0 && rel.cancelReturn == 0, "Horizontal wake commits expanded cleanly");
+
+    // 9. Gentle 9pt micro-pull DOWN from compact produces live micro bloom AND commits EXPANDED ("微下拉都能放大")
+    DKTikTokSpringReset(&sp, 1);
+    DKTikTokInteractiveBegin(&drag, &sp, 100.0, 0.0);
+    t = 100.0;
+    for (int i = 1; i <= 12; i++) {
+        t += 1.0 / 120.0;
+        double y = (double)i * 0.75; // +9.0pt gentle downward micro-pull (~90 pt/s)
+        s = DKTikTokInteractiveStep(&drag, 0.0, y, 90.0, -y, t);
+    }
+    expect_cond(s.shouldUpdate == 1 && s.progress < 0.94 && s.progress > 0.78,
+                "9pt micro-pull down from compact yields immediate visible stepless expansion");
+    expect_cond(s.micro < -0.15, "9pt micro-pull down produces negative elastic cushion/bloom micro");
+    rel = DKTikTokInteractiveEnd(&drag, &sp, t + 0.008, 70.0, -1, 0, 0, 1);
+    expect_cond(rel.targetCompact == 0 && rel.cancelReturn == 0 && rel.plan.needsAnimation == 1,
+                "9pt micro-pull down from compact commits cleanly to expanded");
+
+    // 10. Gentle 9pt micro-lift UP from expanded produces live buoyant lift AND commits COMPACT ("微提都能缩小")
+    DKTikTokSpringReset(&sp, 0);
+    DKTikTokInteractiveBegin(&drag, &sp, 110.0, 0.0);
+    t = 110.0;
+    for (int i = 1; i <= 12; i++) {
+        t += 1.0 / 120.0;
+        double y = -(double)i * 0.75; // -9.0pt gentle upward micro-lift (~90 pt/s)
+        s = DKTikTokInteractiveStep(&drag, 0.0, y, -90.0, -y, t);
+    }
+    expect_cond(s.shouldUpdate == 1 && s.progress > 0.06 && s.progress < 0.22,
+                "9pt micro-lift up from expanded yields immediate visible stepless shrink");
+    expect_cond(s.micro > 0.15, "9pt micro-lift up produces positive buoyant lift micro");
+    rel = DKTikTokInteractiveEnd(&drag, &sp, t + 0.008, -70.0, -1, 0, 0, 1);
+    expect_cond(rel.targetCompact == 1 && rel.cancelReturn == 0 && rel.plan.needsAnimation == 1,
+                "9pt micro-lift up from expanded commits cleanly to compact");
+
+    // 11. Zero-debt reversal after 200pt boundary over-pull (first 12pt reversal moves bar immediately!)
+    DKTikTokSpringReset(&sp, 1);
+    DKTikTokInteractiveBegin(&drag, &sp, 120.0, 0.0);
+    t = 120.0;
+    for (int i = 1; i <= 20; i++) {
+        t += 1.0 / 120.0;
+        double y = -(double)i * 10.0; // -200pt upward over-pull past compact boundary
+        s = DKTikTokInteractiveStep(&drag, 0.0, y, -1200.0, -y, t);
+    }
+    expect_cond(s.progress >= 1.0 && s.progress <= 1.08, "Heavy upward over-pull stays softly bounded");
+    for (int i = 1; i <= 4; i++) {
+        t += 1.0 / 120.0;
+        double y = -200.0 + (double)i * 3.5; // +14pt immediate downward reversal
+        s = DKTikTokInteractiveStep(&drag, 0.0, y, 420.0, -y, t);
+    }
+    expect_cond(s.progress < 0.90, "Zero-debt reversal moves bar immediately on first 14pt back-pull");
+
+    // 12. Fast swipe then finger hold still: DKTikTokInteractiveAdvance catches up and settles cleanly
+    DKTikTokSpringReset(&sp, 0);
+    DKTikTokInteractiveBegin(&drag, &sp, 130.0, 0.0);
+    t = 130.0;
+    for (int i = 1; i <= 2; i++) {
+        t += 1.0 / 120.0;
+        double y = -(double)i * 26.0; // -52pt sudden fast swipe in 16.7ms
+        s = DKTikTokInteractiveStep(&drag, 0.0, y, -2200.0, -y, t);
+    }
+    expect_cond(DKTikTokInteractiveNeedsCatchUp(&drag) == 1, "Fast swipe leaves active catch-up motion while finger held");
+    expect_cond(s.progress > 0.20 && s.progress < 0.95, "Fast swipe animates progressively rather than 1-frame teleport");
+    int steps = 0;
+    while (DKTikTokInteractiveNeedsCatchUp(&drag) && steps < 60) {
+        t += 1.0 / 120.0;
+        s = DKTikTokInteractiveAdvance(&drag, t);
+        expect_cond(s.shouldUpdate == 1 && isfinite(s.progress) && s.progress >= -0.10 && s.progress <= 1.10,
+                    "Hold catch-up advance stays finite and bounded");
+        steps++;
+    }
+    expect_cond(steps >= 3 && steps < 60 && DKTikTokInteractiveNeedsCatchUp(&drag) == 0,
+                "Hold catch-up settles smoothly within ~300ms and stops DisplayLink");
+    expect_cond(drag.visualProgress >= 0.99 && drag.visualProgress <= 1.06,
+                "Hold catch-up finishes cleanly at target progress");
 }
 
 int main(void) {

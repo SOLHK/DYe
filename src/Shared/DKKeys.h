@@ -728,6 +728,7 @@ static NSString *const DKKeyLeftSwipeProfileDefaultWorks = @"DYKillerLeftSwipePr
 #pragma mark - 功能组：调试工具
 
 static NSString *const DKKeyDebugInspectorEnabled = @"DYKillerDebugInspectorEnabled";
+static NSString *const DKKeyDebugExportLog = @"DYKillerDebugExportLog";
 static NSString *const DKKeyDebugAudioProbeEnabled = @"DYKillerDebugAudioProbeEnabled";
 
 #endif /* DKKeys_h */

@@ -37,10 +37,11 @@ static const double kDKTikTokReversalDistance = 10.0;
 static const double kDKTikTokFlickProjection = 0.045;
 static const double kDKTikTokVerticalRatio = 1.2;
 
-static const double kDKTikTokSlowStrokePts = 72.0;
-static const double kDKTikTokFastStrokePts = 46.0;
-static const double kDKTikTokMicroOvertravelUp = 0.045;
-static const double kDKTikTokMicroOvertravelDown = 0.055;
+static const double kDKTikTokSlowStrokePts = 64.0;
+static const double kDKTikTokFastStrokePts = 40.0;
+static const double kDKTikTokMicroOvertravelUp = 0.048;
+static const double kDKTikTokMicroOvertravelDown = 0.065;
+static const double kDKTikTokMicroCommitPts = 7.5;
 
 typedef struct {
     double x0;               // Progress at t0 (0 = MAX expanded, 1 = MIN compact; may slightly overshoot)
@@ -101,11 +102,13 @@ typedef struct {
     double anchorProgress;   // Progress at touch-down (clamped [0, 1])
     double startY;           // Initial gesture Y
     double lastY;            // Previous gesture Y
-    double lastTime;         // Previous sample timestamp (seconds)
+    double lastTime;         // Previous touch sample timestamp (seconds)
+    double lastEvalTime;     // Previous spring integration timestamp (seconds)
     double totalTravel;      // Cumulative |dy| traveled in this gesture (pt)
     double signedTravel;     // Net displacement (effY - startY)
     double extremeUpY;       // Most negative Y reached (finger up)
     double extremeDownY;     // Most positive Y reached (finger down)
+    double dirStartY;        // Y coordinate where current monotonic run began
     double fingerVelY;       // Filtered vertical finger velocity (pt/s; <0 up, >0 down)
     double recentSpeed;      // Fast-attack, short-decay speed envelope (pt/s)
     double peakSpeed;        // Peak speed observed during gesture (pt/s)
@@ -113,10 +116,13 @@ typedef struct {
     double overUpPts;        // Over-pull distance (pt) past compact=1 boundary
     double overDownPts;      // Over-pull distance (pt) past expanded=0 boundary
     double microPullPts;     // Signed micro pull in [-36, +36] pt (>0 lift up, <0 pull down)
-    double visualProgress;   // Live displayed stepless progress (may slightly overtravel)
+    double targetProgress;   // Live continuous spring goal (rawProgress + bounded rubber-band)
+    double targetMicro;      // Live micro-lift/pull spring goal
+    double visualProgress;   // Live displayed stepless progress (2nd-order spring output)
     double visualVelocity;   // Live displayed progress velocity (units/sec)
-    double visualMicro;      // Live displayed micro-lift/pull channel [-0.90, +1.00]
+    double visualMicro;      // Live displayed micro-lift/pull channel [-0.95, +1.00]
     double visualMicroVel;   // Live displayed micro velocity (units/sec)
+    double lastHudProgress;  // Last emitted calm HUD progress
     int lastDir;             // -1 = finger up (toward compact), +1 = finger down (toward expand), 0 = none
     int reversed;            // 1 if gesture reversed direction mid-drag
 } DKTikTokInteractiveDrag;
@@ -424,17 +430,17 @@ static inline DKTikTokNativePose DKTikTokSolveInteractivePose(double progress,
     double sy = 1.0 + (compactSy - 1.0) * p;
 
     // Asymmetric C1 micro-lift (>0: buoyant upward float + gentle vertical stretch / horizontal draw-in)
-    // and micro-pull (<0: soft downward cushion + gentle vertical compression / horizontal bloom).
+    // and micro-pull (<0: soft downward cushion + elastic horizontal bloom).
     double liftY = 0.0;
     double iconFollowY = 0.0;
     if (fabs(m) > 1e-5) {
         double m2 = m * m;
-        double microSx = DKTikTokClamp(1.0 - 0.017 * m + 0.003 * m2, 0.96, 1.035);
-        double microSy = DKTikTokClamp(1.0 + 0.029 * m - 0.004 * m2, 0.95, 1.040);
+        double microSx = DKTikTokClamp(1.0 - 0.021 * m + 0.003 * m2, 0.955, 1.042);
+        double microSy = DKTikTokClamp(1.0 + 0.032 * m - 0.004 * m2, 0.945, 1.045);
         sx *= microSx;
         sy *= microSy;
-        liftY = DKTikTokClamp(-3.15 * m - 0.55 * m2, -4.0, 3.2);
-        iconFollowY = DKTikTokClamp(-0.85 * m * (1.0 - 0.35 * p01), -1.0, 0.9);
+        liftY = DKTikTokClamp(-3.45 * m - 0.50 * m2, -4.2, 3.3);
+        iconFollowY = DKTikTokClamp(-0.95 * m * (1.0 - 0.35 * p01), -1.1, 1.0);
     }
 
     pose.scaleX = DKTikTokClamp(sx, 0.35, 1.15);
@@ -495,23 +501,107 @@ static inline DKTikTokNativePose DKTikTokSolveNativePose(double progress,
                                         showLabels, hideBadgeWhenCompact);
 }
 
-// --- Stepless Interactive Tracking + Multi-Regime GPU Release ---
+// --- Stepless 2nd-Order Fluid Interactive Tracking + Multi-Regime GPU Release ---
 
 static inline double DKTikTokMicroCurve(double pullPts) {
     if (!isfinite(pullPts) || pullPts == 0.0) return 0.0;
     if (pullPts > 0.0) {
-        double s = pullPts / 22.0;
-        return tanh(0.90 * s + 0.14 * s * tanh(s));
+        double s = pullPts / 20.0;
+        return tanh(0.95 * s + 0.14 * s * tanh(s));
     }
-    double d = (-pullPts) / 20.0;
-    const double kDown = (0.90 / 22.0) * 20.0 / 0.86;
-    return -0.86 * tanh(kDown * d + 0.10 * d * tanh(d));
+    double d = (-pullPts) / 19.0;
+    const double kDown = (0.95 / 20.0) * 19.0 / 0.88;
+    return -0.88 * tanh(kDown * d + 0.10 * d * tanh(d));
 }
 
 static inline void DKTikTokInteractiveReset(DKTikTokInteractiveDrag *d) {
     if (!d) return;
     DKTikTokInteractiveDrag zero = {0};
     *d = zero;
+}
+
+static inline double DKTikTokInteractiveComputeHUDProgress(const DKTikTokInteractiveDrag *d) {
+    if (!d) return 0.0;
+    double p01 = DKTikTokClamp(d->visualProgress, 0.0, 1.0);
+    double hudP = p01;
+    if (!d->caughtMotion && (d->anchorProgress <= 0.001 || d->anchorProgress >= 0.999)) {
+        double distFromAnchor = fabs(p01 - d->anchorProgress);
+        if (distFromAnchor <= 0.12) {
+            hudP = d->anchorProgress;
+        } else {
+            double blend = DKTikTokSmoothstep(0.12, 0.34, distFromAnchor);
+            hudP = d->anchorProgress + (p01 - d->anchorProgress) * blend;
+        }
+    }
+    return DKTikTokClamp(hudP, 0.0, 1.0);
+}
+
+static inline int DKTikTokInteractiveNeedsCatchUp(const DKTikTokInteractiveDrag *d) {
+    if (!d || !d->active || !d->verticalLocked) return 0;
+    return (fabs(d->visualProgress - d->targetProgress) > 0.0008
+            || fabs(d->visualVelocity) > 0.015
+            || fabs(d->visualMicro - d->targetMicro) > 0.002
+            || fabs(d->visualMicroVel) > 0.02) ? 1 : 0;
+}
+
+// Integrate live visual (progress, micro) toward (targetProgress, targetMicro) using exact
+// closed-form 2nd-order spring physics with bounded velocity feedforward:
+//   - Slow stepless drag & micro-lift/pull: critically smooth tracking (omega ~64, zeta ~0.98)
+//     for instant zero-lag response from the very first 0.5pt and strict monotonic modulation.
+//   - Fast swipe / rapid wiggle: lively Video 2 interactive spring (omega ~64, zeta ~0.78) with
+//     bounded target-velocity coupling so rapid wiggles hit full amplitude with zero stutter,
+//     while never teleporting in a single frame.
+//   - Finger hold catch-up (activeTouch == 0): pure 2nd-order spring (omega ~48, zeta ~0.80)
+//     coasting smoothly into targetProgress with subtle organic bounce.
+static inline void DKTikTokInteractiveIntegrateSpring(DKTikTokInteractiveDrag *d,
+                                                      double dt,
+                                                      double fingerProgVel,
+                                                      int activeTouch) {
+    if (!d || dt <= 1e-6) return;
+    double speedEnv = fmax(fabs(d->fingerVelY), d->recentSpeed * 0.85);
+    double fastMix = DKTikTokSmoothstep(220.0, 920.0, speedEnv);
+
+    double omegaP, zetaP, omegaM, zetaM;
+    double effGoalP = d->targetProgress;
+    if (activeTouch) {
+        omegaP = 64.0 + (72.0 - 64.0) * fastMix;
+        zetaP  = 0.98 + (0.80 - 0.98) * fastMix;
+        omegaM = 58.0 + (50.0 - 58.0) * fastMix;
+        zetaM  = 0.94 + (0.84 - 0.94) * fastMix;
+
+        double errP = d->targetProgress - d->visualProgress;
+        if (isfinite(fingerProgVel) && errP * fingerProgVel > 0.0) {
+            double capV = DKTikTokClamp(fingerProgVel, -32.0, 32.0);
+            if ((errP > 0.0 && d->visualVelocity < capV)
+                || (errP < 0.0 && d->visualVelocity > capV)) {
+                double velBlend = 0.78 * (0.30 + 0.70 * fastMix);
+                d->visualVelocity += (capV - d->visualVelocity) * velBlend;
+            }
+        }
+        if (isfinite(fingerProgVel) && d->targetProgress > 0.001 && d->targetProgress < 0.999) {
+            double ff = 0.62 * fastMix + 0.25 * (1.0 - fastMix);
+            double lead = DKTikTokClamp((2.0 * zetaP * ff / omegaP) * fingerProgVel, -0.15, 0.15);
+            effGoalP = DKTikTokClamp(d->targetProgress + lead, -0.10, 1.10);
+        }
+    } else {
+        omegaP = 48.0;
+        zetaP  = 0.80;
+        omegaM = 46.0;
+        zetaM  = 0.84;
+    }
+
+    double nextP = effGoalP, nextVP = 0.0;
+    DKTikTokSpringEvalChannel(d->visualProgress, d->visualVelocity, effGoalP,
+                              omegaP, zetaP, dt, &nextP, &nextVP);
+    double nextM = d->targetMicro, nextVM = 0.0;
+    DKTikTokSpringEvalChannel(d->visualMicro, d->visualMicroVel, d->targetMicro,
+                              omegaM, zetaM, dt, &nextM, &nextVM);
+
+    double velLimit = activeTouch ? 28.0 : 18.0;
+    d->visualProgress = DKTikTokClamp(nextP, -0.10, 1.10);
+    d->visualVelocity = DKTikTokClamp(nextVP, -velLimit, velLimit);
+    d->visualMicro = DKTikTokClamp(nextM, -1.0, 1.0);
+    d->visualMicroVel = DKTikTokClamp(nextVM, -10.0, 10.0);
 }
 
 // Begin stepless interactive tracking, catching any in-flight GPU spring mid-air with C1 continuity.
@@ -543,6 +633,7 @@ static inline void DKTikTokInteractiveBegin(DKTikTokInteractiveDrag *d,
     }
 
     double clampedP = DKTikTokClamp(pNow, 0.0, 1.0);
+    double tNow = isfinite(now) ? now : 0.0;
     d->active = 1;
     d->verticalLocked = 0;
     d->caughtMotion = caught;
@@ -550,19 +641,58 @@ static inline void DKTikTokInteractiveBegin(DKTikTokInteractiveDrag *d,
     d->anchorProgress = clampedP;
     d->startY = y0;
     d->lastY = y0;
-    d->lastTime = isfinite(now) ? now : 0.0;
+    d->lastTime = tNow;
+    d->lastEvalTime = tNow;
     d->extremeUpY = y0;
     d->extremeDownY = y0;
+    d->dirStartY = y0;
     d->rawProgress = clampedP;
-    d->visualProgress = DKTikTokClamp(pNow, -0.08, 1.08);
+    d->targetProgress = DKTikTokClamp(pNow, -0.08, 1.08);
+    d->targetMicro = DKTikTokClamp(mNow, -0.95, 1.0);
+    d->visualProgress = d->targetProgress;
     d->visualVelocity = DKTikTokClamp(vNow, -14.0, 14.0);
-    d->visualMicro = DKTikTokClamp(mNow, -0.95, 1.0);
+    d->visualMicro = d->targetMicro;
     d->visualMicroVel = DKTikTokClamp(mvNow, -8.0, 8.0);
+    d->lastHudProgress = clampedP;
 }
 
-// Feed a live finger sample during stepless vertical dragging ("无极调节 + 微提/微拉 + 慢滑 + 快滑跟手").
+// Advance the 2nd-order interactive catch-up spring while the finger stays held down
+// (e.g. fast swipe then finger pauses on screen like Video 2 F54..F66).
+static inline DKTikTokInteractiveSample DKTikTokInteractiveAdvance(DKTikTokInteractiveDrag *d,
+                                                                   double now) {
+    DKTikTokInteractiveSample out = {0, 0.0, 0.0, 0.0, 0.0};
+    if (!d || !d->active || !d->verticalLocked) return out;
+    if (!DKTikTokInteractiveNeedsCatchUp(d)) return out;
+
+    double dt = 1.0 / 120.0;
+    if (isfinite(now) && d->lastEvalTime > 0.0) {
+        if (now <= d->lastEvalTime + 1e-5) return out;
+        dt = DKTikTokClamp(now - d->lastEvalTime, 1.0 / 240.0, 0.05);
+        d->lastEvalTime = now;
+    }
+
+    // Gently decay stale finger speed if finger has paused while held still.
+    if (isfinite(now) && d->lastTime > 0.0 && (now - d->lastTime) > 0.025) {
+        double decay = exp(-dt / 0.045);
+        d->fingerVelY *= decay;
+        d->recentSpeed *= exp(-dt / 0.065);
+    }
+
+    DKTikTokInteractiveIntegrateSpring(d, dt, 0.0, 0);
+
+    double hudP = DKTikTokInteractiveComputeHUDProgress(d);
+    d->lastHudProgress = hudP;
+    out.shouldUpdate = 1;
+    out.progress = d->visualProgress;
+    out.micro = d->visualMicro;
+    out.hudProgress = hudP;
+    out.speedPts = fabs(d->fingerVelY);
+    return out;
+}
+
+// Feed a live finger sample during stepless vertical dragging ("无极调节 + 微提/微拉 + 慢滑 + 视频2快滑跟手").
 //   - y < startY means finger moving UP (toward compact = 1.0, micro > 0 buoyant lift).
-//   - y > startY means finger moving DOWN (toward expanded = 0.0, micro < 0 cushion pull).
+//   - y > startY means finger moving DOWN (toward expanded = 0.0, micro < 0 elastic bloom / cushion).
 static inline DKTikTokInteractiveSample DKTikTokInteractiveStep(DKTikTokInteractiveDrag *d,
                                                                 double dx, double y,
                                                                 double velY, double scrollDeltaY,
@@ -591,12 +721,24 @@ static inline DKTikTokInteractiveSample DKTikTokInteractiveStep(DKTikTokInteract
         }
     }
 
-    double dt = 1.0 / 120.0;
+    double dtTouch = 1.0 / 120.0;
     if (isfinite(timestamp) && d->lastTime > 0.0 && timestamp > d->lastTime + 1e-5) {
-        dt = DKTikTokClamp(timestamp - d->lastTime, 1.0 / 240.0, 0.08);
+        dtTouch = DKTikTokClamp(timestamp - d->lastTime, 1.0 / 240.0, 0.08);
         d->lastTime = timestamp;
     } else if (isfinite(timestamp) && d->lastTime <= 0.0) {
         d->lastTime = timestamp;
+    }
+
+    double dtEval = dtTouch;
+    if (isfinite(timestamp) && d->lastEvalTime > 0.0) {
+        if (timestamp > d->lastEvalTime + 1e-5) {
+            dtEval = DKTikTokClamp(timestamp - d->lastEvalTime, 1.0 / 240.0, 0.05);
+            d->lastEvalTime = timestamp;
+        } else {
+            dtEval = 1.0 / 240.0;
+        }
+    } else if (isfinite(timestamp)) {
+        d->lastEvalTime = timestamp;
     }
 
     double stepY = effY - d->lastY;
@@ -607,30 +749,37 @@ static inline DKTikTokInteractiveSample DKTikTokInteractiveStep(DKTikTokInteract
     if (effY > d->extremeDownY) d->extremeDownY = effY;
 
     // Track true instantaneous vertical velocity cleanly across touch-contact -> UIPan handoff.
-    double instVel = (fabs(stepY) > 1e-4 && dt >= 1.0 / 240.0)
-        ? DKTikTokClamp(stepY / dt, -2800.0, 2800.0)
+    double instVel = (fabs(stepY) > 1e-4 && dtTouch >= 1.0 / 240.0)
+        ? DKTikTokClamp(stepY / dtTouch, -2800.0, 2800.0)
         : DKTikTokClamp(velY, -2800.0, 2800.0);
     if (fabs(velY) > 15.0 && (velY * instVel > 0.0 || fabs(stepY) <= 1e-4)) {
         instVel = 0.65 * instVel + 0.35 * DKTikTokClamp(velY, -2800.0, 2800.0);
     }
-    double velAlpha = 1.0 - exp(-dt / 0.010);
-    d->fingerVelY += (instVel - d->fingerVelY) * velAlpha;
+    if (d->lastDir == 0 && fabs(d->fingerVelY) < 1e-4) {
+        d->fingerVelY = instVel;
+    } else {
+        double velTau = (instVel * d->fingerVelY < 0.0) ? 0.005 : 0.010;
+        double velAlpha = 1.0 - exp(-dtTouch / velTau);
+        d->fingerVelY += (instVel - d->fingerVelY) * velAlpha;
+    }
     double absSpeed = fabs(d->fingerVelY);
     if (absSpeed > d->peakSpeed) d->peakSpeed = absSpeed;
     if (absSpeed > d->recentSpeed) {
         d->recentSpeed = absSpeed;
     } else {
-        d->recentSpeed *= exp(-dt / 0.055);
+        d->recentSpeed *= exp(-dtTouch / 0.055);
     }
 
-    // Track reversal cleanly (~1.5pt threshold so rapid Video 2 wiggles flip within 1 frame).
-    if (fabs(stepY) >= 0.15) {
+    // Track monotonic direction and reversal (~1.2pt turnaround for crisp Video 2 wiggles).
+    if (fabs(stepY) >= 0.12) {
         int dir = stepY < 0.0 ? -1 : 1;
         if (d->lastDir == 0) {
             d->lastDir = dir;
+            d->dirStartY = d->startY;
         } else if (dir != d->lastDir) {
             double revDist = (dir > 0) ? (effY - d->extremeUpY) : (d->extremeDownY - effY);
-            if (revDist >= 1.5) {
+            if (revDist >= 1.2) {
+                d->dirStartY = (dir > 0) ? d->extremeUpY : d->extremeDownY;
                 d->lastDir = dir;
                 d->reversed = 1;
                 if (dir > 0) d->extremeDownY = effY;
@@ -640,42 +789,36 @@ static inline DKTikTokInteractiveSample DKTikTokInteractiveStep(DKTikTokInteract
     }
 
     // Speed-adaptive stepless stroke:
-    //   - Slow drag (<260 pt/s): 72pt precise stepless control ("慢滑无极调节").
-    //   - Fast swipe / wiggle (>=950 pt/s): tightens smoothly to 46pt ("视频2 快滑跟手").
-    double fastMix = DKTikTokSmoothstep(240.0, 920.0, fmax(absSpeed, d->recentSpeed * 0.80));
+    //   - Slow drag (<220 pt/s): 64pt precise stepless control ("慢滑无极调节").
+    //   - Fast swipe / wiggle (>=920 pt/s): tightens smoothly to 40pt ("视频2 指哪打哪").
+    double fastMix = DKTikTokSmoothstep(220.0, 920.0, fmax(absSpeed, d->recentSpeed * 0.85));
     double effStroke = kDKTikTokSlowStrokePts + (kDKTikTokFastStrokePts - kDKTikTokSlowStrokePts) * fastMix;
 
-    // Incremental stepless progress with zero-debt boundary rubber-band overtravel.
+    // Incremental stepless progress with ZERO-DEBT reversal (never locks behind accumulated over-pull!).
     double dp = (-stepY) / effStroke;
     if (dp > 0.0) {
-        // Finger moving UP (toward compact = 1.0): unwind any downward boundary pull first.
+        // Finger moving UP (toward compact = 1.0): immediately release any downward over-pull (zero debt!).
         if (d->overDownPts > 0.0) {
-            double unwind = fmin(d->overDownPts, -stepY);
-            d->overDownPts -= unwind;
-            double remUp = (-stepY) - unwind;
-            dp = remUp / effStroke;
+            d->overDownPts = fmax(0.0, d->overDownPts - (-stepY) * 8.0);
         }
         double nextRaw = d->rawProgress + dp;
         if (nextRaw > 1.0) {
             double excessPts = (nextRaw - 1.0) * effStroke;
             d->rawProgress = 1.0;
-            d->overUpPts = DKTikTokClamp(d->overUpPts + excessPts, 0.0, 90.0);
+            d->overUpPts = DKTikTokClamp(d->overUpPts + excessPts, 0.0, 40.0);
         } else {
             d->rawProgress = DKTikTokClamp(nextRaw, 0.0, 1.0);
         }
     } else if (dp < 0.0) {
-        // Finger moving DOWN (toward expanded = 0.0): unwind any upward boundary pull first.
+        // Finger moving DOWN (toward expanded = 0.0): immediately release any upward over-pull (zero debt!).
         if (d->overUpPts > 0.0) {
-            double unwind = fmin(d->overUpPts, stepY);
-            d->overUpPts -= unwind;
-            double remDown = stepY - unwind;
-            dp = (-remDown) / effStroke;
+            d->overUpPts = fmax(0.0, d->overUpPts - stepY * 8.0);
         }
         double nextRaw = d->rawProgress + dp;
         if (nextRaw < 0.0) {
             double excessPts = (-nextRaw) * effStroke;
             d->rawProgress = 0.0;
-            d->overDownPts = DKTikTokClamp(d->overDownPts + excessPts, 0.0, 90.0);
+            d->overDownPts = DKTikTokClamp(d->overDownPts + excessPts, 0.0, 40.0);
         } else {
             d->rawProgress = DKTikTokClamp(nextRaw, 0.0, 1.0);
         }
@@ -683,65 +826,44 @@ static inline DKTikTokInteractiveSample DKTikTokInteractiveStep(DKTikTokInteract
 
     double targetProgress = d->rawProgress;
     if (d->overUpPts > 0.0) {
-        targetProgress = 1.0 + kDKTikTokMicroOvertravelUp * tanh(d->overUpPts / 26.0);
+        targetProgress = 1.0 + kDKTikTokMicroOvertravelUp * tanh(d->overUpPts / 22.0);
     } else if (d->overDownPts > 0.0) {
-        targetProgress = -kDKTikTokMicroOvertravelDown * tanh(d->overDownPts / 26.0);
+        targetProgress = -kDKTikTokMicroOvertravelDown * tanh(d->overDownPts / 22.0);
     }
+    d->targetProgress = targetProgress;
 
-    // Continuous micro-lift (>0) / micro-pull (<0) elastic response:
-    //   - 100% tactile during small pulls (0..12pt) and boundary over-pulls ("微微提 / 微微拉").
-    //   - Smoothly hands off during full macro transition so fast swipes stay centered & crisp.
+    // Continuous micro-lift (>0) / micro-pull (<0) elastic deformation:
+    //   - 100% alive from the very first 0.5pt ("微微提 / 微微拉") and at boundary over-pulls.
+    //   - Smoothly blends away during large macro travel so fast swipes stay centered & crisp.
     if (d->overUpPts > 0.0) {
         d->microPullPts = DKTikTokClamp(d->overUpPts, 0.0, 36.0);
     } else if (d->overDownPts > 0.0) {
         d->microPullPts = DKTikTokClamp(-d->overDownPts, -36.0, 0.0);
     } else {
         double pullStep = -stepY;
-        if (pullStep * d->microPullPts < 0.0) pullStep *= 2.2;
+        if (pullStep * d->microPullPts < 0.0) pullStep *= 2.5;
         d->microPullPts = DKTikTokClamp(d->microPullPts + pullStep, -36.0, 36.0);
     }
     double rawMicro = DKTikTokMicroCurve(d->microPullPts);
     double macroTravel = fabs(d->rawProgress - d->anchorProgress);
-    double overEnergy = DKTikTokSmoothstep(0.0, 12.0, fmax(d->overUpPts, d->overDownPts));
-    double restWindow = 1.0 - DKTikTokSmoothstep(0.08, 0.42, macroTravel);
-    double slowGlide = 0.16 * (1.0 - fastMix) * (1.0 - DKTikTokSmoothstep(0.55, 0.92, macroTravel));
+    double overEnergy = DKTikTokSmoothstep(0.0, 10.0, fmax(d->overUpPts, d->overDownPts));
+    double restWindow = 1.0 - DKTikTokSmoothstep(0.08, 0.44, macroTravel);
+    double slowGlide = 0.18 * (1.0 - fastMix) * (1.0 - DKTikTokSmoothstep(0.55, 0.92, macroTravel));
     double microWeight = fmax(overEnergy, fmax(restWindow, slowGlide));
-    // Compact rest uses slightly calmer micro amplitude (0.78x) so small pill feels refined.
-    double endScale = (d->rawProgress > 0.65) ? 0.78 : 1.0;
-    double targetMicro = rawMicro * microWeight * endScale;
+    double endScale = (d->rawProgress > 0.65) ? 0.80 : 1.0;
+    d->targetMicro = rawMicro * microWeight * endScale;
 
-    // Ultra-low-latency velocity-adaptive tracking filter (silky on slow drag, ~4ms glued on fast swipe).
-    double tauP = 0.011 + (0.004 - 0.011) * fastMix;
-    double tauM = 0.016 + (0.008 - 0.016) * fastMix;
-    double alphaP = 1.0 - exp(-dt / tauP);
-    double alphaM = 1.0 - exp(-dt / tauM);
+    // Step exact analytical 2nd-order tracking spring toward (targetProgress, targetMicro).
+    double fingerProgVel = DKTikTokClamp((-d->fingerVelY) / effStroke, -32.0, 32.0);
+    DKTikTokInteractiveIntegrateSpring(d, dtEval, fingerProgVel, 1);
 
-    double prevP = d->visualProgress;
-    double prevM = d->visualMicro;
-    d->visualProgress += (targetProgress - d->visualProgress) * alphaP;
-    d->visualMicro += (targetMicro - d->visualMicro) * alphaM;
-    double instVP = DKTikTokClamp((d->visualProgress - prevP) / dt, -14.0, 14.0);
-    double instVM = DKTikTokClamp((d->visualMicro - prevM) / dt, -10.0, 10.0);
-    d->visualVelocity += (instVP - d->visualVelocity) * (1.0 - exp(-dt / 0.012));
-    d->visualMicroVel += (instVM - d->visualMicroVel) * (1.0 - exp(-dt / 0.016));
-
-    // Calm HUD progress: holds steady during pure micro-tugs (<12% travel), then glides smoothly.
-    double p01 = DKTikTokClamp(d->visualProgress, 0.0, 1.0);
-    double hudP = p01;
-    if (!d->caughtMotion && (d->anchorProgress <= 0.001 || d->anchorProgress >= 0.999)) {
-        double distFromAnchor = fabs(p01 - d->anchorProgress);
-        if (distFromAnchor <= 0.14) {
-            hudP = d->anchorProgress;
-        } else {
-            double blend = DKTikTokSmoothstep(0.14, 0.36, distFromAnchor);
-            hudP = d->anchorProgress + (p01 - d->anchorProgress) * blend;
-        }
-    }
+    double hudP = DKTikTokInteractiveComputeHUDProgress(d);
+    d->lastHudProgress = hudP;
 
     out.shouldUpdate = 1;
     out.progress = d->visualProgress;
     out.micro = d->visualMicro;
-    out.hudProgress = DKTikTokClamp(hudP, 0.0, 1.0);
+    out.hudProgress = hudP;
     out.speedPts = absSpeed;
     return out;
 }
@@ -762,33 +884,41 @@ static inline DKTikTokInteractiveSample DKTikTokInteractiveHorizontalStep(DKTikT
     } else if (isfinite(timestamp) && d->lastTime <= 0.0) {
         d->lastTime = timestamp;
     }
+    double dtEval = dt;
+    if (isfinite(timestamp) && d->lastEvalTime > 0.0) {
+        if (timestamp > d->lastEvalTime + 1e-5) {
+            dtEval = DKTikTokClamp(timestamp - d->lastEvalTime, 1.0 / 240.0, 0.05);
+            d->lastEvalTime = timestamp;
+        } else {
+            dtEval = 1.0 / 240.0;
+        }
+    } else if (isfinite(timestamp)) {
+        d->lastEvalTime = timestamp;
+    }
     double spd = isfinite(speedPts) ? fabs(speedPts) : 0.0;
     d->fingerVelY = spd; // positive = toward expanded (0.0)
     if (spd > d->peakSpeed) d->peakSpeed = spd;
     d->recentSpeed = fmax(spd, d->recentSpeed * exp(-dt / 0.055));
     d->totalTravel = fmax(d->totalTravel, isfinite(strokePts) ? fabs(strokePts) : 0.0);
     d->verticalLocked = 1;
+    d->lastDir = 1;
 
-    double targetP = d->anchorProgress * (1.0 - frac);
-    double targetMicro = 0.22 * sin(3.14159265358979323846 * frac);
-    double prevP = d->visualProgress;
-    double prevM = d->visualMicro;
-    double alpha = 1.0 - exp(-dt / 0.010);
-    d->rawProgress = targetP;
-    d->visualProgress += (targetP - d->visualProgress) * alpha;
-    d->visualMicro += (targetMicro - d->visualMicro) * alpha;
-    d->visualVelocity = DKTikTokClamp((d->visualProgress - prevP) / dt, -12.0, 12.0);
-    d->visualMicroVel = DKTikTokClamp((d->visualMicro - prevM) / dt, -8.0, 8.0);
+    d->rawProgress = d->anchorProgress * (1.0 - frac);
+    d->targetProgress = d->rawProgress;
+    d->targetMicro = 0.22 * sin(3.14159265358979323846 * frac);
+    DKTikTokInteractiveIntegrateSpring(d, dtEval, -DKTikTokClamp(spd / 52.0, 0.0, 18.0), 1);
 
+    double hudP = DKTikTokClamp(d->visualProgress, 0.0, 1.0);
+    d->lastHudProgress = hudP;
     out.shouldUpdate = 1;
     out.progress = d->visualProgress;
     out.micro = d->visualMicro;
-    out.hudProgress = DKTikTokClamp(d->visualProgress, 0.0, 1.0);
+    out.hudProgress = hudP;
     out.speedPts = spd;
     return out;
 }
 
-// Resolve multi-regime GPU spring parameters for release (slow != medium != fast != micro-cancel).
+// Resolve multi-regime GPU spring parameters for release (micro != slow != medium != fast Video 2).
 static inline void DKTikTokResolveReleaseSpring(double effSpeedPts,
                                                 int cancelReturn,
                                                 double span,
@@ -799,7 +929,7 @@ static inline void DKTikTokResolveReleaseSpring(double effSpeedPts,
     if (cancelReturn && span < 0.26) {
         // Micro-lift / micro-pull cancel return: soft, cushioned elastic settle back to rest.
         double t = DKTikTokSmoothstep(60.0, 500.0, spd);
-        double w = 13.0 + 2.2 * t;
+        double w = 13.0 + 2.4 * t;
         double z = 0.85 - 0.03 * t;
         if (velocityAdaptive) w *= 0.96 + 0.10 * t;
         if (omegaOut) *omegaOut = DKTikTokClamp(w, 11.5, 16.5);
@@ -807,24 +937,24 @@ static inline void DKTikTokResolveReleaseSpring(double effSpeedPts,
         return;
     }
 
-    // Continuous velocity spectrum from slow stepless release -> medium -> Video 2 fast flick:
-    //   - Slow (<= 100 pt/s): omega0 ~ 12.4 rad/s, zeta ~ 0.86 (velvety slow-motion completion)
-    //   - Medium (~420 pt/s): omega0 ~ 15.8 rad/s, zeta ~ 0.79 (smooth organic transition)
-    //   - Fast (>= 1150 pt/s): omega0 ~ 18.7..20.8 rad/s, zeta ~ 0.73 (Video 2 crisp bounce!)
-    double slowToMid = DKTikTokSmoothstep(90.0, 460.0, spd);
-    double midToFast = DKTikTokSmoothstep(460.0, 1250.0, spd);
+    // Continuous velocity spectrum from gentle micro/slow release -> medium -> Video 2 fast flick:
+    //   - Slow / micro (<= 100 pt/s): omega0 ~ 12.8 rad/s, zeta ~ 0.85 (velvety gentle animation)
+    //   - Medium (~440 pt/s): omega0 ~ 16.2 rad/s, zeta ~ 0.78 (fluid organic transition)
+    //   - Fast (>= 1150 pt/s): omega0 ~ 19.2..21.2 rad/s, zeta ~ 0.73 (Video 2 crisp bounce!)
+    double slowToMid = DKTikTokSmoothstep(80.0, 440.0, spd);
+    double midToFast = DKTikTokSmoothstep(440.0, 1180.0, spd);
 
-    double wSlow = velocityAdaptive ? 10.8 : 12.4;
-    double wMid  = 15.8;
-    double wFast = velocityAdaptive ? 21.8 : 20.2;
+    double wSlow = velocityAdaptive ? 11.2 : 12.8;
+    double wMid  = 16.2;
+    double wFast = velocityAdaptive ? 22.0 : 20.4;
     double w = wSlow + (wMid - wSlow) * slowToMid + (wFast - wMid) * midToFast;
 
-    double zSlow = 0.86;
-    double zMid  = 0.79;
+    double zSlow = 0.85;
+    double zMid  = 0.78;
     double zFast = kDKTikTokSpringZeta; // 0.73 (Video 2 calibrated single organic overshoot)
     double z = zSlow + (zMid - zSlow) * slowToMid + (zFast - zMid) * midToFast;
 
-    if (omegaOut) *omegaOut = DKTikTokClamp(w, 10.5, 22.5);
+    if (omegaOut) *omegaOut = DKTikTokClamp(w, 10.8, 22.8);
     if (zetaOut) *zetaOut = DKTikTokClamp(z, 0.71, 0.88);
 }
 
@@ -841,6 +971,13 @@ static inline DKTikTokInteractiveRelease DKTikTokInteractiveEnd(DKTikTokInteract
     DKTikTokInteractiveRelease rel = {0};
     if (!d) return rel;
 
+    // Catch up the analytical spring to the exact release timestamp so GPU handoff is C1 exact.
+    if (d->active && d->verticalLocked && isfinite(now) && d->lastEvalTime > 0.0 && now > d->lastEvalTime + 1e-5) {
+        double catchDt = DKTikTokClamp(now - d->lastEvalTime, 1.0 / 240.0, 0.05);
+        DKTikTokInteractiveIntegrateSpring(d, catchDt, 0.0, 0);
+        d->lastEvalTime = now;
+    }
+
     double idleDt = (isfinite(now) && d->lastTime > 0.0 && now > d->lastTime)
         ? DKTikTokClamp(now - d->lastTime, 0.0, 0.5) : 0.0;
     double holdDecay = (idleDt > 0.015) ? exp(-idleDt / 0.040) : 1.0;
@@ -856,6 +993,7 @@ static inline DKTikTokInteractiveRelease DKTikTokInteractiveEnd(DKTikTokInteract
     double pNow = DKTikTokClamp(d->visualProgress, -0.10, 1.10);
     double mNow = DKTikTokClamp(d->visualMicro, -1.0, 1.0);
     double p01 = DKTikTokClamp(pNow, 0.0, 1.0);
+    double rawP = DKTikTokClamp(d->rawProgress, 0.0, 1.0);
 
     int targetCompact = d->startedCompact;
     int cancelReturn = 0;
@@ -867,39 +1005,46 @@ static inline DKTikTokInteractiveRelease DKTikTokInteractiveEnd(DKTikTokInteract
         targetCompact = d->startedCompact;
         cancelReturn = 1;
     } else {
-        // Project progress using finger release velocity so crisp flicks commit effortlessly,
-        // while gentle micro-lifts / micro-pulls return softly to their resting state.
-        double projected = p01 + (-velY) * 0.00072;
-        int wantUpFlick = (velY <= -260.0 && (d->extremeDownY - d->lastY) >= 4.0);
-        int wantDownFlick = (velY >= 260.0 && (d->lastY - d->extremeUpY) >= 4.0);
+        double upFromExtreme = d->extremeDownY - d->lastY;
+        double downFromExtreme = d->lastY - d->extremeUpY;
+        double projected = fmax(0.0, fmin(1.0, rawP + (-velY) * 0.00068));
+
+        // Crisp flick OR gentle deliberate micro-lift / micro-pull (>= ~7.5pt) commits cleanly!
+        int wantUpFlick = (velY <= -140.0 && upFromExtreme >= 3.0);
+        int wantDownFlick = (velY >= 140.0 && downFromExtreme >= 3.0);
+        int reversedDownCommit = (d->reversed && d->lastDir > 0 && downFromExtreme >= kDKTikTokMicroCommitPts);
+        int reversedUpCommit = (d->reversed && d->lastDir < 0 && upFromExtreme >= kDKTikTokMicroCommitPts);
 
         if (d->startedCompact == 0) {
-            if (wantUpFlick) {
-                targetCompact = 1;
-            } else if (wantDownFlick) {
+            if (wantDownFlick || reversedDownCommit) {
                 targetCompact = 0;
                 cancelReturn = 1;
-            } else if (p01 >= 0.28 || projected >= 0.34) {
+            } else if (wantUpFlick || reversedUpCommit) {
+                targetCompact = 1;
+            } else if (rawP >= 0.12 || p01 >= 0.14 || projected >= 0.16) {
+                // Gentle micro-lift UP (>= ~7.5pt) commits to compact smoothly instead of ignoring!
                 targetCompact = 1;
             } else {
                 targetCompact = 0;
                 cancelReturn = 1;
             }
         } else {
-            if (wantDownFlick) {
-                targetCompact = 0;
-            } else if (wantUpFlick) {
+            if (wantUpFlick || reversedUpCommit) {
                 targetCompact = 1;
                 cancelReturn = 1;
-            } else if (p01 <= 0.72 || projected <= 0.66) {
+            } else if (wantDownFlick || reversedDownCommit) {
+                targetCompact = 0;
+            } else if (rawP <= 0.88 || p01 <= 0.86 || projected <= 0.84) {
+                // Gentle micro-pull DOWN (>= ~7.5pt) commits to expanded ("微下拉都能放大")!
                 targetCompact = 0;
             } else {
                 targetCompact = 1;
                 cancelReturn = 1;
             }
         }
-        // If caught mid-air and released gently near midpoint, follow midpoint side naturally.
-        if (d->caughtMotion && !wantUpFlick && !wantDownFlick && fabs(velY) < 160.0) {
+
+        // If caught mid-air and released gently without clear flick or reversal, follow midpoint naturally.
+        if (d->caughtMotion && !wantUpFlick && !wantDownFlick && !reversedDownCommit && !reversedUpCommit && fabs(velY) < 140.0) {
             targetCompact = (projected >= 0.50) ? 1 : 0;
             cancelReturn = (targetCompact == d->startedCompact) ? 1 : 0;
         }
@@ -915,14 +1060,14 @@ static inline DKTikTokInteractiveRelease DKTikTokInteractiveEnd(DKTikTokInteract
     DKTikTokResolveReleaseSpring(effSpeed, cancelReturn, span, velocityAdaptive, &omega0, &zeta);
 
     // Combine live tracked progress velocity with finger release momentum (C1 continuous handoff).
-    double fastMix = DKTikTokSmoothstep(240.0, 920.0, effSpeed);
+    double fastMix = DKTikTokSmoothstep(220.0, 920.0, effSpeed);
     double effStroke = kDKTikTokSlowStrokePts + (kDKTikTokFastStrokePts - kDKTikTokSlowStrokePts) * fastMix;
     double fingerProgVel = DKTikTokClamp((-velY) / effStroke, -12.0, 12.0);
     double v0 = decayedVisualVel;
     if (!cancelReturn && fabs(toGoal - pNow) > 0.04) {
         double toward = (toGoal > pNow) ? 1.0 : -1.0;
         if (fingerProgVel * toward > v0 * toward) {
-            v0 = 0.45 * v0 + 0.55 * fingerProgVel;
+            v0 = 0.50 * v0 + 0.50 * fingerProgVel;
         }
     } else if (cancelReturn) {
         v0 *= 0.35;

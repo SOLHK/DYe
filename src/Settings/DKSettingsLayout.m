@@ -537,8 +537,9 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
             DKRow(DKKeyProfileSettingsEntryPosition, @"ic_location_outlined_20"),
             DKRow(DKKeyProfileSettingsEntryName, @"ic_text_outlined_20"),
         ]),
-        DKSection(@"调试", @[
-            DKRow(DKKeyDebugInspectorEnabled, @"ic_videosearch_outlined_20"),
+        DKSection(@"日志与调试", @[
+            DKRow(DKKeyDebugInspectorEnabled, @"ic_text_outlined_20"),
+            DKRow(DKKeyDebugExportLog, @"ic_phonearrowup_outlined_20"),
             DKRow(DKKeyDebugAudioProbeEnabled, @"ic_sound_outlined_20"),
         ]),
         DKSection(@"高级", @[
@@ -991,6 +992,8 @@ NSArray<NSString *> *DKSettingsLayoutRequires(NSString *key) {
             DKKeyInsProfileHideAddFriendBtn: @[ DKKeyFeedStyleMode ],
             DKKeyInsProfileFollowBtnColor: @[ DKKeyFeedStyleMode ],
             DKKeyInsProfileInfoPopoverStyle: @[ DKKeyFeedStyleMode ],
+            DKKeyDebugExportLog:         @[ DKKeyDebugInspectorEnabled ],
+            DKKeyDebugAudioProbeEnabled: @[ DKKeyDebugInspectorEnabled ],
         };
     });
     return (key ? requires[key] : nil) ?: @[];

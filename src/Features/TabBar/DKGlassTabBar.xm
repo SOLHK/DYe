@@ -3049,7 +3049,7 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
                         DKGlassApplyTikTokInteractivePose(
                             gGlassTikTokDrag.visualProgress,
                             gGlassTikTokDrag.visualMicro,
-                            DKTikTokClamp(gGlassTikTokDrag.visualProgress, 0.0, 1.0));
+                            gGlassTikTokDrag.lastHudProgress);
                     } else if (!gGlassTikTokOwned || restChanged || ![gBar.layer animationForKey:kDKGlassTikTokBarAnimKey]) {
                         double p = gFeedCompact ? 1.0 : 0.0;
                         DKGlassApplyTikTokSpringPose(gFeedCompact, p, 0.0, 0.0,
@@ -3408,7 +3408,7 @@ static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, BOOL restoreNative) 
                         DKGlassApplyTikTokInteractivePose(
                             gGlassTikTokDrag.visualProgress,
                             gGlassTikTokDrag.visualMicro,
-                            DKTikTokClamp(gGlassTikTokDrag.visualProgress, 0.0, 1.0));
+                            gGlassTikTokDrag.lastHudProgress);
                     } else if (!barAnimRunning || !itemsIntact) {
                         double p = gFeedCompact ? 1.0 : 0.0;
                         DKGlassApplyTikTokSpringPose(gFeedCompact, p, 0.0, 0.0,
@@ -3610,6 +3610,7 @@ static void DKGlassMakeBar(DKTabBarCollapseSide side, CGRect frame) API_AVAILABL
 
     if (_ttMode) {
         if (ended) {
+            DKGlassTabBarUpdateTikTokDrag(dx, point.y, _velocityY, 0.0, touch.timestamp);
             DKGlassTabBarEndTikTokDrag(_velocityY, -1, NO);
             gDockDirectDragActive = NO;
             self.state = UIGestureRecognizerStateEnded;
@@ -3875,6 +3876,22 @@ static void DKGlassFinishFeedMotion(void) {
 @implementation DKFeedDockSpring
 - (void)advance:(CADisplayLink *)link {
     if (link != gFeedDisplayLink || !gBar || gNativeCoverActive) return;
+    if (DKGlassUsesTikTok()) {
+        if (gGlassTikTokDrag.active && DKTikTokInteractiveNeedsCatchUp(&gGlassTikTokDrag)) {
+            DKRefreshRateRecordUIAnimationTimestamp(link.timestamp,
+                DKRefreshRateHardwareMaxFPS(gDouyinBar.window.windowScene.screen));
+            DKTikTokInteractiveSample sample = DKTikTokInteractiveAdvance(&gGlassTikTokDrag, CACurrentMediaTime());
+            if (sample.shouldUpdate) {
+                DKGlassApplyTikTokInteractivePose(sample.progress, sample.micro, sample.hudProgress);
+            }
+            if (!DKTikTokInteractiveNeedsCatchUp(&gGlassTikTokDrag)) {
+                DKGlassPauseFeedDisplayLink();
+            }
+        } else {
+            DKGlassPauseFeedDisplayLink();
+        }
+        return;
+    }
     DKRefreshRateRecordUIAnimationTimestamp(link.timestamp,
         DKRefreshRateHardwareMaxFPS(gDouyinBar.window.windowScene.screen));
     double dt = DKDockPresentationDelta(&gFeedLastFrame, link.timestamp, link.targetTimestamp);
@@ -4478,7 +4495,7 @@ BOOL DKGlassTabBarBeginTikTokDrag(CGFloat startY) {
     if (gGlassTikTokDrag.caughtMotion) {
         DKGlassApplyTikTokInteractivePose(gGlassTikTokDrag.visualProgress,
                                           gGlassTikTokDrag.visualMicro,
-                                          DKTikTokClamp(gGlassTikTokDrag.visualProgress, 0.0, 1.0));
+                                          gGlassTikTokDrag.lastHudProgress);
     }
     return YES;
 }
@@ -4489,12 +4506,18 @@ void DKGlassTabBarUpdateTikTokDrag(CGFloat dx, CGFloat y, CGFloat velocityY,
         DKInstagramDockUpdateTikTokDrag(dx, y, velocityY, scrollDeltaY, timestamp);
         return;
     }
+    (void)timestamp;
     if (!gGlassTikTokDrag.active || !DKGlassUsesTikTok() || !gBar || gNativeCoverActive) return;
-    double ts = (timestamp > 0.0) ? timestamp : CACurrentMediaTime();
+    double ts = CACurrentMediaTime();
     DKTikTokInteractiveSample sample = DKTikTokInteractiveStep(
         &gGlassTikTokDrag, (double)dx, (double)y, (double)velocityY, (double)scrollDeltaY, ts);
     if (sample.shouldUpdate) {
         DKGlassApplyTikTokInteractivePose(sample.progress, sample.micro, sample.hudProgress);
+    }
+    if (DKTikTokInteractiveNeedsCatchUp(&gGlassTikTokDrag)) {
+        DKGlassStartFeedDisplayLink();
+    } else {
+        DKGlassPauseFeedDisplayLink();
     }
 }
 
@@ -4504,12 +4527,18 @@ void DKGlassTabBarUpdateTikTokHorizontalWake(CGFloat expandFraction, CGFloat str
         DKInstagramDockUpdateTikTokHorizontalWake(expandFraction, strokePts, speedPts, timestamp);
         return;
     }
+    (void)timestamp;
     if (!gGlassTikTokDrag.active || !DKGlassUsesTikTok() || !gBar || gNativeCoverActive) return;
-    double ts = (timestamp > 0.0) ? timestamp : CACurrentMediaTime();
+    double ts = CACurrentMediaTime();
     DKTikTokInteractiveSample sample = DKTikTokInteractiveHorizontalStep(
         &gGlassTikTokDrag, (double)expandFraction, (double)strokePts, (double)speedPts, ts);
     if (sample.shouldUpdate) {
         DKGlassApplyTikTokInteractivePose(sample.progress, sample.micro, sample.hudProgress);
+    }
+    if (DKTikTokInteractiveNeedsCatchUp(&gGlassTikTokDrag)) {
+        DKGlassStartFeedDisplayLink();
+    } else {
+        DKGlassPauseFeedDisplayLink();
     }
 }
 
@@ -4518,6 +4547,7 @@ void DKGlassTabBarEndTikTokDrag(CGFloat velocityY, NSInteger forcedCompact, BOOL
         DKInstagramDockEndTikTokDrag(velocityY, forcedCompact, forcedCancel);
         return;
     }
+    DKGlassPauseFeedDisplayLink();
     if (!gGlassTikTokDrag.active) return;
     if (!DKGlassUsesTikTok() || !gBar || gNativeCoverActive || CGRectGetWidth(gFeedCapsuleAtRest) <= 0.0) {
         DKTikTokInteractiveReset(&gGlassTikTokDrag);

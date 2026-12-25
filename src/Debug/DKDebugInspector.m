@@ -3,14 +3,14 @@
 //  DKDebugInspector.m
 //  DYKiller
 //
-//  全局扳手入口：独立高层级 window 承载调试按钮，点选页面元素后复用
-//  DKDebugCapture / DKDebugExport 生成导出包。
+//  统一在 Dye 设置内触发的诊断日志导出入口（已移除悬浮扳手窗口）：
+//  复用 DKDebugCapture / DKDebugExport 生成完整诊断包、私信服务诊断或音频专项包。
 //
 
 #import "DKDebugInspector.h"
 #import "DKCommentResponseProbe.h"
-#import "DKSmartClean.h"
 #import "DKKeys.h"
+#import "DKSettings.h"
 #import "DKUtils.h"
 #import "DKDebugCapture.h"
 #import "DKDebugExport.h"
@@ -18,73 +18,35 @@
 #import "DKAudioRuntime.h"
 #import "DKTabBarProbe.h"
 
-@interface DKDebugOverlayView : UIView
-@end
-
-@implementation DKDebugOverlayView
-
-- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    UIView *hit = [super hitTest:point withEvent:event];
-    return (hit == self) ? nil : hit;
-}
-
-@end
-
-@interface DKDebugOverlayWindow : UIWindow
-@end
-
-@interface DKDebugOverlayViewController : UIViewController
-@property (nonatomic, strong) UIButton *wrenchButton;
-@property (nonatomic, assign) BOOL didPlaceButton;
-- (BOOL)capturesOverlayTouches;
-- (void)exportWholePage;
-- (void)showAudioStateMenu;
-- (void)startAudioExportWithDeclaredState:(NSString *)declaredState;
-@end
-
-@implementation DKDebugOverlayWindow
-
-- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
-    DKDebugOverlayViewController *controller = [self.rootViewController isKindOfClass:DKDebugOverlayViewController.class]
-                                               ? (DKDebugOverlayViewController *)self.rootViewController
-                                               : nil;
-    if ([controller capturesOverlayTouches]) return [super pointInside:point withEvent:event];
-    if (!controller.wrenchButton.userInteractionEnabled) return NO;
-    CGPoint p = [controller.wrenchButton convertPoint:point fromView:self];
-    return [controller.wrenchButton pointInside:p withEvent:event];
-}
-
-- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    UIView *hit = [super hitTest:point withEvent:event];
-    DKDebugOverlayViewController *controller = [self.rootViewController isKindOfClass:DKDebugOverlayViewController.class]
-                                               ? (DKDebugOverlayViewController *)self.rootViewController
-                                               : nil;
-    if ([controller capturesOverlayTouches]) return hit ?: controller.view;
-    if (!hit || hit == controller.view || hit == self) return nil;
-    return hit;
-}
-
-@end
-
-static DKDebugOverlayWindow *DKDebugWindow;
-static DKDebugOverlayViewController *DKDebugController;
-static NSArray *DKDebugObservers;
 static BOOL DKDebugRefreshQueued;
 static BOOL DKDebugExportBusy;
 
 #pragma mark - UI 工具
 
-static BOOL DKIsDebugOverlayWindow(UIWindow *window) {
-    return [NSStringFromClass(window.class) hasPrefix:@"DKDebug"];
+static UIViewController *DKResolvePresenter(UIViewController *presenter) {
+    if (presenter && presenter.viewIfLoaded.window) return presenter;
+    return DKDebugTopPresenter(DKDebugTargetWindow());
+}
+
+static void DKConfigurePopover(UIViewController *controller, UIViewController *presenter, UIView *sourceView) {
+    if (!controller.popoverPresentationController) return;
+    UIView *anchor = (sourceView && sourceView.window) ? sourceView : presenter.view;
+    controller.popoverPresentationController.sourceView = anchor;
+    controller.popoverPresentationController.sourceRect = anchor
+        ? CGRectMake(CGRectGetMidX(anchor.bounds), CGRectGetMidY(anchor.bounds), 1.0, 1.0)
+        : CGRectZero;
 }
 
 static void DKPresentError(UIViewController *presenter, NSString *message) {
     dispatch_async(dispatch_get_main_queue(), ^{
+        UIViewController *host = DKResolvePresenter(presenter);
+        if (!host) return;
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"导出失败"
                                                                        message:message ?: @"未知错误"
                                                                 preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleCancel handler:nil]];
-        [presenter presentViewController:alert animated:YES completion:nil];
+        DKSettingsApplyAppearance(alert, host);
+        [host presentViewController:alert animated:YES completion:nil];
     });
 }
 
@@ -111,25 +73,37 @@ static void DKShareExport(DKDebugExportResult *result, UIViewController *present
         DKPresentError(presenter, @"ZIP 文件不存在");
         return;
     }
+    UIViewController *host = DKResolvePresenter(presenter);
+    if (!host) {
+        DKDebugCleanupExport(result);
+        return;
+    }
     UIActivityViewController *activity = [[UIActivityViewController alloc] initWithActivityItems:@[result.zipURL]
                                                                           applicationActivities:nil];
-    if (activity.popoverPresentationController) {
-        activity.popoverPresentationController.sourceView = sourceView ?: presenter.view;
-        activity.popoverPresentationController.sourceRect = (sourceView ?: presenter.view).bounds;
-    }
+    DKConfigurePopover(activity, host, sourceView);
     activity.completionWithItemsHandler = ^(__unused UIActivityType activityType,
                                             __unused BOOL completed,
                                             __unused NSArray *returnedItems,
                                             __unused NSError *activityError) {
         DKDebugCleanupExport(result);
     };
-    [presenter presentViewController:activity animated:YES completion:nil];
+    [host presentViewController:activity animated:YES completion:nil];
 }
 
 static void DKSetProgress(UIAlertController *alert, NSString *text) {
     dispatch_async(dispatch_get_main_queue(), ^{
         alert.message = text ?: @"处理中...";
     });
+}
+
+static BOOL DKPrivateFlamePanelVisible(void) {
+    UIViewController *vc = DKDebugTargetWindow().rootViewController;
+    for (; vc; vc = vc.presentedViewController) {
+        UIViewController *top = [vc isKindOfClass:UINavigationController.class]
+            ? [(UINavigationController *)vc topViewController] : vc;
+        if ([top isKindOfClass:NSClassFromString(@"DKFlamePanel")]) return YES;
+    }
+    return NO;
 }
 
 static NSDictionary *DKAudioStampedMediaSnapshot(double plannedSecond) {
@@ -143,286 +117,108 @@ static NSDictionary *DKAudioStampedMediaSnapshot(double plannedSecond) {
     return snapshot;
 }
 
-// 页面导出期间只占用扳手。调试窗口有模态控制器时会吞掉整屏触摸。
-static void DKStartPageExport(DKDebugExportContext *context, DKDebugOverlayViewController *presenter) {
-    DKDebugExportBusy = YES;
-    context.probeText = DKTabBarProbeReport() ?: @"";
-    UIButton *button = presenter.wrenchButton;
-    button.enabled = NO;
-    button.imageView.hidden = YES;
-    button.accessibilityValue = @"正在导出本页";
-    UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
-    spinner.color = UIColor.whiteColor;
-    spinner.center = CGPointMake(CGRectGetMidX(button.bounds), CGRectGetMidY(button.bounds));
-    spinner.userInteractionEnabled = NO;
-    [button addSubview:spinner];
-    [spinner startAnimating];
-
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        NSError *exportError = nil;
-        DKDebugExportResult *result;
-        @autoreleasepool {
-            result = DKDebugCreateExport(context, DKDebugExportModePage, nil, &exportError);
-        }
-        dispatch_async(dispatch_get_main_queue(), ^{
-            DKDebugExportBusy = NO;
-            [spinner removeFromSuperview];
-            button.imageView.hidden = NO;
-            button.enabled = YES;
-            button.accessibilityValue = nil;
-            if (presenter != DKDebugController || !presenter.viewIfLoaded.window) {
-                if (result) DKDebugCleanupExport(result);
-                return;
-            }
-            if (result) DKShareExport(result, presenter, button);
-            else DKPresentError(presenter, DKExportErrorMessage(exportError, @"没有生成 ZIP 文件"));
-        });
-    });
-}
-
-static UIWindowScene *DKDebugForegroundScene(void) {
-    if (@available(iOS 13.0, *)) {
-        UIWindow *target = DKDebugTargetWindow();
-        if (target.windowScene) return target.windowScene;
-        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
-            if (scene.activationState == UISceneActivationStateForegroundActive) return (UIWindowScene *)scene;
-        }
-    }
-    return nil;
-}
-
-static CGRect DKDebugScreenBounds(void) {
-    UIWindow *target = DKDebugTargetWindow();
-    if (target) return target.bounds;
-    return UIScreen.mainScreen.bounds;
-}
-
-static void DKEnsureDebugWindow(void) {
-    if (DKDebugWindow && DKDebugController) {
-        if (@available(iOS 13.0, *)) {
-            UIWindowScene *scene = DKDebugForegroundScene();
-            if (scene && DKDebugWindow.windowScene != scene) DKDebugWindow.windowScene = scene;
-        }
-        return;
-    }
-
-    DKDebugController = [DKDebugOverlayViewController new];
-    if (@available(iOS 13.0, *)) {
-        UIWindowScene *scene = DKDebugForegroundScene();
-        DKDebugWindow = scene ? [[DKDebugOverlayWindow alloc] initWithWindowScene:scene]
-                              : [[DKDebugOverlayWindow alloc] initWithFrame:DKDebugScreenBounds()];
-    } else {
-        DKDebugWindow = [[DKDebugOverlayWindow alloc] initWithFrame:DKDebugScreenBounds()];
-    }
-    DKDebugWindow.backgroundColor = UIColor.clearColor;
-    DKDebugWindow.opaque = NO;
-    DKDebugWindow.windowLevel = UIWindowLevelAlert + 100000.0;
-    DKDebugWindow.rootViewController = DKDebugController;
-    DKDebugWindow.hidden = YES;
-}
-
-#pragma mark - 浮层控制器
-
-@implementation DKDebugOverlayViewController
-
-- (void)loadView {
-    DKDebugOverlayView *view = [[DKDebugOverlayView alloc] initWithFrame:DKDebugScreenBounds()];
-    view.backgroundColor = UIColor.clearColor;
-    view.opaque = NO;
-    self.view = view;
-}
-
-- (void)viewDidLoad {
-    [super viewDidLoad];
-
-    self.wrenchButton = [UIButton buttonWithType:UIButtonTypeCustom];
-    self.wrenchButton.frame = CGRectMake(0, 0, 48, 48);
-    self.wrenchButton.backgroundColor = [UIColor colorWithWhite:0.05 alpha:0.82];
-    self.wrenchButton.tintColor = UIColor.whiteColor;
-    self.wrenchButton.layer.cornerRadius = 24;
-    self.wrenchButton.layer.shadowColor = UIColor.blackColor.CGColor;
-    self.wrenchButton.layer.shadowOpacity = 0.24;
-    self.wrenchButton.layer.shadowRadius = 8;
-    self.wrenchButton.layer.shadowOffset = CGSizeMake(0, 2);
-    self.wrenchButton.accessibilityLabel = @"Dye Debug";
-
-    UIImage *image = nil;
-    if ([UIImage respondsToSelector:@selector(systemImageNamed:)]) image = [UIImage systemImageNamed:@"wrench.fill"];
-    if (image) {
-        [self.wrenchButton setImage:image forState:UIControlStateNormal];
-    } else {
-        [self.wrenchButton setTitle:@"W" forState:UIControlStateNormal];
-        self.wrenchButton.titleLabel.font = [UIFont boldSystemFontOfSize:20];
-    }
-    [self.wrenchButton addTarget:self action:@selector(showDebugMenu) forControlEvents:UIControlEventTouchUpInside];
-    [self.view addSubview:self.wrenchButton];
-
-    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleWrenchPan:)];
-    [self.wrenchButton addGestureRecognizer:pan];
-    DKDebugInspectorUpdateWrench();
-}
-
-- (void)viewDidLayoutSubviews {
-    [super viewDidLayoutSubviews];
-    if (!self.didPlaceButton) {
-        UIEdgeInsets insets = self.view.safeAreaInsets;
-        CGFloat x = self.view.bounds.size.width - insets.right - 12.0 - 24.0;
-        CGFloat y = insets.top + 12.0 + 24.0;
-        self.wrenchButton.center = CGPointMake(x, y);
-        self.didPlaceButton = YES;
-    }
-    [self clampWrenchButton];
-}
-
-- (void)clampWrenchButton {
-    UIEdgeInsets insets = self.view.safeAreaInsets;
-    CGFloat halfW = self.wrenchButton.bounds.size.width / 2.0;
-    CGFloat halfH = self.wrenchButton.bounds.size.height / 2.0;
-    CGFloat minX = insets.left + halfW + 6.0;
-    CGFloat maxX = self.view.bounds.size.width - insets.right - halfW - 6.0;
-    CGFloat minY = insets.top + halfH + 6.0;
-    CGFloat maxY = self.view.bounds.size.height - insets.bottom - halfH - 6.0;
-    CGPoint c = self.wrenchButton.center;
-    c.x = MIN(MAX(c.x, minX), maxX);
-    c.y = MIN(MAX(c.y, minY), maxY);
-    self.wrenchButton.center = c;
-}
-
-- (void)handleWrenchPan:(UIPanGestureRecognizer *)pan {
-    CGPoint delta = [pan translationInView:self.view];
-    self.wrenchButton.center = CGPointMake(self.wrenchButton.center.x + delta.x,
-                                           self.wrenchButton.center.y + delta.y);
-    [pan setTranslation:CGPointZero inView:self.view];
-    [self clampWrenchButton];
-}
-
-static BOOL DKPrivateFlamePanelVisible(void) {
-    UIViewController *vc = DKDebugTargetWindow().rootViewController;
-    for (; vc; vc = vc.presentedViewController) {
-        UIViewController *top = [vc isKindOfClass:UINavigationController.class] ? [(UINavigationController *)vc topViewController] : vc;
-        if ([top isKindOfClass:NSClassFromString(@"DKFlamePanel")]) return YES;
-    }
-    return NO;
-}
+#pragma mark - 导出流程
 
 #if DK_ENABLE_DIAGNOSTICS
-- (void)exportIMService {
-    NSData *data = [NSJSONSerialization dataWithJSONObject:DKIMServiceSnapshot() options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys error:nil];
-    NSURL *dir = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
+static void DKExportIMService(UIViewController *presenter, UIView *sourceView) {
+    UIViewController *host = DKResolvePresenter(presenter);
+    if (!host) return;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:DKIMServiceSnapshot()
+                                                   options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys
+                                                     error:nil];
+    NSURL *dir = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:NSUUID.UUID.UUIDString
+                                                                                 isDirectory:YES];
     NSURL *file = [dir URLByAppendingPathComponent:@"im-service.json"];
-    if (!data || ![NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil] ||
-        ![data writeToURL:file atomically:YES]) {
-        DKPresentError(self, @"无法生成私信服务诊断");
+    if (!data
+        || ![NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil]
+        || ![data writeToURL:file atomically:YES]) {
+        DKPresentError(host, @"无法生成私信服务诊断");
         return;
     }
-    UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[file] applicationActivities:nil];
-    share.popoverPresentationController.sourceView = self.wrenchButton;
-    share.popoverPresentationController.sourceRect = self.wrenchButton.bounds;
-    share.completionWithItemsHandler = ^(UIActivityType type, BOOL completed, NSArray *items, NSError *error) {
+    UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[file]
+                                                                        applicationActivities:nil];
+    DKConfigurePopover(share, host, sourceView);
+    share.completionWithItemsHandler = ^(__unused UIActivityType type,
+                                         __unused BOOL completed,
+                                         __unused NSArray *items,
+                                         __unused NSError *error) {
         [NSFileManager.defaultManager removeItemAtURL:dir error:nil];
     };
-    [self presentViewController:share animated:YES completion:nil];
+    [host presentViewController:share animated:YES completion:nil];
 }
 #endif
 
-- (void)showDebugMenu {
-    if (!DKPrefBool(DKKeyDebugInspectorEnabled)) return;
-
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Dye Debug"
-                                                                   message:nil
-                                                            preferredStyle:UIAlertControllerStyleActionSheet];
-#if DK_ENABLE_DIAGNOSTICS
-    [alert addAction:[UIAlertAction actionWithTitle:@"导出私信服务诊断" style:UIAlertActionStyleDefault
-        handler:^(__unused UIAlertAction *action) { [self exportIMService]; }]];
-#endif
-    if (!DKPrivateFlamePanelVisible()) {
-        [alert addAction:[UIAlertAction actionWithTitle:@"导出本页 zip"
-                                                  style:UIAlertActionStyleDefault
-                                                handler:^(__unused UIAlertAction *action) {
-            [self exportWholePage];
-        }]];
-        [alert addAction:[UIAlertAction actionWithTitle:@"导出音频专项 zip"
-                                                  style:UIAlertActionStyleDefault
-                                                handler:^(__unused UIAlertAction *action) {
-            [self showAudioStateMenu];
-        }]];
-    }
-    [alert addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
-    if (alert.popoverPresentationController) {
-        alert.popoverPresentationController.sourceView = self.wrenchButton;
-        alert.popoverPresentationController.sourceRect = self.wrenchButton.bounds;
-    }
-    [self presentViewController:alert animated:YES completion:nil];
-}
-
-- (void)exportWholePage {
+static void DKStartPageExport(UIViewController *presenter, UIView *sourceView) {
+    UIViewController *host = DKResolvePresenter(presenter);
+    if (!host) return;
     if (DKDebugExportBusy) {
-        DKPresentError(self, @"已有调试采集或导出正在进行");
+        DKPresentError(host, @"已有调试采集或导出正在进行");
         return;
     }
-    UIWindow *targetWindow = DKDebugTargetWindow();
+    UIWindow *targetWindow = host.viewIfLoaded.window ?: DKDebugTargetWindow();
     if (!targetWindow) {
-        DKPresentError(self, @"没有找到可导出的 App 窗口");
+        DKPresentError(host, @"没有找到可导出的 App 窗口");
         return;
     }
 
-    // 调试浮层始终置顶、无需选元素：直接快照整页（selectedView=nil 即整窗）。
+    DKDebugExportBusy = YES;
+    DKDebugExportContext *context = nil;
     @autoreleasepool {
-        DKDebugExportContext *context = DKDebugCaptureContext(targetWindow, CGPointZero, nil);
-        DKStartPageExport(context, self);
+        context = DKDebugCaptureContext(targetWindow, CGPointZero, nil);
+        context.probeText = DKTabBarProbeReport() ?: @"";
     }
+
+    UIAlertController *progressAlert = [UIAlertController alertControllerWithTitle:@"导出诊断日志"
+                                                                           message:@"正在打包完整诊断 ZIP..."
+                                                                    preferredStyle:UIAlertControllerStyleAlert];
+    DKSettingsApplyAppearance(progressAlert, host);
+    __weak UIViewController *weakHost = host;
+    __weak UIView *weakSource = sourceView;
+    [host presentViewController:progressAlert animated:YES completion:^{
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            NSError *exportError = nil;
+            DKDebugExportResult *result = nil;
+            @autoreleasepool {
+                result = DKDebugCreateExport(context, DKDebugExportModePage, ^(NSString *text) {
+                    DKSetProgress(progressAlert, text);
+                }, &exportError);
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{
+                DKDebugExportBusy = NO;
+                UIViewController *strongHost = weakHost;
+                UIView *strongSource = weakSource;
+                void (^finish)(void) = ^{
+                    if (!strongHost || !strongHost.viewIfLoaded.window) {
+                        if (result) DKDebugCleanupExport(result);
+                        return;
+                    }
+                    if (result) DKShareExport(result, strongHost, strongSource);
+                    else DKPresentError(strongHost, DKExportErrorMessage(exportError, @"没有生成 ZIP 文件"));
+                };
+                if (progressAlert.presentingViewController) {
+                    [progressAlert dismissViewControllerAnimated:YES completion:finish];
+                } else {
+                    finish();
+                }
+            });
+        });
+    }];
 }
 
-- (void)showAudioStateMenu {
+static void DKStartAudioExport(UIViewController *presenter, UIView *sourceView, NSString *declaredState) {
+    UIViewController *host = DKResolvePresenter(presenter);
+    if (!host) return;
     if (DKDebugExportBusy || DKAudioProbeIsCaptureActive()) {
-        DKPresentError(self, @"已有调试采集或导出正在进行");
+        DKPresentError(host, @"已有调试采集或导出正在进行");
         return;
     }
-    if (!DKAudioProbeHasLaunchCoverage()) {
-        DKPresentError(self, @"本进程没有启动期音频覆盖。请开启“音频专项诊断”和“调试工具”，彻底退出并重新启动抖音后再导出。");
-        return;
-    }
-
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"音频专项导出"
-                                                                   message:@"选择采样期间保持不变的当前状态"
-                                                            preferredStyle:UIAlertControllerStyleActionSheet];
-    [alert addAction:[UIAlertAction actionWithTitle:@"播放中"
-                                              style:UIAlertActionStyleDefault
-                                            handler:^(__unused UIAlertAction *action) {
-        [self startAudioExportWithDeclaredState:@"playing"];
-    }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"已暂停"
-                                              style:UIAlertActionStyleDefault
-                                            handler:^(__unused UIAlertAction *action) {
-        [self startAudioExportWithDeclaredState:@"paused"];
-    }]];
-    // 与「播放中」那份对照，才能判定可视化要不要额外的静音闸门。
-    [alert addAction:[UIAlertAction actionWithTitle:@"静音播放中"
-                                              style:UIAlertActionStyleDefault
-                                            handler:^(__unused UIAlertAction *action) {
-        [self startAudioExportWithDeclaredState:@"muted-playing"];
-    }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    if (alert.popoverPresentationController) {
-        alert.popoverPresentationController.sourceView = self.wrenchButton;
-        alert.popoverPresentationController.sourceRect = self.wrenchButton.bounds;
-    }
-    [self presentViewController:alert animated:YES completion:nil];
-}
-
-- (void)startAudioExportWithDeclaredState:(NSString *)declaredState {
-    if (DKDebugExportBusy || DKAudioProbeIsCaptureActive()) {
-        DKPresentError(self, @"已有调试采集或导出正在进行");
-        return;
-    }
-    UIWindow *targetWindow = DKDebugTargetWindow();
+    UIWindow *targetWindow = host.viewIfLoaded.window ?: DKDebugTargetWindow();
     if (!targetWindow) {
-        DKPresentError(self, @"没有找到可导出的 App 窗口");
+        DKPresentError(host, @"没有找到可导出的 App 窗口");
         return;
     }
     if (!DKAudioProbeStartCapture(declaredState)) {
-        DKPresentError(self, @"音频探针未就绪，无法开始五秒采样");
+        DKPresentError(host, @"音频探针未就绪，无法开始五秒采样");
         return;
     }
 
@@ -433,7 +229,10 @@ static BOOL DKPrivateFlamePanelVisible(void) {
     UIAlertController *progressAlert = [UIAlertController alertControllerWithTitle:@"Dye 音频探针"
                                                                            message:@"0/5 秒：稳定期，请保持当前播放状态"
                                                                     preferredStyle:UIAlertControllerStyleAlert];
-    [self presentViewController:progressAlert animated:YES completion:nil];
+    DKSettingsApplyAppearance(progressAlert, host);
+    __weak UIViewController *weakHost = host;
+    __weak UIView *weakSource = sourceView;
+    [host presentViewController:progressAlert animated:YES completion:nil];
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         DKSetProgress(progressAlert, @"1/5 秒：正在记录三秒 PCM 与后端事件");
@@ -456,9 +255,12 @@ static BOOL DKPrivateFlamePanelVisible(void) {
             [progressAlert dismissViewControllerAnimated:YES completion:nil];
             return;
         }
-        DKDebugExportContext *context = DKDebugCaptureMetadataContext(targetWindow);
-        context.presenter = self;
-        context.sourceView = self.wrenchButton;
+        UIViewController *strongHost = weakHost;
+        UIView *strongSource = weakSource;
+        UIWindow *win = strongHost.viewIfLoaded.window ?: targetWindow;
+        DKDebugExportContext *context = DKDebugCaptureMetadataContext(win);
+        context.presenter = strongHost;
+        context.sourceView = strongSource;
         context.probeText = DKTabBarProbeReport() ?: @"";
 
         NSArray *frozenSnapshots = [snapshots copy];
@@ -468,9 +270,14 @@ static BOOL DKPrivateFlamePanelVisible(void) {
             if (!context.audioCapture) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     DKDebugExportBusy = NO;
-                    [progressAlert dismissViewControllerAnimated:YES completion:^{
-                        DKPresentError(self, @"音频采集结果生成失败");
-                    }];
+                    void (^onFail)(void) = ^{
+                        DKPresentError(weakHost, @"音频采集结果生成失败");
+                    };
+                    if (progressAlert.presentingViewController) {
+                        [progressAlert dismissViewControllerAnimated:YES completion:onFail];
+                    } else {
+                        onFail();
+                    }
                 });
                 return;
             }
@@ -481,30 +288,66 @@ static BOOL DKPrivateFlamePanelVisible(void) {
             }, &exportError);
             dispatch_async(dispatch_get_main_queue(), ^{
                 DKDebugExportBusy = NO;
-                [progressAlert dismissViewControllerAnimated:YES completion:^{
-                    if (result) DKShareExport(result, self, self.wrenchButton);
-                    else DKPresentError(self, DKExportErrorMessage(exportError, @"没有生成音频专项 ZIP 文件"));
-                }];
+                void (^finish)(void) = ^{
+                    UIViewController *finalHost = weakHost;
+                    if (!finalHost || !finalHost.viewIfLoaded.window) {
+                        if (result) DKDebugCleanupExport(result);
+                        return;
+                    }
+                    if (result) DKShareExport(result, finalHost, weakSource);
+                    else DKPresentError(finalHost, DKExportErrorMessage(exportError, @"没有生成音频专项 ZIP 文件"));
+                };
+                if (progressAlert.presentingViewController) {
+                    [progressAlert dismissViewControllerAnimated:YES completion:finish];
+                } else {
+                    finish();
+                }
             });
         });
     });
 }
 
-- (BOOL)capturesOverlayTouches {
-    return self.presentedViewController != nil;
-}
+static void DKShowAudioStateMenu(UIViewController *presenter, UIView *sourceView) {
+    UIViewController *host = DKResolvePresenter(presenter);
+    if (!host) return;
+    if (DKDebugExportBusy || DKAudioProbeIsCaptureActive()) {
+        DKPresentError(host, @"已有调试采集或导出正在进行");
+        return;
+    }
+    if (!DKAudioProbeHasLaunchCoverage()) {
+        DKPresentError(host, @"本进程没有启动期音频覆盖。请开启“日志记录”和“音频专项诊断”，彻底退出并重新启动抖音后再导出。");
+        return;
+    }
 
-@end
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"音频专项导出"
+                                                                   message:@"选择采样期间保持不变的当前状态"
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    [alert addAction:[UIAlertAction actionWithTitle:@"播放中"
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(__unused UIAlertAction *action) {
+        DKStartAudioExport(host, sourceView, @"playing");
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"已暂停"
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(__unused UIAlertAction *action) {
+        DKStartAudioExport(host, sourceView, @"paused");
+    }]];
+    // 与「播放中」那份对照，才能判定可视化要不要额外的静音闸门。
+    [alert addAction:[UIAlertAction actionWithTitle:@"静音播放中"
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(__unused UIAlertAction *action) {
+        DKStartAudioExport(host, sourceView, @"muted-playing");
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    DKConfigurePopover(alert, host, sourceView);
+    DKSettingsApplyAppearance(alert, host);
+    [host presentViewController:alert animated:YES completion:nil];
+}
 
 #pragma mark - 对外入口
 
 void DKDebugInspectorUpdateWrench(void) {
-    UIButton *wrench = DKDebugController.wrenchButton;
-    if (!wrench) return;
-    UIViewController *page = DKSmartCleanActivePlaybackPage();
-    BOOL hide = DKSmartCleanIsImmersiveCoreActiveForPage(page) || DKSmartCleanIsQuickClearActiveForPage(page);
-    wrench.userInteractionEnabled = !hide;
-    wrench.alpha = hide ? 0.0 : 1.0;
+    // 已移除悬浮扳手窗口，保留兼容空实现供外部调用。
 }
 
 void DKDebugInspectorRefreshOverlay(void) {
@@ -516,42 +359,52 @@ void DKDebugInspectorRefreshOverlay(void) {
     DKDebugRefreshQueued = YES;
     dispatch_async(dispatch_get_main_queue(), ^{
         DKDebugRefreshQueued = NO;
-        NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
 #if DK_ENABLE_DIAGNOSTICS
-        DKCommentProbeSetEnabled(DKPrefBool(DKKeyDebugInspectorEnabled));
-        DKIMProbeSetEnabled(DKPrefBool(DKKeyDebugInspectorEnabled));
+        BOOL enabled = DKPrefBool(DKKeyDebugInspectorEnabled);
+        DKCommentProbeSetEnabled(enabled);
+        DKIMProbeSetEnabled(enabled);
 #endif
-        if (!DKPrefBool(DKKeyDebugInspectorEnabled)) {
-            for (id observer in DKDebugObservers) [nc removeObserver:observer];
-            DKDebugObservers = nil;
-            if (DKDebugWindow) {
-                BOOL wasKey = DKDebugWindow.isKeyWindow;
-                DKDebugWindow.hidden = YES;
-                DKDebugWindow.rootViewController = nil;
-                DKDebugWindow = nil;
-                DKDebugController = nil;
-                if (wasKey) [DKDebugTargetWindow() makeKeyWindow];
-            }
-            return;
-        }
-
-        if (!DKDebugObservers) {
-            NSOperationQueue *main = NSOperationQueue.mainQueue;
-            void (^windowChanged)(NSNotification *) = ^(NSNotification *note) {
-                if (!DKIsDebugOverlayWindow(note.object)) DKDebugInspectorRefreshOverlay();
-            };
-            DKDebugObservers = @[
-                [nc addObserverForName:UIWindowDidBecomeKeyNotification object:nil queue:main usingBlock:windowChanged],
-                [nc addObserverForName:UIWindowDidBecomeVisibleNotification object:nil queue:main usingBlock:windowChanged],
-                [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:main usingBlock:^(__unused NSNotification *note) {
-                    DKDebugInspectorRefreshOverlay();
-                }],
-            ];
-        }
-        DKEnsureDebugWindow();
-        DKDebugInspectorUpdateWrench();
-        CGRect frame = DKDebugScreenBounds();
-        if (!CGRectEqualToRect(DKDebugWindow.frame, frame)) DKDebugWindow.frame = frame;
-        if (DKDebugWindow.hidden) DKDebugWindow.hidden = NO;
     });
+}
+
+void DKDebugInspectorPresentExportMenu(UIViewController *presenter, UIView *sourceView) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            DKDebugInspectorPresentExportMenu(presenter, sourceView);
+        });
+        return;
+    }
+    UIViewController *host = DKResolvePresenter(presenter);
+    if (!host) return;
+    if (!DKPrefBool(DKKeyDebugInspectorEnabled)) {
+        DKPresentError(host, @"请先开启「日志记录」开关后再导出诊断日志。");
+        return;
+    }
+
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"导出诊断日志"
+                                                                   message:@"日志包已使用 DEFLATE 高效压缩，完整保留会话、卡顿、崩溃、探针与界面树信息"
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    if (!DKPrivateFlamePanelVisible()) {
+        [alert addAction:[UIAlertAction actionWithTitle:@"导出完整诊断日志 ZIP"
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(__unused UIAlertAction *action) {
+            DKStartPageExport(host, sourceView);
+        }]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"导出音频专项 ZIP"
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(__unused UIAlertAction *action) {
+            DKShowAudioStateMenu(host, sourceView);
+        }]];
+    }
+#if DK_ENABLE_DIAGNOSTICS
+    [alert addAction:[UIAlertAction actionWithTitle:@"导出私信服务诊断"
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(__unused UIAlertAction *action) {
+        DKExportIMService(host, sourceView);
+    }]];
+#endif
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    DKConfigurePopover(alert, host, sourceView);
+    DKSettingsApplyAppearance(alert, host);
+    [host presentViewController:alert animated:YES completion:nil];
 }

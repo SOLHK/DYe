@@ -406,6 +406,10 @@ static void DKInsApplyButtonPose(UIView *button, UILabel *cachedCaption, CATrans
     BOOL _hasExplicitMotionAnchor;
     BOOL _tikTokSpringOwned;
     BOOL _tikTokCompactState;
+    BOOL _tikTokInteractiveActive;
+    double _tikTokLastProgress;
+    double _tikTokLastMicro;
+    double _tikTokLastHudProgress;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -481,20 +485,27 @@ static void DKInsApplyButtonPose(UIView *button, UILabel *cachedCaption, CATrans
                         strongSelf->_lastLaidOutBounds = CGRectZero;
                         [strongSelf setNeedsLayout];
                     } else if (strongSelf->_tikTokSpringOwned) {
-                        double p = strongSelf->_tikTokCompactState ? 1.0 : 0.0;
-                        [strongSelf applyTikTokSpringCompact:strongSelf->_tikTokCompactState
-                                                fromProgress:p
-                                             initialVelocity:0.0
-                                                      omega0:kDKTikTokSpringOmega0
-                                                        zeta:kDKTikTokSpringZeta
-                                                    duration:0.0
-                                                    animated:NO];
+                        if (strongSelf->_tikTokInteractiveActive) {
+                            [strongSelf applyTikTokInteractiveProgress:strongSelf->_tikTokLastProgress
+                                                                 micro:strongSelf->_tikTokLastMicro
+                                                           hudProgress:strongSelf->_tikTokLastHudProgress];
+                        } else {
+                            double p = strongSelf->_tikTokCompactState ? 1.0 : 0.0;
+                            [strongSelf applyTikTokSpringCompact:strongSelf->_tikTokCompactState
+                                                    fromProgress:p
+                                                 initialVelocity:0.0
+                                                          omega0:kDKTikTokSpringOmega0
+                                                            zeta:kDKTikTokSpringZeta
+                                                        duration:0.0
+                                                        animated:NO];
+                        }
                     } else {
                         strongSelf->_atRestApplied = NO;
                         [strongSelf applyCurrentDockPose];
                     }
                 } else if (strongSelf->_tikTokSpringOwned) {
-                    if (![strongSelf->_nativeTabBar.layer animationForKey:kDKInsTikTokBarAnimKey]
+                    if ((!strongSelf->_tikTokInteractiveActive
+                         && ![strongSelf->_nativeTabBar.layer animationForKey:kDKInsTikTokBarAnimKey])
                         || !strongSelf->_platterGlassProbed) {
                         [strongSelf applyNativePlatterGlassIfNeeded];
                     }
@@ -1617,6 +1628,14 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
     [self syncCaptions];
     _atRestApplied = NO;
     if (_tikTokSpringOwned) {
+        if (_tikTokInteractiveActive) {
+            if (!CGRectIsEmpty(_lastLaidOutBounds)) {
+                [self applyTikTokInteractiveProgress:_tikTokLastProgress
+                                               micro:_tikTokLastMicro
+                                         hudProgress:_tikTokLastHudProgress];
+            }
+            return;
+        }
         CALayer *hostLayer = _nativeTabBarReady ? _nativeTabBar.layer : _capsuleContainer.layer;
         if (!CGRectIsEmpty(_lastLaidOutBounds) && ![hostLayer animationForKey:kDKInsTikTokBarAnimKey]) {
             double p = _tikTokCompactState ? 1.0 : 0.0;
@@ -1785,6 +1804,10 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
     _lastLaidOutBounds = self.bounds;
     _lastSafeBottom = safeBottom;
 
+    if (_tikTokSpringOwned && _tikTokInteractiveActive && !geometryChanged) {
+        return;
+    }
+
     [self layoutDirectBadge];
     if (geometryChanged) {
         _atRestApplied = NO;
@@ -1792,6 +1815,12 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
         _layoutCapsuleFrame = rest;
     }
     if (_tikTokSpringOwned) {
+        if (_tikTokInteractiveActive) {
+            [self applyTikTokInteractiveProgress:_tikTokLastProgress
+                                           micro:_tikTokLastMicro
+                                     hudProgress:_tikTokLastHudProgress];
+            return;
+        }
         CALayer *hostLayer = _nativeTabBarReady ? _nativeTabBar.layer : _capsuleContainer.layer;
         if (geometryChanged || ![hostLayer animationForKey:kDKInsTikTokBarAnimKey]) {
             double p = _tikTokCompactState ? 1.0 : 0.0;
@@ -1942,9 +1971,10 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
     if (!_directBadgeLabel || _directBadgeLabel.hidden) return;
     CGRect rest = [self restCapsuleFrame];
     if (CGRectIsEmpty(rest)) return;
-    double p = _tikTokCompactState ? 1.0 : 0.0;
-    DKTikTokNativePose pose = DKTikTokSolveNativePose(
-        p, rest.size.width, rest.size.height, rest.size.width * kDKTikTokCompactScaleX,
+    double p = _tikTokInteractiveActive ? _tikTokLastProgress : (_tikTokCompactState ? 1.0 : 0.0);
+    double m = _tikTokInteractiveActive ? _tikTokLastMicro : 0.0;
+    DKTikTokNativePose pose = DKTikTokSolveInteractivePose(
+        p, m, rest.size.width, rest.size.height, rest.size.width * kDKTikTokCompactScaleX,
         0.0, 0.0, _showLabels ? 1 : 0, _hideBadgeWhenCompact ? 1 : 0);
     CALayer *badgeLayer = _directBadgeLabel.layer;
     [CATransaction begin];
@@ -1984,6 +2014,7 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
 
 - (void)clearTikTokSpringAnimations {
     _tikTokSpringOwned = NO;
+    _tikTokInteractiveActive = NO;
     [_nativeTabBar.layer removeAnimationForKey:kDKInsTikTokBarAnimKey];
     [_capsuleContainer.layer removeAnimationForKey:kDKInsTikTokBarAnimKey];
     for (NSUInteger i = 0; i < _nativeTabButtons.count; i++) {
@@ -2041,6 +2072,10 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
 
     _siriaiMode = NO;
     _tikTokSpringOwned = YES;
+    _tikTokInteractiveActive = YES;
+    _tikTokLastProgress = p;
+    _tikTokLastMicro = m;
+    _tikTokLastHudProgress = hp;
     _atRestApplied = NO;
     _dockFrame.progress = DKTikTokClamp(p, 0.0, 1.0);
     _dockFrame.settled = 0;
@@ -2226,7 +2261,11 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
     _macroCapsuleFrame = targetCap;
     _siriaiMode = NO;
     _tikTokSpringOwned = YES;
+    _tikTokInteractiveActive = NO;
     _tikTokCompactState = compact;
+    _tikTokLastProgress = toP;
+    _tikTokLastMicro = 0.0;
+    _tikTokLastHudProgress = toP;
     _atRestApplied = NO;
     _dockFrame.progress = toP;
     _dockFrame.settled = 1;

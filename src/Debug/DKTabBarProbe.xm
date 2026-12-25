@@ -1237,6 +1237,15 @@ NSString *DKTabBarProbeReport(void) {
     [out appendString:@"\n----- 调整范围 -----\n"];
     [out appendString:DKAdjustRangeStatus()];
 
+    [out appendString:@"\n----- 底栏交互状态 -----\n"];
+    BOOL probeInsDock = DKInstagramBottomDockActive();
+    [out appendFormat:@"collapseSide=%ld insDock=%d compact=%d shown=%.3f motionBusy=%d\n",
+     (long)DKTabBarCollapseCurrentSide(),
+     probeInsDock ? 1 : 0,
+     (probeInsDock ? DKInstagramDockIsCompact() : DKGlassTabBarFeedCompact()) ? 1 : 0,
+     (double)(probeInsDock ? DKInstagramDockCurrentShown() : DKGlassTabBarCurrentFeedShown()),
+     (probeInsDock ? DKInstagramDockMotionBusy() : DKGlassTabBarFeedMotionBusy()) ? 1 : 0];
+
     UITabBarController *controller = DKProbeTabBarController();
     if (!controller) {
         [out appendString:@"\n没找到 UITabBarController，本页可能不在主 tab 容器内。\n"];

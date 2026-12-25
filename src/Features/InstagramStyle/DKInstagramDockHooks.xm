@@ -78,6 +78,7 @@ static id gInsDockDisplayTarget = nil;
 static UIGestureRecognizer *gInsDirectPan = nil;
 
 static void DKInsDockSyncBar(AWENormalModeTabBar *bar);
+static void DKInsDockApplyTikTokInteractiveSample(double progress, double micro, double hudProgress);
 
 static BOOL DKInsDockMotionEnabled(void) {
     return DKInstagramBottomDockActive()
@@ -373,6 +374,22 @@ static void DKInsDockSyncAppearance(AWENormalModeTabBar *bar, BOOL animateSelect
         DKInsDockPauseDisplayLink();
         return;
     }
+    if (DKInsDockUsesTikTok()) {
+        if (gInsTikTokDrag.active && DKTikTokInteractiveNeedsCatchUp(&gInsTikTokDrag)) {
+            DKRefreshRateRecordUIAnimationTimestamp(link.timestamp,
+                DKRefreshRateHardwareMaxFPS(gInsDockView.window.windowScene.screen));
+            DKTikTokInteractiveSample sample = DKTikTokInteractiveAdvance(&gInsTikTokDrag, CACurrentMediaTime());
+            if (sample.shouldUpdate) {
+                DKInsDockApplyTikTokInteractiveSample(sample.progress, sample.micro, sample.hudProgress);
+            }
+            if (!DKTikTokInteractiveNeedsCatchUp(&gInsTikTokDrag)) {
+                DKInsDockPauseDisplayLink();
+            }
+        } else {
+            DKInsDockPauseDisplayLink();
+        }
+        return;
+    }
     DKRefreshRateRecordUIAnimationTimestamp(link.timestamp,
         DKRefreshRateHardwareMaxFPS(gInsDockView.window.windowScene.screen));
     double dt = DKDockPresentationDelta(&gInsDockLastFrame, link.timestamp, link.targetTimestamp);
@@ -644,6 +661,9 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
     if (!_tracking) return;
 
     if (ended) {
+        if (_ttMode) {
+            DKInstagramDockUpdateTikTokDrag(pt.x - _trackAnchor.x, pt.y, _velY, 0.0, t.timestamp);
+        }
         [self finishTrackingCancelled:NO];
         self.state = UIGestureRecognizerStateEnded;
         return;
@@ -1289,36 +1309,49 @@ BOOL DKInstagramDockBeginTikTokDrag(CGFloat startY) {
     if (gInsTikTokDrag.caughtMotion) {
         DKInsDockApplyTikTokInteractiveSample(gInsTikTokDrag.visualProgress,
                                               gInsTikTokDrag.visualMicro,
-                                              DKTikTokClamp(gInsTikTokDrag.visualProgress, 0.0, 1.0));
+                                              gInsTikTokDrag.lastHudProgress);
     }
     return YES;
 }
 
 void DKInstagramDockUpdateTikTokDrag(CGFloat dx, CGFloat y, CGFloat velocityY,
                                      CGFloat scrollDeltaY, NSTimeInterval timestamp) {
+    (void)timestamp;
     if (!gInsTikTokDrag.active || !DKInstagramBottomDockActive() || !DKInsDockUsesTikTok()
         || gInsDockNativeCover || !gInsDockView.window) return;
-    double ts = (timestamp > 0.0) ? timestamp : CACurrentMediaTime();
+    double ts = CACurrentMediaTime();
     DKTikTokInteractiveSample sample = DKTikTokInteractiveStep(
         &gInsTikTokDrag, (double)dx, (double)y, (double)velocityY, (double)scrollDeltaY, ts);
     if (sample.shouldUpdate) {
         DKInsDockApplyTikTokInteractiveSample(sample.progress, sample.micro, sample.hudProgress);
     }
+    if (DKTikTokInteractiveNeedsCatchUp(&gInsTikTokDrag)) {
+        DKInsDockStartDisplayLink();
+    } else {
+        DKInsDockPauseDisplayLink();
+    }
 }
 
 void DKInstagramDockUpdateTikTokHorizontalWake(CGFloat expandFraction, CGFloat strokePts,
                                                CGFloat speedPts, NSTimeInterval timestamp) {
+    (void)timestamp;
     if (!gInsTikTokDrag.active || !DKInstagramBottomDockActive() || !DKInsDockUsesTikTok()
         || gInsDockNativeCover || !gInsDockView.window) return;
-    double ts = (timestamp > 0.0) ? timestamp : CACurrentMediaTime();
+    double ts = CACurrentMediaTime();
     DKTikTokInteractiveSample sample = DKTikTokInteractiveHorizontalStep(
         &gInsTikTokDrag, (double)expandFraction, (double)strokePts, (double)speedPts, ts);
     if (sample.shouldUpdate) {
         DKInsDockApplyTikTokInteractiveSample(sample.progress, sample.micro, sample.hudProgress);
     }
+    if (DKTikTokInteractiveNeedsCatchUp(&gInsTikTokDrag)) {
+        DKInsDockStartDisplayLink();
+    } else {
+        DKInsDockPauseDisplayLink();
+    }
 }
 
 void DKInstagramDockEndTikTokDrag(CGFloat velocityY, NSInteger forcedCompact, BOOL forcedCancel) {
+    DKInsDockPauseDisplayLink();
     if (!gInsTikTokDrag.active) return;
     if (!DKInstagramBottomDockActive() || gInsDockNativeCover || !gInsDockView) {
         DKTikTokInteractiveReset(&gInsTikTokDrag);
