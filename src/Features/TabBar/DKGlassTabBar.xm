@@ -31,7 +31,6 @@
 #import "DKTabBarAppearance.h"
 #import "DKTabBarBackdrop.h"
 #import "DKTabBarCollapse.h"
-#import "DKTabBarAppleNative.h"
 #import "DKTabBarPagePan.h"
 #import "DKProgressOffset.h"
 #import "DKFeedDockPresentation.h"
@@ -2122,7 +2121,6 @@ static void DKGlassPlaceCollapsePlatter(UIView *collapse, CGFloat barWidth, CGFl
         case DKTabBarCollapseSideLeft:
         case DKTabBarCollapseSideFeed:
         case DKTabBarCollapseSideSiriai:
-        case DKTabBarCollapseSideAppleNative:
             break;
     }
     gCollapseFrame = CGRectMake(capsuleX + (targetX - capsuleLeft) / scale, gMetrics.top, side, side);
@@ -3422,7 +3420,7 @@ static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, BOOL restoreNative) 
 static void DKGlassMakeBar(DKTabBarCollapseSide side, CGRect frame) API_AVAILABLE(ios(26.0)) {
     gHostSide = side;
     DKDockMotionReset(&gDockMotion, side == DKTabBarCollapseSideSiriai, 0);
-    if (!DKTabBarCollapseUsesNativeHostMinimize(side)) {
+    if (!DKTabBarCollapseUsesCircleMinimize(side)) {
         gBar = [[DKGlassManagedTabBar alloc] initWithFrame:frame];
         gBar.delegate = gProxy;
         DKGlassFastTapRecognizer *fastTap = [[DKGlassFastTapRecognizer alloc] init];
@@ -3735,7 +3733,6 @@ static void DKGlassUpdate(AWENormalModeTabBar *douyinBar) API_AVAILABLE(ios(26.0
         DKGlassMakeBar(side, douyinBar.bounds);
         gPlusKey = DKGlassMakePlusKey(gProxy);
     }
-    DKTabBarAppleNativeSyncController(controller);
     if (gBarHost || DKTabBarCollapseUsesFeedMotion(side)) DKTabBarCollapseAttach(controller.view);
     DKGlassSyncDirectDockPan(douyinBar);
     if (DKTabBarCollapseUsesFeedMotion(side)) {
@@ -4225,7 +4222,7 @@ static void DKGlassApplyTikTokContinuousPose(double progress, double velocity, d
         if (btnLayer.opacity != 1.0f) btnLayer.opacity = 1.0f;
         BOOL hasCap = (part.caption && !part.caption.hidden);
         CATransform3D btnT = CATransform3DMakeScale((CGFloat)pose.iconCounterX, (CGFloat)pose.iconCounterY, 1.0);
-        btnT.m42 = (CGFloat)(hasCap ? pose.iconOffsetY : noCapOffsetY);
+        btnT.m42 = (CGFloat)((hasCap ? pose.iconOffsetY : noCapOffsetY) * pose.iconCounterY);
         btnLayer.sublayerTransform = btnT;
         if (hasCap) {
             part.caption.layer.opacity = capOp;
@@ -4589,7 +4586,7 @@ static void DKGlassAnimatePlusKey(void) {
 
 // 系统没有公开手动收缩的方法，入口在 visual provider。系统改名时不收缩，底栏保持展开。
 void DKGlassTabBarSetCollapsed(BOOL collapsed) {
-    if (!DKTabBarCollapseUsesNativeHostMinimize(gHostSide)) return;
+    if (!DKTabBarCollapseUsesCircleMinimize(gHostSide)) return;
     if (collapsed == gCollapsed || !gCollapsePlatter) return;
     static Ivar providerIvar;
     static dispatch_once_t once;

@@ -143,13 +143,11 @@ typedef struct {
 //   - LiveGesture: active UIPanGestureRecognizer pre-tension / boundary deform
 //   - NativeSpring: UIViewPropertyAnimator (UISpringTimingParameters) + CASpringAnimation (layer-only)
 //   - DisplayLink: SiriAI / dual-axis CADisplayLink driver (never active alongside NativeSpring)
-//   - AppleNative: iOS 26 UITabBarController.tabBarMinimizeBehavior (zero custom drivers)
 typedef enum {
     DKTabBarMotionEngineNone = 0,
     DKTabBarMotionEngineLiveGesture = 1,
     DKTabBarMotionEngineNativeSpring = 2,
-    DKTabBarMotionEngineDisplayLink = 3,
-    DKTabBarMotionEngineAppleNative = 4
+    DKTabBarMotionEngineDisplayLink = 3
 } DKTabBarMotionEngine;
 
 static inline double DKTikTokClamp(double v, double lo, double hi) {

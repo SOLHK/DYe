@@ -5,7 +5,6 @@
 //
 
 #import "DKTabBarCollapse.h"
-#import "DKTabBarAppleNative.h"
 #import "DKHDRControls.h"
 #import "DKContentFilter.h"
 #import "DKTabBarAppearance.h"
@@ -54,7 +53,7 @@ static BOOL DKCollapseSupported(void) {
 DKTabBarCollapseSide DKTabBarCollapseCurrentSide(void) {
     if (!DKCollapseSupported()) return DKTabBarCollapseSideOff;
     NSInteger value = DKPrefInteger(DKKeyGlassTabBarCollapse);
-    if (value >= DKTabBarCollapseSideLeft && value <= DKTabBarCollapseSideAppleNative) {
+    if (value >= DKTabBarCollapseSideLeft && value <= DKTabBarCollapseSideSiriai) {
         return (DKTabBarCollapseSide)value;
     }
     return DKTabBarCollapseSideOff;
@@ -1359,16 +1358,12 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
     if (fabs(translation.y) <= fabs(translation.x)) return;
     // 短促快滑移动距离不够也能翻页，松手时把速度折算成距离。
     if (ended) translation.y += [pan velocityInView:pan.view].y * kDKFlickProjection;
-    BOOL isAppleNative = DKTabBarCollapseUsesAppleNative(side);
-    CGFloat collapseThreshold = isAppleNative ? 36.0 : kDKCollapseDistance;
-    if (translation.y <= -collapseThreshold) {
+    if (translation.y <= -kDKCollapseDistance) {
         _fired = YES;
-        if (isAppleNative) DKTabBarAppleNativeSetMinimized(YES);
-        else DKGlassTabBarSetCollapsed(YES);
+        DKGlassTabBarSetCollapsed(YES);
     } else if (translation.y >= kDKExpandDistance) {
         _fired = YES;
-        if (isAppleNative) DKTabBarAppleNativeSetMinimized(NO);
-        else DKGlassTabBarSetCollapsed(NO);
+        DKGlassTabBarSetCollapsed(NO);
     }
 }
 
@@ -1388,7 +1383,7 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
     if (DKInsPlayerControlsOwnsView(touch.view)) return NO;
 
     if (!DKTabBarCollapseUsesFeedMotion(side)) {
-        if (dockIsIns && !DKTabBarCollapseUsesAppleNative(side)) return NO;
+        if (dockIsIns) return NO;
         for (UIView *view = touch.view; view; view = view.superview) {
             if (![view isKindOfClass:UIScrollView.class]) continue;
             if (DKTabBarScrollViewIsVerticalCandidate((UIScrollView *)view)) return YES;
@@ -1572,8 +1567,7 @@ static void DKTabBarCollapseEnsureFeedPan(AWEFeedTableView *table, BOOL forceRea
         if (ancestor.isHidden || ancestor.alpha < 0.01) return nil;
     }
     if (DKSmartCleanChromeIsHidden(self)) return nil;
-    UIView *circle = DKInstagramBottomDockActive()
-        ? DKInstagramDockCollapsedHitView() : DKGlassTabBarCollapsedHitView();
+    UIView *circle = DKGlassTabBarCollapsedHitView();
     if (circle) return [circle hitTest:[self convertPoint:point toView:circle] withEvent:event];
     if (!DKGlassTabBarFeedAllowsHit(self, point)) return DKProgressOffsetDockHitTest(self, point, event);
     return %orig;
@@ -1585,11 +1579,7 @@ static void DKTabBarCollapseEnsureFeedPan(AWEFeedTableView *table, BOOL forceRea
 
 // 收缩底板的尺寸与位置由 UIKit 按内部常量写入，这里换成实际值，系统形变以它为终点。
 - (void)setBounds:(CGRect)bounds {
-    if (self == DKGlassTabBarCollapsePlatter()) {
-        bounds.size = DKGlassTabBarCollapseFrame().size;
-    } else if (self == DKInstagramDockCollapsePlatter()) {
-        bounds.size = DKInstagramDockCollapseFrame().size;
-    }
+    if (self == DKGlassTabBarCollapsePlatter()) bounds.size = DKGlassTabBarCollapseFrame().size;
     %orig(bounds);
 }
 
@@ -1597,30 +1587,18 @@ static void DKTabBarCollapseEnsureFeedPan(AWEFeedTableView *table, BOOL forceRea
     if (self == DKGlassTabBarCollapsePlatter()) {
         CGRect frame = DKGlassTabBarCollapseFrame();
         center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
-    } else if (self == DKInstagramDockCollapsePlatter()) {
-        CGRect frame = DKInstagramDockCollapseFrame();
-        center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
     }
     %orig(center);
 }
 
 - (void)setFrame:(CGRect)frame {
-    if (self == DKGlassTabBarCollapsePlatter()) {
-        %orig(DKGlassTabBarCollapseFrame());
-    } else if (self == DKInstagramDockCollapsePlatter()) {
-        %orig(DKInstagramDockCollapseFrame());
-    } else {
-        %orig(frame);
-    }
+    %orig(self == DKGlassTabBarCollapsePlatter() ? DKGlassTabBarCollapseFrame() : frame);
 }
 
 // 系统展开时先显示胶囊再开始形变，收缩过程不会显示胶囊。
 - (void)setHidden:(BOOL)hidden {
     %orig;
-    if (!hidden) {
-        DKGlassTabBarPlatterDidShow(self);
-        DKInstagramDockPlatterDidShow(self);
-    }
+    if (!hidden) DKGlassTabBarPlatterDidShow(self);
 }
 
 %end
@@ -1630,14 +1608,20 @@ static void DKTabBarCollapseEnsureFeedPan(AWEFeedTableView *table, BOOL forceRea
 #pragma mark - 设置项注册
 
 %ctor {
+    // 迁移已删除的旧「Apple 原生交互」(6) 存值，避免升级后残留越界选项。
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSInteger savedSide = [defaults integerForKey:DKKeyGlassTabBarCollapse];
+    if (savedSide < DKTabBarCollapseSideOff || savedSide > DKTabBarCollapseSideSiriai) {
+        [defaults setInteger:DKTabBarCollapseSideOff forKey:DKKeyGlassTabBarCollapse];
+    }
+
     DKSettingsRegister(DKKeyGlassTabBarCollapse, ^AWESettingItemModel *{
         AWESettingItemModel *item = DKMakeChoice(DKKeyGlassTabBarCollapse, @"动态收缩底栏",
-                                                 @[ @"关闭", @"左侧", @"右侧", @"中间", @"tiktok交互", @"Siriai交互", @"Apple 原生交互" ]);
+                                                 @[ @"关闭", @"左侧", @"右侧", @"中间", @"tiktok交互", @"Siriai交互" ]);
         DKSettingsOnChange(item, ^{
             if (DKTabBarCollapseCurrentSide() == DKTabBarCollapseSideOff) {
                 DKTabBarCollapseDetach();
             }
-            DKTabBarAppleNativeRefresh();
             DKGlassTabBarRefresh();
             DKInstagramDockRefresh();
             DKTopBarMotionRefresh();
@@ -1646,7 +1630,6 @@ static void DKTabBarCollapseEnsureFeedPan(AWEFeedTableView *table, BOOL forceRea
         return DKSettingsWithInfo(item,
             @"左侧、右侧和中间使用系统圆键，略微下滑或点击圆键展开。"
             @"tiktok交互采用无极跟手液态玻璃物理，缩放与文字均随手指上下滑动连续无极调节并即时换向；Siriai 交互上滑收起为细线、下拉或横拉平滑展开。"
-            @"Apple 原生交互通过 iOS 26+ 原生 UITabBarController(OnScrollDown) 宿主驱动系统级液态玻璃滚动收缩与点击圆键展开（悬浮玻璃底栏与 Instagram 风格底栏均支持）。"
             @"需开启「悬浮玻璃底栏」或「Instagram风」，仅 iPhone 可用。");
     });
 

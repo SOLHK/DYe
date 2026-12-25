@@ -25,8 +25,6 @@
 @property (nonatomic, assign) BOOL noBackdrop;        // NO = INS 灰黑底色液态玻璃（默认），YES = TikTok / SiriAI 同款无底色清透液态玻璃
 @property (nonatomic, assign) BOOL tapHapticDisabled; // YES = 关闭底栏点击震动反馈（默认 NO）
 @property (nonatomic, assign) BOOL hideBadgeWhenCompact; // YES = 收缩后隐藏 Direct 未读红点/角标（默认 NO）
-@property (nonatomic, assign) BOOL appleNativeMinimize;  // YES = iOS 26+ 使用 UITabBarController(OnScrollDown) 原生滚动收缩宿主
-@property (nonatomic, readonly) BOOL appleNativeMinimized;
 @property (nonatomic, assign) CGFloat dockScaleFactor;  // 整体缩放系数（0.10–2.50，默认 1.0）
 @property (nonatomic, assign) CGFloat dockLengthFactor; // 长度（宽）缩放系数（0.10–2.50，默认 1.0）
 @property (nonatomic, assign) CGFloat dockHeightFactor; // 高度（高）缩放系数（0.10–2.50，默认 1.0）
@@ -78,13 +76,6 @@
                                      flex:(double)flex;
 - (void)clearTikTokSpringAnimations;
 - (BOOL)isTikTokPropertyAnimating;
-
-/// Apple 原生交互（iOS 26+ UITabBarController 原生收缩/展开与圆键底板托管）。
-- (void)setAppleNativeMinimized:(BOOL)minimized;
-- (UIView *)appleNativeCollapsePlatter;
-- (CGRect)appleNativeCollapseFrame;
-- (UIView *)appleNativeCollapsedHitView;
-- (void)appleNativePlatterDidShow:(UIView *)platter;
 
 /// 记录新一轮滑动起手锚点进度，保证动画途中快速换向/连滑接管时锚点精确连续。
 - (void)beginMotionWithAnchorProgress:(double)anchorProgress;

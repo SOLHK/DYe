@@ -1083,7 +1083,6 @@ NSArray<DKSettingsBlocker *> *DKSettingsLayoutBlockers(NSString *key) {
             DKKeyGlassTabBarPlusSize: @[ DKBlockOn(DKKeyHidePlusButton, removedPlus) ],
             DKKeyTopBarSiriaiHideLine: @[ DKBlockEqual(DKKeyTopBarGlassCollapse, DKTopBarCollapseModeTikTok, @"「tiktok交互」下无短线可隐藏") ],
             DKKeySiriaiHideLine: @[ DKBlockNotEqual(DKKeyGlassTabBarCollapse, DKTabBarCollapseSideSiriai, @"需先选择「Siriai交互」") ],
-            DKKeyGlassTabBarCollapseHideDot: @[ DKBlockEqual(DKKeyGlassTabBarCollapse, DKTabBarCollapseSideAppleNative, @"「Apple 原生交互」不干预底栏角标") ],
             DKKeyVideoOriginalWifiOnly: @[ DKBlockNotEqual(DKKeyVideoDefaultQuality, DKVideoQualityOriginalDirect, @"需先在「默认播放画质」中选择「原画直链」") ],
             DKKeyTabTitleHome: DKTitleBlockers(nil),
             DKKeyTabTitleFriends: DKTitleBlockers([DKKeyBottomBarHidePrefix stringByAppendingString:@"homepage_familiar"]),

@@ -53,7 +53,6 @@
 #import "DKFeedCardFit.h"
 #import "DKVideoFeedTable.h"
 #import "DKTabBarCollapse.h"
-#import "DKTabBarAppleNative.h"
 #import "DKVideoFullscreen.h"
 #import "DKDebugCapture.h"
 
@@ -1246,7 +1245,6 @@ NSString *DKTabBarProbeReport(void) {
      (probeInsDock ? DKInstagramDockIsCompact() : DKGlassTabBarFeedCompact()) ? 1 : 0,
      (double)(probeInsDock ? DKInstagramDockCurrentShown() : DKGlassTabBarCurrentFeedShown()),
      (probeInsDock ? DKInstagramDockMotionBusy() : DKGlassTabBarFeedMotionBusy()) ? 1 : 0];
-    [out appendFormat:@"%@\n", DKTabBarAppleNativeStatus()];
 
     UITabBarController *controller = DKProbeTabBarController();
     if (!controller) {

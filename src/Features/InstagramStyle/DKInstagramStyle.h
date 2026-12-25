@@ -257,12 +257,6 @@ void DKInstagramDockUpdateTikTokHorizontalWake(CGFloat expandFraction, CGFloat s
                                                CGFloat speedPts, NSTimeInterval timestamp);
 void DKInstagramDockEndTikTokDrag(CGFloat velocityY, NSInteger forcedCompact, BOOL forcedCancel);
 void DKInstagramDockReconcileIdle(BOOL hasActivePan);
-/// Apple 原生交互（iOS 26+ 托管 UITabBarController 滚动收缩/展开与圆键命中托管）。
-void DKInstagramDockSetAppleNativeMinimized(BOOL minimized);
-UIView *DKInstagramDockCollapsePlatter(void);
-CGRect DKInstagramDockCollapseFrame(void);
-UIView *DKInstagramDockCollapsedHitView(void);
-void DKInstagramDockPlatterDidShow(UIView *platter);
 
 /// 设置变更后立即同步刷新全部模块（无需重启）。
 void DKInstagramStyleRefresh(void);

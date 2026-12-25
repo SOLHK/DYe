@@ -26,7 +26,6 @@
 #import "DKTabBarAppearance.h"
 #import "DKTabBarBackdrop.h"
 #import "DKTabBarCollapse.h"
-#import "DKTabBarAppleNative.h"
 #import "DKTabBarNativeCover.h"
 #import "DKTabBarPagePan.h"
 #import "DKTikTokSpring.h"
@@ -533,7 +532,6 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
     if (!DKDockPhysicsEnabled() || !DKInstagramBottomDockActive() || gInsDockNativeCover || !gInsDockView || !gInsDockView.window) return NO;
-    if (DKTabBarCollapseUsesAppleNative(DKTabBarCollapseCurrentSide())) return NO;
     if (DKTabBarCollapseHasActiveFeedPan()) return NO;
     CGPoint inDock = [touch locationInView:gInsDockView];
     CGRect cap = [gInsDockView capsuleFrameInSelf];
@@ -757,8 +755,7 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
 @end
 
 static void DKInsSyncDirectDockPan(AWENormalModeTabBar *bar) {
-    if (!DKDockPhysicsEnabled() || !DKInstagramBottomDockActive()
-        || DKTabBarCollapseUsesAppleNative(DKTabBarCollapseCurrentSide()) || !bar) {
+    if (!DKDockPhysicsEnabled() || !DKInstagramBottomDockActive() || !bar) {
         gInsDirectDragActive = NO;
         [gInsDirectPan.view removeGestureRecognizer:gInsDirectPan];
         return;
@@ -904,7 +901,6 @@ static void DKInsDockSyncNativeCover(AWENormalModeTabBar *bar) {
             gInsTikTokPoseApplied = NO;
             DKTikTokContinuousReset(&gInsTikTokCont, gInsDockCompact ? 1 : 0);
             [gInsDockView clearTikTokSpringAnimations];
-            [gInsDockView setAppleNativeMinimized:NO];
             DKDockMotionResetWithStyle(&gInsDockMotion, DKInsDockDesiredPhysicsStyle(), gInsDockProgress);
         } else if (gInsDockCompact || fabs(gInsDockProgress) > 0.01) {
             // 仅在原本确实处于收缩态时平滑展开；若本来就是展开态则零重置、零闪烁！
@@ -1026,7 +1022,6 @@ static void DKInsDockSyncBar(AWENormalModeTabBar *bar) {
     }
     gInsDockView.tapHapticDisabled = DKPrefBool(DKKeyTabBarDisableHaptic);
     gInsDockView.hideBadgeWhenCompact = DKPrefBool(DKKeyGlassTabBarCollapseHideDot);
-    gInsDockView.appleNativeMinimize = DKTabBarAppleNativeActive();
     gInsDockView.dockScaleFactor = DKDockScaleFactor();
     gInsDockView.dockLengthFactor = DKDockLengthFactor();
     gInsDockView.dockHeightFactor = DKDockHeightFactor();
@@ -1035,10 +1030,7 @@ static void DKInsDockSyncBar(AWENormalModeTabBar *bar) {
 
     // 关键修复：必须挂载在 UITabBarController.view 而非 bar.window，否则 DKTabBarControllerForView 返回 nil 导致非视频根页滑动与预接触失效！
     UITabBarController *tabController = DKTabBarControllerForView(bar);
-    DKTabBarAppleNativeSyncController(tabController);
-    DKTabBarCollapseSide collapseSide = DKTabBarCollapseCurrentSide();
-    if (tabController.view && (DKTabBarCollapseUsesFeedMotion(collapseSide)
-                               || DKTabBarCollapseUsesAppleNative(collapseSide))) {
+    if (tabController.view && DKTabBarCollapseUsesFeedMotion(DKTabBarCollapseCurrentSide())) {
         DKTabBarCollapseAttach(tabController.view);
     }
 
@@ -1496,32 +1488,6 @@ void DKInstagramDockReconcileIdle(BOOL hasActivePan) {
         DKInstagramDockEndFeedDrag2D(gInsDockCompact, 0.0, 0.0, YES);
     } else if (DKInsDockUsesSiriai() && gInsDockCompact && !gInsSiriaiFadingLine) {
         DKInsDockScheduleSiriaiLineFadeIfNeeded();
-    }
-}
-
-void DKInstagramDockSetAppleNativeMinimized(BOOL minimized) {
-    if (!NSThread.isMainThread || !DKInstagramBottomDockActive() || gInsDockNativeCover || !gInsDockView) return;
-    if (!DKTabBarAppleNativeActive()) return;
-    if (!gInsDockView.appleNativeMinimize) gInsDockView.appleNativeMinimize = YES;
-    [gInsDockView setAppleNativeMinimized:minimized];
-}
-
-UIView *DKInstagramDockCollapsePlatter(void) {
-    return (DKInstagramBottomDockActive() && gInsDockView) ? [gInsDockView appleNativeCollapsePlatter] : nil;
-}
-
-CGRect DKInstagramDockCollapseFrame(void) {
-    return (DKInstagramBottomDockActive() && gInsDockView) ? [gInsDockView appleNativeCollapseFrame] : CGRectZero;
-}
-
-UIView *DKInstagramDockCollapsedHitView(void) {
-    if (!DKInstagramBottomDockActive() || gInsDockNativeCover || !gInsDockView) return nil;
-    return [gInsDockView appleNativeCollapsedHitView];
-}
-
-void DKInstagramDockPlatterDidShow(UIView *platter) {
-    if (DKInstagramBottomDockActive() && gInsDockView) {
-        [gInsDockView appleNativePlatterDidShow:platter];
     }
 }
 
