@@ -1,3 +1,4 @@
+#import "DKDiagnosticRecorder.h"
 #import "DKHDRTargets.h"
 #import "DKKeys.h"
 #import "DKMediaSaveRuntime.h"

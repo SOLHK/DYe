@@ -15,6 +15,7 @@
 //    内容级的 customCoverView 接管另行让位；深浅色跟随见 DKGlassApplyStyle。
 //
 
+#import "DKDiagnosticRecorder.h"
 #import "DKGlassTabBar.h"
 #import "DKInstagramStyle.h"
 #import "DKInteractionAnimations.h"

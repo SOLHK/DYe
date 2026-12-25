@@ -7,6 +7,7 @@
 //  以及 TikTok / SiriAI 动态收缩联动。
 //
 
+#import "DKDiagnosticRecorder.h"
 #import "DKInstagramStyle.h"
 #import "DKInstagramPlayerControls.h"
 #import "DKTopBarGlass.h"
