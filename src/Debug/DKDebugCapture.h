@@ -31,6 +31,9 @@
 @property (nonatomic, copy) NSDictionary *commentResponse;
 @property (nonatomic, copy) NSDictionary *imService;
 #endif
+@property (nonatomic, copy) NSDictionary *controlsJSON;
+@property (nonatomic, copy) NSDictionary *videoCurrentJSON;
+@property (nonatomic, copy) NSDictionary *hdrJSON;
 /// 音频专项模式的五秒采样产物；普通页面/全类导出时为 nil。
 @property (nonatomic, strong) DKAudioProbeCapture *audioCapture;
 @property (nonatomic, weak) UIView *sourceView;

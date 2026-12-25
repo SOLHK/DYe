@@ -602,7 +602,7 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
         if (!_tracking) {
             if (!DKTikTokDirectPanShouldEngage(rawDx, rawDy)) return;
             if (_ttMode) {
-                if (!DKInstagramDockBeginTikTokDrag(_origin.y)) {
+                if (!DKInstagramDockBeginTikTokDrag(0.0)) {
                     self.state = UIGestureRecognizerStateFailed;
                     return;
                 }
@@ -649,7 +649,7 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
 
     if (ended) {
         if (_ttMode) {
-            DKInstagramDockUpdateTikTokDrag(pt.x - _trackAnchor.x, pt.y, _velY, 0.0, t.timestamp);
+            DKInstagramDockUpdateTikTokDrag(pt.x - _trackAnchor.x, pt.y - _trackAnchor.y, _velY, 0.0, t.timestamp);
         }
         [self finishTrackingCancelled:NO];
         self.state = UIGestureRecognizerStateEnded;
@@ -657,7 +657,7 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
     }
 
     if (_ttMode) {
-        DKInstagramDockUpdateTikTokDrag(pt.x - _trackAnchor.x, pt.y, _velY, 0.0, t.timestamp);
+        DKInstagramDockUpdateTikTokDrag(pt.x - _trackAnchor.x, pt.y - _trackAnchor.y, _velY, 0.0, t.timestamp);
         return;
     }
 
@@ -1211,18 +1211,28 @@ static void DKInsDockSubmitTikTokSpringPlan(BOOL compact, const DKTikTokSpringAn
     gInsHasSubmittedPose = NO;
     gInsTikTokPoseApplied = YES;
 
-    [gInsDockView applyTikTokSpringCompact:compact
-                              fromProgress:plan->fromProgress
-                           initialVelocity:plan->initialVelocity
-                                    omega0:plan->omega0
-                                      zeta:plan->zeta
-                                  duration:plan->duration
-                                  animated:(plan->needsAnimation != 0)];
+    [gInsDockView applyTikTokSpringState:&gInsTikTokSpring
+                                duration:plan->duration
+                                animated:(plan->needsAnimation != 0)];
 
     DKDockMotionResetWithStyle(&gInsDockMotion, DKDockPhysicsStyleTikTok, gInsDockProgress);
 
+    DKDiagnosticRecordInteractionEvent(@"tiktok_dock_ins",
+                                       plan->deformOnly ? @"boundary_rebound" : (compact ? @"collapse_launch" : @"expand_launch"),
+                                       @{
+                                           @"compact": @(compact),
+                                           @"fromP": @(plan->fromProgress),
+                                           @"toP": @(plan->toProgress),
+                                           @"fromDeform": @(plan->fromDeform),
+                                           @"omega0": @(plan->omega0),
+                                           @"zeta": @(plan->zeta),
+                                           @"initVel": @(plan->initialVelocity),
+                                           @"duration": @(plan->duration),
+                                           @"animated": @(plan->needsAnimation != 0),
+                                       });
+
     UIWindow *window = gInsDockView.window;
-    if (window) {
+    if (window && !plan->deformOnly) {
         CGRect capInWin = [gInsDockView convertRect:[gInsDockView layoutCapsuleFrameInSelf] toView:window];
         if (!CGRectIsEmpty(capInWin)) {
             CGFloat targetTop = CGRectGetMinY(capInWin);
@@ -1240,7 +1250,7 @@ static void DKInsDockSubmitTikTokSpringPlan(BOOL compact, const DKTikTokSpringAn
 
     NSUInteger gen = ++gInsTikTokSettleGen;
     if (plan->needsAnimation) {
-        double waitSec = DKTikTokClamp(plan->duration + 0.03, 0.45, 0.96);
+        double waitSec = DKTikTokClamp(plan->duration + 0.03, 0.34, 0.98);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(waitSec * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (gInsTikTokSettleGen != gen) return;
             if (!DKInstagramBottomDockActive() || !DKInsDockUsesTikTok() || gInsDockNativeCover || !gInsDockView.window) return;
@@ -1260,8 +1270,8 @@ static void DKInsDockSubmitTikTokSpringPlan(BOOL compact, const DKTikTokSpringAn
     }
 }
 
-// 内部保活手势重目标化：不重置 gInsTikTokTrigger，保证同一次滑动中反复上下晃动均可实时 C1 反向。
-static void DKInsDockRetargetTikTokCompact(BOOL compact, CGFloat swipeSpeedY, BOOL animated) {
+static void DKInsDockRetargetTikTokCompactFromLive(BOOL compact, CGFloat swipeSpeedY, BOOL animated,
+                                                   BOOL hasLiveStart, double liveP, double liveDeform) {
     if (!DKInstagramBottomDockActive() || gInsDockNativeCover || !gInsDockView) return;
     DKInsDockEnsureMotionInit();
     DKInsDockEnsureTikTokInit();
@@ -1277,14 +1287,36 @@ static void DKInsDockRetargetTikTokCompact(BOOL compact, CGFloat swipeSpeedY, BO
 
     DKTikTokSpringAnimPlan plan = {0};
     double now = CACurrentMediaTime();
-    int launched = DKTikTokSpringRetarget(&gInsTikTokSpring, compact ? 1 : 0, now,
-                                          fabs((double)swipeSpeedY),
-                                          gInsCachedVelocityAdaptive ? 1 : 0,
-                                          canAnimate ? 1 : 0, &plan);
-    if (!launched && canAnimate && gInsTikTokPoseApplied) {
+    int launched = DKTikTokSpringRetargetFromLive(&gInsTikTokSpring, compact ? 1 : 0, now,
+                                                  fabs((double)swipeSpeedY),
+                                                  gInsCachedVelocityAdaptive ? 1 : 0,
+                                                  canAnimate ? 1 : 0,
+                                                  hasLiveStart ? 1 : 0, liveP, liveDeform, &plan);
+    if (!launched && canAnimate && gInsTikTokPoseApplied && !hasLiveStart) {
         return;
     }
     DKInsDockSubmitTikTokSpringPlan(compact, &plan);
+}
+
+// 内部保活手势重目标化：不重置 gInsTikTokTrigger，保证同一次滑动中反复上下晃动均可实时 C1 反向。
+static void DKInsDockRetargetTikTokCompact(BOOL compact, CGFloat swipeSpeedY, BOOL animated) {
+    DKInsDockRetargetTikTokCompactFromLive(compact, swipeSpeedY, animated, NO, 0.0, 0.0);
+}
+
+static void DKInsDockSubmitBoundaryRebound(BOOL compact, double fromProgress, double deform, double deformVel) {
+    if (!DKInstagramBottomDockActive() || gInsDockNativeCover || !gInsDockView) return;
+    DKInsDockEnsureMotionInit();
+    DKInsDockEnsureTikTokInit();
+    DKTikTokSpringAnimPlan plan = {0};
+    double now = CACurrentMediaTime();
+    BOOL canAnimate = gInsDockView.window != nil && !gInsDockView.isHidden && !UIAccessibilityIsReduceMotionEnabled();
+    if (canAnimate && DKTikTokSpringTriggerBoundaryPulse(&gInsTikTokSpring, compact ? 1 : 0,
+                                                         fromProgress, deform, deformVel, now, &plan)) {
+        DKInsDockSubmitTikTokSpringPlan(compact, &plan);
+    } else {
+        DKTikTokSpringReset(&gInsTikTokSpring, compact ? 1 : 0);
+        DKInsDockSubmitTikTokSpringPlan(compact, &plan);
+    }
 }
 
 BOOL DKInstagramDockBeginTikTokDrag(CGFloat startY) {
@@ -1298,6 +1330,10 @@ BOOL DKInstagramDockBeginTikTokDrag(CGFloat startY) {
     gInsSiriaiMaterialProgress = 1.0;
     gInsCachedVelocityAdaptive = DKPrefBool(DKKeyDockVelocityAdaptiveSpeed);
     DKTikTokScrollTriggerBegin(&gInsTikTokTrigger, gInsTikTokSpring.compact, (double)startY);
+    DKDiagnosticRecordInteractionEvent(@"tiktok_dock_ins", @"drag_begin", @{
+        @"compact": @(gInsTikTokSpring.compact != 0),
+        @"startY": @(startY),
+    });
     return YES;
 }
 
@@ -1309,7 +1345,14 @@ void DKInstagramDockUpdateTikTokDrag(CGFloat dx, CGFloat y, CGFloat velocityY,
     DKTikTokScrollTriggerResult res = DKTikTokScrollTriggerStep(
         &gInsTikTokTrigger, (double)dx, (double)y, (double)velocityY, (double)scrollDeltaY, 0);
     if (res.shouldTrigger) {
-        DKInsDockRetargetTikTokCompact(res.targetCompact != 0, (CGFloat)res.speedPts, YES);
+        BOOL hasLive = (fabs(res.liveDeform) > 1e-4 || (res.liveProgress > 0.001 && res.liveProgress < 0.999));
+        DKInsDockRetargetTikTokCompactFromLive(res.targetCompact != 0, (CGFloat)res.speedPts, YES,
+                                               hasLive, res.liveProgress, res.liveDeform);
+    } else if (res.hasLivePose && !UIAccessibilityIsReduceMotionEnabled()
+               && !DKTikTokSpringIsAnimating(&gInsTikTokSpring, CACurrentMediaTime())) {
+        [gInsDockView applyTikTokLivePoseProgress:res.liveProgress
+                                           deform:res.liveDeform
+                                        expanding:(res.targetCompact == 0)];
     }
 }
 
@@ -1333,9 +1376,14 @@ void DKInstagramDockEndTikTokDrag(CGFloat velocityY, NSInteger forcedCompact, BO
         return;
     }
     if (forcedCompact == 0 || forcedCompact == 1) {
+        BOOL hadDeform = gInsTikTokTrigger.inPreTension || gInsTikTokTrigger.inSameDirDeform;
+        double liveP = gInsTikTokTrigger.liveProgress;
+        double liveD = gInsTikTokTrigger.liveDeform;
         DKTikTokScrollTriggerReset(&gInsTikTokTrigger);
         if (!forcedCancel) {
             DKInsDockRetargetTikTokCompact(forcedCompact != 0, fabs(velocityY), YES);
+        } else if (hadDeform) {
+            DKInsDockSubmitBoundaryRebound(forcedCompact != 0, liveP, liveD, 0.0);
         } else if (!DKTikTokSpringIsAnimating(&gInsTikTokSpring, CACurrentMediaTime())) {
             gInsTikTokSpring.animating = 0;
             if (gInsDeferredBarSync && gInsDouyinBar) DKInsDockSyncBar(gInsDouyinBar);
@@ -1346,7 +1394,12 @@ void DKInstagramDockEndTikTokDrag(CGFloat velocityY, NSInteger forcedCompact, BO
     DKTikTokScrollTriggerResult res = DKTikTokScrollTriggerStep(
         &gInsTikTokTrigger, 0.0, gInsTikTokTrigger.lastY, (double)velocityY, 0.0, 1);
     if (res.shouldTrigger && !forcedCancel) {
-        DKInsDockRetargetTikTokCompact(res.targetCompact != 0, (CGFloat)res.speedPts, YES);
+        BOOL hasLive = (fabs(res.liveDeform) > 1e-4 || (res.liveProgress > 0.001 && res.liveProgress < 0.999));
+        DKInsDockRetargetTikTokCompactFromLive(res.targetCompact != 0, (CGFloat)res.speedPts, YES,
+                                               hasLive, res.liveProgress, res.liveDeform);
+    } else if (res.shouldRebound) {
+        DKInsDockSubmitBoundaryRebound(res.targetCompact != 0, res.liveProgress,
+                                       res.reboundDeform, res.reboundVel);
     } else if (!DKTikTokSpringIsAnimating(&gInsTikTokSpring, CACurrentMediaTime())) {
         gInsTikTokSpring.animating = 0;
         if (gInsDeferredBarSync && gInsDouyinBar) DKInsDockSyncBar(gInsDouyinBar);
@@ -1459,7 +1512,7 @@ void DKInstagramDockEndFeedDrag(BOOL compact, CGFloat velocityY, BOOL cancelRetu
 
 void DKInstagramDockSetCompact(BOOL compact, BOOL animated) {
     if (DKInsDockUsesTikTok()) {
-        DKInstagramDockTriggerTikTokCompact(compact, 0.0, animated);
+        DKInstagramDockTriggerTikTokCompact(compact, 480.0, animated);
         return;
     }
     DKInsDockEnsureMotionInit();

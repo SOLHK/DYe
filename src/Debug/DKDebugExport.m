@@ -12,6 +12,7 @@
 
 #import "DKDebugExport.h"
 #import "DKDebugSession.h"
+#import "DKDiagnosticRecorder.h"
 #import "DKAudioProbe.h"
 #import "DKClassDump.h"
 #import "DKKeys.h"
@@ -21,9 +22,8 @@ NSString *const DKDebugExportWorkingDirectoryKey = @"DKDebugExportWorkingDirecto
 
 static NSString *const DKExportErrorDomain = @"com.dykiller.debug-export";
 
-// 单个导出包的文件数上限。页面导出约 200 个、音频导出约 15 个，
-// 这道闸门只用来防止将来某处再写出失控的循环。
-static const NSUInteger kDKMaxExportFiles = 8000;
+// 单个导出包的文件数上限（完整无裁剪导出）。
+static const NSUInteger kDKMaxExportFiles = 50000;
 
 @implementation DKDebugExportResult
 @end
@@ -196,7 +196,7 @@ static NSString *DKReadme(DKDebugExportContext *context, DKDebugExportMode mode)
      context.metadata[@"systemVersion"] ?: @""];
     [text appendFormat:@"Mode: %@\n\n", DKModeName(mode)];
     [text appendString:@"diagnostics/crash-session.json 包含最近会话和系统提供的崩溃报告。前台会话缺少结束回调时只标记为中断，原因需由系统报告确认。\n"];
-    [text appendString:@"会话中的 mainThreadStalls 记录前台主线程响应延迟达到 1.5 秒的事件，以及自上次响应以来评论布局、输入栏改写和面板外滑动关闭的次数。recoveryObserved 为 false 时 delayMs 仅为已观测的下限。\n\n"];
+    [text appendString:@"会话中的 mainThreadStalls 记录前台主线程响应延迟达到 250ms 的事件；diagnostics/hitches-stalls.jsonl 同时记录 100ms 以上微卡顿与逐帧掉帧。\n\n"];
 
     if (mode == DKDebugExportModeAudio) {
         DKAudioProbeCapture *capture = context.audioCapture;
@@ -216,12 +216,20 @@ static NSString *DKReadme(DKDebugExportContext *context, DKDebugExportMode mode)
         [text appendFormat:@"用户标记: %@\n实际推断: %@\n", capture.declaredState ?: @"unknown",
          capture.actualState ?: @"unknown"];
     } else {
-        [text appendString:@"Contents:\n- page/: UI 主线程快照与本页宿主/插件类（已启用 ZIP DEFLATE 压缩与体积优化）\n"];
+        [text appendString:@"Contents (完整无截断导出，仅使用无损 ZIP DEFLATE 压缩):\n"];
+        [text appendString:@"- page/: 完整 UI 窗口、视图树、图层（含 presentationLayer 差异）、控制器树与本页宿主/插件类头文件\n"];
+        [text appendString:@"- diagnostics/network.jsonl & network-summary.json: 全量网络请求指标与分类汇总（已脱敏）\n"];
+        [text appendString:@"- diagnostics/interaction-animations.jsonl: 交互动画事件流\n"];
+        [text appendString:@"- diagnostics/frame-trace.jsonl: 120Hz 逐帧采样（presentationLayer 变换、滚动偏移、动画键）\n"];
+        [text appendString:@"- diagnostics/hitches-stalls.jsonl & hitches-summary.json: 多级掉帧与 100/250/1500ms 主线程卡顿\n"];
+        [text appendString:@"- diagnostics/video-playback.jsonl & video-current.json: 视频播放事件与当前播放器/画质快照\n"];
+        [text appendString:@"- diagnostics/hdr.json & hdr-timeline.jsonl: HDR/EDR 余量快照与变化时间线\n"];
+        [text appendString:@"- diagnostics/controls.json: 当前窗口全量控件快照\n"];
 #if DK_ENABLE_DIAGNOSTICS
-        [text appendString:@"- diagnostics/im-service.json 记录私信服务可用状态、接口签名和调试开启期间的汇总计数，不包含消息、账号或好友信息。\n"];
-        [text appendString:@"- diagnostics/comment-response.json 记录最近 8 批评论响应与当前可见行。按 batch 和 index 对照，未捕获响应不代表接口未返回。\n"];
+        [text appendString:@"- diagnostics/im-service.json: 私信服务可用状态、接口签名与汇总计数\n"];
+        [text appendString:@"- diagnostics/comment-response.json: 最近评论响应与当前可见行\n"];
 #endif
-        [text appendString:@"- probe/tabbar.txt: 液态玻璃底栏与 HDR 增强现场\n- ui/screenshot.jpg: 目标窗口截图\n"];
+        [text appendString:@"- probe/tabbar.txt: 液态玻璃底栏与 HDR 增强现场\n- ui/screenshot.jpg: 目标窗口截图（2x JPEG 0.90）\n"];
     }
     return text;
 }
@@ -256,6 +264,18 @@ static void DKWritePageFiles(DKExportSink *sink,
     DKWriteJSON(sink, @"page/selected-view.json", context.selectedViewJSON ?: @{}, NO);
     DKWriteString(sink, @"page/view-controllers.txt", context.viewControllersText, NO);
     DKWriteCompactJSON(sink, @"page/layers.json", context.layersJSON ?: @[], NO);
+    if (progress) progress(@"写入全量诊断数据...");
+    DKWriteString(sink, @"diagnostics/network.jsonl", DKDiagnosticNetworkJSONL(), NO);
+    DKWriteJSON(sink, @"diagnostics/network-summary.json", DKDiagnosticNetworkSummary(), NO);
+    DKWriteString(sink, @"diagnostics/interaction-animations.jsonl", DKDiagnosticInteractionJSONL(), NO);
+    DKWriteString(sink, @"diagnostics/frame-trace.jsonl", DKDiagnosticFrameTraceJSONL(), NO);
+    DKWriteString(sink, @"diagnostics/hitches-stalls.jsonl", DKDiagnosticHitchesJSONL(), NO);
+    DKWriteJSON(sink, @"diagnostics/hitches-summary.json", DKDiagnosticHitchesSummary(), NO);
+    DKWriteString(sink, @"diagnostics/video-playback.jsonl", DKDiagnosticVideoJSONL(), NO);
+    DKWriteJSON(sink, @"diagnostics/video-current.json", context.videoCurrentJSON ?: @{}, NO);
+    DKWriteJSON(sink, @"diagnostics/hdr.json", context.hdrJSON ?: @{}, NO);
+    DKWriteString(sink, @"diagnostics/hdr-timeline.jsonl", DKDiagnosticHDRTimelineJSONL(), NO);
+    DKWriteJSON(sink, @"diagnostics/controls.json", context.controlsJSON ?: @{}, NO);
 #if DK_ENABLE_DIAGNOSTICS
     DKWriteJSON(sink, @"diagnostics/comment-response.json", context.commentResponse ?: @{}, YES);
     DKWriteJSON(sink, @"diagnostics/im-service.json", context.imService ?: @{}, YES);
@@ -294,11 +314,9 @@ static void DKWriteAudioFiles(DKExportSink *sink,
 static NSDictionary *DKBuildManifest(DKDebugExportContext *context,
                                      DKDebugExportMode mode,
                                      DKExportSink *sink,
-                                     NSUInteger fileCount,
-                                     BOOL classesOmitted,
-                                     BOOL viewTreeJSONOmitted) {
+                                     NSUInteger fileCount) {
     return @{
-        @"schemaVersion": mode == DKDebugExportModeAudio ? @"dykiller.audio-probe.v2" : @"dykiller.debug.v2",
+        @"schemaVersion": mode == DKDebugExportModeAudio ? @"dykiller.audio-probe.v2" : @"dykiller.debug.v3",
         @"mode": DKModeName(mode),
         @"pluginName": @"Dye",
         @"dykillerVersion": DK_VERSION,
@@ -311,11 +329,12 @@ static NSDictionary *DKBuildManifest(DKDebugExportContext *context,
             @"recordSeconds": @(DKAudioProbeRecordSeconds),
             @"snapshotsAtSeconds": @[ @0, @2.5, @5 ],
         } : @{},
-        @"sizeOptimization": @{
+        @"exportPolicy": @{
             @"zipDeflate": @YES,
+            @"losslessFullExport": @YES,
+            @"truncatedForSize": @NO,
             @"screenshotFormat": @"jpeg",
-            @"classesOmittedForSizeLimit": @(classesOmitted),
-            @"viewTreeJSONOmittedForSizeLimit": @(viewTreeJSONOmitted),
+            @"screenshotQuality": @0.90,
         },
         @"integrity": @{
             @"complete": @(!sink.criticalFailed && sink.droppedFiles == 0),
@@ -333,9 +352,6 @@ static NSDictionary *DKBuildManifest(DKDebugExportContext *context,
 }
 
 #pragma mark - 导出入口
-
-// 页面导出软体积上限（7.5 MB），确保可直接上传至限制 8 MB 的反馈渠道。
-static const unsigned long long kDKPageExportSoftLimitBytes = 7500ULL * 1024ULL;
 
 DKDebugExportResult *DKDebugCreateExport(DKDebugExportContext *context,
                                          DKDebugExportMode mode,
@@ -366,9 +382,8 @@ DKDebugExportResult *DKDebugCreateExport(DKDebugExportContext *context,
 
     DKExportSink *sink = [[DKExportSink alloc] initWithRootDir:rootDir];
     DKWriteString(sink, @"README.txt", DKReadme(context, mode), mode == DKDebugExportModeAudio);
-    // 主线程仅绘制快照，JPEG 编码与其余文件一起在导出队列完成，体积从数 MB 降至 ~150 KB。
     DKWriteData(sink, @"ui/screenshot.jpg",
-                DKEncodeScreenshotJPEG(context.screenshot, 0.72, 960.0), NO);
+                DKEncodeScreenshotJPEG(context.screenshot, 0.90, 0.0), NO);
     DKWriteString(sink, @"probe/tabbar.txt", context.probeText, NO);
     DKWriteJSON(sink, @"diagnostics/crash-session.json", DKDebugSessionSnapshot(), NO);
 
@@ -378,7 +393,7 @@ DKDebugExportResult *DKDebugCreateExport(DKDebugExportContext *context,
         DKWritePageFiles(sink, context, progress);
     }
 
-    NSDictionary *manifest = DKBuildManifest(context, mode, sink, sink.files.count, NO, NO);
+    NSDictionary *manifest = DKBuildManifest(context, mode, sink, sink.files.count);
     DKWriteJSON(sink, @"manifest.json", manifest, mode == DKDebugExportModeAudio);
 
     if (sink.criticalFailed) {
@@ -402,51 +417,6 @@ DKDebugExportResult *DKDebugCreateExport(DKDebugExportContext *context,
     NSError *attributeError = nil;
     NSDictionary *attributes = zipped ? [fm attributesOfItemAtPath:zipPath error:&attributeError] : nil;
     NSNumber *zipSize = attributes[NSFileSize];
-
-    // 页面导出兜底体积保护：若压缩后仍超过 7.5 MB，按「降截图质量 -> 省略类头文件 -> 省略冗余 view-tree.json」逐级瘦身重打。
-    if (mode == DKDebugExportModePage && zipped && !zipError && zipSize.unsignedLongLongValue > kDKPageExportSoftLimitBytes) {
-        NSString *shotPath = [rootDir stringByAppendingPathComponent:@"ui/screenshot.jpg"];
-        NSData *smallShot = DKEncodeScreenshotJPEG(context.screenshot, 0.45, 540.0);
-        if (smallShot.length) {
-            [smallShot writeToFile:shotPath atomically:YES];
-            zipped = [DKZipWriter createZipAtPath:zipPath rootDir:rootDir files:activeFiles progress:nil error:&zipError];
-            attributes = zipped ? [fm attributesOfItemAtPath:zipPath error:&attributeError] : nil;
-            zipSize = attributes[NSFileSize];
-        }
-        BOOL classesOmitted = NO;
-        BOOL viewTreeJSONOmitted = NO;
-        if (zipped && !zipError && zipSize.unsignedLongLongValue > kDKPageExportSoftLimitBytes) {
-            NSString *classesPrefix = [[rootDir stringByAppendingPathComponent:@"page/classes"] stringByAppendingString:@"/"];
-            NSMutableArray<NSString *> *filtered = [NSMutableArray arrayWithCapacity:activeFiles.count];
-            for (NSString *path in activeFiles) {
-                if (![path hasPrefix:classesPrefix]) [filtered addObject:path];
-            }
-            if (filtered.count < activeFiles.count) {
-                activeFiles = filtered;
-                classesOmitted = YES;
-                NSDictionary *m2 = DKBuildManifest(context, mode, sink, activeFiles.count, classesOmitted, viewTreeJSONOmitted);
-                NSData *mData = [NSJSONSerialization dataWithJSONObject:m2 options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys error:nil];
-                if (mData) [mData writeToFile:[rootDir stringByAppendingPathComponent:@"manifest.json"] atomically:YES];
-                zipped = [DKZipWriter createZipAtPath:zipPath rootDir:rootDir files:activeFiles progress:nil error:&zipError];
-                attributes = zipped ? [fm attributesOfItemAtPath:zipPath error:&attributeError] : nil;
-                zipSize = attributes[NSFileSize];
-            }
-        }
-        if (zipped && !zipError && zipSize.unsignedLongLongValue > kDKPageExportSoftLimitBytes) {
-            NSString *treeJSONPath = [rootDir stringByAppendingPathComponent:@"page/view-tree.json"];
-            NSUInteger idx = [activeFiles indexOfObject:treeJSONPath];
-            if (idx != NSNotFound) {
-                [activeFiles removeObjectAtIndex:idx];
-                viewTreeJSONOmitted = YES;
-                NSDictionary *m3 = DKBuildManifest(context, mode, sink, activeFiles.count, classesOmitted, viewTreeJSONOmitted);
-                NSData *mData = [NSJSONSerialization dataWithJSONObject:m3 options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys error:nil];
-                if (mData) [mData writeToFile:[rootDir stringByAppendingPathComponent:@"manifest.json"] atomically:YES];
-                zipped = [DKZipWriter createZipAtPath:zipPath rootDir:rootDir files:activeFiles progress:nil error:&zipError];
-                attributes = zipped ? [fm attributesOfItemAtPath:zipPath error:&attributeError] : nil;
-                zipSize = attributes[NSFileSize];
-            }
-        }
-    }
 
     if (!zipped || zipError || attributeError || zipSize.unsignedLongLongValue <= 22) {
         NSError *underlying = zipError ?: attributeError;

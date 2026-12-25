@@ -14,6 +14,7 @@
 #import "DKUtils.h"
 #import "DKDebugCapture.h"
 #import "DKDebugExport.h"
+#import "DKDiagnosticRecorder.h"
 #import "DKAudioProbe.h"
 #import "DKAudioRuntime.h"
 #import "DKTabBarProbe.h"
@@ -162,47 +163,64 @@ static void DKStartPageExport(UIViewController *presenter, UIView *sourceView) {
     }
 
     DKDebugExportBusy = YES;
-    DKDebugExportContext *context = nil;
-    @autoreleasepool {
-        context = DKDebugCaptureContext(targetWindow, CGPointZero, nil);
-        context.probeText = DKTabBarProbeReport() ?: @"";
-    }
-
     UIAlertController *progressAlert = [UIAlertController alertControllerWithTitle:@"导出诊断日志"
-                                                                           message:@"正在打包完整诊断 ZIP..."
+                                                                           message:@"正在采集完整现场..."
                                                                     preferredStyle:UIAlertControllerStyleAlert];
     DKSettingsApplyAppearance(progressAlert, host);
     __weak UIViewController *weakHost = host;
     __weak UIView *weakSource = sourceView;
-    [host presentViewController:progressAlert animated:YES completion:^{
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-            NSError *exportError = nil;
-            DKDebugExportResult *result = nil;
-            @autoreleasepool {
-                result = DKDebugCreateExport(context, DKDebugExportModePage, ^(NSString *text) {
-                    DKSetProgress(progressAlert, text);
-                }, &exportError);
-            }
-            dispatch_async(dispatch_get_main_queue(), ^{
-                DKDebugExportBusy = NO;
-                UIViewController *strongHost = weakHost;
-                UIView *strongSource = weakSource;
-                void (^finish)(void) = ^{
-                    if (!strongHost || !strongHost.viewIfLoaded.window) {
-                        if (result) DKDebugCleanupExport(result);
-                        return;
-                    }
-                    if (result) DKShareExport(result, strongHost, strongSource);
-                    else DKPresentError(strongHost, DKExportErrorMessage(exportError, @"没有生成 ZIP 文件"));
-                };
-                if (progressAlert.presentingViewController) {
-                    [progressAlert dismissViewControllerAnimated:YES completion:finish];
-                } else {
-                    finish();
+    __weak UIWindow *weakWindow = targetWindow;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIWindow *win = weakWindow ?: DKDebugTargetWindow();
+        if (!win) {
+            DKDebugExportBusy = NO;
+            DKPresentError(weakHost, @"没有找到可导出的 App 窗口");
+            return;
+        }
+        DKDebugExportContext *context = nil;
+        @autoreleasepool {
+            context = DKDebugCaptureContext(win, CGPointZero, nil);
+            context.probeText = DKTabBarProbeReport() ?: @"";
+            context.controlsJSON = DKDiagnosticControlsSnapshot(win);
+            context.videoCurrentJSON = DKDiagnosticVideoCurrentSnapshot(win);
+            context.hdrJSON = DKHDRDiagnosticSnapshot();
+        }
+        UIViewController *presentHost = DKResolvePresenter(weakHost);
+        if (!presentHost) {
+            DKDebugExportBusy = NO;
+            return;
+        }
+        progressAlert.message = @"正在无损打包完整诊断 ZIP...";
+        [presentHost presentViewController:progressAlert animated:YES completion:^{
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                NSError *exportError = nil;
+                DKDebugExportResult *result = nil;
+                @autoreleasepool {
+                    result = DKDebugCreateExport(context, DKDebugExportModePage, ^(NSString *text) {
+                        DKSetProgress(progressAlert, text);
+                    }, &exportError);
                 }
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    DKDebugExportBusy = NO;
+                    UIViewController *strongHost = weakHost;
+                    UIView *strongSource = weakSource;
+                    void (^finish)(void) = ^{
+                        if (!strongHost || !strongHost.viewIfLoaded.window) {
+                            if (result) DKDebugCleanupExport(result);
+                            return;
+                        }
+                        if (result) DKShareExport(result, strongHost, strongSource);
+                        else DKPresentError(strongHost, DKExportErrorMessage(exportError, @"没有生成 ZIP 文件"));
+                    };
+                    if (progressAlert.presentingViewController) {
+                        [progressAlert dismissViewControllerAnimated:YES completion:finish];
+                    } else {
+                        finish();
+                    }
+                });
             });
-        });
-    }];
+        }];
+    });
 }
 
 static void DKStartAudioExport(UIViewController *presenter, UIView *sourceView, NSString *declaredState) {
@@ -382,7 +400,7 @@ void DKDebugInspectorPresentExportMenu(UIViewController *presenter, UIView *sour
     }
 
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"导出诊断日志"
-                                                                   message:@"日志包已使用 DEFLATE 高效压缩，完整保留会话、卡顿、崩溃、探针与界面树信息"
+                                                                   message:@"仅使用无损 ZIP DEFLATE 压缩，完整保留网络、交互动画、120Hz 逐帧轨迹、多级卡顿、视频、HDR、控件快照、会话崩溃与界面树，不做体积裁剪"
                                                             preferredStyle:UIAlertControllerStyleActionSheet];
     if (!DKPrivateFlamePanelVisible()) {
         [alert addAction:[UIAlertAction actionWithTitle:@"导出完整诊断日志 ZIP"

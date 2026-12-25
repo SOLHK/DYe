@@ -1217,7 +1217,7 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
         }
         if (anchorOrigin) {
             _feedPanOrigin = currentTranslation;
-        } else if (!_ttFeedUsesTikTok && state != UIGestureRecognizerStateEnded && fabs(currentTranslation.y) > (DKFeedDeadZone + 2.0)) {
+        } else if (state != UIGestureRecognizerStateEnded && fabs(currentTranslation.y) > (DKFeedDeadZone + 2.0)) {
             CGFloat keepY = copysign(DKFeedDeadZone + 2.0, currentTranslation.y);
             _feedPanOrigin = CGPointMake(0.0, currentTranslation.y - keepY);
         } else {

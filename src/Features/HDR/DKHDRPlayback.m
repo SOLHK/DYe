@@ -453,6 +453,7 @@ static void DKRefresh(void) {
     sLastFactor = factor;
     if (factor <= 1.0) DKHDRRestoreColors();
     else DKHDRUpdateColors(page, sMask, factor);
+    DKDiagnosticRecordHDREvent(@"hdr_refresh", DKHDRDiagnosticSnapshot());
 }
 
 // 控件切换在一次布局中可能连续触发，合并同轮刷新。执行时重新取当前页面和模型。
@@ -543,4 +544,22 @@ NSString *DKHDRDiagnosticSummary(void) {
             (double)sLastCurHeadroom, (double)sLastPotHeadroom,
             sLastReason ?: @"-", sLastVisible ? 1 : 0, sLastPlayingHDR ? 1 : 0,
             sLastHDRSource ?: @"无", sLastOutputActive ? 1 : 0, sLastOutputKind ?: @"无"];
+}
+
+NSDictionary *DKHDRDiagnosticSnapshot(void) {
+    BOOL master = [NSUserDefaults.standardUserDefaults boolForKey:DKKeyHDRMaster];
+    return @{
+        @"masterEnabled": @(master),
+        @"enabledMask": @(sMask),
+        @"boundTargetCount": @(DKHDRBoundTargetCount()),
+        @"currentExposure": @(sLastFactor),
+        @"currentEDRHeadroom": @(sLastCurHeadroom),
+        @"potentialEDRHeadroom": @(sLastPotHeadroom),
+        @"visible": @(sLastVisible),
+        @"playingHDR": @(sLastPlayingHDR),
+        @"hdrSource": sLastHDRSource ?: @"无",
+        @"outputActive": @(sLastOutputActive),
+        @"outputKind": sLastOutputKind ?: @"无",
+        @"reason": sLastReason ?: @"-",
+    };
 }
