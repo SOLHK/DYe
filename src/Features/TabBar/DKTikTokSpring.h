@@ -126,6 +126,34 @@ typedef struct {
     double reboundVel;       // Deform velocity impulse (units/sec) at rebound start
 } DKTikTokScrollTriggerResult;
 
+// Native Apple animation engine ownership (strict mutual exclusion per control):
+//   - LiveGesture: active UIPanGestureRecognizer pre-tension / boundary deform
+//   - NativeSpring: UIViewPropertyAnimator (UISpringTimingParameters) + CASpringAnimation (layer-only)
+//   - DisplayLink: SiriAI / dual-axis CADisplayLink driver (never active alongside NativeSpring)
+//   - AppleNative: iOS 26 UITabBarController.tabBarMinimizeBehavior (zero custom drivers)
+typedef enum {
+    DKTabBarMotionEngineNone = 0,
+    DKTabBarMotionEngineLiveGesture = 1,
+    DKTabBarMotionEngineNativeSpring = 2,
+    DKTabBarMotionEngineDisplayLink = 3,
+    DKTabBarMotionEngineAppleNative = 4,
+} DKTabBarMotionEngine;
+
+// Computes a bounded unitless spring initialVelocity compatible with both
+// UISpringTimingParameters.initialVelocity (CGVector) and CASpringAnimation.initialVelocity.
+static inline double DKTikTokResolveSpringInitialVelocity(const DKTikTokSpringState *s,
+                                                          double fallbackVel) {
+    if (!s) return DKTikTokClamp(fallbackVel, -14.0, 14.0);
+    double span = s->goal - s->x0;
+    if (fabs(span) >= 0.02) {
+        return DKTikTokClamp(s->v0 / span, -14.0, 14.0);
+    }
+    if (fabs(s->deform0) >= 0.01) {
+        return DKTikTokClamp(-s->deformV0 / s->deform0, -10.0, 10.0);
+    }
+    return DKTikTokClamp(fallbackVel, -10.0, 10.0);
+}
+
 static inline double DKTikTokClamp(double v, double lo, double hi) {
     if (!isfinite(v)) return lo;
     return v < lo ? lo : (v > hi ? hi : v);

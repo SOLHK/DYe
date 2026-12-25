@@ -546,9 +546,8 @@ static void DKIconApplyInstagram(AWEFeedVideoButton *button, DKInteractionIconSt
         }
         UIFont *insNumFont = [UIFont monospacedDigitSystemFontOfSize:12.5 weight:UIFontWeightSemibold];
         if (![countLabel.font isEqual:insNumFont]) countLabel.font = insNumFont;
-        UIColor *base = countLabel.textColor;
-        if (@available(iOS 26.0, *)) base = base.standardDynamicRangeColor;
-        if (![base isEqual:UIColor.whiteColor]) countLabel.textColor = UIColor.whiteColor;
+        // 关键修复：不可用 [base isEqual:UIColor.whiteColor]（Extended sRGB 白色与 Gray 空间 whiteColor 恒返回 NO，会导致每次布局把 HDR 白色覆写回 SDR）。
+        if (!DKHDRColorIsWhiteInk(countLabel.textColor)) countLabel.textColor = UIColor.whiteColor;
         if (fabsf(countLabel.layer.shadowOpacity - 0.38f) > 0.005f) {
             countLabel.layer.shadowColor = UIColor.blackColor.CGColor;
             countLabel.layer.shadowOffset = CGSizeMake(0.0, 1.0);

@@ -5,6 +5,8 @@
 //
 
 #import "DKTabBarCollapse.h"
+#import "DKTabBarAppleNative.h"
+#import "DKHDRControls.h"
 #import "DKContentFilter.h"
 #import "DKTabBarAppearance.h"
 #import "DKFeedHorizontalWake.h"
@@ -52,7 +54,7 @@ static BOOL DKCollapseSupported(void) {
 DKTabBarCollapseSide DKTabBarCollapseCurrentSide(void) {
     if (!DKCollapseSupported()) return DKTabBarCollapseSideOff;
     NSInteger value = DKPrefInteger(DKKeyGlassTabBarCollapse);
-    if (value >= DKTabBarCollapseSideLeft && value <= DKTabBarCollapseSideSiriai) {
+    if (value >= DKTabBarCollapseSideLeft && value <= DKTabBarCollapseSideAppleNative) {
         return (DKTabBarCollapseSide)value;
     }
     return DKTabBarCollapseSideOff;
@@ -1340,7 +1342,7 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
 
 - (void)handlePan:(UIPanGestureRecognizer *)pan {
     DKTabBarCollapseSide side = DKTabBarCollapseCurrentSide();
-    if (side == DKTabBarCollapseSideOff) return;
+    if (side == DKTabBarCollapseSideOff || DKTabBarCollapseUsesAppleNative(side)) return;
     if (DKTabBarCollapseUsesFeedMotion(side)) {
         [self handlePageFeedPan:pan side:side];
         return;
@@ -1364,7 +1366,7 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
     DKTabBarCollapseSide side = DKTabBarCollapseCurrentSide();
-    if (side == DKTabBarCollapseSideOff) return NO;
+    if (side == DKTabBarCollapseSideOff || DKTabBarCollapseUsesAppleNative(side)) return NO;
     BOOL dockIsIns = NO;
     UIView *host = DKCollapseActiveDockView(&dockIsIns);
     UIView *bar = host.superview;
@@ -1447,7 +1449,8 @@ static DKTabBarCollapsePanTarget *gPanTarget = nil;
 static UIPanGestureRecognizer *gPan = nil;
 
 void DKTabBarCollapseAttach(UIView *view) {
-    if (!view || DKTabBarCollapseCurrentSide() == DKTabBarCollapseSideOff || gPan.view == view) return;
+    DKTabBarCollapseSide side = DKTabBarCollapseCurrentSide();
+    if (!view || side == DKTabBarCollapseSideOff || DKTabBarCollapseUsesAppleNative(side) || gPan.view == view) return;
     if (!gPan) {
         if (!gPanTarget) gPanTarget = [[DKTabBarCollapsePanTarget alloc] init];
         gPan = [[UIPanGestureRecognizer alloc] initWithTarget:gPanTarget action:@selector(handlePan:)];
@@ -1604,15 +1607,22 @@ static void DKTabBarCollapseEnsureFeedPan(AWEFeedTableView *table, BOOL forceRea
 %ctor {
     DKSettingsRegister(DKKeyGlassTabBarCollapse, ^AWESettingItemModel *{
         AWESettingItemModel *item = DKMakeChoice(DKKeyGlassTabBarCollapse, @"动态收缩底栏",
-                                                 @[ @"关闭", @"左侧", @"右侧", @"中间", @"tiktok交互", @"Siriai交互" ]);
+                                                 @[ @"关闭", @"左侧", @"右侧", @"中间", @"tiktok交互", @"Siriai交互", @"Apple 原生交互" ]);
         DKSettingsOnChange(item, ^{
+            if (DKTabBarCollapseUsesAppleNative(DKTabBarCollapseCurrentSide())) {
+                DKTabBarCollapseDetach();
+            }
+            DKTabBarAppleNativeRefresh();
             DKGlassTabBarRefresh();
             DKInstagramDockRefresh();
+            DKTopBarMotionRefresh();
+            DKHDRRebind();
         });
         return DKSettingsWithInfo(item,
             @"左侧、右侧和中间使用系统圆键，略微下滑或点击圆键展开。"
             @"tiktok交互与 Siriai 交互均为上滑收起、下拉展开，拖动时可随时反向；在最小化状态下左右横拉或左右微横拉同样会平滑展开至最大化。"
-            @"需开启「悬浮玻璃底栏」，仅 iPhone 可用。");
+            @"Apple 原生交互仅调用 iOS 26+ 公开 UITabBarController.tabBarMinimizeBehavior(OnScrollDown) 与 setContentScrollView 关联，不介入任何自研动画（受抖音底栏解耦架构限制）。"
+            @"需开启「悬浮玻璃底栏」或「Instagram风」，仅 iPhone 可用。");
     });
 
     %init(DKTabBarCollapseFeedHooks);

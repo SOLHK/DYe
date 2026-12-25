@@ -121,6 +121,7 @@ static void DKFeedScrollSettled(AWEFeedTableViewController *owner, UIScrollView 
         DKProgressOffsetFeedDidScroll(table, YES);
     }
     DKSmartCleanFeedSetTransitioning(scroll, NO);
+    DKHDRRebind();
 }
 
 %group DKFeedDrag

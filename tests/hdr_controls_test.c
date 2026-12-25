@@ -4,7 +4,7 @@
 
 int main(void) {
     unsigned checks = 0;
-    for (unsigned mask = 0; mask < 64; ++mask) {
+    for (unsigned mask = 0; mask < (1u << DKHDRCount); ++mask) {
         for (unsigned i = 0; i < DKHDRCount; ++i) {
             assert(DKHDREnabledForRole(mask, (DKHDRRole)i) == ((mask & (1u << i)) != 0));
             ++checks;
@@ -15,6 +15,17 @@ int main(void) {
             ++checks;
         }
     }
+    assert(DKHDRCount == 7);
+    assert(DKHDREnabledForRole(1u << DKHDRDock, DKHDRDock) == 1);
+    assert(DKHDREnabledForRole(0u, DKHDRDock) == 0);
+    assert(DKHDRLinearFromSRGB(0.0) == 0.0);
+    assert(DKHDRLinearFromSRGB(1.0) == 1.0);
+    assert(DKHDRLinearFromSRGB(-0.5) == 0.0);
+    assert(DKHDRLinearFromSRGB(2.0) == 1.0);
+    assert(DKHDRLinearFromSRGB(NAN) == 0.0);
+    double linMid = DKHDRLinearFromSRGB(0.5);
+    assert(linMid > 0.20 && linMid < 0.23);
+    checks += 9;
     // A visible sample-buffer view can still be awaiting its first frame or a decoder flush.
     assert(!DKHDRSampleBufferActive(0, 1, 0));
     assert(!DKHDRSampleBufferActive(1, 0, 0));

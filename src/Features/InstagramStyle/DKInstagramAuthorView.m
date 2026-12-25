@@ -472,18 +472,24 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
 
 - (void)dk_visitHDRControls:(DKHDRVisitor)visit {
     visit(_nameLabel, nil, DKHDRInfo);
+    if (_publishInfoLabel && !_publishInfoLabel.hidden) {
+        visit(_publishInfoLabel, nil, DKHDRInfo);
+    }
     visit(_captionLabel, nil, DKHDRInfo);
     visit(_captionDotsLabel, nil, DKHDRInfo);
     visit(_followButton, nil, DKHDRFollow);
 }
 
 - (void)applyBaseColors {
-    _nameLabel.textColor = UIColor.whiteColor;
+    if (!DKHDRColorIsWhiteInk(_nameLabel.textColor)) _nameLabel.textColor = UIColor.whiteColor;
     _musicLabel.textColor = [UIColor colorWithWhite:1 alpha:0.92];
     _musicNoteLayer.fillColor = UIColor.whiteColor.CGColor;
     _captionLabel.textColor = [UIColor colorWithWhite:1 alpha:0.95];
     _captionDotsLabel.textColor = [UIColor colorWithWhite:1 alpha:0.72];
-    [_followButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    if (!DKHDRColorIsWhiteInk([_followButton titleColorForState:UIControlStateNormal])) {
+        [_followButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    }
+    if (self.window) DKHDRRebind();
 }
 
 - (NSString *)renderedCaptionText {
@@ -741,7 +747,9 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
     BOOL followed = (_followStatus > 0);
     NSString *title = (_followStatus == 2) ? @"互相关注" : (followed ? @"已关注" : @"关注");
     [_followButton setTitle:title forState:UIControlStateNormal];
-    [_followButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    if (!DKHDRColorIsWhiteInk([_followButton titleColorForState:UIControlStateNormal])) {
+        [_followButton setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    }
     if (followed) {
         _followButton.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
         _followButton.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.38].CGColor;
@@ -749,6 +757,7 @@ static NSString *DKInsSingleLineCaption(NSString *raw, BOOL *hadNewlineOut) {
         _followButton.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.12];
         _followButton.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.62].CGColor;
     }
+    if (self.window) DKHDRRebind();
 }
 
 - (void)setExpanded:(BOOL)expanded animated:(BOOL)animated {

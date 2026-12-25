@@ -2,7 +2,14 @@
 #include <math.h>
 
 typedef enum {
-    DKHDRActions, DKHDRCounts, DKHDRInfo, DKHDRFollow, DKHDRProgress, DKHDRTop, DKHDRCount
+    DKHDRActions,
+    DKHDRCounts,
+    DKHDRInfo,
+    DKHDRFollow,
+    DKHDRProgress,
+    DKHDRTop,
+    DKHDRDock,
+    DKHDRCount
 } DKHDRRole;
 
 static inline int DKHDRSampleBufferActive(int ready, int rendering, int requiresFlush) {
@@ -11,6 +18,13 @@ static inline int DKHDRSampleBufferActive(int ready, int rendering, int requires
 
 static inline int DKHDRSampleBufferUsable(int statusNotFailed, int requiresFlush) {
     return statusNotFailed && !requiresFlush;
+}
+
+// IEC 61966-2-1 sRGB -> linear light transfer function (pure C11, for Extended Linear sRGB CGColor math).
+static inline double DKHDRLinearFromSRGB(double c) {
+    if (!isfinite(c) || c <= 0.0) return 0.0;
+    if (c >= 1.0) return 1.0;
+    return (c <= 0.04045) ? (c / 12.92) : pow((c + 0.055) / 1.055, 2.4);
 }
 
 // The current HDR video, its active output, and the display must agree.

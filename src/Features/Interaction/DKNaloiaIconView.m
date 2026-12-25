@@ -7,6 +7,7 @@
 //
 
 #import "DKNaloiaIconView.h"
+#import "DKHDRControls.h"
 #import "DKNaloiaIconMotion.h"
 #import "DKRefreshRateCoordinator.h"
 #import "DKTabBarIconDraw.h"
@@ -519,6 +520,7 @@ static const CGFloat kDKNaloiaFeedEffectiveViewBox = 60.0;
     if (!animated || !self.window || !changed) {
         if (!animated || !self.window) {
             [self stopAnimationsAndRestoreStatic];
+            if (self.window) DKHDRRebind();
         }
         return;
     }

@@ -386,6 +386,22 @@ static void test_scroll_trigger_pretension_and_rebound(void) {
     r = DKTikTokScrollTriggerStep(&tr, 0.0, 100.0, -120.0, 8.0, 0);
     expect_cond(r.shouldTrigger == 1 && r.targetCompact == 1,
                 "scrollDeltaY fallback triggers compact when y stays near anchorY");
+
+    // 9. Unitless spring initial velocity helper for UIViewPropertyAnimator / UISpringTimingParameters / CASpringAnimation
+    DKTikTokSpringState vs;
+    DKTikTokSpringReset(&vs, 0);
+    vs.x0 = 0.0; vs.goal = 1.0; vs.v0 = 4.0;
+    expect_near(DKTikTokResolveSpringInitialVelocity(&vs, 0.0), 4.0, 1e-9,
+                "Unitless initial velocity equals v0 / (goal - x0)");
+    vs.x0 = 0.2; vs.goal = 0.2; vs.v0 = 5.0;
+    expect_near(DKTikTokResolveSpringInitialVelocity(&vs, 1.5), 1.5, 1e-9,
+                "Zero-span state falls back safely without NaN");
+    vs.x0 = 0.0; vs.goal = 1.0; vs.v0 = 50.0;
+    expect_near(DKTikTokResolveSpringInitialVelocity(&vs, 0.0), 14.0, 1e-9,
+                "Extreme velocity clamps safely at +14.0");
+    expect_cond(DKTabBarMotionEngineNone == 0 && DKTabBarMotionEngineTikTokNative != DKTabBarMotionEngineSiriaiDisplayLink
+                && DKTabBarMotionEngineAppleNative != DKTabBarMotionEngineTikTokNative,
+                "Motion engine ownership enum distinguishes all interaction modes");
 }
 
 int main(void) {

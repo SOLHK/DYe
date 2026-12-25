@@ -26,6 +26,7 @@
 #import "DKTabBarAppearance.h"
 #import "DKTabBarBackdrop.h"
 #import "DKTabBarCollapse.h"
+#import "DKTabBarAppleNative.h"
 #import "DKTabBarNativeCover.h"
 #import "DKTabBarPagePan.h"
 #import "DKTikTokSpring.h"
@@ -36,6 +37,7 @@
 #import "DouyinHeaders.h"
 
 #import <QuartzCore/QuartzCore.h>
+#import <UIKit/UIGestureRecognizerSubclass.h>
 #import <math.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -76,7 +78,7 @@ static BOOL gInsCachedPhysicsEnabled = YES;
 static BOOL gInsCachedVelocityAdaptive = NO;
 static CADisplayLink *gInsDockDisplayLink = nil;
 static id gInsDockDisplayTarget = nil;
-static UIGestureRecognizer *gInsDirectPan = nil;
+static UIPanGestureRecognizer *gInsDirectPan = nil;
 
 static void DKInsDockSyncBar(AWENormalModeTabBar *bar);
 
@@ -492,7 +494,7 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
 
 #pragma mark - INS Dock 直接双轴物理触摸手势（左右微拉 / 快速横推 / 纵向与斜向拖动 / 中断接管）
 
-@interface DKInsDirectDockPan : UIGestureRecognizer <UIGestureRecognizerDelegate>
+@interface DKInsDirectDockPan : UIPanGestureRecognizer <UIGestureRecognizerDelegate>
 @end
 
 @implementation DKInsDirectDockPan {
@@ -511,11 +513,20 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
     if (!DKDockPhysicsEnabled() || !DKInstagramBottomDockActive() || gInsDockNativeCover || !gInsDockView || !gInsDockView.window) return NO;
+    if (DKTabBarCollapseUsesAppleNative(DKTabBarCollapseCurrentSide())) return NO;
     if (DKTabBarCollapseHasActiveFeedPan()) return NO;
     CGPoint inDock = [touch locationInView:gInsDockView];
     CGRect cap = [gInsDockView capsuleFrameInSelf];
     if (CGRectIsEmpty(cap)) return NO;
     return CGRectContainsPoint(CGRectInset(cap, -8.0, -10.0), inDock);
+}
+
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
+    if (!_verticalEnabled || DKTabBarCollapseHasActiveFeedPan()) return NO;
+    UIWindow *win = self.view.window;
+    if (!win) return NO;
+    CGPoint t = [self translationInView:win];
+    return fabs(t.y) > fabs(t.x) * 1.15;
 }
 
 - (BOOL)canBePreventedByGestureRecognizer:(UIGestureRecognizer *)other { return NO; }
@@ -673,8 +684,29 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
 }
 
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    UITouch *t = touches.anyObject;
+    if (t && self.state == UIGestureRecognizerStatePossible) {
+        CGPoint pt = [t locationInView:t.window];
+        CGFloat rawDx = pt.x - _origin.x, rawDy = pt.y - _origin.y;
+        if (!_verticalEnabled || (fabs(rawDx) >= 2.4 && fabs(rawDx) >= fabs(rawDy) * 1.15)) {
+            if (_tracking) [self finishTrackingCancelled:YES];
+            self.state = UIGestureRecognizerStateFailed;
+            return;
+        }
+    }
     [super touchesMoved:touches withEvent:event];
-    [self trackTouch:touches.anyObject ended:NO];
+    if (self.state == UIGestureRecognizerStateBegan || self.state == UIGestureRecognizerStateChanged) {
+        UIWindow *win = t.window ?: self.view.window;
+        if (win) {
+            CGPoint v = [self velocityInView:win];
+            if (isfinite(v.x) && isfinite(v.y) && (fabs(v.x) > 1.0 || fabs(v.y) > 1.0)) {
+                _velX = (CGFloat)DKDockLimit(v.x, -2800.0, 2800.0);
+                _velY = (CGFloat)DKDockLimit(v.y, -2500.0, 2500.0);
+                _hasVel = YES;
+            }
+        }
+    }
+    [self trackTouch:t ended:NO];
 }
 
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
@@ -705,7 +737,8 @@ static void DKInsComputeGripInDock(CGPoint pointInWindow, double *gxOut, double 
 @end
 
 static void DKInsSyncDirectDockPan(AWENormalModeTabBar *bar) {
-    if (!DKDockPhysicsEnabled() || !DKInstagramBottomDockActive() || !bar) {
+    if (!DKDockPhysicsEnabled() || !DKInstagramBottomDockActive()
+        || DKTabBarCollapseUsesAppleNative(DKTabBarCollapseCurrentSide()) || !bar) {
         gInsDirectDragActive = NO;
         [gInsDirectPan.view removeGestureRecognizer:gInsDirectPan];
         return;
@@ -984,7 +1017,9 @@ static void DKInsDockSyncBar(AWENormalModeTabBar *bar) {
 
     // 关键修复：必须挂载在 UITabBarController.view 而非 bar.window，否则 DKTabBarControllerForView 返回 nil 导致非视频根页滑动与预接触失效！
     UITabBarController *tabController = DKTabBarControllerForView(bar);
-    if (tabController.view && DKTabBarCollapseCurrentSide() != DKTabBarCollapseSideOff) {
+    DKTabBarAppleNativeSyncController(tabController);
+    DKTabBarCollapseSide collapseSide = DKTabBarCollapseCurrentSide();
+    if (tabController.view && DKTabBarCollapseUsesFeedMotion(collapseSide)) {
         DKTabBarCollapseAttach(tabController.view);
     }
 
@@ -1170,6 +1205,7 @@ BOOL DKInstagramDockMotionBusy(void) {
     if (!DKInstagramBottomDockActive()) return NO;
     if (DKInsDockUsesTikTok()) {
         return gInsDirectDragActive
+            || [gInsDockView isTikTokPropertyAnimating]
             || (gInsTikTokSpringInit && DKTikTokSpringIsAnimating(&gInsTikTokSpring, CACurrentMediaTime()));
     }
     if (!gInsDockMotionInit) return NO;

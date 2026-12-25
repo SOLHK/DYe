@@ -1,5 +1,14 @@
 # 更新日志
 
+## 3.3.2
+
+- TikTok 交互全面融合苹果公开原生动画框架（同时覆盖原生悬浮玻璃底栏、INS 风格底栏与顶栏）：接入 `UIPanGestureRecognizer`、`UIViewPropertyAnimator`、`UISpringTimingParameters` 与 `CASpringAnimation`，严格保持动画属性与驱动权互斥（TikTok 模式完全暂停 `CADisplayLink`，View 层形变与文字透明度交由可中断 `UIViewPropertyAnimator` + `UISpringTimingParameters`，子层 `sublayerTransform` 与原生角标透明度交由同频 `CASpringAnimation`），完整保留速度自适应、跟手微提/下拉与液态形变、自然弹簧收束、中途无缝反向打断、左右横拉唤醒、顶底栏与文案/进度条联动及 60Hz/120Hz/ProMotion 动态刷新率适配。
+- 底栏动态交互设置新增「Apple 原生交互」模式（iOS 26+）：严格仅调用苹果公开 API `UITabBarController.tabBarMinimizeBehavior = UITabBarMinimizeBehaviorOnScrollDown` 及 `UIViewController.setContentScrollView:forEdge:` 建立原生滚动容器关联，零自研物理/动画介入或私有 API 强制收缩；与 TikTok、SiriAI、系统圆键及关闭模式实现驱动权互斥、状态独立与即时无污染切换，并在调试探针中真实输出抖音底栏解耦（`AWEFakeTabBar`）架构限制。
+- 系统性修复「自适应 HDR 控件增强」在原生风格与 Instagram 风格下失效的问题：
+  - 修复 HDR 视频检测漏判（补全抖音 41.x `hadAdjustedWithHDR`、`HDRVideoMode`、`bsModel`/`manualBSModel`、`HDR_type` 及 `TTMetalViewVP` `CAMetalLayer.colorspace`/`EDRMetadata`、`AVPlayerLayer` PQ/HLG 轨道检测）与离屏页面僵死问题（`DKRecoverActivePageIfNeeded` 同步校验在屏状态并兜底扫描活跃播放页）。
+  - 修复 HDR 颜色截断与被 SDR 覆写问题：`CAShapeLayer`/`CALayer` 改用不依赖当前 trait 上下文的 `kCGColorSpaceExtendedLinearSRGB` 真扩展线性色；向中间合成层（`_containerLayer`、`DKInsTopNavBarView`、`DKInstagramAuthorView`、`AWEFeedProgressSlider._containerView` 等）穿透传播并引用计数还原 `CADynamicRangeHigh`；修复 `DKInteractionIconHooks` 与 `DKVideoStyleSurface` 因 Gray 与 Extended sRGB 色彩空间 `isEqual:` 失配每帧把 HDR 白色覆写回 SDR 的根因；对原生 `YYLabel` 改走 `CoreImage` 16-bit half-float Extended Linear sRGB 位图提升，规避 8-bit 截断与 iOS 26/27 多段 `attributedText` CoreText 黑字缺陷。
+  - 补全全控件覆盖与「底部导航」独立 HDR 开关（保留既有默认配置）：覆盖顶栏、右侧互动按钮及数字、「听抖音」、作者头像区关注按钮（保护全彩头像与音乐封面不失真）、作者名/发布信息/文案/标签、视频与图文进度条、以及 INS/玻璃/原生底栏图标（红选图标保色不发白）、文字与未读角标数字，并补充防刷屏的结构化 HDR 诊断信息。
+
 ## 3.3.1
 
 - 精细打磨 TikTok 液态玻璃底栏交互动画（同时覆盖 INS 风格底栏与原生悬浮液态玻璃底栏）：升级为双通道解析二阶弹簧（主进度 + 触感/边界形变），展开途中加入横向水滴微胀、收缩加入纵向轻收、结合速度阻尼微 squish；标签文字改为非重叠错峰淡隐/淡出（收缩前段提前收隐、展开后段再显现），图标全程 1:1 严格等比反向补偿并呈现由中心向两侧的细微相位波纹，独立 `+` 胶囊带 14ms 磁吸跟随；零死区微触预张力、同向滑动边界微挤压与松手回弹脉冲、手指直接按压底栏的微胀与横向搓揉微倾/邻键避让同步到位。

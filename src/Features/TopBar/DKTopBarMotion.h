@@ -26,7 +26,7 @@ typedef enum {
     DKTopBarCollapseModeSiriai = 3,
 } DKTopBarCollapseMode;
 
-// 底栏动态收缩枚举值（与 DKTabBarCollapseSide 对齐）：4 = tiktok交互，5 = Siriai交互。
+// 底栏动态收缩枚举值（与 DKTabBarCollapseSide 对齐）：4 = tiktok交互，5 = Siriai交互，6 = Apple 原生交互（顶栏跟随底栏时保持关闭，不介入系统行为）。
 static inline DKTopBarCollapseMode DKTopBarResolveEffectiveMode(DKTopBarCollapseMode topMode, int dockSide) {
     switch (topMode) {
         case DKTopBarCollapseModeTikTok:

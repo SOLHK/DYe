@@ -9,6 +9,7 @@
 #define DKGlassTabBar_h
 
 #import <UIKit/UIKit.h>
+#import "DKHDRControls.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -117,6 +118,9 @@ NSString *DKGlassGeometryStatus(void);
 /// 内容取色（标题与拍摄图标）的当前判定，一句话自述：极性、两个色、依据来源。
 /// 极性跟底色走而非跟深浅色模式走，依据是抖音自绘按钮的文字色。
 NSString *DKGlassInkStatus(void);
+
+/// 向 HDR 控件增强模块暴露深色视频流下悬浮玻璃底栏的图标、标题与角标数字（严格非运动属性，兼容 TikTok / SiriAI / Apple 原生交互）。
+void DKGlassTabBarVisitHDRControls(DKHDRVisitor visit);
 
 #ifdef __cplusplus
 }

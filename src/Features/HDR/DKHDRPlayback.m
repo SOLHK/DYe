@@ -4,16 +4,19 @@
 #import "DKMediaSaveRuntime.h"
 #import "DKSmartClean.h"
 #import <AVFoundation/AVFoundation.h>
-#import <QuartzCore/CAMetalLayer.h>
+#import <CoreMedia/CoreMedia.h>
+#import <CoreVideo/CoreVideo.h>
 #import <Metal/MTLPixelFormat.h>
+#import <QuartzCore/CAMetalLayer.h>
 #import <objc/message.h>
 
 static __weak UIViewController *sPage;
 static __weak id sModel;
 static NSTimer *sTimer;
 static unsigned sMask;
+static NSHashTable<UIWindowScene *> *sObservedTraitScenes;
 
-// 最近一次判定诊断快照（供调试探针 probe/tabbar.txt 只读输出）。
+// 最近一次判定诊断快照（供调试探针 probe/tabbar.txt 及 hdr.json 只读输出）。
 static CGFloat sLastFactor = 1.0;
 static CGFloat sLastCurHeadroom = 1.0;
 static CGFloat sLastPotHeadroom = 1.0;
@@ -23,6 +26,10 @@ static BOOL sLastOutputActive = NO;
 static NSString *sLastHDRSource = @"无";
 static NSString *sLastOutputKind = @"无";
 static NSString *sLastReason = @"未初始化";
+
+// 诊断时间线去重缓存（避免 0.30s 定时器无变化刷屏）。
+static NSString *sLastTimelineSig = nil;
+static CGFloat sLastTimelineHeadroom = -1.0;
 
 static id DKObject(id owner, SEL sel) {
     if (!owner || !sel) return nil;
@@ -51,7 +58,7 @@ static id DKSafeValue(id obj, NSString *key) {
 }
 
 static BOOL DKOnscreen(UIView *v, UIWindow *window) {
-    if (!v || v.window != window || CGRectIsEmpty(v.bounds)) return NO;
+    if (!v || !window || v.window != window || CGRectIsEmpty(v.bounds)) return NO;
     CGRect frame = [v convertRect:v.bounds toView:window];
     CGRect visible = CGRectIntersection(window.bounds, frame);
     for (UIView *p = v; p; p = p.superview) {
@@ -110,17 +117,35 @@ static BOOL DKValueIndicatesHDR(id val) {
     if (!val || val == NSNull.null) return NO;
     if ([val isKindOfClass:NSString.class]) {
         NSString *s = [[(NSString *)val stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] lowercaseString];
-        if (!s.length || [s isEqualToString:@"0"] || [s isEqualToString:@"sdr"] || [s isEqualToString:@"none"] || [s isEqualToString:@"false"]) {
+        if (!s.length || [s isEqualToString:@"0"] || [s isEqualToString:@"sdr"]
+            || [s isEqualToString:@"none"] || [s isEqualToString:@"false"]
+            || [s isEqualToString:@"normal"] || [s isEqualToString:@"unknown"]) {
             return NO;
         }
         if ([s containsString:@"hdr"] || [s containsString:@"hlg"] || [s containsString:@"pq"]
-            || [s containsString:@"dolby"] || [s containsString:@"vivid"]) {
+            || [s containsString:@"dolby"] || [s containsString:@"vivid"]
+            || [s containsString:@"2084"] || [s containsString:@"std-b67"] || [s containsString:@"bt2020"]) {
             return YES;
         }
         return [s longLongValue] > 0;
     }
     if ([val isKindOfClass:NSNumber.class]) {
         return [(NSNumber *)val longLongValue] > 0;
+    }
+    return NO;
+}
+
+static BOOL DKGearIndicatesHDR(id gear, NSString **sourceOut, NSString *prefix) {
+    if (!gear) return NO;
+    id hdrType = DKSafeValue(gear, @"HDRType") ?: DKSafeValue(gear, @"hdrType") ?: DKSafeValue(gear, @"HDR_type");
+    if (DKValueIndicatesHDR(hdrType)) {
+        if (sourceOut) *sourceOut = [NSString stringWithFormat:@"%@.HDRType(%@)", prefix, hdrType];
+        return YES;
+    }
+    id dyn = DKSafeValue(gear, @"dynamicRange") ?: DKSafeValue(gear, @"colorTransfer");
+    if (DKValueIndicatesHDR(dyn)) {
+        if (sourceOut) *sourceOut = [NSString stringWithFormat:@"%@.dynamicRange(%@)", prefix, dyn];
+        return YES;
     }
     return NO;
 }
@@ -138,9 +163,14 @@ static BOOL DKModelIndicatesHDR(id model, NSString **sourceOut) {
         if (sourceOut) *sourceOut = @"video.isHDR";
         return YES;
     }
-    id hdrType = DKSafeValue(video, @"HDRType") ?: DKSafeValue(video, @"hdrType");
+    id hdrType = DKSafeValue(video, @"HDRType") ?: DKSafeValue(video, @"hdrType") ?: DKSafeValue(video, @"HDR_type");
     if (DKValueIndicatesHDR(hdrType)) {
         if (sourceOut) *sourceOut = [NSString stringWithFormat:@"video.HDRType(%@)", hdrType];
+        return YES;
+    }
+    id dyn = DKSafeValue(video, @"dynamicRange") ?: DKSafeValue(video, @"colorTransfer");
+    if (DKValueIndicatesHDR(dyn)) {
+        if (sourceOut) *sourceOut = [NSString stringWithFormat:@"video.dynamicRange(%@)", dyn];
         return YES;
     }
     id metaObj = DKSafeValue(video, @"meta");
@@ -148,8 +178,10 @@ static BOOL DKModelIndicatesHDR(id model, NSString **sourceOut) {
         NSString *low = [(NSString *)metaObj lowercaseString];
         if ([low containsString:@"smpte2084"] || [low containsString:@"arib-std-b67"]
             || [low containsString:@"dolby_vision"] || [low containsString:@"hdr10"]
+            || [low containsString:@"\"hlg\""] || [low containsString:@"bt2020"]
             || [low containsString:@"\"hdr_type\":\"1"] || [low containsString:@"\"hdr_type\":1"]
-            || [low containsString:@"\"hdr_type\":\"2"] || [low containsString:@"\"hdr_type\":2"]) {
+            || [low containsString:@"\"hdr_type\":\"2"] || [low containsString:@"\"hdr_type\":2"]
+            || [low containsString:@"\"hdr_type\":\"3"] || [low containsString:@"\"hdr_type\":3"]) {
             if (sourceOut) *sourceOut = @"video.meta";
             return YES;
         }
@@ -157,11 +189,7 @@ static BOOL DKModelIndicatesHDR(id model, NSString **sourceOut) {
     id bitRates = DKSafeValue(video, @"bitRateModels");
     if ([bitRates isKindOfClass:NSArray.class]) {
         for (id gear in (NSArray *)bitRates) {
-            id gHdr = DKSafeValue(gear, @"HDRType") ?: DKSafeValue(gear, @"hdrType");
-            if (DKValueIndicatesHDR(gHdr)) {
-                if (sourceOut) *sourceOut = [NSString stringWithFormat:@"bitRate.HDRType(%@)", gHdr];
-                return YES;
-            }
+            if (DKGearIndicatesHDR(gear, sourceOut, @"bitRate")) return YES;
         }
     }
     return NO;
@@ -177,6 +205,7 @@ static BOOL DKPlayerObjectIndicatesHDR(id obj, id expectedModel, NSString **sour
         "isCurrentVideoHDR",
         "isHDRVideo",
         "isPlayingHDR",
+        "hadAdjustedWithHDR",
         "isHDR",
     };
     for (size_t i = 0; i < sizeof(kSelectors) / sizeof(kSelectors[0]); i++) {
@@ -186,6 +215,16 @@ static BOOL DKPlayerObjectIndicatesHDR(id obj, id expectedModel, NSString **sour
             return YES;
         }
     }
+    // 核查抖音 41.x AWEPlayVideoViewController.HDRVideoMode 与当前实际选中挡位 bsModel / manualBSModel
+    id hdrMode = DKSafeValue(obj, @"HDRVideoMode");
+    if (DKValueIndicatesHDR(hdrMode)) {
+        if (sourceOut) *sourceOut = [NSString stringWithFormat:@"%@.HDRVideoMode(%@)", NSStringFromClass([obj class]), hdrMode];
+        return YES;
+    }
+    id manualBS = DKSafeValue(obj, @"manualBSModel");
+    if (DKGearIndicatesHDR(manualBS, sourceOut, @"manualBSModel")) return YES;
+    id bsModel = DKSafeValue(obj, @"bsModel");
+    if (DKGearIndicatesHDR(bsModel, sourceOut, @"bsModel")) return YES;
     return NO;
 }
 
@@ -195,25 +234,8 @@ typedef struct {
     __unsafe_unretained NSString *kind;
 } DKHDRVideoOutputProbe;
 
-static BOOL DKIsHDRMetalLayer(CAMetalLayer *layer) API_AVAILABLE(ios(26.0)) {
-    if (!layer || !layer.device) return NO;
-    BOOL wantsEDR = layer.wantsExtendedDynamicRangeContent;
-    if (!wantsEDR) {
-        NSString *dyn = layer.preferredDynamicRange;
-        if (dyn && ![dyn isEqualToString:CADynamicRangeStandard] && ![dyn isEqualToString:CADynamicRangeAutomatic]) {
-            wantsEDR = YES;
-        }
-    }
-    if (!wantsEDR) return NO;
-    CGColorSpaceRef cs = layer.colorspace;
-    if (cs) {
-        if (CGColorSpaceIsHDR(cs) || CGColorSpaceIsPQBased(cs) || CGColorSpaceIsHLGBased(cs)
-            || CGColorSpaceUsesExtendedRange(cs)) {
-            return YES;
-        }
-    }
-    if (layer.EDRMetadata != nil) return YES;
-    switch (layer.pixelFormat) {
+static BOOL DKMetalPixelFormatIsHDRCapable(MTLPixelFormat fmt) {
+    switch (fmt) {
         case MTLPixelFormatRGBA16Float:
         case MTLPixelFormatBGRA10_XR:
         case MTLPixelFormatBGRA10_XR_sRGB:
@@ -225,6 +247,47 @@ static BOOL DKIsHDRMetalLayer(CAMetalLayer *layer) API_AVAILABLE(ios(26.0)) {
         default:
             return NO;
     }
+}
+
+static BOOL DKIsHDRMetalLayer(CAMetalLayer *layer) API_AVAILABLE(ios(26.0)) {
+    if (!layer || !layer.device) return NO;
+    // 真机实测（TTMetalViewVP）：HDR 播放时 CAMetalLayer.preferredDynamicRange 可能维持 "standard"，
+    // 必须直接核查 colorspace（PQ/HLG/ExtendedRange）与 EDRMetadata，避免误判漏检！
+    CGColorSpaceRef cs = layer.colorspace;
+    if (cs) {
+        if (CGColorSpaceIsHDR(cs) || CGColorSpaceIsPQBased(cs) || CGColorSpaceIsHLGBased(cs)
+            || CGColorSpaceUsesExtendedRange(cs)) {
+            return YES;
+        }
+    }
+    if (layer.EDRMetadata != nil) return YES;
+
+    BOOL wantsEDR = layer.wantsExtendedDynamicRangeContent;
+    if (!wantsEDR) {
+        NSString *dyn = layer.preferredDynamicRange;
+        if (dyn && ![dyn isEqualToString:CADynamicRangeStandard] && ![dyn isEqualToString:CADynamicRangeAutomatic]) {
+            wantsEDR = YES;
+        }
+    }
+    return wantsEDR && DKMetalPixelFormatIsHDRCapable(layer.pixelFormat);
+}
+
+static BOOL DKAVPlayerLayerIndicatesHDR(AVPlayerLayer *pl) {
+    AVPlayerItem *item = pl.player.currentItem;
+    if (!item) return NO;
+    for (AVPlayerItemTrack *track in item.tracks) {
+        AVAssetTrack *assetTrack = track.assetTrack;
+        if (![assetTrack.mediaType isEqualToString:AVMediaTypeVideo]) continue;
+        for (id fmtObj in assetTrack.formatDescriptions) {
+            CMFormatDescriptionRef desc = (__bridge CMFormatDescriptionRef)fmtObj;
+            CFTypeRef transfer = CMFormatDescriptionGetExtension(desc, kCMFormatDescriptionExtension_TransferFunction);
+            if (transfer && (CFEqual(transfer, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ)
+                             || CFEqual(transfer, kCVImageBufferTransferFunction_ITU_R_2100_HLG))) {
+                return YES;
+            }
+        }
+    }
+    return NO;
 }
 
 static void DKInspectLayerForVideo(CALayer *layer, int depth, DKHDRVideoOutputProbe *probe) API_AVAILABLE(ios(26.0)) {
@@ -257,7 +320,12 @@ static void DKInspectLayerForVideo(CALayer *layer, int depth, DKHDRVideoOutputPr
         AVPlayerLayer *pl = (AVPlayerLayer *)layer;
         if (pl.player) {
             probe->hasOutput = YES;
-            if (!probe->kind) probe->kind = @"AVPlayerLayer";
+            if (DKAVPlayerLayerIndicatesHDR(pl)) {
+                probe->hasMetalHDR = YES;
+                probe->kind = @"AVPlayerLayer(HDR)";
+            } else if (!probe->kind) {
+                probe->kind = @"AVPlayerLayer";
+            }
         }
         return;
     }
@@ -274,10 +342,16 @@ static void DKInspectViewSubtreeForVideo(UIView *view, UIView *skipView, UIWindo
     (*visitedCount)++;
 
     if (DKOnscreen(view, window)) {
-        // 兼容 TTSampleBufferDisplayLayerView 的 displayLayer 属性与直接图层挂载。
+        // 兼容 TTSampleBufferDisplayLayerView 的 displayLayer 与 TTMetalViewVP 的 getMetalLayer。
         id displayLayer = DKObject(view, @selector(displayLayer));
         if ([displayLayer isKindOfClass:CALayer.class]) {
             DKInspectLayerForVideo((CALayer *)displayLayer, 0, probe);
+        }
+        if (!probe->hasMetalHDR) {
+            id metalLayer = DKObject(view, NSSelectorFromString(@"getMetalLayer"));
+            if ([metalLayer isKindOfClass:CALayer.class]) {
+                DKInspectLayerForVideo((CALayer *)metalLayer, 0, probe);
+            }
         }
         if (!probe->hasMetalHDR) {
             DKInspectLayerForVideo(view.layer, 0, probe);
@@ -332,7 +406,6 @@ static CGFloat DKCurrentExposure(UIViewController *page) {
         NSMutableArray<UIViewController *> *videoVCs = [NSMutableArray array];
         DKCollectVideoVCs(cellRoot, page, videoVCs, 0);
 
-        // 同步收集互动页/cell 关联的播放器委托与子控制器对象。
         NSMutableArray *playerCandidates = [NSMutableArray arrayWithArray:videoVCs];
         NSArray<NSString *> *relKeys = @[@"videoDelegate", @"playerDelegate", @"playVideoViewController",
                                          @"playerController", @"videoController", @"videoEngine"];
@@ -351,7 +424,6 @@ static CGFloat DKCurrentExposure(UIViewController *page) {
             }
         }
 
-        // 扫描本 cell 内的活跃视频输出图层（跳过互动 HUD 子树）。
         DKHDRVideoOutputProbe output = { NO, NO, nil };
         int visited = 0;
         for (UIViewController *vc in videoVCs) {
@@ -362,7 +434,6 @@ static CGFloat DKCurrentExposure(UIViewController *page) {
             DKInspectViewSubtreeForVideo(cellRoot.viewIfLoaded, view, window, 0, &visited, &output);
         }
         if (!output.hasOutput) {
-            // 兜底：若播放器直接挂在同 cell 的视图层而非兄弟 VC 下，限定在本 UITableViewCell/UICollectionViewCell 内查找。
             UIView *cellView = nil;
             for (UIView *sv = view.superview; sv && sv != window; sv = sv.superview) {
                 if ([sv isKindOfClass:UITableView.class] || [sv isKindOfClass:UICollectionView.class]) break;
@@ -381,7 +452,7 @@ static CGFloat DKCurrentExposure(UIViewController *page) {
         BOOL playingHDR = NO;
         if (output.hasMetalHDR) {
             playingHDR = YES;
-            hdrSource = @"CAMetalLayer(HDR)";
+            hdrSource = output.kind ?: @"CAMetalLayer(HDR)";
         }
         if (!playingHDR) {
             for (id cand in playerCandidates) {
@@ -422,17 +493,100 @@ static CGFloat DKCurrentExposure(UIViewController *page) {
     return 1.0;
 }
 
+static UIWindow *DKFindActiveKeyWindow(void) {
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        UIWindowScene *ws = (UIWindowScene *)scene;
+        if (ws.activationState != UISceneActivationStateForegroundActive) continue;
+        for (UIWindow *w in ws.windows) {
+            if (w.isKeyWindow && w.windowLevel == UIWindowLevelNormal) return w;
+        }
+        for (UIWindow *w in ws.windows) {
+            if (!w.hidden && w.windowLevel == UIWindowLevelNormal) return w;
+        }
+    }
+    return nil;
+}
+
+static UIViewController *DKScanOnscreenInteractionPage(UIWindow *window) {
+    if (!window) return nil;
+    Class interactionCls = NSClassFromString(@"AWEPlayInteractionViewController");
+    if (!interactionCls) return nil;
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:window];
+    NSUInteger steps = 0;
+    while (queue.count > 0 && steps++ < 480) {
+        UIView *node = queue.firstObject;
+        [queue removeObjectAtIndex:0];
+        if (node.hidden || node.alpha <= 0.01) continue;
+        UIResponder *owner = node.nextResponder;
+        if ([owner isKindOfClass:interactionCls]) {
+            UIViewController *vc = (UIViewController *)owner;
+            if (DKOnscreen(node, window) && DKFlag(vc, @selector(isDisplaying))
+                && !DKFlag(vc, @selector(isPreload)) && DKObject(vc, @selector(model))) {
+                return vc;
+            }
+            continue;
+        }
+        if (node.subviews.count > 0) [queue addObjectsFromArray:node.subviews];
+    }
+    return nil;
+}
+
+// 必须同步校验 DKOnscreen，防止旧 sPage 滑出屏幕但 isDisplaying 仍为 YES 时死锁在「不在屏」。
 static void DKRecoverActivePageIfNeeded(void) {
-    if (sPage && sPage.viewIfLoaded.window && DKFlag(sPage, @selector(isDisplaying))) return;
+    UIView *curView = sPage.viewIfLoaded;
+    if (sPage && curView.window && DKFlag(sPage, @selector(isDisplaying))
+        && !DKFlag(sPage, @selector(isPreload)) && DKOnscreen(curView, curView.window)) {
+        return;
+    }
     UIViewController *active = DKSmartCleanActivePlaybackPage();
-    if (active && active.viewIfLoaded.window && DKFlag(active, @selector(isDisplaying))
-        && !DKFlag(active, @selector(isPreload))) {
+    UIView *actView = active.viewIfLoaded;
+    if (active && actView.window && DKFlag(active, @selector(isDisplaying))
+        && !DKFlag(active, @selector(isPreload)) && DKOnscreen(actView, actView.window)) {
         id model = DKObject(active, @selector(model));
         if (model) {
             sPage = active;
             sModel = model;
+            return;
         }
     }
+    UIWindow *win = DKFindActiveKeyWindow();
+    UIViewController *scanned = DKScanOnscreenInteractionPage(win);
+    if (scanned) {
+        id model = DKObject(scanned, @selector(model));
+        if (model) {
+            sPage = scanned;
+            sModel = model;
+        }
+    }
+}
+
+static void DKEnsureTraitObserverForWindow(UIWindow *window) {
+    if (!window) return;
+    if (@available(iOS 17.0, *)) {
+        UIWindowScene *scene = window.windowScene;
+        if (!scene) return;
+        if (!sObservedTraitScenes) sObservedTraitScenes = [NSHashTable weakObjectsHashTable];
+        if ([sObservedTraitScenes containsObject:scene]) return;
+        [sObservedTraitScenes addObject:scene];
+        [scene registerForTraitChanges:@[ UITraitUserInterfaceStyle.class ]
+                           withHandler:^(__unused UIWindowScene *changed, __unused UITraitCollection *prev) {
+            if (sMask) DKHDRRebind();
+        }];
+    }
+}
+
+static void DKRecordHDRTimelineIfChanged(void) {
+    if (!DKDiagnosticRecorderIsEnabled()) return;
+    NSUInteger count = DKHDRBoundTargetCount();
+    NSString *sig = [NSString stringWithFormat:@"%02X|%@|%d|%d|%@|%lu|%.2f",
+                     sMask, sLastReason ?: @"-", sLastPlayingHDR ? 1 : 0, sLastOutputActive ? 1 : 0,
+                     sLastHDRSource ?: @"-", (unsigned long)count, (double)sLastFactor];
+    BOOL headroomShifted = fabs(sLastCurHeadroom - sLastTimelineHeadroom) >= 0.15;
+    if ([sig isEqualToString:sLastTimelineSig] && !headroomShifted) return;
+    sLastTimelineSig = sig;
+    sLastTimelineHeadroom = sLastCurHeadroom;
+    DKDiagnosticRecordHDREvent(@"hdr_state_change", DKHDRDiagnosticSnapshot());
 }
 
 static void DKRefresh(void) {
@@ -448,13 +602,15 @@ static void DKRefresh(void) {
         }
         sLastFactor = 1.0;
         DKHDRRestoreColors();
+        DKRecordHDRTimelineIfChanged();
         return;
     }
+    DKEnsureTraitObserverForWindow(page.viewIfLoaded.window);
     CGFloat factor = DKCurrentExposure(page);
     sLastFactor = factor;
     if (factor <= 1.0) DKHDRRestoreColors();
     else DKHDRUpdateColors(page, sMask, factor);
-    DKDiagnosticRecordHDREvent(@"hdr_refresh", DKHDRDiagnosticSnapshot());
+    DKRecordHDRTimelineIfChanged();
 }
 
 // 控件切换在一次布局中可能连续触发，合并同轮刷新。执行时重新取当前页面和模型。
@@ -471,6 +627,13 @@ void DKHDRRebind(void) {
 static void DKEnsureLifecycleObserver(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
+        [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidEnterBackgroundNotification
+                                                        object:nil
+                                                         queue:NSOperationQueue.mainQueue
+                                                    usingBlock:^(__unused NSNotification *note) {
+            sLastFactor = 1.0;
+            DKHDRRestoreColors();
+        }];
         [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification
                                                         object:nil
                                                          queue:NSOperationQueue.mainQueue
@@ -486,11 +649,11 @@ static void DKApplyOptions(void) {
     if (sMask) DKRecoverActivePageIfNeeded();
     DKRefresh();
     if (sMask && !sTimer) {
-        // 无逐帧采样。播放中降级、弹层关闭与屏幕余量变化没有统一通知，低频重读当前对象。
-        sTimer = [NSTimer timerWithTimeInterval:0.30 repeats:YES block:^(NSTimer *timer) {
+        // 低频兜底状态巡检（不逐帧刷屏），及时捕获播放中 EDR headroom 爬升与弹层关闭。
+        sTimer = [NSTimer timerWithTimeInterval:0.35 repeats:YES block:^(NSTimer *timer) {
             if (timer == sTimer) DKRefresh();
         }];
-        sTimer.tolerance = 0.04;
+        sTimer.tolerance = 0.05;
         [NSRunLoop.mainRunLoop addTimer:sTimer forMode:NSRunLoopCommonModes];
     } else if (!sMask && sTimer) {
         [sTimer invalidate];
@@ -507,8 +670,11 @@ void DKHDROptionsChanged(void) {
     sMask = 0;
     if (@available(iOS 26.0, *)) {
         if ([prefs boolForKey:DKKeyHDRMaster]) {
-            NSArray *keys = @[DKKeyHDRActions, DKKeyHDRCounts, DKKeyHDRInfo, DKKeyHDRFollow, DKKeyHDRProgress, DKKeyHDRTop];
-            for (unsigned i = 0; i < DKHDRCount; i++) if ([prefs boolForKey:keys[i]]) sMask |= 1u << i;
+            NSArray *keys = @[DKKeyHDRActions, DKKeyHDRCounts, DKKeyHDRInfo,
+                              DKKeyHDRFollow, DKKeyHDRProgress, DKKeyHDRTop, DKKeyHDRDock];
+            for (unsigned i = 0; i < DKHDRCount; i++) {
+                if ([prefs boolForKey:keys[i]]) sMask |= 1u << i;
+            }
         }
     }
     DKApplyOptions();
@@ -540,18 +706,31 @@ NSString *DKHDRDiagnosticSummary(void) {
     return [NSString stringWithFormat:
             @"总开关=%d 启用掩码=0x%02X 绑定控件数=%lu 当前曝光=%.2f\n"
             @"  屏幕余量: current=%.2f potential=%.2f\n"
-            @"  状态=%@ 可见=%d HDR内容=%d(依据:%@) 视频渲染层=%d(%@)\n",
+            @"  状态=%@ 可见=%d HDR内容=%d(依据:%@) 视频渲染层=%d(%@)\n"
+            @"%@",
             master ? 1 : 0, sMask, (unsigned long)DKHDRBoundTargetCount(), (double)sLastFactor,
             (double)sLastCurHeadroom, (double)sLastPotHeadroom,
             sLastReason ?: @"-", sLastVisible ? 1 : 0, sLastPlayingHDR ? 1 : 0,
-            sLastHDRSource ?: @"无", sLastOutputActive ? 1 : 0, sLastOutputKind ?: @"无"];
+            sLastHDRSource ?: @"无", sLastOutputActive ? 1 : 0, sLastOutputKind ?: @"无",
+            DKHDRColorDiagnosticsText()];
 }
 
 NSDictionary *DKHDRDiagnosticSnapshot(void) {
-    BOOL master = [NSUserDefaults.standardUserDefaults boolForKey:DKKeyHDRMaster];
+    NSUserDefaults *prefs = NSUserDefaults.standardUserDefaults;
+    BOOL master = [prefs boolForKey:DKKeyHDRMaster];
+    NSDictionary *colorDiag = DKHDRColorDiagnosticsDict();
     return @{
         @"masterEnabled": @(master),
         @"enabledMask": @(sMask),
+        @"switches": @{
+            @"actions": @([prefs boolForKey:DKKeyHDRActions]),
+            @"counts": @([prefs boolForKey:DKKeyHDRCounts]),
+            @"info": @([prefs boolForKey:DKKeyHDRInfo]),
+            @"follow": @([prefs boolForKey:DKKeyHDRFollow]),
+            @"progress": @([prefs boolForKey:DKKeyHDRProgress]),
+            @"top": @([prefs boolForKey:DKKeyHDRTop]),
+            @"dock": @([prefs boolForKey:DKKeyHDRDock]),
+        },
         @"boundTargetCount": @(DKHDRBoundTargetCount()),
         @"currentExposure": @(sLastFactor),
         @"currentEDRHeadroom": @(sLastCurHeadroom),
@@ -562,5 +741,10 @@ NSDictionary *DKHDRDiagnosticSnapshot(void) {
         @"outputActive": @(sLastOutputActive),
         @"outputKind": sLastOutputKind ?: @"无",
         @"reason": sLastReason ?: @"-",
+        @"boundByRole": colorDiag[@"boundByRole"] ?: @{},
+        @"promotedIntermediateLayers": colorDiag[@"promotedIntermediateLayers"] ?: @0,
+        @"overwriteHealCount": colorDiag[@"overwriteHealCount"] ?: @0,
+        @"colorSpaces": colorDiag[@"colorSpaces"] ?: @[],
+        @"unsupportedControls": colorDiag[@"unsupportedControls"] ?: @{},
     };
 }

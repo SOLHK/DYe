@@ -70,6 +70,7 @@
                              deform:(double)deform
                           expanding:(BOOL)expanding;
 - (void)clearTikTokSpringAnimations;
+- (BOOL)isTikTokPropertyAnimating;
 
 /// 记录新一轮滑动起手锚点进度，保证动画途中快速换向/连滑接管时锚点精确连续。
 - (void)beginMotionWithAnchorProgress:(double)anchorProgress;

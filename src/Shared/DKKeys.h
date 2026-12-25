@@ -144,7 +144,7 @@ static NSString *const DKKeyGlassTabBarPadPosition = @"DYKillerGlassTabBarPadPos
 static NSString *const DKKeyPadHideAutoPlay = @"DYKillerPadHideAutoPlay";
 static NSString *const DKKeyPadHideDanmaku  = @"DYKillerPadHideDanmaku";
 static NSString *const DKKeyPadHideSpeed    = @"DYKillerPadHideSpeed";
-// 底栏动态收缩：0 关闭 / 1 左侧 / 2 右侧 / 3 中间 / 4 TikTok / 5 Siriai，仅 iPhone 生效。
+// 底栏动态收缩：0 关闭 / 1 左侧 / 2 右侧 / 3 中间 / 4 TikTok / 5 Siriai / 6 Apple 原生交互，仅 iPhone 生效。
 static NSString *const DKKeyGlassTabBarCollapse = @"DYKillerGlassTabBarCollapse";
 static NSString *const DKKeyGlassTabBarCollapseHideDot = @"DYKillerGlassTabBarCollapseHideDot";
 static NSString *const DKKeySiriaiHideLine = @"DYKillerGlassTabBarSiriaiHideLine";
@@ -270,6 +270,7 @@ static NSString *const DKKeyHDRInfo = @"DYKillerHDRInfo";
 static NSString *const DKKeyHDRFollow = @"DYKillerHDRFollow";
 static NSString *const DKKeyHDRProgress = @"DYKillerHDRProgress";
 static NSString *const DKKeyHDRTop = @"DYKillerHDRTop";
+static NSString *const DKKeyHDRDock = @"DYKillerHDRDock";
 
 // 主页作品信息，与播放页的开关独立。
 static NSString *const DKKeyProfileHideRelativeTime = @"DYKillerProfileHideRelativeTime";

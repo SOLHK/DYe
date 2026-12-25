@@ -17,10 +17,19 @@ typedef NS_ENUM(NSInteger, DKTabBarCollapseSide) {
     DKTabBarCollapseSideCenter = 3,
     DKTabBarCollapseSideFeed = 4,
     DKTabBarCollapseSideSiriai = 5,
+    DKTabBarCollapseSideAppleNative = 6,
 };
 
 static inline BOOL DKTabBarCollapseUsesFeedMotion(DKTabBarCollapseSide side) {
     return side == DKTabBarCollapseSideFeed || side == DKTabBarCollapseSideSiriai;
+}
+
+static inline BOOL DKTabBarCollapseUsesCircleMinimize(DKTabBarCollapseSide side) {
+    return side >= DKTabBarCollapseSideLeft && side <= DKTabBarCollapseSideCenter;
+}
+
+static inline BOOL DKTabBarCollapseUsesAppleNative(DKTabBarCollapseSide side) {
+    return side == DKTabBarCollapseSideAppleNative;
 }
 
 #ifdef __cplusplus

@@ -360,6 +360,7 @@ BOOL DKLeftSwipeProfileDefaultWorksEnabled(void) {
     _plusLayer.strokeColor = ink.CGColor;
     _plusLayer.shadowOpacity = _lightTheme ? 0.0f : 0.40f;
     [CATransaction commit];
+    if (self.window) DKHDRRebind();
 }
 
 - (void)setPressedVisual:(BOOL)pressed {
@@ -484,6 +485,7 @@ BOOL DKLeftSwipeProfileDefaultWorksEnabled(void) {
     _heartLayer.shadowOpacity = _lightTheme ? 0.0f : 0.32f;
     _heartLayer.shadowOffset = CGSizeMake(0.0, 1.0);
     _heartLayer.shadowRadius = 2.2;
+    if (self.window) DKHDRRebind();
 }
 
 - (void)layoutSubviews {
@@ -653,6 +655,7 @@ BOOL DKLeftSwipeProfileDefaultWorksEnabled(void) {
     _plusButton.lightTheme = lightTheme;
     _notifyButton.lightTheme = lightTheme;
     [self updateTabTypography];
+    if (self.window) DKHDRRebind();
 }
 
 - (void)dk_visitHDRControls:(DKHDRVisitor)visit {
