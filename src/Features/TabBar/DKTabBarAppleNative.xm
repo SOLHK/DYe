@@ -15,6 +15,7 @@
 
 #import "DKTabBarAppleNative.h"
 #import "DKTabBarCollapse.h"
+#import "DKTabBarPagePan.h"
 #import "DKGlassTabBar.h"
 #import "DKInstagramStyle.h"
 #import "DKVideoFeedTable.h"

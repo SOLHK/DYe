@@ -4,6 +4,7 @@
 #import "DKInstagramStyle.h"
 #import "DKInteractionIconRules.h"
 #import "DKTopBarMotionController.h"
+#import "DKTabBarPagePan.h"
 #import "DKUtils.h"
 #import <objc/runtime.h>
 #import <objc/message.h>
