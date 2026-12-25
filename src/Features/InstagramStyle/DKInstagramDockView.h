@@ -55,19 +55,7 @@
 /// 带 SiriAI 连续材质进度（1.0=液态玻璃 → 1.16=短线 → 1.34=淡出）的完整姿态提交接口。
 - (void)applyDockFrame:(DKDockFrame)frame siriai:(BOOL)siriai materialProgress:(double)materialProgress;
 
-/// TikTok 交互无极跟手单帧 GPU 姿态提交（直接写入图层变换，零 CADisplayLink 与重排开销）。
-- (void)applyTikTokInteractiveProgress:(double)progress
-                                 micro:(double)micro
-                           hudProgress:(double)hudProgress;
 /// TikTok 交互原生 RenderServer 120Hz CASpringAnimation（纯 GPU 合成，主线程零逐帧开销）。
-- (void)applyTikTokSpringCompact:(BOOL)compact
-                    fromProgress:(double)fromProgress
-                       fromMicro:(double)fromMicro
-                 initialVelocity:(double)initialVelocity
-                          omega0:(double)omega0
-                            zeta:(double)zeta
-                        duration:(double)duration
-                        animated:(BOOL)animated;
 - (void)applyTikTokSpringCompact:(BOOL)compact
                     fromProgress:(double)fromProgress
                  initialVelocity:(double)initialVelocity
