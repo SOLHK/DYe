@@ -410,15 +410,15 @@ static void test_continuous_stepless_direction_and_captions(void) {
     // 1. Stepless continuous upward drag shrinks monotonically across intermediate positions.
     DKTikTokContinuousBeginDrag(&st, 400.0);
     double prevTarget = 0.0;
-    for (int step = 1; step <= 10; step++) {
+    for (int step = 1; step <= 8; step++) {
         double y = 400.0 - (double)step * 10.0; // drag UP 10pt per step
         DKTikTokContinuousUpdateDrag(&st, 0.0, y, -200.0);
         expect_cond(st.targetProgress > prevTarget + 0.05,
                     "Continuous upward drag strictly increases targetProgress");
         prevTarget = st.targetProgress;
     }
-    expect_cond(st.targetProgress > 0.80 && st.targetProgress < 0.92,
-                "100pt upward drag sits at intermediate stepless target ~0.86");
+    expect_cond(st.targetProgress > 0.75 && st.targetProgress < 0.86,
+                "80pt upward drag sits at intermediate stepless target ~0.80");
 
     // 2. Stepless continuous captions and capsule dimensions vary smoothly (NOT 2 discrete steps).
     const double restW = 292.0, restH = 62.0, compactW = restW * kDKTikTokCompactScaleX;
@@ -474,17 +474,38 @@ static void test_continuous_stepless_direction_and_captions(void) {
     // 5. Release with opposing thumb-lift jitter NEVER launches backwards.
     DKTikTokContinuousReset(&st, 0);
     DKTikTokContinuousBeginDrag(&st, 400.0);
-    DKTikTokContinuousUpdateDrag(&st, 0.0, 310.0, -400.0); // ~0.78 compact
+    DKTikTokContinuousUpdateDrag(&st, 0.0, 310.0, -400.0); // 0.90 compact
     for (int f = 0; f < 6; f++) DKTikTokContinuousStep(&st, 1.0 / 60.0);
     double pAtRelease = st.progress;
-    int committed = DKTikTokContinuousEndDrag(&st, 110.0, 0, -1, 0); // small downward lift jitter
-    expect_cond(committed == 1, "Release at 0.78 with small jitter still commits compact");
+    int committed = DKTikTokContinuousEndDrag(&st, 700.0, 0, -1, 0); // strong downward thumb lift-off glitch
+    expect_cond(committed == 1, "Release at 0.90 with opposing lift-off spike still commits compact");
     expect_cond(st.velocity >= 0.0, "Release velocity never kicks backward opposite to goal");
     for (int f = 0; f < 120; f++) {
         DKTikTokContinuousStep(&st, 1.0 / 60.0);
         expect_cond(st.progress >= pAtRelease - 0.01, "Settle trajectory never moves away from committed compact goal");
     }
     expect_cond(st.active == 0 && fabs(st.progress - 1.0) < 1e-4, "Continuous spring settles cleanly and pauses");
+
+    // 5b. Reverse direction (pull DOWN 85pt from compact) with strong upward thumb lift-off spike NEVER shrinks back.
+    DKTikTokContinuousReset(&st, 1);
+    DKTikTokContinuousBeginDrag(&st, 200.0);
+    for (int f = 1; f <= 5; f++) {
+        DKTikTokContinuousUpdateDrag(&st, 0.0, 200.0 + (double)f * 17.0, 500.0);
+        DKTikTokContinuousStep(&st, 1.0 / 60.0);
+    }
+    int committedDown = DKTikTokContinuousEndDrag(&st, -700.0, 0, -1, 0); // strong upward lift-off glitch
+    expect_cond(committedDown == 0, "Downward drag with opposing upward lift-off spike still commits expand");
+    expect_cond(st.velocity <= 0.0, "Expand release velocity never kicks backward toward compact");
+
+    // 5c. Immediate new downward drag catching an in-flight upward settle damps residual upward velocity cleanly.
+    DKTikTokContinuousReset(&st, 0);
+    st.progress = 0.65;
+    st.velocity = 4.5;
+    DKTikTokContinuousBeginDrag(&st, 300.0);
+    expect_cond(fabs(st.velocity) < 1.0, "New drag begin damps stale previous-swipe velocity");
+    DKTikTokContinuousUpdateDrag(&st, 0.0, 318.0, 360.0);
+    DKTikTokContinuousStep(&st, 1.0 / 60.0);
+    expect_cond(st.progress < 0.65, "Immediate downward drag reverses promptly without shrinking first");
 
     // 6. Direction-faithful rubber-band liftY sign (pull UP -> negative Y; pull DOWN -> positive Y).
     DKTikTokNativePose upSquish = DKTikTokSolveContinuousPose(1.0, 0.0, 0.5, 0.0, restW, restH, compactW, 0.0, 0.0, 1, 0);
