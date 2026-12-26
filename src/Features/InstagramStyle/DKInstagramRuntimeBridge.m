@@ -3303,8 +3303,14 @@ static NSArray<NSDictionary *> *DKInsHideLongPressSheetContainers(UIViewControll
     void (^hideView)(UIView *) = ^(UIView *v) {
         if (!v || [v isKindOfClass:UIWindow.class] || [seen containsObject:v]) return;
         [seen addObject:v];
-        [saved addObject:@{ @"view": v, @"alpha": @(v.alpha) }];
+        [saved addObject:@{
+            @"view": v,
+            @"alpha": @(v.alpha),
+            @"userInteraction": @(v.isUserInteractionEnabled),
+        }];
         v.alpha = 0.0;
+        // 静默隐藏长按面板期间必须同步关闭触摸拦截，彻底杜绝异常未关闭时留下全屏透明遮罩导致屏幕点不动！
+        v.userInteractionEnabled = NO;
     };
     if (tableVC.isViewLoaded) hideView(tableVC.view);
     for (UIViewController *pvc = tableVC.parentViewController; pvc; pvc = pvc.parentViewController) {
@@ -3329,8 +3335,10 @@ static void DKInsRestoreHiddenSheetContainers(NSArray<NSDictionary *> *saved) {
     for (NSDictionary *entry in saved) {
         UIView *v = entry[@"view"];
         NSNumber *a = entry[@"alpha"];
-        if ([v isKindOfClass:UIView.class] && a) {
-            v.alpha = a.doubleValue;
+        NSNumber *ui = entry[@"userInteraction"];
+        if ([v isKindOfClass:UIView.class]) {
+            if (a) v.alpha = a.doubleValue;
+            if (ui) v.userInteractionEnabled = ui.boolValue;
         }
     }
 }

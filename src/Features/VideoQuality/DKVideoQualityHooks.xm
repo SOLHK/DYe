@@ -3,6 +3,7 @@
 // 请求/选档与引擎实际信息分别记录；没有引擎证据时实际画质保持 unknown。
 
 #import "DKAwemeMedia.h"
+#import "DKDiagnosticRecorder.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
 #import "DKVideoQualityLogic.h"
@@ -313,13 +314,16 @@ static Class DKQAWEVideoModelClass(void) {
 // 不改写宿主字段。模型换绑回普通视频时清除图文标记，过期回调由 context 身份隔离。
 static BOOL DKQBindPhotoKind(AWEVideoModel *video, BOOL photo) {
     if (video && (objc_getAssociatedObject(video, &kDKPhotoVideoKey) != nil) != photo) {
+        DKOriginalVideoRequest *reqToCancel = nil;
         @synchronized (video) {
             DKOriginalPlaybackContext *context = objc_getAssociatedObject(video, &kDKOriginalPlaybackContextKey);
-            [context.request cancel];
+            reqToCancel = context.request;
+            context.request = nil;
             objc_setAssociatedObject(video, &kDKOriginalPlaybackContextKey, nil, OBJC_ASSOCIATION_RETAIN);
             objc_setAssociatedObject(video, &kDKResolvedSelectionKey, nil, OBJC_ASSOCIATION_RETAIN);
             objc_setAssociatedObject(video, &kDKPhotoVideoKey, photo ? @YES : nil, OBJC_ASSOCIATION_RETAIN);
         }
+        [reqToCancel cancel];
     }
     return photo;
 }
@@ -413,6 +417,8 @@ static void DKQStartAwemeResolutionWithVideo(id aweme, AWEVideoModel *knownVideo
     NSString *shareURL = DKVideoQualityPublicShareURL(aweme);
     BOOL allowed = DKVideoQualityEffectiveMode() == DKVideoQualityOriginalDirect && shareURL.length > 0;
     DKOriginalPlaybackContext *context;
+    DKOriginalVideoRequest *staleReqToCancel = nil;
+    BOOL earlyReturn = NO;
     @synchronized (video) {
         context = objc_getAssociatedObject(video, &kDKOriginalPlaybackContextKey);
         BOOL sameIdentity = context && [context.awemeID isEqualToString:awemeID]
@@ -426,7 +432,8 @@ static void DKQStartAwemeResolutionWithVideo(id aweme, AWEVideoModel *knownVideo
             context.aweme = aweme;
             return;
         }
-        [context.request cancel];
+        staleReqToCancel = context.request;
+        context.request = nil;
         NSArray *owners = context.owners.allObjects;
         NSArray *consumers = context.consumers.allObjects;
         context = [DKOriginalPlaybackContext new];
@@ -446,18 +453,21 @@ static void DKQStartAwemeResolutionWithVideo(id aweme, AWEVideoModel *knownVideo
             DKVideoQualityLog(@"playback_native_policy", awemeID,
                              @{@"reason": shareURL.length ? @"wifi_only_policy" : @"public_share_link_missing",
                                @"fallback": @YES, @"player_actual": @"unknown"});
-            return;
-        }
-        DKOriginalVideoCandidate *cached = [[DKOriginalVideoService shared] cachedCandidateForAwemeID:awemeID];
-        if (cached && cached.videoID.length && context.nativeCandidates.count) {
-            BOOL acceptable = YES;
-            for (DKOriginalVideoCandidate *baseline in context.nativeCandidates) {
-                if (!baseline.videoID.length || ![cached.videoID isEqualToString:baseline.videoID]
-                    || DKOriginalQualityRejection(cached.profile, baseline.profile, NO)) { acceptable = NO; break; }
+            earlyReturn = YES;
+        } else {
+            DKOriginalVideoCandidate *cached = [[DKOriginalVideoService shared] cachedCandidateForAwemeID:awemeID];
+            if (cached && cached.videoID.length && context.nativeCandidates.count) {
+                BOOL acceptable = YES;
+                for (DKOriginalVideoCandidate *baseline in context.nativeCandidates) {
+                    if (!baseline.videoID.length || ![cached.videoID isEqualToString:baseline.videoID]
+                        || DKOriginalQualityRejection(cached.profile, baseline.profile, NO)) { acceptable = NO; break; }
+                }
+                if (acceptable) context.approvedCandidate = cached;
             }
-            if (acceptable) context.approvedCandidate = cached;
         }
     }
+    [staleReqToCancel cancel];
+    if (earlyReturn) return;
     __weak AWEVideoModel *weakVideo = video;
     __weak DKOriginalPlaybackContext *weakContext = context;
     NSUInteger generation = context.generation;
@@ -465,6 +475,7 @@ static void DKQStartAwemeResolutionWithVideo(id aweme, AWEVideoModel *knownVideo
         nativeCandidates:context.nativeCandidates purpose:@"playback_prefetch" completion:^(DKOriginalVideoResult *result) {
             AWEVideoModel *currentVideo = weakVideo;
             if (!currentVideo) return;
+            BOOL alreadyPrepared = NO;
             @synchronized (currentVideo) {
                 DKOriginalPlaybackContext *current = objc_getAssociatedObject(currentVideo, &kDKOriginalPlaybackContextKey);
                 if (!current || current != weakContext || current.generation != generation || ![current.awemeID isEqualToString:awemeID]) return;
@@ -475,34 +486,41 @@ static void DKQStartAwemeResolutionWithVideo(id aweme, AWEVideoModel *knownVideo
                 current.approvedCandidate = result.candidate;
                 current.measuredBaseline = result.nativeBaseline;
                 // A published selection belongs to native preloading. Never replace it after async completion.
-                BOOL alreadyPrepared = objc_getAssociatedObject(currentVideo, &kDKResolvedSelectionKey) != nil;
-                DKVideoQualityLog(@"playback_resolution_ready", awemeID,
-                    @{@"accepted": @(result.candidate != nil), @"cache_hit": @(result.cacheHit),
-                      @"deferred_until_new_prepare": @(alreadyPrepared), @"reason": result.reason ?: @"unknown",
-                      @"player_actual": @"unknown"});
+                alreadyPrepared = objc_getAssociatedObject(currentVideo, &kDKResolvedSelectionKey) != nil;
             }
+            NSDictionary *readyFields = @{
+                @"accepted": @(result.candidate != nil), @"cache_hit": @(result.cacheHit),
+                @"deferred_until_new_prepare": @(alreadyPrepared), @"reason": result.reason ?: @"unknown",
+                @"player_actual": @"unknown"
+            };
+            DKVideoQualityLog(@"playback_resolution_ready", awemeID, readyFields);
+            DKDiagnosticRecordVideoEvent(@"playback_resolution_ready", awemeID, readyFields);
         }];
+    BOOL cancelNewReq = NO;
     @synchronized (video) {
         if (objc_getAssociatedObject(video, &kDKOriginalPlaybackContextKey) == context && context.generation == generation) context.request = request;
-        else [request cancel];
+        else cancelNewReq = YES;
     }
+    if (cancelNewReq) [request cancel];
     // The context is owned only by its video. Dead/reused models cancel immediately; a bounded
     // lease also removes hidden prefetch consumers that never reach a visible controller.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         AWEVideoModel *leasedVideo = weakVideo;
         DKOriginalPlaybackContext *leasedContext = weakContext;
         if (!leasedVideo || !leasedContext) return;
+        DKOriginalVideoRequest *expiredReq = nil;
         @synchronized (leasedVideo) {
             if (objc_getAssociatedObject(leasedVideo, &kDKOriginalPlaybackContextKey) != leasedContext
                 || leasedContext.generation != generation || !leasedContext.request) return;
             leasedContext.generation++;
-            [leasedContext.request cancel];
+            expiredReq = leasedContext.request;
             leasedContext.request = nil;
             leasedContext.finished = YES;
             leasedContext.finishedAt = NSDate.date.timeIntervalSince1970;
             leasedContext.retryDelay = 3;
-            DKVideoQualityLog(@"playback_prefetch_expired", awemeID, @{@"reason": @"consumer_lease_elapsed", @"player_actual": @"unknown"});
         }
+        [expiredReq cancel];
+        DKVideoQualityLog(@"playback_prefetch_expired", awemeID, @{@"reason": @"consumer_lease_elapsed", @"player_actual": @"unknown"});
     });
 }
 
@@ -630,6 +648,7 @@ static DKResolvedVideoQuality *DKQResolveSelection(AWEVideoModel *video, NSArray
 
 static void DKQInvalidateVideoSelection(id video) {
     if (!video) return;
+    DKOriginalVideoRequest *reqToCancel = nil;
     @synchronized (video) {
         DKResolvedVideoQuality *resolved = objc_getAssociatedObject(video, &kDKResolvedSelectionKey);
         DKOriginalPlaybackContext *context = objc_getAssociatedObject(video, &kDKOriginalPlaybackContextKey);
@@ -640,7 +659,7 @@ static void DKQInvalidateVideoSelection(id video) {
         // 正在播放的视频被抖音周期性刷写 setBitrateModels:/setPlayURL: 时，严禁清零冷却计时引发每秒无限重拉三方 API 与百兆 AVURLAsset 重采样。
         if (context) {
             context.generation++;
-            [context.request cancel];
+            reqToCancel = context.request;
             context.request = nil;
             if (hasActiveOwner || recentAttempt) {
                 context.finished = YES;
@@ -659,6 +678,7 @@ static void DKQInvalidateVideoSelection(id video) {
                              @{@"reason": @"native_model_new_epoch", @"player_actual": @"unknown"});
         }
     }
+    [reqToCancel cancel];
 }
 
 static AWEVideoModel *DKQVideoModelForPlayerVC(id vc) {
@@ -676,18 +696,22 @@ static void DKQCancelVideoRequest(AWEVideoModel *video) {
         dispatch_async(dispatch_get_main_queue(), ^{ DKQCancelVideoRequest(weakVideo); });
         return;
     }
+    DKOriginalVideoRequest *reqToCancel = nil;
+    NSString *cancelledAwemeID = nil;
     @synchronized (video) {
         DKOriginalPlaybackContext *context = objc_getAssociatedObject(video, &kDKOriginalPlaybackContextKey);
         if (!context.request) return;
         context.generation++;
-        [context.request cancel];
+        reqToCancel = context.request;
         context.request = nil;
         context.finished = YES;
         context.finishedAt = NSDate.date.timeIntervalSince1970;
         context.retryDelay = 1;
-        DKVideoQualityLog(@"playback_consumer_cancelled", context.awemeID,
-                         @{@"reason": @"controller_left_or_reused", @"player_actual": @"unknown"});
+        cancelledAwemeID = context.awemeID;
     }
+    [reqToCancel cancel];
+    DKVideoQualityLog(@"playback_consumer_cancelled", cancelledAwemeID,
+                     @{@"reason": @"controller_left_or_reused", @"player_actual": @"unknown"});
 }
 
 static void DKQBindAtPrepareBoundary(id vc, id aweme) {
@@ -696,12 +720,14 @@ static void DKQBindAtPrepareBoundary(id vc, id aweme) {
     DKVideoQualityBypassEnd();
     AWEVideoModel *previous = DKQVideoModelForPlayerVC(vc);
     if (previous && previous != video) {
+        BOOL shouldCancelPrevious = NO;
         @synchronized (previous) {
             DKOriginalPlaybackContext *old = objc_getAssociatedObject(previous, &kDKOriginalPlaybackContextKey);
             [old.owners removeObject:vc];
             [old.consumers removeObject:vc];
-            if (!old.consumers.allObjects.count) DKQCancelVideoRequest(previous);
+            shouldCancelPrevious = (old != nil && old.consumers.allObjects.count == 0);
         }
+        if (shouldCancelPrevious) DKQCancelVideoRequest(previous);
     }
     if (![video isKindOfClass:DKQAWEVideoModelClass()]) return;
     if (DKQBindPhotoKind(video, DKAwemeIsPhotoPost(aweme))) {
@@ -782,18 +808,30 @@ static void DKQObservePlayer(id vc, id player, NSString *event) {
 
 static void DKQHandlePlaybackFailure(id vc, id player, id failedURL, id error) {
     AWEVideoModel *video = DKQVideoModelForPlayerVC(vc);
-#if DK_ENABLE_DIAGNOSTICS
+    NSString *awemeIDForLog = DKVideoQualityAwemeID(DKQValue(vc, @"model"));
     NSError *failure = [error isKindOfClass:NSError.class] ? error : nil;
-    DKVideoQualityLog(@"player_failure", DKVideoQualityAwemeID(DKQValue(vc, @"model")),
-        @{@"error_code": @(failure.code), @"error_domain": failure.domain ?: @"unknown",
-          @"photo": @(objc_getAssociatedObject(video, &kDKPhotoVideoKey) != nil)});
+    NSDictionary *failFields = @{
+        @"error_code": @(failure ? failure.code : 0),
+        @"error_domain": failure.domain ?: @"unknown",
+        @"photo": @(video && objc_getAssociatedObject(video, &kDKPhotoVideoKey) != nil)
+    };
+#if DK_ENABLE_DIAGNOSTICS
+    DKVideoQualityLog(@"player_failure", awemeIDForLog, failFields);
 #endif
+    DKDiagnosticRecordVideoEvent(@"player_failure", awemeIDForLog, failFields);
     if (!video) return;
+    // 在获取 @synchronized(video) 前先读取 TTVideoEngine 当前流地址，严禁持锁跨调引擎内部锁引发 AB-BA 死锁！
+    NSString *URL = DKQURLString(failedURL);
+    if (!URL.length && player) {
+        id engine = DKQValue(player, @"videoEngine") ?: player;
+        URL = DKQURLString(DKQValue(engine, @"currentURL"));
+    }
+    DKOriginalVideoRequest *reqToCancel = nil;
+    NSString *invalidateID = nil;
+    BOOL needsNativeFallback = NO;
     @synchronized (video) {
         DKResolvedVideoQuality *selected = objc_getAssociatedObject(video, &kDKResolvedSelectionKey);
         if (!selected.candidate) return;
-        id engine = DKQValue(player, @"videoEngine") ?: player;
-        NSString *URL = DKQURLString(failedURL) ?: DKQURLString(DKQValue(engine, @"currentURL"));
         // A late failure for the previous video must not change the current video's selection.
         if (!URL.length || ![selected.candidate.urls containsObject:URL]) {
             DKVideoQualityLog(@"playback_failure_unconfirmed", selected.awemeID,
@@ -802,19 +840,28 @@ static void DKQHandlePlaybackFailure(id vc, id player, id failedURL, id error) {
         }
         DKOriginalPlaybackContext *context = objc_getAssociatedObject(video, &kDKOriginalPlaybackContextKey);
         context.generation++;
-        [context.request cancel];
+        reqToCancel = context.request;
         context.request = nil;
         context.rejected = YES;
         context.approvedCandidate = nil;
         context.finished = YES;
         context.finishedAt = NSDate.date.timeIntervalSince1970;
         context.retryDelay = 10;
-        [[DKOriginalVideoService shared] invalidateAwemeID:context.awemeID];
+        invalidateID = [context.awemeID copy];
         objc_setAssociatedObject(video, &kDKResolvedSelectionKey, nil, OBJC_ASSOCIATION_RETAIN);
+        needsNativeFallback = YES;
+    }
+    [reqToCancel cancel];
+    if (invalidateID.length) {
+        [[DKOriginalVideoService shared] invalidateAwemeID:invalidateID];
+    }
+    if (needsNativeFallback) {
         (void)DKQResolveSelection(video, nil, DKVideoQualityDouyinHighest);
-        DKVideoQualityLog(@"playback_native_recovery", context.awemeID,
+        DKVideoQualityLog(@"playback_native_recovery", invalidateID,
                           @{@"reason": @"verified_stream_playback_failure", @"fallback": @YES,
                             @"recovery_owner": @"native_player", @"player_actual": @"unknown"});
+        DKDiagnosticRecordVideoEvent(@"playback_native_recovery", invalidateID,
+                                     @{@"reason": @"verified_stream_playback_failure", @"fallback": @YES});
     }
     // The caller then invokes %orig, letting the existing recovery path read the native bundle.
     // No restartPlayVideoWithPrepare:, seek, pause/play or new player is issued here.
@@ -975,12 +1022,16 @@ static void DKQHandlePlaybackFailure(id vc, id player, id failedURL, id error) {
 - (void)viewDidDisappear:(BOOL)animated {
     AWEVideoModel *video = DKQVideoModelForPlayerVC(self);
     %orig;
-    if (video) @synchronized (video) {
-        DKOriginalPlaybackContext *context = objc_getAssociatedObject(video, &kDKOriginalPlaybackContextKey);
-        // Keep bound owners until setModel changes or the weak VC dies. A hidden controller
-        // might still own background playback, so visibility alone never authorizes a switch.
-        [context.consumers removeObject:self];
-        if (!context.consumers.allObjects.count) DKQCancelVideoRequest(video);
+    if (video) {
+        BOOL shouldCancel = NO;
+        @synchronized (video) {
+            DKOriginalPlaybackContext *context = objc_getAssociatedObject(video, &kDKOriginalPlaybackContextKey);
+            // Keep bound owners until setModel changes or the weak VC dies. A hidden controller
+            // might still own background playback, so visibility alone never authorizes a switch.
+            [context.consumers removeObject:self];
+            shouldCancel = (context != nil && context.consumers.allObjects.count == 0);
+        }
+        if (shouldCancel) DKQCancelVideoRequest(video);
     }
 }
 %end

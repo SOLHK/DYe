@@ -208,10 +208,14 @@ static BOOL DKListenSurface(UIView *view) {
     return NO;
 }
 
+static BOOL gDKListenSyncInProgress = NO;
+
 static void DKListenSyncParentElementRow(UIView *view) {
+    if (gDKListenSyncInProgress) return;
     UIView *row = view.superview;
     while (row && ![row isKindOfClass:%c(AWEBaseElementView)]) row = row.superview;
     if (!row) return;
+    gDKListenSyncInProgress = YES;
     BOOL wasHidden = row.isHidden;
     DKElementRowSync(row);
     UIView *stack = row.superview;
@@ -219,6 +223,7 @@ static void DKListenSyncParentElementRow(UIView *view) {
         [stack setNeedsLayout];
         DKProgressOffsetRowDidLayout(stack);
     }
+    gDKListenSyncInProgress = NO;
 }
 
 UIView *DKActiveListenEntry(UIViewController *page) {

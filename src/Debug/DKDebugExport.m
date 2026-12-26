@@ -195,8 +195,9 @@ static NSString *DKReadme(DKDebugExportContext *context, DKDebugExportMode mode)
     [text appendFormat:@"System: %@ %@\n", context.metadata[@"systemName"] ?: @"",
      context.metadata[@"systemVersion"] ?: @""];
     [text appendFormat:@"Mode: %@\n\n", DKModeName(mode)];
-    [text appendString:@"diagnostics/crash-session.json 包含最近会话和系统提供的崩溃报告。前台会话缺少结束回调时只标记为中断，原因需由系统报告确认。\n"];
-    [text appendString:@"会话中的 mainThreadStalls 记录前台主线程响应延迟达到 250ms 的事件；diagnostics/hitches-stalls.jsonl 同时记录 100ms 以上微卡顿与逐帧掉帧。\n\n"];
+    [text appendString:@"diagnostics/crash-session.json 包含最近会话、多任务上滑划掉后台轨迹（lifecycleTrail / swipeKillLikely）、持续升级的主线程卡死耗时及系统崩溃报告。\n"];
+    [text appendString:@"diagnostics/previous-session-diagnostics.json 跨重启持久保留最近被划掉后台或卡死强杀会话的交互、掉帧、视频与网络日志尾部，滑掉重开后依然完整可查。\n"];
+    [text appendString:@"diagnostics/freeze-snapshots.json 跨重启保留主线程卡死 >=1s 时后台看门狗无阻塞抓取的主线程调用栈（mainThreadBacktrace）与卡死前现场快照。\n\n"];
 
     if (mode == DKDebugExportModeAudio) {
         DKAudioProbeCapture *capture = context.audioCapture;
@@ -222,6 +223,8 @@ static NSString *DKReadme(DKDebugExportContext *context, DKDebugExportMode mode)
         [text appendString:@"- diagnostics/interaction-animations.jsonl: 交互动画事件流\n"];
         [text appendString:@"- diagnostics/frame-trace.jsonl: 120Hz 逐帧采样（presentationLayer 变换、滚动偏移、动画键）\n"];
         [text appendString:@"- diagnostics/hitches-stalls.jsonl & hitches-summary.json: 多级掉帧与 100/250/1500ms 主线程卡顿\n"];
+        [text appendString:@"- diagnostics/previous-session-diagnostics.json: 跨重启保留的上一轮划掉后台/中断会话诊断日志\n"];
+        [text appendString:@"- diagnostics/freeze-snapshots.json: 跨重启保留的主线程卡死调用栈与卡死现场快照\n"];
         [text appendString:@"- diagnostics/video-playback.jsonl & video-current.json: 视频播放事件与当前播放器/画质快照\n"];
         [text appendString:@"- diagnostics/hdr.json & hdr-timeline.jsonl: HDR/EDR 余量快照与变化时间线\n"];
         [text appendString:@"- diagnostics/controls.json: 当前窗口全量控件快照\n"];
@@ -386,6 +389,8 @@ DKDebugExportResult *DKDebugCreateExport(DKDebugExportContext *context,
                 DKEncodeScreenshotJPEG(context.screenshot, 0.90, 0.0), NO);
     DKWriteString(sink, @"probe/tabbar.txt", context.probeText, NO);
     DKWriteJSON(sink, @"diagnostics/crash-session.json", DKDebugSessionSnapshot(), NO);
+    DKWriteJSON(sink, @"diagnostics/previous-session-diagnostics.json", DKDebugPreviousSessionDiagnosticsSnapshot(), NO);
+    DKWriteJSON(sink, @"diagnostics/freeze-snapshots.json", DKDebugFreezeSnapshotsHistory(), NO);
 
     if (mode == DKDebugExportModeAudio) {
         DKWriteAudioFiles(sink, context.audioCapture, progress);

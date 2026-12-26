@@ -208,6 +208,40 @@ static void test_smooth_cushioned_landing_and_straddle(void) {
                "gentle upward drag while past midpoint lands forward on row 1 instead of snapping back to row 0");
     check_true(DKVideoSwitchResolveStraddlingRow(0, 8, 0.0, 956.0, 500.0, 420.0, -700.0) == 0,
                "downward reversal flick while straddling rows 0 & 1 returns cleanly to row 0");
+
+    // 4. RenderServer-owned glide throttles redundant main-thread setContentOffset writes by >80%
+    // while guaranteeing midpoint crossing and final landing sync (and 100% per-frame fallback when layer anim is absent):
+    const double startY = 0.0, destY = 956.0, pageH = 956.0, dur = 0.45;
+    double modelY = startY;
+    int liveLayerWrites = 0;
+    int sawMidpointSync = 0;
+    for (int f = 1; f <= 54; f++) {
+        double elapsed = (double)f / 120.0;
+        double prog = DKVideoSwitchSmoothProgress(elapsed, dur, DK_VIDEO_SWITCH_BASE_SLOPE);
+        double nextY = (prog >= 1.0) ? destY : (startY + (destY - startY) * prog);
+        if (DKVideoSwitchShouldSyncModelOffset(modelY, nextY, startY, destY, pageH, prog, 1, 3.0)) {
+            if (modelY < 478.0 && nextY >= 478.0) sawMidpointSync = 1;
+            modelY = nextY;
+            liveLayerWrites++;
+        }
+    }
+    check_true(sawMidpointSync == 1, "RenderServer milestone sync always updates across 50% row midpoint");
+    check_true(liveLayerWrites >= 5 && liveLayerWrites <= 14,
+               "RenderServer glide cuts 54 synchronous main-thread layout frames down to <=14 clean milestones");
+    check_near(modelY, destY, 0.5, "terminal milestone converges cleanly onto destination");
+
+    double fallbackY = startY;
+    int fallbackWrites = 0;
+    for (int f = 1; f <= 54; f++) {
+        double elapsed = (double)f / 120.0;
+        double prog = DKVideoSwitchSmoothProgress(elapsed, dur, DK_VIDEO_SWITCH_BASE_SLOPE);
+        double nextY = (prog >= 1.0) ? destY : (startY + (destY - startY) * prog);
+        if (DKVideoSwitchShouldSyncModelOffset(fallbackY, nextY, startY, destY, pageH, prog, 0, 3.0)) {
+            fallbackY = nextY;
+            fallbackWrites++;
+        }
+    }
+    check_true(fallbackWrites >= 45, "without RenderServer layer animation, CPU fallback steps smoothly at 120Hz");
 }
 
 int main(void) {

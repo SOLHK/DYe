@@ -67,6 +67,10 @@ static id gFrameTarget = nil;
 
 static NSString *gLastHDRSig = nil;
 static NSMutableDictionary *gNetStartTimes = nil;
+static NSString *gLastKnownTopVC = @"";
+static NSString *gLastKnownAction = @"";
+static CFTimeInterval gLastBreadcrumbAt = 0.0;
+static atomic_ullong gTotalEventSeq = 0;
 
 static void DKEnsureBuffersLocked(void) {
     if (!gNetLines) {
@@ -100,6 +104,7 @@ static void DKRecAppendLocked(NSMutableArray<NSString *> *buf, NSUInteger cap, N
         [buf removeObjectAtIndex:0];
     }
     [buf addObject:line];
+    atomic_fetch_add_explicit(&gTotalEventSeq, 1ULL, memory_order_relaxed);
 }
 
 static id DKRecNum(double v) {
@@ -525,16 +530,104 @@ void DKDiagnosticPulseFrameTrace(NSTimeInterval durationSeconds, NSString *reaso
     }
 }
 
+void DKDiagnosticUpdateLiveBreadcrumb(NSString *topVC, NSString *action) {
+    NSString *resolvedVC = topVC;
+    if (!resolvedVC.length && NSThread.isMainThread) {
+        resolvedVC = DKRecTopVCName();
+    }
+    os_unfair_lock_lock(&gRecLock);
+    if (resolvedVC.length) gLastKnownTopVC = [resolvedVC copy];
+    if (action.length) gLastKnownAction = [action copy];
+    gLastBreadcrumbAt = NSDate.date.timeIntervalSince1970;
+    os_unfair_lock_unlock(&gRecLock);
+}
+
+NSString *DKDiagnosticLastKnownTopVC(void) {
+    if (NSThread.isMainThread) {
+        NSString *live = DKRecTopVCName();
+        if (live.length) {
+            os_unfair_lock_lock(&gRecLock);
+            gLastKnownTopVC = [live copy];
+            os_unfair_lock_unlock(&gRecLock);
+            return live;
+        }
+    }
+    os_unfair_lock_lock(&gRecLock);
+    NSString *cached = [gLastKnownTopVC copy] ?: @"";
+    os_unfair_lock_unlock(&gRecLock);
+    return cached;
+}
+
+uint64_t DKDiagnosticTotalEventSequence(void) {
+    return atomic_load_explicit(&gTotalEventSeq, memory_order_relaxed);
+}
+
+static NSArray<id> *DKRecParseTailLinesLocked(NSMutableArray<NSString *> *buf, NSUInteger maxLines) {
+    if (!buf.count || maxLines == 0) return @[];
+    NSUInteger count = buf.count;
+    NSUInteger start = (count > maxLines) ? (count - maxLines) : 0;
+    NSArray<NSString *> *slice = [buf subarrayWithRange:NSMakeRange(start, count - start)];
+    NSMutableArray *parsed = [NSMutableArray arrayWithCapacity:slice.count];
+    for (NSString *line in slice) {
+        NSData *data = [line dataUsingEncoding:NSUTF8StringEncoding];
+        id obj = data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        [parsed addObject:(obj ?: line)];
+    }
+    return parsed;
+}
+
+NSDictionary *DKDiagnosticCopyRecentContextSnapshot(NSUInteger maxLinesPerStream) {
+    NSUInteger cap = (maxLinesPerStream == 0) ? 40 : MIN((NSUInteger)200, maxLinesPerStream);
+    os_unfair_lock_lock(&gRecLock);
+    DKEnsureBuffersLocked();
+    NSString *topVC = [gLastKnownTopVC copy] ?: @"";
+    NSString *lastAction = [gLastKnownAction copy] ?: @"";
+    double breadcrumbAt = gLastBreadcrumbAt;
+    NSArray *interactions = DKRecParseTailLinesLocked(gInteractionLines, cap);
+    NSArray *hitches = DKRecParseTailLinesLocked(gHitchLines, cap);
+    NSArray *videos = DKRecParseTailLinesLocked(gVideoLines, MIN(cap, (NSUInteger)50));
+    NSArray *network = DKRecParseTailLinesLocked(gNetLines, MIN(cap, (NSUInteger)40));
+    NSDictionary *counts = @{
+        @"netTotal": @(gNetTotalCount),
+        @"netErrors": @(gNetErrorCount),
+        @"hitchMinor": @(gHitchMinor),
+        @"hitchModerate": @(gHitchModerate),
+        @"hitchSevere": @(gHitchSevere),
+        @"hitchCritical": @(gHitchCritical),
+        @"stall100ms": @(gStall100),
+        @"stall250ms": @(gStall250),
+        @"stall1500ms": @(gStall1500),
+    };
+    os_unfair_lock_unlock(&gRecLock);
+    return @{
+        @"capturedAt": DKRecNum(NSDate.date.timeIntervalSince1970),
+        @"eventSequence": @(atomic_load_explicit(&gTotalEventSeq, memory_order_relaxed)),
+        @"lastKnownTopVC": topVC,
+        @"lastKnownAction": lastAction,
+        @"lastBreadcrumbAt": DKRecNum(breadcrumbAt),
+        @"counters": counts,
+        @"recentInteractions": interactions,
+        @"recentHitchesAndStalls": hitches,
+        @"recentVideoEvents": videos,
+        @"recentNetworkRequests": network,
+    };
+}
+
 void DKDiagnosticRecordInteractionEvent(NSString *domain, NSString *event, NSDictionary *fields) {
     if (!atomic_load_explicit(&gRecEnabled, memory_order_relaxed)) return;
-    NSMutableDictionary *entry = [NSMutableDictionary dictionaryWithCapacity:8];
+    NSString *liveVC = NSThread.isMainThread ? DKRecTopVCName() : nil;
+    NSMutableDictionary *entry = [NSMutableDictionary dictionaryWithCapacity:9];
     entry[@"ts"] = DKRecNum(NSDate.date.timeIntervalSince1970);
     entry[@"mediaTs"] = DKRecNum(CACurrentMediaTime());
     entry[@"domain"] = domain ?: @"unknown";
     entry[@"event"] = event ?: @"event";
+    if (liveVC.length) entry[@"topVC"] = liveVC;
     if (fields.count) entry[@"fields"] = fields;
     os_unfair_lock_lock(&gRecLock);
     DKEnsureBuffersLocked();
+    if (liveVC.length) gLastKnownTopVC = [liveVC copy];
+    gLastKnownAction = [NSString stringWithFormat:@"%@.%@", domain ?: @"unknown", event ?: @"event"];
+    gLastBreadcrumbAt = NSDate.date.timeIntervalSince1970;
     DKRecAppendLocked(gInteractionLines, kDKInteractionCap, entry);
     os_unfair_lock_unlock(&gRecLock);
 }
@@ -563,6 +656,7 @@ void DKDiagnosticRecordHitch(double dtMs, double expectedMs, NSString *source, N
     };
     os_unfair_lock_lock(&gRecLock);
     DKEnsureBuffersLocked();
+    if (topVC.length) gLastKnownTopVC = [topVC copy];
     if ([tier isEqualToString:@"critical"]) gHitchCritical++;
     else if ([tier isEqualToString:@"severe"]) gHitchSevere++;
     else if ([tier isEqualToString:@"moderate"]) gHitchModerate++;

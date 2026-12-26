@@ -1873,6 +1873,21 @@ NSUInteger DKProgressOffsetPrewarmIdleNow(NSUInteger maxCount) {
         NSString *itemID = DKProgressDockItemID(page);
         BOOL itemChanged = (itemID.length && record.itemID.length && ![itemID isEqualToString:record.itemID])
             || (record.hasMeasuredGeometry && itemID.length != record.itemID.length);
+        CGFloat curLeftH = left ? CGRectGetHeight(left.bounds) : 0.0;
+        CGFloat curRightH = right ? CGRectGetHeight(right.bounds) : 0.0;
+        CGFloat curRelH = related ? CGRectGetHeight(related.bounds) : 0.0;
+        // 离屏预加载 Cell 在进入视口前常保持 956pt 悬垂态；已做过一次悬垂归一化落位后若尺寸与作品 ID 未变，
+        // 立即跳过而不再反复占用 kCFRunLoopBeforeWaiting 造成主线程空闲死循环重测！
+        if (!itemChanged
+            && record.hasNormalizedOverhangStamp
+            && ((itemID.length == 0 && record.normalizedOverhangItemID.length == 0)
+                || [itemID isEqualToString:record.normalizedOverhangItemID])
+            && CGSizeEqualToSize(root.bounds.size, record.normalizedOverhangRootSize)
+            && fabs(curLeftH - record.normalizedLeftHeight) <= 0.5
+            && fabs(curRightH - record.normalizedRightHeight) <= 0.5
+            && fabs(curRelH - record.normalizedRelatedHeight) <= 0.5) {
+            continue;
+        }
         BOOL originsShifted = record.hasMeasuredGeometry && (
             fabs(DKProgressDockStackOriginY(left) - record.measuredLeftOriginY) > 0.5
             || fabs(DKProgressDockStackOriginY(right) - record.measuredRightOriginY) > 0.5
@@ -1919,6 +1934,12 @@ NSUInteger DKProgressOffsetPrewarmIdleNow(NSUInteger maxCount) {
             record.hasMeasuredNativeAvatarTop = NO;
             record.hasMeasuredGeometry = NO;
             record.prewarmed = NO;
+            record.normalizedOverhangItemID = itemID;
+            record.normalizedOverhangRootSize = root.bounds.size;
+            record.normalizedLeftHeight = curLeftH;
+            record.normalizedRightHeight = curRightH;
+            record.normalizedRelatedHeight = curRelH;
+            record.hasNormalizedOverhangStamp = YES;
             record.dirtyLanes = DKFeedDockLaneAll;
             record.needsTextMeasurement = YES;
             record.deferredDockSync = YES;
@@ -1926,9 +1947,9 @@ NSUInteger DKProgressOffsetPrewarmIdleNow(NSUInteger maxCount) {
             record.nativeUpperBottom = rawUpper;
             record.nativeRightBottom = rawRight;
             record.measuredRootSize = root.bounds.size;
-            record.measuredLeftHeight = left ? CGRectGetHeight(left.bounds) : 0.0;
-            record.measuredRightHeight = right ? CGRectGetHeight(right.bounds) : 0.0;
-            record.measuredRelatedHeight = related ? CGRectGetHeight(related.bounds) : 0.0;
+            record.measuredLeftHeight = curLeftH;
+            record.measuredRightHeight = curRightH;
+            record.measuredRelatedHeight = curRelH;
             record.measuredLeftOriginY = DKProgressDockStackOriginY(left);
             record.measuredRightOriginY = DKProgressDockStackOriginY(right);
             record.measuredRelatedOriginY = DKProgressDockStackOriginY(related);
@@ -1936,6 +1957,7 @@ NSUInteger DKProgressOffsetPrewarmIdleNow(NSUInteger maxCount) {
             record.hasMeasuredNativeAvatarTop = YES;
             record.hasMeasuredGeometry = YES;
             record.prewarmed = YES;
+            record.hasNormalizedOverhangStamp = NO;
             record.dirtyLanes = DKFeedDockLaneNone;
             record.needsTextMeasurement = NO;
             record.deferredTextMeasurement = NO;
@@ -1990,10 +2012,11 @@ void DKProgressOffsetFlushDeferredLayout(void) {
 }
 
 void DKProgressOffsetFeedDidScroll(UITableView *table, BOOL settled) {
-    if (settled && DKVideoSwitchSpeedIsAnimatingTable(table)) return;
+    BOOL customSwitching = DKVideoSwitchSpeedIsAnimatingTable(table);
+    if (settled && customSwitching) return;
     if (settled) DKGlassTabBarSetFeedPaging(table, NO);
     if (!table.window || gDKProgressDockRefreshing || !gDKProgressDockRoots.count) return;
-    if (!settled && DKVideoFeedSmoothScrollIsCoastingFlyBy(table)) return;
+    if (!settled && (customSwitching || DKVideoFeedSmoothScrollIsCoastingFlyBy(table))) return;
     // 先做 O(1) 指针与布尔位短路，绝不在每像素 scrollViewDidScroll: 中无条件调用 convertRect: 遍历窗口矩阵。
     BOOL needsPass = NO;
     for (UIView *root in gDKProgressDockRoots) {

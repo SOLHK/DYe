@@ -596,6 +596,43 @@ static void test_continuous_stepless_direction_and_captions(void) {
     }
     expect_cond(glideFrames >= 12 && glideFrames <= 60 && !st.active && fabs(st.progress - 1.0) < 1e-6,
                 "Fast flick settles silkily and pauses clock before stalling late playback frames");
+
+    // 8. Already-compact consecutive video swipes eliminate 350ms post-release oscillation tail & cap deform smoothly.
+    DKTikTokContinuousReset(&st, 1);
+    DKTikTokContinuousBeginDrag(&st, 600.0);
+    for (int f = 1; f <= 8; f++) {
+        DKTikTokContinuousUpdateDrag(&st, 0.0, 600.0 - (double)f * 28.0, -1400.0);
+        DKTikTokContinuousStep(&st, 1.0 / 120.0);
+    }
+    expect_cond(st.targetDeform > 0.05 && st.targetDeform <= 0.241,
+                "Already-compact consecutive swipe applies restrained asymptotic micro-squish without hard wall");
+    expect_cond(DKTikTokContinuousEndDrag(&st, -1400.0, 1, -1, 0) == 1,
+                "Consecutive upward swipe stays compact");
+    expect_near(st.deformVel, 0.0, 0.6,
+                "Already-compact release injects zero outward post-release bounce impulse");
+    int compactTailFrames = 0;
+    while (st.active && compactTailFrames < 90) {
+        DKTikTokContinuousStep(&st, 1.0 / 120.0);
+        compactTailFrames++;
+    }
+    expect_cond(!st.active && compactTailFrames <= 24,
+                "Already-compact micro-squish relaxes briskly (<200ms) without colliding with video decode");
+
+    // 9. Uneven touch-vs-VSync delivery (touch on odd 120Hz frames, idle on even 120Hz frames) keeps flex smooth.
+    DKTikTokContinuousReset(&st, 0);
+    DKTikTokContinuousBeginDrag(&st, 500.0);
+    double maxFlexJump = 0.0;
+    double prevFlex = 0.0;
+    for (int f = 1; f <= 16; f++) {
+        if (f % 2 == 1) {
+            DKTikTokContinuousUpdateDrag(&st, 0.0, 500.0 - (double)((f + 1) / 2) * 8.0, -480.0);
+        }
+        DKTikTokContinuousStep(&st, 1.0 / 120.0);
+        double jump = fabs(st.flex - prevFlex);
+        if (f > 2 && jump > maxFlexJump) maxFlexJump = jump;
+        prevFlex = st.flex;
+    }
+    expect_cond(maxFlexJump < 0.06, "EMA velocity smoothing eliminates 60/120Hz touch-cadence flex shimmer");
 }
 
 int main(void) {

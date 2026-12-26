@@ -168,3 +168,28 @@ static inline DKVideoSwitchFrameAction DKVideoSwitchFrameAtTime(double presented
 static inline int DKVideoSwitchAtDestination(double remaining, double scale) {
     return fabs(remaining) * fmax(1.0, scale) <= 0.5;
 }
+
+// Once CoreAnimation RenderServer owns the 120Hz bounds.origin.y interpolation with both cells
+// mounted in window, avoid firing synchronous main-thread UITableView layout + KVO scrollViewDidScroll
+// on every 8.33ms frame (especially during the cushioned landing tail). Sync model contentOffset
+// only at sparse ~14% page milestones, across the 50% row midpoint, and at terminal progress >= 1.0.
+static inline int DKVideoSwitchShouldSyncModelOffset(double currentOffsetY,
+                                                     double nextOffsetY,
+                                                     double startY,
+                                                     double destY,
+                                                     double pageHeight,
+                                                     double progress,
+                                                     int hasLiveLayerAnim,
+                                                     double scale) {
+    if (!isfinite(nextOffsetY) || !isfinite(currentOffsetY)) return 0;
+    if (!hasLiveLayerAnim || progress >= 1.0) {
+        return !DKVideoSwitchAtDestination(nextOffsetY - currentOffsetY, scale);
+    }
+    double midY = 0.5 * (startY + destY);
+    int crossedMid = ((currentOffsetY < midY && nextOffsetY >= midY)
+                      || (currentOffsetY > midY && nextOffsetY <= midY));
+    if (crossedMid) return 1;
+    double stepThreshold = (isfinite(pageHeight) && pageHeight > 100.0)
+        ? fmax(64.0, pageHeight * 0.14) : 96.0;
+    return fabs(nextOffsetY - currentOffsetY) >= stepThreshold ? 1 : 0;
+}

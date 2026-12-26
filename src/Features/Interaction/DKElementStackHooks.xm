@@ -22,6 +22,8 @@
 #import "DKUtils.h"
 #import "DKViewAdjust.h"
 
+static NSHashTable<AWEElementStackView *> *gDKActiveLayoutStacks = nil;
+
 %hook AWEElementStackView
 
 - (void)setFrame:(CGRect)frame {
@@ -50,27 +52,33 @@
 }
 
 - (void)layoutSubviews {
-    // 行的显隐在布局前落定，栈按最终的可见行排布一次。
-    DKSmartCleanPerformLayoutPass(self, ^{
-        DKPlaybackCleanApplyStack(self);
-        DKInteractionAppearancePrepareStack(self);
-    });
-    %orig;
-    CGFloat overflow = DKProgressHUDOverflow(self, CGRectGetMaxY(DKAdjustLayoutFrame(self)));
-    if (overflow > 0.0) {
-        [UIView performWithoutAnimation:^{
-            self.center = CGPointMake(self.center.x, self.center.y - overflow);
-        }];
+    if (!gDKActiveLayoutStacks) gDKActiveLayoutStacks = [NSHashTable hashTableWithOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality];
+    [gDKActiveLayoutStacks addObject:self];
+    @try {
+        // 行的显隐在布局前落定，栈按最终的可见行排布一次。
+        DKSmartCleanPerformLayoutPass(self, ^{
+            DKPlaybackCleanApplyStack(self);
+            DKInteractionAppearancePrepareStack(self);
+        });
+        %orig;
+        CGFloat overflow = DKProgressHUDOverflow(self, CGRectGetMaxY(DKAdjustLayoutFrame(self)));
+        if (overflow > 0.0) {
+            [UIView performWithoutAnimation:^{
+                self.center = CGPointMake(self.center.x, self.center.y - overflow);
+            }];
+        }
+        DKSmartCleanPerformLayoutPass(self, ^{
+            DKInteractionAppearanceApplyStack(self);
+            DKInfoAppearanceApplyStack(self);
+        });
+        DKInfoLongPressCopyApplyStack(self);
+        DKPublishInfoApplyStack(self);
+        DKRelatedBarOffsetApplyStack(self);
+        DKRelatedBarBackgroundApplyStack(self);
+        DKProgressOffsetStackDidLayout(self);
+    } @finally {
+        [gDKActiveLayoutStacks removeObject:self];
     }
-    DKSmartCleanPerformLayoutPass(self, ^{
-        DKInteractionAppearanceApplyStack(self);
-        DKInfoAppearanceApplyStack(self);
-    });
-    DKInfoLongPressCopyApplyStack(self);
-    DKPublishInfoApplyStack(self);
-    DKRelatedBarOffsetApplyStack(self);
-    DKRelatedBarBackgroundApplyStack(self);
-    DKProgressOffsetStackDidLayout(self);
 }
 
 - (void)didMoveToWindow {
@@ -109,13 +117,14 @@
     %orig;
     UIView *stack = self.superview;
     if ([stack isKindOfClass:%c(AWEElementStackView)]) {
+        BOOL parentLayingOut = [gDKActiveLayoutStacks containsObject:(AWEElementStackView *)stack];
         DKPlaybackCleanRowDidLayout(self);
-        if (DKPrefBool(DKKeyRightListenButton)) {
+        if (DKPrefBool(DKKeyRightListenButton) && !parentLayingOut) {
             BOOL wasHidden = self.isHidden;
             DKElementRowSync(self);
             if (self.isHidden != wasHidden) [stack setNeedsLayout];
         }
-        DKProgressOffsetRowDidLayout(stack);
+        if (!parentLayingOut) DKProgressOffsetRowDidLayout(stack);
     }
 }
 

@@ -1009,6 +1009,7 @@ typedef struct {
     double settleDamping;    // Release settle spring damping ratio
     double lastVelY;         // Latest finger vertical velocity (pt/s)
     double recentDy;         // Decayed recent vertical travel (pt) guarding against thumb lift-off velocity inversion
+    double overDragAccum;    // Raw boundary over-pull accumulator (mapped asymptotically via tanh to targetDeform)
     int dragging;            // 1 while finger is actively driving continuous progress
     int verticalLocked;      // 1 once vertical drag intent is confirmed
     int horizontalWake;      // 1 when currently driven by horizontal wake
@@ -1111,6 +1112,7 @@ static inline void DKTikTokContinuousBeginDrag(DKTikTokContinuousState *st, doub
     st->lastWindowY = y0;
     st->lastVelY = 0.0;
     st->recentDy = 0.0;
+    st->overDragAccum = 0.0;
     st->velocity = 0.0;
     st->targetDeform = 0.0;
     st->dragging = 1;
@@ -1159,13 +1161,22 @@ static inline void DKTikTokContinuousUpdateDrag(DKTikTokContinuousState *st,
     if (rawNext > 1.0) {
         double excess = rawNext - 1.0;
         st->targetProgress = 1.0;
-        st->targetDeform = DKTikTokClamp(st->targetDeform + excess * 0.85, -0.75, 0.75);
+        if (st->overDragAccum < 0.0) st->overDragAccum = 0.0;
+        st->overDragAccum = DKTikTokClamp(st->overDragAccum + excess * 0.85, 0.0, 2.4);
+        // Already-compact consecutive video swipes use restrained asymptotic tension (zero hard-clamp wall).
+        double cap = (st->startProgress >= 0.96) ? 0.24 : 0.56;
+        st->targetDeform = cap * tanh(st->overDragAccum / cap);
     } else if (rawNext < 0.0) {
         double excess = rawNext;
         st->targetProgress = 0.0;
-        st->targetDeform = DKTikTokClamp(st->targetDeform + excess * 0.85, -0.75, 0.75);
+        if (st->overDragAccum > 0.0) st->overDragAccum = 0.0;
+        st->overDragAccum = DKTikTokClamp(st->overDragAccum + excess * 0.85, -2.4, 0.0);
+        double cap = (st->startProgress <= 0.04) ? 0.24 : 0.56;
+        st->targetDeform = cap * tanh(st->overDragAccum / cap);
     } else {
         st->targetProgress = rawNext;
+        st->overDragAccum *= 0.25;
+        if (fabs(st->overDragAccum) < 0.005) st->overDragAccum = 0.0;
         if (st->targetDeform != 0.0) {
             st->targetDeform *= 0.35;
             if (fabs(st->targetDeform) < 0.01) st->targetDeform = 0.0;
@@ -1241,6 +1252,7 @@ static inline int DKTikTokContinuousEndDrag(DKTikTokContinuousState *st, double 
     st->verticalLocked = 0;
     st->horizontalWake = 0;
     st->recentDy = 0.0;
+    st->overDragAccum = 0.0;
     st->compact = wantCompact;
     st->expanding = (wantCompact == 0) ? 1 : 0;
     st->targetProgress = goal;
@@ -1252,11 +1264,18 @@ static inline int DKTikTokContinuousEndDrag(DKTikTokContinuousState *st, double 
     // a full-speed spring through an endpoint just a fraction of a point away.
     double remain = goal - st->progress;
     double fingerRate = -effVelY / stroke;
-    double limit = fmin(6.5, fabs(remain) * 6.283185307179586 / st->settleResponse);
+    double limit = fmin(6.5, fabs(remain) * (6.283185307179586 * st->settleDamping) / st->settleResponse);
     st->velocity = fingerRate * remain > 0.0 ? DKTikTokClamp(fingerRate, -limit, limit) : 0.0;
-    if (fabs(remain) <= 0.008 && fabs(prevTargetDeform) > 0.04) {
+    // Skip post-release outward deform impulse when the swipe started already at the target endpoint
+    // (e.g. consecutive video swipes while already compact), cutting 350ms of redundant 120Hz layer churn
+    // right during incoming video cell mount & decoder prepare.
+    int startedAtSameEndpoint = (wantCompact && st->startProgress >= 0.96)
+        || (!wantCompact && st->startProgress <= 0.04);
+    if (startedAtSameEndpoint) {
+        if (st->deform * st->deformVel > 0.0) st->deformVel = 0.0;
+    } else if (fabs(remain) <= 0.008 && fabs(prevTargetDeform) > 0.04) {
         double sameDirSpeed = wantCompact ? fmax(0.0, -effVelY) : fmax(0.0, effVelY);
-        double impulse = DKTikTokClamp(sameDirSpeed / 700.0, 0.0, 2.8);
+        double impulse = DKTikTokClamp(sameDirSpeed / 850.0, 0.0, 1.8);
         st->deformVel += wantCompact ? impulse : -impulse;
     }
 
@@ -1296,7 +1315,12 @@ static inline int DKTikTokContinuousStep(DKTikTokContinuousState *st, double dt)
     if (dt > 0.05) dt = 0.05;
 
     if (st->dragging) {
-        st->velocity = DKTikTokClamp((st->targetProgress - st->progress) / dt, -6.5, 6.5);
+        // Keep 1:1 zero-latency finger displacement while EMA-filtering frame-to-frame touch velocity
+        // so uneven touch-vs-VSync phase never injects 60/120Hz micro-jitter into flex or icon inertia.
+        double rawVel = DKTikTokClamp((st->targetProgress - st->progress) / dt, -6.5, 6.5);
+        double velAlpha = -expm1(-dt / 0.014);
+        st->velocity += (rawVel - st->velocity) * velAlpha;
+        if (fabs(rawVel) < 1e-5 && fabs(st->velocity) < 0.006) st->velocity = 0.0;
         st->progress = st->targetProgress;
     } else {
         // Keep the analytical spring ODE state continuous without per-frame tanh overwrite kinks;
@@ -1306,9 +1330,10 @@ static inline int DKTikTokContinuousStep(DKTikTokContinuousState *st, double dt)
         st->progress = DKTikTokClamp(st->progress, -0.12, 1.12);
     }
 
+    int macroAtEndpoint = (!st->dragging && fabs(st->progress - st->targetProgress) <= 0.002 && fabs(st->velocity) <= 0.02);
     double deformGoal = st->dragging ? st->targetDeform : 0.0;
-    double deformResp = st->dragging ? 0.095 : kDKTikTokContinuousDeformResponse;
-    double deformDamp = st->dragging ? 0.92 : kDKTikTokContinuousDeformDamping;
+    double deformResp = st->dragging ? 0.090 : (macroAtEndpoint ? 0.13 : kDKTikTokContinuousDeformResponse);
+    double deformDamp = st->dragging ? 0.94 : (macroAtEndpoint ? 0.96 : kDKTikTokContinuousDeformDamping);
     DKTikTokStepScalarSpring(&st->deform, &st->deformVel, deformGoal, deformResp, deformDamp, dt);
     st->deform = DKTikTokClamp(st->deform, -0.85, 0.85);
 

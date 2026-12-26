@@ -4210,8 +4210,13 @@ static void DKGlassApplyTikTokContinuousPose(double progress, double velocity, d
                                pivot.y + (CGFloat)pose.liftY + (gFeedHostAtRest.y - pivot.y) * (CGFloat)pose.scaleY);
     if (isfinite(barSx) && isfinite(barSy) && isfinite(barC.x) && isfinite(barC.y)
         && isfinite(barPos.x) && isfinite(barPos.y)) {
-        barLayer.transform = CATransform3DMakeAffineTransform(
+        CATransform3D nextBarT = CATransform3DMakeAffineTransform(
             CGAffineTransformMake(barSx, 0.0, 0.0, barSy, barC.x - barPos.x, barC.y - barPos.y));
+        CATransform3D curBarT = barLayer.transform;
+        if (fabs(curBarT.m11 - nextBarT.m11) > 1e-4 || fabs(curBarT.m22 - nextBarT.m22) > 1e-4
+            || fabs(curBarT.m41 - nextBarT.m41) > 0.008 || fabs(curBarT.m42 - nextBarT.m42) > 0.008) {
+            barLayer.transform = nextBarT;
+        }
     }
 
     if (hasCamera) {
@@ -4224,9 +4229,14 @@ static void DKGlassApplyTikTokContinuousPose(double progress, double velocity, d
         if (fabs(plusLayer.position.x - plusRest.x) > 0.005 || fabs(plusLayer.position.y - plusRest.y) > 0.005) {
             plusLayer.position = plusRest;
         }
-        plusLayer.transform = CATransform3DMakeAffineTransform(
+        CATransform3D nextPlusT = CATransform3DMakeAffineTransform(
             CGAffineTransformMake((CGFloat)pose.cameraScale, 0.0, 0.0, (CGFloat)pose.cameraScale,
                                   (x + (CGFloat)pose.cameraX) - plusRest.x, (CGFloat)pose.liftY));
+        CATransform3D curPlusT = plusLayer.transform;
+        if (fabs(curPlusT.m11 - nextPlusT.m11) > 1e-4 || fabs(curPlusT.m41 - nextPlusT.m41) > 0.008
+            || fabs(curPlusT.m42 - nextPlusT.m42) > 0.008) {
+            plusLayer.transform = nextPlusT;
+        }
     }
 
     double noCapOffsetY = hasAnyCaption ? (pose.iconOffsetY + 6.8 * (1.0 - DKTikTokClamp(progress, -0.08, 1.08))) : pose.iconOffsetY;
@@ -4242,10 +4252,20 @@ static void DKGlassApplyTikTokContinuousPose(double progress, double velocity, d
         BOOL hasCap = (part.caption && !part.caption.hidden);
         CATransform3D btnT = CATransform3DMakeScale((CGFloat)pose.iconCounterX, (CGFloat)pose.iconCounterY, 1.0);
         btnT.m42 = (CGFloat)((hasCap ? pose.iconOffsetY : noCapOffsetY) * pose.iconCounterY);
-        btnLayer.sublayerTransform = btnT;
+        CATransform3D curBtnT = btnLayer.sublayerTransform;
+        if (fabs(curBtnT.m11 - btnT.m11) > 1e-4 || fabs(curBtnT.m22 - btnT.m22) > 1e-4
+            || fabs(curBtnT.m42 - btnT.m42) > 0.008) {
+            btnLayer.sublayerTransform = btnT;
+        }
         if (hasCap) {
-            part.caption.layer.opacity = capOp;
-            part.caption.layer.transform = capT;
+            CALayer *cLayer = part.caption.layer;
+            if (fabsf(cLayer.opacity - capOp) > 0.002f) cLayer.opacity = capOp;
+            if (capOp > 0.0f) {
+                CATransform3D curCT = cLayer.transform;
+                if (fabs(curCT.m11 - capT.m11) > 1e-4 || fabs(curCT.m42 - capT.m42) > 0.008) {
+                    cLayer.transform = capT;
+                }
+            }
         }
     }
     if (gCachedNativeBadges && gCachedNativeBadges.count > 0) {
@@ -4256,18 +4276,38 @@ static void DKGlassApplyTikTokContinuousPose(double progress, double velocity, d
         badgeT.m42 = (CGFloat)(pose.badgeOffsetY - pose.iconOffsetY);
         for (UIView *sub in gCachedNativeBadges.allObjects) {
             if (sub.isHidden) sub.hidden = NO;
-            sub.layer.transform = badgeT;
-            sub.layer.opacity = bOp;
+            CALayer *bLayer = sub.layer;
+            if (fabsf(bLayer.opacity - bOp) > 0.002f) bLayer.opacity = bOp;
+            if (bOp > 0.0f) {
+                CATransform3D curBT = bLayer.transform;
+                if (fabs(curBT.m11 - badgeT.m11) > 1e-4 || fabs(curBT.m42 - badgeT.m42) > 0.008) {
+                    bLayer.transform = badgeT;
+                }
+            }
         }
     }
     [CATransaction commit];
 
-    DKAudioVisualizerSyncDockPose(gDouyinBar, gCapsuleFrame,
-                                  CGRectIsEmpty(gFeedCameraFrame) ? CGRectNull : gFeedCameraFrame,
-                                  1.0, 1.0);
+    static CGRect sLastVizCap = {{0, 0}, {0, 0}};
+    if (fabs(CGRectGetMinX(gCapsuleFrame) - CGRectGetMinX(sLastVizCap)) > 0.05
+        || fabs(CGRectGetMinY(gCapsuleFrame) - CGRectGetMinY(sLastVizCap)) > 0.05
+        || fabs(CGRectGetWidth(gCapsuleFrame) - CGRectGetWidth(sLastVizCap)) > 0.05
+        || fabs(CGRectGetHeight(gCapsuleFrame) - CGRectGetHeight(sLastVizCap)) > 0.05) {
+        sLastVizCap = gCapsuleFrame;
+        DKAudioVisualizerSyncDockPose(gDouyinBar, gCapsuleFrame,
+                                      CGRectIsEmpty(gFeedCameraFrame) ? CGRectNull : gFeedCameraFrame,
+                                      1.0, 1.0);
+    }
     if (gDouyinBar.window) {
-        DKFeedTopChromeApplyDockPose(gDouyinBar.window, gDouyinBar,
-                                     (CGFloat)DKTikTokClamp(progress, 0.0, 1.0), (CGFloat)pose.liftY);
+        static CGFloat sLastTTChromeP = -10.0;
+        static CGFloat sLastTTChromeLift = -1000.0;
+        CGFloat p01 = (CGFloat)DKTikTokClamp(progress, 0.0, 1.0);
+        CGFloat lift = (CGFloat)pose.liftY;
+        if (fabs(p01 - sLastTTChromeP) >= 5e-4 || fabs(lift - sLastTTChromeLift) >= 0.015) {
+            sLastTTChromeP = p01;
+            sLastTTChromeLift = lift;
+            DKFeedTopChromeApplyDockPose(gDouyinBar.window, gDouyinBar, p01, lift);
+        }
     }
 }
 
