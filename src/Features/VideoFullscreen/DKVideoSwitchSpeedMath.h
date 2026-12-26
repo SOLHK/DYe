@@ -61,6 +61,20 @@ static inline double DKVideoSwitchReleaseDuration(double configuredSeconds,
     return fmin(duration, fmax(0.01, duration * fraction));
 }
 
+// A canceled drag returning to the same row should settle briskly and smoothly
+// without a jarring 30ms snap or an overly sluggish multi-second drift.
+static inline double DKVideoSwitchCancelReturnDuration(double configuredSeconds,
+                                                       double remainingDistance,
+                                                       double pageHeight) {
+    double rel = DKVideoSwitchReleaseDuration(configuredSeconds, remainingDistance, pageHeight);
+    if (rel <= 0.0001) return 0.0;
+    double floorSec = fmin(configuredSeconds, 0.14);
+    double ceilSec = fmin(fmax(configuredSeconds, 0.14), 0.24);
+    if (rel < floorSec) return floorSec;
+    if (rel > ceilSec) return ceilSec;
+    return rel;
+}
+
 static inline double DKVideoSwitchInitialNormalizedSlope(double offsetVelPtsPerSec,
                                                          double deltaY,
                                                          double effectiveDuration,

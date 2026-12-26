@@ -137,6 +137,10 @@ static BOOL gGlassTikTokOwned = NO;
 static UIViewPropertyAnimator *gGlassTikTokBarAnimator = nil;
 static UIViewPropertyAnimator *gGlassTikTokPlusAnimator = nil;
 static NSUInteger gGlassTikTokAnimGen = 0;
+static BOOL gGlassTikTokHasLastPose = NO;
+static double gGlassTikTokLastP = 0.0, gGlassTikTokLastV = 0.0, gGlassTikTokLastD = 0.0, gGlassTikTokLastF = 0.0;
+static CGSize gGlassTikTokLastRestSize = CGSizeZero;
+static BOOL gGlassTikTokLastCap = NO, gGlassTikTokLastHideDot = NO;
 static BOOL gSiriaiBreathing = NO;
 static NSString *const kDKSiriaiBreathAnimKey = @"dk.siriai.breath";
 static CGFloat gFeedDragTarget = 0.0;
@@ -1530,6 +1534,7 @@ static void DKGlassSyncBadges(void) {
                 DKGlassCollectNativeBadgeSubviews(gBar, 0);
                 gCachedBadgeScanSig = [sig copy];
                 gCachedBadgeBar = gBar;
+                gGlassTikTokHasLastPose = NO;
             }
             BOOL tikTokAnimating = DKGlassUsesTikTok() && gGlassTikTokOwned
                 && (gGlassTikTokCont.dragging || gGlassTikTokCont.active
@@ -1539,7 +1544,17 @@ static void DKGlassSyncBadges(void) {
                 if (gCollapsed && prefHideDot) {
                     badgeAlpha = 0.0;
                 } else if (DKGlassUsesTikTok() && prefHideDot) {
-                    badgeAlpha = gFeedCompact ? 0.0 : 1.0;
+                    DKTikTokNativePose bp = DKTikTokSolveContinuousPose(
+                        gFeedProgress, 0.0, 0.0, 0.0,
+                        MAX(1.0, CGRectGetWidth(gFeedCapsuleAtRest)),
+                        MAX(1.0, CGRectGetHeight(gFeedCapsuleAtRest)),
+                        gFeedCompactCapsuleWidth, 0.0, 0.0, 1, 1);
+                    badgeAlpha = (CGFloat)bp.badgeAlpha;
+                    CATransform3D bt = CATransform3DMakeScale((CGFloat)bp.badgeScale, (CGFloat)bp.badgeScale, 1.0);
+                    bt.m42 = (CGFloat)(bp.badgeOffsetY - bp.iconOffsetY);
+                    for (UIView *sub in gCachedNativeBadges.allObjects) {
+                        sub.layer.transform = bt;
+                    }
                 } else if (DKTabBarCollapseUsesFeedMotion(gHostSide) && prefHideDot) {
                     badgeAlpha = (CGFloat)(1.0 - DKSiriaiSmoothstep(0.12, 0.48, gFeedProgress));
                 }
@@ -4061,6 +4076,7 @@ static void DKGlassStopTikTokPropertyAnimators(void) {
 
 static void DKGlassClearTikTokSpringAnimations(void) {
     gGlassTikTokOwned = NO;
+    gGlassTikTokHasLastPose = NO;
     DKGlassStopTikTokPropertyAnimators();
     [gBar.layer removeAnimationForKey:kDKGlassTikTokBarAnimKey];
     [gPlusKey.layer removeAnimationForKey:kDKGlassTikTokPlusAnimKey];
@@ -4074,6 +4090,7 @@ static void DKGlassClearTikTokSpringAnimations(void) {
     if (gCachedNativeBadges) {
         for (UIView *sub in gCachedNativeBadges.allObjects) {
             [sub.layer removeAnimationForKey:kDKGlassTikTokBadgeOpAnimKey];
+            sub.layer.transform = CATransform3DIdentity;
         }
     }
 }
@@ -4091,6 +4108,27 @@ static void DKGlassApplyTikTokContinuousPose(double progress, double velocity, d
         if (part.caption && !part.caption.hidden) { hasAnyCaption = YES; break; }
     }
 
+    double clampedP = DKTikTokClamp(progress, -0.08, 1.08);
+    if (gGlassTikTokHasLastPose
+        && fabs(gGlassTikTokLastRestSize.width - width) < 0.25
+        && fabs(gGlassTikTokLastRestSize.height - height) < 0.25
+        && gGlassTikTokLastCap == hasAnyCaption
+        && gGlassTikTokLastHideDot == gCachedHideDotPref
+        && fabs(clampedP - gGlassTikTokLastP) < 1e-4
+        && fabs(velocity - gGlassTikTokLastV) < 2e-3
+        && fabs(deform - gGlassTikTokLastD) < 2e-4
+        && fabs(flex - gGlassTikTokLastF) < 2e-4) {
+        return;
+    }
+    gGlassTikTokHasLastPose = YES;
+    gGlassTikTokLastP = clampedP;
+    gGlassTikTokLastV = velocity;
+    gGlassTikTokLastD = deform;
+    gGlassTikTokLastF = flex;
+    gGlassTikTokLastRestSize = CGSizeMake(width, height);
+    gGlassTikTokLastCap = hasAnyCaption;
+    gGlassTikTokLastHideDot = gCachedHideDotPref;
+
     DKTikTokNativePose pose = DKTikTokSolveContinuousPose(
         progress, velocity, deform, flex,
         width, height, gFeedCompactCapsuleWidth, camera, gap,
@@ -4098,10 +4136,20 @@ static void DKGlassApplyTikTokContinuousPose(double progress, double velocity, d
 
     CGFloat x = CGRectGetMinX(gFeedCapsuleAtRest);
     CGPoint pivot = CGPointMake(CGRectGetMidX(gFeedCapsuleAtRest), CGRectGetMidY(gFeedCapsuleAtRest));
-    CGRect layoutCap = CGRectMake(x + (CGFloat)pose.capsuleCenterX - (CGFloat)pose.capsuleWidth * 0.5,
-                                  pivot.y - (CGFloat)pose.capsuleHeight * 0.5,
-                                  (CGFloat)pose.capsuleWidth, (CGFloat)pose.capsuleHeight);
-    CGRect curCap = CGRectMake(layoutCap.origin.x,
+    // Keep gLayoutCapsuleFrame macro-only (pure p01 without transient deform/flex) so rapid
+    // compact-mode video swipes do not trigger 120Hz HUD/progress re-syncs.
+    double macroP01 = DKTikTokClamp(clampedP, 0.0, 1.0);
+    double compactW = (isfinite(gFeedCompactCapsuleWidth) && gFeedCompactCapsuleWidth > 0.0)
+        ? fmin(width, gFeedCompactCapsuleWidth) : (width * kDKTikTokCompactScaleX);
+    double macroW = width + (compactW - width) * macroP01;
+    double macroH = height * (1.0 + (kDKTikTokContinuousCompactScaleY - 1.0) * macroP01);
+    double macroCamD = hasCamera ? (camera * (1.0 + (kDKTikTokContinuousCompactScaleY - 1.0) * macroP01)) : 0.0;
+    double macroGap = hasCamera ? fmax(gap * 0.55, gap * (1.0 + (0.82 - 1.0) * macroP01)) : 0.0;
+    double macroGroupLeft = ((width + gap + camera) - (macroW + macroGap + macroCamD)) * 0.5;
+    CGRect layoutCap = CGRectMake(x + (CGFloat)macroGroupLeft,
+                                  pivot.y - (CGFloat)macroH * 0.5,
+                                  (CGFloat)macroW, (CGFloat)macroH);
+    CGRect curCap = CGRectMake(x + (CGFloat)pose.capsuleCenterX - (CGFloat)pose.capsuleWidth * 0.5,
                                pivot.y + (CGFloat)pose.liftY - (CGFloat)pose.capsuleHeight * 0.5,
                                (CGFloat)pose.capsuleWidth, (CGFloat)pose.capsuleHeight);
     gCapsuleFrame = curCap;
@@ -4109,9 +4157,10 @@ static void DKGlassApplyTikTokContinuousPose(double progress, double velocity, d
     if (hasCamera) {
         CGFloat camMidY = CGRectGetMidY(gFeedCameraAtRest);
         CGFloat camD = (CGFloat)pose.cameraDiameter;
-        gLayoutCameraFrame = CGRectMake(x + (CGFloat)pose.cameraX - camD * 0.5,
-                                        camMidY - camD * 0.5, camD, camD);
-        gFeedCameraFrame = CGRectMake(gLayoutCameraFrame.origin.x,
+        gLayoutCameraFrame = CGRectMake(x + (CGFloat)(macroGroupLeft + macroW + macroGap),
+                                        camMidY - (CGFloat)macroCamD * 0.5,
+                                        (CGFloat)macroCamD, (CGFloat)macroCamD);
+        gFeedCameraFrame = CGRectMake(x + (CGFloat)pose.cameraX - camD * 0.5,
                                       camMidY + (CGFloat)pose.liftY - camD * 0.5, camD, camD);
     } else {
         gFeedCameraFrame = CGRectZero;
@@ -4199,9 +4248,13 @@ static void DKGlassApplyTikTokContinuousPose(double progress, double velocity, d
     }
     if (gCachedNativeBadges && gCachedNativeBadges.count > 0) {
         float bOp = (float)pose.badgeAlpha;
+        if (bOp <= 0.002f) bOp = 0.0f;
         gLastAppliedBadgeAlpha = (CGFloat)bOp;
+        CATransform3D badgeT = CATransform3DMakeScale((CGFloat)pose.badgeScale, (CGFloat)pose.badgeScale, 1.0);
+        badgeT.m42 = (CGFloat)(pose.badgeOffsetY - pose.iconOffsetY);
         for (UIView *sub in gCachedNativeBadges.allObjects) {
             if (sub.isHidden) sub.hidden = NO;
+            sub.layer.transform = badgeT;
             sub.layer.opacity = bOp;
         }
     }

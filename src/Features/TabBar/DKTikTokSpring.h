@@ -110,6 +110,8 @@ typedef struct {
     double captionScale;     // Label scale relative to button sublayer (1.0 -> 0.78)
     double captionLocalY;    // Label Y translation relative to icon (20.0 -> 15.0)
     double badgeAlpha;       // Badge opacity (1.0 -> 0.0 when hideBadgeWhenCompact, else 1.0)
+    double badgeScale;       // Badge bloom/tuck scale (1.0 -> 0.45 when hideBadgeWhenCompact, else 1.0)
+    double badgeOffsetY;     // Badge vertical offset tracking iconOffsetY + subtle tuck
 } DKTikTokNativePose;
 
 typedef struct {
@@ -598,7 +600,7 @@ static inline DKTikTokNativePose DKTikTokSolveLiquidPose(double progress,
     if (!isfinite(restCapsuleWidth) || restCapsuleWidth <= 0.0
         || !isfinite(restCapsuleHeight) || restCapsuleHeight <= 0.0) {
         pose.scaleX = pose.scaleY = pose.iconScale = pose.iconCounterX = pose.iconCounterY = 1.0;
-        pose.captionScale = pose.captionAlpha = pose.badgeAlpha = pose.cameraScale = 1.0;
+        pose.captionScale = pose.captionAlpha = pose.badgeAlpha = pose.badgeScale = pose.cameraScale = 1.0;
         return pose;
     }
 
@@ -701,7 +703,16 @@ static inline DKTikTokNativePose DKTikTokSolveLiquidPose(double progress,
     pose.captionAlpha = DKTikTokClamp(collapseCapAlpha * (1.0 - dirW) + expandCapAlpha * dirW, 0.0, 1.0);
     pose.captionScale = DKTikTokClamp(1.0 + (0.78 - 1.0) * p, 0.70, 1.08);
     pose.captionLocalY = 20.0 + (15.0 - 20.0) * p;
-    pose.badgeAlpha = hideBadgeWhenCompact ? DKTikTokClamp(1.0 - DKTikTokSmoothstep(0.06, 0.52, p01), 0.0, 1.0) : 1.0;
+    if (hideBadgeWhenCompact) {
+        double badgeT = DKTikTokClamp(p01 / 0.85, 0.0, 1.0);
+        pose.badgeAlpha = DKTikTokClamp(pow(1.0 - badgeT, 1.25), 0.0, 1.0);
+        pose.badgeScale = DKTikTokClamp(1.0 + (0.45 - 1.0) * DKTikTokSmoothstep(0.0, 0.88, p01), 0.40, 1.06);
+        pose.badgeOffsetY = pose.iconOffsetY + 3.5 * badgeT;
+    } else {
+        pose.badgeAlpha = 1.0;
+        pose.badgeScale = 1.0;
+        pose.badgeOffsetY = pose.iconOffsetY;
+    }
     return pose;
 }
 
@@ -746,7 +757,16 @@ static inline DKTikTokNativePose DKTikTokSolveSlotPose(const DKTikTokSpringState
     slotPose.captionAlpha = DKTikTokClamp(collapseCapAlpha * (1.0 - dirW) + expandCapAlpha * dirW, 0.0, 1.0);
     slotPose.captionScale = DKTikTokClamp(1.0 + (0.78 - 1.0) * p, 0.70, 1.08);
     slotPose.captionLocalY = 20.0 + (15.0 - 20.0) * p;
-    slotPose.badgeAlpha = hideBadgeWhenCompact ? DKTikTokClamp(1.0 - DKTikTokSmoothstep(0.06, 0.52, p01), 0.0, 1.0) : 1.0;
+    if (hideBadgeWhenCompact) {
+        double badgeT = DKTikTokClamp(p01 / 0.85, 0.0, 1.0);
+        slotPose.badgeAlpha = DKTikTokClamp(pow(1.0 - badgeT, 1.25), 0.0, 1.0);
+        slotPose.badgeScale = DKTikTokClamp(1.0 + (0.45 - 1.0) * DKTikTokSmoothstep(0.0, 0.88, p01), 0.40, 1.06);
+        slotPose.badgeOffsetY = slotPose.iconOffsetY + 3.5 * badgeT;
+    } else {
+        slotPose.badgeAlpha = 1.0;
+        slotPose.badgeScale = 1.0;
+        slotPose.badgeOffsetY = slotPose.iconOffsetY;
+    }
     return slotPose;
 }
 
@@ -1126,7 +1146,7 @@ static inline void DKTikTokContinuousUpdateDrag(DKTikTokContinuousState *st,
         dy = totDy;
     }
 
-    dy = DKTikTokClamp(dy, -90.0, 90.0);
+    dy = DKTikTokClamp(dy, -260.0, 260.0);
     if (fabs(dy) < 1e-6) return;
     st->recentDy = st->recentDy * 0.60 + dy;
 
@@ -1346,7 +1366,7 @@ static inline DKTikTokNativePose DKTikTokSolveContinuousPose(double progress,
     if (!isfinite(restCapsuleWidth) || restCapsuleWidth <= 0.0
         || !isfinite(restCapsuleHeight) || restCapsuleHeight <= 0.0) {
         pose.scaleX = pose.scaleY = pose.iconScale = pose.iconCounterX = pose.iconCounterY = 1.0;
-        pose.captionScale = pose.captionAlpha = pose.badgeAlpha = pose.cameraScale = 1.0;
+        pose.captionScale = pose.captionAlpha = pose.badgeAlpha = pose.badgeScale = pose.cameraScale = 1.0;
         return pose;
     }
 
@@ -1427,13 +1447,22 @@ static inline DKTikTokNativePose DKTikTokSolveContinuousPose(double progress,
     double inertiaFollow = DKTikTokClamp(-0.10 * v, -0.90, 0.90);
     pose.iconOffsetY = (showLabels ? (-6.8 * (1.0 - p)) : 0.0) + inertiaFollow;
 
-    // Stepless continuous caption modulation (Video 3):
+    // Stepless continuous caption & badge modulation (Video 3):
     // Opacity, scale, and vertical tuck vary smoothly across p in [0.00, 0.90] with zero binary jump.
     double capT = DKTikTokClamp(p01 / 0.90, 0.0, 1.0);
     pose.captionAlpha = DKTikTokClamp(pow(1.0 - capT, 1.15), 0.0, 1.0);
     pose.captionScale = DKTikTokClamp(1.0 + (0.64 - 1.0) * capT, 0.60, 1.06);
     pose.captionLocalY = 20.0 + (13.2 - 20.0) * p01;
-    pose.badgeAlpha = hideBadgeWhenCompact ? DKTikTokClamp(1.0 - DKTikTokSmoothstep(0.10, 0.72, p01), 0.0, 1.0) : 1.0;
+    if (hideBadgeWhenCompact) {
+        double badgeT = DKTikTokClamp(p01 / 0.85, 0.0, 1.0);
+        pose.badgeAlpha = DKTikTokClamp(pow(1.0 - badgeT, 1.25), 0.0, 1.0);
+        pose.badgeScale = DKTikTokClamp(1.0 + (0.45 - 1.0) * DKTikTokSmoothstep(0.0, 0.88, p01), 0.40, 1.06);
+        pose.badgeOffsetY = pose.iconOffsetY + 3.5 * badgeT;
+    } else {
+        pose.badgeAlpha = 1.0;
+        pose.badgeScale = 1.0;
+        pose.badgeOffsetY = pose.iconOffsetY;
+    }
     return pose;
 }
 

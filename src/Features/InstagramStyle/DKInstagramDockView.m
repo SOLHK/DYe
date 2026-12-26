@@ -412,6 +412,14 @@ static void DKInsApplyButtonPose(UIView *button, UILabel *cachedCaption, CATrans
     BOOL _hasExplicitMotionAnchor;
     BOOL _tikTokSpringOwned;
     BOOL _tikTokCompactState;
+    BOOL _hasLastTikTokPose;
+    double _lastTikTokProgress;
+    double _lastTikTokVelocity;
+    double _lastTikTokDeform;
+    double _lastTikTokFlex;
+    BOOL _lastTikTokShowLabels;
+    BOOL _lastTikTokHideBadge;
+    BOOL _lastTikTokBadgeVisible;
     UIViewPropertyAnimator *_tikTokBarAnimator;
     NSUInteger _tikTokAnimGen;
 }
@@ -1836,11 +1844,13 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
     [self layoutDirectBadge];
     if (geometryChanged) {
         _atRestApplied = NO;
+        _hasLastTikTokPose = NO;
         _macroCapsuleFrame = rest;
         _layoutCapsuleFrame = rest;
     }
     if (_tikTokSpringOwned) {
         if (geometryChanged || !tikTokRunning) {
+            _hasLastTikTokPose = NO;
             [self applyTikTokContinuousPoseProgress:_dockFrame.progress velocity:0.0 deform:0.0 flex:0.0];
         }
         return;
@@ -1982,19 +1992,25 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
     if (!_directBadgeLabel || _directBadgeLabel.hidden) return;
     CGRect rest = [self restCapsuleFrame];
     if (CGRectIsEmpty(rest)) return;
-    double p = _tikTokCompactState ? 1.0 : 0.0;
-    DKTikTokNativePose pose = DKTikTokSolveNativePose(
-        p, rest.size.width, rest.size.height, rest.size.width * kDKTikTokCompactScaleX,
+    double p = isfinite(_dockFrame.progress)
+        ? DKTikTokClamp(_dockFrame.progress, -0.08, 1.08)
+        : (_tikTokCompactState ? 1.0 : 0.0);
+    DKTikTokNativePose pose = DKTikTokSolveContinuousPose(
+        p, 0.0, 0.0, 0.0,
+        rest.size.width, rest.size.height, rest.size.width * kDKTikTokCompactScaleX,
         0.0, 0.0, _showLabels ? 1 : 0, _hideBadgeWhenCompact ? 1 : 0);
     CALayer *badgeLayer = _directBadgeLabel.layer;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     if (![badgeLayer animationForKey:kDKInsTikTokBadgeTfAnimKey]) {
-        CATransform3D badgeT = CATransform3DMakeScale((CGFloat)pose.iconCounterX, (CGFloat)pose.iconCounterY, 1.0);
+        CATransform3D badgeT = CATransform3DMakeScale((CGFloat)(pose.iconCounterX * pose.badgeScale),
+                                                      (CGFloat)(pose.iconCounterY * pose.badgeScale), 1.0);
+        badgeT.m42 = (CGFloat)(pose.badgeOffsetY * pose.iconCounterY);
         badgeLayer.transform = badgeT;
     }
     if (![badgeLayer animationForKey:kDKInsTikTokBadgeOpAnimKey]) {
-        badgeLayer.opacity = (float)pose.badgeAlpha;
+        float bOp = (float)pose.badgeAlpha;
+        badgeLayer.opacity = (bOp <= 0.002f) ? 0.0f : bOp;
     }
     [CATransaction commit];
 }
@@ -2003,6 +2019,7 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
     if (_hideBadgeWhenCompact == hideBadgeWhenCompact) return;
     _hideBadgeWhenCompact = hideBadgeWhenCompact;
     _atRestApplied = NO;
+    _hasLastTikTokPose = NO;
     if (_tikTokSpringOwned) {
         [self syncDirectBadgeForTikTokState];
         return;
@@ -2015,6 +2032,7 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
     _badgeValue = [badgeValue copy];
     [self layoutDirectBadge];
     _atRestApplied = NO;
+    _hasLastTikTokPose = NO;
     if (_tikTokSpringOwned) {
         [self syncDirectBadgeForTikTokState];
         return;
@@ -2038,6 +2056,7 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
 
 - (void)clearTikTokSpringAnimations {
     _tikTokSpringOwned = NO;
+    _hasLastTikTokPose = NO;
     [self stopTikTokPropertyAnimator];
     [_nativeTabBar.layer removeAnimationForKey:kDKInsTikTokBarAnimKey];
     [_capsuleContainer.layer removeAnimationForKey:kDKInsTikTokBarAnimKey];
@@ -2092,9 +2111,30 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
                                      flex:(double)flex {
     _tikTokSpringOwned = YES;
     _tikTokCompactState = (progress >= 0.5);
-    _dockFrame.progress = DKTikTokClamp(progress, -0.08, 1.08);
+    double clampedP = DKTikTokClamp(progress, -0.08, 1.08);
+    _dockFrame.progress = clampedP;
     CGRect rest = [self restCapsuleFrame];
     if (CGRectIsEmpty(rest)) return;
+
+    BOOL badgeVisible = (_directBadgeLabel != nil && !_directBadgeLabel.hidden);
+    if (_hasLastTikTokPose
+        && _lastTikTokShowLabels == _showLabels
+        && _lastTikTokHideBadge == _hideBadgeWhenCompact
+        && _lastTikTokBadgeVisible == badgeVisible
+        && fabs(clampedP - _lastTikTokProgress) < 1e-4
+        && fabs(velocity - _lastTikTokVelocity) < 2e-3
+        && fabs(deform - _lastTikTokDeform) < 2e-4
+        && fabs(flex - _lastTikTokFlex) < 2e-4) {
+        return;
+    }
+    _hasLastTikTokPose = YES;
+    _lastTikTokProgress = clampedP;
+    _lastTikTokVelocity = velocity;
+    _lastTikTokDeform = deform;
+    _lastTikTokFlex = flex;
+    _lastTikTokShowLabels = _showLabels;
+    _lastTikTokHideBadge = _hideBadgeWhenCompact;
+    _lastTikTokBadgeVisible = badgeVisible;
 
     BOOL useNative = _nativeTabBarReady;
     DKTikTokNativePose pose = DKTikTokSolveContinuousPose(
@@ -2110,7 +2150,12 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
     CGFloat curH = restVisH * (CGFloat)pose.scaleY;
     CGFloat midX = CGRectGetMidX(rest);
     CGFloat midY = CGRectGetMidY(rest);
-    CGRect layoutCap = CGRectMake(midX - curW * 0.5, midY - curH * 0.5, curW, curH);
+    // Keep _layoutCapsuleFrame purely macro-driven (without transient rubber-band deform/flex)
+    // so rapid compact-mode video swipes never trigger 120Hz HUD/progress re-syncs.
+    double macroP01 = DKTikTokClamp(clampedP, 0.0, 1.0);
+    CGFloat macroW = restVisW * (CGFloat)(1.0 + (kDKTikTokCompactScaleX - 1.0) * macroP01);
+    CGFloat macroH = restVisH * (CGFloat)(1.0 + (kDKTikTokContinuousCompactScaleY - 1.0) * macroP01);
+    CGRect layoutCap = CGRectMake(midX - macroW * 0.5, midY - macroH * 0.5, macroW, macroH);
     CGRect curCap = CGRectMake(midX - curW * 0.5, midY + (CGFloat)pose.liftY - curH * 0.5, curW, curH);
 
     _layoutCapsuleFrame = layoutCap;
@@ -2198,9 +2243,13 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
             }
         }
     }
-    if (_directBadgeLabel && !_directBadgeLabel.hidden) {
-        _directBadgeLabel.layer.transform = CATransform3DMakeScale((CGFloat)pose.iconCounterX, (CGFloat)pose.iconCounterY, 1.0);
-        _directBadgeLabel.layer.opacity = (float)pose.badgeAlpha;
+    if (badgeVisible) {
+        CATransform3D badgeT = CATransform3DMakeScale((CGFloat)(pose.iconCounterX * pose.badgeScale),
+                                                      (CGFloat)(pose.iconCounterY * pose.badgeScale), 1.0);
+        badgeT.m42 = (CGFloat)(pose.badgeOffsetY * pose.iconCounterY);
+        float bOp = (float)pose.badgeAlpha;
+        _directBadgeLabel.layer.transform = badgeT;
+        _directBadgeLabel.layer.opacity = (bOp <= 0.002f) ? 0.0f : bOp;
     }
     [CATransaction commit];
 }
@@ -2300,8 +2349,12 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
         }
     }
     if (_directBadgeLabel && !_directBadgeLabel.hidden) {
-        _directBadgeLabel.layer.transform = CATransform3DMakeScale((CGFloat)pose.iconCounterX, (CGFloat)pose.iconCounterY, 1.0);
-        _directBadgeLabel.layer.opacity = (float)pose.badgeAlpha;
+        CATransform3D badgeT = CATransform3DMakeScale((CGFloat)(pose.iconCounterX * pose.badgeScale),
+                                                      (CGFloat)(pose.iconCounterY * pose.badgeScale), 1.0);
+        badgeT.m42 = (CGFloat)(pose.badgeOffsetY * pose.iconCounterY);
+        float bOp = (float)pose.badgeAlpha;
+        _directBadgeLabel.layer.transform = badgeT;
+        _directBadgeLabel.layer.opacity = (bOp <= 0.002f) ? 0.0f : bOp;
     }
     [CATransaction commit];
     DKDiagnosticPulseFrameTrace(0.25, @"ins_dock_live_deform");

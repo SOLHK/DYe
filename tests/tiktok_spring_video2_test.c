@@ -420,9 +420,10 @@ static void test_continuous_stepless_direction_and_captions(void) {
     expect_cond(st.targetProgress > 0.75 && st.targetProgress < 0.86,
                 "80pt upward drag sits at intermediate stepless target ~0.80");
 
-    // 2. Stepless continuous captions and capsule dimensions vary smoothly (NOT 2 discrete steps).
+    // 2. Stepless continuous captions, badge choreography, and capsule dimensions vary smoothly (NOT 2 discrete steps).
     const double restW = 292.0, restH = 62.0, compactW = restW * kDKTikTokCompactScaleX;
     double prevSX = 2.0, prevSY = 2.0, prevCapA = 2.0, prevCapS = 2.0;
+    double prevBadgeA = 2.0, prevBadgeS = 2.0;
     double samplePs[] = {0.0, 0.15, 0.30, 0.45, 0.60, 0.75, 0.90, 1.0};
     for (size_t i = 0; i < sizeof(samplePs) / sizeof(samplePs[0]); i++) {
         DKTikTokNativePose pose = DKTikTokSolveContinuousPose(
@@ -432,6 +433,8 @@ static void test_continuous_stepless_direction_and_captions(void) {
         if (samplePs[i] <= 0.85) {
             expect_cond(pose.captionAlpha < prevCapA, "Caption alpha fades strictly monotonically");
             expect_cond(pose.captionScale < prevCapS, "Caption scale shrinks strictly monotonically");
+            expect_cond(pose.badgeAlpha < prevBadgeA, "Badge alpha fades strictly monotonically without pop-in");
+            expect_cond(pose.badgeScale < prevBadgeS, "Badge scale shrinks smoothly in lockstep with captions");
         }
         expect_near(pose.scaleX * pose.iconCounterX, pose.scaleY * pose.iconCounterY, 1e-6,
                     "Continuous pose preserves exact 1:1 icon aspect ratio");
@@ -439,12 +442,24 @@ static void test_continuous_stepless_direction_and_captions(void) {
         prevSY = pose.scaleY;
         prevCapA = pose.captionAlpha;
         prevCapS = pose.captionScale;
+        prevBadgeA = pose.badgeAlpha;
+        prevBadgeS = pose.badgeScale;
     }
+    DKTikTokNativePose b0 = DKTikTokSolveContinuousPose(0.0, 0.0, 0.0, 0.0, restW, restH, compactW, 56.0, 12.0, 1, 1);
+    DKTikTokNativePose bKeep = DKTikTokSolveContinuousPose(1.0, 0.0, 0.0, 0.0, restW, restH, compactW, 56.0, 12.0, 1, 0);
+    expect_near(b0.badgeScale, 1.0, 1e-9, "Expanded badge starts at full scale 1.0");
+    expect_near(b0.badgeOffsetY, b0.iconOffsetY, 1e-9, "Expanded badge tracks icon vertical offset exactly");
+    expect_near(bKeep.badgeScale, 1.0, 1e-9, "Visible compact badge stays full scale 1.0 when hideBadgeWhenCompact=0");
+    expect_near(bKeep.badgeOffsetY, bKeep.iconOffsetY, 1e-9, "Visible compact badge tracks icon vertical offset");
     DKTikTokNativePose midPose = DKTikTokSolveContinuousPose(0.45, 0.0, 0.0, 0.0, restW, restH, compactW, 56.0, 12.0, 1, 1);
     expect_cond(midPose.captionAlpha > 0.30 && midPose.captionAlpha < 0.55,
                 "Caption stays steplessly visible at midpoint p=0.45");
     expect_cond(midPose.captionScale > 0.75 && midPose.captionScale < 0.90,
                 "Caption scales steplessly at midpoint p=0.45");
+    expect_cond(midPose.badgeAlpha > 0.30 && midPose.badgeAlpha < 0.55,
+                "Badge fades steplessly at midpoint p=0.45");
+    expect_cond(midPose.badgeScale > 0.65 && midPose.badgeScale < 0.85,
+                "Badge scales steplessly at midpoint p=0.45");
 
     // 3. Over-pull 250pt UP then reverse DOWN 6pt immediately expands with ZERO reversal debt.
     DKTikTokContinuousReset(&st, 0);

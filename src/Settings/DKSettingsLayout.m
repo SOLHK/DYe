@@ -278,6 +278,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyInteractionDisplay, @"ic_module_outlined_20"),
                     DKRow(DKKeyAvatarDisplay, @"ic_user_outlined_20"),
                     DKRow(DKKeyMusicDisplay, @"ic_quaver_outlined_20"),
+                    DKRow(DKKeyRightListenButton, @"ic_playbackquaver_outlined"),
                     DKRow(DKKeyFollowButtonDisplay, @"ic_userplus_outlined_20"),
                 ]),
             ]),
@@ -893,7 +894,20 @@ static DKSettingsLayoutEntry *DKLayoutEntry(NSString *key) {
 }
 
 NSArray<NSString *> *DKSettingsLayoutOrderedKeys(void) {
-    return [DKLayoutEntries() valueForKey:@"key"];
+    static NSArray<NSString *> *ordered;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableArray<NSString *> *result = [NSMutableArray array];
+        NSMutableSet<NSString *> *seen = [NSMutableSet set];
+        for (DKSettingsLayoutEntry *entry in DKLayoutEntries()) {
+            if (entry.key.length && ![seen containsObject:entry.key]) {
+                [seen addObject:entry.key];
+                [result addObject:entry.key];
+            }
+        }
+        ordered = [result copy];
+    });
+    return ordered;
 }
 
 NSSet<NSString *> *DKSettingsLayoutKeys(void) {

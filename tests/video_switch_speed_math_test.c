@@ -48,6 +48,10 @@ static void test_centisecond_range_and_001_resolution(void) {
     check_near(DKVideoSwitchReleaseDuration(3.0, -47.8, 956.0), 0.15, 1e-9, "short reversed release has a short settle");
     check_near(DKVideoSwitchReleaseDuration(0.0, 478.0, 956.0), 0.0, 1e-9, "zero selection still snaps immediately");
     check_near(DKVideoSwitchReleaseDuration(0.01, 10.0, 956.0), 0.01, 1e-9, "nonzero selection retains one centisecond floor");
+    check_near(DKVideoSwitchCancelReturnDuration(0.0, 80.0, 956.0), 0.0, 1e-9, "cancel return preserves 0.00s instant mode");
+    check_near(DKVideoSwitchCancelReturnDuration(0.45, 80.0, 956.0), 0.14, 1e-9, "short cancel drag avoids jarring 38ms snap");
+    check_near(DKVideoSwitchCancelReturnDuration(3.0, 200.0, 956.0), 0.24, 1e-9, "slow config caps cancel return at brisk 0.24s");
+    check_near(DKVideoSwitchCancelReturnDuration(0.08, 80.0, 956.0), 0.08, 1e-9, "sub-0.14s config stays bounded by configured speed");
     check_true(DKVideoSwitchReleaseRow(2, 8, 520, 610, 0, 956) == 3, "mid-row proposal lands on next row");
     check_true(DKVideoSwitchReleaseRow(2, 8, 110, 110, -800, 956) == 1, "reversed flick follows release velocity");
     check_true(DKVideoSwitchReleaseRow(2, 8, 30, 30, 0, 956) == 2, "short drag settles back");

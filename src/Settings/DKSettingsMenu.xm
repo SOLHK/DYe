@@ -16,6 +16,7 @@
 #import <objc/runtime.h>
 
 static char kDKViewModelKey;   // 手动创建的设置页把 viewModel 挂在这，有值即 DYKiller 页面
+static char kDKOwnedSectionsKey; // 锁定本插件设置页的分区数组，防止宿主 AWESettingsViewModel 异步刷新覆盖为官方设置
 static char kDKPageNoteKey;    // 页面顶部说明文字
 static char kDKPageNoteViewKey; // 承载顶部说明的表头视图
 static char kDKOpenMainPendingKey;
@@ -225,13 +226,24 @@ static AWESettingBaseViewController *DKMakeSettingsPage(NSString *title, NSArray
     if ([page respondsToSelector:@selector(setUseCardUIStyle:)]) page.useCardUIStyle = YES;
     if ([page respondsToSelector:@selector(setColorStyle:)]) page.colorStyle = 2;
 
-    AWESettingsViewModel *viewModel = [[%c(AWESettingsViewModel) alloc] init];
+    // 优先实例化无业务观察者的基类 AWESettingBaseViewModel，并用 kDKOwnedSectionsKey 永久锁定分区，
+    // 彻底杜绝 AWESettingsViewModel 收到宿主用户/配置异步通知后重建官方设置分区，造成「上半插件卡片、下半官方设置」串页。
+    Class baseVMCls = %c(AWESettingBaseViewModel);
+    Class vmCls = (baseVMCls
+                   && [baseVMCls instancesRespondToSelector:@selector(sectionDataArray)]
+                   && [baseVMCls instancesRespondToSelector:@selector(setSectionDataArray:)])
+        ? baseVMCls : %c(AWESettingsViewModel);
+    AWESettingsViewModel *viewModel = [[vmCls alloc] init];
     if ([viewModel respondsToSelector:@selector(setColorStyle:)]) viewModel.colorStyle = 2;
-    viewModel.sectionDataArray = sections;
+    NSArray *ownedSections = [sections copy] ?: @[];
+    if ([viewModel respondsToSelector:@selector(setSectionDataArray:)]) {
+        viewModel.sectionDataArray = ownedSections;
+    }
+    objc_setAssociatedObject(viewModel, &kDKOwnedSectionsKey, ownedSections, OBJC_ASSOCIATION_COPY_NONATOMIC);
     objc_setAssociatedObject(page, &kDKViewModelKey, viewModel, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    DKSettingsApplyLocks(sections);
+    DKSettingsApplyLocks(ownedSections);
 
-    BOOL empty = sections.count == 0;
+    BOOL empty = ownedSections.count == 0;
     dispatch_async(dispatch_get_main_queue(), ^{
         DKSetNavigationTitle(page, title);
         if (empty) DKShowEmptyPlaceholder(page);
@@ -587,11 +599,11 @@ static AWESettingItemModel *DKOwnItemAtIndexPath(AWESettingBaseViewController *p
 
 %hook AWESettingBaseViewController
 
-// 手动创建的设置页 viewModel 为 nil 时，回落到我们挂载的关联对象
+// 手动创建的设置页始终优先返回挂载的 Dye viewModel，避免宿主注入默认模型导致串页
 - (AWESettingBaseViewModel *)viewModel {
-    AWESettingBaseViewModel *orig = %orig;
-    if (!orig) return objc_getAssociatedObject(self, &kDKViewModelKey);
-    return orig;
+    AWESettingBaseViewModel *owned = objc_getAssociatedObject(self, &kDKViewModelKey);
+    if (owned) return owned;
+    return %orig;
 }
 
 // 本插件的页面重新出现时（含从子页面返回）接回弹窗宿主，重算联动锁并刷新各行。
@@ -650,10 +662,29 @@ static AWESettingItemModel *DKOwnItemAtIndexPath(AWESettingBaseViewController *p
 
 %end
 
+%group DKSettingsBaseViewModelLock
+%hook AWESettingBaseViewModel
+
+- (NSArray *)sectionDataArray {
+    NSArray *owned = objc_getAssociatedObject(self, &kDKOwnedSectionsKey);
+    if (owned) return owned;
+    return %orig;
+}
+
+- (void)setSectionDataArray:(NSArray *)sectionDataArray {
+    if (objc_getAssociatedObject(self, &kDKOwnedSectionsKey)) return;
+    %orig;
+}
+
+%end
+%end
+
 // 在抖音设置主页插入 Dye 分区
 %hook AWESettingsViewModel
 
 - (NSArray *)sectionDataArray {
+    NSArray *owned = objc_getAssociatedObject(self, &kDKOwnedSectionsKey);
+    if (owned) return owned;
     NSArray *sections = %orig;
     if (![sections isKindOfClass:[NSArray class]]) return sections;
 
@@ -703,9 +734,21 @@ static AWESettingItemModel *DKOwnItemAtIndexPath(AWESettingBaseViewController *p
     return result;
 }
 
+- (void)setSectionDataArray:(NSArray *)sectionDataArray {
+    if (objc_getAssociatedObject(self, &kDKOwnedSectionsKey)) return;
+    %orig;
+}
+
 %end
 
 %ctor {
+    %init;
+    Class baseVMCls = NSClassFromString(@"AWESettingBaseViewModel");
+    if (baseVMCls
+        && class_getInstanceMethod(baseVMCls, @selector(sectionDataArray))
+        && class_getInstanceMethod(baseVMCls, @selector(setSectionDataArray:))) {
+        %init(DKSettingsBaseViewModelLock);
+    }
     [NSNotificationCenter.defaultCenter addObserverForName:DKPluginAppearanceDidChangeNotification
                                                     object:nil
                                                      queue:NSOperationQueue.mainQueue

@@ -1234,18 +1234,20 @@ static void DKProgressOffsetSyncDock(UIView *root, BOOL entering, BOOL pagingSet
         }
         if (itemID.length) record.itemID = itemID;
         else if (itemChanged) record.itemID = nil;
-        if ([right isKindOfClass:UIStackView.class]) {
-            UIView *lastRow = ((UIStackView *)right).arrangedSubviews.lastObject;
-            if (lastRow && !lastRow.hidden && CGRectIsEmpty(lastRow.bounds)) {
-                [right setNeedsLayout];
-                [right layoutIfNeeded];
+        if (!motionBusy) {
+            if ([right isKindOfClass:UIStackView.class]) {
+                UIView *lastRow = ((UIStackView *)right).arrangedSubviews.lastObject;
+                if (lastRow && !lastRow.hidden && CGRectIsEmpty(lastRow.bounds)) {
+                    [right setNeedsLayout];
+                    [right layoutIfNeeded];
+                }
             }
-        }
-        if ([left isKindOfClass:UIStackView.class]) {
-            UIView *lastLeftRow = ((UIStackView *)left).arrangedSubviews.lastObject;
-            if (lastLeftRow && !lastLeftRow.hidden && CGRectIsEmpty(lastLeftRow.bounds)) {
-                [left setNeedsLayout];
-                [left layoutIfNeeded];
+            if ([left isKindOfClass:UIStackView.class]) {
+                UIView *lastLeftRow = ((UIStackView *)left).arrangedSubviews.lastObject;
+                if (lastLeftRow && !lastLeftRow.hidden && CGRectIsEmpty(lastLeftRow.bounds)) {
+                    [left setNeedsLayout];
+                    [left layoutIfNeeded];
+                }
             }
         }
         // 统一使用带标签缓存的精确字形测量（单次 ~0.11ms），彻底废除偏高 12~20pt 的保守外框兜底，根除上滑停稳瞬间控件下坠（图一）。
@@ -1919,7 +1921,8 @@ static void DKProgressOffsetScheduleIdlePrewarm(void) {
 }
 
 void DKProgressOffsetFlushDeferredLayout(void) {
-    if (!NSThread.isMainThread || gDKProgressDockRefreshing || DKGlassTabBarFeedMotionBusy()) return;
+    if (!NSThread.isMainThread || gDKProgressDockRefreshing
+        || DKGlassTabBarFeedMotionBusy() || DKInstagramDockMotionBusy()) return;
     BOOL hasDeferred = NO;
     for (UIView *root in gDKProgressDockRoots.allObjects) {
         DKProgressDockRecord *record = objc_getAssociatedObject(root, &kDKProgressDockRecordKey);

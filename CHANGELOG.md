@@ -1,5 +1,17 @@
 # 更新日志
 
+## 3.3.5
+
+- 修复所有视频页（首页推荐、BGM 进入的视频详情、他人主页、自己主页及搜索详情）翻页与轻滑取消时的跳动、黑屏闪一下、切换速度时好时坏/顿挫及画面偶发抽搐问题：
+  - 将「自定义切换视频动画速度」驱动器由冻结模型 `contentOffset` 的 `CABasicAnimation(bounds)` 切回真 `table.contentOffset` 120Hz `CADisplayLink` 连续驱动，彻底消除切换视频期间下一条画面变黑、松手后回弹跳动与边界模型不同步抽搐，并新增取消滑回平滑时长限制及补全 `cancelActiveTransition` 方法实现；
+  - 在 `scrollViewDidEndDragging:willDecelerate:`、当前 RunLoop 尾回调、逐帧 `onTick:` 与落位收尾四处无条件中止 UIKit 原生减速，防止原生滚动定时器在动画中途或结束后把偏移量拉回引起二次跳动；
+  - 修复 `AWEFeedDataSafeTableView._scrollViewWillEndDraggingWithVelocity:targetContentOffset:` 与代理 `scrollViewWillEndDragging:` 双重拦截冲突，并为详情页（`AWEAwemeDetailTableViewController`）补齐 `smartSlidePageSnapShouldSkipWithScrollView:velocity:`、`bizDowngradeDecelerationRate`、连滑落点与收尾保护以及 `setContentOffset:` 重吸附拦截，使「上下滑动顺畅（信息流连滑）」与「自定义切换视频动画速度」在首页与全部详情页稳定顺滑生效。
+- 修复从插件入口进入偶发「上半部分为 Dye 插件卡片、下半部分为抖音官方设置」的串页问题：新建设置页优先使用无官方业务监听的 `AWESettingBaseViewModel`，并以关联对象永久锁定插件分区数组、拦截宿主对 `sectionDataArray` 的异步重建与覆写，同时优先返回插件挂载的 `viewModel`。
+- 优化 TikTok 底栏小红点提醒的交互动画与快速上下滑动流畅度：
+  - 为 `DKTikTokNativePose` 增加 `badgeScale` 与 `badgeOffsetY` 连续调制，让 INS 底栏及原生悬浮液态玻璃底栏的未读小红点与底栏文字、图标同步平滑缩放、跟随纵向位移并柔和淡隐淡显，修复 `syncDirectBadgeForTikTokState` 读取二值状态导致过渡中途闪现跳变；
+  - 将 TikTok 连续态的 `layoutCapsuleFrame` 解耦为纯宏观进度（不含瞬态橡皮筋形变 `deform/flex`），并在 INS/玻璃底栏增加亚像素脏检查跳帧；同时阻止快滑/动效期间同步调用 `[left/right layoutIfNeeded]` 并在 `DKProgressOffsetFlushDeferredLayout` 纳入 INS 底栏运动忙态保护，消除快滑个别视频时的掉帧与卡顿。
+- 扩展「显示听抖音按钮」关闭能力至原生风格与 Instagram 风格通用：在「播放页 › 画面与排版 › 互动按钮 › 显示方式」同步提供该开关（布局键序与搜索索引自动去重），并新增 `AWEPlayInteractionSingleSongMusicStyleView`（`updatePlayInteractionTitle:` / `didMoveToWindow`）及右侧栈布局刷新时的行显隐同步与模糊文案匹配，确保原生风格下也能稳定隐藏「听抖音」按钮并自动收拢占位。
+
 ## 3.3.4
 
 - 基于 3.3.2 稳定底栏基线重构发布（新包名 `Dye_3.3.4`，彻底避开旧 3.3.3 同名 dylib 缓存导致的重复加载）：

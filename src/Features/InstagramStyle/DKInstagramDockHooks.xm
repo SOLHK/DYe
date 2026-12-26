@@ -396,6 +396,7 @@ static void DKInsDockSyncAppearance(AWENormalModeTabBar *bar, BOOL animateSelect
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (!DKInstagramBottomDockActive() || !DKInsDockUsesTikTok()
                     || gInsTikTokCont.dragging || gInsTikTokCont.active
+                    || DKTabBarCollapseHasActiveFeedPan()
                     || gInsDockNativeCover || !gInsDockView.window) return;
                 if (gInsDeferredBarSync && gInsDouyinBar) DKInsDockSyncBar(gInsDouyinBar);
                 DKProgressOffsetFlushDeferredLayout();

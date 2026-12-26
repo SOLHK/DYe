@@ -288,6 +288,7 @@ static NSUInteger DKCollectSections(NSArray<DKSettingsSection *> *sections,
         for (id row in section.rows) {
             if ([row isKindOfClass:DKSettingsRow.class]) {
                 DKSettingsRow *spec = row;
+                if (spec.key.length && byIdentifier[spec.key]) continue;
                 AWESettingItemModel *item = DKSettingsBuildItem(spec.key);
                 if (!item) continue;
                 DKPrepareProbe(item);
