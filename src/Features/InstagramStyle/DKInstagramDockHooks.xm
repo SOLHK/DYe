@@ -390,9 +390,10 @@ static void DKInsDockSyncAppearance(AWENormalModeTabBar *bar, BOOL animateSelect
                                                velocity:gInsTikTokCont.velocity
                                                  deform:gInsTikTokCont.deform
                                                    flex:gInsTikTokCont.flex];
-        DKInsDockPublishTopIfChanged(stillActive == 0);
+        DKInsDockPublishTopIfChanged(!stillActive && !gInsTikTokCont.dragging);
         if (!stillActive) {
             DKInsDockPauseDisplayLink();
+            if (gInsTikTokCont.dragging) return;
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (!DKInstagramBottomDockActive() || !DKInsDockUsesTikTok()
                     || gInsTikTokCont.dragging || gInsTikTokCont.active
@@ -1246,6 +1247,7 @@ void DKInstagramDockUpdateTikTokDrag(CGFloat dx, CGFloat y, CGFloat velocityY,
     if (!gInsTikTokCont.dragging || !DKInstagramBottomDockActive() || !DKInsDockUsesTikTok()
         || gInsDockNativeCover || !gInsDockView.window) return;
     DKTikTokContinuousUpdateDrag(&gInsTikTokCont, (double)dx, (double)y, (double)velocityY);
+    if (!gInsTikTokCont.active) return;
     if (UIAccessibilityIsReduceMotionEnabled()) {
         gInsTikTokCont.progress = gInsTikTokCont.targetProgress;
         gInsTikTokCont.velocity = 0.0;

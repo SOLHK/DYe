@@ -6,6 +6,7 @@
 #import "DKVideoFullscreen.h"
 #import "DKVideoSwitchSpeed.h"
 #import "DKFeedImmersionGeometry.h"
+#import "DKHDRControls.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
 #import "DKUtils.h"
@@ -214,7 +215,7 @@ void DKVideoFeedSmoothScrollRefreshTables(void) {
 static BOOL DKFeedSmoothIsUserCoastProtected(UITableView *table) {
     if (!table) return NO;
     DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable(table, NO);
-    return (state.appliedCustomSwitchBypass && state.resolvingTarget)
+    return (state.appliedCustomSwitchBypass && (state.resolvingTarget || table.dragging))
         || (state.appliedNormalDeceleration && (state.resolvingTarget || table.dragging || table.decelerating));
 }
 
@@ -458,7 +459,9 @@ NSString *DKGlassFeedRowHeightStats(void) {
 
 - (void)setContentOffset:(CGPoint)contentOffset {
     DKFeedSmoothScrollState *state = NSThread.isMainThread ? DKFeedSmoothStateForTable(self, NO) : nil;
-    if (state.appliedNormalDeceleration && state.resolvingTarget && !((UITableView *)self).dragging
+    // The host may use either setter to snap while resolving the release target.
+    if (state.resolvingTarget && (state.appliedCustomSwitchBypass
+        || (state.appliedNormalDeceleration && !((UITableView *)self).dragging))
         && fabs(contentOffset.y - ((UITableView *)self).contentOffset.y) > 0.5) {
         return;
     }
@@ -793,6 +796,7 @@ static BOOL DKFeedPrewarmAndResolveCustomRelease(UITableView *table,
     state.resolvingTarget = YES;
     %orig;
     state.resolvingTarget = NO;
+    if (!decelerate && scrollView == self.tableView) DKHDRRebind();
 }
 
 - (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
@@ -801,6 +805,7 @@ static BOOL DKFeedPrewarmAndResolveCustomRelease(UITableView *table,
     state.resolvingTarget = YES;
     %orig;
     state.resolvingTarget = NO;
+    if (scrollView == self.tableView) DKHDRRebind();
 }
 
 - (void)scrollViewDidEndScrollingAnimation:(UIScrollView *)scrollView {
@@ -810,6 +815,7 @@ static BOOL DKFeedPrewarmAndResolveCustomRelease(UITableView *table,
         if (state) state.isMultiRowCoast = NO;
     }
     %orig;
+    if (scrollView == table) DKHDRRebind();
 }
 %end
 %end

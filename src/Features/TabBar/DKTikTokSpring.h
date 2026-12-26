@@ -46,8 +46,6 @@ static const double kDKTikTokCameraLagSec = 0.014;
 // Stepless continuous liquid-glass TikTok tracking constants (calibrated to Video 3 & liquidglass.onemorethink.dev):
 static const double kDKTikTokContinuousStrokePts = 100.0;
 static const double kDKTikTokContinuousCompactScaleY = 0.81;
-static const double kDKTikTokContinuousFollowResponse = 0.068;
-static const double kDKTikTokContinuousFollowDamping = 0.96;
 static const double kDKTikTokContinuousSettleResponse = 0.34;
 static const double kDKTikTokContinuousSettleDamping = 0.78;
 static const double kDKTikTokContinuousDeformResponse = 0.22;
@@ -989,9 +987,8 @@ static inline DKTikTokScrollTriggerResult DKTikTokScrollTriggerStep(DKTikTokScro
 //      downward window delta (dy > 0) ALWAYS expands/reveals toward 0.0.
 //   2. Zero reversal debt: targetProgress clamps to [0, 1]; boundary over-pull feeds a soft tanh
 //      rubber-band deform channel that releases immediately on reversal.
-//   3. Exact closed-form damped harmonic spring (matching liquidglass.onemorethink.dev stepSpring):
-//      tight zero-overshoot follow spring while dragging, organic liquid-glass settle spring on release,
-//      and a viscoelastic flex breathing channel.
+//   3. Sample the finger position once per presentation frame. Only the elastic details
+//      and the post-release settle use springs.
 //   4. Stepless continuous pose for BOTH capsule dimensions AND tab captions across p in [0, 1],
 //      with strict 1:1 icon aspect ratio at every frame.
 
@@ -1017,7 +1014,7 @@ typedef struct {
     int horizontalWake;      // 1 when currently driven by horizontal wake
     int compact;             // Committed logical compact state (0 = MAX, 1 = MIN)
     int expanding;           // 1 when last movement/target heads toward 0.0
-    int active;              // 1 while dragging or spring still in motion (controls displayLink pause)
+    int active;              // Needs another frame. A stationary drag keeps its anchor while paused.
 } DKTikTokContinuousState;
 
 // Soft asymptotic rubber-band past [lo, hi] (matching liquidglass.onemorethink.dev soft()).
@@ -1114,7 +1111,7 @@ static inline void DKTikTokContinuousBeginDrag(DKTikTokContinuousState *st, doub
     st->lastWindowY = y0;
     st->lastVelY = 0.0;
     st->recentDy = 0.0;
-    st->velocity *= 0.15;
+    st->velocity = 0.0;
     st->targetDeform = 0.0;
     st->dragging = 1;
     st->verticalLocked = 0;
@@ -1148,6 +1145,9 @@ static inline void DKTikTokContinuousUpdateDrag(DKTikTokContinuousState *st,
 
     dy = DKTikTokClamp(dy, -260.0, 260.0);
     if (fabs(dy) < 1e-6) return;
+    // A short lift-off wobble still moves the pose, but should not erase the
+    // direction evidence used below to reject an opposing velocity spike.
+    if (dy * st->recentDy < 0.0 && fabs(dy) >= 4.0) st->recentDy = 0.0;
     st->recentDy = st->recentDy * 0.60 + dy;
 
     // UIKit Y increases downward:
@@ -1175,13 +1175,7 @@ static inline void DKTikTokContinuousUpdateDrag(DKTikTokContinuousState *st,
     if (dy > 0.05) st->expanding = 1;
     else if (dy < -0.05) st->expanding = 0;
 
-    // Anti-inversion guard during rapid mid-drag reversals: immediately damp residual velocity
-    // pointing opposite to the new finger target so visual motion turns within 1 frame.
-    double err = st->targetProgress - st->progress;
-    if (st->velocity * err < -0.01) {
-        st->velocity *= 0.12;
-    }
-    st->active = 1;
+    if (st->progress != st->targetProgress || st->deform != st->targetDeform) st->active = 1;
 }
 
 // Continuous stepless horizontal wake while compact (expandFraction in [0, 1] maps progress 1.0 -> 0.0).
@@ -1226,6 +1220,8 @@ static inline int DKTikTokContinuousEndDrag(DKTikTokContinuousState *st, double 
         effVelY = 0.0;
     }
     double prevTargetDeform = st->targetDeform;
+    // Pan-ended can carry the final sample before the next display-link callback.
+    if (!forcedCancel && st->verticalLocked) st->progress = st->targetProgress;
 
     int wantCompact = st->compact;
     if (forcedCompact == 0 || forcedCompact == 1) {
@@ -1250,33 +1246,20 @@ static inline int DKTikTokContinuousEndDrag(DKTikTokContinuousState *st, double 
     st->targetProgress = goal;
     st->targetDeform = 0.0;
 
-    // Non-inverting release velocity handoff: never let residual or jitter velocity launch backwards.
-    double remain = goal - st->progress;
-    double fingerRate = DKTikTokClamp((-effVelY) / stroke, -6.0, 6.0);
-    if (fabs(remain) > 0.008) {
-        if (fingerRate * remain > 0.0) {
-            if (st->velocity * remain < 0.0) {
-                st->velocity = fingerRate * 0.65;
-            } else {
-                double aligned = fabs(fingerRate) > fabs(st->velocity)
-                    ? (st->velocity * 0.45 + fingerRate * 0.55)
-                    : st->velocity;
-                st->velocity = DKTikTokClamp(aligned, -6.5, 6.5);
-            }
-        } else if (st->velocity * remain < 0.0) {
-            st->velocity = 0.0;
-        }
-    } else {
-        st->velocity *= 0.25;
-        if (fabs(prevTargetDeform) > 0.04) {
-            double sameDirSpeed = wantCompact ? fmax(0.0, -effVelY) : fmax(0.0, effVelY);
-            double impulse = DKTikTokClamp(sameDirSpeed / 700.0, 0.0, 2.8);
-            st->deformVel += wantCompact ? impulse : -impulse;
-        }
-    }
-
     DKTikTokContinuousResolveSettleParams(fabs(effVelY), velocityAdaptive,
                                           &st->settleResponse, &st->settleDamping);
+    // Carry only velocity toward the goal. A near-complete flick must not launch
+    // a full-speed spring through an endpoint just a fraction of a point away.
+    double remain = goal - st->progress;
+    double fingerRate = -effVelY / stroke;
+    double limit = fmin(6.5, fabs(remain) * 6.283185307179586 / st->settleResponse);
+    st->velocity = fingerRate * remain > 0.0 ? DKTikTokClamp(fingerRate, -limit, limit) : 0.0;
+    if (fabs(remain) <= 0.008 && fabs(prevTargetDeform) > 0.04) {
+        double sameDirSpeed = wantCompact ? fmax(0.0, -effVelY) : fmax(0.0, effVelY);
+        double impulse = DKTikTokClamp(sameDirSpeed / 700.0, 0.0, 2.8);
+        st->deformVel += wantCompact ? impulse : -impulse;
+    }
+
     st->active = 1;
     return wantCompact;
 }
@@ -1306,17 +1289,20 @@ static inline void DKTikTokContinuousTriggerCompact(DKTikTokContinuousState *st,
     st->active = 1;
 }
 
-// Advances all continuous channels by dt seconds. Returns 1 while still animating/dragging, 0 once settled.
+// A zero return permits pausing the clock, including during a stationary hold.
 static inline int DKTikTokContinuousStep(DKTikTokContinuousState *st, double dt) {
-    if (!st) return 0;
-    if (!st->active && !st->dragging) return 0;
+    if (!st || !st->active) return 0;
     if (!isfinite(dt) || dt <= 0.0) return st->active ? 1 : 0;
     if (dt > 0.05) dt = 0.05;
 
-    double resp = st->dragging ? kDKTikTokContinuousFollowResponse : st->settleResponse;
-    double damp = st->dragging ? kDKTikTokContinuousFollowDamping : st->settleDamping;
-    DKTikTokStepScalarSpring(&st->progress, &st->velocity, st->targetProgress, resp, damp, dt);
-    st->progress = DKTikTokSoftRubberBand(st->progress, 0.0, 1.0, 0.065);
+    if (st->dragging) {
+        st->velocity = DKTikTokClamp((st->targetProgress - st->progress) / dt, -6.5, 6.5);
+        st->progress = st->targetProgress;
+    } else {
+        DKTikTokStepScalarSpring(&st->progress, &st->velocity, st->targetProgress,
+                                 st->settleResponse, st->settleDamping, dt);
+        st->progress = DKTikTokSoftRubberBand(st->progress, 0.0, 1.0, 0.065);
+    }
 
     double deformGoal = st->dragging ? st->targetDeform : 0.0;
     double deformResp = st->dragging ? 0.095 : kDKTikTokContinuousDeformResponse;
@@ -1329,16 +1315,15 @@ static inline int DKTikTokContinuousStep(DKTikTokContinuousState *st, double dt)
                              kDKTikTokContinuousFlexResponse, kDKTikTokContinuousFlexDamping, dt);
     st->flex = DKTikTokClamp(st->flex, -0.60, 0.60);
 
-    if (!st->dragging
-        && fabs(st->progress - st->targetProgress) <= 0.0004
+    if (fabs(st->progress - st->targetProgress) <= 0.0004
         && fabs(st->velocity) <= 0.004
-        && fabs(st->deform) <= 0.002
+        && fabs(st->deform - deformGoal) <= 0.002
         && fabs(st->deformVel) <= 0.012
         && fabs(st->flex) <= 0.002
         && fabs(st->flexVel) <= 0.012) {
         st->progress = st->targetProgress;
         st->velocity = 0.0;
-        st->deform = 0.0;
+        st->deform = deformGoal;
         st->deformVel = 0.0;
         st->flex = 0.0;
         st->flexVel = 0.0;

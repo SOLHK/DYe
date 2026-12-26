@@ -254,10 +254,6 @@ static void DKVideoSwitchStopNativeDecelerationIfNeeded(UITableView *table, DKVi
 
 - (void)ensureAndResumeDisplayLinkForTable:(UITableView *)table {
     [self prepareDisplayLinkForTable:table];
-    if (@available(iOS 15.0, *)) {
-        float lockedFPS = (float)MAX(60, DKRefreshRateTargetFPS((int)_screenFPS));
-        _displayLink.preferredFrameRateRange = CAFrameRateRangeMake(lockedFPS, lockedFPS, lockedFPS);
-    }
     _displayLink.paused = NO;
 }
 
@@ -617,15 +613,15 @@ static void DKVideoSwitchStopNativeDecelerationIfNeeded(UITableView *table, DKVi
     }
     DKRefreshRateRecordUIAnimationTimestamp(link.timestamp, _screenFPS);
     if (!_programmaticCall && table.decelerating) {
+        uint64_t gen = _transitionGeneration;
         DKVideoSwitchStopNativeDecelerationIfNeeded(table, self);
+        if (_transitionGeneration != gen) return;
     }
     CFTimeInterval frameStep = link.targetTimestamp - link.timestamp;
     if (!isfinite(frameStep) || frameStep < 0.002 || frameStep > 0.05) frameStep = 1.0 / _screenFPS;
-    if (_elapsed == 0.0) {
-        // Anchor tick 0 to exactly one display frame so release frame 0 never leaps 2 frames ahead.
-        _startTime = link.targetTimestamp - frameStep;
-    }
+    // Keep the actual release timestamp across native cell preparation.
     CFTimeInterval wall = link.targetTimestamp - _startTime;
+    if (_previousWall == 0.0) wall = DKVideoSwitchFirstWall(wall, frameStep);
     if (wall <= _previousWall) return;
     _elapsed = DKVideoSwitchAdvanceElapsed(_elapsed, _previousWall, wall, frameStep, _effectiveDur);
     _previousWall = wall;
@@ -641,6 +637,7 @@ static void DKVideoSwitchStopNativeDecelerationIfNeeded(UITableView *table, DKVi
         [self finishAtDestinationImmediately];
         return;
     }
+    if (DKVideoSwitchAtDestination(nextY - table.contentOffset.y, _displayScale)) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     _internalExpectedY = nextY;
@@ -675,6 +672,7 @@ static void DKVideoSwitchStopNativeDecelerationIfNeeded(UITableView *table, DKVi
     // Ensure UIKit's native deceleration is completely halted before releasing ownership so it
     // can never jump contentOffset back out on the frame after landing.
     DKVideoSwitchStopNativeDecelerationIfNeeded(table, self);
+    if (_transitionGeneration != gen) return;
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -1155,7 +1153,7 @@ BOOL DKVideoSwitchSpeedInterceptOffset(UITableView *table, CGPoint offset, BOOL 
         if ([table respondsToSelector:@selector(inUpdating)] && [table inUpdating]) return NO;
         return fabs(offset.y - table.contentOffset.y) > 0.01;
     }
-    if (driver.animating && (driver.internalSettingOffset || !driver.programmaticCall)) return YES;
+    if (driver.caughtByTouch || (driver.animating && (driver.internalSettingOffset || !driver.programmaticCall))) return YES;
     if (!DKCustomVideoSwitchSpeedEnabled() || !DKVideoSwitchIsEligiblePagingTable(table, table.delegate)) return NO;
     return DKVideoSwitchStartProgrammatic(table, offset);
 }
@@ -1163,7 +1161,7 @@ BOOL DKVideoSwitchSpeedInterceptOffset(UITableView *table, CGPoint offset, BOOL 
 BOOL DKVideoSwitchSpeedInterceptRow(UITableView *table, NSIndexPath *path) {
     if (!NSThread.isMainThread) return NO;
     DKVideoSwitchTableDriver *driver = DKVideoSwitchDriverForTable(table, NO);
-    if (driver.animating && (driver.internalSettingOffset || !driver.programmaticCall)) return YES;
+    if (driver.caughtByTouch || (driver.animating && (driver.internalSettingOffset || !driver.programmaticCall))) return YES;
     if (!path || !DKCustomVideoSwitchSpeedEnabled() || !DKVideoSwitchIsEligiblePagingTable(table, table.delegate)
         || path.section < 0 || path.section >= table.numberOfSections
         || path.row < 0 || path.row >= [table numberOfRowsInSection:path.section]) return NO;

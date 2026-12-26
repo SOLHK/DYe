@@ -3918,9 +3918,10 @@ static void DKGlassFinishFeedMotion(void) {
                                          gGlassTikTokCont.velocity,
                                          gGlassTikTokCont.deform,
                                          gGlassTikTokCont.flex);
-        DKGlassPublishDockTop(stillActive == 0);
+        DKGlassPublishDockTop(!stillActive && !gGlassTikTokCont.dragging);
         if (!stillActive) {
             DKGlassPauseFeedDisplayLink();
+            if (gGlassTikTokCont.dragging) return;
             NSUInteger session = gFeedSessionGeneration;
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (session != gFeedSessionGeneration || !gBar || !DKGlassUsesTikTok()
@@ -4298,6 +4299,7 @@ void DKGlassTabBarUpdateTikTokDrag(CGFloat dx, CGFloat y, CGFloat velocityY,
     (void)timestamp;
     if (!gGlassTikTokCont.dragging || !DKGlassUsesTikTok() || !gBar || gNativeCoverActive) return;
     DKTikTokContinuousUpdateDrag(&gGlassTikTokCont, (double)dx, (double)y, (double)velocityY);
+    if (!gGlassTikTokCont.active) return;
     if (UIAccessibilityIsReduceMotionEnabled()) {
         gGlassTikTokCont.progress = gGlassTikTokCont.targetProgress;
         gGlassTikTokCont.velocity = 0.0;

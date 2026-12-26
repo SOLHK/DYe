@@ -403,6 +403,56 @@ static void test_scroll_trigger_pretension_and_rebound(void) {
                 "Motion engine ownership enum distinguishes all interaction modes");
 }
 
+static void test_interactive_tracking_and_regrab(void) {
+    const double intervals[] = {1.0/120, 1.0/80, 1.0/60, 0.054, 0.084};
+    DKTikTokContinuousState st;
+    for (int dir = -1; dir <= 1; dir += 2) {
+        DKTikTokContinuousReset(&st, dir > 0);
+        DKTikTokContinuousBeginDrag(&st, 500);
+        double start = st.progress;
+        for (int i = 1; i <= 10; i++) {
+            DKTikTokContinuousUpdateDrag(&st, 0, 500 + dir * 7 * i, dir * 840);
+            DKTikTokContinuousStep(&st, intervals[(i - 1) % 5]);
+            expect_near(st.progress, start - dir * 0.07 * i, 1e-9, "tracking uses the latest displacement even after a hitch");
+        }
+        double before = st.progress;
+        DKTikTokContinuousUpdateDrag(&st, 0, 500 + dir * 68, -dir * 240);
+        DKTikTokContinuousStep(&st, 1.0/120);
+        expect_near(st.progress - before, dir * 0.02, 1e-9, "first reverse frame follows a 2pt movement");
+        for (int i = 0; i < 120; ++i) DKTikTokContinuousStep(&st, 1.0/120);
+        expect_cond(!st.active && st.dragging, "stationary hold pauses without ending the gesture");
+        DKTikTokContinuousUpdateDrag(&st, 0, 500 + dir * 80, dir * 900);
+        expect_cond(st.active, "motion after a hold wakes the clock");
+        DKTikTokContinuousEndDrag(&st, dir * 900, 1, -1, 0);
+        expect_near(st.progress, start - dir * 0.80, 1e-9, "lift before next refresh consumes the last sample");
+        DKTikTokContinuousStep(&st, 1.0/120);
+        before = st.progress;
+        DKTikTokContinuousBeginDrag(&st, 400);
+        DKTikTokContinuousUpdateDrag(&st, 0, 400 - dir * 3, -dir * 360);
+        DKTikTokContinuousStep(&st, 1.0/120);
+        expect_near(st.progress - before, dir * 0.03, 1e-9, "new gesture takes over the moving spring immediately");
+        DKTikTokContinuousReset(&st, dir > 0);
+        DKTikTokContinuousBeginDrag(&st, 500);
+        DKTikTokContinuousUpdateDrag(&st, 0, 500 + dir * 70, dir * 650);
+        DKTikTokContinuousStep(&st, 1.0/120);
+        DKTikTokContinuousUpdateDrag(&st, 0, 500 + dir * 68, -dir * 650);
+        expect_cond(DKTikTokContinuousEndDrag(&st, -dir * 650, 1, -1, 0) == (dir < 0),
+                    "2pt lift jitter and a velocity spike do not reverse the release");
+    }
+    DKTikTokContinuousReset(&st, 1);
+    DKTikTokContinuousBeginDrag(&st, 500);
+    DKTikTokContinuousUpdateHorizontalWake(&st, 0.42);
+    DKTikTokContinuousStep(&st, 1.0/120);
+    expect_near(st.progress, 0.58, 1e-9, "horizontal wake tracks the supplied fraction");
+    DKTikTokContinuousEndDrag(&st, 0, 0, 1, 1);
+    expect_cond(st.compact && !st.dragging, "cancel preserves the forced endpoint");
+    DKTikTokContinuousReset(&st, 0);
+    DKTikTokContinuousBeginDrag(&st, 500);
+    DKTikTokContinuousUpdateDrag(&st, 0, 401, -2500);
+    DKTikTokContinuousEndDrag(&st, -2500, 1, -1, 0);
+    expect_cond(st.velocity > 0 && st.velocity < 0.25, "last percent of a flick carries only a short settle");
+}
+
 static void test_continuous_stepless_direction_and_captions(void) {
     DKTikTokContinuousState st;
     DKTikTokContinuousReset(&st, 0);
@@ -536,6 +586,7 @@ int main(void) {
     test_liquid_pose_geometry_and_stagger();
     test_scroll_trigger_pretension_and_rebound();
     test_continuous_stepless_direction_and_captions();
+    test_interactive_tracking_and_regrab();
     printf("PASS: tiktok_spring_video2_test (%d checks)\n", g_checks);
     return 0;
 }

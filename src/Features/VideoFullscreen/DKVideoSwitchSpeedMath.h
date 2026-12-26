@@ -83,22 +83,14 @@ static inline double DKVideoSwitchInitialNormalizedSlope(double offsetVelPtsPerS
         // Programmatic scroll (e.g. auto-play next video): symmetric smoothstep S-curve (p'(0) = 0, p'(1) = 0).
         return 0.0;
     }
-    if (!isfinite(deltaY) || fabs(deltaY) <= 0.5 || !isfinite(effectiveDuration) || effectiveDuration <= 0.0001) {
-        return 1.50;
-    }
+    if (!isfinite(deltaY) || fabs(deltaY) <= 0.5 || !isfinite(effectiveDuration) || effectiveDuration <= 0.0001)
+        return 0.0;
     double alignedVel = (deltaY > 0.0) ? offsetVelPtsPerSec : -offsetVelPtsPerSec;
     if (!isfinite(alignedVel) || alignedVel < 0.0) alignedVel = 0.0;
 
-    // Unified pure-deceleration slope band across all durations (0.01s..3.00s) and flick speeds:
-    // keeps s0 strictly in [1.70, 2.00] (always > 1.50 so p''(u) < 0 everywhere: zero mid-air
-    // acceleration on gentle lifts, zero brake-wall / slow-tail crawl on brisk flicks, and a
-    // consistent silky-smooth glide rate across consecutive up/down video switches).
-    double rawSlope = alignedVel * effectiveDuration / fabs(deltaY);
-    double baseSlope = 1.85;
-    double s0 = baseSlope + 0.15 * tanh((rawSlope - baseSlope) / 0.90);
-    if (s0 < 1.70) return 1.70;
-    if (s0 > 2.00) return 2.00;
-    return s0;
+    // Match the finger's velocity at handoff. A held or reversing drag starts
+    // from rest. Bound fast flicks below the cubic's flat-tail limit of 3.
+    return fmin(2.5, alignedVel * effectiveDuration / fabs(deltaY));
 }
 
 // Exact CAMediaTimingFunction control points matching DKVideoSwitchInterpolateProgress identically.
@@ -113,9 +105,8 @@ static inline void DKVideoSwitchBezierControlPoints(double initialSlope,
     if (c2y) *c2y = 1.0f;
 }
 
-// Fallback CADisplayLink clock advance (used only for rare multi-page jumps or when CA animation is unavailable):
-// follows presentation clock across 60/80/120Hz cadence and single VRR transitions, while gently amortizing
-// >=3-frame main-thread stalls instead of snapping multiple frames at once.
+// Track presentation time across refresh-rate changes. Spread stalls over
+// several frames. Keep the short-gap response and cap longer gaps at 2.25 frames.
 static inline double DKVideoSwitchAdvanceElapsed(double elapsed, double previousWall, double wall,
                                                   double frameStep, double duration) {
     if (wall <= previousWall) return elapsed;
@@ -128,7 +119,7 @@ static inline double DKVideoSwitchAdvanceElapsed(double elapsed, double previous
         maxAdvance = wall - elapsed;
     } else {
         double backlog = fmax(0.0, wall - elapsed - step * 1.60);
-        maxAdvance = step * 1.60 + backlog * 0.20;
+        maxAdvance = fmin(step * 2.25, step * 1.60 + backlog * 0.20);
     }
     return fmin(duration, fmin(wall, elapsed + maxAdvance));
 }

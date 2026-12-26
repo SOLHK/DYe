@@ -3,12 +3,15 @@
 #import "DKKeys.h"
 #import "DKMediaSaveRuntime.h"
 #import "DKSmartClean.h"
+#import "DKVideoFeedTable.h"
+#import "DKVideoSwitchSpeed.h"
 #import <AVFoundation/AVFoundation.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <Metal/MTLPixelFormat.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <objc/message.h>
+#import <objc/runtime.h>
 
 static __weak UIViewController *sPage;
 static __weak id sModel;
@@ -46,10 +49,17 @@ static BOOL DKFlag(id owner, SEL sel) {
 
 static id DKSafeValue(id obj, NSString *key) {
     if (!obj || !key.length) return nil;
+    if ([obj isKindOfClass:NSDictionary.class]) return [obj objectForKey:key];
     SEL sel = NSSelectorFromString(key);
-    if (DKMediaMethod([obj class], sel, "@")) {
+    Class cls = [obj class];
+    if (DKMediaMethod(cls, sel, "@")) {
         return ((id (*)(id, SEL))objc_msgSend)(obj, sel);
     }
+    // Player and bitrate model variants only implement some of these keys.
+    // Keep KVC boxing for scalars and backing ivars without throwing on every miss.
+    if (!class_getInstanceMethod(cls, sel)
+        && !class_getInstanceVariable(cls, key.UTF8String)
+        && !class_getInstanceVariable(cls, [@"_" stringByAppendingString:key].UTF8String)) return nil;
     @try {
         return [obj valueForKey:key];
     } @catch (__unused NSException *e) {
@@ -590,7 +600,16 @@ static void DKRecordHDRTimelineIfChanged(void) {
 }
 
 static void DKRefresh(void) {
-    if (sMask != 0) DKRecoverActivePageIfNeeded();
+    if (sMask) {
+        // Keep the last table across the gap between outgoing and incoming cells.
+        // Landing and the existing playback timer both re-read the current page.
+        static __weak UITableView *lastTable;
+        UIView *view = sPage.viewIfLoaded;
+        if (view.window) lastTable = (UITableView *)DKFeedTableForView(view);
+        UITableView *table = lastTable;
+        if (table.window && (table.dragging || table.decelerating || DKVideoSwitchSpeedIsAnimatingTable(table))) return;
+        DKRecoverActivePageIfNeeded();
+    }
     UIViewController *page = sPage;
     if (!page || !sMask || !page.viewIfLoaded.window || !sModel) {
         if (!sMask) {
@@ -615,12 +634,16 @@ static void DKRefresh(void) {
 
 // 控件切换在一次布局中可能连续触发，合并同轮刷新。执行时重新取当前页面和模型。
 void DKHDRRebind(void) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ DKHDRRebind(); });
+        return;
+    }
     static BOOL pending;
     if (pending || !sMask) return;
     pending = YES;
     dispatch_async(dispatch_get_main_queue(), ^{
-        pending = NO;
         if (sMask) DKRefresh();
+        pending = NO;
     });
 }
 
@@ -646,7 +669,6 @@ static void DKEnsureLifecycleObserver(void) {
 static void DKApplyOptions(void) {
     DKEnsureLifecycleObserver();
     DKHDRRestoreColors();
-    if (sMask) DKRecoverActivePageIfNeeded();
     DKRefresh();
     if (sMask && !sTimer) {
         // 低频兜底状态巡检（不逐帧刷屏），及时捕获播放中 EDR headroom 爬升与弹层关闭。
@@ -684,13 +706,15 @@ void DKHDRAppear(UIViewController *page) {
     if (!page.viewIfLoaded.window || !DKFlag(page, @selector(isDisplaying)) || DKFlag(page, @selector(isPreload))) return;
     id model = DKObject(page, @selector(model));
     if (!model) return;
-    if (sPage == page && sModel == model && (sTimer || !sMask)) {
-        if (sMask) DKHDRRebind();
-        return;
+    if (sPage != page || sModel != model) {
+        DKHDRRestoreColors();
+        sLastFactor = 1.0;
+        sPage = page;
+        sModel = model;
     }
-    sPage = page;
-    sModel = model;
-    DKHDROptionsChanged();
+    // Options are installed at startup and refreshed by the settings handlers.
+    // setIsDisplaying:, didDisplay and viewDidAppear can all arrive in one turn.
+    DKHDRRebind();
 }
 
 void DKHDREnd(UIViewController *page) {

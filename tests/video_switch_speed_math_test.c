@@ -67,7 +67,8 @@ static void test_release_and_programmatic_curves(void) {
         double dur = durations[d];
         for (size_t v = 0; v < sizeof(releaseVels) / sizeof(releaseVels[0]); v++) {
             double s0 = DKVideoSwitchInitialNormalizedSlope(releaseVels[v], 820.0, dur, 1);
-            check_true(s0 >= 1.70 - 1e-9 && s0 <= 2.00 + 1e-9, "initial slope stays inside unified pure-deceleration [1.70, 2.00] band");
+            check_near(s0 * 820.0 / dur, fmin(releaseVels[v], 2.5 * 820.0 / dur), 1e-7,
+                       "initial velocity matches the release up to the monotone glide limit");
             check_near(DKVideoSwitchInterpolateProgress(0.0, s0, 0), 0.0, 1e-9, "starts at exact 0.0");
             check_near(DKVideoSwitchInterpolateProgress(1.0, s0, 0), 1.0, 1e-9, "lands at exact 1.0");
 
@@ -85,7 +86,8 @@ static void test_release_and_programmatic_curves(void) {
                 double p = DKVideoSwitchInterpolateProgress(u, s0, 0);
                 double dp = p - prev;
                 check_true(p > prev && p <= 1.0 + 1e-12, "strictly monotonic Hermite cubic without overshoot");
-                check_true(dp <= prevStep + 1e-12, "pure deceleration from frame 1 across every flick speed and duration");
+                if (s0 >= 1.5 || u >= 0.51)
+                    check_true(dp <= prevStep + 1e-12, "fast flicks decelerate throughout, gentle lifts slow down by midpoint");
                 // Verify exact identity with CoreAnimation cubic Bezier control points.
                 double bx = 3.0 * om * om * u * (double)c1x + 3.0 * om * u * u * (double)c2x + u * u * u;
                 double by = 3.0 * om * om * u * (double)c1y + 3.0 * om * u * u * (double)c2y + u * u * u;
@@ -103,19 +105,20 @@ static void test_release_and_programmatic_curves(void) {
         }
     }
 
-    // Verify unified smooth glide consistency across gentle vs brisk releases at 0.50s
-    // (no mid-air acceleration on slow lifts, no brake-wall crawl on fast flicks).
+    // Gentle lifts no longer launch at the same speed as a fast flick.
     double sSlow = DKVideoSwitchInitialNormalizedSlope(200.0, 820.0, 0.50, 1);
     double sMid = DKVideoSwitchInitialNormalizedSlope(1200.0, 820.0, 0.50, 1);
     double sFast = DKVideoSwitchInitialNormalizedSlope(4500.0, 820.0, 0.50, 1);
-    check_true(sSlow >= 1.70 && sSlow < sMid && sMid < sFast && sFast <= 2.00,
-               "slope varies gently and monotonically inside unified [1.70, 2.00] band");
-    double pMidSlow = DKVideoSwitchInterpolateProgress(0.50, sSlow, 0);
-    double pMidFast = DKVideoSwitchInterpolateProgress(0.50, sFast, 0);
-    check_true(fabs(pMidFast - pMidSlow) < 0.045,
-               "midpoint progress stays tightly unified across gentle and brisk releases");
+    check_true(sSlow > 0 && sSlow < sMid && sMid < sFast && sFast <= 2.50,
+               "the release speed distinguishes light, medium and fast flicks");
+    double held = DKVideoSwitchInitialNormalizedSlope(0, 820, 0.45, 1);
+    check_near(held, 0.0, 1e-9, "hold then release starts from rest");
+    check_near(DKVideoSwitchInitialNormalizedSlope(-800, 820, 0.45, 1), 0.0, 1e-9,
+               "return to the same row does not inject the opposite flick velocity");
+    check_true(820 * DKVideoSwitchInterpolateProgress(1.0 / (120 * 0.45), held, 0) < 1.0,
+               "a stationary lift cannot jump tens of points on its first frame");
 
-    // Verify C-infinity continuity across every 0.01s duration step (0.05s..3.00s).
+    // Verify continuity across every 0.01s duration step (0.05s..3.00s).
     double prevMid = DKVideoSwitchInterpolateProgress(0.5, DKVideoSwitchInitialNormalizedSlope(1500.0, 820.0, 0.05, 1), 0);
     for (int cs = 6; cs <= 300; cs++) {
         double dur = (double)cs * 0.01;
@@ -155,6 +158,9 @@ static void test_release_deadlines(void) {
     check_near(DKVideoSwitchAdvanceElapsed(0, 0, stalled, frame, 0.45), 1.84 * frame, 1e-9,
                "larger >2-frame preload stall is smoothly amortized instead of jumping");
     check_near(DKVideoSwitchFirstWall(0, frame), 0.5 * frame, 1e-9, "imminent deadline starts moving");
+    double late = DKVideoSwitchAdvanceElapsed(0.05, 0.05, 0.05 + 0.084, frame, 0.45);
+    check_true(late > 0.05 + frame && late <= 0.05 + frame * 2.25,
+               "84ms feed hitch does not produce an unbounded catch-up step");
     check_near(DKVideoSwitchAdvanceElapsed(0.039, 0.04, 0.04 + frame, frame, 0.45),
                0.04 + frame, 1e-9, "repay a subframe remainder on the next frame");
     for (int sign = -1; sign <= 1; sign += 2) {
@@ -172,9 +178,8 @@ static void test_bidirectional_release_timing(void) {
         for (int speed = 0; speed <= 2400; speed += 600) {
             double slope = DKVideoSwitchInitialNormalizedSlope(speed * direction, delta, duration, 1);
             double startVelocity = DKVideoSwitchInterpolateProgress(1e-7, slope, 0) * delta / (duration * 1e-7);
-            double expectedSpeed = slope * fabs(delta) / duration;
-            check_near(startVelocity, direction * expectedSpeed, 0.05, "release matches unified curve velocity in both directions");
-            check_true(slope >= 1.70 - 1e-9 && slope <= 2.00 + 1e-9, "bidirectional release slope stays in unified band");
+            check_near(startVelocity, direction * speed, 0.05, "both directions inherit the actual release velocity");
+            check_true(slope >= 0.0 && slope <= 2.50, "bidirectional release slope stays monotone");
         }
         double s = DKVideoSwitchInitialNormalizedSlope(2400 * direction, delta, duration, 1);
         for (int hz = 60; hz <= 120; hz += 60) {

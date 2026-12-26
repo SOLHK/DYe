@@ -10,6 +10,7 @@
 #import "DKProgressOffset.h"
 #import "DKSmartClean.h"
 #import "DKVideoFullscreen.h"
+#import "DKVideoSwitchSpeed.h"
 #import "DKVideoQualityRuntime.h"
 #import "DouyinHeaders.h"
 
@@ -117,6 +118,9 @@ static void DKFeedPageVisible(AWEPlayInteractionViewController *page) {
 static void DKFeedScrollSettled(AWEFeedTableViewController *owner, UIScrollView *scroll) {
     UITableView *table = owner.tableView;
     if (table == scroll) {
+        // UIKit can signal the end of deceleration while the custom glide
+        // still owns this table. Only the final landing should refresh the HUD.
+        if (DKVideoSwitchSpeedIsAnimatingTable(table)) return;
         DKInsScheduleAvatarPrewarm(owner);
         DKProgressOffsetFeedDidScroll(table, YES);
     }
