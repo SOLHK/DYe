@@ -31,6 +31,10 @@
 - (void)layoutWithSize:(CGSize)size;
 @end
 
+@interface AWEPlayInteractionSingleSongMusicStyleView : UIView
+- (void)updatePlayInteractionTitle:(id)title;
+@end
+
 @interface AWEMusicCoverButton : UIButton
 @end
 

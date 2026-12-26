@@ -122,6 +122,7 @@ static BOOL DKVideoSwitchIsEligiblePagingTable(UITableView *table, id delegate) 
              isProgrammatic:(BOOL)isProgrammatic
                    delegate:(id)delegate;
 - (void)cancelActiveTransition;
+- (void)cancelActiveTransitionForNewDrag:(BOOL)newDrag;
 @end
 
 static void DKVideoSwitchStopNativeDecelerationIfNeeded(UITableView *table, DKVideoSwitchTableDriver *driver) {
