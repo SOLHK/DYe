@@ -1,14 +1,6 @@
 #pragma once
 #include <math.h>
 
-// Unified exact Hermite cubic Bezier curve:
-//   P0=(0,0), P1=(1/3, s0/3), P2=(2/3, 1), P3=(1,1)
-// Because x(s) === s identically, CAMediaTimingFunction(1/3, s0/3, 2/3, 1) on the
-// CoreAnimation Render Server matches p(u) = u * (s0 + u * ((3 - 2*s0) + u * (s0 - 2)))
-// to machine precision. Strictly monotonic with zero overshoot for all s0 in [0, 3],
-// p'(0) = s0, p'(1) = 0; pure deceleration for s0 >= 1.5, smooth catch-up for slow
-// lifts (s0 < 1.5), and symmetric smoothstep S-curve (s0 = 0) for programmatic switches.
-
 #define DK_VIDEO_SWITCH_MIN_CS      0L
 #define DK_VIDEO_SWITCH_MAX_CS      300L
 #define DK_VIDEO_SWITCH_DEFAULT_CS  45L
@@ -75,66 +67,11 @@ static inline double DKVideoSwitchCancelReturnDuration(double configuredSeconds,
     return rel;
 }
 
-static inline double DKVideoSwitchInitialNormalizedSlope(double offsetVelPtsPerSec,
-                                                         double deltaY,
-                                                         double effectiveDuration,
-                                                         int isGestureRelease) {
-    if (!isGestureRelease) {
-        // Programmatic scroll (e.g. auto-play next video): symmetric smoothstep S-curve (p'(0) = 0, p'(1) = 0).
-        return 0.0;
-    }
-    if (!isfinite(deltaY) || fabs(deltaY) <= 0.5 || !isfinite(effectiveDuration) || effectiveDuration <= 0.0001)
-        return 0.0;
-    double alignedVel = (deltaY > 0.0) ? offsetVelPtsPerSec : -offsetVelPtsPerSec;
-    if (!isfinite(alignedVel) || alignedVel < 0.0) alignedVel = 0.0;
-
-    // Match the finger's velocity at handoff. A held or reversing drag starts
-    // from rest. Bound fast flicks below the cubic's flat-tail limit of 3.
-    return fmin(2.5, alignedVel * effectiveDuration / fabs(deltaY));
-}
-
-// Exact CAMediaTimingFunction control points matching DKVideoSwitchInterpolateProgress identically.
-static inline void DKVideoSwitchBezierControlPoints(double initialSlope,
-                                                    int programmatic,
-                                                    float *c1x, float *c1y,
-                                                    float *c2x, float *c2y) {
-    double s0 = programmatic ? 0.0 : (isfinite(initialSlope) ? fmin(3.0, fmax(0.0, initialSlope)) : 1.5);
-    if (c1x) *c1x = (float)(1.0 / 3.0);
-    if (c1y) *c1y = (float)(s0 / 3.0);
-    if (c2x) *c2x = (float)(2.0 / 3.0);
-    if (c2y) *c2y = 1.0f;
-}
-
-// Track presentation time across refresh-rate changes. Spread stalls over
-// several frames. Keep the short-gap response and cap longer gaps at 2.25 frames.
-static inline double DKVideoSwitchAdvanceElapsed(double elapsed, double previousWall, double wall,
-                                                  double frameStep, double duration) {
-    if (wall <= previousWall) return elapsed;
-    double dt = wall - previousWall;
-    if (wall >= duration && dt >= 0.25) return duration;
-    double step = (isfinite(frameStep) && frameStep > 0.002 && frameStep <= 0.05) ? frameStep : (1.0 / 120.0);
-    double directWindow = step * 2.05;
-    double maxAdvance;
-    if (dt <= directWindow && (previousWall - elapsed) <= step * 0.25) {
-        maxAdvance = wall - elapsed;
-    } else {
-        double backlog = fmax(0.0, wall - elapsed - step * 1.60);
-        maxAdvance = fmin(step * 2.25, step * 1.60 + backlog * 0.20);
-    }
-    return fmin(duration, fmin(wall, elapsed + maxAdvance));
-}
-
-static inline double DKVideoSwitchInterpolateProgress(double u, double initialSlope, int programmatic) {
-    if (!isfinite(u) || u <= 0.0) return 0.0;
-    if (u >= 1.0) return 1.0;
-    double s0 = programmatic ? 0.0 : (isfinite(initialSlope) ? fmin(3.0, fmax(0.0, initialSlope)) : 1.5);
-    return u * (s0 + u * ((3.0 - 2.0 * s0) + u * (s0 - 2.0)));
-}
-
-// Keep the actual release clock through host preloading and late first callbacks.
-// Advance at least half a refresh interval if the first deadline is imminent.
-static inline double DKVideoSwitchFirstWall(double wall, double frameStep) {
-    return fmax(0.5 * frameStep, wall);
+// The release velocity chooses the row, never the pace. Both the table and
+// the presentation layer follow the same linear timeline, with no catch-up phase.
+static inline double DKVideoSwitchLinearProgress(double elapsed, double duration) {
+    if (duration <= 0.0 || elapsed >= duration) return 1.0;
+    return fmax(0.0, elapsed / duration);
 }
 
 // Avoid sending several identical pixel positions while waiting to notify the player.
