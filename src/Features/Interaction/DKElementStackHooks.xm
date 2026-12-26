@@ -8,9 +8,11 @@
 //
 
 #import "DouyinHeaders.h"
+#import "DKElementRowHiding.h"
 #import "DKInfoAppearance.h"
 #import "DKInfoLongPressCopy.h"
 #import "DKInteractionAppearance.h"
+#import "DKKeys.h"
 #import "DKPlaybackClean.h"
 #import "DKProgressOffset.h"
 #import "DKPublishInfo.h"
@@ -49,7 +51,10 @@
 
 - (void)layoutSubviews {
     // 行的显隐在布局前落定，栈按最终的可见行排布一次。
-    DKSmartCleanPerformLayoutPass(self, ^{ DKPlaybackCleanApplyStack(self); });
+    DKSmartCleanPerformLayoutPass(self, ^{
+        DKPlaybackCleanApplyStack(self);
+        DKInteractionAppearancePrepareStack(self);
+    });
     %orig;
     CGFloat overflow = DKProgressHUDOverflow(self, CGRectGetMaxY(DKAdjustLayoutFrame(self)));
     if (overflow > 0.0) {
@@ -105,6 +110,11 @@
     UIView *stack = self.superview;
     if ([stack isKindOfClass:%c(AWEElementStackView)]) {
         DKPlaybackCleanRowDidLayout(self);
+        if (DKPrefBool(DKKeyRightListenButton)) {
+            BOOL wasHidden = self.isHidden;
+            DKElementRowSync(self);
+            if (self.isHidden != wasHidden) [stack setNeedsLayout];
+        }
         DKProgressOffsetRowDidLayout(stack);
     }
 }

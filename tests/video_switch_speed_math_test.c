@@ -152,11 +152,70 @@ static void test_last_frame_handoff(void) {
                "instant mode has no additional display wait");
 }
 
+static void test_smooth_cushioned_landing_and_straddle(void) {
+    // 1. Exact RenderServer Bezier equivalence (x(u) === u, p'(1) == 0, p''(u) < 0 across [0, 1]):
+    const double slopes[] = {
+        DK_VIDEO_SWITCH_BASE_SLOPE,
+        2.05,
+        DK_VIDEO_SWITCH_MAX_SLOPE
+    };
+    for (size_t s = 0; s < sizeof(slopes) / sizeof(slopes[0]); s++) {
+        double s0 = slopes[s];
+        float c1x = 0, c1y = 0, c2x = 0, c2y = 0;
+        DKVideoSwitchBezierControlPoints(s0, &c1x, &c1y, &c2x, &c2y);
+        check_near(c1x, 1.0 / 3.0, 1e-6, "Bezier c1x == 1/3 gives exact x(u) === u identity");
+        check_near(c2x, 2.0 / 3.0, 1e-6, "Bezier c2x == 2/3 gives exact x(u) === u identity");
+        check_near(c2y, 1.0, 1e-6, "Bezier c2y == 1 gives p'(1) == 0 zero-jolt landing");
+
+        check_near(DKVideoSwitchSmoothProgress(0.0, 0.45, s0), 0.0, 1e-12, "starts at 0");
+        check_near(DKVideoSwitchSmoothProgress(0.45, 0.45, s0), 1.0, 1e-12, "lands exactly at 1");
+
+        double prevP = 0.0;
+        double prevStep = 1e9;
+        const int N = 120;
+        for (int i = 1; i <= N; i++) {
+            double u = (double)i / (double)N;
+            double p = DKVideoSwitchSmoothProgress(u * 0.45, 0.45, s0);
+            double oneMinus = 1.0 - u;
+            double bezY = 3.0 * oneMinus * oneMinus * u * (s0 / 3.0)
+                        + 3.0 * oneMinus * u * u * 1.0
+                        + u * u * u;
+            check_near(p, bezY, 1e-12, "CPU polynomial matches GPU RenderServer Bezier identically");
+            double step = p - prevP;
+            check_true(step > 0.0, "progress is strictly monotonic increasing");
+            check_true(step <= prevStep + 1e-12, "gesture glide decelerates monotonically with zero mid-way speedup");
+            prevP = p;
+            prevStep = step;
+        }
+        // Final 120Hz frame step at u -> 1 is cushioned (< 1/6 of linear step), eliminating sudden wall-stop jolt:
+        check_true(prevStep < (1.0 / (double)N) * 0.16, "final frame touches bottom softly with zero sudden stop");
+    }
+
+    // 2. Slope resolver bounds gentle releases and fast flicks cleanly:
+    check_near(DKVideoSwitchResolveInitialSlope(200.0, 800.0, 0.40, 0),
+               DK_VIDEO_SWITCH_BASE_SLOPE, 1e-9, "gentle release uses monotonic ease-out base slope");
+    check_near(DKVideoSwitchResolveInitialSlope(4200.0, 800.0, 0.40, 0),
+               2.10, 1e-9, "fast flick matches finger velocity into glide");
+    check_near(DKVideoSwitchResolveInitialSlope(9000.0, 800.0, 0.40, 0),
+               DK_VIDEO_SWITCH_MAX_SLOPE, 1e-9, "extreme flick clamps below flat-tail limit");
+    check_near(DKVideoSwitchResolveInitialSlope(0.0, 956.0, 0.45, 1),
+               DK_VIDEO_SWITCH_PROGRAMMATIC_SLOPE, 1e-9, "programmatic switch eases in gently from rest");
+
+    // 3. Fast consecutive swipe catching an in-flight transition mid-screen (straddling row 0 & row 1 at y=500..650):
+    check_true(DKVideoSwitchResolveStraddlingRow(0, 8, 0.0, 956.0, 500.0, 620.0, 1800.0) == 1,
+               "fast swipe while straddling rows 0 & 1 completes into row 1 instead of skipping to row 2");
+    check_true(DKVideoSwitchResolveStraddlingRow(0, 8, 0.0, 956.0, 500.0, 620.0, 180.0) == 1,
+               "gentle upward drag while past midpoint lands forward on row 1 instead of snapping back to row 0");
+    check_true(DKVideoSwitchResolveStraddlingRow(0, 8, 0.0, 956.0, 500.0, 420.0, -700.0) == 0,
+               "downward reversal flick while straddling rows 0 & 1 returns cleanly to row 0");
+}
+
 int main(void) {
     test_centisecond_range_and_001_resolution();
     test_linear_pace();
     test_missed_callbacks_and_regrab();
     test_last_frame_handoff();
+    test_smooth_cushioned_landing_and_straddle();
     if (gFailures > 0) {
         fprintf(stderr, "video_switch_speed_math_test FAILED (%d/%d failed)\n", gFailures, gChecks);
         return 1;

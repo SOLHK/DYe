@@ -16,6 +16,7 @@
 #import "DouyinHeaders.h"
 #import "DKAdjustRange.h"
 #import "DKKeys.h"
+#import "DKProgressOffset.h"
 #import "DKProgressTime.h"
 #import "DKSmartClean.h"
 #import "DKSmartCleanChrome.h"
@@ -126,11 +127,57 @@ static BOOL DKInteractionTextIsListenDouyin(NSString *text) {
     return [text isKindOfClass:NSString.class] && [text containsString:@"听抖音"];
 }
 
+static BOOL DKInteractionClassNameIsListenFeed(UIView *view) {
+    if (!view) return NO;
+    NSString *clsName = NSStringFromClass(view.class);
+    return [clsName isEqualToString:@"AWEPlayInteractionListenFeedView"]
+        || [clsName containsString:@"ListenFeed"]
+        || [clsName containsString:@"ListenDouyin"];
+}
+
+static BOOL DKInteractionSubtreeHasListenFeedClass(UIView *view, NSUInteger depth) {
+    if (!view || depth > 5) return NO;
+    if (DKInteractionClassNameIsListenFeed(view)) return YES;
+    for (UIView *sub in view.subviews) {
+        if (DKInteractionSubtreeHasListenFeedClass(sub, depth + 1)) return YES;
+    }
+    return NO;
+}
+
 static BOOL DKInteractionContainsListenLabel(UIView *view, NSUInteger depth) {
-    if (!view || depth > 4) return NO;
+    if (!view || depth > 7) return NO;
     if (depth > 0 && (view.hidden || view.alpha < .01)) return NO;
+    if (DKInteractionClassNameIsListenFeed(view)) return YES;
     if (DKInteractionTextIsListenDouyin(view.accessibilityLabel)) return YES;
-    if ([view isKindOfClass:UILabel.class] && DKInteractionTextIsListenDouyin(((UILabel *)view).text)) return YES;
+    if ([view isKindOfClass:UILabel.class]) {
+        UILabel *lbl = (UILabel *)view;
+        if (DKInteractionTextIsListenDouyin(lbl.text)
+            || DKInteractionTextIsListenDouyin(lbl.attributedText.string)) {
+            return YES;
+        }
+    } else if ([view isKindOfClass:UIButton.class]) {
+        UIButton *btn = (UIButton *)view;
+        if (DKInteractionTextIsListenDouyin(btn.currentTitle)
+            || DKInteractionTextIsListenDouyin(btn.titleLabel.text)) {
+            return YES;
+        }
+    } else {
+        if ([view respondsToSelector:@selector(text)]) {
+            id rawText = [(id)view text];
+            if (DKInteractionTextIsListenDouyin(rawText)) return YES;
+        }
+        if ([view respondsToSelector:@selector(attributedText)]) {
+            id attr = [(id)view attributedText];
+            if ([attr isKindOfClass:NSAttributedString.class]
+                && DKInteractionTextIsListenDouyin(((NSAttributedString *)attr).string)) {
+                return YES;
+            }
+        }
+    }
+    if ([view isKindOfClass:UIVisualEffectView.class]) {
+        UIView *content = ((UIVisualEffectView *)view).contentView;
+        if (content && DKInteractionContainsListenLabel(content, depth + 1)) return YES;
+    }
     for (UIView *child in view.subviews) {
         if (DKInteractionContainsListenLabel(child, depth + 1)) return YES;
     }
@@ -138,27 +185,39 @@ static BOOL DKInteractionContainsListenLabel(UIView *view, NSUInteger depth) {
 }
 
 static BOOL DKListenSurface(UIView *view) {
-    if (DKInteractionIsClass(view, @"AWEPlayInteractionListenFeedView")) return YES;
-    if (!DKInteractionIsClass(view, @"AWEPlayInteractionSingleSongMusicStyleView")) return NO;
-    id listenTitle = DKInteractionValue(view, @"listenTitleLabel");
-    if ([listenTitle isKindOfClass:UILabel.class] && !((UILabel *)listenTitle).hidden
-        && DKInteractionTextIsListenDouyin(((UILabel *)listenTitle).text)) {
-        return YES;
+    if (!view) return NO;
+    if (DKInteractionClassNameIsListenFeed(view)) return YES;
+    if (DKInteractionContainsVisibleClass(view, @"AFDCancelMuteAwemeView")) return NO;
+    if (DKInteractionIsClass(view, @"AWEPlayInteractionSingleSongMusicStyleView")) {
+        id listenTitle = DKInteractionValue(view, @"listenTitleLabel");
+        if ([listenTitle isKindOfClass:UILabel.class] && !((UILabel *)listenTitle).hidden
+            && DKInteractionTextIsListenDouyin(((UILabel *)listenTitle).text)) {
+            return YES;
+        }
+        id playLabel = DKInteractionValue(view, @"playInteractionLabel");
+        if ([playLabel isKindOfClass:UILabel.class] && !((UILabel *)playLabel).hidden
+            && DKInteractionTextIsListenDouyin(((UILabel *)playLabel).text)) {
+            return YES;
+        }
+        return DKInteractionContainsListenLabel(view, 0);
     }
-    id playLabel = DKInteractionValue(view, @"playInteractionLabel");
-    if ([playLabel isKindOfClass:UILabel.class] && !((UILabel *)playLabel).hidden
-        && DKInteractionTextIsListenDouyin(((UILabel *)playLabel).text)) {
-        return YES;
+    if (DKInteractionIsClass(view, @"AWEPlayInteractionMusicView")
+        || DKInteractionContainsClass(view, @"AWEMusicCoverButton")) {
+        return DKInteractionContainsListenLabel(view, 0);
     }
-    return DKInteractionContainsListenLabel(view, 0);
+    return NO;
 }
 
 static void DKListenSyncParentElementRow(UIView *view) {
     UIView *row = view.superview;
     while (row && ![row isKindOfClass:%c(AWEBaseElementView)]) row = row.superview;
-    if (row) {
-        DKElementRowSync(row);
-        [row.superview setNeedsLayout];
+    if (!row) return;
+    BOOL wasHidden = row.isHidden;
+    DKElementRowSync(row);
+    UIView *stack = row.superview;
+    if (row.isHidden != wasHidden && [stack isKindOfClass:%c(AWEElementStackView)]) {
+        [stack setNeedsLayout];
+        DKProgressOffsetRowDidLayout(stack);
     }
 }
 
@@ -190,7 +249,29 @@ UIView *DKActiveListenEntry(UIViewController *page) {
     objc_setAssociatedObject(self, &kDKListenBinding, bound, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     DKListenSyncParentElementRow(self);
 }
+%end
+%end
+
+%group DKListenViewLifecycle
+%hook AWEPlayInteractionListenFeedView
 - (void)didMoveToWindow {
+    %orig;
+    if (self.window && DKPrefBool(DKKeyRightListenButton)) DKListenSyncParentElementRow(self);
+}
+- (void)layoutSubviews {
+    %orig;
+    if (self.window && DKPrefBool(DKKeyRightListenButton)) DKListenSyncParentElementRow(self);
+}
+%end
+%end
+
+%group DKSingleSongListenLifecycle
+%hook AWEPlayInteractionSingleSongMusicStyleView
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window && DKPrefBool(DKKeyRightListenButton)) DKListenSyncParentElementRow(self);
+}
+- (void)layoutSubviews {
     %orig;
     if (self.window && DKPrefBool(DKKeyRightListenButton)) DKListenSyncParentElementRow(self);
 }
@@ -203,7 +284,16 @@ UIView *DKActiveListenEntry(UIViewController *page) {
     %orig;
     if (DKPrefBool(DKKeyRightListenButton)) DKListenSyncParentElementRow(self);
 }
+%end
+%end
+
+%group DKMusicListenLifecycle
+%hook AWEPlayInteractionMusicView
 - (void)didMoveToWindow {
+    %orig;
+    if (self.window && DKPrefBool(DKKeyRightListenButton)) DKListenSyncParentElementRow(self);
+}
+- (void)layoutSubviews {
     %orig;
     if (self.window && DKPrefBool(DKKeyRightListenButton)) DKListenSyncParentElementRow(self);
 }
@@ -529,6 +619,13 @@ static void DKSyncRailGlass(AWEElementStackView *stack, NSArray *buttons, NSArra
     }
 }
 
+void DKInteractionAppearancePrepareStack(AWEElementStackView *stack) {
+    if (!stack || !DKInteractionIsRightStack(stack)) return;
+    for (UIView *row in stack.arrangedSubviews) {
+        DKElementRowSync(row);
+    }
+}
+
 void DKInteractionAppearanceApplyStack(AWEElementStackView *stack) {
     if (!DKInteractionIsRightStack(stack)) {
         DKSyncRailGlass(stack, nil, nil);
@@ -605,7 +702,8 @@ void DKInteractionAppearanceApplyStack(AWEElementStackView *stack) {
 
 static BOOL DKInteractionRowIsListenDouyin(UIView *row) {
     if (!row) return NO;
-    if (DKInteractionContainsClass(row, @"AWEPlayInteractionListenFeedView")) return YES;
+    if (DKInteractionSubtreeHasListenFeedClass(row, 0)) return YES;
+    if (DKInteractionContainsVisibleClass(row, @"AFDCancelMuteAwemeView")) return NO;
     NSMutableArray<UIView *> *music = [NSMutableArray array];
     DKInteractionCollectMusic(row, music);
     for (UIView *view in music) {
@@ -684,6 +782,7 @@ void DKInteractionAppearanceRefresh(void) {
         }
         [stack setNeedsLayout];
         [stack layoutIfNeeded];
+        DKProgressOffsetStackDidLayout(stack);
     }
 }
 
@@ -752,8 +851,17 @@ __attribute__((constructor)) static void DKInteractionRegisterSmartRefresh(void)
     if (DKMediaMethod(NSClassFromString(@"AWEPlayInteractionListenFeedView"), @selector(updateLayoutWithModel:context:), "v@@")) {
         %init(DKListenBinding);
     }
+    if (NSClassFromString(@"AWEPlayInteractionListenFeedView")) {
+        %init(DKListenViewLifecycle);
+    }
+    if (NSClassFromString(@"AWEPlayInteractionSingleSongMusicStyleView")) {
+        %init(DKSingleSongListenLifecycle);
+    }
     if (DKMediaMethod(NSClassFromString(@"AWEPlayInteractionSingleSongMusicStyleView"), @selector(updatePlayInteractionTitle:), "v@")) {
         %init(DKSingleSongListenBinding);
+    }
+    if (NSClassFromString(@"AWEPlayInteractionMusicView")) {
+        %init(DKMusicListenLifecycle);
     }
     %init;
 }

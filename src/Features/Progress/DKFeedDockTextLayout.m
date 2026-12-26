@@ -493,10 +493,14 @@ static CGFloat DKFeedDockLeftGapCorrection(NSArray<DKFeedDockTextRow *> *rows,
     return MIN(18.0, gap);
 }
 
+static inline BOOL DKFeedDockViewIsCollapsedRow(UIView *view) {
+    return DKAdjustIsSmartCollapsed(view) || DKAdjustIsRowRemoved(view);
+}
+
 static uint64_t DKFeedDockComputeLaneGeometrySig(NSArray<UIView *> *views) {
     uint64_t hash = 1469598103934665603ULL;
     for (UIView *v in views) {
-        if (DKAdjustIsSmartCollapsed(v)) continue;
+        if (DKFeedDockViewIsCollapsedRow(v)) continue;
         CGFloat untranY = v.center.y - DKAdjustDockTranslation(v);
         CGFloat childMaxY = 0.0;
         NSUInteger visChildren = 0;
@@ -614,7 +618,7 @@ static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *
             ? ((UIStackView *)lane).arrangedSubviews : lane.subviews;
         NSUInteger activeViewCount = 0;
         for (UIView *view in views) {
-            if (!DKAdjustIsSmartCollapsed(view)) activeViewCount++;
+            if (!DKFeedDockViewIsCollapsedRow(view)) activeViewCount++;
         }
         uint64_t geomSig = DKFeedDockComputeLaneGeometrySig(views);
         CGPoint restOrigin = DKFeedDockRestRect(lane, lane.bounds, root).origin;
@@ -624,7 +628,7 @@ static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *
             && geomSig == _laneGeometrySig[laneIndex];
         if (canReuse) {
             for (DKFeedDockTextRow *prior in previousByLane[laneIndex]) {
-                if (!prior.view || prior.view.superview != lane || DKAdjustIsSmartCollapsed(prior.view)) {
+                if (!prior.view || prior.view.superview != lane || DKFeedDockViewIsCollapsedRow(prior.view)) {
                     canReuse = NO;
                     break;
                 }
@@ -655,7 +659,7 @@ static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *
         BOOL reserveSpacing = NO;
         if (fabs(rootWidth - _rootWidth) < 0.01 && !self.isConservative) {
             for (UIView *view in views) {
-                if (DKAdjustIsSmartCollapsed(view)) continue;
+                if (DKFeedDockViewIsCollapsedRow(view)) continue;
                 DKFeedDockTextRow *prior = [previous objectForKey:view];
                 if (prior.lane == lane && prior.reservesWhenHidden && (view.hidden || lane.hidden)) {
                     reserveSpacing = YES;
@@ -666,7 +670,7 @@ static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *
         NSInteger orderIdx = 0;
         for (UIView *view in views) {
             NSInteger currentOrder = orderIdx++;
-            if (DKAdjustIsSmartCollapsed(view)) continue;
+            if (DKFeedDockViewIsCollapsedRow(view)) continue;
             NSMutableArray<NSValue *> *fragments = [NSMutableArray array];
             DKFeedDockTextRow *prior = [previous objectForKey:view];
             NSHashTable<UIView *> *seen = prior.lane == lane ? prior.seenViews : [NSHashTable weakObjectsHashTable];
@@ -752,7 +756,7 @@ static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *
         NSInteger orderIdx = 0;
         for (UIView *view in views) {
             NSInteger currentOrder = orderIdx++;
-            if (DKAdjustIsSmartCollapsed(view) || DKAdjustLeafIsHeldHidden(view)) continue;
+            if (DKFeedDockViewIsCollapsedRow(view) || DKAdjustLeafIsHeldHidden(view)) continue;
             if (view.hidden || DKAdjustLayoutAlpha(view) <= 0.01 || DKAdjustFadeFactor(view) <= 0.01) continue;
             if (CGRectIsEmpty(view.bounds)) continue;
             CGRect localBounds = [view respondsToSelector:@selector(dk_dockOpticalBounds)]

@@ -42,6 +42,17 @@ static inline double DKSearchDetailLift(double visibleBottom, double manualLift,
     return visibleBottom + manualLift - ceiling;
 }
 
+// 详情页（搜索 / 合集 / 主页视频详情）右侧互动栈垂直落位：
+// 关闭「听抖音」或进入收缩过高度的搜索/合集 HUD 时，右侧最低可见按钮按安全顶边（合集栏上方或进度条上方，
+// 且绝不低于左下角可能存在的作者头像顶边）双向贴合对齐，消除右侧控件悬在半空「太靠上」的空洞感。
+static inline double DKDetailRightRailLift(double visibleBottom,
+                                           double manualLift,
+                                           double ceiling,
+                                           double leftAvatarTopLimit) {
+    double effectiveCeiling = isfinite(leftAvatarTopLimit) ? fmin(ceiling, leftAvatarTopLimit) : ceiling;
+    return visibleBottom + manualLift - effectiveCeiling;
+}
+
 // The host may round its slider or revise its native inset after the first
 // stable layout. Compute an absolute visual correction from its actual edge.
 static inline double DKProgressDockTrackTranslation(double targetBottom, double measuredBottom, double currentTranslation) {

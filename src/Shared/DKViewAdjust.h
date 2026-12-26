@@ -46,6 +46,10 @@ BOOL DKAdjustLeafIsHeldHidden(UIView *view);
 void DKAdjustSetSmartCollapsed(UIView *view, BOOL collapsed);
 BOOL DKAdjustIsSmartCollapsed(UIView *view);
 
+/// 标记由元素栈显隐规则（如关闭「显示听抖音按钮」、播放页精简移除）永久收拢的行，避免保留幽灵占位把控件顶高。
+void DKAdjustSetRowRemoved(UIView *view, BOOL removed);
+BOOL DKAdjustIsRowRemoved(UIView *view);
+
 /// delta 叠加在宿主当前 transform 之后；delta 为单位矩阵时还原宿主值。
 void DKAdjustTransform(UIView *view, CGAffineTransform delta);
 

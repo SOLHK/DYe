@@ -29,10 +29,14 @@
 
 @interface AWEPlayInteractionListenFeedView : UIView
 - (void)layoutWithSize:(CGSize)size;
+- (void)updateLayoutWithModel:(id)model context:(id)context;
 @end
 
 @interface AWEPlayInteractionSingleSongMusicStyleView : UIView
 - (void)updatePlayInteractionTitle:(id)title;
+@end
+
+@interface AWEPlayInteractionMusicView : UIView
 @end
 
 @interface AWEMusicCoverButton : UIButton

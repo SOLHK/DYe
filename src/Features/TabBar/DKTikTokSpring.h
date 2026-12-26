@@ -46,12 +46,12 @@ static const double kDKTikTokCameraLagSec = 0.014;
 // Stepless continuous liquid-glass TikTok tracking constants (calibrated to Video 3 & liquidglass.onemorethink.dev):
 static const double kDKTikTokContinuousStrokePts = 100.0;
 static const double kDKTikTokContinuousCompactScaleY = 0.81;
-static const double kDKTikTokContinuousSettleResponse = 0.34;
-static const double kDKTikTokContinuousSettleDamping = 0.78;
-static const double kDKTikTokContinuousDeformResponse = 0.22;
-static const double kDKTikTokContinuousDeformDamping = 0.72;
-static const double kDKTikTokContinuousFlexResponse = 0.20;
-static const double kDKTikTokContinuousFlexDamping = 0.64;
+static const double kDKTikTokContinuousSettleResponse = 0.32;
+static const double kDKTikTokContinuousSettleDamping = 0.86;
+static const double kDKTikTokContinuousDeformResponse = 0.20;
+static const double kDKTikTokContinuousDeformDamping = 0.78;
+static const double kDKTikTokContinuousFlexResponse = 0.19;
+static const double kDKTikTokContinuousFlexDamping = 0.72;
 static const double kDKTikTokContinuousProjectionSec = 0.11;
 
 typedef struct {
@@ -1201,10 +1201,10 @@ static inline void DKTikTokContinuousResolveSettleParams(double swipeSpeedPts, i
     double spd = isfinite(swipeSpeedPts) ? fabs(swipeSpeedPts) : 0.0;
     double tSlow = DKTikTokSmoothstep(120.0, 560.0, spd);
     double tFast = DKTikTokSmoothstep(560.0, 1400.0, spd);
-    double resp = 0.42 + (0.35 - 0.42) * tSlow + (0.27 - 0.35) * tFast;
-    double damp = 0.84 + (0.80 - 0.84) * tSlow + (0.76 - 0.80) * tFast;
-    if (respOut) *respOut = DKTikTokClamp(resp, 0.25, 0.46);
-    if (dampOut) *dampOut = DKTikTokClamp(damp, 0.72, 0.90);
+    double resp = 0.40 + (0.32 - 0.40) * tSlow + (0.25 - 0.32) * tFast;
+    double damp = 0.88 + (0.86 - 0.88) * tSlow + (0.83 - 0.86) * tFast;
+    if (respOut) *respOut = DKTikTokClamp(resp, 0.24, 0.44);
+    if (dampOut) *dampOut = DKTikTokClamp(damp, 0.78, 0.92);
 }
 
 static inline int DKTikTokContinuousEndDrag(DKTikTokContinuousState *st, double velY,
@@ -1299,9 +1299,11 @@ static inline int DKTikTokContinuousStep(DKTikTokContinuousState *st, double dt)
         st->velocity = DKTikTokClamp((st->targetProgress - st->progress) / dt, -6.5, 6.5);
         st->progress = st->targetProgress;
     } else {
+        // Keep the analytical spring ODE state continuous without per-frame tanh overwrite kinks;
+        // soft rubber-band compression is applied smoothly at visual pose evaluation time.
         DKTikTokStepScalarSpring(&st->progress, &st->velocity, st->targetProgress,
                                  st->settleResponse, st->settleDamping, dt);
-        st->progress = DKTikTokSoftRubberBand(st->progress, 0.0, 1.0, 0.065);
+        st->progress = DKTikTokClamp(st->progress, -0.12, 1.12);
     }
 
     double deformGoal = st->dragging ? st->targetDeform : 0.0;
@@ -1315,12 +1317,12 @@ static inline int DKTikTokContinuousStep(DKTikTokContinuousState *st, double dt)
                              kDKTikTokContinuousFlexResponse, kDKTikTokContinuousFlexDamping, dt);
     st->flex = DKTikTokClamp(st->flex, -0.60, 0.60);
 
-    if (fabs(st->progress - st->targetProgress) <= 0.0004
-        && fabs(st->velocity) <= 0.004
-        && fabs(st->deform - deformGoal) <= 0.002
-        && fabs(st->deformVel) <= 0.012
-        && fabs(st->flex) <= 0.002
-        && fabs(st->flexVel) <= 0.012) {
+    if (fabs(st->progress - st->targetProgress) <= 0.0008
+        && fabs(st->velocity) <= 0.008
+        && fabs(st->deform - deformGoal) <= 0.0025
+        && fabs(st->deformVel) <= 0.015
+        && fabs(st->flex) <= 0.0025
+        && fabs(st->flexVel) <= 0.015) {
         st->progress = st->targetProgress;
         st->velocity = 0.0;
         st->deform = deformGoal;
@@ -1355,7 +1357,7 @@ static inline DKTikTokNativePose DKTikTokSolveContinuousPose(double progress,
         return pose;
     }
 
-    double p = isfinite(progress) ? DKTikTokClamp(progress, -0.08, 1.08) : 0.0;
+    double p = isfinite(progress) ? DKTikTokSoftRubberBand(progress, 0.0, 1.0, 0.055) : 0.0;
     double p01 = DKTikTokClamp(p, 0.0, 1.0);
     double v = isfinite(velocity) ? DKTikTokClamp(velocity, -12.0, 12.0) : 0.0;
     double def = isfinite(deform) ? DKTikTokClamp(deform, -0.85, 0.85) : 0.0;

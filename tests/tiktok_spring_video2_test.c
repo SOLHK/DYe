@@ -577,6 +577,25 @@ static void test_continuous_stepless_direction_and_captions(void) {
     DKTikTokNativePose downSwell = DKTikTokSolveContinuousPose(0.0, 0.0, -0.5, 0.0, restW, restH, compactW, 0.0, 0.0, 1, 0);
     expect_cond(upSquish.liftY < -0.3, "Upward boundary squish lifts upward (negative UIKit Y)");
     expect_cond(downSwell.liftY > 0.3, "Downward boundary swell cushions downward (positive UIKit Y)");
+
+    // 7. Fast flick from early drag progress glides smoothly via damped spring without single-frame jump or ODE kink.
+    DKTikTokContinuousReset(&st, 0);
+    DKTikTokContinuousBeginDrag(&st, 600.0);
+    DKTikTokContinuousUpdateDrag(&st, 0.0, 568.0, -1600.0);
+    DKTikTokContinuousStep(&st, 1.0 / 120.0);
+    expect_cond(DKTikTokContinuousEndDrag(&st, -1600.0, 1, -1, 0) == 1,
+                "Fast upward flick from 32% progress commits to compact");
+    double prevFastP = st.progress;
+    int glideFrames = 0;
+    for (int f = 0; f < 90 && st.active; f++) {
+        DKTikTokContinuousStep(&st, 1.0 / 120.0);
+        expect_cond(fabs(st.progress - prevFastP) < 0.12,
+                    "120Hz spring glide has no abrupt single-frame jump");
+        prevFastP = st.progress;
+        glideFrames++;
+    }
+    expect_cond(glideFrames >= 12 && glideFrames <= 60 && !st.active && fabs(st.progress - 1.0) < 1e-6,
+                "Fast flick settles silkily and pauses clock before stalling late playback frames");
 }
 
 int main(void) {

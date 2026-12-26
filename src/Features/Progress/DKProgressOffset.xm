@@ -199,6 +199,12 @@ static CGFloat DKProgressOffsetResolveRightBottomLimitCached(AWEPlayInteractionV
 @property (nonatomic) CGFloat textClearance;
 @property (nonatomic) CGFloat rightClearance;
 @property (nonatomic) CGFloat nativeRightBottom;
+@property (nonatomic, copy) NSString *normalizedOverhangItemID;
+@property (nonatomic) CGSize normalizedOverhangRootSize;
+@property (nonatomic) CGFloat normalizedLeftHeight;
+@property (nonatomic) CGFloat normalizedRightHeight;
+@property (nonatomic) CGFloat normalizedRelatedHeight;
+@property (nonatomic) BOOL hasNormalizedOverhangStamp;
 @end
 @implementation DKProgressDockRecord
 @end
@@ -496,6 +502,12 @@ static void DKProgressOffsetClearDock(DKProgressDockRecord *record, UIView *root
     record.textClearance = 0;
     record.rightClearance = 0;
     record.nativeRightBottom = NAN;
+    record.normalizedOverhangItemID = nil;
+    record.normalizedOverhangRootSize = CGSizeZero;
+    record.normalizedLeftHeight = 0;
+    record.normalizedRightHeight = 0;
+    record.normalizedRelatedHeight = 0;
+    record.hasNormalizedOverhangStamp = NO;
     record.dirtyLanes = DKFeedDockLaneAll;
     record.hasMeasuredGeometry = NO;
     record.prewarmed = NO;
@@ -570,7 +582,7 @@ static void DKProgressOffsetScheduleColdStartVerify(void) {
 static CGFloat DKProgressOffsetMeasureNodeOpticalBottomInRoot(UIView *node, UIView *root,
                                                               CGFloat accumDockTy, NSUInteger depth) {
     if (!node || !root || depth > 6 || node.hidden || node.alpha <= 0.01
-        || DKAdjustIsSmartCollapsed(node) || DKAdjustFadeFactor(node) <= 0.01
+        || DKAdjustIsSmartCollapsed(node) || DKAdjustIsRowRemoved(node) || DKAdjustFadeFactor(node) <= 0.01
         || CGRectIsEmpty(node.bounds)) {
         return NAN;
     }
@@ -990,41 +1002,60 @@ static void DKProgressOffsetSyncDetailPage(DKProgressDockRecord *record, UIView 
     CGFloat timeReserve = (!hasStory && (container != nil || record.progressHeight > 0.0))
         ? DKProgressTimeLift(container ?: (left ?: right)) : 0.0;
     CGFloat contentCeiling = upperCeiling - timeReserve;
-    BOOL searchVideo = !hasStory && !insAuthor && !DKPrefBool(DKKeyDetailHideBottomBar)
-        && effectiveTrackHeight > 0 && DKVideoUsesNativeSearchGeometry(root, page);
+    BOOL detailVideo = !hasStory && !insAuthor && !DKPrefBool(DKKeyDetailHideBottomBar)
+        && effectiveTrackHeight > 0;
+    BOOL searchVideo = detailVideo && DKVideoUsesNativeSearchGeometry(root, page);
+    BOOL alignDetailBottom = searchVideo
+        || (detailVideo && (DKPrefBool(DKKeyRightListenButton)
+                            || DKPrefDisplayMode(DKKeyMusicDisplay) == DKDisplayModeRemove));
     CGFloat captionCeiling = contentCeiling;
+    CGFloat rightCeiling = contentCeiling;
 
     if (related && related.superview == root && !related.hidden && related.alpha > 0.01 && CGRectGetHeight(related.bounds) > 1.0) {
         CGFloat relVisualBottom = DKProgressOffsetMeasureUntranslatedVisibleStackBottom(root, related);
         if (isfinite(relVisualBottom) && relVisualBottom <= rootHeight + 52.0) {
             CGFloat manual = DKAdjustValue(DKKeyRelatedBarOffset);
-            CGFloat relLift = searchVideo ? DKSearchDetailLift(relVisualBottom, manual, contentCeiling)
+            CGFloat relLift = alignDetailBottom ? DKSearchDetailLift(relVisualBottom, manual, contentCeiling)
                 : DKProgressDockEnforceBottomClearance(0.0, relVisualBottom + manual, contentCeiling);
             DKAdjustSetDockTranslation(related, -relLift);
-            if (searchVideo) {
+            CGFloat relatedTop = CGRectGetMinY(related.frame) - DKDetailProgressGap;
+            if (alignDetailBottom) {
                 // 仅为真正可见的合集/相关搜索行留位，隐藏或空行不再占用高度。
-                captionCeiling = MIN(contentCeiling, CGRectGetMinY(related.frame) - DKDetailProgressGap);
+                captionCeiling = MIN(contentCeiling, relatedTop);
             }
-        } else if (searchVideo) {
+            if (right && right.superview == root
+                && CGRectGetMaxX(related.frame) > CGRectGetMinX(right.frame) + 4.0) {
+                rightCeiling = MIN(contentCeiling, relatedTop);
+            }
+        } else if (alignDetailBottom) {
             DKAdjustSetDockTranslation(related, 0);
         }
     }
     CGFloat observedUpperBottom = insAuthor ? (CGFloat)DKDetailAuthorBottom(bottomAnchorTop) : NAN;
+    CGFloat appliedLeftLift = 0.0;
     if (left && !insAuthor && left.superview == root) {
         CGFloat leftVisualBottom = DKProgressOffsetMeasureUntranslatedVisibleStackBottom(root, left);
         if (isfinite(leftVisualBottom) && leftVisualBottom <= rootHeight + 6.0) {
             CGFloat manual = DKAdjustValue(DKKeyInfoOffset);
-            CGFloat leftLift = searchVideo ? DKSearchDetailLift(leftVisualBottom, manual, captionCeiling)
+            appliedLeftLift = alignDetailBottom ? DKSearchDetailLift(leftVisualBottom, manual, captionCeiling)
                 : DKProgressDockEnforceBottomClearance(0.0, leftVisualBottom + manual, contentCeiling);
-            DKAdjustSetDockTranslation(left, -leftLift);
-            observedUpperBottom = leftVisualBottom - leftLift;
+            DKAdjustSetDockTranslation(left, -appliedLeftLift);
+            observedUpperBottom = leftVisualBottom - appliedLeftLift;
         }
     }
     if (right && right.superview == root) {
         CGFloat rightVisualBottom = DKProgressOffsetMeasureUntranslatedVisibleStackBottom(root, right);
         if (isfinite(rightVisualBottom) && rightVisualBottom <= rootHeight + 6.0) {
-            CGFloat rightLift = (CGFloat)DKProgressDockEnforceBottomClearance(
-                0.0, rightVisualBottom + DKAdjustValue(DKKeyInteractionOffset), contentCeiling);
+            CGFloat rightManual = DKAdjustValue(DKKeyInteractionOffset);
+            CGFloat rightLift = 0.0;
+            if (alignDetailBottom) {
+                CGFloat leftAvatarTop = (!insAuthor && left)
+                    ? DKProgressOffsetFindNativeLeftAvatarTop(root, left, appliedLeftLift) : NAN;
+                rightLift = (CGFloat)DKDetailRightRailLift(rightVisualBottom, rightManual, rightCeiling, leftAvatarTop);
+            } else {
+                rightLift = (CGFloat)DKProgressDockEnforceBottomClearance(
+                    0.0, rightVisualBottom + rightManual, rightCeiling);
+            }
             DKAdjustSetDockTranslation(right, -rightLift);
         }
     }
@@ -1250,60 +1281,78 @@ static void DKProgressOffsetSyncDock(UIView *root, BOOL entering, BOOL pagingSet
                 }
             }
         }
-        // 统一使用带标签缓存的精确字形测量（单次 ~0.11ms），彻底废除偏高 12~20pt 的保守外框兜底，根除上滑停稳瞬间控件下坠（图一）。
-        DKFeedDockLaneMask lanes = (structureChanged || record.text.isConservative || record.dirtyLanes == DKFeedDockLaneNone)
-            ? DKFeedDockLaneAll : record.dirtyLanes;
-        [record.text measureInRoot:root left:left right:right related:related dirtyLanes:lanes];
-        record.deferredTextMeasurement = NO;
-        CGFloat rootH = CGRectGetHeight(root.bounds);
-        CGFloat primaryMaxY = DKProgressDockMaxStackBottomInRoot(root, left, right, nil);
-        if (!motionBusy && DKProgressDockStackOverhangsRoot(primaryMaxY, rootH)) {
-            [root layoutIfNeeded];
-            [record.text measureInRoot:root left:left right:right related:related dirtyLanes:DKFeedDockLaneAll];
-            primaryMaxY = DKProgressDockMaxStackBottomInRoot(root, left, right, nil);
-        }
-        CGFloat relatedMaxY = related ? DKProgressDockMaxStackBottomInRoot(root, nil, nil, related) : 0.0;
-        BOOL hasRelatedVisible = (related != nil && !related.hidden && CGRectGetHeight(related.bounds) > 1.0);
-        CGFloat appliedLeftLift = left ? -(left.transform.ty - DKAdjustDockTranslation(left)) : 0.0;
-        CGFloat appliedRightLift = right ? -(right.transform.ty - DKAdjustDockTranslation(right)) : 0.0;
-        CGFloat appliedRelatedLift = related ? -(related.transform.ty - DKAdjustDockTranslation(related)) : 0.0;
-        CGFloat rawUpper = [record.text contentBottomBeforeLeftLift:appliedLeftLift
-            rightLift:appliedRightLift relatedLift:appliedRelatedLift];
-        CGFloat rawRight = [record.text rightContentBottomBeforeRightLift:appliedRightLift];
-        BOOL primaryOverhang = DKProgressDockStackOverhangsRoot(primaryMaxY, rootH) != 0;
-        BOOL relatedOverhang = hasRelatedVisible && (DKProgressDockRelatedOverhangsRoot(relatedMaxY, rootH) != 0);
-        CGFloat overhangRefY = primaryOverhang ? primaryMaxY : relatedMaxY;
-        if (primaryOverhang || relatedOverhang
-            || !DKProgressDockUpperBottomPlausibleWithRelated(rawUpper, rootH, hasRelatedVisible ? 1 : 0)) {
-            record.nativeUpperBottom = DKProgressDockNormalizeUnlaidOutUpperBottom(rawUpper, overhangRefY, rootH);
-            record.nativeRightBottom = DKProgressDockNormalizeUnlaidOutUpperBottom(rawRight, primaryMaxY, rootH);
-            record.measuredRootSize = root.bounds.size;
-            record.measuredNativeAvatarTop = NAN;
-            record.hasMeasuredNativeAvatarTop = NO;
-            record.hasMeasuredGeometry = NO;
-            record.prewarmed = NO;
-            record.dirtyLanes = DKFeedDockLaneAll;
-            record.needsTextMeasurement = YES;
-            // 滑动中绝不回置 deferredDockSync=YES，防止每 120Hz scrollViewDidScroll 帧反复触发全量 TextKit 重测造成明显顿挫；
-            // 改为置位 deferredTextMeasurement=YES，等滚动停稳后单次精确收敛。
-            record.deferredTextMeasurement = YES;
-            record.deferredDockSync = !motionBusy;
-        } else {
-            record.nativeUpperBottom = rawUpper;
-            record.nativeRightBottom = rawRight;
-            record.measuredRootSize = root.bounds.size;
-            record.measuredLeftHeight = left ? CGRectGetHeight(left.bounds) : 0.0;
-            record.measuredRightHeight = right ? CGRectGetHeight(right.bounds) : 0.0;
-            record.measuredRelatedHeight = related ? CGRectGetHeight(related.bounds) : 0.0;
-            record.measuredLeftOriginY = DKProgressDockStackOriginY(left);
-            record.measuredRightOriginY = DKProgressDockStackOriginY(right);
-            record.measuredRelatedOriginY = DKProgressDockStackOriginY(related);
-            record.measuredNativeAvatarTop = left ? DKProgressOffsetMeasureUntranslatedLeftAvatarTop(root, left) : NAN;
-            record.hasMeasuredNativeAvatarTop = YES;
-            record.hasMeasuredGeometry = YES;
-            record.prewarmed = NO;
-            record.dirtyLanes = DKFeedDockLaneNone;
-            record.needsTextMeasurement = NO;
+        BOOL skipRepeatedMotionOverhang = motionBusy
+            && record.hasNormalizedOverhangStamp
+            && isfinite(record.nativeUpperBottom)
+            && ((itemID.length && [itemID isEqualToString:record.normalizedOverhangItemID])
+                || (!itemID.length && !record.normalizedOverhangItemID.length))
+            && CGSizeEqualToSize(root.bounds.size, record.normalizedOverhangRootSize)
+            && fabs((left ? CGRectGetHeight(left.bounds) : 0.0) - record.normalizedLeftHeight) <= 0.5
+            && fabs((right ? CGRectGetHeight(right.bounds) : 0.0) - record.normalizedRightHeight) <= 0.5
+            && fabs((related ? CGRectGetHeight(related.bounds) : 0.0) - record.normalizedRelatedHeight) <= 0.5;
+        if (!skipRepeatedMotionOverhang) {
+            // 统一使用带标签缓存的精确字形测量（单次 ~0.11ms），彻底废除偏高 12~20pt 的保守外框兜底，根除上滑停稳瞬间控件下坠（图一）。
+            DKFeedDockLaneMask lanes = (structureChanged || record.text.isConservative || record.dirtyLanes == DKFeedDockLaneNone)
+                ? DKFeedDockLaneAll : record.dirtyLanes;
+            [record.text measureInRoot:root left:left right:right related:related dirtyLanes:lanes];
+            record.deferredTextMeasurement = NO;
+            CGFloat rootH = CGRectGetHeight(root.bounds);
+            CGFloat primaryMaxY = DKProgressDockMaxStackBottomInRoot(root, left, right, nil);
+            if (!motionBusy && DKProgressDockStackOverhangsRoot(primaryMaxY, rootH)) {
+                [root layoutIfNeeded];
+                [record.text measureInRoot:root left:left right:right related:related dirtyLanes:DKFeedDockLaneAll];
+                primaryMaxY = DKProgressDockMaxStackBottomInRoot(root, left, right, nil);
+            }
+            CGFloat relatedMaxY = related ? DKProgressDockMaxStackBottomInRoot(root, nil, nil, related) : 0.0;
+            BOOL hasRelatedVisible = (related != nil && !related.hidden && CGRectGetHeight(related.bounds) > 1.0);
+            CGFloat appliedLeftLift = left ? -(left.transform.ty - DKAdjustDockTranslation(left)) : 0.0;
+            CGFloat appliedRightLift = right ? -(right.transform.ty - DKAdjustDockTranslation(right)) : 0.0;
+            CGFloat appliedRelatedLift = related ? -(related.transform.ty - DKAdjustDockTranslation(related)) : 0.0;
+            CGFloat rawUpper = [record.text contentBottomBeforeLeftLift:appliedLeftLift
+                rightLift:appliedRightLift relatedLift:appliedRelatedLift];
+            CGFloat rawRight = [record.text rightContentBottomBeforeRightLift:appliedRightLift];
+            BOOL primaryOverhang = DKProgressDockStackOverhangsRoot(primaryMaxY, rootH) != 0;
+            BOOL relatedOverhang = hasRelatedVisible && (DKProgressDockRelatedOverhangsRoot(relatedMaxY, rootH) != 0);
+            CGFloat overhangRefY = primaryOverhang ? primaryMaxY : relatedMaxY;
+            if (primaryOverhang || relatedOverhang
+                || !DKProgressDockUpperBottomPlausibleWithRelated(rawUpper, rootH, hasRelatedVisible ? 1 : 0)) {
+                record.nativeUpperBottom = DKProgressDockNormalizeUnlaidOutUpperBottom(rawUpper, overhangRefY, rootH);
+                record.nativeRightBottom = DKProgressDockNormalizeUnlaidOutUpperBottom(rawRight, primaryMaxY, rootH);
+                record.measuredRootSize = root.bounds.size;
+                record.measuredNativeAvatarTop = NAN;
+                record.hasMeasuredNativeAvatarTop = NO;
+                record.hasMeasuredGeometry = NO;
+                record.prewarmed = NO;
+                record.normalizedOverhangItemID = itemID;
+                record.normalizedOverhangRootSize = root.bounds.size;
+                record.normalizedLeftHeight = left ? CGRectGetHeight(left.bounds) : 0.0;
+                record.normalizedRightHeight = right ? CGRectGetHeight(right.bounds) : 0.0;
+                record.normalizedRelatedHeight = related ? CGRectGetHeight(related.bounds) : 0.0;
+                record.hasNormalizedOverhangStamp = YES;
+                record.dirtyLanes = DKFeedDockLaneAll;
+                record.needsTextMeasurement = YES;
+                // 滑动中绝不回置 deferredDockSync=YES，防止每 120Hz scrollViewDidScroll 帧反复触发全量 TextKit 重测造成明显顿挫；
+                // 改为置位 deferredTextMeasurement=YES，等滚动停稳后单次精确收敛。
+                record.deferredTextMeasurement = YES;
+                record.deferredDockSync = !motionBusy;
+            } else {
+                record.nativeUpperBottom = rawUpper;
+                record.nativeRightBottom = rawRight;
+                record.measuredRootSize = root.bounds.size;
+                record.measuredLeftHeight = left ? CGRectGetHeight(left.bounds) : 0.0;
+                record.measuredRightHeight = right ? CGRectGetHeight(right.bounds) : 0.0;
+                record.measuredRelatedHeight = related ? CGRectGetHeight(related.bounds) : 0.0;
+                record.measuredLeftOriginY = DKProgressDockStackOriginY(left);
+                record.measuredRightOriginY = DKProgressDockStackOriginY(right);
+                record.measuredRelatedOriginY = DKProgressDockStackOriginY(related);
+                record.measuredNativeAvatarTop = left ? DKProgressOffsetMeasureUntranslatedLeftAvatarTop(root, left) : NAN;
+                record.hasMeasuredNativeAvatarTop = YES;
+                record.hasMeasuredGeometry = YES;
+                record.prewarmed = NO;
+                record.hasNormalizedOverhangStamp = NO;
+                record.dirtyLanes = DKFeedDockLaneNone;
+                record.needsTextMeasurement = NO;
+            }
         }
     }
     record.relatedStack = related;
@@ -1986,14 +2035,24 @@ static void DKProgressOffsetSyncSinglePageNow(AWEPlayInteractionViewController *
 }
 
 // The same row can enter through viewWillAppear, willDisplay and the
-// table delegate during one swipe. Reuse only a completed, clean layout.
+// table delegate during one swipe. Reuse a completed, clean layout (or an already
+// normalized moving overhang stamp) instead of re-measuring 5-6 times in one frame.
 static BOOL DKProgressCanReuseMovingPage(DKProgressDockRecord *record, UIView *root, NSString *itemID) {
-    return record.managed && record.hasMeasuredGeometry && !record.deferredDockSync
+    if (!record.managed || record.inHostTemporaryOffset) return NO;
+    if (!itemID.length || !CGSizeEqualToSize(root.bounds.size, record.measuredRootSize)) return NO;
+    if (record.hasMeasuredGeometry && !record.deferredDockSync
         && !record.needsTextMeasurement && !record.deferredTextMeasurement
-        && record.dirtyLanes == DKFeedDockLaneNone && !record.inHostTemporaryOffset
-        && itemID.length && [itemID isEqualToString:record.itemID]
-        && CGSizeEqualToSize(root.bounds.size, record.measuredRootSize)
-        && DKProgressTableInMotion(record.table);
+        && record.dirtyLanes == DKFeedDockLaneNone
+        && [itemID isEqualToString:record.itemID]) {
+        return YES;
+    }
+    if (DKProgressTableInMotion(record.table)
+        && record.hasNormalizedOverhangStamp
+        && isfinite(record.nativeUpperBottom)
+        && [itemID isEqualToString:record.normalizedOverhangItemID]) {
+        return YES;
+    }
+    return NO;
 }
 
 void DKProgressOffsetPreparePageBeforeDisplay(UIViewController *page) {
@@ -2135,7 +2194,7 @@ void DKProgressOffsetStackDidLayout(UIView *stack) {
         ? ((UIStackView *)stack).arrangedSubviews : stack.subviews;
     uint64_t rowSig = 1469598103934665603ULL;
     for (UIView *r in stackRows) {
-        if (!r || r.hidden || r.alpha <= 0.01 || DKAdjustIsSmartCollapsed(r) || CGRectIsEmpty(r.bounds)) continue;
+        if (!r || r.hidden || r.alpha <= 0.01 || DKAdjustIsSmartCollapsed(r) || DKAdjustIsRowRemoved(r) || CGRectIsEmpty(r.bounds)) continue;
         CGFloat subMax = 0.0;
         for (UIView *s in r.subviews) {
             if (!s.hidden && s.alpha > 0.01 && !CGRectIsEmpty(s.bounds)) {

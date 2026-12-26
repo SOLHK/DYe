@@ -550,6 +550,16 @@ int main(void) {
     expect(detailManual.valid && close_to(detailManual.progressBottom, detailGlassPlay.progressBottom - 6.0),
            "detail progress spacing preserves independent manual progress offset");
 
+    // Search/collection detail right-rail alignment when Listen-Douyin is hidden (Fig 1: 440x956,
+    // compilation row top at 825pt -> captionCeiling = 817pt, Share bottom stranded at 674.5pt):
+    double detailRightLift = DKDetailRightRailLift(674.5, 0.0, 817.0, NAN);
+    expect(close_to(674.5 - detailRightLift, 817.0),
+           "stranded right rail on detail/search video drops cleanly to caption ceiling above compilation row");
+    expect(close_to(DKDetailRightRailLift(674.5 - 15.0, 15.0, 817.0, NAN), detailRightLift),
+           "manual interaction lift remains independent on detail right rail");
+    expect(close_to(674.5 - DKDetailRightRailLift(674.5, 0.0, 855.0, 802.0), 802.0),
+           "detail right rail never drops below a visible bottom-left author avatar top");
+
     printf("PASS: %u progress/Dock spacing checks\n", checks);
     return EXIT_SUCCESS;
 }
