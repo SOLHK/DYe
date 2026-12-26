@@ -87,6 +87,8 @@ jobs:
           "$RUNNER_TEMP/gemini-message-transition-test"
           cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic tests/video_switch_speed_math_test.c -lm -o "$RUNNER_TEMP/video-switch-speed-math-test"
           "$RUNNER_TEMP/video-switch-speed-math-test"
+          cc -std=c11 -O2 -Wall -Wextra -Werror -pedantic tests/tiktok_spring_video2_test.c -lm -o "$RUNNER_TEMP/tiktok-spring-video2-test"
+          "$RUNNER_TEMP/tiktok-spring-video2-test"
 
       - name: Check progress and Dock spacing geometry
         if: steps.mode.outputs.full_tests == 'true'

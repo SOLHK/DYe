@@ -122,15 +122,44 @@ static char kDKListenBinding, kDKRailPlate;
 
 // The native listen view also owns an AWEMusicCoverButton. A cover alone
 // (record, template or shoot-same) does not establish listen eligibility.
+static BOOL DKInteractionTextIsListenDouyin(NSString *text) {
+    return [text isKindOfClass:NSString.class] && [text containsString:@"听抖音"];
+}
+
+static BOOL DKInteractionContainsListenLabel(UIView *view, NSUInteger depth) {
+    if (!view || depth > 4) return NO;
+    if (depth > 0 && (view.hidden || view.alpha < .01)) return NO;
+    if (DKInteractionTextIsListenDouyin(view.accessibilityLabel)) return YES;
+    if ([view isKindOfClass:UILabel.class] && DKInteractionTextIsListenDouyin(((UILabel *)view).text)) return YES;
+    for (UIView *child in view.subviews) {
+        if (DKInteractionContainsListenLabel(child, depth + 1)) return YES;
+    }
+    return NO;
+}
+
 static BOOL DKListenSurface(UIView *view) {
     if (DKInteractionIsClass(view, @"AWEPlayInteractionListenFeedView")) return YES;
     if (!DKInteractionIsClass(view, @"AWEPlayInteractionSingleSongMusicStyleView")) return NO;
-    for (UIView *child in view.subviews) {
-        if (child.hidden || child.alpha < .01) continue;
-        if ([child.accessibilityLabel isEqualToString:@"听抖音"] ||
-            ([child isKindOfClass:UILabel.class] && [((UILabel *)child).text isEqualToString:@"听抖音"])) return YES;
+    id listenTitle = DKInteractionValue(view, @"listenTitleLabel");
+    if ([listenTitle isKindOfClass:UILabel.class] && !((UILabel *)listenTitle).hidden
+        && DKInteractionTextIsListenDouyin(((UILabel *)listenTitle).text)) {
+        return YES;
     }
-    return NO;
+    id playLabel = DKInteractionValue(view, @"playInteractionLabel");
+    if ([playLabel isKindOfClass:UILabel.class] && !((UILabel *)playLabel).hidden
+        && DKInteractionTextIsListenDouyin(((UILabel *)playLabel).text)) {
+        return YES;
+    }
+    return DKInteractionContainsListenLabel(view, 0);
+}
+
+static void DKListenSyncParentElementRow(UIView *view) {
+    UIView *row = view.superview;
+    while (row && ![row isKindOfClass:%c(AWEBaseElementView)]) row = row.superview;
+    if (row) {
+        DKElementRowSync(row);
+        [row.superview setNeedsLayout];
+    }
 }
 
 UIView *DKActiveListenEntry(UIViewController *page) {
@@ -159,12 +188,24 @@ UIView *DKActiveListenEntry(UIViewController *page) {
     NSHashTable *bound = [NSHashTable hashTableWithOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality];
     if (model) [bound addObject:model];
     objc_setAssociatedObject(self, &kDKListenBinding, bound, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    UIView *row = self.superview;
-    while (row && ![row isKindOfClass:%c(AWEBaseElementView)]) row = row.superview;
-    if (row) {
-        DKElementRowSync(row);
-        [row.superview setNeedsLayout];
-    }
+    DKListenSyncParentElementRow(self);
+}
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window && DKPrefBool(DKKeyRightListenButton)) DKListenSyncParentElementRow(self);
+}
+%end
+%end
+
+%group DKSingleSongListenBinding
+%hook AWEPlayInteractionSingleSongMusicStyleView
+- (void)updatePlayInteractionTitle:(id)title {
+    %orig;
+    if (DKPrefBool(DKKeyRightListenButton)) DKListenSyncParentElementRow(self);
+}
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window && DKPrefBool(DKKeyRightListenButton)) DKListenSyncParentElementRow(self);
 }
 %end
 %end
@@ -497,6 +538,12 @@ void DKInteractionAppearanceApplyStack(AWEElementStackView *stack) {
     if (!gDKInteractionStacks) gDKInteractionStacks = [NSHashTable weakObjectsHashTable];
     [gDKInteractionStacks addObject:stack];
 
+    if (DKPrefBool(DKKeyRightListenButton)) {
+        for (UIView *row in stack.arrangedSubviews) {
+            DKElementRowSync(row);
+        }
+    }
+
     NSMutableArray<UIView *> *buttons = [NSMutableArray array];
     DKInteractionCollectViews(stack, @"AWEFeedVideoButton", buttons);
     for (UIView *button in buttons) DKInteractionApplyButton((AWEFeedVideoButton *)button);
@@ -556,13 +603,25 @@ void DKInteractionAppearanceApplyStack(AWEElementStackView *stack) {
 
 #pragma mark - 移除
 
+static BOOL DKInteractionRowIsListenDouyin(UIView *row) {
+    if (!row) return NO;
+    if (DKInteractionContainsClass(row, @"AWEPlayInteractionListenFeedView")) return YES;
+    NSMutableArray<UIView *> *music = [NSMutableArray array];
+    DKInteractionCollectMusic(row, music);
+    for (UIView *view in music) {
+        if (DKListenSurface(view)) return YES;
+    }
+    return DKInteractionContainsListenLabel(row, 0);
+}
+
 // 「移除」由行隐藏实现（见 DKElementRowHiding）：隐藏行不参与命中，右侧栈按抖音原生排布收拢。
 BOOL DKInteractionRowRemoved(UIView *row) {
     BOOL buttons = DKPrefDisplayMode(DKKeyInteractionDisplay) == DKDisplayModeRemove;
     BOOL insClean = DKInstagramCleansRightAvatarMusic();
     BOOL avatar = DKPrefDisplayMode(DKKeyAvatarDisplay) == DKDisplayModeRemove || insClean;
     BOOL music = DKPrefDisplayMode(DKKeyMusicDisplay) == DKDisplayModeRemove || insClean;
-    if (!buttons && !avatar && !music) return NO;
+    BOOL hideListen = DKPrefBool(DKKeyRightListenButton);
+    if (!buttons && !avatar && !music && !hideListen) return NO;
 
     Class stackClass = NSClassFromString(@"AWEElementStackView");
     UIView *stack = row.superview;
@@ -571,6 +630,7 @@ BOOL DKInteractionRowRemoved(UIView *row) {
                     || DKInteractionIsClass(row, @"DKInsRepostRowView")
                     || DKInteractionIsClass(row, @"DKInsMoreRowView"))) return YES;
     if (avatar && DKInteractionContainsClass(row, @"AWEPlayInteractionUserProfileContainerView")) return YES;
+    if (hideListen && DKInteractionRowIsListenDouyin(row)) return YES;
     if (!music || !DKInteractionContainsClass(row, @"AWEMusicCoverButton")) return NO;
     if (insClean && DKPrefDisplayMode(DKKeyMusicDisplay) != DKDisplayModeRemove) {
         NSMutableArray *views = [NSMutableArray array];
@@ -619,6 +679,9 @@ void DKInteractionAppearanceRefresh(void) {
     }
     DKInteractionIconsRefresh();
     for (AWEElementStackView *stack in gDKInteractionStacks.allObjects) {
+        for (UIView *row in stack.arrangedSubviews) {
+            DKElementRowSync(row);
+        }
         [stack setNeedsLayout];
         [stack layoutIfNeeded];
     }
@@ -688,6 +751,9 @@ __attribute__((constructor)) static void DKInteractionRegisterSmartRefresh(void)
 %ctor {
     if (DKMediaMethod(NSClassFromString(@"AWEPlayInteractionListenFeedView"), @selector(updateLayoutWithModel:context:), "v@@")) {
         %init(DKListenBinding);
+    }
+    if (DKMediaMethod(NSClassFromString(@"AWEPlayInteractionSingleSongMusicStyleView"), @selector(updatePlayInteractionTitle:), "v@")) {
+        %init(DKSingleSongListenBinding);
     }
     %init;
 }

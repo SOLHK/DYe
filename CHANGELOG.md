@@ -1,5 +1,101 @@
 # 更新日志
 
+## 3.3.8
+
+- 优化自定义速率翻页接近终点时的顿挫。保持上下滑动匀速，让最后一帧先显示，再通知播放器切换并刷新控件，避免提前结束动画和重复写入落点。
+- 下一页在翻页开始后才加载好时，中途按原有进度接续系统动画。翻页末段暂缓测量仍在屏幕外的相邻视频，保留中途反向拖动、轻滑回位和瞬时切换。
+
+## 3.3.7
+
+- 优化「自定义切换视频动画速度」。拖动时跟随手指，松手后按剩余距离匀速翻页，上滑和下滑使用相同的速度规则。轻放、快甩都不再改变过渡曲线，保留 0.00 秒瞬时切换和轻滑取消回位。
+- 减少翻页中段的停顿。前后两页均已加载时，由系统按同一时间轴补足画面变化，列表同步更新实际滚动位置。回调延迟后直接对齐当前进度，取消连续加速追帧。中途再次按住时从屏幕上的位置接手。
+
+## 3.3.6
+
+- 优化首页和视频详情页上下滑动。自定义切换速度按松手时的实际滑动速度起步，轻放和回滑时不再突然加速。保留原有时长设置，限制掉帧后的单帧追赶距离，减少重复滚动和落位回调。
+- 优化 Instagram 和悬浮玻璃底栏的 TikTok 交互。拖动时缩放与文字直接跟随手指，反向滑动即时换向，松手时从最后一次触摸位置平滑收束。按住不动时暂停动画刷新，继续拖动时从原位置接上。
+- 减少连续切换视频时的主线程开销。翻页期间暂缓 HDR 播放状态检测，落位后按当前视频刷新，合并重复的控件更新，减少读取不存在的播放器属性时产生的异常。
+
+## 3.3.5
+
+- 修复所有视频页（首页推荐、BGM 进入的视频详情、他人主页、自己主页及搜索详情）翻页与轻滑取消时的跳动、黑屏闪一下、切换速度时好时坏/顿挫及画面偶发抽搐问题：
+  - 将「自定义切换视频动画速度」驱动器由冻结模型 `contentOffset` 的 `CABasicAnimation(bounds)` 切回真 `table.contentOffset` 120Hz `CADisplayLink` 连续驱动，彻底消除切换视频期间下一条画面变黑、松手后回弹跳动与边界模型不同步抽搐，并新增取消滑回平滑时长限制及补全 `cancelActiveTransition` 方法实现；
+  - 在 `scrollViewDidEndDragging:willDecelerate:`、当前 RunLoop 尾回调、逐帧 `onTick:` 与落位收尾四处无条件中止 UIKit 原生减速，防止原生滚动定时器在动画中途或结束后把偏移量拉回引起二次跳动；
+  - 修复 `AWEFeedDataSafeTableView._scrollViewWillEndDraggingWithVelocity:targetContentOffset:` 与代理 `scrollViewWillEndDragging:` 双重拦截冲突，并为详情页（`AWEAwemeDetailTableViewController`）补齐 `smartSlidePageSnapShouldSkipWithScrollView:velocity:`、`bizDowngradeDecelerationRate`、连滑落点与收尾保护以及 `setContentOffset:` 重吸附拦截，使「上下滑动顺畅（信息流连滑）」与「自定义切换视频动画速度」在首页与全部详情页稳定顺滑生效。
+- 修复从插件入口进入偶发「上半部分为 Dye 插件卡片、下半部分为抖音官方设置」的串页问题：新建设置页优先使用无官方业务监听的 `AWESettingBaseViewModel`，并以关联对象永久锁定插件分区数组、拦截宿主对 `sectionDataArray` 的异步重建与覆写，同时优先返回插件挂载的 `viewModel`。
+- 优化 TikTok 底栏小红点提醒的交互动画与快速上下滑动流畅度：
+  - 为 `DKTikTokNativePose` 增加 `badgeScale` 与 `badgeOffsetY` 连续调制，让 INS 底栏及原生悬浮液态玻璃底栏的未读小红点与底栏文字、图标同步平滑缩放、跟随纵向位移并柔和淡隐淡显，修复 `syncDirectBadgeForTikTokState` 读取二值状态导致过渡中途闪现跳变；
+  - 将 TikTok 连续态的 `layoutCapsuleFrame` 解耦为纯宏观进度（不含瞬态橡皮筋形变 `deform/flex`），并在 INS/玻璃底栏增加亚像素脏检查跳帧；同时阻止快滑/动效期间同步调用 `[left/right layoutIfNeeded]` 并在 `DKProgressOffsetFlushDeferredLayout` 纳入 INS 底栏运动忙态保护，消除快滑个别视频时的掉帧与卡顿。
+- 扩展「显示听抖音按钮」关闭能力至原生风格与 Instagram 风格通用：在「播放页 › 画面与排版 › 互动按钮 › 显示方式」同步提供该开关（布局键序与搜索索引自动去重），并新增 `AWEPlayInteractionSingleSongMusicStyleView`（`updatePlayInteractionTitle:` / `didMoveToWindow`）及右侧栈布局刷新时的行显隐同步与模糊文案匹配，确保原生风格下也能稳定隐藏「听抖音」按钮并自动收拢占位。
+
+## 3.3.4
+
+- 基于 3.3.2 稳定底栏基线重构发布（新包名 `Dye_3.3.4`，彻底避开旧 3.3.3 同名 dylib 缓存导致的重复加载）：
+  - 根除 3.3.3 早期测试包因 `_nativeTabHost` (`UITabBarController`) 引发的点击底栏 `swift_unknownObjectUnownedLoadStrong` (`SIGABRT`) 闪退；移除与「左侧 / 右侧 / 中间」圆键收缩重复的「Apple 原生交互」并自动将旧存值 `6` 迁移至 `0`（同步刷新偏好缓存）；
+  - 恢复直接拖动手势（INS / 玻璃底栏 / 顶栏）为稳定的 `UIGestureRecognizer` 基类并在关闭动态收缩时彻底卸载，同时加固 `DKInstagramDockView` `onDidLayout` 防重入与清屏面板 Hook 签名校验。
+- 深度打磨 TikTok 交互为视频 3 同款紧跟手、缩放与文字全段无极连续液态玻璃动画（参考 Liquid Glass 解析弹簧物理模型）：
+  - 窗口坐标增量追踪 + 零欠账边界橡皮筋形变，跟手响应收紧至 `68ms`（`stroke=100pt`）并强化反向阻尼瞬切，快速上下连滑与原地小幅晃动严格顺手、绝不反向缩放；
+  - 胶囊尺寸、图标 1:1 反向等比与底栏文字透明度/缩放/纵向收拢全段（`p ∈ [0, 0.90]`）无极连续过渡，彻底告别两档跳变，松手自然液态弹簧收束并在静止时自动停钟。
+- 保留一键清屏长按菜单退出后状态与按钮持久化修复，以及右侧互动栏「显示听抖音按钮」独立开关（原生风格与 Instagram 风格均生效）。
+
+## 3.3.3
+
+- 修复一键清屏状态下长按进入视频菜单并退出后清屏失效与清屏按钮消失的问题：
+  - 将长按面板（`AWEVideoLongPressPanelViewController` / `AWEModernLongPressPanelTableViewController` / `AWELongPressPanelTableViewController` / `DUXContentSheet` / `AWELongPressPanelManager`）、分享面板及模态遮盖统一纳入瞬态覆盖保护，覆盖期间仅暂隐清屏按钮而不释放已清屏控件与清屏状态；
+  - 解除 `DKSmartCleanPlaybackEnvironmentDidChange` 对「智能纯净」开关的绑定，在单独开启「一键清屏按钮」时退出长按菜单或切换倍速后自动恢复清屏按钮与清屏效果，仅在再次轻点清屏按钮或真正离开视频流后复原控件。
+- 重构 TikTok 交互为严格方向跟手与缩放/文字双无极连续液态动画（同时覆盖 INS 风格底栏与原生悬浮玻璃底栏）：
+  - 改为窗口坐标增量追踪 + 零欠账边界橡皮筋形变（参考 Liquid Glass 解析弹簧物理模型），彻底根除快速上下滑动时偶发反向放大/缩小与松手反向甩动问题；
+  - 胶囊宽/高、图标缩放居中与底栏文字透明度/缩放/纵向收拢全面升级为无极连续调制（`p ∈ [0, 1]` 全段平滑变化，告别两档跳变），保持图标全程 1:1 等比不压扁与松手顺滑液态弹性收束，静止即自动暂停时钟。
+- 移除与现有「左侧 / 右侧 / 中间」圆键收缩重复的「Apple 原生交互」选项并自动迁移旧存值（同步刷新偏好缓存），修复直接拖动手势基类冲突、关闭动态收缩时残留底栏手势挂载及原生底栏 `layoutSubviews` 重入导致的点击闪退，同时消除底栏文字与图标重叠以及误缩为单个圆键的问题。
+- 新增右侧互动栏「显示听抖音按钮」独立开关（位于「Instagram 风格 › 右侧六键与作者信息区」，默认开启）：关闭后立即隐藏右侧「听抖音」按钮并自动收拢占位（原生风格与 Instagram 风格均生效，不影响更多菜单内的听抖音入口）。
+
+## 3.3.2
+
+- TikTok 交互全面融合苹果公开原生动画框架（同时覆盖原生悬浮玻璃底栏、INS 风格底栏与顶栏）：接入 `UIPanGestureRecognizer`、`UIViewPropertyAnimator`、`UISpringTimingParameters` 与 `CASpringAnimation`，严格保持动画属性与驱动权互斥（TikTok 模式完全暂停 `CADisplayLink`，View 层形变与文字透明度交由可中断 `UIViewPropertyAnimator` + `UISpringTimingParameters`，子层 `sublayerTransform` 与原生角标透明度交由同频 `CASpringAnimation`），完整保留速度自适应、跟手微提/下拉与液态形变、自然弹簧收束、中途无缝反向打断、左右横拉唤醒、顶底栏与文案/进度条联动及 60Hz/120Hz/ProMotion 动态刷新率适配。
+- 底栏动态交互设置新增「Apple 原生交互」模式（iOS 26+）：严格仅调用苹果公开 API `UITabBarController.tabBarMinimizeBehavior = UITabBarMinimizeBehaviorOnScrollDown` 及 `UIViewController.setContentScrollView:forEdge:` 建立原生滚动容器关联，零自研物理/动画介入或私有 API 强制收缩；与 TikTok、SiriAI、系统圆键及关闭模式实现驱动权互斥、状态独立与即时无污染切换，并在调试探针中真实输出抖音底栏解耦（`AWEFakeTabBar`）架构限制。
+- 系统性修复「自适应 HDR 控件增强」在原生风格与 Instagram 风格下失效的问题：
+  - 修复 HDR 视频检测漏判（补全抖音 41.x `hadAdjustedWithHDR`、`HDRVideoMode`、`bsModel`/`manualBSModel`、`HDR_type` 及 `TTMetalViewVP` `CAMetalLayer.colorspace`/`EDRMetadata`、`AVPlayerLayer` PQ/HLG 轨道检测）与离屏页面僵死问题（`DKRecoverActivePageIfNeeded` 同步校验在屏状态并兜底扫描活跃播放页）。
+  - 修复 HDR 颜色截断与被 SDR 覆写问题：`CAShapeLayer`/`CALayer` 改用不依赖当前 trait 上下文的 `kCGColorSpaceExtendedLinearSRGB` 真扩展线性色；向中间合成层（`_containerLayer`、`DKInsTopNavBarView`、`DKInstagramAuthorView`、`AWEFeedProgressSlider._containerView` 等）穿透传播并引用计数还原 `CADynamicRangeHigh`；修复 `DKInteractionIconHooks` 与 `DKVideoStyleSurface` 因 Gray 与 Extended sRGB 色彩空间 `isEqual:` 失配每帧把 HDR 白色覆写回 SDR 的根因；对原生 `YYLabel` 改走 `CoreImage` 16-bit half-float Extended Linear sRGB 位图提升，规避 8-bit 截断与 iOS 26/27 多段 `attributedText` CoreText 黑字缺陷。
+  - 补全全控件覆盖与「底部导航」独立 HDR 开关（保留既有默认配置）：覆盖顶栏、右侧互动按钮及数字、「听抖音」、作者头像区关注按钮（保护全彩头像与音乐封面不失真）、作者名/发布信息/文案/标签、视频与图文进度条、以及 INS/玻璃/原生底栏图标（红选图标保色不发白）、文字与未读角标数字，并补充防刷屏的结构化 HDR 诊断信息。
+
+## 3.3.1
+
+- 精细打磨 TikTok 液态玻璃底栏交互动画（同时覆盖 INS 风格底栏与原生悬浮液态玻璃底栏）：升级为双通道解析二阶弹簧（主进度 + 触感/边界形变），展开途中加入横向水滴微胀、收缩加入纵向轻收、结合速度阻尼微 squish；标签文字改为非重叠错峰淡隐/淡出（收缩前段提前收隐、展开后段再显现），图标全程 1:1 严格等比反向补偿并呈现由中心向两侧的细微相位波纹，独立 `+` 胶囊带 14ms 磁吸跟随；零死区微触预张力、同向滑动边界微挤压与松手回弹脉冲、手指直接按压底栏的微胀与横向搓揉微倾/邻键避让同步到位。
+- 修复 INS 最小化底栏点击非首页/Reels 标签无法先展开的问题。
+- 全面补全诊断日志并取消体积裁剪：新增网络请求与耗时（脱敏）、交互动画事件、120Hz 逐帧轨迹（含 `presentationLayer` 变换与动画键）、多级掉帧与 100ms/250ms/1500ms 主线程卡顿、视频播放与画质状态、HDR/EDR 余量时间线与全量控件快照；恢复视图/图层树完整字段，仅使用无损 ZIP DEFLATE 压缩，并修复导出诊断包时截图全黑的问题（等待界面切换完成 + 自动回退重绘 + 2x JPEG 0.90）。
+
+## 3.3.0
+
+- 彻底重构 TikTok 底栏交互动画（同时覆盖 INS 风格底栏与原生悬浮液态玻璃底栏）：回归纯粹的 GPU RenderServer 离散目标二阶弹簧动画（`omega0=18.4`、`zeta=0.73`，中线严格固定无上浮，单次自然微过冲约 3.5% 于约 234ms 达峰、约 420ms 落稳，收缩与展开完全对称）。
+- 全面修复微提/微下拉不响应与快滑/连续晃动卡顿突兀问题：手指按住轻微上提或下拉即可触发丝滑弹簧收放；滑动途中反向采用零欠账 `extremeY` 追踪与解析 C1 保速重目标化，快速连续上下晃动衔接柔顺、松手零跳变；轻快短拂支持 `0.045s` 速度投影触发，反向甩动（`>= 460pt/s`）可利落切换，同时保持不干扰非触发轻触下的在途动画收尾同步。
+
+## 3.2.9
+
+- 彻底修复 3.2.8 中 INS 风格底栏在 TikTok 交互下拖动期间变换被 `layoutSubviews` 瞬间复原导致微微上提/下拉无动画、松手瞬移的问题，并全面重调 TikTok 交互物理手感（同时覆盖 INS 风格底栏与原生悬浮液态玻璃底栏）：升级为带速度前馈的解析二阶跟手弹簧与停指按需 120Hz 追赶、消除边界过拉反转欠账与跨时钟域偏差，实现快滑/连续晃动零延迟紧跟手无顿挫、慢滑全程无极调节，以及微微上提/微微下拉均具对应灵动弹性动画并可自然缩小/放大。
+- 彻底移除悬浮黑色扳手窗口及顶栏避让偏移，将日志功能统一整合至 Dye 设置（快捷入口与调试 › 日志与调试）：新增「日志记录」开关（关闭后完全停止后台会话、卡顿、崩溃、评论、私信与音频日志记录）与统一「导出诊断日志」入口（一键导出完整诊断 ZIP、私信诊断或音频专项 ZIP），并在底栏探针中补充交互实时状态摘要。
+
+## 3.2.8
+
+- 重构 TikTok 底栏交互为全程无极跟手与多速度段 GPU 弹簧收尾（同时覆盖原生悬浮液态玻璃底栏与 INS 风格底栏）：恢复全行程无极调节与实时反向，支持快滑低延迟紧跟手与自然回弹、慢滑舒缓平滑过渡，以及微微上提/微微下拉时的细腻弹性微动画与柔和回位，同时保持零逐帧主线程重排的 120Hz 流畅度。
+- 彻底修复开启「自适应 HDR 控件增强」后在各类 HDR 视频下无效果的问题：打通 iOS 26 下 `AVSampleBufferDisplayLayer` / Metal HDR 播放时的 EDR 余量引导链路，完善同 cell 播放器与作品 HDR 元数据识别，并在写入高曝光色前统一开启图层与图标的高动态范围渲染通道（同时保证 SDR 视频与不支持 EDR 的屏幕严格维持原亮度），在调试探针中新增 HDR 诊断摘要。
+- 大幅优化「导出本页」ZIP 日志体积：引入标准流式 DEFLATE 压缩，截图改为轻量 JPEG 并限制分辨率，精简视图与图层树冗余默认字段、过滤系统公开基类头文件噪声，并增加 7.5 MB 兜底逐级瘦身保护，确保导出的调试包可稳定上传。
+
+## 3.2.7
+
+- 彻底修复 TikTok 底栏交互在最大化收起为最小化时的严重掉帧以及展开时的轻微掉帧问题（同时覆盖 INS 风格底栏与原生悬浮液态玻璃底栏）：将底栏收缩、展开、图标居中、文字淡隐及进度条/作者卡联动全部重构为 GPU RenderServer 原生 120Hz 弹簧动画，彻底隔离刷视频时主线程复用与解码卡顿，零逐帧主线程重排与液态玻璃重投影。
+- 按原生 TikTok 交互逐帧对齐动效与手感：统一对称二阶弹簧曲线与自然微过冲落稳节奏，保持胶囊中心线稳定缩放、图标 1:1 等比缩放居中与文字全段平滑淡入淡出，并支持上下滑动中途随时无损保速反向切换。
+
+## 3.2.6
+
+- 修复开启「自适应 HDR 控件增强」后，部分 HDR 视频播放时互动按钮、数量和视频信息等控件未随画面提亮的问题。
+
+## 3.2.5
+
+- 从搜索进入视频，滑到一半松手回到当前作品时，交给系统一次归位，避免自定义切换动画结束后页面再次跳动。正常翻页保留自定义速度。
+- 修复 INS 消息页打开「折叠的群聊」时，列表反复为首页搜索栏让位、还原导致的卡死。
+- 修复搜索结果中「达人视频」因广告过滤丢失播放数据而一直转圈、点开黑屏的问题。保留卡片内的视频数据，独立广告在列表中整条过滤。
+- 减少进入「我」时置顶视频封面闪白。双列作品中的合集折叠后不再反复刷新首格，补图加载期间保留原生封面。
+
 ## 3.2.4
 
 - 修复悬浮评论区从两侧留白、圆角滑动关闭时可能卡死的问题。关闭时跟随面板最新位置，避免输入栏在原生宽度和悬浮宽度之间反复切换。保留面板内滚动、两侧横滑关闭和上方右滑关闭。

@@ -1343,8 +1343,7 @@ static BOOL DKInsHomeAcceptsPost(DKInsHomePostItem *post) {
     _topBlurView.frame = CGRectMake(0.0, 0.0, w, topSafe + 18.0);
     _plusBtn.frame = CGRectMake(10.0, 0.0, 44.0, navH);
     _titleBtn.frame = CGRectMake(64.0, 0.0, w - 128.0, navH);
-    CGFloat rightEdge = DKPrefBool(DKKeyDebugInspectorEnabled) ? (w - 98.0) : (w - 54.0);
-    _notifyBtn.frame = CGRectMake(rightEdge, 0.0, 44.0, navH);
+    _notifyBtn.frame = CGRectMake(w - 54.0, 0.0, 44.0, navH);
     _notifyDot.frame = CGRectMake(27.5, 9.5, 8.5, 8.5);
     _spinner.center = CGPointMake(w * 0.5, topSafe + navH + 180.0);
     [self syncTopScrollMask];

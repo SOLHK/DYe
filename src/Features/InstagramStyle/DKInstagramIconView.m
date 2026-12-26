@@ -244,11 +244,13 @@ static CGRect DKInsGlyphRectInBounds(CGRect bounds) {
 
     [self applyStaticColorsWithScale24:scale24];
     [CATransaction commit];
+    if (self.window) DKHDRRebind();
 }
 
 - (void)dk_visitHDRControls:(DKHDRVisitor)visit {
     if (_kind == DKInstagramIconKindLike || _kind == DKInstagramIconKindFavorite ||
-        _kind == DKInstagramIconKindShare || _kind == DKInstagramIconKindComment) {
+        _kind == DKInstagramIconKindShare || _kind == DKInstagramIconKindComment ||
+        _kind == DKInstagramIconKindRepost || _kind == DKInstagramIconKindMore) {
         visit(self, _primaryLayer, DKHDRActions);
         visit(self, _detailLayer, DKHDRActions);
     }
@@ -306,6 +308,7 @@ static CGRect DKInsGlyphRectInBounds(CGRect bounds) {
     [CATransaction setDisableActions:YES];
     [self applyStaticColorsWithScale24:0.0];
     [CATransaction commit];
+    if (changed && self.window) DKHDRRebind();
 
     if (!animated || !changed || UIAccessibilityIsReduceMotionEnabled()) {
         [_containerLayer removeAnimationForKey:@"dk.insPop"];

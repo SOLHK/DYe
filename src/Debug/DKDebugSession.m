@@ -1,12 +1,14 @@
 #import "DKDebugSession.h"
+#import "DKDiagnosticRecorder.h"
 #import <MetricKit/MetricKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
 #import <stdatomic.h>
 #import <unistd.h>
 
-static const NSUInteger DKSessionHistoryLimit = 4;
-static const NSUInteger DKCrashStackLimit = 128 * 1024;
+static const NSUInteger DKSessionHistoryLimit = 32;
+static const NSUInteger DKSessionStallHistoryLimit = 512;
+static const NSUInteger DKCrashStackLimit = 16 * 1024 * 1024;
 static NSURL *gSessionDirectory;
 static NSDictionary *gCurrentSession;
 static NSArray<NSDictionary *> *gPreviousSessions;
@@ -59,7 +61,8 @@ void DKDebugCountCommentBackdropDismiss(void) { if (gMonitoring) gCommentDismiss
 
 static dispatch_source_t gHeartbeat;
 static CFTimeInterval gPing;
-static const CFTimeInterval DKStallThreshold = 1.5;
+static const CFTimeInterval DKMicroStallThreshold = 0.10;
+static const CFTimeInterval DKStallThreshold = 0.25;
 static BOOL gStallRecorded;
 static unsigned gLastLayouts, gLastWrites, gLastDismissals;
 
@@ -72,18 +75,25 @@ static void DKMarkResponsive(void) {
 }
 
 static void DKRecordStall(CFTimeInterval elapsed, BOOL recovered) {
+    NSDictionary *counters = @{
+        @"commentLayouts": @(gCommentLayouts - gLastLayouts),
+        @"commentInputFrameWrites": @(gCommentInputWrites - gLastWrites),
+        @"commentBackdropDismissals": @(gCommentDismissals - gLastDismissals),
+    };
+    DKDiagnosticRecordMainThreadStall(elapsed * 1000.0, recovered, counters);
+    if (elapsed < DKStallThreshold) return;
     NSMutableArray *stalls = [gCurrentSession[@"mainThreadStalls"] mutableCopy] ?: [NSMutableArray array];
     NSDictionary *event = @{
         @"pingAt": @(NSDate.date.timeIntervalSince1970 - elapsed),
         @"delayMs": @(llround(elapsed * 1000.)),
         @"recoveryObserved": @(recovered),
-        @"commentLayouts": @(gCommentLayouts - gLastLayouts),
-        @"commentInputFrameWrites": @(gCommentInputWrites - gLastWrites),
-        @"commentBackdropDismissals": @(gCommentDismissals - gLastDismissals),
+        @"commentLayouts": counters[@"commentLayouts"],
+        @"commentInputFrameWrites": counters[@"commentInputFrameWrites"],
+        @"commentBackdropDismissals": counters[@"commentBackdropDismissals"],
     };
     if (gStallRecorded) [stalls removeLastObject];
     [stalls addObject:event];
-    if (stalls.count > DKSessionHistoryLimit) [stalls removeObjectAtIndex:0];
+    if (stalls.count > DKSessionStallHistoryLimit) [stalls removeObjectAtIndex:0];
     NSMutableDictionary *session = [gCurrentSession mutableCopy];
     session[@"mainThreadStalls"] = stalls;
     gCurrentSession = [session copy];
@@ -102,7 +112,7 @@ static void DKSetHeartbeat(BOOL active) {
         return;
     }
     gHeartbeat = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, DKSessionQueue());
-    dispatch_source_set_timer(gHeartbeat, DISPATCH_TIME_NOW, NSEC_PER_SEC / 2, NSEC_PER_SEC / 20);
+    dispatch_source_set_timer(gHeartbeat, DISPATCH_TIME_NOW, NSEC_PER_SEC / 5, NSEC_PER_SEC / 40);
     dispatch_source_set_event_handler(gHeartbeat, ^{
         CFTimeInterval now = CACurrentMediaTime();
         if (gPing) {
@@ -114,7 +124,7 @@ static void DKSetHeartbeat(BOOL active) {
             CFTimeInterval elapsed = CACurrentMediaTime() - now;
             dispatch_async(DKSessionQueue(), ^{
                 if (gPing != now) return;
-                if (elapsed >= DKStallThreshold) DKRecordStall(elapsed, YES);
+                if (elapsed >= DKMicroStallThreshold) DKRecordStall(elapsed, YES);
                 DKMarkResponsive();
             });
         });
@@ -179,6 +189,7 @@ void DKDebugSessionSetEnabled(BOOL enabled) {
         dispatch_async(dispatch_get_main_queue(), ^{ DKDebugSessionSetEnabled(enabled); });
         return;
     }
+    DKDiagnosticRecorderSetEnabled(enabled);
     UIApplicationState state = UIApplication.sharedApplication.applicationState;
     dispatch_sync(DKSessionQueue(), ^{
         if (gSessionEnabled == enabled) return;

@@ -360,6 +360,7 @@ BOOL DKLeftSwipeProfileDefaultWorksEnabled(void) {
     _plusLayer.strokeColor = ink.CGColor;
     _plusLayer.shadowOpacity = _lightTheme ? 0.0f : 0.40f;
     [CATransaction commit];
+    if (self.window) DKHDRRebind();
 }
 
 - (void)setPressedVisual:(BOOL)pressed {
@@ -484,6 +485,7 @@ BOOL DKLeftSwipeProfileDefaultWorksEnabled(void) {
     _heartLayer.shadowOpacity = _lightTheme ? 0.0f : 0.32f;
     _heartLayer.shadowOffset = CGSizeMake(0.0, 1.0);
     _heartLayer.shadowRadius = 2.2;
+    if (self.window) DKHDRRebind();
 }
 
 - (void)layoutSubviews {
@@ -653,6 +655,7 @@ BOOL DKLeftSwipeProfileDefaultWorksEnabled(void) {
     _plusButton.lightTheme = lightTheme;
     _notifyButton.lightTheme = lightTheme;
     [self updateTabTypography];
+    if (self.window) DKHDRRebind();
 }
 
 - (void)dk_visitHDRControls:(DKHDRVisitor)visit {
@@ -802,10 +805,8 @@ BOOL DKLeftSwipeProfileDefaultWorksEnabled(void) {
     _plusButton.bounds = CGRectMake(0.0, 0.0, kDKInsTopPlusButtonSize, kDKInsTopPlusButtonSize);
     _plusButton.center = CGPointMake(kDKInsTopPlusCenterX, midY);
 
-    // 若调试扳手悬浮窗已开启，通知按钮向左避让 52pt，绝对不与右上角黑色扳手日志抓取工具重叠。
-    CGFloat rightOffset = DKPrefBool(DKKeyDebugInspectorEnabled) ? (kDKInsTopPlusCenterX + 52.0) : kDKInsTopPlusCenterX;
     _notifyButton.bounds = CGRectMake(0.0, 0.0, kDKInsTopPlusButtonSize, kDKInsTopPlusButtonSize);
-    _notifyButton.center = CGPointMake(w - rightOffset, midY);
+    _notifyButton.center = CGPointMake(w - kDKInsTopPlusCenterX, midY);
 
     // 整组「Reels  好友」严格以屏幕（容器）水平中心为基准，绝不受左侧「+」影响。
     CGSize reelsSz = [_reelsButton sizeThatFits:CGSizeMake(140.0, h)];

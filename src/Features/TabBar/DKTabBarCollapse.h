@@ -23,6 +23,10 @@ static inline BOOL DKTabBarCollapseUsesFeedMotion(DKTabBarCollapseSide side) {
     return side == DKTabBarCollapseSideFeed || side == DKTabBarCollapseSideSiriai;
 }
 
+static inline BOOL DKTabBarCollapseUsesCircleMinimize(DKTabBarCollapseSide side) {
+    return side >= DKTabBarCollapseSideLeft && side <= DKTabBarCollapseSideCenter;
+}
+
 #ifdef __cplusplus
 extern "C" {
 #endif

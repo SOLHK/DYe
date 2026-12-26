@@ -8,6 +8,7 @@
 #import "DKInstagramPalette.h"
 #import "DKHDRControls.h"
 #import "DKInstagramStyle.h"
+#import "DKInteractionAppearance.h"
 #import "DKSearchClean.h"
 #import "DKSideBarMallDarkTheme.h"
 #import "DKKeys.h"
@@ -128,6 +129,15 @@ static void DKInsRefreshGrabber(void) {
     DKSettingsRegister(DKKeyInsBtnMore, ^AWESettingItemModel *{
         return DKInsSubSwitch(DKKeyInsBtnMore, @"显示更多按钮 (=)",
             @"在收藏按钮下方显示 Instagram 风格第六键「=」，点击弹出 Instagram 风格底部菜单（去听音乐 / 拍同款 / 合拍和拼接 / 听抖音 / 保存视频 / 不感兴趣 / 举报）。", DKInsRefreshRail);
+    });
+
+    DKSettingsRegister(DKKeyRightListenButton, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeInvertedSwitch(DKKeyRightListenButton, @"显示听抖音按钮",
+            @"在视频右侧互动栏显示「听抖音」按钮；关闭后隐藏该按钮并自动收拢占位（原生风格与 Instagram 风格均生效，不影响更多菜单内的听抖音入口）。");
+        return DKSettingsOnChange(item, ^{
+            DKInteractionAppearanceRefresh();
+            DKProgressOffsetRefreshDock();
+        });
     });
 
     DKSettingsRegister(DKKeyInsMoreSheetStyle, ^AWESettingItemModel *{

@@ -1,6 +1,5 @@
 #import "DKProfilePublishInfo.h"
 #import "DKProfilePublishPrivate.h"
-#import "DKInstagramPalette.h"
 #import "DKPublishRegion.h"
 #import "DKPublishInfo.h"
 #import "DKKeys.h"
@@ -795,7 +794,7 @@ static void DKProfileMountCoverFallbackView(AWEUserWorkCollectionViewComponentCe
 }
 
 static void DKProfileEnsureWorkCellCoverLoaded(AWEUserWorkCollectionViewComponentCell *cell) {
-    if (!cell || !NSThread.isMainThread) return;
+    if (!cell || !NSThread.isMainThread || cell.hidden) return;
     UIImageView *fallbackIV = objc_getAssociatedObject(cell, &kDKProfileCoverFallbackIV);
     AWEUserWorkCellViewModel *vm = cell.viewModel;
     AWEAwemeModel *aweme = vm.cellContext.data ?: vm.rootComponent.data;
@@ -824,14 +823,9 @@ static void DKProfileEnsureWorkCellCoverLoaded(AWEUserWorkCollectionViewComponen
     }
 
     DKProfileMountCoverFallbackView(cell, fallbackIV, emptyNativeIV);
-    BOOL dark = (DKInsResolvedViewInterfaceStyle(cell) == UIUserInterfaceStyleDark);
-    UIColor *skeleton = dark
-        ? [UIColor colorWithRed:0.11 green:0.12 blue:0.145 alpha:1.0]
-        : [UIColor colorWithRed:0.935 green:0.94 blue:0.95 alpha:1.0];
-    if (![fallbackIV.backgroundColor isEqual:skeleton]) {
-        fallbackIV.backgroundColor = skeleton;
-    }
-    fallbackIV.hidden = NO;
+    // 补图层可能位于原生 BDImageView 上方。等待图片时保持透明，
+    // 即使原生封面在两次布局之间到达，也不会被浅色占位层盖住。
+    fallbackIV.hidden = fallbackIV.image == nil;
 
     // 手指松开退出 UITrackingRunLoopMode 后复核一次，若原生封面已补齐则自动退让隐藏。
     if (![objc_getAssociatedObject(cell, &kDKProfileCoverPostTrackPending) boolValue]) {
@@ -858,6 +852,7 @@ static void DKProfileEnsureWorkCellCoverLoaded(AWEUserWorkCollectionViewComponen
     }
 
     DKWorkCoverCancelHostLoad(fallbackIV);
+    fallbackIV.hidden = YES;
     fallbackIV.image = nil;
     objc_setAssociatedObject(cell, &kDKProfileCoverBoundID, workKey, OBJC_ASSOCIATION_COPY_NONATOMIC);
 
@@ -866,6 +861,7 @@ static void DKProfileEnsureWorkCellCoverLoaded(AWEUserWorkCollectionViewComponen
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         fallbackIV.image = cachedByWork;
+        fallbackIV.hidden = NO;
         [CATransaction commit];
         objc_setAssociatedObject(cell, &kDKProfileCoverLoading, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
@@ -881,6 +877,7 @@ static void DKProfileEnsureWorkCellCoverLoaded(AWEUserWorkCollectionViewComponen
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         fallbackIV.image = cachedByURL;
+        fallbackIV.hidden = NO;
         [CATransaction commit];
         DKWorkCoverStoreCache(cachedByURL, workKey, cacheURLKey);
         objc_setAssociatedObject(cell, &kDKProfileCoverLoading, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -897,9 +894,7 @@ static void DKProfileEnsureWorkCellCoverLoaded(AWEUserWorkCollectionViewComponen
         if (![curBound isEqualToString:workKey]) return;
         objc_setAssociatedObject(strongCell, &kDKProfileCoverLoading, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         UIImageView *fb = objc_getAssociatedObject(strongCell, &kDKProfileCoverFallbackIV);
-        if (fb && DKWorkCellInspectNativeCover(strongCell, fb, NULL)) {
-            fb.hidden = YES;
-        }
+        if (fb) fb.hidden = !fb.image || DKWorkCellInspectNativeCover(strongCell, fb, NULL);
     });
 
     if (fallbackIV.image) {

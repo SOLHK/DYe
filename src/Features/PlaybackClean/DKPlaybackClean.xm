@@ -687,8 +687,6 @@ NSString *DKPlaybackCleanStatus(void) {
 #pragma mark - Hook
 
 // 播放中原地切换音乐按钮的用途，不一定引发整栈布局。
-@interface AWEPlayInteractionSingleSongMusicStyleView : UIView
-@end
 %hook AWEPlayInteractionSingleSongMusicStyleView
 - (void)updatePlayInteractionTitle:(id)title {
     %orig;

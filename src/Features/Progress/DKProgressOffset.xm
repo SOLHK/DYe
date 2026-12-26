@@ -42,6 +42,7 @@
 #import "DKVideoFullscreen.h"
 #import "DKProgressDockGeometry.h"
 #import "DKFeedDockTextLayout.h"
+#import "DKRefreshRateCoordinator.h"
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
 
@@ -1233,18 +1234,20 @@ static void DKProgressOffsetSyncDock(UIView *root, BOOL entering, BOOL pagingSet
         }
         if (itemID.length) record.itemID = itemID;
         else if (itemChanged) record.itemID = nil;
-        if ([right isKindOfClass:UIStackView.class]) {
-            UIView *lastRow = ((UIStackView *)right).arrangedSubviews.lastObject;
-            if (lastRow && !lastRow.hidden && CGRectIsEmpty(lastRow.bounds)) {
-                [right setNeedsLayout];
-                [right layoutIfNeeded];
+        if (!motionBusy) {
+            if ([right isKindOfClass:UIStackView.class]) {
+                UIView *lastRow = ((UIStackView *)right).arrangedSubviews.lastObject;
+                if (lastRow && !lastRow.hidden && CGRectIsEmpty(lastRow.bounds)) {
+                    [right setNeedsLayout];
+                    [right layoutIfNeeded];
+                }
             }
-        }
-        if ([left isKindOfClass:UIStackView.class]) {
-            UIView *lastLeftRow = ((UIStackView *)left).arrangedSubviews.lastObject;
-            if (lastLeftRow && !lastLeftRow.hidden && CGRectIsEmpty(lastLeftRow.bounds)) {
-                [left setNeedsLayout];
-                [left layoutIfNeeded];
+            if ([left isKindOfClass:UIStackView.class]) {
+                UIView *lastLeftRow = ((UIStackView *)left).arrangedSubviews.lastObject;
+                if (lastLeftRow && !lastLeftRow.hidden && CGRectIsEmpty(lastLeftRow.bounds)) {
+                    [left setNeedsLayout];
+                    [left layoutIfNeeded];
+                }
             }
         }
         // 统一使用带标签缓存的精确字形测量（单次 ~0.11ms），彻底废除偏高 12~20pt 的保守外框兜底，根除上滑停稳瞬间控件下坠（图一）。
@@ -1467,9 +1470,11 @@ static BOOL DKProgressOffsetRootActiveOnScreen(UIView *root, DKProgressDockRecor
     AWEPlayInteractionViewController *page = record.page;
     if (page.viewIfLoaded != root) return NO;
     if (root.hidden || root.alpha <= 0.01 || CGRectIsEmpty(root.bounds)) return NO;
-    // 相邻屏由空闲预热处理，同步更新只处理即将露出的页面。
     CGRect inWindow = [root convertRect:root.bounds toView:window];
-    return !CGRectIsEmpty(CGRectIntersection(inWindow, CGRectInset(window.bounds, 0.0, -32.0)));
+    if (!CGRectIsEmpty(CGRectIntersection(inWindow, window.bounds))) return YES;
+    // 自定义翻页最后 32pt 会把目标页后面一条也纳入预热区，留到落位后再测量。
+    return !DKVideoSwitchSpeedIsAnimatingTable(record.table)
+        && !CGRectIsEmpty(CGRectIntersection(inWindow, CGRectInset(window.bounds, 0.0, -32.0)));
 }
 
 static void DKProgressOffsetRefreshRecords(UITableView *scrollingTable, BOOL settled) {
@@ -1526,7 +1531,41 @@ void DKProgressOffsetRefreshDock(void) {
 
 static void DKProgressOffsetScheduleDockRefresh(void);
 
-void DKProgressOffsetFollowLiveDockTop(UIWindow *window, CGFloat windowDockTop, BOOL exact) {
+static CGFloat DKProgressReadLiveTranslationY(UIView *view, BOOL readPresentation) {
+    if (!view) return 0.0;
+    CALayer *layer = view.layer;
+    if (readPresentation && [layer animationForKey:@"DYe.tt.hudDock"] && layer.presentationLayer) {
+        return layer.presentationLayer.transform.m42;
+    }
+    return layer.transform.m42;
+}
+
+static void DKProgressAttachTikTokSpringY(UIView *view, CGFloat fromTy, BOOL animated,
+                                          CGFloat omega0, CGFloat zeta,
+                                          CGFloat initialVelocity, CGFloat duration) {
+    if (!view) return;
+    CALayer *layer = view.layer;
+    [layer removeAnimationForKey:@"DYe.tt.hudDock"];
+    if (!animated || !view.window || UIAccessibilityIsReduceMotionEnabled() || omega0 <= 1.0) return;
+    CGFloat toTy = layer.transform.m42;
+    if (fabs(fromTy - toTy) <= 0.05) return;
+    CASpringAnimation *spring = [CASpringAnimation animationWithKeyPath:@"transform.translation.y"];
+    spring.additive = YES;
+    spring.mass = 1.0;
+    spring.stiffness = omega0 * omega0;
+    spring.damping = 2.0 * zeta * omega0;
+    spring.initialVelocity = initialVelocity;
+    spring.fromValue = @(fromTy - toTy);
+    spring.toValue = @0.0;
+    spring.duration = MAX(duration, spring.settlingDuration);
+    spring.fillMode = kCAFillModeBackwards;
+    DKRefreshRateConfigureAnimation(spring, view.window.windowScene.screen);
+    [layer addAnimation:spring forKey:@"DYe.tt.hudDock"];
+}
+
+static void DKProgressOffsetFollowLiveDockTopInternal(UIWindow *window, CGFloat windowDockTop, BOOL exact,
+                                                      BOOL springAnimated, CGFloat omega0, CGFloat zeta,
+                                                      CGFloat initialVelocity, CGFloat duration) {
     if (!NSThread.isMainThread || gDKProgressDockRefreshing || !window || !isfinite(windowDockTop)) return;
     // The Dock spring can finish while the custom page glide is still moving.
     // Leave exact measurement to the table's actual completion in that case.
@@ -1626,16 +1665,24 @@ void DKProgressOffsetFollowLiveDockTop(UIWindow *window, CGFloat windowDockTop, 
                 CGFloat dockTop = DKProgressDockPageTop(windowDockTop, CGRectGetMinY(cachedViewport),
                                                         CGRectGetMinY(inCell), CGRectGetMinY(cell.bounds),
                                                         CGRectGetMinY(root.bounds));
-                if (!isfinite(dockTop) || fabs(dockTop - record.dockTop) < 0.002) continue;
+                if (!isfinite(dockTop) || (!springAnimated && fabs(dockTop - record.dockTop) < 0.002)) continue;
 
                 record.dockTop = dockTop;
                 CGFloat upper = record.nativeUpperBottom;
                 CGFloat target = dockTop - DKProgressDockGap;
                 if (record.progressHeight > 0.0) target -= record.progressHeight + DKProgressDockGap;
 
+                UIView *leftStack = record.leftStack;
+                UIView *rightStack = record.rightStack;
+                UIView *relatedStack = record.relatedStack;
+                CGFloat prevLeftTy = springAnimated ? DKProgressReadLiveTranslationY(leftStack, YES) : 0.0;
+                CGFloat prevRightTy = springAnimated ? DKProgressReadLiveTranslationY(rightStack, YES) : 0.0;
+                CGFloat prevRelatedTy = springAnimated ? DKProgressReadLiveTranslationY(relatedStack, YES) : 0.0;
+
                 if (record.usesStory) {
                     AWEStoryProgressContainerView *story = record.storyIndicator;
                     if (story && story.superview == root && !CGRectIsEmpty(record.storyLine)) {
+                        CGFloat prevStoryTy = springAnimated ? DKProgressReadLiveTranslationY(story, YES) : 0.0;
                         CGRect visibleLine = [story convertRect:record.storyLine toView:root];
                         CGFloat nativeBottom = CGRectGetMaxY(visibleLine) - DKAdjustDockTranslation(story) + storyManual;
                         DKProgressDockGeometry geometry = DKProgressDockSolve(
@@ -1643,6 +1690,8 @@ void DKProgressOffsetFollowLiveDockTop(UIWindow *window, CGFloat windowDockTop, 
                         if (geometry.valid) {
                             target = geometry.progressTop + storyManual - DKProgressDockGap;
                             DKAdjustSetDockTranslation(story, -geometry.automaticProgressLift);
+                            DKProgressAttachTikTokSpringY(story, prevStoryTy, springAnimated,
+                                                          omega0, zeta, initialVelocity, duration);
                         }
                     }
                 } else if (record.progressContainer.superview == root && record.hasNativeTrackBottom) {
@@ -1653,6 +1702,7 @@ void DKProgressOffsetFollowLiveDockTop(UIWindow *window, CGFloat windowDockTop, 
                         record.cachedSlider = slider;
                     }
                     if (slider && !CGRectIsEmpty(slider.bounds)) {
+                        CGFloat prevTrackTy = springAnimated ? DKProgressReadLiveTranslationY(container, YES) : 0.0;
                         CGRect track = [slider convertRect:slider.bounds toView:root];
                         DKProgressDockGeometry geometry = DKProgressDockSolve(
                             record.nativeTrackBottom, CGRectGetHeight(track), dockTop, upper, progressManual, 0.0);
@@ -1660,6 +1710,8 @@ void DKProgressOffsetFollowLiveDockTop(UIWindow *window, CGFloat windowDockTop, 
                             target = geometry.progressTop + progressManual - DKProgressDockGap;
                             DKProgressDockPlaceTrack(container, track, geometry.progressBottom,
                                                      geometry.automaticProgressLift, NO);
+                            DKProgressAttachTikTokSpringY(container, prevTrackTy, springAnimated,
+                                                          omega0, zeta, initialVelocity, duration);
                         }
                     }
                 }
@@ -1669,7 +1721,8 @@ void DKProgressOffsetFollowLiveDockTop(UIWindow *window, CGFloat windowDockTop, 
                 CGFloat rightLift = textLift + (insAuthorActive ? 0 : record.rightClearance);
                 if (record.rightStack && isfinite(record.nativeRightBottom)) {
                     if (insAuthorActive) {
-                        CGFloat liveAvatarTop = DKInstagramAuthorSyncLiveDockTopForPage(page, dockTop);
+                        CGFloat liveAvatarTop = DKInstagramAuthorSyncLiveDockTopAnimatedForPage(
+                            page, dockTop, springAnimated, omega0, zeta, initialVelocity, duration);
                         CGFloat rightLimit = isfinite(liveAvatarTop)
                             ? (isfinite(target) ? MIN(target, liveAvatarTop) : liveAvatarTop)
                             : DKProgressOffsetResolveRightBottomLimitCached(
@@ -1685,15 +1738,33 @@ void DKProgressOffsetFollowLiveDockTop(UIWindow *window, CGFloat windowDockTop, 
                         }
                     }
                 } else if (insAuthorActive) {
-                    (void)DKInstagramAuthorSyncLiveDockTopForPage(page, dockTop);
+                    (void)DKInstagramAuthorSyncLiveDockTopAnimatedForPage(
+                        page, dockTop, springAnimated, omega0, zeta, initialVelocity, duration);
                 }
                 record.upperBottom = record.text.contentBottom - textLift;
                 [record.text applyWithLift:textLift rightLift:rightLift];
+                DKProgressAttachTikTokSpringY(leftStack, prevLeftTy, springAnimated,
+                                              omega0, zeta, initialVelocity, duration);
+                DKProgressAttachTikTokSpringY(rightStack, prevRightTy, springAnimated,
+                                              omega0, zeta, initialVelocity, duration);
+                DKProgressAttachTikTokSpringY(relatedStack, prevRelatedTy, springAnimated,
+                                              omega0, zeta, initialVelocity, duration);
             }
         }];
     } @finally {
         [CATransaction commit];
     }
+}
+
+void DKProgressOffsetFollowLiveDockTop(UIWindow *window, CGFloat windowDockTop, BOOL exact) {
+    DKProgressOffsetFollowLiveDockTopInternal(window, windowDockTop, exact, NO, 0.0, 0.0, 0.0, 0.0);
+}
+
+void DKProgressOffsetFollowLiveDockTopWithSpring(UIWindow *window, CGFloat windowDockTop,
+                                                 BOOL animated, CGFloat omega0, CGFloat zeta,
+                                                 CGFloat initialVelocity, CGFloat duration) {
+    DKProgressOffsetFollowLiveDockTopInternal(window, windowDockTop, NO, animated,
+                                              omega0, zeta, initialVelocity, duration);
 }
 
 static BOOL DKProgressOffsetPageSupportsOffscreenDock(AWEPlayInteractionViewController *page, UIView *root) {
@@ -1852,7 +1923,8 @@ static void DKProgressOffsetScheduleIdlePrewarm(void) {
 }
 
 void DKProgressOffsetFlushDeferredLayout(void) {
-    if (!NSThread.isMainThread || gDKProgressDockRefreshing || DKGlassTabBarFeedMotionBusy()) return;
+    if (!NSThread.isMainThread || gDKProgressDockRefreshing
+        || DKGlassTabBarFeedMotionBusy() || DKInstagramDockMotionBusy()) return;
     BOOL hasDeferred = NO;
     for (UIView *root in gDKProgressDockRoots.allObjects) {
         DKProgressDockRecord *record = objc_getAssociatedObject(root, &kDKProgressDockRecordKey);
@@ -2937,6 +3009,8 @@ void DKProgressOffsetLayoutPage(AWEPlayInteractionViewController *page) {
             record.needsTextMeasurement = YES;
             if (!record.hasMeasuredGeometry) record.dirtyLanes = DKFeedDockLaneAll;
         }
+        if (root.window && DKVideoSwitchSpeedIsAnimatingTable(table)
+            && !DKProgressOffsetRootActiveOnScreen(root, record)) continue;
         // 新 Cell 进入屏幕前（原生风格与 Instagram 风格均生效）先把 HUD 钉在 873pt 并完成精确排版，彻底根除切视频时控件上跳与下坠。
         if (record.page && DKProgressDockSpacingActive()) {
             if (root.window) {

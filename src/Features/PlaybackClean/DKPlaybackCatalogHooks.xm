@@ -13,6 +13,7 @@
     if (changed && !displaying) DKHDREnd(self);
     %orig;
     DKSmartCleanPlaybackDidChange(self, displaying);
+    if (displaying) DKHDRAppear(self);
     if (!changed) {
         if (displaying) {
             [self.leftContainerView setNeedsLayout];

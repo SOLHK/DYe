@@ -8,6 +8,7 @@
 //
 
 #import "DKRefreshRateCoordinator.h"
+#import "DKDiagnosticRecorder.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
 #import "DKUtils.h"
@@ -1458,13 +1459,22 @@ void DKRefreshRateConfigureAnimation(CAAnimation * _Nullable animation, UIScreen
     }
 }
 
+static CFTimeInterval sLastRecordedUIAnimTs = 0.0;
+
 void DKRefreshRateRecordUIAnimationTimestamp(CFTimeInterval timestamp, NSInteger expectedFPS) {
+    double dtMs = (sLastRecordedUIAnimTs > 0.0 && timestamp > sLastRecordedUIAnimTs) ? ((timestamp - sLastRecordedUIAnimTs) * 1000.0) : 0.0;
+    sLastRecordedUIAnimTs = timestamp;
     os_unfair_lock_lock(&gRefreshLock);
     DKRefreshRateRingRecord(&gUIObservedRing, timestamp, (int)expectedFPS);
     os_unfair_lock_unlock(&gRefreshLock);
+    if (dtMs > 12.5 && dtMs < 5000.0) {
+        double expMs = (expectedFPS > 0) ? (1000.0 / (double)expectedFPS) : (1000.0 / 120.0);
+        DKDiagnosticRecordHitch(dtMs, expMs, @"refresh_rate_ui_anim", @"ui_displaylink");
+    }
 }
 
 void DKRefreshRateResetUIAnimationClock(void) {
+    sLastRecordedUIAnimTs = 0.0;
     os_unfair_lock_lock(&gRefreshLock);
     DKRefreshRateRingResetClock(&gUIObservedRing);
     os_unfair_lock_unlock(&gRefreshLock);

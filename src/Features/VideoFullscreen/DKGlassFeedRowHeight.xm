@@ -6,6 +6,7 @@
 #import "DKVideoFullscreen.h"
 #import "DKVideoSwitchSpeed.h"
 #import "DKFeedImmersionGeometry.h"
+#import "DKHDRControls.h"
 #import "DKKeys.h"
 #import "DKSettings.h"
 #import "DKUtils.h"
@@ -30,6 +31,7 @@ static NSHashTable<UITableView *> *gDKSmoothManagedTables = nil;
 static Class gDKFeedSafeTableBaseClass = Nil;
 static Class gDKFeedControllerClass = Nil;
 static Class gDKDetailControllerClass = Nil;
+static __weak UITableView *gDKActivePrivateScrollEndTable = nil;
 static char kDKFeedSmoothStateKey;
 static char kDKFeedFirstPageDragKey;
 static NSUInteger gFirstPageReleases, gFirstPageRecovered;
@@ -83,7 +85,9 @@ static BOOL DKFeedCustomSwitchShouldBypassSnap(UIScrollView *scroll) {
     if (!NSThread.isMainThread || !DKCustomVideoSwitchSpeedEnabled()) return NO;
     if (!scroll || ![scroll isKindOfClass:gDKFeedSafeTableBaseClass]) return NO;
     if (!CGAffineTransformIsIdentity(scroll.transform)) return NO;
-    if (CGRectGetHeight(scroll.bounds) < 200.0 || CGRectGetWidth(scroll.bounds) < 120.0) {
+    CGFloat h = CGRectGetHeight(scroll.bounds);
+    CGFloat w = CGRectGetWidth(scroll.bounds);
+    if ((h > 0.0 && h < 200.0) || (w > 0.0 && w < 120.0)) {
         BOOL waitingForMount = NO;
         if (!DKVideoFeedTableIsSelectedRoot((UITableView *)scroll, &waitingForMount)) return NO;
     }
@@ -103,7 +107,11 @@ static BOOL DKFeedSmoothShouldBypassPageSnap(UIScrollView *scroll) {
     id delegate = scroll.delegate;
     UIViewController *vc = [delegate isKindOfClass:UIViewController.class] ? (UIViewController *)delegate : nil;
     if (DKVideoUsesNativeSearchGeometry(scroll, vc)) return NO;
-    if (CGRectGetHeight(scroll.bounds) < 200.0 || CGRectGetWidth(scroll.bounds) < 120.0) {
+    if (!DKFeedSmoothIsEligibleController(delegate)
+        && DKVideoSwitchPagingController((UITableView *)scroll, delegate) == nil) return NO;
+    CGFloat h = CGRectGetHeight(scroll.bounds);
+    CGFloat w = CGRectGetWidth(scroll.bounds);
+    if ((h > 0.0 && h < 200.0) || (w > 0.0 && w < 120.0)) {
         BOOL waitingForMount = NO;
         if (!DKVideoFeedTableIsSelectedRoot((UITableView *)scroll, &waitingForMount)) return NO;
     }
@@ -207,7 +215,7 @@ void DKVideoFeedSmoothScrollRefreshTables(void) {
 static BOOL DKFeedSmoothIsUserCoastProtected(UITableView *table) {
     if (!table) return NO;
     DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable(table, NO);
-    return (state.appliedCustomSwitchBypass && state.resolvingTarget)
+    return (state.appliedCustomSwitchBypass && (state.resolvingTarget || table.dragging))
         || (state.appliedNormalDeceleration && (state.resolvingTarget || table.dragging || table.decelerating));
 }
 
@@ -450,6 +458,13 @@ NSString *DKGlassFeedRowHeightStats(void) {
 }
 
 - (void)setContentOffset:(CGPoint)contentOffset {
+    DKFeedSmoothScrollState *state = NSThread.isMainThread ? DKFeedSmoothStateForTable(self, NO) : nil;
+    // The host may use either setter to snap while resolving the release target.
+    if (state.resolvingTarget && (state.appliedCustomSwitchBypass
+        || (state.appliedNormalDeceleration && !((UITableView *)self).dragging))
+        && fabs(contentOffset.y - ((UITableView *)self).contentOffset.y) > 0.5) {
+        return;
+    }
     if (DKVideoSwitchSpeedInterceptOffset(self, contentOffset, NO)) return;
     %orig(contentOffset);
 }
@@ -515,29 +530,37 @@ static BOOL DKFeedPrewarmAndResolveCustomRelease(UITableView *table,
 %hook AWEFeedDataSafeTableView
 
 - (void)_scrollViewWillEndDraggingWithVelocity:(CGPoint)velocity targetContentOffset:(CGPoint *)targetContentOffset {
-    DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable(self, NO);
+    UITableView *table = (UITableView *)self;
+    if (DKFeedSmoothShouldBypassPageSnap(table) || DKFeedCustomSwitchShouldBypassSnap(table)) {
+        DKSyncTableDecelerationMode(table, DKFeedSmoothShouldBypassPageSnap(table));
+    }
+    DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable(table, NO);
+    UITableView *prevActive = gDKActivePrivateScrollEndTable;
+    gDKActivePrivateScrollEndTable = table;
     if (!targetContentOffset || !state.appliedNormalDeceleration || state.resolvingTarget
-        || !DKFeedSmoothShouldBypassPageSnap(self)) {
-        DKFeedRelease release = DKFeedReadRelease(self);
-        id del = (id)((UITableView *)self).delegate;
+        || !DKFeedSmoothShouldBypassPageSnap(table)) {
+        DKFeedRelease release = DKFeedReadRelease(table);
+        id del = (id)table.delegate;
         BOOL canCustom = !state.appliedNormalDeceleration && !state.resolvingTarget && targetContentOffset != NULL;
         CGFloat velPtsPerSec = velocity.y * 1000.0;
         BOOL prewarmed = NO;
         if (canCustom && DKCustomVideoSwitchSpeedEnabled()) {
-            prewarmed = DKFeedPrewarmAndResolveCustomRelease((UITableView *)self, del, release, velocity, targetContentOffset, &velPtsPerSec);
+            prewarmed = DKFeedPrewarmAndResolveCustomRelease(table, del, release, velocity, targetContentOffset, &velPtsPerSec);
         }
         BOOL resolveCustom = targetContentOffset && state.appliedCustomSwitchBypass && !state.resolvingTarget;
         if (resolveCustom) state.resolvingTarget = YES;
         %orig;
         if (resolveCustom) state.resolvingTarget = NO;
+        gDKActivePrivateScrollEndTable = prevActive;
         if (canCustom) {
+            if (objc_getAssociatedObject(table, &kDKFeedFirstPageDragKey)) gFirstPageReleases++;
             if (!prewarmed) {
-                DKFeedRecoverNativeFlick(self, del, release, velocity, targetContentOffset);
+                DKFeedRecoverNativeFlick(table, del, release, velocity, targetContentOffset);
                 velPtsPerSec = (release.active && fabs(release.fingerY) > 1.0)
                     ? (-release.fingerY)
                     : (velocity.y * 1000.0);
             }
-            DKVideoSwitchSpeedInterceptRelease((UITableView *)self, del, release.releasedAt, velPtsPerSec, targetContentOffset);
+            DKVideoSwitchSpeedInterceptRelease(table, del, release.releasedAt, velPtsPerSec, targetContentOffset);
         }
         return;
     }
@@ -545,11 +568,12 @@ static BOOL DKFeedPrewarmAndResolveCustomRelease(UITableView *table,
     state.resolvingTarget = YES;
     %orig;
     state.resolvingTarget = NO;
+    gDKActivePrivateScrollEndTable = prevActive;
     // The delegate callback can run inside %orig. Resolve once, after the
     // table has finished applying its own page limit.
-    id delegate = ((UITableView *)self).delegate;
+    id delegate = table.delegate;
     UIViewController *vc = [delegate isKindOfClass:UIViewController.class] ? (UIViewController *)delegate : nil;
-    DKFeedApplySteplessTargetOnWillEndDragging(self, vc, velocity, proposalY, targetContentOffset);
+    DKFeedApplySteplessTargetOnWillEndDragging(table, vc, velocity, proposalY, targetContentOffset);
 }
 
 %end
@@ -673,6 +697,30 @@ static BOOL DKFeedPrewarmAndResolveCustomRelease(UITableView *table,
 %end
 %end
 
+%group DKDetailSmartSlideSkip
+%hook AWEAwemeDetailTableViewController
+- (BOOL)smartSlidePageSnapShouldSkipWithScrollView:(UIScrollView *)scrollView velocity:(CGPoint)velocity {
+    if (DKFeedSmoothScrollActiveForController(self, scrollView)
+        || DKFeedCustomSwitchShouldBypassSnap(scrollView)) {
+        return YES;
+    }
+    return %orig(scrollView, velocity);
+}
+%end
+%end
+
+%group DKDetailDecelerationGuard
+%hook AWEAwemeDetailTableViewController
+- (void)bizDowngradeDecelerationRate {
+    if (DKFeedSmoothScrollActiveForController(self, self.tableView)) {
+        DKSyncTableDecelerationMode(self.tableView, YES);
+        return;
+    }
+    %orig;
+}
+%end
+%end
+
 %group DKDetailScrollBeginSync
 %hook AWEAwemeDetailTableViewController
 - (void)scrollViewWillBeginDragging:(UIScrollView *)scrollView {
@@ -681,6 +729,11 @@ static BOOL DKFeedPrewarmAndResolveCustomRelease(UITableView *table,
         BOOL smoothOn = DKFeedSmoothShouldBypassPageSnap(table);
         if (smoothOn || DKCustomVideoSwitchSpeedEnabled() || DKFeedSmoothStateForTable(table, NO)) {
             DKSyncTableDecelerationMode(table, smoothOn);
+            if (smoothOn) {
+                DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable(table, YES);
+                state.isMultiRowCoast = NO;
+                state.prefetchedRowCount = 0;
+            }
         }
     }
     %orig(scrollView);
@@ -694,7 +747,23 @@ static BOOL DKFeedPrewarmAndResolveCustomRelease(UITableView *table,
                      withVelocity:(CGPoint)velocity
               targetContentOffset:(CGPoint *)targetContentOffset {
     UITableView *table = self.tableView;
+    if (scrollView == table && gDKActivePrivateScrollEndTable == table) {
+        %orig;
+        return;
+    }
+    if (scrollView == table && (DKFeedSmoothShouldBypassPageSnap(table) || DKFeedCustomSwitchShouldBypassSnap(table))) {
+        DKSyncTableDecelerationMode(table, DKFeedSmoothShouldBypassPageSnap(table));
+    }
     DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable(table, NO);
+    if (targetContentOffset && scrollView == table && state.appliedNormalDeceleration
+        && !state.resolvingTarget && DKFeedSmoothScrollActiveForController(self, scrollView)) {
+        CGFloat proposalY = targetContentOffset->y;
+        state.resolvingTarget = YES;
+        %orig;
+        state.resolvingTarget = NO;
+        DKFeedApplySteplessTargetOnWillEndDragging(table, self, velocity, proposalY, targetContentOffset);
+        return;
+    }
     DKFeedRelease release = DKFeedReadRelease(table);
     BOOL canCustom = (scrollView == table) && !state.appliedNormalDeceleration && !state.resolvingTarget && targetContentOffset != NULL;
     CGFloat velPtsPerSec = velocity.y * 1000.0;
@@ -715,6 +784,38 @@ static BOOL DKFeedPrewarmAndResolveCustomRelease(UITableView *table,
         }
         DKVideoSwitchSpeedInterceptRelease(table, self, release.releasedAt, velPtsPerSec, targetContentOffset);
     }
+}
+%end
+%end
+
+%group DKDetailSmoothEndGuards
+%hook AWEAwemeDetailTableViewController
+- (void)scrollViewDidEndDragging:(UIScrollView *)scrollView willDecelerate:(BOOL)decelerate {
+    DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable((UITableView *)scrollView, NO);
+    if (!decelerate) state.isMultiRowCoast = NO;
+    state.resolvingTarget = YES;
+    %orig;
+    state.resolvingTarget = NO;
+    if (!decelerate && scrollView == self.tableView) DKHDRRebind();
+}
+
+- (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
+    DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable((UITableView *)scrollView, NO);
+    state.isMultiRowCoast = NO;
+    state.resolvingTarget = YES;
+    %orig;
+    state.resolvingTarget = NO;
+    if (scrollView == self.tableView) DKHDRRebind();
+}
+
+- (void)scrollViewDidEndScrollingAnimation:(UIScrollView *)scrollView {
+    UITableView *table = self.tableView;
+    if (scrollView == table) {
+        DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable(table, NO);
+        if (state) state.isMultiRowCoast = NO;
+    }
+    %orig;
+    if (scrollView == table) DKHDRRebind();
 }
 %end
 %end
@@ -751,6 +852,13 @@ static BOOL DKFeedPrewarmAndResolveCustomRelease(UITableView *table,
                      withVelocity:(CGPoint)velocity
               targetContentOffset:(CGPoint *)targetContentOffset {
     UITableView *table = self.tableView;
+    if (scrollView == table && gDKActivePrivateScrollEndTable == table) {
+        %orig;
+        return;
+    }
+    if (scrollView == table && (DKFeedSmoothShouldBypassPageSnap(table) || DKFeedCustomSwitchShouldBypassSnap(table))) {
+        DKSyncTableDecelerationMode(table, DKFeedSmoothShouldBypassPageSnap(table));
+    }
     DKFeedSmoothScrollState *state = DKFeedSmoothStateForTable(table, NO);
     if (!targetContentOffset || scrollView != table || !state.appliedNormalDeceleration
         || state.resolvingTarget || !DKFeedSmoothScrollActiveForController(self, scrollView)) {
@@ -855,11 +963,22 @@ static BOOL DKFeedPrewarmAndResolveCustomRelease(UITableView *table,
     if (class_getInstanceMethod(gDKDetailControllerClass, @selector(p_registerSmartSlideDecisionStrategyForPageSnapController:))) {
         %init(DKDetailSmartSlideStrategyGuard);
     }
+    if (class_getInstanceMethod(gDKDetailControllerClass, @selector(smartSlidePageSnapShouldSkipWithScrollView:velocity:))) {
+        %init(DKDetailSmartSlideSkip);
+    }
+    if (class_getInstanceMethod(gDKDetailControllerClass, @selector(bizDowngradeDecelerationRate))) {
+        %init(DKDetailDecelerationGuard);
+    }
     if (class_getInstanceMethod(gDKDetailControllerClass, @selector(scrollViewWillBeginDragging:))) {
         %init(DKDetailScrollBeginSync);
     }
     if ([gDKDetailControllerClass instancesRespondToSelector:@selector(scrollViewWillEndDragging:withVelocity:targetContentOffset:)]) {
         %init(DKDetailNativeRelease);
+    }
+    if (class_getInstanceMethod(gDKDetailControllerClass, @selector(scrollViewDidEndDragging:willDecelerate:))
+        && class_getInstanceMethod(gDKDetailControllerClass, @selector(scrollViewDidEndDecelerating:))
+        && class_getInstanceMethod(gDKDetailControllerClass, @selector(scrollViewDidEndScrollingAnimation:))) {
+        %init(DKDetailSmoothEndGuards);
     }
     Class controllerClass = gDKFeedControllerClass;
     if (![controllerClass isSubclassOfClass:UIViewController.class]

@@ -55,6 +55,28 @@
 /// 带 SiriAI 连续材质进度（1.0=液态玻璃 → 1.16=短线 → 1.34=淡出）的完整姿态提交接口。
 - (void)applyDockFrame:(DKDockFrame)frame siriai:(BOOL)siriai materialProgress:(double)materialProgress;
 
+/// TikTok 交互原生 RenderServer 120Hz 关键帧轨迹动画（纯 GPU 合成，主线程零逐帧开销）。
+- (void)applyTikTokSpringCompact:(BOOL)compact
+                    fromProgress:(double)fromProgress
+                 initialVelocity:(double)initialVelocity
+                          omega0:(double)omega0
+                            zeta:(double)zeta
+                        duration:(double)duration
+                        animated:(BOOL)animated;
+- (void)applyTikTokSpringState:(const void *)springStatePtr
+                      duration:(double)duration
+                      animated:(BOOL)animated;
+- (void)applyTikTokLivePoseProgress:(double)progress
+                             deform:(double)deform
+                          expanding:(BOOL)expanding;
+/// TikTok 交互无极连续液态姿态（缩放与文字同步无极连续调制，纯 CALayer 热路径）。
+- (void)applyTikTokContinuousPoseProgress:(double)progress
+                                 velocity:(double)velocity
+                                   deform:(double)deform
+                                     flex:(double)flex;
+- (void)clearTikTokSpringAnimations;
+- (BOOL)isTikTokPropertyAnimating;
+
 /// 记录新一轮滑动起手锚点进度，保证动画途中快速换向/连滑接管时锚点精确连续。
 - (void)beginMotionWithAnchorProgress:(double)anchorProgress;
 

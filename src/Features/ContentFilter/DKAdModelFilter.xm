@@ -1,22 +1,20 @@
-// 作品和搜索模型构建后阻断明确广告；原生错误参数保持透传。
+// 搜索卡片会单独构建达人作品和广告载荷。保留完整模型，只在列表写入时过滤整条广告。
 #import "DKContentFilter.h"
 #import "DouyinHeaders.h"
 
-static BOOL DKFilterRejectModel(id result, id raw, NSString *entry, BOOL dedicated) {
-    if (!result || !DKFilterCurrentConfig().removeAds) return NO;
-    DKFilterEntry(entry, result);
-    DKFilterAdReason reason = DKFilterAdModel(result) | DKFilterAdRaw(raw);
-    if (dedicated && [raw isKindOfClass:NSDictionary.class] && [raw count]) reason |= DKFilterAdPayload;
-    if (!reason) return NO;
-    DKFilterRecordAd(reason);
-    return YES;
+static id DKFilterListModel(id result, id raw, NSString *entry) {
+    if (result && DKFilterCurrentConfig().removeAds) {
+        DKFilterEntry(entry, result);
+        DKFilterRememberAdFields(result, raw);
+    }
+    return result;
 }
 
 %group DKFilterAwemeModel
 %hook AWEAwemeModel
 - (id)initWithDictionary:(id)raw error:(NSError **)error {
     id result = %orig;
-    return DKFilterRejectModel(result, raw, @"广告作品构建", NO) ? nil : result;
+    return DKFilterListModel(result, raw, @"广告作品构建");
 }
 %end
 %end
@@ -25,16 +23,7 @@ static BOOL DKFilterRejectModel(id result, id raw, NSString *entry, BOOL dedicat
 %hook AWEGeneralSearchModel
 - (id)initWithDictionary:(id)raw error:(NSError **)error {
     id result = %orig;
-    return DKFilterRejectModel(result, raw, @"搜索广告卡构建", NO) ? nil : result;
-}
-%end
-%end
-
-%group DKFilterOriginalAd
-%hook AWEOriginalAdModel
-- (id)initWithDictionary:(id)raw error:(NSError **)error {
-    id result = %orig;
-    return DKFilterRejectModel(result, raw, @"广告专用载荷", YES) ? nil : result;
+    return DKFilterListModel(result, raw, @"搜索广告卡构建");
 }
 %end
 %end
@@ -49,8 +38,4 @@ static BOOL DKFilterRejectModel(id result, id raw, NSString *entry, BOOL dedicat
     install = DKFilterMethod(cls, selector, "@", @[@"@", @"^@"]);
     if (install) { %init(DKFilterSearchModel); }
     DKFilterRegisterHook(@"搜索广告卡构建", install, NO);
-    cls = NSClassFromString(@"AWEOriginalAdModel");
-    install = DKFilterMethod(cls, selector, "@", @[@"@", @"^@"]);
-    if (install) { %init(DKFilterOriginalAd); }
-    DKFilterRegisterHook(@"广告专用载荷", install, NO);
 }

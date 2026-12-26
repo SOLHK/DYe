@@ -14,6 +14,7 @@ extern "C" {
 
 void DKDebugInspectorRefreshOverlay(void);
 void DKDebugInspectorUpdateWrench(void);
+void DKDebugInspectorPresentExportMenu(UIViewController *presenter, UIView *sourceView);
 
 #ifdef __cplusplus
 }

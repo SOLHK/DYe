@@ -158,6 +158,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyInsBtnShare, @"ic_airplane_outlined_20"),
                     DKRow(DKKeyInsBtnFavorite, @"ic_star_outlined_20"),
                     DKRow(DKKeyInsBtnMore, @"ic_hamburgernut_outlined_20"),
+                    DKRow(DKKeyRightListenButton, @"ic_playbackquaver_outlined"),
                     DKRow(DKKeyInsMoreSheetStyle, @"ic_squaresplit_outlined_20"),
                     DKRow(DKKeyInsRightCleanAvatarMusic, @"ic_eyeslash_outlined_20"),
                     DKRow(DKKeyInsAuthorOverlay, @"ic_user_outlined_20"),
@@ -277,6 +278,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyInteractionDisplay, @"ic_module_outlined_20"),
                     DKRow(DKKeyAvatarDisplay, @"ic_user_outlined_20"),
                     DKRow(DKKeyMusicDisplay, @"ic_quaver_outlined_20"),
+                    DKRow(DKKeyRightListenButton, @"ic_playbackquaver_outlined"),
                     DKRow(DKKeyFollowButtonDisplay, @"ic_userplus_outlined_20"),
                 ]),
             ]),
@@ -406,6 +408,7 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
                     DKRow(DKKeyHDRFollow, @"ic_userplus_outlined_20"),
                     DKRow(DKKeyHDRProgress, @"ic_playertime_outlined_20"),
                     DKRow(DKKeyHDRTop, @"ic_magic_outlined_20"),
+                    DKRow(DKKeyHDRDock, @"ic_module_outlined_20"),
                 ]),
             ]),
             DKRow(DKKeyVideoOriginalWifiOnly, @"ic_switch_outlined"),
@@ -537,8 +540,9 @@ static NSArray<DKSettingsSection *> *DKBuildMain(void) {
             DKRow(DKKeyProfileSettingsEntryPosition, @"ic_location_outlined_20"),
             DKRow(DKKeyProfileSettingsEntryName, @"ic_text_outlined_20"),
         ]),
-        DKSection(@"调试", @[
-            DKRow(DKKeyDebugInspectorEnabled, @"ic_videosearch_outlined_20"),
+        DKSection(@"日志与调试", @[
+            DKRow(DKKeyDebugInspectorEnabled, @"ic_text_outlined_20"),
+            DKRow(DKKeyDebugExportLog, @"ic_phonearrowup_outlined_20"),
             DKRow(DKKeyDebugAudioProbeEnabled, @"ic_sound_outlined_20"),
         ]),
         DKSection(@"高级", @[
@@ -890,7 +894,20 @@ static DKSettingsLayoutEntry *DKLayoutEntry(NSString *key) {
 }
 
 NSArray<NSString *> *DKSettingsLayoutOrderedKeys(void) {
-    return [DKLayoutEntries() valueForKey:@"key"];
+    static NSArray<NSString *> *ordered;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableArray<NSString *> *result = [NSMutableArray array];
+        NSMutableSet<NSString *> *seen = [NSMutableSet set];
+        for (DKSettingsLayoutEntry *entry in DKLayoutEntries()) {
+            if (entry.key.length && ![seen containsObject:entry.key]) {
+                [seen addObject:entry.key];
+                [result addObject:entry.key];
+            }
+        }
+        ordered = [result copy];
+    });
+    return ordered;
 }
 
 NSSet<NSString *> *DKSettingsLayoutKeys(void) {
@@ -991,6 +1008,8 @@ NSArray<NSString *> *DKSettingsLayoutRequires(NSString *key) {
             DKKeyInsProfileHideAddFriendBtn: @[ DKKeyFeedStyleMode ],
             DKKeyInsProfileFollowBtnColor: @[ DKKeyFeedStyleMode ],
             DKKeyInsProfileInfoPopoverStyle: @[ DKKeyFeedStyleMode ],
+            DKKeyDebugExportLog:         @[ DKKeyDebugInspectorEnabled ],
+            DKKeyDebugAudioProbeEnabled: @[ DKKeyDebugInspectorEnabled ],
         };
     });
     return (key ? requires[key] : nil) ?: @[];

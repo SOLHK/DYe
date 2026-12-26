@@ -63,10 +63,6 @@ static NSDictionary *DKPointDict(CGPoint point) {
     return @{ @"x": DKNum(point.x), @"y": DKNum(point.y), @"string": NSStringFromCGPoint(point) };
 }
 
-static NSDictionary *DKSizeDict(CGSize size) {
-    return @{ @"width": DKNum(size.width), @"height": DKNum(size.height), @"string": NSStringFromCGSize(size) };
-}
-
 static NSDictionary *DKAffineDict(CGAffineTransform t) {
     return @{
         @"a": DKNum(t.a), @"b": DKNum(t.b), @"c": DKNum(t.c),
@@ -156,88 +152,116 @@ UIViewController *DKDebugTopPresenter(UIWindow *window) {
 
 #pragma mark - 页面快照
 
+static BOOL DKLayerIsNotable(CALayer *layer) {
+    if (!layer) return NO;
+    return YES;
+}
+
 static NSDictionary *DKLayerInfo(CALayer *layer) {
     if (!layer) return @{};
-    return @{
-        @"class": DKClassName(layer),
-        @"address": DKStringFromPointer((__bridge const void *)layer),
-        @"bounds": DKRectDict(layer.bounds),
-        @"position": DKPointDict(layer.position),
-        @"anchorPoint": DKPointDict(layer.anchorPoint),
-        @"zPosition": DKNum(layer.zPosition),
-        @"opacity": DKNum(layer.opacity),
-        @"hidden": @(layer.hidden),
-        @"masksToBounds": @(layer.masksToBounds),
-        @"cornerRadius": DKNum(layer.cornerRadius),
-        @"sublayerCount": @(layer.sublayers.count),
-        @"transform": DKTransform3DDict(layer.transform),
-        @"mask": layer.mask ? @{
+    NSMutableDictionary *d = [NSMutableDictionary dictionaryWithCapacity:20];
+    d[@"class"] = DKClassName(layer);
+    d[@"address"] = DKStringFromPointer((__bridge const void *)layer);
+    d[@"bounds"] = NSStringFromCGRect(layer.bounds);
+    d[@"position"] = NSStringFromCGPoint(layer.position);
+    d[@"anchorPoint"] = NSStringFromCGPoint(layer.anchorPoint);
+    d[@"zPosition"] = DKNum(layer.zPosition);
+    d[@"opacity"] = DKNum(layer.opacity);
+    d[@"hidden"] = @(layer.hidden);
+    d[@"masksToBounds"] = @(layer.masksToBounds);
+    d[@"cornerRadius"] = DKNum(layer.cornerRadius);
+    d[@"sublayerCount"] = @(layer.sublayers.count);
+    if (!CATransform3DIsIdentity(layer.transform)) {
+        d[@"transform"] = DKTransform3DDict(layer.transform);
+    }
+    if (!CATransform3DIsIdentity(layer.sublayerTransform)) {
+        d[@"sublayerTransform"] = DKTransform3DDict(layer.sublayerTransform);
+    }
+    if (layer.mask) {
+        d[@"mask"] = @{
             @"class": DKClassName(layer.mask),
             @"address": DKStringFromPointer((__bridge const void *)layer.mask),
-            @"bounds": DKRectDict(layer.mask.bounds)
-        } : @{}
-    };
+            @"bounds": NSStringFromCGRect(layer.mask.bounds)
+        };
+    }
+    NSArray<NSString *> *animKeys = layer.animationKeys;
+    if (animKeys.count > 0) {
+        d[@"animationKeys"] = animKeys;
+    }
+    CALayer *pres = layer.presentationLayer;
+    if (pres && pres != layer) {
+        BOOL diff = !CGRectEqualToRect(pres.bounds, layer.bounds)
+            || !CGPointEqualToPoint(pres.position, layer.position)
+            || fabs(pres.opacity - layer.opacity) > 0.001f
+            || !CATransform3DEqualToTransform(pres.transform, layer.transform);
+        if (diff || animKeys.count > 0) {
+            NSMutableDictionary *p = [NSMutableDictionary dictionaryWithCapacity:6];
+            p[@"bounds"] = NSStringFromCGRect(pres.bounds);
+            p[@"position"] = NSStringFromCGPoint(pres.position);
+            p[@"opacity"] = DKNum(pres.opacity);
+            if (!CATransform3DIsIdentity(pres.transform)) {
+                p[@"transform"] = DKTransform3DDict(pres.transform);
+            }
+            d[@"presentationLayer"] = p;
+        }
+    }
+    if (@available(iOS 26.0, *)) {
+        NSString *dyn = layer.preferredDynamicRange;
+        if (dyn.length) {
+            d[@"preferredDynamicRange"] = dyn;
+        }
+    }
+    return d;
 }
 
 static NSMutableDictionary *DKBaseViewInfo(UIView *view, NSUInteger depth) {
     UIViewController *nearestVC = DKViewControllerForView(view);
-    NSMutableDictionary *info = [@{
-        @"class": DKClassName(view),
-        @"address": DKStringFromPointer((__bridge const void *)view),
-        @"depth": @(depth),
-        @"frame": DKRectDict(view.frame),
-        @"bounds": DKRectDict(view.bounds),
-        @"center": DKPointDict(view.center),
-        @"alpha": DKNum(view.alpha),
-        @"hidden": @(view.hidden),
-        @"opaque": @(view.opaque),
-        @"clipsToBounds": @(view.clipsToBounds),
-        @"userInteractionEnabled": @(view.userInteractionEnabled),
-        @"multipleTouchEnabled": @(view.multipleTouchEnabled),
-        @"contentMode": @(view.contentMode),
-        @"tag": @(view.tag),
-        @"autoresizingMask": @(view.autoresizingMask),
-        @"autoresizesSubviews": @(view.autoresizesSubviews),
-        @"transform": DKAffineDict(view.transform),
-        @"backgroundColor": DKStringFromColor(view.backgroundColor),
-        @"tintColor": DKStringFromColor(view.tintColor),
-        @"accessibilityIdentifier": view.accessibilityIdentifier ?: @"",
-        @"accessibilityLabel": view.accessibilityLabel ?: @"",
-        @"nearestViewController": nearestVC ? @{
+    NSMutableDictionary *info = [NSMutableDictionary dictionaryWithCapacity:32];
+    info[@"class"] = DKClassName(view);
+    info[@"address"] = DKStringFromPointer((__bridge const void *)view);
+    info[@"depth"] = @(depth);
+    info[@"frame"] = NSStringFromCGRect(view.frame);
+    info[@"bounds"] = NSStringFromCGRect(view.bounds);
+    info[@"center"] = NSStringFromCGPoint(view.center);
+    info[@"alpha"] = DKNum(view.alpha);
+    info[@"hidden"] = @(view.hidden);
+    info[@"opaque"] = @(view.opaque);
+    info[@"clipsToBounds"] = @(view.clipsToBounds);
+    info[@"userInteractionEnabled"] = @(view.userInteractionEnabled);
+    info[@"multipleTouchEnabled"] = @(view.multipleTouchEnabled);
+    info[@"contentMode"] = @(view.contentMode);
+    info[@"tag"] = @(view.tag);
+    info[@"autoresizingMask"] = @(view.autoresizingMask);
+    info[@"autoresizesSubviews"] = @(view.autoresizesSubviews);
+    if (!CGAffineTransformIsIdentity(view.transform)) {
+        info[@"transform"] = DKAffineDict(view.transform);
+    }
+    NSString *bg = DKStringFromColor(view.backgroundColor);
+    if (bg.length) info[@"backgroundColor"] = bg;
+    NSString *tint = DKStringFromColor(view.tintColor);
+    if (tint.length) info[@"tintColor"] = tint;
+    if (view.accessibilityIdentifier.length) info[@"accessibilityIdentifier"] = view.accessibilityIdentifier;
+    if (view.accessibilityLabel.length) info[@"accessibilityLabel"] = view.accessibilityLabel;
+    if (nearestVC) {
+        info[@"nearestViewController"] = @{
             @"class": DKClassName(nearestVC),
             @"address": DKStringFromPointer((__bridge const void *)nearestVC)
-        } : @{},
-        @"layer": DKLayerInfo(view.layer),
-        @"subviewCount": @(view.subviews.count)
-    } mutableCopy];
+        };
+    }
+    info[@"layer"] = DKLayerInfo(view.layer);
+    info[@"subviewCount"] = @(view.subviews.count);
 
     if ([view isKindOfClass:[UILabel class]]) {
         UILabel *label = (UILabel *)view;
-        info[@"label"] = @{
-            @"text": label.text ?: @"",
-            @"attributedText": label.attributedText.string ?: @"",
-            @"font": DKObjectDesc(label.font),
-            @"textColor": DKStringFromColor(label.textColor),
-            @"numberOfLines": @(label.numberOfLines),
-            @"textAlignment": @(label.textAlignment)
-        };
-    }
-    if ([view isKindOfClass:[UIButton class]]) {
-        UIButton *button = (UIButton *)view;
-        info[@"button"] = @{
-            @"currentTitle": [button titleForState:UIControlStateNormal] ?: (button.currentTitle ?: @""),
-            @"currentAttributedTitle": button.currentAttributedTitle.string ?: @"",
-            @"enabled": @(button.enabled),
-            @"selected": @(button.selected),
-            @"highlighted": @(button.highlighted)
-        };
-    }
-    if ([view isKindOfClass:[UIImageView class]]) {
-        UIImageView *imageView = (UIImageView *)view;
-        info[@"imageView"] = @{
-            @"imageSize": imageView.image ? DKSizeDict(imageView.image.size) : @{},
-            @"highlighted": @(imageView.highlighted)
-        };
+        NSMutableDictionary *l = [NSMutableDictionary dictionaryWithCapacity:6];
+        if (label.text.length) l[@"text"] = label.text;
+        else if (label.attributedText.length) l[@"attributedText"] = label.attributedText.string;
+        NSString *tc = DKStringFromColor(label.textColor);
+        if (tc.length) l[@"textColor"] = tc;
+        if (label.font) l[@"font"] = [NSString stringWithFormat:@"%@ %.1f", label.font.fontName ?: @"", label.font.pointSize];
+        l[@"numberOfLines"] = @(label.numberOfLines);
+        l[@"textAlignment"] = @(label.textAlignment);
+        info[@"label"] = l;
     }
     if ([view isKindOfClass:[UIControl class]]) {
         UIControl *control = (UIControl *)view;
@@ -245,28 +269,63 @@ static NSMutableDictionary *DKBaseViewInfo(UIView *view, NSUInteger depth) {
             @"enabled": @(control.enabled),
             @"selected": @(control.selected),
             @"highlighted": @(control.highlighted),
-            @"state": @(control.state)
+            @"state": @(control.state),
         };
+    }
+    if ([view isKindOfClass:[UIButton class]]) {
+        UIButton *button = (UIButton *)view;
+        NSMutableDictionary *b = [NSMutableDictionary dictionaryWithCapacity:5];
+        NSString *t = [button titleForState:UIControlStateNormal] ?: button.currentTitle;
+        if (t.length) b[@"currentTitle"] = t;
+        else if (button.currentAttributedTitle.length) b[@"currentAttributedTitle"] = button.currentAttributedTitle.string;
+        b[@"enabled"] = @(button.enabled);
+        b[@"selected"] = @(button.selected);
+        b[@"highlighted"] = @(button.highlighted);
+        info[@"button"] = b;
+    }
+    if ([view isKindOfClass:[UIImageView class]]) {
+        UIImageView *imageView = (UIImageView *)view;
+        if (imageView.image) {
+            info[@"imageView"] = @{
+                @"imageSize": NSStringFromCGSize(imageView.image.size),
+                @"renderingMode": @(imageView.image.renderingMode),
+            };
+        }
     }
     if ([view isKindOfClass:[UIScrollView class]]) {
         UIScrollView *scroll = (UIScrollView *)view;
         info[@"scrollView"] = @{
-            @"contentOffset": DKPointDict(scroll.contentOffset),
-            @"contentSize": DKSizeDict(scroll.contentSize),
+            @"contentOffset": NSStringFromCGPoint(scroll.contentOffset),
+            @"contentSize": NSStringFromCGSize(scroll.contentSize),
             @"contentInset": NSStringFromUIEdgeInsets(scroll.contentInset),
             @"adjustedContentInset": NSStringFromUIEdgeInsets(scroll.adjustedContentInset),
-            @"zoomScale": DKNum(scroll.zoomScale),
-            @"minimumZoomScale": DKNum(scroll.minimumZoomScale),
-            @"maximumZoomScale": DKNum(scroll.maximumZoomScale),
             @"pagingEnabled": @(scroll.pagingEnabled),
             @"scrollEnabled": @(scroll.scrollEnabled),
             @"dragging": @(scroll.dragging),
-            @"tracking": @(scroll.tracking),
-            @"decelerating": @(scroll.decelerating)
+            @"decelerating": @(scroll.decelerating),
+            @"bounces": @(scroll.bounces),
         };
     }
     if ([view isKindOfClass:[UIVisualEffectView class]]) {
         info[@"visualEffectView"] = @{ @"effect": DKObjectDesc(((UIVisualEffectView *)view).effect) };
+    }
+    if ([view isKindOfClass:[UITabBar class]]) {
+        UITabBar *tabBar = (UITabBar *)view;
+        NSMutableArray *items = [NSMutableArray arrayWithCapacity:tabBar.items.count];
+        for (UITabBarItem *item in tabBar.items) {
+            [items addObject:@{
+                @"title": item.title ?: @"",
+                @"tag": @(item.tag),
+                @"badgeValue": item.badgeValue ?: @"",
+                @"selected": @(item == tabBar.selectedItem),
+            }];
+        }
+        info[@"tabBar"] = @{
+            @"itemCount": @(tabBar.items.count),
+            @"selectedIndex": @(tabBar.selectedItem ? [tabBar.items indexOfObject:tabBar.selectedItem] : NSNotFound),
+            @"translucent": @(tabBar.translucent),
+            @"items": items,
+        };
     }
     return info;
 }
@@ -277,28 +336,32 @@ static NSDictionary *DKViewTreeJSON(UIView *view, NSUInteger depth, NSMutableArr
                                     NSMutableString *text, NSMutableDictionary<NSString *, Class> *classes) {
     @autoreleasepool {
         NSMutableDictionary *info = DKBaseViewInfo(view, depth);
-        [layers addObject:@{
-            @"viewClass": info[@"class"],
-            @"viewAddress": info[@"address"],
-            @"nearestViewController": info[@"nearestViewController"],
-            @"layer": info[@"layer"]
-        }];
+        if (info[@"layer"]) {
+            NSMutableDictionary *layerEntry = [NSMutableDictionary dictionaryWithCapacity:4];
+            layerEntry[@"viewClass"] = info[@"class"];
+            layerEntry[@"viewAddress"] = info[@"address"];
+            if (info[@"nearestViewController"]) layerEntry[@"nearestViewController"] = info[@"nearestViewController"];
+            layerEntry[@"layer"] = info[@"layer"];
+            [layers addObject:layerEntry];
+        }
 
         NSDictionary *controller = info[@"nearestViewController"];
         for (NSUInteger i = 0; i < depth; i++) [text appendString:@"  "];
         [text appendFormat:@"%@ %@ frame=%@ bounds=%@ vc=%@ %@ hidden=%d alpha=%.3f clips=%d user=%d layer=%@\n",
-         info[@"class"], info[@"address"], info[@"frame"][@"string"], info[@"bounds"][@"string"],
+         info[@"class"], info[@"address"], NSStringFromCGRect(view.frame), NSStringFromCGRect(view.bounds),
          controller[@"class"] ?: @"", controller[@"address"] ?: @"", view.hidden, view.alpha,
-         view.clipsToBounds, view.userInteractionEnabled, info[@"layer"][@"class"] ?: @""];
+         view.clipsToBounds, view.userInteractionEnabled, DKClassName(view.layer)];
 
         DKCollectClassAndSupers(object_getClass(view), classes);
         DKCollectClassAndSupers(object_getClass(view.layer), classes);
         NSArray<UIView *> *subviews = view.subviews;
-        NSMutableArray *children = [NSMutableArray arrayWithCapacity:subviews.count];
-        for (UIView *subview in subviews) {
-            [children addObject:DKViewTreeJSON(subview, depth + 1, layers, text, classes)];
+        if (subviews.count > 0) {
+            NSMutableArray *children = [NSMutableArray arrayWithCapacity:subviews.count];
+            for (UIView *subview in subviews) {
+                [children addObject:DKViewTreeJSON(subview, depth + 1, layers, text, classes)];
+            }
+            info[@"children"] = children;
         }
-        info[@"children"] = children;
         return info;
     }
 }
@@ -363,6 +426,51 @@ static void DKAppendVCText(UIViewController *vc, NSUInteger depth, NSMutableStri
 // 按 windowLevel 从低到高逐个画，截图才等于用户真正看到的画面。
 // 只画 key 窗口会漏掉浮层：抖音的内嵌画中画 AWEDPlayerPiPWindow 在 windowLevel 2000，
 // 它铺满全屏时导出截图却一切正常，排查会整整绕一轮。
+static BOOL DKImageIsMostlyBlack(UIImage *image) {
+    CGImageRef cg = image.CGImage;
+    if (!cg) return YES;
+    size_t w = CGImageGetWidth(cg);
+    size_t h = CGImageGetHeight(cg);
+    if (w == 0 || h == 0) return YES;
+    const size_t grid = 16;
+    uint8_t pixels[grid * grid * 4];
+    memset(pixels, 0, sizeof(pixels));
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(pixels, grid, grid, 8, grid * 4, cs,
+                                             kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return NO;
+    CGContextDrawImage(ctx, CGRectMake(0, 0, grid, grid), cg);
+    CGContextRelease(ctx);
+    unsigned long long sum = 0;
+    for (size_t i = 0; i < grid * grid; i++) {
+        sum += pixels[i * 4] + pixels[i * 4 + 1] + pixels[i * 4 + 2];
+    }
+    return sum == 0;
+}
+
+static UIImage *DKRenderWindows(NSArray<UIWindow *> *windows, CGSize size, CGFloat scale, BOOL afterScreenUpdates, BOOL forceLayerRender) {
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
+    format.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
+    format.opaque = YES;
+    format.scale = scale;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        for (UIWindow *window in windows) {
+            if (forceLayerRender) {
+                CALayer *layer = window.layer.presentationLayer ?: window.layer;
+                [layer renderInContext:context.CGContext];
+            } else {
+                BOOL drew = [window drawViewHierarchyInRect:window.bounds afterScreenUpdates:afterScreenUpdates];
+                if (!drew) {
+                    CALayer *layer = window.layer.presentationLayer ?: window.layer;
+                    [layer renderInContext:context.CGContext];
+                }
+            }
+        }
+    }];
+}
+
 static UIImage *DKScreenshot(UIWindow *targetWindow) {
     if (!targetWindow) return nil;
 
@@ -375,29 +483,44 @@ static UIImage *DKScreenshot(UIWindow *targetWindow) {
 
     CGSize size = targetWindow.bounds.size;
     if (size.width <= 0.0 || size.height <= 0.0) return nil;
-    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
-    format.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
-    format.opaque = YES;
-    format.scale = targetWindow.traitCollection.displayScale;
-    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
-    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
-        for (UIWindow *window in windows) {
-            BOOL drew = [window drawViewHierarchyInRect:window.bounds afterScreenUpdates:NO];
-            if (!drew) [window.layer renderInContext:context.CGContext];
-        }
-    }];
+    CGFloat screenScale = targetWindow.traitCollection.displayScale;
+    CGFloat scale = MIN(2.0, MAX(1.0, screenScale > 0.0 ? screenScale : 1.0));
+
+    UIImage *shot = DKRenderWindows(windows, size, scale, NO, NO);
+    if (DKImageIsMostlyBlack(shot)) {
+        UIImage *updated = DKRenderWindows(windows, size, scale, YES, NO);
+        if (!DKImageIsMostlyBlack(updated)) return updated;
+        UIImage *layered = DKRenderWindows(windows, size, scale, NO, YES);
+        if (!DKImageIsMostlyBlack(layered)) return layered;
+        return updated ?: shot;
+    }
+    return shot;
 }
 
 #pragma mark - 页面类收集
 
-// 收集一个类及其整条继承链的类名：跳过运行时生成子类噪声，但继续上溯 → 自动收到真实基类。
+static BOOL DKClassIsSystemImage(Class cls) {
+    const char *image = class_getImageName(cls);
+    if (!image) return NO;
+    return strncmp(image, "/System/Library/", 16) == 0 || strncmp(image, "/usr/lib/", 9) == 0;
+}
+
+// 收集宿主/插件类及其业务继承链：过滤 Apple 系统公开基类（UIView/NSObject/CALayer 等动辄十几 MB 噪声），
+// 仅保留直接出现在本页的 UIKit 私有类（如 _UITabBarPlatterView / _UILiquidLensView）及全部抖音/插件类。
 static void DKCollectClassAndSupers(Class cls, NSMutableDictionary<NSString *, Class> *names) {
     for (int i = 0; cls && i < 50; i++) {
         if (!DKClassIsSafe(cls)) break;
         NSString *name = NSStringFromClass(cls);
-        // 已收录的父类也已遍历过它的整条继承链。保留 Class，后台不再解析 Swift 类名。
+        if (!name.length) break;
         if (names[name]) break;
-        if (name.length && !DKClassNameIsRuntimeGenerated(name)) names[name] = cls;
+        if (DKClassIsSystemImage(cls)) {
+            if (i == 0 && !DKClassNameIsRuntimeGenerated(name)
+                && ([name hasPrefix:@"_UI"] || [name hasPrefix:@"_TtC5UIKit"])) {
+                names[name] = cls;
+            }
+            break;
+        }
+        if (!DKClassNameIsRuntimeGenerated(name)) names[name] = cls;
         cls = class_getSuperclass(cls);
     }
 }

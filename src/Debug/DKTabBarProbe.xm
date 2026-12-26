@@ -10,6 +10,7 @@
 #import "DKDoubleColumnFeed.h"
 #import "DKDoubleTapComment.h"
 #import "DKFeedPagingBridge.h"
+#import "DKHDRControls.h"
 #import "DKMediaSaveDiagnostics.h"
 #import "DKOriginalVideoService.h"
 #import "DKSmartClean.h"
@@ -1223,6 +1224,9 @@ NSString *DKTabBarProbeReport(void) {
     [out appendString:@"\n----- Instagram风 -----\n"];
     [out appendString:DKInstagramStyleStatus()];
 
+    [out appendString:@"\n----- HDR 控件增强 -----\n"];
+    [out appendString:DKHDRDiagnosticSummary()];
+
     [out appendString:@"\n----- 双列作品流 -----\n"];
     [out appendString:DKDoubleColumnImmersionStatus()];
     [out appendString:DKDoubleColumnCopilotStatus()];
@@ -1232,6 +1236,15 @@ NSString *DKTabBarProbeReport(void) {
 
     [out appendString:@"\n----- 调整范围 -----\n"];
     [out appendString:DKAdjustRangeStatus()];
+
+    [out appendString:@"\n----- 底栏交互状态 -----\n"];
+    BOOL probeInsDock = DKInstagramBottomDockActive();
+    [out appendFormat:@"collapseSide=%ld insDock=%d compact=%d shown=%.3f motionBusy=%d\n",
+     (long)DKTabBarCollapseCurrentSide(),
+     probeInsDock ? 1 : 0,
+     (probeInsDock ? DKInstagramDockIsCompact() : DKGlassTabBarFeedCompact()) ? 1 : 0,
+     (double)(probeInsDock ? DKInstagramDockCurrentShown() : DKGlassTabBarCurrentFeedShown()),
+     (probeInsDock ? DKInstagramDockMotionBusy() : DKGlassTabBarFeedMotionBusy()) ? 1 : 0];
 
     UITabBarController *controller = DKProbeTabBarController();
     if (!controller) {

@@ -11,6 +11,7 @@
 //
 
 #import "DKFeedLifecycle.h"
+#import "DKHDRControls.h"
 #import "DKInstagramStyle.h"
 #import "DKInstagramIconView.h"
 #import "DKInstagramMoreSheetView.h"
@@ -118,7 +119,6 @@ static NSHashTable<AWEElementStackView *> *gInsRightStacks;
 
     BOOL sameModel = (awemeID.length && [awemeID isEqualToString:_lastAwemeID]);
     if (!animated && sameModel && _countLabel.text.length > 0) {
-        _countLabel.textColor = UIColor.whiteColor;
         return;
     }
     if (awemeID.length) _lastAwemeID = [awemeID copy];
@@ -133,11 +133,20 @@ static NSHashTable<AWEElementStackView *> *gInsRightStacks;
     }
 
     _repostActive = active;
-    _countLabel.textColor = UIColor.whiteColor;
     [_iconView setActive:active animated:(animated && sameModel)];
 
     NSString *formatted = DKInsFormatCountString(count);
     _countLabel.text = formatted.length ? formatted : @"转发";
+    DKHDRRebind();
+}
+
+- (void)dk_visitHDRControls:(DKHDRVisitor)visit {
+    if (_iconView && !_iconView.hidden) {
+        [_iconView dk_visitHDRControls:visit];
+    }
+    if (_countLabel && !_countLabel.hidden) {
+        visit(_countLabel, nil, DKHDRCounts);
+    }
 }
 
 - (void)handleDown {
@@ -209,6 +218,12 @@ static NSHashTable<AWEElementStackView *> *gInsRightStacks;
         [self layoutSubviews];
     }
     return self;
+}
+
+- (void)dk_visitHDRControls:(DKHDRVisitor)visit {
+    if (_iconView && !_iconView.hidden) {
+        [_iconView dk_visitHDRControls:visit];
+    }
 }
 
 - (CGSize)intrinsicContentSize {

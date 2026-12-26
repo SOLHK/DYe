@@ -7,6 +7,7 @@
 //
 
 #import "DKVideoStyleSurface.h"
+#import "DKHDRControls.h"
 #import "DKUtils.h"
 
 #import <math.h>
@@ -589,7 +590,8 @@ static void DKVideoApplyInkToView(UIView *view, UIColor *ink, NSUInteger depth) 
                                          OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 objc_setAssociatedObject(label, &kDKVideoInkAppliedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             }
-            if (![label.textColor isEqual:ink]) label.textColor = ink;
+            BOOL preserveHDRWhite = DKHDRColorIsWhiteInk(ink) && DKHDRColorIsWhiteInk(label.textColor);
+            if (!preserveHDRWhite && ![label.textColor isEqual:ink]) label.textColor = ink;
         } else if (applied) {
             id orig = objc_getAssociatedObject(label, &kDKVideoInkOrigTextColorKey);
             if ([orig isKindOfClass:UIColor.class]) label.textColor = orig;
@@ -609,7 +611,8 @@ static void DKVideoApplyInkToView(UIView *view, UIColor *ink, NSUInteger depth) 
             if (iv.image && iv.image.renderingMode != UIImageRenderingModeAlwaysTemplate) {
                 iv.image = [iv.image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
             }
-            if (![iv.tintColor isEqual:ink]) iv.tintColor = ink;
+            BOOL preserveHDRWhite = DKHDRColorIsWhiteInk(ink) && DKHDRColorIsWhiteInk(iv.tintColor);
+            if (!preserveHDRWhite && ![iv.tintColor isEqual:ink]) iv.tintColor = ink;
         } else if (applied) {
             UIImage *origImg = objc_getAssociatedObject(iv, &kDKVideoInkOrigImageKey);
             id origTint = objc_getAssociatedObject(iv, &kDKVideoInkOrigTintKey);

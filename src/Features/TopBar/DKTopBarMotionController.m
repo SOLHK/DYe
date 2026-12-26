@@ -17,6 +17,7 @@
 #import "DKRefreshRateCoordinator.h"
 #import "DKSmartClean.h"
 #import "DKTabBarCollapse.h"
+#import "DKTikTokSpring.h"
 #import "DKTopBarGlass.h"
 #import "DKTopChannelCapsule.h"
 #import "DKUtils.h"
@@ -78,6 +79,8 @@ static DKTopBarGeometry gTopLastGeometry = {0};
 static CADisplayLink *gTopDisplayLink = nil;
 static id gTopDisplayTarget = nil;
 static __weak UIScreen *gTopConfiguredScreen = nil;
+static UIViewPropertyAnimator *gTopTikTokAnimator = nil;
+static NSUInteger gTopTikTokAnimGen = 0;
 
 static BOOL gTopDirectDragActive = NO;
 static UIGestureRecognizer *gTopDirectPan = nil;
@@ -154,6 +157,20 @@ static void DKTopSetTransform(UIView *view, CGAffineTransform t, BOOL exact) {
     if (exact ? !CGAffineTransformEqualToTransform(view.transform, t)
               : !DKTopTransformNear(view.transform, t)) {
         view.transform = t;
+    }
+}
+
+static void DKTopStopTikTokAnimator(void) {
+    gTopTikTokAnimGen++;
+    if (gTopTikTokAnimator) {
+        UIViewPropertyAnimator *anim = gTopTikTokAnimator;
+        gTopTikTokAnimator = nil;
+        if (anim.state != UIViewAnimatingStateInactive) {
+            [anim stopAnimation:YES];
+            if (anim.state == UIViewAnimatingStateStopped) {
+                [anim finishAnimationAtPosition:UIViewAnimatingPositionCurrent];
+            }
+        }
     }
 }
 
@@ -410,8 +427,122 @@ static void DKTopApplyGeometry(BOOL exact, BOOL materialOnly) {
     [CATransaction commit];
 }
 
+static void DKTopApplyTikTokGeometryAnimated(DKTopBarGeometry geom,
+                                             BOOL animated,
+                                             CGFloat releaseSpeedPts,
+                                             CGFloat initialUnitVelocity) {
+    UIView *container = gTopContainer;
+    if (!container || gTopRest.containerWidth <= 1.0 || gTopRest.capsuleWidth <= 1.0) return;
+
+    // 驱动权互斥：TikTok 顶栏完全交由 UIViewPropertyAnimator + UISpringTimingParameters，暂停 CADisplayLink。
+    DKTopPauseDisplayLink();
+    DKTopStopTikTokAnimator();
+
+    gTopLastGeometry = geom;
+    gTopSubmittedFrame = gTopMotion.frame;
+    gTopSubmittedMaterial = 1.0;
+    gTopSubmittedBreath = 1.0;
+    gTopHasPose = YES;
+
+    CGFloat midY = (CGFloat)(gTopRest.containerHeight * 0.5);
+    CGFloat cScale = (CGFloat)fmax(0.28, geom.contentScale);
+    CGFloat dy = (CGFloat)geom.capsuleCenterY - midY;
+    CGAffineTransform ctrlT = (fabs(cScale - 1.0) <= 1e-6 && fabs(dy) <= 1e-4)
+        ? CGAffineTransformIdentity
+        : CGAffineTransformMake(cScale, 0.0, 0.0, cScale, 0.0, dy);
+    CGFloat relSx = (CGFloat)(geom.capsuleScaleX / cScale);
+    CGFloat relSy = (CGFloat)(geom.capsuleScaleY / cScale);
+    CGAffineTransform capT = (fabs(relSx - 1.0) <= 1e-6 && fabs(relSy - 1.0) <= 1e-6)
+        ? CGAffineTransformIdentity
+        : CGAffineTransformMakeScale(relSx, relSy);
+
+    CGAffineTransform leftT = CGAffineTransformIdentity;
+    if (gTopLeftItem && gTopRest.hasLeft) {
+        CGFloat s = (CGFloat)geom.leftScale;
+        CGFloat localCX = gTopLeftCircle ? gTopLeftCircle.center.x : (CGFloat)gTopRest.leftCenterX;
+        CGFloat itemMidX = CGRectGetMidX(gTopLeftItem.bounds);
+        CGFloat dxMove = (CGFloat)(geom.leftCenterX - gTopRest.leftCenterX);
+        CGFloat tx = dxMove + (localCX - itemMidX) * (1.0 - s);
+        CGFloat ty = (CGFloat)geom.leftCenterY - midY;
+        leftT = (fabs(s - 1.0) <= 1e-6 && fabs(tx) <= 1e-4 && fabs(ty) <= 1e-4)
+            ? CGAffineTransformIdentity
+            : CGAffineTransformMake(s, 0.0, 0.0, s, tx, ty);
+    }
+
+    CGAffineTransform rightT = CGAffineTransformIdentity;
+    if (gTopRightItem && gTopRest.hasRight) {
+        CGFloat s = (CGFloat)geom.rightScale;
+        CGFloat localCX = gTopRightCircle ? gTopRightCircle.center.x : CGRectGetMidX(gTopRightItem.bounds);
+        CGFloat itemMidX = CGRectGetMidX(gTopRightItem.bounds);
+        CGFloat dxMove = (CGFloat)(geom.rightCenterX - gTopRest.rightCenterX);
+        CGFloat tx = dxMove + (localCX - itemMidX) * (1.0 - s);
+        CGFloat ty = (CGFloat)geom.rightCenterY - midY;
+        rightT = (fabs(s - 1.0) <= 1e-6 && fabs(tx) <= 1e-4 && fabs(ty) <= 1e-4)
+            ? CGAffineTransformIdentity
+            : CGAffineTransformMake(s, 0.0, 0.0, s, tx, ty);
+    }
+
+    BOOL inRefresh = (gTopRefreshTipProgress > 0.01);
+    void (^applyTargets)(void) = ^{
+        if (gTopControl) {
+            gTopControl.transform = ctrlT;
+            if (gTopCapsule) {
+                gTopCapsule.transform = capT;
+                gTopCapsule.alpha = (CGFloat)geom.glassAlpha;
+            }
+            if (!inRefresh) {
+                DKAdjustPresentationAlphaForOwner(gTopScrollContainer, kDKTopBarAlphaOwner, (CGFloat)geom.contentAlpha);
+                DKAdjustPresentationAlphaForOwner(gTopPill, kDKTopBarAlphaOwner, (CGFloat)geom.pillAlpha);
+                DKAdjustPresentationAlphaForOwner(gTopArrow, kDKTopBarAlphaOwner, (CGFloat)geom.contentAlpha);
+            }
+            DKSmartCleanSetPassthroughForOwner(gTopControl, kDKTopBarAlphaOwner, geom.capsuleInteractive == 0);
+        }
+        if (gTopLeftItem && gTopRest.hasLeft) {
+            gTopLeftItem.transform = leftT;
+            DKAdjustPresentationAlphaForOwner(gTopLeftItem, kDKTopBarAlphaOwner, (CGFloat)geom.leftAlpha);
+            DKSmartCleanSetPassthroughForOwner(gTopLeftItem, kDKTopBarAlphaOwner, geom.leftInteractive == 0);
+        }
+        if (gTopRightItem && gTopRest.hasRight) {
+            gTopRightItem.transform = rightT;
+            DKAdjustPresentationAlphaForOwner(gTopRightItem, kDKTopBarAlphaOwner, (CGFloat)geom.rightAlpha);
+            DKSmartCleanSetPassthroughForOwner(gTopRightItem, kDKTopBarAlphaOwner, geom.rightInteractive == 0);
+        }
+    };
+
+    DKTopSyncSiriaiLineLayer(geom, YES);
+    if (!animated || !container.window || UIAccessibilityIsReduceMotionEnabled()) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [UIView performWithoutAnimation:applyTargets];
+        [CATransaction commit];
+        return;
+    }
+
+    double omega0 = kDKTikTokSpringOmega0;
+    double zeta = kDKTikTokSpringZeta;
+    DKTikTokSpringResolveParams(fabs((double)releaseSpeedPts), gTopVelocityAdaptiveCached ? 1 : 0, &omega0, &zeta);
+    CGFloat vel = (CGFloat)DKTikTokClamp(initialUnitVelocity, -14.0, 14.0);
+    UISpringTimingParameters *timing = [[UISpringTimingParameters alloc] initWithMass:1.0
+                                                                            stiffness:(CGFloat)(omega0 * omega0)
+                                                                              damping:(CGFloat)(2.0 * zeta * omega0)
+                                                                      initialVelocity:CGVectorMake(vel, vel)];
+    UIViewPropertyAnimator *animator = [[UIViewPropertyAnimator alloc] initWithDuration:0.0 timingParameters:timing];
+    animator.interruptible = YES;
+    animator.userInteractionEnabled = YES;
+    NSUInteger gen = ++gTopTikTokAnimGen;
+    [animator addAnimations:applyTargets];
+    [animator addCompletion:^(__unused UIViewAnimatingPosition finalPosition) {
+        if (gTopTikTokAnimGen == gen) {
+            gTopTikTokAnimator = nil;
+        }
+    }];
+    gTopTikTokAnimator = animator;
+    [animator startAnimation];
+}
+
 static void DKTopRestoreAllViewsToRest(void) {
     DKTopPauseDisplayLink();
+    DKTopStopTikTokAnimator();
     DKTopStopSiriaiBreath();
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
@@ -462,6 +593,7 @@ static void DKTopRestoreAllViewsToRest(void) {
 
 static void DKTopFinishMotion(void) {
     DKTopPauseDisplayLink();
+    DKTopStopTikTokAnimator();
     gTopDragTarget = gTopCompact ? 1.0 : 0.0;
     gTopOvertravel = 0.0;
     BOOL siri = (gTopActiveMode == DKTopBarCollapseModeSiriai);
@@ -586,7 +718,7 @@ static void DKTopEnsureDisplayLink(void) {
 }
 
 static void DKTopStartDisplayLink(void) {
-    if (gTopActiveMode == DKTopBarCollapseModeOff || !gTopContainer.window) return;
+    if (gTopActiveMode == DKTopBarCollapseModeOff || gTopActiveMode == DKTopBarCollapseModeTikTok || !gTopContainer.window) return;
     DKTopEnsureDisplayLink();
     if (gTopDisplayLink.paused) {
         gTopLastFrameTime = 0.0;
@@ -865,7 +997,9 @@ void DKTopBarMotionSyncContainer(UIView *container,
         return;
     }
 
-    BOOL physicsActive = gTopFollowing || (gTopDisplayLink && !gTopDisplayLink.paused);
+    BOOL physicsActive = gTopFollowing
+        || (gTopDisplayLink && !gTopDisplayLink.paused)
+        || (gTopTikTokAnimator != nil && gTopTikTokAnimator.state == UIViewAnimatingStateActive);
     if (!physicsActive) {
         gTopProgress = gTopCompact ? 1.0 : 0.0;
         if (gTopActiveMode == DKTopBarCollapseModeSiriai) {
@@ -913,7 +1047,23 @@ BOOL DKTopBarMotionBeginFeedDrag(CGPoint originInWindow, BOOL *caughtMotion) {
     DKTopStopSiriaiBreath();
     gTopSessionGen++;
 
-    BOOL active = gTopHasPose && gTopDisplayLink && !gTopDisplayLink.paused;
+    BOOL active = gTopHasPose
+        && ((gTopDisplayLink && !gTopDisplayLink.paused)
+            || (gTopTikTokAnimator != nil && gTopTikTokAnimator.state == UIViewAnimatingStateActive));
+    if (gTopActiveMode == DKTopBarCollapseModeTikTok && gTopTikTokAnimator) {
+        // 中途无缝打断：读取 presentationLayer 当前缩放反推出连续进度，避免跳变。
+        CALayer *pres = gTopControl.layer.presentationLayer;
+        if (pres) {
+            CGFloat curScale = hypot(pres.transform.m11, pres.transform.m12);
+            double minCompactW = fmin(gTopRest.capsuleWidth, fmax(gTopRest.capsuleHeight * 2.15, gTopRest.capsuleWidth * 0.84));
+            double compactScale = fmin(DKDockLimit(minCompactW / fmax(1.0, gTopRest.capsuleWidth), 0.74, 1.0), 0.80);
+            if (compactScale < 0.999) {
+                gTopProgress = (CGFloat)DKDockLimit((1.0 - curScale) / (1.0 - compactScale), 0.0, 1.0);
+                gTopOvertravel = 0.0;
+            }
+        }
+        DKTopStopTikTokAnimator();
+    }
     double progress = gTopProgress + gTopOvertravel;
     double shellY = gTopMotion.frame.shellY;
 
@@ -964,17 +1114,63 @@ void DKTopBarMotionUpdateFeedDrag(CGFloat target, CGFloat rawTranslationY, CGFlo
         gTopFadeGen++;
         gTopScheduledFadeTicket = 0;
     }
+    if (gTopActiveMode == DKTopBarCollapseModeTikTok) {
+        gTopProgress = (CGFloat)DKDockLimit(clamped, 0.0, 1.0);
+        gTopOvertravel = (CGFloat)(clamped - gTopProgress);
+        gTopMotion.frame.progress = clamped;
+        gTopMotion.frame.shellY = DKDockLimit(rawTranslationY * 0.045, -3.6, 3.2);
+        gTopMotion.frame.strain = DKDockLimit(rawTranslationY / 90.0, -1.0, 1.0);
+        gTopMotion.frame.settled = 0;
+        DKTopStopTikTokAnimator();
+        DKTopApplyGeometry(NO, NO);
+        return;
+    }
     DKTopStartDisplayLink();
 }
 
 void DKTopBarMotionEndFeedDrag(BOOL compact, CGFloat velocityY, BOOL cancelReturn) {
     if (!gTopFollowing) return;
+    if (gTopActiveMode == DKTopBarCollapseModeTikTok) {
+        gTopFollowing = NO;
+        gTopCompact = compact;
+        double goal = compact ? 1.0 : 0.0;
+        double span = goal - (double)gTopProgress;
+        double unitVel = (fabs(span) > 0.02 && !cancelReturn)
+            ? DKTikTokClamp((-(double)velocityY / 320.0) / span, -10.0, 10.0) : 0.0;
+        gTopProgress = (CGFloat)goal;
+        gTopOvertravel = 0.0;
+        gTopDragTarget = (CGFloat)goal;
+        DKDockMotionReset(&gTopMotion, 0, goal);
+        DKTopBarGeometry targetGeom = DKTopBarTikTokShape(gTopRest, gTopMotion.frame,
+                                                          UIAccessibilityIsReduceMotionEnabled() ? 1 : 0);
+        DKTopApplyTikTokGeometryAnimated(targetGeom, YES, fabs(velocityY), (CGFloat)unitVel);
+        return;
+    }
     DKDockMotionRelease(&gTopMotion, compact ? 1.0 : 0.0, velocityY, cancelReturn ? 1 : 0);
     DKTopBarMotionSetCompact(compact, YES);
 }
 
 void DKTopBarMotionSetCompact(BOOL compact, BOOL animated) {
     if (gTopActiveMode == DKTopBarCollapseModeOff || !gTopContainer) return;
+    if (gTopActiveMode == DKTopBarCollapseModeTikTok) {
+        BOOL wasFollowing = gTopFollowing;
+        double goal = compact ? 1.0 : 0.0;
+        if (gTopCompact == compact && !wasFollowing && animated
+            && (gTopTikTokAnimator != nil && gTopTikTokAnimator.state == UIViewAnimatingStateActive)) {
+            return;
+        }
+        gTopFollowing = NO;
+        gTopCompact = compact;
+        gTopProgress = (CGFloat)goal;
+        gTopOvertravel = 0.0;
+        gTopDragTarget = (CGFloat)goal;
+        gTopVelocityAdaptiveCached = DKPrefBool(DKKeyDockVelocityAdaptiveSpeed);
+        DKDockMotionReset(&gTopMotion, 0, goal);
+        DKTopBarGeometry targetGeom = DKTopBarTikTokShape(gTopRest, gTopMotion.frame,
+                                                          UIAccessibilityIsReduceMotionEnabled() ? 1 : 0);
+        DKTopApplyTikTokGeometryAnimated(targetGeom, animated, 480.0, 0.0);
+        return;
+    }
     BOOL wasFollowing = gTopFollowing;
     BOOL siri = (gTopActiveMode == DKTopBarCollapseModeSiriai);
     gTopSiriaiHidesLine = DKTopBarSiriaiShouldHideLine();

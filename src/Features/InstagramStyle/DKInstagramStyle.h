@@ -204,6 +204,10 @@ void DKInstagramAuthorSyncLayoutForPage(UIViewController *page);
 void DKInstagramAuthorSyncLayoutForPageWithDockTop(UIViewController *page, CGFloat dockTop);
 /// 120Hz 动态 Dock 连续帧轻量亚像素跟随（O(1) 更新作者卡纵向中心，零文字重测、零像素阶梯取整）。
 CGFloat DKInstagramAuthorSyncLiveDockTopForPage(UIViewController *page, CGFloat dockTop);
+/// TikTok RenderServer 弹簧联动：单次更新作者卡目标位置并附加同频硬件 CASpringAnimation，零逐帧主线程开销。
+CGFloat DKInstagramAuthorSyncLiveDockTopAnimatedForPage(UIViewController *page, CGFloat dockTop,
+                                                        BOOL animated, CGFloat omega0, CGFloat zeta,
+                                                        CGFloat initialVelocity, CGFloat duration);
 void DKInstagramAuthorEnsurePopulatedForPage(UIViewController *page);
 /// 返回该交互页在给定 dockTop 下左下角作者卡圆形头像的理论顶边（交互层坐标系，用于对齐右侧最底部按钮）。
 CGFloat DKInstagramAuthorTargetAvatarTopForPage(UIViewController *page, CGFloat dockTop);
@@ -243,6 +247,15 @@ void DKInstagramDockUpdateFeedDragMotion2D(CGFloat target, CGFloat translationX,
 void DKInstagramDockEndFeedDrag(BOOL compact, CGFloat velocityY, BOOL cancelReturn);
 void DKInstagramDockEndFeedDrag2D(BOOL compact, CGFloat velocityX, CGFloat velocityY, BOOL cancelReturn);
 void DKInstagramDockSetCompact(BOOL compact, BOOL animated);
+/// TikTok 交互 RenderServer 原生弹簧触发（中途反向无缝保速接管，零 CADisplayLink 逐帧开销）。
+void DKInstagramDockTriggerTikTokCompact(BOOL compact, CGFloat swipeSpeedY, BOOL animated);
+/// TikTok 交互无极跟手追踪与松手多速度段 GPU RenderServer 弹簧交接（微提/微拉/慢滑/快滑全连续）。
+BOOL DKInstagramDockBeginTikTokDrag(CGFloat startY);
+void DKInstagramDockUpdateTikTokDrag(CGFloat dx, CGFloat y, CGFloat velocityY,
+                                     CGFloat scrollDeltaY, NSTimeInterval timestamp);
+void DKInstagramDockUpdateTikTokHorizontalWake(CGFloat expandFraction, CGFloat strokePts,
+                                               CGFloat speedPts, NSTimeInterval timestamp);
+void DKInstagramDockEndTikTokDrag(CGFloat velocityY, NSInteger forcedCompact, BOOL forcedCancel);
 void DKInstagramDockReconcileIdle(BOOL hasActivePan);
 
 /// 设置变更后立即同步刷新全部模块（无需重启）。

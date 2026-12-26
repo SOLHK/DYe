@@ -1,14 +1,6 @@
 #pragma once
 #include <math.h>
 
-// Unified exact Hermite cubic Bezier curve:
-//   P0=(0,0), P1=(1/3, s0/3), P2=(2/3, 1), P3=(1,1)
-// Because x(s) === s identically, CAMediaTimingFunction(1/3, s0/3, 2/3, 1) on the
-// CoreAnimation Render Server matches p(u) = u * (s0 + u * ((3 - 2*s0) + u * (s0 - 2)))
-// to machine precision. Strictly monotonic with zero overshoot for all s0 in [0, 3],
-// p'(0) = s0, p'(1) = 0; pure deceleration for s0 >= 1.5, smooth catch-up for slow
-// lifts (s0 < 1.5), and symmetric smoothstep S-curve (s0 = 0) for programmatic switches.
-
 #define DK_VIDEO_SWITCH_MIN_CS      0L
 #define DK_VIDEO_SWITCH_MAX_CS      300L
 #define DK_VIDEO_SWITCH_DEFAULT_CS  45L
@@ -61,75 +53,43 @@ static inline double DKVideoSwitchReleaseDuration(double configuredSeconds,
     return fmin(duration, fmax(0.01, duration * fraction));
 }
 
-static inline double DKVideoSwitchInitialNormalizedSlope(double offsetVelPtsPerSec,
-                                                         double deltaY,
-                                                         double effectiveDuration,
-                                                         int isGestureRelease) {
-    if (!isGestureRelease) {
-        // Programmatic scroll (e.g. auto-play next video): symmetric smoothstep S-curve (p'(0) = 0, p'(1) = 0).
-        return 0.0;
-    }
-    if (!isfinite(deltaY) || fabs(deltaY) <= 0.5 || !isfinite(effectiveDuration) || effectiveDuration <= 0.0001) {
-        return 1.50;
-    }
-    double alignedVel = (deltaY > 0.0) ? offsetVelPtsPerSec : -offsetVelPtsPerSec;
-    if (!isfinite(alignedVel) || alignedVel < 0.0) alignedVel = 0.0;
-
-    // Unified pure-deceleration slope band across all durations (0.01s..3.00s) and flick speeds:
-    // keeps s0 strictly in [1.70, 2.00] (always > 1.50 so p''(u) < 0 everywhere: zero mid-air
-    // acceleration on gentle lifts, zero brake-wall / slow-tail crawl on brisk flicks, and a
-    // consistent silky-smooth glide rate across consecutive up/down video switches).
-    double rawSlope = alignedVel * effectiveDuration / fabs(deltaY);
-    double baseSlope = 1.85;
-    double s0 = baseSlope + 0.15 * tanh((rawSlope - baseSlope) / 0.90);
-    if (s0 < 1.70) return 1.70;
-    if (s0 > 2.00) return 2.00;
-    return s0;
+// A canceled drag returning to the same row should settle briskly and smoothly
+// without a jarring 30ms snap or an overly sluggish multi-second drift.
+static inline double DKVideoSwitchCancelReturnDuration(double configuredSeconds,
+                                                       double remainingDistance,
+                                                       double pageHeight) {
+    double rel = DKVideoSwitchReleaseDuration(configuredSeconds, remainingDistance, pageHeight);
+    if (rel <= 0.0001) return 0.0;
+    double floorSec = fmin(configuredSeconds, 0.14);
+    double ceilSec = fmin(fmax(configuredSeconds, 0.14), 0.24);
+    if (rel < floorSec) return floorSec;
+    if (rel > ceilSec) return ceilSec;
+    return rel;
 }
 
-// Exact CAMediaTimingFunction control points matching DKVideoSwitchInterpolateProgress identically.
-static inline void DKVideoSwitchBezierControlPoints(double initialSlope,
-                                                    int programmatic,
-                                                    float *c1x, float *c1y,
-                                                    float *c2x, float *c2y) {
-    double s0 = programmatic ? 0.0 : (isfinite(initialSlope) ? fmin(3.0, fmax(0.0, initialSlope)) : 1.5);
-    if (c1x) *c1x = (float)(1.0 / 3.0);
-    if (c1y) *c1y = (float)(s0 / 3.0);
-    if (c2x) *c2x = (float)(2.0 / 3.0);
-    if (c2y) *c2y = 1.0f;
+// The release velocity chooses the row, never the pace. Both the table and
+// the presentation layer follow the same linear timeline, with no catch-up phase.
+static inline double DKVideoSwitchLinearProgress(double elapsed, double duration) {
+    if (duration <= 0.0 || elapsed >= duration) return 1.0;
+    return fmax(0.0, elapsed / duration);
 }
 
-// Fallback CADisplayLink clock advance (used only for rare multi-page jumps or when CA animation is unavailable):
-// follows presentation clock across 60/80/120Hz cadence and single VRR transitions, while gently amortizing
-// >=3-frame main-thread stalls instead of snapping multiple frames at once.
-static inline double DKVideoSwitchAdvanceElapsed(double elapsed, double previousWall, double wall,
-                                                  double frameStep, double duration) {
-    if (wall <= previousWall) return elapsed;
-    double dt = wall - previousWall;
-    if (wall >= duration && dt >= 0.25) return duration;
-    double step = (isfinite(frameStep) && frameStep > 0.002 && frameStep <= 0.05) ? frameStep : (1.0 / 120.0);
-    double directWindow = step * 2.05;
-    double maxAdvance;
-    if (dt <= directWindow && (previousWall - elapsed) <= step * 0.25) {
-        maxAdvance = wall - elapsed;
-    } else {
-        double backlog = fmax(0.0, wall - elapsed - step * 1.60);
-        maxAdvance = step * 1.60 + backlog * 0.20;
-    }
-    return fmin(duration, fmin(wall, elapsed + maxAdvance));
-}
+typedef enum {
+    DKVideoSwitchWriteOffset,
+    DKVideoSwitchWaitForDisplay,
+    DKVideoSwitchFinish
+} DKVideoSwitchFrameAction;
 
-static inline double DKVideoSwitchInterpolateProgress(double u, double initialSlope, int programmatic) {
-    if (!isfinite(u) || u <= 0.0) return 0.0;
-    if (u >= 1.0) return 1.0;
-    double s0 = programmatic ? 0.0 : (isfinite(initialSlope) ? fmin(3.0, fmax(0.0, initialSlope)) : 1.5);
-    return u * (s0 + u * ((3.0 - 2.0 * s0) + u * (s0 - 2.0)));
-}
-
-// Keep the actual release clock through host preloading and late first callbacks.
-// Advance at least half a refresh interval if the first deadline is imminent.
-static inline double DKVideoSwitchFirstWall(double wall, double frameStep) {
-    return fmax(0.5 * frameStep, wall);
+// targetTimestamp describes the upcoming frame. Only timestamp can retire it.
+// Without a live layer animation the table must submit the end offset itself,
+// even when the first delayed callback has already passed the deadline.
+static inline DKVideoSwitchFrameAction DKVideoSwitchFrameAtTime(double presented, double target,
+                                                               double submitted, double duration,
+                                                               int layerCoversEnd) {
+    if (duration <= 0.0) return DKVideoSwitchFinish;
+    if (target < duration || (!layerCoversEnd && submitted < duration)) return DKVideoSwitchWriteOffset;
+    double deadline = layerCoversEnd ? duration : submitted;
+    return presented >= deadline ? DKVideoSwitchFinish : DKVideoSwitchWaitForDisplay;
 }
 
 // Avoid sending several identical pixel positions while waiting to notify the player.

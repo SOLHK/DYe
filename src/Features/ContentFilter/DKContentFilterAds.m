@@ -21,8 +21,10 @@ static BOOL DKFilterMeaningfulPayload(id value) {
     return DKFilterAdFlag(value);
 }
 
-static DKFilterAdReason DKFilterAdDictionary(id raw, NSUInteger depth) {
-    if (depth > 8 || ![raw isKindOfClass:NSDictionary.class]) return DKFilterAdNone;
+static char kDKFilterAdFields;
+
+static DKFilterAdReason DKFilterAdFields(id raw) {
+    if (![raw isKindOfClass:NSDictionary.class]) return DKFilterAdNone;
     NSDictionary *dictionary = raw;
     DKFilterAdReason reason = DKFilterAdNone;
     for (NSString *key in @[@"is_ads", @"is_ad"]) {
@@ -31,14 +33,14 @@ static DKFilterAdReason DKFilterAdDictionary(id raw, NSUInteger depth) {
     for (NSString *key in @[@"aweme_raw_ad", @"raw_ad_data"]) {
         if (DKFilterMeaningfulPayload(dictionary[key])) reason |= DKFilterAdPayload;
     }
-    for (NSString *key in @[@"aweme", @"aweme_info", @"item", @"common_dynamic_patch_model"]) {
-        reason |= DKFilterAdDictionary(dictionary[key], depth + 1);
-    }
     return reason;
 }
 
-DKFilterAdReason DKFilterAdRaw(id raw) {
-    return DKFilterAdDictionary(raw, 0);
+void DKFilterRememberAdFields(id model, id raw) {
+    if (![raw isKindOfClass:NSDictionary.class]) return;
+    // 只记所属条目的判据，不保存原始数据。子作品的广告字段不代表整张动态卡片。
+    DKFilterAdReason reason = DKFilterAdFields(raw) | DKFilterAdFields(raw[@"common_dynamic_patch_model"]);
+    if (reason) objc_setAssociatedObject(model, &kDKFilterAdFields, @(reason), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 static DKFilterAdReason DKFilterAwemeAd(id model) {
@@ -50,10 +52,11 @@ static DKFilterAdReason DKFilterAwemeAd(id model) {
 }
 
 DKFilterAdReason DKFilterAdModel(id model) {
-    DKFilterAdReason reason = DKFilterAwemeAd(model);
+    DKFilterAdReason reason = [objc_getAssociatedObject(model, &kDKFilterAdFields) unsignedIntegerValue];
+    reason |= DKFilterAwemeAd(model);
     if (reason || !DKFilterIsClass(model, @"AWEGeneralSearchModel")) return reason;
     id patch = DKFilterObject(model, @selector(commonDynamicPatchModel));
-    if (DKFilterBool(patch, NSSelectorFromString(@"is_ad"))) reason |= DKFilterAdRawFlag;
+    if (patch) return DKFilterBool(patch, NSSelectorFromString(@"is_ad")) ? DKFilterAdRawFlag : DKFilterAdNone;
     for (NSString *name in @[@"aweme", @"awemeInVideoFeed"]) {
         if (DKFilterAwemeAd(DKFilterObject(model, NSSelectorFromString(name)))) reason |= DKFilterAdEmbedded;
     }

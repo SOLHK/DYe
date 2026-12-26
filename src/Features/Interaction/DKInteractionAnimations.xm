@@ -421,6 +421,55 @@ static void DKLiftDockHoveredGroup(NSArray<UIView *> *group, CATransform3D targe
     }
 }
 
+static NSString *const DKDockCapsuleFlexKey = @"dye.interaction.dockCapsuleFlex";
+static NSArray<UIView *> *gDockSlideNeighborLeft;
+static NSArray<UIView *> *gDockSlideNeighborRight;
+static __weak UIView *gDockSlideFlexSurface;
+static CGFloat gDockSlideTouchDownX;
+
+static UIView *DKResolveDockFlexSurface(UIView *container) {
+    if (!container) return nil;
+    UITabBar *tabBar = [container isKindOfClass:UITabBar.class]
+        ? (UITabBar *)container
+        : DKFindTabBarInView(container, 4);
+    if (tabBar && tabBar.window) return tabBar;
+    for (UIView *sub in container.subviews) {
+        if (!sub.hidden && sub.alpha > 0.05 && CGRectGetWidth(sub.bounds) > 80.0 && CGRectGetHeight(sub.bounds) >= 36.0) {
+            return sub;
+        }
+    }
+    return container;
+}
+
+static void DKApplyDockCapsuleFlex(UIView *surface, CATransform3D targetPose,
+                                   CGFloat omega, CGFloat zeta, BOOL hold) {
+    if (!surface || !gMotionEnabled) return;
+    CATransform3D cur = DKMotionStartPose(surface, DKDockCapsuleFlexKey, CATransform3DIdentity);
+    DKMotionSpringTransform(surface, DKDockCapsuleFlexKey, cur, targetPose, omega, zeta, 0.0, hold);
+}
+
+static void DKApplyNeighborParting(NSArray<NSArray<UIView *> *> *groups, NSInteger activeSlot) {
+    NSArray<UIView *> *newLeft = (activeSlot > 0 && (NSUInteger)(activeSlot - 1) < groups.count)
+        ? groups[(NSUInteger)(activeSlot - 1)] : nil;
+    NSArray<UIView *> *newRight = (activeSlot >= 0 && (NSUInteger)(activeSlot + 1) < groups.count)
+        ? groups[(NSUInteger)(activeSlot + 1)] : nil;
+
+    if (gDockSlideNeighborLeft.count && gDockSlideNeighborLeft != newLeft && gDockSlideNeighborLeft != newRight) {
+        DKSettleDockHoveredGroup(gDockSlideNeighborLeft, 0.0, 20.5, 0.86);
+    }
+    if (gDockSlideNeighborRight.count && gDockSlideNeighborRight != newLeft && gDockSlideNeighborRight != newRight) {
+        DKSettleDockHoveredGroup(gDockSlideNeighborRight, 0.0, 20.5, 0.86);
+    }
+    gDockSlideNeighborLeft = newLeft;
+    gDockSlideNeighborRight = newRight;
+    if (newLeft.count) {
+        DKLiftDockHoveredGroup(newLeft, DKMotionTransformXYScale(-1.6, 0.0, 0.975, 0.975), 21.0, 0.84, NO);
+    }
+    if (newRight.count) {
+        DKLiftDockHoveredGroup(newRight, DKMotionTransformXYScale(1.6, 0.0, 0.975, 0.975), 21.0, 0.84, NO);
+    }
+}
+
 static void DKUpdateDockSlideHover(UIWindow *window, CGPoint winPt, BOOL began) {
     UIView *container = gDockSlideContainer;
     if (!container || !container.window) return;
@@ -505,14 +554,28 @@ static void DKUpdateDockSlideHover(UIWindow *window, CGPoint winPt, BOOL began) 
         }
     }
 
+    UIView *flexSurface = gDockSlideFlexSurface ?: DKResolveDockFlexSurface(container);
+    gDockSlideFlexSurface = flexSurface;
+
     if (began) {
         gDockSlideStartSlot = bestSlot;
         gDockSlideCurrentSlot = bestSlot;
         gDockSlideMovedAcrossSlots = NO;
+        gDockSlideTouchDownX = winPt.x;
         NSArray<UIView *> *grp = groups[(NSUInteger)bestSlot];
         gDockSlideHoveredGroup = grp;
         DKLiftDockHoveredGroup(grp, DKMotionTransformXYScale(0.0, -1.8, 1.09, 1.10), 20.6, 0.85, NO);
+        DKApplyNeighborParting(groups, bestSlot);
+        CGFloat slotNorm = (count > 1) ? ((CGFloat)bestSlot / (CGFloat)(count - 1)) : 0.5;
+        CGFloat biasTx = MAX(-1.2, MIN(1.2, (slotNorm - 0.5) * 2.2));
+        DKApplyDockCapsuleFlex(flexSurface, DKMotionTransformXYScale(biasTx, -0.7, 1.018, 1.022), 22.0, 0.72, YES);
         return;
+    }
+
+    CGFloat dx = winPt.x - gDockSlideTouchDownX;
+    if (fabs(dx) > 1.5 && flexSurface) {
+        CGFloat shearTx = MAX(-4.2, MIN(4.2, dx * 0.09));
+        DKApplyDockCapsuleFlex(flexSurface, DKMotionTransformXYScale(shearTx, -0.5, 1.025, 0.988), 26.0, 0.80, YES);
     }
 
     if (bestSlot != gDockSlideCurrentSlot) {
@@ -523,7 +586,8 @@ static void DKUpdateDockSlideHover(UIWindow *window, CGPoint winPt, BOOL began) 
         gDockSlideMovedAcrossSlots = YES;
         NSArray<UIView *> *newGrp = groups[(NSUInteger)bestSlot];
         gDockSlideHoveredGroup = newGrp;
-        DKLiftDockHoveredGroup(newGrp, DKMotionTransformXYScale(0.0, -2.4, 1.13, 1.14), 20.2, 0.84, YES);
+        DKLiftDockHoveredGroup(newGrp, DKMotionTransformXYScale(0.0, -2.2, 1.13, 1.14), 20.2, 0.84, YES);
+        DKApplyNeighborParting(groups, bestSlot);
         if (!DKPrefBool(DKKeyTabBarDisableHaptic)) {
             if (!gDockSlideHaptic) gDockSlideHaptic = [[UISelectionFeedbackGenerator alloc] init];
             [gDockSlideHaptic selectionChanged];
@@ -533,19 +597,35 @@ static void DKUpdateDockSlideHover(UIWindow *window, CGPoint winPt, BOOL began) 
 
 static void DKFinishDockSlideHover(BOOL cancelled) {
     NSArray<UIView *> *hovered = gDockSlideHoveredGroup;
+    NSArray<UIView *> *leftNeighbor = gDockSlideNeighborLeft;
+    NSArray<UIView *> *rightNeighbor = gDockSlideNeighborRight;
+    UIView *flexSurface = gDockSlideFlexSurface;
     NSInteger startSlot = gDockSlideStartSlot;
     NSInteger endSlot = gDockSlideCurrentSlot;
     BOOL crossed = gDockSlideMovedAcrossSlots;
     gDockSlideTouch = nil;
     gDockSlideContainer = nil;
     gDockSlideHoveredGroup = nil;
+    gDockSlideNeighborLeft = nil;
+    gDockSlideNeighborRight = nil;
+    gDockSlideFlexSurface = nil;
     gDockSlideCachedSlotGroups = nil;
     gDockSlideCachedHitZone = CGRectZero;
     gDockSlideStartSlot = NSNotFound;
     gDockSlideCurrentSlot = NSNotFound;
     gDockSlideMovedAcrossSlots = NO;
+    gDockSlideTouchDownX = 0.0;
     if (hovered.count) {
         DKSettleDockHoveredGroup(hovered, cancelled ? 0.0 : 2.6, cancelled ? 20.4 : 18.8, cancelled ? 0.92 : 0.82);
+    }
+    if (leftNeighbor.count) {
+        DKSettleDockHoveredGroup(leftNeighbor, 0.0, 20.4, 0.86);
+    }
+    if (rightNeighbor.count) {
+        DKSettleDockHoveredGroup(rightNeighbor, 0.0, 20.4, 0.86);
+    }
+    if (flexSurface) {
+        DKApplyDockCapsuleFlex(flexSurface, CATransform3DIdentity, 21.5, 0.68, NO);
     }
     if (!cancelled && crossed && startSlot != NSNotFound && endSlot != NSNotFound && startSlot != endSlot) {
         // Record pending slide direction only; let AWENormalModeTabBarController -setSelectedIndex:

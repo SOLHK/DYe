@@ -9,6 +9,7 @@
 #define DKGlassTabBar_h
 
 #import <UIKit/UIKit.h>
+#import "DKHDRControls.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -79,6 +80,15 @@ void DKGlassTabBarUpdateFeedDragMotion2D(CGFloat target, CGFloat translationX, C
 void DKGlassTabBarEndFeedDrag(BOOL compact, CGFloat velocityY, BOOL cancelReturn);
 void DKGlassTabBarEndFeedDrag2D(BOOL compact, CGFloat velocityX, CGFloat velocityY, BOOL cancelReturn);
 void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated);
+/// TikTok 交互 RenderServer 原生弹簧触发（中途反向无缝保速接管，零 CADisplayLink 逐帧开销）。
+void DKGlassTabBarTriggerTikTokCompact(BOOL compact, CGFloat swipeSpeedY, BOOL animated);
+/// TikTok 交互无极跟手追踪与松手多速度段 GPU RenderServer 弹簧交接（微提/微拉/慢滑/快滑全连续）。
+BOOL DKGlassTabBarBeginTikTokDrag(CGFloat startY);
+void DKGlassTabBarUpdateTikTokDrag(CGFloat dx, CGFloat y, CGFloat velocityY,
+                                   CGFloat scrollDeltaY, NSTimeInterval timestamp);
+void DKGlassTabBarUpdateTikTokHorizontalWake(CGFloat expandFraction, CGFloat strokePts,
+                                             CGFloat speedPts, NSTimeInterval timestamp);
+void DKGlassTabBarEndTikTokDrag(CGFloat velocityY, NSInteger forcedCompact, BOOL forcedCancel);
 /// 应用回到前台后校准空闲态，清理后台挂起残留的陈旧跟手标志或帧时间戳。
 void DKGlassTabBarReconcileFeedIdle(BOOL hasActivePan);
 BOOL DKGlassTabBarFeedAllowsHit(UIView *bar, CGPoint point);
@@ -108,6 +118,9 @@ NSString *DKGlassGeometryStatus(void);
 /// 内容取色（标题与拍摄图标）的当前判定，一句话自述：极性、两个色、依据来源。
 /// 极性跟底色走而非跟深浅色模式走，依据是抖音自绘按钮的文字色。
 NSString *DKGlassInkStatus(void);
+
+/// 向 HDR 控件增强模块暴露深色视频流下悬浮玻璃底栏的图标、标题与角标数字（严格非运动属性，兼容 TikTok / SiriAI 交互）。
+void DKGlassTabBarVisitHDRControls(DKHDRVisitor visit);
 
 #ifdef __cplusplus
 }
