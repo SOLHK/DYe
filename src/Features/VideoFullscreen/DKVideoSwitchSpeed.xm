@@ -242,12 +242,13 @@ static void DKVideoSwitchStopNativeDecelerationIfNeeded(UITableView *table, DKVi
 // This animation never owns completion and cannot start a second glide.
 - (void)interpolateMountedRowsInTable:(UITableView *)table {
     CGFloat height = CGRectGetHeight(table.bounds);
-    if (table.layer.speed != 1.0f || fabs(_destY - _startY) > height + 0.5) return;
+    CGFloat currentY = table.contentOffset.y;
+    if (table.layer.speed != 1.0f || fabs(_destY - currentY) > height + 0.5) return;
     if ([table respondsToSelector:@selector(inUpdating)] && table.inUpdating) return;
 
     CGFloat inset = table.adjustedContentInset.top;
-    CGFloat top = MIN(_startY, _destY) + inset;
-    CGFloat bottom = MAX(_startY, _destY) + inset + height;
+    CGFloat top = MIN(currentY, _destY) + inset;
+    CGFloat bottom = MAX(currentY, _destY) + inset + height;
     CGFloat x = CGRectGetMidX(table.bounds);
     NSIndexPath *first = [table indexPathForRowAtPoint:CGPointMake(x, top + 0.5)];
     NSIndexPath *last = [table indexPathForRowAtPoint:CGPointMake(x, bottom - 0.5)];
@@ -476,20 +477,23 @@ static void DKVideoSwitchStopNativeDecelerationIfNeeded(UITableView *table, DKVi
     BOOL firstFrame = (_elapsed == 0.0);
     if (firstFrame) _startTime = MAX(_startTime, link.timestamp);
     CFTimeInterval elapsed = link.targetTimestamp - _startTime;
-    if (elapsed <= _elapsed) return;
+    BOOL layerCoversEnd = elapsed >= _effectiveDur && _layerAnimating
+        && [table.layer animationForKey:kDKVideoSwitchBoundsAnimKey] != nil;
+    DKVideoSwitchFrameAction action = DKVideoSwitchFrameAtTime(link.timestamp - _startTime, elapsed,
+                                                             _elapsed, _effectiveDur, layerCoversEnd);
+    if (action == DKVideoSwitchFinish) {
+        [self finishAtDestinationImmediately];
+        return;
+    }
+    if (action == DKVideoSwitchWaitForDisplay || elapsed <= _elapsed) return;
+
+    // The destination cell can mount after the first offset write. Check once
+    // more at halfway, retaining the original begin time and linear velocity.
+    BOOL checkRows = firstFrame || (_elapsed < _effectiveDur * 0.5 && elapsed >= _effectiveDur * 0.5);
     _elapsed = elapsed;
     double progress = DKVideoSwitchLinearProgress(elapsed, _effectiveDur);
-    if (progress >= 1.0) {
-        [self finishAtDestinationImmediately];
-        return;
-    }
-
-    CGFloat nextY = _startY + (_destY - _startY) * progress;
-    if (!_programmaticCall && DKVideoSwitchAtDestination(_destY - nextY, _displayScale)) {
-        [self finishAtDestinationImmediately];
-        return;
-    }
-    if (DKVideoSwitchAtDestination(nextY - table.contentOffset.y, _displayScale)) return;
+    CGFloat nextY = progress >= 1.0 ? _destY : _startY + (_destY - _startY) * progress;
+    if (progress < 1.0 && DKVideoSwitchAtDestination(nextY - table.contentOffset.y, _displayScale)) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     uint64_t gen = _transitionGeneration;
@@ -497,7 +501,8 @@ static void DKVideoSwitchStopNativeDecelerationIfNeeded(UITableView *table, DKVi
     _internalSettingOffset = YES;
     table.contentOffset = CGPointMake(_offsetX, nextY);
     _internalSettingOffset = NO;
-    if (firstFrame && _transitionGeneration == gen && table.window) {
+    if (checkRows && progress < 1.0 && _transitionGeneration == gen && table.window
+        && (!_layerAnimating || ![table.layer animationForKey:kDKVideoSwitchBoundsAnimKey])) {
         [self interpolateMountedRowsInTable:table];
     }
     [CATransaction commit];
@@ -534,10 +539,13 @@ static void DKVideoSwitchStopNativeDecelerationIfNeeded(UITableView *table, DKVi
         [table.layer removeAnimationForKey:kDKVideoSwitchBoundsAnimKey];
         _layerAnimating = NO;
     }
-    _internalExpectedY = _destY;
-    _internalSettingOffset = YES;
-    table.contentOffset = CGPointMake(_offsetX, _destY);
-    _internalSettingOffset = NO;
+    CGPoint destination = CGPointMake(_offsetX, _destY);
+    if (!CGPointEqualToPoint(table.contentOffset, destination)) {
+        _internalExpectedY = _destY;
+        _internalSettingOffset = YES;
+        table.contentOffset = destination;
+        _internalSettingOffset = NO;
+    }
     if (_transitionGeneration == gen) {
         _animating = NO;
     }

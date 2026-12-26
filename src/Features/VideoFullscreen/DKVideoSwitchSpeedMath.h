@@ -74,6 +74,24 @@ static inline double DKVideoSwitchLinearProgress(double elapsed, double duration
     return fmax(0.0, elapsed / duration);
 }
 
+typedef enum {
+    DKVideoSwitchWriteOffset,
+    DKVideoSwitchWaitForDisplay,
+    DKVideoSwitchFinish
+} DKVideoSwitchFrameAction;
+
+// targetTimestamp describes the upcoming frame. Only timestamp can retire it.
+// Without a live layer animation the table must submit the end offset itself,
+// even when the first delayed callback has already passed the deadline.
+static inline DKVideoSwitchFrameAction DKVideoSwitchFrameAtTime(double presented, double target,
+                                                               double submitted, double duration,
+                                                               int layerCoversEnd) {
+    if (duration <= 0.0) return DKVideoSwitchFinish;
+    if (target < duration || (!layerCoversEnd && submitted < duration)) return DKVideoSwitchWriteOffset;
+    double deadline = layerCoversEnd ? duration : submitted;
+    return presented >= deadline ? DKVideoSwitchFinish : DKVideoSwitchWaitForDisplay;
+}
+
 // Avoid sending several identical pixel positions while waiting to notify the player.
 static inline int DKVideoSwitchAtDestination(double remaining, double scale) {
     return fabs(remaining) * fmax(1.0, scale) <= 0.5;

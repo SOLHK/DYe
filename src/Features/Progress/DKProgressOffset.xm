@@ -1470,9 +1470,11 @@ static BOOL DKProgressOffsetRootActiveOnScreen(UIView *root, DKProgressDockRecor
     AWEPlayInteractionViewController *page = record.page;
     if (page.viewIfLoaded != root) return NO;
     if (root.hidden || root.alpha <= 0.01 || CGRectIsEmpty(root.bounds)) return NO;
-    // 相邻屏由空闲预热处理，同步更新只处理即将露出的页面。
     CGRect inWindow = [root convertRect:root.bounds toView:window];
-    return !CGRectIsEmpty(CGRectIntersection(inWindow, CGRectInset(window.bounds, 0.0, -32.0)));
+    if (!CGRectIsEmpty(CGRectIntersection(inWindow, window.bounds))) return YES;
+    // 自定义翻页最后 32pt 会把目标页后面一条也纳入预热区，留到落位后再测量。
+    return !DKVideoSwitchSpeedIsAnimatingTable(record.table)
+        && !CGRectIsEmpty(CGRectIntersection(inWindow, CGRectInset(window.bounds, 0.0, -32.0)));
 }
 
 static void DKProgressOffsetRefreshRecords(UITableView *scrollingTable, BOOL settled) {
@@ -3007,6 +3009,8 @@ void DKProgressOffsetLayoutPage(AWEPlayInteractionViewController *page) {
             record.needsTextMeasurement = YES;
             if (!record.hasMeasuredGeometry) record.dirtyLanes = DKFeedDockLaneAll;
         }
+        if (root.window && DKVideoSwitchSpeedIsAnimatingTable(table)
+            && !DKProgressOffsetRootActiveOnScreen(root, record)) continue;
         // 新 Cell 进入屏幕前（原生风格与 Instagram 风格均生效）先把 HUD 钉在 873pt 并完成精确排版，彻底根除切视频时控件上跳与下坠。
         if (record.page && DKProgressDockSpacingActive()) {
             if (root.window) {

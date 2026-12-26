@@ -123,10 +123,40 @@ static void test_missed_callbacks_and_regrab(void) {
     check_near(DKVideoSwitchLinearProgress(1.0, duration), 1.0, 0, "a missed deadline lands without a tail");
 }
 
+static void test_last_frame_handoff(void) {
+    const double duration = 0.293;
+    const double rates[] = { 60, 80, 120 };
+    for (size_t i = 0; i < sizeof(rates) / sizeof(rates[0]); ++i) {
+        const double frame = 1.0 / rates[i];
+        const double before = duration - 0.5 * frame;
+        const double next = before + frame;
+        check_true(DKVideoSwitchFrameAtTime(before, next, before, duration, 1) == DKVideoSwitchWaitForDisplay,
+                   "the predicted landing does not remove an active layer or notify the player");
+        check_true(DKVideoSwitchFrameAtTime(next, next + frame, before, duration, 1) == DKVideoSwitchFinish,
+                   "a presented layer landing completes on the first eligible callback");
+        check_true(DKVideoSwitchFrameAtTime(before, next, before, duration, 0) == DKVideoSwitchWriteOffset,
+                   "missing layer submits the final real offset before settlement");
+        check_true(DKVideoSwitchFrameAtTime(before, next, next, duration, 0) == DKVideoSwitchWaitForDisplay,
+                   "repeated tick cannot finish early or submit the same endpoint twice");
+        check_true(DKVideoSwitchFrameAtTime(next, next + frame, next, duration, 0) == DKVideoSwitchFinish,
+                   "table-only landing completes after its terminal frame");
+    }
+    const double delayed = duration + 0.065;
+    check_true(DKVideoSwitchFrameAtTime(delayed, delayed + 0.008, 0.25, duration, 1) == DKVideoSwitchFinish,
+               "a compositor that finished during a hitch needs no extra delay");
+    check_true(DKVideoSwitchFrameAtTime(delayed, delayed + 0.008, 0.25, duration, 0) == DKVideoSwitchWriteOffset,
+               "an interrupted layer cannot skip the fallback offset on a late tick");
+    check_true(DKVideoSwitchFrameAtTime(delayed + 0.004, delayed + 0.012, delayed + 0.008, duration, 0)
+               == DKVideoSwitchWaitForDisplay, "a refresh-rate change cannot retire an unpresented table write");
+    check_true(DKVideoSwitchFrameAtTime(0, 0.008, 0, 0, 0) == DKVideoSwitchFinish,
+               "instant mode has no additional display wait");
+}
+
 int main(void) {
     test_centisecond_range_and_001_resolution();
     test_linear_pace();
     test_missed_callbacks_and_regrab();
+    test_last_frame_handoff();
     if (gFailures > 0) {
         fprintf(stderr, "video_switch_speed_math_test FAILED (%d/%d failed)\n", gFailures, gChecks);
         return 1;
