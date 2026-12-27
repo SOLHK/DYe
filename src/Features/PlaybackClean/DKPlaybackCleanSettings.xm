@@ -25,7 +25,7 @@ static AWESettingItemModel *DKCleanSettingItem(NSString *key, NSString *title, N
 
     DKSettingsRegister(DKKeyPlaybackHidePauseRecognition, ^AWESettingItemModel *{
         AWESettingItemModel *item = DKMakeSwitch(DKKeyPlaybackHidePauseRecognition, @"拦截搜同款与拍同款",
-            @"同时移除「搜同款」「拍同款」和暂停识图入口及点击区域，包括画面贴纸、特效和模板标签、右侧拍同款按钮及 Reels 更多菜单中的拍同款。关闭后按原来的显示设置恢复。");
+            @"移除「搜同款」「拍同款」和暂停识图入口，包括贴纸、特效和模板标签、独立拍同款按钮及 Reels 菜单中的拍同款。与唱片共用时只隐藏同款标记，保留音乐入口。");
         return DKSettingsOnChange(item, ^{ DKPlaybackCleanRefresh(); });
     });
 

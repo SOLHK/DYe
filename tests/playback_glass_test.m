@@ -5,6 +5,8 @@
 #import "DKRelatedBarBackground.h"
 #import "DKGlassTabBar.h"
 #import "DKInstagramStyle.h"
+#import "DKInstagramRuntimeBridge.h"
+#import "DKHDRControls.h"
 #import "DKTabBarCollapse.h"
 #import "DKFeedDockTextLayout.h"
 #import "DKKeys.h"
@@ -39,6 +41,7 @@ static BOOL transparentOn;
 static BOOL fullscreenOn;
 static BOOL fixtureHideVideoAIEntrance;
 static BOOL fixtureHideRecognition;
+static BOOL fixtureHideListen;
 static __weak UITableView *fixtureImmersiveTable;
 static NSUInteger fixtureRootSceneChecks;
 static NSUInteger fixtureDockFrameReads;
@@ -122,9 +125,10 @@ void DKRefreshRateConfigureAnimation(__unused CAAnimation *animation, __unused U
 @end
 @implementation AWEPlayInteractionMusicAiRefactorElement
 @end
-@interface AWEPlayInteractionSingleSongMusicStyleView : UIView
+@implementation AWEMusicCoverButton
+@end
+@interface AWEPlayInteractionSingleSongMusicStyleView ()
 @property (nonatomic, strong) UIView *decoration;
-- (void)updatePlayInteractionTitle:(id)title;
 - (void)updatePlayInteractionDecorationHidden:(BOOL)hidden;
 @end
 @implementation AWEPlayInteractionSingleSongMusicStyleView
@@ -180,6 +184,11 @@ AWESettingItemModel *DKMakeAdjustSliderWithNote(NSString *key, NSString *title, 
 void DKPlaybackOverlayLayoutProgress(UIView *container) {}
 void DKProgressTimeLayoutContainer(UIView *container) {}
 void DKInteractionIconsRefresh(void) {}
+// Layout fixtures have no playback engine, HDR session or separate comment window.
+void DKHDRAppear(__unused UIViewController *page) {}
+void DKHDREnd(__unused UIViewController *page) {}
+BOOL DKCommentFullPanelOnScreen(void) { return NO; }
+NSInteger DKPrefInteger(NSString *key) { return [NSUserDefaults.standardUserDefaults integerForKey:key]; }
 UIViewController *DKSettingsCurrentPage(void) { return nil; }
 static __weak UIViewController *fixtureLastObservedPage;
 UIViewController *DKFeedPagingLastObservedPage(void) { return fixtureLastObservedPage; }
@@ -255,6 +264,7 @@ BOOL DKPrefBool(NSString *key) {
     if ([key isEqual:DKKeyPlaybackBottomBarTransparent]) return transparentOn;
     if ([key isEqual:DKKeyPlaybackHideVideoAIEntrance]) return fixtureHideVideoAIEntrance;
     if ([key isEqual:DKKeyPlaybackHidePauseRecognition]) return fixtureHideRecognition;
+    if ([key isEqual:DKKeyRightListenButton]) return fixtureHideListen;
     return YES;
 }
 DKDisplayMode DKPrefDisplayMode(NSString *key) { return DKDisplayModeShow; }
@@ -416,6 +426,10 @@ static NSUInteger fixturePagingCallbacks;
 - (BOOL)isCommentVCShowing { return self.commentShowing; }
 - (void)tap:(id)sender { actions++; }
 @end
+
+id DKInsEffectiveModelForInteraction(UIViewController *page) {
+    return [page isKindOfClass:FixtureController.class] ? ((FixtureController *)page).model : nil;
+}
 
 @interface FixtureSmartModel : AWEAwemeModel
 @property (nonatomic, copy) NSString *referString;
@@ -2708,9 +2722,41 @@ static void runVideoAIEntranceTests(UIViewController *host) {
     [style updatePlayInteractionTitle:@"听抖音"];
     expect(!music.hidden, @"reuse restores the normal music action during playback");
     [style updatePlayInteractionTitle:@"拍同款"];
+    AWEMusicCoverButton *cover = [[AWEMusicCoverButton alloc] initWithFrame:CGRectMake(0, 0, 44, 44)];
+    cover.accessibilityLabel = @"音乐详情";
+    style.frame = cover.frame;
+    __block NSUInteger musicTaps = 0;
+    [cover addAction:[UIAction actionWithHandler:^(__unused UIAction *action) { musicTaps++; }]
+        forControlEvents:UIControlEventTouchUpInside];
+    [style addSubview:cover];
+    UILabel *badge = [UILabel new];
+    badge.text = @"拍同款";
+    [style addSubview:badge];
+    expect(!music.hidden && !DKPlaybackCleanRowRemoved(music) && !cover.hidden && cover.userInteractionEnabled
+           && cover.alpha == 1 && style.decoration.alpha == 0 && badge.alpha == 0,
+           @"Late cover restores the record row and only the shoot mask and title are suppressed");
+    expect([style hitTest:CGPointMake(22, 22) withEvent:nil] == cover, @"The record receives the native tap");
+    [cover sendActionsForControlEvents:UIControlEventTouchUpInside];
+    expect(musicTaps == 1, @"The native music action remains connected");
+    badge.text = @"听抖音";
+    [style updatePlayInteractionTitle:@"听抖音"];
+    expect(!music.hidden && badge.alpha == 1 && style.decoration.alpha == 1,
+           @"Reuse as Listen restores both decorations without touching the music action");
+    fixtureHideListen = YES;
+    DKPlaybackCleanRefresh();
+    expect(music.hidden, @"Explicitly disabled Listen still collapses its row");
+    badge.text = @"拍同款";
+    [style updatePlayInteractionTitle:@"拍同款"];
+    expect(!music.hidden && !cover.hidden, @"Listen suppression releases the row when the record returns");
+    fixtureHideListen = NO;
+    music.hidden = YES;
+    [style updatePlayInteractionDecorationHidden:NO];
+    expect(music.hidden, @"The record respects host visibility");
+    music.hidden = NO;
     fixtureHideRecognition = NO;
     DKPlaybackCleanRefresh();
-    expect(!music.hidden, @"switch off restores right rail shoot button");
+    expect(!music.hidden && style.decoration.alpha == 1 && badge.alpha == 1,
+           @"Switch off restores the record overlay and caption");
     [style removeFromSuperview];
 
     CGPoint buttonPoint = CGPointMake(20, 20);

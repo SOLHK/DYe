@@ -8,6 +8,7 @@
 #import "DKInstagramCommentCaptionHeaderView.h"
 #import "DKInstagramDockView.h"
 #import "DKHDRControls.h"
+#import "DKDiagnosticRecorder.h"
 #import "DKInstagramIconView.h"
 #import "DKInstagramLikeAnimation.h"
 #import "DKInstagramMoreSheetView.h"
@@ -31,6 +32,11 @@
 
 static NSUInteger gChecks = 0;
 static NSUInteger gDockExpandSpyCalls = 0;
+static NSUInteger gHDRRebindRequests = 0;
+
+// The standalone fixture observes refresh requests without starting the playback or tracing services.
+void DKHDRRebind(void) { gHDRRebindRequests++; }
+void DKDiagnosticPulseFrameTrace(__unused NSTimeInterval duration, __unused NSString *reason) {}
 
 // Standalone UI fixture omits the process-wide display link hooks.
 void DKRefreshRateConfigureAnimation(CAAnimation *animation, UIScreen *screen) {
@@ -69,6 +75,26 @@ static BOOL colorMatchesRGB(UIColor *color, NSUInteger rgb) {
         && lround(green * 255.0) == (long)((rgb >> 8) & 0xff)
         && lround(blue * 255.0) == (long)(rgb & 0xff)
         && lround(alpha * 255.0) == 255;
+}
+
+// HDR reads the underlying bitmap. A UIKit tint alone cannot satisfy this check.
+static BOOL dockBitmapIsRed(UIImage *image) {
+    expect(image.CGImage && image.renderingMode == UIImageRenderingModeAlwaysOriginal, @"Dock supplies an original bitmap");
+    uint8_t pixels[16 * 16 * 4] = {0};
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = CGBitmapContextCreate(pixels, 16, 16, 8, 64, space,
+        (CGBitmapInfo)(kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big));
+    CGContextDrawImage(ctx, CGRectMake(0, 0, 16, 16), image.CGImage);
+    CGContextRelease(ctx);
+    CGColorSpaceRelease(space);
+    NSUInteger count = 0, red = 0;
+    for (NSUInteger i = 0; i < sizeof pixels; i += 4) {
+        if (pixels[i+3] < 128) continue;
+        count++;
+        if (pixels[i] > pixels[i+1] * 2 && pixels[i] > pixels[i+2] * 2) red++;
+    }
+    expect(count > 0, @"Dock bitmap has visible ink");
+    return red == count;
 }
 
 static void pumpRunLoop(NSTimeInterval seconds) {
@@ -507,7 +533,29 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     expect(nativeDock.items.count == 5, @"Light dock renders all five native tabs");
     dock.visibleTabMask = 0x1e;
     [dock setSelectedTab:DKInsBottomTabReels animated:NO];
-    [dock configureLabels:YES language:1 selectedRed:YES];
+    for (NSNumber *light in @[@NO, @YES]) {
+        [dock setLightAppearance:light.boolValue animated:NO];
+        for (unsigned flags = 0; flags < 4; flags++) {
+            BOOL icon = (flags & 1) != 0, text = (flags & 2) != 0;
+            NSUInteger previousRequests = gHDRRebindRequests;
+            [dock configureLabels:YES language:1 redIcon:icon redText:text];
+            expect(gHDRRebindRequests > previousRequests, @"Changing selected colors requests a fresh HDR binding");
+            [dock layoutIfNeeded];
+            [nativeDock layoutIfNeeded];
+            UITabBarItem *videos = nativeDock.items.firstObject;
+            expect(videos == nativeDock.selectedItem && dockBitmapIsRed(videos.image) == icon
+                   && dockBitmapIsRed(videos.selectedImage) == icon && colorMatchesRGB(nativeDock.tintColor, 0xff2c55) == icon,
+                   @"Hidden Home keeps the correct selected bitmap, lens and tint for Videos");
+            expect(colorMatchesRGB(dockCaption(nativeDock, @"Videos").textColor, 0xff2c55) == text,
+                   @"Selected caption uses its own preference");
+            [dock setSelectedTab:DKInsBottomTabDirect animated:NO];
+            expect(!dockBitmapIsRed(videos.image) && !colorMatchesRGB(dockCaption(nativeDock, @"Videos").textColor, 0xff2c55)
+                   && dockBitmapIsRed(nativeDock.selectedItem.image) == icon
+                   && colorMatchesRGB(dockCaption(nativeDock, @"Messages").textColor, 0xff2c55) == text,
+                   @"Only the selected column keeps the configured red components after a tab change");
+            [dock setSelectedTab:DKInsBottomTabReels animated:NO];
+        }
+    }
     [dock layoutIfNeeded];
     [nativeDock layoutIfNeeded];
     for (NSNumber *mode in @[@NO, @YES]) {
@@ -527,7 +575,9 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
         [dock applyCollapseProgress:0. siriai:mode.boolValue shellY:0.];
         expect(title.alpha == 1., @"Expanded Dock restores text");
     }
-    [dock configureLabels:NO language:0 selectedRed:NO];
+    [dock configureLabels:NO language:0 redIcon:NO redText:YES];
+    expect(!dockBitmapIsRed(nativeDock.selectedItem.image), @"Hidden captions never redirect text-only red to the icon");
+    [dock configureLabels:NO language:0 redIcon:NO redText:NO];
     dock.visibleTabMask = 0x1f;
     [dock setSelectedTab:DKInsBottomTabHome animated:NO];
     [dock layoutIfNeeded];

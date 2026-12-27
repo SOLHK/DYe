@@ -394,7 +394,7 @@ static void DKInsApplyButtonPose(UIView *button, UILabel *cachedCaption, CATrans
     CALayer *_siriaiLineLayer;
 
     DKInsBottomTab _selectedTab;
-    BOOL _showLabels, _selectedRed;
+    BOOL _showLabels, _redIcon, _redText;
     NSInteger _labelLanguage;
     UIContentSizeCategory _labelCategory;
     NSUInteger _visibleTabMask;
@@ -600,6 +600,13 @@ static void DKInsApplyButtonPose(UIView *button, UILabel *cachedCaption, CATrans
         [self refreshButtonImages];
     }
     return self;
+}
+
+- (UIColor *)selectedIconTint {
+    if (_redIcon) return DKInsDockRedColor();
+    return _lightAppearance
+        ? [UIColor colorWithRed:18.0 / 255.0 green:20.0 / 255.0 blue:26.0 / 255.0 alpha:1.0]
+        : UIColor.whiteColor;
 }
 
 - (NSInteger)visibleSlotIndexForTab:(DKInsBottomTab)tab {
@@ -1136,9 +1143,7 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
     }
 
     // 3. 可见栏目图标：直接转换实时 _UITabButton 内 UIImageView 的等比缩放框（23.48x23.48pt, 1:1 比例，ScaleAspectFit），零尺寸与位置跳变
-    UIColor *activeTint = _lightAppearance
-        ? [UIColor colorWithRed:18.0 / 255.0 green:20.0 / 255.0 blue:26.0 / 255.0 alpha:1.0]
-        : UIColor.whiteColor;
+    UIColor *activeTint = [self selectedIconTint];
     UIColor *inactiveTint = _lightAppearance
         ? [UIColor colorWithRed:18.0 / 255.0 green:20.0 / 255.0 blue:26.0 / 255.0 alpha:0.88]
         : [UIColor colorWithWhite:1.0 alpha:0.96];
@@ -1315,9 +1320,7 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
         }
 
         CGFloat barAlpha = self->_nativeTabBar ? self->_nativeTabBar.alpha : 1.0;
-        UIColor *activeTint = self->_lightAppearance
-            ? [UIColor colorWithRed:18.0 / 255.0 green:20.0 / 255.0 blue:26.0 / 255.0 alpha:1.0]
-            : UIColor.whiteColor;
+        UIColor *activeTint = [self selectedIconTint];
         UIColor *inactiveTint = self->_lightAppearance
             ? [UIColor colorWithRed:18.0 / 255.0 green:20.0 / 255.0 blue:26.0 / 255.0 alpha:0.88]
             : [UIColor colorWithWhite:1.0 alpha:0.96];
@@ -1457,9 +1460,7 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
         if (self->_nativeTabBar) {
             BOOL styleChanged = (self->_nativeTabBar.overrideUserInterfaceStyle != targetStyle);
             self->_nativeTabBar.overrideUserInterfaceStyle = targetStyle;
-            self->_nativeTabBar.tintColor = light
-                ? [UIColor colorWithRed:18.0 / 255.0 green:20.0 / 255.0 blue:26.0 / 255.0 alpha:1.0]
-                : UIColor.whiteColor;
+            self->_nativeTabBar.tintColor = [self selectedIconTint];
             self->_nativeTabBar.unselectedItemTintColor = light
                 ? [UIColor colorWithRed:18.0 / 255.0 green:20.0 / 255.0 blue:26.0 / 255.0 alpha:0.88]
                 : [UIColor colorWithWhite:1.0 alpha:0.96];
@@ -1545,12 +1546,14 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
     }
 }
 
-- (void)configureLabels:(BOOL)show language:(NSInteger)language selectedRed:(BOOL)red {
+- (void)configureLabels:(BOOL)show language:(NSInteger)language redIcon:(BOOL)redIcon redText:(BOOL)redText {
     UIContentSizeCategory category = self.traitCollection.preferredContentSizeCategory;
-    if (_showLabels == show && _labelLanguage == language && _selectedRed == red &&
+    if (_showLabels == show && _labelLanguage == language && _redIcon == redIcon && _redText == redText &&
         [_labelCategory isEqualToString:category]) return;
     _showLabels = show;
-    _selectedRed = red;
+    _redIcon = redIcon;
+    _redText = redText;
+    _nativeTabBar.tintColor = [self selectedIconTint];
     _labelLanguage = language;
     _labelCategory = category;
     [self refreshButtonImages];
@@ -1580,8 +1583,8 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
     CGFloat limit = MAX(24., MIN(72., MIN(pitch, button.bounds.size.width) - 6.));
     label.text = [NSString stringWithUTF8String:DKDockCaption(_labelLanguage, tab)];
     label.font = DKDockCaptionFont(label.text, limit);
-    label.textColor = _selectedRed && tab == _selectedTab
-        ? [UIColor colorWithRed:1. green:44./255. blue:85./255. alpha:1.]
+    label.textColor = _redText && tab == _selectedTab
+        ? DKInsDockRedColor()
         : (_lightAppearance ? [UIColor colorWithWhite:.08 alpha:.96] : UIColor.whiteColor);
     label.bounds = CGRectMake(0, 0, limit, ceil(label.font.lineHeight));
     label.center = CGPointMake(CGRectGetMidX(button.bounds), CGRectGetMidY(button.bounds));
@@ -1620,11 +1623,8 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
         UIImage *selectedImg = [DKInstagramIconView dockIconImageForKind:(DKInstagramDockIconKind)i
                                                                 selected:YES
                                                                 lightInk:lightInk
+                                                                  redInk:_redIcon
                                                                     side:side];
-        if (_selectedRed) {
-            UIColor *red = [UIColor colorWithRed:1. green:44./255. blue:85./255. alpha:1.];
-            selectedImg = [selectedImg imageWithTintColor:red renderingMode:UIImageRenderingModeAlwaysOriginal];
-        }
         NSString *label = [NSString stringWithUTF8String:DKDockCaption(_showLabels ? _labelLanguage : 0, i)];
         if (!_showLabels && i == DKInsBottomTabReels) label = @"Reels";
         _buttons[i].accessibilityLabel = label;

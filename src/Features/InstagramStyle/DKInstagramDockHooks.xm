@@ -1003,8 +1003,10 @@ static void DKInsDockSyncBar(AWENormalModeTabBar *bar) {
     NSUInteger visibleMask = DKInstagramDockVisibleTabMask();
     BOOL maskChanged = (gInsDockView.visibleTabMask != visibleMask);
     gInsDockView.visibleTabMask = visibleMask;
+    BOOL red = DKPrefBool(DKKeyInsDockRed);
+    NSInteger target = DKPrefInteger(DKKeyInsDockRedTarget);
     [gInsDockView configureLabels:DKPrefBool(DKKeyDockShowText) language:DKPrefInteger(DKKeyDockLanguage)
-                    selectedRed:DKPrefBool(DKKeyInsDockRed)];
+                         redIcon:red && target != 2 redText:red && target != 1];
     if (visibleMask == 0) {
         DKInsDockPauseDisplayLink();
     }

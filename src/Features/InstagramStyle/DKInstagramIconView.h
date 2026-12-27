@@ -30,6 +30,10 @@ typedef NS_ENUM(NSInteger, DKInstagramDockIconKind) {
     DKInstagramDockIconProfile = 4,
 };
 
+static inline UIColor *DKInsDockRedColor(void) {
+    return [UIColor colorWithRed:1. green:44./255. blue:85./255. alpha:1.];
+}
+
 @interface DKInstagramIconView : UIView <DKHDRElements>
 
 @property (nonatomic, readonly) DKInstagramIconKind kind;
@@ -60,6 +64,7 @@ typedef NS_ENUM(NSInteger, DKInstagramDockIconKind) {
 
 /// 渲染底部五栏 Instagram 纯图标，支持深色液态玻璃（lightInk=YES 白图标）与浅色液态玻璃（lightInk=NO 深墨图标）。
 + (UIImage *)dockIconImageForKind:(DKInstagramDockIconKind)kind selected:(BOOL)selected lightInk:(BOOL)lightInk side:(CGFloat)side;
++ (UIImage *)dockIconImageForKind:(DKInstagramDockIconKind)kind selected:(BOOL)selected lightInk:(BOOL)lightInk redInk:(BOOL)redInk side:(CGFloat)side;
 
 /// 渲染 Instagram Sans Headline 艺术体字标（纯矢量模板图，自动适配深浅色，可选右侧轻细向下折线箭头 ⌄）。
 + (UIImage *)instagramWordmarkImageWithChevron:(BOOL)showChevron;

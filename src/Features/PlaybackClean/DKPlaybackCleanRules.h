@@ -23,6 +23,11 @@ UIView *DKCleanRowForView(UIView *view);
 /// 整行由一个设置项管理时返回该设置键，否则返回 nil。
 NSString *DKCleanKeyForRow(UIView *row);
 
+/// 单曲样式里的唱片与「拍同款」遮罩、文字是同级视图。
+UIView *DKCleanSingleSongView(UIView *row);
+UIView *DKCleanMusicCover(UIView *music);
+BOOL DKCleanIsShootDecoration(UIView *part);
+
 /// 是否属于当前播放交互控制器的原生底部栏目栈，包含未登记的业务元素。
 BOOL DKCleanIsBottomRow(UIView *row);
 

@@ -36,8 +36,10 @@
 /// 更新当前选中的底栏标签（animated=YES 时执行平滑弹簧灰胶囊切换）。
 - (void)setSelectedTab:(DKInsBottomTab)selectedTab animated:(BOOL)animated;
 
+/// 图标和文字的选中颜色分别配置，文字开关只控制标题是否显示。
+- (void)configureLabels:(BOOL)show language:(NSInteger)language redIcon:(BOOL)redIcon redText:(BOOL)redText;
+
 /// 切换深色/浅色液态玻璃外观（animated=YES 时平滑过渡玻璃染色与图标极性）。
-- (void)configureLabels:(BOOL)show language:(NSInteger)language selectedRed:(BOOL)red;
 - (void)setLightAppearance:(BOOL)lightAppearance animated:(BOOL)animated;
 
 /// 切换 INS 灰黑底 vs TikTok/SiriAI 无底色清透液态玻璃。
