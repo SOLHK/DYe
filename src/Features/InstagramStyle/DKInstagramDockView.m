@@ -764,7 +764,10 @@ static void DKInsApplyButtonPose(UIView *button, UILabel *cachedCaption, CATrans
             [_nativeTabBar addSubview:_directBadgeLabel];
         }
     } else {
-        if (_capsuleContainer.hidden) _capsuleContainer.hidden = NO;
+        if (_capsuleContainer.hidden) {
+            _capsuleContainer.hidden = NO;
+            [self syncCaptions];
+        }
         if (!_glassView.effect) [self applyFallbackGlassMaterial];
         if (_directBadgeLabel.superview != _capsuleContainer) {
             [_capsuleContainer addSubview:_directBadgeLabel];
@@ -1591,6 +1594,9 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
 }
 
 - (void)syncCaptions {
+    // 切换底栏载体或重建标题后，进度相同也要给新图层写入一次图文位置。
+    _hasLastTikTokPose = NO;
+    _hasAppliedTikTokLayerCache = NO;
     // Both the selected and unselected native mirrors use the visible column,
     // not the original five-tab index. Do all label measurement outside vsync.
     for (NSUInteger i = 0; i < 16; i++) _nativeButtonCaptions[i] = nil;
@@ -2188,7 +2194,7 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
         || fabs(_appliedTikTokBtnSublayerT.m42 - btnT.m42) > 0.008;
     BOOL needCapOpWrite = !_hasAppliedTikTokLayerCache || fabsf(_appliedTikTokCapOp - capOp) > 0.002f;
     // 当文字已完全透明（紧凑态 p >= 0.90）时彻底跳过每帧 5 个 UILabel 图层矩阵脏写，消除 CoreAnimation 提交树开销。
-    BOOL needCapTfWrite = (capOp > 0.0f) && (!_hasAppliedTikTokLayerCache
+    BOOL needCapTfWrite = (capOp > 0.0f) && (!_hasAppliedTikTokLayerCache || _appliedTikTokCapOp == 0.0f
         || fabs(_appliedTikTokCapT.m11 - capT.m11) > 1e-4
         || fabs(_appliedTikTokCapT.m42 - capT.m42) > 0.008);
     _hasAppliedTikTokLayerCache = YES;

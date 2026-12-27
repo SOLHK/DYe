@@ -533,6 +533,28 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     expect(nativeDock.items.count == 5, @"Light dock renders all five native tabs");
     dock.visibleTabMask = 0x1e;
     [dock setSelectedTab:DKInsBottomTabReels animated:NO];
+    // Apply the expanded pose before the four native buttons replace the fallback.
+    [dock configureLabels:YES language:1 redIcon:YES redText:YES];
+    [dock applyTikTokContinuousPoseProgress:0 velocity:0 deform:0 flex:0];
+    [dock layoutIfNeeded];
+    [nativeDock layoutIfNeeded];
+    for (UITabBarItem *item in nativeDock.items) {
+        UILabel *caption = dockCaption(nativeDock, item.accessibilityLabel);
+        UIView *button = caption.superview;
+        CGFloat iconBottom = CGRectGetMidY(button.bounds) + item.image.size.height * .5;
+        expect(caption && caption.layer.opacity == 1 && button.layer.sublayerTransform.m42 < 0
+               && CGRectGetMinY(caption.frame) > iconBottom,
+               @"First expanded TikTok layout places each caption below its icon");
+    }
+    [dock applyTikTokContinuousPoseProgress:1 velocity:0 deform:0 flex:0];
+    [dock configureLabels:NO language:1 redIcon:YES redText:YES];
+    [dock configureLabels:YES language:1 redIcon:YES redText:YES];
+    UILabel *rebuilt = dockCaption(nativeDock, @"Videos");
+    expect(rebuilt && rebuilt.layer.opacity == 0, @"A caption recreated while compact stays hidden");
+    [dock applyTikTokContinuousPoseProgress:0 velocity:0 deform:0 flex:0];
+    expect(rebuilt.layer.opacity == 1 && rebuilt.layer.transform.m42 > 0,
+           @"An instant expansion positions the new caption even at the previous expanded pose");
+
     for (NSNumber *light in @[@NO, @YES]) {
         [dock setLightAppearance:light.boolValue animated:NO];
         for (unsigned flags = 0; flags < 4; flags++) {
