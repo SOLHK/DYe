@@ -462,6 +462,10 @@ static UIView *DKProgressDockActiveTrack(UIView *root, NSHashTable<UIView *> *co
         CGRect line = [slider convertRect:slider.bounds toView:root];
         if (!isfinite(CGRectGetMaxY(line)) || CGRectIsEmpty(line)) continue;
         *trackRect = line;
+        *mountedHeight = CGRectGetHeight(line);
+        if (phase == DKProgressStateStable && *mountedHeight > 0.5 && *mountedHeight <= 16.0) {
+            gDKLastKnownVideoTrackHeight = *mountedHeight;
+        }
         *appliedOffset = applied;
         return container;
     }
@@ -939,8 +943,8 @@ static void DKProgressOffsetSyncDetailPage(DKProgressDockRecord *record, UIView 
     record.dockTop = bottomAnchorTop;
     record.measuredRootSize = root.bounds.size;
     if (record.progressContainer.superview != root) record.progressContainer = nil;
-    if (mountedHeight > 0.5 && mountedHeight <= 16.0) gDKLastKnownVideoTrackHeight = mountedHeight;
-    CGFloat effectiveTrackHeight = mountedHeight;
+    CGFloat effectiveTrackHeight = DKVideoHUDTrackReserve(mountedHeight, record.progressHeight,
+        container && record.progressContainer == container && !itemChanged);
     if (effectiveTrackHeight <= 0.0 && DKProgressDockPageExpectsVideoTrack(page, hasStory)) {
         effectiveTrackHeight = gDKLastKnownVideoTrackHeight;
     }
@@ -982,8 +986,6 @@ static void DKProgressOffsetSyncDetailPage(DKProgressDockRecord *record, UIView 
                 DKProgressDockRestoreTrack(record.progressContainer);
             }
             record.progressContainer = container;
-            record.progressHeight = CGRectGetHeight(track);
-            upperCeiling = geometry.progressTop + progressLift - DKDetailProgressGap;
             BOOL canCommit = !motionBusy && containerAligned && record.hasNativeTrackBottom;
             DKProgressDockPlaceTrack(container, track, geometry.progressBottom, geometry.automaticProgressLift, canCommit);
         }
@@ -1364,10 +1366,8 @@ static void DKProgressOffsetSyncDock(UIView *root, BOOL entering, BOOL pagingSet
     record.dockTop = dockTop;
     CGFloat upper = record.nativeUpperBottom;
     if (record.progressContainer.superview != root) record.progressContainer = nil;
-    if (mountedHeight > 0.5 && mountedHeight <= 16.0) {
-        gDKLastKnownVideoTrackHeight = mountedHeight;
-    }
-    CGFloat effectiveTrackHeight = mountedHeight;
+    CGFloat effectiveTrackHeight = DKVideoHUDTrackReserve(mountedHeight, record.progressHeight,
+        container && record.progressContainer == container && !itemChanged);
     if (effectiveTrackHeight <= 0.0 && DKProgressDockPageExpectsVideoTrack(page, hasStory)) {
         // 新视频 Cell 首帧入屏尚未进入进度条 Stable 态时，预先按已知轨道高度留位，消除起播后二次上下跳动。
         effectiveTrackHeight = gDKLastKnownVideoTrackHeight;
@@ -1431,8 +1431,6 @@ static void DKProgressOffsetSyncDock(UIView *root, BOOL entering, BOOL pagingSet
                 DKProgressDockRestoreTrack(record.progressContainer);
             }
             record.progressContainer = container;
-            record.progressHeight = CGRectGetHeight(track);
-            target = geometry.progressTop + progressLift - DKProgressDockGap;
             BOOL canCommit = !motionBusy && containerAligned && record.hasNativeTrackBottom;
             DKProgressDockPlaceTrack(container, track, geometry.progressBottom, geometry.automaticProgressLift, canCommit);
         }
@@ -1756,7 +1754,6 @@ static void DKProgressOffsetFollowLiveDockTopInternal(UIWindow *window, CGFloat 
                         DKProgressDockGeometry geometry = DKProgressDockSolve(
                             record.nativeTrackBottom, CGRectGetHeight(track), dockTop, upper, progressManual, 0.0);
                         if (geometry.valid) {
-                            target = geometry.progressTop + progressManual - DKProgressDockGap;
                             DKProgressDockPlaceTrack(container, track, geometry.progressBottom,
                                                      geometry.automaticProgressLift, NO);
                             DKProgressAttachTikTokSpringY(container, prevTrackTy, springAnimated,

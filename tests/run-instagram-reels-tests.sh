@@ -20,6 +20,7 @@ xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" 
     src/Features/InstagramStyle/DKInstagramLikeAnimation.m \
     src/Features/InstagramStyle/DKInstagramNoteComposer.m \
     src/Features/InstagramStyle/DKInstagramProfileViews.m \
+    src/Features/TabBar/DKTabBarPagePan.m \
     src/Features/TabBar/DKTabBarIconDraw.m \
     src/Features/VideoFullscreen/DKVideoProfileCover.m \
     -framework UIKit -framework Foundation -framework CoreGraphics -framework QuartzCore \

@@ -7,6 +7,7 @@
 #import "DKInstagramAuthorView.h"
 #import "DKInstagramCommentCaptionHeaderView.h"
 #import "DKInstagramDockView.h"
+#import "DKTabBarPagePan.h"
 #import "DKHDRControls.h"
 #import "DKDiagnosticRecorder.h"
 #import "DKInstagramIconView.h"
@@ -554,6 +555,35 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     [dock applyTikTokContinuousPoseProgress:0 velocity:0 deform:0 flex:0];
     expect(rebuilt.layer.opacity == 1 && rebuilt.layer.transform.m42 > 0,
            @"An instant expansion positions the new caption even at the previous expanded pose");
+
+    DKTabBarFastTapRecognizer *fastTap = nil;
+    for (UIGestureRecognizer *gesture in nativeDock.gestureRecognizers) {
+        if ([gesture isKindOfClass:DKTabBarFastTapRecognizer.class]) fastTap = (id)gesture;
+    }
+    expect(fastTap.platter && fastTap.onTap && !fastTap.delaysTouchesEnded && !fastTap.cancelsTouchesInView,
+           @"Fast taps leave native lens tracking and touch delivery intact");
+    NSInteger countBeforeTap = tabRoutes;
+    fastTap.onTap(nativeDock.items[1]);
+    expect(tabRoutes == countBeforeTap + 1 && lastRoutedTab == DKInsBottomTabDirect,
+           @"First tap forwards the visible Messages slot without waiting for a delegate callback");
+    fastTap.onTap(nativeDock.items[0]);
+    expect(tabRoutes == countBeforeTap + 2 && lastRoutedTab == DKInsBottomTabReels,
+           @"An immediate second tap selects Videos");
+    [dock layoutIfNeeded];
+    [nativeDock layoutIfNeeded];
+    DKTikTokContinuousState release;
+    DKTikTokContinuousReset(&release, 0);
+    DKTikTokContinuousBeginDrag(&release, 500);
+    DKTikTokContinuousSampleDrag(&release, 0, 443, -240, 1.0);
+    DKTikTokContinuousStep(&release, 1. / 120.);
+    [dock applyTikTokContinuousPoseProgress:release.progress velocity:release.velocity deform:release.deform flex:release.flex];
+    DKTikTokContinuousEndDrag(&release, -240, 1, -1, 0);
+    [dock queueTikTokRelease:&release];
+    CAKeyframeAnimation *motion = (id)[nativeDock.layer animationForKey:@"DYe.tt.bar"];
+    expect(release.releaseTime > 0 && motion.values.count > 2, @"Release is submitted before the next display callback");
+    [dock clearTikTokSpringAnimations];
+    [dock applyTikTokContinuousPoseProgress:0 velocity:0 deform:0 flex:0];
+    expect(![nativeDock.layer animationForKey:@"DYe.tt.bar"], @"A new gesture can interrupt the release");
 
     for (NSNumber *light in @[@NO, @YES]) {
         [dock setLightAppearance:light.boolValue animated:NO];

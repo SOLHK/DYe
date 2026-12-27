@@ -201,6 +201,89 @@ static NSString *DKRecSanitizedURL(NSURL *url) {
     return [NSString stringWithFormat:@"%@?%@", base, [safeQuery componentsJoinedByString:@"&"]];
 }
 
+#pragma mark - 底栏点按耗时（主线程）
+
+static CFTimeInterval gTabDown, gTabUp, gTabRoute, gTabNativeStart, gTabReturn;
+static __weak UITabBarController *gTapTabs;
+static NSMutableDictionary *gTapFields;
+static NSMutableSet<NSString *> *gTapTargets;
+static NSUInteger gTapSequence;
+static BOOL gTabHasSwitched;
+static void DKEnsureFrameLinkOnMain(void);
+
+void DKDiagnosticTabTouch(UITouch *touch) {
+    if (!touch || touch.phase == UITouchPhaseCancelled) {
+        gTabDown = gTabUp = 0;
+    } else if (touch.phase == UITouchPhaseBegan) {
+        gTabDown = touch.timestamp;
+        gTabUp = 0;
+    } else if (touch.phase == UITouchPhaseEnded) {
+        gTabUp = touch.timestamp;
+    }
+}
+
+static void DKFinishTabSample(CFTimeInterval frameTime) {
+    if (!gTapFields) return;
+    NSInteger selected = gTapTabs ? (NSInteger)gTapTabs.selectedIndex : -1;
+    NSInteger prior = [gTapFields[@"fromIndex"] integerValue];
+    BOOL changed = selected >= 0 && selected != NSNotFound && prior >= 0 && prior != NSNotFound && selected != prior;
+    gTapFields[@"selectedIndex"] = @(selected);
+    gTapFields[@"firstSwitch"] = @(changed && !gTabHasSwitched);
+    if (changed) gTabHasSwitched = YES;
+    if (frameTime > 0) {
+        gTapFields[@"upToVsyncMs"] = DKRecNum((frameTime - [gTapFields[@"upMediaTs"] doubleValue]) * 1000);
+        gTapFields[@"returnToVsyncMs"] = DKRecNum((frameTime - gTabReturn) * 1000);
+    }
+    DKDiagnosticRecordInteractionEvent(@"tab_switch", frameTime > 0 ? @"next_vsync" : @"superseded", gTapFields);
+    gTapFields = nil;
+    gTapTabs = nil;
+}
+
+BOOL DKDiagnosticTabBegin(NSString *style, NSInteger target, UITabBarController *tabs) {
+    if (!DKDiagnosticRecorderIsEnabled() || !gTabUp) return NO;
+    CFTimeInterval now = CACurrentMediaTime(), up = gTabUp;
+    gTabUp = 0;
+    if (up < gTabDown || !gTabDown || now - up > 1.5 || now < up) return NO;
+    if (gTapFields) DKFinishTabSample(0);
+    if (!gTapTargets) gTapTargets = [NSMutableSet set];
+    NSString *key = [NSString stringWithFormat:@"%@.%ld", style, (long)target];
+    gTapTabs = tabs;
+    gTabReturn = gTabNativeStart = 0;
+    ++gTapSequence;
+    gTapFields = [@{
+        @"tap": @(gTapSequence), @"firstTap": @(gTapSequence == 1),
+        @"firstTarget": @(![gTapTargets containsObject:key]), @"dock": style, @"target": @(target),
+        @"fromIndex": @(tabs ? (NSInteger)tabs.selectedIndex : -1), @"upMediaTs": @(up),
+        @"holdMs": DKRecNum((up - gTabDown) * 1000), @"upToRouteMs": DKRecNum((now - up) * 1000)
+    } mutableCopy];
+    [gTapTargets addObject:key];
+    DKDiagnosticRecordInteractionEvent(@"tab_switch", @"begin", gTapFields);
+    gTabRoute = CACurrentMediaTime();
+    return YES;
+}
+
+void DKDiagnosticTabNativeCall(BOOL entering) {
+    if (!gTapFields || gTabReturn > 0) return;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (entering) {
+        gTabNativeStart = now;
+        gTapFields[@"upToNativeMs"] = DKRecNum((now - [gTapFields[@"upMediaTs"] doubleValue]) * 1000);
+    } else if (gTabNativeStart > 0) {
+        gTapFields[@"nativeMs"] = DKRecNum((now - gTabNativeStart) * 1000);
+    }
+}
+
+void DKDiagnosticTabEnd(void) {
+    if (!gTapFields || gTabReturn > 0) return;
+    gTabReturn = CACurrentMediaTime();
+    gTapFields[@"routeMs"] = DKRecNum((gTabReturn - gTabRoute) * 1000);
+    gTapFields[@"upToReturnMs"] = DKRecNum((gTabReturn - [gTapFields[@"upMediaTs"] doubleValue]) * 1000);
+    gTapFields[@"returnIndex"] = @(gTapTabs ? (NSInteger)gTapTabs.selectedIndex : -1);
+    DKDiagnosticRecordInteractionEvent(@"tab_switch", @"route_return", gTapFields);
+    DKEnsureFrameLinkOnMain();
+    gFrameLink.paused = NO;
+}
+
 #pragma mark - 120Hz 逐帧诊断 Link
 
 @interface DKDiagFrameTarget : NSObject
@@ -217,6 +300,15 @@ static NSString *DKRecSanitizedURL(NSURL *url) {
     }
     CFTimeInterval now = CACurrentMediaTime();
     CFTimeInterval ts = link.timestamp;
+    if (gTapFields && gTabReturn > 0) {
+        // A callback delivered after a stall can still refer to a refresh before the route returned.
+        if (ts >= gTabReturn) DKFinishTabSample(ts);
+        if (now >= gFrameActiveUntil) {
+            link.paused = gTapFields == nil;
+            gFramePrevTs = 0;
+            return;
+        }
+    }
     double dtMs = (gFramePrevTs > 0.0 && ts > gFramePrevTs) ? ((ts - gFramePrevTs) * 1000.0) : 0.0;
     gFramePrevTs = ts;
 
@@ -488,7 +580,19 @@ static void DKInstallNetworkHooksOnce(void) {
 #pragma mark - 对外 API
 
 void DKDiagnosticRecorderSetEnabled(BOOL enabled) {
-    atomic_store_explicit(&gRecEnabled, enabled ? true : false, memory_order_relaxed);
+    BOOL wasEnabled = atomic_exchange_explicit(&gRecEnabled, enabled ? true : false, memory_order_relaxed);
+    if (enabled != wasEnabled) {
+        void (^resetTaps)(void) = ^{
+            gTapFields = nil;
+            gTapTabs = nil;
+            gTapTargets = nil;
+            gTapSequence = 0;
+            gTabHasSwitched = NO;
+            gTabDown = gTabUp = gTabReturn = 0;
+        };
+        if (NSThread.isMainThread) resetTaps();
+        else dispatch_async(dispatch_get_main_queue(), resetTaps);
+    }
     if (enabled) {
         DKInstallNetworkHooksOnce();
         dispatch_async(dispatch_get_main_queue(), ^{

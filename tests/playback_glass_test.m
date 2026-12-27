@@ -1311,6 +1311,16 @@ static void runDynamicDockAntiJitterTests(UIViewController *host) {
     fixtureNativeSliderRoundsY = YES;
     DKProgressOffsetRefreshDock();
     expectDockSpacing(surface, slider, captionLabel, 873.0, @"anti-jitter initial rest");
+    CGFloat playingBottom = dockContentBottom(surface, captionLabel);
+    for (NSNumber *phase in @[@2, @1]) {
+        nativePhase = phase.longLongValue;
+        [nativeState reapplyCurrentStateAppearance];
+        DKProgressOffsetLayoutContainer(progress);
+        DKProgressOffsetRefreshDock();
+        expect(near(CGRectGetHeight(slider.bounds), nativePhase == 2 ? 4 : 2)
+               && near(playingBottom, dockContentBottom(surface, captionLabel)),
+               @"pause and resume resize the native track without moving the caption");
+    }
 
     // Simulate 60 frames of 120Hz active sliding across both TikTok (873->881.6) and SiriAI (881.6->942.5)
     // with continuous sub-pixel steps AND mid-drag stack layout notifications!

@@ -14,6 +14,7 @@
 
 #import <UIKit/UIKit.h>
 #import "DKDockMotion.h"
+#import "DKTikTokSpring.h"
 #import "DKInstagramStyle.h"
 
 @interface DKInstagramDockView : UIView
@@ -76,6 +77,7 @@
                                  velocity:(double)velocity
                                    deform:(double)deform
                                      flex:(double)flex;
+- (void)queueTikTokRelease:(DKTikTokContinuousState *)state;
 - (void)clearTikTokSpringAnimations;
 - (BOOL)isTikTokPropertyAnimating;
 

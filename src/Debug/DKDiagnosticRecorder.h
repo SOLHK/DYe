@@ -33,6 +33,12 @@ void DKDiagnosticRecordInteractionEvent(NSString * _Nonnull domain,
                                         NSString * _Nonnull event,
                                         NSDictionary * _Nullable fields);
 
+/// 底栏点按阶段耗时，复用 interaction-animations.jsonl 与诊断刷新时钟。
+void DKDiagnosticTabTouch(UITouch * _Nullable touch);
+BOOL DKDiagnosticTabBegin(NSString * _Nonnull style, NSInteger target, UITabBarController * _Nullable tabs);
+void DKDiagnosticTabNativeCall(BOOL entering);
+void DKDiagnosticTabEnd(void);
+
 /// 通知 120Hz 逐帧诊断 DisplayLink 进入活跃窗口（durationSeconds 内逐帧采集，自动休眠）。
 void DKDiagnosticPulseFrameTrace(NSTimeInterval durationSeconds, NSString * _Nullable reason);
 

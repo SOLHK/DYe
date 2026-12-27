@@ -1009,6 +1009,9 @@ typedef struct {
     double settleDamping;    // Release settle spring damping ratio
     double lastVelY;         // Latest finger vertical velocity (pt/s)
     double recentDy;         // Decayed recent vertical travel (pt) guarding against thumb lift-off velocity inversion
+    double lastSampleTime;   // Touch timestamp, independent of display-link cadence
+    double sampleInterval;   // Only for a continuing vertical stroke
+    double releaseTime;      // Current position on the compositor's release timeline
     double overDragAccum;    // Raw boundary over-pull accumulator (mapped asymptotically via tanh to targetDeform)
     int dragging;            // 1 while finger is actively driving continuous progress
     int verticalLocked;      // 1 once vertical drag intent is confirmed
@@ -1110,6 +1113,7 @@ static inline void DKTikTokContinuousBeginDrag(DKTikTokContinuousState *st, doub
     st->startProgress = curP;
     st->startWindowY = y0;
     st->lastWindowY = y0;
+    st->lastSampleTime = st->sampleInterval = st->releaseTime = 0.0;
     st->lastVelY = 0.0;
     st->recentDy = 0.0;
     st->overDragAccum = 0.0;
@@ -1189,12 +1193,25 @@ static inline void DKTikTokContinuousUpdateDrag(DKTikTokContinuousState *st,
     if (st->progress != st->targetProgress || st->deform != st->targetDeform) st->active = 1;
 }
 
+// A 60 Hz touch stream on a 120 Hz display otherwise repeats every position
+// twice. Only split a regular, same-direction sample. Never predict travel.
+static inline void DKTikTokContinuousSampleDrag(DKTikTokContinuousState *st, double dx,
+                                                double y, double velY, double timestamp) {
+    double dy = y - st->lastWindowY;
+    double interval = timestamp - st->lastSampleTime;
+    st->sampleInterval = (st->verticalLocked && dy * st->recentDy > 0.0 &&
+                          interval > 0.0 && interval <= 0.021) ? interval : 0.0;
+    st->lastSampleTime = timestamp;
+    DKTikTokContinuousUpdateDrag(st, dx, y, velY);
+}
+
 // Continuous stepless horizontal wake while compact (expandFraction in [0, 1] maps progress 1.0 -> 0.0).
 static inline void DKTikTokContinuousUpdateHorizontalWake(DKTikTokContinuousState *st,
                                                           double expandFraction) {
     if (!st || !st->dragging) return;
     double frac = isfinite(expandFraction) ? DKTikTokClamp(expandFraction, 0.0, 1.0) : 0.0;
     st->horizontalWake = 1;
+    st->sampleInterval = 0.0;
     st->verticalLocked = 1;
     st->targetProgress = DKTikTokClamp(1.0 - frac, 0.0, 1.0);
     st->targetDeform = 0.0;
@@ -1315,13 +1332,17 @@ static inline int DKTikTokContinuousStep(DKTikTokContinuousState *st, double dt)
     if (dt > 0.05) dt = 0.05;
 
     if (st->dragging) {
-        // Keep 1:1 zero-latency finger displacement while EMA-filtering frame-to-frame touch velocity
-        // so uneven touch-vs-VSync phase never injects 60/120Hz micro-jitter into flex or icon inertia.
-        double rawVel = DKTikTokClamp((st->targetProgress - st->progress) / dt, -6.5, 6.5);
+        double next = st->targetProgress;
+        if (st->sampleInterval >= dt * 1.75 && st->sampleInterval <= dt * 2.25
+            && (next - st->progress) * st->recentDy < 0.0 && next > 0.0 && next < 1.0) {
+            next = (st->progress + next) * 0.5;
+        }
+        st->sampleInterval = 0.0;
+        double rawVel = DKTikTokClamp((next - st->progress) / dt, -6.5, 6.5);
         double velAlpha = -expm1(-dt / 0.014);
         st->velocity += (rawVel - st->velocity) * velAlpha;
         if (fabs(rawVel) < 1e-5 && fabs(st->velocity) < 0.006) st->velocity = 0.0;
-        st->progress = st->targetProgress;
+        st->progress = next;
     } else {
         // Keep the analytical spring ODE state continuous without per-frame tanh overwrite kinks;
         // soft rubber-band compression is applied smoothly at visual pose evaluation time.
@@ -1359,6 +1380,27 @@ static inline int DKTikTokContinuousStep(DKTikTokContinuousState *st, double dt)
     }
     st->active = 1;
     return 1;
+}
+
+// Follow the same release trajectory as Core Animation after delayed callbacks.
+// Dragging continues to use the newest touch. Never integrate a stalled frame
+// as one large elastic step or repeat a missed frame on the next tick.
+static inline int DKTikTokContinuousDisplayStep(DKTikTokContinuousState *st, double dt, double targetTime) {
+    if (st->releaseTime <= 0.0 || st->dragging) return DKTikTokContinuousStep(st, dt);
+    double remaining = targetTime - st->releaseTime;
+    if (!(remaining > 0.0)) return st->active;
+    st->releaseTime = targetTime;
+    if (remaining >= 1.0) {
+        DKTikTokContinuousReset(st, st->compact);
+        st->releaseTime = targetTime;
+        return 0;
+    }
+    while (st->active && remaining > 1e-7) {
+        double step = fmin(remaining, 1.0 / 120.0);
+        DKTikTokContinuousStep(st, step);
+        remaining -= step;
+    }
+    return st->active;
 }
 
 // Stepless continuous pose solver matching Video 3 (both capsule scaling AND captions modulate

@@ -5,6 +5,8 @@
 //
 
 #import "DKTabBarPagePan.h"
+#import "DKSiriaiDockMotion.h"
+#import <UIKit/UIGestureRecognizerSubclass.h>
 
 static const CGFloat kDKMinVerticalScrollHeight = 160.0;
 static const CGFloat kDKMinShortListHeight = 260.0;
@@ -52,6 +54,96 @@ static const CGFloat kDKTopBarGuardHeight = 48.0;
     }
     return NO;
 }
+@end
+
+@implementation DKTabBarFastTapRecognizer {
+    CGPoint _startInWindow;
+    CFTimeInterval _startTime;
+    DKTabBarTapDelivery *_delivery;
+}
+
+- (instancetype)init {
+    if ((self = [super initWithTarget:nil action:NULL])) {
+        self.cancelsTouchesInView = NO;
+        self.delaysTouchesBegan = NO;
+        self.delaysTouchesEnded = NO;
+    }
+    return self;
+}
+
+- (void)reset {
+    [super reset];
+    [_delivery beginItem:nil];
+}
+
+- (UITabBarItem *)itemAtTouch:(UITouch *)touch {
+    UIView *platter = self.platter;
+    UITabBar *bar = (UITabBar *)self.view;
+    if (!platter || ![platter isDescendantOfView:bar]) return nil;
+    NSArray<UITabBarItem *> *items = bar.items;
+    CGFloat width = CGRectGetWidth(platter.bounds);
+    CGPoint point = [touch locationInView:platter];
+    if (!items.count || width <= 0 || !CGRectContainsPoint(CGRectInset(platter.bounds, -6, -10), point)) return nil;
+    NSUInteger column = (NSUInteger)floor(MIN(0.9999, MAX(0.0, point.x / width)) * items.count);
+    return items[bar.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft
+                 ? items.count - 1 - column : column];
+}
+
+- (BOOL)consumeNativeSelection:(UITabBarItem *)item {
+    return !UIAccessibilityIsVoiceOverRunning() && !UIAccessibilityIsSwitchControlRunning()
+        && [_delivery consumeNativeItem:item atTime:CACurrentMediaTime()];
+}
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesBegan:touches withEvent:event];
+    if (touches.count != 1 || self.numberOfTouches > 1 || UIAccessibilityIsVoiceOverRunning()
+        || UIAccessibilityIsSwitchControlRunning()) {
+        self.state = UIGestureRecognizerStateFailed;
+        return;
+    }
+    UITouch *touch = touches.anyObject;
+    _startInWindow = [touch locationInView:touch.window];
+    _startTime = touch.timestamp;
+    if (!_delivery) _delivery = [DKTabBarTapDelivery new];
+    [_delivery beginItem:[self itemAtTouch:touch]];
+    if (!_delivery.pressedItem) self.state = UIGestureRecognizerStateFailed;
+}
+
+- (BOOL)touchStayedWithinTap:(UITouch *)touch {
+    CGPoint point = [touch locationInView:touch.window];
+    CGFloat dx = point.x - _startInWindow.x, dy = point.y - _startInWindow.y;
+    return hypot(dx, dy) <= 10.0 && !DKFeedDirectPanClaimsTouch(dx, dy);
+}
+
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesMoved:touches withEvent:event];
+    UITouch *touch = touches.anyObject;
+    if (!touch) return;
+    if (![self touchStayedWithinTap:touch]) {
+        [_delivery beginItem:nil];
+        self.state = UIGestureRecognizerStateFailed;
+    }
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesEnded:touches withEvent:event];
+    UITouch *touch = touches.anyObject;
+    UITabBarItem *item = _delivery.pressedItem;
+    if (!item || !touch || touch.timestamp - _startTime > 0.38 ||
+        ![self touchStayedWithinTap:touch] || item != [self itemAtTouch:touch]) {
+        self.state = UIGestureRecognizerStateFailed;
+        return;
+    }
+    BOOL forward = [_delivery finishAtTime:CACurrentMediaTime()];
+    self.state = UIGestureRecognizerStateEnded;
+    if (forward && self.onTap) self.onTap(item);
+}
+
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesCancelled:touches withEvent:event];
+    self.state = UIGestureRecognizerStateCancelled;
+}
+
 @end
 
 UITabBarController *DKTabBarControllerForView(UIView *view) {

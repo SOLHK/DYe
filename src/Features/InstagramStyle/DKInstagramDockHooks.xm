@@ -119,6 +119,17 @@ static void DKInsDockEnsureTikTokInit(void) {
     DKTikTokContinuousReset(&gInsTikTokCont, gInsDockCompact ? 1 : 0);
 }
 
+static void DKInsDockEndRelease(void) {
+    if (gInsTikTokCont.releaseTime <= 0) return;
+    DKTikTokContinuousDisplayStep(&gInsTikTokCont, 0, CACurrentMediaTime());
+    gInsTikTokCont.releaseTime = 0;
+    [gInsDockView clearTikTokSpringAnimations];
+    gInsDockProgress = gInsTikTokCont.progress;
+    [gInsDockView applyTikTokContinuousPoseProgress:gInsTikTokCont.progress
+                                           velocity:gInsTikTokCont.velocity
+                                             deform:gInsTikTokCont.deform flex:gInsTikTokCont.flex];
+}
+
 static void DKInsDockPauseDisplayLink(void) {
     BOOL wasRunning = gInsDockDisplayLink && !gInsDockDisplayLink.paused;
     if (wasRunning) gInsDockDisplayLink.paused = YES;
@@ -384,7 +395,13 @@ static void DKInsDockSyncAppearance(AWENormalModeTabBar *bar, BOOL animateSelect
 
 @implementation DKInsDockDisplayTarget
 - (void)step:(CADisplayLink *)link {
-    if (link != gInsDockDisplayLink || !gInsDockView.window || !DKInstagramBottomDockActive() || gInsDockNativeCover) {
+    if (link != gInsDockDisplayLink) return;
+    if (!gInsDockView.window || !DKInstagramBottomDockActive() || gInsDockNativeCover) {
+        if (gInsTikTokCont.releaseTime > 0) {
+            DKTikTokContinuousReset(&gInsTikTokCont, gInsDockCompact);
+            [gInsDockView clearTikTokSpringAnimations];
+            gInsTikTokPoseApplied = NO;
+        }
         DKInsDockPauseDisplayLink();
         return;
     }
@@ -394,7 +411,8 @@ static void DKInsDockSyncAppearance(AWENormalModeTabBar *bar, BOOL animateSelect
     if (dt <= 0) return;
     if (DKInsDockUsesTikTok()) {
         DKInsDockEnsureTikTokInit();
-        int stillActive = DKTikTokContinuousStep(&gInsTikTokCont, dt);
+        int stillActive = DKTikTokContinuousDisplayStep(&gInsTikTokCont, dt, link.targetTimestamp);
+        if (!stillActive) DKInsDockEndRelease();
         gInsDockProgress = gInsTikTokCont.progress;
         gInsDockCompact = (gInsTikTokCont.compact != 0);
         gInsDockShellX = 0.0;
@@ -469,9 +487,7 @@ static void DKInsDockSyncAppearance(AWENormalModeTabBar *bar, BOOL animateSelect
 }
 @end
 
-static void DKInsDockStartDisplayLink(void) {
-    if (gInsDockDisplayLink && !gInsDockDisplayLink.paused) return;
-    if (!gInsDockView.window || !DKInstagramBottomDockActive() || gInsDockNativeCover) return;
+static void DKInsDockPrepareDisplayLink(void) {
     if (!gInsDockDisplayLink) {
         if (!gInsDockDisplayTarget) gInsDockDisplayTarget = [DKInsDockDisplayTarget new];
         gInsDockDisplayLink = [CADisplayLink displayLinkWithTarget:gInsDockDisplayTarget selector:@selector(step:)];
@@ -480,6 +496,12 @@ static void DKInsDockStartDisplayLink(void) {
                                           gInsDockView.window.windowScene.screen);
         [gInsDockDisplayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     }
+}
+
+static void DKInsDockStartDisplayLink(void) {
+    if (gInsDockDisplayLink && !gInsDockDisplayLink.paused) return;
+    if (!gInsDockView.window || !DKInstagramBottomDockActive() || gInsDockNativeCover) return;
+    DKInsDockPrepareDisplayLink();
     if (gInsDockDisplayLink.paused) {
         gInsDockLastFrame = 0.0;
         DKRefreshRateResetUIAnimationClock();
@@ -971,6 +993,8 @@ static void DKInsDockSyncBar(AWENormalModeTabBar *bar) {
             DKInsSchedulePageAppearanceRefresh();
         };
         gInsDockView.onSelectTab = ^(DKInsBottomTab tab) {
+            BOOL trace = DKDiagnosticRecorderIsEnabled()
+                && DKDiagnosticTabBegin(@"instagram", tab, DKTabBarControllerForView(gInsDouyinBar));
             DKInsBottomTab priorTab = DKInsCurrentActiveBottomTab();
             if (tab != priorTab) {
                 DKInteractionNotifyBottomTabSwitch((NSInteger)priorTab, (NSInteger)tab);
@@ -985,6 +1009,7 @@ static void DKInsDockSyncBar(AWENormalModeTabBar *bar) {
                 case DKInsBottomTabSearch:  DKInsRouteToSearch(); break;
                 case DKInsBottomTabProfile: DKInsRouteToProfile(); break;
             }
+            if (trace) DKDiagnosticTabEnd();
         };
     }
 
@@ -1051,6 +1076,7 @@ static void DKInsDockSyncBar(AWENormalModeTabBar *bar) {
         }
     } else if (DKInsDockUsesTikTok()) {
         DKInsDockEnsureTikTokInit();
+        if (!gInsDockDisplayLink && gInsDockView.window && !gInsDockNativeCover) DKInsDockPrepareDisplayLink();
         if (!gInsTikTokCont.dragging && !gInsTikTokCont.active
             && (gInsDockMotion.style != wantStyle || !gInsTikTokPoseApplied)) {
             DKInsDockPauseDisplayLink();
@@ -1247,6 +1273,7 @@ BOOL DKInstagramDockBeginTikTokDrag(CGFloat startY) {
     gInsSiriaiFadeSession++;
     gInsSiriaiMaterialProgress = 1.0;
     gInsCachedVelocityAdaptive = DKPrefBool(DKKeyDockVelocityAdaptiveSpeed);
+    DKInsDockEndRelease();
     DKTikTokContinuousBeginDrag(&gInsTikTokCont, (double)startY);
     DKInsDockStartDisplayLink();
     DKDiagnosticRecordInteractionEvent(@"tiktok_dock_ins", @"drag_begin", @{
@@ -1260,10 +1287,9 @@ BOOL DKInstagramDockBeginTikTokDrag(CGFloat startY) {
 void DKInstagramDockUpdateTikTokDrag(CGFloat dx, CGFloat y, CGFloat velocityY,
                                      CGFloat scrollDeltaY, NSTimeInterval timestamp) {
     (void)scrollDeltaY;
-    (void)timestamp;
     if (!gInsTikTokCont.dragging || !DKInstagramBottomDockActive() || !DKInsDockUsesTikTok()
         || gInsDockNativeCover || !gInsDockView.window) return;
-    DKTikTokContinuousUpdateDrag(&gInsTikTokCont, (double)dx, (double)y, (double)velocityY);
+    DKTikTokContinuousSampleDrag(&gInsTikTokCont, dx, y, velocityY, timestamp);
     if (!gInsTikTokCont.active) return;
     if (UIAccessibilityIsReduceMotionEnabled()) {
         gInsTikTokCont.progress = gInsTikTokCont.targetProgress;
@@ -1318,6 +1344,7 @@ void DKInstagramDockEndTikTokDrag(CGFloat velocityY, NSInteger forcedCompact, BO
         DKInsDockPublishTopIfChanged(YES);
         return;
     }
+    [gInsDockView queueTikTokRelease:&gInsTikTokCont];
     DKInsDockStartDisplayLink();
 }
 
@@ -1332,6 +1359,7 @@ void DKInstagramDockTriggerTikTokCompact(BOOL compact, CGFloat swipeSpeedY, BOOL
     gInsCachedVelocityAdaptive = DKPrefBool(DKKeyDockVelocityAdaptiveSpeed);
     BOOL canAnimate = animated && gInsDockView.window != nil && !gInsDockView.isHidden
         && !UIAccessibilityIsReduceMotionEnabled();
+    DKInsDockEndRelease();
     DKTikTokContinuousTriggerCompact(&gInsTikTokCont, compact ? 1 : 0, fabs((double)swipeSpeedY),
                                      gInsCachedVelocityAdaptive ? 1 : 0, canAnimate ? 1 : 0);
     gInsDockCompact = compact;

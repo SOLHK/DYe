@@ -396,6 +396,18 @@ static void test_unflushed_956_stack_overhang_in_873_hud_root(void) {
 }
 
 int main(void) {
+    double reserved = DKVideoHUDTrackReserve(2, 0, 0);
+    const double track[] = {2, 2.5, 4, 3.25, 2};
+    for (size_t i = 0; i < sizeof(track) / sizeof(track[0]); i++) {
+        reserved = DKVideoHUDTrackReserve(track[i], reserved, 1);
+        expect(close_to(reserved, 2), "pause/resume preserves playing HUD reserve");
+        expect(873 - 2 * DKProgressDockGap - reserved <= 873 - DKProgressDockGap - track[i],
+               "paused bar still clears the stationary caption");
+    }
+    expect(close_to(DKVideoHUDTrackReserve(4, reserved, 0), 4), "new item measures its own track");
+    expect(close_to(DKAuthorBottomAboveReply(866, 812, 873), 807), "author card clears native private reply");
+    expect(close_to(DKAuthorBottomAboveReply(794, 812, 873), 794), "higher related row still wins");
+    expect(close_to(DKAuthorBottomAboveReply(866, NAN, 873), 866), "no stale space after reply is removed");
     // 8008: 17 segments, 23pt hit area, 3pt visible rail and 10pt lower padding.
     DKProgressDockGeometry photo = DKProgressDockSolve(823, 3, 873 - (10 - DKProgressDockGap), NAN, 0, 0);
     expect(photo.valid && close_to(photo.automaticProgressLift, -40), "release hidden related row");

@@ -12,6 +12,20 @@ static const double DKProgressDockGap = 5.0;
 // (AWEAwemeDetailTableViewController) sitting above the bottom comment input bar.
 static const double DKDetailProgressGap = 8.0;
 
+// The native track grows upward on pause (2 -> 4 pt). Keep the space
+// allocated to this video's HUD while letting the track itself resize.
+static inline double DKVideoHUDTrackReserve(double mounted, double reserved, int sameTrack) {
+    if (sameTrack && reserved >= 2.0 && reserved <= 4.0 && mounted >= 2.0 && mounted <= 4.0)
+        return reserved;
+    return mounted;
+}
+
+// Reserve the entire visible reply strip, including the emoji controls.
+static inline double DKAuthorBottomAboveReply(double bottom, double replyTop, double rootHeight) {
+    if (!isfinite(replyTop) || replyTop < 0.4 * rootHeight || replyTop >= rootHeight) return bottom;
+    return fmin(bottom, replyTop - DKProgressDockGap);
+}
+
 // A vertical fade on the playback HUD must not drop its caption toward
 // the speed hint. Horizontal transitions and upward shifts keep their path.
 static inline int DKProgressHoldCaptionOnFade(double x, double y, double alpha) {
