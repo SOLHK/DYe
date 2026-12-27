@@ -599,7 +599,7 @@ static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *
     for (NSUInteger laneIndex = 0; laneIndex < 3; laneIndex++) {
         UIView *lane = lanes[laneIndex];
         DKFeedDockLaneMask laneBit = (DKFeedDockLaneMask)(1U << laneIndex);
-        if (!lane || lane.superview != root) {
+        if (!lane || lane.superview != root || (laneIndex == 0 && (lane.hidden || CGRectIsEmpty(lane.bounds)))) {
             _laneValid[laneIndex] = NO;
             continue;
         }
@@ -671,6 +671,9 @@ static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *
         for (UIView *view in views) {
             NSInteger currentOrder = orderIdx++;
             if (DKFeedDockViewIsCollapsedRow(view)) continue;
+            // A removed related-search row must not keep its old 40 pt
+            // reservation when a preloaded cell becomes the current page.
+            if (laneIndex == 0 && view.hidden) continue;
             NSMutableArray<NSValue *> *fragments = [NSMutableArray array];
             DKFeedDockTextRow *prior = [previous objectForKey:view];
             NSHashTable<UIView *> *seen = prior.lane == lane ? prior.seenViews : [NSHashTable weakObjectsHashTable];
@@ -811,6 +814,15 @@ static CGFloat DKFeedDockSolveRowClearance(NSMutableArray<DKFeedDockTextRow *> *
         bottom = isfinite(bottom) ? MAX(bottom, edge) : edge;
     }
     return bottom;
+}
+
+- (CGRect)drawingBeforeLiftForRow:(UIView *)view {
+    for (DKFeedDockTextRow *row in _rows) {
+        if (row.view != view) continue;
+        CGFloat correction = row.laneIndex == 1 ? _leftGapCorrection : 0;
+        return CGRectOffset(row.drawing, 0, correction - row.lift);
+    }
+    return CGRectNull;
 }
 
 - (void)applyWithLift:(CGFloat)lift {

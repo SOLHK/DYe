@@ -77,6 +77,10 @@ static DKInfoRowKind DKInfoKindOfRow(UIView *row) {
     return DKInfoRowDescription;
 }
 
+BOOL DKInfoRowIsNickname(UIView *row) {
+    return DKInfoKindOfRow(row) == DKInfoRowNickname;
+}
+
 static BOOL DKInfoIsLeftStack(AWEElementStackView *stack) {
     if (!stack || !DKPlayInteractionControllerForView(stack)) return NO;
     for (UIView *row in stack.arrangedSubviews) {

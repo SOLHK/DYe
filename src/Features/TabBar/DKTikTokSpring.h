@@ -1160,6 +1160,10 @@ static inline void DKTikTokContinuousUpdateDrag(DKTikTokContinuousState *st,
     //   - finger moves UP   (dy < 0) => deltaP > 0 => shrink toward 1.0
     //   - finger moves DOWN (dy > 0) => deltaP < 0 => expand toward 0.0
     double deltaP = (-dy) / stroke;
+    // A fast stroke may have queued more travel than the display has shown.
+    // On reversal start at the visible pose instead of unwinding that travel.
+    if (deltaP * (st->targetProgress - st->progress) < 0.0 && dy * st->recentDy > 0.0)
+        st->targetProgress = st->progress;
     double rawNext = st->targetProgress + deltaP;
 
     if (rawNext > 1.0) {
@@ -1248,9 +1252,8 @@ static inline int DKTikTokContinuousEndDrag(DKTikTokContinuousState *st, double 
         effVelY = 0.0;
     }
     double prevTargetDeform = st->targetDeform;
-    // Pan-ended can carry the final sample before the next display-link callback.
-    if (!forcedCancel && st->verticalLocked) st->progress = st->targetProgress;
-
+    // The last touch determines the destination. The spring starts at the
+    // last displayed pose, even when a flick ends between two refreshes.
     int wantCompact = st->compact;
     if (forcedCompact == 0 || forcedCompact == 1) {
         wantCompact = forcedCompact;
@@ -1338,6 +1341,12 @@ static inline int DKTikTokContinuousStep(DKTikTokContinuousState *st, double dt)
             next = (st->progress + next) * 0.5;
         }
         st->sampleInterval = 0.0;
+        if (!st->horizontalWake) {
+            // Cap only large, coalesced movements (7.5 pt per 120 Hz frame).
+            // Do not replay a stalled frame as one full-width jump.
+            double travel = 9.0 * fmin(dt, 1.0 / 60.0);
+            next = DKTikTokClamp(next, st->progress - travel, st->progress + travel);
+        }
         double rawVel = DKTikTokClamp((next - st->progress) / dt, -6.5, 6.5);
         double velAlpha = -expm1(-dt / 0.014);
         st->velocity += (rawVel - st->velocity) * velAlpha;
@@ -1426,7 +1435,7 @@ static inline DKTikTokNativePose DKTikTokSolveContinuousPose(double progress,
 
     double p = isfinite(progress) ? DKTikTokSoftRubberBand(progress, 0.0, 1.0, 0.055) : 0.0;
     double p01 = DKTikTokClamp(p, 0.0, 1.0);
-    double v = isfinite(velocity) ? DKTikTokClamp(velocity, -12.0, 12.0) : 0.0;
+    (void)velocity;
     double def = isfinite(deform) ? DKTikTokClamp(deform, -0.85, 0.85) : 0.0;
     double flx = isfinite(flex) ? DKTikTokClamp(flex, -0.60, 0.60) : 0.0;
 
@@ -1498,8 +1507,9 @@ static inline DKTikTokNativePose DKTikTokSolveContinuousPose(double progress,
     pose.iconCounterX = pose.iconScale / fmax(0.35, pose.scaleX);
     pose.iconCounterY = pose.iconScale / fmax(0.55, pose.scaleY);
 
-    double inertiaFollow = DKTikTokClamp(-0.10 * v, -0.90, 0.90);
-    pose.iconOffsetY = (showLabels ? (-6.8 * (1.0 - p)) : 0.0) + inertiaFollow;
+    // Velocity changes discontinuously at release and re-grab. Keep the
+    // baseline tied to the visible label progress through both handoffs.
+    pose.iconOffsetY = showLabels ? -6.8 * (1.0 - p01) : 0.0;
 
     // Stepless continuous caption & badge modulation (Video 3):
     // Opacity, scale, and vertical tuck vary smoothly across p in [0.00, 0.90] with zero binary jump.

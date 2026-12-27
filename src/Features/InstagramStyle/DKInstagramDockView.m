@@ -2098,16 +2098,9 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
 
 - (void)queueTikTokRelease:(DKTikTokContinuousState *)state {
     if (!_nativeTabBarReady || !_nativeTabButtons.count) return;
-    NSMutableArray *buttons = [NSMutableArray array], *captions = [NSMutableArray array];
-    for (NSUInteger i = 0; i < _nativeButtonSlotCount; ++i) {
-        [buttons addObject:_nativeTabButtons[i].layer];
-        UILabel *caption = _nativeButtonCaptions[i];
-        if (caption) [captions addObject:caption.layer];
-    }
-    if (_showLabels && captions.count != buttons.count) return;
     CGRect rest = [self restCapsuleFrame];
     DKTikTokQueueRelease(state, _nativeTabBar, rest, CGSizeMake(_nativeBaseScaleX, _nativeBaseScaleY),
-                         rest.size.width * kDKTikTokCompactScaleX, nil, CGRectZero, buttons, captions);
+                         rest.size.width * kDKTikTokCompactScaleX, nil, CGRectZero);
     _renderingRelease = state->releaseTime > 0;
 }
 
@@ -2289,7 +2282,7 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
                 barLayer.transform = nextBarT;
             }
         }
-        if (!_renderingRelease && (needBtnWrite || (_showLabels && (needCapOpWrite || needCapTfWrite)))) {
+        if (needBtnWrite || (_showLabels && (needCapOpWrite || needCapTfWrite))) {
             for (NSUInteger i = 0; i < _nativeTabButtons.count; i++) {
                 CALayer *btnLayer = _nativeTabButtons[i].layer;
                 if (btnLayer.opacity != 1.0f) btnLayer.opacity = 1.0f;
@@ -2316,7 +2309,7 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
             || fabs(curHostT.m42 - hostT.m42) > 0.008) {
             capLayerHost.transform = hostT;
         }
-        if (!_renderingRelease && (needBtnWrite || (_showLabels && (needCapOpWrite || needCapTfWrite)))) {
+        if (needBtnWrite || (_showLabels && (needCapOpWrite || needCapTfWrite))) {
             for (NSUInteger i = 0; i < _buttons.count; i++) {
                 CALayer *btnLayer = _buttons[i].layer;
                 if (btnLayer.opacity != 1.0f) btnLayer.opacity = 1.0f;

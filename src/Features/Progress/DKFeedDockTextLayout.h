@@ -45,6 +45,9 @@ NSString *DKFeedDockTextLayoutMetricsSummary(void);
 // The manual appearance offsets remain independent of the automatic 12pt placement.
 - (CGFloat)contentBottomBeforeLeftLift:(CGFloat)left rightLift:(CGFloat)right relatedLift:(CGFloat)related;
 - (CGFloat)rightContentBottomBeforeRightLift:(CGFloat)right;
+// Visible row edges in root coordinates, with row spacing resolved and
+// before applying the common Dock translation.
+- (CGRect)drawingBeforeLiftForRow:(UIView *)view;
 - (void)measureInRoot:(UIView *)root left:(UIView *)left right:(UIView *)right related:(UIView *)related;
 - (void)measureInRoot:(UIView *)root left:(UIView *)left right:(UIView *)right related:(UIView *)related
            dirtyLanes:(DKFeedDockLaneMask)dirtyLanes;

@@ -32,10 +32,18 @@ static inline int DKProgressHoldCaptionOnFade(double x, double y, double alpha) 
     return fabs(x) <= 0.01 && y > 0.01 && alpha < 0.99;
 }
 
-// A paging cell is already moving with the table. Suppress the host's
-// short vertical HUD offset even on the fully opaque first/last frame.
+// A paging cell is already moving with the table. The host can also
+// translate its HUD by a whole related-search row (36–44 pt).
 static inline int DKProgressHoldPagingHUD(double x, double y, int paging, int comments) {
-    return paging && !comments && fabs(x) <= 0.01 && fabs(y) > 0.01 && fabs(y) <= 20.0;
+    return paging && !comments && fabs(x) <= 0.01 && fabs(y) > 0.01 && fabs(y) <= 44.0;
+}
+
+// Both edges already include the user's appearance transforms. Keep any
+// extra upward adjustment, but never let a negative offset cross the name.
+static inline double DKProgressActionLift(double textLift, double authorTop, double actionBottom,
+                                          double manualLift, double minimumLift) {
+    if (!isfinite(authorTop) || !isfinite(actionBottom)) return minimumLift;
+    return fmax(minimumLift, textLift + actionBottom - authorTop + fmax(0.0, manualLift));
 }
 
 // A search detail HUD already ends above the native input bar.

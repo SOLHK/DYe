@@ -429,6 +429,12 @@ static CGFloat DKProgressDockStackOriginY(UIView *stack) {
     return stack ? CGRectGetMinY(DKAdjustLayoutFrame(stack)) : 0.0;
 }
 
+static BOOL DKProgressDockOriginsChanged(DKProgressDockRecord *record, UIView *left, UIView *right, UIView *related) {
+    return fabs(DKProgressDockStackOriginY(left) - record.measuredLeftOriginY) > 0.5
+        || fabs(DKProgressDockStackOriginY(right) - record.measuredRightOriginY) > 0.5
+        || fabs(DKProgressDockStackOriginY(related) - record.measuredRelatedOriginY) > 0.5;
+}
+
 static CGFloat DKProgressDockMaxStackBottomInRoot(UIView *root, UIView *left, UIView *right, UIView *related) {
     if (!root) return 0.0;
     CGFloat maxBottom = 0.0;
@@ -656,6 +662,31 @@ static CGFloat DKProgressOffsetMeasureUntranslatedVisibleStackBottom(UIView *roo
     return maxBottom;
 }
 
+// Use the actual author row, not the stack's top (danmaku and links can
+// precede it). A record or listen entry below Share is not an action row.
+static CGFloat DKProgressAlignNativeActions(DKProgressDockRecord *record, CGFloat textLift,
+                                             CGFloat rightLift, CGFloat manualLift) {
+    UIStackView *left = (UIStackView *)record.leftStack;
+    UIStackView *right = (UIStackView *)record.rightStack;
+    if (![left isKindOfClass:UIStackView.class] || ![right isKindOfClass:UIStackView.class]
+        || left.hidden || right.hidden) return rightLift;
+    CGRect name = CGRectNull;
+    for (UIView *row in left.arrangedSubviews) {
+        if (row.hidden || DKAdjustFadeFactor(row) <= 0.01 || !DKInfoRowIsNickname(row)) continue;
+        name = [record.text drawingBeforeLiftForRow:row];
+        if (!CGRectIsEmpty(name)) break;
+    }
+    if (CGRectIsEmpty(name)) return rightLift;
+    for (UIView *row in right.arrangedSubviews.reverseObjectEnumerator) {
+        if (!DKInteractionRowHasVisibleAction(row)) continue;
+        CGRect action = [record.text drawingBeforeLiftForRow:row];
+        if (!CGRectIsEmpty(action)) {
+            return DKProgressActionLift(textLift, CGRectGetMinY(name), CGRectGetMaxY(action), manualLift, rightLift);
+        }
+    }
+    return rightLift;
+}
+
 // Preloaded, returning and visible cells share the same text clearance.
 // Only the moving Dock path uses the cached result between measurements.
 static void DKProgressApplyMeasuredText(DKProgressDockRecord *record, CGFloat dockTop,
@@ -667,6 +698,8 @@ static void DKProgressApplyMeasuredText(DKProgressDockRecord *record, CGFloat do
     CGFloat textTarget = target - timeReserve;
     BOOL hasVisibleRelated = (related != nil && !related.hidden && related.alpha > 0.01
         && CGRectGetHeight(related.bounds) > 1.0);
+    CGFloat relatedVisualBottom = hasVisibleRelated ? DKProgressOffsetMeasureUntranslatedVisibleStackBottom(root, related) : NAN;
+    hasVisibleRelated = isfinite(relatedVisualBottom);
     CGFloat textLift = isfinite(upper) ? upper - target : 0;
     if (!hasVisibleRelated && timeReserve > 0.0 && left && !DKInstagramAuthorOverlayActive()) {
         CGFloat curLeftAppLift = -(left.transform.ty - DKAdjustDockTranslation(left));
@@ -677,8 +710,7 @@ static void DKProgressApplyMeasuredText(DKProgressDockRecord *record, CGFloat do
     // 注意 MeasureUntranslatedVisibleStackBottom 仅扣除了 Dock 平移（已包含 appearance.ty），此处只加回用户手动负向微调，绝不二次相减。
     if (hasVisibleRelated && isfinite(target)) {
         CGFloat relatedManual = DKAdjustValue(DKKeyRelatedBarOffset);
-        CGFloat relatedVisualBottom = DKProgressOffsetMeasureUntranslatedVisibleStackBottom(root, related);
-        if (isfinite(relatedVisualBottom) && relatedVisualBottom <= CGRectGetHeight(root.bounds) + 52.0) {
+        if (relatedVisualBottom <= CGRectGetHeight(root.bounds) + 52.0) {
             textLift = (CGFloat)DKProgressDockEnforceBottomClearance(
                 textLift, relatedVisualBottom + relatedManual, textTarget);
         }
@@ -690,8 +722,10 @@ static void DKProgressApplyMeasuredText(DKProgressDockRecord *record, CGFloat do
             // applyWithLift 对左栈实际写入 (-textLift + leftGapCorrection)，必须将 leftGapCorrection 一并计入底边净空护栏，
             // 严禁诸如朋友页「私信 xxx」快捷回复胶囊（AFDNewFastReplyView）因正值 gap 补偿被反向下压贴住图片指示器或底栏！
             CGFloat gapCorr = isfinite(record.text.leftGapCorrection) ? MAX(0.0, record.text.leftGapCorrection) : 0.0;
-            textLift = (CGFloat)DKProgressDockEnforceBottomClearance(
-                textLift, leftVisualBottom + leftUserManual + gapCorr, textTarget);
+            // Without a footer, pin the caption to the track independently
+            // of the music row and of the previous cell's bottom inset.
+            CGFloat captionLift = leftVisualBottom + leftUserManual + gapCorr - textTarget;
+            textLift = hasVisibleRelated ? MAX(textLift, captionLift) : captionLift;
         }
     }
     CGFloat rightLift = textLift;
@@ -711,6 +745,9 @@ static void DKProgressApplyMeasuredText(DKProgressDockRecord *record, CGFloat do
     }
     if (right && isfinite(textTarget)) {
         CGFloat rightUserManual = DKAdjustValue(DKKeyInteractionOffset);
+        if (!DKInstagramAuthorOverlayActive()) {
+            rightLift = DKProgressAlignNativeActions(record, textLift, rightLift, rightUserManual);
+        }
         CGFloat rightVisualBottom = DKProgressOffsetMeasureUntranslatedVisibleStackBottom(root, right);
         if (isfinite(rightVisualBottom) && rightVisualBottom <= CGRectGetHeight(root.bounds) + 6.0) {
             rightLift = (CGFloat)DKProgressDockEnforceBottomClearance(
@@ -1234,9 +1271,7 @@ static void DKProgressOffsetSyncDock(UIView *root, BOOL entering, BOOL pagingSet
         fabs(CGRectGetHeight(left.bounds) - record.measuredLeftHeight) > 0.5
         || fabs(CGRectGetHeight(right.bounds) - record.measuredRightHeight) > 0.5
         || fabs(CGRectGetHeight(related.bounds) - record.measuredRelatedHeight) > 0.5
-        || fabs(DKProgressDockStackOriginY(left) - record.measuredLeftOriginY) > 0.5
-        || fabs(DKProgressDockStackOriginY(right) - record.measuredRightOriginY) > 0.5
-        || fabs(DKProgressDockStackOriginY(related) - record.measuredRelatedOriginY) > 0.5);
+        || DKProgressDockOriginsChanged(record, left, right, related));
     BOOL structureChanged = !record.hasMeasuredGeometry || itemChanged || stacksChanged
         || record.leftStack != left || record.rightStack != right || record.relatedStack != related
         || !CGSizeEqualToSize(record.measuredRootSize, root.bounds.size)
@@ -1289,6 +1324,7 @@ static void DKProgressOffsetSyncDock(UIView *root, BOOL entering, BOOL pagingSet
             && ((itemID.length && [itemID isEqualToString:record.normalizedOverhangItemID])
                 || (!itemID.length && !record.normalizedOverhangItemID.length))
             && CGSizeEqualToSize(root.bounds.size, record.normalizedOverhangRootSize)
+            && !DKProgressDockOriginsChanged(record, left, right, related)
             && fabs((left ? CGRectGetHeight(left.bounds) : 0.0) - record.normalizedLeftHeight) <= 0.5
             && fabs((right ? CGRectGetHeight(right.bounds) : 0.0) - record.normalizedRightHeight) <= 0.5
             && fabs((related ? CGRectGetHeight(related.bounds) : 0.0) - record.normalizedRelatedHeight) <= 0.5;
@@ -1330,6 +1366,9 @@ static void DKProgressOffsetSyncDock(UIView *root, BOOL entering, BOOL pagingSet
                 record.normalizedLeftHeight = left ? CGRectGetHeight(left.bounds) : 0.0;
                 record.normalizedRightHeight = right ? CGRectGetHeight(right.bounds) : 0.0;
                 record.normalizedRelatedHeight = related ? CGRectGetHeight(related.bounds) : 0.0;
+                record.measuredLeftOriginY = DKProgressDockStackOriginY(left);
+                record.measuredRightOriginY = DKProgressDockStackOriginY(right);
+                record.measuredRelatedOriginY = DKProgressDockStackOriginY(related);
                 record.hasNormalizedOverhangStamp = YES;
                 record.dirtyLanes = DKFeedDockLaneAll;
                 record.needsTextMeasurement = YES;
@@ -1880,15 +1919,13 @@ NSUInteger DKProgressOffsetPrewarmIdleNow(NSUInteger maxCount) {
             && ((itemID.length == 0 && record.normalizedOverhangItemID.length == 0)
                 || [itemID isEqualToString:record.normalizedOverhangItemID])
             && CGSizeEqualToSize(root.bounds.size, record.normalizedOverhangRootSize)
+            && !DKProgressDockOriginsChanged(record, left, right, related)
             && fabs(curLeftH - record.normalizedLeftHeight) <= 0.5
             && fabs(curRightH - record.normalizedRightHeight) <= 0.5
             && fabs(curRelH - record.normalizedRelatedHeight) <= 0.5) {
             continue;
         }
-        BOOL originsShifted = record.hasMeasuredGeometry && (
-            fabs(DKProgressDockStackOriginY(left) - record.measuredLeftOriginY) > 0.5
-            || fabs(DKProgressDockStackOriginY(right) - record.measuredRightOriginY) > 0.5
-            || fabs(DKProgressDockStackOriginY(related) - record.measuredRelatedOriginY) > 0.5);
+        BOOL originsShifted = record.hasMeasuredGeometry && DKProgressDockOriginsChanged(record, left, right, related);
         BOOL hasRelPrewarm = (related != nil && !related.hidden && CGRectGetHeight(related.bounds) > 1.0);
         BOOL structureChanged = !record.hasMeasuredGeometry || itemChanged || originsShifted
             || record.leftStack != left || record.rightStack != right || record.relatedStack != related
@@ -1936,6 +1973,9 @@ NSUInteger DKProgressOffsetPrewarmIdleNow(NSUInteger maxCount) {
             record.normalizedLeftHeight = curLeftH;
             record.normalizedRightHeight = curRightH;
             record.normalizedRelatedHeight = curRelH;
+            record.measuredLeftOriginY = DKProgressDockStackOriginY(left);
+            record.measuredRightOriginY = DKProgressDockStackOriginY(right);
+            record.measuredRelatedOriginY = DKProgressDockStackOriginY(related);
             record.hasNormalizedOverhangStamp = YES;
             record.dirtyLanes = DKFeedDockLaneAll;
             record.needsTextMeasurement = YES;
@@ -2013,7 +2053,9 @@ void DKProgressOffsetFeedDidScroll(UITableView *table, BOOL settled) {
     if (settled && customSwitching) return;
     if (settled) DKGlassTabBarSetFeedPaging(table, NO);
     if (!table.window || gDKProgressDockRefreshing || !gDKProgressDockRoots.count) return;
-    if (!settled && (customSwitching || DKVideoFeedSmoothScrollIsCoastingFlyBy(table))) return;
+    // A compositor-driven switch also advances the model at cell boundaries.
+    // Admit pending pages there so the landing callback doesn't move their HUD.
+    if (!settled && DKVideoFeedSmoothScrollIsCoastingFlyBy(table)) return;
     // 先做 O(1) 指针与布尔位短路，绝不在每像素 scrollViewDidScroll: 中无条件调用 convertRect: 遍历窗口矩阵。
     BOOL needsPass = NO;
     for (UIView *root in gDKProgressDockRoots) {
@@ -2060,6 +2102,7 @@ static void DKProgressOffsetSyncSinglePageNow(AWEPlayInteractionViewController *
 static BOOL DKProgressCanReuseMovingPage(DKProgressDockRecord *record, UIView *root, NSString *itemID) {
     if (!record.managed || record.inHostTemporaryOffset) return NO;
     if (!itemID.length || !CGSizeEqualToSize(root.bounds.size, record.measuredRootSize)) return NO;
+    if (DKProgressDockOriginsChanged(record, record.leftStack, record.rightStack, record.relatedStack)) return NO;
     if (record.hasMeasuredGeometry && !record.deferredDockSync
         && !record.needsTextMeasurement && !record.deferredTextMeasurement
         && record.dirtyLanes == DKFeedDockLaneNone
@@ -2262,7 +2305,7 @@ void DKProgressOffsetStackDidLayout(UIView *stack) {
     }
     record.needsTextMeasurement = YES;
     if (!record.managed || !isfinite(record.nativeUpperBottom) || itemChanged || heightChanged) {
-        DKProgressOffsetSyncSinglePageNow(page, !record.managed || itemChanged);
+        DKProgressOffsetSyncSinglePageNow(page, !record.managed || itemChanged || heightChanged);
         return;
     }
     DKProgressOffsetScheduleDockRefresh();
@@ -2934,9 +2977,7 @@ void DKProgressOffsetLayoutPage(AWEPlayInteractionViewController *page) {
             && fabs((left ? CGRectGetHeight(left.bounds) : 0.0) - record.measuredLeftHeight) <= 0.5
             && fabs((right ? CGRectGetHeight(right.bounds) : 0.0) - record.measuredRightHeight) <= 0.5
             && fabs((related ? CGRectGetHeight(related.bounds) : 0.0) - record.measuredRelatedHeight) <= 0.5
-            && fabs(DKProgressDockStackOriginY(left) - record.measuredLeftOriginY) <= 0.5
-            && fabs(DKProgressDockStackOriginY(right) - record.measuredRightOriginY) <= 0.5
-            && fabs(DKProgressDockStackOriginY(related) - record.measuredRelatedOriginY) <= 0.5;
+            && !DKProgressDockOriginsChanged(record, left, right, related);
         if (geometryUnchanged && record.prewarmed && !record.needsTextMeasurement && record.dirtyLanes == DKFeedDockLaneNone) {
             if (!record.managed && root.window && DKProgressOffsetRootActiveOnScreen(root, record)) {
                 DKProgressOffsetSyncSinglePageNow(page, YES);
@@ -2985,7 +3026,8 @@ void DKProgressOffsetLayoutPage(AWEPlayInteractionViewController *page) {
     BOOL returningToRest = (fabs(x) <= 0.01 && fabs(y) <= 0.01 && alpha >= 0.99);
     DKProgressDockRecord *record = self.isViewLoaded ? objc_getAssociatedObject(self.view, &kDKProgressDockRecordKey) : nil;
     BOOL comments = [self respondsToSelector:@selector(isCommentVCShowing)] && self.isCommentVCShowing;
-    BOOL holdPaging = record.managed && DKProgressHoldPagingHUD(x, y, DKProgressTableInMotion(record.table), comments);
+    BOOL holdPaging = (record.managed || record.prewarmed)
+        && DKProgressHoldPagingHUD(x, y, DKProgressTableInMotion(record.table), comments);
     BOOL holdCaption = holdPaging || (DKProgressHoldCaptionOnFade(x, y, alpha) && !comments);
     BOOL wasDisplaced = record && record.inHostTemporaryOffset;
     if (record && !returningToRest) {

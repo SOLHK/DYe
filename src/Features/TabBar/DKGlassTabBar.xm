@@ -4179,20 +4179,18 @@ static void DKGlassApplyTikTokContinuousPose(double progress, double velocity, d
         if (!DKGlassTransformNear(gPlusKey.transform, cameraTransform)) gPlusKey.transform = cameraTransform;
     }
 
-    double noCapOffsetY = hasAnyCaption ? (pose.iconOffsetY + 6.8 * (1.0 - DKTikTokClamp(progress, -0.08, 1.08))) : pose.iconOffsetY;
     CATransform3D capT = CATransform3DMakeScale((CGFloat)pose.captionScale, (CGFloat)pose.captionScale, 1.0);
     capT.m42 = (CGFloat)pose.captionLocalY;
     float capOp = (float)pose.captionAlpha;
     if (capOp <= 0.002f) capOp = 0.0f;
 
-    NSArray *liveItems = gGlassTikTokCont.releaseTime > 0 ? nil : gFeedDockItems;
-    for (DKFeedDockItemView *part in liveItems) {
+    for (DKFeedDockItemView *part in gFeedDockItems) {
         CALayer *btnLayer = part.buttonLayer;
         if (!btnLayer) continue;
         if (btnLayer.opacity != 1.0f) btnLayer.opacity = 1.0f;
         BOOL hasCap = (part.caption && !part.caption.hidden);
         CATransform3D btnT = CATransform3DMakeScale((CGFloat)pose.iconCounterX, (CGFloat)pose.iconCounterY, 1.0);
-        btnT.m42 = (CGFloat)((hasCap ? pose.iconOffsetY : noCapOffsetY) * pose.iconCounterY);
+        btnT.m42 = hasCap ? (CGFloat)(pose.iconOffsetY * pose.iconCounterY) : 0;
         CATransform3D curBtnT = btnLayer.sublayerTransform;
         if (fabs(curBtnT.m11 - btnT.m11) > 1e-4 || fabs(curBtnT.m22 - btnT.m22) > 1e-4
             || fabs(curBtnT.m42 - btnT.m42) > 0.008) {
@@ -4349,19 +4347,9 @@ void DKGlassTabBarEndTikTokDrag(CGFloat velocityY, NSInteger forcedCompact, BOOL
         DKGlassPublishDockTop(YES);
         return;
     }
-    NSMutableArray *buttons = [NSMutableArray array], *captions = [NSMutableArray array];
-    for (DKFeedDockItemView *part in gFeedDockItems) {
-        CALayer *button = part.buttonLayer;
-        if (!button) continue;
-        [buttons addObject:button];
-        if (part.caption && !part.caption.hidden) [captions addObject:part.caption.layer];
-    }
-    // Mixed native/custom captions need distinct icon offsets.
-    if (!captions.count || captions.count == buttons.count) {
-        DKTikTokQueueRelease(&gGlassTikTokCont, gBar, gFeedCapsuleAtRest,
-                             CGSizeMake(gFeedBaseScaleX, gFeedBaseScaleY), gFeedCompactCapsuleWidth,
-                             gPlusKey, gFeedCameraAtRest, buttons, captions);
-    }
+    DKTikTokQueueRelease(&gGlassTikTokCont, gBar, gFeedCapsuleAtRest,
+                         CGSizeMake(gFeedBaseScaleX, gFeedBaseScaleY), gFeedCompactCapsuleWidth,
+                         gPlusKey, gFeedCameraAtRest);
     DKGlassStartFeedDisplayLink();
 }
 

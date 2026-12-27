@@ -110,6 +110,14 @@ void DKRefreshRateConfigureAnimation(__unused CAAnimation *animation, __unused U
 @end
 @implementation AWEPlayInteractionLeftElement
 @end
+@protocol AWEPlayInteractionAuthorElementProtocol <NSObject>
+@end
+@interface FixtureAuthorElement : AWEPlayInteractionLeftElement <AWEPlayInteractionAuthorElementProtocol>
+@end
+@implementation FixtureAuthorElement
+@end
+@implementation AWEFeedVideoButton
+@end
 
 @interface AWEPlayInteractionTagsElementV2 : NSObject
 @end
@@ -339,6 +347,7 @@ static NSUInteger fixturePagingCallbacks;
 @end
 @implementation AWEBaseElementView
 - (id)element {
+    if (self.tag == 301) return [FixtureAuthorElement new];
     static id leftElement, otherElement;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ leftElement = [AWEPlayInteractionLeftElement new]; otherElement = [NSObject new]; });
@@ -925,10 +934,17 @@ static void runFeedCellHandoff(UIViewController *host) {
         NSArray *lanes = @[page.left, page.left, page.right, page.bottom];
         NSArray *names = @[@"作者", @"原生文案", @"分享", @"相关内容"];
         for (NSInteger j = 0; j < 4; ++j) {
-            AWEBaseElementView *r = row(22, 300, lanes[j]);
+            AWEBaseElementView *r = row(22, j == 0 ? 301 : 300, lanes[j]);
             labels[i][j] = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 60, 20)];
             labels[i][j].text = names[j];
-            [r addSubview:labels[i][j]];
+            if (j == 2) {
+                AWEFeedVideoButton *button = [[AWEFeedVideoButton alloc] initWithFrame:CGRectMake(0, 0, 60, 22)];
+                button.buttonLabel = labels[i][j];
+                [button addSubview:labels[i][j]];
+                [r addSubview:button];
+            } else {
+                [r addSubview:labels[i][j]];
+            }
         }
         [page.view layoutIfNeeded];
         AWEStoryProgressContainerView *story = [[AWEStoryProgressContainerView alloc] initWithFrame:CGRectMake(0,850,440,23)];
@@ -951,6 +967,9 @@ static void runFeedCellHandoff(UIViewController *host) {
             CGFloat trackBottom = CGRectGetMaxY([strips[i] convertRect:strips[i].bounds toView:surface]);
             CGFloat localBottom = CGRectGetMaxY([strips[i] convertRect:strips[i].bounds toView:pages[i].view]);
             expect(near(localBottom, 942.53 - DKProgressDockGap), @"incoming and outgoing pages share the settled Dock pose");
+            CGRect name = [labels[i][0] convertRect:DKFeedDockTextDrawingRect(labels[i][0]) toView:surface];
+            expect(near(dockContentBottom(surface, labels[i][2]), CGRectGetMinY(name)),
+                   @"The share count follows the name line on both sides of a reversal");
             CGFloat maxText = -CGFLOAT_MAX;
             for (NSInteger j = 0; j < 4; ++j) {
                 CGFloat bottom = dockContentBottom(surface, labels[i][j]);

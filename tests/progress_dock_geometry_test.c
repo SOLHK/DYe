@@ -431,6 +431,9 @@ int main(void) {
     expect(close_to(DKSearchDetailLift(781, 0, searchCeiling), 4), "lift overlapping search captions");
     expect(DKProgressHoldPagingHUD(0, 18, 1, 0), "ignore extra opaque HUD shift during forward drag");
     expect(DKProgressHoldPagingHUD(0, -18, 1, 0), "ignore reverse paging shift");
+    expect(DKProgressHoldPagingHUD(0, -40, 1, 0) && DKProgressHoldPagingHUD(0, 40, 1, 0),
+           "a related-search row of host movement cannot displace the incoming controls");
+    expect(!DKProgressHoldPagingHUD(0, -40, 1, 1), "keep comment movement at the same distance");
     expect(!DKProgressHoldPagingHUD(0, 18, 0, 0), "allow stationary host movement");
     expect(!DKProgressHoldPagingHUD(0, 18, 1, 1), "comment panel owns its offset");
     expect(!DKProgressHoldPagingHUD(20, 18, 1, 0), "allow horizontal navigation");
@@ -517,6 +520,25 @@ int main(void) {
     expect(close_to(healed.progressBottom, 873.5) && close_to(healed.upperBottom, 866.5) && healed.progressTop > 835.333,
            "normalized track sits tightly 5pt above 878.5pt INS Dock (871.5..873.5) with caption at 866.5pt");
 
+    // Same name line after the action stack gains a music row, the footer
+    // changes and the Dock reverses. Compare live and freshly measured lifts.
+    const double dockMotion[] = {0, 2.7, 5.9, 3.1, 0};
+    for (int music = 0; music <= 1; ++music) {
+        for (int footer = 0; footer <= 1; ++footer) {
+            double nameTop = 746.0 - 40 * footer;
+            double shareBottom = 861.0 - 40 * footer - 64 * music;
+            double clearance = DKProgressActionLift(0, nameTop, shareBottom, 0, 0);
+            for (int i = 0; i < 5; ++i) {
+                double lift = 6.25 - dockMotion[i];
+                double right = DKProgressActionLift(lift, nameTop, shareBottom, 0, lift);
+                expect(close_to(shareBottom - right, nameTop - lift), "share count ends on name line");
+                expect(close_to(lift + clearance, right), "cached and measured action positions agree");
+            }
+        }
+    }
+    expect(close_to(DKProgressActionLift(4, 746, 852, 9, 4), 119), "keep user lift above the name");
+    expect(close_to(DKProgressActionLift(4, 746, 870, -9, 4), 128), "manual lowering cannot cross the name");
+    expect(close_to(DKProgressActionLift(4, NAN, 860, 0, 13), 13), "hidden author keeps existing clearance");
     check_recorded_endpoints();
     check_motion_samples();
     check_tiktok_liquid_progress_spacing();

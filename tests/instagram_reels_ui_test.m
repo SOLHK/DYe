@@ -581,6 +581,21 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     [dock queueTikTokRelease:&release];
     CAKeyframeAnimation *motion = (id)[nativeDock.layer animationForKey:@"DYe.tt.bar"];
     expect(release.releaseTime > 0 && motion.values.count > 2, @"Release is submitted before the next display callback");
+    for (int tick = 0; tick < 8; ++tick) {
+        DKTikTokContinuousDisplayStep(&release, 1./120., release.releaseTime + 1./120.);
+        [dock applyTikTokContinuousPoseProgress:release.progress velocity:release.velocity
+                                         deform:release.deform flex:release.flex];
+        DKTikTokNativePose pose = DKTikTokSolveContinuousPose(release.progress, release.velocity,
+            release.deform, release.flex, 300, 62, 243, 0, 0, 1, 0);
+        for (UITabBarItem *item in nativeDock.items) {
+            UILabel *caption = dockCaption(nativeDock, item.accessibilityLabel);
+            CALayer *button = caption.superview.layer;
+            expect(caption && fabs(button.sublayerTransform.m42 - pose.iconOffsetY * pose.iconCounterY) < .01
+                   && fabs(caption.layer.opacity - pose.captionAlpha) < .003
+                   && ![button animationForKey:@"DYe.tt.btn"] && ![caption.layer animationForKey:@"DYe.tt.capOp"],
+                   @"Every button and caption follows the shell before the release animation is removed");
+        }
+    }
     [dock clearTikTokSpringAnimations];
     [dock applyTikTokContinuousPoseProgress:0 velocity:0 deform:0 flex:0];
     expect(![nativeDock.layer animationForKey:@"DYe.tt.bar"], @"A new gesture can interrupt the release");
