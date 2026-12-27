@@ -420,6 +420,10 @@ static void DKInsApplyButtonPose(UIView *button, UILabel *cachedCaption, CATrans
     BOOL _lastTikTokShowLabels;
     BOOL _lastTikTokHideBadge;
     BOOL _lastTikTokBadgeVisible;
+    BOOL _hasAppliedTikTokLayerCache;
+    CATransform3D _appliedTikTokBtnSublayerT;
+    CATransform3D _appliedTikTokCapT;
+    float _appliedTikTokCapOp;
     UIViewPropertyAnimator *_tikTokBarAnimator;
     NSUInteger _tikTokAnimGen;
 }
@@ -2057,6 +2061,7 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
 - (void)clearTikTokSpringAnimations {
     _tikTokSpringOwned = NO;
     _hasLastTikTokPose = NO;
+    _hasAppliedTikTokLayerCache = NO;
     [self stopTikTokPropertyAnimator];
     [_nativeTabBar.layer removeAnimationForKey:kDKInsTikTokBarAnimKey];
     [_capsuleContainer.layer removeAnimationForKey:kDKInsTikTokBarAnimKey];
@@ -2177,6 +2182,20 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
     float capOp = (float)pose.captionAlpha;
     if (capOp <= 0.002f) capOp = 0.0f;
 
+    BOOL needBtnWrite = !_hasAppliedTikTokLayerCache
+        || fabs(_appliedTikTokBtnSublayerT.m11 - btnT.m11) > 1e-4
+        || fabs(_appliedTikTokBtnSublayerT.m22 - btnT.m22) > 1e-4
+        || fabs(_appliedTikTokBtnSublayerT.m42 - btnT.m42) > 0.008;
+    BOOL needCapOpWrite = !_hasAppliedTikTokLayerCache || fabsf(_appliedTikTokCapOp - capOp) > 0.002f;
+    // 当文字已完全透明（紧凑态 p >= 0.90）时彻底跳过每帧 5 个 UILabel 图层矩阵脏写，消除 CoreAnimation 提交树开销。
+    BOOL needCapTfWrite = (capOp > 0.0f) && (!_hasAppliedTikTokLayerCache
+        || fabs(_appliedTikTokCapT.m11 - capT.m11) > 1e-4
+        || fabs(_appliedTikTokCapT.m42 - capT.m42) > 0.008);
+    _hasAppliedTikTokLayerCache = YES;
+    if (needBtnWrite) _appliedTikTokBtnSublayerT = btnT;
+    if (needCapOpWrite) _appliedTikTokCapOp = capOp;
+    if (needCapTfWrite) _appliedTikTokCapT = capT;
+
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
 
@@ -2208,17 +2227,24 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
                                    midY + (CGFloat)pose.liftY + (barMidY - platterMidY) * sy);
         if (isfinite(sx) && isfinite(sy) && isfinite(barC.x) && isfinite(barC.y)
             && isfinite(pos.x) && isfinite(pos.y)) {
-            barLayer.transform = CATransform3DMakeAffineTransform(
+            CATransform3D nextBarT = CATransform3DMakeAffineTransform(
                 CGAffineTransformMake(sx, 0.0, 0.0, sy, barC.x - pos.x, barC.y - pos.y));
+            CATransform3D curBarT = barLayer.transform;
+            if (fabs(curBarT.m11 - nextBarT.m11) > 1e-4 || fabs(curBarT.m22 - nextBarT.m22) > 1e-4
+                || fabs(curBarT.m41 - nextBarT.m41) > 0.008 || fabs(curBarT.m42 - nextBarT.m42) > 0.008) {
+                barLayer.transform = nextBarT;
+            }
         }
-        for (NSUInteger i = 0; i < _nativeTabButtons.count; i++) {
-            CALayer *btnLayer = _nativeTabButtons[i].layer;
-            if (btnLayer.opacity != 1.0f) btnLayer.opacity = 1.0f;
-            btnLayer.sublayerTransform = btnT;
-            UILabel *cap = (_showLabels && i < 16) ? _nativeButtonCaptions[i] : nil;
-            if (cap) {
-                cap.layer.opacity = capOp;
-                cap.layer.transform = capT;
+        if (needBtnWrite || (_showLabels && (needCapOpWrite || needCapTfWrite))) {
+            for (NSUInteger i = 0; i < _nativeTabButtons.count; i++) {
+                CALayer *btnLayer = _nativeTabButtons[i].layer;
+                if (btnLayer.opacity != 1.0f) btnLayer.opacity = 1.0f;
+                if (needBtnWrite) btnLayer.sublayerTransform = btnT;
+                UILabel *cap = (_showLabels && i < 16) ? _nativeButtonCaptions[i] : nil;
+                if (cap) {
+                    if (needCapOpWrite && cap.layer.opacity != capOp) cap.layer.opacity = capOp;
+                    if (needCapTfWrite) cap.layer.transform = capT;
+                }
             }
         }
     } else {
@@ -2231,15 +2257,21 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
         }
         CATransform3D hostT = CATransform3DMakeScale((CGFloat)pose.scaleX, (CGFloat)pose.scaleY, 1.0);
         hostT.m42 = (CGFloat)pose.liftY;
-        capLayerHost.transform = hostT;
-        for (NSUInteger i = 0; i < _buttons.count; i++) {
-            CALayer *btnLayer = _buttons[i].layer;
-            if (btnLayer.opacity != 1.0f) btnLayer.opacity = 1.0f;
-            btnLayer.sublayerTransform = btnT;
-            UILabel *cap = (_showLabels && i < 8) ? _fallbackButtonCaptions[i] : nil;
-            if (cap) {
-                cap.layer.opacity = capOp;
-                cap.layer.transform = capT;
+        CATransform3D curHostT = capLayerHost.transform;
+        if (fabs(curHostT.m11 - hostT.m11) > 1e-4 || fabs(curHostT.m22 - hostT.m22) > 1e-4
+            || fabs(curHostT.m42 - hostT.m42) > 0.008) {
+            capLayerHost.transform = hostT;
+        }
+        if (needBtnWrite || (_showLabels && (needCapOpWrite || needCapTfWrite))) {
+            for (NSUInteger i = 0; i < _buttons.count; i++) {
+                CALayer *btnLayer = _buttons[i].layer;
+                if (btnLayer.opacity != 1.0f) btnLayer.opacity = 1.0f;
+                if (needBtnWrite) btnLayer.sublayerTransform = btnT;
+                UILabel *cap = (_showLabels && i < 8) ? _fallbackButtonCaptions[i] : nil;
+                if (cap) {
+                    if (needCapOpWrite && cap.layer.opacity != capOp) cap.layer.opacity = capOp;
+                    if (needCapTfWrite) cap.layer.transform = capT;
+                }
             }
         }
     }
@@ -2248,8 +2280,16 @@ static CGRect DKInsResolveTabIconFrameInSelf(UIView *selfView,
                                                       (CGFloat)(pose.iconCounterY * pose.badgeScale), 1.0);
         badgeT.m42 = (CGFloat)(pose.badgeOffsetY * pose.iconCounterY);
         float bOp = (float)pose.badgeAlpha;
-        _directBadgeLabel.layer.transform = badgeT;
-        _directBadgeLabel.layer.opacity = (bOp <= 0.002f) ? 0.0f : bOp;
+        if (bOp <= 0.002f) bOp = 0.0f;
+        CALayer *bLayer = _directBadgeLabel.layer;
+        if (fabsf(bLayer.opacity - bOp) > 0.002f) bLayer.opacity = bOp;
+        if (bOp > 0.0f) {
+            CATransform3D curBT = bLayer.transform;
+            if (fabs(curBT.m11 - badgeT.m11) > 1e-4 || fabs(curBT.m22 - badgeT.m22) > 1e-4
+                || fabs(curBT.m42 - badgeT.m42) > 0.008) {
+                bLayer.transform = badgeT;
+            }
+        }
     }
     [CATransaction commit];
 }

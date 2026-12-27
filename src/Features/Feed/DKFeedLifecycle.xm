@@ -121,10 +121,25 @@ static void DKFeedScrollSettled(AWEFeedTableViewController *owner, UIScrollView 
         // UIKit can signal the end of deceleration while the custom glide
         // still owns this table. Only the final landing should refresh the HUD.
         if (DKVideoSwitchSpeedIsAnimatingTable(table)) return;
-        DKInsScheduleAvatarPrewarm(owner);
         DKProgressOffsetFeedDidScroll(table, YES);
     }
-    DKSmartCleanFeedSetTransitioning(scroll, NO);
+    // Defer non-visual avatar prewarm & smart-clean transition sweep off the critical player-commit VSync frame;
+    // skip if the user already started a new consecutive swipe before the next main-queue turn.
+    __weak AWEFeedTableViewController *weakOwner = owner;
+    __weak UIScrollView *weakScroll = scroll;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIScrollView *strongScroll = weakScroll;
+        if (strongScroll) {
+            if (strongScroll.dragging || strongScroll.decelerating || DKVideoSwitchSpeedIsAnimatingTable(strongScroll)) {
+                return;
+            }
+            DKSmartCleanFeedSetTransitioning(strongScroll, NO);
+        }
+        AWEFeedTableViewController *strongOwner = weakOwner;
+        if (strongOwner && strongOwner.tableView == strongScroll) {
+            DKInsScheduleAvatarPrewarm(strongOwner);
+        }
+    });
     DKHDRRebind();
 }
 

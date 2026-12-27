@@ -98,6 +98,8 @@ static BOOL DKVideoSwitchIsEligiblePagingTable(UITableView *table, id delegate) 
 @property (nonatomic, assign) BOOL internalSettingOffset;
 @property (nonatomic, assign) CGFloat internalExpectedY;
 @property (nonatomic, strong) NSIndexPath *dragOrigin;
+@property (nonatomic, assign) CGFloat dragTouchDownY;
+@property (nonatomic, assign) BOOL hasDragTouchDownY;
 - (void)updateGlobalTrackingState;
 - (void)prepareDisplayLinkForTable:(UITableView *)table;
 - (void)pauseDisplayLink;
@@ -105,12 +107,14 @@ static BOOL DKVideoSwitchIsEligiblePagingTable(UITableView *table, id delegate) 
 - (void)onTick:(CADisplayLink *)link;
 - (void)finishAtDestinationImmediately;
 - (BOOL)catchLayerAnimationForTouchWithDeltaY:(CGFloat *)outDeltaOriginY;
+- (BOOL)hasActiveTouchCatch;
 - (void)handleTouchEndedWithoutDrag;
 - (void)startTransitionFromY:(CGFloat)startY
                          toY:(CGFloat)destY
                fixedXOffset:(CGFloat)offsetX
                   startedAt:(CFTimeInterval)startedAt
               effectiveDur:(double)effectiveDur
+              initialSlope:(double)initialSlope
              isProgrammatic:(BOOL)isProgrammatic
                    delegate:(id)delegate;
 - (void)cancelActiveTransition;
@@ -158,6 +162,7 @@ static void DKVideoSwitchStopNativeDecelerationIfNeeded(UITableView *table, DKVi
     BOOL _globallyTracked;
     CFTimeInterval _startTime;
     CFTimeInterval _elapsed;
+    CFTimeInterval _caughtAtTime;
     NSInteger _screenFPS;
     CGFloat _startY;
     CGFloat _destY;
@@ -165,6 +170,7 @@ static void DKVideoSwitchStopNativeDecelerationIfNeeded(UITableView *table, DKVi
     CGFloat _displayScale;
     CGFloat _caughtOffsetX;
     double _effectiveDur;
+    double _initialSlope;
 }
 
 - (instancetype)initWithTableView:(UITableView *)table {
@@ -193,6 +199,7 @@ static void DKVideoSwitchStopNativeDecelerationIfNeeded(UITableView *table, DKVi
 - (void)pauseDisplayLink {
     if (_displayLink && !_displayLink.paused) {
         _displayLink.paused = YES;
+        DKRefreshRateResetUIAnimationClock();
     }
 }
 
@@ -234,7 +241,10 @@ static void DKVideoSwitchStopNativeDecelerationIfNeeded(UITableView *table, DKVi
 
 - (void)ensureAndResumeDisplayLinkForTable:(UITableView *)table {
     [self prepareDisplayLinkForTable:table];
-    _displayLink.paused = NO;
+    if (_displayLink.paused) {
+        DKRefreshRateResetUIAnimationClock();
+        _displayLink.paused = NO;
+    }
 }
 
 // Keep changing the real table offset for cell reuse, playback and scroll callbacks.
@@ -263,7 +273,9 @@ static void DKVideoSwitchStopNativeDecelerationIfNeeded(UITableView *table, DKVi
     move.toValue = @(_destY);
     move.beginTime = [table.layer convertTime:_startTime fromLayer:nil];
     move.duration = _effectiveDur;
-    move.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
+    float c1x = 0.33333334f, c1y = 0.60f, c2x = 0.66666669f, c2y = 1.0f;
+    DKVideoSwitchBezierControlPoints(_initialSlope, &c1x, &c1y, &c2x, &c2y);
+    move.timingFunction = [CAMediaTimingFunction functionWithControlPoints:c1x :c1y :c2x :c2y];
     // Keep the last frame visible until the table commits the landing.
     move.fillMode = kCAFillModeForwards;
     move.removedOnCompletion = NO;
@@ -291,7 +303,10 @@ static void DKVideoSwitchStopNativeDecelerationIfNeeded(UITableView *table, DKVi
     _transitionGeneration++;
     _layerAnimating = NO;
     _caughtByTouch = YES;
+    _caughtAtTime = CACurrentMediaTime();
     _caughtOffsetX = _offsetX;
+    _dragTouchDownY = liveY;
+    _hasDragTouchDownY = isfinite(liveY);
     [self pauseDisplayLink];
     DKVideoSwitchStopNativeDecelerationIfNeeded(table, self);
 
@@ -310,6 +325,22 @@ static void DKVideoSwitchStopNativeDecelerationIfNeeded(UITableView *table, DKVi
 
     if (outDeltaOriginY) *outDeltaOriginY = table.bounds.origin.y - oldOriginY;
     return YES;
+}
+
+- (BOOL)hasActiveTouchCatch {
+    if (!_caughtByTouch) return NO;
+    UITableView *table = _tableView;
+    if (!table || !table.window) {
+        _caughtByTouch = NO;
+        [self updateGlobalTrackingState];
+        return NO;
+    }
+    if (!table.tracking && !table.dragging && (CACurrentMediaTime() - _caughtAtTime) > 0.65) {
+        // 自愈兜底：跨窗口焦点抢占导致未收到原窗口抬手通知时，自动收敛回最近完整行，杜绝卡在半页或锁死滚动。
+        [self handleTouchEndedWithoutDrag];
+        return NO;
+    }
+    return _caughtByTouch;
 }
 
 - (void)handleTouchEndedWithoutDrag {
@@ -351,11 +382,13 @@ static void DKVideoSwitchStopNativeDecelerationIfNeeded(UITableView *table, DKVi
     double cfgSec = (double)DKCustomVideoSwitchConfiguredDuration();
     double pageH = (double)CGRectGetHeight(table.bounds);
     double effSec = DKVideoSwitchReleaseDuration(cfgSec, (double)deltaY, pageH);
+    double slope = DKVideoSwitchResolveInitialSlope(0.0, (double)deltaY, effSec, 0);
     [self startTransitionFromY:currentY
                            toY:destY
                   fixedXOffset:_caughtOffsetX
                      startedAt:CACurrentMediaTime()
                   effectiveDur:effSec
+                  initialSlope:slope
                 isProgrammatic:NO
                       delegate:(_capturedDelegate ?: table.delegate)];
 }
@@ -407,6 +440,7 @@ static void DKVideoSwitchStopNativeDecelerationIfNeeded(UITableView *table, DKVi
                fixedXOffset:(CGFloat)offsetX
                   startedAt:(CFTimeInterval)startedAt
               effectiveDur:(double)effectiveDur
+              initialSlope:(double)initialSlope
              isProgrammatic:(BOOL)isProgrammatic
                    delegate:(id)delegate {
     if (_animating && _programmaticCall && isProgrammatic && fabs(destY - _destY) <= 0.5) return;
@@ -419,6 +453,7 @@ static void DKVideoSwitchStopNativeDecelerationIfNeeded(UITableView *table, DKVi
         [table.layer removeAnimationForKey:kDKVideoSwitchBoundsAnimKey];
     }
     _caughtByTouch = NO;
+    _hasDragTouchDownY = NO;
 
     _transitionGeneration++;
     uint64_t gen = _transitionGeneration;
@@ -428,10 +463,13 @@ static void DKVideoSwitchStopNativeDecelerationIfNeeded(UITableView *table, DKVi
     _offsetX = offsetX;
     _displayScale = table.traitCollection.displayScale;
     _effectiveDur = effectiveDur;
+    _initialSlope = isfinite(initialSlope) ? initialSlope
+        : (isProgrammatic ? DK_VIDEO_SWITCH_PROGRAMMATIC_SLOPE : DK_VIDEO_SWITCH_BASE_SLOPE);
     _programmaticCall = isProgrammatic;
     _animating = YES;
     _elapsed = 0.0;
-    _startTime = startedAt;
+    CFTimeInterval now = CACurrentMediaTime();
+    _startTime = (startedAt > 0.0 && fabs(now - startedAt) < 0.030) ? startedAt : now;
 
     // 0.00s instant zero-animation switch: halt native deceleration and snap directly on the next runloop turn.
     if (effectiveDur <= 0.0001) {
@@ -447,6 +485,7 @@ static void DKVideoSwitchStopNativeDecelerationIfNeeded(UITableView *table, DKVi
 
     [self updateGlobalTrackingState];
     if (!isProgrammatic) {
+        DKVideoSwitchStopNativeDecelerationIfNeeded(table, self);
         __weak typeof(self) weakSelf = self;
         CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
             DKVideoSwitchTableDriver *driver = weakSelf;
@@ -454,6 +493,27 @@ static void DKVideoSwitchStopNativeDecelerationIfNeeded(UITableView *table, DKVi
             DKVideoSwitchStopNativeDecelerationIfNeeded(driver.tableView, driver);
         });
         CFRunLoopWakeUp(CFRunLoopGetMain());
+    }
+
+    // 第 0 帧直连 GPU RenderServer：在松手/启动当帧即刻预挂载目标视频 Cell 并提交 bounds.origin.y 硬件动画，
+    // 彻底根除滑行第 2~3 帧才首次出队实例化新视频 Cell 导致的起手顿挫！
+    if (table.window && fabs(destY - startY) > 1.5) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        [self interpolateMountedRowsInTable:table];
+        if (!_layerAnimating && _transitionGeneration == gen
+            && (![table respondsToSelector:@selector(inUpdating)] || !table.inUpdating)) {
+            CGFloat nudgeY = startY + (destY > startY ? 1.0 : -1.0);
+            _internalExpectedY = nudgeY;
+            _internalSettingOffset = YES;
+            table.contentOffset = CGPointMake(offsetX, nudgeY);
+            _internalSettingOffset = NO;
+            [table layoutIfNeeded];
+            if (_transitionGeneration == gen && table.window) {
+                [self interpolateMountedRowsInTable:table];
+            }
+        }
+        [CATransaction commit];
     }
 
     [self ensureAndResumeDisplayLinkForTable:table];
@@ -472,28 +532,48 @@ static void DKVideoSwitchStopNativeDecelerationIfNeeded(UITableView *table, DKVi
         DKVideoSwitchStopNativeDecelerationIfNeeded(table, self);
         if (_transitionGeneration != gen) return;
     }
-    // Do not count synchronous release/row preparation as already displayed motion.
-    // After the first frame, a late callback samples the same clock as Core Animation.
+    BOOL hasLiveLayer = _layerAnimating && [table.layer animationForKey:kDKVideoSwitchBoundsAnimKey] != nil;
+    // Do not count synchronous release/row preparation as already displayed motion unless RenderServer
+    // CABasicAnimation is already pinned to _startTime.
     BOOL firstFrame = (_elapsed == 0.0);
-    if (firstFrame) _startTime = MAX(_startTime, link.timestamp);
+    if (firstFrame && !hasLiveLayer) _startTime = MAX(_startTime, link.timestamp);
     CFTimeInterval elapsed = link.targetTimestamp - _startTime;
-    BOOL layerCoversEnd = elapsed >= _effectiveDur && _layerAnimating
-        && [table.layer animationForKey:kDKVideoSwitchBoundsAnimKey] != nil;
+    BOOL layerCoversEnd = elapsed >= _effectiveDur && hasLiveLayer;
     DKVideoSwitchFrameAction action = DKVideoSwitchFrameAtTime(link.timestamp - _startTime, elapsed,
                                                              _elapsed, _effectiveDur, layerCoversEnd);
     if (action == DKVideoSwitchFinish) {
         [self finishAtDestinationImmediately];
         return;
     }
-    if (action == DKVideoSwitchWaitForDisplay || elapsed <= _elapsed) return;
+    if (action == DKVideoSwitchWaitForDisplay) {
+        // Commit the final model offset on the last display frame while the forward-filled layer
+        // holds _destY, so cell layout settles one frame before scrollViewDidEndDecelerating: fires.
+        if (_elapsed < _effectiveDur && fabs(_destY - table.contentOffset.y) > 0.01) {
+            _elapsed = _effectiveDur;
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            _internalExpectedY = _destY;
+            _internalSettingOffset = YES;
+            table.contentOffset = CGPointMake(_offsetX, _destY);
+            _internalSettingOffset = NO;
+            [CATransaction commit];
+        }
+        return;
+    }
+    if (elapsed <= _elapsed) return;
 
-    // The destination cell can mount after the first offset write. Check once
-    // more at halfway, retaining the original begin time and linear velocity.
-    BOOL checkRows = firstFrame || (_elapsed < _effectiveDur * 0.5 && elapsed >= _effectiveDur * 0.5);
     _elapsed = elapsed;
-    double progress = DKVideoSwitchLinearProgress(elapsed, _effectiveDur);
+    double progress = DKVideoSwitchSmoothProgress(elapsed, _effectiveDur, _initialSlope);
     CGFloat nextY = progress >= 1.0 ? _destY : _startY + (_destY - _startY) * progress;
-    if (progress < 1.0 && DKVideoSwitchAtDestination(nextY - table.contentOffset.y, _displayScale)) return;
+    // Engage GPU RenderServer interpolation on the very frame the incoming cell mounts.
+    BOOL needLayer = progress < 0.92 && !hasLiveLayer;
+    if (progress < 1.0 && !needLayer
+        && !DKVideoSwitchShouldSyncModelOffset((double)table.contentOffset.y, (double)nextY,
+                                               (double)_startY, (double)_destY,
+                                               (double)CGRectGetHeight(table.bounds),
+                                               progress, hasLiveLayer ? 1 : 0, (double)_displayScale)) {
+        return;
+    }
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     uint64_t gen = _transitionGeneration;
@@ -501,8 +581,7 @@ static void DKVideoSwitchStopNativeDecelerationIfNeeded(UITableView *table, DKVi
     _internalSettingOffset = YES;
     table.contentOffset = CGPointMake(_offsetX, nextY);
     _internalSettingOffset = NO;
-    if (checkRows && progress < 1.0 && _transitionGeneration == gen && table.window
-        && (!_layerAnimating || ![table.layer animationForKey:kDKVideoSwitchBoundsAnimKey])) {
+    if (needLayer && _transitionGeneration == gen && table.window) {
         [self interpolateMountedRowsInTable:table];
     }
     [CATransaction commit];
@@ -644,10 +723,10 @@ void DKVideoSwitchSpeedObserveWindowEvent(UIWindow *window, NSSet<UITouch *> *to
         return;
     }
 
-    // 分发入口仅在最后一指离开时进入此分支。
+    // 分发入口仅在最后一指离开时进入此分支；即使弹窗切走当前窗口也确保清理残留接管态。
     for (DKVideoSwitchTableDriver *drv in snapshot) {
         UITableView *table = drv.tableView;
-        if (drv.caughtByTouch && table && table.window == window) {
+        if (drv.caughtByTouch && table && (table.window == window || (!table.tracking && !table.dragging))) {
             [drv handleTouchEndedWithoutDrag];
         }
     }
@@ -682,10 +761,16 @@ static NSIndexPath *DKVideoSwitchRowAtOffset(UITableView *table, CGFloat y) {
 
 static void DKVideoSwitchBeginDrag(UITableView *table) {
     DKVideoSwitchTableDriver *existing = DKVideoSwitchDriverForTable(table, NO);
+    BOOL hadCaughtY = existing && existing.hasDragTouchDownY;
+    CGFloat caughtY = hadCaughtY ? existing.dragTouchDownY : 0.0;
     if (existing) [existing cancelActiveTransitionForNewDrag:YES];
     if (!DKCustomVideoSwitchSpeedEnabled()) return;
     DKVideoSwitchTableDriver *drv = DKVideoSwitchDriverForTable(table, YES);
-    drv.dragOrigin = DKVideoSwitchRowAtOffset(table, table.contentOffset.y);
+    CGFloat curY = table.contentOffset.y;
+    CGFloat touchY = (hadCaughtY && isfinite(caughtY)) ? caughtY : curY;
+    drv.dragTouchDownY = touchY;
+    drv.hasDragTouchDownY = isfinite(touchY);
+    drv.dragOrigin = DKVideoSwitchRowAtOffset(table, touchY);
     [drv prepareDisplayLinkForTable:table];
 }
 
@@ -704,16 +789,39 @@ static BOOL DKVideoSwitchResolveReleaseDestination(UITableView *table,
     if (CGRectIsEmpty(base)) return NO;
     CGFloat inset = table.adjustedContentInset.top;
     CGFloat baseY = CGRectGetMinY(base) - inset;
-    NSInteger row = DKVideoSwitchReleaseRow(origin.row, count, startY - baseY,
-                                             proposedTargetY - baseY,
-                                             offsetVelocityPtsPerSec, CGRectGetHeight(base));
+    CGFloat rowH = CGRectGetHeight(base);
+    CGFloat touchY = drv.hasDragTouchDownY ? drv.dragTouchDownY : baseY;
+
+    // Detect if touch-down caught an in-flight transition straddling two adjacent rows:
+    NSIndexPath *topPath = [table indexPathForRowAtPoint:CGPointMake(CGRectGetMidX(table.bounds), touchY + inset + 2.0)];
+    NSIndexPath *botPath = [table indexPathForRowAtPoint:CGPointMake(CGRectGetMidX(table.bounds), touchY + inset + MAX(4.0, CGRectGetHeight(table.bounds) - 2.0))];
+    NSInteger row = origin.row;
+    BOOL wasStraddling = (topPath && botPath && topPath.section == origin.section && botPath.section == origin.section
+                          && botPath.row == topPath.row + 1);
+    if (wasStraddling) {
+        CGRect topRect = [table rectForRowAtIndexPath:topPath];
+        CGFloat topMinY = CGRectGetMinY(topRect) - inset;
+        CGFloat effH = CGRectGetHeight(topRect) > 1.0 ? CGRectGetHeight(topRect) : rowH;
+        if (touchY > topMinY + 2.0 && touchY < topMinY + effH - 2.0) {
+            row = (NSInteger)DKVideoSwitchResolveStraddlingRow(
+                (long)topPath.row, (long)count, (double)topMinY, (double)effH,
+                (double)touchY, (double)startY, (double)offsetVelocityPtsPerSec);
+        } else {
+            wasStraddling = NO;
+        }
+    }
+    if (!wasStraddling) {
+        row = (NSInteger)DKVideoSwitchReleaseRow((long)origin.row, (long)count, (double)(startY - baseY),
+                                                 (double)(proposedTargetY - baseY),
+                                                 (double)offsetVelocityPtsPerSec, (double)rowH);
+    }
     NSIndexPath *path = [NSIndexPath indexPathForRow:row inSection:origin.section];
     CGRect rect = [table rectForRowAtIndexPath:path];
     if (CGRectIsEmpty(rect)) return NO;
     CGFloat maxY = MAX(-inset, table.contentSize.height - CGRectGetHeight(table.bounds) + table.adjustedContentInset.bottom);
     CGFloat destY = MAX(-inset, MIN(maxY, CGRectGetMinY(rect) - inset));
     if (outDestY) *outDestY = destY;
-    if (outSameRow) *outSameRow = row == origin.row;
+    if (outSameRow) *outSameRow = (!wasStraddling && row == origin.row);
     return YES;
 }
 
@@ -766,6 +874,7 @@ BOOL DKVideoSwitchSpeedInterceptRelease(UITableView *table, id delegate,
     double effSec = sameRow
         ? DKVideoSwitchCancelReturnDuration(cfgSec, (double)deltaY, pageH)
         : DKVideoSwitchReleaseDuration(cfgSec, (double)deltaY, pageH);
+    double slope = DKVideoSwitchResolveInitialSlope((double)offsetVelocityPtsPerSec, (double)deltaY, effSec, 0);
 
     // Halt UIKit's fixed-duration deceleration cleanly at startY so our 120Hz driver owns the full trajectory.
     *targetContentOffset = CGPointMake(targetContentOffset->x, startY);
@@ -774,6 +883,7 @@ BOOL DKVideoSwitchSpeedInterceptRelease(UITableView *table, id delegate,
                 fixedXOffset:targetContentOffset->x
                  startedAt:releasedAt
                effectiveDur:effSec
+               initialSlope:slope
               isProgrammatic:NO
                     delegate:(delegate ?: table.delegate)];
     return YES;
@@ -993,12 +1103,14 @@ static BOOL DKVideoSwitchStartProgrammatic(UITableView *table, CGPoint offset) {
     CGFloat deltaY = offset.y - startY;
     if (!isfinite(deltaY) || fabs(deltaY) <= 12.0) return NO;
     double duration = DKCustomVideoSwitchConfiguredDuration();
+    double effDur = DKVideoSwitchReleaseDuration(duration, deltaY, CGRectGetHeight(table.bounds));
     DKVideoSwitchTableDriver *driver = DKVideoSwitchDriverForTable(table, YES);
     [driver startTransitionFromY:startY
                              toY:offset.y
                     fixedXOffset:offset.x
                        startedAt:CACurrentMediaTime()
-                    effectiveDur:DKVideoSwitchReleaseDuration(duration, deltaY, CGRectGetHeight(table.bounds))
+                    effectiveDur:effDur
+                    initialSlope:DKVideoSwitchResolveInitialSlope(0.0, (double)deltaY, effDur, 1)
                   isProgrammatic:YES
                         delegate:table.delegate];
     return YES;
@@ -1013,7 +1125,7 @@ BOOL DKVideoSwitchSpeedInterceptOffset(UITableView *table, CGPoint offset, BOOL 
         if ([table respondsToSelector:@selector(inUpdating)] && [table inUpdating]) return NO;
         return fabs(offset.y - table.contentOffset.y) > 0.01;
     }
-    if (driver.caughtByTouch || (driver.animating && (driver.internalSettingOffset || !driver.programmaticCall))) return YES;
+    if ([driver hasActiveTouchCatch] || (driver.animating && (driver.internalSettingOffset || !driver.programmaticCall))) return YES;
     if (!DKCustomVideoSwitchSpeedEnabled() || !DKVideoSwitchIsEligiblePagingTable(table, table.delegate)) return NO;
     return DKVideoSwitchStartProgrammatic(table, offset);
 }
@@ -1021,7 +1133,7 @@ BOOL DKVideoSwitchSpeedInterceptOffset(UITableView *table, CGPoint offset, BOOL 
 BOOL DKVideoSwitchSpeedInterceptRow(UITableView *table, NSIndexPath *path) {
     if (!NSThread.isMainThread) return NO;
     DKVideoSwitchTableDriver *driver = DKVideoSwitchDriverForTable(table, NO);
-    if (driver.caughtByTouch || (driver.animating && (driver.internalSettingOffset || !driver.programmaticCall))) return YES;
+    if ([driver hasActiveTouchCatch] || (driver.animating && (driver.internalSettingOffset || !driver.programmaticCall))) return YES;
     if (!path || !DKCustomVideoSwitchSpeedEnabled() || !DKVideoSwitchIsEligiblePagingTable(table, table.delegate)
         || path.section < 0 || path.section >= table.numberOfSections
         || path.row < 0 || path.row >= [table numberOfRowsInSection:path.section]) return NO;

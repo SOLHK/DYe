@@ -18,6 +18,7 @@ static char kDKAdjustBasePresentationAlphaKey;
 static char kDKAdjustAppliedPresentationAlphaKey;
 static char kDKAdjustPresentationOwnersKey;
 static char kDKAdjustSmartCollapsedKey;
+static char kDKAdjustRowRemovedKey;
 static char kDKHeldLeaf;
 static char kDKAdjustBaseTransformKey;
 static char kDKAdjustAppliedTransformKey;
@@ -138,6 +139,17 @@ void DKAdjustSetSmartCollapsed(UIView *view, BOOL collapsed) {
 
 BOOL DKAdjustIsSmartCollapsed(UIView *view) {
     return view && objc_getAssociatedObject(view, &kDKAdjustSmartCollapsedKey) != nil;
+}
+
+void DKAdjustSetRowRemoved(UIView *view, BOOL removed) {
+    if (!view) return;
+    objc_setAssociatedObject(view, &kDKAdjustRowRemovedKey,
+                             removed ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (removed) DKAdjustSetDockTranslation(view, 0.0);
+}
+
+BOOL DKAdjustIsRowRemoved(UIView *view) {
+    return view && objc_getAssociatedObject(view, &kDKAdjustRowRemovedKey) != nil;
 }
 
 CGFloat DKAdjustLayoutAlpha(UIView *view) {

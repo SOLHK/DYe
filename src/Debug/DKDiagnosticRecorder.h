@@ -48,6 +48,14 @@ void DKDiagnosticRecordVideoEvent(NSString * _Nonnull event, NSString * _Nullabl
 /// 记录一条 HDR 状态或余量变化事件。
 void DKDiagnosticRecordHDREvent(NSString * _Nonnull event, NSDictionary * _Nullable fields);
 
+/// 更新最近已知的主线程活跃页面与交互面包屑（允许看门狗队列在主线程卡死时无阻塞读取）。
+void DKDiagnosticUpdateLiveBreadcrumb(NSString * _Nullable topVC, NSString * _Nullable action);
+NSString * _Nonnull DKDiagnosticLastKnownTopVC(void);
+
+/// 在任意队列（含主线程卡死时的后台看门狗队列）安全拷贝最近诊断尾部快照，不触碰 UIKit。
+NSDictionary * _Nonnull DKDiagnosticCopyRecentContextSnapshot(NSUInteger maxLinesPerStream);
+uint64_t DKDiagnosticTotalEventSequence(void);
+
 /// 供导出器在打包时拉取完整无截断数据。
 NSString * _Nonnull DKDiagnosticNetworkJSONL(void);
 NSDictionary * _Nonnull DKDiagnosticNetworkSummary(void);

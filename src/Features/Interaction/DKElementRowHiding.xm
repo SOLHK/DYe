@@ -11,6 +11,7 @@
 #import "DKInfoAppearance.h"
 #import "DKInteractionAppearance.h"
 #import "DKPlaybackClean.h"
+#import "DKViewAdjust.h"
 #import <objc/runtime.h>
 
 static char kDKRowHostHiddenKey;
@@ -41,6 +42,7 @@ void DKElementRowSync(UIView *row) {
     BOOL remove = DKElementRowShouldRemove(self);
     objc_setAssociatedObject(self, &kDKRowHostHiddenKey, @(hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(self, &kDKRowRemovedKey, remove ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    DKAdjustSetRowRemoved(self, remove);
     %orig(hidden || remove);
 }
 

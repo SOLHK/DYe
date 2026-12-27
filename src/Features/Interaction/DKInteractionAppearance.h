@@ -17,6 +17,8 @@
 extern "C" {
 #endif
 
+/// 右侧互动栈布局前同步移除行显隐，确保 UIStackView 单次排布即收拢占位。
+void DKInteractionAppearancePrepareStack(AWEElementStackView *stack);
 /// 右侧互动栈布局后应用外观；不是右侧栈时直接返回。由元素栈的统一布局入口调用。
 void DKInteractionAppearanceApplyStack(AWEElementStackView *stack);
 void DKInteractionAppearanceRestoreSmartStack(AWEElementStackView *stack);

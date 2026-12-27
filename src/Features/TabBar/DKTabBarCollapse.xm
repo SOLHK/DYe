@@ -945,7 +945,8 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
         BOOL driveDock = NO;
         if (dockReady) {
             if (dockUsesTT) {
-                CGFloat ttStartY = location.y - (CGFloat)DKDockLimit(currentTranslation.y, -36.0, 36.0);
+                // Keep only a 4pt unlock lead so fast flicks never teleport 0 -> 0.36 on frame 1.
+                CGFloat ttStartY = location.y - (CGFloat)DKDockLimit(currentTranslation.y, -4.0, 4.0);
                 driveDock = handoffTT ? YES : DKCollapseDockBeginTikTokDrag(dockIsIns, ttStartY);
             } else {
                 driveDock = handoffDock ? YES : DKCollapseDockBeginFeedDrag(dockIsIns, origin, &caughtDock);
@@ -1182,7 +1183,7 @@ static void DKTopFeedSubmitPanSample(DKFeedPanState *state, DKFeedPanDecision de
         CGPoint origin = location;
         origin.x -= currentTranslation.x;
         origin.y -= currentTranslation.y;
-        CGFloat ttStartY = location.y - (CGFloat)DKDockLimit(currentTranslation.y, -36.0, 36.0);
+        CGFloat ttStartY = location.y - (CGFloat)DKDockLimit(currentTranslation.y, -4.0, 4.0);
         BOOL driveDock = dockUsesTT
             ? DKCollapseDockBeginTikTokDrag(dockIsIns, ttStartY)
             : DKCollapseDockBeginFeedDrag(dockIsIns, origin, &caughtDock);

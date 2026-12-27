@@ -200,6 +200,8 @@ static void DKInsDockScheduleSiriaiLineFadeIfNeeded(void) {
 }
 
 static BOOL gInsPublishedDockExact = NO;
+static double gInsLastPublishedTikTokMacroP = -10.0;
+static CGSize gInsLastPublishedDockSize = {0.0, 0.0};
 
 static void DKInsDockPublishTopIfChanged(BOOL exact) {
     UIWindow *window = gInsDockView.window;
@@ -207,8 +209,17 @@ static void DKInsDockPublishTopIfChanged(BOOL exact) {
         gInsPublishedDockWindow = window;
         gInsPublishedDockTop = CGFLOAT_MAX;
         gInsPublishedDockExact = NO;
+        gInsLastPublishedTikTokMacroP = -10.0;
     }
     if (!window || gInsDockNativeCover || !gInsDockView) return;
+    CGSize dockSize = gInsDockView.bounds.size;
+    if (!exact && DKInsDockUsesTikTok() && gInsPublishedDockTop < CGFLOAT_MAX * 0.5) {
+        double macroP01 = DKTikTokClamp(gInsDockProgress, 0.0, 1.0);
+        if (fabs(macroP01 - gInsLastPublishedTikTokMacroP) < 5e-4
+            && CGSizeEqualToSize(dockSize, gInsLastPublishedDockSize)) {
+            return;
+        }
+    }
     CGRect capInWin = [gInsDockView convertRect:[gInsDockView layoutCapsuleFrameInSelf] toView:window];
     if (CGRectIsEmpty(capInWin)) return;
     CGFloat top = CGRectGetMinY(capInWin);
@@ -218,6 +229,10 @@ static void DKInsDockPublishTopIfChanged(BOOL exact) {
     BOOL same = exact ? (fabs(top - gInsPublishedDockTop) < 1e-4) : (fabs(top - gInsPublishedDockTop) < stepQuantum);
     BOOL shouldPublish = !same || (exact && !gInsPublishedDockExact);
     gInsPublishedDockExact = exact;
+    gInsLastPublishedDockSize = dockSize;
+    if (DKInsDockUsesTikTok()) {
+        gInsLastPublishedTikTokMacroP = DKTikTokClamp(gInsDockProgress, 0.0, 1.0);
+    }
     if (!shouldPublish) return;
     CGFloat prevTop = gInsPublishedDockTop;
     gInsPublishedDockTop = top;
