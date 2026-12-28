@@ -79,13 +79,13 @@ static void DKVisitNativeTabBar(UIView *tabBar, DKHDRVisitor visit, unsigned dep
     if (depth > 6 || !DKVisible(tabBar)) return;
     if ([tabBar isKindOfClass:UILabel.class]) {
         UILabel *lbl = (UILabel *)tabBar;
-        if (lbl.text.length > 0) visit(lbl, nil, DKHDRDock);
+        if (lbl.text.length > 0) visit(lbl, nil, DKHDRDockText);
         return;
     }
     if ([tabBar isKindOfClass:UIImageView.class]) {
         UIImageView *iv = (UIImageView *)tabBar;
         if (iv.image && CGRectGetWidth(iv.bounds) <= 64.0 && CGRectGetHeight(iv.bounds) <= 64.0) {
-            visit(iv, nil, DKHDRDock);
+            visit(iv, nil, DKHDRDockIcons);
         }
         return;
     }

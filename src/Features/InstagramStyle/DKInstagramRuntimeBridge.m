@@ -59,7 +59,6 @@ static NSUInteger gInsHitAuthorProfile = 0;
 static NSUInteger gInsHitMusicDetail = 0;
 static NSString *gInsLastRepostMethod = @"none";
 static NSString *gInsLastFollowMethod = @"none";
-static NSString *gInsLastSearchMethod = @"none";
 static NSString *gInsLastHomeSource = @"none";
 static NSString *gInsLastMusicMethod = @"none";
 static NSString *gInsLastMoreSheetMethod = @"none";
@@ -145,21 +144,18 @@ static UIViewController *DKInsFindChildVCOfClass(UIViewController *root, Class c
     if (!root || !cls) return nil;
     if ([root isKindOfClass:cls]) return root;
     if (maxDepth == 0) return nil;
+    NSArray<UIViewController *> *stack = nil;
     if ([root isKindOfClass:UINavigationController.class]) {
-        UINavigationController *nav = (UINavigationController *)root;
-        for (UIViewController *vc in nav.viewControllers) {
-            UIViewController *found = DKInsFindChildVCOfClass(vc, cls, maxDepth - 1);
-            if (found) return found;
-        }
+        stack = ((UINavigationController *)root).viewControllers;
+    } else if ([root isKindOfClass:UITabBarController.class]) {
+        stack = ((UITabBarController *)root).viewControllers;
     }
-    if ([root isKindOfClass:UITabBarController.class]) {
-        UITabBarController *tabs = (UITabBarController *)root;
-        for (UIViewController *vc in tabs.viewControllers) {
-            UIViewController *found = DKInsFindChildVCOfClass(vc, cls, maxDepth - 1);
-            if (found) return found;
-        }
+    for (UIViewController *vc in stack) {
+        UIViewController *found = DKInsFindChildVCOfClass(vc, cls, maxDepth - 1);
+        if (found) return found;
     }
     for (UIViewController *child in root.childViewControllers) {
+        if (stack && [stack indexOfObjectIdenticalTo:child] != NSNotFound) continue;
         UIViewController *found = DKInsFindChildVCOfClass(child, cls, maxDepth - 1);
         if (found) return found;
     }
@@ -330,14 +326,17 @@ UITabBarController *DKInsFindActiveTabBarController(void) {
     return (UITabBarController *)DKInsFindChildVCOfClass(root, UITabBarController.class, 4);
 }
 
-UIView *DKInsFindActiveDouyinTabBar(void) {
-    UITabBarController *tabs = DKInsFindActiveTabBarController();
+static UIView *DKInsDouyinBarForController(UITabBarController *tabs) {
     if (!tabs) return nil;
     id aweBar = DKInsSafeValue(tabs, @"awe_tabBar");
     if ([aweBar isKindOfClass:UIView.class]) return aweBar;
     Class barCls = NSClassFromString(@"AWENormalModeTabBar");
     if (barCls && [tabs.tabBar isKindOfClass:barCls]) return tabs.tabBar;
     return barCls ? DKInsFindViewOfClass(tabs.viewIfLoaded, barCls, 6) : tabs.tabBar;
+}
+
+UIView *DKInsFindActiveDouyinTabBar(void) {
+    return DKInsDouyinBarForController(DKInsFindActiveTabBarController());
 }
 
 static NSArray<UIView *> *DKInsTabBarButtons(UIView *douyinBar) {
@@ -351,12 +350,13 @@ static NSArray<UIView *> *DKInsTabBarButtons(UIView *douyinBar) {
 }
 
 static UIView *DKInsFindNativeTabButton(UIView *douyinBar, NSString *targetTabID, long long fallbackType) {
-    for (UIView *btn in DKInsTabBarButtons(douyinBar)) {
+    NSArray<UIView *> *buttons = DKInsTabBarButtons(douyinBar);
+    for (UIView *btn in buttons) {
         NSString *tid = DKTabBarButtonTabID(btn);
         if (targetTabID.length && [tid isEqualToString:targetTabID]) return btn;
     }
     if (fallbackType >= 0) {
-        for (UIView *btn in DKInsTabBarButtons(douyinBar)) {
+        for (UIView *btn in buttons) {
             NSNumber *type = DKInsSafeValue(btn, @"type");
             if ([type isKindOfClass:NSNumber.class] && type.longLongValue == fallbackType) return btn;
         }
@@ -366,7 +366,7 @@ static UIView *DKInsFindNativeTabButton(UIView *douyinBar, NSString *targetTabID
 
 static BOOL DKInsClickNativeTab(NSString *tabID, long long fallbackType) {
     UITabBarController *tabs = DKInsFindActiveTabBarController();
-    UIView *bar = DKInsFindActiveDouyinTabBar();
+    UIView *bar = DKInsDouyinBarForController(tabs);
     if (!tabs || !bar) return NO;
     UIView *button = DKInsFindNativeTabButton(bar, tabID, fallbackType);
     if (!button) return NO;
@@ -1610,10 +1610,7 @@ BOOL DKInsRouteToNotifications(void) {
 BOOL DKInsRouteToSearch(void) {
     // 统一经由全局上下文搜索路由器 DKContextSearchRouter 按当前可见页面触发对应原生搜索。
     BOOL ok = DKContextSearchTrigger();
-    if (ok) {
-        gInsHitSearch++;
-        gInsLastSearchMethod = DKContextSearchDiagnostics();
-    }
+    if (ok) gInsHitSearch++;
     return ok;
 }
 

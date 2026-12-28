@@ -121,7 +121,8 @@ static NSHashTable<AWEElementStackView *> *gInsRightStacks;
     if (!animated && sameModel && _countLabel.text.length > 0) {
         return;
     }
-    if (awemeID.length) _lastAwemeID = [awemeID copy];
+    if (!sameModel && _lastAwemeID.length) [_iconView stopAnimationsAndRestoreStatic];
+    _lastAwemeID = [awemeID copy];
 
     BOOL active = NO;
     long long count = 0;

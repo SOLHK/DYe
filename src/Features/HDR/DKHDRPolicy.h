@@ -8,7 +8,8 @@ typedef enum {
     DKHDRFollow,
     DKHDRProgress,
     DKHDRTop,
-    DKHDRDock,
+    DKHDRDockIcons,
+    DKHDRDockText,
     DKHDRCount
 } DKHDRRole;
 

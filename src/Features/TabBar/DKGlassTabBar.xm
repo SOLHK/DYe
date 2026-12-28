@@ -62,10 +62,6 @@
 
 static NSString *const kDKGlassTikTokBarAnimKey = @"DYe.tt.bar";
 static NSString *const kDKGlassTikTokPlusAnimKey = @"DYe.tt.plus";
-static NSString *const kDKGlassTikTokBtnAnimKey = @"DYe.tt.btn";
-static NSString *const kDKGlassTikTokCapOpAnimKey = @"DYe.tt.capOp";
-static NSString *const kDKGlassTikTokCapTfAnimKey = @"DYe.tt.capTf";
-static NSString *const kDKGlassTikTokBadgeOpAnimKey = @"DYe.tt.badgeOp";
 
 // 依赖的抖音/UIKit 私有符号集中在此，抖音改名时只改这里。
 static NSString *const kDKBadgeContainerClass = @"AWENormalModeTabBarBadgeContainerView";
@@ -134,22 +130,17 @@ static DKDockMotion gDockMotion;
 static DKTikTokContinuousState gGlassTikTokCont;
 static BOOL gGlassTikTokSpringInit = NO;
 static BOOL gGlassTikTokOwned = NO;
-static UIViewPropertyAnimator *gGlassTikTokBarAnimator = nil;
-static UIViewPropertyAnimator *gGlassTikTokPlusAnimator = nil;
-static NSUInteger gGlassTikTokAnimGen = 0;
 static BOOL gGlassTikTokHasLastPose = NO;
 static double gGlassTikTokLastP = 0.0, gGlassTikTokLastV = 0.0, gGlassTikTokLastD = 0.0, gGlassTikTokLastF = 0.0;
 static CGSize gGlassTikTokLastRestSize = CGSizeZero;
 static BOOL gGlassTikTokLastCap = NO, gGlassTikTokLastHideDot = NO;
-static BOOL gSiriaiBreathing = NO;
-static NSString *const kDKSiriaiBreathAnimKey = @"dk.siriai.breath";
 static CGFloat gFeedDragTarget = 0.0;
 static CFTimeInterval gFeedLastFrame;
 static CGFloat gFeedOvertravel;
 // A grab between display frames samples the pose that Core Animation is displaying.
 static DKDisplayedDock2D gPreviousDockPose, gLastDockPose;
 static DKDockFrame gSubmittedDockFrame;
-static CGFloat gSubmittedMaterial, gSubmittedBreath;
+static CGFloat gSubmittedMaterial;
 static CGFloat gPublishedDockTop = CGFLOAT_MAX;
 static BOOL gPublishedDockExact;
 static __weak UIWindow *gPublishedDockWindow;
@@ -202,7 +193,6 @@ static __weak AWENormalModeTabBar *gDouyinBar = nil;
 static BOOL gNativeCoverActive = NO;
 static UIView *gGlassTransitionSnapshotView = nil;
 static BOOL gGlassCapturingSnapshot = NO;
-static void DKGlassStopSiriaiBreath(void);
 static void DKGlassClearTikTokSpringAnimations(void);
 static void DKGlassEndTikTokRelease(void);
 static void DKGlassApplyTikTokContinuousPose(double progress, double velocity, double deform, double flex);
@@ -359,7 +349,6 @@ static void DKGlassSyncNativeCover(AWENormalModeTabBar *bar) {
                 [gSiriaiMinimumFill removeFromSuperlayer];
                 DKTabBarCollapseResetFeedGesture();
                 DKGlassResetDirectPan();
-                DKGlassStopSiriaiBreath();
                 DKGlassClearTikTokOptics();
                 DKGlassClearTikTokSpringAnimations();
                 DKTikTokContinuousReset(&gGlassTikTokCont, gFeedCompact ? 1 : 0);
@@ -1061,11 +1050,14 @@ static UIImage *DKGlassTitleImage(NSString *title, UIColor *color) {
 
     UIGraphicsImageRendererFormat *format = UIGraphicsImageRendererFormat.preferredFormat;
     format.opaque = NO;
+    format.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
     UIImage *image = [[[UIGraphicsImageRenderer alloc] initWithSize:size format:format]
         imageWithActions:^(__unused UIGraphicsImageRendererContext *context) {
             [title drawAtPoint:CGPointZero withAttributes:attributes];
         }];
-    return [image imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    image = [image imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    DKHDRMarkDockCaption(image, 0);
+    return image;
 }
 
 // 「图标+文字」：图标在上、10pt 文字在下合成一张图，交给系统当图标居中；文字宽度同样受邻项间距限制。
@@ -1088,13 +1080,16 @@ static UIImage *DKGlassIconCaptionImage(UIImage *icon, NSString *title, UIColor 
 
     UIGraphicsImageRendererFormat *format = UIGraphicsImageRendererFormat.preferredFormat;
     format.opaque = NO;
+    format.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
     UIImage *image = [[[UIGraphicsImageRenderer alloc] initWithSize:size format:format]
         imageWithActions:^(__unused UIGraphicsImageRendererContext *context) {
             [icon drawInRect:CGRectMake((width - side) / 2.0, 0, side, side)];
             [title drawWithRect:CGRectMake(0, side + kDKItemIconTextGap, width, textHeight)
                         options:NSStringDrawingUsesLineFragmentOrigin attributes:attributes context:nil];
         }];
-    return [image imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    image = [image imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    DKHDRMarkDockCaption(image, side + kDKItemIconTextGap);
+    return image;
 }
 
 // 按底栏样式出一张 item 图，颜色烤进图里（悬浮 provider 不采纳 tint）。表外 tabID 回落标题图。
@@ -1211,7 +1206,7 @@ static void DKGlassSyncPlusIcon(UIView *button) {
 @end
 
 static BOOL DKGlassFeedHasNonRestState(void) {
-    return gFeedCompact || gFeedFollowing || gSiriaiBreathing || fabs(gFeedProgress) > 1e-4
+    return gFeedCompact || gFeedFollowing || fabs(gFeedProgress) > 1e-4
         || (DKGlassUsesTikTok() && gGlassTikTokSpringInit
             && (gGlassTikTokCont.dragging || gGlassTikTokCont.active))
         || (gFeedDisplayLink && !gFeedDisplayLink.paused);
@@ -1396,15 +1391,18 @@ static void DKGlassCollectNativeBadgeSubviews(UIView *root, NSUInteger depth) {
 // 120Hz 运动帧仅遍历已缓存的角标节点并按阈值跳过无变化帧，纯 CALayer.opacity 避免每帧隐藏切换与 UIKit 布局失效。
 static void DKGlassApplyCachedBadgeAlpha(CGFloat badgeAlpha, BOOL force) {
     if (!gCachedNativeBadges || gCachedNativeBadges.count == 0) return;
-    if (!force && fabs(badgeAlpha - gLastAppliedBadgeAlpha) < 0.004) return;
+    BOOL endpoint = badgeAlpha == 0.0 || badgeAlpha == 1.0;
+    if (!force && (endpoint ? badgeAlpha == gLastAppliedBadgeAlpha : fabs(badgeAlpha - gLastAppliedBadgeAlpha) < 0.004)) return;
     gLastAppliedBadgeAlpha = badgeAlpha;
     float op = (float)fmax(0.0, fmin(1.0, badgeAlpha));
     for (UIView *sub in gCachedNativeBadges.allObjects) {
         if (sub.isHidden) sub.hidden = NO;
         CALayer *layer = sub.layer;
-        [layer removeAnimationForKey:@"position"];
-        [layer removeAnimationForKey:@"bounds"];
-        if (fabsf(layer.opacity - op) > 0.004f) layer.opacity = op;
+        if (force) {
+            [layer removeAnimationForKey:@"position"];
+            [layer removeAnimationForKey:@"bounds"];
+        }
+        if ((force || endpoint) ? layer.opacity != op : fabsf(layer.opacity - op) > 0.004f) layer.opacity = op;
     }
 }
 
@@ -1453,6 +1451,7 @@ static void DKGlassSyncBadges(void) {
                 DKGlassCollectNativeBadgeSubviews(gBar, 0);
                 gCachedBadgeScanSig = [sig copy];
                 gCachedBadgeBar = gBar;
+                gLastAppliedBadgeAlpha = -1.0;
                 gGlassTikTokHasLastPose = NO;
             }
             BOOL tikTokAnimating = DKGlassUsesTikTok() && gGlassTikTokOwned
@@ -1802,6 +1801,7 @@ static UIView *DKGlassFindKind(UIView *root, Class cls) {
 @end
 
 static NSArray<DKFeedDockItemView *> *gFeedDockItems = nil;
+static BOOL gFeedHasCaption = NO;
 static char kDKFeedDockItemKey;
 
 static void DKGlassSyncFeedCaptionColors(void) {
@@ -1812,7 +1812,7 @@ static void DKGlassSyncFeedCaptionColors(void) {
         UILabel *caption = part.caption;
         if (!caption || caption.hidden || part.itemIndex >= items.count) continue;
         UIColor *ink = DKGlassItemInk(items[part.itemIndex] == selectedItem, DKGlassSelectedInkTitle);
-        if (![caption.textColor isEqual:ink]) caption.textColor = ink;
+        if (!DKHDRMatchesBaseInk(caption.textColor, ink)) caption.textColor = ink;
     }
 }
 
@@ -2098,6 +2098,7 @@ static void DKGlassPrepareFeedItems(UIView *platter, NSMutableArray<UIView *> *b
     NSArray<UITabBarItem *> *items = gBar.items;
     BOOL rtl = gBar.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft;
     BOOL showCaption = DKGlassItemStyle() != DKTabBarStyleIcon;
+    BOOL hasCaption = NO;
     NSMutableArray<DKFeedDockItemView *> *views = [NSMutableArray array];
     NSInteger column = -1;
     CGFloat lastX = -CGFLOAT_MAX;
@@ -2115,6 +2116,7 @@ static void DKGlassPrepareFeedItems(UIView *platter, NSMutableArray<UIView *> *b
         id tabID = index < gItemTabIDs.count ? gItemTabIDs[index] : NSNull.null;
         BOOL captionWanted = showCaption && [tabID isKindOfClass:NSString.class] && DKTabBarHasIcon(tabID);
 
+        hasCaption |= captionWanted;
         if (part.icon != icon) part.icon = icon;
         part.itemIndex = index;
         part.gripX = (x - CGRectGetMinX(platter.bounds)) / MAX(1.0, CGRectGetWidth(platter.bounds));
@@ -2134,14 +2136,17 @@ static void DKGlassPrepareFeedItems(UIView *platter, NSMutableArray<UIView *> *b
         }
         UILabel *caption = part.caption;
         if (caption) {
-            if (caption.hidden == captionWanted) caption.hidden = !captionWanted;
+            if (caption.hidden == captionWanted) {
+                caption.hidden = !captionWanted;
+                gGlassTikTokHasLastPose = NO;
+            }
             if (!captionWanted) {
                 if (fabs(caption.alpha - 1.0) > 1e-4) caption.alpha = 1.0;
                 if (!CGAffineTransformIsIdentity(caption.transform)) caption.transform = CGAffineTransformIdentity;
             }
             if (![caption.text isEqualToString:item.accessibilityLabel]) caption.text = item.accessibilityLabel;
             UIColor *ink = DKGlassItemInk(item == gBar.selectedItem, DKGlassSelectedInkTitle);
-            if (![caption.textColor isEqual:ink]) caption.textColor = ink;
+            if (!DKHDRMatchesBaseInk(caption.textColor, ink)) caption.textColor = ink;
             CGFloat maxCaptionWidth = MIN(kDKTitleMaxWidth, CGRectGetWidth(button.bounds) - 6.0);
             if (minPitch < CGFLOAT_MAX) {
                 maxCaptionWidth = MIN(maxCaptionWidth, minPitch - 6.0);
@@ -2159,6 +2164,7 @@ static void DKGlassPrepareFeedItems(UIView *platter, NSMutableArray<UIView *> *b
         if (gGlassTikTokCont.releaseTime > 0) DKGlassClearTikTokSpringAnimations();
         gGlassTikTokHasLastPose = NO;
     }
+    gFeedHasCaption = hasCaption;
     gFeedDockItems = views;
 }
 
@@ -2203,25 +2209,28 @@ static void DKGlassApplyFeedItemsExplicit(CGFloat sx, CGFloat sy, CGFloat glyphS
     text3D.m42 = captionLocalY;
     float iconOp = (float)fmax(0.0, fmin(1.0, contentAlpha));
     float capOp = (float)fmax(0.0, fmin(1.0, captionAlpha));
+    CATransform3D contents = CATransform3DMakeScale(safeGlyph / safeSx, safeGlyph / safeSy, 1);
+    CGFloat lagBaseX = (CGFloat)gDockMotion.frame.iconLagX / MAX(0.001, safeSx * gFeedBaseScaleX);
+    CGFloat lagBaseY = iconMicroFollowY / MAX(0.001, safeSy * gFeedBaseScaleY);
     for (DKFeedDockItemView *part in gFeedDockItems) {
         UILabel *caption = part.caption;
         BOOL hasCaption = caption && !caption.hidden;
         CALayer *layer = part.buttonLayer;
-        CATransform3D contents = CATransform3DMakeScale(safeGlyph / safeSx, safeGlyph / safeSy, 1);
         CGFloat baseY = hasCaption ? (iconBaseY * contents.m22) : 0.0;
         CGFloat weight = 1.0 - 0.45 * MIN(1.0, fabs(part.gripX - gDockMotion.frame.originX));
-        CGFloat lagY = weight * iconMicroFollowY / MAX(0.001, safeSy * gFeedBaseScaleY);
-        CGFloat lagX = weight * (CGFloat)gDockMotion.frame.iconLagX / MAX(0.001, safeSx * gFeedBaseScaleX);
-        CGFloat top = (part.iconMidY - part.iconHalfHeight) * contents.m22 + baseY;
-        CGFloat bottom = (part.iconMidY + part.iconHalfHeight) * contents.m22 + baseY;
-        if (hasCaption && captionAlpha > 0.01) {
-            CGFloat halfText = CGRectGetHeight(caption.bounds) * safeRelScale * 0.5;
-            top = MIN(top, (captionLocalY - halfText) * contents.m22 + baseY);
-            bottom = MAX(bottom, (captionLocalY + halfText) * contents.m22 + baseY);
+        contents.m41 = MAX(-4.5, MIN(4.5, weight * lagBaseX));
+        contents.m42 = baseY;
+        // With zero vertical lag the clip interval always contains the requested offset (0).
+        if (lagBaseY != 0.0) {
+            CGFloat top = (part.iconMidY - part.iconHalfHeight) * contents.m22 + baseY;
+            CGFloat bottom = (part.iconMidY + part.iconHalfHeight) * contents.m22 + baseY;
+            if (hasCaption && captionAlpha > 0.01) {
+                CGFloat halfText = CGRectGetHeight(caption.bounds) * safeRelScale * 0.5;
+                top = MIN(top, (captionLocalY - halfText) * contents.m22 + baseY);
+                bottom = MAX(bottom, (captionLocalY + halfText) * contents.m22 + baseY);
+            }
+            contents.m42 += DKDockClipContentLag(CGRectGetHeight(layer.bounds), top, bottom, weight * lagBaseY);
         }
-        // 双轴惯性滞后仅写入按钮视觉子层矩阵，UIButton 实际命中边界丝毫不动。
-        contents.m41 = MAX(-4.5, MIN(4.5, lagX));
-        contents.m42 = baseY + DKDockClipContentLag(CGRectGetHeight(layer.bounds), top, bottom, lagY);
         if (layer && (exact ? !CATransform3DEqualToTransform(layer.sublayerTransform, contents)
                             : !DKGlassTransform3DNear(layer.sublayerTransform, contents))) {
             layer.sublayerTransform = contents;
@@ -2284,38 +2293,8 @@ static CGFloat DKGlassFeedRestTarget(BOOL compact) {
 static void DKGlassStartFeedDisplayLink(void);
 static void DKGlassPrepareFeedDisplayLink(void);
 
-static double gSiriaiBreathTakeoverScale = 1.0;
 static BOOL gFeedBarInteractive = YES;
 static BOOL gFeedCameraInteractive = YES;
-
-static void DKGlassStopSiriaiBreath(void) {
-    if (!gSiriaiBreathing) return;
-    if (gSiriaiMinimumFill && [gSiriaiMinimumFill animationForKey:kDKSiriaiBreathAnimKey]) {
-        CALayer *presentation = gSiriaiMinimumFill.presentationLayer;
-        float modelOpacity = gSiriaiMinimumFill.opacity;
-        if (presentation && isfinite(presentation.opacity) && modelOpacity > 1e-4f) {
-            double scale = DKSiriaiBreathTakeoverScale(modelOpacity, presentation.opacity);
-            gSiriaiBreathTakeoverScale = scale;
-            float snapped = (float)fmax(0.0, fmin(1.0, modelOpacity * scale));
-            [CATransaction begin];
-            [CATransaction setDisableActions:YES];
-            gSiriaiMinimumFill.opacity = snapped;
-            [gSiriaiMinimumFill removeAnimationForKey:kDKSiriaiBreathAnimKey];
-            [CATransaction commit];
-        } else {
-            [gSiriaiMinimumFill removeAnimationForKey:kDKSiriaiBreathAnimKey];
-            gSiriaiBreathTakeoverScale = 1.0;
-        }
-    }
-    gSiriaiBreathing = NO;
-}
-
-// 保持短线静息态沉稳通透，取消不必要的周期性闪烁呼吸动画。
-static void DKGlassSyncSiriaiBreath(BOOL eligible, float baseOpacity) {
-    (void)eligible;
-    (void)baseOpacity;
-    DKGlassStopSiriaiBreath();
-}
 
 static NSUInteger gScheduledSiriaiFadeTicket = 0;
 static BOOL gGlassSyncingSiriaiPeer = NO;
@@ -2328,7 +2307,6 @@ void DKGlassTabBarSyncSiriaiLineFade(BOOL fading) {
         if (!gSiriaiHidesLine || !gFeedCompact || gFeedFollowing || gSiriaiFadingLine) return;
         gSiriaiFadeGeneration++;
         gScheduledSiriaiFadeTicket = 0;
-        DKGlassStopSiriaiBreath();
         gSiriaiFadingLine = YES;
         DKGlassStartFeedDisplayLink();
     } else {
@@ -2344,7 +2322,6 @@ static NSUInteger gScheduledSiriaiFadeSession = 0;
 static NSUInteger gFeedFinishFlushGeneration = 0;
 
 static void DKGlassScheduleSiriaiFade(void) {
-    gSiriaiHidesLine = DKPrefBool(DKKeySiriaiHideLine);
     if (!gSiriaiHidesLine || !gFeedCompact || gFeedFollowing || gSiriaiFadingLine || gNativeCoverActive) return;
     if (gSiriaiMaterialProgress >= DKSiriaiHiddenProgress - 0.001) return;
     if (gScheduledSiriaiFadeTicket != 0 && gScheduledSiriaiFadeTicket == gSiriaiFadeGeneration
@@ -2361,7 +2338,6 @@ static void DKGlassScheduleSiriaiFade(void) {
                                             gFeedFollowing ? 1 : 0, gSiriaiHidesLine ? 1 : 0, gFeedCompact ? 1 : 0)) {
             return;
         }
-        DKGlassStopSiriaiBreath();
         gSiriaiFadingLine = YES;
         DKGlassStartFeedDisplayLink();
         if (!gGlassSyncingSiriaiPeer) {
@@ -2389,8 +2365,6 @@ static void DKGlassApplySiriaiSurface(DKSiriaiLiquidGeometry shape, BOOL exact) 
 
     float rawFill = (float)fmax(0.0, fmin(1.0, shape.whiteAmount * shape.surfaceAlpha));
     if (rawFill <= 0.0005f) {
-        DKGlassStopSiriaiBreath();
-        gSiriaiBreathTakeoverScale = 1.0;
         if (gSiriaiMinimumFill && gSiriaiMinimumFill.opacity != 0.0f) gSiriaiMinimumFill.opacity = 0.0f;
         return;
     }
@@ -2421,12 +2395,8 @@ static void DKGlassApplySiriaiSurface(DKSiriaiLiquidGeometry shape, BOOL exact) 
     if (fabs(gSiriaiMinimumFill.cornerRadius - radius) > 1e-3) gSiriaiMinimumFill.cornerRadius = radius;
     CGFloat border = MIN(0.5, shape.height * 0.16);
     if (fabs(gSiriaiMinimumFill.borderWidth - border) > 1e-3) gSiriaiMinimumFill.borderWidth = border;
-    if (gFeedFollowing || gSiriaiFadingLine || shape.whiteAmount < 0.95 || shape.surfaceAlpha < 0.95) {
-        DKGlassStopSiriaiBreath();
-    }
-    float fillAlpha = (float)fmax(0.0, fmin(1.0, rawFill * gSiriaiBreathTakeoverScale));
-    if (exact ? (gSiriaiMinimumFill.opacity != fillAlpha) : (fabsf(gSiriaiMinimumFill.opacity - fillAlpha) > 1e-4f)) {
-        gSiriaiMinimumFill.opacity = fillAlpha;
+    if (exact ? (gSiriaiMinimumFill.opacity != rawFill) : (fabsf(gSiriaiMinimumFill.opacity - rawFill) > 1e-4f)) {
+        gSiriaiMinimumFill.opacity = rawFill;
     }
 }
 
@@ -2435,7 +2405,7 @@ typedef struct {
     __weak CALayer *layer;
     CATransform3D base, applied;
 } DKDockLayerPose;
-static DKDockLayerPose gDockShellPose, gDockLensPose;
+static DKDockLayerPose gDockLensPose;
 
 // Compose only on sublayerTransform. UIKit retains its animated lens position,
 // size and transform when dragging horizontally between native tabs.
@@ -2458,33 +2428,36 @@ static void DKGlassSetMaterialTransform(DKDockLayerPose *slot, CALayer *layer, C
     slot->applied = layer.sublayerTransform;
 }
 
-static void DKGlassDeformMaterial(CGRect capsule, CGFloat sx, CGFloat sy) {
-    // 始终保持 gPlatter.layer.sublayerTransform 为恒等矩阵，彻底消除 iOS 26/27 UIGlassEffect 重投影掉帧；
-    // 非 SiriAI 模式同样保持 gDockLensCarrier 为恒等矩阵。
-    DKGlassSetMaterialTransform(&gDockShellPose, nil, CATransform3DIdentity);
-    if (gHostSide != DKTabBarCollapseSideSiriai || UIAccessibilityIsReduceMotionEnabled() || !gCachedPhysicsEnabled || !gPlatter) {
+static void DKGlassDeformMaterial(CGRect capsule, CGFloat sx, CGFloat sy, BOOL reduceMotion) {
+    // A vertical swipe needs no horizontal lens conversion. Keep UIKit in charge of the platter.
+    DKDockFrame f = gDockMotion.frame;
+    CGFloat visible = MIN(1.0, MAX(0.0, (CGRectGetHeight(capsule) - 8.0) / 18.0));
+    if (gHostSide != DKTabBarCollapseSideSiriai || reduceMotion || visible == 0.0
+        || !gPlatter || !gDockLensCarrier || (f.pillLagX == 0.0 && f.pillLagY == 0.0)) {
         DKGlassSetMaterialTransform(&gDockLensPose, nil, CATransform3DIdentity);
         return;
     }
-    DKDockFrame f = gDockMotion.frame;
-    CGFloat h = CGRectGetHeight(capsule), w = CGRectGetWidth(gPlatter.bounds);
-    CGFloat xScale = MAX(0.001, sx * gFeedBaseScaleX);
-    CGFloat yScale = MAX(0.001, sy * gFeedBaseScaleY);
-    CGFloat visible = MIN(1.0, MAX(0.0, (h - 8.0) / 18.0));
     UIView *lens = gDockSelection;
-    CGFloat clearanceY = lens ? MAX(0.0, 0.5 * (CGRectGetHeight(gPlatter.bounds) - CGRectGetHeight(lens.bounds)) - 0.35) : 3.2;
-    CGFloat lagY = MAX(-clearanceY, MIN(clearanceY, visible * (CGFloat)(f.pillLagY * 1.20) / yScale));
-    CGRect lensInPlatter = (lens && lens.superview) ? [lens convertRect:lens.bounds toView:gPlatter] : CGRectZero;
-    double rawLagX = visible * (double)(f.pillLagX * 1.18) / xScale;
-    CGFloat lagX = (CGFloat)DKDockClampPillOffsetX(rawLagX, 0.0,
-                                                   CGRectGetMinX(lensInPlatter), CGRectGetMaxX(lensInPlatter),
-                                                   w, 0.65, 4.6);
+    CGFloat lagX = 0.0, lagY = 0.0;
+    if (f.pillLagY != 0.0) {
+        CGFloat yScale = MAX(0.001, sy * gFeedBaseScaleY);
+        CGFloat clearanceY = lens ? MAX(0.0, 0.5 * (CGRectGetHeight(gPlatter.bounds) - CGRectGetHeight(lens.bounds)) - 0.35) : 3.2;
+        lagY = MAX(-clearanceY, MIN(clearanceY, visible * (CGFloat)(f.pillLagY * 1.20) / yScale));
+    }
+    if (f.pillLagX != 0.0) {
+        CGFloat xScale = MAX(0.001, sx * gFeedBaseScaleX);
+        CGRect lensInPlatter = (lens && lens.superview) ? [lens convertRect:lens.bounds toView:gPlatter] : CGRectZero;
+        double rawLagX = visible * (double)(f.pillLagX * 1.18) / xScale;
+        lagX = (CGFloat)DKDockClampPillOffsetX(rawLagX, 0.0,
+                                              CGRectGetMinX(lensInPlatter), CGRectGetMaxX(lensInPlatter),
+                                              CGRectGetWidth(gPlatter.bounds), 0.65, 4.6);
+    }
     DKGlassSetMaterialTransform(&gDockLensPose, gDockLensCarrier, CATransform3DMakeTranslation(lagX, lagY, 0.0));
 }
 
 static void DKGlassApplyFeedFrame(CGRect capsule, CGFloat sx, CGFloat sy,
                                    CGPoint cameraCenter, CGFloat cameraScale,
-                                   CGFloat cameraAlpha, CGFloat iconAlpha, BOOL exact) {
+                                   CGFloat cameraAlpha, CGFloat iconAlpha, BOOL reduceMotion, BOOL exact) {
     CGFloat glassFraction = MIN(1.0, MAX(0.0, (capsule.size.height - 4.0) / 16.0));
     CGFloat shiftY = (CGFloat)gDockMotion.frame.shellY * glassFraction;
     CGFloat shiftX = (CGFloat)gDockMotion.frame.shellX * glassFraction;
@@ -2500,7 +2473,7 @@ static void DKGlassApplyFeedFrame(CGRect capsule, CGFloat sx, CGFloat sy,
         ? CGAffineTransformIdentity
         : CGAffineTransformMakeScale(gFeedBaseScaleX * sx, gFeedBaseScaleY * sy);
     DKGlassSetViewGeometry(gBar, barTransform, center, exact);
-    DKGlassDeformMaterial(capsule, sx, sy);
+    DKGlassDeformMaterial(capsule, sx, sy, reduceMotion);
     DKDisplayedDock2D pose = {
         gDockMotion.frame.progress, gDockMotion.frame.shellX, gDockMotion.frame.shellY,
         gBar.bounds.size.width * (gFeedBaseScaleX * sx), center.x, center.y
@@ -2544,7 +2517,6 @@ static void DKGlassApplyFeedFrame(CGRect capsule, CGFloat sx, CGFloat sy,
 static void DKGlassClearTikTokOptics(void) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    DKGlassSetMaterialTransform(&gDockShellPose, nil, CATransform3DIdentity);
     DKGlassSetMaterialTransform(&gDockLensPose, nil, CATransform3DIdentity);
     if (gBar && (gBar.layer.shadowOpacity > 0.0f || gBar.layer.shadowPath != NULL)) {
         gBar.layer.shadowOpacity = 0.0f;
@@ -2670,7 +2642,7 @@ static void DKGlassApplySiriaiMotion(CGFloat progress, BOOL exact, BOOL material
     [UIView performWithoutAnimation:^{
         if (!materialOnly) {
             DKGlassApplyFeedFrame(capsule, sx, sy, CGPointMake(x + shape.cameraX, y + shape.cameraY),
-                                  shape.cameraScale, shape.cameraAlpha, shape.iconAlpha, exact);
+                                  shape.cameraScale, shape.cameraAlpha, shape.iconAlpha, reduceMotion, exact);
         }
         DKGlassApplySiriaiSurface(shape, exact);
         DKAudioVisualizerSyncDockPose(gDouyinBar, gCapsuleFrame,
@@ -2710,7 +2682,6 @@ static void DKGlassApplyFeedMotionExact(CGFloat progress, BOOL exact) {
     gFeedProgress = geometry;
     gSubmittedDockFrame = gDockMotion.frame;
     gSubmittedMaterial = gSiriaiMaterialProgress;
-    gSubmittedBreath = gSiriaiBreathTakeoverScale;
     if (gHostSide == DKTabBarCollapseSideSiriai) {
         DKGlassApplySiriaiMotion(geometry, exact, NO);
         return;
@@ -2777,7 +2748,7 @@ static void DKGlassApplyFeedMotionExact(CGFloat progress, BOOL exact) {
         if (gBar && gBar.alpha != 1.0) gBar.alpha = 1.0;
         if (gDockLensCarrier && gDockLensCarrier.opacity != 1.0f) gDockLensCarrier.opacity = 1.0f;
         DKGlassApplyFeedFrame(capsule, shape.scaleX, shape.scaleY,
-                              CGPointMake(x + shape.cameraX, y + shape.cameraY), shape.cameraScale, 1.0, 1.0, exact);
+                              CGPointMake(x + shape.cameraX, y + shape.cameraY), shape.cameraScale, 1.0, 1.0, reduceMotion, exact);
         DKAudioVisualizerSyncDockPose(gDouyinBar, gCapsuleFrame,
                                       CGRectIsEmpty(gFeedCameraFrame) ? CGRectNull : gFeedCameraFrame,
                                       1.0, 1.0);
@@ -2932,7 +2903,6 @@ static void DKGlassLayoutGlass(AWENormalModeTabBar *douyinBar, NSUInteger refere
                 if (!DKGlassUsesTikTok() && DKDockMotionSetPhysicsEnabled(&gDockMotion, DKDockPhysicsEnabled())) {
                     gFeedProgress = gDockMotion.frame.progress;
                     gFeedOvertravel = 0.0;
-                    DKGlassStopSiriaiBreath();
                     DKGlassClearTikTokOptics();
                     if (!gDockMotion.frame.settled) DKGlassStartFeedDisplayLink();
                 }
@@ -3220,8 +3190,6 @@ static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, BOOL restoreNative) 
     gPendingTabDeadline = 0.0;
     gFastTap = nil;
     gFeedLastFrame = 0.0;
-    DKGlassStopSiriaiBreath();
-    gSiriaiBreathTakeoverScale = 1.0;
     gFeedBarInteractive = YES;
     gFeedCameraInteractive = YES;
     [gSiriaiMinimumFill removeFromSuperlayer];
@@ -3235,6 +3203,7 @@ static void DKGlassTeardown(AWENormalModeTabBar *douyinBar, BOOL restoreNative) 
     gFeedSessionGeneration++;
     gFeedCapsuleAtRest = CGRectZero;
     gFeedCameraAtRest = CGRectZero;
+    gFeedHasCaption = NO;
     gFeedDockItems = nil;
     [gGlassTransitionSnapshotView removeFromSuperview];
     gGlassTransitionSnapshotView = nil;
@@ -3670,8 +3639,7 @@ static void DKGlassUpdate(AWENormalModeTabBar *douyinBar) API_AVAILABLE(ios(26.0
             gFeedSelectedTab = selectedTab;
             gPagingFeedTable = nil;
             gPublishedDockTop = CGFLOAT_MAX;
-            // 切页时清理旧页面遗留的拖拽动量、拉伸与呼吸状态，保持新页面优雅展开；换底栏实例才瞬时复位。
-            DKGlassStopSiriaiBreath();
+            // 切页时清理旧页面遗留的拖拽动量与拉伸状态，保持新页面优雅展开；换底栏实例才瞬时复位。
             gSiriaiFadeGeneration++;
             gFeedSessionGeneration++;
             gSiriaiFadingLine = NO;
@@ -3749,10 +3717,10 @@ void DKGlassTabBarVisitHDRControls(DKHDRVisitor visit) {
     if (gFeedDockItems.count > 0) {
         for (DKFeedDockItemView *part in gFeedDockItems) {
             if (part.icon && !part.icon.isHidden && part.icon.alpha > 0.01) {
-                visit(part.icon, nil, DKHDRDock);
+                visit(part.icon, nil, DKHDRDockIcons);
             }
             if (part.caption && !part.caption.isHidden && part.caption.alpha > 0.01) {
-                visit(part.caption, nil, DKHDRDock);
+                visit(part.caption, nil, DKHDRDockText);
             }
         }
     } else if (gPlatter && !gPlatter.isHidden && gPlatter.alpha > 0.01) {
@@ -3763,10 +3731,10 @@ void DKGlassTabBarVisitHDRControls(DKHDRVisitor visit) {
             for (UIView *btn in buttons) {
                 if (btn.isHidden || btn.alpha <= 0.01) continue;
                 UIView *iv = DKGlassFindKind(btn, UIImageView.class);
-                if (iv && !iv.isHidden) visit(iv, nil, DKHDRDock);
+                if (iv && !iv.isHidden) visit(iv, nil, DKHDRDockIcons);
                 UIView *lbl = DKGlassFindKind(btn, UILabel.class);
                 if ([lbl isKindOfClass:UILabel.class] && !lbl.isHidden && ((UILabel *)lbl).text.length > 0) {
-                    visit(lbl, nil, DKHDRDock);
+                    visit(lbl, nil, DKHDRDockText);
                 }
             }
         }
@@ -3774,7 +3742,7 @@ void DKGlassTabBarVisitHDRControls(DKHDRVisitor visit) {
 
     if (gPlusKey && !gPlusKey.isHidden && gPlusKey.alpha > 0.01
         && gPlusIcon && !gPlusIcon.isHidden && gPlusIcon.alpha > 0.01) {
-        visit(gPlusIcon, nil, DKHDRDock);
+        visit(gPlusIcon, nil, DKHDRDockIcons);
     }
 
     if (gCachedNativeBadges && gCachedNativeBadges.count > 0) {
@@ -3782,7 +3750,7 @@ void DKGlassTabBarVisitHDRControls(DKHDRVisitor visit) {
             if (!badge || badge.isHidden || badge.layer.opacity <= 0.01f) continue;
             UIView *lbl = DKGlassFindKind(badge, UILabel.class);
             if ([lbl isKindOfClass:UILabel.class] && !lbl.isHidden && ((UILabel *)lbl).text.length > 0) {
-                visit(lbl, nil, DKHDRDock);
+                visit(lbl, nil, DKHDRDockText);
             }
         }
     }
@@ -3804,26 +3772,14 @@ static void DKGlassFinishFeedMotion(void) {
     gFeedDragTarget = gFeedCompact ? 1.0 : 0.0;
     gFeedOvertravel = 0;
     DKDockMotionReset(&gDockMotion, gHostSide == DKTabBarCollapseSideSiriai, gFeedDragTarget);
-    gSiriaiBreathTakeoverScale = 1.0;
     gSiriaiMaterialProgress = (gHostSide == DKTabBarCollapseSideSiriai && gFeedCompact)
         ? DKGlassFeedRestTarget(YES) : 1.0;
     gSiriaiHidesLine = DKPrefBool(DKKeySiriaiHideLine);
     DKGlassApplyFeedMotionExact(gFeedCompact ? 1.0 : 0.0, YES);
     NSUInteger session = gFeedSessionGeneration;
     NSUInteger flushGen = ++gFeedFinishFlushGeneration;
-    if (gHostSide == DKTabBarCollapseSideSiriai) {
-        double matWhite = DKSiriaiSmoothstep(1.0, DKSiriaiWhiteProgress, gSiriaiMaterialProgress);
-        double surfaceAlpha = 1.0 - DKSiriaiSmoothstep(DKSiriaiWhiteProgress, DKSiriaiHiddenProgress, gSiriaiMaterialProgress);
-        BOOL breathEligible = DKSiriaiBreathEligible(
-            gFeedCompact ? 1 : 0, gFeedFollowing ? 1 : 0, gSiriaiFadingLine ? 1 : 0,
-            gNativeCoverActive ? 1 : 0, UIAccessibilityIsReduceMotionEnabled() ? 1 : 0,
-            gFeedProgress, 0.0, surfaceAlpha, matWhite) != 0;
-        DKGlassSyncSiriaiBreath(breathEligible, gSiriaiMinimumFill ? gSiriaiMinimumFill.opacity : 0.0f);
-        if (gSiriaiHidesLine && gFeedCompact && !gSiriaiFadingLine) {
-            DKGlassScheduleSiriaiFade();
-        }
-    } else {
-        DKGlassStopSiriaiBreath();
+    if (gHostSide == DKTabBarCollapseSideSiriai && gSiriaiHidesLine && gFeedCompact && !gSiriaiFadingLine) {
+        DKGlassScheduleSiriaiFade();
     }
     // 落定后的角标、可视化与延后布局统一合并到空闲主队列帧；严禁在此处自增 gFeedSessionGeneration 误杀刚排队的隐藏短线计时器。
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -3913,23 +3869,14 @@ static void DKGlassFinishFeedMotion(void) {
             && fabs(gSiriaiMaterialProgress - DKSiriaiWhiteProgress) <= 0.001) {
             DKGlassScheduleSiriaiFade();
         }
-        // 淡出期间保持中断瞬间的呼吸缩放比例单调淡出至 0；非淡出期间平滑回归 1.0，绝不常驻变暗。
-        if (reduceMotion) {
-            gSiriaiBreathTakeoverScale = 1.0;
-        } else if (!gSiriaiFadingLine && fabs(gSiriaiBreathTakeoverScale - 1.0) > 5e-4) {
-            gSiriaiBreathTakeoverScale = DKSiriaiBreathTakeoverStep(gSiriaiBreathTakeoverScale, dt);
-        }
     } else {
         gSiriaiMaterialProgress = 1.0;
-        gSiriaiBreathTakeoverScale = 1.0;
     }
 
     BOOL poseChanged = !gHasDockPose || DKDockVisibleFrameChanged(gSubmittedDockFrame, frame);
-    BOOL materialChanged = fabs(gSiriaiMaterialProgress - gSubmittedMaterial) > 0.00025
-        || fabs(gSiriaiBreathTakeoverScale - gSubmittedBreath) > 0.0005;
+    BOOL materialChanged = fabs(gSiriaiMaterialProgress - gSubmittedMaterial) > 0.00025;
     BOOL matSettled = !siriai || fabs(gSiriaiMaterialProgress - expectedMaterial) <= 1e-5;
-    BOOL breathSettled = !siriai || gSiriaiFadingLine || fabs(gSiriaiBreathTakeoverScale - 1.0) <= 5e-4;
-    BOOL settled = frame.settled && matSettled && breathSettled;
+    BOOL settled = frame.settled && matSettled;
     if (settled && !gFeedFollowing) {
         DKGlassFinishFeedMotion();
         return;
@@ -3937,10 +3884,8 @@ static void DKGlassFinishFeedMotion(void) {
     if (poseChanged) {
         DKGlassApplyFeedMotion(geometry);
     } else if (siriai && materialChanged) {
-        // The white-line fade and breathing handoff have their own opacity
-        // clock. Leave stationary button layers and HUD geometry alone.
+        // Keep the independent white-line fade off the button and HUD layout path.
         gSubmittedMaterial = gSiriaiMaterialProgress;
-        gSubmittedBreath = gSiriaiBreathTakeoverScale;
         DKGlassApplySiriaiMotion(geometry, NO, YES);
     }
     if (settled) {
@@ -3996,49 +3941,14 @@ static void DKGlassStartFeedDisplayLink(void) {
     if (DKGlassFeedMotionDefersLayout()) gFeedWasDeferringLayout = YES;
 }
 
-static void DKGlassStopTikTokPropertyAnimators(void) {
-    gGlassTikTokAnimGen++;
-    if (gGlassTikTokBarAnimator) {
-        UIViewPropertyAnimator *anim = gGlassTikTokBarAnimator;
-        gGlassTikTokBarAnimator = nil;
-        if (anim.state != UIViewAnimatingStateInactive) {
-            [anim stopAnimation:YES];
-            if (anim.state == UIViewAnimatingStateStopped) {
-                [anim finishAnimationAtPosition:UIViewAnimatingPositionCurrent];
-            }
-        }
-    }
-    if (gGlassTikTokPlusAnimator) {
-        UIViewPropertyAnimator *anim = gGlassTikTokPlusAnimator;
-        gGlassTikTokPlusAnimator = nil;
-        if (anim.state != UIViewAnimatingStateInactive) {
-            [anim stopAnimation:YES];
-            if (anim.state == UIViewAnimatingStateStopped) {
-                [anim finishAnimationAtPosition:UIViewAnimatingPositionCurrent];
-            }
-        }
-    }
-}
-
 static void DKGlassClearTikTokSpringAnimations(void) {
     gGlassTikTokOwned = NO;
     gGlassTikTokCont.releaseTime = 0;
     gGlassTikTokHasLastPose = NO;
-    DKGlassStopTikTokPropertyAnimators();
     [gBar.layer removeAnimationForKey:kDKGlassTikTokBarAnimKey];
     [gPlusKey.layer removeAnimationForKey:kDKGlassTikTokPlusAnimKey];
-    for (DKFeedDockItemView *part in gFeedDockItems) {
-        [part.buttonLayer removeAnimationForKey:kDKGlassTikTokBtnAnimKey];
-        if (part.caption) {
-            [part.caption.layer removeAnimationForKey:kDKGlassTikTokCapOpAnimKey];
-            [part.caption.layer removeAnimationForKey:kDKGlassTikTokCapTfAnimKey];
-        }
-    }
-    if (gCachedNativeBadges) {
-        for (UIView *sub in gCachedNativeBadges.allObjects) {
-            [sub.layer removeAnimationForKey:kDKGlassTikTokBadgeOpAnimKey];
-            sub.layer.transform = CATransform3DIdentity;
-        }
+    for (UIView *sub in gCachedNativeBadges.allObjects) {
+        sub.layer.transform = CATransform3DIdentity;
     }
 }
 
@@ -4050,16 +3960,11 @@ static void DKGlassApplyTikTokContinuousPose(double progress, double velocity, d
     BOOL hasCamera = !CGRectIsEmpty(gFeedCameraAtRest) && gPlusKey != nil;
     CGFloat camera = hasCamera ? CGRectGetWidth(gFeedCameraAtRest) : 0.0;
     CGFloat gap = hasCamera ? MAX(0.0, CGRectGetMinX(gFeedCameraAtRest) - CGRectGetMaxX(gFeedCapsuleAtRest)) : 0.0;
-    BOOL hasAnyCaption = NO;
-    for (DKFeedDockItemView *part in gFeedDockItems) {
-        if (part.caption && !part.caption.hidden) { hasAnyCaption = YES; break; }
-    }
-
     double clampedP = DKTikTokClamp(progress, -0.08, 1.08);
     if (gGlassTikTokHasLastPose
         && fabs(gGlassTikTokLastRestSize.width - width) < 0.25
         && fabs(gGlassTikTokLastRestSize.height - height) < 0.25
-        && gGlassTikTokLastCap == hasAnyCaption
+        && gGlassTikTokLastCap == gFeedHasCaption
         && gGlassTikTokLastHideDot == gCachedHideDotPref
         && fabs(clampedP - gGlassTikTokLastP) < 1e-4
         && fabs(velocity - gGlassTikTokLastV) < 2e-3
@@ -4073,13 +3978,13 @@ static void DKGlassApplyTikTokContinuousPose(double progress, double velocity, d
     gGlassTikTokLastD = deform;
     gGlassTikTokLastF = flex;
     gGlassTikTokLastRestSize = CGSizeMake(width, height);
-    gGlassTikTokLastCap = hasAnyCaption;
+    gGlassTikTokLastCap = gFeedHasCaption;
     gGlassTikTokLastHideDot = gCachedHideDotPref;
 
     DKTikTokNativePose pose = DKTikTokSolveContinuousPose(
         progress, velocity, deform, flex,
         width, height, gFeedCompactCapsuleWidth, camera, gap,
-        hasAnyCaption ? 1 : 0, gCachedHideDotPref ? 1 : 0);
+        gFeedHasCaption ? 1 : 0, gCachedHideDotPref ? 1 : 0);
 
     CGFloat x = CGRectGetMinX(gFeedCapsuleAtRest);
     CGPoint pivot = CGPointMake(CGRectGetMidX(gFeedCapsuleAtRest), CGRectGetMidY(gFeedCapsuleAtRest));
@@ -4114,10 +4019,6 @@ static void DKGlassApplyTikTokContinuousPose(double progress, double velocity, d
         gLayoutCameraFrame = CGRectZero;
     }
 
-    if (gGlassTikTokCont.releaseTime <= 0 && (gGlassTikTokBarAnimator != nil || gGlassTikTokPlusAnimator != nil
-        || [gBar.layer animationForKey:kDKGlassTikTokBarAnimKey] != nil)) {
-        DKGlassClearTikTokSpringAnimations();
-    }
     gGlassTikTokOwned = YES;
     gFeedBarInteractive = !gNativeCoverActive;
     gFeedCameraInteractive = !gNativeCoverActive;
@@ -4134,7 +4035,6 @@ static void DKGlassApplyTikTokContinuousPose(double progress, double velocity, d
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    DKGlassSetMaterialTransform(&gDockShellPose, nil, CATransform3DIdentity);
     DKGlassSetMaterialTransform(&gDockLensPose, nil, CATransform3DIdentity);
     if (gSiriaiMinimumFill && gSiriaiMinimumFill.opacity != 0.0f) gSiriaiMinimumFill.opacity = 0.0f;
 
@@ -4184,12 +4084,13 @@ static void DKGlassApplyTikTokContinuousPose(double progress, double velocity, d
     float capOp = (float)pose.captionAlpha;
     if (capOp <= 0.002f) capOp = 0.0f;
 
+    CATransform3D btnT = CATransform3DMakeScale((CGFloat)pose.iconCounterX, (CGFloat)pose.iconCounterY, 1.0);
     for (DKFeedDockItemView *part in gFeedDockItems) {
         CALayer *btnLayer = part.buttonLayer;
         if (!btnLayer) continue;
         if (btnLayer.opacity != 1.0f) btnLayer.opacity = 1.0f;
-        BOOL hasCap = (part.caption && !part.caption.hidden);
-        CATransform3D btnT = CATransform3DMakeScale((CGFloat)pose.iconCounterX, (CGFloat)pose.iconCounterY, 1.0);
+        UILabel *caption = part.caption;
+        BOOL hasCap = caption && !caption.hidden;
         btnT.m42 = hasCap ? (CGFloat)(pose.iconOffsetY * pose.iconCounterY) : 0;
         CATransform3D curBtnT = btnLayer.sublayerTransform;
         if (fabs(curBtnT.m11 - btnT.m11) > 1e-4 || fabs(curBtnT.m22 - btnT.m22) > 1e-4
@@ -4197,7 +4098,7 @@ static void DKGlassApplyTikTokContinuousPose(double progress, double velocity, d
             btnLayer.sublayerTransform = btnT;
         }
         if (hasCap) {
-            CALayer *cLayer = part.caption.layer;
+            CALayer *cLayer = caption.layer;
             if (fabsf(cLayer.opacity - capOp) > 0.002f) cLayer.opacity = capOp;
             if (capOp > 0.0f) {
                 CATransform3D curCT = cLayer.transform;
@@ -4264,7 +4165,6 @@ BOOL DKGlassTabBarBeginTikTokDrag(CGFloat startY) {
         return DKInstagramDockBeginTikTokDrag(startY);
     }
     if (!DKGlassUsesTikTok() || !DKGlassTabBarFeedReady()) return NO;
-    DKGlassStopSiriaiBreath();
     gFeedFollowing = NO;
     DKGlassRefreshMotionPrefsCache();
     DKGlassEnsureTikTokInit();
@@ -4359,7 +4259,6 @@ void DKGlassTabBarTriggerTikTokCompact(BOOL compact, CGFloat swipeSpeedY, BOOL a
         return;
     }
     if (!DKGlassUsesTikTok() || !gBar || gNativeCoverActive || CGRectGetWidth(gFeedCapsuleAtRest) <= 0.0) return;
-    DKGlassStopSiriaiBreath();
     gFeedFollowing = NO;
     DKGlassRefreshMotionPrefsCache();
     DKGlassEnsureTikTokInit();
@@ -4410,7 +4309,6 @@ BOOL DKGlassTabBarFeedLineIsHidden(void) {
 BOOL DKGlassTabBarBeginFeedDrag(CGPoint originInWindow, BOOL *caughtMotion) {
     if (caughtMotion) *caughtMotion = NO;
     if (!DKGlassTabBarFeedReady()) return NO;
-    DKGlassStopSiriaiBreath();
     gFeedSessionGeneration++;
     BOOL active = gHasDockPose && gFeedDisplayLink && !gFeedDisplayLink.paused;
     DKDisplayedDock2D latest = gLastDockPose;
@@ -4474,14 +4372,6 @@ void DKGlassTabBarReconcileFeedIdle(BOOL hasActivePan) {
     } else if (gFeedFollowing) {
         DKGlassTabBarEndFeedDrag(gFeedCompact, 0.0, YES);
     } else if (gHostSide == DKTabBarCollapseSideSiriai && gFeedCompact && !DKGlassFeedPhysicsActive()) {
-        // 回到前台后若处于稳定短线态且呼吸动画被系统切后台清除，安全补齐呼吸。
-        double matWhite = DKSiriaiSmoothstep(1.0, DKSiriaiWhiteProgress, gSiriaiMaterialProgress);
-        double surfaceAlpha = 1.0 - DKSiriaiSmoothstep(DKSiriaiWhiteProgress, DKSiriaiHiddenProgress, gSiriaiMaterialProgress);
-        BOOL breathEligible = DKSiriaiBreathEligible(
-            1, 0, gSiriaiFadingLine ? 1 : 0, gNativeCoverActive ? 1 : 0,
-            UIAccessibilityIsReduceMotionEnabled() ? 1 : 0,
-            gFeedProgress, 0.0, surfaceAlpha, matWhite) != 0;
-        DKGlassSyncSiriaiBreath(breathEligible, gSiriaiMinimumFill ? gSiriaiMinimumFill.opacity : 0.0f);
         if (gSiriaiHidesLine && !gSiriaiFadingLine && gSiriaiMaterialProgress < DKSiriaiHiddenProgress - 0.001) {
             DKGlassScheduleSiriaiFade();
         }
@@ -4540,7 +4430,6 @@ void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated) {
     BOOL wasFollowing = gFeedFollowing;
     gSiriaiHidesLine = DKPrefBool(DKKeySiriaiHideLine);
     if (wasFollowing || !compact) {
-        DKGlassStopSiriaiBreath();
         gSiriaiFadingLine = compact && gFeedProgress >= 0.92
             && DKSiriaiShouldPreserveHiddenLine(1, gSiriaiHidesLine ? 1 : 0,
                                                 gSiriaiFadingLine ? 1 : 0, gSiriaiMaterialProgress);
@@ -4550,11 +4439,9 @@ void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated) {
     CGFloat expectedMat = (gHostSide == DKTabBarCollapseSideSiriai && compact)
         ? DKGlassFeedRestTarget(YES) : 1.0;
     CGFloat goal = compact ? 1.0 : 0.0;
-    BOOL breathSettled = (gHostSide != DKTabBarCollapseSideSiriai) || gSiriaiFadingLine
-        || fabs(gSiriaiBreathTakeoverScale - 1.0) <= 5e-4;
     if (gFeedCompact == compact && !wasFollowing && animated && !gDockMotion.held && gDockMotion.macroGoal == goal
         && ((gFeedDisplayLink && !gFeedDisplayLink.paused)
-            || (gFeedProgress == goal && gFeedOvertravel == 0.0 && gDockMotion.frame.settled && breathSettled
+            || (gFeedProgress == goal && gFeedOvertravel == 0.0 && gDockMotion.frame.settled
                 && fabs(gSiriaiMaterialProgress - expectedMat) <= 1e-5))) {
         if (gHostSide == DKTabBarCollapseSideSiriai && compact && gSiriaiHidesLine && !gSiriaiFadingLine
             && gSiriaiMaterialProgress < DKSiriaiHiddenProgress - 0.001) {
@@ -4570,7 +4457,7 @@ void DKGlassTabBarSetFeedCompact(BOOL compact, BOOL animated) {
 
     if (!animated || !gBar.window || UIAccessibilityIsReduceMotionEnabled()
         || (gFeedProgress == goal && gFeedOvertravel == 0.0
-            && gDockMotion.frame.settled && breathSettled
+            && gDockMotion.frame.settled
             && fabs(gSiriaiMaterialProgress - expectedMat) <= 1e-5)) {
         if (compactChanged) DKGlassSyncBadges();
         DKGlassFinishFeedMotion();
@@ -6234,7 +6121,6 @@ static void DKGlassSuppressNativeBackdropNonAnimated(AWENormalModeTabBar *bar) {
                                                        object:nil queue:NSOperationQueue.mainQueue
                                                    usingBlock:^(__unused NSNotification *notification) {
             if (UIAccessibilityIsReduceMotionEnabled()) {
-                DKGlassStopSiriaiBreath();
                 DKGlassClearTikTokOptics();
                 DKDockMotionReset(&gDockMotion, gHostSide == DKTabBarCollapseSideSiriai, gFeedProgress);
                 DKGlassApplyFeedMotion(gFeedProgress);

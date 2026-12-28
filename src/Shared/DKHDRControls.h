@@ -34,6 +34,19 @@ static inline BOOL DKHDRColorIsWhiteInk(UIColor *color) {
     return a >= 0.98 && r >= 0.98 && g >= 0.98 && b >= 0.98;
 }
 
+// 布局同步只比较原始墨色，保留已经附带曝光的同色标题及未选中透明度。
+static inline BOOL DKHDRMatchesBaseInk(UIColor *current, UIColor *ink) {
+    if ([current isEqual:ink]) return YES;
+    if (@available(iOS 26.0, *)) {
+        if (current.linearExposure <= 1.0) return NO;
+        CGFloat r, g, b, a, r2, g2, b2, a2;
+        return DKHDRColorExtractRGBA(current.standardDynamicRangeColor, &r, &g, &b, &a)
+            && DKHDRColorExtractRGBA(ink, &r2, &g2, &b2, &a2)
+            && fabs(r - r2) < .001 && fabs(g - g2) < .001 && fabs(b - b2) < .001 && fabs(a - a2) < .001;
+    }
+    return NO;
+}
+
 static inline UIColor *DKHDRColor(UIColor *base, CGFloat factor, BOOL whiteOnly) {
     if (!base || factor <= 1.0) return base;
     if (@available(iOS 26.0, *)) {
@@ -89,8 +102,11 @@ static inline CGColorRef DKHDRCreateExtendedCGColor(UIColor *base, CGFloat facto
 
     CGColorSpaceRef extCS = CGColorSpaceCreateWithName(kCGColorSpaceExtendedLinearSRGB);
     if (!extCS) return NULL;
-    CGFloat comps[4] = { (CGFloat)lr, (CGFloat)lg, (CGFloat)lb, a };
-    CGColorRef result = CGColorCreate(extCS, comps);
+    // preferredDynamicRange 依赖内容标记。普通 CGColorCreate 即使分量大于 1 也没有标记。
+    CGColorRef result = NULL;
+    if (@available(iOS 26.0, *)) {
+        result = CGColorCreateWithContentHeadroom((float)effectiveFactor, extCS, lr, lg, lb, a);
+    }
     CGColorSpaceRelease(extCS);
     return result;
 }
@@ -98,6 +114,8 @@ static inline CGColorRef DKHDRCreateExtendedCGColor(UIColor *base, CGFloat facto
 #ifdef __cplusplus
 extern "C" {
 #endif
+// 悬浮底栏有纯文字位图及上下合成位图，captionTop 为标题区域的起点（点）。
+void DKHDRMarkDockCaption(UIImage *image, CGFloat captionTop);
 void DKHDRAppear(UIViewController *page);
 void DKHDREnd(UIViewController *page);
 void DKHDROptionsChanged(void);

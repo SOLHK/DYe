@@ -157,7 +157,7 @@ static BOOL DKInsProfVCIsSelf(UIViewController *vc) {
 }
 
 static void DKInsProfConsiderUser(id candidate, id *bestUser, NSInteger *bestScore) {
-    if (!candidate) return;
+    if (!candidate || candidate == *bestUser) return;
     NSInteger s = DKInsProfScoreUserCandidate(candidate);
     if (s > *bestScore) {
         *bestScore = s;
@@ -1431,13 +1431,19 @@ static void DKInsProfSyncOwnedScrollView(UIScrollView *scroll) {
     }
 }
 
-static void DKInsProfSyncChildVCSubtree(UIViewController *vc, BOOL active, BOOL dark, int depth) {
+static void DKInsProfSyncChildVCSubtree(UIViewController *vc, BOOL active, BOOL dark, int depth,
+                                        NSMapTable<UIViewController *, NSNumber *> *visited) {
     if (!vc || depth > 5) return;
+    // 同一作品页可同时出现在 child、added、selected 中。只在本轮同步内去重。
+    // 从更短路径再次抵达时仍下钻，以免漏掉第一次超出深度上限的子页。
+    NSNumber *priorDepth = [visited objectForKey:vc];
+    if (priorDepth && priorDepth.intValue <= depth) return;
+    [visited setObject:@(depth) forKey:vc];
     NSString *vcCls = NSStringFromClass(vc.class);
     if ([vcCls containsString:@"AWEProfileVideoPreview"] || [vcCls containsString:@"AWEDPlayer"] || [vcCls containsString:@"AWEPlayVideo"]) {
         return;
     }
-    if (vc.isViewLoaded) {
+    if (!priorDepth && vc.isViewLoaded) {
         UIView *v = vc.view;
         NSString *vCls = NSStringFromClass(v.class);
         BOOL isHeaderOverlayVC = ([vcCls containsString:@"AWEProfileHeader"] || [vCls containsString:@"AWEProfileHeader"]);
@@ -1450,12 +1456,10 @@ static void DKInsProfSyncChildVCSubtree(UIViewController *vc, BOOL active, BOOL 
         } else {
             DKInsProfSyncRowSurfaceView(v, active, dark, NO);
         }
-        UIView *topGrad = [DKInsProfSafeVal(vc, @"topGradientView") isKindOfClass:UIView.class]
-            ? (UIView *)DKInsProfSafeVal(vc, @"topGradientView") : nil;
-        if (topGrad) DKInsProfSyncGradientView(topGrad, active, dark, YES);
-        UIView *wfGrad = [DKInsProfSafeVal(vc, @"waterFallGradientView") isKindOfClass:UIView.class]
-            ? (UIView *)DKInsProfSafeVal(vc, @"waterFallGradientView") : nil;
-        if (wfGrad) DKInsProfSyncGradientView(wfGrad, active, dark, YES);
+        id topGrad = DKInsProfInvokeObjectGetter(vc, @"topGradientView");
+        if ([topGrad isKindOfClass:UIView.class]) DKInsProfSyncGradientView(topGrad, active, dark, YES);
+        id wfGrad = DKInsProfInvokeObjectGetter(vc, @"waterFallGradientView");
+        if ([wfGrad isKindOfClass:UIView.class]) DKInsProfSyncGradientView(wfGrad, active, dark, YES);
         if ([v isKindOfClass:UIScrollView.class]) {
             objc_setAssociatedObject(v, &kDKInsProfScrollOwnedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             if (!gDKInsProfileScrollViews) gDKInsProfileScrollViews = [NSHashTable weakObjectsHashTable];
@@ -1474,26 +1478,22 @@ static void DKInsProfSyncChildVCSubtree(UIViewController *vc, BOOL active, BOOL 
             }
         }
     }
+    if (depth == 5) return;
     for (UIViewController *child in vc.childViewControllers) {
-        DKInsProfSyncChildVCSubtree(child, active, dark, depth + 1);
+        DKInsProfSyncChildVCSubtree(child, active, dark, depth + 1, visited);
     }
-    id addedVCs = DKInsProfSafeVal(vc, @"addedViewControllers");
+    id addedVCs = DKInsProfInvokeObjectGetter(vc, @"addedViewControllers");
+    if ([addedVCs isKindOfClass:NSDictionary.class]) addedVCs = [(NSDictionary *)addedVCs allValues];
     if ([addedVCs isKindOfClass:NSArray.class]) {
         for (id item in (NSArray *)addedVCs) {
             if ([item isKindOfClass:UIViewController.class]) {
-                DKInsProfSyncChildVCSubtree((UIViewController *)item, active, dark, depth + 1);
-            }
-        }
-    } else if ([addedVCs isKindOfClass:NSDictionary.class]) {
-        for (id item in [(NSDictionary *)addedVCs allValues]) {
-            if ([item isKindOfClass:UIViewController.class]) {
-                DKInsProfSyncChildVCSubtree((UIViewController *)item, active, dark, depth + 1);
+                DKInsProfSyncChildVCSubtree((UIViewController *)item, active, dark, depth + 1, visited);
             }
         }
     }
-    id selectedVC = DKInsProfSafeVal(vc, @"selectedItemViewController");
+    id selectedVC = DKInsProfInvokeObjectGetter(vc, @"selectedItemViewController");
     if ([selectedVC isKindOfClass:UIViewController.class]) {
-        DKInsProfSyncChildVCSubtree((UIViewController *)selectedVC, active, dark, depth + 1);
+        DKInsProfSyncChildVCSubtree((UIViewController *)selectedVC, active, dark, depth + 1, visited);
     }
 }
 
@@ -1516,12 +1516,13 @@ static void DKInsProfSyncPageBackground(UIViewController *controller, BOOL syncC
         }
     }
     if (!syncChildren) return;
+    NSMapTable *visited = [NSMapTable strongToStrongObjectsMapTable];
     for (UIViewController *child in controller.childViewControllers) {
-        DKInsProfSyncChildVCSubtree(child, themeActive, dark, 1);
+        DKInsProfSyncChildVCSubtree(child, themeActive, dark, 1, visited);
     }
     id tabListVC = DKInsProfSafeVal(controller, @"tabListViewController");
     if ([tabListVC isKindOfClass:UIViewController.class]) {
-        DKInsProfSyncChildVCSubtree((UIViewController *)tabListVC, themeActive, dark, 1);
+        DKInsProfSyncChildVCSubtree((UIViewController *)tabListVC, themeActive, dark, 1, visited);
     }
 }
 
@@ -1966,9 +1967,10 @@ static void DKInsSyncProfileHeaderVC(AWEProfileHeaderContainerViewController *he
         DKPrefBool(DKKeyInsProfileHideAddFriendBtn) ? 1 : 0,
         (long)DKPrefInteger(DKKeyInsProfileFollowBtnColor),
         noteSig];
-    CGFloat previousHeaderHeight = firstCreate ? 0.0 : [insHeader preferredHeightForWidth:w];
     NSString *prevRenderSig = objc_getAssociatedObject(headerVC, &kDKInsProfHeaderRenderSigKey);
-    if (firstCreate || styleChanged || ![renderSig isEqualToString:prevRenderSig]) {
+    BOOL refresh = firstCreate || styleChanged || ![renderSig isEqualToString:prevRenderSig];
+    CGFloat previousHeaderHeight = refresh && !firstCreate ? [insHeader preferredHeightForWidth:w] : 0.0;
+    if (refresh) {
         objc_setAssociatedObject(headerVC, &kDKInsProfHeaderRenderSigKey, renderSig, OBJC_ASSOCIATION_COPY_NONATOMIC);
         [insHeader applySnapshot:snap];
         DKInsProfRequestStatusBarUpdate(ownerVC);
@@ -1989,7 +1991,7 @@ static void DKInsSyncProfileHeaderVC(AWEProfileHeaderContainerViewController *he
     BOOL containerMismatch = (!overscrolling && CGRectGetHeight(root.bounds) > 20.0
                               && fabs(CGRectGetHeight(root.bounds) - expectedContainerH) > 0.5);
     if (!gDKInsUpdatingProfileHeader
-        && ((!firstCreate && fabs(previousHeaderHeight - headerH) > 0.5) || containerMismatch)) {
+        && ((refresh && !firstCreate && fabs(previousHeaderHeight - headerH) > 0.5) || containerMismatch)) {
         gDKInsUpdatingProfileHeader = YES;
         @try {
             for (UIViewController *p = headerVC.parentViewController; p; p = p.parentViewController) {
@@ -2676,8 +2678,8 @@ static void DKInsSyncProfileOwnerNavigation(UIViewController *owner) {
     DKInsSyncProfileNavContainer(container);
 }
 
-static void DKInsProfSyncOwnerVC(UIViewController *owner) {
-    if (!owner || !owner.isViewLoaded) return;
+static AWEProfileHeaderContainerViewController *DKInsProfSyncOwnerVC(UIViewController *owner) {
+    if (!owner.isViewLoaded) return nil;
     if (!gDKInsProfileVCs) gDKInsProfileVCs = [NSHashTable weakObjectsHashTable];
     [gDKInsProfileVCs addObject:owner];
     DKInsProfSyncPageBackground(owner, YES);
@@ -2686,7 +2688,9 @@ static void DKInsProfSyncOwnerVC(UIViewController *owner) {
     id hdr = DKInsProfSafeVal(owner, @"profileHeaderVC") ?: DKInsProfSafeVal(owner, @"headerViewController");
     if ([hdr isKindOfClass:NSClassFromString(@"AWEProfileHeaderContainerViewController")]) {
         DKInsSyncProfileHeaderVC((AWEProfileHeaderContainerViewController *)hdr);
+        return hdr;
     }
+    return nil;
 }
 
 static void DKInsSyncAuthorDetailBottomImmersion(UIViewController *detailVC);
@@ -3324,18 +3328,13 @@ static void DKInsSyncAuthorDetailBottomImmersion(UIViewController *detailVC) {
     }
 }
 
-static void DKInsProfSyncFirstEntry(UIViewController *detailVC) {
+static void DKInsProfSyncFirstEntry(UIViewController *detailVC, AWEProfileHeaderContainerViewController *syncedHeader) {
     if (!detailVC.viewIfLoaded.window || !DKInstagramProfileUIActive()) return;
-    id header = DKInsProfSafeVal(detailVC, @"profileHeaderVC") ?: DKInsProfSafeVal(detailVC, @"headerViewController");
-    if ([header isKindOfClass:NSClassFromString(@"AWEProfileHeaderContainerViewController")]) {
-        DKInsSyncProfileHeaderVC(header);
-    }
     for (AWEProfileHeaderContainerViewController *candidate in gDKInsProfileHeaders.allObjects) {
-        if (candidate != header && DKInsProfResolveHeaderOwnerVC(candidate) == detailVC) {
+        if (candidate != syncedHeader && DKInsProfResolveHeaderOwnerVC(candidate) == detailVC) {
             DKInsSyncProfileHeaderVC(candidate);
         }
     }
-    DKInsSyncProfileOwnerNavigation(detailVC);
     id tabs = DKInsProfSafeVal(detailVC, @"tabListViewController");
     if ([tabs isKindOfClass:UIViewController.class]) DKInsSyncProfileTabListContainers(tabs);
     DKInsSyncAuthorDetailBottomImmersion(detailVC);
@@ -3399,12 +3398,12 @@ static void DKInsProfSyncFirstEntry(UIViewController *detailVC) {
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     if (DKInstagramProfileUIActive()) {
-        DKInsProfSyncOwnerVC(self);
-        DKInsSyncAuthorDetailBottomImmersion(self);
-        DKProfileEnsureVisibleWorkCoversInView(self.viewIfLoaded);
-        if ([objc_getAssociatedObject(self, &kDKProfileEntryKey) boolValue]) {
-            DKInsProfSyncFirstEntry(self);
-            // The user data and its final header height can arrive after appearance.
+        AWEProfileHeaderContainerViewController *header = DKInsProfSyncOwnerVC(self);
+        if (self.viewIfLoaded.window && [objc_getAssociatedObject(self, &kDKProfileEntryKey) boolValue]) {
+            DKInsProfSyncFirstEntry(self, header);
+        } else {
+            DKInsSyncAuthorDetailBottomImmersion(self);
+            DKProfileEnsureVisibleWorkCoversInView(self.viewIfLoaded);
         }
     } else if (DKProfileSurfaceThemeActive()) {
         DKInsProfSyncPageBackground(self, YES);
@@ -3638,11 +3637,13 @@ static void DKInsSyncProfileTabListContainers(UIViewController *tabListVC) {
     BOOL themeActive = DKProfileSurfaceThemeActive();
     BOOL dark = DKInsPageInterfaceStyle(tabListVC.view) == UIUserInterfaceStyleDark;
     UIColor *bg = DKProfileEffectivePageBackground(dark);
+    UIView *syncedTop = nil;
     for (NSString *key in @[ @"topView", @"tabListTopView", @"topContainerView", @"topBackgroundView", @"segmentPlaceholderView" ]) {
         UIView *v = DKInsProfSafeVal(tabListVC, key);
         if (![v isKindOfClass:UIView.class]) continue;
         if ([NSStringFromClass(v.class) containsString:@"AWERLTabListTopView"]) {
-            DKInsSyncProfileTabListTopView(v);
+            if (v != syncedTop) DKInsSyncProfileTabListTopView(v);
+            syncedTop = v;
             continue;
         }
         BOOL isSegPlaceholder = [key isEqualToString:@"segmentPlaceholderView"];
@@ -3660,9 +3661,11 @@ static void DKInsSyncProfileTabListContainers(UIViewController *tabListVC) {
             DKInsProfRestoreBg(v);
         }
     }
-    UIView *foundTop = DKInsProfFindSubviewByClassNameMaxDepth(tabListVC.view, @"AWERLTabListTopView", 4);
-    if (foundTop) DKInsSyncProfileTabListTopView(foundTop);
-    DKInsProfSyncChildVCSubtree(tabListVC, themeActive, dark, 1);
+    if (!syncedTop || ![syncedTop isDescendantOfView:tabListVC.view]) {
+        UIView *foundTop = DKInsProfFindSubviewByClassNameMaxDepth(tabListVC.view, @"AWERLTabListTopView", 4);
+        if (foundTop) DKInsSyncProfileTabListTopView(foundTop);
+    }
+    DKInsProfSyncChildVCSubtree(tabListVC, themeActive, dark, 1, [NSMapTable strongToStrongObjectsMapTable]);
     DKInsSyncAuthorDetailBottomImmersion(owner);
     if (insActive) DKProfileEnsureVisibleWorkCoversInView(tabListVC.view);
 }
@@ -3697,7 +3700,7 @@ static void DKInsSyncProfileTabListContainers(UIViewController *tabListVC) {
     UIViewController *owner = DKInsProfOwningVCForView(self.view);
     if (!owner) return;
     BOOL dark = DKInsPageInterfaceStyle(self.view) == UIUserInterfaceStyleDark;
-    DKInsProfSyncChildVCSubtree(childVC, YES, dark, 1);
+    DKInsProfSyncChildVCSubtree(childVC, YES, dark, 1, [NSMapTable strongToStrongObjectsMapTable]);
     DKInsSyncAuthorDetailBottomImmersion(owner);
     if (DKInstagramProfileUIActive() && childVC.isViewLoaded) DKProfileEnsureVisibleWorkCoversInView(childVC.view);
 }
@@ -3714,7 +3717,7 @@ static void DKInsSyncProfileTabListContainers(UIViewController *tabListVC) {
     UIViewController *owner = DKInsProfOwningVCForView(self.view);
     if (!owner) return;
     BOOL dark = DKInsPageInterfaceStyle(self.view) == UIUserInterfaceStyleDark;
-    DKInsProfSyncChildVCSubtree(childVC, YES, dark, 1);
+    DKInsProfSyncChildVCSubtree(childVC, YES, dark, 1, [NSMapTable strongToStrongObjectsMapTable]);
     DKInsSyncAuthorDetailBottomImmersion(owner);
     if (DKInstagramProfileUIActive() && childVC.isViewLoaded) DKProfileEnsureVisibleWorkCoversInView(childVC.view);
 }
@@ -4057,8 +4060,8 @@ static AWEProfileHeaderContainerViewController *DKInsProfEnclosingHeaderContaine
 - (void)p_refreshWithUser:(id)user shouldRefreshTab:(BOOL)refreshTab {
     %orig;
     if (!DKInstagramProfileUIActive()) return;
-    DKInsProfSyncOwnerVC(self);
-    DKInsProfSyncFirstEntry(self);
+    AWEProfileHeaderContainerViewController *header = DKInsProfSyncOwnerVC(self);
+    DKInsProfSyncFirstEntry(self, header);
 }
 
 %end

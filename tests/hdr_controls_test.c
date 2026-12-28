@@ -15,9 +15,13 @@ int main(void) {
             ++checks;
         }
     }
-    assert(DKHDRCount == 7);
-    assert(DKHDREnabledForRole(1u << DKHDRDock, DKHDRDock) == 1);
-    assert(DKHDREnabledForRole(0u, DKHDRDock) == 0);
+    assert(DKHDRCount == 8);
+    assert(DKHDREnabledForRole(1u << DKHDRDockIcons, DKHDRDockIcons) == 1);
+    assert(DKHDREnabledForRole(0u, DKHDRDockIcons) == 0);
+    assert(!DKHDREnabledForRole(1u << DKHDRDockIcons, DKHDRDockText));
+    assert(!DKHDREnabledForRole(1u << DKHDRDockText, DKHDRDockIcons));
+    assert(!DKHDREnabledForRole(~0u, DKHDRCount));
+    checks += 3;
     assert(DKHDRLinearFromSRGB(0.0) == 0.0);
     assert(DKHDRLinearFromSRGB(1.0) == 1.0);
     assert(DKHDRLinearFromSRGB(-0.5) == 0.0);

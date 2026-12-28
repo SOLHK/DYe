@@ -126,13 +126,12 @@ static DKNaloiaIconKind DKLogicalKindFromInstagramKind(DKInstagramIconKind kind)
     }
 }
 
-static BOOL DKIconButtonInScope(AWEFeedVideoButton *button) {
-    if (!DKPlayInteractionControllerForView(button)) return NO;
+static UIViewController *DKIconPageForButton(AWEFeedVideoButton *button) {
     Class stack = NSClassFromString(@"AWEElementStackView");
     for (UIView *parent = button.superview; parent; parent = parent.superview) {
-        if ([parent isKindOfClass:stack]) return YES;
+        if ([parent isKindOfClass:stack]) return DKPlayInteractionControllerForView(button);
     }
-    return NO;
+    return nil;
 }
 
 static id DKIconSafeValue(id object, NSString *key) {
@@ -145,9 +144,9 @@ static id DKIconSafeValue(id object, NSString *key) {
 }
 
 static UILabel *DKIconButtonCountLabel(AWEFeedVideoButton *button) {
-    id label = DKIconSafeValue(button, @"label");
+    id label = [button respondsToSelector:@selector(label)] ? button.label : nil;
     if ([label isKindOfClass:UILabel.class]) return label;
-    label = DKIconSafeValue(button, @"buttonLabel");
+    label = [button respondsToSelector:@selector(buttonLabel)] ? button.buttonLabel : nil;
     if ([label isKindOfClass:UILabel.class]) return label;
     for (UIView *sub in button.subviews) {
         if ([sub isKindOfClass:UILabel.class]) return (UILabel *)sub;
@@ -155,8 +154,7 @@ static UILabel *DKIconButtonCountLabel(AWEFeedVideoButton *button) {
     return nil;
 }
 
-static id DKIconModelForButton(AWEFeedVideoButton *button) {
-    UIViewController *vc = DKPlayInteractionControllerForView(button);
+static id DKIconModelForPage(UIViewController *vc) {
     if (!vc) return nil;
     return DKIconSafeValue(vc, @"model")
         ?: DKIconSafeValue(vc, @"awemeModel")
@@ -166,9 +164,8 @@ static id DKIconModelForButton(AWEFeedVideoButton *button) {
 // 读取抖音当前视频模型的真实点赞/收藏布尔态（-1 表示未知，0 未激活，1 已激活）。
 // 抖音点赞会先播放约 0.9s 原生 Lottie 动画，结束后才改 button.imageNameString；
 // 读取 model.userDigged 配合即时触控捕获，可在单击或双击屏幕的 0ms 首帧立即驱动 Naloia 动画。
-static NSInteger DKIconModelActiveForKind(AWEFeedVideoButton *button, DKNaloiaIconKind kind) {
+static NSInteger DKIconModelActiveForKind(id model, DKNaloiaIconKind kind) {
     if (kind != DKNaloiaIconKindLike && kind != DKNaloiaIconKindFavorite) return -1;
-    id model = DKIconModelForButton(button);
     if (!model) return -1;
     NSArray<NSString *> *keys = (kind == DKNaloiaIconKindLike)
         ? @[ @"userDigged" ]
@@ -184,10 +181,8 @@ static NSInteger DKIconModelActiveForKind(AWEFeedVideoButton *button, DKNaloiaIc
 }
 
 // 提取当前视频模型标识：切视频 / Cell 复用时瞬时切换静态造型，不误播交互动画；同视频状态变化才播动画（含网络失败回滚）。
-static NSString *DKIconModelKeyForButton(AWEFeedVideoButton *button) {
-    UIViewController *vc = DKPlayInteractionControllerForView(button);
+static NSString *DKIconModelKey(UIViewController *vc, id model) {
     if (!vc) return nil;
-    id model = DKIconModelForButton(button);
     if (!model) return [NSString stringWithFormat:@"vc:%p", vc];
     id itemID = DKIconSafeValue(model, @"itemID");
     if ([itemID isKindOfClass:NSString.class] && [itemID length] > 0) return itemID;
@@ -234,9 +229,8 @@ static void DKIconSuppressNativeLotties(UIView *root, DKInteractionIconState *st
     }
 }
 
-static long long DKIconModelCountForKind(AWEFeedVideoButton *button, DKInstagramIconKind kind, BOOL *foundOut) {
+static long long DKIconModelCountForKind(id model, DKInstagramIconKind kind, BOOL *foundOut) {
     if (foundOut) *foundOut = NO;
-    id model = DKIconModelForButton(button);
     id stats = DKIconSafeValue(model, @"statistics");
     if (!stats) return 0;
     NSArray<NSString *> *keys = nil;
@@ -335,13 +329,79 @@ static CGFloat DKIconDesiredAlpha(void) {
         ? DKPrefFraction(DKKeyInteractionIconAlpha, 100) : 0.0;
 }
 
-static void DKIconApplyNaloia(AWEFeedVideoButton *button, DKInteractionIconState *state,
-                              UIImageView *view, DKInteractionIconSlot slot) {
+static void DKIconStyleInstagramCount(AWEFeedVideoButton *button, DKInteractionIconState *state,
+                                       id model, DKInstagramIconKind insKind) {
+    UILabel *countLabel = DKIconButtonCountLabel(button);
+    if (countLabel) {
+        BOOL changed = state.insStyledLabel != countLabel;
+        if (changed) {
+            DKIconRestoreInsLabel(state);
+            state.insStyledLabel = countLabel;
+            state.insOrigLabelFont = countLabel.font;
+            state.insOrigLabelColor = countLabel.textColor;
+            state.insOrigLabelShadowOpacity = countLabel.layer.shadowOpacity;
+            state.insOrigLabelShadowRadius = countLabel.layer.shadowRadius;
+            state.insOrigLabelShadowOffset = countLabel.layer.shadowOffset;
+        }
+        static UIFont *insNumFont;
+        if (!insNumFont) insNumFont = [UIFont monospacedDigitSystemFontOfSize:12.5 weight:UIFontWeightSemibold];
+        if (![countLabel.font isEqual:insNumFont]) countLabel.font = insNumFont;
+        // 关键修复：不可用 [base isEqual:UIColor.whiteColor]（Extended sRGB 白色与 Gray 空间 whiteColor 恒返回 NO，会导致每次布局把 HDR 白色覆写回 SDR）。
+        if (!DKHDRColorIsWhiteInk(countLabel.textColor)) {
+            countLabel.textColor = UIColor.whiteColor;
+            changed = YES;
+        }
+        if (fabsf(countLabel.layer.shadowOpacity - 0.38f) > 0.005f) {
+            countLabel.layer.shadowColor = UIColor.blackColor.CGColor;
+            countLabel.layer.shadowOffset = CGSizeMake(0.0, 1.0);
+            countLabel.layer.shadowRadius = 2.0;
+            countLabel.layer.shadowOpacity = 0.38f;
+        }
+        // 使用真实模型计数格式化（196 / 2,555 / 1.2万 / 18.7万），避免纯文本提示被覆盖
+        BOOL hasCount = NO;
+        long long rawCount = DKIconModelCountForKind(model, insKind, &hasCount);
+        if (!hasCount && countLabel.text.length >= 4) {
+            // 若部分字段名（如分享统计）模型未暴露，对纯整数文本（如 "2879"）同样补齐千分位逗号
+            NSString *rawText = [countLabel.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            NSCharacterSet *nonDigits = [NSCharacterSet.decimalDigitCharacterSet invertedSet];
+            if (rawText.length >= 4 && [rawText rangeOfCharacterFromSet:nonDigits].location == NSNotFound) {
+                long long parsed = rawText.longLongValue;
+                if (parsed >= 1000) {
+                    rawCount = parsed;
+                    hasCount = YES;
+                }
+            }
+        }
+        if (hasCount && rawCount > 0) {
+            NSString *formatted = DKInsFormatCountString(rawCount);
+            if (formatted.length > 0 && ![countLabel.text isEqualToString:formatted]) {
+                if (!state.insAppliedLabelText || ![countLabel.text isEqualToString:state.insAppliedLabelText]) {
+                    state.insOrigLabelText = countLabel.text;
+                }
+                countLabel.text = formatted;
+                changed = YES;
+                state.insAppliedLabelText = formatted;
+            }
+        }
+        if (changed && countLabel.window) DKHDRRebind();
+    }
+}
+
+// 两种矢量样式共享挂载、触摸和模型回滚路径。单次同步只读取一次播放页和模型。
+static void DKIconApplyVector(AWEFeedVideoButton *button, DKInteractionIconState *state,
+                              UIImageView *view, DKInteractionIconSlot slot, UIViewController *page, BOOL instagram) {
     DKNaloiaIconKind kind = DKNaloiaKindForSlot(slot);
+    DKInstagramIconKind insKind = instagram ? DKInstagramKindForSlot(slot) : DKInstagramIconKindNone;
     BOOL isActive = DKInteractionIconIsActive(slot);
     if (kind == DKNaloiaIconKindNone || !view.superview) {
         DKIconRestore(button, state);
         return;
+    }
+    if (instagram && state.naloiaView) {
+        [state.naloiaView stopAnimationsAndRestoreStatic];
+        [state.naloiaView removeFromSuperview];
+        state.naloiaView = nil;
+        state.hasSyncedState = NO;
     }
 
     UIView *host = view.superview;
@@ -365,10 +425,14 @@ static void DKIconApplyNaloia(AWEFeedVideoButton *button, DKInteractionIconState
     state.replacement = placeholder;
     if (view.image != placeholder) view.image = placeholder;
 
-    if (!state.naloiaView) {
-        state.naloiaView = [[DKNaloiaIconView alloc] initWithKind:kind];
+    UIView *iconView;
+    if (instagram) {
+        if (!state.insIconView) state.insIconView = [[DKInstagramIconView alloc] initWithKind:insKind];
+        iconView = state.insIconView;
+    } else {
+        if (!state.naloiaView) state.naloiaView = [[DKNaloiaIconView alloc] initWithKind:kind];
+        iconView = state.naloiaView;
     }
-    DKNaloiaIconView *iconView = state.naloiaView;
     if (iconView.superview != host) {
         [host insertSubview:iconView aboveSubview:view];
     }
@@ -387,6 +451,17 @@ static void DKIconApplyNaloia(AWEFeedVideoButton *button, DKInteractionIconState
     CGFloat alpha = DKIconDesiredAlpha();
     if (fabs(iconView.alpha - alpha) > 0.001) iconView.alpha = alpha;
 
+    id model = DKIconModelForPage(page);
+    NSString *modelKey = DKIconModelKey(page, model);
+    BOOL sameKind = state.hasSyncedState && state.lastKind == kind;
+    BOOL sameModel = modelKey && [modelKey isEqualToString:state.lastModelKey];
+    if (instagram) {
+        if (state.hasSyncedState && !sameModel) {
+            [state.insIconView stopAnimationsAndRestoreStatic];
+            state.insOrigLabelText = state.insAppliedLabelText = nil;
+        }
+        DKIconStyleInstagramCount(button, state, model, insKind);
+    }
     if (kind == DKNaloiaIconKindLike || kind == DKNaloiaIconKindFavorite) {
         DKIconSuppressNativeLotties(button, state);
     } else {
@@ -418,12 +493,9 @@ static void DKIconApplyNaloia(AWEFeedVideoButton *button, DKInteractionIconState
         state.passiveTapGesture = tap;
     }
 
-    NSString *modelKey = DKIconModelKeyForButton(button);
     CFTimeInterval now = CACurrentMediaTime();
-    BOOL sameKind = state.hasSyncedState && state.lastKind == kind;
-    BOOL sameModel = modelKey && state.lastModelKey && [modelKey isEqualToString:state.lastModelKey];
     BOOL canAnimate = sameKind && sameModel && button.window != nil && (now - state.lastMountTime) > 0.08;
-    NSInteger modelActive = DKIconModelActiveForKind(button, kind);
+    NSInteger modelActive = DKIconModelActiveForKind(model, kind);
 
     BOOL effectiveActive = isActive;
     if (!sameModel || !sameKind) {
@@ -457,201 +529,14 @@ static void DKIconApplyNaloia(AWEFeedVideoButton *button, DKInteractionIconState
         state.optimisticDeadline = now + 1.8;
     }
 
-    if (iconView.kind != kind) {
-        [iconView configureKind:kind active:effectiveActive];
-    } else if (!sameModel || !sameKind) {
-        [iconView setActive:effectiveActive animated:NO];
-    } else if (state.lastActive != effectiveActive) {
+    if (instagram && state.insIconView.kind != insKind) {
+        [state.insIconView configureKind:insKind active:effectiveActive];
+    } else if (!instagram && state.naloiaView.kind != kind) {
+        [state.naloiaView configureKind:kind active:effectiveActive];
+    } else if (!sameModel || !sameKind || state.lastActive != effectiveActive) {
         if (canAnimate) state.lastAutoChangeTime = now;
-        [iconView setActive:effectiveActive animated:canAnimate];
-    }
-
-    state.lastModelKey = modelKey;
-    state.lastKind = kind;
-    state.lastActive = effectiveActive;
-    state.hasSyncedState = YES;
-}
-
-static void DKIconApplyInstagram(AWEFeedVideoButton *button, DKInteractionIconState *state,
-                                 UIImageView *view, DKInteractionIconSlot slot) {
-    DKInstagramIconKind insKind = DKInstagramKindForSlot(slot);
-    DKNaloiaIconKind logicalKind = DKLogicalKindFromInstagramKind(insKind);
-    BOOL isActive = DKInteractionIconIsActive(slot);
-    if (insKind == DKInstagramIconKindNone || !view.superview) {
-        DKIconRestore(button, state);
-        return;
-    }
-
-    if (state.naloiaView) {
-        [state.naloiaView stopAnimationsAndRestoreStatic];
-        [state.naloiaView removeFromSuperview];
-        state.naloiaView = nil;
-        state.hasSyncedState = NO;
-    }
-
-    UIView *host = view.superview;
-    CGSize hostSize = host.bounds.size;
-    CGSize nativeSize = state.nativeImage ? state.nativeImage.size : CGSizeZero;
-    CGSize placeholderSize = nativeSize;
-    if (!isfinite(placeholderSize.width) || !isfinite(placeholderSize.height)
-        || placeholderSize.width < 8.0 || placeholderSize.height < 8.0) {
-        if (isfinite(hostSize.width) && isfinite(hostSize.height) && hostSize.width >= 8.0 && hostSize.height >= 8.0) {
-            CGFloat side = MIN(hostSize.width, hostSize.height);
-            placeholderSize = CGSizeMake(side, side);
-        } else if (isfinite(view.bounds.size.width) && isfinite(view.bounds.size.height)
-                   && view.bounds.size.width >= 8.0 && view.bounds.size.height >= 8.0) {
-            placeholderSize = view.bounds.size;
-        } else {
-            placeholderSize = CGSizeMake(36.0, 36.0);
-        }
-    }
-
-    UIImage *placeholder = DKTransparentPlaceholderImageForSize(placeholderSize);
-    state.replacement = placeholder;
-    if (view.image != placeholder) view.image = placeholder;
-
-    if (!state.insIconView) {
-        state.insIconView = [[DKInstagramIconView alloc] initWithKind:insKind];
-    }
-    DKInstagramIconView *iconView = state.insIconView;
-    if (iconView.superview != host) {
-        [host insertSubview:iconView aboveSubview:view];
-    }
-    CGRect targetFrame = view.frame;
-    if (!isfinite(targetFrame.size.width) || !isfinite(targetFrame.size.height)
-        || targetFrame.size.width < 12.0 || targetFrame.size.height < 12.0) {
-        if (isfinite(hostSize.width) && isfinite(hostSize.height) && hostSize.width >= 12.0 && hostSize.height >= 12.0) {
-            targetFrame = host.bounds;
-        } else {
-            targetFrame = CGRectMake(0.0, 0.0, placeholderSize.width, placeholderSize.height);
-        }
-    }
-    if (!CGRectIsEmpty(targetFrame) && !CGRectEqualToRect(iconView.frame, targetFrame)) {
-        iconView.frame = targetFrame;
-    }
-    CGFloat alpha = DKIconDesiredAlpha();
-    if (fabs(iconView.alpha - alpha) > 0.001) iconView.alpha = alpha;
-
-
-    UILabel *countLabel = DKIconButtonCountLabel(button);
-    if (countLabel) {
-        if (state.insStyledLabel != countLabel) {
-            DKIconRestoreInsLabel(state);
-            state.insStyledLabel = countLabel;
-            state.insOrigLabelFont = countLabel.font;
-            state.insOrigLabelColor = countLabel.textColor;
-            state.insOrigLabelShadowOpacity = countLabel.layer.shadowOpacity;
-            state.insOrigLabelShadowRadius = countLabel.layer.shadowRadius;
-            state.insOrigLabelShadowOffset = countLabel.layer.shadowOffset;
-        }
-        UIFont *insNumFont = [UIFont monospacedDigitSystemFontOfSize:12.5 weight:UIFontWeightSemibold];
-        if (![countLabel.font isEqual:insNumFont]) countLabel.font = insNumFont;
-        // 关键修复：不可用 [base isEqual:UIColor.whiteColor]（Extended sRGB 白色与 Gray 空间 whiteColor 恒返回 NO，会导致每次布局把 HDR 白色覆写回 SDR）。
-        if (!DKHDRColorIsWhiteInk(countLabel.textColor)) countLabel.textColor = UIColor.whiteColor;
-        if (fabsf(countLabel.layer.shadowOpacity - 0.38f) > 0.005f) {
-            countLabel.layer.shadowColor = UIColor.blackColor.CGColor;
-            countLabel.layer.shadowOffset = CGSizeMake(0.0, 1.0);
-            countLabel.layer.shadowRadius = 2.0;
-            countLabel.layer.shadowOpacity = 0.38f;
-        }
-        // 使用真实模型计数格式化（196 / 2,555 / 1.2万 / 18.7万），避免纯文本提示被覆盖
-        BOOL hasCount = NO;
-        long long rawCount = DKIconModelCountForKind(button, insKind, &hasCount);
-        if (!hasCount && countLabel.text.length >= 4) {
-            // 若部分字段名（如分享统计）模型未暴露，对纯整数文本（如 "2879"）同样补齐千分位逗号
-            NSString *rawText = [countLabel.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-            NSCharacterSet *nonDigits = [NSCharacterSet.decimalDigitCharacterSet invertedSet];
-            if (rawText.length >= 4 && [rawText rangeOfCharacterFromSet:nonDigits].location == NSNotFound) {
-                long long parsed = rawText.longLongValue;
-                if (parsed >= 1000) {
-                    rawCount = parsed;
-                    hasCount = YES;
-                }
-            }
-        }
-        if (hasCount && rawCount > 0) {
-            NSString *formatted = DKInsFormatCountString(rawCount);
-            if (formatted.length > 0 && ![countLabel.text isEqualToString:formatted]) {
-                if (!state.insAppliedLabelText || ![countLabel.text isEqualToString:state.insAppliedLabelText]) {
-                    state.insOrigLabelText = countLabel.text;
-                }
-                countLabel.text = formatted;
-                state.insAppliedLabelText = formatted;
-            }
-        }
-    }
-
-    if (insKind == DKInstagramIconKindLike || insKind == DKInstagramIconKindFavorite) {
-        DKIconSuppressNativeLotties(button, state);
-    } else {
-        DKIconRestoreSuppressedLotties(state);
-    }
-
-    if (!state.tapTargetAttached) {
-        if (!gDKTapHandler) gDKTapHandler = [DKInteractionNaloiaTapHandler new];
-        [button addTarget:gDKTapHandler
-                   action:@selector(handleButtonTouchDown:)
-         forControlEvents:UIControlEventTouchDown | UIControlEventTouchDragEnter];
-        [button addTarget:gDKTapHandler
-                   action:@selector(handleButtonTouchUpCancel:)
-         forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchCancel | UIControlEventTouchDragExit];
-        [button addTarget:gDKTapHandler
-                   action:@selector(handleButtonTouchUpInside:)
-         forControlEvents:UIControlEventTouchUpInside];
-        state.tapTargetAttached = YES;
-    }
-    if (!state.passiveTapGesture && (insKind == DKInstagramIconKindLike || insKind == DKInstagramIconKindFavorite)) {
-        if (!gDKTapHandler) gDKTapHandler = [DKInteractionNaloiaTapHandler new];
-        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:gDKTapHandler
-                                                                              action:@selector(handlePassiveTap:)];
-        tap.cancelsTouchesInView = NO;
-        tap.delaysTouchesBegan = NO;
-        tap.delaysTouchesEnded = NO;
-        tap.delegate = gDKTapHandler;
-        [button addGestureRecognizer:tap];
-        state.passiveTapGesture = tap;
-    }
-
-    NSString *modelKey = DKIconModelKeyForButton(button);
-    CFTimeInterval now = CACurrentMediaTime();
-    BOOL sameKind = state.hasSyncedState && state.lastKind == logicalKind;
-    BOOL sameModel = modelKey && state.lastModelKey && [modelKey isEqualToString:state.lastModelKey];
-    BOOL canAnimate = sameKind && sameModel && button.window != nil && (now - state.lastMountTime) > 0.08;
-    NSInteger modelActive = DKIconModelActiveForKind(button, logicalKind);
-
-    BOOL effectiveActive = isActive;
-    if (!sameModel || !sameKind) {
-        state.optimisticPending = NO;
-        effectiveActive = (modelActive >= 0) ? (modelActive != 0) : isActive;
-    } else if (state.optimisticPending) {
-        if (isActive == state.optimisticTarget) {
-            state.optimisticPending = NO;
-            effectiveActive = isActive;
-        } else if (now >= state.optimisticDeadline) {
-            state.optimisticPending = NO;
-            effectiveActive = (modelActive >= 0) ? (modelActive != 0) : isActive;
-        } else if (modelActive >= 0 && ((modelActive != 0) != state.optimisticTarget)
-                   && (now - state.optimisticStartTime) > 0.30) {
-            state.optimisticPending = NO;
-            effectiveActive = (modelActive != 0);
-        } else {
-            effectiveActive = state.optimisticTarget;
-        }
-    } else if (modelActive >= 0 && ((modelActive != 0) != state.lastActive)) {
-        effectiveActive = (modelActive != 0);
-        state.optimisticPending = YES;
-        state.optimisticTarget = effectiveActive;
-        state.optimisticStartTime = now;
-        state.optimisticDeadline = now + 1.8;
-    }
-
-    if (iconView.kind != insKind) {
-        [iconView configureKind:insKind active:effectiveActive];
-    } else if (!sameModel || !sameKind) {
-        [iconView setActive:effectiveActive animated:NO];
-    } else if (state.lastActive != effectiveActive) {
-        if (canAnimate) state.lastAutoChangeTime = now;
-        [iconView setActive:effectiveActive animated:canAnimate];
+        if (instagram) [state.insIconView setActive:effectiveActive animated:canAnimate];
+        else [state.naloiaView setActive:effectiveActive animated:canAnimate];
         if (canAnimate && effectiveActive && insKind == DKInstagramIconKindLike
             && DKInstagramLikeAnimationActive() && button.window
             && ![DKInstagramLikeAnimation hasRecentDoubleTapWithin:0.65]) {
@@ -661,7 +546,7 @@ static void DKIconApplyInstagram(AWEFeedVideoButton *button, DKInteractionIconSt
     }
 
     state.lastModelKey = modelKey;
-    state.lastKind = logicalKind;
+    state.lastKind = kind;
     state.lastActive = effectiveActive;
     state.hasSyncedState = YES;
 }
@@ -670,10 +555,10 @@ static void DKIconApply(AWEFeedVideoButton *button) {
     if (!NSThread.isMainThread) return;
     DKInteractionAppearanceApplySmartButton(button);
     DKInteractionIconSlot slot = DKInteractionIconSlotForName(button.imageNameString);
-    BOOL inScope = slot != DKInteractionIconUnknown && DKIconButtonInScope(button);
-    DKInteractionIconState *state = DKIconState(button, inScope);
+    UIViewController *page = slot != DKInteractionIconUnknown ? DKIconPageForButton(button) : nil;
+    DKInteractionIconState *state = DKIconState(button, page != nil);
     if (!state || state.depth) return;
-    if (!inScope) { DKIconRestore(button, state); return; }
+    if (!page) { DKIconRestore(button, state); return; }
 
     UIImageView *view = button.buttonImageView;
     if (!view) { DKIconRestore(button, state); return; }
@@ -686,14 +571,14 @@ static void DKIconApply(AWEFeedVideoButton *button) {
     }
 
     if (DKInstagramRightIconsActive()) {
-        DKIconApplyInstagram(button, state, view, slot);
+        DKIconApplyVector(button, state, view, slot, page, YES);
         return;
     }
     DKIconDetachInstagram(button, state);
 
     NSInteger style = DKPrefInteger(DKInteractionIconStyleKey(slot));
     if (style == DKInteractionIconStyleNaloia) {
-        DKIconApplyNaloia(button, state, view, slot);
+        DKIconApplyVector(button, state, view, slot, page, NO);
         return;
     }
 
@@ -712,7 +597,7 @@ static void DKIconApply(AWEFeedVideoButton *button) {
 // 原生 setter 的嵌套调用结束后统一应用；原生方法始终看到自己的最新图片。
 static DKInteractionIconState *DKIconBeginWrite(AWEFeedVideoButton *button) {
     if (!NSThread.isMainThread) return nil;
-    DKInteractionIconState *state = DKIconState(button, DKIconButtonInScope(button));
+    DKInteractionIconState *state = DKIconState(button, DKIconPageForButton(button) != nil);
     if (state && state.depth++ == 0) {
         if (state.replacement && state.view.image == state.replacement) {
             state.view.image = state.nativeImage;
@@ -761,8 +646,10 @@ static void DKIconTriggerInstantToggle(AWEFeedVideoButton *button) {
     // 同一点击内 TouchUpInside、被动 Tap 手势与原生同步回调（addSubview/setSelected/setImageNameString）可能先后到达，防重反转。
     if ((now - state.lastTapTriggerTime) < 0.08 || (now - state.lastAutoChangeTime) < 0.14) return;
     state.lastTapTriggerTime = now;
+    UIViewController *page = DKPlayInteractionControllerForView(button);
+    id model = DKIconModelForPage(page);
 
-    NSInteger modelActive = DKIconModelActiveForKind(button, kind);
+    NSInteger modelActive = DKIconModelActiveForKind(model, kind);
     BOOL nextActive = (modelActive >= 0 && ((modelActive != 0) != state.lastActive))
         ? (modelActive != 0)
         : !state.lastActive;
@@ -773,7 +660,7 @@ static void DKIconTriggerInstantToggle(AWEFeedVideoButton *button) {
     state.optimisticDeadline = now + 1.8;
     state.lastActive = nextActive;
     state.hasSyncedState = YES;
-    if (!state.lastModelKey) state.lastModelKey = DKIconModelKeyForButton(button);
+    if (!state.lastModelKey) state.lastModelKey = DKIconModelKey(page, model);
 
     if (naloiaView) {
         [naloiaView setPressed:NO];
@@ -916,7 +803,7 @@ NSDictionary *DKInteractionIconsStatus(void) {
         if (!button.window) continue;
         DKInteractionIconState *state = DKIconState(button, NO);
         DKInteractionIconSlot slot = DKInteractionIconSlotForName(button.imageNameString);
-        BOOL inScope = slot != DKInteractionIconUnknown && DKIconButtonInScope(button);
+        BOOL inScope = slot != DKInteractionIconUnknown && DKIconPageForButton(button) != nil;
         NSInteger style = slot != DKInteractionIconUnknown ? DKPrefInteger(DKInteractionIconStyleKey(slot)) : DKInteractionIconStyleNative;
         UIImageView *view = button.buttonImageView;
         BOOL applied = state.replacement != nil && view.image == state.replacement;

@@ -24,7 +24,6 @@ static NSHashTable *gDKMessageSearchComponents = nil;
 static __weak UIScrollView *gDKPreSearchScrollView = nil;
 static CGPoint gDKPreSearchContentOffset = { 0.0, 0.0 };
 static BOOL gDKHasPreSearchScroll = NO;
-static DKInsBottomTab gDKPreSearchBottomTab = DKInsBottomTabReels;
 static BOOL gDKHasPreSearchTab = NO;
 
 // 诊断统计
@@ -245,7 +244,6 @@ static DKSearchContextSignals DKInspectLiveContext(UIWindow *window,
 #pragma mark - 真实原生搜索入口定位（禁止坐标模拟点击）
 
 static BOOL DKViewLooksLikeSearchTrigger(UIView *view) {
-    if (!view || view.isHidden || view.alpha < 0.01) return NO;
     if ([view isKindOfClass:UISearchBar.class]) return YES;
     NSString *cls = NSStringFromClass(view.class);
     if ([cls isEqualToString:@"AWEHPDiscoverFeedEntranceView"]) return YES;
@@ -259,17 +257,16 @@ static BOOL DKViewLooksLikeSearchTrigger(UIView *view) {
             || view.gestureRecognizers.count > 0);
     if (nameMatch) return YES;
 
+    // 消息列表的容器可能在读取无障碍名称时整合子项文本。只查询有动作的候选。
+    if (![view isKindOfClass:UIControl.class] && !view.gestureRecognizers.count) return NO;
     NSString *a11y = view.accessibilityLabel;
-    if (a11y.length > 0 && a11y.length <= 16
-        && ([a11y containsString:@"搜索"] || [a11y.lowercaseString containsString:@"search"])
-        && ([view isKindOfClass:UIControl.class] || view.gestureRecognizers.count > 0)) {
-        return YES;
-    }
-    return NO;
+    return a11y.length > 0 && a11y.length <= 16
+        && ([a11y containsString:@"搜索"] || [a11y.lowercaseString containsString:@"search"]);
 }
 
-static UIView *DKFindNativeSearchViewInRoot(UIView *root, UIWindow *window, int depth) {
-    if (!root || depth <= 0 || root.isHidden || root.alpha < 0.01) return nil;
+static UIView *DKFindNativeSearchViewInRoot(UIView *root, UIWindow *window, int depth,
+                                             NSHashTable<UIView *> *missedRoots) {
+    if (depth <= 0 || root.isHidden || root.alpha < 0.01 || [missedRoots containsObject:root]) return nil;
     // 排除我们自己的 Instagram Dock（避免递归点到 Dock 放大镜）
     if (root == DKInstagramDockViewCurrent()) return nil;
     if (DKViewLooksLikeSearchTrigger(root) && DKViewIsVisiblyOnScreen(root, window)) {
@@ -280,7 +277,7 @@ static UIView *DKFindNativeSearchViewInRoot(UIView *root, UIWindow *window, int 
         }
     }
     for (UIView *sub in root.subviews) {
-        UIView *found = DKFindNativeSearchViewInRoot(sub, window, depth - 1);
+        UIView *found = DKFindNativeSearchViewInRoot(sub, window, depth - 1, missedRoots);
         if (found) return found;
     }
     return nil;
@@ -330,11 +327,18 @@ static BOOL DKTriggerRegisteredMessageSearch(UIWindow *window, NSString **method
 static BOOL DKTriggerSearchViewInVisibleVCs(NSArray<UIViewController *> *chain,
                                             UIWindow *window,
                                             NSString **methodOut) {
+    // 子控制器已用完整深度查过的空分支，父控制器从同一节点只能查得更浅。
+    // 仅在本次点击内复用，保留父级导航栏、同级分支及新挂载入口的查找机会。
+    NSHashTable<UIView *> *missedRoots = [NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality];
     for (NSInteger i = (NSInteger)chain.count - 1; i >= 0; i--) {
         UIViewController *vc = chain[(NSUInteger)i];
-        if (!vc.isViewLoaded || vc.view.window != window) continue;
-        UIView *trigger = DKFindNativeSearchViewInRoot(vc.view, window, 7);
-        if (!trigger) continue;
+        UIView *root = vc.viewIfLoaded;
+        if (root.window != window) continue;
+        UIView *trigger = DKFindNativeSearchViewInRoot(root, window, 7, missedRoots);
+        if (!trigger) {
+            [missedRoots addObject:root];
+            continue;
+        }
         if ([trigger isKindOfClass:UISearchBar.class]) {
             if ([trigger becomeFirstResponder]) {
                 if (methodOut) *methodOut = [NSString stringWithFormat:@"%@.UISearchBar", NSStringFromClass(vc.class)];
@@ -459,8 +463,7 @@ BOOL DKContextSearchTrigger(void) {
     DKSearchPageContext ctx = DKContextSearchResolve(signals);
     DKContextSearchMarkBegin(&gDKSearchGuard, ctx, now);
 
-    // 记录搜索前页面滚动状态与底栏选中态（返回后保持原位，不误跳 Home）。
-    gDKPreSearchBottomTab = DKInsCurrentActiveBottomTab();
+    // 记录原页面滚动位置，返回时从宿主实时同步底栏选中态。
     gDKHasPreSearchTab = YES;
     UIScrollView *scroll = DKFindPrimaryScrollViewInChain(chain, window);
     gDKPreSearchScrollView = scroll;
@@ -468,6 +471,7 @@ BOOL DKContextSearchTrigger(void) {
     if (scroll) gDKPreSearchContentOffset = scroll.contentOffset;
 
     BOOL routed = NO;
+    BOOL triedHome = NO;
     DKSearchRouteTier usedTier = DKSearchRouteTierNone;
     NSString *method = nil;
 
@@ -491,6 +495,7 @@ BOOL DKContextSearchTrigger(void) {
         case DKSearchContextHomeDoubleColumn:
         case DKSearchContextReels:
         case DKSearchContextFollow:
+            triedHome = YES;
             routed = DKTriggerHomeDiscoverEntrance(window, &method)
                   || DKTriggerSearchViewInVisibleVCs(chain, window, &method);
             break;
@@ -512,7 +517,7 @@ BOOL DKContextSearchTrigger(void) {
 
     // 第三优先级：抖音全局搜索兜底（不得调用不存在的页面搜索方法）
     if (!routed) {
-        if (DKTriggerHomeDiscoverEntrance(window, &method) || DKTriggerGlobalRouterFallback(&method)) {
+        if ((!triedHome && DKTriggerHomeDiscoverEntrance(window, &method)) || DKTriggerGlobalRouterFallback(&method)) {
             routed = YES;
             usedTier = DKSearchRouteTierGlobalFallback;
         }
