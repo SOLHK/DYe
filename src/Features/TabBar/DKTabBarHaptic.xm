@@ -13,6 +13,7 @@
 //
 
 #import "DKGlassTabBar.h"
+#import "DKDiagnosticRecorder.h"
 #import "DKKeys.h"
 #import "DKUtils.h"
 #import "DouyinHeaders.h"
@@ -26,6 +27,7 @@
 
 @interface AWENormalModeTabBarButton : UIButton
 - (void)onTouchUpInside:(id)sender;
+- (long long)validIndex;
 @end
 
 static NSInteger gTabBarHapticScopeDepth = 0;
@@ -122,7 +124,9 @@ static BOOL DKMethodMatchesSignature(Class cls, SEL sel, const char *retPrefix,
 #pragma mark - 作用域追踪：UIWindow 触摸分发与抖音底栏点击入口
 
 BOOL DKTabBarHapticBeginTouches(NSSet<UITouch *> *touches) {
-    if (!DKTabBarHapticDisabled()) return NO;
+    BOOL suppress = DKTabBarHapticDisabled();
+    BOOL recording = DKDiagnosticRecorderIsEnabled();
+    if (!suppress && !recording) return NO;
     // 触点归属在按下时确定。连续拖动复用同一触点，避免每帧查找 14 层祖先。
     static __weak UITouch *lastTouch;
     static BOOL lastWasTabBar;
@@ -132,13 +136,16 @@ BOOL DKTabBarHapticBeginTouches(NSSet<UITouch *> *touches) {
             lastTouch = touch;
             lastWasTabBar = DKViewIsBottomTabBar(touch.view);
         }
-        if (lastWasTabBar) {
+        if (recording && touch.phase != UITouchPhaseMoved && touch.phase != UITouchPhaseStationary) {
+            DKDiagnosticTabTouch(lastWasTabBar && touches.count == 1 ? touch : nil);
+        }
+        if (lastWasTabBar && suppress) {
             DKTabBarHapticBeginScope();
             return YES;
         }
         if (touch.phase == UITouchPhaseBegan) hasOtherBegan = YES;
     }
-    if (hasOtherBegan) DKTabBarHapticClearWindow();
+    if (suppress && hasOtherBegan) DKTabBarHapticClearWindow();
     return NO;
 }
 
@@ -185,13 +192,17 @@ BOOL DKTabBarHapticBeginTouches(NSSet<UITouch *> *touches) {
 %hook AWENormalModeTabBarController
 
 - (void)tabBarButtonDidTouchUpInside:(id)button gestureRecognizer:(id)gesture {
-    if (!DKTabBarHapticDisabled()) {
-        %orig;
-        return;
-    }
-    DKTabBarHapticBeginScope();
+    BOOL recording = DKDiagnosticRecorderIsEnabled();
+    NSInteger index = recording && [button respondsToSelector:@selector(validIndex)]
+        ? (NSInteger)[(AWENormalModeTabBarButton *)button validIndex] : -1;
+    BOOL ownSample = recording && DKDiagnosticTabBegin(@"native", index, (UITabBarController *)self);
+    BOOL suppress = DKTabBarHapticDisabled();
+    if (suppress) DKTabBarHapticBeginScope();
+    DKDiagnosticTabNativeCall(YES);
     %orig;
-    DKTabBarHapticEndScope();
+    DKDiagnosticTabNativeCall(NO);
+    if (suppress) DKTabBarHapticEndScope();
+    if (ownSample) DKDiagnosticTabEnd();
 }
 
 %end

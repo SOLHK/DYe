@@ -121,18 +121,30 @@ static NSString *DKCleanTemplateBarKey(id element) {
     return identifier ? map[identifier] : nil;
 }
 
-// 41.6 同一音乐入口会切换唱片、听音乐和拍同款。拍同款的辅助功能标题在图标旁的遮罩上。
-static BOOL DKCleanMusicShowsShootSame(UIView *row) {
-    UIView *music = DKCleanFindView(row, NSClassFromString(@"AWEPlayInteractionSingleSongMusicStyleView"), 2);
-    if (!music || music.hidden) return NO;
+UIView *DKCleanSingleSongView(UIView *row) {
+    return DKCleanFindView(row, NSClassFromString(@"AWEPlayInteractionSingleSongMusicStyleView"), 2);
+}
+
+UIView *DKCleanMusicCover(UIView *music) {
+    return DKCleanFindView(music, NSClassFromString(@"AWEMusicCoverButton"), 1);
+}
+
+BOOL DKCleanIsShootDecoration(UIView *part) {
+    return [part.accessibilityLabel isEqualToString:@"拍同款"]
+        || ([part isKindOfClass:UILabel.class] && [((UILabel *)part).text isEqualToString:@"拍同款"]);
+}
+
+// 音乐详情按钮和同款装饰可同时存在。封面加载或复用期间也保留这一行，由互动栏管理显隐。
+static BOOL DKCleanMusicIsShootOnly(UIView *row) {
+    UIView *music = DKCleanSingleSongView(row);
+    if (!music || music.hidden || DKCleanMusicCover(music)) return NO;
     BOOL shoot = NO;
     for (UIView *part in music.subviews) {
         if (part.hidden || part.alpha < 0.01) continue;
         if (DKCleanIsKind(part, @"AFDCancelMuteAwemeView")) return NO;
         if ([part.accessibilityLabel isEqualToString:@"听抖音"] ||
             ([part isKindOfClass:UILabel.class] && [((UILabel *)part).text isEqualToString:@"听抖音"])) return NO;
-        if ([part.accessibilityLabel isEqualToString:@"拍同款"]
-            || ([part isKindOfClass:UILabel.class] && [((UILabel *)part).text isEqualToString:@"拍同款"])) shoot = YES;
+        if (DKCleanIsShootDecoration(part)) shoot = YES;
     }
     return shoot;
 }
@@ -143,7 +155,7 @@ NSString *DKCleanKeyForRow(UIView *row) {
     if (DKCleanIsKind(element, @"AWEPlayInteractionDanmakuElement")) return DKKeyPlaybackDanmakuMode;
     if (DKCleanIsKind(element, @"AWEPadPlayInteractionAIACLearnElement")) return DKKeyPlaybackHideVideoAIEntrance;
     if (DKCleanIsKind(element, @"AWEPlayInteractionMusicAiRefactorElement")
-        && DKPrefBool(DKKeyPlaybackHidePauseRecognition) && DKCleanMusicShowsShootSame(row)) return DKKeyPlaybackHidePauseRecognition;
+        && DKPrefBool(DKKeyPlaybackHidePauseRecognition) && DKCleanMusicIsShootOnly(row)) return DKKeyPlaybackHidePauseRecognition;
     if (DKCleanIsKind(element, @"AWEPlayInteractionRiskNoticeElement")) return DKKeyPlaybackRiskNoticeMode;
     if (DKCleanIsKind(element, @"AWEPlayInteractionECommerceEntryElement")) return DKKeyPlaybackStoreMode;
     if (DKCleanIsKind(element, @"AWEPlayInteractionMusicInfoAiRefactorElement")

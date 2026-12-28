@@ -16,6 +16,8 @@
 
 @interface DKInstagramAuthorView : UIView
 
+/// 当前作品的原生私信快捷回复栏，随原生控件卸载而释放。
+@property (nonatomic, weak) UIView *quickReplyView;
 @property (nonatomic, copy) NSAttributedString *publishInfoText;
 @property (nonatomic, copy) void (^onTapAuthor)(void);
 @property (nonatomic, copy) void (^onTapFollow)(BOOL currentlyFollowed);

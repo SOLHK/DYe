@@ -423,8 +423,10 @@ static void test_interactive_tracking_and_regrab(void) {
         expect_cond(!st.active && st.dragging, "stationary hold pauses without ending the gesture");
         DKTikTokContinuousUpdateDrag(&st, 0, 500 + dir * 80, dir * 900);
         expect_cond(st.active, "motion after a hold wakes the clock");
-        DKTikTokContinuousEndDrag(&st, dir * 900, 1, -1, 0);
-        expect_near(st.progress, start - dir * 0.80, 1e-9, "lift before next refresh consumes the last sample");
+        before = st.progress;
+        expect_cond(DKTikTokContinuousEndDrag(&st, dir * 900, 1, -1, 0) == (dir < 0),
+                    "lift before next refresh commits the last stroke");
+        expect_near(st.progress, before, 1e-9, "release starts at the last displayed pose");
         DKTikTokContinuousStep(&st, 1.0/120);
         before = st.progress;
         DKTikTokContinuousBeginDrag(&st, 400);
@@ -449,6 +451,8 @@ static void test_interactive_tracking_and_regrab(void) {
     DKTikTokContinuousReset(&st, 0);
     DKTikTokContinuousBeginDrag(&st, 500);
     DKTikTokContinuousUpdateDrag(&st, 0, 401, -2500);
+    for (int i = 0; i < 14; i++) DKTikTokContinuousStep(&st, 1.0/120);
+    expect_near(st.progress, .99, 1e-9, "last percent is on screen before release");
     DKTikTokContinuousEndDrag(&st, -2500, 1, -1, 0);
     expect_cond(st.velocity > 0 && st.velocity < 0.25, "last percent of a flick carries only a short settle");
 }
@@ -635,7 +639,103 @@ static void test_continuous_stepless_direction_and_captions(void) {
     expect_cond(maxFlexJump < 0.06, "EMA velocity smoothing eliminates 60/120Hz touch-cadence flex shimmer");
 }
 
+static void test_sampled_drag_and_release(void) {
+    const double frame = 1.0 / 120.0;
+    DKTikTokContinuousState st;
+    for (int direction = -1; direction <= 1; direction += 2) {
+        for (int speed = 2; speed <= 14; speed += 12) {
+            DKTikTokContinuousReset(&st, direction > 0);
+            DKTikTokContinuousBeginDrag(&st, 500);
+            for (int i = 1; i <= 5; i++) {
+                double step = direction * speed;
+                double p0 = st.progress;
+                DKTikTokContinuousSampleDrag(&st, 0, 500 + step * i, step * 60, 100 + i * frame * 2);
+                DKTikTokContinuousStep(&st, frame);
+                if (i > 1) expect_near(st.progress, p0 - step / 200, 1e-9, "intervening 120 Hz frame");
+                DKTikTokContinuousStep(&st, frame);
+                expect_near(st.progress, st.targetProgress, 1e-9, "second frame reaches touch without prediction");
+            }
+            double p = st.progress;
+            DKTikTokContinuousSampleDrag(&st, 0, st.lastWindowY - direction * 3, -direction * 180, 100 + frame * 12);
+            DKTikTokContinuousStep(&st, frame);
+            expect_near(st.progress, p + direction * .03, 1e-9, "reversal consumes the full displacement immediately");
+            DKTikTokContinuousSampleDrag(&st, 0, st.lastWindowY - direction * 2, -direction * 240, 100 + frame * 13);
+            DKTikTokContinuousStep(&st, frame);
+            expect_near(st.progress, st.targetProgress, 1e-9, "native 120 Hz does not wait");
+            DKTikTokContinuousEndDrag(&st, direction * speed * 60, 1, -1, 0);
+            DKTikTokContinuousState reference = st;
+            st.releaseTime = 123;
+            for (int i = 0; i < 15; ++i) DKTikTokContinuousStep(&reference, frame);
+            DKTikTokContinuousDisplayStep(&st, frame, 123 + frame * 15);
+            expect_near(st.progress, reference.progress, 1e-8, "125 ms delayed callback matches release timeline");
+            expect_near(st.deform, reference.deform, 1e-8, "elastic motion catches up on the same refresh");
+            double sampled = st.progress;
+            DKTikTokContinuousBeginDrag(&st, 510);
+            expect_cond(!st.releaseTime && fabs(st.startProgress - DKTikTokClamp(sampled, 0, 1)) < 1e-8,
+                        "regrab continues at current release position");
+        }
+    }
+    for (int i = 0; i <= 20; ++i) {
+        DKTikTokNativePose p = DKTikTokSolveContinuousPose(i / 20., 0, 0, 0, 324, 62, 262, 62, 12, 1, 0);
+        double cameraLeft = 21 + p.cameraX - p.cameraDiameter / 2;
+        double barRight = 21 + p.capsuleCenterX + p.capsuleWidth / 2;
+        expect_near(cameraLeft - barRight, p.gap, 1e-8, "separate camera stays right of the capsule");
+        expect_near(p.capsuleCenterY, p.cameraY, 1e-8, "camera tracks the same center line");
+        if (!i) expect_near(cameraLeft, 357, 1e-8, "440pt page camera origin after remount");
+    }
+}
+
+static void test_endpoint_handoffs(void) {
+    // Expand and collapse from both ends, including the short drags from
+    // the recording. Compare every refresh through the spring handoff.
+    const double travel[] = {31.6667, 38, 33, 26.6667, 27, 25.3333, 31.6667};
+    for (int hz = 60; hz <= 120; hz += 60) {
+        const double dt = 1.0 / hz;
+        for (int start = 0; start <= 1; ++start) {
+            double dir = start ? 1 : -1;
+            DKTikTokContinuousState st;
+            DKTikTokContinuousReset(&st, start);
+            for (int i = start ? 3 : 0; i < (start ? 7 : 3); ++i) {
+                DKTikTokContinuousBeginDrag(&st, 500);
+                for (int f = 1; f <= hz / 6; ++f) {
+                    DKTikTokContinuousSampleDrag(&st, 0, 500 + dir * travel[i] * f * 6 / hz,
+                                                dir * 180, 1 + dt * f);
+                    DKTikTokContinuousStep(&st, dt);
+                }
+                double shown = st.progress;
+                DKTikTokNativePose before = DKTikTokSolveContinuousPose(shown, st.velocity, 0, st.flex,
+                    324, 62, 262, 62, 12, 1, 1);
+                expect_cond(DKTikTokContinuousEndDrag(&st, dir * 40, 1, -1, 0) == start, "short drag returns");
+                DKTikTokNativePose after = DKTikTokSolveContinuousPose(st.progress, st.velocity, 0, st.flex,
+                    324, 62, 262, 62, 12, 1, 1);
+                expect_near(before.iconOffsetY, after.iconOffsetY, 1e-9, "no release velocity kick");
+                expect_near(before.captionAlpha, after.captionAlpha, 1e-9, "no caption flash");
+                for (int f = 0; st.active && f < hz; ++f) {
+                    DKTikTokContinuousStep(&st, dt);
+                    expect_cond(fabs(shown - st.progress) < 4 * dt, "short return stays continuous");
+                    shown = st.progress;
+                }
+                expect_cond(!st.active && st.progress == start, "short drag settles");
+            }
+            DKTikTokContinuousBeginDrag(&st, 500);
+            DKTikTokContinuousSampleDrag(&st, 0, 500 + dir * 100, dir * 2800, 1);
+            DKTikTokContinuousDisplayStep(&st, dt, 1 + dt);
+            expect_cond(fabs(st.progress - start) <= 9 * dt + 1e-8, "fast swipe cannot jump a whole stroke");
+            double visible = st.progress;
+            DKTikTokContinuousSampleDrag(&st, 0, 500 + dir * 95, -dir * 600, 1 + dt);
+            DKTikTokContinuousStep(&st, dt);
+            expect_near(st.progress, visible + dir * .05, 1e-8, "reverse from visible position");
+            DKTikTokContinuousSampleDrag(&st, 0, 500 + dir * 200, dir * 2600, 1 + 2 * dt);
+            visible = st.progress;
+            expect_cond(DKTikTokContinuousEndDrag(&st, 0, 1, -1, 0) != start, "last sample chooses destination");
+            expect_near(st.progress, visible, 1e-9, "unpresented last sample cannot jump the shell");
+        }
+    }
+}
+
 int main(void) {
+    test_endpoint_handoffs();
+    test_sampled_drag_and_release();
     test_video2_spring_calibration_and_symmetry();
     test_video2_seg4_empirical_fit();
     test_mid_flight_retarget_c1_and_rapid_wiggles();

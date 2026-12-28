@@ -28,7 +28,7 @@
 #import <objc/runtime.h>
 #import <math.h>
 
-static char kDKInsRightOrigOrderKey;
+static char kDKInsRightMovedShareKey;
 static char kDKInsRepostRowKey;
 static char kDKInsMoreRowKey;
 static char kDKInsRightSyncingKey;
@@ -343,6 +343,7 @@ typedef NS_ENUM(NSInteger, DKInsRightRowRole) {
     DKInsRightRowComment,
     DKInsRightRowFavorite,
     DKInsRightRowShare,
+    DKInsRightRowMusic,
 };
 
 static DKInsRightRowRole DKInsRoleForRightRow(UIView *row) {
@@ -357,6 +358,7 @@ static DKInsRightRowRole DKInsRoleForRightRow(UIView *row) {
     if ([clsName containsString:@"CommentElement"]) return DKInsRightRowComment;
     if ([clsName containsString:@"FavoriteElement"]) return DKInsRightRowFavorite;
     if ([clsName containsString:@"ShareElement"]) return DKInsRightRowShare;
+    if ([clsName hasSuffix:@"MusicAiRefactorElement"] || [clsName hasSuffix:@"MusicElement"]) return DKInsRightRowMusic;
     return DKInsRightRowOther;
 }
 
@@ -384,43 +386,39 @@ static void DKInsSyncRightRailStack(AWEElementStackView *stack) {
     UIView *commentRow = nil;
     UIView *favoriteRow = nil;
     UIView *shareRow = nil;
-    for (UIView *r in stack.arrangedSubviews) {
+    UIView *musicRow = nil;
+    NSArray<UIView *> *rows = stack.arrangedSubviews;
+    for (UIView *r in rows) {
         DKInsRightRowRole role = DKInsRoleForRightRow(r);
         if (role == DKInsRightRowLike) likeRow = r;
         else if (role == DKInsRightRowComment) commentRow = r;
         else if (role == DKInsRightRowFavorite) favoriteRow = r;
         else if (role == DKInsRightRowShare) shareRow = r;
+        else if (role == DKInsRightRowMusic) musicRow = r;
     }
-    if (!likeRow || !commentRow) return;
+    BOOL active = DKInstagramRightIconsActive();
+    if (active && (!likeRow || !commentRow)) return;
+    NSNumber *movedShare = objc_getAssociatedObject(stack, &kDKInsRightMovedShareKey);
+    if (!active && !movedShare && (!favoriteRow || !musicRow
+        || [rows indexOfObjectIdenticalTo:favoriteRow] < [rows indexOfObjectIdenticalTo:musicRow])) return;
     objc_setAssociatedObject(stack, &kDKInsRightSyncingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     if (!gInsRightStacks) gInsRightStacks = [NSHashTable weakObjectsHashTable];
     [gInsRightStacks addObject:stack];
 
-    BOOL active = DKInstagramRightIconsActive();
     DKInsRepostRowView *repostRow = objc_getAssociatedObject(stack, &kDKInsRepostRowKey);
     DKInsMoreRowView *moreRow = objc_getAssociatedObject(stack, &kDKInsMoreRowKey);
 
     if (active) {
-        // 首次接管记下抖音原生行顺序，供切回「原生」时瞬时精确复原。
-        if (!objc_getAssociatedObject(stack, &kDKInsRightOrigOrderKey)) {
-            NSMutableArray<UIView *> *orig = [NSMutableArray array];
-            for (UIView *r in stack.arrangedSubviews) {
-                if (![r isKindOfClass:DKInsRepostRowView.class] && ![r isKindOfClass:DKInsMoreRowView.class]) {
-                    [orig addObject:r];
-                }
-            }
-            objc_setAssociatedObject(stack, &kDKInsRightOrigOrderKey, orig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        // 只记录实际挪过的分享行。宿主会在首次布局后再插入收藏或替换音乐行。
+        BOOL moveShare = shareRow && favoriteRow
+            && [rows indexOfObjectIdenticalTo:shareRow] > [rows indexOfObjectIdenticalTo:favoriteRow];
+        if (!movedShare || (moveShare && !movedShare.boolValue)) {
+            objc_setAssociatedObject(stack, &kDKInsRightMovedShareKey, @(moveShare), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-
-        // 1. 确保 Share 排在 Favorite（Save）之前 → 顺序严格为 Like → Comment → Repost → Share → Save → More(=)
-        if (shareRow && favoriteRow) {
-            NSUInteger shareIdx = [stack.arrangedSubviews indexOfObjectIdenticalTo:shareRow];
-            NSUInteger favIdx = [stack.arrangedSubviews indexOfObjectIdenticalTo:favoriteRow];
-            if (shareIdx != NSNotFound && favIdx != NSNotFound && shareIdx > favIdx) {
-                [stack removeArrangedSubview:shareRow];
-                [stack insertArrangedSubview:shareRow atIndex:favIdx];
-            }
+        if (moveShare) {
+            [stack removeArrangedSubview:shareRow];
+            [stack insertArrangedSubview:shareRow atIndex:[rows indexOfObjectIdenticalTo:favoriteRow]];
         }
 
         // 2. 应用四个原生键独立显隐开关（Like / Comment / Share / Favorite）
@@ -498,22 +496,15 @@ static void DKInsSyncRightRailStack(AWEElementStackView *stack) {
         for (UIView *r in stack.arrangedSubviews) {
             DKInsApplyNativeRightRowVisible(r, YES);
         }
-        NSArray<UIView *> *orig = objc_getAssociatedObject(stack, &kDKInsRightOrigOrderKey);
-        if (orig.count > 0) {
-            objc_setAssociatedObject(stack, &kDKInsRightOrigOrderKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            NSUInteger cursor = 0;
-            for (UIView *r in orig) {
-                DKInsApplyNativeRightRowVisible(r, YES);
-                if (r.superview == stack && [stack.arrangedSubviews containsObject:r]) {
-                    NSUInteger cur = [stack.arrangedSubviews indexOfObjectIdenticalTo:r];
-                    if (cur != cursor && cursor < stack.arrangedSubviews.count) {
-                        [stack removeArrangedSubview:r];
-                        [stack insertArrangedSubview:r atIndex:MIN(cursor, stack.arrangedSubviews.count)];
-                    }
-                    cursor++;
-                }
-            }
+        // 按当前栈恢复顺序，不重放复用前的整组视图。补挂的收藏也必须在唱片上方。
+        rows = stack.arrangedSubviews;
+        NSUInteger before = musicRow ? [rows indexOfObjectIdenticalTo:musicRow] : NSNotFound;
+        if (movedShare.boolValue && shareRow) before = MIN(before, [rows indexOfObjectIdenticalTo:shareRow]);
+        if (favoriteRow && before != NSNotFound && [rows indexOfObjectIdenticalTo:favoriteRow] > before) {
+            [stack removeArrangedSubview:favoriteRow];
+            [stack insertArrangedSubview:favoriteRow atIndex:before];
         }
+        if (movedShare) objc_setAssociatedObject(stack, &kDKInsRightMovedShareKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 
     objc_setAssociatedObject(stack, &kDKInsRightSyncingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -548,7 +539,7 @@ void DKInsPrepareRightRail(AWEPlayInteractionViewController *page, BOOL entering
     BOOL scrolling = table && (table.dragging || table.decelerating || DKVideoSwitchSpeedIsAnimatingTable(table));
     // 滑动过程中若右侧栈已完成首轮重排且具有有效尺寸，直接轻量同步显隐而不强推同步 layoutIfNeeded，避免详情页/推荐流翻页掉帧。
     if (entering && scrolling && !CGRectIsEmpty(right.bounds)
-        && objc_getAssociatedObject(right, &kDKInsRightOrigOrderKey) != nil) {
+        && objc_getAssociatedObject(right, &kDKInsRightMovedShareKey) != nil) {
         DKInsSyncRightRailStack((AWEElementStackView *)right);
         return;
     }

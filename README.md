@@ -8,12 +8,14 @@
 
 ## 下载
 
-Dye 3.2.4 提供 arm64 和 arm64e 两个自签 dylib。[查看发布说明](https://github.com/SOLHK/DYe/releases/tag/Dye_3.2.4)
+Dye 3.4.4 已同步至 main，提供 arm64 和 arm64e 两个独立自签 dylib。[GitHub Releases](https://github.com/SOLHK/DYe/releases) · [构建验证](https://github.com/SOLHK/DYe/actions)
 
-- [下载 arm64](https://github.com/SOLHK/DYe/releases/download/Dye_3.2.4/Dye_3.2.4_arm64.dylib)
-- [下载 arm64e](https://github.com/SOLHK/DYe/releases/download/Dye_3.2.4/Dye_3.2.4_arm64e.dylib)
+3.4.4 的 test 构建产物已发布，正式版由 main 完整验证通过后发布。
 
-本版修复悬浮评论区侧滑关闭时的布局卡死，并在调试工具中加入前台主线程卡死记录。完整变更见 [更新日志](CHANGELOG.md)。
+- [测试版 arm64](https://github.com/SOLHK/DYe/releases/download/Dye_3.4.4/Dye_3.4.4_arm64.dylib)
+- [测试版 arm64e](https://github.com/SOLHK/DYe/releases/download/Dye_3.4.4/Dye_3.4.4_arm64e.dylib)
+
+本版修复切换视频时昵称、文案及右侧互动按钮下坠，优化原生和 Instagram 底栏的 TikTok 收缩动画。完整变更见 [更新日志](CHANGELOG.md)。
 
 基于 [HierarchThurs/DYKiller](https://github.com/HierarchThurs/DYKiller) 的抖音 UI 增强插件。
 当前已同步上游 [`0.7.4`](https://github.com/HierarchThurs/DYKiller/releases/tag/DYKiller_0.7.4) 的功能修复，保留上游 MIT 许可。上游记录的抖音测试版本为 `41.2.0`。

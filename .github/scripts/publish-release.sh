@@ -47,6 +47,15 @@ if [[ "$branch" == test && -n "$remote_tag" ]]; then
         remote_tag=$(git ls-remote --tags origin "refs/tags/${tag}")
     fi
 fi
+# Preserve the immutable test tag/artifacts when main promotes the same version.
+# Build and publish an independent stable tag pointing at the verified main commit.
+if [[ "$branch" == main && -n "$remote_tag" ]]; then
+    existing_prerelease=$(gh release view "$tag" --json isPrerelease --jq .isPrerelease 2>/dev/null || true)
+    if [[ "$existing_prerelease" == true ]]; then
+        tag="${tag}-stable"
+        remote_tag=$(git ls-remote --tags origin "refs/tags/${tag}")
+    fi
+fi
 if gh release view "$tag" >/dev/null 2>&1; then
     echo "Release ${tag} already exists; refusing to replace it or its assets." >&2
     exit 1

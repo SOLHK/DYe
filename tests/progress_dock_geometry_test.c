@@ -396,6 +396,18 @@ static void test_unflushed_956_stack_overhang_in_873_hud_root(void) {
 }
 
 int main(void) {
+    double reserved = DKVideoHUDTrackReserve(2, 0, 0);
+    const double track[] = {2, 2.5, 4, 3.25, 2};
+    for (size_t i = 0; i < sizeof(track) / sizeof(track[0]); i++) {
+        reserved = DKVideoHUDTrackReserve(track[i], reserved, 1);
+        expect(close_to(reserved, 2), "pause/resume preserves playing HUD reserve");
+        expect(873 - 2 * DKProgressDockGap - reserved <= 873 - DKProgressDockGap - track[i],
+               "paused bar still clears the stationary caption");
+    }
+    expect(close_to(DKVideoHUDTrackReserve(4, reserved, 0), 4), "new item measures its own track");
+    expect(close_to(DKAuthorBottomAboveReply(866, 812, 873), 807), "author card clears native private reply");
+    expect(close_to(DKAuthorBottomAboveReply(794, 812, 873), 794), "higher related row still wins");
+    expect(close_to(DKAuthorBottomAboveReply(866, NAN, 873), 866), "no stale space after reply is removed");
     // 8008: 17 segments, 23pt hit area, 3pt visible rail and 10pt lower padding.
     DKProgressDockGeometry photo = DKProgressDockSolve(823, 3, 873 - (10 - DKProgressDockGap), NAN, 0, 0);
     expect(photo.valid && close_to(photo.automaticProgressLift, -40), "release hidden related row");
@@ -419,6 +431,9 @@ int main(void) {
     expect(close_to(DKSearchDetailLift(781, 0, searchCeiling), 4), "lift overlapping search captions");
     expect(DKProgressHoldPagingHUD(0, 18, 1, 0), "ignore extra opaque HUD shift during forward drag");
     expect(DKProgressHoldPagingHUD(0, -18, 1, 0), "ignore reverse paging shift");
+    expect(DKProgressHoldPagingHUD(0, -40, 1, 0) && DKProgressHoldPagingHUD(0, 40, 1, 0),
+           "a related-search row of host movement cannot displace the incoming controls");
+    expect(!DKProgressHoldPagingHUD(0, -40, 1, 1), "keep comment movement at the same distance");
     expect(!DKProgressHoldPagingHUD(0, 18, 0, 0), "allow stationary host movement");
     expect(!DKProgressHoldPagingHUD(0, 18, 1, 1), "comment panel owns its offset");
     expect(!DKProgressHoldPagingHUD(20, 18, 1, 0), "allow horizontal navigation");
@@ -505,6 +520,25 @@ int main(void) {
     expect(close_to(healed.progressBottom, 873.5) && close_to(healed.upperBottom, 866.5) && healed.progressTop > 835.333,
            "normalized track sits tightly 5pt above 878.5pt INS Dock (871.5..873.5) with caption at 866.5pt");
 
+    // Same name line after the action stack gains a music row, the footer
+    // changes and the Dock reverses. Compare live and freshly measured lifts.
+    const double dockMotion[] = {0, 2.7, 5.9, 3.1, 0};
+    for (int music = 0; music <= 1; ++music) {
+        for (int footer = 0; footer <= 1; ++footer) {
+            double nameTop = 746.0 - 40 * footer;
+            double shareBottom = 861.0 - 40 * footer - 64 * music;
+            double clearance = DKProgressActionLift(0, nameTop, shareBottom, 0, 0);
+            for (int i = 0; i < 5; ++i) {
+                double lift = 6.25 - dockMotion[i];
+                double right = DKProgressActionLift(lift, nameTop, shareBottom, 0, lift);
+                expect(close_to(shareBottom - right, nameTop - lift), "share count ends on name line");
+                expect(close_to(lift + clearance, right), "cached and measured action positions agree");
+            }
+        }
+    }
+    expect(close_to(DKProgressActionLift(4, 746, 852, 9, 4), 119), "keep user lift above the name");
+    expect(close_to(DKProgressActionLift(4, 746, 870, -9, 4), 128), "manual lowering cannot cross the name");
+    expect(close_to(DKProgressActionLift(4, NAN, 860, 0, 13), 13), "hidden author keeps existing clearance");
     check_recorded_endpoints();
     check_motion_samples();
     check_tiktok_liquid_progress_spacing();

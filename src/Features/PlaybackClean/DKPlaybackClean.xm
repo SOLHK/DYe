@@ -375,6 +375,18 @@ static char kDKPauseTagFrameKey, kDKPauseTagRequestedHiddenKey;
 static NSHashTable<UIView *> *gRecognitionControls;
 static NSString *const kDKRecognitionOwner = @"playback.pauseRecognition";
 
+// 只处理唱片旁的同款遮罩和标题，复用为听抖音等其他用途时还原。保留宿主的 hidden 和点击处理。
+static void DKCleanSyncMusicDecorations(UIView *music) {
+    UIView *cover = DKCleanMusicCover(music);
+    BOOL block = cover && DKPrefBool(DKKeyPlaybackHidePauseRecognition);
+    for (UIView *part in music.subviews) {
+        if (part == cover) continue;
+        BOOL hide = block && DKCleanIsShootDecoration(part);
+        DKAdjustPresentationAlphaForOwner(part, kDKRecognitionOwner, hide ? 0 : 1);
+        DKSmartCleanSetPassthroughForOwner(part, kDKRecognitionOwner, hide);
+    }
+}
+
 // 图集和实况照片的贴纸与播放控件同属一张横滑集合。只查到这张集合或当前作品，不跨外层列表。
 static UIView *DKRecognitionCellRoot(UIViewController *page) {
     UIView *root = page.viewIfLoaded;
@@ -547,6 +559,9 @@ BOOL DKPlaybackCleanRowRemoved(UIView *row) {
 
 static void DKCleanApplyRow(UIView *row, BOOL enabled) {
     id element = DKCleanRowElement(row);
+    if ([element isKindOfClass:%c(AWEPlayInteractionMusicAiRefactorElement)]) {
+        DKCleanSyncMusicDecorations(DKCleanSingleSongView(row));
+    }
     DKCleanUpdateBadgeTextWatch(row, element, enabled);
     NSString *structuredID = nil;
     NSString *component = element && enabled ? DKCleanSmartComponentForRow(row, &structuredID) : nil;
@@ -686,17 +701,28 @@ NSString *DKPlaybackCleanStatus(void) {
 
 #pragma mark - Hook
 
-// 播放中原地切换音乐按钮的用途，不一定引发整栈布局。
+// 原地换标题或先挂装饰、后挂封面时，父栈可能不会再次布局。
+static void DKCleanMusicDidChange(UIView *music) {
+    UIView *row = DKCleanRowForView(music);
+    if (!row) return;
+    DKCleanSyncMusicDecorations(music);
+    BOOL wasHidden = row.hidden;
+    DKElementRowSync(row);
+    if (wasHidden != row.hidden) [row.superview setNeedsLayout];
+}
+
 %hook AWEPlayInteractionSingleSongMusicStyleView
+- (void)didAddSubview:(UIView *)part {
+    %orig;
+    if (DKPrefBool(DKKeyPlaybackHidePauseRecognition)) DKCleanMusicDidChange(self);
+}
 - (void)updatePlayInteractionTitle:(id)title {
     %orig;
-    DKCleanSyncRowOfSubview(self);
-    [self.superview.superview setNeedsLayout];
+    DKCleanMusicDidChange(self);
 }
 - (void)updatePlayInteractionDecorationHidden:(BOOL)hidden {
     %orig;
-    DKCleanSyncRowOfSubview(self);
-    [self.superview.superview setNeedsLayout];
+    DKCleanMusicDidChange(self);
 }
 %end
 

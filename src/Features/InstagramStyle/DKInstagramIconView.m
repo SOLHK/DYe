@@ -475,10 +475,15 @@ static CGRect DKInsGlyphRectInBounds(CGRect bounds) {
 }
 
 + (UIImage *)dockIconImageForKind:(DKInstagramDockIconKind)kind selected:(BOOL)selected lightInk:(BOOL)lightInk side:(CGFloat)side {
+    return [self dockIconImageForKind:kind selected:selected lightInk:lightInk redInk:NO side:side];
+}
+
++ (UIImage *)dockIconImageForKind:(DKInstagramDockIconKind)kind selected:(BOOL)selected lightInk:(BOOL)lightInk redInk:(BOOL)redInk side:(CGFloat)side {
     static NSCache<NSString *, UIImage *> *cache;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ cache = [NSCache new]; });
-    NSString *key = [NSString stringWithFormat:@"%ld|%d|%d|%.1f", (long)kind, selected ? 1 : 0, lightInk ? 1 : 0, side];
+    BOOL red = selected && redInk;
+    NSString *key = [NSString stringWithFormat:@"%ld|%d|%d|%.1f", (long)kind, selected ? 1 : 0, red ? 2 : (lightInk ? 1 : 0), side];
     UIImage *cached = [cache objectForKey:key];
     if (cached) return cached;
 
@@ -490,7 +495,10 @@ static CGRect DKInsGlyphRectInBounds(CGRect bounds) {
             CGContextScaleCTM(c, side / 24.0, side / 24.0);
             CGContextSetLineCap(c, kCGLineCapRound);
             CGContextSetLineJoin(c, kCGLineJoinRound);
-            if (lightInk) {
+            // HDR 增强直接读取 CGImage，选中色必须写进像素，不能只留在 UIImage 的着色信息里。
+            if (red) {
+                [DKInsDockRedColor() set];
+            } else if (lightInk) {
                 CGFloat alpha = selected ? 1.0 : 0.96;
                 CGContextSetRGBStrokeColor(c, 1.0, 1.0, 1.0, alpha);
                 CGContextSetRGBFillColor(c, 1.0, 1.0, 1.0, alpha);

@@ -680,6 +680,7 @@ static NSString *const DKKeyInsBtnFavorite           = @"DYKillerInsDisableBtnFa
 static NSString *const DKKeyInsMoreSheetStyle        = @"DYKillerInsMoreSheetStyle";
 static NSString *const DKKeyInsBtnMore               = @"DYKillerInsDisableBtnMore";
 static NSString *const DKKeyInsDockRed = @"DYKillerInsDockRed";
+static NSString *const DKKeyInsDockRedTarget = @"DYKillerInsDockRedTarget"; // 0 图标和文字，1 仅图标，2 仅文字
 static NSString *const DKKeyInsBottomDock            = @"DYKillerInsDisableBottomDock";
 // Instagram风底部五栏导航各按钮独立开关（反向存值，未写入默认开启）：首页 / Reels / 消息 / 搜索 / 我的。
 static NSString *const DKKeyInsDockHome              = @"DYKillerInsDisableDockHome";

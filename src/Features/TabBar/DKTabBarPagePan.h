@@ -18,6 +18,13 @@ typedef NS_ENUM(NSInteger, DKTabBarPageTouchRoute) {
 - (BOOL)consumeNativeItem:(UITabBarItem *)item atTime:(NSTimeInterval)time;
 @end
 
+/// 与系统透镜同时识别。仅在同一栏内轻点松手时提前交付，正常滑选仍由 UITabBar 处理。
+@interface DKTabBarFastTapRecognizer : UIGestureRecognizer
+@property (nonatomic, weak) UIView *platter;
+@property (nonatomic, copy) void (^onTap)(UITabBarItem *item);
+- (BOOL)consumeNativeSelection:(UITabBarItem *)item;
+@end
+
 #ifdef __cplusplus
 extern "C" {
 #endif

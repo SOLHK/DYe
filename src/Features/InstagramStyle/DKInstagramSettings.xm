@@ -186,8 +186,14 @@ static void DKInsRefreshGrabber(void) {
     });
 
     DKSettingsRegister(DKKeyInsDockRed, ^AWESettingItemModel *{
-        return DKSettingsOnChange(DKMakeSwitch(DKKeyInsDockRed, @"红色选中图标",
-            @"选中的图标和底栏文字使用抖音红，其他按钮沿用当前配色。"), ^{ DKInstagramDockRefresh(); });
+        return DKSettingsOnChange(DKMakeSwitch(DKKeyInsDockRed, @"红色选中",
+            @"选中的栏目使用抖音红，未选中的栏目沿用页面配色。"), ^{ DKInstagramDockRefresh(); });
+    });
+    DKSettingsRegister(DKKeyInsDockRedTarget, ^AWESettingItemModel *{
+        AWESettingItemModel *item = DKMakeChoice(DKKeyInsDockRedTarget, @"选中变红范围",
+            @[@"图标和文字", @"仅图标", @"仅文字"]);
+        DKSettingsOnChange(item, ^{ DKInstagramDockRefresh(); });
+        return DKSettingsWithInfo(item, @"默认图标和文字一起变红。选择「仅文字」时，需开启「显示底栏文字」才能看到效果。");
     });
     DKSettingsRegister(DKKeyInsDockHome, ^AWESettingItemModel *{
         return DKInsSubSwitch(DKKeyInsDockHome, @"显示首页按钮",

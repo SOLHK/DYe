@@ -7,7 +7,9 @@
 #import "DKInstagramAuthorView.h"
 #import "DKInstagramCommentCaptionHeaderView.h"
 #import "DKInstagramDockView.h"
+#import "DKTabBarPagePan.h"
 #import "DKHDRControls.h"
+#import "DKDiagnosticRecorder.h"
 #import "DKInstagramIconView.h"
 #import "DKInstagramLikeAnimation.h"
 #import "DKInstagramMoreSheetView.h"
@@ -31,6 +33,11 @@
 
 static NSUInteger gChecks = 0;
 static NSUInteger gDockExpandSpyCalls = 0;
+static NSUInteger gHDRRebindRequests = 0;
+
+// The standalone fixture observes refresh requests without starting the playback or tracing services.
+void DKHDRRebind(void) { gHDRRebindRequests++; }
+void DKDiagnosticPulseFrameTrace(__unused NSTimeInterval duration, __unused NSString *reason) {}
 
 // Standalone UI fixture omits the process-wide display link hooks.
 void DKRefreshRateConfigureAnimation(CAAnimation *animation, UIScreen *screen) {
@@ -69,6 +76,26 @@ static BOOL colorMatchesRGB(UIColor *color, NSUInteger rgb) {
         && lround(green * 255.0) == (long)((rgb >> 8) & 0xff)
         && lround(blue * 255.0) == (long)(rgb & 0xff)
         && lround(alpha * 255.0) == 255;
+}
+
+// HDR reads the underlying bitmap. A UIKit tint alone cannot satisfy this check.
+static BOOL dockBitmapIsRed(UIImage *image) {
+    expect(image.CGImage && image.renderingMode == UIImageRenderingModeAlwaysOriginal, @"Dock supplies an original bitmap");
+    uint8_t pixels[16 * 16 * 4] = {0};
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = CGBitmapContextCreate(pixels, 16, 16, 8, 64, space,
+        (CGBitmapInfo)(kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big));
+    CGContextDrawImage(ctx, CGRectMake(0, 0, 16, 16), image.CGImage);
+    CGContextRelease(ctx);
+    CGColorSpaceRelease(space);
+    NSUInteger count = 0, red = 0;
+    for (NSUInteger i = 0; i < sizeof pixels; i += 4) {
+        if (pixels[i+3] < 128) continue;
+        count++;
+        if (pixels[i] > pixels[i+1] * 2 && pixels[i] > pixels[i+2] * 2) red++;
+    }
+    expect(count > 0, @"Dock bitmap has visible ink");
+    return red == count;
 }
 
 static void pumpRunLoop(NSTimeInterval seconds) {
@@ -507,7 +534,95 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
     expect(nativeDock.items.count == 5, @"Light dock renders all five native tabs");
     dock.visibleTabMask = 0x1e;
     [dock setSelectedTab:DKInsBottomTabReels animated:NO];
-    [dock configureLabels:YES language:1 selectedRed:YES];
+    // Apply the expanded pose before the four native buttons replace the fallback.
+    [dock configureLabels:YES language:1 redIcon:YES redText:YES];
+    [dock applyTikTokContinuousPoseProgress:0 velocity:0 deform:0 flex:0];
+    [dock layoutIfNeeded];
+    [nativeDock layoutIfNeeded];
+    for (UITabBarItem *item in nativeDock.items) {
+        UILabel *caption = dockCaption(nativeDock, item.accessibilityLabel);
+        UIView *button = caption.superview;
+        CGFloat iconBottom = CGRectGetMidY(button.bounds) + item.image.size.height * .5;
+        expect(caption && caption.layer.opacity == 1 && button.layer.sublayerTransform.m42 < 0
+               && CGRectGetMinY(caption.frame) > iconBottom,
+               @"First expanded TikTok layout places each caption below its icon");
+    }
+    [dock applyTikTokContinuousPoseProgress:1 velocity:0 deform:0 flex:0];
+    [dock configureLabels:NO language:1 redIcon:YES redText:YES];
+    [dock configureLabels:YES language:1 redIcon:YES redText:YES];
+    UILabel *rebuilt = dockCaption(nativeDock, @"Videos");
+    expect(rebuilt && rebuilt.layer.opacity == 0, @"A caption recreated while compact stays hidden");
+    [dock applyTikTokContinuousPoseProgress:0 velocity:0 deform:0 flex:0];
+    expect(rebuilt.layer.opacity == 1 && rebuilt.layer.transform.m42 > 0,
+           @"An instant expansion positions the new caption even at the previous expanded pose");
+
+    DKTabBarFastTapRecognizer *fastTap = nil;
+    for (UIGestureRecognizer *gesture in nativeDock.gestureRecognizers) {
+        if ([gesture isKindOfClass:DKTabBarFastTapRecognizer.class]) fastTap = (id)gesture;
+    }
+    expect(fastTap.platter && fastTap.onTap && !fastTap.delaysTouchesEnded && !fastTap.cancelsTouchesInView,
+           @"Fast taps leave native lens tracking and touch delivery intact");
+    NSInteger countBeforeTap = tabRoutes;
+    fastTap.onTap(nativeDock.items[1]);
+    expect(tabRoutes == countBeforeTap + 1 && lastRoutedTab == DKInsBottomTabDirect,
+           @"First tap forwards the visible Messages slot without waiting for a delegate callback");
+    fastTap.onTap(nativeDock.items[0]);
+    expect(tabRoutes == countBeforeTap + 2 && lastRoutedTab == DKInsBottomTabReels,
+           @"An immediate second tap selects Videos");
+    [dock layoutIfNeeded];
+    [nativeDock layoutIfNeeded];
+    DKTikTokContinuousState release;
+    DKTikTokContinuousReset(&release, 0);
+    DKTikTokContinuousBeginDrag(&release, 500);
+    DKTikTokContinuousSampleDrag(&release, 0, 443, -240, 1.0);
+    DKTikTokContinuousStep(&release, 1. / 120.);
+    [dock applyTikTokContinuousPoseProgress:release.progress velocity:release.velocity deform:release.deform flex:release.flex];
+    DKTikTokContinuousEndDrag(&release, -240, 1, -1, 0);
+    [dock queueTikTokRelease:&release];
+    CAKeyframeAnimation *motion = (id)[nativeDock.layer animationForKey:@"DYe.tt.bar"];
+    expect(release.releaseTime > 0 && motion.values.count > 2, @"Release is submitted before the next display callback");
+    for (int tick = 0; tick < 8; ++tick) {
+        DKTikTokContinuousDisplayStep(&release, 1./120., release.releaseTime + 1./120.);
+        [dock applyTikTokContinuousPoseProgress:release.progress velocity:release.velocity
+                                         deform:release.deform flex:release.flex];
+        DKTikTokNativePose pose = DKTikTokSolveContinuousPose(release.progress, release.velocity,
+            release.deform, release.flex, 300, 62, 243, 0, 0, 1, 0);
+        for (UITabBarItem *item in nativeDock.items) {
+            UILabel *caption = dockCaption(nativeDock, item.accessibilityLabel);
+            CALayer *button = caption.superview.layer;
+            expect(caption && fabs(button.sublayerTransform.m42 - pose.iconOffsetY * pose.iconCounterY) < .01
+                   && fabs(caption.layer.opacity - pose.captionAlpha) < .003
+                   && ![button animationForKey:@"DYe.tt.btn"] && ![caption.layer animationForKey:@"DYe.tt.capOp"],
+                   @"Every button and caption follows the shell before the release animation is removed");
+        }
+    }
+    [dock clearTikTokSpringAnimations];
+    [dock applyTikTokContinuousPoseProgress:0 velocity:0 deform:0 flex:0];
+    expect(![nativeDock.layer animationForKey:@"DYe.tt.bar"], @"A new gesture can interrupt the release");
+
+    for (NSNumber *light in @[@NO, @YES]) {
+        [dock setLightAppearance:light.boolValue animated:NO];
+        for (unsigned flags = 0; flags < 4; flags++) {
+            BOOL icon = (flags & 1) != 0, text = (flags & 2) != 0;
+            NSUInteger previousRequests = gHDRRebindRequests;
+            [dock configureLabels:YES language:1 redIcon:icon redText:text];
+            expect(gHDRRebindRequests > previousRequests, @"Changing selected colors requests a fresh HDR binding");
+            [dock layoutIfNeeded];
+            [nativeDock layoutIfNeeded];
+            UITabBarItem *videos = nativeDock.items.firstObject;
+            expect(videos == nativeDock.selectedItem && dockBitmapIsRed(videos.image) == icon
+                   && dockBitmapIsRed(videos.selectedImage) == icon && colorMatchesRGB(nativeDock.tintColor, 0xff2c55) == icon,
+                   @"Hidden Home keeps the correct selected bitmap, lens and tint for Videos");
+            expect(colorMatchesRGB(dockCaption(nativeDock, @"Videos").textColor, 0xff2c55) == text,
+                   @"Selected caption uses its own preference");
+            [dock setSelectedTab:DKInsBottomTabDirect animated:NO];
+            expect(!dockBitmapIsRed(videos.image) && !colorMatchesRGB(dockCaption(nativeDock, @"Videos").textColor, 0xff2c55)
+                   && dockBitmapIsRed(nativeDock.selectedItem.image) == icon
+                   && colorMatchesRGB(dockCaption(nativeDock, @"Messages").textColor, 0xff2c55) == text,
+                   @"Only the selected column keeps the configured red components after a tab change");
+            [dock setSelectedTab:DKInsBottomTabReels animated:NO];
+        }
+    }
     [dock layoutIfNeeded];
     [nativeDock layoutIfNeeded];
     for (NSNumber *mode in @[@NO, @YES]) {
@@ -527,7 +642,9 @@ static void runInstagramReelsTests(UIWindow *window, NSURL *docsDir) {
         [dock applyCollapseProgress:0. siriai:mode.boolValue shellY:0.];
         expect(title.alpha == 1., @"Expanded Dock restores text");
     }
-    [dock configureLabels:NO language:0 selectedRed:NO];
+    [dock configureLabels:NO language:0 redIcon:NO redText:YES];
+    expect(!dockBitmapIsRed(nativeDock.selectedItem.image), @"Hidden captions never redirect text-only red to the icon");
+    [dock configureLabels:NO language:0 redIcon:NO redText:NO];
     dock.visibleTabMask = 0x1f;
     [dock setSelectedTab:DKInsBottomTabHome animated:NO];
     [dock layoutIfNeeded];

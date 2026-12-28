@@ -21,6 +21,8 @@
 #import "DKPublishInfo.h"
 #import "DKInstagramRuntimeBridge.h"
 #import "DKProgressDockGeometry.h"
+#import "DKPlaybackCleanRules.h"
+#import "DKKeys.h"
 #import "DKProgressOffset.h"
 #import "DKRefreshRateCoordinator.h"
 #import "DKVideoFeedTable.h"
@@ -1045,6 +1047,21 @@ static BOOL DKInsAuthorRootInCommentTransition(AWEPlayInteractionViewController 
     return NO;
 }
 
+static UIView *DKInsAuthorFindSubviewOfClass(UIView *root, Class cls, NSUInteger maxDepth);
+static BOOL gInsReplyLayoutHooked;
+
+static CGFloat DKInsAuthorReplyLimit(DKInstagramAuthorView *card, UIView *root, CGFloat bottom) {
+    UIView *reply = card.quickReplyView;
+    if (!reply || CGRectIsEmpty(reply.bounds) || ![reply isDescendantOfView:root]) return bottom;
+    for (UIView *v = reply; v && v != root; v = v.superview) {
+        if (v.hidden || v.alpha <= 0.01 || DKAdjustIsSmartCollapsed(v) || DKAdjustLeafIsHeldHidden(v)
+            || (v.layer.mask && CGRectIsEmpty(v.layer.mask.bounds))) return bottom;
+    }
+    CGRect frame = [reply convertRect:reply.bounds toView:root];
+    if (CGRectGetMaxX(frame) <= 14.0 || CGRectGetMinX(frame) >= CGRectGetWidth(root.bounds) - 88.0) return bottom;
+    return DKAuthorBottomAboveReply(bottom, CGRectGetMinY(frame), CGRectGetHeight(root.bounds));
+}
+
 static CGRect DKInsSolveAuthorCardTargetFrame(AWEPlayInteractionViewController *vc,
                                               DKInstagramAuthorView *card,
                                               CGFloat explicitDockTop,
@@ -1118,6 +1135,7 @@ static CGRect DKInsSolveAuthorCardTargetFrame(AWEPlayInteractionViewController *
     }
 
     CGFloat scale = MAX(1.0, root.traitCollection.displayScale);
+    targetBottom = DKInsAuthorReplyLimit(card, root, targetBottom);
     CGFloat cardH = ceil([card preferredHeightForWidth:maxW]);
     CGFloat bottom = round(MAX(120.0 + cardH, targetBottom) * scale) / scale;
     return CGRectMake(leftX, bottom - cardH, maxW, cardH);
@@ -1146,6 +1164,24 @@ static NSString *DKInsAuthorItemID(AWEPlayInteractionViewController *vc) {
 
 static void DKInsLayoutAuthorView(AWEPlayInteractionViewController *vc,
                                   DKInstagramAuthorView *card) {
+    // Discover native reply UI on host layout only, never during display-link updates.
+    UIView *root = vc.viewIfLoaded;
+    if (![card.quickReplyView isDescendantOfView:root]) {
+        UIView *reply = nil;
+        if (!gInsReplyLayoutHooked || CGRectIsEmpty(card.bounds)) {
+            reply = DKInsAuthorFindSubviewOfClass(root, NSClassFromString(@"AFDNewFastReplyView"), 6);
+        }
+        if (!reply) {
+            Class quickInput = NSClassFromString(@"AWEIMFeedVideoQuickReplayInputViewController");
+            for (UIViewController *child in vc.childViewControllers) {
+                if (quickInput && [child isKindOfClass:quickInput]) {
+                    reply = child.viewIfLoaded;
+                    break;
+                }
+            }
+        }
+        card.quickReplyView = reply;
+    }
     DKInsLayoutAuthorViewWithDockTop(vc, card, NAN, NO);
 }
 
@@ -1273,6 +1309,7 @@ CGFloat DKInstagramAuthorSyncLiveDockTopAnimatedForPage(UIViewController *page, 
     if (!(targetBottom > rootH * 0.35 && targetBottom <= rootH + 110.0)) return NAN;
     // 120Hz 连续运动帧保持浮点亚像素平滑中心，不执行 @3x 像素阶梯量化、不触发 preferredHeightForWidth: 文字重测，
     // 并直接返回同一帧的连续浮点头像顶边供右侧栏「=」1:1 零误差同步跟随。
+    targetBottom = DKInsAuthorReplyLimit(card, vc.view, targetBottom);
     CGFloat clampedBottom = MAX(120.0 + cardSize.height, targetBottom);
     CGFloat liveAvatarTop = clampedBottom - cardSize.height;
     CGFloat targetCenterY = clampedBottom - cardSize.height * 0.5;
@@ -1445,6 +1482,7 @@ void DKInsSyncAuthorOverlay(AWEPlayInteractionViewController *vc, BOOL reloadDat
     // snapshot. Always refresh before displaying a different item.
     if (!curItemID.length && prevSyncedID.length && [vc respondsToSelector:@selector(model)] && !vc.model) return;
     if (created || (curItemID.length && !sameItem) || (!curItemID.length && reloadData && !prevSyncedID)) {
+        card.quickReplyView = nil;
         [UIView performWithoutAnimation:^{
             DKInsPopulateAuthorView(vc, card, DKInsReadAuthorSnapshotFast(vc, NO));
         }];
@@ -1526,6 +1564,21 @@ static void DKInsReassertStackGuards(UIView *stack) {
 - (void)layoutSubviews {
     %orig;
     DKInsReassertStackGuards(self);
+    if (self.hidden || !DKInstagramAuthorOverlayActive() || (self.layer.mask && CGRectIsEmpty(self.layer.mask.bounds))) return;
+    if (self.bounds.size.width < self.superview.bounds.size.width * 0.5) return;
+    for (UIView *row in self.arrangedSubviews) {
+        if (row.hidden || ![row respondsToSelector:@selector(element)]) continue;
+        id element = ((id (*)(id, SEL))objc_msgSend)(row, @selector(element));
+        if (![element isKindOfClass:%c(AWEPlayInteractionBottomButtonElement)]) continue;
+        NSString *key = DKCleanKeyForRow(row);
+        if (![key isEqualToString:DKKeyPlaybackQuickReplyMode] && ![key isEqualToString:DKKeyFriendFastReplyMode]) continue;
+        AWEPlayInteractionViewController *vc = (id)DKPlayInteractionControllerForView(self);
+        DKInstagramAuthorView *card = objc_getAssociatedObject(vc, &kDKInsAuthorViewKey);
+        if (!card) break;
+        card.quickReplyView = row;
+        DKInsLayoutAuthorViewWithDockTop(vc, card, NAN, NO);
+        break;
+    }
 }
 
 - (void)didMoveToWindow {
@@ -1684,6 +1737,23 @@ void DKInsLayoutBoundAuthor(AWEPlayInteractionViewController *page) {
     DKInstagramAuthorOverlayRefresh();
 }
 
+%end
+%end
+
+// A private-reply row may arrive after the controller's first layout.
+// Its own layout is the first point at which its full emoji strip has a size.
+%group DKInsFastReplyLayout
+%hook AFDNewFastReplyView
+- (void)layoutSubviews {
+    %orig;
+    if (!DKInstagramAuthorOverlayActive()) return;
+    UIView *reply = (UIView *)self;
+    AWEPlayInteractionViewController *vc = (id)DKPlayInteractionControllerForView(reply);
+    DKInstagramAuthorView *card = objc_getAssociatedObject(vc, &kDKInsAuthorViewKey);
+    if (!card) return;
+    card.quickReplyView = reply;
+    DKInsLayoutAuthorViewWithDockTop(vc, card, NAN, NO);
+}
 %end
 %end
 
@@ -2112,6 +2182,10 @@ static CGPoint DKInsPreserveCaptionHeaderContentOffset(UIScrollView *scroll, CGP
 
 %ctor {
     %init;
+    if (NSClassFromString(@"AFDNewFastReplyView")) {
+        %init(DKInsFastReplyLayout);
+        gInsReplyLayoutHooked = YES;
+    }
     DKProgressOffsetRegisterSyncObserver(^(UIViewController *page) {
         DKInstagramAuthorSyncLayoutForPage(page);
     });

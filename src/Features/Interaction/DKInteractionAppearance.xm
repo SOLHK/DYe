@@ -117,6 +117,10 @@ static BOOL DKInteractionContainsVisibleClass(UIView *view, NSString *className)
     return NO;
 }
 
+BOOL DKInteractionRowHasVisibleAction(UIView *row) {
+    return DKInteractionContainsVisibleClass(row, @"AWEFeedVideoButton");
+}
+
 // 听音乐组件：AWEMusicCoverButton 的父视图，覆盖听抖音、拍同款、音乐详情唱片、玩同款等样式。
 // 容器内若同时展示「取消静音」按钮，跳过该容器以免误伤取消静音入口。
 static char kDKListenBinding, kDKRailPlate;

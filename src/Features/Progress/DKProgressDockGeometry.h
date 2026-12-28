@@ -12,16 +12,38 @@ static const double DKProgressDockGap = 5.0;
 // (AWEAwemeDetailTableViewController) sitting above the bottom comment input bar.
 static const double DKDetailProgressGap = 8.0;
 
+// The native track grows upward on pause (2 -> 4 pt). Keep the space
+// allocated to this video's HUD while letting the track itself resize.
+static inline double DKVideoHUDTrackReserve(double mounted, double reserved, int sameTrack) {
+    if (sameTrack && reserved >= 2.0 && reserved <= 4.0 && mounted >= 2.0 && mounted <= 4.0)
+        return reserved;
+    return mounted;
+}
+
+// Reserve the entire visible reply strip, including the emoji controls.
+static inline double DKAuthorBottomAboveReply(double bottom, double replyTop, double rootHeight) {
+    if (!isfinite(replyTop) || replyTop < 0.4 * rootHeight || replyTop >= rootHeight) return bottom;
+    return fmin(bottom, replyTop - DKProgressDockGap);
+}
+
 // A vertical fade on the playback HUD must not drop its caption toward
 // the speed hint. Horizontal transitions and upward shifts keep their path.
 static inline int DKProgressHoldCaptionOnFade(double x, double y, double alpha) {
     return fabs(x) <= 0.01 && y > 0.01 && alpha < 0.99;
 }
 
-// A paging cell is already moving with the table. Suppress the host's
-// short vertical HUD offset even on the fully opaque first/last frame.
+// A paging cell is already moving with the table. The host can also
+// translate its HUD by a whole related-search row (36–44 pt).
 static inline int DKProgressHoldPagingHUD(double x, double y, int paging, int comments) {
-    return paging && !comments && fabs(x) <= 0.01 && fabs(y) > 0.01 && fabs(y) <= 20.0;
+    return paging && !comments && fabs(x) <= 0.01 && fabs(y) > 0.01 && fabs(y) <= 44.0;
+}
+
+// Both edges already include the user's appearance transforms. Keep any
+// extra upward adjustment, but never let a negative offset cross the name.
+static inline double DKProgressActionLift(double textLift, double authorTop, double actionBottom,
+                                          double manualLift, double minimumLift) {
+    if (!isfinite(authorTop) || !isfinite(actionBottom)) return minimumLift;
+    return fmax(minimumLift, textLift + actionBottom - authorTop + fmax(0.0, manualLift));
 }
 
 // A search detail HUD already ends above the native input bar.

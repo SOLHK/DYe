@@ -51,6 +51,7 @@ xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios26.0-simulator" 
     src/Features/VideoFullscreen/DKFeedCardFit.m \
     src/Features/VideoFullscreen/DKVideoSearchGeometry.m \
     src/Features/Interaction/DKInteractionIconRules.m \
+    src/Features/MediaSave/DKMediaSaveRuntime.m -Wl,-dead_strip \
     src/Features/SmartClean/DKSmartCleanPolicy.m \
     src/Features/SmartClean/DKSmartCleanRuntime.m \
     src/Features/TopBar/DKTopBarGlassPadSearch.m \
