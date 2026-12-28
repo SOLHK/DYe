@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - test
+      - 'ai/*'
     paths:
       - 'src/**'
       - 'Makefile'
@@ -30,7 +31,7 @@ jobs:
     # image has the same SDK generation and avoids confirmed arm64 runner capacity failures.
     runs-on: macos-26-intel
     # Limit the whole fast job, including runner failures before make emits output.
-    timeout-minutes: ${{ github.ref == 'refs/heads/test' && inputs.run_full_tests != true && !contains(github.event.head_commit.message, '[full-ci]') && 15 || 360 }}
+    timeout-minutes: ${{ (github.ref == 'refs/heads/test' || startsWith(github.ref, 'refs/heads/ai/')) && inputs.run_full_tests != true && !contains(github.event.head_commit.message, '[full-ci]') && 15 || 360 }}
     outputs:
       version: ${{ steps.package.outputs.version }}
     env:
@@ -40,6 +41,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Resolve Dye version
         id: package
